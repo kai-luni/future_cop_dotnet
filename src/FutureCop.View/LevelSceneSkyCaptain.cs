@@ -592,6 +592,7 @@ public sealed class SkyCaptainSystem
             int id = message switch
             {
                 14 => data is DirectHit hit ? (int)(hit.SourceWord & 0x3FFF) : -1,
+                11 when data is ProjectileContact contact => contact.RecordId & 0x7FFF,
                 11 => data is LiveEntity other ? other.RecordId : -1,
                 _ => -1,
             };
@@ -989,7 +990,8 @@ public sealed class SkyCaptainTarget : LiveEntity
     /// </summary>
     internal void RefreshCoord()
     {
-        if (_system.Drone is not { } d) { Coord = null; return; }
+        // The grounded corpse carries flag 4 in retail and is out of the pair pass until rearm.
+        if (_system.Drone is not { Body.FA: not 5 } d) { Coord = null; return; }
         var bounds = _system.ModelSource?.Invoke(_system.ModelId)?.FrameBounds;
         var o = d.Body;
         Coord = bounds is { Count: > 0 }

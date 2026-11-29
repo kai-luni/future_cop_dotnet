@@ -16,6 +16,23 @@ namespace FutureCop.Game;
 /// <param name="Width">obj+0x6E (s16 in 800620D8.c:4).</param>
 public readonly record struct CollisionCoord(int X, int Y, int Z, int Radius, int Height, int Width)
 {
+    public ModelPartPose? PartPose { get; init; } = null;
+
+    /// <summary>Binds the live model pose and retail coarse box center (obj+0x5C) from the instance origin (obj+0x50).</summary>
+    public static CollisionCoord FromModel(int x, int y, int z, Model model, int frame = 0, int[]? basis = null)
+    {
+        ArgumentNullException.ThrowIfNull(model);
+        var matrix = new Gte.Mat(basis ?? ModelPartPose.Identity, x, y, z);
+        var pose = new ModelPartPose(model, frame, matrix);
+        int cx = x, cy = y, cz = z;
+        if ((uint)frame < (uint)model.FrameBounds.Count && model.FrameBounds[frame].Length >= 3)
+        {
+            var center = model.FrameBounds[frame];
+            (cx, cy, cz) = Gte.TransformWorld(Gte.Load(matrix), center[0], center[1], center[2]);
+        }
+        return FromFrameBounds(cx, cy, cz, model.FrameBounds) with { PartPose = pose };
+    }
+
     /// <summary>
     /// The coordinate of a model instance at a world position. func_80013AF0 reads the frame table
     /// pointer at model + 0x34 and takes <c>lh +0x14</c> &lt;&lt; 4 as the radius, <c>lhu +0x10</c> as the
@@ -652,10 +669,6 @@ public static class EntityPairCollision
     /// 0x200: the octagonal ground distance minus both radii below 0x4000 (:45-59), the 3D distance
     /// minus both radii below 0 (:60-73, :91) and the width and height boxes overlapping (:92-94).
     /// </summary>
-    /// <remarks>
-    /// The per-part narrow phase func_80061CAC (every PA model carries bit 27, so its two-sided
-    /// element test runs) is not ported; the port takes the box overlap of :94 as the hit.
-    /// </remarks>
     public static bool ReachesPartTest(CollisionCoord a, CollisionCoord b)
     {
         int dist = CaptureObjective.OctagonalDistance(a.Z - b.Z, a.X - b.X);    // :45-57
@@ -668,4 +681,7 @@ public static class EntityPairCollision
         int absDy = ((dy >> 31) + dy) ^ (dy >> 31);                              // :94, |dy| as retail forms it
         return test < 0 && absDy - ((a.Height + b.Height) << 4) < 0;             // :94
     }
+
+    /// <summary>The model-part hit bits, or zero when the pair does not contact.</summary>
+    public static uint PartHitMask(CollisionCoord a, CollisionCoord b) => ModelPartCollision.HitMask(a, b);
 }

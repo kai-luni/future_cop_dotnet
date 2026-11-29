@@ -115,7 +115,7 @@ public static class HoverEnemyTick
             }
             if (!failed && o.C8 is not null && o.CC != o.C8.Id)
             {
-                PickWanderTarget(o, w);
+                HoverEnemyInit.PickWanderTarget(o, w.NextRandom);
                 o.C8 = null;
             }
             if (o.FA < 2)
@@ -125,7 +125,7 @@ public static class HoverEnemyTick
                 {
                     if (o.FA == 0)
                     {
-                        PickWanderTarget(o, w);
+                        HoverEnemyInit.PickWanderTarget(o, w.NextRandom);
                         o.FA = 1;
                         o.F100 = (ushort)(o.FE + (uint)(S16(o.FE) * (w.NextRandom() & 0xFF)) / 1024u);
                     }
@@ -221,7 +221,7 @@ public static class HoverEnemyTick
                 int dA = Ab8(o.Pos[2] - o.D8Z);
                 if (o.F10E < cA || o.F10C < dA)
                 {
-                    PickWanderTarget(o, w);
+                    HoverEnemyInit.PickWanderTarget(o, w.NextRandom);
                     Copy(o.DC, b);
                     o.FA = 1;
                     o.F100 = (ushort)((w.NextRandom() & 0x7FF) + 0x4B0);
@@ -346,19 +346,6 @@ public static class HoverEnemyTick
         Normalize(basis[0]);
         MechMath.GteCross(first, basis[0], basis[1]);
         Copy(first, basis[2]);
-    }
-
-    /// <summary>func_800320E4 gPickHoverWanderTarget (800320E4.c:45-53), spread at +0x10C z, +0x10E x.</summary>
-    private static void PickWanderTarget(HoverEnemy o, IHoverEnemyWorld w)
-    {
-        if (o.FA != 3 && o.Type != 0x25)
-        {
-            int rx = (w.NextRandom() & 0x7FF) - 0x400;
-            int rz = (w.NextRandom() & 0x7FF) - 0x400;
-            o.DC[1] = o.D4Y;
-            o.DC[0] = unchecked(o.D0X + ((rx * o.F10E) >> 3));
-            o.DC[2] = unchecked(o.D8Z + ((rz * o.F10C) >> 3));
-        }
     }
 
     /// <summary>func_8001ACA4 gVectorAddScaled: out = a + middle32(b * scale).</summary>

@@ -11,7 +11,7 @@ using FutureCop.View;
 namespace FcMainMenu;
 
 /// <summary>Screens of the Linux menu prototype.</summary>
-public enum MenuScreen { Main, Setup, Hub, Loadout, Scene, Quit }
+public enum MenuScreen { Main, Setup, Hub, Loadout, Scene, Quit, Results }
 
 /// <summary>Text panel of a sub-menu screen: heading, rows, highlighted row and key hint.</summary>
 public sealed record MenuPanel(string Heading, IReadOnlyList<string> Entries, int Selected, string Hint);
@@ -80,7 +80,9 @@ public sealed class MenuFlow
 
     /// <summary>Raised after a scene replaced the menu (the window stops the menu music).</summary>
     public event Action? SceneEntered;
-    /// <summary>Raised after Escape returned from the scene to the loadout (music restarts).</summary>
+    /// <summary>Raised when gameplay freezes and the results panel opens.</summary>
+    public event Action? MatchEnded;
+    /// <summary>Raised after leaving the scene or results for loadout (music restarts).</summary>
     public event Action? SceneLeft;
     /// <summary>Raised when a front-end menu action triggers a retail SE id (0x46..0x49).</summary>
     public event Action<byte>? MenuSoundTriggered;
@@ -140,6 +142,7 @@ public sealed class MenuFlow
 
     public void HandleKey(uint key)
     {
+        if (_suppressedUntilRelease.Contains(key)) return;
         var pa = FrontEnd;
         if (key == KeyQ && !(Screen == MenuScreen.Setup && Selected == 1)) { ClearHeldKeys(); _suppressedUntilRelease.Clear(); Screen = MenuScreen.Quit; return; }
         bool accept = key == KeyEnter || key == KeyKpEnter || key == KeySpace, back = key == KeyEscape;
@@ -246,8 +249,15 @@ public sealed class MenuFlow
                 }
                 else if (_enableLevelMovement && Level != null)
                 {
-                    if (_suppressedUntilRelease.Contains(key)) return;
                     if (SceneButton(key) != PadButtons.None) _heldKeys.Add(key);
+                }
+                break;
+            case MenuScreen.Results:
+                if (accept || back)
+                {
+                    LeaveScene();
+                    _suppressedUntilRelease.Add(key);
+                    MenuSoundTriggered?.Invoke(back ? MenuSoundBack : MenuSoundConfirm);
                 }
                 break;
         }
@@ -255,7 +265,7 @@ public sealed class MenuFlow
 
     internal void LeaveScene()
     {
-        if (Screen != MenuScreen.Scene) return;
+        if (Screen is not (MenuScreen.Scene or MenuScreen.Results)) return;
         ClearHeldKeys();
         _suppressedUntilRelease.Clear();
         LastLoadErrorPath = null;
@@ -304,7 +314,7 @@ public sealed class MenuFlow
     }
 
     /// <summary>
-    /// Panel of the current setup, zone-list or loadout screen; null on the main menu and in the scene.
+    /// Panel of the current submenu or match results; null on the main menu and in the scene.
     /// <paramref name="label"/> resolves a front-end text id (FE.MIS Ctrs) with a fallback string.
     /// </summary>
     public MenuPanel? Panel(Func<ushort, string, string> label)
@@ -359,6 +369,9 @@ public sealed class MenuFlow
                 }
                 return new MenuPanel(label(0x2710, "Weapons"), entries, Selected, "ARROWS: SELECT / CHANGE   ENTER: START   ESC: BACK");
             }
+            case MenuScreen.Results when Level?.MatchResult is MatchOutcome outcome:
+                return new MenuPanel(outcome == MatchOutcome.Victory ? "Victory" : "Defeat",
+                    Array.Empty<string>(), -1, "ENTER / ESC: RETURN TO MENU");
             default:
                 return null;
         }
@@ -462,6 +475,13 @@ public sealed class MenuFlow
         if (Level.FormChanged)
             WeaponSoundTriggered?.Invoke(new WeaponSoundEvent(WeaponSoundKind.OneShot, TransformSoundId, -1));
         LevelTicksAdvanced?.Invoke(steps * RetailClock.LocomotionTicks);
+        if (Level.MatchResult.HasValue)
+        {
+            _suppressedUntilRelease.UnionWith(_heldKeys);
+            ClearHeldKeys();
+            Screen = MenuScreen.Results;
+            MatchEnded?.Invoke();
+        }
     }
 
     /// <summary>
