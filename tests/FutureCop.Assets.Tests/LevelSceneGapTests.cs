@@ -98,9 +98,8 @@ public class LevelSceneGapTests
     /// real limit and must capture; the last inside distance captures, the real limit itself not.
     /// </summary>
     /// <remarks>
-    /// The radius widens the tolerance by 4528, so the theory walks the real boundary from both
-    /// sides: Limit(radius) - 1 captures, Limit(radius) is rejected (dist - limit &gt;= 0, :170) and so
-    /// is Limit(radius) + 1, which lies inside Limit(0) and would capture if the radius were 0.
+    /// The radius widens the tolerance by 4528. With a fresh special press, Limit(radius) - 1
+    /// captures, whereas Limit(radius) and Limit(radius) + 1 are rejected (dist - limit &gt;= 0, :170).
     /// </remarks>
     [ConftTheory]
     [InlineData(-1, true)]        // Limit(radius) - 1: inside
@@ -120,7 +119,7 @@ public class LevelSceneGapTests
 
         var walker = scene.Walker!;
         (walker.X, walker.Y, walker.Z) = (target.X + distance, target.Y, target.Z);
-        scene.AdvanceWalker(0, 0, AnalogPad.Digital);
+        scene.AdvanceWalker(0, WeaponInput.SpecialMask, AnalogPad.Digital);
         // A zero-step update must not move the walker, or the distance above is not the tested one.
         Assert.Equal(target.X + distance, walker.X);
         Assert.Equal(target.Z, walker.Z);
@@ -128,15 +127,14 @@ public class LevelSceneGapTests
         Assert.Equal(captures ? 1 : 0, target.CaptureMode);
         Assert.Equal(captures ? 1 : 0, scene.ScoreSession(new HudSession()).Score0);
 
-        // Second stand: outpost 113 sits at the same Limit(0) 32768 but on its own terrain, so the
-        // capture edge is checked on a centre that is not the theory's target. At Limit(radius) + 1
-        // the player is still inside Limit(0) - the mutant's tolerance - and must not capture.
+        // Check a fresh press one unit outside the limit at outpost 113 on its own terrain.
         var other = scene.Objectives!.Objectives.Single(o => o.Id == 113);
         Assert.Equal(32768, other.Limit(0));
         Assert.Equal(32768 + 4528, other.Limit(radius));
+        scene.AdvanceWalker(0, 0, AnalogPad.Digital); // Pressed -> Idle without a Held frame.
         var edge = scene.Walker!;
         (edge.X, edge.Y, edge.Z) = (other.X, other.Y, other.Z + other.Limit(radius) + 1);
-        scene.AdvanceWalker(0, 0, AnalogPad.Digital);
+        scene.AdvanceWalker(0, WeaponInput.SpecialMask, AnalogPad.Digital);
         Assert.Equal(other.Z + other.Limit(radius) + 1, edge.Z);
         Assert.Equal(0, other.CaptureMode);
     }

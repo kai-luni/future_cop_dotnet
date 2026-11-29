@@ -155,7 +155,7 @@ public sealed partial class LevelScene
     {
         get
         {
-            if (_weapons is null && _fireEnabled) _weapons = new LevelWeapons(_file);
+            if (_weapons is null && _fireEnabled) _weapons = new LevelWeapons(_file, _playerWeaponInput);
             return _weapons;
         }
     }
@@ -612,6 +612,10 @@ public sealed partial class LevelScene
         RunDeferredUpdates();
         // :183 gRunEntityWorldTick: the player update with this frame's locomotion substeps.
         if (steps > 0) _ = RunEntityWorldTick(steps, flags, pad);
+        // A zero-substep frame still decodes L1 from the masked player controls. Do not tick
+        // the legacy weapons/pickups path just to sample the capture input.
+        else if (_walker is not null && _objectives is not null)
+            _ = RunEntityWorldTick(steps, flags, pad, captureOnly: true);
         // :200 func_80026D5C region pass: the projectile pairs leave their shot list here.
         DeliverShotContactsPhase();
         // :210 gUpdateRegisteredSpawners: a due unit spawns before the sweep sees the list.
@@ -1208,7 +1212,7 @@ public sealed partial class LevelScene
     /// player unit update of <c>func_800588D4</c> with <paramref name="steps"/> locomotion substeps,
     /// then the shot, beam, pickup, capture, recoil, pose and chase-camera steps that hang off it.
     /// </summary>
-    private int RunEntityWorldTick(int steps, uint flags, AnalogPad pad)
+    private int RunEntityWorldTick(int steps, uint flags, AnalogPad pad, bool captureOnly = false)
     {
         if (_walker is null || _walkerWorld is null) throw new InvalidOperationException("Attach a walker first");
         _walkerWorld.Pads[0] = pad;
@@ -1266,6 +1270,13 @@ public sealed partial class LevelScene
                 MechWorld = (_walker.X, _walker.Y, _walker.Z);
             }
         }
+        bool canPollPlayer = !wasDead && playerUnit?.Dead != true;
+        if (captureOnly)
+        {
+            if (canPollPlayer) AdvancePlayerCapture(_walker, padWord, pollSpecial: true);
+            return result;
+        }
+
         // Shots still move and expire during the respawn countdown; the contact gate
         // rejects a dead player. Pausing the shot queue would dump it at the checkpoint.
         if (_enemyFire is not null && playerUnit is not null && _entities is not null)
@@ -1280,18 +1291,17 @@ public sealed partial class LevelScene
         for (int f = 0; f < frames; f++) _weapons?.AdvanceBeams();
         // func_8002FF6C runs per frame against the player's position.
         _pickups?.Update(_walker.X, _walker.Y, _walker.Z);
-        // Message 10 of func_8002D664 hands the touching entity to gTryCaptureObjective, using the
-        // player's model instance radius at obj+0x68 (8002D1A0.c:169, 80013AF0.c:83).
-        var playerCoord = CoordOf(_parts[0].Model.Id, _walker.X, _walker.Y, _walker.Z);
-        _objectives?.Touch(new CaptureCandidate(Actor.Id, 1, _playerTeam, _walker.X, _walker.Y, _walker.Z,
-            playerCoord.Radius));
         // func_800588D4 frame order: :287 gSlewEntityAim composes the arm instances and decays the recoil
         // timers (func_80057E40:201-215), :290 gWeaponSlotInput fires from those instances. The pose is
         // therefore built BEFORE the trigger, and the muzzle of this frame's shot sits on the displaced
         // arm - a kick stamped by the shot itself first moves the arm on the next frame.
         _weapons?.AdvanceRecoil(RetailClock.TicksPerFrame * frames);
         UpdateWalkerPose();
-        _weapons?.Advance(_walker, _parts, padWord, RetailClock.TicksPerFrame * frames);
+        if (canPollPlayer)
+        {
+            _weapons?.Advance(_walker, _parts, padWord, RetailClock.TicksPerFrame * frames);
+            AdvancePlayerCapture(_walker, padWord, pollSpecial: _weapons is null);
+        }
         // gUpdatePlayerEntity (800588D4.c:292) calls gUpdateChaseCamera (800569EC.c:228-246)
         // after gWeaponSlotInput (:290): decode the Select edge (0x40000), cycle info->state 0..6,
         // and gate states 5 and 6 on gTestCameraZoneOverlap (80031B40.c:74-89).
