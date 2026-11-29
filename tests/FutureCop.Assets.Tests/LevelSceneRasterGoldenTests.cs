@@ -14,9 +14,20 @@ namespace FutureCop.Assets.Tests;
 /// projection bounds (<see cref="LevelScene.QueueModel"/>). The SHA-256 digests pin the default
 /// render at spawn and after a deterministic 120-frame replay.
 ///
-/// The blend probe runs the same input with only <see cref="LevelScene.SemiBlendDisabled"/> set.
-/// The pre-todo-50 CONFT frames are still reproducible with both the type-0x60 scene props and the
-/// type-11 signs omitted. Trigger volumes are no longer drawn in the normal frame.
+/// The diagnostic switches isolate the parent baselines. With the two todo-50 render passes
+/// (type-0x60 scene props and type-11 signs) hidden, CONFT reproduces PR #27; the trigger overlay
+/// stays off. Those passes change 2,076 CONFT pixels at spawn and 8,886 at frame 120, and no OVMP
+/// pixels in this replay. The independent pad-sign probe checks the signs in close-up.
+///
+/// Freezing the 3DTA texture flipbooks instead reproduces the integration baselines: frame 0
+/// is unchanged, while at frame 120 the mech light bar changes 10 pixels in CONFT at (151,104)
+/// through (155,106), and 35 in OVMP at (156,105) through (164,113). The light submodel swaps two
+/// 3DTL UV pairs every 35 and 60 retail ticks (func_800136C8:155-172, func_80012E48:66-73).
+///
+/// With flipbooks frozen, switching off ABR blending pins its independent contribution
+/// (func_80015F38:73, tpage bits 5..6). Without the todo-50 passes, the original CONFT blend delta
+/// is 14 pixels in an 8x5 box at spawn and none at frame 120. In OVMP it is 83 at spawn and 77
+/// at frame 120. The unit-heading and other simulation changes stay active in all probes.
 /// </summary>
 public class LevelSceneRasterGoldenTests
 {
@@ -119,10 +130,10 @@ public class LevelSceneRasterGoldenTests
     [ConftTheory]
     [InlineData(0, "CONFT.MIS",
         "F4739454351EBE74C559CECC88884C15B689243261B0D94A915BC4B0B8CCE44A",
-        "DA0C43D8583D5C42816707C170B44AA3821AFFCB17F436D6B7E39C3A08C9F840")]
+        "9163159AD765C69222BEA94EED9BC0E1C71DBE7A2693E0E5EAF094CA9598FCC2")]
     [InlineData(3, "OVMP.MIS",
         "3BEA86CE03C1647E58FE0D5CA9758527D1A39342BDD33584548B97A62FA7B067",
-        "87277EF36724F75044F1190037F3F8EE8840D1EDA489AE61FD4E3B71D2F19175")]
+        "3399E32F743DC92A036D353F7DBDD3244A053990594A45585B2981DB1ECBD313")]
     public void LevelSceneRgbMatchesBaselineSha256AcrossDeterministicPlay(
         int zone, string expectedMission, string expectedFrame0Hash, string expectedFrameNHash)
     {
@@ -141,8 +152,32 @@ public class LevelSceneRasterGoldenTests
     }
 
     /// <summary>
-    /// Attribution probe for the semi-transparency blend: the same open and the same 120-frame play
-    /// input, with only the blend of <see cref="LevelScene.Tri"/> switched off.
+    /// Disabling just the flipbooks reproduces the integration parent's default frames.
+    /// </summary>
+    [ConftTheory]
+    [InlineData(0, "CONFT.MIS",
+        "F4739454351EBE74C559CECC88884C15B689243261B0D94A915BC4B0B8CCE44A",
+        "DA0C43D8583D5C42816707C170B44AA3821AFFCB17F436D6B7E39C3A08C9F840")]
+    [InlineData(3, "OVMP.MIS",
+        "3BEA86CE03C1647E58FE0D5CA9758527D1A39342BDD33584548B97A62FA7B067",
+        "87277EF36724F75044F1190037F3F8EE8840D1EDA489AE61FD4E3B71D2F19175")]
+    public void WithoutTextureAnimationsTheSameReplayReproducesTheIntegrationDigests(
+        int zone, string expectedMission, string expectedFrame0Hash, string expectedFrameNHash)
+    {
+        var (flow, level) = OpenLevel(zone, expectedMission);
+        level.TextureAnimationsDisabled = true;
+
+        level.Render(flow.Camera);
+        Assert.Equal(expectedFrame0Hash, Sha256Hex(level.Rgb));
+
+        Replay(flow);
+        level.Render(flow.Camera);
+        Assert.Equal(expectedFrameNHash, Sha256Hex(level.Rgb));
+    }
+
+    /// <summary>
+    /// With flipbooks held on their on-disc frame, disabling ABR blending reproduces the
+    /// integration parent's blend-off hashes, including the pre-blend OVMP hashes of aa1d386.
     /// </summary>
     [ConftTheory]
     [InlineData(0, "CONFT.MIS",
@@ -156,6 +191,7 @@ public class LevelSceneRasterGoldenTests
     {
         var (flow, level) = OpenLevel(zone, expectedMission);
         level.SemiBlendDisabled = true;
+        level.TextureAnimationsDisabled = true;
 
         level.Render(flow.Camera);
         Assert.Equal(expectedFrame0Hash, Sha256Hex(level.Rgb));
@@ -167,15 +203,20 @@ public class LevelSceneRasterGoldenTests
     }
 
     /// <summary>
-    /// With neither retail prop pass drawn the same CONFT replay yields the pre-todo-50 hashes.
+    /// With neither todo-50 pass drawn, CONFT reproduces PR #27, or the pre-flipbook baseline
+    /// with animations also disabled. The separate blend check keeps the pre-blend hashes pinned.
     /// </summary>
-    [ConftFact]
-    public void WithoutTheScenePropsAndTerrainSignsTheConftFrameIsThePreTodo50Frame()
+    [ConftTheory]
+    [InlineData(false, "EF5C92CE8894BE11BFF47FD4140B09DF7958700F640AB0FFBBF13CCE412B2F56")]
+    [InlineData(true, "4A9D690FDFE8E795ADD89CC1AB591C8AB2BF29FEC848BD93C777A55C25466982")]
+    public void WithoutTheScenePropsAndTerrainSignsTheConftFrameIsThePreTodo50Frame(
+        bool freezeFlipbooks, string expectedFrameNHash)
     {
         var (flow, level) = OpenLevel(0, "CONFT.MIS");
         Assert.Equal(89, level.ObjectRegistry.SceneProps.Count);
         level.ScenePropsDisabled = true;
         level.TerrainSignsDisabled = true;
+        level.TextureAnimationsDisabled = freezeFlipbooks;
 
         level.Render(flow.Camera);
         Assert.Equal(0, level.ScenePropPrimitives);
@@ -191,15 +232,13 @@ public class LevelSceneRasterGoldenTests
 
         Replay(flow);
         level.Render(flow.Camera);
-        Assert.Equal("4A9D690FDFE8E795ADD89CC1AB591C8AB2BF29FEC848BD93C777A55C25466982",
-            Sha256Hex(level.Rgb));
+        Assert.Equal(expectedFrameNHash, Sha256Hex(level.Rgb));
 
-        // Without the props nothing semi-transparent is left, so the blend changes no pixel of the
-        // pre-todo-50 frame 120 and the value holds with the blend re-enabled.
+        // With both passes hidden, the blend changes no pixel at frame 120, regardless of
+        // whether the flipbooks advanced.
         level.SemiBlendDisabled = false;
         level.Render(flow.Camera);
-        Assert.Equal("4A9D690FDFE8E795ADD89CC1AB591C8AB2BF29FEC848BD93C777A55C25466982",
-            Sha256Hex(level.Rgb));
+        Assert.Equal(expectedFrameNHash, Sha256Hex(level.Rgb));
     }
 
     [ConftTheory]
