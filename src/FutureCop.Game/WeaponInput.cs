@@ -63,6 +63,10 @@ public sealed class WeaponInput
         return phase != PhaseIdle ? PhaseIdle : phase;
     }
 
+    /// <summary>Advances the special action when no weapon slots are being driven.</summary>
+    public void PollSpecial(uint translated) =>
+        _specialPhase = Next(translated, SpecialMask, _specialPhase);
+
     /// <summary>
     /// func_80055E10:55-80: one frame of the weapon input. Calls <paramref name="slotUpdate"/> for
     /// every slot whose trigger is active - slot 0 while Square is held, slot 1 while Cross is held,
@@ -75,7 +79,7 @@ public sealed class WeaponInput
     public IReadOnlyList<int> Poll(uint translated, byte weaponState, Action<int> slotUpdate)
     {
         ArgumentNullException.ThrowIfNull(slotUpdate);
-        _specialPhase = Next(translated, SpecialMask, _specialPhase);
+        PollSpecial(translated);
         _firePhase = Next(translated, FireMask, _firePhase);
         _weaponPhase = Next(translated, WeaponMask, _weaponPhase);
 

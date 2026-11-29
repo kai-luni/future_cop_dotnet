@@ -49,7 +49,7 @@ public sealed class LevelWeapons
     private readonly MisFile _file;
     private readonly Dictionary<int, Model> _models = new();
     private readonly double _shotSlowMotion;
-    private readonly WeaponInput _input = new();
+    private readonly WeaponInput _input;
     private readonly List<WeaponSoundEvent> _soundEvents = new();
 
     /// <summary>The retail registry the slot ids resolve against (gRegistryFind / D_800A3340).</summary>
@@ -122,9 +122,15 @@ public sealed class LevelWeapons
     private static readonly HashSet<int> DirectFireActions = new() { 1, 2, 3, 0x12, 0x13, 0x15 };
 
     public LevelWeapons(MisFile file, double shotSlowMotion = ShotSlowMotionDefault)
+        : this(file, new WeaponInput(), shotSlowMotion)
+    {
+    }
+
+    internal LevelWeapons(MisFile file, WeaponInput input, double shotSlowMotion = ShotSlowMotionDefault)
     {
         ArgumentNullException.ThrowIfNull(file);
         _file = file;
+        _input = input;
         _shotSlowMotion = shotSlowMotion > 0 ? shotSlowMotion : 1.0;
         Registry = WeaponCatalog.LoadRegistry(file);
         foreach (var record in Registry.Values)
