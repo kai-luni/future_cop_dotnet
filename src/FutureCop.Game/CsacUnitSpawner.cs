@@ -339,6 +339,15 @@ public sealed class SpawnedCsacUnit : LiveEntity, IRegisteredMapObject, ICsacNod
 
     private void StepRetailMover(int dt)
     {
+        if (LinkedTurret is { } linked)
+        {
+            // gHandleLinkedPropEntity message 6 -> gUpdatePropTick (gHandleLinkedPropEntity.c:136-140,
+            // gUpdatePropTick.c:181-291): the linked type-8 turret steers towards its assigned target
+            // or back to its authored heading; the base pose and the attachment stay put.
+            linked.Tick(dt);
+            return;
+        }
+
         if (HoverMover is { } hover && _hoverWorld is not null)
         {
             if (X != hover.Pos[0] || Y != hover.Pos[1] || Z != hover.Pos[2])

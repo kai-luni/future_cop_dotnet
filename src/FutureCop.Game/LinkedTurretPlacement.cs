@@ -2,9 +2,71 @@ using FutureCop.Assets;
 
 namespace FutureCop.Game;
 
-/// <summary>Spawn pose of the visible type-11 base and its type-8 turret, not a second live entity.</summary>
+/// <summary>
+/// The assigned target of a linked turret: the obj +0xB8 pointer and +0xBC id pair that
+/// gUpdatePropTick validates on every tick (gUpdatePropTick.c:183). The PS1 writer of the pair is
+/// not recovered in the decompiled tree, so the port keeps the pair as host-settable state and the
+/// tick validates it exactly like the original: a null target or an id that no longer matches the
+/// target's id falls back to the authored heading.
+/// </summary>
+public sealed class LinkedTurretTarget
+{
+    public LinkedTurretTarget(int id, int x, int y, int z)
+    {
+        Id = id;
+        X = x;
+        Y = y;
+        Z = z;
+    }
+
+    /// <summary>target +0x8, compared against the cached <see cref="LinkedTurretPlacement.TargetId"/>.</summary>
+    public int Id { get; set; }
+    /// <summary>target +0x5C x, re-read every tick so a moving target is tracked.</summary>
+    public int X { get; set; }
+    /// <summary>target +0x5C y.</summary>
+    public int Y { get; set; }
+    /// <summary>target +0x5C z.</summary>
+    public int Z { get; set; }
+}
+
+/// <summary>
+/// Spawn pose of the visible type-11 base and its type-8 turret, not a second live entity, plus
+/// the linked-prop tracking state of the turret (gUpdatePropTick.c object fields).
+/// </summary>
 public sealed record LinkedTurretPlacement(Model BaseModel, Gte.Mat BasePose, Gte.Mat TurretPose)
 {
+    /// <summary>obj +0xEC heading: the authored spawn heading (tACT +0x38), the fallback aim.</summary>
+    public int Heading { get; private set; }
+    /// <summary>obj +0xF2 yaw, stepped towards the desired angle each tick.</summary>
+    public int Yaw { get; private set; }
+    /// <summary>obj +0xF4 pitch, stepped towards the desired angle each tick.</summary>
+    public int Pitch { get; private set; }
+    /// <summary>obj +0xE8 speed: the per-tick angle step is dt * speed.</summary>
+    public int Speed { get; private set; }
+    /// <summary>obj +0xDF, derived from tACT +0x40 exactly like gInitObjectFromDef.c:357-378.</summary>
+    public int PropFlags { get; private set; }
+    /// <summary>obj +0xB8: the assigned target, or null when absent.</summary>
+    public LinkedTurretTarget? Target { get; set; }
+    /// <summary>obj +0xBC: the cached target id, validated against <see cref="Target"/>'s id.</summary>
+    public int TargetId { get; set; }
+    /// <summary>
+    /// obj +0x5C: world position of the turret model's frame vertex under the current pose,
+    /// recomputed at spawn and whenever an angle moved (gInitObjectFromDef.c:395-397,
+    /// gUpdatePropTick.c:283-285).
+    /// </summary>
+    public (int X, int Y, int Z) ReferenceVertex { get; private set; }
+
+    private readonly short _frameX, _frameY, _frameZ;
+
+    private LinkedTurretPlacement(Model baseModel, Gte.Mat basePose, Gte.Mat turretPose,
+        short frameX, short frameY, short frameZ)
+        : this(baseModel, basePose, turretPose)
+    {
+        _frameX = frameX;
+        _frameY = frameY;
+        _frameZ = frameZ;
+    }
+
     internal static LinkedTurretPlacement? Create(EntityRecord record, Func<int, Model?> resolveModel,
         Func<int, int, int, int> querySurfaceHeight)
     {
@@ -38,6 +100,131 @@ public sealed record LinkedTurretPlacement(Model BaseModel, Gte.Mat BasePose, Gt
         // world origin comes from the base's transformed attachment (including GTE rounding).
         var (x, y, z) = Gte.TransformWorld(Gte.Load(basePose), vertex.X, vertex.Y, vertex.Z);
         var turretPose = ScriptRender.Rotation(record.U16(0x38), 0, 0) with { Tx = x, Ty = y, Tz = z };
-        return new LinkedTurretPlacement(model, basePose, turretPose);
+
+        // gInitObjectFromDef:357-378 derives the prop flags and the turn speed from tACT.
+        int tACT = record.U8(0x40);
+        int propFlags = 0;
+        int speed = 0;
+        if ((tACT & 1) != 0) propFlags = 0x10;                                   // fixed target +0xB8
+        if ((tACT & 2) != 0) propFlags |= 8;                                      // pitch aim
+        if ((tACT & 4) != 0 || (tACT & 1) != 0)
+        {
+            speed = (unchecked((short)record.U16(0x3C)) * 16 / 218) >> 4;        // steering speed
+            propFlags |= 1;
+        }
+        if ((tACT & 8) != 0)
+        {
+            speed = (unchecked((short)record.U16(0x3C)) * 16 / 300) >> 4;
+            propFlags |= 2;
+        }
+        if ((tACT & 0x10) != 0) propFlags |= 0x20;
+        if ((tACT & 0x20) != 0) propFlags |= 0x40;                                // heading +-0x300 limit
+
+        // obj +0x5C at spawn: the turret model's frame-0 vertex (model+0x34 frames, +8 + frame*0x10)
+        // transformed by the spawn matrix (gInitObjectFromDef.c:394-397).
+        short frameX = 0, frameY = 0, frameZ = 0;
+        int turretId = record.Model();
+        if (turretId != 0 && resolveModel(turretId) is { FrameBounds.Count: > 0 } turretModel
+            && turretModel.FrameBounds[0] is { Length: >= 3 } frame)
+        {
+            frameX = frame[0];
+            frameY = frame[1];
+            frameZ = frame[2];
+        }
+
+        var placement = new LinkedTurretPlacement(model, basePose, turretPose, frameX, frameY, frameZ)
+        {
+            Heading = unchecked((short)record.U16(0x38)),
+            Yaw = unchecked((short)record.U16(0x38)),
+            Pitch = 0,
+            Speed = speed,
+            PropFlags = propFlags,
+        };
+        placement.ReferenceVertex = Gte.TransformWorld(Gte.Load(turretPose), frameX, frameY, frameZ);
+        return placement;
+    }
+
+    /// <summary>
+    /// Message-6 steering half of gUpdatePropTick (gUpdatePropTick.c:181-291) for a linked type-8
+    /// prop: validate the assigned target id, compute the desired yaw and pitch from the delta to
+    /// the target, step both angles by at most dt * speed towards them and rebuild the turret matrix
+    /// when either moved. The base pose and the attachment translation are never touched.
+    /// </summary>
+    internal void Tick(int dt)
+    {
+        if ((PropFlags & 1) == 0) return;                                        // idle prop (:193)
+
+        int desiredYaw, desiredPitch;
+        if ((PropFlags & 0x10) != 0 && Target is { } target && TargetId == target.Id)
+        {
+            // :183-186: fixed target at +0xB8 while +0xBC still equals target->id.
+            int dx = target.X - ReferenceVertex.X;
+            int dy = target.Y - ReferenceVertex.Y;
+            int dz = target.Z - ReferenceVertex.Z;
+            desiredYaw = LobMotion.Atan2(dx, dz) & 0xFFF;                       // :203
+            if ((PropFlags & 8) != 0)
+            {
+                // :206-229: octagonal planar distance, pitch = -(atan2(dy, planar) << 12) >> 12.
+                int a = Math.Abs(dx), b = Math.Abs(dz);
+                if (a < b) (a, b) = (b, a);
+                if ((a >> 1) < b)
+                {
+                    int c = a + b;
+                    int v = (c << 6) + (c << 3) + (c << 1) + a + (b << 5);
+                    b = a - b;
+                    a = v >> 7;
+                }
+                int planar = a + (b >> 2) - (b >> 6);
+                desiredPitch = (-(LobMotion.Atan2(dy, planar) << 12)) >> 12;
+                desiredPitch = desiredPitch < -512 ? -512 : desiredPitch > 512 ? 512 : desiredPitch;
+            }
+            else
+            {
+                desiredPitch = 0;                                                // :205-208
+            }
+        }
+        else
+        {
+            // fallback (:232-233): absent or stale target aims at the authored heading.
+            desiredYaw = Heading;
+            desiredPitch = 0;
+        }
+
+        // rotate (:235-291)
+        if (Yaw != desiredYaw && (PropFlags & 0x40) != 0)
+        {
+            int limit = (desiredYaw - Heading) & 0xFFF;
+            if (limit > 0x800) limit -= 0x1000;
+            if (limit < -0x300) desiredYaw = (Heading - 0x300) & 0xFFF;
+            else if (limit > 0x300) desiredYaw = (Heading + 0x300) & 0xFFF;
+        }
+        if (Yaw != desiredYaw || Pitch != desiredPitch)
+        {
+            if (Yaw != desiredYaw)
+                Yaw = (Yaw + StepAngle(dt, desiredYaw - Yaw)) & 0xFFF;
+            if (Pitch != desiredPitch)
+                Pitch = (Pitch + StepAngle(dt, desiredPitch - Pitch)) & 0xFFF;
+            // gBuildRotationMatrix(yaw, pitch, 0, matrix): func_800188D0 with the yaw in the
+            // first slot; the translation words (+0x50) keep the attachment, so only the nine
+            // rotation words of TurretPose are rewritten.
+            ScriptRender.Rotation(Yaw, Pitch, 0).W.CopyTo(TurretPose.W, 0);
+            // gGteTransformVerticesWide of the frame vertex into +0x5C (:283-285).
+            ReferenceVertex = Gte.TransformWorld(Gte.Load(TurretPose), _frameX, _frameY, _frameZ);
+        }
+    }
+
+    /// <summary>
+    /// One rate-limited angle advance of gUpdatePropTick.c:250-258/273-281: the difference is
+    /// wrapped into -0x800..0x800, the step is dt * speed clamped to the absolute difference and
+    /// signed like it.
+    /// </summary>
+    private int StepAngle(int dt, int rawDiff)
+    {
+        int diff = rawDiff & 0xFFF;
+        if (diff > 0x800) diff -= 0x1000;
+        int step = dt * Speed;
+        int magnitude = Math.Abs(diff);
+        if (magnitude < step) step = magnitude;
+        return diff < 0 ? -step : step;
     }
 }
