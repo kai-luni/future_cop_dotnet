@@ -32,11 +32,13 @@ public readonly record struct RadialBlastParameters(
 public readonly record struct RadialBlastField(int StrengthScale, int Radius);
 
 /// <summary>
-/// func_800410BC gApplyRadialContactDamage: walks the active entity list D_800A8F98 and sends message
-/// 9 with a strength that falls off linearly with the planar distance. The band and cone filters and
-/// the inner dead zone are only active when <see cref="RadialBlastParameters"/> carries them, i.e.
-/// under the wrappers <see cref="ApplyBandedRadialDamage"/> (func_800413EC) and
-/// <see cref="ApplyConeContactDamage"/> (func_80041428).
+/// func_800410BC gApplyRadialContactDamage: walks the active entity list D_800A8F98 (plus the world's
+/// <see cref="EntityWorld.ExtraRadialRecipients"/>, the D_800A8F98 members the port keeps outside the
+/// entity list) and sends message 9 with a strength that falls off linearly with the planar distance.
+/// The band and cone filters and the inner dead zone are only active when
+/// <see cref="RadialBlastParameters"/> carries them, i.e. under the wrappers
+/// <see cref="ApplyBandedRadialDamage"/> (func_800413EC) and <see cref="ApplyConeContactDamage"/>
+/// (func_80041428).
 /// </summary>
 public static class RadialContactDamage
 {
@@ -48,10 +50,11 @@ public static class RadialContactDamage
     private const uint LinkedProjectileFlag = 0x200000;
 
     /// <summary>
-    /// func_800410BC over the last culled active list (<see cref="EntityWorld.Active"/>), the way the
-    /// projectile and beam call sites reach it.
+    /// func_800410BC over the last culled active list (<see cref="EntityWorld.Active"/>) plus the
+    /// world's <see cref="EntityWorld.ExtraRadialRecipients"/>; the way the projectile and beam call
+    /// sites reach it.
     /// </summary>
-    /// <param name="world">The world whose active list is walked and whose handler receives message 9.</param>
+    /// <param name="world">The world whose recipients are walked and whose handler receives message 9.</param>
     /// <param name="pos">Blast centre, three s32 world coordinates (the C's <c>struct Vec3s32</c>).</param>
     /// <param name="strength">arg1: only the low 16 bits survive the <c>&lt;&lt; 16</c> that starts the
     /// function, so this is a 16-bit quantity.</param>
@@ -63,7 +66,26 @@ public static class RadialContactDamage
         uint sourceWord, LiveEntity? source, RadialBlastParameters parameters = default)
     {
         ArgumentNullException.ThrowIfNull(world);
-        return Apply(world.Active, world, pos, strength, radius, sourceWord, source, parameters);
+        return ApplyWorld(world, pos, strength, radius, sourceWord, source, parameters);
+    }
+
+    /// <summary>
+    /// The world-level walk: func_800410BC reads the single culled list D_800A8F98, in which retail's
+    /// cull keeps the type-0x25 drone as a normal member (gCullActiveEntitiesSolo fills D_800A8F98
+    /// from D_8009FA40 for every entity in range, the drone included). The port keeps the drone's
+    /// target block outside <see cref="EntityWorld.Units"/>, so <see cref="EntityWorld.ExtraRadialRecipients"/>
+    /// join the same walk here. They carry no runtime id (the drone is never spawned into the list),
+    /// so for them only the +0x24 flag gate of :161 applies - the same split the pair pass makes for
+    /// the beam and shot ExtraHitTargets (LevelScene.DeliverShotContact).
+    /// </summary>
+    private static RadialBlastField ApplyWorld(EntityWorld world, int[] pos, int strength, int radius,
+        uint sourceWord, LiveEntity? source, RadialBlastParameters parameters)
+    {
+        ArgumentNullException.ThrowIfNull(pos);
+        var field = ComputeField(strength, radius);
+        Walk(world.Active, world, pos, radius, field, sourceWord, source, parameters, gateRuntimeId: true);
+        Walk(world.ExtraRadialRecipients, world, pos, radius, field, sourceWord, source, parameters, gateRuntimeId: false);
+        return field;
     }
 
     /// <summary>
@@ -78,10 +100,18 @@ public static class RadialContactDamage
         ArgumentNullException.ThrowIfNull(entities);
         ArgumentNullException.ThrowIfNull(world);
         ArgumentNullException.ThrowIfNull(pos);
+        var field = ComputeField(strength, radius);
+        Walk(entities, world, pos, radius, field, sourceWord, source, parameters, gateRuntimeId: true);
+        return field;
+    }
 
-        // :146-171: the sign of (arg1 << 16) and of arg2 select the sign of the factor and the
-        // divisor 0x80000000 / (|arg2| >> 1). A negative radius is negated before its shift, so -5
-        // gives 2, not -3.
+    /// <summary>
+    /// :146-171: the sign of (arg1 &lt;&lt; 16) and of arg2 select the sign of the factor and the
+    /// divisor 0x80000000 / (|arg2| &gt;&gt; 1). A negative radius is negated before its shift, so -5
+    /// gives 2, not -3.
+    /// </summary>
+    private static RadialBlastField ComputeField(int strength, int radius)
+    {
         int a0 = unchecked(strength << 16);
         int half = radius > 0 ? radius >> 1 : unchecked(-radius) >> 1;
         if (half == 0)
@@ -89,14 +119,24 @@ public static class RadialContactDamage
                 "func_800410BC divides 0x80000000 by |radius| >> 1; retail traps when that is zero");
         int r = MechMath.FmulU(a0 < 0 ? unchecked(-a0) : a0, unchecked((int)(0x80000000u / (uint)half)));
         bool negative = (a0 > 0) != (radius > 0);
-        var field = new RadialBlastField(negative ? unchecked(-r) : r, radius);
+        return new RadialBlastField(negative ? unchecked(-r) : r, radius);
+    }
 
+    /// <summary>
+    /// The :158-205 walk over one recipient sequence. <paramref name="gateRuntimeId"/> applies the
+    /// obj+0x08 &lt;= 0 skip of :158-160, which the world's extras do not carry (see
+    /// <see cref="ApplyWorld"/>).
+    /// </summary>
+    private static void Walk(IEnumerable<LiveEntity> entities, EntityWorld world, int[] pos, int radius,
+        RadialBlastField field, uint sourceWord, LiveEntity? source, RadialBlastParameters parameters,
+        bool gateRuntimeId)
+    {
         // :158-161: obj+0x08 <= 0 and (obj+0x24 & 0x200080) != 0 never receive the message. The
         // 0x200000 half is the linked-projectile flag (gInitLinkedProjectile.c:99,
         // gBeamPartUpdate.c:359), the 0x80 half is LiveEntity.IgnoreHitsFlag.
         foreach (var entity in entities)
         {
-            if (entity.RuntimeId <= 0) continue;                             // :158-160 obj+0x08
+            if (gateRuntimeId && entity.RuntimeId <= 0) continue;              // :158-160 obj+0x08
             if ((entity.Flags & (LiveEntity.IgnoreHitsFlag | LinkedProjectileFlag)) != 0) continue; // :161
 
             var (ex, ez) = entity.GroundPosition;                            // obj+0x50 / +0x58
@@ -136,7 +176,6 @@ public static class RadialContactDamage
             // args.unk0 is arg3->unk14, a u16 that the s32 field zero-extends.
             entity.HandleMessage(9, world, new AreaHit(sourceWord & 0xFFFFu, source, unchecked((ushort)s0)));
         }
-        return field;
     }
 
     /// <summary>
@@ -149,7 +188,8 @@ public static class RadialContactDamage
         int radius, uint sourceWord, LiveEntity? source, int context, byte mode)
     {
         ArgumentNullException.ThrowIfNull(world);
-        return ApplyBandedRadialDamage(world.Active, world, pos, strength, radius, sourceWord, source, context, mode);
+        return ApplyWorld(world, pos, strength, radius, sourceWord, source,
+            new RadialBlastParameters(context, false, (byte)(mode | 1), 0, 0, 0));
     }
 
     /// <summary>func_800413EC over an explicit list; see the overload above.</summary>
@@ -170,8 +210,10 @@ public static class RadialContactDamage
         int radius, uint sourceWord, LiveEntity? source, int context, int[] conePosition, int height)
     {
         ArgumentNullException.ThrowIfNull(world);
-        return ApplyConeContactDamage(world.Active, world, pos, strength, radius, sourceWord, source,
-            context, conePosition, height);
+        ArgumentNullException.ThrowIfNull(conePosition);
+        return ApplyWorld(world, pos, strength, radius, sourceWord, source,
+            new RadialBlastParameters(context, true, 0, unchecked((short)(height >> 4)),
+                unchecked((short)(conePosition[0] >> 4)), unchecked((short)(conePosition[2] >> 4))));
     }
 
     /// <summary>func_80041428 over an explicit list; see the overload above.</summary>
