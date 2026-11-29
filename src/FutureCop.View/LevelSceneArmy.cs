@@ -16,8 +16,9 @@ namespace FutureCop.View;
 /// for the type-0x25 drone (8005F6E8.c:191, 328, 398, 414, 452).
 /// </para>
 /// <para>
-/// Candidates of func_8004E80C are the D_8009FA58 player entities (type 1, team of the player's
-/// own record) and every spawned army unit, which the spawner registers through
+/// Candidates of func_8004E80C are the D_8009FA58 player entities (type 1, the player record's team
+/// byte as class), the type-0x25 Sky Captain drone (its own record's team byte, class 2 in the
+/// shipped missions) and every spawned army unit, which the spawner registers through
 /// <see cref="EnemyWorld.NewOwner"/> on spawn.
 /// </para>
 /// </remarks>
@@ -25,6 +26,7 @@ public sealed partial class LevelScene
 {
     private EnemyWorld? _armyWorld;
     private readonly Dictionary<int, EnemyEntity> _armyPlayerViews = new();
+    private EnemyEntity? _armySkyCaptainView;
 
     /// <summary>The attack world of the spawned army units, or null before the level is enabled.</summary>
     public EnemyWorld? ArmyAttackWorld => _armyWorld;
@@ -82,20 +84,29 @@ public sealed partial class LevelScene
     }
 
     /// <summary>
-    /// Publishes one D_8009FA58 player entity into the candidate table: type 1, the player's team
-    /// and the walker's live position (8004E80C.c:113-134 compares +0x5C and the team byte).
+    /// Publishes one D_8009FA58 player entity into the candidate table: type 1, the player's
+    /// authored class byte (obj +0x18 = the record team, source +0x1C) and the walker's live
+    /// position as both the +0x50 position and the +0x5C aim vector (8004E80C.c:113-134 compares
+    /// +0x5C and the class byte). Called from the per-frame player-target sync, which runs before
+    /// the message-6 broadcast the army handlers and linked turrets search during.
     /// </summary>
     private void SyncArmyPlayerTarget(int id, PlayerTarget target)
     {
         if (_armyWorld is not { } world) return;
+        SyncArmySkyCaptainCandidate(world);
+        InvalidateStaleArmyCandidates();
         if (!_armyPlayerViews.TryGetValue(id, out var view))
         {
             view = world.NewOwner();
             _armyPlayerViews[id] = view;
             view.Id = id;
             view.Mode16 = 1;    // dispatch type 1 = the player walker/mech
-            view.Type18 = 1;    // class-1 candidate of the filter types func_8004E80C reads
+            view.Type18 = unchecked((byte)_playerTeam); // class-1 candidate of the filter types func_8004E80C reads
             view.Team14 = unchecked((ushort)_playerTeam);
+        }
+        else if (view.Id <= 0)
+        {
+            view.Id = id;       // re-attached: valid candidate again
         }
         view.PositionX = target.X;
         view.PositionY = target.Y;
@@ -103,5 +114,49 @@ public sealed partial class LevelScene
         view.Vec5CX = target.X;
         view.Vec5CY = target.Y;
         view.Vec5CZ = target.Z;
+    }
+
+    /// <summary>
+    /// Publishes the type-0x25 Sky Captain drone into the candidate table with its authored class
+    /// byte (obj +0x18 = the record team, 2 in every shipped mission) and its live +0x5C vector, so
+    /// a class-2 search (CONFT type-8 records with filter value 2, e.g. record 26) can find it. An
+    /// absent or dead drone invalidates the view (id 0, skipped by 8004E80C.c:115).
+    /// </summary>
+    private void SyncArmySkyCaptainCandidate(EnemyWorld world)
+    {
+        if (_skyCaptain is not { Record: { } record, Drone: { } drone } || !_skyCaptain.Visible)
+        {
+            if (_armySkyCaptainView is { } stale) stale.Id = 0;
+            return;
+        }
+        if (_armySkyCaptainView is not { } view)
+        {
+            view = world.NewOwner();
+            _armySkyCaptainView = view;
+            view.Mode16 = (byte)record.Type;
+            view.Type18 = unchecked((byte)_skyCaptain.Team);
+            view.Team14 = unchecked((ushort)_skyCaptain.Team);
+        }
+        view.Id = record.Id;
+        int x = drone.Body.Pos[0], y = drone.Body.Pos[1], z = drone.Body.Pos[2];
+        view.PositionX = x;
+        view.PositionY = y;
+        view.PositionZ = z;
+        view.Vec5CX = x;
+        view.Vec5CY = y;
+        view.Vec5CZ = z;
+        view.FlagWord24 = drone.Body.Flags24;
+    }
+
+    /// <summary>
+    /// Invalidates candidate views whose player target is no longer registered: func_8004E80C
+    /// skips id &lt;= 0 (8004E80C.c:115), and a cached slot pair fails its id validation
+    /// (80060238.c:236-238, gUpdatePropTick.c:183) once the view's id no longer matches +0xBC.
+    /// </summary>
+    private void InvalidateStaleArmyCandidates()
+    {
+        foreach (var (id, view) in _armyPlayerViews)
+            if (!_playerTargets.ContainsKey(id))
+                view.Id = 0;
     }
 }

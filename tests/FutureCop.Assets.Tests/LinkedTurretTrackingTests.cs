@@ -6,11 +6,16 @@ using Xunit;
 namespace FutureCop.Assets.Tests;
 
 /// <summary>
-/// Todo 58 regression: the linked type-8 turret of a shipped CONFT definition tracks its assigned
-/// target through the real production tick (message 6 -> SpawnedCsacUnit.StepRetailMover ->
-/// LinkedTurretPlacement.Tick -> LevelScene.FillUnitBasis/Render) and the per-tick turret basis
-/// agrees with values derived independently from the PS1 source (gUpdatePropTick.c:181-291,
-/// gInitObjectFromDef.c:357-397, gBuildRotationMatrix.c, func_80010750/func_80010234).
+/// Todo 58 regression: the linked type-8 turret of a shipped CONFT definition acquires its target
+/// through the real retail path - the obj +0xA0 attack slot initialized from the tACT descriptor at
+/// +0x24 (asm 0x8002CA44-0x8002CA4C) and stepped before steering on every message 6
+/// (asm 0x8002CC84-0x8002CC94), whose acquisition writes the target pair at slot +0x18/+0x1C =
+/// obj +0xB8/+0xBC (asm 0x80060208/0x80060214) - and then turns towards that live target over
+/// multiple ticks (SpawnedCsacUnit.StepRetailMover -> LinkedTurretPlacement.Tick ->
+/// LevelScene.FillUnitBasis/Render). The per-tick turret basis agrees with values derived
+/// independently from the PS1 source (gUpdatePropTick.c:181-291, gInitObjectFromDef.c:357-397,
+/// gBuildRotationMatrix.c, func_80010750/func_80010234). The test never assigns Target/TargetId
+/// itself; the pair is only ever written by EnemyAttackScheduler.
 /// </summary>
 public class LinkedTurretTrackingTests
 {
@@ -29,14 +34,23 @@ public class LinkedTurretTrackingTests
     private static SpawnedCsacUnit Unit(CsacUnitSpawner spawner, int recordId) =>
         Assert.Single(spawner.SpawnedUnits.Where(u => u.RecordId == recordId));
 
+    /// <summary>Reads the acquired pair exactly as the turret tick validated it this frame.</summary>
+    private static (bool Valid, int X, int Y, int Z) AcquiredTarget(LinkedTurretPlacement linked)
+    {
+        var t = linked.Target;
+        bool valid = t is not null && linked.TargetId == t.Id;
+        return (valid, t?.X ?? 0, t?.Y ?? 0, t?.Z ?? 0);
+    }
+
     /// <summary>
-    /// A production scene with the shipped CONFT type-8 definitions 18/21 turns its turret towards
-    /// a valid assigned target over multiple ticks; every per-tick basis matches the independently
-    /// derived PS1 result, the base pose and the attachment translation are unchanged, and the
-    /// rendered frame uses the tracked basis.
+    /// A production scene with the shipped CONFT type-8 definitions 18/21 (class-1 search) and 26
+    /// (class-2 search) acquires a live target through the production tick - the player walker for
+    /// 18/21, the Sky Captain drone for 26 - and turns towards it over multiple ticks; every
+    /// per-tick basis matches the independently derived PS1 result, the base pose and the
+    /// attachment translation are unchanged, and the rendered frame uses the tracked basis.
     /// </summary>
     [ConftFact]
-    public void ConftType8Turret_TracksAssignedTarget_OverMultipleTicks_MatchingPs1()
+    public void ConftType8Turret_AcquiresLiveTargetThroughScheduler_TracksOverMultipleTicks_MatchingPs1()
     {
         var scene = SpawnConftScene(out var spawner, 18, 21, 26);
         var unit = Unit(spawner, 18);
@@ -55,20 +69,31 @@ public class LinkedTurretTrackingTests
         Assert.Equal(3072, linked.Heading);
         Assert.Equal(3072, linked.Yaw);
         Assert.Equal(0, linked.Pitch);
-        var unit21 = Unit(spawner, 21);
-        Assert.Equal(0x19, unit21.LinkedTurret!.PropFlags);
-        Assert.Equal(11, unit21.LinkedTurret!.Speed);
-        Assert.Equal(3072, unit21.LinkedTurret!.Heading);
 
-        // The assigned target (+0xB8/+0xBC): a real spawned entity of the scene world (record 26).
-        var targetUnit = Unit(spawner, 26);
-        Assert.NotEqual(0, targetUnit.RuntimeId);
-        var target = new LinkedTurretTarget(targetUnit.Id, targetUnit.X, targetUnit.Y, targetUnit.Z);
-        linked.Target = target;
-        linked.TargetId = target.Id;
+        // The obj +0xA0 slot was initialized at spawn from the tACT descriptor at +0x24
+        // (asm 0x8002CA44-0x8002CA4C -> func_80060668): key 3, flags 0x4246, mode-3 line-of-sight
+        // search, class filter 4 with value 1 (records 18/21) or 2 (record 26), range 6144.
+        Assert.Equal(3, linked.Slot.Definition!.Key);
+        Assert.Equal(0x4246, linked.Slot.Flags);
+        Assert.Equal(3, linked.Slot.Mode07);
+        Assert.Equal(4, linked.Slot.TargetClass06);
+        Assert.Equal(1, linked.Slot.Value08);
+        Assert.Equal(6144, linked.Slot.Range0A);
+        Assert.Null(linked.Target); // the spawn cleared the +0xB8/+0xBC pair (asm 0x80060774/78)
+        Assert.Equal(0, linked.TargetId);
+        var unit21 = Unit(spawner, 21);
+        var linked21 = Assert.IsType<LinkedTurretPlacement>(unit21.LinkedTurret);
+        Assert.Equal(0x19, linked21.PropFlags);
+        Assert.Equal(11, linked21.Speed);
+        Assert.Equal(3072, linked21.Heading);
+        Assert.Equal(1, linked21.Slot.Value08);
+        var unit26 = Unit(spawner, 26);
+        var linked26 = Assert.IsType<LinkedTurretPlacement>(unit26.LinkedTurret);
+        Assert.Equal(2, linked26.Slot.Value08); // CONFT record 26 searches class 2
+        Assert.Equal(1024, linked26.Heading);
 
         // Independent PS1 reference state: attachment translation, frame-0 vertex of the turret
-        // model (model 20, 3DBB frame 0 = obj +0x5C source), authored heading and speed.
+        // model (3DBB frame 0 = obj +0x5C source), authored heading and speed.
         var attachment = (linked.TurretPose.Tx, linked.TurretPose.Ty, linked.TurretPose.Tz);
         var frame = scene.ModelById(record.Model())!.FrameBounds[0];
         Assert.True(frame.Length >= 3);
@@ -82,21 +107,51 @@ public class LinkedTurretTrackingTests
         var basePose = linked.BasePose;
         int baseW = linked.BasePose.W.Length;
 
+        // A live class-1 candidate inside the acquisition range (6144<<4): the player walker.
+        // A live class-2 candidate: the Sky Captain drone, pinned next to record 26's turret.
+        var walker = scene.Walker!;
+        var drone = scene.SkyCaptain!.Drone!;
+        Assert.True(scene.SkyCaptain.Visible);
+        int skyId = scene.SkyCaptain.Record!.Id;
+        var attachment26 = (linked26.TurretPose.Tx, linked26.TurretPose.Ty, linked26.TurretPose.Tz);
+        var frame26 = scene.ModelById(unit26.SourceSlot.Record.Model())!.FrameBounds[0];
+        int yaw21 = linked21.Yaw, pitch21 = linked21.Pitch;
+        var pos21 = linked21.ReferenceVertex;
+        var attachment21 = (linked21.TurretPose.Tx, linked21.TurretPose.Ty, linked21.TurretPose.Tz);
+        int yaw26 = linked26.Yaw, pitch26 = linked26.Pitch;
+        var pos26 = linked26.ReferenceVertex;
+        int[] spawnBasis26 = linked26.TurretPose.W.ToArray();
+
         for (int tick = 1; tick <= 12; tick++)
         {
-            // The target is a moving entity: shift it before the frame, like a driving unit.
-            targetUnit.X += 9000 + 137 * tick;
-            targetUnit.Z -= 6100 + 91 * tick;
-            targetUnit.Y += 400 * tick;
-            target.X = targetUnit.X;
-            target.Y = targetUnit.Y;
-            target.Z = targetUnit.Z;
+            // The targets are live entities: shift them before the frame, like a driving player
+            // and a flying drone (the drone's body/strategy positions are pinned next to the
+            // record-26 turret so the class-2 search has it inside the acquisition range).
+            walker.X = (unit.X + unit21.X) / 2 + 20000 + (tick % 5) * 3000 + 137 * tick;
+            walker.Y = unit.Y + 2000 + (tick % 5) * 400;
+            walker.Z = (unit.Z + unit21.Z) / 2 + (tick % 5) * 2000 - 91 * tick;
+            drone.Body.Pos[0] = drone.Body.DC[0] = drone.Drone.Pos[0] = attachment26.Tx + 28000 + 500 * tick;
+            drone.Body.Pos[1] = drone.Body.DC[1] = drone.Drone.Pos[1] = attachment26.Ty + 3000 + 100 * tick;
+            drone.Body.Pos[2] = drone.Body.DC[2] = drone.Drone.Pos[2] = attachment26.Tz + 19000 - 700 * tick;
 
             scene.AdvanceSkyCaptain(RetailClock.LocomotionTicks); // one message-6 tick, dt = 8
 
+            // The acquisition wrote the +0xB8/+0xBC pair through the scheduler (asm 0x80060208/14):
+            // 18/21 found the player entity, 26 found the class-2 Sky Captain.
+            var (valid18, tx18, ty18, tz18) = AcquiredTarget(linked);
+            Assert.True(valid18, $"tick {tick}: no class-1 target");
+            Assert.Equal(scene.Actor.Id, linked.Target!.Id);
+            Assert.Equal(linked.Target!.Id, linked.TargetId);
+            var (valid26, tx26, ty26, tz26) = AcquiredTarget(linked26);
+            Assert.True(valid26, $"tick {tick}: no class-2 target (target={linked26.Target?.Id} tid={linked26.TargetId})");
+            Assert.Equal(skyId, linked26.Target!.Id);
+            Assert.Equal(skyId, linked26.TargetId);
+            Assert.Equal(2, linked26.Slot.Target18!.Type18);
+            Assert.True(AcquiredTarget(linked21).Valid, $"tick {tick}: 21 no target");
+
             int[] expected = Ps1.Tick(RetailClock.LocomotionTicks, ref yaw, ref pitch,
                 linked.Heading, linked.Speed, ref pos, attachment,
-                frame[0], frame[1], frame[2], targetValid: true, target.X, target.Y, target.Z);
+                frame[0], frame[1], frame[2], valid18, tx18, ty18, tz18);
 
             // The production basis (what LevelScene.FillUnitBasis hands to the GTE) matches PS1.
             Assert.Equal(expected, LevelScene.UnitBasisOf(unit));
@@ -110,6 +165,22 @@ public class LinkedTurretTrackingTests
             Assert.Equal((basePose.Tx, basePose.Ty, basePose.Tz),
                 (linked.BasePose.Tx, linked.BasePose.Ty, linked.BasePose.Tz));
             Assert.Equal(baseW, linked.BasePose.W.Length);
+
+            // Records 21 and 26 track their own acquired targets the same way.
+            var (v21, x21, y21, z21) = AcquiredTarget(linked21);
+            int[] expected21 = Ps1.Tick(RetailClock.LocomotionTicks, ref yaw21, ref pitch21,
+                linked21.Heading, linked21.Speed, ref pos21, attachment21,
+                frame[0], frame[1], frame[2], v21, x21, y21, z21);
+            Assert.Equal(expected21, LevelScene.UnitBasisOf(unit21));
+            Assert.Equal((yaw21, pitch21), (linked21.Yaw, linked21.Pitch));
+            Assert.Equal(attachment21, (linked21.TurretPose.Tx, linked21.TurretPose.Ty, linked21.TurretPose.Tz));
+
+            int[] expected26 = Ps1.Tick(RetailClock.LocomotionTicks, ref yaw26, ref pitch26,
+                linked26.Heading, linked26.Speed, ref pos26, attachment26,
+                frame26[0], frame26[1], frame26[2], valid26, tx26, ty26, tz26);
+            Assert.Equal(expected26, LevelScene.UnitBasisOf(unit26));
+            Assert.Equal((yaw26, pitch26), (linked26.Yaw, linked26.Pitch));
+            Assert.Equal(attachment26, (linked26.TurretPose.Tx, linked26.TurretPose.Ty, linked26.TurretPose.Tz));
         }
 
         // The render path consumes the tracked basis: anchor the camera at the turret and draw a
@@ -123,18 +194,21 @@ public class LinkedTurretTrackingTests
         Assert.Equal(Ps1.Rotation(yaw, pitch, 0), LevelScene.UnitBasisOf(unit));
 
         // Red guard: the turret really left the authored spawn basis (a frozen turret fails here
-        // and in every Assert.Equal(expected, ...) above).
+        // and in every Assert.Equal(expected, ...) above, and a broken acquisition fails the
+        // Assert.True(valid18/valid26) above).
         Assert.NotEqual(spawnBasis, LevelScene.UnitBasisOf(unit));
+        Assert.NotEqual(spawnBasis26, LevelScene.UnitBasisOf(unit26));
     }
 
     /// <summary>
-    /// An absent target keeps the authored heading, and a stale cached id (target id no longer
-    /// matching +0xBC) steps the turret back to the authored heading, per tick like on PS1.
+    /// An absent target keeps the authored heading, and a target that leaves the acquisition range
+    /// is dropped by the scheduler's cached-target validation (80060238.c:240-243), so the tick
+    /// steps the turret back to the authored heading, per tick like on PS1.
     /// </summary>
     [ConftFact]
     public void ConftType8Turret_AbsentOrStaleTarget_ReturnsToAuthoredHeading()
     {
-        var scene = SpawnConftScene(out var spawner, 21, 26);
+        var scene = SpawnConftScene(out var spawner, 21);
         var unit = Unit(spawner, 21);
         var linked = Assert.IsType<LinkedTurretPlacement>(unit.LinkedTurret);
         var record = unit.SourceSlot.Record;
@@ -143,11 +217,16 @@ public class LinkedTurretTrackingTests
         int[] spawnBasis = linked.TurretPose.W.ToArray();
         int yaw = linked.Yaw, pitch = linked.Pitch;
         var pos = linked.ReferenceVertex;
+        var walker = scene.Walker!;
 
-        // Absent target: gUpdatePropTick.c:232-233 fallback on every tick.
-        for (int tick = 0; tick < 4; tick++)
+        // Absent target from spawn: the pair is clear and the walker is far outside the
+        // 6144<<4 range, so gUpdatePropTick.c:232-233 fallback runs on every tick.
+        Assert.Null(linked.Target);
+        Assert.Equal(0, linked.TargetId);
+        for (int tick = 0; tick < 2; tick++)
         {
             scene.AdvanceSkyCaptain(RetailClock.LocomotionTicks);
+            Assert.Null(linked.Target);
             int[] expected = Ps1.Tick(RetailClock.LocomotionTicks, ref yaw, ref pitch,
                 linked.Heading, linked.Speed, ref pos, attachment, frame[0], frame[1], frame[2],
                 targetValid: false, 0, 0, 0);
@@ -155,40 +234,66 @@ public class LinkedTurretTrackingTests
         }
         Assert.Equal(spawnBasis, LevelScene.UnitBasisOf(unit));
 
-        // Assign a valid target far off the authored heading and let the turret turn away.
-        var targetUnit = Unit(spawner, 26);
-        var target = new LinkedTurretTarget(targetUnit.Id, targetUnit.X, targetUnit.Y, targetUnit.Z);
-        linked.Target = target;
-        linked.TargetId = target.Id;
+        // A live class-1 target inside the range: the player walker drives past the turret and the
+        // scheduler acquires it (the retry reload is (32<<12)/218 = 601 frames of 8, so the
+        // re-search after the empty first one lands within 90 ticks), so the turret turns away
+        // from the authored heading.
+        bool acquired = false;
+        for (int tick = 0; tick < 100 && !acquired; tick++)
+        {
+            // An offset with a clear line of sight from the record-21 turret.
+            walker.X = unit.X + 15000 + (tick % 5) * 1000;
+            walker.Y = unit.Y + 2500 + (tick % 5) * 300;
+            walker.Z = unit.Z + 5000 - (tick % 5) * 1500;
+            scene.AdvanceSkyCaptain(RetailClock.LocomotionTicks);
+            var (valid, tx, ty, tz) = AcquiredTarget(linked);
+            if (valid)
+            {
+                acquired = true;
+                Assert.Equal(scene.Actor.Id, linked.Target!.Id);
+            }
+            int[] expected = Ps1.Tick(RetailClock.LocomotionTicks, ref yaw, ref pitch,
+                linked.Heading, linked.Speed, ref pos, attachment, frame[0], frame[1], frame[2],
+                valid, tx, ty, tz);
+            Assert.Equal(expected, LevelScene.UnitBasisOf(unit));
+        }
+        Assert.True(acquired, "the scheduler never acquired the in-range walker (800600E8)");
         for (int tick = 0; tick < 8; tick++)
         {
+            walker.X = unit.X + 18000 + (tick % 5) * 1000;
+            walker.Y = unit.Y + 2900 + (tick % 5) * 300;
+            walker.Z = unit.Z + 3500 - (tick % 5) * 1500;
             scene.AdvanceSkyCaptain(RetailClock.LocomotionTicks);
-            Ps1.Tick(RetailClock.LocomotionTicks, ref yaw, ref pitch, linked.Heading, linked.Speed,
-                ref pos, attachment, frame[0], frame[1], frame[2],
-                targetValid: true, target.X, target.Y, target.Z);
+            var (valid, tx, ty, tz) = AcquiredTarget(linked);
+            Assert.True(valid);
+            int[] expected = Ps1.Tick(RetailClock.LocomotionTicks, ref yaw, ref pitch,
+                linked.Heading, linked.Speed, ref pos, attachment, frame[0], frame[1], frame[2],
+                valid, tx, ty, tz);
+            Assert.Equal(expected, LevelScene.UnitBasisOf(unit));
         }
         Assert.Equal(Ps1.Rotation(yaw, pitch, 0), LevelScene.UnitBasisOf(unit));
         Assert.NotEqual(spawnBasis, LevelScene.UnitBasisOf(unit));
 
-        // Stale id: +0xBC no longer equals target->id, so the tick falls back (gUpdatePropTick.c:183)
-        // and steps back towards the authored heading until it is reached.
-        linked.TargetId = target.Id + 1;
-        for (int tick = 0; tick < 40; tick++)
+        // Stale target: the walker leaves the acquisition range; the scheduler's cached-target
+        // validation (80060238.c:240-243) clears +0xB8/+0xBC and the tick falls back
+        // (gUpdatePropTick.c:183, :232-233) until the authored heading is reached again.
+        walker.X = unit.X + 300000;
+        walker.Z = unit.Z + 250000;
+        bool cleared = false;
+        for (int tick = 0; tick < 90; tick++)
         {
             scene.AdvanceSkyCaptain(RetailClock.LocomotionTicks);
+            var (valid, tx, ty, tz) = AcquiredTarget(linked);
+            if (linked.Target is null) cleared = true;
             int[] expected = Ps1.Tick(RetailClock.LocomotionTicks, ref yaw, ref pitch,
                 linked.Heading, linked.Speed, ref pos, attachment, frame[0], frame[1], frame[2],
-                targetValid: false, 0, 0, 0);
+                valid, tx, ty, tz);
             Assert.Equal(expected, LevelScene.UnitBasisOf(unit));
+            if (cleared && linked.Yaw == (linked.Heading & 0xFFF) && linked.Pitch == 0) break;
         }
+        Assert.True(cleared, "the scheduler never dropped the out-of-range target (80060238.c:240-243)");
         Assert.Equal(linked.Heading & 0xFFF, linked.Yaw);
         Assert.Equal(0, linked.Pitch);
-        Assert.Equal(spawnBasis, LevelScene.UnitBasisOf(unit));
-
-        // A non-null target with a mismatched cached id is stale too (id validity, :183).
-        linked.TargetId = target.Id;
-        linked.Target = new LinkedTurretTarget(target.Id + 5, target.X, target.Y, target.Z);
-        scene.AdvanceSkyCaptain(RetailClock.LocomotionTicks);
         Assert.Equal(spawnBasis, LevelScene.UnitBasisOf(unit));
     }
 
