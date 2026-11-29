@@ -1339,11 +1339,11 @@ public sealed partial class LevelScene
         if (_weapons is not { Shots.Count: > 0 } weapons) return;
         foreach (var shot in weapons.Shots.ToArray())
         {
-            var shotCoord = CollisionCoord.FromFrameBounds(shot.X, shot.Y, shot.Z, shot.Model.FrameBounds);
+            var shotCoord = CollisionCoord.FromModel(shot.X, shot.Y, shot.Z, shot.Model, basis: ShotMotion.FlightBasis(shot.Direction));
             var projectile = new ProjectileContact(Actor.Id, unchecked((short)shot.Definition.ObjWord00),
                 (byte)shot.Definition.ObjWord0E, shot.X, shot.Z, shot.Y,
                 ProjectileBlast.FromDefinition(shot.Definition, shot.Muzzle.X, shot.Muzzle.Y, shot.Muzzle.Z));
-            DeliverShotContact(world, projectile, shotCoord, weapons.ExtraHitTargets);
+            DeliverShotContact(world, projectile, shotCoord, weapons.ExtraHitTargets, BindShotTargetPose);
             // A contact that was spawned into the list touched an entity: the shot left the weapon.
             if (projectile.RuntimeId != 0) weapons.Shots.Remove(shot);
         }
@@ -1360,15 +1360,14 @@ public sealed partial class LevelScene
     /// carry 0x200 (800620D8.c:75; without it no projectile ever hits); the projectile's own message 10
     /// (80036624.c:127-142) only vetoes its owner, its carrier and same-kind projectiles, none of which
     /// is an outpost or child part; the per-cell bucketing of 80062614.c is not modelled because
-    /// 800620D8.c:59 rejects pairs that far apart anyway. The per-part hit test of func_80061CAC is
-    /// stubbed: <see cref="EntityPairCollision.ReachesPartTest"/> reports a hit for the whole
-    /// part, because every Precinct Assault model carries the per-part bit (0x8000000, 8002A5F4.c:133-138).
+    /// 800620D8.c:59 rejects pairs that far apart anyway.
     /// </remarks>
     public static void DeliverShotContact(EntityWorld world, ProjectileContact projectile, CollisionCoord shotCoord)
         => DeliverShotContact(world, projectile, shotCoord, Array.Empty<LiveEntity>());
 
     private static void DeliverShotContact(EntityWorld world, ProjectileContact projectile, CollisionCoord shotCoord,
-        IReadOnlyList<LiveEntity> extraHitTargets)
+        IReadOnlyList<LiveEntity> extraHitTargets,
+        Func<LiveEntity, CollisionCoord, CollisionCoord>? bindTargetPose = null)
     {
         // The Sky Captain keeps its target block through rearm and has no runtime id in the port.
         // Apply the same pair and message checks, but only require an id for world entries.
@@ -1381,6 +1380,9 @@ public sealed partial class LevelScene
             if ((entity.Flags & LiveEntity.PairGateFlag) != 0 && entity.HandleMessage(10, world, projectile) == 0)
                 continue;
             if (!EntityPairCollision.ReachesPartTest(coord, shotCoord)) continue;
+            var targetCoord = bindTargetPose?.Invoke(entity, coord) ?? coord;
+            // The current damage handlers consume the other entity, not the mask's halfwords.
+            if (EntityPairCollision.PartHitMask(targetCoord, shotCoord) == 0) continue;
             if (!spawned && projectile.RuntimeId == 0)
             {
                 world.Spawn(projectile);

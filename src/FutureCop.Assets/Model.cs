@@ -82,6 +82,13 @@ public sealed class Model
     public List<AnimationClip> AnimationClips { get; } = new();
     /// <summary>3DBB per-frame s16 records used by func_800518A8, in model units.</summary>
     public List<short[]> FrameBounds { get; } = new();
+    /// <summary>3DBB chunk index, used as the relocated count of collision box groups.</summary>
+    public int CollisionPartCount { get; internal set; }
+    /// <summary>Bit 27 of model +0x0C enables part tests (func_80061CAC).</summary>
+    public bool UsesCollisionParts => (Flags & 0x08000000) != 0;
+    /// <summary>Byte stride between parts; relocation writes the low 16 flag bits times 16.</summary>
+    public int CollisionPartStride => (int)(Flags & 0xFFFF) << 4;
+
     public int HierarchyEntries { get; set; }
     public List<string> ChunkTags { get; } = new();
 }

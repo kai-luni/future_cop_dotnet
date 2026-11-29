@@ -59,7 +59,8 @@ public sealed class SkyCaptainProjectileTests
         Assert.Equal(0, definition.DamageWord); // No blast: only projectile/body contact can hurt it.
         for (int i = 0; i < 40; i++)
         {
-            AimAndAdvance(scene, target, WeaponInput.SecondaryMask);
+            // The smaller 3DBB part sits above the earlier coarse-only aim line.
+            AimAndAdvance(scene, target, WeaponInput.SecondaryMask, muzzleHeight: 0x1C00);
             Assert.Empty(weapons.Beams);
         }
 
@@ -78,14 +79,14 @@ public sealed class SkyCaptainProjectileTests
         return scene;
     }
 
-    private static void AimAndAdvance(LevelScene scene, SkyCaptainTarget target, uint trigger)
+    private static void AimAndAdvance(LevelScene scene, SkyCaptainTarget target, uint trigger, int muzzleHeight = 0x2400)
     {
         // Keep the walker at flight height just behind the Captain's moving collision center so the
         // case exercises flight and contact, independently of terrain navigation or aim assist.
         var coord = target.Coord!.Value;
         var walker = scene.Walker!;
         walker.X = coord.X - 0xE000;
-        walker.Y = coord.Y - 0x2400; // The arm muzzles sit above the walker's origin.
+        walker.Y = coord.Y - muzzleHeight; // The arm muzzles sit above the walker's origin.
         walker.Z = coord.Z;
         walker.Angle = 0x400; // +X, approaching from inside the map's walker bounds.
         walker.AxisY = walker.AxisZ = walker.VelocityY = 0;
