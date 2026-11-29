@@ -233,7 +233,9 @@ public sealed class MisFile
                             BinaryPrimitives.ReadInt16LittleEndian(span.Slice(i + 4))));
                     break;
                 case "3DBB":
-                    // func_80012E48 keeps chunk + 8; func_800518A8 reads records at pointer + 8.
+                    // Relocation keeps chunk +8 (count) and overwrites +12 (stride).
+                    // From +16 the 16-byte records are grouped by part, then by frame.
+                    model.CollisionPartCount = chunk.Index;
                     for (int i = 4; i + 16 <= span.Length; i += 16)
                     {
                         var bound = new short[8];

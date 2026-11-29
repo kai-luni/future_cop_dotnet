@@ -55,17 +55,16 @@ public class LevelSceneGapTests
         int perHit = shot.Definition.ObjWord00;
         Assert.Equal(25, perHit);
 
-        // The trigger aims along the walker's facing axis from a muzzle that misses the outpost's centre
-        // by 0x7F0 in x (inside the 8912+1504 radius sum, 800620D8.c:58), but the level's 0x14000 step
-        // is longer than that reach and jumps over it. The flight is therefore continued with the
-        // shot's own integrator to the outpost's centre line 0x2000 short of it - the position a
-        // slower frame lands on - and the scene's own frame then delivers it.
+        // Sample the existing projectile inside the main model's box, on the far Z side
+        // of the linked child box. The old sample only entered the coarse radius.
         var outpostCoord = outpost.Coord!.Value;
-        shot.Position[0] = outpostCoord.X;
-        shot.Position[1] = outpostCoord.Y;
-        shot.Position[2] = outpostCoord.Z - 0x2000;
-        Assert.True(EntityPairCollision.ReachesPartTest(outpostCoord,
-            CollisionCoord.FromFrameBounds(shot.X, shot.Y, shot.Z, shot.Model.FrameBounds)));
+        var box = scene.ModelById(outpost.ModelId)!.FrameBounds[0];
+        shot.Position[0] = outpostCoord.X + (box[0] << 4);
+        shot.Position[1] = outpostCoord.Y + (box[1] << 4);
+        shot.Position[2] = outpostCoord.Z + ((box[2] + box[5] / 2) << 4);
+        var shotCoord = CollisionCoord.FromFrameBounds(shot.X, shot.Y, shot.Z, shot.Model.FrameBounds);
+        Assert.True(EntityPairCollision.ReachesPartTest(outpostCoord, shotCoord),
+            $"Expected model boxes to reach narrow phase: {outpostCoord} vs {shotCoord}.");
 
         // AdvanceWalker is the only path that runs DeliverShotContacts: cull (:178), pair loop (:191),
         // then the removal under test. The contact frame drains the list and lands one contact word;
