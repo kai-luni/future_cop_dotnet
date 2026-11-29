@@ -1,6 +1,7 @@
 using System.Buffers.Binary;
 using System.Security.Cryptography;
 using FcMainMenu;
+using FutureCop.Game;
 using FutureCop.Game.Mech;
 using FutureCop.View;
 using Xunit;
@@ -10,33 +11,23 @@ namespace FutureCop.Assets.Tests;
 /// <summary>
 /// Pixel-level regression tests for <see cref="LevelScene.Rgb"/> and its software triangle
 /// rasterizer (<see cref="LevelScene.Tri"/> / <see cref="LevelScene.FlatFace"/>), plus scratch
-/// projection bounds (<see cref="LevelScene.QueueModel"/>). Golden SHA-256 digests were recorded
-/// on the pre-optimization baseline commit (<c>c574c46</c>).
+/// projection bounds (<see cref="LevelScene.QueueModel"/>). The SHA-256 digests pin the default
+/// render at spawn and after a deterministic 120-frame replay.
 ///
-/// The digests of zone 0 frame 0, zone 3 frame 0 and zone 3 frame 120 were re-recorded when the model
-/// path started honouring the retail semi-transparency bit (<c>func_80015F38:73</c>, tpage ABR bits
-/// 5..6), which blends the player mech's semi parts: 14 changed pixels in an 8x5 box on zone 0, 83
-/// pixels in a 21x20 box on zone 3 frame 0 and 77 pixels in two clusters (75 + 2) around the screen
-/// centre on zone 3 frame 120. Zone 0 frame 120 is unchanged.
+/// The diagnostic switches isolate the parent baselines. With the two todo-50 render passes
+/// (type-0x60 scene props and type-11 signs) hidden, CONFT reproduces PR #27; the trigger overlay
+/// stays off. Those passes change 2,076 CONFT pixels at spawn and 8,886 at frame 120, and no OVMP
+/// pixels in this replay. The independent pad-sign probe checks the signs in close-up.
 ///
-/// The attribution is reproducible instead of asserted: <see cref="LevelScene.SemiBlendDisabled"/>
-/// switches the ABR blend of <see cref="LevelScene.Tri"/> off, and
-/// <see cref="WithoutTheSemiBlendTheSameReplayReproducesThePreBlendDigests"/> replays exactly the
-/// frames below with that switch set and expects the pre-blend digests of <c>aa1d386</c> - the commit
-/// before the blend landed. Same input, same code, only the blend differs, so a digest change in these
-/// frames is the blend's and nothing else's (in particular the unit-heading branches of todo 38 paint
-/// no pixel here: they stay active in that probe). To re-derive the values by hand, set
-/// <see cref="LevelScene.SemiBlendDisabled"/> after the level is opened and hash the same two frames.
+/// Freezing the 3DTA texture flipbooks instead reproduces the integration baselines: frame 0
+/// is unchanged, while at frame 120 the mech light bar changes 10 pixels in CONFT at (151,104)
+/// through (155,106), and 35 in OVMP at (156,105) through (164,113). The light submodel swaps two
+/// 3DTL UV pairs every 35 and 60 retail ticks (func_800136C8:155-172, func_80012E48:66-73).
 ///
-/// Zone 0 frame 120 and zone 3 frame 120 were re-recorded once more when the player mech's texture
-/// flipbooks started stepping (todo 46): the light submodel owns two 3DTA entries that swap the UV
-/// words of two 3DTL records every 35 and 60 retail ticks (func_800136C8:155-172,
-/// func_80012E48:66-73), so the frame that is drawn after 120 frames of play samples other texels
-/// than before (<see cref="LevelScene.TextureAnimationsDisabled"/> freezes them, the attribution test
-/// uses that to stay independent of the flipbooks). Frame 0 is unaffected because it is drawn before
-/// the first <see cref="LevelScene.AdvanceSoloFrame"/>: with the flipbooks frozen the replay still
-/// reproduces the previous hashes, and the delta is 10 pixels in a 5x3 box at (151,104) on zone 0 and
-/// 35 pixels in a 9x9 box at (156,105) on zone 3, the mech light bar at the screen centre.
+/// With flipbooks frozen, switching off ABR blending pins its independent contribution
+/// (func_80015F38:73, tpage bits 5..6). Without the todo-50 passes, the original CONFT blend delta
+/// is 14 pixels in an 8x5 box at spawn and none at frame 120. In OVMP it is 83 at spawn and 77
+/// at frame 120. The unit-heading and other simulation changes stay active in all probes.
 /// </summary>
 public class LevelSceneRasterGoldenTests
 {
@@ -138,8 +129,8 @@ public class LevelSceneRasterGoldenTests
 
     [ConftTheory]
     [InlineData(0, "CONFT.MIS",
-        "C8ACDF087AFC8E7F674E6155004BB027C5D9696D30436D41C79661A2449AB324",
-        "EF5C92CE8894BE11BFF47FD4140B09DF7958700F640AB0FFBBF13CCE412B2F56")]
+        "F4739454351EBE74C559CECC88884C15B689243261B0D94A915BC4B0B8CCE44A",
+        "9163159AD765C69222BEA94EED9BC0E1C71DBE7A2693E0E5EAF094CA9598FCC2")]
     [InlineData(3, "OVMP.MIS",
         "3BEA86CE03C1647E58FE0D5CA9758527D1A39342BDD33584548B97A62FA7B067",
         "3399E32F743DC92A036D353F7DBDD3244A053990594A45585B2981DB1ECBD313")]
@@ -157,22 +148,41 @@ public class LevelSceneRasterGoldenTests
         string frameNHash = Sha256Hex(level.Rgb);
 
         Assert.Equal(expectedFrame0Hash, frame0Hash);
-        Assert.Equal(expectedFrameNHash, frameNHash);
+        Assert.True(expectedFrameNHash == frameNHash, $"Frame 120: expected {expectedFrameNHash}, got {frameNHash}");
     }
 
     /// <summary>
-    /// Attribution probe for the three re-recorded digests: the same open and the same 120-frame play
-    /// input, with only the semi-transparency blend of <see cref="LevelScene.Tri"/> switched off. The
-    /// expected values are the digests of <c>aa1d386</c>, the commit before the blend landed; zone 0
-    /// frame 120 is the same in both runs. Because every other stage (terrain, mech, unit heading,
-    /// sorting, projection) is untouched by the switch, this pins the whole digest delta on the blend.
-    /// <see cref="LevelScene.TextureAnimationsDisabled"/> holds the 3DTA flipbooks on their on-disc
-    /// frame, exactly as they were before they landed, so the same values stay reproducible.
+    /// Disabling just the flipbooks reproduces the integration parent's default frames.
     /// </summary>
     [ConftTheory]
     [InlineData(0, "CONFT.MIS",
-        "D756CAE99866A944B67649D9DB0F61DA0AE591A0E967AFFEA8BBFC450ECE0452",
-        "4A9D690FDFE8E795ADD89CC1AB591C8AB2BF29FEC848BD93C777A55C25466982")]
+        "F4739454351EBE74C559CECC88884C15B689243261B0D94A915BC4B0B8CCE44A",
+        "DA0C43D8583D5C42816707C170B44AA3821AFFCB17F436D6B7E39C3A08C9F840")]
+    [InlineData(3, "OVMP.MIS",
+        "3BEA86CE03C1647E58FE0D5CA9758527D1A39342BDD33584548B97A62FA7B067",
+        "87277EF36724F75044F1190037F3F8EE8840D1EDA489AE61FD4E3B71D2F19175")]
+    public void WithoutTextureAnimationsTheSameReplayReproducesTheIntegrationDigests(
+        int zone, string expectedMission, string expectedFrame0Hash, string expectedFrameNHash)
+    {
+        var (flow, level) = OpenLevel(zone, expectedMission);
+        level.TextureAnimationsDisabled = true;
+
+        level.Render(flow.Camera);
+        Assert.Equal(expectedFrame0Hash, Sha256Hex(level.Rgb));
+
+        Replay(flow);
+        level.Render(flow.Camera);
+        Assert.Equal(expectedFrameNHash, Sha256Hex(level.Rgb));
+    }
+
+    /// <summary>
+    /// With flipbooks held on their on-disc frame, disabling ABR blending reproduces the
+    /// integration parent's blend-off hashes, including the pre-blend OVMP hashes of aa1d386.
+    /// </summary>
+    [ConftTheory]
+    [InlineData(0, "CONFT.MIS",
+        "52B29872CC95AA27A3E51A38FEEC91B333CF0CF921ABCFE5241569614B065342",
+        "A8C482EC01C910E990DBAB8A405113A7E58DCD5B7E638C741F1B11913C25A7CC")]
     [InlineData(3, "OVMP.MIS",
         "0F27FE1D8D70AE6BAC3E48BFB7DC2837495F8E9F6EFD90AFDE25F8656EFF36E6",
         "3663C781D115AB48AB4A01EBB85A0CF9483466A3B0C01723DB45243DC969FA86")]
@@ -188,7 +198,75 @@ public class LevelSceneRasterGoldenTests
 
         Replay(flow);
         level.Render(flow.Camera);
+        string frameNHash = Sha256Hex(level.Rgb);
+        Assert.True(expectedFrameNHash == frameNHash, $"Frame 120: expected {expectedFrameNHash}, got {frameNHash}");
+    }
+
+    /// <summary>
+    /// With neither todo-50 pass drawn, CONFT reproduces PR #27, or the pre-flipbook baseline
+    /// with animations also disabled. The separate blend check keeps the pre-blend hashes pinned.
+    /// </summary>
+    [ConftTheory]
+    [InlineData(false, "EF5C92CE8894BE11BFF47FD4140B09DF7958700F640AB0FFBBF13CCE412B2F56")]
+    [InlineData(true, "4A9D690FDFE8E795ADD89CC1AB591C8AB2BF29FEC848BD93C777A55C25466982")]
+    public void WithoutTheScenePropsAndTerrainSignsTheConftFrameIsThePreTodo50Frame(
+        bool freezeFlipbooks, string expectedFrameNHash)
+    {
+        var (flow, level) = OpenLevel(0, "CONFT.MIS");
+        Assert.Equal(89, level.ObjectRegistry.SceneProps.Count);
+        level.ScenePropsDisabled = true;
+        level.TerrainSignsDisabled = true;
+        level.TextureAnimationsDisabled = freezeFlipbooks;
+
+        level.Render(flow.Camera);
+        Assert.Equal(0, level.ScenePropPrimitives);
+        Assert.Equal(0, level.VisibleSceneProps);
+        Assert.Equal(0, level.PadMarkerLines);
+        Assert.Equal("C8ACDF087AFC8E7F674E6155004BB027C5D9696D30436D41C79661A2449AB324",
+            Sha256Hex(level.Rgb));
+
+        level.SemiBlendDisabled = true;
+        level.Render(flow.Camera);
+        Assert.Equal("D756CAE99866A944B67649D9DB0F61DA0AE591A0E967AFFEA8BBFC450ECE0452",
+            Sha256Hex(level.Rgb));
+
+        Replay(flow);
+        level.Render(flow.Camera);
         Assert.Equal(expectedFrameNHash, Sha256Hex(level.Rgb));
+
+        // With both passes hidden, the blend changes no pixel at frame 120, regardless of
+        // whether the flipbooks advanced.
+        level.SemiBlendDisabled = false;
+        level.Render(flow.Camera);
+        Assert.Equal(expectedFrameNHash, Sha256Hex(level.Rgb));
+    }
+
+    [ConftTheory]
+    [InlineData(10, 40, 90.0, 164, 82, 198, 139)] // Home-base aircraft sign.
+    [InlineData(11, 41, 0.0, 75, 87, 140, 144)] // Home-base tank sign.
+    [InlineData(147, 29, 0.0, 92, 53, 150, 140)] // Neutral outpost claim sign.
+    public void RetailPadSignsContributePixelsWithoutTheTriggerOverlay(
+        int id, int modelId, double yaw, int left, int top, int right, int bottom)
+    {
+        var (_, level) = OpenLevel(0, "CONFT.MIS");
+        var record = Assert.Single(MissionEntities.Load(new MisFile(level.MissionPath)),
+            r => r.Container == EntityContainer.Cact && r.Type == 11 && r.Id == id);
+        Assert.Equal(modelId, record.Model());
+
+        int y = LevelGround.Height(level.Map, record.X, 0x100000, record.Z, out _);
+        level.AttachWalker(new MechBody { X = record.X + 0x1600, Y = y, Z = record.Z - 0x1000, Form = 0 });
+        var camera = new LevelCamera(yaw, 20.0, 0x1200);
+        level.Render(camera);
+        Assert.Equal(0, level.PadMarkerLines);
+        byte[] withSigns = (byte[])level.Rgb.Clone();
+
+        level.TerrainSignsDisabled = true;
+        level.Render(camera);
+        int changed = 0;
+        for (int py = top; py < bottom; py++)
+            for (int px = left; px < right; px++)
+                if (Pixel(level.Rgb, px, py) != Pixel(withSigns, px, py)) changed++;
+        Assert.True(changed > 1000, $"Sign {id} changed only {changed} pixels in its view");
     }
 
     [ConftFact]
