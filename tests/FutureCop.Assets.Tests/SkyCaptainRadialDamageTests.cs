@@ -1,4 +1,6 @@
+using FutureCop.Assets;
 using FutureCop.Game;
+using FutureCop.Game.Mech;
 using FutureCop.View;
 using Xunit;
 
@@ -13,6 +15,12 @@ namespace FutureCop.Assets.Tests;
 /// <see cref="EntityWorld.ExtraRadialRecipients"/> (wired once by <c>LevelScene</c> when the drone
 /// joins the world), and the drone's message-9 arm of 800357C0.c:163-170 latches the player source
 /// onto gGameSession +0xE0 = 5.
+/// <para>
+/// The inside/outside regression drives a real gameplay impact instead of sending message 4 by
+/// hand: <see cref="DriveRealImpact"/> flies a retail registry projectile through
+/// <see cref="LevelScene.AdvanceSoloFrame"/>, whose shot update, pair-collision pass, message 11 and
+/// deferred-update message 4 run the same chain retail runs (800271A4.c:182-200).
+/// </para>
 /// </summary>
 public sealed class SkyCaptainRadialDamageTests
 {
@@ -22,7 +30,15 @@ public sealed class SkyCaptainRadialDamageTests
     // 0x7000 from the drone: inside the 0x8000 blast, outside the direct-contact volume
     // (coord radius 10736 + the 0x4000 pair slack of 800620D8.c:59 needs >= 0x6A30).
     private const int InsideDistance = 0x7000;
-    private const int CutoffDistance = Radius; // :168 skips at and beyond the radius
+
+    // The retail projectile the gameplay impact fires: CONFT registry slot 0x22, half B. Its def
+    // +0x0E (DamageWord) 4096 makes the message-4 blast radius (4096 << 4) = 0x10000, its def +0x0C
+    // (ObjWord00) 1000 is the +0x1A strength, and its arc word 4096 gives a 0x10000 leash, so the
+    // shot is still alive on the frame its single 0x10000 retail tick lands on the impact point.
+    private const byte GameplaySlotId = 0x22;
+    private const int GameplayStrength = 1000; // def + 0x0C -> projectile +0x1A
+    private const int GameplayRadius = 0x10000; // def + 0x0E << 4 -> blast radius
+    private const int FlightStep = 0x10000;   // StepWord: one retail tick covers the whole flight
 
     private static (LevelScene Scene, EntityWorld World, SkyCaptainTarget Captain, Func<int> Nines) LoadScene()
     {
@@ -46,6 +62,90 @@ public sealed class SkyCaptainRadialDamageTests
             new ProjectileBlast(RadiusWord, 0, false, 0, 0, 0));
         world.Spawn(projectile);
         return projectile;
+    }
+
+    /// <summary>What one real gameplay impact produced: the spawned projectile, the decoy it hit, the shot and the blast distance to the drone.</summary>
+    private sealed record GameplayImpact(ProjectileContact Projectile, BlastProbe Decoy, Shot Shot, int Distance);
+
+    /// <summary>
+    /// The retail blasting projectile of the CONFT registry (slot 0x22, half B) and its model, with
+    /// the definition words the flight relies on pinned so a mission change fails loudly.
+    /// </summary>
+    private static (ShotDefinition Definition, Model Model) BlastWeapon(LevelScene scene)
+    {
+        var definition = scene.Weapons!.Registry[GameplaySlotId].HalfB!;
+        Assert.Equal(GameplayRadius >> 4, definition.DamageWord); // def + 0x0E: (4096 << 4) >> 8 = 0x100
+        Assert.Equal(GameplayStrength, definition.ObjWord00);     // def + 0x0C -> +0x1A
+        Assert.Equal(FlightStep, definition.Range);                // arc 4096 -> leash 0x10000
+        Assert.Equal(FlightStep, definition.StepWord);             // speed 4096, no alternate word
+        Assert.Equal(0, definition.AltSpeed);                     // constant speed: the tick lands exactly
+        Assert.Equal(1, definition.Flags);                        // bit 0 of +0xE4 clear: no distance scaling
+        var model = new MisFile(LevelSceneRetirementTests.FindMission()!).Models.First(m => m.Id == definition.ModelId);
+        return (definition, model);
+    }
+
+    /// <summary>
+    /// Fires the registry's blasting projectile at a decoy entity through the scene's own frame
+    /// pipeline - no message is sent by hand. <see cref="LevelScene.AdvanceSoloFrame"/> moves the
+    /// shot (<c>AdvanceShots</c>), its pair-collision pass turns the contact into a spawned
+    /// <see cref="ProjectileContact"/> and delivers message 11 (health -1), and the next frame's
+    /// deferred-update pass (<c>gProcessDeferredEntityUpdates</c>) sends that projectile message 4,
+    /// whose blast (func_80036624:164-174) walks the radial recipients. The impact point is
+    /// <paramref name="impactX"/>/<paramref name="impactZ"/>, one 0x10000 flight step behind the
+    /// shot's start along <paramref name="direction"/>.
+    /// </summary>
+    private static GameplayImpact DriveRealImpact(LevelScene scene, EntityWorld world, SkyCaptainTarget captain,
+        int impactX, int impactZ, int[] direction)
+    {
+        var (definition, model) = BlastWeapon(scene);
+        int y = captain.Coord!.Value.Y;
+        // The decoy stands in for whatever the projectile hits in real play (the port's shot pass
+        // only converts shots that touch an entity). It sits at the impact point and records the
+        // message 9 records of the blast, so the test can prove the blast ran.
+        var decoy = new BlastProbe(999, impactX, impactZ, y, 0x2000, LiveEntity.AlwaysActiveFlag, health: 5000);
+        world.Spawn(decoy);
+        // Pin the drone: the hover mover's speed word +0xF4 drives the per-frame position step
+        // (800324E0 SteerTail), zero freezes the body so the impact geometry stays exact.
+        scene.SkyCaptain!.Drone!.Body.F4 = 0;
+
+        var shot = new Shot(definition, model, impactX - direction[0], y, impactZ - direction[2], 1.0, 90.0,
+            direction: direction, positionDivisor: 1);
+        scene.Weapons!.Shots.Add(shot);
+
+        ProjectileContact? projectile = null;
+        short contactHealth = 0;
+        for (int frame = 0; frame < 12 && projectile is null; frame++)
+        {
+            scene.AdvanceSoloFrame(RetailClock.TicksPerFrame, 1, 0, AnalogPad.Digital);
+            if (world.Units.OfType<ProjectileContact>().FirstOrDefault() is { } found)
+            {
+                projectile = found;
+                contactHealth = found.Health;
+            }
+        }
+        // The impact happened: the pair pass spawned the projectile and message 11 landed on it.
+        Assert.NotNull(projectile);
+        ProjectileContact impact = projectile;
+        Assert.Equal(-1, contactHealth);
+        Assert.Empty(scene.Weapons.Shots);                          // the contact consumed the shot
+        Assert.Equal((impactX, impactZ), (impact.Position.X, impact.Position.Z));
+
+        // The next frame's deferred-update pass sends the projectile message 4: blast, then retire.
+        scene.AdvanceSoloFrame(RetailClock.TicksPerFrame, 1, 0, AnalogPad.Digital);
+        Assert.DoesNotContain(impact, world.Units);                 // message 4 retired it, the sweep freed it
+
+        int distance = EnemyMath.ApproxDistanceXz(
+            new[] { impact.Position.X, impact.Position.Y, impact.Position.Z },
+            new[] { captain.GroundPosition.X, 0, captain.GroundPosition.Z });
+        return new GameplayImpact(impact, decoy, shot, distance);
+    }
+
+    /// <summary>The pair-pass coordinate of a shot at the impact point, as <c>DeliverShotContacts</c> builds it.</summary>
+    private static CollisionCoord ShotCoordAt(GameplayImpact impact)
+    {
+        var p = impact.Projectile.Position;
+        return CollisionCoord.FromModel(p.X, p.Y, p.Z, impact.Shot.Model,
+            basis: ShotMotion.FlightBasis(impact.Shot.Direction));
     }
 
     /// <summary>
@@ -84,19 +184,24 @@ public sealed class SkyCaptainRadialDamageTests
 
         var (dx, dz) = captain.GroundPosition;
         int x = dx + InsideDistance, z = dz;
-        // Outside the drone's direct-contact volume: the pair pass of DeliverShotContact must
-        // reject this geometry, so only the radial pass can reach the drone.
-        var shotCoord = new CollisionCoord(x, 0, z, 0, 0, 0);
-        Assert.False(EntityPairCollision.ReachesPartTest(captain.Coord!.Value, shotCoord));
+        // First, no direct contact: the pair pass of DeliverShotContact must reject this impact
+        // geometry, so only the radial pass of the message-4 blast can reach the drone.
+        var (_, model) = BlastWeapon(scene);
+        var plannedCoord = CollisionCoord.FromModel(x, captain.Coord!.Value.Y, z, model,
+            basis: ShotMotion.FlightBasis(new[] { 0x10000, 0, 0 }));
+        Assert.False(EntityPairCollision.ReachesPartTest(captain.Coord!.Value, plannedCoord));
 
         int before = captain.Health;
-        var projectile = ProjectileAt(world, scene.Actor.Id, x, z);
+        // The real gameplay impact: the scene's own update and collision cause message 4.
+        var impact = DriveRealImpact(scene, world, captain, x, z, new[] { 0x10000, 0, 0 });
 
-        int result = projectile.HandleMessage(4, world, null); // func_80036624 case 4: blast, then retire
+        // The impact occurred where aimed, still outside the direct-contact volume, and the
+        // message-4 blast ran (the decoy at the impact point took its own message 9).
+        Assert.False(EntityPairCollision.ReachesPartTest(captain.Coord!.Value, ShotCoordAt(impact)));
+        Assert.Single(impact.Decoy.AreaHits);
 
-        int expected = Falloff(Strength, Radius, InsideDistance);
+        int expected = Falloff(GameplayStrength, GameplayRadius, impact.Distance);
         Assert.True(expected > 0);
-        Assert.Equal(1, result);
         Assert.Equal(1, nines());                                   // exactly one message 9
         Assert.Equal(before - expected, captain.Health);            // ... of the PS1 falloff amount
         Assert.Equal(captain.Health, scene.SkyCaptain!.Drone!.Body.F1C);
@@ -106,16 +211,45 @@ public sealed class SkyCaptainRadialDamageTests
     public void ProjectileBlastBeyondTheCutoffDealsNoDamage()
     {
         var (scene, world, captain, nines) = LoadScene();
-        var (dx, dz) = captain.GroundPosition;
-        int x = dx + CutoffDistance, z = dz;                        // d == radius: :168 skips
+        Assert.Same(captain, Assert.Single(world.ExtraRadialRecipients));
 
+        var (dx, dz) = captain.GroundPosition;
+        // At and beyond the blast radius the radial walk skips the drone (:168). The impact point
+        // is one flight step further out, approached along +Z so the shot does not start on the
+        // drone itself.
+        int x = dx + GameplayRadius, z = dz;
         int before = captain.Health;
-        var projectile = ProjectileAt(world, scene.Actor.Id, x, z);
-        projectile.HandleMessage(4, world, null);
+        int fe0 = scene.SkyCaptain!.Economy.FE0;
+
+        var impact = DriveRealImpact(scene, world, captain, x, z, new[] { 0, 0, 0x10000 });
+
+        // The impact still occurred and the blast still ran - only the drone is out of reach.
+        Assert.True(impact.Distance >= GameplayRadius);
+        Assert.False(EntityPairCollision.ReachesPartTest(captain.Coord!.Value, ShotCoordAt(impact)));
+        Assert.Single(impact.Decoy.AreaHits);
 
         Assert.Equal(0, nines());
         Assert.Equal(before, captain.Health);
-        Assert.Equal(0, scene.SkyCaptain!.Economy.FE0);             // no message 9, no player latch
+        Assert.Equal(fe0, scene.SkyCaptain!.Economy.FE0);           // no message 9, no player latch
+    }
+
+    [ConftFact]
+    public void OmittingTheRadialRegistrationStarvesTheDroneOfTheSameRealImpact()
+    {
+        var (scene, world, captain, nines) = LoadScene();
+        var (dx, dz) = captain.GroundPosition;
+        int before = captain.Health;
+        int fe0 = scene.SkyCaptain!.Economy.FE0;
+
+        // The intentional omission: without the world's extras the radial walk of the message-4
+        // blast never reaches the drone, so the same real impact must leave it untouched.
+        world.ExtraRadialRecipients.Clear();
+        var impact = DriveRealImpact(scene, world, captain, dx + InsideDistance, dz, new[] { 0x10000, 0, 0 });
+
+        Assert.Single(impact.Decoy.AreaHits);                        // the impact and the blast ran
+        Assert.Equal(0, nines());                                    // ... but the drone got nothing
+        Assert.Equal(before, captain.Health);
+        Assert.Equal(fe0, scene.SkyCaptain!.Economy.FE0);
     }
 
     [ConftFact]
