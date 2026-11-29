@@ -187,9 +187,10 @@ public sealed partial class LevelScene
         // cb.unk00 = self->unk14: the scene passes the player actor id ORed with 0x8000, the same
         // source word the projectile contacts carry (ApplyBaseDamage strips it with 0x7FFF).
         Weapons!.BeamSourceWord = unchecked((uint)Actor.Id) | 0x8000;
-        // The type-0x25 Sky Captain is not in the entity list; the pair collision still sees it
-        // (8004CE04.c:54-65 walks the grid, and 800620D8.c:99-100 sends message 14 to every entry).
-        if (_skyCaptain?.Target is { } captain) Weapons!.ExtraHitTargets.Add(captain);
+        // The Captain lives outside the port's entity list, but retail finds it in the collision grid
+        // and delivers projectile pairs through message 11 (gTestEntityPairCollision.c:96-99).
+        if (_skyCaptain?.Target is { } captain && !Weapons!.ExtraHitTargets.Contains(captain))
+            Weapons.ExtraHitTargets.Add(captain);
         BindInitialPickupsToCsacSpawner();
     }
 
@@ -1341,7 +1342,7 @@ public sealed partial class LevelScene
             var projectile = new ProjectileContact(Actor.Id, unchecked((short)shot.Definition.ObjWord00),
                 (byte)shot.Definition.ObjWord0E, shot.X, shot.Z, shot.Y,
                 ProjectileBlast.FromDefinition(shot.Definition, shot.Muzzle.X, shot.Muzzle.Y, shot.Muzzle.Z));
-            DeliverShotContact(world, projectile, shotCoord);
+            DeliverShotContact(world, projectile, shotCoord, weapons.ExtraHitTargets);
             // A contact that was spawned into the list touched an entity: the shot left the weapon.
             if (projectile.RuntimeId != 0) weapons.Shots.Remove(shot);
         }
@@ -1363,12 +1364,19 @@ public sealed partial class LevelScene
     /// part, because every Precinct Assault model carries the per-part bit (0x8000000, 8002A5F4.c:133-138).
     /// </remarks>
     public static void DeliverShotContact(EntityWorld world, ProjectileContact projectile, CollisionCoord shotCoord)
+        => DeliverShotContact(world, projectile, shotCoord, Array.Empty<LiveEntity>());
+
+    private static void DeliverShotContact(EntityWorld world, ProjectileContact projectile, CollisionCoord shotCoord,
+        IReadOnlyList<LiveEntity> extraHitTargets)
     {
+        // The Sky Captain keeps its target block through rearm and has no runtime id in the port.
+        // Apply the same pair and message checks, but only require an id for world entries.
+        var candidates = world.Active.ToArray().Where(entity => entity.RuntimeId > 0).Concat(extraHitTargets);
         bool spawned = false;
-        foreach (var entity in world.Active.ToArray())
+        foreach (var entity in candidates)
         {
             if (entity is ProjectileContact) continue;
-            if (entity.RuntimeId <= 0 || (entity.Flags & 4) != 0 || entity.Coord is not { } coord) continue;
+            if ((entity.Flags & 4) != 0 || entity.Coord is not { } coord) continue;
             if ((entity.Flags & LiveEntity.PairGateFlag) != 0 && entity.HandleMessage(10, world, projectile) == 0)
                 continue;
             if (!EntityPairCollision.ReachesPartTest(coord, shotCoord)) continue;

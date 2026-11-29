@@ -430,10 +430,9 @@ public sealed class LevelWeapons
     public EntityWorld? BeamHitWorld { get; set; }
 
     /// <summary>
-    /// Damageable entities that are not part of <see cref="EntityWorld.Active"/>: retail's pair
-    /// collision walks the query grid D_800A8F90 (8004CE04.c:54-65) and sends message 14 to every
-    /// entry, including the type-0x25 Sky Captain, which the port drives from its own drone system
-    /// (800357C0.c) instead of the entity list.
+    /// Additional targets for beam (message 14) and projectile (message 11) contacts. Retail's
+    /// collision grid includes the type-0x25 Sky Captain; the port drives it from its own drone
+    /// system (800357C0.c) instead of <see cref="EntityWorld.Active"/>.
     /// </summary>
     public List<LiveEntity> ExtraHitTargets { get; } = new();
 
