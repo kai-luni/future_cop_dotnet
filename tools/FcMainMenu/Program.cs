@@ -23,6 +23,7 @@ flow.SceneEntered += () => {
     if (flow.Level != null)
         levelAudio = LevelAudio.TryStart(flow.Level.MissionPath);
 };
+flow.MatchEnded += () => { levelAudio?.Dispose(); levelAudio = null; };
 flow.SceneLeft += () => {
     levelAudio?.Dispose(); levelAudio = null;
     audio = launch.AudioArchivePath != null ? MenuAudio.TryStart(launch.AudioArchivePath) : null;
@@ -52,13 +53,14 @@ while (true) {
     var priorLevel = flow.Level;
     var priorPreview = flow.Preview;
     if (!window.Pump(flow)) break;
+    if (flow.Screen == MenuScreen.Scene &&
+        ReferenceEquals(priorLevel, flow.Level) && ReferenceEquals(priorPreview, flow.Preview))
+        flow.Advance(Stopwatch.GetElapsedTime(lastFrame, now).TotalSeconds);
     var screen = flow.Screen;
     if (screen == MenuScreen.Quit) break;
     double drawMs = 0;
     if (screen == MenuScreen.Main) window.Draw(menu, labels.UnavailablePath);
     else if (screen == MenuScreen.Scene) {
-        if (ReferenceEquals(priorLevel, flow.Level) && ReferenceEquals(priorPreview, flow.Preview))
-            flow.Advance(Stopwatch.GetElapsedTime(lastFrame, now).TotalSeconds);
         long drawStart = Stopwatch.GetTimestamp();
         window.DrawScene(flow);
         drawMs = Stopwatch.GetElapsedTime(drawStart).TotalMilliseconds;

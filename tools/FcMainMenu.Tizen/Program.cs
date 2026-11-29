@@ -68,6 +68,7 @@ internal sealed class MenuApp : NUIApplication
             menu = flow.Menu;
             flow.SceneEntered += StartLevelAudio;
             flow.SceneLeft += StartAudio;
+            flow.MatchEnded += StopAudio;
             flow.MenuSoundTriggered += id => { if (flow.Screen != MenuScreen.Scene) audio?.PlayMenuSound(id); };
             flow.SceneStartSoundTriggered += id => { if (frontEndMixer != null) audio?.PlayTransferredMenuSound(id, frontEndMixer); };
             flow.WeaponSoundTriggered += ev => audio?.HandleWeaponSound(ev);
@@ -186,7 +187,13 @@ internal sealed class MenuApp : NUIApplication
                 Present();
                 return;
             }
-            if (activeGame.Session.Tick())
+            bool redraw = activeGame.Session.Tick();
+            if (flow.Screen == MenuScreen.Results)
+            {
+                Present();
+                return;
+            }
+            if (redraw)
             {
                 ObserveNextWindowPresentation(activeGame.Session.Metrics);
                 // Both requests wake their own render paths. NUI exposes no GLView buffer-swap
