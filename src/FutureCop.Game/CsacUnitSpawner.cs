@@ -99,8 +99,8 @@ public sealed class CsacSpawnerSlot
 /// without the per-frame targeting, motion and terrain-dependent impact.
 /// </para>
 /// <para>
-/// Type 8: no linked type-11 hit part (8002C584.c:280-301) forwards messages 11 and 14
-/// (8002DEA8.c:84-90). Only direct hits reach the parent, so hit counts and damage-script
+/// Type 8: the linked type-11 base is visual only. It does not forward messages 11 and 14
+/// as the retail linked entity does (8002C584.c:280-301, 8002DEA8.c:84-90). Only direct hits reach the parent, so hit counts and damage-script
 /// runs can differ; 16 of 32 CONFT records have nonempty damage scripts. Direct damage and
 /// the parent's scoring retire script remain wired; child health/flag sync and deferred death
 /// (8002D664.c:150-177) are not ported.
@@ -282,6 +282,8 @@ public sealed class SpawnedCsacUnit : LiveEntity, IRegisteredMapObject, ICsacNod
     public int X { get; set; }
     public int Y { get; set; }
     public int Z { get; set; }
+    /// <summary>Visual base and initial turret pose for a supported linked type-8 spawn.</summary>
+    public LinkedTurretPlacement? LinkedTurret { get; internal set; }
     /// <summary>Normalized horizontal facing X in 16.16 fixed-point (0x10000 = 1.0).</summary>
     public int DirX { get; set; }
     /// <summary>Normalized horizontal facing Z in 16.16 fixed-point (0x10000 = 1.0).</summary>
@@ -596,6 +598,9 @@ public sealed class CsacUnitSpawner
     /// </summary>
     public Func<int, IReadOnlyList<AnimationClip>?>? AnimationClips { get; set; }
 
+    /// <summary>Mission models used to resolve a type-8 turret's visible base and attachment.</summary>
+    public Func<int, Model?>? ResolveModel { get; set; }
+
     /// <summary>Number of registered Csac spawner slots (D_8009F800.count).</summary>
     public int Count => _count;
 
@@ -902,6 +907,13 @@ public sealed class CsacUnitSpawner
         var unit = new SpawnedCsacUnit(_nextRuntimeId++, slot, spawnMode, UnitMessageHandler,
             SampleGround, pathNetwork, Random.Next, QuerySurfaceHeight, _world, HeightGrid,
             AnimationClips?.Invoke(slot.ModelId), AttackTable, AttackWorld);
+        if (ResolveModel is { } resolveModel && QuerySurfaceHeight is { } surfaceHeight
+            && LinkedTurretPlacement.Create(slot.Record, resolveModel, surfaceHeight) is { } placement)
+        {
+            unit.LinkedTurret = placement;
+            var pose = placement.TurretPose;
+            (unit.X, unit.Y, unit.Z) = (pose.Tx, pose.Ty, pose.Tz);
+        }
         unit.SlotIndex = (byte)slot.Record.U8(0x20); // 8002A5F4.c:127
         unit.RuntimeObject = _registry?.CreateMissionObject(slot.Record, unit.Id);
         unit.SyncRuntimePosition();

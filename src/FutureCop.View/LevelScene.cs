@@ -322,6 +322,7 @@ public sealed partial class LevelScene
             HeightGrid = _skyCaptain!.HeightGrid,
             // The clip table of the spawned model (model +0x30) backs the entity's animation track.
             AnimationClips = id => _modelsById.TryGetValue(id, out var m) ? m.AnimationClips : null,
+            ResolveModel = ModelById,
         };
         _csacSpawner.LoadPathNetworks(_file.Bytes,
             (x, z, mode) => LevelGround.PlacementHeight(Map, x, z, mode) ?? 0);
@@ -1884,6 +1885,12 @@ public sealed partial class LevelScene
                 // Type-0x10 pickups are drawn through the _pickups pass above (ground-snapped by
                 // func_8002FA20), never a second time as a generic Csac unit.
                 if (unit.EntityType == WeaponPickups.PlacementPayloadType) continue;
+                if (unit.LinkedTurret is { } linked && linked.BaseModel.Vertices.TryGetValue(1, out var baseVerts))
+                {
+                    var pose = linked.BasePose;
+                    var baseMatrix = PlacedMatrix(pose.Tx, pose.Ty, pose.Tz, view, pose.W);
+                    spawnedUnits += QueueModel(linked.BaseModel, baseVerts, 0, baseMatrix, 0xFF, ref drawOrder);
+                }
                 // gSetModelFrame(instance, o->unk12C) picks the tracked frame (800382B4.c:282-283);
                 // frame n is vertex mega-block n + 1 of the 3DBB record.
                 int frame = Math.Max(0, (int)(unit.Animation?.Frame ?? 0));
@@ -2237,10 +2244,16 @@ public sealed partial class LevelScene
 
     /// <summary>
     /// Fills <paramref name="basis"/> with the rotation of <paramref name="unit"/>: the hover basis
-    /// while the flyer has one, the fixed-yaw basis of a ground mover, otherwise the identity.
+    /// while the flyer has one, the authored turret basis or fixed yaw of a ground mover,
+    /// otherwise the identity.
     /// </summary>
     private static void FillUnitBasis(SpawnedCsacUnit unit, int[] basis)
     {
+        if (unit.LinkedTurret is { } linked)
+        {
+            linked.TurretPose.W.CopyTo(basis, 0);
+            return;
+        }
         if (unit.HoverMover is { } hover && (hover.BasisRows[2][0] | hover.BasisRows[2][1] | hover.BasisRows[2][2]) != 0)
         {
             for (int i = 0; i < 3; i++)
@@ -2250,7 +2263,7 @@ public sealed partial class LevelScene
         }
         // gOrientEntityBasis's fixed-yaw branch (func_80037EB4, gOrientEntityBasis.c:75-90) needs the
         // +0x140 path direction the mover keeps. A unit without an initialized mover has no such
-        // direction, so it keeps the identity placement of gInitObjectFromDef - testing DirX/DirZ
+        // direction, so it keeps the identity placement - testing DirX/DirZ
         // instead would rotate a unit whose rail-mover initialization failed, because the spawner's
         // default heading is (0x10000, 0).
         if (unit.IsMobile)
@@ -2263,14 +2276,14 @@ public sealed partial class LevelScene
         IdentityRotation.CopyTo(basis, 0);
     }
 
-    /// <summary>Unrotated placement of a model at a world position, relative to the mech origin.</summary>
-    private Gte.Mat PlacedMatrix(int x, int y, int z, Gte.Mat view)
+    /// <summary>Placement of a model at a world position, relative to the mech origin.</summary>
+    private Gte.Mat PlacedMatrix(int x, int y, int z, Gte.Mat view, int[]? basis = null)
     {
         int lx = (x - MechWorld.X) >> 4;
         int ly = (y - MechWorld.Y) >> 4;
         int lz = (z - MechWorld.Z) >> 4;
         // 0x10000 is 1.0 in engine matrix units (Gte.Load shifts the rotation right by 4).
-        var local = new Gte.Mat(IdentityRotation, lx << 4, ly << 4, lz << 4);
+        var local = new Gte.Mat(basis ?? IdentityRotation, lx << 4, ly << 4, lz << 4);
         return ScriptRender.Compose(local, view);
     }
 
@@ -2294,20 +2307,16 @@ public sealed partial class LevelScene
     /// holds that basis, built by the same function in the tick, so it is handed over unchanged.
     /// </para>
     /// <para>
-    /// Units without a mover (static spawner output) keep the identity orientation, like
-    /// gInitObjectFromDef places them. The test is <see cref="SpawnedCsacUnit.IsMobile"/>, not the
+    /// Linked turrets use their authored yaw. Other units without a mover keep the identity
+    /// orientation. The mover test is <see cref="SpawnedCsacUnit.IsMobile"/>, not the
     /// heading words: the spawner seeds DirX/DirZ with (0x10000, 0) even when its rail-mover
     /// initialization failed, so a heading test would turn such a unit by 90 degrees.
     /// </para>
     /// </remarks>
     private Gte.Mat UnitMatrix(SpawnedCsacUnit unit, Gte.Mat view)
     {
-        int lx = (unit.X - MechWorld.X) >> 4;
-        int ly = (unit.Y - MechWorld.Y) >> 4;
-        int lz = (unit.Z - MechWorld.Z) >> 4;
-        FillUnitBasis(unit, _unitBasis); // scratch, consumed by Compose below
-        var local = new Gte.Mat(_unitBasis, lx << 4, ly << 4, lz << 4);
-        return ScriptRender.Compose(local, view);
+        FillUnitBasis(unit, _unitBasis); // scratch, consumed by PlacedMatrix
+        return PlacedMatrix(unit.X, unit.Y, unit.Z, view, _unitBasis);
     }
 
     /// <summary>

@@ -180,6 +180,41 @@ public sealed class CsacUnitSpawnerTests
         Assert.Equal(RetailClock.LocomotionTicks, unit.LastDelta);
     }
 
+    [ConftFact]
+    public void ConftDefenders_SpawnAtChildAttachmentRatherThanRawYOrSurface()
+    {
+        var scene = new LevelScene(LevelSceneRetirementTests.FindMission()!) { EnableCsacSpawner = true };
+        scene.EnableObjectives();
+
+        var spawner = scene.CsacSpawner!;
+        var cases = new[]
+        {
+            (Id: 18, X: 1360640, Z: 868602, Surface: 12288, Parent: (1360656, 15056, 868544)),
+            (Id: 21, X: 1335808, Z: 893440, Surface: 0, Parent: (1335824, 2768, 893392)),
+        };
+        foreach (var test in cases)
+        {
+            var slot = Assert.Single(spawner.Slots.Where(s => s.Record.Id == test.Id));
+            Assert.Equal((test.X, 0, test.Z), (slot.Record.X, slot.Record.Y, slot.Record.Z));
+            Assert.Equal(20, slot.ModelId);
+            Assert.Equal(21, slot.Record.Model(1));
+            Assert.Equal(test.Surface, LevelGround.PlacementHeight(scene.Map, test.X, test.Z, -1));
+            Assert.True(spawner.ApplyCommandById(test.Id, CsacUnitSpawner.CommandQueueBurst, 1));
+        }
+        scene.AdvanceSkyCaptain(RetailClock.LocomotionTicks);
+
+        foreach (var test in cases)
+        {
+            var unit = Assert.Single(spawner.SpawnedUnits.Where(u => u.RecordId == test.Id));
+            Assert.Equal(test.Parent, (unit.X, unit.Y, unit.Z));
+            var linked = Assert.IsType<LinkedTurretPlacement>(unit.LinkedTurret);
+            Assert.Equal(21, linked.BaseModel.Id);
+            Assert.Equal((test.X, test.Surface, test.Z), (linked.BasePose.Tx, linked.BasePose.Ty, linked.BasePose.Tz));
+            Assert.Equal(new[] { -65536, 0, 0, 0, 65536, 0, 0, 0, -65536 }, linked.BasePose.W);
+            Assert.Equal(new[] { 0, 0, 65536, 0, 65536, 0, -65536, 0, 0 }, LevelScene.UnitBasisOf(unit));
+        }
+    }
+
     public static IEnumerable<object[]> CsacSpawnerGoldenRows()
     {
         var path = Path.Combine(AppContext.BaseDirectory, "golden", "csac-spawner.vectors");
