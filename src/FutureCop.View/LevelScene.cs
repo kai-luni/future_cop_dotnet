@@ -342,6 +342,7 @@ public sealed partial class LevelScene
         if (_purchasePads is not null)
         {
             _purchasePads.VmState.GameSession[RpnsVmState.SessionPlayerCount] = 1;
+            if (_skyCaptain.Record is { Id: > 0 }) InitializeMatchResults(_purchasePads.VmState);
             // Route RPNS op 56 (func_8004DC64) commands 0x52 (seek/snap) and 0x53 (freeze/unfreeze)
             // to placed type-10 elevators (80041728.c:88-136).
             var prevTag = _purchasePads.VmState.OnCommandByTag;
@@ -553,7 +554,7 @@ public sealed partial class LevelScene
     /// <summary>The 1P Precinct Assault Sky Captain, or null until the live level is enabled.</summary>
     public SkyCaptainSystem? SkyCaptain => _skyCaptain;
 
-    /// <summary>The counters of the last <see cref="AdvanceSoloFrame"/> call.</summary>
+    /// <summary>The counters of the last simulated solo frame.</summary>
     public SoloFrameResult LastSoloFrame { get; private set; }
 
     /// <summary>
@@ -579,6 +580,7 @@ public sealed partial class LevelScene
     {
         ArgumentOutOfRangeException.ThrowIfNegative(dt);
         ArgumentOutOfRangeException.ThrowIfNegative(steps);
+        if (MatchResult.HasValue) return default;
         if (steps > 0 && (_walker is null || _walkerWorld is null))
             throw new InvalidOperationException("Attach a walker first");
 
@@ -616,6 +618,7 @@ public sealed partial class LevelScene
         int spawned = RunRegisteredSpawners(dt);
         // :212 gSweepRetiredEntities: message 5 and the unlink, once per frame.
         int swept = SweepRetiredEntities();
+        AdvanceMatchResults(dt);
         return LastSoloFrame = new SoloFrameResult(dt, steps, dispatched, message6, spawned, swept);
     }
 
