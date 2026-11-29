@@ -470,9 +470,13 @@ public sealed partial class LevelScene
 
     private void SpawnObjective(CaptureObjective objective, bool targetable)
     {
-        objective.Coord = CoordOf(objective.ModelId, objective.X, objective.Y, objective.Z);
+        objective.Coord = _modelsById.TryGetValue(objective.ModelId, out var objectiveModel)
+            ? CollisionCoord.FromModel(objective.X, objective.Y, objective.Z, objectiveModel)
+            : CoordOf(objective.ModelId, objective.X, objective.Y, objective.Z);
         if (objective.ChildPart is { } child)
-            child.Coord = CoordOf(child.ModelId, objective.X, objective.Y, objective.Z);
+            child.Coord = _modelsById.TryGetValue(child.ModelId, out var childModel)
+                ? CollisionCoord.FromModel(objective.X, objective.Y, objective.Z, childModel)
+                : CoordOf(child.ModelId, objective.X, objective.Y, objective.Z);
         _entities!.SpawnObjective(objective, targetable);
         // gInitEntityBase ends with gQueueOrApplyMapOccupancy (8002A5F4.c:167); during load this
         // stacks onto D_8009F708 for replay in FinishLevelLoad, and at runtime applies immediately.

@@ -59,10 +59,11 @@ public class LevelSceneGapTests
         // of the linked child box. The old sample only entered the coarse radius.
         var outpostCoord = outpost.Coord!.Value;
         var box = scene.ModelById(outpost.ModelId)!.FrameBounds[0];
-        shot.Position[0] = outpostCoord.X + (box[0] << 4);
-        shot.Position[1] = outpostCoord.Y + (box[1] << 4);
-        shot.Position[2] = outpostCoord.Z + ((box[2] + box[5] / 2) << 4);
-        var shotCoord = CollisionCoord.FromFrameBounds(shot.X, shot.Y, shot.Z, shot.Model.FrameBounds);
+        shot.Position[0] = outpost.X + (box[0] << 4);
+        shot.Position[1] = outpost.Y + (box[1] << 4);
+        shot.Position[2] = outpost.Z + ((box[2] + box[5] / 2) << 4);
+        var shotCoord = CollisionCoord.FromModel(shot.X, shot.Y, shot.Z, shot.Model,
+            basis: ShotMotion.FlightBasis(shot.Direction));
         Assert.True(EntityPairCollision.ReachesPartTest(outpostCoord, shotCoord),
             $"Expected model boxes to reach narrow phase: {outpostCoord} vs {shotCoord}.");
 

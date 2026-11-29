@@ -18,11 +18,19 @@ public readonly record struct CollisionCoord(int X, int Y, int Z, int Radius, in
 {
     public ModelPartPose? PartPose { get; init; } = null;
 
-    /// <summary>Binds the live model pose separately from the broad-phase collision coordinate.</summary>
+    /// <summary>Binds the live model pose and retail coarse box center (obj+0x5C) from the instance origin (obj+0x50).</summary>
     public static CollisionCoord FromModel(int x, int y, int z, Model model, int frame = 0, int[]? basis = null)
     {
-        var pose = new ModelPartPose(model, frame, new Gte.Mat(basis ?? ModelPartPose.Identity, x, y, z));
-        return FromFrameBounds(x, y, z, model.FrameBounds) with { PartPose = pose };
+        ArgumentNullException.ThrowIfNull(model);
+        var matrix = new Gte.Mat(basis ?? ModelPartPose.Identity, x, y, z);
+        var pose = new ModelPartPose(model, frame, matrix);
+        int cx = x, cy = y, cz = z;
+        if ((uint)frame < (uint)model.FrameBounds.Count && model.FrameBounds[frame].Length >= 3)
+        {
+            var center = model.FrameBounds[frame];
+            (cx, cy, cz) = Gte.TransformWorld(Gte.Load(matrix), center[0], center[1], center[2]);
+        }
+        return FromFrameBounds(cx, cy, cz, model.FrameBounds) with { PartPose = pose };
     }
 
     /// <summary>

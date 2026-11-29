@@ -46,6 +46,52 @@ public sealed class ModelPartContactTests
         }
     }
 
+    [Fact]
+    public void FromModelSeparatesTransformedCoarseCenterFromPoseOrigin()
+    {
+        var outpostModel = ReadModel(1, 1, new short[][] { new short[] { 0, 167, 107, 244, 152, 362, 463, 437 } });
+        var shotModel = ReadModel(1, 1, new short[][] { new short[] { 0, 0, 65, 46, 15, 80, 94, 92 } });
+        var outpostCoord = CollisionCoord.FromModel(623104, 0, 581632, outpostModel);
+        Assert.Equal((623104, 2672, 583344), (outpostCoord.X, outpostCoord.Y, outpostCoord.Z));
+        Assert.Equal((623104, 0, 581632), (outpostCoord.PartPose!.Value.Matrix.Tx, outpostCoord.PartPose.Value.Matrix.Ty, outpostCoord.PartPose.Value.Matrix.Tz));
+
+        int[] shotBasis = { -65536, 0, 0, 0, 65536, 0, 0, 0, -65536 };
+        var shotCoord = CollisionCoord.FromModel(623104, 2672, 586240, shotModel, basis: shotBasis);
+        Assert.True(EntityPairCollision.ReachesPartTest(outpostCoord, shotCoord));
+        Assert.NotEqual(0u, EntityPairCollision.PartHitMask(outpostCoord, shotCoord));
+    }
+
+    [ConftFact]
+    public void RetailOutpostCoarsePassPartMissLeavesHealthAndShotIntact()
+    {
+        var scene = new LevelScene(LevelSceneRetirementTests.FindMission()!);
+        scene.EnableMechMovement();
+        scene.EnableFiring();
+        scene.EnableObjectives();
+        var outpost = scene.Objectives!.Objectives.Single(o => o.Id == 61);
+        var walker = scene.Walker!;
+        (walker.X, walker.Y, walker.Z) = (outpost.X, outpost.Y, outpost.Z + 0x6000);
+        scene.AdvanceWalker(0, 0, Game.Mech.AnalogPad.Digital);
+        scene.HeldPadWord = 0x00400000u;
+        scene.AdvanceWalker(1, 0, Game.Mech.AnalogPad.Digital);
+        scene.HeldPadWord = 0;
+        var shot = Assert.Single(scene.Weapons!.Shots);
+
+        var box = scene.ModelById(outpost.ModelId)!.FrameBounds[0];
+        // Inside coarse Width (437) and Radius (463), outside X part extent (244 + 46 = 290).
+        shot.Position[0] = outpost.X + (320 << 4);
+        shot.Position[1] = outpost.Y + (box[1] << 4);
+        shot.Position[2] = outpost.Z + (box[2] << 4);
+        var shotCoord = CollisionCoord.FromModel(shot.X, shot.Y, shot.Z, shot.Model,
+            basis: ShotMotion.FlightBasis(shot.Direction));
+        Assert.True(EntityPairCollision.ReachesPartTest(outpost.Coord!.Value, shotCoord));
+        Assert.Equal(0u, EntityPairCollision.PartHitMask(outpost.Coord!.Value, shotCoord));
+
+        scene.AdvanceWalker(0, 0, Game.Mech.AnalogPad.Digital);
+        Assert.Equal(500, outpost.Health);
+        Assert.Single(scene.Weapons.Shots);
+    }
+
     private static short[] Aggregate() => new short[] { 0, 0, 0, 32, 32, 32, 32, 32 };
     private static short[] Box(short x, short z) => new short[] { x, 0, z, 1, 1, 1, 0, 0 };
 
