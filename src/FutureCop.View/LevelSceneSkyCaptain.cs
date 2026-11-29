@@ -591,6 +591,13 @@ public sealed class SkyCaptainSystem
         {
             int id = message switch
             {
+                // :163-170: message 9 reads the attacker from the record's +0x08 and compares its
+                // +0x14 with the player's. The port's AreaHit carries that entity in Source; the
+                // projectile blast has no live source entity, so its source word holds the
+                // shooter-derived id instead - stripped of the 0x8000 flag like the other area hits.
+                9 => data is AreaHit area
+                    ? area.Source is { } attacker ? attacker.RecordId & 0x7FFF : (int)(area.SourceWord & 0x7FFFu)
+                    : -1,
                 14 => data is DirectHit hit ? (int)(hit.SourceWord & 0x3FFF) : -1,
                 11 when data is ProjectileContact contact => contact.RecordId & 0x7FFF,
                 11 => data is LiveEntity other ? other.RecordId : -1,

@@ -1,12 +1,91 @@
+using System.Buffers.Binary;
 using FutureCop.Assets;
 
 namespace FutureCop.Game;
 
-/// <summary>Spawn pose of the visible type-11 base and its type-8 turret, not a second live entity.</summary>
+/// <summary>
+/// Snapshot of the assigned target of a linked turret: the obj +0xB8 pointer and +0xBC id pair
+/// that gUpdatePropTick validates on every tick (gUpdatePropTick.c:183). The retail writer is the
+/// attack scheduler's acquisition: the slot lives at obj +0xA0, so its +0x18/+0x1C words ARE
+/// +0xB8/+0xBC, and func_800600E8 stores the found entity and its id there on a hit
+/// (asm 0x80060208 sw a0,+0x18(s1) / 0x80060214 sw v0,+0x1C(s1)). The tick validates the pair
+/// exactly like the original: a null target or an id that no longer matches the target's id falls
+/// back to the authored heading.
+/// </summary>
+public sealed class LinkedTurretTarget
+{
+    public LinkedTurretTarget(int id, int x, int y, int z)
+    {
+        Id = id;
+        X = x;
+        Y = y;
+        Z = z;
+    }
+
+    /// <summary>target +0x8, compared against the cached <see cref="LinkedTurretPlacement.TargetId"/>.</summary>
+    public int Id { get; }
+    /// <summary>target +0x5C x, re-read every tick so a moving target is tracked.</summary>
+    public int X { get; }
+    /// <summary>target +0x5C y.</summary>
+    public int Y { get; }
+    /// <summary>target +0x5C z.</summary>
+    public int Z { get; }
+}
+
+/// <summary>
+/// Spawn pose of the visible type-11 base and its type-8 turret, not a second live entity, plus
+/// the linked-prop tracking state of the turret (gUpdatePropTick.c object fields).
+/// </summary>
 public sealed record LinkedTurretPlacement(Model BaseModel, Gte.Mat BasePose, Gte.Mat TurretPose)
 {
+    /// <summary>obj +0xEC heading: the authored spawn heading (tACT +0x38), the fallback aim.</summary>
+    public int Heading { get; private set; }
+    /// <summary>obj +0xF2 yaw, stepped towards the desired angle each tick.</summary>
+    public int Yaw { get; private set; }
+    /// <summary>obj +0xF4 pitch, stepped towards the desired angle each tick.</summary>
+    public int Pitch { get; private set; }
+    /// <summary>obj +0xE8 speed: the per-tick angle step is dt * speed.</summary>
+    public int Speed { get; private set; }
+    /// <summary>obj +0xDF, derived from tACT +0x40 exactly like gInitObjectFromDef.c:357-378.</summary>
+    public int PropFlags { get; private set; }
+    /// <summary>
+    /// obj +0xA0: the 0x28-byte attack scheduler slot the linked-prop spawn initializes from the
+    /// tACT source descriptor at +0x24 (asm 0x8002CA44-0x8002CA4C) via func_80060668. Its +0x18/+0x1C
+    /// words are obj +0xB8/+0xBC: acquisition (func_800600E8, asm 0x80060208/0x80060214) writes the
+    /// target entity and its id there, and the spawn clears the pair (asm 0x80060774/0x80060778).
+    /// </summary>
+    public AttackSlot Slot { get; } = new();
+    /// <summary>
+    /// obj +0xB8 (= <see cref="Slot"/> +0x18): the acquired target, or null when absent.
+    /// </summary>
+    public LinkedTurretTarget? Target => Slot.Target18 is { } t
+        ? new LinkedTurretTarget(t.Id, t.Vec5CX, t.Vec5CY, t.Vec5CZ)
+        : null;
+    /// <summary>
+    /// obj +0xBC (= <see cref="Slot"/> +0x1C): the cached target id, validated against
+    /// <see cref="Target"/>'s id.
+    /// </summary>
+    public int TargetId => Slot.Target18Value;
+    /// <summary>
+    /// obj +0x5C: world position of the turret model's frame vertex under the current pose,
+    /// recomputed at spawn and whenever an angle moved (gInitObjectFromDef.c:395-397,
+    /// gUpdatePropTick.c:283-285).
+    /// </summary>
+    public (int X, int Y, int Z) ReferenceVertex { get; private set; }
+
+    private readonly short _frameX, _frameY, _frameZ;
+
+    private LinkedTurretPlacement(Model baseModel, Gte.Mat basePose, Gte.Mat turretPose,
+        short frameX, short frameY, short frameZ)
+        : this(baseModel, basePose, turretPose)
+    {
+        _frameX = frameX;
+        _frameY = frameY;
+        _frameZ = frameZ;
+    }
+
     internal static LinkedTurretPlacement? Create(EntityRecord record, Func<int, Model?> resolveModel,
-        Func<int, int, int, int> querySurfaceHeight)
+        Func<int, int, int, int> querySurfaceHeight, AttackDefinitionTable? attackTable = null)
     {
         // gInitObjectFromDef also links other types. This covers the static, yaw-only
         // type-8 defenders shipped in Precinct Assault, not slope-aligned or animated bases.
@@ -38,6 +117,179 @@ public sealed record LinkedTurretPlacement(Model BaseModel, Gte.Mat BasePose, Gt
         // world origin comes from the base's transformed attachment (including GTE rounding).
         var (x, y, z) = Gte.TransformWorld(Gte.Load(basePose), vertex.X, vertex.Y, vertex.Z);
         var turretPose = ScriptRender.Rotation(record.U16(0x38), 0, 0) with { Tx = x, Ty = y, Tz = z };
-        return new LinkedTurretPlacement(model, basePose, turretPose);
+
+        // gInitObjectFromDef:357-378 derives the prop flags and the turn speed from tACT.
+        int tACT = record.U8(0x40);
+        int propFlags = 0;
+        int speed = 0;
+        if ((tACT & 1) != 0) propFlags = 0x10;                                   // fixed target +0xB8
+        if ((tACT & 2) != 0) propFlags |= 8;                                      // pitch aim
+        if ((tACT & 4) != 0 || (tACT & 1) != 0)
+        {
+            speed = (unchecked((short)record.U16(0x3C)) * 16 / 218) >> 4;        // steering speed
+            propFlags |= 1;
+        }
+        if ((tACT & 8) != 0)
+        {
+            speed = (unchecked((short)record.U16(0x3C)) * 16 / 300) >> 4;
+            propFlags |= 2;
+        }
+        if ((tACT & 0x10) != 0) propFlags |= 0x20;
+        if ((tACT & 0x20) != 0) propFlags |= 0x40;                                // heading +-0x300 limit
+
+        // obj +0x5C at spawn: the turret model's frame-0 vertex (model+0x34 frames, +8 + frame*0x10)
+        // transformed by the spawn matrix (gInitObjectFromDef.c:394-397).
+        short frameX = 0, frameY = 0, frameZ = 0;
+        int turretId = record.Model();
+        if (turretId != 0 && resolveModel(turretId) is { FrameBounds.Count: > 0 } turretModel
+            && turretModel.FrameBounds[0] is { Length: >= 3 } frame)
+        {
+            frameX = frame[0];
+            frameY = frame[1];
+            frameZ = frame[2];
+        }
+
+        var placement = new LinkedTurretPlacement(model, basePose, turretPose, frameX, frameY, frameZ)
+        {
+            Heading = unchecked((short)record.U16(0x38)),
+            Yaw = unchecked((short)record.U16(0x38)),
+            Pitch = 0,
+            Speed = speed,
+            PropFlags = propFlags,
+        };
+        placement.ReferenceVertex = Gte.TransformWorld(Gte.Load(turretPose), frameX, frameY, frameZ);
+
+        // asm 0x8002CA44-0x8002CA4C: the linked-prop spawn initializes the obj +0xA0 attack slot
+        // from the 16-byte tACT source descriptor at +0x24 through func_80060668, which also clears
+        // the +0xB8/+0xBC pair (asm 0x80060774/0x80060778 -> slot +0x18/+0x1C). An unknown key leaves
+        // the slot unarmed instead of the retail &D_800A2300[-1] wild access.
+        if (attackTable is not null)
+        {
+            AttackDescriptorConfig config = ReadDescriptor(record);
+            if (config.Key >= 0 && FindKey(attackTable, config.Key) >= 0)
+                EnemyAttackScheduler.InitSlot(placement.Slot, config, attackTable);
+        }
+        return placement;
+    }
+
+    /// <summary>
+    /// The 16-byte descriptor (struct Unk60668In, 80060668.c:15-25) at source + 0x24, the argument
+    /// the spawn passes to func_80060668 (asm 0x8002CA44-0x8002CA4C). Same layout as
+    /// ArmyTypeHandler.ReadDescriptor.
+    /// </summary>
+    private static AttackDescriptorConfig ReadDescriptor(EntityRecord record)
+    {
+        byte[] s = record.Source;
+        int o = 0x24;
+        return new AttackDescriptorConfig
+        {
+            Key = o + 2 <= s.Length ? BinaryPrimitives.ReadInt16LittleEndian(s.AsSpan(o)) : unchecked((short)-1),
+            FlagsF02 = o + 4 <= s.Length ? BinaryPrimitives.ReadUInt16LittleEndian(s.AsSpan(o + 2)) : (ushort)0,
+            SearchF04 = o + 5 <= s.Length ? s[o + 4] : (byte)0,
+            TargetClassF05 = o + 6 <= s.Length ? s[o + 5] : (byte)0,
+            RangeF06 = o + 8 <= s.Length ? BinaryPrimitives.ReadUInt16LittleEndian(s.AsSpan(o + 6)) : (ushort)0,
+            AngleF08 = o + 10 <= s.Length ? BinaryPrimitives.ReadUInt16LittleEndian(s.AsSpan(o + 8)) : (ushort)0,
+            AngleF0A = o + 12 <= s.Length ? BinaryPrimitives.ReadUInt16LittleEndian(s.AsSpan(o + 10)) : (ushort)0,
+            Field0C = o + 14 <= s.Length ? BinaryPrimitives.ReadUInt16LittleEndian(s.AsSpan(o + 12)) : (ushort)0,
+            RateF0E = o + 16 <= s.Length ? BinaryPrimitives.ReadInt16LittleEndian(s.AsSpan(o + 14)) : (short)0,
+        };
+    }
+
+    private static int FindKey(AttackDefinitionTable table, int key)
+    {
+        AttackDefinition[] entries = table.Entries;
+        int count = Math.Min(table.Count, entries.Length);
+        for (int i = 0; i < count; i++)
+            if (entries[i].Key == key) return i;
+        return -1;
+    }
+
+    /// <summary>
+    /// Message-6 steering half of gUpdatePropTick (gUpdatePropTick.c:181-291) for a linked type-8
+    /// prop: validate the acquired target pair (obj +0xB8/+0xBC = <see cref="Slot"/> +0x18/+0x1C,
+    /// written by func_800600E8 at asm 0x80060208/0x80060214), compute the desired yaw and pitch
+    /// from the delta between both entities' +0x5C vectors (asm 0x8002CD2C-0x8002CD48), step both
+    /// angles by at most dt * speed towards them and rebuild the turret matrix when either moved.
+    /// The base pose and the attachment translation are never touched. The scheduler itself is
+    /// stepped by the caller before this (asm 0x8002CC84-0x8002CC94), exactly like retail.
+    /// </summary>
+    internal void Tick(int dt)
+    {
+        if ((PropFlags & 1) == 0) return;                                        // idle prop (:193)
+
+        int desiredYaw, desiredPitch;
+        EnemyEntity? target = Slot.Target18;
+        if ((PropFlags & 0x10) != 0 && target is not null && Slot.Target18Value == target.Id)
+        {
+            // :183-186: fixed target at +0xB8 while +0xBC still equals target->id; aim at the
+            // target's +0x5C vector (asm 0x8002CD2C-0x8002CD48 reads both entities' +0x5C).
+            int dx = target.Vec5CX - ReferenceVertex.X;
+            int dy = target.Vec5CY - ReferenceVertex.Y;
+            int dz = target.Vec5CZ - ReferenceVertex.Z;
+            desiredYaw = LobMotion.Atan2(dx, dz) & 0xFFF;                       // :203
+            if ((PropFlags & 8) != 0)
+            {
+                // :206-229: octagonal planar distance, pitch = -(atan2(dy, planar) << 12) >> 12.
+                int a = Math.Abs(dx), b = Math.Abs(dz);
+                if (a < b) (a, b) = (b, a);
+                if ((a >> 1) < b)
+                {
+                    int c = a + b;
+                    int v = (c << 6) + (c << 3) + (c << 1) + a + (b << 5);
+                    b = a - b;
+                    a = v >> 7;
+                }
+                int planar = a + (b >> 2) - (b >> 6);
+                desiredPitch = (-(LobMotion.Atan2(dy, planar) << 12)) >> 12;
+                desiredPitch = desiredPitch < -512 ? -512 : desiredPitch > 512 ? 512 : desiredPitch;
+            }
+            else
+            {
+                desiredPitch = 0;                                                // :205-208
+            }
+        }
+        else
+        {
+            // fallback (:232-233): absent or stale target aims at the authored heading.
+            desiredYaw = Heading;
+            desiredPitch = 0;
+        }
+
+        // rotate (:235-291)
+        if (Yaw != desiredYaw && (PropFlags & 0x40) != 0)
+        {
+            int limit = (desiredYaw - Heading) & 0xFFF;
+            if (limit > 0x800) limit -= 0x1000;
+            if (limit < -0x300) desiredYaw = (Heading - 0x300) & 0xFFF;
+            else if (limit > 0x300) desiredYaw = (Heading + 0x300) & 0xFFF;
+        }
+        if (Yaw != desiredYaw || Pitch != desiredPitch)
+        {
+            if (Yaw != desiredYaw)
+                Yaw = (Yaw + StepAngle(dt, desiredYaw - Yaw)) & 0xFFF;
+            if (Pitch != desiredPitch)
+                Pitch = (Pitch + StepAngle(dt, desiredPitch - Pitch)) & 0xFFF;
+            // gBuildRotationMatrix(yaw, pitch, 0, matrix): func_800188D0 with the yaw in the
+            // first slot; the translation words (+0x50) keep the attachment, so only the nine
+            // rotation words of TurretPose are rewritten.
+            ScriptRender.Rotation(Yaw, Pitch, 0).W.CopyTo(TurretPose.W, 0);
+            // gGteTransformVerticesWide of the frame vertex into +0x5C (:283-285).
+            ReferenceVertex = Gte.TransformWorld(Gte.Load(TurretPose), _frameX, _frameY, _frameZ);
+        }
+    }
+
+    /// <summary>
+    /// One rate-limited angle advance of gUpdatePropTick.c:250-258/273-281: the difference is
+    /// wrapped into -0x800..0x800, the step is dt * speed clamped to the absolute difference and
+    /// signed like it.
+    /// </summary>
+    private int StepAngle(int dt, int rawDiff)
+    {
+        int diff = rawDiff & 0xFFF;
+        if (diff > 0x800) diff -= 0x1000;
+        int step = dt * Speed;
+        int magnitude = Math.Abs(diff);
+        if (magnitude < step) step = magnitude;
+        return diff < 0 ? -step : step;
     }
 }

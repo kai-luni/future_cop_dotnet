@@ -480,6 +480,15 @@ public sealed class EntityWorld
     /// <summary>D_800A8F90: the entities the last <see cref="CullActive"/> kept.</summary>
     public IReadOnlyList<LiveEntity> Active => _active;
 
+    /// <summary>
+    /// The D_800A8F98 members the port keeps outside <see cref="Units"/> - the Sky Captain's target
+    /// block: retail's cull admits the type-0x25 drone to the same list func_800410BC walks
+    /// (gCullActiveEntitiesSolo fills D_800A8F98 from D_8009FA40, the drone included), so the radial
+    /// pass reaches these through here. Unlike list members they carry no runtime id (the drone is
+    /// never spawned into the list), so the radial walk gates only their +0x24 flag word.
+    /// </summary>
+    public List<LiveEntity> ExtraRadialRecipients { get; } = new();
+
     /// <summary>D_8009F7A0: the last runtime id handed out.</summary>
     public int IdCounter { get; private set; }
 

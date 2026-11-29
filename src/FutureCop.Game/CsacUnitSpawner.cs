@@ -339,6 +339,17 @@ public sealed class SpawnedCsacUnit : LiveEntity, IRegisteredMapObject, ICsacNod
 
     private void StepRetailMover(int dt)
     {
+        if (LinkedTurret is { } linked)
+        {
+            // asm 0x8002CC84-0x8002CC94: the linked-prop tick steps the obj +0xA0 scheduler slot
+            // BEFORE steering; on an acquisition hit func_800600E8 writes the target pair at
+            // slot +0x18/+0x1C = obj +0xB8/+0xBC (asm 0x80060208/0x80060214), which gUpdatePropTick
+            // then validates and aims at (gHandleLinkedPropEntity.c:136-140, gUpdatePropTick.c:181-291).
+            StepArmyAttack(dt);
+            linked.Tick(dt);
+            return;
+        }
+
         if (HoverMover is { } hover && _hoverWorld is not null)
         {
             if (X != hover.Pos[0] || Y != hover.Pos[1] || Z != hover.Pos[2])
@@ -376,16 +387,38 @@ public sealed class SpawnedCsacUnit : LiveEntity, IRegisteredMapObject, ICsacNod
     }
 
     /// <summary>
-    /// Runs the army handler's attack step for <paramref name="dt"/> when the unit owns a slot,
-    /// an actor block and an attack world; otherwise it is the retail <c>+0xA0 == 0</c> guard
-    /// (800382B4.c:292, 800324E0.c:372).
+    /// Runs the attack scheduler step for <paramref name="dt"/> when the unit owns an actor block
+    /// and an attack world: the army handler's slot for the mobile types, or the linked turret's
+    /// obj +0xA0 slot (asm 0x8002CC84-0x8002CC94); otherwise it is the retail <c>+0xA0 == 0</c>
+    /// guard (800382B4.c:292, 800324E0.c:372).
     /// </summary>
     private int StepArmyAttack(int dt)
     {
-        if (ArmyHandler is not { } handler || _attackOwner is null || _attackWorld is null)
+        if (_attackOwner is null || _attackWorld is null)
             return 0;
         SyncAttackOwner();
-        return handler.Step(dt, _attackOwner, _attackWorld);
+        if (ArmyHandler is { } handler)
+            return handler.Step(dt, _attackOwner, _attackWorld);
+        if (LinkedTurret is { Slot.Definition: not null } linked)
+            return EnemyAttackScheduler.Step(linked.Slot, dt, _attackOwner, null, 1, _attackWorld);
+        return 0;
+    }
+
+    /// <summary>
+    /// Gives a linked type-8 turret with an armed +0xA0 slot its own entity block in the attack
+    /// world: func_80060238 uses it as the actor and func_800600E8 as the search context
+    /// (8004E80C.c:113-134 reads its position), and it joins the candidate table like every
+    /// spawned entity (8004D4F8.c:56-59).
+    /// </summary>
+    internal void ArmLinkedTurretAttack(EnemyWorld attackWorld)
+    {
+        if (LinkedTurret is not { Slot.Definition: not null }) return;
+        _attackOwner = attackWorld.NewOwner();
+        _attackOwner.Mode16 = (byte)EntityType;
+        _attackOwner.Type18 = (byte)Team;
+        _attackOwner.Word14 = (ushort)RecordId;
+        _attackOwner.LineOfSightProbe = attackWorld.DefaultLineOfSightProbe;
+        SyncAttackOwner();
     }
 
     /// <summary>Publishes the unit's live position, facing and team into its actor block.</summary>
@@ -395,9 +428,20 @@ public sealed class SpawnedCsacUnit : LiveEntity, IRegisteredMapObject, ICsacNod
         _attackOwner.PositionX = X;
         _attackOwner.PositionY = Y;
         _attackOwner.PositionZ = Z;
-        _attackOwner.Vec5CX = X;
-        _attackOwner.Vec5CY = Y;
-        _attackOwner.Vec5CZ = Z;
+        if (LinkedTurret is { } linked)
+        {
+            // obj +0x5C of a linked prop is the transformed frame vertex the tick keeps current
+            // (gUpdatePropTick.c:283-285); acquisition and fire aim through it.
+            _attackOwner.Vec5CX = linked.ReferenceVertex.X;
+            _attackOwner.Vec5CY = linked.ReferenceVertex.Y;
+            _attackOwner.Vec5CZ = linked.ReferenceVertex.Z;
+        }
+        else
+        {
+            _attackOwner.Vec5CX = X;
+            _attackOwner.Vec5CY = Y;
+            _attackOwner.Vec5CZ = Z;
+        }
         _attackOwner.FacingX = DirX;
         _attackOwner.FacingY = 0;
         _attackOwner.FacingZ = DirZ;
@@ -908,11 +952,15 @@ public sealed class CsacUnitSpawner
             SampleGround, pathNetwork, Random.Next, QuerySurfaceHeight, _world, HeightGrid,
             AnimationClips?.Invoke(slot.ModelId), AttackTable, AttackWorld);
         if (ResolveModel is { } resolveModel && QuerySurfaceHeight is { } surfaceHeight
-            && LinkedTurretPlacement.Create(slot.Record, resolveModel, surfaceHeight) is { } placement)
+            && LinkedTurretPlacement.Create(slot.Record, resolveModel, surfaceHeight, AttackTable) is { } placement)
         {
             unit.LinkedTurret = placement;
             var pose = placement.TurretPose;
             (unit.X, unit.Y, unit.Z) = (pose.Tx, pose.Ty, pose.Tz);
+            // asm 0x8002CA44-0x8002CA4C armed the obj +0xA0 slot above; the entity block it searches
+            // and fires from is the spawned unit's own entry in D_800A8F90 (8004D4F8.c:56-59).
+            if (AttackWorld is { } attackWorld)
+                unit.ArmLinkedTurretAttack(attackWorld);
         }
         unit.SlotIndex = (byte)slot.Record.U8(0x20); // 8002A5F4.c:127
         unit.RuntimeObject = _registry?.CreateMissionObject(slot.Record, unit.Id);

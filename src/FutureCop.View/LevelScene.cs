@@ -294,6 +294,12 @@ public sealed partial class LevelScene
         {
             _skyCaptain.SourceWorld = _entities;
             _skyCaptain.RunScript = RunEntityScript;
+            // func_800410BC walks D_800A8F98, where retail's cull keeps the type-0x25 drone as a
+            // normal member; the port's target block lives outside EntityWorld.Units, so it joins
+            // the radial walk through the world's extras. Registered once here - the rearm of
+            // 800357C0.c:148-161 keeps the same target block and adds nothing.
+            if (_skyCaptain.Target is { } captain && !_entities.ExtraRadialRecipients.Contains(captain))
+                _entities.ExtraRadialRecipients.Add(captain);
         }
 
         // Place supported Cact mission actors: type-10 elevators (CONFT: 4 [15, 24, 37, 39],
