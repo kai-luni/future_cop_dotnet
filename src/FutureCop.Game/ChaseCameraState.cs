@@ -67,6 +67,13 @@ public sealed class ChaseCameraState
     /// <summary>Current chase camera preset state <c>0..6</c> (<c>info-&gt;state</c>, <c>800569EC.c:232-246</c>).</summary>
     public int State { get; set; }
 
+    /// <summary>
+    /// The shake charge <c>info+0xD0</c>: <c>gAddCameraShake</c> (func_80057358, called from
+    /// <c>gApplyPlayerHealthDamage.c:130</c>) raises it and <c>gUpdateChaseCamera</c>
+    /// (<c>800569EC.c:516-540</c>) decays and consumes it.
+    /// </summary>
+    public int Shake { get; private set; }
+
     /// <summary>Four-phase button edge state (<c>info+0x48</c>, <c>8005780C.c:43-56</c>); starts at <see cref="WeaponInput.PhaseIdle"/> (2).</summary>
     public int ButtonPhase { get; private set; } = WeaponInput.PhaseIdle;
 
@@ -82,6 +89,57 @@ public sealed class ChaseCameraState
     {
         State = 0;
         ButtonPhase = WeaponInput.PhaseIdle;
+        Shake = 0;
+    }
+
+    /// <summary>
+    /// <c>gAddCameraShake</c> (func_80057358, <c>src/game/gameplay-ai/gAddCameraShake.c</c>): the
+    /// charge is only raised while it sits below 0x100, the amount is divided by four and capped
+    /// at 0xFF before it is added.
+    /// </summary>
+    public void AddShake(int amount)
+    {
+        if (Shake >= 0x100) return;
+        amount /= 4;
+        if (amount >= 0x100) amount = 0xFF;
+        Shake += amount;
+    }
+
+    /// <summary>
+    /// The decay of <c>gUpdateChaseCamera</c> (<c>src/game/gpu-2d-hud/gUpdateChaseCamera.c:535-540</c>):
+    /// a positive charge drops by the frame's elapsed ticks and clamps at zero.
+    /// </summary>
+    public void DecayShake(int elapsed)
+    {
+        if (Shake > 0) Shake = Shake > elapsed ? Shake - elapsed : 0;
+    }
+
+    // Stands in for the global PS1 RNG func_80019668 the retail jitter draws from; a fixed-seed
+    // xorshift keeps the port's camera output deterministic per chase-camera instance.
+    private uint _shakeRandom = 0x9E3779B9u;
+
+    private int NextShakeRandom()
+    {
+        _shakeRandom ^= _shakeRandom << 13;
+        _shakeRandom ^= _shakeRandom >> 17;
+        _shakeRandom ^= _shakeRandom << 5;
+        return unchecked((int)_shakeRandom);
+    }
+
+    /// <summary>
+    /// The view jitter of <c>gUpdateChaseCamera</c> (<c>gUpdateChaseCamera.c:516-533</c>): a non-zero
+    /// charge (capped at 255) becomes its highest power-of-two bit as a mask, and two RNG draws in
+    /// <c>[-mask/2, mask/2)</c> are the offsets along the camera axes +0x64 and +0x58. A zero
+    /// charge yields no jitter.
+    /// </summary>
+    public (int Axis64, int Axis58) ShakeJitter()
+    {
+        int t = Shake;
+        if (t <= 0) return (0, 0);
+        if (t >= 256) t = 255;
+        int mask = 1 << (31 - int.LeadingZeroCount(t));
+        return ((NextShakeRandom() & (mask - 1)) - mask / 2,
+                (NextShakeRandom() & (mask - 1)) - mask / 2);
     }
 
     /// <summary>
