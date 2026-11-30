@@ -151,7 +151,7 @@ public class EnemyBoltAndMuzzleTests
     /// emitter). Row 1 holds a kind-0x5B record there, which the spawn switch maps to no object
     /// (gSpawnObjectFromTable.c:339-341). Same stream in all five shipped PA missions.
     /// </summary>
-    [Theory]
+    [ConftTheory]
     [InlineData("CONFT.MIS")]
     [InlineData("HK.MIS")]
     [InlineData("JOKE.MIS")]

@@ -44,7 +44,7 @@ public sealed class PlayerSecondaryEffectTests
     /// column def + 0x1A - resolves to a row-1 spawn record of kind 0x57..0x5E, so gSpawnTypeAtOwner
     /// (gSpawnTypeAtOwner.c:88-90) never takes its early return for them.
     /// </summary>
-    [Theory]
+    [ConftTheory]
     [InlineData("CONFT.MIS")]
     [InlineData("HK.MIS")]
     [InlineData("JOKE.MIS")]
