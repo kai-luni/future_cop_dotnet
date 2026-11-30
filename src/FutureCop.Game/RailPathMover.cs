@@ -20,6 +20,11 @@ public sealed class RailPathMover
 {
     public PathNetwork? Network { get; private set; }
 
+    // gStepPathMoverVerticalMotion (func_80050B54) uses entity +0x70, the model frame,
+    // not the rail node index. A null source means no model is bound at entity +0x28.
+    internal short ModelFrame { get; set; }
+    internal Func<short, (short A, short B)?>? ChildEntry { get; set; }
+
     // Segment start (+0x04/+0x06/+0x08) and current segment delta (+0x0A/+0x0C/+0x0E) in cell units (world >> 8).
     public short StartX { get; set; }
     public short StartY { get; set; }
@@ -319,7 +324,7 @@ public sealed class RailPathMover
     }
 
     /// <summary>Port of <c>gProcessPathMoverCommands</c> (<c>func_8004F188</c>, <c>8004F188.c:62-127</c>).</summary>
-    private void ProcessCommands()
+    internal void ProcessCommands()
     {
         for (int i = 0; i < 4;)
         {
@@ -376,7 +381,7 @@ public sealed class RailPathMover
     }
 
     /// <summary>Port of <c>gStepPathMoverVerticalMotion</c> (<c>func_80050B54</c>, <c>80050B54.c:45-117</c>).</summary>
-    private int StepVerticalMotion(int dt, Func<int, int, int, int>? querySurfaceHeight)
+    internal int StepVerticalMotion(int dt, Func<int, int, int, int>? querySurfaceHeight)
     {
         unchecked
         {
@@ -410,6 +415,8 @@ public sealed class RailPathMover
             {
                 int height = Y;
                 int target = querySurfaceHeight?.Invoke(X, Z, -1) ?? 0;
+                if (ChildEntry?.Invoke(ModelFrame) is { } entry)
+                    target += (entry.B - entry.A) << 4;
                 if (target < height)
                 {
                     height -= (BaseSpeed * dt) >> 1;

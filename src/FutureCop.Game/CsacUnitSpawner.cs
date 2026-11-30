@@ -373,6 +373,7 @@ public sealed class SpawnedCsacUnit : LiveEntity, IRegisteredMapObject, ICsacNod
             Func<int, int, int>? ground = _groundSampler is not null
                 ? (x, z) => _groundSampler(x, z) ?? Y
                 : null;
+            rail.ModelFrame = Animation?.Frame ?? 0;
             rail.Step(dt, _nextRandom, ground, _querySurfaceHeight);
             X = unchecked(rail.X + offsetX);
             Y = unchecked(rail.Y + offsetY);
@@ -951,6 +952,17 @@ public sealed class CsacUnitSpawner
         var unit = new SpawnedCsacUnit(_nextRuntimeId++, slot, spawnMode, UnitMessageHandler,
             SampleGround, pathNetwork, Random.Next, QuerySurfaceHeight, _world, HeightGrid,
             AnimationClips?.Invoke(slot.ModelId), AttackTable, AttackWorld);
+        if (unit.RailMover is { } rail && ResolveModel?.Invoke(slot.ModelId) is { FrameBounds.Count: > 0 } model)
+        {
+            // gInitEntityBase (func_8002A5F4) binds the Cobj at entity +0x28.
+            // gIndexModelChunks (func_80012E48) points to 3DBB chunk +8, so the
+            // extra +8 in gStepPathMoverVerticalMotion (func_80050B54) reaches
+            // the first parsed record, with signed halfwords at +2 and +8.
+            rail.ChildEntry = frame => (uint)frame < (uint)model.FrameBounds.Count
+                && model.FrameBounds[frame] is { Length: >= 5 } entry
+                ? (entry[1], entry[4])
+                : null;
+        }
         if (ResolveModel is { } resolveModel && QuerySurfaceHeight is { } surfaceHeight
             && LinkedTurretPlacement.Create(slot.Record, resolveModel, surfaceHeight, AttackTable) is { } placement)
         {
