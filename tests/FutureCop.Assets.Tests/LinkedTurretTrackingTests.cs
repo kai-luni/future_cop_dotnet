@@ -360,6 +360,74 @@ public class LinkedTurretTrackingTests
     }
 
     /// <summary>
+    /// Todo 64 regression: a linked type-8 turret whose gun model id is 0 - obj +0x28 == null on
+    /// retail, the type-8 GUN object's own model <see cref="LinkedTurretPlacement.GunModel"/>, not
+    /// the type-11 base - is still created by <see cref="LinkedTurretPlacement.Create"/> (it only
+    /// leaves the frame vertex at zero), and the ported gUpdatePropTick.c:171 guard
+    /// (`if (!self->model) return 0;`, asm 0x8002CC60-68) suppresses BOTH the attack scheduler
+    /// step (:172, asm 0x8002CC84-0x8002CC94) and the whole turret tick for that unit:
+    /// <see cref="SpawnedCsacUnit"/>'s StepRetailMover skips StepArmyAttack and linked.Tick while
+    /// GunModel is null. The synthetic record is the shipped CONFT record 18 with its first Cobj
+    /// (the gun, id 20) replaced by id 0, so the base model (id 21) still resolves and the +0xA0
+    /// slot is still armed with the same key-3 descriptor; the player walker sits inside the
+    /// acquisition range, so without the guard the scheduler would acquire it on the first frame
+    /// (writing the +0xB8/+0xBC pair, asm 0x80060208/0x80060214) and the turret would steer off the
+    /// authored heading.
+    /// </summary>
+    [ConftFact]
+    public void LinkedTurretWithGunModelIdZero_SchedulerDoesNotStepAndTurretDoesNotSteer()
+    {
+        var scene = SpawnConftScene(out var spawner, 18);
+        var shipped = Unit(spawner, 18).SourceSlot.Record;
+        Assert.Equal(8, shipped.Type);
+
+        var resources = shipped.Resources.ToArray();
+        int firstCobj = Array.FindIndex(resources, r => r.Type == "Cobj");
+        Assert.True(firstCobj >= 0);
+        resources[firstCobj] = new ResourceReference("Cobj", 0); // gun model id 0, base stays 21
+        var gunless = shipped with { Id = 0x1F18, Resources = resources };
+        Assert.Equal(0, gunless.Model());
+        Assert.Equal(shipped.Model(1), gunless.Model(1));
+
+        var unit = Assert.IsType<SpawnedCsacUnit>(spawner.TrySpawn(spawner.Register(gunless)!, 1));
+        var linked = Assert.IsType<LinkedTurretPlacement>(unit.LinkedTurret);
+        Assert.Null(linked.GunModel);                 // obj +0x28 unresolved
+        Assert.NotNull(linked.BaseModel);             // the type-11 base (record.Model(1)) resolves
+        Assert.Equal(3, linked.Slot.Definition!.Key); // the +0xA0 slot is armed anyway
+        Assert.Equal(0x19, linked.PropFlags);
+        Assert.Equal(11, linked.Speed);
+
+        int[] spawnBasis = linked.TurretPose.W.ToArray();
+        var spawnVertex = linked.ReferenceVertex;
+        ushort spawnFrameAcc = linked.Slot.FrameAcc24;
+        short spawnRetry = linked.Slot.Retry16;
+        Assert.Equal(3072, linked.Heading);
+        Assert.Equal(3072, linked.Yaw);
+
+        // A live class-1 candidate well inside the 6144<<4 acquisition range: the player walker.
+        var walker = scene.Walker!;
+        for (int tick = 1; tick <= 100; tick++)
+        {
+            walker.X = unit.X + 15000 + (tick % 5) * 1000;
+            walker.Y = unit.Y + 2500 + (tick % 5) * 300;
+            walker.Z = unit.Z + 5000 - (tick % 5) * 1500;
+            AdvanceOneSoloFrame(scene); // one solo frame: message-6 tick, dt = 8
+
+            // The +0x28 guard suppresses the scheduler step AND the tick: no acquisition
+            // (+0xB8/+0xBC stay clear), no timeline/retry movement, no angle change.
+            Assert.Null(linked.Slot.Target18);
+            Assert.Equal(0, linked.Slot.Target18Value);
+            Assert.Equal(spawnFrameAcc, linked.Slot.FrameAcc24);
+            Assert.Equal(spawnRetry, linked.Slot.Retry16);
+            Assert.Null(linked.Target);
+            Assert.Equal(linked.Heading, linked.Yaw);
+            Assert.Equal(0, linked.Pitch);
+            Assert.Equal(spawnBasis, linked.TurretPose.W);
+            Assert.Equal(spawnVertex, linked.ReferenceVertex);
+        }
+    }
+
+    /// <summary>
     /// Independent transcription of the PS1 math the production tick must match. Only the ported
     /// math primitives func_80095C30 (LobMotion.Atan2) and func_8001846C (RetailAngles.SinCos) are
     /// shared with the port; the aim, rate limit, matrix rebuild and GTE transform below are

@@ -72,8 +72,9 @@ public sealed partial class LevelScene
                 new Vec3(target.Vec5CX, target.Vec5CY, target.Vec5CZ),
                 floors: false,
                 callerS1: 0).Result == 0;
-        // The port has no enemy projectile entity and no positional sound mixer yet; the requests
-        // stay observable through ArmyShots / ArmySounds so the wiring is verifiable.
+        // The port has no enemy projectile entity and no positional sound mixer yet; LevelEnemyFire
+        // drains the shot requests from ArmyShots into its own shots every frame, while the sound
+        // requests stay observable through ArmySounds so the wiring is verifiable.
         world.OnSpawnDirectShot = _ => 0;
         world.OnPlaySound = (_, _, _, _) => { };
         _armyWorld = world;
