@@ -116,6 +116,15 @@ public sealed class LevelEnemyFire
     /// <summary>Direct shots currently in flight.</summary>
     public int ShotCount => _shots.Count;
 
+    /// <summary>
+    /// The shots in flight in spawn order as (muzzle X/Y/Z, direction X/Y/Z) pairs: the observable
+    /// surface of the delivered func_8005E47C requests (8005F6E8.c:414), whose direction passed the
+    /// angle gate against the shooter's live facing (8005F6E8.c:302-320). The muzzle is the shot's
+    /// home position, the entity origin the port's func_80017668 part-vertex transform returns.
+    /// </summary>
+    public IReadOnlyList<(int MuzzleX, int MuzzleY, int MuzzleZ, int DirX, int DirY, int DirZ)> Shots =>
+        _shots.Select(s => (s.HomeX, s.HomeY, s.HomeZ, s.DirX, s.DirY, s.DirZ)).ToArray();
+
     /// <summary>Total hits delivered to the player since construction.</summary>
     public int HitsDelivered { get; private set; }
 
