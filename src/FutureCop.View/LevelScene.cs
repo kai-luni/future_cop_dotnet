@@ -257,6 +257,8 @@ public sealed partial class LevelScene
         // gBeamPartUpdate (func_8006B23C) traces the segment against the level map every frame
         // (:346) and delivers its callback into the entity table (:196-201). Both wirings are the
         // level's: without them a live beam would only be drawn and never clipped or delivered.
+        Weapons!.CycleTarget = () => AcquirePlayerLock(automatic: false);
+        Weapons!.LockedTarget = ReadPlayerLockPoint;
         Weapons!.BeamGroundMap = Map;
         Weapons!.BeamHitWorld = _entities;
         // cb.unk00 = self->unk14: the scene passes the player actor id ORed with 0x8000, the same
@@ -646,7 +648,60 @@ public sealed partial class LevelScene
     }
 
     /// <summary>The current lock's world aim point (player control +0x6C), supplied by lock-on.</summary>
-    public (int X, int Y, int Z)? HudLockedTarget { get; set; }
+    public (int X, int Y, int Z)? HudLockedTarget =>
+        ReadPlayerLockPoint() is { } point ? (point.X, point.Y, point.Z) : null;
+
+    private PlayerAim _playerAim = new();
+
+    private int LockIdentity(LiveEntity entity) => entity is SkyCaptainTarget
+        // The Captain is simulated outside EntityWorld.Units. Its collision binding is
+        // removed for the grounded corpse and restored by the existing rearm path.
+        ? (entity.Coord.HasValue ? entity.RecordId : 0)
+        : entity.RuntimeId;
+
+    private void AcquirePlayerLock(bool automatic)
+    {
+        if (_walker is not { } body || _entities is not { } world) return;
+        _playerAim.Acquire(body, _playerTeam, LockCandidates(), automatic);
+
+        IEnumerable<(LiveEntity Entity, int Team, int Id)> LockCandidates()
+        {
+            foreach (var entity in world.Active)
+            {
+                int? team = entity switch
+                {
+                    SpawnedCsacUnit unit => unit.Team,
+                    CaptureObjective objective => objective.Team,
+                    ObjectiveChildPart child => child.Team,
+                    _ => null,
+                };
+                if (team.HasValue) yield return (entity, team.Value, entity.RuntimeId);
+            }
+            if (_skyCaptain?.Target is { } captain)
+                yield return (captain, _skyCaptain.Team, LockIdentity(captain));
+        }
+    }
+
+    private CollisionCoord? ReadPlayerLockPoint()
+    {
+        if (_playerAim.Target is not { } target || LockIdentity(target) <= 0) return null;
+        var (x, z) = target.GroundPosition;
+        int y = target switch
+        {
+            SpawnedCsacUnit unit => unit.Y,
+            CaptureObjective objective => objective.Y,
+            ObjectiveChildPart { Parent: { } parent } => parent.Y,
+            _ => target.Coord?.Y ?? 0,
+        };
+        var coord = BindShotTargetPose(target, target.Coord ?? new CollisionCoord(x, y, z, 0, 0, 0));
+        if (coord.PartPose is { } pose && (uint)pose.Frame < (uint)pose.Model.FrameBounds.Count &&
+            pose.Model.FrameBounds[pose.Frame] is { Length: >= 3 } bounds)
+        {
+            // gSlewEntityAim.c:128-131 reads target +0x5C, not the ground position at +0x50.
+            (x, y, z) = Gte.TransformWorld(Gte.Load(pose.Matrix), bounds[0], bounds[1], bounds[2]);
+        }
+        return coord with { X = x, Y = y, Z = z };
+    }
 
     public RadarHudFrame BuildRadarFrame(int side, bool showMap)
     {
@@ -865,6 +920,8 @@ public sealed partial class LevelScene
         int message6 = BroadcastMessage6(dt);
         // :181 gUpdateMapZoneTriggers (80031DE8.c) with the pad clock of the frame.
         RunMapZoneTriggers(dt);
+        _weapons?.AdvanceKind15(dt);
+        _weapons?.UpdateDomeAmmo(dt);
         // :182 gProcessDeferredEntityUpdates: message 4 for entities whose health went below 0.
         RunDeferredUpdates();
         // :183 gRunEntityWorldTick: the player frame tail runs even when locomotion has no substeps.
@@ -1445,6 +1502,7 @@ public sealed partial class LevelScene
         _animateWalker = false;
         if (_walkerWorld is not null) SfxMixer?.SetEntityLoop(body.Port, 0xFF);
         _walker = body;
+        _playerAim = new PlayerAim();
         ChaseCamera.Reset();
         _walkerWorld = new FutureCop.Game.Mech.MechWorld(Map)
         {
@@ -1640,6 +1698,8 @@ public sealed partial class LevelScene
         CullActiveSolo();
         int ticks = steps * RetailClock.LocomotionTicks;
         int frames = ticks / RetailClock.TicksPerFrame;
+        _weapons?.AdvanceKind15(ticks);
+        _weapons?.UpdateDomeAmmo(ticks);
         int result = RunEntityWorldTick(steps, flags, pad);
         if (frames > 0) AdvanceRetirement();
         // Tick placed type-10 elevators on the walker clock when EnableCsacSpawner is off; when
@@ -1752,9 +1812,22 @@ public sealed partial class LevelScene
 
         // func_800588D4 frame order: gSlewEntityAim (:287) builds the pose before gWeaponSlotInput
         // (:290) uses it as the muzzle. This frame's shot first moves the arm on a later frame.
-        if (!zeroSubstepSoloFrame || (canPollPlayer && _weapons is not null)) UpdateWalkerPose();
         if (canPollPlayer)
         {
+            if (_playerAim.Target is null) AcquirePlayerLock(automatic: true);
+            if (_playerAim.Target is { } target) _playerAim.CheckIdentity(LockIdentity(target));
+
+            var main = _parts[0];
+            int mainFrame = _animateWalker ? _walker.Track.Frame : main.Frame;
+            var basis = ScriptRender.Rotation(_walker.Angle, 0, _walker.Lift);
+            var anchor = PlayerAssembly.Point(main.Model, mainFrame, 0, basis);
+            _playerAim.Slew(_walker.Angle, (_walker.X + anchor.X, _walker.Y + anchor.Y, _walker.Z + anchor.Z),
+                HudLockedTarget);
+        }
+        if (!zeroSubstepSoloFrame || canPollPlayer) UpdateWalkerPose();
+        if (canPollPlayer)
+        {
+            _playerAim.Validate(_walker);
             _weapons?.Advance(_walker, _parts, padWord, frameDelta);
             AdvancePlayerCapture(_walker, padWord, pollSpecial: _weapons is null);
         }
@@ -1815,10 +1888,13 @@ public sealed partial class LevelScene
             var shotCoord = CollisionCoord.FromModel(shot.X, shot.Y, shot.Z, shot.Model, basis: ShotMotion.FlightBasis(shot.Direction));
             var projectile = new ProjectileContact(Actor.Id, unchecked((short)shot.Definition.ObjWord00),
                 (byte)shot.Definition.ObjWord0E, shot.X, shot.Z, shot.Y,
-                ProjectileBlast.FromDefinition(shot.Definition, shot.Muzzle.X, shot.Muzzle.Y, shot.Muzzle.Z));
+                weapons.IsKind15(shot) ? ProjectileBlast.None
+                    : ProjectileBlast.FromDefinition(shot.Definition, shot.Muzzle.X, shot.Muzzle.Y, shot.Muzzle.Z));
             DeliverShotContact(world, projectile, shotCoord, weapons.ExtraHitTargets, BindShotTargetPose);
             // A contact that was spawned into the list touched an entity: the shot left the weapon.
-            if (projectile.RuntimeId != 0) weapons.Shots.Remove(shot);
+            if (projectile.RuntimeId == 0) continue;
+            if (weapons.IsKind15(shot)) weapons.RetireKind15(shot);
+            else weapons.Shots.Remove(shot);
         }
     }
 
@@ -1892,7 +1968,8 @@ public sealed partial class LevelScene
 
     private void UpdateWalkerPose()
     {
-        if (_animateWalker && _walker is { } walker)
+        if (_walker is { } walker && (_animateWalker || _playerAim.Pitch != 0 ||
+            _playerAim.YawOffset != 0 || _poseHeading.HasValue))
         {
             // The drawn frames are the ones the instances carry, never a function of state + 0xBC:
             // the body frame is +0xD4 set by func_800549F0:878/:916 on foot and by
@@ -1900,20 +1977,33 @@ public sealed partial class LevelScene
             // the companion frame is +0xAC of its track (func_80055988:240/:247). func_800597C0:254-269
             // reads state + 0xBC only for the two polygon-group masks. The lift of :235-237 is already
             // in the position (obj + 0x54), so the assembly itself is not raised.
-            int mainFrame = walker.Track.Frame;
-            int companionFrame = walker.CompanionTrack.Clips is null ? -1 : walker.CompanionTrack.Frame;
-            if (_parts[0].Frame != mainFrame || _poseCompanionFrame != companionFrame
-                || _poseProgress != walker.Progress)
+            int mainFrame = _animateWalker ? walker.Track.Frame : _parts[0].Frame;
+            int companionFrame = !_animateWalker ? _parts[1].Frame
+                : walker.CompanionTrack.Clips is null ? -1 : walker.CompanionTrack.Frame;
+            int? heading = _playerAim.Pitch != 0 || _playerAim.YawOffset != 0 ? walker.Angle : null;
+            int roll = heading.HasValue ? walker.Lift : 0;
+            if (_parts[0].Frame != mainFrame || _poseCompanionFrame != companionFrame ||
+                _poseProgress != walker.Progress || _poseHeading != heading || _poseRoll != roll ||
+                _posePitch != _playerAim.Pitch || _poseYawOffset != _playerAim.YawOffset)
             {
+                _poseHeading = heading;
+                _poseRoll = roll;
+                _posePitch = _playerAim.Pitch;
+                _poseYawOffset = _playerAim.YawOffset;
                 _poseProgress = walker.Progress;
                 _poseCompanionFrame = companionFrame;
                 var (mainMask, companionMask) = PlayerForm.Masks(walker.Progress);
-                _parts = PlayerAssembly.Build(Actor, _file.Models, mainFrame, companionFrame, mainMask, companionMask);
+                _parts = PlayerAssembly.Build(Actor, _file.Models, mainFrame, companionFrame, mainMask, companionMask,
+                    heading: heading, pitch: _posePitch, yawOffset: _poseYawOffset, roll: roll);
                 _poseMatrices = _parts.Select(p => p.Matrix).ToArray();
             }
         }
+        if (_weapons is not null) _weapons.WorldAlignedPose = _poseHeading.HasValue;
         ApplyRecoil();
     }
+
+    private int? _poseHeading;
+    private int _poseRoll, _posePitch, _poseYawOffset;
 
     // -1 = no pose built from the walker yet, so the first UpdateWalkerPose always assembles.
     private int _poseProgress = -1;
@@ -2246,7 +2336,7 @@ public sealed partial class LevelScene
         // The walker: mech-local parts composed with the view, the same path as WireframeScene.
         int mechFaces = 0;
         var bodyView = view;
-        if (_animateWalker && _walker is { Angle: not 0 } walker)
+        if (!_poseHeading.HasValue && _animateWalker && _walker is { Angle: not 0 } walker)
         {
             var (sin, cos) = MechMath.SinCos(walker.Angle);
             var heading = new Gte.Mat(new[] { cos, 0, -sin, 0, 0x10000, 0, sin, 0, cos }, 0, 0, 0);
