@@ -8,8 +8,7 @@ prop's kind/mode and can end the prop tick early.
 ## Evidence
 
 - `src/FutureCop.Game/LinkedTurretPlacement.cs:242-246` records the gap in a doc comment: opcodes
-  `0x29..0x2C` write kind/mode at `+0xDC`/`+0xDE`, opcode `0x2D` sets flag bit `0x04` at `+0xDF`
-  which makes `gUpdatePropTick.c:174` return before the scheduler steps.
+  `0x29..0x2C` write kind/mode at `+0xDC`/`+0xDE`, opcode `0x2D` sets flag bit `0x04` at `+0xDF`.
 - Retail dispatch site: `gUpdatePropTick.c:170` runs the queue before the `+0x28` model guard at
   `:171`; the handler is `gDispatchModelVariantCommands.c`.
 - The port's only `+0xC` consumer is `EnemyAttackScheduler.ApplyCommands` (`8005FFB8.c`), which
@@ -38,3 +37,23 @@ Audit, then port only what the original actually does:
 - If implemented: a regression fails when the opcode handler is removed and another fails when the
   flag-`0x04` early return is removed; both run through the production tick.
 - The full retail suite is green with no skips and no weakened assertions.
+
+## Open
+
+The reader side is already established by a research pass on this head, so the audit does not have
+to repeat it; only the reachability question remains:
+
+- Writers: `gDispatchModelVariantCommands.c:72-78` for `0x29..0x2C`, `:79-84` for `0x2D`.
+- Readers of the kind/mode bytes: the steering half of the prop tick only - `gUpdatePropTick.c:195`
+  (`gFindTargetEntity(self, mode, type, ...)`) and the `mode == 0` "face backwards" branch at
+  `:188`.
+- Reader of flag `0x04`: `gUpdatePropTick.c:173`, which jumps to the end of the steering block. It
+  is **after** the scheduler step at `:172` and does not stop the animation step at `:293-296`, so
+  the flag ends the turret's aim tracking, not the whole tick. An earlier version of this entry
+  said "before the scheduler steps"; that was wrong.
+- No fire visual is gated on any of those fields: the muzzle transform
+  (`gFireEntityWeapon.c:191`), the projectile spawn (`:414-416`), the secondary column
+  (`:431-441`) and the fire sound (`:452`) read only the attack def and the slot.
+- Reachability in shipped data is still open: no PA mission script examined so far queues a
+  `+0xC` opcode in this range, but the search forms and the full opcode stream per mission have to
+  be recorded in the delivering change before anything is called unreachable.

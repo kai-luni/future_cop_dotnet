@@ -1,15 +1,15 @@
-## Status
-
-OPEN. The damage bullet of the acceptance list is delivered and verified at this head
-(deef6e1): a player projectile now reaches a standing turret through the production hit
-walk and its health drops (see Done). The destroyed-state bullet is not addressed yet;
-the question is recorded precisely in Open below and stays open, partly because it
-belongs to Todo 36.
-
 ## Problem
 
 Gun turrets cannot be damaged. Player fire passes through them in the playtest of PR #32
 (Precinct Assault, one player, Sky Captain).
+
+## Status
+
+OPEN. The damage bullet of the acceptance list is delivered and verified at `87ddbeb` (merged
+into `todo/integration` as PR #37, merge commit `bd70abd`): a player projectile now reaches a
+standing turret through the production hit walk and its health drops (see Done). The
+destroyed-state bullet is not addressed yet; the question is recorded precisely in Open below and
+stays open, partly because it belongs to Todo 36.
 
 ## Evidence
 
