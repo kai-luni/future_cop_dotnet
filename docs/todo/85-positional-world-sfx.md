@@ -37,7 +37,27 @@ mixer has no way to play a sound at a world position.
 - `SoundsPlayed`/`ArmySounds` are drained by the production host rather than only by tests.
 - Regression test for pan/attenuation boundaries; full retail suite green.
 
+## Status (task/85-86-audio)
+
+Done: `SpatialSound` ports `gApproximateLength2`/`gRotateVector2Q16`/
+`gComputeSpatialSoundAttenuation`/`gComputeSpatialSoundPan` (func_8001A074, func_8001A578,
+func_800458E8, func_800460D4) and `SoundMixer.PlayPositionalEffect` ports
+`gPlayPositionalSoundEffect` (func_80047284) over the positional starter; `LevelScene`
+exposes `SfxMixer`/`SoundListener` and plays every `OnPlaySound` request positionally with
+the active view as listener (`LevelSceneArmy`, `LevelEnemyFire`, the elevator end sound via
+`BindElevatorSounds`); FcMainMenu assigns `LevelAudio.Mixer` on scene entry and
+`FutureCop.View` references `FutureCop.Audio`. Pan/attenuation boundary tests and the
+transferred `leaf_vsound_r5_harness.c` vectors live in
+`tests/FutureCop.Assets.Tests/PositionalWorldSoundTests.cs`.
+
 ## Open
 
+- `gStepMoverObject.c:222` end sound has no port producer: `RailPathMover` (only instantiated
+  by `CsacUnitSpawner.cs:187` for type-5 rail vehicles) carries no sound hook, and type-25
+  movers are never placed by `CreateMissionObject`.
+- `gSpawnObjectFromTable.c:451-475` (`object->soundId11`) has no port producer: no `soundId11`
+  anywhere in `src/`; explosion audibility currently rides on the wired weapon-fire sound
+  (8005F6E8.c:452). Candidate follow-up: port the spawn-table sound at the shot-impact spawn.
+- `gSignalFirstTeamRetirement.c:45` horn `0x18` has no port producer in the retirement path.
 - Haptics (`world.Rumble`, `PlayerUnitHooks.Shake`) are unwired as well but the host has
   no rumble device; shake is covered by entry `89`.

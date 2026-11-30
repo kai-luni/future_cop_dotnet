@@ -102,8 +102,13 @@ public sealed class AttackSlot
     public int Target18Value { get; set; }             // +0x1C cached target id
     public short AmmoGate20 { get; set; }              // +0x20 s16 ammo/"armed" counter
     public byte Playing22 { get; set; }                // +0x22 playing byte
-    public byte Toggle23 { get; set; }                 // +0x23 toggled byte
-    public byte Part23 { get; set; }                   // +0x23 as read by func_8005F6E8 (a0->unk23 muzzle part)
+    /// <summary>
+    /// +0x23: the single byte func_80060238 toggles on burst expiry when flags carry 0x20
+    /// (80060238.c:187-189) and func_8005F6E8 reads as the muzzle part index (8005F6E8.c:191).
+    /// One physical byte, so the two views alias.
+    /// </summary>
+    public byte Toggle23 { get; set; }
+    public byte Part23 { get => Toggle23; set => Toggle23 = value; }
     public ushort FrameAcc24 { get; set; }             // +0x24 frame accumulator (s16 cooldown in the fire tail)
     public ushort Burst26 { get; set; }                // +0x26 repeat/burst counter
 }
@@ -236,7 +241,11 @@ public sealed class EnemyWorld
     /// (<see cref="EnemyEntity.LineOfSightProbe"/>); the scene sets it to MechCollision.Ray.
     /// </summary>
     public Func<EnemyEntity, EnemyEntity, bool>? DefaultLineOfSightProbe { get; set; }
-    public Func<byte, EnemyEntity, (int X, int Y, int Z)>? TransformPartVertex { get; set; }
+    /// <summary>
+    /// func_80017668 gTransformPartVertex (8005F6E8.c:191): the slot supplies the part index
+    /// (+0x23) and the actor its model instance; the binding resolves both to a world position.
+    /// </summary>
+    public Func<AttackSlot, EnemyEntity, (int X, int Y, int Z)>? TransformPartVertex { get; set; }
     public Func<EnemyEntity, EnemyEntity, int>? OnTraceMapRay { get; set; }
     public List<(int Id, int X, int Z, int Arg)> SoundsPlayed { get; } = new();
     public Action<int, int, int, int>? OnPlaySound { get; set; }
@@ -276,8 +285,8 @@ public sealed class EnemyWorld
     public List<(byte Subtype, int A4)> RayAttacks { get; } = new();
     public Func<byte, int, int>? OnFireRayAttack { get; set; }
 
-    internal (int X, int Y, int Z) Muzzle(byte part, EnemyEntity actor) =>
-        TransformPartVertex?.Invoke(part, actor)
+    internal (int X, int Y, int Z) Muzzle(AttackSlot slot, EnemyEntity actor) =>
+        TransformPartVertex?.Invoke(slot, actor)
         ?? throw new NotImplementedException(
             "EnemyWeaponFire.cs: muzzle transform func_80017668 (8005F6E8.c:191) is not part of this headless port");
 

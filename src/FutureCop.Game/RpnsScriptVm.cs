@@ -157,6 +157,12 @@ public sealed class RpnsVmState
     /// <summary>Invoked by op 57 (<c>func_8004DD68</c>, <c>80069D68.c:389-391</c>): (group, op, arg).</summary>
     public Action<int, int, int>? OnCommandByGroup { get; set; }
 
+    /// <summary>
+    /// Invoked by op 58 (<c>gSendCommandByTeam</c>, <c>func_8004DDF4</c>, <c>80069D68.c:386-388</c>):
+    /// (team, kind, value). The host wires this to <see cref="EntityCommandDispatch.SendCommandByTeam"/>.
+    /// </summary>
+    public Action<int, int, int>? OnCommandByTeam { get; set; }
+
     /// <summary>Invoked by op 12 (<c>gAppendScriptEvent</c>, <c>func_800298EC</c>, <c>80069D68.c:317-319</c>): (eventId).</summary>
     public Action<int>? OnAppendEvent { get; set; }
 
@@ -357,13 +363,14 @@ public static class RpnsScriptVm
                         state.OnCommandByTag?.Invoke(c, b, a);   // 80069D68.c:382-384: gSendCommandByTag(c, b, a)
                     break;
                 case 57: state.OnCommandByGroup?.Invoke(c, b, a); break;
+                case 58: state.OnCommandByTeam?.Invoke(c, b, a); break; // 80069D68.c:386-388: gSendCommandByTeam(c, b, a)
                 case 60: state.OnSpawnerCommandById?.Invoke(c, b, a); break;
                 case 61: state.OnSpawnerCommandByGroup?.Invoke(c, b, a); break; // 80069D68.c:398-400: gSendSpawnerCommandByGroup
 
                 // Remaining unimplemented opcodes (not wired to a managed subsystem yet):
                 // 10 (gRandomTable), 14/15 (gQueueEntityStreamRequest),
                 // 22/23/26/27/49/50/53/54 (ptr/cd arithmetic),
-                // 47 (entity/tag query msg 0xC), 58 (cmd by team), 59 (path block),
+                // 47 (entity/tag query msg 0xC), 59 (path block),
                 // 62 (scene node cmd).
                 default:
                     break;

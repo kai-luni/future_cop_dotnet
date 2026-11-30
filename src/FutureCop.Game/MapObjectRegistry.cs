@@ -134,6 +134,11 @@ public enum EntityHandlerKind
     ForceField,
     Resupply,
     PortraitScreen,
+    /// <summary>
+    /// Type-35 radar marker entity (<c>func_800426A8</c>): modelled by <see cref="Type35MarkerEntity"/>.
+    /// Not placed by <see cref="CreateMissionObject"/> - like every actor it joins D_8009FA40, so the
+    /// live level spawns it into <see cref="EntityWorld"/> from its Cact record.
+    /// </summary>
     Type35,
     StrategicDrone,
     CameraOverride,

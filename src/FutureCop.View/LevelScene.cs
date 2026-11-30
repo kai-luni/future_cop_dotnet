@@ -69,7 +69,7 @@ public sealed partial class LevelScene
     private ScreenVertex[] _projectedScratch = Array.Empty<ScreenVertex>();
     private readonly List<TexturedFace> _facesScratch = new();
 
-    /// <summary>One queued primitive of the painter's-order pass: a terrain packet or a model face.</summary>
+    /// <summary>One queued primitive of the painter's-order pass: a terrain packet, a model face or a beam quad.</summary>
     private struct DrawItem
     {
         public int Key;
@@ -77,6 +77,9 @@ public sealed partial class LevelScene
         public uint[]? Packet;
         public TexturedFace Face;
         public Model? Model;
+        /// <summary>When true, <see cref="Face"/> is a flat untextured beam quad drawn in <see cref="BeamColour"/>.</summary>
+        public bool BeamQuad;
+        public uint BeamColour;
     }
     private readonly uint[] _texpages = TerrainRender.DefaultTexpages();
     private readonly int _mechCx, _mechCy, _mechCz;
@@ -108,7 +111,12 @@ public sealed partial class LevelScene
         get
         {
             if (_enemyFire is null && _enemyFireEnabled)
-                _enemyFire = new LevelEnemyFire(_file.Bytes, Map, ArmyAttackWorld?.Table, () => ArmyAttackWorld);
+                _enemyFire = new LevelEnemyFire(_file.Bytes, Map, ArmyAttackWorld?.Table, () => ArmyAttackWorld)
+                {
+                    // The fallback world's func_80047284 requests land on the same positional hook;
+                    // with an army world present its own OnPlaySound (LevelSceneArmy) is the one used.
+                    OnPlaySound = PlayWorldSound,
+                };
             return _enemyFire;
         }
     }
@@ -120,6 +128,66 @@ public sealed partial class LevelScene
     {
         _enemyFireEnabled = true;
         _ = EnemyFire;
+    }
+
+    /// <summary>
+    /// The level sound mixer (the D_800A7938 voice pool) that world-sound producers play through,
+    /// wired by the live host (FcMainMenu assigns <c>LevelAudio.Mixer</c> on scene entry). When
+    /// null, positional and session sound requests are dropped silently.
+    /// </summary>
+    public SoundMixer? SfxMixer { get; set; }
+
+    /// <summary>
+    /// The listener of positional world SFX (D_800A1920[0]): world X/Z plus the 4096-step yaw the
+    /// pan is rotated by. Defaults to the active view's camera eye and last rendered camera yaw,
+    /// falling back to the player position before the first <see cref="Render"/>.
+    /// </summary>
+    public Func<(int X, int Z, int Angle)>? SoundListener { get; set; }
+    private int _lastCameraAngle;
+    private bool _hasEye;
+
+    private (int X, int Z, int Angle) DefaultSoundListener()
+    {
+        var (x, _, z) = _hasEye ? Eye : (MechWorld.X, MechWorld.Y, MechWorld.Z);
+        return (x, z, _lastCameraAngle);
+    }
+
+    /// <summary>
+    /// func_80047284 notification for the world-position producers (enemy/turret fire
+    /// 8005F6E8.c:452, the elevator stop sound 80041880.c:255, ...): plays the effect through
+    /// <see cref="SfxMixer"/> with the active view as listener. The channel word (arg, -1 in
+    /// retail) has no port counterpart; the voice class is always the one-shot class 1.
+    /// </summary>
+    private void PlayWorldSound(int id, int x, int z, int arg)
+    {
+        if (SfxMixer is not { } mixer) return;
+        var (lx, lz, langle) = SoundListener?.Invoke() ?? DefaultSoundListener();
+        mixer.PlayPositionalEffect(unchecked((byte)id), x, z, lx, lz, langle);
+    }
+
+    /// <summary>
+    /// 80041880.c:255: every placed type-10 lift plays its stop sound through the level mixer.
+    /// (Type-25 movers are never placed by <c>CreateMissionObject</c>, so the gStepMoverObject.c:222
+    /// end sound has no port producer to wire.)
+    /// </summary>
+    private void BindElevatorSounds()
+    {
+        foreach (var lift in ObjectRegistry.Elevators)
+            lift.PlaySound ??= PlayWorldSound;
+    }
+
+    /// <summary>
+    /// gPlayPendingSessionSoundEffect (func_80049260.c:28-34), the frame-close consume of session
+    /// word 60 (D_8009FACC, bound to the session at gBindGameSessionPointers.c:48): a nonzero id
+    /// below 0x82 plays once through the non-positional entry (func_80046C84(id, 0)), and every
+    /// nonzero id is cleared so the request is consumed exactly once.
+    /// </summary>
+    internal void PlaySessionSfx(int id)
+    {
+        if (id == 0) return;
+        if (id < 0x82) SfxMixer?.PlayEffect(unchecked((byte)id));
+        if (_purchasePads is not null)
+            _purchasePads.VmState.SessionPointerBank[RpnsVmState.PointerBankSfxSlot] = 0;
     }
 
     /// <summary>Use the mission's player record and body model for the interactive WALK viewer.</summary>
@@ -197,12 +265,37 @@ public sealed partial class LevelScene
     private ObjectiveField? _objectives;
     private int _playerTeam;
     private Action<CaptureObjective, int>? _onPostCaptureScript;
+    private readonly List<Type35MarkerEntity> _markerEntities = new();
+    // gPlayerEntities[i]->info->unk300 (D_8009FA58, 8005A9C4.c:18): the type-35 marker entity each
+    // player slot's info block points at, set by gSetPlayerInfoTarget on the marker's message 6.
+    private readonly PlayerInfoTargetTable _playerInfoTargets = new();
 
     /// <summary>
     /// The capturable outposts (entity type 0x24) of this mission and the match score they feed, or
     /// null until the live level is enabled.
     /// </summary>
     public ObjectiveField? Objectives => _objectives;
+
+    /// <summary>
+    /// The type-35 radar marker entities spawned from the mission's Cact records (every Precinct
+    /// Assault map carries exactly one), or empty until the live level is enabled.
+    /// </summary>
+    public IReadOnlyList<Type35MarkerEntity> MarkerEntities => _markerEntities;
+
+    /// <summary>
+    /// The radar marker node of player slot <paramref name="playerSlot"/>: the attached type-35
+    /// entity (<c>info-&gt;unk300</c>, <c>8005A9C4.c:18</c>) as a <see cref="RadarMarkerNode"/> for
+    /// <see cref="HudPlayerBlock.RadarMarkers"/>, or null when no marker attached to that slot
+    /// (before the first message 6, or after its message 5).
+    /// </summary>
+    public RadarMarkerNode? RadarMarkerNodeFor(int playerSlot)
+    {
+        if (_playerInfoTargets[playerSlot] is not { } marker) return null;
+        var slots = new RadarMarkerSlot[RadarMarkers.MaxMarkerSlots];
+        for (int i = 0; i < slots.Length; i++)
+            slots[i] = new RadarMarkerSlot(marker.FlagBytes[i], marker.PosA(i), marker.PosB(i));
+        return new RadarMarkerNode(marker.ActiveMask, slots);
+    }
 
     /// <summary>
     /// Hook for the post-capture script call at 8002D1A0.c:238-239
@@ -313,6 +406,21 @@ public sealed partial class LevelScene
         // (func_80017668), animation/attack-scheduler callbacks (func_80044B34 / func_80060238 /
         // func_8005F6E8), and a dedicated carrier+child render pass.
         ObjectRegistry.PlaceMissionObjects(records);
+        BindElevatorSounds();
+
+        // Type-35 radar marker entities (Cact records; every PA map carries exactly one). Retail
+        // spawns them through gLoadActorChunk like every actor, so they join D_8009FA40 (the entity
+        // world, not the D_8009F800 map-object registry) and take message 6 from the frame
+        // broadcast; message 2 arms the player-info target attach that the first message 6 runs.
+        foreach (var record in records)
+        {
+            if (record.Type != Type35MarkerEntity.EntityType || record.Container != EntityContainer.Cact) continue;
+            var marker = Type35MarkerEntity.FromRecord(record);
+            marker.PlayerTargets = _playerInfoTargets;
+            _entities.Spawn(marker);
+            marker.HandleMessage(2, _entities, null);
+            _markerEntities.Add(marker);
+        }
 
         // Cact type 0x60: static scene nodes, dispatched before entity creation
         // (gLoadActorChunk.c:109-110 -> func_80084110 -> gSpawnSceneNode). CONFT.MIS carries 89,
@@ -362,7 +470,29 @@ public sealed partial class LevelScene
                             lift.TryQueueCommand((byte)op, (byte)arg);
                     }
                 }
+                // gSendCommandByTag (8004DC64.c:46-62) delivers every kind except the 0x7C/0x7E/0x69
+                // bypasses to the entity carrying that record id. The type-35 marker keeps its
+                // command slots in itself (+0x0C, gStepType35Commands), so its tag is routed here;
+                // the kinds the pad system already routes (0x7A/0x3D) stay with prevTag.
+                if (op is not (0x7C or 0x7E or 0x69 or 0x7A or 0x3D))
+                {
+                    foreach (var marker in _markerEntities)
+                        if (marker.RecordId == tag)
+                            marker.SendCommand((byte)op, (byte)arg);
+                }
                 prevTag?.Invoke(tag, op, arg);
+            };
+            // RPNS op 58 (80069D68.c:386-388 -> gSendCommandByTeam, func_8004DDF4): match the entity
+            // list D_8009FA40 by team (+0x18) and id != 0, and store the pair in each match's slots.
+            var prevTeam = _purchasePads.VmState.OnCommandByTeam;
+            _purchasePads.VmState.OnCommandByTeam = (team, kind, value) =>
+            {
+                if (_entities is { } world)
+                    EntityCommandDispatch.SendCommandByTeam(world.Units, team, kind, value,
+                        (entity, k, v) => entity is Type35MarkerEntity marker
+                            ? marker.SendCommand((byte)k, (byte)v)
+                            : _purchasePads.SendEntityCommand(entity, k, v));
+                prevTeam?.Invoke(team, kind, value);
             };
         }
         _entities.OnSpawnedUnitRetired = _csacSpawner.RecordSpawnedUnitRetirement;
@@ -508,6 +638,8 @@ public sealed partial class LevelScene
         RpnsScriptVm.Execute(script, pads.VmState, arg1, arg2);
         pads.SyncToMatchScore(objectives.Score);
         if (_skyCaptain is { } skyAfter) pads.SyncToEconomy(skyAfter.Economy);
+        // The script's op-30 write to session word 60 is consumed at frame close, exactly where
+        // retail's gUpdateFrameCloseHud.c:45 hook runs func_80049260 (see AdvanceSoloFrame).
     }
 
     private SkyCaptainSystem? _skyCaptain;
@@ -630,6 +762,11 @@ public sealed partial class LevelScene
         // :212 gSweepRetiredEntities: message 5 and the unlink, once per frame.
         int swept = SweepRetiredEntities();
         AdvanceMatchResults(dt);
+        // Frame close (gUpdateFrameCloseHud.c:45 with ScreenState 4): the pending session sound
+        // (word 60 / D_8009FACC) plays once and is cleared - this is where the post-capture
+        // script's accept beep lands, since the pad call sites already consumed their own fires.
+        if (_purchasePads is { } pads)
+            PlaySessionSfx(pads.VmState.SessionPointerBank[RpnsVmState.PointerBankSfxSlot]);
         return LastSoloFrame = new SoloFrameResult(dt, steps, dispatched, message6, spawned, swept);
     }
 
@@ -720,6 +857,8 @@ public sealed partial class LevelScene
     /// </summary>
     private int BroadcastMessage6(int dt)
     {
+        // Lifts created after load (a Csac-spawned type-10 record) join the same positional hook.
+        BindElevatorSounds();
         int delivered = _entities?.BroadcastMessage(LiveObjectRegistry.MessageFrameTick, dt) ?? 0;
         // func_8004CD6C.c:41-54 skips entries with id <= 0; an unallocated registry reports zero.
         delivered += ObjectRegistry.BroadcastMessage6(dt);
@@ -779,7 +918,9 @@ public sealed partial class LevelScene
                     if (!PurchasePadSystem.IsInsidePad(pad, player.X, player.Y, player.Z, player.Radius))
                         continue;
                     // scoreSlot stays the P1 bank the port's session reads (RpnsVmState.SessionScoreP1).
-                    pads.TryTriggerPad(pad, player, frameTime: _purchaseFrameTime);
+                    // The pad script's op-30 result (63 accept / 73 deny) plays once here, mirroring
+                    // the frame-close consume of gUpdateFrameCloseHud.c:45 -> func_80049260.
+                    PlaySessionSfx(pads.TryTriggerPad(pad, player, frameTime: _purchaseFrameTime).SfxId);
                     // Type 14 uses its byte at +0x28 for attachment behavior (80030DE0.c:115).
                 }
             }
@@ -874,7 +1015,7 @@ public sealed partial class LevelScene
                 foreach (var player in _playerTargets.Values)
                 {
                     if (!MapZoneBoxAccepts(node, player)) continue;
-                    _ = pads.FireMapZone(node, player);
+                    PlaySessionSfx(pads.FireMapZone(node, player).SfxId);
                     if ((node.Flags & 2) == 0)
                     {
                         if (pads.ReleaseMapZoneAt(index)) return;
@@ -921,7 +1062,7 @@ public sealed partial class LevelScene
             if (!MapZoneBoxAccepts(node, nodeTarget)) continue;
             // :106-115: the script of the node runs with arg2 = target id & 0x7FFF, then the node
             // returns 1 and is unlinked and freed unless it carries flag 2 (:115).
-            _ = pads.FireMapZone(node, nodeTarget);
+            PlaySessionSfx(pads.FireMapZone(node, nodeTarget).SfxId);
             if ((node.Flags & 2) == 0 && pads.ReleaseMapZoneAt(index)) return;
         }
     }
@@ -1033,6 +1174,40 @@ public sealed partial class LevelScene
     /// tanks and helis and other spawner units).
     /// </summary>
     public int SpawnedUnitPrimitives { get; private set; }
+
+    /// <summary>
+    /// Faces the last <see cref="Render"/> drew for the enemy direct shots in flight
+    /// (<see cref="LevelEnemyFire.ShotViews"/>): the bolt model of each attack definition's +0x20
+    /// aRSL entry, drawn with the player shots' flight-basis matrix (func_8005E47C, 8005F6E8.c:414).
+    /// </summary>
+    public int EnemyShotPrimitives { get; private set; }
+
+    /// <summary>
+    /// On-top marker lines the last <see cref="Render"/> drew for the live enemy muzzle effects
+    /// (<see cref="LevelEnemyFire.MuzzleEffects"/>, the gSpawnTypeAtOwner spawns of 8005F6E8.c:431-441).
+    /// </summary>
+    public int EnemyMuzzleEffectLines { get; private set; }
+
+    /// <summary>
+    /// On-top lines the last <see cref="Render"/> drew for the type-7 (tapered-line) primitives of
+    /// the enemy bolt models - the port's <c>WalkTextured</c> only queues face primitives, so the
+    /// line bolts (CONFT Cobj 12/14/54) are drawn as segments like the beams.
+    /// </summary>
+    public int EnemyShotLines { get; private set; }
+
+    /// <summary>
+    /// Flat quads the last <see cref="Render"/> queued into the painter's-order draw queue for the
+    /// live beams' ribbon/tracer/arc geometry (<see cref="LevelWeapons.BeamPrimitives"/>, the
+    /// gBeamPartUpdate.c:389-422 dispatch). Replaces the old post-sort 1px beam lines.
+    /// </summary>
+    public int BeamQuadPrimitives { get; private set; }
+
+    /// <summary>
+    /// On-top marker lines the last <see cref="Render"/> drew for the live player secondary/muzzle/
+    /// impact effect spawns (<see cref="LevelWeapons.EffectSpawns"/>, the gSpawnTypeAtOwner calls of
+    /// gWeaponFireDispatch.c:287-297 and gBeamPartUpdate.c:424-437).
+    /// </summary>
+    public int WeaponEffectLines { get; private set; }
 
     /// <summary>
     /// Faces the last <see cref="Render"/> drew for the live weapon pickups; the models are the ones
@@ -1670,6 +1845,10 @@ public sealed partial class LevelScene
         var effective = camera.ResolvePreset();
         var view = ViewTransform.Turn(effective.Yaw, effective.Elevation, _mechCx, _mechCy, _mechCz, effective.Distance);
         LastView = view;
+        // The listener yaw of positional SFX (D_800A1920[0].angle): the active view's camera yaw in
+        // 4096-step units (gSetPositionAngleEntry.c stores (angle + 0x1000) % 0x1000).
+        _lastCameraAngle = unchecked((int)Math.Round(effective.Yaw * 4096.0 / 360.0)) & 0xFFF;
+        _hasEye = true;
 
         // Eye in mech-local model units: camera = A p + T/16 vanishes at the eye -> e = -A^T T / 16.
         double[] t = { view.Tx / 16.0, view.Ty / 16.0, view.Tz / 16.0 };
@@ -1795,6 +1974,16 @@ public sealed partial class LevelScene
                 QueueModel(shot.Model, shotVerts, 0, shotMatrix, 0xFF, ref drawOrder);
             }
         }
+
+        // Live beam geometry (gBeamPartUpdate.c:389-422): ribbons, tracers and chain arcs queued as
+        // flat quads into the same painter's-order list, so they sort with the scene instead of the
+        // old post-sort 1px line pass.
+        BeamQuadPrimitives = _weapons is null ? 0 : QueueBeamGeometry(view, ref drawOrder);
+
+        // Enemy direct shots in flight (func_8005E47C, 8005F6E8.c:414): the bolt model the attack
+        // definition's +0x20 aRSL entry resolves to, flown by LevelEnemyFire.Tick, drawn with the
+        // same flight-basis matrix path as the player's shots above.
+        EnemyShotPrimitives = QueueEnemyShots(view, ref drawOrder);
 
         // Weapon pickups lying on the map (func_8002FA20). Same pipeline as the shots: local offset
         // from the mech origin, no rotation, sorted into the shared list by depth.
@@ -1941,12 +2130,18 @@ public sealed partial class LevelScene
         foreach (var item in _drawQueue)
         {
             if (item.Packet is { } packet) DrawPacket(packet);
+            else if (item.BeamQuad) FlatFace(item.Face, item.BeamColour);
             else DrawModelFace(item.Face, item.Model!);
         }
 
-        // Live beams (func_8006B23C) are drawn after the sorted faces: the ribbon builder retail uses
-        // is not ported, so each beam is one line from muzzle to far end and must sit on top.
-        if (_weapons is { Beams.Count: > 0 } beams) BeamLines(beams, view);
+        // Player secondary/muzzle/impact effect spawns (gSpawnTypeAtOwner, gWeaponFireDispatch.c:287-297
+        // and gBeamPartUpdate.c:424-437) sit on top like the enemy muzzle effects; the beams' own
+        // ribbon/tracer geometry was queued into the sorted pass above.
+        WeaponEffectLines = _weapons is null ? 0 : DrawWeaponEffectMarkers(view);
+        // Enemy bolt line primitives and muzzle effects (gSpawnTypeAtOwner, 8005F6E8.c:431-441)
+        // sit on top like the beams.
+        EnemyShotLines = DrawEnemyShotLines(view);
+        EnemyMuzzleEffectLines = DrawEnemyMuzzleEffects(view);
         // Sky Captain marker (basis axes at the body), on top like the beams so it is always visible.
         var markers = _skyCaptain?.MarkerSegments();
         for (int m = 0; markers is not null && m < markers.Count; m++)
@@ -2352,24 +2547,163 @@ public sealed partial class LevelScene
     }
 
     /// <summary>
-    /// Draws every live beam as a line from muzzle to far end, projected with the level camera. The
-    /// beam is the one thing retail hands to a ribbon builder the port does not have, so the geometry
-    /// is retail and only the look is the viewer's.
+    /// Queues the live beams' geometry (<see cref="LevelWeapons.BeamPrimitives"/>, the per-type
+    /// dispatch of gBeamPartUpdate.c:389-422) into the painter's-order draw queue as flat quads, so
+    /// the ribbon/tracer segments sort with the scene instead of the old post-sort 1px line pass.
+    /// Returns the number of quads queued.
     /// </summary>
-    private void BeamLines(LevelWeapons weapons, Gte.Mat view)
+    private int QueueBeamGeometry(Gte.Mat view, ref int drawOrder)
     {
-        foreach (var beam in weapons.Beams)
+        if (_weapons is not { BeamPrimitives.Count: > 0 } weapons) return 0;
+        int quads = 0;
+        foreach (var prim in weapons.BeamPrimitives)
         {
-            var a = ProjectWorld(beam.X, beam.Y, beam.Z, view);
-            var b = ProjectWorld(beam.End.X, beam.End.Y, beam.End.Z, view);
-            if (a is null || b is null) continue;
-            // Pale blue, the tracer colour func_8006B23C:418-421 asks for (0x300/0x200 with 0x30).
-            Line(a.Value.X, a.Value.Y, b.Value.X, b.Value.Y, new byte[] { 0xB0, 0xD8, 0xFF });
+            switch (prim)
+            {
+                case RibbonBeam ribbon:
+                    quads += QueueRibbon(ribbon.Params, ribbon.Start, ribbon.End, view, ref drawOrder);
+                    break;
+                case ChainArcBeam arc:
+                    quads += QueueRibbon(arc.Params, arc.Start, arc.End, view, ref drawOrder);
+                    break;
+                case TracerBeam tracer:
+                    quads += QueueTracer(tracer, view, ref drawOrder);
+                    break;
+            }
         }
+        return quads;
     }
+
+    /// <summary>
+    /// One ribbon strip of gCreateRibbonBeam (func_8007377C) as <paramref name="segments"/> screen
+    /// quads: the 3D segment is split into that many pieces, each projected on its own (the retail
+    /// strip tessellates between the two position nodes), each widened perpendicular to its screen
+    /// direction by <c>(widthWord &lt;&lt; 9) / SZ3</c> and coloured by the node's gradient
+    /// (<c>(channel &lt;&lt; 12) / divisor</c> per segment). Returns the quads queued.
+    /// </summary>
+    private int QueueRibbon(RibbonParams p, (int X, int Y, int Z) start, (int X, int Y, int Z) end,
+        Gte.Mat view, ref int drawOrder)
+    {
+        int n = Math.Max(1, p.Segments);
+        var pts = new ScreenVertex?[n + 1];
+        for (int i = 0; i <= n; i++)
+        {
+            int wx = (int)(start.X + (long)(end.X - start.X) * i / n);
+            int wy = (int)(start.Y + (long)(end.Y - start.Y) * i / n);
+            int wz = (int)(start.Z + (long)(end.Z - start.Z) * i / n);
+            pts[i] = ProjectWorldVertex(wx, wy, wz, view);
+        }
+        int quads = 0;
+        for (int i = 0; i < n; i++)
+        {
+            var a = pts[i];
+            var b = pts[i + 1];
+            if (a is null || b is null) continue;
+            int ax = Sx((uint)a.Value.Xy), ay = Sy((uint)a.Value.Xy);
+            int bx = Sx((uint)b.Value.Xy), by = Sy((uint)b.Value.Xy);
+            double dx = bx - ax, dy = by - ay;
+            double len = Math.Sqrt(dx * dx + dy * dy);
+            if (len < 1) continue;
+            double ux = -dy / len, uy = dx / len;
+            int w0 = (int)(ux * HalfWidth(p.StartWidth + (p.EndWidth - p.StartWidth) * i / n, a.Value.Z));
+            int w1 = (int)(ux * HalfWidth(p.StartWidth + (p.EndWidth - p.StartWidth) * (i + 1) / n, b.Value.Z));
+            int v0 = (int)(uy * HalfWidth(p.StartWidth + (p.EndWidth - p.StartWidth) * i / n, a.Value.Z));
+            int v1 = (int)(uy * HalfWidth(p.StartWidth + (p.EndWidth - p.StartWidth) * (i + 1) / n, b.Value.Z));
+            uint colour = (uint)((p.ChannelAt(p.R, i) << 16) | (p.ChannelAt(p.G, i) << 8) | p.ChannelAt(p.B, i));
+            AddBeamQuad(ax, ay, a.Value.Z, bx, by, b.Value.Z, w0, v0, w1, v1, colour, ref drawOrder);
+            quads++;
+        }
+        return quads;
+    }
+
+    /// <summary>
+    /// One tracer band of gSpawnTracerBeam/gDrawTracerBand (func_8006F0E8 / func_8006F310): a single
+    /// quad between the projected ends with the core colour (D_8009F380/84) and the half width
+    /// <c>((width &gt;&gt; 1) &lt;&lt; 9) / SZ3</c> floored at 3 per end. Returns the quads queued (0 or 1).
+    /// </summary>
+    private int QueueTracer(TracerBeam tracer, Gte.Mat view, ref int drawOrder)
+    {
+        var a = ProjectWorldVertex(tracer.Start.X, tracer.Start.Y, tracer.Start.Z, view);
+        var b = ProjectWorldVertex(tracer.End.X, tracer.End.Y, tracer.End.Z, view);
+        if (a is null || b is null) return 0;
+        int ax = Sx((uint)a.Value.Xy), ay = Sy((uint)a.Value.Xy);
+        int bx = Sx((uint)b.Value.Xy), by = Sy((uint)b.Value.Xy);
+        double dx = bx - ax, dy = by - ay;
+        double len = Math.Sqrt(dx * dx + dy * dy);
+        if (len < 1) return 0;
+        double ux = -dy / len, uy = dx / len;
+        int w0 = TracerHalfWidth(tracer.Width, a.Value.Z), w1 = TracerHalfWidth(tracer.Width, b.Value.Z);
+        AddBeamQuad(ax, ay, a.Value.Z, bx, by, b.Value.Z,
+            (int)(ux * w0), (int)(uy * w0), (int)(ux * w1), (int)(uy * w1), tracer.CoreRgb, ref drawOrder);
+        return 1;
+    }
+
+    /// <summary>Half width of a ribbon vertex in pixels: <c>(widthWord &lt;&lt; 9) / SZ3</c>, at least 1.</summary>
+    private static int HalfWidth(int widthWord, int z) => z > 0 ? Math.Max(1, (widthWord << 9) / z) : 1;
+
+    /// <summary>Half width of a tracer band end (gDrawTracerBand): <c>((width &gt;&gt; 1) &lt;&lt; 9) / depth</c>, floored at 3.</summary>
+    private static int TracerHalfWidth(int width, int z) => z > 0 ? Math.Max(3, ((width >> 1) << 9) / z) : 3;
+
+    /// <summary>Queues one flat beam quad: corners (x0±ox0, y0±oy0) and (x1±ox1, y1±oy1), keyed by mean depth.</summary>
+    private void AddBeamQuad(int x0, int y0, int z0, int x1, int y1, int z1,
+        int ox0, int oy0, int ox1, int oy1, uint colour, ref int drawOrder)
+    {
+        int key = (z0 + z1) / 2;
+        _drawQueue.Add(new DrawItem
+        {
+            Key = key,
+            Order = drawOrder++,
+            BeamQuad = true,
+            BeamColour = colour,
+            // Work holds (v0, v1, v3, v2); FlatFace draws Fill(v0, v1, v2) + Fill(v1, v3, v2).
+            Face = new TexturedFace(4, 0, new Work(
+                PackXy(x0 + ox0, y0 + oy0), PackXy(x0 - ox0, y0 - oy0),
+                PackXy(x1 + ox1, y1 + oy1), PackXy(x1 - ox1, y1 - oy1), key), 0),
+        });
+    }
+
+    private static int PackXy(int x, int y) => ((y & 0xFFFF) << 16) | (x & 0xFFFF);
+
+    /// <summary>
+    /// Draws the live player secondary/muzzle/impact effect spawns
+    /// (<see cref="LevelWeapons.EffectSpawns"/>, the gSpawnTypeAtOwner calls of gWeaponFireDispatch.c:287-297
+    /// and gBeamPartUpdate.c:424-437) as a small on-top cross at each effect position, like the enemy
+    /// muzzle markers: the retail objects behind the row-1 columns (emitters, light objects, dome
+    /// patches) are not built by the port, so the marker is viewer presentation. Returns the lines drawn.
+    /// </summary>
+    private int DrawWeaponEffectMarkers(Gte.Mat view)
+    {
+        if (_weapons is not { EffectSpawns.Count: > 0 } weapons) return 0;
+        int lines = 0;
+        foreach (var effect in weapons.EffectSpawns)
+        {
+            var centre = ProjectWorld(effect.X, effect.Y, effect.Z, view);
+            if (centre is null) continue;
+            int cx = centre.Value.X, cy = centre.Value.Y;
+            byte[] colour = effect.NearPlayer ? NearPlayerEffectColour
+                : effect.ParamWord == BeamGeometry.ImpactEffectFlag ? ImpactEffectColour
+                : WeaponMuzzleEffectColour;
+            Line(cx - 5, cy, cx + 5, cy, colour);
+            Line(cx, cy - 5, cx, cy + 5, colour);
+            Line(cx - 3, cy - 3, cx + 3, cy + 3, colour);
+            lines += 3;
+        }
+        return lines;
+    }
+
+    private static readonly byte[] WeaponMuzzleEffectColour = { 0xFF, 0xD0, 0x50 };
+    private static readonly byte[] ImpactEffectColour = { 0xFF, 0x60, 0x60 };
+    private static readonly byte[] NearPlayerEffectColour = { 0xC0, 0xFF, 0xC0 };
 
     /// <summary>Projects one world position to screen pixels, or null when it is behind the camera.</summary>
     private (int X, int Y)? ProjectWorld(int x, int y, int z, Gte.Mat view)
+    {
+        var p = ProjectWorldVertex(x, y, z, view);
+        return p is null ? null : (Sx((uint)p.Value.Xy), Sy((uint)p.Value.Xy));
+    }
+
+    /// <summary>Projects one world position, keeping the depth word (SZ3) the beam widths need.</summary>
+    private ScreenVertex? ProjectWorldVertex(int x, int y, int z, Gte.Mat view)
     {
         int lx = (x - MechWorld.X) >> 4;
         int ly = (y - MechWorld.Y) >> 4;
@@ -2378,7 +2712,7 @@ public sealed partial class LevelScene
         var point = ModelRender.Project(Gte.Load(ScriptRender.Compose(local, view)),
             new[] { new Vertex(0, 0, 0) }, Focal, Ofx, Ofy, 1);
         if (point.Length == 0 || (point[0].Clip & 1) != 0) return null;
-        return (Sx((uint)point[0].Xy), Sy((uint)point[0].Xy));
+        return point[0];
     }
 
     private void Line(int x0, int y0, int x1, int y1, byte[] colour)

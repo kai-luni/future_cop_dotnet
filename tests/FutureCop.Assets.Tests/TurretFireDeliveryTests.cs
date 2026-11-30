@@ -93,10 +93,12 @@ public class TurretFireDeliveryTests
         Assert.NotNull(linked.Target);
         Assert.Equal(scene.SkyCaptain!.Record!.Id, linked.TargetId);
 
-        // The shot sits in the scene's shot list, spawned at the entity origin: the port's
-        // func_80017668 part-vertex transform has no turret muzzle part, so the muzzle is the
-        // actor position (LevelSceneArmy.cs TransformPartVertex).
-        Assert.Equal((unit.X, unit.Y, unit.Z), (shot.MuzzleX, shot.MuzzleY, shot.MuzzleZ));
+        // The shot sits in the scene's shot list, spawned at the func_80017668 part-vertex muzzle:
+        // the gun model's slot+0x23 part vertex under the live TurretPose (the barrel end), not
+        // the entity origin (LevelSceneArmy.cs TransformPartVertex, todo 82).
+        var muzzle = PlayerAssembly.Point(linked.GunModel!, 0, linked.Slot.Part23, linked.TurretPose);
+        Assert.Equal(muzzle, (shot.MuzzleX, shot.MuzzleY, shot.MuzzleZ));
+        Assert.NotEqual((unit.X, unit.Y, unit.Z), (shot.MuzzleX, shot.MuzzleY, shot.MuzzleZ));
 
         // Acceptance 2: the direction follows the turret's live pose row (TurretPose.W[6..8],
         // the actor's facing since todo 61), so it passed the 8005F6E8.c:309-315 gate band
