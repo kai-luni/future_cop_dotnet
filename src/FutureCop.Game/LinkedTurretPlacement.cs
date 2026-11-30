@@ -212,6 +212,20 @@ public sealed record LinkedTurretPlacement(Model BaseModel, Gte.Mat BasePose, Gt
     /// angles by at most dt * speed towards them and rebuild the turret matrix when either moved.
     /// The base pose and the attachment translation are never touched. The scheduler itself is
     /// stepped by the caller before this (asm 0x8002CC84-0x8002CC94), exactly like retail.
+    ///
+    /// Retail +0x28 model guard, recorded not ported: gUpdatePropTick returns immediately when
+    /// obj +0x28 (the model pointer, struct Obj field at gUpdatePropTick.c:10, documented at
+    /// :50) is zero - gUpdatePropTick.c:171 `if (!self->model) return 0;` (asm 0x8002CC60-68),
+    /// right after the +0xC command dispatch at :170. The only retail path that can clear or
+    /// swap that pointer is the +0xC command queue consumed by func_8002CB20, whose opcodes
+    /// 0x29..0x2E include a model swap (gUpdatePropTick.c:62-64). The guard is unreachable in
+    /// the port: a placement exists only when Create resolved the base model id through
+    /// resolveModel to a real, non-scripted model with vertices (that model is BaseModel),
+    /// LinkedTurret is assigned only from that Create (CsacUnitSpawner.cs:979), BaseModel is
+    /// init-only, and the port has no gDispatchModelVariantCommands path - the only +0xC queue
+    /// consumer is EnemyAttackScheduler.ApplyCommands (8005FFB8.c), which handles opcodes
+    /// 0x1E..0x26 and never touches a model. BaseModel is therefore always non-null here, so a
+    /// null check would be dead code.
     /// </summary>
     internal void Tick(int dt)
     {
