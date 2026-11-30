@@ -192,7 +192,7 @@ public sealed class LevelWeapons
     /// <param name="delta">Retail ticks of the frame (<see cref="RetailClock.TicksPerFrame"/> at 60 Hz).</param>
     public void AdvanceRecoil(int delta = RetailClock.TicksPerFrame) => Recoil.Advance(delta);
 
-    /// <summary>func_8006BA50:169-217 for one slot. Returns 1 when a shot left the muzzle.</summary>
+    /// <summary>gWeaponSlotUpdate (0x8006BA50, lines 169-217). Returns 1 when a shot left the muzzle.</summary>
     /// <param name="body">The walker.</param>
     /// <param name="parts">The player instances (parts 2 and 3 are the two arm records).</param>
     /// <param name="slot">Slot index.</param>

@@ -1,0 +1,62 @@
+using FutureCop.Game;
+using FutureCop.Game.Mech;
+using FutureCop.View;
+using Xunit;
+
+namespace FutureCop.Assets.Tests;
+
+public class SoloPlayerCadenceTests
+{
+    [ConftFact]
+    public void HeldPrimaryMatchesRetailCadenceEvenWithoutLocomotionSubsteps()
+    {
+        // The PS1 cadence harness advances timers before polling slot 0 on each frame.
+        // CONFT's 44a has the same cadence as the harness's 4Da row.
+        string vectors = Path.Combine(AppContext.BaseDirectory, "golden", "cadence.vectors");
+        int[] row = File.ReadLines(vectors).Single(line => line.StartsWith("4Da ", StringComparison.Ordinal))
+            .Split(' ', StringSplitOptions.RemoveEmptyEntries).Skip(1).Select(int.Parse).ToArray();
+        var cadence = new WeaponCadence(row[0], row[1], row[2]);
+        int initialCycle = row[3], delta = row[4], frameCount = row[5], shotCount = row[6];
+        int[] expectedFireFrames = row[7..];
+        Assert.Equal(shotCount, expectedFireFrames.Length);
+
+        string? mission = LevelSceneRetirementTests.FindMission();
+        Assert.NotNull(mission);
+        var scene = new LevelScene(mission);
+        scene.EnableMechMovement();
+        scene.EnableFiring();
+        var weapons = scene.Weapons!;
+        const int slot = WeaponSlots.PrimarySlot;
+        weapons.Equip(new byte[] { 0x10, 0x00, 0x20 });
+        var record = weapons.RecordOf(slot);
+        Assert.NotNull(record);
+        Assert.Equal(0x44, record.HalfA.SectionId);
+        Assert.Equal(0, record.HalfA.Half);
+        Assert.Equal(cadence, record.HalfA.Cadence);
+        weapons.Slots.Ammo[slot] = 100;
+        weapons.Slots.Reserve[slot] = 0;
+        weapons.Slots.Cycles[slot] = initialCycle;
+        weapons.Slots.Timers[slot] = 0;
+
+        var fireFrames = new List<int>();
+        var seenShots = new HashSet<Shot>(ReferenceEqualityComparer.Instance);
+        int carry = 0;
+        for (int frame = 0; frame < frameCount; frame++)
+        {
+            // MenuFlow.Advance carries partial eight-tick locomotion steps between frames.
+            carry += delta;
+            int steps = carry / 8;
+            carry %= 8;
+            scene.HeldPadWord = WeaponInput.PrimaryMask;
+            scene.AdvanceSoloFrame(delta, steps, scene.HeldPadWord, AnalogPad.Digital);
+
+            // Older shots can expire in the same frame as a new dispatch.
+            foreach (var shot in weapons.Shots)
+                if (seenShots.Add(shot)) fireFrames.Add(frame);
+        }
+
+        Assert.True(expectedFireFrames.SequenceEqual(fireFrames),
+            $"4Da: fired {fireFrames.Count} shots at [{string.Join(", ", fireFrames)}], " +
+            $"expected {shotCount} at [{string.Join(", ", expectedFireFrames)}]");
+    }
+}
