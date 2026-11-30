@@ -27,3 +27,11 @@ the hover state; the port computes the loop id and calls a hook nobody listens t
   `tools/FcMainMenu`.
 - Regression test asserts the start/stop calls for the three hover states; full retail
   suite green.
+
+## Open
+
+- The CONFT scene regression verifies sustained PCM for idle, drive and lift and
+  silence after morphing back, but audible output in the running FcMainMenu window
+  still needs a playtest. This sandbox cannot connect to X11 or PipeWire.
+- The required full VSTest retail run is still unverified because the sandbox
+  denies VSTest's loopback socket. In-process xUnit is supplemental only.

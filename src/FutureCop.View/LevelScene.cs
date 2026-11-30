@@ -924,7 +924,6 @@ public sealed partial class LevelScene
                     // are the collision coordinate the entity carries; do not measure from the P1 body.
                     if (!PurchasePadSystem.IsInsidePad(pad, player.X, player.Y, player.Z, player.Radius))
                         continue;
-                    // scoreSlot stays the P1 bank the port's session reads (RpnsVmState.SessionScoreP1).
                     // The pad script's op-30 result (63 accept / 73 deny) plays once here, mirroring
                     // the frame-close consume of gUpdateFrameCloseHud.c:45 -> func_80049260.
                     PlaySessionSfx(pads.TryTriggerPad(pad, player, frameTime: _purchaseFrameTime).SfxId);
@@ -1331,6 +1330,7 @@ public sealed partial class LevelScene
         ArgumentNullException.ThrowIfNull(body);
         if (body.Port != 0) throw new NotSupportedException("Only player port 0 is integrated");
         _animateWalker = false;
+        if (_walkerWorld is not null) SfxMixer?.SetEntityLoop(body.Port, 0xFF);
         _walker = body;
         ChaseCamera.Reset();
         _walkerWorld = new FutureCop.Game.Mech.MechWorld(Map)
@@ -1340,6 +1340,8 @@ public sealed partial class LevelScene
             // func_80046C84 non-positional one-shots raised by the walker update, e.g. the refused
             // transform cue 0x2A of func_80055988:182 (MechPlayer.RefusedSound).
             Sound = PlayPlayerOneShot,
+            // func_80046E88 is called at (0, 0): the solo player uses full SE volume, centered.
+            LoopingSound = (stream, track) => SfxMixer?.SetEntityLoop(stream, (byte)track),
         };
         MechWorld = (body.X, body.Y, body.Z);
         // func_8005908C: one player unit per session; its checkpoint (+0xC4) is the full position

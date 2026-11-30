@@ -32,5 +32,6 @@ test that trusts the result shows the wrong player's money.
 
 ## Open
 
-- Only the reported delta is wrong today; the script path is correct. Do not "fix" the
-  script side.
+- The CONFT pad-fire regression and `PurchasePathTests` pass in an in-process xUnit
+  run. The required full VSTest retail run is still unverified: the sandbox denies
+  VSTest's loopback socket.
