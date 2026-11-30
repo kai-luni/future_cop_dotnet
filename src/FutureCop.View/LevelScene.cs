@@ -31,6 +31,13 @@ public sealed record LevelCamera(double Yaw = 30.0, double Elevation = 35.0, int
 }
 
 /// <summary>
+/// One retirement effect of the player unit: the kind-7 request func_80058C3C queues from
+/// gRetirePlayerUnit.c:97, with the world position it was spawned at (the child's +0x5C aim point)
+/// and its age in ticks.
+/// </summary>
+public sealed record PlayerDeathEffect(int Kind, int X, int Y, int Z, int Age);
+
+/// <summary>
 /// First runnable start of a Precinct Assault map: the retail terrain of the mission (GRDB grid +
 /// Ctil sections, drawn through the ported layer-1 path: cell window func_80064460, grid projection
 /// func_800646BC, cell walk func_80065134 and packet emit func_800648E8) with the player walker
@@ -917,7 +924,6 @@ public sealed partial class LevelScene
                     // are the collision coordinate the entity carries; do not measure from the P1 body.
                     if (!PurchasePadSystem.IsInsidePad(pad, player.X, player.Y, player.Z, player.Radius))
                         continue;
-                    // scoreSlot stays the P1 bank the port's session reads (RpnsVmState.SessionScoreP1).
                     // The pad script's op-30 result (63 accept / 73 deny) plays once here, mirroring
                     // the frame-close consume of gUpdateFrameCloseHud.c:45 -> func_80049260.
                     PlaySessionSfx(pads.TryTriggerPad(pad, player, frameTime: _purchaseFrameTime).SfxId);
@@ -1324,12 +1330,18 @@ public sealed partial class LevelScene
         ArgumentNullException.ThrowIfNull(body);
         if (body.Port != 0) throw new NotSupportedException("Only player port 0 is integrated");
         _animateWalker = false;
+        if (_walkerWorld is not null) SfxMixer?.SetEntityLoop(body.Port, 0xFF);
         _walker = body;
         ChaseCamera.Reset();
         _walkerWorld = new FutureCop.Game.Mech.MechWorld(Map)
         {
             // Dynamic ground-object probe (func_8006320C) over placed type-10 elevators.
             GroundObjects = ObjectRegistry.ProbeGroundObjects,
+            // func_80046C84 non-positional one-shots raised by the walker update, e.g. the refused
+            // transform cue 0x2A of func_80055988:182 (MechPlayer.RefusedSound).
+            Sound = PlayPlayerOneShot,
+            // func_80046E88 is called at (0, 0): the solo player uses full SE volume, centered.
+            LoopingSound = (stream, track) => SfxMixer?.SetEntityLoop(stream, (byte)track),
         };
         MechWorld = (body.X, body.Y, body.Z);
         // func_8005908C: one player unit per session; its checkpoint (+0xC4) is the full position
@@ -1337,10 +1349,26 @@ public sealed partial class LevelScene
         // weapon slots to their scaled maximum before the animation reset.
         _playerUnit = new PlayerUnit(Actor.Id, body.X, body.Y, body.Z, body.Health, new PlayerUnitHooks
         {
+            // gRetirePlayerUnit.c:97-100: the kind-7 retirement effect at the death position and the
+            // debris columns 3 and 9 of the player spawn bank, recorded through the shared
+            // gSpawnTypeAtOwner path; the body stays hidden until the respawn.
+            Retired = OnPlayerRetired,
+            // gApplyPlayerHealthDamage:130 -> gAddCameraShake (func_80057358): the clamped shake
+            // word feeds the chase camera charge, which gUpdateChaseCamera decays and jitters by.
+            Shake = (_, amount) => ChaseCamera.AddShake(amount),
+            // func_8005A190: the gauge fill machine's edges play gPlayGaugeEdgeSound (func_8005A154).
+            Gauge = OnPlayerGauge,
+            // gRetirePlayerUnit:100 sound 0x41; retail gates it on gGameSession->active == 1
+            // (D_8009FA94+0x5C, the Csac spawner's SessionActive in Precinct Assault).
+            Sound = (_, id) => { if (_csacSpawner is { SessionActive: 1 }) PlayPlayerOneShot(id); },
             Respawned = _ =>
             {
-                if (_pickupField is null || !_fireEnabled) return;
-                for (int slot = 0; slot < 3; slot++) _pickupField.RefillAmmo(Weapons!.Slots, slot, -1);
+                // gRespawnPlayerEntity:169-171 refills the three weapon slots before the animation reset.
+                if (_pickupField is not null && _fireEnabled)
+                    for (int slot = 0; slot < 3; slot++) _pickupField.RefillAmmo(Weapons!.Slots, slot, -1);
+                // gRespawnPlayerEntity:176 gResetCompoundEntityAnimation: both tracks restart at
+                // clip 0 and the motion/state words go back to the spawn values.
+                ResetWalkerForRespawn();
             },
         })
         {
@@ -1351,11 +1379,133 @@ public sealed partial class LevelScene
         ObjectRegistry.CullActiveElevators(body.X, body.Z);
     }
 
+    /// <summary>gSpawnTypeAtOwner column 3 of gRetirePlayerUnit.c:98, on the player entity itself.</summary>
+    public const int RetireDebrisColumnOwner = 3;
+
+    /// <summary>gSpawnTypeAtOwner column 9 of gRetirePlayerUnit.c:99, on the player's child part.</summary>
+    public const int RetireDebrisColumnChild = 9;
+
+    /// <summary>args.kind = 7 of the retirement projectile func_80058C3C queues (gRetirePlayerUnit.c:97).</summary>
+    public const int RetirementEffectKind = 7;
+
+    /// <summary>
+    /// Ticks a retirement effect stays live. The kind-7 handler D_80036E6C is not decompiled, so the
+    /// window is a viewer choice; the muzzle effects of the fire tail use 0x14 (gSpawnDomeMeshEffect's
+    /// initial counter), the explosion gets a longer 0x3C.
+    /// </summary>
+    public const int DeathEffectLifetime = 0x3C;
+
+    private readonly List<PlayerDeathEffect> _deathEffects = new();
+
+    /// <summary>
+    /// The live retirement effects of the player unit (the func_80058C3C kind-7 spawns of
+    /// gRetirePlayerUnit.c:97), in spawn order with their age in ticks.
+    /// </summary>
+    public IReadOnlyList<PlayerDeathEffect> DeathEffects => _deathEffects.ToArray();
+
+    /// <summary>Lines the last <see cref="Render"/> drew for the retirement effects.</summary>
+    public int DeathEffectLines { get; private set; }
+
+    /// <summary>
+    /// The view half of gRetirePlayerUnit (func_80058D78.c:97-100): the kind-7 retirement effect at
+    /// the child's +0x5C aim point (position + <see cref="LevelEnemyFire.AimHeight"/>) and the debris
+    /// of columns 3 and 9 of the player spawn bank (row 1), recorded through the shared
+    /// <see cref="EnemyWorld.TypeAtOwnerSpawns"/> path so the fire view drains and draws them like the
+    /// enemy muzzle effects. The death sound 0x41 is audio (todo 92). The 0x800000 flag of :110-111
+    /// hides the corpse in retail's submit pass; the port hides the body in <see cref="Render"/> through
+    /// the unit's <see cref="PlayerUnit.Dead"/> state instead.
+    /// </summary>
+    private void OnPlayerRetired(PlayerUnit unit)
+    {
+        int x = unit.WorldX, y = unit.WorldY, z = unit.WorldZ;
+        _deathEffects.Add(new PlayerDeathEffect(RetirementEffectKind, x, y + LevelEnemyFire.AimHeight, z, 0));
+        EnemyWorld? spawns = _armyWorld ?? _enemyFire?.World;
+        if (spawns is null) return;
+        spawns.TypeAtOwnerSpawns.Add(new TypeAtOwnerSpawn(RetireDebrisColumnOwner,
+            SpawnColumnKind(1, RetireDebrisColumnOwner), 0, new[] { x, y, z }, 0));
+        spawns.TypeAtOwnerSpawns.Add(new TypeAtOwnerSpawn(RetireDebrisColumnChild,
+            SpawnColumnKind(1, RetireDebrisColumnChild), 0, new[] { x, y, z }, 0));
+    }
+
+    /// <summary>D_800A7040[row][column]'s kind byte (gSpawnTypeAtOwner.c:88-90 returns 0 when absent).</summary>
+    private byte SpawnColumnKind(int row, int column) =>
+        EnemySpawnTable.Resolve(_file.Bytes, row, (byte)column)?.Kind ?? 0;
+
+    /// <summary>
+    /// The view half of gResetCompoundEntityAnimation (func_80051AF8, called from
+    /// gRespawnPlayerEntity.c:176): both walker tracks restart at clip 0 (the walker branch of
+    /// :137-141, state unkAD == 0) and the entity/state words go back to the zeroed spawn values of
+    /// gInitPlayerUnit - motion, impulses, pending shift, the filtered normal (0x10000 up), bits 0x01
+    /// and state 0. The footprint is rebuilt at t = 0 by func_800518A8 (:144).
+    /// </summary>
+    private void ResetWalkerForRespawn()
+    {
+        if (_walker is not { } walker) return;
+        MechAnimation.Play(walker.Track, 0, 1, 0);
+        MechAnimation.Play(walker.CompanionTrack, 0, 1, 0);
+        walker.InstanceFrame = walker.Track.Frame;
+        if (walker.FrameBounds is { } bounds && (uint)walker.InstanceFrame < (uint)bounds.Count)
+            MechPlayer.MorphBounds(walker, 0);
+        walker.Clip = 0;                                   // unkBA = 0
+        walker.Wall = 0;                                   // unkB8 = 0
+        walker.Bits = 1;                                   // unkB9 = 1
+        walker.State = 0;                                  // unkBB = 0
+        walker.Timer = 0;                                  // unkC2 = 0
+        walker.Idle = 0;                                   // unkC3 = 0
+        walker.Lift = 0;                                   // unkF0 = 0
+        walker.LiftHeight = 0;                             // unkF2 = 0
+        walker.VelocityX = walker.VelocityY = walker.VelocityZ = 0;
+        walker.Speed = 0;
+        walker.Platform = null;                            // unkC4 = 0
+        walker.Form = 0;                                   // unkAD = 0 (walker branch)
+        walker.Request = 0;                                // unk2FD = 0
+        walker.Lock = 0;                                   // unkC0 = 0
+        walker.Progress = 0;
+        walker.Bank = 0;                                   // unkC2 = 0
+        walker.Throttle = 0;                               // unkDC = 0
+        walker.ShiftX = walker.ShiftY = walker.ShiftZ = 0; // unkE0..E8 = 0
+        walker.Grab = 0;                                   // unkDE = 0
+        walker.Hazard = 0;                                 // unk146 = 0
+        walker.Slow = 0;                                   // unk147 = 0
+        walker.ImpulseX = walker.ImpulseY = walker.ImpulseZ = 0;  // unk150..158 = 0
+        walker.MotionX = walker.MotionY = walker.MotionZ = 0;     // unk15C..164 = 0
+        walker.NormalX = 0; walker.NormalY = 0x10000; walker.NormalZ = 0;  // unk168..170
+    }
+
     /// <summary>
     /// Retail chase-camera preset state (<c>info-&gt;state</c>, <c>src/game/800569EC.c:228-246</c>)
     /// stepped on every <see cref="AdvanceSoloFrame"/> call from the translated pad word and live MapZones.
     /// </summary>
     public ChaseCameraState ChaseCamera { get; } = new();
+
+    /// <summary>
+    /// The gauge record's edge sound byte <c>+0x13</c> of the default template D_8009AFA0
+    /// (word 0x0E140002), played by <c>gPlayGaugeEdgeSound</c> (func_8005A154) on both edges of the
+    /// fill machine. The per-slot second argument of func_80046C84 has no port counterpart.
+    /// </summary>
+    private const int GaugeEdgeSound = 0x0E;
+
+    /// <summary>func_80046C84 (gPlayNonpositionalSoundEffect): a non-positional one-shot through the level mixer.</summary>
+    private void PlayPlayerOneShot(int id) => SfxMixer?.PlayEffect(unchecked((byte)id));
+
+    // The three-state fill machine of func_8005A190 over the player's HUD gauge: gInitHudGauge
+    // (func_8005A0C4) starts a full gauge in state 2 with limit = maxHealth / 3.
+    private int _playerGaugeState = 2;
+
+    /// <summary>
+    /// The <see cref="PlayerUnitHooks.Gauge"/> listener, i.e. <c>gSetEntityGaugeValue(info, 0, value)</c>
+    /// (func_8005A190, <c>src/game/gpu-2d-hud/gSetEntityGaugeValue.c</c>): value at or above the limit
+    /// is state 2, coming down from 2 is state 1 with an edge sound, and state 1 at zero is state 0
+    /// with an edge sound.
+    /// </summary>
+    private void OnPlayerGauge(PlayerUnit unit, int value)
+    {
+        int v = Math.Max(0, value);
+        int limit = (int)unit.MaxHealth / 3;
+        if (v >= limit) { _playerGaugeState = 2; return; }
+        if (_playerGaugeState == 2) { _playerGaugeState = 1; PlayPlayerOneShot(GaugeEdgeSound); }
+        else if (_playerGaugeState == 1 && v <= 0) { _playerGaugeState = 0; PlayPlayerOneShot(GaugeEdgeSound); }
+    }
 
     /// <summary>The attached walker body, so callers can read its health for the HUD.</summary>
     public MechBody? Walker => _walker;
@@ -1477,6 +1627,15 @@ public sealed partial class LevelScene
         _pickups?.Update(_walker.X, _walker.Y, _walker.Z);
         _weapons?.AdvanceRecoil(frameDelta);
 
+        // The retirement effects age on the same clock as the fire tail's muzzle effects
+        // (LevelEnemyFire.Tick ages them with ticks).
+        for (int i = _deathEffects.Count - 1; i >= 0; i--)
+        {
+            var effect = _deathEffects[i];
+            if (effect.Age + ticks > DeathEffectLifetime) _deathEffects.RemoveAt(i);
+            else _deathEffects[i] = effect with { Age = effect.Age + ticks };
+        }
+
         // func_800588D4 frame order: gSlewEntityAim (:287) builds the pose before gWeaponSlotInput
         // (:290) uses it as the muzzle. This frame's shot first moves the arm on a later frame.
         if (!zeroSubstepSoloFrame || (canPollPlayer && _weapons is not null)) UpdateWalkerPose();
@@ -1491,6 +1650,9 @@ public sealed partial class LevelScene
         // and gate states 5 and 6 on gTestCameraZoneOverlap (80031B40.c:74-89).
         ChaseCamera.Step(padWord, ActiveMapZones, _walker.X, _walker.Z, PlayerCollisionRadius,
             frozen: _walker.Frozen != 0);
+        // gUpdateChaseCamera decays the shake charge by the same elapsed the player update got
+        // (800569EC.c:535-540); gApplyPlayerHealthDamage raised it earlier in this frame (:130).
+        ChaseCamera.DecayShake(ticks);
         return result;
     }
 
@@ -1827,6 +1989,23 @@ public sealed partial class LevelScene
     /// <param name="Z">World z of the placement.</param>
     public readonly record struct PlacedPickup(Model? Model, int X, int Y, int Z);
 
+    /// <summary>
+    /// Viewer mapping of the axis jitter of <c>gUpdateChaseCamera</c> (<c>gUpdateChaseCamera.c:516-533</c>,
+    /// <c>random &lt;&lt; 3</c> along the 4096-fixed camera axes +0x64/+0x58) onto the orbit camera:
+    /// yaw and elevation offsets in degrees, so a hit visibly kicks the rendered view while the
+    /// shake charge decays. A zero charge leaves the camera unchanged.
+    /// </summary>
+    private const double ShakeDegreesPerJitter = 360.0 / 4096.0 * 8.0 / 16.0;
+
+    private LevelCamera ApplyCameraShake(LevelCamera camera)
+    {
+        var (axis64, axis58) = ChaseCamera.ShakeJitter();
+        if (axis64 == 0 && axis58 == 0) return camera;
+        double yaw = ((camera.Yaw + axis64 * ShakeDegreesPerJitter) % 360.0 + 360.0) % 360.0;
+        double elevation = Math.Clamp(camera.Elevation + axis58 * ShakeDegreesPerJitter, 5.0, 85.0);
+        return camera with { Yaw = yaw, Elevation = elevation };
+    }
+
     /// <summary>Renders one frame. Returns the number of drawn primitives.</summary>
     /// <param name="camera">Camera to render from.</param>
     /// <param name="pickupField">
@@ -1841,8 +2020,9 @@ public sealed partial class LevelScene
             : new PickupItems(pickupField, new PlayerResupplyState(new WeaponSlots()));
         if (Sink is null) Array.Clear(Rgb);
         // View of the mech-local frame (model units, pivot = walker centre), applying the active
-        // retail chase-camera preset offset (D_8009AEC4[PresetState] / D_8009AD08, 800569EC.c:305-513).
-        var effective = camera.ResolvePreset();
+        // retail chase-camera preset offset (D_8009AEC4[PresetState] / D_8009AD08, 800569EC.c:305-513)
+        // and the shake jitter of the current hit (gUpdateChaseCamera.c:516-533).
+        var effective = ApplyCameraShake(camera.ResolvePreset());
         var view = ViewTransform.Turn(effective.Yaw, effective.Elevation, _mechCx, _mechCy, _mechCz, effective.Distance);
         LastView = view;
         // The listener yaw of positional SFX (D_800A1920[0].angle): the active view's camera yaw in
@@ -1954,7 +2134,10 @@ public sealed partial class LevelScene
             var heading = new Gte.Mat(new[] { cos, 0, -sin, 0, 0x10000, 0, sin, 0, cos }, 0, 0, 0);
             bodyView = ScriptRender.Compose(heading, view);
         }
-        foreach (var part in DrawMech ? _parts : Array.Empty<PlayerPart>())
+        // gRetirePlayerUnit.c:110-111 sets 0x800000 on the dead player, which hides the corpse in the
+        // retail submit pass: the body is not drawn while the player unit waits out its respawn
+        // countdown, and comes back with the respawn. DrawMech stays the host's own visibility flag.
+        foreach (var part in DrawMech && _playerUnit is not { Dead: true } ? _parts : Array.Empty<PlayerPart>())
         {
             // A model without the requested frame chunk is left out of the frame.
             if (!part.Model.Vertices.TryGetValue(part.Model.IsScripted ? 1 : part.Frame + 1, out var partVerts)) continue;
@@ -2138,6 +2321,9 @@ public sealed partial class LevelScene
         // and gBeamPartUpdate.c:424-437) sit on top like the enemy muzzle effects; the beams' own
         // ribbon/tracer geometry was queued into the sorted pass above.
         WeaponEffectLines = _weapons is null ? 0 : DrawWeaponEffectMarkers(view);
+        // The retirement effects of a dead player (func_80058C3C, gRetirePlayerUnit.c:97) sit on top
+        // like the weapon effect markers.
+        DeathEffectLines = DrawPlayerDeathEffects(view);
         // Enemy bolt line primitives and muzzle effects (gSpawnTypeAtOwner, 8005F6E8.c:431-441)
         // sit on top like the beams.
         EnemyShotLines = DrawEnemyShotLines(view);
@@ -2694,6 +2880,30 @@ public sealed partial class LevelScene
     private static readonly byte[] WeaponMuzzleEffectColour = { 0xFF, 0xD0, 0x50 };
     private static readonly byte[] ImpactEffectColour = { 0xFF, 0x60, 0x60 };
     private static readonly byte[] NearPlayerEffectColour = { 0xC0, 0xFF, 0xC0 };
+    private static readonly byte[] DeathEffectColour = { 0xFF, 0x80, 0x20 };
+
+    /// <summary>
+    /// Draws the live retirement effects (<see cref="DeathEffects"/>, the func_80058C3C kind-7 spawns
+    /// of gRetirePlayerUnit.c:97) as an explosion cross at each effect position, on top like the
+    /// weapon effect markers: the retail kind-7 projectile object is not built by the port, so the
+    /// marker is viewer presentation. Returns the lines drawn.
+    /// </summary>
+    private int DrawPlayerDeathEffects(Gte.Mat view)
+    {
+        int lines = 0;
+        foreach (var effect in _deathEffects)
+        {
+            var centre = ProjectWorld(effect.X, effect.Y, effect.Z, view);
+            if (centre is null) continue;
+            int cx = centre.Value.X, cy = centre.Value.Y;
+            Line(cx - 8, cy, cx + 8, cy, DeathEffectColour);
+            Line(cx, cy - 8, cx, cy + 8, DeathEffectColour);
+            Line(cx - 5, cy - 5, cx + 5, cy + 5, DeathEffectColour);
+            Line(cx - 5, cy + 5, cx + 5, cy - 5, DeathEffectColour);
+            lines += 4;
+        }
+        return lines;
+    }
 
     /// <summary>Projects one world position to screen pixels, or null when it is behind the camera.</summary>
     private (int X, int Y)? ProjectWorld(int x, int y, int z, Gte.Mat view)

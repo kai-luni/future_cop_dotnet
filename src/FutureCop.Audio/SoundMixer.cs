@@ -1,7 +1,7 @@
 namespace FutureCop.Assets;
 
 /// <summary>
-/// Real-time stereo PCM software mixer for retail PS1 weapon and menu sound effects.
+/// Real-time stereo PCM software mixer for retail PS1 sound effects.
 /// Models the PS1 voice lifecycle from gPlayNonpositionalSoundEffect (80046C84.c),
 /// gRefreshPlayerWeaponSound (80046CF0.c), gPlayNextBankSample (8004772C.c),
 /// and the 30-tick voice refresh timeout with 1-tick grace in func_800462D0 (800462D0.c:180-211).
@@ -62,9 +62,12 @@ public sealed class SoundMixer
         public double Step;
         public float LeftGain;
         public float RightGain;
-        public int TicksRemaining; // >0 for timed weapon loops, -1 for untimed one-shots
+        public int TicksRemaining; // >0 for timed weapon loops, -1 for untimed voices
         public int GraceTick;      // unk4 = 1 in 80046CF0.c:87,108; decremented first in 800462D0.c:192-193
         public bool IsPlayerWeaponLoop;
+        public int? EntityLoopStream;
+        public byte EntityLoopTrack;
+        public bool IsOneShot => !IsPlayerWeaponLoop && EntityLoopStream is null;
     }
 
     private readonly object _gate = new();
@@ -199,7 +202,7 @@ public sealed class SoundMixer
             var sample = SelectNextSampleLocked(entry);
             if (_voices.Count >= MaxVoices)
             {
-                int evict = _voices.FindIndex(v => !v.IsPlayerWeaponLoop);
+                int evict = _voices.FindIndex(v => v.IsOneShot);
                 if (evict >= 0) _voices.RemoveAt(evict);
                 else return false;
             }
@@ -260,7 +263,7 @@ public sealed class SoundMixer
             var sample = SelectNextSampleLocked(entry);
             if (_voices.Count >= MaxVoices)
             {
-                int evict = _voices.FindIndex(v => !v.IsPlayerWeaponLoop);
+                int evict = _voices.FindIndex(v => v.IsOneShot);
                 if (evict >= 0) _voices.RemoveAt(evict);
                 else return false;
             }
@@ -277,6 +280,53 @@ public sealed class SoundMixer
                 IsPlayerWeaponLoop = true
             });
             return true;
+        }
+    }
+
+    /// <summary>
+    /// Switches the untimed voice of an entity stream (func_800471C4). The same track can update
+    /// its gain without restarting; 0xFF stops only this stream.
+    /// </summary>
+    public void SetEntityLoop(int stream, byte track, int volume = 0x7F, int pan = 0x40)
+    {
+        lock (_gate)
+        {
+            int index = _voices.FindIndex(v => v.EntityLoopStream == stream);
+            if (index >= 0)
+            {
+                var current = _voices[index];
+                if (current.EntityLoopTrack == track)
+                {
+                    (current.LeftGain, current.RightGain) = ComputeGains(volume, pan, current.Sample);
+                    return;
+                }
+                _voices.RemoveAt(index);
+            }
+            if (track == 0xFF) return;
+
+            // func_80046E88 resolves entity tracks in D_800A1830, not the effects table.
+            var entry = _bank.LookupWeaponState(track);
+            if (entry is null || entry.Samples.Count == 0) return;
+            var sample = SelectNextSampleLocked(entry);
+            if (!sample.Loops) return;
+
+            if (_voices.Count >= MaxVoices)
+            {
+                int evict = _voices.FindIndex(v => v.IsOneShot);
+                if (evict < 0) return;
+                _voices.RemoveAt(evict);
+            }
+            var (leftGain, rightGain) = ComputeGains(volume, pan, sample);
+            _voices.Add(new Voice(sample)
+            {
+                BankIndex = entry.BankIndex,
+                Step = sample.SampleRateHz / OutputSampleRate,
+                LeftGain = leftGain,
+                RightGain = rightGain,
+                TicksRemaining = -1,
+                EntityLoopStream = stream,
+                EntityLoopTrack = track,
+            });
         }
     }
 
