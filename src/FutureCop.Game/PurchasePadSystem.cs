@@ -1152,6 +1152,13 @@ public sealed class PurchasePadSystem
     }
 
     /// <summary>
+    /// Read-only view of the 16 pending-message entries of D_800A2090 for the parity tests
+    /// (docs/todo/74-pending-message-queue.md); an entry is occupied when
+    /// <see cref="PendingEntityCommand.Target"/> is non-null, like a set bit of D_8009F7A8.
+    /// </summary>
+    internal ReadOnlySpan<PendingEntityCommand> PendingCommands => _pendingCommands;
+
+    /// <summary>
     /// The entry pass of func_8004CECC (<c>8004CECC.c:67-241</c>) for the kinds this port routes, and
     /// the retry walk of gStepPendingMessages (func_8004DB74, <c>8004DB74.c</c>) that precedes it.
     /// It walks the frame's active table D_800A8F90 (<see cref="EntityWorld.Active"/>, the same set
@@ -1198,8 +1205,9 @@ public sealed class PurchasePadSystem
     }
 
     // gEnqueuePendingMessage (8004D9EC.c:52-68): the first free of the 16 message entries with the
-    // target's current id and a 600-tick timer; a full table reports failure.
-    private bool EnqueuePendingCommand(LiveEntity target, byte kind, byte value)
+    // target's current id and a 600-tick timer; a full table reports failure before the target is
+    // read. Internal (not private) so the parity tests can drive the slot scan directly.
+    internal bool EnqueuePendingCommand(LiveEntity target, byte kind, byte value)
     {
         for (int index = 0; index < _pendingCommands.Length; index++)
         {
@@ -1212,8 +1220,9 @@ public sealed class PurchasePadSystem
 
     // gStepPendingMessages (8004DB74.c): each occupied entry loses the elapsed ticks, an expired one
     // refills its 600-tick period and retries delivery with retry cleared. An id change or a stored
-    // pair clears the entry; a still-full slot table keeps it.
-    private int StepPendingCommands(int elapsedTicks)
+    // pair clears the entry; a still-full slot table keeps it. Internal (not private) so the parity
+    // tests can drive the timer walk directly.
+    internal int StepPendingCommands(int elapsedTicks)
     {
         int delivered = 0;
         for (int index = 0; index < _pendingCommands.Length; index++)
@@ -1223,10 +1232,12 @@ public sealed class PurchasePadSystem
             pending.Timer -= elapsedTicks;
             if (pending.Timer > 0) continue;
             pending.Timer += PendingCommandPeriod;
-            if (target.RuntimeId != pending.Id) { pending = default; continue; }
+            // 8004DB74.c:44 clears only the mask bit, so the entry bytes (timer included) stay
+            // readable; the port's occupancy bit is the null Target, the rest is kept as well.
+            if (target.RuntimeId != pending.Id) { pending.Target = null; continue; }
             if (SendEntityCommand(target, pending.Kind, pending.Value, retry: false))
             {
-                pending = default;
+                pending.Target = null;
                 delivered++;
             }
         }
