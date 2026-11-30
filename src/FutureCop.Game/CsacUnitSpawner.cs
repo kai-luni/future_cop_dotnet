@@ -345,6 +345,9 @@ public sealed class SpawnedCsacUnit : LiveEntity, IRegisteredMapObject, ICsacNod
             // BEFORE steering; on an acquisition hit func_800600E8 writes the target pair at
             // slot +0x18/+0x1C = obj +0xB8/+0xBC (asm 0x80060208/0x80060214), which gUpdatePropTick
             // then validates and aims at (gHandleLinkedPropEntity.c:136-140, gUpdatePropTick.c:181-291).
+            // gUpdatePropTick.c:171 (`if (!self->model) return 0;`) also returns when obj +0x28 is
+            // zero; that guard is unreachable here - a placement only exists with a resolved model
+            // and no port path can clear it (see the note on LinkedTurretPlacement.Tick).
             StepArmyAttack(dt);
             linked.Tick(dt);
             return;
