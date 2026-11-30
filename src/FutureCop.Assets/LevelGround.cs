@@ -7,7 +7,7 @@ namespace FutureCop.Assets;
 /// </summary>
 public static class LevelGround
 {
-    /// <summary>Static surface by rank, as selected for player placement by func_80067684.</summary>
+    /// <summary>gQuerySurfaceHeight (0x80067684): static surface by rank for player placement.</summary>
     public static int? PlacementHeight(LevelMap map, int x, int z, int rank)
     {
         var header = map.Header;
@@ -89,7 +89,7 @@ public static class LevelGround
         return s4;
     }
 
-    /// <summary>func_80067480: height inside one surface of a sub-tile (x, y = 16-bit fractions).</summary>
+    /// <summary>gSampleTileHeight (0x80067480): height inside one surface of a sub-tile (x, y = 16-bit fractions).</summary>
     public static bool Sample(LevelSection block, int heights, int index, int x, int y, out int result)
     {
         uint p = TerrainTables.VertexIndices(index);
