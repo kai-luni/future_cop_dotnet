@@ -529,6 +529,10 @@ public sealed class MenuFlow
         // func_8006C080 reads the three slot ids at +0x90 and their counters at +0x84/+0x8A straight
         // out of the player control block, so the bar shows the live loadout of the fire path.
         var slots = Level?.Weapons?.Slots;
+        // object->unkAC->unk300 (8005A9C4.c:18): the type-35 marker entity attached to this player's
+        // info target, as the marker node func_8005A9C4 walks. Null until the marker's first
+        // message 6 attached it (and after its message 5), which leaves the radar without blips.
+        var radarMarkers = Level?.RadarMarkerNodeFor(side);
         if (slots is not null)
         {
             return new HudGameBlock
@@ -544,6 +548,7 @@ public sealed class MenuFlow
                     Value8A = slots.Reserve.ToArray(),
                     Value90 = slots.SlotIds.Select(id => (int)id).ToArray(),
                     ValueC1 = side,
+                    RadarMarkers = radarMarkers,
                 },
             };
         }
@@ -558,6 +563,7 @@ public sealed class MenuFlow
                 Value58 = health,
                 Value5C = reciprocal,
                 ValueC1 = side,
+                RadarMarkers = radarMarkers,
             },
         };
     }

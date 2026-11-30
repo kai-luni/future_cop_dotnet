@@ -16,7 +16,7 @@ namespace FutureCop.Assets.Tests;
 /// </summary>
 public sealed class RadarMarkerGoldenTests
 {
-    private const int ExpectedCases = 183;
+    private const int ExpectedCases = 186;
 
     public static IEnumerable<object[]> Rows()
     {
@@ -56,7 +56,7 @@ public sealed class RadarMarkerGoldenTests
         Assert.Equal(23, rows.Count(r => (string)r[0] == "LINE"));
         Assert.Equal(12, rows.Count(r => (string)r[0] == "TRI"));
         Assert.Equal(17, rows.Count(r => (string)r[0] == "BEARING"));
-        Assert.Equal(25, rows.Count(r => (string)r[0] == "DRAW"));
+        Assert.Equal(28, rows.Count(r => (string)r[0] == "DRAW"));
     }
 
     /// <summary>
