@@ -69,7 +69,7 @@ public sealed partial class LevelScene
     private ScreenVertex[] _projectedScratch = Array.Empty<ScreenVertex>();
     private readonly List<TexturedFace> _facesScratch = new();
 
-    /// <summary>One queued primitive of the painter's-order pass: a terrain packet or a model face.</summary>
+    /// <summary>One queued primitive of the painter's-order pass: a terrain packet, a model face or a beam quad.</summary>
     private struct DrawItem
     {
         public int Key;
@@ -77,6 +77,9 @@ public sealed partial class LevelScene
         public uint[]? Packet;
         public TexturedFace Face;
         public Model? Model;
+        /// <summary>When true, <see cref="Face"/> is a flat untextured beam quad drawn in <see cref="BeamColour"/>.</summary>
+        public bool BeamQuad;
+        public uint BeamColour;
     }
     private readonly uint[] _texpages = TerrainRender.DefaultTexpages();
     private readonly int _mechCx, _mechCy, _mechCz;
@@ -1116,6 +1119,20 @@ public sealed partial class LevelScene
     public int EnemyShotLines { get; private set; }
 
     /// <summary>
+    /// Flat quads the last <see cref="Render"/> queued into the painter's-order draw queue for the
+    /// live beams' ribbon/tracer/arc geometry (<see cref="LevelWeapons.BeamPrimitives"/>, the
+    /// gBeamPartUpdate.c:389-422 dispatch). Replaces the old post-sort 1px beam lines.
+    /// </summary>
+    public int BeamQuadPrimitives { get; private set; }
+
+    /// <summary>
+    /// On-top marker lines the last <see cref="Render"/> drew for the live player secondary/muzzle/
+    /// impact effect spawns (<see cref="LevelWeapons.EffectSpawns"/>, the gSpawnTypeAtOwner calls of
+    /// gWeaponFireDispatch.c:287-297 and gBeamPartUpdate.c:424-437).
+    /// </summary>
+    public int WeaponEffectLines { get; private set; }
+
+    /// <summary>
     /// Faces the last <see cref="Render"/> drew for the live weapon pickups; the models are the ones
     /// <see cref="DrawnPickupPlacements"/> lists.
     /// </summary>
@@ -1877,6 +1894,11 @@ public sealed partial class LevelScene
             }
         }
 
+        // Live beam geometry (gBeamPartUpdate.c:389-422): ribbons, tracers and chain arcs queued as
+        // flat quads into the same painter's-order list, so they sort with the scene instead of the
+        // old post-sort 1px line pass.
+        BeamQuadPrimitives = _weapons is null ? 0 : QueueBeamGeometry(view, ref drawOrder);
+
         // Enemy direct shots in flight (func_8005E47C, 8005F6E8.c:414): the bolt model the attack
         // definition's +0x20 aRSL entry resolves to, flown by LevelEnemyFire.Tick, drawn with the
         // same flight-basis matrix path as the player's shots above.
@@ -2027,12 +2049,14 @@ public sealed partial class LevelScene
         foreach (var item in _drawQueue)
         {
             if (item.Packet is { } packet) DrawPacket(packet);
+            else if (item.BeamQuad) FlatFace(item.Face, item.BeamColour);
             else DrawModelFace(item.Face, item.Model!);
         }
 
-        // Live beams (func_8006B23C) are drawn after the sorted faces: the ribbon builder retail uses
-        // is not ported, so each beam is one line from muzzle to far end and must sit on top.
-        if (_weapons is { Beams.Count: > 0 } beams) BeamLines(beams, view);
+        // Player secondary/muzzle/impact effect spawns (gSpawnTypeAtOwner, gWeaponFireDispatch.c:287-297
+        // and gBeamPartUpdate.c:424-437) sit on top like the enemy muzzle effects; the beams' own
+        // ribbon/tracer geometry was queued into the sorted pass above.
+        WeaponEffectLines = _weapons is null ? 0 : DrawWeaponEffectMarkers(view);
         // Enemy bolt line primitives and muzzle effects (gSpawnTypeAtOwner, 8005F6E8.c:431-441)
         // sit on top like the beams.
         EnemyShotLines = DrawEnemyShotLines(view);
@@ -2442,24 +2466,163 @@ public sealed partial class LevelScene
     }
 
     /// <summary>
-    /// Draws every live beam as a line from muzzle to far end, projected with the level camera. The
-    /// beam is the one thing retail hands to a ribbon builder the port does not have, so the geometry
-    /// is retail and only the look is the viewer's.
+    /// Queues the live beams' geometry (<see cref="LevelWeapons.BeamPrimitives"/>, the per-type
+    /// dispatch of gBeamPartUpdate.c:389-422) into the painter's-order draw queue as flat quads, so
+    /// the ribbon/tracer segments sort with the scene instead of the old post-sort 1px line pass.
+    /// Returns the number of quads queued.
     /// </summary>
-    private void BeamLines(LevelWeapons weapons, Gte.Mat view)
+    private int QueueBeamGeometry(Gte.Mat view, ref int drawOrder)
     {
-        foreach (var beam in weapons.Beams)
+        if (_weapons is not { BeamPrimitives.Count: > 0 } weapons) return 0;
+        int quads = 0;
+        foreach (var prim in weapons.BeamPrimitives)
         {
-            var a = ProjectWorld(beam.X, beam.Y, beam.Z, view);
-            var b = ProjectWorld(beam.End.X, beam.End.Y, beam.End.Z, view);
-            if (a is null || b is null) continue;
-            // Pale blue, the tracer colour func_8006B23C:418-421 asks for (0x300/0x200 with 0x30).
-            Line(a.Value.X, a.Value.Y, b.Value.X, b.Value.Y, new byte[] { 0xB0, 0xD8, 0xFF });
+            switch (prim)
+            {
+                case RibbonBeam ribbon:
+                    quads += QueueRibbon(ribbon.Params, ribbon.Start, ribbon.End, view, ref drawOrder);
+                    break;
+                case ChainArcBeam arc:
+                    quads += QueueRibbon(arc.Params, arc.Start, arc.End, view, ref drawOrder);
+                    break;
+                case TracerBeam tracer:
+                    quads += QueueTracer(tracer, view, ref drawOrder);
+                    break;
+            }
         }
+        return quads;
     }
+
+    /// <summary>
+    /// One ribbon strip of gCreateRibbonBeam (func_8007377C) as <paramref name="segments"/> screen
+    /// quads: the 3D segment is split into that many pieces, each projected on its own (the retail
+    /// strip tessellates between the two position nodes), each widened perpendicular to its screen
+    /// direction by <c>(widthWord &lt;&lt; 9) / SZ3</c> and coloured by the node's gradient
+    /// (<c>(channel &lt;&lt; 12) / divisor</c> per segment). Returns the quads queued.
+    /// </summary>
+    private int QueueRibbon(RibbonParams p, (int X, int Y, int Z) start, (int X, int Y, int Z) end,
+        Gte.Mat view, ref int drawOrder)
+    {
+        int n = Math.Max(1, p.Segments);
+        var pts = new ScreenVertex?[n + 1];
+        for (int i = 0; i <= n; i++)
+        {
+            int wx = (int)(start.X + (long)(end.X - start.X) * i / n);
+            int wy = (int)(start.Y + (long)(end.Y - start.Y) * i / n);
+            int wz = (int)(start.Z + (long)(end.Z - start.Z) * i / n);
+            pts[i] = ProjectWorldVertex(wx, wy, wz, view);
+        }
+        int quads = 0;
+        for (int i = 0; i < n; i++)
+        {
+            var a = pts[i];
+            var b = pts[i + 1];
+            if (a is null || b is null) continue;
+            int ax = Sx((uint)a.Value.Xy), ay = Sy((uint)a.Value.Xy);
+            int bx = Sx((uint)b.Value.Xy), by = Sy((uint)b.Value.Xy);
+            double dx = bx - ax, dy = by - ay;
+            double len = Math.Sqrt(dx * dx + dy * dy);
+            if (len < 1) continue;
+            double ux = -dy / len, uy = dx / len;
+            int w0 = (int)(ux * HalfWidth(p.StartWidth + (p.EndWidth - p.StartWidth) * i / n, a.Value.Z));
+            int w1 = (int)(ux * HalfWidth(p.StartWidth + (p.EndWidth - p.StartWidth) * (i + 1) / n, b.Value.Z));
+            int v0 = (int)(uy * HalfWidth(p.StartWidth + (p.EndWidth - p.StartWidth) * i / n, a.Value.Z));
+            int v1 = (int)(uy * HalfWidth(p.StartWidth + (p.EndWidth - p.StartWidth) * (i + 1) / n, b.Value.Z));
+            uint colour = (uint)((p.ChannelAt(p.R, i) << 16) | (p.ChannelAt(p.G, i) << 8) | p.ChannelAt(p.B, i));
+            AddBeamQuad(ax, ay, a.Value.Z, bx, by, b.Value.Z, w0, v0, w1, v1, colour, ref drawOrder);
+            quads++;
+        }
+        return quads;
+    }
+
+    /// <summary>
+    /// One tracer band of gSpawnTracerBeam/gDrawTracerBand (func_8006F0E8 / func_8006F310): a single
+    /// quad between the projected ends with the core colour (D_8009F380/84) and the half width
+    /// <c>((width &gt;&gt; 1) &lt;&lt; 9) / SZ3</c> floored at 3 per end. Returns the quads queued (0 or 1).
+    /// </summary>
+    private int QueueTracer(TracerBeam tracer, Gte.Mat view, ref int drawOrder)
+    {
+        var a = ProjectWorldVertex(tracer.Start.X, tracer.Start.Y, tracer.Start.Z, view);
+        var b = ProjectWorldVertex(tracer.End.X, tracer.End.Y, tracer.End.Z, view);
+        if (a is null || b is null) return 0;
+        int ax = Sx((uint)a.Value.Xy), ay = Sy((uint)a.Value.Xy);
+        int bx = Sx((uint)b.Value.Xy), by = Sy((uint)b.Value.Xy);
+        double dx = bx - ax, dy = by - ay;
+        double len = Math.Sqrt(dx * dx + dy * dy);
+        if (len < 1) return 0;
+        double ux = -dy / len, uy = dx / len;
+        int w0 = TracerHalfWidth(tracer.Width, a.Value.Z), w1 = TracerHalfWidth(tracer.Width, b.Value.Z);
+        AddBeamQuad(ax, ay, a.Value.Z, bx, by, b.Value.Z,
+            (int)(ux * w0), (int)(uy * w0), (int)(ux * w1), (int)(uy * w1), tracer.CoreRgb, ref drawOrder);
+        return 1;
+    }
+
+    /// <summary>Half width of a ribbon vertex in pixels: <c>(widthWord &lt;&lt; 9) / SZ3</c>, at least 1.</summary>
+    private static int HalfWidth(int widthWord, int z) => z > 0 ? Math.Max(1, (widthWord << 9) / z) : 1;
+
+    /// <summary>Half width of a tracer band end (gDrawTracerBand): <c>((width &gt;&gt; 1) &lt;&lt; 9) / depth</c>, floored at 3.</summary>
+    private static int TracerHalfWidth(int width, int z) => z > 0 ? Math.Max(3, ((width >> 1) << 9) / z) : 3;
+
+    /// <summary>Queues one flat beam quad: corners (x0±ox0, y0±oy0) and (x1±ox1, y1±oy1), keyed by mean depth.</summary>
+    private void AddBeamQuad(int x0, int y0, int z0, int x1, int y1, int z1,
+        int ox0, int oy0, int ox1, int oy1, uint colour, ref int drawOrder)
+    {
+        int key = (z0 + z1) / 2;
+        _drawQueue.Add(new DrawItem
+        {
+            Key = key,
+            Order = drawOrder++,
+            BeamQuad = true,
+            BeamColour = colour,
+            // Work holds (v0, v1, v3, v2); FlatFace draws Fill(v0, v1, v2) + Fill(v1, v3, v2).
+            Face = new TexturedFace(4, 0, new Work(
+                PackXy(x0 + ox0, y0 + oy0), PackXy(x0 - ox0, y0 - oy0),
+                PackXy(x1 + ox1, y1 + oy1), PackXy(x1 - ox1, y1 - oy1), key), 0),
+        });
+    }
+
+    private static int PackXy(int x, int y) => ((y & 0xFFFF) << 16) | (x & 0xFFFF);
+
+    /// <summary>
+    /// Draws the live player secondary/muzzle/impact effect spawns
+    /// (<see cref="LevelWeapons.EffectSpawns"/>, the gSpawnTypeAtOwner calls of gWeaponFireDispatch.c:287-297
+    /// and gBeamPartUpdate.c:424-437) as a small on-top cross at each effect position, like the enemy
+    /// muzzle markers: the retail objects behind the row-1 columns (emitters, light objects, dome
+    /// patches) are not built by the port, so the marker is viewer presentation. Returns the lines drawn.
+    /// </summary>
+    private int DrawWeaponEffectMarkers(Gte.Mat view)
+    {
+        if (_weapons is not { EffectSpawns.Count: > 0 } weapons) return 0;
+        int lines = 0;
+        foreach (var effect in weapons.EffectSpawns)
+        {
+            var centre = ProjectWorld(effect.X, effect.Y, effect.Z, view);
+            if (centre is null) continue;
+            int cx = centre.Value.X, cy = centre.Value.Y;
+            byte[] colour = effect.NearPlayer ? NearPlayerEffectColour
+                : effect.ParamWord == BeamGeometry.ImpactEffectFlag ? ImpactEffectColour
+                : WeaponMuzzleEffectColour;
+            Line(cx - 5, cy, cx + 5, cy, colour);
+            Line(cx, cy - 5, cx, cy + 5, colour);
+            Line(cx - 3, cy - 3, cx + 3, cy + 3, colour);
+            lines += 3;
+        }
+        return lines;
+    }
+
+    private static readonly byte[] WeaponMuzzleEffectColour = { 0xFF, 0xD0, 0x50 };
+    private static readonly byte[] ImpactEffectColour = { 0xFF, 0x60, 0x60 };
+    private static readonly byte[] NearPlayerEffectColour = { 0xC0, 0xFF, 0xC0 };
 
     /// <summary>Projects one world position to screen pixels, or null when it is behind the camera.</summary>
     private (int X, int Y)? ProjectWorld(int x, int y, int z, Gte.Mat view)
+    {
+        var p = ProjectWorldVertex(x, y, z, view);
+        return p is null ? null : (Sx((uint)p.Value.Xy), Sy((uint)p.Value.Xy));
+    }
+
+    /// <summary>Projects one world position, keeping the depth word (SZ3) the beam widths need.</summary>
+    private ScreenVertex? ProjectWorldVertex(int x, int y, int z, Gte.Mat view)
     {
         int lx = (x - MechWorld.X) >> 4;
         int ly = (y - MechWorld.Y) >> 4;
@@ -2468,7 +2631,7 @@ public sealed partial class LevelScene
         var point = ModelRender.Project(Gte.Load(ScriptRender.Compose(local, view)),
             new[] { new Vertex(0, 0, 0) }, Focal, Ofx, Ofy, 1);
         if (point.Length == 0 || (point[0].Clip & 1) != 0) return null;
-        return (Sx((uint)point[0].Xy), Sy((uint)point[0].Xy));
+        return point[0];
     }
 
     private void Line(int x0, int y0, int x1, int y1, byte[] colour)

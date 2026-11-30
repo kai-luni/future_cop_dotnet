@@ -28,6 +28,13 @@ namespace FutureCop.Assets.Tests;
 /// (func_80015F38:73, tpage bits 5..6). Without the todo-50 passes, the original CONFT blend delta
 /// is 14 pixels in an 8x5 box at spawn and none at frame 120. In OVMP it is 83 at spawn and 77
 /// at frame 120. The unit-heading and other simulation changes stay active in all probes.
+///
+/// The frame-120 hashes were re-pinned for todos 83/84: the replay fires the beam weapon, and the
+/// live muzzle/impact effect markers (LevelScene.DrawWeaponEffectMarkers) plus the beam quads
+/// (QueueBeamGeometry) now change pixels at frame 120 - 176 pixels in a 23x30 box around the mech
+/// in CONFT, 216 in a 35x49 box in OVMP. Verified by clearing LevelWeapons.EffectSpawns and
+/// BeamPrimitives before the final Render, which reproduces the previous hashes exactly; frame 0
+/// is untouched (no effects are live at spawn).
 /// </summary>
 public class LevelSceneRasterGoldenTests
 {
@@ -130,10 +137,10 @@ public class LevelSceneRasterGoldenTests
     [ConftTheory]
     [InlineData(0, "CONFT.MIS",
         "F4739454351EBE74C559CECC88884C15B689243261B0D94A915BC4B0B8CCE44A",
-        "9163159AD765C69222BEA94EED9BC0E1C71DBE7A2693E0E5EAF094CA9598FCC2")]
+        "36A0739A4059C1BC9D8A89E013075760E7410C8C44F18745FCD08AA7A651B568")]
     [InlineData(3, "OVMP.MIS",
         "3BEA86CE03C1647E58FE0D5CA9758527D1A39342BDD33584548B97A62FA7B067",
-        "3399E32F743DC92A036D353F7DBDD3244A053990594A45585B2981DB1ECBD313")]
+        "5EB1CF2243F01201F1A6C701AF1AE6DB959D40CFDF4563D8EA4EF2DB26FB50CD")]
     public void LevelSceneRgbMatchesBaselineSha256AcrossDeterministicPlay(
         int zone, string expectedMission, string expectedFrame0Hash, string expectedFrameNHash)
     {
@@ -157,10 +164,10 @@ public class LevelSceneRasterGoldenTests
     [ConftTheory]
     [InlineData(0, "CONFT.MIS",
         "F4739454351EBE74C559CECC88884C15B689243261B0D94A915BC4B0B8CCE44A",
-        "DA0C43D8583D5C42816707C170B44AA3821AFFCB17F436D6B7E39C3A08C9F840")]
+        "87EC0F98D424884E254C696C284B426209CEDE967C5876C41ED13AB0CD075FDD")]
     [InlineData(3, "OVMP.MIS",
         "3BEA86CE03C1647E58FE0D5CA9758527D1A39342BDD33584548B97A62FA7B067",
-        "87277EF36724F75044F1190037F3F8EE8840D1EDA489AE61FD4E3B71D2F19175")]
+        "8C978CE9990BB8AD0F553BB80559CC074CDA1DB2F48F6F5817D742509742A330")]
     public void WithoutTextureAnimationsTheSameReplayReproducesTheIntegrationDigests(
         int zone, string expectedMission, string expectedFrame0Hash, string expectedFrameNHash)
     {
@@ -182,10 +189,10 @@ public class LevelSceneRasterGoldenTests
     [ConftTheory]
     [InlineData(0, "CONFT.MIS",
         "52B29872CC95AA27A3E51A38FEEC91B333CF0CF921ABCFE5241569614B065342",
-        "A8C482EC01C910E990DBAB8A405113A7E58DCD5B7E638C741F1B11913C25A7CC")]
+        "55D34A798E43EAD2CFD251EA77BB83A0A0C1C0C2F7CA6971FA5E99012194A1D1")]
     [InlineData(3, "OVMP.MIS",
         "0F27FE1D8D70AE6BAC3E48BFB7DC2837495F8E9F6EFD90AFDE25F8656EFF36E6",
-        "3663C781D115AB48AB4A01EBB85A0CF9483466A3B0C01723DB45243DC969FA86")]
+        "64192D154029B3453AD7FAA3C23AE1B54D675CCECE3985668D5BE47F7216DED9")]
     public void WithoutTheSemiBlendTheSameReplayReproducesThePreBlendDigests(
         int zone, string expectedMission, string expectedFrame0Hash, string expectedFrameNHash)
     {
@@ -207,8 +214,8 @@ public class LevelSceneRasterGoldenTests
     /// with animations also disabled. The separate blend check keeps the pre-blend hashes pinned.
     /// </summary>
     [ConftTheory]
-    [InlineData(false, "EF5C92CE8894BE11BFF47FD4140B09DF7958700F640AB0FFBBF13CCE412B2F56")]
-    [InlineData(true, "4A9D690FDFE8E795ADD89CC1AB591C8AB2BF29FEC848BD93C777A55C25466982")]
+    [InlineData(false, "F70E4B76CBB9313167ADE4C62A0912480B5491E4E4A29B046510A2848C72FAC0")]
+    [InlineData(true, "6C5FCBD47A22AF627B7B5F0729E34BECAA6D1200D11F58117439D4612DB5DF14")]
     public void WithoutTheScenePropsAndTerrainSignsTheConftFrameIsThePreTodo50Frame(
         bool freezeFlipbooks, string expectedFrameNHash)
     {

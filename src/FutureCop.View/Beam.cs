@@ -1,4 +1,5 @@
 using FutureCop.Assets;
+using FutureCop.Game;
 
 namespace FutureCop.View;
 
@@ -8,8 +9,9 @@ namespace FutureCop.View;
 /// <remarks>
 /// <para>
 /// func_8006B23C does not spawn a projectile: it computes a second end point and hands both ends to
-/// a ribbon/tracer builder, which the port does not have. What the port can reproduce exactly is the
-/// geometry the original computes, and that is what this type carries:
+/// the per-type builders of gBeamPartUpdate.c:389-422 (ribbon for 0x0B, tracer for 0x0C, arm sprite
+/// for 0x0E, nothing for 0x0A). <see cref="LevelWeapons.BeamPrimitives"/> carries the resulting
+/// geometry; this type carries the segment itself:
 /// </para>
 /// <para>
 /// With no target object (c == 0) the far end is
@@ -19,19 +21,14 @@ namespace FutureCop.View;
 /// the level height field's floor along the same line, which is the same limit for an exactly
 /// horizontal beam over ground.
 /// </para>
-/// <para>
-/// The beam's look (ribbon of type 0x0B, tracer of 0x0C) is decorative in retail and absent here; the
-/// renderer draws one line from the muzzle to <see cref="End"/>. Type 0x0A itself is invisible in the
-/// original - it only stores the muzzle side (func_8006B23C:408) - so a 0x0A weapon shows the tracer
-/// the port draws, not a retail-exact ribbon.
-/// </para>
 /// </remarks>
 public sealed class Beam
 {
     /// <summary>How long one pull of the trigger keeps the beam on screen, in frames.</summary>
     public const int LifeFrames = 4;
 
-    public Beam(ShotDefinition definition, int x, int y, int z, int[] direction, int length)
+    public Beam(ShotDefinition definition, int x, int y, int z, int[] direction, int length,
+        int armSide = 0)
     {
         ArgumentNullException.ThrowIfNull(definition);
         ArgumentNullException.ThrowIfNull(direction);
@@ -41,6 +38,7 @@ public sealed class Beam
         Z = z;
         Direction = direction;
         Length = length;
+        ArmSide = armSide;
         End = (
             unchecked(x + Offset(direction[0], length)),
             unchecked(y + Offset(direction[1], length)),
@@ -81,6 +79,23 @@ public sealed class Beam
     /// frame; this flag always describes that call's trace.
     /// </summary>
     public bool ClippedToGround { get; private set; }
+
+    /// <summary>
+    /// Which arm record the beam left from (the s7 muzzle side, state + 0x178 + side * 0x4C of
+    /// func_8006B23C:258-264): the muzzle effect's <c>local.unk44 = instance</c> anchor and the
+    /// 0x0E near-player effect's arm instance both point here.
+    /// </summary>
+    public int ArmSide { get; }
+
+    /// <summary>
+    /// Set by <see cref="LevelWeapons.DeliverBeamHits"/> when this frame's segment reached an
+    /// entity: the port's stand-in for retail's locked target handle <c>c</c> (b-&gt;unk6C), which
+    /// gates the impact effect (<c>fp</c>) and feeds gSpawnChainBeamArcs as the arc source.
+    /// </summary>
+    public bool HitEntityThisFrame { get; internal set; }
+
+    /// <summary>The first entity this frame's segment reached, or null (the retail <c>c</c>).</summary>
+    public LiveEntity? LastHitEntity { get; internal set; }
 
     /// <summary>Frames this beam has been on screen.</summary>
     public int Age { get; private set; }
