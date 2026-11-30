@@ -319,7 +319,7 @@ public sealed class RailPathMover
     }
 
     /// <summary>Port of <c>gProcessPathMoverCommands</c> (<c>func_8004F188</c>, <c>8004F188.c:62-127</c>).</summary>
-    private void ProcessCommands()
+    internal void ProcessCommands()
     {
         for (int i = 0; i < 4;)
         {
@@ -376,7 +376,7 @@ public sealed class RailPathMover
     }
 
     /// <summary>Port of <c>gStepPathMoverVerticalMotion</c> (<c>func_80050B54</c>, <c>80050B54.c:45-117</c>).</summary>
-    private int StepVerticalMotion(int dt, Func<int, int, int, int>? querySurfaceHeight)
+    internal int StepVerticalMotion(int dt, Func<int, int, int, int>? querySurfaceHeight)
     {
         unchecked
         {
