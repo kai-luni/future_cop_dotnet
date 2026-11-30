@@ -1401,10 +1401,10 @@ public sealed partial class LevelScene
             if ((entity.Flags & 4) != 0 || entity.Coord is not { } coord) continue;
             if ((entity.Flags & LiveEntity.PairGateFlag) != 0 && entity.HandleMessage(10, world, projectile) == 0)
                 continue;
-            if (!EntityPairCollision.ReachesPartTest(coord, shotCoord)) continue;
-            var targetCoord = bindTargetPose?.Invoke(entity, coord) ?? coord;
             // The current damage handlers consume the other entity, not the mask's halfwords.
-            if (EntityPairCollision.PartHitMask(targetCoord, shotCoord) == 0) continue;
+            bool hitsBody = EntityPairCollision.ReachesPartTest(coord, shotCoord)
+                && EntityPairCollision.PartHitMask(bindTargetPose?.Invoke(entity, coord) ?? coord, shotCoord) != 0;
+            if (!hitsBody && !ShotHitsLinkedTurretBase(entity, shotCoord)) continue;
             if (!spawned && projectile.RuntimeId == 0)
             {
                 world.Spawn(projectile);
