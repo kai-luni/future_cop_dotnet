@@ -1,5 +1,6 @@
 using FutureCop.Assets;
 using FutureCop.Game;
+using FutureCop.Game.Mech;
 using FutureCop.View;
 using Xunit;
 
@@ -15,7 +16,10 @@ namespace FutureCop.Assets.Tests;
 /// LevelScene.FillUnitBasis/Render). The per-tick turret basis agrees with values derived
 /// independently from the PS1 source (gUpdatePropTick.c:181-291, gInitObjectFromDef.c:357-397,
 /// gBuildRotationMatrix.c, func_80010750/func_80010234). The test never assigns Target/TargetId
-/// itself; the pair is only ever written by EnemyAttackScheduler.
+/// itself; the pair is only ever written by EnemyAttackScheduler. Every frame is driven through
+/// LevelScene.AdvanceSoloFrame - the entry point the menu path uses (tools/FcMainMenu/MenuFlow.cs:468)
+/// - and each tick is compared against the target position that was valid when the attack scheduler
+/// ran inside that frame's message 6, not against the post-frame position.
 /// </summary>
 public class LinkedTurretTrackingTests
 {
@@ -27,7 +31,7 @@ public class LinkedTurretTrackingTests
         spawner = scene.CsacSpawner!;
         foreach (int id in recordIds)
             Assert.True(spawner.ApplyCommandById(id, CsacUnitSpawner.CommandQueueBurst, 1));
-        scene.AdvanceSkyCaptain(RetailClock.LocomotionTicks); // drain: the burst spawns the units
+        AdvanceOneSoloFrame(scene); // drain: the burst spawns the units
         return scene;
     }
 
@@ -40,6 +44,52 @@ public class LinkedTurretTrackingTests
         var t = linked.Target;
         bool valid = t is not null && linked.TargetId == t.Id;
         return (valid, t?.X ?? 0, t?.Y ?? 0, t?.Z ?? 0);
+    }
+
+    /// <summary>
+    /// One frame of the running game through <see cref="LevelScene.AdvanceSoloFrame"/> - the entry
+    /// point the menu path drives (tools/FcMainMenu/MenuFlow.cs:468) - with the frame delta the solo
+    /// path carries: gFrameDelta = 8 clock ticks, which func_800588D4 turns into one locomotion
+    /// substep (steps = 8 / 8 = 1). The scene owns the retail phase order (800271A4.c:177-217):
+    /// cull, queued commands, player-target publish, message 6 (the scheduler step + turret tick),
+    /// map zones, deferred updates, entity world tick, spawners and the sweep.
+    /// </summary>
+    private static void AdvanceOneSoloFrame(LevelScene scene) =>
+        scene.AdvanceSoloFrame(RetailClock.LocomotionTicks, 1, 0, AnalogPad.Digital);
+
+    /// <summary>
+    /// The acquired target pair as it stood when the attack scheduler ran inside the frame's
+    /// message 6 (asm 0x8002CC84-0x8002CC94). On the solo path the candidate views are republished
+    /// later in the same frame - the Sky Captain drone moves in its own message-6 arm, which runs
+    /// after the army handlers, and the next player-target sync republishes its +0x5C - so reading
+    /// <see cref="LinkedTurretPlacement.Target"/> after <see cref="LevelScene.AdvanceSoloFrame"/>
+    /// returns the post-move position the turret never aimed at. The hook installed here runs in the
+    /// unit's message handler, directly after StepRetailMover stepped the scheduler slot and the
+    /// turret, so it records the exact +0x5C vector both consumed.
+    /// </summary>
+    private sealed class SchedulerTimeTarget
+    {
+        public bool Valid;
+        public int Id, X, Y, Z;
+
+        public static SchedulerTimeTarget Install(SpawnedCsacUnit unit, LinkedTurretPlacement linked)
+        {
+            var capture = new SchedulerTimeTarget();
+            unit.MessageHandler = (_, message, _, _) =>
+            {
+                if (message == LiveObjectRegistry.MessageFrameTick)
+                {
+                    var (valid, x, y, z) = AcquiredTarget(linked);
+                    capture.Valid = valid;
+                    capture.Id = linked.Target?.Id ?? 0;
+                    capture.X = x;
+                    capture.Y = y;
+                    capture.Z = z;
+                }
+                return 0;
+            };
+            return capture;
+        }
     }
 
     /// <summary>
@@ -121,6 +171,9 @@ public class LinkedTurretTrackingTests
         int yaw26 = linked26.Yaw, pitch26 = linked26.Pitch;
         var pos26 = linked26.ReferenceVertex;
         int[] spawnBasis26 = linked26.TurretPose.W.ToArray();
+        var target18 = SchedulerTimeTarget.Install(unit, linked);
+        var target21 = SchedulerTimeTarget.Install(unit21, linked21);
+        var target26 = SchedulerTimeTarget.Install(unit26, linked26);
 
         for (int tick = 1; tick <= 12; tick++)
         {
@@ -134,20 +187,24 @@ public class LinkedTurretTrackingTests
             drone.Body.Pos[1] = drone.Body.DC[1] = drone.Drone.Pos[1] = attachment26.Ty + 3000 + 100 * tick;
             drone.Body.Pos[2] = drone.Body.DC[2] = drone.Drone.Pos[2] = attachment26.Tz + 19000 - 700 * tick;
 
-            scene.AdvanceSkyCaptain(RetailClock.LocomotionTicks); // one message-6 tick, dt = 8
+            AdvanceOneSoloFrame(scene); // one solo frame: message-6 tick, dt = 8
 
             // The acquisition wrote the +0xB8/+0xBC pair through the scheduler (asm 0x80060208/14):
-            // 18/21 found the player entity, 26 found the class-2 Sky Captain.
-            var (valid18, tx18, ty18, tz18) = AcquiredTarget(linked);
+            // 18/21 found the player entity, 26 found the class-2 Sky Captain. The compared
+            // positions are the ones valid when the scheduler ran, captured by the message-6 hook
+            // above; the post-frame pair can carry a republished (moved) candidate +0x5C.
+            bool valid18 = target18.Valid;
+            int tx18 = target18.X, ty18 = target18.Y, tz18 = target18.Z;
             Assert.True(valid18, $"tick {tick}: no class-1 target");
-            Assert.Equal(scene.Actor.Id, linked.Target!.Id);
-            Assert.Equal(linked.Target!.Id, linked.TargetId);
-            var (valid26, tx26, ty26, tz26) = AcquiredTarget(linked26);
+            Assert.Equal(scene.Actor.Id, target18.Id);
+            Assert.Equal(scene.Actor.Id, linked.TargetId);
+            bool valid26 = target26.Valid;
+            int tx26 = target26.X, ty26 = target26.Y, tz26 = target26.Z;
             Assert.True(valid26, $"tick {tick}: no class-2 target (target={linked26.Target?.Id} tid={linked26.TargetId})");
-            Assert.Equal(skyId, linked26.Target!.Id);
+            Assert.Equal(skyId, target26.Id);
             Assert.Equal(skyId, linked26.TargetId);
             Assert.Equal(2, linked26.Slot.Target18!.Type18);
-            Assert.True(AcquiredTarget(linked21).Valid, $"tick {tick}: 21 no target");
+            Assert.True(target21.Valid, $"tick {tick}: 21 no target");
 
             int[] expected = Ps1.Tick(RetailClock.LocomotionTicks, ref yaw, ref pitch,
                 linked.Heading, linked.Speed, ref pos, attachment,
@@ -167,7 +224,8 @@ public class LinkedTurretTrackingTests
             Assert.Equal(baseW, linked.BasePose.W.Length);
 
             // Records 21 and 26 track their own acquired targets the same way.
-            var (v21, x21, y21, z21) = AcquiredTarget(linked21);
+            bool v21 = target21.Valid;
+            int x21 = target21.X, y21 = target21.Y, z21 = target21.Z;
             int[] expected21 = Ps1.Tick(RetailClock.LocomotionTicks, ref yaw21, ref pitch21,
                 linked21.Heading, linked21.Speed, ref pos21, attachment21,
                 frame[0], frame[1], frame[2], v21, x21, y21, z21);
@@ -218,6 +276,7 @@ public class LinkedTurretTrackingTests
         int yaw = linked.Yaw, pitch = linked.Pitch;
         var pos = linked.ReferenceVertex;
         var walker = scene.Walker!;
+        var target = SchedulerTimeTarget.Install(unit, linked);
 
         // Absent target from spawn: the pair is clear and the walker is far outside the
         // 6144<<4 range, so gUpdatePropTick.c:232-233 fallback runs on every tick.
@@ -225,7 +284,7 @@ public class LinkedTurretTrackingTests
         Assert.Equal(0, linked.TargetId);
         for (int tick = 0; tick < 2; tick++)
         {
-            scene.AdvanceSkyCaptain(RetailClock.LocomotionTicks);
+            AdvanceOneSoloFrame(scene);
             Assert.Null(linked.Target);
             int[] expected = Ps1.Tick(RetailClock.LocomotionTicks, ref yaw, ref pitch,
                 linked.Heading, linked.Speed, ref pos, attachment, frame[0], frame[1], frame[2],
@@ -245,12 +304,13 @@ public class LinkedTurretTrackingTests
             walker.X = unit.X + 15000 + (tick % 5) * 1000;
             walker.Y = unit.Y + 2500 + (tick % 5) * 300;
             walker.Z = unit.Z + 5000 - (tick % 5) * 1500;
-            scene.AdvanceSkyCaptain(RetailClock.LocomotionTicks);
-            var (valid, tx, ty, tz) = AcquiredTarget(linked);
+            AdvanceOneSoloFrame(scene);
+            bool valid = target.Valid;
+            int tx = target.X, ty = target.Y, tz = target.Z;
             if (valid)
             {
                 acquired = true;
-                Assert.Equal(scene.Actor.Id, linked.Target!.Id);
+                Assert.Equal(scene.Actor.Id, target.Id);
             }
             int[] expected = Ps1.Tick(RetailClock.LocomotionTicks, ref yaw, ref pitch,
                 linked.Heading, linked.Speed, ref pos, attachment, frame[0], frame[1], frame[2],
@@ -263,8 +323,9 @@ public class LinkedTurretTrackingTests
             walker.X = unit.X + 18000 + (tick % 5) * 1000;
             walker.Y = unit.Y + 2900 + (tick % 5) * 300;
             walker.Z = unit.Z + 3500 - (tick % 5) * 1500;
-            scene.AdvanceSkyCaptain(RetailClock.LocomotionTicks);
-            var (valid, tx, ty, tz) = AcquiredTarget(linked);
+            AdvanceOneSoloFrame(scene);
+            bool valid = target.Valid;
+            int tx = target.X, ty = target.Y, tz = target.Z;
             Assert.True(valid);
             int[] expected = Ps1.Tick(RetailClock.LocomotionTicks, ref yaw, ref pitch,
                 linked.Heading, linked.Speed, ref pos, attachment, frame[0], frame[1], frame[2],
@@ -282,8 +343,9 @@ public class LinkedTurretTrackingTests
         bool cleared = false;
         for (int tick = 0; tick < 90; tick++)
         {
-            scene.AdvanceSkyCaptain(RetailClock.LocomotionTicks);
-            var (valid, tx, ty, tz) = AcquiredTarget(linked);
+            AdvanceOneSoloFrame(scene);
+            bool valid = target.Valid;
+            int tx = target.X, ty = target.Y, tz = target.Z;
             if (linked.Target is null) cleared = true;
             int[] expected = Ps1.Tick(RetailClock.LocomotionTicks, ref yaw, ref pitch,
                 linked.Heading, linked.Speed, ref pos, attachment, frame[0], frame[1], frame[2],
