@@ -68,7 +68,7 @@ public sealed class WeaponInput
         _specialPhase = Next(translated, SpecialMask, _specialPhase);
 
     /// <summary>
-    /// func_80055E10:55-80: one frame of the weapon input. Calls <paramref name="slotUpdate"/> for
+    /// gWeaponSlotInput (0x80055E10, lines 55-80): one frame of input. Calls <paramref name="slotUpdate"/> for
     /// every slot whose trigger is active - slot 0 while Square is held, slot 1 while Cross is held,
     /// slot 2 while the weapon button's phase equals <paramref name="weaponState"/>.
     /// </summary>

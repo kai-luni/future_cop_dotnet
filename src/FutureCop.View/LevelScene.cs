@@ -620,12 +620,9 @@ public sealed partial class LevelScene
         RunMapZoneTriggers(dt);
         // :182 gProcessDeferredEntityUpdates: message 4 for entities whose health went below 0.
         RunDeferredUpdates();
-        // :183 gRunEntityWorldTick: the player update with this frame's locomotion substeps.
-        if (steps > 0) _ = RunEntityWorldTick(steps, flags, pad);
-        // A zero-substep frame still decodes L1 from the masked player controls. Do not tick
-        // the legacy weapons/pickups path just to sample the capture input.
-        else if (_walker is not null && _objectives is not null)
-            _ = RunEntityWorldTick(steps, flags, pad, captureOnly: true);
+        // :183 gRunEntityWorldTick: weapon input still runs when the locomotion carry yields no steps.
+        if (steps > 0 || (_walker is not null && (_weapons is not null || _objectives is not null)))
+            _ = RunEntityWorldTick(steps, flags, pad, soloFrameDelta: dt);
         // :200 func_80026D5C region pass: the projectile pairs leave their shot list here.
         DeliverShotContactsPhase();
         // :210 gUpdateRegisteredSpawners: a due unit spawns before the sweep sees the list.
@@ -1222,7 +1219,7 @@ public sealed partial class LevelScene
     /// player unit update of <c>func_800588D4</c> with <paramref name="steps"/> locomotion substeps,
     /// then the shot, beam, pickup, capture, recoil, pose and chase-camera steps that hang off it.
     /// </summary>
-    private int RunEntityWorldTick(int steps, uint flags, AnalogPad pad, bool captureOnly = false)
+    private int RunEntityWorldTick(int steps, uint flags, AnalogPad pad, int? soloFrameDelta = null)
     {
         if (_walker is null || _walkerWorld is null) throw new InvalidOperationException("Attach a walker first");
         _walkerWorld.Pads[0] = pad;
@@ -1281,37 +1278,36 @@ public sealed partial class LevelScene
             }
         }
         bool canPollPlayer = !wasDead && playerUnit?.Dead != true;
-        if (captureOnly)
+        bool inputOnly = soloFrameDelta.HasValue && steps == 0;
+        int legacyDelta = RetailClock.TicksPerFrame * frames;
+        if (!inputOnly)
         {
-            if (canPollPlayer) AdvancePlayerCapture(_walker, padWord, pollSpecial: true);
-            return result;
+            // Shots still move and expire during the respawn countdown; the contact gate
+            // rejects a dead player. Pausing the shot queue would dump it at the checkpoint.
+            if (_enemyFire is not null && playerUnit is not null && _entities is not null)
+            {
+                var fireTarget = CoordOf(_parts[0].Model.Id, _walker.X, _walker.Y, _walker.Z);
+                _enemyFire.Sync(_csacSpawner?.SpawnedUnits ?? Array.Empty<SpawnedCsacUnit>(),
+                    _walker.X, _walker.Y, _walker.Z, _playerTeam);
+                _enemyFire.Tick(ticks, playerUnit, fireTarget, _entities);
+            }
+            _weapons?.AdvanceShots(frames);
+            for (int f = 0; f < frames; f++) _weapons?.AdvanceBeams();
+            // func_8002FF6C runs per frame against the player's position.
+            _pickups?.Update(_walker.X, _walker.Y, _walker.Z);
+            _weapons?.AdvanceRecoil(legacyDelta);
         }
 
-        // Shots still move and expire during the respawn countdown; the contact gate
-        // rejects a dead player. Pausing the shot queue would dump it at the checkpoint.
-        if (_enemyFire is not null && playerUnit is not null && _entities is not null)
-        {
-            var fireTarget = CoordOf(_parts[0].Model.Id, _walker.X, _walker.Y, _walker.Z);
-            _enemyFire.Sync(_csacSpawner?.SpawnedUnits ?? Array.Empty<SpawnedCsacUnit>(),
-                _walker.X, _walker.Y, _walker.Z, _playerTeam);
-            _enemyFire.Tick(ticks, playerUnit, fireTarget, _entities);
-        }
-        _weapons?.AdvanceShots(frames);
-        // Beams live on the 60 Hz frame, like the trigger that spawns them.
-        for (int f = 0; f < frames; f++) _weapons?.AdvanceBeams();
-        // func_8002FF6C runs per frame against the player's position.
-        _pickups?.Update(_walker.X, _walker.Y, _walker.Z);
-        // func_800588D4 frame order: :287 gSlewEntityAim composes the arm instances and decays the recoil
-        // timers (func_80057E40:201-215), :290 gWeaponSlotInput fires from those instances. The pose is
-        // therefore built BEFORE the trigger, and the muzzle of this frame's shot sits on the displaced
-        // arm - a kick stamped by the shot itself first moves the arm on the next frame.
-        _weapons?.AdvanceRecoil(RetailClock.TicksPerFrame * frames);
-        UpdateWalkerPose();
+        // func_800588D4 frame order: gSlewEntityAim (:287) builds the pose before gWeaponSlotInput
+        // (:290) uses it as the muzzle. This frame's shot first moves the arm on a later frame.
+        if (!inputOnly || (canPollPlayer && _weapons is not null)) UpdateWalkerPose();
         if (canPollPlayer)
         {
-            _weapons?.Advance(_walker, _parts, padWord, RetailClock.TicksPerFrame * frames);
+            _weapons?.Advance(_walker, _parts, padWord, soloFrameDelta ?? legacyDelta);
             AdvancePlayerCapture(_walker, padWord, pollSpecial: _weapons is null);
         }
+        if (inputOnly) return result;
+
         // gUpdatePlayerEntity (800588D4.c:292) calls gUpdateChaseCamera (800569EC.c:228-246)
         // after gWeaponSlotInput (:290): decode the Select edge (0x40000), cycle info->state 0..6,
         // and gate states 5 and 6 on gTestCameraZoneOverlap (80031B40.c:74-89).
