@@ -32,6 +32,8 @@ the hover state; the port computes the loop id and calls a hook nobody listens t
 
 - The CONFT scene regression verifies sustained PCM for idle, drive and lift and
   silence after morphing back, but audible output in the running FcMainMenu window
-  still needs a playtest. This sandbox cannot connect to X11 or PipeWire.
-- The required full VSTest retail run is still unverified because the sandbox
-  denies VSTest's loopback socket. In-process xUnit is supplemental only.
+  still needs a playtest (the implementing sandbox could not reach X11 or PipeWire).
+  The todo stays open for that window check only.
+- The VSTest retail run that the sandbox could not execute was verified by the integrator at
+  merge head `1b1f521`: 4042 passed / 0 failed / 0 skipped, plus 1484 passed / 0 failed /
+  295 skipped asset-free.
