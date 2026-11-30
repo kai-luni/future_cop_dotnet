@@ -69,6 +69,11 @@ public class TurretFireDeliveryTests
             drone.Body.Pos[1] = drone.Body.DC[1] = drone.Drone.Pos[1] = unit.Y + 3000;
             drone.Body.Pos[2] = drone.Body.DC[2] = drone.Drone.Pos[2] = unit.Z + 19000;
 
+            // Gate-time pose: message 6 runs StepArmyAttack (whose SyncAttackOwner publishes the
+            // facing the 8005F6E8.c:302-320 angle gate dots against) before the linked prop steers
+            // the pose in the same tick, so the pose entering the frame is the one the gate used.
+            int[] poseAtFrameStart = linked.TurretPose.W.ToArray();
+
             AdvanceOneSoloFrame(scene);
 
             // The production tick drained the army world's request queue (the delivery under test).
@@ -77,7 +82,7 @@ public class TurretFireDeliveryTests
             {
                 shotFrame = tick;
                 shot = fire.Shots[0];
-                poseAtFire = linked.TurretPose.W.ToArray();
+                poseAtFire = poseAtFrameStart;
             }
         }
 
