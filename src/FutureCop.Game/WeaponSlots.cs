@@ -102,8 +102,8 @@ public sealed class WeaponSlots
     };
 
     /// <summary>
-    /// func_8006C3E0:59-68: subtract the frame delta from every positive reload timer, clamped at
-    /// zero. Retail runs this once per frame in the player entity update, before the slot update.
+    /// The timer block of gUpdatePlayerTargetLock (0x8006C3E0, lines 59-68): subtract the frame
+    /// delta from every positive reload timer, clamped at zero, before the slot update.
     /// </summary>
     public void AdvanceTimers(int delta)
     {
