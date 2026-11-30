@@ -197,12 +197,37 @@ public sealed partial class LevelScene
     private ObjectiveField? _objectives;
     private int _playerTeam;
     private Action<CaptureObjective, int>? _onPostCaptureScript;
+    private readonly List<Type35MarkerEntity> _markerEntities = new();
+    // gPlayerEntities[i]->info->unk300 (D_8009FA58, 8005A9C4.c:18): the type-35 marker entity each
+    // player slot's info block points at, set by gSetPlayerInfoTarget on the marker's message 6.
+    private readonly PlayerInfoTargetTable _playerInfoTargets = new();
 
     /// <summary>
     /// The capturable outposts (entity type 0x24) of this mission and the match score they feed, or
     /// null until the live level is enabled.
     /// </summary>
     public ObjectiveField? Objectives => _objectives;
+
+    /// <summary>
+    /// The type-35 radar marker entities spawned from the mission's Cact records (every Precinct
+    /// Assault map carries exactly one), or empty until the live level is enabled.
+    /// </summary>
+    public IReadOnlyList<Type35MarkerEntity> MarkerEntities => _markerEntities;
+
+    /// <summary>
+    /// The radar marker node of player slot <paramref name="playerSlot"/>: the attached type-35
+    /// entity (<c>info-&gt;unk300</c>, <c>8005A9C4.c:18</c>) as a <see cref="RadarMarkerNode"/> for
+    /// <see cref="HudPlayerBlock.RadarMarkers"/>, or null when no marker attached to that slot
+    /// (before the first message 6, or after its message 5).
+    /// </summary>
+    public RadarMarkerNode? RadarMarkerNodeFor(int playerSlot)
+    {
+        if (_playerInfoTargets[playerSlot] is not { } marker) return null;
+        var slots = new RadarMarkerSlot[RadarMarkers.MaxMarkerSlots];
+        for (int i = 0; i < slots.Length; i++)
+            slots[i] = new RadarMarkerSlot(marker.FlagBytes[i], marker.PosA(i), marker.PosB(i));
+        return new RadarMarkerNode(marker.ActiveMask, slots);
+    }
 
     /// <summary>
     /// Hook for the post-capture script call at 8002D1A0.c:238-239
@@ -314,6 +339,20 @@ public sealed partial class LevelScene
         // func_8005F6E8), and a dedicated carrier+child render pass.
         ObjectRegistry.PlaceMissionObjects(records);
 
+        // Type-35 radar marker entities (Cact records; every PA map carries exactly one). Retail
+        // spawns them through gLoadActorChunk like every actor, so they join D_8009FA40 (the entity
+        // world, not the D_8009F800 map-object registry) and take message 6 from the frame
+        // broadcast; message 2 arms the player-info target attach that the first message 6 runs.
+        foreach (var record in records)
+        {
+            if (record.Type != Type35MarkerEntity.EntityType || record.Container != EntityContainer.Cact) continue;
+            var marker = Type35MarkerEntity.FromRecord(record);
+            marker.PlayerTargets = _playerInfoTargets;
+            _entities.Spawn(marker);
+            marker.HandleMessage(2, _entities, null);
+            _markerEntities.Add(marker);
+        }
+
         // Cact type 0x60: static scene nodes, dispatched before entity creation
         // (gLoadActorChunk.c:109-110 -> func_80084110 -> gSpawnSceneNode). CONFT.MIS carries 89,
         // among them the five Cobj-62 props of the P1 base pad cells (8,12)..(9,13).
@@ -362,7 +401,29 @@ public sealed partial class LevelScene
                             lift.TryQueueCommand((byte)op, (byte)arg);
                     }
                 }
+                // gSendCommandByTag (8004DC64.c:46-62) delivers every kind except the 0x7C/0x7E/0x69
+                // bypasses to the entity carrying that record id. The type-35 marker keeps its
+                // command slots in itself (+0x0C, gStepType35Commands), so its tag is routed here;
+                // the kinds the pad system already routes (0x7A/0x3D) stay with prevTag.
+                if (op is not (0x7C or 0x7E or 0x69 or 0x7A or 0x3D))
+                {
+                    foreach (var marker in _markerEntities)
+                        if (marker.RecordId == tag)
+                            marker.SendCommand((byte)op, (byte)arg);
+                }
                 prevTag?.Invoke(tag, op, arg);
+            };
+            // RPNS op 58 (80069D68.c:386-388 -> gSendCommandByTeam, func_8004DDF4): match the entity
+            // list D_8009FA40 by team (+0x18) and id != 0, and store the pair in each match's slots.
+            var prevTeam = _purchasePads.VmState.OnCommandByTeam;
+            _purchasePads.VmState.OnCommandByTeam = (team, kind, value) =>
+            {
+                if (_entities is { } world)
+                    EntityCommandDispatch.SendCommandByTeam(world.Units, team, kind, value,
+                        (entity, k, v) => entity is Type35MarkerEntity marker
+                            ? marker.SendCommand((byte)k, (byte)v)
+                            : _purchasePads.SendEntityCommand(entity, k, v));
+                prevTeam?.Invoke(team, kind, value);
             };
         }
         _entities.OnSpawnedUnitRetired = _csacSpawner.RecordSpawnedUnitRetirement;

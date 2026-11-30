@@ -33,11 +33,14 @@ compile() {
     mipsel-linux-gnu-as -o "$2" "$OUT/tmp.mas.s"
 }
 
-UNITS=(8004CAE4 8004CC68 8005A740 8005A828 8005A934 8005A9C4 8001846C 80095C30)
+# Unit paths in the decomp repo moved from src/game/<addr>.c to named files in subdirectories.
+UNITS=(gpu-2d-hud/gInitMarkerColorsAndPools renderer-scene/gUpdateMarkerPulseColors \
+    gpu-2d-hud/gEmitAngledLine gpu-2d-hud/gEmitRadarTriangle gpu-2d-hud/gCheckRadarTargetBearing \
+    gpu-2d-hud/gDrawRadarMarkers utilities/gSinCos utilities/gAtan2)
 OBJS=()
 for u in "${UNITS[@]}"; do
-    compile "$DECOMP/src/game/$u.c" "$OUT/$u.o"
-    OBJS+=("$OUT/$u.o")
+    compile "$DECOMP/src/game/$u.c" "$OUT/$(basename "$u").o"
+    OBJS+=("$OUT/$(basename "$u").o")
 done
 
 # Verify zero KSEG0 0x800x literal upper halves exist in any compiled retail unit.
@@ -72,4 +75,4 @@ if [ "${1:-}" = print ]; then
     exit 0
 fi
 "$QEMU" "$OUT/radar_markers" < "$DOTNET/tests/golden/radar-markers.vectors"
-printf 'radar-markers: 183 shared vectors PASS (unchanged C, qemu-mipsel)\n'
+printf 'radar-markers: 186 shared vectors PASS (unchanged C, qemu-mipsel)\n'
