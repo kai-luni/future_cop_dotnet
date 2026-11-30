@@ -620,8 +620,8 @@ public sealed partial class LevelScene
         RunMapZoneTriggers(dt);
         // :182 gProcessDeferredEntityUpdates: message 4 for entities whose health went below 0.
         RunDeferredUpdates();
-        // :183 gRunEntityWorldTick: weapon input still runs when the locomotion carry yields no steps.
-        if (steps > 0 || (_walker is not null && (_weapons is not null || _objectives is not null)))
+        // :183 gRunEntityWorldTick: the player frame tail runs even when locomotion has no substeps.
+        if (_walker is not null)
             _ = RunEntityWorldTick(steps, flags, pad, soloFrameDelta: dt);
         // :200 func_80026D5C region pass: the projectile pairs leave their shot list here.
         DeliverShotContactsPhase();
@@ -1278,9 +1278,10 @@ public sealed partial class LevelScene
             }
         }
         bool canPollPlayer = !wasDead && playerUnit?.Dead != true;
-        bool inputOnly = soloFrameDelta.HasValue && steps == 0;
+        bool zeroSubstepSoloFrame = soloFrameDelta.HasValue && steps == 0;
         int legacyDelta = RetailClock.TicksPerFrame * frames;
-        if (!inputOnly)
+        int frameDelta = soloFrameDelta ?? legacyDelta;
+        if (!zeroSubstepSoloFrame)
         {
             // Shots still move and expire during the respawn countdown; the contact gate
             // rejects a dead player. Pausing the shot queue would dump it at the checkpoint.
@@ -1293,20 +1294,22 @@ public sealed partial class LevelScene
             }
             _weapons?.AdvanceShots(frames);
             for (int f = 0; f < frames; f++) _weapons?.AdvanceBeams();
-            // func_8002FF6C runs per frame against the player's position.
-            _pickups?.Update(_walker.X, _walker.Y, _walker.Z);
-            _weapons?.AdvanceRecoil(legacyDelta);
         }
+
+        // The port scans the pickup field here in place of the frame's collision-grid contacts
+        // (gRunSoloSessionFrame:192 -> gTestEntityPairCollision:99-100). The retail box test is
+        // gApplyRotatingPropProximityEffect (8002FF6C), called by gHandleRotatingPropMsg on message 11.
+        _pickups?.Update(_walker.X, _walker.Y, _walker.Z);
+        _weapons?.AdvanceRecoil(frameDelta);
 
         // func_800588D4 frame order: gSlewEntityAim (:287) builds the pose before gWeaponSlotInput
         // (:290) uses it as the muzzle. This frame's shot first moves the arm on a later frame.
-        if (!inputOnly || (canPollPlayer && _weapons is not null)) UpdateWalkerPose();
+        if (!zeroSubstepSoloFrame || (canPollPlayer && _weapons is not null)) UpdateWalkerPose();
         if (canPollPlayer)
         {
-            _weapons?.Advance(_walker, _parts, padWord, soloFrameDelta ?? legacyDelta);
+            _weapons?.Advance(_walker, _parts, padWord, frameDelta);
             AdvancePlayerCapture(_walker, padWord, pollSpecial: _weapons is null);
         }
-        if (inputOnly) return result;
 
         // gUpdatePlayerEntity (800588D4.c:292) calls gUpdateChaseCamera (800569EC.c:228-246)
         // after gWeaponSlotInput (:290): decode the Select edge (0x40000), cycle info->state 0..6,
@@ -1398,10 +1401,10 @@ public sealed partial class LevelScene
             if ((entity.Flags & 4) != 0 || entity.Coord is not { } coord) continue;
             if ((entity.Flags & LiveEntity.PairGateFlag) != 0 && entity.HandleMessage(10, world, projectile) == 0)
                 continue;
-            if (!EntityPairCollision.ReachesPartTest(coord, shotCoord)) continue;
-            var targetCoord = bindTargetPose?.Invoke(entity, coord) ?? coord;
             // The current damage handlers consume the other entity, not the mask's halfwords.
-            if (EntityPairCollision.PartHitMask(targetCoord, shotCoord) == 0) continue;
+            bool hitsBody = EntityPairCollision.ReachesPartTest(coord, shotCoord)
+                && EntityPairCollision.PartHitMask(bindTargetPose?.Invoke(entity, coord) ?? coord, shotCoord) != 0;
+            if (!hitsBody && !ShotHitsLinkedTurretBase(entity, shotCoord)) continue;
             if (!spawned && projectile.RuntimeId == 0)
             {
                 world.Spawn(projectile);

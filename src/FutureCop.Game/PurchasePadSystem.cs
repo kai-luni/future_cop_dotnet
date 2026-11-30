@@ -1035,6 +1035,11 @@ public sealed class PurchasePadSystem
         if (pad.IsRetired || !pad.IsEnabled)
             return new PurchaseResult(false, false, 0, before, before);
 
+        // Retail activates purchase pads by zone occupancy or entity contact, not a use button.
+        // gUpdateMapZoneTriggers.c:119-172 passes only the node and target to gTestMapZoneTrigger.c:84-108.
+        // gDispatchTriggerAttachmentEntity.c:104-122 uses gTestEntityFieldMatch.c:58-127 for message 10
+        // and applies the contact on message 11. The controller word decoded in
+        // gRunSoloSessionFrame.c:136 is for the map/view toggle, not these gates (:228-235).
         // Retail walker-mode gate: both type-95 (80031C74.c:102) and type-14 (8002F8B8.c:122)
         // reject a type-1 entity whose unkAC->unk40 != 0 when flag bit 0x04 is set. The type half of
         // the C test (other->unk16 == 1) applies to any type-1 entity, not only to the PlayerTarget.

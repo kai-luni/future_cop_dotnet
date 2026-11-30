@@ -345,8 +345,15 @@ public sealed class SpawnedCsacUnit : LiveEntity, IRegisteredMapObject, ICsacNod
             // BEFORE steering; on an acquisition hit func_800600E8 writes the target pair at
             // slot +0x18/+0x1C = obj +0xB8/+0xBC (asm 0x80060208/0x80060214), which gUpdatePropTick
             // then validates and aims at (gHandleLinkedPropEntity.c:136-140, gUpdatePropTick.c:181-291).
-            StepArmyAttack(dt);
-            linked.Tick(dt);
+            // gUpdatePropTick.c:171 (`if (!self->model) return 0;`, asm 0x8002CC60-68) returns
+            // before that scheduler step (:172) and before all steering when obj +0x28 - the
+            // gun object's own model, LinkedTurretPlacement.GunModel - is null; Create tolerates
+            // a missing gun model, so the single retail early return suppresses BOTH halves here.
+            if (linked.GunModel is not null)
+            {
+                StepArmyAttack(dt);
+                linked.Tick(dt);
+            }
             return;
         }
 
@@ -436,19 +443,29 @@ public sealed class SpawnedCsacUnit : LiveEntity, IRegisteredMapObject, ICsacNod
             _attackOwner.Vec5CX = linked.ReferenceVertex.X;
             _attackOwner.Vec5CY = linked.ReferenceVertex.Y;
             _attackOwner.Vec5CZ = linked.ReferenceVertex.Z;
+            // obj +0x44..+0x4C (= matrix +0x18/+0x1C/+0x20 = TurretPose.W[6..8], row 2 in the
+            // row-major W layout) and its +0x78 cache: the turret's live forward vector, which
+            // gFireEntityWeapon.c:303 dots against the aim vector in the angle gate and
+            // gUpdatePropTick.c:289-291 rebuilds every tick - not the spawn direction.
+            _attackOwner.FacingX = linked.TurretPose.W[6];
+            _attackOwner.FacingY = linked.TurretPose.W[7];
+            _attackOwner.FacingZ = linked.TurretPose.W[8];
+            _attackOwner.HeadingX = linked.TurretPose.W[6];
+            _attackOwner.HeadingY = linked.TurretPose.W[7];
+            _attackOwner.HeadingZ = linked.TurretPose.W[8];
         }
         else
         {
             _attackOwner.Vec5CX = X;
             _attackOwner.Vec5CY = Y;
             _attackOwner.Vec5CZ = Z;
+            _attackOwner.FacingX = DirX;
+            _attackOwner.FacingY = 0;
+            _attackOwner.FacingZ = DirZ;
+            _attackOwner.HeadingX = DirX;
+            _attackOwner.HeadingY = 0;
+            _attackOwner.HeadingZ = DirZ;
         }
-        _attackOwner.FacingX = DirX;
-        _attackOwner.FacingY = 0;
-        _attackOwner.FacingZ = DirZ;
-        _attackOwner.HeadingX = DirX;
-        _attackOwner.HeadingY = 0;
-        _attackOwner.HeadingZ = DirZ;
         _attackOwner.Team14 = unchecked((ushort)Team);
         _attackOwner.FlagWord24 = Flags;
         // A retired unit must stop being a candidate of func_8004E80C (8004E80C.c:131).

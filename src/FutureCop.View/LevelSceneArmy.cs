@@ -72,8 +72,9 @@ public sealed partial class LevelScene
                 new Vec3(target.Vec5CX, target.Vec5CY, target.Vec5CZ),
                 floors: false,
                 callerS1: 0).Result == 0;
-        // The port has no enemy projectile entity and no positional sound mixer yet; the requests
-        // stay observable through ArmyShots / ArmySounds so the wiring is verifiable.
+        // The port has no enemy projectile entity and no positional sound mixer yet; LevelEnemyFire
+        // drains the shot requests from ArmyShots into its own shots every frame, while the sound
+        // requests stay observable through ArmySounds so the wiring is verifiable.
         world.OnSpawnDirectShot = _ => 0;
         world.OnPlaySound = (_, _, _, _) => { };
         _armyWorld = world;
@@ -101,8 +102,10 @@ public sealed partial class LevelScene
             _armyPlayerViews[id] = view;
             view.Id = id;
             view.Mode16 = 1;    // dispatch type 1 = the player walker/mech
-            view.Type18 = unchecked((byte)_playerTeam); // class-1 candidate of the filter types func_8004E80C reads
-            view.Team14 = unchecked((ushort)_playerTeam);
+            int team = id == Actor.Id ? _playerTeam
+                : MissionEntities.Load(_file).FirstOrDefault(r => r.Type == 1 && r.Id == id)?.Team ?? 0;
+            view.Type18 = unchecked((byte)team);
+            view.Team14 = unchecked((ushort)team);
         }
         else if (view.Id <= 0)
         {

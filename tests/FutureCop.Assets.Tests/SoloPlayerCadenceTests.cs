@@ -59,4 +59,58 @@ public class SoloPlayerCadenceTests
             $"4Da: fired {fireFrames.Count} shots at [{string.Join(", ", fireFrames)}], " +
             $"expected {shotCount} at [{string.Join(", ", expectedFireFrames)}]");
     }
+
+    [ConftFact]
+    public void FrameTailRunsEveryFrameWithoutLocomotionSubsteps()
+    {
+        var scene = new LevelScene(LevelSceneRetirementTests.FindMission()!);
+        scene.EnableMechMovement();
+        scene.EnableFiring();
+        var walker = scene.Walker!;
+        var pickups = scene.Pickups!;
+        var pickup = Assert.Single(pickups.Items, item => item.SectionId == 100);
+        (walker.X, walker.Y, walker.Z) = (pickup.X, pickup.Y, pickup.Z);
+
+        // Keep this retail placement live and in contact for all 60 frames. An interval
+        // longer than the run lets us observe each contact without a payout or retirement.
+        const int frameCount = 60;
+        pickup.Payload = WeaponPickups.Health;
+        pickup.Accumulator = 0;
+        pickup.Period = frameCount * pickups.FrameDelta + 1;
+
+        var recoil = scene.Weapons!.Recoil;
+        Assert.True(recoil.Trigger(WeaponRecoil.RecoilSlot, side: 0));
+        int expectedRecoil = WeaponRecoil.Kick;
+        int[] cameraPhases =
+        {
+            WeaponInput.PhasePressed, WeaponInput.PhaseHeld,
+            WeaponInput.PhaseReleased, WeaponInput.PhaseIdle,
+        };
+        for (int frame = 0; frame < frameCount; frame++)
+        {
+            int delta = 1 + frame % 3; // Keep the kick positive throughout, with a varying delta.
+            int phaseIndex = frame % cameraPhases.Length;
+            uint flags = phaseIndex < 2 ? ChaseCameraState.CameraButtonMask : 0;
+
+            scene.AdvanceSoloFrame(delta, steps: 0, flags, AnalogPad.Digital);
+
+            expectedRecoil -= delta;
+            Assert.Equal(expectedRecoil, recoil.Timers[0]);
+            Assert.Equal((frame + 1) * pickups.FrameDelta, pickup.Accumulator);
+            // Press, hold, release and idle are all distinct, so every frame must step the decoder.
+            Assert.Equal(cameraPhases[phaseIndex], scene.ChaseCamera.ButtonPhase);
+            Assert.Equal(0, scene.WalkerSteps);
+        }
+    }
+
+    [ConftFact]
+    public void ChaseCameraStepsWithoutFiringOrLocomotion()
+    {
+        var scene = new LevelScene(LevelSceneRetirementTests.FindMission()!);
+        scene.EnableMechMovement();
+
+        scene.AdvanceSoloFrame(1, steps: 0, ChaseCameraState.CameraButtonMask, AnalogPad.Digital);
+
+        Assert.Equal(1, scene.ChaseCamera.State);
+    }
 }

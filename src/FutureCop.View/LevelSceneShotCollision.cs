@@ -5,6 +5,20 @@ namespace FutureCop.View;
 
 public sealed partial class LevelScene
 {
+    // Retail links a separate type-11 base (gInitObjectFromDef.c:280-301), whose message 11
+    // forwards to the type-8 gun (gHandleType11EntityMessages.c:84-90). Our base is only a pose,
+    // so test its model here and let the same message reach the gun's existing base handler
+    // (gHandleLinkedPropEntity.c:150-153 -> gEntityBaseHandler.c:98-100).
+    private static bool ShotHitsLinkedTurretBase(LiveEntity entity, CollisionCoord shotCoord)
+    {
+        if (entity is not SpawnedCsacUnit { LinkedTurret: { } linked }) return false;
+
+        var pose = linked.BasePose;
+        var baseCoord = CollisionCoord.FromModel(pose.Tx, pose.Ty, pose.Tz, linked.BaseModel, basis: pose.W);
+        return EntityPairCollision.ReachesPartTest(baseCoord, shotCoord)
+            && EntityPairCollision.PartHitMask(baseCoord, shotCoord) != 0;
+    }
+
     private CollisionCoord BindShotTargetPose(LiveEntity entity, CollisionCoord coord)
     {
         switch (entity)

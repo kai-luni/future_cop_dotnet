@@ -38,6 +38,15 @@ public sealed class LinkedTurretTarget
 /// </summary>
 public sealed record LinkedTurretPlacement(Model BaseModel, Gte.Mat BasePose, Gte.Mat TurretPose)
 {
+    /// <summary>
+    /// obj +0x28: the type-8 gun object's own model - the record's first Cobj
+    /// (<see cref="EntityRecord.Model()"/>), resolved through the spawner's model resolver at
+    /// spawn - or null when that id is 0 or unresolvable, a case <see cref="Create"/> tolerates
+    /// (the frame vertex then stays zero). gUpdatePropTick.c:171 (`if (!self->model) return 0;`)
+    /// returns before the scheduler step and all steering when this is null. Distinct from
+    /// <see cref="BaseModel"/>, the separate type-11 base (record.Model(1)).
+    /// </summary>
+    public Model? GunModel { get; init; }
     /// <summary>obj +0xEC heading: the authored spawn heading (tACT +0x38), the fallback aim.</summary>
     public int Heading { get; private set; }
     /// <summary>obj +0xF2 yaw, stepped towards the desired angle each tick.</summary>
@@ -137,12 +146,15 @@ public sealed record LinkedTurretPlacement(Model BaseModel, Gte.Mat BasePose, Gt
         if ((tACT & 0x10) != 0) propFlags |= 0x20;
         if ((tACT & 0x20) != 0) propFlags |= 0x40;                                // heading +-0x300 limit
 
+        // obj +0x28: the gun object's own model is the record's first Cobj (record.Model()).
+        // Retail binds it at spawn and gUpdatePropTick.c:171 returns when it is null; Create
+        // tolerates a missing gun model and leaves the frame vertex at zero.
+        int turretId = record.Model();
+        Model? gunModel = turretId != 0 ? resolveModel(turretId) : null;
         // obj +0x5C at spawn: the turret model's frame-0 vertex (model+0x34 frames, +8 + frame*0x10)
         // transformed by the spawn matrix (gInitObjectFromDef.c:394-397).
         short frameX = 0, frameY = 0, frameZ = 0;
-        int turretId = record.Model();
-        if (turretId != 0 && resolveModel(turretId) is { FrameBounds.Count: > 0 } turretModel
-            && turretModel.FrameBounds[0] is { Length: >= 3 } frame)
+        if (gunModel is { FrameBounds.Count: > 0 } && gunModel.FrameBounds[0] is { Length: >= 3 } frame)
         {
             frameX = frame[0];
             frameY = frame[1];
@@ -151,6 +163,7 @@ public sealed record LinkedTurretPlacement(Model BaseModel, Gte.Mat BasePose, Gt
 
         var placement = new LinkedTurretPlacement(model, basePose, turretPose, frameX, frameY, frameZ)
         {
+            GunModel = gunModel,
             Heading = unchecked((short)record.U16(0x38)),
             Yaw = unchecked((short)record.U16(0x38)),
             Pitch = 0,
@@ -212,6 +225,25 @@ public sealed record LinkedTurretPlacement(Model BaseModel, Gte.Mat BasePose, Gt
     /// angles by at most dt * speed towards them and rebuild the turret matrix when either moved.
     /// The base pose and the attachment translation are never touched. The scheduler itself is
     /// stepped by the caller before this (asm 0x8002CC84-0x8002CC94), exactly like retail.
+    ///
+    /// Retail +0x28 model guard, ported: gUpdatePropTick returns immediately when obj +0x28 -
+    /// the type-8 GUN object's own model pointer (struct Obj field at gUpdatePropTick.c:10,
+    /// documented at :50), not the type-11 base - is zero: gUpdatePropTick.c:171
+    /// `if (!self->model) return 0;` (asm 0x8002CC60-68), right after the +0xC command dispatch
+    /// at :170 and before the scheduler step at :172 (asm 0x8002CC84-0x8002CC94). The port
+    /// records the resolved gun model as <see cref="GunModel"/> (record.Model(), the first Cobj -
+    /// distinct from BaseModel, the type-11 base record.Model(1)); Create tolerates a missing gun
+    /// model, and SpawnedCsacUnit.StepRetailMover then suppresses BOTH the scheduler step and
+    /// this tick for that unit, because retail's single early return covers both. All 32 shipped
+    /// CONFT type-8 records carry gun model id 20, so the guard only fires for records whose
+    /// first Cobj is 0 or unresolvable.
+    ///
+    /// Still unported: the +0xC command queue opcodes 0x29..0x2D of func_8002CB20
+    /// (gDispatchModelVariantCommands.c) - kind/mode at +0xDC/+0xDE (ops 0x29..0x2C) and the
+    /// flag bit 0x04 at +0xDF that ends the tick at :174 (op 0x2D) - plus the 0x2E model swap,
+    /// which applies only when unk16 == 0x1E and so never to a type-8 gun. The port has no
+    /// gDispatchModelVariantCommands path at all: the only +0xC queue consumer is
+    /// EnemyAttackScheduler.ApplyCommands (8005FFB8.c), which handles opcodes 0x1E..0x26.
     /// </summary>
     internal void Tick(int dt)
     {
