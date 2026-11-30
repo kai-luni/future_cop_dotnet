@@ -55,9 +55,18 @@ public sealed partial class LevelScene
             Table = AttackDefinitionLoader.LoadFromMission(_file.Bytes),
         };
         world.Random = () => unchecked((uint)spawner.Random.Next());
-        // func_80017668 part-vertex transform: the port has no model part for the units yet, so
-        // the muzzle is the entity origin (same simplification as SkyCaptainSystem.BindMap).
-        world.TransformPartVertex = (part, actor) => (actor.PositionX, actor.PositionY, actor.PositionZ);
+        // func_80017668 part-vertex muzzle (8005F6E8.c:191): the slot's +0x23 part index into the
+        // firing unit's own model instance (obj + 0x28). The slot identifies the spawned unit, so
+        // a linked turret resolves its gun model and live TurretPose (the barrel end the prop tick
+        // aims), and the other unit types resolve their mission model with the drawn basis. A unit
+        // without a resolvable model falls back to the entity origin.
+        world.TransformPartVertex = (slot, actor) =>
+        {
+            var unit = FindArmyUnitBySlot(slot);
+            return unit is null
+                ? (actor.PositionX, actor.PositionY, actor.PositionZ)
+                : UnitPartVertex(unit, slot.Part23, id => _modelsById.TryGetValue(id, out var m) ? m : null);
+        };
         world.OnTraceMapRay = (actor, target) =>
             MechCollision.Ray(
                 Map,
@@ -82,6 +91,22 @@ public sealed partial class LevelScene
         spawner.AttackWorld = world;
         foreach (int id in _playerTargets.Keys.ToList())
             SyncArmyPlayerTarget(id, _playerTargets[id]);
+    }
+
+    /// <summary>
+    /// Finds the spawned unit whose attack slot <paramref name="slot"/> is: the army handler's slot
+    /// (<see cref="SpawnedCsacUnit.AttackSlot"/>) or the linked turret's obj +0xA0 slot
+    /// (<see cref="LinkedTurretPlacement.Slot"/>), which func_80060238 stepped with this very slot.
+    /// </summary>
+    private SpawnedCsacUnit? FindArmyUnitBySlot(AttackSlot slot)
+    {
+        if (_csacSpawner is null) return null;
+        foreach (var unit in _csacSpawner.SpawnedUnits)
+        {
+            if (ReferenceEquals(unit.AttackSlot, slot)) return unit;
+            if (unit.LinkedTurret is { } linked && ReferenceEquals(linked.Slot, slot)) return unit;
+        }
+        return null;
     }
 
     /// <summary>

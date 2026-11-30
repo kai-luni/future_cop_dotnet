@@ -27,6 +27,19 @@ namespace FutureCop.View;
 /// unreachable from retail data.
 /// </para>
 /// </remarks>
+/// <summary>
+/// One in-flight enemy direct shot as the scene entity pass draws it: the bolt model id (attack
+/// definition +0x20 aRSL entry) and the live flight state in world position units.
+/// </summary>
+public sealed record EnemyShotView(int ModelId, int X, int Y, int Z, int DirX, int DirY, int DirZ);
+
+/// <summary>
+/// One live muzzle effect of a fired weapon: the spawn column (attack definition W1B), the
+/// D_800A7040 row-0 record kind of that column, the world position it was spawned at, and its age
+/// in ticks.
+/// </summary>
+public sealed record EnemyMuzzleEffect(int Column, byte EffectKind, int X, int Y, int Z, int Age);
+
 public sealed class LevelEnemyFire
 {
     /// <summary>Id of the player view in <see cref="World"/>, above the spawned unit ids (20000+).</summary>
@@ -35,8 +48,13 @@ public sealed class LevelEnemyFire
     /// <summary>Height of the aim point above an entity's position (+0x5C of a unit body).</summary>
     public const int AimHeight = 0x400;
 
-    /// <summary>Muzzle height above the actor position handed to func_80017668.</summary>
-    public const int MuzzleHeight = 0x400;
+    /// <summary>
+    /// Ticks a recorded muzzle effect (gSpawnTypeAtOwner at 8005F6E8.c:431-441) stays live. The
+    /// CONFT column 0xDC record is a kind-0x5C dome effect whose constructor seeds its initial
+    /// counter with 0x14 (gSpawnDomeMeshEffect.c, initialTwenty); the port draws the effect for
+    /// that window because the retail tick that counts it down is not ported.
+    /// </summary>
+    public const int MuzzleEffectLifetime = 0x14;
 
     private sealed class UnitBinding
     {
@@ -50,6 +68,7 @@ public sealed class LevelEnemyFire
         public int DirX, DirY, DirZ;
         public int Scale;
         public int Damage;
+        public int ModelId;
         public int? ShooterRecordId;
         public byte Kind;
         public byte SlotIndex;
@@ -58,10 +77,20 @@ public sealed class LevelEnemyFire
         public int HomeX, HomeY, HomeZ;
     }
 
+    private sealed class MuzzleEffect
+    {
+        public int Column;
+        public byte EffectKind;
+        public int X, Y, Z;
+        public int Age;
+    }
+
     private readonly LevelMap _map;
     private readonly Func<EnemyWorld?>? _armyWorld;
+    private readonly Dictionary<byte, SpawnTableEntry> _spawnRow0 = new();
     private readonly List<UnitBinding> _units = new();
     private readonly List<Shot> _shots = new();
+    private readonly List<MuzzleEffect> _muzzleEffects = new();
     private readonly EnemyEntity _playerView = new();
 
     public LevelEnemyFire(ReadOnlySpan<byte> mission, LevelMap map, AttackDefinitionTable? table = null,
@@ -70,6 +99,10 @@ public sealed class LevelEnemyFire
         ArgumentNullException.ThrowIfNull(map);
         _map = map;
         _armyWorld = armyWorld;
+        // D_800A7040 row 0 (the bank the 8005F6E8.c:432-441 fire tail spawns from): the muzzle
+        // effect columns resolve against the mission's standalone tACT spawn-record stream.
+        foreach (var entry in EnemySpawnTable.ScanBank(mission, 0))
+            _spawnRow0[entry.Column] = entry;
         World = new EnemyWorld(0, 64)
         {
             // D_800A2300 is one table per mission: the scene hands its instance over when it has one,
@@ -86,8 +119,19 @@ public sealed class LevelEnemyFire
                 new Vec3(target.Vec5CX, target.Vec5CY, target.Vec5CZ),
                 floors: true,
                 callerS1: unchecked((int)0x80000000)).Result;
-        World.TransformPartVertex = (_, actor) =>
-            (actor.PositionX, actor.PositionY + MuzzleHeight, actor.PositionZ);
+        // func_80017668 part-vertex muzzle (8005F6E8.c:191): the slot's +0x23 part index into the
+        // firing unit's own model instance. Linked turrets carry the resolved gun model on their
+        // placement; the headless view has no model table for the other unit types, so those fall
+        // back to the actor position (the scene binding resolves every model, LevelSceneArmy.cs).
+        World.TransformPartVertex = (slot, actor) =>
+        {
+            var binding = _units.Find(b =>
+                ReferenceEquals(b.Unit.AttackSlot, slot) ||
+                (b.Unit.LinkedTurret is { } l && ReferenceEquals(l.Slot, slot)));
+            return binding is null
+                ? (actor.PositionX, actor.PositionY, actor.PositionZ)
+                : LevelScene.UnitPartVertex(binding.Unit, slot.Part23, null);
+        };
         World.OnPlaySound = (_, _, _, _) => { };
         World.OnSpawnDirectShot = _ => 1;
         // Types 0x0C and 0x04 of the shipped table spawn tracers / target messages. The headless view
@@ -124,6 +168,26 @@ public sealed class LevelEnemyFire
     /// </summary>
     public IReadOnlyList<(int MuzzleX, int MuzzleY, int MuzzleZ, int DirX, int DirY, int DirZ)> Shots =>
         _shots.Select(s => (s.HomeX, s.HomeY, s.HomeZ, s.DirX, s.DirY, s.DirZ)).ToArray();
+
+    /// <summary>
+    /// The shots in flight as draw views: the bolt model is the attack definition's +0x20 aRSL
+    /// entry (func_80019BF0-resolved at load, 80060838.c:85-95; gSpawnDirectShot's second argument
+    /// at 8005F6E8.c:415), and X/Y/Z is the per-frame position <see cref="Tick"/> integrates.
+    /// </summary>
+    public IReadOnlyList<EnemyShotView> ShotViews =>
+        _shots.Select(s => new EnemyShotView(s.ModelId, s.X, s.Y, s.Z, s.DirX, s.DirY, s.DirZ)).ToArray();
+
+    /// <summary>
+    /// Live muzzle effects drained from the gSpawnTypeAtOwner fire tail (8005F6E8.c:431-441):
+    /// the column is the attack definition's W1B, the position the recorded muzzle (the part-vertex
+    /// transform above), and <see cref="EnemyMuzzleEffect.EffectKind"/> the D_800A7040 row-0 kind
+    /// of that column. Entries live <see cref="MuzzleEffectLifetime"/> ticks.
+    /// </summary>
+    public IReadOnlyList<EnemyMuzzleEffect> MuzzleEffects =>
+        _muzzleEffects.Select(e => new EnemyMuzzleEffect(e.Column, e.EffectKind, e.X, e.Y, e.Z, e.Age)).ToArray();
+
+    /// <summary>Number of muzzle effects currently alive.</summary>
+    public int MuzzleEffectCount => _muzzleEffects.Count;
 
     /// <summary>Total hits delivered to the player since construction.</summary>
     public int HitsDelivered { get; private set; }
@@ -234,6 +298,34 @@ public sealed class LevelEnemyFire
             foreach (var args in environment.DirectShots) SpawnShot(args);
             environment.DirectShots.Clear();
         }
+        // The gSpawnTypeAtOwner fire tail (8005F6E8.c:431-441): with a null owner-ret the recorded
+        // position is the muzzle the shot left from; that spawn becomes a live muzzle effect here.
+        // The owner-attached branch (ret != 0) carries no position in this port - the scene's shot
+        // stub returns 0 - so only the position branch is drawn.
+        if (environment.TypeAtOwnerSpawns.Count > 0)
+        {
+            foreach (var spawn in environment.TypeAtOwnerSpawns)
+            {
+                if (spawn.Position is not { Length: >= 3 }) continue;
+                _spawnRow0.TryGetValue((byte)spawn.Column, out var record);
+                _muzzleEffects.Add(new MuzzleEffect
+                {
+                    Column = spawn.Column,
+                    EffectKind = record?.Kind ?? 0,
+                    X = spawn.Position[0],
+                    Y = spawn.Position[1],
+                    Z = spawn.Position[2],
+                    Age = 0,
+                });
+            }
+            environment.TypeAtOwnerSpawns.Clear();
+        }
+        for (int i = _muzzleEffects.Count - 1; i >= 0; i--)
+        {
+            var effect = _muzzleEffects[i];
+            effect.Age += delta;
+            if (effect.Age > MuzzleEffectLifetime) _muzzleEffects.RemoveAt(i);
+        }
         AdvanceShots(delta, player, playerCoord, world);
     }
 
@@ -262,6 +354,10 @@ public sealed class LevelEnemyFire
             DirZ = args.AimZ,
             Scale = speed,
             Damage = args.Def.W0C,                                  // weapon obj+0x00, 8005F6E8.c:414
+            // The kind-2 projectile's own model: the definition's +0x20 aRSL entry resolved at
+            // load (80060838.c:85-95), passed to gSpawnDirectShot as its second argument
+            // (8005F6E8.c:415) and drawn while the shot flies.
+            ModelId = args.Def.ResolvedW20,
             ShooterRecordId = args.ShooterRecordId,
             Kind = args.Kind,
             SlotIndex = (byte)args.Def.W1A,

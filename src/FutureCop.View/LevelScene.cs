@@ -1035,6 +1035,26 @@ public sealed partial class LevelScene
     public int SpawnedUnitPrimitives { get; private set; }
 
     /// <summary>
+    /// Faces the last <see cref="Render"/> drew for the enemy direct shots in flight
+    /// (<see cref="LevelEnemyFire.ShotViews"/>): the bolt model of each attack definition's +0x20
+    /// aRSL entry, drawn with the player shots' flight-basis matrix (func_8005E47C, 8005F6E8.c:414).
+    /// </summary>
+    public int EnemyShotPrimitives { get; private set; }
+
+    /// <summary>
+    /// On-top marker lines the last <see cref="Render"/> drew for the live enemy muzzle effects
+    /// (<see cref="LevelEnemyFire.MuzzleEffects"/>, the gSpawnTypeAtOwner spawns of 8005F6E8.c:431-441).
+    /// </summary>
+    public int EnemyMuzzleEffectLines { get; private set; }
+
+    /// <summary>
+    /// On-top lines the last <see cref="Render"/> drew for the type-7 (tapered-line) primitives of
+    /// the enemy bolt models - the port's <c>WalkTextured</c> only queues face primitives, so the
+    /// line bolts (CONFT Cobj 12/14/54) are drawn as segments like the beams.
+    /// </summary>
+    public int EnemyShotLines { get; private set; }
+
+    /// <summary>
     /// Faces the last <see cref="Render"/> drew for the live weapon pickups; the models are the ones
     /// <see cref="DrawnPickupPlacements"/> lists.
     /// </summary>
@@ -1796,6 +1816,11 @@ public sealed partial class LevelScene
             }
         }
 
+        // Enemy direct shots in flight (func_8005E47C, 8005F6E8.c:414): the bolt model the attack
+        // definition's +0x20 aRSL entry resolves to, flown by LevelEnemyFire.Tick, drawn with the
+        // same flight-basis matrix path as the player's shots above.
+        EnemyShotPrimitives = QueueEnemyShots(view, ref drawOrder);
+
         // Weapon pickups lying on the map (func_8002FA20). Same pipeline as the shots: local offset
         // from the mech origin, no rotation, sorted into the shared list by depth.
         // One model at one position per live pickup: a record whose ModelId names no mission model
@@ -1947,6 +1972,10 @@ public sealed partial class LevelScene
         // Live beams (func_8006B23C) are drawn after the sorted faces: the ribbon builder retail uses
         // is not ported, so each beam is one line from muzzle to far end and must sit on top.
         if (_weapons is { Beams.Count: > 0 } beams) BeamLines(beams, view);
+        // Enemy bolt line primitives and muzzle effects (gSpawnTypeAtOwner, 8005F6E8.c:431-441)
+        // sit on top like the beams.
+        EnemyShotLines = DrawEnemyShotLines(view);
+        EnemyMuzzleEffectLines = DrawEnemyMuzzleEffects(view);
         // Sky Captain marker (basis axes at the body), on top like the beams so it is always visible.
         var markers = _skyCaptain?.MarkerSegments();
         for (int m = 0; markers is not null && m < markers.Count; m++)
