@@ -101,8 +101,10 @@ public sealed partial class LevelScene
             _armyPlayerViews[id] = view;
             view.Id = id;
             view.Mode16 = 1;    // dispatch type 1 = the player walker/mech
-            view.Type18 = unchecked((byte)_playerTeam); // class-1 candidate of the filter types func_8004E80C reads
-            view.Team14 = unchecked((ushort)_playerTeam);
+            int team = id == Actor.Id ? _playerTeam
+                : MissionEntities.Load(_file).FirstOrDefault(r => r.Type == 1 && r.Id == id)?.Team ?? 0;
+            view.Type18 = unchecked((byte)team);
+            view.Team14 = unchecked((ushort)team);
         }
         else if (view.Id <= 0)
         {
