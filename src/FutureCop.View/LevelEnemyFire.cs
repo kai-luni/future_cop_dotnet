@@ -87,6 +87,13 @@ public sealed class LevelEnemyFire
 
     private readonly LevelMap _map;
     private readonly Func<EnemyWorld?>? _armyWorld;
+
+    /// <summary>
+    /// func_80047284 handler for this view's fallback <see cref="World"/> (8005F6E8.c:452). The
+    /// scene assigns it to the positional mixer hook; when an army world is supplied, that world's
+    /// own OnPlaySound (LevelSceneArmy) is the one the scheduler steps against.
+    /// </summary>
+    public Action<int, int, int, int>? OnPlaySound { get; set; }
     private readonly Dictionary<byte, SpawnTableEntry> _spawnRow0 = new();
     private readonly List<UnitBinding> _units = new();
     private readonly List<Shot> _shots = new();
@@ -132,7 +139,7 @@ public sealed class LevelEnemyFire
                 ? (actor.PositionX, actor.PositionY, actor.PositionZ)
                 : LevelScene.UnitPartVertex(binding.Unit, slot.Part23, null);
         };
-        World.OnPlaySound = (_, _, _, _) => { };
+        World.OnPlaySound = (id, x, z, arg) => OnPlaySound?.Invoke(id, x, z, arg);
         World.OnSpawnDirectShot = _ => 1;
         // Types 0x0C and 0x04 of the shipped table spawn tracers / target messages. The headless view
         // only records them; the renderer has no tracer pool yet.
