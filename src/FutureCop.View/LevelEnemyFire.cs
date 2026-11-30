@@ -75,6 +75,8 @@ public sealed class LevelEnemyFire
         public int Leash;
         public int Age;
         public int HomeX, HomeY, HomeZ;
+        /// <summary>True when the firing unit was a linked turret (type-8 gun); todo 108 gates on this.</summary>
+        public bool ShooterIsLinkedTurret;
     }
 
     private sealed class MuzzleEffect
@@ -99,6 +101,13 @@ public sealed class LevelEnemyFire
     private readonly List<Shot> _shots = new();
     private readonly List<MuzzleEffect> _muzzleEffects = new();
     private readonly EnemyEntity _playerView = new();
+    /// <summary>The player's team word (obj +0x18 of the player record), as <see cref="Sync"/> receives it.</summary>
+    private int _playerTeam;
+    /// <summary>Record ids of spawned linked turrets (type-8 guns); the shooters the todo 108 gate vetoes.</summary>
+    private readonly HashSet<int> _turretShooterRecords = new();
+    /// <summary>unit.Id -> its view in the army world's candidate table, claimed on first sight.</summary>
+    private readonly Dictionary<int, EnemyEntity> _armyViews = new();
+    private readonly HashSet<EnemyEntity> _claimedArmyViews = new();
 
     public LevelEnemyFire(ReadOnlySpan<byte> mission, LevelMap map, AttackDefinitionTable? table = null,
         Func<EnemyWorld?>? armyWorld = null)
@@ -207,6 +216,44 @@ public sealed class LevelEnemyFire
     public void Sync(IReadOnlyList<SpawnedCsacUnit> units, int playerX, int playerY, int playerZ, int playerTeam)
     {
         ArgumentNullException.ThrowIfNull(units);
+        _playerTeam = playerTeam;
+        foreach (var unit in units)
+            if (unit.LinkedTurret is not null)
+                _turretShooterRecords.Add(unit.RecordId & 0xFFFF);
+        // gRetireEntity (func_8004D958.c:59) clears obj +0x08 when an entity retires. The spawned
+        // unit's attack-table view carries that same word, so a retired unit must leave the
+        // candidate scan (8004E80C.c:115, `o->unk08 <= 0`) and fail the cached slot pair
+        // (80060238.c:236-238) - a turret then stops firing at it and re-acquires a live target
+        // instead (todo 110). The retired units stay in the spawner's list, so this per-frame
+        // pass is where the port clears the word.
+        var army = _armyWorld?.Invoke();
+        if (army is not null)
+        {
+            foreach (var unit in units)
+            {
+                if (!_armyViews.TryGetValue(unit.Id, out var view))
+                {
+                    view = null;
+                    foreach (var candidate in army.Entities)
+                    {
+                        if (_claimedArmyViews.Contains(candidate)) continue;
+                        if (candidate.Word14 != (unit.RecordId & 0xFFFF)
+                            || candidate.Type18 != unchecked((byte)unit.Team)) continue;
+                        if (candidate.PositionX == unit.X && candidate.PositionZ == unit.Z)
+                        {
+                            view = candidate;
+                            break;
+                        }
+                        view ??= candidate;
+                    }
+                    if (view is null) continue;
+                    _armyViews[unit.Id] = view;
+                    _claimedArmyViews.Add(view);
+                }
+                if ((unit.Flags & LiveEntity.RetiredFlag) != 0)
+                    view.Id = 0;
+            }
+        }
         var live = new HashSet<int>();
         foreach (var unit in units)
         {
@@ -254,6 +301,11 @@ public sealed class LevelEnemyFire
             v.AltHeadingX = dx; v.AltHeadingY = 0; v.AltHeadingZ = dz;
         }
 
+        // Same +0x08 clear as the army views above: a retired unit's view leaves the table and
+        // its cached slot pairs (80060238.c:236-238), so no turret keeps firing at it (todo 110).
+        foreach (var b in _units)
+            if (!live.Contains(b.Unit.Id))
+                b.View.Id = 0;
         _units.RemoveAll(b => !live.Contains(b.Unit.Id));
         _playerView.PositionX = playerX;
         _playerView.PositionY = playerY;
@@ -367,6 +419,7 @@ public sealed class LevelEnemyFire
             ModelId = args.Def.ResolvedW20,
             ShooterRecordId = args.ShooterRecordId,
             Kind = args.Kind,
+            ShooterIsLinkedTurret = args.ShooterRecordId is int rid && _turretShooterRecords.Contains(rid & 0xFFFF),
             SlotIndex = (byte)args.Def.W1A,
             HomeX = args.MuzzleX, HomeY = args.MuzzleY, HomeZ = args.MuzzleZ,
             Leash = leash > 0 ? leash & ~0xFF : int.MaxValue,
@@ -400,7 +453,7 @@ public sealed class LevelEnemyFire
     {
         // The player is held outside EntityWorld in the scene; preserve its existing hit path.
         ProjectileContact? contact = null;
-        bool playerHit = !player.Dead && PassesShotGate(shot, player) &&
+        bool playerHit = !player.Dead && PassesShotGate(shot, player) && !OwnTurretVetoesPlayer(shot) &&
             EntityPairCollision.ReachesPartTest(playerCoord, shotCoord);
         if (playerHit)
         {
@@ -442,6 +495,22 @@ public sealed class LevelEnemyFire
             return false;
         return target is not ProjectileContact other || other.Kind != shot.Kind;
     }
+
+    /// <summary>
+    /// Todo 108 gate: a linked turret belongs to the side that built it, and its projectiles
+    /// carry that side's team word on +0x18 - gSpawnDirectShot.c:76 copies the firing unit's
+    /// +0x18 into the shot (<see cref="DirectSpawnArgs.Kind"/>), and the projectile family's hit
+    /// gates skip every entity whose own +0x18 matches (gStepProjectileMotion.c:182
+    /// `if (o->unk18 == s1) continue;` with s1 = owner-&gt;unk18, gTraceWeaponSphereRays.c:102
+    /// `source->detail->team != target->team`, gHandleProjectileMsg.c:190
+    /// `other->unk08->unk18 != self->unk18`). A shot fired by a linked turret of the player's
+    /// own team must not hit the player; an enemy turret's shot (different team word) still
+    /// does. The type-2 direct shot's message-10 gate itself has no team veto
+    /// (gHandleDirectShotProjectile.c:127-143), which is why ordinary same-team army units
+    /// still damage the player.
+    /// </summary>
+    private bool OwnTurretVetoesPlayer(Shot shot) =>
+        shot.ShooterIsLinkedTurret && shot.Kind == unchecked((byte)_playerTeam);
 
     private static ProjectileContact CreateContact(Shot shot) =>
         // gSpawnDirectShot.c:73-76,101 carries the firing unit's +0x14 and +0x18, and the damage
