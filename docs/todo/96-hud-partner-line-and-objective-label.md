@@ -34,3 +34,12 @@ happened for 900 frames.
 
 - The two players requirement makes this dependent on the split-screen frame
   (entry `100`); the label half works in solo once command `0x61` is handled.
+- `PlayerCommandArmsLabelThroughMenuHudAndExpires` checks live command routing,
+  raster output, and expiry after 900 retail clock ticks (+0xAE is decremented by the
+  elapsed delta in `gUpdateChaseCamera`). Removing the timer feed makes it fail.
+- `AttachedPartnerReachesMenuHudAndHonoursDeadZone` reaches the HUD through the menu
+  with a second body registered in the scene and fails if the partner feed is cut.
+  It does not prove “with two players active” through the production split-screen
+  frame; that part of the first acceptance line still requires todo `100`.
+- Full retail VSTest acceptance remains for the integrator; the sandbox cannot bind
+  the test-platform loopback socket.

@@ -39,9 +39,12 @@ public sealed class MenuFlow
     private const uint KeyUp = 111, KeyLeft = 113, KeyRight = 114, KeyDown = 116;
     // Fire buttons, mapped to the two pad buttons gWeaponSlotInput reads: X11 keycode 52 is Z and 53 is
     // X on the evdev+8 mapping this window delivers (xmodmap -pk confirms both).
-    private const uint KeyZ = 52, KeyX = 53, KeyC = 54;
+    private const uint KeyZ = 52, KeyX = 53, KeyC = 54, KeyP = 33;
     // Keycodes 50/62 are the left and right Shift, 18 the E key; Q is already 24 above.
     private const uint KeyLeftShift = 50, KeyRightShift = 62, KeyEKey = 18;
+
+    private bool _radarMapVisible;
+    private bool _startWasDown;
 
     private readonly string _frontEndPath;
     private readonly string _missionDir;
@@ -294,6 +297,7 @@ public sealed class MenuFlow
                 Camera = Camera with { PresetState = level.ChaseCamera.State };
                 _maxHealth = level.Walker?.Health ?? 0;
                 _pendingWalkerTicks = 0;
+                _radarMapVisible = _startWasDown = false;
                 // D_800A8EA4 and the mission's VRAM: what makes the slot sprites real icons instead
                 // of solid blocks (func_8006BF44 reads the page word, the sprite samples VRAM).
                 Globals = Globals with { EnvMapTexpageWord = level.HudTexpageWord };
@@ -427,6 +431,7 @@ public sealed class MenuFlow
         // gResetActorAndPlaceView (800573A4.c:238) binds chase-camera preset cycling to translated
         // bit 0x40000 (PadButtons.Select via MechInput.cs:44,97,124).
         KeyTab => PadButtons.Select,
+        KeyP => PadButtons.Start,
         _ => PadButtons.None,
     };
 
@@ -445,6 +450,13 @@ public sealed class MenuFlow
 
         // func_8002703C caps each frame at 0x3C clock ticks; func_800588D4 carries the
         // remainder and passes one locomotion substep per eight ticks to func_800549F0.
+        PadButtons buttons = HeldPadButtons() | externalButtons;
+        bool startDown = (buttons & PadButtons.Start) != 0;
+        if (startDown && !_startWasDown && Globals.ScreenState == 4 && Level.PlayerUnit?.Dead != true)
+            _radarMapVisible = !_radarMapVisible;
+        _startWasDown = startDown;
+        if (_radarMapVisible) return;
+
         int frameTicks = (int)Math.Min(seconds * RetailClock.TicksPerSecond, 0x3C);
         _pendingWalkerTicks += frameTicks;
         // D_8009FAA4 (gFrameTime) is a monotonically growing s32 clock in retail (8002703C.c:15,71).
@@ -455,7 +467,6 @@ public sealed class MenuFlow
         Globals = Globals with { FrameTime = frameTime };
         int steps = (int)(_pendingWalkerTicks / 8);
         _pendingWalkerTicks -= steps * 8;
-        PadButtons buttons = HeldPadButtons() | externalButtons;
         MechInput.RefreshPadWords(_padWords, buttons, PadMapping.Default);
         uint flags = MechInput.TranslatePadButtons(_padWords[0], players: 1, _padWords[1]);
         // gWeaponSlotInput reads the translated word, not the raw buttons: pass the same one the
@@ -533,23 +544,25 @@ public sealed class MenuFlow
         // info target, as the marker node func_8005A9C4 walks. Null until the marker's first
         // message 6 attached it (and after its message 5), which leaves the radar without blips.
         var radarMarkers = Level?.RadarMarkerNodeFor(side);
+        var player = Player with
+        {
+            Value58 = health,
+            Value5C = reciprocal,
+            ValueC1 = side,
+            RadarMarkers = radarMarkers,
+        };
+        if (Level?.PlayerUnit is not null)
+        {
+            var (index, ticks) = Level.HudLabel;
+            player = player with { ValueA4 = index, ValueAe = ticks };
+        }
         if (slots is not null)
         {
-            return new HudGameBlock
+            player = player with
             {
-                Health = health,
-                MaxHealth = max,
-                Radar = radar,
-                Player = Player with
-                {
-                    Value58 = health,
-                    Value5C = reciprocal,
-                    Value84 = slots.Ammo.ToArray(),
-                    Value8A = slots.Reserve.ToArray(),
-                    Value90 = slots.SlotIds.Select(id => (int)id).ToArray(),
-                    ValueC1 = side,
-                    RadarMarkers = radarMarkers,
-                },
+                Value84 = slots.Ammo.ToArray(),
+                Value8A = slots.Reserve.ToArray(),
+                Value90 = slots.SlotIds.Select(id => (int)id).ToArray(),
             };
         }
 
@@ -558,13 +571,9 @@ public sealed class MenuFlow
             Health = health,
             MaxHealth = max,
             Radar = radar,
-            Player = Player with
-            {
-                Value58 = health,
-                Value5C = reciprocal,
-                ValueC1 = side,
-                RadarMarkers = radarMarkers,
-            },
+            Partner = Level?.HudPartner(side),
+            RadarFrame = Level?.BuildRadarFrame(side, _radarMapVisible),
+            Player = player,
         };
     }
 

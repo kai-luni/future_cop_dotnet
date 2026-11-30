@@ -37,3 +37,13 @@ mission with many units shows a bare radar.
 
 - `93` supplies the marker node data; this entry supplies the drawing passes. Land `93`
   first or keep them in one branch.
+- `ExpandedHudPacketsMatchOriginalC` checks the ring, map panel, blip shapes, and
+  projected lock-reticle packet sequence against the original C. `LiveConftUnitEmitsOriginalRadarPackets`
+  checks the ring and spawned CONFT unit through the menu renderer. Both lose the expected
+  packets when the background pass is disabled; the CONFT test also fails when the
+  active-entity feed is cut.
+- The lock-reticle consumer is wired through the scene, but the live lock-on producer
+  (player +0x6C) is still todo `98`. The C fixture verifies the reticle after projection;
+  no gameplay-generated lock has been verified.
+- Full retail VSTest acceptance remains for the integrator; the sandbox cannot bind
+  the test-platform loopback socket.

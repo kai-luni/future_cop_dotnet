@@ -40,6 +40,9 @@ public interface IHudDevice
     /// </summary>
     void Markers(HudGameBlock game, HudSession session, HudGlobals globals) => Markers();
 
+    /// <summary>Receives one expanded radar or target-lock GPU packet.</summary>
+    void RadarPacket(RadarHudPacket packet) { }
+
     /// <summary><c>func_8001C214</c>: a translucent tile rectangle in doubled coordinates.</summary>
     void Rect(uint colour, int x, int y, int w, int h, int blend);
 

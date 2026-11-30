@@ -487,6 +487,8 @@ public sealed partial class LevelScene
                         if (marker.RecordId == tag)
                             marker.SendCommand((byte)op, (byte)arg);
                 }
+                if (op == 0x61 && _playerUnit is { } player && player.RecordId == tag)
+                    _purchasePads.SendEntityCommand(player, op, arg);
                 prevTag?.Invoke(tag, op, arg);
             };
             // RPNS op 58 (80069D68.c:386-388 -> gSendCommandByTeam, func_8004DDF4): match the entity
@@ -603,6 +605,112 @@ public sealed partial class LevelScene
         public override (int X, int Z) GroundPosition => _ground;
         public override int HandleMessage(int message, EntityWorld world, object? data) =>
             BaseHandler(message, this, world, data);
+    }
+
+    private int _hudLabelIndex;
+    private int _hudLabelTicks;
+    private PlayerUnit? _hudLabelOwner;
+
+    public (int Index, int Ticks) HudLabel =>
+        _hudLabelOwner == _playerUnit ? (_hudLabelIndex, _hudLabelTicks) : default;
+
+    // gDispatchQueuedPlayerCommands (800585B8), followed by the +0xAE countdown in
+    // gUpdateChaseCamera (800569EC). The latter uses the frame's elapsed retail ticks.
+    private void UpdateHudLabel(int elapsed)
+    {
+        if (_playerUnit is not { } player || _purchasePads is not { } pads) return;
+        if (_hudLabelOwner != player)
+        {
+            _hudLabelOwner = player;
+            _hudLabelIndex = _hudLabelTicks = 0;
+        }
+        if (pads.QueuedCommandCount(player) != 0)
+        {
+            var queue = pads.CommandQueueOf(player);
+            for (int i = 0; i < queue.Count;)
+            {
+                var (kind, value) = queue[i];
+                if (kind != 0x61) { i++; continue; }
+                _hudLabelIndex = value;
+                _hudLabelTicks = 900;
+                queue.RemoveAt(i);
+            }
+        }
+        if (_hudLabelTicks > 0) _hudLabelTicks -= elapsed;
+    }
+
+    public RadarReference? HudPartner(int side)
+    {
+        var body = side == 0 ? _secondPlayer : _walker;
+        return body is null ? null : new RadarReference(body.X, body.Z, unchecked((short)body.Angle));
+    }
+
+    /// <summary>The current lock's world aim point (player control +0x6C), supplied by lock-on.</summary>
+    public (int X, int Y, int Z)? HudLockedTarget { get; set; }
+
+    public RadarHudFrame BuildRadarFrame(int side, bool showMap)
+    {
+        var body = side == 0 ? _walker : _secondPlayer;
+        var (sin, cos) = MechMath.SinCos(body?.Angle ?? 0);
+        uint playerFlags = _playerUnit?.Flags ?? 0;
+        var players = new List<RadarEntityBlip>(2);
+        if (_walker is { } first) players.Add(new RadarEntityBlip(first.X, first.Z, 0, playerFlags));
+        if (_secondPlayer is { } second) players.Add(new RadarEntityBlip(second.X, second.Z, 0));
+
+        // gInitEntityBase copies obj+0x23 from tACT source +0x1E. Capture changes it to MarkA/MarkB
+        // (gTryCaptureObjective); use the live mark rather than reading the original record again.
+        var entities = new List<RadarEntityBlip>();
+        if (_entities is { } world)
+        {
+            foreach (var entity in world.Active)
+            {
+                if (entity.RuntimeId <= 0) continue;
+                int type = entity switch
+                {
+                    SpawnedCsacUnit unit => unit.SourceSlot.Record.U8(0x1E),
+                    CaptureObjective objective => objective.Mark,
+                    _ => 0,
+                };
+                if (type == 0) continue;
+                var (x, z) = entity.GroundPosition;
+                entities.Add(new RadarEntityBlip(x, z, (byte)type, entity.Flags));
+            }
+        }
+
+        RadarEntityBlip? soloOpponent = null;
+        if (_skyCaptain?.Target is { } captain)
+        {
+            var (x, z) = captain.GroundPosition;
+            soloOpponent = new RadarEntityBlip(x, z, 0, captain.Flags);
+        }
+        return new RadarHudFrame(sin, cos)
+        {
+            ShowMap = showMap,
+            PlayerFlags = playerFlags,
+            MapBounds = Map.Header.WorldClipRect,
+            Players = players,
+            SoloOpponent = soloOpponent,
+            Entities = entities,
+            TargetLock = ProjectHudLock(playerFlags),
+        };
+    }
+
+    private RadarTargetLock? ProjectHudLock(uint flags)
+    {
+        if ((flags & LiveEntity.RetiredFlag) != 0 || HudLockedTarget is not { } target ||
+            LastView is not { } view) return null;
+
+        var (x, y, z) = MechWorld;
+        var (tx, ty, tz) = target;
+        var ray = MechCollision.Ray(Map, new Vec3(x, y, z), new Vec3(tx, ty, tz),
+            floors: true, callerS1: unchecked((int)0x80000000));
+        var clip = ray.Hit ?? new Vec3(tx, ty, tz);
+        if (ProjectWorldVertex(x, y, z, view) is not { } anchor ||
+            ProjectWorldVertex(clip.X, clip.Y, clip.Z, view) is not { } clipped ||
+            ProjectWorldVertex(tx, ty, tz, view) is not { } aimed) return null;
+        return new RadarTargetLock((short)Sx((uint)anchor.Xy), (short)Sy((uint)anchor.Xy), anchor.Z,
+            (short)Sx((uint)clipped.Xy), (short)Sy((uint)clipped.Xy),
+            (short)Sx((uint)aimed.Xy), (short)Sy((uint)aimed.Xy));
     }
 
     private ElevatorRider? ReadPlayerElevatorRider(int slot)
@@ -1317,7 +1425,12 @@ public sealed partial class LevelScene
     public HudGlobals HudGlobals(HudGlobals globals)
     {
         ArgumentNullException.ThrowIfNull(globals);
-        return globals with { SecondGame = SecondGameBlock };
+        return globals with
+        {
+            SecondGame = SecondGameBlock,
+            PlayerCount = _secondPlayer is null ? globals.PlayerCount : Math.Max(2, globals.PlayerCount),
+            TargetLockTexpageWord = _hudTargetLockTexpageWord,
+        };
     }
 
     /// <summary>
@@ -1548,6 +1661,7 @@ public sealed partial class LevelScene
     {
         if (_walker is null || _walkerWorld is null) throw new InvalidOperationException("Attach a walker first");
         _walkerWorld.Pads[0] = pad;
+        UpdateHudLabel(soloFrameDelta ?? steps * RetailClock.LocomotionTicks);
         // func_800588D4:259 runs the player unit update, not the bare walker: func_80055988 applies the
         // position shift, the L1+R1 form change, the control masks, and then dispatches to the walker
         // or the hover integrator by the form. The trigger below reads the pad word it masks in place.
@@ -1897,6 +2011,9 @@ public sealed partial class LevelScene
         _textureAnimations = new TextureAnimationSet(_file.Models);
         // D_800A8EA4 = gTexpageBaseTable[9] = the packed word of Cbmp slot 9 (80063C5C.c:144).
         var hudPage = _textures.Resources.FirstOrDefault(r => r.Id == HudTexpageResourceId);
+        // gDrawTargetMarker uses the preceding entry, D_800A8EA0 (Cbmp slot 8).
+        var lockPage = _textures.Resources.FirstOrDefault(r => r.Id == HudTexpageResourceId - 1);
+        _hudTargetLockTexpageWord = lockPage is null ? 0u : ((uint)lockPage.Clut << 16) | lockPage.Tpage;
         HudTexpageWord = hudPage is null ? 0u : ((uint)hudPage.Clut << 16) | hudPage.Tpage;
         Actor = _file.PlayerActors.FirstOrDefault() ?? throw new InvalidDataException("mission has no player actor");
         _parts = PlayerForm.Build(Actor, _file.Models, 0);
@@ -1959,6 +2076,7 @@ public sealed partial class LevelScene
     /// HUD on its solid-block fallback.
     /// </summary>
     public uint HudTexpageWord { get; }
+    private readonly uint _hudTargetLockTexpageWord;
 
     /// <summary>
     /// Cbmp resource id whose packed word is <c>gTexpageBaseTable[9]</c> = <c>D_800A8EA4</c>.
