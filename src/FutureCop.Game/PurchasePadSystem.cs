@@ -103,9 +103,8 @@ public sealed class PurchasePad
     public bool MapZoneReleasePending { get; internal set; }
 
     /// <summary>
-    /// The last box hit of this node (<c>func_80031C74</c>, 80031C74.c:106-108): the result of the
-    /// node's slot-0 script with the target id <c>&amp; 0x7FFF</c> in arg2, or null before the first.
-    /// Several nodes share a patch and a score slot, so this is the per-node record of a firing.
+    /// The last successful trigger test, with the slot-0 script result (if any), or null before the
+    /// first fire. Rejected contacts do not replace it.
     /// </summary>
     public PurchaseResult? LastFire { get; set; }
 
@@ -948,13 +947,14 @@ public sealed class PurchasePadSystem
     {
         ArgumentNullException.ThrowIfNull(pad);
         ArgumentNullException.ThrowIfNull(target);
-        int before = VmState.GameSession[RpnsVmState.SessionScoreP1];
+        int scoreSlot = ScoreSlotForTarget(target);
+        int before = VmState.GameSession[scoreSlot];
         // 80031C74.c:106-115: a missing script only skips the VM call, not the box hit.
         // The script word is node+0x18 (asm/us/main.s:40283); node+0x1C is the cached target
         // (80031DE8.c:112-118), which is the word zeroed by the loader (800319D4.c:139).
         var result = pad.Script0Offset == 0
             ? new PurchaseResult(true, false, 0, before, before)
-            : RunPadScript(pad.Script0Offset, target.RecordId, before, RpnsVmState.SessionScoreP1);
+            : RunPadScript(pad.Script0Offset, target.RecordId, before, scoreSlot);
         // 80031C74.c:110-113: flag 1 retires a live non-player target after the script,
         // setting 0x04000000 (ResetFlag) before gRetireEntity.
         if ((pad.Flags & 1) != 0 && target.DispatchType != 1 && target is LiveEntity { RuntimeId: > 0 } entity)
@@ -1021,16 +1021,17 @@ public sealed class PurchasePadSystem
     /// <param name="pad">The purchase pad to test.</param>
     /// <param name="target">The target the node carries (its candidate id, 80031DE8.c:126).</param>
     /// <param name="frameTime">Current frame counter (<c>D_8009FAA4</c>) for type-14 same-frame dedupe.</param>
-    /// <param name="scoreSlot">Session score slot to observe for before/after reporting (25 = P1, 26 = P2).</param>
+    /// <param name="scoreSlot">Optional reporting override; otherwise select the score bank from the target record.</param>
     public PurchaseResult TryTriggerPad(
         PurchasePad pad,
         ICsacNodeId target,
         int frameTime = 0,
-        int scoreSlot = RpnsVmState.SessionScoreP1)
+        int? scoreSlot = null)
     {
         ArgumentNullException.ThrowIfNull(pad);
         ArgumentNullException.ThrowIfNull(target);
-        int before = VmState.GameSession[scoreSlot];
+        int reportingSlot = scoreSlot ?? ScoreSlotForTarget(target);
+        int before = VmState.GameSession[reportingSlot];
 
         if (pad.IsRetired || !pad.IsEnabled)
             return new PurchaseResult(false, false, 0, before, before);
@@ -1059,8 +1060,16 @@ public sealed class PurchasePadSystem
         }
 
         pad.LastTriggerFrame = frameTime;
-        return RunPadScript(pad.Script0Offset, target.RecordId, before, scoreSlot);
+        var result = RunPadScript(pad.Script0Offset, target.RecordId, before, reportingSlot);
+        pad.LastFire = result;
+        return result;
     }
+
+    // CONFT.MIS player records 12 and 16 correspond to the two HUD score words
+    // (gDrawInGameHud uses score[player->valuec1]). Keep P1 for non-player targets.
+    private static int ScoreSlotForTarget(ICsacNodeId target) =>
+        target.DispatchType == 1 && (target.RecordId & 0x7FFF) == 16
+            ? RpnsVmState.SessionScoreP2 : RpnsVmState.SessionScoreP1;
 
     /// <summary>
     /// Runs a trigger script with <c>arg1 = 0</c> and <c>arg2 = target id &amp; 0x7FFF</c>
