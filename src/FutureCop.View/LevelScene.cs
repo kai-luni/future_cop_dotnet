@@ -108,7 +108,12 @@ public sealed partial class LevelScene
         get
         {
             if (_enemyFire is null && _enemyFireEnabled)
-                _enemyFire = new LevelEnemyFire(_file.Bytes, Map, ArmyAttackWorld?.Table, () => ArmyAttackWorld);
+                _enemyFire = new LevelEnemyFire(_file.Bytes, Map, ArmyAttackWorld?.Table, () => ArmyAttackWorld)
+                {
+                    // The fallback world's func_80047284 requests land on the same positional hook;
+                    // with an army world present its own OnPlaySound (LevelSceneArmy) is the one used.
+                    OnPlaySound = PlayWorldSound,
+                };
             return _enemyFire;
         }
     }
@@ -120,6 +125,66 @@ public sealed partial class LevelScene
     {
         _enemyFireEnabled = true;
         _ = EnemyFire;
+    }
+
+    /// <summary>
+    /// The level sound mixer (the D_800A7938 voice pool) that world-sound producers play through,
+    /// wired by the live host (FcMainMenu assigns <c>LevelAudio.Mixer</c> on scene entry). When
+    /// null, positional and session sound requests are dropped silently.
+    /// </summary>
+    public SoundMixer? SfxMixer { get; set; }
+
+    /// <summary>
+    /// The listener of positional world SFX (D_800A1920[0]): world X/Z plus the 4096-step yaw the
+    /// pan is rotated by. Defaults to the active view's camera eye and last rendered camera yaw,
+    /// falling back to the player position before the first <see cref="Render"/>.
+    /// </summary>
+    public Func<(int X, int Z, int Angle)>? SoundListener { get; set; }
+    private int _lastCameraAngle;
+    private bool _hasEye;
+
+    private (int X, int Z, int Angle) DefaultSoundListener()
+    {
+        var (x, _, z) = _hasEye ? Eye : (MechWorld.X, MechWorld.Y, MechWorld.Z);
+        return (x, z, _lastCameraAngle);
+    }
+
+    /// <summary>
+    /// func_80047284 notification for the world-position producers (enemy/turret fire
+    /// 8005F6E8.c:452, the elevator stop sound 80041880.c:255, ...): plays the effect through
+    /// <see cref="SfxMixer"/> with the active view as listener. The channel word (arg, -1 in
+    /// retail) has no port counterpart; the voice class is always the one-shot class 1.
+    /// </summary>
+    private void PlayWorldSound(int id, int x, int z, int arg)
+    {
+        if (SfxMixer is not { } mixer) return;
+        var (lx, lz, langle) = SoundListener?.Invoke() ?? DefaultSoundListener();
+        mixer.PlayPositionalEffect(unchecked((byte)id), x, z, lx, lz, langle);
+    }
+
+    /// <summary>
+    /// 80041880.c:255: every placed type-10 lift plays its stop sound through the level mixer.
+    /// (Type-25 movers are never placed by <c>CreateMissionObject</c>, so the gStepMoverObject.c:222
+    /// end sound has no port producer to wire.)
+    /// </summary>
+    private void BindElevatorSounds()
+    {
+        foreach (var lift in ObjectRegistry.Elevators)
+            lift.PlaySound ??= PlayWorldSound;
+    }
+
+    /// <summary>
+    /// gPlayPendingSessionSoundEffect (func_80049260.c:28-34), the frame-close consume of session
+    /// word 60 (D_8009FACC, bound to the session at gBindGameSessionPointers.c:48): a nonzero id
+    /// below 0x82 plays once through the non-positional entry (func_80046C84(id, 0)), and every
+    /// nonzero id is cleared so the request is consumed exactly once.
+    /// </summary>
+    internal void PlaySessionSfx(int id)
+    {
+        if (id == 0) return;
+        if (id < 0x82) SfxMixer?.PlayEffect(unchecked((byte)id));
+        if (_purchasePads is not null)
+            _purchasePads.VmState.SessionPointerBank[RpnsVmState.PointerBankSfxSlot] = 0;
     }
 
     /// <summary>Use the mission's player record and body model for the interactive WALK viewer.</summary>
@@ -338,6 +403,7 @@ public sealed partial class LevelScene
         // (func_80017668), animation/attack-scheduler callbacks (func_80044B34 / func_80060238 /
         // func_8005F6E8), and a dedicated carrier+child render pass.
         ObjectRegistry.PlaceMissionObjects(records);
+        BindElevatorSounds();
 
         // Type-35 radar marker entities (Cact records; every PA map carries exactly one). Retail
         // spawns them through gLoadActorChunk like every actor, so they join D_8009FA40 (the entity
@@ -569,6 +635,8 @@ public sealed partial class LevelScene
         RpnsScriptVm.Execute(script, pads.VmState, arg1, arg2);
         pads.SyncToMatchScore(objectives.Score);
         if (_skyCaptain is { } skyAfter) pads.SyncToEconomy(skyAfter.Economy);
+        // The script's op-30 write to session word 60 is consumed at frame close, exactly where
+        // retail's gUpdateFrameCloseHud.c:45 hook runs func_80049260 (see AdvanceSoloFrame).
     }
 
     private SkyCaptainSystem? _skyCaptain;
@@ -691,6 +759,11 @@ public sealed partial class LevelScene
         // :212 gSweepRetiredEntities: message 5 and the unlink, once per frame.
         int swept = SweepRetiredEntities();
         AdvanceMatchResults(dt);
+        // Frame close (gUpdateFrameCloseHud.c:45 with ScreenState 4): the pending session sound
+        // (word 60 / D_8009FACC) plays once and is cleared - this is where the post-capture
+        // script's accept beep lands, since the pad call sites already consumed their own fires.
+        if (_purchasePads is { } pads)
+            PlaySessionSfx(pads.VmState.SessionPointerBank[RpnsVmState.PointerBankSfxSlot]);
         return LastSoloFrame = new SoloFrameResult(dt, steps, dispatched, message6, spawned, swept);
     }
 
@@ -781,6 +854,8 @@ public sealed partial class LevelScene
     /// </summary>
     private int BroadcastMessage6(int dt)
     {
+        // Lifts created after load (a Csac-spawned type-10 record) join the same positional hook.
+        BindElevatorSounds();
         int delivered = _entities?.BroadcastMessage(LiveObjectRegistry.MessageFrameTick, dt) ?? 0;
         // func_8004CD6C.c:41-54 skips entries with id <= 0; an unallocated registry reports zero.
         delivered += ObjectRegistry.BroadcastMessage6(dt);
@@ -840,7 +915,9 @@ public sealed partial class LevelScene
                     if (!PurchasePadSystem.IsInsidePad(pad, player.X, player.Y, player.Z, player.Radius))
                         continue;
                     // scoreSlot stays the P1 bank the port's session reads (RpnsVmState.SessionScoreP1).
-                    pads.TryTriggerPad(pad, player, frameTime: _purchaseFrameTime);
+                    // The pad script's op-30 result (63 accept / 73 deny) plays once here, mirroring
+                    // the frame-close consume of gUpdateFrameCloseHud.c:45 -> func_80049260.
+                    PlaySessionSfx(pads.TryTriggerPad(pad, player, frameTime: _purchaseFrameTime).SfxId);
                     // Type 14 uses its byte at +0x28 for attachment behavior (80030DE0.c:115).
                 }
             }
@@ -935,7 +1012,7 @@ public sealed partial class LevelScene
                 foreach (var player in _playerTargets.Values)
                 {
                     if (!MapZoneBoxAccepts(node, player)) continue;
-                    _ = pads.FireMapZone(node, player);
+                    PlaySessionSfx(pads.FireMapZone(node, player).SfxId);
                     if ((node.Flags & 2) == 0)
                     {
                         if (pads.ReleaseMapZoneAt(index)) return;
@@ -982,7 +1059,7 @@ public sealed partial class LevelScene
             if (!MapZoneBoxAccepts(node, nodeTarget)) continue;
             // :106-115: the script of the node runs with arg2 = target id & 0x7FFF, then the node
             // returns 1 and is unlinked and freed unless it carries flag 2 (:115).
-            _ = pads.FireMapZone(node, nodeTarget);
+            PlaySessionSfx(pads.FireMapZone(node, nodeTarget).SfxId);
             if ((node.Flags & 2) == 0 && pads.ReleaseMapZoneAt(index)) return;
         }
     }
@@ -1751,6 +1828,10 @@ public sealed partial class LevelScene
         var effective = camera.ResolvePreset();
         var view = ViewTransform.Turn(effective.Yaw, effective.Elevation, _mechCx, _mechCy, _mechCz, effective.Distance);
         LastView = view;
+        // The listener yaw of positional SFX (D_800A1920[0].angle): the active view's camera yaw in
+        // 4096-step units (gSetPositionAngleEntry.c stores (angle + 0x1000) % 0x1000).
+        _lastCameraAngle = unchecked((int)Math.Round(effective.Yaw * 4096.0 / 360.0)) & 0xFFF;
+        _hasEye = true;
 
         // Eye in mech-local model units: camera = A p + T/16 vanishes at the eye -> e = -A^T T / 16.
         double[] t = { view.Tx / 16.0, view.Ty / 16.0, view.Tz / 16.0 };

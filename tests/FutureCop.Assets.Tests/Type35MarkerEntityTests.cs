@@ -345,9 +345,15 @@ public sealed class Type35MarkerEntityTests
     [ConftFact]
     public void CaptureInTheSceneRunsThePostCaptureScriptWithoutTouchingTheMarkerDirectly()
     {
-        var scene = new LevelScene(LevelSceneRetirementTests.FindMission()!) { EnableCsacSpawner = true };
+        string path = LevelSceneRetirementTests.FindMission()!;
+        var scene = new LevelScene(path) { EnableCsacSpawner = true };
         scene.EnableMechMovement();
         scene.EnableFiring();
+        // Todo 86: the frame close (gUpdateFrameCloseHud.c:45 -> func_80049260) consumes session word
+        // 60, so the post-capture beep is observable as a played 63 that is cleared, not as a word
+        // that survives the frame.
+        var mixer = new SoundMixer(SoundBank.FromMisFile(path));
+        scene.SfxMixer = mixer;
         var outpost = scene.Objectives!.Objectives.Single(o => o.Id == 113);
 
         Frame(scene, PadButtons.None);
@@ -364,7 +370,9 @@ public sealed class Type35MarkerEntityTests
         // CONFT's post-capture script (RPNS 0x63b) is the 4-byte SFX pair P[3]=63 only - the shipped
         // data recolours markers through the pad scripts (op 56, tag 264), not through this script,
         // so the capture itself leaves the marker flags alone (the colour index stays script-driven).
-        Assert.Equal(63, scene.PurchasePads!.VmState.SessionPointerBank[RpnsVmState.PointerBankSfxSlot]);
+        Assert.Contains(mixer.RecentPlays, p =>
+            p.Kind == SoundMixer.SoundPlayKind.Effect && p.Id == RpnsVmState.SfxPurchaseAccepted && p.Started);
+        Assert.Equal(0, scene.PurchasePads!.VmState.SessionPointerBank[RpnsVmState.PointerBankSfxSlot]);
         Assert.Equal(3, scene.RadarMarkerNodeFor(0)!.Slots[2].Flags);
     }
 

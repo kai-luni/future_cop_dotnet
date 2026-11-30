@@ -21,7 +21,12 @@ flow.SceneEntered += () => {
     audio?.Dispose(); audio = null;
     levelAudio?.Dispose(); levelAudio = null;
     if (flow.Level != null)
+    {
         levelAudio = LevelAudio.TryStart(flow.Level.MissionPath);
+        // Todo 85/86: the scene's world-sound producers (enemy fire, elevator end sounds) and the
+        // pad accept/deny cue play through the level mixer.
+        flow.Level.SfxMixer = levelAudio?.Mixer;
+    }
 };
 flow.MatchEnded += () => { levelAudio?.Dispose(); levelAudio = null; };
 flow.SceneLeft += () => {
@@ -219,6 +224,9 @@ sealed class LevelAudio : IDisposable
             return null;
         }
     }
+
+    /// <summary>The level mixer the scene plays positional world SFX and pad cues through.</summary>
+    public SoundMixer Mixer => mixer;
 
     public void PlayMenuSound(byte id, SoundMixer frontEnd) => mixer.PlayTransferredHigh(id, frontEnd);
 
