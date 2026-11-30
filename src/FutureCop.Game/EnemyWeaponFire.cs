@@ -68,8 +68,9 @@ public static class EnemyWeaponFire
             if (s1 is not null && s1.Id != slot.Target18Value)   // 8005F6E8.c:187-189
                 goto Fail;
 
-            // Muzzle from the model part transform (8005F6E8.c:191).
-            (pos[0], pos[1], pos[2]) = env.Muzzle(slot.Part23, actor);
+            // Muzzle from the model part transform (8005F6E8.c:191): the slot's +0x23 byte is the
+            // part index into the actor's model instance (obj + 0x28).
+            (pos[0], pos[1], pos[2]) = env.Muzzle(slot, actor);
 
             uint s4 = PackSpawnFlags(slot.Flags);
             s2 = slot.Definition!;                               // 8005F6E8.c:201
