@@ -20,6 +20,14 @@ public sealed record SpawnTableEntry(byte Kind, byte Column, byte ChildColumn, i
 }
 
 /// <summary>
+/// One resolved spawn record with its raw payload: D_800A7040[row][column] as installed by
+/// func_8003C404 is the chunk payload (chunk + 8), so the kind byte sits at payload + 0x04 and
+/// every field the effect code reads (e.g. the s1 ribbon parameters of gBeamPartUpdate) is a
+/// payload offset.
+/// </summary>
+public sealed record SpawnTableRecord(byte Kind, byte Column, byte ChildColumn, int Row, byte[] Payload);
+
+/// <summary>
 /// Read-only lookup over a mission archive's D_800A7040 spawn table: the standalone <c>tACT</c>
 /// chunk stream scanned in file order, with 0x56 chunks switching the active row exactly like
 /// func_8003C404 installs them (8003C404.c:55-69, 8003BFD0.c:79).
@@ -35,8 +43,19 @@ public static class EnemySpawnTable
     /// </summary>
     public static SpawnTableEntry? Resolve(ReadOnlySpan<byte> mission, int row, byte column)
     {
-        foreach (var entry in ScanBank(mission, row))
-            if (entry.Column == column) return entry;
+        var record = ResolveRecord(mission, row, column);
+        return record is null ? null : new SpawnTableEntry(record.Kind, record.Column, record.ChildColumn, record.Row);
+    }
+
+    /// <summary>
+    /// Like <see cref="Resolve"/>, but keeps the raw record payload so callers can read the
+    /// effect fields past the header (kind +0x04, column +0x14, child +0x15): gBeamPartUpdate
+    /// reads its s1 ribbon parameters at payload +0x15..+0x4A of a kind-0x58 record.
+    /// </summary>
+    public static SpawnTableRecord? ResolveRecord(ReadOnlySpan<byte> mission, int row, byte column)
+    {
+        foreach (var record in ScanBankRecords(mission, row))
+            if (record.Column == column) return record;
         return null;
     }
 
@@ -44,6 +63,15 @@ public static class EnemySpawnTable
     public static List<SpawnTableEntry> ScanBank(ReadOnlySpan<byte> mission, int row)
     {
         var entries = new List<SpawnTableEntry>();
+        foreach (var record in ScanBankRecords(mission, row))
+            entries.Add(new SpawnTableEntry(record.Kind, record.Column, record.ChildColumn, record.Row));
+        return entries;
+    }
+
+    /// <summary>Every spawn record of bank <paramref name="row"/> with its raw payload, in file order.</summary>
+    public static List<SpawnTableRecord> ScanBankRecords(ReadOnlySpan<byte> mission, int row)
+    {
+        var entries = new List<SpawnTableRecord>();
         int activeRow = 0;
         for (int p = 0; p + 12 <= mission.Length; p += 4)
         {
@@ -59,7 +87,7 @@ public static class EnemySpawnTable
             }
             if (type is < 0x57 or > 0x5E) continue;
             if (activeRow == row)
-                entries.Add(new SpawnTableEntry(type, data[0x14], data[0x15], activeRow));
+                entries.Add(new SpawnTableRecord(type, data[0x14], data[0x15], activeRow, data.ToArray()));
         }
         return entries;
     }
