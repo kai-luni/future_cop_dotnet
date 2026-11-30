@@ -116,4 +116,68 @@ public class TurretFacingTests
         Assert.True(spawnDirGate2 <= 0xEC82,
             $"dot(spawn dir, aim) = {spawnDirGate2:#x} must fail the gate, else the test proves nothing");
     }
+
+    /// <summary>
+    /// The pose Y component is published as the facing: with the class-1 candidate high above the
+    /// turret (planar 0x2000, height 0x4000, still along the authored -X heading), the linked prop
+    /// pitches ~63 degrees up, so the live pose row 2 gets a large <c>W[7]</c> and the shot's aim
+    /// carries a matching Y. The 0x4246 angle gate (8005F6E8.c:302-320) dots the actor's
+    /// FacingX/Y/Z - published from <c>TurretPose.W[6..8]</c> by SyncAttackOwner
+    /// (CsacUnitSpawner.cs:446-452) - against that aim, and only the full 3D dot passes. Forcing
+    /// FacingY to 0 drops the dot below 0xEC82, the gate rejects every shot and this test fails at
+    /// the shot assertion.
+    /// </summary>
+    [ConftFact]
+    public void ConftType8Turret_PitchAimPublishesPoseYComponentAsFacingY()
+    {
+        var scene = new LevelScene(LevelSceneRetirementTests.FindMission()!) { EnableCsacSpawner = true };
+        scene.EnableMechMovement();
+        scene.EnableObjectives();
+        var spawner = scene.CsacSpawner!;
+        Assert.True(spawner.ApplyCommandById(18, CsacUnitSpawner.CommandQueueBurst, 1));
+        scene.AdvanceSkyCaptain(RetailClock.LocomotionTicks); // drain: the burst spawns the turret
+        var unit = Assert.Single(spawner.SpawnedUnits.Where(u => u.RecordId == 18));
+        var linked = Assert.IsType<LinkedTurretPlacement>(unit.LinkedTurret);
+        Assert.Equal(0x4246, linked.Slot.Flags); // the fire angle gate is active
+
+        var walker = scene.Walker!;
+        DirectSpawnArgs? shot = null;
+        int[] gatePose = Array.Empty<int>();
+        int shotsSeen = 0;
+        for (int tick = 1; tick <= 400 && shot is null; tick++)
+        {
+            // The candidate straight up-range: planar 0x2000 along -X, height 0x4000, inside the
+            // 6144<<4 acquisition range. The turret must pitch up to aim at it.
+            walker.X = unit.X - 0x2000;
+            walker.Y = unit.Y + 0x4000;
+            walker.Z = unit.Z;
+            // Gate-time pose: StepRetailMover runs StepArmyAttack (whose SyncAttackOwner publishes
+            // the facing) before linked.Tick steers, so the angle gate sees the pose as of the
+            // frame start, not the post-tick pose.
+            int[] poseBeforeFrame = linked.TurretPose.W.ToArray();
+            scene.AdvanceSkyCaptain(RetailClock.LocomotionTicks); // message 6 -> StepArmyAttack
+
+            int turretShots = scene.ArmyShots.Count(s => ReferenceEquals(s.Slot, linked.Slot));
+            if (turretShots > shotsSeen)
+            {
+                shotsSeen = turretShots;
+                shot = scene.ArmyShots.Last(s => ReferenceEquals(s.Slot, linked.Slot));
+                gatePose = poseBeforeFrame;
+            }
+        }
+
+        // The turret really pitched: the gate-time pose row 2 has a non-zero Y component ...
+        Assert.NotNull(shot);
+        Assert.NotEqual(0, gatePose[7]);
+        // ... and the recorded shot is aimed with it, upwards at the walker.
+        Assert.True(shot!.AimY > 0, $"aim should point up at the walker, got ({shot.AimX}, {shot.AimY}, {shot.AimZ})");
+        // The 0x4246 gate passed with the full 3D pose row as the published facing ...
+        int gate3D = MechMath.Dot(gatePose[6], gatePose[7], gatePose[8], shot.AimX, shot.AimY, shot.AimZ);
+        Assert.True(gate3D > 0xEC82, $"dot(pose row 2, aim) = {gate3D:#x} must pass the 0x4246 gate");
+        // ... and only because of the Y component: with FacingY forced to 0 the same gate rejects
+        // this shot, so a shot existing at all pins FacingY = TurretPose.W[7].
+        int gateNoY = MechMath.Dot(gatePose[6], 0, gatePose[8], shot.AimX, shot.AimY, shot.AimZ);
+        Assert.True(gateNoY <= 0xEC82,
+            $"dot(pose row 2 without Y, aim) = {gateNoY:#x} must fail the gate, else the Y pin proves nothing");
+    }
 }
