@@ -20,6 +20,11 @@ public sealed class RailPathMover
 {
     public PathNetwork? Network { get; private set; }
 
+    // gStepPathMoverVerticalMotion (func_80050B54) uses entity +0x70, the model frame,
+    // not the rail node index. A null source means no model is bound at entity +0x28.
+    internal short ModelFrame { get; set; }
+    internal Func<short, (short A, short B)?>? ChildEntry { get; set; }
+
     // Segment start (+0x04/+0x06/+0x08) and current segment delta (+0x0A/+0x0C/+0x0E) in cell units (world >> 8).
     public short StartX { get; set; }
     public short StartY { get; set; }
@@ -410,6 +415,8 @@ public sealed class RailPathMover
             {
                 int height = Y;
                 int target = querySurfaceHeight?.Invoke(X, Z, -1) ?? 0;
+                if (ChildEntry?.Invoke(ModelFrame) is { } entry)
+                    target += (entry.B - entry.A) << 4;
                 if (target < height)
                 {
                     height -= (BaseSpeed * dt) >> 1;

@@ -1,3 +1,4 @@
+using FutureCop.Assets;
 using FutureCop.Game;
 using Xunit;
 
@@ -104,7 +105,7 @@ public sealed class RailPathMoverVerticalMotionTests
         Assert.Equal(0x50u, mover.Flags);
     }
 
-    [Theory(Skip = "Todo 73: the port has no input for the indexed child entry height offset.")]
+    [Theory]
     [InlineData(0, 5000, 4256)] // Child index 0: a = 0x10, b = 0x20.
     [InlineData(2, 2000, 1952)] // Child index 2: a = 0x100, b = 0x80.
     public void DescentLandingIncludesIndexedChildEntryOffset(short index, int height, int expectedHeight)
@@ -112,12 +113,54 @@ public sealed class RailPathMoverVerticalMotionTests
         var mover = CreateMover();
         mover.Flags = 0x40;
         mover.Y = height;
-        mover.CurIndex = index;
-        // The managed mover has no input for the C child's separate 16-byte entry array.
+        mover.ModelFrame = index;
+        mover.ChildEntry = frame => frame switch
+        {
+            0 => ((short)0x10, (short)0x20),
+            2 => ((short)0x100, (short)0x80),
+            _ => throw new InvalidOperationException("Unexpected model frame."),
+        };
 
         StepDescent(mover);
 
         Assert.Equal(expectedHeight, mover.Y);
+        Assert.Equal(0x50u, mover.Flags);
+    }
+
+    [Fact]
+    public void SpawnedRailMoverUsesModelBoundsNotThePathNodeIndex()
+    {
+        const int modelId = 30;
+        const int pathId = 1;
+        var model = new Model { Id = modelId };
+        // gStepPathMoverVerticalMotion (func_80050B54) reads s16 at +2 and +8 of 3DBB frame 0.
+        model.FrameBounds.Add(new short[] { 0, 0x10, 0, 0, 0x20, 0, 0, 0 });
+        var spawner = new CsacUnitSpawner
+        {
+            ResolveModel = id => id == modelId ? model : null,
+            QuerySurfaceHeight = (_, _, _) => 4000,
+        };
+        spawner.PathNetworks[pathId] = new PathNetwork(pathId, new[]
+        {
+            new PathNode { X = 1, Y = 16, Z = 1, Neighbor0 = 1 },
+            new PathNode { X = 2, Y = 16, Z = 1 },
+        });
+
+        var source = new byte[0x54];
+        source[0x34] = 0x40;
+        source[0x38] = 0x10;
+        var record = new EntityRecord(1, BuildOrderSpawner.TankEntityType, 256, 0, 256,
+            0, 0x100, 1, EntityContainer.Csac, 0, 0, source, new int[3],
+            new[] { new ResourceReference("Cobj", modelId), new ResourceReference("Cnet", pathId) });
+        var slot = Assert.IsType<CsacSpawnerSlot>(spawner.Register(record, new CsacSpawnerParameters(-10, 4, 1, 4)));
+        var unit = Assert.IsType<SpawnedCsacUnit>(spawner.TrySpawn(slot, 1));
+        var mover = Assert.IsType<RailPathMover>(unit.RailMover);
+        Assert.Equal(1, mover.CurIndex);
+        mover.BaseSpeed = 100;
+
+        unit.OnMessage(LiveObjectRegistry.MessageFrameTick, 16, 0);
+
+        Assert.Equal(4256, unit.Y);
         Assert.Equal(0x50u, mover.Flags);
     }
 
