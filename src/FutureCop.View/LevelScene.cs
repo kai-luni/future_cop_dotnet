@@ -1337,6 +1337,9 @@ public sealed partial class LevelScene
         {
             // Dynamic ground-object probe (func_8006320C) over placed type-10 elevators.
             GroundObjects = ObjectRegistry.ProbeGroundObjects,
+            // func_80046C84 non-positional one-shots raised by the walker update, e.g. the refused
+            // transform cue 0x2A of func_80055988:182 (MechPlayer.RefusedSound).
+            Sound = PlayPlayerOneShot,
         };
         MechWorld = (body.X, body.Y, body.Z);
         // func_8005908C: one player unit per session; its checkpoint (+0xC4) is the full position
@@ -1348,6 +1351,14 @@ public sealed partial class LevelScene
             // debris columns 3 and 9 of the player spawn bank, recorded through the shared
             // gSpawnTypeAtOwner path; the body stays hidden until the respawn.
             Retired = OnPlayerRetired,
+            // gApplyPlayerHealthDamage:130 -> gAddCameraShake (func_80057358): the clamped shake
+            // word feeds the chase camera charge, which gUpdateChaseCamera decays and jitters by.
+            Shake = (_, amount) => ChaseCamera.AddShake(amount),
+            // func_8005A190: the gauge fill machine's edges play gPlayGaugeEdgeSound (func_8005A154).
+            Gauge = OnPlayerGauge,
+            // gRetirePlayerUnit:100 sound 0x41; retail gates it on gGameSession->active == 1
+            // (D_8009FA94+0x5C, the Csac spawner's SessionActive in Precinct Assault).
+            Sound = (_, id) => { if (_csacSpawner is { SessionActive: 1 }) PlayPlayerOneShot(id); },
             Respawned = _ =>
             {
                 // gRespawnPlayerEntity:169-171 refills the three weapon slots before the animation reset.
@@ -1464,6 +1475,35 @@ public sealed partial class LevelScene
     /// stepped on every <see cref="AdvanceSoloFrame"/> call from the translated pad word and live MapZones.
     /// </summary>
     public ChaseCameraState ChaseCamera { get; } = new();
+
+    /// <summary>
+    /// The gauge record's edge sound byte <c>+0x13</c> of the default template D_8009AFA0
+    /// (word 0x0E140002), played by <c>gPlayGaugeEdgeSound</c> (func_8005A154) on both edges of the
+    /// fill machine. The per-slot second argument of func_80046C84 has no port counterpart.
+    /// </summary>
+    private const int GaugeEdgeSound = 0x0E;
+
+    /// <summary>func_80046C84 (gPlayNonpositionalSoundEffect): a non-positional one-shot through the level mixer.</summary>
+    private void PlayPlayerOneShot(int id) => SfxMixer?.PlayEffect(unchecked((byte)id));
+
+    // The three-state fill machine of func_8005A190 over the player's HUD gauge: gInitHudGauge
+    // (func_8005A0C4) starts a full gauge in state 2 with limit = maxHealth / 3.
+    private int _playerGaugeState = 2;
+
+    /// <summary>
+    /// The <see cref="PlayerUnitHooks.Gauge"/> listener, i.e. <c>gSetEntityGaugeValue(info, 0, value)</c>
+    /// (func_8005A190, <c>src/game/gpu-2d-hud/gSetEntityGaugeValue.c</c>): value at or above the limit
+    /// is state 2, coming down from 2 is state 1 with an edge sound, and state 1 at zero is state 0
+    /// with an edge sound.
+    /// </summary>
+    private void OnPlayerGauge(PlayerUnit unit, int value)
+    {
+        int v = Math.Max(0, value);
+        int limit = (int)unit.MaxHealth / 3;
+        if (v >= limit) { _playerGaugeState = 2; return; }
+        if (_playerGaugeState == 2) { _playerGaugeState = 1; PlayPlayerOneShot(GaugeEdgeSound); }
+        else if (_playerGaugeState == 1 && v <= 0) { _playerGaugeState = 0; PlayPlayerOneShot(GaugeEdgeSound); }
+    }
 
     /// <summary>The attached walker body, so callers can read its health for the HUD.</summary>
     public MechBody? Walker => _walker;
@@ -1608,6 +1648,9 @@ public sealed partial class LevelScene
         // and gate states 5 and 6 on gTestCameraZoneOverlap (80031B40.c:74-89).
         ChaseCamera.Step(padWord, ActiveMapZones, _walker.X, _walker.Z, PlayerCollisionRadius,
             frozen: _walker.Frozen != 0);
+        // gUpdateChaseCamera decays the shake charge by the same elapsed the player update got
+        // (800569EC.c:535-540); gApplyPlayerHealthDamage raised it earlier in this frame (:130).
+        ChaseCamera.DecayShake(ticks);
         return result;
     }
 
@@ -1944,6 +1987,23 @@ public sealed partial class LevelScene
     /// <param name="Z">World z of the placement.</param>
     public readonly record struct PlacedPickup(Model? Model, int X, int Y, int Z);
 
+    /// <summary>
+    /// Viewer mapping of the axis jitter of <c>gUpdateChaseCamera</c> (<c>gUpdateChaseCamera.c:516-533</c>,
+    /// <c>random &lt;&lt; 3</c> along the 4096-fixed camera axes +0x64/+0x58) onto the orbit camera:
+    /// yaw and elevation offsets in degrees, so a hit visibly kicks the rendered view while the
+    /// shake charge decays. A zero charge leaves the camera unchanged.
+    /// </summary>
+    private const double ShakeDegreesPerJitter = 360.0 / 4096.0 * 8.0 / 16.0;
+
+    private LevelCamera ApplyCameraShake(LevelCamera camera)
+    {
+        var (axis64, axis58) = ChaseCamera.ShakeJitter();
+        if (axis64 == 0 && axis58 == 0) return camera;
+        double yaw = ((camera.Yaw + axis64 * ShakeDegreesPerJitter) % 360.0 + 360.0) % 360.0;
+        double elevation = Math.Clamp(camera.Elevation + axis58 * ShakeDegreesPerJitter, 5.0, 85.0);
+        return camera with { Yaw = yaw, Elevation = elevation };
+    }
+
     /// <summary>Renders one frame. Returns the number of drawn primitives.</summary>
     /// <param name="camera">Camera to render from.</param>
     /// <param name="pickupField">
@@ -1958,8 +2018,9 @@ public sealed partial class LevelScene
             : new PickupItems(pickupField, new PlayerResupplyState(new WeaponSlots()));
         if (Sink is null) Array.Clear(Rgb);
         // View of the mech-local frame (model units, pivot = walker centre), applying the active
-        // retail chase-camera preset offset (D_8009AEC4[PresetState] / D_8009AD08, 800569EC.c:305-513).
-        var effective = camera.ResolvePreset();
+        // retail chase-camera preset offset (D_8009AEC4[PresetState] / D_8009AD08, 800569EC.c:305-513)
+        // and the shake jitter of the current hit (gUpdateChaseCamera.c:516-533).
+        var effective = ApplyCameraShake(camera.ResolvePreset());
         var view = ViewTransform.Turn(effective.Yaw, effective.Elevation, _mechCx, _mechCy, _mechCz, effective.Distance);
         LastView = view;
         // The listener yaw of positional SFX (D_800A1920[0].angle): the active view's camera yaw in

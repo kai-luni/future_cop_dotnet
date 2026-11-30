@@ -18,6 +18,9 @@ public sealed class PlayerUnitHooks
     /// <summary>gAddCameraShake word of gApplyPlayerHealthDamage:130.</summary>
     public Action<PlayerUnit, int>? Shake { get; init; }
 
+    /// <summary>gPlayNonpositionalSoundEffect(id, object) of the player handlers (gRetirePlayerUnit.c:100 plays 0x41).</summary>
+    public Action<PlayerUnit, int>? Sound { get; init; }
+
     /// <summary>D_8009FA8C[slot] != 0: the player is invulnerable this frame (gApplyPlayerHealthDamage:89-95).</summary>
     public Func<PlayerUnit, bool>? Invulnerable { get; init; }
 }
@@ -57,6 +60,9 @@ public sealed class PlayerUnit : LiveEntity
 
     /// <summary>gSetEntityGaugeValue clamps the charge word to 0x1C2 (func_80058210:106-111).</summary>
     public const int GaugeChargeMax = 0x1C2;
+
+    /// <summary>gRetirePlayerUnit.c:100: gPlayNonpositionalSoundEffect(0x41, o) on the first retirement.</summary>
+    public const int DeathSound = 0x41;
 
     private readonly int _recordId;
     private readonly PlayerUnitHooks _hooks;
@@ -192,6 +198,8 @@ public sealed class PlayerUnit : LiveEntity
         Flags |= RetireFlags | DeadFlags;                                                        // :105-107
         RespawnTimer318 = first ? RespawnTicks : QuickRespawnTicks;                              // :105
         _hooks.Retired?.Invoke(this);                                                            // :97-100
+        // :100: the death cue, gated on gGameSession->active == 1 in retail; the listener applies that gate.
+        if (first) _hooks.Sound?.Invoke(this, DeathSound);
         _hooks.Gauge?.Invoke(this, 0);
         return 1;
     }
