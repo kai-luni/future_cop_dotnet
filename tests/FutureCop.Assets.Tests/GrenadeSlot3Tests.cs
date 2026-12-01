@@ -108,8 +108,13 @@ public sealed class GrenadeSlot3Tests
         // Pass 1: fly the production shot once and read where it lands.
         var probe = NewScene(out var probeWeapons, out var probeWalker);
         var probeHalf = probeWeapons.RecordOf(WeaponSlots.TertiarySlot)!.HalfA;
-        var probeShot = FireSlot3AndFly(probe, probeWeapons, probeWalker, out _, out _, out _);
+        var probeShot = FireSlot3AndFly(probe, probeWeapons, probeWalker, out var firer, out _, out _);
         Assert.DoesNotContain(probeShot, probeWeapons.Shots);
+        // gStepBurstProjectileMotion.c:143-149: terrain contact retires the shot before
+        // gHandleProjectileMsg.c:158-160 can retire it at the planar leash.
+        int distance = EnemyMath.ApproxDistanceXz(new[] { probeShot.X, probeShot.Y, probeShot.Z },
+            new[] { firer.X, firer.Y, firer.Z });
+        Assert.True(distance < LobShotLeash, $"shot retired at leash: {distance:X}");
         var impact = (probeShot.X, probeShot.Y, probeShot.Z);
 
         // Pass 2: same deterministic flight, with recipients on the world's radial list (the same
@@ -125,6 +130,7 @@ public sealed class GrenadeSlot3Tests
         world.ExtraRadialRecipients.Add(beyond);
 
         var shot = FireSlot3AndFly(scene, weapons, walker, out _, out _, out _);
+        Assert.DoesNotContain(shot, weapons.Shots);
         Assert.Equal(impact, (shot.X, shot.Y, shot.Z)); // same flight, same impact point
 
         // The retirement blast (message 6 -> gUpdateLinkedDamageSource.c:62-64) delivered message 9
