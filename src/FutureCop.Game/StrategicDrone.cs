@@ -20,6 +20,9 @@ public sealed class StrategicDrone
     /// <summary>Drone tick state (approach word, positions, +0xFA state) driven by StrategicDroneTick.</summary>
     public StrategicDroneTick.DroneEntity Drone = new();
 
+    /// <summary>Body +0xA0 attack slot (gInitHoverEnemy.c:205).</summary>
+    public AttackSlot BodySlot = new();
+
     /// <summary>+0x50 attack slot 0. func_800331CC.c init via func_80060668.</summary>
     public AttackSlot Slot0 = new();
 

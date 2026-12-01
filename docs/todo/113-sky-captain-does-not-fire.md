@@ -36,9 +36,8 @@ attack/state word, the weapon-slot step, and computed offsets into the entity st
 - `gInitHoverEnemy` (func_80032180, gInitHoverEnemy.c:205) initializes the body slot from
   source +0x24; `gInitStrategicDrone` (func_800331CC, gInitStrategicDrone.c:164-165)
   initializes AI slots from +0x58 and +0x68. Their ticks are at gUpdateHoverEnemy.c:371-373
-  and gUpdateStrategicDrone.c:231-233. The scene adapter currently initializes none of these
-  definitions, and its body scheduler callback is empty.
-- The retail descriptors, dispatch and scene-to-projectile wiring still need verification and
-  implementation; no production-path shot or regression proof has been demonstrated.
+  and gUpdateStrategicDrone.c:231-233. The scene adapter now installs these slots and steps the body slot when definitions are loaded.
+- The scene-to-projectile wiring and production-path shot regression remain unverified and
+  incomplete; scheduler output is not yet connected to the scene projectile world.
 - The added key-zero case from leaf_fifty_b_harness.c compiles, but its test execution was
   blocked by sandbox socket permissions. It is not evidence that the acceptance criteria pass.

@@ -346,6 +346,7 @@ public sealed partial class LevelScene
         // Sky Captain (type 0x25): spawn before MatchScore so gSinglePlayerEntity's team and id
         // come from one source of truth (including DebugFallbackSpawn).
         _skyCaptain = new SkyCaptainSystem();
+        _skyCaptain.AttackEnv.Table = AttackDefinitionLoader.LoadFromMission(_file.Bytes);
         _skyCaptain.BindMap(Map);
         // The model table backs the body's collision coordinate (func_80013AF0 reads the frame bounds
         // of the instance at spawn), so it has to be wired before SpawnFromRecords creates the target.

@@ -364,7 +364,15 @@ public sealed class SkyCaptainSystem
             o.Flags24 = r.Flags;                     // 8002A5F4.c:133
             o.Pos[0] = r.X; o.Pos[1] = r.Y; o.Pos[2] = r.Z; // 8002A5F4.c:159
 
-            // func_80032180 (80032180.c:207-232). +0xA0 slot (:205) needs the definition table: left off.
+            // gInitHoverEnemy.c:205 and gInitStrategicDrone.c:164-165.
+            if (AttackEnv.Table.Entries.Length != 0)
+            {
+                EnemyAttackScheduler.InitSlot(d.BodySlot, ReadAttackDescriptor(r, 0x24), AttackEnv.Table);
+                EnemyAttackScheduler.InitSlot(d.Slot0, ReadAttackDescriptor(r, 0x58), AttackEnv.Table);
+                EnemyAttackScheduler.InitSlot(d.Slot1, ReadAttackDescriptor(r, 0x68), AttackEnv.Table);
+                o.FA0 = d.BodySlot.Definition is null ? 0u : 1u;
+            }
+            // func_80032180 (80032180.c:207-232).
             o.FA = (byte)r.U8(0x38);
             if (o.FA == 2) o.FA = 1;
             byte fb = (byte)r.U8(0x39);
@@ -430,6 +438,16 @@ public sealed class SkyCaptainSystem
             return d;
         }
     }
+
+    // gInitAttackSchedulerSlot.c:15-25: offsets within each 16-byte source descriptor.
+    private static AttackDescriptorConfig ReadAttackDescriptor(EntityRecord r, int offset) => new()
+    {
+        Key = (short)r.U16(offset), FlagsF02 = (ushort)r.U16(offset + 2),
+        SearchF04 = (byte)r.U8(offset + 4), TargetClassF05 = (byte)r.U8(offset + 5),
+        RangeF06 = (ushort)r.U16(offset + 6), AngleF08 = (ushort)r.U16(offset + 8),
+        AngleF0A = (ushort)r.U16(offset + 10), Field0C = (ushort)r.U16(offset + 12),
+        RateF0E = (short)r.U16(offset + 14),
+    };
 
     private void InitStrategy(EntityRecord r, StrategicDrone d)
     {
@@ -884,7 +902,11 @@ public sealed class SkyCaptainSystem
         /// </summary>
         public void StepAttackScheduler(StrategicDroneTick.AiState ai, int which, StrategicDroneTick.DroneEntity self, int delta)
         {
-            var slot = which == 0 ? _d.Slot0 : _d.Slot1;
+            StepSlot(which == 0 ? _d.Slot0 : _d.Slot1, delta);
+        }
+
+        private void StepSlot(AttackSlot slot, int delta)
+        {
             var o = _d.Body;
             var owner = new EnemyEntity
             {
@@ -922,7 +944,7 @@ public sealed class SkyCaptainSystem
             _sys.HeightGrid is { } grid ? grid.Sample(pos) : _ground(pos);
         public int GetGroundHeight(int[] pos) => _ground(pos);
         public HoverEnemyHit? FindTargetEntity(HoverEnemy o) => null;   // type 0x25 never searches (800324E0.c:167)
-        public void StepAttackScheduler(HoverEnemy o, int dt) { }        // +0xA0 slot not initialised (80032180.c:205)
+        public void StepAttackScheduler(HoverEnemy o, int dt) => StepSlot(_d.BodySlot, dt); // gUpdateHoverEnemy.c:371-373
         public void SpawnEntitySlotTypes(int tableIndex, HoverEnemy o, int a2, int a3, int a4) { }
         public void FlagQuartileChange(HoverEnemy o) { }
         public int SessionWord13() => _sys.Difficulty;
