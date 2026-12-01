@@ -3128,7 +3128,7 @@ public sealed partial class LevelScene
                     {
                         0x0C000000u | (ushort)(depth - 0x100),
                         0x3E000000u | a.Colour, xy0, uv0 | ((uint)tex.Clut << 16),
-                        a.Colour, xy1, uv1 | ((uint)tex.Tpage << 16),
+                        0x3E000000u | a.Colour, xy1, uv1 | ((uint)tex.Tpage << 16),
                         b.Colour, xy2, uv0 + dv,
                         b.Colour, xy3, uv1 + dv,
                     },

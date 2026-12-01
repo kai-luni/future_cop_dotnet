@@ -68,6 +68,70 @@ public sealed class MuzzleEffectGeometryTests
         }
     }
 
+    [ConftFact]
+    public void MachineGunRibbonPacketsMatchTheOriginalRenderer()
+    {
+        string mission = Mission();
+        var scene = new LevelScene(mission);
+        scene.EnableMechMovement();
+        scene.EnableFiring();
+        var record = EnemySpawnTable.ResolveRecord(File.ReadAllBytes(mission), 1, 0x4F)!;
+        var view = new Gte.Mat(new[] { 0, 0, 65536, 0, 65536, 0, 65536, 0, 0 }, 0, 0, 0);
+        var actual = new List<string>();
+        Draw("ribbon-retail", 12, false, false);
+        Draw("ribbon-atlas-before", 74, true, false);
+        Draw("ribbon-atlas-step", 75, true, false);
+        Draw("ribbon-atlas-wrap", 75, true, false, wrap: true);
+        Draw("ribbon-clamp-equal", 52, false, true);
+
+        var expected = MuzzleVectors("ribbon-").ToArray();
+        Assert.Equal(expected.Length, actual.Count);
+        for (int i = 0; i < expected.Length; i++)
+            Assert.Equal(expected[i], actual[i]);
+
+        void Draw(string name, int dt, bool animated, bool exactClamp, bool wrap = false)
+        {
+            byte[] data = (byte[])record.Payload.Clone();
+            // The shipped MG is fixed-texture and only fades downward. Keep its movement
+            // and dimensions, changing only the fields needed to hit the other branches.
+            if (animated) data[0x41] = 0xFF;
+            if (exactClamp)
+            {
+                data[0x3B] = data[0x38];
+                data[0x3C] = (byte)(data[0x39] + 32);
+            }
+
+            if (wrap)
+            {
+                BinaryPrimitives.WriteInt16LittleEndian(data.AsSpan(0x48), short.MaxValue);
+                BinaryPrimitives.WriteInt16LittleEndian(data.AsSpan(0x4E), 128);
+                BinaryPrimitives.WriteInt16LittleEndian(data.AsSpan(0x42), 8192);
+            }
+            var parameters = Assert.IsType<EmitterEffectParams>(
+                EmitterEffectParams.FromRecord(record with { Payload = data }));
+            var (mx, my, mz) = scene.MechWorld;
+            var anchor = (mx + (1024 << 4), my, mz + 4096);
+            var emitter = new WeaponRibbonEmitter(parameters, anchor, Gte.Mat.Identity(0, 0, 0),
+                () => throw new InvalidOperationException("The MG record has no jitter."));
+            if (wrap)
+                for (int i = 0; i < 3; i++) Assert.True(emitter.Advance(dt, anchor, false, null));
+            Assert.True(emitter.Advance(dt, anchor, false, null));
+            var particle = Assert.Single(emitter.Particles);
+            actual.Add($"{name} state {particle.Size} {particle.Stage} {particle.TextureFrame} " +
+                $"{particle.TextureTimer} {particle.R} {particle.G} {particle.B}");
+
+            scene.Weapons!.EffectSpawns.Clear();
+            scene.Weapons.EffectSpawns.Add(new WeaponEffectSpawn(0x4F, 0x57, 1, 0, 96,
+                anchor.Item1, anchor.Item2, anchor.Item3, null, 0, false) { RibbonEmitter = emitter });
+            var queue = DrawQueue(scene);
+            queue.Clear();
+            InvokeScene(scene, "QueueWeaponRibbonEmitters", view, 0);
+            var (depth, packet) = Assert.Single(QueuedPackets(queue));
+            actual.Add($"{name} packet {depth & 0xFFFFFF:x6} " +
+                string.Join(" ", packet.Skip(1).Select(word => $"{word:x8}")));
+        }
+    }
+
     private static IEnumerable<string> MuzzleVectors(string prefix) =>
         File.ReadLines(Path.Combine(AppContext.BaseDirectory, "golden", "muzzle-draw.vectors"))
             .Where(line => line.StartsWith(prefix, StringComparison.Ordinal));

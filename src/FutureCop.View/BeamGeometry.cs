@@ -656,7 +656,8 @@ internal sealed class WeaponRibbonEmitter
         {
             X = Anchor.X, Y = Anchor.Y, Z = Anchor.Z, Size = (ushort)Parameters.Size,
             R = r, G = g, B = b, Vx = Velocity(0), Vy = Velocity(1), Vz = Velocity(2),
-            TextureFrame = 1, TextureTimer = 75,
+            TextureFrame = Parameters.TextureMode < 0 ? 1 : 0,
+            TextureTimer = Parameters.TextureMode < 0 ? 75 : 0,
         });
     }
 
