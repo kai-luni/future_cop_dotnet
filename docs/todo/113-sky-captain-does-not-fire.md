@@ -30,3 +30,15 @@ attack/state word, the weapon-slot step, and computed offsets into the entity st
 - In the port that entity fires at the player on the production path (its own state machine and the
   shared fire code), verified by a test that does not force the fire state from the outside.
 - Regression test fails when the weapon link is removed.
+
+## Open
+
+- `gInitHoverEnemy` (func_80032180, gInitHoverEnemy.c:205) initializes the body slot from
+  source +0x24; `gInitStrategicDrone` (func_800331CC, gInitStrategicDrone.c:164-165)
+  initializes AI slots from +0x58 and +0x68. Their ticks are at gUpdateHoverEnemy.c:371-373
+  and gUpdateStrategicDrone.c:231-233. The scene adapter currently initializes none of these
+  definitions, and its body scheduler callback is empty.
+- The retail descriptors, dispatch and scene-to-projectile wiring still need verification and
+  implementation; no production-path shot or regression proof has been demonstrated.
+- The added key-zero case from leaf_fifty_b_harness.c compiles, but its test execution was
+  blocked by sandbox socket permissions. It is not evidence that the acceptance criteria pass.

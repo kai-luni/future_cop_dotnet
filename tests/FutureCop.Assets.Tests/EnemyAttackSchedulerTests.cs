@@ -68,6 +68,17 @@ public class EnemyAttackSchedulerTests
 
     // func_80060668 (80060668.c:77-107, asm main.s:93819-93905) and func_8005FF70.
     [Fact]
+    public void InitSlotAcceptsZeroEffectKey()
+    {
+        // leaf_fifty_b_harness.c:225-226; gInitAttackSchedulerSlot.c:83-87.
+        var definition = new AttackDefinition { Key = 0 };
+        var table = new AttackDefinitionTable(new[] { definition });
+        var slot = new AttackSlot();
+        EnemyAttackScheduler.InitSlot(slot, new AttackDescriptorConfig { Key = 0 }, table);
+        Assert.Same(definition, slot.Definition);
+    }
+
+    [Fact]
     public void InitSlotPopulatesEveryFieldFromConfigAndDefinitionTable()
     {
         var table = new AttackDefinitionTable(new[]
