@@ -503,8 +503,12 @@ public sealed class PurchasePadSystem
             // NUL-terminated load scripts inlined in its header - the first at +0x38, the second
             // at +0x38 + the +0x30 length, only when the first returns a non-zero low byte.
             // CONFT.MIS Cact 12 (SHOC 0x181F80) carries `80 84 1f ... 80 83 1f ...` there, zeroing
-            // countdowns 2..6 and 9 that the Cfun trigger scripts test (e.g. T27/T29). Requests
-            // of other tags are not walked here; their CONFT load scripts are read-only probes.
+            // countdowns 2..6 and 9 that the Cfun trigger scripts test (e.g. T27/T29).
+            // Only Cact and Cfun requests are walked beyond this point. Verified across the five
+            // PA missions (CONFT/OVMP/SLIM/JOKE/HK): every other non-Csac tag's second script is
+            // the single NUL byte `00` (empty), and its first script - when not empty - is a pure
+            // comparison expression containing no store opcode (0x1d/0x1f). Skipping those tags
+            // is therefore behaviourally identical to the C, which walks the same two scripts.
             if (headerLen > 0x38 && off + headerLen <= missionBytes.Length)
             {
                 var loadRegion = missionBytes.Slice(off + 0x38, headerLen - 0x38);
