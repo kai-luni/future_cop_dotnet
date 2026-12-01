@@ -9,6 +9,16 @@ namespace FutureCop.Assets.Tests;
 public sealed class SkyCaptainProjectileTests
 {
     [ConftFact]
+    public void RetailCaptainInitializesAllThreeAttackSlots()
+    {
+        var scene = LoadScene();
+        var drone = Assert.IsType<StrategicDrone>(scene.SkyCaptain!.Drone);
+        Assert.Equal(7, Assert.IsType<AttackDefinition>(drone.BodySlot.Definition).Key);
+        Assert.Equal(8, Assert.IsType<AttackDefinition>(drone.Slot0.Definition).Key);
+        Assert.Equal(9, Assert.IsType<AttackDefinition>(drone.Slot1.Definition).Key);
+    }
+
+    [ConftFact]
     public void MinigunBurstDealsTheSumOfItsFrameContacts()
     {
         var scene = LoadScene();
