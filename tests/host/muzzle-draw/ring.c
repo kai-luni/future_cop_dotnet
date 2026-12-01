@@ -134,4 +134,13 @@ int main(void)
     emit("ring-atlas-start", 0, 1);
     emit("ring-atlas-step", 41, 1);
     emit("ring-atlas-wrap", 60, 1);
+
+    // Timer reload vs frame advance (gTickEffectNodes.c:120-135): from the armed 20,
+    // dt 40 lands exactly on the reload (timer back to 20, two frames), dt 39 then
+    // advances one frame and leaves timer 1. A 19 reload would advance two frames
+    // on the second step instead.
+    init_ring(0x11);
+    put16(0x6E, 0x7FFF);
+    emit("ring-atlas-reload-a", 40, 1);
+    emit("ring-atlas-reload-b", 39, 1);
 }

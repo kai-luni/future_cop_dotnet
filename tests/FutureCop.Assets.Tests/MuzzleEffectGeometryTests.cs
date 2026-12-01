@@ -50,6 +50,12 @@ public sealed class MuzzleEffectGeometryTests
         Draw("ring-atlas-start", 0);
         Draw("ring-atlas-step", 41);
         Draw("ring-atlas-wrap", 60);
+        // Fresh node like the harness's re-init: from the armed 20, dt 40 lands exactly on
+        // the timer reload (BeamGeometry.cs:428) and dt 39 then advances one frame; a 19
+        // reload would advance two frames on the second step.
+        ring = new DomeMuzzleEffect(record with { Payload = atlas }, null, 0, 0, 0);
+        Draw("ring-atlas-reload-a", 40);
+        Draw("ring-atlas-reload-b", 39);
 
         var expected = MuzzleVectors("ring-").ToArray();
         Assert.Equal(expected.Length, actual.Count);
@@ -83,13 +89,22 @@ public sealed class MuzzleEffectGeometryTests
         Draw("ribbon-atlas-step", 75, true, false);
         Draw("ribbon-atlas-wrap", 75, true, false, wrap: true);
         Draw("ribbon-clamp-equal", 52, false, true);
+        // Texture frames 3 and 4 of the animated atlas (D_8009B234 entries 3 and 4) drawn
+        // as the particle chain steps through them with the 75-tick reload; the harness
+        // keeps one emitter running across frame3 and frame4.
+        Draw("ribbon-atlas-frame3", 1, true, false, wrap: true, pre: new[] { 75, 75 });
+        Draw("ribbon-atlas-frame4", 1, true, false, wrap: true, pre: new[] { 75, 75, 1, 75 });
+        // Minimum ribbon width (LevelScene.cs:3155): a size-4 vertex at depth 1024 gives
+        // (4 << 9) / 1024 = 2, which the clamp lifts to 3.
+        Draw("ribbon-min-width", 12, false, false, tiny: true);
 
         var expected = MuzzleVectors("ribbon-").ToArray();
         Assert.Equal(expected.Length, actual.Count);
         for (int i = 0; i < expected.Length; i++)
             Assert.Equal(expected[i], actual[i]);
 
-        void Draw(string name, int dt, bool animated, bool exactClamp, bool wrap = false)
+        void Draw(string name, int dt, bool animated, bool exactClamp, bool wrap = false,
+            int[]? pre = null, bool tiny = false)
         {
             byte[] data = (byte[])record.Payload.Clone();
             // The shipped MG is fixed-texture and only fades downward. Keep its movement
@@ -100,6 +115,7 @@ public sealed class MuzzleEffectGeometryTests
                 data[0x3B] = data[0x38];
                 data[0x3C] = (byte)(data[0x39] + 32);
             }
+            if (tiny) BinaryPrimitives.WriteUInt16LittleEndian(data.AsSpan(0x34), 4);
 
             if (wrap)
             {
@@ -113,8 +129,8 @@ public sealed class MuzzleEffectGeometryTests
             var anchor = (mx + (1024 << 4), my, mz + 4096);
             var emitter = new WeaponRibbonEmitter(parameters, anchor, Gte.Mat.Identity(0, 0, 0),
                 () => throw new InvalidOperationException("The MG record has no jitter."));
-            if (wrap)
-                for (int i = 0; i < 3; i++) Assert.True(emitter.Advance(dt, anchor, false, null));
+            var steps = pre ?? (wrap ? new[] { 75, 75, 75 } : Array.Empty<int>());
+            foreach (int step in steps) Assert.True(emitter.Advance(step, anchor, false, null));
             Assert.True(emitter.Advance(dt, anchor, false, null));
             var particle = Assert.Single(emitter.Particles);
             actual.Add($"{name} state {particle.Size} {particle.Stage} {particle.TextureFrame} " +
