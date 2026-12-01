@@ -75,8 +75,6 @@ public sealed class LevelEnemyFire
         public int Leash;
         public int Age;
         public int HomeX, HomeY, HomeZ;
-        /// <summary>True when the firing unit was a linked turret (type-8 gun); todo 108 gates on this.</summary>
-        public bool ShooterIsLinkedTurret;
     }
 
     private sealed class MuzzleEffect
@@ -101,10 +99,6 @@ public sealed class LevelEnemyFire
     private readonly List<Shot> _shots = new();
     private readonly List<MuzzleEffect> _muzzleEffects = new();
     private readonly EnemyEntity _playerView = new();
-    /// <summary>The player's team word (obj +0x18 of the player record), as <see cref="Sync"/> receives it.</summary>
-    private int _playerTeam;
-    /// <summary>Record ids of spawned linked turrets (type-8 guns); the shooters the todo 108 gate vetoes.</summary>
-    private readonly HashSet<int> _turretShooterRecords = new();
     /// <summary>unit.Id -> its view in the army world's candidate table, claimed on first sight.</summary>
     private readonly Dictionary<int, EnemyEntity> _armyViews = new();
     private readonly HashSet<EnemyEntity> _claimedArmyViews = new();
@@ -216,10 +210,6 @@ public sealed class LevelEnemyFire
     public void Sync(IReadOnlyList<SpawnedCsacUnit> units, int playerX, int playerY, int playerZ, int playerTeam)
     {
         ArgumentNullException.ThrowIfNull(units);
-        _playerTeam = playerTeam;
-        foreach (var unit in units)
-            if (unit.LinkedTurret is not null)
-                _turretShooterRecords.Add(unit.RecordId & 0xFFFF);
         // gRetireEntity (func_8004D958.c:59) clears obj +0x08 when an entity retires. The spawned
         // unit's attack-table view carries that same word, so a retired unit must leave the
         // candidate scan (8004E80C.c:115, `o->unk08 <= 0`) and fail the cached slot pair
@@ -419,7 +409,6 @@ public sealed class LevelEnemyFire
             ModelId = args.Def.ResolvedW20,
             ShooterRecordId = args.ShooterRecordId,
             Kind = args.Kind,
-            ShooterIsLinkedTurret = args.ShooterRecordId is int rid && _turretShooterRecords.Contains(rid & 0xFFFF),
             SlotIndex = (byte)args.Def.W1A,
             HomeX = args.MuzzleX, HomeY = args.MuzzleY, HomeZ = args.MuzzleZ,
             Leash = leash > 0 ? leash & ~0xFF : int.MaxValue,
@@ -451,9 +440,12 @@ public sealed class LevelEnemyFire
     private bool DeliverContacts(Shot shot, CollisionCoord shotCoord, PlayerUnit player,
         CollisionCoord playerCoord, EntityWorld world, LiveEntity[] active)
     {
-        // The player is held outside EntityWorld in the scene; preserve its existing hit path.
+        // The player supplies 0x200 (gInitPlayerUnit.c:204), so this pair can dispatch message 11
+        // (gTestEntityPairCollision.c:75,91-100). Scheduler-fired direct shots lack +0x24 bit 0x40
+        // (gFireEntityWeapon.c:193-199; gSpawnDirectShot.c:85-87): they neither enter the player
+        // contact bucket (:76) nor trigger the message-11 veto (gHandlePlayerHitMessage.c:83-85).
         ProjectileContact? contact = null;
-        bool playerHit = !player.Dead && PassesShotGate(shot, player) && !OwnTurretVetoesPlayer(shot) &&
+        bool playerHit = !player.Dead && PassesShotGate(shot, player) &&
             EntityPairCollision.ReachesPartTest(playerCoord, shotCoord);
         if (playerHit)
         {
@@ -496,25 +488,9 @@ public sealed class LevelEnemyFire
         return target is not ProjectileContact other || other.Kind != shot.Kind;
     }
 
-    /// <summary>
-    /// Todo 108 gate: a linked turret belongs to the side that built it, and its projectiles
-    /// carry that side's team word on +0x18 - gSpawnDirectShot.c:76 copies the firing unit's
-    /// +0x18 into the shot (<see cref="DirectSpawnArgs.Kind"/>), and the projectile family's hit
-    /// gates skip every entity whose own +0x18 matches (gStepProjectileMotion.c:182
-    /// `if (o->unk18 == s1) continue;` with s1 = owner-&gt;unk18, gTraceWeaponSphereRays.c:102
-    /// `source->detail->team != target->team`, gHandleProjectileMsg.c:190
-    /// `other->unk08->unk18 != self->unk18`). A shot fired by a linked turret of the player's
-    /// own team must not hit the player; an enemy turret's shot (different team word) still
-    /// does. The type-2 direct shot's message-10 gate itself has no team veto
-    /// (gHandleDirectShotProjectile.c:127-143), which is why ordinary same-team army units
-    /// still damage the player.
-    /// </summary>
-    private bool OwnTurretVetoesPlayer(Shot shot) =>
-        shot.ShooterIsLinkedTurret && shot.Kind == unchecked((byte)_playerTeam);
-
     private static ProjectileContact CreateContact(Shot shot) =>
-        // gSpawnDirectShot.c:73-76,101 carries the firing unit's +0x14 and +0x18, and the damage
-        // word (obj+0x00, copied to +0x1A by 8002A5F4.c:131 / 80035904.c:209).
+        // gSpawnDirectShot.c:73-76,101 carries the firing unit's record id (+0x14), team (+0x18),
+        // and the weapon damage (copied to live +0x1A by gProjectileInit.c:209).
         new(shot.ShooterRecordId ?? 0, unchecked((short)shot.Damage), shot.SlotIndex, shot.X, shot.Z, shot.Y)
         {
             Kind = shot.Kind,
@@ -522,8 +498,8 @@ public sealed class LevelEnemyFire
 
     private void DeliverPlayerHit(PlayerUnit player, ProjectileContact contact, EntityWorld world)
     {
-        // Message 10 is the pair gate of gTestEntityPairCollision (800620D8): a zero answer vetoes
-        // the contact before message 11 applies it (8002A5F4.c:299-301).
+        // The pair processors run message 10 (gProcessCellCollisionPairs.c:48-52) before the
+        // detailed collision dispatches message 11 (gTestEntityPairCollision.c:91-100).
         if (player.HandleMessage(10, world, contact) == 0) return;
         player.HandleMessage(11, world, contact);
         HitsDelivered++;

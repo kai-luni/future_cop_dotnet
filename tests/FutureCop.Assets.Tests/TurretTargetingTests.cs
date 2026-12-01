@@ -50,15 +50,21 @@ public sealed class TurretTargetingTests
 
     private static SpawnedCsacUnit SpawnEnemyTank(LevelScene scene, int id)
     {
-        string mission = LevelSceneRetirementTests.FindMission()!;
-        var record = MissionEntities.Parse(File.ReadAllBytes(mission)).First(r =>
+        var record = LoadTankRecord();
+        return SpawnTank(scene, record with { Id = id, Team = 2 });
+    }
+
+    private static EntityRecord LoadTankRecord() =>
+        MissionEntities.Parse(File.ReadAllBytes(LevelSceneRetirementTests.FindMission()!)).First(r =>
             r.Container == EntityContainer.Csac && r.Id == TankBaseRecord);
+
+    private static SpawnedCsacUnit SpawnTank(LevelScene scene, EntityRecord record)
+    {
         var spawner = scene.CsacSpawner!;
         // InitialCount 0 disables the slot's timer spawns, so exactly one tank of this record
         // exists: the one TrySpawn returns.
         var parameters = new CsacSpawnerParameters(RespawnDelayRaw: -60, MaxConcurrent: 1, InitialFlags: 0, InitialCount: 0);
-        return Assert.IsType<SpawnedCsacUnit>(spawner.TrySpawn(
-            spawner.Register(record with { Id = id, Team = 2 }, parameters)!, 1));
+        return Assert.IsType<SpawnedCsacUnit>(spawner.TrySpawn(spawner.Register(record, parameters)!, 1));
     }
 
     private static void Pin(SpawnedCsacUnit unit, int x, int y, int z)
@@ -76,46 +82,32 @@ public sealed class TurretTargetingTests
         unchecked((short)linked.Slot.Definition!.W02 - linked.Slot.AmmoGate20);
 
     [ConftFact]
-    public void OwnTurretFiringAtAnEnemyBesideTheWalkerLeavesThePlayerHealthUnchanged()
+    public void OwnTurretDirectShotHitsTheWalkerInItsLineOfFire()
     {
-        // The allowed ids cover the own turret plus a wave of enemy tanks (0x1900+), so the
-        // engagement lasts several kills while the walker stands at the muzzle.
-        var scene = CreateScene(Enumerable.Range(0x1900, 8).Append(OwnTurretRecord).ToArray());
+        var scene = CreateScene(OwnTurretRecord, 0x1900);
         var turret = SpawnTurret(scene, OwnTurretRecord);
         var linked = turret.LinkedTurret!;
-        int playerTeam = scene.Objectives!.Score.PlayerTeams[0];
-        Assert.Equal(playerTeam, turret.Team);
+        Assert.Equal(scene.Objectives!.Score.PlayerTeams[0], turret.Team);
 
-        int ex = turret.X + 0x8000, ez = turret.Z;
+        var enemy = SpawnEnemyTank(scene, 0x1900);
         var walker = scene.Walker!;
         var player = scene.PlayerUnit!;
         short start = player.Health;
-        var enemies = new List<SpawnedCsacUnit> { SpawnEnemyTank(scene, 0x1900) };
-        int nextId = 0x1901;
 
-        // The turret engages the parked enemy; the walker stands at its muzzle, on the line of
-        // fire. Every bolt the turret fires through AdvanceSoloFrame must pass over the walker
-        // without touching it (todo 108: the shot carries the turret's team word +0x18, and the
-        // projectile hit gates skip same-team entities, e.g. gStepProjectileMotion.c:182).
-        // A destroyed tank is replaced by the next one of the wave.
-        int fired = 0;
-        for (int frame = 0; frame < 3000 && fired < 8; frame++)
+        // Both CONFT turret teams use key 3 (type-2 direct shot). The shot's +0x24 lacks
+        // 0x40, so it can damage the player through message 11 (gHandlePlayerHitMessage.c:83).
+        // Put the walker in the path of a shot actually aimed at the enemy.
+        for (int frame = 0; frame < 3000 && player.Health == start; frame++)
         {
-            foreach (var enemy in enemies.Where(e => e.RuntimeId != 0))
-                Pin(enemy, ex, turret.Y, ez);
-            if (enemies.All(e => e.RuntimeId == 0) && nextId < 0x1908)
-            {
-                enemies.Clear();
-                enemies.Add(SpawnEnemyTank(scene, nextId++));
-            }
+            Pin(enemy, turret.X + 0x8000, turret.Y, turret.Z);
             var muzzle = linked.ReferenceVertex;
             (walker.X, walker.Y, walker.Z) = (muzzle.X + 0x400, muzzle.Y, muzzle.Z);
             Frame(scene);
-            fired = FiredCount(linked);
         }
-        Assert.True(fired >= 8, $"the own turret never fired at the parked enemy (fired={fired})");
-        Assert.Equal(start, player.Health);
-        Assert.Equal(0, scene.EnemyFire!.HitsDelivered);
+
+        Assert.True(FiredCount(linked) > 0, "the own turret never fired at the parked enemy");
+        Assert.Equal(start - 100, player.Health);
+        Assert.Equal(1, scene.EnemyFire!.HitsDelivered);
     }
 
     [ConftFact]
@@ -131,10 +123,8 @@ public sealed class TurretTargetingTests
         var player = scene.PlayerUnit!;
         short start = player.Health;
 
-        // The enemy turret's team word differs from the player's, so its bolts are not vetoed
-        // (the todo 108 gate must be side-specific): the shot reaches the player through the same
-        // AdvanceSoloFrame path. The turret holds its authored heading, so the walker is parked
-        // on that firing line, ahead of the muzzle.
+        // The opposing turret has the same shot flags. Park the walker on its authored
+        // firing line ahead of the muzzle and expect the same message-11 damage.
         for (int frame = 0; frame < 2500 && player.Health == start; frame++)
         {
             var muzzle = linked.ReferenceVertex;
@@ -146,6 +136,37 @@ public sealed class TurretTargetingTests
 
         Assert.True(player.Health < start,
             $"no enemy turret shot reached the player (health={player.Health}, start={start})");
+    }
+
+    [ConftFact]
+    public void OwnArmyTankDirectShotUsesTheSamePlayerContactRule()
+    {
+        const int enemyId = 0x1900;
+        var scene = CreateScene(TankBaseRecord, enemyId);
+        var shooter = SpawnTank(scene, LoadTankRecord());
+        var enemy = SpawnEnemyTank(scene, enemyId);
+        Assert.Equal(scene.Objectives!.Score.PlayerTeams[0], shooter.Team);
+        Assert.NotEqual(shooter.Team, enemy.Team);
+        var slot = Assert.IsType<AttackSlot>(shooter.AttackSlot);
+        short ammo = slot.AmmoGate20;
+
+        var walker = scene.Walker!;
+        var player = scene.PlayerUnit!;
+        short start = player.Health;
+        int x = walker.X - 0x400, y = walker.Y, z = walker.Z;
+        for (int frame = 0; frame < 3000 && player.Health == start; frame++)
+        {
+            Pin(shooter, x, y, z);
+            shooter.DirX = 0x10000;
+            shooter.DirZ = 0;
+            Pin(enemy, x + 0x8000, y, z);
+            (walker.X, walker.Y, walker.Z) = (x + 0x400, y, z);
+            Frame(scene);
+        }
+
+        Assert.True(slot.AmmoGate20 < ammo, "the friendly tank never fired at the parked enemy");
+        Assert.Equal(start - 50, player.Health);
+        Assert.Equal(1, scene.EnemyFire!.HitsDelivered);
     }
 
     [ConftFact]
@@ -174,13 +195,8 @@ public sealed class TurretTargetingTests
         Assert.True(enemy.Health < 0, "the enemy was not destroyed by the turret's bolts");
         Assert.True((enemy.Flags & LiveEntity.RetiredFlag) != 0);
 
-        // Let the retirement settle and the target invalidation land (func_8004D958.c:59 id clear
-        // trips the cached pair 80060238.c:236-238 and the candidate scan 8004E80C.c:115).
-        for (int frame = 0; frame < 8; frame++)
-        {
-            Pin(enemy, ex, turret.Y, ez);
-            Frame(scene);
-        }
+        // The id cleared at retirement invalidates the slot pair on its next step
+        // (gStepAttackScheduler.c:236-238). Count every subsequent frame.
         int firedAfterKill = FiredCount(linked);
 
         // Phase 2: with the target destroyed, the turret must fall silent in the same engagement.
