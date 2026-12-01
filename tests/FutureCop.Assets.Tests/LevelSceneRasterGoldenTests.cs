@@ -137,10 +137,10 @@ public class LevelSceneRasterGoldenTests
     [ConftTheory]
     [InlineData(0, "CONFT.MIS",
         "F4739454351EBE74C559CECC88884C15B689243261B0D94A915BC4B0B8CCE44A",
-        "36A0739A4059C1BC9D8A89E013075760E7410C8C44F18745FCD08AA7A651B568")]
+        "0BC2A5EA1767957DB7E4528ED23B4E3FEB645CF26F76A2F8BD53B56CA8820D18")]
     [InlineData(3, "OVMP.MIS",
         "3BEA86CE03C1647E58FE0D5CA9758527D1A39342BDD33584548B97A62FA7B067",
-        "5EB1CF2243F01201F1A6C701AF1AE6DB959D40CFDF4563D8EA4EF2DB26FB50CD")]
+        "7665BA1DC072B1AA4577143E8DDDF9FF93D03007B72745AADAC6CC12D5AC1E72")]
     public void LevelSceneRgbMatchesBaselineSha256AcrossDeterministicPlay(
         int zone, string expectedMission, string expectedFrame0Hash, string expectedFrameNHash)
     {
@@ -164,10 +164,10 @@ public class LevelSceneRasterGoldenTests
     [ConftTheory]
     [InlineData(0, "CONFT.MIS",
         "F4739454351EBE74C559CECC88884C15B689243261B0D94A915BC4B0B8CCE44A",
-        "87EC0F98D424884E254C696C284B426209CEDE967C5876C41ED13AB0CD075FDD")]
+        "8667E05AC0C59520FB019EEE81D5FFB1106700EE4F8CC5C8B54CB252B4ADB2C2")]
     [InlineData(3, "OVMP.MIS",
         "3BEA86CE03C1647E58FE0D5CA9758527D1A39342BDD33584548B97A62FA7B067",
-        "8C978CE9990BB8AD0F553BB80559CC074CDA1DB2F48F6F5817D742509742A330")]
+        "0410021BBDFEAD50C41328F5210456C56E4C982D03E34C14DD44A06CD92E074C")]
     public void WithoutTextureAnimationsTheSameReplayReproducesTheIntegrationDigests(
         int zone, string expectedMission, string expectedFrame0Hash, string expectedFrameNHash)
     {
@@ -189,10 +189,10 @@ public class LevelSceneRasterGoldenTests
     [ConftTheory]
     [InlineData(0, "CONFT.MIS",
         "52B29872CC95AA27A3E51A38FEEC91B333CF0CF921ABCFE5241569614B065342",
-        "55D34A798E43EAD2CFD251EA77BB83A0A0C1C0C2F7CA6971FA5E99012194A1D1")]
+        "33B88BAF4EE6F10557337143EBB0F10ACC80255CB97F3A1112212EC04DAEDC02")]
     [InlineData(3, "OVMP.MIS",
         "0F27FE1D8D70AE6BAC3E48BFB7DC2837495F8E9F6EFD90AFDE25F8656EFF36E6",
-        "64192D154029B3453AD7FAA3C23AE1B54D675CCECE3985668D5BE47F7216DED9")]
+        "A351CDE712699682902282A6165370808E0F4F1697795B214E1F62D6FD5A20A4")]
     public void WithoutTheSemiBlendTheSameReplayReproducesThePreBlendDigests(
         int zone, string expectedMission, string expectedFrame0Hash, string expectedFrameNHash)
     {
@@ -211,13 +211,19 @@ public class LevelSceneRasterGoldenTests
 
     /// <summary>
     /// With neither todo-50 pass drawn, CONFT reproduces PR #27, or the pre-flipbook baseline
-    /// with animations also disabled. The separate blend check keeps the pre-blend hashes pinned.
+    /// with animations also disabled. Cact 12's load action makes the Cfun turret timers fire on
+    /// their retail ticks (<c>gCreateModuleAssetFromHeader.c:77-83</c>), so frame 120 now holds
+    /// the spawned turrets and the two pinned hashes differ by the semi-blend pass.
     /// </summary>
     [ConftTheory]
-    [InlineData(false, "F70E4B76CBB9313167ADE4C62A0912480B5491E4E4A29B046510A2848C72FAC0")]
-    [InlineData(true, "6C5FCBD47A22AF627B7B5F0729E34BECAA6D1200D11F58117439D4612DB5DF14")]
+    [InlineData(false,
+        "395E190C7BA0908C75A544082940E6F1D82E529C3910EBBBF0BFEAD4D1F43CDA",
+        "E953E3153FB978FC23516ADCBA1A74710144237A76A797F37822183C828851B9")]
+    [InlineData(true,
+        "2A09F6454C096688C33CBC4D593EC03E0E30DCD35E02B6D2755027929C74554C",
+        "15DD1241270A7A7200527633CF6DF2EBCD3AE0F2708A427728EA684E4EAB6FC8")]
     public void WithoutTheScenePropsAndTerrainSignsTheConftFrameIsThePreTodo50Frame(
-        bool freezeFlipbooks, string expectedFrameNHash)
+        bool freezeFlipbooks, string expectedFrameNHash, string expectedBlendOnFrameNHash)
     {
         var (flow, level) = OpenLevel(0, "CONFT.MIS");
         Assert.Equal(89, level.ObjectRegistry.SceneProps.Count);
@@ -241,11 +247,11 @@ public class LevelSceneRasterGoldenTests
         level.Render(flow.Camera);
         Assert.Equal(expectedFrameNHash, Sha256Hex(level.Rgb));
 
-        // With both passes hidden, the blend changes no pixel at frame 120, regardless of
-        // whether the flipbooks advanced.
+        // At frame 120 the Cfun T27/T28/T29 spawns are on screen (16 turrets at the default
+        // camera), so the semi-blend pass now changes pixels; both hashes are pinned exactly.
         level.SemiBlendDisabled = false;
         level.Render(flow.Camera);
-        Assert.Equal(expectedFrameNHash, Sha256Hex(level.Rgb));
+        Assert.Equal(expectedBlendOnFrameNHash, Sha256Hex(level.Rgb));
     }
 
     [ConftTheory]

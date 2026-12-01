@@ -82,9 +82,13 @@ public class EntityScriptScoringTests
 
         // CONFT pool 0x4A2: 99 15 9F 15 9E 19 00 (80069D68.c:178-186,243-257) - session[25]++,
         // session[31]++, session[30]--. The P2 score word (+0x68) is not touched by it.
-        Assert.Equal(1, score.Score[0]);
+        // The kill credit is +1 on top of the 10 that Cfun T26 stored into session[25] (S[25], the P1
+        // score word) when it fired once within its 250-tick period: Cact 12's load action zeroed
+        // countdown 4 (CONFT.MIS+0x181FB9, `80 84 1f`; gCreateModuleAssetFromHeader.c:77-83), so T26's
+        // trigger `84 12 80 21` passed and its action `8a 99 1d` (tEXT+0x2A7) wrote GameSession[25] = 10.
+        Assert.Equal(11, score.Score[0]);
         Assert.Equal(3, score.Total[1]);
-        Assert.Equal(1, session[RpnsVmState.SessionScoreP1]);
+        Assert.Equal(11, session[RpnsVmState.SessionScoreP1]);
         Assert.Equal(1, session[31]);
         Assert.Equal(0, session[RpnsVmState.SessionHelisP2]);
         // Fixed expectation: +0x68 is the second score word the in-game HUD draws

@@ -637,22 +637,31 @@ public class LevelSceneMapZoneTargetTests
         for (int i = 0; i < 300; i++) hoverScene.AdvanceSkyCaptain(RetailClock.TicksPerFrame);
         Assert.Same(Assert.Single(hoverScene.PlayerTargets), hoverScene.MapZoneTargetOf(hoverPad));
         Assert.Equal(0, hoverScene.PurchasePads.VmState.ScriptVars[11]);
-        Assert.Equal(5, hoverScene.ScoreSession(new HudSession()).Score0);
+        // Retail: Cact 12's load action zeroes countdown 4 (CONFT.MIS+0x181FB9, `80 84 1f`;
+        // gCreateModuleAssetFromHeader.c:77-83), so Cfun T26 (count=1, rawPeriod=50 -> period 250,
+        // trigger `84 12 80 21` = Countdowns[4]/5 == 0) fires once within the first 250 ticks and its
+        // action `8a 99 1d ...` (tEXT+0x2A7) stores 10 into GameSession[25] = S[25], the P1 score word
+        // that SyncToMatchScore copies into Score[0]. 300 frames = 1500 ticks > 250, so the retail
+        // score here is 10, not the 5 the test seeded.
+        Assert.Equal(10, hoverScene.ScoreSession(new HudSession()).Score0);
 
-        // Switching the same walker to Form 0 buys immediately on the cached production target.
+        // Switching the same walker to Form 0 buys immediately on the cached production target:
+        // one tank spends 1 of the retail 10 (T26's S[25] store, see above), leaving 9.
         hoverWalker.Form = 0;
         hoverScene.AdvanceSkyCaptain(RetailClock.TicksPerFrame);
         Assert.Equal(1, hoverScene.PurchasePads.VmState.ScriptVars[11]);
-        Assert.Equal(4, hoverScene.ScoreSession(new HudSession()).Score0);
+        Assert.Equal(9, hoverScene.ScoreSession(new HudSession()).Score0);
 
-        // Walker arm (exact Opus zone-107 probe): 5 score -> 5 queued tanks, 1 drained by T18 -> var11 == 4, score == 0.
+        // Walker arm (exact Opus zone-107 probe): retail queues 15 tanks here - the seeded 5 score
+        // buys 5 before Cfun T26 fires (remaining 95 in this retail RNG seed), then T26's store of
+        // 10 into S[25] buys 10 more - and T18 drains 1, so var11 == 14, score == 0.
         var walkScene = new LevelScene(path) { EnableCsacSpawner = true };
         walkScene.EnableObjectives();
         var pad = walkScene.PurchasePads!.FindPad(107)!;
         walkScene.AttachWalker(new MechBody { X = pad.WorldX, Y = pad.WorldY, Z = pad.WorldZ, Form = 0 });
         walkScene.Objectives!.Score.Score[0] = 5;
         for (int i = 0; i < 300; i++) walkScene.AdvanceSkyCaptain(RetailClock.TicksPerFrame);
-        Assert.Equal(4, walkScene.PurchasePads.VmState.ScriptVars[11]);
+        Assert.Equal(14, walkScene.PurchasePads.VmState.ScriptVars[11]);
         Assert.Equal(0, walkScene.ScoreSession(new HudSession()).Score0);
     }
 
