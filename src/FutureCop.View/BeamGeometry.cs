@@ -345,69 +345,144 @@ public sealed record DomePatchMesh(
         return faces;
     }
 
-    /// <summary>
-    /// gHandleDomeMeshEffect.c:69-72: the flags word the handler passes to gBuildDomePatchMesh
-    /// (0x100, flags) from the object's +0x98, which gSpawnDomeMeshEffect.c:136 copies from the
-    /// record payload +0x52, and the object's +0x1A (record payload +0x1A).
-    /// </summary>
-    public static int MeshFlags(SpawnTableRecord record)
+    /// <summary>gHandleDomeMeshEffect.c:74-80: no mesh unless flags98 bit 0x40 is set.</summary>
+    internal static DomePatchMesh? FromEffectRecord(SpawnTableRecord record)
     {
-        ArgumentNullException.ThrowIfNull(record);
         var p = record.Payload;
-        int flags98 = p.Length >= 0x54 ? BinaryPrimitives.ReadUInt16LittleEndian(p.AsSpan(0x52)) : 0;
-        int flags1A = p.Length >= 0x1C ? BinaryPrimitives.ReadUInt16LittleEndian(p.AsSpan(0x1A)) : 0;
+        int flags98 = BinaryPrimitives.ReadUInt16LittleEndian(p.AsSpan(0x52));
+        if ((flags98 & 0x40) == 0) return null;
+        int flags1A = BinaryPrimitives.ReadUInt16LittleEndian(p.AsSpan(0x32));
         int flags = (flags98 & 0x100) != 0 ? 0x12 : 2;
         if ((flags98 & 0x80) != 0) flags |= 1;
         if ((flags1A & 0x104) != 0) flags |= 8;
-        return flags;
+        return Build(0x100, flags);
     }
+}
 
-    /// <summary>
-    /// The record's lifetime tick: gSpawnDomeMeshEffect.c:137 seeds the object's countdown +0x86
-    /// with the record payload +0x48, and gHandleDomeMeshEffect.c:87 (message 6) frees the object
-    /// once that counter reaches 0.
-    /// </summary>
-    public static int RecordLifetimeTicks(SpawnTableRecord record)
+/// <summary>Live kind-0x5C state initialized by gSpawnDomeMeshEffect and stepped by gTickEffectNodes.</summary>
+internal sealed class DomeMuzzleEffect
+{
+    private readonly byte[] _colours;
+    private readonly short _fade;
+    private readonly short _limit;
+    private short _growth, _damping, _yaw, _pitch;
+    private readonly short _yawRate, _pitchRate;
+    private int _animationFrame, _animationTimer = 20;
+
+    internal DomeMuzzleEffect(SpawnTableRecord record, DomePatchMesh? mesh, int x, int y, int z)
     {
-        ArgumentNullException.ThrowIfNull(record);
-        return record.Payload.Length >= 0x4A
-            ? BinaryPrimitives.ReadUInt16LittleEndian(record.Payload.AsSpan(0x48))
-            : 0;
-    }
-
-    /// <summary>True when the effect has passed the record's tick (gHandleDomeMeshEffect.c:87).</summary>
-    public static bool IsExpired(SpawnTableRecord record, int ageTicks) =>
-        ageTicks >= RecordLifetimeTicks(record);
-
-    /// <summary>
-    /// The drawn size of the patch at <paramref name="ageTicks"/>: gTickEffectNodes.c:98/124-128
-    /// grows the object's +0x12 counter (seeded from the record +0x4C) by the rate +0x34 per frame
-    /// until the limit +0x38, and gDrawAttachedModelList passes that counter as the model size.
-    /// One port render is one 60 Hz frame (<see cref="RetailClock.TicksPerFrame"/> retail ticks).
-    /// </summary>
-    public static int DrawSize(SpawnTableRecord record, int ageTicks)
-    {
-        ArgumentNullException.ThrowIfNull(record);
+        Mesh = mesh;
+        (X, Y, Z) = (x, y, z);
         var p = record.Payload;
-        int init = p.Length >= 0x4E ? BinaryPrimitives.ReadInt16LittleEndian(p.AsSpan(0x4C)) : 0;
-        int rate = p.Length >= 0x36 ? BinaryPrimitives.ReadInt16LittleEndian(p.AsSpan(0x34)) : 0;
-        int limit = p.Length >= 0x3A ? BinaryPrimitives.ReadInt16LittleEndian(p.AsSpan(0x38)) : 0;
-        int frames = ageTicks / RetailClock.TicksPerFrame;
-        int size = init + rate * frames;
-        if (limit > init && size > limit) size = limit;
-        return size < 0 ? 0 : size;
+        short S16(int offset) => BinaryPrimitives.ReadInt16LittleEndian(p.AsSpan(offset));
+        _growth = S16(0x34);
+        _damping = S16(0x36);
+        _limit = S16(0x38);
+        Thickness = S16(0x3A);
+        _yaw = S16(0x3C);
+        _pitch = S16(0x3E);
+        Sectors = Math.Max(8, S16(0x40) / 8 * 8) / 8;
+        _colours = p.AsSpan(0x42, 6).ToArray();
+        int rawFade = S16(0x48);
+        // gInitDomeEffectFadeRate.c:55-74; +0x48 is not a countdown.
+        _fade = rawFade < 0x10 ? (short)0 :
+            (short)(((0x80000000u / (uint)(rawFade * 80 * 30) >> 4) * _colours.Max()) >> 4);
+        Size = S16(0x4C);
+        _yawRate = S16(0x4E);
+        _pitchRate = S16(0x50);
+        Flags = (ushort)S16(0x52);
     }
 
-    /// <summary>
-    /// The base colour of the shaded draw: gDrawAttachedModelList passes the object's +0x89..+0x8B,
-    /// which gSpawnDomeMeshEffect.c:139-141 copies from the record payload +0x42..+0x44.
-    /// </summary>
-    public static uint FaceColour(SpawnTableRecord record)
+    internal int X { get; }
+    internal int Y { get; }
+    internal int Z { get; }
+    internal DomePatchMesh? Mesh { get; }
+    internal int Flags { get; }
+    internal int Sectors { get; }
+    internal short Thickness { get; }
+    internal short Size { get; private set; }
+    internal Gte.Mat? Rotation { get; private set; }
+    internal int TextureU => _animationFrame * 0x20;
+    internal uint InnerColour => (uint)(_colours[0] | (_colours[1] << 8) | (_colours[2] << 16));
+    internal uint OuterColour => (uint)(_colours[3] | (_colours[4] << 8) | (_colours[5] << 16));
+
+    // gTickEffectNodes.c:106-148. Equality with the fade amount reaches zero without
+    // setting the underflow mask; the next positive fade step sets the retirement bit.
+    internal bool Advance(int dt)
     {
-        ArgumentNullException.ThrowIfNull(record);
-        var p = record.Payload;
-        if (p.Length < 0x45) return 0x808080;
-        return ((uint)p[0x42] << 16) | ((uint)p[0x43] << 8) | p[0x44];
+        bool fadedOut = false;
+        if ((Flags & 1) == 0 && _fade != 0)
+        {
+            int amount = (_fade * dt) >> 8;
+            fadedOut = true;
+            for (int i = 0; i < _colours.Length; i++)
+            {
+                fadedOut &= _colours[i] < amount;
+                _colours[i] = (byte)Math.Max(0, _colours[i] - amount);
+            }
+        }
+        _animationTimer = (short)(_animationTimer - dt);
+        if (_animationTimer <= 0)
+        {
+            _animationFrame = (_animationFrame + 1 - _animationTimer / 20) % 5;
+            _animationTimer = 20 + _animationTimer % 20;
+        }
+
+        Size = (short)(Size + ((_growth * dt) >> 8));
+        if (_yawRate != 0 || _pitchRate != 0)
+        {
+            _yaw = (short)((_yaw + (short)((dt * _yawRate) >> 8)) % 4096);
+            _pitch = (short)((_pitch + (short)((dt * _pitchRate) >> 8)) % 4096);
+            Rotation = ScriptRender.Rotation(_yaw, 1024 - _pitch, 0);
+        }
+        if (_damping > 0)
+        {
+            _growth = (short)(_growth - ((_damping * dt) >> 7));
+            if (_growth < 4096)
+            {
+                _growth = 4096;
+                _damping = 0;
+            }
+        }
+        return !fadedOut && Size < _limit;
+    }
+
+    // D_8009B214: swap X/Z in bit 2; negate X/Z in bits 0/1.
+    private static readonly byte[] Mirror = { 0, 1, 4, 5, 3, 7, 2, 6 };
+
+    internal IEnumerable<(Vertex A, Vertex B, Vertex C, Vertex D)> RingQuads()
+    {
+        int angle = 0, step = 0x200 / Sectors;
+        int count = (Flags & 0x200) != 0 ? Sectors >> 1 : Sectors;
+        int octants = (Flags & 0x400) != 0 ? 2 : 8;
+        int bands = (Flags & 0x10) != 0 ? 2 : 1;
+        for (int sector = 0; sector < count; sector++)
+        {
+            int next = sector == Sectors - 1 ? 0x200 : angle + step;
+            var (sinA, cosA) = RetailAngles.SinCos(angle);
+            var (sinB, cosB) = RetailAngles.SinCos(next);
+            for (int octant = 0; octant < octants; octant++)
+            {
+                int mirror = Mirror[octant];
+                Vertex Point(int radius, int sin, int cos)
+                {
+                    int x = (radius * (sin >> 4)) >> 12, z = (radius * (cos >> 4)) >> 12;
+                    if ((mirror & 4) != 0) (x, z) = (z, x);
+                    return new Vertex((short)((mirror & 1) == 0 ? x : -x), 0,
+                        (short)((mirror & 2) == 0 ? z : -z));
+                }
+                int mid = (short)(Size + Thickness);
+                yield return (Point(Size, sinA, cosA), Point(mid, sinA, cosA),
+                    Point(Size, sinB, cosB), Point(mid, sinB, cosB));
+                if (bands == 2)
+                {
+                    int outer = (short)(mid + Thickness);
+                    yield return (Point(outer, sinB, cosB), Point(mid, sinB, cosB),
+                        Point(outer, sinA, cosA), Point(mid, sinA, cosA));
+                }
+            }
+            angle = next;
+        }
     }
 }
 
