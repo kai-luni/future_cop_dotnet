@@ -38,7 +38,8 @@ offsets rather than the literal offset alone.
 
 - The current lob path omits the launch-position height adjustment in
   `gSpawnLobShot.c:110-113`; identify the corresponding owner model field and prove its value
-  before implementing it. The current minimum-distance assertion is not established by the C.
+  before implementing it. The unsupported minimum-distance assertion was removed; replace it with
+  C-backed launch height, apex and impact checks once the field and retail trajectory are established.
 - Verify the retail descriptor words and damage along the production path against the C, and run
   the complete retail suite. The current impact-only blast differs from the per-frame message-6
   behavior documented in `LevelWeapons.AdvanceKind15`.
