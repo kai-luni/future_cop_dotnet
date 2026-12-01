@@ -212,18 +212,18 @@ public class WeaponPickupRespawnTests
         int step = 3000;
         int elapsed = 0;
         // gApplyPlayerResupply pays only on the timer expiring, so standing on the item mid-cooldown
-        // never heals. The Sky Captain's slots fire at the player (todo 113), so this pins the
-        // no-heal direction per frame instead of an exact armour value.
-        int armour = scene.PlayerUnit!.Health;
+        // never heals. The armour is pinned exactly in both directions at every step: at this head no
+        // Sky Captain slot (todo 113) reaches the walker inside this window, so each step must still
+        // read the 1000 set above. A heal would raise it, an unplanned hit would drop it to the
+        // 25-damage value 975 - both have to be pinned here deliberately instead of passing.
+        const int armour = 1000;
         while (elapsed + step <= wait103)
         {
             scene.AdvanceSkyCaptain(step);
             elapsed += step;
             scene.AdvanceWalker(1, 0, AnalogPad.Digital);
             scene.Render(camera);
-            Assert.True(scene.PlayerUnit!.Health <= armour,
-                $"the pickup healed the player mid-cooldown: {armour} -> {scene.PlayerUnit.Health}.");
-            armour = scene.PlayerUnit.Health;
+            Assert.Equal(armour, scene.PlayerUnit!.Health);
             Assert.Equal(9, pickups.RemainingCount);
             Assert.Equal(9, scene.DrawnPickupPlacements.Count);
             Assert.Equal(0, scene.SpawnedUnitPrimitives);
