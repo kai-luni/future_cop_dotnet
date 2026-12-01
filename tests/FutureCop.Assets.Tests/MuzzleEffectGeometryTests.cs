@@ -7,28 +7,7 @@ using Xunit;
 
 namespace FutureCop.Assets.Tests;
 
-/// <summary>
-/// Board todos 103 (enemy dome/patch muzzle mesh) and 109 (player machine-gun muzzle) against
-/// <c>golden/dome-patch-mesh.vectors</>, emitted from the unchanged decomp units of the PS1
-/// reference, plus rendered-frame proof from the live CONFT scene with retail assets.
-///
-/// Todo 103 retail chain: the fire tail of gFireEntityWeapon (8005F6E8.c:431-441) calls
-/// gSpawnTypeAtOwner(owner, s2-&gt;unk1B = 0xDC, arg2, row 0, 0); gSpawnObjectFromTable
-/// (gSpawnObjectFromTable.c:321-323, kind 0x5C) dispatches to gSpawnDomeMeshEffect
-/// (func_8006EB80), whose handler gHandleDomeMeshEffect (func_8006E814, message 0) builds the
-/// patch with gBuildDomePatchMesh(0x100, flags) - vertices gGenDomePatchVertices.c
-/// (func_8006C4C4 over gSinCos func_8001846C), faces gBuildDomeFaceIndices.c (func_8006C768) -
-/// and whose draw pass gDrawAttachedModelList (func_8006E988) renders through gDrawShadedModel
-/// (func_8006CB58). The lifetime tick is the record payload +0x48 seeded into the object's
-/// countdown +0x86 (gSpawnDomeMeshEffect.c:137), freed by message 6 (gHandleDomeMeshEffect.c:87).
-///
-/// Todo 109 retail chain: the player machine gun is boot slot 1, registry id 0x10 (tACT 0x44,
-/// action 0x03, model 44), fired through gWeaponFireDispatch (func_8006ACB0); its fire-record
-/// effect column is def + 0x1B = 0x4F, spawned by the tail gSpawnTypeAtOwner(result, def[0x1B],
-/// 0, 1, 0) (gWeaponFireDispatch.c:287-297) at row 1, where CONFT installs a kind-0x57 record:
-/// gCreateEmitterObject (func_800762B0, gSpawnObjectFromTable.c:331-333) builds the particle pool,
-/// gRunPolygonPass (func_80075A84) steps it, and gDrawRibbonList (func_80074104) draws the strip.
-/// </summary>
+/// <summary>Retail CONFT muzzle records and live rendered frames for todos 103 and 109.</summary>
 public sealed class MuzzleEffectGeometryTests
 {
     private static string Mission() => LevelSceneRetirementTests.FindMission()
@@ -38,15 +17,14 @@ public sealed class MuzzleEffectGeometryTests
         Path.Combine(AppContext.BaseDirectory, "golden", "dome-patch-mesh.vectors");
 
     private sealed record GoldenVectors(
-        int[] Header, List<int[]> Vertices, List<int[]> Faces, int Lifetime);
+        int[] Header, List<int[]> Vertices, List<int[]> Faces);
 
-    /// <summary>Parses the HEADER/V/F/LIFETIME records of golden/dome-patch-mesh.vectors.</summary>
+    /// <summary>Parses the HEADER/V/F records of golden/dome-patch-mesh.vectors.</summary>
     private static GoldenVectors LoadVectors()
     {
         int[]? header = null;
         var vertices = new List<int[]>();
         var faces = new List<int[]>();
-        int lifetime = 0;
         foreach (var raw in File.ReadAllLines(VectorPath()))
         {
             var line = raw.Trim();
@@ -61,39 +39,27 @@ public sealed class MuzzleEffectGeometryTests
                 case "HEADER": header = nums; break;
                 case "V": vertices.Add(nums); break;
                 case "F": faces.Add(nums); break;
-                case "LIFETIME": lifetime = nums[0]; break;
             }
         }
         Assert.NotNull(header);
-        return new GoldenVectors(header!, vertices, faces, lifetime);
+        return new GoldenVectors(header!, vertices, faces);
     }
 
-    private static int CountColour(byte[] rgb, byte r, byte g, byte b)
-    {
-        int count = 0;
-        for (int i = 0; i + 2 < rgb.Length; i += 3)
-            if (rgb[i] == r && rgb[i + 1] == g && rgb[i + 2] == b) count++;
-        return count;
-    }
-
-    /// <summary>
-    /// Todo 103: the shipped CONFT turret muzzle record (D_800A7040 row 0, column 0xDC, kind 0x5C)
-    /// drives the ported gBuildDomePatchMesh; the generated patch geometry - step/count/rows/
-    /// stride/cols/width/height/vertex_count/face_count/flags/mesh_width header, every vertex and
-    /// every 5-byte face - must equal the retail vectors exactly. Removing the mesh build (or any
-    /// of its units) fails this test.
-    /// </summary>
     [ConftFact]
-    public void ConftTurretMuzzleRecordBuildsTheRetailDomePatchMesh()
+    public void ConftTurretMuzzleAllocatesAPatchOnlyWhenTheMeshBitIsSet()
     {
-        var bytes = File.ReadAllBytes(Mission());
-        var record = EnemySpawnTable.ResolveRecord(bytes, 0, 0xDC);
-        Assert.NotNull(record);
-        Assert.Equal(SpawnTableEntry.KindDomeMeshEffect, record!.Kind);
+        var record = EnemySpawnTable.ResolveRecord(File.ReadAllBytes(Mission()), 0, 0xDC)!;
+        Assert.Equal(0x5C, record.Kind);
+        Assert.Null(DomePatchMesh.FromEffectRecord(record));
 
+        // The original builder vector applies to the flagged branch only; CONFT takes the ring.
+        byte[] meshSource = (byte[])record.Payload.Clone();
+        meshSource[0x52] |= 0x40;
+        var flagged = record with { Payload = meshSource };
+        Assert.Equal(0x0A, Assert.IsType<DomePatchMesh>(DomePatchMesh.FromEffectRecord(flagged)).Flags);
+        meshSource[0x32] &= unchecked((byte)~0x04); // Match the builder-only fixture flags.
+        var mesh = Assert.IsType<DomePatchMesh>(DomePatchMesh.FromEffectRecord(flagged));
         var golden = LoadVectors();
-        var mesh = DomePatchMesh.Build(0x100, DomePatchMesh.MeshFlags(record));
-
         // HEADER <step> <count> <rows> <stride> <cols> <width> <height> <vertex_count>
         //        <face_count> <flags> <mesh_width>
         var h = golden.Header;
@@ -129,22 +95,32 @@ public sealed class MuzzleEffectGeometryTests
         }
     }
 
-    /// <summary>
-    /// Todo 103: the effect disappears at the record's tick (payload +0x48 = 0x4CC, seeded into
-    /// the object countdown +0x86 by gSpawnDomeMeshEffect.c:137 and freed by message 6 of
-    /// gHandleDomeMeshEffect.c:87). Advancing one tick past it must expire the draw decision.
-    /// </summary>
     [ConftFact]
-    public void ConftTurretMuzzleEffectExpiresOneTickPastTheRecordTick()
+    public void DomeMuzzleFadesBothColoursAndRetiresOnlyAfterTheLastChannelUnderflows()
     {
-        var bytes = File.ReadAllBytes(Mission());
-        var record = EnemySpawnTable.ResolveRecord(bytes, 0, 0xDC);
-        Assert.NotNull(record);
-        int tick = DomePatchMesh.RecordLifetimeTicks(record!);
-        Assert.Equal(LoadVectors().Lifetime, tick);
-        Assert.Equal(0x4CC, tick);
-        Assert.False(DomePatchMesh.IsExpired(record!, tick - 1));
-        Assert.True(DomePatchMesh.IsExpired(record!, tick));
+        var record = EnemySpawnTable.ResolveRecord(File.ReadAllBytes(Mission()), 0, 0xDC)!;
+        byte[] fadeSource = (byte[])record.Payload.Clone();
+        // Keep the shipped fade and colours, but raise the size cap to isolate fading.
+        System.Buffers.Binary.BinaryPrimitives.WriteInt16LittleEndian(fadeSource.AsSpan(0x38), short.MaxValue);
+        fadeSource[0x47] = fadeSource[0x42]; // Both triplets contain the peak.
+        var effect = new DomeMuzzleEffect(record with { Payload = fadeSource }, null, 0, 0, 0);
+        int durationSource = System.Buffers.Binary.BinaryPrimitives.ReadInt16LittleEndian(fadeSource.AsSpan(0x48));
+        int rate = (int)(((0x80000000u / (uint)(durationSource * 2400) >> 4) * fadeSource[0x42]) >> 4);
+        const int dt = 8;
+        int amount = (rate * dt) >> 8;
+        Assert.True(amount > 0);
+        for (int frames = 1; frames <= fadeSource[0x42] / amount; frames++)
+        {
+            Assert.True(effect.Advance(dt));
+            int RgbAt(int offset) =>
+                Math.Max(0, fadeSource[offset] - frames * amount)
+                | (Math.Max(0, fadeSource[offset + 1] - frames * amount) << 8)
+                | (Math.Max(0, fadeSource[offset + 2] - frames * amount) << 16);
+            Assert.Equal((uint)RgbAt(0x42), effect.InnerColour);
+            Assert.Equal((uint)RgbAt(0x45), effect.OuterColour);
+        }
+        Assert.Equal(0u, effect.InnerColour | effect.OuterColour);
+        Assert.False(effect.Advance(dt));
     }
 
     private static void AdvanceOneSoloFrame(LevelScene scene) =>
@@ -181,67 +157,58 @@ public sealed class MuzzleEffectGeometryTests
         return -1;
     }
 
-    /// <summary>
-    /// Todo 103 rendered-frame proof: in a live CONFT scene with the turret's muzzle effect spawned,
-    /// the muzzle is drawn as the retail dome patch - all 8 mesh faces of gBuildDomePatchMesh
-    /// projected at the barrel end, leaving a filled blob of the record's colour (payload
-    /// +0x42..+0x44 = 0x60,0x40,0x10) in the raster, not the 3-line flat cross. The blob disappears
-    /// again once the scene-side age passes the record's tick (0x4CC).
-    /// </summary>
     [ConftFact]
-    public void ConftTurretMuzzleRendersTheDomePatchPixelsInTheLiveScene()
+    public void ConftTurretMuzzleRendersAnAdditiveRingThenRetiresOnSimulationTicks()
     {
         var scene = SpawnTurretScene(out var unit);
-        var fire = scene.EnemyFire!;
         Assert.True(RunUntilShot(scene, unit) >= 0, "the linked turret never fired");
-        var effect = Assert.Single(fire.MuzzleEffects.Where(e => e.Column == 0xDC));
+        var effect = Assert.Single(scene.EnemyFire!.MuzzleEffects.Where(e => e.Column == 0xDC));
         Assert.Equal(SpawnTableEntry.KindDomeMeshEffect, effect.EffectKind);
+        var record = EnemySpawnTable.ResolveRecord(File.ReadAllBytes(Mission()), 0, 0xDC)!;
+        Assert.Equal(0x0004, System.Buffers.Binary.BinaryPrimitives.ReadUInt16LittleEndian(record.Payload.AsSpan(0x52)));
 
-        // Render from many yaws; keep the frame with the most muzzle primitives.
-        int bestPrims = 0;
-        byte[] bestFrame = Array.Empty<byte>();
-        for (int yaw = 0; yaw < 360; yaw += 15)
+        // gFinishLevelLoad.c:91-103 installs the 2x2 gray additive page used by gDrawFlatRing.
+        var liveVram = scene.Vram.Copy();
+        int maxPixels = 0;
+        var bestCamera = new LevelCamera();
+        for (int yaw = 0; yaw < 360; yaw += 30)
         {
-            scene.Render(new LevelCamera(yaw, 20.0, 0x900));
-            if (scene.EnemyMuzzleEffectLines > bestPrims)
-            {
-                bestPrims = scene.EnemyMuzzleEffectLines;
-                bestFrame = (byte[])scene.Rgb.Clone();
-            }
+            var camera = new LevelCamera(yaw, 35.0, 0x900);
+            int pixels = GreyPagePixels(camera);
+            if (pixels <= maxPixels) continue;
+            maxPixels = pixels;
+            bestCamera = camera;
         }
-        // The full patch: 2 pole triangles + 6 quads = 8 faces (the flat cross would be 3 lines).
-        Assert.Equal(8, bestPrims);
-        int domePixels = CountColour(bestFrame, 0x60, 0x40, 0x10);
-        Assert.True(domePixels > 40,
-            $"the dome patch covered only {domePixels} pixels of the record colour in the frame");
+        Assert.True(maxPixels > 4, "The turret fire frame did not use the flat ring's additive texture.");
+        scene.Render(bestCamera);
+        byte[] first = (byte[])scene.Rgb.Clone();
+        scene.Render(bestCamera);
+        Assert.Equal(first, scene.Rgb); // Drawing the same frame cannot age it.
 
-        // Age the scene-side effect past the record's tick: the dome object counts down once per
-        // 60 Hz frame (gHandleDomeMeshEffect message 6) and one Render is one such frame of
-        // TicksPerFrame retail ticks. Park every target far outside weapon range and retire the
-        // turret first, so the fire tail (8005F6E8.c:431-441) spawns no further effects while the
-        // countdown runs - the tracked dome must be gone from the raster after
-        // tick / TicksPerFrame frames.
-        int tick = DomePatchMesh.RecordLifetimeTicks(
-            EnemySpawnTable.ResolveRecord(File.ReadAllBytes(Mission()), 0, 0xDC)!);
-        unit.Flags |= LiveEntity.RetiredFlag;   // stop the turret from spawning further effects
-        var walker = scene.Walker!;
-        walker.X += 0x400000; walker.Z += 0x400000;
-        var drone = scene.SkyCaptain!.Drone!;
-        drone.Body.Pos[0] = drone.Body.DC[0] = drone.Drone.Pos[0] = unit.X + 0x400000;
-        drone.Body.Pos[2] = drone.Body.DC[2] = drone.Drone.Pos[2] = unit.Z + 0x400000;
-        int guard = 0;
-        int maxFrames = tick / RetailClock.TicksPerFrame + 40;
-        while (guard++ < maxFrames)
+        unit.Flags |= LiveEntity.RetiredFlag;
+        int ReadWord(int offset) =>
+            System.Buffers.Binary.BinaryPrimitives.ReadInt16LittleEndian(record.Payload.AsSpan(offset));
+        int size = ReadWord(0x4C), limit = ReadWord(0x38);
+        int growth = (ReadWord(0x34) * RetailClock.LocomotionTicks) >> 8;
+        while (size + growth < limit)
         {
             AdvanceOneSoloFrame(scene);
-            scene.Render(new LevelCamera(0, 20.0, 0x900));
-            if (scene.EnemyMuzzleEffectLines == 0) break;
+            size += growth;
         }
-        scene.Render(new LevelCamera(0, 20.0, 0x900));
-        Assert.Equal(0, scene.EnemyMuzzleEffectLines);
-        int remaining = CountColour(scene.Rgb, 0x60, 0x40, 0x10);
-        Assert.True(remaining < domePixels,
-            $"the dome blob did not disappear: {remaining} of {domePixels} record-colour pixels remain");
+        Assert.True(GreyPagePixels(bestCamera) > 4, "The ring retired before reaching its size limit.");
+        AdvanceOneSoloFrame(scene);
+        Assert.Equal(0, GreyPagePixels(bestCamera));
+
+        int GreyPagePixels(LevelCamera camera)
+        {
+            scene.Render(camera);
+            byte[] visible = (byte[])scene.Rgb.Clone();
+            scene.Vram.LoadRect(0x380, 0x100, 2, 2, new byte[8]);
+            scene.Render(camera);
+            int count = ChangedPixels(visible, scene.Rgb);
+            liveVram.CopyTo(scene.Vram);
+            return count;
+        }
     }
 
     [ConftFact]

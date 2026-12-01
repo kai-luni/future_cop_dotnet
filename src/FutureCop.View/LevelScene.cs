@@ -1356,8 +1356,7 @@ public sealed partial class LevelScene
     /// <summary>
     /// Primitives the last <see cref="Render"/> drew for the live enemy muzzle effects
     /// (<see cref="LevelEnemyFire.MuzzleEffects"/>, the gSpawnTypeAtOwner spawns of 8005F6E8.c:431-441):
-    /// dome-patch faces for kind-0x5C records (gBuildDomePatchMesh via gHandleDomeMeshEffect) plus
-    /// the fallback marker lines of records that carry no mesh.
+    /// flat rings or flagged dome patches for kind-0x5C records, and marker lines for other kinds.
     /// </summary>
     public int EnemyMuzzleEffectLines { get; private set; }
 
@@ -1783,6 +1782,7 @@ public sealed partial class LevelScene
         bool zeroSubstepSoloFrame = soloFrameDelta.HasValue && steps == 0;
         int legacyDelta = RetailClock.TicksPerFrame * frames;
         int frameDelta = soloFrameDelta ?? legacyDelta;
+        int fireTicks = 0;
         if (!zeroSubstepSoloFrame)
         {
             // Shots still move and expire during the respawn countdown; the contact gate
@@ -1793,10 +1793,13 @@ public sealed partial class LevelScene
                 _enemyFire.Sync(_csacSpawner?.SpawnedUnits ?? Array.Empty<SpawnedCsacUnit>(),
                     _walker.X, _walker.Y, _walker.Z, _playerTeam);
                 _enemyFire.Tick(ticks, playerUnit, fireTarget, _entities);
+                fireTicks = ticks;
             }
             _weapons?.AdvanceShots(frames);
             for (int f = 0; f < frames; f++) _weapons?.AdvanceBeams(stepEmitters: false);
         }
+
+        AdvanceEnemyMuzzleEffects(frameDelta, fireTicks);
 
         // The port scans the pickup field here in place of the frame's collision-grid contacts
         // (gRunSoloSessionFrame:192 -> gTestEntityPairCollision:99-100). The retail box test is
@@ -2103,6 +2106,8 @@ public sealed partial class LevelScene
         }
         Map = LevelMap.FromMisFile(misPath);
         _textures = TextureBank.FromMisFile(misPath);
+        // gFinishLevelLoad.c:91-103 uploads this STP gray texel for additive primitives.
+        _textures.Vram.LoadRect(0x380, 0x100, 2, 2, new byte[] { 0x10, 0xC2, 0x10, 0xC2, 0x10, 0xC2, 0x10, 0xC2 });
         _textureAnimations = new TextureAnimationSet(_file.Models);
         // D_800A8EA4 = gTexpageBaseTable[9] = the packed word of Cbmp slot 9 (80063C5C.c:144).
         var hudPage = _textures.Resources.FirstOrDefault(r => r.Id == HudTexpageResourceId);
@@ -2523,6 +2528,7 @@ public sealed partial class LevelScene
         // retail sorts into an ordering table whose bucket mapping is not ported; both keys are SZ3
         // averages. An unstable sort reorders coplanar terrain packets whenever the mech is added.
         int emitterQuads = QueueWeaponRibbonEmitters(view, ref drawOrder);
+        int enemyMuzzlePrimitives = QueueEnemyMuzzleEffects(view, ref drawOrder);
         _drawQueue.Sort(DrawOrder);
         foreach (var item in _drawQueue)
         {
@@ -2538,10 +2544,9 @@ public sealed partial class LevelScene
         // The retirement effects of a dead player (func_80058C3C, gRetirePlayerUnit.c:97) sit on top
         // like the weapon effect markers.
         DeathEffectLines = DrawPlayerDeathEffects(view);
-        // Enemy bolt line primitives and muzzle effects (gSpawnTypeAtOwner, 8005F6E8.c:431-441)
-        // sit on top like the beams.
+        // Enemy bolt lines and the unported muzzle kinds retain their overlay markers.
         EnemyShotLines = DrawEnemyShotLines(view);
-        EnemyMuzzleEffectLines = DrawEnemyMuzzleEffects(view);
+        EnemyMuzzleEffectLines = enemyMuzzlePrimitives + DrawEnemyMuzzleMarkers(view);
         // Sky Captain marker (basis axes at the body), on top like the beams so it is always visible.
         var markers = _skyCaptain?.MarkerSegments();
         for (int m = 0; markers is not null && m < markers.Count; m++)
