@@ -41,5 +41,3 @@ happened for 900 frames.
   with a second body registered in the scene and fails if the partner feed is cut.
   It does not prove “with two players active” through the production split-screen
   frame; that part of the first acceptance line still requires todo `100`.
-- Full retail VSTest acceptance remains for the integrator; the sandbox cannot bind
-  the test-platform loopback socket.
