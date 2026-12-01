@@ -143,6 +143,13 @@ public sealed class LevelWeapons
     public int MuzzleSide { get; private set; }
 
     /// <summary>
+    /// Arm muzzle of the last shot, before the kind-7 launch lift of gSpawnLobShot.c:110. The shot's
+    /// own start position is this point with <see cref="LaunchLift"/> added to Y for the lob
+    /// actions 4 and 0x14.
+    /// </summary>
+    public (int X, int Y, int Z) LastMuzzle { get; private set; }
+
+    /// <summary>
     /// Slow-motion divisor of the projectile clock: a shot advances <c>TicksPerFrame / factor</c>
     /// retail ticks per 60 Hz frame (<see cref="Shot.AdvanceRetailTime"/>). Path, speed and leash stay
     /// retail; only the wall-clock time of the flight is stretched. This is a viewer value, not a
@@ -328,12 +335,15 @@ public sealed class LevelWeapons
         // func_8006ACB0:123-133: the arm record follows the parity of the counter, before the decrement.
         MuzzleSide = counter & 1;
         var muzzle = Muzzle(body, parts, MuzzleSide);
+        LastMuzzle = muzzle;
         Recoil.Trigger(slot, MuzzleSide); // gWeaponFireDispatch.c:137-139, before dispatch.
         Shot? shot = null;
         switch (action)
         {
             case 5:
             case 9:
+            case 4:
+            case 0x14:
                 if (_models.TryGetValue(half.ModelId, out var kind15Model))
                     shot = SpawnKind15(body, half, kind15Model, muzzle, target);
                 break;
@@ -361,15 +371,13 @@ public sealed class LevelWeapons
             case 0x12:
             case 0x13:
             case 0x15:
-            case 4:
-            case 0x14:
                 if (_models.TryGetValue(half.ModelId, out var model))
                 {
-                    // The lock supplies the arm pose here. Existing direct and lob movers
-                    // retain their trajectory rules until their target/lead state is ported.
-                    // Substituting a straight ray to the gun center bypasses those rules and
-                    // causes the slot-1 projectile to miss the linked turret base.
-                    var direction = action is 4 or 0x14 ? LobDirection(half, muzzle) : Facing(body);
+                    // The lock supplies the arm pose here. Existing direct movers retain their
+                    // trajectory rules until their target/lead state is ported. Substituting a
+                    // straight ray to the gun center bypasses those rules and causes the slot-1
+                    // projectile to miss the linked turret base.
+                    var direction = Facing(body);
                     shot = new Shot(half, model, muzzle.X, muzzle.Y, muzzle.Z, 1.0, 0.0,
                         direction: direction, positionDivisor: 1);
                     Shots.Add(shot);
@@ -463,10 +471,38 @@ public sealed class LevelWeapons
     private Shot SpawnKind15(MechBody body, ShotDefinition half, Model model,
         (int X, int Y, int Z) muzzle, CollisionCoord? target)
     {
-        // gSpawnStaticProjectile.c:114-164; gWeaponFireDispatch.c:240-244 and
-        // gSpawnJitterProjectile.c:158-190. These words belong to kind 15, not the direct mover.
-        bool lob = half.Action == 9;
+        // gWeaponFireDispatch.c:248-253 routes actions 4/0x14 to gSpawnLobShot (func_8005E9E4),
+        // which queues a kind-7 entity (handler D_80036E6C = func_80036E6C at gSpawnLobShot.c:69,
+        // args.kind = 7 at :91);
+        // actions 5/9 spawn kind-0xF entities (gWeaponFireDispatch.c:256-258 and :241-246 ->
+        // gSpawnStaticProjectile / gSpawnJitterProjectile, handler D_80037708). Both lob
+        // families solve the launch vector with gSolveLobVector(def + 0x12 << 4, out, pos,
+        // target, def + 0x16 << 4) - gSpawnLobShot.c:97-98,:113 and gWeaponFireDispatch.c:242-243 -
+        // and run the descent rate def + 0x16 << 4 (gSpawnLobShot.c:98 stamps sub.unk0C, which the
+        // spawn queue lays at template + 0x34 - gSpawnQueuedEntity.c:58 hands the request's args
+        // block to the handler as the template - read into unkAC at gInitLinkedProjectile.c:133 and
+        // applied at gStepBurstProjectileMotion.c:136-138; the kind-0xF jitter spawner sets the
+        // same word directly, gSpawnJitterProjectile.c:163 args.unk34). def + 0x18 is the kind-0xF
+        // lifetime word only (gSpawnStaticProjectile.c:139 and gSpawnJitterProjectile.c:174-175 ->
+        // args.unk40 -> gInitKind15Projectile.c:130 unkC4, counted down at
+        // gStepProjectileMotion.c:267-268); the kind-7 spawner never reads it - gSpawnLobShot.c:92
+        // stamps args.unk18 = 0x28 - and the shot stops on the map ray or past the 0x58000 leash
+        // from the firer (gHandleProjectileMsg.c:158-160).
+        bool lob = half.Action is 9 or 4 or 0x14;
+        bool lobShot = half.Action is 4 or 0x14;
         var origin = new[] { muzzle.X, muzzle.Y, muzzle.Z };
+        // gSpawnLobShot.c:110: pos->y += (*p)->unk34->unk14 << 4, applied in place before the
+        // position is copied into the request (:111) and before the solver runs (:113). The dispatch
+        // hands the spawner the record's first resource slot (config + 0x44,
+        // gWeaponFireDispatch.c:250), *p is the object it points at - the shot's model, the same
+        // word chain the renderer walks - and model + 0x34 is the frame table
+        // (struct Model { ... struct ModelFrames *frames; }, gInitModelInstance.c:17-22) whose
+        // +0x14 is frames[0].radius (gInitModelInstance.c:4-15), read as the instance radius with
+        // `lh +0x14 << 4` by func_80013AF0 (gInitModelInstance.c:83). The lift is therefore the shot
+        // model's frame-0 collision radius in world units, the same word
+        // CollisionCoord.FromFrameBounds maps. Only this spawner lifts;
+        // gSpawnJitterProjectile.c:177 copies the position unchanged.
+        if (lobShot) origin[1] += LaunchLift(model);
         int[] velocity = lob ? LobMotion.Solve(half.SpeedWord << 4, origin,
             target is { } point ? new[] { point.X, point.Y, point.Z }
                 : new[] { muzzle.X + body.AxisX, muzzle.Y + body.AxisY, muzzle.Z + body.AxisZ },
@@ -475,10 +511,15 @@ public sealed class LevelWeapons
         if (!lob) direction[2] = 0x10000; // gInitKind15Projectile.c:150-156.
         else MechMath.Normalize(direction);
 
-        int lifetime = ReadHalfWord(half, 0x18);
-        if (lob) lifetime += lifetime * (int)(Random() & 0x1F) / 64;
-        var shot = new Shot(half, model, muzzle.X, muzzle.Y, muzzle.Z, direction: direction, positionDivisor: 1);
-        _kind15.Add(shot, new Kind15Motion(velocity, lob ? half.ArcWord << 4 : 0x10000, lifetime));
+        // Kind-0xF only: def + 0x18 is the lifetime word (see above); the kind-7 lob shot carries
+        // no lifetime and lives until impact or the 0x58000 leash.
+        int lifetime = lobShot ? int.MaxValue : ReadHalfWord(half, 0x18);
+        // Only the jitter spawner randomises the word (gSpawnJitterProjectile.c:174-175,
+        // args.unk40 = v + v * (rand & 0x1F) / 64).
+        if (half.Action == 9) lifetime += lifetime * (int)(Random() & 0x1F) / 64;
+        var shot = new Shot(half, model, origin[0], origin[1], origin[2], direction: direction, positionDivisor: 1);
+        _kind15.Add(shot, new Kind15Motion(velocity, lob ? half.ArcWord << 4 : 0x10000, lifetime,
+            lobShot ? new[] { body.X, body.Y, body.Z } : null));
         Shots.Add(shot);
         return shot;
     }
@@ -486,18 +527,39 @@ public sealed class LevelWeapons
     private short ReadHalfWord(ShotDefinition definition, int offset) =>
         BinaryPrimitives.ReadInt16LittleEndian(_file.Bytes.AsSpan(definition.RecordOffset + 4 + definition.Half * 0x20 + offset));
 
+    /// <summary>
+    /// The launch-height word of gSpawnLobShot.c:110: the projectile model's frame-0 collision
+    /// radius in world units. <c>(*p)-&gt;unk34-&gt;unk14</c> is the model's frame table
+    /// (<c>struct Model { ... struct ModelFrames *frames; }</c>, gInitModelInstance.c:17-22) and the
+    /// s16 at +0x14 is <c>frames[0].radius</c> of <c>struct ModelFrame</c> (gInitModelInstance.c:4-15:
+    /// header 0x10 plus <c>u16 unk00, s16 unk02, s16 radius</c>). That is exactly the word
+    /// gInitModelInstance.c:83 shifts into the instance radius
+    /// (<c>instance-&gt;radius = model-&gt;frames-&gt;frames[0].radius &lt;&lt; 4</c>, the same
+    /// <c>lh +0x14 &lt;&lt; 4</c> of func_80013AF0), so the <c>&lt;&lt; 4</c> of
+    /// gSpawnLobShot.c:110 lands in the same world units. The port keeps the frame records from
+    /// frames + 8, which puts that word at <see cref="Model.FrameBounds"/>[0][6] - the same mapping
+    /// <see cref="CollisionCoord.FromFrameBounds"/> uses for every instance radius
+    /// (EntityLifecycle.cs:37-50, asm func_80013AF0 at 0x80013B08). A model without a 3DBB record
+    /// carries no radius and lifts by zero, like the null-model branch of func_80013AF0.
+    /// </summary>
+    internal static int LaunchLift(Model model) =>
+        model.FrameBounds is { Count: > 0 } bounds && bounds[0].Length >= 7 ? bounds[0][6] << 4 : 0;
+
     private sealed class Kind15Motion
     {
         internal readonly int[] Velocity;
         internal int Gravity;
         internal int Remaining;
         internal bool Stop;
+        /// <summary>Launch-side home of a kind-7 lob shot for the 0x58000 leash, else null.</summary>
+        internal readonly int[]? LeashHome;
 
-        internal Kind15Motion(int[] velocity, int gravity, int remaining)
+        internal Kind15Motion(int[] velocity, int gravity, int remaining, int[]? leashHome)
         {
             Velocity = velocity;
             Gravity = gravity;
             Remaining = remaining;
+            LeashHome = leashHome;
         }
     }
 
@@ -508,7 +570,25 @@ public sealed class LevelWeapons
         if (_kind15.TryGetValue(shot, out var motion)) motion.Stop = true;
     }
 
-    /// <summary>gStepProjectileMotion.c:209-287 and gHandleProjectileMessage.c:67-92.</summary>
+    /// <summary>
+    /// gStepProjectileMotion.c:208-268 and gHandleProjectileMessage.c:62-98 for the kind-0xF
+    /// halves (ground clamp/bounce :219-246, gravity with the zero clamp :242-245, swept ray
+    /// :247-261 that snaps to the hit point :259, lifetime countdown :267-268; message-4 blast
+    /// :89-93), and the kind-7 lob shot's mover gStepBurstProjectileMotion.c:121-178, which has
+    /// <em>no</em> ground clamp and no descent clamp (gravity :136-138), steps <c>arg1 * 218</c>
+    /// (:143) and stops on a ray that also tests floor tiles (:144, flag 1 where the kind-0xF
+    /// ray :257 passes 0) without snapping to the hit point (:144-149 keeps the position).
+    /// The kind-7 shot's blast is message 6 (gHandleProjectileMsg.c:185-187) running
+    /// gUpdateLinkedDamageSource (func_80036AB4), which with a positive radius word calls
+    /// gApplyRadialContactDamage(position, +0x1A, +0xB0, +0xC0) (gUpdateLinkedDamageSource.c:62-64)
+    /// - +0x1A = def + 0x0C (gSpawnLobShot.c:93 args.unk1A -> gInitLinkedProjectile.c:132) and
+    /// +0xB0 = def + 0x0E &lt;&lt; 4 (gSpawnLobShot.c:97 sub.unk10 at template + 0x38 ->
+    /// gInitLinkedProjectile.c:134). Retail
+    /// broadcasts message 6 to every active entity each frame (gBroadcastEntityMessage.c:41-54),
+    /// so the C re-runs that blast along the whole flight; the port concentrates the same blast
+    /// (same words, same falloff) at the retirement point. The kind-7 shot also retires past the
+    /// 0x58000 planar leash from the firer (gHandleProjectileMsg.c:158-160, func_8001A750).
+    /// </summary>
     internal void AdvanceKind15(int delta)
     {
         if (delta <= 0 || _kind15.Count == 0) return;
@@ -523,25 +603,50 @@ public sealed class LevelWeapons
             var velocity = motion.Velocity;
             var old = new Vec3(shot.X, shot.Y, shot.Z);
             var position = shot.Position;
-            int ground = BeamGroundMap is { } map
-                ? LevelGround.Height(map, old.X, old.Y, old.Z, out _) : int.MinValue;
-            if (ground >= old.Y)
+            // LeashHome is set exactly for the kind-7 lob shot, whose mover is
+            // gStepBurstProjectileMotion.c; the kind-0xF halves run gStepProjectileMotion.c.
+            bool lobShot = motion.LeashHome is not null;
+            // gHandleProjectileMsg.c:185-187 sends every message 6 to gUpdateLinkedDamageSource,
+            // which with a positive radius word (+0xB0 = def + 0x0E << 4) runs the radial blast at
+            // the entity's *current* position and returns (gUpdateLinkedDamageSource.c:62-64).
+            // Retail broadcasts message 6 once per frame (gRunSoloSessionFrame.c:180) before the
+            // world tick that moves the entity (gRunSoloSessionFrame.c:183), so a kind-7 shot
+            // blasts on every frame of its flight, starting on the frame after the spawn, at the
+            // position it still holds from the previous step. gApplyRadialContactDamage
+            // (func_800410BC) itself has no contact/landing gate: the walk is over the live object
+            // list with the falloff radius only. There is no single blast at the retirement point.
+            if (lobShot && shot.Definition.DamageWord > 0 && BeamHitWorld is { } blastWorld)
+                RadialContactDamage.Apply(blastWorld, new[] { shot.X, shot.Y, shot.Z },
+                    shot.Definition.ObjWord00, shot.Definition.DamageWord << 4, BeamSourceWord,
+                    BeamAttacker);
+            if (!lobShot)
             {
-                position[1] = ground;
-                if (Math.Abs(velocity[0]) < 0x1800 && Math.Abs(velocity[1]) < 0x1800 &&
-                    Math.Abs(velocity[2]) < 0x1800)
-                    motion.Stop = true;
+                int ground = BeamGroundMap is { } map
+                    ? LevelGround.Height(map, old.X, old.Y, old.Z, out _) : int.MinValue;
+                if (ground >= old.Y)
+                {
+                    position[1] = ground;
+                    if (Math.Abs(velocity[0]) < 0x1800 && Math.Abs(velocity[1]) < 0x1800 &&
+                        Math.Abs(velocity[2]) < 0x1800)
+                        motion.Stop = true;
+                    else
+                    {
+                        velocity[0] = velocity[0] * 7 / 8;
+                        velocity[1] = -(velocity[1] * 5 / 8);
+                        velocity[2] = velocity[2] * 7 / 8;
+                    }
+                }
                 else
                 {
-                    velocity[0] = velocity[0] * 7 / 8;
-                    velocity[1] = -(velocity[1] * 5 / 8);
-                    velocity[2] = velocity[2] * 7 / 8;
+                    int bias = motion.Gravity * delta / 300;
+                    velocity[1] = velocity[1] > 0 && velocity[1] < bias ? 0 : velocity[1] - bias;
                 }
             }
             else
             {
-                int bias = motion.Gravity * delta / 300;
-                velocity[1] = velocity[1] > 0 && velocity[1] < bias ? 0 : velocity[1] - bias;
+                // gStepBurstProjectileMotion.c:136-138: unkA0.y = oldA4 - (unkAC * arg1) / 300,
+                // with no zero clamp (the clamp of gStepProjectileMotion.c:244 is kind-0xF only).
+                velocity[1] -= motion.Gravity * delta / 300;
             }
 
             if (!motion.Stop)
@@ -549,21 +654,44 @@ public sealed class LevelWeapons
                 var beforeStep = new Vec3(shot.X, shot.Y, shot.Z);
                 for (int i = 0; i < 3; i++)
                     position[i] += MechMath.Fmul(velocity[i], delta * 218);
+                // The kind-7 ray tests floor tiles (gStepBurstProjectileMotion.c:144 passes 1
+                // where gStepProjectileMotion.c:257 passes 0) and keeps the pre-step position on
+                // a hit (:144-149); only the kind-0xF hit snaps to the hit point (:259).
                 if (BeamGroundMap is { } groundMap &&
                     MechCollision.Ray(groundMap, beforeStep, new Vec3(shot.X, shot.Y, shot.Z),
-                        floors: false, callerS1: 0).Hit is { } hit)
+                        floors: lobShot, callerS1: 0).Hit is { } hit)
                 {
-                    position[0] = hit.X;
-                    position[1] = hit.Y;
-                    position[2] = hit.Z;
+                    if (!lobShot)
+                    {
+                        position[0] = hit.X;
+                        position[1] = hit.Y;
+                        position[2] = hit.Z;
+                    }
+                    else
+                    {
+                        // gStepBurstProjectileMotion.c:144-149: on a hit the position word is
+                        // never written, so the lob shot keeps its pre-step position.
+                        position[0] = beforeStep.X;
+                        position[1] = beforeStep.Y;
+                        position[2] = beforeStep.Z;
+                    }
                     motion.Stop = true;
                 }
                 velocity.CopyTo(shot.Direction, 0);
                 MechMath.Normalize(shot.Direction);
             }
+            // gHandleProjectileMsg.c:158-160: retire the kind-7 shot once it is more than 0x58000
+            // (planar, func_8001A750) from the firer's position at spawn.
+            if (motion.LeashHome is { } home &&
+                EnemyMath.ApproxDistanceXz(new[] { shot.X, shot.Y, shot.Z }, home) > 0x58000)
+                motion.Stop = true;
             motion.Remaining -= delta;
             if (!motion.Stop && motion.Remaining > 0) continue;
-            if (BeamHitWorld is { } world)
+            // The kind-0xF message-4 blast of gHandleProjectileMessage.c:89-90 runs once when the
+            // shot retires. The kind-7 half has no message-4 blast: its blast is the message-6 one
+            // already applied for this frame above, and retail sweeps the entity in the frame that
+            // stops it, so the final blast lands on the pre-step position exactly once.
+            if (!lobShot && BeamHitWorld is { } world)
                 RadialContactDamage.Apply(world, position, shot.Definition.ObjWord00,
                     shot.Definition.DamageWord << 4, BeamSourceWord, BeamAttacker);
             Shots.Remove(shot);
@@ -597,6 +725,7 @@ public sealed class LevelWeapons
         // (b + 0x178, side 0); the other beam types pick by the s7 parity of the counter.
         int beamSide = half.Action == 0x0B ? 0 : MuzzleSide;
         var muzzle = Muzzle(body, parts, beamSide);
+        LastMuzzle = muzzle;
         var direction = new[] { body.AxisX, body.AxisY, body.AxisZ };
         // func_8006B23C:340-342 uses the raw owner axis and the signed s16 definition word.
         int reach = half.ArcWord;
@@ -610,22 +739,6 @@ public sealed class LevelWeapons
         LastShot = $"slot {slot} {record.Name}, {beam.Name} from side {MuzzleSide} at " +
                    $"{muzzle.X},{muzzle.Y},{muzzle.Z}, reach {reach}, ammo {counter - 1}";
         return 1;
-    }
-
-    /// <summary>
-    /// func_8006ACB0:245-250 with func_8005E624: actions 4 and 0x14 fire a lobbed shot. The aim point
-    /// is the muzzle pushed out along the facing axis by the arc distance, and the solved vector is
-    /// the launch velocity of the parabola.
-    /// </summary>
-    /// <param name="half">The firing half of the weapon record.</param>
-    /// <param name="muzzle">Muzzle position in position units.</param>
-    private static int[] LobDirection(ShotDefinition half, (int X, int Y, int Z) muzzle)
-    {
-        // def + 0x16 is the arc word; the launch angle word def + 0x12 scales the magnitude.
-        int reach = half.ArcWord << 4;
-        var src = new[] { muzzle.X, muzzle.Y, muzzle.Z };
-        var dst = new[] { muzzle.X, muzzle.Y, muzzle.Z + reach };
-        return LobMotion.Solve(half.ObjWord12, src, dst, half.ArcWord << 4);
     }
 
     /// <summary>
