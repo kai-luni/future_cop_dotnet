@@ -238,6 +238,15 @@ public sealed class SkyCaptainSystem
     public Func<int, Model?>? ModelSource { get; set; }
 
     /// <summary>
+    /// gSpawnEntitySlotTypes(entity-&gt;unk20, entity, arg2, (+0x19 &gt;&gt; 3) &amp; 0x1E, mode)
+    /// (func_8003B898) for the drone body - the ground-impact call 800324E0.c:261. LevelScene
+    /// wires this to <see cref="MapObjectRegistry.SpawnEntitySlotTypes(byte, MapOccupancySubject, int, int, int)"/>
+    /// with the Captain's occupancy subject, the same registry the retire footprints use
+    /// (8002A810.c:128-133); null leaves the call a no-op in headless tests.
+    /// </summary>
+    public Func<int, HoverEnemy, int, int, int, int>? OnSpawnEntitySlotTypes { get; set; }
+
+    /// <summary>
     /// Spawns the Sky Captain from the first type-0x25 record, a Cact before a Csac (the Cact is
     /// built at load time by func_8004D6D4; a Csac only registers a spawner, func_80060E74).
     /// </summary>
@@ -846,7 +855,19 @@ public sealed class SkyCaptainSystem
             attack.Set(target?.Target);
             self.Aq6 = attack.Mode;
             // func_80033608's null path parks the slot but leaves +0xB8 intact.
-            if (target is not null) self.B8Ref = unit;
+            if (target is not null)
+            {
+                self.B8Ref = unit;
+                if (targetChanged)
+                {
+                    // The same call also writes the owner's own +0xB8/+0xBC
+                    // (gSetDroneAttackTarget.c:83,87), which is the body slot at +0xA0:
+                    // +0x18/+0x1C, so the hover-stepped descriptor is aimed at the same
+                    // entity as the two AI slots (+0x50/+0x78).
+                    _d.BodySlot.Target18 = target.Enemy;
+                    _d.BodySlot.Target18Value = attack.CachedValue;
+                }
+            }
             ApplyAttackMirror(_d.Slot0, attack.First, target, modeChanged, targetChanged);
             ApplyAttackMirror(_d.Slot1, attack.Second, target, modeChanged, targetChanged);
         }
@@ -913,6 +934,12 @@ public sealed class SkyCaptainSystem
                 Mode16 = o.Type,
                 State1C = o.F1C,
                 FlagWord24 = o.Flags24,
+                // obj+0x14/+0x18 come from the spawn record (8002A5F4.c:116-118): the id the
+                // fire tail saves into the shot request (gSpawnDirectShot.c:73,102) and the
+                // team byte the class-4 filter of the search compares (8004E80C.c:130-132).
+                Word14 = (ushort)(_sys.Record?.Id ?? 0),
+                Team14 = (ushort)_sys.Team,
+                Type18 = (byte)_sys.Team,
                 PositionX = o.Pos[0], PositionY = o.Pos[1], PositionZ = o.Pos[2],
                 // Retail updates entity +0x5C via gGteTransformVerticesWide (800324E0.c:384) from
                 // the model vertex table; HoverEnemy has no model transform yet, so +0x50 is used
@@ -943,9 +970,23 @@ public sealed class SkyCaptainSystem
         public int SampleHeightBilinear(int[] pos) =>
             _sys.HeightGrid is { } grid ? grid.Sample(pos) : _ground(pos);
         public int GetGroundHeight(int[] pos) => _ground(pos);
-        public HoverEnemyHit? FindTargetEntity(HoverEnemy o) => null;   // type 0x25 never searches (800324E0.c:167)
+        /// <summary>
+        /// The hover tick guards its own func_8004E80C search with <c>type != 0x25</c>
+        /// (800324E0.c:167), so a type-0x25 body never runs it and this stays null without
+        /// blocking anything: the +0xC8 word only steers the movement (800324E0.c:224-226).
+        /// The attack slots take their target from the func_80033608 mirror into +0xB8/+0xBC
+        /// (gSetDroneAttackTarget.c:83,87) or, without a cached target, from func_800600E8's
+        /// search over <see cref="SkyCaptainSystem.AttackEnv"/>.Entities (the D_800A8F90 view).
+        /// </summary>
+        public HoverEnemyHit? FindTargetEntity(HoverEnemy o) => null;
         public void StepAttackScheduler(HoverEnemy o, int dt) => StepSlot(_d.BodySlot, dt); // gUpdateHoverEnemy.c:371-373
-        public void SpawnEntitySlotTypes(int tableIndex, HoverEnemy o, int a2, int a3, int a4) { }
+
+        /// <summary>
+        /// func_8003B898 on the body block, e.g. the ground-impact call 800324E0.c:261:
+        /// gSpawnEntitySlotTypes(o-&gt;f20, o, 0, (o-&gt;f19 &gt;&gt; 3) &amp; 0x1E, 2).
+        /// </summary>
+        public void SpawnEntitySlotTypes(int tableIndex, HoverEnemy o, int a2, int a3, int a4) =>
+            _ = _sys.OnSpawnEntitySlotTypes?.Invoke(tableIndex, o, a2, a3, a4);
         public void FlagQuartileChange(HoverEnemy o) { }
         public int SessionWord13() => _sys.Difficulty;
         public int FrameTime() => _sys._frameTime;
