@@ -87,8 +87,8 @@ public static class LobMotion
         int s1 = unchecked(angle * SpeedScale);
         int t = MechMath.Fmul(scale, len);
         int q = unchecked(MechMath.Fmul(s1, s1) >> 1);
-        // A zero divisor makes the retail divu return 0xFFFFFFFF (MIPS divu-by-zero), which the
-        // MULU16 then turns into a saturated product. Kept explicit so the port never divides by zero.
+        // A zero divisor is a guarded `break 7` in retail (0x8005E6EC here); the port continues with
+        // the hardware LO value 0xFFFFFFFF (see Divu) instead of raising the trap.
         int d = MechMath.FmulU(t, Divu(0x80000000u, unchecked((uint)q)));
         int s0 = d / 2;
 
@@ -137,11 +137,27 @@ public static class LobMotion
         return new[] { vec[0], MechMath.Fmul(sin, s1), vec[1] };
     }
 
-    /// <summary>MIPS <c>divu</c>: division by zero yields 0xFFFFFFFF in LO.</summary>
+    /// <summary>
+    /// MIPS <c>divu</c> with the retail guard collapsed: a zero divisor yields 0xFFFFFFFF in LO.
+    /// </summary>
     /// <remarks>
-    /// 8005E624:118 divides <c>k / (u32)q</c> with <c>k = 0x80000000</c>. The port keeps that
-    /// dividend fixed and only varies the divisor, so the helper takes the divisor as a signed word
-    /// reinterpreted as unsigned - the C casts it to <c>u32</c> in exactly the same places.
+    /// <para>
+    /// 8005E624:114/121/127/136/142/170/177 divide <c>k / (u32)q</c> with <c>k = 0x80000000</c>. The
+    /// port keeps that dividend fixed and only varies the divisor, so the helper takes the divisor as
+    /// a signed word reinterpreted as unsigned - the C casts it to <c>u32</c> in exactly the same
+    /// places.
+    /// </para>
+    /// <para>
+    /// Retail guards all seven of those divisions with <c>bnez</c> + <c>break 7</c> (asm
+    /// 0x8005E6E0/0x8005E6EC, 0x8005E730/0x8005E73C, 0x8005E770/0x8005E77C, 0x8005E7B8/0x8005E7C4 and
+    /// 0x8005E7FC/0x8005E808 for the <c>q</c> and half-length sites, 0x8005E8AC/0x8005E8B8 and
+    /// 0x8005E8F8/0x8005E904 for the two <c>a0</c> rescales), so a zero divisor raises a break
+    /// exception instead of leaving a LO value behind. The 0xFFFFFFFF returned here is what the
+    /// hardware <c>divu</c> puts in LO for a zero divisor, i.e. a port-level continuation and not
+    /// retail behaviour: the shipped slot-3 record makes <c>s0</c> zero, whose zero <c>v2</c> reaches
+    /// the <c>break 7</c> at 0x8005E904. What retail does with that break is unresolved; see
+    /// <c>docs/todo/114-weapon3-grenade-range-and-damage.md</c>.
+    /// </para>
     /// </remarks>
     private static int Divu(uint value, uint divisor) =>
         divisor == 0 ? -1 : unchecked((int)(value / divisor));

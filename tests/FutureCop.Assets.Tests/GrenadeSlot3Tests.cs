@@ -121,6 +121,13 @@ public sealed class GrenadeSlot3Tests
         // gSolveLobVector(def + 0x12 << 4, pos, posB, def + 0x16 << 4) normalized: the solver starts
         // at the *lifted* position (:110 precedes :113) and aims at posB, which
         // gWeaponFireDispatch.c:146-150 built from the unlifted muzzle plus the owner axis.
+        //
+        // Port-level characterisation, not retail parity: with the shipped speed word 4096 (s1 =
+        // 0x12C0000) the reciprocal d = MULU16(0xC000, 0x80000000 / q) truncates to 1, so s0 = 0 and
+        // the a0 rescale divides by zero at 0x8005E8F8 - a `divu` that retail guards with `bnez` and
+        // `break 7` (0x8005E8FC / 0x8005E904). Divu's 0xFFFFFFFF there collapses the elevation to
+        // phi = 0, which is where this flat launch comes from. What retail does with that break is
+        // unresolved (docs/todo/114), so this pins the port's current behaviour only.
         Assert.True(kind15);
         var expected = LobMotion.Solve(half.SpeedWord << 4,
             new[] { shot.Muzzle.X, shot.Muzzle.Y, shot.Muzzle.Z },
