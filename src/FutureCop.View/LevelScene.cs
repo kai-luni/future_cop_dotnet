@@ -118,7 +118,8 @@ public sealed partial class LevelScene
         get
         {
             if (_enemyFire is null && _enemyFireEnabled)
-                _enemyFire = new LevelEnemyFire(_file.Bytes, Map, ArmyAttackWorld?.Table, () => ArmyAttackWorld)
+                _enemyFire = new LevelEnemyFire(_file.Bytes, Map, ArmyAttackWorld?.Table,
+                    () => ArmyAttackWorld, () => _skyCaptain?.AttackEnv)
                 {
                     // The fallback world's func_80047284 requests land on the same positional hook;
                     // with an army world present its own OnPlaySound (LevelSceneArmy) is the one used.
@@ -346,7 +347,51 @@ public sealed partial class LevelScene
         // Sky Captain (type 0x25): spawn before MatchScore so gSinglePlayerEntity's team and id
         // come from one source of truth (including DebugFallbackSpawn).
         _skyCaptain = new SkyCaptainSystem();
+        _skyCaptain.AttackEnv.Table = AttackDefinitionLoader.LoadFromMission(_file.Bytes);
         _skyCaptain.BindMap(Map);
+        // The Captain's own func_8005F6E8 fire path, wired like the army world's
+        // (EnableArmyAttackWorld): when one of its slots fires (80060238.c:285-286 ->
+        // 8005F6E8.c), the muzzle transform (:191), the shot spawns (:264, :339, :414-416),
+        // the target message (:335) and the fire sound (:452) must land somewhere real instead
+        // of throwing on the unmodelled runtime call. The requests stay recorded on AttackEnv
+        // (SkyCaptainShots and the LobShots / TracerBeams / TypeAtOwnerSpawns lists).
+        _skyCaptain.AttackEnv.Random = () => unchecked((uint)_skyCaptain.Random.Next());
+        _skyCaptain.AttackEnv.TransformPartVertex = (slot, actor) =>
+        {
+            // func_80017668 on the Captain's model instance (obj +0x28): the slot's +0x23 part
+            // index into the record model's part table, placed with the body basis (+0x2C).
+            var body = _skyCaptain.Drone?.Body;
+            int x = actor.PositionX, y = actor.PositionY, z = actor.PositionZ;
+            if (body is not null && _skyCaptain.ModelSource?.Invoke(_skyCaptain.ModelId) is { } model)
+            {
+                var basis = new int[9];
+                for (int r = 0; r < 3; r++)
+                    for (int c = 0; c < 3; c++)
+                        basis[r * 3 + c] = body.BasisRows[r][c];
+                return PointVertex(model, Math.Max(0, (int)body.F12C), slot.Part23,
+                    new Gte.Mat(basis, x, y, z), (x, y, z));
+            }
+            return (x, y, z);
+        };
+        _skyCaptain.AttackEnv.OnSpawnDirectShot = _ => 0;
+        _skyCaptain.AttackEnv.OnSpawnLobShot = (type, column) =>
+        {
+            _skyCaptain.AttackEnv.LobShots.Add((type, column));
+            return 0;
+        };
+        _skyCaptain.AttackEnv.OnSpawnTracerBeam = (_, _, _, _) => 1;
+        _skyCaptain.AttackEnv.OnTargetMessage = _ => { };
+        _skyCaptain.AttackEnv.OnPlaySound = PlayWorldSound;
+        // func_8003B898 for the drone body (800324E0.c:261): the impact slot-type spawn runs
+        // through the same registry the retire footprints use (8002A810.c:128-133).
+        _skyCaptain.OnSpawnEntitySlotTypes = (index, o, a2, mask, mode) =>
+            ObjectRegistry.SpawnEntitySlotTypes(unchecked((byte)index), new MapOccupancySubject
+            {
+                Id = _skyCaptain.Record?.Id ?? 0,
+                EntityType = SkyCaptainSystem.SkyCaptainType,
+                TableIndex = unchecked((byte)index),
+                Flags = o.Flags24,
+            }, a2, mask, mode);
         // The model table backs the body's collision coordinate (func_80013AF0 reads the frame bounds
         // of the instance at spawn), so it has to be wired before SpawnFromRecords creates the target.
         _skyCaptain.ModelSource = id => _modelsById.TryGetValue(id, out var m) ? m : null;
@@ -866,6 +911,15 @@ public sealed partial class LevelScene
     /// <summary>The 1P Precinct Assault Sky Captain, or null until the live level is enabled.</summary>
     public SkyCaptainSystem? SkyCaptain => _skyCaptain;
 
+    /// <summary>
+    /// Direct shots the Sky Captain's attack slots requested through func_8005E47C
+    /// (8005F6E8.c:414-416), in fire order - <see cref="ArmyShots"/> for the army world. The port
+    /// has no enemy projectile entity for the boss yet, so the requests stay recorded on
+    /// <see cref="SkyCaptainSystem.AttackEnv"/> like the army's.
+    /// </summary>
+    public IReadOnlyList<DirectSpawnArgs> SkyCaptainShots =>
+        _skyCaptain is null ? Array.Empty<DirectSpawnArgs>() : _skyCaptain.AttackEnv.DirectShots;
+
     /// <summary>The counters of the last simulated solo frame.</summary>
     public SoloFrameResult LastSoloFrame { get; private set; }
 
@@ -1156,6 +1210,7 @@ public sealed partial class LevelScene
         target.Radius = position.Radius;
         target.Busy = body.Form != 0;
         SyncArmyPlayerTarget(id, target);
+        SyncSkyCaptainPlayerTarget(id, target);
     }
 
     /// <summary>
