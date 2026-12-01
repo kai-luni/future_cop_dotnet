@@ -5,7 +5,9 @@ firing at an enemy can cost the player health, so the shot is credited to the wr
 
 ## Status
 
-IN_PROGRESS
+NOT_A_DEFECT — the original game lets a friendly turret's shot damage the player mech, so the port
+keeps that behaviour (decision 2026-12-01: stay close to the original for every todo). The invented
+turret-only veto was removed.
 
 ## Evidence
 
@@ -72,12 +74,14 @@ offsets (`addiu`/`lui`+`addu`) instead of the literal offset only.
 
 ## Open
 
-- The no-friendly-damage acceptance is not met. The port now lets an overlapping friendly
-  direct shot take the same message-11 path as an enemy shot, instead of assuming a team
-  rule in the bucket mask. The production-frame tests are
+- The first acceptance line is met: the negative is documented above with every address and search
+  form tried. The second and third lines are obsolete — they assume a rule the original does not have.
+- The port now lets an overlapping friendly direct shot take the same message-11 path as an enemy
+  shot. The production-frame tests are
   `OwnTurretDirectShotHitsTheWalkerInItsLineOfFire`,
   `EnemyTurretFiringAtTheWalkerStillDamagesThePlayer`, and
   `OwnArmyTankDirectShotUsesTheSamePlayerContactRule`. Restoring the turret-only veto
-  makes the first test fail after the turret fires.
-- This is a static retail trace, not a PS1 playtest. Verify the reported encounter on
-  retail before considering a different collision or projectile-family explanation.
+  makes the first test fail after the turret fires, so the tests pin the retail behaviour.
+- This is a static retail trace checked against the U.S. executable bytes, not a PS1 playtest.
+- Reopen only if a retail playtest shows the mech surviving an own turret burst: then the difference
+  would have to come from a collision or projectile family not covered by this trace.
