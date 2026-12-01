@@ -143,6 +143,13 @@ public sealed class LevelWeapons
     public int MuzzleSide { get; private set; }
 
     /// <summary>
+    /// Arm muzzle of the last shot, before the kind-7 launch lift of gSpawnLobShot.c:110. The shot's
+    /// own start position is this point with <see cref="LaunchLift"/> added to Y for the lob
+    /// actions 4 and 0x14.
+    /// </summary>
+    public (int X, int Y, int Z) LastMuzzle { get; private set; }
+
+    /// <summary>
     /// Slow-motion divisor of the projectile clock: a shot advances <c>TicksPerFrame / factor</c>
     /// retail ticks per 60 Hz frame (<see cref="Shot.AdvanceRetailTime"/>). Path, speed and leash stay
     /// retail; only the wall-clock time of the flight is stretched. This is a viewer value, not a
@@ -328,6 +335,7 @@ public sealed class LevelWeapons
         // func_8006ACB0:123-133: the arm record follows the parity of the counter, before the decrement.
         MuzzleSide = counter & 1;
         var muzzle = Muzzle(body, parts, MuzzleSide);
+        LastMuzzle = muzzle;
         Recoil.Trigger(slot, MuzzleSide); // gWeaponFireDispatch.c:137-139, before dispatch.
         Shot? shot = null;
         switch (action)
@@ -483,6 +491,15 @@ public sealed class LevelWeapons
         bool lob = half.Action is 9 or 4 or 0x14;
         bool lobShot = half.Action is 4 or 0x14;
         var origin = new[] { muzzle.X, muzzle.Y, muzzle.Z };
+        // gSpawnLobShot.c:110: pos->y += (*p)->unk34->unk14 << 4, applied in place before the
+        // position is copied into the request (:111) and before the solver runs (:113). *p is the
+        // first resource of the record, i.e. the projectile model (**ptr at gSpawnLobShot.c:102),
+        // and its +0x34 frame table carries the frame-0 words func_80013AF0 reads as the instance
+        // radius (lh +0x14 << 4) and height/width (lhu +0x10 / +0x16) - see
+        // CollisionCoord.FromFrameBounds. The lift is therefore the projectile model's frame-0
+        // collision radius in world units. Only this spawner lifts; gSpawnJitterProjectile.c:177
+        // copies the position unchanged.
+        if (lobShot) origin[1] += LaunchLift(model);
         int[] velocity = lob ? LobMotion.Solve(half.SpeedWord << 4, origin,
             target is { } point ? new[] { point.X, point.Y, point.Z }
                 : new[] { muzzle.X + body.AxisX, muzzle.Y + body.AxisY, muzzle.Z + body.AxisZ },
@@ -497,7 +514,7 @@ public sealed class LevelWeapons
         // Only the jitter spawner randomises the word (gSpawnJitterProjectile.c:174-175,
         // args.unk40 = v + v * (rand & 0x1F) / 64).
         if (half.Action == 9) lifetime += lifetime * (int)(Random() & 0x1F) / 64;
-        var shot = new Shot(half, model, muzzle.X, muzzle.Y, muzzle.Z, direction: direction, positionDivisor: 1);
+        var shot = new Shot(half, model, origin[0], origin[1], origin[2], direction: direction, positionDivisor: 1);
         _kind15.Add(shot, new Kind15Motion(velocity, lob ? half.ArcWord << 4 : 0x10000, lifetime,
             lobShot ? new[] { body.X, body.Y, body.Z } : null));
         Shots.Add(shot);
@@ -506,6 +523,24 @@ public sealed class LevelWeapons
 
     private short ReadHalfWord(ShotDefinition definition, int offset) =>
         BinaryPrimitives.ReadInt16LittleEndian(_file.Bytes.AsSpan(definition.RecordOffset + 4 + definition.Half * 0x20 + offset));
+
+    /// <summary>
+    /// The launch-height word of gSpawnLobShot.c:110: the projectile model's frame-0 collision
+    /// radius in world units. <c>(*p)-&gt;unk34-&gt;unk14</c> is the model's frame table
+    /// (<c>struct Model { ... struct ModelFrames *frames; }</c>, gInitModelInstance.c:17-22) and the
+    /// s16 at +0x14 is <c>frames[0].radius</c> of <c>struct ModelFrame</c> (gInitModelInstance.c:4-15:
+    /// header 0x10 plus <c>u16 unk00, s16 unk02, s16 radius</c>). That is exactly the word
+    /// gInitModelInstance.c:83 shifts into the instance radius
+    /// (<c>instance-&gt;radius = model-&gt;frames-&gt;frames[0].radius &lt;&lt; 4</c>, the same
+    /// <c>lh +0x14 &lt;&lt; 4</c> of func_80013AF0), so the <c>&lt;&lt; 4</c> of
+    /// gSpawnLobShot.c:110 lands in the same world units. The port keeps the frame records from
+    /// frames + 8, which puts that word at <see cref="Model.FrameBounds"/>[0][6] - the same mapping
+    /// <see cref="CollisionCoord.FromFrameBounds"/> uses for every instance radius
+    /// (EntityLifecycle.cs:37-50, asm func_80013AF0 at 0x80013B08). A model without a 3DBB record
+    /// carries no radius and lifts by zero, like the null-model branch of func_80013AF0.
+    /// </summary>
+    internal static int LaunchLift(Model model) =>
+        model.FrameBounds is { Count: > 0 } bounds && bounds[0].Length >= 7 ? bounds[0][6] << 4 : 0;
 
     private sealed class Kind15Motion
     {
@@ -673,6 +708,7 @@ public sealed class LevelWeapons
         // (b + 0x178, side 0); the other beam types pick by the s7 parity of the counter.
         int beamSide = half.Action == 0x0B ? 0 : MuzzleSide;
         var muzzle = Muzzle(body, parts, beamSide);
+        LastMuzzle = muzzle;
         var direction = new[] { body.AxisX, body.AxisY, body.AxisZ };
         // func_8006B23C:340-342 uses the raw owner axis and the signed s16 definition word.
         int reach = half.ArcWord;
