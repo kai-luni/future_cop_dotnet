@@ -213,3 +213,241 @@ public static class BeamGeometry
         return arcs;
     }
 }
+
+/// <summary>
+/// One dome-patch mesh exactly as <c>gBuildDomePatchMesh</c> (func_8006C84C) builds it for the
+/// kind-0x5C effect objects that <c>gHandleDomeMeshEffect</c> (func_8006E814, message 0) allocates
+/// with the fixed step 0x100: the header arithmetic of gBuildDomePatchMesh.c, the spherical-octant
+/// vertex grid of gGenDomePatchVertices.c (func_8006C4C4, Q12 sine/cosine of gSinCos func_8001846C)
+/// and the 5-byte face records of gBuildDomeFaceIndices.c (func_8006C768). Drawn by
+/// gDrawAttachedModelList (func_8006E988) through gDrawShadedModel (func_8006CB58).
+/// </summary>
+/// <param name="Step">Quantized angular step, a divisor of 0x200.</param>
+/// <param name="Count">0x200 / step.</param>
+/// <param name="Rows">Count + 1 vertices per radial rib.</param>
+/// <param name="Stride">Rows * 2.</param>
+/// <param name="Cols">Stride - 1 (unused by the face builder).</param>
+/// <param name="Width">Stride - 2 before the flags bit-0 halving.</param>
+/// <param name="Height">Count.</param>
+/// <param name="VertexCount">Rows * Width + 1.</param>
+/// <param name="FaceCount">Rows + Count * (Stride - 3) - 1.</param>
+/// <param name="Flags">The flags argument gBuildDomePatchMesh received.</param>
+/// <param name="MeshWidth">Width after the flags bit-0 halving (mesh-&gt;width).</param>
+/// <param name="Vertices">The 4-s16-stride vertex grid, (x, y, z) of each entry.</param>
+/// <param name="Faces">5-byte face records: vertex count plus up to four byte vertex indices.</param>
+public sealed record DomePatchMesh(
+    int Step, int Count, int Rows, int Stride, int Cols, int Width, int Height,
+    int VertexCount, int FaceCount, int Flags, int MeshWidth,
+    IReadOnlyList<(short X, short Y, short Z)> Vertices,
+    IReadOnlyList<(byte Count, byte I0, byte I1, byte I2, byte I3)> Faces)
+{
+    /// <summary>gBuildDomePatchMesh.c:70-95: step quantization and the header arithmetic.</summary>
+    public static DomePatchMesh Build(int stepArg, int flags)
+    {
+        int step;
+        if ((ushort)(stepArg - 1) >= 0x200) step = 0x200;
+        else step = 0x200 / (0x200 / stepArg);
+        int count = 0x200 / step;
+        int rows = count + 1;
+        int stride = rows * 2;
+        int cols = stride - 1;
+        int width = stride - 2;
+        int height = count;
+        int vertexCount = rows * width + 1;
+        int faceCount = rows + (count * (stride - 3) - 1);
+        int meshWidth = (flags & 1) != 0 ? width >> 1 : width;
+        return new DomePatchMesh(step, count, rows, stride, cols, width, height,
+            vertexCount, faceCount, flags, meshWidth,
+            GenVertices(step, flags & 0x10), BuildFaces(rows, cols, vertexCount));
+    }
+
+    /// <summary>gGenDomePatchVertices.c: apex plus latitude rows 0..0x400 and longitude 0..0x200.</summary>
+    private static List<(short X, short Y, short Z)> GenVertices(int step, int expand)
+    {
+        var verts = new List<(short, short, short)>();
+        int n = 0;
+        short total;
+        int inc = 0;
+        if (expand != 0)
+        {
+            inc = 0x800 / (0x400 / step);
+            total = 0x800;
+            verts.Add((0, total, 0));
+        }
+        else
+        {
+            total = 0x1000;
+            verts.Add((0, 0x1000, 0));
+        }
+        n++;
+        for (int row = step; row < 0x401; row += step)
+        {
+            var (sineRow, cosineRow) = RetailAngles.SinCos(row);
+            sineRow >>= 4;
+            cosineRow >>= 4;
+            if (expand != 0)
+            {
+                for (int col = 0; col < 0x201; col += step)
+                {
+                    var (s, c) = RetailAngles.SinCos(col);
+                    s >>= 4;
+                    c >>= 4;
+                    verts.Add(((short)((sineRow * s) >> 12),
+                        (short)((total * cosineRow) >> 12),
+                        (short)((sineRow * c) >> 12)));
+                    n++;
+                }
+                total = (short)(total + inc);
+            }
+            else
+            {
+                for (int col = 0; col < 0x201; col += step)
+                {
+                    var (s, c) = RetailAngles.SinCos(col);
+                    s >>= 4;
+                    c >>= 4;
+                    verts.Add(((short)((sineRow * s) >> 12),
+                        (short)((0x1000 * cosineRow) >> 12),
+                        (short)((sineRow * c) >> 12)));
+                    n++;
+                }
+            }
+        }
+        return verts;
+    }
+
+    /// <summary>gBuildDomeFaceIndices.c: pole triangle fan plus quad strips, 5 bytes per face.</summary>
+    private static List<(byte Count, byte I0, byte I1, byte I2, byte I3)> BuildFaces(
+        int rows, int cols, int count)
+    {
+        var faces = new List<(byte, byte, byte, byte, byte)>();
+        int index = 0;
+        int first = 1;
+        int second = first;
+        for (int i = 0; i < rows - 1; i++)
+        {
+            byte s = (byte)second++;
+            faces.Add(((byte)3, (byte)0, s, (byte)second, (byte)0));
+            index++;
+        }
+        second = first + rows;
+        while (second < count)
+        {
+            for (int i = 0; i < rows - 1; i++)
+            {
+                int f = first++;
+                int s = second++;
+                faces.Add(((byte)4, (byte)f, (byte)s, (byte)second, (byte)first));
+                index++;
+            }            second++;
+            first++;
+        }
+        return faces;
+    }
+
+    /// <summary>
+    /// gHandleDomeMeshEffect.c:69-72: the flags word the handler passes to gBuildDomePatchMesh
+    /// (0x100, flags) from the object's +0x98, which gSpawnDomeMeshEffect.c:136 copies from the
+    /// record payload +0x52, and the object's +0x1A (record payload +0x1A).
+    /// </summary>
+    public static int MeshFlags(SpawnTableRecord record)
+    {
+        ArgumentNullException.ThrowIfNull(record);
+        var p = record.Payload;
+        int flags98 = p.Length >= 0x54 ? BinaryPrimitives.ReadUInt16LittleEndian(p.AsSpan(0x52)) : 0;
+        int flags1A = p.Length >= 0x1C ? BinaryPrimitives.ReadUInt16LittleEndian(p.AsSpan(0x1A)) : 0;
+        int flags = (flags98 & 0x100) != 0 ? 0x12 : 2;
+        if ((flags98 & 0x80) != 0) flags |= 1;
+        if ((flags1A & 0x104) != 0) flags |= 8;
+        return flags;
+    }
+
+    /// <summary>
+    /// The record's lifetime tick: gSpawnDomeMeshEffect.c:137 seeds the object's countdown +0x86
+    /// with the record payload +0x48, and gHandleDomeMeshEffect.c:87 (message 6) frees the object
+    /// once that counter reaches 0.
+    /// </summary>
+    public static int RecordLifetimeTicks(SpawnTableRecord record)
+    {
+        ArgumentNullException.ThrowIfNull(record);
+        return record.Payload.Length >= 0x4A
+            ? BinaryPrimitives.ReadUInt16LittleEndian(record.Payload.AsSpan(0x48))
+            : 0;
+    }
+
+    /// <summary>True when the effect has passed the record's tick (gHandleDomeMeshEffect.c:87).</summary>
+    public static bool IsExpired(SpawnTableRecord record, int ageTicks) =>
+        ageTicks >= RecordLifetimeTicks(record);
+
+    /// <summary>
+    /// The drawn size of the patch at <paramref name="ageTicks"/>: gTickEffectNodes.c:98/124-128
+    /// grows the object's +0x12 counter (seeded from the record +0x4C) by the rate +0x34 per frame
+    /// until the limit +0x38, and gDrawAttachedModelList passes that counter as the model size.
+    /// One port render is one 60 Hz frame (<see cref="RetailClock.TicksPerFrame"/> retail ticks).
+    /// </summary>
+    public static int DrawSize(SpawnTableRecord record, int ageTicks)
+    {
+        ArgumentNullException.ThrowIfNull(record);
+        var p = record.Payload;
+        int init = p.Length >= 0x4E ? BinaryPrimitives.ReadInt16LittleEndian(p.AsSpan(0x4C)) : 0;
+        int rate = p.Length >= 0x36 ? BinaryPrimitives.ReadInt16LittleEndian(p.AsSpan(0x34)) : 0;
+        int limit = p.Length >= 0x3A ? BinaryPrimitives.ReadInt16LittleEndian(p.AsSpan(0x38)) : 0;
+        int frames = ageTicks / RetailClock.TicksPerFrame;
+        int size = init + rate * frames;
+        if (limit > init && size > limit) size = limit;
+        return size < 0 ? 0 : size;
+    }
+
+    /// <summary>
+    /// The base colour of the shaded draw: gDrawAttachedModelList passes the object's +0x89..+0x8B,
+    /// which gSpawnDomeMeshEffect.c:139-141 copies from the record payload +0x42..+0x44.
+    /// </summary>
+    public static uint FaceColour(SpawnTableRecord record)
+    {
+        ArgumentNullException.ThrowIfNull(record);
+        var p = record.Payload;
+        if (p.Length < 0x45) return 0x808080;
+        return ((uint)p[0x42] << 16) | ((uint)p[0x43] << 8) | p[0x44];
+    }
+}
+
+/// <summary>
+/// The emitter record behind a kind-0x57 spawn (gCreateEmitterObject, func_800762B0, reached from
+/// gSpawnObjectFromTable.c:333-335): the size word at payload +0x34 (stored at object +0x12 and read
+/// by gInitEmitterParticle as the particle's render size) and the three colour key frames at
+/// payload +0x38..+0x40, whose first frame tints the emitted quad of gEmitTexturedQuadPacket
+/// (func_80042004, POLY_FT4 code 0x2C).
+/// </summary>
+/// <param name="Size">Record payload +0x34.</param>
+/// <param name="Frames">The three RGB key frames (payload +0x38, +0x3B, +0x40).</param>
+public sealed record EmitterEffectParams(int Size, (byte R, byte G, byte B)[] Frames)
+{
+    /// <summary>Parses a kind-0x57 spawn record in the gCreateEmitterObject Src layout.</summary>
+    public static EmitterEffectParams? FromRecord(SpawnTableRecord? record)
+    {
+        if (record is null || record.Kind != 0x57 || record.Payload.Length < 0x43) return null;
+        var p = record.Payload;
+        // Key-frame offsets as pinned by the golden MG line (gCreateEmitterObject reads the nine
+        // colour bytes at +0x38..+0x40 plus the following mode word; the golden takes the frames
+        // at +0x38, +0x3B and +0x40).
+        int[] frameOffsets = { 0x38, 0x3B, 0x40 };
+        var frames = new (byte, byte, byte)[3];
+        for (int i = 0; i < 3; i++)
+        {
+            int o = frameOffsets[i];
+            frames[i] = (p[o], p[o + 1], p[o + 2]);
+        }
+        return new EmitterEffectParams(
+            BinaryPrimitives.ReadUInt16LittleEndian(p.AsSpan(0x34)), frames);
+    }
+
+    /// <summary>The first key frame as packed 0xRRGGBB for the flat-quad rasterizer.</summary>
+    public uint FirstFrameRgb
+    {
+        get
+        {
+            var (r, g, b) = Frames[0];
+            return ((uint)r << 16) | ((uint)g << 8) | b;
+        }
+    }
+}

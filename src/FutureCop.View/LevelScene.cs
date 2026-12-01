@@ -1354,8 +1354,10 @@ public sealed partial class LevelScene
     public int EnemyShotPrimitives { get; private set; }
 
     /// <summary>
-    /// On-top marker lines the last <see cref="Render"/> drew for the live enemy muzzle effects
-    /// (<see cref="LevelEnemyFire.MuzzleEffects"/>, the gSpawnTypeAtOwner spawns of 8005F6E8.c:431-441).
+    /// Primitives the last <see cref="Render"/> drew for the live enemy muzzle effects
+    /// (<see cref="LevelEnemyFire.MuzzleEffects"/>, the gSpawnTypeAtOwner spawns of 8005F6E8.c:431-441):
+    /// dome-patch faces for kind-0x5C records (gBuildDomePatchMesh via gHandleDomeMeshEffect) plus
+    /// the fallback marker lines of records that carry no mesh.
     /// </summary>
     public int EnemyMuzzleEffectLines { get; private set; }
 
@@ -1374,9 +1376,10 @@ public sealed partial class LevelScene
     public int BeamQuadPrimitives { get; private set; }
 
     /// <summary>
-    /// On-top marker lines the last <see cref="Render"/> drew for the live player secondary/muzzle/
+    /// Primitives the last <see cref="Render"/> drew for the live player secondary/muzzle/
     /// impact effect spawns (<see cref="LevelWeapons.EffectSpawns"/>, the gSpawnTypeAtOwner calls of
-    /// gWeaponFireDispatch.c:287-297 and gBeamPartUpdate.c:424-437).
+    /// gWeaponFireDispatch.c:287-297 and gBeamPartUpdate.c:424-437): emitter quads for kind-0x57
+    /// records (gEmitTexturedQuadPacket geometry) plus the fallback marker lines of the rest.
     /// </summary>
     public int WeaponEffectLines { get; private set; }
 
@@ -3061,16 +3064,25 @@ public sealed partial class LevelScene
     /// <summary>
     /// Draws the live player secondary/muzzle/impact effect spawns
     /// (<see cref="LevelWeapons.EffectSpawns"/>, the gSpawnTypeAtOwner calls of gWeaponFireDispatch.c:287-297
-    /// and gBeamPartUpdate.c:424-437) as a small on-top cross at each effect position, like the enemy
-    /// muzzle markers: the retail objects behind the row-1 columns (emitters, light objects, dome
-    /// patches) are not built by the port, so the marker is viewer presentation. Returns the lines drawn.
+    /// and gBeamPartUpdate.c:424-437). A row-1 record of kind 0x57 is the emitter object of
+    /// gCreateEmitterObject (func_800762B0, gSpawnObjectFromTable.c:333-335) - the player machine
+    /// gun's muzzle (fire-record column def + 0x1B = 0x4F for the boot slot-1 weapon, registry id
+    /// 0x10) - whose particles gEmitTexturedQuadPacket (func_80042004, POLY_FT4 code 0x2C) draws as
+    /// textured quads; the port draws that quad from the record instead of a cross. The remaining
+    /// spawns (emitters aside: light objects, dome patches, near-player arms) keep the flat-cross
+    /// marker as viewer presentation. Returns the primitives drawn (emitter quads plus marker lines).
     /// </summary>
     private int DrawWeaponEffectMarkers(Gte.Mat view)
     {
         if (_weapons is not { EffectSpawns.Count: > 0 } weapons) return 0;
-        int lines = 0;
+        int prims = 0;
         foreach (var effect in weapons.EffectSpawns)
         {
+            if (EmitterEffectParams.FromRecord(ResolveEffectRecord(effect.Row, effect.Column)) is { } emitter)
+            {
+                prims += DrawEmitterQuad(emitter, effect.X, effect.Y, effect.Z, view);
+                continue;
+            }
             var centre = ProjectWorld(effect.X, effect.Y, effect.Z, view);
             if (centre is null) continue;
             int cx = centre.Value.X, cy = centre.Value.Y;
@@ -3080,9 +3092,29 @@ public sealed partial class LevelScene
             Line(cx - 5, cy, cx + 5, cy, colour);
             Line(cx, cy - 5, cx, cy + 5, colour);
             Line(cx - 3, cy - 3, cx + 3, cy + 3, colour);
-            lines += 3;
+            prims += 3;
         }
-        return lines;
+        return prims;
+    }
+
+    /// <summary>
+    /// One particle quad of a kind-0x57 emitter record (gInitEmitterParticle copies the record's
+    /// size +0x34 into the node and gEmitTexturedQuadPacket emits the projected POLY_FT4): a
+    /// camera-facing quad centred on the effect position, half-size <c>(size &lt;&lt; 9) / SZ3</c>
+    /// like the ribbon widths, filled with the first colour key frame. Returns 1 when drawn.
+    /// </summary>
+    private int DrawEmitterQuad(EmitterEffectParams emitter, int x, int y, int z, Gte.Mat view)
+    {
+        var p = ProjectWorldVertex(x, y, z, view);
+        if (p is null) return 0;
+        int cx = Sx((uint)p.Value.Xy), cy = Sy((uint)p.Value.Xy);
+        int half = p.Value.Z > 0 ? Math.Max(1, (emitter.Size << 9) / p.Value.Z) : 1;
+        // Work holds (v0, v1, v3, v2); FlatFace draws Fill(v0, v1, v3) + Fill(v1, v2, v3).
+        var face = new TexturedFace(4, 0, new Work(
+            PackXy(cx - half, cy - half), PackXy(cx + half, cy - half),
+            PackXy(cx - half, cy + half), PackXy(cx + half, cy + half), p.Value.Z), 0);
+        FlatFace(face, emitter.FirstFrameRgb);
+        return 1;
     }
 
     private static readonly byte[] WeaponMuzzleEffectColour = { 0xFF, 0xD0, 0x50 };

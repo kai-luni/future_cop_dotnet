@@ -1,0 +1,60 @@
+# fcop-muzzle-effects-golden/v1
+# Muzzle effect geometry goldens for board todos 103 (enemy dome/patch muzzle mesh) and
+# 109 (player machine-gun muzzle sprite).
+#
+# dome_conft_dc_*: the dome patch mesh gBuildDomePatchMesh(0x100, flags) builds for the
+#   CONFT.MIS D_800A7040 row-0 column 0xDC record - the turret muzzle spawned by the fire tail
+#   gSpawnTypeAtOwner(owner, s2->unk1B = 0xDC, arg2, row 0, 0) of gFireEntityWeapon
+#   (8005F6E8.c:431-441) -> gSpawnObjectFromTable case 0x5C (gSpawnObjectFromTable.c:321-323)
+#   -> gSpawnDomeMeshEffect (func_8006EB80). Mesh step is fixed 0x100 (gHandleDomeMeshEffect.c:73);
+#   mesh flags per gHandleDomeMeshEffect.c:69-72 from flags98 = record payload +0x52 = 0x0004
+#   -> (0x0004 & 0x100) ? 0x12 : 2 = 2, no |1 (0x80 clear), no |8 (flags1A = payload +0x1A = 0).
+#   Emitted by compiling the UNCHANGED decomp units gSinCos.c (func_8001846C over ROM table
+#   D_8009A234), gGenDomePatchVertices.c (func_8006C4C4) and gBuildDomeFaceIndices.c
+#   (func_8006C768), with the gBuildDomePatchMesh.c header arithmetic transcribed (its register
+#   asm lines are plain subtract/multiply): step/count/rows/stride/cols/width/height/
+#   vertex_count/face_count, then the vertex grid (4 s16 per vertex) and the 5-byte faces.
+# HEADER <step> <count> <rows> <stride> <cols> <width> <height> <vertex_count> <face_count> <flags> <mesh_width>
+# V <index> <x> <y> <z> <pad>
+# F <index> <count> <i0> <i1> <i2> <i3>
+HEADER 256 2 3 6 5 4 2 13 8 2 4
+V 0 0 4096 0 0
+V 1 0 3784 1567 0
+V 2 599 3784 1447 0
+V 3 1107 3784 1107 0
+V 4 0 2896 2896 0
+V 5 1107 2896 2675 0
+V 6 2047 2896 2047 0
+V 7 0 1567 3784 0
+V 8 1447 1567 3495 0
+V 9 2675 1567 2675 0
+V 10 0 0 4096 0
+V 11 1567 0 3784 0
+V 12 2896 0 2896 0
+F 0 3 0 1 2 0
+F 1 3 0 2 3 0
+F 2 4 1 4 5 2
+F 3 4 2 5 6 3
+F 4 4 4 7 8 5
+F 5 4 5 8 9 6
+F 6 4 7 10 11 8
+F 7 4 8 11 12 9
+#
+# mg_muzzle_conft_44_*: the player machine gun's muzzle effect record. Boot loadout slot 1 is
+#   registry id 0x10 (tACT 0x44, action 0x03, model 44) fired through gWeaponFireDispatch
+#   (func_8006ACB0); the fire-record effect column is def + 0x1B = 0x4F, spawned by the tail
+#   gSpawnTypeAtOwner(result, *(u8 *)(def + 0x1B), 0, 1, 0) (gWeaponFireDispatch.c:287-297) at
+#   row 1 -> kind 0x57 emitter object (gSpawnObjectFromTable.c:333-335 -> gCreateEmitterObject,
+#   func_800762B0), whose particles are drawn as semi-transparent textured quads by
+#   gEmitTexturedQuadPacket (func_80042004, POLY_FT4 code 0x2C). Fields read straight out of
+#   CONFT.MIS row-1 column 0x4F: size = payload +0x34 (gCreateEmitterObject Src.a34 ->
+#   dest +0x12 render->size), the three colour key frames = payload +0x38..+0x40.
+# MG <column> <kind> <size> <r0> <g0> <b0> <r1> <g1> <b1> <r2> <g2> <b2>
+MG 0x4F 0x57 38 128 32 0 32 32 0 0 0 51
+#
+# dome_conft_dc_lifetime: the record's own lifetime tick - gSpawnDomeMeshEffect.c:137 seeds the
+#   object countdown +0x86 with record payload +0x48 = 0x04CC, and gHandleDomeMeshEffect.c:87
+#   (message 6) frees the object once the counter reaches 0. The port's draw path expires the
+#   effect at that tick (DomePatchMesh.RecordLifetimeTicks / IsExpired), not at a port constant.
+# LIFETIME <ticks>
+LIFETIME 1228

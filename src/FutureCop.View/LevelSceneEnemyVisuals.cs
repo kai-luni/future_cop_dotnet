@@ -123,27 +123,154 @@ public sealed partial class LevelScene
     }
 
     /// <summary>
-    /// Draws the live enemy muzzle effects (the gSpawnTypeAtOwner spawns of 8005F6E8.c:431-441)
-    /// as a small on-top cross at each muzzle position, like the beam lines: retail's surface for
-    /// the CONFT column 0xDC record is the kind-0x5C procedural dome patch of gBuildDomePatchMesh,
-    /// which this port does not build, so the marker is viewer presentation, not retail geometry.
-    /// Returns the number of lines drawn.
+    /// Scene-tracked view of one live kind-0x5C muzzle effect. The fire view
+    /// (<see cref="LevelEnemyFire.MuzzleEffects"/>) ages its records with a constant window; the
+    /// scene keeps the dome effects itself and ages them from the record's own tick
+    /// (gSpawnDomeMeshEffect.c:137 seeds the object's countdown +0x86 from record +0x48, and
+    /// gHandleDomeMeshEffect.c:87 message 6 frees the object at 0) - one <see cref="Render"/> is
+    /// one 60 Hz frame of <see cref="RetailClock.TicksPerFrame"/> retail ticks.
+    /// </summary>
+    private sealed class TrackedMuzzleEffect
+    {
+        public byte Column;
+        public int X, Y, Z;
+        public int Age;
+    }
+
+    private readonly Dictionary<int, Dictionary<byte, SpawnTableRecord>> _effectBanks = new();
+    private readonly Dictionary<byte, DomePatchMesh> _domeMeshCache = new();
+    private readonly List<TrackedMuzzleEffect> _trackedMuzzleEffects = new();
+
+    /// <summary>
+    /// Resolves D_800A7040[<paramref name="row"/>][<paramref name="column"/>] with the raw payload,
+    /// one bank per row cached on first use. gInstallSpawnRecord (func_8003C404) replaces the bank
+    /// slot, so the last record in file order wins, exactly like the fire path's row-0 scan.
+    /// </summary>
+    private SpawnTableRecord? ResolveEffectRecord(int row, byte column)
+    {
+        if (!_effectBanks.TryGetValue(row, out var bank))
+        {
+            bank = new Dictionary<byte, SpawnTableRecord>();
+            foreach (var record in EnemySpawnTable.ScanBankRecords(_file.Bytes, row))
+                bank[record.Column] = record;
+            _effectBanks[row] = bank;
+        }
+        return bank.GetValueOrDefault(column);
+    }
+
+    /// <summary>
+    /// Draws the live enemy muzzle effects (the gSpawnTypeAtOwner spawns of 8005F6E8.c:431-441).
+    /// A record of kind 0x5C is the dome-mesh effect object: gSpawnObjectFromTable.c:321-323
+    /// dispatches to gSpawnDomeMeshEffect (func_8006EB80), whose handler gHandleDomeMeshEffect
+    /// (func_8006E814) builds the patch with gBuildDomePatchMesh(0x100, flags) and whose draw pass
+    /// gDrawAttachedModelList (func_8006E988) renders through gDrawShadedModel (func_8006CB58). The
+    /// port builds that mesh from the record and draws its faces at the muzzle, aged by the
+    /// record's own tick. Records that carry no dome mesh keep the flat-cross fallback marker.
+    /// Returns the number of primitives drawn (patch faces plus fallback marker lines).
     /// </summary>
     private int DrawEnemyMuzzleEffects(Gte.Mat view)
     {
-        if (_enemyFire is not { MuzzleEffectCount: > 0 } fire) return 0;
-        int lines = 0;
-        foreach (var effect in fire.MuzzleEffects)
+        int prims = 0;
+        if (_enemyFire is { MuzzleEffectCount: > 0 } fire)
         {
-            var centre = ProjectWorld(effect.X, effect.Y, effect.Z, view);
-            if (centre is null) continue;
-            int cx = centre.Value.X, cy = centre.Value.Y;
-            Line(cx - 5, cy, cx + 5, cy, MuzzleFlashColour);
-            Line(cx, cy - 5, cx, cy + 5, MuzzleFlashColour);
-            Line(cx - 3, cy - 3, cx + 3, cy + 3, MuzzleFlashColour);
-            lines += 3;
+            foreach (var effect in fire.MuzzleEffects)
+            {
+                if (ResolveEffectRecord(0, (byte)effect.Column) is not { Kind: SpawnTableEntry.KindDomeMeshEffect })
+                    continue;
+                bool known = false;
+                foreach (var tracked in _trackedMuzzleEffects)
+                    if (tracked.Column == effect.Column && tracked.X == effect.X
+                        && tracked.Y == effect.Y && tracked.Z == effect.Z)
+                    {
+                        known = true;
+                        break;
+                    }
+                if (!known)
+                    _trackedMuzzleEffects.Add(new TrackedMuzzleEffect
+                    {
+                        Column = (byte)effect.Column,
+                        X = effect.X,
+                        Y = effect.Y,
+                        Z = effect.Z,
+                        Age = effect.Age,
+                    });
+            }
+            // Fallback marker for records that carry no dome mesh, unchanged.
+            foreach (var effect in fire.MuzzleEffects)
+            {
+                if (ResolveEffectRecord(0, (byte)effect.Column) is { Kind: SpawnTableEntry.KindDomeMeshEffect })
+                    continue;
+                var centre = ProjectWorld(effect.X, effect.Y, effect.Z, view);
+                if (centre is null) continue;
+                int cx = centre.Value.X, cy = centre.Value.Y;
+                Line(cx - 5, cy, cx + 5, cy, MuzzleFlashColour);
+                Line(cx, cy - 5, cx, cy + 5, MuzzleFlashColour);
+                Line(cx - 3, cy - 3, cx + 3, cy + 3, MuzzleFlashColour);
+                prims += 3;
+            }
         }
-        return lines;
+        for (int i = _trackedMuzzleEffects.Count - 1; i >= 0; i--)
+        {
+            var tracked = _trackedMuzzleEffects[i];
+            tracked.Age += RetailClock.TicksPerFrame;
+            var record = ResolveEffectRecord(0, tracked.Column);
+            if (record is null || DomePatchMesh.IsExpired(record, tracked.Age))
+            {
+                _trackedMuzzleEffects.RemoveAt(i);
+                continue;
+            }
+            prims += DrawDomePatchEffect(record, tracked.X, tracked.Y, tracked.Z, tracked.Age, view);
+        }
+        return prims;
+    }
+
+    /// <summary>
+    /// Draws one kind-0x5C dome patch at the effect position: the mesh gBuildDomePatchMesh built
+    /// for the record, scaled by the record's size counter (gTickEffectNodes.c:98/:124-128 over
+    /// record +0x4C/+0x34/+0x38) and projected with the frame's view, faces filled with the record's
+    /// base colour (record +0x42..+0x44). Returns the number of faces drawn.
+    /// </summary>
+    private int DrawDomePatchEffect(SpawnTableRecord record, int x, int y, int z, int age, Gte.Mat view)
+    {
+        if (!_domeMeshCache.TryGetValue(record.Column, out var mesh))
+        {
+            mesh = DomePatchMesh.Build(0x100, DomePatchMesh.MeshFlags(record));
+            _domeMeshCache[record.Column] = mesh;
+        }
+        int size = DomePatchMesh.DrawSize(record, age);
+        if (size <= 0) return 0;
+        var verts = new Vertex[mesh.VertexCount];
+        for (int i = 0; i < verts.Length; i++)
+        {
+            var v = mesh.Vertices[i];
+            verts[i] = new Vertex((short)((v.X * size) >> 12), (short)((v.Y * size) >> 12), (short)((v.Z * size) >> 12));
+        }
+        int lx = (x - MechWorld.X) >> 4;
+        int ly = (y - MechWorld.Y) >> 4;
+        int lz = (z - MechWorld.Z) >> 4;
+        var local = new Gte.Mat(IdentityRotation, lx << 4, ly << 4, lz << 4);
+        var projected = ModelRender.Project(Gte.Load(ScriptRender.Compose(local, view)),
+            verts, Focal, Ofx, Ofy, 1);
+        uint colour = DomePatchMesh.FaceColour(record);
+        int prims = 0;
+        foreach (var face in mesh.Faces)
+        {
+            if (face.I0 >= projected.Length || face.I1 >= projected.Length || face.I2 >= projected.Length
+                || (face.Count == 4 && face.I3 >= projected.Length)) continue;
+            if ((projected[face.I0].Clip & 1) != 0 || (projected[face.I1].Clip & 1) != 0
+                || (projected[face.I2].Clip & 1) != 0
+                || (face.Count == 4 && (projected[face.I3].Clip & 1) != 0)) continue;
+            int depth = face.Count == 3
+                ? (projected[face.I0].Z + projected[face.I1].Z + projected[face.I2].Z) / 3
+                : (projected[face.I0].Z + projected[face.I1].Z + projected[face.I2].Z + projected[face.I3].Z) / 4;
+            // Work holds (v0, v1, v3, v2); FlatFace draws Fill(v0, v1, v3) + Fill(v1, v2, v3).
+            var work = face.Count == 3
+                ? new Work(projected[face.I0].Xy, projected[face.I1].Xy, projected[face.I2].Xy, 0, depth)
+                : new Work(projected[face.I0].Xy, projected[face.I1].Xy, projected[face.I3].Xy, projected[face.I2].Xy, depth);
+            FlatFace(new TexturedFace(face.Count, 0, work, 0), colour);
+            prims++;
+        }
+        return prims;
     }
 
     private static readonly byte[] MuzzleFlashColour = { 0xFF, 0xC0, 0x40 };
