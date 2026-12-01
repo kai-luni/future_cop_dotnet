@@ -47,6 +47,23 @@ public sealed class AttackDefinition
     public byte W1F { get; set; }              // +0x1F: message type byte (8005F6E8.c:331)
     /// <summary>"aRSL"-resolved word at definition +0x20 (80060838.c:86-95); 0 when absent (8005F6E8.c:414).</summary>
     public int ResolvedW20 { get; set; }
+
+    /// <summary>
+    /// The entry that func_80060668:87 addresses for a key the mission never loaded: func_8005FF70
+    /// returns -1 (8005FF70.c:41) and the index arithmetic is <c>idx * 0x30 + D_800A2300</c>
+    /// (asm main.s:93834-93840: <c>sll 1</c>, <c>addu</c>, <c>sll 4</c> = idx * 0x30, plus %lo(D_800A2300)), so the slot pointer becomes <c>&amp;D_800A2300[-1] = 0x800A22D0</c>.
+    /// That window is BSS: the PS-X EXE header of SLUS_007.39 gives t_addr 0x80010000 and t_size
+    /// 0x8F800, so the loaded image ends at 0x8009F800, and the startup clears .bss
+    /// (docs/FUNCTION_MAP.md:77). Every byte the scheduler reads from the phantom is therefore 0 -
+    /// key +0x00 (0x800A22D0), type +0x01 (0x800A22D1), +0x02 (0x800A22D2), +0x06 (0x800A22D6) and
+    /// +0x0A (0x800A22DA). No instruction in asm/us/main.s references that range: the surrounding
+    /// symbols are D_800A22C0 (gLockEndpoints, both pointers read at offset 0, asm
+    /// main.s:88015-88103), D_800A22E8 (a single s16 store, main.s:91267) and D_800A22F0
+    /// (gDomeEffectBlock) - the dome pointer array aliases +0x20 of the phantom, a field only the
+    /// fire dispatcher would read (8005F6E8.c:414) after the scheduler already returned. Sharing one
+    /// all-zero instance reproduces those reads without modelling the wild pointer.
+    /// </summary>
+    public static AttackDefinition Phantom { get; } = new();
 }
 
 /// <summary>Runtime definition table D_800A2300 with its active count D_8009F7F8.</summary>

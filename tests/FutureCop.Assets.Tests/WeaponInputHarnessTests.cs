@@ -278,12 +278,14 @@ public class WeaponInputHarnessTests
         for (int frame = 0; frame < 6; frame++)
         {
             weapons.Slots.Timers[2] = 0;
-            int before = weapons.Shots.Count;
+            int before = weapons.Slots.CounterOf(2, out _);
             scene.HeldPadWord = frame == 0 ? WeaponBit : 0u;
             scene.AdvanceWalker(1, 0, AnalogPad.Digital);
-            perFrame.Add(weapons.Shots.Count - before);
+            perFrame.Add(before - weapons.Slots.CounterOf(2, out _));
         }
 
+        // Count ammunition spent, not surviving projectiles: a lob can retire in the next frame.
+        // gWeaponSlotUpdate.c:194-207 decrements the selected counter on successful dispatch.
         // One tap, one shot; the following released frames fire nothing.
         Assert.Equal(new[] { 1, 0, 0, 0, 0, 0 }, perFrame);
     }

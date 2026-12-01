@@ -173,6 +173,17 @@ public class WeaponPickupRespawnTests
         Assert.Equal(15000, slot103.RespawnDelay);
         Assert.Equal(30000, slot284.RespawnDelay);
 
+        // Cact 12's load action zeroes countdown 5 (CONFT.MIS+0x181FC5: `80 85 1f`), so Cfun timer
+        // T28 - trigger tEXT+0x2FA `85 12 80 21` (countdown 5 / 5 == 0), one shot, 25-tick period -
+        // fires inside the first 25 ticks and sends op 60 with command 0x47 to pickup IDs
+        // 100..103/284..298 (action tEXT+0x2FF; gInterpretEntityScript.c:395 ->
+        // gApplySpawnerCommandById -> gApplyRegisteredSpawnerCommand.c:57-63, which re-arms a slot
+        // only while TotalSpawned < MaxConcurrent). In retail nothing can be collected that early,
+        // so the one-shot is a no-op; let it pass before collecting so the 15000/30000 cooldowns
+        // measured below are the ones this test creates, not a restarted T28 re-arm.
+        for (int tick = 0; tick < 40; tick++)
+            scene.AdvanceSkyCaptain(1);
+
         var healthItem = Assert.Single(pickups.Items, i => i.SectionId == 103);
         var reserveItem = Assert.Single(pickups.Items, i => i.SectionId == 284);
 
@@ -200,17 +211,24 @@ public class WeaponPickupRespawnTests
         int wait103 = slot103.Timer;
         int step = 3000;
         int elapsed = 0;
+        // gApplyPlayerResupply pays only on the timer expiring, so standing on the item mid-cooldown
+        // never heals. The armour is pinned exactly in both directions at every step: at this head no
+        // Sky Captain slot (todo 113) reaches the walker inside this window, so each step must still
+        // read the 1000 set above. A heal would raise it, an unplanned hit would drop it to the
+        // 25-damage value 975 - both have to be pinned here deliberately instead of passing.
+        const int armour = 1000;
         while (elapsed + step <= wait103)
         {
             scene.AdvanceSkyCaptain(step);
             elapsed += step;
             scene.AdvanceWalker(1, 0, AnalogPad.Digital);
             scene.Render(camera);
-            Assert.Equal(1000, scene.PlayerUnit!.Health);
+            Assert.Equal(armour, scene.PlayerUnit!.Health);
             Assert.Equal(9, pickups.RemainingCount);
             Assert.Equal(9, scene.DrawnPickupPlacements.Count);
             Assert.Equal(0, scene.SpawnedUnitPrimitives);
         }
+        Assert.True(scene.PlayerUnit!.Health > 0);   // the walker survived, so the steps above ran
 
         // Advance to exact timer == 0 for 103: still absent.
         int tail103 = wait103 - elapsed;

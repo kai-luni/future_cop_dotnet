@@ -26,6 +26,7 @@ public sealed partial class LevelScene
 {
     private EnemyWorld? _armyWorld;
     private readonly Dictionary<int, EnemyEntity> _armyPlayerViews = new();
+    private readonly Dictionary<int, EnemyEntity> _skyCaptainPlayerViews = new();
     private EnemyEntity? _armySkyCaptainView;
 
     /// <summary>The attack world of the spawned army units, or null before the level is enabled.</summary>
@@ -187,5 +188,43 @@ public sealed partial class LevelScene
         foreach (var (id, view) in _armyPlayerViews)
             if (!_playerTargets.ContainsKey(id))
                 view.Id = 0;
+    }
+
+    /// <summary>
+    /// Publishes one D_8009FA58 player entity into the Sky Captain's attack world
+    /// (<see cref="SkyCaptainSystem.AttackEnv"/>, its view of D_800A8F90): the same candidate the
+    /// army world receives in <see cref="SyncArmyPlayerTarget"/>. Retail keeps the players in the
+    /// global table the attack scheduler searches (800600E8.c:74-76 -> 8004E80C.c:113), so a
+    /// type-0x25 slot whose func_80033608 mirror holds no target can acquire the player through
+    /// its class filter (class 4, the player's team byte as +0x18, in the shipped missions).
+    /// Called from the per-frame player-target sync (<see cref="UpdatePlayerTargets"/> path).
+    /// </summary>
+    private void SyncSkyCaptainPlayerTarget(int id, PlayerTarget target)
+    {
+        if (_skyCaptain is not { } sky) return;
+        foreach (var (pid, stale) in _skyCaptainPlayerViews)
+            if (!_playerTargets.ContainsKey(pid))
+                stale.Id = 0;
+        if (!_skyCaptainPlayerViews.TryGetValue(id, out var view))
+        {
+            view = new EnemyEntity { Id = id, Mode16 = 1 };
+            view.LineOfSightProbe = sky.LineOfSightProbe;
+            _skyCaptainPlayerViews[id] = view;
+            sky.AttackEnv.Entities.Add(view);
+        }
+        else if (view.Id <= 0)
+        {
+            view.Id = id;       // re-attached: valid candidate again
+        }
+        int team = id == Actor.Id ? _playerTeam
+            : MissionEntities.Load(_file).FirstOrDefault(r => r.Type == 1 && r.Id == id)?.Team ?? 0;
+        view.Type18 = unchecked((byte)team);
+        view.Team14 = unchecked((ushort)team);
+        view.PositionX = target.X;
+        view.PositionY = target.Y;
+        view.PositionZ = target.Z;
+        view.Vec5CX = target.X;
+        view.Vec5CY = target.Y;
+        view.Vec5CZ = target.Z;
     }
 }

@@ -322,4 +322,46 @@ public sealed class CsacUnitSpawnerTests
         scene.Render(new LevelCamera(0.0, 20.0, 0x1200));
         Assert.True(scene.SpawnedCsacUnitPrimitives > 0, "retail Csac unit produced no rendered faces");
     }
+
+    /// <summary>
+    /// Todo 112: in retail the first Precinct Assault turret exists within the first 25 ticks of
+    /// the round, not ~20 s in. The chain: Cact 12's load action zeroes countdown 3
+    /// (gCreateModuleAssetFromHeader.c:77-83), so when Cfun T27 first expires (period 25, seeded
+    /// remaining = rand % 25 by gLoadScriptTimers.c:85-91) its trigger <c>push3 op18 push0 op33</c>
+    /// passes and its action dispatches SPWID(30,0x47,0) plus 15 further turret orders
+    /// (CONFT.MIS tEXT+697). The spawner drain of gRunSoloSessionFrame.c:210 runs before the
+    /// timer tick of :211, so the burst queued at tick r0+1 spawns on the next frame's drain:
+    /// the turret (Csac record 30, type 8) exists from tick r0+2 on. AdvanceSkyCaptain keeps the
+    /// same order (Drain before AdvancePurchasePads/TickTimers), so the production path must
+    /// produce the same tick here - no timer is set by the test.
+    /// </summary>
+    [ConftFact]
+    public void CfunT27_TurretBurstSpawnsRecord30TurretAtTheRetailTick()
+    {
+        string path = LevelSceneRetirementTests.FindMission()!;
+        var scene = new LevelScene(path) { EnableCsacSpawner = true };
+        scene.EnableObjectives();
+
+        var pads = scene.PurchasePads!;
+        Assert.NotNull(pads);
+        Assert.Equal(57, pads.Timers.Count);
+        var t27 = pads.Timers[27];
+        Assert.Equal(1, t27.Count);
+        Assert.Equal(25, t27.Period);
+        Assert.InRange(t27.Remaining, 0, 24);
+        // The load action ran at load: countdown 3 is zero, so the T27 trigger passes.
+        Assert.Equal(0, pads.VmState.Countdowns[3]);
+
+        // Retail: action fires at tick remaining+1, the next frame's drain (:210) spawns the unit.
+        int expectedTick = t27.Remaining + 2;
+        int firstTick = -1;
+        for (int tick = 1; tick <= 30; tick++)
+        {
+            scene.AdvanceSkyCaptain(1);
+            if (firstTick < 0 && scene.CsacSpawner!.SpawnedUnits.Any(u => u.RecordId == 30 && u.EntityType == 8))
+                firstTick = tick;
+        }
+        Assert.True(firstTick > 0, "no turret (Csac record 30, type 8) spawned within 30 ticks");
+        Assert.Equal(expectedTick, firstTick);
+    }
 }

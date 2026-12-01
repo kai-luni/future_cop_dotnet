@@ -137,16 +137,51 @@ public class PlayerLifecycleDeathTests
         Assert.Contains(muzzles, m => m.Column == LevelScene.RetireDebrisColumnChild && m.X == dx && m.Y == dy && m.Z == dz);
         Assert.Single(scene.DeathEffects);
 
-        // The respawn countdown (1200 ticks, 8 per frame) ends in the respawn; the body and the
-        // effect come back / expire through the same frame path.
+        // The respawn countdown (1200 ticks, 8 per frame) ends in the respawn; the body comes back
+        // through the same frame path. The kind-7 effect does not expire with it: retail retires it by
+        // the 0x58000 horizontal distance rule of gHandleProjectileMsg.c:158-160, and the derived
+        // window (LevelScene.DeathEffectLifetime = 1515 ticks) outlives the countdown.
         int frames = 0;
         while (player.Dead && frames++ < 400) scene.AdvanceSoloFrame(RetailClock.TicksPerFrame, 1, 0, AnalogPad.Digital);
         Assert.False(player.Dead, $"respawn timer={player.RespawnTimer318} after {frames} frames");
         Assert.Equal(player.MaxHealth, player.Health);
-        Assert.Empty(scene.DeathEffects);
+        Assert.True(Assert.Single(scene.DeathEffects).Age >= PlayerUnit.RespawnTicks,
+            "the effect outlives the respawn countdown");
         scene.Render(camera);
         Assert.True(scene.MechFaces > 50, "the respawned walker is drawn again");
-        Assert.Equal(0, scene.DeathEffectLines);
+        Assert.Equal(4, scene.DeathEffectLines);
+    }
+
+    [ConftFact]
+    public void RetirementEffectIsRetiredAtTheDistanceDerivedFrame()
+    {
+        var scene = CreateScene();
+        var player = scene.PlayerUnit!;
+
+        // gRetirePlayerUnit.c:97 spawns the kind-7 effect; its handler gHandleProjectileMsg
+        // (func_80036E6C) has no frame counter and retires it only when
+        // gApproximateDistanceXzHalfMin(position, spawnSnapshot) > 0x58000
+        // (gHandleProjectileMsg.c:158-160). The shortest legal life is an axis-aligned flight at the
+        // fastest launch speed of the (rand & 0xF) | 0xE0 band: 0xEF * 300 * 218 >> 16 = 238 position
+        // units per tick, so 0x58000 / 238 = 1515 ticks (LevelScene.DeathEffectLifetime).
+        Assert.Equal(238, LevelScene.DeathEffectFastestStepPerTick);
+        Assert.Equal(1515, LevelScene.DeathEffectLifetime);
+        Assert.Equal(8, RetailClock.LocomotionTicks);      // one solo step ages the effect by 8 ticks
+
+        Assert.Equal(1, player.HandleMessage(4, new EntityWorld(), null));
+        Assert.Single(scene.DeathEffects);
+
+        // 189 frames * 8 ticks = 1512 ticks still fit the window (1512 + 8 > 1515 only on the next
+        // frame), so the effect is alive through frame 189 and gone on frame 190.
+        for (int frame = 1; frame <= 189; frame++)
+        {
+            scene.AdvanceSoloFrame(RetailClock.TicksPerFrame, 1, 0, AnalogPad.Digital);
+            Assert.Single(scene.DeathEffects);
+        }
+        Assert.Equal(1512, scene.DeathEffects[0].Age);
+
+        scene.AdvanceSoloFrame(RetailClock.TicksPerFrame, 1, 0, AnalogPad.Digital);
+        Assert.Empty(scene.DeathEffects);
     }
 
     [ConftFact]

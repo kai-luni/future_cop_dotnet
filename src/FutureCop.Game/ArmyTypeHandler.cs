@@ -78,10 +78,12 @@ public sealed class ArmyTypeHandler
     {
         if (table is null) return;
         AttackDescriptorConfig config = ReadDescriptor(record);
-        // func_8005FF70 returns -1 for a key the mission never loaded and func_80060668 then
-        // forms &D_800A2300[-1]. The port leaves the slot unarmed instead of the wild access
-        // (same policy as EnemyAttackScheduler.InitSlot).
-        if (config.Key < 0 || FindKey(table, config.Key) < 0) return;
+        // The install always runs: func_80060668 clears the pointer only for a negative key
+        // (asm 93829-93830) and otherwise looks the key up, so a key the mission never loaded
+        // yields &D_800A2300[-1] - the zero-filled pre-table entry modelled as
+        // AttackDefinition.Phantom (EnemyEntities.cs). Its descriptor type 0 and its +0x20 gate
+        // word 0 then stop the scheduler (80060238.c:169-176), i.e. the unit is installed but
+        // incapable of firing.
         EnemyAttackScheduler.InitSlot(Slot, config, table);
     }
 
@@ -120,14 +122,5 @@ public sealed class ArmyTypeHandler
             Field0C = o + 14 <= s.Length ? BinaryPrimitives.ReadUInt16LittleEndian(s.AsSpan(o + 12)) : (ushort)0,
             RateF0E = o + 16 <= s.Length ? BinaryPrimitives.ReadInt16LittleEndian(s.AsSpan(o + 14)) : (short)0,
         };
-    }
-
-    private static int FindKey(AttackDefinitionTable table, int key)
-    {
-        AttackDefinition[] entries = table.Entries;
-        int count = Math.Min(table.Count, entries.Length);
-        for (int i = 0; i < count; i++)
-            if (entries[i].Key == key) return i;
-        return -1;
     }
 }

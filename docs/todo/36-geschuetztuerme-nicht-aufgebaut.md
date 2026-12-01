@@ -12,6 +12,14 @@ Some gun turrets are not standing; only grey remains are visible. The grey remai
 
 Observation by Kai during the playtest of PR #22 (Precinct Assault, 1 player, Sky Captain). Affected turrets and positions have not been recorded yet; neither the cause nor the deviation from the PS1 original is proven. Related: Todo 24 (turrets too low).
 
+Playtest after PR #45 (2026-12-01, head `6e2ab3d`, Precinct Assault, 1 player): "es gibt noch andere
+geschuetze auf der map (precinct assault), die sehen irgendwie komisch aus und koennen nicht
+aktiviert werden". So the grey/odd-looking turrets still exist after the early-spawn fix of Todo 112
+(the first type-8 turret now appears on the retail tick) and they additionally cannot be activated at
+all. Not yet recorded: which map, which turret positions, whether "activate" means the purchase /
+arm action or the built state, and whether these turrets are the same family as the ones Todo 112
+made appear early. The activation half of that report is tracked separately as Todo 120.
+
 ## Task
 
 Compare the initial state and the build/rebuild logic of the turrets in the port with the PS1 original; clarify what the grey remains represent. Fix only proven deviations.

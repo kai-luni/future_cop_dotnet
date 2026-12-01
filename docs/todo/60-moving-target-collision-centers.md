@@ -9,6 +9,7 @@ The port stores the model origin as the coarse collision center for moving CSAC 
 - PS1 `27d24db`: `src/game/gameplay-ai/gInitActorFromSpawn.c:243-244` and `gUpdateHoverEnemy.c:383-384` transform the selected frame's center by the live matrix into `obj+0x5C`. `gTestEntityPairCollision.c:91-100` uses the resulting coordinate before the model-part test.
 - Port `79480ad`: `src/FutureCop.View/LevelScene.cs:382` initializes a CSAC unit's coordinate with `CoordOf` at its world origin. `src/FutureCop.Game/CsacUnitSpawner.cs:476-487` resets it to that origin during synchronization. `src/FutureCop.View/LevelSceneShotCollision.cs` binds live pose separately but does not move the coarse center for these units.
 - `src/FutureCop.View/LevelSceneSkyCaptain.cs:991-999` makes the same origin assignment for the Sky Captain. Trace the retail drone lifecycle separately before applying the CSAC correction to that target.
+- Playtest after PR #45 (`6e2ab3d`): player fire lands no hit on the Sky Captain at all. That is broader than this todo's edge-offset scope and is tracked as Todo 119.
 
 ## Task
 

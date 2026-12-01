@@ -9,6 +9,87 @@ namespace FutureCop.Assets.Tests;
 public sealed class SkyCaptainProjectileTests
 {
     [ConftFact]
+    public void RetailCaptainInitializesAllThreeAttackSlots()
+    {
+        var scene = LoadScene();
+        var drone = Assert.IsType<StrategicDrone>(scene.SkyCaptain!.Drone);
+        Assert.Equal(7, Assert.IsType<AttackDefinition>(drone.BodySlot.Definition).Key);
+        Assert.Equal(8, Assert.IsType<AttackDefinition>(drone.Slot0.Definition).Key);
+        Assert.Equal(9, Assert.IsType<AttackDefinition>(drone.Slot1.Definition).Key);
+    }
+
+    /// <summary>
+    /// Production-path proof that the Sky Captain actually fires on retail PA/CONFT.MIS: the
+    /// type-0x25 slots acquire the player through the attack scheduler's own search
+    /// (func_800600E8 -> func_8004E80C over the D_800A8F90 view that
+    /// <see cref="LevelScene.AdvanceSoloFrame"/> syncs from D_8009FA58 each frame) and emit shots
+    /// through func_8005F6E8 within a bounded number of frames - the +0x58 slot (definition key 8,
+    /// type 3) spawns a func_8005E47C direct shot, the body +0xA0 slot (key 7, type 0x0C) a
+    /// tracer beam, the +0x68 slot (key 9, type 4) a lob shot. No slot register is poked; every
+    /// step runs through AdvanceSoloFrame's message-6 phase (800271A4.c:180 -> 800357C0 ->
+    /// 8003532C.c:230-233 -> 80060238.c:285-286).
+    /// </summary>
+    [ConftFact]
+    public void ProductionPath_CaptainAcquiresPlayerAndFiresWithinBoundedFrames()
+    {
+        var scene = LoadScene();
+        var sky = scene.SkyCaptain!;
+        var drone = Assert.IsType<StrategicDrone>(sky.Drone);
+        var fire = scene.EnemyFire!;
+        // The scene wired the fire sinks of func_8005F6E8 (muzzle :191, shot :414-416, sound :452).
+        Assert.NotNull(sky.AttackEnv.OnSpawnDirectShot);
+        Assert.NotNull(sky.AttackEnv.TransformPartVertex);
+        Assert.NotNull(sky.AttackEnv.OnPlaySound);
+
+        // Park the walker inside the Captain's slot range (record +0x30 -> slot +0x0A,
+        // 0x1800 &lt;&lt; 4 = 0x18000) of its home node: the boss still has to acquire the target
+        // and fire through its own message-6 tick, nothing is forced onto a slot.
+        var walker = scene.Walker!;
+        walker.X = drone.Body.Pos[0] + 0x8000;
+        walker.Y = drone.Body.Pos[1];
+        walker.Z = drone.Body.Pos[2];
+        walker.AxisX = walker.AxisY = walker.AxisZ = walker.VelocityY = 0;
+
+        int shotFrame = -1;
+        for (int f = 0; f < 120; f++)
+        {
+            scene.AdvanceSoloFrame(RetailClock.TicksPerFrame, 1, 0, AnalogPad.Digital);
+            if (fire.ShotCount > 0)
+            {
+                shotFrame = f;
+                break;
+            }
+        }
+
+        Assert.True(shotFrame >= 0, "the Sky Captain never emitted a direct shot within 120 frames");
+        // The target was picked by the scheduler itself: the player view the frame sync
+        // published into the Captain's D_800A8F90 view (UpdatePlayerTargets -> 8004E80C.c:113).
+        var playerView = Assert.Single(sky.AttackEnv.Entities, e => e.Id == scene.Actor.Id);
+        Assert.Same(playerView, drone.Slot0.Target18);
+        Assert.Same(playerView, drone.BodySlot.Target18);
+
+        // The request became a live shot: the key-8 definition's own bolt model (+0x20 aRSL word,
+        // 8005F6E8.c:414-415), leaving the Captain's part-vertex muzzle (8005F6E8.c:191) towards
+        // the player on +X, where the test parked the walker.
+        var definition = Assert.IsType<AttackDefinition>(drone.Slot0.Definition);
+        Assert.Equal(8, definition.Key);
+        var shot = Assert.Single(fire.ShotViews, v => v.ModelId == definition.ResolvedW20);
+        Assert.True(shot.DirX > 0, $"the shot does not fly at the parked player on +X (dir {shot.DirX}).");
+        // The muzzle is a vertex of the Captain's own model, added to the body position; PS1 model
+        // vertices are s16, so the offset stays inside 0x8000.
+        var body = drone.Body;
+        Assert.InRange(shot.X, body.Pos[0] - 0x8000, body.Pos[0] + 0x8000);
+        Assert.InRange(shot.Z, body.Pos[2] - 0x8000, body.Pos[2] + 0x8000);
+        // The body slot's tracer (key 7, type 0x0C, 8005F6E8.c:323-344) and the +0x68 slot's lob
+        // (key 9, type 4, :259-267), plus the gSpawnTypeAtOwner fire tail (:432-448) which the
+        // frame drained into the level's muzzle effects.
+        Assert.NotEmpty(sky.AttackEnv.TracerBeams);
+        Assert.NotEmpty(sky.AttackEnv.LobShots);
+        Assert.NotEmpty(fire.MuzzleEffects);
+        Assert.NotEmpty(sky.AttackEnv.SoundsPlayed);
+    }
+
+    [ConftFact]
     public void MinigunBurstDealsTheSumOfItsFrameContacts()
     {
         var scene = LoadScene();
