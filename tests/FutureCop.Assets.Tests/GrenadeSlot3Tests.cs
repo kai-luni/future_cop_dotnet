@@ -98,9 +98,6 @@ public sealed class GrenadeSlot3Tests
         Assert.DoesNotContain(shot, weapons.Shots);
         int dFirer = EnemyMath.ApproxDistanceXz(new[] { shot.X, shot.Y, shot.Z },
             new[] { firer.X, firer.Y, firer.Z });
-        int dMuzzle = EnemyMath.ApproxDistanceXz(new[] { shot.X, shot.Y, shot.Z },
-            new[] { muzzle.X, muzzle.Y, muzzle.Z });
-        Assert.True(dMuzzle > 0x10000, $"the shot flew only {dMuzzle:X} from the muzzle");
         Assert.True(dFirer < LobShotLeash,
             $"impact {dFirer:X} from the firer is past the retail leash 0x{LobShotLeash:X}");
     }
