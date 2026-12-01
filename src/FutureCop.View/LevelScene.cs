@@ -1795,7 +1795,7 @@ public sealed partial class LevelScene
                 _enemyFire.Tick(ticks, playerUnit, fireTarget, _entities);
             }
             _weapons?.AdvanceShots(frames);
-            for (int f = 0; f < frames; f++) _weapons?.AdvanceBeams();
+            for (int f = 0; f < frames; f++) _weapons?.AdvanceBeams(stepEmitters: false);
         }
 
         // The port scans the pickup field here in place of the frame's collision-grid contacts
@@ -1828,6 +1828,8 @@ public sealed partial class LevelScene
                 HudLockedTarget);
         }
         if (!zeroSubstepSoloFrame || canPollPlayer) UpdateWalkerPose();
+        // gRunEntityWorldTick.c:103-112 steps the active list before admitting the pending spawns.
+        _weapons?.AdvanceRibbonEmitters(frameDelta, Map);
         if (canPollPlayer)
         {
             _playerAim.Validate(_walker);
@@ -2520,6 +2522,7 @@ public sealed partial class LevelScene
         // Painter's order, far first, stable for equal keys (submission order). Viewer convention:
         // retail sorts into an ordering table whose bucket mapping is not ported; both keys are SZ3
         // averages. An unstable sort reorders coplanar terrain packets whenever the mech is added.
+        int emitterQuads = QueueWeaponRibbonEmitters(view, ref drawOrder);
         _drawQueue.Sort(DrawOrder);
         foreach (var item in _drawQueue)
         {
@@ -2531,7 +2534,7 @@ public sealed partial class LevelScene
         // Player secondary/muzzle/impact effect spawns (gSpawnTypeAtOwner, gWeaponFireDispatch.c:287-297
         // and gBeamPartUpdate.c:424-437) sit on top like the enemy muzzle effects; the beams' own
         // ribbon/tracer geometry was queued into the sorted pass above.
-        WeaponEffectLines = _weapons is null ? 0 : DrawWeaponEffectMarkers(view);
+        WeaponEffectLines = emitterQuads + DrawWeaponEffectMarkers(view);
         // The retirement effects of a dead player (func_80058C3C, gRetirePlayerUnit.c:97) sit on top
         // like the weapon effect markers.
         DeathEffectLines = DrawPlayerDeathEffects(view);
@@ -3061,28 +3064,102 @@ public sealed partial class LevelScene
 
     private static int PackXy(int x, int y) => ((y & 0xFFFF) << 16) | (x & 0xFFFF);
 
-    /// <summary>
-    /// Draws the live player secondary/muzzle/impact effect spawns
-    /// (<see cref="LevelWeapons.EffectSpawns"/>, the gSpawnTypeAtOwner calls of gWeaponFireDispatch.c:287-297
-    /// and gBeamPartUpdate.c:424-437). A row-1 record of kind 0x57 is the emitter object of
-    /// gCreateEmitterObject (func_800762B0, gSpawnObjectFromTable.c:333-335) - the player machine
-    /// gun's muzzle (fire-record column def + 0x1B = 0x4F for the boot slot-1 weapon, registry id
-    /// 0x10) - whose particles gEmitTexturedQuadPacket (func_80042004, POLY_FT4 code 0x2C) draws as
-    /// textured quads; the port draws that quad from the record instead of a cross. The remaining
-    /// spawns (emitters aside: light objects, dome patches, near-player arms) keep the flat-cross
-    /// marker as viewer presentation. Returns the primitives drawn (emitter quads plus marker lines).
-    /// </summary>
+    // gDrawRibbonList.c:213-258, 287-395: an optional header followed by the active
+    // particle chain, with a projected normal per point and one POLY_GT4 per segment.
+    private int QueueWeaponRibbonEmitters(Gte.Mat view, ref int drawOrder)
+    {
+        if (_weapons is null) return 0;
+        int quads = 0;
+        foreach (var effect in _weapons.EffectSpawns)
+        {
+            if (effect.RibbonEmitter is not { } emitter) continue;
+            var p = emitter.Parameters;
+            var (x, y, z) = emitter.Anchor;
+            var points = new List<(ScreenVertex Screen, int Size, uint Colour, int TextureFrame)>();
+            void AddPoint(int px, int py, int pz, int size, uint colour, int frame) =>
+                points.Add((ProjectWorldVertex(px, py, pz, view) ?? new ScreenVertex(0, 0, 1),
+                    (short)size, colour, frame));
+
+            if ((emitter.Flags & 0x2000) == 0)
+            {
+                var (r, g, b) = p.Frames[0];
+                AddPoint(x, y, z, p.Size, (uint)(r | (g << 8) | (b << 16)), 1);
+            }
+            foreach (var node in emitter.Particles)
+            {
+                if (node.HitGround) break;
+                AddPoint(node.X, node.Y, node.Z, node.Size, node.PacketColour, node.TextureFrame);
+            }
+            if (points.Count < 2) continue;
+            var normals = new (int X, int Y)[points.Count];
+            for (int i = 0; i < points.Count; i++)
+            {
+                var prev = points[Math.Max(i - 1, 0)].Screen;
+                var next = points[Math.Min(i + 1, points.Count - 1)].Screen;
+                if ((prev.Clip | points[i].Screen.Clip | next.Clip) == 0xC0)
+                    normals[i] = EmitterRibbonNormal(prev, next, points[i].Size);
+            }
+            for (int i = 0; i + 1 < points.Count; i++)
+            {
+                var a = points[i];
+                var b = points[i + 1];
+                if ((a.Screen.Clip | b.Screen.Clip) != 0xC0) continue;
+                int ax = Sx((uint)a.Screen.Xy), ay = Sy((uint)a.Screen.Xy);
+                int bx = Sx((uint)b.Screen.Xy), by = Sy((uint)b.Screen.Xy);
+                var (dx0, dy0) = normals[i];
+                var (dx1, dy1) = normals[i + 1];
+                uint xy0 = (uint)PackXy(ax + dx0, ay + dy0), xy1 = (uint)PackXy(ax - dx0, ay - dy0);
+                uint xy2 = (uint)PackXy(bx + dx1, by + dy1), xy3 = (uint)PackXy(bx - dx1, by - dy1);
+                var tex = EmitterRibbonTexture.Resolve(p.TextureMode, b.TextureFrame);
+                uint uv0 = (uint)(tex.U | (tex.V << 8));
+                uint uv1 = uv0 + (uint)(tex.Width - 1);
+                uint dv = (uint)((tex.Height - 1) << 8);
+                int depth = (a.Screen.Z + b.Screen.Z) >> 1;
+                _drawQueue.Add(new DrawItem
+                {
+                    Key = depth - 0x100,
+                    Order = drawOrder++,
+                    Packet = new uint[]
+                    {
+                        0x0C000000u | (ushort)(depth - 0x100),
+                        0x3E000000u | a.Colour, xy0, uv0 | ((uint)tex.Clut << 16),
+                        a.Colour, xy1, uv1 | ((uint)tex.Tpage << 16),
+                        b.Colour, xy2, uv0 + dv,
+                        b.Colour, xy3, uv1 + dv,
+                    },
+                });
+                quads++;
+            }
+        }
+        return quads;
+    }
+
+    private static (int X, int Y) EmitterRibbonNormal(ScreenVertex previous, ScreenVertex next, int size)
+    {
+        int dx = Sy((uint)next.Xy) - Sy((uint)previous.Xy);
+        int dy = Sx((uint)previous.Xy) - Sx((uint)next.Xy);
+        int a = Math.Max(Math.Abs(dx), Math.Abs(dy)), b = Math.Min(Math.Abs(dx), Math.Abs(dy));
+        if ((a >> 1) < b)
+        {
+            int q = 74 * (a + b) + a + 32 * b;
+            b = a - b;
+            a = q >> 7;
+        }
+        int length = a + (b >> 2) - (b >> 6);
+        if (length == 0) return default;
+        int width = Math.Max(3, (size << 9) / previous.Z);
+        int scale = (width << 10) / length;
+        return ((short)((dx * scale) >> 10), (short)((dy * scale) >> 10));
+    }
+
+    /// <summary>Viewer markers for secondary effects whose retail renderer is not yet ported.</summary>
     private int DrawWeaponEffectMarkers(Gte.Mat view)
     {
-        if (_weapons is not { EffectSpawns.Count: > 0 } weapons) return 0;
+        if (_weapons is null) return 0;
         int prims = 0;
-        foreach (var effect in weapons.EffectSpawns)
+        foreach (var effect in _weapons.EffectSpawns)
         {
-            if (EmitterEffectParams.FromRecord(ResolveEffectRecord(effect.Row, effect.Column)) is { } emitter)
-            {
-                prims += DrawEmitterQuad(emitter, effect.X, effect.Y, effect.Z, view);
-                continue;
-            }
+            if (effect.RibbonEmitter is not null) continue;
             var centre = ProjectWorld(effect.X, effect.Y, effect.Z, view);
             if (centre is null) continue;
             int cx = centre.Value.X, cy = centre.Value.Y;
@@ -3095,26 +3172,6 @@ public sealed partial class LevelScene
             prims += 3;
         }
         return prims;
-    }
-
-    /// <summary>
-    /// One particle quad of a kind-0x57 emitter record (gInitEmitterParticle copies the record's
-    /// size +0x34 into the node and gEmitTexturedQuadPacket emits the projected POLY_FT4): a
-    /// camera-facing quad centred on the effect position, half-size <c>(size &lt;&lt; 9) / SZ3</c>
-    /// like the ribbon widths, filled with the first colour key frame. Returns 1 when drawn.
-    /// </summary>
-    private int DrawEmitterQuad(EmitterEffectParams emitter, int x, int y, int z, Gte.Mat view)
-    {
-        var p = ProjectWorldVertex(x, y, z, view);
-        if (p is null) return 0;
-        int cx = Sx((uint)p.Value.Xy), cy = Sy((uint)p.Value.Xy);
-        int half = p.Value.Z > 0 ? Math.Max(1, (emitter.Size << 9) / p.Value.Z) : 1;
-        // Work holds (v0, v1, v3, v2); FlatFace draws Fill(v0, v1, v3) + Fill(v1, v2, v3).
-        var face = new TexturedFace(4, 0, new Work(
-            PackXy(cx - half, cy - half), PackXy(cx + half, cy - half),
-            PackXy(cx - half, cy + half), PackXy(cx + half, cy + half), p.Value.Z), 0);
-        FlatFace(face, emitter.FirstFrameRgb);
-        return 1;
     }
 
     private static readonly byte[] WeaponMuzzleEffectColour = { 0xFF, 0xD0, 0x50 };

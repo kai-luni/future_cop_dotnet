@@ -1,6 +1,5 @@
-# fcop-muzzle-effects-golden/v1
-# Muzzle effect geometry goldens for board todos 103 (enemy dome/patch muzzle mesh) and
-# 109 (player machine-gun muzzle sprite).
+# fcop-dome-patch-mesh-golden/v1
+# Muzzle effect geometry goldens for board todo 103 (enemy dome/patch muzzle mesh).
 #
 # dome_conft_dc_*: the dome patch mesh gBuildDomePatchMesh(0x100, flags) builds for the
 #   CONFT.MIS D_800A7040 row-0 column 0xDC record - the turret muzzle spawned by the fire tail
@@ -39,18 +38,6 @@ F 4 4 4 7 8 5
 F 5 4 5 8 9 6
 F 6 4 7 10 11 8
 F 7 4 8 11 12 9
-#
-# mg_muzzle_conft_44_*: the player machine gun's muzzle effect record. Boot loadout slot 1 is
-#   registry id 0x10 (tACT 0x44, action 0x03, model 44) fired through gWeaponFireDispatch
-#   (func_8006ACB0); the fire-record effect column is def + 0x1B = 0x4F, spawned by the tail
-#   gSpawnTypeAtOwner(result, *(u8 *)(def + 0x1B), 0, 1, 0) (gWeaponFireDispatch.c:287-297) at
-#   row 1 -> kind 0x57 emitter object (gSpawnObjectFromTable.c:333-335 -> gCreateEmitterObject,
-#   func_800762B0), whose particles are drawn as semi-transparent textured quads by
-#   gEmitTexturedQuadPacket (func_80042004, POLY_FT4 code 0x2C). Fields read straight out of
-#   CONFT.MIS row-1 column 0x4F: size = payload +0x34 (gCreateEmitterObject Src.a34 ->
-#   dest +0x12 render->size), the three colour key frames = payload +0x38..+0x40.
-# MG <column> <kind> <size> <r0> <g0> <b0> <r1> <g1> <b1> <r2> <g2> <b2>
-MG 0x4F 0x57 38 128 32 0 32 32 0 0 0 51
 #
 # dome_conft_dc_lifetime: the record's own lifetime tick - gSpawnDomeMeshEffect.c:137 seeds the
 #   object countdown +0x86 with record payload +0x48 = 0x04CC, and gHandleDomeMeshEffect.c:87

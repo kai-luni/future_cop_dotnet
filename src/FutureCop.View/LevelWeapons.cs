@@ -18,8 +18,8 @@ public readonly record struct WeaponSoundEvent(WeaponSoundKind Kind, byte SoundI
 /// <summary>
 /// One live secondary/muzzle/impact effect object spawned through gSpawnTypeAtOwner
 /// (func_800402DC) by the player fire paths: the projectile secondary of gWeaponFireDispatch.c:287-297
-/// and the beam muzzle/impact/near-player effects of gBeamPartUpdate.c:424-437. The port records the
-/// spawn instead of building the retail object; the scene draws a marker at <see cref="X"/>/<see cref="Y"/>/<see cref="Z"/>.
+/// and the beam muzzle/impact/near-player effects of gBeamPartUpdate.c:424-437. Textured kind-0x57
+/// spawns own the emitter's particle chain; other effect kinds are still shown as viewer markers.
 /// </summary>
 /// <param name="Column">The spawn column (def + 0x1B or + 0x1A of the firing half, or s1-&gt;unk15).</param>
 /// <param name="Kind">The D_800A7040 row-1 kind byte of the resolved record (0x57..0x5E).</param>
@@ -31,7 +31,10 @@ public readonly record struct WeaponSoundEvent(WeaponSoundKind Kind, byte SoundI
 /// <param name="NearPlayer">True for the 0x0E gAttachNearPlayerEffect spawn attached to the arm instance.</param>
 public sealed record WeaponEffectSpawn(
     byte Column, byte Kind, int Row, int ParamWord, int LifetimeTicks,
-    int X, int Y, int Z, Shot? AnchorShot, int ArmSide, bool NearPlayer, int Age = 0);
+    int X, int Y, int Z, Shot? AnchorShot, int ArmSide, bool NearPlayer, int Age = 0)
+{
+    internal WeaponRibbonEmitter? RibbonEmitter { get; init; }
+}
 
 /// <summary>
 /// The player's fire path inside a level: which button fires which slot, where the shot starts and
@@ -692,7 +695,9 @@ public sealed class LevelWeapons
     /// scene owns both wirings - the map through <see cref="BeamGroundMap"/>, the entity world
     /// through <see cref="BeamHitWorld"/>.
     /// </summary>
-    public void AdvanceBeams()
+    public void AdvanceBeams() => AdvanceBeams(stepEmitters: true);
+
+    internal void AdvanceBeams(bool stepEmitters)
     {
         // gWeaponSlotUpdate sends the slot types 0x0A..0x0C and 0x0E to gBeamPartUpdate every frame
         // the trigger is held, so a live beam delivers its direct hit once per frame. The map trace of
@@ -711,6 +716,7 @@ public sealed class LevelWeapons
         foreach (var beam in Beams) UpdateBeamFrame(beam);
         foreach (var beam in Beams) beam.Advance();
         AgeEffectSpawns();
+        if (stepEmitters) AdvanceRibbonEmitters(RetailClock.TicksPerFrame, BeamGroundMap);
         Beams.RemoveAll(b => b.Expired);
     }
 
@@ -779,8 +785,15 @@ public sealed class LevelWeapons
     {
         if (column == 0) return;
         if (!_spawnRow1.TryGetValue(column, out var record)) return;
+        WeaponRibbonEmitter? emitter = null;
+        if (EmitterEffectParams.FromRecord(record) is { } parameters && (parameters.Flags & 4) == 0)
+        {
+            int[] direction = anchorShot?.Direction ?? (_lastBody is { } body ? Facing(body) : new[] { 0, 0, 0x10000 });
+            var basis = new Gte.Mat(ShotMotion.FlightBasis(direction), 0, 0, 0);
+            emitter = new WeaponRibbonEmitter(parameters, (x, y, z), basis, Random);
+        }
         EffectSpawns.Add(new WeaponEffectSpawn(column, record.Kind, 1, paramWord, lifetimeTicks,
-            x, y, z, anchorShot, armSide, nearPlayer));
+            x, y, z, anchorShot, armSide, nearPlayer) { RibbonEmitter = emitter });
     }
 
     /// <summary>
@@ -841,6 +854,7 @@ public sealed class LevelWeapons
         for (int i = EffectSpawns.Count - 1; i >= 0; i--)
         {
             var e = EffectSpawns[i];
+            if (e.RibbonEmitter is not null) continue;
             if (e.AnchorShot is { } shot)
             {
                 if (!Shots.Contains(shot))
@@ -855,6 +869,26 @@ public sealed class LevelWeapons
                 EffectSpawns.RemoveAt(i);
             else
                 EffectSpawns[i] = aged;
+        }
+    }
+
+    // gRunEntityWorldTick.c:103 calls the particle pass once with gFrameDelta, independently
+    // of locomotion substeps and of the viewer's projectile slow-motion clock.
+    internal void AdvanceRibbonEmitters(int step, LevelMap? ground)
+    {
+        if (step <= 0) return;
+        for (int i = EffectSpawns.Count - 1; i >= 0; i--)
+        {
+            var effect = EffectSpawns[i];
+            if (effect.RibbonEmitter is not { } emitter) continue;
+            var shot = effect.AnchorShot;
+            var position = shot is null ? (effect.X, effect.Y, effect.Z) : (shot.X, shot.Y, shot.Z);
+            bool retired = shot is null ? effect.Age + step > effect.LifetimeTicks : !Shots.Contains(shot);
+            if (!emitter.Advance(step, position, retired, ground))
+                EffectSpawns.RemoveAt(i);
+            else
+                EffectSpawns[i] = effect with { Age = effect.Age + step, X = position.Item1,
+                    Y = position.Item2, Z = position.Item3 };
         }
     }
 

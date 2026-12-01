@@ -580,6 +580,41 @@ public class MenuFlowTests
             $"radar blink mask after the clock passed the byte range: {mask:X3}");
     }
 
+    [ConftFact]
+    public void RadarMapStaysOpenWithoutFreezingASplitSession()
+    {
+        VerifyRadarMapPause(split: 1, pauses: false);
+    }
+
+    [ConftFact]
+    public void RadarMapFreezesAnUnsplitSessionUntilTheNextButtonEdge()
+    {
+        VerifyRadarMapPause(split: 0, pauses: true);
+    }
+
+    private static void VerifyRadarMapPause(int split, bool pauses)
+    {
+        var flow = NewFlow(FrontEndPath()!);
+        ToLoadout(flow);
+        flow.HandleKey(Enter);
+        flow.FrontEnd.Session.Split = split;
+        int clock = flow.Globals.FrameTime;
+
+        flow.Advance(1.0 / 60, PadButtons.Start, AnalogPad.Digital);
+        Assert.True(flow.BuildHud().RadarFrame!.ShowMap);
+        if (pauses) Assert.Equal(clock, flow.Globals.FrameTime);
+        else Assert.True(flow.Globals.FrameTime > clock);
+
+        flow.Advance(1.0 / 60, PadButtons.Start, AnalogPad.Digital);
+        Assert.True(flow.BuildHud().RadarFrame!.ShowMap);
+        flow.Advance(1.0 / 60);
+        Assert.True(flow.BuildHud().RadarFrame!.ShowMap);
+        clock = flow.Globals.FrameTime;
+        flow.Advance(1.0 / 60, PadButtons.Start, AnalogPad.Digital);
+        Assert.False(flow.BuildHud().RadarFrame!.ShowMap);
+        Assert.True(flow.Globals.FrameTime > clock);
+    }
+
     [Fact]
     public void WalkerStartsAtTheFirstRetailPlayerActor()
     {

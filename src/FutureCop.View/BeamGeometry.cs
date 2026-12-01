@@ -411,43 +411,226 @@ public sealed record DomePatchMesh(
     }
 }
 
-/// <summary>
-/// The emitter record behind a kind-0x57 spawn (gCreateEmitterObject, func_800762B0, reached from
-/// gSpawnObjectFromTable.c:333-335): the size word at payload +0x34 (stored at object +0x12 and read
-/// by gInitEmitterParticle as the particle's render size) and the three colour key frames at
-/// payload +0x38..+0x40, whose first frame tints the emitted quad of gEmitTexturedQuadPacket
-/// (func_80042004, POLY_FT4 code 0x2C).
-/// </summary>
-/// <param name="Size">Record payload +0x34.</param>
-/// <param name="Frames">The three RGB key frames (payload +0x38, +0x3B, +0x40).</param>
-public sealed record EmitterEffectParams(int Size, (byte R, byte G, byte B)[] Frames)
+/// <summary>Kind 0x57 source record (gCreateEmitterObject.c:4-12, 132-206).</summary>
+public sealed class EmitterEffectParams
 {
-    /// <summary>Parses a kind-0x57 spawn record in the gCreateEmitterObject Src layout.</summary>
-    public static EmitterEffectParams? FromRecord(SpawnTableRecord? record)
+    private EmitterEffectParams(byte[] p)
     {
-        if (record is null || record.Kind != 0x57 || record.Payload.Length < 0x43) return null;
-        var p = record.Payload;
-        // Key-frame offsets as pinned by the golden MG line (gCreateEmitterObject reads the nine
-        // colour bytes at +0x38..+0x40 plus the following mode word; the golden takes the frames
-        // at +0x38, +0x3B and +0x40).
-        int[] frameOffsets = { 0x38, 0x3B, 0x40 };
-        var frames = new (byte, byte, byte)[3];
-        for (int i = 0; i < 3; i++)
+        short S16(int offset) => BinaryPrimitives.ReadInt16LittleEndian(p.AsSpan(offset));
+        Size = BinaryPrimitives.ReadUInt16LittleEndian(p.AsSpan(0x34));
+        TextureMode = (sbyte)p[0x41];
+        short[] times = { S16(0x42), S16(0x44), S16(0x46) };
+        int total = times.Sum(t => (int)t);
+        short duration = (short)total;
+        SizeRate = duration == 0 ? 0 : (short)((S16(0x36) << 12) / duration);
+        Limit = S16(0x48);
+        Yaw = S16(0x4A);
+        Pitch = S16(0x4C);
+        Radius = S16(0x4E);
+        Jitter = S16(0x50);
+        Gravity = S16(0x52);
+        Drag = S16(0x54);
+        Flags = BinaryPrimitives.ReadUInt16LittleEndian(p.AsSpan(0x56));
+        if (Radius != 0 || Jitter != 0 || Gravity != 0) Flags |= 0x8000;
+        if (Limit < ((Radius * total) >> 12)) Flags |= 0x4000;
+
+        for (int i = 0; i < Frames.Length; i++)
         {
-            int o = frameOffsets[i];
-            frames[i] = (p[o], p[o + 1], p[o + 2]);
+            int offset = 0x38 + 3 * i;
+            Frames[i] = (p[offset], p[offset + 1], p[offset + 2]);
         }
-        return new EmitterEffectParams(
-            BinaryPrimitives.ReadUInt16LittleEndian(p.AsSpan(0x34)), frames);
+        for (int i = 0; i < Frames.Length; i++)
+        {
+            if (times[i] < 16) continue;
+            var (r, g, b) = Frames[i];
+            var (nextR, nextG, nextB) = i == 2 ? default : Frames[i + 1];
+            Slopes[i] = ((short)(((nextR - r) << 12) / times[i]),
+                (short)(((nextG - g) << 12) / times[i]),
+                (short)(((nextB - b) << 12) / times[i]));
+        }
     }
 
-    /// <summary>The first key frame as packed 0xRRGGBB for the flat-quad rasterizer.</summary>
-    public uint FirstFrameRgb
+    public int Size { get; }
+    public (byte R, byte G, byte B)[] Frames { get; } = new (byte, byte, byte)[3];
+    internal (short R, short G, short B)[] Slopes { get; } = new (short, short, short)[3];
+    internal sbyte TextureMode { get; }
+    internal int SizeRate { get; }
+    internal short Limit { get; }
+    internal short Yaw { get; }
+    internal short Pitch { get; }
+    internal short Radius { get; }
+    internal short Jitter { get; }
+    internal short Gravity { get; }
+    internal short Drag { get; }
+    internal int Flags { get; }
+
+    public static EmitterEffectParams? FromRecord(SpawnTableRecord? record) =>
+        record is { Kind: SpawnTableEntry.KindEmitter, Payload.Length: >= 0x58 }
+            ? new EmitterEffectParams(record.Payload) : null;
+}
+
+/// <summary>The gDrawRibbonList.c:319-347 texture handle packed for the port's VRAM sampler.</summary>
+internal readonly record struct EmitterRibbonTexture(int Page, int U, int V, int Width, int Height)
+{
+    // D_8009B234, the two fixed selections and four animated selections used by kind 0x57.
+    private static readonly EmitterRibbonTexture[] Table =
     {
-        get
+        new(9, 144, 84, 19, 64),
+        new(8, 0, 167, 25, 43),
+        new(8, 25, 167, 25, 43),
+        new(8, 50, 167, 25, 43),
+        new(8, 75, 167, 25, 43),
+    };
+
+    internal static EmitterRibbonTexture Resolve(int mode, int frame) =>
+        Table[mode < 0 ? frame : mode == 1 ? 1 : 0];
+
+    internal ushort Tpage =>
+        (ushort)(((Page & 1) << 4) | ((((Page >> 1) * 128 + 384) & 0x3FF) >> 6) | 0xA0);
+    internal ushort Clut =>
+        (ushort)((((Page & 3) + ((Page << 5) | 0xFC)) << 6) | (((Page << 6 & 0x100) + 384) >> 4));
+}
+
+/// <summary>
+/// The 40-node pool of gCreateEmitterObject.c:132-140. Message 0 seeds the first node;
+/// gRunPolygonPass.c:198-305 emits at the anchor, then advances the newest-first chain.
+/// </summary>
+internal sealed class WeaponRibbonEmitter
+{
+    private readonly List<Particle> _active = new(0x28);
+    private readonly (int X, int Y, int Z) _offset;
+    private readonly int[] _basis;
+    private readonly Func<uint> _random;
+    private int _flags;
+    internal EmitterEffectParams Parameters { get; }
+    internal int Flags => _flags;
+    internal (int X, int Y, int Z) Anchor { get; private set; }
+    internal IReadOnlyList<Particle> Particles => _active;
+
+    internal WeaponRibbonEmitter(EmitterEffectParams parameters, (int X, int Y, int Z) anchor,
+        Gte.Mat basis, Func<uint> random)
+    {
+        Parameters = parameters;
+        Anchor = anchor;
+        _basis = basis.W;
+        _random = random;
+        _flags = parameters.Flags;
+        int yaw = parameters.Yaw < 0 ? (int)(random() % (uint)-parameters.Yaw) : parameters.Yaw;
+        int pitch = parameters.Pitch < 0 ? (int)(random() % (uint)-parameters.Pitch) : parameters.Pitch;
+        // gBuildRotationMatrix(yaw, -pitch, 0), third row (its zero-roll branch).
+        int[] row = ScriptRender.Rotation(yaw, -pitch, 0).W;
+        int Offset(int index) => ((row[index] >> 4) * parameters.Radius) >> 12;
+        _offset = (Offset(6), Offset(7), Offset(8));
+        Spawn();
+    }
+
+    internal bool Advance(int step, (int X, int Y, int Z) ownerPosition, bool ownerRetired,
+        LevelMap? ground)
+    {
+        if (ownerRetired)
         {
-            var (r, g, b) = Frames[0];
-            return ((uint)r << 16) | ((uint)g << 8) | b;
+            _flags |= 0x2001; // gInitEmitterParticle.c:383-387, message 7.
+            if ((_flags & 0x4000) != 0) return false;
+        }
+        if (_active.Count == 0) return (_flags & 1) == 0;
+        if ((_flags & 0x10) == 0) Anchor = ownerPosition;
+        var head = _active[0];
+        short distance = (short)(EnemyMath.ApproxVectorLength(
+            new[] { Anchor.X - head.X, Anchor.Y - head.Y, Anchor.Z - head.Z }) >> 4);
+        if ((_flags & 0x2000) == 0 && Parameters.Limit > 0)
+            for (; distance >= Parameters.Limit && _active.Count < 0x28; distance -= Parameters.Limit)
+                Spawn();
+
+        int shift = step << 4;
+        short scale = (short)((Parameters.SizeRate * shift) >> 12);
+        int previousStage = 3;
+        bool hit = false;
+        for (int i = 0; i < _active.Count;)
+        {
+            var particle = _active[i];
+            hit |= particle.HitGround;
+            particle.StepColour(Parameters, step);
+            particle.Size = (ushort)(particle.Size + scale);
+            if ((_flags & 0x8000) != 0) particle.Move(Parameters, shift);
+            if (hit || previousStage + particle.Stage == 6)
+                _active.RemoveAt(i);
+            else
+            {
+                if ((_flags & 8) != 0 && ground is not null)
+                    particle.HitGround =
+                        particle.Y < LevelGround.Height(ground, particle.X, particle.Y, particle.Z, out _);
+                _active[i++] = particle;
+            }
+            previousStage = particle.Stage;
+        }
+        return _active.Count != 0 || (_flags & 1) == 0;
+    }
+
+    private void Spawn()
+    {
+        // gInitEmitterParticle.c:206-267; func_8001B148 rotates the short velocity by the owner basis.
+        short Velocity(int row)
+        {
+            int sum = (_basis[row] >> 4) * _offset.X + (_basis[row + 3] >> 4) * _offset.Y
+                + (_basis[row + 6] >> 4) * _offset.Z;
+            int jitter = Parameters.Jitter == 0 ? 0 : ((unchecked((int)_random()) >> 20) * Parameters.Jitter) >> 12;
+            return (short)((sum >> 12) + jitter);
+        }
+        var (r, g, b) = Parameters.Frames[0];
+        _active.Insert(0, new Particle
+        {
+            X = Anchor.X, Y = Anchor.Y, Z = Anchor.Z, Size = (ushort)Parameters.Size,
+            R = r, G = g, B = b, Vx = Velocity(0), Vy = Velocity(1), Vz = Velocity(2),
+            TextureFrame = 1, TextureTimer = 75,
+        });
+    }
+
+    internal struct Particle
+    {
+        internal int X, Y, Z;
+        internal ushort Size;
+        internal byte R, G, B;
+        internal short Vx, Vy, Vz;
+        internal int Stage, TextureFrame, TextureTimer;
+        internal bool HitGround;
+        internal readonly uint PacketColour => (uint)(R | (G << 8) | (B << 16));
+
+        internal void StepColour(EmitterEffectParams p, int step)
+        {
+            if (p.TextureMode < 0 && (TextureTimer -= step) <= 0)
+            {
+                TextureFrame = TextureFrame == 4 ? 1 : TextureFrame + 1;
+                TextureTimer = 75;
+            }
+            if (Stage >= 3) return;
+            var (r, g, b) = Stage == 2 ? default : p.Frames[Stage + 1];
+            var (dr, dg, db) = p.Slopes[Stage];
+            // gStepParticleColorChannels.c:43-96: snap each moving channel at its target;
+            // a zero delta also counts as complete.
+            bool moving = StepChannel(ref R, r, (dr * step) >> 8)
+                | StepChannel(ref G, g, (dg * step) >> 8)
+                | StepChannel(ref B, b, (db * step) >> 8);
+            if (!moving && ++Stage < 3) (R, G, B) = p.Frames[Stage];
+        }
+
+        internal void Move(EmitterEffectParams p, int shift)
+        {
+            Vy = (short)(Vy + ((p.Gravity * shift) >> 12));
+            Vx = (short)(Vx - ((Vx * p.Drag) >> 12));
+            Vy = (short)(Vy - ((Vy * p.Drag) >> 12));
+            Vz = (short)(Vz - ((Vz * p.Drag) >> 12));
+            X += (Vx * shift) >> 8;
+            Y += (Vy * shift) >> 8;
+            Z += (Vz * shift) >> 8;
+        }
+
+        private static bool StepChannel(ref byte current, byte target, int delta)
+        {
+            if (delta == 0) return false;
+            int next = current + delta;
+            bool moving = delta > 0 ? next < target : next > target;
+            current = moving ? (byte)next : target;
+            return moving;
         }
     }
 }

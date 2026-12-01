@@ -43,6 +43,10 @@ public sealed class MenuFlow
     // Keycodes 50/62 are the left and right Shift, 18 the E key; Q is already 24 above.
     private const uint KeyLeftShift = 50, KeyRightShift = 62, KeyEKey = 18;
 
+    /// <summary>Open in-game options panels (retail gOpenPanelCount).</summary>
+    public int OpenPanelCount { get; set; }
+    /// <summary>Local player's in-game panel selector (+0x312); -1 permits the map button.</summary>
+    public int PlayerPanelIndex { get; set; } = -1;
     private bool _radarMapVisible;
     private bool _startWasDown;
 
@@ -298,6 +302,8 @@ public sealed class MenuFlow
                 _maxHealth = level.Walker?.Health ?? 0;
                 _pendingWalkerTicks = 0;
                 _radarMapVisible = _startWasDown = false;
+                OpenPanelCount = 0;
+                PlayerPanelIndex = -1;
                 // D_800A8EA4 and the mission's VRAM: what makes the slot sprites real icons instead
                 // of solid blocks (func_8006BF44 reads the page word, the sprite samples VRAM).
                 Globals = Globals with { EnvMapTexpageWord = level.HudTexpageWord };
@@ -452,10 +458,18 @@ public sealed class MenuFlow
         // remainder and passes one locomotion substep per eight ticks to func_800549F0.
         PadButtons buttons = HeldPadButtons() | externalButtons;
         bool startDown = (buttons & PadButtons.Start) != 0;
-        if (startDown && !_startWasDown && Globals.ScreenState == 4 && Level.PlayerUnit?.Dead != true)
+        // gRunSessionFrame.c:186-211: opening the map and suspending the world are separate.
+        if (startDown && !_startWasDown && Globals.ScreenState == 4 && PlayerPanelIndex == -1)
             _radarMapVisible = !_radarMapVisible;
         _startWasDown = startDown;
-        if (_radarMapVisible) return;
+        bool mapActive = _radarMapVisible && Level.PlayerUnit?.Dead != true;
+        if (mapActive && (FrontEnd.Session.Split == 0 || OpenPanelCount != 0)) return;
+        // gUpdatePlayerFormAndMotion.c:172-175: an open map consumes the player's controls.
+        if (mapActive)
+        {
+            buttons = PadButtons.None;
+            externalPad = AnalogPad.Digital;
+        }
 
         int frameTicks = (int)Math.Min(seconds * RetailClock.TicksPerSecond, 0x3C);
         _pendingWalkerTicks += frameTicks;
@@ -572,7 +586,7 @@ public sealed class MenuFlow
             MaxHealth = max,
             Radar = radar,
             Partner = Level?.HudPartner(side),
-            RadarFrame = Level?.BuildRadarFrame(side, _radarMapVisible),
+            RadarFrame = Level?.BuildRadarFrame(side, _radarMapVisible && Level.PlayerUnit?.Dead != true),
             Player = player,
         };
     }
