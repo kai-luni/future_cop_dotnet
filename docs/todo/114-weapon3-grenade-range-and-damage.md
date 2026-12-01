@@ -33,3 +33,12 @@ offsets rather than the literal offset alone.
   enemy, removes the same amount of health as in the C.
 - Regression test drives the production fire path (launch, travel, impact) and fails if the speed,
   the lifetime or the impact handling is removed or changed back.
+
+## Open
+
+- The current lob path omits the launch-position height adjustment in
+  `gSpawnLobShot.c:110-113`; identify the corresponding owner model field and prove its value
+  before implementing it. The current minimum-distance assertion is not established by the C.
+- Verify the retail descriptor words and damage along the production path against the C, and run
+  the complete retail suite. The current impact-only blast differs from the per-frame message-6
+  behavior documented in `LevelWeapons.AdvanceKind15`.
