@@ -633,8 +633,15 @@ public sealed class PurchasePathTests
         Assert.Contains(claim.RecordId, retireTags);
         Assert.All(outpostTags, tag => Assert.Contains(tag, retireTags));
         Assert.Empty(liveAfterClaim);
-        Assert.DoesNotContain(world.Units, e => retireTags.Contains(e.RecordId));
-        Assert.DoesNotContain(field.Objectives, o => retireTags.Contains(o.Id));
+        // The claim retired the tagged entities, but they do not stay gone: with Cact 12's load
+        // action zeroing countdown 6 (gCreateModuleAssetFromHeader.c:77-83), Cfun T29 fires within
+        // the first 25 ticks and its op-61 group-50 burst (CONFT.MIS tEXT+824) respawns every
+        // group-50 Csac slot, outposts 113/119 included - OnPostSpawnScript re-adds a fresh
+        // CaptureObjective to the world and the objective field (LevelScene.cs:526-535).
+        Assert.Contains(world.Units, e => e.RecordId == 113 && e.RuntimeId != 0);
+        Assert.Contains(world.Units, e => e.RecordId == 119 && e.RuntimeId != 0);
+        Assert.Contains(field.Objectives, o => o.Id == 113);
+        Assert.Contains(field.Objectives, o => o.Id == 119);
     }
 
     [ConftFact]
@@ -809,12 +816,13 @@ public sealed class PurchasePathTests
         Assert.All(purchase.VmState.OpcodeTable, v => Assert.InRange(v, 0, 999));
 
         // T29: count=1, rawPeriod=5 -> period=25, action = 50 71 0 op61 (group-50 burst spawn)
-        // Trigger is Countdowns[6]/5 == 0; set Countdowns[6] = 0 so T29 fires on expiry.
+        // Trigger is Countdowns[6]/5 == 0; Cact 12's load action already zeroed it at load
+        // (gCreateModuleAssetFromHeader.c:77-83, second load script of SHOC 0x181F80).
         var t29 = purchase.Timers[29];
         Assert.Equal(25, t29.Period);
         int group50Count = spawner.Slots.Count(s => s.Record.U8(0x1D) == 50);
         Assert.Equal(32, group50Count);
-        purchase.VmState.Countdowns[6] = 0;
+        Assert.Equal(0, purchase.VmState.Countdowns[6]);
         int t29Rem = t29.Remaining;
         purchase.TickTimers(t29Rem);
         Assert.Equal(1, t29.Count); // remaining == 0 must not fire
@@ -822,6 +830,45 @@ public sealed class PurchasePathTests
         Assert.Equal(0, t29.Count); // fired once and decremented count
         int spawned = spawner.Drain(1);
         Assert.True(spawned >= group50Count, $"Expected >= {group50Count} group-50 spawns, got {spawned}");
+    }
+
+    /// <summary>
+    /// Todo 112: gCreateModuleAssetFromHeader (gCreateModuleAssetFromHeader.c:74-83) runs the two
+    /// NUL-terminated load scripts inlined in every non-Csac request header - the first at +0x38,
+    /// the second at +0x38 + the +0x30 length, only when the first returns a non-zero low byte.
+    /// CONFT.MIS Cact 12 (SHOC 0x181F80) has an empty first script (returns 1), so its second
+    /// script runs: <c>80 84 1f 81 97 1d 80 83 1f 80 86 1f 80 85 1f 80 89 1f 80 82 1f 00</c>
+    /// zeroes countdowns 4, 3, 6, 5, 9, 2 (op 31 stores b*5) and stores 1 in GameSession[23]
+    /// (op 29). Those zeroed countdowns are what the Cfun triggers T26..T29 test
+    /// (<c>pushN op18 push0 op33</c>); with the default -10 they would read -2 and never fire.
+    /// The other mutating load scripts (Cact 16/287/295/296/297) sit behind a first script whose
+    /// low byte is 0, so gCreateModuleAssetFromHeader.c:79-81 skips their second script - their
+    /// countdown writes (1, 8, 15, ...) must stay at the -10 default.
+    /// </summary>
+    [ConftFact]
+    public void ConftMis_LoadActions_ZeroCact12CountdownsThatCfunTriggersTest()
+    {
+        byte[] bytes = File.ReadAllBytes(LevelSceneRetirementTests.FindMission()!);
+        var purchase = PurchasePadSystem.LoadFromMission(bytes)!;
+        var vm = purchase.VmState;
+
+        // Cact 12's second load script ran (its first is empty -> returns 1).
+        foreach (int i in new[] { 2, 3, 4, 5, 6, 9 })
+            Assert.Equal(0, vm.Countdowns[i]);
+        Assert.Equal(1, vm.GameSession[23]);
+
+        // Cact 16/287/295/296/297 first scripts return 0 -> second scripts skipped (c:79-81).
+        foreach (int i in new[] { 0, 1, 7, 8, 10, 15, 16, 17 })
+            Assert.Equal(-10, vm.Countdowns[i]);
+
+        // T27: count=1, rawPeriod=5 -> scaled period 25 (80049420.c:85-91), remaining = rand % 25.
+        // Its trigger tests Countdowns[3]/5 == 0 and its action dispatches SPWID(30,0x47,0) plus
+        // 15 further turret orders (CONFT.MIS+0xA862C+697).
+        var t27 = purchase.Timers[27];
+        Assert.Equal(1, t27.Count);
+        Assert.Equal(25, t27.Period);
+        Assert.InRange(t27.Remaining, 0, 24);
+        Assert.Equal(0, vm.Countdowns[3] / 5);
     }
 
     /// <summary>
