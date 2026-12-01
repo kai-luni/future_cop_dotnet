@@ -142,4 +142,108 @@ public sealed class GrenadeSlot3Tests
         Assert.True(after > LobShotLeash, $"shot retired inside the leash at {after:X}");
         Assert.DoesNotContain(shot, weapons.Shots);
     }
+
+    [ConftFact]
+    public void Slot3LobShotBlastsOnEveryFlightFrameAndNeverAtTheRetirementPoint()
+    {
+        // Pass 1: fly the production shot once and record the position of every frame plus the
+        // retirement position (FireSlot3AndFly).
+        var probe = NewScene(out var probeWeapons, out var probeWalker);
+        var probeHalf = probeWeapons.RecordOf(WeaponSlots.TertiarySlot)!.HalfA;
+        var probeShot = FireSlot3AndFly(probe, probeWeapons, probeWalker, out _, out _, out _,
+            out var positions);
+        Assert.DoesNotContain(probeShot, probeWeapons.Shots);
+        Assert.True(positions.Count >= 3, "one blast cannot show a cadence: " + positions.Count);
+        var launch = positions[0];
+        var second = positions[1];
+        var retirement = positions[^1];
+        Assert.NotEqual(launch, second); // the shot really moves between the two blasts
+
+        // Pass 2: same deterministic flight, with recipients on the world's radial list (the same
+        // list the scene puts the Sky Captain target on) at the launch point, one step later, at the
+        // retirement point and at the two falloff probes around the launch point.
+        int radius = probeHalf.DamageWord << 4; // def + 0x0E << 4 -> +0xB0 (gSpawnLobShot.c:97)
+        Assert.True(0x1000 < radius, "falloff probe inside the blast radius: " + radius);
+        var scene = NewScene(out var weapons, out var walker);
+        var world = scene.Entities!;
+        var atLaunch = new GrenadeTargetEntity(9101, launch.X, launch.Y, launch.Z);
+        var atSecond = new GrenadeTargetEntity(9102, second.X, second.Y, second.Z);
+        var atRetirement = new GrenadeTargetEntity(9103, retirement.X, retirement.Y, retirement.Z);
+        var inside = new GrenadeTargetEntity(9104, launch.X + 0x1000, launch.Y, launch.Z);
+        var beyond = new GrenadeTargetEntity(9105, launch.X + radius + 0x2000, launch.Y, launch.Z);
+        foreach (var target in new[] { atLaunch, atSecond, atRetirement, inside, beyond })
+            world.ExtraRadialRecipients.Add(target);
+
+        var shot = FireSlot3AndFly(scene, weapons, walker, out _, out _, out _, out var flight);
+        Assert.DoesNotContain(shot, weapons.Shots);
+        Assert.Equal(positions, flight); // same deterministic flight
+        // The blast centres are the positions message 6 sees: every frame position, not the
+        // retirement position the shot is swept at.
+        var blastCentres = flight.Take(flight.Count - 1).ToArray();
+
+        // Message 9 goes to everything inside the radius of each of those centres, once per frame
+        // (gUpdateLinkedDamageSource.c:62-64), which is what makes the launch frame a blast frame.
+        AssertBlasts(atLaunch);
+        AssertBlasts(atSecond);
+        AssertBlasts(atRetirement);
+        AssertBlasts(inside);
+        AssertBlasts(beyond);
+        // The sharp pair: the launch point is blasted on the frame the shot still sits there, and
+        // the retirement point never is, because message 6 runs before the step that retires it.
+        Assert.Single(atLaunch.Hits);
+        Assert.Single(atSecond.Hits);
+        Assert.Empty(atRetirement.Hits);
+        Assert.Single(inside.Hits);
+        Assert.Empty(beyond.Hits);
+
+        // Linear falloff of func_800410BC at the same frame: 0x1000 off the centre is weaker.
+        var hit = Assert.Single(atLaunch.Hits);
+        var innerHit = Assert.Single(inside.Hits);
+        Assert.True(hit.Amount > 0);
+        Assert.Equal(unchecked((short)(atLaunch.MaxHealth - hit.Amount)), atLaunch.Health);
+        Assert.Equal(weapons.BeamSourceWord & 0xFFFFu, hit.SourceWord);
+        Assert.True(innerHit.Amount > 0 && innerHit.Amount < hit.Amount,
+            $"falloff broken: d=0 -> {hit.Amount}, d=0x1000 -> {innerHit.Amount}");
+
+        // func_800410BC:167-168 skips every recipient at or beyond the radius of the frame centre.
+        void AssertBlasts(GrenadeTargetEntity target)
+        {
+            int modelled = blastCentres.Count(p => EnemyMath.ApproxDistanceXz(
+                new[] { p.X, p.Y, p.Z }, new[] { target.X, 0, target.Z }) < radius);
+            Assert.Equal(modelled, target.Hits.Count);
+        }
+    }
+
+    private sealed class GrenadeTargetEntity : LiveEntity
+    {
+        private readonly int _recordId;
+        private readonly int _x, _y, _z;
+
+        public List<AreaHit> Hits { get; } = new();
+
+        public GrenadeTargetEntity(int recordId, int x, int y, int z)
+        {
+            _recordId = recordId;
+            _x = x;
+            _y = y;
+            _z = z;
+            Health = 1000;
+            MaxHealth = 1000;
+            Coord = new CollisionCoord(x, y, z, 0x800, 0x400, 0x400);
+        }
+
+        public int X => _x;
+        public int Y => _y;
+        public int Z => _z;
+
+        public override int RecordId => _recordId;
+        public override int DispatchType => 5;
+        public override (int X, int Z) GroundPosition => (_x, _z);
+
+        public override int HandleMessage(int message, EntityWorld world, object? data)
+        {
+            if (message == 9 && data is AreaHit area) Hits.Add(area);
+            return BaseHandler(message, this, world, data);
+        }
+    }
 }

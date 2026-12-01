@@ -492,13 +492,16 @@ public sealed class LevelWeapons
         bool lobShot = half.Action is 4 or 0x14;
         var origin = new[] { muzzle.X, muzzle.Y, muzzle.Z };
         // gSpawnLobShot.c:110: pos->y += (*p)->unk34->unk14 << 4, applied in place before the
-        // position is copied into the request (:111) and before the solver runs (:113). *p is the
-        // first resource of the record, i.e. the projectile model (**ptr at gSpawnLobShot.c:102),
-        // and its +0x34 frame table carries the frame-0 words func_80013AF0 reads as the instance
-        // radius (lh +0x14 << 4) and height/width (lhu +0x10 / +0x16) - see
-        // CollisionCoord.FromFrameBounds. The lift is therefore the projectile model's frame-0
-        // collision radius in world units. Only this spawner lifts; gSpawnJitterProjectile.c:177
-        // copies the position unchanged.
+        // position is copied into the request (:111) and before the solver runs (:113). The dispatch
+        // hands the spawner the record's first resource slot (config + 0x44,
+        // gWeaponFireDispatch.c:250), *p is the object it points at - the shot's model, the same
+        // word chain the renderer walks - and model + 0x34 is the frame table
+        // (struct Model { ... struct ModelFrames *frames; }, gInitModelInstance.c:17-22) whose
+        // +0x14 is frames[0].radius (gInitModelInstance.c:4-15), read as the instance radius with
+        // `lh +0x14 << 4` by func_80013AF0 (gInitModelInstance.c:83). The lift is therefore the shot
+        // model's frame-0 collision radius in world units, the same word
+        // CollisionCoord.FromFrameBounds maps. Only this spawner lifts;
+        // gSpawnJitterProjectile.c:177 copies the position unchanged.
         if (lobShot) origin[1] += LaunchLift(model);
         int[] velocity = lob ? LobMotion.Solve(half.SpeedWord << 4, origin,
             target is { } point ? new[] { point.X, point.Y, point.Z }
@@ -603,6 +606,19 @@ public sealed class LevelWeapons
             // LeashHome is set exactly for the kind-7 lob shot, whose mover is
             // gStepBurstProjectileMotion.c; the kind-0xF halves run gStepProjectileMotion.c.
             bool lobShot = motion.LeashHome is not null;
+            // gHandleProjectileMsg.c:185-187 sends every message 6 to gUpdateLinkedDamageSource,
+            // which with a positive radius word (+0xB0 = def + 0x0E << 4) runs the radial blast at
+            // the entity's *current* position and returns (gUpdateLinkedDamageSource.c:62-64).
+            // Retail broadcasts message 6 once per frame (gRunSoloSessionFrame.c:180) before the
+            // world tick that moves the entity (gRunSoloSessionFrame.c:183), so a kind-7 shot
+            // blasts on every frame of its flight, starting on the frame after the spawn, at the
+            // position it still holds from the previous step. gApplyRadialContactDamage
+            // (func_800410BC) itself has no contact/landing gate: the walk is over the live object
+            // list with the falloff radius only. There is no single blast at the retirement point.
+            if (lobShot && shot.Definition.DamageWord > 0 && BeamHitWorld is { } blastWorld)
+                RadialContactDamage.Apply(blastWorld, new[] { shot.X, shot.Y, shot.Z },
+                    shot.Definition.ObjWord00, shot.Definition.DamageWord << 4, BeamSourceWord,
+                    BeamAttacker);
             if (!lobShot)
             {
                 int ground = BeamGroundMap is { } map
@@ -671,10 +687,11 @@ public sealed class LevelWeapons
                 motion.Stop = true;
             motion.Remaining -= delta;
             if (!motion.Stop && motion.Remaining > 0) continue;
-            // gUpdateLinkedDamageSource.c:62-64: the kind-7 blast (message 6) runs only while the
-            // radius word +0xB0 is positive; the kind-0xF message-4 blast of
-            // gHandleProjectileMessage.c:89-90 carries no such gate.
-            if ((!lobShot || shot.Definition.DamageWord > 0) && BeamHitWorld is { } world)
+            // The kind-0xF message-4 blast of gHandleProjectileMessage.c:89-90 runs once when the
+            // shot retires. The kind-7 half has no message-4 blast: its blast is the message-6 one
+            // already applied for this frame above, and retail sweeps the entity in the frame that
+            // stops it, so the final blast lands on the pre-step position exactly once.
+            if (!lobShot && BeamHitWorld is { } world)
                 RadialContactDamage.Apply(world, position, shot.Definition.ObjWord00,
                     shot.Definition.DamageWord << 4, BeamSourceWord, BeamAttacker);
             Shots.Remove(shot);
