@@ -26,6 +26,11 @@ public sealed class HoverEnemy
     public int F8C;                     // +0x8C last hit block id (kill credit)
     public int F98;                     // +0x98 death script pointer
     public uint FA0;                    // +0xA0 attack scheduler word
+    /// <summary>
+    /// The +0xA0 attack scheduler slot, installed by gInitAttackSchedulerSlot from the record's
+    /// +0x24 descriptor (80032180.c:205). <see cref="FA0"/> is its non-zero marker (800324E0.c:372).
+    /// </summary>
+    public AttackSlot SlotA0 { get; } = new();
     public HoverEnemyHit? C8;           // +0xC8 tracked target (func_8004E80C result)
     public int CC;                      // +0xCC cached target block id
     public int D0X;                     // +0xD0 home x (also wander base x)

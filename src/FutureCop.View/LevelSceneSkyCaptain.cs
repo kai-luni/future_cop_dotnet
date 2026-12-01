@@ -1,3 +1,4 @@
+using System.Buffers.Binary;
 using FutureCop.Assets;
 using FutureCop.Game;
 using FutureCop.Game.Mech;
@@ -120,6 +121,16 @@ public sealed class SkyCaptainSystem
     /// <summary>The scheduler env (D_800A8F90). Free slots &gt;= 10 so Step passes its budget gate.</summary>
     public EnemyWorld AttackEnv { get; } = new(0, 64);
 
+    /// <summary>
+    /// D_800A2300 of the mission (<see cref="AttackDefinitionLoader"/>); the spawn inits of the body
+    /// slot (80032180.c:205) and the two AI slots (800331CC.c:164-165) need it. Null leaves the
+    /// slots unarmed, the pre-fix behaviour.
+    /// </summary>
+    public AttackDefinitionTable? AttackTable { get; set; }
+
+    /// <summary>func_80047284 positional sound hook of the fire tail (8005F6E8.c:452); the scene wires its mixer.</summary>
+    public Action<int, int, int, int>? OnPlaySound { get; set; }
+
     private LevelMap? _map;
     private int _frameTime;
     /// <summary>The frame delta of the running <see cref="Advance"/> call (gFrameDelta).</summary>
@@ -132,6 +143,9 @@ public sealed class SkyCaptainSystem
     private DroneStrategy.Self _strategy = new();
     private DroneAttackTarget _attackTarget = new();
     private DronePursuitTarget _pursuitTarget = new();
+    private EnemyEntity? _playerCandidate;
+    private int _playerId;
+    private int _playerTeam;
 
     public SkyCaptainSystem()
     {
@@ -214,6 +228,28 @@ public sealed class SkyCaptainSystem
                 new Vec3(target.Vec5CX, target.Vec5CY, target.Vec5CZ),
                 floors: true,
                 callerS1: unchecked((int)0x80000000)).Result;
+        WireAttackEnv();
+    }
+
+    /// <summary>
+    /// The remaining scheduler-env hooks the fire path needs (8005F6E8.c:191, 414, 452 and the
+    /// scheduler's script gates): the definition table, the mission PRNG, the muzzle fallback, the
+    /// shot/sound recorders and the script stubs. Called from <see cref="BindMap"/> so a re-bind keeps
+    /// them; the table is the mission's D_800A2300 when <see cref="AttackTable"/> is set.
+    /// </summary>
+    private void WireAttackEnv()
+    {
+        if (AttackTable is { } table) AttackEnv.Table = table;
+        AttackEnv.Random = () => unchecked((uint)Random.Next());
+        // func_80017668 part-vertex muzzle (8005F6E8.c:191): no model transform for the drone body
+        // yet, so the muzzle falls back to the entity origin like the army world's unmodelled units.
+        AttackEnv.TransformPartVertex = (_, actor) => (actor.PositionX, actor.PositionY, actor.PositionZ);
+        AttackEnv.OnSpawnDirectShot = _ => 1;
+        AttackEnv.OnSpawnTracerBeam = (_, _, _, _) => 1;
+        AttackEnv.OnSpawnLobShot = (type, column) => { AttackEnv.LobShots.Add((type, column)); return 1; };
+        AttackEnv.OnPlaySound = (id, x, z, arg) => OnPlaySound?.Invoke(id, x, z, arg);
+        AttackEnv.OnInterpretEntityScript = _ => { };
+        AttackEnv.OnTargetMessage = _ => { };
     }
 
     /// <summary>The drone is drawn unless it is in the dead state 5 (800324E0.c:292-295).</summary>
@@ -270,6 +306,8 @@ public sealed class SkyCaptainSystem
         ModelId = record.Model();
         Team = record.Team;
         LocalPlayerId = playerId;
+        _playerId = playerId ?? 0;
+        _playerTeam = records.FirstOrDefault(r => r.Type == 1 && r.Id == playerId)?.Team ?? 0;
         BuildStrategyUnits(records, playerId, playerPos, objectives);
         Drone = Create(record, playerPos, groundHeight);
         Target = new SkyCaptainTarget(this, record);
@@ -364,7 +402,7 @@ public sealed class SkyCaptainSystem
             o.Flags24 = r.Flags;                     // 8002A5F4.c:133
             o.Pos[0] = r.X; o.Pos[1] = r.Y; o.Pos[2] = r.Z; // 8002A5F4.c:159
 
-            // func_80032180 (80032180.c:207-232). +0xA0 slot (:205) needs the definition table: left off.
+            // func_80032180 (80032180.c:207-232); the +0xA0 slot of :205 is armed below.
             o.FA = (byte)r.U8(0x38);
             if (o.FA == 2) o.FA = 1;
             byte fb = (byte)r.U8(0x39);
@@ -413,6 +451,11 @@ public sealed class SkyCaptainSystem
             o.F118 = hi == 0 ? 0 : (int)(0x80000000u / hi);
             o.F11C = lo == 0 ? 0 : (int)(0x80000000u / lo);
 
+            // func_80032180.c:205 (src+0x24 -> obj+0xA0) and func_800331CC.c:164-165
+            // (src+0x58 -> ai+0x50, src+0x68 -> ai+0x78): the record's three attack descriptors.
+            if (AttackTable is { } attackTable)
+                InitAttackSlots(r, d, attackTable);
+
             // func_800331CC (800331CC.c:134-237).
             int w = StrategicDroneInit.ClampDifficulty(Difficulty); // :134-139
             Difficulty = w;
@@ -429,6 +472,46 @@ public sealed class SkyCaptainSystem
             PullFromBody(d);
             return d;
         }
+    }
+
+    /// <summary>
+    /// func_80032180.c:205 (src+0x24 -&gt; obj+0xA0) and func_800331CC.c:164-165 (src+0x58 -&gt; ai+0x50,
+    /// src+0x68 -&gt; ai+0x78): gInitAttackSchedulerSlot on each of the record's 16-byte descriptors.
+    /// A negative or unresolved key leaves the slot unarmed - the same wild-access policy as
+    /// <see cref="ArmyTypeHandler.InitAttackSlot"/> (func_80060668 would form &amp;D_800A2300[-1]).
+    /// </summary>
+    private static void InitAttackSlots(EntityRecord r, StrategicDrone d, AttackDefinitionTable table)
+    {
+        var body = ReadDescriptor(r, 0x24);
+        if (body.Key >= 0 && EnemyAttackScheduler.FindEffectKeyIndex(table, body.Key) >= 0)
+        {
+            EnemyAttackScheduler.InitSlot(d.Body.SlotA0, body, table);
+            d.Body.FA0 = 1; // the +0xA0 word is non-zero once the slot resolved (800324E0.c:372-373)
+        }
+        var first = ReadDescriptor(r, 0x58);
+        if (first.Key >= 0 && EnemyAttackScheduler.FindEffectKeyIndex(table, first.Key) >= 0)
+            EnemyAttackScheduler.InitSlot(d.Slot0, first, table);
+        var second = ReadDescriptor(r, 0x68);
+        if (second.Key >= 0 && EnemyAttackScheduler.FindEffectKeyIndex(table, second.Key) >= 0)
+            EnemyAttackScheduler.InitSlot(d.Slot1, second, table);
+    }
+
+    /// <summary>The 16-byte descriptor (struct Unk60668In, 80060668.c:15-25) at source + <paramref name="o"/>.</summary>
+    private static AttackDescriptorConfig ReadDescriptor(EntityRecord record, int o)
+    {
+        byte[] s = record.Source;
+        return new AttackDescriptorConfig
+        {
+            Key = o + 2 <= s.Length ? BinaryPrimitives.ReadInt16LittleEndian(s.AsSpan(o)) : unchecked((short)-1),
+            FlagsF02 = o + 4 <= s.Length ? BinaryPrimitives.ReadUInt16LittleEndian(s.AsSpan(o + 2)) : (ushort)0,
+            SearchF04 = o + 5 <= s.Length ? s[o + 4] : (byte)0,
+            TargetClassF05 = o + 6 <= s.Length ? s[o + 5] : (byte)0,
+            RangeF06 = o + 8 <= s.Length ? BinaryPrimitives.ReadUInt16LittleEndian(s.AsSpan(o + 6)) : (ushort)0,
+            AngleF08 = o + 10 <= s.Length ? BinaryPrimitives.ReadUInt16LittleEndian(s.AsSpan(o + 8)) : (ushort)0,
+            AngleF0A = o + 12 <= s.Length ? BinaryPrimitives.ReadUInt16LittleEndian(s.AsSpan(o + 10)) : (ushort)0,
+            Field0C = o + 14 <= s.Length ? BinaryPrimitives.ReadUInt16LittleEndian(s.AsSpan(o + 12)) : (ushort)0,
+            RateF0E = o + 16 <= s.Length ? BinaryPrimitives.ReadInt16LittleEndian(s.AsSpan(o + 14)) : (short)0,
+        };
     }
 
     private void InitStrategy(EntityRecord r, StrategicDrone d)
@@ -470,6 +553,7 @@ public sealed class SkyCaptainSystem
         ArgumentNullException.ThrowIfNull(scene);
         if (!ReferenceEquals(_map, scene.Map)) BindMap(scene.Map);
         _playerUnit?.SetPosition(scene.MechWorld);
+        SyncPlayerCandidate(scene);
         if (_playerUnit is { } player && scene.Walker is { } walker)
         {
             player.Strategy.AuxA326 = walker.HitTimer;
@@ -521,6 +605,26 @@ public sealed class SkyCaptainSystem
     /// <summary>Message 6 with an explicit func_80066F78 probe (testable without a mission).</summary>
     public void Advance(int dt, Func<int[], int> groundHeight) =>
         AdvanceCore(dt, groundHeight, runBuildOrderSpawner: true);
+
+    /// <summary>
+    /// Publishes the player into the scheduler env's candidate table (D_800A8F90 in retail): the
+    /// attack slots' acquisition (func_8004E80C, class-4 filter on the team byte) searches it. The
+    /// walker's live position is the +0x50/+0x5C pair, as in LevelSceneArmy.SyncArmyPlayerTarget.
+    /// </summary>
+    private void SyncPlayerCandidate(LevelScene scene)
+    {
+        if (_playerId <= 0 || _playerTeam <= 0) return;
+        var c = _playerCandidate ??= AttackEnv.NewOwner();
+        var (x, y, z) = scene.Walker is { } walker ? (walker.X, walker.Y, walker.Z) : scene.MechWorld;
+        c.Id = _playerId;
+        c.Mode16 = 1;                            // dispatch type 1: the player walker
+        c.Type18 = unchecked((byte)_playerTeam); // +0x18 class byte the class-4 filter compares (8004E80C.c:130-132)
+        c.Team14 = unchecked((ushort)_playerTeam);
+        c.FlagWord24 = 0;
+        c.PositionX = x; c.PositionY = y; c.PositionZ = z;
+        c.Vec5CX = x; c.Vec5CY = y; c.Vec5CZ = z;
+        c.LineOfSightProbe = LineOfSightProbe;
+    }
 
     private void AdvanceCore(int dt, Func<int[], int> groundHeight, bool runBuildOrderSpawner)
     {
@@ -880,27 +984,40 @@ public sealed class SkyCaptainSystem
 
         /// <summary>
         /// func_80060238 on ai+0x50 / ai+0x78 with (self, 0, 1) (8003532C.c:231-232). A slot without
-        /// a definition returns at 80060238.c:159-161 until the game-side init fills it.
+        /// a definition returns at 80060238.c:159-161.
         /// </summary>
         public void StepAttackScheduler(StrategicDroneTick.AiState ai, int which, StrategicDroneTick.DroneEntity self, int delta)
         {
             var slot = which == 0 ? _d.Slot0 : _d.Slot1;
-            var o = _d.Body;
-            var owner = new EnemyEntity
-            {
-                Mode16 = o.Type,
-                State1C = o.F1C,
-                FlagWord24 = o.Flags24,
-                PositionX = o.Pos[0], PositionY = o.Pos[1], PositionZ = o.Pos[2],
-                // Retail updates entity +0x5C via gGteTransformVerticesWide (800324E0.c:384) from
-                // the model vertex table; HoverEnemy has no model transform yet, so +0x50 is used
-                // as the world-space aim/visibility anchor.
-                Vec5CX = o.Pos[0], Vec5CY = o.Pos[1], Vec5CZ = o.Pos[2],
-                HeadingX = o.Dir[0], HeadingY = o.Dir[1], HeadingZ = o.Dir[2],
-                LineOfSightProbe = _sys.LineOfSightProbe,
-            };
-            EnemyAttackScheduler.Step(slot, delta, owner, null, 1, _sys.AttackEnv);
+            EnemyAttackScheduler.Step(slot, delta, OwnerView(_d.Body), null, 1, _sys.AttackEnv);
         }
+
+        /// <summary>
+        /// func_800324E0.c:371-373: gStepAttackScheduler(&amp;o-&gt;fA0, dt, o, 0, 1) for type 0x25, stepped
+        /// from the hover tail once the +0xA0 word is non-zero (80032180.c:205).
+        /// </summary>
+        public void StepAttackScheduler(HoverEnemy o, int dt)
+        {
+            var slot = o.SlotA0;
+            if (slot.Definition is null) return;   // 80060238.c:159-161
+            EnemyAttackScheduler.Step(slot, dt, OwnerView(o), null, 1, _sys.AttackEnv);
+        }
+
+        /// <summary>The body block as the scheduler's owner view (the words func_80060238/8005F6E8 read).</summary>
+        private EnemyEntity OwnerView(HoverEnemy o) => new()
+        {
+            Mode16 = o.Type,
+            State1C = o.F1C,
+            FlagWord24 = o.Flags24,
+            PositionX = o.Pos[0], PositionY = o.Pos[1], PositionZ = o.Pos[2],
+            // Retail updates entity +0x5C via gGteTransformVerticesWide (800324E0.c:384) from
+            // the model vertex table; HoverEnemy has no model transform yet, so +0x50 is used
+            // as the world-space aim/visibility anchor.
+            Vec5CX = o.Pos[0], Vec5CY = o.Pos[1], Vec5CZ = o.Pos[2],
+            HeadingX = o.Dir[0], HeadingY = o.Dir[1], HeadingZ = o.Dir[2],
+            FacingX = o.Dir[0], FacingY = o.Dir[1], FacingZ = o.Dir[2],
+            LineOfSightProbe = _sys.LineOfSightProbe,
+        };
 
         public void CopyUnitPos(StrategicDroneTick.DroneEntity self, StrategicDroneTick.Type16Unit unit)
         {
@@ -922,7 +1039,6 @@ public sealed class SkyCaptainSystem
             _sys.HeightGrid is { } grid ? grid.Sample(pos) : _ground(pos);
         public int GetGroundHeight(int[] pos) => _ground(pos);
         public HoverEnemyHit? FindTargetEntity(HoverEnemy o) => null;   // type 0x25 never searches (800324E0.c:167)
-        public void StepAttackScheduler(HoverEnemy o, int dt) { }        // +0xA0 slot not initialised (80032180.c:205)
         public void SpawnEntitySlotTypes(int tableIndex, HoverEnemy o, int a2, int a3, int a4) { }
         public void FlagQuartileChange(HoverEnemy o) { }
         public int SessionWord13() => _sys.Difficulty;
