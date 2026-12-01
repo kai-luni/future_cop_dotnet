@@ -122,28 +122,162 @@ public sealed partial class LevelScene
         return lines;
     }
 
+    private readonly Dictionary<int, Dictionary<byte, SpawnTableRecord>> _effectBanks = new();
+    private readonly Dictionary<byte, DomePatchMesh?> _domeMeshCache = new();
+    private readonly List<DomeMuzzleEffect> _domeMuzzleEffects = new();
+    private const ushort GreyAdditivePage = 0x13E; // gFinishLevelLoad.c:91-103
+
     /// <summary>
-    /// Draws the live enemy muzzle effects (the gSpawnTypeAtOwner spawns of 8005F6E8.c:431-441)
-    /// as a small on-top cross at each muzzle position, like the beam lines: retail's surface for
-    /// the CONFT column 0xDC record is the kind-0x5C procedural dome patch of gBuildDomePatchMesh,
-    /// which this port does not build, so the marker is viewer presentation, not retail geometry.
-    /// Returns the number of lines drawn.
+    /// Resolves D_800A7040[<paramref name="row"/>][<paramref name="column"/>] with the raw payload,
+    /// one bank per row cached on first use. gInstallSpawnRecord (func_8003C404) replaces the bank
+    /// slot, so the last record in file order wins, exactly like the fire path's row-0 scan.
     /// </summary>
-    private int DrawEnemyMuzzleEffects(Gte.Mat view)
+    private SpawnTableRecord? ResolveEffectRecord(int row, byte column)
     {
-        if (_enemyFire is not { MuzzleEffectCount: > 0 } fire) return 0;
-        int lines = 0;
+        if (!_effectBanks.TryGetValue(row, out var bank))
+        {
+            bank = new Dictionary<byte, SpawnTableRecord>();
+            foreach (var record in EnemySpawnTable.ScanBankRecords(_file.Bytes, row))
+                bank[record.Column] = record;
+            _effectBanks[row] = bank;
+        }
+        return bank.GetValueOrDefault(column);
+    }
+
+    // Consume newborn fire-tail records before their short-lived marker window elapses.
+    // The enemy-fire tick both appends them and increments their age by fireTicks.
+    private void AdvanceEnemyMuzzleEffects(int dt, int fireTicks)
+    {
+        if (dt > 0) _domeMuzzleEffects.RemoveAll(effect => !effect.Advance(dt));
+        if (fireTicks <= 0 || _enemyFire is not { MuzzleEffectCount: > 0 } fire) return;
         foreach (var effect in fire.MuzzleEffects)
         {
+            if (effect.Age != fireTicks) continue;
+            byte column = (byte)effect.Column;
+            var record = ResolveEffectRecord(0, column);
+            if (record is not { Kind: SpawnTableEntry.KindDomeMeshEffect, Payload.Length: >= 0x54 })
+                continue;
+            if (!_domeMeshCache.TryGetValue(column, out var mesh))
+            {
+                mesh = DomePatchMesh.FromEffectRecord(record);
+                _domeMeshCache.Add(column, mesh);
+            }
+            _domeMuzzleEffects.Add(new DomeMuzzleEffect(record, mesh, effect.X, effect.Y, effect.Z));
+        }
+    }
+
+    private int DrawEnemyMuzzleMarkers(Gte.Mat view)
+    {
+        if (_enemyFire is not { MuzzleEffectCount: > 0 } fire) return 0;
+        int prims = 0;
+        foreach (var effect in fire.MuzzleEffects)
+        {
+            if (effect.EffectKind == SpawnTableEntry.KindDomeMeshEffect) continue;
             var centre = ProjectWorld(effect.X, effect.Y, effect.Z, view);
             if (centre is null) continue;
             int cx = centre.Value.X, cy = centre.Value.Y;
             Line(cx - 5, cy, cx + 5, cy, MuzzleFlashColour);
             Line(cx, cy - 5, cx, cy + 5, MuzzleFlashColour);
             Line(cx - 3, cy - 3, cx + 3, cy + 3, MuzzleFlashColour);
-            lines += 3;
+            prims += 3;
         }
-        return lines;
+        return prims;
+    }
+
+    // gDrawAttachedModelList.c:83-98: only the flagged branch owns a mesh.
+    private int QueueEnemyMuzzleEffects(Gte.Mat view, ref int drawOrder)
+    {
+        int prims = 0;
+        foreach (var effect in _domeMuzzleEffects)
+        {
+            var (mx, my, mz) = MechWorld;
+            int x = (effect.X - mx) >> 4, y = (effect.Y - my) >> 4, z = (effect.Z - mz) >> 4;
+            int reach = 0x1FFFF + (effect.Size << 4);
+            var local = new Gte.Mat(effect.Rotation?.W ?? IdentityRotation, x << 4, y << 4, z << 4);
+            if (reach < 0 || (long)x * x + (long)y * y + (long)z * z > (long)(reach >> 4) * (reach >> 4))
+                continue;
+            var matrix = Gte.Load(ScriptRender.Compose(local, view));
+            prims += effect.Mesh is { } mesh
+                ? QueueDomePatch(effect, mesh, matrix, ref drawOrder)
+                : QueueFlatRing(effect, matrix, ref drawOrder);
+        }
+        return prims;
+    }
+
+    private int QueueFlatRing(DomeMuzzleEffect effect, Gte.Loaded matrix, ref int drawOrder)
+    {
+        int prims = 0;
+        foreach (var (a, b, c, d) in effect.RingQuads())
+        {
+            var v = ModelRender.Project(matrix, new[] { a, b, c, d }, Focal, Ofx, Ofy, 1);
+            if (((v[0].Clip | v[1].Clip | v[2].Clip | v[3].Clip) & 1) != 0) continue;
+            int depth = v.Min(point => point.Z) - 0x100;
+            uint[] packet;
+            if ((effect.Flags & 1) != 0)
+            {
+                // gDrawFlatRing.c:212-285: Cbmp slot 5, atlas cells 32x25, neutral tint.
+                var page = _textures.Resources.FirstOrDefault(r => r.Id == 6);
+                if (page is null) continue;
+                uint uv = (uint)(effect.TextureU | (0xE2 << 8));
+                packet = new uint[]
+                {
+                    0, 0x2E808080, (uint)v[0].Xy, (uv + 31) | ((uint)page.Clut << 16),
+                    (uint)v[1].Xy, (uv + 31 + (24 << 8)) | ((uint)page.Tpage << 16),
+                    (uint)v[2].Xy, uv, (uint)v[3].Xy, uv + (24 << 8),
+                };
+                depth = (v[0].Z + v[1].Z + v[2].Z + v[3].Z) / 4 - 0x100;
+            }
+            else
+            {
+                // gDrawFlatRing.c:287-338: RGB gradients across each band on the solid additive page.
+                packet = AdditiveQuad(v[0], v[1], v[2], v[3], effect.InnerColour, effect.OuterColour);
+                packet[7] = packet[1]; // C stores the same colour/opcode word at both inner vertices.
+            }
+            _drawQueue.Add(new DrawItem { Key = depth, Order = drawOrder++, Packet = packet });
+            prims++;
+        }
+        return prims;
+    }
+
+    private static uint[] AdditiveQuad(ScreenVertex a, ScreenVertex b, ScreenVertex c, ScreenVertex d,
+        uint inner, uint outer) => new uint[]
+    {
+        0, 0x3E000000u | inner, (uint)a.Xy, 0,
+        outer, (uint)b.Xy, ((uint)GreyAdditivePage << 16) | 1,
+        inner, (uint)c.Xy, 0x101,
+        outer, (uint)d.Xy, 0x100,
+    };
+
+    private int QueueDomePatch(DomeMuzzleEffect effect, DomePatchMesh mesh, Gte.Loaded matrix,
+        ref int drawOrder)
+    {
+        var verts = new Vertex[mesh.VertexCount];
+        for (int i = 0; i < verts.Length; i++)
+        {
+            var v = mesh.Vertices[i];
+            int size = effect.Size;
+            verts[i] = new Vertex((short)((v.X * size) >> 12), (short)((v.Y * size) >> 12),
+                (short)((v.Z * size) >> 12));
+        }
+        var projected = ModelRender.Project(matrix, verts, Focal, Ofx, Ofy, 1);
+        int prims = 0;
+        foreach (var face in mesh.Faces)
+        {
+            var a = projected[face.I0];
+            var b = projected[face.I1];
+            var c = projected[face.I2];
+            var d = face.Count == 4 ? projected[face.I3] : c;
+            if (((a.Clip | b.Clip | c.Clip | d.Clip) & 1) != 0) continue;
+            uint[] packet = face.Count == 4
+                ? AdditiveQuad(a, b, d, c, effect.InnerColour, effect.OuterColour)
+                : new uint[] { 0, 0x36000000u | effect.InnerColour, (uint)a.Xy, 0,
+                    effect.OuterColour, (uint)b.Xy, ((uint)GreyAdditivePage << 16) | 0x101,
+                    effect.OuterColour, (uint)c.Xy, 1 };
+            int depth = Math.Min(Math.Min(a.Z, b.Z), Math.Min(c.Z, d.Z)) - 0x100;
+            _drawQueue.Add(new DrawItem { Key = depth, Order = drawOrder++, Packet = packet });
+            prims++;
+        }
+        return prims;
     }
 
     private static readonly byte[] MuzzleFlashColour = { 0xFF, 0xC0, 0x40 };

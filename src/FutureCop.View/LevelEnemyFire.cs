@@ -99,6 +99,9 @@ public sealed class LevelEnemyFire
     private readonly List<Shot> _shots = new();
     private readonly List<MuzzleEffect> _muzzleEffects = new();
     private readonly EnemyEntity _playerView = new();
+    /// <summary>unit.Id -> its view in the army world's candidate table, claimed on first sight.</summary>
+    private readonly Dictionary<int, EnemyEntity> _armyViews = new();
+    private readonly HashSet<EnemyEntity> _claimedArmyViews = new();
 
     public LevelEnemyFire(ReadOnlySpan<byte> mission, LevelMap map, AttackDefinitionTable? table = null,
         Func<EnemyWorld?>? armyWorld = null)
@@ -207,6 +210,40 @@ public sealed class LevelEnemyFire
     public void Sync(IReadOnlyList<SpawnedCsacUnit> units, int playerX, int playerY, int playerZ, int playerTeam)
     {
         ArgumentNullException.ThrowIfNull(units);
+        // gRetireEntity (func_8004D958.c:59) clears obj +0x08 when an entity retires. The spawned
+        // unit's attack-table view carries that same word, so a retired unit must leave the
+        // candidate scan (8004E80C.c:115, `o->unk08 <= 0`) and fail the cached slot pair
+        // (80060238.c:236-238) - a turret then stops firing at it and re-acquires a live target
+        // instead (todo 110). The retired units stay in the spawner's list, so this per-frame
+        // pass is where the port clears the word.
+        var army = _armyWorld?.Invoke();
+        if (army is not null)
+        {
+            foreach (var unit in units)
+            {
+                if (!_armyViews.TryGetValue(unit.Id, out var view))
+                {
+                    view = null;
+                    foreach (var candidate in army.Entities)
+                    {
+                        if (_claimedArmyViews.Contains(candidate)) continue;
+                        if (candidate.Word14 != (unit.RecordId & 0xFFFF)
+                            || candidate.Type18 != unchecked((byte)unit.Team)) continue;
+                        if (candidate.PositionX == unit.X && candidate.PositionZ == unit.Z)
+                        {
+                            view = candidate;
+                            break;
+                        }
+                        view ??= candidate;
+                    }
+                    if (view is null) continue;
+                    _armyViews[unit.Id] = view;
+                    _claimedArmyViews.Add(view);
+                }
+                if ((unit.Flags & LiveEntity.RetiredFlag) != 0)
+                    view.Id = 0;
+            }
+        }
         var live = new HashSet<int>();
         foreach (var unit in units)
         {
@@ -254,6 +291,11 @@ public sealed class LevelEnemyFire
             v.AltHeadingX = dx; v.AltHeadingY = 0; v.AltHeadingZ = dz;
         }
 
+        // Same +0x08 clear as the army views above: a retired unit's view leaves the table and
+        // its cached slot pairs (80060238.c:236-238), so no turret keeps firing at it (todo 110).
+        foreach (var b in _units)
+            if (!live.Contains(b.Unit.Id))
+                b.View.Id = 0;
         _units.RemoveAll(b => !live.Contains(b.Unit.Id));
         _playerView.PositionX = playerX;
         _playerView.PositionY = playerY;
@@ -398,7 +440,10 @@ public sealed class LevelEnemyFire
     private bool DeliverContacts(Shot shot, CollisionCoord shotCoord, PlayerUnit player,
         CollisionCoord playerCoord, EntityWorld world, LiveEntity[] active)
     {
-        // The player is held outside EntityWorld in the scene; preserve its existing hit path.
+        // The player supplies 0x200 (gInitPlayerUnit.c:204), so this pair can dispatch message 11
+        // (gTestEntityPairCollision.c:75,91-100). Scheduler-fired direct shots lack +0x24 bit 0x40
+        // (gFireEntityWeapon.c:193-199; gSpawnDirectShot.c:85-87): they neither enter the player
+        // contact bucket (:76) nor trigger the message-11 veto (gHandlePlayerHitMessage.c:83-85).
         ProjectileContact? contact = null;
         bool playerHit = !player.Dead && PassesShotGate(shot, player) &&
             EntityPairCollision.ReachesPartTest(playerCoord, shotCoord);
@@ -444,8 +489,8 @@ public sealed class LevelEnemyFire
     }
 
     private static ProjectileContact CreateContact(Shot shot) =>
-        // gSpawnDirectShot.c:73-76,101 carries the firing unit's +0x14 and +0x18, and the damage
-        // word (obj+0x00, copied to +0x1A by 8002A5F4.c:131 / 80035904.c:209).
+        // gSpawnDirectShot.c:73-76,101 carries the firing unit's record id (+0x14), team (+0x18),
+        // and the weapon damage (copied to live +0x1A by gProjectileInit.c:209).
         new(shot.ShooterRecordId ?? 0, unchecked((short)shot.Damage), shot.SlotIndex, shot.X, shot.Z, shot.Y)
         {
             Kind = shot.Kind,
@@ -453,8 +498,8 @@ public sealed class LevelEnemyFire
 
     private void DeliverPlayerHit(PlayerUnit player, ProjectileContact contact, EntityWorld world)
     {
-        // Message 10 is the pair gate of gTestEntityPairCollision (800620D8): a zero answer vetoes
-        // the contact before message 11 applies it (8002A5F4.c:299-301).
+        // The pair processors run message 10 (gProcessCellCollisionPairs.c:48-52) before the
+        // detailed collision dispatches message 11 (gTestEntityPairCollision.c:91-100).
         if (player.HandleMessage(10, world, contact) == 0) return;
         player.HandleMessage(11, world, contact);
         HitsDelivered++;

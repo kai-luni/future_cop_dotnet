@@ -21,6 +21,8 @@ public sealed record HudGameBlock
     /// has no live radar entity (e.g. unit tests exercising only the gauge or score layout).
     /// </summary>
     public RadarReference? Radar { get; init; }
+    public RadarReference? Partner { get; init; }
+    public RadarHudFrame? RadarFrame { get; init; }
 }
 
 /// <summary>
@@ -145,6 +147,7 @@ public sealed record HudGlobals
     /// word read by <c>func_8006BF44</c>.
     /// </summary>
     public uint EnvMapTexpageWord { get; init; }
+    public uint TargetLockTexpageWord { get; init; }
     /// <summary>
     /// The second game block (<c>D_8009F9EC</c>). Null in most missions; when it is set the HUD draws
     /// the stage line and that block's gauge.
@@ -204,13 +207,24 @@ public static class HudDraw
         if (globals.ScreenState != 4) return;
 
         device.Marker();
+        if (game.RadarFrame?.TargetLock is { } target)
+            RadarMarkers.EmitTargetLock(device, target, globals.TargetLockTexpageWord);
 
         var player = game.Player;
         device.SlotsBar(player, globals);
         DrawPlayerGauge(device, player, game.Health, game.MaxHealth, globals);
 
         device.TargetPass();
-        device.Markers(game, session, globals);
+        if (game.RadarFrame is { } radar && game.Radar is { } origin)
+        {
+            var projection = RadarMarkers.DrawBackground(device, game, session, globals, radar, origin);
+            device.Markers(game, session, globals);
+            RadarMarkers.DrawBlips(device, game.Player, globals, radar, projection);
+        }
+        else
+        {
+            device.Markers(game, session, globals);
+        }
 
         if (player.ValueAe > 0) DrawLabel(device, player, globals);
         if (globals.PlayerCount >= 2 && player.ValueC1 == 0)

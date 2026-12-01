@@ -257,6 +257,8 @@ public sealed partial class LevelScene
         // gBeamPartUpdate (func_8006B23C) traces the segment against the level map every frame
         // (:346) and delivers its callback into the entity table (:196-201). Both wirings are the
         // level's: without them a live beam would only be drawn and never clipped or delivered.
+        Weapons!.CycleTarget = () => AcquirePlayerLock(automatic: false);
+        Weapons!.LockedTarget = ReadPlayerLockPoint;
         Weapons!.BeamGroundMap = Map;
         Weapons!.BeamHitWorld = _entities;
         // cb.unk00 = self->unk14: the scene passes the player actor id ORed with 0x8000, the same
@@ -487,6 +489,8 @@ public sealed partial class LevelScene
                         if (marker.RecordId == tag)
                             marker.SendCommand((byte)op, (byte)arg);
                 }
+                if (op == 0x61 && _playerUnit is { } player && player.RecordId == tag)
+                    _purchasePads.SendEntityCommand(player, op, arg);
                 prevTag?.Invoke(tag, op, arg);
             };
             // RPNS op 58 (80069D68.c:386-388 -> gSendCommandByTeam, func_8004DDF4): match the entity
@@ -603,6 +607,165 @@ public sealed partial class LevelScene
         public override (int X, int Z) GroundPosition => _ground;
         public override int HandleMessage(int message, EntityWorld world, object? data) =>
             BaseHandler(message, this, world, data);
+    }
+
+    private int _hudLabelIndex;
+    private int _hudLabelTicks;
+    private PlayerUnit? _hudLabelOwner;
+
+    public (int Index, int Ticks) HudLabel =>
+        _hudLabelOwner == _playerUnit ? (_hudLabelIndex, _hudLabelTicks) : default;
+
+    // gDispatchQueuedPlayerCommands (800585B8), followed by the +0xAE countdown in
+    // gUpdateChaseCamera (800569EC). The latter uses the frame's elapsed retail ticks.
+    private void UpdateHudLabel(int elapsed)
+    {
+        if (_playerUnit is not { } player || _purchasePads is not { } pads) return;
+        if (_hudLabelOwner != player)
+        {
+            _hudLabelOwner = player;
+            _hudLabelIndex = _hudLabelTicks = 0;
+        }
+        if (pads.QueuedCommandCount(player) != 0)
+        {
+            var queue = pads.CommandQueueOf(player);
+            for (int i = 0; i < queue.Count;)
+            {
+                var (kind, value) = queue[i];
+                if (kind != 0x61) { i++; continue; }
+                _hudLabelIndex = value;
+                _hudLabelTicks = 900;
+                queue.RemoveAt(i);
+            }
+        }
+        if (_hudLabelTicks > 0) _hudLabelTicks -= elapsed;
+    }
+
+    public RadarReference? HudPartner(int side)
+    {
+        var body = side == 0 ? _secondPlayer : _walker;
+        return body is null ? null : new RadarReference(body.X, body.Z, unchecked((short)body.Angle));
+    }
+
+    /// <summary>The current lock's world aim point (player control +0x6C), supplied by lock-on.</summary>
+    public (int X, int Y, int Z)? HudLockedTarget =>
+        ReadPlayerLockPoint() is { } point ? (point.X, point.Y, point.Z) : null;
+
+    private PlayerAim _playerAim = new();
+
+    private int LockIdentity(LiveEntity entity) => entity is SkyCaptainTarget
+        // The Captain is simulated outside EntityWorld.Units. Its collision binding is
+        // removed for the grounded corpse and restored by the existing rearm path.
+        ? (entity.Coord.HasValue ? entity.RecordId : 0)
+        : entity.RuntimeId;
+
+    private void AcquirePlayerLock(bool automatic)
+    {
+        if (_walker is not { } body || _entities is not { } world) return;
+        _playerAim.Acquire(body, _playerTeam, LockCandidates(), automatic);
+
+        IEnumerable<(LiveEntity Entity, int Team, int Id)> LockCandidates()
+        {
+            foreach (var entity in world.Active)
+            {
+                int? team = entity switch
+                {
+                    SpawnedCsacUnit unit => unit.Team,
+                    CaptureObjective objective => objective.Team,
+                    ObjectiveChildPart child => child.Team,
+                    _ => null,
+                };
+                if (team.HasValue) yield return (entity, team.Value, entity.RuntimeId);
+            }
+            if (_skyCaptain?.Target is { } captain)
+                yield return (captain, _skyCaptain.Team, LockIdentity(captain));
+        }
+    }
+
+    private CollisionCoord? ReadPlayerLockPoint()
+    {
+        if (_playerAim.Target is not { } target || LockIdentity(target) <= 0) return null;
+        var (x, z) = target.GroundPosition;
+        int y = target switch
+        {
+            SpawnedCsacUnit unit => unit.Y,
+            CaptureObjective objective => objective.Y,
+            ObjectiveChildPart { Parent: { } parent } => parent.Y,
+            _ => target.Coord?.Y ?? 0,
+        };
+        var coord = BindShotTargetPose(target, target.Coord ?? new CollisionCoord(x, y, z, 0, 0, 0));
+        if (coord.PartPose is { } pose && (uint)pose.Frame < (uint)pose.Model.FrameBounds.Count &&
+            pose.Model.FrameBounds[pose.Frame] is { Length: >= 3 } bounds)
+        {
+            // gSlewEntityAim.c:128-131 reads target +0x5C, not the ground position at +0x50.
+            (x, y, z) = Gte.TransformWorld(Gte.Load(pose.Matrix), bounds[0], bounds[1], bounds[2]);
+        }
+        return coord with { X = x, Y = y, Z = z };
+    }
+
+    public RadarHudFrame BuildRadarFrame(int side, bool showMap)
+    {
+        var body = side == 0 ? _walker : _secondPlayer;
+        var (sin, cos) = MechMath.SinCos(body?.Angle ?? 0);
+        uint playerFlags = _playerUnit?.Flags ?? 0;
+        var players = new List<RadarEntityBlip>(2);
+        if (_walker is { } first) players.Add(new RadarEntityBlip(first.X, first.Z, 0, playerFlags));
+        if (_secondPlayer is { } second) players.Add(new RadarEntityBlip(second.X, second.Z, 0));
+
+        // gInitEntityBase copies obj+0x23 from tACT source +0x1E. Capture changes it to MarkA/MarkB
+        // (gTryCaptureObjective); use the live mark rather than reading the original record again.
+        var entities = new List<RadarEntityBlip>();
+        if (_entities is { } world)
+        {
+            foreach (var entity in world.Active)
+            {
+                if (entity.RuntimeId <= 0) continue;
+                int type = entity switch
+                {
+                    SpawnedCsacUnit unit => unit.SourceSlot.Record.U8(0x1E),
+                    CaptureObjective objective => objective.Mark,
+                    _ => 0,
+                };
+                if (type == 0) continue;
+                var (x, z) = entity.GroundPosition;
+                entities.Add(new RadarEntityBlip(x, z, (byte)type, entity.Flags));
+            }
+        }
+
+        RadarEntityBlip? soloOpponent = null;
+        if (_skyCaptain?.Target is { } captain)
+        {
+            var (x, z) = captain.GroundPosition;
+            soloOpponent = new RadarEntityBlip(x, z, 0, captain.Flags);
+        }
+        return new RadarHudFrame(sin, cos)
+        {
+            ShowMap = showMap,
+            PlayerFlags = playerFlags,
+            MapBounds = Map.Header.WorldClipRect,
+            Players = players,
+            SoloOpponent = soloOpponent,
+            Entities = entities,
+            TargetLock = ProjectHudLock(playerFlags),
+        };
+    }
+
+    private RadarTargetLock? ProjectHudLock(uint flags)
+    {
+        if ((flags & LiveEntity.RetiredFlag) != 0 || HudLockedTarget is not { } target ||
+            LastView is not { } view) return null;
+
+        var (x, y, z) = MechWorld;
+        var (tx, ty, tz) = target;
+        var ray = MechCollision.Ray(Map, new Vec3(x, y, z), new Vec3(tx, ty, tz),
+            floors: true, callerS1: unchecked((int)0x80000000));
+        var clip = ray.Hit ?? new Vec3(tx, ty, tz);
+        if (ProjectWorldVertex(x, y, z, view) is not { } anchor ||
+            ProjectWorldVertex(clip.X, clip.Y, clip.Z, view) is not { } clipped ||
+            ProjectWorldVertex(tx, ty, tz, view) is not { } aimed) return null;
+        return new RadarTargetLock((short)Sx((uint)anchor.Xy), (short)Sy((uint)anchor.Xy), anchor.Z,
+            (short)Sx((uint)clipped.Xy), (short)Sy((uint)clipped.Xy),
+            (short)Sx((uint)aimed.Xy), (short)Sy((uint)aimed.Xy));
     }
 
     private ElevatorRider? ReadPlayerElevatorRider(int slot)
@@ -757,6 +920,8 @@ public sealed partial class LevelScene
         int message6 = BroadcastMessage6(dt);
         // :181 gUpdateMapZoneTriggers (80031DE8.c) with the pad clock of the frame.
         RunMapZoneTriggers(dt);
+        _weapons?.AdvanceKind15(dt);
+        _weapons?.UpdateDomeAmmo(dt);
         // :182 gProcessDeferredEntityUpdates: message 4 for entities whose health went below 0.
         RunDeferredUpdates();
         // :183 gRunEntityWorldTick: the player frame tail runs even when locomotion has no substeps.
@@ -1189,8 +1354,9 @@ public sealed partial class LevelScene
     public int EnemyShotPrimitives { get; private set; }
 
     /// <summary>
-    /// On-top marker lines the last <see cref="Render"/> drew for the live enemy muzzle effects
-    /// (<see cref="LevelEnemyFire.MuzzleEffects"/>, the gSpawnTypeAtOwner spawns of 8005F6E8.c:431-441).
+    /// Primitives the last <see cref="Render"/> drew for the live enemy muzzle effects
+    /// (<see cref="LevelEnemyFire.MuzzleEffects"/>, the gSpawnTypeAtOwner spawns of 8005F6E8.c:431-441):
+    /// flat rings or flagged dome patches for kind-0x5C records, and marker lines for other kinds.
     /// </summary>
     public int EnemyMuzzleEffectLines { get; private set; }
 
@@ -1209,9 +1375,10 @@ public sealed partial class LevelScene
     public int BeamQuadPrimitives { get; private set; }
 
     /// <summary>
-    /// On-top marker lines the last <see cref="Render"/> drew for the live player secondary/muzzle/
+    /// Primitives the last <see cref="Render"/> drew for the live player secondary/muzzle/
     /// impact effect spawns (<see cref="LevelWeapons.EffectSpawns"/>, the gSpawnTypeAtOwner calls of
-    /// gWeaponFireDispatch.c:287-297 and gBeamPartUpdate.c:424-437).
+    /// gWeaponFireDispatch.c:287-297 and gBeamPartUpdate.c:424-437): emitter quads for kind-0x57
+    /// records (gDrawRibbonList geometry) plus the fallback marker lines of the rest.
     /// </summary>
     public int WeaponEffectLines { get; private set; }
 
@@ -1317,7 +1484,12 @@ public sealed partial class LevelScene
     public HudGlobals HudGlobals(HudGlobals globals)
     {
         ArgumentNullException.ThrowIfNull(globals);
-        return globals with { SecondGame = SecondGameBlock };
+        return globals with
+        {
+            SecondGame = SecondGameBlock,
+            PlayerCount = _secondPlayer is null ? globals.PlayerCount : Math.Max(2, globals.PlayerCount),
+            TargetLockTexpageWord = _hudTargetLockTexpageWord,
+        };
     }
 
     /// <summary>
@@ -1332,6 +1504,7 @@ public sealed partial class LevelScene
         _animateWalker = false;
         if (_walkerWorld is not null) SfxMixer?.SetEntityLoop(body.Port, 0xFF);
         _walker = body;
+        _playerAim = new PlayerAim();
         ChaseCamera.Reset();
         _walkerWorld = new FutureCop.Game.Mech.MechWorld(Map)
         {
@@ -1527,6 +1700,8 @@ public sealed partial class LevelScene
         CullActiveSolo();
         int ticks = steps * RetailClock.LocomotionTicks;
         int frames = ticks / RetailClock.TicksPerFrame;
+        _weapons?.AdvanceKind15(ticks);
+        _weapons?.UpdateDomeAmmo(ticks);
         int result = RunEntityWorldTick(steps, flags, pad);
         if (frames > 0) AdvanceRetirement();
         // Tick placed type-10 elevators on the walker clock when EnableCsacSpawner is off; when
@@ -1548,6 +1723,7 @@ public sealed partial class LevelScene
     {
         if (_walker is null || _walkerWorld is null) throw new InvalidOperationException("Attach a walker first");
         _walkerWorld.Pads[0] = pad;
+        UpdateHudLabel(soloFrameDelta ?? steps * RetailClock.LocomotionTicks);
         // func_800588D4:259 runs the player unit update, not the bare walker: func_80055988 applies the
         // position shift, the L1+R1 form change, the control masks, and then dispatches to the walker
         // or the hover integrator by the form. The trigger below reads the pad word it masks in place.
@@ -1606,6 +1782,7 @@ public sealed partial class LevelScene
         bool zeroSubstepSoloFrame = soloFrameDelta.HasValue && steps == 0;
         int legacyDelta = RetailClock.TicksPerFrame * frames;
         int frameDelta = soloFrameDelta ?? legacyDelta;
+        int fireTicks = 0;
         if (!zeroSubstepSoloFrame)
         {
             // Shots still move and expire during the respawn countdown; the contact gate
@@ -1616,10 +1793,13 @@ public sealed partial class LevelScene
                 _enemyFire.Sync(_csacSpawner?.SpawnedUnits ?? Array.Empty<SpawnedCsacUnit>(),
                     _walker.X, _walker.Y, _walker.Z, _playerTeam);
                 _enemyFire.Tick(ticks, playerUnit, fireTarget, _entities);
+                fireTicks = ticks;
             }
             _weapons?.AdvanceShots(frames);
-            for (int f = 0; f < frames; f++) _weapons?.AdvanceBeams();
+            for (int f = 0; f < frames; f++) _weapons?.AdvanceBeams(stepEmitters: false);
         }
+
+        AdvanceEnemyMuzzleEffects(frameDelta, fireTicks);
 
         // The port scans the pickup field here in place of the frame's collision-grid contacts
         // (gRunSoloSessionFrame:192 -> gTestEntityPairCollision:99-100). The retail box test is
@@ -1638,9 +1818,24 @@ public sealed partial class LevelScene
 
         // func_800588D4 frame order: gSlewEntityAim (:287) builds the pose before gWeaponSlotInput
         // (:290) uses it as the muzzle. This frame's shot first moves the arm on a later frame.
-        if (!zeroSubstepSoloFrame || (canPollPlayer && _weapons is not null)) UpdateWalkerPose();
         if (canPollPlayer)
         {
+            if (_playerAim.Target is null) AcquirePlayerLock(automatic: true);
+            if (_playerAim.Target is { } target) _playerAim.CheckIdentity(LockIdentity(target));
+
+            var main = _parts[0];
+            int mainFrame = _animateWalker ? _walker.Track.Frame : main.Frame;
+            var basis = ScriptRender.Rotation(_walker.Angle, 0, _walker.Lift);
+            var anchor = PlayerAssembly.Point(main.Model, mainFrame, 0, basis);
+            _playerAim.Slew(_walker.Angle, (_walker.X + anchor.X, _walker.Y + anchor.Y, _walker.Z + anchor.Z),
+                HudLockedTarget);
+        }
+        if (!zeroSubstepSoloFrame || canPollPlayer) UpdateWalkerPose();
+        // gRunEntityWorldTick.c:103-112 steps the active list before admitting the pending spawns.
+        _weapons?.AdvanceRibbonEmitters(frameDelta, Map);
+        if (canPollPlayer)
+        {
+            _playerAim.Validate(_walker);
             _weapons?.Advance(_walker, _parts, padWord, frameDelta);
             AdvancePlayerCapture(_walker, padWord, pollSpecial: _weapons is null);
         }
@@ -1701,10 +1896,13 @@ public sealed partial class LevelScene
             var shotCoord = CollisionCoord.FromModel(shot.X, shot.Y, shot.Z, shot.Model, basis: ShotMotion.FlightBasis(shot.Direction));
             var projectile = new ProjectileContact(Actor.Id, unchecked((short)shot.Definition.ObjWord00),
                 (byte)shot.Definition.ObjWord0E, shot.X, shot.Z, shot.Y,
-                ProjectileBlast.FromDefinition(shot.Definition, shot.Muzzle.X, shot.Muzzle.Y, shot.Muzzle.Z));
+                weapons.IsKind15(shot) ? ProjectileBlast.None
+                    : ProjectileBlast.FromDefinition(shot.Definition, shot.Muzzle.X, shot.Muzzle.Y, shot.Muzzle.Z));
             DeliverShotContact(world, projectile, shotCoord, weapons.ExtraHitTargets, BindShotTargetPose);
             // A contact that was spawned into the list touched an entity: the shot left the weapon.
-            if (projectile.RuntimeId != 0) weapons.Shots.Remove(shot);
+            if (projectile.RuntimeId == 0) continue;
+            if (weapons.IsKind15(shot)) weapons.RetireKind15(shot);
+            else weapons.Shots.Remove(shot);
         }
     }
 
@@ -1778,7 +1976,8 @@ public sealed partial class LevelScene
 
     private void UpdateWalkerPose()
     {
-        if (_animateWalker && _walker is { } walker)
+        if (_walker is { } walker && (_animateWalker || _playerAim.Pitch != 0 ||
+            _playerAim.YawOffset != 0 || _poseHeading.HasValue))
         {
             // The drawn frames are the ones the instances carry, never a function of state + 0xBC:
             // the body frame is +0xD4 set by func_800549F0:878/:916 on foot and by
@@ -1786,20 +1985,33 @@ public sealed partial class LevelScene
             // the companion frame is +0xAC of its track (func_80055988:240/:247). func_800597C0:254-269
             // reads state + 0xBC only for the two polygon-group masks. The lift of :235-237 is already
             // in the position (obj + 0x54), so the assembly itself is not raised.
-            int mainFrame = walker.Track.Frame;
-            int companionFrame = walker.CompanionTrack.Clips is null ? -1 : walker.CompanionTrack.Frame;
-            if (_parts[0].Frame != mainFrame || _poseCompanionFrame != companionFrame
-                || _poseProgress != walker.Progress)
+            int mainFrame = _animateWalker ? walker.Track.Frame : _parts[0].Frame;
+            int companionFrame = !_animateWalker ? _parts[1].Frame
+                : walker.CompanionTrack.Clips is null ? -1 : walker.CompanionTrack.Frame;
+            int? heading = _playerAim.Pitch != 0 || _playerAim.YawOffset != 0 ? walker.Angle : null;
+            int roll = heading.HasValue ? walker.Lift : 0;
+            if (_parts[0].Frame != mainFrame || _poseCompanionFrame != companionFrame ||
+                _poseProgress != walker.Progress || _poseHeading != heading || _poseRoll != roll ||
+                _posePitch != _playerAim.Pitch || _poseYawOffset != _playerAim.YawOffset)
             {
+                _poseHeading = heading;
+                _poseRoll = roll;
+                _posePitch = _playerAim.Pitch;
+                _poseYawOffset = _playerAim.YawOffset;
                 _poseProgress = walker.Progress;
                 _poseCompanionFrame = companionFrame;
                 var (mainMask, companionMask) = PlayerForm.Masks(walker.Progress);
-                _parts = PlayerAssembly.Build(Actor, _file.Models, mainFrame, companionFrame, mainMask, companionMask);
+                _parts = PlayerAssembly.Build(Actor, _file.Models, mainFrame, companionFrame, mainMask, companionMask,
+                    heading: heading, pitch: _posePitch, yawOffset: _poseYawOffset, roll: roll);
                 _poseMatrices = _parts.Select(p => p.Matrix).ToArray();
             }
         }
+        if (_weapons is not null) _weapons.WorldAlignedPose = _poseHeading.HasValue;
         ApplyRecoil();
     }
+
+    private int? _poseHeading;
+    private int _poseRoll, _posePitch, _poseYawOffset;
 
     // -1 = no pose built from the walker yet, so the first UpdateWalkerPose always assembles.
     private int _poseProgress = -1;
@@ -1894,9 +2106,14 @@ public sealed partial class LevelScene
         }
         Map = LevelMap.FromMisFile(misPath);
         _textures = TextureBank.FromMisFile(misPath);
+        // gFinishLevelLoad.c:91-103 uploads this STP gray texel for additive primitives.
+        _textures.Vram.LoadRect(0x380, 0x100, 2, 2, new byte[] { 0x10, 0xC2, 0x10, 0xC2, 0x10, 0xC2, 0x10, 0xC2 });
         _textureAnimations = new TextureAnimationSet(_file.Models);
         // D_800A8EA4 = gTexpageBaseTable[9] = the packed word of Cbmp slot 9 (80063C5C.c:144).
         var hudPage = _textures.Resources.FirstOrDefault(r => r.Id == HudTexpageResourceId);
+        // gDrawTargetMarker uses the preceding entry, D_800A8EA0 (Cbmp slot 8).
+        var lockPage = _textures.Resources.FirstOrDefault(r => r.Id == HudTexpageResourceId - 1);
+        _hudTargetLockTexpageWord = lockPage is null ? 0u : ((uint)lockPage.Clut << 16) | lockPage.Tpage;
         HudTexpageWord = hudPage is null ? 0u : ((uint)hudPage.Clut << 16) | hudPage.Tpage;
         Actor = _file.PlayerActors.FirstOrDefault() ?? throw new InvalidDataException("mission has no player actor");
         _parts = PlayerForm.Build(Actor, _file.Models, 0);
@@ -1959,6 +2176,7 @@ public sealed partial class LevelScene
     /// HUD on its solid-block fallback.
     /// </summary>
     public uint HudTexpageWord { get; }
+    private readonly uint _hudTargetLockTexpageWord;
 
     /// <summary>
     /// Cbmp resource id whose packed word is <c>gTexpageBaseTable[9]</c> = <c>D_800A8EA4</c>.
@@ -2128,7 +2346,7 @@ public sealed partial class LevelScene
         // The walker: mech-local parts composed with the view, the same path as WireframeScene.
         int mechFaces = 0;
         var bodyView = view;
-        if (_animateWalker && _walker is { Angle: not 0 } walker)
+        if (!_poseHeading.HasValue && _animateWalker && _walker is { Angle: not 0 } walker)
         {
             var (sin, cos) = MechMath.SinCos(walker.Angle);
             var heading = new Gte.Mat(new[] { cos, 0, -sin, 0, 0x10000, 0, sin, 0, cos }, 0, 0, 0);
@@ -2309,6 +2527,8 @@ public sealed partial class LevelScene
         // Painter's order, far first, stable for equal keys (submission order). Viewer convention:
         // retail sorts into an ordering table whose bucket mapping is not ported; both keys are SZ3
         // averages. An unstable sort reorders coplanar terrain packets whenever the mech is added.
+        int emitterQuads = QueueWeaponRibbonEmitters(view, ref drawOrder);
+        int enemyMuzzlePrimitives = QueueEnemyMuzzleEffects(view, ref drawOrder);
         _drawQueue.Sort(DrawOrder);
         foreach (var item in _drawQueue)
         {
@@ -2320,14 +2540,13 @@ public sealed partial class LevelScene
         // Player secondary/muzzle/impact effect spawns (gSpawnTypeAtOwner, gWeaponFireDispatch.c:287-297
         // and gBeamPartUpdate.c:424-437) sit on top like the enemy muzzle effects; the beams' own
         // ribbon/tracer geometry was queued into the sorted pass above.
-        WeaponEffectLines = _weapons is null ? 0 : DrawWeaponEffectMarkers(view);
+        WeaponEffectLines = emitterQuads + DrawWeaponEffectMarkers(view);
         // The retirement effects of a dead player (func_80058C3C, gRetirePlayerUnit.c:97) sit on top
         // like the weapon effect markers.
         DeathEffectLines = DrawPlayerDeathEffects(view);
-        // Enemy bolt line primitives and muzzle effects (gSpawnTypeAtOwner, 8005F6E8.c:431-441)
-        // sit on top like the beams.
+        // Enemy bolt lines and the unported muzzle kinds retain their overlay markers.
         EnemyShotLines = DrawEnemyShotLines(view);
-        EnemyMuzzleEffectLines = DrawEnemyMuzzleEffects(view);
+        EnemyMuzzleEffectLines = enemyMuzzlePrimitives + DrawEnemyMuzzleMarkers(view);
         // Sky Captain marker (basis axes at the body), on top like the beams so it is always visible.
         var markers = _skyCaptain?.MarkerSegments();
         for (int m = 0; markers is not null && m < markers.Count; m++)
@@ -2850,19 +3069,102 @@ public sealed partial class LevelScene
 
     private static int PackXy(int x, int y) => ((y & 0xFFFF) << 16) | (x & 0xFFFF);
 
-    /// <summary>
-    /// Draws the live player secondary/muzzle/impact effect spawns
-    /// (<see cref="LevelWeapons.EffectSpawns"/>, the gSpawnTypeAtOwner calls of gWeaponFireDispatch.c:287-297
-    /// and gBeamPartUpdate.c:424-437) as a small on-top cross at each effect position, like the enemy
-    /// muzzle markers: the retail objects behind the row-1 columns (emitters, light objects, dome
-    /// patches) are not built by the port, so the marker is viewer presentation. Returns the lines drawn.
-    /// </summary>
+    // gDrawRibbonList.c:213-258, 287-395: an optional header followed by the active
+    // particle chain, with a projected normal per point and one POLY_GT4 per segment.
+    private int QueueWeaponRibbonEmitters(Gte.Mat view, ref int drawOrder)
+    {
+        if (_weapons is null) return 0;
+        int quads = 0;
+        foreach (var effect in _weapons.EffectSpawns)
+        {
+            if (effect.RibbonEmitter is not { } emitter) continue;
+            var p = emitter.Parameters;
+            var (x, y, z) = emitter.Anchor;
+            var points = new List<(ScreenVertex Screen, int Size, uint Colour, int TextureFrame)>();
+            void AddPoint(int px, int py, int pz, int size, uint colour, int frame) =>
+                points.Add((ProjectWorldVertex(px, py, pz, view) ?? new ScreenVertex(0, 0, 1),
+                    (short)size, colour, frame));
+
+            if ((emitter.Flags & 0x2000) == 0)
+            {
+                var (r, g, b) = p.Frames[0];
+                AddPoint(x, y, z, p.Size, (uint)(r | (g << 8) | (b << 16)), 1);
+            }
+            foreach (var node in emitter.Particles)
+            {
+                if (node.HitGround) break;
+                AddPoint(node.X, node.Y, node.Z, node.Size, node.PacketColour, node.TextureFrame);
+            }
+            if (points.Count < 2) continue;
+            var normals = new (int X, int Y)[points.Count];
+            for (int i = 0; i < points.Count; i++)
+            {
+                var prev = points[Math.Max(i - 1, 0)].Screen;
+                var next = points[Math.Min(i + 1, points.Count - 1)].Screen;
+                if ((prev.Clip | points[i].Screen.Clip | next.Clip) == 0xC0)
+                    normals[i] = EmitterRibbonNormal(prev, next, points[i].Size);
+            }
+            for (int i = 0; i + 1 < points.Count; i++)
+            {
+                var a = points[i];
+                var b = points[i + 1];
+                if ((a.Screen.Clip | b.Screen.Clip) != 0xC0) continue;
+                int ax = Sx((uint)a.Screen.Xy), ay = Sy((uint)a.Screen.Xy);
+                int bx = Sx((uint)b.Screen.Xy), by = Sy((uint)b.Screen.Xy);
+                var (dx0, dy0) = normals[i];
+                var (dx1, dy1) = normals[i + 1];
+                uint xy0 = (uint)PackXy(ax + dx0, ay + dy0), xy1 = (uint)PackXy(ax - dx0, ay - dy0);
+                uint xy2 = (uint)PackXy(bx + dx1, by + dy1), xy3 = (uint)PackXy(bx - dx1, by - dy1);
+                var tex = EmitterRibbonTexture.Resolve(p.TextureMode, b.TextureFrame);
+                uint uv0 = (uint)(tex.U | (tex.V << 8));
+                uint uv1 = uv0 + (uint)(tex.Width - 1);
+                uint dv = (uint)((tex.Height - 1) << 8);
+                int depth = (a.Screen.Z + b.Screen.Z) >> 1;
+                _drawQueue.Add(new DrawItem
+                {
+                    Key = depth - 0x100,
+                    Order = drawOrder++,
+                    Packet = new uint[]
+                    {
+                        0x0C000000u | (ushort)(depth - 0x100),
+                        0x3E000000u | a.Colour, xy0, uv0 | ((uint)tex.Clut << 16),
+                        0x3E000000u | a.Colour, xy1, uv1 | ((uint)tex.Tpage << 16),
+                        b.Colour, xy2, uv0 + dv,
+                        b.Colour, xy3, uv1 + dv,
+                    },
+                });
+                quads++;
+            }
+        }
+        return quads;
+    }
+
+    private static (int X, int Y) EmitterRibbonNormal(ScreenVertex previous, ScreenVertex next, int size)
+    {
+        int dx = Sy((uint)next.Xy) - Sy((uint)previous.Xy);
+        int dy = Sx((uint)previous.Xy) - Sx((uint)next.Xy);
+        int a = Math.Max(Math.Abs(dx), Math.Abs(dy)), b = Math.Min(Math.Abs(dx), Math.Abs(dy));
+        if ((a >> 1) < b)
+        {
+            int q = 74 * (a + b) + a + 32 * b;
+            b = a - b;
+            a = q >> 7;
+        }
+        int length = a + (b >> 2) - (b >> 6);
+        if (length == 0) return default;
+        int width = Math.Max(3, (size << 9) / previous.Z);
+        int scale = (width << 10) / length;
+        return ((short)((dx * scale) >> 10), (short)((dy * scale) >> 10));
+    }
+
+    /// <summary>Viewer markers for secondary effects whose retail renderer is not yet ported.</summary>
     private int DrawWeaponEffectMarkers(Gte.Mat view)
     {
-        if (_weapons is not { EffectSpawns.Count: > 0 } weapons) return 0;
-        int lines = 0;
-        foreach (var effect in weapons.EffectSpawns)
+        if (_weapons is null) return 0;
+        int prims = 0;
+        foreach (var effect in _weapons.EffectSpawns)
         {
+            if (effect.RibbonEmitter is not null) continue;
             var centre = ProjectWorld(effect.X, effect.Y, effect.Z, view);
             if (centre is null) continue;
             int cx = centre.Value.X, cy = centre.Value.Y;
@@ -2872,9 +3174,9 @@ public sealed partial class LevelScene
             Line(cx - 5, cy, cx + 5, cy, colour);
             Line(cx, cy - 5, cx, cy + 5, colour);
             Line(cx - 3, cy - 3, cx + 3, cy + 3, colour);
-            lines += 3;
+            prims += 3;
         }
-        return lines;
+        return prims;
     }
 
     private static readonly byte[] WeaponMuzzleEffectColour = { 0xFF, 0xD0, 0x50 };

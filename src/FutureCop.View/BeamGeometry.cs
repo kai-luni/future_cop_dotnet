@@ -213,3 +213,500 @@ public static class BeamGeometry
         return arcs;
     }
 }
+
+/// <summary>
+/// One dome-patch mesh exactly as <c>gBuildDomePatchMesh</c> (func_8006C84C) builds it for the
+/// kind-0x5C effect objects that <c>gHandleDomeMeshEffect</c> (func_8006E814, message 0) allocates
+/// with the fixed step 0x100: the header arithmetic of gBuildDomePatchMesh.c, the spherical-octant
+/// vertex grid of gGenDomePatchVertices.c (func_8006C4C4, Q12 sine/cosine of gSinCos func_8001846C)
+/// and the 5-byte face records of gBuildDomeFaceIndices.c (func_8006C768). Drawn by
+/// gDrawAttachedModelList (func_8006E988) through gDrawShadedModel (func_8006CB58).
+/// </summary>
+/// <param name="Step">Quantized angular step, a divisor of 0x200.</param>
+/// <param name="Count">0x200 / step.</param>
+/// <param name="Rows">Count + 1 vertices per radial rib.</param>
+/// <param name="Stride">Rows * 2.</param>
+/// <param name="Cols">Stride - 1 (unused by the face builder).</param>
+/// <param name="Width">Stride - 2 before the flags bit-0 halving.</param>
+/// <param name="Height">Count.</param>
+/// <param name="VertexCount">Rows * Width + 1.</param>
+/// <param name="FaceCount">Rows + Count * (Stride - 3) - 1.</param>
+/// <param name="Flags">The flags argument gBuildDomePatchMesh received.</param>
+/// <param name="MeshWidth">Width after the flags bit-0 halving (mesh-&gt;width).</param>
+/// <param name="Vertices">The 4-s16-stride vertex grid, (x, y, z) of each entry.</param>
+/// <param name="Faces">5-byte face records: vertex count plus up to four byte vertex indices.</param>
+public sealed record DomePatchMesh(
+    int Step, int Count, int Rows, int Stride, int Cols, int Width, int Height,
+    int VertexCount, int FaceCount, int Flags, int MeshWidth,
+    IReadOnlyList<(short X, short Y, short Z)> Vertices,
+    IReadOnlyList<(byte Count, byte I0, byte I1, byte I2, byte I3)> Faces)
+{
+    /// <summary>gBuildDomePatchMesh.c:70-95: step quantization and the header arithmetic.</summary>
+    public static DomePatchMesh Build(int stepArg, int flags)
+    {
+        int step;
+        if ((ushort)(stepArg - 1) >= 0x200) step = 0x200;
+        else step = 0x200 / (0x200 / stepArg);
+        int count = 0x200 / step;
+        int rows = count + 1;
+        int stride = rows * 2;
+        int cols = stride - 1;
+        int width = stride - 2;
+        int height = count;
+        int vertexCount = rows * width + 1;
+        int faceCount = rows + (count * (stride - 3) - 1);
+        int meshWidth = (flags & 1) != 0 ? width >> 1 : width;
+        return new DomePatchMesh(step, count, rows, stride, cols, width, height,
+            vertexCount, faceCount, flags, meshWidth,
+            GenVertices(step, flags & 0x10), BuildFaces(rows, cols, vertexCount));
+    }
+
+    /// <summary>gGenDomePatchVertices.c: apex plus latitude rows 0..0x400 and longitude 0..0x200.</summary>
+    private static List<(short X, short Y, short Z)> GenVertices(int step, int expand)
+    {
+        var verts = new List<(short, short, short)>();
+        int n = 0;
+        short total;
+        int inc = 0;
+        if (expand != 0)
+        {
+            inc = 0x800 / (0x400 / step);
+            total = 0x800;
+            verts.Add((0, total, 0));
+        }
+        else
+        {
+            total = 0x1000;
+            verts.Add((0, 0x1000, 0));
+        }
+        n++;
+        for (int row = step; row < 0x401; row += step)
+        {
+            var (sineRow, cosineRow) = RetailAngles.SinCos(row);
+            sineRow >>= 4;
+            cosineRow >>= 4;
+            if (expand != 0)
+            {
+                for (int col = 0; col < 0x201; col += step)
+                {
+                    var (s, c) = RetailAngles.SinCos(col);
+                    s >>= 4;
+                    c >>= 4;
+                    verts.Add(((short)((sineRow * s) >> 12),
+                        (short)((total * cosineRow) >> 12),
+                        (short)((sineRow * c) >> 12)));
+                    n++;
+                }
+                total = (short)(total + inc);
+            }
+            else
+            {
+                for (int col = 0; col < 0x201; col += step)
+                {
+                    var (s, c) = RetailAngles.SinCos(col);
+                    s >>= 4;
+                    c >>= 4;
+                    verts.Add(((short)((sineRow * s) >> 12),
+                        (short)((0x1000 * cosineRow) >> 12),
+                        (short)((sineRow * c) >> 12)));
+                    n++;
+                }
+            }
+        }
+        return verts;
+    }
+
+    /// <summary>gBuildDomeFaceIndices.c: pole triangle fan plus quad strips, 5 bytes per face.</summary>
+    private static List<(byte Count, byte I0, byte I1, byte I2, byte I3)> BuildFaces(
+        int rows, int cols, int count)
+    {
+        var faces = new List<(byte, byte, byte, byte, byte)>();
+        int index = 0;
+        int first = 1;
+        int second = first;
+        for (int i = 0; i < rows - 1; i++)
+        {
+            byte s = (byte)second++;
+            faces.Add(((byte)3, (byte)0, s, (byte)second, (byte)0));
+            index++;
+        }
+        second = first + rows;
+        while (second < count)
+        {
+            for (int i = 0; i < rows - 1; i++)
+            {
+                int f = first++;
+                int s = second++;
+                faces.Add(((byte)4, (byte)f, (byte)s, (byte)second, (byte)first));
+                index++;
+            }            second++;
+            first++;
+        }
+        return faces;
+    }
+
+    /// <summary>gHandleDomeMeshEffect.c:74-80: no mesh unless flags98 bit 0x40 is set.</summary>
+    internal static DomePatchMesh? FromEffectRecord(SpawnTableRecord record)
+    {
+        var p = record.Payload;
+        int flags98 = BinaryPrimitives.ReadUInt16LittleEndian(p.AsSpan(0x52));
+        if ((flags98 & 0x40) == 0) return null;
+        int flags1A = BinaryPrimitives.ReadUInt16LittleEndian(p.AsSpan(0x32));
+        int flags = (flags98 & 0x100) != 0 ? 0x12 : 2;
+        if ((flags98 & 0x80) != 0) flags |= 1;
+        if ((flags1A & 0x104) != 0) flags |= 8;
+        return Build(0x100, flags);
+    }
+}
+
+/// <summary>Live kind-0x5C state initialized by gSpawnDomeMeshEffect and stepped by gTickEffectNodes.</summary>
+internal sealed class DomeMuzzleEffect
+{
+    private readonly byte[] _colours;
+    private readonly short _fade;
+    private readonly short _limit;
+    private short _growth, _damping, _yaw, _pitch;
+    private readonly short _yawRate, _pitchRate;
+    private int _animationFrame, _animationTimer = 20;
+
+    internal DomeMuzzleEffect(SpawnTableRecord record, DomePatchMesh? mesh, int x, int y, int z)
+    {
+        Mesh = mesh;
+        (X, Y, Z) = (x, y, z);
+        var p = record.Payload;
+        short S16(int offset) => BinaryPrimitives.ReadInt16LittleEndian(p.AsSpan(offset));
+        _growth = S16(0x34);
+        _damping = S16(0x36);
+        _limit = S16(0x38);
+        Thickness = S16(0x3A);
+        _yaw = S16(0x3C);
+        _pitch = S16(0x3E);
+        Sectors = Math.Max(8, S16(0x40) / 8 * 8) / 8;
+        _colours = p.AsSpan(0x42, 6).ToArray();
+        int rawFade = S16(0x48);
+        // gInitDomeEffectFadeRate.c:55-74; +0x48 is not a countdown.
+        _fade = rawFade < 0x10 ? (short)0 :
+            (short)(((0x80000000u / (uint)(rawFade * 80 * 30) >> 4) * _colours.Max()) >> 4);
+        Size = S16(0x4C);
+        _yawRate = S16(0x4E);
+        _pitchRate = S16(0x50);
+        Flags = (ushort)S16(0x52);
+    }
+
+    internal int X { get; }
+    internal int Y { get; }
+    internal int Z { get; }
+    internal DomePatchMesh? Mesh { get; }
+    internal int Flags { get; }
+    internal int Sectors { get; }
+    internal short Thickness { get; }
+    internal short Size { get; private set; }
+    internal Gte.Mat? Rotation { get; private set; }
+    internal int TextureU => _animationFrame * 0x20;
+    internal uint InnerColour => (uint)(_colours[0] | (_colours[1] << 8) | (_colours[2] << 16));
+    internal uint OuterColour => (uint)(_colours[3] | (_colours[4] << 8) | (_colours[5] << 16));
+
+    // gTickEffectNodes.c:106-148. Equality with the fade amount reaches zero without
+    // setting the underflow mask; the next positive fade step sets the retirement bit.
+    internal bool Advance(int dt)
+    {
+        bool fadedOut = false;
+        if ((Flags & 1) == 0 && _fade != 0)
+        {
+            int amount = (_fade * dt) >> 8;
+            fadedOut = true;
+            for (int i = 0; i < _colours.Length; i++)
+            {
+                fadedOut &= _colours[i] < amount;
+                _colours[i] = (byte)Math.Max(0, _colours[i] - amount);
+            }
+        }
+        _animationTimer = (short)(_animationTimer - dt);
+        if (_animationTimer <= 0)
+        {
+            _animationFrame = (_animationFrame + 1 - _animationTimer / 20) % 5;
+            _animationTimer = 20 + _animationTimer % 20;
+        }
+
+        Size = (short)(Size + ((_growth * dt) >> 8));
+        if (_yawRate != 0 || _pitchRate != 0)
+        {
+            _yaw = (short)((_yaw + (short)((dt * _yawRate) >> 8)) % 4096);
+            _pitch = (short)((_pitch + (short)((dt * _pitchRate) >> 8)) % 4096);
+            Rotation = ScriptRender.Rotation(_yaw, 1024 - _pitch, 0);
+        }
+        if (_damping > 0)
+        {
+            _growth = (short)(_growth - ((_damping * dt) >> 7));
+            if (_growth < 4096)
+            {
+                _growth = 4096;
+                _damping = 0;
+            }
+        }
+        return !fadedOut && Size < _limit;
+    }
+
+    // D_8009B214: swap X/Z in bit 2; negate X/Z in bits 0/1.
+    private static readonly byte[] Mirror = { 0, 1, 4, 5, 3, 7, 2, 6 };
+
+    internal IEnumerable<(Vertex A, Vertex B, Vertex C, Vertex D)> RingQuads()
+    {
+        int angle = 0, step = 0x200 / Sectors;
+        int count = (Flags & 0x200) != 0 ? Sectors >> 1 : Sectors;
+        int octants = (Flags & 0x400) != 0 ? 2 : 8;
+        int bands = (Flags & 0x10) != 0 ? 2 : 1;
+        for (int sector = 0; sector < count; sector++)
+        {
+            int next = sector == Sectors - 1 ? 0x200 : angle + step;
+            var (sinA, cosA) = RetailAngles.SinCos(angle);
+            var (sinB, cosB) = RetailAngles.SinCos(next);
+            for (int octant = 0; octant < octants; octant++)
+            {
+                int mirror = Mirror[octant];
+                Vertex Point(int radius, int sin, int cos)
+                {
+                    int x = (radius * (sin >> 4)) >> 12, z = (radius * (cos >> 4)) >> 12;
+                    if ((mirror & 4) != 0) (x, z) = (z, x);
+                    return new Vertex((short)((mirror & 1) == 0 ? x : -x), 0,
+                        (short)((mirror & 2) == 0 ? z : -z));
+                }
+                int mid = (short)(Size + Thickness);
+                yield return (Point(Size, sinA, cosA), Point(mid, sinA, cosA),
+                    Point(Size, sinB, cosB), Point(mid, sinB, cosB));
+                if (bands == 2)
+                {
+                    int outer = (short)(mid + Thickness);
+                    yield return (Point(outer, sinB, cosB), Point(mid, sinB, cosB),
+                        Point(outer, sinA, cosA), Point(mid, sinA, cosA));
+                }
+            }
+            angle = next;
+        }
+    }
+}
+
+/// <summary>Kind 0x57 source record (gCreateEmitterObject.c:4-12, 132-206).</summary>
+public sealed class EmitterEffectParams
+{
+    private EmitterEffectParams(byte[] p)
+    {
+        short S16(int offset) => BinaryPrimitives.ReadInt16LittleEndian(p.AsSpan(offset));
+        Size = BinaryPrimitives.ReadUInt16LittleEndian(p.AsSpan(0x34));
+        TextureMode = (sbyte)p[0x41];
+        short[] times = { S16(0x42), S16(0x44), S16(0x46) };
+        int total = times.Sum(t => (int)t);
+        short duration = (short)total;
+        SizeRate = duration == 0 ? 0 : (short)((S16(0x36) << 12) / duration);
+        Limit = S16(0x48);
+        Yaw = S16(0x4A);
+        Pitch = S16(0x4C);
+        Radius = S16(0x4E);
+        Jitter = S16(0x50);
+        Gravity = S16(0x52);
+        Drag = S16(0x54);
+        Flags = BinaryPrimitives.ReadUInt16LittleEndian(p.AsSpan(0x56));
+        if (Radius != 0 || Jitter != 0 || Gravity != 0) Flags |= 0x8000;
+        if (Limit < ((Radius * total) >> 12)) Flags |= 0x4000;
+
+        for (int i = 0; i < Frames.Length; i++)
+        {
+            int offset = 0x38 + 3 * i;
+            Frames[i] = (p[offset], p[offset + 1], p[offset + 2]);
+        }
+        for (int i = 0; i < Frames.Length; i++)
+        {
+            if (times[i] < 16) continue;
+            var (r, g, b) = Frames[i];
+            var (nextR, nextG, nextB) = i == 2 ? default : Frames[i + 1];
+            Slopes[i] = ((short)(((nextR - r) << 12) / times[i]),
+                (short)(((nextG - g) << 12) / times[i]),
+                (short)(((nextB - b) << 12) / times[i]));
+        }
+    }
+
+    public int Size { get; }
+    public (byte R, byte G, byte B)[] Frames { get; } = new (byte, byte, byte)[3];
+    internal (short R, short G, short B)[] Slopes { get; } = new (short, short, short)[3];
+    internal sbyte TextureMode { get; }
+    internal int SizeRate { get; }
+    internal short Limit { get; }
+    internal short Yaw { get; }
+    internal short Pitch { get; }
+    internal short Radius { get; }
+    internal short Jitter { get; }
+    internal short Gravity { get; }
+    internal short Drag { get; }
+    internal int Flags { get; }
+
+    public static EmitterEffectParams? FromRecord(SpawnTableRecord? record) =>
+        record is { Kind: SpawnTableEntry.KindEmitter, Payload.Length: >= 0x58 }
+            ? new EmitterEffectParams(record.Payload) : null;
+}
+
+/// <summary>The gDrawRibbonList.c:319-347 texture handle packed for the port's VRAM sampler.</summary>
+internal readonly record struct EmitterRibbonTexture(int Page, int U, int V, int Width, int Height)
+{
+    // D_8009B234, the two fixed selections and four animated selections used by kind 0x57.
+    private static readonly EmitterRibbonTexture[] Table =
+    {
+        new(9, 144, 84, 19, 64),
+        new(8, 0, 167, 25, 43),
+        new(8, 25, 167, 25, 43),
+        new(8, 50, 167, 25, 43),
+        new(8, 75, 167, 25, 43),
+    };
+
+    internal static EmitterRibbonTexture Resolve(int mode, int frame) =>
+        Table[mode < 0 ? frame : mode == 1 ? 1 : 0];
+
+    internal ushort Tpage =>
+        (ushort)(((Page & 1) << 4) | ((((Page >> 1) * 128 + 384) & 0x3FF) >> 6) | 0xA0);
+    internal ushort Clut =>
+        (ushort)((((Page & 3) + ((Page << 5) | 0xFC)) << 6) | (((Page << 6 & 0x100) + 384) >> 4));
+}
+
+/// <summary>
+/// The 40-node pool of gCreateEmitterObject.c:132-140. Message 0 seeds the first node;
+/// gRunPolygonPass.c:198-305 emits at the anchor, then advances the newest-first chain.
+/// </summary>
+internal sealed class WeaponRibbonEmitter
+{
+    private readonly List<Particle> _active = new(0x28);
+    private readonly (int X, int Y, int Z) _offset;
+    private readonly int[] _basis;
+    private readonly Func<uint> _random;
+    private int _flags;
+    internal EmitterEffectParams Parameters { get; }
+    internal int Flags => _flags;
+    internal (int X, int Y, int Z) Anchor { get; private set; }
+    internal IReadOnlyList<Particle> Particles => _active;
+
+    internal WeaponRibbonEmitter(EmitterEffectParams parameters, (int X, int Y, int Z) anchor,
+        Gte.Mat basis, Func<uint> random)
+    {
+        Parameters = parameters;
+        Anchor = anchor;
+        _basis = basis.W;
+        _random = random;
+        _flags = parameters.Flags;
+        int yaw = parameters.Yaw < 0 ? (int)(random() % (uint)-parameters.Yaw) : parameters.Yaw;
+        int pitch = parameters.Pitch < 0 ? (int)(random() % (uint)-parameters.Pitch) : parameters.Pitch;
+        // gBuildRotationMatrix(yaw, -pitch, 0), third row (its zero-roll branch).
+        int[] row = ScriptRender.Rotation(yaw, -pitch, 0).W;
+        int Offset(int index) => ((row[index] >> 4) * parameters.Radius) >> 12;
+        _offset = (Offset(6), Offset(7), Offset(8));
+        Spawn();
+    }
+
+    internal bool Advance(int step, (int X, int Y, int Z) ownerPosition, bool ownerRetired,
+        LevelMap? ground)
+    {
+        if (ownerRetired)
+        {
+            _flags |= 0x2001; // gInitEmitterParticle.c:383-387, message 7.
+            if ((_flags & 0x4000) != 0) return false;
+        }
+        if (_active.Count == 0) return (_flags & 1) == 0;
+        if ((_flags & 0x10) == 0) Anchor = ownerPosition;
+        var head = _active[0];
+        short distance = (short)(EnemyMath.ApproxVectorLength(
+            new[] { Anchor.X - head.X, Anchor.Y - head.Y, Anchor.Z - head.Z }) >> 4);
+        if ((_flags & 0x2000) == 0 && Parameters.Limit > 0)
+            for (; distance >= Parameters.Limit && _active.Count < 0x28; distance -= Parameters.Limit)
+                Spawn();
+
+        int shift = step << 4;
+        short scale = (short)((Parameters.SizeRate * shift) >> 12);
+        int previousStage = 3;
+        bool hit = false;
+        for (int i = 0; i < _active.Count;)
+        {
+            var particle = _active[i];
+            hit |= particle.HitGround;
+            particle.StepColour(Parameters, step);
+            particle.Size = (ushort)(particle.Size + scale);
+            if ((_flags & 0x8000) != 0) particle.Move(Parameters, shift);
+            if (hit || previousStage + particle.Stage == 6)
+                _active.RemoveAt(i);
+            else
+            {
+                if ((_flags & 8) != 0 && ground is not null)
+                    particle.HitGround =
+                        particle.Y < LevelGround.Height(ground, particle.X, particle.Y, particle.Z, out _);
+                _active[i++] = particle;
+            }
+            previousStage = particle.Stage;
+        }
+        return _active.Count != 0 || (_flags & 1) == 0;
+    }
+
+    private void Spawn()
+    {
+        // gInitEmitterParticle.c:206-267; func_8001B148 rotates the short velocity by the owner basis.
+        short Velocity(int row)
+        {
+            int sum = (_basis[row] >> 4) * _offset.X + (_basis[row + 3] >> 4) * _offset.Y
+                + (_basis[row + 6] >> 4) * _offset.Z;
+            int jitter = Parameters.Jitter == 0 ? 0 : ((unchecked((int)_random()) >> 20) * Parameters.Jitter) >> 12;
+            return (short)((sum >> 12) + jitter);
+        }
+        var (r, g, b) = Parameters.Frames[0];
+        _active.Insert(0, new Particle
+        {
+            X = Anchor.X, Y = Anchor.Y, Z = Anchor.Z, Size = (ushort)Parameters.Size,
+            R = r, G = g, B = b, Vx = Velocity(0), Vy = Velocity(1), Vz = Velocity(2),
+            TextureFrame = Parameters.TextureMode < 0 ? 1 : 0,
+            TextureTimer = Parameters.TextureMode < 0 ? 75 : 0,
+        });
+    }
+
+    internal struct Particle
+    {
+        internal int X, Y, Z;
+        internal ushort Size;
+        internal byte R, G, B;
+        internal short Vx, Vy, Vz;
+        internal int Stage, TextureFrame, TextureTimer;
+        internal bool HitGround;
+        internal readonly uint PacketColour => (uint)(R | (G << 8) | (B << 16));
+
+        internal void StepColour(EmitterEffectParams p, int step)
+        {
+            if (p.TextureMode < 0 && (TextureTimer -= step) <= 0)
+            {
+                TextureFrame = TextureFrame == 4 ? 1 : TextureFrame + 1;
+                TextureTimer = 75;
+            }
+            if (Stage >= 3) return;
+            var (r, g, b) = Stage == 2 ? default : p.Frames[Stage + 1];
+            var (dr, dg, db) = p.Slopes[Stage];
+            // gStepParticleColorChannels.c:43-96: snap each moving channel at its target;
+            // a zero delta also counts as complete.
+            bool moving = StepChannel(ref R, r, (dr * step) >> 8)
+                | StepChannel(ref G, g, (dg * step) >> 8)
+                | StepChannel(ref B, b, (db * step) >> 8);
+            if (!moving && ++Stage < 3) (R, G, B) = p.Frames[Stage];
+        }
+
+        internal void Move(EmitterEffectParams p, int shift)
+        {
+            Vy = (short)(Vy + ((p.Gravity * shift) >> 12));
+            Vx = (short)(Vx - ((Vx * p.Drag) >> 12));
+            Vy = (short)(Vy - ((Vy * p.Drag) >> 12));
+            Vz = (short)(Vz - ((Vz * p.Drag) >> 12));
+            X += (Vx * shift) >> 8;
+            Y += (Vy * shift) >> 8;
+            Z += (Vz * shift) >> 8;
+        }
+
+        private static bool StepChannel(ref byte current, byte target, int delta)
+        {
+            if (delta == 0) return false;
+            int next = current + delta;
+            bool moving = delta > 0 ? next < target : next > target;
+            current = moving ? (byte)next : target;
+            return moving;
+        }
+    }
+}

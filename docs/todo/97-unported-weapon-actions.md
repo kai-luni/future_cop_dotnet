@@ -36,3 +36,13 @@ loadout containing them is dead weight the player cannot distinguish from a miss
 
 - Whether every one of the five is reachable from a loadout the player can actually equip
   is unverified: the pad scripts that equip specific ids were not traced.
+
+- `ShippedActionConsumesAmmoAndDispatches` drives all five IDs through the menu level's
+  frame path. It verifies sound and ammo, kind-15 launch and motion, the dome toggle,
+  the cell event's kind/value, and the attached node's spawn column/kind/lifetime.
+- The dome toggle and upkeep do not yet run the lobe/mesh/contact loop of
+  `gUpdateDomeFieldEffect`. Cell events and part effects reach the viewer's marker
+  feed, but their retail effect objects, part callbacks and rendering are not ported.
+- Kind-15 spawn, gravity, bounce and retirement blast are wired; the proximity
+  trigger in `gStepProjectileMotion.c:166-208` and exact kind-15 entity-pair handling
+  still need parity tests and implementation. These actions are not inert in PA.

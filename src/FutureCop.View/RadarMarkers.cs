@@ -84,6 +84,29 @@ public readonly record struct RadarMarkerSlot(byte Flags, short PosA, short PosB
 /// </summary>
 public sealed record RadarMarkerNode(uint ActiveMask, IReadOnlyList<RadarMarkerSlot> Slots);
 
+/// <summary>The position, marker byte (+0x23), and flags of an active radar entity.</summary>
+public readonly record struct RadarEntityBlip(int X, int Z, byte Type, uint Flags = 0);
+
+/// <summary>Inputs of the background and entity-marker passes, captured for one live viewport.</summary>
+public sealed record RadarHudFrame(int ForwardX, int ForwardZ)
+{
+    public bool ShowMap { get; init; }
+    public uint PlayerFlags { get; init; }
+    public IReadOnlyList<int>? MapBounds { get; init; }
+    public IReadOnlyList<RadarEntityBlip> Players { get; init; } = Array.Empty<RadarEntityBlip>();
+    public RadarEntityBlip? SoloOpponent { get; init; }
+    public IReadOnlyList<RadarEntityBlip> Entities { get; init; } = Array.Empty<RadarEntityBlip>();
+    public RadarTargetLock? TargetLock { get; init; }
+}
+
+/// <summary>Already projected anchor, terrain clip point and target for func_80047888.</summary>
+public readonly record struct RadarTargetLock(short AnchorX, short AnchorY, int AnchorDepth,
+    short ClipX, short ClipY, short TargetX, short TargetY);
+
+/// <summary>PS1 DMA tag and up to five GP0 words of a radar primitive.</summary>
+public readonly record struct RadarHudPacket(uint Tag, uint Command, uint Word2 = 0, uint Word3 = 0,
+    uint Word4 = 0, uint Word5 = 0);
+
 /// <summary>
 /// Pure output of <c>func_8005A9C4</c> (<c>gDrawRadarMarkers</c>, <c>8005A9C4.c:95-145</c>): the
 /// resolved 16.16 radar X origin, the player heading line angle (<c>-heading - 0x800</c>) and its
@@ -126,6 +149,182 @@ public sealed record RadarMarkerDrawResult(
 /// </remarks>
 public static class RadarMarkers
 {
+    internal readonly record struct Projection(int X, int Z, int Sin, int Cos);
+
+    private const uint RadarPage = 0xE100069E;
+    // D_8009AFC0, read from SLUS_007.39. Four border strips followed by the interior tile.
+    private static readonly (int X, int Y, int W, int H)[] PanelRects =
+    {
+        (12, 16, 56, 1), (12, 71, 56, 1), (12, 17, 1, 54),
+        (67, 17, 1, 54), (13, 17, 54, 54),
+    };
+
+    // func_8005AB8C: sets D_8009F7EC/E8 and D_8009F7E0/E4 before either radar draw pass.
+    internal static Projection DrawBackground(IHudDevice device, HudGameBlock game, HudSession session,
+        HudGlobals globals, RadarHudFrame frame, RadarReference origin)
+    {
+        int yaw = -0x400 - (ApproximateAngle256(frame.ForwardZ, frame.ForwardX) << 4);
+        var (sin, cos) = MechMath.SinCos(yaw);
+        int offset = game.Player.ValueC1 == 0 ? 0 : 80;
+        ushort clut = (ushort)(globals.EnvMapTexpageWord >> 16);
+
+        if (!frame.ShowMap)
+        {
+            device.RadarPacket(new RadarHudPacket(0x01000000, RadarPage));
+            var background = Sprite(0x808080, offset + 12, 16, 0xC7, 0x94, clut, 56, 56);
+            device.RadarPacket(background);
+            device.RadarPacket(background);
+            if ((frame.PlayerFlags & 0x10) != 0)
+                WhiteBlip(device, 39, 43);
+        }
+        else
+        {
+            for (int i = 0; i < PanelRects.Length; i++)
+            {
+                var (x, y, w, h) = PanelRects[i];
+                uint shade = i == 4 ? 0x281810u : 0x002840u;
+                device.RadarPacket(new RadarHudPacket(0x03000000, 0x62000000 | shade,
+                    Pair(x + offset, y), Pair(w, h)));
+            }
+
+            foreach (var player in frame.Players)
+                if ((player.Flags & 0x20) == 0) PlacePlayerBlip(player);
+            if (session.Mode == 1 && frame.SoloOpponent is { } opponent)
+                PlacePlayerBlip(opponent);
+
+            Span<int> colours = stackalloc int[MarkerColorTableLength];
+            CopyMarkerColours(globals.FrameTime, colours);
+            if (game.Player.RadarMarkers is { } node)
+            {
+                uint bits = node.ActiveMask;
+                for (int i = 0; i < Math.Min(node.Slots.Count, MaxMarkerSlots); i++, bits >>= 3)
+                {
+                    if ((bits & 2) == 0) continue;
+                    var slot = node.Slots[i];
+                    var (x, y) = MinimapCell(frame.MapBounds, slot.PosA << MarkerPosShift, slot.PosB << MarkerPosShift);
+                    device.RadarPacket(new RadarHudPacket(0x03000000,
+                        0x60000000 | (uint)colours[slot.Flags & MarkerColorIndexMask],
+                        Pair(x + offset + 13, y + 17), Pair(2, 2)));
+                }
+            }
+        }
+
+        return new Projection(origin.X, origin.Z, sin, cos);
+
+        void PlacePlayerBlip(RadarEntityBlip player)
+        {
+            var (x, y) = MinimapCell(frame.MapBounds, player.Z, player.X);
+            WhiteBlip(device, x + offset + 13, y + 17);
+        }
+    }
+
+    private static void WhiteBlip(IHudDevice device, int x, int y)
+    {
+        var (r, g, b) = HudMath.Expand15(0xFFFF);
+        device.RadarPacket(new RadarHudPacket(0x03000000, 0x60000000 | (uint)(r | g << 8 | b << 16),
+            Pair(x, y), Pair(2, 2)));
+    }
+
+    // func_800694C8: the GRDB loader publishes Z first and X second.
+    private static (int X, int Y) MinimapCell(IReadOnlyList<int>? bounds, int z, int x) =>
+        bounds is null ? default : (Cell(z, bounds[0], bounds[4]), Cell(x, bounds[2], bounds[5]));
+
+    private static int Cell(int position, int origin, int scale) =>
+        Math.Clamp(unchecked((position - origin) * (scale >> 8) + 0x800000) >> 24, 0, 53);
+
+    // func_80018580, the octant approximation used by the radar (not gAtan2).
+    private static int ApproximateAngle256(int x, int y)
+    {
+        if ((x | y) == 0) return 0;
+        int ax = Math.Abs(x), ay = Math.Abs(y);
+        if (ax < ay)
+        {
+            int slope = (ax << 5) / ay;
+            return y < 0 ? -64 + (x < 0 ? -slope : slope) : 64 + (x < 0 ? slope : -slope);
+        }
+        else
+        {
+            int slope = (ay << 5) / ax;
+            return x < 0 ? (y < 0 ? slope - 128 : 128 - slope) : (y < 0 ? -slope : slope);
+        }
+    }
+
+    // func_8004EDC8: active entity list first, then the bit-2 lanes from the attached type-35 node.
+    internal static void DrawBlips(IHudDevice device, HudPlayerBlock player, HudGlobals globals,
+        RadarHudFrame frame, Projection projection)
+    {
+        device.RadarPacket(new RadarHudPacket(0x01000000, RadarPage));
+        Span<int> colours = stackalloc int[MarkerColorTableLength];
+        CopyMarkerColours(globals.FrameTime, colours);
+        int side = player.ValueC1 == 0 ? 12 : 92;
+        ushort clut = (ushort)(globals.EnvMapTexpageWord >> 16);
+        foreach (var entity in frame.Entities)
+        {
+            if (entity.Type == 0 || (entity.Flags & 0x30) != 0) continue;
+            int colour = entity.Type & MarkerColorIndexMask;
+            if (colour < 23 || globals.Blink)
+                EmitBlip(device, projection, entity.X, entity.Z, (uint)colours[colour], side, entity.Type >> 5, clut);
+        }
+
+        if (player.RadarMarkers is not { } node) return;
+        uint bits = node.ActiveMask;
+        for (int i = 0; i < Math.Min(node.Slots.Count, MaxMarkerSlots); i++, bits >>= 3)
+        {
+            if ((bits & 4) == 0) continue;
+            var slot = node.Slots[i];
+            int colour = slot.Flags & MarkerColorIndexMask;
+            if (colour < 23 || globals.Blink)
+                EmitBlip(device, projection, slot.PosB << MarkerPosShift, slot.PosA << MarkerPosShift,
+                    (uint)colours[colour], side, slot.Flags >> 5, clut);
+        }
+    }
+
+    // func_8005B088: strict cutoff, separately rounded 16.16 products, then the 1.5 scale.
+    private static void EmitBlip(IHudDevice device, Projection origin, int x, int z, uint colour,
+        int side, int type, ushort clut)
+    {
+        int dx = unchecked(x - origin.X), dz = unchecked(z - origin.Z);
+        const int limit = 0x25555;
+        if (dx < -limit || dx > limit || dz < -limit || dz > limit || MechMath.ApproxLength2(dx, dz) > limit)
+            return;
+
+        int yy = MechMath.Fmul(origin.Sin, dz) + MechMath.Fmul(origin.Cos, dx);
+        int xx = MechMath.Fmul(origin.Cos, dz) - MechMath.Fmul(origin.Sin, dx);
+        yy = (yy + (yy >> 1)) >> 12;
+        xx = (xx + (xx >> 1)) >> 12;
+        uint Point(int xOffset, int yOffset) => Pair(((xx + xOffset) >> 1) + side, (yy + yOffset) >> 1);
+
+        var packet = type switch
+        {
+            0 => Sprite(colour, ((xx + 53) >> 1) + side, (yy + 86) >> 1, 0x80, 0xC9, clut, 3, 3),
+            1 => new RadarHudPacket(0x04000000, 0x20000000 | colour, Point(56, 84), Point(64, 92), Point(48, 92)),
+            _ => new RadarHudPacket(0x05000000, 0x28000000 | colour, Point(56, 82), Point(62, 88), Point(50, 88), Point(56, 94)),
+        };
+        device.RadarPacket(packet);
+    }
+
+    internal static void EmitTargetLock(IHudDevice device, RadarTargetLock target, uint textureWord)
+    {
+        device.RadarPacket(new RadarHudPacket(0x01000000, 0xE1000000 | (textureWord & 0x9FF)));
+        device.RadarPacket(Sprite(0x808080, target.TargetX - 8, target.TargetY - 8, 0, 0xD2,
+            (ushort)(textureWord >> 16), 16, 16));
+        uint depth = (uint)Math.Max(target.AnchorDepth, 0x400) & 0xFFFFFF;
+        device.RadarPacket(new RadarHudPacket(0x01000000 | depth, 0xE10006A0));
+        device.RadarPacket(new RadarHudPacket(0x03000000 | depth, 0x42000030,
+            Pair(target.AnchorX, target.AnchorY), Pair(target.ClipX, target.ClipY)));
+    }
+
+    private static RadarHudPacket Sprite(uint tint, int x, int y, int u, int v, ushort clut, int w, int h) =>
+        new(0x04000000, 0x66000000 | tint, Pair(x, y), (uint)(u | v << 8) | (uint)clut << 16, Pair(w, h));
+
+    private static uint Pair(int low, int high) => unchecked((ushort)low | ((uint)(ushort)high << 16));
+
+    private static void CopyMarkerColours(int time, Span<int> colours)
+    {
+        RetailMarkerColors.CopyTo(colours);
+        MarkerPulseColors(time, colours.Slice(PulseFirstColorIndex, PulseColorCount));
+    }
+
     /// <summary><c>func_8005A740</c> (<c>8005A740.c:52</c>): DMA tag word for <c>LINE_F2</c> (length 3, link 0).</summary>
     public const uint LinePacketTag = 0x03000000u;
 
@@ -558,8 +757,7 @@ public static class RadarMarkers
         RadarReference? otherPlayer = null)
     {
         Span<int> colorTable = stackalloc int[MarkerColorTableLength];
-        RetailMarkerColors.CopyTo(colorTable);
-        MarkerPulseColors(frameTime, colorTable.Slice(PulseFirstColorIndex, PulseColorCount));
+        CopyMarkerColours(frameTime, colorTable);
         return DrawRadarMarkers(
             reference, side, frameTime, node,
             colorTable, RadiusTable,

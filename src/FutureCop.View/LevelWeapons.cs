@@ -1,3 +1,4 @@
+using System.Buffers.Binary;
 using FutureCop.Assets;
 using FutureCop.Game;
 using FutureCop.Game.Mech;
@@ -17,8 +18,8 @@ public readonly record struct WeaponSoundEvent(WeaponSoundKind Kind, byte SoundI
 /// <summary>
 /// One live secondary/muzzle/impact effect object spawned through gSpawnTypeAtOwner
 /// (func_800402DC) by the player fire paths: the projectile secondary of gWeaponFireDispatch.c:287-297
-/// and the beam muzzle/impact/near-player effects of gBeamPartUpdate.c:424-437. The port records the
-/// spawn instead of building the retail object; the scene draws a marker at <see cref="X"/>/<see cref="Y"/>/<see cref="Z"/>.
+/// and the beam muzzle/impact/near-player effects of gBeamPartUpdate.c:424-437. Textured kind-0x57
+/// spawns own the emitter's particle chain; other effect kinds are still shown as viewer markers.
 /// </summary>
 /// <param name="Column">The spawn column (def + 0x1B or + 0x1A of the firing half, or s1-&gt;unk15).</param>
 /// <param name="Kind">The D_800A7040 row-1 kind byte of the resolved record (0x57..0x5E).</param>
@@ -30,7 +31,10 @@ public readonly record struct WeaponSoundEvent(WeaponSoundKind Kind, byte SoundI
 /// <param name="NearPlayer">True for the 0x0E gAttachNearPlayerEffect spawn attached to the arm instance.</param>
 public sealed record WeaponEffectSpawn(
     byte Column, byte Kind, int Row, int ParamWord, int LifetimeTicks,
-    int X, int Y, int Z, Shot? AnchorShot, int ArmSide, bool NearPlayer, int Age = 0);
+    int X, int Y, int Z, Shot? AnchorShot, int ArmSide, bool NearPlayer, int Age = 0)
+{
+    internal WeaponRibbonEmitter? RibbonEmitter { get; init; }
+}
 
 /// <summary>
 /// The player's fire path inside a level: which button fires which slot, where the shot starts and
@@ -71,10 +75,24 @@ public sealed class LevelWeapons
     // D_800A7040 row 1: the bank both player fire tails spawn from (gSpawnTypeAtOwner calls of
     // gWeaponFireDispatch.c:290/:296 and gBeamPartUpdate.c:428/:437 all pass row 1).
     private readonly Dictionary<byte, SpawnTableRecord> _spawnRow1 = new();
+    private readonly Dictionary<byte, SpawnTableRecord> _weaponActionRow1 = new();
     private readonly double _shotSlowMotion;
     private readonly WeaponInput _input;
     private readonly List<WeaponSoundEvent> _soundEvents = new();
     private MechBody? _lastBody;
+    private readonly Dictionary<Shot, Kind15Motion> _kind15 = new();
+    private int _fireClock;
+    private int _domeDeadline;
+    private int _domeNextSpend;
+    private bool _domeActive;
+    private WeaponEffectSpawn? _attachedEffect;
+
+    internal Action? CycleTarget { get; set; }
+    internal Func<CollisionCoord?>? LockedTarget { get; set; }
+    internal bool WorldAlignedPose { get; set; }
+
+    /// <summary>State +0x0C and flag bit 0 of gWeaponEffectUpdate's player-owned dome block.</summary>
+    public bool DomeActive => _domeActive;
 
     /// <summary>The retail registry the slot ids resolve against (gRegistryFind / D_800A3340).</summary>
     public IReadOnlyDictionary<byte, WeaponRecord> Registry { get; }
@@ -181,7 +199,14 @@ public sealed class LevelWeapons
         _shotSlowMotion = shotSlowMotion > 0 ? shotSlowMotion : 1.0;
         Registry = WeaponCatalog.LoadRegistry(file);
         foreach (var record in EnemySpawnTable.ScanBankRecords(file.Bytes, 1))
+        {
             _spawnRow1.TryAdd(record.Column, record);
+            // gInstallSpawnRecord.c:55-68 replaces the bank slot. Keep the existing
+            // beam/secondary lookup separate; their table reader predates these actions.
+            if (!_weaponActionRow1.TryGetValue(record.Column, out var previous) ||
+                ((SpawnFlags(record) & SpawnFlags(previous)) & 1) == 0)
+                _weaponActionRow1[record.Column] = record;
+        }
         foreach (var record in Registry.Values)
         {
             foreach (var half in new[] { record.HalfA, record.HalfB })
@@ -230,7 +255,7 @@ public sealed class LevelWeapons
         if (body.Frozen != 0) return 0;
 
         int fired = 0;
-        _input.Poll(translated, Slots.WeaponState, slot => fired += TryFireSlot(body, parts, slot));
+        _input.Poll(translated, Slots.WeaponState, slot => fired += TryFireSlot(body, parts, slot), CycleTarget);
         return fired;
     }
 
@@ -275,8 +300,10 @@ public sealed class LevelWeapons
             _soundEvents.Add(new WeaponSoundEvent(WeaponSoundKind.OneShot, LowAmmoSoundId, slot));
         }
 
-        // func_8006ACB0:157-158: action 2 becomes 1 when the owner has no target object.
+        // func_8006ACB0:157-158: keep the existing action-2 fallback until guided shot
+        // target state (gSolveLeadDirection at :198-205) is wired to the mover.
         int action = half.Action;
+        var target = LockedTarget?.Invoke();
         if (action == 2) action = 1;
 
         // Beam weapons do not go through gWeaponFireDispatch at all: gWeaponSlotUpdate:188-190 routes
@@ -292,21 +319,8 @@ public sealed class LevelWeapons
         if (half.SoundId > 0)
             _soundEvents.Add(new WeaponSoundEvent(WeaponSoundKind.OneShot, (byte)half.SoundId, slot));
 
-        // The actions the port can fly: the direct shots and the two lob actions. Beam weapons
-        // (types 10..12, 14) go to gBeamPartUpdate and the remaining spawners are not ported;
-        // retail spends the ammo either way, so the trigger below still runs for them.
-        bool flies = action is 1 or 2 or 3 or 0x12 or 0x13 or 0x15 or 4 or 0x14;
-        if (!flies)
-        {
-            LastShot = $"slot {slot}: action 0x{half.Action:X2} is not ported";
-            return 0;
-        }
-        if (!_models.TryGetValue(half.ModelId, out var model))
-        {
-            LastShot = $"slot {slot}: projectile model {half.ModelId} is not in the mission";
-            return 0;
-        }
-
+        // A non-dome dispatch returns success even if its spawner produces no object.
+        // gWeaponFireDispatch.c:267-276, 298-302; gWeaponSlotUpdate.c:194-214.
         var state = new CadenceState(Slots.Cycles[slot]) { Timer = Slots.Timers[slot] };
         // func_8006BA50:205-210: the cycle and timer arithmetic of the shot that fires.
         if (!WeaponTrigger.TryFire(ref state, half.Cadence)) return 0;
@@ -314,44 +328,247 @@ public sealed class LevelWeapons
         // func_8006ACB0:123-133: the arm record follows the parity of the counter, before the decrement.
         MuzzleSide = counter & 1;
         var muzzle = Muzzle(body, parts, MuzzleSide);
-        // func_8006ACB0:170-176: without a target the direction is normalize(owner->axis).
-        var direction = Facing(body);
-
-        // func_8006ACB0:245-250: actions 4 and 0x14 launch a lobbed shot. The aim point is the muzzle
-        // projected along the facing axis at the arc distance, and func_8005E624 shapes the parabola.
-        if (action is 4 or 0x14)
+        Recoil.Trigger(slot, MuzzleSide); // gWeaponFireDispatch.c:137-139, before dispatch.
+        Shot? shot = null;
+        switch (action)
         {
-            direction = LobDirection(half, muzzle);
+            case 5:
+            case 9:
+                if (_models.TryGetValue(half.ModelId, out var kind15Model))
+                    shot = SpawnKind15(body, half, kind15Model, muzzle, target);
+                break;
+            case 0x0D:
+                if (!ToggleDome())
+                {
+                    LastShot = $"slot {slot}: {record.Name} dome is off";
+                    return 0;
+                }
+                _domeInterval = half.GapTicks;
+                break;
+            case 0x0F:
+                // gWriteCellEventValue.c:54-62: spawn column at owner, then write the
+                // per-spawn +0x2E value only for kind 0x5C; do not mutate the bank template.
+                SpawnCellEvent(body, half);
+                break;
+            case 0x11:
+                // gAttachPartEffect.c:175-271: one attached node per owner, refreshed by
+                // subsequent shots rather than allocated once per trigger.
+                AttachPartEffect(half, muzzle);
+                break;
+            case 1:
+            case 2:
+            case 3:
+            case 0x12:
+            case 0x13:
+            case 0x15:
+            case 4:
+            case 0x14:
+                if (_models.TryGetValue(half.ModelId, out var model))
+                {
+                    // The lock supplies the arm pose here. Existing direct and lob movers
+                    // retain their trajectory rules until their target/lead state is ported.
+                    // Substituting a straight ray to the gun center bypasses those rules and
+                    // causes the slot-1 projectile to miss the linked turret base.
+                    var direction = action is 4 or 0x14 ? LobDirection(half, muzzle) : Facing(body);
+                    shot = new Shot(half, model, muzzle.X, muzzle.Y, muzzle.Z, 1.0, 0.0,
+                        direction: direction, positionDivisor: 1);
+                    Shots.Add(shot);
+                }
+                break;
         }
 
-        // The muzzle is in world position units (LevelScene.ShotMatrix subtracts the walker's world
-        // position and divides by 16), which is the unit the mover's step and leash are in - so the
-        // shot takes divisor 1 and the retail step unchanged. Slow motion is applied to the clock in
-        // AdvanceShots, not to the step. No target exists, so unkE0 = 0 (func_8005E47C:108-109).
-        var shot = new Shot(half, model, muzzle.X, muzzle.Y, muzzle.Z, 1.0, 0.0,
-            direction: direction, positionDivisor: 1, pursuitState: 0);
-        Shots.Add(shot);
-
-        // gWeaponFireDispatch.c:287-297: a non-zero def + 0x1B spawns the secondary object through
-        // gSpawnTypeAtOwner at row 1. The spawner returned the projectile (result != 0 - the port's
-        // Shot is that object), so the effect is owned by the shot and follows it; the arm-anchored
-        // t60 branch (ptr = state + 0x178 + offset * 76, b = 0x64) is the result == 0 fallback.
-        if (half.SecondaryColumn != 0)
-            SpawnEffect((byte)half.SecondaryColumn, shot.X, shot.Y, shot.Z,
+        // gWeaponFireDispatch.c:279-297: these branches return before the secondary tail.
+        if (action is not (0x0D or 0x0F or 0x11) && half.SecondaryColumn != 0)
+            SpawnEffect((byte)half.SecondaryColumn, muzzle.X, muzzle.Y, muzzle.Z,
                 paramWord: 0, lifetimeTicks: ArmSecondaryLifetime, anchorShot: shot,
                 armSide: MuzzleSide, nearPlayer: false);
-
-        // func_8006ACB0:137-139: slot 1 stamps 0x84 into the recoil timer of the firing arm before the
-        // shot leaves; func_80057E40 turns it into the arm displacement on the following frames.
-        Recoil.Trigger(slot, MuzzleSide);
 
         Slots.Cycles[slot] = state.Cycle;
         Slots.Timers[slot] = state.Timer;
         Slots.SpendAmmo(slot, counter, record);
 
         LastShot = $"slot {slot} {record.Name}, action 0x{half.Action:X2} from side {MuzzleSide} " +
-                   $"at {muzzle.X},{muzzle.Y},{muzzle.Z}, range {shot.Range}, ammo {counter - 1}";
+                   $"at {muzzle.X},{muzzle.Y},{muzzle.Z}, ammo {counter - 1}";
         return 1;
+    }
+
+    private bool ToggleDome()
+    {
+        // gWeaponEffectUpdate.c:59-94: an untouched block initially has flags and time zero.
+        if (_fireClock > _domeDeadline) _domeActive = !_domeActive;
+        _domeDeadline = unchecked(_fireClock + 60);
+        return _domeActive;
+    }
+
+    internal void UpdateDomeAmmo(int delta)
+    {
+        _fireClock = unchecked(_fireClock + delta);
+        // gUpdateDomeFieldEffect.c:244-291 and gAllocDomeEffectBlock.c:159:
+        // the lazily allocated player block uses slot zero, even when dispatch used another slot.
+        const int domeSlot = 0;
+        if (!_domeActive || _fireClock <= _domeDeadline || _fireClock <= _domeNextSpend) return;
+        int counter = Slots.CounterOf(domeSlot, out bool reserve);
+        if (counter > 0)
+        {
+            counter--;
+            if (reserve) Slots.Reserve[domeSlot] = counter;
+            else Slots.Ammo[domeSlot] = counter;
+        }
+        if (counter <= 0) _domeActive = false;
+        _domeNextSpend = unchecked(_fireClock + _domeInterval);
+    }
+
+    private int _domeInterval;
+
+    private static ushort SpawnFlags(SpawnTableRecord record) => record.Payload.Length >= 0x34
+        ? BinaryPrimitives.ReadUInt16LittleEndian(record.Payload.AsSpan(0x32)) : (ushort)0;
+
+    private void SpawnCellEvent(MechBody body, ShotDefinition half)
+    {
+        byte column = (byte)half.SecondaryColumn;
+        if (!_weaponActionRow1.TryGetValue(column, out var record)) return;
+        int value = 0;
+        if (record.Kind == SpawnTableEntry.KindDomeMeshEffect && record.Payload.Length >= 0x30)
+        {
+            value = half.ObjWord00;
+            // gSpawnObjectFromTable.c:347-349 installs the source descriptor pointer on the
+            // instance. +0x2E is therefore a live bank word, not a change to the MIS bytes.
+            BinaryPrimitives.WriteUInt16LittleEndian(record.Payload.AsSpan(0x2E), (ushort)value);
+        }
+        // The procedural object is still represented by the existing viewer marker.
+        EffectSpawns.Add(new WeaponEffectSpawn(column, record.Kind, 1, value, ArmSecondaryLifetime,
+            body.X, body.Y, body.Z, null, MuzzleSide, false));
+    }
+
+    private void AttachPartEffect(ShotDefinition half, (int X, int Y, int Z) muzzle)
+    {
+        if (_attachedEffect is { } attached)
+        {
+            int index = EffectSpawns.IndexOf(attached);
+            if (index >= 0)
+            {
+                _attachedEffect = attached with { Age = 0 };
+                EffectSpawns[index] = _attachedEffect;
+                return;
+            }
+        }
+
+        byte column = (byte)half.SecondaryColumn;
+        if (!_weaponActionRow1.TryGetValue(column, out var record)) return;
+        _attachedEffect = new WeaponEffectSpawn(column, record.Kind, 1, half.ObjWord00, 0x96,
+            muzzle.X, muzzle.Y, muzzle.Z, null, MuzzleSide, false);
+        EffectSpawns.Add(_attachedEffect);
+    }
+
+    private Shot SpawnKind15(MechBody body, ShotDefinition half, Model model,
+        (int X, int Y, int Z) muzzle, CollisionCoord? target)
+    {
+        // gSpawnStaticProjectile.c:114-164; gWeaponFireDispatch.c:240-244 and
+        // gSpawnJitterProjectile.c:158-190. These words belong to kind 15, not the direct mover.
+        bool lob = half.Action == 9;
+        var origin = new[] { muzzle.X, muzzle.Y, muzzle.Z };
+        int[] velocity = lob ? LobMotion.Solve(half.SpeedWord << 4, origin,
+            target is { } point ? new[] { point.X, point.Y, point.Z }
+                : new[] { muzzle.X + body.AxisX, muzzle.Y + body.AxisY, muzzle.Z + body.AxisZ },
+            half.ArcWord << 4) : new int[3];
+        var direction = velocity.ToArray();
+        if (!lob) direction[2] = 0x10000; // gInitKind15Projectile.c:150-156.
+        else MechMath.Normalize(direction);
+
+        int lifetime = ReadHalfWord(half, 0x18);
+        if (lob) lifetime += lifetime * (int)(Random() & 0x1F) / 64;
+        var shot = new Shot(half, model, muzzle.X, muzzle.Y, muzzle.Z, direction: direction, positionDivisor: 1);
+        _kind15.Add(shot, new Kind15Motion(velocity, lob ? half.ArcWord << 4 : 0x10000, lifetime));
+        Shots.Add(shot);
+        return shot;
+    }
+
+    private short ReadHalfWord(ShotDefinition definition, int offset) =>
+        BinaryPrimitives.ReadInt16LittleEndian(_file.Bytes.AsSpan(definition.RecordOffset + 4 + definition.Half * 0x20 + offset));
+
+    private sealed class Kind15Motion
+    {
+        internal readonly int[] Velocity;
+        internal int Gravity;
+        internal int Remaining;
+        internal bool Stop;
+
+        internal Kind15Motion(int[] velocity, int gravity, int remaining)
+        {
+            Velocity = velocity;
+            Gravity = gravity;
+            Remaining = remaining;
+        }
+    }
+
+    internal bool IsKind15(Shot shot) => _kind15.ContainsKey(shot);
+
+    internal void RetireKind15(Shot shot)
+    {
+        if (_kind15.TryGetValue(shot, out var motion)) motion.Stop = true;
+    }
+
+    /// <summary>gStepProjectileMotion.c:209-287 and gHandleProjectileMessage.c:67-92.</summary>
+    internal void AdvanceKind15(int delta)
+    {
+        if (delta <= 0 || _kind15.Count == 0) return;
+        foreach (var (shot, motion) in _kind15.ToArray())
+        {
+            if (!Shots.Contains(shot))
+            {
+                _kind15.Remove(shot);
+                continue;
+            }
+
+            var velocity = motion.Velocity;
+            var old = new Vec3(shot.X, shot.Y, shot.Z);
+            var position = shot.Position;
+            int ground = BeamGroundMap is { } map
+                ? LevelGround.Height(map, old.X, old.Y, old.Z, out _) : int.MinValue;
+            if (ground >= old.Y)
+            {
+                position[1] = ground;
+                if (Math.Abs(velocity[0]) < 0x1800 && Math.Abs(velocity[1]) < 0x1800 &&
+                    Math.Abs(velocity[2]) < 0x1800)
+                    motion.Stop = true;
+                else
+                {
+                    velocity[0] = velocity[0] * 7 / 8;
+                    velocity[1] = -(velocity[1] * 5 / 8);
+                    velocity[2] = velocity[2] * 7 / 8;
+                }
+            }
+            else
+            {
+                int bias = motion.Gravity * delta / 300;
+                velocity[1] = velocity[1] > 0 && velocity[1] < bias ? 0 : velocity[1] - bias;
+            }
+
+            if (!motion.Stop)
+            {
+                var beforeStep = new Vec3(shot.X, shot.Y, shot.Z);
+                for (int i = 0; i < 3; i++)
+                    position[i] += MechMath.Fmul(velocity[i], delta * 218);
+                if (BeamGroundMap is { } groundMap &&
+                    MechCollision.Ray(groundMap, beforeStep, new Vec3(shot.X, shot.Y, shot.Z),
+                        floors: false, callerS1: 0).Hit is { } hit)
+                {
+                    position[0] = hit.X;
+                    position[1] = hit.Y;
+                    position[2] = hit.Z;
+                    motion.Stop = true;
+                }
+                velocity.CopyTo(shot.Direction, 0);
+                MechMath.Normalize(shot.Direction);
+            }
+            motion.Remaining -= delta;
+            if (!motion.Stop && motion.Remaining > 0) continue;
+            if (BeamHitWorld is { } world)
+                RadialContactDamage.Apply(world, position, shot.Definition.ObjWord00,
+                    shot.Definition.DamageWord << 4, BeamSourceWord, BeamAttacker);
+            Shots.Remove(shot);
+            _kind15.Remove(shot);
+        }
     }
 
     /// <summary>
@@ -441,7 +658,7 @@ public sealed class LevelWeapons
         // (LevelScene.ApplyRecoil = func_80057E40:202-215, which runs before gWeaponSlotInput), so the
         // muzzle sits where the drawn arm is.
         var local = PlayerAssembly.Point(part.Model, part.Frame, 0,
-            ScriptRender.Compose(part.Matrix, heading));
+            WorldAlignedPose ? part.Matrix : ScriptRender.Compose(part.Matrix, heading));
         // Point already returns engine translation units (func_80017668 applies the <<4 of
         // func_80010234), and the world frame is those units plus the walker position - no second
         // scaling: multiplying again put the muzzle 32k units beside the mech.
@@ -458,8 +675,9 @@ public sealed class LevelWeapons
     {
         double ticksPerFrame = RetailClock.TicksPerFrame / _shotSlowMotion;
         for (int f = 0; f < frames; f++)
-            foreach (var shot in Shots) shot.AdvanceRetailTime(ticksPerFrame);
-        Shots.RemoveAll(s => s.Expired);
+            foreach (var shot in Shots)
+                if (!IsKind15(shot)) shot.AdvanceRetailTime(ticksPerFrame);
+        Shots.RemoveAll(s => !IsKind15(s) && s.Expired);
     }
 
     /// <summary>
@@ -477,7 +695,9 @@ public sealed class LevelWeapons
     /// scene owns both wirings - the map through <see cref="BeamGroundMap"/>, the entity world
     /// through <see cref="BeamHitWorld"/>.
     /// </summary>
-    public void AdvanceBeams()
+    public void AdvanceBeams() => AdvanceBeams(stepEmitters: true);
+
+    internal void AdvanceBeams(bool stepEmitters)
     {
         // gWeaponSlotUpdate sends the slot types 0x0A..0x0C and 0x0E to gBeamPartUpdate every frame
         // the trigger is held, so a live beam delivers its direct hit once per frame. The map trace of
@@ -496,6 +716,7 @@ public sealed class LevelWeapons
         foreach (var beam in Beams) UpdateBeamFrame(beam);
         foreach (var beam in Beams) beam.Advance();
         AgeEffectSpawns();
+        if (stepEmitters) AdvanceRibbonEmitters(RetailClock.TicksPerFrame, BeamGroundMap);
         Beams.RemoveAll(b => b.Expired);
     }
 
@@ -564,8 +785,15 @@ public sealed class LevelWeapons
     {
         if (column == 0) return;
         if (!_spawnRow1.TryGetValue(column, out var record)) return;
+        WeaponRibbonEmitter? emitter = null;
+        if (EmitterEffectParams.FromRecord(record) is { } parameters && (parameters.Flags & 4) == 0)
+        {
+            int[] direction = anchorShot?.Direction ?? (_lastBody is { } body ? Facing(body) : new[] { 0, 0, 0x10000 });
+            var basis = new Gte.Mat(ShotMotion.FlightBasis(direction), 0, 0, 0);
+            emitter = new WeaponRibbonEmitter(parameters, (x, y, z), basis, Random);
+        }
         EffectSpawns.Add(new WeaponEffectSpawn(column, record.Kind, 1, paramWord, lifetimeTicks,
-            x, y, z, anchorShot, armSide, nearPlayer));
+            x, y, z, anchorShot, armSide, nearPlayer) { RibbonEmitter = emitter });
     }
 
     /// <summary>
@@ -626,6 +854,7 @@ public sealed class LevelWeapons
         for (int i = EffectSpawns.Count - 1; i >= 0; i--)
         {
             var e = EffectSpawns[i];
+            if (e.RibbonEmitter is not null) continue;
             if (e.AnchorShot is { } shot)
             {
                 if (!Shots.Contains(shot))
@@ -635,10 +864,31 @@ public sealed class LevelWeapons
                 continue;
             }
             var aged = e with { Age = e.Age + RetailClock.TicksPerFrame };
+            if (ReferenceEquals(e, _attachedEffect)) _attachedEffect = aged;
             if (aged.Age > aged.LifetimeTicks)
                 EffectSpawns.RemoveAt(i);
             else
                 EffectSpawns[i] = aged;
+        }
+    }
+
+    // gRunEntityWorldTick.c:103 calls the particle pass once with gFrameDelta, independently
+    // of locomotion substeps and of the viewer's projectile slow-motion clock.
+    internal void AdvanceRibbonEmitters(int step, LevelMap? ground)
+    {
+        if (step <= 0) return;
+        for (int i = EffectSpawns.Count - 1; i >= 0; i--)
+        {
+            var effect = EffectSpawns[i];
+            if (effect.RibbonEmitter is not { } emitter) continue;
+            var shot = effect.AnchorShot;
+            var position = shot is null ? (effect.X, effect.Y, effect.Z) : (shot.X, shot.Y, shot.Z);
+            bool retired = shot is null ? effect.Age + step > effect.LifetimeTicks : !Shots.Contains(shot);
+            if (!emitter.Advance(step, position, retired, ground))
+                EffectSpawns.RemoveAt(i);
+            else
+                EffectSpawns[i] = effect with { Age = effect.Age + step, X = position.Item1,
+                    Y = position.Item2, Z = position.Item3 };
         }
     }
 
