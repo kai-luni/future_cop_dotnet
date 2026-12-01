@@ -9,7 +9,7 @@ namespace FutureCop.Assets.Tests;
 
 /// <summary>
 /// Board todos 103 (enemy dome/patch muzzle mesh) and 109 (player machine-gun muzzle) against
-/// <c>golden/muzzle-effects.vectors</>, emitted from the unchanged decomp units of the PS1
+/// <c>golden/dome-patch-mesh.vectors</>, emitted from the unchanged decomp units of the PS1
 /// reference, plus rendered-frame proof from the live CONFT scene with retail assets.
 ///
 /// Todo 103 retail chain: the fire tail of gFireEntityWeapon (8005F6E8.c:431-441) calls
@@ -26,8 +26,8 @@ namespace FutureCop.Assets.Tests;
 /// action 0x03, model 44), fired through gWeaponFireDispatch (func_8006ACB0); its fire-record
 /// effect column is def + 0x1B = 0x4F, spawned by the tail gSpawnTypeAtOwner(result, def[0x1B],
 /// 0, 1, 0) (gWeaponFireDispatch.c:287-297) at row 1, where CONFT installs a kind-0x57 record:
-/// gCreateEmitterObject (func_800762B0, gSpawnObjectFromTable.c:333-335) whose particles
-/// gEmitTexturedQuadPacket (func_80042004, POLY_FT4 code 0x2C) draws as textured quads.
+/// gCreateEmitterObject (func_800762B0, gSpawnObjectFromTable.c:331-333) builds the particle pool,
+/// gRunPolygonPass (func_80075A84) steps it, and gDrawRibbonList (func_80074104) draws the strip.
 /// </summary>
 public sealed class MuzzleEffectGeometryTests
 {
@@ -35,18 +35,17 @@ public sealed class MuzzleEffectGeometryTests
         ?? throw new InvalidOperationException("Retail disc not found.");
 
     private static string VectorPath() =>
-        Path.Combine(AppContext.BaseDirectory, "golden", "muzzle-effects.vectors");
+        Path.Combine(AppContext.BaseDirectory, "golden", "dome-patch-mesh.vectors");
 
     private sealed record GoldenVectors(
-        int[] Header, List<int[]> Vertices, List<int[]> Faces, int[] Mg, int Lifetime);
+        int[] Header, List<int[]> Vertices, List<int[]> Faces, int Lifetime);
 
-    /// <summary>Parses the HEADER/V/F/MG/LIFETIME records of golden/muzzle-effects.vectors.</summary>
+    /// <summary>Parses the HEADER/V/F/LIFETIME records of golden/dome-patch-mesh.vectors.</summary>
     private static GoldenVectors LoadVectors()
     {
         int[]? header = null;
         var vertices = new List<int[]>();
         var faces = new List<int[]>();
-        int[]? mg = null;
         int lifetime = 0;
         foreach (var raw in File.ReadAllLines(VectorPath()))
         {
@@ -62,13 +61,11 @@ public sealed class MuzzleEffectGeometryTests
                 case "HEADER": header = nums; break;
                 case "V": vertices.Add(nums); break;
                 case "F": faces.Add(nums); break;
-                case "MG": mg = nums; break;
                 case "LIFETIME": lifetime = nums[0]; break;
             }
         }
         Assert.NotNull(header);
-        Assert.NotNull(mg);
-        return new GoldenVectors(header!, vertices, faces, mg!, lifetime);
+        return new GoldenVectors(header!, vertices, faces, lifetime);
     }
 
     private static int CountColour(byte[] rgb, byte r, byte g, byte b)
@@ -247,74 +244,94 @@ public sealed class MuzzleEffectGeometryTests
             $"the dome blob did not disappear: {remaining} of {domePixels} record-colour pixels remain");
     }
 
-    /// <summary>
-    /// Todo 109: the player machine gun's muzzle record - row-1 column def + 0x1B = 0x4F of the
-    /// boot slot-1 weapon (registry id 0x10, tACT 0x44) - is the kind-0x57 emitter whose size and
-    /// three colour key frames the golden MG line pins (38; 128,32,0 / 32,32,0 / 0,0,51).
-    /// </summary>
     [ConftFact]
-    public void PlayerMachineGunMuzzleRecordMatchesTheRetailEmitterVector()
+    public void PlayerMachineGunMuzzleRecordUsesThreeContiguousRetailColours()
     {
-        var bytes = File.ReadAllBytes(Mission());
-        var record = EnemySpawnTable.ResolveRecord(bytes, 1, 0x4F);
+        var record = EnemySpawnTable.ResolveRecord(File.ReadAllBytes(Mission()), 1, 0x4F);
         Assert.NotNull(record);
-        Assert.Equal(0x57, record!.Kind);
-
-        var mg = LoadVectors().Mg;   // MG <column> <kind> <size> <r0> <g0> <b0> ... <r2> <g2> <b2>
-        Assert.Equal(0x4F, mg[0]);
-        Assert.Equal(0x57, mg[1]);
-        var emitter = EmitterEffectParams.FromRecord(record);
-        Assert.NotNull(emitter);
-        Assert.Equal(mg[2], emitter!.Size);
+        Assert.Equal(0x57, record.Kind);
+        var emitter = Assert.IsType<EmitterEffectParams>(EmitterEffectParams.FromRecord(record));
+        byte[] source = record.Payload;
+        Assert.Equal(System.Buffers.Binary.BinaryPrimitives.ReadUInt16LittleEndian(source.AsSpan(0x34)),
+            emitter.Size);
         for (int i = 0; i < 3; i++)
         {
-            var (r, g, b) = emitter.Frames[i];
-            Assert.Equal((mg[3 + i * 3], mg[4 + i * 3], mg[5 + i * 3]), ((int)r, (int)g, (int)b));
+            int offset = 0x38 + 3 * i; // gCreateEmitterObject.c:161-169
+            Assert.Equal((source[offset], source[offset + 1], source[offset + 2]), emitter.Frames[i]);
         }
     }
 
-    /// <summary>
-    /// Todo 109 rendered-frame proof: firing the machine gun (slot 1, registry id 0x10) in a live
-    /// CONFT scene spawns the row-1 column 0x4F effect at the arm muzzle, and the rendered frame
-    /// shows the emitter's quad - one filled quad of the record's first key frame colour
-    /// (0x80,0x20,0x00), not the flat cross (which would count 3 lines of 0xFF,0xD0,0x50).
-    /// </summary>
     [ConftFact]
-    public void PlayerMachineGunMuzzleRendersTheEmitterQuadNotTheFlatCross()
+    public void PlayerMachineGunMuzzleRasterDependsOnTheRetailRibbonTexture()
     {
-        string mis = Mission();
-        var scene = new LevelScene(mis);
+        var scene = new LevelScene(Mission());
         scene.EnableMechMovement();
         scene.EnableFiring();
-        var parts = PlayerAssembly.Build(scene.Actor, new MisFile(mis).Models, mainFrame: 0);
         var weapons = scene.Weapons!;
-
-        // Boot loadout slot 1 = registry id 0x10: action 0x03 machine gun, secondary column 0x4F.
         var half = weapons.RecordOf(1)!;
         Assert.Equal(0x10, half.Id);
-        Assert.False(half.HalfA.Action is 0x0A or 0x0B or 0x0C or 0x0E);
+        Assert.Equal(0x03, half.HalfA.Action);
         Assert.Equal(0x4F, half.HalfA.SecondaryColumn);
         weapons.Slots.Timers[1] = 0;
-        Assert.Equal(1, weapons.TryFireSlot(scene.Walker!, parts, 1));
-        var spawn = Assert.Single(weapons.EffectSpawns);
-        Assert.Equal(0x4F, spawn.Column);
-        Assert.Equal(0x57, spawn.Kind);
+        scene.AdvanceSoloFrame(5, 1, 0x00400000, AnalogPad.Digital); // Cross
+        Assert.Contains(weapons.EffectSpawns, e => e.Column == 0x4F && e.Kind == 0x57);
+        scene.AdvanceSoloFrame(5, 1, 0, AnalogPad.Digital);
 
-        int bestPrims = 0;
-        byte[] bestFrame = Array.Empty<byte>();
-        for (int yaw = 0; yaw < 360; yaw += 15)
+        // gDrawRibbonList.c:319-332 reads this entry from the executable's D_8009B234.
+        var record = EnemySpawnTable.ResolveRecord(File.ReadAllBytes(Mission()), 1, 0x4F)!;
+        var exe = File.ReadAllBytes(Path.Combine(LevelTerrainTests.FindDisc()!, "SLUS_007.39"));
+        int entry = 0x8BA34 + record.Payload[0x41] * 20;
+        int ReadWord(int offset) =>
+            System.Buffers.Binary.BinaryPrimitives.ReadInt32LittleEndian(exe.AsSpan(entry + offset));
+        int page = ReadWord(0), u = ReadWord(4), v = ReadWord(8), width = ReadWord(12), height = ReadWord(16);
+        ushort tpage = (ushort)((((page >> 1) * 128 + 384) >> 6) | ((page & 1) << 4) | 0xA0);
+        ushort clut = (ushort)((((page & 3) + ((page << 5) | 0xFC)) << 6)
+            | (((page << 6 & 0x100) + 384) >> 4));
+        var (pageX, pageY, depth) = Vram.DecodeTpage(tpage);
+        Assert.Equal(1, depth);
+        Assert.Contains(Enumerable.Range(v, height), y => Enumerable.Range(u, width)
+            .Any(x => scene.Vram.SampleRaw(tpage, clut, x, y) != 0));
+
+        var before = scene.Vram.Copy();
+        var effects = weapons.EffectSpawns.ToArray();
+        bool foundTexturedRibbon = false;
+        for (int yaw = 0; yaw < 360; yaw += 30)
         {
-            scene.Render(new LevelCamera(yaw, 20.0, 0x600));
-            if (scene.WeaponEffectLines > bestPrims)
-            {
-                bestPrims = scene.WeaponEffectLines;
-                bestFrame = (byte[])scene.Rgb.Clone();
-            }
+            var camera = new LevelCamera(yaw, 20.0, 0x600);
+            scene.Render(camera);
+            byte[] visible = (byte[])scene.Rgb.Clone();
+
+            weapons.EffectSpawns.Clear();
+            scene.Render(camera);
+            int visiblePixels = ChangedPixels(visible, scene.Rgb);
+            weapons.EffectSpawns.AddRange(effects);
+            if (visiblePixels == 0) continue;
+
+            // Clear exactly the CLUT used by the ribbon; compare with/without the effect at
+            // the same pose so any other user of that palette cancels out.
+            var (clutX, clutY) = Vram.DecodeClut(clut);
+            scene.Vram.LoadRect(clutX, clutY, 256, 1, new byte[512]);
+            scene.Render(camera);
+            byte[] noTexture = (byte[])scene.Rgb.Clone();
+            weapons.EffectSpawns.Clear();
+            scene.Render(camera);
+            int untexturedPixels = ChangedPixels(noTexture, scene.Rgb);
+            weapons.EffectSpawns.AddRange(effects);
+            before.CopyTo(scene.Vram);
+
+            Assert.Equal(0, untexturedPixels);
+            Assert.InRange(visiblePixels, 1, 2000);
+            foundTexturedRibbon = true;
+            break;
         }
-        // One emitter quad, not the 3-line flat cross.
-        Assert.Equal(1, bestPrims);
-        int quadPixels = CountColour(bestFrame, 0x80, 0x20, 0x00);
-        Assert.True(quadPixels > 100,
-            $"the emitter quad covered only {quadPixels} pixels of the key-frame colour in the frame");
+        Assert.True(foundTexturedRibbon, "Firing Cross in CONFT produced no visible ribbon pixels.");
+    }
+
+    private static int ChangedPixels(byte[] a, byte[] b)
+    {
+        int count = 0;
+        for (int p = 0; p < a.Length; p += 3)
+            if (!a.AsSpan(p, 3).SequenceEqual(b.AsSpan(p, 3))) count++;
+        return count;
     }
 }
