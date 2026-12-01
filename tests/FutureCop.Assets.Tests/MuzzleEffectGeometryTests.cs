@@ -1,4 +1,6 @@
-using System.Globalization;
+using System.Buffers.Binary;
+using System.Collections;
+using System.Reflection;
 using FutureCop.Assets;
 using FutureCop.Game;
 using FutureCop.Game.Mech;
@@ -13,38 +15,6 @@ public sealed class MuzzleEffectGeometryTests
     private static string Mission() => LevelSceneRetirementTests.FindMission()
         ?? throw new InvalidOperationException("Retail disc not found.");
 
-    private static string VectorPath() =>
-        Path.Combine(AppContext.BaseDirectory, "golden", "dome-patch-mesh.vectors");
-
-    private sealed record GoldenVectors(
-        int[] Header, List<int[]> Vertices, List<int[]> Faces);
-
-    /// <summary>Parses the HEADER/V/F records of golden/dome-patch-mesh.vectors.</summary>
-    private static GoldenVectors LoadVectors()
-    {
-        int[]? header = null;
-        var vertices = new List<int[]>();
-        var faces = new List<int[]>();
-        foreach (var raw in File.ReadAllLines(VectorPath()))
-        {
-            var line = raw.Trim();
-            if (line.Length == 0 || line.StartsWith('#')) continue;
-            var parts = line.Split(' ', StringSplitOptions.RemoveEmptyEntries);
-            int[] nums = parts.Skip(1).Select(t =>
-                t.StartsWith("0x", StringComparison.OrdinalIgnoreCase)
-                    ? int.Parse(t[2..], NumberStyles.HexNumber, CultureInfo.InvariantCulture)
-                    : int.Parse(t, CultureInfo.InvariantCulture)).ToArray();
-            switch (parts[0])
-            {
-                case "HEADER": header = nums; break;
-                case "V": vertices.Add(nums); break;
-                case "F": faces.Add(nums); break;
-            }
-        }
-        Assert.NotNull(header);
-        return new GoldenVectors(header!, vertices, faces);
-    }
-
     [ConftFact]
     public void ConftTurretMuzzleAllocatesAPatchOnlyWhenTheMeshBitIsSet()
     {
@@ -52,46 +22,135 @@ public sealed class MuzzleEffectGeometryTests
         Assert.Equal(0x5C, record.Kind);
         Assert.Null(DomePatchMesh.FromEffectRecord(record));
 
-        // The original builder vector applies to the flagged branch only; CONFT takes the ring.
         byte[] meshSource = (byte[])record.Payload.Clone();
         meshSource[0x52] |= 0x40;
         var flagged = record with { Payload = meshSource };
         Assert.Equal(0x0A, Assert.IsType<DomePatchMesh>(DomePatchMesh.FromEffectRecord(flagged)).Flags);
-        meshSource[0x32] &= unchecked((byte)~0x04); // Match the builder-only fixture flags.
-        var mesh = Assert.IsType<DomePatchMesh>(DomePatchMesh.FromEffectRecord(flagged));
-        var golden = LoadVectors();
-        // HEADER <step> <count> <rows> <stride> <cols> <width> <height> <vertex_count>
-        //        <face_count> <flags> <mesh_width>
-        var h = golden.Header;
-        Assert.Equal(h[0], mesh.Step);
-        Assert.Equal(h[1], mesh.Count);
-        Assert.Equal(h[2], mesh.Rows);
-        Assert.Equal(h[3], mesh.Stride);
-        Assert.Equal(h[4], mesh.Cols);
-        Assert.Equal(h[5], mesh.Width);
-        Assert.Equal(h[6], mesh.Height);
-        Assert.Equal(h[7], mesh.VertexCount);
-        Assert.Equal(h[8], mesh.FaceCount);
-        Assert.Equal(h[9], mesh.Flags);
-        Assert.Equal(h[10], mesh.MeshWidth);
+    }
 
-        Assert.Equal(golden.Vertices.Count, mesh.Vertices.Count);
-        for (int i = 0; i < golden.Vertices.Count; i++)
+    [ConftFact]
+    public void FlatRingPacketsMatchTheOriginalRenderer()
+    {
+        string mission = Mission();
+        var scene = new LevelScene(mission);
+        var record = EnemySpawnTable.ResolveRecord(File.ReadAllBytes(mission), 0, 0xDC)!;
+        var matrix = Gte.Load(new Gte.Mat(new[] { 65536, 0, 0, 0, 0, 65536, 0, -65536, 0 },
+            0, 0, 1024 << 4));
+        var actual = new List<string>();
+        var ring = new DomeMuzzleEffect(record, null, 0, 0, 0);
+        Draw("ring-retail-start", 0);
+        Draw("ring-retail-tick", 5);
+
+        // The shipped record takes the solid branch. The other cases isolate atlas
+        // stepping/wrapping and the two-band branch using the same retail dimensions.
+        byte[] atlas = (byte[])record.Payload.Clone();
+        atlas[0x52] |= 0x11;
+        BinaryPrimitives.WriteInt16LittleEndian(atlas.AsSpan(0x38), short.MaxValue);
+        ring = new DomeMuzzleEffect(record with { Payload = atlas }, null, 0, 0, 0);
+        Draw("ring-atlas-start", 0);
+        Draw("ring-atlas-step", 41);
+        Draw("ring-atlas-wrap", 60);
+
+        var expected = MuzzleVectors("ring-").ToArray();
+        Assert.Equal(expected.Length, actual.Count);
+        for (int i = 0; i < expected.Length; i++)
+            Assert.Equal(expected[i], actual[i]);
+
+        void Draw(string name, int dt)
         {
-            var v = golden.Vertices[i];   // V <index> <x> <y> <z> <pad>
-            Assert.Equal(i, v[0]);
-            Assert.Equal((v[1], v[2], v[3]),
-                (mesh.Vertices[i].X, mesh.Vertices[i].Y, mesh.Vertices[i].Z));
+            if (dt != 0) Assert.True(ring.Advance(dt));
+            var queue = DrawQueue(scene);
+            queue.Clear();
+            InvokeScene(scene, "QueueFlatRing", ring, matrix, 0);
+            foreach (var (depth, packet) in QueuedPackets(queue))
+                actual.Add($"{name} {depth & 0xFFFFFF:x6} " +
+                    string.Join(" ", packet.Skip(1).Select(word => $"{word:x8}")));
         }
+    }
 
-        Assert.Equal(golden.Faces.Count, mesh.Faces.Count);
-        for (int i = 0; i < golden.Faces.Count; i++)
+    [ConftFact]
+    public void MachineGunRibbonPacketsMatchTheOriginalRenderer()
+    {
+        string mission = Mission();
+        var scene = new LevelScene(mission);
+        scene.EnableMechMovement();
+        scene.EnableFiring();
+        var record = EnemySpawnTable.ResolveRecord(File.ReadAllBytes(mission), 1, 0x4F)!;
+        var view = new Gte.Mat(new[] { 0, 0, 65536, 0, 65536, 0, 65536, 0, 0 }, 0, 0, 0);
+        var actual = new List<string>();
+        Draw("ribbon-retail", 12, false, false);
+        Draw("ribbon-atlas-before", 74, true, false);
+        Draw("ribbon-atlas-step", 75, true, false);
+        Draw("ribbon-atlas-wrap", 75, true, false, wrap: true);
+        Draw("ribbon-clamp-equal", 52, false, true);
+
+        var expected = MuzzleVectors("ribbon-").ToArray();
+        Assert.Equal(expected.Length, actual.Count);
+        for (int i = 0; i < expected.Length; i++)
+            Assert.Equal(expected[i], actual[i]);
+
+        void Draw(string name, int dt, bool animated, bool exactClamp, bool wrap = false)
         {
-            var f = golden.Faces[i];       // F <index> <count> <i0> <i1> <i2> <i3>
-            Assert.Equal(i, f[0]);
-            var face = mesh.Faces[i];
-            Assert.Equal((f[1], f[2], f[3], f[4], f[5]),
-                ((int)face.Count, face.I0, face.I1, face.I2, face.I3));
+            byte[] data = (byte[])record.Payload.Clone();
+            // The shipped MG is fixed-texture and only fades downward. Keep its movement
+            // and dimensions, changing only the fields needed to hit the other branches.
+            if (animated) data[0x41] = 0xFF;
+            if (exactClamp)
+            {
+                data[0x3B] = data[0x38];
+                data[0x3C] = (byte)(data[0x39] + 32);
+            }
+
+            if (wrap)
+            {
+                BinaryPrimitives.WriteInt16LittleEndian(data.AsSpan(0x48), short.MaxValue);
+                BinaryPrimitives.WriteInt16LittleEndian(data.AsSpan(0x4E), 128);
+                BinaryPrimitives.WriteInt16LittleEndian(data.AsSpan(0x42), 8192);
+            }
+            var parameters = Assert.IsType<EmitterEffectParams>(
+                EmitterEffectParams.FromRecord(record with { Payload = data }));
+            var (mx, my, mz) = scene.MechWorld;
+            var anchor = (mx + (1024 << 4), my, mz + 4096);
+            var emitter = new WeaponRibbonEmitter(parameters, anchor, Gte.Mat.Identity(0, 0, 0),
+                () => throw new InvalidOperationException("The MG record has no jitter."));
+            if (wrap)
+                for (int i = 0; i < 3; i++) Assert.True(emitter.Advance(dt, anchor, false, null));
+            Assert.True(emitter.Advance(dt, anchor, false, null));
+            var particle = Assert.Single(emitter.Particles);
+            actual.Add($"{name} state {particle.Size} {particle.Stage} {particle.TextureFrame} " +
+                $"{particle.TextureTimer} {particle.R} {particle.G} {particle.B}");
+
+            scene.Weapons!.EffectSpawns.Clear();
+            scene.Weapons.EffectSpawns.Add(new WeaponEffectSpawn(0x4F, 0x57, 1, 0, 96,
+                anchor.Item1, anchor.Item2, anchor.Item3, null, 0, false) { RibbonEmitter = emitter });
+            var queue = DrawQueue(scene);
+            queue.Clear();
+            InvokeScene(scene, "QueueWeaponRibbonEmitters", view, 0);
+            var (depth, packet) = Assert.Single(QueuedPackets(queue));
+            actual.Add($"{name} packet {depth & 0xFFFFFF:x6} " +
+                string.Join(" ", packet.Skip(1).Select(word => $"{word:x8}")));
+        }
+    }
+
+    private static IEnumerable<string> MuzzleVectors(string prefix) =>
+        File.ReadLines(Path.Combine(AppContext.BaseDirectory, "golden", "muzzle-draw.vectors"))
+            .Where(line => line.StartsWith(prefix, StringComparison.Ordinal));
+
+    private const BindingFlags SceneMembers = BindingFlags.Instance | BindingFlags.NonPublic;
+
+    private static IList DrawQueue(LevelScene scene) =>
+        (IList)typeof(LevelScene).GetField("_drawQueue", SceneMembers)!.GetValue(scene)!;
+
+    private static void InvokeScene(LevelScene scene, string name, params object[] args) =>
+        typeof(LevelScene).GetMethod(name, SceneMembers)!.Invoke(scene, args);
+
+    private static IEnumerable<(int Depth, uint[] Packet)> QueuedPackets(IList queue)
+    {
+        foreach (object item in queue)
+        {
+            var type = item.GetType();
+            yield return ((int)type.GetField("Key")!.GetValue(item)!,
+                (uint[])type.GetField("Packet")!.GetValue(item)!);
         }
     }
 

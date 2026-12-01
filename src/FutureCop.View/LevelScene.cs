@@ -1378,7 +1378,7 @@ public sealed partial class LevelScene
     /// Primitives the last <see cref="Render"/> drew for the live player secondary/muzzle/
     /// impact effect spawns (<see cref="LevelWeapons.EffectSpawns"/>, the gSpawnTypeAtOwner calls of
     /// gWeaponFireDispatch.c:287-297 and gBeamPartUpdate.c:424-437): emitter quads for kind-0x57
-    /// records (gEmitTexturedQuadPacket geometry) plus the fallback marker lines of the rest.
+    /// records (gDrawRibbonList geometry) plus the fallback marker lines of the rest.
     /// </summary>
     public int WeaponEffectLines { get; private set; }
 
@@ -3128,7 +3128,7 @@ public sealed partial class LevelScene
                     {
                         0x0C000000u | (ushort)(depth - 0x100),
                         0x3E000000u | a.Colour, xy0, uv0 | ((uint)tex.Clut << 16),
-                        a.Colour, xy1, uv1 | ((uint)tex.Tpage << 16),
+                        0x3E000000u | a.Colour, xy1, uv1 | ((uint)tex.Tpage << 16),
                         b.Colour, xy2, uv0 + dv,
                         b.Colour, xy3, uv1 + dv,
                     },

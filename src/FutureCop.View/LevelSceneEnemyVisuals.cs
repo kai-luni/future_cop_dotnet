@@ -190,12 +190,12 @@ public sealed partial class LevelScene
         int prims = 0;
         foreach (var effect in _domeMuzzleEffects)
         {
-            if (effect.Size < 0) continue;
             var (mx, my, mz) = MechWorld;
             int x = (effect.X - mx) >> 4, y = (effect.Y - my) >> 4, z = (effect.Z - mz) >> 4;
             int reach = 0x1FFFF + (effect.Size << 4);
             var local = new Gte.Mat(effect.Rotation?.W ?? IdentityRotation, x << 4, y << 4, z << 4);
-            if ((long)x * x + (long)y * y + (long)z * z > (long)(reach >> 4) * (reach >> 4)) continue;
+            if (reach < 0 || (long)x * x + (long)y * y + (long)z * z > (long)(reach >> 4) * (reach >> 4))
+                continue;
             var matrix = Gte.Load(ScriptRender.Compose(local, view));
             prims += effect.Mesh is { } mesh
                 ? QueueDomePatch(effect, mesh, matrix, ref drawOrder)
@@ -231,6 +231,7 @@ public sealed partial class LevelScene
             {
                 // gDrawFlatRing.c:287-338: RGB gradients across each band on the solid additive page.
                 packet = AdditiveQuad(v[0], v[1], v[2], v[3], effect.InnerColour, effect.OuterColour);
+                packet[7] = packet[1]; // C stores the same colour/opcode word at both inner vertices.
             }
             _drawQueue.Add(new DrawItem { Key = depth, Order = drawOrder++, Packet = packet });
             prims++;
