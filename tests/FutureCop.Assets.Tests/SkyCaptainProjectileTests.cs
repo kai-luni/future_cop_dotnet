@@ -35,6 +35,7 @@ public sealed class SkyCaptainProjectileTests
         var scene = LoadScene();
         var sky = scene.SkyCaptain!;
         var drone = Assert.IsType<StrategicDrone>(sky.Drone);
+        var fire = scene.EnemyFire!;
         // The scene wired the fire sinks of func_8005F6E8 (muzzle :191, shot :414-416, sound :452).
         Assert.NotNull(sky.AttackEnv.OnSpawnDirectShot);
         Assert.NotNull(sky.AttackEnv.TransformPartVertex);
@@ -53,7 +54,7 @@ public sealed class SkyCaptainProjectileTests
         for (int f = 0; f < 120; f++)
         {
             scene.AdvanceSoloFrame(RetailClock.TicksPerFrame, 1, 0, AnalogPad.Digital);
-            if (scene.SkyCaptainShots.Count > 0)
+            if (fire.ShotCount > 0)
             {
                 shotFrame = f;
                 break;
@@ -67,17 +68,24 @@ public sealed class SkyCaptainProjectileTests
         Assert.Same(playerView, drone.Slot0.Target18);
         Assert.Same(playerView, drone.BodySlot.Target18);
 
-        var shot = scene.SkyCaptainShots[0];
-        Assert.Equal(3, shot.ShotType);                       // attack definition key 8, type 3
-        Assert.Equal(8, shot.Def.Key);
-        Assert.Equal(sky.Record!.Id, shot.ShooterRecordId);   // gSpawnDirectShot.c:73,102
-        Assert.Equal(sky.Team, shot.Kind);                    // gSpawnDirectShot.c:76 (+0x18)
-        Assert.Same(playerView, shot.Target);
+        // The request became a live shot: the key-8 definition's own bolt model (+0x20 aRSL word,
+        // 8005F6E8.c:414-415), leaving the Captain's part-vertex muzzle (8005F6E8.c:191) towards
+        // the player on +X, where the test parked the walker.
+        var definition = Assert.IsType<AttackDefinition>(drone.Slot0.Definition);
+        Assert.Equal(8, definition.Key);
+        var shot = Assert.Single(fire.ShotViews, v => v.ModelId == definition.ResolvedW20);
+        Assert.True(shot.DirX > 0, $"the shot does not fly at the parked player on +X (dir {shot.DirX}).");
+        // The muzzle is a vertex of the Captain's own model, added to the body position; PS1 model
+        // vertices are s16, so the offset stays inside 0x8000.
+        var body = drone.Body;
+        Assert.InRange(shot.X, body.Pos[0] - 0x8000, body.Pos[0] + 0x8000);
+        Assert.InRange(shot.Z, body.Pos[2] - 0x8000, body.Pos[2] + 0x8000);
         // The body slot's tracer (key 7, type 0x0C, 8005F6E8.c:323-344) and the +0x68 slot's lob
-        // (key 9, type 4, :259-267), plus the gSpawnTypeAtOwner fire tail (:432-448).
+        // (key 9, type 4, :259-267), plus the gSpawnTypeAtOwner fire tail (:432-448) which the
+        // frame drained into the level's muzzle effects.
         Assert.NotEmpty(sky.AttackEnv.TracerBeams);
         Assert.NotEmpty(sky.AttackEnv.LobShots);
-        Assert.NotEmpty(sky.AttackEnv.TypeAtOwnerSpawns);
+        Assert.NotEmpty(fire.MuzzleEffects);
         Assert.NotEmpty(sky.AttackEnv.SoundsPlayed);
     }
 

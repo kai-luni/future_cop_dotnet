@@ -87,6 +87,7 @@ public sealed class LevelEnemyFire
 
     private readonly LevelMap _map;
     private readonly Func<EnemyWorld?>? _armyWorld;
+    private readonly Func<EnemyWorld?>? _skyCaptainWorld;
 
     /// <summary>
     /// func_80047284 handler for this view's fallback <see cref="World"/> (8005F6E8.c:452). The
@@ -104,11 +105,12 @@ public sealed class LevelEnemyFire
     private readonly HashSet<EnemyEntity> _claimedArmyViews = new();
 
     public LevelEnemyFire(ReadOnlySpan<byte> mission, LevelMap map, AttackDefinitionTable? table = null,
-        Func<EnemyWorld?>? armyWorld = null)
+        Func<EnemyWorld?>? armyWorld = null, Func<EnemyWorld?>? skyCaptainWorld = null)
     {
         ArgumentNullException.ThrowIfNull(map);
         _map = map;
         _armyWorld = armyWorld;
+        _skyCaptainWorld = skyCaptainWorld;
         // D_800A7040 row 0 (the bank the 8005F6E8.c:432-441 fire tail spawns from): the muzzle
         // effect columns resolve against the mission's standalone tACT spawn-record stream.
         foreach (var entry in EnemySpawnTable.ScanBank(mission, 0))
@@ -342,33 +344,13 @@ public sealed class LevelEnemyFire
             // mover is left for the scene, and its request lands in the same army queue.
             if (!b.Unit.IsMobile) EnemyAttackScheduler.Step(slot, delta, b.View, null, 1, environment);
         }
-        if (environment.DirectShots.Count > 0)
-        {
-            foreach (var args in environment.DirectShots) SpawnShot(args);
-            environment.DirectShots.Clear();
-        }
-        // The gSpawnTypeAtOwner fire tail (8005F6E8.c:431-441): with a null owner-ret the recorded
-        // position is the muzzle the shot left from; that spawn becomes a live muzzle effect here.
-        // The owner-attached branch (ret != 0) carries no position in this port - the scene's shot
-        // stub returns 0 - so only the position branch is drawn.
-        if (environment.TypeAtOwnerSpawns.Count > 0)
-        {
-            foreach (var spawn in environment.TypeAtOwnerSpawns)
-            {
-                if (spawn.Position is not { Length: >= 3 }) continue;
-                _spawnRow0.TryGetValue((byte)spawn.Column, out var record);
-                _muzzleEffects.Add(new MuzzleEffect
-                {
-                    Column = spawn.Column,
-                    EffectKind = record?.Kind ?? 0,
-                    X = spawn.Position[0],
-                    Y = spawn.Position[1],
-                    Z = spawn.Position[2],
-                    Age = 0,
-                });
-            }
-            environment.TypeAtOwnerSpawns.Clear();
-        }
+        DrainRequests(environment);
+        // The Sky Captain steps its three slots against its own D_800A8F90 view
+        // (SkyCaptainSystem.AttackEnv, SkyCaptainSystem.StepSlot) but fires through the same
+        // func_8005F6E8 tail, so its shot and impact requests queue there instead of on the army
+        // world. Draining both keeps one shot list and one contact pass per level.
+        if (_skyCaptainWorld?.Invoke() is { } captain && !ReferenceEquals(captain, environment))
+            DrainRequests(captain);
         for (int i = _muzzleEffects.Count - 1; i >= 0; i--)
         {
             var effect = _muzzleEffects[i];
@@ -387,6 +369,41 @@ public sealed class LevelEnemyFire
         5 => (1 << _playerView.Type18 & slot.Value08) != 0,
         _ => false,
     };
+
+    /// <summary>
+    /// Turns the func_8005F6E8 effects one attack world queued into live scene effects: the
+    /// func_8005E47C direct shots (8005F6E8.c:414-416) become flying <see cref="_shots"/>, and the
+    /// gSpawnTypeAtOwner fire tail (8005F6E8.c:431-448) becomes muzzle effects. With a null
+    /// owner-ret the recorded position is the muzzle the shot left from; the owner-attached branch
+    /// (ret != 0) carries no position in this port - the scene's shot stub returns 0 - so only the
+    /// position branch is drawn.
+    /// </summary>
+    private void DrainRequests(EnemyWorld environment)
+    {
+        if (environment.DirectShots.Count > 0)
+        {
+            foreach (var args in environment.DirectShots) SpawnShot(args);
+            environment.DirectShots.Clear();
+        }
+        if (environment.TypeAtOwnerSpawns.Count > 0)
+        {
+            foreach (var spawn in environment.TypeAtOwnerSpawns)
+            {
+                if (spawn.Position is not { Length: >= 3 }) continue;
+                _spawnRow0.TryGetValue((byte)spawn.Column, out var record);
+                _muzzleEffects.Add(new MuzzleEffect
+                {
+                    Column = spawn.Column,
+                    EffectKind = record?.Kind ?? 0,
+                    X = spawn.Position[0],
+                    Y = spawn.Position[1],
+                    Z = spawn.Position[2],
+                    Age = 0,
+                });
+            }
+            environment.TypeAtOwnerSpawns.Clear();
+        }
+    }
 
     private void SpawnShot(DirectSpawnArgs args)
     {

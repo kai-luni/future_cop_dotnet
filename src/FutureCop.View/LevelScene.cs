@@ -118,7 +118,8 @@ public sealed partial class LevelScene
         get
         {
             if (_enemyFire is null && _enemyFireEnabled)
-                _enemyFire = new LevelEnemyFire(_file.Bytes, Map, ArmyAttackWorld?.Table, () => ArmyAttackWorld)
+                _enemyFire = new LevelEnemyFire(_file.Bytes, Map, ArmyAttackWorld?.Table,
+                    () => ArmyAttackWorld, () => _skyCaptain?.AttackEnv)
                 {
                     // The fallback world's func_80047284 requests land on the same positional hook;
                     // with an army world present its own OnPlaySound (LevelSceneArmy) is the one used.

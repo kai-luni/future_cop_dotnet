@@ -200,17 +200,24 @@ public class WeaponPickupRespawnTests
         int wait103 = slot103.Timer;
         int step = 3000;
         int elapsed = 0;
+        // gApplyPlayerResupply pays only on the timer expiring, so standing on the item mid-cooldown
+        // never heals. The Sky Captain's slots fire at the player (todo 113), so this pins the
+        // no-heal direction per frame instead of an exact armour value.
+        int armour = scene.PlayerUnit!.Health;
         while (elapsed + step <= wait103)
         {
             scene.AdvanceSkyCaptain(step);
             elapsed += step;
             scene.AdvanceWalker(1, 0, AnalogPad.Digital);
             scene.Render(camera);
-            Assert.Equal(1000, scene.PlayerUnit!.Health);
+            Assert.True(scene.PlayerUnit!.Health <= armour,
+                $"the pickup healed the player mid-cooldown: {armour} -> {scene.PlayerUnit.Health}.");
+            armour = scene.PlayerUnit.Health;
             Assert.Equal(9, pickups.RemainingCount);
             Assert.Equal(9, scene.DrawnPickupPlacements.Count);
             Assert.Equal(0, scene.SpawnedUnitPrimitives);
         }
+        Assert.True(scene.PlayerUnit!.Health > 0);   // the walker survived, so the steps above ran
 
         // Advance to exact timer == 0 for 103: still absent.
         int tail103 = wait103 - elapsed;
