@@ -174,13 +174,16 @@ public sealed record LinkedTurretPlacement(Model BaseModel, Gte.Mat BasePose, Gt
 
         // asm 0x8002CA44-0x8002CA4C: the linked-prop spawn initializes the obj +0xA0 attack slot
         // from the 16-byte tACT source descriptor at +0x24 through func_80060668, which also clears
-        // the +0xB8/+0xBC pair (asm 0x80060774/0x80060778 -> slot +0x18/+0x1C). An unknown key leaves
-        // the slot unarmed instead of the retail &D_800A2300[-1] wild access.
+        // the +0xB8/+0xBC pair (asm 0x80060774/0x80060778 -> slot +0x18/+0x1C). The call is
+        // unconditional like the C: an unknown key (the type-11 records of all five PA maps carry
+        // key 0) addresses &D_800A2300[-1], the zero-filled pre-table entry modelled as
+        // AttackDefinition.Phantom, whose descriptor type and +0x20 gate word are 0 and therefore
+        // stop the scheduler (80060238.c:169-176). Such a turret is installed but never acquires
+        // or fires.
         if (attackTable is not null)
         {
             AttackDescriptorConfig config = ReadDescriptor(record);
-            if (config.Key >= 0 && FindKey(attackTable, config.Key) >= 0)
-                EnemyAttackScheduler.InitSlot(placement.Slot, config, attackTable);
+            EnemyAttackScheduler.InitSlot(placement.Slot, config, attackTable);
         }
         return placement;
     }
@@ -207,16 +210,6 @@ public sealed record LinkedTurretPlacement(Model BaseModel, Gte.Mat BasePose, Gt
             RateF0E = o + 16 <= s.Length ? BinaryPrimitives.ReadInt16LittleEndian(s.AsSpan(o + 14)) : (short)0,
         };
     }
-
-    private static int FindKey(AttackDefinitionTable table, int key)
-    {
-        AttackDefinition[] entries = table.Entries;
-        int count = Math.Min(table.Count, entries.Length);
-        for (int i = 0; i < count; i++)
-            if (entries[i].Key == key) return i;
-        return -1;
-    }
-
     /// <summary>
     /// Message-6 steering half of gUpdatePropTick (gUpdatePropTick.c:181-291) for a linked type-8
     /// prop: validate the acquired target pair (obj +0xB8/+0xBC = <see cref="Slot"/> +0x18/+0x1C,

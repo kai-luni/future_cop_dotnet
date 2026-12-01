@@ -158,6 +158,10 @@ public static class EntityTypeDispatch
         6 or 8 or 30 or 33 or 36 => EntityHandlerKind.LinkedProp,
         9 => EntityHandlerKind.TumblingFlyer,
         10 => EntityHandlerKind.Elevator,
+        // gHandleType11EntityMessages (8002DEA8.c:60-100): message 2 runs gInitType11Entity, which
+        // calls the base spawn gEntityBaseHandler(2,...) - neither installs the obj +0xA0 attack
+        // slot from the record's +0x24 descriptor (the func_80060668 sites are the per-type arms
+        // only), so a type-11 prop's attack key is dead data and the prop can never fire.
         11 => EntityHandlerKind.Type11,
         12 => EntityHandlerKind.PlacedProp,
         13 => EntityHandlerKind.Type13,
