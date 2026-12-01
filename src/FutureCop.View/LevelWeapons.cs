@@ -585,9 +585,10 @@ public sealed class LevelWeapons
     /// +0xB0 = def + 0x0E &lt;&lt; 4 (gSpawnLobShot.c:97 sub.unk10 at template + 0x38 ->
     /// gInitLinkedProjectile.c:134). Retail
     /// broadcasts message 6 to every active entity each frame (gBroadcastEntityMessage.c:41-54),
-    /// so the C re-runs that blast along the whole flight; the port concentrates the same blast
-    /// (same words, same falloff) at the retirement point. The kind-7 shot also retires past the
-    /// 0x58000 planar leash from the firer (gHandleProjectileMsg.c:158-160, func_8001A750).
+    /// so the blast runs on every frame of the flight, at the position the shot still holds from the
+    /// previous step - the launch point included - and never at the retirement point; the port
+    /// applies the same words and falloff on every one of those frames. The kind-7 shot also retires
+    /// past the 0x58000 planar leash from the firer (gHandleProjectileMsg.c:158-160, func_8001A750).
     /// </summary>
     internal void AdvanceKind15(int delta)
     {
