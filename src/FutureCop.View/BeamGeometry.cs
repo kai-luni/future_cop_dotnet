@@ -1,6 +1,7 @@
 using System.Buffers.Binary;
 using FutureCop.Assets;
 using FutureCop.Game;
+using FutureCop.Game.Mech;
 
 namespace FutureCop.View;
 
@@ -92,9 +93,12 @@ public sealed record RibbonParams(
 /// <param name="End">Far end (v38) or the arc's candidate object position.</param>
 public abstract record BeamPrimitive((int X, int Y, int Z) Start, (int X, int Y, int Z) End);
 
-/// <summary>A gCreateRibbonBeam strip: <see cref="RibbonParams.Segments"/> quads from Start to End.</summary>
-public sealed record RibbonBeam(RibbonParams Params, (int X, int Y, int Z) Start, (int X, int Y, int Z) End)
-    : BeamPrimitive(Start, End);
+/// <summary>
+/// A gCreateRibbonBeam strip (func_8007377C → func_80070E48): the tessellated ring positions from
+/// the muzzle node (Start) to the far node (End); the draw queue builds one quad per ring pair.
+/// </summary>
+public sealed record RibbonBeam(RibbonParams Params, IReadOnlyList<(int X, int Y, int Z)> Rings)
+    : BeamPrimitive(Rings[0], Rings[Rings.Count - 1]);
 
 /// <summary>
 /// A gSpawnTracerBeam band (func_8006F0E8 → func_8006EEF8): one camera-facing band from Start to
@@ -113,9 +117,12 @@ public sealed record TracerBeam(int Scale, short Width, int FlagsWord, uint Core
     public uint CoreRgb => BeamGeometry.CoreRgb(CoreColourWord);
 }
 
-/// <summary>One gSpawnChainBeamArcs arc (func_8006A524): a ribbon from the hit object to a candidate.</summary>
-public sealed record ChainArcBeam(RibbonParams Params, (int X, int Y, int Z) Start, (int X, int Y, int Z) End)
-    : BeamPrimitive(Start, End);
+/// <summary>
+/// One gSpawnChainBeamArcs arc (func_8006A524): a tessellated ribbon from the hit object's
+/// position (Start) to a candidate's (End).
+/// </summary>
+public sealed record ChainArcBeam(RibbonParams Params, IReadOnlyList<(int X, int Y, int Z)> Rings)
+    : BeamPrimitive(Rings[0], Rings[Rings.Count - 1]);
 
 /// <summary>
 /// The per-type beam geometry of gBeamPartUpdate's dispatch (func_8006B23C, gBeamPartUpdate.c:389-422)
@@ -169,13 +176,108 @@ public static class BeamGeometry
 
     /// <summary>
     /// gBeamPartUpdate.c:389-402, the 0x0B branch: two position nodes (muzzle v58, far end v38)
-    /// and one ribbon with the s1 parameters, or the fixed default set without s1.
+    /// and one ribbon with the s1 parameters, or the fixed default set without s1. The strip is
+    /// tessellated once here (func_80070E48 → <see cref="TessellateStrip"/>) from a Prng stream
+    /// seeded with <paramref name="seed"/>, like retail building the strip once per shot from the
+    /// global primary Prng at creation.
     /// </summary>
-    public static RibbonBeam Ribbon(Beam beam, RibbonParams? s1)
+    public static RibbonBeam Ribbon(Beam beam, RibbonParams? s1, int seed)
     {
         ArgumentNullException.ThrowIfNull(beam);
         var p = s1 ?? RibbonParams.Default;
-        return new RibbonBeam(p, (beam.X, beam.Y, beam.Z), (beam.End.X, beam.End.Y, beam.End.Z));
+        var start = (beam.X, beam.Y, beam.Z);
+        var end = (beam.End.X, beam.End.Y, beam.End.Z);
+        var rings = TessellateStrip(p.Segments, p.Arg9, p.Arg10, start, end, new RetailRandom(seed));
+        return new RibbonBeam(p, rings);
+    }
+
+    /// <summary>
+    /// func_80070E48 gBuildRibbonBeamStrip (gBuildRibbonBeamStrip.c), the tessellation of one strip
+    /// between the two 0x0B position nodes. Both end points resolve through func_80070730's
+    /// copy_target branch (base 0, range 0, flags 0, so no Prng is drawn for them): verts[0] and
+    /// verts[count] are the node positions themselves. The interior rings walk the segment in
+    /// arr[1] steps while three primary-Prng draws per ring (mod 5, mod 5, mod 3) pick a
+    /// cross-section offset from q, one from w and an arr row; the never-reset accumulators acc1
+    /// and acc2 apply the rem-tapered wobble <c>(((acc1 + acc2) &gt;&gt; 4) * rem) &gt;&gt; 8</c>.
+    /// <paramref name="width"/> is node +0x16 (s1-&gt;unk40): s0 = (width &lt;&lt; 16) &gt;&gt; 23 scales
+    /// the cross-section frame. <paramref name="side"/> is node +0x14 (s1-&gt;unk42); the C unit only
+    /// uses it for the s16 side buffer (e-&gt;shorts), which the port does not draw, so it does not
+    /// move the rings.</summary>
+    public static (int X, int Y, int Z)[] TessellateStrip(int count, int width, short side,
+        (int X, int Y, int Z) start, (int X, int Y, int Z) end, RetailRandom random)
+    {
+        ArgumentNullException.ThrowIfNull(random);
+        if (count < 1) throw new ArgumentOutOfRangeException(nameof(count));
+        var verts = new (int X, int Y, int Z)[count + 1];
+        verts[0] = start;
+        verts[count] = end;
+        unchecked
+        {
+            // s0 = (node->field16 << 16) >> 23: the width word divided by 128.
+            int s0 = ((int)(ushort)width << 16) >> 23;
+
+            // L.v = verts[count] - verts[0], normalised in place by func_8001A314.
+            var v = new[] { end.X - start.X, end.Y - start.Y, end.Z - start.Z };
+            int len = MechMath.NormalizeGetLength(v);
+            int scale = (len >> 4) / count;
+
+            // arr[0] = ((v >> 4) * scale) >> 9 per component, then the pointer walk
+            // arr[j] = arr[0] + arr[j-1]: arr[1] = 2 * arr[0], arr[2] = 3 * arr[0].
+            var arr = new (int X, int Y, int Z)[3];
+            arr[0] = ((v[0] >> 4) * scale >> 9, (v[1] >> 4) * scale >> 9, (v[2] >> 4) * scale >> 9);
+            arr[1] = (arr[0].X + arr[0].X, arr[0].Y + arr[0].Y, arr[0].Z + arr[0].Z);
+            arr[2] = (arr[0].X + arr[1].X, arr[0].Y + arr[1].Y, arr[0].Z + arr[1].Z);
+
+            // q[1] holds the absolute components of v; q[0] is v crossed with the world axis whose
+            // absolute component is smallest (0xCCCB tested on x, then y, then z - a normalised
+            // v always has one).
+            int ax = v[0] < 0 ? -v[0] : v[0], ay = v[1] < 0 ? -v[1] : v[1], az = v[2] < 0 ? -v[2] : v[2];
+            int q0x, q0y, q0z;
+            if (ax <= 0xCCCB) { q0x = 0; q0y = -v[2]; q0z = v[1]; }
+            else if (ay <= 0xCCCB) { q0x = v[2]; q0y = 0; q0z = -v[0]; }
+            else { q0x = -v[1]; q0y = v[0]; q0z = 0; }
+
+            // w[0] = v x q[0] with the >> 4 and >> 12 scaling written out per term.
+            int w0x = ((v[2] * (q0y >> 4)) >> 12) - ((v[1] * (q0z >> 4)) >> 12);
+            int w0y = ((v[0] * (q0z >> 4)) >> 12) - ((v[2] * (q0x >> 4)) >> 12);
+            int w0z = ((v[1] * (q0x >> 4)) >> 12) - ((v[0] * (q0y >> 4)) >> 12);
+
+            // Negate, scale by s0 and expand each axis into five evenly spaced cross-section
+            // offsets: q[j] = off + q[j-1] with off = -(q[0] >> 1), same for w.
+            var q = new (int X, int Y, int Z)[5];
+            var w = new (int X, int Y, int Z)[5];
+            q[0] = (-((q0x * s0) >> 12), -((q0y * s0) >> 12), -((q0z * s0) >> 12));
+            w[0] = (-((w0x * s0) >> 12), -((w0y * s0) >> 12), -((w0z * s0) >> 12));
+            var qOff = (X: -(q[0].X >> 1), Y: -(q[0].Y >> 1), Z: -(q[0].Z >> 1));
+            var wOff = (X: -(w[0].X >> 1), Y: -(w[0].Y >> 1), Z: -(w[0].Z >> 1));
+            for (int j = 1; j < 5; j++)
+            {
+                q[j] = (qOff.X + q[j - 1].X, qOff.Y + q[j - 1].Y, qOff.Z + q[j - 1].Z);
+                w[j] = (wOff.X + w[j - 1].X, wOff.Y + w[j - 1].Y, wOff.Z + w[j - 1].Z);
+            }
+
+            var pos = start;
+            int acc1x = 0, acc1y = 0, acc1z = 0, acc2x = 0, acc2y = 0, acc2z = 0;
+            int rem = 0x1000;
+            int step = 0x1000 / count;
+            for (int i = 1; i < count; i++)
+            {
+                // The pointer walk reads q[i0], w[i1] and arr[i2] (12-byte stride over the local
+                // frame v, arr[3], q[5], w[5]).
+                int i0 = (int)((uint)random.Next() % 5);
+                int i1 = (int)((uint)random.Next() % 5);
+                int i2 = (int)((uint)random.Next() % 3);
+                acc1x += q[i0].X; acc1y += q[i0].Y; acc1z += q[i0].Z;
+                acc2x += w[i1].X; acc2y += w[i1].Y; acc2z += w[i1].Z;
+                int tx = (((acc1x + acc2x) >> 4) * rem) >> 8;
+                int ty = (((acc1y + acc2y) >> 4) * rem) >> 8;
+                int tz = (((acc1z + acc2z) >> 4) * rem) >> 8;
+                verts[i] = (pos.X + arr[i2].X + tx, pos.Y + arr[i2].Y + ty, pos.Z + arr[i2].Z + tz);
+                pos = (pos.X + arr[1].X, pos.Y + arr[1].Y, pos.Z + arr[1].Z);
+                rem -= step;
+            }
+        }
+        return verts;
     }
 
     /// <summary>
@@ -203,13 +305,19 @@ public static class BeamGeometry
     /// widths 0x30.
     /// </summary>
     public static List<ChainArcBeam> Arcs(RibbonParams? s1, (int X, int Y, int Z) from,
-        IReadOnlyList<(int X, int Y, int Z)> targets)
+        IReadOnlyList<(int X, int Y, int Z)> targets, int seed)
     {
         ArgumentNullException.ThrowIfNull(targets);
         var p = s1 is null ? RibbonParams.DefaultArc : s1.ChainArc();
+        // One Prng stream for the whole arc set, advanced per arc like the global primary Prng
+        // the retail builders draw from.
+        var random = new RetailRandom(seed);
         var arcs = new List<ChainArcBeam>(targets.Count);
         foreach (var t in targets)
-            arcs.Add(new ChainArcBeam(p, from, t));
+        {
+            var rings = TessellateStrip(p.Segments, p.Arg9, p.Arg10, from, t, random);
+            arcs.Add(new ChainArcBeam(p, rings));
+        }
         return arcs;
     }
 }

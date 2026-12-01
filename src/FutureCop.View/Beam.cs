@@ -97,6 +97,13 @@ public sealed class Beam
     /// <summary>The first entity this frame's segment reached, or null (the retail <c>c</c>).</summary>
     public LiveEntity? LastHitEntity { get; internal set; }
 
+    /// <summary>
+    /// Seed of the func_80070E48 strip tessellation (the primary-Prng draws of
+    /// gBuildRibbonBeamStrip), drawn once when the beam is fired so the wobble stays
+    /// stable for the beam's life like the retail strip built once per shot.
+    /// </summary>
+    public int WobbleSeed { get; set; } = 0x457;
+
     /// <summary>Frames this beam has been on screen.</summary>
     public int Age { get; private set; }
 
