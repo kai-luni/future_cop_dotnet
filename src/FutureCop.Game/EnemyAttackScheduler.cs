@@ -49,8 +49,11 @@ public static class EnemyAttackScheduler
     /// against asm main.s:93819-93905. A negative f00 clears only the definition
     /// pointer (asm 93829-93830). The rate scale (f0E &lt;&lt; 12) / 218 compiles to a
     /// multiply by 0x964FDA6D with the sign fix-up (asm 93872-93884). An unknown key
-    /// makes the retail code form &amp;D_800A2300[-1]; the port throws instead of
-    /// performing the wild access.
+    /// installs <see cref="AttackDefinition.Phantom"/>, the all-zero BSS window retail
+    /// addresses as &amp;D_800A2300[-1] (see that member); the slot is then installed but
+    /// the scheduler stops on it - descriptor type 0 (80060238.c:169-171) and the
+    /// +0x20 gate word, seeded from entry +0x02 (asm 93885-93891), is 0 as well
+    /// (80060238.c:175-176), so the slot never acquires and never fires.
     /// </summary>
     public static void InitSlot(AttackSlot slot, AttackDescriptorConfig config, AttackDefinitionTable table)
     {
@@ -60,10 +63,7 @@ public static class EnemyAttackScheduler
             return;
         }
         int index = FindEffectKeyIndex(table, config.Key);
-        if (index < 0)
-            throw new IndexOutOfRangeException(
-                $"func_80060668/8005FF70 would index D_800A2300[-1] for key {config.Key} (80060668.c:87 via 8005FF70.c:41)");
-        AttackDefinition entry = table.Entries[index];
+        AttackDefinition entry = index >= 0 ? table.Entries[index] : AttackDefinition.Phantom; // asm 93834-93840
         slot.Definition = entry;                           // asm 93832-93840
         slot.Flags = config.FlagsF02;                     // asm 93841-93843 (lhu/sh 0x4)
         slot.TargetClass06 = config.TargetClassF05;       // asm 93844-93846 (lbu 0x5/sb 0x6)

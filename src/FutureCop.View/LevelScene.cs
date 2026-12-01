@@ -1562,11 +1562,43 @@ public sealed partial class LevelScene
     public const int RetirementEffectKind = 7;
 
     /// <summary>
-    /// Ticks a retirement effect stays live. The kind-7 handler D_80036E6C is not decompiled, so the
-    /// window is a viewer choice; the muzzle effects of the fire tail use 0x14 (gSpawnDomeMeshEffect's
-    /// initial counter), the explosion gets a longer 0x3C.
+    /// Horizontal distance budget of the kind-7 retirement entity, in world position units:
+    /// <c>gApproximateDistanceXzHalfMin(&amp;self-&gt;unk50, &amp;self-&gt;unkC8) &gt; 0x58000</c> retires it
+    /// (gHandleProjectileMsg.c:158-160 -&gt; gRetireEntity func_8004D958).
     /// </summary>
-    public const int DeathEffectLifetime = 0x3C;
+    public const int DeathEffectMaxDistance = 0x58000;
+
+    /// <summary>gSpawnPlayerRetirementProjectile.c:140 launches with the angle band (rand &amp; 0xF) | 0xE0.</summary>
+    public const int RetirementEffectFastestAngle = 0xEF;
+
+    /// <summary>
+    /// Fastest horizontal step of the retirement entity per retail tick: gSolveLobVector stores
+    /// |v| = angle * 300 (gSolveLobVector.c:110) as the +0xA0 motion vector of the spawn, and
+    /// gStepBurstProjectileMotion.c:143 advances the position by
+    /// <c>gVectorAddScaled(&amp;unk50, &amp;unkA0, arg1 * 218, tmp)</c> - the middle 32 bits of
+    /// <c>v * (delta * 218)</c> (func_8001ACA4). Truncated to whole position units per tick.
+    /// </summary>
+    public const int DeathEffectFastestStepPerTick = (RetirementEffectFastestAngle * 300 * 218) >> 16;
+
+    /// <summary>
+    /// Ticks the kind-7 retirement effect stays live, derived from the retail retire rule. The
+    /// handler is <c>gHandleProjectileMsg</c> (func_80036E6C, src/game/gameplay-ai/gHandleProjectileMsg.c:52,
+    /// asm/us/main.s:45934) and it has <b>no</b> frame counter and no record lifetime word: message 3
+    /// advances the position and then retires the entity only when it is more than
+    /// <see cref="DeathEffectMaxDistance"/> away from <c>unkC8</c> (gHandleProjectileMsg.c:158-160),
+    /// the position snapshot taken at spawn (gInitLinkedProjectile.c:138-139) - the death point.
+    /// Because only the horizontal distance counts, the shortest possible life is an axis-aligned
+    /// flight at the fastest speed of the launch band, i.e.
+    /// <c>0x58000 / DeathEffectFastestStepPerTick</c> = 1515 ticks. Any elevation shrinks the
+    /// horizontal component and only lengthens the window, so this is the earliest frame retail can
+    /// retire the effect. The port's cross marker does not simulate the trajectory (retail aims the
+    /// launch vector at the camera, gSpawnPlayerRetirementProjectile.c:141), so it is aged against
+    /// this lower bound instead of an invented frame count. Consequences the tests pin: the effect
+    /// outlives both respawn countdowns (1200 and 150 ticks, gRetirePlayerUnit.c:105-112) and
+    /// disappears at solo frame 190 (8 ticks per frame).
+    /// </summary>
+    public const int DeathEffectLifetime =
+        (DeathEffectMaxDistance + DeathEffectFastestStepPerTick - 1) / DeathEffectFastestStepPerTick;
 
     private readonly List<PlayerDeathEffect> _deathEffects = new();
 
