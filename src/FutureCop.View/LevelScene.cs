@@ -1824,6 +1824,8 @@ public sealed partial class LevelScene
         uint padWord = flags | _padWord;
         var playerUnit = _playerUnit;
         bool wasDead = playerUnit?.Dead == true;
+        playerUnit?.TickHitControl(soloFrameDelta ?? ticks);
+        _walker.ControlBlock = playerUnit?.HitFlash31A ?? 0;
         if (playerUnit is not null && !wasDead)
         {
             // The entity's +0x1C health word is the authority (80058210.c:101-102 subtracts the

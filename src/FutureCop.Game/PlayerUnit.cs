@@ -137,6 +137,12 @@ public sealed class PlayerUnit : LiveEntity
     /// <summary>How often the player has been retired; the first death uses the long countdown.</summary>
     public int DeathCount { get; private set; }
 
+    /// <summary>Advance the hit-control timer before form and motion (func_800588D4:223-225).</summary>
+    public void TickHitControl(int delta)
+    {
+        if (HitFlash31A > 0) HitFlash31A = (short)(HitFlash31A - delta);
+    }
+
     /// <summary>Message 6 of the player handler (func_800588D4): the timers and the respawn trigger.</summary>
     public void Tick(int delta)
     {
@@ -144,7 +150,6 @@ public sealed class PlayerUnit : LiveEntity
         _hooks.Gauge?.Invoke(this, Health);
         if (Invulnerability326 > 0) Invulnerability326 = (short)(Invulnerability326 - delta);   // :297-299
         if (DamageTimer324 > 0) DamageTimer324 = (short)(DamageTimer324 - delta);               // :294-296
-        if (HitFlash31A > 0) HitFlash31A = (short)(HitFlash31A - delta);                        // :223-225
         if (RespawnTimer318 > 0)
         {
             RespawnTimer318 = (short)(RespawnTimer318 - delta);                                 // :227-228
