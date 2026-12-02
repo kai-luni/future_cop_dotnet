@@ -160,29 +160,50 @@ public sealed class MovingCollisionCenterTests
     [ConftFact]
     public void RetailMovingTargetCoarsePassPartMissLeavesHealthAndShotIntact()
     {
-        // Injected packet: the model-part-miss point below is a point of the coarse box that no
-        // muzzle of this weapon can reach (it sits sideways out of the part extents), so this row
-        // writes Shot.Position instead of firing there. The end-to-end row above covers the
-        // muzzle/flight placement.
+        // Real flight, no written Shot.Position: the walker holds the secondary trigger from the
+        // flyer's own altitude with the muzzle low enough to stay inside the coarse height box and
+        // below the model-part box. The type-9 flyer's pair centre sits at y = 132320, far above
+        // every lane of the outpost, so the stance is the same mid-air fire position the
+        // delivered-hit row above uses; this control is the weapon/flight pair pass and not a
+        // claim about ground-reachable stances.
         var (scene, unit) = LoadSceneWithFlyer();
         var coord = unit.PairCoord!.Value;
-
-        var shot = Assert.IsType<Shot>(Fire(scene, coord.X - 0xE000, coord.Y, coord.Z));
+        var walker = scene.Walker!;
+        walker.X = coord.X - 0x14000;
+        walker.Y = coord.Y - 7000;
+        walker.Z = coord.Z;
+        walker.Angle = 0x400; // +X
+        walker.AxisX = 0x10000;
+        walker.AxisY = walker.AxisZ = walker.VelocityY = 0;
+        scene.AdvanceWalker(0, 0, Game.Mech.AnalogPad.Digital);
         short health = unit.Health;
-        // Inside the coarse Width but outside the X/Z part extents: the same centre passes the pair
-        // test and still fails the model-part test, so the outcome is not a coarse-only hit.
-        var box = scene.ModelById(unit.ModelId)!.FrameBounds[0];
-        shot.Position[0] = coord.X + ((box[3] + 20) << 4);
-        shot.Position[1] = coord.Y - (box[1] << 4);
-        shot.Position[2] = coord.Z - (box[2] << 4);
-        var shotCoord = ShotCoord(shot);
-        Assert.True(EntityPairCollision.ReachesPartTest(coord, shotCoord),
-            $"coarse pass expected for {Describe(coord)} and {Describe(shotCoord)}");
-        Assert.Equal(0u, EntityPairCollision.PartHitMask(coord, shotCoord));
 
-        scene.AdvanceSoloFrame(0, 0, 0, Game.Mech.AnalogPad.Digital);
+        Shot? coarseOnly = null;
+        for (int frame = 0; frame < 20 && coarseOnly is null; frame++)
+        {
+            scene.HeldPadWord = frame is >= 2 and < 12 ? 0x00400000u : 0;
+            scene.AdvanceWalker(1, 0, Game.Mech.AnalogPad.Digital);
+            var live = unit.PairCoord!.Value;
+            coarseOnly = scene.Weapons!.Shots.FirstOrDefault(s =>
+            {
+                var shotCoord = ShotCoord(s);
+                return EntityPairCollision.ReachesPartTest(live, shotCoord)
+                    && EntityPairCollision.PartHitMask(live, shotCoord) == 0;
+            });
+        }
+
+        // Inside the coarse boxes but outside the model-part extents: the centre reaches the pair
+        // test and the part test rejects the same shot, so the pass leaves both alone.
+        Assert.NotNull(coarseOnly);
+        var reached = unit.PairCoord!.Value;
+        var flight = ShotCoord(coarseOnly!);
+        Assert.True(EntityPairCollision.ReachesPartTest(reached, flight),
+            $"coarse pass expected for {Describe(reached)} and {Describe(flight)}");
+        Assert.Equal(0u, EntityPairCollision.PartHitMask(reached, flight));
+
+        scene.AdvanceWalker(1, 0, Game.Mech.AnalogPad.Digital);
         Assert.Equal(health, unit.Health);
-        Assert.Contains(shot, scene.Weapons!.Shots);
+        Assert.Contains(coarseOnly, scene.Weapons!.Shots);
     }
 
     [ConftFact]
@@ -236,11 +257,93 @@ public sealed class MovingCollisionCenterTests
             $"origin-only centre {Describe(originOnly)} reaches the same probe at y={y}");
 
         // The production contact decision: the projectile pair pass reads the accessor this row
-        // asserts (LevelScene.DeliverShotContact -> LiveEntity.PairCoord). No scene test can deliver
-        // that pair here - the player unit update clamps the walker, so a mech muzzle stays outside
-        // the Captain's coarse X/Z distance and above its corrected height box. Reproducing the
-        // delivery needs Todo 119's "player shots never hit the Captain" investigation, which stays
-        // open and untouched; the CSAC rows above cover the muzzle/flight route.
+        // asserts (LevelScene.DeliverShotContact -> LiveEntity.PairCoord). The delivery row below
+        // drives that pass with real player fire at a patrol altitude where the moving centre is
+        // inside the gate; here only the target block membership is asserted.
+        Assert.Contains(captain, scene.Weapons!.ExtraHitTargets);
+    }
+
+    // Frames of the CONFT patrol before the Captain's moving centre lines up with a mech muzzle,
+    // the fire distance and the trigger window measured on this head: the warm-up puts the pair
+    // centre 2443 units below the origin record, the plateau at pair.X - 45000 carries the walker
+    // (lane 12288), and the shot that leaves the weapon 9 frames into the held trigger reaches the
+    // pair gate 10 frames later with dy = 752 for the centre and 3195 for the origin record.
+    private const int CaptainDeliveryWarmupFrames = 166;
+    private const int CaptainDeliveryDistance = 45000;
+
+    /// <summary>
+    /// The Captain's pair contact through real player fire: the walker is placed on an outpost
+    /// plateau, holds the secondary trigger through the production weapon path and the projectile
+    /// pair pass delivers a contact on the moving centre, while the origin-only record (<see
+    /// cref="LiveEntity.Coord"/>) misses the same live shot. No shot position is written and no
+    /// projectile is injected.
+    /// </summary>
+    [ConftFact]
+    public void SkyCaptainPlayerFireDeliversThePairOnTheMovingCenterAndTheOriginRecordMissesIt()
+    {
+        var scene = new LevelScene(LevelSceneRetirementTests.FindMission()!);
+        scene.EnableMechMovement();
+        scene.EnableFiring();
+        var captain = Assert.IsType<SkyCaptainTarget>(scene.SkyCaptain!.Target);
+        var body = scene.SkyCaptain!.Drone!.Body;
+        for (int frame = 0; frame < CaptainDeliveryWarmupFrames; frame++)
+            scene.AdvanceSoloFrame(RetailClock.TicksPerFrame, 1, 0, AnalogPad.Digital);
+
+        // The mover selects no other 3DBB frame on CONFT (F12C stays 0 for the whole patrol), so
+        // the frame-selection path of the writer is covered by the model's two records, not by a
+        // live frame change; the centre still moves because the body pose does.
+        Assert.Equal(0, (int)body.F12C);
+
+        var start = captain.PairCoord!.Value;
+        var walker = scene.Walker!;
+        int x = start.X - CaptainDeliveryDistance;
+        var clip = scene.Map.Header.WorldClipRect;
+        Assert.InRange(x, clip[2] + 0x800, clip[3] - 0x800);
+        int lane = MechGround.Probe(scene.Map, new Vec3(x, start.Y, start.Z)).Height;
+        walker.X = x;
+        walker.Y = lane;
+        walker.Z = start.Z;
+        walker.Angle = 0x400; // +X, at the Captain's approach line
+        walker.AxisX = 0x10000;
+        walker.AxisY = walker.AxisZ = walker.VelocityY = 0;
+        scene.AdvanceSoloFrame(RetailClock.TicksPerFrame, 1, 0, AnalogPad.Digital);
+        // The stance is real ground: the walker settles on the probed lane instead of being clamped.
+        Assert.Equal(lane, walker.Y);
+
+        short health = captain.Health;
+        Shot? hitter = null;
+        for (int frame = 0; frame < 34 && hitter is null; frame++)
+        {
+            var before = scene.Weapons!.Shots.ToArray();
+            scene.HeldPadWord = frame is >= 2 and < 12 ? 0x00400000u : 0;
+            scene.AdvanceSoloFrame(RetailClock.TicksPerFrame, 1, 0, AnalogPad.Digital);
+            if (captain.Health != health)
+                // The contact retires the projectile in the same frame (80036624.c:155-156), so the
+                // shot that left the list is the one the pair pass consumed.
+                hitter = before.FirstOrDefault(shot => !scene.Weapons.Shots.Contains(shot));
+        }
+
+        Assert.True(hitter is not null, $"player fire left the Captain at {captain.Health} (started at {health})");
+        // One projectile of this definition: returning the origin record from
+        // SkyCaptainTarget.PairCoord leaves the Captain at 750, and reading Coord in the pair pass
+        // of LevelScene.DeliverShotContact delivers two of them (750 -> 700) on this head.
+        Assert.Equal(health - 25, captain.Health);
+
+        var pair = captain.PairCoord!.Value;
+        var originOnly = Assert.IsType<CollisionCoord>(captain.Coord);
+        var flight = ShotCoord(hitter!);
+        Assert.True(EntityPairCollision.ReachesPartTest(pair, flight),
+            $"transformed centre {Describe(pair)} misses the delivered shot {Describe(flight)}");
+        Assert.False(EntityPairCollision.ReachesPartTest(originOnly, flight),
+            $"origin-only centre {Describe(originOnly)} reaches the same delivered shot {Describe(flight)}");
+        Assert.NotEqual(0u, EntityPairCollision.PartHitMask(pair, flight));
+        // The part pose of the delivered shot still hangs on the world origin, not on the centre,
+        // and the stored record the banded radial walk reads keeps that same origin.
+        Assert.Equal((body.Pos[0], body.Pos[1], body.Pos[2]),
+            (pair.PartPose!.Value.Matrix.Tx, pair.PartPose.Value.Matrix.Ty, pair.PartPose.Value.Matrix.Tz));
+        Assert.Equal((body.Pos[0], body.Pos[1], body.Pos[2]), (originOnly.X, originOnly.Y, originOnly.Z));
+        Assert.NotEqual(originOnly.Y, pair.Y);
+        Assert.NotEqual(start.Y, pair.Y);
         Assert.Contains(captain, scene.Weapons!.ExtraHitTargets);
     }
 
