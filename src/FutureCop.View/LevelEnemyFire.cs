@@ -474,8 +474,10 @@ public sealed class LevelEnemyFire
         foreach (var entity in active)
         {
             // The collision grid skips inactive entries and flag 4 (80062C3C.c / 80062874.c).
+            // obj+0x5C is the pair coordinate: a moving target answers with its transformed frame
+            // centre (gUpdateHoverEnemy.c:381-384, LiveEntity.PairCoord).
             if (ReferenceEquals(entity, player) || entity.RuntimeId <= 0 || (entity.Flags & 4) != 0 ||
-                entity.Coord is not { } coord || !PassesShotGate(shot, entity) ||
+                entity.PairCoord is not { } coord || !PassesShotGate(shot, entity) ||
                 !EntityPairCollision.ReachesPartTest(coord, shotCoord)) continue;
 
             contact ??= CreateContact(shot);

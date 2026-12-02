@@ -570,10 +570,11 @@ public sealed partial class LevelScene
             }
             if (slot.Record.Type != CaptureObjective.EntityType)
             {
-                // As for the outposts, use model bounds for the 800620D8.c:58-94 pair test; a moving
-                // unit takes the live matrix applied to its 3DBB frame centre (obj+0x5C,
-                // gUpdateHoverEnemy.c:383-384) instead of its world origin.
-                unit.Coord = unit.CollisionCoordOf();
+                // As for the outposts, use model bounds for the 800620D8.c:58-94 pair test. The stored
+                // record stays at the world origin with the first-frame bounds because the banded
+                // radial walk reads its Y and radius (func_80041428:171-182, Todo 59); a moving unit
+                // answers the pair test with the transformed centre (<see cref="LiveEntity.PairCoord"/>).
+                unit.Coord = CoordOf(unit.ModelId, unit.X, unit.Y, unit.Z);
                 return;
             }
             var record = slot.Record;
@@ -2022,7 +2023,7 @@ public sealed partial class LevelScene
         foreach (var entity in candidates)
         {
             if (entity is ProjectileContact) continue;
-            if ((entity.Flags & 4) != 0 || entity.Coord is not { } coord) continue;
+            if ((entity.Flags & 4) != 0 || entity.PairCoord is not { } coord) continue;
             if ((entity.Flags & LiveEntity.PairGateFlag) != 0 && entity.HandleMessage(10, world, projectile) == 0)
                 continue;
             // The current damage handlers consume the other entity, not the mask's halfwords.

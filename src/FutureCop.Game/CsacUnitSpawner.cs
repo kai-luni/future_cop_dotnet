@@ -593,12 +593,20 @@ public sealed class SpawnedCsacUnit : LiveEntity, IRegisteredMapObject, ICsacNod
         {
             (X, Y, Z) = (carrier.Position.X, carrier.Position.Y, carrier.Position.Z);
         }
-        if (Coord is null) return;
-        Coord = CollisionCoordOf();
+        if (Coord is { } coord)
+            Coord = coord with { X = X, Y = Y, Z = Z };
     }
 
     /// <summary>
-    /// The collision coordinate of this unit at its current position: obj+0x5C is the live matrix
+    /// obj+0x5C of this unit for the projectile pair pass: see <see cref="CollisionCoordOf"/>.
+    /// <see cref="LiveEntity.Coord"/> keeps the world origin and the first-frame bounds because the
+    /// banded radial recipient walk reads that record's Y and radius (func_80041428:171-182), which
+    /// Todo 59 owns; only the pair test takes the transformed centre.
+    /// </summary>
+    public override CollisionCoord? PairCoord => Coord is null ? null : CollisionCoordOf();
+
+    /// <summary>
+    /// The pair-collision coordinate of this unit at its current position: obj+0x5C is the live matrix
     /// applied to the selected 3DBB frame centre, not the world origin (gUpdateHoverEnemy.c:383-384
     /// for the flyer and the strategic drone, gUpdateFallMotion.c:121-122 and gStepPathMover.c:254-255
     /// for the rail mover, gUpdatePropTick.c:176-178/286-288 for a linked prop, gTickActor.c:378-379

@@ -9,10 +9,13 @@ using Xunit;
 namespace FutureCop.Assets.Tests;
 
 /// <summary>
-/// Todo 60: the coarse collision centre of a moving CSAC target (obj+0x5C) is the live matrix
-/// applied to the selected 3DBB frame centre, refreshed where the retail mover writes it
+/// Todo 60: the pair-collision centre of a moving CSAC target (obj+0x5C) is the live matrix applied to
+/// the selected 3DBB frame centre, refreshed where the retail mover writes it
 /// (gUpdateHoverEnemy.c:383-384, gUpdateFallMotion.c:121-122, gStepPathMover.c:254-255), while the
-/// model-part pose keeps the world origin obj+0x50 as its translation.
+/// model-part pose keeps the world origin obj+0x50 as its translation. The origin record
+/// (<see cref="LiveEntity.Coord"/>) stays untouched because the banded radial walk reads its Y and
+/// radius (func_80041428:171-182, Todo 59); only the pair test takes the transformed centre
+/// (<see cref="LiveEntity.PairCoord"/>).
 /// </summary>
 public sealed class MovingCollisionCenterTests
 {
@@ -30,26 +33,27 @@ public sealed class MovingCollisionCenterTests
         // The C run feeds the same first 3DBB record, so this pins the frame the centre comes from.
         Assert.Equal(expected["mcenter_frame42"], model.FrameBounds[0].Select(v => (int)v));
 
-        var registry = new MapObjectRegistry { GroundHeight = _ => 0x8000 };
-        registry.InitMissionSpawnState();
-        registry.LiveObjects.Allocate();
-        var spawner = new CsacUnitSpawner(registry, new RetailRandom(0x457)) { ResolveModel = id => models[id] };
+        var (registry, spawner) = NewSpawner(models);
         var rec = MakeFlyerRecord(6, team: 2, modelId: FlyerModelId, 0x127E00, 0, 0xD03FE,
             speedRaw: 2457, turnRate: 0x1400, lowBand: 0x333, midBand: 0x399, highBand: 0x400,
             state: 1, flags: 0x00, spreadX: 0x7000, spreadZ: 0x7800);
         var slot = spawner.Register(rec, new CsacSpawnerParameters(-10, 4, 1, 4))!;
+        // LevelScene.OnPostSpawnScript stores the origin record; the pair pass reads the transform.
         var unit = spawner.TrySpawn(slot, 1)!;
+        unit.Coord = CollisionCoord.FromFrameBounds(unit.X, unit.Y, unit.Z, model.FrameBounds);
 
         // gInitHoverEnemy writes nothing at obj+0x5C (the C run prints the zero it leaves there), so
-        // the first hover tick owns the store; the port holds the same transform from spawn on.
-        // mcenter_flyer6_spawn_transform is that store: gGteLoadMatrix on the live basis, then
-        // gGteTransformVerticesWide of the selected 3DBB record into obj+0x5C.
+        // the first hover tick owns the store; the pair coordinate holds the same transform from
+        // spawn on. mcenter_flyer6_spawn_transform is that store: gGteLoadMatrix on the live basis,
+        // then gGteTransformVerticesWide of the selected 3DBB record.
         AssertRow(expected, "mcenter_flyer6_spawn", unit.X, unit.Y, unit.Z);
         var spawnCentre = AssertCentreRow(expected, "mcenter_flyer6_spawn_transform", unit);
         Assert.Equal((unit.X, unit.Y, unit.Z),
             (spawnCentre.PartPose!.Value.Matrix.Tx, spawnCentre.PartPose.Value.Matrix.Ty, spawnCentre.PartPose.Value.Matrix.Tz));
         Assert.Equal(0, spawnCentre.PartPose.Value.Frame);
         Assert.NotEqual((unit.X, unit.Y, unit.Z), (spawnCentre.X, spawnCentre.Y, spawnCentre.Z));
+        // The stored record the radial walk reads stays at the world origin (Todo 59).
+        AssertOriginRecord(unit, model);
 
         for (int t = 1; t <= 6; t++)
         {
@@ -60,44 +64,95 @@ public sealed class MovingCollisionCenterTests
             var centre = AssertCentreRow(expected, key, unit);
             Assert.Equal((unit.X, unit.Y, unit.Z),
                 (centre.PartPose!.Value.Matrix.Tx, centre.PartPose.Value.Matrix.Ty, centre.PartPose.Value.Matrix.Tz));
+            AssertOriginRecord(unit, model);
         }
     }
 
     [ConftFact]
-    public void RetailMovingTargetBoundaryShotDecidesOnTheTransformedCenter()
+    public void CsacUnitCoordinateChangesTheBandedRadialRecipientDecisionNotTheOrigin()
     {
-        var scene = new LevelScene(LevelSceneRetirementTests.FindMission()!)
-        {
-            EnableCsacSpawner = true,
-        };
-        scene.EnableMechMovement();
-        scene.EnableFiring();
-        Assert.True(scene.CsacSpawner!.ApplyCommandById(6, CsacUnitSpawner.CommandQueueBurst, 1));
-        scene.AdvanceSkyCaptain(0);
-        var unit = Assert.Single(scene.CsacSpawner.SpawnedUnits.Where(u => u.SourceSlot.Record.Id == 6));
-        // Production scene: after spawn the coarse centre is the live matrix applied to the retail
-        // frame centre (gUpdateHoverEnemy.c:383-384), while the model-part pose keeps obj+0x50.
-        AssertCentreIsTheTransformedFrameCentre(scene, unit);
-        var coord = unit.Coord!.Value;
-        // The pre-#60 port value: the same shot must miss it, so the pair asserts below fail
-        // whenever the centre goes back to the origin.
-        var originOnly = coord with { X = unit.X, Y = unit.Y, Z = unit.Z };
+        // The transformed centre sits above the origin by the frame offset, so a blast ceiling that
+        // excludes the origin record is inside the reach of the pair coordinate. The port keeps the
+        // radial walk on Coord (Todo 59), so this is the load-bearing countercheck for that split:
+        // whatever the pair coordinate says, the recipient decision must follow the origin record.
+        var models = ReadModels();
+        var model = models[FlyerModelId];
+        var (_, spawner) = NewSpawner(models);
+        var rec = MakeFlyerRecord(6, team: 2, modelId: FlyerModelId, 0x127E00, 0, 0xD03FE,
+            speedRaw: 2457, turnRate: 0x1400, lowBand: 0x333, midBand: 0x399, highBand: 0x400,
+            state: 1, flags: 0x00, spreadX: 0x7000, spreadZ: 0x7800);
+        var slot = spawner.Register(rec, new CsacSpawnerParameters(-10, 4, 1, 4))!;
+        var unit = spawner.TrySpawn(slot, 1)!;
+        unit.Coord = CollisionCoord.FromFrameBounds(unit.X, unit.Y, unit.Z, model.FrameBounds);
+        var origin = unit.Coord!.Value;
+        var pair = unit.PairCoord!.Value;
+        Assert.True(pair.Y > origin.Y, $"the frame centre raised nothing ({pair.Y} vs {origin.Y}).");
 
-        var shot = FireShot(scene, coord);
+        var world = new EntityWorld();
+        // obj+0x08 must be positive: gApplyRadialContactDamage.c:158-160 skips the rest.
+        world.Spawn(unit);
+        var parameters = new RadialBlastParameters(0, ConeEnabled: false, BandBits: 1,
+            ShadowThreshold: 0, ConeAxisX: 0, ConeDirectionZ: 0);
+        // The ceiling of :177 is yc + yr + 0x1000; one unit above the origin record's ceiling is
+        // already inside the pair coordinate's ceiling.
+        int ceiling = unchecked(origin.Y + origin.Radius + 0x1000) + 1;
+        Assert.True(ceiling <= pair.Y + pair.Radius + 0x1000,
+            $"the band does not separate the two records ({ceiling} vs {pair.Y + pair.Radius + 0x1000}).");
+        var excluded = new[] { unit.X, ceiling, unit.Z };
+        RadialContactDamage.Apply(new[] { unit }, world, excluded, 1024, 0x8000, 0, null, parameters);
+        Assert.Equal(unit.MaxHealth, unit.Health);
+
+        // One unit lower the same walk delivers message 9: the band and the recipient list are live
+        // at this position, so only the origin record's Y keeps the blast out above.
+        var included = new[] { unit.X, ceiling - 1, unit.Z };
+        RadialContactDamage.Apply(new[] { unit }, world, included, 1024, 0x8000, 0, null, parameters);
+        Assert.True(unit.Health < unit.MaxHealth,
+            $"the control blast at {included[1]} left health at {unit.Health}.");
+    }
+
+    [ConftFact]
+    public void ProductionMuzzleShotDecidesOnTheTransformedCenter()
+    {
+        // End-to-end muzzle placement: the walker fires through its own fire path and the pair pass
+        // of the same frame consumes the spawned projectile. Nothing writes into Shot.Position.
+        // The pass of that frame also retires the projectile, so the winning shot leaves
+        // Weapons.Shots: its coordinate is rebuilt from the observable post-frame pose and the arm
+        // offsets this pose produced in the calibration run below.
+        var (calibration, probeUnit) = LoadSceneWithFlyer();
+        var probePair = probeUnit.PairCoord!.Value;
+        var witness = Assert.IsType<Shot>(Fire(calibration, probePair.X - 0x14000, probePair.Y, probePair.Z));
+        var witnessCoord = ShotCoord(witness);
+        var probeWalker = calibration.Walker!;
+        var posOffset = (X: witness.X - probeWalker.X, Y: witness.Y - probeWalker.Y, Z: witness.Z - probeWalker.Z);
+        var centreOffset = (X: witnessCoord.X - witness.X, Y: witnessCoord.Y - witness.Y, Z: witnessCoord.Z - witness.Z);
+        Assert.NotEqual(0, posOffset.Y);
+
+        var (scene, unit) = LoadSceneWithFlyer();
+        var pair = unit.PairCoord!.Value;
+        var originOnly = pair with { X = unit.X, Y = unit.Y, Z = unit.Z };
         short health = unit.Health;
-        // Park the shot one unit inside the coarse height box of the transformed centre, on the side
-        // where substituting the world origin pushes it out of the box.
-        var shotCoord = PlaceShot(shot, coord, originOnly);
-        Assert.True(EntityPairCollision.ReachesPartTest(coord, shotCoord),
-            $"transformed centre {Describe(coord)} misses the shot {Describe(shotCoord)}");
-        Assert.False(EntityPairCollision.ReachesPartTest(originOnly, shotCoord),
-            $"origin-only centre {Describe(originOnly)} reaches the same shot {Describe(shotCoord)}");
-        Assert.NotEqual(0u, EntityPairCollision.PartHitMask(coord, shotCoord));
+        // The sensitive boundary is the height box of the pair test: |dy| must stay under
+        // (Height + shot height) << 4, and the origin record lies the frame offset lower, so a dy
+        // in the upper part of that box passes for the transformed centre and fails for the origin.
+        int box = (pair.Height + witnessCoord.Height) << 4;
+        int targetDy = box - ((pair.Y - originOnly.Y) / 2);
+        // Land the projectile coordinate at pair + (0, targetDy, 0): the muzzle carries the model's
+        // own frame centre, which the shot coordinate adds on top of the arm offset.
+        var fireWalker = scene.Walker!;
+        var wanted = (X: pair.X - centreOffset.X, Y: pair.Y + targetDy - centreOffset.Y, Z: pair.Z - centreOffset.Z);
+        Fire(scene, wanted.X - posOffset.X, wanted.Y - posOffset.Y, wanted.Z - posOffset.Z);
+        var after = (X: fireWalker.X, Y: fireWalker.Y, Z: fireWalker.Z);
+        var consumed = CollisionCoord.FromModel(after.X + posOffset.X, after.Y + posOffset.Y, after.Z + posOffset.Z,
+            witness.Model, basis: ShotMotion.FlightBasis(witness.Direction));
+        Assert.True(EntityPairCollision.ReachesPartTest(pair, consumed),
+            $"transformed centre {Describe(pair)} misses the production muzzle {Describe(consumed)}");
+        Assert.False(EntityPairCollision.ReachesPartTest(originOnly, consumed),
+            $"origin-only centre {Describe(originOnly)} reaches the same muzzle {Describe(consumed)}");
+        Assert.True(unit.Health < health,
+            $"the pair pass left health at {unit.Health} (started at {health}).");
 
-        scene.AdvanceSoloFrame(0, 0, 0, Game.Mech.AnalogPad.Digital);
-        Assert.True(unit.Health < health, $"the pair pass left health at {unit.Health} (started at {health}).");
-
-        // The hover tick refreshes the same pair while the unit moves and turns.
+        // The hover tick refreshes the same pair while the unit moves and turns; the stored record
+        // keeps the world origin (Todo 59).
         scene.AdvanceSkyCaptain(RetailClock.LocomotionTicks);
         AssertCentreIsTheTransformedFrameCentre(scene, unit);
     }
@@ -105,21 +160,17 @@ public sealed class MovingCollisionCenterTests
     [ConftFact]
     public void RetailMovingTargetCoarsePassPartMissLeavesHealthAndShotIntact()
     {
-        var scene = new LevelScene(LevelSceneRetirementTests.FindMission()!)
-        {
-            EnableCsacSpawner = true,
-        };
-        scene.EnableMechMovement();
-        scene.EnableFiring();
-        Assert.True(scene.CsacSpawner!.ApplyCommandById(6, CsacUnitSpawner.CommandQueueBurst, 1));
-        scene.AdvanceSkyCaptain(0);
-        var unit = Assert.Single(scene.CsacSpawner.SpawnedUnits.Where(u => u.SourceSlot.Record.Id == 6));
-        var coord = unit.Coord!.Value;
+        // Injected packet: the model-part-miss point below is a point of the coarse box that no
+        // muzzle of this weapon can reach (it sits sideways out of the part extents), so this row
+        // writes Shot.Position instead of firing there. The end-to-end row above covers the
+        // muzzle/flight placement.
+        var (scene, unit) = LoadSceneWithFlyer();
+        var coord = unit.PairCoord!.Value;
 
-        var shot = FireShot(scene, coord);
+        var shot = Assert.IsType<Shot>(Fire(scene, coord.X - 0xE000, coord.Y, coord.Z));
         short health = unit.Health;
         // Inside the coarse Width but outside the X/Z part extents: the same centre passes the pair
-        // test and still fails the model-part test, so the outcome above is not a coarse-only hit.
+        // test and still fails the model-part test, so the outcome is not a coarse-only hit.
         var box = scene.ModelById(unit.ModelId)!.FrameBounds[0];
         shot.Position[0] = coord.X + ((box[3] + 20) << 4);
         shot.Position[1] = coord.Y - (box[1] << 4);
@@ -134,32 +185,127 @@ public sealed class MovingCollisionCenterTests
         Assert.Contains(shot, scene.Weapons!.Shots);
     }
 
-    /// <summary>
-    /// Asserts the live coarse centre of <paramref name="unit"/> against the GTE pair the C run of
-    /// <c>gUpdateHoverEnemy</c> (800324E0.c:382-384) executes with its own basis and frame, and that
-    /// the model-part pose translation stays the world origin obj+0x50.
-    /// </summary>
-    private static void AssertCentreIsTheTransformedFrameCentre(LevelScene scene, SpawnedCsacUnit unit)
+    [ConftFact]
+    public void SkyCaptainPairCenterIsTheLiveFrameCentreAndTheOriginOnlyRecordMissesTheSameShot()
     {
-        var coord = unit.CollisionCoordOf();
-        Assert.Equal((unit.X, unit.Y, unit.Z),
-            (coord.PartPose!.Value.Matrix.Tx, coord.PartPose.Value.Matrix.Ty, coord.PartPose.Value.Matrix.Tz));
-        var basis = new int[9];
-        unit.FillBasis(basis);
-        var frame = scene.ModelById(unit.ModelId)!.FrameBounds[unit.Animation?.Frame ?? 0];
-        var (cx, cy, cz) = Gte.TransformWorld(
-            Gte.Load(new Gte.Mat(basis, unit.X, unit.Y, unit.Z)), frame[0], frame[1], frame[2]);
-        Assert.Equal((cx, cy, cz), (coord.X, coord.Y, coord.Z));
-        Assert.NotEqual((unit.X, unit.Y, unit.Z), (cx, cy, cz));
+        // The Captain is a type-0x25 drone whose every update path ends in func_800324E0, the routine
+        // that writes obj+0x5C from the body basis and the selected 3DBB frame centre
+        // (gUpdateStrategicDrone.c:233 -> gUpdateHoverEnemy.c:381-384), so it takes the same writer as
+        // the CSAC flyer. The scene keeps it outside EntityWorld.Units; the projectile and beam pair
+        // loops see it through ExtraHitTargets.
+        var scene = new LevelScene(LevelSceneRetirementTests.FindMission()!);
+        scene.EnableMechMovement();
+        scene.EnableFiring();
+        var captain = Assert.IsType<SkyCaptainTarget>(scene.SkyCaptain!.Target);
+        Assert.Contains(captain, scene.Weapons!.ExtraHitTargets);
+        var system = scene.SkyCaptain;
+        var body = system.Drone!.Body;
+        var model = scene.ModelById(system.ModelId)!;
+        // Authored data: two 3DBB records with different centres, so the selected frame is load-bearing.
+        Assert.Equal(2, model.FrameBounds.Count);
+        Assert.NotEqual(model.FrameBounds[0][..3], model.FrameBounds[1][..3]);
+
+        // Spawn: the reader's own record backs the centre, and the offset is nonzero in all axes.
+        var spawn = AssertCaptainCentre(scene, captain);
+        Assert.NotEqual((body.Pos[0], body.Pos[1], body.Pos[2]), (spawn.X, spawn.Y, spawn.Z));
+
+        // Lifecycle points of the mover: each tick re-writes the centre from the new pose.
+        for (int tick = 1; tick <= 3; tick++)
+        {
+            var before = (body.Pos[0], body.Pos[1], body.Pos[2],
+                body.BasisRows[0][0], body.BasisRows[0][2], body.BasisRows[2][0], body.BasisRows[2][2]);
+            scene.AdvanceSkyCaptain(RetailClock.LocomotionTicks);
+            var moved = AssertCaptainCentre(scene, captain);
+            Assert.NotEqual(before,
+                (body.Pos[0], body.Pos[1], body.Pos[2],
+                 body.BasisRows[0][0], body.BasisRows[0][2], body.BasisRows[2][0], body.BasisRows[2][2]));
+            Assert.NotEqual((spawn.X, spawn.Y, spawn.Z), (moved.X, moved.Y, moved.Z));
+        }
+
+        var pair = captain.PairCoord!.Value;
+        var originOnly = Assert.IsType<CollisionCoord>(captain.Coord);
+
+        // The gate of the same pair on the height box of :94: one unit inside the pair coordinate's
+        // box is already outside the origin record's box, because the frame centre sits that far
+        // below the origin. Reach is the production predicate, not a local re-derivation.
+        int y = pair.Y - ((pair.Height << 4) - 1);
+        var probe = new CollisionCoord(pair.X, y, pair.Z, 0, 0, 0);
+        Assert.True(EntityPairCollision.ReachesPartTest(pair, probe),
+            $"transformed centre {Describe(pair)} misses the probe at y={y}");
+        Assert.False(EntityPairCollision.ReachesPartTest(originOnly, probe),
+            $"origin-only centre {Describe(originOnly)} reaches the same probe at y={y}");
+
+        // The production contact decision: the projectile pair pass reads the accessor this row
+        // asserts (LevelScene.DeliverShotContact -> LiveEntity.PairCoord). No scene test can deliver
+        // that pair here - the player unit update clamps the walker, so a mech muzzle stays outside
+        // the Captain's coarse X/Z distance and above its corrected height box. Reproducing the
+        // delivery needs Todo 119's "player shots never hit the Captain" investigation, which stays
+        // open and untouched; the CSAC rows above cover the muzzle/flight route.
+        Assert.Contains(captain, scene.Weapons!.ExtraHitTargets);
     }
 
-    /// <summary>Fires the pad's primary weapon and returns the live shot the scene's pair pass reads.</summary>
-    private static Shot FireShot(LevelScene scene, CollisionCoord coord)
+    /// <summary>
+    /// Asserts the Captain's pair centre against the GTE store of the hover writer, that the model-part
+    /// pose translation stays the world origin and that the record the banded radial walk reads keeps
+    /// the origin with the frame-0 extents (Todo 59).
+    /// </summary>
+    private static CollisionCoord AssertCaptainCentre(LevelScene scene, SkyCaptainTarget captain)
+    {
+        var system = scene.SkyCaptain!;
+        var body = system.Drone!.Body;
+        var model = scene.ModelById(system.ModelId)!;
+        var pair = Assert.IsType<CollisionCoord>(captain.PairCoord);
+        var basis = new int[9];
+        for (int r = 0; r < 3; r++)
+            for (int c = 0; c < 3; c++)
+                basis[r * 3 + c] = body.BasisRows[r][c];
+        int frame = Math.Max(0, (int)body.F12C);
+        var centre = model.FrameBounds[frame];
+        var (cx, cy, cz) = Gte.TransformWorld(
+            Gte.Load(new Gte.Mat(basis, body.Pos[0], body.Pos[1], body.Pos[2])),
+            centre[0], centre[1], centre[2]);
+        Assert.Equal((cx, cy, cz), (pair.X, pair.Y, pair.Z));
+        Assert.Equal((body.Pos[0], body.Pos[1], body.Pos[2]),
+            (pair.PartPose!.Value.Matrix.Tx, pair.PartPose.Value.Matrix.Ty, pair.PartPose.Value.Matrix.Tz));
+        Assert.Equal(frame, pair.PartPose.Value.Frame);
+        // Only the centre moves: the extents stay the func_80013AF0 frame-0 record.
+        var bounds = CollisionCoord.FromFrameBounds(cx, cy, cz, model.FrameBounds);
+        Assert.Equal((bounds.Radius, bounds.Height, bounds.Width), (pair.Radius, pair.Height, pair.Width));
+        var origin = Assert.IsType<CollisionCoord>(captain.Coord);
+        Assert.Equal((body.Pos[0], body.Pos[1], body.Pos[2]), (origin.X, origin.Y, origin.Z));
+        Assert.Equal(CollisionCoord.FromFrameBounds(origin.X, origin.Y, origin.Z, model.FrameBounds), origin);
+        return pair;
+    }
+
+    /// <summary>
+    /// A scene with the retail mission, the mech and the fire path enabled, and one spawned type-9
+    /// flyer (Csac 6) after its spawn command ran through the spawner.
+    /// </summary>
+    private static (LevelScene Scene, SpawnedCsacUnit Unit) LoadSceneWithFlyer()
+    {
+        var scene = new LevelScene(LevelSceneRetirementTests.FindMission()!)
+        {
+            EnableCsacSpawner = true,
+        };
+        scene.EnableMechMovement();
+        scene.EnableFiring();
+        Assert.True(scene.CsacSpawner!.ApplyCommandById(6, CsacUnitSpawner.CommandQueueBurst, 1));
+        scene.AdvanceSkyCaptain(0);
+        var unit = Assert.Single(scene.CsacSpawner.SpawnedUnits.Where(u => u.SourceSlot.Record.Id == 6));
+        return (scene, unit);
+    }
+
+    /// <summary>
+    /// Places the walker at <paramref name="x"/>/<paramref name="y"/>/<paramref name="z"/> facing +X
+    /// and pulls the trigger through the production fire path, then returns the spawned shot. The
+    /// frame it runs also runs the region pair pass, which consumes the shot at that same position.
+    /// </summary>
+    private static Shot? Fire(LevelScene scene, int x, int y, int z)
     {
         var walker = scene.Walker!;
-        walker.X = coord.X - 0xE000;
-        walker.Y = coord.Y;
-        walker.Z = coord.Z;
+        walker.X = x;
+        walker.Y = y;
+        walker.Z = z;
         walker.Angle = 0x400; // +X, from inside the map's walker bounds
         walker.AxisY = walker.AxisZ = walker.VelocityY = 0;
         walker.AxisX = 0x10000;
@@ -167,40 +313,42 @@ public sealed class MovingCollisionCenterTests
         scene.HeldPadWord = 0x00400000u;
         scene.AdvanceWalker(1, 0, Game.Mech.AnalogPad.Digital);
         scene.HeldPadWord = 0;
-        return Assert.Single(scene.Weapons!.Shots);
+        // The region pass of this same frame retires the projectile when it contacts, so a fired
+        // shot is not guaranteed to still be in the list.
+        return scene.Weapons!.Shots.Count == 0 ? null : scene.Weapons.Shots[^1];
     }
 
     /// <summary>
-    /// Places <paramref name="shot"/> on the coarse height boundary of <paramref name="centre"/> and
-    /// returns the coordinate the scene's pair pass builds for it.
+    /// Asserts the live pair centre of <paramref name="unit"/> against the GTE pair the C run of
+    /// <c>gUpdateHoverEnemy</c> (800324E0.c:382-384) executes with its own basis and frame, that the
+    /// model-part pose translation stays the world origin obj+0x50, and that the stored record the
+    /// banded radial walk reads keeps the origin (Todo 59).
     /// </summary>
-    private static CollisionCoord PlaceShot(Shot shot, CollisionCoord centre, CollisionCoord originOnly)
+    private static void AssertCentreIsTheTransformedFrameCentre(LevelScene scene, SpawnedCsacUnit unit)
     {
-        // The shot's own frame centre offsets its coarse coordinate, so measure that offset once and
-        // park the transformed shot point exactly one unit inside the shared height box of
-        // <paramref name="centre"/>, on the side the world origin is not on.
-        var own = ShotCoord(shot);
-        int sign = Math.Sign(centre.Y - originOnly.Y);
-        int edge = ((centre.Height + own.Height) << 4) - 1;
-        // The GTE load shifts the translation right by four, so the coarse coordinate snaps to the
-        // model grid; correct the position by the residual until the pair point lands on it.
-        int targetX = centre.X, targetY = centre.Y + (sign * edge), targetZ = centre.Z;
-        for (int i = 0; i < 4; i++)
-        {
-            var got = ShotCoord(shot);
-            if (got.X == targetX && got.Y == targetY && got.Z == targetZ) break;
-            shot.Position[0] += targetX - got.X;
-            shot.Position[1] += targetY - got.Y;
-            shot.Position[2] += targetZ - got.Z;
-        }
-        // The snapped coordinate can land on the far side of the box by one grid step; walk back
-        // towards the centre until the pair point is inside it again.
-        for (int i = 0; i < 64 && !EntityPairCollision.ReachesPartTest(centre, ShotCoord(shot)); i++)
-            shot.Position[1] -= sign;
-        return ShotCoord(shot);
+        var coord = unit.PairCoord!.Value;
+        Assert.Equal((unit.X, unit.Y, unit.Z),
+            (coord.PartPose!.Value.Matrix.Tx, coord.PartPose.Value.Matrix.Ty, coord.PartPose.Value.Matrix.Tz));
+        var basis = new int[9];
+        unit.FillBasis(basis);
+        var model = scene.ModelById(unit.ModelId)!;
+        var frame = model.FrameBounds[unit.Animation?.Frame ?? 0];
+        var (cx, cy, cz) = Gte.TransformWorld(
+            Gte.Load(new Gte.Mat(basis, unit.X, unit.Y, unit.Z)), frame[0], frame[1], frame[2]);
+        Assert.Equal((cx, cy, cz), (coord.X, coord.Y, coord.Z));
+        Assert.NotEqual((unit.X, unit.Y, unit.Z), (cx, cy, cz));
+        AssertOriginRecord(unit, model);
     }
 
-    /// <summary>The coordinate the scene's pair pass builds for a live shot (LevelScene.cs:1985).</summary>
+    /// <summary>obj+0x5C's origin record: position +0x50 with the first frame's radius and boxes.</summary>
+    private static void AssertOriginRecord(SpawnedCsacUnit unit, Model model)
+    {
+        var stored = Assert.IsType<CollisionCoord>(unit.Coord);
+        Assert.Equal((unit.X, unit.Y, unit.Z), (stored.X, stored.Y, stored.Z));
+        Assert.Equal(CollisionCoord.FromFrameBounds(unit.X, unit.Y, unit.Z, model.FrameBounds), stored);
+    }
+
+    /// <summary>The pair coordinate the region pass builds for a live shot (LevelScene.cs:1975).</summary>
     private static CollisionCoord ShotCoord(Shot shot) =>
         CollisionCoord.FromModel(shot.X, shot.Y, shot.Z, shot.Model,
             basis: ShotMotion.FlightBasis(shot.Direction));
@@ -213,10 +361,19 @@ public sealed class MovingCollisionCenterTests
 
     private static CollisionCoord AssertCentreRow(Dictionary<string, int[]> expected, string key, SpawnedCsacUnit unit)
     {
-        var coord = unit.CollisionCoordOf();
+        var coord = Assert.IsType<CollisionCoord>(unit.PairCoord);
         Assert.Equal(expected[key][1..4], new[] { unit.X, unit.Y, unit.Z });
         Assert.Equal(expected[key][4..7], new[] { coord.X, coord.Y, coord.Z });
         return coord;
+    }
+
+    private static (MapObjectRegistry Registry, CsacUnitSpawner Spawner) NewSpawner(Dictionary<int, Model> models)
+    {
+        var registry = new MapObjectRegistry { GroundHeight = _ => 0x8000 };
+        registry.InitMissionSpawnState();
+        registry.LiveObjects.Allocate();
+        var spawner = new CsacUnitSpawner(registry, new RetailRandom(0x457)) { ResolveModel = id => models[id] };
+        return (registry, spawner);
     }
 
     private static Dictionary<int, Model> ReadModels()

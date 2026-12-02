@@ -1050,6 +1050,32 @@ public sealed class SkyCaptainTarget : LiveEntity
     /// <inheritdoc/>
     public override int DispatchType => SkyCaptainSystem.SkyCaptainType;
 
+    /// <summary>
+    /// obj+0x5C for the projectile pair pass: the live body basis +0x2C applied to the selected 3DBB
+    /// frame centre <c>o-&gt;f70</c> of the model at +0x28, the store gUpdateHoverEnemy.c:381-384 runs
+    /// at the tail of every tick. Every path of the drone update func_8003532C ends in that routine
+    /// (gUpdateStrategicDrone.c:233), so the Captain takes the same writer as a CSAC flyer.
+    /// <see cref="LiveEntity.Coord"/> stays at obj+0x50 with the first-frame bounds because the banded
+    /// radial recipient walk reads its Y and radius (func_80041428:171-182, Todo 59).
+    /// </summary>
+    public override CollisionCoord? PairCoord
+    {
+        get
+        {
+            // A null Coord is the grounded corpse, whose flag 4 keeps it out of the pair pass.
+            if (Coord is null) return null;
+            if (_system.Drone is not { } d ||
+                _system.ModelSource?.Invoke(_system.ModelId) is not { } model) return Coord;
+            var body = d.Body;
+            var basis = new int[9];
+            for (int r = 0; r < 3; r++)
+                for (int c = 0; c < 3; c++)
+                    basis[r * 3 + c] = body.BasisRows[r][c];
+            return CollisionCoord.FromModel(body.Pos[0], body.Pos[1], body.Pos[2], model,
+                Math.Max(0, (int)body.F12C), basis);
+        }
+    }
+
     /// <inheritdoc/>
     public override (int X, int Z) GroundPosition =>
         _system.Drone is { } d ? (d.Body.Pos[0], d.Body.Pos[2]) : (0, 0);
