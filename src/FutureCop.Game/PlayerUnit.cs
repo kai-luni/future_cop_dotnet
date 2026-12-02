@@ -260,6 +260,9 @@ public sealed class PlayerUnit : LiveEntity
                 return 0;
             case 14:
                 if (data is not DirectHit direct) return 0;
+                // gHandlePlayerHitMessage.c:79-82: this branch precedes the damage gate,
+                // so even a zero-damage heavy hit starts the reaction timer.
+                if (direct.Kind == 0x10) HitFlash31A = HitFlashTicks;
                 ApplyHit(direct.Damage, direct.SourceWord, direct.Kind);                            // :117-119
                 return 0;
             default:
