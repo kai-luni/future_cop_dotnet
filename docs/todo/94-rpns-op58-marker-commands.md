@@ -31,6 +31,13 @@
   (`FC_REQUIRE_RETAIL=1 dotnet test tests/FutureCop.Assets.Tests`). Regression: removing
   `case 58` fails both op-58 tests (verified by temporarily deleting the case).
 
+## Parity audit
+
+- **.NET vs PS1 — implemented; remaining criterion conflicts with shipped PA scripting.** `LevelScene.cs:527-548` routes tag and team commands to the live marker. `gInterpretEntityScript.c:379-388`, `gSendCommandByTeam.c:42-45` and `gStepType35Commands.c:56-71` support the command-driven design. The existing all-map disassembly evidence below distinguishes real purchase-pad recolour from the absent post-capture marker command.
+- **Resolution.** Replace the capture-recolours acceptance in the eventual closing change with the retail outcomes: pad-script recolour, capture without an implicit recolour, and op 58 only when a script actually issues it. Do not set colour straight from objective ownership.
+- **Reuse.** `radar-markers.vectors` and `leaf_century_d_harness.c:591` (`800425BC`); keep `Type35MarkerEntityTests.SceneSpawnsTheMarkerAttachesItOnFrameAndRecoloursThroughTheLiveScriptPath`, `CaptureInTheSceneRunsThePostCaptureScriptWithoutTouchingTheMarkerDirectly` and both op-58 tests.
+- **New tests.** No extra PA positive case is justified. If op-58 integration beyond the existing tests is required, use a real calling script from a compatible mission or a labelled synthetic fixture; never change PA retail data to manufacture a positive case.
+
 ## Acceptance
 
 - Running a PA script recolours the marker in a script-VM test: PROVEN with the real PA script

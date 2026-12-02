@@ -23,6 +23,13 @@ Make every citation in that comment resolve and say what it claims: cite the sol
 `gRunSessionFrame.c:186`; drop `:228-235` entirely. Leave the rest of the audit comment (zone
 occupancy, entity contact, walker-mode gate) untouched.
 
+## Parity audit
+
+- **.NET vs PS1 — documentation defect only.** `PurchasePadSystem.cs:1062-1066` still has the stale `:228-235` suffix. The real decode is `gRunSoloSessionFrame.c:136-139` and `gRunSessionFrame.c:184-191`; the split-screen range 228–235 is the world/zone tail.
+- **Resolution.** Cite the two real decode sites separately or keep only the solo one. Do not infer the full purchase UX from that decode; Todo 111 traces the debit and prompt separately.
+- **Reuse.** No C test to transfer for a comment correction; keep the existing pad tests unchanged.
+- **New tests.** No runtime test. Check each cited line against the reference and verify the source diff is comment-only.
+
 ## Acceptance
 
 - Every `file:line` in that comment resolves in the reference tree, and no range points past the end

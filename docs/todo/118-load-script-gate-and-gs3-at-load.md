@@ -54,6 +54,13 @@ makes never happen while retail performs them.
 3. Cover both facts with a regression test that drives the production load path over CONFT and pins
    countdowns 1/8 and script vars `0xF`/`0x18` after the parse, plus one record whose gate is closed.
 
+## Parity audit
+
+- **.NET vs PS1 — both loader differences still present.** `PurchasePadSystem.cs:512-524` drops only script 2 on a zero low byte, then still reads the packet. `LevelScene.cs:499-513` sets the mode after the load scripts; it also places markers/static assets from records earlier (`:470-483`). Retail `gCreateModuleAssetFromHeader.c:72-99` skips both script 2 and allocation when the first gate is closed. The four CONFT expressions are mutually exclusive over `gs[0x13]`; they are not supposed to all run during one load.
+- **Resolution.** Seed the verified mode (and difficulty/other operands) at session creation. Evaluate non-`Csac` header gates once in retail stream order and share their eligibility with every relevant asset/actor/pad/trigger consumer; do not fix just the pad table or double-execute script side effects. Keep the `Csac` exception and distinguish the missing-startup-reset fix from previously fixed Cact 12 behaviour.
+- **Reuse.** `tests/host/rpns-purchase/harness.c` seeds `gs[3]` and can be extended for the gate and countdowns; `PurchasePathTests.ConftMis_LoadActions_ZeroCact12CountdownsThatCfunTriggersTest` guards existing load ordering. The VM harness alone does not test loader allocation.
+- **New tests.** Use representative difficulty values spanning the four original gates, with nonzero sentinel state before load. Check the one eligible record, its script-2 writes before frame 1, and no assets/handlers from closed records. Add closed-in-2P and nonzero-with-zero-low-byte controls. Mutate the mode seed and packet/asset gate independently; verify both failures and run the existing spawn/purchase suite.
+
 ## Acceptance
 
 - In 1P the four CONFT `Cact` records 287/295/296/297 run their second script during the load, so

@@ -21,6 +21,13 @@ the hover state; the port computes the loop id and calls a hook nobody listens t
 2. Assign `world.LoopingSound` in the production wiring of the level scene, mapping
    track `0xFF` to stop.
 
+## Parity audit
+
+- **.NET vs PS1 — wiring present; window audibility unverified.** `LevelScene.cs:1572` forwards track changes to `SfxMixer.SetEntityLoop`; `HoverEngineAudioTests` exercises the scene/mixer. This supersedes the earlier missing-hook evidence. The retail references remain `gTickHoverPhysics.c:234` and `gSetEntityLoopingSound` (`800471C4`).
+- **Resolution.** No new implementation justified. In the actual FcMainMenu window check idle, drive, lift and stop after returning to walker; if PCM is present but inaudible, inspect host output rather than changing hover timing.
+- **Reuse.** `leaf_spu_r3_harness.c:433` gives same-track/no-op and `0xFF` stop semantics. Keep `MechLoopingSoundParityTests` and `HoverEngineAudioTests` for routing and PCM.
+- **New tests.** No new automated case until the window check identifies a gap; record host, mission and the four observed states. Do not equate mixer PCM with an audible device result.
+
 ## Acceptance
 
 - Hover idle, drive and lift each audibly loop and the loop stops on the form change in
