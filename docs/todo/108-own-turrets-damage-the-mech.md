@@ -63,6 +63,13 @@ Use these search forms before claiming a negative: grep for `func_80058378` call
 `source` masking (`& 0x3FFFFFFF`, `+0x8C`), for the turret's team/owner word, and for computed
 offsets (`addiu`/`lui`+`addu`) instead of the literal offset only.
 
+## Parity audit
+
+- **.NET vs PS1 — not a defect for CONFT kind-2 direct shots.** Retail checks owner identity and contact in `gHandleDirectShotProjectile.c:127-163` and applies player damage via `gHandlePlayerHitMessage.c:82-95`; the retail byte trace above finds no turret-specific team veto. The scene tests reach the same direct-shot outcome for friendly and enemy turrets. This does not decide the rules of another projectile kind or damage attribution after contact.
+- **Resolution.** Keep the current collision rules; discard the proposed friendly-turret veto and the obsolete “no damage” acceptance when closing this entry.
+- **Reuse.** `model-part-contact.vectors` is useful for contact eligibility only. Keep the three established `TurretTargetingTests` production regressions listed below rather than importing a generic team filter from the kind-15 path.
+- **New tests.** None for the reported kind-2 overlap: the existing test already caught the veto mutation. If a repeatable PS1 playtest disagrees, record the map, weapon kind, shooter and hit geometry before adding a separate family-specific test.
+
 ## Acceptance
 
 - Retail-side proof with file and line for the gate that decides whose shot may hit the player, or a

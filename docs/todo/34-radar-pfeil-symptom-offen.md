@@ -21,6 +21,13 @@ Reproduce the symptom in the game and capture, for the same frame, the walker an
 the player slot and a screenshot showing arrow and mech. Then follow radar rotation and
 HUD transformation up to the drawn arrow position and compare with retail.
 
+## Parity audit
+
+- **.NET vs PS1 — symptom not yet reproduced.** The current integration branch already feeds the heading and side through `InGameHud.cs:188-210`; retail selects the radar origin and emits the white heading line in `gDrawRadarMarkers.c:109-112`, reached via `gDrawInGameHud.c:202` and `gDrawTargetMarkers.c:60`. The background pass on the preceding line is separate. PR #19 contains the HUD packet/live-feed changes from `812a204`, but they do not establish that the screen-space symptom is gone. The line is a HUD-relative heading indicator, not a world-space marker expected to sit on the model.
+- **Resolution.** Capture the same CONFT location, heading and side in both builds. Identify whether the reported white mark is the heading `LINE_F2` or a different primitive. Compare radar origin, vector endpoints, viewport offset and final pixels in that order. Change only the first differing stage; if the matched outputs agree, document the HUD-relative placement as retail behaviour.
+- **Reuse.** `leaf_scene_harness.c` (`8005A9C4`) and `hud-radar.vectors`/`radar-markers.vectors` cover packet arithmetic and side selection. Keep the existing `RadarMarkerTests.DrawRadarMarkers_SelectsOriginHeadingAndTwoPlayerPartnerBearing` baseline.
+- **New tests.** Pin the reported frame through `MenuFlow` and the real HUD painter, checking both origin and line endpoints/raster at non-cardinal headings. Add a matching retail capture and prove the test catches a wrong rotation or offset. The fixtures alone do not replace the game-window comparison.
+
 ## Acceptance
 
 - The reproduction documents walker angle, player slot and screenshot of the same frame.

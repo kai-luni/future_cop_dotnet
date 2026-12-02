@@ -22,6 +22,13 @@ no host code ever sets it up, so player 2's pads and score are unreachable.
    the second player body with the second actor id.
 2. Select it from the host when the split-screen option is active.
 
+## Parity audit
+
+- **.NET vs PS1 — production split-screen frame missing.** `AttachSecondPlayer` exists (`LevelScene.cs:1177-1199`), but `MenuFlow.cs:493` still calls `AdvanceSoloFrame`, and `MechWalker.cs:461` explicitly rejects the 2P collision/camera path. Retail `gRunSessionFrame.c:184-187,228-235` decodes both pads and uses the shared world/zone tail.
+- **Resolution.** Use explicit session shape from mission entry, attach the real P2 record and route two independent pad streams. Port P2 collision/camera before lifting the exception; run the shared world frame once and give each viewport its own camera/HUD. Coordinate with mode-at-load (118), economy (106) and HUD (96).
+- **Reuse.** `mech-input.vectors`, `precinct-assault.vectors` and `hud-radar.vectors` for their component paths; keep the two-bank `PadScoreBankTests.PadFireReportsTheTargetPlayersBank` and P2 candidate cases in `LevelSceneMapZoneTargetTests.cs:670-723`. Neither is a playable 2P frame test.
+- **New tests.** Enter split mode from the real host, move P2 only, buy at P2's CONFT pad, and assert only P2's bank changes, two distinct viewports render and shared passes run once. Keep a solo replay differential to catch frame-order changes.
+
 ## Acceptance
 
 - Player 2 drives onto its own pad (CONFT nodeid 16) and its score word drops while

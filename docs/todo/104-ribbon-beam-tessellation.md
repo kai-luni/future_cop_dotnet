@@ -20,6 +20,14 @@ Port `func_80070E48`: per-ring Prng offset, length normalisation and end-point c
 produces the same ring positions as retail for a given seed. Feed the rings into the existing beam-quad
 queue.
 
+## Parity audit
+
+- **.NET vs PS1 — confirmed geometry difference.** `BeamGeometry.cs:174` constructs start/end/parameters, and `LevelScene.cs:3056-3076` queues straight beam/arc strips. `gCreateRibbonBeam.c:187` calls `gBuildRibbonBeamStrip`; its endpoint calls (`:213-239`), fixed-point subdivision (`:241-265`) and perpendicular basis (`:280` onward) are part of the retail geometry. The machine-gun particle ribbon is a separate path.
+- **Resolution.** Port that strip's endpoint, perpendicular-basis and PRNG ordering into the beam/chain-arc path; feed the resulting vertices to the existing renderer. Keep lifecycle and hit callbacks separate from rasterisation, and do not replace the particle ribbon renderer.
+- **Reuse.** `BeamRibbonTracerTests.Type0x0BEmitsOneRibbonWithTheShippedS1Record` and `TheRibbonGradientMatchesTheCreateRibbonBeamStep` cover dispatch and colour. `muzzle-draw/ribbon.c` is for the particle ribbon, not a tessellation vector for `80070E48`.
+- **New tests.** Export `80070E48` vertex strips and PRNG state for two fixed seeds and short/long endpoints. Check full vertex order, noncollinearity, repeatability and different-seed variation. Fire a shipped 0x0B beam through the scene and verify the submitted packet differs from the straight-strip mutation.
+- **Unmerged candidate.** Local `task/104-116-117-muzzle` (`513f052`) already supplies `tests/host/ribbon-beam`, `ribbon-beam.vectors` and `BeamRibbonTessellationTests`. Its focused .NET suite passed in a scratch copy; reuse it before writing another tessellator. Verify integration on top of current `todo/integration` and the real draw submission separately.
+
 ## Acceptance
 
 - A port test pins ring positions for a fixed seed against values derived from the C (cite the lines), and a

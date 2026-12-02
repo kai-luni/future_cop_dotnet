@@ -28,6 +28,13 @@ commands) and compare its port rendering and activation path with the PS1 origin
 deviations; if the odd look turns out to be a legitimate destroyed/erected state, say so and close the
 todo instead of changing art.
 
+## Parity audit
+
+- **.NET vs PS1 — affected instance not identified; not safe to assume a missing activation.** `Type11AttackKeyTests.cs:41-62` identifies 12 CONFT type-11 spawner records and 24 map records; the live-spawn case (`:66-102`) confirms no attack slot. `gHandleType11EntityMessages.c:60-100` also does not install one. This can explain inactivity **if** the reported object is type 11, but does not explain an odd-looking model or rule out a different type/state.
+- **Resolution.** Locate one reported object in a matched PS1 and port scene (map, world cell, team and screenshot). Decode the record offset/type and separate base/child pose, variant, build state and scheduler or input event. Compare type 11 to `gHandleType11EntityMessages`, type 8 to `gUpdatePropTick.c:170-195` and destroyed bases to Todo 36. If the record is only a stand, do not add an activation action it never had.
+- **Reuse.** `Type11AttackKeyTests` for non-firing props, `TurretFireDeliveryTests.ConftType8Turret26_FireRequestBecomesSceneShot_DirectionFollowsTurretPose` for the working linked family, and `csac-spawner.vectors` for slot timing only. None identifies the reported object.
+- **New tests.** Once identified, lock the exact record/model/pose in a real rendered frame and test its original activation input/script and expected follow-up state. Use a nearby different family as a control, or assert no activation if the matched retail object is inert. Until then keep both symptoms unconfirmed.
+
 ## Acceptance
 
 - The reported family is named with its record offset and C evidence.

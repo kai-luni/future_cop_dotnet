@@ -25,6 +25,13 @@ Search forms: the weapon id in the player loadout table and in the pad scripts t
 kind value in the spawn table, every writer of the projectile's speed/lifetime fields, and computed
 offsets rather than the literal offset alone.
 
+## Parity audit
+
+- **.NET vs PS1 — damage cadence delivered; launch angle unresolved.** `GrenadeSlot3Tests` exercises the default loadout from input through flight and damage; the old “never damages” claim does not describe that path now. `gSpawnLobShot.c:97,110-113`, `gHandleProjectileMsg.c:185-187` and `gUpdateLinkedDamageSource.c:62-64` support the lift and per-frame radial call. The `break 7` trace below prevents treating the port's flat solution as a verified retail trajectory.
+- **Resolution.** Capture an unmodified retail launch with a compatible PS1 BIOS/emulator trace: record solver inputs, exception entry/resume, velocity and first flight positions in order. Change only the proven discrepancy; do not infer gravity or move the radial damage to impact because the projectile looks like a grenade.
+- **Reuse.** `radial-blast.vectors` (57 C cases), `shot-move.vectors` for motion components, and both `GrenadeSlot3Tests` for existing scene guards. None proves the console's divide-exception outcome.
+- **New tests.** Once anchored to a real launch, pin the initial Y velocity, early positions and end reason in the production fire sequence; use the existing health/falloff checks to keep damage independent. Show a deliberate launch-solver mutation fails without changing the existing blast test.
+
 ## Acceptance
 
 - Retail proof with file and line for the slot-3 parameters and for the code that resolves its

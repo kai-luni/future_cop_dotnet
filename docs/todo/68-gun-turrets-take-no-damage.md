@@ -28,6 +28,13 @@ Establish from the original sources how a standing turret takes damage (health f
 destroyed/rebuild transition) and wire the port's hit walk so a player projectile reaches it. Fix
 only proven deviations.
 
+## Parity audit
+
+- **.NET vs PS1 — direct damage delivered; death still differs.** `LevelScene.cs:2027-2036` and `LevelSceneShotCollision.cs:12-19` route part hits on the standing base to the live gun, corresponding to `gHandleType11EntityMessages.c:84-90`. At retirement the base disappears with the gun (`LevelScene.cs:2590-2601`), unlike the flagged base left by retail message 4. The old finding that the hit walk cannot reach this turret no longer describes the branch.
+- **Resolution.** Do not rewrite ordinary damage. Deliver the linked-base death transition with Todo 36 and preserve damage forwarding only while the appropriate live child exists.
+- **Reuse.** `model-part-contact.vectors` for the overlap predicate; retain `TurretDamageTests.PlayerProjectileHittingStandingTurretBaseDamagesTheTurret` for the production 500-to-475 result. `leaf_scene_harness.c` (`80061020`) supplies retirement-count cases, not a base-lifecycle oracle.
+- **New tests.** Extend the Todo 36 lifecycle fixture with a lethal projectile and a follow-up hit on the surviving base; verify one death transition and no damage forwarded to the retired gun. Keep the nonlethal guard and cover fixture positioning separately in Todo 80.
+
 ## Acceptance
 
 - A regression fires at a standing CONFT turret through the production path and observes its health

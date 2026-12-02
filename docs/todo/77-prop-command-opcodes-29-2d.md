@@ -30,6 +30,13 @@ Audit, then port only what the original actually does:
   through `LevelScene.AdvanceSoloFrame`. If they are provably unreachable for type 8, document that
   in the doc comment with the addresses checked instead of writing dead code.
 
+## Parity audit
+
+- **.NET vs PS1 — handler missing; retail mission reachability unproven.** `CsacUnitSpawner.cs:340-357` and `LinkedTurretPlacement.cs:240-284` have no equivalent to the queue consumer at `gUpdatePropTick.c:170`. `gDispatchModelVariantCommands.c:72-84` consumes the five opcodes; bit `0x04` skips steering after the scheduler, not the scheduler or final animation.
+- **Resolution.** Decode RPNS instructions and operand sources rather than searching for raw `29`–`2D` bytes. Follow tag/team/type/indirect dispatch and nested scripts to live type-8 IDs; inspect direct C queue producers as well. If reached, consume variant commands without swallowing scheduler/foreign commands and preserve command-before-null-model ordering; otherwise document the verified data limitation rather than assuming it.
+- **Reuse.** `leaf_fewmore_b_harness.c:131` (`8002CB20`) gives the changed fields, slot compaction and foreign-command controls. Reuse the production scene fixture from `LinkedTurretTrackingTests`.
+- **New tests.** Drive a mode/type change and a steering-suppression command from the scene's queue in separate cases; assert scheduler and animation still run under the steering bit. Include a queue compaction/foreign-command case and a null-model command-consumption case if the path is implemented.
+
 ## Acceptance
 
 - The `## Open` section of the delivered change names the retail addresses read, the readers of

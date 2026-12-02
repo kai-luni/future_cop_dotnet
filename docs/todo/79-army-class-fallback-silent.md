@@ -21,6 +21,13 @@ diagnostic or an assertion in test builds, consistent with how the repo reports 
 fixtures) and add a regression that a player without a matching type-1 record does not silently
 publish a class the mission does not contain. Do not change the class value used for valid records.
 
+## Parity audit
+
+- **.NET vs PS1 — port-only diagnostic gap.** The fallback remains in `LevelSceneArmy.cs:106`. Retail initialises the entity from its spawn record (`gInitEntityBase.c:119-135`) and acquisition reads the live class/team (`gFindTargetEntity`); an unmatched lookup in a separate mission record list is specific to the port. No discrepancy is shown for valid CONFT records.
+- **Resolution.** Retain the current fallback, but emit a diagnostic with the mission and actor ID on lookup failure (preferably once per missing actor). Do not change class filtering or promote malformed data into a new supported retail state.
+- **Reuse.** `ArmyPlayerClassTests.ConftTurretsAcquireThePlayerWhoseRecordMatchesTheirSearchClass` guards the valid path. There is no retail test to transfer for the missing-record fallback.
+- **New tests.** Inject an unmatched actor record ID, assert class 0 and a visible diagnostic, and use a real record as the negative control for the warning.
+
 ## Acceptance
 
 - A missing type-1 record produces a visible diagnostic in the test run and no change for valid

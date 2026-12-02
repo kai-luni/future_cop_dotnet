@@ -20,6 +20,13 @@ colour follow the particle, and when it is released. Then decide whether the por
 the retail light list at all — if it does not, this todo grows into "wire the point-light list into the
 scene lighting", and that part must be split out rather than smuggled into this file.
 
+## Parity audit
+
+- **.NET vs PS1 — missing particle-to-light lifecycle.** `BeamGeometry.cs:508,602-641,644-656` reads the flags and advances/spawns the ribbon; that lifecycle does not acquire or update a light. Retail tests `flags8E & 2` at `gInitEmitterParticle.c:270-271`, updates/releases in `gRunPolygonPass.c:283-287`, and releases on emitter cleanup (`gInitEmitterParticle.c:375`). The ribbon can already be visible without this lighting effect.
+- **Resolution.** Port acquisition, per-particle position/colour/radius updates and cleanup through a light owner handle, respecting allocation failure. Check the real scene lighting consumer separately; if missing, track renderer integration separately rather than calling a light-list entry a visible fix.
+- **Reuse.** The original C leaves are already covered: `leaf_gameplay_harness.c:1558` (`800752E0`), `leaf_hw_free_b_harness.c:1873` (`800753D0`), `leaf_century_b_harness.c:352` (`80075478`). Transfer the axis swap, size threshold, RGB/radius and release/no-op cases. `muzzle-draw.vectors` remains the ribbon packet baseline, not a light oracle.
+- **New tests.** Fire the shipped MG in the scene, observe the acquired light follow position/size/colour as the particle ages, then observe release on particle expiry and emitter teardown. Add an otherwise identical clear-flag case and a full-pool control. Only claim visible lighting if a real scene render reacts to the light.
+
 ## Acceptance
 
 - Retail proof with file and line for the light spawn, its update and its release.

@@ -29,6 +29,13 @@ registration in the collision walk, coarse center, then the model-part predicate
 `gTestEntityPairCollision.c:91-100` and the drone's own update, then fix only the proven deviation.
 Do not substitute a distance-only hit test for the retail model-part test.
 
+## Parity audit
+
+- **.NET vs PS1 — blanket failure disproved on the current branch; reported setup not reproduced.** `SkyCaptainProjectileTests.cs:125` fires through the live scene and asserts projectile-only HP/gauge loss. `SkyCaptainRadialDamageTests.cs:288-300` separately exercises the direct-contact message. The retail coarse/part/message sequence is `gTestEntityPairCollision.c:91-100`; the port test proves the live route can hit, not that retail centre placement or every weapon family matches.
+- **Resolution.** Do not replace model-part collision or add a new generic hit route. Replay the reported weapon, map, angle, distance and drone pose. Record the first divergence (candidate, coarse test, part test or damage); send edge-only centre differences to Todo 60.
+- **Reuse.** Keep the two current tests as controls; reuse `model-part-contact.vectors` for coarse-pass/part-miss behaviour, not as a drone-specific movement oracle.
+- **New tests.** No duplicate “any damage” test. Once the reported setup is known, add a shot through that specific production weapon and live pose with actual part contact and measured HP. Include a neighbouring miss; a passed scene test is not a substitute for replaying the original report.
+
 ## Acceptance
 
 - A production-path test fires at the Sky Captain through the real shot walk and observes its health

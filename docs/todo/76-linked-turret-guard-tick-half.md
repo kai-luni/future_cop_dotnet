@@ -39,6 +39,13 @@ Close the coverage gap without touching the production guard:
 - Correct the doc comment at `LinkedTurretPlacement.cs:229-246` so it states what is actually
   proven. Do not weaken the existing regression.
 
+## Parity audit
+
+- **.NET vs PS1 — guard present, test incomplete.** `CsacUnitSpawner.cs:340-357` runs neither attack nor steering when `GunModel` is null, matching `gUpdatePropTick.c:170-173`. The existing fixed-target fixture checks acquisition but does not make the skipped steering observable.
+- **Resolution.** Keep production behaviour. Add a spin-mode fixture and use the same record with a model as a positive control; update the comment once both halves are proved.
+- **Reuse.** `LinkedTurretTrackingTests.LinkedTurretWithGunModelIdZero_SchedulerDoesNotStepAndTurretDoesNotSteer` still guards scheduler acquisition. No existing C vector was found for this split guard; the C early return is the contract.
+- **New tests.** From `AdvanceSoloFrame`, compare authored yaw/basis before and after the frame. Pin the nonzero change in the positive control and require the new test to fail when only `linked.Tick(dt)` is moved outside the guard.
+
 ## Acceptance
 
 - A mutation that disables only the tick half of the guard turns the new test red; the mutation is

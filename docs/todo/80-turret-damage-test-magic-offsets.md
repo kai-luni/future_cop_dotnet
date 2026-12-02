@@ -20,6 +20,13 @@ or the same helper other shot tests use — so the shot starts inside the base's
 literal offsets. Keep the assertions identical and keep the test failing when the base hit-test is
 removed.
 
+## Parity audit
+
+- **.NET vs PS1 — test maintenance only.** `TurretDamageTests.cs:29` picks a shot pose with three constants; production instead tests the model at `BasePose` (`LevelSceneShotCollision.cs:12-19`), preserving the separate base path of `gHandleType11EntityMessages.c:84-90`.
+- **Resolution.** Derive a firing position from the retail base part bounds/basis plus the actual player muzzle transform. Verify the fixture hits the base and misses the gun so it cannot pass when base contact is absent.
+- **Reuse.** Keep the existing `PlayerProjectileHittingStandingTurretBaseDamagesTheTurret` assertions. `model-part-contact.vectors` helps validate the geometric predicate but does not prescribe where the test should place the walker.
+- **New tests.** No separate gameplay test. Make the revised test fail again with only the base-hit fallback removed (and preferably the wrong-pose mutation), then run the retail suite with the original 500-to-475 assertion intact.
+
 ## Acceptance
 
 - No magic offsets remain in the test; the shot origin comes from the record or the pose.
