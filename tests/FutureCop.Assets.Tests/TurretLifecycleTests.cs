@@ -141,6 +141,101 @@ public sealed class TurretLifecycleTests
         Assert.Equal(TurretPrimitives(scene, replacement.LinkedTurret!), rebuilt - gone);
     }
 
+    /// <summary>
+    /// Todo 68: the retire-script dispatch of a projectile kill. Retail spawns the type-11 shell
+    /// through gSpawnQueuedEntity with a record whose script word +0xC is zero (asm 0x8002C620
+    /// `sw $zero, 0x1C($sp)`), and gInitEntityBase zeroes +0x94..+0x9C on a null pointer
+    /// (asm 0x8002A658-0x8002A660), so the shell carries no script at all. Only the gun's +0x98
+    /// script runs, once, from gRetireEntity (8004D958.c:53-55) with arg1 = 1 (no 0x4000000) and
+    /// arg2 = -1. CONFT record 21's script 1578 is `99 15 9F 15 81 0C 00`: session[25]++,
+    /// session[31]++, gAppendScriptEvent(1). A second call with the gun's args - the reading of
+    /// the C harness A9, whose reset() writes a shell +0x98 by hand - is not retail.
+    /// </summary>
+    [ConftFact]
+    public void LethalProjectileHitRunsTheGunRetireScriptOnceAndNoScriptForTheShell()
+    {
+        var scene = FreshScene(out _);
+        var turret = WaitForUnit(scene, StartTurret);
+        var linked = turret.LinkedTurret!;
+        var world = scene.Entities!;
+        var session = scene.PurchasePads!.VmState.GameSession;
+        var record = turret.SourceSlot.Record;
+        Assert.Equal(new[] { 1585, 1578, 1807 }, record.Scripts);
+        Assert.Equal(1578, turret.RetireScript);
+
+        // Every gInterpretEntityScript of the entity world, with the real RPNS VM still running.
+        var calls = new List<(LiveEntity Entity, int Script, int Arg1, int Arg2)>();
+        var runScript = world.OnScript!;
+        world.OnScript = (entity, script, arg1, arg2) =>
+        {
+            calls.Add((entity, script, arg1, arg2));
+            runScript(entity, script, arg1, arg2);
+        };
+
+        // 21 landed production shots: the damage script runs per hit, lethal only on the last.
+        FireUntilDead(scene, turret, linked);
+        Assert.True(turret.Health < 0);
+        var damage = calls.Where(c => c.Script == 1585).ToList();
+        Assert.Equal(21, damage.Count);
+        Assert.Equal(Enumerable.Repeat(0, 20), damage.Take(20).Select(c => c.Arg1));
+        Assert.Equal(((LiveEntity)turret, 1585, 1, unchecked((int)((uint)scene.Actor.Id & 0x7FFF))), damage[^1]); // :96-98
+        Assert.DoesNotContain(calls, c => c.Arg2 == -1 && c.Script is 1585 or 1578);
+
+        // The deferred message 4 retires the gun: exactly one retire script, credited once.
+        int score = session[RpnsVmState.SessionScoreP1];
+        int word31 = session[31];
+        scene.AdvanceSoloFrame(FrameTicks, 0, 0, AnalogPad.Digital);
+        Assert.Equal(0, turret.RuntimeId);
+        var retire = Assert.Single(calls.Where(c => c.Arg2 == -1 && c.Script is 1585 or 1578));
+        Assert.Equal(((LiveEntity)turret, 1578, 1, -1), (retire.Entity, retire.Script, retire.Arg1, retire.Arg2));
+        Assert.Equal(score + 1, session[RpnsVmState.SessionScoreP1]);
+        Assert.Equal(word31 + 1, session[31]);
+
+        // Repeat passes and a direct retire do not dispatch it again (8004D958.c:50-52).
+        world.ProcessDeferredUpdates();
+        world.SweepRetired();
+        LiveEntity.Retire(turret, world);
+        scene.AdvanceSoloFrame(FrameTicks, 0, 0, AnalogPad.Digital);
+        Assert.Equal(1, calls.Count(c => c.Arg2 == -1 && c.Script is 1585 or 1578));
+        Assert.Equal(score + 1, session[RpnsVmState.SessionScoreP1]);
+        Assert.Equal(word31 + 1, session[31]);
+    }
+
+    /// <summary>
+    /// The guard of the same dispatch: obj +0x24 bit 0x8000000 skips the retire script
+    /// (8004D958.c:53) while the damage script of the hit still runs.
+    /// </summary>
+    [ConftFact]
+    public void NoRetireScriptFlagOnTheGunWithholdsTheRetireScriptCredit()
+    {
+        var scene = FreshScene(out _);
+        var turret = WaitForUnit(scene, StartTurret);
+        var world = scene.Entities!;
+        var session = scene.PurchasePads!.VmState.GameSession;
+        turret.Flags |= LiveEntity.NoRetireScriptFlag;
+
+        var calls = new List<(int Script, int Arg1, int Arg2)>();
+        var runScript = world.OnScript!;
+        world.OnScript = (entity, script, arg1, arg2) =>
+        {
+            calls.Add((script, arg1, arg2));
+            runScript(entity, script, arg1, arg2);
+        };
+
+        // One lethal message 11 from a player projectile, the delivery the production hit walk
+        // makes once the pair test passes (LevelScene.DeliverShotContact), then the deferred pass.
+        var shot = new ProjectileContact(scene.Actor.Id, (short)(turret.Health + 1), 0, turret.X, turret.Z);
+        turret.HandleMessage(11, world, shot);
+        Assert.True(turret.Health < 0);
+        Assert.Equal(1, calls.Count(c => c.Script == 1585 && c.Arg1 == 1));
+        Assert.Equal(1, scene.PurchasePads.VmState.ScriptVars[15]);                // 80 12 81 25 14 04 81 8F 20
+        int score = session[RpnsVmState.SessionScoreP1];
+        scene.AdvanceSoloFrame(FrameTicks, 0, 0, AnalogPad.Digital);
+        Assert.Equal(0, turret.RuntimeId);
+        Assert.DoesNotContain(calls, c => c.Arg2 == -1 && c.Script is 1585 or 1578);
+        Assert.Equal(score, session[RpnsVmState.SessionScoreP1]);
+    }
+
     private static LevelScene FreshScene(out CsacUnitSpawner spawner)
     {
         var scene = new LevelScene(LevelSceneRetirementTests.FindMission()!) { EnableCsacSpawner = true };
