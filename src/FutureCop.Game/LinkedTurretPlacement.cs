@@ -243,13 +243,14 @@ public sealed record LinkedTurretPlacement(Model BaseModel, Gte.Mat BasePose, Gt
     ///
     /// Shipped-data limitation: decoding every authored record script (RPNS ops 56/57/58, not a
     /// byte grep) across the 15 MIS and 4 DEM mission files finds only opcode 0x2D in this range,
-    /// at four sites - M3B pc 507/792 (tag 55) and M4A1 pc 339/1408 (tag 163, group 32) - and
-    /// every statically resolvable receiver is a type-6 prop. No type-8 record is a receiver of
-    /// 0x29..0x2D, and no C producer writes those kinds directly. This is a statement about the
-    /// authored routes only: a script or C write that retags or retypes a record at runtime, or a
-    /// send whose selector is computed, was not exhaustively excluded. The same dispatcher is
-    /// live for type 6 (ten shipped 0x2D deliveries), so the handler gap is real but is not
-    /// reached by a type-8 gun in the shipped missions.
+    /// at four unique send sites - M3B pc 507/792 (tag 55) and M4A1 pc 339/1408 (tag 163, group 32).
+    /// The tags resolve to five static type-6 matches, and type 6 is the only recipient type that
+    /// runs the prop tick: the M4A1 group 32 also resolves to type-20 Csac record 399, alongside
+    /// the type-6 records 396 and 421. No type-8 record is a receiver of 0x29..0x2D, and no C
+    /// producer writes those kinds directly. This is a statement about the authored routes only:
+    /// no authored type-8 route was found, and a runtime re-tag, re-type or instantiation, or a
+    /// send whose selector is computed, was not exhaustively ruled out. The same dispatcher is
+    /// live for type 6, so the handler gap is real; #77 stays open.
     /// </summary>
     internal void Tick(int dt)
     {
