@@ -27,10 +27,14 @@ public sealed partial class LevelScene
     private EnemyWorld? _armyWorld;
     private readonly Dictionary<int, EnemyEntity> _armyPlayerViews = new();
     private readonly Dictionary<int, EnemyEntity> _skyCaptainPlayerViews = new();
+    private readonly List<string> _armyClassWarnings = new();
     private EnemyEntity? _armySkyCaptainView;
 
     /// <summary>The attack world of the spawned army units, or null before the level is enabled.</summary>
     public EnemyWorld? ArmyAttackWorld => _armyWorld;
+
+    /// <summary>Diagnostics emitted when a player actor id has no matching type-1 mission record.</summary>
+    public IReadOnlyList<string> ArmyClassWarnings => _armyClassWarnings;
 
     /// <summary>
     /// Direct shots the army units requested through func_8005E47C (8005F6E8.c:414). The port has
@@ -129,8 +133,7 @@ public sealed partial class LevelScene
             _armyPlayerViews[id] = view;
             view.Id = id;
             view.Mode16 = 1;    // dispatch type 1 = the player walker/mech
-            int team = id == Actor.Id ? _playerTeam
-                : MissionEntities.Load(_file).FirstOrDefault(r => r.Type == 1 && r.Id == id)?.Team ?? 0;
+            int team = ResolvePlayerTeam(id);
             view.Type18 = unchecked((byte)team);
             view.Team14 = unchecked((ushort)team);
         }
@@ -216,8 +219,7 @@ public sealed partial class LevelScene
         {
             view.Id = id;       // re-attached: valid candidate again
         }
-        int team = id == Actor.Id ? _playerTeam
-            : MissionEntities.Load(_file).FirstOrDefault(r => r.Type == 1 && r.Id == id)?.Team ?? 0;
+        int team = ResolvePlayerTeam(id);
         view.Type18 = unchecked((byte)team);
         view.Team14 = unchecked((ushort)team);
         view.PositionX = target.X;
@@ -226,5 +228,20 @@ public sealed partial class LevelScene
         view.Vec5CX = target.X;
         view.Vec5CY = target.Y;
         view.Vec5CZ = target.Z;
+    }
+
+    private int ResolvePlayerTeam(int id)
+    {
+        if (id == Actor.Id) return _playerTeam;
+        var record = MissionEntities.Load(_file).FirstOrDefault(r => r.Type == 1 && r.Id == id);
+        if (record is not null) return record.Team;
+
+        string warning = $"Missing type-1 actor record for id {id} in {MissionPath}; falling back to class 0.";
+        if (!_armyClassWarnings.Contains(warning))
+        {
+            _armyClassWarnings.Add(warning);
+            System.Diagnostics.Trace.TraceWarning(warning);
+        }
+        return 0;
     }
 }
