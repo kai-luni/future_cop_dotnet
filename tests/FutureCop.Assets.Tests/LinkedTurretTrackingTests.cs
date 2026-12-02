@@ -372,7 +372,9 @@ public class LinkedTurretTrackingTests
     /// slot is still armed with the same key-3 descriptor; the player walker sits inside the
     /// acquisition range, so without the guard the scheduler would acquire it on the first frame
     /// (writing the +0xB8/+0xBC pair, asm 0x80060208/0x80060214) and the turret would steer off the
-    /// authored heading.
+    /// authored heading. The slot assertions are the proof here; the yaw and basis assertions
+    /// alone are vacuous for the tick (no target means the authored heading either way) - the
+    /// tick half is pinned by the seeded-pair test below.
     /// </summary>
     [ConftFact]
     public void LinkedTurretWithGunModelIdZero_SchedulerDoesNotStepAndTurretDoesNotSteer()
@@ -424,6 +426,107 @@ public class LinkedTurretTrackingTests
             Assert.Equal(0, linked.Pitch);
             Assert.Equal(spawnBasis, linked.TurretPose.W);
             Assert.Equal(spawnVertex, linked.ReferenceVertex);
+        }
+    }
+
+    /// <summary>
+    /// Todo 76 regression: the tick half of the +0x28 guard, which the test above leaves vacuous.
+    /// The scheduler half alone cannot make the tick observable: while StepArmyAttack is
+    /// suppressed the +0xB8/+0xBC pair stays clear, gUpdatePropTick.c:232-233 falls back to the
+    /// authored heading, which is already the spawn pose, and the tick changes nothing whether it
+    /// runs or not. The unported spin-mode path (tACT bit 8) is deliberately not used here.
+    ///
+    /// Guard coverage, not acquisition: the steering precondition - a valid target pair at slot
+    /// +0x18/+0x1C - is seeded into the gunless turret's slot from the pair the production
+    /// scheduler wrote for the control unit, the same shipped CONFT record 18 with its gun model.
+    /// Both units then see the same live walker through <see cref="LevelScene.AdvanceSoloFrame"/>:
+    /// the control steers (nonzero yaw and basis change every frame), the gunless turret keeps
+    /// its authored yaw, basis and +0x5C vertex while the seeded pair stays valid. Moving only
+    /// linked.Tick out of the GunModel guard in SpawnedCsacUnit.StepRetailMover fails at the
+    /// gunless basis assertion below.
+    /// </summary>
+    [ConftFact]
+    public void LinkedTurretWithGunModelIdZero_SeededValidTarget_DoesNotSteer_WhileSameRecordWithGunSteers()
+    {
+        var scene = SpawnConftScene(out var spawner, 18);
+        var control = Unit(spawner, 18);
+        var shipped = control.SourceSlot.Record;
+        var controlLinked = Assert.IsType<LinkedTurretPlacement>(control.LinkedTurret);
+        Assert.NotNull(controlLinked.GunModel);
+
+        var resources = shipped.Resources.ToArray();
+        int firstCobj = Array.FindIndex(resources, r => r.Type == "Cobj");
+        Assert.True(firstCobj >= 0);
+        resources[firstCobj] = new ResourceReference("Cobj", 0); // gun model id 0, base stays 21
+        var gunless = Assert.IsType<SpawnedCsacUnit>(
+            spawner.TrySpawn(spawner.Register(shipped with { Id = 0x1F18, Resources = resources })!, 1));
+        var gunlessLinked = Assert.IsType<LinkedTurretPlacement>(gunless.LinkedTurret);
+        Assert.Null(gunlessLinked.GunModel);           // obj +0x28 unresolved
+        Assert.Equal(0x19, gunlessLinked.PropFlags);   // fixed-target steering: a valid pair steers
+        Assert.Equal(11, gunlessLinked.Speed);
+        Assert.Equal(controlLinked.Heading, gunlessLinked.Heading);
+        Assert.Equal(controlLinked.Yaw, gunlessLinked.Yaw);
+
+        int heading = gunlessLinked.Heading;
+        int[] spawnBasis = gunlessLinked.TurretPose.W.ToArray();
+        var spawnVertex = gunlessLinked.ReferenceVertex;
+        var attachment = (gunlessLinked.TurretPose.Tx, gunlessLinked.TurretPose.Ty, gunlessLinked.TurretPose.Tz);
+        int[] controlSpawnBasis = controlLinked.TurretPose.W.ToArray();
+        var controlTarget = SchedulerTimeTarget.Install(control, controlLinked);
+
+        // Autonomous search cannot seed the gunless turret: the control acquires the live
+        // class-1 walker through the production scheduler and steers; the gunless slot never
+        // receives the pair and its yaw and basis stay at the authored pose.
+        var walker = scene.Walker!;
+        bool acquired = false;
+        for (int tick = 0; tick < 100 && !acquired; tick++)
+        {
+            walker.X = control.X + 15000 + (tick % 5) * 1000;
+            walker.Y = control.Y + 2500 + (tick % 5) * 300;
+            walker.Z = control.Z + 5000 - (tick % 5) * 1500;
+            AdvanceOneSoloFrame(scene);
+            acquired = controlTarget.Valid;
+            Assert.Null(gunlessLinked.Slot.Target18);
+            Assert.Equal(heading, gunlessLinked.Yaw);
+            Assert.Equal(spawnBasis, gunlessLinked.TurretPose.W);
+        }
+        Assert.True(acquired, "the control never acquired the in-range walker (800600E8)");
+        Assert.Equal(scene.Actor.Id, controlLinked.TargetId);
+        Assert.NotEqual(heading, controlLinked.Yaw);
+        Assert.NotEqual(controlSpawnBasis, controlLinked.TurretPose.W);
+
+        // Seed the steering precondition: the pair the production scheduler wrote for the
+        // control (asm 0x80060208/0x80060214) goes into the gunless slot, where the guard
+        // keeps the scheduler from ever writing it.
+        gunlessLinked.Slot.Target18 = controlLinked.Slot.Target18;
+        gunlessLinked.Slot.Target18Value = controlLinked.TargetId;
+        Assert.Equal(scene.Actor.Id, gunlessLinked.TargetId);
+        Assert.NotNull(gunlessLinked.Target);
+        Assert.Equal(gunlessLinked.Target.Id, gunlessLinked.TargetId);
+
+        for (int tick = 0; tick < 8; tick++)
+        {
+            walker.X = control.X + 18000 + (tick % 5) * 1000;
+            walker.Y = control.Y + 2900 + (tick % 5) * 300;
+            walker.Z = control.Z + 3500 - (tick % 5) * 1500;
+            int controlYaw = controlLinked.Yaw;
+            int[] controlBasis = controlLinked.TurretPose.W.ToArray();
+            AdvanceOneSoloFrame(scene); // one solo frame: message-6 tick, dt = 8
+
+            // Positive control: the same record with its gun keeps steering towards the walker.
+            Assert.True(controlTarget.Valid, $"tick {tick}: the control lost the walker");
+            Assert.NotEqual(controlYaw, controlLinked.Yaw);
+            Assert.NotEqual(controlBasis, controlLinked.TurretPose.W);
+
+            // The tick half of the guard: a valid pair does not steer the gunless turret.
+            Assert.Equal(spawnBasis, gunlessLinked.TurretPose.W);
+            Assert.Equal(spawnBasis, LevelScene.UnitBasisOf(gunless));
+            Assert.Equal(heading, gunlessLinked.Yaw);
+            Assert.Equal(0, gunlessLinked.Pitch);
+            Assert.Equal(spawnVertex, gunlessLinked.ReferenceVertex);
+            Assert.Equal(attachment, (gunlessLinked.TurretPose.Tx, gunlessLinked.TurretPose.Ty, gunlessLinked.TurretPose.Tz));
+            Assert.NotNull(gunlessLinked.Slot.Target18);
+            Assert.Equal(scene.Actor.Id, gunlessLinked.TargetId);
         }
     }
 
