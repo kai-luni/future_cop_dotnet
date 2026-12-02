@@ -1065,7 +1065,7 @@ public sealed class PurchasePadSystem
         // and applies the contact on message 11. The controller word decoded in
         // gRunSoloSessionFrame.c:136 (split screen: gRunSessionFrame.c:186) is for the map/view
         // toggle, not these gates.
-        // Retail walker-mode gate: both type-95 (80031C74.c:102) and type-14 (8002F8B8.c:122)
+        // Retail walker-mode gate: both type-95 (gTestMapZoneTrigger.c:102) and type-14 (gTestEntityFieldMatch.c:122)
         // reject a type-1 entity whose unkAC->unk40 != 0 when flag bit 0x04 is set. The type half of
         // the C test (other->unk16 == 1) applies to any type-1 entity, not only to the PlayerTarget.
         if (pad.RequiresWalkerMode && target.DispatchType == 1 && target.Busy)
