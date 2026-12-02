@@ -570,8 +570,10 @@ public sealed partial class LevelScene
             }
             if (slot.Record.Type != CaptureObjective.EntityType)
             {
-                // As for the outposts, use model bounds for the 800620D8.c:58-94 pair test.
-                unit.Coord = CoordOf(unit.ModelId, unit.X, unit.Y, unit.Z);
+                // As for the outposts, use model bounds for the 800620D8.c:58-94 pair test; a moving
+                // unit takes the live matrix applied to its 3DBB frame centre (obj+0x5C,
+                // gUpdateHoverEnemy.c:383-384) instead of its world origin.
+                unit.Coord = unit.CollisionCoordOf();
                 return;
             }
             var record = slot.Record;
@@ -2962,38 +2964,11 @@ public sealed partial class LevelScene
     }
 
     /// <summary>
-    /// Fills <paramref name="basis"/> with the rotation of <paramref name="unit"/>: the hover basis
-    /// while the flyer has one, the authored turret basis or fixed yaw of a ground mover,
-    /// otherwise the identity.
+    /// Fills <paramref name="basis"/> with the rotation of <paramref name="unit"/>, the basis the draw
+    /// and the collision centre share. The rule lives on the unit
+    /// (<see cref="SpawnedCsacUnit.FillBasis"/>) because the mover update and the draw both need it.
     /// </summary>
-    private static void FillUnitBasis(SpawnedCsacUnit unit, int[] basis)
-    {
-        if (unit.LinkedTurret is { } linked)
-        {
-            linked.TurretPose.W.CopyTo(basis, 0);
-            return;
-        }
-        if (unit.HoverMover is { } hover && (hover.BasisRows[2][0] | hover.BasisRows[2][1] | hover.BasisRows[2][2]) != 0)
-        {
-            for (int i = 0; i < 3; i++)
-                for (int j = 0; j < 3; j++)
-                    basis[i * 3 + j] = hover.BasisRows[i][j];
-            return;
-        }
-        // gOrientEntityBasis's fixed-yaw branch (func_80037EB4, gOrientEntityBasis.c:75-90) needs the
-        // +0x140 path direction the mover keeps. A unit without an initialized mover has no such
-        // direction, so it keeps the identity placement - testing DirX/DirZ
-        // instead would rotate a unit whose rail-mover initialization failed, because the spawner's
-        // default heading is (0x10000, 0).
-        if (unit.IsMobile)
-        {
-            basis[0] = unit.DirZ; basis[1] = 0; basis[2] = -unit.DirX;
-            basis[3] = 0; basis[4] = 0x10000; basis[5] = 0;
-            basis[6] = unit.DirX; basis[7] = 0; basis[8] = unit.DirZ;
-            return;
-        }
-        IdentityRotation.CopyTo(basis, 0);
-    }
+    private static void FillUnitBasis(SpawnedCsacUnit unit, int[] basis) => unit.FillBasis(basis);
 
     /// <summary>Placement of a model at a world position, relative to the mech origin.</summary>
     private Gte.Mat PlacedMatrix(int x, int y, int z, Gte.Mat view, int[]? basis = null)
