@@ -54,6 +54,13 @@ to repeat it; only the reachability question remains:
 - No fire visual is gated on any of those fields: the muzzle transform
   (`gFireEntityWeapon.c:191`), the projectile spawn (`:414-416`), the secondary column
   (`:431-441`) and the fire sound (`:452`) read only the attack def and the slot.
-- Reachability in shipped data is still open: no PA mission script examined so far queues a
-  `+0xC` opcode in this range, but the search forms and the full opcode stream per mission have to
-  be recorded in the delivering change before anything is called unreachable.
+- Shipped type-8 reachability audit: decoded both operand-stack seeds at authored record, load and
+  timer script entries across 15 MIS and 4 DEM files, tracing RPNS opcodes 56–58 (`func_80069D68`)
+  and checking an overinclusive set of entry offsets separately. The four authored in-range sends
+  are all `0x2D`: M3B PCs 507/792 (tag 55), M4A1 PC 339 (tag 163) and PC 1408 (group 32). Neither
+  mission has a matching type-8 receiver; group 32 resolves to type-6 records 396/421 and type-20
+  record 399. Entries starting mid-instruction are not authored sends.
+- Receiver walks: `0x8004DD08`, `0x8004DD94` and `0x8004DE20` read tag/group/team respectively.
+  Checked spawn writes in `func_8002A5F4`, the capture-objective team write in `func_8002D1A0`, and
+  direct callers of the `func_8004DA84` command producer. `func_8004DB74` retries the same pointer.
+  No shipped type-8 path was found; do not port the handler here for edited missions or type 6.
