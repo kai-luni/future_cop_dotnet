@@ -231,6 +231,15 @@ public sealed record LinkedTurretPlacement(Model BaseModel, Gte.Mat BasePose, Gt
     /// CONFT type-8 records carry gun model id 20, so the guard only fires for records whose
     /// first Cobj is 0 or unresolvable.
     ///
+    /// Both halves are pinned by LinkedTurretTrackingTests through
+    /// <see cref="LevelScene.AdvanceSoloFrame"/>: LinkedTurretWithGunModelIdZero_SchedulerDoesNotStepAndTurretDoesNotSteer
+    /// proves the scheduler half (no acquisition, no slot timeline movement; its yaw and basis
+    /// assertions alone would be vacuous, since a turret without a target keeps the authored
+    /// heading), and LinkedTurretWithGunModelIdZero_SeededValidTarget_DoesNotSteer_WhileSameRecordWithGunSteers
+    /// proves the tick half (a valid target pair seeded into the slot moves neither yaw nor
+    /// basis, while the same record with its gun steers every frame). The seeded test is guard
+    /// coverage only: no test shows a gunless turret acquiring a target through the scene.
+    ///
     /// Still unported: the +0xC command queue opcodes 0x29..0x2D of func_8002CB20
     /// (gDispatchModelVariantCommands.c) - kind/mode at +0xDC/+0xDE (ops 0x29..0x2C) and the
     /// flag bit 0x04 at +0xDF that ends the tick at :174 (op 0x2D) - plus the 0x2E model swap,
