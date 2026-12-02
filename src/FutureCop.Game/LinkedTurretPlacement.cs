@@ -241,16 +241,27 @@ public sealed record LinkedTurretPlacement(Model BaseModel, Gte.Mat BasePose, Gt
     /// flag only jumps from :173 past the steering block - the scheduler step at :172 and the
     /// final animation step still run.
     ///
-    /// Shipped-data limitation: decoding every authored record script (RPNS ops 56/57/58, not a
-    /// byte grep) across the 15 MIS and 4 DEM mission files finds only opcode 0x2D in this range,
-    /// at four unique send sites - M3B pc 507/792 (tag 55) and M4A1 pc 339/1408 (tag 163, group 32).
-    /// The tags resolve to five static type-6 matches, and type 6 is the only recipient type that
-    /// runs the prop tick: the M4A1 group 32 also resolves to type-20 Csac record 399, alongside
-    /// the type-6 records 396 and 421. No type-8 record is a receiver of 0x29..0x2D, and no C
-    /// producer writes those kinds directly. This is a statement about the authored routes only:
-    /// no authored type-8 route was found, and a runtime re-tag, re-type or instantiation, or a
-    /// send whose selector is computed, was not exhaustively ruled out. The same dispatcher is
-    /// live for type 6, so the handler gap is real; #77 stays open.
+    /// Shipped-data reachability of 0x29..0x2D for a type-8 gun: none found. The search decoded
+    /// (RPNS ops 56/57/58 per func_80069D68.c:379-391, not a byte grep) every script entry of the
+    /// 15 MIS and 4 DEM mission files with both operand-stack seeds: the 1248 record script words
+    /// (header +0x24/+0x28/+0x2C, the obj+0x94/+0x98/+0x9C pointers that every func_80069D68
+    /// caller reads), the header load scripts (+0x38 inline and +0x30 relative, func_80028BCC) and
+    /// the Cfun tEXT timer scripts (func_80049564). No decoded send has a computed kind, and the
+    /// only opcode in range is 0x2D, at four send sites: M3B pc 507/792 (tag 55) and M4A1 pc
+    /// 339/1408 (tag 163, group 32). Retail picks the receivers at send time from the unit list -
+    /// tag u16 obj+0x14 (func_8004DC64, asm 0x8004DD08), group u8 obj+0x17 (func_8004DD68, asm
+    /// 0x8004DD94), team u8 obj+0x18 (func_8004DDF4, asm 0x8004DE20) - and the only runtime
+    /// writers of those bytes are func_8002A5F4 (gInitEntityBase.c:119-122, copied from the tACT
+    /// record at spawn, so streamed and Csac-spawned units carry their own record's id/group) and
+    /// func_8002D1A0 (the team of a type-0x24 capture objective and its +0x104 child). In M3B and
+    /// M4A1 tag 55 and tag 163 resolve to type-6 records and group 32 to the type-6 records
+    /// 396/421 and the type-20 Csac record 399; no type-8 record in those two files has id 55 or
+    /// 163 or group 32. The retry path (func_8004D9EC queue, gStepPendingMessages.c func_8004DB74)
+    /// re-sends to the same entity pointer and never re-targets, and the C producers of the +0xC slots are only the
+    /// three script sends plus that retry (asm: func_8004DA84 is called from func_80069D68,
+    /// func_8004DC64, func_8004DD68, func_8004DDF4 and func_8004DB74 only). So the handler gap is
+    /// not reached by a shipped type-8 gun; an edited mission can still reach it, and the same
+    /// dispatcher is live for type 6, so the gap is real; #77 stays open.
     /// </summary>
     internal void Tick(int dt)
     {
