@@ -232,11 +232,24 @@ public sealed record LinkedTurretPlacement(Model BaseModel, Gte.Mat BasePose, Gt
     /// first Cobj is 0 or unresolvable.
     ///
     /// Still unported: the +0xC command queue opcodes 0x29..0x2D of func_8002CB20
-    /// (gDispatchModelVariantCommands.c) - kind/mode at +0xDC/+0xDE (ops 0x29..0x2C) and the
-    /// flag bit 0x04 at +0xDF that ends the tick at :174 (op 0x2D) - plus the 0x2E model swap,
-    /// which applies only when unk16 == 0x1E and so never to a type-8 gun. The port has no
-    /// gDispatchModelVariantCommands path at all: the only +0xC queue consumer is
-    /// EnemyAttackScheduler.ApplyCommands (8005FFB8.c), which handles opcodes 0x1E..0x26.
+    /// (gDispatchModelVariantCommands.c:72-85) - kind/mode at +0xDC/+0xDE (ops 0x29..0x2C) and
+    /// the flag bit 0x04 at +0xDF (op 0x2D) - plus the 0x2E model swap, which applies only when
+    /// unk16 == 0x1E and so never to a type-8 gun. The port has no gDispatchModelVariantCommands
+    /// path at all: the only +0xC queue consumer is EnemyAttackScheduler.ApplyCommands
+    /// (8005FFB8.c), which handles opcodes 0x1E..0x26. Bit 0x04 does not end the tick: retail
+    /// runs the shared queue at gUpdatePropTick.c:170 before the model guard at :171, and the
+    /// flag only jumps from :173 past the steering block - the scheduler step at :172 and the
+    /// final animation step still run.
+    ///
+    /// Shipped-data limitation: decoding every authored record script (RPNS ops 56/57/58, not a
+    /// byte grep) across the 15 MIS and 4 DEM mission files finds only opcode 0x2D in this range,
+    /// at four sites - M3B pc 507/792 (tag 55) and M4A1 pc 339/1408 (tag 163, group 32) - and
+    /// every statically resolvable receiver is a type-6 prop. No type-8 record is a receiver of
+    /// 0x29..0x2D, and no C producer writes those kinds directly. This is a statement about the
+    /// authored routes only: a script or C write that retags or retypes a record at runtime, or a
+    /// send whose selector is computed, was not exhaustively excluded. The same dispatcher is
+    /// live for type 6 (ten shipped 0x2D deliveries), so the handler gap is real but is not
+    /// reached by a type-8 gun in the shipped missions.
     /// </summary>
     internal void Tick(int dt)
     {
