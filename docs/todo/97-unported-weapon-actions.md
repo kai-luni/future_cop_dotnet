@@ -46,3 +46,9 @@ loadout containing them is dead weight the player cannot distinguish from a miss
 - Kind-15 spawn, gravity, bounce and retirement blast are wired; the proximity
   trigger in `gStepProjectileMotion.c:166-208` and exact kind-15 entity-pair handling
   still need parity tests and implementation. These actions are not inert in PA.
+- Run of 2026-12-03: an independent expert confirmed the dispatch-level handling above
+  (all five actions consume ammo, queue the sound and take their branch) and confirmed
+  that none of them is inert. It refused to call the todo closed because the residual
+  parity gaps named above are real. Nothing was committed; the remaining work is the
+  dome lobe/mesh/contact loop, the `0x0F` cell event object, the `0x11` part callback
+  object, and the kind-15 proximity trigger.
