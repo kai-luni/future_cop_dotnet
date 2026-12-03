@@ -1,9 +1,15 @@
 ## Problem
 
 The port has no consumer for the `+0xC` command opcodes `0x29..0x2D` that retail's
-`func_8002CB20` (`gDispatchModelVariantCommands.c`) applies to a type-8 prop. A shipped or edited
-scene that writes those opcodes therefore changes nothing in the port, while retail changes the
-prop's kind/mode and can end the prop tick early.
+`func_8002CB20` (`gDispatchModelVariantCommands.c`) applies in the linked-prop tick. A shipped or
+edited scene that writes those opcodes therefore changes nothing in the port, while retail changes
+the prop's kind/mode and can end the prop tick early.
+
+**Correction (2026-12-03):** the earlier wording said "a type-8 prop". That is wrong.
+`gGetEntityHandlerForType.c:64-68` routes types **6, 8, 30, 33 and 36** to
+`gHandleLinkedPropEntity` (`func_8002D664`), whose message-6 tail calls `gUpdatePropTick`
+(`func_8002CC30`) and therefore `gDispatchModelVariantCommands`. The port only ever gives the
+opcodes to the type-8 gun, so the reachability question covers all five types, not one.
 
 ## Evidence
 
@@ -64,3 +70,49 @@ to repeat it; only the reachability question remains:
   Checked spawn writes in `func_8002A5F4`, the capture-objective team write in `func_8002D1A0`, and
   direct callers of the `func_8004DA84` command producer. `func_8004DB74` retries the same pointer.
   No shipped type-8 path was found; do not port the handler here for edited missions or type 6.
+
+## Open
+
+### Retail semantics, read from the asm on 2026-12-03
+
+`asm/us/main.s:34364-34428` (`func_8002CB20`, `nonmatching` at 0x110 bytes) decodes as:
+
+- Loop over the four `{u8 op, u8 arg}` slots at `+0xC` (`lbu 0xC($s1)`, stride 2), ending on `op == 0`.
+- `0x29..0x2C` -> `.L8002CB80`: `sb (op - 0x28), 0xDE($s0)` and `sh arg, 0xDC($s0)`, i.e. variant
+  1..4 at `+0xDE` and `arg` as a signed halfword at `+0xDC`. Then `func_8002A5B4` removes the slot
+  **without advancing the loop index** (`a1 = $s2`), so the next entry shifts into the same slot.
+- `0x2D` -> `.L8002CB8C`: `arg != 0` clears bit 2 (`andi 0xFB`) from `+0xDF`; `arg == 0` sets it
+  (`ori 0x4`).
+- `0x2E` -> `.L8002CBBC`: only if `+0x16 == 0x1E` and `arg < 4`, calls
+  `func_80013AF0(obj + 0x28, obj->unk108[arg], obj->flags)`.
+- Any other opcode falls through `.L8002CBF0`/`.L8002CBF4`, advances the slot and `i++`.
+
+Order inside the tick is confirmed: `gUpdatePropTick.c:170` calls the dispatcher **before** the
+`if (!self->model) return 0;` guard at `:171` (`asm 0x8002CC58` vs `0x8002CC60-68`), and the
+`+0xDF & 4` test at `:173` is what can end the tick early.
+
+Init: `gInitObjectFromDef.c:357-405` never sets bit `0x04`; it copies `0x10`, `0x08`, `0x01`,
+`0x02`, `0x20`, `0x40` from `st->unk40`, and seeds `+0xDE`/`+0xDC` from `st->unk35`/`st->unk36`.
+
+### Shipped-data reachability
+
+Across all 19 shipped `.MIS`/`.DEM` files there are exactly four authored in-range sends, all of
+them `0x2D`, and none of them targets a type-8 record:
+`CW/M3B.MIS` PCs 507 and 792 (tag 55 -> type 6), `CW/M4A1.MIS` PC 339 (tag 163 -> type 6), and
+`CW/M4A1.MIS` PC 1408 (group 32 -> `hid=396 type=6`, `hid=399 type=20`, `hid=421 type=6`).
+So the opcodes are shipped-reachable on **type 6**, which is one of the five types that reach
+`gUpdatePropTick`. The todo's original "type 8" framing hid this.
+
+### Open questions for whoever implements this
+
+- The port has `PropFlags` (`LinkedTurretPlacement.cs:59`) with readers at `:277`, `:281`, `:289`,
+  `:318` for bits `1`, `0x10`, `8`, `0x40` — **no reader for bit `0x04`**, and no `+0xDC`/`+0xDE`
+  equivalent (no variant/kind/mode field on the placement). Writing the opcodes without adding
+  those readers would be a write nobody reads, which the acceptance explicitly forbids.
+- What `+0xDC`/`+0xDE` actually drives downstream is still **Unknown** in the C itself
+  (`gDispatchModelVariantCommands.c` says so under `@par Unknown`). Only one reader is attested:
+  `asm 0x8002E85C` (`lbu 0xDC($s1)`) in a different cluster. That reader must be identified before
+  a ported field can be called parity rather than a guess.
+- Type 6 is a `gHandleLinkedPropEntity` type in retail, and the port models type 8 as
+  `LinkedTurretPlacement`. Whether the port has a type-6 equivalent with a `+0xC` queue at all is
+  unchecked and decides whether this todo needs the handler everywhere or only on one type.
