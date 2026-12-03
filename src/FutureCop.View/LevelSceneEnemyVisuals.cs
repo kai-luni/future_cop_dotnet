@@ -196,7 +196,11 @@ public sealed partial class LevelScene
             var (mx, my, mz) = MechWorld;
             int x = (effect.X - mx) >> 4, y = (effect.Y - my) >> 4, z = (effect.Z - mz) >> 4;
             int reach = 0x1FFFF + (effect.Size << 4);
-            var local = new Gte.Mat(effect.Rotation?.W ?? IdentityRotation, x << 4, y << 4, z << 4);
+            // gDrawShadedModel.c:305-320: the node basis turns the patch only with mesh flag 8;
+            // the other meshes take the camera rotation alone.
+            int[] basis = effect.Mesh is { } m && (m.Flags & 8) != 0 && effect.Rotation is { } rotation
+                ? rotation.W : IdentityRotation;
+            var local = new Gte.Mat(basis, x << 4, y << 4, z << 4);
             if (reach < 0 || (long)x * x + (long)y * y + (long)z * z > (long)(reach >> 4) * (reach >> 4))
                 continue;
             var matrix = Gte.Load(ScriptRender.Compose(local, view));
@@ -251,34 +255,137 @@ public sealed partial class LevelScene
         outer, (uint)d.Xy, 0x100,
     };
 
+    /// <summary>
+    /// gDrawShadedModel (func_8006CB58) for one dome-patch mesh. gScaleVertexStream (func_8006CAAC)
+    /// scales the patch into <c>gTableBuffer</c> once per mirrored corner point (mesh flag 4 drops
+    /// the far z half, flag 2 the lower hemisphere), the whole stream is projected in one batch, and
+    /// every face of every copy whose vertices are all on screen (clip byte 0xC0) becomes one gouraud
+    /// packet on the grey additive page keyed by the face's minimum depth. The colour steps from the
+    /// record's base RGB toward its target every <see cref="DomePatchMesh.Height"/> faces in
+    /// <see cref="DomePatchMesh.MeshWidth"/> steps; vertices 0 and 2 carry the previous step, 1 and 3
+    /// the new one. Mesh flag 1 starts the countdown at height * width, so the leading faces are
+    /// skipped exactly as in the original.
+    /// </summary>
     private int QueueDomePatch(DomeMuzzleEffect effect, DomePatchMesh mesh, Gte.Loaded matrix,
         ref int drawOrder)
     {
-        var verts = new Vertex[mesh.VertexCount];
-        for (int i = 0; i < verts.Length; i++)
+        // gDrawShadedModel.c:138-245: the corner points, +-size with the x/z swap selectors.
+        int size = effect.Size, neg = -size;
+        var corners = new (short X, short Y, short Z, byte A, byte B)[16];
+        corners[0] = ((short)size, (short)size, (short)size, 0, 2);
+        corners[1] = ((short)size, (short)size, (short)size, 2, 0);
+        corners[2] = ((short)neg, (short)size, (short)size, 0, 2);
+        corners[3] = ((short)neg, (short)size, (short)size, 2, 0);
+        int n = 4;
+        if ((mesh.Flags & 4) == 0)
         {
-            var v = mesh.Vertices[i];
-            int size = effect.Size;
-            verts[i] = new Vertex((short)((v.X * size) >> 12), (short)((v.Y * size) >> 12),
-                (short)((v.Z * size) >> 12));
+            n = 8;
+            corners[4] = ((short)size, (short)size, (short)neg, 0, 2);
+            corners[5] = ((short)neg, (short)size, (short)neg, 0, 2);
+            corners[6] = ((short)size, (short)size, (short)neg, 2, 0);
+            corners[7] = ((short)neg, (short)size, (short)neg, 2, 0);
+        }
+        if ((mesh.Flags & 2) == 0)
+        {
+            corners[n] = ((short)size, (short)neg, (short)size, 0, 2);
+            corners[n + 1] = ((short)size, (short)neg, (short)size, 2, 0);
+            corners[n + 2] = ((short)neg, (short)neg, (short)size, 0, 2);
+            corners[n + 3] = ((short)neg, (short)neg, (short)size, 2, 0);
+            n += 4;
+            if ((mesh.Flags & 4) == 0)
+            {
+                corners[12] = ((short)size, (short)neg, (short)neg, 0, 2);
+                corners[13] = ((short)neg, (short)neg, (short)neg, 0, 2);
+                corners[14] = ((short)size, (short)neg, (short)neg, 2, 0);
+                corners[15] = ((short)neg, (short)neg, (short)neg, 2, 0);
+                n += 4;
+            }
+        }
+
+        // gScaleVertexStream.c:61-63: x' = corner.x * vertex[corner.a] >> 12, y' = corner.y * y >> 12,
+        // z' = corner.z * vertex[corner.b] >> 12, the table being the mesh's own 4-s16 vertex stride.
+        int stride = mesh.VertexCount;
+        var verts = new Vertex[stride * n];
+        for (int k = 0; k < n; k++)
+        {
+            var corner = corners[k];
+            for (int j = 0; j < stride; j++)
+            {
+                var v = mesh.Vertices[j];
+                verts[k * stride + j] = new Vertex(
+                    (short)((corner.X * (corner.A == 0 ? v.X : v.Z)) >> 12),
+                    (short)((corner.Y * v.Y) >> 12),
+                    (short)((corner.Z * (corner.B == 0 ? v.X : v.Z)) >> 12));
+            }
         }
         var projected = ModelRender.Project(matrix, verts, Focal, Ofx, Ofy, 1);
-        int prims = 0;
-        foreach (var face in mesh.Faces)
+
+        // gDrawShadedModel.c:246-282: the per-step delta toward the target colour, by mesh width.
+        int div = mesh.MeshWidth, cnt = mesh.Height;
+        int Step(int from, int to) => div switch
         {
-            var a = projected[face.I0];
-            var b = projected[face.I1];
-            var c = projected[face.I2];
-            var d = face.Count == 4 ? projected[face.I3] : c;
-            if (((a.Clip | b.Clip | c.Clip | d.Clip) & 1) != 0) continue;
-            uint[] packet = face.Count == 4
-                ? AdditiveQuad(a, b, d, c, effect.InnerColour, effect.OuterColour)
-                : new uint[] { 0, 0x36000000u | effect.InnerColour, (uint)a.Xy, 0,
-                    effect.OuterColour, (uint)b.Xy, ((uint)GreyAdditivePage << 16) | 0x101,
-                    effect.OuterColour, (uint)c.Xy, 1 };
-            int depth = Math.Min(Math.Min(a.Z, b.Z), Math.Min(c.Z, d.Z)) - 0x100;
-            _drawQueue.Add(new DrawItem { Key = depth, Order = drawOrder++, Packet = packet });
-            prims++;
+            8 => (to - from) << 1,
+            2 => (to - from) << 3,
+            4 => (to - from) << 2,
+            _ => ((to - from) << 4) / div,
+        };
+        int b0 = (int)(effect.InnerColour & 0xFF), b1 = (int)((effect.InnerColour >> 8) & 0xFF), b2 = (int)((effect.InnerColour >> 16) & 0xFF);
+        int d0 = (ushort)Step(b0, (int)(effect.OuterColour & 0xFF));
+        int d1 = (ushort)Step(b1, (int)((effect.OuterColour >> 8) & 0xFF));
+        int d2 = (ushort)Step(b2, (int)((effect.OuterColour >> 16) & 0xFF));
+        int cur0 = b0 << 4, cur1 = b1 << 4, cur2 = b2 << 4;
+        uint colour = effect.InnerColour, hi = 0, lo = 0;
+        int countdown = (mesh.Flags & 1) != 0 ? cnt * div : 0;
+        bool flagged = false;
+
+        int prims = 0;
+        for (int i = 0; i < mesh.FaceCount; i++)
+        {
+            // gDrawShadedModel.c:325-360: the step fires when the low byte of the countdown goes
+            // negative; cur accumulates the u16 deltas, the packet takes cur >> 4 per channel.
+            int rest = countdown - 1;
+            countdown = rest;
+            if ((sbyte)rest < 0)
+            {
+                flagged = true;
+                hi = colour;
+                cur0 = (ushort)(cur0 + d0);
+                cur1 = (ushort)(cur1 + d1);
+                cur2 = (ushort)(cur2 + d2);
+                colour = (uint)(byte)((uint)cur0 >> 4) | (uint)(byte)((uint)cur1 >> 4) << 8
+                    | (uint)(byte)((uint)cur2 >> 4) << 16;
+                lo = colour;
+                countdown = cnt - 1;
+            }
+            if (!flagged) continue;
+            var face = mesh.Faces[i];
+            for (int j = 0; j < n; j++)
+            {
+                int o = j * stride;
+                var a = projected[o + face.I0];
+                var b = projected[o + face.I1];
+                var c = projected[o + face.I2];
+                var d = face.Count == 4 ? projected[o + face.I3] : c;
+                int union = a.Clip | b.Clip | c.Clip | (face.Count == 4 ? d.Clip : 0);
+                if ((union & 1) != 0 || union != 0xC0) continue;
+                int depth = (Math.Min(Math.Min(a.Z, b.Z), Math.Min(c.Z, d.Z)) - 0x100) & 0xFFFFFF;
+                // Vertices 0 and 2 take the previous step, 1 and 3 the new one; the quad submits
+                // (0, 1, 3, 2) as the GPU order of gDrawShadedModel.c:395-433.
+                uint[] packet;
+                if (face.Count == 4)
+                {
+                    packet = AdditiveQuad(a, b, d, c, hi, lo);
+                    packet[7] = packet[1]; // C stores the same colour/opcode word at both inner vertices.
+                }
+                else
+                {
+                    packet = new uint[] { 0, 0x36000000u | hi, (uint)a.Xy, 0,
+                        lo, (uint)b.Xy, ((uint)GreyAdditivePage << 16) | 0x101,
+                        lo, (uint)c.Xy, 1 };
+                }
+                _drawQueue.Add(new DrawItem { Key = depth, Order = drawOrder++, Packet = packet });
+                prims++;
+            }
         }
         return prims;
     }
