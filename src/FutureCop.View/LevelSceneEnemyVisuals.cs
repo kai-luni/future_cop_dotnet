@@ -196,7 +196,7 @@ public sealed partial class LevelScene
             var (mx, my, mz) = MechWorld;
             int x = (effect.X - mx) >> 4, y = (effect.Y - my) >> 4, z = (effect.Z - mz) >> 4;
             int reach = 0x1FFFF + (effect.Size << 4);
-            // gDrawShadedModel.c:305-320: the node basis turns the patch only with mesh flag 8;
+            // gDrawShadedModel.c:286-300: the node basis turns the patch only with mesh flag 8;
             // the other meshes take the camera rotation alone.
             int[] basis = effect.Mesh is { } m && (m.Flags & 8) != 0 && effect.Rotation is { } rotation
                 ? rotation.W : IdentityRotation;

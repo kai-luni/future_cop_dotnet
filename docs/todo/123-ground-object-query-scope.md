@@ -32,13 +32,16 @@ an object would fall through to the terrain height instead of standing on its bo
   6/8/30/33/36 through `gHandleLinkedPropEntity` message 2, `gGetEntityHandlerForType.c:64-69`);
   rail mover `gInitRailMoverEntity.c:124-126` gated on `self->flags & 0x4000` (type 5);
   mover object `gInitMoverObject.c:195` gated on `obj->flags & 4` (type 25); elevator
-  `gInitElevator.c:120` / `gStepElevator.c:87` (already ported).
+  `gInitElevator.c:120` (already ported). `gStepElevator.c` only declares the symbol (`:87`), it
+  never calls it.
 - **No shipped mission reaches those four registrations.** Parsing all five retail mission archives
   (`PA/{CONFT,HK,JOKE,OVMP,SLIM}.MIS`) with the same SHOC/SHDR + tACT walk that
   `MissionEntities.Parse` uses: type 12 appears 0 times, type 25 appears 0 times, type 5 appears 51
-  times with `flags = 0x82148` (no `0x4000` in any of them), and the 64 kinds 6/8/30/33/36 records in
-  CONFT all carry `unk40 = 0x7` (no `0x10`). Only type 10 exists (CONFT ids 15/24/37/39, JOKE and
-  SLIM ids 249/262, `flags = 0x38298`), which is the elevator path that already works.
+  times with flags `0x82148` (40: CONFT, JOKE, OVMP, SLIM), `0x2148` (10: HK) and `0x2009d` (1: HK)
+  — none of the 51 carries `0x4000` — and the 64 kinds 6/8/30/33/36 records in CONFT all carry
+  `unk40 = 0x7` (no `0x10`; the other four missions match). Only type 10 exists (CONFT ids
+  15/24/37/39, JOKE and SLIM ids 249/262, `flags = 0x38298`), which is the elevator path that
+  already works.
 - Port, done and reviewed: `GroundObjectEntry` implements the flag gate, the strict radius test, the
   strided box walk with the first-box skip, first hit wins, the rounded height, and the inverse view
   matrix; `GroundObjectQueryTests` pins it with a rotated pose and a rotated-plus-translated pose
