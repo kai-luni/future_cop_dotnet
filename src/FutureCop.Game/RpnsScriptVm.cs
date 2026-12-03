@@ -163,10 +163,24 @@ public sealed class RpnsVmState
     /// </summary>
     public Action<int, int, int>? OnCommandByTeam { get; set; }
 
-    /// <summary>Invoked by op 12 (<c>gAppendScriptEvent</c>, <c>func_800298EC</c>, <c>80069D68.c:317-319</c>): (eventId).</summary>
+    /// <summary>
+    /// Script event ring <c>D_800A0BC0</c> written by op 12 (<c>gAppendScriptEvent</c>,
+    /// <c>func_800298EC</c>) and op 13 (<c>gQueueScriptEvent</c>, <c>func_80029974</c>). The default
+    /// instance keeps both retail gates closed (screen state 0, voice volume 0) until a host
+    /// injects live probes.
+    /// </summary>
+    public ScriptEventRing EventRing { get; set; } = new(() => 0u, () => 0);
+
+    /// <summary>
+    /// Observer invoked by op 12 after the ring producer (<c>gAppendScriptEvent</c>,
+    /// <c>func_800298EC</c>, <c>80069D68.c:317-319</c>): (eventId).
+    /// </summary>
     public Action<int>? OnAppendEvent { get; set; }
 
-    /// <summary>Invoked by op 13 (<c>gQueueScriptEvent</c>, <c>func_80029974</c>, <c>80069D68.c:314-316</c>): (eventId).</summary>
+    /// <summary>
+    /// Observer invoked by op 13 after the ring producer (<c>gQueueScriptEvent</c>,
+    /// <c>func_80029974</c>, <c>80069D68.c:314-316</c>): (eventId).
+    /// </summary>
     public Action<int>? OnQueueEvent { get; set; }
 
     /// <summary>Invoked by op 30 (<c>80069D68.c:234-236</c>): (slot, value).</summary>
@@ -306,8 +320,14 @@ public static class RpnsScriptVm
                     break;
 
                 // Engine events (80069D68.c:314-319)
-                case 12: state.OnAppendEvent?.Invoke(a); break; // gAppendScriptEvent (func_800298EC)
-                case 13: state.OnQueueEvent?.Invoke(a); break;  // gQueueScriptEvent (func_80029974)
+                case 12:
+                    state.EventRing.Append(a); // gAppendScriptEvent (func_800298EC) -> D_800A0BC0
+                    state.OnAppendEvent?.Invoke(a);
+                    break;
+                case 13:
+                    state.EventRing.Queue(a); // gQueueScriptEvent (func_80029974) -> D_800A0BC0
+                    state.OnQueueEvent?.Invoke(a);
+                    break;
 
                 // Variable loads (80069D68.c:219-230)
                 case 16: a = state.GameSession[a]; push = true; break;

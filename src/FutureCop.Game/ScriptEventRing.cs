@@ -1,0 +1,131 @@
+namespace FutureCop.Game;
+
+/// <summary>
+/// Ports the retail eight-slot script event ring <c>D_800A0BC0</c> (length at <c>+0</c>, head at
+/// <c>+2</c>, eight <c>{s16 value, u8 state, u8[5]}</c> slots) and its two producers:
+/// <c>gAppendScriptEvent</c> (<c>func_800298EC</c>, <c>gAppendScriptEvent.c:50</c>) and
+/// <c>gQueueScriptEvent</c> (<c>func_80029974</c>, <c>gQueueScriptEvent.c:58</c>). Both producers
+/// gate on the screen state word <c>D_8009FA00</c> (unsigned, below 5) and on the voice volume
+/// probe <c>func_800452C8</c> (nonzero); both are injected as delegates. The audio-side consumer
+/// (<c>gServiceStreamRequestQueue</c>) is not part of this port.
+/// </summary>
+public sealed class ScriptEventRing
+{
+    /// <summary>Number of slots in the ring.</summary>
+    public const int Capacity = 8;
+
+    private readonly short[] _values = new short[Capacity];
+    private readonly byte[] _states = new byte[Capacity];
+
+    private readonly Func<uint> _screenState;
+    private readonly Func<int> _voiceVolume;
+
+    /// <param name="screenState">
+    /// Screen state word <c>D_8009FA00</c>; both producers require it to be below 5 (unsigned).
+    /// </param>
+    /// <param name="voiceVolume">
+    /// Voice volume probe <c>func_800452C8</c>; both producers require a nonzero result.
+    /// </param>
+    public ScriptEventRing(Func<uint> screenState, Func<int> voiceVolume)
+    {
+        ArgumentNullException.ThrowIfNull(screenState);
+        ArgumentNullException.ThrowIfNull(voiceVolume);
+        _screenState = screenState;
+        _voiceVolume = voiceVolume;
+    }
+
+    /// <summary>
+    /// Pending event count at <c>D_800A0BC0 + 0</c>. Settable so a host can seed the ring the way
+    /// the C harnesses seed the global (<c>leaf_ui_r4_harness.c:383</c>).
+    /// </summary>
+    public int Count { get; set; }
+
+    /// <summary>Head index at <c>D_800A0BC0 + 2</c>; moved backwards by <see cref="Queue"/>.</summary>
+    public int Head { get; set; }
+
+    /// <summary>
+    /// Pad status flag byte <c>D_8009F6B8</c> (<c>gBitFieldState</c>): bit <c>0x40</c> latches,
+    /// any other bit of <c>0x70</c> stops the portrait stream, see <see cref="Queue"/>.
+    /// </summary>
+    public byte Flags { get; set; }
+
+    /// <summary>Latch byte <c>D_8009F6C0</c> (<c>gLatchFlag</c>); set to 1 by the <c>0x40</c> path.</summary>
+    public byte Latch { get; set; }
+
+    /// <summary>
+    /// Portrait/voice stop <c>gStopPortraitStreamAndVoice</c> (<c>func_80029DD8</c>), called by
+    /// <see cref="Queue"/> before the insert when <c>Flags &amp; 0x70</c> has no <c>0x40</c> bit.
+    /// </summary>
+    public Action? StopPortraitStreamAndVoice { get; set; }
+
+    /// <summary>Value word (<c>s16</c>) of slot <paramref name="index"/>.</summary>
+    public short GetValue(int index) => _values[index];
+
+    /// <summary>State byte (<c>u8</c>) of slot <paramref name="index"/>; 0 on a fresh entry.</summary>
+    public byte GetState(int index) => _states[index];
+
+    /// <summary>
+    /// Test seam standing in for the C harnesses writing the <c>D_800A0BC0</c> global directly
+    /// (<c>leaf_ui_r4_harness.c:383-386</c>); production code never calls it.
+    /// </summary>
+    internal void SeedSlot(int index, short value, byte state)
+    {
+        _values[index] = value;
+        _states[index] = state;
+    }
+
+    /// <summary>
+    /// <c>gAppendScriptEvent</c> (<c>func_800298EC</c>, <c>gAppendScriptEvent.c:50</c>): appends
+    /// <paramref name="value"/> at slot <c>(Head + Count) &amp; 7</c> with a cleared state byte and
+    /// grows the count, when the screen state is below 5, the voice volume is nonzero and fewer
+    /// than 8 events are pending. A full ring drops the value silently.
+    /// </summary>
+    public void Append(int value)
+    {
+        if (_screenState() >= 5)
+            return;
+        if (_voiceVolume() == 0)
+            return;
+        int pending = Count;
+        if (pending >= Capacity)
+            return;
+        int slot = (Head + pending) & 7;
+        _values[slot] = (short)value;
+        _states[slot] = 0;
+        Count++;
+    }
+
+    /// <summary>
+    /// <c>gQueueScriptEvent</c> (<c>func_80029974</c>, <c>gQueueScriptEvent.c:58</c>): same two
+    /// guards as <see cref="Append"/>, then either a direct <see cref="Append"/> when the ring is
+    /// empty (<c>Count &lt;= 0</c>) and <c>Flags &amp; 0x70 == 0</c>, or the latch path when
+    /// <c>Flags &amp; 0x40</c> is set (<see cref="Latch"/> = 1), otherwise a stop call before the
+    /// insert. The insert writes slot <c>Head - 1</c> (wrapping to 7), moves the head and caps the
+    /// count at 8.
+    /// </summary>
+    public void Queue(int value)
+    {
+        if (_screenState() >= 5 || _voiceVolume() == 0)
+            return;
+
+        if (Count <= 0 && (Flags & 0x70) == 0)
+        {
+            Append(value);
+            return;
+        }
+
+        if ((Flags & 0x40) != 0)
+            Latch = 1;
+        else
+            StopPortraitStreamAndVoice?.Invoke();
+
+        int index = Head - 1;
+        if (index < 0)
+            index = 7;
+        _values[index] = (short)value;
+        _states[index] = 0;
+        Head = index;
+        if (Count < Capacity)
+            Count++;
+    }
+}
