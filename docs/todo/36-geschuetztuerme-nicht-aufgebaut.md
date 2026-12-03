@@ -38,7 +38,10 @@ Compare the initial state and the build/rebuild logic of the turrets in the port
 - After a lethal hit the original synchronizes health to the linked base, so the deferred pass
   retires both. This path does not explain the grey objects reported at game start. Their map,
   positions, and matching original frame are still needed; do not infer a persistent base.
-- In a sampled solo CONFT frame (PCSX-ReARMed frame 8623), the original's 14 standing gun/base
-  positions match port records 18–22, 25–31, 36 and 38. Two more port records at `(605680, 761904)`
-  and `(605680, 721456)` (14 and 23) have no gun node in that sample. This is not a comparison
-  at matched simulation ticks and by itself does not establish a spawn bug or a missing grey state.
+- A replay from the original CONFT loadout shows 16 standing guns at the first sampled live tick
+  (8371), matching records 14, 18–23, 25–31, 36 and 38 in the port's first scene frame with guns.
+  The original frame 8623 also contains all 16; the earlier count of 14 omitted retail gun IDs 81
+  and 83 at `(605680, 761904)` and `(605680, 721456)` respectively (records 14 and 23).
+- The two inspected objects near spawn are Type `0x24` outposts and their linked parts, not Type 8
+  turrets. Their positions do not identify the grey objects from the playtest. Rebuild timing is
+  currently evidenced by the C lifecycle comparison and the port test, not by an emulator replay.
