@@ -271,6 +271,8 @@ public sealed partial class LevelScene
         // level's: without them a live beam would only be drawn and never clipped or delivered.
         Weapons!.CycleTarget = () => AcquirePlayerLock(automatic: false);
         Weapons!.LockedTarget = ReadPlayerLockPoint;
+        Weapons!.LockedEntity = () =>
+            _playerAim.Target is { } locked && LockIdentity(locked) > 0 ? locked : null;
         Weapons!.BeamGroundMap = Map;
         Weapons!.BeamHitWorld = _entities;
         // cb.unk00 = self->unk14: the scene passes the player actor id ORed with 0x8000, the same

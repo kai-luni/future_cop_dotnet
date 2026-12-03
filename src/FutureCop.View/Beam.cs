@@ -46,6 +46,47 @@ public sealed class Beam
         _rawEnd = End;
     }
 
+    /// <summary>
+    /// A beam with a locked target object (func_8006B23C:270-337, <c>c = b-&gt;unk6C</c> non-zero): the
+    /// far end is the aim point the caller derived from <c>c-&gt;vec</c> rather than the owner axis.
+    /// </summary>
+    /// <param name="definition">The firing half of the weapon record.</param>
+    /// <param name="x">Muzzle x (<c>v58</c>).</param>
+    /// <param name="y">Muzzle y.</param>
+    /// <param name="z">Muzzle z.</param>
+    /// <param name="end">The unclipped far end <c>v38</c>.</param>
+    /// <param name="armSide">The s7 muzzle side.</param>
+    /// <param name="lockedTarget">The locked target <c>c</c> the callback of :366-385 is sent to.</param>
+    /// <param name="scattered">True when the far end came from the random offset of :295-336, which
+    /// sets <c>fp = 1</c> (:294); false for the 0x0C branch of :282-285, which leaves fp clear.</param>
+    public Beam(ShotDefinition definition, int x, int y, int z, (int X, int Y, int Z) end, int armSide,
+        LiveEntity lockedTarget, bool scattered)
+    {
+        ArgumentNullException.ThrowIfNull(definition);
+        ArgumentNullException.ThrowIfNull(lockedTarget);
+        Definition = definition;
+        X = x;
+        Y = y;
+        Z = z;
+        Direction = new[] { 0, 0, 0 };
+        // Any non-zero length keeps the per-frame map trace of ClipToGround running.
+        Length = 1;
+        ArmSide = armSide;
+        End = end;
+        _rawEnd = end;
+        LockedTarget = lockedTarget;
+        LockScatter = scattered;
+    }
+
+    /// <summary>
+    /// The locked target <c>c</c> (player control + 0x6C, written by gAcquirePlayerLockOnTarget.c:62)
+    /// this beam was aimed at, or null for a beam fired without a lock (the c == 0 branch of :338-342).
+    /// </summary>
+    public LiveEntity? LockedTarget { get; }
+
+    /// <summary>The fp = 1 of func_8006B23C:294 for a locked beam that took the random-offset branch.</summary>
+    public bool LockScatter { get; }
+
     // func_8006B23C:340-342: the MIPS multiply keeps the low signed 32 bits before shifting.
     private static int Offset(int axis, int length) => unchecked(((axis >> 4) * length) >> 8);
 
@@ -90,7 +131,8 @@ public sealed class Beam
     /// <summary>
     /// Set by <see cref="LevelWeapons.DeliverBeamHits"/> when this frame's segment reached an
     /// entity: the port's stand-in for retail's locked target handle <c>c</c> (b-&gt;unk6C), which
-    /// gates the impact effect (<c>fp</c>) and feeds gSpawnChainBeamArcs as the arc source.
+    /// gates the impact effect (<c>fp</c>) and feeds gSpawnChainBeamArcs as the arc source. For a
+    /// beam with a <see cref="LockedTarget"/> it is the retail fp of :294 (<see cref="LockScatter"/>).
     /// </summary>
     public bool HitEntityThisFrame { get; internal set; }
 
