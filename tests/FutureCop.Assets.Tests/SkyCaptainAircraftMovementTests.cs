@@ -176,8 +176,8 @@ public sealed class SkyCaptainAircraftMovementTests
             $"aircraft ({heliPath:F1}) must move faster than tank ({tankPath:F1})");
 
         // The pair coordinate is obj+0x5C, the live matrix applied to the selected 3DBB frame
-        // centre (gUpdateHoverEnemy.c:383-384), not the world origin the model-part pose keeps nor
-        // the origin record the banded radial walk reads (LiveEntity.PairCoord).
+        // centre (gUpdateHoverEnemy.c:383-384), not the world origin the model-part pose keeps
+        // (LiveEntity.PairCoord).
         var hover = Assert.IsType<HoverEnemy>(heli.HoverMover);
         var heliModel = scene.ModelById(heli.ModelId)!;
         var basis = new[]
@@ -196,7 +196,7 @@ public sealed class SkyCaptainAircraftMovementTests
             (heliCoord.PartPose!.Value.Matrix.Tx,
              heliCoord.PartPose.Value.Matrix.Ty,
              heliCoord.PartPose.Value.Matrix.Tz));
-        // Coord keeps obj+0x50 with the first-frame bounds for the banded radial walk (Todo 59).
+        // The origin record keeps obj+0x50 with the first-frame bounds.
         Assert.Equal((heli.X, heli.Y, heli.Z), (heli.Coord!.Value.X, heli.Coord.Value.Y, heli.Coord.Value.Z));
 
         // Rendering at the aircraft's moved position still draws its model.

@@ -598,10 +598,9 @@ public sealed class SpawnedCsacUnit : LiveEntity, IRegisteredMapObject, ICsacNod
     }
 
     /// <summary>
-    /// obj+0x5C of this unit for the projectile pair pass: see <see cref="CollisionCoordOf"/>.
-    /// <see cref="LiveEntity.Coord"/> keeps the world origin and the first-frame bounds because the
-    /// banded radial recipient walk reads that record's Y and radius (func_80041428:171-182), which
-    /// Todo 59 owns; only the pair test takes the transformed centre.
+    /// obj+0x5C of this unit for the projectile pair pass and the banded radial walk: see
+    /// <see cref="CollisionCoordOf"/>. <see cref="LiveEntity.Coord"/> keeps the world origin and the
+    /// first-frame bounds; both consumers of obj+0x5C read the transformed centre.
     /// </summary>
     public override CollisionCoord? PairCoord => Coord is null ? null : CollisionCoordOf();
 

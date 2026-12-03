@@ -141,12 +141,12 @@ public abstract class LiveEntity
     public CollisionCoord? Coord { get; set; }
 
     /// <summary>
-    /// obj+0x5C as the projectile pair pass reads it (800620D8.c:45-94). Retail keeps one field: the
-    /// mover writes the live matrix applied to the selected 3DBB frame centre
-    /// (gUpdateHoverEnemy.c:381-384), and the banded radial recipient walk reads the same record's Y
-    /// and radius (func_80041428:171-182, Todo 59). The port keeps <see cref="Coord"/> on the
-    /// origin-based record that walk consumes, so only a moving target answers with the transformed
-    /// centre here; every other entity takes the same record for both.
+    /// obj+0x5C as its two consumers read it: the projectile pair pass (800620D8.c:45-94) and the
+    /// banded radial walk, whose band test takes the record's y and radius
+    /// (gApplyRadialContactDamage.c:203-205). Retail keeps one field: the mover writes the live matrix
+    /// applied to the selected 3DBB frame centre (gUpdateHoverEnemy.c:381-384). The port keeps
+    /// <see cref="Coord"/> on the origin-based record, so a moving target answers both consumers with
+    /// the transformed centre here; every other entity takes the same record for both.
     /// </summary>
     public virtual CollisionCoord? PairCoord => Coord;
 

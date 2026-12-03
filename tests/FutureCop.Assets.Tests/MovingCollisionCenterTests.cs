@@ -13,9 +13,9 @@ namespace FutureCop.Assets.Tests;
 /// the selected 3DBB frame centre, refreshed where the retail mover writes it
 /// (gUpdateHoverEnemy.c:383-384, gUpdateFallMotion.c:121-122, gStepPathMover.c:254-255), while the
 /// model-part pose keeps the world origin obj+0x50 as its translation. The origin record
-/// (<see cref="LiveEntity.Coord"/>) stays untouched because the banded radial walk reads its Y and
-/// radius (func_80041428:171-182, Todo 59); only the pair test takes the transformed centre
-/// (<see cref="LiveEntity.PairCoord"/>).
+/// (<see cref="LiveEntity.Coord"/>) stays untouched; both consumers of obj+0x5C, the pair test and
+/// the banded radial walk (gApplyRadialContactDamage.c:203-205), read the transformed centre through
+/// <see cref="LiveEntity.PairCoord"/>.
 /// </summary>
 public sealed class MovingCollisionCenterTests
 {
@@ -52,7 +52,7 @@ public sealed class MovingCollisionCenterTests
             (spawnCentre.PartPose!.Value.Matrix.Tx, spawnCentre.PartPose.Value.Matrix.Ty, spawnCentre.PartPose.Value.Matrix.Tz));
         Assert.Equal(0, spawnCentre.PartPose.Value.Frame);
         Assert.NotEqual((unit.X, unit.Y, unit.Z), (spawnCentre.X, spawnCentre.Y, spawnCentre.Z));
-        // The stored record the radial walk reads stays at the world origin (Todo 59).
+        // The origin record stays at the world origin; the pair coordinate carries the centre.
         AssertOriginRecord(unit, model);
 
         for (int t = 1; t <= 6; t++)
@@ -69,12 +69,13 @@ public sealed class MovingCollisionCenterTests
     }
 
     [ConftFact]
-    public void CsacUnitCoordinateChangesTheBandedRadialRecipientDecisionNotTheOrigin()
+    public void BandedRadialWalkReadsTheTransformedPairCentreNotTheOriginRecord()
     {
-        // The transformed centre sits above the origin by the frame offset, so a blast ceiling that
-        // excludes the origin record is inside the reach of the pair coordinate. The port keeps the
-        // radial walk on Coord (Todo 59), so this is the load-bearing countercheck for that split:
-        // whatever the pair coordinate says, the recipient decision must follow the origin record.
+        // obj+0x5C is one record in retail: the mover overwrites it with the live matrix applied to
+        // the selected 3DBB frame centre (gUpdateHoverEnemy.c:383-384) and the band test reads that
+        // record's y and radius (gApplyRadialContactDamage.c:203-205). The transformed centre sits
+        // above the origin by the frame offset, so a blast above the origin record's ceiling is still
+        // inside the pair record's reach, and only the Y separates the two decisions.
         var models = ReadModels();
         var model = models[FlyerModelId];
         var (_, spawner) = NewSpawner(models);
@@ -87,27 +88,38 @@ public sealed class MovingCollisionCenterTests
         var origin = unit.Coord!.Value;
         var pair = unit.PairCoord!.Value;
         Assert.True(pair.Y > origin.Y, $"the frame centre raised nothing ({pair.Y} vs {origin.Y}).");
+        // y and radius come from the same obj+0x5C record: both records carry the frame-0 extents.
+        Assert.Equal((origin.Radius, origin.Height, origin.Width), (pair.Radius, pair.Height, pair.Width));
 
         var world = new EntityWorld();
         // obj+0x08 must be positive: gApplyRadialContactDamage.c:158-160 skips the rest.
         world.Spawn(unit);
         var parameters = new RadialBlastParameters(0, ConeEnabled: false, BandBits: 1,
             ShadowThreshold: 0, ConeAxisX: 0, ConeDirectionZ: 0);
-        // The ceiling of :177 is yc + yr + 0x1000; one unit above the origin record's ceiling is
-        // already inside the pair coordinate's ceiling.
-        int ceiling = unchecked(origin.Y + origin.Radius + 0x1000) + 1;
-        Assert.True(ceiling <= pair.Y + pair.Radius + 0x1000,
-            $"the band does not separate the two records ({ceiling} vs {pair.Y + pair.Radius + 0x1000}).");
-        var excluded = new[] { unit.X, ceiling, unit.Z };
-        RadialContactDamage.Apply(new[] { unit }, world, excluded, 1024, 0x8000, 0, null, parameters);
-        Assert.Equal(unit.MaxHealth, unit.Health);
-
-        // One unit lower the same walk delivers message 9: the band and the recipient list are live
-        // at this position, so only the origin record's Y keeps the blast out above.
-        var included = new[] { unit.X, ceiling - 1, unit.Z };
+        // The ceiling of :177 is yc + yr + 0x1000. One unit above the ORIGIN record's ceiling is
+        // inside the pair record's ceiling: retail delivers message 9 there.
+        int originCeiling = unchecked(origin.Y + origin.Radius + 0x1000);
+        int includedY = originCeiling + 1;
+        Assert.True(includedY <= pair.Y + pair.Radius + 0x1000,
+            $"the band does not separate the two records ({includedY} vs {pair.Y + pair.Radius + 0x1000}).");
+        var included = new[] { unit.X, includedY, unit.Z };
         RadialContactDamage.Apply(new[] { unit }, world, included, 1024, 0x8000, 0, null, parameters);
         Assert.True(unit.Health < unit.MaxHealth,
-            $"the control blast at {included[1]} left health at {unit.Health}.");
+            $"the blast one unit above the origin record's ceiling ({includedY}) left health at {unit.Health};"
+            + " the band test did not read the transformed pair centre.");
+        // The same blast is beyond what the origin record alone allows, so an origin-based band
+        // cannot produce the hit above.
+        Assert.True(includedY > originCeiling,
+            $"the included blast ({includedY}) is inside the origin record's ceiling ({originCeiling}).");
+
+        // One unit above the PAIR record's ceiling the same walk skips the unit: the recipient list
+        // and the band are live at this height (the control blast above delivered at the same xz), so
+        // the pair centre's Y is the only thing that keeps this blast out.
+        short health = unit.Health;
+        int pairCeiling = unchecked(pair.Y + pair.Radius + 0x1000);
+        var excluded = new[] { unit.X, pairCeiling + 1, unit.Z };
+        RadialContactDamage.Apply(new[] { unit }, world, excluded, 1024, 0x8000, 0, null, parameters);
+        Assert.Equal(health, unit.Health);
     }
 
     [ConftFact]
@@ -151,10 +163,62 @@ public sealed class MovingCollisionCenterTests
         Assert.True(unit.Health < health,
             $"the pair pass left health at {unit.Health} (started at {health}).");
 
-        // The hover tick refreshes the same pair while the unit moves and turns; the stored record
-        // keeps the world origin (Todo 59).
+        // The hover tick refreshes the same pair while the unit moves and turns; the origin record
+        // keeps the world origin.
         scene.AdvanceSkyCaptain(RetailClock.LocomotionTicks);
         AssertCentreIsTheTransformedFrameCentre(scene, unit);
+    }
+
+    /// <summary>
+    /// The enemy-fire contact pass (LevelEnemyFire.DeliverContacts) is the second consumer of
+    /// obj+0x5C: an enemy direct shot against the moving flyer is decided by the transformed frame
+    /// centre, and the origin record (<see cref="LiveEntity.Coord"/>) misses the same shot. The
+    /// request is queued at gSpawnDirectShot's boundary and delivered by LevelEnemyFire.Tick; no
+    /// shot position is written and the predicate is not called by the delivery.
+    /// </summary>
+    [ConftFact]
+    public void EnemyDirectShotAgainstTheFlyerIsDecidedByTheTransformedCenter()
+    {
+        var (scene, unit) = LoadSceneWithFlyer();
+        var pair = unit.PairCoord!.Value;
+        var origin = unit.Coord!.Value;
+        // The direct shot's own box is 0x400 wide (LevelEnemyFire.DeliverContacts). The sensitive
+        // boundary is the coarse sphere of the pair test (800620D8.c:60-73): the octagonal 3D
+        // distance must stay under both radii, pair.Radius + 0x400, and the origin record lies the
+        // frame offset lower, so a dy halfway between the two thresholds passes for the transformed
+        // centre and fails for the origin.
+        int box = pair.Radius + 0x400;
+        int dy = box - 1 - (pair.Y - origin.Y) / 2;
+        int x = pair.X, y = pair.Y + dy, z = pair.Z;
+        var shotCoord = new CollisionCoord(x, y, z, 0x400, 0x400, 0x400);
+        Assert.True(EntityPairCollision.ReachesPartTest(pair, shotCoord),
+            $"transformed centre {Describe(pair)} misses the shot {Describe(shotCoord)}");
+        Assert.False(EntityPairCollision.ReachesPartTest(origin, shotCoord),
+            $"origin-only centre {Describe(origin)} reaches the same shot {Describe(shotCoord)}");
+
+        var walker = scene.Walker!;
+        walker.X = pair.X - 0x14000;
+        walker.Y = unit.Y;
+        walker.Z = pair.Z;
+        var world = scene.Entities!;
+        world.CullActive(walker.X, walker.Z);
+        Assert.Contains(unit, world.Active);
+        short health = unit.Health;
+        // One tick of flight at step 0x1000 (W12 = 0x100) ends exactly at the shot coordinate.
+        scene.ArmyAttackWorld!.DirectShots.Add(new DirectSpawnArgs(unit.AttackSlot!,
+            new AttackDefinition { Type = 2, W0C = 50, W12 = 0x100 },
+            x - 0x1000, y, z, 0x10000, 0, 0, 0, 2, 0, 0, 0, 0, null)
+        {
+            ShooterRecordId = 0x1800,
+            Kind = 3,
+        });
+        int playerTeam = scene.Objectives!.Score.PlayerTeams[0];
+        var fire = scene.EnemyFire!;
+        fire.Sync(scene.CsacSpawner!.SpawnedUnits, walker.X, walker.Y, walker.Z, playerTeam);
+        fire.Tick(1, scene.PlayerUnit!, new CollisionCoord(walker.X, walker.Y, walker.Z, 0x400, 0x400, 0x400), world);
+        Assert.True(unit.Health < health,
+            $"the enemy shot at {Describe(shotCoord)} left the flyer at {unit.Health} (started at {health})");
+        Assert.Equal(health - 50, unit.Health);
     }
 
     [ConftFact]
@@ -337,8 +401,8 @@ public sealed class MovingCollisionCenterTests
         Assert.False(EntityPairCollision.ReachesPartTest(originOnly, flight),
             $"origin-only centre {Describe(originOnly)} reaches the same delivered shot {Describe(flight)}");
         Assert.NotEqual(0u, EntityPairCollision.PartHitMask(pair, flight));
-        // The part pose of the delivered shot still hangs on the world origin, not on the centre,
-        // and the stored record the banded radial walk reads keeps that same origin.
+        // The part pose of the delivered shot still hangs on the world origin, not on the centre;
+        // the origin record keeps that same origin.
         Assert.Equal((body.Pos[0], body.Pos[1], body.Pos[2]),
             (pair.PartPose!.Value.Matrix.Tx, pair.PartPose.Value.Matrix.Ty, pair.PartPose.Value.Matrix.Tz));
         Assert.Equal((body.Pos[0], body.Pos[1], body.Pos[2]), (originOnly.X, originOnly.Y, originOnly.Z));
@@ -349,8 +413,8 @@ public sealed class MovingCollisionCenterTests
 
     /// <summary>
     /// Asserts the Captain's pair centre against the GTE store of the hover writer, that the model-part
-    /// pose translation stays the world origin and that the record the banded radial walk reads keeps
-    /// the origin with the frame-0 extents (Todo 59).
+    /// pose translation stays the world origin and that the origin record keeps that origin with the
+    /// frame-0 extents.
     /// </summary>
     private static CollisionCoord AssertCaptainCentre(LevelScene scene, SkyCaptainTarget captain)
     {
@@ -424,8 +488,8 @@ public sealed class MovingCollisionCenterTests
     /// <summary>
     /// Asserts the live pair centre of <paramref name="unit"/> against the GTE pair the C run of
     /// <c>gUpdateHoverEnemy</c> (800324E0.c:382-384) executes with its own basis and frame, that the
-    /// model-part pose translation stays the world origin obj+0x50, and that the stored record the
-    /// banded radial walk reads keeps the origin (Todo 59).
+    /// model-part pose translation stays the world origin obj+0x50, and that the origin record keeps
+    /// that origin.
     /// </summary>
     private static void AssertCentreIsTheTransformedFrameCentre(LevelScene scene, SpawnedCsacUnit unit)
     {

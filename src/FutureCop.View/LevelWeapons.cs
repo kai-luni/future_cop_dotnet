@@ -126,9 +126,10 @@ public sealed class LevelWeapons
     public List<BeamPrimitive> BeamPrimitives { get; } = new();
 
     /// <summary>
-    /// The mission PRNG the retail calls func_80019668 for (the tracer flags word of
-    /// gBeamPartUpdate.c:411/:414 and the chain-arc start index of func_8006A524). Deterministic by
-    /// default so tests are reproducible; the scene can inject the live generator.
+    /// The mission PRNG the retail calls func_80019668 for (the ribbon wobble seed of
+    /// gCreateRibbonBeam, the tracer flags word of gBeamPartUpdate.c:411/:414 and the chain-arc start
+    /// index of func_8006A524). A bare instance stays deterministic on zero; the scene injects its
+    /// live generator (<see cref="LevelScene"/>), so successive shots draw different values.
     /// </summary>
     public Func<uint> Random { get; set; } = () => 0u;
 
@@ -856,13 +857,17 @@ public sealed class LevelWeapons
 
         if (action == 0x0B)
         {
-            BeamPrimitives.Add(BeamGeometry.Ribbon(beam, s1, beam.WobbleSeed));
+            // One stream for the ribbon and the chain arcs after it: retail's builders both draw
+            // from the same global primary Prng in sequence, so the arcs continue where the strip
+            // stopped instead of replaying its draws.
+            var random = new RetailRandom(beam.WobbleSeed);
+            BeamPrimitives.Add(BeamGeometry.Ribbon(beam, s1, random));
             // gSpawnChainBeamArcs at :404, only inside the second half's `if (flag)` (:403): arcs
             // from the hit entity (c) to nearby others, but only when the swept test missed the
             // map - (s5 & 0xFF) ? 0 : c.
             if (def.Half == 1 && !beam.ClippedToGround && beam.LastHitEntity is { Coord: { } from })
                 BeamPrimitives.AddRange(BeamGeometry.Arcs(s1, (from.X, from.Y, from.Z),
-                    FindArcTargets(beam, from), beam.WobbleSeed));
+                    FindArcTargets(beam, from), random));
         }
         else if (action == 0x0C)
         {

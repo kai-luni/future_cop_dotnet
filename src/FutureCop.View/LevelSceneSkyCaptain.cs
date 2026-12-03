@@ -1055,8 +1055,8 @@ public sealed class SkyCaptainTarget : LiveEntity
     /// frame centre <c>o-&gt;f70</c> of the model at +0x28, the store gUpdateHoverEnemy.c:381-384 runs
     /// at the tail of every tick. Every path of the drone update func_8003532C ends in that routine
     /// (gUpdateStrategicDrone.c:233), so the Captain takes the same writer as a CSAC flyer.
-    /// <see cref="LiveEntity.Coord"/> stays at obj+0x50 with the first-frame bounds because the banded
-    /// radial recipient walk reads its Y and radius (func_80041428:171-182, Todo 59).
+    /// <see cref="LiveEntity.Coord"/> stays at obj+0x50 with the first-frame bounds; the pair test
+    /// and the banded radial walk both read the transformed centre.
     /// </summary>
     public override CollisionCoord? PairCoord
     {

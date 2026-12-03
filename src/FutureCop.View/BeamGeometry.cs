@@ -177,17 +177,18 @@ public static class BeamGeometry
     /// <summary>
     /// gBeamPartUpdate.c:389-402, the 0x0B branch: two position nodes (muzzle v58, far end v38)
     /// and one ribbon with the s1 parameters, or the fixed default set without s1. The strip is
-    /// tessellated once here (func_80070E48 → <see cref="TessellateStrip"/>) from a Prng stream
-    /// seeded with <paramref name="seed"/>, like retail building the strip once per shot from the
-    /// global primary Prng at creation.
+    /// tessellated here (func_80070E48 → <see cref="TessellateStrip"/>) drawing from
+    /// <paramref name="random"/>, the caller's share of the Prng stream retail's builders all read
+    /// in sequence; the chain arcs of the same frame continue on it.
     /// </summary>
-    public static RibbonBeam Ribbon(Beam beam, RibbonParams? s1, int seed)
+    public static RibbonBeam Ribbon(Beam beam, RibbonParams? s1, RetailRandom random)
     {
         ArgumentNullException.ThrowIfNull(beam);
+        ArgumentNullException.ThrowIfNull(random);
         var p = s1 ?? RibbonParams.Default;
         var start = (beam.X, beam.Y, beam.Z);
         var end = (beam.End.X, beam.End.Y, beam.End.Z);
-        var rings = TessellateStrip(p.Segments, p.Arg9, p.Arg10, start, end, new RetailRandom(seed));
+        var rings = TessellateStrip(p.Segments, p.Arg9, p.Arg10, start, end, random);
         return new RibbonBeam(p, rings);
     }
 
@@ -305,13 +306,13 @@ public static class BeamGeometry
     /// widths 0x30.
     /// </summary>
     public static List<ChainArcBeam> Arcs(RibbonParams? s1, (int X, int Y, int Z) from,
-        IReadOnlyList<(int X, int Y, int Z)> targets, int seed)
+        IReadOnlyList<(int X, int Y, int Z)> targets, RetailRandom random)
     {
         ArgumentNullException.ThrowIfNull(targets);
+        ArgumentNullException.ThrowIfNull(random);
         var p = s1 is null ? RibbonParams.DefaultArc : s1.ChainArc();
-        // One Prng stream for the whole arc set, advanced per arc like the global primary Prng
-        // the retail builders draw from.
-        var random = new RetailRandom(seed);
+        // The caller's stream, advanced per arc like the global primary Prng the retail builders
+        // draw from.
         var arcs = new List<ChainArcBeam>(targets.Count);
         foreach (var t in targets)
         {

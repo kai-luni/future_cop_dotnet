@@ -211,6 +211,13 @@ public sealed partial class LevelScene
     }
 
     private LevelWeapons? _weapons;
+    /// <summary>
+    /// The mission PRNG behind <see cref="LevelWeapons.Random"/> (func_80019668): retail draws the
+    /// ribbon wobble, the chain-arc start index and the tracer flags word from one global stream, so
+    /// the scene keeps one generator per level and hands it to the weapons it creates. Seeded with
+    /// the retail default, so a mission stays reproducible.
+    /// </summary>
+    private readonly RetailRandom _weaponRandom = new();
     private WeaponPickups? _pickupField;
     private PickupItems? _pickups;
     private readonly Dictionary<WeaponPickup, LiveEntity> _pickupEntities = new();
@@ -231,7 +238,11 @@ public sealed partial class LevelScene
     {
         get
         {
-            if (_weapons is null && _fireEnabled) _weapons = new LevelWeapons(_file, _playerWeaponInput);
+            if (_weapons is null && _fireEnabled)
+                _weapons = new LevelWeapons(_file, _playerWeaponInput)
+                {
+                    Random = () => unchecked((uint)_weaponRandom.Next()),
+                };
             return _weapons;
         }
     }
@@ -571,9 +582,8 @@ public sealed partial class LevelScene
             if (slot.Record.Type != CaptureObjective.EntityType)
             {
                 // As for the outposts, use model bounds for the 800620D8.c:58-94 pair test. The stored
-                // record stays at the world origin with the first-frame bounds because the banded
-                // radial walk reads its Y and radius (func_80041428:171-182, Todo 59); a moving unit
-                // answers the pair test with the transformed centre (<see cref="LiveEntity.PairCoord"/>).
+                // record stays at the world origin with the first-frame bounds; the pair test and the
+                // banded radial walk read the transformed centre (<see cref="LiveEntity.PairCoord"/>).
                 unit.Coord = CoordOf(unit.ModelId, unit.X, unit.Y, unit.Z);
                 return;
             }

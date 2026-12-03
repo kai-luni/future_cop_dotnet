@@ -267,6 +267,43 @@ public sealed class BeamRibbonTracerTests
     }
 
     /// <summary>
+    /// gCreateRibbonBeam tessellates its strip from the global primary Prng (func_80019668), so two
+    /// shots of one definition never share a ring set. The scene injects its mission generator into
+    /// <see cref="LevelWeapons.Random"/>; the 0x0B beam's wobble seed and the strip built from it
+    /// both come from that stream, so the second shot differs from the first while the two node
+    /// positions (muzzle and far end) stay the same.
+    /// </summary>
+    [ConftFact]
+    public void TwoShotsOfTheSame0x0BDefinitionDrawDifferentRingSets()
+    {
+        var (scene, weapons, parts) = Level();
+        weapons.Equip(new byte[] { 0x03, 0x03, 0x03 });
+        weapons.Slots.Ammo[0] = 3;
+        var body = scene.Walker!;
+        body.AxisX = 0;
+        body.AxisY = -0x10000;
+        body.AxisZ = 0;
+
+        var rings = new List<IReadOnlyList<(int X, int Y, int Z)>>();
+        var seeds = new List<int>();
+        for (int shot = 0; shot < 2; shot++)
+        {
+            weapons.Slots.Timers[0] = 0;
+            weapons.Beams.Clear();
+            weapons.BeamPrimitives.Clear();
+            Assert.Equal(1, weapons.TryFireSlot(body, parts, 0));
+            seeds.Add(Assert.Single(weapons.Beams).WobbleSeed);
+            weapons.AdvanceBeams();
+            rings.Add(Assert.IsType<RibbonBeam>(Assert.Single(weapons.BeamPrimitives)).Rings);
+        }
+
+        Assert.NotEqual(seeds[0], seeds[1]);
+        Assert.Equal(rings[0][0], rings[1][0]);
+        Assert.Equal(rings[0][^1], rings[1][^1]);
+        Assert.NotEqual(rings[0], rings[1]);
+    }
+
+    /// <summary>
     /// gCreateRibbonBeam.c:142-153: the gradient step of one channel is (channel &lt;&lt; 12) /
     /// divisor in 12.12 fixed point, or 0 when the divisor is below 0x10; the strip colour of
     /// segment i is the base plus i steps, shifted back down. Vectors computed by hand from the
