@@ -56,3 +56,7 @@ Close the coverage gap without touching the production guard:
 - The checked retail type-8 records do not supply a gunless spin or mode-search fixture, and no
   production path was found that removes the gun model after acquisition. Do not treat either
   test as covering this combination through the real firing path.
+- The linked turret, army handler, and Sky Captain own different attack slots. The target bridge
+  in `LevelEnemyFire.cs` writes `ArmyHandler?.Slot`, and the turret's `GunModel` is set at creation.
+  Another real writer into the gunless turret's own slot, or a separately ported autonomous
+  steering path, would be necessary to distinguish a tick-only mutation without fixture setup.

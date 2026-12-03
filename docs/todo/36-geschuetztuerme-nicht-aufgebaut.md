@@ -38,3 +38,7 @@ Compare the initial state and the build/rebuild logic of the turrets in the port
 - After a lethal hit the original synchronizes health to the linked base, so the deferred pass
   retires both. This path does not explain the grey objects reported at game start. Their map,
   positions, and matching original frame are still needed; do not infer a persistent base.
+- In a sampled solo CONFT frame (PCSX-ReARMed frame 8623), the original's 14 standing gun/base
+  positions match port records 18–22, 25–31, 36 and 38. Two more port records at `(605680, 761904)`
+  and `(605680, 721456)` (14 and 23) have no gun node in that sample. This is not a comparison
+  at matched simulation ticks and by itself does not establish a spawn bug or a missing grey state.

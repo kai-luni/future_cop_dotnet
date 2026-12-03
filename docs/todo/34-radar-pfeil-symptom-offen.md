@@ -29,6 +29,13 @@ HUD transformation up to the drawn arrow position and compare with retail.
 
 ## Open
 
-- The C HUD primitive output and port captures are available, but a matched retail gameplay frame
-  with walker angle, player slot, and viewport is still missing. Menu captures do not establish
-  gameplay parity. The previous playtest did not identify a reproducible position for the symptom.
+- Original CONFT gameplay (PCSX-ReARMed, retail SLUS-00739, 320×240, slot 0): the capture and
+  RAM read at frame 8386 give heading 0 and walker X/Z `(581632, 739062)`. The white/grey line
+  occupies `x=10..16, y=44`; the port's production radar drawer emits `(16,44) -> (10,44)` with
+  those inputs. At frame 8623, heading 64 and X/Z `(586964, 793399)`, both move to `y=46`.
+  These checks match the radar origin, distance from the centre, and rotation for both poses.
+- Two early samples while turning differ when compared with the same sampled RAM heading, but
+  match the port primitive for nearby headings. This alone does not distinguish an update-order
+  difference from sampling a displayed PS1 frame and the RAM state at different points in a frame.
+- The separate red centre marker differs from the white/grey line. The original playtest did not
+  specify a reproducible position or indicate which marker was mistaken for the white arrow.
