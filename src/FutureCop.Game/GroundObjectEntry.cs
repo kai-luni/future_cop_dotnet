@@ -66,18 +66,21 @@ public sealed class GroundObjectEntry
         if (n <= 0) return null;
         int step = model.CollisionPartStride >> 4;
 
-        // 8006320C.c:59-60: gBuildViewMatrix (func_80018860) then func_8001A970(matrix, pos, &local).
+        // 8006320C.c:59-60: gBuildViewMatrix (func_80018860) transposes the 3x3 rotation via
+        // gTransposeMatrix3x3 (func_80019470) and sets translation to -(R^T * t) via
+        // gMulMatrixVector (func_8001A81C), then gTransformPointQ16 (func_8001A970) maps
+        // world position to local using the column-major view matrix [R^T | -(R^T * t)].
         var m = Matrix;
-        int r00 = m[0], r01 = m[3], r02 = m[6];
-        int r10 = m[1], r11 = m[4], r12 = m[7];
-        int r20 = m[2], r21 = m[5], r22 = m[8];
-        int tx = unchecked(-(MechMath.Fmul(m[9], r00) + MechMath.Fmul(m[10], r01) + MechMath.Fmul(m[11], r02)));
-        int ty = unchecked(-(MechMath.Fmul(m[9], r10) + MechMath.Fmul(m[10], r11) + MechMath.Fmul(m[11], r12)));
-        int tz = unchecked(-(MechMath.Fmul(m[9], r20) + MechMath.Fmul(m[10], r21) + MechMath.Fmul(m[11], r22)));
+        int v0 = m[0], v1 = m[3], v2 = m[6];
+        int v3 = m[1], v4 = m[4], v5 = m[7];
+        int v6 = m[2], v7 = m[5], v8 = m[8];
+        int tx = unchecked(-(MechMath.Fmul(m[9], v0) + MechMath.Fmul(m[10], v3) + MechMath.Fmul(m[11], v6)));
+        int ty = unchecked(-(MechMath.Fmul(m[9], v1) + MechMath.Fmul(m[10], v4) + MechMath.Fmul(m[11], v7)));
+        int tz = unchecked(-(MechMath.Fmul(m[9], v2) + MechMath.Fmul(m[10], v5) + MechMath.Fmul(m[11], v8)));
 
-        int localX = unchecked(MechMath.Fmul(position.X, r00) + MechMath.Fmul(position.Y, r01) + MechMath.Fmul(position.Z, r02) + tx);
-        int localY = unchecked(MechMath.Fmul(position.X, r10) + MechMath.Fmul(position.Y, r11) + MechMath.Fmul(position.Z, r12) + ty);
-        int localZ = unchecked(MechMath.Fmul(position.X, r20) + MechMath.Fmul(position.Y, r21) + MechMath.Fmul(position.Z, r22) + tz);
+        int localX = unchecked(MechMath.Fmul(position.X, v0) + MechMath.Fmul(position.Y, v3) + MechMath.Fmul(position.Z, v6) + tx);
+        int localY = unchecked(MechMath.Fmul(position.X, v1) + MechMath.Fmul(position.Y, v4) + MechMath.Fmul(position.Z, v7) + ty);
+        int localZ = unchecked(MechMath.Fmul(position.X, v2) + MechMath.Fmul(position.Y, v5) + MechMath.Fmul(position.Z, v8) + tz);
 
         // 8006320C.c:61-67: index into 3DBB table; skip first box when count >= 2.
         int boxIndex = BoxIndex;

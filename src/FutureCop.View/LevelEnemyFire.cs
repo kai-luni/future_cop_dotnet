@@ -172,6 +172,9 @@ public sealed class LevelEnemyFire
     /// <summary>Direct shots currently in flight.</summary>
     public int ShotCount => _shots.Count;
 
+    /// <summary>Clears all in-flight direct shots (used by scene-diff tests).</summary>
+    internal void ClearShots() => _shots.Clear();
+
     /// <summary>
     /// The shots in flight in spawn order as (muzzle X/Y/Z, direction X/Y/Z) pairs: the observable
     /// surface of the delivered func_8005E47C requests (8005F6E8.c:414), whose direction passed the

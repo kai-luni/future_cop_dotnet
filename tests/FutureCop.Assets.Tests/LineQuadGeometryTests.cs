@@ -67,6 +67,10 @@ public class LineQuadGeometryTests
         int len2 = ox * ox + oy * oy;
         Assert.True(Math.Abs(dot) <= 2 * 1000, $"diagonal offset not perpendicular: dot={dot}");
         Assert.True(len2 >= 96 * 96 && len2 <= 104 * 104, $"diagonal offset length^2={len2} outside 4% of 100");
+        // Exact C values (gBuildLineQuad, func_80015830): dist = 965 + 50 - 3 = 1012,
+        // scale1 = (100 << 10) / 1012 = 101, x1 = (800 * 101) >> 10 = 78, y1 = (-600 * 101) >> 10 = -60.
+        Assert.Equal(78, ox);
+        Assert.Equal(-60, oy);
         Assert.Equal(-ox, Sx(dWork.Xy1));
         Assert.Equal(-oy, Sy(dWork.Xy1));
         Assert.Equal(ox, Sx(dWork.Xy2) - 600);
@@ -151,11 +155,96 @@ public class LineQuadGeometryTests
         Assert.Equal(boltModel.Polygons.Count, scene.EnemyShotPrimitives);
         Assert.Equal(0, scene.EnemyShotLines);
 
-        // Verify the sink received non-degenerate triangles for the bolt's four-corner quad:
-        // render the same frame with EnemyFire disabled and diff the triangle list.
+        // Render the exact same frame with the shot cleared and diff the sink's triangle lists.
         var withShot = sink.Triangles.ToList();
-        // At least 2 triangles per type-7 quad must be emitted.
-        Assert.True(withShot.Count >= boltModel.Polygons.Count * 2);
+        fire.ClearShots();
+        sink.Triangles.Clear();
+        scene.Render(new LevelCamera(chosenYaw, 20.0, 0x1200));
+        Assert.Equal(0, scene.EnemyShotPrimitives);
+        var withoutShot = sink.Triangles.ToList();
+
+        var boltTriangles = new List<((int X, int Y) A, (int X, int Y) B, (int X, int Y) C)>();
+        int withoutIdx = 0;
+        foreach (var tri in withShot)
+        {
+            if (withoutIdx < withoutShot.Count && tri == withoutShot[withoutIdx])
+                withoutIdx++;
+            else
+                boltTriangles.Add(tri);
+        }
+        Assert.Equal(withoutShot.Count, withoutIdx);
+        Assert.Equal(boltModel.Polygons.Count * 2, boltTriangles.Count);
+
+        // Project the bolt vertices with the exact EnemyShotMatrix path to verify the diff'd quad
+        // corners, perpendicular offsets from gBuildLineQuad (func_80015830), and mean depth.
+        var boltVerts = boltModel.Vertices[1];
+        var basis = ShotMotion.FlightBasis(new[] { shot.DirX, shot.DirY, shot.DirZ });
+        int lx = (shot.X - scene.MechWorld.X) >> 4;
+        int ly = (shot.Y - scene.MechWorld.Y) >> 4;
+        int lz = (shot.Z - scene.MechWorld.Z) >> 4;
+        var local = new Gte.Mat(new[]
+        {
+            basis[0], basis[1], basis[2],
+            basis[3], basis[4], basis[5],
+            basis[6], basis[7], basis[8],
+        }, lx << 4, ly << 4, lz << 4);
+        var shotMat = ScriptRender.Compose(local, scene.LastView!.Value);
+        var projected = ModelRender.Project(Gte.Load(shotMat), boltVerts, LevelScene.Focal, 160 << 16, 120 << 16, 1);
+        var widths = boltWidths.ToArray();
+
+        for (int i = 0; i < boltModel.Polygons.Count; i++)
+        {
+            var poly = boltModel.Polygons[i];
+            var t0 = boltTriangles[i * 2];
+            var t1 = boltTriangles[i * 2 + 1];
+            var corners = new HashSet<(int X, int Y)> { t0.A, t0.B, t0.C, t1.A, t1.B, t1.C };
+            Assert.Equal(4, corners.Count);
+
+            // LevelScene emits (xy0, xy1, xy2) and (xy1, xy3, xy2) for type-7 quads.
+            var p0 = t0.A;
+            var p1 = t0.B;
+            var q0 = t0.C;
+            var q1 = t1.B;
+            Assert.Equal(p1, t1.A);
+            Assert.Equal(q0, t1.C);
+
+            var vp = projected[poly.V0];
+            var vq = projected[poly.V1];
+            int px = Sx(vp.Xy), py = Sy(vp.Xy);
+            int qx = Sx(vq.Xy), qy = Sy(vq.Xy);
+
+            int w1 = (widths[poly.V2] << 9) / vp.Z;
+            int w2 = (widths[poly.V3] << 9) / vq.Z;
+            int dy = qy - py, dx = px - qx;
+            int a = dy < 0 ? -dy : dy;
+            int b = dx < 0 ? -dx : dx;
+            if (a < b) (a, b) = (b, a);
+            if ((a >> 1) < b)
+            {
+                int t = a + b;
+                t = (t << 6) + (t << 3) + (t << 1) + a + (b << 5);
+                b = a - b;
+                a = t >> 7;
+            }
+            int dist = a + (b >> 2) - (b >> 6);
+            Assert.True(dist > 0);
+            int scale1 = (w1 << 10) / dist;
+            int scale2 = (w2 << 10) / dist;
+            int off1X = (dy * scale1) >> 10, off1Y = (dx * scale1) >> 10;
+            int off2X = (dy * scale2) >> 10, off2Y = (dx * scale2) >> 10;
+
+            Assert.Equal((px + off1X, py + off1Y), p0);
+            Assert.Equal((px - off1X, py - off1Y), p1);
+            Assert.Equal((qx + off2X, qy + off2Y), q0);
+            Assert.Equal((qx - off2X, qy - off2Y), q1);
+
+            int edgeX = qx - px, edgeY = qy - py;
+            Assert.True(Math.Abs((p0.X - px) * edgeX + (p0.Y - py) * edgeY) <= Math.Abs(edgeX) + Math.Abs(edgeY));
+            Assert.True(Math.Abs((q0.X - qx) * edgeX + (q0.Y - qy) * edgeY) <= Math.Abs(edgeX) + Math.Abs(edgeY));
+
+            Assert.True(ModelRender.PartPrep(7 << 8, poly.V0, poly.V1, poly.V2, poly.V3, projected, widths, 0, out var work));
+            Assert.Equal((vp.Z + vq.Z) / 2, work.Z);
+        }
     }
 
     private sealed class QuadRecordingSink : IPrimitiveSink
