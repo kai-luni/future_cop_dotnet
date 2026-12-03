@@ -65,6 +65,23 @@ public sealed class ScriptEventRing
     public byte GetState(int index) => _states[index];
 
     /// <summary>
+    /// Consumer step of <c>gServiceStreamRequestQueue</c> (<c>func_80029C34</c>,
+    /// <c>gServiceStreamRequestQueue.c:121-123</c>): returns the event at the head and advances it
+    /// with <c>index = (index + 1) &amp; 7</c> and <c>count - 1</c>. Only the index and count move
+    /// here; the retail audio transition the rest of that function performs is not ported.
+    /// </summary>
+    /// <returns>The head event value, or null when the ring is empty.</returns>
+    public short? TakeNext()
+    {
+        if (Count <= 0)
+            return null;
+        short value = _values[Head];
+        Head = (Head + 1) & 7;
+        Count--;
+        return value;
+    }
+
+    /// <summary>
     /// Test seam standing in for the C harnesses writing the <c>D_800A0BC0</c> global directly
     /// (<c>leaf_ui_r4_harness.c:383-386</c>); production code never calls it.
     /// </summary>
