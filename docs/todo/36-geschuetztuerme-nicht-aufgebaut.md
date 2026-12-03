@@ -42,6 +42,8 @@ Compare the initial state and the build/rebuild logic of the turrets in the port
   (8371), matching records 14, 18–23, 25–31, 36 and 38 in the port's first scene frame with guns.
   The original frame 8623 also contains all 16; the earlier count of 14 omitted retail gun IDs 81
   and 83 at `(605680, 761904)` and `(605680, 721456)` respectively (records 14 and 23).
+  `InitialSceneSpawnsTheSixteenRetailGunRecords` pins the set and the two positions; suppressing
+  record 14 in the production `TrySpawn` path in a scratch export fails the record-set assertion.
 - The two inspected objects near spawn are Type `0x24` outposts and their linked parts, not Type 8
   turrets. Their positions do not identify the grey objects from the playtest. Rebuild timing is
   currently evidenced by the C lifecycle comparison and the port test, not by an emulator replay.

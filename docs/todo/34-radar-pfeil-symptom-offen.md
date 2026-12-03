@@ -34,8 +34,10 @@ HUD transformation up to the drawn arrow position and compare with retail.
   occupies `x=10..16, y=44`; the port's production radar drawer emits `(16,44) -> (10,44)` with
   those inputs. At frame 8623, heading 64 and X/Z `(586964, 793399)`, both move to `y=46`.
   These checks match the radar origin, distance from the centre, and rotation for both poses.
-- Two early samples while turning differ when compared with the same sampled RAM heading, but
-  match the port primitive for nearby headings. This alone does not distinguish an update-order
-  difference from sampling a displayed PS1 frame and the RAM state at different points in a frame.
+- Original `gRunSoloSessionFrame.c:183,198,206` ticks the player before emitting the HUD and
+  submitting the frame. The port also advances simulation before rendering (`FcMainMenu/Program.cs:63,534`).
+  The original flips its display on VBlank after GPU completion (`gFrameCallback.c:61-68`);
+  this can pair a displayed earlier heading with newer RAM. Turn samples match nearby headings,
+  but do not pin the exact scanout frame. They do not establish a rotation, distance, or update-order bug.
 - The separate red centre marker differs from the white/grey line. The original playtest did not
   specify a reproducible position or indicate which marker was mistaken for the white arrow.
