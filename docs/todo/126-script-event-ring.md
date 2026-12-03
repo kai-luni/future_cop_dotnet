@@ -55,5 +55,10 @@ is out of scope.
 
 - No shipped script has been checked yet for opcodes 12/13, so the game-visible effect is unproven;
   the task is decidable from the C suites regardless.
+- The ring is wired into `RpnsVmState.Execute`, but no host supplies the two gates: `EventRing`
+  defaults to screen state 0 and voice volume 0, and the port has no owner for the voice volume
+  probe (`func_800452C8`) because the options screen is not ported. With volume 0 both producers
+  return immediately, so in a running scene the ring still accepts nothing. Injecting the live
+  screen state word and a voice volume source in `LevelScene` is the remaining step.
 - Opcodes 14/15 (`func_80029A60`, suite `tests/host/leaf_entity_harness.c:883`) write the same ring
   with a priority prepend and stay a separate follow-up so this entry keeps one behaviour family.
