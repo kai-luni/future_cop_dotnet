@@ -5,11 +5,8 @@ Gun turrets cannot be damaged. Player fire passes through them in the playtest o
 
 ## Status
 
-OPEN. The damage bullet of the acceptance list is delivered and verified at `87ddbeb` (merged
-into `todo/integration` as PR #37, merge commit `bd70abd`): a player projectile now reaches a
-standing turret through the production hit walk and its health drops (see Done). The
-destroyed-state bullet is not addressed yet; the question is recorded precisely in Open below and
-stays open, partly because it belongs to Todo 36.
+Standing-turret damage shipped in PR #37 (`bd70abd`). The working branch adds destroyed-state
+parity coverage in `652e9fc` and `5f85c25`; no new gameplay change was needed.
 
 ## Evidence
 
@@ -49,24 +46,17 @@ only proven deviations.
   CONFT turret (record 21) through the production path and asserts the health drops 500 -> 475; the
   test goes red when the base is removed from the hit walk.
 
+- `gHandleLinkedPropEntity.c` synchronizes the base's health on a hit. For a lethal projectile the
+  deferred pass retires both entities, even though the gun's message 4 sets bit `0x08` on the base.
+  `gInitObjectFromDef.c:284,297` creates the base with a null script definition and
+  `gInitEntityBase.c:105-114` clears its script pointers; only the gun runs its retirement script
+  (`gRetireEntity.c:50-54`). A harness that sets a base script manually is not evidence that the game
+  runs it twice.
+- `TurretLifecycleTests` drives player fire through a fresh CONFT scene, checks removal of both
+  models, verifies script 1578 credits session words 25 and 31 exactly once, and checks slot release
+  and timer-driven replacement. Removing the base from the real hit walk still makes the standing
+  turret damage regression fail (500 HP instead of 475).
+
 ## Open
 
-Destroyed-state behaviour is not yet matching the original, and this rework deliberately does not
-implement it:
-
-- Retail: on message 4 the linked-prop handler sets the base's flag bit 8 and keeps the base object
-  alive (`gHandleLinkedPropEntity.c` case 4). A gun whose health goes negative is retired through the
-  deferred update (`gProcessDeferredEntityUpdates.c:54-63`); the spawn slot is freed and a replacement
-  may come from the registered-spawner timer (`gRecordSpawnedUnitRetirement.c:120-126`,
-  `gUpdateRegisteredSpawners.c:62-75`). So in the original the destroyed gun leaves a surviving,
-  flagged base behind, and a rebuilt turret can appear later.
-- Port at this head: the base is only a pose plus a model (`LinkedTurretPlacement.BasePose` /
-  `BaseModel`), not an object that can carry flags, and the draw loop skips the whole unit - base
-  included - as soon as the gun retires (`unit.RuntimeId == 0` skip at
-  `src/FutureCop.View/LevelScene.cs:1916`; the base itself is drawn at `LevelScene.cs:1920-1925`).
-  So the port stops drawing the base the moment the gun retires, and nothing carries the destroyed
-  state or triggers a rebuild.
-- Belongs to Todo 36 (`docs/todo/36-geschuetztuerme-nicht-aufgebaut.md`): the surviving base object
-  with flag bit 8, the grey remains, and the rebuild from the registered-spawner timer. Implementing
-  any of that here would mean inventing a base object the port does not have, which is Todo 36's
-  scope; until then this todo stays open on the destroyed-state bullet.
+- The grey objects reported at the start of the game are a separate observation under Todo 36.

@@ -47,3 +47,12 @@ Close the coverage gap without touching the production guard:
 - `FC_REQUIRE_RETAIL=1 dotnet test tests/FutureCop.Assets.Tests/FutureCop.Assets.Tests.csproj` is
   green with the new test counted, no skips.
 - The doc comment makes no claim the tests do not cover.
+
+## Open
+
+- The isolated tick test places a target pair in the slot and detects the tick-only mutation. The
+  scene test with real enemy fire detects the scheduler mutation but stays green on the tick-only
+  mutation: the disabled scheduler is the only writer of that slot's target pair.
+- The checked retail type-8 records do not supply a gunless spin or mode-search fixture, and no
+  production path was found that removes the gun model after acquisition. Do not treat either
+  test as covering this combination through the real firing path.

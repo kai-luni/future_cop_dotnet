@@ -26,3 +26,9 @@ HUD transformation up to the drawn arrow position and compare with retail.
 - The reproduction documents walker angle, player slot and screenshot of the same frame.
 - The comparison attributes the deviations in direction and distance to a concrete step
   of the draw chain, or proves which of the checked steps match retail.
+
+## Open
+
+- The C HUD primitive output and port captures are available, but a matched retail gameplay frame
+  with walker angle, player slot, and viewport is still missing. Menu captures do not establish
+  gameplay parity. The previous playtest did not identify a reproducible position for the symptom.

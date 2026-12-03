@@ -29,3 +29,12 @@ Compare the initial state and the build/rebuild logic of the turrets in the port
 - At the start of the game all turrets that stand in the original are standing.
 - A turret in the grey state is rebuilt after the time proven in the original.
 - A regression test covers initial state and rebuild and fails without the fix.
+
+## Open
+
+- `TurretLifecycleTests` covers CONFT record 21 from the real load actions and player fire to
+  removal of the gun and base, release of the slot, and replacement at the authored pose. The
+  record 85 test checks the paused slot and timer after explicit enable, not the purchase input.
+- After a lethal hit the original synchronizes health to the linked base, so the deferred pass
+  retires both. This path does not explain the grey objects reported at game start. Their map,
+  positions, and matching original frame are still needed; do not infer a persistent base.
