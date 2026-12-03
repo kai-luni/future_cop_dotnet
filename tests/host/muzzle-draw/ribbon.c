@@ -113,7 +113,7 @@ static s16 read16(const u8 *p) { s16 v; memcpy(&v, p, 2); return v; }
 static void put16(u8 *p, s16 v) { memcpy(p, &v, 2); }
 static void put32(u8 *p, u32 v) { memcpy(p, &v, 4); }
 
-static void seed(int animated, int clamp, int wrap)
+static void seed(int animated, int clamp, int wrap, int tiny)
 {
     memset(&emitter, 0, sizeof(emitter));
     memset(&particle, 0, sizeof(particle));
@@ -121,7 +121,7 @@ static void seed(int animated, int clamp, int wrap)
     emitter.mat[0] = emitter.mat[4] = emitter.mat[8] = 65536;
     emitter.pool.active = &particle;
     emitter.mode = animated ? -1 : (s8)mgRecord[0x41];
-    emitter.size = read16(mgRecord + 0x34);
+    emitter.size = tiny ? 4 : read16(mgRecord + 0x34);
     emitter.limit = read16(mgRecord + 0x48);
     assert(read16(mgRecord + 0x4A) == 0 && read16(mgRecord + 0x4C) == 0x800);
     emitter.direction.z = -read16(mgRecord + 0x4E); // Retail half-turn, identity owner basis.
@@ -189,16 +189,30 @@ static void emit(const char *name, int step)
 
 int main(void)
 {
-    seed(0, 0, 0);
+    seed(0, 0, 0, 0);
     emit("ribbon-retail", 12);
-    seed(1, 0, 0);
+    seed(1, 0, 0, 0);
     emit("ribbon-atlas-before", 74);
     // Keep the travel below the spawn threshold while crossing the animation boundary.
-    seed(1, 0, 0);
+    seed(1, 0, 0, 0);
     emit("ribbon-atlas-step", 75);
-    seed(1, 0, 1);
+    seed(1, 0, 1, 0);
     for (int i = 0; i < 3; i++) step_emitter(&emitter, 75);
     emit("ribbon-atlas-wrap", 75);
-    seed(0, 1, 0);
+    seed(0, 1, 0, 0);
     emit("ribbon-clamp-equal", 52);
+
+    // Texture frames 3 and 4 (D_8009B234 entries 3 and 4, gDrawRibbonList.c:343-347) drawn
+    // as the chain steps through them: frame 1 -> 2 -> 3 -> 4 with the 75-tick reload.
+    seed(1, 0, 1, 0);
+    step_emitter(&emitter, 75);
+    step_emitter(&emitter, 75);
+    emit("ribbon-atlas-frame3", 1);
+    step_emitter(&emitter, 75);
+    emit("ribbon-atlas-frame4", 1);
+
+    // Minimum ribbon width (gDrawRibbonList.c:293-294): a size-4 vertex at depth 1024
+    // gives (4 << 9) / 1024 = 2, which the `if (width < 3) width = 3` clamp lifts to 3.
+    seed(0, 0, 0, 1);
+    emit("ribbon-min-width", 12);
 }

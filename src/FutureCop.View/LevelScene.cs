@@ -3029,10 +3029,10 @@ public sealed partial class LevelScene
             switch (prim)
             {
                 case RibbonBeam ribbon:
-                    quads += QueueRibbon(ribbon.Params, ribbon.Start, ribbon.End, view, ref drawOrder);
+                    quads += QueueRibbon(ribbon.Params, ribbon.Rings, view, ref drawOrder);
                     break;
                 case ChainArcBeam arc:
-                    quads += QueueRibbon(arc.Params, arc.Start, arc.End, view, ref drawOrder);
+                    quads += QueueRibbon(arc.Params, arc.Rings, view, ref drawOrder);
                     break;
                 case TracerBeam tracer:
                     quads += QueueTracer(tracer, view, ref drawOrder);
@@ -3043,24 +3043,19 @@ public sealed partial class LevelScene
     }
 
     /// <summary>
-    /// One ribbon strip of gCreateRibbonBeam (func_8007377C) as <paramref name="segments"/> screen
-    /// quads: the 3D segment is split into that many pieces, each projected on its own (the retail
-    /// strip tessellates between the two position nodes), each widened perpendicular to its screen
-    /// direction by <c>(widthWord &lt;&lt; 9) / SZ3</c> and coloured by the node's gradient
+    /// One ribbon strip of gCreateRibbonBeam (func_8007377C) as <paramref name="rings"/>.Count - 1
+    /// screen quads: the func_80070E48 ring positions (BeamGeometry.TessellateStrip) are each
+    /// projected on their own, each widened perpendicular to its screen direction by
+    /// <c>(widthWord &lt;&lt; 9) / SZ3</c> and coloured by the node's gradient
     /// (<c>(channel &lt;&lt; 12) / divisor</c> per segment). Returns the quads queued.
     /// </summary>
-    private int QueueRibbon(RibbonParams p, (int X, int Y, int Z) start, (int X, int Y, int Z) end,
+    private int QueueRibbon(RibbonParams p, IReadOnlyList<(int X, int Y, int Z)> rings,
         Gte.Mat view, ref int drawOrder)
     {
-        int n = Math.Max(1, p.Segments);
+        int n = rings.Count - 1;
         var pts = new ScreenVertex?[n + 1];
         for (int i = 0; i <= n; i++)
-        {
-            int wx = (int)(start.X + (long)(end.X - start.X) * i / n);
-            int wy = (int)(start.Y + (long)(end.Y - start.Y) * i / n);
-            int wz = (int)(start.Z + (long)(end.Z - start.Z) * i / n);
-            pts[i] = ProjectWorldVertex(wx, wy, wz, view);
-        }
+            pts[i] = ProjectWorldVertex(rings[i].X, rings[i].Y, rings[i].Z, view);
         int quads = 0;
         for (int i = 0; i < n; i++)
         {

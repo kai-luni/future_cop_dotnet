@@ -731,6 +731,9 @@ public sealed class LevelWeapons
         // func_8006B23C:340-342 uses the raw owner axis and the signed s16 definition word.
         int reach = half.ArcWord;
         var beam = new Beam(half, muzzle.X, muzzle.Y, muzzle.Z, direction, reach, beamSide);
+        // gCreateRibbonBeam draws the strip tessellation from the global primary Prng at
+        // creation; the port seeds its own stream once per beam instead.
+        beam.WobbleSeed = unchecked((int)Random());
         Beams.Add(beam);
 
         Slots.Cycles[slot] = state.Cycle;
@@ -853,13 +856,13 @@ public sealed class LevelWeapons
 
         if (action == 0x0B)
         {
-            BeamPrimitives.Add(BeamGeometry.Ribbon(beam, s1));
+            BeamPrimitives.Add(BeamGeometry.Ribbon(beam, s1, beam.WobbleSeed));
             // gSpawnChainBeamArcs at :404, only inside the second half's `if (flag)` (:403): arcs
             // from the hit entity (c) to nearby others, but only when the swept test missed the
             // map - (s5 & 0xFF) ? 0 : c.
             if (def.Half == 1 && !beam.ClippedToGround && beam.LastHitEntity is { Coord: { } from })
                 BeamPrimitives.AddRange(BeamGeometry.Arcs(s1, (from.X, from.Y, from.Z),
-                    FindArcTargets(beam, from)));
+                    FindArcTargets(beam, from), beam.WobbleSeed));
         }
         else if (action == 0x0C)
         {
