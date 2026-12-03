@@ -500,8 +500,10 @@ public sealed class PurchasePadSystem
             uint reqId = BinaryPrimitives.ReadUInt32LittleEndian(missionBytes[(off + 0x1C)..]);
 
             // gCreateModuleAssetFromHeader.c:74-83: every non-Csac request runs the two
-            // NUL-terminated load scripts inlined in its header - the first at +0x38, the second
-            // at +0x38 + the +0x30 length, only when the first returns a non-zero low byte.
+            // NUL-terminated load scripts inlined in its header - the first at +0x38, and
+            // only when the first returns a non-zero low byte does it run the second at
+            // +0x38 + the +0x30 length and allocate/build the record's asset (when the low
+            // byte is 0, it jumps to done without allocating or running the second script).
             // CONFT.MIS Cact 12 (SHOC 0x181F80) carries `80 84 1f ... 80 83 1f ...` there, zeroing
             // countdowns 2..6 and 9 that the Cfun trigger scripts test (e.g. T27/T29).
             // Only Cact and Cfun requests are walked beyond this point. Verified across the five
@@ -513,12 +515,12 @@ public sealed class PurchasePadSystem
             {
                 var loadRegion = missionBytes.Slice(off + 0x38, headerLen - 0x38);
                 int status = RpnsScriptVm.Execute(loadRegion, vmState, arg1: 0, arg2: -1);
-                if ((status & 0xFF) != 0)
-                {
-                    int second = BinaryPrimitives.ReadInt32LittleEndian(missionBytes[(off + 0x30)..]);
-                    if ((uint)second < (uint)loadRegion.Length)
-                        RpnsScriptVm.Execute(loadRegion[second..], vmState, arg1: 0, arg2: -1);
-                }
+                if ((status & 0xFF) == 0)
+                    continue;
+
+                int second = BinaryPrimitives.ReadInt32LittleEndian(missionBytes[(off + 0x30)..]);
+                if ((uint)second < (uint)loadRegion.Length)
+                    RpnsScriptVm.Execute(loadRegion[second..], vmState, arg1: 0, arg2: -1);
             }
 
             int pkt = off + headerLen;
