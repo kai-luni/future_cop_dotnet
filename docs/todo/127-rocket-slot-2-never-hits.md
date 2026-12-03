@@ -56,6 +56,10 @@ weapon of the default loadout, not an exotic pick.
 
 ## Open
 
+- The identification "slot 2 = the rocket" comes from the action family, not a name: the
+  record carries none. Id `0x10` is the only default-loadout pick whose halves use the
+  direct-shot actions `3`/`0x12` (`0x00` is the beam, `0x20` uses the lob actions
+  `4`/`0x14`). Confirm against the loadout art before closing.
 - Whether the zero damage word is retail-faithful (i.e. the rocket only ever damages
   through its `0x4F` spawn) is not settled: `gHandleDirectShotProjectile.c` was read
   only for the `amount > 0` gate, not for the spawn-table tail that the secondary
