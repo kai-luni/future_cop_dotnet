@@ -2236,11 +2236,13 @@ public sealed partial class LevelScene
     public Gte.Mat? LastView { get; private set; }
 
     /// <summary>
-    /// Ramp table D_800A2630 for the k == 6/7 colour variants. Viewer placeholder, not retail:
-    /// gBuildTilePattern func_800654F8 (which fills it from the SLFX definition and the frame time)
-    /// is not ported, so every entry is the neutral modulation 0x80.
+    /// Ramp table <c>D_800A2630</c> for the <c>k == 6/7</c> colour variants, populated by
+    /// <see cref="TilePattern.BuildTilePattern"/> (<c>gBuildTilePattern</c> / <c>func_800654F8</c>)
+    /// from the mission's SLFX tile definitions (<see cref="TileDefinitionTable"/>) and
+    /// <see cref="PurchaseFrameTime"/> (<c>D_8009FAA4</c>).
     /// </summary>
     public byte[] Ramp { get; } = Enumerable.Repeat((byte)0x80, 256).ToArray();
+    private readonly byte[] _tilePatternSource = new byte[0x200];
 
     /// <summary>Model of the loaded mission by record id (CONFT.MIS model table).</summary>
     internal Model? ModelById(int id) => _modelsById.TryGetValue(id, out var model) ? model : null;
@@ -2255,6 +2257,8 @@ public sealed partial class LevelScene
                 _widthsByModelId[model.Id] = model.Widths.TryGetValue(1, out var w) ? w.ToArray() : Array.Empty<short>();
         }
         Map = LevelMap.FromMisFile(misPath);
+        if (Map.TileDefinitions.Count > 0)
+            TilePattern.BuildTilePattern(Map.TileDefinitions.Value(0), Ramp, _tilePatternSource, _purchaseFrameTime);
         _textures = TextureBank.FromMisFile(misPath);
         // gFinishLevelLoad.c:91-103 uploads this STP gray texel for additive primitives.
         _textures.Vram.LoadRect(0x380, 0x100, 2, 2, new byte[] { 0x10, 0xC2, 0x10, 0xC2, 0x10, 0xC2, 0x10, 0xC2 });
@@ -2419,6 +2423,7 @@ public sealed partial class LevelScene
 
         _drawQueue.Clear();
         int drawOrder = 0;
+        int lastTileSet = -1;
         var ctx = new TerrainRender.EmitContext(_texpages, Ramp, 0);
         var drawn = new List<int>();
         int packetsTotal = 0;
@@ -2432,6 +2437,11 @@ public sealed partial class LevelScene
                 // A window cell whose section is missing in the map (corrupt or partial level data)
                 // is drawn as empty instead of failing the whole frame.
                 if (Map.Section(entry.SectionId) is not { } section) continue;
+                if (section.TileSet != -1 && section.TileSet != lastTileSet)
+                {
+                    lastTileSet = section.TileSet;
+                    TilePattern.BuildTilePattern(Map.TileDefinitions.Value(lastTileSet), Ramp, _tilePatternSource, _purchaseFrameTime);
+                }
                 drawn.Add(entry.SectionId);
                 var buffer = _vertexBuffer;
                 TerrainRender.ProjectGrid(section, buffer, entry.X, entry.Y, entry.Z, (uint)entry.Mask << 16, gte);
