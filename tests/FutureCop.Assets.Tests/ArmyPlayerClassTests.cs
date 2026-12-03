@@ -66,4 +66,36 @@ public class ArmyPlayerClassTests
             (slot.Flags >> 6) & 1, () => 0);
         Assert.Equal(expectedPlayerId == 12 ? 16 : 12, nearestPlayer!.Id);
     }
+
+    [ConftFact]
+    public void MissingType1PlayerRecordFallsBackToClassZeroWithDiagnostic()
+    {
+        var scene = new LevelScene(LevelSceneRetirementTests.FindMission()!) { EnableCsacSpawner = true };
+        scene.EnableMechMovement();
+        scene.EnableObjectives();
+        Assert.Equal(12, scene.Actor.Id);
+        Assert.Empty(scene.ArmyClassWarnings);
+
+        // Valid type-1 second player (id 16 in CONFT.MIS, team 2) resolves without warning.
+        var validSecond = new MechBody { X = scene.Walker!.X, Y = scene.Walker.Y, Z = scene.Walker.Z };
+        scene.AttachSecondPlayer(validSecond, 16);
+        var validView = Assert.Single(scene.ArmyAttackWorld!.Entities.Where(e => e.Mode16 == 1 && e.Id == 16));
+        Assert.Equal(2, validView.Team14);
+        Assert.Equal((byte)2, validView.Type18);
+        Assert.Empty(scene.ArmyClassWarnings);
+
+        // Unmatched type-1 player id preserves class 0 fallback and records a visible diagnostic.
+        const int unmatchedId = 9999;
+        var unmatched = new MechBody { X = scene.Walker.X, Y = scene.Walker.Y, Z = scene.Walker.Z };
+        scene.AttachSecondPlayer(unmatched, unmatchedId);
+        scene.AdvanceSkyCaptain(RetailClock.LocomotionTicks);
+
+        var fallbackView = Assert.Single(scene.ArmyAttackWorld.Entities.Where(e => e.Mode16 == 1 && e.Id == unmatchedId));
+        Assert.Equal(0, fallbackView.Team14);
+        Assert.Equal((byte)0, fallbackView.Type18);
+
+        string warning = Assert.Single(scene.ArmyClassWarnings);
+        Assert.Contains(unmatchedId.ToString(), warning);
+        Assert.Contains(scene.MissionPath, warning);
+    }
 }

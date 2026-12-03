@@ -27,3 +27,9 @@ test that compares `DomePatchMesh.Build` against those vectors.
   the checked-in vectors).
 - The port test fails if the mesh half-width or the face count changes.
 - Vector file checked in, with its generator named in a comment.
+
+## Open
+
+- The recovered `07c7ff4` candidate supplies 56 reproducible original builder vectors for the
+  `0x50` mesh and the .NET builder checks. The shaded draw path (`QueueDomePatch` / `8006CB58`)
+  and independent width and face-count mutations remain to be verified on the combined head.

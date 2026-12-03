@@ -278,6 +278,12 @@ public sealed class SpawnedCsacUnit : LiveEntity, IRegisteredMapObject, ICsacNod
     public int EntityType { get; }
     public EntityHandlerKind Handler { get; }
     public int ModelId { get; }
+    /// <summary>
+    /// The mission model bound to the spawned instance (entity +0x28), resolved from the spawner's
+    /// <see cref="CsacUnitSpawner.ResolveModel"/>, or null when the caller has no model table. The
+    /// 3DBB records back the coarse collision centre (obj+0x5C) and the model-part test.
+    /// </summary>
+    public Model? Model { get; internal set; }
     public int Team { get; }
     public int X { get; set; }
     public int Y { get; set; }
@@ -535,6 +541,48 @@ public sealed class SpawnedCsacUnit : LiveEntity, IRegisteredMapObject, ICsacNod
         }
     }
 
+    /// <summary>Scratch rotation for <see cref="FillBasis"/> and the coarse-centre refresh.</summary>
+    private readonly int[] _basis = new int[9];
+
+    /// <summary>
+    /// Fills <paramref name="basis"/> with the rotation of this unit, the same basis the draw path
+    /// hands to the GTE: the hover basis while the flyer has one, the authored turret basis or fixed
+    /// yaw of a ground mover, otherwise the identity.
+    /// </summary>
+    /// <remarks>
+    /// Flyers use the three-axis body basis <c>gUpdateHoverEnemy</c> builds at +0x2C with
+    /// gBuildBasisZFromPair (800324E0.c:382); ground movers take the fixed-yaw branch of
+    /// gOrientEntityBasis (+0x140 path direction, func_80037EB4, gOrientEntityBasis.c:75-90), which
+    /// gStepPathMover re-runs every step (8005027C.c:256); a linked prop uses the turret basis its own
+    /// tick builds (gUpdatePropTick.c:176-178/286-288). A unit without an initialized mover keeps the
+    /// identity placement - testing DirX/DirZ instead would rotate a unit whose rail-mover
+    /// initialization failed, because the spawner's default heading is (0x10000, 0).
+    /// </remarks>
+    public void FillBasis(int[] basis)
+    {
+        ArgumentNullException.ThrowIfNull(basis);
+        if (LinkedTurret is { } linked)
+        {
+            linked.TurretPose.W.CopyTo(basis, 0);
+            return;
+        }
+        if (HoverMover is { } hover && (hover.BasisRows[2][0] | hover.BasisRows[2][1] | hover.BasisRows[2][2]) != 0)
+        {
+            for (int i = 0; i < 3; i++)
+                for (int j = 0; j < 3; j++)
+                    basis[i * 3 + j] = hover.BasisRows[i][j];
+            return;
+        }
+        if (IsMobile)
+        {
+            basis[0] = DirZ; basis[1] = 0; basis[2] = -DirX;
+            basis[3] = 0; basis[4] = 0x10000; basis[5] = 0;
+            basis[6] = DirX; basis[7] = 0; basis[8] = DirZ;
+            return;
+        }
+        ModelPartPose.Identity.CopyTo(basis, 0);
+    }
+
     internal void SyncRuntimePosition()
     {
         if (RuntimeObject is Elevator lift)
@@ -547,6 +595,34 @@ public sealed class SpawnedCsacUnit : LiveEntity, IRegisteredMapObject, ICsacNod
         }
         if (Coord is { } coord)
             Coord = coord with { X = X, Y = Y, Z = Z };
+    }
+
+    /// <summary>
+    /// obj+0x5C of this unit for the projectile pair pass and the banded radial walk: see
+    /// <see cref="CollisionCoordOf"/>. <see cref="LiveEntity.Coord"/> keeps the world origin and the
+    /// first-frame bounds; both consumers of obj+0x5C read the transformed centre.
+    /// </summary>
+    public override CollisionCoord? PairCoord => Coord is null ? null : CollisionCoordOf();
+
+    /// <summary>
+    /// The pair-collision coordinate of this unit at its current position: obj+0x5C is the live matrix
+    /// applied to the selected 3DBB frame centre, not the world origin (gUpdateHoverEnemy.c:383-384
+    /// for the flyer and the strategic drone, gUpdateFallMotion.c:121-122 and gStepPathMover.c:254-255
+    /// for the rail mover, gUpdatePropTick.c:176-178/286-288 for a linked prop, gTickActor.c:378-379
+    /// for the generic tick; the spawn-side writers are gInitMoverObject.c:170-182 and
+    /// gInitObjectFromDef.c:398, while gInitHoverEnemy writes nothing). The model-part pose keeps the
+    /// world origin obj+0x50 as its translation. A unit without a mover keeps the origin-only frame-0
+    /// bounds of func_80013AF0.
+    /// </summary>
+    public CollisionCoord CollisionCoordOf()
+    {
+        if (IsMobile && Model is { } model)
+        {
+            FillBasis(_basis);
+            return CollisionCoord.FromModel(X, Y, Z, model, Animation?.Frame ?? 0, _basis);
+        }
+        return CollisionCoord.FromFrameBounds(X, Y, Z,
+            Model?.FrameBounds ?? (IReadOnlyList<short[]>)Array.Empty<short[]>());
     }
 }
 
@@ -969,7 +1045,10 @@ public sealed class CsacUnitSpawner
         var unit = new SpawnedCsacUnit(_nextRuntimeId++, slot, spawnMode, UnitMessageHandler,
             SampleGround, pathNetwork, Random.Next, QuerySurfaceHeight, _world, HeightGrid,
             AnimationClips?.Invoke(slot.ModelId), AttackTable, AttackWorld);
-        if (unit.RailMover is { } rail && ResolveModel?.Invoke(slot.ModelId) is { FrameBounds.Count: > 0 } model)
+        // gInitEntityBase (func_8002A5F4) binds the Cobj at entity +0x28; the tick then reads the
+        // 3DBB records behind it for obj+0x5C (gUpdateHoverEnemy.c:384, gUpdateFallMotion.c:122).
+        unit.Model = ResolveModel?.Invoke(slot.ModelId);
+        if (unit.RailMover is { } rail && unit.Model is { FrameBounds.Count: > 0 } model)
         {
             // gInitEntityBase (func_8002A5F4) binds the Cobj at entity +0x28.
             // gIndexModelChunks (func_80012E48) points to 3DBB chunk +8, so the

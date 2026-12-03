@@ -146,10 +146,13 @@ public static class RadialContactDamage
 
             if ((parameters.BandBits & 1) != 0)                              // :171-182
             {
-                // obj+0x60 is the collision coord's y and obj+0x68 its radius; an entity without a
-                // coord record reads as the zeroed record retail always has there.
-                int yc = entity.Coord?.Y ?? 0;
-                int yr = entity.Coord?.Radius ?? 0;
+                // obj+0x60 is the collision coord's y and obj+0x68 its radius of the obj+0x5C record,
+                // the one the movers overwrite with the transformed 3DBB frame centre
+                // (gUpdateHoverEnemy.c:383-384): y and radius come from the same record, so both are
+                // read from PairCoord. An entity without a coord record reads as the zeroed record
+                // retail always has there.
+                int yc = entity.PairCoord?.Y ?? 0;
+                int yr = entity.PairCoord?.Radius ?? 0;
                 int y = pos[1];
                 if (unchecked(yc + yr + 0x1000) < y) continue;
                 if ((parameters.BandBits & 2) == 0 && y < unchecked(yc - yr - 0x1000)) continue;

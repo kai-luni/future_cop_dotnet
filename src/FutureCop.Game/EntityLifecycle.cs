@@ -140,6 +140,16 @@ public abstract class LiveEntity
     /// <summary>The collision coordinate, or null when the entity takes no part in pair collisions.</summary>
     public CollisionCoord? Coord { get; set; }
 
+    /// <summary>
+    /// obj+0x5C as its two consumers read it: the projectile pair pass (800620D8.c:45-94) and the
+    /// banded radial walk, whose band test takes the record's y and radius
+    /// (gApplyRadialContactDamage.c:203-205). Retail keeps one field: the mover writes the live matrix
+    /// applied to the selected 3DBB frame centre (gUpdateHoverEnemy.c:381-384). The port keeps
+    /// <see cref="Coord"/> on the origin-based record, so a moving target answers both consumers with
+    /// the transformed centre here; every other entity takes the same record for both.
+    /// </summary>
+    public virtual CollisionCoord? PairCoord => Coord;
+
     /// <summary>obj+0x50 / +0x58: the position the active-list cull measures (8004DF28.c:119-129).</summary>
     public abstract (int X, int Z) GroundPosition { get; }
 

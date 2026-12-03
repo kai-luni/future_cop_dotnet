@@ -28,3 +28,8 @@ distinguish the timer reload from the frame advance.
 - New vectors come from the unchanged C units; `--emit` stays byte-identical.
 - Each of the three mutations above makes a test fail afterwards.
 - Existing 74 vectors stay unchanged, so the new scenarios are additive.
+
+## Open
+
+- The consolidated `a2e65a1` candidate reproduces all 112 checked-in C packet lines with the
+  combined Retail suite green. The three per-branch mutations still need a run on that head.

@@ -211,6 +211,13 @@ public sealed partial class LevelScene
     }
 
     private LevelWeapons? _weapons;
+    /// <summary>
+    /// The mission PRNG behind <see cref="LevelWeapons.Random"/> (func_80019668): retail draws the
+    /// ribbon wobble, the chain-arc start index and the tracer flags word from one global stream, so
+    /// the scene keeps one generator per level and hands it to the weapons it creates. Seeded with
+    /// the retail default, so a mission stays reproducible.
+    /// </summary>
+    private readonly RetailRandom _weaponRandom = new();
     private WeaponPickups? _pickupField;
     private PickupItems? _pickups;
     private readonly Dictionary<WeaponPickup, LiveEntity> _pickupEntities = new();
@@ -231,7 +238,11 @@ public sealed partial class LevelScene
     {
         get
         {
-            if (_weapons is null && _fireEnabled) _weapons = new LevelWeapons(_file, _playerWeaponInput);
+            if (_weapons is null && _fireEnabled)
+                _weapons = new LevelWeapons(_file, _playerWeaponInput)
+                {
+                    Random = () => unchecked((uint)_weaponRandom.Next()),
+                };
             return _weapons;
         }
     }
@@ -570,7 +581,9 @@ public sealed partial class LevelScene
             }
             if (slot.Record.Type != CaptureObjective.EntityType)
             {
-                // As for the outposts, use model bounds for the 800620D8.c:58-94 pair test.
+                // As for the outposts, use model bounds for the 800620D8.c:58-94 pair test. The stored
+                // record stays at the world origin with the first-frame bounds; the pair test and the
+                // banded radial walk read the transformed centre (<see cref="LiveEntity.PairCoord"/>).
                 unit.Coord = CoordOf(unit.ModelId, unit.X, unit.Y, unit.Z);
                 return;
             }
@@ -2020,7 +2033,7 @@ public sealed partial class LevelScene
         foreach (var entity in candidates)
         {
             if (entity is ProjectileContact) continue;
-            if ((entity.Flags & 4) != 0 || entity.Coord is not { } coord) continue;
+            if ((entity.Flags & 4) != 0 || entity.PairCoord is not { } coord) continue;
             if ((entity.Flags & LiveEntity.PairGateFlag) != 0 && entity.HandleMessage(10, world, projectile) == 0)
                 continue;
             // The current damage handlers consume the other entity, not the mask's halfwords.
@@ -2962,38 +2975,11 @@ public sealed partial class LevelScene
     }
 
     /// <summary>
-    /// Fills <paramref name="basis"/> with the rotation of <paramref name="unit"/>: the hover basis
-    /// while the flyer has one, the authored turret basis or fixed yaw of a ground mover,
-    /// otherwise the identity.
+    /// Fills <paramref name="basis"/> with the rotation of <paramref name="unit"/>, the basis the draw
+    /// and the collision centre share. The rule lives on the unit
+    /// (<see cref="SpawnedCsacUnit.FillBasis"/>) because the mover update and the draw both need it.
     /// </summary>
-    private static void FillUnitBasis(SpawnedCsacUnit unit, int[] basis)
-    {
-        if (unit.LinkedTurret is { } linked)
-        {
-            linked.TurretPose.W.CopyTo(basis, 0);
-            return;
-        }
-        if (unit.HoverMover is { } hover && (hover.BasisRows[2][0] | hover.BasisRows[2][1] | hover.BasisRows[2][2]) != 0)
-        {
-            for (int i = 0; i < 3; i++)
-                for (int j = 0; j < 3; j++)
-                    basis[i * 3 + j] = hover.BasisRows[i][j];
-            return;
-        }
-        // gOrientEntityBasis's fixed-yaw branch (func_80037EB4, gOrientEntityBasis.c:75-90) needs the
-        // +0x140 path direction the mover keeps. A unit without an initialized mover has no such
-        // direction, so it keeps the identity placement - testing DirX/DirZ
-        // instead would rotate a unit whose rail-mover initialization failed, because the spawner's
-        // default heading is (0x10000, 0).
-        if (unit.IsMobile)
-        {
-            basis[0] = unit.DirZ; basis[1] = 0; basis[2] = -unit.DirX;
-            basis[3] = 0; basis[4] = 0x10000; basis[5] = 0;
-            basis[6] = unit.DirX; basis[7] = 0; basis[8] = unit.DirZ;
-            return;
-        }
-        IdentityRotation.CopyTo(basis, 0);
-    }
+    private static void FillUnitBasis(SpawnedCsacUnit unit, int[] basis) => unit.FillBasis(basis);
 
     /// <summary>Placement of a model at a world position, relative to the mech origin.</summary>
     private Gte.Mat PlacedMatrix(int x, int y, int z, Gte.Mat view, int[]? basis = null)
@@ -3053,10 +3039,10 @@ public sealed partial class LevelScene
             switch (prim)
             {
                 case RibbonBeam ribbon:
-                    quads += QueueRibbon(ribbon.Params, ribbon.Start, ribbon.End, view, ref drawOrder);
+                    quads += QueueRibbon(ribbon.Params, ribbon.Rings, view, ref drawOrder);
                     break;
                 case ChainArcBeam arc:
-                    quads += QueueRibbon(arc.Params, arc.Start, arc.End, view, ref drawOrder);
+                    quads += QueueRibbon(arc.Params, arc.Rings, view, ref drawOrder);
                     break;
                 case TracerBeam tracer:
                     quads += QueueTracer(tracer, view, ref drawOrder);
@@ -3067,24 +3053,19 @@ public sealed partial class LevelScene
     }
 
     /// <summary>
-    /// One ribbon strip of gCreateRibbonBeam (func_8007377C) as <paramref name="segments"/> screen
-    /// quads: the 3D segment is split into that many pieces, each projected on its own (the retail
-    /// strip tessellates between the two position nodes), each widened perpendicular to its screen
-    /// direction by <c>(widthWord &lt;&lt; 9) / SZ3</c> and coloured by the node's gradient
+    /// One ribbon strip of gCreateRibbonBeam (func_8007377C) as <paramref name="rings"/>.Count - 1
+    /// screen quads: the func_80070E48 ring positions (BeamGeometry.TessellateStrip) are each
+    /// projected on their own, each widened perpendicular to its screen direction by
+    /// <c>(widthWord &lt;&lt; 9) / SZ3</c> and coloured by the node's gradient
     /// (<c>(channel &lt;&lt; 12) / divisor</c> per segment). Returns the quads queued.
     /// </summary>
-    private int QueueRibbon(RibbonParams p, (int X, int Y, int Z) start, (int X, int Y, int Z) end,
+    private int QueueRibbon(RibbonParams p, IReadOnlyList<(int X, int Y, int Z)> rings,
         Gte.Mat view, ref int drawOrder)
     {
-        int n = Math.Max(1, p.Segments);
+        int n = rings.Count - 1;
         var pts = new ScreenVertex?[n + 1];
         for (int i = 0; i <= n; i++)
-        {
-            int wx = (int)(start.X + (long)(end.X - start.X) * i / n);
-            int wy = (int)(start.Y + (long)(end.Y - start.Y) * i / n);
-            int wz = (int)(start.Z + (long)(end.Z - start.Z) * i / n);
-            pts[i] = ProjectWorldVertex(wx, wy, wz, view);
-        }
+            pts[i] = ProjectWorldVertex(rings[i].X, rings[i].Y, rings[i].Z, view);
         int quads = 0;
         for (int i = 0; i < n; i++)
         {
