@@ -24,13 +24,10 @@ public sealed partial class LevelScene
             var player = new CaptureCandidate(Actor.Id, 1, _playerTeam, walker.X, walker.Y, walker.Z,
                 PlayerCollisionRadius);
             objectives.Touch(player);
-            // The type-0x12 companion (gSpawnCompanionEntity, 80057914.c:71,94) is an actor of the
-            // same pair sweep (gProcessAdjacentCellCollisionPairs.c:55-56). The port draws it as the
-            // second assembly part and spawns no entity for it, so the candidate carries the walker's
-            // values: 8002D1A0.c:141-144 replaces the candidate with its +0xB4 player before any
-            // other field is read, so the test below is the player's.
-            objectives.Touch(new CaptureCandidate(Actor.Id, CaptureCandidate.CarrierType, _playerTeam,
-                walker.X, walker.Y, walker.Z, PlayerCollisionRadius, Carried: player));
+            // Retail's type-0x12 companion (gInitPlayerUnit.c:205 -> gSpawnCompanionEntity.c:94,97,102
+            // -> gInitEntityBase.c:118) copies the player's own team (unk18) and +0xB4 owner, and
+            // 8002D1A0.c:141-144 swaps in +0xB4 right after the team check (:138). The port spawns
+            // no separate companion entity, so a second candidate cannot differ from Touch(player).
         }
     }
 

@@ -1021,7 +1021,7 @@ public sealed class PurchasePathTests
     /// Todo 118: <see cref="LevelScene.EnableObjectives"/> seeds <c>gs[3] = 1</c> before
     /// <see cref="PurchasePadSystem.LoadFromMission"/> runs any inline load scripts, so
     /// <c>CONFT.MIS</c> <c>Cact</c> 287 (<c>gs[3] == 1 &amp;&amp; gs[0x13] &lt; 3</c>) executes its second
-    /// script during load and zeroes countdowns 1/8 and script vars <c>0xF</c>/<c>0x18</c>.
+    /// script during load and writes the nonzero <c>gs[0x11]</c> and <c>gs[0x28..0x2B]</c> values.
     /// </summary>
     [ConftFact]
     public void ConftMis_ProductionLoad_SetsGs3BeforeLoadScriptsAndRunsCact287()
@@ -1031,10 +1031,9 @@ public sealed class PurchasePathTests
         var vm = scene.PurchasePads!.VmState;
 
         Assert.Equal(1, vm.GameSession[RpnsVmState.SessionPlayerCount]);
-        Assert.Equal(0, vm.Countdowns[1]);
-        Assert.Equal(0, vm.Countdowns[8]);
-        Assert.Equal(0, vm.ScriptVars[0xF]);
-        Assert.Equal(0, vm.ScriptVars[0x18]);
+        // Countdowns[1/8] and ScriptVars[0xF/0x18] start at 0 in a fresh VM, so only the
+        // nonzero gs[0x11] and gs[0x28..0x2B] writes distinguish whether Cact 287's second
+        // script ran during LoadFromMission.
         Assert.Equal(1, vm.GameSession[0x11]);
         Assert.Equal(1, vm.GameSession[0x28]);
         Assert.Equal(2, vm.GameSession[0x29]);

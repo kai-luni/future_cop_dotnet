@@ -211,4 +211,7 @@ void emit_shaded(void)
     emit("shaded-coarse", 0x200, 0xD, 0x300, 0, 0, 0x13FF0, pitch);
     /* Radius 0x800 at the same spot: the near faces fail the clip test of gDrawShadedModel. */
     emit("shaded-clipped", 0x100, 2, 0x800, 0, 0, 0x13FF0, 0);
+    /* Flags 2 and 4 both clear: all 16 corners (corners[12..15]); both set: 4 corners (n == 4). */
+    emit("shaded-full", 0x100, 0, 0x300, 0, 0, 0x13FF0, 0);
+    emit("shaded-quarter", 0x100, 6, 0x300, 0, 0, 0x13FF0, 0);
 }
