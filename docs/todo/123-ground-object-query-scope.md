@@ -1,11 +1,10 @@
 ## Problem
 
 The port's dynamic ground-object query only knows elevators. `MapObjectRegistry.ProbeGroundObjects`
-walks `_groundObjects`, but the only production registration is `GroundObjectEntry.ForElevator`
-(`MapObjectRegistry.cs:860`), so every other object that retail's `gFindGroundObjectAtPosition`
-(`func_8006320C`) would test — the Cact objects in `D_800A31A0` whose flag carries `0x20000000` — is
-invisible to the mech's ground probe. Walking onto such an object therefore falls through to the
-terrain height instead of standing on its box.
+walks the registered list, but the only production registration is
+`GroundObjectEntry.ForElevator` (`MapObjectRegistry.cs:860`), so a non-elevator object that retail's
+`gFindGroundObjectAtPosition` (`func_8006320C`) would test never enters the table. Walking onto such
+an object would fall through to the terrain height instead of standing on its box.
 
 ## Evidence
 
@@ -18,43 +17,62 @@ terrain height instead of standing on its box.
   table (`count`, `stride`, skipping the first box when `count >= 2`), and return the first hit with
   a rounded world height and the entry id. The hit height is mapped back with the **original**
   matrix, not with the view matrix.
-- C suite: `tests/host/leaf_ai_r4_harness.c:600`, marker `@leaf 8006320C`. It asserts: flag-less
-  entries are skipped, the radius test is strict, boxes are indexed with the bank stride, the first
-  hit wins, the height is the affine round of the matrix `y`, and the optional `out` vector stays
-  untouched on a miss. Every fixture there uses the identity matrix, so the transform is not covered.
-- Retail callers of `gRegisterGroundObject` (`func_8006314C`): `gHandlePlacedPropMsg.c:86`,
-  `gInitElevator.c:120`, `gStepElevator.c:87`, `gInitObjectFromDef.c:400`,
-  `gInitRailMoverEntity.c:125`, and `gInitMoverObject.c:195` (only when `obj->flags & 4`).
-- Port, done: `src/FutureCop.Game/GroundObjectEntry.cs` implements the flag gate, the strict radius
-  test, the strided box walk with the first-box skip, first hit wins, the rounded height, and the
-  inverse view matrix `[R^T | -(R^T t)]` with the hit mapped back through the original matrix.
-  `MapObjectRegistry.ProbeGroundObjects` walks the registered list and `GroundObjectEntry.ForElevator`
-  keeps the elevator path as one registration with its existing numbers.
-- Port, missing: `git grep -n 'RegisterGroundObject\|new GroundObjectEntry' -- src` finds no
-  production caller besides `ForElevator`. Only `tests/FutureCop.Assets.Tests/GroundObjectQueryTests.cs`
-  fills the list, which proves the consumer, not the wiring.
+- C suite: `tests/host/leaf_ai_r4_harness.c:600`, marker `@leaf 8006320C`. Identity matrix in every
+  fixture, so the transform is not covered there.
+- **The flag is a run-time bit, not a record field.** `0x20000000` is written by the active-set cull:
+  `gCullActiveEntitiesSplit.c:141` (`nf = (flags | 0x20000000) & 0xFDFFFFFF`) and its solo twin. In
+  the port that is `EntityLifecycle.cs:588` for live units and
+  `MapObjectRegistry.CullActiveElevators` (`MapObjectRegistry.cs:826`) for placed lifts.
+  `gRegisterGroundObject` (`func_8006314C`) stores only key and id; `func_8006320C:56` reads
+  `obj->flags` live, so a registered object is probed only while the cull keeps it active. The port's
+  `GroundObjectEntry.Flags` (`GroundObjectEntry.cs:39`) is a copy, so any new registration must have
+  that copy refreshed by the same cull pass — otherwise the entry stays at flags 0 and is never hit.
+- Registration sites at retail: placed prop `gHandlePlacedPropMsg.c:86` (type 12, unconditional on
+  message 2); `gInitObjectFromDef.c:399-401` gated on `st->unk40 & 0x10` (reached for kinds
+  6/8/30/33/36 through `gHandleLinkedPropEntity` message 2, `gGetEntityHandlerForType.c:64-69`);
+  rail mover `gInitRailMoverEntity.c:124-126` gated on `self->flags & 0x4000` (type 5);
+  mover object `gInitMoverObject.c:195` gated on `obj->flags & 4` (type 25); elevator
+  `gInitElevator.c:120` / `gStepElevator.c:87` (already ported).
+- **No shipped mission reaches those four registrations.** Parsing all five retail mission archives
+  (`PA/{CONFT,HK,JOKE,OVMP,SLIM}.MIS`) with the same SHOC/SHDR + tACT walk that
+  `MissionEntities.Parse` uses: type 12 appears 0 times, type 25 appears 0 times, type 5 appears 51
+  times with `flags = 0x82148` (no `0x4000` in any of them), and the 64 kinds 6/8/30/33/36 records in
+  CONFT all carry `unk40 = 0x7` (no `0x10`). Only type 10 exists (CONFT ids 15/24/37/39, JOKE and
+  SLIM ids 249/262, `flags = 0x38298`), which is the elevator path that already works.
+- Port, done and reviewed: `GroundObjectEntry` implements the flag gate, the strict radius test, the
+  strided box walk with the first-box skip, first hit wins, the rounded height, and the inverse view
+  matrix; `GroundObjectQueryTests` pins it with a rotated pose and a rotated-plus-translated pose
+  against hand-derived heights.
 
 ## Task
 
-Register the remaining retail ground-object sources in the port so a non-elevator object with
-`0x20000000` actually reaches the query instead of only being constructible from a test: the
-placed-prop message path (`gHandlePlacedPropMsg.c:86`), the mover object path
-(`gInitMoverObject.c:195`, flag `4`) and the rail-mover entity (`gInitRailMoverEntity.c:125`).
-Keep the elevator registration as it is.
+1. Mirror the four remaining registration sites so the ports exist: type 12 on the placed-prop setup
+   message, the `st->unk40 & 0x10` gate inside the `gInitObjectFromDef` port, type 5 behind
+   `flags & 0x4000`, and type 25 behind `flags & 4`.
+2. Refresh `GroundObjectEntry.Flags` from the same active-set cull that feeds `EntityLifecycle`, so a
+   registered non-elevator object actually passes the `0x20000000` test instead of sitting at 0.
+3. Keep the elevator registration and `CullActiveElevators` as they are.
 
 ## Acceptance
 
-- A production path (scene load of a CONFT map that carries such a prop) puts a non-elevator entry
-  into the registry, and a mech standing on its box gets the box height instead of the terrain
-  height — proven through the real load plus a real hover tick, not by calling
-  `RegisterGroundObject` from the test.
-- A regression test fails when the new registration is removed.
-- `GroundObjectQueryTests` and `ElevatorTests` stay green, and the retail suite stays green.
+- Each of the four sites has a test that fails when the registration call is removed. Because no
+  shipped mission carries such a record (see `## Evidence`), the test feeds a synthetic record
+  through the real loader entry point of that path rather than through a hand-registered entry; the
+  test comment must state that retail data does not exercise the path.
+- One test proves the cull coupling: a registered non-elevator entry is a miss while its
+  `0x20000000` bit is clear and a hit after the cull pass sets it, with no test-side write to
+  `Flags` in between.
+- `GroundObjectQueryTests` and `ElevatorTests` stay green and the retail suite stays green.
 
 ## Open
 
-- The query is C-faithful and pinned by `GroundObjectQueryTests`: the inverse view matrix, the
-  strict radius test, the first-box skip, and the hit mapped back through the original matrix are
-  covered by a rotated pose and a rotated-plus-translated pose with hand-derived heights.
-- What remains is the wiring described under `## Task`; the symptom in `## Problem` is unchanged,
-  which is why this file stays on the board.
+- The four paths are parity work only: on the five retail missions every one of their gates is
+  closed, so no gameplay change is expected from this todo. If a future asset or a cheat path opens
+  one, the wiring has to already be there.
+- Types 89 and 99 records do carry `unk40 & 0x10` (e.g. CONFT type 89 id 318, `unk40 = 0x11`;
+  type 99 ids 69-80, `unk40 = 0x10/0x18/0x30`), but `gGetEntityHandlerForType.c` does not dispatch
+  them to `gInitObjectFromDef`, so the gate is not reached for them. Whether another handler routes
+  them into that function is untraced.
+- The `gRotatingPropEntityHandler` unit (type 16, 50 records) is not decompiled in the reference
+  repo, so whether it registers a ground object is unknown; the `gRegisterGroundObject` caller list
+  does not name it.
