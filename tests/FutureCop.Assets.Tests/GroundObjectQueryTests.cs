@@ -238,4 +238,58 @@ public sealed class GroundObjectQueryTests
         Assert.Equal(512, hit.Height);
         Assert.Equal(new Vec3(0, 0x10000, 0), normal);
     }
+
+    [Fact]
+    public void MixedRotationPose_MapsHitBackWithRowOneAndReturnsMatrixWordsThreeToFive()
+    {
+        // Pitch-plus-yaw pose so that m[1] != m[3] and m[5] != m[7]; the pure-yaw cases above
+        // cannot tell the row-1 words of the back-map (8006320C.c:75) from the normal words
+        // (8006320C.c:77). cos 45 deg = sin 45 deg = 0xB504 = 46340 in Q16:
+        //   m = [0, 0xB504, 0xB504, 0, 0xB504, -0xB504, -0x10000, 0, 0], t = (2000, 200, 500).
+        // Fmul(a, b) = (a * b) >> 16 (floored for negative products).
+        // View translation -(R^T * t) (gBuildViewMatrix, func_80018860 / func_8001A81C):
+        //   vtx = -(Fmul(2000, 0) + Fmul(200, 0xB504) + Fmul(500, 0xB504)) = -(0 + 141 + 353) = -494
+        //   vty = -(Fmul(2000, 0) + Fmul(200, 0xB504) + Fmul(500, -0xB504)) = -(141 - 354) = 213
+        //   vtz = -(Fmul(2000, -0x10000) + Fmul(200, 0) + Fmul(500, 0)) = 2000
+        // World pos = (400, 651, 500); gTransformPointQ16(view, pos, &local) (func_8001A970):
+        //   local.x = Fmul(651, 0xB504) + Fmul(500, 0xB504) - 494 = 460 + 353 - 494 = 319
+        //   local.y = Fmul(651, 0xB504) + Fmul(500, -0xB504) + 213 = 460 - 354 + 213 = 319
+        //   local.z = Fmul(400, -0x10000) + 2000 = -400 + 2000 = 1600
+        // Box 0 = (20, 16, 100, 1, 4, 1), single-box model: |319 - 320| = 1 <= 16,
+        // |1600 - 1600| = 0 <= 16, 319 + 0x200 = 831 >= 192. local.y = (16 + 4) << 4 = 320.
+        // Hit height via the original matrix, row 1 (m[1], m[4], m[7]) plus m[10]:
+        //   result.y = Fmul(319, 0xB504) + Fmul(320, 0xB504) + Fmul(1600, 0) + 200
+        //            = 225 + 226 + 0 + 200 = 651; height = (651 + 0x80) & -0x100 = 768.
+        //   (Row 0 words m[3], m[5] instead: 0 + 226 + Fmul(1600, -0xB504) + 200 = -706 -> -768.)
+        // Normal = matrix words 3..5 = (0, 0xB504, -0xB504); words 1, 4, 7 would give
+        // (0xB504, 0xB504, 0). Without m[10] the height would be 512.
+        var model = ReadReal3DbbModel(1, 1, new short[] { 20, 16, 100, 1, 4, 1, 0, 0 });
+        var pos = new Vec3(400, 651, 500);
+        var surface = new StubSurface();
+        var entry = new GroundObjectEntry(surface, model, 99)
+        {
+            Flags = 0x20000000u,
+            RadiusCenter = pos,
+            Radius = 16,
+            BoxIndex = 0,
+        };
+        entry.Matrix[1] = 0xB504;
+        entry.Matrix[2] = 0xB504;
+        entry.Matrix[4] = 0xB504;
+        entry.Matrix[5] = -0xB504;
+        entry.Matrix[6] = -0x10000;
+        entry.Matrix[9] = 2000;
+        entry.Matrix[10] = 200;
+        entry.Matrix[11] = 500;
+
+        var registry = new MapObjectRegistry();
+        Assert.True(registry.RegisterGroundObject(entry));
+
+        var normal = new Vec3(-11, -22, -33);
+        var hit = Assert.IsType<GroundObjectHit>(registry.ProbeGroundObjects(pos, ref normal));
+        Assert.Same(surface, hit.Surface);
+        Assert.Equal((byte)99, hit.Id);
+        Assert.Equal(768, hit.Height);
+        Assert.Equal(new Vec3(0, 0xB504, -0xB504), normal);
+    }
 }
