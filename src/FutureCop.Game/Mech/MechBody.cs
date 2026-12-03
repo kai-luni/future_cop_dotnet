@@ -139,6 +139,9 @@ public sealed class MechBody
     public sbyte Frozen { get; set; }
     /// <summary>+0x31A: s16 timer; while &gt; 0 func_80055988 masks the controls to 0xC0000.</summary>
     public short ControlBlock { get; set; }
+
+    /// <summary>Player info +0x31A hit reaction timer.</summary>
+    public short HitControlBlock { get; set; }
     /// <summary>+0x320: set to 3 when func_80055988 retires the focus entity D_8009F9A0.</summary>
     public int Status320 { get; set; }
     /// <summary>+0x326: s16 timer cleared by surface attribute 1.</summary>
