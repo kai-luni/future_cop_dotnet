@@ -214,4 +214,7 @@ void emit_shaded(void)
     /* Flags 2 and 4 both clear: all 16 corners (corners[12..15]); both set: 4 corners (n == 4). */
     emit("shaded-full", 0x100, 0, 0x300, 0, 0, 0x13FF0, 0);
     emit("shaded-quarter", 0x100, 6, 0x300, 0, 0, 0x13FF0, 0);
+    /* Mesh flag 8 clear (gDrawShadedModel.c:286-300): the node basis is ignored, so the same
+     * pitch as shaded-rotated must leave the packets identical to shaded-small. */
+    emit("shaded-identity", 0x100, 2, 0x300, 0, 0, 0x13FF0, pitch);
 }

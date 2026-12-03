@@ -61,8 +61,11 @@ public sealed class DomePatchShadedDrawTests
         // Flags 2 and 4 both clear (16 corners, corners[12..15]); both set (4 corners, n == 4).
         Draw("shaded-full", record, 0x300, null, near, explicitFlags: 0);
         Draw("shaded-quarter", record, 0x300, null, near, explicitFlags: 6);
+        // Mesh flag 8 clear: the node rotation is ignored (gDrawShadedModel.c:286-300) even when
+        // the effect carries the pitch of shaded-rotated, so the packets equal shaded-small.
+        Draw("shaded-identity", record, 0x300, ScriptRender.Rotation(0, 0x400, 0), near);
 
-        Assert.Equal(374, expected.Count);
+        Assert.Equal(438, expected.Count);
         Assert.Equal(expected.Count, actual.Count);
         for (int i = 0; i < expected.Count; i++)
             Assert.Equal(expected[i], actual[i]);
