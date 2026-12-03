@@ -118,6 +118,12 @@ public sealed class LevelWeapons
     public List<WeaponEffectSpawn> EffectSpawns { get; } = new();
 
     /// <summary>
+    /// Live dynamic particle lights spawned by emitters with flag bit 1 (value 2) set
+    /// (gInitEmitterParticle.c:270-272, gSpawnParticleLight.c:85-107).
+    /// </summary>
+    public List<ParticleLight> ParticleLights { get; } = new();
+
+    /// <summary>
     /// The beam geometry of the live beams, rebuilt by every <see cref="AdvanceBeams"/> call from
     /// the per-type dispatch of gBeamPartUpdate.c:389-422: ribbons (0x0B, with chain arcs), tracers
     /// (0x0C). Types 0x0A and 0x0E emit no beam geometry in retail and none here. The scene feeds
@@ -912,7 +918,7 @@ public sealed class LevelWeapons
         {
             int[] direction = anchorShot?.Direction ?? (_lastBody is { } body ? Facing(body) : new[] { 0, 0, 0x10000 });
             var basis = new Gte.Mat(ShotMotion.FlightBasis(direction), 0, 0, 0);
-            emitter = new WeaponRibbonEmitter(parameters, (x, y, z), basis, Random);
+            emitter = new WeaponRibbonEmitter(parameters, (x, y, z), basis, Random, ParticleLights);
         }
         EffectSpawns.Add(new WeaponEffectSpawn(column, record.Kind, 1, paramWord, lifetimeTicks,
             x, y, z, anchorShot, armSide, nearPlayer) { RibbonEmitter = emitter });
