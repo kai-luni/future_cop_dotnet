@@ -1016,4 +1016,56 @@ public sealed class PurchasePathTests
         for (int i = timerBytecode.Length; i < paddedText; i++) bw.Write((byte)0);
         return ms.ToArray();
     }
+
+    /// <summary>
+    /// Todo 118: <see cref="LevelScene.EnableObjectives"/> seeds <c>gs[3] = 1</c> before
+    /// <see cref="PurchasePadSystem.LoadFromMission"/> runs any inline load scripts, so
+    /// <c>CONFT.MIS</c> <c>Cact</c> 287 (<c>gs[3] == 1 &amp;&amp; gs[0x13] &lt; 3</c>) executes its second
+    /// script during load and writes the nonzero <c>gs[0x11]</c> and <c>gs[0x28..0x2B]</c> values.
+    /// </summary>
+    [ConftFact]
+    public void ConftMis_ProductionLoad_SetsGs3BeforeLoadScriptsAndRunsCact287()
+    {
+        var scene = new LevelScene(LevelSceneRetirementTests.FindMission()!) { EnableCsacSpawner = true };
+        scene.EnableObjectives();
+        var vm = scene.PurchasePads!.VmState;
+
+        Assert.Equal(1, vm.GameSession[RpnsVmState.SessionPlayerCount]);
+        // Countdowns[1/8] and ScriptVars[0xF/0x18] start at 0 in a fresh VM, so only the
+        // nonzero gs[0x11] and gs[0x28..0x2B] writes distinguish whether Cact 287's second
+        // script ran during LoadFromMission.
+        Assert.Equal(1, vm.GameSession[0x11]);
+        Assert.Equal(1, vm.GameSession[0x28]);
+        Assert.Equal(2, vm.GameSession[0x29]);
+        Assert.Equal(3, vm.GameSession[0x2A]);
+        Assert.Equal(4, vm.GameSession[0x2B]);
+    }
+
+    /// <summary>
+    /// Todo 118: <c>gCreateModuleAssetFromHeader.c:77-83</c> skips allocation and asset creation
+    /// whenever a non-<c>Csac</c> record's first inline load script returns a zero low byte.
+    /// Closing the gate on <c>CONFT.MIS</c> <c>Cact</c> 47 (SHOC <c>0x189B28</c>, type-14 pad)
+    /// must produce neither a <see cref="PurchasePad"/> nor a spawned <see cref="LiveEntity"/>.
+    /// </summary>
+    [ConftFact]
+    public void ConftMis_LoadAllocationGate_SkipsRecordWhenFirstScriptReturnsZero()
+    {
+        byte[] bytes = File.ReadAllBytes(LevelSceneRetirementTests.FindMission()!);
+
+        var openWorld = new EntityWorld();
+        var openPads = PurchasePadSystem.LoadFromMission(bytes, world: openWorld)!;
+        Assert.NotNull(openPads.FindPad(47));
+        Assert.Contains(openWorld.Units, u => u.RecordId == 47);
+
+        // Cact 47 SHOC header at 0x189B28 (hlen 0x3C): replace its +0x38 script with `80 00` (push 0; end).
+        const int cact47ShocOffset = 0x189B28;
+        byte[] gatedBytes = (byte[])bytes.Clone();
+        gatedBytes[cact47ShocOffset + 0x38] = 0x80;
+        gatedBytes[cact47ShocOffset + 0x39] = 0x00;
+
+        var gatedWorld = new EntityWorld();
+        var gatedPads = PurchasePadSystem.LoadFromMission(gatedBytes, world: gatedWorld)!;
+        Assert.Null(gatedPads.FindPad(47));
+        Assert.DoesNotContain(gatedWorld.Units, u => u.RecordId == 47);
+    }
 }

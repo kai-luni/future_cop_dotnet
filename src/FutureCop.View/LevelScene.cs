@@ -506,9 +506,15 @@ public sealed partial class LevelScene
         };
         _csacSpawner.LoadPathNetworks(_file.Bytes,
             (x, z, mode) => LevelGround.PlacementHeight(Map, x, z, mode) ?? 0);
+        // Seed gs[3] = 1 (1P mode, inferred from gInitModeDependentState.c:55 / gInitializeMissionModule.c:210)
+        // before LoadFromMission runs any inline load scripts (e.g., CONFT.MIS Cact 287..297 gate on gs[3] == 1).
+        var vmState = new RpnsVmState();
+        vmState.InitRetailRandomState(_csacSpawner.Random); // 80069B58.c:47-54
+        vmState.GameSession[RpnsVmState.SessionPlayerCount] = 1;
         var spawnerRecords = records.Where(r => r.Container == EntityContainer.Csac).ToDictionary(r => r.HeaderOffset);
-        _purchasePads = PurchasePadSystem.LoadFromMission(_file.Bytes, _csacSpawner, random: _csacSpawner.Random,
-            world: _entities, groundHeight: (x, z, rank) => LevelGround.PlacementHeight(Map, x, z, rank) ?? 0,
+        _purchasePads = PurchasePadSystem.LoadFromMission(_file.Bytes, _csacSpawner, vmState: vmState,
+            random: _csacSpawner.Random, world: _entities,
+            groundHeight: (x, z, rank) => LevelGround.PlacementHeight(Map, x, z, rank) ?? 0,
             registerSpawner: offset =>
             {
                 if (spawnerRecords.TryGetValue(offset, out var record))
@@ -520,7 +526,6 @@ public sealed partial class LevelScene
         EnableArmyAttackWorld();
         if (_purchasePads is not null)
         {
-            _purchasePads.VmState.GameSession[RpnsVmState.SessionPlayerCount] = 1;
             if (_skyCaptain.Record is { Id: > 0 }) InitializeMatchResults(_purchasePads.VmState);
             // Route RPNS op 56 (func_8004DC64) commands 0x52 (seek/snap) and 0x53 (freeze/unfreeze)
             // to placed type-10 elevators (80041728.c:88-136).
@@ -1939,6 +1944,8 @@ public sealed partial class LevelScene
             _weapons?.Advance(_walker, _parts, padWord, frameDelta);
             AdvancePlayerCapture(_walker, padWord, pollSpecial: _weapons is null);
         }
+        // The region-pass pair sweep (:191) offers the spawned units after the player update.
+        AdvanceUnitCapture();
 
         // gUpdatePlayerEntity (800588D4.c:292) calls gUpdateChaseCamera (800569EC.c:228-246)
         // after gWeaponSlotInput (:290): decode the Select edge (0x40000), cycle info->state 0..6,

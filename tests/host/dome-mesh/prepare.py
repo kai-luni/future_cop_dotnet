@@ -47,11 +47,37 @@ def array(ctype, name, values, alias=None):
 REGISTER_ALIAS = re.compile(r' (?:__asm__|asm)\("\$\d+"\)')
 # addiu with a negative immediate is plain subtraction on the host.
 ADDIU_NEG = re.compile(r'__asm__\("addiu %0,%1,-(\d+)" : "=r"\((\w+)\) : "r"\((\w+)\)\);')
+# addiu from $zero is a plain constant (gDrawShadedModel.c:201).
+ADDIU_ZERO = re.compile(r'__asm__\("addiu %0,\$0,(\d+)" : "=r"\((\w+)\)\);')
+# Pointer fields the decomp typed s32: the retail structs hold 4-byte pointers that the
+# shaded draw path dereferences, so they widen like the muzzle-draw harness's node pointers.
+POINTER_FIELDS = {
+    "gBuildDomePatchMesh": [
+        ("extern s32 gTableBuffer", "extern void *gTableBuffer"),
+        ("extern s32 gLevelVertexBlock", "extern void *gLevelVertexBlock"),
+        ("    s32 unk10;\n    s32 unk14;", "    void *unk10;\n    void *unk14;"),
+    ],
+    "gDrawAttachedModelList": [
+        ("extern void gDrawShadedModel(s32, struct Object *", "extern void gDrawShadedModel(void *, struct Object *"),
+        ("    s32 data9c;", "    void *data9c;"),
+    ],
+    # MIPS pointer arithmetic in s32 (vertex base + index * 8); host pointers are wider.
+    "gDrawShadedModel": [("(s32)vp", "(long)vp")],
+    "gScaleVertexStream": [
+        ('__asm__ volatile ("addu %0,%1,%2" : "=r"(dst) : "r"(addr), "r"(dst));',
+         'dst = (struct Out6CAAC *)((u8 *)dst + addr);'),
+    ],
+}
 
 
 def translate(source, name):
     source = REGISTER_ALIAS.sub('', source)
     source = ADDIU_NEG.sub(lambda m: f"{m.group(2)} = {m.group(3)} - {m.group(1)};", source)
+    source = ADDIU_ZERO.sub(lambda m: f"{m.group(2)} = {m.group(1)};", source)
+    for old, new in POINTER_FIELDS.get(name, []):
+        if old not in source:
+            raise ValueError(f"Pointer-width anchor missing in {name}: {old!r}")
+        source = source.replace(old, new)
     for argument in re.findall(r'(?:__asm__|asm)\("([^"]*)"\)', source):
         # Only plain symbol aliases (func_..., D_...) may survive; anything else is
         # untranslated MIPS and aborts the run.
@@ -62,6 +88,15 @@ def translate(source, name):
 
 for name in ("gBuildDomePatchMesh", "gGenDomePatchVertices", "gBuildDomeFaceIndices"):
     source = (game / "gpu-2d-hud" / f"{name}.c").read_text()
+    (output / f"{name}.c").write_text(translate(source, name))
+
+# The shaded draw path: the model-list walker, the shaded model draw and its vertex scaler.
+for name in ("gDrawAttachedModelList", "gDrawShadedModel", "gScaleVertexStream"):
+    source = (game / "renderer-scene" / f"{name}.c").read_text()
+    (output / f"{name}.c").write_text(translate(source, name))
+
+for name in ("gVectorLength3D", "gApproximateLength2"):
+    source = (game / "utilities" / f"{name}.c").read_text()
     (output / f"{name}.c").write_text(translate(source, name))
 
 source = (game / "utilities" / "gSinCos.c").read_text()
