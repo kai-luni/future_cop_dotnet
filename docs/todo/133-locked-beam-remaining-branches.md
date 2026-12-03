@@ -41,3 +41,22 @@ entity test. Four retail branches of the same beam path are still not ported, so
 - The unlocked-beam behaviour is either gone or explicitly labelled port-only; no comment claims
   retail parity that the code does not have.
 - Full `.NET` retail suite green.
+
+## Open
+
+### From the self-review of 119 on 2026-12-03 (author's own model, not independent)
+
+Retail recomputes the aim point and its random scatter (`v38`) on **every** `gBeamPartUpdate`
+call. The port computes the beam end once, in `LockedBeam` at fire time, so if the locked target
+moves during the beam's life the beam keeps aiming at the stale point while the callback still
+reaches `c` (`gBeamPartUpdate.c:236-385`). Not measured: whether a beam lives long enough for the
+drift to be visible. This belongs to the same family as the branches below.
+
+Also unsettled, and needing an independent check before 119 can be called done:
+- that `ReadPlayerLockPoint` returns `c->vec` (`+0x5C`);
+- that `CollisionCoord.Width` equals `c->unk6E`;
+- that the `Random()` draw order matches retail's `func_80019668` sequence (the port also draws
+  `WobbleSeed` afterwards);
+- that `SkyCaptainPrimaryBeamTests` exercises production lock acquisition rather than a lock the
+  test sets up itself. That test was written by the same model that wrote the fix and was not
+  mutation-checked in that run.
