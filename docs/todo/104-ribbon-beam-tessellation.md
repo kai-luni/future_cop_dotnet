@@ -33,3 +33,10 @@ queue.
 - The recovered `513f052` candidate supplies the tessellator and 67 reproducible C ring vectors.
   The combined Retail suite passes. Verify the submitted 0x0B draw packets through live fire against
   a straight-strip mutation; the direct tessellator vectors do not cover the submission stage.
+- The wobble seed is live: `LevelScene` injects its mission `RetailRandom` into `LevelWeapons.Random`,
+  and `Ribbon`/`Arcs` share one stream per frame instead of replaying the same sequence from a fresh
+  generator each. `TwoShotsOfTheSame0x0BDefinitionDrawDifferentRingSets` pins that two shots of one
+  definition differ in seed and interior rings while both node positions stay fixed; dropping the
+  injection fails it. Still open: each frame rebuilds the strip from the seed stored on the beam, where
+  retail draws continuously from the global generator - a faithful continuous stream would need the
+  tessellator to carry generator state across frames and is not done here.
