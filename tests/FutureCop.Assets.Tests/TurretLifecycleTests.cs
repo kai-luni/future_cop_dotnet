@@ -22,6 +22,21 @@ public sealed class TurretLifecycleTests
     private const int PurchaseTurret = 85;
 
     [ConftFact]
+    public void InitialSceneSpawnsTheSixteenRetailGunRecords()
+    {
+        FreshScene(out var spawner);
+        var guns = spawner.SpawnedUnits.Where(u => u.EntityType == 8 && u.RuntimeId > 0)
+            .OrderBy(u => u.RecordId).ToArray();
+        // Retail CONFT first live sample: match type-8 gun x/z to CSAC records, not shells/outposts.
+        Assert.Equal(new[] { 14, 18, 19, 20, 21, 22, 23, 25, 26, 27, 28, 29, 30, 31, 36, 38 },
+            guns.Select(u => u.RecordId).ToArray());
+        var gun14 = guns.Single(u => u.RecordId == 14);
+        var gun23 = guns.Single(u => u.RecordId == 23);
+        Assert.Equal((605680, 761904), (gun14.X, gun14.Z));
+        Assert.Equal((605680, 721456), (gun23.X, gun23.Z));
+    }
+
+    [ConftFact]
     public void LethalPlayerFireRetiresGunAndShellAndRebuildsAfterThePausedTimer()
     {
         var scene = FreshScene(out var spawner);
