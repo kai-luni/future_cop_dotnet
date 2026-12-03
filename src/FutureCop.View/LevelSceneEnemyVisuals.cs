@@ -91,11 +91,10 @@ public sealed partial class LevelScene
     }
 
     /// <summary>
-    /// Draws the type-7 (tapered-line, gBuildLineQuad) primitives of the enemy bolt models as
-    /// on-top segments between their two projected endpoints - the port's part walk only queues
-    /// the 3/4/5/6 face primitives, so a line-only bolt (CONFT Cobj 12/14/54) would otherwise be
-    /// invisible. Viewer presentation like the beam lines, not the retail quad emission.
-    /// Returns the number of lines drawn.
+    /// Fallback overlay line for type-7 (gBuildLineQuad, func_80015830) enemy bolt parts whose
+    /// endpoints were clipped by PartPrep. Unclipped type-7 parts are queued as real tapered quads
+    /// by QueueEnemyShots -> QueueModel -> ModelRender.PartPrep case 7.
+    /// Returns the number of fallback lines drawn.
     /// </summary>
     private int DrawEnemyShotLines(Gte.Mat view)
     {
@@ -112,7 +111,11 @@ public sealed partial class LevelScene
                 if (poly.V0 >= boltVerts.Count || poly.V1 >= boltVerts.Count) continue;
                 var projected = ModelRender.Project(matrix,
                     new[] { boltVerts[poly.V0], boltVerts[poly.V1] }, Focal, Ofx, Ofy, 1);
-                if (projected.Length < 2 || (projected[0].Clip & 1) != 0 || (projected[1].Clip & 1) != 0)
+                if (projected.Length < 2) continue;
+                // Unclipped type-7 parts are already queued as tapered quads by QueueEnemyShots.
+                if ((projected[0].Clip & 1) == 0 && (projected[1].Clip & 1) == 0)
+                    continue;
+                if (projected[0].Z <= 0 || projected[1].Z <= 0)
                     continue;
                 Line((short)projected[0].Xy, (short)(projected[0].Xy >> 16),
                     (short)projected[1].Xy, (short)(projected[1].Xy >> 16), BoltLineColour);

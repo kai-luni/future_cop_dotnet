@@ -24,7 +24,7 @@ public readonly record struct TexturedFace(int Type, int Group, Work Work, ushor
 /// <summary>
 /// Derived render path, ported from the decomp C:
 /// flag rewrite func_800131A0:136-155, winding func_80015AF4, part prep func_80015B68
-/// (types 3/4/5/6; 7/8 submit their own packets in retail and are skipped here),
+/// (types 3/4/5/6/7; 8 submits its own packet in retail and is skipped here),
 /// polygon walk func_80016A64:124-137 and the single-list projection path of
 /// func_80013F08:233-256. All integer math mirrors the C exactly.
 /// </summary>
@@ -66,12 +66,12 @@ public static class ModelRender
         return false;
     }
 
-    /// <summary>func_80015B68 for types 3/4/5/6; false = rejected or self-submitting type.</summary>
+    /// <summary>func_80015B68 for types 3/4/5/6/7; false = rejected or self-submitting type.</summary>
     public static bool PartPrep(int flags, byte i0, byte i1, byte i2, byte i3,
         ScreenVertex[] vtx, short[] widths, int bias, out Work work) =>
         PartPrep(flags, i0, i1, i2, i3, vtx.AsSpan(), widths, bias, out work);
 
-    /// <summary>func_80015B68 for types 3/4/5/6 over a bounded vertex span; false = rejected or self-submitting type.</summary>
+    /// <summary>func_80015B68 for types 3/4/5/6/7 over a bounded vertex span; false = rejected or self-submitting type.</summary>
     public static bool PartPrep(int flags, byte i0, byte i1, byte i2, byte i3,
         ReadOnlySpan<ScreenVertex> vtx, short[] widths, int bias, out Work work)
     {
@@ -112,6 +112,51 @@ public static class ModelRender
                 work = new Work(
                     Pack(vx - dx, vy - dy), Pack(vx + dx, vy - dy),
                     Pack(vx - dx, vy + dy), Pack(vx + dx, vy + dy), vz - bias);
+                return true;
+            }
+            case 7:
+            {
+                // gBuildLineQuad (func_80015830, src/game/renderer-scene/gBuildLineQuad.c:67)
+                // reached from gPrepareModelPart case 7 (func_80015B68, line 193).
+                if (((vtx[i0].Clip | vtx[i1].Clip) & 1) != 0) return false;
+                int px = (short)vtx[i0].Xy, py = (short)(vtx[i0].Xy >> 16), pz = vtx[i0].Z;
+                int qx = (short)vtx[i1].Xy, qy = (short)(vtx[i1].Xy >> 16), qz = vtx[i1].Z;
+                int w1 = ((uint)i2 < (uint)widths.Length ? (widths[i2] << 9) : 0) / pz;
+                int w2 = ((uint)i3 < (uint)widths.Length ? (widths[i3] << 9) : 0) / qz;
+                int z = (pz + qz) / 2;
+                int dy = qy - py;
+                int dx = px - qx;
+                int a = dy < 0 ? -dy : dy;
+                int b = dx < 0 ? -dx : dx;
+                if (a < b) (a, b) = (b, a);
+                if ((a >> 1) < b)
+                {
+                    int t = a + b;
+                    t = (t << 6) + (t << 3) + (t << 1) + a + (b << 5);
+                    b = a - b;
+                    a = t >> 7;
+                }
+                int dist = a + (b >> 2) - (b >> 6);
+                int x1, y1, x2, y2;
+                if (dist > 0)
+                {
+                    int scale1 = (w1 << 10) / dist;
+                    int scale2 = (w2 << 10) / dist;
+                    x1 = (dy * scale1) >> 10;
+                    y1 = (dx * scale1) >> 10;
+                    x2 = (dy * scale2) >> 10;
+                    y2 = (dx * scale2) >> 10;
+                }
+                else
+                {
+                    x1 = y1 = x2 = y2 = 0;
+                }
+                work = new Work(
+                    Pack(px + x1, py + y1),
+                    Pack(px - x1, py - y1),
+                    Pack(qx + x2, qy + y2),
+                    Pack(qx - x2, qy - y2),
+                    z);
                 return true;
             }
             default:
