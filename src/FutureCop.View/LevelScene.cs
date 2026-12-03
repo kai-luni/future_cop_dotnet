@@ -3250,12 +3250,11 @@ public sealed partial class LevelScene
         int prims = 0;
         foreach (var effect in _weapons.EffectSpawns)
         {
-            if (effect.RibbonEmitter is not null) continue;
+            if (effect.RibbonEmitter is not null || effect.NearPlayer) continue;
             var centre = ProjectWorld(effect.X, effect.Y, effect.Z, view);
             if (centre is null) continue;
             int cx = centre.Value.X, cy = centre.Value.Y;
-            byte[] colour = effect.NearPlayer ? NearPlayerEffectColour
-                : effect.ParamWord == BeamGeometry.ImpactEffectFlag ? ImpactEffectColour
+            byte[] colour = effect.ParamWord == BeamGeometry.ImpactEffectFlag ? ImpactEffectColour
                 : WeaponMuzzleEffectColour;
             Line(cx - 5, cy, cx + 5, cy, colour);
             Line(cx, cy - 5, cx, cy + 5, colour);
@@ -3267,7 +3266,6 @@ public sealed partial class LevelScene
 
     private static readonly byte[] WeaponMuzzleEffectColour = { 0xFF, 0xD0, 0x50 };
     private static readonly byte[] ImpactEffectColour = { 0xFF, 0x60, 0x60 };
-    private static readonly byte[] NearPlayerEffectColour = { 0xC0, 0xFF, 0xC0 };
     private static readonly byte[] DeathEffectColour = { 0xFF, 0x80, 0x20 };
 
     /// <summary>
