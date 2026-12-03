@@ -192,7 +192,6 @@ public sealed class ConftPlayerCaptureTests
         Assert.Equal((playerCaptures, singlePlayerCaptures),
             (field.Score.Captures[0], field.Score.SinglePlayerCaptures));
         // e->unk134->unk18 = 0 (:221) through OnSinglePlayerCapture; the message-6 tick keeps counting otherwise.
-        // e->unk134->unk18 = 0 (:221) through OnSinglePlayerCapture; the message-6 tick keeps counting otherwise.
         Assert.True(singlePlayerCaptures == 0 ? drone.Ai.TickTimer > 0 : drone.Ai.TickTimer == 0);
 
         // Latched: a second frame books nothing more, and the next drone tick mirrors score[1].
