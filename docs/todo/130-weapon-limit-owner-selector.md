@@ -49,3 +49,37 @@ selector is missing and both players always share one limit.
 - All six C host cases pass in the port test.
 - Removing the selector (falling back to one scalar) makes a test fail.
 - Full `.NET` retail suite green.
+
+## Open
+
+### Exact C vectors, taken from the host suite on 2026-12-03
+
+`tests/host/leaf_hundred_a_harness.c:513-523` (`@leaf 8006BD48`) is the authoritative set. Six
+assertions, in order, with `target.unk8` / `target.unk28` seeded so that the two source fields
+differ, `control[0xC1]` starting at 0:
+
+| call | expected | what it pins |
+|---|---|---|
+| `(flag = 0x100)` | `11` | high flag bits are ignored: only `flag & 0xFF` selects `unk28` vs `unk8` |
+| `session.reserve_primary = 1`, `(flag = 0)` | `13` | state 1 adds a quarter, and it **rounds down** |
+| `(flag = 1)` | `-17` | signed value: `val + (val >> 2)` floors toward negative infinity, not toward zero |
+| `control[0xC1] = 0x80`, `(flag = 1)` | `-20` | a **non-zero** control byte (0x80!) switches to the `+0x98` scalar -> state 2 adds a half |
+| `session.reserve_secondary = 3`, `(flag = 0)` | `9999` | state 3 is `0x270F` and ignores the base field entirely |
+| `session.reserve_secondary = 4`, `(flag = 1)` | `-13` | an out-of-range state falls through unscaled |
+
+Two traps in this table that a port can easily get wrong:
+
+1. The selector is `== 0`, not a sign test and not a small-int test: `0x80` is the *non-zero* branch
+   (`gGetScaledWeaponReserveLimit.c:59`). `gSignalFirstTeamRetirement.c:40` reads the same byte as a
+   signed team index, so a port that reuses a signed field must still compare against zero.
+2. `-17` and `-20` come from arithmetic shift on a **negative** `s16`, so `>> 2` must be a floor
+   shift, not a division. In C# `>>` on a signed int already floors, but `(val >> 2)` computed on a
+   `byte`/`ushort` widened to `int` would not.
+
+### Where the six cases live in the port today
+
+`src/FutureCop.Game/WeaponPickups.cs:753-759` (`ScaleLimit`) already implements the four `switch`
+states, including `0x270F`. What is missing is only the selector: the function takes `Difficulty`
+and cannot distinguish `+0x8` from `+0x98`. So the port's own state machine is not the risk — the
+plumbing is. A regression test must fail when the selector is replaced by a single scalar, which
+means it has to drive two players with different session states through the real call path.
