@@ -151,4 +151,91 @@ public sealed class GroundObjectQueryTests
         Assert.Equal((byte)42, hit.Id);
         Assert.Equal(new Vec3(0, 0x10000, 0), normal);
     }
+
+    [Fact]
+    public void RotatedPose_UsesTransposedViewMatrixAndMapsHitBackWithOriginalMatrix()
+    {
+        // C transfer (8006320C.c:59-60, func_80018860, func_80019470, func_8001A81C, func_8001A970):
+        // Yaw 90 deg pose: m[2] = -0x10000, m[4] = 0x10000, m[6] = 0x10000, rest 0, t = (0, 0, 0).
+        // gTransposeMatrix3x3 (func_80019470) produces view rotation:
+        //   v[0..2] = (0, 0, 0x10000), v[3..5] = (0, 0x10000, 0), v[6..8] = (-0x10000, 0, 0).
+        // With t = (0, 0, 0), tx = ty = tz = 0.
+        // gTransformPointQ16(view, (1600, 512, -320), &local):
+        //   local.x = Fmul(1600, 0) + Fmul(512, 0) + Fmul(-320, -0x10000) + 0 = 320
+        //   local.y = Fmul(1600, 0) + Fmul(512, 0x10000) + Fmul(-320, 0) + 0 = 512
+        //   local.z = Fmul(1600, 0x10000) + Fmul(512, 0) + Fmul(-320, 0) + 0 = 1600
+        // Box 0 = (20, 16, 100, 1, 4, 1), single-box model (n = 1 -> box 0 is not skipped):
+        //   |320 - (20 << 4)| = 0 <= 16, |1600 - (100 << 4)| = 0 <= 16, 512 + 0x200 = 1024 >= (16 - 4) << 4 = 192.
+        //   (Forward rotation without transpose would give local = (-320, 512, -1600) and miss.)
+        // Hit height via original matrix gTransformPointQ16(&t->matrix, &local, &result):
+        //   local.y = (16 + 4) << 4 = 320
+        //   result.y = Fmul(320, m[1]=0) + Fmul(320, m[4]=0x10000) + Fmul(1600, m[7]=0) + m[10]=0 = 320
+        //   height = (320 + 0x80) & -0x100 = 448 & -256 = 256.
+        var model = ReadReal3DbbModel(1, 1, new short[] { 20, 16, 100, 1, 4, 1, 0, 0 });
+        var pos = new Vec3(1600, 512, -320);
+        var surface = new StubSurface();
+        var entry = new GroundObjectEntry(surface, model, 77)
+        {
+            Flags = 0x20000000u,
+            RadiusCenter = pos,
+            Radius = 16,
+            BoxIndex = 0,
+        };
+        entry.Matrix[2] = -0x10000;
+        entry.Matrix[4] = 0x10000;
+        entry.Matrix[6] = 0x10000;
+
+        var registry = new MapObjectRegistry();
+        Assert.True(registry.RegisterGroundObject(entry));
+
+        var normal = new Vec3(-11, -22, -33);
+        var hit = Assert.IsType<GroundObjectHit>(registry.ProbeGroundObjects(pos, ref normal));
+        Assert.Same(surface, hit.Surface);
+        Assert.Equal((byte)77, hit.Id);
+        Assert.Equal(256, hit.Height);
+        Assert.Equal(new Vec3(0, 0x10000, 0), normal);
+    }
+
+    [Fact]
+    public void RotatedAndTranslatedPose_AppliesNegatedTransposedTranslation()
+    {
+        // Proves the -(R^T * t) term of gBuildViewMatrix (func_80018860, func_8001A81C):
+        // Same yaw 90 deg rotation (m[2]=-0x10000, m[4]=0x10000, m[6]=0x10000), t = (1000, 200, 500).
+        // gMulMatrixVector(R^T, t):
+        //   (R^T * t).x = Fmul(1000, 0) + Fmul(200, 0) + Fmul(500, -0x10000) = -500 -> tx = 500
+        //   (R^T * t).y = Fmul(1000, 0) + Fmul(200, 0x10000) + Fmul(500, 0) = 200 -> ty = -200
+        //   (R^T * t).z = Fmul(1000, 0x10000) + Fmul(200, 0) + Fmul(500, 0) = 1000 -> tz = -1000
+        // World pos = (2600, 712, 180):
+        //   local.x = -180 + 500 = 320, local.y = 712 - 200 = 512, local.z = 2600 - 1000 = 1600.
+        //   (Dropping -(R^T * t) gives local.x = -180, wrong sign gives -680; both miss box 0 at x=320.)
+        // Hit height via original matrix:
+        //   local.y = (16 + 4) << 4 = 320, result.y = 320 + m[10](200) = 520
+        //   height = (520 + 0x80) & -0x100 = 648 & -256 = 512.
+        var model = ReadReal3DbbModel(1, 1, new short[] { 20, 16, 100, 1, 4, 1, 0, 0 });
+        var pos = new Vec3(2600, 712, 180);
+        var surface = new StubSurface();
+        var entry = new GroundObjectEntry(surface, model, 88)
+        {
+            Flags = 0x20000000u,
+            RadiusCenter = pos,
+            Radius = 16,
+            BoxIndex = 0,
+        };
+        entry.Matrix[2] = -0x10000;
+        entry.Matrix[4] = 0x10000;
+        entry.Matrix[6] = 0x10000;
+        entry.Matrix[9] = 1000;
+        entry.Matrix[10] = 200;
+        entry.Matrix[11] = 500;
+
+        var registry = new MapObjectRegistry();
+        Assert.True(registry.RegisterGroundObject(entry));
+
+        var normal = new Vec3(-11, -22, -33);
+        var hit = Assert.IsType<GroundObjectHit>(registry.ProbeGroundObjects(pos, ref normal));
+        Assert.Same(surface, hit.Surface);
+        Assert.Equal((byte)88, hit.Id);
+        Assert.Equal(512, hit.Height);
+        Assert.Equal(new Vec3(0, 0x10000, 0), normal);
+    }
 }
