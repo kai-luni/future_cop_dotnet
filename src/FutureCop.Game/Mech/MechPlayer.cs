@@ -116,7 +116,7 @@ public static class MechPlayer
             bool mask = true;
             if (world.Focus == null)
             {
-                if (o.ControlBlock <= 0 && o.Grab == 0) mask = false;
+                if (o.ControlBlock <= 0 && o.HitControlBlock <= 0 && o.Grab == 0) mask = false;
             }
             else if ((padWord & 0x80000) != 0)
             {

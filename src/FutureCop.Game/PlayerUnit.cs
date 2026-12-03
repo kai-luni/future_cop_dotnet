@@ -6,6 +6,9 @@ namespace FutureCop.Game;
 /// </summary>
 public sealed class PlayerUnitHooks
 {
+    /// <summary>Spawn the hit reaction effect at the player.</summary>
+    public Action<PlayerUnit, int>? SpawnTypeAtOwner { get; init; }
+
     /// <summary>gSetEntityGaugeValue(info, 0, health): func_800588D4:210 and func_80058714:167.</summary>
     public Action<PlayerUnit, int>? Gauge { get; init; }
 
@@ -260,6 +263,11 @@ public sealed class PlayerUnit : LiveEntity
                 return 0;
             case 14:
                 if (data is not DirectHit direct) return 0;
+                if (direct.Kind == 0x10)
+                {
+                    HitFlash31A = HitFlashTicks;
+                    _hooks.SpawnTypeAtOwner?.Invoke(this, 0xCD);
+                }
                 ApplyHit(direct.Damage, direct.SourceWord, direct.Kind);                            // :117-119
                 return 0;
             default:

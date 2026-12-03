@@ -1599,6 +1599,12 @@ public sealed partial class LevelScene
             // debris columns 3 and 9 of the player spawn bank, recorded through the shared
             // gSpawnTypeAtOwner path; the body stays hidden until the respawn.
             Retired = OnPlayerRetired,
+            SpawnTypeAtOwner = (unit, column) =>
+            {
+                EnemyWorld? spawns = _armyWorld ?? _enemyFire?.World;
+                spawns?.TypeAtOwnerSpawns.Add(new TypeAtOwnerSpawn(column, SpawnColumnKind(1, column),
+                    0, new[] { unit.WorldX, unit.WorldY, unit.WorldZ }, 0));
+            },
             // gApplyPlayerHealthDamage:130 -> gAddCameraShake (func_80057358): the clamped shake
             // word feeds the chase camera charge, which gUpdateChaseCamera decays and jitters by.
             Shake = (_, amount) => ChaseCamera.AddShake(amount),
@@ -1850,6 +1856,7 @@ public sealed partial class LevelScene
             playerUnit.WorldY = _walker.Y;
             playerUnit.WorldZ = _walker.Z;
         }
+        _walker.HitControlBlock = playerUnit?.HitFlash31A ?? 0;
         int result = 0;
         if (!wasDead)
         {
@@ -1863,6 +1870,7 @@ public sealed partial class LevelScene
         {
             FormChanged = false;
         }
+        ProcessedPadWord = padWord;
         MechWorld = (_walker.X, _walker.Y, _walker.Z);
         if (playerUnit is not null)
         {
@@ -2067,6 +2075,9 @@ public sealed partial class LevelScene
     /// Pad buttons held this frame, for the HUD and for callers that only need the raw set.
     /// </summary>
     public PadButtons HeldButtons { get; set; }
+
+    /// <summary>Translated pad word after the player control masks.</summary>
+    public uint ProcessedPadWord { get; private set; }
 
     private uint _padWord;
 
