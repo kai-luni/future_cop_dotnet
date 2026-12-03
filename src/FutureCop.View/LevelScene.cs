@@ -511,6 +511,13 @@ public sealed partial class LevelScene
         var vmState = new RpnsVmState();
         vmState.InitRetailRandomState(_csacSpawner.Random); // 80069B58.c:47-54
         vmState.GameSession[RpnsVmState.SessionPlayerCount] = 1;
+        // Script event ring gates (D_800A0BC0 producers, gAppendScriptEvent.c:52-53): the live
+        // screen state word D_8009FA00 (5 while loading, 4 in the running loop) and the voice
+        // volume D_8009F338, which sound init sets to 0x40 (gInitSoundState.c:50) and only the
+        // options screen or saved settings rewrite (the port has neither).
+        vmState.EventRing = new ScriptEventRing(
+            () => unchecked((uint)ObjectRegistry.ScreenState),
+            () => ScriptVoiceVolume);
         var spawnerRecords = records.Where(r => r.Container == EntityContainer.Csac).ToDictionary(r => r.HeaderOffset);
         _purchasePads = PurchasePadSystem.LoadFromMission(_file.Bytes, _csacSpawner, vmState: vmState,
             random: _csacSpawner.Random, world: _entities,
@@ -1011,7 +1018,32 @@ public sealed partial class LevelScene
         // script's accept beep lands, since the pad call sites already consumed their own fires.
         if (_purchasePads is { } pads)
             PlaySessionSfx(pads.VmState.SessionPointerBank[RpnsVmState.PointerBankSfxSlot]);
+        DrainScriptEvents();
         return LastSoloFrame = new SoloFrameResult(dt, steps, dispatched, message6, spawned, swept);
+    }
+
+    /// <summary>
+    /// Voice volume word D_8009F338 (gVoiceVolumeBase): 0x40 from sound init (gInitSoundState.c:50).
+    /// </summary>
+    private const int ScriptVoiceVolume = 0x40;
+
+    /// <summary>
+    /// Sink for one drained script event ring entry (RPNS ops 12/13, the value the script pushed).
+    /// Set by the live host; the retail consumer of the ring is the audio stream request queue
+    /// (gServiceStreamRequestQueue), which is not ported.
+    /// </summary>
+    public Action<short>? OnScriptEvent { get; set; }
+
+    /// <summary>
+    /// Drains the script event ring of the scene's VM state at frame close, in head order, the way
+    /// gServiceStreamRequestQueue advances it (index = (index + 1) & 7, count -= 1).
+    /// </summary>
+    private void DrainScriptEvents()
+    {
+        if (_purchasePads is not { } pads) return;
+        var ring = pads.VmState.EventRing;
+        while (ring.TakeNext() is { } value)
+            OnScriptEvent?.Invoke(value);
     }
 
     /// <summary>

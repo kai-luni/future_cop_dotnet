@@ -1,4 +1,5 @@
 using FutureCop.Game;
+using FutureCop.View;
 using Xunit;
 
 namespace FutureCop.Assets.Tests;
@@ -198,5 +199,87 @@ public sealed class ScriptEventRingTests
         Assert.Equal(0, ring.Head);
         Assert.Equal((short)0x21, ring.GetValue(0));
         Assert.Equal((byte)0, ring.GetState(0));
+    }
+
+    /// <summary>
+    /// Retail sequence for a script pushing 0x11 through op 12 then 0x22 through op 13 on an empty
+    /// ring with no pad flags: op 12 appends at slot 0 (gAppendScriptEvent.c:56-59). Op 13 then
+    /// sees one pending entry, so the direct path (<c>count &lt;= 0</c>) is closed and it inserts at
+    /// <c>head - 1 = 7</c>, moving the head there (gQueueScriptEvent.c:65,70-79).
+    /// </summary>
+    [Fact]
+    public void RpnsScriptVm_Op12AndOp13_MatchRetailSequence()
+    {
+        var ring = new ScriptEventRing(() => 4u, () => 1);
+        var state = new RpnsVmState { EventRing = ring };
+
+        // push 0x11, op 12, push 0x22, op 13, end
+        RpnsScriptVm.Execute(new byte[] { 0x91, 0x0C, 0xA2, 0x0D, 0x00 }, state);
+
+        Assert.Equal(2, ring.Count);
+        Assert.Equal(7, ring.Head);
+        Assert.Equal(new short[] { 0x11, 0, 0, 0, 0, 0, 0, 0x22 },
+            Enumerable.Range(0, ScriptEventRing.Capacity).Select(ring.GetValue).ToArray());
+        Assert.Equal(new byte[] { 0, 0, 0, 0, 0, 0, 0, 0 },
+            Enumerable.Range(0, ScriptEventRing.Capacity).Select(ring.GetState).ToArray());
+    }
+
+    /// <summary>
+    /// Saturation at eight (gAppendScriptEvent.c:55): the ninth append is dropped and the ring
+    /// keeps its first eight values in order. The consumer then drains head-first and wraps the
+    /// head index (gServiceStreamRequestQueue.c:122-123).
+    /// </summary>
+    [Fact]
+    public void Append_SaturatesAtEight_AndDrainWrapsTheHead()
+    {
+        var ring = new ScriptEventRing(() => 4u, () => 1) { Head = 6 };
+        var state = new RpnsVmState { EventRing = ring };
+
+        for (int i = 0; i < 9; i++)
+        {
+            int id = 0x30 + i;
+            RpnsScriptVm.Execute(new byte[] { (byte)(0x80 | id), 0x0C, 0x00 }, state);
+        }
+
+        Assert.Equal(8, ring.Count);
+        Assert.Equal(6, ring.Head);
+        for (int i = 0; i < 8; i++)
+            Assert.Equal((short)(0x30 + i), ring.GetValue((6 + i) & 7));
+        Assert.All(Enumerable.Range(0, ScriptEventRing.Capacity), i => Assert.NotEqual((short)0x38, ring.GetValue(i)));
+
+        var drained = new List<short?>();
+        for (int i = 0; i < 9; i++)
+            drained.Add(ring.TakeNext());
+        Assert.Equal(
+            new short?[] { 0x30, 0x31, 0x32, 0x33, 0x34, 0x35, 0x36, 0x37, null },
+            drained.ToArray());
+        Assert.Equal(0, ring.Count);
+        Assert.Equal(6, ring.Head); // eight advances wrap the head back to where it started
+    }
+
+    /// <summary>
+    /// The scene consumer: the scene's VM state carries a ring with live gates (screen state 4 once
+    /// the level runs, voice volume 0x40), and a frame close drains it in order.
+    /// </summary>
+    [ConftFact]
+    public void LevelScene_DrainsScriptEventsAtFrameClose()
+    {
+        string? path = LevelSceneRetirementTests.FindMission();
+        if (path == null) return;
+        var scene = new LevelScene(path);
+        scene.EnableObjectives();
+        var pads = scene.PurchasePads ?? throw new InvalidOperationException("CONFT has no purchase pool");
+        var ring = pads.VmState.EventRing;
+
+        // Run the opcode-12/13 script on the production VM state, as RunEntityScript would.
+        RpnsScriptVm.Execute(new byte[] { 0x91, 0x0C, 0xA2, 0x0D, 0x00 }, pads.VmState);
+
+        Assert.Equal(2, ring.Count); // the live gates (screen state 4, volume 0x40) let both through
+        var seen = new List<short>();
+        scene.OnScriptEvent = seen.Add;
+        scene.AdvanceSoloFrame(1, 0, 0, default);
+
+        Assert.Equal(new short[] { 0x22, 0x11 }, seen); // head first: op 13 inserted 0x22 at slot 7
+        Assert.Equal(0, ring.Count);
     }
 }
