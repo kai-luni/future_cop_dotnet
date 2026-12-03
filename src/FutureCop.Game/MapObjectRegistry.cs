@@ -644,6 +644,7 @@ public sealed class MapObjectRegistry
     public LiveObjectRegistry LiveObjects { get; } = new();
 
     private readonly List<Elevator> _groundElevators = new(24);
+    private readonly List<GroundObjectEntry> _groundObjects = new(24);
 
     /// <summary>Placed type-10 elevators registered in the ground-object table (max 24, 8006314C.c:36-47).</summary>
     public IReadOnlyList<Elevator> Elevators => _groundElevators;
@@ -761,12 +762,58 @@ public sealed class MapObjectRegistry
     /// <summary>Cact type byte of the deferred-scene asset branch (<c>gLoadActorChunk.c:109</c>).</summary>
     public const int DeferredSceneAssetType = 0x60;
 
-    /// <summary>First registered lift hit, for <see cref="MechWorld.GroundObjects"/> (8006320C.c:51–89).</summary>
+    /// <summary>
+    /// Port of <c>gRegisterGroundObject</c> (<c>func_8006314C</c>, <c>8006314C.c:36-48</c>):
+    /// appends an entry to the 24-slot ground-object table (<c>D_800A31A0</c>, count <c>D_8009F838</c>).
+    /// </summary>
+    public bool RegisterGroundObject(GroundObjectEntry entry)
+    {
+        ArgumentNullException.ThrowIfNull(entry);
+        if (_groundObjects.Count >= 24) return false;
+        _groundObjects.Add(entry);
+        return true;
+    }
+
+    /// <summary>
+    /// Port of <c>gRemoveGroundKeyEntry</c> (<c>func_80063194</c>, <c>80063194.c:47-61</c>):
+    /// removes the matching surface from <c>D_800A31A0</c> by swap-delete.
+    /// </summary>
+    public bool RemoveGroundObject(IGroundSurface surface)
+    {
+        ArgumentNullException.ThrowIfNull(surface);
+        for (int i = 0; i < _groundObjects.Count; i++)
+        {
+            if (!ReferenceEquals(_groundObjects[i].Surface, surface)) continue;
+            int last = _groundObjects.Count - 1;
+            if (i < last) _groundObjects[i] = _groundObjects[last];
+            _groundObjects.RemoveAt(last);
+            return true;
+        }
+        return false;
+    }
+
+    /// <summary>
+    /// Port of <c>gFindGroundObjectAtPosition</c> (<c>func_8006320C</c>, <c>8006320C.c:39-90</c>),
+    /// for <see cref="MechWorld.GroundObjects"/>.
+    /// </summary>
     public GroundObjectHit? ProbeGroundObjects(Vec3 position)
     {
-        foreach (var lift in _groundElevators)
+        Vec3 unused = default;
+        return ProbeGroundObjects(position, ref unused);
+    }
+
+    /// <summary>
+    /// Port of <c>gFindGroundObjectAtPosition</c> (<c>func_8006320C</c>, <c>8006320C.c:39-90</c>)
+    /// with the optional normal output (<c>out</c> = matrix words 3..5) left untouched on a miss.
+    /// </summary>
+    public GroundObjectHit? ProbeGroundObjects(Vec3 position, ref Vec3 normal)
+    {
+        foreach (var entry in _groundObjects)
         {
-            if (lift.Probe(position) is { } hit) return hit;
+            var hit = entry.Probe(position);
+            if (hit is not { } found) continue;
+            normal = found.Normal;
+            return found;
         }
         return null;
     }
@@ -807,7 +854,11 @@ public sealed class MapObjectRegistry
                     Remove = RemoveElevator,
                 };
                 // 80041488.c:120, 8006314C.c:36–47.
-                if (_groundElevators.Count < 24) _groundElevators.Add(lift);
+                if (_groundObjects.Count < 24)
+                {
+                    _groundElevators.Add(lift);
+                    _groundObjects.Add(GroundObjectEntry.ForElevator(lift));
+                }
                 return lift;
             case MountedTurretCarrier.EntityType:
                 var carrier = new MountedTurretCarrier(record, runtimeId);
@@ -828,6 +879,7 @@ public sealed class MapObjectRegistry
             _groundElevators[index] = _groundElevators[^1];
             _groundElevators.RemoveAt(_groundElevators.Count - 1);
         }
+        RemoveGroundObject(lift);
         if (!LiveObjects.Unregister(lift)) LiveObjects.Unregister(lift.Id);
     }
 
@@ -855,6 +907,7 @@ public sealed class MapObjectRegistry
         _deferredQueue.Clear();
         _deferredSpawnRequests.Clear();
         _groundElevators.Clear();
+        _groundObjects.Clear();
         // The scene-node pool (D_8009F934) is refilled on level load, so no type-96 node survives a reload.
         _deferredSceneProps.Clear();
         HasDeferralPool = true;
