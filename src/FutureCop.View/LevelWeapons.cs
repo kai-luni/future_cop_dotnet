@@ -80,6 +80,7 @@ public sealed class LevelWeapons
     private readonly WeaponInput _input;
     private readonly List<WeaponSoundEvent> _soundEvents = new();
     private MechBody? _lastBody;
+    private IReadOnlyList<PlayerPart>? _lastParts;
     private readonly Dictionary<Shot, Kind15Motion> _kind15 = new();
     private int _fireClock;
     private int _domeDeadline;
@@ -256,6 +257,7 @@ public sealed class LevelWeapons
         ArgumentNullException.ThrowIfNull(body);
         ArgumentNullException.ThrowIfNull(parts);
         _lastBody = body;
+        _lastParts = parts;
         Slots.AdvanceTimers(delta);
 
         // func_80055E10:61: a locked control block returns before any slot is read, so a paused or
@@ -723,6 +725,7 @@ public sealed class LevelWeapons
 
         MuzzleSide = counter & 1;
         _lastBody = body;
+        _lastParts = parts;
         // gBeamPartUpdate.c:259-264: a 0x0B beam always transforms the first arm record
         // (b + 0x178, side 0); the other beam types pick by the s7 parity of the counter.
         int beamSide = half.Action == 0x0B ? 0 : MuzzleSide;
@@ -765,18 +768,26 @@ public sealed class LevelWeapons
     /// <see cref="PlayerAssembly"/>. They are composed with the walker's heading, exactly like the
     /// level draws the mech, so the muzzle is where the arm model actually sits.
     /// </summary>
+    private Gte.Mat ArmMatrix(MechBody body, IReadOnlyList<PlayerPart> parts, int side)
+    {
+        int index = 2 + side;
+        if (parts.Count <= index) return Gte.Mat.Identity(0, 0, 0);
+        var part = parts[index];
+        if (WorldAlignedPose) return part.Matrix;
+        var (sin, cos) = MechMath.SinCos(body.Angle);
+        var heading = new Gte.Mat(new[] { cos, 0, -sin, 0, 0x10000, 0, sin, 0, cos }, 0, 0, 0);
+        return ScriptRender.Compose(part.Matrix, heading);
+    }
+
     private (int X, int Y, int Z) Muzzle(MechBody body, IReadOnlyList<PlayerPart> parts, int side)
     {
         int index = 2 + side;
         if (parts.Count <= index) return (body.X, body.Y, body.Z);
         var part = parts[index];
-        var (sin, cos) = MechMath.SinCos(body.Angle);
-        var heading = new Gte.Mat(new[] { cos, 0, -sin, 0, 0x10000, 0, sin, 0, cos }, 0, 0, 0);
         // The caller hands over the pose of this frame, arms already displaced by the recoil
         // (LevelScene.ApplyRecoil = func_80057E40:202-215, which runs before gWeaponSlotInput), so the
         // muzzle sits where the drawn arm is.
-        var local = PlayerAssembly.Point(part.Model, part.Frame, 0,
-            WorldAlignedPose ? part.Matrix : ScriptRender.Compose(part.Matrix, heading));
+        var local = PlayerAssembly.Point(part.Model, part.Frame, 0, ArmMatrix(body, parts, side));
         // Point already returns engine translation units (func_80017668 applies the <<4 of
         // func_80010234), and the world frame is those units plus the walker position - no second
         // scaling: multiplying again put the muzzle 32k units beside the mech.
@@ -893,8 +904,25 @@ public sealed class LevelWeapons
         // source->unk0F (def + 0x1B) at row 1 - gGetEntitySpawnBank returns 1 for the player - to
         // the arm instance, gated on the arm being within 0x1FFFF of a player ground anchor.
         if (action == 0x0E && def.SecondaryColumn != 0 && NearPlayerGatePasses(beam))
-            SpawnEffect((byte)def.SecondaryColumn, beam.X, beam.Y, beam.Z, 0,
-                BeamGeometry.NearPlayerLifetime, null, beam.ArmSide, true);
+            AttachNearPlayerEffect((byte)def.SecondaryColumn, beam);
+    }
+
+    /// <summary>
+    /// gAttachNearPlayerEffect.c:208-263: refreshes an active near-player node's 0x32-tick lifetime
+    /// (gFindActiveEffectByOwner) or spawns a new emitter attached to the firing arm instance.
+    /// </summary>
+    private void AttachNearPlayerEffect(byte column, Beam beam)
+    {
+        for (int i = 0; i < EffectSpawns.Count; i++)
+        {
+            var existing = EffectSpawns[i];
+            if (!existing.NearPlayer || existing.Column != column || existing.ArmSide != beam.ArmSide)
+                continue;
+            EffectSpawns[i] = existing with { Age = 0, X = beam.X, Y = beam.Y, Z = beam.Z };
+            return;
+        }
+        SpawnEffect(column, beam.X, beam.Y, beam.Z, 0, BeamGeometry.NearPlayerLifetime, null,
+            beam.ArmSide, true);
     }
 
     /// <summary>
@@ -910,8 +938,14 @@ public sealed class LevelWeapons
         WeaponRibbonEmitter? emitter = null;
         if (EmitterEffectParams.FromRecord(record) is { } parameters && (parameters.Flags & 4) == 0)
         {
-            int[] direction = anchorShot?.Direction ?? (_lastBody is { } body ? Facing(body) : new[] { 0, 0, 0x10000 });
-            var basis = new Gte.Mat(ShotMotion.FlightBasis(direction), 0, 0, 0);
+            Gte.Mat basis;
+            if (nearPlayer && _lastBody is not null && _lastParts is not null)
+                basis = ArmMatrix(_lastBody, _lastParts, armSide);
+            else
+            {
+                int[] direction = anchorShot?.Direction ?? (_lastBody is { } body ? Facing(body) : new[] { 0, 0, 0x10000 });
+                basis = new Gte.Mat(ShotMotion.FlightBasis(direction), 0, 0, 0);
+            }
             emitter = new WeaponRibbonEmitter(parameters, (x, y, z), basis, Random);
         }
         EffectSpawns.Add(new WeaponEffectSpawn(column, record.Kind, 1, paramWord, lifetimeTicks,
@@ -1004,7 +1038,10 @@ public sealed class LevelWeapons
             var effect = EffectSpawns[i];
             if (effect.RibbonEmitter is not { } emitter) continue;
             var shot = effect.AnchorShot;
-            var position = shot is null ? (effect.X, effect.Y, effect.Z) : (shot.X, shot.Y, shot.Z);
+            var position = shot is not null ? (shot.X, shot.Y, shot.Z)
+                : effect.NearPlayer && _lastBody is not null && _lastParts is not null
+                    ? Muzzle(_lastBody, _lastParts, effect.ArmSide)
+                    : (effect.X, effect.Y, effect.Z);
             bool retired = shot is null ? effect.Age + step > effect.LifetimeTicks : !Shots.Contains(shot);
             if (!emitter.Advance(step, position, retired, ground))
                 EffectSpawns.RemoveAt(i);
