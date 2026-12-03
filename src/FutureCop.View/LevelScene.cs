@@ -1939,6 +1939,8 @@ public sealed partial class LevelScene
             _weapons?.Advance(_walker, _parts, padWord, frameDelta);
             AdvancePlayerCapture(_walker, padWord, pollSpecial: _weapons is null);
         }
+        // The region-pass pair sweep (:191) offers the spawned units after the player update.
+        AdvanceUnitCapture();
 
         // gUpdatePlayerEntity (800588D4.c:292) calls gUpdateChaseCamera (800569EC.c:228-246)
         // after gWeaponSlotInput (:290): decode the Select edge (0x40000), cycle info->state 0..6,
