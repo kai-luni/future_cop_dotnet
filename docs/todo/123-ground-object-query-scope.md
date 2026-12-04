@@ -79,3 +79,41 @@ an object would fall through to the terrain height instead of standing on its bo
 - The `gRotatingPropEntityHandler` unit (type 16, 50 records) is not decompiled in the reference
   repo, so whether it registers a ground object is unknown; the `gRegisterGroundObject` caller list
   does not name it.
+
+## Status
+
+`IN_PROGRESS (batch/daily-todos-2026-12-04-12)` — one of the four `gRegisterGroundObject` sites is
+wired. Type 5, type 25 and the linked gate are open; this file tracks them.
+
+## Implementation
+
+**Type 12 (done).** `PlacedProp` (`MapObjectRegistry.cs:624`) mirrors the message-2 arm of
+`gHandlePlacedPropMsg.c:79-89`: base handler, rotation from `src+0x24`/`src+0x26` with roll 0,
+height `gGetGroundHeight + (src+0x28 << 4)`, state byte `src+0x2A`, then registration. It holds a
+live slot, which is correct: `gLoadActorChunk.c:163` has no type-12 case and falls into the
+`default` arm, so the prop is spawned as a runtime entity via `gSpawnQueuedEntityAndGetId`.
+Message 5 removes the ground entry and the live slot. It is drawn through the scene-prop pass
+(`LevelScene.cs:2609-2630`, `ISceneRenderProp`). Tests: `PlacedPropGroundObjectTests` (4).
+Verified on shipped data: M2C loads with 13 placed props.
+
+## Open
+
+- **Type 5** (`gInitRailMoverEntity.c:124-126`, `flags & 0x4000`): not wired. Neither the gate nor
+  the render/step path exists.
+- **Type 25 movers** (`gInitMoverObject.c:195`, `flags & 4`): not wired, deliberately. 11 shipped
+  records carry the bit (OV 8, M3B 3) and each would take a live slot (M4A1: 57 -> 114 of 128).
+  Needs `gStepMoverObject` (225 C lines) and a draw path first.
+- **Linked gate** `unk40 & 0x10` (`gInitObjectFromDef.c:399-401`): not wired. Exactly one shipped
+  linked record opens it (M4A1 id 163, kind 6); handler/step path not ported.
+- **Draw path deviation, unlabelled.** Type-12 props are drawn by the scene-node rule bucketed by
+  the rotated 3DBB centre `>> 17`. Retail draws them as entities: `gRunRegionObjectPass` sends
+  message 3, which calls `gSubmitModelWithUvOffset`; the base handler skips the draw when
+  `flags & 0x20` is set; the grid is built from the entity position (`gBuildSingleViewObjectGrid`,
+  `x >> 15`/`>> 17`). The 5x5 window is a stand-in. Label it as such, or honour `flags & 0x20`
+  and bucket by position.
+- **`RadiusCenter`** (`MapObjectRegistry.cs:1123`) is set to the prop position, but retail tests
+  `&matrix[12]`, i.e. obj+0x5C: the rotated bound centre for frame `v70` plus the position
+  (`gHandlePlacedPropMsg.c:87-88` writes it, `gFindGroundObjectAtPosition.c:57` reads it). The
+  elevator already uses `ReferenceVertex` for this. Related: the C `Transform` layout puts `radius`
+  at obj+0x6E, which is `ModelInstance.unk46` (3DBB short 7); the port reads short 6 `<< 4`, a
+  reading inherited from `Elevator.cs:344`.

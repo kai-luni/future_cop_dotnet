@@ -83,3 +83,24 @@ states, including `0x270F`. What is missing is only the selector: the function t
 and cannot distinguish `+0x8` from `+0x98`. So the port's own state machine is not the risk — the
 plumbing is. A regression test must fail when the selector is replaced by a single scalar, which
 means it has to drive two players with different session states through the real call path.
+
+## Status
+
+`IN_PROGRESS (batch/daily-todos-2026-12-04-12)` — the selector itself is ported and tested,
+but nothing in production supplies its inputs, so the first acceptance item is not met.
+
+## Implementation
+
+`WeaponPickups.AmmoLimit`/`ReserveLimit` now take `sbyte ownerPort` plus the two session scalars
+as optional parameters (`WeaponPickups.cs:418,437`) and select with a signed `== 0`, so `0x80`
+takes the secondary scalar. The `@leaf 8006BD48` cases are pinned through the production call
+(`WeaponReserveLimitSelectorTests`, 7 tests).
+
+## Open
+
+- **Wiring.** The two production call sites are `AmmoLimit(slots, slot)` (`WeaponPickups.cs:461`)
+  and `ReserveLimit(slots, slot)` (`:480`); both take the `ownerPort = 0` default, i.e. a constant.
+  The selector must read the owner byte `+0xC1` from the entity control block instead. Until then
+  the feature is plumbed but neutral, and only the test sets the state.
+- **Two players.** The `AttachSecondPlayer` case (two players with different `+0xC1` bytes getting
+  different limits) has no test. Add it with the wiring, in a production path.

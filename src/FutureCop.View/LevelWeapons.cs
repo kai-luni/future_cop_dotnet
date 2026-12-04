@@ -95,6 +95,11 @@ public sealed class LevelWeapons
     /// gBeamPartUpdate reads as <c>c</c> (func_8006B23C:236) and sends its callback to (:380-385).
     /// </summary>
     internal Func<LiveEntity?>? LockedEntity { get; set; }
+    /// <summary>
+    /// The locked entity's <c>c + 0x50</c> position record, the centre of the locked second-half
+    /// radial spread (gBeamPartUpdate.c:358). Null keeps the beam end as the centre.
+    /// </summary>
+    internal Func<(int X, int Y, int Z)?>? LockedOrigin { get; set; }
     internal bool WorldAlignedPose { get; set; }
 
     /// <summary>State +0x0C and flag bit 0 of gWeaponEffectUpdate's player-owned dome block.</summary>
@@ -762,26 +767,80 @@ public sealed class LevelWeapons
     }
 
     /// <summary>
-    /// The c != 0 branch of func_8006B23C:270-337: with a locked target the far end <c>v38</c> is
-    /// derived from the target's centre <c>c-&gt;vec</c> (+0x5C) instead of the owner axis. A 0x0C
-    /// beam ends exactly on the centre (:282-285, fp stays 0). Otherwise the radius
-    /// <c>s0 = s3-&gt;unk0E</c>, or <c>(s16)c-&gt;unk6E &gt;&gt; 1</c> when that word is zero (:286-290),
-    /// scales a random unit offset built from two func_80019668 angles (:294-317), and the sign of
-    /// <c>gVectorDot(v58 - c-&gt;vec, offset)</c> puts it on the muzzle's side of the centre (:318-335).
-    /// Returns null without a lock, and for a 0x0B beam with an s1 record (:271-281), whose part-vertex
-    /// and s1-radius branches are not ported - those keep the unlocked segment.
+    /// The s1 record of a 0x0B half (gBeamPartUpdate.c:252-257): def + 0x1B names a row-1 spawn
+    /// record, accepted only when its kind byte is 0x58. Null for the other beam types.
     /// </summary>
-    private Beam? LockedBeam(ShotDefinition half, (int X, int Y, int Z) muzzle, int armSide)
-    {
-        if (LockedEntity?.Invoke() is not { } c || LockedTarget?.Invoke() is not { } centre) return null;
-        if (half.Action == 0x0B && half.SecondaryColumn != 0 &&
-            RibbonParams.FromSpawnRecord(_spawnRow1.GetValueOrDefault((byte)half.SecondaryColumn)) is not null)
-            return null;
-        if (half.Action == 0x0C)
-            return new Beam(half, muzzle.X, muzzle.Y, muzzle.Z, (centre.X, centre.Y, centre.Z), armSide, c,
-                scattered: false);
+    private RibbonParams? S1Of(ShotDefinition half) =>
+        half.Action == 0x0B && half.SecondaryColumn != 0
+            ? RibbonParams.FromSpawnRecord(_spawnRow1.GetValueOrDefault((byte)half.SecondaryColumn))
+            : null;
 
+    /// <summary>
+    /// func_8006B23C:271-343, the far end <c>v38</c> of a beam with a locked target. A 0x0B beam with
+    /// an s1 record takes the s1 branches: <c>s1-&gt;unk1E &lt; 4</c> puts the end on that vertex of the
+    /// target's model instance (<c>c + 0x28</c>, :272-276) and leaves <paramref name="scattered"/>
+    /// clear; otherwise the radius is <c>s1-&gt;unk34 &lt;&lt; 4</c> (:277-282). Without an s1 record a 0x0C
+    /// beam ends on the centre <c>c-&gt;vec</c> (:284-288, also clear), and every other type takes the
+    /// radius <c>s3-&gt;unk0E</c>, or <c>(s16)c-&gt;unk6E &gt;&gt; 1</c> when that word is zero (:289-293). The
+    /// radius scales a random unit offset built from two func_80019668 angles (:296-317), the sign
+    /// of <c>gVectorDot(v58 - c-&gt;vec, offset)</c> puts it on the muzzle's side of the centre
+    /// (:318-335), and <c>fp</c> is set (:296).
+    /// </summary>
+    /// <remarks>
+    /// Two port gaps, neither reached by the shipped records (id 0x03 carries unk1E 0xFF and
+    /// unk34 0x00CC): a negative <c>unk34</c> reads <c>c-&gt;unk68 &gt;&gt; 1</c> (:279-280), a word the port
+    /// has no mapping for, so the s3 radius stands in; and a target model without vertex
+    /// <c>unk1E</c> keeps the centre, where retail would read the model's point table regardless.
+    /// </remarks>
+    private (int X, int Y, int Z) LockedBeamEnd(ShotDefinition half, (int X, int Y, int Z) muzzle,
+        CollisionCoord centre, RibbonParams? s1, out bool scattered)
+    {
+        scattered = false;
+        if (s1 is not null)
+        {
+            if (s1.PartVertex < 4)
+            {
+                if (centre.PartPose is { } pose && TryPartVertex(pose, s1.PartVertex, out var vertex))
+                    return vertex;
+                return (centre.X, centre.Y, centre.Z);
+            }
+            int radius = s1.RadiusWord < 0 ? (short)centre.Width >> 1 : s1.RadiusWord << 4;
+            return ScatteredBeamEnd(muzzle, centre, radius, out scattered);
+        }
+        if (half.Action == 0x0C) return (centre.X, centre.Y, centre.Z);
         int s0 = half.DamageWord != 0 ? half.DamageWord : (short)centre.Width >> 1;
+        return ScatteredBeamEnd(muzzle, centre, s0, out scattered);
+    }
+
+    /// <summary>
+    /// gTransformPartVertex(instance of <c>c + 0x28</c>, part, out) of gBeamPartUpdate.c:275
+    /// (func_80017668): the same point placement as the muzzle. False when the model has no such
+    /// point, which is how <see cref="PlayerAssembly.Point"/> reports it.
+    /// </summary>
+    private static bool TryPartVertex(ModelPartPose pose, int part, out (int X, int Y, int Z) point)
+    {
+        try
+        {
+            point = PlayerAssembly.Point(pose.Model, pose.Frame, part, pose.Matrix);
+            return true;
+        }
+        catch (InvalidDataException)
+        {
+            point = default;
+            return false;
+        }
+    }
+
+    /// <summary>
+    /// The radius branch of func_8006B23C:296-337: <paramref name="s0"/> scales a random unit offset
+    /// built from two func_80019668 angles (:296-317), and the sign of
+    /// <c>gVectorDot(v58 - c-&gt;vec, offset)</c> puts it on the muzzle's side of the centre
+    /// (:318-335). Sets <c>fp = 1</c> (:296).
+    /// </summary>
+    private (int X, int Y, int Z) ScatteredBeamEnd((int X, int Y, int Z) muzzle, CollisionCoord centre,
+        int s0, out bool scattered)
+    {
+        scattered = true;
         var (sin1, cos1) = RetailAngles.SinCos((int)(Random() & 0xFFF));
         var (sin2, cos2) = RetailAngles.SinCos((int)(Random() & 0xFFF));
         int ma = sin1 >> 2, mb = cos2 >> 2;
@@ -793,10 +852,21 @@ public sealed class LevelWeapons
         int oz = unchecked((int)(((long)sin2 * s0) >> 16));
         int dot = MechMath.Dot(unchecked(muzzle.X - centre.X), unchecked(muzzle.Y - centre.Y),
             unchecked(muzzle.Z - centre.Z), ox, oy, oz);
-        var end = dot < 0
+        return dot < 0
             ? (unchecked(centre.X - ox), unchecked(centre.Y - oy), unchecked(centre.Z - oz))
             : (unchecked(centre.X + ox), unchecked(centre.Y + oy), unchecked(centre.Z + oz));
-        return new Beam(half, muzzle.X, muzzle.Y, muzzle.Z, end, armSide, c, scattered: true);
+    }
+
+    /// <summary>
+    /// func_8006B23C with a locked target (<c>c = b-&gt;unk6C</c> non-null): the beam ends on the point
+    /// <see cref="LockedBeamEnd"/> derives and carries the target's <c>c + 0x50</c> record for the
+    /// radial spread of :358. Returns null without a lock (the owner-axis segment of :339-343).
+    /// </summary>
+    private Beam? LockedBeam(ShotDefinition half, (int X, int Y, int Z) muzzle, int armSide)
+    {
+        if (LockedEntity?.Invoke() is not { } c || LockedTarget?.Invoke() is not { } centre) return null;
+        var end = LockedBeamEnd(half, muzzle, centre, S1Of(half), out bool scattered);
+        return new Beam(half, muzzle.X, muzzle.Y, muzzle.Z, end, armSide, c, scattered, LockedOrigin?.Invoke());
     }
 
     /// <summary>
@@ -881,7 +951,7 @@ public sealed class LevelWeapons
         // gWeaponSlotUpdate sends the slot types 0x0A..0x0C and 0x0E to gBeamPartUpdate every frame
         // the trigger is held, so a live beam delivers its direct hit once per frame. The map trace of
         // :346 runs before the radial spread (:356) and the callback (:366) that read its result, and
-        // retail re-traces the same segment each of those frames.
+        // retail recomputes the far end (:270-343) and re-traces the segment each of those frames.
         BeamPrimitives.Clear();
         foreach (var beam in Beams)
         {
@@ -890,7 +960,16 @@ public sealed class LevelWeapons
         }
         if (BeamGroundMap is { } map)
             foreach (var beam in Beams)
+            {
+                // :270-343 run inside every call, before the trace of :346: a locked beam is aimed
+                // at the lock of this frame, so a moving lock moves the beam. The branch (and with it
+                // fp) depends on the half and its s1 record only, so LockScatter keeps the fire value.
+                if (beam.LockedTarget is { } locked && ReferenceEquals(LockedEntity?.Invoke(), locked) &&
+                    LockedTarget?.Invoke() is { } centre)
+                    beam.Reaim(LockedBeamEnd(beam.Definition, (beam.X, beam.Y, beam.Z), centre,
+                        S1Of(beam.Definition), out _));
                 beam.ClipToGround(map);
+            }
         if (BeamHitWorld is { } world) DeliverBeamHits(world);
         foreach (var beam in Beams) UpdateBeamFrame(beam);
         foreach (var beam in Beams) beam.Advance();
@@ -1137,19 +1216,23 @@ public sealed class LevelWeapons
 
     /// <summary>
     /// The direct-hit callback of gBeamPartUpdate (func_8006B23C:196-201, <c>do_cb</c>, the same
-    /// record 8005F018.c:407 builds): a beam whose segment reaches an entity delivers message 14
-    /// with the <see cref="DirectHit"/> payload - damage <c>s3-&gt;unk0C</c> (def + 0x0C, the same
-    /// word the projectile stores at +0x1A), kind <c>e-&gt;unk1F</c> (def + 0x1F, the byte
-    /// gWeaponSlotUpdate passes as gBeamPartUpdate's arg2), source <c>self-&gt;unk14</c> - to every
-    /// entity the segment touches. Returns the number of hits delivered this frame.
+    /// record 8005F018.c:407 builds): a locked beam delivers message 14 to its lock, and - a
+    /// port-only deviation, see the remarks - an unlocked beam delivers it to every entity its
+    /// segment touches. The payload is the <see cref="DirectHit"/> record - damage
+    /// <c>s3-&gt;unk0C</c> (def + 0x0C, the same word the projectile stores at +0x1A), kind
+    /// <c>e-&gt;unk1F</c> (def + 0x1F, the byte gWeaponSlotUpdate passes as gBeamPartUpdate's arg2),
+    /// source <c>self-&gt;unk14</c>. Returns the number of hits delivered this frame.
     /// </summary>
     /// <remarks>
     /// <para>
     /// The C fires the callback on its locked target handle only. A beam fired with a lock takes that
-    /// path (<see cref="DeliverLockedBeamHit"/>); for a beam fired without one (retail c == 0, which
-    /// skips the callback at :371-372) the port keeps a segment test against the active entities -
-    /// the same approximation the shot pass makes with its projectile pairs. A map hit makes the C skip the callback as well
-    /// (<c>s5 &amp; 0xFF</c>, gBeamPartUpdate.c:366-378); the port keeps the callback and only
+    /// path (<see cref="DeliverLockedBeamHit"/>). Retail delivers NO direct hit for a beam without a
+    /// lock: <c>if (c == 0) goto skip_callback;</c> (gBeamPartUpdate.c:376-377) runs before
+    /// <c>do_cb</c> (:380), so message 14 never reaches an entity that is not the lock. PORT-ONLY
+    /// DEVIATION, not retail parity: the port keeps a segment test against the active entities and
+    /// <see cref="ExtraHitTargets"/> for an unlocked beam, the same approximation the shot pass
+    /// makes with its projectile pairs. A map hit makes the C skip the callback as well
+    /// (<c>s5 &amp; 0xFF</c>, gBeamPartUpdate.c:373-377); the port keeps the callback and only
     /// shortens the segment (<see cref="Beam.ClipToGround"/>), so a beam blocked by terrain stops
     /// short of the entities behind it. Only the radial spread follows the retail map-hit gate.
     /// </para>
@@ -1201,6 +1284,7 @@ public sealed class LevelWeapons
                 unchecked((short)definition.ObjWord00),
                 KindOf(definition),
                 BeamAttacker);
+            // Port-only: retail skips the callback of an unlocked beam (gBeamPartUpdate.c:376-377).
             foreach (var entity in world.Active)
             {
                 if (entity.RuntimeId <= 0 || (entity.Flags & 4) != 0 || entity.Coord is not { } coord) continue;
@@ -1236,9 +1320,10 @@ public sealed class LevelWeapons
     /// beam whose <c>s3-&gt;unk0E</c> is not positive) delivers it unless the map trace hit
     /// (<c>chk_s5</c>, :368-372). A second-half beam with a positive <c>unk0E</c> spreads
     /// gApplyRadialContactDamage when the trace missed (:356-360) and then calls back only when
-    /// <c>(c-&gt;unk24 &amp; 0x200080) == 0x200000</c> (:361-363); a map hit skips both. The spread is
-    /// centred on <c>c + 0x50</c> in retail; the port has no separate +0x50 record for every entity and
-    /// keeps the beam end it already used for that spread. Type 0x0E never calls back (:352).
+    /// <c>(c-&gt;unk24 &amp; 0x200080) == 0x200000</c> (:359-363); a map hit skips both. The spread is
+    /// centred on the target's <c>c + 0x50</c> position record (:358), which the beam carries as
+    /// <see cref="Beam.LockedOrigin"/>; a beam built without that record keeps the beam end. Type
+    /// 0x0E never calls back (:352).
     /// The callback is sent to the beam's target only while it is still the current lock, since retail
     /// re-reads <c>b-&gt;unk6C</c> on every frame (:236).
     /// </summary>
@@ -1246,14 +1331,16 @@ public sealed class LevelWeapons
     {
         var definition = beam.Definition;
         var c = beam.LockedTarget!;
-        // fp of :294 plus the c of gSpawnChainBeamArcs (:404, read only when the trace missed).
+        // fp of :296 plus the c of gSpawnChainBeamArcs (:404, read only when the trace missed).
         beam.HitEntityThisFrame = beam.LockScatter;
         beam.LastHitEntity = c;
         if (definition.Action == 0x0E || !ReferenceEquals(LockedEntity?.Invoke(), c)) return 0;
         if (beam.ClippedToGround) return 0;
         if (definition.Half == 1 && definition.DamageWord > 0)
         {
-            RadialContactDamage.Apply(world, new[] { beam.End.X, beam.End.Y, beam.End.Z },
+            // :358 centres the spread on c + 0x50, not on the beam end v38.
+            var origin = beam.LockedOrigin ?? beam.End;
+            RadialContactDamage.Apply(world, new[] { origin.X, origin.Y, origin.Z },
                 unchecked((short)definition.ObjWord00), definition.DamageWord << 4,
                 BeamSourceWord, BeamAttacker);
             if ((c.Flags & 0x200080) != 0x200000) return 0;

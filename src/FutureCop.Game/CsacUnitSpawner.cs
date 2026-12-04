@@ -266,6 +266,12 @@ public sealed class SpawnedCsacUnit : LiveEntity, IRegisteredMapObject, ICsacNod
     /// <summary>obj+0x68 of a Csac unit: the port has no model instance radius (0, like PlayerTarget).</summary>
     int ICsacNodeId.Radius => 0;
 
+    /// <summary>obj+0x17: the source block's +0x1D byte (gInitEntityBase.c:120), read by selector 3 of func_8002F8B8.</summary>
+    int ICsacNodeId.Field17 => SourceSlot.Record.U8(0x1D);
+
+    /// <summary>obj+0x18: the team byte (gInitEntityBase.c:118), read by selectors 4 and 5 of func_8002F8B8.</summary>
+    int ICsacNodeId.Field18 => Team;
+
     /// <inheritdoc/>
     public override int HandleMessage(int message, EntityWorld world, object? data) =>
         message == 4 && HoverMover is { } hover && _nextRandom is not null

@@ -345,12 +345,18 @@ public sealed class ScriptEventRingTests
     }
 
     /// <summary>
-    /// The stream deadline clock must be retail's wall-clock tick counter (gFrameTickCounter, fed by
-    /// the VSync callback gFrameCallback.c:60), which the scene accumulates from the frame's dt. The
-    /// hold is therefore a fixed number of ticks (0xBB8 = 3000), not a fixed number of frames: the
-    /// same 3000-tick hold ends five times sooner in frames when each frame advances the clock by
-    /// dt = 5 instead of dt = 1. A frame-count clock (5 per frame regardless of dt) would hold for
-    /// the same 601 frames in both runs and fails this contrast.
+    /// The stream deadline clock must accumulate the per-frame <c>dt</c> deltas the scene is
+    /// advanced with (<c>_scriptEventTick += dt</c>, the host-side stand-in for retail's VSync-fed
+    /// <c>gFrameTickCounter</c>, gFrameCallback.c:60), not count frames. Three contrasts pin that
+    /// down on the 0xBB8 = 3000-tick hold: at constant <c>dt = 1</c> it ends after 3001 frames and
+    /// at constant <c>dt = 5</c> after 601, so a clock fixed at 5 ticks per frame regardless of
+    /// <c>dt</c> fails the second run. The third run changes <c>dt</c> within the hold (1 for 101
+    /// frames, then 7): release happens exactly when the sum of the deltas passes the deadline, at
+    /// frame 516, and a gated checkpoint at frame 429 catches a clock that computes
+    /// <c>frameIndex * dt</c> instead of accumulating, because that reads 7 * 429 = 3003 and would
+    /// release 87 frames early. With a constant <c>dt</c> per run the accumulated sum and
+    /// <c>frameIndex * dt</c> are numerically identical, so only the varying run separates an
+    /// accumulating clock from a scaled frame count.
     /// </summary>
     [ConftFact]
     public void LevelScene_StreamDeadlineFollowsAccumulatedTicks_NotFrameCount()
@@ -403,5 +409,53 @@ public sealed class ScriptEventRingTests
         Assert.Equal(new short[] { 0x11, 0x22 }, fastSeen);
         Assert.Equal((byte)0x40, slowRing.Flags);
         Assert.Equal((byte)0x40, fastRing.Flags);
+
+        // Third scene: dt changes within the hold. The accumulated clock must stand on the sum of
+        // the deltas (1 * 101 + 7 * m), not on frames * dt; the two differ only once dt changes.
+        var mixed = new LevelScene(path);
+        mixed.EnableObjectives();
+        var mixedRing = mixed.PurchasePads!.VmState.EventRing;
+        var mixedSeen = new List<short>();
+        mixed.OnScriptEvent = mixedSeen.Add;
+        RpnsScriptVm.Execute(new byte[] { 0x91, 0x0C, 0x00 }, mixed.PurchasePads!.VmState);
+        mixed.AdvanceSoloFrame(1, 0, 0, default); // stream starts on accumulated tick 1
+        Assert.Equal(new short[] { 0x11 }, mixedSeen);
+        Assert.Equal((byte)0x40, mixedRing.Flags);
+        Assert.Equal(1 + 0xBB8, mixedRing.StreamDeadline); // deadline 3001 on tick 1
+
+        RpnsScriptVm.Execute(new byte[] { 0xA2, 0x0D, 0x00 }, mixed.PurchasePads!.VmState);
+        Assert.Equal((short)0x22, mixedRing.GetValue(mixedRing.Head));
+
+        int frames = 1;
+        for (int i = 0; i < 100; i++)
+        {
+            mixed.AdvanceSoloFrame(1, 0, 0, default); // frames 2..101 at dt = 1, clock at 101
+            frames++;
+        }
+        Assert.Equal((byte)0x40, mixedRing.Flags);
+        Assert.Equal(1, mixedSeen.Count);
+        for (int i = 0; i < 328; i++)
+        {
+            mixed.AdvanceSoloFrame(7, 0, 0, default); // frames 102..429 at dt = 7, clock at 2397
+            frames++;
+        }
+        // The checkpoint that separates accumulating from scaled: at frame 429 the accumulated
+        // clock stands at 101 + 7 * 328 = 2397, short of the 3001 deadline and still gated, while
+        // a frameIndex * dt clock reads 7 * 429 = 3003 and would have released 87 frames earlier.
+        Assert.Equal(1, mixedSeen.Count);
+        Assert.Equal((byte)0x40, mixedRing.Flags);
+        Assert.Equal((short)0x22, mixedRing.GetValue(mixedRing.Head));
+
+        // Release only once the sum of the deltas passes the deadline: 101 + 7 * m > 3001 first
+        // holds at m = 415 (tick 3006), i.e. on frame 1 + 100 + 415 = 516.
+        while (mixedSeen.Count < 2)
+        {
+            mixed.AdvanceSoloFrame(7, 0, 0, default);
+            frames++;
+            Assert.True(frames < 10000, "the hold never ends");
+        }
+        Assert.Equal(516, frames);
+        Assert.Equal(new short[] { 0x11, 0x22 }, mixedSeen);
+        Assert.Equal((byte)0x40, mixedRing.Flags); // the queued entry latched its own stream on frame 516
     }
 }

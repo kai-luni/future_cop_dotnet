@@ -10,24 +10,38 @@ namespace FutureCop.Game;
 public sealed class GroundObjectEntry
 {
     private readonly Func<Vec3, GroundObjectHit?>? _customProbe;
+    private readonly Func<uint>? _liveFlags;
 
-    private GroundObjectEntry(IGroundSurface surface, Model? model, byte id, Func<Vec3, GroundObjectHit?>? customProbe)
+    private GroundObjectEntry(IGroundSurface surface, Model? model, byte id, Func<Vec3, GroundObjectHit?>? customProbe,
+        Func<uint>? liveFlags)
     {
         Surface = surface ?? throw new ArgumentNullException(nameof(surface));
         Model = model;
         Id = id;
         _customProbe = customProbe;
+        _liveFlags = liveFlags;
     }
 
     /// <summary>Creates a general ground-object entry backed by a <see cref="Model"/>'s 3DBB box table.</summary>
     public GroundObjectEntry(IGroundSurface surface, Model? model, byte id)
-        : this(surface, model, id, null)
+        : this(surface, model, id, null, null)
     {
     }
 
     /// <summary>Wraps a type-10 <see cref="Elevator"/> while preserving its existing probe numbers.</summary>
     internal static GroundObjectEntry ForElevator(Elevator lift) =>
-        new(lift, null, lift.GroundKind, lift.Probe);
+        new(lift, null, lift.GroundKind, lift.Probe, null);
+
+    /// <summary>
+    /// Creates the entry of a registered non-elevator object (<c>gRegisterGroundObject(obj, id)</c>
+    /// at <c>gHandlePlacedPropMsg.c:86</c>). Retail stores only the object pointer and reads
+    /// <c>obj-&gt;flags</c> live at <c>func_8006320C:56</c>; the port mirrors that through
+    /// <paramref name="liveFlags"/>, so the active-set cull of the owning object is seen without
+    /// a copy that could go stale.
+    /// </summary>
+    internal static GroundObjectEntry ForRegisteredObject(IGroundSurface surface, Model? model, byte id,
+        Func<uint> liveFlags) =>
+        new(surface, model, id, null, liveFlags ?? throw new ArgumentNullException(nameof(liveFlags)));
 
     /// <summary>The registered ground surface (<c>Entry.obj</c>).</summary>
     public IGroundSurface Surface { get; }
@@ -35,8 +49,19 @@ public sealed class GroundObjectEntry
     public Model? Model { get; }
     /// <summary>Entry identifier (<c>Entry.id</c>, returned as <see cref="GroundObjectHit.Id"/>).</summary>
     public byte Id { get; }
-    /// <summary>Object flags at +0x24; bit <c>0x20000000</c> enables ground probing.</summary>
-    public uint Flags { get; set; }
+    /// <summary>
+    /// Object flags at +0x24; bit <c>0x20000000</c> enables ground probing. An entry built by
+    /// <see cref="ForRegisteredObject"/> reads the owning object's flags live (<c>func_8006320C:56</c>
+    /// dereferences the stored object), so the active-set cull is reflected without a refresh;
+    /// otherwise this is a copy the caller keeps current.
+    /// </summary>
+    public uint Flags
+    {
+        get => _liveFlags?.Invoke() ?? _flags;
+        set => _flags = value;
+    }
+
+    private uint _flags;
     /// <summary>Transform matrix words 0..11 (3x3 rotation + world translation at 9..11).</summary>
     public int[] Matrix { get; } = new int[12];
     /// <summary>World-space coarse radius center (<c>matrix + 0x30</c>, <c>Transform.radius_center</c>).</summary>
@@ -47,12 +72,20 @@ public sealed class GroundObjectEntry
     public short BoxIndex { get; set; }
 
     /// <summary>
+    /// Refreshes <see cref="Matrix"/>, <see cref="RadiusCenter"/> and <see cref="Radius"/> from the
+    /// owning object before a probe; retail reads <c>t-&gt;matrix</c> and <c>matrix + 0x30</c> from the
+    /// stored object on every query (<c>func_8006320C:58-61</c>). Null for a plain entry.
+    /// </summary>
+    internal Action? RefreshTransform { get; set; }
+
+    /// <summary>
     /// Evaluates <c>gFindGroundObjectAtPosition</c> (<c>func_8006320C</c>, <c>8006320C.c:55-84</c>)
     /// for this entry at <paramref name="position"/>.
     /// </summary>
     internal GroundObjectHit? Probe(Vec3 position)
     {
         if (_customProbe is not null) return _customProbe(position);
+        RefreshTransform?.Invoke();
 
         // 8006320C.c:56: require object flag 0x20000000.
         if ((Flags & 0x20000000u) == 0) return null;

@@ -11,6 +11,15 @@ never reach the mixer even though the positional path is fully working.
   spawned (the comment at `:198` names the type ranges `0x3D..0x44` and the non-positional
   fallback). Port: `rg -n 'soundId11|SoundId11' --glob '*.cs' src tools` returns nothing, so
   no spawn path reads the field at all.
+  **Field source — a delivery got this wrong:** `soundId11` is an **Object** field (+0x11 of the
+  spawned object), not a spawn-record field. Its only writer in the decompilation is
+  `gInitSpawnMotionState` (`src/game/gameplay-ai/gInitSpawnMotionState.c:94`,
+  `dest->unk11 = src->unk16`), which every spawn constructor calls (`gCreateKind59Actor`,
+  `gCreateLightObject`, `gAllocRibbonBeamObject`, `gCreateEmitterObject`). So the id comes from
+  the spawn **definition record's +0x16 byte**; `record +0x11` is `flags10` and is not a sound id.
+  Reading record +0x11 instead marks 135 of 165 row-0 records (and up to 247 per row-1 bank) as
+  sound-carrying; the correct +0x16 byte is non-zero on only 35-47. Verify against the writer
+  before wiring, and keep the emit guarded by the constructor actually running.
 - Rail-mover end sound: retail `src/game/gameplay-ai/gStepMoverObject.c:222`. Port:
   `src/FutureCop.Game/RailPathMover.cs` carries no sound hook (`rg -n 'Sound'` on that file is
   empty), and it is only instantiated for type-5 rail vehicles
@@ -111,3 +120,11 @@ The horn is gated on byte `+0xDE` of the control block being zero — the same `
 `LevelEnemyFire` and `BindElevatorSounds` show the binding pattern. There is **no** port
 equivalent yet for `gPlayNonpositionalSoundEffect` on this path — the two-player branch of producer
 1 needs one, or needs to be implemented in terms of the existing non-positional entry point.
+
+## Round log
+
+- 2026-12-04: first delivery reverted (`7aacf0b`, revert `bcb540d`) — creation sound read
+  spawn-record `+0x11` (`flags10`) instead of the Object field fed from the definition record's
+  `+0x16` by `gInitSpawnMotionState.c:94`. Re-measured: wrong byte 135/165 row-0 records, right
+  byte 35-47. The horn and rail-mover halves were sound and are revertible independently; redo
+  them together with a `+0x16`-based creation sound in one pass.

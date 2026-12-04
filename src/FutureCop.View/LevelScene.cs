@@ -66,6 +66,8 @@ public sealed partial class LevelScene
     private readonly Dictionary<int, short[]> _widthsByModelId = new();
     // D_8009FA58: the player entities the trigger tests read, keyed by actor record id (12 / 16).
     private readonly Dictionary<int, PlayerTarget> _playerTargets = new();
+    // The D_8009FA58 view (type ICsacNodeId?) handed to the type-14 field test of each frame.
+    private readonly List<ICsacNodeId?> _playerSlots = new();
     private MechBody? _secondPlayer;
     private int _secondPlayerId;
     // Per-frame scratch storage. The old draw queue allocated closures and used a LINQ sort; the
@@ -273,6 +275,7 @@ public sealed partial class LevelScene
         Weapons!.LockedTarget = ReadPlayerLockPoint;
         Weapons!.LockedEntity = () =>
             _playerAim.Target is { } locked && LockIdentity(locked) > 0 ? locked : null;
+        Weapons!.LockedOrigin = ReadPlayerLockOrigin;
         Weapons!.BeamGroundMap = Map;
         Weapons!.BeamHitWorld = _entities;
         // cb.unk00 = self->unk14: the scene passes the player actor id ORed with 0x8000, the same
@@ -754,7 +757,13 @@ public sealed partial class LevelScene
         }
     }
 
-    private CollisionCoord? ReadPlayerLockPoint()
+    /// <summary>
+    /// The lock's <c>c + 0x50</c> position record, the centre of the locked second-half radial spread
+    /// of gBeamPartUpdate.c:358. x and z are the obj+0x50 / +0x58 words (<see cref="LiveEntity.GroundPosition"/>);
+    /// the port has no general obj+0x54 field, so y is the same per-type stand-in the lock point
+    /// takes before its frame-centre override.
+    /// </summary>
+    private (int X, int Y, int Z)? ReadPlayerLockOrigin()
     {
         if (_playerAim.Target is not { } target || LockIdentity(target) <= 0) return null;
         var (x, z) = target.GroundPosition;
@@ -765,6 +774,13 @@ public sealed partial class LevelScene
             ObjectiveChildPart { Parent: { } parent } => parent.Y,
             _ => target.Coord?.Y ?? 0,
         };
+        return (x, y, z);
+    }
+
+    private CollisionCoord? ReadPlayerLockPoint()
+    {
+        if (_playerAim.Target is not { } target || LockIdentity(target) <= 0) return null;
+        var (x, y, z) = ReadPlayerLockOrigin()!.Value;
         var coord = BindShotTargetPose(target, target.Coord ?? new CollisionCoord(x, y, z, 0, 0, 0));
         if (coord.PartPose is { } pose && (uint)pose.Frame < (uint)pose.Model.FrameBounds.Count &&
             pose.Model.FrameBounds[pose.Frame] is { Length: >= 3 } bounds)
@@ -1064,9 +1080,13 @@ public sealed partial class LevelScene
         if (_purchasePads is not { } pads) return;
         var ring = pads.VmState.EventRing;
         // Retail's gFrameTickCounter (D_8009FA2C) is wall-clock time: gFrameCallback (func_8001EFF8)
-        // adds 5 per VSync (gFrameCallback.c:60), and gFrameDelta is derived from that same clock
-        // (gStepGameplayFrameTime.c:68-107). The host passes that delta as dt, so the counter is
-        // accumulated from it rather than from the frame count.
+        // adds 5 per VSync unconditionally (gFrameCallback.c:60). gFrameDelta instead derives from
+        // gGameClock (D_8009FA60), which gFrameCallback.c:57-59 grows by 5 only in screen states 4
+        // and 13 (gStepGameplayFrameTime.c:68-107 waits on that clock), so the two are
+        // free-running siblings rather than the same clock: during uninterrupted gameplay in state
+        // 4 both grow 5 per VSync, but outside state 4/13 gFrameDelta stalls while gFrameTickCounter
+        // keeps running. The host passes that delta as dt, so the counter is accumulated from it
+        // rather than from the frame count.
         _scriptEventTick = unchecked(_scriptEventTick + dt);
         int frameTick = _scriptEventTick;
         if (ring.StreamDeadline != 0 && ring.StreamDeadline < frameTick)
@@ -1228,6 +1248,9 @@ public sealed partial class LevelScene
             // entity the message carries (8003151C.c:105-122), so the scene walks the D_8009FA58
             // entries it has (80031DE8.c:19) instead of measuring from the P1 body alone.
             var players = _playerTargets.Values;
+            // The same entries as the gPlayerEntities[0..1] table the flag-4 filter of func_8002F8B8 walks.
+            _playerSlots.Clear();
+            foreach (var player in players) _playerSlots.Add(player);
             foreach (var pad in pads.Pads)
             {
                 // The pad gate itself (unkA0 bit 0x10) sits before the test in 8003151C.c:106.
@@ -1241,7 +1264,8 @@ public sealed partial class LevelScene
                         continue;
                     // The pad script's op-30 result (63 accept / 73 deny) plays once here, mirroring
                     // the frame-close consume of gUpdateFrameCloseHud.c:45 -> func_80049260.
-                    PlaySessionSfx(pads.TryTriggerPad(pad, player, frameTime: _purchaseFrameTime).SfxId);
+                    PlaySessionSfx(pads.TryTriggerPad(pad, player, frameTime: _purchaseFrameTime,
+                        playerSlots: _playerSlots).SfxId);
                     // Type 14 uses its byte at +0x28 for attachment behavior (80030DE0.c:115).
                 }
             }
@@ -1552,8 +1576,9 @@ public sealed partial class LevelScene
     internal bool ScenePropsDisabled { get; set; }
 
     /// <summary>
-    /// Faces the last <see cref="Render"/> drew for the static scene nodes of the Cact type-0x60
-    /// branch in <see cref="ObjectRegistry.SceneProps"/>.
+    /// Faces the last <see cref="Render"/> drew for the static world renderables of the scene-prop
+    /// pass: the deferred scene nodes of the Cact type-0x60 branch and the registered type-12
+    /// placed props in <see cref="ObjectRegistry.SceneRenderProps"/>.
     /// </summary>
     public int ScenePropPrimitives { get; private set; }
 
@@ -2544,17 +2569,23 @@ public sealed partial class LevelScene
         DrawnSections = drawn;
         TilePackets = packetsTotal;
 
-        // Static scene nodes of the deferred-scene branch (Cact type 0x60): the node lives in the
-        // (x >> 17, z >> 17) bucket of the rotated 3DBB bound centre (gSpawnSceneNode.c:360-431) and
-        // gDrawCellWindowModels.c:91-146 only draws buckets inside the current 5x5 cell window whose
-        // mask is non-zero. The per-node subcell band test (mask & node->unk4E, :96-100) and the
-        // spin/animation clock (:149-238) are not modelled.
+        // Static world renderables of the scene-prop pass: the deferred-scene nodes (Cact type
+        // 0x60) and the registered type-12 placed props. A node lives in the (x >> 17, z >> 17)
+        // bucket of the rotated 3DBB bound centre (gSpawnSceneNode.c:360-431) and
+        // gDrawCellWindowModels.c:91-146 only draws buckets inside the current 5x5 cell window
+        // whose mask is non-zero.
+        // PORT STAND-IN for the placed props: retail draws those as entities, not as scene nodes --
+        // gRunRegionObjectPass sends message 3 -> gSubmitModelWithUvOffset, the base handler skips
+        // the draw when flags & 0x20 is set, and gBuildSingleViewObjectGrid buckets from the entity
+        // position (x >> 15 / >> 17). Reusing this pass keeps them culled with the scene nodes but
+        // does not honour flags & 0x20 and can bucket them differently. The per-node subcell band test
+        // (mask & node->unk4E, :96-100) and the spin/animation clock (:149-238) are not modelled.
         int scenePropPrims = 0;
         int visibleProps = 0;
-        if (!ScenePropsDisabled && ObjectRegistry.SceneProps.Count > 0)
+        if (!ScenePropsDisabled && ObjectRegistry.SceneRenderProps.Count > 0)
         {
             var propBasis = new int[9];
-            foreach (var prop in ObjectRegistry.SceneProps)
+            foreach (var prop in ObjectRegistry.SceneRenderProps)
             {
                 int row = prop.Row - originX, column = prop.Column - originZ;
                 if ((uint)row >= 5 || (uint)column >= 5) continue;
