@@ -120,6 +120,12 @@ public sealed class SkyCaptainSystem
     /// <summary>The scheduler env (D_800A8F90). Free slots &gt;= 10 so Step passes its budget gate.</summary>
     public EnemyWorld AttackEnv { get; } = new(0, 64);
 
+    /// <summary>
+    /// Test seam: the strategy Self view (DroneStrategy.Self) that the func_80033608 port writes
+    /// (Aq6/B8Ref), so regressions can drive the production world's own Self instead of a stand-in.
+    /// </summary>
+    internal DroneStrategy.Self StrategySelf => _strategy;
+
     private LevelMap? _map;
     private int _frameTime;
     /// <summary>The frame delta of the running <see cref="Advance"/> call (gFrameDelta).</summary>
@@ -478,8 +484,13 @@ public sealed class SkyCaptainSystem
             BaseValue = hasBodySlot ? unchecked((ushort)(((short)r.U16(0x32) << 12) / 218)) : (ushort)0,
         };
         _attackTarget.Set(null);
+        // gInitStrategicDrone.c:204-206: the two AI slot modes and the body slot mode (+0xA6)
+        // park at 4, and the body slot value (+0xA8) plus both AI slot values take the mirror
+        // base word (ai+0x1B, record +0x54 written at :199). The body slot is authoritative:
+        // func_80033608's null path gates and restores through it.
         d.Slot0.TargetClass06 = d.Slot1.TargetClass06 = 4;
-        d.Slot0.Value08 = d.Slot1.Value08 = mirrorBase;
+        d.BodySlot.TargetClass06 = 4;
+        d.Slot0.Value08 = d.Slot1.Value08 = d.BodySlot.Value08 = mirrorBase;
         _pursuitTarget = new();
 
         Economy.FE0 = 0;
@@ -850,7 +861,10 @@ public sealed class SkyCaptainSystem
             _sys.AttackTargetCalls++;
             var target = unit is null ? null : FindStrategyUnit(unit);
             var attack = _sys._attackTarget;
-            bool modeChanged = target is null && attack.Mode != 4;
+            // func_80033608.c:95: the null branch gates on the live owner slot mode (+0xA6),
+            // not a separate mode field - the attack scheduler rewrites the live slot mode
+            // through opcodes 0x1F-0x23 (8005FFB8.c:80-87), which a shadow mode never sees.
+            bool modeChanged = target is null && _d.BodySlot.TargetClass06 != 4;
             bool targetChanged = target is not null && !ReferenceEquals(attack.Target, target.Target);
             attack.Set(target?.Target);
             self.Aq6 = attack.Mode;
@@ -867,24 +881,35 @@ public sealed class SkyCaptainSystem
                     _d.BodySlot.Target18 = target.Enemy;
                     _d.BodySlot.Target18Value = attack.CachedValue;
                 }
+                ApplyAttackMirror(_d.Slot0, attack.First, target, targetChanged);
+                ApplyAttackMirror(_d.Slot1, attack.Second, target, targetChanged);
+                return;
             }
-            ApplyAttackMirror(_d.Slot0, attack.First, target, modeChanged, targetChanged);
-            ApplyAttackMirror(_d.Slot1, attack.Second, target, modeChanged, targetChanged);
+
+            // func_80033608.c:91-104 (null branch): the live owner reload word (+0xB4) feeds
+            // the owner retry (+0xB6) and both AI slot retries (+0x66/+0x8E); only when the
+            // live owner mode (+0xA6) is not 4 do all three modes park at 4 and all three
+            // values restore to the mirror base word (ai+0x1B, record +0x54). The body slot is
+            // the owner block, so it takes the same writes as the two AI slots; the existing
+            // target pointer is retained.
+            short reload = _d.BodySlot.RetryReload14;               // :91 half = owner->valueB4
+            _d.BodySlot.Retry16 = reload;                           // :94 owner->valueB6
+            _d.Slot0.Retry16 = reload;                              // :93 mirror->value66
+            _d.Slot1.Retry16 = reload;                              // :92 mirror->value8E
+            if (modeChanged)
+            {
+                _d.BodySlot.TargetClass06 = 4;                      // :99 owner->modeA6
+                _d.Slot0.TargetClass06 = 4;                         // :98 mirror->mode56
+                _d.Slot1.TargetClass06 = 4;                         // :97 mirror->mode7E
+                _d.BodySlot.Value08 = _d.Slot0.Value08 = _d.Slot1.Value08 =
+                    attack.RestoredValue;                           // :101-104 <- mirror base word
+            }
         }
 
         private static void ApplyAttackMirror(AttackSlot slot, DroneAttackMirror mirror,
-            SceneStrategyUnit? target, bool modeChanged, bool targetChanged)
+            SceneStrategyUnit target, bool targetChanged)
         {
-            if (target is null)
-            {
-                slot.Retry16 = (short)mirror.Value;
-                if (modeChanged)
-                {
-                    slot.TargetClass06 = mirror.Mode;
-                    slot.Value08 = mirror.RestoredValue;
-                }
-            }
-            else if (targetChanged)
+            if (targetChanged)
             {
                 slot.Target18 = target.Enemy;
                 slot.Target18Value = mirror.CachedValue;
