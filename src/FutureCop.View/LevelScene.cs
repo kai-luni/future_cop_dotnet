@@ -273,6 +273,7 @@ public sealed partial class LevelScene
         Weapons!.LockedTarget = ReadPlayerLockPoint;
         Weapons!.LockedEntity = () =>
             _playerAim.Target is { } locked && LockIdentity(locked) > 0 ? locked : null;
+        Weapons!.LockedOrigin = ReadPlayerLockOrigin;
         Weapons!.BeamGroundMap = Map;
         Weapons!.BeamHitWorld = _entities;
         // cb.unk00 = self->unk14: the scene passes the player actor id ORed with 0x8000, the same
@@ -754,7 +755,13 @@ public sealed partial class LevelScene
         }
     }
 
-    private CollisionCoord? ReadPlayerLockPoint()
+    /// <summary>
+    /// The lock's <c>c + 0x50</c> position record, the centre of the locked second-half radial spread
+    /// of gBeamPartUpdate.c:358. x and z are the obj+0x50 / +0x58 words (<see cref="LiveEntity.GroundPosition"/>);
+    /// the port has no general obj+0x54 field, so y is the same per-type stand-in the lock point
+    /// takes before its frame-centre override.
+    /// </summary>
+    private (int X, int Y, int Z)? ReadPlayerLockOrigin()
     {
         if (_playerAim.Target is not { } target || LockIdentity(target) <= 0) return null;
         var (x, z) = target.GroundPosition;
@@ -765,6 +772,13 @@ public sealed partial class LevelScene
             ObjectiveChildPart { Parent: { } parent } => parent.Y,
             _ => target.Coord?.Y ?? 0,
         };
+        return (x, y, z);
+    }
+
+    private CollisionCoord? ReadPlayerLockPoint()
+    {
+        if (_playerAim.Target is not { } target || LockIdentity(target) <= 0) return null;
+        var (x, y, z) = ReadPlayerLockOrigin()!.Value;
         var coord = BindShotTargetPose(target, target.Coord ?? new CollisionCoord(x, y, z, 0, 0, 0));
         if (coord.PartPose is { } pose && (uint)pose.Frame < (uint)pose.Model.FrameBounds.Count &&
             pose.Model.FrameBounds[pose.Frame] is { Length: >= 3 } bounds)
