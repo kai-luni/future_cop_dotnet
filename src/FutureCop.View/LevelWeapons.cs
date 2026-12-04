@@ -27,7 +27,7 @@ public readonly record struct WeaponSoundEvent(WeaponSoundKind Kind, byte SoundI
 /// <param name="ParamWord">local.unk00 of the spawn block: 0x800 for impact effects (gBeamPartUpdate.c:427), else 0.</param>
 /// <param name="LifetimeTicks">How long the marker stays: unk49 of the spawn block (0x60 muzzle, 5 impact), the 0x64 of the arm-anchored t60 block, or the 0x32 node lifetime of the near-player effect.</param>
 /// <param name="AnchorShot">The projectile that owns the effect (gSpawnTypeAtOwner's result), or null.</param>
-/// <param name="ArmSide">The firing arm record index (state + 0x178 + side * 76): the muzzle/near-player anchor.</param>
+/// <param name="ArmSide">The firing arm record index (state + 0x178 + side * 76): the muzzle anchor; the near-player spawn is fixed to record 0.</param>
 /// <param name="NearPlayer">True for the 0x0E gAttachNearPlayerEffect spawn attached to the arm instance.</param>
 public sealed record WeaponEffectSpawn(
     byte Column, byte Kind, int Row, int ParamWord, int LifetimeTicks,
@@ -952,27 +952,31 @@ public sealed class LevelWeapons
                 null, beam.ArmSide, false);
         // 0x0E: gAttachNearPlayerEffect (:418-421, func_8005BDE4) attaches the sprite spawned from
         // source->unk0F (def + 0x1B) at row 1 - gGetEntitySpawnBank returns 1 for the player - to
-        // the arm instance, gated on the arm being within 0x1FFFF of a player ground anchor.
+        // the first arm record (b + 0x178, fixed: not the s7 parity instance of the muzzle
+        // transform at :258-264), gated on the arm being within 0x1FFFF of a player ground anchor.
         if (action == 0x0E && def.SecondaryColumn != 0 && NearPlayerGatePasses(beam))
             AttachNearPlayerEffect((byte)def.SecondaryColumn, beam);
     }
 
     /// <summary>
     /// gAttachNearPlayerEffect.c:208-263: refreshes an active near-player node's 0x32-tick lifetime
-    /// (gFindActiveEffectByOwner) or spawns a new emitter attached to the firing arm instance.
+    /// (gFindActiveEffectByOwner) or spawns a new emitter attached to the arm instance. The lookup
+    /// key is the owner alone (node-&gt;second == owner, gFindActiveEffectByOwner.c:43-47): a hit keeps
+    /// the node's record and only resets unk18 and the instance. The instance is always the first
+    /// arm record, b + 0x178 (gBeamPartUpdate.c:418), whichever arm's parity fired the beam.
     /// </summary>
     private void AttachNearPlayerEffect(byte column, Beam beam)
     {
         for (int i = 0; i < EffectSpawns.Count; i++)
         {
             var existing = EffectSpawns[i];
-            if (!existing.NearPlayer || existing.Column != column || existing.ArmSide != beam.ArmSide)
+            if (!existing.NearPlayer)
                 continue;
             EffectSpawns[i] = existing with { Age = 0, X = beam.X, Y = beam.Y, Z = beam.Z };
             return;
         }
         SpawnEffect(column, beam.X, beam.Y, beam.Z, 0, BeamGeometry.NearPlayerLifetime, null,
-            beam.ArmSide, true);
+            0, true);
     }
 
     /// <summary>

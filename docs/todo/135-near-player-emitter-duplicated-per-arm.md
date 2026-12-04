@@ -4,6 +4,17 @@ Todo 105 attached the `0x0E` near-player emitter sprite to the beam's own arm si
 existing-node lookup on owner **plus** arm side. Retail has one node per owner, always on arm
 record 0, so the port produces a second sprite on the other arm that retail never draws.
 
+## Status
+
+Done. `LevelWeapons.AttachNearPlayerEffect` now keys the existing node on the owner alone
+(`existing.NearPlayer`, as `gFindActiveEffectByOwner` matches `node->second == owner`) and spawns
+it on arm record 0 (`SpawnEffect(..., 0, true)`), so a second `0x0E` attach refreshes the live
+node's lifetime instead of taking a second one. The `0x0B` muzzle transform side selection
+(`beamSide`) is untouched. `NearPlayerArmSpriteTests.AlternatingArmFireKeepsOneNearPlayerEmitterOnArmRecordZero`
+fires six frames from sides 0, 1, 0, 1, 0, 1 and asserts one live emitter on side 0 after every
+frame; with the per-arm key and parity side restored it fails with "The collection contained 2
+items". Retail suite: 4192 passed, 0 failed, 0 skipped.
+
 ## Evidence
 
 - `gBeamPartUpdate.c:418` passes the fixed instance `(u8 *)b + 0x178` — arm side 0 — to
