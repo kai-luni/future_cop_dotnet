@@ -178,7 +178,13 @@ public sealed class SpawnedCsacUnit : LiveEntity, IRegisteredMapObject, ICsacNod
                 ? pos => groundSampler(pos[0], pos[2]) ?? pos[1]
                 : null;
             HoverMover = HoverEnemyInit.Create(record, probe, nextRandom);
-            _hoverWorld = new CsacHoverWorld(nextRandom, groundSampler, heightGrid);
+            _hoverWorld = new CsacHoverWorld(nextRandom, groundSampler, heightGrid)
+            {
+                // func_8003BA50 latches the unit's own block (8003BA50.c); the hook needs the
+                // owner and its world to reach the shared rule and the deferred refresh.
+                QuartileOwner = this,
+                QuartileWorld = world,
+            };
             SyncFromHoverMover();
         }
         else if ((EntityType == BuildOrderSpawner.TankEntityType || EntityType == BuildOrderSpawner.HeavyTankEntityType)
@@ -510,6 +516,15 @@ public sealed class SpawnedCsacUnit : LiveEntity, IRegisteredMapObject, ICsacNod
         private readonly Func<int, int, int?>? _groundSampler;
         private readonly HeightGrid? _heightGrid;
 
+        /// <summary>
+        /// The owning unit and its world. func_8003BA50 runs on the unit's own block, so the hook
+        /// hands the body's health words to the shared LiveEntity rule and latches the owner that
+        /// the deferred refresh (8004CE04.c:61-63) consumes. Wired by the SpawnedCsacUnit
+        /// constructor; a unit without a world has no descriptor table to check and stays a no-op.
+        /// </summary>
+        internal SpawnedCsacUnit? QuartileOwner { get; set; }
+        internal EntityWorld? QuartileWorld { get; set; }
+
         public CsacHoverWorld(Func<int> nextRandom, Func<int, int, int?>? groundSampler, HeightGrid? heightGrid)
         {
             _nextRandom = nextRandom;
@@ -531,7 +546,18 @@ public sealed class SpawnedCsacUnit : LiveEntity, IRegisteredMapObject, ICsacNod
         public Func<int, int>? AttackStep { get; set; }
         public void StepAttackScheduler(HoverEnemy o, int dt) => AttackStep?.Invoke(dt);
         public void SpawnEntitySlotTypes(int tableIndex, HoverEnemy o, int a2, int a3, int a4) { }
-        public void FlagQuartileChange(HoverEnemy o) { }
+        public void FlagQuartileChange(HoverEnemy o, int previousHealth)
+        {
+            // 8003BA50.c reads +0x1C/+0x1E/+0x19/+0x20 of the block; the hover body carries those
+            // words, so hand them to the shared LiveEntity rule (no second copy of the quartile
+            // comparison) and let it latch the owner. The deferred refresh consumes the latch.
+            if (QuartileOwner is not { } unit || QuartileWorld is not { } world) return;
+            unit.Health = o.F1C;
+            unit.MaxHealth = unchecked((short)o.F1E);
+            unit.Flags19 = o.F19;
+            unit.SlotIndex = o.F20;
+            LiveEntity.FlagQuartileChange(unit, world, previousHealth);
+        }
         public int SessionWord13() => 0;
         public int FrameTime() => 0;
         public void RunDeathScript(HoverEnemy o) { }
