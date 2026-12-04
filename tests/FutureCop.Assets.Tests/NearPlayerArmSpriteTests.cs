@@ -112,4 +112,41 @@ public sealed class NearPlayerArmSpriteTests
         Assert.Equal(0x3E000000u | expectedColour, packetsAfter[0][1]);
         Assert.NotEqual(xy0Before, packetsAfter[0][2]);
     }
+
+    /// <summary>
+    /// Todo 135: gBeamPartUpdate.c:418 hands gAttachNearPlayerEffect the fixed first arm record
+    /// (b + 0x178) whatever the s7 parity of the firing arm, and gFindActiveEffectByOwner
+    /// (gAttachNearPlayerEffect.c:206-215) keys the existing node on the owner alone, refreshing
+    /// its 0x32 lifetime instead of taking a second node. Firing 0x0E from both arms in turn must
+    /// therefore leave exactly one live near-player emitter, on arm record 0.
+    /// </summary>
+    [ConftFact]
+    public void AlternatingArmFireKeepsOneNearPlayerEmitterOnArmRecordZero()
+    {
+        string mis = FindMission();
+        var scene = new LevelScene(mis);
+        scene.EnableMechMovement();
+        scene.EnableFiring();
+        var weapons = scene.Weapons!;
+        var parts = PlayerAssembly.Build(scene.Actor, new MisFile(mis).Models, mainFrame: 0);
+        weapons.Equip(new byte[] { 0x02, 0x02, 0x02 });
+
+        var sides = new List<int>();
+        for (int frame = 0; frame < 6; frame++)
+        {
+            weapons.Slots.Timers[0] = 0;
+            Assert.Equal(1, weapons.TryFireSlot(scene.Walker!, parts, 0));
+            sides.Add(weapons.MuzzleSide);
+            weapons.AdvanceBeams();
+
+            var near = Assert.Single(weapons.EffectSpawns);
+            Assert.True(near.NearPlayer);
+            Assert.Equal(0x28, near.Column);
+            Assert.Equal(0, near.ArmSide);
+        }
+
+        // Both arms fired, in turn, and the beams of both sides were alive together.
+        Assert.Equal(new[] { 0, 1, 0, 1, 0, 1 }, sides);
+        Assert.Equal(0, Assert.Single(weapons.EffectSpawns).ArmSide);
+    }
 }
