@@ -53,8 +53,22 @@ public sealed record RibbonParams(
             Arg9: S16(0x40), Arg10: S16(0x42), Arg11: S16(0x44),
             StartWidth: startWidth,
             EndWidth: (BinaryPrimitives.ReadUInt16LittleEndian(p.AsSpan(0x4A)) & 8) != 0 ? 0 : startWidth,
-            EffectColumn: p[0x15]);
+            EffectColumn: p[0x15])
+        { PartVertex = p[0x1E], RadiusWord = S16(0x34) };
     }
+
+    /// <summary>
+    /// s1-&gt;unk1E (record + 0x1E): with a lock, a value below 4 is the vertex index the far end is
+    /// placed on (gBeamPartUpdate.c:273-276, gTransformPartVertex of the target instance c + 0x28).
+    /// The shipped id 0x03 record carries 0xFF, so it takes the radius word instead.
+    /// </summary>
+    public byte PartVertex { get; init; }
+
+    /// <summary>
+    /// s1-&gt;unk34 (record +0x34): the scatter radius word of a locked 0x0B beam, <c>unk34 &lt;&lt; 4</c>
+    /// when it is not negative (gBeamPartUpdate.c:278-282).
+    /// </summary>
+    public short RadiusWord { get; init; }
 
     /// <summary>
     /// gSpawnChainBeamArcs with params (func_8006A524): the arc ribbon reuses the s1 words but

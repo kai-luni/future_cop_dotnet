@@ -62,7 +62,9 @@ public sealed class BeamRadialSpreadTests
 
         int hits = weapons.DeliverBeamHits(world);
 
-        // The direct half: message 14 with def + 0x0C damage and def + 0x1F kind.
+        // The direct half - PORT-ONLY: this beam has no lock, and retail skips the callback of an
+        // unlocked beam (gBeamPartUpdate.c:376-377); the segment test that delivers it here is the
+        // port's own. Message 14 with def + 0x0C damage and def + 0x1F kind.
         Assert.Equal(1, hits);
         var direct = Assert.Single(target.DirectHits);
         Assert.Equal((short)2, direct.Damage);

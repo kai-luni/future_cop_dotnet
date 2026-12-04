@@ -58,9 +58,12 @@ public sealed class Beam
     /// <param name="armSide">The s7 muzzle side.</param>
     /// <param name="lockedTarget">The locked target <c>c</c> the callback of :366-385 is sent to.</param>
     /// <param name="scattered">True when the far end came from the random offset of :295-336, which
-    /// sets <c>fp = 1</c> (:294); false for the 0x0C branch of :282-285, which leaves fp clear.</param>
+    /// sets <c>fp = 1</c> (:296); false for the 0x0C branch of :284-288 and the s1 part-vertex branch
+    /// of :273-276, which leave fp clear (:270).</param>
+    /// <param name="origin">The target's <c>c + 0x50</c> position record, the centre of the locked
+    /// radial spread of :358; null when the caller has no such record.</param>
     public Beam(ShotDefinition definition, int x, int y, int z, (int X, int Y, int Z) end, int armSide,
-        LiveEntity lockedTarget, bool scattered)
+        LiveEntity lockedTarget, bool scattered, (int X, int Y, int Z)? origin = null)
     {
         ArgumentNullException.ThrowIfNull(definition);
         ArgumentNullException.ThrowIfNull(lockedTarget);
@@ -76,6 +79,7 @@ public sealed class Beam
         _rawEnd = end;
         LockedTarget = lockedTarget;
         LockScatter = scattered;
+        LockedOrigin = origin;
     }
 
     /// <summary>
@@ -84,16 +88,29 @@ public sealed class Beam
     /// </summary>
     public LiveEntity? LockedTarget { get; }
 
-    /// <summary>The fp = 1 of func_8006B23C:294 for a locked beam that took the random-offset branch.</summary>
+    /// <summary>
+    /// The <c>c + 0x50</c> position record of the locked target (gBeamPartUpdate.c:358), where the
+    /// locked second-half radial spread is centred, or null when the caller wired no such record.
+    /// </summary>
+    public (int X, int Y, int Z)? LockedOrigin { get; }
+
+    /// <summary>The fp = 1 of func_8006B23C:296 for a locked beam that took the random-offset branch.</summary>
     public bool LockScatter { get; }
 
     // func_8006B23C:340-342: the MIPS multiply keeps the low signed 32 bits before shifting.
     private static int Offset(int axis, int length) => unchecked(((axis >> 4) * length) >> 8);
 
-    // The unclipped far end of func_8006B23C:340-342. The original recomputes v38 from the owner's
-    // axis on every frame before it traces (:after_movement), so the trace always sees the full
-    // segment; the port re-derives the same segment here instead of remembering a shortened End.
-    private readonly (int X, int Y, int Z) _rawEnd;
+    // The unclipped far end of func_8006B23C:340-342 (:272-336 for a locked beam). The original
+    // recomputes v38 on every frame before it traces (:after_movement), so the trace always sees the
+    // full segment; the port re-derives the same segment here instead of remembering a shortened End.
+    private (int X, int Y, int Z) _rawEnd;
+
+    /// <summary>
+    /// Re-derives the far end of a locked beam for this frame's gBeamPartUpdate call: retail
+    /// recomputes the aim point and its random scatter (:270-343) on every call, so a moving lock
+    /// moves the beam. The caller traces the new segment right after this.
+    /// </summary>
+    internal void Reaim((int X, int Y, int Z) end) => _rawEnd = end;
 
     /// <summary>The firing half of the weapon record.</summary>
     public ShotDefinition Definition { get; }
