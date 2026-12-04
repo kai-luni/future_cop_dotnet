@@ -59,6 +59,7 @@ public sealed class MenuFlow
     private readonly HashSet<uint> _suppressedUntilRelease = new();
     private readonly uint[] _padWords = new uint[2];
     private double _pendingWalkerTicks;
+    private double _frameTickRemainder;
     private int _maxHealth;
 
     public MainMenu Menu { get; } = new MainMenu();
@@ -301,6 +302,7 @@ public sealed class MenuFlow
                 Camera = Camera with { PresetState = level.ChaseCamera.State };
                 _maxHealth = level.Walker?.Health ?? 0;
                 _pendingWalkerTicks = 0;
+                _frameTickRemainder = 0;
                 _radarMapVisible = _startWasDown = false;
                 OpenPanelCount = 0;
                 PlayerPanelIndex = -1;
@@ -471,7 +473,12 @@ public sealed class MenuFlow
             externalPad = AnalogPad.Digital;
         }
 
-        int frameTicks = (int)Math.Min(seconds * RetailClock.TicksPerSecond, 0x3C);
+        // func_8002703C caps each frame at 0x3C clock ticks and func_800588D4 carries the
+        // remainder; FrameTickCarry keeps the fractional tick remainder between frames (todo 138)
+        // so the accumulated clock matches wall-clock time at any host refresh rate instead of
+        // truncating 2.08 ticks to 2 at 144 Hz or stalling at 0 above 300 Hz. The 0x3C cap and the
+        // time it discards on a longer hitch stay retail behaviour (gStepGameplayFrameTime.c).
+        int frameTicks = FrameTickCarry.TakeFrameTicks(ref _frameTickRemainder, seconds);
         _pendingWalkerTicks += frameTicks;
         // D_8009FAA4 (gFrameTime) is a monotonically growing s32 clock in retail (8002703C.c:15,71).
         // HUD consumers test bit 0x40 (8006BF44.c:79, 8006C080.c:72), bit 0x80 (80047F30.c:194,217,256;
