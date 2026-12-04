@@ -6,6 +6,17 @@ using Xunit;
 
 namespace FutureCop.Assets.Tests;
 
+/// <summary>Skips tests that need CW/M2C.MIS when that mission is absent.</summary>
+public sealed class M2cFactAttribute : FactAttribute
+{
+    public M2cFactAttribute()
+    {
+        if (Environment.GetEnvironmentVariable("FC_REQUIRE_RETAIL") != "1" &&
+            TilePatternTests.FindM2cMission() is null)
+            Skip = "Retail mission CW/M2C.MIS is absent.";
+    }
+}
+
 public class TilePatternTests
 {
     // Independent reference implementation of gBuildTilePattern (func_800654F8)
@@ -255,23 +266,18 @@ public class TilePatternTests
         Assert.All(fresh[..0x100], b => Assert.Equal((byte)0xFE, b));
     }
 
-    private static string? FindShippedMission(string name)
+    internal static string? FindM2cMission()
     {
         string? disc = LevelTerrainTests.FindDisc();
-        string? path = disc is null ? null : Path.Combine(disc, "CW", name);
-        if (path is null || !File.Exists(path))
-        {
-            Assert.NotEqual("1", Environment.GetEnvironmentVariable("FC_REQUIRE_RETAIL"));
-            return null;
-        }
-        return path;
+        string? path = disc is null ? null : Path.Combine(disc, "CW", "M2C.MIS");
+        return path is not null && File.Exists(path) ? path : null;
     }
 
-    [Fact]
+    [M2cFact]
     public void ProductionLevelScene_Mode1Mission_RampFollowsTheSteppedCounterTable()
     {
-        string? mission = FindShippedMission("M2C.MIS");
-        if (mission is null) return;
+        string? mission = FindM2cMission();
+        Assert.True(mission != null, "retail mission CW/M2C.MIS is absent (FC_REQUIRE_RETAIL=1)");
 
         var scene = new LevelScene(mission);
         // M2C.MIS ships the mode-1 definition 0x10009102, which latches D_800A2931 at parse.
@@ -314,13 +320,11 @@ public class TilePatternTests
         Assert.True(moved, "the mode-1 ramp stopped moving");
     }
 
-    [Fact]
+    [ConftFact]
     public void ProductionLevelScene_FillsRampFromTileDefinitions()
     {
         string? mission = LevelSceneRetirementTests.FindMission();
-        if (mission is null)
-            Assert.NotEqual("1", Environment.GetEnvironmentVariable("FC_REQUIRE_RETAIL"));
-        Assert.NotNull(mission);
+        Assert.True(mission != null, "retail mission PA/CONFT.MIS is absent (FC_REQUIRE_RETAIL=1)");
 
         var scene = new LevelScene(mission);
         Assert.True(scene.Map.TileDefinitions.Count > 0, "expected retail mission to ship SLFX tile definitions");
