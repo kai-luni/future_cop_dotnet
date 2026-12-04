@@ -1065,6 +1065,10 @@ public sealed class CsacUnitSpawner
             unit.LinkedTurret = placement;
             var pose = placement.TurretPose;
             (unit.X, unit.Y, unit.Z) = (pose.Tx, pose.Ty, pose.Tz);
+            // gInitObjectFromDef.c:399-401: the gun registers itself as a ground object when the
+            // tACT byte +0x40 has 0x10 (the same bit that sets prop flag 0x20 above).
+            if ((slot.Record.U8(0x40) & 0x10) != 0)
+                _registry?.RegisterUnitGroundObject(unit, 0);
             // asm 0x8002CA44-0x8002CA4C armed the obj +0xA0 slot above; the entity block it searches
             // and fires from is the spawned unit's own entry in D_800A8F90 (8004D4F8.c:56-59).
             if (AttackWorld is { } attackWorld)
@@ -1073,6 +1077,10 @@ public sealed class CsacUnitSpawner
         unit.SlotIndex = (byte)slot.Record.U8(0x20); // 8002A5F4.c:127
         unit.RuntimeObject = _registry?.CreateMissionObject(slot.Record, unit.Id);
         unit.SyncRuntimePosition();
+        // gInitRailMoverEntity.c:124-126: a type-5 entity registers itself as a ground object when
+        // its +0x24 flag word has 0x4000 (the word gInitEntityBase copied from the record).
+        if (unit.RailMover is { IsInitialized: true } && (unit.Flags & 0x4000) != 0)
+            _registry?.RegisterUnitGroundObject(unit, 0);
         _spawnedUnits.Add(unit);
         if (_registry is { LiveObjects.IsAllocated: true })
             _registry.LiveObjects.Register(unit);

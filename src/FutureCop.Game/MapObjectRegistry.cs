@@ -645,6 +645,8 @@ public sealed class MapObjectRegistry
 
     private readonly List<Elevator> _groundElevators = new(24);
     private readonly List<GroundObjectEntry> _groundObjects = new(24);
+    /// <summary>Registered non-elevator ground objects whose 0x20000000 bit the cull below owns.</summary>
+    private readonly List<IGroundObjectOwner> _groundCulled = new(24);
 
     /// <summary>Placed type-10 elevators registered in the ground-object table (max 24, 8006314C.c:36-47).</summary>
     public IReadOnlyList<Elevator> Elevators => _groundElevators;
@@ -834,6 +836,226 @@ public sealed class MapObjectRegistry
             else
                 lift.ObjectFlags &= 0xDFFFFFFFu;
         }
+        // The same pass over every other registered ground object: retail's cull walks the entity
+        // list and the ground query reads obj->flags live, so a placed prop, mover or rail mover
+        // is probed only while the cull keeps its object active (gCullActiveEntitiesSplit.c:141).
+        foreach (var owner in _groundCulled)
+        {
+            int adx = Math.Abs(owner.X - x), adz = Math.Abs(owner.Z - z);
+            int dist = adx + adz - Math.Min(adx, adz) / 2;
+            if ((owner.ObjectFlags & LiveEntity.AlwaysActiveFlag) != 0 || dist < EntityWorld.ActiveRange)
+                owner.ObjectFlags = (owner.ObjectFlags | 0x20000000u) & 0xFDFFFFFFu;
+            else
+                owner.ObjectFlags &= 0xDFFFFFFFu;
+        }
+    }
+
+    /// <summary>
+    /// Registers <paramref name="owner"/> as a ground object (<c>gRegisterGroundObject(obj, id)</c>,
+    /// <c>8006314C.c:36-47</c>) and enrolls it in the active-set cull above. Retail stores the
+    /// object pointer and reads its flags live at <c>func_8006320C:56</c>; the entry reads
+    /// <see cref="IGroundObjectOwner.ObjectFlags"/> the same way.
+    /// </summary>
+    private bool RegisterOwnedGroundObject(IGroundObjectOwner owner, Model? model, byte id)
+    {
+        var entry = GroundObjectEntry.ForRegisteredObject(owner, model, id, () => owner.ObjectFlags);
+        // The transform words, the coarse radius centre (matrix + 0x30 = the world translation) and
+        // the radius (table +0x14 << 4, the value func_80013AF0:83 stores at +0x68) are read from
+        // the object at query time; the port refreshes them from the owner before each walk.
+        entry.RefreshTransform = () =>
+        {
+            owner.FillMatrix(entry.Matrix);
+            entry.RadiusCenter = new Vec3(entry.Matrix[9], entry.Matrix[10], entry.Matrix[11]);
+            if (model?.FrameBounds is { Count: > 0 } boxes)
+                entry.Radius = (short)(unchecked((short)boxes[0][6]) << 4);
+        };
+        entry.RefreshTransform();
+        if (!RegisterGroundObject(entry)) return false;
+        _groundCulled.Add(owner);
+        return true;
+    }
+
+    /// <summary>
+    /// Registers a spawned army unit as a ground object: the type-5 rail mover
+    /// (<c>gInitRailMoverEntity.c:124-126</c>, <c>self-&gt;flags &amp; 0x4000</c>) and the linked-prop
+    /// gun (<c>gInitObjectFromDef.c:399-401</c>, <c>st-&gt;unk40 &amp; 0x10</c>). The unit is the
+    /// <c>obj</c> retail stores: its +0x24 flag word is what the cull sets and the query reads.
+    /// </summary>
+    internal bool RegisterUnitGroundObject(SpawnedCsacUnit unit, byte id) =>
+        RegisterOwnedGroundObject(new UnitGroundSurface(unit), unit.Model, id);
+
+    /// <summary>The <c>obj</c> view of a spawned unit for the ground-object table.</summary>
+    private sealed class UnitGroundSurface : IGroundObjectOwner
+    {
+        private readonly SpawnedCsacUnit _unit;
+
+        internal UnitGroundSurface(SpawnedCsacUnit unit) => _unit = unit;
+
+        public int X => _unit.X;
+        public int Z => _unit.Z;
+        public int Y => _unit.Y;
+        /// <summary>Message 15 of the unit handler: no unit handler answers a yaw word, so 0.</summary>
+        public int Yaw() => 0;
+        public void FillMatrix(int[] matrix)
+        {
+            // gOrientEntityBasis (func_80037EB4) writes the 3x3 at +0x2C; the translation at
+            // +0x50..+0x58 is the unit position.
+            _unit.FillBasis(matrix);
+            matrix[9] = _unit.X;
+            matrix[10] = _unit.Y;
+            matrix[11] = _unit.Z;
+        }
+        uint IGroundObjectOwner.ObjectFlags
+        {
+            get => _unit.Flags;
+            set => _unit.Flags = value;
+        }
+    }
+
+    /// <summary>
+    /// A registered non-elevator ground object: its world position feeds the active-set cull and its
+    /// <see cref="ObjectFlags"/> (+0x24) is the live flag word the ground query tests against 0x20000000.
+    /// </summary>
+    internal interface IGroundObjectOwner : IGroundSurface
+    {
+        /// <summary>Object flags at +0x24; the cull sets / clears bit <c>0x20000000</c>.</summary>
+        uint ObjectFlags { get; set; }
+        /// <summary>World height (obj +0x54).</summary>
+        int Y { get; }
+        /// <summary>
+        /// Fills <paramref name="matrix"/> with the object's 12 transform words (<c>obj +0x2C</c>:
+        /// row-major 3x3 at 0..8, world translation at 9..11), the <c>t-&gt;matrix</c> the ground query
+        /// transforms through (<c>func_8006320C:59-61,77</c>).
+        /// </summary>
+        void FillMatrix(int[] matrix);
+    }
+
+    /// <summary>
+    /// Port of the type-12 placed prop of <c>gHandlePlacedPropMsg</c> (<c>8002C584</c>): message 2
+    /// snaps the prop onto the terrain, lifts it by <c>src-&gt;x28 &lt;&lt; 4</c>, stores the state byte
+    /// <c>src-&gt;x2A</c> at +0xA0 and registers the prop as a ground object keyed by that byte (:86).
+    /// </summary>
+    public sealed class PlacedProp : IRegisteredMapObject, IGroundObjectOwner
+    {
+        /// <summary>Retail dispatch type byte of the placed prop (gGetEntityHandlerForType.c:78).</summary>
+        public const int EntityType = 12;
+
+        internal PlacedProp(EntityRecord record, int groundHeight, Model? model, int runtimeId)
+        {
+            Record = record;
+            Id = runtimeId;
+            Model = model;
+            // gInitEntityBase (8002A5F4.c:133-138): the record's flags word, less bit 0x400000.
+            ObjectFlags = record.Flags & 0xFFBFFFFFu;
+            if ((ObjectFlags & 0x80) != 0) ObjectFlags |= 0x01000000u;
+            // 8002C584.c:81-84: yaw from src->x24, pitch from src->x26, height from the ground plus src->x28.
+            MechWalker.RotationMatrix(record.U16(0x24), record.U16(0x26), 0, Basis);
+            X = record.X;
+            Z = record.Z;
+            Y = groundHeight + (unchecked((short)record.U16(0x28)) << 4);
+            GroundKind = (byte)record.U8(0x2A);
+        }
+
+        /// <inheritdoc/>
+        public int Id { get; }
+        int IRegisteredMapObject.EntityType => EntityType;
+        /// <summary>The original mission record.</summary>
+        public EntityRecord Record { get; }
+        /// <summary>3DBB box table of the prop's Cobj (obj +0x28 model).</summary>
+        public Model? Model { get; }
+        /// <summary>Rotation basis of obj +0x2C (row-major 3x3, 1.0 = 0x10000).</summary>
+        public int[] Basis { get; } = new int[9];
+        /// <summary>World position (obj +0x50).</summary>
+        public int X { get; }
+        /// <inheritdoc/>
+        public int Y { get; }
+        /// <inheritdoc/>
+        public int Z { get; }
+        /// <summary>obj +0xA0: src->x2A, the value the ground registration is keyed with.</summary>
+        public byte GroundKind { get; }
+        /// <inheritdoc/>
+        public uint ObjectFlags { get; set; }
+
+        /// <summary>Message 2 is the spawn arm; retail answers 0 after registering (:86-88).</summary>
+        public int OnMessage(int message, int arg2, int arg3) => message switch
+        {
+            1 => 0xA4,
+            5 => 0,
+            6 => 0,
+            _ => 0,
+        };
+
+        /// <inheritdoc/>
+        public int Yaw() => Record.U16(0x24);
+        /// <summary>obj +0x2C / +0x50: the spawn basis with the world position as translation.</summary>
+        public void FillMatrix(int[] matrix)
+        {
+            Basis.CopyTo(matrix, 0);
+            matrix[9] = X;
+            matrix[10] = Y;
+            matrix[11] = Z;
+        }
+    }
+
+    /// <summary>
+    /// Port of the type-25 mover object of <c>gInitMoverObject</c> (<c>8002EED8</c>): message 2
+    /// places the object at the surface height plus <c>st-&gt;height</c>, builds the matrix from
+    /// <c>st-&gt;angle</c>, copies <c>st-&gt;flags</c> (+0x25) into obj +0xA2 and registers the object as a
+    /// ground object when that byte has bit 2 (:195).
+    /// </summary>
+    public sealed class MoverObject : IRegisteredMapObject, IGroundObjectOwner
+    {
+        /// <summary>Retail dispatch type byte of the mover (gGetEntityHandlerForType.c:89).</summary>
+        public const int EntityType = 25;
+
+        internal MoverObject(EntityRecord record, int surfaceHeight, Model? model, int runtimeId)
+        {
+            Record = record;
+            Id = runtimeId;
+            Model = model;
+            // 8002EED8.c:136: obj->flags = st->flags, the tACT byte at +0x25 (not the record's flag word).
+            ObjectFlags = (uint)record.U8(0x25);
+            // 8002EED8.c:128-131: selector at +0x26, lift at +0x28, yaw at +0x2A.
+            MechWalker.RotationMatrix(record.U16(0x2A), 0, 0, Basis);
+            X = record.X;
+            Z = record.Z;
+            Y = surfaceHeight + (unchecked((short)record.U16(0x28)) << 4);
+            MoverType = record.U8(0x24);
+        }
+
+        /// <inheritdoc/>
+        public int Id { get; }
+        int IRegisteredMapObject.EntityType => EntityType;
+        /// <summary>The original mission record.</summary>
+        public EntityRecord Record { get; }
+        /// <summary>3DBB box table of the mover's Cobj (obj +0x28 model).</summary>
+        public Model? Model { get; }
+        /// <summary>Rotation basis of obj +0x2C (row-major 3x3, 1.0 = 0x10000).</summary>
+        public int[] Basis { get; } = new int[9];
+        /// <summary>World position (obj +0x50).</summary>
+        public int X { get; }
+        /// <inheritdoc/>
+        public int Y { get; }
+        /// <inheritdoc/>
+        public int Z { get; }
+        /// <summary>st->type (+0x24) copied to obj +0xA0.</summary>
+        public int MoverType { get; }
+        /// <inheritdoc/>
+        public uint ObjectFlags { get; set; }
+
+        /// <summary>Retail answers 0 on every message (addu v0, zero, zero at 0x8002F258).</summary>
+        public int OnMessage(int message, int arg2, int arg3) => 0;
+
+        /// <inheritdoc/>
+        public int Yaw() => Record.U16(0x2A);
+        /// <summary>obj +0x2C / +0x50: the spawn basis with the world position as translation.</summary>
+        public void FillMatrix(int[] matrix)
+        {
+            Basis.CopyTo(matrix, 0);
+            matrix[9] = X;
+            matrix[10] = Y;
+            matrix[11] = Z;
+        }
     }
 
     /// <summary>
@@ -865,6 +1087,20 @@ public sealed class MapObjectRegistry
                 ConfigureCarrier?.Invoke(carrier);
                 carrier.OnMessage(2, 0, 0);
                 return carrier;
+            // gLoadActorChunk dispatches a Cact type 12 to gHandlePlacedPropMsg, whose message 2
+            // registers the prop (8002C584.c:86); the registration is unconditional on that arm.
+            case PlacedProp.EntityType:
+                var prop = new PlacedProp(record, GroundHeight?.Invoke(new Vec3(record.X, record.Y, record.Z)) ?? 0,
+                    ResolveModel?.Invoke(record.Model()), runtimeId);
+                RegisterOwnedGroundObject(prop, prop.Model, prop.GroundKind);
+                return prop;
+            // Cact type 25: gInitMoverObject registers the object only when st->flags (+0x25) has
+            // bit 2 (8002EED8.c:195); the registration is the object's message-2 tail.
+            case MoverObject.EntityType:
+                var mover = new MoverObject(record, GroundHeight?.Invoke(new Vec3(record.X, record.Y, record.Z)) ?? 0,
+                    ResolveModel?.Invoke(record.Model()), runtimeId);
+                if ((mover.ObjectFlags & 4) != 0) RegisterOwnedGroundObject(mover, mover.Model, 0);
+                return mover;
             default:
                 return null;
         }
