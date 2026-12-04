@@ -120,3 +120,11 @@ The horn is gated on byte `+0xDE` of the control block being zero — the same `
 `LevelEnemyFire` and `BindElevatorSounds` show the binding pattern. There is **no** port
 equivalent yet for `gPlayNonpositionalSoundEffect` on this path — the two-player branch of producer
 1 needs one, or needs to be implemented in terms of the existing non-positional entry point.
+
+## Round log
+
+- 2026-12-04: first delivery reverted (`7aacf0b`, revert `bcb540d`) — creation sound read
+  spawn-record `+0x11` (`flags10`) instead of the Object field fed from the definition record's
+  `+0x16` by `gInitSpawnMotionState.c:94`. Re-measured: wrong byte 135/165 row-0 records, right
+  byte 35-47. The horn and rail-mover halves were sound and are revertible independently; redo
+  them together with a `+0x16`-based creation sound in one pass.
