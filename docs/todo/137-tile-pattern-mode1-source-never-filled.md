@@ -1,3 +1,38 @@
+## Status: done
+
+## What landed
+
+- `TilePattern.StepMapTileAnimations` (src/FutureCop.Render/TilePattern.cs): the `D_800A2730` counter
+  half of `gStepMapTileAnimations` (`func_80063568`, asm 8006387C-800639A0). Gated on the SLFX flag
+  `[0x201]` (= `D_800A2931`); step = trunc((dt + `[0x200]`) / 4); every counter that goes negative
+  reloads from `func_80019668() & 0x3F + 0x40` (stored in the reload plane) and continues at twice
+  that. Byte `[0x200]` keeps `step & 3`, which is what the retail code stores, not the remainder.
+  The entry-list half (`D_8009FA04`) is not ported (texture animation records).
+- `LevelScene`: `_tilePatternSource` is the 0x202-byte table, its flag is latched from
+  `TileDefinitions.SlfxFlag` at load (gInitMapTables zeroes the rest), and `AdvanceSoloFrame` ticks
+  it right after the `:181` map-zone pass (80027178 order) from the mission PRNG. `Ramp` is still
+  rebuilt only through the existing tileset-change points in `Render` plus the constructor priming;
+  both doc comments now say exactly that.
+- Tests: `StepMapTileAnimations_MatchesCCounterLoop` (independent C model, flag off, first reload,
+  plain decrement, single forced underflow, the `step & 3` store);
+  `ProductionLevelScene_Mode1Mission_RampFollowsTheSteppedCounterTable` (CW/M2C.MIS, definition
+  `0x10009102`, goes non-flat and keeps moving on the production path);
+  `ProductionLevelScene_FillsRampFromTileDefinitions` now fails when the disc is absent under
+  `FC_REQUIRE_RETAIL`.
+
+## Verification
+
+- `FC_REQUIRE_RETAIL=1 ... dotnet test`: 4193 passed / 0 failed / 0 skipped (baseline 4191 + 2).
+- Mutation: with the `AdvanceSoloFrame` step removed, the M2C test fails with "the mode-1 ramp never
+  left the flat base >> shift value"; restored afterwards.
+- Disc missing under `FC_REQUIRE_RETAIL=1`: both production tests fail instead of passing silently.
+
+## Note
+
+Retail's own blend mirrors a freshly reloaded counter to 0 (`v = 2p - v`), so the first frames of a
+mode-1 mission show the flat `base >> shift` ramp and it only takes shape after the counters pass
+their reload values; the port reproduces that.
+
 ## Problem
 
 Todo 129 ported `gBuildTilePattern` correctly and rebuilds `Ramp` on tileset change, but the mode-1
