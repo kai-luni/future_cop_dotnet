@@ -1,4 +1,6 @@
 using FutureCop.Assets;
+using FutureCop.Game;
+using FutureCop.Game.Mech;
 using FutureCop.View;
 using Xunit;
 
@@ -171,10 +173,154 @@ public class TilePatternTests
     }
 
     [Fact]
+    public void StepMapTileAnimations_MatchesCCounterLoop()
+    {
+        // Independent model of the D_800A2730 half of gStepMapTileAnimations.c, drawn from a
+        // fixed list of func_80019668 results so the draw order is visible.
+        static byte[] Expected(byte[] state, int dt, uint[] draws, out int used)
+        {
+            var table = (byte[])state.Clone();
+            used = 0;
+            if (table[0x201] == 0) return table;
+            int sum = dt + table[0x200];
+            int step = sum / 4;                       // C division: truncates toward zero
+            table[0x200] = (byte)(step & 3);          // the low bits of the step, as the C stores them
+            for (int i = 0; i < 0x100; i++)
+            {
+                int v = table[i] - step;
+                if (v < 0)
+                {
+                    v = (int)(draws[used++] & 0x3F) + 0x40;
+                    table[i + 0x100] = (byte)v;
+                    v <<= 1;
+                }
+                table[i] = (byte)v;
+            }
+            return table;
+        }
+
+        // Flag clear (D_800A2931 == 0): the retail branch is skipped entirely, no draw is made.
+        var idle = new byte[0x202];
+        int draws = 0;
+        TilePattern.StepMapTileAnimations(idle, 5, () => { draws++; return 0; });
+        Assert.Equal(0, draws);
+        Assert.All(idle, b => Assert.Equal(0, b));
+
+        // gInitMapTables zeroes the table; the first frame of five ticks steps by one, so every
+        // counter underflows and takes a random reload (the retail frame delta, RetailClock.TicksPerFrame).
+        var state = new byte[0x202];
+        state[0x201] = 1;
+        var rng = new uint[0x400];
+        for (int i = 0; i < rng.Length; i++) rng[i] = 0x5A000000u | (uint)unchecked(0x3F - i);
+        int cursor = 0;
+        uint Next() => rng[cursor++];
+        TilePattern.StepMapTileAnimations(state, 5, Next);
+        var zeroed = new byte[0x202];
+        zeroed[0x201] = 1;
+        var expected = Expected(zeroed, 5, rng, out int used);
+        Assert.Equal(0x100, used);
+        Assert.Equal(0x100, cursor);
+        Assert.Equal(1, state[0x200]);
+        Assert.Equal(expected, state);
+        Assert.Equal((byte)0xFE, state[0]);           // (0x3F + 0x40) << 1
+        Assert.Equal((byte)0x7F, state[0x100]);
+        Assert.Equal((byte)0x80, state[0xFF]);       // (0x00 + 0x40) << 1
+        Assert.Equal((byte)0x40, state[0x1FF]);
+
+        // Second frame: no underflow, every counter drops by one, no draw is made.
+        TilePattern.StepMapTileAnimations(state, 5, () => { cursor++; return 0; });
+        Assert.Equal(0x100, cursor);
+        Assert.Equal(1, state[0x200]);
+        for (int i = 0; i < 0x100; i++) Assert.Equal((byte)(expected[i] - 1), state[i]);
+        Assert.Equal(expected[0x100..], state[0x100..]);
+
+        // A forced underflow on counter 5 only: the reload plane keeps the value, the counter doubles it.
+        state[5] = 0;
+        state[6] = 1;
+        state[0x200] = 1;                            // (5 + 1) / 4 = 1
+        TilePattern.StepMapTileAnimations(state, 5, Next);
+        Assert.Equal(0x101, cursor);
+        Assert.Equal((byte)0x7F, state[0x105]);      // rng[0x100] & 0x3F = 0x3F
+        Assert.Equal((byte)0xFE, state[5]);
+        Assert.Equal(0, state[6]);
+
+        // The stored byte is the step's low bits, not the remainder of the sum.
+        var fresh = new byte[0x202];
+        fresh[0x201] = 1;
+        Array.Fill(fresh, (byte)0xFF, 0, 0x100);
+        fresh[0x200] = 3;
+        TilePattern.StepMapTileAnimations(fresh, 4, Next);
+        Assert.Equal(0x101, cursor);
+        Assert.Equal(1, fresh[0x200]);               // (4 + 3) / 4 = 1, stored as 1 & 3, not 3
+        Assert.All(fresh[..0x100], b => Assert.Equal((byte)0xFE, b));
+    }
+
+    private static string? FindShippedMission(string name)
+    {
+        string? disc = LevelTerrainTests.FindDisc();
+        string? path = disc is null ? null : Path.Combine(disc, "CW", name);
+        if (path is null || !File.Exists(path))
+        {
+            Assert.NotEqual("1", Environment.GetEnvironmentVariable("FC_REQUIRE_RETAIL"));
+            return null;
+        }
+        return path;
+    }
+
+    [Fact]
+    public void ProductionLevelScene_Mode1Mission_RampFollowsTheSteppedCounterTable()
+    {
+        string? mission = FindShippedMission("M2C.MIS");
+        if (mission is null) return;
+
+        var scene = new LevelScene(mission);
+        // M2C.MIS ships the mode-1 definition 0x10009102, which latches D_800A2931 at parse.
+        Assert.Equal(1, scene.Map.TileDefinitions.SlfxFlag);
+        Assert.Contains(Enumerable.Range(0, scene.Map.TileDefinitions.Count),
+            i => (scene.Map.TileDefinitions.Value(i) >> 28) == 1);
+
+        // The ramp the spawn view leaves behind is the one built for the last tileset change of the
+        // frame; M2C ships a single definition, the mode-1 one.
+        scene.Render(new LevelCamera());
+        int lastTileSet = scene.DrawnSections.Select(id => scene.Map.Section(id)!.TileSet).Last(t => t != -1);
+        Assert.Equal(1u, scene.Map.TileDefinitions.Value(lastTileSet) >> 28);
+        // gInitMapTables zeroes D_800A2730, so before the first tick the blend is the flat
+        // base >> shift (0x10009102: 0x91 << 2 >> 2).
+        Assert.All(scene.Ramp, b => Assert.Equal((byte)0x91, b));
+
+        // Every frame is one retail gFrameDelta of five ticks. The first tick reloads all 256
+        // counters at twice their reload value, which gBuildTilePattern mirrors back to 0, so the
+        // ramp only leaves the flat value once counters have counted past their reload values and
+        // the random phases diverge.
+        int frames = 0;
+        for (; frames < 400; frames++)
+        {
+            scene.AdvanceSoloFrame(RetailClock.TicksPerFrame, 0, 0, AnalogPad.Digital);
+            scene.Render(new LevelCamera());
+            if (scene.Ramp.Distinct().Count() >= 8) break;
+        }
+        Assert.True(frames < 400, "the mode-1 ramp never left the flat base >> shift value");
+        var varied = (byte[])scene.Ramp.Clone();
+
+        // With the phases spread out the ramp keeps moving; one ramp byte only changes every
+        // fourth count (shift 2), so allow a few frames for the next difference.
+        bool moved = false;
+        for (int more = 0; more < 8 && !moved; more++)
+        {
+            scene.AdvanceSoloFrame(RetailClock.TicksPerFrame, 0, 0, AnalogPad.Digital);
+            scene.Render(new LevelCamera());
+            moved = !scene.Ramp.SequenceEqual(varied);
+        }
+        Assert.True(moved, "the mode-1 ramp stopped moving");
+    }
+
+    [Fact]
     public void ProductionLevelScene_FillsRampFromTileDefinitions()
     {
         string? mission = LevelSceneRetirementTests.FindMission();
-        if (mission == null) return;
+        if (mission is null)
+            Assert.NotEqual("1", Environment.GetEnvironmentVariable("FC_REQUIRE_RETAIL"));
+        Assert.NotNull(mission);
 
         var scene = new LevelScene(mission);
         Assert.True(scene.Map.TileDefinitions.Count > 0, "expected retail mission to ship SLFX tile definitions");

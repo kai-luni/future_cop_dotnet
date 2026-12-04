@@ -89,4 +89,43 @@ public static class TilePattern
             }
         }
     }
+
+    /// <summary>
+    /// The counter half of <c>gStepMapTileAnimations</c> (<c>func_80063568</c>): one frame of the
+    /// mode-1 source table <c>D_800A2730</c>. While the SLFX flag <paramref name="state"/>[0x201]
+    /// (<c>D_800A2931</c>) is zero the table is left alone. Otherwise the frame delta plus the
+    /// stored byte [0x200] is divided by four, truncating toward zero, into the step; the step is
+    /// subtracted from the 256 counters [0..0xFF] in order, and each one that went negative draws
+    /// <c>func_80019668() &amp; 0x3F</c>, stores <c>that + 0x40</c> in the reload plane
+    /// [0x100..0x1FF] and continues from twice that value. Byte [0x200] then keeps the low two bits
+    /// of the step itself, which is what the retail code writes (800638AC-800638C8), not the
+    /// remainder of the sum. The entry-list half of the function (the <c>D_8009FA04</c> texture
+    /// animation records) is not ported.
+    /// </summary>
+    /// <param name="state">The 0x202-byte table: counters, reload values, remainder byte, SLFX flag.</param>
+    /// <param name="dt">The frame delta in retail clock ticks (<c>gFrameDelta</c>).</param>
+    /// <param name="nextRandom"><c>func_80019668</c>.</param>
+    public static void StepMapTileAnimations(byte[] state, int dt, Func<uint> nextRandom)
+    {
+        ArgumentNullException.ThrowIfNull(state);
+        ArgumentNullException.ThrowIfNull(nextRandom);
+        if (state.Length < 0x202)
+            throw new ArgumentException("State buffer must be at least 0x202 bytes.", nameof(state));
+        if (state[0x201] == 0) return;
+
+        int sum = dt + state[0x200];
+        int step = (sum >= 0 ? sum : sum + 3) >> 2;
+        state[0x200] = (byte)(step & 3);
+        for (int i = 0; i < 0x100; i++)
+        {
+            int value = state[i] - step;
+            if (value < 0)
+            {
+                int reload = (int)(nextRandom() & 0x3F) + 0x40;
+                state[i + 0x100] = (byte)reload;
+                value = reload << 1;
+            }
+            state[i] = (byte)value;
+        }
+    }
 }

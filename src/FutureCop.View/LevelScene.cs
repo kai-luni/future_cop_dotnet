@@ -1001,6 +1001,9 @@ public sealed partial class LevelScene
         int message6 = BroadcastMessage6(dt);
         // :181 gUpdateMapZoneTriggers (80031DE8.c) with the pad clock of the frame.
         RunMapZoneTriggers(dt);
+        // 80027178: gStepMapTileAnimations(gFrameDelta) follows gStepPendingMessages, before the
+        // entity world tick. The D_800A2730 counters it moves feed the next draw's mode-1 ramp.
+        TilePattern.StepMapTileAnimations(_tilePatternSource, dt, () => unchecked((uint)_weaponRandom.Next()));
         _weapons?.AdvanceKind15(dt);
         _weapons?.UpdateDomeAmmo(dt);
         // :182 gProcessDeferredEntityUpdates: message 4 for entities whose health went below 0.
@@ -2264,13 +2267,32 @@ public sealed partial class LevelScene
     public Gte.Mat? LastView { get; private set; }
 
     /// <summary>
-    /// Ramp table <c>D_800A2630</c> for the <c>k == 6/7</c> colour variants, populated by
+    /// Ramp table <c>D_800A2630</c> for the <c>k == 6/7</c> colour variants, built by
     /// <see cref="TilePattern.BuildTilePattern"/> (<c>gBuildTilePattern</c> / <c>func_800654F8</c>)
-    /// from the mission's SLFX tile definitions (<see cref="TileDefinitionTable"/>) and
-    /// <see cref="PurchaseFrameTime"/> (<c>D_8009FAA4</c>).
+    /// from the SLFX tile definition (<see cref="TileDefinitionTable"/>) of the tileset being drawn
+    /// and <see cref="PurchaseFrameTime"/> (<c>D_8009FAA4</c>). Inside <see cref="Render"/> it is
+    /// rebuilt wherever retail's region draw calls <c>gBuildTilePattern</c> (gDrawRegionTiles.c:66-71):
+    /// the cached tileset id starts at -1 every frame, so the first drawn region rebuilds the ramp
+    /// and every later region does so again only when its tileset differs. A mode-0 definition
+    /// therefore moves with <see cref="PurchaseFrameTime"/>, a mode-1 one with the counter table
+    /// <see cref="_tilePatternSource"/>. The constructor also primes the ramp from definition 0 so
+    /// it is not the 0x80 placeholder before the first draw; retail has no such call. The map
+    /// screen's own rebuild (gDrawMapView.c:118) is viewer code that is not ported.
     /// </summary>
     public byte[] Ramp { get; } = Enumerable.Repeat((byte)0x80, 256).ToArray();
-    private readonly byte[] _tilePatternSource = new byte[0x200];
+
+    /// <summary>
+    /// The mode-1 source table <c>D_800A2730</c>: 256 countdown counters (<c>[0..0xFF]</c>), their
+    /// reload values (<c>[0x100..0x1FF]</c>), the step remainder byte (<c>[0x200]</c>) and the SLFX
+    /// flag (<c>[0x201]</c> = <c>D_800A2931</c>, set by gParseMapSectionChunks.c:111-113 when a
+    /// definition's top nibble is 1). Zeroed at load like <c>gInitMapTables</c> and ticked once per
+    /// <see cref="AdvanceSoloFrame"/> by <see cref="TilePattern.StepMapTileAnimations"/> from the
+    /// mission PRNG (<c>func_80019668</c>). A zeroed table blends to the flat <c>base &gt;&gt; shift</c>
+    /// ramp, and the first tick reloads every counter at twice its reload value, which the blend
+    /// mirrors back to 0; so the first frames of a mode-1 mission show the flat ramp in retail as
+    /// well, and it only takes shape once the counters have counted past their reload values.
+    /// </summary>
+    private readonly byte[] _tilePatternSource = new byte[0x202];
 
     /// <summary>Model of the loaded mission by record id (CONFT.MIS model table).</summary>
     internal Model? ModelById(int id) => _modelsById.TryGetValue(id, out var model) ? model : null;
@@ -2285,6 +2307,9 @@ public sealed partial class LevelScene
                 _widthsByModelId[model.Id] = model.Widths.TryGetValue(1, out var w) ? w.ToArray() : Array.Empty<short>();
         }
         Map = LevelMap.FromMisFile(misPath);
+        // D_800A2931 as the SLFX parse left it: latched for the whole mission once any definition
+        // has the top nibble 1 (gParseMapSectionChunks.c:111-113), until the next gInitMapTables.
+        _tilePatternSource[0x201] = Map.TileDefinitions.SlfxFlag;
         if (Map.TileDefinitions.Count > 0)
             TilePattern.BuildTilePattern(Map.TileDefinitions.Value(0), Ramp, _tilePatternSource, _purchaseFrameTime);
         _textures = TextureBank.FromMisFile(misPath);
