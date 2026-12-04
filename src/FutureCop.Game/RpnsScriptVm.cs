@@ -165,7 +165,8 @@ public sealed class RpnsVmState
 
     /// <summary>
     /// Script event ring <c>D_800A0BC0</c> written by op 12 (<c>gAppendScriptEvent</c>,
-    /// <c>func_800298EC</c>) and op 13 (<c>gQueueScriptEvent</c>, <c>func_80029974</c>). The default
+    /// <c>func_800298EC</c>), op 13 (<c>gQueueScriptEvent</c>, <c>func_80029974</c>) and ops 14/15
+    /// (<c>gQueueEntityStreamRequest</c>, <c>func_80029A60</c>). The default
     /// instance keeps both retail gates closed (screen state 0, voice volume 0) until a host
     /// injects live probes.
     /// </summary>
@@ -235,8 +236,12 @@ public static class RpnsScriptVm
     /// <param name="state">Mutable VM variable banks and engine callbacks.</param>
     /// <param name="arg1">Caller operand exposed via opcode 5 (<c>80069D68.c:216-218</c>).</param>
     /// <param name="arg2">Optional initial stack value pushed when &gt;= 0 (<c>80069D68.c:172-175</c>).</param>
+    /// <param name="entity">
+    /// Script-owning entity <c>ent</c> (<c>80069D68.c:159</c>); ops 14/15 tag their stream request
+    /// with it (<c>:308-313</c>). Null when the caller has no entity to tag.
+    /// </param>
     /// <returns>1 for an empty script, 0 when disabled, or the final top-of-stack word.</returns>
-    public static int Execute(ReadOnlySpan<byte> script, RpnsVmState state, int arg1 = 0, int arg2 = -1)
+    public static int Execute(ReadOnlySpan<byte> script, RpnsVmState state, int arg1 = 0, int arg2 = -1, object? entity = null)
     {
         ArgumentNullException.ThrowIfNull(state);
         if (script.IsEmpty || script[0] == 0)
@@ -329,6 +334,16 @@ public static class RpnsScriptVm
                     state.OnQueueEvent?.Invoke(a);
                     break;
 
+                // Entity stream requests (80069D68.c:308-313): both push the retail 0/1 result.
+                case 15:
+                    a = state.EventRing.QueueEntityStreamRequest(a, entity, priority: true); // func_80029A60
+                    push = true;
+                    break;
+                case 14:
+                    a = state.EventRing.QueueEntityStreamRequest(a, entity, priority: false); // func_80029A60
+                    push = true;
+                    break;
+
                 // Variable loads (80069D68.c:219-230)
                 case 16: a = state.GameSession[a]; push = true; break;
                 case 17: a = state.SessionPointerBank[a]; push = true; break;
@@ -388,8 +403,7 @@ public static class RpnsScriptVm
                 case 61: state.OnSpawnerCommandByGroup?.Invoke(c, b, a); break; // 80069D68.c:398-400: gSendSpawnerCommandByGroup
 
                 // Remaining unimplemented opcodes (not wired to a managed subsystem yet):
-                // 10 (gRandomTable), 14/15 (gQueueEntityStreamRequest),
-                // 22/23/26/27/49/50/53/54 (ptr/cd arithmetic),
+                // 10 (gRandomTable), 22/23/26/27/49/50/53/54 (ptr/cd arithmetic),
                 // 47 (entity/tag query msg 0xC), 59 (path block),
                 // 62 (scene node cmd).
                 default:
