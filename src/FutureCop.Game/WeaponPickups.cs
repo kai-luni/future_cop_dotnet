@@ -332,7 +332,10 @@ public sealed class WeaponPickups
 
     /// <summary>
     /// Difficulty that scales both limits, exactly like gGetScaledWeaponReserveLimit:76-77 and
-    /// gResetPlayerWeaponLoadout:85-99 (1 adds a quarter, 2 half, 3 gives 9999).
+    /// gResetPlayerWeaponLoadout:85-99 (1 adds a quarter, 2 half, 3 gives 9999). It is the default
+    /// for both session scalars of the func_8006BD48 selector; a co-op caller that knows the
+    /// gGameSession + 0x8 / + 0x98 words passes them to <see cref="AmmoLimit"/> and
+    /// <see cref="ReserveLimit"/> explicitly.
     /// </summary>
     public int Difficulty { get; }
 
@@ -396,21 +399,48 @@ public sealed class WeaponPickups
     /// Scaled limit of a slot's counter, i.e. gGetScaledWeaponReserveLimit(obj, tgt, 0) - the
     /// ammunition a slot can hold.
     /// </summary>
-    /// <param name="slot">Slot index 0..2 (+0x84 / +0x8A index).</param>
     /// <param name="slots">The control block.</param>
-    public int AmmoLimit(WeaponSlots slots, int slot)
+    /// <param name="slot">Slot index 0..2 (+0x84 / +0x8A index).</param>
+    /// <param name="ownerPort">
+    /// The signed owner/port byte at obj->ctl + 0xC1 (gGetScaledWeaponReserveLimit.c:59): zero
+    /// selects <paramref name="sessionScalarPrimary"/>, any other value - a negative team index
+    /// included - selects <paramref name="sessionScalarSecondary"/>. Defaults to 0, so the
+    /// single-player call sites keep scaling with <see cref="Difficulty"/>.
+    /// </param>
+    /// <param name="sessionScalarPrimary">
+    /// gGameSession + 0x8, the scaling state while the owner byte is zero. Defaults to
+    /// <see cref="Difficulty"/>.
+    /// </param>
+    /// <param name="sessionScalarSecondary">
+    /// gGameSession + 0x98, the scaling state while the owner byte is non-zero. Defaults to
+    /// <see cref="Difficulty"/>.
+    /// </param>
+    public int AmmoLimit(WeaponSlots slots, int slot, sbyte ownerPort = 0,
+        int? sessionScalarPrimary = null, int? sessionScalarSecondary = null)
     {
         ArgumentNullException.ThrowIfNull(slots);
         if (slot < 0 || slot >= WeaponSlots.Count) return 0;
-        return ScaleLimit(LimitsOf(slots.SlotIds[slot]).AmmoWord, Difficulty);
+        return ScaleLimit(LimitsOf(slots.SlotIds[slot]).AmmoWord, ownerPort,
+            sessionScalarPrimary ?? Difficulty, sessionScalarSecondary ?? Difficulty);
     }
 
-    /// <summary>Scaled reserve limit of a slot, i.e. gGetScaledWeaponReserveLimit(obj, tgt, 1).</summary>
-    public int ReserveLimit(WeaponSlots slots, int slot)
+    /// <summary>
+    /// Scaled reserve limit of a slot, i.e. gGetScaledWeaponReserveLimit(obj, tgt, 1). The selector
+    /// parameters work exactly as on <see cref="AmmoLimit"/>; only the base word differs (the
+    /// record's +0x28 reserve word instead of its +0x08 ammunition word).
+    /// </summary>
+    /// <param name="slots">The control block.</param>
+    /// <param name="slot">Slot index 0..2 (+0x84 / +0x8A index).</param>
+    /// <param name="ownerPort">The signed owner/port byte at obj->ctl + 0xC1; zero keeps the primary scalar.</param>
+    /// <param name="sessionScalarPrimary">gGameSession + 0x8; defaults to <see cref="Difficulty"/>.</param>
+    /// <param name="sessionScalarSecondary">gGameSession + 0x98; defaults to <see cref="Difficulty"/>.</param>
+    public int ReserveLimit(WeaponSlots slots, int slot, sbyte ownerPort = 0,
+        int? sessionScalarPrimary = null, int? sessionScalarSecondary = null)
     {
         ArgumentNullException.ThrowIfNull(slots);
         if (slot < 0 || slot >= WeaponSlots.Count) return 0;
-        return ScaleLimit(LimitsOf(slots.SlotIds[slot]).ReserveWord, Difficulty);
+        return ScaleLimit(LimitsOf(slots.SlotIds[slot]).ReserveWord, ownerPort,
+            sessionScalarPrimary ?? Difficulty, sessionScalarSecondary ?? Difficulty);
     }
 
     /// <summary>
@@ -749,14 +779,26 @@ public sealed class WeaponPickups
             (byte)Math.Max(1, record.BurstA));
     }
 
-    /// <summary>gGetScaledWeaponReserveLimit:65-77, identical to <see cref="WeaponSlots"/>'s reset.</summary>
-    private static int ScaleLimit(int value, int difficulty) => difficulty switch
+    /// <summary>
+    /// gGetScaledWeaponReserveLimit:56-79. The signed owner/port byte at ctl + 0xC1 picks the
+    /// session scalar - zero reads gGameSession + 0x8, anything else gGameSession + 0x98 - and that
+    /// scalar then scales the base word: 1 adds a quarter, 2 a half, 3 the 0x270F unlimited
+    /// reserve. The comparison is <c>== 0</c>, not a sign test, so a negative owner byte (0x80 as
+    /// an s8) takes the secondary branch. The shifts stay signed and floor toward negative
+    /// infinity: -13 &gt;&gt; 2 is -4, so state 1 on -13 gives -17.
+    /// </summary>
+    private static int ScaleLimit(int value, sbyte ownerPort, int sessionScalarPrimary,
+        int sessionScalarSecondary)
     {
-        1 => value + (value >> 2),
-        2 => value + (value >> 1),
-        3 => 9999,
-        _ => value,
-    };
+        int state = ownerPort == 0 ? sessionScalarPrimary : sessionScalarSecondary;
+        return state switch
+        {
+            1 => value + (value >> 2),
+            2 => value + (value >> 1),
+            3 => 9999,
+            _ => value,
+        };
+    }
 }
 
 /// <summary>
