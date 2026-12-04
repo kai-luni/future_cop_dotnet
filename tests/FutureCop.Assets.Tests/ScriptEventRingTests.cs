@@ -258,28 +258,86 @@ public sealed class ScriptEventRingTests
     }
 
     /// <summary>
-    /// The scene consumer: the scene's VM state carries a ring with live gates (screen state 4 once
-    /// the level runs, voice volume 0x40), and a frame close drains it in order.
+    /// The scene consumer (<c>gServiceStreamRequestQueue</c>, <c>func_80029C34</c>) on the production VM
+    /// state, observed on the ring itself. A frame close takes at most one entry and latches the stream
+    /// busy bit (<c>gServiceStreamRequestQueue.c:121</c>); the next frame closes return behind the
+    /// <c>Flags &amp; 0x70</c> gate (<c>:80-82</c>). A second event arriving meanwhile meets a busy,
+    /// non-empty ring in <c>gQueueScriptEvent</c>, so it takes the head - 1 insert (<c>:72-78</c>) instead
+    /// of the direct apply (<c>:63</c>). Once the stream deadline passes, <c>gUpdatePortraitStream</c>
+    /// clears the bit (<c>gUpdatePortraitStream.c:44-50</c>) and that frame close services the next entry.
     /// </summary>
     [ConftFact]
-    public void LevelScene_DrainsScriptEventsAtFrameClose()
+    public void LevelScene_ServicesOneScriptEventPerFrame_BehindTheBusyGate()
     {
         string? path = LevelSceneRetirementTests.FindMission();
-        if (path == null) return;
+        Assert.True(path != null, "retail mission PA/CONFT.MIS is absent (FC_REQUIRE_RETAIL=1)");
         var scene = new LevelScene(path);
         scene.EnableObjectives();
         var pads = scene.PurchasePads ?? throw new InvalidOperationException("CONFT has no purchase pool");
         var ring = pads.VmState.EventRing;
-
-        // Run the opcode-12/13 script on the production VM state, as RunEntityScript would.
-        RpnsScriptVm.Execute(new byte[] { 0x91, 0x0C, 0xA2, 0x0D, 0x00 }, pads.VmState);
-
-        Assert.Equal(2, ring.Count); // the live gates (screen state 4, volume 0x40) let both through
         var seen = new List<short>();
         scene.OnScriptEvent = seen.Add;
-        scene.AdvanceSoloFrame(1, 0, 0, default);
 
-        Assert.Equal(new short[] { 0x22, 0x11 }, seen); // head first: op 13 inserted 0x22 at slot 7
+        // Op 12 appends 0x11 at slot 0 on the empty ring (the direct path, gQueueScriptEvent.c:63).
+        RpnsScriptVm.Execute(new byte[] { 0x91, 0x0C, 0x00 }, pads.VmState);
+        Assert.Equal(1, ring.Count);
+
+        // Frame close: the head entry starts its stream and the ring latches busy.
+        scene.AdvanceSoloFrame(1, 0, 0, default);
+        Assert.Equal(new short[] { 0x11 }, seen);
         Assert.Equal(0, ring.Count);
+        Assert.Equal(1, ring.Head); // (0 + 1) & 7
+        Assert.Equal((byte)0x40, ring.Flags);
+        Assert.NotEqual(0, ring.StreamDeadline);
+
+        // Op 13 with 0x22 while that stream is busy: gQueueScriptEvent.c:65 takes the latch path and
+        // inserts at head - 1 = 0 (count 1, head 0). The event is queued, not applied.
+        RpnsScriptVm.Execute(new byte[] { 0xA2, 0x0D, 0x00 }, pads.VmState);
+        Assert.Equal((byte)1, ring.Latch);
+        Assert.Equal(1, ring.Count);
+        Assert.Equal(0, ring.Head);
+        Assert.Equal((short)0x22, ring.GetValue(0));
+        Assert.Equal(new short[] { 0x11 }, seen);
+
+        // Frame closes while the stream runs: the 0x70 gate returns before any entry is taken, for
+        // the 0x40 bit and for the other gate bits alike.
+        scene.AdvanceSoloFrame(1, 0, 0, default);
+        scene.AdvanceSoloFrame(1, 0, 0, default);
+        Assert.Equal(new short[] { 0x11 }, seen);
+        Assert.Equal(1, ring.Count);
+        Assert.Equal(0, ring.Head);
+        Assert.Equal((byte)0x40, ring.Flags);
+        ring.Flags = 0x10;
+        scene.AdvanceSoloFrame(1, 0, 0, default);
+        Assert.Equal(1, ring.Count);
+        Assert.Equal((byte)0x10, ring.Flags);
+        ring.Flags = 0x40;
+
+        // The stream ends 0xBB8 ticks after it started (gServiceStreamRequestQueue.c:122) and the frame
+        // tick counter advances by 5 per frame (func_8001EF8C), so the stream started on frame 1
+        // (tick 5, deadline 3005) holds through frame 601 and ends on frame 602.
+        int framesDone = 4;
+        int endFrame = ring.StreamDeadline / 5 + 1;
+        Assert.Equal(0xBB8 / 5 + 2, endFrame);
+        for (; framesDone < endFrame - 1; framesDone++)
+        {
+            scene.AdvanceSoloFrame(1, 0, 0, default);
+            Assert.Equal(1, seen.Count); // gated: no entry is serviced while the stream runs
+            Assert.Equal((byte)0x40, ring.Flags);
+        }
+        // CONFT's own scripts append to the ring during these frames (op 12, behind the head), so
+        // only the queued entry's place is asserted, not the count.
+        Assert.Equal((short)0x22, ring.GetValue(ring.Head));
+        Assert.Equal(0, ring.Head);
+        Assert.Equal(3005, ring.StreamDeadline);
+
+        // Frame 602: gUpdatePortraitStream clears the busy bit and the same frame close starts the
+        // stream of the queued entry (head 0), which latches busy again.
+        scene.AdvanceSoloFrame(1, 0, 0, default);
+        Assert.Equal(new short[] { 0x11, 0x22 }, seen); // exactly one entry, even with others pending
+        Assert.Equal(1, ring.Head); // (0 + 1) & 7
+        Assert.Equal((byte)0x40, ring.Flags);
+        Assert.Equal((byte)0, ring.Latch);
+        Assert.Equal(5 * endFrame + 0xBB8, ring.StreamDeadline); // a new stream, started on this frame
     }
 }
