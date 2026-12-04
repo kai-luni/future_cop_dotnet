@@ -1020,7 +1020,7 @@ public sealed partial class LevelScene
         // script's accept beep lands, since the pad call sites already consumed their own fires.
         if (_purchasePads is { } pads)
             PlaySessionSfx(pads.VmState.SessionPointerBank[RpnsVmState.PointerBankSfxSlot]);
-        DrainScriptEvents();
+        ServiceScriptEvents();
         return LastSoloFrame = new SoloFrameResult(dt, steps, dispatched, message6, spawned, swept);
     }
 
@@ -1030,22 +1030,45 @@ public sealed partial class LevelScene
     private const int ScriptVoiceVolume = 0x40;
 
     /// <summary>
-    /// Sink for one drained script event ring entry (RPNS ops 12/13, the value the script pushed).
-    /// Set by the live host; the retail consumer of the ring is the audio stream request queue
-    /// (gServiceStreamRequestQueue), which is not ported.
+    /// Sink for the stream start of one serviced script event ring entry (RPNS ops 12/13, the value
+    /// the script pushed), standing in for <c>func_80029520</c> in <c>gServiceStreamRequestQueue</c>.
+    /// Set by the live host; the retail audio transition around it is not ported.
     /// </summary>
     public Action<short>? OnScriptEvent { get; set; }
 
     /// <summary>
-    /// Drains the script event ring of the scene's VM state at frame close, in head order, the way
-    /// gServiceStreamRequestQueue advances it (index = (index + 1) & 7, count -= 1).
+    /// Services the script event ring of the scene's VM state at frame close the way
+    /// <c>gServiceStreamRequestQueue</c> (<c>func_80029C34</c>) does. A stream started by a previous
+    /// entry ends when its deadline passes (<c>gUpdatePortraitStream.c:44-50</c>). The service then
+    /// returns while <c>Flags &amp; 0x70</c> is set (<c>:80-82</c>), takes at most one entry per frame
+    /// (<c>index = (index + 1) &amp; 7</c>, <c>count -= 1</c>, <c>:127-128</c>) and latches
+    /// <c>Flags = 0x40</c> with a deadline of <c>0xBB8</c> ticks for the stream it starts
+    /// (<c>:121-123</c>). A later event therefore meets a busy ring and is queued at head - 1 by
+    /// <c>gQueueScriptEvent</c> (<c>:72-78</c>) instead of being applied directly (<c>:63</c>). The
+    /// same-stream shortcut (<c>gOutStreamId</c>) and the audio start itself are not ported. The frame
+    /// tick is the scene frame counter in <c>gFrameTickCounter</c> units, which advances by 5 per frame
+    /// (<c>func_8001EF8C</c>).
     /// </summary>
-    private void DrainScriptEvents()
+    private void ServiceScriptEvents()
     {
         if (_purchasePads is not { } pads) return;
         var ring = pads.VmState.EventRing;
-        while (ring.TakeNext() is { } value)
-            OnScriptEvent?.Invoke(value);
+        int frameTick = unchecked((int)(_frameIndex * 5));
+        if (ring.StreamDeadline != 0 && ring.StreamDeadline < frameTick)
+        {
+            ring.StreamDeadline = 0;
+            if ((ring.Flags & 0x40) != 0)
+            {
+                ring.Flags = 0;
+                ring.Latch = 0;
+            }
+        }
+        if ((ring.Flags & 0x70) != 0) return;
+        if (ring.TakeNext() is not { } value) return;
+        ring.Flags = 0x40;
+        ring.Latch = 0;
+        ring.StreamDeadline = unchecked(frameTick + 0xBB8);
+        OnScriptEvent?.Invoke(value);
     }
 
     /// <summary>

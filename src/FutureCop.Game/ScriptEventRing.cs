@@ -6,8 +6,10 @@ namespace FutureCop.Game;
 /// <c>gAppendScriptEvent</c> (<c>func_800298EC</c>, <c>gAppendScriptEvent.c:50</c>) and
 /// <c>gQueueScriptEvent</c> (<c>func_80029974</c>, <c>gQueueScriptEvent.c:58</c>). Both producers
 /// gate on the screen state word <c>D_8009FA00</c> (unsigned, below 5) and on the voice volume
-/// probe <c>func_800452C8</c> (nonzero); both are injected as delegates. The audio-side consumer
-/// (<c>gServiceStreamRequestQueue</c>) is not part of this port.
+/// probe <c>func_800452C8</c> (nonzero); both are injected as delegates. The consumer side is split:
+/// <see cref="TakeNext"/> is the index/count step of <c>gServiceStreamRequestQueue</c>, its busy gate
+/// (<see cref="Flags"/>) and stream deadline (<see cref="StreamDeadline"/>) are serviced by the scene
+/// frame close, and the audio transition itself (<c>gOutStreamId</c>, <c>func_80029520</c>) is not ported.
 /// </summary>
 public sealed class ScriptEventRing
 {
@@ -51,6 +53,16 @@ public sealed class ScriptEventRing
 
     /// <summary>Latch byte <c>D_8009F6C0</c> (<c>gLatchFlag</c>); set to 1 by the <c>0x40</c> path.</summary>
     public byte Latch { get; set; }
+
+    /// <summary>
+    /// Portrait stream deadline <c>D_8009F6C4</c> (<c>gPortraitStreamDeadline</c>): the consumer sets
+    /// it to the frame tick counter plus <c>0xBB8</c> when it starts a stream
+    /// (<c>gServiceStreamRequestQueue.c:122</c>) and <c>gUpdatePortraitStream</c> ends that stream
+    /// once the deadline is nonzero and below the counter: the deadline is cleared and, while the
+    /// <c>0x40</c> bit is set, so is <see cref="Flags"/> (<c>gUpdatePortraitStream.c:44-50</c>).
+    /// Zero means no stream is running.
+    /// </summary>
+    public int StreamDeadline { get; set; }
 
     /// <summary>
     /// Portrait/voice stop <c>gStopPortraitStreamAndVoice</c> (<c>func_80029DD8</c>), called by

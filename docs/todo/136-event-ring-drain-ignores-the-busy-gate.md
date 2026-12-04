@@ -1,3 +1,34 @@
+## Status
+
+Done. `LevelScene.ServiceScriptEvents` (renamed from `DrainScriptEvents`, the frame-close call at
+`:1023` is the only other line touched) is now the `gServiceStreamRequestQueue` step: it ends an
+expired stream first, returns while `Flags & 0x70`, takes at most one entry, then latches
+`Flags = 0x40`, `Latch = 0` and `StreamDeadline = frameTick + 0xBB8` before the sink runs.
+`ScriptEventRing.StreamDeadline` ports `gPortraitStreamDeadline` (`D_8009F6C4`). The stream end is
+the retail one, `gUpdatePortraitStream.c:44-50` (deadline nonzero and below the frame tick counter);
+`gFrameTickCounter` advances by exactly 5 per main-loop frame (`func_8001EF8C`, `main.s:18181-18187`),
+so the scene frame counter is used in those units. The gate wiring (screen state, voice volume
+`0x40`) is untouched.
+
+Proof: `ScriptEventRingTests.LevelScene_ServicesOneScriptEventPerFrame_BehindTheBusyGate` replaces
+`LevelScene_DrainsScriptEventsAtFrameClose`. On the production CONFT scene it takes `0x11` (op 12)
+in frame 1, observes `Flags == 0x40`, then op 13 with `0x22` while busy takes the
+`gQueueScriptEvent.c:72-78` path (`Latch == 1`, inserted at head - 1, not applied: the sink still
+holds only `0x11`). Frame closes 2-601 stay gated (`0x40` and `0x10` alike); frame 602 clears the
+bit and services `0x22` in the same close, latching busy again. Mutation checks: restoring the full
+`while (ring.TakeNext())` drain, or only dropping the busy latch, both turn the test red (busy bit
+0 after frame 1). CONFT's own scripts append to the ring during the hold (event `0x4D`, op 12, around
+frame 169), so the hold asserts the gated sink and the queued entry's place, not the count.
+
+Disc-missing pass removed: the test now fails with `retail mission PA/CONFT.MIS is absent
+(FC_REQUIRE_RETAIL=1)` when the disc is required and absent, and still skips when it is not
+required. Suite: 4191 passed / 0 failed / 0 skipped.
+
+Assumptions: the retail frame order of `gUpdatePortraitStream` against `gServiceStreamRequestQueue`
+is unknown (the latter has no listed caller); the port ends the stream before servicing in the same
+frame close. Not ported: the same-stream shortcut (`gOutStreamId`), `gCallGateFlag`, the readiness
+probe and the audio start itself (`OnScriptEvent` stands in for `func_80029520`).
+
 ## Problem
 
 Todo 126 wired the script-event ring gates and the drain, but the drain is not what
