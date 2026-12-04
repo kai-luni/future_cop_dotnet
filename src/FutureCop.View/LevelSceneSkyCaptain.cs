@@ -815,8 +815,12 @@ public sealed class SkyCaptainSystem
             unchecked
             {
                 var o = _d.Body;
-                self.Unk1C = (short)o.F1E;            // unk1C = unk1E
-                // gFlagQuartileChange (+0x20 / +0x24 & 0x40000): HUD side, not ported here.
+                int old1C = o.F1C;                    // s32 old1C = self->unk1C (gResetDroneApproach.c:59)
+                o.F1C = (short)o.F1E;                 // self->unk1C = self->unk1E (:60)
+                self.Unk1C = o.F1C;                   // the drone tick's mirror of the approach word
+                // (:62-66): unk20 != 0 && !(unk24 & 0x40000) -> gFlagQuartileChange(self, old1C).
+                if (o.F20 != 0 && (o.Flags24 & 0x40000) == 0)
+                    FlagQuartileChange(o, old1C);
                 self.Ai.Limit = (short)(((short)o.F1E >> 1) - (NextRandom() & 0x3F));
                 self.UnkFA = 0;
                 PushToBody(_d);
@@ -1012,7 +1016,20 @@ public sealed class SkyCaptainSystem
         /// </summary>
         public void SpawnEntitySlotTypes(int tableIndex, HoverEnemy o, int a2, int a3, int a4) =>
             _ = _sys.OnSpawnEntitySlotTypes?.Invoke(tableIndex, o, a2, a3, a4);
-        public void FlagQuartileChange(HoverEnemy o) { }
+        public void FlagQuartileChange(HoverEnemy o, int previousHealth)
+        {
+            // 8003BA50.c runs on the drone block; the target LiveEntity carries the same
+            // +0x1C/+0x1E/+0x19/+0x20 words (AdvanceCore syncs +0x1C each frame), so hand them
+            // to the shared LiveEntity rule and latch the owner. The deferred refresh consumes
+            // the latch while the block is list-eligible; a dead body takes the message-4 branch
+            // of 8004CE04.c:59-62 instead, exactly like retail.
+            if (_sys.Target is not { } owner || _sys.SourceWorld is not { } world) return;
+            owner.Health = o.F1C;
+            owner.MaxHealth = unchecked((short)o.F1E);
+            owner.Flags19 = o.F19;
+            owner.SlotIndex = o.F20;
+            LiveEntity.FlagQuartileChange(owner, world, previousHealth);
+        }
         public int SessionWord13() => _sys.Difficulty;
         public int FrameTime() => _sys._frameTime;
 
