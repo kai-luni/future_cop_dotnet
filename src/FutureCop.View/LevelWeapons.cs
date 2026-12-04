@@ -157,6 +157,21 @@ public sealed class LevelWeapons
     /// </summary>
     public WeaponRecoil Recoil { get; } = new();
 
+    /// <summary>
+    /// gSpawnObjectFromTable.c:473/475: positional creation sound for spawn-table effects whose
+    /// type is outside the non-positional ranges (0x3D..0x44, 0x64..0x76). Arguments are
+    /// (soundId, spawnX, spawnZ, -1) matching gPlayPositionalSoundEffect. Wired by the scene
+    /// (LevelScene's Weapons getter) to PlayWorldSound.
+    /// </summary>
+    public Action<int, int, int, int>? OnPlaySound { get; set; }
+
+    /// <summary>
+    /// gSpawnObjectFromTable.c:451/468: non-positional creation sound for spawn-table effects
+    /// whose type is in the non-positional ranges. Arguments are (soundId) matching
+    /// gPlayNonpositionalSoundEffect(id, playerEntity). Wired by the scene to PlayPlayerOneShot.
+    /// </summary>
+    public Action<int>? OnPlayNonpositionalSound { get; set; }
+
     /// <summary>Muzzle side of the last shot (state + 0x178 record index): the counter's low bit.</summary>
     public int MuzzleSide { get; private set; }
 
@@ -1069,6 +1084,18 @@ public sealed class LevelWeapons
     {
         if (column == 0) return;
         if (!_spawnRow1.TryGetValue(column, out var record)) return;
+        // gSpawnObjectFromTable.c:424,431,451: the creation sound is the record's soundId11
+        // (+0x11), emitted when non-zero. Types 0x3D..0x44 and 0x64..0x76 take the non-positional
+        // entry gPlayNonpositionalSoundEffect (nearest player within 0x1FFFF); all others
+        // gPlayPositionalSoundEffect(id, x, z, -1) at the spawn point (:473-475).
+        byte soundId = record.SoundId11;
+        if (soundId != 0)
+        {
+            if (EnemySpawnTable.IsNonpositionalSpawnSoundType(column))
+                OnPlayNonpositionalSound?.Invoke(soundId);
+            else
+                OnPlaySound?.Invoke(soundId, x, z, -1);
+        }
         WeaponRibbonEmitter? emitter = null;
         if (EmitterEffectParams.FromRecord(record) is { } parameters && (parameters.Flags & 4) == 0)
         {

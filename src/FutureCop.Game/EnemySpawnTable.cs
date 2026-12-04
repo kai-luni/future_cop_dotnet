@@ -25,7 +25,14 @@ public sealed record SpawnTableEntry(byte Kind, byte Column, byte ChildColumn, i
 /// every field the effect code reads (e.g. the s1 ribbon parameters of gBeamPartUpdate) is a
 /// payload offset.
 /// </summary>
-public sealed record SpawnTableRecord(byte Kind, byte Column, byte ChildColumn, int Row, byte[] Payload);
+public sealed record SpawnTableRecord(byte Kind, byte Column, byte ChildColumn, int Row, byte[] Payload)
+{
+    /// <summary>
+    /// soundId11 at payload +0x11 (gSpawnObjectFromTable.c:34): the creation-sound effect id the
+    /// spawner emits when non-zero (:424). Zero past a short payload.
+    /// </summary>
+    public byte SoundId11 => Payload.Length > 0x11 ? Payload[0x11] : (byte)0;
+}
 
 /// <summary>
 /// Read-only lookup over a mission archive's D_800A7040 spawn table: the standalone <c>tACT</c>
@@ -35,6 +42,16 @@ public sealed record SpawnTableRecord(byte Kind, byte Column, byte ChildColumn, 
 public static class EnemySpawnTable
 {
     private const uint Tact = 0x74414354;   // "TCAt"
+
+    /// <summary>
+    /// gSpawnObjectFromTable.c:431: the creation-sound split. The spawn <c>type</c> is the column
+    /// index gSpawnRecordMap[bank][type] is addressed with (:285, the record's column byte +0x14);
+    /// types 0x3D..0x44 and 0x64..0x76 take the non-positional entry gPlayNonpositionalSoundEffect
+    /// for the nearest player within 0x1FFFF (:198, :451-468), all other types take
+    /// gPlayPositionalSoundEffect(id, x, z, -1) at the spawn point (:473-475).
+    /// </summary>
+    public static bool IsNonpositionalSpawnSoundType(byte type) =>
+        (type >= 0x3D && type < 0x45) || (type >= 0x64 && type < 0x77);
 
     /// <summary>
     /// Resolves D_800A7040[<paramref name="row"/>][<paramref name="column"/>], or null when no

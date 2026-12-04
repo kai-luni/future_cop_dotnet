@@ -244,6 +244,11 @@ public sealed partial class LevelScene
                 _weapons = new LevelWeapons(_file, _playerWeaponInput)
                 {
                     Random = () => unchecked((uint)_weaponRandom.Next()),
+                    // gSpawnObjectFromTable.c:424-475: the creation sound of the row-1 effect
+                    // spawns - positional at the spawn point, or the non-positional entry when the
+                    // type is in 0x3D..0x44/0x64..0x76 (EnemySpawnTable.IsNonpositionalSpawnSoundType).
+                    OnPlaySound = PlayWorldSound,
+                    OnPlayNonpositionalSound = PlayPlayerOneShot,
                 };
             return _weapons;
         }
@@ -1701,6 +1706,7 @@ public sealed partial class LevelScene
             // debris columns 3 and 9 of the player spawn bank, recorded through the shared
             // gSpawnTypeAtOwner path; the body stays hidden until the respawn.
             Retired = OnPlayerRetired,
+            FirstTeamRetirement = OnFirstTeamRetirement,
             SpawnTypeAtOwner = (unit, column) =>
             {
                 EnemyWorld? spawns = _armyWorld ?? _enemyFire?.World;
@@ -1738,6 +1744,9 @@ public sealed partial class LevelScene
 
     /// <summary>gSpawnTypeAtOwner column 9 of gRetirePlayerUnit.c:99, on the player's child part.</summary>
     public const int RetireDebrisColumnChild = 9;
+
+    /// <summary>The first-team-retirement horn of func_80025CFC.c:45 (gSignalFirstTeamRetirement).</summary>
+    public const int RetirementHorn = 0x18;
 
     /// <summary>args.kind = 7 of the retirement projectile func_80058C3C queues (gRetirePlayerUnit.c:97).</summary>
     public const int RetirementEffectKind = 7;
@@ -1783,6 +1792,9 @@ public sealed partial class LevelScene
 
     private readonly List<PlayerDeathEffect> _deathEffects = new();
 
+    /// <summary>gTeamFlag (D_8009F65C) of func_80025CFC: one entry per player slot (info+0xC1).</summary>
+    private readonly byte[] _teamRetired = new byte[2];
+
     /// <summary>
     /// The live retirement effects of the player unit (the func_80058C3C kind-7 spawns of
     /// gRetirePlayerUnit.c:97), in spawn order with their age in ticks.
@@ -1811,6 +1823,25 @@ public sealed partial class LevelScene
             SpawnColumnKind(1, RetireDebrisColumnOwner), 0, new[] { x, y, z }, 0));
         spawns.TypeAtOwnerSpawns.Add(new TypeAtOwnerSpawn(RetireDebrisColumnChild,
             SpawnColumnKind(1, RetireDebrisColumnChild), 0, new[] { x, y, z }, 0));
+    }
+
+    /// <summary>
+    /// gSignalFirstTeamRetirement (func_80025CFC.c:40-46), called from the non-session retire path of
+    /// gRetirePlayerUnit.c:134-135 (gGameSession->active != 1 and gScreenState != 5). The team is the
+    /// signed slot byte at info+0xC1; the first retirement of a team raises gTeamFlag[slot] and, unless
+    /// info+0xDE is set, plays horn 0x18 with the retail argument pair (0, 0) and channel -1 - not a
+    /// world position, so (0, 0) reaches the mixer as "at the listener" (func_800458E8.c:88-101).
+    /// </summary>
+    private void OnFirstTeamRetirement(PlayerUnit unit)
+    {
+        if (_csacSpawner is { SessionActive: 1 }) return;                                 // :113: the session path has no horn
+        if (ObjectRegistry.ScreenState == MapObjectRegistry.ScreenStateLoading) return;   // :134
+        int slot = (sbyte)unit.SlotC1;
+        if ((uint)slot >= (uint)_teamRetired.Length) return;                              // a negative slot is not modelled
+        if (_teamRetired[slot] != 0) return;                                              // func_80025CFC.c:42
+        _teamRetired[slot] = 1;                                                           // :43
+        if (unit.RetireHornGateDE != 0) return;                                           // :44
+        PlayWorldSound(RetirementHorn, 0, 0, -1);                                         // :45
     }
 
     /// <summary>D_800A7040[row][column]'s kind byte (gSpawnTypeAtOwner.c:88-90 returns 0 when absent).</summary>
