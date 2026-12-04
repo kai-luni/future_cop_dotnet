@@ -1581,8 +1581,9 @@ public sealed partial class LevelScene
     internal bool ScenePropsDisabled { get; set; }
 
     /// <summary>
-    /// Faces the last <see cref="Render"/> drew for the static scene nodes of the Cact type-0x60
-    /// branch in <see cref="ObjectRegistry.SceneProps"/>.
+    /// Faces the last <see cref="Render"/> drew for the static world renderables of the scene-prop
+    /// pass: the deferred scene nodes of the Cact type-0x60 branch and the registered type-12
+    /// placed props in <see cref="ObjectRegistry.SceneRenderProps"/>.
     /// </summary>
     public int ScenePropPrimitives { get; private set; }
 
@@ -2599,17 +2600,18 @@ public sealed partial class LevelScene
         DrawnSections = drawn;
         TilePackets = packetsTotal;
 
-        // Static scene nodes of the deferred-scene branch (Cact type 0x60): the node lives in the
-        // (x >> 17, z >> 17) bucket of the rotated 3DBB bound centre (gSpawnSceneNode.c:360-431) and
-        // gDrawCellWindowModels.c:91-146 only draws buckets inside the current 5x5 cell window whose
-        // mask is non-zero. The per-node subcell band test (mask & node->unk4E, :96-100) and the
-        // spin/animation clock (:149-238) are not modelled.
+        // Static world renderables of the scene-prop pass: the deferred-scene nodes (Cact type
+        // 0x60) and the registered type-12 placed props (gHandlePlacedPropMsg.c:86). A node lives
+        // in the (x >> 17, z >> 17) bucket of the rotated 3DBB bound centre
+        // (gSpawnSceneNode.c:360-431) and gDrawCellWindowModels.c:91-146 only draws buckets inside
+        // the current 5x5 cell window whose mask is non-zero. The per-node subcell band test
+        // (mask & node->unk4E, :96-100) and the spin/animation clock (:149-238) are not modelled.
         int scenePropPrims = 0;
         int visibleProps = 0;
-        if (!ScenePropsDisabled && ObjectRegistry.SceneProps.Count > 0)
+        if (!ScenePropsDisabled && ObjectRegistry.SceneRenderProps.Count > 0)
         {
             var propBasis = new int[9];
-            foreach (var prop in ObjectRegistry.SceneProps)
+            foreach (var prop in ObjectRegistry.SceneRenderProps)
             {
                 int row = prop.Row - originX, column = prop.Column - originZ;
                 if ((uint)row >= 5 || (uint)column >= 5) continue;
