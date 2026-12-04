@@ -66,6 +66,8 @@ public sealed partial class LevelScene
     private readonly Dictionary<int, short[]> _widthsByModelId = new();
     // D_8009FA58: the player entities the trigger tests read, keyed by actor record id (12 / 16).
     private readonly Dictionary<int, PlayerTarget> _playerTargets = new();
+    // The D_8009FA58 view (type ICsacNodeId?) handed to the type-14 field test of each frame.
+    private readonly List<ICsacNodeId?> _playerSlots = new();
     private MechBody? _secondPlayer;
     private int _secondPlayerId;
     // Per-frame scratch storage. The old draw queue allocated closures and used a LINQ sort; the
@@ -1246,6 +1248,9 @@ public sealed partial class LevelScene
             // entity the message carries (8003151C.c:105-122), so the scene walks the D_8009FA58
             // entries it has (80031DE8.c:19) instead of measuring from the P1 body alone.
             var players = _playerTargets.Values;
+            // The same entries as the gPlayerEntities[0..1] table the flag-4 filter of func_8002F8B8 walks.
+            _playerSlots.Clear();
+            foreach (var player in players) _playerSlots.Add(player);
             foreach (var pad in pads.Pads)
             {
                 // The pad gate itself (unkA0 bit 0x10) sits before the test in 8003151C.c:106.
@@ -1259,7 +1264,8 @@ public sealed partial class LevelScene
                         continue;
                     // The pad script's op-30 result (63 accept / 73 deny) plays once here, mirroring
                     // the frame-close consume of gUpdateFrameCloseHud.c:45 -> func_80049260.
-                    PlaySessionSfx(pads.TryTriggerPad(pad, player, frameTime: _purchaseFrameTime).SfxId);
+                    PlaySessionSfx(pads.TryTriggerPad(pad, player, frameTime: _purchaseFrameTime,
+                        playerSlots: _playerSlots).SfxId);
                     // Type 14 uses its byte at +0x28 for attachment behavior (80030DE0.c:115).
                 }
             }
