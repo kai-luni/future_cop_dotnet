@@ -15,8 +15,7 @@ namespace FutureCop.View;
 /// </para>
 /// <para>
 /// Text uses the port's 3x5 digit font, not the retail 8x8 glyph atlas: the atlas lives in VRAM and
-/// is not decoded yet, so letter shapes and advances are an approximation. Only digits, '/', '-' and
-/// the 'L' of the stage line exist.
+/// is not decoded yet, so glyph shapes and advances are an approximation.
 /// </para>
 /// <para>
 /// <see cref="SlotsBar"/> runs <c>func_8006C080</c>, <c>func_8006BF44</c> and <c>func_800491F8</c>:
@@ -37,6 +36,8 @@ public sealed class InGameHud : IHudDevice
     private readonly int _frameTime;
     private readonly ISlotRegistry _registry;
     private readonly SlotRasterSink _slotSink;
+    private readonly Vram? _vram;
+    private ushort _radarPage;
 
     /// <summary>Creates a device that paints into <paramref name="rgb"/> (320x240, 3 bytes per pixel).</summary>
     /// <param name="rgb">Frame buffer, 3 bytes per pixel, top row first.</param>
@@ -72,6 +73,7 @@ public sealed class InGameHud : IHudDevice
         _frameTime = frameTime;
         _registry = registry ?? NullSlotRegistry.Instance;
         _slotSink = new SlotRasterSink(this, vram);
+        _vram = vram;
     }
 
     /// <summary>Draws the HUD of <paramref name="game"/> over the finished frame.</summary>
@@ -199,7 +201,8 @@ public sealed class InGameHud : IHudDevice
             globals.FrameTime,
             game.Player.RadarMarkers,
             globals.PlayerCount,
-            session.Mode);
+            session.Mode,
+            game.Partner);
 
         // 8005A9C4.c:111-112 - heading indicator via func_8005A740 (LINE_F2, code 0x40808080).
         DrawRadarLine(result.HeadingLine);
@@ -209,6 +212,51 @@ public sealed class InGameHud : IHudDevice
 
         for (int i = 0; i < result.Triangles.Count; i++)
             DrawRadarTriangle(result.Triangles[i]);
+    }
+
+    /// <inheritdoc/>
+    public void RadarPacket(RadarHudPacket packet)
+    {
+        static short Low(uint word) => unchecked((short)word);
+        static short High(uint word) => unchecked((short)(word >> 16));
+
+        uint code = packet.Command >> 24;
+        int r = (byte)packet.Command, g = (byte)(packet.Command >> 8), b = (byte)(packet.Command >> 16);
+        short x = Low(packet.Word2), y = High(packet.Word2);
+        short x1 = Low(packet.Word3), y1 = High(packet.Word3);
+        short x2 = Low(packet.Word4), y2 = High(packet.Word4);
+        switch (code)
+        {
+            case 0xE1:
+                _radarPage = (ushort)(packet.Command & 0x9FF);
+                break;
+            case 0x60:
+            case 0x62:
+                Fill(x, y, x1, y1, r, g, b, opaque: code == 0x60);
+                break;
+            case 0x66 when _vram is { } vram:
+                for (int dy = 0; dy < y2; dy++)
+                for (int dx = 0; dx < x2; dx++)
+                {
+                    ushort texel = vram.SampleRaw(_radarPage, (ushort)y1,
+                        (byte)x1 + dx, (byte)(x1 >> 8) + dy);
+                    if (texel == 0) continue;
+                    var (tr, tg, tb, _) = Vram.Abgr1555ToRgb(texel);
+                    Put(x + dx, y + dy, Math.Min(255, tr * r / 128), Math.Min(255, tg * g / 128),
+                        Math.Min(255, tb * b / 128), opaque: (texel & 0x8000) == 0);
+                }
+                break;
+            case 0x42:
+                DrawRadarLine(new RadarLinePacket(packet.Tag, packet.Command, x, y, x1, y1));
+                break;
+            case 0x20:
+            case 0x28:
+                DrawRadarTriangle(new RadarTrianglePacket(packet.Tag, packet.Command, x, y, x1, y1, x2, y2));
+                if (code == 0x28)
+                    DrawRadarTriangle(new RadarTrianglePacket(packet.Tag, packet.Command,
+                        x1, y1, x2, y2, Low(packet.Word5), High(packet.Word5)));
+                break;
+        }
     }
 
     /// <summary>
@@ -309,7 +357,7 @@ public sealed class InGameHud : IHudDevice
         {
             // Every character advances, whether or not this font can draw it - otherwise the pen and
             // TextWidth would disagree about where a string ends.
-            if (Glyphs.TryGetValue(c, out var glyph))
+            if (Glyphs.TryGetValue(char.ToUpperInvariant(c), out var glyph))
             {
                 for (int row = 0; row < 5; row++)
                 {
@@ -418,5 +466,30 @@ public sealed class InGameHud : IHudDevice
         ['/'] = new[] { 0b001, 0b001, 0b010, 0b100, 0b100 },
         ['-'] = new[] { 0b000, 0b000, 0b111, 0b000, 0b000 },
         ['L'] = new[] { 0b100, 0b100, 0b100, 0b100, 0b111 },
+        ['A'] = new[] { 0b010, 0b101, 0b111, 0b101, 0b101 },
+        ['B'] = new[] { 0b110, 0b101, 0b110, 0b101, 0b110 },
+        ['C'] = new[] { 0b011, 0b100, 0b100, 0b100, 0b011 },
+        ['D'] = new[] { 0b110, 0b101, 0b101, 0b101, 0b110 },
+        ['E'] = new[] { 0b111, 0b100, 0b110, 0b100, 0b111 },
+        ['F'] = new[] { 0b111, 0b100, 0b110, 0b100, 0b100 },
+        ['G'] = new[] { 0b011, 0b100, 0b101, 0b101, 0b011 },
+        ['H'] = new[] { 0b101, 0b101, 0b111, 0b101, 0b101 },
+        ['I'] = new[] { 0b111, 0b010, 0b010, 0b010, 0b111 },
+        ['J'] = new[] { 0b001, 0b001, 0b001, 0b101, 0b010 },
+        ['K'] = new[] { 0b101, 0b101, 0b110, 0b101, 0b101 },
+        ['M'] = new[] { 0b101, 0b111, 0b111, 0b101, 0b101 },
+        ['N'] = new[] { 0b101, 0b111, 0b111, 0b111, 0b101 },
+        ['O'] = new[] { 0b010, 0b101, 0b101, 0b101, 0b010 },
+        ['P'] = new[] { 0b110, 0b101, 0b110, 0b100, 0b100 },
+        ['Q'] = new[] { 0b010, 0b101, 0b101, 0b111, 0b011 },
+        ['R'] = new[] { 0b110, 0b101, 0b110, 0b101, 0b101 },
+        ['S'] = new[] { 0b011, 0b100, 0b010, 0b001, 0b110 },
+        ['T'] = new[] { 0b111, 0b010, 0b010, 0b010, 0b010 },
+        ['U'] = new[] { 0b101, 0b101, 0b101, 0b101, 0b111 },
+        ['V'] = new[] { 0b101, 0b101, 0b101, 0b101, 0b010 },
+        ['W'] = new[] { 0b101, 0b101, 0b111, 0b111, 0b101 },
+        ['X'] = new[] { 0b101, 0b101, 0b010, 0b101, 0b101 },
+        ['Y'] = new[] { 0b101, 0b101, 0b010, 0b010, 0b010 },
+        ['Z'] = new[] { 0b111, 0b001, 0b010, 0b100, 0b111 },
     };
 }

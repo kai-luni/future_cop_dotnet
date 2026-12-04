@@ -1,0 +1,925 @@
+using System.Buffers.Binary;
+using FutureCop.Assets;
+using FutureCop.Game;
+using FutureCop.Game.Mech;
+
+namespace FutureCop.View;
+
+/// <summary>
+/// The parameter set of one gCreateRibbonBeam call (func_8007377C): two position nodes plus the
+/// strip tessellation words. Read from a kind-0x58 spawn record exactly where gBeamPartUpdate
+/// reads them as <c>s1</c> (struct Unk6B23C_S1, gBeamPartUpdate.c:252-257, :392-397), or the
+/// fixed constants the original uses when no record is installed (gBeamPartUpdate.c:398-401).
+/// </summary>
+/// <param name="Segments">a2: strip segment count (s1-&gt;unk36, record +0x36).</param>
+/// <param name="Strips">count: number of strips/entries (s1-&gt;unk38, record +0x38).</param>
+/// <param name="R">r base colour (s1-&gt;unk3B, record +0x3B).</param>
+/// <param name="G">g base colour (s1-&gt;unk3C, record +0x3C).</param>
+/// <param name="B">b base colour (s1-&gt;unk3D, record +0x3D).</param>
+/// <param name="Divisor">Gradient divisor (s1-&gt;unk3E, record +0x3E); below 0x10 the gradient steps are 0.</param>
+/// <param name="Arg9">arg9 (s1-&gt;unk40, record +0x40).</param>
+/// <param name="Arg10">arg10 (s1-&gt;unk42, record +0x42); also enables the s16 vertex buffers when non-zero.</param>
+/// <param name="Arg11">arg11 (s1-&gt;unk44, record +0x44).</param>
+/// <param name="StartWidth">half-width word of the muzzle position node (s1-&gt;unk48, record +0x48; gAllocPositionNode arg2).</param>
+/// <param name="EndWidth">half-width word of the far position node: (s1-&gt;unk4A &amp; 8) ? 0 : s1-&gt;unk48 (gBeamPartUpdate.c:393).</param>
+/// <param name="EffectColumn">s1-&gt;unk15, the muzzle effect column (record +0x15, the child column).</param>
+public sealed record RibbonParams(
+    int Segments, int Strips, byte R, byte G, byte B, short Divisor,
+    int Arg9, short Arg10, int Arg11, int StartWidth, int EndWidth, byte EffectColumn)
+{
+    /// <summary>
+    /// gBeamPartUpdate.c:398-401: without an s1 record the ribbon is built from the fixed set
+    /// 0x20 segments, 1 strip, colour 0x7F/0x7F/0xFF, divisor 0x2AA, 0x4000, -0x3000, with node
+    /// widths 0x18 at the muzzle and 0 at the far end.
+    /// </summary>
+    public static RibbonParams Default { get; } = new(
+        Segments: 0x20, Strips: 1, R: 0x7F, G: 0x7F, B: 0xFF, Divisor: 0x2AA,
+        Arg9: 0x4000, Arg10: -0x3000, Arg11: 0, StartWidth: 0x18, EndWidth: 0, EffectColumn: 0);
+
+    /// <summary>
+    /// Parses a kind-0x58 spawn record (D_800A7040[1][column]) in the Unk6B23C_S1 layout the beam
+    /// update reads: unk15 at +0x15, unk36/unk38 at +0x36/+0x38, unk3B..unk3D at +0x3B..+0x3D,
+    /// unk3E/unk40/unk42/unk44 at +0x3E/+0x40/+0x42/+0x44, unk48/unk4A at +0x48/+0x4A.
+    /// </summary>
+    public static RibbonParams? FromSpawnRecord(SpawnTableRecord? record)
+    {
+        if (record is null || record.Kind != 0x58 || record.Payload.Length < 0x4C) return null;
+        var p = record.Payload;
+        short S16(int o) => BinaryPrimitives.ReadInt16LittleEndian(p.AsSpan(o));
+        int startWidth = S16(0x48);
+        return new RibbonParams(
+            Segments: S16(0x36), Strips: S16(0x38),
+            R: p[0x3B], G: p[0x3C], B: p[0x3D], Divisor: S16(0x3E),
+            Arg9: S16(0x40), Arg10: S16(0x42), Arg11: S16(0x44),
+            StartWidth: startWidth,
+            EndWidth: (BinaryPrimitives.ReadUInt16LittleEndian(p.AsSpan(0x4A)) & 8) != 0 ? 0 : startWidth,
+            EffectColumn: p[0x15]);
+    }
+
+    /// <summary>
+    /// gSpawnChainBeamArcs with params (func_8006A524): the arc ribbon reuses the s1 words but
+    /// halves the segment count, <c>(s16)params-&gt;unk36 &gt;&gt; 1</c>.
+    /// </summary>
+    public RibbonParams ChainArc() => this with { Segments = Segments >> 1 };
+
+    /// <summary>
+    /// gSpawnChainBeamArcs without params (func_8006A524, the L_else branch): 6 segments, 1 strip,
+    /// colour 0x7F/0x7F/0xFF, divisor 0x4B0, 0x7FFF, -0x1800, both node widths 0x30.
+    /// </summary>
+    public static RibbonParams DefaultArc { get; } = new(
+        Segments: 6, Strips: 1, R: 0x7F, G: 0x7F, B: 0xFF, Divisor: 0x4B0,
+        Arg9: 0x7FFF, Arg10: -0x1800, Arg11: 0, StartWidth: 0x30, EndWidth: 0x30, EffectColumn: 0);
+
+    /// <summary>
+    /// gCreateRibbonBeam's gradient step of one channel in 12.12 fixed point:
+    /// <c>(channel &lt;&lt; 12) / divisor</c>, or 0 when the divisor is below 0x10
+    /// (gCreateRibbonBeam.c, the divisor &lt; 0x10 branch).
+    /// </summary>
+    public int GradientStep(byte channel) => Divisor < 0x10 ? 0 : (channel << 12) / Divisor;
+
+    /// <summary>
+    /// The channel value of segment <paramref name="index"/> along the strip: the base colour in
+    /// 12.12 fixed point plus one gradient step per segment, shifted back down.
+    /// </summary>
+    public byte ChannelAt(byte channel, int index)
+    {
+        int step = GradientStep(channel);
+        return (byte)Math.Clamp(((channel << 12) + step * index) >> 12, 0, 0xFF);
+    }
+}
+
+/// <summary>One piece of beam geometry between two world positions, fed into the scene draw queue.</summary>
+/// <param name="Start">Muzzle end (v58) or the arc's source object position.</param>
+/// <param name="End">Far end (v38) or the arc's candidate object position.</param>
+public abstract record BeamPrimitive((int X, int Y, int Z) Start, (int X, int Y, int Z) End);
+
+/// <summary>
+/// A gCreateRibbonBeam strip (func_8007377C → func_80070E48): the tessellated ring positions from
+/// the muzzle node (Start) to the far node (End); the draw queue builds one quad per ring pair.
+/// </summary>
+public sealed record RibbonBeam(RibbonParams Params, IReadOnlyList<(int X, int Y, int Z)> Rings)
+    : BeamPrimitive(Rings[0], Rings[Rings.Count - 1]);
+
+/// <summary>
+/// A gSpawnTracerBeam band (func_8006F0E8 → func_8006EEF8): one camera-facing band from Start to
+/// End with the core colour at +0x40 and the width word at +0x44.
+/// </summary>
+/// <param name="Scale">arg0: 0x300 for the second half, 0x200 for the first (gBeamPartUpdate.c:411/:414).</param>
+/// <param name="Width">arg1 stored at node +0x44: always 0x30 from the beam path.</param>
+/// <param name="FlagsWord">arg2 stored for the duration: 0x60000 | (rand &amp; 0x1F000) or 0x30000 + (rand &amp; 0x1F000).</param>
+/// <param name="CoreColourWord">arg3 stored at node +0x40: D_8009F380 (red) or D_8009F384 (green), the
+/// packet colour shifted left by 8 (gDrawTracerBand.c:93 reads it as field40 &gt;&gt; 8, 0x00BBGGRR).</param>
+public sealed record TracerBeam(int Scale, short Width, int FlagsWord, uint CoreColourWord,
+    (int X, int Y, int Z) Start, (int X, int Y, int Z) End)
+    : BeamPrimitive(Start, End)
+{
+    /// <summary>The core colour as 0xRRGGBB for the flat-quad rasterizer.</summary>
+    public uint CoreRgb => BeamGeometry.CoreRgb(CoreColourWord);
+}
+
+/// <summary>
+/// One gSpawnChainBeamArcs arc (func_8006A524): a tessellated ribbon from the hit object's
+/// position (Start) to a candidate's (End).
+/// </summary>
+public sealed record ChainArcBeam(RibbonParams Params, IReadOnlyList<(int X, int Y, int Z)> Rings)
+    : BeamPrimitive(Rings[0], Rings[Rings.Count - 1]);
+
+/// <summary>
+/// The per-type beam geometry of gBeamPartUpdate's dispatch (func_8006B23C, gBeamPartUpdate.c:389-422)
+/// with the constants of the builders it calls: gCreateRibbonBeam (func_8007377C), gSpawnTracerBeam
+/// (func_8006F0E8), gSpawnChainBeamArcs (func_8006A524) and gAllocPositionNode (func_80073500).
+/// </summary>
+public static class BeamGeometry
+{
+    /// <summary>D_8009F380 gTracerRedCoreColour, read from SLUS_007.39 at 0x8009F380 (file 0x8FB80):
+    /// 0x0808FF00, i.e. packet colour 0x0808FF = red shifted left by 8.</summary>
+    public const uint TracerRedCoreColourWord = 0x0808FF00;
+    /// <summary>D_8009F384 gTracerGreenCoreColour, read from SLUS_007.39 at 0x8009F384 (file 0x8FB84):
+    /// 0x0CFF0C00, i.e. packet colour 0x0CFF0C = green shifted left by 8.</summary>
+    public const uint TracerGreenCoreColourWord = 0x0CFF0C00;
+
+    /// <summary>gBeamPartUpdate.c:411/:414 arg1, stored at tracer node +0x44.</summary>
+    public const short TracerWidth = 0x30;
+
+    /// <summary>local.unk49 of the muzzle effect spawn, gBeamPartUpdate.c:435.</summary>
+    public const int MuzzleEffectParam = 0x60;
+    /// <summary>local.unk49 of the impact effect spawn, gBeamPartUpdate.c:426.</summary>
+    public const int ImpactEffectParam = 5;
+    /// <summary>local.unk00 of the impact effect spawn, gBeamPartUpdate.c:427.</summary>
+    public const int ImpactEffectFlag = 0x800;
+    /// <summary>node-&gt;unk18 lifetime of the near-player effect node, gAttachNearPlayerEffect.c step 5 (0x32).</summary>
+    public const int NearPlayerLifetime = 0x32;
+    /// <summary>The proximity gate of gAttachNearPlayerEffect: gVectorLength3D(diff) &lt;= 0x1FFFF against a player anchor.</summary>
+    public const int NearPlayerGate = 0x1FFFF;
+    /// <summary>The per-axis delta limit of a chain-arc candidate, gSpawnChainBeamArcs (ABS(delta) &gt; 0x7FFF rejects).</summary>
+    public const int ArcDeltaLimit = 0x7FFF;
+    /// <summary>The attempt budget of gSpawnChainBeamArcs: at most two accepted candidates.</summary>
+    public const int ArcAttempts = 2;
+
+    /// <summary>
+    /// Converts a tracer node +0x40 colour word to 0xRRGGBB: gDrawTracerBand.c:93 uses
+    /// <c>field40 &gt;&gt; 8</c> as the packet colour (PS1 0x00BBGGRR), so the stored word is the
+    /// colour shifted left by 8.
+    /// </summary>
+    public static uint CoreRgb(uint word)
+    {
+        uint c = word >> 8;
+        return ((c & 0xFF) << 16) | (c & 0xFF00) | (c >> 16);
+    }
+
+    /// <summary>
+    /// gBeamPartUpdate.c:266-268: the muzzle effect column is s1-&gt;unk15 when a kind-0x58 record
+    /// resolved for a 0x0B beam, else the definition's own +0x1B byte (the secondary column).
+    /// </summary>
+    public static byte MuzzleEffectColumn(ShotDefinition definition, RibbonParams? s1) =>
+        s1 is not null ? s1.EffectColumn : (byte)definition.SecondaryColumn;
+
+    /// <summary>
+    /// gBeamPartUpdate.c:389-402, the 0x0B branch: two position nodes (muzzle v58, far end v38)
+    /// and one ribbon with the s1 parameters, or the fixed default set without s1. The strip is
+    /// tessellated here (func_80070E48 → <see cref="TessellateStrip"/>) drawing from
+    /// <paramref name="random"/>, the caller's share of the Prng stream retail's builders all read
+    /// in sequence; the chain arcs of the same frame continue on it.
+    /// </summary>
+    public static RibbonBeam Ribbon(Beam beam, RibbonParams? s1, RetailRandom random)
+    {
+        ArgumentNullException.ThrowIfNull(beam);
+        ArgumentNullException.ThrowIfNull(random);
+        var p = s1 ?? RibbonParams.Default;
+        var start = (beam.X, beam.Y, beam.Z);
+        var end = (beam.End.X, beam.End.Y, beam.End.Z);
+        var rings = TessellateStrip(p.Segments, p.Arg9, p.Arg10, start, end, random);
+        return new RibbonBeam(p, rings);
+    }
+
+    /// <summary>
+    /// func_80070E48 gBuildRibbonBeamStrip (gBuildRibbonBeamStrip.c), the tessellation of one strip
+    /// between the two 0x0B position nodes. Both end points resolve through func_80070730's
+    /// copy_target branch (base 0, range 0, flags 0, so no Prng is drawn for them): verts[0] and
+    /// verts[count] are the node positions themselves. The interior rings walk the segment in
+    /// arr[1] steps while three primary-Prng draws per ring (mod 5, mod 5, mod 3) pick a
+    /// cross-section offset from q, one from w and an arr row; the never-reset accumulators acc1
+    /// and acc2 apply the rem-tapered wobble <c>(((acc1 + acc2) &gt;&gt; 4) * rem) &gt;&gt; 8</c>.
+    /// <paramref name="width"/> is node +0x16 (s1-&gt;unk40): s0 = (width &lt;&lt; 16) &gt;&gt; 23 scales
+    /// the cross-section frame. <paramref name="side"/> is node +0x14 (s1-&gt;unk42); the C unit only
+    /// uses it for the s16 side buffer (e-&gt;shorts), which the port does not draw, so it does not
+    /// move the rings.</summary>
+    public static (int X, int Y, int Z)[] TessellateStrip(int count, int width, short side,
+        (int X, int Y, int Z) start, (int X, int Y, int Z) end, RetailRandom random)
+    {
+        ArgumentNullException.ThrowIfNull(random);
+        if (count < 1) throw new ArgumentOutOfRangeException(nameof(count));
+        var verts = new (int X, int Y, int Z)[count + 1];
+        verts[0] = start;
+        verts[count] = end;
+        unchecked
+        {
+            // s0 = (node->field16 << 16) >> 23: the width word divided by 128.
+            int s0 = ((int)(ushort)width << 16) >> 23;
+
+            // L.v = verts[count] - verts[0], normalised in place by func_8001A314.
+            var v = new[] { end.X - start.X, end.Y - start.Y, end.Z - start.Z };
+            int len = MechMath.NormalizeGetLength(v);
+            int scale = (len >> 4) / count;
+
+            // arr[0] = ((v >> 4) * scale) >> 9 per component, then the pointer walk
+            // arr[j] = arr[0] + arr[j-1]: arr[1] = 2 * arr[0], arr[2] = 3 * arr[0].
+            var arr = new (int X, int Y, int Z)[3];
+            arr[0] = ((v[0] >> 4) * scale >> 9, (v[1] >> 4) * scale >> 9, (v[2] >> 4) * scale >> 9);
+            arr[1] = (arr[0].X + arr[0].X, arr[0].Y + arr[0].Y, arr[0].Z + arr[0].Z);
+            arr[2] = (arr[0].X + arr[1].X, arr[0].Y + arr[1].Y, arr[0].Z + arr[1].Z);
+
+            // q[1] holds the absolute components of v; q[0] is v crossed with the world axis whose
+            // absolute component is smallest (0xCCCB tested on x, then y, then z - a normalised
+            // v always has one).
+            int ax = v[0] < 0 ? -v[0] : v[0], ay = v[1] < 0 ? -v[1] : v[1], az = v[2] < 0 ? -v[2] : v[2];
+            int q0x, q0y, q0z;
+            if (ax <= 0xCCCB) { q0x = 0; q0y = -v[2]; q0z = v[1]; }
+            else if (ay <= 0xCCCB) { q0x = v[2]; q0y = 0; q0z = -v[0]; }
+            else { q0x = -v[1]; q0y = v[0]; q0z = 0; }
+
+            // w[0] = v x q[0] with the >> 4 and >> 12 scaling written out per term.
+            int w0x = ((v[2] * (q0y >> 4)) >> 12) - ((v[1] * (q0z >> 4)) >> 12);
+            int w0y = ((v[0] * (q0z >> 4)) >> 12) - ((v[2] * (q0x >> 4)) >> 12);
+            int w0z = ((v[1] * (q0x >> 4)) >> 12) - ((v[0] * (q0y >> 4)) >> 12);
+
+            // Negate, scale by s0 and expand each axis into five evenly spaced cross-section
+            // offsets: q[j] = off + q[j-1] with off = -(q[0] >> 1), same for w.
+            var q = new (int X, int Y, int Z)[5];
+            var w = new (int X, int Y, int Z)[5];
+            q[0] = (-((q0x * s0) >> 12), -((q0y * s0) >> 12), -((q0z * s0) >> 12));
+            w[0] = (-((w0x * s0) >> 12), -((w0y * s0) >> 12), -((w0z * s0) >> 12));
+            var qOff = (X: -(q[0].X >> 1), Y: -(q[0].Y >> 1), Z: -(q[0].Z >> 1));
+            var wOff = (X: -(w[0].X >> 1), Y: -(w[0].Y >> 1), Z: -(w[0].Z >> 1));
+            for (int j = 1; j < 5; j++)
+            {
+                q[j] = (qOff.X + q[j - 1].X, qOff.Y + q[j - 1].Y, qOff.Z + q[j - 1].Z);
+                w[j] = (wOff.X + w[j - 1].X, wOff.Y + w[j - 1].Y, wOff.Z + w[j - 1].Z);
+            }
+
+            var pos = start;
+            int acc1x = 0, acc1y = 0, acc1z = 0, acc2x = 0, acc2y = 0, acc2z = 0;
+            int rem = 0x1000;
+            int step = 0x1000 / count;
+            for (int i = 1; i < count; i++)
+            {
+                // The pointer walk reads q[i0], w[i1] and arr[i2] (12-byte stride over the local
+                // frame v, arr[3], q[5], w[5]).
+                int i0 = (int)((uint)random.Next() % 5);
+                int i1 = (int)((uint)random.Next() % 5);
+                int i2 = (int)((uint)random.Next() % 3);
+                acc1x += q[i0].X; acc1y += q[i0].Y; acc1z += q[i0].Z;
+                acc2x += w[i1].X; acc2y += w[i1].Y; acc2z += w[i1].Z;
+                int tx = (((acc1x + acc2x) >> 4) * rem) >> 8;
+                int ty = (((acc1y + acc2y) >> 4) * rem) >> 8;
+                int tz = (((acc1z + acc2z) >> 4) * rem) >> 8;
+                verts[i] = (pos.X + arr[i2].X + tx, pos.Y + arr[i2].Y + ty, pos.Z + arr[i2].Z + tz);
+                pos = (pos.X + arr[1].X, pos.Y + arr[1].Y, pos.Z + arr[1].Z);
+                rem -= step;
+            }
+        }
+        return verts;
+    }
+
+    /// <summary>
+    /// gBeamPartUpdate.c:409-416, the 0x0C branch: gSpawnTracerBeam with the scale 0x300/0x200 by
+    /// half, width 0x30, the randomised flags word and the red/green core colour.
+    /// </summary>
+    public static TracerBeam Tracer(Beam beam, uint random)
+    {
+        ArgumentNullException.ThrowIfNull(beam);
+        // flag is the second-half selector (unk8A &gt; 0 → the item + 0x24 half, gBeamPartUpdate.c:240-247).
+        bool secondHalf = beam.Definition.Half == 1;
+        int scale = secondHalf ? 0x300 : 0x200;
+        int flagsWord = secondHalf
+            ? 0x60000 | (int)(random & 0x1F000)
+            : 0x30000 + (int)(random & 0x1F000);
+        uint core = secondHalf ? TracerRedCoreColourWord : TracerGreenCoreColourWord;
+        return new TracerBeam(scale, TracerWidth, flagsWord, core,
+            (beam.X, beam.Y, beam.Z), (beam.End.X, beam.End.Y, beam.End.Z));
+    }
+
+    /// <summary>
+    /// gSpawnChainBeamArcs (func_8006A524) with params: one arc ribbon per candidate, from the hit
+    /// object's position to the candidate's, with the segment count halved. Without params the
+    /// fixed set is 6 segments, 1 strip, 0x7F/0x7F/0xFF, divisor 0x4B0, 0x7FFF, -0x1800 and both
+    /// widths 0x30.
+    /// </summary>
+    public static List<ChainArcBeam> Arcs(RibbonParams? s1, (int X, int Y, int Z) from,
+        IReadOnlyList<(int X, int Y, int Z)> targets, RetailRandom random)
+    {
+        ArgumentNullException.ThrowIfNull(targets);
+        ArgumentNullException.ThrowIfNull(random);
+        var p = s1 is null ? RibbonParams.DefaultArc : s1.ChainArc();
+        // The caller's stream, advanced per arc like the global primary Prng the retail builders
+        // draw from.
+        var arcs = new List<ChainArcBeam>(targets.Count);
+        foreach (var t in targets)
+        {
+            var rings = TessellateStrip(p.Segments, p.Arg9, p.Arg10, from, t, random);
+            arcs.Add(new ChainArcBeam(p, rings));
+        }
+        return arcs;
+    }
+}
+
+/// <summary>
+/// One dome-patch mesh exactly as <c>gBuildDomePatchMesh</c> (func_8006C84C) builds it for the
+/// kind-0x5C effect objects that <c>gHandleDomeMeshEffect</c> (func_8006E814, message 0) allocates
+/// with the fixed step 0x100: the header arithmetic of gBuildDomePatchMesh.c, the spherical-octant
+/// vertex grid of gGenDomePatchVertices.c (func_8006C4C4, Q12 sine/cosine of gSinCos func_8001846C)
+/// and the 5-byte face records of gBuildDomeFaceIndices.c (func_8006C768). Drawn by
+/// gDrawAttachedModelList (func_8006E988) through gDrawShadedModel (func_8006CB58).
+/// </summary>
+/// <param name="Step">Quantized angular step, a divisor of 0x200.</param>
+/// <param name="Count">0x200 / step.</param>
+/// <param name="Rows">Count + 1 vertices per radial rib.</param>
+/// <param name="Stride">Rows * 2.</param>
+/// <param name="Cols">Stride - 1 (unused by the face builder).</param>
+/// <param name="Width">Stride - 2 before the flags bit-0 halving.</param>
+/// <param name="Height">Count.</param>
+/// <param name="VertexCount">Rows * Width + 1.</param>
+/// <param name="FaceCount">Rows + Count * (Stride - 3) - 1.</param>
+/// <param name="Flags">The flags argument gBuildDomePatchMesh received.</param>
+/// <param name="MeshWidth">Width after the flags bit-0 halving (mesh-&gt;width).</param>
+/// <param name="Vertices">The 4-s16-stride vertex grid, (x, y, z) of each entry.</param>
+/// <param name="Faces">5-byte face records: vertex count plus up to four byte vertex indices.</param>
+public sealed record DomePatchMesh(
+    int Step, int Count, int Rows, int Stride, int Cols, int Width, int Height,
+    int VertexCount, int FaceCount, int Flags, int MeshWidth,
+    IReadOnlyList<(short X, short Y, short Z)> Vertices,
+    IReadOnlyList<(byte Count, byte I0, byte I1, byte I2, byte I3)> Faces)
+{
+    /// <summary>gBuildDomePatchMesh.c:70-95: step quantization and the header arithmetic.</summary>
+    public static DomePatchMesh Build(int stepArg, int flags)
+    {
+        int step;
+        if ((ushort)(stepArg - 1) >= 0x200) step = 0x200;
+        else step = 0x200 / (0x200 / stepArg);
+        int count = 0x200 / step;
+        int rows = count + 1;
+        int stride = rows * 2;
+        int cols = stride - 1;
+        int width = stride - 2;
+        int height = count;
+        int vertexCount = rows * width + 1;
+        int faceCount = rows + (count * (stride - 3) - 1);
+        int meshWidth = (flags & 1) != 0 ? width >> 1 : width;
+        return new DomePatchMesh(step, count, rows, stride, cols, width, height,
+            vertexCount, faceCount, flags, meshWidth,
+            GenVertices(step, flags & 0x10), BuildFaces(rows, cols, vertexCount));
+    }
+
+    /// <summary>gGenDomePatchVertices.c: apex plus latitude rows 0..0x400 and longitude 0..0x200.</summary>
+    private static List<(short X, short Y, short Z)> GenVertices(int step, int expand)
+    {
+        var verts = new List<(short, short, short)>();
+        int n = 0;
+        short total;
+        int inc = 0;
+        if (expand != 0)
+        {
+            inc = 0x800 / (0x400 / step);
+            total = 0x800;
+            verts.Add((0, total, 0));
+        }
+        else
+        {
+            total = 0x1000;
+            verts.Add((0, 0x1000, 0));
+        }
+        n++;
+        for (int row = step; row < 0x401; row += step)
+        {
+            var (sineRow, cosineRow) = RetailAngles.SinCos(row);
+            sineRow >>= 4;
+            cosineRow >>= 4;
+            if (expand != 0)
+            {
+                for (int col = 0; col < 0x201; col += step)
+                {
+                    var (s, c) = RetailAngles.SinCos(col);
+                    s >>= 4;
+                    c >>= 4;
+                    verts.Add(((short)((sineRow * s) >> 12),
+                        (short)((total * cosineRow) >> 12),
+                        (short)((sineRow * c) >> 12)));
+                    n++;
+                }
+                total = (short)(total + inc);
+            }
+            else
+            {
+                for (int col = 0; col < 0x201; col += step)
+                {
+                    var (s, c) = RetailAngles.SinCos(col);
+                    s >>= 4;
+                    c >>= 4;
+                    verts.Add(((short)((sineRow * s) >> 12),
+                        (short)((0x1000 * cosineRow) >> 12),
+                        (short)((sineRow * c) >> 12)));
+                    n++;
+                }
+            }
+        }
+        return verts;
+    }
+
+    /// <summary>gBuildDomeFaceIndices.c: pole triangle fan plus quad strips, 5 bytes per face.</summary>
+    private static List<(byte Count, byte I0, byte I1, byte I2, byte I3)> BuildFaces(
+        int rows, int cols, int count)
+    {
+        var faces = new List<(byte, byte, byte, byte, byte)>();
+        int index = 0;
+        int first = 1;
+        int second = first;
+        for (int i = 0; i < rows - 1; i++)
+        {
+            byte s = (byte)second++;
+            faces.Add(((byte)3, (byte)0, s, (byte)second, (byte)0));
+            index++;
+        }
+        second = first + rows;
+        while (second < count)
+        {
+            for (int i = 0; i < rows - 1; i++)
+            {
+                int f = first++;
+                int s = second++;
+                faces.Add(((byte)4, (byte)f, (byte)s, (byte)second, (byte)first));
+                index++;
+            }            second++;
+            first++;
+        }
+        return faces;
+    }
+
+    /// <summary>gHandleDomeMeshEffect.c:74-80: no mesh unless flags98 bit 0x40 is set.</summary>
+    internal static DomePatchMesh? FromEffectRecord(SpawnTableRecord record)
+    {
+        var p = record.Payload;
+        int flags98 = BinaryPrimitives.ReadUInt16LittleEndian(p.AsSpan(0x52));
+        if ((flags98 & 0x40) == 0) return null;
+        int flags1A = BinaryPrimitives.ReadUInt16LittleEndian(p.AsSpan(0x32));
+        int flags = (flags98 & 0x100) != 0 ? 0x12 : 2;
+        if ((flags98 & 0x80) != 0) flags |= 1;
+        if ((flags1A & 0x104) != 0) flags |= 8;
+        return Build(0x100, flags);
+    }
+}
+
+/// <summary>Live kind-0x5C state initialized by gSpawnDomeMeshEffect and stepped by gTickEffectNodes.</summary>
+internal sealed class DomeMuzzleEffect
+{
+    private readonly byte[] _colours;
+    private readonly short _fade;
+    private readonly short _limit;
+    private short _growth, _damping, _yaw, _pitch;
+    private readonly short _yawRate, _pitchRate;
+    private int _animationFrame, _animationTimer = 20;
+
+    internal DomeMuzzleEffect(SpawnTableRecord record, DomePatchMesh? mesh, int x, int y, int z)
+    {
+        Mesh = mesh;
+        (X, Y, Z) = (x, y, z);
+        var p = record.Payload;
+        short S16(int offset) => BinaryPrimitives.ReadInt16LittleEndian(p.AsSpan(offset));
+        _growth = S16(0x34);
+        _damping = S16(0x36);
+        _limit = S16(0x38);
+        Thickness = S16(0x3A);
+        _yaw = S16(0x3C);
+        _pitch = S16(0x3E);
+        Sectors = Math.Max(8, S16(0x40) / 8 * 8) / 8;
+        _colours = p.AsSpan(0x42, 6).ToArray();
+        int rawFade = S16(0x48);
+        // gInitDomeEffectFadeRate.c:55-74; +0x48 is not a countdown.
+        _fade = rawFade < 0x10 ? (short)0 :
+            (short)(((0x80000000u / (uint)(rawFade * 80 * 30) >> 4) * _colours.Max()) >> 4);
+        Size = S16(0x4C);
+        _yawRate = S16(0x4E);
+        _pitchRate = S16(0x50);
+        Flags = (ushort)S16(0x52);
+    }
+
+    internal int X { get; }
+    internal int Y { get; }
+    internal int Z { get; }
+    internal DomePatchMesh? Mesh { get; }
+    internal int Flags { get; }
+    internal int Sectors { get; }
+    internal short Thickness { get; }
+    internal short Size { get; private set; }
+    internal Gte.Mat? Rotation { get; private set; }
+    internal int TextureU => _animationFrame * 0x20;
+    internal uint InnerColour => (uint)(_colours[0] | (_colours[1] << 8) | (_colours[2] << 16));
+    internal uint OuterColour => (uint)(_colours[3] | (_colours[4] << 8) | (_colours[5] << 16));
+
+    // gTickEffectNodes.c:106-148. Equality with the fade amount reaches zero without
+    // setting the underflow mask; the next positive fade step sets the retirement bit.
+    internal bool Advance(int dt)
+    {
+        bool fadedOut = false;
+        if ((Flags & 1) == 0 && _fade != 0)
+        {
+            int amount = (_fade * dt) >> 8;
+            fadedOut = true;
+            for (int i = 0; i < _colours.Length; i++)
+            {
+                fadedOut &= _colours[i] < amount;
+                _colours[i] = (byte)Math.Max(0, _colours[i] - amount);
+            }
+        }
+        _animationTimer = (short)(_animationTimer - dt);
+        if (_animationTimer <= 0)
+        {
+            _animationFrame = (_animationFrame + 1 - _animationTimer / 20) % 5;
+            _animationTimer = 20 + _animationTimer % 20;
+        }
+
+        Size = (short)(Size + ((_growth * dt) >> 8));
+        if (_yawRate != 0 || _pitchRate != 0)
+        {
+            _yaw = (short)((_yaw + (short)((dt * _yawRate) >> 8)) % 4096);
+            _pitch = (short)((_pitch + (short)((dt * _pitchRate) >> 8)) % 4096);
+            Rotation = ScriptRender.Rotation(_yaw, 1024 - _pitch, 0);
+        }
+        if (_damping > 0)
+        {
+            _growth = (short)(_growth - ((_damping * dt) >> 7));
+            if (_growth < 4096)
+            {
+                _growth = 4096;
+                _damping = 0;
+            }
+        }
+        return !fadedOut && Size < _limit;
+    }
+
+    // D_8009B214: swap X/Z in bit 2; negate X/Z in bits 0/1.
+    private static readonly byte[] Mirror = { 0, 1, 4, 5, 3, 7, 2, 6 };
+
+    internal IEnumerable<(Vertex A, Vertex B, Vertex C, Vertex D)> RingQuads()
+    {
+        int angle = 0, step = 0x200 / Sectors;
+        int count = (Flags & 0x200) != 0 ? Sectors >> 1 : Sectors;
+        int octants = (Flags & 0x400) != 0 ? 2 : 8;
+        int bands = (Flags & 0x10) != 0 ? 2 : 1;
+        for (int sector = 0; sector < count; sector++)
+        {
+            int next = sector == Sectors - 1 ? 0x200 : angle + step;
+            var (sinA, cosA) = RetailAngles.SinCos(angle);
+            var (sinB, cosB) = RetailAngles.SinCos(next);
+            for (int octant = 0; octant < octants; octant++)
+            {
+                int mirror = Mirror[octant];
+                Vertex Point(int radius, int sin, int cos)
+                {
+                    int x = (radius * (sin >> 4)) >> 12, z = (radius * (cos >> 4)) >> 12;
+                    if ((mirror & 4) != 0) (x, z) = (z, x);
+                    return new Vertex((short)((mirror & 1) == 0 ? x : -x), 0,
+                        (short)((mirror & 2) == 0 ? z : -z));
+                }
+                int mid = (short)(Size + Thickness);
+                yield return (Point(Size, sinA, cosA), Point(mid, sinA, cosA),
+                    Point(Size, sinB, cosB), Point(mid, sinB, cosB));
+                if (bands == 2)
+                {
+                    int outer = (short)(mid + Thickness);
+                    yield return (Point(outer, sinB, cosB), Point(mid, sinB, cosB),
+                        Point(outer, sinA, cosA), Point(mid, sinA, cosA));
+                }
+            }
+            angle = next;
+        }
+    }
+}
+
+/// <summary>Kind 0x57 source record (gCreateEmitterObject.c:4-12, 132-206).</summary>
+public sealed class EmitterEffectParams
+{
+    private EmitterEffectParams(byte[] p)
+    {
+        short S16(int offset) => BinaryPrimitives.ReadInt16LittleEndian(p.AsSpan(offset));
+        Size = BinaryPrimitives.ReadUInt16LittleEndian(p.AsSpan(0x34));
+        TextureMode = (sbyte)p[0x41];
+        short[] times = { S16(0x42), S16(0x44), S16(0x46) };
+        int total = times.Sum(t => (int)t);
+        short duration = (short)total;
+        SizeRate = duration == 0 ? 0 : (short)((S16(0x36) << 12) / duration);
+        Limit = S16(0x48);
+        Yaw = S16(0x4A);
+        Pitch = S16(0x4C);
+        Radius = S16(0x4E);
+        Jitter = S16(0x50);
+        Gravity = S16(0x52);
+        Drag = S16(0x54);
+        Flags = BinaryPrimitives.ReadUInt16LittleEndian(p.AsSpan(0x56));
+        if (Radius != 0 || Jitter != 0 || Gravity != 0) Flags |= 0x8000;
+        if (Limit < ((Radius * total) >> 12)) Flags |= 0x4000;
+
+        for (int i = 0; i < Frames.Length; i++)
+        {
+            int offset = 0x38 + 3 * i;
+            Frames[i] = (p[offset], p[offset + 1], p[offset + 2]);
+        }
+        for (int i = 0; i < Frames.Length; i++)
+        {
+            if (times[i] < 16) continue;
+            var (r, g, b) = Frames[i];
+            var (nextR, nextG, nextB) = i == 2 ? default : Frames[i + 1];
+            Slopes[i] = ((short)(((nextR - r) << 12) / times[i]),
+                (short)(((nextG - g) << 12) / times[i]),
+                (short)(((nextB - b) << 12) / times[i]));
+        }
+    }
+
+    public int Size { get; }
+    public (byte R, byte G, byte B)[] Frames { get; } = new (byte, byte, byte)[3];
+    internal (short R, short G, short B)[] Slopes { get; } = new (short, short, short)[3];
+    internal sbyte TextureMode { get; }
+    internal int SizeRate { get; }
+    internal short Limit { get; }
+    internal short Yaw { get; }
+    internal short Pitch { get; }
+    internal short Radius { get; }
+    internal short Jitter { get; }
+    internal short Gravity { get; }
+    internal short Drag { get; }
+    internal int Flags { get; }
+
+    public static EmitterEffectParams? FromRecord(SpawnTableRecord? record) =>
+        record is { Kind: SpawnTableEntry.KindEmitter, Payload.Length: >= 0x58 }
+            ? new EmitterEffectParams(record.Payload) : null;
+}
+
+/// <summary>
+/// One live dynamic light node allocated from D_8009F784 for a particle of an emitter whose
+/// flag word +0x8E has bit 1 (value 2) set (gSpawnParticleLight.c:85-107, gUpdateParticleLight.c:67-81).
+/// </summary>
+public sealed class ParticleLight
+{
+    /// <summary>gInitMapLighting.c:44: D_8009F784 FixedPool capacity (0x180 nodes of 0x44 bytes).</summary>
+    public const int MaxLiveLights = 0x180;
+    /// <summary>gSpawnParticleLight.c:90: request.kind = 0x16 (flat/billboard light node).</summary>
+    public const byte BillboardKind = 0x16;
+    /// <summary>gSpawnDynamicLightNode.c:108-112: minimum unshifted width/depth (size &lt;&lt; 1 &gt;= 0x40).</summary>
+    internal const int MinExtent = 0x40;
+    /// <summary>gUpdateParticleLight.c:78: world-extent threshold (size &lt;&lt; 5 &gt; 0x500) to spawn lazily.</summary>
+    internal const int UpdateSpawnThreshold = 0x500;
+
+    public int X { get; internal set; }
+    public int Y { get; internal set; }
+    public int Z { get; internal set; }
+    public byte Red { get; internal set; }
+    public byte Green { get; internal set; }
+    public byte Blue { get; internal set; }
+    /// <summary>World-space light extent <c>size &lt;&lt; 5</c> (gUpdateParticleLight.c:71, gSpawnDynamicLightNode.c:184).</summary>
+    public int Radius { get; internal set; }
+    /// <summary>Random 12-bit heading <c>func_80019668() &amp; 0xFFF</c> (gSpawnParticleLight.c:92).</summary>
+    public int Angle { get; internal set; }
+    public byte Kind => BillboardKind;
+    /// <summary>Negative <c>node-&gt;unk04</c> from <c>scale = -1</c> (gSpawnParticleLight.c:95, gSpawnDynamicLightNode.c:151-154): bound to particle lifetime.</summary>
+    public int Lifetime => -1;
+}
+
+/// <summary>The gDrawRibbonList.c:319-347 texture handle packed for the port's VRAM sampler.</summary>
+internal readonly record struct EmitterRibbonTexture(int Page, int U, int V, int Width, int Height)
+{
+    // D_8009B234, the two fixed selections and four animated selections used by kind 0x57.
+    private static readonly EmitterRibbonTexture[] Table =
+    {
+        new(9, 144, 84, 19, 64),
+        new(8, 0, 167, 25, 43),
+        new(8, 25, 167, 25, 43),
+        new(8, 50, 167, 25, 43),
+        new(8, 75, 167, 25, 43),
+    };
+
+    internal static EmitterRibbonTexture Resolve(int mode, int frame) =>
+        Table[mode < 0 ? frame : mode == 1 ? 1 : 0];
+
+    internal ushort Tpage =>
+        (ushort)(((Page & 1) << 4) | ((((Page >> 1) * 128 + 384) & 0x3FF) >> 6) | 0xA0);
+    internal ushort Clut =>
+        (ushort)((((Page & 3) + ((Page << 5) | 0xFC)) << 6) | (((Page << 6 & 0x100) + 384) >> 4));
+}
+
+/// <summary>
+/// The 40-node pool of gCreateEmitterObject.c:132-140. Message 0 seeds the first node;
+/// gRunPolygonPass.c:198-305 emits at the anchor, then advances the newest-first chain.
+/// </summary>
+internal sealed class WeaponRibbonEmitter
+{
+    private readonly List<Particle> _active = new(0x28);
+    private readonly (int X, int Y, int Z) _offset;
+    private readonly int[] _basis;
+    private readonly Func<uint> _random;
+    private readonly IList<ParticleLight>? _lights;
+    private int _flags;
+    internal EmitterEffectParams Parameters { get; }
+    internal int Flags => _flags;
+    internal (int X, int Y, int Z) Anchor { get; private set; }
+    internal IReadOnlyList<Particle> Particles => _active;
+
+    internal WeaponRibbonEmitter(EmitterEffectParams parameters, (int X, int Y, int Z) anchor,
+        Gte.Mat basis, Func<uint> random, IList<ParticleLight>? lights = null)
+    {
+        Parameters = parameters;
+        Anchor = anchor;
+        _basis = basis.W;
+        _random = random;
+        _lights = lights;
+        _flags = parameters.Flags;
+        int yaw = parameters.Yaw < 0 ? (int)(random() % (uint)-parameters.Yaw) : parameters.Yaw;
+        int pitch = parameters.Pitch < 0 ? (int)(random() % (uint)-parameters.Pitch) : parameters.Pitch;
+        // gBuildRotationMatrix(yaw, -pitch, 0), third row (its zero-roll branch).
+        int[] row = ScriptRender.Rotation(yaw, -pitch, 0).W;
+        int Offset(int index) => ((row[index] >> 4) * parameters.Radius) >> 12;
+        _offset = (Offset(6), Offset(7), Offset(8));
+        Spawn();
+    }
+
+    internal bool Advance(int step, (int X, int Y, int Z) ownerPosition, bool ownerRetired,
+        LevelMap? ground)
+    {
+        if (ownerRetired)
+        {
+            _flags |= 0x2001; // gInitEmitterParticle.c:383-387, message 7.
+            if ((_flags & 0x4000) != 0)
+            {
+                ReleaseAllLights();
+                return false;
+            }
+        }
+        if (_active.Count == 0) return (_flags & 1) == 0;
+        if ((_flags & 0x10) == 0) Anchor = ownerPosition;
+        var head = _active[0];
+        short distance = (short)(EnemyMath.ApproxVectorLength(
+            new[] { Anchor.X - head.X, Anchor.Y - head.Y, Anchor.Z - head.Z }) >> 4);
+        if ((_flags & 0x2000) == 0 && Parameters.Limit > 0)
+            for (; distance >= Parameters.Limit && _active.Count < 0x28; distance -= Parameters.Limit)
+                Spawn();
+
+        int shift = step << 4;
+        short scale = (short)((Parameters.SizeRate * shift) >> 12);
+        int previousStage = 3;
+        bool hit = false;
+        for (int i = 0; i < _active.Count;)
+        {
+            var particle = _active[i];
+            hit |= particle.HitGround;
+            particle.StepColour(Parameters, step);
+            particle.Size = (ushort)(particle.Size + scale);
+            if ((_flags & 0x8000) != 0) particle.Move(Parameters, shift);
+            if ((_flags & 2) != 0) UpdateParticleLight(ref particle);
+            if (hit || previousStage + particle.Stage == 6)
+            {
+                if ((_flags & 2) != 0) ReleaseParticleLight(ref particle);
+                _active.RemoveAt(i);
+            }
+            else
+            {
+                if ((_flags & 8) != 0 && ground is not null)
+                    particle.HitGround =
+                        particle.Y < LevelGround.Height(ground, particle.X, particle.Y, particle.Z, out _);
+                _active[i++] = particle;
+            }
+            previousStage = particle.Stage;
+        }
+        return _active.Count != 0 || (_flags & 1) == 0;
+    }
+
+    private void Spawn()
+    {
+        // gInitEmitterParticle.c:206-267; func_8001B148 rotates the short velocity by the owner basis.
+        short Velocity(int row)
+        {
+            int sum = (_basis[row] >> 4) * _offset.X + (_basis[row + 3] >> 4) * _offset.Y
+                + (_basis[row + 6] >> 4) * _offset.Z;
+            int jitter = Parameters.Jitter == 0 ? 0 : ((unchecked((int)_random()) >> 20) * Parameters.Jitter) >> 12;
+            return (short)((sum >> 12) + jitter);
+        }
+        var (r, g, b) = Parameters.Frames[0];
+        var particle = new Particle
+        {
+            X = Anchor.X, Y = Anchor.Y, Z = Anchor.Z, Size = (ushort)Parameters.Size,
+            R = r, G = g, B = b, Vx = Velocity(0), Vy = Velocity(1), Vz = Velocity(2),
+            TextureFrame = Parameters.TextureMode < 0 ? 1 : 0,
+            TextureTimer = Parameters.TextureMode < 0 ? 75 : 0,
+        };
+        if ((_flags & 2) != 0) SpawnParticleLight(ref particle);
+        _active.Insert(0, particle);
+    }
+
+    // gSpawnParticleLight.c:85-107, gSpawnDynamicLightNode.c:108-154, gInitMapLighting.c:44.
+    private void SpawnParticleLight(ref Particle particle)
+    {
+        if (_lights is null || _lights.Count >= ParticleLight.MaxLiveLights) return;
+        int extent = particle.Size << 1;
+        if (extent < ParticleLight.MinExtent) return;
+        var light = new ParticleLight
+        {
+            X = particle.X,
+            Y = particle.Y,
+            Z = particle.Z,
+            Red = particle.R,
+            Green = particle.G,
+            Blue = particle.B,
+            Radius = particle.Size << 5,
+            Angle = (int)(_random() & 0xFFF),
+        };
+        _lights.Add(light);
+        particle.Light = light;
+    }
+
+    // gUpdateParticleLight.c:67-81.
+    private void UpdateParticleLight(ref Particle particle)
+    {
+        int size = particle.Size << 5;
+        if (particle.Light is { } light)
+        {
+            light.Red = particle.R;
+            light.Green = particle.G;
+            light.Blue = particle.B;
+            light.X = particle.X;
+            light.Y = particle.Y;
+            light.Z = particle.Z;
+            light.Radius = size;
+        }
+        else if (size > ParticleLight.UpdateSpawnThreshold)
+        {
+            SpawnParticleLight(ref particle);
+        }
+    }
+
+    // gReleaseParticleLight.c:38-44.
+    private void ReleaseParticleLight(ref Particle particle)
+    {
+        if (particle.Light is not { } light) return;
+        _lights?.Remove(light);
+        particle.Light = null;
+    }
+
+    // gInitEmitterParticle.c:372-377 (case 10 teardown).
+    private void ReleaseAllLights()
+    {
+        if ((_flags & 2) == 0 || _lights is null) return;
+        for (int i = 0; i < _active.Count; i++)
+        {
+            var particle = _active[i];
+            ReleaseParticleLight(ref particle);
+            _active[i] = particle;
+        }
+    }
+
+    internal struct Particle
+    {
+        internal int X, Y, Z;
+        internal ushort Size;
+        internal byte R, G, B;
+        internal short Vx, Vy, Vz;
+        internal int Stage, TextureFrame, TextureTimer;
+        internal bool HitGround;
+        internal ParticleLight? Light;
+        internal readonly uint PacketColour => (uint)(R | (G << 8) | (B << 16));
+
+        internal void StepColour(EmitterEffectParams p, int step)
+        {
+            if (p.TextureMode < 0 && (TextureTimer -= step) <= 0)
+            {
+                TextureFrame = TextureFrame == 4 ? 1 : TextureFrame + 1;
+                TextureTimer = 75;
+            }
+            if (Stage >= 3) return;
+            var (r, g, b) = Stage == 2 ? default : p.Frames[Stage + 1];
+            var (dr, dg, db) = p.Slopes[Stage];
+            // gStepParticleColorChannels.c:43-96: snap each moving channel at its target;
+            // a zero delta also counts as complete.
+            bool moving = StepChannel(ref R, r, (dr * step) >> 8)
+                | StepChannel(ref G, g, (dg * step) >> 8)
+                | StepChannel(ref B, b, (db * step) >> 8);
+            if (!moving && ++Stage < 3) (R, G, B) = p.Frames[Stage];
+        }
+
+        internal void Move(EmitterEffectParams p, int shift)
+        {
+            Vy = (short)(Vy + ((p.Gravity * shift) >> 12));
+            Vx = (short)(Vx - ((Vx * p.Drag) >> 12));
+            Vy = (short)(Vy - ((Vy * p.Drag) >> 12));
+            Vz = (short)(Vz - ((Vz * p.Drag) >> 12));
+            X += (Vx * shift) >> 8;
+            Y += (Vy * shift) >> 8;
+            Z += (Vz * shift) >> 8;
+        }
+
+        private static bool StepChannel(ref byte current, byte target, int delta)
+        {
+            if (delta == 0) return false;
+            int next = current + delta;
+            bool moving = delta > 0 ? next < target : next > target;
+            current = moving ? (byte)next : target;
+            return moving;
+        }
+    }
+}

@@ -122,6 +122,8 @@ public sealed class SkyCaptainSystem
 
     private LevelMap? _map;
     private int _frameTime;
+    /// <summary>The frame delta of the running <see cref="Advance"/> call (gFrameDelta).</summary>
+    private int _frameDelta;
     private readonly int[] _groundProbe = new int[3];
     private Func<int[], int>? _activeGroundHeight;
     private readonly Func<int, int, int> _sampleGround;
@@ -149,6 +151,12 @@ public sealed class SkyCaptainSystem
     /// Null when no <see cref="LevelMap"/> is bound so unmodelled headless calls fail loudly.
     /// </summary>
     public Func<EnemyEntity, EnemyEntity, bool>? LineOfSightProbe { get; private set; }
+
+    /// <summary>
+    /// Coarse height grid of the bound mission (func_800695A8 gBuildCoarseHeightGrid), sampled
+    /// bilinearly by func_80069A38 in the type-9 hover path. Null before <see cref="BindMap"/>.
+    /// </summary>
+    public HeightGrid? HeightGrid { get; private set; }
 
     /// <summary>
     /// Wires the enemy attack cluster's terrain raycast hooks (<see cref="LineOfSightProbe"/> and
@@ -190,6 +198,8 @@ public sealed class SkyCaptainSystem
     {
         ArgumentNullException.ThrowIfNull(map);
         _map = map;
+        // func_800695A8 builds the coarse grid at load time; func_80069A38 samples it later.
+        HeightGrid = HeightGrid.Build(map);
         LineOfSightProbe = (ctx, target) =>
             MechCollision.Ray(
                 map,
@@ -208,6 +218,33 @@ public sealed class SkyCaptainSystem
 
     /// <summary>The drone is drawn unless it is in the dead state 5 (800324E0.c:292-295).</summary>
     public bool Visible => Drone is not null && Drone.Body.FA != 5;
+
+    /// <summary>
+    /// The body as the damage chain sees it (func_800357C0, 800357C0.c:117-201). Wired into the
+    /// player's hit candidates by <c>LevelScene.EnableFiring</c>.
+    /// </summary>
+    public SkyCaptainTarget? Target { get; private set; }
+
+    /// <summary>Local player record id the msg 9/11/14 identity latch compares (800357C0.c:163-195).</summary>
+    public int? LocalPlayerId { get; set; }
+
+    /// <summary>The entity world whose script runner the body's messages use (gInterpretEntityScript).</summary>
+    public EntityWorld? SourceWorld { get; set; }
+
+    /// <summary>Runs an RPNS offset with the scene's VM: <c>gInterpretEntityScript(entity, offset, a, b)</c>.</summary>
+    public Action<int, int, int>? RunScript { get; set; }
+
+    /// <summary>Model lookup for the body's collision coordinate (the scene's model table).</summary>
+    public Func<int, Model?>? ModelSource { get; set; }
+
+    /// <summary>
+    /// gSpawnEntitySlotTypes(entity-&gt;unk20, entity, arg2, (+0x19 &gt;&gt; 3) &amp; 0x1E, mode)
+    /// (func_8003B898) for the drone body - the ground-impact call 800324E0.c:261. LevelScene
+    /// wires this to <see cref="MapObjectRegistry.SpawnEntitySlotTypes(byte, MapOccupancySubject, int, int, int)"/>
+    /// with the Captain's occupancy subject, the same registry the retire footprints use
+    /// (8002A810.c:128-133); null leaves the call a no-op in headless tests.
+    /// </summary>
+    public Func<int, HoverEnemy, int, int, int, int>? OnSpawnEntitySlotTypes { get; set; }
 
     /// <summary>
     /// Spawns the Sky Captain from the first type-0x25 record, a Cact before a Csac (the Cact is
@@ -241,8 +278,10 @@ public sealed class SkyCaptainSystem
         Record = record;
         ModelId = record.Model();
         Team = record.Team;
+        LocalPlayerId = playerId;
         BuildStrategyUnits(records, playerId, playerPos, objectives);
         Drone = Create(record, playerPos, groundHeight);
+        Target = new SkyCaptainTarget(this, record);
         Spawner.ConfigureFromRecords(records, Team,
             (Drone.Body.Pos[0], Drone.Body.Pos[1], Drone.Body.Pos[2]), playerPos);
         Spawner.Reset(Economy);
@@ -334,7 +373,15 @@ public sealed class SkyCaptainSystem
             o.Flags24 = r.Flags;                     // 8002A5F4.c:133
             o.Pos[0] = r.X; o.Pos[1] = r.Y; o.Pos[2] = r.Z; // 8002A5F4.c:159
 
-            // func_80032180 (80032180.c:207-232). +0xA0 slot (:205) needs the definition table: left off.
+            // gInitHoverEnemy.c:205 and gInitStrategicDrone.c:164-165.
+            if (AttackEnv.Table.Entries.Length != 0)
+            {
+                EnemyAttackScheduler.InitSlot(d.BodySlot, ReadAttackDescriptor(r, 0x24), AttackEnv.Table);
+                EnemyAttackScheduler.InitSlot(d.Slot0, ReadAttackDescriptor(r, 0x58), AttackEnv.Table);
+                EnemyAttackScheduler.InitSlot(d.Slot1, ReadAttackDescriptor(r, 0x68), AttackEnv.Table);
+                o.FA0 = d.BodySlot.Definition is null ? 0u : 1u;
+            }
+            // func_80032180 (80032180.c:207-232).
             o.FA = (byte)r.U8(0x38);
             if (o.FA == 2) o.FA = 1;
             byte fb = (byte)r.U8(0x39);
@@ -401,6 +448,16 @@ public sealed class SkyCaptainSystem
         }
     }
 
+    // gInitAttackSchedulerSlot.c:15-25: offsets within each 16-byte source descriptor.
+    private static AttackDescriptorConfig ReadAttackDescriptor(EntityRecord r, int offset) => new()
+    {
+        Key = (short)r.U16(offset), FlagsF02 = (ushort)r.U16(offset + 2),
+        SearchF04 = (byte)r.U8(offset + 4), TargetClassF05 = (byte)r.U8(offset + 5),
+        RangeF06 = (ushort)r.U16(offset + 6), AngleF08 = (ushort)r.U16(offset + 8),
+        AngleF0A = (ushort)r.U16(offset + 10), Field0C = (ushort)r.U16(offset + 12),
+        RateF0E = (short)r.U16(offset + 14),
+    };
+
     private void InitStrategy(EntityRecord r, StrategicDrone d)
     {
         // 800331CC.c:199-236, additional AI/session fields shared by the two ticks.
@@ -448,7 +505,11 @@ public sealed class SkyCaptainSystem
         // +0x68 aliases the second score word on the 1P HUD (8002D1A0.c:204-207).
         var score = scene.Objectives?.Score.Score;
         if (Drone is not null && score is not null) Economy.F68 = score[1];
-        Advance(dt, pos => LevelGround.Height(scene.Map, pos[0], pos[1], pos[2], out _));
+        // Exactly one spawner path may run: when the retail CSAC path is enabled on the scene,
+        // suppress the retired BuildOrderSpawner so both paths can never spawn or move units
+        // simultaneously.
+        AdvanceCore(dt, pos => LevelGround.Height(scene.Map, pos[0], pos[1], pos[2], out _),
+            runBuildOrderSpawner: !scene.EnableCsacSpawner);
         if (Drone is not null && score is not null) score[1] = Economy.F68;
         // Message 10 of func_8002D664 hands the touching entity to gTryCaptureObjective. The strategic
         // drone is gSinglePlayerEntity (func_800331CC:243): a type-0x25 candidate whose entity id is
@@ -485,18 +546,37 @@ public sealed class SkyCaptainSystem
     }
 
     /// <summary>Message 6 with an explicit func_80066F78 probe (testable without a mission).</summary>
-    public void Advance(int dt, Func<int[], int> groundHeight)
+    public void Advance(int dt, Func<int[], int> groundHeight) =>
+        AdvanceCore(dt, groundHeight, runBuildOrderSpawner: true);
+
+    private void AdvanceCore(int dt, Func<int[], int> groundHeight, bool runBuildOrderSpawner)
     {
         _frameTime = unchecked(_frameTime + dt);
+        // The damage of the last frame reaches the body before the tick reads it: the collision pass
+        // writes the target's health, and +0x1C is the word the tick and the draw share.
+        if (Drone is { } live && Target is { } targetBody) live.Body.F1C = targetBody.Health;
         // 800357C0.c:141-144: msg 6 returns 0 while +0xFA == 5, the drone tick does not run.
         if (Drone is { } d && d.Body.FA != 5)
         {
             PullFromBody(d);
             StrategicDroneTick.Tick(d.Drone, new TickWorld(this, d, groundHeight), dt);
         }
+        if (Drone is { } sync && Target is { } after) after.Health = sync.Body.F1C;
+        // 8004CE04.c:59-60 sends message 4 to every entity whose health word is negative, once per
+        // frame and after the message 6 pass. The drone body is not in the port's entity list, so its
+        // delivery lives here; func_800357C0 answers it with the +0x100 countdown and re-arms the
+        // body once it expires (800357C0.c:148-161) instead of retiring it.
+        if (Target is { Health: < 0 } dead && SourceWorld is { } world)
+        {
+            _frameDelta = dt;
+            HandleDroneMessage(4, world, dead, null);
+        }
+        if (Drone is { } rearmSync && Target is { } rearms) rearms.Health = rearmSync.Body.F1C;
+        if (Target is { } moving) moving.RefreshCoord();
         // Opt-in port extension beyond retail: materialize build-order production and keep already
-        // spawned units moving even when the drone is inactive or in state 5.
-        if (_enableBuildOrderSpawner)
+        // spawned units moving even when the drone is inactive or in state 5, unless the live CSAC
+        // spawner owns unit movement on the scene.
+        if (_enableBuildOrderSpawner && runBuildOrderSpawner)
         {
             _activeGroundHeight = groundHeight;
             try
@@ -509,6 +589,107 @@ public sealed class SkyCaptainSystem
                 _activeGroundHeight = null;
             }
         }
+    }
+
+    /// <summary>
+    /// func_800357C0 message dispatch (800357C0.c:117-201): messages 1/2/6 answer locally, message 4
+    /// counts the dead body down, and everything else reaches the flyer handler func_80032F3C after
+    /// the msg 9/11/14 identity latch.
+    /// </summary>
+    /// <param name="target">The body block the base handler reads and writes.</param>
+    internal int HandleDroneMessage(int message, EntityWorld world, SkyCaptainTarget target, object? data)
+    {
+        var body = Drone?.Body;
+        if (body is null) return -1;
+        switch (message)
+        {
+            case 1: return 0x138;                                                 // :135-136
+            case 2: return 0;                                                     // :138-139 (already spawned)
+            case 6: return 0;                                                     // :141-146 (ticked by Advance)
+            case 4 when body.FA == 5:
+                // :148-161: the corpse timer, then gRearmDroneWander.
+                StepDeadDrone(Drone!, _frameDelta);
+                return 0;
+        }
+        // :163-197: messages 9/11/14 raise the AI event word when the id is the local player's. The
+        // port's source word carries the 0x8000 player-space flag (LevelScene.EnableFiring), which
+        // ApplyBaseDamage strips with 0x7FFF.
+        if (message is 9 or 11 or 14 && LocalPlayerId is { } player && Target is not null)
+        {
+            int id = message switch
+            {
+                // :163-170: message 9 reads the attacker from the record's +0x08 and compares its
+                // +0x14 with the player's. The port's AreaHit carries that entity in Source; the
+                // projectile blast has no live source entity, so its source word holds the
+                // shooter-derived id instead - stripped of the 0x8000 flag like the other area hits.
+                9 => data is AreaHit area
+                    ? area.Source is { } attacker ? attacker.RecordId & 0x7FFF : (int)(area.SourceWord & 0x7FFFu)
+                    : -1,
+                14 => data is DirectHit hit ? (int)(hit.SourceWord & 0x3FFF) : -1,
+                11 when data is ProjectileContact contact => contact.RecordId & 0x7FFF,
+                11 => data is LiveEntity other ? other.RecordId : -1,
+                _ => -1,
+            };
+            if (id == player) Economy.FE0 = 5;
+        }
+        return HoverHandler(message, world, target, data);
+    }
+
+    /// <summary>
+    /// gHandleTumblingFlyer (80032F3C.c:61-101): message 4 makes the flyer tumble when it is neither
+    /// falling nor down, and retires it otherwise; message 11/14 reach gEntityBaseHandler.
+    /// </summary>
+    private int HoverHandler(int message, EntityWorld world, SkyCaptainTarget target, object? data)
+    {
+        if (message == 4 && Drone is { } d
+            && HoverEnemyTick.EnterDeathTumble(d.Body, () => Random.Next()))
+            return 0;
+        return LiveEntity.BaseHandler(message, target, world, data);
+    }
+
+    /// <summary>
+    /// Message 4 of a dead body (800357C0.c:148-161): subtract the frame delta from +0x100 and re-arm
+    /// the drone when the s16 result is no longer positive.
+    /// </summary>
+    private void StepDeadDrone(StrategicDrone d, int dt)
+    {
+        int diff = d.Body.F100 - dt;
+        d.Body.F100 = unchecked((ushort)diff);
+        if ((short)diff > 0) return;
+        RearmDrone();
+    }
+
+    /// <summary>
+    /// gRearmDroneWander (80035698.c:121-159): health back to the spawn maximum, the AI record words
+    /// restored, the body back at its home position with a random heading and the initial state of the
+    /// spawn (AI record +0x1D, written by func_800331CC:200) re-armed.
+    /// </summary>
+    private void RearmDrone()
+    {
+        if (Drone is not { } d) return;
+        var o = d.Body;
+        var ai = d.Ai;
+        o.F1C = unchecked((short)o.F1E);                                          // :122
+        ai.Limit = unchecked((short)(((short)o.F1E >> 1) - (Random.Next() & 0x3F))); // :123
+        o.F19 &= 0x0F;                                                            // :124
+        o.F4 = ai.BaseF4;                                                         // :126 (ai+0x24)
+        o.Flags24 &= 0xFDFFFFCAu;                                                 // :127
+        o.FA = 4;                                                                 // :131
+        o.F8 = ai.PromoteTo;                                                      // :132 (ai+0x20)
+        ai.TickTimer = 0;                                                         // :133 (ai+0x18)
+        ai.Mode = 0;                                                              // :136 (ai+0x1A)
+        var (sin, cos) = MechMath.SinCos(Random.Next() & 0xFFF);                  // :142
+        o.Dir[0] = sin; o.Dir[1] = 0; o.Dir[2] = cos;                             // :142-146 (+0x78)
+        o.E8[0] = o.E8[1] = o.E8[2] = 0;                                          // :139-141
+        o.Pos[0] = o.D0X; o.Pos[1] = o.D4Y; o.Pos[2] = o.D8Z;                     // :147
+        BuildBasis(o);                                                            // :148 func_800193F8
+        o.FA = ai.InitialFA;                                                      // :158 (ai+0x1D)
+        if (Target is { } target)
+        {
+            target.Health = o.F1C;
+            target.RefreshCoord();
+        }
+        Economy.FE0 = 9;                                                          // :161
     }
 
     /// <summary>Copies the words the tick shares with the body (+0x1C/+0xDC/+0xF4/+0xF8/+0xFA).</summary>
@@ -599,7 +780,7 @@ public sealed class SkyCaptainSystem
     private static int Fmul(int a, int b) => unchecked((int)(((long)a * b) >> 16));
 
     /// <summary>The strategy, timer and mover services share one scene and one drone.</summary>
-    private sealed class TickWorld : StrategicDroneTick.IWorld, DroneStrategy.IWorld, IHoverEnemyWorld
+    internal sealed class TickWorld : StrategicDroneTick.IWorld, DroneStrategy.IWorld, IHoverEnemyWorld
     {
         private readonly SkyCaptainSystem _sys;
         private readonly StrategicDrone _d;
@@ -674,7 +855,19 @@ public sealed class SkyCaptainSystem
             attack.Set(target?.Target);
             self.Aq6 = attack.Mode;
             // func_80033608's null path parks the slot but leaves +0xB8 intact.
-            if (target is not null) self.B8Ref = unit;
+            if (target is not null)
+            {
+                self.B8Ref = unit;
+                if (targetChanged)
+                {
+                    // The same call also writes the owner's own +0xB8/+0xBC
+                    // (gSetDroneAttackTarget.c:83,87), which is the body slot at +0xA0:
+                    // +0x18/+0x1C, so the hover-stepped descriptor is aimed at the same
+                    // entity as the two AI slots (+0x50/+0x78).
+                    _d.BodySlot.Target18 = target.Enemy;
+                    _d.BodySlot.Target18Value = attack.CachedValue;
+                }
+            }
             ApplyAttackMirror(_d.Slot0, attack.First, target, modeChanged, targetChanged);
             ApplyAttackMirror(_d.Slot1, attack.Second, target, modeChanged, targetChanged);
         }
@@ -730,13 +923,23 @@ public sealed class SkyCaptainSystem
         /// </summary>
         public void StepAttackScheduler(StrategicDroneTick.AiState ai, int which, StrategicDroneTick.DroneEntity self, int delta)
         {
-            var slot = which == 0 ? _d.Slot0 : _d.Slot1;
+            StepSlot(which == 0 ? _d.Slot0 : _d.Slot1, delta);
+        }
+
+        private void StepSlot(AttackSlot slot, int delta)
+        {
             var o = _d.Body;
             var owner = new EnemyEntity
             {
                 Mode16 = o.Type,
                 State1C = o.F1C,
                 FlagWord24 = o.Flags24,
+                // obj+0x14/+0x18 come from the spawn record (8002A5F4.c:116-118): the id the
+                // fire tail saves into the shot request (gSpawnDirectShot.c:73,102) and the
+                // team byte the class-4 filter of the search compares (8004E80C.c:130-132).
+                Word14 = (ushort)(_sys.Record?.Id ?? 0),
+                Team14 = (ushort)_sys.Team,
+                Type18 = (byte)_sys.Team,
                 PositionX = o.Pos[0], PositionY = o.Pos[1], PositionZ = o.Pos[2],
                 // Retail updates entity +0x5C via gGteTransformVerticesWide (800324E0.c:384) from
                 // the model vertex table; HoverEnemy has no model transform yet, so +0x50 is used
@@ -761,18 +964,144 @@ public sealed class SkyCaptainSystem
             PullFromBody(_d);
         }
 
-        // IHoverEnemyWorld. func_80069A38 is not ported: the point probe func_80066F78 stands in.
-        public int SampleHeightBilinear(int[] pos) => _ground(pos);
+        // IHoverEnemyWorld. 800324E0.c:330 samples the mission's coarse height grid bilinearly
+        // (func_80069A38); the point probe func_80066F78 stays in use for gGetGroundHeight
+        // (800324E0.c:368) and for callers without a grid.
+        public int SampleHeightBilinear(int[] pos) =>
+            _sys.HeightGrid is { } grid ? grid.Sample(pos) : _ground(pos);
         public int GetGroundHeight(int[] pos) => _ground(pos);
-        public HoverEnemyHit? FindTargetEntity(HoverEnemy o) => null;   // type 0x25 never searches (800324E0.c:167)
-        public void StepAttackScheduler(HoverEnemy o, int dt) { }        // +0xA0 slot not initialised (80032180.c:205)
-        public void SpawnEntitySlotTypes(int tableIndex, HoverEnemy o, int a2, int a3, int a4) { }
+        /// <summary>
+        /// The hover tick guards its own func_8004E80C search with <c>type != 0x25</c>
+        /// (800324E0.c:167), so a type-0x25 body never runs it and this stays null without
+        /// blocking anything: the +0xC8 word only steers the movement (800324E0.c:224-226).
+        /// The attack slots take their target from the func_80033608 mirror into +0xB8/+0xBC
+        /// (gSetDroneAttackTarget.c:83,87) or, without a cached target, from func_800600E8's
+        /// search over <see cref="SkyCaptainSystem.AttackEnv"/>.Entities (the D_800A8F90 view).
+        /// </summary>
+        public HoverEnemyHit? FindTargetEntity(HoverEnemy o) => null;
+        public void StepAttackScheduler(HoverEnemy o, int dt) => StepSlot(_d.BodySlot, dt); // gUpdateHoverEnemy.c:371-373
+
+        /// <summary>
+        /// func_8003B898 on the body block, e.g. the ground-impact call 800324E0.c:261:
+        /// gSpawnEntitySlotTypes(o-&gt;f20, o, 0, (o-&gt;f19 &gt;&gt; 3) &amp; 0x1E, 2).
+        /// </summary>
+        public void SpawnEntitySlotTypes(int tableIndex, HoverEnemy o, int a2, int a3, int a4) =>
+            _ = _sys.OnSpawnEntitySlotTypes?.Invoke(tableIndex, o, a2, a3, a4);
         public void FlagQuartileChange(HoverEnemy o) { }
         public int SessionWord13() => _sys.Difficulty;
         public int FrameTime() => _sys._frameTime;
-        public void RunDeathScript(HoverEnemy o) { }
+
+        /// <summary>
+        /// 800324E0.c:272-273: <c>gInterpretEntityScript(o-&gt;f98, 0, -1, o)</c> at the ground impact of a
+        /// type-0x25 body; +0x98 is the record's retire script (8002A5F4.c:109), script 1775 of CONFT
+        /// record 287, which awards the kill score and latches the defeat flag.
+        /// </summary>
+        public void RunDeathScript(HoverEnemy o) => _sys.RunScript?.Invoke(o.F98, 0, -1);
+
         public bool IsPlayerBlockClass(int id) => false;
+
         public void CreditPlayerKill() { }
-        public void AdvanceAnimation(HoverEnemy o, int dt) { }
+
+        /// <summary>800324E0.c:162-165: gAdvanceAnimTrack on +0x120, then gSetModelFrame on +0x12C.</summary>
+        public void AdvanceAnimation(HoverEnemy o, int dt)
+        {
+            if (o.Animation is not { } anim) return;
+            anim.Advance(dt);
+            o.F12C = anim.Frame;
+        }
+    }
+}
+
+/// <summary>
+/// The Sky Captain body as the damage chain sees it. func_800357C0 (800357C0.c:117-201) is the
+/// type-0x25 handler, and retail's pair collision sends message 11 or 14 to it exactly like to any
+/// other entity in the query grid (800620D8.c:99-100); the port's entity list never holds the drone,
+/// so this block hands the same messages to the same base handler.
+/// </summary>
+public sealed class SkyCaptainTarget : LiveEntity
+{
+    private readonly SkyCaptainSystem _system;
+
+    internal SkyCaptainTarget(SkyCaptainSystem system, EntityRecord record)
+    {
+        ArgumentNullException.ThrowIfNull(system);
+        ArgumentNullException.ThrowIfNull(record);
+        _system = system;
+        RecordIdValue = record.Id;
+        // gInitEntityBase copies the script offsets (8002A5F4.c:108-109), health, flags and the
+        // slot column of the spawn definition (8002A5F4.c:127-138).
+        DamageScript = record.Scripts.ElementAtOrDefault(0);
+        RetireScript = record.Scripts.ElementAtOrDefault(1);
+        Health = MaxHealth = unchecked((short)record.Health);
+        SlotIndex = (byte)record.U8(0x20);
+        if (system.Drone is { } drone)
+        {
+            Health = MaxHealth = unchecked((short)drone.Body.F1E);
+            drone.Body.F98 = RetireScript;   // +0x98: the script the impact of :257 runs
+        }
+        RefreshCoord();
+    }
+
+    private int RecordIdValue { get; }
+
+    /// <inheritdoc/>
+    public override int RecordId => RecordIdValue;
+
+    /// <inheritdoc/>
+    public override int DispatchType => SkyCaptainSystem.SkyCaptainType;
+
+    /// <summary>
+    /// obj+0x5C for the projectile pair pass: the live body basis +0x2C applied to the selected 3DBB
+    /// frame centre <c>o-&gt;f70</c> of the model at +0x28, the store gUpdateHoverEnemy.c:381-384 runs
+    /// at the tail of every tick. Every path of the drone update func_8003532C ends in that routine
+    /// (gUpdateStrategicDrone.c:233), so the Captain takes the same writer as a CSAC flyer.
+    /// <see cref="LiveEntity.Coord"/> stays at obj+0x50 with the first-frame bounds; the pair test
+    /// and the banded radial walk both read the transformed centre.
+    /// </summary>
+    public override CollisionCoord? PairCoord
+    {
+        get
+        {
+            // A null Coord is the grounded corpse, whose flag 4 keeps it out of the pair pass.
+            if (Coord is null) return null;
+            if (_system.Drone is not { } d ||
+                _system.ModelSource?.Invoke(_system.ModelId) is not { } model) return Coord;
+            var body = d.Body;
+            var basis = new int[9];
+            for (int r = 0; r < 3; r++)
+                for (int c = 0; c < 3; c++)
+                    basis[r * 3 + c] = body.BasisRows[r][c];
+            return CollisionCoord.FromModel(body.Pos[0], body.Pos[1], body.Pos[2], model,
+                Math.Max(0, (int)body.F12C), basis);
+        }
+    }
+
+    /// <inheritdoc/>
+    public override (int X, int Z) GroundPosition =>
+        _system.Drone is { } d ? (d.Body.Pos[0], d.Body.Pos[2]) : (0, 0);
+
+    /// <summary>
+    /// obj+0x28 coordinate: position +0x50 with the radius, height and width of the model's first
+    /// frame (func_80013AF0 reads them from the 3DBB record, see <see cref="CollisionCoord"/>).
+    /// </summary>
+    internal void RefreshCoord()
+    {
+        // The grounded corpse carries flag 4 in retail and is out of the pair pass until rearm.
+        if (_system.Drone is not { Body.FA: not 5 } d) { Coord = null; return; }
+        var bounds = _system.ModelSource?.Invoke(_system.ModelId)?.FrameBounds;
+        var o = d.Body;
+        Coord = bounds is { Count: > 0 }
+            ? CollisionCoord.FromFrameBounds(o.Pos[0], o.Pos[1], o.Pos[2], bounds)
+            : new CollisionCoord(o.Pos[0], o.Pos[1], o.Pos[2], 0, 0, 0);
+    }
+
+    /// <inheritdoc/>
+    public override int HandleMessage(int message, EntityWorld world, object? data)
+    {
+        ArgumentNullException.ThrowIfNull(world);
+        int result = _system.HandleDroneMessage(message, world, this, data);
+        // The damage of message 11/14 lands in +0x1C, the word the tick and the draw read.
+        if (_system.Drone is { } d) d.Body.F1C = Health;
+        return result;
     }
 }

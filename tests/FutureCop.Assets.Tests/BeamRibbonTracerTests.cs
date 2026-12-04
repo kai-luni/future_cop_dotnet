@@ -1,0 +1,363 @@
+using System.Buffers.Binary;
+using FutureCop.Assets;
+using FutureCop.Game;
+using FutureCop.View;
+using Xunit;
+
+namespace FutureCop.Assets.Tests;
+
+/// <summary>
+/// Todo 84: the per-type beam geometry of gBeamPartUpdate (func_8006B23C, gBeamPartUpdate.c:389-422)
+/// that <see cref="LevelWeapons.AdvanceBeams"/> rebuilds into <see cref="LevelWeapons.BeamPrimitives"/>
+/// every frame, and the scene draw queue that renders it (LevelScene.QueueBeamGeometry). Shipped PA
+/// beam defs (identical in all five missions): id 0x00 = type 0x0A, 0x01 = 0x0C, 0x02 = 0x0E,
+/// 0x03 = 0x0B with secondary column 0x32 resolving to a kind-0x58 ribbon record.
+/// </summary>
+public sealed class BeamRibbonTracerTests
+{
+    private static string FindMission()
+    {
+        foreach (var candidate in new[]
+                 {
+                     "build/disc/files/PA/CONFT.MIS", "../../../../build/disc/files/PA/CONFT.MIS",
+                     "../../../../../build/disc/files/PA/CONFT.MIS",
+                 })
+            if (File.Exists(candidate)) return candidate;
+        throw new FileNotFoundException("build/disc/files/PA/CONFT.MIS");
+    }
+
+    private static (LevelScene Scene, LevelWeapons Weapons, IReadOnlyList<PlayerPart> Parts) Level()
+    {
+        string mis = FindMission();
+        var scene = new LevelScene(mis);
+        scene.EnableMechMovement();
+        scene.EnableFiring();
+        var parts = PlayerAssembly.Build(scene.Actor, new MisFile(mis).Models, mainFrame: 0);
+        return (scene, scene.Weapons!, parts);
+    }
+
+    /// <summary>
+    /// gBeamPartUpdate.c:389-401: a 0x0B beam emits one ribbon from the muzzle (v58) to the far end
+    /// (v38) with the s1 record's words. The shipped CONFT id 0x03 column 0x32 record is kind 0x58
+    /// with unk36 = 0xF segments, unk38 = 1 strip, colour 0x60/0x60/0x60, divisor 0x198,
+    /// arg9 = 0x7FD6, arg10 = 0xF000 (-0x1000), arg11 = 0, unk48 = 0x27 and unk4A = 0x2 (bit 3 clear,
+    /// so the far node keeps the 0x27 width, :393). Its unk15 = 0, so the muzzle effect id of
+    /// :266-268 is 0 and no muzzle spawn happens; the impact effect (s3->unk1A = 0x35, unk49 = 5,
+    /// unk00 = 0x800, :424-429) fires when the trace clips - aimed straight down here.
+    /// </summary>
+    [ConftFact]
+    public void Type0x0BEmitsOneRibbonWithTheShippedS1Record()
+    {
+        var (scene, weapons, parts) = Level();
+        weapons.Equip(new byte[] { 0x03, 0x03, 0x03 });
+        var half = weapons.RecordOf(0)!.HalfA;
+        Assert.Equal(0x0B, half.Action);
+        Assert.Equal(0x32, half.SecondaryColumn);
+        Assert.Equal(0x35, half.ObjWord0E);
+
+        // Odd counter: s7 parity 1, but a 0x0B beam always transforms the first arm record
+        // (gBeamPartUpdate.c:259-261, instance = b + 0x178), so the beam side stays 0.
+        weapons.Slots.Ammo[0] = 3;
+        weapons.Slots.Timers[0] = 0;
+        var body = scene.Walker!;
+        body.AxisX = 0;
+        body.AxisY = -0x10000;
+        body.AxisZ = 0;
+        Assert.Equal(1, weapons.TryFireSlot(body, parts, 0));
+        Assert.Equal(1, weapons.MuzzleSide);
+        var beam = Assert.Single(weapons.Beams);
+        Assert.Equal(0, beam.ArmSide);
+
+        weapons.AdvanceBeams();
+        Assert.True(beam.ClippedToGround);
+
+        var ribbon = Assert.IsType<RibbonBeam>(Assert.Single(weapons.BeamPrimitives));
+        Assert.Equal(0xF, ribbon.Params.Segments);
+        Assert.Equal(1, ribbon.Params.Strips);
+        Assert.Equal(0x60, ribbon.Params.R);
+        Assert.Equal(0x60, ribbon.Params.G);
+        Assert.Equal(0x60, ribbon.Params.B);
+        Assert.Equal(0x198, ribbon.Params.Divisor);
+        Assert.Equal(0x7FD6, ribbon.Params.Arg9);
+        Assert.Equal(-0x1000, ribbon.Params.Arg10);
+        Assert.Equal(0, ribbon.Params.Arg11);
+        Assert.Equal(0x27, ribbon.Params.StartWidth);
+        Assert.Equal(0x27, ribbon.Params.EndWidth);
+        Assert.Equal(0, ribbon.Params.EffectColumn);
+        Assert.Equal((beam.X, beam.Y, beam.Z), ribbon.Start);
+        Assert.Equal((beam.End.X, beam.End.Y, beam.End.Z), ribbon.End);
+
+        // s1->unk15 = 0 clears the muzzle id (:266-268, :436 `if (id != 0)`), so the only spawn is
+        // the impact effect at the clipped far end.
+        var impact = Assert.Single(weapons.EffectSpawns);
+        Assert.Equal(0x35, impact.Column);
+        Assert.Equal(BeamGeometry.ImpactEffectFlag, impact.ParamWord);
+        Assert.Equal(BeamGeometry.ImpactEffectParam, impact.LifetimeTicks);
+        Assert.Equal((beam.End.X, beam.End.Y, beam.End.Z), (impact.X, impact.Y, impact.Z));
+        Assert.False(impact.NearPlayer);
+    }
+
+    /// <summary>
+    /// gBeamPartUpdate.c:409-416: a 0x0C beam emits one tracer - first half (flag clear) scale 0x200,
+    /// flags 0x30000 + (rand &amp; 0x1F000), green core D_8009F384; second half scale 0x300, flags
+    /// 0x60000 | (rand &amp; 0x1F000), red core D_8009F380. The muzzle effect is s3->unk1B (:268).
+    /// Core words read from SLUS_007.39: D_8009F380 at file 0x8FB80 = 0x0808FF00,
+    /// D_8009F384 at 0x8FB84 = 0x0CFF0C00; gDrawTracerBand.c:93 uses field40 &gt;&gt; 8 as the packet
+    /// colour (0x00BBGGRR), so red = 0xFF0808 and green = 0x0CFF0C in 0xRRGGBB.
+    /// </summary>
+    [ConftFact]
+    public void Type0x0CEmitsOneTracerWithTheRetailFlagsAndCoreColours()
+    {
+        var (scene, weapons, parts) = Level();
+        weapons.Equip(new byte[] { 0x01, 0x01, 0x01 });
+        var halfA = weapons.RecordOf(0)!.HalfA;
+        Assert.Equal(0x0C, halfA.Action);
+        Assert.Equal(0x1E, halfA.SecondaryColumn);
+        weapons.Random = () => 0x1FABC;
+        weapons.Slots.Timers[0] = 0;
+
+        Assert.Equal(1, weapons.TryFireSlot(scene.Walker!, parts, 0));
+        weapons.AdvanceBeams();
+        var tracer = Assert.IsType<TracerBeam>(Assert.Single(weapons.BeamPrimitives));
+        Assert.Equal(0x200, tracer.Scale);
+        Assert.Equal(0x30, tracer.Width);
+        Assert.Equal(0x30000 + 0x1F000, tracer.FlagsWord);   // 0x1FABC & 0x1F000 = 0x1F000
+        Assert.Equal(BeamGeometry.TracerGreenCoreColourWord, tracer.CoreColourWord);
+        Assert.Equal(0x0CFF0C00u, tracer.CoreColourWord);
+        Assert.Equal(0x0CFF0Cu, tracer.CoreRgb);
+        // The 0x0C muzzle effect id is s3->unk1B = 0x1E with unk49 = 0x60 (:431-437).
+        var muzzle = Assert.Single(weapons.EffectSpawns);
+        Assert.Equal(0x1E, muzzle.Column);
+        Assert.Equal(BeamGeometry.MuzzleEffectParam, muzzle.LifetimeTicks);
+        Assert.False(muzzle.NearPlayer);
+
+        // Second half (positive reserve counter): red core, scale 0x300, flags 0x60000 | ...
+        weapons.Beams.Clear();
+        weapons.EffectSpawns.Clear();
+        weapons.Slots.Reserve[0] = 7;
+        weapons.Slots.Timers[0] = 0;
+        var halfB = weapons.RecordOf(0)!.HalfB!;
+        Assert.Equal(1, halfB.Half);
+        Assert.Equal(0x0C, halfB.Action);
+        Assert.Equal(0x23, halfB.SecondaryColumn);
+        Assert.Equal(1, weapons.TryFireSlot(scene.Walker!, parts, 0));
+        weapons.AdvanceBeams();
+        var tracerB = Assert.IsType<TracerBeam>(Assert.Single(weapons.BeamPrimitives));
+        Assert.Equal(0x300, tracerB.Scale);
+        Assert.Equal(0x60000 | 0x1F000, tracerB.FlagsWord);
+        Assert.Equal(BeamGeometry.TracerRedCoreColourWord, tracerB.CoreColourWord);
+        Assert.Equal(0x0808FF00u, tracerB.CoreColourWord);
+        Assert.Equal(0xFF0808u, tracerB.CoreRgb);
+        Assert.Equal(0x23, Assert.Single(weapons.EffectSpawns).Column);
+    }
+
+    /// <summary>
+    /// gBeamPartUpdate.c:418-421 + gAttachNearPlayerEffect (func_8005BDE4): a 0x0E beam emits no
+    /// geometry, clears id and fp (no muzzle/impact spawn), and spawns the source->unk0F
+    /// (def + 0x1B = 0x28) column at the player's spawn row 1, attached to the arm instance, with
+    /// the node lifetime 0x32 and gated on the arm being within 0x1FFFF of a player ground anchor.
+    /// </summary>
+    [ConftFact]
+    public void Type0x0EAttachesOnlyTheNearPlayerEffectToTheArm()
+    {
+        var (scene, weapons, parts) = Level();
+        weapons.Equip(new byte[] { 0x02, 0x02, 0x02 });
+        var half = weapons.RecordOf(0)!.HalfA;
+        Assert.Equal(0x0E, half.Action);
+        Assert.Equal(0x28, half.SecondaryColumn);
+
+        weapons.Slots.Timers[0] = 0;
+        Assert.Equal(1, weapons.TryFireSlot(scene.Walker!, parts, 0));
+        var beam = Assert.Single(weapons.Beams);
+        weapons.AdvanceBeams();
+
+        Assert.Empty(weapons.BeamPrimitives);
+        var near = Assert.Single(weapons.EffectSpawns);
+        Assert.True(near.NearPlayer);
+        Assert.Equal(0x28, near.Column);
+        Assert.Equal(1, near.Row);
+        Assert.Equal(BeamGeometry.NearPlayerLifetime, near.LifetimeTicks);
+        Assert.Equal(0x32, near.LifetimeTicks);
+        Assert.Equal(BeamGeometry.NearPlayerGate, 0x1FFFF);
+        Assert.Equal(beam.ArmSide, near.ArmSide);
+        Assert.Equal((beam.X, beam.Y, beam.Z), (near.X, near.Y, near.Z));
+    }
+
+    /// <summary>
+    /// gBeamPartUpdate.c:403-405 calls gSpawnChainBeamArcs (func_8006A524) only inside the second
+    /// half's <c>if (flag)</c>, and only when the map trace missed ((s5 &amp; 0xFF) ? 0 : c). Each arc
+    /// is a ribbon with (s16)s1->unk36 &gt;&gt; 1 = 7 segments from the hit entity to an accepted
+    /// candidate (at most two, per-axis delta &lt;= 0x7FFF, different kind, flag bit 0 clear, random
+    /// start index). A first-half 0x0B beam with the same hit emits the ribbon but no arcs.
+    /// </summary>
+    [ConftFact]
+    public void TheSecondHalf0x0BHitSpawnsChainArcsButTheFirstHalfDoesNot()
+    {
+        string mis = FindMission();
+        var weapons = new LevelWeapons(new MisFile(mis));
+        weapons.Random = () => 0u;
+        var world = new EntityWorld();
+        var hit = new BlastProbe(3, 0x100, 0, y: 0x100);
+        var candidate = new BlastProbe(4, 0x100, 0x2000, y: 0x100);
+        world.Spawn(hit);
+        world.Spawn(candidate);
+        world.CullActive(0x800, 0);
+        weapons.BeamHitWorld = world;
+
+        var record = weapons.Registry[0x03];
+        // Segment (0,0x100,0) -> (0x200,0x100,0); the hit entity sits on it, the candidate 0x2000
+        // to the side (inside the 0x7FFF per-axis arc limit of func_8006A524).
+        foreach (var (half, expectArcs) in new[] { (record.HalfB!, true), (record.HalfA, false) })
+        {
+            weapons.Beams.Clear();
+            weapons.BeamPrimitives.Clear();
+            weapons.EffectSpawns.Clear();
+            weapons.Beams.Add(new Beam(half, 0, 0x100, 0, new[] { 0x100, 0, 0 }, 0x2000, 0));
+            weapons.AdvanceBeams();
+
+            var beam = weapons.Beams[0];
+            Assert.True(beam.HitEntityThisFrame);
+            Assert.Same(hit, beam.LastHitEntity);
+            var ribbon = Assert.IsType<RibbonBeam>(weapons.BeamPrimitives[0]);
+            Assert.Equal(0xF, ribbon.Params.Segments);
+            var arcs = weapons.BeamPrimitives.OfType<ChainArcBeam>().ToList();
+            if (!expectArcs)
+            {
+                Assert.Empty(arcs);
+                continue;
+            }
+            var arc = Assert.Single(arcs);
+            Assert.Equal(0xF >> 1, arc.Params.Segments);       // (s16)params->unk36 >> 1
+            Assert.Equal(0x60, arc.Params.R);
+            Assert.Equal(0x198, arc.Params.Divisor);
+            Assert.Equal((0x100, 0x100, 0), arc.Start);
+            Assert.Equal((0x100, 0x100, 0x2000), arc.End);
+        }
+    }
+
+    /// <summary>
+    /// The scene feeds the primitives into the painter's-order draw queue as flat quads
+    /// (LevelScene.QueueBeamGeometry): a 0x0B ribbon queues one quad per segment (0xF here) and a
+    /// 0x0C tracer one quad, while 0x0A queues none (asserted in PlayerSecondaryEffectTests).
+    /// </summary>
+    [ConftFact]
+    public void TheSceneQueuesRibbonAndTracerQuadsIntoTheDrawQueue()
+    {
+        var (scene, weapons, parts) = Level();
+        foreach (var (id, expectQuads) in new[] { ((byte)0x03, 0xF), ((byte)0x01, 1) })
+        {
+            weapons.Beams.Clear();
+            weapons.BeamPrimitives.Clear();
+            weapons.Equip(new byte[] { id, id, id });
+            weapons.Slots.Timers[0] = 0;
+            Assert.Equal(1, weapons.TryFireSlot(scene.Walker!, parts, 0));
+            weapons.AdvanceBeams();
+            Assert.NotEmpty(weapons.BeamPrimitives);
+
+            int best = 0;
+            for (int yaw = 0; yaw < 360; yaw += 15)
+            {
+                scene.Render(new LevelCamera(yaw, 20.0, 0x1200));
+                best = Math.Max(best, scene.BeamQuadPrimitives);
+            }
+            Assert.True(best > 0, $"no beam quads were queued for weapon id 0x{id:X2}");
+            Assert.True(best <= expectQuads, $"more quads ({best}) than segments ({expectQuads})");
+            if (id == 0x03) Assert.Equal(expectQuads, best);
+        }
+    }
+
+    /// <summary>
+    /// gCreateRibbonBeam tessellates its strip from the global primary Prng (func_80019668), so two
+    /// shots of one definition never share a ring set. The scene injects its mission generator into
+    /// <see cref="LevelWeapons.Random"/>; the 0x0B beam's wobble seed and the strip built from it
+    /// both come from that stream, so the second shot differs from the first while the two node
+    /// positions (muzzle and far end) stay the same.
+    /// </summary>
+    [ConftFact]
+    public void TwoShotsOfTheSame0x0BDefinitionDrawDifferentRingSets()
+    {
+        var (scene, weapons, parts) = Level();
+        weapons.Equip(new byte[] { 0x03, 0x03, 0x03 });
+        weapons.Slots.Ammo[0] = 3;
+        var body = scene.Walker!;
+        body.AxisX = 0;
+        body.AxisY = -0x10000;
+        body.AxisZ = 0;
+
+        var rings = new List<IReadOnlyList<(int X, int Y, int Z)>>();
+        var seeds = new List<int>();
+        for (int shot = 0; shot < 2; shot++)
+        {
+            weapons.Slots.Timers[0] = 0;
+            weapons.Beams.Clear();
+            weapons.BeamPrimitives.Clear();
+            Assert.Equal(1, weapons.TryFireSlot(body, parts, 0));
+            seeds.Add(Assert.Single(weapons.Beams).WobbleSeed);
+            weapons.AdvanceBeams();
+            rings.Add(Assert.IsType<RibbonBeam>(Assert.Single(weapons.BeamPrimitives)).Rings);
+        }
+
+        Assert.NotEqual(seeds[0], seeds[1]);
+        Assert.Equal(rings[0][0], rings[1][0]);
+        Assert.Equal(rings[0][^1], rings[1][^1]);
+        Assert.NotEqual(rings[0], rings[1]);
+    }
+
+    /// <summary>
+    /// gCreateRibbonBeam.c:142-153: the gradient step of one channel is (channel &lt;&lt; 12) /
+    /// divisor in 12.12 fixed point, or 0 when the divisor is below 0x10; the strip colour of
+    /// segment i is the base plus i steps, shifted back down. Vectors computed by hand from the
+    /// shipped records: default set divisor 0x2AA, R = 0x7F -> step 520192 / 682 = 762,
+    /// segment 32 -> (520192 + 762*32) &gt;&gt; 12 = 132; shipped 0x0B s1 divisor 0x198, R = 0x60 ->
+    /// step 393216 / 408 = 963, segment 15 -> (393216 + 963*15) &gt;&gt; 12 = 99.
+    /// </summary>
+    [Fact]
+    public void TheRibbonGradientMatchesTheCreateRibbonBeamStep()
+    {
+        Assert.Equal(762, RibbonParams.Default.GradientStep(0x7F));
+        Assert.Equal(0x7F, RibbonParams.Default.ChannelAt(0x7F, 0));
+        Assert.Equal(132, RibbonParams.Default.ChannelAt(0x7F, 32));
+
+        var shipped = new byte[0x4C];
+        BinaryPrimitives.WriteInt16LittleEndian(shipped.AsSpan(0x36), 0xF);
+        BinaryPrimitives.WriteInt16LittleEndian(shipped.AsSpan(0x38), 1);
+        shipped[0x3B] = 0x60;
+        shipped[0x3C] = 0x60;
+        shipped[0x3D] = 0x60;
+        BinaryPrimitives.WriteInt16LittleEndian(shipped.AsSpan(0x3E), 0x198);
+        BinaryPrimitives.WriteInt16LittleEndian(shipped.AsSpan(0x48), 0x27);
+        BinaryPrimitives.WriteUInt16LittleEndian(shipped.AsSpan(0x4A), 0x2);
+        var record = new SpawnTableRecord(0x58, 0x32, 0x00, 1, shipped);
+        var p = RibbonParams.FromSpawnRecord(record);
+        Assert.NotNull(p);
+        Assert.Equal(963, p!.GradientStep(0x60));
+        Assert.Equal(0x60, p.ChannelAt(0x60, 0));
+        Assert.Equal(99, p.ChannelAt(0x60, 15));
+        Assert.Equal(0x27, p.EndWidth);                          // unk4A & 8 == 0 -> keep unk48
+
+        // unk4A bit 3 set: the far node width is 0 (gBeamPartUpdate.c:393).
+        BinaryPrimitives.WriteUInt16LittleEndian(shipped.AsSpan(0x4A), 0x8);
+        Assert.Equal(0, RibbonParams.FromSpawnRecord(record)!.EndWidth);
+
+        // Divisor below 0x10: the gradient steps are 0 (gCreateRibbonBeam.c:142-144).
+        BinaryPrimitives.WriteInt16LittleEndian(shipped.AsSpan(0x3E), 0x0F);
+        var flat = RibbonParams.FromSpawnRecord(record)!;
+        Assert.Equal(0, flat.GradientStep(0x60));
+        Assert.Equal(0x60, flat.ChannelAt(0x60, 15));
+
+        // A record of another kind is not an s1 (gBeamPartUpdate.c:254-255 requires unk04 == 0x58).
+        Assert.Null(RibbonParams.FromSpawnRecord(record with { Kind = 0x57 }));
+    }
+
+    /// <summary>
+    /// gDrawTracerBand.c:93: the tracer packet colour is the node +0x40 word shifted right by 8 and
+    /// read as PS1 0x00BBGGRR. The two retail core words (SLUS_007.39 file 0x8FB80/0x8FB84) convert
+    /// to red 0xFF0808 and green 0x0CFF0C in 0xRRGGBB.
+    /// </summary>
+    [Fact]
+    public void TheTracerCoreWordsConvertThroughTheShiftByEight()
+    {
+        Assert.Equal(0xFF0808u, BeamGeometry.CoreRgb(BeamGeometry.TracerRedCoreColourWord));
+        Assert.Equal(0x0CFF0Cu, BeamGeometry.CoreRgb(BeamGeometry.TracerGreenCoreColourWord));
+    }
+}

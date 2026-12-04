@@ -23,6 +23,32 @@ public static class HoverEnemyTick
     /// <summary>(s16) read of a u16 field.</summary>
     private static int S16r(int v) => unchecked((int)(short)v);
 
+    /// <summary>
+    /// Message 4 of gHandleTumblingFlyer (gHandleTumblingFlyer.c:74-99, func_80032F3C): a flyer that
+    /// is neither falling (state 3) nor already down (state 5) breaks off into the tumble - state 3,
+    /// the flight vector scaled by +0xF4 as the dive direction and three random spin rates in
+    /// -0x800..0x7FF. A type-0x25 enemy always breaks off; other types pass the 10/16 random gate
+    /// (:84). Returns true when the message was consumed, false when it belongs to the base handler,
+    /// which then retires the entity (:101).
+    /// </summary>
+    public static bool EnterDeathTumble(HoverEnemy o, Func<int> nextRandom)
+    {
+        ArgumentNullException.ThrowIfNull(nextRandom);
+        unchecked
+        {
+            if (o.FA == 5) return false;                                          // :76-78
+            if (o.FA == 3) return true;                                           // :79-82
+            if (o.Type != 0x25 && (nextRandom() & 0xF) >= 0xA) return false;      // :84
+            o.FA = 3;                                                            // :85
+            for (int i = 0; i < 3; i++)
+                o.DC[i] = (int)(((long)o.Dir[i] * o.F4) >> 16);                   // :86-87
+            o.E8[0] = (nextRandom() & 0xFFF) - 0x800;                             // :88
+            o.E8[1] = (nextRandom() & 0xFFF) - 0x800;                             // :89
+            o.E8[2] = (nextRandom() & 0xFFF) - 0x800;                             // :90
+            return true;
+        }
+    }
+
     /// <summary>Ticks one hover enemy; returns 0 like the retail function.</summary>
     public static int Tick(HoverEnemy o, int dt, IHoverEnemyWorld w)
     {
@@ -59,8 +85,8 @@ public static class HoverEnemyTick
             int[] b = new int[3];
             if (!ChooseChaseTarget(o, b, w))
                 return 0;
-            Steer(o, b, dt, w);
-            SteerTail(o, dt, w);
+            int gL = Steer(o, b, dt, w);
+            SteerTail(o, dt, gL, w);
             return 0;
         }
     }
@@ -89,7 +115,7 @@ public static class HoverEnemyTick
             }
             if (!failed && o.C8 is not null && o.CC != o.C8.Id)
             {
-                PickWanderTarget(o, w);
+                HoverEnemyInit.PickWanderTarget(o, w.NextRandom);
                 o.C8 = null;
             }
             if (o.FA < 2)
@@ -99,7 +125,7 @@ public static class HoverEnemyTick
                 {
                     if (o.FA == 0)
                     {
-                        PickWanderTarget(o, w);
+                        HoverEnemyInit.PickWanderTarget(o, w.NextRandom);
                         o.FA = 1;
                         o.F100 = (ushort)(o.FE + (uint)(S16(o.FE) * (w.NextRandom() & 0xFF)) / 1024u);
                     }
@@ -195,7 +221,7 @@ public static class HoverEnemyTick
                 int dA = Ab8(o.Pos[2] - o.D8Z);
                 if (o.F10E < cA || o.F10C < dA)
                 {
-                    PickWanderTarget(o, w);
+                    HoverEnemyInit.PickWanderTarget(o, w.NextRandom);
                     Copy(o.DC, b);
                     o.FA = 1;
                     o.F100 = (ushort)((w.NextRandom() & 0x7FF) + 0x4B0);
@@ -223,9 +249,9 @@ public static class HoverEnemyTick
     /// <summary>
     /// The L_AD4 steering spine (:300-356): chases b, honours the turn-away
     /// threshold, applies the altitude band, eases into the accumulator and
-    /// re-normalises the direction.
+    /// re-normalises the direction. Returns <c>gL</c> sampled at :325 for the :368 clamp.
     /// </summary>
-    private static void Steer(HoverEnemy o, int[] b, int dt, IHoverEnemyWorld w)
+    private static int Steer(HoverEnemy o, int[] b, int dt, IHoverEnemyWorld w)
     {
         unchecked
         {
@@ -278,6 +304,7 @@ public static class HoverEnemyTick
             if (dy < -0x8000) o.Dir[1] = -0x8000;
             else if (dy > 0x8000) o.Dir[1] = 0x8000;
             Normalize(o.Dir);
+            return gL;
         }
     }
 
@@ -285,7 +312,7 @@ public static class HoverEnemyTick
     /// L_AD4 tail (:358-377): banking-scaled move, attack-scheduler step and the
     /// basis rebuild from the eased velocity.
     /// </summary>
-    private static void SteerTail(HoverEnemy o, int dt, IHoverEnemyWorld w)
+    private static void SteerTail(HoverEnemy o, int dt, int gL, IHoverEnemyWorld w)
     {
         unchecked
         {
@@ -296,7 +323,6 @@ public static class HoverEnemyTick
             o.Pos[0] += Fmul(spd, o.Dir[0]);
             o.Pos[1] += Fmul(spd, o.Dir[1]);
             o.Pos[2] += Fmul(spd, o.Dir[2]);
-            int gL = w.SampleHeightBilinear(o.Pos) + (o.F6C << 4);
             if (o.Pos[1] < gL)
                 o.Pos[1] = gL;
             if (o.Type == 0x25 || o.FA == 0)
@@ -322,51 +348,23 @@ public static class HoverEnemyTick
         Copy(first, basis[2]);
     }
 
-    /// <summary>func_800320E4 gPickHoverWanderTarget (800320E4.c:45-53), spread at +0x10C z, +0x10E x.</summary>
-    private static void PickWanderTarget(HoverEnemy o, IHoverEnemyWorld w)
-    {
-        if (o.FA != 3 && o.Type != 0x25)
-        {
-            int rx = (w.NextRandom() & 0x7FF) - 0x400;
-            int rz = (w.NextRandom() & 0x7FF) - 0x400;
-            o.DC[1] = o.D4Y;
-            o.DC[0] = unchecked(o.D0X + ((rx * o.F10E) >> 3));
-            o.DC[2] = unchecked(o.D8Z + ((rz * o.F10C) >> 3));
-        }
-    }
-
     /// <summary>func_8001ACA4 gVectorAddScaled: out = a + middle32(b * scale).</summary>
-    private static void AddScaled(int[] a, int[] b, int scale, int[] result)
-    {
-        for (int i = 0; i < 3; i++)
-            result[i] = unchecked(a[i] + Fmul(b[i], scale));
-    }
+    private static void AddScaled(int[] a, int[] b, int scale, int[] result) =>
+        EnemyMath.AddScaled(a, b, scale, result);
 
     /// <summary>func_8001A6F8 gEaseVectorQuarter: dst = (3*dst + src) &gt;&gt; 2 per component.</summary>
-    private static void EaseQuarterInto(int[] src, int[] dst)
-    {
-        for (int i = 0; i < 3; i++)
-            dst[i] = (dst[i] * 3 + src[i]) >> 2;
-    }
+    private static void EaseQuarterInto(int[] src, int[] dst) =>
+        MechMath.EaseVectorQuarter(src, dst);
 
     /// <summary>func_8001A750 gApproximateDistanceXzHalfMin on the x/z components.</summary>
-    private static int ApproxDistanceXz(int[] a, int[] b)
-    {
-        int x = a[0] - b[0];
-        if (x < 0) x = -x;
-        int z = a[2] - b[2];
-        if (z < 0) z = -z;
-        int sum = unchecked(x + z);
-        int d = unchecked(x - z);
-        int min = unchecked(((d >> 31) & d) + z);
-        return unchecked(sum - (min >> 1));
-    }
+    private static int ApproxDistanceXz(int[] a, int[] b) =>
+        EnemyMath.ApproxDistanceXz(a, b);
 
     /// <summary>func_8001A180 gNormalizeVector via MechMath.Normalize (16.16).</summary>
     private static void Normalize(int[] v) => MechMath.Normalize(v);
 
     /// <summary>Fmul macro (800324E0.c:54): bits 16..47 of the signed product.</summary>
-    private static int Fmul(int a, int b) => unchecked((int)(((long)a * b) >> 16));
+    private static int Fmul(int a, int b) => MechMath.Fmul(a, b);
 
     /// <summary>bits 16..47 of the raw 64-bit product (C Prod union read, :332-333).</summary>
     private static int Mid32(long product) => unchecked((int)(ulong)((ulong)product >> 16));

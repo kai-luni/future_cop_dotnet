@@ -11,7 +11,7 @@ using FutureCop.View;
 namespace FcMainMenu;
 
 /// <summary>Screens of the Linux menu prototype.</summary>
-public enum MenuScreen { Main, Setup, Hub, Loadout, Scene, Quit }
+public enum MenuScreen { Main, Setup, Hub, Loadout, Scene, Quit, Results }
 
 /// <summary>Text panel of a sub-menu screen: heading, rows, highlighted row and key hint.</summary>
 public sealed record MenuPanel(string Heading, IReadOnlyList<string> Entries, int Selected, string Hint);
@@ -33,13 +33,22 @@ public enum SceneKind
 public sealed class MenuFlow
 {
     // X11 keycodes (evdev + 8) as the window delivers them.
-    private const uint KeyEscape = 9, KeyBackspace = 22, KeyQ = 24, KeyEnter = 36, KeySpace = 65, KeyKpEnter = 104;
+    private const uint KeyEscape = 9, KeyBackspace = 22, KeyTab = 23, KeyQ = 24, KeyEnter = 36, KeySpace = 65, KeyKpEnter = 104;
+    /// <summary>X11 keycode (Tab = evdev 15 + 8) bound to <see cref="PadButtons.Select"/> for chase-camera preset cycling.</summary>
+    public const uint CameraPresetKey = KeyTab;
     private const uint KeyUp = 111, KeyLeft = 113, KeyRight = 114, KeyDown = 116;
     // Fire buttons, mapped to the two pad buttons gWeaponSlotInput reads: X11 keycode 52 is Z and 53 is
     // X on the evdev+8 mapping this window delivers (xmodmap -pk confirms both).
-    private const uint KeyZ = 52, KeyX = 53, KeyC = 54;
+    private const uint KeyZ = 52, KeyX = 53, KeyC = 54, KeyP = 33;
     // Keycodes 50/62 are the left and right Shift, 18 the E key; Q is already 24 above.
     private const uint KeyLeftShift = 50, KeyRightShift = 62, KeyEKey = 18;
+
+    /// <summary>Open in-game options panels (retail gOpenPanelCount).</summary>
+    public int OpenPanelCount { get; set; }
+    /// <summary>Local player's in-game panel selector (+0x312); -1 permits the map button.</summary>
+    public int PlayerPanelIndex { get; set; } = -1;
+    private bool _radarMapVisible;
+    private bool _startWasDown;
 
     private readonly string _frontEndPath;
     private readonly string _missionDir;
@@ -78,7 +87,9 @@ public sealed class MenuFlow
 
     /// <summary>Raised after a scene replaced the menu (the window stops the menu music).</summary>
     public event Action? SceneEntered;
-    /// <summary>Raised after Escape returned from the scene to the loadout (music restarts).</summary>
+    /// <summary>Raised when gameplay freezes and the results panel opens.</summary>
+    public event Action? MatchEnded;
+    /// <summary>Raised after leaving the scene or results for loadout (music restarts).</summary>
     public event Action? SceneLeft;
     /// <summary>Raised when a front-end menu action triggers a retail SE id (0x46..0x49).</summary>
     public event Action<byte>? MenuSoundTriggered;
@@ -129,6 +140,7 @@ public sealed class MenuFlow
         "Return" or "XF86Select" => KeyEnter,
         "space" or "Space" => KeySpace,
         "KP_Enter" => KeyKpEnter,
+        "Tab" => KeyTab,
         "Escape" or "XF86Back" => KeyEscape,
         _ => code == KeyTizenBack ? KeyEscape : (uint)code,
     };
@@ -137,6 +149,7 @@ public sealed class MenuFlow
 
     public void HandleKey(uint key)
     {
+        if (_suppressedUntilRelease.Contains(key)) return;
         var pa = FrontEnd;
         if (key == KeyQ && !(Screen == MenuScreen.Setup && Selected == 1)) { ClearHeldKeys(); _suppressedUntilRelease.Clear(); Screen = MenuScreen.Quit; return; }
         bool accept = key == KeyEnter || key == KeyKpEnter || key == KeySpace, back = key == KeyEscape;
@@ -243,8 +256,15 @@ public sealed class MenuFlow
                 }
                 else if (_enableLevelMovement && Level != null)
                 {
-                    if (_suppressedUntilRelease.Contains(key)) return;
                     if (SceneButton(key) != PadButtons.None) _heldKeys.Add(key);
+                }
+                break;
+            case MenuScreen.Results:
+                if (accept || back)
+                {
+                    LeaveScene();
+                    _suppressedUntilRelease.Add(key);
+                    MenuSoundTriggered?.Invoke(back ? MenuSoundBack : MenuSoundConfirm);
                 }
                 break;
         }
@@ -252,7 +272,7 @@ public sealed class MenuFlow
 
     internal void LeaveScene()
     {
-        if (Screen != MenuScreen.Scene) return;
+        if (Screen is not (MenuScreen.Scene or MenuScreen.Results)) return;
         ClearHeldKeys();
         _suppressedUntilRelease.Clear();
         LastLoadErrorPath = null;
@@ -260,6 +280,7 @@ public sealed class MenuFlow
         FrontEnd.ScreenState = 0;
         Preview = null;
         Level = null;
+        Camera = Camera with { PresetState = 0 };
         SceneLeft?.Invoke();
     }
 
@@ -277,8 +298,12 @@ public sealed class MenuFlow
                 if (_enableLevelMovement) level.EnableMechMovement();
                 if (_enableLevelMovement) level.EnableFiring();
                 Level = level;
+                Camera = Camera with { PresetState = level.ChaseCamera.State };
                 _maxHealth = level.Walker?.Health ?? 0;
                 _pendingWalkerTicks = 0;
+                _radarMapVisible = _startWasDown = false;
+                OpenPanelCount = 0;
+                PlayerPanelIndex = -1;
                 // D_800A8EA4 and the mission's VRAM: what makes the slot sprites real icons instead
                 // of solid blocks (func_8006BF44 reads the page word, the sprite samples VRAM).
                 Globals = Globals with { EnvMapTexpageWord = level.HudTexpageWord };
@@ -299,7 +324,7 @@ public sealed class MenuFlow
     }
 
     /// <summary>
-    /// Panel of the current setup, zone-list or loadout screen; null on the main menu and in the scene.
+    /// Panel of the current submenu or match results; null on the main menu and in the scene.
     /// <paramref name="label"/> resolves a front-end text id (FE.MIS Ctrs) with a fallback string.
     /// </summary>
     public MenuPanel? Panel(Func<ushort, string, string> label)
@@ -354,6 +379,9 @@ public sealed class MenuFlow
                 }
                 return new MenuPanel(label(0x2710, "Weapons"), entries, Selected, "ARROWS: SELECT / CHANGE   ENTER: START   ESC: BACK");
             }
+            case MenuScreen.Results when Level?.MatchResult is MatchOutcome outcome:
+                return new MenuPanel(outcome == MatchOutcome.Victory ? "Victory" : "Defeat",
+                    Array.Empty<string>(), -1, "ENTER / ESC: RETURN TO MENU");
             default:
                 return null;
         }
@@ -406,6 +434,10 @@ public sealed class MenuFlow
         // bits. Q and E are free next to the movement keys.
         KeyQ => PadButtons.L2,
         KeyEKey => PadButtons.R2,
+        // gResetActorAndPlaceView (800573A4.c:238) binds chase-camera preset cycling to translated
+        // bit 0x40000 (PadButtons.Select via MechInput.cs:44,97,124).
+        KeyTab => PadButtons.Select,
+        KeyP => PadButtons.Start,
         _ => PadButtons.None,
     };
 
@@ -424,26 +456,42 @@ public sealed class MenuFlow
 
         // func_8002703C caps each frame at 0x3C clock ticks; func_800588D4 carries the
         // remainder and passes one locomotion substep per eight ticks to func_800549F0.
-        _pendingWalkerTicks += Math.Min(seconds * RetailClock.TicksPerSecond, 0x3C);
+        PadButtons buttons = HeldPadButtons() | externalButtons;
+        bool startDown = (buttons & PadButtons.Start) != 0;
+        // gRunSessionFrame.c:186-211: opening the map and suspending the world are separate.
+        if (startDown && !_startWasDown && Globals.ScreenState == 4 && PlayerPanelIndex == -1)
+            _radarMapVisible = !_radarMapVisible;
+        _startWasDown = startDown;
+        bool mapActive = _radarMapVisible && Level.PlayerUnit?.Dead != true;
+        if (mapActive && (FrontEnd.Session.Split == 0 || OpenPanelCount != 0)) return;
+        // gUpdatePlayerFormAndMotion.c:172-175: an open map consumes the player's controls.
+        if (mapActive)
+        {
+            buttons = PadButtons.None;
+            externalPad = AnalogPad.Digital;
+        }
+
+        int frameTicks = (int)Math.Min(seconds * RetailClock.TicksPerSecond, 0x3C);
+        _pendingWalkerTicks += frameTicks;
         // D_8009FAA4 (gFrameTime) is a monotonically growing s32 clock in retail (8002703C.c:15,71).
         // HUD consumers test bit 0x40 (8006BF44.c:79, 8006C080.c:72), bit 0x80 (80047F30.c:194,217,256;
         // 80047BE8.c:18,78-79 via u8 load >= 0x80), and bits 0x180 (8005A9C4.c:125), so do not truncate
         // the clock to 8 bits.
-        int frameTime = unchecked(Globals.FrameTime + (int)Math.Min(seconds * RetailClock.TicksPerSecond, 0x3C));
+        int frameTime = unchecked(Globals.FrameTime + frameTicks);
         Globals = Globals with { FrameTime = frameTime };
         int steps = (int)(_pendingWalkerTicks / 8);
-        if (steps == 0) return;
         _pendingWalkerTicks -= steps * 8;
-        PadButtons buttons = HeldPadButtons() | externalButtons;
         MechInput.RefreshPadWords(_padWords, buttons, PadMapping.Default);
         uint flags = MechInput.TranslatePadButtons(_padWords[0], players: 1, _padWords[1]);
         // gWeaponSlotInput reads the translated word, not the raw buttons: pass the same one the
         // walker just received from func_800576A8.
         Level.HeldButtons = buttons;
         Level.HeldPadWord = flags;
-        Level.AdvanceWalker(steps, flags, externalPad);
-        // Message 6 of the Sky Captain with the same tick count the walker ran (800271A4.c:180).
-        Level.AdvanceSkyCaptain(steps * RetailClock.LocomotionTicks);
+        // One solo frame with the retail phase order (800271A4.c:177-217): gFrameDelta stays the
+        // frame's own clock delta, the substeps only say how much locomotion the frame carries. The
+        // scene owns cull, message 6, map zones, deferred updates, spawners and the sweep.
+        Level.AdvanceSoloFrame(frameTicks, steps, flags, externalPad);
+        Camera = Camera with { PresetState = Level.ChaseCamera.State };
         if (Level.Weapons != null)
         {
             foreach (var ev in Level.Weapons.DrainSoundEvents())
@@ -452,6 +500,13 @@ public sealed class MenuFlow
         if (Level.FormChanged)
             WeaponSoundTriggered?.Invoke(new WeaponSoundEvent(WeaponSoundKind.OneShot, TransformSoundId, -1));
         LevelTicksAdvanced?.Invoke(steps * RetailClock.LocomotionTicks);
+        if (Level.MatchResult.HasValue)
+        {
+            _suppressedUntilRelease.UnionWith(_heldKeys);
+            ClearHeldKeys();
+            Screen = MenuScreen.Results;
+            MatchEnded?.Invoke();
+        }
     }
 
     /// <summary>
@@ -471,39 +526,57 @@ public sealed class MenuFlow
     /// </summary>
     public HudPlayerBlock Player { get; set; } = new() { Value64 = 2 };
 
-    private HudGameBlock BuildHud()
+    internal HudGameBlock BuildHud()
     {
         var walker = Level?.Walker;
-        int health = walker?.Health ?? 0;
+        // The armour gauge reads the entity's +0x1C health word, the one the damage path subtracts
+        // (80058210.c:101-102); +0x1E is the fixed fall-damage scale MechWalker:886 multiplies.
+        int health = Level?.PlayerUnit?.Health ?? 0;
         int max = _maxHealth > 0 ? _maxHealth : Math.Max(health, 1);
         // The gauge record scales its value onto 0..0x60: value * (0x600000 / divisor) >> 16. Feeding the
         // health and the reciprocal of max health reproduces the retail height, so the port uses the
         // same two words instead of inventing a third quantity.
         int reciprocal = max > 0 ? 0x600000 / max : 0;
 
+        // object->unkB0 (8005A9C4.c:24,111) is the same 12-bit 0..0xFFF heading updated by
+        // gTickOnFootPhysics (800549F0.c:437,460-462) and gTickHoverPhysics (80053A74.c:281,297-299).
         var radar = Level is not null
             ? new RadarReference(Level.MechWorld.X, Level.MechWorld.Z, unchecked((short)(walker?.Angle ?? 0)))
             : (RadarReference?)null;
 
+        // Retail object->unkAC->unkC1 is a single s8 player-slot field assigned once at spawn
+        // (gInitPlayerUnit, 800579D4.c:190) and shared by analog stick/port reads (800538C8.c:56),
+        // weapon sound voice slots (80046CF0.c:76), surface/invulnerability checks (80053188.c:160-195,223),
+        // HUD layout/scoring (80047F30.c:207,210,214,229), and radar side origin selection
+        // (8005A9C4.c:109: side 1 -> 0x780000, otherwise 0x280000). walker.Port models that +0xC1 field.
+        int side = walker?.Port ?? Player.ValueC1;
+
         // func_8006C080 reads the three slot ids at +0x90 and their counters at +0x84/+0x8A straight
         // out of the player control block, so the bar shows the live loadout of the fire path.
         var slots = Level?.Weapons?.Slots;
+        // object->unkAC->unk300 (8005A9C4.c:18): the type-35 marker entity attached to this player's
+        // info target, as the marker node func_8005A9C4 walks. Null until the marker's first
+        // message 6 attached it (and after its message 5), which leaves the radar without blips.
+        var radarMarkers = Level?.RadarMarkerNodeFor(side);
+        var player = Player with
+        {
+            Value58 = health,
+            Value5C = reciprocal,
+            ValueC1 = side,
+            RadarMarkers = radarMarkers,
+        };
+        if (Level?.PlayerUnit is not null)
+        {
+            var (index, ticks) = Level.HudLabel;
+            player = player with { ValueA4 = index, ValueAe = ticks };
+        }
         if (slots is not null)
         {
-            return new HudGameBlock
+            player = player with
             {
-                Health = health,
-                MaxHealth = max,
-                Radar = radar,
-                Player = Player with
-                {
-                    Value58 = health,
-                    Value5C = reciprocal,
-                    Value84 = slots.Ammo.ToArray(),
-                    Value8A = slots.Reserve.ToArray(),
-                    Value90 = slots.SlotIds.Select(id => (int)id).ToArray(),
-                    ValueC1 = walker?.Port ?? Player.ValueC1,
-                },
+                Value84 = slots.Ammo.ToArray(),
+                Value8A = slots.Reserve.ToArray(),
+                Value90 = slots.SlotIds.Select(id => (int)id).ToArray(),
             };
         }
 
@@ -512,12 +585,9 @@ public sealed class MenuFlow
             Health = health,
             MaxHealth = max,
             Radar = radar,
-            Player = Player with
-            {
-                Value58 = health,
-                Value5C = reciprocal,
-                ValueC1 = walker?.Port ?? Player.ValueC1,
-            },
+            Partner = Level?.HudPartner(side),
+            RadarFrame = Level?.BuildRadarFrame(side, _radarMapVisible && Level.PlayerUnit?.Dead != true),
+            Player = player,
         };
     }
 
@@ -542,7 +612,8 @@ public sealed class MenuFlow
             if (!Profile)
             {
                 Level.Render(Camera);
-                InGameHud.Paint(Level.Rgb, BuildHud(), Level.ScoreSession(Session), Globals, Level.Vram);
+                InGameHud.Paint(Level.Rgb, BuildHud(), Level.ScoreSession(Session),
+                    Level.HudGlobals(Globals), Level.Vram);
                 FrameBlit.RgbToBgrx(Level.Rgb, LevelScene.Width, LevelScene.Height, bgrx, scale);
                 return;
             }
@@ -555,7 +626,8 @@ public sealed class MenuFlow
             Cells = Level.VisibleCells;
             t = Stopwatch.GetTimestamp();
             a = GC.GetAllocatedBytesForCurrentThread();
-            InGameHud.Paint(Level.Rgb, BuildHud(), Level.ScoreSession(Session), Globals, Level.Vram);
+            InGameHud.Paint(Level.Rgb, BuildHud(), Level.ScoreSession(Session),
+                Level.HudGlobals(Globals), Level.Vram);
             BytesHud = GC.GetAllocatedBytesForCurrentThread() - a;
             MsHud = Stopwatch.GetElapsedTime(t).TotalMilliseconds;
             t = Stopwatch.GetTimestamp();
@@ -567,8 +639,9 @@ public sealed class MenuFlow
     }
 
     /// <summary>
-    /// Camera of the level view: the fixed orbit default of <see cref="LevelCamera"/>. Viewer camera,
-    /// not the retail chase camera func_800569EC; the orbit translates with the walker.
+    /// Camera of the level view: orbit around the walker layered with the retail chase-camera
+    /// preset state (<c>info-&gt;state</c> 0..6, <c>src/game/800569EC.c:228-246</c>), synced from
+    /// <see cref="LevelScene.ChaseCamera"/> on every <see cref="Advance"/> call.
     /// </summary>
     public LevelCamera Camera { get; set; } = new LevelCamera();
 

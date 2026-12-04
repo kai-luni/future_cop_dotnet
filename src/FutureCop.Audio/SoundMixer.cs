@@ -1,7 +1,7 @@
 namespace FutureCop.Assets;
 
 /// <summary>
-/// Real-time stereo PCM software mixer for retail PS1 weapon and menu sound effects.
+/// Real-time stereo PCM software mixer for retail PS1 sound effects.
 /// Models the PS1 voice lifecycle from gPlayNonpositionalSoundEffect (80046C84.c),
 /// gRefreshPlayerWeaponSound (80046CF0.c), gPlayNextBankSample (8004772C.c),
 /// and the 30-tick voice refresh timeout with 1-tick grace in func_800462D0 (800462D0.c:180-211).
@@ -13,6 +13,46 @@ public sealed class SoundMixer
     public const int MaxPlayerWeaponSlots = 3;
     public const int MaxVoices = 16;
 
+    /// <summary>Which public entry produced a <see cref="SoundPlay"/>.</summary>
+    public enum SoundPlayKind
+    {
+        /// <summary><see cref="PlayEffect"/> (gPlayNonpositionalSoundEffect, 80046C84.c).</summary>
+        Effect,
+        /// <summary><see cref="PlayHigh"/> / <see cref="PlayTransferredHigh"/> (D_800A18D0 ids).</summary>
+        High,
+        /// <summary><see cref="PlayPositionalEffect"/> (gPlayPositionalSoundEffect, 80047284.c).</summary>
+        Positional,
+    }
+
+    /// <summary>What the last public play entry did, so hosts and tests can observe the wiring.</summary>
+    /// <param name="Kind">The entry that was called.</param>
+    /// <param name="Id">The effect id as passed in.</param>
+    /// <param name="Volume">The volume handed to the voice (attenuated for positional plays).</param>
+    /// <param name="Pan">The pan handed to the voice (listener-relative for positional plays).</param>
+    /// <param name="SourceX">World X of a positional source, 0 for non-positional entries.</param>
+    /// <param name="SourceZ">World Z of a positional source, 0 for non-positional entries.</param>
+    /// <param name="Started">True when a voice was actually started.</param>
+    public readonly record struct SoundPlay(
+        SoundPlayKind Kind, int Id, int Volume, int Pan, int SourceX, int SourceZ, bool Started);
+
+    /// <summary>The last play entry's outcome; null before the first play call.</summary>
+    public SoundPlay? LastPlay { get; private set; }
+
+    private readonly List<SoundPlay> _recentPlays = new(RecentPlayCapacity);
+
+    /// <summary>Capacity of <see cref="RecentPlays"/>.</summary>
+    public const int RecentPlayCapacity = 32;
+
+    /// <summary>The most recent play entries, oldest first, so hosts and tests can observe wiring.</summary>
+    public IReadOnlyList<SoundPlay> RecentPlays => _recentPlays;
+
+    private void RecordPlay(SoundPlay play)
+    {
+        LastPlay = play;
+        _recentPlays.Add(play);
+        if (_recentPlays.Count > RecentPlayCapacity) _recentPlays.RemoveAt(0);
+    }
+
     private sealed class Voice
     {
         public Voice(DecodedSoundSample sample) => Sample = sample;
@@ -22,9 +62,12 @@ public sealed class SoundMixer
         public double Step;
         public float LeftGain;
         public float RightGain;
-        public int TicksRemaining; // >0 for timed weapon loops, -1 for untimed one-shots
+        public int TicksRemaining; // >0 for timed weapon loops, -1 for untimed voices
         public int GraceTick;      // unk4 = 1 in 80046CF0.c:87,108; decremented first in 800462D0.c:192-193
         public bool IsPlayerWeaponLoop;
+        public int? EntityLoopStream;
+        public byte EntityLoopTrack;
+        public bool IsOneShot => !IsPlayerWeaponLoop && EntityLoopStream is null;
     }
 
     private readonly object _gate = new();
@@ -91,7 +134,9 @@ public sealed class SoundMixer
     public bool PlayEffect(byte effectId, int volume = 0x7F, int pan = 0x40)
     {
         var entry = _bank.LookupEffect(effectId);
-        return PlayOneShotEntry(entry, volume, pan);
+        bool started = PlayOneShotEntry(entry, volume, pan);
+        RecordPlay(new SoundPlay(SoundPlayKind.Effect, effectId, volume, pan, 0, 0, started));
+        return started;
     }
 
     /// <summary>
@@ -100,7 +145,53 @@ public sealed class SoundMixer
     public bool PlayHigh(byte highId, int volume = 0x7F, int pan = 0x40)
     {
         var entry = _bank.LookupHigh(highId);
-        return PlayOneShotEntry(entry, volume, pan);
+        bool started = PlayOneShotEntry(entry, volume, pan);
+        RecordPlay(new SoundPlay(SoundPlayKind.High, highId, volume, pan, 0, 0, started));
+        return started;
+    }
+
+    /// <summary>
+    /// Plays a sound effect at a world position, matching gPlayPositionalSoundEffect
+    /// (func_80047284.c) over gPlaySpatialSoundBankSlot (func_80046F9C.c): an id that resolves to
+    /// the 0xFF slot starts no voice, otherwise the voice gets the distance-attenuated volume and
+    /// listener-relative pan of func_800458E8 / func_800460D4. A (0, 0) source is non-positional
+    /// (at the listener: full volume, center pan), and a source beyond 0x1FFFF starts no voice.
+    /// </summary>
+    /// <param name="effectId">Sound effect id, resolved against the SE table D_800A1880 with
+    /// limit 0x45 (ids &gt;= 0x46 route to D_800A18D0).</param>
+    /// <param name="sourceX">Source world X (gPlaySpatialSoundBankSlot arg0).</param>
+    /// <param name="sourceZ">Source world Z (gPlaySpatialSoundBankSlot arg1).</param>
+    /// <param name="listenerX">Listener world X (D_800A1920[0].position[0]).</param>
+    /// <param name="listenerZ">Listener world Z (D_800A1920[0].position[2]).</param>
+    /// <param name="listenerAngle">Listener yaw in 4096-step units (D_800A1920[0].angle).</param>
+    /// <param name="masterVolume">Master SE volume (D_8009F330 gMusicVolume).</param>
+    public bool PlayPositionalEffect(byte effectId, int sourceX, int sourceZ,
+        int listenerX, int listenerZ, int listenerAngle, int masterVolume = 0x7F)
+    {
+        // gResolveSoundRecordIndex(id, D_800A1880, 0x45): a null entry is the 0xFF slot and aborts
+        // without a voice (func_80047284.c:21-23).
+        var entry = _bank.LookupEffect(effectId);
+        if (entry == null || entry.Samples.Count == 0)
+        {
+            RecordPlay(new SoundPlay(SoundPlayKind.Positional, effectId, 0, SpatialSound.CenterPan,
+                sourceX, sourceZ, false));
+            return false;
+        }
+        // gComputeSpatialSoundAttenuation (func_800458E8): 0 means inaudible, no voice is started.
+        var mix = SpatialSound.ComputeAttenuation(sourceX, sourceZ, listenerX, listenerZ, masterVolume);
+        if (!mix.Audible)
+        {
+            RecordPlay(new SoundPlay(SoundPlayKind.Positional, effectId, 0, SpatialSound.CenterPan,
+                sourceX, sourceZ, false));
+            return false;
+        }
+        // gComputeSpatialSoundPan (func_800460D4) fills the pan when the mix flag stayed clear.
+        int pan = mix.PanFromListener
+            ? SpatialSound.ComputePan(mix.Dx, mix.Dz, listenerAngle)
+            : mix.Pan;
+        bool started = PlayOneShotEntry(entry, mix.Volume, pan);
+        RecordPlay(new SoundPlay(SoundPlayKind.Positional, effectId, mix.Volume, pan, sourceX, sourceZ, started));
+        return started;
     }
 
     private bool PlayOneShotEntry(SoundBankEntry? entry, int volume, int pan)
@@ -111,7 +202,7 @@ public sealed class SoundMixer
             var sample = SelectNextSampleLocked(entry);
             if (_voices.Count >= MaxVoices)
             {
-                int evict = _voices.FindIndex(v => !v.IsPlayerWeaponLoop);
+                int evict = _voices.FindIndex(v => v.IsOneShot);
                 if (evict >= 0) _voices.RemoveAt(evict);
                 else return false;
             }
@@ -135,7 +226,9 @@ public sealed class SoundMixer
     public bool PlayTransferredHigh(byte highId, SoundMixer source)
     {
         ArgumentNullException.ThrowIfNull(source);
-        return PlayOneShotEntry(source._bank.LookupHigh(highId), 0x7F, 0x40);
+        bool started = PlayOneShotEntry(source._bank.LookupHigh(highId), 0x7F, 0x40);
+        RecordPlay(new SoundPlay(SoundPlayKind.High, highId, 0x7F, 0x40, 0, 0, started));
+        return started;
     }
 
     /// <summary>
@@ -170,7 +263,7 @@ public sealed class SoundMixer
             var sample = SelectNextSampleLocked(entry);
             if (_voices.Count >= MaxVoices)
             {
-                int evict = _voices.FindIndex(v => !v.IsPlayerWeaponLoop);
+                int evict = _voices.FindIndex(v => v.IsOneShot);
                 if (evict >= 0) _voices.RemoveAt(evict);
                 else return false;
             }
@@ -187,6 +280,53 @@ public sealed class SoundMixer
                 IsPlayerWeaponLoop = true
             });
             return true;
+        }
+    }
+
+    /// <summary>
+    /// Switches the untimed voice of an entity stream (func_800471C4). The same track can update
+    /// its gain without restarting; 0xFF stops only this stream.
+    /// </summary>
+    public void SetEntityLoop(int stream, byte track, int volume = 0x7F, int pan = 0x40)
+    {
+        lock (_gate)
+        {
+            int index = _voices.FindIndex(v => v.EntityLoopStream == stream);
+            if (index >= 0)
+            {
+                var current = _voices[index];
+                if (current.EntityLoopTrack == track)
+                {
+                    (current.LeftGain, current.RightGain) = ComputeGains(volume, pan, current.Sample);
+                    return;
+                }
+                _voices.RemoveAt(index);
+            }
+            if (track == 0xFF) return;
+
+            // func_80046E88 resolves entity tracks in D_800A1830, not the effects table.
+            var entry = _bank.LookupWeaponState(track);
+            if (entry is null || entry.Samples.Count == 0) return;
+            var sample = SelectNextSampleLocked(entry);
+            if (!sample.Loops) return;
+
+            if (_voices.Count >= MaxVoices)
+            {
+                int evict = _voices.FindIndex(v => v.IsOneShot);
+                if (evict < 0) return;
+                _voices.RemoveAt(evict);
+            }
+            var (leftGain, rightGain) = ComputeGains(volume, pan, sample);
+            _voices.Add(new Voice(sample)
+            {
+                BankIndex = entry.BankIndex,
+                Step = sample.SampleRateHz / OutputSampleRate,
+                LeftGain = leftGain,
+                RightGain = rightGain,
+                TicksRemaining = -1,
+                EntityLoopStream = stream,
+                EntityLoopTrack = track,
+            });
         }
     }
 
