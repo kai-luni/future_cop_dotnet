@@ -242,6 +242,11 @@ public sealed partial class LevelScene
                 _weapons = new LevelWeapons(_file, _playerWeaponInput)
                 {
                     Random = () => unchecked((uint)_weaponRandom.Next()),
+                    // gSpawnObjectFromTable.c:424-475: the creation sound of the row-1 effect
+                    // spawns - positional at the spawn point, or the non-positional entry when the
+                    // type is in 0x3D..0x44/0x64..0x76 (EnemySpawnTable.IsNonpositionalSpawnSoundType).
+                    OnPlaySound = PlayWorldSound,
+                    OnPlayNonpositionalSound = PlayPlayerOneShot,
                 };
             return _weapons;
         }

@@ -7,19 +7,36 @@ namespace FutureCop.Assets.Tests;
 
 /// <summary>
 /// Todo 132: the first-team-retirement horn. gSignalFirstTeamRetirement (func_80025CFC.c:40-46) runs
-/// from the non-session retire path of gRetirePlayerUnit (func_80058D78.c:134-135). The port's
-/// producer is the scene handler bound to <see cref="PlayerUnitHooks.FirstTeamRetirement"/>, and the
-/// sound drains through the scene's own <see cref="LevelScene.SfxMixer"/>.
+/// from the non-session arm of gRetirePlayerUnit (gRetirePlayerUnit.c:133-135, taken when
+/// gGameSession->active != 1 and gScreenState != 5). The port's producer is the scene handler bound
+/// to <see cref="PlayerUnitHooks.FirstTeamRetirement"/>, and the sound drains through the scene's
+/// own <see cref="LevelScene.SfxMixer"/>.
+///
+/// Scene choice: the Csac session spawner is built by EnableObjectives, which EnableFiring runs -
+/// a firing-enabled scene therefore has _csacSpawner.SessionActive == 1 (D_8009FA94 +0x5C, the
+/// retail gGameSession->active) and takes the session arm with no horn. The bare
+/// constructor + EnableMechMovement scene has no spawner and ScreenState 0 (!= 5), the non-session
+/// arm the horn belongs to. The EnableCsacSpawner property alone only arms frame stepping; it does
+/// not create the session spawner.
 /// </summary>
 public sealed class RetirementHornTests
 {
     private static string Conft => LevelSceneRetirementTests.FindMission()!;
 
+    /// <summary>The session-active scene: EnableFiring builds the Csac spawner with SessionActive = 1.</summary>
     private static LevelScene StartScene()
     {
         var scene = new LevelScene(Conft);
         scene.EnableMechMovement();
         scene.EnableFiring();
+        return scene;
+    }
+
+    /// <summary>The non-session scene: no EnableFiring, so no Csac spawner and ScreenState 0.</summary>
+    private static LevelScene NonSessionScene()
+    {
+        var scene = new LevelScene(Conft);
+        scene.EnableMechMovement();
         return scene;
     }
 
@@ -29,7 +46,7 @@ public sealed class RetirementHornTests
     [ConftFact]
     public void FirstTeamRetirementPlaysHorn18OnceThroughTheSceneMixer()
     {
-        var scene = StartScene();
+        var scene = NonSessionScene();
         var bank = SoundBank.FromMisFile(Conft);
         Assert.NotNull(bank.LookupEffect(LevelScene.RetirementHorn));
         var mixer = new SoundMixer(bank);
@@ -55,16 +72,20 @@ public sealed class RetirementHornTests
     [ConftFact]
     public void RetirementHornIsSuppressedByTheSessionPathAndByByteDE()
     {
-        // gRetirePlayerUnit.c:113: an active Csac session takes the gameplay path, which has no horn.
-        var session = new LevelScene(Conft) { EnableCsacSpawner = true };
-        session.EnableMechMovement();
+        // gRetirePlayerUnit.c:105-133: an active session takes the gameplay arm, which plays the
+        // 0x41 death cue (:100) but never the horn - func_80025CFC only runs in the else arm (:133).
+        var session = StartScene();
         var sessionMixer = new SoundMixer(SoundBank.FromMisFile(Conft));
         session.SfxMixer = sessionMixer;
         Assert.Equal(1, session.PlayerUnit!.Retire());
         Assert.Empty(Horns(sessionMixer));
+        Assert.Contains(sessionMixer.RecentPlays,
+            p => p.Kind == SoundMixer.SoundPlayKind.Effect && p.Id == 0x41); // the session arm ran
 
-        // func_80025CFC.c:44: a set info+0xDE still raises the team flag but plays nothing.
-        var scene = StartScene();
+        // func_80025CFC.c:44: a set info+0xDE still raises the team flag but plays nothing. The
+        // scene must be non-session, or the session arm would suppress the horn and the DE byte
+        // would never be the deciding gate.
+        var scene = NonSessionScene();
         var mixer = new SoundMixer(SoundBank.FromMisFile(Conft));
         scene.SfxMixer = mixer;
         var unit = scene.PlayerUnit!;
@@ -72,7 +93,7 @@ public sealed class RetirementHornTests
         Assert.Equal(1, unit.Retire());
         unit.RetireHornGateDE = 0;
         unit.Respawn();
-        Assert.Equal(1, unit.Retire());
+        Assert.Equal(1, unit.Retire()); // silent: the DE=1 retire already raised gTeamFlag[slot]
         Assert.Empty(Horns(mixer));
     }
 }
