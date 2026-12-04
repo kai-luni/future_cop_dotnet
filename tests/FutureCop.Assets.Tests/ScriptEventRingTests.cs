@@ -1,4 +1,5 @@
 using FutureCop.Game;
+using FutureCop.View;
 using Xunit;
 
 namespace FutureCop.Assets.Tests;
@@ -198,5 +199,209 @@ public sealed class ScriptEventRingTests
         Assert.Equal(0, ring.Head);
         Assert.Equal((short)0x21, ring.GetValue(0));
         Assert.Equal((byte)0, ring.GetState(0));
+    }
+
+    /// <summary>
+    /// Retail sequence for a script pushing 0x11 through op 12 then 0x22 through op 13 on an empty
+    /// ring with no pad flags: op 12 appends at slot 0 (gAppendScriptEvent.c:56-59). Op 13 then
+    /// sees one pending entry, so the direct path (<c>count &lt;= 0</c>) is closed and it inserts at
+    /// <c>head - 1 = 7</c>, moving the head there (gQueueScriptEvent.c:65,70-79).
+    /// </summary>
+    [Fact]
+    public void RpnsScriptVm_Op12AndOp13_MatchRetailSequence()
+    {
+        var ring = new ScriptEventRing(() => 4u, () => 1);
+        var state = new RpnsVmState { EventRing = ring };
+
+        // push 0x11, op 12, push 0x22, op 13, end
+        RpnsScriptVm.Execute(new byte[] { 0x91, 0x0C, 0xA2, 0x0D, 0x00 }, state);
+
+        Assert.Equal(2, ring.Count);
+        Assert.Equal(7, ring.Head);
+        Assert.Equal(new short[] { 0x11, 0, 0, 0, 0, 0, 0, 0x22 },
+            Enumerable.Range(0, ScriptEventRing.Capacity).Select(ring.GetValue).ToArray());
+        Assert.Equal(new byte[] { 0, 0, 0, 0, 0, 0, 0, 0 },
+            Enumerable.Range(0, ScriptEventRing.Capacity).Select(ring.GetState).ToArray());
+    }
+
+    /// <summary>
+    /// Saturation at eight (gAppendScriptEvent.c:55): the ninth append is dropped and the ring
+    /// keeps its first eight values in order. The consumer then drains head-first and wraps the
+    /// head index (gServiceStreamRequestQueue.c:122-123).
+    /// </summary>
+    [Fact]
+    public void Append_SaturatesAtEight_AndDrainWrapsTheHead()
+    {
+        var ring = new ScriptEventRing(() => 4u, () => 1) { Head = 6 };
+        var state = new RpnsVmState { EventRing = ring };
+
+        for (int i = 0; i < 9; i++)
+        {
+            int id = 0x30 + i;
+            RpnsScriptVm.Execute(new byte[] { (byte)(0x80 | id), 0x0C, 0x00 }, state);
+        }
+
+        Assert.Equal(8, ring.Count);
+        Assert.Equal(6, ring.Head);
+        for (int i = 0; i < 8; i++)
+            Assert.Equal((short)(0x30 + i), ring.GetValue((6 + i) & 7));
+        Assert.All(Enumerable.Range(0, ScriptEventRing.Capacity), i => Assert.NotEqual((short)0x38, ring.GetValue(i)));
+
+        var drained = new List<short?>();
+        for (int i = 0; i < 9; i++)
+            drained.Add(ring.TakeNext());
+        Assert.Equal(
+            new short?[] { 0x30, 0x31, 0x32, 0x33, 0x34, 0x35, 0x36, 0x37, null },
+            drained.ToArray());
+        Assert.Equal(0, ring.Count);
+        Assert.Equal(6, ring.Head); // eight advances wrap the head back to where it started
+    }
+
+    /// <summary>
+    /// The scene consumer (<c>gServiceStreamRequestQueue</c>, <c>func_80029C34</c>) on the production VM
+    /// state, observed on the ring itself. A frame close takes at most one entry and latches the stream
+    /// busy bit (<c>gServiceStreamRequestQueue.c:121</c>); the next frame closes return behind the
+    /// <c>Flags &amp; 0x70</c> gate (<c>:80-82</c>). A second event arriving meanwhile meets a busy,
+    /// non-empty ring in <c>gQueueScriptEvent</c>, so it takes the head - 1 insert (<c>:72-78</c>) instead
+    /// of the direct apply (<c>:63</c>). Once the stream deadline passes, <c>gUpdatePortraitStream</c>
+    /// clears the bit (<c>gUpdatePortraitStream.c:44-50</c>) and that frame close services the next entry.
+    /// </summary>
+    [ConftFact]
+    public void LevelScene_ServicesOneScriptEventPerFrame_BehindTheBusyGate()
+    {
+        string? path = LevelSceneRetirementTests.FindMission();
+        Assert.True(path != null, "retail mission PA/CONFT.MIS is absent (FC_REQUIRE_RETAIL=1)");
+        var scene = new LevelScene(path);
+        scene.EnableObjectives();
+        var pads = scene.PurchasePads ?? throw new InvalidOperationException("CONFT has no purchase pool");
+        var ring = pads.VmState.EventRing;
+        var seen = new List<short>();
+        scene.OnScriptEvent = seen.Add;
+
+        // Op 12 appends 0x11 at slot 0 on the empty ring (the direct path, gQueueScriptEvent.c:63).
+        RpnsScriptVm.Execute(new byte[] { 0x91, 0x0C, 0x00 }, pads.VmState);
+        Assert.Equal(1, ring.Count);
+
+        // Frame close: the head entry starts its stream and the ring latches busy.
+        scene.AdvanceSoloFrame(1, 0, 0, default);
+        Assert.Equal(new short[] { 0x11 }, seen);
+        Assert.Equal(0, ring.Count);
+        Assert.Equal(1, ring.Head); // (0 + 1) & 7
+        Assert.Equal((byte)0x40, ring.Flags);
+        Assert.NotEqual(0, ring.StreamDeadline);
+
+        // Op 13 with 0x22 while that stream is busy: gQueueScriptEvent.c:65 takes the latch path and
+        // inserts at head - 1 = 0 (count 1, head 0). The event is queued, not applied.
+        RpnsScriptVm.Execute(new byte[] { 0xA2, 0x0D, 0x00 }, pads.VmState);
+        Assert.Equal((byte)1, ring.Latch);
+        Assert.Equal(1, ring.Count);
+        Assert.Equal(0, ring.Head);
+        Assert.Equal((short)0x22, ring.GetValue(0));
+        Assert.Equal(new short[] { 0x11 }, seen);
+
+        // Frame closes while the stream runs: the 0x70 gate returns before any entry is taken, for
+        // the 0x40 bit and for the other gate bits alike.
+        scene.AdvanceSoloFrame(1, 0, 0, default);
+        scene.AdvanceSoloFrame(1, 0, 0, default);
+        Assert.Equal(new short[] { 0x11 }, seen);
+        Assert.Equal(1, ring.Count);
+        Assert.Equal(0, ring.Head);
+        Assert.Equal((byte)0x40, ring.Flags);
+        ring.Flags = 0x10;
+        scene.AdvanceSoloFrame(1, 0, 0, default);
+        Assert.Equal(1, ring.Count);
+        Assert.Equal((byte)0x10, ring.Flags);
+        ring.Flags = 0x40;
+
+        // The deadline is set to the retail frame tick counter + 0xBB8 (gServiceStreamRequestQueue.c:122).
+        // That counter is wall-clock time - gFrameCallback (func_8001EFF8) adds 5 per VSync
+        // (gFrameCallback.c:60) - and the scene accumulates it from the dt of each AdvanceSoloFrame,
+        // never from the frame count. The stream started on tick 1 with a deadline of tick 3001.
+        // gUpdatePortraitStream ends the stream only once the counter is strictly past the deadline
+        // (gUpdatePortraitStream.c:44), so the hold runs through tick 3001 and ends on tick 3002.
+        int ticksDone = 4;
+        Assert.Equal(1 + 0xBB8, ring.StreamDeadline);
+        for (; ticksDone < 0xBB8 + 1; ticksDone++)
+        {
+            scene.AdvanceSoloFrame(1, 0, 0, default);
+            Assert.Equal(1, seen.Count); // gated: no entry is serviced while the stream runs
+            Assert.Equal((byte)0x40, ring.Flags);
+        }
+        // CONFT's own scripts append to the ring during these frames (op 12, behind the head), so
+        // only the queued entry's place is asserted, not the count.
+        Assert.Equal((short)0x22, ring.GetValue(ring.Head));
+        Assert.Equal(0, ring.Head);
+        Assert.Equal(1 + 0xBB8, ring.StreamDeadline);
+        Assert.Equal(0xBB8 + 1, ticksDone); // the clock stands on the deadline tick, not past it
+
+        // Tick 3002: gUpdatePortraitStream clears the busy bit and the same frame close starts the
+        // stream of the queued entry (head 0), which latches busy again.
+        scene.AdvanceSoloFrame(1, 0, 0, default);
+        Assert.Equal(new short[] { 0x11, 0x22 }, seen); // exactly one entry, even with others pending
+        Assert.Equal(1, ring.Head); // (0 + 1) & 7
+        Assert.Equal((byte)0x40, ring.Flags);
+        Assert.Equal((byte)0, ring.Latch);
+        Assert.Equal(0xBB8 + 2 + 0xBB8, ring.StreamDeadline); // a new stream, started on this tick
+    }
+
+    /// <summary>
+    /// The stream deadline clock must be retail's wall-clock tick counter (gFrameTickCounter, fed by
+    /// the VSync callback gFrameCallback.c:60), which the scene accumulates from the frame's dt. The
+    /// hold is therefore a fixed number of ticks (0xBB8 = 3000), not a fixed number of frames: the
+    /// same 3000-tick hold ends five times sooner in frames when each frame advances the clock by
+    /// dt = 5 instead of dt = 1. A frame-count clock (5 per frame regardless of dt) would hold for
+    /// the same 601 frames in both runs and fails this contrast.
+    /// </summary>
+    [ConftFact]
+    public void LevelScene_StreamDeadlineFollowsAccumulatedTicks_NotFrameCount()
+    {
+        string? path = LevelSceneRetirementTests.FindMission();
+        Assert.True(path != null, "retail mission PA/CONFT.MIS is absent (FC_REQUIRE_RETAIL=1)");
+        const int slowDt = 1, fastDt = 5;
+        var slow = new LevelScene(path);
+        var fast = new LevelScene(path);
+        slow.EnableObjectives();
+        fast.EnableObjectives();
+        var slowRing = slow.PurchasePads!.VmState.EventRing;
+        var fastRing = fast.PurchasePads!.VmState.EventRing;
+        var slowSeen = new List<short>();
+        var fastSeen = new List<short>();
+        slow.OnScriptEvent = slowSeen.Add;
+        fast.OnScriptEvent = fastSeen.Add;
+        int CountFramesToRelease(LevelScene scene, ScriptEventRing ring, List<short> seen, int dt)
+        {
+            // Queue one event on the empty ring; the next frame close starts its stream.
+            RpnsScriptVm.Execute(new byte[] { 0x91, 0x0C, 0x00 }, scene.PurchasePads!.VmState);
+            scene.AdvanceSoloFrame(dt, 0, 0, default);
+            Assert.Equal(new short[] { 0x11 }, seen);
+            Assert.Equal((byte)0x40, ring.Flags);
+            int deadline = ring.StreamDeadline;
+            int frames = 1;
+            // Then queue a second event; it must wait at the head of the ring until the hold ends.
+            RpnsScriptVm.Execute(new byte[] { 0xA2, 0x0D, 0x00 }, scene.PurchasePads!.VmState);
+            Assert.Equal((short)0x22, ring.GetValue(ring.Head));
+            for (; frames < 10000; frames++)
+            {
+                scene.AdvanceSoloFrame(dt, 0, 0, default);
+                if (seen.Count == 2)
+                    break;
+                Assert.Equal((byte)0x40, ring.Flags); // gated while the stream runs
+                Assert.Equal((short)0x22, ring.GetValue(ring.Head)); // the queued entry stays at the head
+            }
+            return frames;
+        }
+
+        int slowFrames = CountFramesToRelease(slow, slowRing, slowSeen, slowDt);
+        int fastFrames = CountFramesToRelease(fast, fastRing, fastSeen, fastDt);
+
+        // gUpdatePortraitStream releases the gate once the counter is strictly past the deadline
+        // (gUpdatePortraitStream.c:44), so the hold is 0xBB8 ticks plus one tick of strict compare:
+        // 3001 frames at dt = 1 and 601 at dt = 5 (3000 / 5, then the frame that reaches 3005).
+        Assert.Equal(0xBB8 + 1, slowFrames); // 3000 ticks of hold at one tick per frame
+        Assert.Equal(0xBB8 / 5 + 1, fastFrames); // the same 3000 ticks at five ticks per frame
+        Assert.Equal(new short[] { 0x11, 0x22 }, slowSeen);
+        Assert.Equal(new short[] { 0x11, 0x22 }, fastSeen);
+        Assert.Equal((byte)0x40, slowRing.Flags);
+        Assert.Equal((byte)0x40, fastRing.Flags);
     }
 }

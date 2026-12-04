@@ -646,6 +646,151 @@ public class LinkedTurretTrackingTests
     }
 
     /// <summary>
+    /// Todo 76, the tick half of the +0x28 guard on the real firing path. The seeded-pair test
+    /// above proves the tick half with firing disarmed; the firing test above proves the scheduler
+    /// half but, by its own scope note, cannot see the tick half. This test arms firing and keeps
+    /// both halves in view in one scene.
+    ///
+    /// Phase 1 is fixture-free and stays green under every guard mutation by design: while the
+    /// control acquires the player and real shots leave its gun part vertex, no production path
+    /// writes or clears the gunless twin's +0xB8/+0xBC pair. The player-target bridge in
+    /// LevelEnemyFire writes unit.AttackSlot (ArmyHandler?.Slot), which is null for a linked
+    /// turret, and the only scheduler step of the turret slot sits inside the guard. The phase
+    /// asserts exactly that negative result, which is the reason the pair has to be seeded.
+    ///
+    /// Phase 2 seeds the pair from the control's production acquisition and keeps firing: while a
+    /// new control shot leaves the gun beside it, the gunless twin keeps its authored yaw, basis
+    /// and +0x5C vertex and fires nothing. Moving only linked.Tick out of the GunModel guard in
+    /// SpawnedCsacUnit.StepRetailMover fails at the gunless yaw assertion of phase 2.
+    ///
+    /// Not covered, and not coverable with shipped data: a gunless turret whose own slot is
+    /// filled by production code. No such writer exists (all 32 CONFT type-8 records carry gun
+    /// model id 20, so the gunless record is synthetic in every test), and without a valid pair
+    /// the ported tick is a no-op: it aims at the authored heading, which is already the spawn
+    /// pose. Retail's pair-less motion paths - spin (flag 2) and the mode search of
+    /// gUpdatePropTick.c:174-199 - are not ported, so a tick-only mutation can only be told from
+    /// the shipped behaviour through a seeded pair.
+    /// </summary>
+    [ConftFact]
+    public void LinkedTurretWithGunModelIdZero_RealFireFillsNoGunlessPair_SeededPairUnderFireDoesNotSteer()
+    {
+        var scene = SpawnConftScene(out var spawner, 18);
+        var control = Unit(spawner, 18);
+        var shipped = control.SourceSlot.Record;
+        var controlLinked = Assert.IsType<LinkedTurretPlacement>(control.LinkedTurret);
+        Assert.NotNull(controlLinked.GunModel);
+
+        var resources = shipped.Resources.ToArray();
+        int firstCobj = Array.FindIndex(resources, r => r.Type == "Cobj");
+        Assert.True(firstCobj >= 0);
+        resources[firstCobj] = new ResourceReference("Cobj", 0); // gun model id 0, base stays 21
+        var gunless = Assert.IsType<SpawnedCsacUnit>(
+            spawner.TrySpawn(spawner.Register(shipped with { Id = 0x1F18, Resources = resources })!, 1));
+        var gunlessLinked = Assert.IsType<LinkedTurretPlacement>(gunless.LinkedTurret);
+        Assert.Null(gunlessLinked.GunModel);
+        Assert.Null(gunless.AttackSlot);                // the LevelEnemyFire bridge never reaches this slot
+        Assert.Equal(controlLinked.Heading, gunlessLinked.Heading);
+
+        int heading = gunlessLinked.Heading;
+        int[] spawnBasis = gunlessLinked.TurretPose.W.ToArray();
+        var spawnVertex = gunlessLinked.ReferenceVertex;
+        var attachment = (gunlessLinked.TurretPose.Tx, gunlessLinked.TurretPose.Ty, gunlessLinked.TurretPose.Tz);
+        ushort spawnFrameAcc = gunlessLinked.Slot.FrameAcc24;
+        short spawnRetry = gunlessLinked.Slot.Retry16;
+        var gunlessOrigin = (gunless.X, gunless.Y, gunless.Z); // its muzzle fallback: no gun model
+        var controlTarget = SchedulerTimeTarget.Install(control, controlLinked);
+
+        scene.EnableFiring();
+        Assert.NotNull(scene.EnemyFire);
+        int playerId = scene.Actor.Id;
+        var walker = scene.Walker!;
+        var seenShots = new HashSet<(int, int, int, int, int, int)>();
+        int controlShots = 0, gunlessShots = 0;
+        int gunlessShotsBeforeSeeding = -1;
+
+        // Phase 1: real acquisition and fire beside the gunless twin, nothing assigned to any slot.
+        for (int tick = 1; tick <= 160; tick++)
+        {
+            walker.X = control.X + 15000 + (tick % 5) * 1000;
+            walker.Y = control.Y + 2500 + (tick % 5) * 300;
+            walker.Z = control.Z + 5000 - (tick % 5) * 1500;
+            var controlMuzzle = LevelScene.UnitPartVertex(control, controlLinked.Slot.Part23, null);
+            AdvanceOneSoloFrame(scene); // one solo frame: message-6 tick, dt = 8
+
+            foreach (var shot in scene.EnemyFire.Shots)
+            {
+                if (!seenShots.Add(shot)) continue;
+                if (shot.MuzzleX == controlMuzzle.X && shot.MuzzleY == controlMuzzle.Y && shot.MuzzleZ == controlMuzzle.Z)
+                    controlShots++;
+                if (shot.MuzzleX == gunless.X && shot.MuzzleY == gunless.Y && shot.MuzzleZ == gunless.Z)
+                    gunlessShots++;
+            }
+
+            // No production writer reaches the gunless pair while the control fires beside it.
+            Assert.Null(gunlessLinked.Slot.Target18);
+            Assert.Equal(0, gunlessLinked.Slot.Target18Value);
+            Assert.Equal(spawnFrameAcc, gunlessLinked.Slot.FrameAcc24);
+            Assert.Equal(spawnRetry, gunlessLinked.Slot.Retry16);
+            Assert.Equal(0, gunlessShots);
+            if (controlShots >= 2 && tick >= 60) break;
+        }
+
+        Assert.True(controlTarget.Valid, "the control never held a valid pair at scheduler time");
+        Assert.Equal(playerId, controlLinked.TargetId);
+        Assert.NotEqual(heading, controlLinked.Yaw);
+        Assert.True(controlShots >= 2, $"too few shots left the control's gun part vertex (controlShots={controlShots})");
+        gunlessShotsBeforeSeeding = gunlessShots;
+
+        // Phase 2: seed the steering precondition with the pair the production scheduler wrote
+        // for the control (asm 0x80060208/0x80060214); the guard keeps the gunless scheduler
+        // from ever writing it.
+        gunlessLinked.Slot.Target18 = controlLinked.Slot.Target18;
+        gunlessLinked.Slot.Target18Value = controlLinked.TargetId;
+        Assert.Equal(playerId, gunlessLinked.TargetId);
+        Assert.NotNull(gunlessLinked.Target);
+        Assert.Equal(gunlessLinked.Target.Id, gunlessLinked.TargetId);
+
+        int shotsWhileSeeded = 0;
+        for (int tick = 0; tick < 160 && (shotsWhileSeeded < 1 || tick < 8); tick++)
+        {
+            walker.X = control.X + 18000 + (tick % 5) * 1000;
+            walker.Y = control.Y + 2900 + (tick % 5) * 300;
+            walker.Z = control.Z + 3500 - (tick % 5) * 1500;
+            int controlYaw = controlLinked.Yaw;
+            var controlMuzzle = LevelScene.UnitPartVertex(control, controlLinked.Slot.Part23, null);
+            AdvanceOneSoloFrame(scene);
+
+            foreach (var shot in scene.EnemyFire.Shots)
+            {
+                if (!seenShots.Add(shot)) continue;
+                if (shot.MuzzleX == controlMuzzle.X && shot.MuzzleY == controlMuzzle.Y && shot.MuzzleZ == controlMuzzle.Z)
+                    shotsWhileSeeded++;
+                if (shot.MuzzleX == gunless.X && shot.MuzzleY == gunless.Y && shot.MuzzleZ == gunless.Z)
+                    gunlessShots++;
+            }
+
+            // Positive control: the same record with its gun keeps steering at the player.
+            Assert.True(controlTarget.Valid, $"tick {tick}: the control lost the player");
+            Assert.NotEqual(controlYaw, controlLinked.Yaw);
+
+            // The tick half under real fire: a valid pair does not steer the gunless turret.
+            Assert.Equal(heading, gunlessLinked.Yaw);
+            Assert.Equal(0, gunlessLinked.Pitch);
+            Assert.Equal(spawnBasis, gunlessLinked.TurretPose.W);
+            Assert.Equal(spawnBasis, LevelScene.UnitBasisOf(gunless));
+            Assert.Equal(spawnVertex, gunlessLinked.ReferenceVertex);
+            Assert.Equal(attachment, (gunlessLinked.TurretPose.Tx, gunlessLinked.TurretPose.Ty, gunlessLinked.TurretPose.Tz));
+            Assert.NotNull(gunlessLinked.Slot.Target18);
+            Assert.Equal(playerId, gunlessLinked.TargetId);
+            Assert.Equal(spawnFrameAcc, gunlessLinked.Slot.FrameAcc24); // still no scheduler step
+        }
+
+        Assert.True(shotsWhileSeeded >= 1, "no control shot left the gun while the twin held the seeded pair");
+        Assert.Equal(gunlessShotsBeforeSeeding, gunlessShots);
+        Assert.Equal(0, gunlessShots);
+    }
+
+    /// <summary>
     /// Independent transcription of the PS1 math the production tick must match. Only the ported
     /// math primitives func_80095C30 (LobMotion.Atan2) and func_8001846C (RetailAngles.SinCos) are
     /// shared with the port; the aim, rate limit, matrix rebuild and GTE transform below are

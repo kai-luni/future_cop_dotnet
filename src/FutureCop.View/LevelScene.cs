@@ -271,6 +271,8 @@ public sealed partial class LevelScene
         // level's: without them a live beam would only be drawn and never clipped or delivered.
         Weapons!.CycleTarget = () => AcquirePlayerLock(automatic: false);
         Weapons!.LockedTarget = ReadPlayerLockPoint;
+        Weapons!.LockedEntity = () =>
+            _playerAim.Target is { } locked && LockIdentity(locked) > 0 ? locked : null;
         Weapons!.BeamGroundMap = Map;
         Weapons!.BeamHitWorld = _entities;
         // cb.unk00 = self->unk14: the scene passes the player actor id ORed with 0x8000, the same
@@ -511,6 +513,13 @@ public sealed partial class LevelScene
         var vmState = new RpnsVmState();
         vmState.InitRetailRandomState(_csacSpawner.Random); // 80069B58.c:47-54
         vmState.GameSession[RpnsVmState.SessionPlayerCount] = 1;
+        // Script event ring gates (D_800A0BC0 producers, gAppendScriptEvent.c:52-53): the live
+        // screen state word D_8009FA00 (5 while loading, 4 in the running loop) and the voice
+        // volume D_8009F338, which sound init sets to 0x40 (gInitSoundState.c:50) and only the
+        // options screen or saved settings rewrite (the port has neither).
+        vmState.EventRing = new ScriptEventRing(
+            () => unchecked((uint)ObjectRegistry.ScreenState),
+            () => ScriptVoiceVolume);
         var spawnerRecords = records.Where(r => r.Container == EntityContainer.Csac).ToDictionary(r => r.HeaderOffset);
         _purchasePads = PurchasePadSystem.LoadFromMission(_file.Bytes, _csacSpawner, vmState: vmState,
             random: _csacSpawner.Random, world: _entities,
@@ -992,6 +1001,9 @@ public sealed partial class LevelScene
         int message6 = BroadcastMessage6(dt);
         // :181 gUpdateMapZoneTriggers (80031DE8.c) with the pad clock of the frame.
         RunMapZoneTriggers(dt);
+        // 80027178: gStepMapTileAnimations(gFrameDelta) follows gStepPendingMessages, before the
+        // entity world tick. The D_800A2730 counters it moves feed the next draw's mode-1 ramp.
+        TilePattern.StepMapTileAnimations(_tilePatternSource, dt, () => unchecked((uint)_weaponRandom.Next()));
         _weapons?.AdvanceKind15(dt);
         _weapons?.UpdateDomeAmmo(dt);
         // :182 gProcessDeferredEntityUpdates: message 4 for entities whose health went below 0.
@@ -1011,7 +1023,67 @@ public sealed partial class LevelScene
         // script's accept beep lands, since the pad call sites already consumed their own fires.
         if (_purchasePads is { } pads)
             PlaySessionSfx(pads.VmState.SessionPointerBank[RpnsVmState.PointerBankSfxSlot]);
+        ServiceScriptEvents(dt);
         return LastSoloFrame = new SoloFrameResult(dt, steps, dispatched, message6, spawned, swept);
+    }
+
+    /// <summary>
+    /// Voice volume word D_8009F338 (gVoiceVolumeBase): 0x40 from sound init (gInitSoundState.c:50).
+    /// </summary>
+    private const int ScriptVoiceVolume = 0x40;
+
+    /// <summary>
+    /// Sink for the stream start of one serviced script event ring entry (RPNS ops 12/13, the value
+    /// the script pushed), standing in for <c>func_80029520</c> in <c>gServiceStreamRequestQueue</c>.
+    /// Set by the live host; the retail audio transition around it is not ported.
+    /// </summary>
+    public Action<short>? OnScriptEvent { get; set; }
+
+    /// <summary>
+    /// Services the script event ring of the scene's VM state at frame close the way
+    /// <c>gServiceStreamRequestQueue</c> (<c>func_80029C34</c>) does. A stream started by a previous
+    /// entry ends when its deadline passes (<c>gUpdatePortraitStream.c:44-50</c>). The service then
+    /// returns while <c>Flags &amp; 0x70</c> is set (<c>:80-82</c>), takes at most one entry per frame
+    /// (<c>index = (index + 1) &amp; 7</c>, <c>count -= 1</c>, <c>:127-128</c>) and latches
+    /// <c>Flags = 0x40</c> with a deadline of <c>0xBB8</c> ticks for the stream it starts
+    /// (<c>:121-123</c>). A later event therefore meets a busy ring and is queued at head - 1 by
+    /// <c>gQueueScriptEvent</c> (<c>:72-78</c>) instead of being applied directly (<c>:63</c>). The
+    /// same-stream shortcut (<c>gOutStreamId</c>) and the audio start itself are not ported.
+    /// </summary>
+    /// <remarks>
+    /// <c>0xBB8</c> is retail's load-timeout fallback, not how a stream normally ends: it stands in
+    /// for the unported audio start. On a normal load <c>gParseStreamedModuleChunks.c:164-165</c>
+    /// clears the deadline and the <c>0x40</c> bit once the last chunk has arrived, and the
+    /// <c>0x10</c>/<c>0x20</c> bits (<c>gStepSynchronizedPortrait.c:56-70</c>,
+    /// <c>gMarkPortraitVoiceStopped.c:35-37</c>) hold the gate only until the voice ends. The
+    /// clock compared against the deadline is <see cref="_scriptEventTick"/>, accumulated from the
+    /// <paramref name="dt"/> of each <see cref="AdvanceSoloFrame"/> call.
+    /// </remarks>
+    private void ServiceScriptEvents(int dt)
+    {
+        if (_purchasePads is not { } pads) return;
+        var ring = pads.VmState.EventRing;
+        // Retail's gFrameTickCounter (D_8009FA2C) is wall-clock time: gFrameCallback (func_8001EFF8)
+        // adds 5 per VSync (gFrameCallback.c:60), and gFrameDelta is derived from that same clock
+        // (gStepGameplayFrameTime.c:68-107). The host passes that delta as dt, so the counter is
+        // accumulated from it rather than from the frame count.
+        _scriptEventTick = unchecked(_scriptEventTick + dt);
+        int frameTick = _scriptEventTick;
+        if (ring.StreamDeadline != 0 && ring.StreamDeadline < frameTick)
+        {
+            ring.StreamDeadline = 0;
+            if ((ring.Flags & 0x40) != 0)
+            {
+                ring.Flags = 0;
+                ring.Latch = 0;
+            }
+        }
+        if ((ring.Flags & 0x70) != 0) return;
+        if (ring.TakeNext() is not { } value) return;
+        ring.Flags = 0x40;
+        ring.Latch = 0;
+        ring.StreamDeadline = unchecked(frameTick + 0xBB8);
+        OnScriptEvent?.Invoke(value);
     }
 
     /// <summary>
@@ -1083,6 +1155,12 @@ public sealed partial class LevelScene
 
     private long _frameIndex;
     private long _lastCommandPassFrame = -1;
+    /// <summary>
+    /// Stand-in for the retail frame tick counter <c>gFrameTickCounter</c> (<c>D_8009FA2C</c>) as the
+    /// script event ring sees it: advanced by the <c>dt</c> of every <see cref="AdvanceSoloFrame"/>,
+    /// the way <c>gFrameCallback</c> adds 5 per VSync (<c>gFrameCallback.c:60</c>).
+    /// </summary>
+    private int _scriptEventTick;
     private bool _walkerFrameOpen;
 
     /// <summary>
@@ -1599,6 +1677,12 @@ public sealed partial class LevelScene
             // debris columns 3 and 9 of the player spawn bank, recorded through the shared
             // gSpawnTypeAtOwner path; the body stays hidden until the respawn.
             Retired = OnPlayerRetired,
+            SpawnTypeAtOwner = (unit, column) =>
+            {
+                EnemyWorld? spawns = _armyWorld ?? _enemyFire?.World;
+                spawns?.TypeAtOwnerSpawns.Add(new TypeAtOwnerSpawn(column, SpawnColumnKind(1, column),
+                    0, new[] { unit.WorldX, unit.WorldY, unit.WorldZ }, 0));
+            },
             // gApplyPlayerHealthDamage:130 -> gAddCameraShake (func_80057358): the clamped shake
             // word feeds the chase camera charge, which gUpdateChaseCamera decays and jitters by.
             Shake = (_, amount) => ChaseCamera.AddShake(amount),
@@ -1850,6 +1934,10 @@ public sealed partial class LevelScene
             playerUnit.WorldY = _walker.Y;
             playerUnit.WorldZ = _walker.Z;
         }
+        // func_800588D4:223-225 steps info+0x31A down by this frame's delta before the mask test of
+        // gUpdatePlayerFormAndMotion.c:254 reads it, so the frame that reaches 0 is already unmasked.
+        // PlayerUnit.Tick below applies that step once per frame; the mask reads the word it leaves.
+        _walker.HitControlBlock = playerUnit?.HitFlashAfter(ticks) ?? 0;
         int result = 0;
         if (!wasDead)
         {
@@ -1863,6 +1951,7 @@ public sealed partial class LevelScene
         {
             FormChanged = false;
         }
+        ProcessedPadWord = padWord;
         MechWorld = (_walker.X, _walker.Y, _walker.Z);
         if (playerUnit is not null)
         {
@@ -2068,6 +2157,9 @@ public sealed partial class LevelScene
     /// </summary>
     public PadButtons HeldButtons { get; set; }
 
+    /// <summary>Translated pad word after the player control masks.</summary>
+    public uint ProcessedPadWord { get; private set; }
+
     private uint _padWord;
 
     /// <summary>
@@ -2193,11 +2285,32 @@ public sealed partial class LevelScene
     public Gte.Mat? LastView { get; private set; }
 
     /// <summary>
-    /// Ramp table D_800A2630 for the k == 6/7 colour variants. Viewer placeholder, not retail:
-    /// gBuildTilePattern func_800654F8 (which fills it from the SLFX definition and the frame time)
-    /// is not ported, so every entry is the neutral modulation 0x80.
+    /// Ramp table <c>D_800A2630</c> for the <c>k == 6/7</c> colour variants, built by
+    /// <see cref="TilePattern.BuildTilePattern"/> (<c>gBuildTilePattern</c> / <c>func_800654F8</c>)
+    /// from the SLFX tile definition (<see cref="TileDefinitionTable"/>) of the tileset being drawn
+    /// and <see cref="PurchaseFrameTime"/> (<c>D_8009FAA4</c>). Inside <see cref="Render"/> it is
+    /// rebuilt wherever retail's region draw calls <c>gBuildTilePattern</c> (gDrawRegionTiles.c:66-71):
+    /// the cached tileset id starts at -1 every frame, so the first drawn region rebuilds the ramp
+    /// and every later region does so again only when its tileset differs. A mode-0 definition
+    /// therefore moves with <see cref="PurchaseFrameTime"/>, a mode-1 one with the counter table
+    /// <see cref="_tilePatternSource"/>. The constructor also primes the ramp from definition 0 so
+    /// it is not the 0x80 placeholder before the first draw; retail has no such call. The map
+    /// screen's own rebuild (gDrawMapView.c:118) is viewer code that is not ported.
     /// </summary>
     public byte[] Ramp { get; } = Enumerable.Repeat((byte)0x80, 256).ToArray();
+
+    /// <summary>
+    /// The mode-1 source table <c>D_800A2730</c>: 256 countdown counters (<c>[0..0xFF]</c>), their
+    /// reload values (<c>[0x100..0x1FF]</c>), the step remainder byte (<c>[0x200]</c>) and the SLFX
+    /// flag (<c>[0x201]</c> = <c>D_800A2931</c>, set by gParseMapSectionChunks.c:111-113 when a
+    /// definition's top nibble is 1). Zeroed at load like <c>gInitMapTables</c> and ticked once per
+    /// <see cref="AdvanceSoloFrame"/> by <see cref="TilePattern.StepMapTileAnimations"/> from the
+    /// mission PRNG (<c>func_80019668</c>). A zeroed table blends to the flat <c>base &gt;&gt; shift</c>
+    /// ramp, and the first tick reloads every counter at twice its reload value, which the blend
+    /// mirrors back to 0; so the first frames of a mode-1 mission show the flat ramp in retail as
+    /// well, and it only takes shape once the counters have counted past their reload values.
+    /// </summary>
+    private readonly byte[] _tilePatternSource = new byte[0x202];
 
     /// <summary>Model of the loaded mission by record id (CONFT.MIS model table).</summary>
     internal Model? ModelById(int id) => _modelsById.TryGetValue(id, out var model) ? model : null;
@@ -2212,6 +2325,11 @@ public sealed partial class LevelScene
                 _widthsByModelId[model.Id] = model.Widths.TryGetValue(1, out var w) ? w.ToArray() : Array.Empty<short>();
         }
         Map = LevelMap.FromMisFile(misPath);
+        // D_800A2931 as the SLFX parse left it: latched for the whole mission once any definition
+        // has the top nibble 1 (gParseMapSectionChunks.c:111-113), until the next gInitMapTables.
+        _tilePatternSource[0x201] = Map.TileDefinitions.SlfxFlag;
+        if (Map.TileDefinitions.Count > 0)
+            TilePattern.BuildTilePattern(Map.TileDefinitions.Value(0), Ramp, _tilePatternSource, _purchaseFrameTime);
         _textures = TextureBank.FromMisFile(misPath);
         // gFinishLevelLoad.c:91-103 uploads this STP gray texel for additive primitives.
         _textures.Vram.LoadRect(0x380, 0x100, 2, 2, new byte[] { 0x10, 0xC2, 0x10, 0xC2, 0x10, 0xC2, 0x10, 0xC2 });
@@ -2376,6 +2494,7 @@ public sealed partial class LevelScene
 
         _drawQueue.Clear();
         int drawOrder = 0;
+        int lastTileSet = -1;
         var ctx = new TerrainRender.EmitContext(_texpages, Ramp, 0);
         var drawn = new List<int>();
         int packetsTotal = 0;
@@ -2389,6 +2508,11 @@ public sealed partial class LevelScene
                 // A window cell whose section is missing in the map (corrupt or partial level data)
                 // is drawn as empty instead of failing the whole frame.
                 if (Map.Section(entry.SectionId) is not { } section) continue;
+                if (section.TileSet != -1 && section.TileSet != lastTileSet)
+                {
+                    lastTileSet = section.TileSet;
+                    TilePattern.BuildTilePattern(Map.TileDefinitions.Value(lastTileSet), Ramp, _tilePatternSource, _purchaseFrameTime);
+                }
                 drawn.Add(entry.SectionId);
                 var buffer = _vertexBuffer;
                 TerrainRender.ProjectGrid(section, buffer, entry.X, entry.Y, entry.Z, (uint)entry.Mask << 16, gte);
@@ -3239,12 +3363,11 @@ public sealed partial class LevelScene
         int prims = 0;
         foreach (var effect in _weapons.EffectSpawns)
         {
-            if (effect.RibbonEmitter is not null) continue;
+            if (effect.RibbonEmitter is not null || effect.NearPlayer) continue;
             var centre = ProjectWorld(effect.X, effect.Y, effect.Z, view);
             if (centre is null) continue;
             int cx = centre.Value.X, cy = centre.Value.Y;
-            byte[] colour = effect.NearPlayer ? NearPlayerEffectColour
-                : effect.ParamWord == BeamGeometry.ImpactEffectFlag ? ImpactEffectColour
+            byte[] colour = effect.ParamWord == BeamGeometry.ImpactEffectFlag ? ImpactEffectColour
                 : WeaponMuzzleEffectColour;
             Line(cx - 5, cy, cx + 5, cy, colour);
             Line(cx, cy - 5, cx, cy + 5, colour);
@@ -3256,7 +3379,6 @@ public sealed partial class LevelScene
 
     private static readonly byte[] WeaponMuzzleEffectColour = { 0xFF, 0xD0, 0x50 };
     private static readonly byte[] ImpactEffectColour = { 0xFF, 0x60, 0x60 };
-    private static readonly byte[] NearPlayerEffectColour = { 0xC0, 0xFF, 0xC0 };
     private static readonly byte[] DeathEffectColour = { 0xFF, 0x80, 0x20 };
 
     /// <summary>

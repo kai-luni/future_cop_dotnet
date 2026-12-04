@@ -653,6 +653,36 @@ public sealed class EmitterEffectParams
             ? new EmitterEffectParams(record.Payload) : null;
 }
 
+/// <summary>
+/// One live dynamic light node allocated from D_8009F784 for a particle of an emitter whose
+/// flag word +0x8E has bit 1 (value 2) set (gSpawnParticleLight.c:85-107, gUpdateParticleLight.c:67-81).
+/// </summary>
+public sealed class ParticleLight
+{
+    /// <summary>gInitMapLighting.c:44: D_8009F784 FixedPool capacity (0x180 nodes of 0x44 bytes).</summary>
+    public const int MaxLiveLights = 0x180;
+    /// <summary>gSpawnParticleLight.c:90: request.kind = 0x16 (flat/billboard light node).</summary>
+    public const byte BillboardKind = 0x16;
+    /// <summary>gSpawnDynamicLightNode.c:108-112: minimum unshifted width/depth (size &lt;&lt; 1 &gt;= 0x40).</summary>
+    internal const int MinExtent = 0x40;
+    /// <summary>gUpdateParticleLight.c:78: world-extent threshold (size &lt;&lt; 5 &gt; 0x500) to spawn lazily.</summary>
+    internal const int UpdateSpawnThreshold = 0x500;
+
+    public int X { get; internal set; }
+    public int Y { get; internal set; }
+    public int Z { get; internal set; }
+    public byte Red { get; internal set; }
+    public byte Green { get; internal set; }
+    public byte Blue { get; internal set; }
+    /// <summary>World-space light extent <c>size &lt;&lt; 5</c> (gUpdateParticleLight.c:71, gSpawnDynamicLightNode.c:184).</summary>
+    public int Radius { get; internal set; }
+    /// <summary>Random 12-bit heading <c>func_80019668() &amp; 0xFFF</c> (gSpawnParticleLight.c:92).</summary>
+    public int Angle { get; internal set; }
+    public byte Kind => BillboardKind;
+    /// <summary>Negative <c>node-&gt;unk04</c> from <c>scale = -1</c> (gSpawnParticleLight.c:95, gSpawnDynamicLightNode.c:151-154): bound to particle lifetime.</summary>
+    public int Lifetime => -1;
+}
+
 /// <summary>The gDrawRibbonList.c:319-347 texture handle packed for the port's VRAM sampler.</summary>
 internal readonly record struct EmitterRibbonTexture(int Page, int U, int V, int Width, int Height)
 {
@@ -685,6 +715,7 @@ internal sealed class WeaponRibbonEmitter
     private readonly (int X, int Y, int Z) _offset;
     private readonly int[] _basis;
     private readonly Func<uint> _random;
+    private readonly IList<ParticleLight>? _lights;
     private int _flags;
     internal EmitterEffectParams Parameters { get; }
     internal int Flags => _flags;
@@ -692,12 +723,13 @@ internal sealed class WeaponRibbonEmitter
     internal IReadOnlyList<Particle> Particles => _active;
 
     internal WeaponRibbonEmitter(EmitterEffectParams parameters, (int X, int Y, int Z) anchor,
-        Gte.Mat basis, Func<uint> random)
+        Gte.Mat basis, Func<uint> random, IList<ParticleLight>? lights = null)
     {
         Parameters = parameters;
         Anchor = anchor;
         _basis = basis.W;
         _random = random;
+        _lights = lights;
         _flags = parameters.Flags;
         int yaw = parameters.Yaw < 0 ? (int)(random() % (uint)-parameters.Yaw) : parameters.Yaw;
         int pitch = parameters.Pitch < 0 ? (int)(random() % (uint)-parameters.Pitch) : parameters.Pitch;
@@ -714,7 +746,11 @@ internal sealed class WeaponRibbonEmitter
         if (ownerRetired)
         {
             _flags |= 0x2001; // gInitEmitterParticle.c:383-387, message 7.
-            if ((_flags & 0x4000) != 0) return false;
+            if ((_flags & 0x4000) != 0)
+            {
+                ReleaseAllLights();
+                return false;
+            }
         }
         if (_active.Count == 0) return (_flags & 1) == 0;
         if ((_flags & 0x10) == 0) Anchor = ownerPosition;
@@ -736,8 +772,12 @@ internal sealed class WeaponRibbonEmitter
             particle.StepColour(Parameters, step);
             particle.Size = (ushort)(particle.Size + scale);
             if ((_flags & 0x8000) != 0) particle.Move(Parameters, shift);
+            if ((_flags & 2) != 0) UpdateParticleLight(ref particle);
             if (hit || previousStage + particle.Stage == 6)
+            {
+                if ((_flags & 2) != 0) ReleaseParticleLight(ref particle);
                 _active.RemoveAt(i);
+            }
             else
             {
                 if ((_flags & 8) != 0 && ground is not null)
@@ -761,13 +801,76 @@ internal sealed class WeaponRibbonEmitter
             return (short)((sum >> 12) + jitter);
         }
         var (r, g, b) = Parameters.Frames[0];
-        _active.Insert(0, new Particle
+        var particle = new Particle
         {
             X = Anchor.X, Y = Anchor.Y, Z = Anchor.Z, Size = (ushort)Parameters.Size,
             R = r, G = g, B = b, Vx = Velocity(0), Vy = Velocity(1), Vz = Velocity(2),
             TextureFrame = Parameters.TextureMode < 0 ? 1 : 0,
             TextureTimer = Parameters.TextureMode < 0 ? 75 : 0,
-        });
+        };
+        if ((_flags & 2) != 0) SpawnParticleLight(ref particle);
+        _active.Insert(0, particle);
+    }
+
+    // gSpawnParticleLight.c:85-107, gSpawnDynamicLightNode.c:108-154, gInitMapLighting.c:44.
+    private void SpawnParticleLight(ref Particle particle)
+    {
+        if (_lights is null || _lights.Count >= ParticleLight.MaxLiveLights) return;
+        int extent = particle.Size << 1;
+        if (extent < ParticleLight.MinExtent) return;
+        var light = new ParticleLight
+        {
+            X = particle.X,
+            Y = particle.Y,
+            Z = particle.Z,
+            Red = particle.R,
+            Green = particle.G,
+            Blue = particle.B,
+            Radius = particle.Size << 5,
+            Angle = (int)(_random() & 0xFFF),
+        };
+        _lights.Add(light);
+        particle.Light = light;
+    }
+
+    // gUpdateParticleLight.c:67-81.
+    private void UpdateParticleLight(ref Particle particle)
+    {
+        int size = particle.Size << 5;
+        if (particle.Light is { } light)
+        {
+            light.Red = particle.R;
+            light.Green = particle.G;
+            light.Blue = particle.B;
+            light.X = particle.X;
+            light.Y = particle.Y;
+            light.Z = particle.Z;
+            light.Radius = size;
+        }
+        else if (size > ParticleLight.UpdateSpawnThreshold)
+        {
+            SpawnParticleLight(ref particle);
+        }
+    }
+
+    // gReleaseParticleLight.c:38-44.
+    private void ReleaseParticleLight(ref Particle particle)
+    {
+        if (particle.Light is not { } light) return;
+        _lights?.Remove(light);
+        particle.Light = null;
+    }
+
+    // gInitEmitterParticle.c:372-377 (case 10 teardown).
+    private void ReleaseAllLights()
+    {
+        if ((_flags & 2) == 0 || _lights is null) return;
+        for (int i = 0; i < _active.Count; i++)
+        {
+            var particle = _active[i];
+            ReleaseParticleLight(ref particle);
+            _active[i] = particle;
+        }
     }
 
     internal struct Particle
@@ -778,6 +881,7 @@ internal sealed class WeaponRibbonEmitter
         internal short Vx, Vy, Vz;
         internal int Stage, TextureFrame, TextureTimer;
         internal bool HitGround;
+        internal ParticleLight? Light;
         internal readonly uint PacketColour => (uint)(R | (G << 8) | (B << 16));
 
         internal void StepColour(EmitterEffectParams p, int step)

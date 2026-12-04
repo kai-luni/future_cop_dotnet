@@ -43,6 +43,17 @@ public static class RetailAngles
 
     public static int Sine(int index) => BinaryPrimitives.ReadUInt16LittleEndian(SineBytes.AsSpan(index * 2));
 
+    /// <summary>gSineLookup (func_80018534): 12-bit angle sine lookup over the quarter-wave table D_8009A234.</summary>
+    public static int SineLookup(int angle)
+    {
+        int a = angle & 0xFFF;
+        int index = a & 0x3FF;
+        if ((a & 0x400) != 0) index = 0x400 - index;
+        int value = Sine(index) << 1;
+        if ((a & 0x800) != 0) value = -value;
+        return value;
+    }
+
     /// <summary>gSinCos (func_8001846C): 4096 steps per turn, returning signed 16.16 values.</summary>
     public static (int Sin, int Cos) SinCos(int angle)
     {

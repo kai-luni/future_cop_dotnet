@@ -6,8 +6,10 @@ namespace FutureCop.Game;
 /// <c>gAppendScriptEvent</c> (<c>func_800298EC</c>, <c>gAppendScriptEvent.c:50</c>) and
 /// <c>gQueueScriptEvent</c> (<c>func_80029974</c>, <c>gQueueScriptEvent.c:58</c>). Both producers
 /// gate on the screen state word <c>D_8009FA00</c> (unsigned, below 5) and on the voice volume
-/// probe <c>func_800452C8</c> (nonzero); both are injected as delegates. The audio-side consumer
-/// (<c>gServiceStreamRequestQueue</c>) is not part of this port.
+/// probe <c>func_800452C8</c> (nonzero); both are injected as delegates. The consumer side is split:
+/// <see cref="TakeNext"/> is the index/count step of <c>gServiceStreamRequestQueue</c>, its busy gate
+/// (<see cref="Flags"/>) and stream deadline (<see cref="StreamDeadline"/>) are serviced by the scene
+/// frame close, and the audio transition itself (<c>gOutStreamId</c>, <c>func_80029520</c>) is not ported.
 /// </summary>
 public sealed class ScriptEventRing
 {
@@ -53,6 +55,20 @@ public sealed class ScriptEventRing
     public byte Latch { get; set; }
 
     /// <summary>
+    /// Portrait stream deadline <c>D_8009F6C4</c> (<c>gPortraitStreamDeadline</c>): the consumer sets
+    /// it to the frame tick counter plus <c>0xBB8</c> when it starts a stream
+    /// (<c>gServiceStreamRequestQueue.c:122</c>) and <c>gUpdatePortraitStream</c> ends that stream
+    /// once the deadline is nonzero and below the counter: the deadline is cleared and, while the
+    /// <c>0x40</c> bit is set, so is <see cref="Flags"/> (<c>gUpdatePortraitStream.c:44-50</c>).
+    /// Zero means no stream is running. The <c>0xBB8</c> expiry is retail's load-timeout fallback,
+    /// standing in for the unported audio start, not the normal end of a stream: on a normal load
+    /// <c>gParseStreamedModuleChunks.c:164-165</c> clears the deadline and the <c>0x40</c> bit when
+    /// the last chunk arrives, and the <c>0x10</c>/<c>0x20</c> bits (<c>gStepSynchronizedPortrait.c:56-70</c>,
+    /// <c>gMarkPortraitVoiceStopped.c:35-37</c>) hold the gate only until the voice ends.
+    /// </summary>
+    public int StreamDeadline { get; set; }
+
+    /// <summary>
     /// Portrait/voice stop <c>gStopPortraitStreamAndVoice</c> (<c>func_80029DD8</c>), called by
     /// <see cref="Queue"/> before the insert when <c>Flags &amp; 0x70</c> has no <c>0x40</c> bit.
     /// </summary>
@@ -63,6 +79,23 @@ public sealed class ScriptEventRing
 
     /// <summary>State byte (<c>u8</c>) of slot <paramref name="index"/>; 0 on a fresh entry.</summary>
     public byte GetState(int index) => _states[index];
+
+    /// <summary>
+    /// Consumer step of <c>gServiceStreamRequestQueue</c> (<c>func_80029C34</c>,
+    /// <c>gServiceStreamRequestQueue.c:121-123</c>): returns the event at the head and advances it
+    /// with <c>index = (index + 1) &amp; 7</c> and <c>count - 1</c>. Only the index and count move
+    /// here; the retail audio transition the rest of that function performs is not ported.
+    /// </summary>
+    /// <returns>The head event value, or null when the ring is empty.</returns>
+    public short? TakeNext()
+    {
+        if (Count <= 0)
+            return null;
+        short value = _values[Head];
+        Head = (Head + 1) & 7;
+        Count--;
+        return value;
+    }
 
     /// <summary>
     /// Test seam standing in for the C harnesses writing the <c>D_800A0BC0</c> global directly
