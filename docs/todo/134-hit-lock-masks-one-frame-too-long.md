@@ -1,3 +1,21 @@
+## Status
+
+Done. `LevelScene.RunEntityWorldTick` hands `MechPlayer.Update` the word the `:223-225` step leaves
+(`PlayerUnit.HitFlashAfter(ticks)`, the same expression `PlayerUnit.Tick` stores once per frame), so
+the mask reads the post-decrement value without moving the tick. `HitReactionControlLockTests` pins
+the masked-frame count for 8 and 16 ticks per frame (74 and 37), asserts the frame that reaches zero
+is unmasked while the one before is masked, asserts the column-0xCD spawn, and goes red (75 / 38)
+when the read is moved back before the decrement.
+
+Task item 3 is met only in part: no production-path shot can deliver a kind-0x10 hit to the player.
+Enemy fire reaches the player with message 11 only (`LevelEnemyFire` `DeliverPlayerHit`), which
+`func_800584BC:82-86` handles without writing +0x31A; message 14 is the player's own beam callback
+(`LevelWeapons.DeliverBeamHits`), whose recipients are the lock target and the beam's segment
+contacts, never the player; and the one CONFT definition with kind 0x10 (weapon 0x14 half 1,
+action 0x03) is a projectile. The kind-0x10 case therefore still calls `HandleMessage(14, ...)`
+directly; `EnemyShotOnTheProductionPathDoesNotArmTheLock` covers the reachable enemy-shot half and
+shows it leaves +0x31A at 0 and spawns nothing.
+
 ## Problem
 
 Todo 88 set the 600-tick hit-reaction control lock on the production path, but the port reads the

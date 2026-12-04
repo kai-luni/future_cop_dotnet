@@ -1890,7 +1890,10 @@ public sealed partial class LevelScene
             playerUnit.WorldY = _walker.Y;
             playerUnit.WorldZ = _walker.Z;
         }
-        _walker.HitControlBlock = playerUnit?.HitFlash31A ?? 0;
+        // func_800588D4:223-225 steps info+0x31A down by this frame's delta before the mask test of
+        // gUpdatePlayerFormAndMotion.c:254 reads it, so the frame that reaches 0 is already unmasked.
+        // PlayerUnit.Tick below applies that step once per frame; the mask reads the word it leaves.
+        _walker.HitControlBlock = playerUnit?.HitFlashAfter(ticks) ?? 0;
         int result = 0;
         if (!wasDead)
         {
