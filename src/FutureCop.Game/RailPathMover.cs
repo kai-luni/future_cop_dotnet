@@ -67,24 +67,6 @@ public sealed class RailPathMover
     public short RandomSkip { get; set; }    // +0x3A
     /// <summary>Mover flags word (+0x3C / entity +0x118).</summary>
     public uint Flags { get; set; }
-
-    /// <summary>
-    /// The end sound of the mover-stop pattern (gStepMoverObject.c:222, obj +0xA4; the scripted
-    /// mover's setup copies the descriptor byte into it, gInitMoverObject.c:47). The retail code
-    /// owning this pattern is the one-degree-of-freedom scripted mover (func_8002F30C, the
-    /// type-25 handler the port does not place - MapObjectRegistry maps 25 to
-    /// EntityHandlerKind.Mover, which nothing consumes); the rail mover's own motion code
-    /// (80050D14.c/8003802C.c) carries no sound call. Nothing arms this byte or flag 0x400000 in
-    /// production yet, so the emit stays latent until a producer writer does.
-    /// </summary>
-    public byte EndSound { get; set; }
-
-    /// <summary>
-    /// gPlayPositionalSoundEffect(endSound, x, z, -1) of gStepMoverObject.c:222-223, or null.
-    /// Arguments are (soundId, X, Z, -1); the channel word has no port counterpart.
-    /// </summary>
-    public Action<int, int, int, int>? PlayEndSound { get; set; }
-
     public short HoldTimer { get; set; }     // +0x40
     public short TargetArg { get; set; }     // +0x42
     public short CurIndex { get; set; } = -1;  // +0x44 (current target node index)
@@ -515,18 +497,6 @@ public sealed class RailPathMover
                                 Flags |= 0x40u;
                                 CurrentSpeed = 0;
                                 Progress = SegLength << 8;
-                                // gStepMoverObject.c:219-223 stopped arm: flag 0x400000 marks a
-                                // mover whose travel sound is up; coming to rest clears it and,
-                                // when the end sound is non-zero, plays it once at the mover's
-                                // position. The loop-stop half (gStopSoundChannelByIndex, :220) has
-                                // no port counterpart: the rail mover carries no looped travel
-                                // channel, so only the flag clear and the end sound are ported.
-                                if ((Flags & 0x400000u) != 0)
-                                {
-                                    Flags &= ~0x400000u;                                  // :221
-                                    if (EndSound != 0)                                    // :222
-                                        PlayEndSound?.Invoke(EndSound, X, Z, -1);         // :223
-                                }
                             }
                             return 0;
                         }

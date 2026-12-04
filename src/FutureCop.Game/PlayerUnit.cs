@@ -24,9 +24,6 @@ public sealed class PlayerUnitHooks
     /// <summary>gPlayNonpositionalSoundEffect(id, object) of the player handlers (gRetirePlayerUnit.c:100 plays 0x41).</summary>
     public Action<PlayerUnit, int>? Sound { get; init; }
 
-    /// <summary>gSignalFirstTeamRetirement (func_80025CFC) of the non-session retire path (gRetirePlayerUnit.c:134-135).</summary>
-    public Action<PlayerUnit>? FirstTeamRetirement { get; init; }
-
     /// <summary>D_8009FA8C[slot] != 0: the player is invulnerable this frame (gApplyPlayerHealthDamage:89-95).</summary>
     public Func<PlayerUnit, bool>? Invulnerable { get; init; }
 }
@@ -130,9 +127,6 @@ public sealed class PlayerUnit : LiveEntity
     /// <summary>info+0xC1: the player slot the gauge table D_8009FA8C is indexed with.</summary>
     public byte SlotC1 { get; init; }
 
-    /// <summary>info+0xDE: a non-zero byte suppresses the first-team-retirement horn (func_80025CFC.c:44). No port writer is known.</summary>
-    public byte RetireHornGateDE { get; set; }
-
     /// <summary>
     /// The checkpoint info+0xC4 the respawn restores. gRespawnPlayerEntity copies the full
     /// <c>Vec3s32</c> into the model coordinate (80058714.c:138), so all three axes are kept.
@@ -217,7 +211,6 @@ public sealed class PlayerUnit : LiveEntity
         _hooks.Retired?.Invoke(this);                                                            // :97-100
         // :100: the death cue, gated on gGameSession->active == 1 in retail; the listener applies that gate.
         if (first) _hooks.Sound?.Invoke(this, DeathSound);
-        _hooks.FirstTeamRetirement?.Invoke(this);                                                // :134-135 (func_80025CFC), non-session path
         _hooks.Gauge?.Invoke(this, 0);
         return 1;
     }
