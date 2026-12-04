@@ -2570,10 +2570,15 @@ public sealed partial class LevelScene
         TilePackets = packetsTotal;
 
         // Static world renderables of the scene-prop pass: the deferred-scene nodes (Cact type
-        // 0x60) and the registered type-12 placed props (gHandlePlacedPropMsg.c:86). A node lives
-        // in the (x >> 17, z >> 17) bucket of the rotated 3DBB bound centre
-        // (gSpawnSceneNode.c:360-431) and gDrawCellWindowModels.c:91-146 only draws buckets inside
-        // the current 5x5 cell window whose mask is non-zero. The per-node subcell band test
+        // 0x60) and the registered type-12 placed props. A node lives in the (x >> 17, z >> 17)
+        // bucket of the rotated 3DBB bound centre (gSpawnSceneNode.c:360-431) and
+        // gDrawCellWindowModels.c:91-146 only draws buckets inside the current 5x5 cell window
+        // whose mask is non-zero.
+        // PORT STAND-IN for the placed props: retail draws those as entities, not as scene nodes --
+        // gRunRegionObjectPass sends message 3 -> gSubmitModelWithUvOffset, the base handler skips
+        // the draw when flags & 0x20 is set, and gBuildSingleViewObjectGrid buckets from the entity
+        // position (x >> 15 / >> 17). Reusing this pass keeps them culled with the scene nodes but
+        // does not honour flags & 0x20 and can bucket them differently. The per-node subcell band test
         // (mask & node->unk4E, :96-100) and the spin/animation clock (:149-238) are not modelled.
         int scenePropPrims = 0;
         int visibleProps = 0;

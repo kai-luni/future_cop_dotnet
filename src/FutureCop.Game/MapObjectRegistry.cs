@@ -608,7 +608,7 @@ internal interface IGroundObjectOwner : IGroundSurface
 }
 
 /// <summary>
-/// Port of the type-12 placed prop of <c>gHandlePlacedPropMsg</c> (<c>8002C584</c>).
+/// Port of the type-12 placed prop of <c>gHandlePlacedPropMsg</c> (<c>func_80041C6C</c>).
 /// <c>gLoadActorChunk</c> does not recognize type 12 (<c>gLoadActorChunk.c:105-146</c>): the
 /// default path spawns it as a runtime entity through <c>gSpawnQueuedEntityAndGetId</c>
 /// (<c>gSpawnQueuedEntity.c:50-62</c>: pool block, fresh id, handler(2), append to the D_8009FA40
@@ -618,8 +618,16 @@ internal interface IGroundObjectOwner : IGroundSurface
 /// rotation from <c>src-&gt;x24</c>/<c>src-&gt;x26</c> with roll 0, terrain snap plus
 /// <c>src-&gt;x28 &lt;&lt; 4</c>, state byte <c>src-&gt;x2A</c> at +0xA0 and
 /// <c>gRegisterGroundObject(obj, obj-&gt;vA0)</c> (:86), unconditional on that arm. Shipped
-/// records open this path: M2C 13, OV 3, M1A1 2, M3B 2, LAX1 1, M3A 1 (22 props). The port draws
-/// the prop through the scene-prop render pass (<see cref="ISceneRenderProp"/>).
+/// records open this path: M2C 13, OV 3, M1A1 2, M3B 2, LAX1 1, M3A 1 (22 props).
+/// <para>
+/// DRAW PATH IS A PORT STAND-IN, not the retail rule: retail draws a placed prop as an entity --
+/// <c>gRunRegionObjectPass</c> sends message 3, that arm calls <c>gSubmitModelWithUvOffset</c>, the
+/// base handler skips the draw when <c>flags &amp; 0x20</c> is set, and the grid comes from the
+/// entity position (<c>gBuildSingleViewObjectGrid</c>, <c>x &gt;&gt; 15</c>/<c>&gt;&gt; 17</c>). The port
+/// instead feeds the prop to the scene-node cell-window pass (<see cref="ISceneRenderProp"/>),
+/// bucketed by the rotated 3DBB bound centre <c>&gt;&gt; 17</c>. Consequence: <c>flags &amp; 0x20</c> is
+/// not honoured and the bucket can differ from the entity-position bucket.
+/// </para>
 /// </summary>
 public sealed class PlacedProp : IRegisteredMapObject, IGroundObjectOwner, ISceneRenderProp
 {
@@ -685,6 +693,9 @@ public sealed class PlacedProp : IRegisteredMapObject, IGroundObjectOwner, IScen
     /// messages forward to gEntityBaseHandler (:96-105), which the port answers with 0 for these
     /// static props (no damage, script or draw state reaches them).
     /// </summary>
+    // Only the arms this port needs. Retail additionally routes messages 11 and 14 to
+    // gApplyEntityBaseDamage; answering 0 here means "no damage reaches a placed prop", which is a
+    // port assumption (no shipped record was checked against a damage source), not a retail fact.
     public int OnMessage(int message, int arg2, int arg3) => message switch
     {
         1 => 0xA4,
@@ -1120,6 +1131,11 @@ public sealed class MapObjectRegistry
         entry.RefreshTransform = () =>
         {
             owner.FillMatrix(entry.Matrix);
+            // Known deviation, tracked in todo 123: retail tests the query against &matrix[12], i.e.
+            // the rotated bound centre for frame v70 plus the position (gHandlePlacedPropMsg.c:87-88
+            // writes it, gFindGroundObjectAtPosition.c:57 reads it), not the bare translation used
+            // here. The radius source is inherited from Elevator.cs:344 (3DBB short 6 << 4) whereas
+            // the C Transform layout puts radius at obj+0x6E, ModelInstance.unk46 (short 7).
             entry.RadiusCenter = new Vec3(entry.Matrix[9], entry.Matrix[10], entry.Matrix[11]);
             if (owner.Model?.FrameBounds is { Count: > 0 } boxes)
                 entry.Radius = (short)(unchecked((short)boxes[0][6]) << 4);

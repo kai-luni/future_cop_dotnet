@@ -1124,6 +1124,9 @@ public sealed class PurchasePadSystem
         if (val != value) return false;
         if (!filter) return true;
 
+        // PORT CONVENIENCE, not retail: the C always walks the two D_8009FA58 slots. Production
+        // callers pass the real table; this fallback exists so a test can drive the check without
+        // one. It is reachable only when a caller omits the argument.
         if (playerSlots is null)
         {
             playerSlots = entity.DispatchType == 1
