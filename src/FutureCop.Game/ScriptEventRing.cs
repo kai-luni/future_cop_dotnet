@@ -60,7 +60,11 @@ public sealed class ScriptEventRing
     /// (<c>gServiceStreamRequestQueue.c:122</c>) and <c>gUpdatePortraitStream</c> ends that stream
     /// once the deadline is nonzero and below the counter: the deadline is cleared and, while the
     /// <c>0x40</c> bit is set, so is <see cref="Flags"/> (<c>gUpdatePortraitStream.c:44-50</c>).
-    /// Zero means no stream is running.
+    /// Zero means no stream is running. The <c>0xBB8</c> expiry is retail's load-timeout fallback,
+    /// standing in for the unported audio start, not the normal end of a stream: on a normal load
+    /// <c>gParseStreamedModuleChunks.c:164-165</c> clears the deadline and the <c>0x40</c> bit when
+    /// the last chunk arrives, and the <c>0x10</c>/<c>0x20</c> bits (<c>gStepSynchronizedPortrait.c:56-70</c>,
+    /// <c>gMarkPortraitVoiceStopped.c:35-37</c>) hold the gate only until the voice ends.
     /// </summary>
     public int StreamDeadline { get; set; }
 

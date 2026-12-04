@@ -313,13 +313,15 @@ public sealed class ScriptEventRingTests
         Assert.Equal((byte)0x10, ring.Flags);
         ring.Flags = 0x40;
 
-        // The stream ends 0xBB8 ticks after it started (gServiceStreamRequestQueue.c:122) and the frame
-        // tick counter advances by 5 per frame (func_8001EF8C), so the stream started on frame 1
-        // (tick 5, deadline 3005) holds through frame 601 and ends on frame 602.
-        int framesDone = 4;
-        int endFrame = ring.StreamDeadline / 5 + 1;
-        Assert.Equal(0xBB8 / 5 + 2, endFrame);
-        for (; framesDone < endFrame - 1; framesDone++)
+        // The deadline is set to the retail frame tick counter + 0xBB8 (gServiceStreamRequestQueue.c:122).
+        // That counter is wall-clock time - gFrameCallback (func_8001EFF8) adds 5 per VSync
+        // (gFrameCallback.c:60) - and the scene accumulates it from the dt of each AdvanceSoloFrame,
+        // never from the frame count. The stream started on tick 1 with a deadline of tick 3001.
+        // gUpdatePortraitStream ends the stream only once the counter is strictly past the deadline
+        // (gUpdatePortraitStream.c:44), so the hold runs through tick 3001 and ends on tick 3002.
+        int ticksDone = 4;
+        Assert.Equal(1 + 0xBB8, ring.StreamDeadline);
+        for (; ticksDone < 0xBB8 + 1; ticksDone++)
         {
             scene.AdvanceSoloFrame(1, 0, 0, default);
             Assert.Equal(1, seen.Count); // gated: no entry is serviced while the stream runs
@@ -329,15 +331,77 @@ public sealed class ScriptEventRingTests
         // only the queued entry's place is asserted, not the count.
         Assert.Equal((short)0x22, ring.GetValue(ring.Head));
         Assert.Equal(0, ring.Head);
-        Assert.Equal(3005, ring.StreamDeadline);
+        Assert.Equal(1 + 0xBB8, ring.StreamDeadline);
+        Assert.Equal(0xBB8 + 1, ticksDone); // the clock stands on the deadline tick, not past it
 
-        // Frame 602: gUpdatePortraitStream clears the busy bit and the same frame close starts the
+        // Tick 3002: gUpdatePortraitStream clears the busy bit and the same frame close starts the
         // stream of the queued entry (head 0), which latches busy again.
         scene.AdvanceSoloFrame(1, 0, 0, default);
         Assert.Equal(new short[] { 0x11, 0x22 }, seen); // exactly one entry, even with others pending
         Assert.Equal(1, ring.Head); // (0 + 1) & 7
         Assert.Equal((byte)0x40, ring.Flags);
         Assert.Equal((byte)0, ring.Latch);
-        Assert.Equal(5 * endFrame + 0xBB8, ring.StreamDeadline); // a new stream, started on this frame
+        Assert.Equal(0xBB8 + 2 + 0xBB8, ring.StreamDeadline); // a new stream, started on this tick
+    }
+
+    /// <summary>
+    /// The stream deadline clock must be retail's wall-clock tick counter (gFrameTickCounter, fed by
+    /// the VSync callback gFrameCallback.c:60), which the scene accumulates from the frame's dt. The
+    /// hold is therefore a fixed number of ticks (0xBB8 = 3000), not a fixed number of frames: the
+    /// same 3000-tick hold ends five times sooner in frames when each frame advances the clock by
+    /// dt = 5 instead of dt = 1. A frame-count clock (5 per frame regardless of dt) would hold for
+    /// the same 601 frames in both runs and fails this contrast.
+    /// </summary>
+    [ConftFact]
+    public void LevelScene_StreamDeadlineFollowsAccumulatedTicks_NotFrameCount()
+    {
+        string? path = LevelSceneRetirementTests.FindMission();
+        Assert.True(path != null, "retail mission PA/CONFT.MIS is absent (FC_REQUIRE_RETAIL=1)");
+        const int slowDt = 1, fastDt = 5;
+        var slow = new LevelScene(path);
+        var fast = new LevelScene(path);
+        slow.EnableObjectives();
+        fast.EnableObjectives();
+        var slowRing = slow.PurchasePads!.VmState.EventRing;
+        var fastRing = fast.PurchasePads!.VmState.EventRing;
+        var slowSeen = new List<short>();
+        var fastSeen = new List<short>();
+        slow.OnScriptEvent = slowSeen.Add;
+        fast.OnScriptEvent = fastSeen.Add;
+        int CountFramesToRelease(LevelScene scene, ScriptEventRing ring, List<short> seen, int dt)
+        {
+            // Queue one event on the empty ring; the next frame close starts its stream.
+            RpnsScriptVm.Execute(new byte[] { 0x91, 0x0C, 0x00 }, scene.PurchasePads!.VmState);
+            scene.AdvanceSoloFrame(dt, 0, 0, default);
+            Assert.Equal(new short[] { 0x11 }, seen);
+            Assert.Equal((byte)0x40, ring.Flags);
+            int deadline = ring.StreamDeadline;
+            int frames = 1;
+            // Then queue a second event; it must wait at the head of the ring until the hold ends.
+            RpnsScriptVm.Execute(new byte[] { 0xA2, 0x0D, 0x00 }, scene.PurchasePads!.VmState);
+            Assert.Equal((short)0x22, ring.GetValue(ring.Head));
+            for (; frames < 10000; frames++)
+            {
+                scene.AdvanceSoloFrame(dt, 0, 0, default);
+                if (seen.Count == 2)
+                    break;
+                Assert.Equal((byte)0x40, ring.Flags); // gated while the stream runs
+                Assert.Equal((short)0x22, ring.GetValue(ring.Head)); // the queued entry stays at the head
+            }
+            return frames;
+        }
+
+        int slowFrames = CountFramesToRelease(slow, slowRing, slowSeen, slowDt);
+        int fastFrames = CountFramesToRelease(fast, fastRing, fastSeen, fastDt);
+
+        // gUpdatePortraitStream releases the gate once the counter is strictly past the deadline
+        // (gUpdatePortraitStream.c:44), so the hold is 0xBB8 ticks plus one tick of strict compare:
+        // 3001 frames at dt = 1 and 601 at dt = 5 (3000 / 5, then the frame that reaches 3005).
+        Assert.Equal(0xBB8 + 1, slowFrames); // 3000 ticks of hold at one tick per frame
+        Assert.Equal(0xBB8 / 5 + 1, fastFrames); // the same 3000 ticks at five ticks per frame
+        Assert.Equal(new short[] { 0x11, 0x22 }, slowSeen);
+        Assert.Equal(new short[] { 0x11, 0x22 }, fastSeen);
+        Assert.Equal((byte)0x40, slowRing.Flags);
+        Assert.Equal((byte)0x40, fastRing.Flags);
     }
 }

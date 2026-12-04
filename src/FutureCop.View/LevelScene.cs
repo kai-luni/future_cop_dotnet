@@ -1023,7 +1023,7 @@ public sealed partial class LevelScene
         // script's accept beep lands, since the pad call sites already consumed their own fires.
         if (_purchasePads is { } pads)
             PlaySessionSfx(pads.VmState.SessionPointerBank[RpnsVmState.PointerBankSfxSlot]);
-        ServiceScriptEvents();
+        ServiceScriptEvents(dt);
         return LastSoloFrame = new SoloFrameResult(dt, steps, dispatched, message6, spawned, swept);
     }
 
@@ -1048,15 +1048,27 @@ public sealed partial class LevelScene
     /// <c>Flags = 0x40</c> with a deadline of <c>0xBB8</c> ticks for the stream it starts
     /// (<c>:121-123</c>). A later event therefore meets a busy ring and is queued at head - 1 by
     /// <c>gQueueScriptEvent</c> (<c>:72-78</c>) instead of being applied directly (<c>:63</c>). The
-    /// same-stream shortcut (<c>gOutStreamId</c>) and the audio start itself are not ported. The frame
-    /// tick is the scene frame counter in <c>gFrameTickCounter</c> units, which advances by 5 per frame
-    /// (<c>func_8001EF8C</c>).
+    /// same-stream shortcut (<c>gOutStreamId</c>) and the audio start itself are not ported.
     /// </summary>
-    private void ServiceScriptEvents()
+    /// <remarks>
+    /// <c>0xBB8</c> is retail's load-timeout fallback, not how a stream normally ends: it stands in
+    /// for the unported audio start. On a normal load <c>gParseStreamedModuleChunks.c:164-165</c>
+    /// clears the deadline and the <c>0x40</c> bit once the last chunk has arrived, and the
+    /// <c>0x10</c>/<c>0x20</c> bits (<c>gStepSynchronizedPortrait.c:56-70</c>,
+    /// <c>gMarkPortraitVoiceStopped.c:35-37</c>) hold the gate only until the voice ends. The
+    /// clock compared against the deadline is <see cref="_scriptEventTick"/>, accumulated from the
+    /// <paramref name="dt"/> of each <see cref="AdvanceSoloFrame"/> call.
+    /// </remarks>
+    private void ServiceScriptEvents(int dt)
     {
         if (_purchasePads is not { } pads) return;
         var ring = pads.VmState.EventRing;
-        int frameTick = unchecked((int)(_frameIndex * 5));
+        // Retail's gFrameTickCounter (D_8009FA2C) is wall-clock time: gFrameCallback (func_8001EFF8)
+        // adds 5 per VSync (gFrameCallback.c:60), and gFrameDelta is derived from that same clock
+        // (gStepGameplayFrameTime.c:68-107). The host passes that delta as dt, so the counter is
+        // accumulated from it rather than from the frame count.
+        _scriptEventTick = unchecked(_scriptEventTick + dt);
+        int frameTick = _scriptEventTick;
         if (ring.StreamDeadline != 0 && ring.StreamDeadline < frameTick)
         {
             ring.StreamDeadline = 0;
@@ -1143,6 +1155,12 @@ public sealed partial class LevelScene
 
     private long _frameIndex;
     private long _lastCommandPassFrame = -1;
+    /// <summary>
+    /// Stand-in for the retail frame tick counter <c>gFrameTickCounter</c> (<c>D_8009FA2C</c>) as the
+    /// script event ring sees it: advanced by the <c>dt</c> of every <see cref="AdvanceSoloFrame"/>,
+    /// the way <c>gFrameCallback</c> adds 5 per VSync (<c>gFrameCallback.c:60</c>).
+    /// </summary>
+    private int _scriptEventTick;
     private bool _walkerFrameOpen;
 
     /// <summary>

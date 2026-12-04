@@ -962,7 +962,8 @@ public sealed class LevelWeapons
     /// gAttachNearPlayerEffect.c:208-263: refreshes an active near-player node's 0x32-tick lifetime
     /// (gFindActiveEffectByOwner) or spawns a new emitter attached to the arm instance. The lookup
     /// key is the owner alone (node-&gt;second == owner, gFindActiveEffectByOwner.c:43-47): a hit keeps
-    /// the node's record and only resets unk18 and the instance. The instance is always the first
+    /// the node's record and refreshes unk18 to 0x32, node-&gt;first to arg2 and, when arg2 is nonzero,
+    /// unk10 to arg2-&gt;unk08. The instance is always the first
     /// arm record, b + 0x178 (gBeamPartUpdate.c:418), whichever arm's parity fired the beam.
     /// </summary>
     private void AttachNearPlayerEffect(byte column, Beam beam)
