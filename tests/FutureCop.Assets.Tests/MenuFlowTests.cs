@@ -1046,6 +1046,35 @@ public class MenuFlowTests
         return (rgb[o], rgb[o + 1], rgb[o + 2]);
     }
 
+    [RetailFact]
+    public void BuildHud_LiveGaugeFollowsHealthAcrossLimit()
+    {
+        var flow = NewFlow(FrontEndPath()!);
+        ToLoadout(flow);
+        flow.HandleKey(Enter);
+        var scene = flow.Level!;
+        var player = scene.PlayerUnit!;
+        int limit = (int)player.MaxHealth / 3;
+        int Flag()
+        {
+            var recorder = new HudDrawVectorTests.Recorder();
+            HudDraw.Draw(recorder, flow.BuildHud(), new HudSession { Mode = 0 }, new HudGlobals());
+            return int.Parse(recorder.Calls.Single(c => c.StartsWith("BAR ")).Split(' ')[^1]);
+        }
+        void Update(int health)
+        {
+            player.Health = (short)health;
+            scene.AdvanceSoloFrame(RetailClock.TicksPerFrame, 1, 0, default);
+        }
+        Assert.Equal(0, Flag());
+        // gInitHudGauge uses >, whereas gSetEntityGaugeValue uses >=.
+        Assert.Equal(1, LevelScene.InitialPlayerGaugeState(limit, (int)player.MaxHealth));
+        Update(limit - 1);
+        Assert.Equal(1, Flag());
+        Update(limit);
+        Assert.Equal(0, Flag());
+    }
+
     /// <summary>
     /// Binds <see cref="MechBody.Angle"/> (+0xB0) and <see cref="MechBody.Port"/> (+0xC1) through
     /// <see cref="MenuFlow.BuildHud"/>, <see cref="RadarMarkers.DrawRadarMarkers"/>, and

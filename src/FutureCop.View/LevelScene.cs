@@ -1704,6 +1704,7 @@ public sealed partial class LevelScene
         {
             Checkpoint = (body.X, body.Y, body.Z),
         };
+        _playerGaugeState = InitialPlayerGaugeState(_playerUnit.Health, _playerUnit.MaxHealth);
         UpdatePlayerTarget(Actor.Id, body);
         if (_purchasePads is { } pads) pads.TargetCandidatesStale = true;
         ObjectRegistry.CullActiveElevators(body.X, body.Z);
@@ -1852,7 +1853,16 @@ public sealed partial class LevelScene
 
     // The three-state fill machine of func_8005A190 over the player's HUD gauge: gInitHudGauge
     // (func_8005A0C4) starts a full gauge in state 2 with limit = maxHealth / 3.
+    internal static int InitialPlayerGaugeState(int health, int maxHealth)
+    {
+        int value = Math.Max(0, health);
+        return value > maxHealth / 3 ? 2 : value > 0 ? 1 : 0;
+    }
+
     private int _playerGaugeState = 2;
+
+    /// <summary>Player gauge state at player-info +0x64, maintained by gSetEntityGaugeValue.</summary>
+    public int PlayerGaugeState => _playerGaugeState;
 
     /// <summary>
     /// The <see cref="PlayerUnitHooks.Gauge"/> listener, i.e. <c>gSetEntityGaugeValue(info, 0, value)</c>
