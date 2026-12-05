@@ -42,6 +42,10 @@ public sealed class MenuFlow
     private const uint KeyZ = 52, KeyX = 53, KeyC = 54, KeyP = 33;
     // Keycodes 50/62 are the left and right Shift, 18 the E key; Q is already 24 above.
     private const uint KeyLeftShift = 50, KeyRightShift = 62, KeyEKey = 18;
+    // Second player of a two-player session on the same keyboard (host convention, like the keys
+    // above): W/A/S/D are the D-pad, G is L1 (the pad and capture button) and H is R1, so the G + H
+    // chord changes the form. P2 has no ported weapon slots, so there are no fire keys.
+    private const uint KeyW = 25, KeyA = 38, KeyS = 39, KeyD = 40, KeyG = 42, KeyH = 43;
 
     /// <summary>Open in-game options panels (retail gOpenPanelCount).</summary>
     public int OpenPanelCount { get; set; }
@@ -165,10 +169,13 @@ public sealed class MenuFlow
                     Menu.Move(vertical);
                     if (Menu.SelectedIndex != before) MenuSoundTriggered?.Invoke(MenuSoundMove);
                 }
-                else if (accept && Menu.SelectedIndex == 3)
+                else if (accept && Menu.SelectedIndex is 3 or 4)
                 {
                     MenuSoundTriggered?.Invoke(MenuSoundConfirm);
-                    pa.SelectPrecinctAssault1P(3);
+                    // Entry 3 is gSelectPrecinctAssault1P, entry 4 gSelectPrecinctAssault2P: the
+                    // session's player count (+0x0C) is what makes the level start the split frame.
+                    if (Menu.SelectedIndex == 3) pa.SelectPrecinctAssault1P(3);
+                    else pa.SelectPrecinctAssault2P(3);
                     if (pa.DeferredTransition == 5)
                     {
                         pa.ActiveMenu = PrecinctAssaultMenus.PlayerSetup; pa.DeferredTransition = 0;
@@ -216,9 +223,11 @@ public sealed class MenuFlow
                     MenuSoundTriggered?.Invoke(MenuSoundConfirm);
                     int before = pa.PushedMenus.Count;
                     pa.HandleProfileListItem(3);
-                    if (pa.PushedMenus.Count > before && pa.PushedMenus[^1] == PrecinctAssaultMenus.Loadout1P)
+                    // A two-player session pushes Loadout2P (ConfirmLevel reads gGameSession +0x0C).
+                    if (pa.PushedMenus.Count > before && pa.PushedMenus[^1] is PrecinctAssaultMenus.Loadout1P
+                            or PrecinctAssaultMenus.Loadout2P)
                     {
-                        pa.ActiveMenu = PrecinctAssaultMenus.Loadout1P; pa.MenuDepth[0] = 0;
+                        pa.ActiveMenu = pa.PushedMenus[^1]; pa.MenuDepth[0] = 0;
                         pa.DeferredTransition = 0; pa.InitSelectionIndices(); Screen = MenuScreen.Loadout; Selected = 0;
                     }
                 }
@@ -257,7 +266,7 @@ public sealed class MenuFlow
                 }
                 else if (_enableLevelMovement && Level != null)
                 {
-                    if (SceneButton(key) != PadButtons.None) _heldKeys.Add(key);
+                    if (SceneButton(key) != PadButtons.None || SceneButton2(key) != PadButtons.None) _heldKeys.Add(key);
                 }
                 break;
             case MenuScreen.Results:
@@ -298,6 +307,9 @@ public sealed class MenuFlow
                 var level = new LevelScene(mission) { EnableCsacSpawner = _enableLevelMovement };
                 if (_enableLevelMovement) level.EnableMechMovement();
                 if (_enableLevelMovement) level.EnableFiring();
+                // gGameSession +0x0C == 2 (gSelectPrecinctAssault2P): the mission's second player
+                // record joins as D_8009FA58[1] and the frames below run the split frame.
+                if (_enableLevelMovement && FrontEnd.Session.Players == 2) level.EnableSecondPlayer();
                 Level = level;
                 Camera = Camera with { PresetState = level.ChaseCamera.State };
                 _maxHealth = level.Walker?.Health ?? 0;
@@ -409,11 +421,31 @@ public sealed class MenuFlow
         return buttons;
     }
 
+    private PadButtons HeldPadButtons2()
+    {
+        PadButtons buttons = PadButtons.None;
+        foreach (uint key in _heldKeys) buttons |= SceneButton2(key);
+        return buttons;
+    }
+
     /// <summary>
     /// True for keys the level scene holds as pad buttons (arrows, Enter/Space/KP_Enter). Escape/Back and
     /// all other keys are not pad buttons; Escape leaves the scene.
     /// </summary>
-    internal static bool IsScenePadKey(uint key) => SceneButton(key) != PadButtons.None;
+    internal static bool IsScenePadKey(uint key) =>
+        SceneButton(key) != PadButtons.None || SceneButton2(key) != PadButtons.None;
+
+    /// <summary>The second player's pad buttons of a held key (see the P2 key constants).</summary>
+    private static PadButtons SceneButton2(uint key) => key switch
+    {
+        KeyW => PadButtons.Up,
+        KeyS => PadButtons.Down,
+        KeyA => PadButtons.Left,
+        KeyD => PadButtons.Right,
+        KeyG => PadButtons.L1,
+        KeyH => PadButtons.R1,
+        _ => PadButtons.None,
+    };
 
     private static PadButtons SceneButton(uint key) => key switch
     {
@@ -481,7 +513,8 @@ public sealed class MenuFlow
     /// Advances the running scene by elapsed seconds, merging external hardware pad buttons with
     /// the key-driven pad state and passing <paramref name="externalPad"/> into the PS1 input path.
     /// </summary>
-    public void Advance(double seconds, PadButtons externalButtons, AnalogPad externalPad)
+    public void Advance(double seconds, PadButtons externalButtons, AnalogPad externalPad,
+        PadButtons externalButtons2 = PadButtons.None, AnalogPad? externalPad2 = null)
     {
         if (Screen != MenuScreen.Scene || !double.IsFinite(seconds) || seconds <= 0) return;
         Preview?.Advance(seconds);
@@ -526,16 +559,30 @@ public sealed class MenuFlow
         // zero drives the gameplay word, port one keeps its own mapping for the second word the
         // single-player translate OR-es in. The confirmed preset of each port (func_8007BFCC) is
         // what the host polls with; boot preset 0 is PadMapping.Default.
-        MechInput.RefreshPadWords(_padWords, buttons, _controllerMapping[0], PadButtons.None, _controllerMapping[1]);
-        uint flags = MechInput.TranslatePadButtons(_padWords[0], players: 1, _padWords[1]);
+        var pad2 = externalPad2 ?? AnalogPad.Digital;
+        bool split = Level.SecondPlayer is not null;
+        MechInput.RefreshPadWords(_padWords, buttons, _controllerMapping[0],
+            split ? HeldPadButtons2() | externalButtons2 : PadButtons.None, _controllerMapping[1]);
+        int players = split ? 2 : 1;
+        uint flags = MechInput.TranslatePadButtons(_padWords[0], players, _padWords[1]);
         // gWeaponSlotInput reads the translated word, not the raw buttons: pass the same one the
         // walker just received from func_800576A8.
         Level.HeldButtons = buttons;
         Level.HeldPadWord = flags;
-        // One solo frame with the retail phase order (800271A4.c:177-217): gFrameDelta stays the
-        // frame's own clock delta, the substeps only say how much locomotion the frame carries. The
-        // scene owns cull, message 6, map zones, deferred updates, spawners and the sweep.
-        Level.AdvanceSoloFrame(frameTicks, steps, flags, externalPad);
+        if (split)
+        {
+            // gRunSessionFrame.c:184-187 decodes both controller words: P2's is the translated word
+            // of its own pad (port 1), which the split frame hands to the second player entity.
+            uint secondFlags = MechInput.TranslatePadButtons(_padWords[1], players, 0);
+            Level.AdvanceSplitFrame(frameTicks, steps, flags, externalPad, secondFlags, pad2);
+        }
+        else
+        {
+            // One solo frame with the retail phase order (800271A4.c:177-217): gFrameDelta stays the
+            // frame's own clock delta, the substeps only say how much locomotion the frame carries.
+            // The scene owns cull, message 6, map zones, deferred updates, spawners and the sweep.
+            Level.AdvanceSoloFrame(frameTicks, steps, flags, externalPad);
+        }
         Camera = Camera with { PresetState = Level.ChaseCamera.State };
         if (Level.Weapons != null)
         {
