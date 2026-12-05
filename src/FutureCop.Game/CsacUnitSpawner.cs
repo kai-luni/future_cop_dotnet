@@ -290,6 +290,12 @@ public sealed class SpawnedCsacUnit : LiveEntity, IRegisteredMapObject, ICsacNod
     public int Z { get; set; }
     /// <summary>Visual base and initial turret pose for a supported linked type-8 spawn.</summary>
     public LinkedTurretPlacement? LinkedTurret { get; internal set; }
+    /// <summary>
+    /// obj +0x0C: the four { kind, value } command slots gSendEntityCommand fills (8004DA84.c:57-63).
+    /// Bound by <see cref="PurchasePadSystem.SendEntityCommand"/> to the slots it fills, so the
+    /// linked-prop tick consumes what the script sends store; null until the first send.
+    /// </summary>
+    public EntityCommandQueue? CommandQueue { get; set; }
     /// <summary>Normalized horizontal facing X in 16.16 fixed-point (0x10000 = 1.0).</summary>
     public int DirX { get; set; }
     /// <summary>Normalized horizontal facing Z in 16.16 fixed-point (0x10000 = 1.0).</summary>
@@ -355,6 +361,10 @@ public sealed class SpawnedCsacUnit : LiveEntity, IRegisteredMapObject, ICsacNod
             // before that scheduler step (:172) and before all steering when obj +0x28 - the
             // gun object's own model, LinkedTurretPlacement.GunModel - is null; Create tolerates
             // a missing gun model, so the single retail early return suppresses BOTH halves here.
+            // gUpdatePropTick.c:170 (asm 0x8002CC58) runs the +0xC command queue BEFORE that
+            // guard, so the opcodes 0x29..0x2D are consumed even for a gunless turret.
+            if (CommandQueue is { } commands && commands[0].Kind != 0)
+                linked.DispatchModelVariantCommands(commands);
             if (linked.GunModel is not null)
             {
                 StepArmyAttack(dt);

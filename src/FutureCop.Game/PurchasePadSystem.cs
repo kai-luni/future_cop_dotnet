@@ -1145,6 +1145,9 @@ public sealed class PurchasePadSystem
         if (!AcceptsEntityCommand(entity.DispatchType, kind))
             return true;
         var queue = CommandQueueOf(entity);
+        // The spawned unit's obj +0x0C slots are this queue, so its own tick (the linked-prop
+        // command dispatch of gUpdatePropTick.c:170) consumes what the sends store here.
+        if (entity is SpawnedCsacUnit unit) unit.CommandQueue = queue;
         if (queue.TryEnqueue((byte)kind, (byte)value))
             return true;                                                        // :57-63
         return retry && EnqueuePendingCommand(entity, (byte)kind, (byte)value);  // :65-68
