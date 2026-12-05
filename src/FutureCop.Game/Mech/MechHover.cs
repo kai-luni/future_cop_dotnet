@@ -21,8 +21,10 @@ public static class MechHover
     {
         unchecked
         {
-            if (world.Players != 1)
-                throw new NotSupportedException("2P collision (func_8005220C) and separation (func_80053730) are not ported");
+            // Port-only fallback for two players (D_8009FA0C == 2), shared with MechWalker.Tick: the
+            // rival-player test of func_8005220C (gCheckPlayerContactHits) is not ported, so the
+            // players pass through each other. Not retail parity; see MechWalker.Tick and
+            // docs/todo/100-split-screen-frame-driver.md.
             int ret = 0;
             int magV = 0, magH = 0;
             // :173 func_800538C8(s, &flags, &mag[0] (vertical), &mag[1] (horizontal)).
@@ -246,7 +248,8 @@ public static class MechHover
                     MechMath.Cross(v28, normal, motion);
                     (o.MotionX, o.MotionY, o.MotionZ) = (motion[0], motion[1], motion[2]);
                 }
-                // :493 func_80052708(o, func_8005220C(o)): no actor candidates with one player.
+                // :493 func_80052708(o, func_8005220C(o)): the rival test is the fallback skipped at
+                // the head of this tick, so the doubled-impulse argument stays 0.
                 MechWalker.PushOffWalls(o, world, 0);
             }
             // :496-501
