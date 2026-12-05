@@ -441,6 +441,37 @@ public sealed class MenuFlow
         _ => PadButtons.None,
     };
 
+    // func_8007BFCC gApplyControllerPreset state: D_8009FA98 (the confirmed preset index per
+    // port) and D_800AAC50 (the 14 button masks per port that func_80057864 builds the pad
+    // words from). Boot applies preset 0 to both ports (func_80076A2C), which is
+    // PadMapping.Default; a confirmed controller-setup selection (gHandleControllerSetupAction.c:50-55)
+    // or the saved settings (gApplySavedAudioSettings.c:48-49) replace one port's masks only.
+    private readonly int[] _controllerPresetIndex = new int[2];
+    private readonly PadMapping[] _controllerMapping = { PadMapping.Default, PadMapping.Default };
+
+    /// <summary>
+    /// func_8007BFCC gApplyControllerPreset(port, value): applies one confirmed preset to one
+    /// port. The port clamps to 0..1 and the preset to 0..3 (the @leaf 8007BFCC check in
+    /// tests/host/leaf_fewmore_a_harness.c:371-390 probes both boundaries); the clamped index
+    /// lands in the per-port preset block and only that port's 14 button masks are rewritten
+    /// from the preset tables, so the other port keeps its mapping and its index. Preset 0 is
+    /// the boot default and equals <see cref="PadMapping.Default"/>; the controller screen that
+    /// stages the selection is not part of this host path.
+    /// </summary>
+    public void ApplyControllerPreset(int port, int preset)
+    {
+        int p = port < 0 ? 0 : port > 1 ? 1 : port;
+        int v = preset < 0 ? 0 : preset > 3 ? 3 : preset;
+        _controllerPresetIndex[p] = v;
+        _controllerMapping[p] = PadMapping.Preset(v);
+    }
+
+    /// <summary>D_8009FA98[port]: the confirmed controller preset index of one port.</summary>
+    public int ControllerPresetIndex(int port) => _controllerPresetIndex[port];
+
+    /// <summary>D_800AAC50 + port * 56: the button mapping one port's pad word is built with.</summary>
+    public PadMapping ControllerMapping(int port) => _controllerMapping[port];
+
     /// <summary>Advances the running scene by elapsed seconds.</summary>
     public void Advance(double seconds) => Advance(seconds, PadButtons.None, AnalogPad.Digital);
 
@@ -481,7 +512,11 @@ public sealed class MenuFlow
         Globals = Globals with { FrameTime = frameTime };
         int steps = (int)(_pendingWalkerTicks / 8);
         _pendingWalkerTicks -= steps * 8;
-        MechInput.RefreshPadWords(_padWords, buttons, PadMapping.Default);
+        // func_80057864 builds both pad words from the per-port mapping blocks D_800AAC50: port
+        // zero drives the gameplay word, port one keeps its own mapping for the second word the
+        // single-player translate OR-es in. The confirmed preset of each port (func_8007BFCC) is
+        // what the host polls with; boot preset 0 is PadMapping.Default.
+        MechInput.RefreshPadWords(_padWords, buttons, _controllerMapping[0], PadButtons.None, _controllerMapping[1]);
         uint flags = MechInput.TranslatePadButtons(_padWords[0], players: 1, _padWords[1]);
         // gWeaponSlotInput reads the translated word, not the raw buttons: pass the same one the
         // walker just received from func_800576A8.
