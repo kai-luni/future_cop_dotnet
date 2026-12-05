@@ -1,3 +1,5 @@
+IN_PROGRESS (task/1205b-133)
+
 ## Problem
 
 Todo 119 fixed the main defect: the primary beam now aims at the player's lock (`b->unk6C`)
@@ -11,8 +13,9 @@ entity test. Four retail branches of the same beam path are still not ported, so
   aims the far end at a part vertex and takes the radius from the `s1` record. The port's
   `LockedBeam` uses the old unlocked path for this case — no C-backed representation exists for
   the part-vertex aim yet.
-- Half-1 locked radial: retail centres it on `c+0x50`; the port centres it on the beam end
-  because there is no general `+0x50` record to read. See `gBeamPartUpdate.c:352-385`.
+- Half-1 locked radial: retail centres it on `c+0x50`; the port centred it on the beam end
+  (corrected below: `LiveEntity.GroundPosition` is the obj+0x50/+0x58 record). See
+  `gBeamPartUpdate.c:352-385`.
 - Unlocked beams: retail delivers no direct hit at all when the lock is absent. `gBeamPartUpdate.c`
   takes `if (c == 0) goto skip_callback;` at `:371-372` (the `chk_s5` branch of `:370-375`), so
   `do_cb` and therefore message 14 never happen without a lock. The port still runs its own
@@ -60,3 +63,33 @@ Also unsettled, and needing an independent check before 119 can be called done:
 - that `SkyCaptainPrimaryBeamTests` exercises production lock acquisition rather than a lock the
   test sets up itself. That test was written by the same model that wrote the fix and was not
   mutation-checked in that run.
+
+## Implementation (task/1205b-133, 2026-12-05)
+
+- `LevelWeapons.LockedBeam`: the locked `0x0B` `s1` branch of `gBeamPartUpdate.c:271-281`.
+  `s1->unk1E < 4` aims at part `(s8)unk1E` of the lock's instance through the new
+  `LevelWeapons.LockedPartVertex` wiring (`LevelScene.EnableFiring`: `UnitPartVertex` for units, the
+  Captain's body basis otherwise) with fp clear (:273-275); otherwise the scatter radius is
+  `s1->unk34 << 4`, or `c->unk68 >> 1` when the word is negative (:276-281). The fields are read by
+  `RibbonParams.FromSpawnRecord` (+0x1E, +0x34). The callback condition is unchanged: the shipped
+  record 0x03 has `s3->unk0E == 0`, so `chk_s5` (:368-372) delivers unless the map trace hit.
+- `LevelWeapons.DeliverLockedBeamHit`: the locked half-1 radial is centred on `c + 0x50` (:358),
+  read from `LiveEntity.GroundPosition` (obj+0x50/+0x58). Stand-in, labelled in the code: the y word
+  (+0x54) has no general record and the +0x5C y stands in; func_800410BC does not read it on this
+  call (planar distance, band and cone off).
+- Unlocked beams: the port's segment test is kept and labelled `PORT-ONLY DEVIATION` in the
+  `DeliverBeamHits` remarks; retail delivers nothing there (:376-377).
+- Tests: `tests/FutureCop.Assets.Tests/LockedBeamBranchTests.cs`, four tests through the held
+  trigger on the CONFT scene with the production lock-on. Each one fails under the mutation that
+  removes its branch (s1 radius -> definition radius, part-vertex branch off, radial centre ->
+  beam end, half-0 unlocked beams skipped).
+
+## Open
+
+- The part-vertex aim is unreachable with the shipped CONFT data (column 0x32 carries `0xFF` at
+  +0x1E); its test loads the retail mission with that single byte set to 0.
+- The `+0x54` y of the `c + 0x50` blast centre is a labelled stand-in (see above).
+- The unlocked segment test remains a port-only deviation; removing it means reworking the tests
+  that use an unlocked beam to drive message 14 (`BeamRadialSpreadTests`,
+  `BeamGroundClipSpreadTests`, `RetirementChainHookTests`, `UnitHitAndDeathAnimationTests`).
+- The per-frame re-aim of the 119 self-review above is still open.
