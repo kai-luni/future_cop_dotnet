@@ -274,6 +274,24 @@ public sealed partial class LevelScene
         Weapons!.LockedEntity = () =>
             _playerAim.Target is { } locked && LockIdentity(locked) > 0 ? locked : null;
         Weapons!.EntityAimPoint = EntityAimPoint;
+        // The part-vertex aim of a locked 0x0B beam (gBeamPartUpdate.c:273-275): func_80017668 on
+        // the lock's own instance (c + 0x28), the same transform the enemy fire paths use for
+        // their muzzles. A lock without a model transform answers null and the beam keeps its
+        // stand-in.
+        Weapons!.LockedPartVertex = (entity, part) =>
+        {
+            if (entity is SpawnedCsacUnit unit)
+                return UnitPartVertex(unit, part, id => _modelsById.TryGetValue(id, out var m) ? m : null);
+            if (entity is not SkyCaptainTarget || _skyCaptain?.Drone?.Body is not { } body
+                || _skyCaptain.ModelSource?.Invoke(_skyCaptain.ModelId) is not { } model)
+                return null;
+            var basis = new int[9];
+            for (int r = 0; r < 3; r++)
+                for (int c = 0; c < 3; c++)
+                    basis[r * 3 + c] = body.BasisRows[r][c];
+            int x = body.Pos[0], y = body.Pos[1], z = body.Pos[2];
+            return PointVertex(model, Math.Max(0, (int)body.F12C), part, new Gte.Mat(basis, x, y, z), (x, y, z));
+        };
         Weapons!.BeamGroundMap = Map;
         Weapons!.BeamHitWorld = _entities;
         // cb.unk00 = self->unk14: the scene passes the player actor id ORed with 0x8000, the same
