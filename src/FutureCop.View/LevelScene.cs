@@ -1074,10 +1074,14 @@ public sealed partial class LevelScene
     {
         if (_purchasePads is not { } pads) return;
         var ring = pads.VmState.EventRing;
-        // Retail's gFrameTickCounter (D_8009FA2C) is wall-clock time: gFrameCallback (func_8001EFF8)
-        // adds 5 per VSync (gFrameCallback.c:60), and gFrameDelta is derived from that same clock
-        // (gStepGameplayFrameTime.c:68-107). The host passes that delta as dt, so the counter is
-        // accumulated from it rather than from the frame count.
+        // Retail's gFrameTickCounter (D_8009FA2C) is a free-running VSync counter: gFrameCallback
+        // (func_8001EFF8) adds 5 to it on every VSync (gFrameCallback.c:60). gFrameDelta, the step
+        // the gameplay code receives, is a separate quantity: gStepGameplayFrameTime
+        // (func_8002703C) waits for gGameClock (D_8009FA60) to advance by at least five ticks
+        // (gStepGameplayFrameTime.c:67-72) and smooths that difference, and gGameClock itself only
+        // grows in screen states 4 and 13 (gFrameCallback.c:57-59). So the two counters agree during
+        // uninterrupted gameplay but are not the same clock. The host passes its frame delta as dt,
+        // so this counter is accumulated from it rather than from the frame count.
         _scriptEventTick = unchecked(_scriptEventTick + dt);
         int frameTick = _scriptEventTick;
         if (ring.StreamDeadline != 0 && ring.StreamDeadline < frameTick)

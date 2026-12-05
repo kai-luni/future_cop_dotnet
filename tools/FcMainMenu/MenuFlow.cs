@@ -59,6 +59,7 @@ public sealed class MenuFlow
     private readonly HashSet<uint> _suppressedUntilRelease = new();
     private readonly uint[] _padWords = new uint[2];
     private double _pendingWalkerTicks;
+    private double _tickRemainder;
     private int _maxHealth;
 
     public MainMenu Menu { get; } = new MainMenu();
@@ -301,6 +302,7 @@ public sealed class MenuFlow
                 Camera = Camera with { PresetState = level.ChaseCamera.State };
                 _maxHealth = level.Walker?.Health ?? 0;
                 _pendingWalkerTicks = 0;
+                _tickRemainder = 0;
                 _radarMapVisible = _startWasDown = false;
                 OpenPanelCount = 0;
                 PlayerPanelIndex = -1;
@@ -502,7 +504,15 @@ public sealed class MenuFlow
             externalPad = AnalogPad.Digital;
         }
 
-        int frameTicks = (int)Math.Min(seconds * RetailClock.TicksPerSecond, 0x3C);
+        // func_8002703C (gStepGameplayFrameTime.c:93-95) caps one step at 0x3C ticks and loses the
+        // excess on a hitch; it never truncates a normal frame, because retail's delta is already a
+        // whole-tick difference of gGameClock. The host's dt is a wall-clock duration, so the
+        // fractional part is carried into the next frame instead of being dropped: truncating it
+        // every frame made the clock run slow at 144 Hz and stop entirely above 300 Hz.
+        _tickRemainder += seconds * RetailClock.TicksPerSecond;
+        int frameTicks = (int)_tickRemainder;
+        _tickRemainder -= frameTicks;
+        if (frameTicks > 0x3C) frameTicks = 0x3C;
         _pendingWalkerTicks += frameTicks;
         // D_8009FAA4 (gFrameTime) is a monotonically growing s32 clock in retail (8002703C.c:15,71).
         // HUD consumers test bit 0x40 (8006BF44.c:79, 8006C080.c:72), bit 0x80 (80047F30.c:194,217,256;
