@@ -376,7 +376,9 @@ public sealed class SpawnedCsacUnit : LiveEntity, IRegisteredMapObject, ICsacNod
             if (linked.GunModel is not null)
             {
                 StepArmyAttack(dt);
-                linked.Tick(dt);
+                // gUpdatePropTick.c:195: the prop's own search runs over the unit's entity block
+                // (its D_800A8F90 entry) and the candidate table; StepArmyAttack synced the block.
+                linked.Tick(dt, _attackOwner, _attackWorld);
             }
             return;
         }
