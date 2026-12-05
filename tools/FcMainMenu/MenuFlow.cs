@@ -65,6 +65,7 @@ public sealed class MenuFlow
     private double _pendingWalkerTicks;
     private double _tickRemainder;
     private int _maxHealth;
+    private int _maxHealthSecond;
 
     public MainMenu Menu { get; } = new MainMenu();
     public PrecinctAssaultFrontEnd FrontEnd { get; } = new PrecinctAssaultFrontEnd();
@@ -313,6 +314,7 @@ public sealed class MenuFlow
                 Level = level;
                 Camera = Camera with { PresetState = level.ChaseCamera.State };
                 _maxHealth = level.Walker?.Health ?? 0;
+                _maxHealthSecond = level.SecondPlayer?.Health ?? 0;
                 _pendingWalkerTicks = 0;
                 _tickRemainder = 0;
                 _radarMapVisible = _startWasDown = false;
@@ -618,13 +620,23 @@ public sealed class MenuFlow
     /// </summary>
     public HudPlayerBlock Player { get; set; } = new() { Value64 = 2 };
 
-    internal HudGameBlock BuildHud()
+    /// <summary>
+    /// The HUD game block of player slot <paramref name="side"/> (+0xC1). Retail runs
+    /// <c>gDrawInGameHud</c> once per view (<c>gRunSessionFrame.c:233-260</c>); the port draws
+    /// player 0's view only, so slot 1 is the block the second player's HUD would read, not a
+    /// painted view. P2 has no ported weapon slots or gauge state (todo 100), so those words stay
+    /// at the base block's values.
+    /// </summary>
+    internal HudGameBlock BuildHud(int side = 0)
     {
         var walker = Level?.Walker;
+        var second = Level?.SecondPlayer;
+        var unit = side == 0 ? Level?.PlayerUnit : Level?.SecondPlayerUnit;
         // The armour gauge reads the entity's +0x1C health word, the one the damage path subtracts
         // (80058210.c:101-102); +0x1E is the fixed fall-damage scale MechWalker:886 multiplies.
-        int health = Level?.PlayerUnit?.Health ?? 0;
-        int max = _maxHealth > 0 ? _maxHealth : Math.Max(health, 1);
+        int health = unit?.Health ?? 0;
+        int startHealth = side == 0 ? _maxHealth : _maxHealthSecond;
+        int max = startHealth > 0 ? startHealth : Math.Max(health, 1);
         // The gauge record scales its value onto 0..0x60: value * (0x600000 / divisor) >> 16. Feeding the
         // health and the reciprocal of max health reproduces the retail height, so the port uses the
         // same two words instead of inventing a third quantity.
@@ -632,35 +644,38 @@ public sealed class MenuFlow
 
         // object->unkB0 (8005A9C4.c:24,111) is the same 12-bit 0..0xFFF heading updated by
         // gTickOnFootPhysics (800549F0.c:437,460-462) and gTickHoverPhysics (80053A74.c:281,297-299).
-        var radar = Level is not null
-            ? new RadarReference(Level.MechWorld.X, Level.MechWorld.Z, unchecked((short)(walker?.Angle ?? 0)))
-            : (RadarReference?)null;
+        // func_8005A9C4 reads the drawing player's own entity.
+        RadarReference? radar = Level is null
+            ? null
+            : side == 0
+                ? new RadarReference(Level.MechWorld.X, Level.MechWorld.Z, unchecked((short)(walker?.Angle ?? 0)))
+                : second is { } body ? new RadarReference(body.X, body.Z, unchecked((short)body.Angle)) : null;
 
         // Retail object->unkAC->unkC1 is a single s8 player-slot field assigned once at spawn
         // (gInitPlayerUnit, 800579D4.c:190) and shared by analog stick/port reads (800538C8.c:56),
         // weapon sound voice slots (80046CF0.c:76), surface/invulnerability checks (80053188.c:160-195,223),
         // HUD layout/scoring (80047F30.c:207,210,214,229), and radar side origin selection
         // (8005A9C4.c:109: side 1 -> 0x780000, otherwise 0x280000). walker.Port models that +0xC1 field.
-        int side = walker?.Port ?? Player.ValueC1;
+        int slot = (side == 0 ? walker?.Port : second?.Port) ?? Player.ValueC1;
 
         // func_8006C080 reads the three slot ids at +0x90 and their counters at +0x84/+0x8A straight
         // out of the player control block, so the bar shows the live loadout of the fire path.
-        var slots = Level?.Weapons?.Slots;
+        var slots = side == 0 ? Level?.Weapons?.Slots : null;
         // object->unkAC->unk300 (8005A9C4.c:18): the type-35 marker entity attached to this player's
         // info target, as the marker node func_8005A9C4 walks. Null until the marker's first
         // message 6 attached it (and after its message 5), which leaves the radar without blips.
-        var radarMarkers = Level?.RadarMarkerNodeFor(side);
+        var radarMarkers = Level?.RadarMarkerNodeFor(slot);
         var player = Player with
         {
             Value58 = health,
             Value5C = reciprocal,
-            Value64 = Level?.PlayerGaugeState ?? Player.Value64,
-            ValueC1 = side,
+            Value64 = side == 0 ? Level?.PlayerGaugeState ?? Player.Value64 : Player.Value64,
+            ValueC1 = slot,
             RadarMarkers = radarMarkers,
         };
-        if (Level?.PlayerUnit is not null)
+        if (unit is not null)
         {
-            var (index, ticks) = Level.HudLabel;
+            var (index, ticks) = Level!.HudLabel(side);
             player = player with { ValueA4 = index, ValueAe = ticks };
         }
         if (slots is not null)
@@ -679,7 +694,7 @@ public sealed class MenuFlow
             MaxHealth = max,
             Radar = radar,
             Partner = Level?.HudPartner(side),
-            RadarFrame = Level?.BuildRadarFrame(side, _radarMapVisible && Level.PlayerUnit?.Dead != true),
+            RadarFrame = Level?.BuildRadarFrame(slot, _radarMapVisible && unit?.Dead != true),
             Player = player,
         };
     }
