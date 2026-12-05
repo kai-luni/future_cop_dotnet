@@ -116,7 +116,7 @@ public sealed class CsacSpawnerSlot
 /// and retirement are modeled; the class-5 behavior and mounted-part contact path are absent.
 /// </para>
 /// </remarks>
-public sealed class SpawnedCsacUnit : LiveEntity, IRegisteredMapObject, ICsacNodeId
+public sealed class SpawnedCsacUnit : LiveEntity, IRegisteredMapObject, ICsacNodeId, IGroundSurface
 {
     private readonly Func<int, int, int?>? _groundSampler;
     private readonly Func<int, int, int, int>? _querySurfaceHeight;
@@ -241,6 +241,14 @@ public sealed class SpawnedCsacUnit : LiveEntity, IRegisteredMapObject, ICsacNod
 
     /// <inheritdoc/>
     public override (int X, int Z) GroundPosition => (X, Z);
+
+    /// <summary>
+    /// <see cref="IGroundSurface.Yaw"/>: the entity's answer to message 0xF, which neither the
+    /// type-5 nor the linked-prop handler intercepts, so <c>gEntityBaseHandler</c> case 15
+    /// (<c>gEntityBaseHandler.c:106-107</c>) answers <c>gAtan2(unk78, unk80) &amp; 0xFFF</c> over the
+    /// stored heading vector, the unit's <see cref="DirX"/>/<see cref="DirZ"/>.
+    /// </summary>
+    int IGroundSurface.Yaw() => LobMotion.Atan2(DirX, DirZ) & 0xFFF;
 
     // The scan fields of struct Target80031DE8 (80031DE8.c:6-15) that a spawned unit exposes: id at
     // +0x08 (which the loader also copies to the node id at +0x14, see PlayerTarget), type at +0x16
@@ -634,6 +642,21 @@ public sealed class SpawnedCsacUnit : LiveEntity, IRegisteredMapObject, ICsacNod
         }
         return CollisionCoord.FromFrameBounds(X, Y, Z,
             Model?.FrameBounds ?? (IReadOnlyList<short[]>)Array.Empty<short[]>());
+    }
+
+    /// <summary>
+    /// The live object fields of this unit for the ground-object query (<c>func_8006320C</c> through
+    /// <c>Entry.obj</c>): the flag word at +0x24, the matrix at +0x2C (basis rows plus the world
+    /// origin at +0x50), and the frame-0 centre at +0x5C with the instance radius at +0x68 that
+    /// <c>func_80013AF0</c> binds. A unit without a model keeps the unbound radius 0, which makes
+    /// the strict radius test reject every position, as the null-model branch of the C does.
+    /// </summary>
+    internal GroundObjectPose GroundObjectPose()
+    {
+        var coord = CollisionCoordOf();
+        FillBasis(_basis);
+        return new GroundObjectPose(Flags, _basis, X, Y, Z, new Vec3(coord.X, coord.Y, coord.Z),
+            (short)coord.Radius);
     }
 }
 
@@ -1080,7 +1103,20 @@ public sealed class CsacUnitSpawner
             // and fires from is the spawned unit's own entry in D_800A8F90 (8004D4F8.c:56-59).
             if (AttackWorld is { } attackWorld)
                 unit.ArmLinkedTurretAttack(attackWorld);
+            // gInitObjectFromDef.c:399-401: st->unk40 (tACT +0x40) bit 0x10 registers the prop as a
+            // ground object. Retail data never opens this gate (every shipped kinds-6/8/30/33/36
+            // record carries unk40 without 0x10); see docs/todo/123-ground-object-query-scope.md.
+            if ((slot.Record.U8(0x40) & 0x10) != 0)
+                _registry?.RegisterGroundObject(GroundObjectEntry.ForEntity(unit, placement.GunModel,
+                    0, unit.GroundObjectPose));
         }
+        // gInitRailMoverEntity.c:124-126: a type-5/28 mover whose entity flags carry 0x4000 registers
+        // itself as a ground object; the gate follows the rail-segment init, which is why it sits
+        // after the RailPathMover block. None of the 51 shipped type-5 records carries 0x4000.
+        if ((unit.EntityType == BuildOrderSpawner.TankEntityType || unit.EntityType == BuildOrderSpawner.HeavyTankEntityType)
+            && pathNetwork is not null && (unit.Flags & 0x4000) != 0)
+            _registry?.RegisterGroundObject(GroundObjectEntry.ForEntity(unit, unit.Model,
+                0, unit.GroundObjectPose));
         unit.SlotIndex = (byte)slot.Record.U8(0x20); // 8002A5F4.c:127
         unit.RuntimeObject = _registry?.CreateMissionObject(slot.Record, unit.Id);
         unit.SyncRuntimePosition();
