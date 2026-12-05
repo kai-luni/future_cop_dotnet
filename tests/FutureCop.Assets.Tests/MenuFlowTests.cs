@@ -1061,17 +1061,43 @@ public class MenuFlowTests
             HudDraw.Draw(recorder, flow.BuildHud(), new HudSession { Mode = 0 }, new HudGlobals());
             return int.Parse(recorder.Calls.Single(c => c.StartsWith("BAR ")).Split(' ')[^1]);
         }
+        // A hit through gApplyPlayerHealthDamage; func_800588D4:209-210 republishes the gauge on the tick.
+        void Hit(int health)
+        {
+            player.Invulnerability326 = 0;
+            player.ApplyHit(player.Health - health, 0);
+            scene.AdvanceSoloFrame(RetailClock.TicksPerFrame, 1, 0, default);
+            Assert.Equal(health, (int)player.Health);
+        }
+        // A written health word (no ported pickup heals the player), published by the same tick.
         void Update(int health)
         {
             player.Health = (short)health;
             scene.AdvanceSoloFrame(RetailClock.TicksPerFrame, 1, 0, default);
         }
+        // gInitPlayerUnit:247-249 starts health == maxHealth, so the live gauge opens in state 2.
+        Assert.Equal((int)player.MaxHealth, (int)player.Health);
         Assert.Equal(0, Flag());
-        // gInitHudGauge uses >, whereas gSetEntityGaugeValue uses >=.
+        // gInitHudGauge uses > at the limit, whereas gSetEntityGaugeValue uses >=. No retail caller
+        // hands the player gauge health != maxHealth (gInitPlayerUnit.c:247-249, the refill cheat
+        // gApplyPlayerCheatCode.c:102-105), so the init equality has no live route: check the init
+        // path itself, and the update boundary through the scene.
         Assert.Equal(1, LevelScene.InitialPlayerGaugeState(limit, (int)player.MaxHealth));
+        Assert.Equal(2, LevelScene.InitialPlayerGaugeState(limit + 1, (int)player.MaxHealth));
+        // The hit stops exactly at the limit: still state 2, the bar flag has not flipped.
+        Hit(limit);
+        Assert.Equal(0, Flag());
+        // The next hit crosses the limit: state 1, the below-threshold colour.
+        Hit(limit - 1);
+        Assert.Equal(1, Flag());
+        // Recovery to the limit itself is state 2 again on the update path.
+        Update(limit);
+        Assert.Equal(0, Flag());
         Update(limit - 1);
         Assert.Equal(1, Flag());
-        Update(limit);
+        // The full refill of gRespawnPlayerEntity:166-167 returns the flag as well.
+        player.Respawn();
+        Assert.Equal((int)player.MaxHealth, (int)player.Health);
         Assert.Equal(0, Flag());
     }
 
