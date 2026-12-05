@@ -95,6 +95,11 @@ public sealed class LevelWeapons
     /// gBeamPartUpdate reads as <c>c</c> (func_8006B23C:236) and sends its callback to (:380-385).
     /// </summary>
     internal Func<LiveEntity?>? LockedEntity { get; set; }
+    /// <summary>
+    /// The +0x5C centre of a live entity, or null once it is retired: the aim point a shot's
+    /// spawn target unkC4 keeps supplying to func_80035B7C:473 while its serial matches.
+    /// </summary>
+    internal Func<LiveEntity, CollisionCoord?>? EntityAimPoint { get; set; }
     internal bool WorldAlignedPose { get; set; }
 
     /// <summary>State +0x0C and flag bit 0 of gWeaponEffectUpdate's player-owned dome block.</summary>
@@ -387,13 +392,28 @@ public sealed class LevelWeapons
             case 0x15:
                 if (_models.TryGetValue(half.ModelId, out var model))
                 {
-                    // The lock supplies the arm pose here. Existing direct movers retain their
-                    // trajectory rules until their target/lead state is ported. Substituting a
-                    // straight ray to the gun center bypasses those rules and causes the slot-1
-                    // projectile to miss the linked turret base.
+                    // gWeaponFireDispatch.c:141-151, :170-176: posB is the locked target's +0x5C
+                    // centre (the lock point), else posA + the owner axis, and the launch vector
+                    // is normalize(posB - posA). The spawn passes that target to gSpawnDirectShot
+                    // for every action but 1 (t1 at :205-212), which stores unk30 = 1 -> unkE0 = 1
+                    // (gSpawnDirectShot.c:108-109, gProjectileInit.c:187); action 1 fires at the
+                    // lock point without the pursuit word.
+                    bool locked = target is not null;
                     var direction = Facing(body);
+                    if (target is { } lockPoint)
+                    {
+                        direction = new[] { lockPoint.X - muzzle.X, lockPoint.Y - muzzle.Y, lockPoint.Z - muzzle.Z };
+                        MechMath.Normalize(direction);
+                    }
                     shot = new Shot(half, model, muzzle.X, muzzle.Y, muzzle.Z, 1.0, 0.0,
-                        direction: direction, positionDivisor: 1);
+                        direction: direction, positionDivisor: 1,
+                        pursuitState: locked && action != 1 ? 1 : 0);
+                    // unkC4 is the spawn-time target block; the mover keeps reading its +0x5C while
+                    // the stored serial matches (func_80035B7C:471-473), whichever entity the
+                    // player control's +0x6C handle points at later.
+                    if (locked && LockedEntity?.Invoke() is { } pursuitEntity && EntityAimPoint is { } aimPoint)
+                        shot.PursuitTarget = () => aimPoint(pursuitEntity) is { } point
+                            ? (point.X, point.Y, point.Z) : null;
                     Shots.Add(shot);
                 }
                 break;

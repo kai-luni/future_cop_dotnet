@@ -273,6 +273,7 @@ public sealed partial class LevelScene
         Weapons!.LockedTarget = ReadPlayerLockPoint;
         Weapons!.LockedEntity = () =>
             _playerAim.Target is { } locked && LockIdentity(locked) > 0 ? locked : null;
+        Weapons!.EntityAimPoint = EntityAimPoint;
         Weapons!.BeamGroundMap = Map;
         Weapons!.BeamHitWorld = _entities;
         // cb.unk00 = self->unk14: the scene passes the player actor id ORed with 0x8000, the same
@@ -754,9 +755,17 @@ public sealed partial class LevelScene
         }
     }
 
-    private CollisionCoord? ReadPlayerLockPoint()
+    private CollisionCoord? ReadPlayerLockPoint() =>
+        _playerAim.Target is { } target ? EntityAimPoint(target) : null;
+
+    /// <summary>
+    /// The +0x5C centre of one live entity, for a reader that holds the block itself (a shot's
+    /// spawn target unkC4) rather than the player control's current +0x6C handle. A retired
+    /// entity has no identity left and no aim point.
+    /// </summary>
+    private CollisionCoord? EntityAimPoint(LiveEntity target)
     {
-        if (_playerAim.Target is not { } target || LockIdentity(target) <= 0) return null;
+        if (LockIdentity(target) <= 0) return null;
         var (x, z) = target.GroundPosition;
         int y = target switch
         {
