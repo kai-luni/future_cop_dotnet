@@ -84,9 +84,8 @@ Partial delivery on `task/1205-77` (type-8 linked prop only; type 6 stays open b
 - `LinkedTurretPlacement.Tick` returns early on `PropFlags & 4` after the caller's scheduler step
   (:173) and reads `Mode == 0` for the yaw + 0x800 turn of :188-191 (flag 1 without flag 0x10).
 
-Readers: `+0xDE` is read at :188 (ported); `+0xDC` and the mode are the class/mode arguments of the
-prop's own 1500-tick `gFindTargetEntity` search at :195 - that search is **not ported** (the port's
-linked turret acquires through the obj +0xA0 slot), so `Kind` is stored state without a port reader.
+Readers: `+0xDE` is read at :188 (ported) and is the class selector of the prop's own gFindTargetEntity
+search at :195; `+0xDC` is that search's class value. Both are ported now (second delivery below).
 
 Regressions (`LinkedTurretTrackingTests`, all through `LevelScene.AdvanceSoloFrame` and
 `PurchasePadSystem.SendEntityCommand`): `ConftType8Turret_Flag04Command_...` (bit set, scheduler
@@ -97,18 +96,51 @@ vectors: foreign opcode stays, compaction, 0x2E no-op, four foreign opcodes inta
 killed: handler call removed (6 failures), early return removed (1), mode-0 branch disabled (4),
 dispatch moved behind the gun guard (1).
 
+Second delivery on `task/1205-77` (routing and the prop search):
+
+- **Tag/group routing.** `PurchasePadSystem` wires RPNS op 57 (`OnCommandByGroup`) for the first time
+  and extends its op 56 walk: every kind other than the three tag bypasses and the two pad kinds
+  (0x7A/0x3D) now goes to `gSendEntityCommand` for the addressed entity
+  (`EntityCommandDispatch.SendCommandByGroup`, `gSendCommandByGroup.c:42-46`, group byte +0x17 =
+  tACT +0x1D per `gInitEntityBase.c:120`; tag walk `gSendCommandByTag.c:58-62`). The port binds
+  obj +0x0C only for `SpawnedCsacUnit`, so only spawned units receive these kinds; the other entity
+  classes keep their kind-specific handlers. `AcceptsEntityCommand` (type filter of
+  `8004DA84.c:49-62`) applies unchanged.
+- **Prop search.** `LinkedTurretPlacement` gains `Range` (+0xEA, tACT +0x3E,
+  `gInitObjectFromDef.c:373`), `Timer` (+0xF0, :375), `Found`/`FoundId` (+0xE0/+0xE4, :376) and the
+  branch of `gUpdatePropTick.c:193-208`: timer -= dt, on expiry
+  `gFindTargetEntity(self, mode, kind, 1, range << 4, 0xffff0000, 0)` through the port's
+  `EnemyAttackScheduler.FindTargetEntity` over the unit's attack-world block, reload 1500, then the
+  id validation (:200) and the `gVectorLength3D(delta) < range << 4` limit (:206) before the shared
+  yaw/pitch derivation (:210-249). The port carries no obj +0x68 radius, so the radii of :206 are 0.
+  Earlier entries of this file named the pair +0xE8/+0xEC and the timer +0xEE; the struct at
+  `gUpdatePropTick.c:19-23` and `gInitObjectFromDef.c:373-376` give +0xEA/+0xE0/+0xE4/+0xF0.
+- Regressions: `ConftType8Turret_TagAndGroupSends_ReachTheSpawnedUnitsQueue_AndTheTickConsumesThem`
+  (RPNS bytecode ops 56/57 through the scene's VM state: tag send sets flag 0x04, a non-matching
+  tag and group store nothing, the group send clears it again) and
+  `ConftType8Turret_SearchOpcode_RunsThePropTargetSearch_AndTracksTheFoundTarget` (mode 0 never
+  searches; the tag send of 0x29/1 makes the tick find the player walker, reload 1500, steer at
+  its bearing; out-of-range and stale-id fallbacks). Mutations killed on the turret suites (16
+  tests): tag branch removed (2), group walk removed (1), search removed (1), range test removed
+  (1), id validation removed (1), timer reload removed (1), mode-0 branch disabled (5).
+
 ## Open
 
-- **Type 6 (the shipped receiver) is not ported.** The four shipped 0x2D sends reach type-6
-  records (see the reachability audit above), which retail ticks through the same
-  gUpdatePropTick, but the port has no type-6 prop tick at all (`LinkedTurretPlacement.Create`
-  accepts type 8 only), so the shipped sends still change nothing for type 6 in the port.
-- The port only routes commands to a spawned unit's +0x0C slots through `gSendCommandByTeam`
-  (RPNS op 58) and the 0x3D/0x61 tag kinds; a tag (op 56) or group (op 57) send of 0x29..0x2D to a
-  spawned type-8/type-6 unit is dropped by the scene before it reaches the queue. The shipped
-  sends are tag/group sends, so closing that routing gap is part of the type-6 work.
-- The +0xDC reader (prop search class of `gFindTargetEntity`, :195) and the search itself
-  (:192-233, timer +0xEE, found pair +0xE8/+0xEC) are not ported.
-- The animation step at :293-296, which also runs under flag 0x04, has no linked-gun counterpart in
-  the port.
-- The full retail suite was not run on this branch (targeted suites only, see the delivery report).
+- **Type 6 (the shipped receiver) is not ported - unbuildable without a type-6 prop tick.** The four
+  shipped 0x2D sends reach type-6 records (reachability audit above). Retail ticks them through
+  `gHandleLinkedPropEntity` (`gGetEntityHandlerForType.c:64-69` maps types 6/8/30/33/36 to it) and
+  so through `gUpdatePropTick.c:170-173`, but the port has no type-6 object at all:
+  `LinkedTurretPlacement.Create` returns null for every type but 8 (its first guard), and no other
+  port code handles type 6. The tag/group sends now reach a spawned type-6 unit's queue if one is
+  spawned, but nothing consumes it; building the type-6 tick needs its own init path
+  (`gInitObjectFromDef.c` kinds 6 and the message-2 setup of func_8002C584) first. Not attempted
+  here to avoid inventing it.
+- The shipped M4A1 group-32 send also addresses the type-20 Csac record 399. Its spawned unit now
+  receives the pair in obj +0x0C, but the port has no type-20 consumer
+  (`gHandleMountedTurretCarrierMessages`, func_800395A8), so the pair stays queued there as well.
+- Only spawned Csac units receive tag/group sends of kinds without a port handler; markers,
+  elevators, pads and the players keep their kind-specific routes.
+- The spin block (:174-180, flag 2) and the animation step at :293-296, which also runs under flag
+  0x04, have no linked-gun counterpart in the port.
+- The port carries no obj +0x68 radius for the prop or its candidates, so the :206 limit compares
+  the plain vector length.

@@ -61,9 +61,9 @@ public sealed record LinkedTurretPlacement(Model BaseModel, Gte.Mat BasePose, Gt
     /// obj +0xDC (gUpdatePropTick.c struct Obj +0xDC <c>type</c>, gDispatchModelVariantCommands.c
     /// <c>unkDC</c>): the search class the +0xC opcodes 0x29..0x2C store (func_8002CB20, asm
     /// 0x8002CB88 <c>sh arg, 0xDC($s0)</c>). Seeded from tACT +0x36 when the record steers
-    /// (gInitObjectFromDef.c:378). Its only reader, the class argument of the prop's own
-    /// gFindTargetEntity search (gUpdatePropTick.c:195), is not ported: the port's linked turret
-    /// acquires through the obj +0xA0 scheduler slot instead.
+    /// (gInitObjectFromDef.c:378). Read as the class value of the prop's own gFindTargetEntity
+    /// search (gUpdatePropTick.c:195, <see cref="FindPropTarget"/>): the mode byte selects the
+    /// class (1 entity type, 2 tag, 3 group, 4 team) and this halfword is the value compared.
     /// </summary>
     public int Kind { get; private set; }
     /// <summary>
@@ -74,6 +74,27 @@ public sealed record LinkedTurretPlacement(Model BaseModel, Gte.Mat BasePose, Gt
     /// step towards yaw + 0x800 every tick instead of running the target search.
     /// </summary>
     public int Mode { get; private set; }
+    /// <summary>
+    /// obj +0xEA (<c>range</c>): tACT +0x3E, seeded with the steering flag (gInitObjectFromDef.c:373).
+    /// Read by the prop's own search branch as the search radius and the post-search limit, both
+    /// as <c>range &lt;&lt; 4</c> (gUpdatePropTick.c:195, :206).
+    /// </summary>
+    public int Range { get; private set; }
+    /// <summary>
+    /// obj +0xF0 (<c>timer</c>): seeded to 0 with the steering flag (gInitObjectFromDef.c:375);
+    /// the search branch subtracts dt every tick and runs gFindTargetEntity when it is not
+    /// positive, then reloads 1500 (gUpdatePropTick.c:193-196).
+    /// </summary>
+    public int Timer { get; private set; }
+    /// <summary>
+    /// obj +0xE0 (<c>found</c>): the entity the prop's own gFindTargetEntity search
+    /// (gUpdatePropTick.c:195) returned, validated against <see cref="FoundId"/> every tick
+    /// (:200). Cleared at spawn (gInitObjectFromDef.c:376). Distinct from the obj +0xB8 pair the
+    /// attack scheduler writes (<see cref="Target"/>).
+    /// </summary>
+    public EnemyEntity? Found { get; private set; }
+    /// <summary>obj +0xE4 (<c>foundId</c>): the id of <see cref="Found"/> at the search that found it (:197).</summary>
+    public int FoundId { get; private set; }
     /// <summary>
     /// obj +0xA0: the 0x28-byte attack scheduler slot the linked-prop spawn initializes from the
     /// tACT source descriptor at +0x24 (asm 0x8002CA44-0x8002CA4C) via func_80060668. Its +0x18/+0x1C
@@ -148,14 +169,16 @@ public sealed record LinkedTurretPlacement(Model BaseModel, Gte.Mat BasePose, Gt
         int tACT = record.U8(0x40);
         int propFlags = 0;
         int speed = 0;
-        int mode = 0, kind = 0;
+        int mode = 0, kind = 0, range = 0;
         if ((tACT & 1) != 0) propFlags = 0x10;                                   // fixed target +0xB8
         if ((tACT & 2) != 0) propFlags |= 8;                                      // pitch aim
         if ((tACT & 4) != 0 || (tACT & 1) != 0)
         {
             speed = (unchecked((short)record.U16(0x3C)) * 16 / 218) >> 4;        // steering speed
             propFlags |= 1;
-            // gInitObjectFromDef.c:377-378 seeds the mode byte and the search class from tACT.
+            // gInitObjectFromDef.c:373-378 seeds the range, the search timer, the found pair and
+            // the mode byte and search class from tACT.
+            range = record.U16(0x3E);
             mode = record.U8(0x35);
             kind = record.U16(0x36);
         }
@@ -192,6 +215,7 @@ public sealed record LinkedTurretPlacement(Model BaseModel, Gte.Mat BasePose, Gt
             PropFlags = propFlags,
             Mode = mode,
             Kind = kind,
+            Range = range,
         };
         placement.ReferenceVertex = Gte.TransformWorld(Gte.Load(turretPose), frameX, frameY, frameZ);
 
@@ -297,58 +321,69 @@ public sealed record LinkedTurretPlacement(Model BaseModel, Gte.Mat BasePose, Gt
     /// reach type 6, which retail ticks through the same gUpdatePropTick (gGetEntityHandlerForType.c:64-68)
     /// but the port has no prop tick for (LinkedTurretPlacement.Create accepts type 8 only); an edited
     /// mission can reach the handler on a type-8 gun. #77 stays open for type 6.
+    ///
+    /// Ported search branch (todo 77): the steering prop without a fixed target and a non-zero
+    /// mode runs its own gFindTargetEntity search every 1500 ticks (gUpdatePropTick.c:192-233) over
+    /// the entity's block in the attack world (<paramref name="ctx"/>/>, the port's entry of the
+    /// D_800A8F90 table) and the candidate table (<paramref name="world"/>). Without an attack
+    /// world the search finds nothing and the prop falls back to the heading. The port carries no
+    /// obj +0x68 radius, so the range test of :206 compares the plain vector length.
     /// </summary>
-    internal void Tick(int dt)
+    internal void Tick(int dt, EnemyEntity? ctx, EnemyWorld? world)
     {
         // :173 (asm 0x8002CC9C): flag 0x04 skips the spin and steering blocks; the caller
         // already ran the scheduler step (:172) and retail still runs the animation step.
         if ((PropFlags & 4) != 0) return;
         if ((PropFlags & 1) == 0) return;                                        // idle prop (:193)
 
-        int desiredYaw, desiredPitch;
+        int desiredYaw = Heading, desiredPitch = 0;                            // fallback (:232-233)
         EnemyEntity? target = Slot.Target18;
-        if ((PropFlags & 0x10) != 0 && target is not null && Slot.Target18Value == target.Id)
+        EnemyEntity? aim = null;
+        if ((PropFlags & 0x10) != 0)
         {
-            // :183-186: fixed target at +0xB8 while +0xBC still equals target->id; aim at the
-            // target's +0x5C vector (asm 0x8002CD2C-0x8002CD48 reads both entities' +0x5C).
-            int dx = target.Vec5CX - ReferenceVertex.X;
-            int dy = target.Vec5CY - ReferenceVertex.Y;
-            int dz = target.Vec5CZ - ReferenceVertex.Z;
-            desiredYaw = LobMotion.Atan2(dx, dz) & 0xFFF;                       // :203
-            if ((PropFlags & 8) != 0)
-            {
-                // :206-229: octagonal planar distance, pitch = -(atan2(dy, planar) << 12) >> 12.
-                int a = Math.Abs(dx), b = Math.Abs(dz);
-                if (a < b) (a, b) = (b, a);
-                if ((a >> 1) < b)
-                {
-                    int c = a + b;
-                    int v = (c << 6) + (c << 3) + (c << 1) + a + (b << 5);
-                    b = a - b;
-                    a = v >> 7;
-                }
-                int planar = a + (b >> 2) - (b >> 6);
-                desiredPitch = (-(LobMotion.Atan2(dy, planar) << 12)) >> 12;
-                desiredPitch = desiredPitch < -512 ? -512 : desiredPitch > 512 ? 512 : desiredPitch;
-            }
-            else
-            {
-                desiredPitch = 0;                                                // :205-208
-            }
+            // :183: fixed target at +0xB8 while +0xBC still equals target->id.
+            if (target is not null && Slot.Target18Value == target.Id)
+                aim = target;
         }
-        else if ((PropFlags & 0x10) == 0 && Mode == 0)
+        else if (Mode == 0)
         {
             // :188-191: a steering prop without a fixed target and mode 0 aims at yaw + 0x800
-            // instead of running the 1500-tick target search (:192-200, unported); as the aim is
-            // relative to the live yaw, the prop keeps turning by dt * speed every tick.
+            // instead of running the 1500-tick target search; as the aim is relative to the live
+            // yaw, the prop keeps turning by dt * speed every tick. The goto skips the yaw/pitch
+            // derivation below (pitch stays 0).
             desiredYaw = (Yaw + 0x800) & 0xFFF;
-            desiredPitch = 0;
         }
         else
         {
-            // fallback (:232-233): absent or stale target aims at the authored heading.
-            desiredYaw = Heading;
-            desiredPitch = 0;
+            // :193-198: the prop's own 1500-tick search. gFindTargetEntity(self, mode, type, 1,
+            // range << 4, 0xffff0000, 0): the mode byte (+0xDE) selects the class filter and the
+            // kind halfword (+0xDC) is the class value - both written by the opcodes 0x29..0x2C -
+            // with the nearest candidate (search mode 1) inside range << 4 and no priority flag.
+            Timer = unchecked((short)(Timer - dt));
+            if (Timer <= 0)
+            {
+                Found = FindPropTarget(ctx, world);
+                Timer = 1500;
+                if (Found is not null) FoundId = Found.Id;
+            }
+            // :200-208: a stale found pair (the object was recycled) or a target outside
+            // range << 4 falls back to the heading. gVectorLength3D(delta) - (target->radius +
+            // self->radius) < range << 4: the port carries no obj +0x68 radius for either entity.
+            if (Found is { } found && found.Id == FoundId
+                && unchecked(Mech.MechMath.VectorLength3D(found.Vec5CX - ReferenceVertex.X,
+                    found.Vec5CY - ReferenceVertex.Y, found.Vec5CZ - ReferenceVertex.Z)) < (Range << 4))
+                aim = found;
+        }
+        if (aim is not null)
+        {
+            // :184-186, :201-203: aim at the target's +0x5C vector (asm 0x8002CD2C-0x8002CD48
+            // reads both entities' +0x5C).
+            int dx = aim.Vec5CX - ReferenceVertex.X;
+            int dy = aim.Vec5CY - ReferenceVertex.Y;
+            int dz = aim.Vec5CZ - ReferenceVertex.Z;
+            desiredYaw = LobMotion.Atan2(dx, dz) & 0xFFF;                       // :210
+            // :211-214, :249: pitch only for the flag-8 prop, clamped to +-512.
+            desiredPitch = (PropFlags & 8) != 0 ? PitchTowards(dx, dy, dz) : 0;
         }
 
         // rotate (:235-291)
@@ -372,6 +407,38 @@ public sealed record LinkedTurretPlacement(Model BaseModel, Gte.Mat BasePose, Gt
             // gGteTransformVerticesWide of the frame vertex into +0x5C (:283-285).
             ReferenceVertex = Gte.TransformWorld(Gte.Load(TurretPose), _frameX, _frameY, _frameZ);
         }
+    }
+
+    /// <summary>
+    /// gUpdatePropTick.c:195: <c>gFindTargetEntity(self, self->mode, self->type, 1, self->range &lt;&lt; 4,
+    /// 0xffff0000, 0)</c> through the port's func_8004E80C (EnemyAttackScheduler.FindTargetEntity):
+    /// class filter = mode, class value = kind, nearest candidate, no priority flag.
+    /// </summary>
+    private EnemyEntity? FindPropTarget(EnemyEntity? ctx, EnemyWorld? world)
+    {
+        if (ctx is null || world is null) return null;
+        return EnemyAttackScheduler.FindTargetEntity(ctx, world.Entities.ToArray(),
+            Mode, Kind, 1, Range << 4, unchecked((int)0xFFFF0000), 0, () => (int)world.Random());
+    }
+
+    /// <summary>
+    /// gUpdatePropTick.c:215-249: octagonal planar distance of the delta, then
+    /// pitch = -(atan2(dy, planar) &lt;&lt; 12) &gt;&gt; 12 clamped to +-512.
+    /// </summary>
+    private static int PitchTowards(int dx, int dy, int dz)
+    {
+        int a = Math.Abs(dx), b = Math.Abs(dz);
+        if (a < b) (a, b) = (b, a);
+        if ((a >> 1) < b)
+        {
+            int c = a + b;
+            int v = (c << 6) + (c << 3) + (c << 1) + a + (b << 5);
+            b = a - b;
+            a = v >> 7;
+        }
+        int planar = a + (b >> 2) - (b >> 6);
+        int pitch = (-(LobMotion.Atan2(dy, planar) << 12)) >> 12;
+        return pitch < -512 ? -512 : pitch > 512 ? 512 : pitch;
     }
 
     /// <summary>
