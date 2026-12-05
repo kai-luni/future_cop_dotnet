@@ -75,6 +75,11 @@ public sealed class Todo53PurchasePadEndToEndTests
         // (script 0x63F debits gGameSession[25] by 50, latches ScriptVars[18] and queues a burst
         // on Csac 7), and the :210 spawner drain spawns the unit in the same frame.
         int scoreBefore = scene.Objectives.Score.Score[0];
+        // The type-14 pad gates on the L1 special phase (8002F8B8.c:122 via 8003151C's flag-0x04
+        // arg): decode the translated L1 word through the walker so the pad scan inside the next
+        // frame sees the press edge. AdvanceSoloFrame scans pads before it decodes the word
+        // (800271A4.c:181 before :183), so the edge must be decoded one step ahead.
+        scene.AdvanceWalker(0, 0x02000000, AnalogPad.Digital);
         var frame1 = scene.AdvanceSoloFrame(RetailClock.TicksPerFrame, 0, 0, AnalogPad.Digital);
         Assert.True(pad47.IsEnabled);
         Assert.True(frame1.Spawned >= 1);
@@ -94,6 +99,9 @@ public sealed class Todo53PurchasePadEndToEndTests
         var walker = scene.Walker!;
         (walker.X, walker.Y, walker.Z) = (rec51.X, rec51.Y, rec51.Z);
         int scoreBefore2 = scene.Objectives.Score.Score[0];
+        // Fresh L1 press edge for the second pad: the first frame's decode left the phase on
+        // held/idle, so re-decode L1 through the walker before the firing frame.
+        scene.AdvanceWalker(0, 0x02000000, AnalogPad.Digital);
         var frame2 = scene.AdvanceSoloFrame(RetailClock.TicksPerFrame, 0, 0, AnalogPad.Digital);
         Assert.True(frame2.Spawned >= 1);
         Assert.Equal(1, pads.VmState.ScriptVars[20]);

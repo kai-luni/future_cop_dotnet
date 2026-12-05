@@ -1294,22 +1294,27 @@ public sealed partial class LevelScene
             removed.Detach();
         _secondPlayer = body;
         _secondPlayerId = actorId;
-        UpdatePlayerTarget(actorId, body);
+        UpdatePlayerTarget(actorId, body, _secondPlayerWeaponInput);
         if (_purchasePads is { } pads) pads.TargetCandidatesStale = true;
     }
 
     /// <summary>
     /// Refreshes the D_8009FA58 entities of this frame: the P1 body and, once attached, the second
-    /// player. <c>unkAC-&gt;unk40</c> is the form phase the body carries (0 = walker, 80031C74.c:102).
+    /// player. <c>unkAC-&gt;unk40</c> is the player control block's L1 action phase, not the mech
+    /// form: 0 is the frame L1 is newly pressed and every other value blocks the pad (80031C74.c:102,
+    /// 8002F8B8.c:122, 80055E10.c:9-20). <see cref="CaptureCandidate.IsSpecialActionBlocked"/> decodes
+    /// it. Each entry reads its <em>own</em> control block: P1 from <see cref="_playerWeaponInput"/>,
+    /// P2 from <see cref="_secondPlayerWeaponInput"/> (80031C74.c:102 reads the contacted player's
+    /// <c>other-&gt;ptrAC-&gt;unk40</c>, 8002F8B8.c:110-125 sweeps each D_8009FA58 entry's own word).
     /// </summary>
     private void UpdatePlayerTargets()
     {
-        if (_walker is { } walker) UpdatePlayerTarget(Actor.Id, walker);
+        if (_walker is { } walker) UpdatePlayerTarget(Actor.Id, walker, _playerWeaponInput);
         if (_secondPlayer is { } second && _secondPlayerId != 0)
-            UpdatePlayerTarget(_secondPlayerId, second);
+            UpdatePlayerTarget(_secondPlayerId, second, _secondPlayerWeaponInput);
     }
 
-    private void UpdatePlayerTarget(int id, MechBody body)
+    private void UpdatePlayerTarget(int id, MechBody body, WeaponInput input)
     {
         if (!_playerTargets.TryGetValue(id, out var target))
             _playerTargets[id] = target = new PlayerTarget(id, body.X, body.Y, body.Z);
@@ -1318,7 +1323,15 @@ public sealed partial class LevelScene
         target.Y = position.Y;
         target.Z = position.Z;
         target.Radius = position.Radius;
-        target.Busy = body.Form != 0;
+        // Retail reads the contacted player's own control-block word here, not the mech form and not
+        // the other player's word: a type-1 entity is rejected by 80031C74.c:102
+        // (`other->ptrAC->unk40 != 0`) and by the type-14 player list (8002F8B8.c:110-125, the
+        // per-entry `(*p)->unkAC->unk40` sweep) while that word is off the L1 press edge. +0xAC is the
+        // control block (80055E10.c:22-25) and +0x40 inside it is `control->special.phase`
+        // (80055E10.c:9-20), which gWeaponSlotInput decodes from L1 (0x02000000, seeded at
+        // 800573A4.c:261-262) every frame. <paramref name="input"/> is this player's own decoder, so
+        // P2's gate never follows P1's pad (and vice versa).
+        target.Busy = CaptureCandidate.IsSpecialActionBlocked(input.SpecialPhase);
         SyncArmyPlayerTarget(id, target);
         SyncSkyCaptainPlayerTarget(id, target);
     }
@@ -1720,7 +1733,7 @@ public sealed partial class LevelScene
             Checkpoint = (body.X, body.Y, body.Z),
         };
         _playerGaugeState = InitialPlayerGaugeState(_playerUnit.Health, _playerUnit.MaxHealth);
-        UpdatePlayerTarget(Actor.Id, body);
+        UpdatePlayerTarget(Actor.Id, body, _playerWeaponInput);
         if (_purchasePads is { } pads) pads.TargetCandidatesStale = true;
         ObjectRegistry.CullActiveElevators(body.X, body.Z);
     }
@@ -2083,6 +2096,14 @@ public sealed partial class LevelScene
             _weapons?.Advance(_walker, _parts, padWord, frameDelta);
             AdvancePlayerCapture(_walker, padWord, pollSpecial: _weapons is null);
         }
+        // gUpdatePlayerEntity (func_800588D4:290) runs gWeaponSlotInput once per player entity, so the
+        // second player's control block decodes from its own word in this same tick (80055E10.c:55-80;
+        // a locked control +0x310 returns before any phase advances, mirrored by the Frozen gate). The
+        // next frame's pad scan (800271A4.c:181) then reads P2's own edge from P2's target word
+        // (80031C74.c:102, 8002F8B8.c:110-125), never P1's. Only the special phase is decoded: the
+        // pad gate is P2's only reader and P2 has no ported weapon slots.
+        if (_secondPlayer is { } secondInput && secondInput.Frozen == 0)
+            _secondPlayerWeaponInput.PollSpecial(SecondHeldPadWord);
         // The region-pass pair sweep (:191) offers the spawned units after the player update.
         AdvanceUnitCapture();
 
@@ -2221,6 +2242,23 @@ public sealed partial class LevelScene
     {
         get => _padWord;
         set => _padWord = value;
+    }
+
+    private uint _secondPadWord;
+
+    /// <summary>
+    /// The second player's translated pad word, the P2 counterpart of <see cref="HeldPadWord"/>:
+    /// func_800576A8 (gTranslatePadButtons) reads D_8009F7C0[port] per player index and stores the
+    /// result at that player's control block +0x30 (gUpdatePlayerEntity / func_800588D4:258), and
+    /// gWeaponSlotInput (80055E10.c:65) decodes it into the control block's special phase (+0x40).
+    /// The caller sets this before <see cref="AdvanceSoloFrame"/> when a second player is attached;
+    /// it is the translated word, not the raw button set. The pad gate reads P2's own decoded phase,
+    /// never P1's (gTestMapZoneTrigger.c:102, gTestEntityFieldMatch.c:110-125).
+    /// </summary>
+    public uint SecondHeldPadWord
+    {
+        get => _secondPadWord;
+        set => _secondPadWord = value;
     }
 
     private void UpdateWalkerPose()
