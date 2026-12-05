@@ -553,6 +553,99 @@ public class WeaponPickupTests
         Assert.Equal(600, slots.Ammo[0]);
     }
 
+    // ---- func_8006BD48 ----------------------------------------------------------------------
+
+    /// <summary>
+    /// A control block holding the host harness's target: record +0x08 = 11 and +0x28 = -13
+    /// (leaf_hundred_a_harness.c:473-475), on a zero +0xC1 byte.
+    /// </summary>
+    private static WeaponSlots HostTargetSlots(IReadOnlyDictionary<byte, WeaponRecord> registry)
+    {
+        var slots = new WeaponSlots();
+        slots.Reset(new byte[] { 0x10, 0x00, 0x00 }, registry, 0);
+        return slots;
+    }
+
+    [Fact]
+    public void ScaledLimitFollowsTheCHostVectors()
+    {
+        // leaf_hundred_a_harness.c:512-525: target 11 / -13, session +0x98 = 2, control[0xC1] = 0.
+        var (data, registry) = Archive(Definition(0x10, 0x44, 24, ammoMax: 11, reserveMax: -13, cycle: 9));
+        var unscaled = new WeaponPickups(registry, 0, data, 2);     // session +0x8 = 0
+        var quarter = new WeaponPickups(registry, 1, data, 2);      // session +0x8 = 1
+        var unlimited = new WeaponPickups(registry, 1, data, 3);    // session +0x98 = 3
+        var unknown = new WeaponPickups(registry, 1, data, 4);      // session +0x98 = 4
+        var slots = HostTargetSlots(registry);
+
+        Assert.Equal(11, unscaled.ScaledLimit(slots, 0, 0x100));     // :516 high flag bits ignored
+        Assert.Equal(13, quarter.ScaledLimit(slots, 0, 0));          // :518 quarter bonus rounds down
+        Assert.Equal(-17, quarter.ScaledLimit(slots, 0, 1));         // :519 signed alternative, floor quarter
+
+        slots.Port = unchecked((sbyte)0x80);
+        Assert.Equal(-20, quarter.ScaledLimit(slots, 0, 1));         // :521 non-zero byte chooses half bonus
+        Assert.Equal(9999, unlimited.ScaledLimit(slots, 0, 0));      // :523 unlimited ignores the base field
+        Assert.Equal(-13, unknown.ScaledLimit(slots, 0, 1));         // :525 unknown mode, unscaled
+
+        // The refills read the same limit through the two flag-less wrappers; with the 0x80 byte
+        // still set, the ammunition word 11 also takes the half bonus of session +0x98 = 2.
+        Assert.Equal(-20, quarter.ReserveLimit(slots, 0));
+        Assert.False(quarter.RefillAmmo(slots, 0, -1));
+        Assert.Equal(16, slots.Ammo[0]);
+        quarter.RefillReserve(slots, 0);
+        Assert.Equal(-20, slots.Reserve[0]);
+    }
+
+    [Fact]
+    public void ZeroPortByteKeepsTheFirstPlayersSessionLevel()
+    {
+        var (data, registry) = Archive(Definition(0x10, 0x44, 24, ammoMax: 145, reserveMax: 15, cycle: 9));
+        var field = new WeaponPickups(registry, 1, data, secondaryDifficulty: 3);
+        var slots = HostTargetSlots(registry);
+
+        // A zero +0xC1 byte reads +0x8 whatever +0x98 holds; only a non-zero byte switches.
+        Assert.Equal(181, field.AmmoLimit(slots, 0));
+        slots.Port = 1;
+        Assert.Equal(9999, field.AmmoLimit(slots, 0));
+        slots.Port = -1;
+        Assert.Equal(9999, field.ReserveLimit(slots, 0));
+    }
+
+    [RetailFact]
+    public void AttachedSecondPlayerScalesItsLimitsWithTheSecondSessionLevel()
+    {
+        var mis = FindPrecinctAssault();
+        Assert.NotNull(mis);
+        var file = new MisFile(mis!);
+        var map = LevelMap.FromMisFile(mis!);
+        var scene = new LevelScene(mis!);
+        scene.EnableMechMovement();
+        scene.EnableFiring();
+
+        // 800579D4.c:188-191: the second player entity takes the free slot index 1 as its +0xC1 byte.
+        var walker = scene.Walker!;
+        var partner = new MechBody { Port = 1, X = walker.X + 0x30000, Z = walker.Z };
+        scene.AttachSecondPlayer(partner, 16);
+        var first = scene.Pickups!.Player.Slots;
+        var second = new WeaponSlots { Port = partner.Port };
+        var registry = WeaponCatalog.LoadRegistry(file);
+        second.Reset(WeaponSlots.DefaultSlotIds, registry, 1);
+
+        // Session +0x8 = 1 and +0x98 = 2: P1's slot 0 limit gains a quarter, P2's gains a half.
+        var field = WeaponPickups.FromMission(file.Bytes, registry, map, 1, 2);
+        Assert.Equal(0, first.Port);
+        Assert.Equal(7500, field.AmmoLimit(first, 0));
+        Assert.Equal(9000, field.AmmoLimit(second, 0));
+        Assert.NotEqual(field.ReserveLimit(first, 1), field.ReserveLimit(second, 1));
+
+        // The resupply path (func_8006BE90) fills each player to its own maximum.
+        first.Ammo[0] = 0;
+        second.Ammo[0] = 0;
+        Assert.False(field.RefillAmmo(first, 0, -1));
+        Assert.False(field.RefillAmmo(second, 0, -1));
+        Assert.Equal(7500, first.Ammo[0]);
+        Assert.Equal(9000, second.Ammo[0]);
+    }
+
     // ---- retail -----------------------------------------------------------------------------
 
     private static string? FindPrecinctAssault()

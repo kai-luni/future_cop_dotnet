@@ -52,6 +52,13 @@ public sealed class WeaponSlots
     /// </summary>
     public byte WeaponState { get; set; } = WeaponButtonHeld;
 
+    /// <summary>
+    /// +0xC1: player slot / controller port (s8), 0 for the first player and the index of the free
+    /// slot for the second (800579D4.c:188-191). func_8006BD48:59 scales the limits with session
+    /// +0x98 for every non-zero value and with +0x8 only for zero.
+    /// </summary>
+    public sbyte Port { get; set; }
+
     /// <summary>Empty block; every slot fires nothing until <see cref="Reset"/> ran.</summary>
     public WeaponSlots() { }
 

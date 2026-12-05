@@ -5,6 +5,11 @@ weapon counter from a per-player control byte, so the two players of a co-op ses
 scaled differently. The port scales with a single difficulty value, so the slot-dependent
 selector is missing and both players always share one limit.
 
+## Status
+
+Done on `task/1205c-130b`: the selector is carried through `WeaponSlots.Port` (+0xC1) and the two
+session scalars of `WeaponPickups`; the six host vectors and the two-player case are pinned.
+
 ## Evidence
 
 - Retail: `src/game/gameplay-ai/gGetScaledWeaponReserveLimit.c:56-79` —
@@ -50,6 +55,26 @@ selector is missing and both players always share one limit.
 - Removing the selector (falling back to one scalar) makes a test fail.
 - Full `.NET` retail suite green.
 
+## Done
+
+- `src/FutureCop.Game/WeaponSlots.cs`: `Port` (s8, +0xC1) is the player slot / controller port byte
+  the limit call reads (800579D4.c:188-191 gives P2 index 1).
+- `src/FutureCop.Game/WeaponPickups.cs`: `Difficulty` is session +0x8 and
+  `SecondaryDifficulty` session +0x98 (both boot to 1, gGameMain.c:205-206); the constructor and
+  `FromMission` take the second scalar as an optional trailing argument, so every existing call
+  site is unchanged. `ScaledLimit(slots, slot, flag)` ports func_8006BD48:53-77: low byte of the
+  flag selects +0x28 over +0x08, `Port == 0` selects +0x8 over +0x98, and the switch keeps the
+  arithmetic shift and `0x270F`. `AmmoLimit` / `ReserveLimit` are its flag 0 / flag 1 wrappers, so
+  the refills and the payload path read the selector.
+- `tests/FutureCop.Assets.Tests/WeaponPickupTests.cs`: `ScaledLimitFollowsTheCHostVectors` runs the
+  six assertions of `leaf_hundred_a_harness.c:516-525` through `ScaledLimit`, `ReserveLimit`,
+  `RefillAmmo` and `RefillReserve`; `ZeroPortByteKeepsTheFirstPlayersSessionLevel` pins the
+  zero-compare (0, 1 and -1); `AttachedSecondPlayerScalesItsLimitsWithTheSecondSessionLevel`
+  attaches a partner through `LevelScene.AttachSecondPlayer` and shows 7500 vs 9000 for the same
+  CONFT record.
+- Mutations: collapsing the selector to `Difficulty` fails 3 tests; replacing `== 0` with `> 0`
+  fails 13.
+
 ## Open
 
 ### Exact C vectors, taken from the host suite on 2026-12-03
@@ -83,3 +108,11 @@ states, including `0x270F`. What is missing is only the selector: the function t
 and cannot distinguish `+0x8` from `+0x98`. So the port's own state machine is not the risk — the
 plumbing is. A regression test must fail when the selector is replaced by a single scalar, which
 means it has to drive two players with different session states through the real call path.
+
+### Remaining after the port
+
+- `WeaponSlots.Reset` (gResetPlayerWeaponLoadout) also selects +0x8 / +0x98 by the +0xC1 byte in the
+  C; the port keeps taking one explicit difficulty there because its callers own the loadout choice.
+- `LevelScene` builds its own pickup field with the boot scalars (1, 1) and the second player has no
+  ported weapon control block yet; the two-player test therefore supplies P2's block with the port
+  byte of the attached body.

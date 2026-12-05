@@ -331,10 +331,18 @@ public sealed class WeaponPickups
     public IReadOnlyDictionary<byte, WeaponRecord> Registry { get; }
 
     /// <summary>
-    /// Difficulty that scales both limits, exactly like gGetScaledWeaponReserveLimit:76-77 and
+    /// gGameSession +0x8, the first player's difficulty level: it scales the limits of every
+    /// control block whose +0xC1 byte is zero, exactly like gGetScaledWeaponReserveLimit:65-77 and
     /// gResetPlayerWeaponLoadout:85-99 (1 adds a quarter, 2 half, 3 gives 9999).
     /// </summary>
     public int Difficulty { get; }
+
+    /// <summary>
+    /// gGameSession +0x98, the second player's difficulty level: it scales the limits of every
+    /// control block whose +0xC1 byte is non-zero (func_8006BD48:59-63). Both levels start at 1
+    /// (gGameMain.c:205-206).
+    /// </summary>
+    public int SecondaryDifficulty { get; }
 
     /// <summary>Live pickups, in archive order.</summary>
     public IReadOnlyList<WeaponPickup> Items => _items;
@@ -353,12 +361,17 @@ public sealed class WeaponPickups
     public Action<WeaponPickup>? OnRetired { get; set; }
 
     /// <summary>Empty field; <see cref="FromMission"/> fills it from the archive.</summary>
+    /// <param name="registry">The registry the slot ids resolve against.</param>
+    /// <param name="difficulty">Session +0x8, scaling the blocks with a zero +0xC1 byte.</param>
+    /// <param name="missionBytes">Mission bytes carrying the type-0x63 definitions.</param>
+    /// <param name="secondaryDifficulty">Session +0x98, scaling the blocks with a non-zero +0xC1 byte.</param>
     public WeaponPickups(IReadOnlyDictionary<byte, WeaponRecord> registry, int difficulty = WeaponSlots.DefaultDifficulty,
-        byte[]? missionBytes = null)
+        byte[]? missionBytes = null, int secondaryDifficulty = WeaponSlots.DefaultDifficulty)
     {
         ArgumentNullException.ThrowIfNull(registry);
         Registry = registry;
         Difficulty = difficulty;
+        SecondaryDifficulty = secondaryDifficulty;
         if (missionBytes is not null) ReadLimits(missionBytes);
     }
 
@@ -398,19 +411,29 @@ public sealed class WeaponPickups
     /// </summary>
     /// <param name="slot">Slot index 0..2 (+0x84 / +0x8A index).</param>
     /// <param name="slots">The control block.</param>
-    public int AmmoLimit(WeaponSlots slots, int slot)
-    {
-        ArgumentNullException.ThrowIfNull(slots);
-        if (slot < 0 || slot >= WeaponSlots.Count) return 0;
-        return ScaleLimit(LimitsOf(slots.SlotIds[slot]).AmmoWord, Difficulty);
-    }
+    public int AmmoLimit(WeaponSlots slots, int slot) => ScaledLimit(slots, slot, 0);
 
     /// <summary>Scaled reserve limit of a slot, i.e. gGetScaledWeaponReserveLimit(obj, tgt, 1).</summary>
-    public int ReserveLimit(WeaponSlots slots, int slot)
+    public int ReserveLimit(WeaponSlots slots, int slot) => ScaledLimit(slots, slot, 1);
+
+    /// <summary>
+    /// gGetScaledWeaponReserveLimit:53-77: the limit of a slot's counter. The low byte of
+    /// <paramref name="flag"/> selects the record's <c>+0x28</c> word when non-zero and <c>+0x08</c>
+    /// otherwise. The control block's +0xC1 byte (<see cref="WeaponSlots.Port"/>) then selects the
+    /// session scalar: <see cref="SecondaryDifficulty"/> for every non-zero value, <see
+    /// cref="Difficulty"/> only for zero. The scaling keeps the C's arithmetic shift, so a negative
+    /// word rounds toward negative infinity.
+    /// </summary>
+    /// <param name="slots">The control block.</param>
+    /// <param name="slot">Slot index 0..2 (+0x84 / +0x8A index).</param>
+    /// <param name="flag">Only its low byte is read, as in the C.</param>
+    public int ScaledLimit(WeaponSlots slots, int slot, int flag)
     {
         ArgumentNullException.ThrowIfNull(slots);
         if (slot < 0 || slot >= WeaponSlots.Count) return 0;
-        return ScaleLimit(LimitsOf(slots.SlotIds[slot]).ReserveWord, Difficulty);
+        var limits = LimitsOf(slots.SlotIds[slot]);
+        int value = (flag & 0xFF) != 0 ? limits.ReserveWord : limits.AmmoWord;
+        return ScaleLimit(value, slots.Port == 0 ? Difficulty : SecondaryDifficulty);
     }
 
     /// <summary>
@@ -611,13 +634,15 @@ public sealed class WeaponPickups
     /// <param name="data">Mission bytes (MisFile.Bytes).</param>
     /// <param name="registry">The mission's registry, for the slot limits.</param>
     /// <param name="map">Terrain of the same mission; null leaves the ground term at 0, like a failed query.</param>
-    /// <param name="difficulty">Difficulty scaling the limits.</param>
+    /// <param name="difficulty">Session +0x8, scaling the blocks with a zero +0xC1 byte.</param>
+    /// <param name="secondaryDifficulty">Session +0x98, scaling the blocks with a non-zero +0xC1 byte.</param>
     public static WeaponPickups FromMission(byte[] data, IReadOnlyDictionary<byte, WeaponRecord> registry,
-        LevelMap? map, int difficulty = WeaponSlots.DefaultDifficulty)
+        LevelMap? map, int difficulty = WeaponSlots.DefaultDifficulty,
+        int secondaryDifficulty = WeaponSlots.DefaultDifficulty)
     {
         ArgumentNullException.ThrowIfNull(data);
         ArgumentNullException.ThrowIfNull(registry);
-        var field = new WeaponPickups(registry, difficulty, data);
+        var field = new WeaponPickups(registry, difficulty, data, secondaryDifficulty);
         uint tact = ChunkReader.TagValue("tACT");
         uint arsl = ChunkReader.TagValue("aRSL");
         for (int p = 0; p + 0x44 <= data.Length; p += 4)
@@ -754,7 +779,7 @@ public sealed class WeaponPickups
     {
         1 => value + (value >> 2),
         2 => value + (value >> 1),
-        3 => 9999,
+        3 => 0x270F,
         _ => value,
     };
 }
