@@ -621,12 +621,13 @@ public sealed class SpawnedCsacUnit : LiveEntity, IRegisteredMapObject, ICsacNod
     /// for the rail mover, gUpdatePropTick.c:176-178/286-288 for a linked prop, gTickActor.c:378-379
     /// for the generic tick; the spawn-side writers are gInitMoverObject.c:170-182 and
     /// gInitObjectFromDef.c:398, while gInitHoverEnemy writes nothing). The model-part pose keeps the
-    /// world origin obj+0x50 as its translation. A unit without a mover keeps the origin-only frame-0
-    /// bounds of func_80013AF0.
+    /// world origin obj+0x50 as its translation. A unit without a mover takes the same transform
+    /// through the identity basis: gInitObjectFromDef.c:398 and gTickActor.c:378-379 are the generic
+    /// actor writers and run for a standing unit too, so its centre is not the world origin.
     /// </summary>
     public CollisionCoord CollisionCoordOf()
     {
-        if (IsMobile && Model is { } model)
+        if (Model is { } model)
         {
             FillBasis(_basis);
             return CollisionCoord.FromModel(X, Y, Z, model, Animation?.Frame ?? 0, _basis);
