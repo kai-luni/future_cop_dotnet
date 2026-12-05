@@ -111,3 +111,12 @@ The horn is gated on byte `+0xDE` of the control block being zero — the same `
 `LevelEnemyFire` and `BindElevatorSounds` show the binding pattern. There is **no** port
 equivalent yet for `gPlayNonpositionalSoundEffect` on this path — the two-player branch of producer
 1 needs one, or needs to be implemented in terms of the existing non-positional entry point.
+
+### Partial implementation
+
+The non-session player retirement horn is wired to the scene mixer and covered by a production
+retirement test. The DE gate is represented but its opcode writer is not wired; the gate test sets
+it directly and does not prove that producer. Spawn creation sound remains unimplemented: the
+object byte comes from definition +0x16, not spawn record +0x11. Rail mover remains unimplemented:
+the stopped branch requires a real loop channel, flag and end-sound source; test-assigned state
+would not establish the production path. Full acceptance remains open.
