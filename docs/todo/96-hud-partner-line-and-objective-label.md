@@ -41,3 +41,30 @@ happened for 900 frames.
   with a second body registered in the scene and fails if the partner feed is cut.
   It does not prove “with two players active” through the production split-screen
   frame; that part of the first acceptance line still requires todo `100`.
+- Command `0x61` also writes `+0xA7 = 1`, `+0xA6 = 1` and `+0xAA = 0` (`800585B8.c:91-93`).
+  The port writes only `+0xA4` and `+0xAE`; no reader of those three words was found in the
+  matched C for the player control block, so their meaning is unknown and they are not ported.
+- The retail countdown truncates to 16 bits (`(u16)cooldown - elapsed`,
+  `gUpdateChaseCamera.c:341-350`); the port keeps a plain `int`. The two differ only when one
+  elapsed delta exceeds the remaining timer by more than 0x8000, which a frame delta does not.
+
+## Status (task/1205b-96)
+
+IN_PROGRESS — both task items were already delivered at `812a204` and were verified again on
+`task/1205b-96` without code changes; the “two players active” half of the first acceptance
+line is still open on todo `100`.
+
+- Partner feed: `LevelScene.HudPartner(side)` returns the other registered player body
+  (`_secondPlayer` for side 0, `_walker` for side 1; the `D_8009FA58[1 - idx]` pick of
+  `gDrawRadarMarkers.c:119`), `MenuFlow.BuildHud` stores it in `HudGameBlock.Partner`, and
+  `InGameHud.Markers` hands it to `RadarMarkers.DrawRadarMarkers`, gated by
+  `playerCount >= 2 && sessionMode == 0` (`RadarMarkers.cs:845`, `gDrawRadarMarkers.c:114`).
+- Label feed: RPNS op 56 routes command `0x61` addressed to the player's record id into the
+  player's four command slots (`LevelScene.cs:563`; dispatch type 1 accepts every kind).
+  `LevelScene.UpdateHudLabel` stores the argument as the label index and 900 as the timer,
+  then subtracts the frame's elapsed ticks while the timer is positive
+  (`LevelScene.cs:694-715`; `gDispatchQueuedPlayerCommands.c:89-95`,
+  `gUpdateChaseCamera.c:341-350`). The draw is at `gDrawInGameHud.c:203-209`.
+- Mutation check on `task/1205b-96`: passing `null` instead of `game.Partner` fails
+  `AttachedPartnerReachesMenuHudAndHonoursDeadZone`; skipping kind `0x61`, or dropping the
+  timer subtraction, each fails `PlayerCommandArmsLabelThroughMenuHudAndExpires`.
