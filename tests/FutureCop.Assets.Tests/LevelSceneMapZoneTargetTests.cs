@@ -724,8 +724,13 @@ public class LevelSceneMapZoneTargetTests
         // Walker mode: P2 purchases a helicopter on zone 108 without any manual AddMapZoneCandidate.
         scene.Objectives.Score.Score[1] = 5;
         p2.Form = 0;
-        // The map-zone pad gates on the L1 special phase; decode the L1 word so the pad scan sees it.
-        scene.AdvanceWalker(0, 0x02000000, AnalogPad.Digital);
+        // The map-zone pad gates on the L1 special phase of the CONTACTED player's own control block
+        // (80031C74.c:102 reads other->ptrAC->unk40, 8002F8B8.c:110-125 the per-entry sweep). P2 is the
+        // buyer here, so drive P2's own translated word (WeaponInput.SpecialMask, the L1 bit
+        // func_800576A8 produces) through SecondHeldPadWord; this frame's player update decodes it into
+        // P2's phase. P1 stays far away with no word, so it can never stand in for P2's edge.
+        scene.SecondHeldPadWord = WeaponInput.SpecialMask;
+        scene.AdvanceWalker(0, 0, AnalogPad.Digital);
         scene.AdvanceSkyCaptain(RetailClock.TicksPerFrame);
         Assert.True(p2Helipad.LastFire is { Triggered: true, Accepted: true });
         Assert.Equal(4, scene.Objectives.Score.Score[1]);

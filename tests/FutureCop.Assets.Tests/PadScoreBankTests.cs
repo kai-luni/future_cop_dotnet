@@ -38,12 +38,43 @@ public sealed class PadScoreBankTests
 
         // Retail triggers pass arg2 = actor id & 0x7FFF; the HUD score array starts at word 25.
         // Both the script's real debit and the production result must select that same bank.
-        scene.AdvanceSoloFrame(RetailClock.TicksPerFrame, 0, 0, AnalogPad.Digital);
+        // func_80055E10 decodes the special (L1) edge of the contacted player's OWN control block
+        // every frame, and the pad gate (gTestMapZoneTrigger.c:102, gTestEntityFieldMatch.c:110-125)
+        // only lets the type-1 buyer through while that word is on the fresh press edge. Drive the
+        // buyer's own translated L1 through the live input chain on the first frame, then release it:
+        // the second frame's scan reads the buyer's own press edge and spends the buyer's bank -
+        // never the other player's word (P1 via the frame flags, P2 via SecondHeldPadWord).
+        uint l1 = TranslatedPadWord(PadButtons.L1);
+        if (buyer == 0)
+        {
+            scene.AdvanceSoloFrame(RetailClock.TicksPerFrame, 0, l1, AnalogPad.Digital); // press decoded
+            scene.AdvanceSoloFrame(RetailClock.TicksPerFrame, 0, 0, AnalogPad.Digital);  // scan spends
+        }
+        else
+        {
+            scene.SecondHeldPadWord = l1; // P2's own control-block word (func_800576A8 per player)
+            scene.AdvanceSoloFrame(RetailClock.TicksPerFrame, 0, 0, AnalogPad.Digital);
+            scene.SecondHeldPadWord = 0;
+            scene.AdvanceSoloFrame(RetailClock.TicksPerFrame, 0, 0, AnalogPad.Digital);
+        }
 
         Assert.Equal(before - price, score[buyer]);
         Assert.Equal(other, score[1 - buyer]);
         var fire = Assert.IsType<PurchaseResult>(pad.LastFire);
         Assert.True(fire.Triggered);
         Assert.Equal((before, before - price), (fire.ScoreBefore, fire.ScoreAfter));
+    }
+
+    /// <summary>
+    /// The translated pad word the live host feeds LevelScene: <see cref="MechInput.RefreshPadWords"/>
+    /// maps the raw button set through the CONFT.MIS mapping and <see cref="MechInput.TranslatePadButtons"/>
+    /// (func_800576A8) produces the word gWeaponSlotInput decodes. <see cref="PadButtons.L1"/> lands on
+    /// the special mask <see cref="WeaponInput.SpecialMask"/> (0x02000000).
+    /// </summary>
+    private static uint TranslatedPadWord(PadButtons buttons)
+    {
+        var words = new uint[2];
+        MechInput.RefreshPadWords(words, buttons, PadMapping.Default);
+        return MechInput.TranslatePadButtons(words[0], players: 1, words[1]);
     }
 }

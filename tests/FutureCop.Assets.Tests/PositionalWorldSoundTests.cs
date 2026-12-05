@@ -251,12 +251,19 @@ public sealed class PositionalWorldSoundTests
         var walker = scene.Walker!;
         (walker.X, walker.Y, walker.Z) = (pad.WorldX, pad.WorldY, pad.WorldZ);
 
-        Frame(scene, PadButtons.None);
+        // func_80055E10 decodes the walker's own L1 edge every frame and the type-14 gate
+        // (8002F8B8.c:110-125) only lets the buyer through on the fresh press edge, so each purchase
+        // needs its own press/release cycle: press (decoded), release (the scan spends), press again,
+        // release again. The first purchase accepts (63) and spends the bank; the second is denied
+        // (73) because the bank no longer covers the price.
+        Frame(scene, PadButtons.L1);   // press decoded, phase -> press edge
+        Frame(scene, PadButtons.None); // scan reads the press edge: first purchase accepts
         Assert.Contains(mixer.RecentPlays, p =>
             p.Kind == SoundMixer.SoundPlayKind.Effect && p.Id == RpnsVmState.SfxPurchaseAccepted && p.Started);
         Assert.Equal(0, pads.VmState.SessionPointerBank[RpnsVmState.PointerBankSfxSlot]);
 
-        Frame(scene, PadButtons.None); // latch set by the first purchase: the second fire denies
+        Frame(scene, PadButtons.L1);   // phase returned to idle after the release; press again
+        Frame(scene, PadButtons.None); // second purchase: denied by the now-empty bank
         Assert.Contains(mixer.RecentPlays, p =>
             p.Kind == SoundMixer.SoundPlayKind.Effect && p.Id == RpnsVmState.SfxPurchaseDenied && p.Started);
         Assert.Equal(0, pads.VmState.SessionPointerBank[RpnsVmState.PointerBankSfxSlot]);
@@ -278,7 +285,10 @@ public sealed class PositionalWorldSoundTests
         var walker = scene.Walker!;
         (walker.X, walker.Y, walker.Z) = (zone.WorldX, zone.WorldY, zone.WorldZ);
         zone.MapZoneTimer = 0; // force the first frame's rescan so the walker is cached as the target
-        for (int i = 0; i < 4; i++) Frame(scene, PadButtons.None);
+        // func_80055E10 decodes the walker's own L1 edge; the map-zone gate (80031C74.c:102) only
+        // accepts the type-1 candidate while that word is on the fresh press edge. Press on frame 1
+        // (decoded), release on frame 2 so the box test reads the press edge and the script fires.
+        for (int i = 0; i < 4; i++) Frame(scene, i == 0 ? PadButtons.L1 : PadButtons.None);
         Assert.Contains(mixer.RecentPlays, p =>
             p.Kind == SoundMixer.SoundPlayKind.Effect && p.Id == RpnsVmState.SfxPurchaseAccepted && p.Started);
         Assert.Equal(0, pads.VmState.SessionPointerBank[RpnsVmState.PointerBankSfxSlot]);

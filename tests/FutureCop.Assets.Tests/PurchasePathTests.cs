@@ -247,8 +247,13 @@ public sealed class PurchasePathTests
         dual.AttachWalker(new MechBody { X = 0x200000, Y = 0, Z = 0x200000, Form = 0 });
         var pad2 = dualPads.FindPad(marked)!;
         dual.AttachSecondPlayer(new MechBody { X = pad2.WorldX, Y = pad2.WorldY, Z = pad2.WorldZ, Form = 0 }, 16);
-        // The type-14 pad gates on the L1 special phase; decode the L1 word so the pad scan sees it.
-        dual.AdvanceWalker(0, 0x02000000, AnalogPad.Digital);
+        // The type-14 pad gates on the L1 special phase of the CONTACTED player's own control block
+        // (8002F8B8.c:110-125 sweeps each D_8009FA58 entry's unkAC->unk40). P2 is the buyer here, so
+        // drive P2's own translated word (WeaponInput.SpecialMask, the L1 bit func_800576A8 produces)
+        // through SecondHeldPadWord; this frame's player update decodes it into P2's phase. P1 stays
+        // far away with no word of its own, so it can never stand in for P2's edge.
+        dual.SecondHeldPadWord = WeaponInput.SpecialMask;
+        dual.AdvanceWalker(0, 0, AnalogPad.Digital);
         dual.AdvanceSkyCaptain(RetailClock.TicksPerFrame);
 
         // D_8009FA58 now carries both entities (80031DE8.c:19): the P1 actor and the P2 actor 16.
