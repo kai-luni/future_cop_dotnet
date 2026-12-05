@@ -71,7 +71,9 @@ public sealed class ScriptEventRingTests
         };
         for (int i = 0; i < ScriptEventRing.Capacity; i++)
             ring.SeedSlot(i, (short)(0x1100 + i), 0x69);
-        ring.StopPortraitStreamAndVoice = () =>
+        // The C harness stubs func_80029DD8; here the ring runs the real guarded transition and the
+        // hook is only its inner voice release (func_80023E84), observed before any ring write.
+        ring.ReleaseTrackedVoice = () =>
         {
             stopCalls++;
             ringAtStop = Snapshot(ring);
@@ -122,8 +124,16 @@ public sealed class ScriptEventRingTests
         Assert.Equal(expectedHead, ring.Head);
         Assert.Equal(expectedValues, Enumerable.Range(0, ScriptEventRing.Capacity).Select(ring.GetValue).ToArray());
         Assert.Equal(expectedStates, Enumerable.Range(0, ScriptEventRing.Capacity).Select(ring.GetState).ToArray());
-        Assert.Equal(path == EventPath.LatchEvent ? (byte)1 : (byte)0xA5, ring.Latch); // only the latch path writes the latch
-        Assert.Equal(flags, ring.Flags);
+        // Only the latch path writes the latch in the C table, which stubs func_80029DD8. The real
+        // stop (leaf_vsound_r5_harness.c:282-284) clears it and rewrites the flags (0xDF mask, 0x08 set).
+        Assert.Equal(path switch
+        {
+            EventPath.LatchEvent => (byte)1,
+            EventPath.StopEvent => (byte)0,
+            _ => (byte)0xA5,
+        }, ring.Latch);
+        Assert.Equal(path == EventPath.StopEvent ? (byte)((flags & 0xDF) | 0x8) : flags, ring.Flags);
+        Assert.Equal(path == EventPath.StopEvent ? (byte)1 : (byte)0, ring.RegisterGuard);
     }
 
     /// <summary><c>leaf_century_d_harness.c:320-340</c> (<c>@leaf 800298EC</c>).</summary>
