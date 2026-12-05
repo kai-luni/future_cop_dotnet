@@ -593,8 +593,11 @@ public sealed partial class LevelScene
                         if (marker.RecordId == tag)
                             marker.SendCommand((byte)op, (byte)arg);
                 }
-                if (op == 0x61 && _playerUnit is { } player && player.RecordId == tag)
-                    _purchasePads.SendEntityCommand(player, op, arg);
+                // The player entity carrying that record id is D_8009FA58[0] or [1]; each keeps its
+                // own four command slots (+0x0C).
+                if (op == 0x61 && (_playerUnit is { } player && player.RecordId == tag ? player
+                    : _secondPlayerUnit is { } second && second.RecordId == tag ? second : null) is { } addressed)
+                    _purchasePads.SendEntityCommand(addressed, op, arg);
                 prevTag?.Invoke(tag, op, arg);
             };
             // RPNS op 58 (80069D68.c:386-388 -> gSendCommandByTeam, func_8004DDF4): match the entity
@@ -715,22 +718,53 @@ public sealed partial class LevelScene
             BaseHandler(message, this, world, data);
     }
 
-    private int _hudLabelIndex;
-    private int _hudLabelTicks;
-    private PlayerUnit? _hudLabelOwner;
+    /// <summary>
+    /// The objective label words of one player's control block (+0xA4 index, +0xAE frames left).
+    /// <see cref="Owner"/> is the unit whose queue armed them; a replaced unit starts without a label.
+    /// </summary>
+    private struct HudLabelState
+    {
+        public int Index;
+        public int Ticks;
+        public PlayerUnit? Owner;
+    }
 
-    public (int Index, int Ticks) HudLabel =>
-        _hudLabelOwner == _playerUnit ? (_hudLabelIndex, _hudLabelTicks) : default;
+    private HudLabelState _hudLabel;
+    private HudLabelState _secondHudLabel;
 
-    // gDispatchQueuedPlayerCommands (800585B8), followed by the +0xAE countdown in
-    // gUpdateChaseCamera (800569EC). The latter uses the frame's elapsed retail ticks.
+    /// <summary>
+    /// Player +0xA4/+0xAE of slot <paramref name="side"/> (<c>D_8009FA58[side]</c>'s control block):
+    /// the label index command 0x61 armed and the frames it stays up.
+    /// </summary>
+    public (int Index, int Ticks) HudLabel(int side)
+    {
+        var (state, unit) = side switch
+        {
+            0 => (_hudLabel, _playerUnit),
+            1 => (_secondHudLabel, _secondPlayerUnit),
+            _ => (default(HudLabelState), null),
+        };
+        return unit is not null && state.Owner == unit ? (state.Index, state.Ticks) : default;
+    }
+
+    // gDispatchQueuedPlayerCommands (800585B8) runs inside each player entity's func_800588D4
+    // (gUpdatePlayerEntity.c:213), followed by the +0xAE countdown of gUpdateChaseCamera (800569EC)
+    // with the frame's elapsed retail ticks. Both players of D_8009FA58 carry their own words.
     private void UpdateHudLabel(int elapsed)
     {
-        if (_playerUnit is not { } player || _purchasePads is not { } pads) return;
-        if (_hudLabelOwner != player)
+        if (_purchasePads is not { } pads) return;
+        UpdateHudLabel(ref _hudLabel, _playerUnit, pads, elapsed);
+        UpdateHudLabel(ref _secondHudLabel, _secondPlayerUnit, pads, elapsed);
+    }
+
+    private static void UpdateHudLabel(ref HudLabelState label, PlayerUnit? player, PurchasePadSystem pads,
+        int elapsed)
+    {
+        if (player is null) return;
+        if (label.Owner != player)
         {
-            _hudLabelOwner = player;
-            _hudLabelIndex = _hudLabelTicks = 0;
+            label.Owner = player;
+            label.Index = label.Ticks = 0;
         }
         if (pads.QueuedCommandCount(player) != 0)
         {
@@ -739,12 +773,12 @@ public sealed partial class LevelScene
             {
                 var (kind, value) = queue[i];
                 if (kind != 0x61) { i++; continue; }
-                _hudLabelIndex = value;
-                _hudLabelTicks = 900;
+                label.Index = value;
+                label.Ticks = 900;
                 queue.RemoveAt(i);
             }
         }
-        if (_hudLabelTicks > 0) _hudLabelTicks -= elapsed;
+        if (label.Ticks > 0) label.Ticks -= elapsed;
     }
 
     public RadarReference? HudPartner(int side)

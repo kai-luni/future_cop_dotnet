@@ -33,7 +33,7 @@ public sealed class SplitScreenFrameDriverTests
     }
 
     /// <summary>Menu entry 3 (1 PLAYER) or 4 (2 PLAYER COMPETITIVE) through to the CONFT scene.</summary>
-    private static MenuFlow StartConftLevel(int menuDowns)
+    internal static MenuFlow StartConftLevel(int menuDowns)
     {
         var flow = new MenuFlow(FrontEndPath()!, SceneKind.Level, TextWriter.Null, TextWriter.Null,
             enableLevelMovement: true);
