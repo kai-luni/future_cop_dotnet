@@ -1213,4 +1213,46 @@ public class MenuFlowTests
             RadarMarkers.EmitAngledLine(RadarMarkers.OriginXForSide(afterHud.Player.ValueC1), RadarMarkers.HeadingLineAngle(unchecked((short)afterAngle))),
             afterLine);
     }
+
+    /// <summary>
+    /// Todo 138: the host used to truncate <c>seconds * 300</c> to whole ticks every frame, so the
+    /// gameplay clock ran slow at high refresh rates and stopped completely above 300 Hz
+    /// (<c>gStepGameplayFrameTime.c:67-72</c> waits for a five-tick difference, but it never drops
+    /// the fractional part of a normal frame). Ten seconds of simulated time must therefore advance
+    /// <c>Globals.FrameTime</c> by 3000 ticks at 144 Hz, where truncation yields about 2880, and a
+    /// 300 Hz run must still advance at all instead of freezing at zero.
+    /// </summary>
+    [RetailFact]
+    public void HighRefreshRatesCarryTheFractionalTickRemainder()
+    {
+        static int AdvanceTenSeconds(MenuFlow flow, double hz)
+        {
+            int start = flow.Globals.FrameTime;
+            int frames = (int)Math.Round(10 * hz);
+            for (int i = 0; i < frames; i++) flow.Advance(1.0 / hz);
+            return flow.Globals.FrameTime - start;
+        }
+
+        var flow = NewFlow(FrontEndPath()!);
+        ToLoadout(flow);
+        flow.HandleKey(Enter);
+        int at144 = AdvanceTenSeconds(flow, 144);
+        Assert.InRange(at144, 2999, 3001);
+
+        // Fresh scene for the second rate so the two measurements do not share the remainder.
+        var fast = NewFlow(FrontEndPath()!);
+        ToLoadout(fast);
+        fast.HandleKey(Enter);
+        int at300 = AdvanceTenSeconds(fast, 300);
+        Assert.InRange(at300, 2999, 3001);
+
+        // Above 300 Hz a single frame is worth less than one tick; the carry must still hand out
+        // whole ticks so the clock does not stand still.
+        var ultra = NewFlow(FrontEndPath()!);
+        ToLoadout(ultra);
+        ultra.HandleKey(Enter);
+        int start = ultra.Globals.FrameTime;
+        for (int i = 0; i < 600; i++) ultra.Advance(1.0 / 600); // one simulated second
+        Assert.InRange(ultra.Globals.FrameTime - start, 299, 301);
+    }
 }
