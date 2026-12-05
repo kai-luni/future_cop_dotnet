@@ -1286,7 +1286,9 @@ public sealed partial class LevelScene
 
     /// <summary>
     /// Refreshes the D_8009FA58 entities of this frame: the P1 body and, once attached, the second
-    /// player. <c>unkAC-&gt;unk40</c> is the form phase the body carries (0 = walker, 80031C74.c:102).
+    /// player. <c>unkAC-&gt;unk40</c> is the player control block's L1 action phase, not the mech
+    /// form: 0 is the frame L1 is newly pressed and every other value blocks the pad (80031C74.c:102,
+    /// 8002F8B8.c:122, 80055E10.c:9-20). <see cref="CaptureCandidate.IsSpecialActionBlocked"/> decodes it.
     /// </summary>
     private void UpdatePlayerTargets()
     {
@@ -1304,7 +1306,12 @@ public sealed partial class LevelScene
         target.Y = position.Y;
         target.Z = position.Z;
         target.Radius = position.Radius;
-        target.Busy = body.Form != 0;
+        // Retail reads the player's own control-block word here, not the mech form: a type-1 entity
+        // is rejected by 80031C74.c:102 (`other->ptrAC->unk40 != 0`) and by the type-14 player list
+        // (8002F8B8.c:122) while that word is off the L1 press edge. +0xAC is the control block
+        // (80055E10.c:22-25) and +0x40 inside it is `control->special.phase` (80055E10.c:9-20), which
+        // gWeaponSlotInput decodes from L1 (0x02000000, seeded at 800573A4.c:261-262) every frame.
+        target.Busy = CaptureCandidate.IsSpecialActionBlocked(_playerWeaponInput.SpecialPhase);
         SyncArmyPlayerTarget(id, target);
         SyncSkyCaptainPlayerTarget(id, target);
     }

@@ -98,6 +98,11 @@ public sealed class ConftPlayerCaptureTests
         var walker = scene.Walker!;
         (walker.X, walker.Y, walker.Z) = (claim.WorldX, claim.WorldY, claim.WorldZ);
         Frame(scene, PadButtons.None);
+        Frame(scene, PadButtons.L1);
+        Frame(scene, PadButtons.L1);
+        // The claim script queues its retire command while it runs; gDispatchQueuedEntityCommands
+        // only acts on it at the top of the next frame, so one more frame is needed before
+        // IsRetired flips. L1 is released here, so the held phase blocks any second purchase.
         Frame(scene, PadButtons.None);
 
         var hud = scene.ScoreSession(new HudSession());

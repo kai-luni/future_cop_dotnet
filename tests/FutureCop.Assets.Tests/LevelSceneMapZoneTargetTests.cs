@@ -645,9 +645,13 @@ public class LevelSceneMapZoneTargetTests
         // score here is 10, not the 5 the test seeded.
         Assert.Equal(10, hoverScene.ScoreSession(new HudSession()).Score0);
 
-        // Switching the same walker to Form 0 buys immediately on the cached production target:
+        // Retail: flag-4 pad 107 debits only on a fresh L1 press edge (gTestMapZoneTrigger.c:102
+        // rejects while ptrAC->unk40 != 0; that word is Unk55E10Control.special.phase, decoded
+        // from mask 0x02000000 by gWeaponSlotInput.c:65 via gDecodeButtonEdge's phase machine).
+        // Decode the press through the walker (which does not scan pads), then the pad scan fires:
         // one tank spends 1 of the retail 10 (T26's S[25] store, see above), leaving 9.
         hoverWalker.Form = 0;
+        hoverScene.AdvanceWalker(0, 0x02000000, AnalogPad.Digital);
         hoverScene.AdvanceSkyCaptain(RetailClock.TicksPerFrame);
         Assert.Equal(1, hoverScene.PurchasePads.VmState.ScriptVars[11]);
         Assert.Equal(9, hoverScene.ScoreSession(new HudSession()).Score0);
@@ -660,7 +664,14 @@ public class LevelSceneMapZoneTargetTests
         var pad = walkScene.PurchasePads!.FindPad(107)!;
         walkScene.AttachWalker(new MechBody { X = pad.WorldX, Y = pad.WorldY, Z = pad.WorldZ, Form = 0 });
         walkScene.Objectives!.Score.Score[0] = 5;
-        for (int i = 0; i < 300; i++) walkScene.AdvanceSkyCaptain(RetailClock.TicksPerFrame);
+        // Retail: each purchase requires a fresh L1 press edge (gTestMapZoneTrigger.c:102 rejects
+        // while ptrAC->unk40 != 0, the decoded L1 phase); drive press/release cycles through the
+        // walker so the pad scan in AdvanceSkyCaptain sees a press edge on alternating frames.
+        for (int i = 0; i < 300; i++) {
+            uint l1 = (i % 2 == 0) ? 0x02000000u : 0u;
+            walkScene.AdvanceWalker(0, l1, AnalogPad.Digital);
+            walkScene.AdvanceSkyCaptain(RetailClock.TicksPerFrame);
+        }
         Assert.Equal(14, walkScene.PurchasePads.VmState.ScriptVars[11]);
         Assert.Equal(0, walkScene.ScoreSession(new HudSession()).Score0);
     }
@@ -713,6 +724,8 @@ public class LevelSceneMapZoneTargetTests
         // Walker mode: P2 purchases a helicopter on zone 108 without any manual AddMapZoneCandidate.
         scene.Objectives.Score.Score[1] = 5;
         p2.Form = 0;
+        // The map-zone pad gates on the L1 special phase; decode the L1 word so the pad scan sees it.
+        scene.AdvanceWalker(0, 0x02000000, AnalogPad.Digital);
         scene.AdvanceSkyCaptain(RetailClock.TicksPerFrame);
         Assert.True(p2Helipad.LastFire is { Triggered: true, Accepted: true });
         Assert.Equal(4, scene.Objectives.Score.Score[1]);

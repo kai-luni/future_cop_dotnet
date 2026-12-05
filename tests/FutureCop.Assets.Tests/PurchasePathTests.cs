@@ -247,6 +247,8 @@ public sealed class PurchasePathTests
         dual.AttachWalker(new MechBody { X = 0x200000, Y = 0, Z = 0x200000, Form = 0 });
         var pad2 = dualPads.FindPad(marked)!;
         dual.AttachSecondPlayer(new MechBody { X = pad2.WorldX, Y = pad2.WorldY, Z = pad2.WorldZ, Form = 0 }, 16);
+        // The type-14 pad gates on the L1 special phase; decode the L1 word so the pad scan sees it.
+        dual.AdvanceWalker(0, 0x02000000, AnalogPad.Digital);
         dual.AdvanceSkyCaptain(RetailClock.TicksPerFrame);
 
         // D_8009FA58 now carries both entities (80031DE8.c:19): the P1 actor and the P2 actor 16.
@@ -506,6 +508,7 @@ public sealed class PurchasePathTests
         var camera = new LevelCamera(0.0, 20.0, 0x1200);
         scene.Render(camera);
         Assert.Equal(6, scene.PadMarkerLines);
+        scene.AdvanceWalker(0, 0x02000000, AnalogPad.Digital);
         scene.AdvanceSkyCaptain(RetailClock.TicksPerFrame);
         Assert.Equal(70, scene.ScoreSession(new HudSession()).Score0);
         scene.Render(camera);
@@ -565,7 +568,14 @@ public sealed class PurchasePathTests
         var frames = new List<(int Score, int Total1, int Total2)>();
         for (int frame = 0; frame <= 6; frame++)
         {
-            if (frame > 0) scene.AdvanceSkyCaptain(RetailClock.TicksPerFrame);
+            if (frame > 0)
+            {
+                // Purchase pads gate on the L1 special phase (80031C74.c:102 / 8002F8B8.c:122);
+                // decode the translated L1 word through the walker so AdvanceSkyCaptain's pad scan
+                // sees the press edge on frame 1 and the held phase (blocked) on the rest.
+                scene.AdvanceWalker(0, 0x02000000, AnalogPad.Digital);
+                scene.AdvanceSkyCaptain(RetailClock.TicksPerFrame);
+            }
             var session = scene.ScoreSession(new HudSession());
             frames.Add((session.Score0, session.Total1, session.Total2));
             _output.WriteLine($"Frame {frame}: Score0={session.Score0} Total1={session.Total1}");
@@ -616,7 +626,9 @@ public sealed class PurchasePathTests
         {
             if (frame > 0)
             {
-                if (frame > 1) scene.AdvanceWalker(1, 0, AnalogPad.Digital);
+                // The claim pad gates on the L1 special phase (8002F8B8.c:122 via 8003151C's
+                // flag-0x04 arg), so the walker must drive the translated L1 word for the pad to fire.
+                if (frame > 1) scene.AdvanceWalker(1, 0x02000000, AnalogPad.Digital);
                 scene.AdvanceSkyCaptain(RetailClock.TicksPerFrame);
                 if (frame == 1)
                     liveAfterClaim = world.Units.Where(e => e.RuntimeId != 0 && retireTags.Contains(e.RecordId)).ToArray();
