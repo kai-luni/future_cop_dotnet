@@ -562,6 +562,7 @@ public sealed class MenuFlow
         {
             Value58 = health,
             Value5C = reciprocal,
+            Value64 = Level?.PlayerGaugeState ?? Player.Value64,
             ValueC1 = side,
             RadarMarkers = radarMarkers,
         };
