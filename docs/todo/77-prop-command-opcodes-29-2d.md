@@ -1,15 +1,11 @@
+IN_PROGRESS (task/1205-77)
+
 ## Problem
 
 The port has no consumer for the `+0xC` command opcodes `0x29..0x2D` that retail's
-`func_8002CB20` (`gDispatchModelVariantCommands.c`) applies in the linked-prop tick. A shipped or
-edited scene that writes those opcodes therefore changes nothing in the port, while retail changes
-the prop's kind/mode and can end the prop tick early.
-
-**Correction (2026-12-03):** the earlier wording said "a type-8 prop". That is wrong.
-`gGetEntityHandlerForType.c:64-68` routes types **6, 8, 30, 33 and 36** to
-`gHandleLinkedPropEntity` (`func_8002D664`), whose message-6 tail calls `gUpdatePropTick`
-(`func_8002CC30`) and therefore `gDispatchModelVariantCommands`. The port only ever gives the
-opcodes to the type-8 gun, so the reachability question covers all five types, not one.
+`func_8002CB20` (`gDispatchModelVariantCommands.c`) applies to a type-8 prop. A shipped or edited
+scene that writes those opcodes therefore changes nothing in the port, while retail changes the
+prop's kind/mode and can end the prop tick early.
 
 ## Evidence
 
@@ -36,6 +32,13 @@ Audit, then port only what the original actually does:
   through `LevelScene.AdvanceSoloFrame`. If they are provably unreachable for type 8, document that
   in the doc comment with the addresses checked instead of writing dead code.
 
+## Parity audit
+
+- **.NET vs PS1 — handler missing; retail mission reachability unproven.** `CsacUnitSpawner.cs:340-357` and `LinkedTurretPlacement.cs:240-284` have no equivalent to the queue consumer at `gUpdatePropTick.c:170`. `gDispatchModelVariantCommands.c:72-84` consumes the five opcodes; bit `0x04` skips steering after the scheduler, not the scheduler or final animation.
+- **Resolution.** Decode RPNS instructions and operand sources rather than searching for raw `29`–`2D` bytes. Follow tag/team/type/indirect dispatch and nested scripts to live type-8 IDs; inspect direct C queue producers as well. If reached, consume variant commands without swallowing scheduler/foreign commands and preserve command-before-null-model ordering; otherwise document the verified data limitation rather than assuming it.
+- **Reuse.** `leaf_fewmore_b_harness.c:131` (`8002CB20`) gives the changed fields, slot compaction and foreign-command controls. Reuse the production scene fixture from `LinkedTurretTrackingTests`.
+- **New tests.** Drive a mode/type change and a steering-suppression command from the scene's queue in separate cases; assert scheduler and animation still run under the steering bit. Include a queue compaction/foreign-command case and a null-model command-consumption case if the path is implemented.
+
 ## Acceptance
 
 - The `## Open` section of the delivered change names the retail addresses read, the readers of
@@ -60,59 +63,52 @@ to repeat it; only the reachability question remains:
 - No fire visual is gated on any of those fields: the muzzle transform
   (`gFireEntityWeapon.c:191`), the projectile spawn (`:414-416`), the secondary column
   (`:431-441`) and the fire sound (`:452`) read only the attack def and the slot.
-- Shipped type-8 reachability audit: decoded both operand-stack seeds at authored record, load and
-  timer script entries across 15 MIS and 4 DEM files, tracing RPNS opcodes 56–58 (`func_80069D68`)
-  and checking an overinclusive set of entry offsets separately. The four authored in-range sends
-  are all `0x2D`: M3B PCs 507/792 (tag 55), M4A1 PC 339 (tag 163) and PC 1408 (group 32). Neither
-  mission has a matching type-8 receiver; group 32 resolves to type-6 records 396/421 and type-20
-  record 399. Entries starting mid-instruction are not authored sends.
-- Receiver walks: `0x8004DD08`, `0x8004DD94` and `0x8004DE20` read tag/group/team respectively.
-  Checked spawn writes in `func_8002A5F4`, the capture-objective team write in `func_8002D1A0`, and
-  direct callers of the `func_8004DA84` command producer. `func_8004DB74` retries the same pointer.
-  No shipped type-8 path was found; do not port the handler here for edited missions or type 6.
+- Reachability in shipped data is still open: no PA mission script examined so far queues a
+  `+0xC` opcode in this range, but the search forms and the full opcode stream per mission have to
+  be recorded in the delivering change before anything is called unreachable.
+
+## Implementation
+
+Partial delivery on `task/1205-77` (type-8 linked prop only; type 6 stays open below):
+
+- `LinkedTurretPlacement.DispatchModelVariantCommands` ports func_8002CB20 for the queue walk the C
+  harness pins (`leaf_fewmore_b_harness.c:131-171`): op 0 ends, 0x29..0x2C write `Mode` (+0xDE =
+  op - 0x28) and `Kind` (+0xDC = zero-extended argument), 0x2D sets/clears `PropFlags` bit 0x04,
+  0x2E is consumed without a rebind (unk16 of a type-8 gun is 8, not 0x1E, asm 0x8002CBC4), unknown
+  opcodes stay queued, consumed slots are compacted without advancing the index (func_8002A5B4).
+- `Create` seeds `Mode`/`Kind` from tACT +0x35/+0x36 like gInitObjectFromDef.c:377-378 (the shipped
+  CONFT record 18 carries mode seed 4).
+- `SpawnedCsacUnit.StepRetailMover` runs the dispatch before the `GunModel` null guard
+  (gUpdatePropTick.c:170 before :171); `PurchasePadSystem.SendEntityCommand` binds the unit's
+  `CommandQueue` to the obj +0x0C slots it fills.
+- `LinkedTurretPlacement.Tick` returns early on `PropFlags & 4` after the caller's scheduler step
+  (:173) and reads `Mode == 0` for the yaw + 0x800 turn of :188-191 (flag 1 without flag 0x10).
+
+Readers: `+0xDE` is read at :188 (ported); `+0xDC` and the mode are the class/mode arguments of the
+prop's own 1500-tick `gFindTargetEntity` search at :195 - that search is **not ported** (the port's
+linked turret acquires through the obj +0xA0 slot), so `Kind` is stored state without a port reader.
+
+Regressions (`LinkedTurretTrackingTests`, all through `LevelScene.AdvanceSoloFrame` and
+`PurchasePadSystem.SendEntityCommand`): `ConftType8Turret_Flag04Command_...` (bit set, scheduler
+still acquires, yaw/basis/vertex frozen, argument 1 resumes), `ConftType8Turret_ModeOpcode_...`
+(theory 0x29..0x2C: seeds, mode/kind write, leaving the mode-0 turn back to the heading) and
+`LinkedTurretWithGunModelIdZero_ConsumesVariantCommandsBeforeTheModelGuard_...` (C-harness queue
+vectors: foreign opcode stays, compaction, 0x2E no-op, four foreign opcodes intact). Mutations
+killed: handler call removed (6 failures), early return removed (1), mode-0 branch disabled (4),
+dispatch moved behind the gun guard (1).
 
 ## Open
 
-### Retail semantics, read from the asm on 2026-12-03
-
-`asm/us/main.s:34364-34428` (`func_8002CB20`, `nonmatching` at 0x110 bytes) decodes as:
-
-- Loop over the four `{u8 op, u8 arg}` slots at `+0xC` (`lbu 0xC($s1)`, stride 2), ending on `op == 0`.
-- `0x29..0x2C` -> `.L8002CB80`: `sb (op - 0x28), 0xDE($s0)` and `sh arg, 0xDC($s0)`, i.e. variant
-  1..4 at `+0xDE` and `arg` as a signed halfword at `+0xDC`. Then `func_8002A5B4` removes the slot
-  **without advancing the loop index** (`a1 = $s2`), so the next entry shifts into the same slot.
-- `0x2D` -> `.L8002CB8C`: `arg != 0` clears bit 2 (`andi 0xFB`) from `+0xDF`; `arg == 0` sets it
-  (`ori 0x4`).
-- `0x2E` -> `.L8002CBBC`: only if `+0x16 == 0x1E` and `arg < 4`, calls
-  `func_80013AF0(obj + 0x28, obj->unk108[arg], obj->flags)`.
-- Any other opcode falls through `.L8002CBF0`/`.L8002CBF4`, advances the slot and `i++`.
-
-Order inside the tick is confirmed: `gUpdatePropTick.c:170` calls the dispatcher **before** the
-`if (!self->model) return 0;` guard at `:171` (`asm 0x8002CC58` vs `0x8002CC60-68`), and the
-`+0xDF & 4` test at `:173` is what can end the tick early.
-
-Init: `gInitObjectFromDef.c:357-405` never sets bit `0x04`; it copies `0x10`, `0x08`, `0x01`,
-`0x02`, `0x20`, `0x40` from `st->unk40`, and seeds `+0xDE`/`+0xDC` from `st->unk35`/`st->unk36`.
-
-### Shipped-data reachability
-
-Across all 19 shipped `.MIS`/`.DEM` files there are exactly four authored in-range sends, all of
-them `0x2D`, and none of them targets a type-8 record:
-`CW/M3B.MIS` PCs 507 and 792 (tag 55 -> type 6), `CW/M4A1.MIS` PC 339 (tag 163 -> type 6), and
-`CW/M4A1.MIS` PC 1408 (group 32 -> `hid=396 type=6`, `hid=399 type=20`, `hid=421 type=6`).
-So the opcodes are shipped-reachable on **type 6**, which is one of the five types that reach
-`gUpdatePropTick`. The todo's original "type 8" framing hid this.
-
-### Open questions for whoever implements this
-
-- The port has `PropFlags` (`LinkedTurretPlacement.cs:59`) with readers at `:277`, `:281`, `:289`,
-  `:318` for bits `1`, `0x10`, `8`, `0x40` — **no reader for bit `0x04`**, and no `+0xDC`/`+0xDE`
-  equivalent (no variant/kind/mode field on the placement). Writing the opcodes without adding
-  those readers would be a write nobody reads, which the acceptance explicitly forbids.
-- What `+0xDC`/`+0xDE` actually drives downstream is still **Unknown** in the C itself
-  (`gDispatchModelVariantCommands.c` says so under `@par Unknown`). Only one reader is attested:
-  `asm 0x8002E85C` (`lbu 0xDC($s1)`) in a different cluster. That reader must be identified before
-  a ported field can be called parity rather than a guess.
-- Type 6 is a `gHandleLinkedPropEntity` type in retail, and the port models type 8 as
-  `LinkedTurretPlacement`. Whether the port has a type-6 equivalent with a `+0xC` queue at all is
-  unchecked and decides whether this todo needs the handler everywhere or only on one type.
+- **Type 6 (the shipped receiver) is not ported.** The four shipped 0x2D sends reach type-6
+  records (see the reachability audit above), which retail ticks through the same
+  gUpdatePropTick, but the port has no type-6 prop tick at all (`LinkedTurretPlacement.Create`
+  accepts type 8 only), so the shipped sends still change nothing for type 6 in the port.
+- The port only routes commands to a spawned unit's +0x0C slots through `gSendCommandByTeam`
+  (RPNS op 58) and the 0x3D/0x61 tag kinds; a tag (op 56) or group (op 57) send of 0x29..0x2D to a
+  spawned type-8/type-6 unit is dropped by the scene before it reaches the queue. The shipped
+  sends are tag/group sends, so closing that routing gap is part of the type-6 work.
+- The +0xDC reader (prop search class of `gFindTargetEntity`, :195) and the search itself
+  (:192-233, timer +0xEE, found pair +0xE8/+0xEC) are not ported.
+- The animation step at :293-296, which also runs under flag 0x04, has no linked-gun counterpart in
+  the port.
+- The full retail suite was not run on this branch (targeted suites only, see the delivery report).

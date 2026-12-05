@@ -58,6 +58,23 @@ public sealed record LinkedTurretPlacement(Model BaseModel, Gte.Mat BasePose, Gt
     /// <summary>obj +0xDF, derived from tACT +0x40 exactly like gInitObjectFromDef.c:357-378.</summary>
     public int PropFlags { get; private set; }
     /// <summary>
+    /// obj +0xDC (gUpdatePropTick.c struct Obj +0xDC <c>type</c>, gDispatchModelVariantCommands.c
+    /// <c>unkDC</c>): the search class the +0xC opcodes 0x29..0x2C store (func_8002CB20, asm
+    /// 0x8002CB88 <c>sh arg, 0xDC($s0)</c>). Seeded from tACT +0x36 when the record steers
+    /// (gInitObjectFromDef.c:378). Its only reader, the class argument of the prop's own
+    /// gFindTargetEntity search (gUpdatePropTick.c:195), is not ported: the port's linked turret
+    /// acquires through the obj +0xA0 scheduler slot instead.
+    /// </summary>
+    public int Kind { get; private set; }
+    /// <summary>
+    /// obj +0xDE (<c>mode</c>): the mode byte the opcodes 0x29..0x2C store as opcode - 0x28, i.e.
+    /// 1..4 (asm 0x8002CB80 <c>sb (op - 0x28), 0xDE($s0)</c>). Seeded from tACT +0x35
+    /// (gInitObjectFromDef.c:377). Read by the steering half at gUpdatePropTick.c:188: a steering
+    /// prop without a fixed target (flag 1, no flag 0x10) whose mode is 0 turns by one rate-limited
+    /// step towards yaw + 0x800 every tick instead of running the target search.
+    /// </summary>
+    public int Mode { get; private set; }
+    /// <summary>
     /// obj +0xA0: the 0x28-byte attack scheduler slot the linked-prop spawn initializes from the
     /// tACT source descriptor at +0x24 (asm 0x8002CA44-0x8002CA4C) via func_80060668. Its +0x18/+0x1C
     /// words are obj +0xB8/+0xBC: acquisition (func_800600E8, asm 0x80060208/0x80060214) writes the
@@ -131,12 +148,16 @@ public sealed record LinkedTurretPlacement(Model BaseModel, Gte.Mat BasePose, Gt
         int tACT = record.U8(0x40);
         int propFlags = 0;
         int speed = 0;
+        int mode = 0, kind = 0;
         if ((tACT & 1) != 0) propFlags = 0x10;                                   // fixed target +0xB8
         if ((tACT & 2) != 0) propFlags |= 8;                                      // pitch aim
         if ((tACT & 4) != 0 || (tACT & 1) != 0)
         {
             speed = (unchecked((short)record.U16(0x3C)) * 16 / 218) >> 4;        // steering speed
             propFlags |= 1;
+            // gInitObjectFromDef.c:377-378 seeds the mode byte and the search class from tACT.
+            mode = record.U8(0x35);
+            kind = record.U16(0x36);
         }
         if ((tACT & 8) != 0)
         {
@@ -169,6 +190,8 @@ public sealed record LinkedTurretPlacement(Model BaseModel, Gte.Mat BasePose, Gt
             Pitch = 0,
             Speed = speed,
             PropFlags = propFlags,
+            Mode = mode,
+            Kind = kind,
         };
         placement.ReferenceVertex = Gte.TransformWorld(Gte.Load(turretPose), frameX, frameY, frameZ);
 
@@ -240,15 +263,17 @@ public sealed record LinkedTurretPlacement(Model BaseModel, Gte.Mat BasePose, Gt
     /// basis, while the same record with its gun steers every frame). The seeded test is guard
     /// coverage only: no test shows a gunless turret acquiring a target through the scene.
     ///
-    /// Still unported: the +0xC command queue opcodes 0x29..0x2D of func_8002CB20
-    /// (gDispatchModelVariantCommands.c:72-85) - kind/mode at +0xDC/+0xDE (ops 0x29..0x2C) and
-    /// the flag bit 0x04 at +0xDF (op 0x2D) - plus the 0x2E model swap, which applies only when
-    /// unk16 == 0x1E and so never to a type-8 gun. The port has no gDispatchModelVariantCommands
-    /// path at all: the only +0xC queue consumer is EnemyAttackScheduler.ApplyCommands
-    /// (8005FFB8.c), which handles opcodes 0x1E..0x26. Bit 0x04 does not end the tick: retail
-    /// runs the shared queue at gUpdatePropTick.c:170 before the model guard at :171, and the
-    /// flag only jumps from :173 past the steering block - the scheduler step at :172 and the
-    /// final animation step still run.
+    /// Ported (todo 77): the +0xC command queue opcodes 0x29..0x2D of func_8002CB20
+    /// (gDispatchModelVariantCommands.c:72-85) - kind/mode at +0xDC/+0xDE (ops 0x29..0x2C,
+    /// <see cref="Kind"/>/<see cref="Mode"/>) and the flag bit 0x04 at +0xDF (op 0x2D) - are
+    /// consumed by <see cref="DispatchModelVariantCommands"/> before the model guard, exactly
+    /// like retail (gUpdatePropTick.c:170-171); the only other port consumer of the queue is
+    /// EnemyAttackScheduler.ApplyCommands (8005FFB8.c), which handles opcodes 0x1E..0x26 from
+    /// inside the scheduler step. Bit 0x04 does not end the tick: it is tested after the
+    /// scheduler step at :172 and only jumps from :173 past the spin and steering blocks.
+    /// Still unported: the 0x2E model swap, which applies only when unk16 == 0x1E and so never
+    /// to a type-8 gun (the opcode is consumed without effect), and the animation step at
+    /// gUpdatePropTick.c:293-296, which also runs under flag 0x04.
     ///
     /// Shipped-data reachability of 0x29..0x2D for a type-8 gun: none found. The search decoded
     /// (RPNS ops 56/57/58 per func_80069D68.c:379-391, not a byte grep) every script entry of the
@@ -268,12 +293,16 @@ public sealed record LinkedTurretPlacement(Model BaseModel, Gte.Mat BasePose, Gt
     /// 163 or group 32. The retry path (func_8004D9EC queue, gStepPendingMessages.c func_8004DB74)
     /// re-sends to the same entity pointer and never re-targets, and the C producers of the +0xC slots are only the
     /// three script sends plus that retry (asm: func_8004DA84 is called from func_80069D68,
-    /// func_8004DC64, func_8004DD68, func_8004DDF4 and func_8004DB74 only). So the handler gap is
-    /// not reached by a shipped type-8 gun; an edited mission can still reach it, and the same
-    /// dispatcher is live for type 6, so the gap is real; #77 stays open.
+    /// func_8004DC64, func_8004DD68, func_8004DDF4 and func_8004DB74 only). So the shipped sends
+    /// reach type 6, which retail ticks through the same gUpdatePropTick (gGetEntityHandlerForType.c:64-68)
+    /// but the port has no prop tick for (LinkedTurretPlacement.Create accepts type 8 only); an edited
+    /// mission can reach the handler on a type-8 gun. #77 stays open for type 6.
     /// </summary>
     internal void Tick(int dt)
     {
+        // :173 (asm 0x8002CC9C): flag 0x04 skips the spin and steering blocks; the caller
+        // already ran the scheduler step (:172) and retail still runs the animation step.
+        if ((PropFlags & 4) != 0) return;
         if ((PropFlags & 1) == 0) return;                                        // idle prop (:193)
 
         int desiredYaw, desiredPitch;
@@ -307,6 +336,14 @@ public sealed record LinkedTurretPlacement(Model BaseModel, Gte.Mat BasePose, Gt
                 desiredPitch = 0;                                                // :205-208
             }
         }
+        else if ((PropFlags & 0x10) == 0 && Mode == 0)
+        {
+            // :188-191: a steering prop without a fixed target and mode 0 aims at yaw + 0x800
+            // instead of running the 1500-tick target search (:192-200, unported); as the aim is
+            // relative to the live yaw, the prop keeps turning by dt * speed every tick.
+            desiredYaw = (Yaw + 0x800) & 0xFFF;
+            desiredPitch = 0;
+        }
         else
         {
             // fallback (:232-233): absent or stale target aims at the authored heading.
@@ -334,6 +371,46 @@ public sealed record LinkedTurretPlacement(Model BaseModel, Gte.Mat BasePose, Gt
             ScriptRender.Rotation(Yaw, Pitch, 0).W.CopyTo(TurretPose.W, 0);
             // gGteTransformVerticesWide of the frame vertex into +0x5C (:283-285).
             ReferenceVertex = Gte.TransformWorld(Gte.Load(TurretPose), _frameX, _frameY, _frameZ);
+        }
+    }
+
+    /// <summary>
+    /// func_8002CB20 gDispatchModelVariantCommands (gDispatchModelVariantCommands.c:61-88, asm
+    /// 0x8002CB20-0x8002CC0C) on the owner's four +0xC slots: op 0 ends the walk; 0x29..0x2C store
+    /// mode = op - 0x28 at +0xDE and the zero-extended argument as the +0xDC halfword; 0x2D sets
+    /// flag 0x04 at +0xDF for argument 0 and clears it otherwise; 0x2E rebinds the model only for
+    /// unk16 == 0x1E, which a type-8 gun never is, so it is consumed without effect here. Every
+    /// consumed slot is removed through func_8002A5B4 without advancing the index, so the slot
+    /// shifted into its place is examined next; an unknown opcode stays queued and advances.
+    /// </summary>
+    internal void DispatchModelVariantCommands(EntityCommandQueue commands)
+    {
+        for (int i = 0; i < EntityCommandQueue.SlotCount;)
+        {
+            var (op, arg) = commands[i];
+            if (op == 0) break;                                               // asm 0x8002CB48
+            switch (op)
+            {
+                case 0x29:
+                case 0x2A:
+                case 0x2B:
+                case 0x2C:
+                    Mode = op - 0x28;                                         // asm 0x8002CB80
+                    Kind = arg;                                               // asm 0x8002CB88 (lbu -> sh)
+                    break;
+                case 0x2D:
+                    if (arg != 0) PropFlags &= ~4;                            // asm 0x8002CB9C
+                    else PropFlags |= 4;                                      // asm 0x8002CBB0
+                    break;
+                case 0x2E:
+                    // asm 0x8002CBC4: unk16 (+0x16, the entity type) must be 0x1E; this
+                    // placement only exists for type 8, so no model rebind can follow.
+                    break;
+                default:
+                    i++;                                                     // asm 0x8002CBF0-F4
+                    continue;
+            }
+            commands.RemoveAt(i);                                             // func_8002A5B4
         }
     }
 
