@@ -1047,8 +1047,10 @@ public sealed partial class LevelScene
     /// (<c>index = (index + 1) &amp; 7</c>, <c>count -= 1</c>, <c>:127-128</c>) and latches
     /// <c>Flags = 0x40</c> with a deadline of <c>0xBB8</c> ticks for the stream it starts
     /// (<c>:121-123</c>). A later event therefore meets a busy ring and is queued at head - 1 by
-    /// <c>gQueueScriptEvent</c> (<c>:72-78</c>) instead of being applied directly (<c>:63</c>). The
-    /// same-stream shortcut (<c>gOutStreamId</c>) and the audio start itself are not ported.
+    /// <c>gQueueScriptEvent</c> (<c>:72-78</c>) instead of being applied directly (<c>:63</c>): while
+    /// the <c>0x40</c> bit is set it only latches (<c>:66-67</c>); on any other non-empty ring it runs
+    /// the guarded portrait stop (<c>func_80029DD8</c>), whose guard this start clears again (<c>:121</c>).
+    /// The same-stream shortcut (<c>gOutStreamId</c>) and the audio start itself are not ported.
     /// </summary>
     /// <remarks>
     /// <c>0xBB8</c> is retail's load-timeout fallback, not how a stream normally ends: it stands in
@@ -1084,6 +1086,9 @@ public sealed partial class LevelScene
         ring.Latch = 0;
         ring.StreamDeadline = unchecked(frameTick + 0xBB8);
         OnScriptEvent?.Invoke(value);
+        // Tail of func_80029C34 (:121): starting the request re-arms the guarded portrait stop, so the
+        // next non-loading preemption in gQueueScriptEvent can release the voice again.
+        ring.RegisterGuard = 0;
     }
 
     /// <summary>
