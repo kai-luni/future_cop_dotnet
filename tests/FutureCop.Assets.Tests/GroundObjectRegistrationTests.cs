@@ -1,0 +1,200 @@
+using FutureCop.Assets;
+using FutureCop.Game;
+using FutureCop.Game.Mech;
+using FutureCop.View;
+using Xunit;
+
+namespace FutureCop.Assets.Tests;
+
+/// <summary>
+/// The non-elevator registration sites of <c>gRegisterGroundObject</c> (<c>func_8006314C</c>) and
+/// their coupling to the active-set cull, todo 123. No shipped mission opens any of these gates
+/// (see the Evidence of <c>docs/todo/123-ground-object-query-scope.md</c>), so every record here
+/// is synthetic and is fed through the production loader of its path.
+/// </summary>
+public sealed class GroundObjectRegistrationTests
+{
+    private const int PathId = 1;
+
+    /// <summary>
+    /// A real 3DBB model (parsed through <see cref="MisFile"/> so the part count and stride are
+    /// populated): frame 0 carries radius word 1 (256 world units), box 1 is a 256-unit square
+    /// centred on the frame origin with its top 1024 units up.
+    /// </summary>
+    private static Model PlatformModel()
+    {
+        using var bytes = new MemoryStream();
+        using var writer = new BinaryWriter(bytes);
+        writer.Write(ChunkReader.TagValue("Cobj"));
+        writer.Write(new byte[52]);
+        writer.Write(ChunkReader.TagValue("4DGI"));
+        writer.Write(16);
+        writer.Write(0);
+        writer.Write(0x08000000 | 1);
+        writer.Write(ChunkReader.TagValue("3DBB"));
+        writer.Write(16 + 2 * 16);
+        writer.Write(2);
+        writer.Write(-1);
+        foreach (short value in new short[] { 0, 0x10, 0, 0, 0x20, 0, 1, 0 })
+            writer.Write(value);
+        foreach (short value in new short[] { 0, 0x40, 0, 0x10, 0x40, 0x10, 0, 0 })
+            writer.Write(value);
+
+        string path = Path.GetTempFileName();
+        try
+        {
+            File.WriteAllBytes(path, bytes.ToArray());
+            return Assert.Single(new MisFile(path).Models);
+        }
+        finally
+        {
+            File.Delete(path);
+        }
+    }
+
+    /// <summary>
+    /// The spawner's rail-mover path (<c>gHandleType5Entity</c> message 2 ->
+    /// <c>gInitRailMoverEntity</c>) over a two-node network, with the registry attached so the
+    /// registration has somewhere to land.
+    /// </summary>
+    private static (CsacUnitSpawner Spawner, MapObjectRegistry Registry, EntityWorld World)
+        RailSpawner(Model model)
+    {
+        var registry = new MapObjectRegistry();
+        registry.InitMissionSpawnState();
+        registry.LiveObjects.Allocate();
+        var world = new EntityWorld();
+        var spawner = new CsacUnitSpawner(registry, world: world)
+        {
+            ResolveModel = id => id == model.Id ? model : null,
+            QuerySurfaceHeight = (_, _, _) => 0x1000,
+        };
+        spawner.PathNetworks[PathId] = new PathNetwork(PathId, new[]
+        {
+            new PathNode { X = 1, Y = 16, Z = 1, Neighbor0 = 1 },
+            new PathNode { X = 2, Y = 16, Z = 1 },
+        });
+        return (spawner, registry, world);
+    }
+
+    /// <summary>
+    /// Spawns one synthetic type-5 Csac record with entity flags <paramref name="flags"/> through
+    /// <c>TrySpawn</c> (<c>gTrySpawnRegisteredUnit</c>), which runs the message-2 arms.
+    /// </summary>
+    private static SpawnedCsacUnit SpawnRail(CsacUnitSpawner spawner, Model model, uint flags)
+    {
+        var source = new byte[0x54];
+        source[0x34] = 0x40;
+        source[0x38] = 0x10;
+        // Node (1, 16, 1) is cell (1, 1): FindCell compares x >> 8 / z >> 8, so the record sits on it.
+        var record = new EntityRecord(77, BuildOrderSpawner.TankEntityType, 0x100, 0x10000, 0x100,
+            flags, 0x100, 1, EntityContainer.Csac, 0, 0, source, new int[3],
+            new[] { new ResourceReference("Cobj", model.Id), new ResourceReference("Cnet", PathId) });
+        var slot = Assert.IsType<CsacSpawnerSlot>(spawner.Register(record,
+            new CsacSpawnerParameters(-10, 4, 1, 4)));
+        return Assert.IsType<SpawnedCsacUnit>(spawner.TrySpawn(slot, 1));
+    }
+
+    /// <summary>
+    /// gInitRailMoverEntity.c:124-126 registers a type-5 mover whose entity flags carry 0x4000 as a
+    /// ground object. Retail data does not exercise this path: none of the 51 shipped type-5 records
+    /// carries 0x4000, so the record here is synthetic and goes through the real spawner.
+    /// </summary>
+    [Fact]
+    public void RailMoverWithFlag4000_RegistersItselfAsAGroundObject()
+    {
+        var model = PlatformModel();
+        var (spawner, registry, world) = RailSpawner(model);
+        var unit = SpawnRail(spawner, model, 0x4000);
+        world.Spawn(unit);
+        world.CullActive(unit.X, unit.Z);
+
+        var hit = Assert.IsType<GroundObjectHit>(registry.ProbeGroundObjects(new Vec3(unit.X, unit.Y, unit.Z)));
+        Assert.Same(unit, hit.Surface);
+        Assert.Equal(0, hit.Id);
+        // Box 1 top = (0x40 + 0x40) << 4 = 2048 above the origin, rounded to 0x100 (8006320C.c:78).
+        Assert.Equal((unit.Y + 2048 + 0x80) & -0x100, hit.Height);
+    }
+
+    /// <summary>
+    /// The 0x4000 gate of gInitRailMoverEntity.c:124: a mover without the bit spawns but does not
+    /// register, which is the state of every shipped type-5 record.
+    /// </summary>
+    [Fact]
+    public void RailMoverWithoutFlag4000_DoesNotRegister()
+    {
+        var model = PlatformModel();
+        var (spawner, registry, world) = RailSpawner(model);
+        var unit = SpawnRail(spawner, model, 0);
+        world.Spawn(unit);
+        world.CullActive(unit.X, unit.Z);
+
+        Assert.Null(registry.ProbeGroundObjects(new Vec3(unit.X, unit.Y, unit.Z)));
+    }
+
+    /// <summary>
+    /// gInitObjectFromDef.c:399-401 registers a linked prop whose state byte st->unk40 (tACT +0x40)
+    /// carries 0x10. Retail data does not exercise this path: all 64 shipped kinds-6/8/30/33/36
+    /// records carry unk40 without 0x10. The shipped CONFT type-8 record 18 is re-authored with
+    /// that bit and spawned through the scene spawner, which runs LinkedTurretPlacement.Create.
+    /// </summary>
+    [ConftTheory]
+    [InlineData(0x07, false)]
+    [InlineData(0x17, true)]
+    public void ConftType8Turret_Unk40Bit10_RegistersAsAGroundObject(byte unk40, bool registers)
+    {
+        var scene = new LevelScene(LevelSceneRetirementTests.FindMission()!) { EnableCsacSpawner = true };
+        scene.EnableMechMovement();
+        scene.EnableObjectives();
+        var spawner = scene.CsacSpawner!;
+        Assert.True(spawner.ApplyCommandById(18, CsacUnitSpawner.CommandQueueBurst, 1));
+        scene.AdvanceSoloFrame(RetailClock.LocomotionTicks, 1, 0, AnalogPad.Digital);
+        var shipped = Assert.Single(spawner.SpawnedUnits, u => u.RecordId == 18).SourceSlot.Record;
+        Assert.Equal(0x07, shipped.U8(0x40));
+
+        byte[] src = (byte[])shipped.Source.Clone();
+        src[0x40] = unk40;
+        var unit = Assert.IsType<SpawnedCsacUnit>(spawner.TrySpawn(spawner.Register(shipped with { Id = 0x1F23, Source = src })!, 1));
+        Assert.Equal(registers ? 0x39 : 0x19, unit.LinkedTurret!.PropFlags);
+
+        scene.ObjectRegistry.CullActiveElevators(unit.X, unit.Z);
+        scene.Entities!.CullActive(unit.X, unit.Z);
+        // Model 20's single box spans (193 - 156) << 4 = 592 .. (193 + 156) << 4 = 5584 in local y,
+        // so the probe must sit above the box floor; the bare origin is below it and misses.
+        int boxTop = ((unit.LinkedTurret!.GunModel!.FrameBounds[0][1] + unit.LinkedTurret.GunModel.FrameBounds[0][4]) << 4);
+        var probe = new Vec3(unit.X, unit.Y + boxTop - 0x100, unit.Z);
+        if (registers)
+            Assert.Same(unit, Assert.IsType<GroundObjectHit>(scene.ObjectRegistry.ProbeGroundObjects(probe)).Surface);
+        else
+            Assert.Null(scene.ObjectRegistry.ProbeGroundObjects(probe));
+    }
+
+    /// <summary>
+    /// The cull coupling of 8006320C.c:56: the registered entry reads obj->flags live, so it is a
+    /// miss while the active-set cull has not raised 0x20000000 and a hit once
+    /// gCullActiveEntitiesSolo (EntityWorld.CullActive) has written it. Nothing in the test writes
+    /// the flag word between the two probes.
+    /// </summary>
+    [Fact]
+    public void RegisteredRailMover_MissesUntilTheActiveCullRaisesTheProbeBit()
+    {
+        var model = PlatformModel();
+        var (spawner, registry, world) = RailSpawner(model);
+        var unit = SpawnRail(spawner, model, 0x4000);
+        world.Spawn(unit);
+        var probe = new Vec3(unit.X, unit.Y, unit.Z);
+        Assert.Equal(0x4000u, unit.Flags & 0x4000u);
+        Assert.Equal(0u, unit.Flags & 0x20000000u);
+        Assert.Null(registry.ProbeGroundObjects(probe));
+
+        // Far from the unit: the cull clears the bit, and the entry stays a miss.
+        world.CullActive(unit.X + EntityWorld.ActiveRange * 4, unit.Z);
+        Assert.Equal(0u, unit.Flags & 0x20000000u);
+        Assert.Null(registry.ProbeGroundObjects(probe));
+
+        // In range: the same pass writes 0x20000000 and the entry turns into a hit.
+        world.CullActive(unit.X, unit.Z);
+        Assert.Equal(0x20000000u, unit.Flags & 0x20000000u);
+        Assert.Same(unit, Assert.IsType<GroundObjectHit>(registry.ProbeGroundObjects(probe)).Surface);
+    }
+}

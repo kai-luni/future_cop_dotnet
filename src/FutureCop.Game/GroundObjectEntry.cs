@@ -10,13 +10,16 @@ namespace FutureCop.Game;
 public sealed class GroundObjectEntry
 {
     private readonly Func<Vec3, GroundObjectHit?>? _customProbe;
+    private readonly Func<GroundObjectPose>? _livePose;
 
-    private GroundObjectEntry(IGroundSurface surface, Model? model, byte id, Func<Vec3, GroundObjectHit?>? customProbe)
+    private GroundObjectEntry(IGroundSurface surface, Model? model, byte id, Func<Vec3, GroundObjectHit?>? customProbe,
+        Func<GroundObjectPose>? livePose = null)
     {
         Surface = surface ?? throw new ArgumentNullException(nameof(surface));
         Model = model;
         Id = id;
         _customProbe = customProbe;
+        _livePose = livePose;
     }
 
     /// <summary>Creates a general ground-object entry backed by a <see cref="Model"/>'s 3DBB box table.</summary>
@@ -28,6 +31,18 @@ public sealed class GroundObjectEntry
     /// <summary>Wraps a type-10 <see cref="Elevator"/> while preserving its existing probe numbers.</summary>
     internal static GroundObjectEntry ForElevator(Elevator lift) =>
         new(lift, null, lift.GroundKind, lift.Probe);
+
+    /// <summary>
+    /// Creates the entry of a live entity that registered itself from its message-2 arm (the
+    /// type-5 rail mover and the <c>unk40 &amp; 0x10</c> linked prop). The C stores only the object
+    /// key (<c>8006314C.c:36-48</c>) and dereferences it at probe time (<c>8006320C.c:56-58</c>:
+    /// <c>obj-&gt;flags</c>, <c>obj-&gt;matrix</c>, <c>matrix + 0x30</c>), so this entry refreshes those
+    /// fields from <paramref name="pose"/> on every probe. <see cref="LiveEntity.Flags"/> is
+    /// therefore read live, and the active-set cull (<c>EntityWorld.CullActive</c>) is the only
+    /// writer of the <c>0x20000000</c> bit the gate tests.
+    /// </summary>
+    internal static GroundObjectEntry ForEntity(IGroundSurface surface, Model? model, byte id,
+        Func<GroundObjectPose> pose) => new(surface, model, id, null, pose);
 
     /// <summary>The registered ground surface (<c>Entry.obj</c>).</summary>
     public IGroundSurface Surface { get; }
@@ -53,6 +68,20 @@ public sealed class GroundObjectEntry
     internal GroundObjectHit? Probe(Vec3 position)
     {
         if (_customProbe is not null) return _customProbe(position);
+
+        // Live entry: copy the object fields the C dereferences through Entry.obj on this call.
+        if (_livePose is { } live)
+        {
+            var pose = live();
+            Flags = pose.Flags;
+            Array.Copy(pose.Basis, Matrix, 9);
+            Matrix[9] = pose.X;
+            Matrix[10] = pose.Y;
+            Matrix[11] = pose.Z;
+            RadiusCenter = pose.Center;
+            Radius = pose.Radius;
+            BoxIndex = 0;
+        }
 
         // 8006320C.c:56: require object flag 0x20000000.
         if ((Flags & 0x20000000u) == 0) return null;
@@ -128,3 +157,13 @@ public sealed class GroundObjectEntry
         return unchecked(sum - (min >> 1));
     }
 }
+
+/// <summary>
+/// The object fields <c>func_8006320C</c> dereferences through <c>Entry.obj</c> on every probe
+/// (<c>8006320C.c:56-58</c>) for an entity that registered itself: the +0x24 flag word, the 3x3
+/// basis of the matrix at +0x2C with the world origin at +0x50, the transformed frame vertex at
+/// +0x5C (the coarse radius centre, <c>matrix + 0x30</c>) and the instance radius
+/// <c>func_80013AF0</c> binds from frame word 6 (<c>&lt;&lt; 4</c>, Q4).
+/// </summary>
+public readonly record struct GroundObjectPose(
+    uint Flags, int[] Basis, int X, int Y, int Z, Vec3 Center, short Radius);
