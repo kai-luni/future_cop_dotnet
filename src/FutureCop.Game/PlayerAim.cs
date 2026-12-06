@@ -40,6 +40,15 @@ public sealed class PlayerAim
         if (automatic) _excluded = null;
     }
 
+    /// <summary>
+    /// gDispatchQueuedPlayerCommands (800585B8, gDispatchQueuedPlayerCommands.c:83-85), case
+    /// 0x5F: the queued reset command zeroes only the control block's current target pointer
+    /// (+0x6C, the handle <see cref="Target"/> ports, written by gAcquirePlayerLockOnTarget.c:62).
+    /// Retail leaves the exclusion pointer (+0x70) and unk68 alone, so the port clears only
+    /// <see cref="Target"/> and keeps <c>_targetId</c> and <c>_excluded</c>.
+    /// </summary>
+    public void ClearTarget() => Target = null;
+
     /// <summary>gSlewEntityAim.c:120-191; the slew is per call, not scaled by elapsed ticks.</summary>
     public void Slew(int yaw, (int X, int Y, int Z) anchor, (int X, int Y, int Z)? target)
     {
