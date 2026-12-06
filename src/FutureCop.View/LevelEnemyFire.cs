@@ -104,10 +104,23 @@ public sealed class LevelEnemyFire
     /// to <see cref="SpawnCreationSound.Emit"/> over its mixer and players.
     /// </summary>
     public Action<int, byte, int, int, int>? OnSpawnCreated { get; set; }
+
+    /// <summary>
+    /// The D_800A7040 creation decisions (gSpawnTypeAtOwner / gSpawnObjectFromTable) every drained
+    /// spawn goes through: the deferral, the player-distance gate and the child chain. Defaults to
+    /// the mission's own table; the scene shares one instance with the player's weapons.
+    /// </summary>
+    public SpawnTableFactory SpawnFactory { get; set; }
+
+    /// <summary>
+    /// gGetViewGroundAnchor(i) for i &lt; gPlayerCount (the (x, z) pairs of D_800A3190) for the
+    /// distance gate of gSpawnObjectFromTable.c:299-313. Null uses the player position last handed
+    /// to <see cref="Sync"/>.
+    /// </summary>
+    public Func<IReadOnlyList<(int X, int Z)>>? ViewGroundAnchors { get; set; }
+    private (int X, int Z) _syncedPlayer;
     private readonly Dictionary<byte, SpawnTableEntry> _spawnRow0 = new();
-    // soundId11 per (bank, column): definition +0x16 of the D_800A7040 record installed last
-    // (gInstallSpawnRecord replaces the slot, so file order's last record wins as in _spawnRow0).
-    private readonly Dictionary<(int Row, byte Column), byte> _spawnSoundIds = new();
+    private readonly List<SpawnedTableObject> _created = new();
     private readonly List<UnitBinding> _units = new();
     private readonly List<Shot> _shots = new();
     private readonly List<MuzzleEffect> _muzzleEffects = new();
@@ -127,9 +140,7 @@ public sealed class LevelEnemyFire
         // effect columns resolve against the mission's standalone tACT spawn-record stream.
         foreach (var entry in EnemySpawnTable.ScanBank(mission, 0))
             _spawnRow0[entry.Column] = entry;
-        for (int row = 0; row < 2; row++)
-            foreach (var record in EnemySpawnTable.ScanBankRecords(mission, row))
-                _spawnSoundIds[(row, record.Column)] = SpawnCreationSound.SoundIdOf(record.Payload);
+        SpawnFactory = SpawnTableFactory.FromMission(mission);
         World = new EnemyWorld(0, 64)
         {
             // D_800A2300 is one table per mission: the scene hands its instance over when it has one,
@@ -230,6 +241,7 @@ public sealed class LevelEnemyFire
     public void Sync(IReadOnlyList<SpawnedCsacUnit> units, int playerX, int playerY, int playerZ, int playerTeam)
     {
         ArgumentNullException.ThrowIfNull(units);
+        _syncedPlayer = (playerX, playerZ);
         // gRetireEntity (func_8004D958.c:59) clears obj +0x08 when an entity retires. The spawned
         // unit's attack-table view carries that same word, so a retired unit must leave the
         // candidate scan (8004E80C.c:115, `o->unk08 <= 0`) and fail the cached slot pair
@@ -405,9 +417,17 @@ public sealed class LevelEnemyFire
         }
         if (environment.TypeAtOwnerSpawns.Count > 0)
         {
+            var anchors = ViewGroundAnchors?.Invoke() ?? new[] { _syncedPlayer };
             foreach (var spawn in environment.TypeAtOwnerSpawns)
             {
                 if (spawn.Position is not { Length: >= 3 }) continue;
+                // gSpawnTypeAtOwner.c:81-94 and gSpawnObjectFromTable: an empty cell, a deferred cell,
+                // the player-distance gate or a kind without constructor create no object, so neither
+                // the effect nor its creation sound exists.
+                _created.Clear();
+                var position = (spawn.Position[0], spawn.Position[1], spawn.Position[2]);
+                if (!SpawnTableFactory.IsCreated(SpawnFactory.SpawnTypeAtOwner((byte)spawn.Column, spawn.Row,
+                        position, anchors, _created, spawn.OwnedByEntity ? position : null))) continue;
                 _spawnRow0.TryGetValue((byte)spawn.Column, out var record);
                 _muzzleEffects.Add(new MuzzleEffect
                 {
@@ -423,10 +443,12 @@ public sealed class LevelEnemyFire
                 // (gFireEntityWeapon.c:439 objBuf[0x59] = 4, :446 objBuf[0x49] = 5), so the sound
                 // takes the object's matrix translation, which gCreateModelNode copied from that
                 // position; the player's spawns pass the player entity as owner, whose holder
-                // target is entity + 0x28 and whose +0x50 x/z is the recorded unit position.
-                _spawnSoundIds.TryGetValue((spawn.Row, (byte)spawn.Column), out byte soundId);
-                OnSpawnCreated?.Invoke(spawn.Column, soundId,
-                    spawn.Position[0], spawn.Position[1], spawn.Position[2]);
+                // target is entity + 0x28 and whose +0x50 x/z is the recorded unit position. The child
+                // chain (gSpawnObjectFromTable.c:486-502) keeps the same parent, so its objects play
+                // at the same anchor, each after its parent.
+                foreach (var created in _created)
+                    OnSpawnCreated?.Invoke(created.Type, created.SoundId,
+                        spawn.Position[0], spawn.Position[1], spawn.Position[2]);
             }
             environment.TypeAtOwnerSpawns.Clear();
         }

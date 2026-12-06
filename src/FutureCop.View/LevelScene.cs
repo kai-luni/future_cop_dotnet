@@ -141,12 +141,35 @@ public sealed partial class LevelScene
                     // with an army world present its own OnPlaySound (LevelSceneArmy) is the one used.
                     OnPlaySound = PlayWorldSound,
                     OnSpawnCreated = PlaySpawnCreationSound,
+                    SpawnFactory = SpawnFactory,
+                    ViewGroundAnchors = ViewGroundAnchors,
                 };
             return _enemyFire;
         }
     }
 
     private bool _enemyFireEnabled;
+
+    private SpawnTableFactory? _spawnFactory;
+
+    /// <summary>
+    /// The mission's one D_800A7040 table with its D_800A6578 flag grid, shared by the enemy fire
+    /// drain and the player's weapons so the runtime flag writes of the attach paths are seen by both.
+    /// </summary>
+    private SpawnTableFactory SpawnFactory => _spawnFactory ??= SpawnTableFactory.FromMission(_file.Bytes);
+
+    /// <summary>
+    /// gGetViewGroundAnchor(i) for i &lt; gPlayerCount (D_800A3190, the views' ground anchors that
+    /// gUpdateCameraAnchor writes). The port's views follow their player, the same stand-in the cell
+    /// window origin uses, so each anchor is that player's x/z.
+    /// </summary>
+    private IReadOnlyList<(int X, int Z)> ViewGroundAnchors()
+    {
+        var first = _walker is { } walker ? (walker.X, walker.Z) : (MechWorld.X, MechWorld.Z);
+        return _secondPlayer is { } second && (_walkerWorld?.Players ?? 1) >= 2
+            ? new[] { first, (second.X, second.Z) }
+            : new[] { first };
+    }
 
     /// <summary>Enables the enemy-to-player fire path; the scene then steps the units' attack slots.</summary>
     public void EnableEnemyFire()
@@ -205,9 +228,33 @@ public sealed partial class LevelScene
     }
 
     /// <summary>
+    /// The positional channel calls of the type-25 movers and their end sound, bound to the level
+    /// mixer with the active view as listener: the cull's loop start
+    /// (<c>gCullActiveEntitiesSolo.c:150-160</c>, gAllocPositionalSoundChannel /
+    /// gSetSoundChannelPosition), the stop of gStepMoverObject.c:219-221 and of the cull
+    /// (gStopSoundChannelByIndex), and the end sound of gStepMoverObject.c:222 (func_80047284).
+    /// Without a mixer no channel is allocated, so no 0x400000 latch is set either.
+    /// </summary>
+    private void BindMoverSounds()
+    {
+        ObjectRegistry.AllocPositionalSoundChannel = (sound, id, x, z) =>
+        {
+            if (SfxMixer is not { } mixer) return -1;
+            var (lx, lz, langle) = SoundListener?.Invoke() ?? DefaultSoundListener();
+            return mixer.AllocPositionalChannel(unchecked((byte)sound), id, x, z, lx, lz, langle);
+        };
+        ObjectRegistry.SetSoundChannelPosition = (_, x, z, channel) =>
+        {
+            if (SfxMixer is not { } mixer) return;
+            var (lx, lz, langle) = SoundListener?.Invoke() ?? DefaultSoundListener();
+            mixer.SetPositionalChannelPosition(channel, x, z, lx, lz, langle);
+        };
+        ObjectRegistry.StopSoundChannel = (_, channel) => SfxMixer?.StopPositionalChannel(channel);
+        ObjectRegistry.PlayPositionalSound = PlayWorldSound;
+    }
+
+    /// <summary>
     /// 80041880.c:255: every placed type-10 lift plays its stop sound through the level mixer.
-    /// (Type-25 movers are never placed by <c>CreateMissionObject</c>, so the gStepMoverObject.c:222
-    /// end sound has no port producer to wire.)
     /// </summary>
     private void BindElevatorSounds()
     {
@@ -275,6 +322,9 @@ public sealed partial class LevelScene
                 _weapons = new LevelWeapons(_file, _playerWeaponInput)
                 {
                     Random = () => unchecked((uint)_weaponRandom.Next()),
+                    SpawnFactory = SpawnFactory,
+                    ViewGroundAnchors = ViewGroundAnchors,
+                    OnSpawnCreated = PlaySpawnCreationSound,
                 };
             return _weapons;
         }
@@ -493,6 +543,7 @@ public sealed partial class LevelScene
         ObjectRegistry.PlacementHeight = (x, z, rank) => LevelGround.PlacementHeight(Map, x, z, rank) ?? 0;
         ObjectRegistry.ResolveModel = id => _modelsById.TryGetValue(id, out var m) ? m : null;
         ObjectRegistry.ReadElevatorRider = ReadPlayerElevatorRider;
+        BindMoverSounds();
         ObjectRegistry.LoadFromMission(_file.Bytes);
         ObjectRegistry.LiveObjects.Allocate();
 
@@ -612,6 +663,15 @@ public sealed partial class LevelScene
                         if (lift.Record.Id == tag)
                             lift.TryQueueCommand((byte)op, (byte)arg);
                     }
+                }
+                // gSendCommandByTag (8004DC64.c:46-62): every kind except the 0x7C/0x7E/0x69 bypasses
+                // reaches the type-25 mover carrying that record id (gSendEntityCommand); its step
+                // consumes 0x50 (gProcessMoverCommands.c:47-50) and leaves the others queued.
+                if (op is not (0x7C or 0x7E or 0x69))
+                {
+                    foreach (var mover in ObjectRegistry.Movers)
+                        if (mover.Record.Id == tag)
+                            mover.TryQueueCommand((byte)op, (byte)arg);
                 }
                 // gSendCommandByTag (8004DC64.c:46-62) delivers every kind except the 0x7C/0x7E/0x69
                 // bypasses to the entity carrying that record id. The type-35 marker keeps its
@@ -1955,7 +2015,7 @@ public sealed partial class LevelScene
     {
         EnemyWorld? spawns = _armyWorld ?? _enemyFire?.World;
         spawns?.TypeAtOwnerSpawns.Add(new TypeAtOwnerSpawn(column, SpawnColumnKind(1, column),
-            0, new[] { unit.WorldX, unit.WorldY, unit.WorldZ }, 0) { Row = 1 });
+            0, new[] { unit.WorldX, unit.WorldY, unit.WorldZ }, 0) { Row = 1, OwnedByEntity = true });
     }
 
     /// <summary>gSpawnTypeAtOwner column 3 of gRetirePlayerUnit.c:98, on the player entity itself.</summary>
@@ -2039,9 +2099,9 @@ public sealed partial class LevelScene
         EnemyWorld? spawns = _armyWorld ?? _enemyFire?.World;
         if (spawns is null) return;
         spawns.TypeAtOwnerSpawns.Add(new TypeAtOwnerSpawn(RetireDebrisColumnOwner,
-            SpawnColumnKind(1, RetireDebrisColumnOwner), 0, new[] { x, y, z }, 0) { Row = 1 });
+            SpawnColumnKind(1, RetireDebrisColumnOwner), 0, new[] { x, y, z }, 0) { Row = 1, OwnedByEntity = true });
         spawns.TypeAtOwnerSpawns.Add(new TypeAtOwnerSpawn(RetireDebrisColumnChild,
-            SpawnColumnKind(1, RetireDebrisColumnChild), 0, new[] { x, y, z }, 0) { Row = 1 });
+            SpawnColumnKind(1, RetireDebrisColumnChild), 0, new[] { x, y, z }, 0) { Row = 1, OwnedByEntity = true });
     }
 
     /// <summary>
@@ -2909,6 +2969,8 @@ public sealed partial class LevelScene
             {
                 // Type 12 uses this pass as a stand-in for the retail entity message-3 draw.
                 if (prop is PlacedProp placed && (placed.ObjectFlags & 0x20) != 0) continue;
+                // Type 25 draws through gEntityBaseHandler message 3 as well (gHandleMoverEntityMsg.c:51-52).
+                if (prop is MoverObject mover && (mover.ObjectFlags & 0x20) != 0) continue;
                 int row = prop.Row - originX, column = prop.Column - originZ;
                 if ((uint)row >= 5 || (uint)column >= 5) continue;
                 if (window[row * 5 + column].Mask == 0) continue;

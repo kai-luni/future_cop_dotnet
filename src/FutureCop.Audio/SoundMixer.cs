@@ -12,8 +12,9 @@ public sealed class SoundMixer
     public const int WeaponLoopRefreshTicks = 30;
     public const int MaxPlayerWeaponSlots = 3;
     public const int MaxVoices = 16;
-    /// <summary>Maximum active positional channels in D_800A1160 (<c>gAllocPositionalSoundChannel.c:60</c>).</summary>
-    public const int MaxPositionalChannels = 30;
+    /// <summary>Maximum active positional channels in D_800A1160: D_8009F720 &lt; 0x1E
+    /// (<c>gAllocPositionalSoundChannel.c:60</c>).</summary>
+    public const int MaxPositionalChannels = 0x1E;
 
     /// <summary>Which public entry produced a <see cref="SoundPlay"/>.</summary>
     public enum SoundPlayKind
@@ -73,7 +74,7 @@ public sealed class SoundMixer
         public bool IsOneShot => !IsPlayerWeaponLoop && EntityLoopStream is null && PositionalChannelIndex is null;
     }
 
-    private struct PositionalChannel
+    private struct PositionalChannelState
     {
         public int OwnerKey;
         public byte EffectId;
@@ -86,11 +87,11 @@ public sealed class SoundMixer
     private readonly SoundBank _bank;
     private readonly List<Voice> _voices = new(MaxVoices);
     private readonly Dictionary<byte, int> _bankCursors = new();
-    private readonly PositionalChannel[] _positionalChannels = CreatePositionalChannels();
+    private readonly PositionalChannelState[] _positionalChannels = CreatePositionalChannels();
 
-    private static PositionalChannel[] CreatePositionalChannels()
+    private static PositionalChannelState[] CreatePositionalChannels()
     {
-        var channels = new PositionalChannel[MaxPositionalChannels];
+        var channels = new PositionalChannelState[MaxPositionalChannels];
         for (int i = 0; i < channels.Length; i++)
             channels[i].OwnerKey = -1;
         return channels;
@@ -220,7 +221,7 @@ public sealed class SoundMixer
             if (channelIndex < 0)
                 return -1;
 
-            _positionalChannels[channelIndex] = new PositionalChannel
+            _positionalChannels[channelIndex] = new PositionalChannelState
             {
                 OwnerKey = ownerKey,
                 EffectId = effectId,
@@ -272,8 +273,24 @@ public sealed class SoundMixer
     }
 
     /// <summary>
+    /// The owner id (channel->id) and sound id of an allocated positional channel, or null when
+    /// the channel is free (id == -1, <c>gStopSoundChannelByIndex.c:56-59</c>).
+    /// </summary>
+    public (int Owner, byte Sound)? PositionalChannel(int index)
+    {
+        if ((uint)index >= MaxPositionalChannels) return null;
+        lock (_gate)
+        {
+            var ch = _positionalChannels[index];
+            return ch.OwnerKey == -1 ? null : (ch.OwnerKey, ch.EffectId);
+        }
+    }
+
+    /// <summary>
     /// Stops and frees a tracked positional channel and removes its voice
-    /// (<c>gStopSoundChannelByIndex</c>, <c>func_800457B8</c>).
+    /// (<c>gStopSoundChannelByIndex</c>, <c>func_800457B8</c>). Like the C (arg0 is ignored,
+    /// <c>gStopSoundChannelByIndex.c:48-63</c>) only the index selects the channel; the caller's
+    /// sound/owner word does not gate the stop.
     /// </summary>
     public void StopPositionalChannel(int channelIndex)
     {
@@ -323,7 +340,7 @@ public sealed class SoundMixer
         return started;
     }
 
-    private void UpdatePositionalChannelMixLocked(int channelIndex, ref PositionalChannel ch,
+    private void UpdatePositionalChannelMixLocked(int channelIndex, ref PositionalChannelState ch,
         int listenerX, int listenerZ, int listenerAngle, int masterVolume)
     {
         var mix = SpatialSound.ComputeAttenuation(ch.X, ch.Z, listenerX, listenerZ, masterVolume);
