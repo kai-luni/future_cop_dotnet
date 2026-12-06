@@ -16,6 +16,7 @@ internal sealed class MockHoverWorld : IHoverEnemyWorld
     public int KillCredits;
     public int DeathScripts;
     public int FlagCalls;
+    public int LastFlagValue;
 
     public int NextRandom() => RandValue;
     public int SampleHeightBilinear(int[] pos) => HeightBilinear;
@@ -23,7 +24,7 @@ internal sealed class MockHoverWorld : IHoverEnemyWorld
     public HoverEnemyHit? FindTargetEntity(HoverEnemy o) => Target;
     public void StepAttackScheduler(HoverEnemy o, int dt) => SchedulerCalls++;
     public void SpawnEntitySlotTypes(int tableIndex, HoverEnemy o, int a2, int a3, int a4) { }
-    public void FlagQuartileChange(HoverEnemy o) => FlagCalls++;
+    public void FlagQuartileChange(HoverEnemy o, int previousHealth) { FlagCalls++; LastFlagValue = previousHealth; }
     public int SessionWord13() => 4;
     public int FrameTime() => 1234;
     public void RunDeathScript(HoverEnemy o) => DeathScripts++;

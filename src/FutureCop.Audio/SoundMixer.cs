@@ -12,6 +12,9 @@ public sealed class SoundMixer
     public const int WeaponLoopRefreshTicks = 30;
     public const int MaxPlayerWeaponSlots = 3;
     public const int MaxVoices = 16;
+    /// <summary>Maximum active positional channels in D_800A1160: D_8009F720 &lt; 0x1E
+    /// (<c>gAllocPositionalSoundChannel.c:60</c>).</summary>
+    public const int MaxPositionalChannels = 0x1E;
 
     /// <summary>Which public entry produced a <see cref="SoundPlay"/>.</summary>
     public enum SoundPlayKind
@@ -67,13 +70,32 @@ public sealed class SoundMixer
         public bool IsPlayerWeaponLoop;
         public int? EntityLoopStream;
         public byte EntityLoopTrack;
-        public bool IsOneShot => !IsPlayerWeaponLoop && EntityLoopStream is null;
+        public int? PositionalChannelIndex;
+        public bool IsOneShot => !IsPlayerWeaponLoop && EntityLoopStream is null && PositionalChannelIndex is null;
+    }
+
+    private struct PositionalChannelState
+    {
+        public int OwnerKey;
+        public byte EffectId;
+        public int X;
+        public int Z;
+        public int Priority;
     }
 
     private readonly object _gate = new();
     private readonly SoundBank _bank;
     private readonly List<Voice> _voices = new(MaxVoices);
     private readonly Dictionary<byte, int> _bankCursors = new();
+    private readonly PositionalChannelState[] _positionalChannels = CreatePositionalChannels();
+
+    private static PositionalChannelState[] CreatePositionalChannels()
+    {
+        var channels = new PositionalChannelState[MaxPositionalChannels];
+        for (int i = 0; i < channels.Length; i++)
+            channels[i].OwnerKey = -1;
+        return channels;
+    }
 
     public int OutputSampleRate { get; }
 
@@ -166,11 +188,135 @@ public sealed class SoundMixer
     /// <param name="listenerAngle">Listener yaw in 4096-step units (D_800A1920[0].angle).</param>
     /// <param name="masterVolume">Master SE volume (D_8009F330 gMusicVolume).</param>
     public bool PlayPositionalEffect(byte effectId, int sourceX, int sourceZ,
+        int listenerX, int listenerZ, int listenerAngle, int masterVolume = 0x7F) =>
+        PlayPositionalCore(effectId, sourceX, sourceZ, listenerX, listenerZ, listenerAngle, masterVolume, positionalChannelIndex: null);
+
+    /// <summary>
+    /// Allocates a tracked positional channel (<c>gAllocPositionalSoundChannel</c>,
+    /// <c>func_80045678</c>) and routes the initial playback request through the shared
+    /// positional sound path. Returns the channel index (<c>0..29</c>), or <c>-1</c> when the
+    /// effect id cannot be resolved or all 30 channels are busy.
+    /// </summary>
+    public int AllocPositionalChannel(byte effectId, int ownerKey, int sourceX, int sourceZ,
         int listenerX, int listenerZ, int listenerAngle, int masterVolume = 0x7F)
     {
+        // gResolveSoundRecordIndex(sound, D_800A1830, 0x47) (gAllocPositionalSoundChannel.c:56-59):
+        // the 0xFF slot returns -1 without a channel or voice.
+        var entry = _bank.LookupWeaponState(effectId);
+        if (entry == null || entry.Samples.Count == 0)
+        {
+            RecordPlay(new SoundPlay(SoundPlayKind.Positional, effectId, 0, SpatialSound.CenterPan,
+                sourceX, sourceZ, false));
+            return -1;
+        }
+
+        int channelIndex = -1;
+        lock (_gate)
+        {
+            for (int i = 0; i < _positionalChannels.Length; i++)
+            {
+                if (_positionalChannels[i].OwnerKey == -1)
+                {
+                    channelIndex = i;
+                    break;
+                }
+            }
+            if (channelIndex < 0)
+                return -1;
+
+            _positionalChannels[channelIndex] = new PositionalChannelState
+            {
+                OwnerKey = ownerKey,
+                EffectId = effectId,
+                X = sourceX,
+                Z = sourceZ,
+                Priority = 0,
+            };
+        }
+
+        PlayPositionalCore(effectId, sourceX, sourceZ, listenerX, listenerZ, listenerAngle, masterVolume, channelIndex);
+        return channelIndex;
+    }
+
+    /// <summary>
+    /// Updates a tracked positional channel's world coordinates (<c>gSetSoundChannelPosition</c>,
+    /// <c>func_8004572C</c>) and refreshes its active voice attenuation and pan without
+    /// reallocating the channel.
+    /// </summary>
+    public void SetPositionalChannelPosition(int channelIndex, int sourceX, int sourceZ,
+        int listenerX, int listenerZ, int listenerAngle, int masterVolume = 0x7F)
+    {
+        if ((uint)channelIndex >= MaxPositionalChannels) return;
+        lock (_gate)
+        {
+            ref var ch = ref _positionalChannels[channelIndex];
+            if (ch.OwnerKey == -1) return;
+            ch.X = sourceX;
+            ch.Z = sourceZ;
+            UpdatePositionalChannelMixLocked(channelIndex, ref ch, listenerX, listenerZ, listenerAngle, masterVolume);
+        }
+    }
+
+    /// <summary>
+    /// Tests whether a tracked positional channel is allocated and audible
+    /// (<c>gIsSoundChannelActive</c>, <c>func_80045768</c>, paired with the range check of
+    /// <c>gUpdateSoundVoiceAssignments</c>, <c>func_800462D0:248-254</c>).
+    /// </summary>
+    public bool IsPositionalChannelActive(int channelIndex,
+        int listenerX, int listenerZ, int listenerAngle, int masterVolume = 0x7F)
+    {
+        if ((uint)channelIndex >= MaxPositionalChannels) return false;
+        lock (_gate)
+        {
+            ref var ch = ref _positionalChannels[channelIndex];
+            if (ch.OwnerKey == -1) return false;
+            UpdatePositionalChannelMixLocked(channelIndex, ref ch, listenerX, listenerZ, listenerAngle, masterVolume);
+            return ch.Priority != 0;
+        }
+    }
+
+    /// <summary>
+    /// The owner id (channel->id) and sound id of an allocated positional channel, or null when
+    /// the channel is free (id == -1, <c>gStopSoundChannelByIndex.c:56-59</c>).
+    /// </summary>
+    public (int Owner, byte Sound)? PositionalChannel(int index)
+    {
+        if ((uint)index >= MaxPositionalChannels) return null;
+        lock (_gate)
+        {
+            var ch = _positionalChannels[index];
+            return ch.OwnerKey == -1 ? null : (ch.OwnerKey, ch.EffectId);
+        }
+    }
+
+    /// <summary>
+    /// Stops and frees a tracked positional channel and removes its voice
+    /// (<c>gStopSoundChannelByIndex</c>, <c>func_800457B8</c>). Like the C (arg0 is ignored,
+    /// <c>gStopSoundChannelByIndex.c:48-63</c>) only the index selects the channel; the caller's
+    /// sound/owner word does not gate the stop.
+    /// </summary>
+    public void StopPositionalChannel(int channelIndex)
+    {
+        if ((uint)channelIndex >= MaxPositionalChannels) return;
+        lock (_gate)
+        {
+            ref var ch = ref _positionalChannels[channelIndex];
+            if (ch.OwnerKey == -1) return;
+            ch.OwnerKey = -1;
+            ch.Priority = 0;
+            RemovePositionalVoiceLocked(channelIndex);
+        }
+    }
+
+    private bool PlayPositionalCore(byte effectId, int sourceX, int sourceZ,
+        int listenerX, int listenerZ, int listenerAngle, int masterVolume, int? positionalChannelIndex)
+    {
         // gResolveSoundRecordIndex(id, D_800A1880, 0x45): a null entry is the 0xFF slot and aborts
-        // without a voice (func_80047284.c:21-23).
-        var entry = _bank.LookupEffect(effectId);
+        // without a voice (func_80047284.c:21-23). A tracked channel plays the record its
+        // allocation resolved in D_800A1830 (limit 0x47, gAllocPositionalSoundChannel.c:56, :66).
+        var entry = positionalChannelIndex is null
+            ? _bank.LookupEffect(effectId)
+            : _bank.LookupWeaponState(effectId);
         if (entry == null || entry.Samples.Count == 0)
         {
             RecordPlay(new SoundPlay(SoundPlayKind.Positional, effectId, 0, SpatialSound.CenterPan,
@@ -189,37 +335,83 @@ public sealed class SoundMixer
         int pan = mix.PanFromListener
             ? SpatialSound.ComputePan(mix.Dx, mix.Dz, listenerAngle)
             : mix.Pan;
-        bool started = PlayOneShotEntry(entry, mix.Volume, pan);
+        bool started;
+        lock (_gate)
+        {
+            if (positionalChannelIndex is int idx)
+                _positionalChannels[idx].Priority = mix.Volume;
+            started = PlayOneShotEntryLocked(entry, mix.Volume, pan, positionalChannelIndex);
+        }
         RecordPlay(new SoundPlay(SoundPlayKind.Positional, effectId, mix.Volume, pan, sourceX, sourceZ, started));
         return started;
+    }
+
+    private void UpdatePositionalChannelMixLocked(int channelIndex, ref PositionalChannelState ch,
+        int listenerX, int listenerZ, int listenerAngle, int masterVolume)
+    {
+        var mix = SpatialSound.ComputeAttenuation(ch.X, ch.Z, listenerX, listenerZ, masterVolume);
+        if (!mix.Audible || mix.Volume == 0)
+        {
+            ch.Priority = 0;
+            RemovePositionalVoiceLocked(channelIndex);
+            return;
+        }
+
+        ch.Priority = mix.Volume;
+        int pan = mix.PanFromListener
+            ? SpatialSound.ComputePan(mix.Dx, mix.Dz, listenerAngle)
+            : mix.Pan;
+        int voiceIndex = _voices.FindIndex(v => v.PositionalChannelIndex == channelIndex);
+        if (voiceIndex >= 0)
+        {
+            var voice = _voices[voiceIndex];
+            (voice.LeftGain, voice.RightGain) = ComputeGains(mix.Volume, pan, voice.Sample);
+        }
+        else if (_bank.LookupWeaponState(ch.EffectId) is { Samples.Count: > 0 } entry)
+        {
+            PlayOneShotEntryLocked(entry, mix.Volume, pan, channelIndex);
+        }
+    }
+
+    private void RemovePositionalVoiceLocked(int channelIndex)
+    {
+        for (int i = _voices.Count - 1; i >= 0; i--)
+        {
+            if (_voices[i].PositionalChannelIndex == channelIndex)
+                _voices.RemoveAt(i);
+        }
     }
 
     private bool PlayOneShotEntry(SoundBankEntry? entry, int volume, int pan)
     {
         if (entry == null || entry.Samples.Count == 0) return false;
         lock (_gate)
+            return PlayOneShotEntryLocked(entry, volume, pan, positionalChannelIndex: null);
+    }
+
+    private bool PlayOneShotEntryLocked(SoundBankEntry entry, int volume, int pan, int? positionalChannelIndex)
+    {
+        var sample = SelectNextSampleLocked(entry);
+        if (_voices.Count >= MaxVoices)
         {
-            var sample = SelectNextSampleLocked(entry);
-            if (_voices.Count >= MaxVoices)
-            {
-                int evict = _voices.FindIndex(v => v.IsOneShot);
-                if (evict >= 0) _voices.RemoveAt(evict);
-                else return false;
-            }
-            var (lg, rg) = ComputeGains(volume, pan, sample);
-            _voices.Add(new Voice(sample)
-            {
-                BankIndex = entry.BankIndex,
-                Position = 0.0,
-                Step = sample.SampleRateHz / OutputSampleRate,
-                LeftGain = lg,
-                RightGain = rg,
-                TicksRemaining = -1,
-                GraceTick = 0,
-                IsPlayerWeaponLoop = false
-            });
-            return true;
+            int evict = _voices.FindIndex(v => v.IsOneShot);
+            if (evict >= 0) _voices.RemoveAt(evict);
+            else return false;
         }
+        var (lg, rg) = ComputeGains(volume, pan, sample);
+        _voices.Add(new Voice(sample)
+        {
+            BankIndex = entry.BankIndex,
+            Position = 0.0,
+            Step = sample.SampleRateHz / OutputSampleRate,
+            LeftGain = lg,
+            RightGain = rg,
+            TicksRemaining = -1,
+            GraceTick = 0,
+            IsPlayerWeaponLoop = false,
+            PositionalChannelIndex = positionalChannelIndex,
+        });
+        return true;
     }
 
     /// <summary>Plays a retained front-end sample after the scene audio stream has started.</summary>
@@ -362,7 +554,15 @@ public sealed class SoundMixer
 
     public void StopAll()
     {
-        lock (_gate) _voices.Clear();
+        lock (_gate)
+        {
+            _voices.Clear();
+            for (int i = 0; i < _positionalChannels.Length; i++)
+            {
+                _positionalChannels[i].OwnerKey = -1;
+                _positionalChannels[i].Priority = 0;
+            }
+        }
     }
 
     /// <summary>

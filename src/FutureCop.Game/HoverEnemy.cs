@@ -79,7 +79,13 @@ public interface IHoverEnemyWorld
     HoverEnemyHit? FindTargetEntity(HoverEnemy o);     // func_8004E80C with o.f105/f106/f104/f108
     void StepAttackScheduler(HoverEnemy o, int dt);    // func_80060238 on +0xA0
     void SpawnEntitySlotTypes(int tableIndex, HoverEnemy o, int arg2, int arg3, int arg4); // func_8003B898
-    void FlagQuartileChange(HoverEnemy o);             // func_8003BA50
+    /// <summary>
+    /// func_8003BA50 on the hover block. <paramref name="previousHealth"/> is the comparison value:
+    /// <c>gResetDroneApproach</c> passes the saved <c>+0x1C</c> word before restoring <c>+0x1C</c>
+    /// from <c>+0x1E</c> (<c>gResetDroneApproach.c:64-67</c>), and the type-0x25 ground impact of
+    /// <c>gUpdateHoverEnemy</c> passes literal <c>0</c> (<c>gUpdateHoverEnemy.c:256-258</c>).
+    /// </summary>
+    void FlagQuartileChange(HoverEnemy o, int previousHealth);
     int SessionWord13();                               // gGameSession[0x13] (D_8009FA94)
     int FrameTime();                                   // D_8009FAA4
     void RunDeathScript(HoverEnemy o);                 // func_80069D68 on +0x98

@@ -178,7 +178,11 @@ public sealed class SpawnedCsacUnit : LiveEntity, IRegisteredMapObject, ICsacNod
                 ? pos => groundSampler(pos[0], pos[2]) ?? pos[1]
                 : null;
             HoverMover = HoverEnemyInit.Create(record, probe, nextRandom);
-            _hoverWorld = new CsacHoverWorld(nextRandom, groundSampler, heightGrid);
+            _hoverWorld = new CsacHoverWorld(nextRandom, groundSampler, heightGrid)
+            {
+                Owner = this,
+                World = world,
+            };
             SyncFromHoverMover();
         }
         else if ((EntityType == BuildOrderSpawner.TankEntityType || EntityType == BuildOrderSpawner.HeavyTankEntityType)
@@ -230,6 +234,17 @@ public sealed class SpawnedCsacUnit : LiveEntity, IRegisteredMapObject, ICsacNod
                 hover.F12C = Animation.Frame;
                 hover.AnimCounter = 1;
             }
+        }
+    }
+
+    /// <inheritdoc/>
+    public override short Health
+    {
+        get => HoverMover is { } hover ? hover.F1C : base.Health;
+        set
+        {
+            base.Health = value;
+            if (HoverMover is { } hover) hover.F1C = value;
         }
     }
 
@@ -530,6 +545,9 @@ public sealed class SpawnedCsacUnit : LiveEntity, IRegisteredMapObject, ICsacNod
         private readonly Func<int, int, int?>? _groundSampler;
         private readonly HeightGrid? _heightGrid;
 
+        internal SpawnedCsacUnit? Owner { get; set; }
+        internal EntityWorld? World { get; set; }
+
         public CsacHoverWorld(Func<int> nextRandom, Func<int, int, int?>? groundSampler, HeightGrid? heightGrid)
         {
             _nextRandom = nextRandom;
@@ -551,7 +569,17 @@ public sealed class SpawnedCsacUnit : LiveEntity, IRegisteredMapObject, ICsacNod
         public Func<int, int>? AttackStep { get; set; }
         public void StepAttackScheduler(HoverEnemy o, int dt) => AttackStep?.Invoke(dt);
         public void SpawnEntitySlotTypes(int tableIndex, HoverEnemy o, int a2, int a3, int a4) { }
-        public void FlagQuartileChange(HoverEnemy o) { }
+        public void FlagQuartileChange(HoverEnemy o, int previousHealth)
+        {
+            if (Owner is not { } unit || World is not { } world) return;
+            // Sync +0x1E/+0x19/+0x20 onto the unit; unit.Health reads HoverMover.F1C live so the
+            // caller's post-hook `o.F1C = -1` reaches ProcessDeferredUpdates as unk1C < 0.
+            unit.MaxHealth = unchecked((short)o.F1E);
+            unit.Flags19 = o.F19;
+            unit.SlotIndex = o.F20;
+            if (!ReferenceEquals(unit.HoverMover, o)) unit.Health = o.F1C;
+            LiveEntity.FlagQuartileChange(unit, world, previousHealth);
+        }
         public int SessionWord13() => 0;
         public int FrameTime() => 0;
         public void RunDeathScript(HoverEnemy o) { }

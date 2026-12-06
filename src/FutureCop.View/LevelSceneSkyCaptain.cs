@@ -573,14 +573,15 @@ public sealed class SkyCaptainSystem
             StrategicDroneTick.Tick(d.Drone, new TickWorld(this, d, groundHeight), dt);
         }
         if (Drone is { } sync && Target is { } after) after.Health = sync.Body.F1C;
-        // 8004CE04.c:59-60 sends message 4 to every entity whose health word is negative, once per
-        // frame and after the message 6 pass. The drone body is not in the port's entity list, so its
-        // delivery lives here; func_800357C0 answers it with the +0x100 countdown and re-arms the
-        // body once it expires (800357C0.c:148-161) instead of retiring it.
-        if (Target is { Health: < 0 } dead && SourceWorld is { } world)
+        // 8004CE04.c:59-64 runs once per frame after the message 6 pass: negative health receives
+        // message 4 (func_800357C0 answers it with the +0x100 countdown and re-arms the body once it
+        // expires, 800357C0.c:148-161, instead of retiring it), otherwise a 0x4000 quartile latch
+        // clears and refreshes slot spawns. The drone body is not in EntityWorld.Units, so its
+        // deferred arm lives here and delegates to EntityWorld.ProcessDeferredUpdate.
+        if (Target is { } deferred && SourceWorld is { } world)
         {
             _frameDelta = dt;
-            HandleDroneMessage(4, world, dead, null);
+            world.ProcessDeferredUpdate(deferred);
         }
         if (Drone is { } rearmSync && Target is { } rearms) rearms.Health = rearmSync.Body.F1C;
         if (Target is { } moving) moving.RefreshCoord();
@@ -815,8 +816,11 @@ public sealed class SkyCaptainSystem
             unchecked
             {
                 var o = _d.Body;
-                self.Unk1C = (short)o.F1E;            // unk1C = unk1E
-                // gFlagQuartileChange (+0x20 / +0x24 & 0x40000): HUD side, not ported here.
+                int old1C = self.Unk1C;               // s32 old1C = self->unk1C (gResetDroneApproach.c:64)
+                o.F1C = (short)o.F1E;                 // self->unk1C = self->unk1E (:65)
+                self.Unk1C = o.F1C;
+                if (o.F20 != 0 && (o.Flags24 & 0x40000) == 0)
+                    FlagQuartileChange(o, old1C);     // (:66-68)
                 self.Ai.Limit = (short)(((short)o.F1E >> 1) - (NextRandom() & 0x3F));
                 self.UnkFA = 0;
                 PushToBody(_d);
@@ -1012,7 +1016,15 @@ public sealed class SkyCaptainSystem
         /// </summary>
         public void SpawnEntitySlotTypes(int tableIndex, HoverEnemy o, int a2, int a3, int a4) =>
             _ = _sys.OnSpawnEntitySlotTypes?.Invoke(tableIndex, o, a2, a3, a4);
-        public void FlagQuartileChange(HoverEnemy o) { }
+        public void FlagQuartileChange(HoverEnemy o, int previousHealth)
+        {
+            if (_sys.Target is not { } owner || _sys.SourceWorld is not { } world) return;
+            owner.Health = o.F1C;
+            owner.MaxHealth = unchecked((short)o.F1E);
+            owner.Flags19 = o.F19;
+            owner.SlotIndex = o.F20;
+            LiveEntity.FlagQuartileChange(owner, world, previousHealth);
+        }
         public int SessionWord13() => _sys.Difficulty;
         public int FrameTime() => _sys._frameTime;
 

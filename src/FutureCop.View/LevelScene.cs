@@ -140,12 +140,36 @@ public sealed partial class LevelScene
                     // The fallback world's func_80047284 requests land on the same positional hook;
                     // with an army world present its own OnPlaySound (LevelSceneArmy) is the one used.
                     OnPlaySound = PlayWorldSound,
+                    OnSpawnCreated = PlaySpawnCreationSound,
+                    SpawnFactory = SpawnFactory,
+                    ViewGroundAnchors = ViewGroundAnchors,
                 };
             return _enemyFire;
         }
     }
 
     private bool _enemyFireEnabled;
+
+    private SpawnTableFactory? _spawnFactory;
+
+    /// <summary>
+    /// The mission's one D_800A7040 table with its D_800A6578 flag grid, shared by the enemy fire
+    /// drain and the player's weapons so the runtime flag writes of the attach paths are seen by both.
+    /// </summary>
+    private SpawnTableFactory SpawnFactory => _spawnFactory ??= SpawnTableFactory.FromMission(_file.Bytes);
+
+    /// <summary>
+    /// gGetViewGroundAnchor(i) for i &lt; gPlayerCount (D_800A3190, the views' ground anchors that
+    /// gUpdateCameraAnchor writes). The port's views follow their player, the same stand-in the cell
+    /// window origin uses, so each anchor is that player's x/z.
+    /// </summary>
+    private IReadOnlyList<(int X, int Z)> ViewGroundAnchors()
+    {
+        var first = _walker is { } walker ? (walker.X, walker.Z) : (MechWorld.X, MechWorld.Z);
+        return _secondPlayer is { } second && (_walkerWorld?.Players ?? 1) >= 2
+            ? new[] { first, (second.X, second.Z) }
+            : new[] { first };
+    }
 
     /// <summary>Enables the enemy-to-player fire path; the scene then steps the units' attack slots.</summary>
     public void EnableEnemyFire()
@@ -190,9 +214,47 @@ public sealed partial class LevelScene
     }
 
     /// <summary>
+    /// gSpawnObjectFromTable.c:424-478 for a spawn the enemy-fire drain constructed: the
+    /// player-relative types play non-positionally (func_80046C84) for the nearest player in range,
+    /// all others positionally (func_80047284) through <see cref="PlayWorldSound"/>. The players are
+    /// gPlayerEntities / gPlayerEntity2 at their +0x50 position; gPlayerCount is the walker world's.
+    /// </summary>
+    private void PlaySpawnCreationSound(int type, byte soundId, int x, int y, int z)
+    {
+        var second = _secondPlayer is { } p2 ? (p2.X, p2.Y, p2.Z) : ((int, int, int)?)null;
+        int players = second is null ? 1 : Math.Max(1, _walkerWorld?.Players ?? 1);
+        SpawnCreationSound.Emit(type, soundId, (x, y, z), players, MechWorld, second,
+            (id, _) => PlayPlayerOneShot(id), PlayWorldSound);
+    }
+
+    /// <summary>
+    /// The positional channel calls of the type-25 movers and their end sound, bound to the level
+    /// mixer with the active view as listener: the cull's loop start
+    /// (<c>gCullActiveEntitiesSolo.c:150-160</c>, gAllocPositionalSoundChannel /
+    /// gSetSoundChannelPosition), the stop of gStepMoverObject.c:219-221 and of the cull
+    /// (gStopSoundChannelByIndex), and the end sound of gStepMoverObject.c:222 (func_80047284).
+    /// Without a mixer no channel is allocated, so no 0x400000 latch is set either.
+    /// </summary>
+    private void BindMoverSounds()
+    {
+        ObjectRegistry.AllocPositionalSoundChannel = (sound, id, x, z) =>
+        {
+            if (SfxMixer is not { } mixer) return -1;
+            var (lx, lz, langle) = SoundListener?.Invoke() ?? DefaultSoundListener();
+            return mixer.AllocPositionalChannel(unchecked((byte)sound), id, x, z, lx, lz, langle);
+        };
+        ObjectRegistry.SetSoundChannelPosition = (_, x, z, channel) =>
+        {
+            if (SfxMixer is not { } mixer) return;
+            var (lx, lz, langle) = SoundListener?.Invoke() ?? DefaultSoundListener();
+            mixer.SetPositionalChannelPosition(channel, x, z, lx, lz, langle);
+        };
+        ObjectRegistry.StopSoundChannel = (_, channel) => SfxMixer?.StopPositionalChannel(channel);
+        ObjectRegistry.PlayPositionalSound = PlayWorldSound;
+    }
+
+    /// <summary>
     /// 80041880.c:255: every placed type-10 lift plays its stop sound through the level mixer.
-    /// (Type-25 movers are never placed by <c>CreateMissionObject</c>, so the gStepMoverObject.c:222
-    /// end sound has no port producer to wire.)
     /// </summary>
     private void BindElevatorSounds()
     {
@@ -260,6 +322,9 @@ public sealed partial class LevelScene
                 _weapons = new LevelWeapons(_file, _playerWeaponInput)
                 {
                     Random = () => unchecked((uint)_weaponRandom.Next()),
+                    SpawnFactory = SpawnFactory,
+                    ViewGroundAnchors = ViewGroundAnchors,
+                    OnSpawnCreated = PlaySpawnCreationSound,
                 };
             return _weapons;
         }
@@ -478,6 +543,7 @@ public sealed partial class LevelScene
         ObjectRegistry.PlacementHeight = (x, z, rank) => LevelGround.PlacementHeight(Map, x, z, rank) ?? 0;
         ObjectRegistry.ResolveModel = id => _modelsById.TryGetValue(id, out var m) ? m : null;
         ObjectRegistry.ReadElevatorRider = ReadPlayerElevatorRider;
+        BindMoverSounds();
         ObjectRegistry.LoadFromMission(_file.Bytes);
         ObjectRegistry.LiveObjects.Allocate();
 
@@ -597,6 +663,15 @@ public sealed partial class LevelScene
                         if (lift.Record.Id == tag)
                             lift.TryQueueCommand((byte)op, (byte)arg);
                     }
+                }
+                // gSendCommandByTag (8004DC64.c:46-62): every kind except the 0x7C/0x7E/0x69 bypasses
+                // reaches the type-25 mover carrying that record id (gSendEntityCommand); its step
+                // consumes 0x50 (gProcessMoverCommands.c:47-50) and leaves the others queued.
+                if (op is not (0x7C or 0x7E or 0x69))
+                {
+                    foreach (var mover in ObjectRegistry.Movers)
+                        if (mover.Record.Id == tag)
+                            mover.TryQueueCommand((byte)op, (byte)arg);
                 }
                 // gSendCommandByTag (8004DC64.c:46-62) delivers every kind except the 0x7C/0x7E/0x69
                 // bypasses to the entity carrying that record id. The type-35 marker keeps its
@@ -768,12 +843,15 @@ public sealed partial class LevelScene
     private void UpdateHudLabel(int elapsed)
     {
         if (_purchasePads is not { } pads) return;
-        UpdateHudLabel(ref _hudLabel, _playerUnit, pads, elapsed);
-        UpdateHudLabel(ref _secondHudLabel, _secondPlayerUnit, pads, elapsed);
+        UpdateHudLabel(ref _hudLabel, _playerUnit, pads, _playerAim, elapsed);
+        // The second player's control block carries no ported lock state (its firing path is
+        // still unported, see the RunEntityWorldTick note), so a 0x5F there has no +0x6C
+        // pointer to clear; the entry is still consumed like retail's.
+        UpdateHudLabel(ref _secondHudLabel, _secondPlayerUnit, pads, null, elapsed);
     }
 
     private static void UpdateHudLabel(ref HudLabelState label, PlayerUnit? player, PurchasePadSystem pads,
-        int elapsed)
+        PlayerAim? aim, int elapsed)
     {
         if (player is null) return;
         if (label.Owner != player)
@@ -784,13 +862,32 @@ public sealed partial class LevelScene
         if (pads.QueuedCommandCount(player) != 0)
         {
             var queue = pads.CommandQueueOf(player);
+            // gDispatchQueuedPlayerCommands (800585B8, gDispatchQueuedPlayerCommands.c:76-106):
+            // the switch acts on the handled opcodes and dequeues the slot through
+            // func_8002A5B4 without advancing i, so a following handled entry runs in the same
+            // pass; every other op stays queued (i++). This port wires 0x5F and 0x61; 0x60/0x62
+            // keep their retail fields pending until those are ported.
             for (int i = 0; i < queue.Count;)
             {
                 var (kind, value) = queue[i];
-                if (kind != 0x61) { i++; continue; }
-                label.Index = value;
-                label.Ticks = 900;
-                queue.RemoveAt(i);
+                switch (kind)
+                {
+                    case 0x5F:
+                        // :83-85 clears the control block's current target pointer (+0x6C) only -
+                        // the ported handle is PlayerAim.Target (gAcquirePlayerLockOnTarget.c:62);
+                        // the exclusion pointer (+0x70) and the aim slew stay like retail's unk70.
+                        aim?.ClearTarget();
+                        queue.RemoveAt(i);
+                        break;
+                    case 0x61:
+                        label.Index = value;
+                        label.Ticks = 900;
+                        queue.RemoveAt(i);
+                        break;
+                    default:
+                        i++;
+                        break;
+                }
             }
         }
         if (label.Ticks > 0) label.Ticks -= elapsed;
@@ -1143,6 +1240,8 @@ public sealed partial class LevelScene
         if (_purchasePads is { } pads)
             PlaySessionSfx(pads.VmState.SessionPointerBank[RpnsVmState.PointerBankSfxSlot]);
         ServiceScriptEvents(dt);
+        // gRunGameFrameLoop.c:140: gUpdateSoundSlotTimers(gFrameDelta) ticks the 32-slot scene voice table.
+        UpdateSceneSoundSlotTimers(dt);
         return LastSoloFrame = new SoloFrameResult(dt, steps, dispatched, message6, spawned, swept);
     }
 
@@ -1916,7 +2015,7 @@ public sealed partial class LevelScene
     {
         EnemyWorld? spawns = _armyWorld ?? _enemyFire?.World;
         spawns?.TypeAtOwnerSpawns.Add(new TypeAtOwnerSpawn(column, SpawnColumnKind(1, column),
-            0, new[] { unit.WorldX, unit.WorldY, unit.WorldZ }, 0));
+            0, new[] { unit.WorldX, unit.WorldY, unit.WorldZ }, 0) { Row = 1, OwnedByEntity = true });
     }
 
     /// <summary>gSpawnTypeAtOwner column 3 of gRetirePlayerUnit.c:98, on the player entity itself.</summary>
@@ -2000,9 +2099,9 @@ public sealed partial class LevelScene
         EnemyWorld? spawns = _armyWorld ?? _enemyFire?.World;
         if (spawns is null) return;
         spawns.TypeAtOwnerSpawns.Add(new TypeAtOwnerSpawn(RetireDebrisColumnOwner,
-            SpawnColumnKind(1, RetireDebrisColumnOwner), 0, new[] { x, y, z }, 0));
+            SpawnColumnKind(1, RetireDebrisColumnOwner), 0, new[] { x, y, z }, 0) { Row = 1, OwnedByEntity = true });
         spawns.TypeAtOwnerSpawns.Add(new TypeAtOwnerSpawn(RetireDebrisColumnChild,
-            SpawnColumnKind(1, RetireDebrisColumnChild), 0, new[] { x, y, z }, 0));
+            SpawnColumnKind(1, RetireDebrisColumnChild), 0, new[] { x, y, z }, 0) { Row = 1, OwnedByEntity = true });
     }
 
     /// <summary>
@@ -2870,6 +2969,8 @@ public sealed partial class LevelScene
             {
                 // Type 12 uses this pass as a stand-in for the retail entity message-3 draw.
                 if (prop is PlacedProp placed && (placed.ObjectFlags & 0x20) != 0) continue;
+                // Type 25 draws through gEntityBaseHandler message 3 as well (gHandleMoverEntityMsg.c:51-52).
+                if (prop is MoverObject mover && (mover.ObjectFlags & 0x20) != 0) continue;
                 int row = prop.Row - originX, column = prop.Column - originZ;
                 if ((uint)row >= 5 || (uint)column >= 5) continue;
                 if (window[row * 5 + column].Mask == 0) continue;
@@ -2883,6 +2984,9 @@ public sealed partial class LevelScene
                     ((prop.Z - MechWorld.Z) >> 4) << 4);
                 var matrix = ScriptRender.Compose(local, view);
                 scenePropPrims += QueueModel(propModel, propVerts, 0, matrix, 0xFF, ref drawOrder);
+                // gDrawCellWindowModels.c:236-237: assign or refresh positional voice when node +0x57 != 0.
+                if (prop is SceneProp sceneProp && sceneProp.Voice != 0)
+                    AssignSceneSoundVoice(sceneProp);
             }
         }
         ScenePropPrimitives = scenePropPrims;

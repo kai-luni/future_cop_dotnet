@@ -467,8 +467,7 @@ public sealed class SceneProp : ISceneRenderProp
     /// <see cref="Flags"/> has bit 0x40, and 0 otherwise. <c>gDrawCellWindowModels.c:236-237</c>
     /// draws such a node from its attachment-point frame and then calls
     /// <c>gAssignSceneSoundVoice</c>, which hands <c>+0x57</c> to
-    /// <c>gAllocPositionalSoundChannel</c> (<c>gAssignSceneSoundVoice.c:72</c>). The port exposes the
-    /// id but does not play it; see <see cref="PlaceDeferredSceneAssets"/>.
+    /// <c>gAllocPositionalSoundChannel</c> (<c>gAssignSceneSoundVoice.c:72</c>).
     /// </summary>
     public byte Voice => (Flags & 0x40) != 0 ? (byte)Record.U8(0x16) : (byte)0;
 
@@ -574,6 +573,73 @@ public sealed class SceneProp : ISceneRenderProp
             matrix[5] = 0;
             matrix[7] = 0;
         }
+    }
+
+    /// <summary>
+    /// World X/Z of the node's sound emitter (<c>node +0x34 / +0x3C</c>), matching
+    /// <c>gSpawnSceneNode.c:442-451</c> and <c>gDrawCellWindowModels.c:184-233</c>: transforms the
+    /// frame-0 3DBB centre through the node matrix (with the per-frame yaw update when
+    /// <see cref="Spin"/> is nonzero), falling back to (<see cref="X"/>, <see cref="Z"/>) when no
+    /// 3DBB record is present.
+    /// </summary>
+    public (int X, int Z) SoundPosition(int frameTime = 0)
+    {
+        if (_frameBounds is not { Count: > 0 } frames || frames[0].Length < 3)
+            return (X, Z);
+
+        var matrix = new int[9];
+        Basis(matrix);
+
+        int spin = unchecked((sbyte)Spin);
+        if (spin != 0)
+        {
+            // gDrawCellWindowModels.c:184-223: static type-0x60 nodes carry flag 0x80
+            // (gSpawnSceneNode.c:270) with sweep m = ((s32)req->unk23 << 12) / 360 and base yaw unk50.
+            int t = frameTime & 0xFFF;
+            int angle = spin >= 0
+                ? (t * spin) & 0xFFF
+                : (~(t * -spin)) & 0xFFF;
+
+            int sweep = (Record.U8(0x23) << 12) / 360;
+            if (sweep != 0)
+            {
+                int half = angle << 1;
+                angle = (sweep * half) / 4096;
+                if (sweep < angle)
+                {
+                    angle -= sweep;
+                    if ((sweep >> 1) < angle) angle = sweep - angle;
+                    angle <<= 1;
+                }
+                else
+                {
+                    if ((sweep >> 1) < angle) angle = sweep - angle;
+                    angle = -(angle << 1);
+                }
+                angle += (ushort)Yaw;
+            }
+
+            if (angle != 0)
+            {
+                var (sin, cos) = RetailAngles.SinCos(angle);
+                matrix[0] = cos;
+                matrix[2] = -sin;
+                matrix[6] = sin;
+                matrix[8] = cos;
+            }
+            else
+            {
+                matrix[0] = 0x10000;
+                matrix[2] = 0;
+                matrix[6] = 0;
+                matrix[8] = 0x10000;
+            }
+        }
+
+        var bounds = frames[0];
+        var (sx, _, sz) = Gte.TransformWorld(Gte.Load(new Gte.Mat(matrix, X, Y, Z)),
+            bounds[0], bounds[1], bounds[2]);
+        return (sx, sz);
     }
 }
 
@@ -816,6 +882,7 @@ public sealed class MapObjectRegistry
 
     private readonly List<SceneProp> _deferredSceneProps = new();
     private readonly List<PlacedProp> _placedProps = new();
+    private readonly List<MoverObject> _movers = new();
     private readonly List<ISceneRenderProp> _sceneRenderProps = new();
 
     /// <summary>
@@ -824,6 +891,28 @@ public sealed class MapObjectRegistry
     /// <see cref="LiveObjects"/> slot and a ground-object entry.
     /// </summary>
     public IReadOnlyList<PlacedProp> PlacedProps => _placedProps;
+
+    /// <summary>
+    /// Registered type-25 scripted movers (<see cref="MoverObject"/>), in loader order. Each holds a
+    /// <see cref="LiveObjects"/> slot (message 6 runs gStepMoverObject), draws through the scene-prop
+    /// pass and, with option bit 4, a ground-object entry (gInitMoverObject.c:195).
+    /// </summary>
+    public IReadOnlyList<MoverObject> Movers => _movers;
+
+    /// <summary>
+    /// gAllocPositionalSoundChannel (<c>func_80045678</c>) for the cull's loop-channel start:
+    /// (sound id, entity id, x, z) -&gt; channel index, or -1 when no channel was allocated.
+    /// </summary>
+    public Func<int, int, int, int, int>? AllocPositionalSoundChannel { get; set; }
+
+    /// <summary>gSetSoundChannelPosition (<c>func_8004572C</c>): (entity id, x, z, channel index).</summary>
+    public Action<int, int, int, int>? SetSoundChannelPosition { get; set; }
+
+    /// <summary>gStopSoundChannelByIndex (<c>func_800457B8</c>): (entity id, channel index).</summary>
+    public Action<int, int>? StopSoundChannel { get; set; }
+
+    /// <summary>gPlayPositionalSoundEffect (<c>func_80047284</c>): (sound id, x, z, channel -1).</summary>
+    public Action<int, int, int, int>? PlayPositionalSound { get; set; }
 
     /// <summary>
     /// The static world renderables of the scene-prop pass: deferred scene nodes followed by
@@ -837,6 +926,7 @@ public sealed class MapObjectRegistry
         _sceneRenderProps.Clear();
         _sceneRenderProps.AddRange(_deferredSceneProps);
         _sceneRenderProps.AddRange(_placedProps);
+        _sceneRenderProps.AddRange(_movers);
     }
 
     /// <summary>
@@ -906,13 +996,11 @@ public sealed class MapObjectRegistry
     /// (<see cref="SceneProp.Row"/>). <see cref="ResolveModel"/> supplies that centre.
     /// </para>
     /// <para>
-    /// Open gap, not wired: the positional sound of a node whose flag byte +0x1D has bit 0x40. Retail
-    /// stores the id in node +0x57 (<c>gSpawnSceneNode.c:317-325</c>), the drawer calls
-    /// <c>gAssignSceneSoundVoice</c> for such a node (<c>gDrawCellWindowModels.c:236-237</c>) and that
-    /// function hands the id to <c>gAllocPositionalSoundChannel</c>
-    /// (<c>gAssignSceneSoundVoice.c:72</c>). The port has no positional channel (its audio path only
-    /// carries the nonpositional bank), so <see cref="SceneProp.Voice"/> exposes the id and those
-    /// props stay silent: 12 of CONFT's 89 records, 5 of HK's 151, 21 each of JOKE's and SLIM's 75.
+    /// Positional sound of a node whose flag byte +0x1D has bit 0x40: retail stores the id in
+    /// node +0x57 (<c>gSpawnSceneNode.c:317-325</c>), and the viewer's cell-window pass routes
+    /// <see cref="SceneProp.Voice"/> through <c>gAssignSceneSoundVoice</c>
+    /// (<c>gDrawCellWindowModels.c:236-237</c>): 12 of CONFT's 89 records, 5 of HK's 151,
+    /// 21 each of JOKE's and SLIM's 75.
     /// </para>
     /// <para>
     /// Not modelled: the 250-node pool retry of <c>gSpawnSceneNode.c:236-243</c> and the per-frame
@@ -1025,8 +1113,18 @@ public sealed class MapObjectRegistry
         {
             owner.ObjectFlags = CullGroundFlags(owner.X, owner.Z, owner.ObjectFlags);
         }
+        foreach (var mover in _movers.ToArray())
+            CullMover(mover, CullDistance(mover.X, mover.Z));
 
         uint CullGroundFlags(int objX, int objZ, uint flags)
+        {
+            int dist = CullDistance(objX, objZ);
+            return (flags & LiveEntity.AlwaysActiveFlag) != 0 || dist < EntityWorld.ActiveRange
+                ? (flags | 0x20000000u) & 0xFDFFFFFFu
+                : flags & 0xDFFFFFFFu;
+        }
+
+        int CullDistance(int objX, int objZ)
         {
             int adx = Math.Abs(objX - x), adz = Math.Abs(objZ - z);
             int dist = adx + adz - Math.Min(adx, adz) / 2;
@@ -1035,9 +1133,44 @@ public sealed class MapObjectRegistry
                 int adx2 = Math.Abs(objX - second.X), adz2 = Math.Abs(objZ - second.Z);
                 dist = Math.Min(dist, adx2 + adz2 - Math.Min(adx2, adz2) / 2);
             }
-            return (flags & LiveEntity.AlwaysActiveFlag) != 0 || dist < EntityWorld.ActiveRange
-                ? (flags | 0x20000000u) & 0xFDFFFFFFu
-                : flags & 0xDFFFFFFFu;
+            return dist;
+        }
+    }
+
+    /// <summary>
+    /// One mover of the active-set cull with its loop channel (<c>gCullActiveEntitiesSolo.c:141-188</c>,
+    /// <c>gCullActiveEntitiesSplit.c:139-176</c>): inside the active range the 0x20000000 bit is set;
+    /// within 0x21FFF a non-zero +0x21 id gets a positional channel the first time (flag 0x400000 on
+    /// success) and a position update afterwards; beyond 0x21FFF, or when the object drops out of the
+    /// active range, a running channel is stopped and the flag cleared.
+    /// </summary>
+    private void CullMover(MoverObject mover, int dist)
+    {
+        const uint loop = MoverObject.LoopChannelFlag;
+        uint flags = mover.ObjectFlags;
+        if ((flags & LiveEntity.AlwaysActiveFlag) == 0 && dist >= EntityWorld.ActiveRange)
+        {
+            mover.ObjectFlags = flags & 0xDFFFFFFFu;
+            if ((mover.ObjectFlags & loop) != 0)
+            {
+                StopSoundChannel?.Invoke(mover.Id, mover.SoundChannel);
+                mover.ObjectFlags &= ~loop;
+            }
+            return;
+        }
+        mover.ObjectFlags = (flags | 0x20000000u) & 0xFDFFFFFFu;
+        if (dist <= 0x21FFF)
+        {
+            if (mover.SoundState == 0) return;
+            if ((mover.ObjectFlags & loop) == 0)
+                mover.StartLoopChannel(AllocPositionalSoundChannel?.Invoke(mover.SoundState, mover.Id, mover.X, mover.Z) ?? -1);
+            else
+                SetSoundChannelPosition?.Invoke(mover.Id, mover.X, mover.Z, mover.SoundChannel);
+        }
+        else if ((mover.ObjectFlags & loop) != 0)
+        {
+            StopSoundChannel?.Invoke(mover.Id, mover.SoundChannel);
+            mover.ObjectFlags &= ~loop;
         }
     }
 
@@ -1080,6 +1213,20 @@ public sealed class MapObjectRegistry
                     _groundCulled.Add(prop);
                 _placedProps.Add(prop);
                 return prop;
+            case MoverObject.EntityType:
+                // gHandleMoverEntityMsg.c:42-43: message 2 is gInitMoverObject.
+                var mover = new MoverObject(record, runtimeId, PlacementHeight, ResolveModel?.Invoke(record.Model()))
+                {
+                    Remove = RemoveMover,
+                    StopSoundChannel = (id, channel) => StopSoundChannel?.Invoke(id, channel),
+                    PlaySound = (id, sx, sz, channel) => PlayPositionalSound?.Invoke(id, sx, sz, channel),
+                };
+                // gInitMoverObject.c:195: option bit 4 registers the mover as ground object 0; the
+                // entry reads the live pose (matrix, position, +0x5C centre and flags).
+                if ((mover.Options & 4) != 0)
+                    RegisterGroundObject(GroundObjectEntry.ForEntity(mover, mover.Model, 0, mover.GroundPose));
+                _movers.Add(mover);
+                return mover;
             case MountedTurretCarrier.EntityType:
                 var carrier = new MountedTurretCarrier(record, runtimeId);
                 ConfigureCarrier?.Invoke(carrier);
@@ -1103,6 +1250,15 @@ public sealed class MapObjectRegistry
         if (!LiveObjects.Unregister(lift)) LiveObjects.Unregister(lift.Id);
     }
 
+
+    private void RemoveMover(MoverObject mover)
+    {
+        // gHandleMoverEntityMsg.c:47-50: only option bit 4 owns a ground entry (80063194.c:51-59).
+        if ((mover.Options & 4) != 0) RemoveGroundObject(mover);
+        _movers.Remove(mover);
+        RebuildSceneRenderProps();
+        if (!LiveObjects.Unregister(mover)) LiveObjects.Unregister(mover.Id);
+    }
 
     private void RemovePlacedProp(PlacedProp prop)
     {
