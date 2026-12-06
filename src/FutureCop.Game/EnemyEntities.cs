@@ -162,6 +162,13 @@ public sealed record TypeAtOwnerSpawn(int Column, int Kind, int OwnerRet, int[] 
     /// (gFireEntityWeapon.c:441,448), 1 for the player's own spawns (gRetirePlayerUnit.c:98-99).
     /// </summary>
     public int Row { get; init; }
+
+    /// <summary>
+    /// True when the call's owner is an entity with an id (the player of gRetirePlayerUnit.c:98-99
+    /// and of the 0xCD spawn), whose <see cref="Position"/> is that owner's +0x50: a deferred cell
+    /// then reaches the stream pass (gSpawnTypeAtOwner.c:88-90, <see cref="SpawnTableFactory"/>).
+    /// </summary>
+    public bool OwnedByEntity { get; init; }
 }
 
 /// <summary>

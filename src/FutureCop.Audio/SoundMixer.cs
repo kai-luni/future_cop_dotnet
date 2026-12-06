@@ -67,7 +67,8 @@ public sealed class SoundMixer
         public bool IsPlayerWeaponLoop;
         public int? EntityLoopStream;
         public byte EntityLoopTrack;
-        public bool IsOneShot => !IsPlayerWeaponLoop && EntityLoopStream is null;
+        public int? ChannelIndex;
+        public bool IsOneShot => !IsPlayerWeaponLoop && EntityLoopStream is null && ChannelIndex is null;
     }
 
     private readonly object _gate = new();
@@ -330,6 +331,96 @@ public sealed class SoundMixer
         }
     }
 
+    /// <summary>Capacity of the positional channel pool (<c>gAllocPositionalSoundChannel</c>: D_8009F720 &lt; 0x1E).</summary>
+    public const int PositionalChannelCount = 0x1E;
+
+    private readonly (int Owner, byte Sound)?[] _channels = new (int, byte)?[PositionalChannelCount];
+
+    /// <summary>The owner id and sound of an allocated positional channel, or null when it is free.</summary>
+    public (int Owner, byte Sound)? PositionalChannel(int index)
+    {
+        lock (_gate) return (uint)index < PositionalChannelCount ? _channels[index] : null;
+    }
+
+    /// <summary>
+    /// gAllocPositionalSoundChannel (<c>func_80045678</c>, <c>gAllocPositionalSoundChannel.c:51-74</c>):
+    /// resolves <paramref name="sound"/> in D_800A1830 (limit 0x47, ids &gt;= 0x46 in D_800A18D0), and
+    /// with a free channel among the 0x1E records takes one for <paramref name="owner"/> at the source
+    /// position. Returns the channel index, or -1 for an unresolved id or a full pool. The channel
+    /// voice plays the record with the positional volume and pan of the current listener and stays
+    /// until <see cref="StopPositionalChannel"/>.
+    /// </summary>
+    public int AllocPositionalChannel(byte sound, int owner, int sourceX, int sourceZ,
+        int listenerX, int listenerZ, int listenerAngle, int masterVolume = 0x7F)
+    {
+        var entry = _bank.LookupWeaponState(sound);
+        if (entry is null || entry.Samples.Count == 0) return -1;
+        lock (_gate)
+        {
+            int index = Array.FindIndex(_channels, c => c is null);
+            if (index < 0) return -1;
+            _channels[index] = (owner, sound);
+            var sample = SelectNextSampleLocked(entry);
+            if (_voices.Count >= MaxVoices)
+            {
+                int evict = _voices.FindIndex(v => v.IsOneShot);
+                if (evict >= 0) _voices.RemoveAt(evict);
+                else return index;
+            }
+            var (volume, pan) = ChannelMix(sourceX, sourceZ, listenerX, listenerZ, listenerAngle, masterVolume);
+            var (leftGain, rightGain) = ComputeGains(volume, pan, sample);
+            _voices.Add(new Voice(sample)
+            {
+                BankIndex = entry.BankIndex,
+                Step = sample.SampleRateHz / OutputSampleRate,
+                LeftGain = leftGain,
+                RightGain = rightGain,
+                TicksRemaining = -1,
+                ChannelIndex = index,
+            });
+            return index;
+        }
+    }
+
+    /// <summary>
+    /// gSetSoundChannelPosition (<c>func_8004572C</c>): moves the channel of <paramref name="owner"/>
+    /// to the new source position; the voice gain follows the listener-relative volume and pan.
+    /// </summary>
+    public void SetPositionalChannel(int owner, int index, int sourceX, int sourceZ,
+        int listenerX, int listenerZ, int listenerAngle, int masterVolume = 0x7F)
+    {
+        lock (_gate)
+        {
+            if ((uint)index >= PositionalChannelCount || _channels[index] is not { } channel || channel.Owner != owner) return;
+            var voice = _voices.Find(v => v.ChannelIndex == index);
+            if (voice is null) return;
+            var (volume, pan) = ChannelMix(sourceX, sourceZ, listenerX, listenerZ, listenerAngle, masterVolume);
+            (voice.LeftGain, voice.RightGain) = ComputeGains(volume, pan, voice.Sample);
+        }
+    }
+
+    /// <summary>
+    /// gStopSoundChannelByIndex (<c>func_800457B8</c>): frees the channel when it still belongs to
+    /// <paramref name="owner"/> and drops its voice.
+    /// </summary>
+    public void StopPositionalChannel(int owner, int index)
+    {
+        lock (_gate)
+        {
+            if ((uint)index >= PositionalChannelCount || _channels[index] is not { } channel || channel.Owner != owner) return;
+            _channels[index] = null;
+            _voices.RemoveAll(v => v.ChannelIndex == index);
+        }
+    }
+
+    private static (int Volume, int Pan) ChannelMix(int sourceX, int sourceZ, int listenerX, int listenerZ,
+        int listenerAngle, int masterVolume)
+    {
+        var mix = SpatialSound.ComputeAttenuation(sourceX, sourceZ, listenerX, listenerZ, masterVolume);
+        if (!mix.Audible) return (0, SpatialSound.CenterPan);
+        return (mix.Volume, mix.PanFromListener ? SpatialSound.ComputePan(mix.Dx, mix.Dz, listenerAngle) : mix.Pan);
+    }
+
     /// <summary>
     /// Advances voice refresh timers by one audio update of <paramref name="deltaTicks"/>
     /// matching func_800462D0 (800462D0.c:187-206): a freshly refreshed voice consumes its
@@ -362,7 +453,11 @@ public sealed class SoundMixer
 
     public void StopAll()
     {
-        lock (_gate) _voices.Clear();
+        lock (_gate)
+        {
+            _voices.Clear();
+            Array.Clear(_channels);
+        }
     }
 
     /// <summary>

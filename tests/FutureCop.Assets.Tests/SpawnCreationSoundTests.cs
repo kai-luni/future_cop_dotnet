@@ -77,9 +77,20 @@ public sealed class SpawnCreationSoundTests
 
         var atDeath = mixer.RecentPlays.Skip(before).Where(p =>
             p.Kind == SoundMixer.SoundPlayKind.Positional && (p.SourceX, p.SourceZ) == (x, z)).ToArray();
-        // Exactly one creation sound for the two debris spawns: column 9's zero id plays nothing.
-        var play = Assert.Single(atDeath);
-        Assert.Equal(expected, play.Id);
+        // Changed expectation: this asserted a single sound. gSpawnObjectFromTable.c:486-502 spawns
+        // the definition's child type (+0x15) recursively with the same parent, and column 3's child
+        // is column 6 (kind 0x57, +0x24 = 0, no 0x800 flag) with soundId11 0x26, so retail plays two
+        // creation sounds at the death position, parent first (:424 runs before :500). Column 9
+        // names child 8 but its +0x24 word is non-zero (0x8000), which stops the immediate chain
+        // (:490-492), so it still plays nothing.
+        Assert.Equal(6, owner.ChildColumn);
+        var chained = Assert.IsType<SpawnTableRecord>(InstalledRecord(1, 6));
+        Assert.Equal(0x26, SpawnCreationSound.SoundIdOf(chained.Payload));
+        Assert.Equal(8, child.ChildColumn);
+        Assert.NotEqual(0, BitConverter.ToInt32(child.Payload, 0x24));
+        Assert.Equal(new[] { expected, (byte)0x26 }, atDeath.Select(p => (byte)p.Id).ToArray());
+        Assert.All(atDeath, p => Assert.True(p.Started));
+        var play = atDeath[0];
         Assert.True(play.Started);
         Assert.True(mixer.ActiveVoiceCount > 0, "the creation sound did not drain into a mixer voice");
         Assert.True(play.Volume < 0x7F, $"volume {play.Volume} should be attenuated by the 0x800 offset");
@@ -89,6 +100,8 @@ public sealed class SpawnCreationSoundTests
         Frame(scene);
         Assert.Single(mixer.RecentPlays.Skip(before).Where(p =>
             p.Kind == SoundMixer.SoundPlayKind.Positional && p.Id == expected && (p.SourceX, p.SourceZ) == (x, z)));
+        Assert.Single(mixer.RecentPlays.Skip(before).Where(p =>
+            p.Kind == SoundMixer.SoundPlayKind.Positional && p.Id == 0x26 && (p.SourceX, p.SourceZ) == (x, z)));
     }
 
     // ------------------------------------------------ gSpawnObjectFromTable.c:424-478 branch table

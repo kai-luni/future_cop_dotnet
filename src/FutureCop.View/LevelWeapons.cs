@@ -136,6 +136,27 @@ public sealed class LevelWeapons
     public List<WeaponEffectSpawn> EffectSpawns { get; } = new();
 
     /// <summary>
+    /// The D_800A7040 creation decisions the player's row-1 gSpawnTypeAtOwner calls go through
+    /// (deferral, player-distance gate, child chain). Null keeps the unconditional marker spawns of
+    /// a weapons preview without a scene; the level scene shares its table here.
+    /// </summary>
+    public SpawnTableFactory? SpawnFactory { get; set; }
+
+    /// <summary>gGetViewGroundAnchor(i) for i &lt; gPlayerCount; null uses the walker position.</summary>
+    public Func<IReadOnlyList<(int X, int Z)>>? ViewGroundAnchors { get; set; }
+
+    /// <summary>
+    /// The creation-sound tail of gSpawnObjectFromTable (<c>:424-478</c>) for every object a player
+    /// spawn created: (type, soundId11, anchor X, Y, Z). The anchor is what the C measures from: the
+    /// parent's <c>holder34</c> target when the spawn block has one (the shot for an owner spawn, the
+    /// arm instance translation for the <c>0x40</c> blocks, the player for gWriteCellEventValue),
+    /// else the spawn position.
+    /// </summary>
+    public Action<int, byte, int, int, int>? OnSpawnCreated { get; set; }
+
+    private readonly List<SpawnedTableObject> _created = new();
+
+    /// <summary>
     /// Live dynamic particle lights spawned by emitters with flag bit 1 (value 2) set
     /// (gInitEmitterParticle.c:270-272, gSpawnParticleLight.c:85-107).
     /// </summary>
@@ -430,7 +451,11 @@ public sealed class LevelWeapons
         if (action is not (0x0D or 0x0F or 0x11) && half.SecondaryColumn != 0)
             SpawnEffect((byte)half.SecondaryColumn, muzzle.X, muzzle.Y, muzzle.Z,
                 paramWord: 0, lifetimeTicks: ArmSecondaryLifetime, anchorShot: shot,
-                armSide: MuzzleSide, nearPlayer: false);
+                armSide: MuzzleSide, nearPlayer: false,
+                // gWeaponFireDispatch.c:287-297: an owner spawn on the shot makes its +0x50 (the
+                // muzzle it was just created at) the holder target; the t60 block (b = 0x64) puts
+                // the arm instance state + 0x178 + offset * 76 there.
+                soundAnchor: shot is not null ? (shot.X, shot.Y, shot.Z) : ArmInstance(MuzzleSide));
 
         Slots.Cycles[slot] = state.Cycle;
         Slots.Timers[slot] = state.Timer;
@@ -476,6 +501,9 @@ public sealed class LevelWeapons
     {
         byte column = (byte)half.SecondaryColumn;
         if (!_weaponActionRow1.TryGetValue(column, out var record)) return;
+        // gWriteCellEventValue.c:58: gSpawnTypeAtOwner(object, column, 0, bank, 0) with the player as
+        // owner, so its +0x50 position is the holder target; the +0x2E write needs a result (:59-60).
+        if (!CreateFromTable(column, (body.X, body.Y, body.Z), (body.X, body.Y, body.Z), (body.X, body.Y, body.Z))) return;
         int value = 0;
         if (record.Kind == SpawnTableEntry.KindDomeMeshEffect && record.Payload.Length >= 0x30)
         {
@@ -504,9 +532,22 @@ public sealed class LevelWeapons
 
         byte column = (byte)half.SecondaryColumn;
         if (!_weaponActionRow1.TryGetValue(column, out var record)) return;
+        // gAttachPartEffect.c:233-241: the new-node path clears bit 2 and sets bit 0 of the column's
+        // cell flags, so neither the deferral nor the distance gate applies; the 0xC block has no
+        // 0x40 bit and no owner, so the object (and its sound) sits at the part vertex (:205-206).
+        ClearCellFlags(column, 0x04, 0x01);
+        if (!CreateFromTable(column, muzzle, muzzle)) return;
         _attachedEffect = new WeaponEffectSpawn(column, record.Kind, 1, half.ObjWord00, 0x96,
             muzzle.X, muzzle.Y, muzzle.Z, null, MuzzleSide, false);
         EffectSpawns.Add(_attachedEffect);
+    }
+
+    /// <summary>The runtime cell-flag writes of the attach paths: clear <paramref name="clear"/>, set <paramref name="set"/>.</summary>
+    private void ClearCellFlags(byte column, ushort clear, ushort set)
+    {
+        if (SpawnFactory is not { } factory) return;
+        factory.SetCellFlags(PlayerSpawnBank, column,
+            (ushort)((factory.GetCellFlags(PlayerSpawnBank, column) & ~clear) | set));
     }
 
     private Shot SpawnKind15(MechBody body, ShotDefinition half, Model model,
@@ -989,14 +1030,18 @@ public sealed class LevelWeapons
         // v38, with local.unk49 = 5 and local.unk00 = 0x800.
         if (fp && def.ObjWord0E != 0)
             SpawnEffect((byte)def.ObjWord0E, beam.End.X, beam.End.Y, beam.End.Z,
-                BeamGeometry.ImpactEffectFlag, BeamGeometry.ImpactEffectParam, null, beam.ArmSide, false);
+                BeamGeometry.ImpactEffectFlag, BeamGeometry.ImpactEffectParam, null, beam.ArmSide, false,
+                // unk49 = 5 has no 0x40 instance bit and no owner: the sound uses the object's own
+                // translation, the far end v38 the block positions it at.
+                (beam.End.X, beam.End.Y, beam.End.Z));
         // Muzzle effect, gBeamPartUpdate.c:431-437: id = s1->unk15 or s3->unk1B (:266-268), with
         // local.unk49 = 0x60 and local.unk44 = the firing arm instance. The 0x0E branch clears id
         // and fp (:420-421), so it spawns neither.
         byte muzzleId = action == 0x0E ? (byte)0 : BeamGeometry.MuzzleEffectColumn(def, s1);
         if (muzzleId != 0)
             SpawnEffect(muzzleId, beam.X, beam.Y, beam.Z, 0, BeamGeometry.MuzzleEffectParam,
-                null, beam.ArmSide, false);
+                // unk49 = 0x60 carries the 0x40 bit with unk44 = the firing arm instance (:433-435).
+                null, beam.ArmSide, false, ArmInstance(beam.ArmSide));
         // 0x0E: gAttachNearPlayerEffect (:418-421, func_8005BDE4) attaches the sprite spawned from
         // source->unk0F (def + 0x1B) at row 1 - gGetEntitySpawnBank returns 1 for the player - to
         // the first arm record (b + 0x178, fixed: not the s7 parity instance of the muzzle
@@ -1023,8 +1068,12 @@ public sealed class LevelWeapons
             EffectSpawns[i] = existing with { Age = 0, X = beam.X, Y = beam.Y, Z = beam.Z };
             return;
         }
+        // gAttachNearPlayerEffect.c:238-240: the new-node path clears bit 2 of the column's cell
+        // flags (bit 0 untouched) before gSpawnTypeAtOwner, so the deferral cannot hit; the 0x40
+        // param block makes the arm instance b + 0x178 the parent's holder (:226-228, :247).
+        ClearCellFlags(column, 0x04, 0);
         SpawnEffect(column, beam.X, beam.Y, beam.Z, 0, BeamGeometry.NearPlayerLifetime, null,
-            0, true);
+            0, true, ArmInstance(0));
     }
 
     /// <summary>
@@ -1033,10 +1082,14 @@ public sealed class LevelWeapons
     /// and spawns nothing here.
     /// </summary>
     private void SpawnEffect(byte column, int x, int y, int z, int paramWord, int lifetimeTicks,
-        Shot? anchorShot, int armSide, bool nearPlayer)
+        Shot? anchorShot, int armSide, bool nearPlayer, (int X, int Y, int Z) soundAnchor)
     {
         if (column == 0) return;
         if (!_spawnRow1.TryGetValue(column, out var record)) return;
+        // An owner spawn (gWeaponFireDispatch.c:289) hands the shot entity - id from
+        // gSpawnQueuedEntity - to gSpawnTypeAtOwner; every other player spawn passes owner 0.
+        if (!CreateFromTable(column, (x, y, z), soundAnchor,
+                anchorShot is not null ? (anchorShot.X, anchorShot.Y, anchorShot.Z) : null)) return;
         WeaponRibbonEmitter? emitter = null;
         if (EmitterEffectParams.FromRecord(record) is { } parameters && (parameters.Flags & 4) == 0)
         {
@@ -1052,6 +1105,43 @@ public sealed class LevelWeapons
         }
         EffectSpawns.Add(new WeaponEffectSpawn(column, record.Kind, 1, paramWord, lifetimeTicks,
             x, y, z, anchorShot, armSide, nearPlayer) { RibbonEmitter = emitter });
+    }
+
+    /// <summary>
+    /// gSpawnTypeAtOwner(owner, column, block, 1, ...) through <see cref="SpawnFactory"/>: true when the
+    /// object was created (always, without a factory). Every created object - the requested one and
+    /// its child chain - reports its creation sound at <paramref name="soundAnchor"/>.
+    /// </summary>
+    private bool CreateFromTable(byte column, (int X, int Y, int Z) position, (int X, int Y, int Z) soundAnchor,
+        (int X, int Y, int Z)? owner = null)
+    {
+        if (SpawnFactory is not { } factory) return true;
+        _created.Clear();
+        var anchors = ViewGroundAnchors?.Invoke()
+            ?? (_lastBody is { } body ? new[] { (body.X, body.Z) } : Array.Empty<(int X, int Z)>());
+        if (!SpawnTableFactory.IsCreated(factory.SpawnTypeAtOwner(column, PlayerSpawnBank, position, anchors, _created, owner)))
+            return false;
+        foreach (var created in _created)
+            OnSpawnCreated?.Invoke(created.Type, created.SoundId, soundAnchor.X, soundAnchor.Y, soundAnchor.Z);
+        return true;
+    }
+
+    /// <summary>gGetEntitySpawnBank (func_8003BF50) answers 1 for the player entity.</summary>
+    private const int PlayerSpawnBank = 1;
+
+    /// <summary>
+    /// The translation of the arm instance <c>state + 0x178 + side * 76</c> (instance <c>+0x28</c>:
+    /// the coord block at <c>+0x04</c> is the 3x3 matrix followed by the translation,
+    /// gTransformPartVertex.c:29-32), i.e. where that arm's model matrix puts its origin in the
+    /// world. It is the <c>holder34</c> target of the spawn blocks that carry the 0x40 instance bit
+    /// (gCreateModelNode: block +0x44 replaces +0x34).
+    /// </summary>
+    private (int X, int Y, int Z) ArmInstance(int side)
+    {
+        if (_lastBody is not { } body) return LastMuzzle;
+        if (_lastParts is not { } parts || parts.Count <= 2 + side) return (body.X, body.Y, body.Z);
+        var arm = ArmMatrix(body, parts, side);
+        return (body.X + arm.Tx, body.Y + arm.Ty, body.Z + arm.Tz);
     }
 
     /// <summary>

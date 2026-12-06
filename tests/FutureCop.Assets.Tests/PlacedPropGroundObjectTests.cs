@@ -11,8 +11,8 @@ namespace FutureCop.Assets.Tests;
 /// (<c>gHandlePlacedPropMsg.c:86</c>), registered AND drawn through the scene-prop render pass.
 /// Shipped CW data opens this path - M2C 13, OV 3, M1A1 2, M3B 2, LAX1 1, M3A 1 type-12 records
 /// (22 props) - so the registration and the visibility below are live gameplay, not parity-only
-/// wiring. The type-25 mover arm (<c>gInitMoverObject.c:195</c>) stays unregistered until its
-/// step/draw path exists; the partially implemented linked gate is tested separately.
+/// wiring. The type-25 mover arm (<c>gInitMoverObject.c:195</c>) registers with option bit 4
+/// (<see cref="MoverObject"/>); the partially implemented linked gate is tested separately.
 /// </summary>
 public sealed class PlacedPropGroundObjectTests
 {
@@ -155,28 +155,47 @@ public sealed class PlacedPropGroundObjectTests
     }
 
     [Fact]
-    public void Type25Mover_IsNotRegisteredAndTakesNoLiveSlot()
+    public void Type25Mover_RegistersItsGroundObjectOnlyWithOptionBit4AndTakesALiveSlot()
     {
-        // Shipped data carries 11 type-25 records with the +0x25 & 4 gate bit (OV 8, M3B 3) plus
-        // 108 more type-25 records, but docs/todo/123 forbids registering them until
-        // gStepMoverObject (225 C lines) and their draw path exist: registering would create
-        // invisible-but-standable collision boxes. A type-25 record must therefore stay out of
-        // the ground table AND the live registry.
-        var source = new byte[0x30];
-        source[0x25] = 0x04; // the gInitMoverObject.c:195 gate bit, set - and still not registered
-        var record = Record(25, 0x100000, 0x200000, 0, source);
+        // Changed expectation (todo 132): this test used to pin that type-25 records are NOT
+        // registered (todo 123), because no gStepMoverObject/draw path existed. The mover is now
+        // ported (MoverObject), and the C registers it: the loader dispatches type 25 to
+        // gHandleMoverEntityMsg (func_8002F7C8, gGetEntityHandlerForType.c:12), whose message 2 is
+        // gInitMoverObject (gHandleMoverEntityMsg.c:42-43); that registers ground object 0 when the
+        // descriptor's +0x25 options byte has bit 4 (gInitMoverObject.c:135-138 copies st+0x25 to
+        // obj+0xA2, :195 `if (obj->flags & 4) gRegisterGroundObject(obj,0)`). The mover draws
+        // through the base handler's message 3 (gHandleMoverEntityMsg.c:51-52), which the port
+        // models with the scene-prop pass, so the box is no longer invisible.
+        var gated = new byte[0x30];
+        gated[0x25] = 0x04;
+        var record = Record(25, 0x100000, 0x200000, 0, gated);
+        var plain = Record(25, 0x140000, 0x200000, 0, new byte[0x30]) with { Id = 16 };
         var registry = RegistryWithModel(SingleBoxModel());
 
-        Assert.Equal(0, registry.PlaceMissionObjects(new[] { record }));
-        Assert.Empty(registry.LiveObjects.Entries);
+        Assert.Equal(2, registry.PlaceMissionObjects(new[] { record, plain }));
+        Assert.Equal(2, registry.Movers.Count);
+        Assert.Equal(registry.Movers, registry.LiveObjects.Entries.OfType<MoverObject>());
+        Assert.All(registry.Movers, mover => Assert.Contains(mover, registry.SceneRenderProps));
         Assert.Empty(registry.PlacedProps);
-        Assert.Empty(registry.SceneRenderProps);
 
-        // Even a cull centred on the record cannot make it a hit: nothing is registered, so the
-        // 0x20000000 bit is never set for it. Re-adding the type-25 arm of gInitMoverObject.c:195
-        // to CreateMissionObject turns this miss into a hit and fails the test.
+        // The entry reads the live 0x20000000 bit, which only the active-set cull writes.
+        Assert.Null(Probe(registry, record.X, record.Z));
+        registry.CullActiveElevators(record.X, record.Z);
+        var hit = Probe(registry, record.X, record.Z);
+        Assert.NotNull(hit);
+        Assert.Equal(0, hit!.Value.Id);
+        Assert.Same(registry.Movers[0], hit.Value.Surface);
+
+        // Without option bit 4 the mover holds its live slot but no ground entry.
+        registry.CullActiveElevators(plain.X, plain.Z);
+        Assert.Null(Probe(registry, plain.X, plain.Z));
+
+        // Message 5 (gHandleMoverEntityMsg.c:47-50) removes the ground entry and the live slot.
+        Assert.Equal(0, registry.Movers[0].OnMessage(5, 0, 0));
         registry.CullActiveElevators(record.X, record.Z);
         Assert.Null(Probe(registry, record.X, record.Z));
+        Assert.Single(registry.Movers);
+        Assert.Single(registry.LiveObjects.Entries);
     }
 
     [Fact]
