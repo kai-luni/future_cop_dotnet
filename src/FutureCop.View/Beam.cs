@@ -90,9 +90,8 @@ public sealed class Beam
     // func_8006B23C:340-342: the MIPS multiply keeps the low signed 32 bits before shifting.
     private static int Offset(int axis, int length) => unchecked(((axis >> 4) * length) >> 8);
 
-    // The unclipped far end of func_8006B23C:340-342. The original recomputes v38 from the owner's
-    // axis on every frame before it traces (:after_movement), so the trace always sees the full
-    // segment; the port re-derives the same segment here instead of remembering a shortened End.
+    // Re-clipping a retained visual segment always starts at its original far end. A new firing
+    // tick creates a new Beam with a freshly computed aim point (gBeamPartUpdate.c:237-350).
     private readonly (int X, int Y, int Z) _rawEnd;
 
     /// <summary>The firing half of the weapon record.</summary>
@@ -129,14 +128,12 @@ public sealed class Beam
     public int ArmSide { get; }
 
     /// <summary>
-    /// Set by <see cref="LevelWeapons.DeliverBeamHits"/> when this frame's segment reached an
-    /// entity: the port's stand-in for retail's locked target handle <c>c</c> (b-&gt;unk6C), which
-    /// gates the impact effect (<c>fp</c>) and feeds gSpawnChainBeamArcs as the arc source. For a
-    /// beam with a <see cref="LockedTarget"/> it is the retail fp of :294 (<see cref="LockScatter"/>).
+    /// Set by <see cref="LevelWeapons.DeliverBeamHits"/> for a scattered lock aim
+    /// (the <c>fp = 1</c> at gBeamPartUpdate.c:296). An unlocked segment never sets it.
     /// </summary>
     public bool HitEntityThisFrame { get; internal set; }
 
-    /// <summary>The first entity this frame's segment reached, or null (the retail <c>c</c>).</summary>
+    /// <summary>The locked entity passed to the beam effect path, or null (retail <c>c</c>).</summary>
     public LiveEntity? LastHitEntity { get; internal set; }
 
     /// <summary>
@@ -162,9 +159,11 @@ public sealed class Beam
     /// func_8006B23C:346-349: the far end is pulled back to the level surface when the beam hits it.
     /// The port samples the floor along the segment and keeps the first point strictly below it;
     /// <see cref="ClippedToGround"/> records that the clip fired, which is the trace result the
-    /// radial spread of :356 needs. A segment that only grazes the surface or starts on it is not a
-    /// hit: gTraceMapRay (func_800684AC) reports a crossing, and a beam fired at floor height from a
-    /// mech standing on that floor must not count as a map hit on its first sample.
+    /// radial spread of :356 needs. <see cref="LevelWeapons.AdvanceBeams"/> also clips retained
+    /// visual segments, but only a new beam can spread damage. A segment that only grazes the
+    /// surface or starts on it is not a hit: gTraceMapRay (func_800684AC) reports a crossing, and
+    /// a beam fired at floor height from a mech standing on that floor must not count as a map hit
+    /// on its first sample.
     /// </summary>
     /// <param name="map">The mission map.</param>
     public void ClipToGround(LevelMap map)

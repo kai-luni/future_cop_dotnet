@@ -167,9 +167,8 @@ public class LevelSceneRetirementTests
 
     /// <summary>
     /// Retail solo-frame order (800271A4.c:178-180): <c>gCullActiveEntitiesSolo</c> runs before
-    /// entity updates / weapon beam hit delivery (<c>DeliverBeamHits</c> walks <c>world.Active</c>).
-    /// An entity spawned or entering active range between two <see cref="LevelScene.AdvanceWalker"/>
-    /// calls must be hit by an active beam in that same frame, not delayed by one frame.
+    /// weapon updates. An unlocked half-1 beam's radial pass must see entities newly spawned or
+    /// entering active range in the same <see cref="LevelScene.AdvanceWalker"/> call.
     /// </summary>
     [ConftFact]
     public void ActiveBeamHitsNewlySpawnedAndNewlyInRangeEntitiesInSameAdvanceWalkerFrame()
@@ -201,15 +200,16 @@ public class LevelSceneRetirementTests
         Assert.DoesNotContain(movedIn, world.Active);
         Assert.DoesNotContain(spawned, world.Active);
 
-        // Beam along +X from walker with length 0x2000 covering both targets (0x1000 and 0x1800).
-        weapons.Beams.Add(new Beam(beamDef, walker.X, walker.Y, walker.Z, new[] { 0x10000, 0, 0 }, 0x200));
+        // Put both targets within the positive-damage portion of the unlocked beam's spread.
+        weapons.Beams.Add(new Beam(beamDef, walker.X, walker.Y + 0x1000, walker.Z,
+            new[] { 0x10000, 0, 0 }, 0x180));
 
         scene.AdvanceWalker(1, 0, AnalogPad.Digital);
 
         var spawnedHit = Assert.Single(spawned.Hits);
         var movedInHit = Assert.Single(movedIn.Hits);
-        Assert.Equal((short)beamDef.ObjWord00, spawnedHit.Damage);
-        Assert.Equal((short)beamDef.ObjWord00, movedInHit.Damage);
+        Assert.Equal((ushort)beamDef.ObjWord00, spawnedHit.Amount);
+        Assert.Equal((ushort)1, movedInHit.Amount);
     }
 
     private sealed class BeamTargetEntity : LiveEntity
@@ -217,7 +217,7 @@ public class LevelSceneRetirementTests
         private readonly int _recordId;
         private int _x, _y, _z;
 
-        public List<DirectHit> Hits { get; } = new();
+        public List<AreaHit> Hits { get; } = new();
 
         public BeamTargetEntity(int recordId, int x, int y, int z)
         {
@@ -241,7 +241,7 @@ public class LevelSceneRetirementTests
 
         public override int HandleMessage(int message, EntityWorld world, object? data)
         {
-            if (message == 14 && data is DirectHit hit) Hits.Add(hit);
+            if (message == 9 && data is AreaHit hit) Hits.Add(hit);
             return BaseHandler(message, this, world, data);
         }
     }

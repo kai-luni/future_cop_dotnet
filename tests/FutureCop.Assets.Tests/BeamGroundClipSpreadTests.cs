@@ -48,8 +48,7 @@ public sealed class BeamGroundClipSpreadTests
     /// <summary>
     /// A beam fired into the floor is pulled back to the surface, and that map hit stops the
     /// second-half spread: neither the target on the segment nor a bystander inside the
-    /// <c>unk0E &lt;&lt; 4</c> radius receives message 9. The direct-hit callback is unchanged and
-    /// still delivers message 14 to the entity the shortened segment reaches.
+    /// <c>unk0E &lt;&lt; 4</c> radius receives message 9. Without a lock, there is no message 14.
     /// </summary>
     [ConftFact]
     public void ABeamPulledBackToTheTerrainSpreadsNothing()
@@ -77,7 +76,7 @@ public sealed class BeamGroundClipSpreadTests
         Assert.Equal(ground, beam.End.Y);
 
         var end = beam.End;
-        // On the (shortened) segment, so the direct half must still reach it.
+        // Even a target on the (shortened) segment must not receive a direct callback without a lock.
         var target = new BlastProbe(3, beam.X, beam.Z,
             y: beam.Y + (end.Y - beam.Y) / 4, radius: 0x400);
         // 0x1000 from the far end in XZ: inside the 512 << 4 = 0x2000 spread radius, outside the
@@ -96,10 +95,8 @@ public sealed class BeamGroundClipSpreadTests
 
         int hits = weapons.DeliverBeamHits(world);
 
-        // Direct half unchanged: message 14 with the def + 0x0C damage word.
-        Assert.Equal(1, hits);
-        var direct = Assert.Single(target.DirectHits);
-        Assert.Equal((short)2, direct.Damage);
+        Assert.Equal(0, hits);
+        Assert.Empty(target.DirectHits);
         Assert.Empty(bystander.DirectHits);
 
         // Radial half suppressed: (s5 & 0xFF) != 0 keeps the C at skip_callback (:356-368).
@@ -134,7 +131,9 @@ public sealed class BeamGroundClipSpreadTests
         weapons.BeamSourceWord = 0x8021;
         weapons.Beams.Add(beam);
 
-        Assert.Equal(1, weapons.DeliverBeamHits(world));
+        Assert.Equal(0, weapons.DeliverBeamHits(world));
+        Assert.Empty(target.DirectHits);
+        Assert.Empty(bystander.DirectHits);
 
         // radius 512 << 4 = 0x2000, strength def + 0x0C = 2: the target sits on the far end and takes
         // the full strength, the bystander 0x1000 away keeps ((0x2000 - 0x1000) * 0x100000) >> 32 = 1.

@@ -6,9 +6,8 @@ using Xunit;
 namespace FutureCop.Assets.Tests;
 
 /// <summary>
-/// The second radial half of a beam: gBeamPartUpdate (func_8006B23C) fires func_800410BC at the
-/// segment's far end for a first-half beam whose def + 0x0E spread word is positive, which
-/// <see cref="LevelWeapons.DeliverBeamHits"/> wires into the port's beam advance.
+/// The unlocked second radial half of a beam: gBeamPartUpdate.c:352-377 calls func_800410BC at
+/// the segment's far end when the def + 0x0E spread word is positive and the trace is clear.
 /// </summary>
 public sealed class BeamRadialSpreadTests
 {
@@ -62,10 +61,9 @@ public sealed class BeamRadialSpreadTests
 
         int hits = weapons.DeliverBeamHits(world);
 
-        // The direct half: message 14 with def + 0x0C damage and def + 0x1F kind.
-        Assert.Equal(1, hits);
-        var direct = Assert.Single(target.DirectHits);
-        Assert.Equal((short)2, direct.Damage);
+        // No lock: :363-364 skips message 14 after spreading at the far end.
+        Assert.Equal(0, hits);
+        Assert.Empty(target.DirectHits);
         Assert.Empty(bystander.DirectHits);
 
         // The radial half: radius 512 << 4 = 0x2000, strength def + 0x0C = 2. A target 0x100 from

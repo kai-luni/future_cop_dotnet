@@ -926,10 +926,9 @@ public sealed class LevelWeapons
 
     internal void AdvanceBeams(bool stepEmitters)
     {
-        // gWeaponSlotUpdate sends the slot types 0x0A..0x0C and 0x0E to gBeamPartUpdate every frame
-        // the trigger is held, so a live beam delivers its direct hit once per frame. The map trace of
-        // :346 runs before the radial spread (:356) and the callback (:366) that read its result, and
-        // retail re-traces the same segment each of those frames.
+        // One gWeaponSlotUpdate call at an eligible firing tick creates one beam and delivers
+        // damage once (gWeaponSlotUpdate.c:173-192, gBeamPartUpdate.c:352-385). The scene advances
+        // queued beams before polling the next trigger. Older segments are only a visual tail.
         BeamPrimitives.Clear();
         foreach (var beam in Beams)
         {
@@ -1184,41 +1183,30 @@ public sealed class LevelWeapons
     public LiveEntity? BeamAttacker { get; set; }
 
     /// <summary>
-    /// The direct-hit callback of gBeamPartUpdate (func_8006B23C:196-201, <c>do_cb</c>, the same
-    /// record 8005F018.c:407 builds): a beam whose segment reaches an entity delivers message 14
+    /// The direct-hit callback of gBeamPartUpdate (func_8006B23C:380-385, <c>do_cb</c>, the same
+    /// record 8005F018.c:407 builds) delivers message 14
     /// with the <see cref="DirectHit"/> payload - damage <c>s3-&gt;unk0C</c> (def + 0x0C, the same
     /// word the projectile stores at +0x1A), kind <c>e-&gt;unk1F</c> (def + 0x1F, the byte
-    /// gWeaponSlotUpdate passes as gBeamPartUpdate's arg2), source <c>self-&gt;unk14</c> - to every
-    /// entity the segment touches. Returns the number of hits delivered this frame.
+    /// gWeaponSlotUpdate passes as gBeamPartUpdate's arg2), source <c>self-&gt;unk14</c> - only to the
+    /// locked entity. Returns the number of direct callbacks delivered this frame.
     /// </summary>
     /// <remarks>
     /// <para>
-    /// The C fires the callback on its locked target handle only, and with no lock (<c>c == 0</c>)
-    /// it skips the callback entirely: <c>chk_s5</c> goes to <c>skip_callback</c> at :376-377 (and
-    /// the <c>flag</c> path of :352-365 never reaches <c>do_cb</c> either), so retail delivers no
-    /// direct hit for an unlocked beam. A beam fired with a lock takes that path
-    /// (<see cref="DeliverLockedBeamHit"/>). PORT-ONLY DEVIATION: for a beam fired without a lock
-    /// the port keeps a segment test against the active entities, so an unlocked beam can damage
-    /// an entity retail would not touch; it is not retail behaviour. A map hit makes the C skip the
-    /// callback as well (<c>s5 &amp; 0xFF</c>, gBeamPartUpdate.c:356-378); the port keeps the callback
-    /// and only shortens the segment (<see cref="Beam.ClipToGround"/>), so a beam blocked by terrain
-    /// stops short of the entities behind it. Only the radial spread follows the retail map-hit gate.
+    /// With no lock (<c>c == 0</c>), gBeamPartUpdate.c:363-364,376-377 skips the callback;
+    /// the visual segment does not test entities. A map hit skips both the direct callback
+    /// and the radial spread (gBeamPartUpdate.c:356-378).
     /// </para>
     /// <para>
-    /// The radial spread of the second half runs before the callback, per beam and frame: a half-1
-    /// beam whose <c>s3-&gt;unk0E</c> is positive calls gApplyRadialContactDamage at the far end with
-    /// <c>s3-&gt;unk0C</c> as the strength and <c>unk0E &lt;&lt; 4</c> as the radius - but only when the
-    /// map trace missed. The C tests <c>(s5 &amp; 0xFF) == 0</c> (gBeamPartUpdate.c:356) and takes
-    /// <c>skip_callback</c> otherwise, so a beam pulled back to the terrain spreads nothing. The port's
-    /// stand-in for that trace is <see cref="Beam.ClipToGround"/>: it records the hit in
-    /// <see cref="Beam.ClippedToGround"/>, and a beam with that flag set skips the spread.
+    /// The radial spread of the second half runs before the callback: a half-1 beam whose
+    /// <c>s3-&gt;unk0E</c> is positive calls gApplyRadialContactDamage at the lock's instance origin
+    /// or, without a lock, at the beam end. The strength is <c>s3-&gt;unk0C</c> and the radius is
+    /// <c>unk0E &lt;&lt; 4</c> (gBeamPartUpdate.c:352-365).
     /// </para>
     /// <para>
-    /// The C traces at :346 and spreads at :356 inside one call, once per frame the trigger is held.
-    /// The trace is the caller's job: <see cref="AdvanceBeams"/> re-clips every live beam against
-    /// <see cref="BeamGroundMap"/> right before this method, so the flag always reflects this frame's
-    /// trace. The segment is fixed at spawn, so re-tracing lands on the same ground and the flag
-    /// gates every frame of the beam's <see cref="Beam.LifeFrames"/> life, like retail.
+    /// Each eligible trigger update computes a fresh aim point and delivers at most one callback
+    /// in retail (gWeaponSlotUpdate.c:173-195, gBeamPartUpdate.c:237-385). The scene delivers the
+    /// queued beam on its first <see cref="AdvanceBeams"/> tick, after clipping it with the port's
+    /// height-field trace. Older beams keep their aim point only for the visual tail.
     /// </para>
     /// </remarks>
     /// <param name="world">The entity world the beams deliver into (see <see cref="BeamHitWorld"/>).</param>
@@ -1233,49 +1221,16 @@ public sealed class LevelWeapons
                 hits += DeliverLockedBeamHit(world, beam);
                 continue;
             }
+            if (beam.Age != 0) continue;  // The visual tail does not deliver another radial hit.
             var definition = beam.Definition;
-            // func_8006B23C:352-366: a second-half beam (the item + 0x24 record, flag of :240-247)
-            // whose type is not 0x0E and whose s3->unk0E is positive spreads gApplyRadialContactDamage
-            // around its far end, with s3->unk0C as the strength and unk0E << 4 as the radius. Without
-            // a locked target the C takes the c == 0 branch and uses the beam end v38, which is the
-            // branch the port always takes. :356 gates the whole thing on the map trace missing:
-            // (s5 & 0xFF) == 0, i.e. the beam did not hit the terrain.
+            // gBeamPartUpdate.c:352-377: without a lock, a positive second-half spread may still
+            // hit around v38 on a clear trace, but never falls through to the direct callback.
             if (definition.Half == 1 && definition.Action != 0x0E && definition.DamageWord > 0
                 && !beam.ClippedToGround)
             {
                 RadialContactDamage.Apply(world, new[] { beam.End.X, beam.End.Y, beam.End.Z },
                     unchecked((short)definition.ObjWord00), definition.DamageWord << 4,
                     BeamSourceWord, BeamAttacker);
-            }
-            var hit = new DirectHit(
-                BeamSourceWord,
-                unchecked((short)definition.ObjWord00),
-                KindOf(definition),
-                BeamAttacker);
-            foreach (var entity in world.Active)
-            {
-                if (entity.RuntimeId <= 0 || (entity.Flags & 4) != 0 || entity.Coord is not { } coord) continue;
-                var (cx, cy, cz) = ClosestSegmentPoint(beam, coord);
-                if (!EntityPairCollision.ReachesPartTest(coord, new CollisionCoord(cx, cy, cz, 0, 0, 0)))
-                    continue;
-                entity.HandleMessage(14, world, hit);
-                beam.HitEntityThisFrame = true;
-                beam.LastHitEntity ??= entity;
-                hits++;
-            }
-            foreach (var entity in ExtraHitTargets)
-            {
-                // Entities outside the active list take part the same way. They keep their block id for
-                // their whole life (the type-0x25 drone is never retired, 800357C0.c:148-161), so the
-                // runtime-id gate of the active list does not apply to them.
-                if ((entity.Flags & 4) != 0 || entity.Coord is not { } coord) continue;
-                var (cx, cy, cz) = ClosestSegmentPoint(beam, coord);
-                if (!EntityPairCollision.ReachesPartTest(coord, new CollisionCoord(cx, cy, cz, 0, 0, 0)))
-                    continue;
-                entity.HandleMessage(14, world, hit);
-                beam.HitEntityThisFrame = true;
-                beam.LastHitEntity ??= entity;
-                hits++;
             }
         }
         return hits;
@@ -1300,7 +1255,7 @@ public sealed class LevelWeapons
         // fp of :294 plus the c of gSpawnChainBeamArcs (:404, read only when the trace missed).
         beam.HitEntityThisFrame = beam.LockScatter;
         beam.LastHitEntity = c;
-        if (definition.Action == 0x0E || !ReferenceEquals(LockedEntity?.Invoke(), c)) return 0;
+        if (beam.Age != 0 || definition.Action == 0x0E || !ReferenceEquals(LockedEntity?.Invoke(), c)) return 0;
         if (beam.ClippedToGround) return 0;
         if (definition.Half == 1 && definition.DamageWord > 0)
         {
@@ -1326,18 +1281,5 @@ public sealed class LevelWeapons
         int offset = half.RecordOffset + 0x04 + half.Half * 0x20 + 0x1F;
         var bytes = _file.Bytes;
         return (uint)offset < bytes.Length ? bytes[offset] : (byte)0;
-    }
-
-    /// <summary>The point of the beam segment closest to the entity's collision center (long math).</summary>
-    private static (int X, int Y, int Z) ClosestSegmentPoint(Beam beam, CollisionCoord coord)
-    {
-        long dx = beam.End.X - beam.X, dy = beam.End.Y - beam.Y, dz = beam.End.Z - beam.Z;
-        long lengthSq = dx * dx + dy * dy + dz * dz;
-        if (lengthSq == 0) return (beam.X, beam.Y, beam.Z);
-        long dot = (coord.X - beam.X) * dx + (coord.Y - beam.Y) * dy + (coord.Z - beam.Z) * dz;
-        long t = Math.Clamp(dot, 0, lengthSq);
-        return ((int)(beam.X + t * dx / lengthSq),
-                (int)(beam.Y + t * dy / lengthSq),
-                (int)(beam.Z + t * dz / lengthSq));
     }
 }
