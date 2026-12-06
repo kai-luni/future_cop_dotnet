@@ -610,40 +610,45 @@ public class WeaponPickupTests
         Assert.Equal(9999, field.ReserveLimit(slots, 0));
     }
 
-    [RetailFact]
-    public void AttachedSecondPlayerScalesItsLimitsWithTheSecondSessionLevel()
+    [ConftFact]
+    public void SecondPlayerCollectsAmmoAndReserveAtItsOwnLimits()
     {
-        var mis = FindPrecinctAssault();
-        Assert.NotNull(mis);
-        var file = new MisFile(mis!);
-        var map = LevelMap.FromMisFile(mis!);
-        var scene = new LevelScene(mis!);
-        scene.EnableMechMovement();
-        scene.EnableFiring();
-
-        // 800579D4.c:188-191: the second player entity takes the free slot index 1 as its +0xC1 byte.
-        var walker = scene.Walker!;
-        var partner = new MechBody { Port = 1, X = walker.X + 0x30000, Z = walker.Z };
-        scene.AttachSecondPlayer(partner, 16);
-        var first = scene.Pickups!.Player.Slots;
-        var second = new WeaponSlots { Port = partner.Port };
-        var registry = WeaponCatalog.LoadRegistry(file);
-        second.Reset(WeaponSlots.DefaultSlotIds, registry, 1);
-
-        // Session +0x8 = 1 and +0x98 = 2: P1's slot 0 limit gains a quarter, P2's gains a half.
-        var field = WeaponPickups.FromMission(file.Bytes, registry, map, 1, 2);
-        Assert.Equal(0, first.Port);
-        Assert.Equal(7500, field.AmmoLimit(first, 0));
-        Assert.Equal(9000, field.AmmoLimit(second, 0));
-        Assert.NotEqual(field.ReserveLimit(first, 1), field.ReserveLimit(second, 1));
-
-        // The resupply path (func_8006BE90) fills each player to its own maximum.
-        first.Ammo[0] = 0;
-        second.Ammo[0] = 0;
-        Assert.False(field.RefillAmmo(first, 0, -1));
-        Assert.False(field.RefillAmmo(second, 0, -1));
+        var flow = SplitScreenFrameDriverTests.StartConftLevel(menuDowns: 3, beforeStart: frontEnd =>
+        {
+            frontEnd.Session.PlayerOption = 1;
+            frontEnd.Session.PlayerOption2 = 2;
+            frontEnd.LoadoutSelection[0, 0] = frontEnd.LoadoutSelection[0, 1] = 1; // 0x00
+            frontEnd.LoadoutSelection[1, 0] = frontEnd.LoadoutSelection[1, 1] = 1; // 0x10
+        });
+        var scene = flow.Level!;
+        var pickups = scene.Pickups!;
+        var first = pickups.Player.Slots;
+        var second = pickups.Players[1]!.Slots;
+        var partner = scene.SecondPlayer!;
         Assert.Equal(7500, first.Ammo[0]);
         Assert.Equal(9000, second.Ammo[0]);
+        // The refill uses definition +0x28, not the starting reserve read by the loadout reset.
+        var definitions = WeaponPickups.FromMission(new MisFile(scene.MissionPath).Bytes, scene.Weapons!.Registry, map: null);
+        int reserveWord = definitions.LimitsOf(0x10).ReserveWord;
+        Assert.True(reserveWord >= 4);
+        int p2Reserve = reserveWord + (reserveWord >> 1);
+        first.Ammo[0] = first.Reserve[1] = 1;
+        second.Ammo[0] = second.Reserve[1] = 0;
+
+        // CONFT's pickups 100 and 284 grant full slot-0 ammo and slot-1 reserve, respectively.
+        foreach (int id in new[] { 100, 284 })
+        {
+            var item = pickups.Items.Single(p => p.SectionId == id);
+            var walker = scene.Walker!;
+            Assert.False(WeaponPickups.Overlaps(item, walker.X, walker.Y, walker.Z));
+            (partner.X, partner.Y, partner.Z) = (item.X, item.Y, item.Z);
+            flow.Advance(1.0 / 60);
+            Assert.True(item.Collected);
+        }
+        Assert.Equal(1, first.Ammo[0]);
+        Assert.Equal(1, first.Reserve[1]);
+        Assert.Equal(9000, second.Ammo[0]);
+        Assert.Equal(p2Reserve, second.Reserve[1]);
     }
 
     // ---- retail -----------------------------------------------------------------------------

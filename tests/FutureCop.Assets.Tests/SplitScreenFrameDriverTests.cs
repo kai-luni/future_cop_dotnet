@@ -33,13 +33,19 @@ public sealed class SplitScreenFrameDriverTests
     }
 
     /// <summary>Menu entry 3 (1 PLAYER) or 4 (2 PLAYER COMPETITIVE) through to the CONFT scene.</summary>
-    internal static MenuFlow StartConftLevel(int menuDowns)
+    internal static MenuFlow StartConftLevel(int menuDowns, Action<PrecinctAssaultFrontEnd>? beforeStart = null)
     {
         var flow = new MenuFlow(FrontEndPath()!, SceneKind.Level, TextWriter.Null, TextWriter.Null,
             enableLevelMovement: true);
         for (int i = 0; i < menuDowns; i++) flow.HandleKey(Down);
         flow.HandleKey(Enter);
-        for (int i = 0; i < menuDowns + 3; i++) flow.HandleKey(Enter);
+        for (int i = 0; i < menuDowns + 3 && flow.Screen != MenuScreen.Loadout; i++) flow.HandleKey(Enter);
+        if (beforeStart is not null)
+        {
+            Assert.Equal(MenuScreen.Loadout, flow.Screen);
+            beforeStart(flow.FrontEnd);
+        }
+        flow.HandleKey(Enter);
         Assert.Equal(MenuScreen.Scene, flow.Screen);
         Assert.NotNull(flow.Level);
         return flow;
@@ -62,6 +68,44 @@ public sealed class SplitScreenFrameDriverTests
         Assert.Equal(1, level.SecondPlayer.Port);
         Assert.Equal(16, level.SecondActor!.Id);
         Assert.Equal(12, level.PlayerUnit!.RecordId);
+    }
+
+    [ConftFact]
+    public void SplitLevelStartsWithEachPlayersSelectedLoadoutAndCounterScale()
+    {
+        var flow = StartConftLevel(menuDowns: 3, beforeStart: frontEnd =>
+        {
+            frontEnd.Session.PlayerOption = 1;
+            frontEnd.Session.PlayerOption2 = 2;
+            frontEnd.LoadoutSelection[0, 0] = 1; // 0x00
+            frontEnd.LoadoutSelection[0, 1] = 2; // 0x02
+        });
+        var level = flow.Level!;
+        var slots = level.Pickups!.Players;
+        Assert.Equal(2, slots.Count);
+        var first = slots[0]!.Slots;
+        var second = slots[1]!.Slots;
+        Assert.Same(level.Weapons!.Slots, first);
+        Assert.NotSame(first, second);
+        Assert.Equal(0, first.Port);
+        Assert.Equal(level.SecondPlayer!.Port, second.Port);
+        Assert.Equal(0x00, first.SlotIds[0]);
+        Assert.Equal(0x02, second.SlotIds[0]);
+
+        for (int i = 0; i < first.SlotIds.Length; i++)
+        {
+            Assert.Equal(flow.FrontEnd.Session.Loadout[i], first.SlotIds[i]);
+            Assert.Equal(flow.FrontEnd.Session.Loadout[3 + i], second.SlotIds[i]);
+            var p1Record = level.Weapons.Registry[first.SlotIds[i]];
+            var p2Record = level.Weapons.Registry[second.SlotIds[i]];
+            Assert.Equal(p1Record.AmmoA + (p1Record.AmmoA >> 2), first.Ammo[i]);
+            Assert.Equal(p2Record.AmmoA + (p2Record.AmmoA >> 1), second.Ammo[i]);
+            Assert.Equal(p2Record.AmmoB + (p2Record.AmmoB >> 1), second.Reserve[i]);
+        }
+        var hud = flow.BuildHud(1).Player;
+        Assert.Equal(second.Ammo, hud.Value84);
+        Assert.Equal(second.Reserve, hud.Value8A);
+        Assert.Equal(second.SlotIds.Select(id => (int)id), hud.Value90);
     }
 
     [ConftFact]

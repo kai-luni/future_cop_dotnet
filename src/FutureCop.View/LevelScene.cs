@@ -235,6 +235,8 @@ public sealed partial class LevelScene
     private readonly RetailRandom _weaponRandom = new();
     private WeaponPickups? _pickupField;
     private PickupItems? _pickups;
+    private IReadOnlyList<byte> _secondLoadout = WeaponSlots.DefaultSlotIds;
+    private bool _sharedResupplyGaugesBlocked;
     private readonly Dictionary<WeaponPickup, LiveEntity> _pickupEntities = new();
     private bool _pickupsBoundToCsac;
 
@@ -265,20 +267,32 @@ public sealed partial class LevelScene
     private bool _fireEnabled;
 
     /// <summary>Enables firing for the interactive viewer; the scene then advances live projectiles.</summary>
-    public void EnableFiring()
+    /// <param name="session">The confirmed loadouts and difficulty options, or retail boot defaults.</param>
+    public void EnableFiring(PrecinctAssaultSession? session = null)
     {
         _fireEnabled = true;
-        _ = Weapons;
+        var weapons = Weapons!;
         // gApplyPlayerResupply.c:188-199 refills the live weapon control block. Its health path
         // reads and writes the entity's +0x1C and caps it at that entity's +0x1E (:145-163).
         if (_pickups is null)
         {
-            _pickupField = WeaponPickups.FromMission(_file.Bytes, WeaponCatalog.LoadRegistry(_file), Map);
+            int difficulty = session?.PlayerOption ?? WeaponSlots.DefaultDifficulty;
+            int secondaryDifficulty = session?.PlayerOption2 ?? WeaponSlots.DefaultDifficulty;
+            _pickupField = WeaponPickups.FromMission(_file.Bytes, weapons.Registry, Map,
+                difficulty, secondaryDifficulty);
             _pickupField.OnRetired = RetirePickupEntity;
+            if (session is not null)
+            {
+                // gResetActorAndPlaceView.c:224-234 copies the three session ids for each port.
+                weapons.Equip(session.Loadout.Take(WeaponSlots.Count).Select(id => (byte)id).ToArray(), difficulty);
+                _secondLoadout = session.Loadout.Skip(WeaponSlots.Count).Select(id => (byte)id).ToArray();
+                _sharedResupplyGaugesBlocked = session.Split != 0;
+            }
             _pickups = new PickupItems(_pickupField,
-                PlayerResupplyState.ForWalker(Weapons!.Slots, () => PlayerUnit?.Health ?? 0,
+                PlayerResupplyState.ForWalker(weapons.Slots, () => PlayerUnit?.Health ?? 0,
                     v => { if (PlayerUnit is { } unit) unit.Health = (short)v; },
                     () => PlayerUnit?.MaxHealth ?? 0));
+            AttachSecondPlayerResupply();
         }
         EnableObjectives();
         // gBeamPartUpdate (func_8006B23C) traces the segment against the level map every frame
@@ -1404,10 +1418,23 @@ public sealed partial class LevelScene
             throw new ArgumentException($"Second player actor id {actorId} collides with player 1.", nameof(actorId));
         if (_secondPlayerId != 0 && _secondPlayerId != actorId && _playerTargets.Remove(_secondPlayerId, out var removed))
             removed.Detach();
+        body.Port = 1; // gInitPlayerUnit.c:188-190 stores the registration index in control +0xC1.
         _secondPlayer = body;
         _secondPlayerId = actorId;
+        AttachSecondPlayerResupply();
         UpdatePlayerTarget(actorId, body, _secondPlayerWeaponInput);
         if (_purchasePads is { } pads) pads.TargetCandidatesStale = true;
+    }
+
+    private void AttachSecondPlayerResupply()
+    {
+        if (_secondPlayer is not { } body || _pickups is null || _pickupField is null) return;
+        var slots = new WeaponSlots { Port = body.Port };
+        slots.Reset(_secondLoadout, _pickupField.Registry, _pickupField.Difficulty, _pickupField.SecondaryDifficulty);
+        _pickups.AttachSecondPlayer(PlayerResupplyState.ForWalker(slots,
+            () => SecondPlayerUnit?.Health ?? 0,
+            v => { if (SecondPlayerUnit is { } unit) unit.Health = (short)v; },
+            () => SecondPlayerUnit?.MaxHealth ?? 0), _sharedResupplyGaugesBlocked);
     }
 
     /// <summary>
@@ -1850,9 +1877,9 @@ public sealed partial class LevelScene
     /// <see cref="AdvanceSplitFrame"/> drives): the mission's second type-1 record becomes the
     /// player entity of <c>D_8009FA58[1]</c> the way gInitPlayerUnit (800579D4.c:176-191) fills the
     /// first free slot, with its own body on port 1 (the info +0xC1 side, 800579D4.c:191) and its
-    /// own player unit. The world then counts two players. P2 has no ported weapon slots, chase
-    /// camera or view, and the rival-player contact of func_8005220C is the port-only fallback
-    /// documented in <see cref="FutureCop.Game.Mech.MechWalker.Tick"/>.
+    /// own player unit. The world then counts two players. P2's loadout can receive pickups, but its
+    /// weapon firing, chase camera and view are not ported. Rival-player contact is the port-only
+    /// fallback documented in <see cref="FutureCop.Game.Mech.MechWalker.Tick"/>.
     /// </summary>
     public void EnableSecondPlayer()
     {
@@ -1863,7 +1890,6 @@ public sealed partial class LevelScene
             ?? throw new InvalidDataException($"mission {MissionPath} has no second player actor");
         var body = MechSpawn.CreateWalker(actor, PlayerForm.ModelOf(actor, _file.Models, 0), Map,
             PlayerForm.ModelOf(actor, _file.Models, 2));
-        body.Port = 1;
         _secondPlayerUnit = new PlayerUnit(actor.Id, body.X, body.Y, body.Z, body.Health, new PlayerUnitHooks
         {
             Retired = OnPlayerRetired,
@@ -2216,7 +2242,12 @@ public sealed partial class LevelScene
         // The port scans the pickup field here in place of the frame's collision-grid contacts
         // (gRunSoloSessionFrame:192 -> gTestEntityPairCollision:99-100). The retail box test is
         // gApplyRotatingPropProximityEffect (8002FF6C), called by gHandleRotatingPropMsg on message 11.
-        _pickups?.Update(_walker.X, _walker.Y, _walker.Z);
+        if (_pickups is { } pickups)
+        {
+            pickups.Update(_walker.X, _walker.Y, _walker.Z);
+            if (secondFlags.HasValue && _secondPlayer is { } partner && _secondPlayerUnit is { Dead: false })
+                pickups.UpdateSecondPlayer(partner.X, partner.Y, partner.Z);
+        }
         _weapons?.AdvanceRecoil(frameDelta);
 
         // The retirement effects age on the same clock as the fire tail's muzzle effects
@@ -2255,8 +2286,8 @@ public sealed partial class LevelScene
         // second player's control block decodes from its own word in this same tick (80055E10.c:55-80;
         // a locked control +0x310 returns before any phase advances, mirrored by the Frozen gate). The
         // next frame's pad scan (800271A4.c:181) then reads P2's own edge from P2's target word
-        // (80031C74.c:102, 8002F8B8.c:110-125), never P1's. Only the special phase is decoded: the
-        // pad gate is P2's only reader and P2 has no ported weapon slots.
+        // (80031C74.c:102, 8002F8B8.c:110-125), never P1's. P2's firing path is still unported,
+        // so only the special phase is decoded here.
         if (_secondPlayer is { } secondInput && secondInput.Frozen == 0)
             _secondPlayerWeaponInput.PollSpecial(SecondHeldPadWord);
         // The region-pass pair sweep (:191) offers the spawned units after the player update.
@@ -2278,8 +2309,8 @@ public sealed partial class LevelScene
     /// hit-flash step, the masked control word into the walker or hover integrator
     /// (<see cref="FutureCop.Game.Mech.MechPlayer.Update"/> on the shared world, the body on port 1),
     /// then the unit's damage timer and respawn countdown with the checkpoint copy of
-    /// func_80058714:138. The weapon slots, aim, pickups and chase camera of the retail tail are
-    /// P1-only in the port: P2 has no ported weapon slots.
+    /// func_80058714:138. Player 2's pickup scan follows both body updates; weapon firing, aim and
+    /// chase camera are still P1-only in the port.
     /// </summary>
     private void StepSecondPlayer(MechBody body, PlayerUnit unit, int ticks, int steps, uint flags, AnalogPad pad)
     {
