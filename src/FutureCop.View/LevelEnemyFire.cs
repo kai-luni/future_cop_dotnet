@@ -95,7 +95,19 @@ public sealed class LevelEnemyFire
     /// own OnPlaySound (LevelSceneArmy) is the one the scheduler steps against.
     /// </summary>
     public Action<int, int, int, int>? OnPlaySound { get; set; }
+
+    /// <summary>
+    /// The creation-sound tail of gSpawnObjectFromTable (gSpawnObjectFromTable.c:424-478) for each
+    /// drained spawn the port constructs: (type, soundId11, anchor X, Y, Z). The sound id is the
+    /// definition's +0x16 byte (<see cref="SpawnCreationSound.SoundIdOf"/>, 0 when the column has no
+    /// record in the spawn's bank); the anchor is the recorded spawn position. The scene binds it
+    /// to <see cref="SpawnCreationSound.Emit"/> over its mixer and players.
+    /// </summary>
+    public Action<int, byte, int, int, int>? OnSpawnCreated { get; set; }
     private readonly Dictionary<byte, SpawnTableEntry> _spawnRow0 = new();
+    // soundId11 per (bank, column): definition +0x16 of the D_800A7040 record installed last
+    // (gInstallSpawnRecord replaces the slot, so file order's last record wins as in _spawnRow0).
+    private readonly Dictionary<(int Row, byte Column), byte> _spawnSoundIds = new();
     private readonly List<UnitBinding> _units = new();
     private readonly List<Shot> _shots = new();
     private readonly List<MuzzleEffect> _muzzleEffects = new();
@@ -115,6 +127,9 @@ public sealed class LevelEnemyFire
         // effect columns resolve against the mission's standalone tACT spawn-record stream.
         foreach (var entry in EnemySpawnTable.ScanBank(mission, 0))
             _spawnRow0[entry.Column] = entry;
+        for (int row = 0; row < 2; row++)
+            foreach (var record in EnemySpawnTable.ScanBankRecords(mission, row))
+                _spawnSoundIds[(row, record.Column)] = SpawnCreationSound.SoundIdOf(record.Payload);
         World = new EnemyWorld(0, 64)
         {
             // D_800A2300 is one table per mission: the scene hands its instance over when it has one,
@@ -403,6 +418,15 @@ public sealed class LevelEnemyFire
                     Z = spawn.Position[2],
                     Age = 0,
                 });
+                // gSpawnObjectFromTable.c:424-478. Both drained shapes anchor on the recorded
+                // position: the enemy tail's parent block carries no 0x40 holder bit
+                // (gFireEntityWeapon.c:439 objBuf[0x59] = 4, :446 objBuf[0x49] = 5), so the sound
+                // takes the object's matrix translation, which gCreateModelNode copied from that
+                // position; the player's spawns pass the player entity as owner, whose holder
+                // target is entity + 0x28 and whose +0x50 x/z is the recorded unit position.
+                _spawnSoundIds.TryGetValue((spawn.Row, (byte)spawn.Column), out byte soundId);
+                OnSpawnCreated?.Invoke(spawn.Column, soundId,
+                    spawn.Position[0], spawn.Position[1], spawn.Position[2]);
             }
             environment.TypeAtOwnerSpawns.Clear();
         }
