@@ -1,4 +1,5 @@
 using FutureCop.Assets;
+using FutureCop.Game.Mech;
 
 namespace FutureCop.View;
 
@@ -44,7 +45,7 @@ public sealed class Shot
     /// </param>
     /// <param name="pursuitState">
     /// unkE0 at spawn. func_8005E47C:108-109 stores 1 only when a target object is passed, 0 otherwise;
-    /// the port has no targets, so the fire path passes 0.
+    /// the level fire path passes 1 for a direct shot fired at the player lock (gWeaponFireDispatch.c:205-212).
     /// </param>
     public Shot(ShotDefinition definition, Model model, int x, int y, int z,
         double speedMultiplier = 1.0, double aimDegrees = 90.0, int[]? direction = null,
@@ -94,6 +95,13 @@ public sealed class Shot
     /// <summary>unkE0: 0 straight flight, 1/3 pursuit (with the speed brake), 2 climb.</summary>
     public int PursuitState { get; private set; }
 
+    /// <summary>
+    /// The +0x5C aim point of the shot's spawn target unkC4 (gProjectileInit.c:212, args +0x34 of
+    /// gSpawnDirectShot), read on every pursuit tick of func_80035B7C:473. Null while the target is
+    /// not live: retail drops the pursuit block at :471-472 when the stored serial no longer matches.
+    /// </summary>
+    public Func<(int X, int Y, int Z)?>? PursuitTarget { get; set; }
+
     /// <summary>True once the mover set unk1C = -1 (leash, speed brake).</summary>
     public bool Stopped => _stopped;
 
@@ -142,9 +150,40 @@ public sealed class Shot
         {
             if (!ShotMotion.DecaySpeed(ref _speedScale, ref _speedWord, ref _countdown, delta))
                 _stopped = true;
-            // func_80035B7C:470-472, :512, :496-497: without a live target (unkC4) the pursuit
-            // falls back to straight flight. The port tracks no targets, so it always does.
-            PursuitState = 0;
+            // func_80035B7C:470-513: the pursuit toward the spawn target unkC4. Without a live target
+            // (p1 = 0 at :471-472, :496-497) the block is skipped and the shot flies straight on.
+            if (PursuitTarget?.Invoke() is { } aim)
+            {
+                var toAim = new[] { aim.X - Position[0], aim.Y - Position[1], aim.Z - Position[2] };
+                int remaining = MechMath.NormalizeGetLength(toAim);
+                if (PursuitState == 3)
+                {
+                    toAim[1] += 0xA000;
+                    remaining = MechMath.NormalizeGetLength(toAim);
+                }
+                if (step >= remaining)
+                {
+                    // :488-497: the step is clamped to the distance left; closer than 8 the shot stops
+                    // pursuing, otherwise it takes the aim direction for this step.
+                    step = remaining;
+                    if (step < 8) PursuitState = 0;
+                    else Array.Copy(toAim, Direction, 3);
+                }
+                else
+                {
+                    // :501-509: ease a quarter of the way toward the aim direction, lift the residual
+                    // by 0x2000 in y; the unkB4 heading of :509 only feeds the basis.
+                    var residual = new[] { toAim[0] - Direction[0], toAim[1] - Direction[1], toAim[2] - Direction[2] };
+                    MechMath.EaseVectorQuarter(toAim, Direction);
+                    MechMath.Normalize(Direction);
+                    residual[1] += 0x2000;
+                    MechMath.Normalize(residual);
+                }
+            }
+            else
+            {
+                PursuitState = 0;
+            }
         }
         ShotMotion.Integrate(Position, Direction, step);
         Travelled += step;

@@ -6,6 +6,10 @@ walks the registered list, but the only production registration is
 `gFindGroundObjectAtPosition` (`func_8006320C`) would test never enters the table. Walking onto such
 an object would fall through to the terrain height instead of standing on its box.
 
+## Status
+
+IN_PROGRESS (task/1205c-123b) - two of the four sites wired; the other two have no loader (see `## Open`).
+
 ## Evidence
 
 - PS1: `src/game/gameplay-ai/gFindGroundObjectAtPosition.c:39` (`__asm__("func_8006320C")`). For each
@@ -67,8 +71,35 @@ an object would fall through to the terrain height instead of standing on its bo
   `Flags` in between.
 - `GroundObjectQueryTests` and `ElevatorTests` stay green and the retail suite stays green.
 
+## Implementation
+
+- `GroundObjectEntry.ForEntity(surface, model, id, pose)` creates an entry that refreshes `Flags`,
+  `Matrix`, `RadiusCenter`, `Radius` and `BoxIndex` from a `GroundObjectPose` delegate on every
+  probe, which is what `func_8006320C` does by dereferencing `Entry.obj` (`8006320C.c:56-58`). The
+  pose comes from `SpawnedCsacUnit.GroundObjectPose()` (the obj +0x24 flags, the +0x2C matrix with
+  the +0x50 origin, and the +0x5C centre / +0x68 radius of `func_80013AF0`). Because the flag word is
+  read live, the existing `EntityWorld.CullActive` pass is the only writer of `0x20000000`;
+  `CullActiveElevators` and the elevator registration are unchanged.
+- Wired in `CsacUnitSpawner.TrySpawn`, both with entry id 0 like the C:
+  - `gInitRailMoverEntity.c:124-126` (type 5 / 28, `flags & 0x4000`) after `RailPathMover.Initialize`.
+  - `gInitObjectFromDef.c:399-401` (`st->unk40 & 0x10`, tACT +0x40) inside the `LinkedTurretPlacement`
+    arm, with the gun model (`record.Model()`, obj +0x28) as the box table.
+- `SpawnedCsacUnit` now implements `IGroundSurface`; its `Yaw()` answers message 0xF the way
+  `gEntityBaseHandler.c:106-107` does, `gAtan2(unk78, unk80) & 0xFFF` over `DirX`/`DirZ`.
+- Tests: `GroundObjectRegistrationTests` (5 cases). Mutations: disabling either registration call
+  fails its site test; suppressing the live flag refresh fails the cull-coupling test.
+
 ## Open
 
+- **Type 12 (`gHandlePlacedPropMsg.c:86`) is not wired.** The port has no placed-prop loader: no
+  class handles `EntityHandlerKind.PlacedProp`, `CreateMissionObject` returns null for type 12, and
+  `LevelScene.cs:193` already records that type 25 is never placed. Wiring it needs a type-12
+  message-2 handler port first; that is outside this todo's scope and was not invented.
+- **Type 25 (`gInitMoverObject.c:195`, `flags & 4`) is not wired** for the same reason: there is no
+  mover-object loader in the port (`gStepMoverObject` / `func_8002EED8` have no counterpart).
+- The `unk40 & 0x10` gate is wired for the only kind the port loads through `gInitObjectFromDef`
+  (type 8). Kinds 6/30/33/36 also dispatch to that function in the C, but `LinkedTurretPlacement.Create`
+  returns null for them, so they have no loader to hook.
 - The four paths are parity work only: on the five retail missions every one of their gates is
   closed, so no gameplay change is expected from this todo. If a future asset or a cheat path opens
   one, the wiring has to already be there.

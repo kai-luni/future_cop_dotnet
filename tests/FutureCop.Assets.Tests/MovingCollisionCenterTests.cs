@@ -398,9 +398,16 @@ public sealed class MovingCollisionCenterTests
         var flight = ShotCoord(hitter!);
         Assert.True(EntityPairCollision.ReachesPartTest(pair, flight),
             $"transformed centre {Describe(pair)} misses the delivered shot {Describe(flight)}");
-        Assert.False(EntityPairCollision.ReachesPartTest(originOnly, flight),
-            $"origin-only centre {Describe(originOnly)} reaches the same delivered shot {Describe(flight)}");
         Assert.NotEqual(0u, EntityPairCollision.PartHitMask(pair, flight));
+        // The shot pursues the lock's +0x5C centre (gWeaponFireDispatch.c:141-151,
+        // func_80035B7C:470-513), so it arrives at that centre, where the origin record below it
+        // reaches as well; the straight graze that separated the two records is gone. What the
+        // fire path aims at is checked directly instead: the pursuit aim point is the transformed
+        // centre, not the origin record.
+        var aim = hitter!.PursuitTarget!().Value;
+        Assert.InRange(Math.Abs(aim.X - pair.X) + Math.Abs(aim.Y - pair.Y) + Math.Abs(aim.Z - pair.Z), 0, 512);
+        Assert.True(Math.Abs(aim.Y - originOnly.Y) > Math.Abs(aim.Y - pair.Y),
+            $"aim point {aim} follows the origin record {Describe(originOnly)}, not the centre {Describe(pair)}");
         // The part pose of the delivered shot still hangs on the world origin, not on the centre;
         // the origin record keeps that same origin.
         Assert.Equal((body.Pos[0], body.Pos[1], body.Pos[2]),

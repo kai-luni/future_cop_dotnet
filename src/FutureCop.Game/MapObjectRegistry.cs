@@ -822,13 +822,21 @@ public sealed class MapObjectRegistry
     /// Applies the active-cull bit (<c>0x20000000</c>) of <c>gCullActiveEntitiesSolo</c>
     /// (<c>8004DF28.c:142-143,182-188</c>) to placed elevators so <see cref="ProbeGroundObjects"/>
     /// (<c>8006320C.c:55</c>) sees active lifts (including <c>AlwaysActiveFlag</c> bit 8) in range.
+    /// <paramref name="splitPlayer"/> applies the two-player rule of <c>gCullActiveEntitiesSplit</c>
+    /// (<c>func_8004E248</c>) the way <see cref="EntityWorld.CullActive"/> does.
     /// </summary>
-    public void CullActiveElevators(int x, int z)
+    public void CullActiveElevators(int x, int z, (int X, int Z)? splitPlayer = null)
     {
         foreach (var lift in _groundElevators)
         {
             int adx = Math.Abs(lift.X - x), adz = Math.Abs(lift.Z - z);
             int dist = adx + adz - Math.Min(adx, adz) / 2;
+            if (splitPlayer is { } second && dist > 0x21FFF)
+            {
+                int adx2 = Math.Abs(lift.X - second.X), adz2 = Math.Abs(lift.Z - second.Z);
+                int dist2 = adx2 + adz2 - Math.Min(adx2, adz2) / 2;
+                if (dist2 < dist) dist = dist2;
+            }
             if ((lift.ObjectFlags & LiveEntity.AlwaysActiveFlag) != 0 || dist < EntityWorld.ActiveRange)
                 lift.ObjectFlags = (lift.ObjectFlags | 0x20000000u) & 0xFDFFFFFFu;
             else

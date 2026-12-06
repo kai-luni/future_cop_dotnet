@@ -457,8 +457,14 @@ public static partial class MechWalker
     {
         unchecked
         {
-            if (world.Players != 1)
-                throw new NotSupportedException("2P walker collision (func_8005220C/func_80052098) and camera (func_80053730) are not ported");
+            // Two players (D_8009FA0C == 2, the split frame of gRunSessionFrame): func_80053730
+            // (gUpdateTwoPlayerSeparation) only writes D_8009FA64 when gGameSession->unk5C == 0, so
+            // it has no effect in a Precinct Assault split screen and needs no port here. The rival
+            // test of func_8005220C (gCheckPlayerContactHits: D_8009FA58[1 - side] through
+            // func_80052098 -> gTestPartPairHit, damage and gApplyPlayerModelCollisionPush) is NOT
+            // ported: this is a port-only fallback in which the two players do not collide, so the
+            // players pass through each other where retail would push them apart and double the wall
+            // impulse. Not retail parity; see docs/todo/100-split-screen-frame-driver.md.
             // w.surface (sp + 0x60) is one stack slot for the whole call: the jump probe (:314) and every
             // sub-step probe (:705) write it, and an early-returning probe leaves the previous value.
             // Never written at all it is stack garbage in retail; the port uses null.
@@ -744,7 +750,9 @@ public static partial class MechWalker
                     if (snap) self.Y = lane;
 
                     if (self.State == 0x0E && (self.Bits & 2) == 0) self.Bits |= 1;
-                    PushOffWalls(self, world, 0); // func_8005220C: no actor candidates with one player -> 0
+                    // func_8005220C: no actor candidates are ported and the rival test is the fallback
+                    // skipped at the head of this tick, so the doubled-impulse argument stays 0.
+                    PushOffWalls(self, world, 0);
 
                     if (anim != self.Clip || (self.Track.Index == 0 && anim != 0))
                     {

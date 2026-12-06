@@ -7,6 +7,18 @@ public sealed partial class LevelScene
 {
     private readonly WeaponInput _playerWeaponInput = new();
 
+    /// <summary>
+    /// The second player's control-block decoder, the P2 counterpart of <see cref="_playerWeaponInput"/>.
+    /// Retail gives every player entity its own control block (entity +0xAC): gWeaponSlotInput
+    /// (80055E10.c:55-80) decodes that player's own translated word (control +0x30, seeded from
+    /// D_8009F7C0[port] by gTranslatePadButtons / func_800576A8) into the special/fire/weapon phases,
+    /// and the pad gate reads the contacted player's own special phase (control +0x40) -
+    /// gTestMapZoneTrigger.c:102 (`other->ptrAC->unk40`) and gTestEntityFieldMatch.c:110-125 (the
+    /// per-entry `(*p)->unkAC->unk40` sweep). Only the special phase is decoded here because the pad
+    /// gate is its only reader for P2; P2 has no ported weapon slots.
+    /// </summary>
+    private readonly WeaponInput _secondPlayerWeaponInput = new();
+
     private void AdvancePlayerCapture(MechBody walker, uint padWord, bool pollSpecial)
     {
         // The weapons path has already decoded the shared action if it ran. Like the retail

@@ -1046,6 +1046,61 @@ public class MenuFlowTests
         return (rgb[o], rgb[o + 1], rgb[o + 2]);
     }
 
+    [RetailFact]
+    public void BuildHud_LiveGaugeFollowsHealthAcrossLimit()
+    {
+        var flow = NewFlow(FrontEndPath()!);
+        ToLoadout(flow);
+        flow.HandleKey(Enter);
+        var scene = flow.Level!;
+        var player = scene.PlayerUnit!;
+        int limit = (int)player.MaxHealth / 3;
+        int Flag()
+        {
+            var recorder = new HudDrawVectorTests.Recorder();
+            HudDraw.Draw(recorder, flow.BuildHud(), new HudSession { Mode = 0 }, new HudGlobals());
+            return int.Parse(recorder.Calls.Single(c => c.StartsWith("BAR ")).Split(' ')[^1]);
+        }
+        // A hit through gApplyPlayerHealthDamage; func_800588D4:209-210 republishes the gauge on the tick.
+        void Hit(int health)
+        {
+            player.Invulnerability326 = 0;
+            player.ApplyHit(player.Health - health, 0);
+            scene.AdvanceSoloFrame(RetailClock.TicksPerFrame, 1, 0, default);
+            Assert.Equal(health, (int)player.Health);
+        }
+        // A written health word (no ported pickup heals the player), published by the same tick.
+        void Update(int health)
+        {
+            player.Health = (short)health;
+            scene.AdvanceSoloFrame(RetailClock.TicksPerFrame, 1, 0, default);
+        }
+        // gInitPlayerUnit:247-249 starts health == maxHealth, so the live gauge opens in state 2.
+        Assert.Equal((int)player.MaxHealth, (int)player.Health);
+        Assert.Equal(0, Flag());
+        // gInitHudGauge uses > at the limit, whereas gSetEntityGaugeValue uses >=. No retail caller
+        // hands the player gauge health != maxHealth (gInitPlayerUnit.c:247-249, the refill cheat
+        // gApplyPlayerCheatCode.c:102-105), so the init equality has no live route: check the init
+        // path itself, and the update boundary through the scene.
+        Assert.Equal(1, LevelScene.InitialPlayerGaugeState(limit, (int)player.MaxHealth));
+        Assert.Equal(2, LevelScene.InitialPlayerGaugeState(limit + 1, (int)player.MaxHealth));
+        // The hit stops exactly at the limit: still state 2, the bar flag has not flipped.
+        Hit(limit);
+        Assert.Equal(0, Flag());
+        // The next hit crosses the limit: state 1, the below-threshold colour.
+        Hit(limit - 1);
+        Assert.Equal(1, Flag());
+        // Recovery to the limit itself is state 2 again on the update path.
+        Update(limit);
+        Assert.Equal(0, Flag());
+        Update(limit - 1);
+        Assert.Equal(1, Flag());
+        // The full refill of gRespawnPlayerEntity:166-167 returns the flag as well.
+        player.Respawn();
+        Assert.Equal((int)player.MaxHealth, (int)player.Health);
+        Assert.Equal(0, Flag());
+    }
+
     /// <summary>
     /// Binds <see cref="MechBody.Angle"/> (+0xB0) and <see cref="MechBody.Port"/> (+0xC1) through
     /// <see cref="MenuFlow.BuildHud"/>, <see cref="RadarMarkers.DrawRadarMarkers"/>, and
@@ -1183,5 +1238,47 @@ public class MenuFlowTests
         Assert.Equal(
             RadarMarkers.EmitAngledLine(RadarMarkers.OriginXForSide(afterHud.Player.ValueC1), RadarMarkers.HeadingLineAngle(unchecked((short)afterAngle))),
             afterLine);
+    }
+
+    /// <summary>
+    /// Todo 138: the host used to truncate <c>seconds * 300</c> to whole ticks every frame, so the
+    /// gameplay clock ran slow at high refresh rates and stopped completely above 300 Hz
+    /// (<c>gStepGameplayFrameTime.c:67-72</c> waits for a five-tick difference, but it never drops
+    /// the fractional part of a normal frame). Ten seconds of simulated time must therefore advance
+    /// <c>Globals.FrameTime</c> by 3000 ticks at 144 Hz, where truncation yields about 2880, and a
+    /// 300 Hz run must still advance at all instead of freezing at zero.
+    /// </summary>
+    [RetailFact]
+    public void HighRefreshRatesCarryTheFractionalTickRemainder()
+    {
+        static int AdvanceTenSeconds(MenuFlow flow, double hz)
+        {
+            int start = flow.Globals.FrameTime;
+            int frames = (int)Math.Round(10 * hz);
+            for (int i = 0; i < frames; i++) flow.Advance(1.0 / hz);
+            return flow.Globals.FrameTime - start;
+        }
+
+        var flow = NewFlow(FrontEndPath()!);
+        ToLoadout(flow);
+        flow.HandleKey(Enter);
+        int at144 = AdvanceTenSeconds(flow, 144);
+        Assert.InRange(at144, 2999, 3001);
+
+        // Fresh scene for the second rate so the two measurements do not share the remainder.
+        var fast = NewFlow(FrontEndPath()!);
+        ToLoadout(fast);
+        fast.HandleKey(Enter);
+        int at300 = AdvanceTenSeconds(fast, 300);
+        Assert.InRange(at300, 2999, 3001);
+
+        // Above 300 Hz a single frame is worth less than one tick; the carry must still hand out
+        // whole ticks so the clock does not stand still.
+        var ultra = NewFlow(FrontEndPath()!);
+        ToLoadout(ultra);
+        ultra.HandleKey(Enter);
+        int start = ultra.Globals.FrameTime;
+        for (int i = 0; i < 600; i++) ultra.Advance(1.0 / 600); // one simulated second
+        Assert.InRange(ultra.Globals.FrameTime - start, 299, 301);
     }
 }

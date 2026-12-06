@@ -89,7 +89,12 @@ public sealed partial class LevelScene
         // The port has no enemy projectile entity yet; LevelEnemyFire drains the shot requests
         // from ArmyShots into its own shots every frame, while the func_80047284 sound requests
         // (8005F6E8.c:452) play positionally through the level mixer (todo 85). SoundsPlayed /
-        // ArmySounds stay observable for tests.
+        // ArmySounds stay observable for tests. The id is the definition's +0x1C word of the key the
+        // unit record names at source +0x24 (ArmyTypeHandler.ReadDescriptor): in CONFT.MIS the type-5
+        // tanks (key 1 / 6) and the type-9 flyers (key 1 / 6) play 0x4E, the type-28 heavy tanks (key 3)
+        // 0x50 and the type-9 lob units (records 6 / 8, key 4) 0x51 - every one resolves in the mission
+        // bank. Only key 2 carries 0x00; no mobile record uses it, and retail stays silent for it too
+        // (func_80047284 skips the 0xFF slot). Todo 128 tests: ArmyFireSoundTests.
         world.OnSpawnDirectShot = _ => 0;
         world.OnPlaySound = PlayWorldSound;
         _armyWorld = world;

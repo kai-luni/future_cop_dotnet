@@ -90,34 +90,35 @@ public sealed class SkyCaptainProjectileTests
     }
 
     [ConftFact]
-    public void MinigunBurstDealsTheSumOfItsFrameContacts()
+    public void LockedMinigunBurstDealsOneCallbackPerRound()
     {
         var scene = LoadScene();
         var target = Assert.IsType<SkyCaptainTarget>(scene.SkyCaptain!.Target);
         var weapons = scene.Weapons!;
-        Assert.Equal(0x0A, weapons.RecordOf(WeaponSlots.PrimarySlot)!.HalfA.Action);
+        var definition = weapons.RecordOf(WeaponSlots.PrimarySlot)!.HalfA;
+        Assert.Equal(0x0A, definition.Action);
+        Assert.True(definition.ObjWord00 > 0);
 
         int before = target.Health;
-        int damage = 0;
+        int ammo = weapons.Slots.Ammo[WeaponSlots.PrimarySlot];
         for (int i = 0; i < 12; i++)
         {
-            // AdvanceSoloFrame resolves the previous frame's beams before firing the next one.
-            var beams = weapons.Beams.ToArray();
             AimAndAdvance(scene, target, WeaponInput.PrimaryMask);
-            var coord = target.Coord!.Value;
-            foreach (var beam in beams)
-            {
-                // The walker faces +X in this fixture; the nearest point is along that axis.
-                int x = Math.Clamp(coord.X, beam.X, beam.End.X);
-                var hitPoint = new CollisionCoord(x, beam.Y, beam.Z, 0, 0, 0);
-                if (EntityPairCollision.ReachesPartTest(coord, hitPoint))
-                    damage += (short)beam.Definition.ObjWord00;
-            }
+            Assert.NotNull(scene.HudLockedTarget);
             Assert.Empty(weapons.Shots);
+            Assert.All(weapons.Beams, beam =>
+            {
+                Assert.Same(target, beam.LockedTarget);
+                Assert.False(beam.ClippedToGround);
+            });
         }
+        // Drain the last queued callback and let the existing visual tail expire without firing.
+        for (int i = 0; i < Beam.LifeFrames; i++) AimAndAdvance(scene, target, 0);
+        Assert.Empty(weapons.Beams);
 
-        Assert.True(damage > 0);
-        Assert.Equal(before - damage, target.Health);
+        int spent = ammo - weapons.Slots.Ammo[WeaponSlots.PrimarySlot];
+        Assert.True(spent > 1);
+        Assert.Equal(before - spent * definition.ObjWord00, target.Health);
         Assert.Equal(target.Health, scene.SkyCaptain.Drone!.Body.F1C);
     }
 

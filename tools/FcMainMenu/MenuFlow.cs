@@ -42,6 +42,10 @@ public sealed class MenuFlow
     private const uint KeyZ = 52, KeyX = 53, KeyC = 54, KeyP = 33;
     // Keycodes 50/62 are the left and right Shift, 18 the E key; Q is already 24 above.
     private const uint KeyLeftShift = 50, KeyRightShift = 62, KeyEKey = 18;
+    // Second player of a two-player session on the same keyboard (host convention, like the keys
+    // above): W/A/S/D are the D-pad, G is L1 (the pad and capture button) and H is R1, so the G + H
+    // chord changes the form. P2 has no ported weapon slots, so there are no fire keys.
+    private const uint KeyW = 25, KeyA = 38, KeyS = 39, KeyD = 40, KeyG = 42, KeyH = 43;
 
     /// <summary>Open in-game options panels (retail gOpenPanelCount).</summary>
     public int OpenPanelCount { get; set; }
@@ -59,7 +63,9 @@ public sealed class MenuFlow
     private readonly HashSet<uint> _suppressedUntilRelease = new();
     private readonly uint[] _padWords = new uint[2];
     private double _pendingWalkerTicks;
+    private double _tickRemainder;
     private int _maxHealth;
+    private int _maxHealthSecond;
 
     public MainMenu Menu { get; } = new MainMenu();
     public PrecinctAssaultFrontEnd FrontEnd { get; } = new PrecinctAssaultFrontEnd();
@@ -164,10 +170,13 @@ public sealed class MenuFlow
                     Menu.Move(vertical);
                     if (Menu.SelectedIndex != before) MenuSoundTriggered?.Invoke(MenuSoundMove);
                 }
-                else if (accept && Menu.SelectedIndex == 3)
+                else if (accept && Menu.SelectedIndex is 3 or 4)
                 {
                     MenuSoundTriggered?.Invoke(MenuSoundConfirm);
-                    pa.SelectPrecinctAssault1P(3);
+                    // Entry 3 is gSelectPrecinctAssault1P, entry 4 gSelectPrecinctAssault2P: the
+                    // session's player count (+0x0C) is what makes the level start the split frame.
+                    if (Menu.SelectedIndex == 3) pa.SelectPrecinctAssault1P(3);
+                    else pa.SelectPrecinctAssault2P(3);
                     if (pa.DeferredTransition == 5)
                     {
                         pa.ActiveMenu = PrecinctAssaultMenus.PlayerSetup; pa.DeferredTransition = 0;
@@ -215,9 +224,11 @@ public sealed class MenuFlow
                     MenuSoundTriggered?.Invoke(MenuSoundConfirm);
                     int before = pa.PushedMenus.Count;
                     pa.HandleProfileListItem(3);
-                    if (pa.PushedMenus.Count > before && pa.PushedMenus[^1] == PrecinctAssaultMenus.Loadout1P)
+                    // A two-player session pushes Loadout2P (ConfirmLevel reads gGameSession +0x0C).
+                    if (pa.PushedMenus.Count > before && pa.PushedMenus[^1] is PrecinctAssaultMenus.Loadout1P
+                            or PrecinctAssaultMenus.Loadout2P)
                     {
-                        pa.ActiveMenu = PrecinctAssaultMenus.Loadout1P; pa.MenuDepth[0] = 0;
+                        pa.ActiveMenu = pa.PushedMenus[^1]; pa.MenuDepth[0] = 0;
                         pa.DeferredTransition = 0; pa.InitSelectionIndices(); Screen = MenuScreen.Loadout; Selected = 0;
                     }
                 }
@@ -256,7 +267,7 @@ public sealed class MenuFlow
                 }
                 else if (_enableLevelMovement && Level != null)
                 {
-                    if (SceneButton(key) != PadButtons.None) _heldKeys.Add(key);
+                    if (SceneButton(key) != PadButtons.None || SceneButton2(key) != PadButtons.None) _heldKeys.Add(key);
                 }
                 break;
             case MenuScreen.Results:
@@ -296,11 +307,16 @@ public sealed class MenuFlow
             {
                 var level = new LevelScene(mission) { EnableCsacSpawner = _enableLevelMovement };
                 if (_enableLevelMovement) level.EnableMechMovement();
-                if (_enableLevelMovement) level.EnableFiring();
+                if (_enableLevelMovement) level.EnableFiring(FrontEnd.Session);
+                // gGameSession +0x0C == 2 (gSelectPrecinctAssault2P): the mission's second player
+                // record joins as D_8009FA58[1] and the frames below run the split frame.
+                if (_enableLevelMovement && FrontEnd.Session.Players == 2) level.EnableSecondPlayer();
                 Level = level;
                 Camera = Camera with { PresetState = level.ChaseCamera.State };
                 _maxHealth = level.Walker?.Health ?? 0;
+                _maxHealthSecond = level.SecondPlayer?.Health ?? 0;
                 _pendingWalkerTicks = 0;
+                _tickRemainder = 0;
                 _radarMapVisible = _startWasDown = false;
                 OpenPanelCount = 0;
                 PlayerPanelIndex = -1;
@@ -407,11 +423,31 @@ public sealed class MenuFlow
         return buttons;
     }
 
+    private PadButtons HeldPadButtons2()
+    {
+        PadButtons buttons = PadButtons.None;
+        foreach (uint key in _heldKeys) buttons |= SceneButton2(key);
+        return buttons;
+    }
+
     /// <summary>
     /// True for keys the level scene holds as pad buttons (arrows, Enter/Space/KP_Enter). Escape/Back and
     /// all other keys are not pad buttons; Escape leaves the scene.
     /// </summary>
-    internal static bool IsScenePadKey(uint key) => SceneButton(key) != PadButtons.None;
+    internal static bool IsScenePadKey(uint key) =>
+        SceneButton(key) != PadButtons.None || SceneButton2(key) != PadButtons.None;
+
+    /// <summary>The second player's pad buttons of a held key (see the P2 key constants).</summary>
+    private static PadButtons SceneButton2(uint key) => key switch
+    {
+        KeyW => PadButtons.Up,
+        KeyS => PadButtons.Down,
+        KeyA => PadButtons.Left,
+        KeyD => PadButtons.Right,
+        KeyG => PadButtons.L1,
+        KeyH => PadButtons.R1,
+        _ => PadButtons.None,
+    };
 
     private static PadButtons SceneButton(uint key) => key switch
     {
@@ -441,6 +477,37 @@ public sealed class MenuFlow
         _ => PadButtons.None,
     };
 
+    // func_8007BFCC gApplyControllerPreset state: D_8009FA98 (the confirmed preset index per
+    // port) and D_800AAC50 (the 14 button masks per port that func_80057864 builds the pad
+    // words from). Boot applies preset 0 to both ports (func_80076A2C), which is
+    // PadMapping.Default; a confirmed controller-setup selection (gHandleControllerSetupAction.c:50-55)
+    // or the saved settings (gApplySavedAudioSettings.c:48-49) replace one port's masks only.
+    private readonly int[] _controllerPresetIndex = new int[2];
+    private readonly PadMapping[] _controllerMapping = { PadMapping.Default, PadMapping.Default };
+
+    /// <summary>
+    /// func_8007BFCC gApplyControllerPreset(port, value): applies one confirmed preset to one
+    /// port. The port clamps to 0..1 and the preset to 0..3 (the @leaf 8007BFCC check in
+    /// tests/host/leaf_fewmore_a_harness.c:371-390 probes both boundaries); the clamped index
+    /// lands in the per-port preset block and only that port's 14 button masks are rewritten
+    /// from the preset tables, so the other port keeps its mapping and its index. Preset 0 is
+    /// the boot default and equals <see cref="PadMapping.Default"/>; the controller screen that
+    /// stages the selection is not part of this host path.
+    /// </summary>
+    public void ApplyControllerPreset(int port, int preset)
+    {
+        int p = port < 0 ? 0 : port > 1 ? 1 : port;
+        int v = preset < 0 ? 0 : preset > 3 ? 3 : preset;
+        _controllerPresetIndex[p] = v;
+        _controllerMapping[p] = PadMapping.Preset(v);
+    }
+
+    /// <summary>D_8009FA98[port]: the confirmed controller preset index of one port.</summary>
+    public int ControllerPresetIndex(int port) => _controllerPresetIndex[port];
+
+    /// <summary>D_800AAC50 + port * 56: the button mapping one port's pad word is built with.</summary>
+    public PadMapping ControllerMapping(int port) => _controllerMapping[port];
+
     /// <summary>Advances the running scene by elapsed seconds.</summary>
     public void Advance(double seconds) => Advance(seconds, PadButtons.None, AnalogPad.Digital);
 
@@ -448,7 +515,8 @@ public sealed class MenuFlow
     /// Advances the running scene by elapsed seconds, merging external hardware pad buttons with
     /// the key-driven pad state and passing <paramref name="externalPad"/> into the PS1 input path.
     /// </summary>
-    public void Advance(double seconds, PadButtons externalButtons, AnalogPad externalPad)
+    public void Advance(double seconds, PadButtons externalButtons, AnalogPad externalPad,
+        PadButtons externalButtons2 = PadButtons.None, AnalogPad? externalPad2 = null)
     {
         if (Screen != MenuScreen.Scene || !double.IsFinite(seconds) || seconds <= 0) return;
         Preview?.Advance(seconds);
@@ -471,7 +539,15 @@ public sealed class MenuFlow
             externalPad = AnalogPad.Digital;
         }
 
-        int frameTicks = (int)Math.Min(seconds * RetailClock.TicksPerSecond, 0x3C);
+        // func_8002703C (gStepGameplayFrameTime.c:93-95) caps one step at 0x3C ticks and loses the
+        // excess on a hitch; it never truncates a normal frame, because retail's delta is already a
+        // whole-tick difference of gGameClock. The host's dt is a wall-clock duration, so the
+        // fractional part is carried into the next frame instead of being dropped: truncating it
+        // every frame made the clock run slow at 144 Hz and stop entirely above 300 Hz.
+        _tickRemainder += seconds * RetailClock.TicksPerSecond;
+        int frameTicks = (int)_tickRemainder;
+        _tickRemainder -= frameTicks;
+        if (frameTicks > 0x3C) frameTicks = 0x3C;
         _pendingWalkerTicks += frameTicks;
         // D_8009FAA4 (gFrameTime) is a monotonically growing s32 clock in retail (8002703C.c:15,71).
         // HUD consumers test bit 0x40 (8006BF44.c:79, 8006C080.c:72), bit 0x80 (80047F30.c:194,217,256;
@@ -481,16 +557,34 @@ public sealed class MenuFlow
         Globals = Globals with { FrameTime = frameTime };
         int steps = (int)(_pendingWalkerTicks / 8);
         _pendingWalkerTicks -= steps * 8;
-        MechInput.RefreshPadWords(_padWords, buttons, PadMapping.Default);
-        uint flags = MechInput.TranslatePadButtons(_padWords[0], players: 1, _padWords[1]);
+        // func_80057864 builds both pad words from the per-port mapping blocks D_800AAC50: port
+        // zero drives the gameplay word, port one keeps its own mapping for the second word the
+        // single-player translate OR-es in. The confirmed preset of each port (func_8007BFCC) is
+        // what the host polls with; boot preset 0 is PadMapping.Default.
+        var pad2 = externalPad2 ?? AnalogPad.Digital;
+        bool split = Level.SecondPlayer is not null;
+        MechInput.RefreshPadWords(_padWords, buttons, _controllerMapping[0],
+            split ? HeldPadButtons2() | externalButtons2 : PadButtons.None, _controllerMapping[1]);
+        int players = split ? 2 : 1;
+        uint flags = MechInput.TranslatePadButtons(_padWords[0], players, _padWords[1]);
         // gWeaponSlotInput reads the translated word, not the raw buttons: pass the same one the
         // walker just received from func_800576A8.
         Level.HeldButtons = buttons;
         Level.HeldPadWord = flags;
-        // One solo frame with the retail phase order (800271A4.c:177-217): gFrameDelta stays the
-        // frame's own clock delta, the substeps only say how much locomotion the frame carries. The
-        // scene owns cull, message 6, map zones, deferred updates, spawners and the sweep.
-        Level.AdvanceSoloFrame(frameTicks, steps, flags, externalPad);
+        if (split)
+        {
+            // gRunSessionFrame.c:184-187 decodes both controller words: P2's is the translated word
+            // of its own pad (port 1), which the split frame hands to the second player entity.
+            uint secondFlags = MechInput.TranslatePadButtons(_padWords[1], players, 0);
+            Level.AdvanceSplitFrame(frameTicks, steps, flags, externalPad, secondFlags, pad2);
+        }
+        else
+        {
+            // One solo frame with the retail phase order (800271A4.c:177-217): gFrameDelta stays the
+            // frame's own clock delta, the substeps only say how much locomotion the frame carries.
+            // The scene owns cull, message 6, map zones, deferred updates, spawners and the sweep.
+            Level.AdvanceSoloFrame(frameTicks, steps, flags, externalPad);
+        }
         Camera = Camera with { PresetState = Level.ChaseCamera.State };
         if (Level.Weapons != null)
         {
@@ -526,13 +620,23 @@ public sealed class MenuFlow
     /// </summary>
     public HudPlayerBlock Player { get; set; } = new() { Value64 = 2 };
 
-    internal HudGameBlock BuildHud()
+    /// <summary>
+    /// The HUD game block of player slot <paramref name="side"/> (+0xC1). Retail runs
+    /// <c>gDrawInGameHud</c> once per view (<c>gRunSessionFrame.c:233-260</c>); the port draws
+    /// player 0's view only, so slot 1 is the block the second player's HUD would read, not a
+    /// painted view. P2's gauge animation state is still unported, so that word stays at the base
+    /// block's value.
+    /// </summary>
+    internal HudGameBlock BuildHud(int side = 0)
     {
         var walker = Level?.Walker;
+        var second = Level?.SecondPlayer;
+        var unit = side == 0 ? Level?.PlayerUnit : Level?.SecondPlayerUnit;
         // The armour gauge reads the entity's +0x1C health word, the one the damage path subtracts
         // (80058210.c:101-102); +0x1E is the fixed fall-damage scale MechWalker:886 multiplies.
-        int health = Level?.PlayerUnit?.Health ?? 0;
-        int max = _maxHealth > 0 ? _maxHealth : Math.Max(health, 1);
+        int health = unit?.Health ?? 0;
+        int startHealth = side == 0 ? _maxHealth : _maxHealthSecond;
+        int max = startHealth > 0 ? startHealth : Math.Max(health, 1);
         // The gauge record scales its value onto 0..0x60: value * (0x600000 / divisor) >> 16. Feeding the
         // health and the reciprocal of max health reproduces the retail height, so the port uses the
         // same two words instead of inventing a third quantity.
@@ -540,34 +644,38 @@ public sealed class MenuFlow
 
         // object->unkB0 (8005A9C4.c:24,111) is the same 12-bit 0..0xFFF heading updated by
         // gTickOnFootPhysics (800549F0.c:437,460-462) and gTickHoverPhysics (80053A74.c:281,297-299).
-        var radar = Level is not null
-            ? new RadarReference(Level.MechWorld.X, Level.MechWorld.Z, unchecked((short)(walker?.Angle ?? 0)))
-            : (RadarReference?)null;
+        // func_8005A9C4 reads the drawing player's own entity.
+        RadarReference? radar = Level is null
+            ? null
+            : side == 0
+                ? new RadarReference(Level.MechWorld.X, Level.MechWorld.Z, unchecked((short)(walker?.Angle ?? 0)))
+                : second is { } body ? new RadarReference(body.X, body.Z, unchecked((short)body.Angle)) : null;
 
         // Retail object->unkAC->unkC1 is a single s8 player-slot field assigned once at spawn
         // (gInitPlayerUnit, 800579D4.c:190) and shared by analog stick/port reads (800538C8.c:56),
         // weapon sound voice slots (80046CF0.c:76), surface/invulnerability checks (80053188.c:160-195,223),
         // HUD layout/scoring (80047F30.c:207,210,214,229), and radar side origin selection
         // (8005A9C4.c:109: side 1 -> 0x780000, otherwise 0x280000). walker.Port models that +0xC1 field.
-        int side = walker?.Port ?? Player.ValueC1;
+        int slot = (side == 0 ? walker?.Port : second?.Port) ?? Player.ValueC1;
 
         // func_8006C080 reads the three slot ids at +0x90 and their counters at +0x84/+0x8A straight
         // out of the player control block, so the bar shows the live loadout of the fire path.
-        var slots = Level?.Weapons?.Slots;
+        var slots = side == 0 ? Level?.Weapons?.Slots : Level?.Pickups?.Players.ElementAtOrDefault(1)?.Slots;
         // object->unkAC->unk300 (8005A9C4.c:18): the type-35 marker entity attached to this player's
         // info target, as the marker node func_8005A9C4 walks. Null until the marker's first
         // message 6 attached it (and after its message 5), which leaves the radar without blips.
-        var radarMarkers = Level?.RadarMarkerNodeFor(side);
+        var radarMarkers = Level?.RadarMarkerNodeFor(slot);
         var player = Player with
         {
             Value58 = health,
             Value5C = reciprocal,
-            ValueC1 = side,
+            Value64 = side == 0 ? Level?.PlayerGaugeState ?? Player.Value64 : Player.Value64,
+            ValueC1 = slot,
             RadarMarkers = radarMarkers,
         };
-        if (Level?.PlayerUnit is not null)
+        if (unit is not null)
         {
-            var (index, ticks) = Level.HudLabel;
+            var (index, ticks) = Level!.HudLabel(side);
             player = player with { ValueA4 = index, ValueAe = ticks };
         }
         if (slots is not null)
@@ -586,7 +694,7 @@ public sealed class MenuFlow
             MaxHealth = max,
             Radar = radar,
             Partner = Level?.HudPartner(side),
-            RadarFrame = Level?.BuildRadarFrame(side, _radarMapVisible && Level.PlayerUnit?.Dead != true),
+            RadarFrame = Level?.BuildRadarFrame(slot, _radarMapVisible && unit?.Dead != true),
             Player = player,
         };
     }

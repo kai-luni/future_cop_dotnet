@@ -71,7 +71,9 @@ public sealed class ScriptEventRingTests
         };
         for (int i = 0; i < ScriptEventRing.Capacity; i++)
             ring.SeedSlot(i, (short)(0x1100 + i), 0x69);
-        ring.StopPortraitStreamAndVoice = () =>
+        // The C harness stubs func_80029DD8; here the ring runs the real guarded transition and the
+        // hook is only its inner voice release (func_80023E84), observed before any ring write.
+        ring.ReleaseTrackedVoice = () =>
         {
             stopCalls++;
             ringAtStop = Snapshot(ring);
@@ -122,8 +124,16 @@ public sealed class ScriptEventRingTests
         Assert.Equal(expectedHead, ring.Head);
         Assert.Equal(expectedValues, Enumerable.Range(0, ScriptEventRing.Capacity).Select(ring.GetValue).ToArray());
         Assert.Equal(expectedStates, Enumerable.Range(0, ScriptEventRing.Capacity).Select(ring.GetState).ToArray());
-        Assert.Equal(path == EventPath.LatchEvent ? (byte)1 : (byte)0xA5, ring.Latch); // only the latch path writes the latch
-        Assert.Equal(flags, ring.Flags);
+        // Only the latch path writes the latch in the C table, which stubs func_80029DD8. The real
+        // stop (leaf_vsound_r5_harness.c:282-284) clears it and rewrites the flags (0xDF mask, 0x08 set).
+        Assert.Equal(path switch
+        {
+            EventPath.LatchEvent => (byte)1,
+            EventPath.StopEvent => (byte)0,
+            _ => (byte)0xA5,
+        }, ring.Latch);
+        Assert.Equal(path == EventPath.StopEvent ? (byte)((flags & 0xDF) | 0x8) : flags, ring.Flags);
+        Assert.Equal(path == EventPath.StopEvent ? (byte)1 : (byte)0, ring.RegisterGuard);
     }
 
     /// <summary><c>leaf_century_d_harness.c:320-340</c> (<c>@leaf 800298EC</c>).</summary>
@@ -403,5 +413,56 @@ public sealed class ScriptEventRingTests
         Assert.Equal(new short[] { 0x11, 0x22 }, fastSeen);
         Assert.Equal((byte)0x40, slowRing.Flags);
         Assert.Equal((byte)0x40, fastRing.Flags);
+    }
+
+    /// <summary>
+    /// Todo 139: the two constant-delta runs above cannot tell an accumulated clock from a
+    /// per-frame recomputation, because with one fixed dt per run <c>_scriptEventTick</c> and
+    /// <c>_frameIndex * dt</c> are numerically identical. Varying dt <b>inside</b> one hold
+    /// separates them: the clock must advance by the sum of the frame deltas (1 + 7 + 1 + 7 ...),
+    /// so the 3001-tick hold ends after exactly 750 frames here. A clock recomputed from the frame
+    /// index and the current dt (429 frames) or from a fixed 5 ticks per frame (601 frames) ends
+    /// earlier and fails this case, while the constant-delta assertions above stay unchanged.
+    /// </summary>
+    [ConftFact]
+    public void LevelScene_StreamDeadlineFollowsTheSumOfVaryingFrameDeltas()
+    {
+        string? path = LevelSceneRetirementTests.FindMission();
+        Assert.True(path != null, "retail mission PA/CONFT.MIS is absent (FC_REQUIRE_RETAIL=1)");
+        var scene = new LevelScene(path);
+        scene.EnableObjectives();
+        var ring = scene.PurchasePads!.VmState.EventRing;
+        var seen = new List<short>();
+        scene.OnScriptEvent = seen.Add;
+
+        // Start the stream with a one-tick frame so the deadline is exactly 1 + 0xBB8.
+        RpnsScriptVm.Execute(new byte[] { 0x91, 0x0C, 0x00 }, scene.PurchasePads!.VmState);
+        scene.AdvanceSoloFrame(1, 0, 0, default);
+        Assert.Equal(new short[] { 0x11 }, seen);
+        int deadline = ring.StreamDeadline;
+        Assert.Equal(1 + 0xBB8, deadline);
+        // The second event waits at the head until the hold ends.
+        RpnsScriptVm.Execute(new byte[] { 0xA2, 0x0D, 0x00 }, scene.PurchasePads!.VmState);
+        Assert.Equal((short)0x22, ring.GetValue(ring.Head));
+
+        // Alternate 1 and 7 ticks per frame: 8 ticks per pair, so 3000 remaining ticks are 375
+        // pairs. The clock stands at 1 after the start frame and must pass 3001 to release.
+        int ticks = 1, frames = 1;
+        for (; frames < 10000; frames++)
+        {
+            int dt = (frames & 1) == 1 ? 1 : 7;
+            scene.AdvanceSoloFrame(dt, 0, 0, default);
+            ticks += dt;
+            if (seen.Count == 2)
+                break;
+            Assert.Equal((byte)0x40, ring.Flags); // still gated
+            Assert.Equal((short)0x22, ring.GetValue(ring.Head));
+        }
+
+        Assert.Equal(new short[] { 0x11, 0x22 }, seen);
+        // 375 pairs of (1 + 7) ticks carry the clock from 1 to 3001; the next frame adds 1 and
+        // passes the deadline, so the release frame is number 751.
+        Assert.Equal(751, frames);
+        Assert.Equal(3002, ticks);
     }
 }

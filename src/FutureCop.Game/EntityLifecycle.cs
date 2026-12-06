@@ -574,7 +574,12 @@ public sealed class EntityWorld
     /// its shrinking threshold (:171-178), the positional sounds and the proximity script (:144-162,
     /// :201-203) are not modelled.
     /// </summary>
-    public void CullActive(int x, int z)
+    /// <param name="splitPlayer">
+    /// The second player of <c>gCullActiveEntitiesSplit</c> (<c>func_8004E248</c>): with it the
+    /// distance is the one to the first player, and only when that exceeds <c>0x21FFF</c> the
+    /// smaller of the two distances (<c>8004E248.c</c>, the <c>d &gt; 0x21FFF</c> branch).
+    /// </param>
+    public void CullActive(int x, int z, (int X, int Z)? splitPlayer = null)
     {
         _active.Clear();
         foreach (var node in _units)
@@ -583,6 +588,12 @@ public sealed class EntityWorld
             var (nx, nz) = node.GroundPosition;
             int adx = Math.Abs(nx - x), adz = Math.Abs(nz - z);
             int dist = adx + adz - Math.Min(adx, adz) / 2;
+            if (splitPlayer is { } second && dist > 0x21FFF)
+            {
+                int adx2 = Math.Abs(nx - second.X), adz2 = Math.Abs(nz - second.Z);
+                int dist2 = adx2 + adz2 - Math.Min(adx2, adz2) / 2;
+                if (dist2 < dist) dist = dist2;
+            }
             if ((node.Flags & LiveEntity.AlwaysActiveFlag) != 0 || dist < ActiveRange)
             {
                 node.Flags = (node.Flags | 0x20000000) & 0xFDFFFFFF;
