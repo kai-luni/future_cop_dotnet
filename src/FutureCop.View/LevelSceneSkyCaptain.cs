@@ -573,14 +573,15 @@ public sealed class SkyCaptainSystem
             StrategicDroneTick.Tick(d.Drone, new TickWorld(this, d, groundHeight), dt);
         }
         if (Drone is { } sync && Target is { } after) after.Health = sync.Body.F1C;
-        // 8004CE04.c:59-60 sends message 4 to every entity whose health word is negative, once per
-        // frame and after the message 6 pass. The drone body is not in the port's entity list, so its
-        // delivery lives here; func_800357C0 answers it with the +0x100 countdown and re-arms the
-        // body once it expires (800357C0.c:148-161) instead of retiring it.
-        if (Target is { Health: < 0 } dead && SourceWorld is { } world)
+        // 8004CE04.c:59-64 runs once per frame after the message 6 pass: negative health receives
+        // message 4 (func_800357C0 answers it with the +0x100 countdown and re-arms the body once it
+        // expires, 800357C0.c:148-161, instead of retiring it), otherwise a 0x4000 quartile latch
+        // clears and refreshes slot spawns. The drone body is not in EntityWorld.Units, so its
+        // deferred arm lives here and delegates to EntityWorld.ProcessDeferredUpdate.
+        if (Target is { } deferred && SourceWorld is { } world)
         {
             _frameDelta = dt;
-            HandleDroneMessage(4, world, dead, null);
+            world.ProcessDeferredUpdate(deferred);
         }
         if (Drone is { } rearmSync && Target is { } rearms) rearms.Health = rearmSync.Body.F1C;
         if (Target is { } moving) moving.RefreshCoord();

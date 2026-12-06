@@ -616,15 +616,27 @@ public sealed class EntityWorld
         foreach (var entity in _active.ToArray())
         {
             if (entity.RuntimeId <= 0) continue;                                  // :56-58
-            if (entity.Health < 0)                                                // :59
-            {
-                entity.HandleMessage(4, this, null);                              // :60
-            }
-            else if ((entity.Flags & LiveEntity.QuartileFlag) != 0)               // :61
-            {
-                entity.Flags &= ~LiveEntity.QuartileFlag;                         // :62
-                OnRefreshSlotSpawns?.Invoke(entity, (entity.Flags19 >> 3) & 0x1E); // :63
-            }
+            ProcessDeferredUpdate(entity);
+        }
+    }
+
+    /// <summary>
+    /// Single-entity arm of <c>gProcessDeferredEntityUpdates</c> (8004CE04.c:59-64): sends message 4
+    /// when <see cref="LiveEntity.Health"/> is negative, otherwise clears
+    /// <see cref="LiveEntity.QuartileFlag"/> and invokes <see cref="OnRefreshSlotSpawns"/>. Used both
+    /// by <see cref="ProcessDeferredUpdates"/> and by out-of-list entities such as the Sky Captain.
+    /// </summary>
+    public void ProcessDeferredUpdate(LiveEntity entity)
+    {
+        ArgumentNullException.ThrowIfNull(entity);
+        if (entity.Health < 0)                                                    // :59
+        {
+            entity.HandleMessage(4, this, null);                                  // :60
+        }
+        else if ((entity.Flags & LiveEntity.QuartileFlag) != 0)                   // :61
+        {
+            entity.Flags &= ~LiveEntity.QuartileFlag;                             // :62
+            OnRefreshSlotSpawns?.Invoke(entity, (entity.Flags19 >> 3) & 0x1E);     // :63
         }
     }
 

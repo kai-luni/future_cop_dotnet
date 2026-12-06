@@ -174,47 +174,46 @@ public sealed class HoverQuartileLatchTests
     }
 
     /// <summary>
-    /// Approach reset (gResetDroneApproach.c:62-68) through <c>SkyCaptainSystem.TickWorld</c>:
-    /// a damaged drone restores +0x1C from +0x1E and crosses a quartile, so 0x4000 is set; the
-    /// deferred pass clears it and refreshes the footprint exactly once.
+    /// Approach reset (gResetDroneApproach.c:62-68) through <c>SkyCaptainSystem.Advance</c>:
+    /// a damaged drone restores +0x1C from +0x1E and crosses a quartile, latching 0x4000, and the
+    /// production deferred pass at the tail of Advance clears 0x4000 and refreshes slot spawns once
+    /// without placing the captain in <see cref="EntityWorld.Units"/>.
     /// </summary>
     [Fact]
-    public void ApproachReset_ThroughSkyCaptainTickWorld_LatchesTarget_AndDeferredTickRefreshesOnce()
+    public void ApproachReset_ThroughSkyCaptainAdvance_ClearsLatchAndRefreshesOnce()
     {
         var (system, world, fixture) = MakeSkyCaptain();
         var captain = system.Target!;
+        Assert.Empty(world.Units);
         captain.Health = 10;
 
         system.Advance(16, _ => 0);
 
-        Assert.NotEqual(0u, captain.Flags & LiveEntity.QuartileFlag);
         Assert.Equal((short)system.Drone!.Body.F1E, captain.Health);
-        Assert.Equal(0, fixture.RefreshCount);
-
-        world.Spawn(captain);
-        var (cx, cz) = captain.GroundPosition;
-        world.CullActive(cx, cz);
-        world.ProcessDeferredUpdates();
-
         Assert.Equal(0u, captain.Flags & LiveEntity.QuartileFlag);
         Assert.Equal(1, fixture.RefreshCount);
         Assert.Same(captain, fixture.RefreshedEntity);
 
-        world.ProcessDeferredUpdates();
+        for (int i = 0; i < 5; i++)
+            system.Advance(16, _ => 0);
+
+        Assert.Equal(0u, captain.Flags & LiveEntity.QuartileFlag);
         Assert.Equal(1, fixture.RefreshCount);
     }
 
     /// <summary>
-    /// Type-0x25 ground impact through <c>SkyCaptainSystem.TickWorld</c>:
+    /// Type-0x25 ground impact through <c>SkyCaptainSystem.Advance</c>:
     /// the hook latches 0x4000 and the impact sets F1C = -1 on both the body and target,
-    /// so a deferred pass takes the unk1C &lt; 0 message-4 branch rather than refreshing slots.
+    /// so the production deferred pass takes the unk1C &lt; 0 message-4 branch rather than
+    /// clearing 0x4000 or refreshing slots.
     /// </summary>
     [Fact]
-    public void SkyCaptainGroundImpact_ThroughTickWorld_LatchesTargetAndSetsNegativeHealth()
+    public void SkyCaptainGroundImpact_ThroughSkyCaptainAdvance_TakesMessage4BranchWithoutRefreshingSlots()
     {
         var (system, world, fixture) = MakeSkyCaptain();
         var drone = system.Drone!;
         var captain = system.Target!;
+        Assert.Empty(world.Units);
         drone.Body.FA = 3;
         drone.Body.F68 = 0x10000;
         drone.Body.Pos[1] = 0x8000;
@@ -224,13 +223,46 @@ public sealed class HoverQuartileLatchTests
         Assert.NotEqual(0u, captain.Flags & LiveEntity.QuartileFlag);
         Assert.Equal(-1, (int)drone.Body.F1C);
         Assert.Equal(-1, captain.Health);
+        Assert.Equal(0, fixture.RefreshCount);
+        ushort expectedCountdown = (ushort)((10 - system.Difficulty) * 150 + 600 - 16);
+        Assert.Equal(expectedCountdown, drone.Body.F100);
 
-        world.Spawn(captain);
-        var (cx, cz) = captain.GroundPosition;
-        world.CullActive(cx, cz);
-        world.ProcessDeferredUpdates();
+        system.Advance(16, _ => 0);
 
         Assert.Equal(0, fixture.RefreshCount);
+        Assert.NotEqual(0u, captain.Flags & LiveEntity.QuartileFlag);
+    }
+
+    /// <summary>
+    /// Non-lethal quartile damage on <see cref="SkyCaptainTarget"/> followed by
+    /// <see cref="SkyCaptainSystem.Advance"/> clears 0x4000 and refreshes slot spawns once with
+    /// the entity's <c>(+0x19 &gt;&gt; 3) &amp; 0x1E</c> column mask, even though the captain is
+    /// not in <see cref="EntityWorld.Units"/>.
+    /// </summary>
+    [Fact]
+    public void SkyCaptainDamage_ThroughSkyCaptainAdvance_ClearsLatchAndRefreshesWithMaskOnce()
+    {
+        var (system, world, fixture) = MakeSkyCaptain();
+        var captain = system.Target!;
+        Assert.Empty(world.Units);
+
+        captain.HandleMessage(14, world, new DirectHit(0, 100, 2, null));
+
+        Assert.NotEqual(0u, captain.Flags & LiveEntity.QuartileFlag);
+        Assert.Equal(0, fixture.RefreshCount);
+
+        system.Advance(16, _ => 0);
+
+        Assert.Equal(0u, captain.Flags & LiveEntity.QuartileFlag);
+        Assert.Equal(1, fixture.RefreshCount);
+        Assert.Same(captain, fixture.RefreshedEntity);
+        Assert.Equal(0x02, fixture.RefreshedMask);
+
+        for (int i = 0; i < 5; i++)
+            system.Advance(16, _ => 0);
+
+        Assert.Equal(0u, captain.Flags & LiveEntity.QuartileFlag);
+        Assert.Equal(1, fixture.RefreshCount);
     }
 
     /// <summary>@leaf 8003BA50: "negative unk1C never flags".</summary>
