@@ -323,10 +323,13 @@ public sealed class RetirementChainHookTests
 
         weapons.BeamHitWorld = world;
         weapons.BeamSourceWord = 0x8021;
-        var beam = new Beam(beamDef, 0, 0x100, 0, new[] { 0x100, 0, 0 }, 0x20000);
+        // gBeamPartUpdate.c:358-361: the locked radial half calls back to this flag combination.
+        target.Flags = 0x200000;
+        weapons.LockedEntity = () => target;
+        var beam = new Beam(beamDef, 0, 0x100, 0, (0x1000, 0x100, 0), 0, target, scattered: false);
         weapons.Beams.Add(beam);
 
-        // func_8006B23C:196-201 (do_cb): the callback delivers message 14 with the record
+        // gBeamPartUpdate.c:380-385 (do_cb): the callback delivers message 14 with the record
         // 8005F018.c:407 builds - source self->unk14, damage s3->unk0C, kind e->unk1F.
         int hits = weapons.DeliverBeamHits(world);
 
@@ -349,17 +352,21 @@ public sealed class RetirementChainHookTests
         }
 
         var weapons = new LevelWeapons(new MisFile(mis));
-        var beamDef = weapons.RecordOf(WeaponSlots.PrimarySlot)!.HalfB!;
-
+        // Only a clear, locked trace can call back. Put the lock below the actual terrain.
+        var scene = new LevelScene(mis);
+        scene.EnableMechMovement();
+        var (x, _, z) = scene.MechWorld;
+        int ground = LevelGround.Height(scene.Map, x, 0x200000, z, out _);
+        var beamDef = weapons.RecordOf(WeaponSlots.PrimarySlot)!.HalfA;
         var world = new EntityWorld();
-        var behind = new HitEntity(4, new CollisionCoord(0x8000, 0x100, 0, 0x800, 0x100, 0x400));
+        var behind = new HitEntity(4, new CollisionCoord(x, ground - 0x4000, z, 0x800, 0x100, 0x400));
         world.Spawn(behind);
-        world.CullActive(0x800, 0);
-
-        weapons.BeamHitWorld = world;
-        weapons.BeamSourceWord = 0x8021;
-        // Short beam: the far end stops 0x2000 short of the entity, the segment never reaches it.
-        var beam = new Beam(beamDef, 0, 0x100, 0, new[] { 0x100, 0, 0 }, 0x1000);
+        world.CullActive(x, z);
+        weapons.LockedEntity = () => behind;
+        var beam = new Beam(beamDef, x, ground + 0x4000, z, (x, ground - 0x4000, z), 0,
+            behind, scattered: false);
+        beam.ClipToGround(scene.Map);
+        Assert.True(beam.ClippedToGround);
         weapons.Beams.Add(beam);
 
         Assert.Equal(0, weapons.DeliverBeamHits(world));

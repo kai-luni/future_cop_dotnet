@@ -142,11 +142,14 @@ public sealed class UnitHitAndDeathAnimationTests
         Assert.Contains(target, scene.Weapons!.ExtraHitTargets);
         Assert.NotNull(target.Coord);
 
-        // A live beam that starts inside the body: func_8006B23C:196-201 delivers message 14 through
-        // the pair pass, which now includes the drone block.
-        var def = scene.Weapons.RecordOf(WeaponSlots.PrimarySlot)!.HalfB!;
+        // Supply the lock directly to isolate callback delivery and the Captain's lifecycle.
+        // LockedBeamBranchTests exercises lock acquisition through the real trigger separately.
+        var def = scene.Weapons.RecordOf(WeaponSlots.PrimarySlot)!.HalfA;
         scene.Weapons.BeamSourceWord = 0x8000u | 1u;
-        var beam = new Beam(def, body.Pos[0], body.Pos[1], body.Pos[2], new[] { 0x10000, 0, 0 }, 0x200);
+        scene.Weapons.LockedEntity = () => target;
+        Beam AimedBeam() => new(def, body.Pos[0] - 0x200, body.Pos[1], body.Pos[2],
+            (body.Pos[0], body.Pos[1], body.Pos[2]), 0, target, scattered: false);
+        var beam = AimedBeam();
         scene.Weapons.Beams.Add(beam);
 
         short before = target.Health;
@@ -156,6 +159,7 @@ public sealed class UnitHitAndDeathAnimationTests
             + $"end=({beam.End.X},{beam.End.Y},{beam.End.Z})");
         Assert.True(target.Health < before, "the beam has to reduce the health word of the body");
         Assert.Equal(target.Health, body.F1C);
+        scene.Weapons.Beams.Remove(beam);
 
         // The drone word +0x1C is both its health and the approach counter: back within 0x4000 of its
         // strategic node, gUpdateStrategicDrone (8003532C.c:166-207) calls gResetDroneApproach
@@ -172,7 +176,7 @@ public sealed class UnitHitAndDeathAnimationTests
         int damage = Math.Max(1, (int)(short)def.ObjWord00);
         for (int i = 0; i < 2 + target.MaxHealth / damage && target.Health >= 0; i++)
         {
-            var shot = new Beam(def, body.Pos[0], body.Pos[1], body.Pos[2], new[] { 0x10000, 0, 0 }, 0x200);
+            var shot = AimedBeam();
             scene.Weapons.Beams.Add(shot);
             Assert.Equal(1, scene.Weapons.DeliverBeamHits(world));
             scene.Weapons.Beams.Remove(shot);
@@ -216,16 +220,12 @@ public sealed class UnitHitAndDeathAnimationTests
         Assert.Equal(body.D4Y, body.Pos[1]);
         Assert.Equal(body.D8Z, body.Pos[2]);
 
-        // The re-armed body stays the same hit candidate and takes damage again, so the player has to
-        // shoot it down over and over instead of it lying dead after the first kill. The body never
-        // enters the entity list, so its runtime id stays 0 - the pair pass keys on the coordinate.
+        // The re-armed body can be locked and damaged again without joining the entity list.
         Assert.Contains(target, scene.Weapons.ExtraHitTargets);
         int rearmed = target.Health;
-        var again = new Beam(def, body.Pos[0], body.Pos[1], body.Pos[2], new[] { 0x10000, 0, 0 }, 0x200);
+        var again = AimedBeam();
         scene.Weapons.Beams.Add(again);
-        // The re-armed body sits in its patrol among other units, so the pass may deliver more than
-        // this one hit; what matters is that the body itself takes damage again.
-        Assert.True(scene.Weapons.DeliverBeamHits(world) >= 1);
+        Assert.Equal(1, scene.Weapons.DeliverBeamHits(world));
         scene.Weapons.Beams.Remove(again);
         Assert.True(target.Health < rearmed, "the re-armed body has to take damage again");
     }

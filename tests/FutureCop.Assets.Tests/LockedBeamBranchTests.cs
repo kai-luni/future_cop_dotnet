@@ -16,8 +16,8 @@ namespace FutureCop.Assets.Tests;
 /// definition's; below 4 the s1 aim byte selects a part vertex of the lock instead.</item>
 /// <item>Locked half-1 radial (:356-360): the blast is centred on the lock's instance origin
 /// <c>c + 0x50</c>, not on the beam end.</item>
-/// <item>Unlocked beam: retail skips the callback (<c>c == 0</c>, :376-377); the port's segment
-/// test is a labelled port-only deviation, pinned here so that removing it is a deliberate change.</item>
+/// <item>Unlocked first-half beam: retail skips the callback (<c>c == 0</c>, :376-377), even
+/// when the visual segment crosses another entity.</item>
 /// </list>
 /// </summary>
 public sealed class LockedBeamBranchTests
@@ -106,6 +106,30 @@ public sealed class LockedBeamBranchTests
 
         Assert.True(checkedBeams >= 2, "no locked 0x0B beam was fired");
         Assert.True(captain.Health < health, "the s1 beam's message-14 callback did not reach the lock");
+    }
+
+    [ConftFact]
+    public void AReleasedTriggerDoesNotRepeatTheLockedCallbackDuringTheVisualTail()
+    {
+        var (scene, weapons, captain) = Load(LevelSceneRetirementTests.FindMission()!);
+        Park(scene, captain);
+        weapons.Equip(new byte[] { RibbonRegistryId, 0x10, 0x20 });
+        weapons.Random = () => 0x400;
+
+        short before = captain.Health;
+        scene.HeldPadWord = WeaponInput.PrimaryMask;
+        scene.AdvanceSoloFrame(RetailClock.TicksPerFrame, 1, 0, AnalogPad.Digital);
+        Assert.Same(captain, Assert.Single(weapons.Beams).LockedTarget);
+        scene.HeldPadWord = 0;
+        // The scene processes the queued beam at the next beam tick, before polling input.
+        scene.AdvanceSoloFrame(RetailClock.TicksPerFrame, 1, 0, AnalogPad.Digital);
+        Assert.True(captain.Health < before, "the queued trigger must deliver a callback");
+        short after = captain.Health;
+
+        scene.AdvanceSoloFrame(RetailClock.TicksPerFrame, 1, 0, AnalogPad.Digital);
+        Assert.Same(captain, Assert.Single(weapons.Beams).LockedTarget);
+        Assert.NotNull(scene.HudLockedTarget);
+        Assert.Equal(after, captain.Health);
     }
 
     /// <summary>
@@ -225,14 +249,11 @@ public sealed class LockedBeamBranchTests
     }
 
     /// <summary>
-    /// PORT-ONLY DEVIATION, pinned: retail runs no segment test for an unlocked beam. With
-    /// <c>c == 0</c> the callback is skipped (gBeamPartUpdate.c:376-377) and a first-half beam never
-    /// reaches <c>do_cb</c> otherwise, so no entity is hit. The port's own segment test still
-    /// delivers message 14 along the beam; this test documents that deviation and fails when the
-    /// segment test is removed in favour of the retail rule.
+    /// With <c>c == 0</c>, gBeamPartUpdate.c:376-377 skips message 14, even when a target
+    /// lies on the beam's visual segment.
     /// </summary>
     [ConftFact]
-    public void AnUnlockedBeamStillLandsThePortOnlySegmentHit()
+    public void AnUnlockedFirstHalfDoesNotHitAnEntityOnTheBeamSegment()
     {
         var (scene, weapons, captain) = Load(LevelSceneRetirementTests.FindMission()!);
         // Out of the 0x18000 lock range (gAcquirePlayerLockOnTarget.c:58): no lock exists.
@@ -256,22 +277,20 @@ public sealed class LockedBeamBranchTests
         Assert.Null(beam.LockedTarget);
         Assert.False(beam.ClippedToGround);
 
-        // A target a sixteenth along that segment: the rising terrain clips the beam from about a
-        // third of its length, and the clipped line lifts off the original one, so the target sits
-        // where both lines are within its part box. Reached by the segment test only.
+        // Place a probe on the visual segment after the shot, without injecting a lock or hit.
         var target = new BlastProbe(79, beam.X + (beam.End.X - beam.X) / 16, beam.Z + (beam.End.Z - beam.Z) / 16,
             y: beam.Y + (beam.End.Y - beam.Y) / 16, radius: 0x1000);
         scene.Entities!.Spawn(target);
-        int before = target.DirectHits.Count;
-        for (int frame = 0; frame < 3 && target.DirectHits.Count == before; frame++)
+        for (int frame = 0; frame < 3; frame++)
         {
             scene.HeldPadWord = WeaponInput.PrimaryMask;
             scene.AdvanceSoloFrame(RetailClock.TicksPerFrame, 1, 0, AnalogPad.Digital);
             Assert.Null(scene.HudLockedTarget);
+            Assert.Contains(target, scene.Entities.Active);
         }
 
-        var direct = Assert.Single(target.DirectHits);
-        Assert.Equal(weapons.RecordOf(WeaponSlots.PrimarySlot)!.HalfA!.ObjWord00, (int)direct.Damage);
+        Assert.Empty(target.DirectHits);
+        Assert.Empty(target.AreaHits);
     }
 
     /// <summary>
