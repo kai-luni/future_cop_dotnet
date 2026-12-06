@@ -1143,6 +1143,8 @@ public sealed partial class LevelScene
         if (_purchasePads is { } pads)
             PlaySessionSfx(pads.VmState.SessionPointerBank[RpnsVmState.PointerBankSfxSlot]);
         ServiceScriptEvents(dt);
+        // gRunGameFrameLoop.c:140: gUpdateSoundSlotTimers(gFrameDelta) ticks the 32-slot scene voice table.
+        UpdateSceneSoundSlotTimers(dt);
         return LastSoloFrame = new SoloFrameResult(dt, steps, dispatched, message6, spawned, swept);
     }
 
@@ -2883,6 +2885,9 @@ public sealed partial class LevelScene
                     ((prop.Z - MechWorld.Z) >> 4) << 4);
                 var matrix = ScriptRender.Compose(local, view);
                 scenePropPrims += QueueModel(propModel, propVerts, 0, matrix, 0xFF, ref drawOrder);
+                // gDrawCellWindowModels.c:236-237: assign or refresh positional voice when node +0x57 != 0.
+                if (prop is SceneProp sceneProp && sceneProp.Voice != 0)
+                    AssignSceneSoundVoice(sceneProp);
             }
         }
         ScenePropPrimitives = scenePropPrims;

@@ -467,8 +467,7 @@ public sealed class SceneProp : ISceneRenderProp
     /// <see cref="Flags"/> has bit 0x40, and 0 otherwise. <c>gDrawCellWindowModels.c:236-237</c>
     /// draws such a node from its attachment-point frame and then calls
     /// <c>gAssignSceneSoundVoice</c>, which hands <c>+0x57</c> to
-    /// <c>gAllocPositionalSoundChannel</c> (<c>gAssignSceneSoundVoice.c:72</c>). The port exposes the
-    /// id but does not play it; see <see cref="PlaceDeferredSceneAssets"/>.
+    /// <c>gAllocPositionalSoundChannel</c> (<c>gAssignSceneSoundVoice.c:72</c>).
     /// </summary>
     public byte Voice => (Flags & 0x40) != 0 ? (byte)Record.U8(0x16) : (byte)0;
 
@@ -574,6 +573,73 @@ public sealed class SceneProp : ISceneRenderProp
             matrix[5] = 0;
             matrix[7] = 0;
         }
+    }
+
+    /// <summary>
+    /// World X/Z of the node's sound emitter (<c>node +0x34 / +0x3C</c>), matching
+    /// <c>gSpawnSceneNode.c:442-451</c> and <c>gDrawCellWindowModels.c:184-233</c>: transforms the
+    /// frame-0 3DBB centre through the node matrix (with the per-frame yaw update when
+    /// <see cref="Spin"/> is nonzero), falling back to (<see cref="X"/>, <see cref="Z"/>) when no
+    /// 3DBB record is present.
+    /// </summary>
+    public (int X, int Z) SoundPosition(int frameTime = 0)
+    {
+        if (_frameBounds is not { Count: > 0 } frames || frames[0].Length < 3)
+            return (X, Z);
+
+        var matrix = new int[9];
+        Basis(matrix);
+
+        int spin = unchecked((sbyte)Spin);
+        if (spin != 0)
+        {
+            // gDrawCellWindowModels.c:184-223: static type-0x60 nodes carry flag 0x80
+            // (gSpawnSceneNode.c:270) with sweep m = ((s32)req->unk23 << 12) / 360 and base yaw unk50.
+            int t = frameTime & 0xFFF;
+            int angle = spin >= 0
+                ? (t * spin) & 0xFFF
+                : (~(t * -spin)) & 0xFFF;
+
+            int sweep = (Record.U8(0x23) << 12) / 360;
+            if (sweep != 0)
+            {
+                int half = angle << 1;
+                angle = (sweep * half) / 4096;
+                if (sweep < angle)
+                {
+                    angle -= sweep;
+                    if ((sweep >> 1) < angle) angle = sweep - angle;
+                    angle <<= 1;
+                }
+                else
+                {
+                    if ((sweep >> 1) < angle) angle = sweep - angle;
+                    angle = -(angle << 1);
+                }
+                angle += (ushort)Yaw;
+            }
+
+            if (angle != 0)
+            {
+                var (sin, cos) = RetailAngles.SinCos(angle);
+                matrix[0] = cos;
+                matrix[2] = -sin;
+                matrix[6] = sin;
+                matrix[8] = cos;
+            }
+            else
+            {
+                matrix[0] = 0x10000;
+                matrix[2] = 0;
+                matrix[6] = 0;
+                matrix[8] = 0x10000;
+            }
+        }
+
+        var bounds = frames[0];
+        var (sx, _, sz) = Gte.TransformWorld(Gte.Load(new Gte.Mat(matrix, X, Y, Z)),
+            bounds[0], bounds[1], bounds[2]);
+        return (sx, sz);
     }
 }
 
@@ -906,13 +972,11 @@ public sealed class MapObjectRegistry
     /// (<see cref="SceneProp.Row"/>). <see cref="ResolveModel"/> supplies that centre.
     /// </para>
     /// <para>
-    /// Open gap, not wired: the positional sound of a node whose flag byte +0x1D has bit 0x40. Retail
-    /// stores the id in node +0x57 (<c>gSpawnSceneNode.c:317-325</c>), the drawer calls
-    /// <c>gAssignSceneSoundVoice</c> for such a node (<c>gDrawCellWindowModels.c:236-237</c>) and that
-    /// function hands the id to <c>gAllocPositionalSoundChannel</c>
-    /// (<c>gAssignSceneSoundVoice.c:72</c>). The port has no positional channel (its audio path only
-    /// carries the nonpositional bank), so <see cref="SceneProp.Voice"/> exposes the id and those
-    /// props stay silent: 12 of CONFT's 89 records, 5 of HK's 151, 21 each of JOKE's and SLIM's 75.
+    /// Positional sound of a node whose flag byte +0x1D has bit 0x40: retail stores the id in
+    /// node +0x57 (<c>gSpawnSceneNode.c:317-325</c>), and the viewer's cell-window pass routes
+    /// <see cref="SceneProp.Voice"/> through <c>gAssignSceneSoundVoice</c>
+    /// (<c>gDrawCellWindowModels.c:236-237</c>): 12 of CONFT's 89 records, 5 of HK's 151,
+    /// 21 each of JOKE's and SLIM's 75.
     /// </para>
     /// <para>
     /// Not modelled: the 250-node pool retry of <c>gSpawnSceneNode.c:236-243</c> and the per-frame
