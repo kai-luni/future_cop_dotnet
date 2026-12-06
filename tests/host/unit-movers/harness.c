@@ -13,7 +13,10 @@
  *
  * Software stand-ins ONLY for COP2 instructions (GTE OP 80010974, LZCS 80095C14,
  * and 80019904 reading D_8009F5B0 initialized by real 80019828) and unused side
- * effects (GTE matrix upload/transform, anim track, entity base handler, target search).
+ * effects (anim track, entity base handler, target search). The GTE matrix upload
+ * (80010750) and batch transform (80010234) are modelled word-for-word after their
+ * transcribed encodings because run_moving_center_flyer6 reads the resulting
+ * coarse centre obj+0x5C (Todo 60).
  */
 #include "game/types.h"
 
@@ -166,8 +169,51 @@ void func_8003B898(s32 a, void *b, s32 c, s32 d, s32 e) { (void)a; (void)b; (voi
 void *func_8004D664(s32 a) { (void)a; return 0; }
 void func_80069D68(s32 a, s32 b, s32 c, void *d) { (void)a; (void)b; (void)c; (void)d; }
 void func_80060238(void *a, s32 b, void *c, s32 d, s32 e) { (void)a; (void)b; (void)c; (void)d; (void)e; }
-void func_80010750(void *m) { (void)m; }
-void func_80010234(void *in, void *out, s32 n) { (void)in; (void)out; (void)n; }
+/* ---- COP2 model of the two GTE calls the tick tail makes ----
+ * func_80010750 (gGteLoadMatrix) and func_80010234 (gGteTransformVerticesWide) are COP2 asm in
+ * retail. Both are modeled here from their transcribed encodings: the upload packs
+ * ((a << 12) & 0xFFFF0000) | ((b >> 4) & 0xFFFF) with rows 2 and 3 negated, i.e. F*M^T with every
+ * element shifted right by four into the GTE's 1.3.12 form and the translation shifted and
+ * y-negated; mvmva sf=1 adds TR*4096 to the 3x3 product, shifts right by twelve and the batch
+ * loop stores (MAC1 << 4, -MAC2 << 4, MAC3 << 4). Inputs stay inside the unsaturated MAC range,
+ * so the 43-bit MAC / 16-bit IR saturation limbs are not reachable here. */
+static s16 g_gt_rot[3][3];
+static s32 g_gt_trx, g_gt_try, g_gt_trz;
+
+void func_80010750(void *m)
+{
+    s32 *w = (s32 *)m;
+    int i, j;
+    for (i = 0; i < 3; i++)
+        for (j = 0; j < 3; j++) {
+            s32 e = w[j * 3 + i] >> 4;
+            if (i == 1) e = -e;
+            g_gt_rot[i][j] = (s16)e;
+        }
+    g_gt_trx = w[9] >> 4;
+    g_gt_try = (-w[10]) >> 4;
+    g_gt_trz = w[11] >> 4;
+}
+
+void func_80010234(void *in, void *out, s32 n)
+{
+    s16 *v = (s16 *)in;
+    s32 *dst = (s32 *)out;
+    while (n-- > 0) {
+        s32 mac[3];
+        int i;
+        for (i = 0; i < 3; i++) {
+            s32 sum = g_gt_rot[i][0] * v[0] + g_gt_rot[i][1] * v[1] + g_gt_rot[i][2] * v[2];
+            /* TR*4096 is a multiple of 4096, so the shift distributes exactly. */
+            mac[i] = (sum >> 12) + (i == 0 ? g_gt_trx : (i == 1 ? g_gt_try : g_gt_trz));
+        }
+        dst[0] = mac[0] << 4;
+        dst[1] = (-mac[1]) << 4;
+        dst[2] = mac[2] << 4;
+        v += 4;
+        dst += 3;
+    }
+}
 void func_800188D0(s32 y, s32 p, s32 r, void *out) { (void)y; (void)p; (void)r; (void)out; }
 void func_80037EB4(void *o) { (void)o; }
 void func_8004D958(void *o) { (void)o; }
@@ -184,6 +230,22 @@ static s32 rd32(u8 *p, int off) {
     return (s32)(p[off] | ((u32)p[off + 1] << 8) | ((u32)p[off + 2] << 16) | ((u32)p[off + 3] << 24));
 }
 static s16 rds16(u8 *p, int off) { return (s16)(p[off] | (p[off + 1] << 8)); }
+
+/* ---- 3DBB frame table behind model +0x34 ----
+ * gIndexModelChunks (func_80012E48) relocates the pointer to the chunk's count word, so the record
+ * of frame f starts at +8 + f*16 and its first three s16 words are the frame centre the tick
+ * transforms into obj+0x5C. The record words below are the retail CONFT 3DBB pages of the models
+ * the Csac records bind (42 = Csac 6, 30 = Csac 75); the C# side asserts the same words against the
+ * model the production reader loads from the archive. */
+static void set_frame_table(const s16 *record)
+{
+    int i;
+    zero_mem(g_dummy_frames, sizeof(g_dummy_frames));
+    wr16(g_dummy_frames, 0x00, 1);  /* count: one collision element */
+    wr16(g_dummy_frames, 0x04, 1);  /* stride: the 4DGI flag low half, 16-byte records */
+    for (i = 0; i < 8; i++)
+        wr16(g_dummy_frames, 0x08 + i * 2, (u16)record[i]);
+}
 
 static void load_slus(const char *path)
 {
@@ -438,6 +500,78 @@ static void run_rail_csac57(void)
     put_str("\n");
 }
 
+/* ---- Todo 60: coarse collision centre of a moving target (obj+0x5C) ----
+ * The hover tick tail transforms the selected 3DBB frame centre through the live matrix into
+ * obj+0x5C (gUpdateHoverEnemy.c:383-384). Each line prints the frame index, the world origin
+ * obj+0x50 and the resulting centre obj+0x5C, so the C# side can compare the port's coarse centre
+ * after spawn and after movement against untouched retail code.
+ * The rail mover (gUpdateFallMotion.c:121-122, gStepPathMover.c:254-255) is not measured here:
+ * this harness stubs gOrientEntityBasis, so a rail object has no basis and its centre would only
+ * pin the zero-matrix rounding, not the selected frame. */
+static const s16 g_rec_42[8] = { 0, 21, 0, 805, 175, 547, 989, 973 };   /* CONFT Cobj 42 (Csac 6) */
+
+static void put_record(const s16 *record)
+{
+    int i;
+    for (i = 0; i < 8; i++)
+        put_sp_int(record[i]);
+}
+
+static void put_moving_center(const char *label, u8 *obj)
+{
+    put_str(label);
+    put_sp_int(rds16(obj, 0x70));
+    put_sp_int(rd32(obj, 0x50));
+    put_sp_int(rd32(obj, 0x54));
+    put_sp_int(rd32(obj, 0x58));
+    put_sp_int(rd32(obj, 0x5C));
+    put_sp_int(rd32(obj, 0x60));
+    put_sp_int(rd32(obj, 0x64));
+    put_str("\n");
+}
+
+static void put_basis(u8 *obj)
+{
+    int i;
+    for (i = 0; i < 9; i++)
+        put_sp_int(rd32(obj, 0x2C + i * 4));
+}
+
+static void run_moving_center_flyer6(void)
+{
+    u8 obj[0x140];
+    u8 src[0x54];
+    void *wrap[3];
+    set_frame_table(g_rec_42);
+    zero_mem(obj, sizeof(obj));
+    build_flyer_src(src, 0x127E00, 0xD03FE, 2457, 0x1400, 0x333, 0x399, 0x400, 1, 0x00, 0x7800, 0x7000);
+    wrap[0] = 0; wrap[1] = 0; wrap[2] = src;
+    g_ground_height = 0x8000;
+    func_800197A8(0x457);
+    func_80032180(2, obj, wrap);
+
+    put_str("mcenter_frame42");
+    put_record(g_rec_42);
+    put_str("\n");
+    put_moving_center("mcenter_flyer6_spawn", obj);
+    put_str("mcenter_flyer6_spawn_basis");
+    put_basis(obj);
+    put_str("\n");
+    /* The spawn write of gInitActorFromSpawn.c:243-244: load the live matrix, transform the frame
+     * centre into obj+0x5C. The hover class leaves obj+0x5C untouched at spawn (gInitHoverEnemy has
+     * no such write), so this line pins the value the port must hold before the first tick. */
+    func_80010750(obj + 0x2C);
+    func_80010234(g_dummy_frames + 8, obj + 0x5C, 1);
+    put_moving_center("mcenter_flyer6_spawn_transform", obj);
+    func_800324E0(6, obj, 8);
+    put_moving_center("mcenter_flyer6_t1", obj);
+    {
+        int i;
+        for (i = 2; i <= 6; i++) func_800324E0(6, obj, 8);
+    }
+    put_moving_center("mcenter_flyer6_t6", obj);
+}
+
 int main(int argc, char **argv)
 {
     __asm__ volatile("la $gp, _gp");
@@ -449,5 +583,6 @@ int main(int argc, char **argv)
     run_flyer_csac6_clamp();
     run_rail_csac75();
     run_rail_csac57();
+    run_moving_center_flyer6();
     return 0;
 }

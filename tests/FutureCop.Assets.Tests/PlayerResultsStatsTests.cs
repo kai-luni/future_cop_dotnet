@@ -1,0 +1,167 @@
+using FcMainMenu;
+using FutureCop.Game;
+using FutureCop.Game.Mech;
+using FutureCop.View;
+using Xunit;
+
+namespace FutureCop.Assets.Tests;
+
+/// <summary>
+/// Result stat ids 12..14 of gGetPlayerResultsStat (func_80059E9C, gGetPlayerResultsStat.c:41-62):
+/// session words 0x21/0x19/0x1F plus the signed player index, or 0x22/0x1A/0x20 without a player.
+/// </summary>
+public class PlayerResultsStatsTests
+{
+    [Fact]
+    public void SessionWordIdsFollowTheCHostVectors()
+    {
+        // tests/host/leaf_hw_free_a_harness.c:823-825: every word distinct, 1000 + i * 7.
+        var session = new int[0x30];
+        for (int i = 0; i < session.Length; i++)
+            session[i] = 1000 + i * 7;
+        Assert.Equal(1000 + 0x22 * 7, session[0x22]);
+        Assert.Equal(1000 + 0x1A * 7, session[0x1A]);
+        Assert.NotEqual(session[0x21], session[0x22]);
+
+        // func_80059E9C player index +1 (harness :847-849): base + index.
+        Assert.Equal(session[0x22], PlayerResultsStats.Read(session, 1, 12));
+        Assert.Equal(session[0x1A], PlayerResultsStats.Read(session, 1, 13));
+        Assert.Equal(session[0x20], PlayerResultsStats.Read(session, 1, 14));
+
+        // Player index 0 selects the slot-0 words, one below the index +1 words.
+        Assert.Equal(session[0x21], PlayerResultsStats.Read(session, 0, 12));
+        Assert.Equal(session[0x19], PlayerResultsStats.Read(session, 0, 13));
+        Assert.Equal(session[0x1F], PlayerResultsStats.Read(session, 0, 14));
+
+        // Signed index -1 (harness :850-852): the index is added as a signed s32.
+        Assert.Equal(session[0x20], PlayerResultsStats.Read(session, -1, 12));
+        Assert.Equal(session[0x18], PlayerResultsStats.Read(session, -1, 13));
+        Assert.Equal(session[0x1E], PlayerResultsStats.Read(session, -1, 14));
+
+        // No player (harness :853-855): the word after the slot-0 word, i.e. the player 1 side.
+        Assert.Equal(new ResultStatColumn(session[0x22], session[0x1A], session[0x20]),
+            PlayerResultsStats.ReadColumn(session, null));
+        Assert.Equal(new ResultStatColumn(session[0x21], session[0x19], session[0x1F]),
+            PlayerResultsStats.ReadColumn(session, 0));
+        Assert.Equal(new ResultStatColumn(session[0x22], session[0x1A], session[0x20]),
+            PlayerResultsStats.ReadColumn(session, 1));
+
+        // Only ids 12..14 are session words; the reader does not guess the other families.
+        Assert.Throws<ArgumentOutOfRangeException>(() => PlayerResultsStats.Read(session, 0, 11));
+        Assert.Throws<ArgumentOutOfRangeException>(() => PlayerResultsStats.Read(session, 0, 15));
+    }
+
+    [RetailFact]
+    public void FinishedMatchPanelReadsIds12To14FromTheSessionWordsTheVmWrote()
+    {
+        string disc = Assert.IsType<string>(LevelTerrainTests.FindDisc());
+        var flow = new MenuFlow(Path.Combine(disc, "CW", "FE.MIS"), SceneKind.Level,
+            TextWriter.Null, TextWriter.Null, enableLevelMovement: true);
+        const uint enter = 36, down = 116;
+        foreach (uint key in new[] { down, down, enter, enter, enter, enter, enter })
+        {
+            flow.HandleKey(key);
+            flow.HandleKeyRelease(key);
+        }
+        Assert.Equal(MenuScreen.Scene, flow.Screen);
+        var level = Assert.IsType<LevelScene>(flow.Level);
+        Assert.Equal("CONFT.MIS", Path.GetFileName(level.MissionPath));
+        var pads = Assert.IsType<PurchasePadSystem>(level.PurchasePads);
+        var walker = level.Walker!;
+        var spawner = level.CsacSpawner!;
+        var vm = pads.VmState;
+        const int goalId = 240, unitId = 75, team = 1, timerIndex = 2;
+        var goal = pads.FindPad(goalId)!;
+        Assert.Equal(unitId, goal.TargetId);
+        var timer = pads.Timers[timerIndex];
+        int timerCount = timer.Count;
+
+        // The production path of PrecinctAssaultMatchEndTests: the real Csac unit enters the retail
+        // goal zone, whose script starts the screen countdown.
+        var slot = Assert.Single(spawner.Slots.Where(s => s.Record.Id == unitId));
+        slot.Timer = -1;
+        slot.Flags = 0;
+        walker.X = goal.WorldX;
+        walker.Y = goal.WorldY;
+        walker.Z = goal.WorldZ;
+        const double fiveTicks = 0.017;
+        flow.Advance(fiveTicks);
+        var unit = Assert.Single(spawner.SpawnedUnits.Where(u => u.SourceSlot.Record.Id == unitId));
+        Assert.Equal(team, unit.Team);
+        unit.X = goal.WorldX;
+        unit.Y = goal.WorldY;
+        unit.Z = goal.WorldZ;
+        goal.MapZoneTimer = 1;
+        flow.Advance(fiveTicks);
+        Assert.Same(unit, level.MapZoneTargetOf(goal));
+        for (int frame = 0; frame < 200 && vm.SessionPointerBank[2] == 0; frame++)
+            flow.Advance(fiveTicks);
+        Assert.Equal(timerCount - 1, timer.Count);
+        Assert.True(vm.SessionPointerBank[2] > 0);
+
+        while (vm.SessionPointerBank[2] > 1)
+        {
+            int remaining = vm.SessionPointerBank[2];
+            int ticks = Math.Min(60, remaining - 1);
+            flow.Advance((ticks + 0.5) / RetailClock.TicksPerSecond);
+            Assert.Equal(remaining - ticks, vm.SessionPointerBank[2]);
+        }
+        flow.HandleKey(enter);
+        flow.Advance(1.5 / RetailClock.TicksPerSecond);
+        Assert.Equal(-1, vm.SessionPointerBank[2]);
+        Assert.Equal(MenuScreen.Results, flow.Screen);
+        Assert.Equal(MatchOutcome.Victory, level.MatchResult);
+        Assert.Equal(0, walker.Port);
+
+        // Retail reads the words at draw time (80028164 -> 80027F80 -> 80059E9C on every frame), so
+        // the panel data follows the live session bank. The frame loop re-copies S[25]/S[26] and
+        // S[31]/S[32] from the match score each frame (SyncFromMatchScore), which is why the VM
+        // writes land after the result latched; the results screen no longer steps the level.
+        int[] written = WriteDistinctWordsThroughVm(vm);
+        var panel = Assert.IsType<MenuPanel>(flow.Panel((_, fallback) => fallback));
+        Assert.Equal("Victory", panel.Heading);
+        Assert.Equal(new[]
+        {
+            $"Helipad claims: {written[0x21]} - {written[0x22]}",
+            $"Score: {written[0x19]} - {written[0x1A]}",
+            $"Total: {written[0x1F]} - {written[0x20]}",
+        }, panel.Entries);
+        Assert.Equal(new ResultStatColumn(written[0x21], written[0x19], written[0x1F]), level.ResultStats.Player);
+        Assert.Equal(new ResultStatColumn(written[0x22], written[0x1A], written[0x20]), level.ResultStats.Opponent);
+
+        // A second VM write must show through the same panel: nothing is latched or defaulted.
+        int[] rewritten = WriteDistinctWordsThroughVm(vm, 9000);
+        panel = Assert.IsType<MenuPanel>(flow.Panel((_, fallback) => fallback));
+        Assert.Equal($"Score: {rewritten[0x19]} - {rewritten[0x1A]}", panel.Entries[1]);
+        Assert.NotEqual($"Score: {written[0x19]} - {written[0x1A]}", panel.Entries[1]);
+        Assert.Equal(rewritten[0x22], level.ResultStats.Opponent.Stat12);
+    }
+
+    /// <summary>
+    /// Writes a distinct value into every session word 0x17..0x23 through the VM's store opcode 29
+    /// (gGameSession[a] = b, 80069D68.c:231-233), so the six stat words and all their neighbours
+    /// differ. Returns the values written, indexed by word.
+    /// </summary>
+    private static int[] WriteDistinctWordsThroughVm(RpnsVmState vm, int baseValue = 5000)
+    {
+        var written = new int[0x24];
+        var script = new List<byte>();
+        for (int word = 0x17; word <= 0x23; word++)
+        {
+            int value = baseValue + word * 13;
+            written[word] = value;
+            script.Add(4); // 32-bit immediate
+            script.Add((byte)(value >> 24));
+            script.Add((byte)(value >> 16));
+            script.Add((byte)(value >> 8));
+            script.Add((byte)value);
+            script.Add((byte)(0x80 | word)); // session index immediate
+            script.Add(29); // gGameSession[index] = value
+        }
+        script.Add(0);
+        RpnsScriptVm.Execute(script.ToArray(), vm);
+        for (int word = 0x17; word <= 0x23; word++)
+            Assert.Equal(written[word], vm.GameSession[word]);
+        return written;
+    }
+}

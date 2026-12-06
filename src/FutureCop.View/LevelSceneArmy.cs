@@ -27,10 +27,14 @@ public sealed partial class LevelScene
     private EnemyWorld? _armyWorld;
     private readonly Dictionary<int, EnemyEntity> _armyPlayerViews = new();
     private readonly Dictionary<int, EnemyEntity> _skyCaptainPlayerViews = new();
+    private readonly List<string> _armyClassWarnings = new();
     private EnemyEntity? _armySkyCaptainView;
 
     /// <summary>The attack world of the spawned army units, or null before the level is enabled.</summary>
     public EnemyWorld? ArmyAttackWorld => _armyWorld;
+
+    /// <summary>Diagnostics emitted when a player actor id has no matching type-1 mission record.</summary>
+    public IReadOnlyList<string> ArmyClassWarnings => _armyClassWarnings;
 
     /// <summary>
     /// Direct shots the army units requested through func_8005E47C (8005F6E8.c:414). The port has
@@ -85,7 +89,12 @@ public sealed partial class LevelScene
         // The port has no enemy projectile entity yet; LevelEnemyFire drains the shot requests
         // from ArmyShots into its own shots every frame, while the func_80047284 sound requests
         // (8005F6E8.c:452) play positionally through the level mixer (todo 85). SoundsPlayed /
-        // ArmySounds stay observable for tests.
+        // ArmySounds stay observable for tests. The id is the definition's +0x1C word of the key the
+        // unit record names at source +0x24 (ArmyTypeHandler.ReadDescriptor): in CONFT.MIS the type-5
+        // tanks (key 1 / 6) and the type-9 flyers (key 1 / 6) play 0x4E, the type-28 heavy tanks (key 3)
+        // 0x50 and the type-9 lob units (records 6 / 8, key 4) 0x51 - every one resolves in the mission
+        // bank. Only key 2 carries 0x00; no mobile record uses it, and retail stays silent for it too
+        // (func_80047284 skips the 0xFF slot). Todo 128 tests: ArmyFireSoundTests.
         world.OnSpawnDirectShot = _ => 0;
         world.OnPlaySound = PlayWorldSound;
         _armyWorld = world;
@@ -129,8 +138,7 @@ public sealed partial class LevelScene
             _armyPlayerViews[id] = view;
             view.Id = id;
             view.Mode16 = 1;    // dispatch type 1 = the player walker/mech
-            int team = id == Actor.Id ? _playerTeam
-                : MissionEntities.Load(_file).FirstOrDefault(r => r.Type == 1 && r.Id == id)?.Team ?? 0;
+            int team = ResolvePlayerTeam(id);
             view.Type18 = unchecked((byte)team);
             view.Team14 = unchecked((ushort)team);
         }
@@ -216,8 +224,7 @@ public sealed partial class LevelScene
         {
             view.Id = id;       // re-attached: valid candidate again
         }
-        int team = id == Actor.Id ? _playerTeam
-            : MissionEntities.Load(_file).FirstOrDefault(r => r.Type == 1 && r.Id == id)?.Team ?? 0;
+        int team = ResolvePlayerTeam(id);
         view.Type18 = unchecked((byte)team);
         view.Team14 = unchecked((ushort)team);
         view.PositionX = target.X;
@@ -226,5 +233,20 @@ public sealed partial class LevelScene
         view.Vec5CX = target.X;
         view.Vec5CY = target.Y;
         view.Vec5CZ = target.Z;
+    }
+
+    private int ResolvePlayerTeam(int id)
+    {
+        if (id == Actor.Id) return _playerTeam;
+        var record = MissionEntities.Load(_file).FirstOrDefault(r => r.Type == 1 && r.Id == id);
+        if (record is not null) return record.Team;
+
+        string warning = $"Missing type-1 actor record for id {id} in {MissionPath}; falling back to class 0.";
+        if (!_armyClassWarnings.Contains(warning))
+        {
+            _armyClassWarnings.Add(warning);
+            System.Diagnostics.Trace.TraceWarning(warning);
+        }
+        return 0;
     }
 }

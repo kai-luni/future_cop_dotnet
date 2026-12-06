@@ -247,6 +247,27 @@ public interface ICsacNodeId
     /// other type never reads that word, so an implementation without a control block answers false.
     /// </summary>
     bool Busy => false;
+
+    /// <summary>
+    /// obj+0x17 (copied from the source block's +0x1D, gInitEntityBase.c:120), the byte selector 3 of
+    /// func_8002F8B8 compares (8002F8B8.c:83-85). An implementation that does not carry the byte
+    /// answers 0.
+    /// </summary>
+    int Field17 => 0;
+
+    /// <summary>
+    /// obj+0x18, the team byte (source +0x1C, gInitEntityBase.c:118), compared by selector 4 and
+    /// shifting the argument of selector 5 (8002F8B8.c:87-94). An implementation that does not carry
+    /// the byte answers 0.
+    /// </summary>
+    int Field18 => 0;
+
+    /// <summary>
+    /// obj+0xC8, the partner entity selector 7 dereferences (8002F8B8.c:96-103; a type-2 entity
+    /// carries the attachment there after gApplyTriggerAttachmentContact.c:84). Null when the port
+    /// holds no partner for the entity.
+    /// </summary>
+    ICsacNodeId? Partner => null;
 }
 
 /// <summary>
@@ -379,6 +400,17 @@ public sealed class PurchasePadSystem
             prevSpawnerGroup?.Invoke(group, cmd, arg2);
         };
 
+        // gSendEntityCommand (8004DA84.c:81-87) stores the pair in the addressed entity's obj +0x0C
+        // slots whatever the kind. The port binds those slots only for spawned Csac units
+        // (SpawnedCsacUnit.CommandQueue), whose tick consumers are the linked-prop dispatch
+        // (gUpdatePropTick.c:170) and the attack scheduler (8005FFB8.c); the other entity classes
+        // keep their kind-specific handlers, so only spawned units receive the unhandled kinds
+        // of the tag/group walks.
+        bool SendToListedEntity(LiveEntity entity, int kind, int value)
+        {
+            return entity is SpawnedCsacUnit && SendEntityCommand(entity, kind, value);
+        }
+
         // RPNS op 56 (8004DC64.c:46-62): map zones, timers and the no-op bypass the entity list.
         var prevTag = VmState.OnCommandByTag;
         VmState.OnCommandByTag = (tag, op, arg) =>
@@ -404,10 +436,25 @@ public sealed class PurchasePadSystem
                             // the script that issued the command.
                             SendEntityCommand(entity, op, arg);
                             break;
+                        default:
+                            // 8004DC64.c:58-62: every other kind goes to the matching entity's slots.
+                            SendToListedEntity(entity, op, arg);
+                            break;
                     }
                 }
             }
             prevTag?.Invoke(tag, op, arg);
+        };
+
+        // RPNS op 57 (80069D68.c:389-391 -> gSendCommandByGroup, func_8004DD68): every listed
+        // entity whose group byte (+0x17) matches receives gSendEntityCommand(entity, kind, value, 1)
+        // (8004DD68.c:42-46).
+        var prevGroup = VmState.OnCommandByGroup;
+        VmState.OnCommandByGroup = (group, kind, value) =>
+        {
+            if (entityWorld is { } units)
+                EntityCommandDispatch.SendCommandByGroup(units.Units, group, kind, value, SendToListedEntity);
+            prevGroup?.Invoke(group, kind, value);
         };
     }
 
@@ -500,8 +547,10 @@ public sealed class PurchasePadSystem
             uint reqId = BinaryPrimitives.ReadUInt32LittleEndian(missionBytes[(off + 0x1C)..]);
 
             // gCreateModuleAssetFromHeader.c:74-83: every non-Csac request runs the two
-            // NUL-terminated load scripts inlined in its header - the first at +0x38, the second
-            // at +0x38 + the +0x30 length, only when the first returns a non-zero low byte.
+            // NUL-terminated load scripts inlined in its header - the first at +0x38, and
+            // only when the first returns a non-zero low byte does it run the second at
+            // +0x38 + the +0x30 length and allocate/build the record's asset (when the low
+            // byte is 0, it jumps to done without allocating or running the second script).
             // CONFT.MIS Cact 12 (SHOC 0x181F80) carries `80 84 1f ... 80 83 1f ...` there, zeroing
             // countdowns 2..6 and 9 that the Cfun trigger scripts test (e.g. T27/T29).
             // Only Cact and Cfun requests are walked beyond this point. Verified across the five
@@ -513,12 +562,12 @@ public sealed class PurchasePadSystem
             {
                 var loadRegion = missionBytes.Slice(off + 0x38, headerLen - 0x38);
                 int status = RpnsScriptVm.Execute(loadRegion, vmState, arg1: 0, arg2: -1);
-                if ((status & 0xFF) != 0)
-                {
-                    int second = BinaryPrimitives.ReadInt32LittleEndian(missionBytes[(off + 0x30)..]);
-                    if ((uint)second < (uint)loadRegion.Length)
-                        RpnsScriptVm.Execute(loadRegion[second..], vmState, arg1: 0, arg2: -1);
-                }
+                if ((status & 0xFF) == 0)
+                    continue;
+
+                int second = BinaryPrimitives.ReadInt32LittleEndian(missionBytes[(off + 0x30)..]);
+                if ((uint)second < (uint)loadRegion.Length)
+                    RpnsScriptVm.Execute(loadRegion[second..], vmState, arg1: 0, arg2: -1);
             }
 
             int pkt = off + headerLen;
@@ -1035,6 +1084,92 @@ public sealed class PurchasePadSystem
     }
 
     /// <summary>
+    /// <c>gTestEntityFieldMatch</c> (<c>func_8002F8B8</c>, gTestEntityFieldMatch.c:58-130): compares one
+    /// field of <paramref name="entity"/> (the entity message 10 carries) with <paramref name="value"/>.
+    /// <list type="bullet">
+    /// <item>selector 8: the kind (+0x16) with kind 0x12 reported as 1 (:65-70)</item>
+    /// <item>selector 1: the kind (+0x16) (:72-74)</item>
+    /// <item>selector 2: +0x14, and kind 0x15 fails before the compare (:76-81)</item>
+    /// <item>selector 3: +0x17 (:83-85)</item>
+    /// <item>selector 4: +0x18 (:87-89)</item>
+    /// <item>selector 5: +0x18, with the value masked to <c>value &amp; (1 &lt;&lt; +0x18)</c> (:91-94)</item>
+    /// <item>selector 7: no compare; true only for a kind-2 entity whose +0xC8 partner is a kind-0x12
+    /// entity (:96-103)</item>
+    /// </list>
+    /// Selector 6 and the default leave the compared word unassigned in the decompilation (:105-108),
+    /// so this port rejects them instead of guessing a value. On a match, <paramref name="filter"/>
+    /// (unkA0 bit 2) walks the D_8009FA58 entries: a kind-1 entity only consults the slot holding
+    /// itself, and any other consulted slot whose <c>unkAC-&gt;unk40</c> is non-zero fails the test
+    /// (:111-126). Without a table, the contacting entity is the only slot the test can know.
+    /// </summary>
+    public static bool TestEntityFieldMatch(
+        byte selector,
+        short value,
+        ICsacNodeId entity,
+        IReadOnlyList<ICsacNodeId?>? playerSlots,
+        bool filter)
+    {
+        ArgumentNullException.ThrowIfNull(entity);
+        int val;
+        switch (selector)
+        {
+            case 8:
+                val = entity.DispatchType;
+                if (val == 0x12) val = 1;
+                break;
+
+            case 1:
+                val = entity.DispatchType;
+                break;
+
+            case 2:
+                val = (ushort)entity.NodeId;
+                if (entity.DispatchType == 0x15) return false;
+                break;
+
+            case 3:
+                val = entity.Field17;
+                break;
+
+            case 4:
+                val = entity.Field18;
+                break;
+
+            case 5:
+                val = entity.Field18;
+                value &= (short)(1 << val);
+                break;
+
+            case 7:
+                return entity.DispatchType == 2 && entity.Partner is { } partner && partner.DispatchType == 0x12;
+
+            default:
+                return false;
+        }
+
+        if (val != value) return false;
+        if (!filter) return true;
+
+        // PORT CONVENIENCE, not retail: the C always walks the two D_8009FA58 slots. Production
+        // callers pass the real table; this fallback exists so a test can drive the check without
+        // one. It is reachable only when a caller omits the argument.
+        if (playerSlots is null)
+        {
+            playerSlots = entity.DispatchType == 1
+                ? new ICsacNodeId?[] { entity }
+                : Array.Empty<ICsacNodeId?>();
+        }
+
+        foreach (var slot in playerSlots)
+        {
+            if (entity.DispatchType == 1 && !ReferenceEquals(entity, slot)) continue;
+            if (slot is { Busy: true }) return false;
+        }
+
+        return true;
+    }
+
+    /// <summary>
     /// Tests <paramref name="target"/> against <paramref name="pad"/>'s retail trigger box and, on a
     /// hit, executes its RPNS script (<c>func_80031C74</c>, 80031C74.c:84-108): every axis needs
     /// <c>|node &lt;&lt; 8 - target| - target radius - (extent &lt;&lt; 4) &lt; 0</c>; a busy type-1 target is
@@ -1045,11 +1180,17 @@ public sealed class PurchasePadSystem
     /// <param name="target">The target the node carries (its candidate id, 80031DE8.c:126).</param>
     /// <param name="frameTime">Current frame counter (<c>D_8009FAA4</c>) for type-14 same-frame dedupe.</param>
     /// <param name="scoreSlot">Optional reporting override; otherwise select the score bank from the target record.</param>
+    /// <param name="playerSlots">
+    /// The two D_8009FA58 entries the flag-4 filter of <see cref="TestEntityFieldMatch"/> walks for a
+    /// type-14 pad (<c>gPlayerEntities[0..1]</c>, 8002F8B8.c:116-125). Null when the caller has no
+    /// table; the filter then only knows the contacting entity itself.
+    /// </param>
     public PurchaseResult TryTriggerPad(
         PurchasePad pad,
         ICsacNodeId target,
         int frameTime = 0,
-        int? scoreSlot = null)
+        int? scoreSlot = null,
+        IReadOnlyList<ICsacNodeId?>? playerSlots = null)
     {
         ArgumentNullException.ThrowIfNull(pad);
         ArgumentNullException.ThrowIfNull(target);
@@ -1063,17 +1204,29 @@ public sealed class PurchasePadSystem
         // gUpdateMapZoneTriggers.c:119-172 passes only the node and target to gTestMapZoneTrigger.c:84-108.
         // gDispatchTriggerAttachmentEntity.c:104-122 uses gTestEntityFieldMatch.c:58-127 for message 10
         // and applies the contact on message 11. The controller word decoded in
-        // gRunSoloSessionFrame.c:136 is for the map/view toggle, not these gates (:228-235).
-        // Retail walker-mode gate: both type-95 (80031C74.c:102) and type-14 (8002F8B8.c:122)
-        // reject a type-1 entity whose unkAC->unk40 != 0 when flag bit 0x04 is set. The type half of
-        // the C test (other->unk16 == 1) applies to any type-1 entity, not only to the PlayerTarget.
-        if (pad.RequiresWalkerMode && target.DispatchType == 1 && target.Busy)
-            return new PurchaseResult(false, false, 0, before, before);
+        // gRunSoloSessionFrame.c:136 (split screen: gRunSessionFrame.c:186) is for the map/view
+        // toggle, not these gates.
+        if (pad.Kind == PurchasePadKind.TriggerAttachment)
+        {
+            // Type 14 (gDispatchTriggerAttachmentEntity.c:104-109, message 10): the authored selector
+            // and value (tACT +0x29/+0x2A) are tested against the contacting entity, and flag bit
+            // 0x04 (unkA0 bit 2) enables the D_8009FA58 walk of 8002F8B8.c:111-126. There is no
+            // wildcard: selector 2 compares +0x14 with the value as authored.
+            if (!TestEntityFieldMatch(pad.MatchSelector, pad.TargetId, target, playerSlots, pad.RequiresWalkerMode))
+                return new PurchaseResult(false, false, 0, before, before);
+        }
+        else
+        {
+            // Retail walker-mode gate of type 95: gTestMapZoneTrigger.c:102 rejects a type-1 entity
+            // whose unkAC->unk40 != 0 when flag bit 0x04 is set. The type half of the C test
+            // (other->unk16 == 1) applies to any type-1 entity, not only to the PlayerTarget.
+            if (pad.RequiresWalkerMode && target.DispatchType == 1 && target.Busy)
+                return new PurchaseResult(false, false, 0, before, before);
 
-        // Target entity id match: type-95 node->id (80031DE8.c:126) and type-14 selector 2 (8002F8B8.c:76-81).
-        if (pad.TargetId != -1 && pad.MatchSelector == 2 && pad.TargetId != target.RecordId)
-            return new PurchaseResult(false, false, 0, before, before);
-
+            // Target entity id match of a map zone: node->id (80031DE8.c:126).
+            if (pad.TargetId != -1 && pad.MatchSelector == 2 && pad.TargetId != target.RecordId)
+                return new PurchaseResult(false, false, 0, before, before);
+        }
 
         // Type-14 same-frame dedupe (8003151C.c:115).
         if (pad.LastTriggerFrame == frameTime &&
@@ -1142,6 +1295,9 @@ public sealed class PurchasePadSystem
         if (!AcceptsEntityCommand(entity.DispatchType, kind))
             return true;
         var queue = CommandQueueOf(entity);
+        // The spawned unit's obj +0x0C slots are this queue, so its own tick (the linked-prop
+        // command dispatch of gUpdatePropTick.c:170) consumes what the sends store here.
+        if (entity is SpawnedCsacUnit unit) unit.CommandQueue = queue;
         if (queue.TryEnqueue((byte)kind, (byte)value))
             return true;                                                        // :57-63
         return retry && EnqueuePendingCommand(entity, (byte)kind, (byte)value);  // :65-68

@@ -339,6 +339,32 @@ public sealed class LiveObjectRegistry
 }
 
 /// <summary>
+/// A static world renderable consumed by the level renderer's scene-prop pass
+/// (<c>LevelScene.cs</c>, the 5x5 cell-window loop that models
+/// <c>gDrawCellWindowModels.c:91-146</c>): deferred scene nodes (<see cref="SceneProp"/>) and
+/// registered type-12 placed props (<see cref="PlacedProp"/>). The renderer culls by
+/// <see cref="Row"/> / <see cref="Column"/> against the cell window and builds the model matrix
+/// from <see cref="Basis"/> plus the world position.
+/// </summary>
+public interface ISceneRenderProp
+{
+    /// <summary>First <c>aRSL</c> <c>Cobj</c> id the renderer resolves for the node.</summary>
+    int ModelId { get; }
+    /// <summary>World x (obj +0x50).</summary>
+    int X { get; }
+    /// <summary>World y after the ground snap (obj +0x54).</summary>
+    int Y { get; }
+    /// <summary>World z (obj +0x58).</summary>
+    int Z { get; }
+    /// <summary>Row of the render bucket (x &gt;&gt; 17).</summary>
+    int Row { get; }
+    /// <summary>Column of the render bucket (z &gt;&gt; 17).</summary>
+    int Column { get; }
+    /// <summary>Fills the 3x3 rotation basis (row-major, 1.0 = 0x10000).</summary>
+    void Basis(int[] basis);
+}
+
+/// <summary>
 /// One static scene node placed by the Cact type-0x60 branch:
 /// <c>gLoadActorChunk.c:109-110</c> <c>case 0x60: gLoadDeferredSceneAsset(arg0)</c>
 /// (<c>func_80084110</c>), which resolves the record's first <c>aRSL</c> resource
@@ -362,7 +388,7 @@ public sealed class LiveObjectRegistry
 /// <see cref="Row"/> and <see cref="Column"/>.
 /// </para>
 /// </remarks>
-public sealed class SceneProp
+public sealed class SceneProp : ISceneRenderProp
 {
     private readonly IReadOnlyList<short[]>? _frameBounds;
 
@@ -441,8 +467,7 @@ public sealed class SceneProp
     /// <see cref="Flags"/> has bit 0x40, and 0 otherwise. <c>gDrawCellWindowModels.c:236-237</c>
     /// draws such a node from its attachment-point frame and then calls
     /// <c>gAssignSceneSoundVoice</c>, which hands <c>+0x57</c> to
-    /// <c>gAllocPositionalSoundChannel</c> (<c>gAssignSceneSoundVoice.c:72</c>). The port exposes the
-    /// id but does not play it; see <see cref="PlaceDeferredSceneAssets"/>.
+    /// <c>gAllocPositionalSoundChannel</c> (<c>gAssignSceneSoundVoice.c:72</c>).
     /// </summary>
     public byte Voice => (Flags & 0x40) != 0 ? (byte)Record.U8(0x16) : (byte)0;
 
@@ -549,6 +574,210 @@ public sealed class SceneProp
             matrix[7] = 0;
         }
     }
+
+    /// <summary>
+    /// World X/Z of the node's sound emitter (<c>node +0x34 / +0x3C</c>), matching
+    /// <c>gSpawnSceneNode.c:442-451</c> and <c>gDrawCellWindowModels.c:184-233</c>: transforms the
+    /// frame-0 3DBB centre through the node matrix (with the per-frame yaw update when
+    /// <see cref="Spin"/> is nonzero), falling back to (<see cref="X"/>, <see cref="Z"/>) when no
+    /// 3DBB record is present.
+    /// </summary>
+    public (int X, int Z) SoundPosition(int frameTime = 0)
+    {
+        if (_frameBounds is not { Count: > 0 } frames || frames[0].Length < 3)
+            return (X, Z);
+
+        var matrix = new int[9];
+        Basis(matrix);
+
+        int spin = unchecked((sbyte)Spin);
+        if (spin != 0)
+        {
+            // gDrawCellWindowModels.c:184-223: static type-0x60 nodes carry flag 0x80
+            // (gSpawnSceneNode.c:270) with sweep m = ((s32)req->unk23 << 12) / 360 and base yaw unk50.
+            int t = frameTime & 0xFFF;
+            int angle = spin >= 0
+                ? (t * spin) & 0xFFF
+                : (~(t * -spin)) & 0xFFF;
+
+            int sweep = (Record.U8(0x23) << 12) / 360;
+            if (sweep != 0)
+            {
+                int half = angle << 1;
+                angle = (sweep * half) / 4096;
+                if (sweep < angle)
+                {
+                    angle -= sweep;
+                    if ((sweep >> 1) < angle) angle = sweep - angle;
+                    angle <<= 1;
+                }
+                else
+                {
+                    if ((sweep >> 1) < angle) angle = sweep - angle;
+                    angle = -(angle << 1);
+                }
+                angle += (ushort)Yaw;
+            }
+
+            if (angle != 0)
+            {
+                var (sin, cos) = RetailAngles.SinCos(angle);
+                matrix[0] = cos;
+                matrix[2] = -sin;
+                matrix[6] = sin;
+                matrix[8] = cos;
+            }
+            else
+            {
+                matrix[0] = 0x10000;
+                matrix[2] = 0;
+                matrix[6] = 0;
+                matrix[8] = 0x10000;
+            }
+        }
+
+        var bounds = frames[0];
+        var (sx, _, sz) = Gte.TransformWorld(Gte.Load(new Gte.Mat(matrix, X, Y, Z)),
+            bounds[0], bounds[1], bounds[2]);
+        return (sx, sz);
+    }
+}
+
+/// <summary>
+/// Port of the type-12 placed prop of <c>gHandlePlacedPropMsg</c> (<c>func_80041C6C</c>).
+/// <c>gLoadActorChunk</c> does not recognize type 12 (<c>gLoadActorChunk.c:105-146</c>): the
+/// default path spawns it as a runtime entity through <c>gSpawnQueuedEntityAndGetId</c>
+/// (<c>gSpawnQueuedEntity.c:50-62</c>: pool block, fresh id, handler(2), append to the D_8009FA40
+/// entity list), so - unlike the type-0x60 scene nodes, which return before entity creation -
+/// it is a live object and joins the live registry like the type-10 elevator arm. Message 2
+/// (<c>gHandlePlacedPropMsg.c:79-89</c>) is the spawn arm: <c>gEntityBaseHandler(2, ...)</c>,
+/// rotation from <c>src-&gt;x24</c>/<c>src-&gt;x26</c> with roll 0, terrain snap plus
+/// <c>src-&gt;x28 &lt;&lt; 4</c>, state byte <c>src-&gt;x2A</c> at +0xA0 and
+/// <c>gRegisterGroundObject(obj, obj-&gt;vA0)</c> (:86), unconditional on that arm. Shipped
+/// records open this path: M2C 13, OV 3, M1A1 2, M3B 2, LAX1 1, M3A 1 (22 props).
+/// <para>
+/// DRAW PATH IS A PORT STAND-IN, not the retail rule: retail draws a placed prop as an entity --
+/// <c>gRunRegionObjectPass</c> sends message 3, that arm calls <c>gSubmitModelWithUvOffset</c>, the
+/// base handler skips the draw when <c>flags &amp; 0x20</c> is set, and the grid comes from the
+/// entity position (<c>gBuildSingleViewObjectGrid</c>, <c>x &gt;&gt; 15</c>/<c>&gt;&gt; 17</c>). The port
+/// instead feeds the prop to the scene-node cell-window pass (<see cref="ISceneRenderProp"/>),
+/// using the entity position <c>&gt;&gt; 17</c> and honoring <c>flags &amp; 0x20</c>.
+/// </para>
+/// </summary>
+public sealed class PlacedProp : IRegisteredMapObject, IGroundSurface, ISceneRenderProp
+{
+    /// <summary>Retail dispatch type byte of the placed prop (gGetEntityHandlerForType.c:64-69).</summary>
+    public const int EntityType = 12;
+
+    private readonly int[] _basis = new int[9];
+    private readonly Vec3 _probeCenter;
+    private readonly short _probeRadius;
+
+    internal PlacedProp(EntityRecord record, int groundHeight, Model? model, int runtimeId)
+    {
+        Record = record;
+        Id = runtimeId;
+        Model = model;
+        ModelId = record.Model();
+        // gHandlePlacedPropMsg.c:80: gBuildRotationMatrix(src->x24, src->x26, 0, obj+0x2C) -
+        // yaw and pitch from the descriptor, roll 0; no Q6 row scaling and no spin correction,
+        // unlike the gSpawnSceneNode basis of a type-0x60 node.
+        MechWalker.RotationMatrix(unchecked((short)record.U16(0x24)), unchecked((short)record.U16(0x26)), 0, _basis);
+        // gHandlePlacedPropMsg.c:81-82: r = gGetGroundHeight(obj+0x50); obj->v54 = r + (src->x28 << 4).
+        X = record.X;
+        Z = record.Z;
+        Y = groundHeight + (unchecked((short)record.U16(0x28)) << 4);
+        // gHandlePlacedPropMsg.c:83: obj->vA0 = src->x2A, the state byte the ground registration is keyed with.
+        GroundKind = (byte)record.U8(0x2A);
+        // gInitEntityBase (8002A5F4.c:133-138): the record's +0x14 flags word less bit 0x400000;
+        // bit 0x80 selects the 0x01000000 form.
+        ObjectFlags = record.Flags & 0xFFBFFFFFu;
+        if ((ObjectFlags & 0x80) != 0) ObjectFlags |= 0x01000000u;
+        (Row, Column) = (X >> 17, Z >> 17);
+        // Message 2 transforms the frame-zero vertex into obj+0x5C. The ground query
+        // reads obj+0x6E (instance +0x46, gInitModelInstance's unk06), not the radius at +0x68.
+        if (model?.FrameBounds is { Count: > 0 } frames && frames[0] is { Length: >= 8 } bounds)
+        {
+            var (cx, cy, cz) = Gte.TransformWorld(Gte.Load(new Gte.Mat(_basis, X, Y, Z)),
+                bounds[0], bounds[1], bounds[2]);
+            _probeCenter = new Vec3(cx, cy, cz);
+            _probeRadius = bounds[7];
+        }
+    }
+
+    internal GroundObjectPose GroundPose() => new(ObjectFlags, _basis, X, Y, Z, _probeCenter, _probeRadius);
+
+    /// <summary>The original mission record (the tACT spawn request).</summary>
+    public EntityRecord Record { get; }
+    /// <summary>Entity id assigned by the loader (the record id, as PlaceMissionObjects passes it).</summary>
+    public int Id { get; }
+    int IRegisteredMapObject.EntityType => EntityType;
+    /// <summary>First <c>aRSL</c> <c>Cobj</c> id (obj +0x28 model), the render model and 3DBB source.</summary>
+    public int ModelId { get; }
+    /// <summary>3DBB box table of the prop's Cobj.</summary>
+    public Model? Model { get; }
+    /// <summary>World x (record +0x08, obj +0x50).</summary>
+    public int X { get; }
+    /// <summary>World y after the terrain snap and the <c>src-&gt;x28 &lt;&lt; 4</c> lift (obj +0x54).</summary>
+    public int Y { get; }
+    /// <summary>World z (record +0x10, obj +0x58).</summary>
+    public int Z { get; }
+    /// <summary>Render bucket row from the entity position.</summary>
+    public int Row { get; }
+    /// <summary>Render bucket column from the entity position.</summary>
+    public int Column { get; }
+    /// <summary>obj +0xA0: src-&gt;x2A, the value the ground registration is keyed with.</summary>
+    public byte GroundKind { get; }
+    /// <summary>Object flags at +0x24; the cull sets / clears bit <c>0x20000000</c>.</summary>
+    public uint ObjectFlags { get; set; }
+    /// <summary>Registry hook invoked on message 5 to drop the ground entry and the live slot.</summary>
+    internal Action<PlacedProp>? Remove { get; set; }
+
+    /// <summary>
+    /// Retail message dispatch (gHandlePlacedPropMsg.c:71-106): message 1 answers 0xA4 (:77-78);
+    /// message 2 is the spawn arm the loader already ran through the constructor (:79-89);
+    /// message 5 removes the ground key entry before the base handler (:91-94,
+    /// gRemoveGroundKeyEntry, 80063194.c:47-61); message 6 returns 0 (:94-95); the remaining
+    /// messages forward to gEntityBaseHandler (:96-105), which the port answers with 0 for these
+    /// static props (no damage, script or draw state reaches them).
+    /// </summary>
+    // Only the arms this port needs. Retail additionally routes messages 11 and 14 to
+    // gApplyEntityBaseDamage; answering 0 here means "no damage reaches a placed prop", which is a
+    // port assumption (no shipped record was checked against a damage source), not a retail fact.
+    public int OnMessage(int message, int arg2, int arg3) => message switch
+    {
+        1 => 0xA4,
+        5 => RemoveGround(),
+        _ => 0,
+    };
+
+    private int RemoveGround()
+    {
+        Remove?.Invoke(this);
+        return 0;
+    }
+
+    /// <summary>
+    /// Message 15 (<see cref="IGroundSurface.Yaw"/>, the ride heading query): the base handler
+    /// answers <c>gAtan2(unk78, unk80) &amp; 0xFFF</c> of the stored heading vector
+    /// (gEntityBaseHandler.c:106-107); a static prop's heading is the record's yaw angle.
+    /// </summary>
+    public int Yaw() => unchecked((short)Record.U16(0x24));
+
+    /// <summary>
+    /// Fill the render basis (obj +0x2C rotation, row-major 3x3, no translation) - the
+    /// <see cref="ISceneRenderProp"/> surface the scene-prop render pass consumes.
+    /// </summary>
+    public void Basis(int[] basis) => _basis.CopyTo(basis, 0);
+
+    /// <summary>obj +0x2C / +0x50: the spawn basis with the world position as translation.</summary>
+    public void FillMatrix(int[] matrix)
+    {
+        _basis.CopyTo(matrix, 0);
+        matrix[9] = X;
+        matrix[10] = Y;
+        matrix[11] = Z;
+    }
 }
 
 /// <summary>
@@ -644,11 +873,61 @@ public sealed class MapObjectRegistry
     public LiveObjectRegistry LiveObjects { get; } = new();
 
     private readonly List<Elevator> _groundElevators = new(24);
+    private readonly List<GroundObjectEntry> _groundObjects = new(24);
+    /// <summary>Registered non-elevator ground objects whose 0x20000000 bit the cull below owns.</summary>
+    private readonly List<PlacedProp> _groundCulled = new(24);
 
     /// <summary>Placed type-10 elevators registered in the ground-object table (max 24, 8006314C.c:36-47).</summary>
     public IReadOnlyList<Elevator> Elevators => _groundElevators;
 
     private readonly List<SceneProp> _deferredSceneProps = new();
+    private readonly List<PlacedProp> _placedProps = new();
+    private readonly List<MoverObject> _movers = new();
+    private readonly List<ISceneRenderProp> _sceneRenderProps = new();
+
+    /// <summary>
+    /// Registered type-12 placed props (<see cref="PlacedProp"/>), in loader order. Retail spawns
+    /// them as runtime entities (gLoadActorChunk.c:105-146 default path), so they also hold a
+    /// <see cref="LiveObjects"/> slot and a ground-object entry.
+    /// </summary>
+    public IReadOnlyList<PlacedProp> PlacedProps => _placedProps;
+
+    /// <summary>
+    /// Registered type-25 scripted movers (<see cref="MoverObject"/>), in loader order. Each holds a
+    /// <see cref="LiveObjects"/> slot (message 6 runs gStepMoverObject), draws through the scene-prop
+    /// pass and, with option bit 4, a ground-object entry (gInitMoverObject.c:195).
+    /// </summary>
+    public IReadOnlyList<MoverObject> Movers => _movers;
+
+    /// <summary>
+    /// gAllocPositionalSoundChannel (<c>func_80045678</c>) for the cull's loop-channel start:
+    /// (sound id, entity id, x, z) -&gt; channel index, or -1 when no channel was allocated.
+    /// </summary>
+    public Func<int, int, int, int, int>? AllocPositionalSoundChannel { get; set; }
+
+    /// <summary>gSetSoundChannelPosition (<c>func_8004572C</c>): (entity id, x, z, channel index).</summary>
+    public Action<int, int, int, int>? SetSoundChannelPosition { get; set; }
+
+    /// <summary>gStopSoundChannelByIndex (<c>func_800457B8</c>): (entity id, channel index).</summary>
+    public Action<int, int>? StopSoundChannel { get; set; }
+
+    /// <summary>gPlayPositionalSoundEffect (<c>func_80047284</c>): (sound id, x, z, channel -1).</summary>
+    public Action<int, int, int, int>? PlayPositionalSound { get; set; }
+
+    /// <summary>
+    /// The static world renderables of the scene-prop pass: deferred scene nodes followed by
+    /// placed props. Rebuilt on every placement so the two paths cannot duplicate or drop
+    /// entries regardless of call order.
+    /// </summary>
+    public IReadOnlyList<ISceneRenderProp> SceneRenderProps => _sceneRenderProps;
+
+    private void RebuildSceneRenderProps()
+    {
+        _sceneRenderProps.Clear();
+        _sceneRenderProps.AddRange(_deferredSceneProps);
+        _sceneRenderProps.AddRange(_placedProps);
+        _sceneRenderProps.AddRange(_movers);
+    }
 
     /// <summary>
     /// Static scene nodes placed by the Cact type-0x60 branch (<c>gLoadActorChunk.c:109-110</c>),
@@ -693,6 +972,7 @@ public sealed class MapObjectRegistry
             LiveObjects.Register(actor);
             placed++;
         }
+        RebuildSceneRenderProps();
         return placed;
     }
 
@@ -716,13 +996,11 @@ public sealed class MapObjectRegistry
     /// (<see cref="SceneProp.Row"/>). <see cref="ResolveModel"/> supplies that centre.
     /// </para>
     /// <para>
-    /// Open gap, not wired: the positional sound of a node whose flag byte +0x1D has bit 0x40. Retail
-    /// stores the id in node +0x57 (<c>gSpawnSceneNode.c:317-325</c>), the drawer calls
-    /// <c>gAssignSceneSoundVoice</c> for such a node (<c>gDrawCellWindowModels.c:236-237</c>) and that
-    /// function hands the id to <c>gAllocPositionalSoundChannel</c>
-    /// (<c>gAssignSceneSoundVoice.c:72</c>). The port has no positional channel (its audio path only
-    /// carries the nonpositional bank), so <see cref="SceneProp.Voice"/> exposes the id and those
-    /// props stay silent: 12 of CONFT's 89 records, 5 of HK's 151, 21 each of JOKE's and SLIM's 75.
+    /// Positional sound of a node whose flag byte +0x1D has bit 0x40: retail stores the id in
+    /// node +0x57 (<c>gSpawnSceneNode.c:317-325</c>), and the viewer's cell-window pass routes
+    /// <see cref="SceneProp.Voice"/> through <c>gAssignSceneSoundVoice</c>
+    /// (<c>gDrawCellWindowModels.c:236-237</c>): 12 of CONFT's 89 records, 5 of HK's 151,
+    /// 21 each of JOKE's and SLIM's 75.
     /// </para>
     /// <para>
     /// Not modelled: the 250-node pool retry of <c>gSpawnSceneNode.c:236-243</c> and the per-frame
@@ -755,37 +1033,144 @@ public sealed class MapObjectRegistry
             _deferredSceneProps.Add(new SceneProp(record, modelId, x, y, z,
                 ResolveModel?.Invoke(modelId)?.FrameBounds));
         }
+        RebuildSceneRenderProps();
         return _deferredSceneProps.Count;
     }
 
     /// <summary>Cact type byte of the deferred-scene asset branch (<c>gLoadActorChunk.c:109</c>).</summary>
     public const int DeferredSceneAssetType = 0x60;
 
-    /// <summary>First registered lift hit, for <see cref="MechWorld.GroundObjects"/> (8006320C.c:51–89).</summary>
+    /// <summary>
+    /// Port of <c>gRegisterGroundObject</c> (<c>func_8006314C</c>, <c>8006314C.c:36-48</c>):
+    /// appends an entry to the 24-slot ground-object table (<c>D_800A31A0</c>, count <c>D_8009F838</c>).
+    /// </summary>
+    public bool RegisterGroundObject(GroundObjectEntry entry)
+    {
+        ArgumentNullException.ThrowIfNull(entry);
+        if (_groundObjects.Count >= 24) return false;
+        _groundObjects.Add(entry);
+        return true;
+    }
+
+    /// <summary>
+    /// Port of <c>gRemoveGroundKeyEntry</c> (<c>func_80063194</c>, <c>80063194.c:47-61</c>):
+    /// removes the matching surface from <c>D_800A31A0</c> by swap-delete.
+    /// </summary>
+    public bool RemoveGroundObject(IGroundSurface surface)
+    {
+        ArgumentNullException.ThrowIfNull(surface);
+        for (int i = 0; i < _groundObjects.Count; i++)
+        {
+            if (!ReferenceEquals(_groundObjects[i].Surface, surface)) continue;
+            int last = _groundObjects.Count - 1;
+            if (i < last) _groundObjects[i] = _groundObjects[last];
+            _groundObjects.RemoveAt(last);
+            return true;
+        }
+        return false;
+    }
+
+    /// <summary>
+    /// Port of <c>gFindGroundObjectAtPosition</c> (<c>func_8006320C</c>, <c>8006320C.c:39-90</c>),
+    /// for <see cref="MechWorld.GroundObjects"/>.
+    /// </summary>
     public GroundObjectHit? ProbeGroundObjects(Vec3 position)
     {
-        foreach (var lift in _groundElevators)
+        Vec3 unused = default;
+        return ProbeGroundObjects(position, ref unused);
+    }
+
+    /// <summary>
+    /// Port of <c>gFindGroundObjectAtPosition</c> (<c>func_8006320C</c>, <c>8006320C.c:39-90</c>)
+    /// with the optional normal output (<c>out</c> = matrix words 3..5) left untouched on a miss.
+    /// </summary>
+    public GroundObjectHit? ProbeGroundObjects(Vec3 position, ref Vec3 normal)
+    {
+        foreach (var entry in _groundObjects)
         {
-            if (lift.Probe(position) is { } hit) return hit;
+            var hit = entry.Probe(position);
+            if (hit is not { } found) continue;
+            normal = found.Normal;
+            return found;
         }
         return null;
     }
 
     /// <summary>
     /// Applies the active-cull bit (<c>0x20000000</c>) of <c>gCullActiveEntitiesSolo</c>
-    /// (<c>8004DF28.c:142-143,182-188</c>) to placed elevators so <see cref="ProbeGroundObjects"/>
-    /// (<c>8006320C.c:55</c>) sees active lifts (including <c>AlwaysActiveFlag</c> bit 8) in range.
+    /// (<c>8004DF28.c:142-143,182-188</c>) to placed elevators and props so
+    /// <see cref="ProbeGroundObjects"/> (<c>8006320C.c:55</c>) sees active ground objects.
+    /// <paramref name="splitPlayer"/> applies the two-player rule of <c>gCullActiveEntitiesSplit</c>
+    /// (<c>func_8004E248</c>) the way <see cref="EntityWorld.CullActive"/> does.
     /// </summary>
-    public void CullActiveElevators(int x, int z)
+    public void CullActiveElevators(int x, int z, (int X, int Z)? splitPlayer = null)
     {
         foreach (var lift in _groundElevators)
         {
-            int adx = Math.Abs(lift.X - x), adz = Math.Abs(lift.Z - z);
+            lift.ObjectFlags = CullGroundFlags(lift.X, lift.Z, lift.ObjectFlags);
+        }
+        foreach (var owner in _groundCulled)
+        {
+            owner.ObjectFlags = CullGroundFlags(owner.X, owner.Z, owner.ObjectFlags);
+        }
+        foreach (var mover in _movers.ToArray())
+            CullMover(mover, CullDistance(mover.X, mover.Z));
+
+        uint CullGroundFlags(int objX, int objZ, uint flags)
+        {
+            int dist = CullDistance(objX, objZ);
+            return (flags & LiveEntity.AlwaysActiveFlag) != 0 || dist < EntityWorld.ActiveRange
+                ? (flags | 0x20000000u) & 0xFDFFFFFFu
+                : flags & 0xDFFFFFFFu;
+        }
+
+        int CullDistance(int objX, int objZ)
+        {
+            int adx = Math.Abs(objX - x), adz = Math.Abs(objZ - z);
             int dist = adx + adz - Math.Min(adx, adz) / 2;
-            if ((lift.ObjectFlags & LiveEntity.AlwaysActiveFlag) != 0 || dist < EntityWorld.ActiveRange)
-                lift.ObjectFlags = (lift.ObjectFlags | 0x20000000u) & 0xFDFFFFFFu;
+            if (splitPlayer is { } second && dist > 0x21FFF)
+            {
+                int adx2 = Math.Abs(objX - second.X), adz2 = Math.Abs(objZ - second.Z);
+                dist = Math.Min(dist, adx2 + adz2 - Math.Min(adx2, adz2) / 2);
+            }
+            return dist;
+        }
+    }
+
+    /// <summary>
+    /// One mover of the active-set cull with its loop channel (<c>gCullActiveEntitiesSolo.c:141-188</c>,
+    /// <c>gCullActiveEntitiesSplit.c:139-176</c>): inside the active range the 0x20000000 bit is set;
+    /// within 0x21FFF a non-zero +0x21 id gets a positional channel the first time (flag 0x400000 on
+    /// success) and a position update afterwards; beyond 0x21FFF, or when the object drops out of the
+    /// active range, a running channel is stopped and the flag cleared.
+    /// </summary>
+    private void CullMover(MoverObject mover, int dist)
+    {
+        const uint loop = MoverObject.LoopChannelFlag;
+        uint flags = mover.ObjectFlags;
+        if ((flags & LiveEntity.AlwaysActiveFlag) == 0 && dist >= EntityWorld.ActiveRange)
+        {
+            mover.ObjectFlags = flags & 0xDFFFFFFFu;
+            if ((mover.ObjectFlags & loop) != 0)
+            {
+                StopSoundChannel?.Invoke(mover.Id, mover.SoundChannel);
+                mover.ObjectFlags &= ~loop;
+            }
+            return;
+        }
+        mover.ObjectFlags = (flags | 0x20000000u) & 0xFDFFFFFFu;
+        if (dist <= 0x21FFF)
+        {
+            if (mover.SoundState == 0) return;
+            if ((mover.ObjectFlags & loop) == 0)
+                mover.StartLoopChannel(AllocPositionalSoundChannel?.Invoke(mover.SoundState, mover.Id, mover.X, mover.Z) ?? -1);
             else
-                lift.ObjectFlags &= 0xDFFFFFFFu;
+                SetSoundChannelPosition?.Invoke(mover.Id, mover.X, mover.Z, mover.SoundChannel);
+        }
+        else if ((mover.ObjectFlags & loop) != 0)
+        {
+            StopSoundChannel?.Invoke(mover.Id, mover.SoundChannel);
+            mover.ObjectFlags &= ~loop;
         }
     }
 
@@ -807,8 +1192,41 @@ public sealed class MapObjectRegistry
                     Remove = RemoveElevator,
                 };
                 // 80041488.c:120, 8006314C.c:36–47.
-                if (_groundElevators.Count < 24) _groundElevators.Add(lift);
+                if (_groundObjects.Count < 24)
+                {
+                    _groundElevators.Add(lift);
+                    _groundObjects.Add(GroundObjectEntry.ForElevator(lift));
+                }
                 return lift;
+            case PlacedProp.EntityType:
+                var propPosition = new Vec3(record.X, record.Y, record.Z);
+                var prop = new PlacedProp(record, GroundHeight?.Invoke(propPosition) ?? 0,
+                    ResolveModel?.Invoke(record.Model()), runtimeId)
+                {
+                    Remove = RemovePlacedProp,
+                };
+                // gHandlePlacedPropMsg.c:86: gRegisterGroundObject(obj, obj->vA0), unconditional on
+                // message 2. The entry reads the owner's flags live (func_8006320C:56), so the
+                // active-set cull is seen without a stale copy. A full 24-slot table
+                // (func_8006314C:36-47) leaves the prop live but unprobeable, as in retail.
+                if (RegisterGroundObject(GroundObjectEntry.ForEntity(prop, prop.Model, prop.GroundKind, prop.GroundPose)))
+                    _groundCulled.Add(prop);
+                _placedProps.Add(prop);
+                return prop;
+            case MoverObject.EntityType:
+                // gHandleMoverEntityMsg.c:42-43: message 2 is gInitMoverObject.
+                var mover = new MoverObject(record, runtimeId, PlacementHeight, ResolveModel?.Invoke(record.Model()))
+                {
+                    Remove = RemoveMover,
+                    StopSoundChannel = (id, channel) => StopSoundChannel?.Invoke(id, channel),
+                    PlaySound = (id, sx, sz, channel) => PlayPositionalSound?.Invoke(id, sx, sz, channel),
+                };
+                // gInitMoverObject.c:195: option bit 4 registers the mover as ground object 0; the
+                // entry reads the live pose (matrix, position, +0x5C centre and flags).
+                if ((mover.Options & 4) != 0)
+                    RegisterGroundObject(GroundObjectEntry.ForEntity(mover, mover.Model, 0, mover.GroundPose));
+                _movers.Add(mover);
+                return mover;
             case MountedTurretCarrier.EntityType:
                 var carrier = new MountedTurretCarrier(record, runtimeId);
                 ConfigureCarrier?.Invoke(carrier);
@@ -828,7 +1246,33 @@ public sealed class MapObjectRegistry
             _groundElevators[index] = _groundElevators[^1];
             _groundElevators.RemoveAt(_groundElevators.Count - 1);
         }
+        RemoveGroundObject(lift);
         if (!LiveObjects.Unregister(lift)) LiveObjects.Unregister(lift.Id);
+    }
+
+
+    private void RemoveMover(MoverObject mover)
+    {
+        // gHandleMoverEntityMsg.c:47-50: only option bit 4 owns a ground entry (80063194.c:51-59).
+        if ((mover.Options & 4) != 0) RemoveGroundObject(mover);
+        _movers.Remove(mover);
+        RebuildSceneRenderProps();
+        if (!LiveObjects.Unregister(mover)) LiveObjects.Unregister(mover.Id);
+    }
+
+    private void RemovePlacedProp(PlacedProp prop)
+    {
+        int index = _placedProps.IndexOf(prop);
+        if (index >= 0)
+        {
+            // 80063194.c:51–59 replaces the removed entry with the tail.
+            _placedProps[index] = _placedProps[^1];
+            _placedProps.RemoveAt(_placedProps.Count - 1);
+        }
+        _groundCulled.Remove(prop);
+        RemoveGroundObject(prop);
+        RebuildSceneRenderProps();
+        if (!LiveObjects.Unregister(prop)) LiveObjects.Unregister(prop.Id);
     }
 
     /// <summary>
@@ -855,6 +1299,10 @@ public sealed class MapObjectRegistry
         _deferredQueue.Clear();
         _deferredSpawnRequests.Clear();
         _groundElevators.Clear();
+        _groundObjects.Clear();
+        _groundCulled.Clear();
+        _placedProps.Clear();
+        _sceneRenderProps.Clear();
         // The scene-node pool (D_8009F934) is refilled on level load, so no type-96 node survives a reload.
         _deferredSceneProps.Clear();
         HasDeferralPool = true;

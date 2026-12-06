@@ -13,6 +13,10 @@ timing; Todo 68 covers damage reaching a standing turret. Neither acceptance cov
 - Playtest report by Kai, 2026-12-01, after head `6e2ab3d` (PR #45): "es gibt noch andere geschuetze
   auf der map (precinct assault), die sehen irgendwie komisch aus und koennen nicht aktiviert
   werden".
+- PR #52 playtest (`ff3104f`): Kai reports that the neutral ("wild") turrets are missing from the
+  map. In the original he expects to select them and take ownership. It is not yet known whether
+  these are the same records as the earlier report, or whether the missing representation is in
+  the scene or the map interface.
 - Todo 112 (merged in PR #45) fixed the startup countdown so Cfun T27/T29 arm the type-8 turret
   spawner on the retail tick; that family is therefore early and functional. The reported turrets are
   a different family or a different state.
@@ -41,6 +45,9 @@ todo instead of changing art.
 - Each visible deviation is either fixed with a production-path test or proven to match the original.
 - A turret of that family can be activated in the same way as in the original, verified through the
   production input path.
+- Identify the original representation and takeover input for the reported neutral turrets. At a
+  verified retail location the turret is visible, can be selected as in the original, and changes
+  to the correct team when taken over. Verify through live input and the actual renderer.
 
 ## Open
 

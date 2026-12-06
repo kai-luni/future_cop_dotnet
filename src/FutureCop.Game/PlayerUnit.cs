@@ -6,6 +6,9 @@ namespace FutureCop.Game;
 /// </summary>
 public sealed class PlayerUnitHooks
 {
+    /// <summary>Spawn the hit reaction effect at the player.</summary>
+    public Action<PlayerUnit, int>? SpawnTypeAtOwner { get; init; }
+
     /// <summary>gSetEntityGaugeValue(info, 0, health): func_800588D4:210 and func_80058714:167.</summary>
     public Action<PlayerUnit, int>? Gauge { get; init; }
 
@@ -20,6 +23,9 @@ public sealed class PlayerUnitHooks
 
     /// <summary>gPlayNonpositionalSoundEffect(id, object) of the player handlers (gRetirePlayerUnit.c:100 plays 0x41).</summary>
     public Action<PlayerUnit, int>? Sound { get; init; }
+
+    /// <summary>gSignalFirstTeamRetirement (func_80025CFC) of the non-session retire path (gRetirePlayerUnit.c:134-135).</summary>
+    public Action<PlayerUnit>? FirstTeamRetirement { get; init; }
 
     /// <summary>D_8009FA8C[slot] != 0: the player is invulnerable this frame (gApplyPlayerHealthDamage:89-95).</summary>
     public Func<PlayerUnit, bool>? Invulnerable { get; init; }
@@ -107,6 +113,14 @@ public sealed class PlayerUnit : LiveEntity
     /// <summary>info+0x31A: hit flash countdown, set to 600 by a kind-0x10 hit (func_800584BC:79).</summary>
     public short HitFlash31A { get; set; }
 
+    /// <summary>
+    /// <see cref="HitFlash31A"/> as the step of func_800588D4:223-225 leaves it: the word less
+    /// <paramref name="delta"/> while it is positive, otherwise untouched. The same step
+    /// <see cref="Tick"/> stores; the player update reads the result before the mask test of
+    /// gUpdatePlayerFormAndMotion.c:254, as the C does.
+    /// </summary>
+    public short HitFlashAfter(int delta) => HitFlash31A > 0 ? (short)(HitFlash31A - delta) : HitFlash31A;
+
     /// <summary>info+0x324: damage timer decremented by func_800588D4:294-296.</summary>
     public short DamageTimer324 { get; set; }
 
@@ -115,6 +129,9 @@ public sealed class PlayerUnit : LiveEntity
 
     /// <summary>info+0xC1: the player slot the gauge table D_8009FA8C is indexed with.</summary>
     public byte SlotC1 { get; init; }
+
+    /// <summary>info+0xDE: a non-zero byte suppresses the first-team-retirement horn (func_80025CFC.c:44). No port writer is known.</summary>
+    public byte RetireHornGateDE { get; set; }
 
     /// <summary>
     /// The checkpoint info+0xC4 the respawn restores. gRespawnPlayerEntity copies the full
@@ -144,7 +161,7 @@ public sealed class PlayerUnit : LiveEntity
         _hooks.Gauge?.Invoke(this, Health);
         if (Invulnerability326 > 0) Invulnerability326 = (short)(Invulnerability326 - delta);   // :297-299
         if (DamageTimer324 > 0) DamageTimer324 = (short)(DamageTimer324 - delta);               // :294-296
-        if (HitFlash31A > 0) HitFlash31A = (short)(HitFlash31A - delta);                        // :223-225
+        if (HitFlash31A > 0) HitFlash31A = HitFlashAfter(delta);                                // :223-225
         if (RespawnTimer318 > 0)
         {
             RespawnTimer318 = (short)(RespawnTimer318 - delta);                                 // :227-228
@@ -200,6 +217,7 @@ public sealed class PlayerUnit : LiveEntity
         _hooks.Retired?.Invoke(this);                                                            // :97-100
         // :100: the death cue, gated on gGameSession->active == 1 in retail; the listener applies that gate.
         if (first) _hooks.Sound?.Invoke(this, DeathSound);
+        _hooks.FirstTeamRetirement?.Invoke(this);                                                // :134-135 (func_80025CFC), non-session path
         _hooks.Gauge?.Invoke(this, 0);
         return 1;
     }
@@ -260,6 +278,11 @@ public sealed class PlayerUnit : LiveEntity
                 return 0;
             case 14:
                 if (data is not DirectHit direct) return 0;
+                if (direct.Kind == 0x10)
+                {
+                    HitFlash31A = HitFlashTicks;
+                    _hooks.SpawnTypeAtOwner?.Invoke(this, 0xCD);
+                }
                 ApplyHit(direct.Damage, direct.SourceWord, direct.Kind);                            // :117-119
                 return 0;
             default:

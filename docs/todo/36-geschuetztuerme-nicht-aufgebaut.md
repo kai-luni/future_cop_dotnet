@@ -36,3 +36,21 @@ Compare the initial state and the build/rebuild logic of the turrets in the port
 - At the start of the game all turrets that stand in the original are standing.
 - A turret in the grey state is rebuilt after the time proven in the original.
 - A regression test covers initial state and rebuild and fails without the fix.
+
+## Open
+
+- `TurretLifecycleTests` covers CONFT record 21 from the real load actions and player fire to
+  removal of the gun and base, release of the slot, and replacement at the authored pose. The
+  record 85 test checks the paused slot and timer after explicit enable, not the purchase input.
+- After a lethal hit the original synchronizes health to the linked base, so the deferred pass
+  retires both. This path does not explain the grey objects reported at game start. Their map,
+  positions, and matching original frame are still needed; do not infer a persistent base.
+- A replay from the original CONFT loadout shows 16 standing guns at the first sampled live tick
+  (8371), matching records 14, 18–23, 25–31, 36 and 38 in the port's first scene frame with guns.
+  The original frame 8623 also contains all 16; the earlier count of 14 omitted retail gun IDs 81
+  and 83 at `(605680, 761904)` and `(605680, 721456)` respectively (records 14 and 23).
+  `InitialSceneSpawnsTheSixteenRetailGunRecords` pins the set and the two positions; suppressing
+  record 14 in the production `TrySpawn` path in a scratch export fails the record-set assertion.
+- The two inspected objects near spawn are Type `0x24` outposts and their linked parts, not Type 8
+  turrets. Their positions do not identify the grey objects from the playtest. Rebuild timing is
+  currently evidenced by the C lifecycle comparison and the port test, not by an emulator replay.

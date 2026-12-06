@@ -117,7 +117,7 @@ public abstract class LiveEntity
     public short Word1A { get; set; }
 
     /// <summary>obj+0x1C (s16): health; below 0 the frame sweep sends message 4 (8004CE04.c:59-60).</summary>
-    public short Health { get; set; }
+    public virtual short Health { get; set; }
 
     /// <summary>obj+0x1E (s16): the spawn health (8002A5F4.c:134), the range of the quartile index.</summary>
     public short MaxHealth { get; set; }
@@ -139,6 +139,16 @@ public abstract class LiveEntity
 
     /// <summary>The collision coordinate, or null when the entity takes no part in pair collisions.</summary>
     public CollisionCoord? Coord { get; set; }
+
+    /// <summary>
+    /// obj+0x5C as its two consumers read it: the projectile pair pass (800620D8.c:45-94) and the
+    /// banded radial walk, whose band test takes the record's y and radius
+    /// (gApplyRadialContactDamage.c:203-205). Retail keeps one field: the mover writes the live matrix
+    /// applied to the selected 3DBB frame centre (gUpdateHoverEnemy.c:381-384). The port keeps
+    /// <see cref="Coord"/> on the origin-based record, so a moving target answers both consumers with
+    /// the transformed centre here; every other entity takes the same record for both.
+    /// </summary>
+    public virtual CollisionCoord? PairCoord => Coord;
 
     /// <summary>obj+0x50 / +0x58: the position the active-list cull measures (8004DF28.c:119-129).</summary>
     public abstract (int X, int Z) GroundPosition { get; }
@@ -564,7 +574,12 @@ public sealed class EntityWorld
     /// its shrinking threshold (:171-178), the positional sounds and the proximity script (:144-162,
     /// :201-203) are not modelled.
     /// </summary>
-    public void CullActive(int x, int z)
+    /// <param name="splitPlayer">
+    /// The second player of <c>gCullActiveEntitiesSplit</c> (<c>func_8004E248</c>): with it the
+    /// distance is the one to the first player, and only when that exceeds <c>0x21FFF</c> the
+    /// smaller of the two distances (<c>8004E248.c</c>, the <c>d &gt; 0x21FFF</c> branch).
+    /// </param>
+    public void CullActive(int x, int z, (int X, int Z)? splitPlayer = null)
     {
         _active.Clear();
         foreach (var node in _units)
@@ -573,6 +588,12 @@ public sealed class EntityWorld
             var (nx, nz) = node.GroundPosition;
             int adx = Math.Abs(nx - x), adz = Math.Abs(nz - z);
             int dist = adx + adz - Math.Min(adx, adz) / 2;
+            if (splitPlayer is { } second && dist > 0x21FFF)
+            {
+                int adx2 = Math.Abs(nx - second.X), adz2 = Math.Abs(nz - second.Z);
+                int dist2 = adx2 + adz2 - Math.Min(adx2, adz2) / 2;
+                if (dist2 < dist) dist = dist2;
+            }
             if ((node.Flags & LiveEntity.AlwaysActiveFlag) != 0 || dist < ActiveRange)
             {
                 node.Flags = (node.Flags | 0x20000000) & 0xFDFFFFFF;
@@ -595,15 +616,27 @@ public sealed class EntityWorld
         foreach (var entity in _active.ToArray())
         {
             if (entity.RuntimeId <= 0) continue;                                  // :56-58
-            if (entity.Health < 0)                                                // :59
-            {
-                entity.HandleMessage(4, this, null);                              // :60
-            }
-            else if ((entity.Flags & LiveEntity.QuartileFlag) != 0)               // :61
-            {
-                entity.Flags &= ~LiveEntity.QuartileFlag;                         // :62
-                OnRefreshSlotSpawns?.Invoke(entity, (entity.Flags19 >> 3) & 0x1E); // :63
-            }
+            ProcessDeferredUpdate(entity);
+        }
+    }
+
+    /// <summary>
+    /// Single-entity arm of <c>gProcessDeferredEntityUpdates</c> (8004CE04.c:59-64): sends message 4
+    /// when <see cref="LiveEntity.Health"/> is negative, otherwise clears
+    /// <see cref="LiveEntity.QuartileFlag"/> and invokes <see cref="OnRefreshSlotSpawns"/>. Used both
+    /// by <see cref="ProcessDeferredUpdates"/> and by out-of-list entities such as the Sky Captain.
+    /// </summary>
+    public void ProcessDeferredUpdate(LiveEntity entity)
+    {
+        ArgumentNullException.ThrowIfNull(entity);
+        if (entity.Health < 0)                                                    // :59
+        {
+            entity.HandleMessage(4, this, null);                                  // :60
+        }
+        else if ((entity.Flags & LiveEntity.QuartileFlag) != 0)                   // :61
+        {
+            entity.Flags &= ~LiveEntity.QuartileFlag;                             // :62
+            OnRefreshSlotSpawns?.Invoke(entity, (entity.Flags19 >> 3) & 0x1E);     // :63
         }
     }
 

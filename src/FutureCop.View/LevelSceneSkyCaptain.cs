@@ -120,6 +120,12 @@ public sealed class SkyCaptainSystem
     /// <summary>The scheduler env (D_800A8F90). Free slots &gt;= 10 so Step passes its budget gate.</summary>
     public EnemyWorld AttackEnv { get; } = new(0, 64);
 
+    /// <summary>
+    /// Test seam: the strategy Self view (DroneStrategy.Self) that the func_80033608 port writes
+    /// (Aq6/B8Ref), so regressions can drive the production world's own Self instead of a stand-in.
+    /// </summary>
+    internal DroneStrategy.Self StrategySelf => _strategy;
+
     private LevelMap? _map;
     private int _frameTime;
     /// <summary>The frame delta of the running <see cref="Advance"/> call (gFrameDelta).</summary>
@@ -478,8 +484,13 @@ public sealed class SkyCaptainSystem
             BaseValue = hasBodySlot ? unchecked((ushort)(((short)r.U16(0x32) << 12) / 218)) : (ushort)0,
         };
         _attackTarget.Set(null);
+        // gInitStrategicDrone.c:204-206: the two AI slot modes and the body slot mode (+0xA6)
+        // park at 4, and the body slot value (+0xA8) plus both AI slot values take the mirror
+        // base word (ai+0x1B, record +0x54 written at :199). The body slot is authoritative:
+        // func_80033608's null path gates and restores through it.
         d.Slot0.TargetClass06 = d.Slot1.TargetClass06 = 4;
-        d.Slot0.Value08 = d.Slot1.Value08 = mirrorBase;
+        d.BodySlot.TargetClass06 = 4;
+        d.Slot0.Value08 = d.Slot1.Value08 = d.BodySlot.Value08 = mirrorBase;
         _pursuitTarget = new();
 
         Economy.FE0 = 0;
@@ -562,14 +573,15 @@ public sealed class SkyCaptainSystem
             StrategicDroneTick.Tick(d.Drone, new TickWorld(this, d, groundHeight), dt);
         }
         if (Drone is { } sync && Target is { } after) after.Health = sync.Body.F1C;
-        // 8004CE04.c:59-60 sends message 4 to every entity whose health word is negative, once per
-        // frame and after the message 6 pass. The drone body is not in the port's entity list, so its
-        // delivery lives here; func_800357C0 answers it with the +0x100 countdown and re-arms the
-        // body once it expires (800357C0.c:148-161) instead of retiring it.
-        if (Target is { Health: < 0 } dead && SourceWorld is { } world)
+        // 8004CE04.c:59-64 runs once per frame after the message 6 pass: negative health receives
+        // message 4 (func_800357C0 answers it with the +0x100 countdown and re-arms the body once it
+        // expires, 800357C0.c:148-161, instead of retiring it), otherwise a 0x4000 quartile latch
+        // clears and refreshes slot spawns. The drone body is not in EntityWorld.Units, so its
+        // deferred arm lives here and delegates to EntityWorld.ProcessDeferredUpdate.
+        if (Target is { } deferred && SourceWorld is { } world)
         {
             _frameDelta = dt;
-            HandleDroneMessage(4, world, dead, null);
+            world.ProcessDeferredUpdate(deferred);
         }
         if (Drone is { } rearmSync && Target is { } rearms) rearms.Health = rearmSync.Body.F1C;
         if (Target is { } moving) moving.RefreshCoord();
@@ -804,8 +816,11 @@ public sealed class SkyCaptainSystem
             unchecked
             {
                 var o = _d.Body;
-                self.Unk1C = (short)o.F1E;            // unk1C = unk1E
-                // gFlagQuartileChange (+0x20 / +0x24 & 0x40000): HUD side, not ported here.
+                int old1C = self.Unk1C;               // s32 old1C = self->unk1C (gResetDroneApproach.c:64)
+                o.F1C = (short)o.F1E;                 // self->unk1C = self->unk1E (:65)
+                self.Unk1C = o.F1C;
+                if (o.F20 != 0 && (o.Flags24 & 0x40000) == 0)
+                    FlagQuartileChange(o, old1C);     // (:66-68)
                 self.Ai.Limit = (short)(((short)o.F1E >> 1) - (NextRandom() & 0x3F));
                 self.UnkFA = 0;
                 PushToBody(_d);
@@ -850,7 +865,10 @@ public sealed class SkyCaptainSystem
             _sys.AttackTargetCalls++;
             var target = unit is null ? null : FindStrategyUnit(unit);
             var attack = _sys._attackTarget;
-            bool modeChanged = target is null && attack.Mode != 4;
+            // func_80033608.c:95: the null branch gates on the live owner slot mode (+0xA6),
+            // not a separate mode field - the attack scheduler rewrites the live slot mode
+            // through opcodes 0x1F-0x23 (8005FFB8.c:80-87), which a shadow mode never sees.
+            bool modeChanged = target is null && _d.BodySlot.TargetClass06 != 4;
             bool targetChanged = target is not null && !ReferenceEquals(attack.Target, target.Target);
             attack.Set(target?.Target);
             self.Aq6 = attack.Mode;
@@ -867,24 +885,35 @@ public sealed class SkyCaptainSystem
                     _d.BodySlot.Target18 = target.Enemy;
                     _d.BodySlot.Target18Value = attack.CachedValue;
                 }
+                ApplyAttackMirror(_d.Slot0, attack.First, target, targetChanged);
+                ApplyAttackMirror(_d.Slot1, attack.Second, target, targetChanged);
+                return;
             }
-            ApplyAttackMirror(_d.Slot0, attack.First, target, modeChanged, targetChanged);
-            ApplyAttackMirror(_d.Slot1, attack.Second, target, modeChanged, targetChanged);
+
+            // func_80033608.c:91-104 (null branch): the live owner reload word (+0xB4) feeds
+            // the owner retry (+0xB6) and both AI slot retries (+0x66/+0x8E); only when the
+            // live owner mode (+0xA6) is not 4 do all three modes park at 4 and all three
+            // values restore to the mirror base word (ai+0x1B, record +0x54). The body slot is
+            // the owner block, so it takes the same writes as the two AI slots; the existing
+            // target pointer is retained.
+            short reload = _d.BodySlot.RetryReload14;               // :91 half = owner->valueB4
+            _d.BodySlot.Retry16 = reload;                           // :94 owner->valueB6
+            _d.Slot0.Retry16 = reload;                              // :93 mirror->value66
+            _d.Slot1.Retry16 = reload;                              // :92 mirror->value8E
+            if (modeChanged)
+            {
+                _d.BodySlot.TargetClass06 = 4;                      // :99 owner->modeA6
+                _d.Slot0.TargetClass06 = 4;                         // :98 mirror->mode56
+                _d.Slot1.TargetClass06 = 4;                         // :97 mirror->mode7E
+                _d.BodySlot.Value08 = _d.Slot0.Value08 = _d.Slot1.Value08 =
+                    attack.RestoredValue;                           // :101-104 <- mirror base word
+            }
         }
 
         private static void ApplyAttackMirror(AttackSlot slot, DroneAttackMirror mirror,
-            SceneStrategyUnit? target, bool modeChanged, bool targetChanged)
+            SceneStrategyUnit target, bool targetChanged)
         {
-            if (target is null)
-            {
-                slot.Retry16 = (short)mirror.Value;
-                if (modeChanged)
-                {
-                    slot.TargetClass06 = mirror.Mode;
-                    slot.Value08 = mirror.RestoredValue;
-                }
-            }
-            else if (targetChanged)
+            if (targetChanged)
             {
                 slot.Target18 = target.Enemy;
                 slot.Target18Value = mirror.CachedValue;
@@ -987,7 +1016,15 @@ public sealed class SkyCaptainSystem
         /// </summary>
         public void SpawnEntitySlotTypes(int tableIndex, HoverEnemy o, int a2, int a3, int a4) =>
             _ = _sys.OnSpawnEntitySlotTypes?.Invoke(tableIndex, o, a2, a3, a4);
-        public void FlagQuartileChange(HoverEnemy o) { }
+        public void FlagQuartileChange(HoverEnemy o, int previousHealth)
+        {
+            if (_sys.Target is not { } owner || _sys.SourceWorld is not { } world) return;
+            owner.Health = o.F1C;
+            owner.MaxHealth = unchecked((short)o.F1E);
+            owner.Flags19 = o.F19;
+            owner.SlotIndex = o.F20;
+            LiveEntity.FlagQuartileChange(owner, world, previousHealth);
+        }
         public int SessionWord13() => _sys.Difficulty;
         public int FrameTime() => _sys._frameTime;
 
@@ -1049,6 +1086,32 @@ public sealed class SkyCaptainTarget : LiveEntity
 
     /// <inheritdoc/>
     public override int DispatchType => SkyCaptainSystem.SkyCaptainType;
+
+    /// <summary>
+    /// obj+0x5C for the projectile pair pass: the live body basis +0x2C applied to the selected 3DBB
+    /// frame centre <c>o-&gt;f70</c> of the model at +0x28, the store gUpdateHoverEnemy.c:381-384 runs
+    /// at the tail of every tick. Every path of the drone update func_8003532C ends in that routine
+    /// (gUpdateStrategicDrone.c:233), so the Captain takes the same writer as a CSAC flyer.
+    /// <see cref="LiveEntity.Coord"/> stays at obj+0x50 with the first-frame bounds; the pair test
+    /// and the banded radial walk both read the transformed centre.
+    /// </summary>
+    public override CollisionCoord? PairCoord
+    {
+        get
+        {
+            // A null Coord is the grounded corpse, whose flag 4 keeps it out of the pair pass.
+            if (Coord is null) return null;
+            if (_system.Drone is not { } d ||
+                _system.ModelSource?.Invoke(_system.ModelId) is not { } model) return Coord;
+            var body = d.Body;
+            var basis = new int[9];
+            for (int r = 0; r < 3; r++)
+                for (int c = 0; c < 3; c++)
+                    basis[r * 3 + c] = body.BasisRows[r][c];
+            return CollisionCoord.FromModel(body.Pos[0], body.Pos[1], body.Pos[2], model,
+                Math.Max(0, (int)body.F12C), basis);
+        }
+    }
 
     /// <inheritdoc/>
     public override (int X, int Z) GroundPosition =>

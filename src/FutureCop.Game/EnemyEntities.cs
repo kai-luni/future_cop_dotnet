@@ -155,7 +155,21 @@ public sealed record DirectSpawnArgs(
 }
 
 /// <summary>Arguments recorded for the secondary gSpawnTypeAtOwner spawns (func_800402DC, 8005F6E8.c:441-448).</summary>
-public sealed record TypeAtOwnerSpawn(int Column, int Kind, int OwnerRet, int[] Position, int MarkerWord);
+public sealed record TypeAtOwnerSpawn(int Column, int Kind, int OwnerRet, int[] Position, int MarkerWord)
+{
+    /// <summary>
+    /// The D_800A7040 bank (gSpawnTypeAtOwner's <c>row</c> argument): 0 for the enemy fire tail
+    /// (gFireEntityWeapon.c:441,448), 1 for the player's own spawns (gRetirePlayerUnit.c:98-99).
+    /// </summary>
+    public int Row { get; init; }
+
+    /// <summary>
+    /// True when the call's owner is an entity with an id (the player of gRetirePlayerUnit.c:98-99
+    /// and of the 0xCD spawn), whose <see cref="Position"/> is that owner's +0x50: a deferred cell
+    /// then reaches the stream pass (gSpawnTypeAtOwner.c:88-90, <see cref="SpawnTableFactory"/>).
+    /// </summary>
+    public bool OwnedByEntity { get; init; }
+}
 
 /// <summary>
 /// The entity/object block the attack cluster operates on. The C reference files each

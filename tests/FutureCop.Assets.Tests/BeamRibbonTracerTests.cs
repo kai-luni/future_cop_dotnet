@@ -205,14 +205,14 @@ public sealed class BeamRibbonTracerTests
         weapons.BeamHitWorld = world;
 
         var record = weapons.Registry[0x03];
-        // Segment (0,0x100,0) -> (0x200,0x100,0); the hit entity sits on it, the candidate 0x2000
-        // to the side (inside the 0x7FFF per-axis arc limit of func_8006A524).
+        weapons.LockedEntity = () => hit;
+        // The lock supplies the arc source; the candidate is inside the 0x7FFF per-axis limit.
         foreach (var (half, expectArcs) in new[] { (record.HalfB!, true), (record.HalfA, false) })
         {
             weapons.Beams.Clear();
             weapons.BeamPrimitives.Clear();
             weapons.EffectSpawns.Clear();
-            weapons.Beams.Add(new Beam(half, 0, 0x100, 0, new[] { 0x100, 0, 0 }, 0x2000, 0));
+            weapons.Beams.Add(new Beam(half, 0, 0x100, 0, (0x100, 0x100, 0), 0, hit, scattered: true));
             weapons.AdvanceBeams();
 
             var beam = weapons.Beams[0];
@@ -264,6 +264,43 @@ public sealed class BeamRibbonTracerTests
             Assert.True(best <= expectQuads, $"more quads ({best}) than segments ({expectQuads})");
             if (id == 0x03) Assert.Equal(expectQuads, best);
         }
+    }
+
+    /// <summary>
+    /// gCreateRibbonBeam tessellates its strip from the global primary Prng (func_80019668), so two
+    /// shots of one definition never share a ring set. The scene injects its mission generator into
+    /// <see cref="LevelWeapons.Random"/>; the 0x0B beam's wobble seed and the strip built from it
+    /// both come from that stream, so the second shot differs from the first while the two node
+    /// positions (muzzle and far end) stay the same.
+    /// </summary>
+    [ConftFact]
+    public void TwoShotsOfTheSame0x0BDefinitionDrawDifferentRingSets()
+    {
+        var (scene, weapons, parts) = Level();
+        weapons.Equip(new byte[] { 0x03, 0x03, 0x03 });
+        weapons.Slots.Ammo[0] = 3;
+        var body = scene.Walker!;
+        body.AxisX = 0;
+        body.AxisY = -0x10000;
+        body.AxisZ = 0;
+
+        var rings = new List<IReadOnlyList<(int X, int Y, int Z)>>();
+        var seeds = new List<int>();
+        for (int shot = 0; shot < 2; shot++)
+        {
+            weapons.Slots.Timers[0] = 0;
+            weapons.Beams.Clear();
+            weapons.BeamPrimitives.Clear();
+            Assert.Equal(1, weapons.TryFireSlot(body, parts, 0));
+            seeds.Add(Assert.Single(weapons.Beams).WobbleSeed);
+            weapons.AdvanceBeams();
+            rings.Add(Assert.IsType<RibbonBeam>(Assert.Single(weapons.BeamPrimitives)).Rings);
+        }
+
+        Assert.NotEqual(seeds[0], seeds[1]);
+        Assert.Equal(rings[0][0], rings[1][0]);
+        Assert.Equal(rings[0][^1], rings[1][^1]);
+        Assert.NotEqual(rings[0], rings[1]);
     }
 
     /// <summary>

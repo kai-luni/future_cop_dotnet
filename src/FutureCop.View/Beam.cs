@@ -46,12 +46,52 @@ public sealed class Beam
         _rawEnd = End;
     }
 
+    /// <summary>
+    /// A beam with a locked target object (func_8006B23C:270-337, <c>c = b-&gt;unk6C</c> non-zero): the
+    /// far end is the aim point the caller derived from <c>c-&gt;vec</c> rather than the owner axis.
+    /// </summary>
+    /// <param name="definition">The firing half of the weapon record.</param>
+    /// <param name="x">Muzzle x (<c>v58</c>).</param>
+    /// <param name="y">Muzzle y.</param>
+    /// <param name="z">Muzzle z.</param>
+    /// <param name="end">The unclipped far end <c>v38</c>.</param>
+    /// <param name="armSide">The s7 muzzle side.</param>
+    /// <param name="lockedTarget">The locked target <c>c</c> the callback of :366-385 is sent to.</param>
+    /// <param name="scattered">True when the far end came from the random offset of :295-336, which
+    /// sets <c>fp = 1</c> (:294); false for the 0x0C branch of :282-285, which leaves fp clear.</param>
+    public Beam(ShotDefinition definition, int x, int y, int z, (int X, int Y, int Z) end, int armSide,
+        LiveEntity lockedTarget, bool scattered)
+    {
+        ArgumentNullException.ThrowIfNull(definition);
+        ArgumentNullException.ThrowIfNull(lockedTarget);
+        Definition = definition;
+        X = x;
+        Y = y;
+        Z = z;
+        Direction = new[] { 0, 0, 0 };
+        // Any non-zero length keeps the per-frame map trace of ClipToGround running.
+        Length = 1;
+        ArmSide = armSide;
+        End = end;
+        _rawEnd = end;
+        LockedTarget = lockedTarget;
+        LockScatter = scattered;
+    }
+
+    /// <summary>
+    /// The locked target <c>c</c> (player control + 0x6C, written by gAcquirePlayerLockOnTarget.c:62)
+    /// this beam was aimed at, or null for a beam fired without a lock (the c == 0 branch of :338-342).
+    /// </summary>
+    public LiveEntity? LockedTarget { get; }
+
+    /// <summary>The fp = 1 of func_8006B23C:294 for a locked beam that took the random-offset branch.</summary>
+    public bool LockScatter { get; }
+
     // func_8006B23C:340-342: the MIPS multiply keeps the low signed 32 bits before shifting.
     private static int Offset(int axis, int length) => unchecked(((axis >> 4) * length) >> 8);
 
-    // The unclipped far end of func_8006B23C:340-342. The original recomputes v38 from the owner's
-    // axis on every frame before it traces (:after_movement), so the trace always sees the full
-    // segment; the port re-derives the same segment here instead of remembering a shortened End.
+    // Re-clipping a retained visual segment always starts at its original far end. A new firing
+    // tick creates a new Beam with a freshly computed aim point (gBeamPartUpdate.c:237-350).
     private readonly (int X, int Y, int Z) _rawEnd;
 
     /// <summary>The firing half of the weapon record.</summary>
@@ -88,14 +128,20 @@ public sealed class Beam
     public int ArmSide { get; }
 
     /// <summary>
-    /// Set by <see cref="LevelWeapons.DeliverBeamHits"/> when this frame's segment reached an
-    /// entity: the port's stand-in for retail's locked target handle <c>c</c> (b-&gt;unk6C), which
-    /// gates the impact effect (<c>fp</c>) and feeds gSpawnChainBeamArcs as the arc source.
+    /// Set by <see cref="LevelWeapons.DeliverBeamHits"/> for a scattered lock aim
+    /// (the <c>fp = 1</c> at gBeamPartUpdate.c:296). An unlocked segment never sets it.
     /// </summary>
     public bool HitEntityThisFrame { get; internal set; }
 
-    /// <summary>The first entity this frame's segment reached, or null (the retail <c>c</c>).</summary>
+    /// <summary>The locked entity passed to the beam effect path, or null (retail <c>c</c>).</summary>
     public LiveEntity? LastHitEntity { get; internal set; }
+
+    /// <summary>
+    /// Seed of the func_80070E48 strip tessellation (the primary-Prng draws of
+    /// gBuildRibbonBeamStrip), drawn once when the beam is fired so the wobble stays
+    /// stable for the beam's life like the retail strip built once per shot.
+    /// </summary>
+    public int WobbleSeed { get; set; } = 0x457;
 
     /// <summary>Frames this beam has been on screen.</summary>
     public int Age { get; private set; }
@@ -113,9 +159,11 @@ public sealed class Beam
     /// func_8006B23C:346-349: the far end is pulled back to the level surface when the beam hits it.
     /// The port samples the floor along the segment and keeps the first point strictly below it;
     /// <see cref="ClippedToGround"/> records that the clip fired, which is the trace result the
-    /// radial spread of :356 needs. A segment that only grazes the surface or starts on it is not a
-    /// hit: gTraceMapRay (func_800684AC) reports a crossing, and a beam fired at floor height from a
-    /// mech standing on that floor must not count as a map hit on its first sample.
+    /// radial spread of :356 needs. <see cref="LevelWeapons.AdvanceBeams"/> also clips retained
+    /// visual segments, but only a new beam can spread damage. A segment that only grazes the
+    /// surface or starts on it is not a hit: gTraceMapRay (func_800684AC) reports a crossing, and
+    /// a beam fired at floor height from a mech standing on that floor must not count as a map hit
+    /// on its first sample.
     /// </summary>
     /// <param name="map">The mission map.</param>
     public void ClipToGround(LevelMap map)

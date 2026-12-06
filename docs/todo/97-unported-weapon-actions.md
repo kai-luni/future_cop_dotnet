@@ -53,3 +53,17 @@ loadout containing them is dead weight the player cannot distinguish from a miss
 - Kind-15 spawn, gravity, bounce and retirement blast are wired; the proximity
   trigger in `gStepProjectileMotion.c:166-208` and exact kind-15 entity-pair handling
   still need parity tests and implementation. These actions are not inert in PA.
+- For CONFT id `0x22`, the first half's descriptor word at record `0x17C490`
+  plus `0x14` is `0x0400`: `gSpawnStaticProjectile.c:142` carries obj `+0x04`
+  into the initializer's `unkD2` (`gInitKind15Projectile.c:133`). The id `0x24`
+  jitter spawner instead writes zero (`gSpawnJitterProjectile.c:173`). On contact,
+  `gStepProjectileMotion.c:195-204` resets lifetime, velocity, gravity, radius and
+  flags and calls `gSpawnEntityPrimaryType`; the port currently carries none of
+  that proximity state through `AdvanceKind15`. Implement and test the complete
+  transition and spawned object, not just the radius check.
+- Run of 2026-12-03: an independent expert confirmed the dispatch-level handling above
+  (all five actions consume ammo, queue the sound and take their branch) and confirmed
+  that none of them is inert. It refused to call the todo closed because the residual
+  parity gaps named above are real. Nothing was committed; the remaining work is the
+  dome lobe/mesh/contact loop, the `0x0F` cell event object, the `0x11` part callback
+  object, and the kind-15 proximity trigger.

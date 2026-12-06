@@ -1,3 +1,4 @@
+using System.Buffers.Binary;
 using FutureCop.Assets;
 using FutureCop.Game;
 using FutureCop.Game.Mech;
@@ -372,7 +373,9 @@ public class LinkedTurretTrackingTests
     /// slot is still armed with the same key-3 descriptor; the player walker sits inside the
     /// acquisition range, so without the guard the scheduler would acquire it on the first frame
     /// (writing the +0xB8/+0xBC pair, asm 0x80060208/0x80060214) and the turret would steer off the
-    /// authored heading.
+    /// authored heading. The slot assertions are the proof here; the yaw and basis assertions
+    /// alone are vacuous for the tick (no target means the authored heading either way) - the
+    /// tick half is pinned by the seeded-pair test below.
     /// </summary>
     [ConftFact]
     public void LinkedTurretWithGunModelIdZero_SchedulerDoesNotStepAndTurretDoesNotSteer()
@@ -425,6 +428,748 @@ public class LinkedTurretTrackingTests
             Assert.Equal(spawnBasis, linked.TurretPose.W);
             Assert.Equal(spawnVertex, linked.ReferenceVertex);
         }
+    }
+
+    /// <summary>
+    /// Todo 76 regression: the tick half of the +0x28 guard, which the test above leaves vacuous.
+    /// The scheduler half alone cannot make the tick observable: while StepArmyAttack is
+    /// suppressed the +0xB8/+0xBC pair stays clear, gUpdatePropTick.c:232-233 falls back to the
+    /// authored heading, which is already the spawn pose, and the tick changes nothing whether it
+    /// runs or not. The unported spin-mode path (tACT bit 8) is deliberately not used here.
+    ///
+    /// Guard coverage, not acquisition: the steering precondition - a valid target pair at slot
+    /// +0x18/+0x1C - is seeded into the gunless turret's slot from the pair the production
+    /// scheduler wrote for the control unit, the same shipped CONFT record 18 with its gun model.
+    /// Both units then see the same live walker through <see cref="LevelScene.AdvanceSoloFrame"/>:
+    /// the control steers (nonzero yaw and basis change every frame), the gunless turret keeps
+    /// its authored yaw, basis and +0x5C vertex while the seeded pair stays valid. Moving only
+    /// linked.Tick out of the GunModel guard in SpawnedCsacUnit.StepRetailMover fails at the
+    /// gunless basis assertion below.
+    /// </summary>
+    [ConftFact]
+    public void LinkedTurretWithGunModelIdZero_SeededValidTarget_DoesNotSteer_WhileSameRecordWithGunSteers()
+    {
+        var scene = SpawnConftScene(out var spawner, 18);
+        var control = Unit(spawner, 18);
+        var shipped = control.SourceSlot.Record;
+        var controlLinked = Assert.IsType<LinkedTurretPlacement>(control.LinkedTurret);
+        Assert.NotNull(controlLinked.GunModel);
+
+        var resources = shipped.Resources.ToArray();
+        int firstCobj = Array.FindIndex(resources, r => r.Type == "Cobj");
+        Assert.True(firstCobj >= 0);
+        resources[firstCobj] = new ResourceReference("Cobj", 0); // gun model id 0, base stays 21
+        var gunless = Assert.IsType<SpawnedCsacUnit>(
+            spawner.TrySpawn(spawner.Register(shipped with { Id = 0x1F18, Resources = resources })!, 1));
+        var gunlessLinked = Assert.IsType<LinkedTurretPlacement>(gunless.LinkedTurret);
+        Assert.Null(gunlessLinked.GunModel);           // obj +0x28 unresolved
+        Assert.Equal(0x19, gunlessLinked.PropFlags);   // fixed-target steering: a valid pair steers
+        Assert.Equal(11, gunlessLinked.Speed);
+        Assert.Equal(controlLinked.Heading, gunlessLinked.Heading);
+        Assert.Equal(controlLinked.Yaw, gunlessLinked.Yaw);
+
+        int heading = gunlessLinked.Heading;
+        int[] spawnBasis = gunlessLinked.TurretPose.W.ToArray();
+        var spawnVertex = gunlessLinked.ReferenceVertex;
+        var attachment = (gunlessLinked.TurretPose.Tx, gunlessLinked.TurretPose.Ty, gunlessLinked.TurretPose.Tz);
+        int[] controlSpawnBasis = controlLinked.TurretPose.W.ToArray();
+        var controlTarget = SchedulerTimeTarget.Install(control, controlLinked);
+
+        // Autonomous search cannot seed the gunless turret: the control acquires the live
+        // class-1 walker through the production scheduler and steers; the gunless slot never
+        // receives the pair and its yaw and basis stay at the authored pose.
+        var walker = scene.Walker!;
+        bool acquired = false;
+        for (int tick = 0; tick < 100 && !acquired; tick++)
+        {
+            walker.X = control.X + 15000 + (tick % 5) * 1000;
+            walker.Y = control.Y + 2500 + (tick % 5) * 300;
+            walker.Z = control.Z + 5000 - (tick % 5) * 1500;
+            AdvanceOneSoloFrame(scene);
+            acquired = controlTarget.Valid;
+            Assert.Null(gunlessLinked.Slot.Target18);
+            Assert.Equal(heading, gunlessLinked.Yaw);
+            Assert.Equal(spawnBasis, gunlessLinked.TurretPose.W);
+        }
+        Assert.True(acquired, "the control never acquired the in-range walker (800600E8)");
+        Assert.Equal(scene.Actor.Id, controlLinked.TargetId);
+        Assert.NotEqual(heading, controlLinked.Yaw);
+        Assert.NotEqual(controlSpawnBasis, controlLinked.TurretPose.W);
+
+        // Seed the steering precondition: the pair the production scheduler wrote for the
+        // control (asm 0x80060208/0x80060214) goes into the gunless slot, where the guard
+        // keeps the scheduler from ever writing it.
+        gunlessLinked.Slot.Target18 = controlLinked.Slot.Target18;
+        gunlessLinked.Slot.Target18Value = controlLinked.TargetId;
+        Assert.Equal(scene.Actor.Id, gunlessLinked.TargetId);
+        Assert.NotNull(gunlessLinked.Target);
+        Assert.Equal(gunlessLinked.Target.Id, gunlessLinked.TargetId);
+
+        for (int tick = 0; tick < 8; tick++)
+        {
+            walker.X = control.X + 18000 + (tick % 5) * 1000;
+            walker.Y = control.Y + 2900 + (tick % 5) * 300;
+            walker.Z = control.Z + 3500 - (tick % 5) * 1500;
+            int controlYaw = controlLinked.Yaw;
+            int[] controlBasis = controlLinked.TurretPose.W.ToArray();
+            AdvanceOneSoloFrame(scene); // one solo frame: message-6 tick, dt = 8
+
+            // Positive control: the same record with its gun keeps steering towards the walker.
+            Assert.True(controlTarget.Valid, $"tick {tick}: the control lost the walker");
+            Assert.NotEqual(controlYaw, controlLinked.Yaw);
+            Assert.NotEqual(controlBasis, controlLinked.TurretPose.W);
+
+            // The tick half of the guard: a valid pair does not steer the gunless turret.
+            Assert.Equal(spawnBasis, gunlessLinked.TurretPose.W);
+            Assert.Equal(spawnBasis, LevelScene.UnitBasisOf(gunless));
+            Assert.Equal(heading, gunlessLinked.Yaw);
+            Assert.Equal(0, gunlessLinked.Pitch);
+            Assert.Equal(spawnVertex, gunlessLinked.ReferenceVertex);
+            Assert.Equal(attachment, (gunlessLinked.TurretPose.Tx, gunlessLinked.TurretPose.Ty, gunlessLinked.TurretPose.Tz));
+            Assert.NotNull(gunlessLinked.Slot.Target18);
+            Assert.Equal(scene.Actor.Id, gunlessLinked.TargetId);
+        }
+    }
+
+    /// <summary>
+    /// Todo 76, firing-path evidence for the +0x28 guard. The same shipped CONFT record 18 twice
+    /// in one production scene with firing armed (<see cref="LevelScene.EnableFiring"/>, the menu
+    /// path's arming point, tools/FcMainMenu/MenuFlow.cs:299): the control keeps its gun model,
+    /// the twin has its first Cobj set to 0. Both sit at the record's position with the player
+    /// walker inside the acquisition range. The control acquires the walker through the
+    /// production scheduler, steers, and fires: a direct shot is in flight whose muzzle is the
+    /// control's own gun part vertex - the func_80017668 transform LevelEnemyFire's binding
+    /// computes from the live turret pose at fire time, which precedes the turret tick inside
+    /// the frame, so the expected muzzle is the part vertex under the previous frame's pose.
+    /// The gunless twin, which the guard keeps out of StepArmyAttack and linked.Tick, never
+    /// acquires, never advances its slot timeline, never fires a shot from its entity origin
+    /// (the muzzle fallback for a unit without a gun model) and keeps its authored pose while
+    /// the control fires beside it. Nothing is assigned to either slot by the test.
+    /// Scope: this pins the scheduler half of the guard with a real acquisition and shot.
+    /// It cannot pin the tick half on its own - while the scheduler step is suppressed no
+    /// production path ever writes the +0xB8/+0xBC pair of the gunless slot, and a pair-less
+    /// tick keeps the authored heading either way - so the tick half stays with the seeded-pair
+    /// test above.
+    /// </summary>
+    [ConftFact]
+    public void LinkedTurretWithGunModelIdZero_SameRecordWithGunFiresAtPlayer_GunlessTwinNeverAcquiresFiresOrSteers()
+    {
+        var scene = SpawnConftScene(out var spawner, 18);
+        var control = Unit(spawner, 18);
+        var shipped = control.SourceSlot.Record;
+        var controlLinked = Assert.IsType<LinkedTurretPlacement>(control.LinkedTurret);
+        Assert.NotNull(controlLinked.GunModel);
+
+        var resources = shipped.Resources.ToArray();
+        int firstCobj = Array.FindIndex(resources, r => r.Type == "Cobj");
+        Assert.True(firstCobj >= 0);
+        resources[firstCobj] = new ResourceReference("Cobj", 0); // gun model id 0, base stays 21
+        var gunless = Assert.IsType<SpawnedCsacUnit>(
+            spawner.TrySpawn(spawner.Register(shipped with { Id = 0x1F18, Resources = resources })!, 1));
+        var gunlessLinked = Assert.IsType<LinkedTurretPlacement>(gunless.LinkedTurret);
+        Assert.Null(gunlessLinked.GunModel);
+        Assert.Equal(controlLinked.Slot.Definition!.Key, gunlessLinked.Slot.Definition!.Key);
+        Assert.Equal(controlLinked.Slot.Flags, gunlessLinked.Slot.Flags);
+        Assert.Equal(0, gunlessLinked.Slot.Part23);
+        Assert.Equal((control.X, control.Y, control.Z), (gunless.X, gunless.Y, gunless.Z));
+
+        int heading = gunlessLinked.Heading;
+        int[] spawnBasis = gunlessLinked.TurretPose.W.ToArray();
+        var spawnVertex = gunlessLinked.ReferenceVertex;
+        ushort spawnFrameAcc = gunlessLinked.Slot.FrameAcc24;
+        short spawnRetry = gunlessLinked.Slot.Retry16;
+        var gunlessOrigin = (gunless.X, gunless.Y, gunless.Z); // its muzzle fallback: no gun model
+
+        scene.EnableFiring();
+        int playerId = scene.Actor.Id;
+        var walker = scene.Walker!;
+        int controlShots = 0, gunlessShots = 0;
+        bool controlSteered = false;
+        for (int tick = 1; tick <= 160; tick++)
+        {
+            walker.X = control.X + 15000 + (tick % 5) * 1000;
+            walker.Y = control.Y + 2500 + (tick % 5) * 300;
+            walker.Z = control.Z + 5000 - (tick % 5) * 1500;
+
+            // Muzzle the control's shot would carry this frame: the gun part vertex under the
+            // pose the previous frame left (StepArmyAttack fires before linked.Tick).
+            var controlMuzzle = LevelScene.UnitPartVertex(control, controlLinked.Slot.Part23, null);
+            bool targetBefore = controlLinked.Target is not null && controlLinked.TargetId == playerId;
+            AdvanceOneSoloFrame(scene); // one solo frame: message-6 tick, dt = 8
+
+            // Positive control, real firing path: the control acquires the player and a shot
+            // leaves from the control's gun part vertex, aimed at the player.
+            if (targetBefore)
+            {
+                controlSteered |= controlLinked.Yaw != heading;
+                foreach (var shot in scene.EnemyFire!.Shots)
+                {
+                    if (shot.MuzzleX == controlMuzzle.X && shot.MuzzleY == controlMuzzle.Y
+                        && shot.MuzzleZ == controlMuzzle.Z)
+                    {
+                        controlShots++;
+                        Assert.Equal(playerId, controlLinked.TargetId);
+                    }
+                    if (shot.MuzzleX == gunless.X && shot.MuzzleY == gunless.Y && shot.MuzzleZ == gunless.Z)
+                        gunlessShots++;
+                }
+            }
+            if (controlShots >= 2 && tick >= 60) break;
+
+            // The guard: the gunless twin neither acquires nor fires nor steers while the
+            // control beside it does.
+            Assert.Null(gunlessLinked.Slot.Target18);
+            Assert.Equal(0, gunlessLinked.Slot.Target18Value);
+            Assert.Null(gunlessLinked.Target);
+            Assert.Equal(spawnFrameAcc, gunlessLinked.Slot.FrameAcc24);
+            Assert.Equal(spawnRetry, gunlessLinked.Slot.Retry16);
+            Assert.Equal(heading, gunlessLinked.Yaw);
+            Assert.Equal(0, gunlessLinked.Pitch);
+            Assert.Equal(spawnBasis, gunlessLinked.TurretPose.W);
+            Assert.Equal(spawnBasis, LevelScene.UnitBasisOf(gunless));
+            Assert.Equal(spawnVertex, gunlessLinked.ReferenceVertex);
+        }
+
+        Assert.NotNull(scene.EnemyFire);
+        Assert.True(controlSteered, "the control never steered off the authored heading");
+        Assert.Equal(playerId, controlLinked.TargetId);
+        Assert.NotEqual(spawnFrameAcc, controlLinked.Slot.FrameAcc24); // its slot timeline ran
+        Assert.True(controlShots >= 2, $"no shot left the control's gun part vertex (controlShots={controlShots})");
+        Assert.Equal(0, gunlessShots);
+        Assert.Null(gunlessLinked.Slot.Target18);
+        Assert.Equal(spawnFrameAcc, gunlessLinked.Slot.FrameAcc24);
+        Assert.Equal(spawnRetry, gunlessLinked.Slot.Retry16);
+        Assert.Equal(heading, gunlessLinked.Yaw);
+        Assert.Equal(spawnBasis, gunlessLinked.TurretPose.W);
+        Assert.Equal(spawnBasis, LevelScene.UnitBasisOf(gunless));
+        Assert.Equal(spawnVertex, gunlessLinked.ReferenceVertex);
+        Assert.Equal(gunlessOrigin, (gunless.X, gunless.Y, gunless.Z));
+    }
+
+    /// <summary>
+    /// Todo 76, the tick half of the +0x28 guard on the real firing path. The seeded-pair test
+    /// above proves the tick half with firing disarmed; the firing test above proves the scheduler
+    /// half but, by its own scope note, cannot see the tick half. This test arms firing and keeps
+    /// both halves in view in one scene.
+    ///
+    /// Phase 1 is fixture-free and stays green under every guard mutation by design: while the
+    /// control acquires the player and real shots leave its gun part vertex, no production path
+    /// writes or clears the gunless twin's +0xB8/+0xBC pair. The player-target bridge in
+    /// LevelEnemyFire writes unit.AttackSlot (ArmyHandler?.Slot), which is null for a linked
+    /// turret, and the only scheduler step of the turret slot sits inside the guard. The phase
+    /// asserts exactly that negative result, which is the reason the pair has to be seeded.
+    ///
+    /// Phase 2 seeds the pair from the control's production acquisition and keeps firing: while a
+    /// new control shot leaves the gun beside it, the gunless twin keeps its authored yaw, basis
+    /// and +0x5C vertex and fires nothing. Moving only linked.Tick out of the GunModel guard in
+    /// SpawnedCsacUnit.StepRetailMover fails at the gunless yaw assertion of phase 2.
+    ///
+    /// Not covered, and not coverable with shipped data: a gunless turret whose own slot is
+    /// filled by production code. No such writer exists (all 32 CONFT type-8 records carry gun
+    /// model id 20, so the gunless record is synthetic in every test), and without a valid pair
+    /// the ported tick is a no-op: it aims at the authored heading, which is already the spawn
+    /// pose. Retail's pair-less motion paths - spin (flag 2, unported) and the mode search of
+    /// gUpdatePropTick.c:192-208, which needs a non-zero mode the shipped records do not carry -
+    /// are not driven here, so a tick-only mutation can only be told from the shipped behaviour
+    /// through a seeded pair.
+    /// </summary>
+    [ConftFact]
+    public void LinkedTurretWithGunModelIdZero_RealFireFillsNoGunlessPair_SeededPairUnderFireDoesNotSteer()
+    {
+        var scene = SpawnConftScene(out var spawner, 18);
+        var control = Unit(spawner, 18);
+        var shipped = control.SourceSlot.Record;
+        var controlLinked = Assert.IsType<LinkedTurretPlacement>(control.LinkedTurret);
+        Assert.NotNull(controlLinked.GunModel);
+
+        var resources = shipped.Resources.ToArray();
+        int firstCobj = Array.FindIndex(resources, r => r.Type == "Cobj");
+        Assert.True(firstCobj >= 0);
+        resources[firstCobj] = new ResourceReference("Cobj", 0); // gun model id 0, base stays 21
+        var gunless = Assert.IsType<SpawnedCsacUnit>(
+            spawner.TrySpawn(spawner.Register(shipped with { Id = 0x1F18, Resources = resources })!, 1));
+        var gunlessLinked = Assert.IsType<LinkedTurretPlacement>(gunless.LinkedTurret);
+        Assert.Null(gunlessLinked.GunModel);
+        Assert.Null(gunless.AttackSlot);                // the LevelEnemyFire bridge never reaches this slot
+        Assert.Equal(controlLinked.Heading, gunlessLinked.Heading);
+
+        int heading = gunlessLinked.Heading;
+        int[] spawnBasis = gunlessLinked.TurretPose.W.ToArray();
+        var spawnVertex = gunlessLinked.ReferenceVertex;
+        var attachment = (gunlessLinked.TurretPose.Tx, gunlessLinked.TurretPose.Ty, gunlessLinked.TurretPose.Tz);
+        ushort spawnFrameAcc = gunlessLinked.Slot.FrameAcc24;
+        short spawnRetry = gunlessLinked.Slot.Retry16;
+        var gunlessOrigin = (gunless.X, gunless.Y, gunless.Z); // its muzzle fallback: no gun model
+        var controlTarget = SchedulerTimeTarget.Install(control, controlLinked);
+
+        scene.EnableFiring();
+        Assert.NotNull(scene.EnemyFire);
+        int playerId = scene.Actor.Id;
+        var walker = scene.Walker!;
+        var seenShots = new HashSet<(int, int, int, int, int, int)>();
+        int controlShots = 0, gunlessShots = 0;
+        int gunlessShotsBeforeSeeding = -1;
+
+        // Phase 1: real acquisition and fire beside the gunless twin, nothing assigned to any slot.
+        for (int tick = 1; tick <= 160; tick++)
+        {
+            walker.X = control.X + 15000 + (tick % 5) * 1000;
+            walker.Y = control.Y + 2500 + (tick % 5) * 300;
+            walker.Z = control.Z + 5000 - (tick % 5) * 1500;
+            var controlMuzzle = LevelScene.UnitPartVertex(control, controlLinked.Slot.Part23, null);
+            AdvanceOneSoloFrame(scene); // one solo frame: message-6 tick, dt = 8
+
+            foreach (var shot in scene.EnemyFire.Shots)
+            {
+                if (!seenShots.Add(shot)) continue;
+                if (shot.MuzzleX == controlMuzzle.X && shot.MuzzleY == controlMuzzle.Y && shot.MuzzleZ == controlMuzzle.Z)
+                    controlShots++;
+                if (shot.MuzzleX == gunless.X && shot.MuzzleY == gunless.Y && shot.MuzzleZ == gunless.Z)
+                    gunlessShots++;
+            }
+
+            // No production writer reaches the gunless pair while the control fires beside it.
+            Assert.Null(gunlessLinked.Slot.Target18);
+            Assert.Equal(0, gunlessLinked.Slot.Target18Value);
+            Assert.Equal(spawnFrameAcc, gunlessLinked.Slot.FrameAcc24);
+            Assert.Equal(spawnRetry, gunlessLinked.Slot.Retry16);
+            Assert.Equal(0, gunlessShots);
+            if (controlShots >= 2 && tick >= 60) break;
+        }
+
+        Assert.True(controlTarget.Valid, "the control never held a valid pair at scheduler time");
+        Assert.Equal(playerId, controlLinked.TargetId);
+        Assert.NotEqual(heading, controlLinked.Yaw);
+        Assert.True(controlShots >= 2, $"too few shots left the control's gun part vertex (controlShots={controlShots})");
+        gunlessShotsBeforeSeeding = gunlessShots;
+
+        // Phase 2: seed the steering precondition with the pair the production scheduler wrote
+        // for the control (asm 0x80060208/0x80060214); the guard keeps the gunless scheduler
+        // from ever writing it.
+        gunlessLinked.Slot.Target18 = controlLinked.Slot.Target18;
+        gunlessLinked.Slot.Target18Value = controlLinked.TargetId;
+        Assert.Equal(playerId, gunlessLinked.TargetId);
+        Assert.NotNull(gunlessLinked.Target);
+        Assert.Equal(gunlessLinked.Target.Id, gunlessLinked.TargetId);
+
+        int shotsWhileSeeded = 0;
+        for (int tick = 0; tick < 160 && (shotsWhileSeeded < 1 || tick < 8); tick++)
+        {
+            walker.X = control.X + 18000 + (tick % 5) * 1000;
+            walker.Y = control.Y + 2900 + (tick % 5) * 300;
+            walker.Z = control.Z + 3500 - (tick % 5) * 1500;
+            int controlYaw = controlLinked.Yaw;
+            var controlMuzzle = LevelScene.UnitPartVertex(control, controlLinked.Slot.Part23, null);
+            AdvanceOneSoloFrame(scene);
+
+            foreach (var shot in scene.EnemyFire.Shots)
+            {
+                if (!seenShots.Add(shot)) continue;
+                if (shot.MuzzleX == controlMuzzle.X && shot.MuzzleY == controlMuzzle.Y && shot.MuzzleZ == controlMuzzle.Z)
+                    shotsWhileSeeded++;
+                if (shot.MuzzleX == gunless.X && shot.MuzzleY == gunless.Y && shot.MuzzleZ == gunless.Z)
+                    gunlessShots++;
+            }
+
+            // Positive control: the same record with its gun keeps steering at the player.
+            Assert.True(controlTarget.Valid, $"tick {tick}: the control lost the player");
+            Assert.NotEqual(controlYaw, controlLinked.Yaw);
+
+            // The tick half under real fire: a valid pair does not steer the gunless turret.
+            Assert.Equal(heading, gunlessLinked.Yaw);
+            Assert.Equal(0, gunlessLinked.Pitch);
+            Assert.Equal(spawnBasis, gunlessLinked.TurretPose.W);
+            Assert.Equal(spawnBasis, LevelScene.UnitBasisOf(gunless));
+            Assert.Equal(spawnVertex, gunlessLinked.ReferenceVertex);
+            Assert.Equal(attachment, (gunlessLinked.TurretPose.Tx, gunlessLinked.TurretPose.Ty, gunlessLinked.TurretPose.Tz));
+            Assert.NotNull(gunlessLinked.Slot.Target18);
+            Assert.Equal(playerId, gunlessLinked.TargetId);
+            Assert.Equal(spawnFrameAcc, gunlessLinked.Slot.FrameAcc24); // still no scheduler step
+        }
+
+        Assert.True(shotsWhileSeeded >= 1, "no control shot left the gun while the twin held the seeded pair");
+        Assert.Equal(gunlessShotsBeforeSeeding, gunlessShots);
+        Assert.Equal(0, gunlessShots);
+    }
+
+    /// <summary>
+    /// Todo 77 regression, flag 0x04 half (gDispatchModelVariantCommands.c:79-84, gUpdatePropTick.c:173).
+    /// A shipped CONFT record 21 receives opcode 0x2D with argument 0 through the production
+    /// command path (PurchasePadSystem.SendEntityCommand -> the unit's obj +0x0C slots), and the
+    /// next message 6 consumes it through LevelScene.AdvanceSoloFrame: bit 0x04 of +0xDF is set and
+    /// the queue is empty. The bit is tested AFTER the scheduler step (:172) and only skips the
+    /// steering block: the walker is moved into the acquisition range afterwards and the scheduler
+    /// still acquires it (the +0xB8/+0xBC pair becomes valid through the message-6 hook), while the
+    /// turret keeps its spawn yaw, basis and +0x5C vertex. A second 0x2D with argument 1 clears the
+    /// bit and the turret resumes tracking. Removing the opcode handler fails at the +0xDF
+    /// assertion; removing the early return in LinkedTurretPlacement.Tick fails at the yaw
+    /// assertion while the pair is valid.
+    /// </summary>
+    [ConftFact]
+    public void ConftType8Turret_Flag04Command_SkipsSteeringWhileSchedulerStillAcquires_ArgumentOneResumes()
+    {
+        var scene = SpawnConftScene(out var spawner, 21);
+        var unit = Unit(spawner, 21);
+        var linked = Assert.IsType<LinkedTurretPlacement>(unit.LinkedTurret);
+        var pads = scene.PurchasePads!;
+        int[] spawnBasis = linked.TurretPose.W.ToArray();
+        var spawnVertex = linked.ReferenceVertex;
+        int heading = linked.Heading;
+        Assert.Equal(0x19, linked.PropFlags);
+        Assert.Null(linked.Target);                       // the walker is far outside the range at spawn
+
+        Assert.True(pads.SendEntityCommand(unit, 0x2D, 0));
+        Assert.Equal(1, pads.QueuedCommandCount(unit));
+        Assert.Same(pads.CommandQueueOf(unit), unit.CommandQueue); // obj +0x0C is the send's queue
+        Assert.Equal(0x19, linked.PropFlags);              // nothing runs before the tick
+        AdvanceOneSoloFrame(scene);
+        Assert.Equal(0x1D, linked.PropFlags);              // asm 0x8002CBB0: ori 0x4
+        Assert.Equal(0, pads.QueuedCommandCount(unit));    // func_8002A5B4 removed the slot
+        Assert.Equal(heading, linked.Yaw);
+
+        // The scheduler keeps running under the bit: the in-range walker is acquired.
+        var walker = scene.Walker!;
+        var target = SchedulerTimeTarget.Install(unit, linked);
+        bool acquired = false;
+        for (int tick = 0; tick < 100 && !acquired; tick++)
+        {
+            walker.X = unit.X + 15000 + (tick % 5) * 1000;
+            walker.Y = unit.Y + 2500 + (tick % 5) * 300;
+            walker.Z = unit.Z + 5000 - (tick % 5) * 1500;
+            AdvanceOneSoloFrame(scene);
+            acquired = target.Valid;
+            if (acquired) Assert.Equal(scene.Actor.Id, target.Id);
+            // gUpdatePropTick.c:173 skips the steering block; nothing else moved.
+            Assert.Equal(heading, linked.Yaw);
+            Assert.Equal(0, linked.Pitch);
+            Assert.Equal(spawnBasis, linked.TurretPose.W);
+            Assert.Equal(spawnBasis, LevelScene.UnitBasisOf(unit));
+            Assert.Equal(spawnVertex, linked.ReferenceVertex);
+        }
+        Assert.True(acquired, "the scheduler did not acquire the in-range walker under flag 0x04");
+        Assert.Equal(scene.Actor.Id, linked.TargetId);
+
+        // asm 0x8002CB9C: a non-zero argument clears the bit; the steering resumes.
+        Assert.True(pads.SendEntityCommand(unit, 0x2D, 1));
+        AdvanceOneSoloFrame(scene);
+        Assert.Equal(0x19, linked.PropFlags);
+        Assert.Equal(0, pads.QueuedCommandCount(unit));
+        Assert.NotEqual(heading, linked.Yaw);
+        Assert.NotEqual(spawnBasis, linked.TurretPose.W);
+    }
+
+    /// <summary>
+    /// Todo 77 regression, mode half (gDispatchModelVariantCommands.c:72-78, gUpdatePropTick.c:188-195).
+    /// The shipped CONFT record 18 (tACT +0x35 = 4) is re-authored as a searching prop: tACT
+    /// +0x40 = 0x04 steers (flag 1) without the fixed target (no flag 0x10) and seeds +0xDE/+0xDC
+    /// from tACT +0x35/+0x36 (gInitObjectFromDef.c:377-378); +0x35 = 0 seeds mode 0. While the
+    /// mode is 0 the tick aims at yaw + 0x800 and the turret turns by dt * speed = 8 * 11 every
+    /// frame (red guard for the mode reader). Each opcode 0x29..0x2C delivered through the
+    /// production command path then stores mode = opcode - 0x28 (1..4) and the argument as the
+    /// +0xDC halfword, so the prop leaves the mode-0 turn: with the walker far outside the
+    /// acquisition range the retail search of :192-233 also ends in the heading fallback
+    /// (ConftType8Turret_SearchOpcode_... covers the hit), and the turret returns to its authored
+    /// heading by one rate-limited step per frame.
+    /// </summary>
+    [ConftTheory]
+    [InlineData(0x29)]
+    [InlineData(0x2A)]
+    [InlineData(0x2B)]
+    [InlineData(0x2C)]
+    public void ConftType8Turret_ModeOpcode_StoresModeAndKind_LeavesTheModeZeroTurn(int op)
+    {
+        var scene = SpawnConftScene(out var spawner, 18);
+        var shipped = Unit(spawner, 18).SourceSlot.Record;
+        Assert.Equal(4, shipped.U8(0x35));                   // shipped mode seed of record 18
+        byte[] src = (byte[])shipped.Source.Clone();
+        src[0x40] = 0x04;                                     // steer + search, no fixed target
+        src[0x35] = 0;                                        // +0xDE seed: mode 0
+        BinaryPrimitives.WriteUInt16LittleEndian(src.AsSpan(0x36), 0x1234);   // +0xDC seed
+        var searching = shipped with { Id = 0x1F19, Source = src };
+        var unit = Assert.IsType<SpawnedCsacUnit>(spawner.TrySpawn(spawner.Register(searching)!, 1));
+        var linked = Assert.IsType<LinkedTurretPlacement>(unit.LinkedTurret);
+        var pads = scene.PurchasePads!;
+        var attachment = (linked.TurretPose.Tx, linked.TurretPose.Ty, linked.TurretPose.Tz);
+        var frame = scene.ModelById(shipped.Model())!.FrameBounds[0];
+        int heading = linked.Heading;
+        Assert.Equal(1, linked.PropFlags);
+        Assert.Equal(11, linked.Speed);
+        Assert.Equal(0, linked.Mode);
+        Assert.Equal(0x1234, linked.Kind);
+        Assert.Null(linked.Target);
+        Assert.True(scene.Walker!.X - unit.X > 6144 << 4 || unit.X - scene.Walker!.X > 6144 << 4);
+
+        // :188-191 then :250-258: aim at (yaw + 0x800) & 0xFFF, one step of min(8 * 11, 0x800).
+        int yaw = linked.Yaw;
+        for (int tick = 1; tick <= 3; tick++)
+        {
+            AdvanceOneSoloFrame(scene);
+            yaw = (yaw + RetailClock.LocomotionTicks * 11) & 0xFFF;
+            Assert.Equal(yaw, linked.Yaw);
+            Assert.Equal(Ps1.Rotation(yaw, 0, 0), LevelScene.UnitBasisOf(unit));
+        }
+        Assert.NotEqual(heading, linked.Yaw);
+        int turnedYaw = linked.Yaw;
+
+        // asm 0x8002CB80: sb (op - 0x28), 0xDE; asm 0x8002CB88: sh arg, 0xDC.
+        Assert.True(pads.SendEntityCommand(unit, (byte)op, 71));
+        AdvanceOneSoloFrame(scene);
+        Assert.Equal(op - 0x28, linked.Mode);
+        Assert.Equal(71, linked.Kind);
+        Assert.Equal(0, pads.QueuedCommandCount(unit));
+
+        // :232-233 fallback to the heading, one step of min(8 * 11, |diff|) per frame; the
+        // frame that consumed the command already took the first step.
+        static int StepTowards(int from, int to)
+        {
+            int diff = (to - from) & 0xFFF;
+            if (diff > 0x800) diff -= 0x1000;
+            int step = Math.Min(RetailClock.LocomotionTicks * 11, Math.Abs(diff));
+            return (from + (diff < 0 ? -step : step)) & 0xFFF;
+        }
+        yaw = StepTowards(turnedYaw, heading);
+        Assert.Equal(yaw, linked.Yaw);
+        Assert.NotEqual(turnedYaw, linked.Yaw);
+        for (int tick = 1; tick <= 40 && yaw != heading; tick++)
+        {
+            AdvanceOneSoloFrame(scene);
+            yaw = StepTowards(yaw, heading);
+            Assert.Equal(yaw, linked.Yaw);
+            Assert.Equal(0, linked.Pitch);
+            int[] expected = Ps1.Rotation(yaw, 0, 0);
+            Assert.Equal(expected, linked.TurretPose.W);
+            Assert.Equal(expected, LevelScene.UnitBasisOf(unit));
+            Assert.Equal(Ps1.Transform(attachment, expected, frame[0], frame[1], frame[2]), linked.ReferenceVertex);
+        }
+        Assert.Equal(heading, linked.Yaw);
+        Assert.Equal(attachment, (linked.TurretPose.Tx, linked.TurretPose.Ty, linked.TurretPose.Tz));
+    }
+
+    /// <summary>
+    /// Todo 77 regression for the queue walk of func_8002CB20 (gDispatchModelVariantCommands.c:61-88),
+    /// the vectors of tests/host/leaf_fewmore_b_harness.c (8002CB20) driven through the production
+    /// tick. A gunless record (first Cobj 0, so obj +0x28 is null and the model guard at
+    /// gUpdatePropTick.c:171 returns) still consumes the queue first (:170): a foreign opcode 0x79
+    /// stays queued, 0x2B stores mode 3 / kind 71, 0x2D with argument 0 sets flag 0x04 and 0x2E is
+    /// consumed without a model rebind because the type byte +0x16 is 8, not 0x1E (asm
+    /// 0x8002CBC4). The scheduler stays suppressed for the gunless twin. A queue of four foreign
+    /// opcodes stays intact, and the compaction of a consumed slot behind a foreign one leaves
+    /// the foreign pair in place.
+    /// </summary>
+    [ConftFact]
+    public void LinkedTurretWithGunModelIdZero_ConsumesVariantCommandsBeforeTheModelGuard_ForeignOpcodesStay()
+    {
+        var scene = SpawnConftScene(out var spawner, 18);
+        var shipped = Unit(spawner, 18).SourceSlot.Record;
+        var resources = shipped.Resources.ToArray();
+        int firstCobj = Array.FindIndex(resources, r => r.Type == "Cobj");
+        resources[firstCobj] = new ResourceReference("Cobj", 0);
+        var gunless = shipped with { Id = 0x1F1A, Resources = resources };
+        var unit = Assert.IsType<SpawnedCsacUnit>(spawner.TrySpawn(spawner.Register(gunless)!, 1));
+        var linked = Assert.IsType<LinkedTurretPlacement>(unit.LinkedTurret);
+        var pads = scene.PurchasePads!;
+        var queue = pads.CommandQueueOf(unit);
+        ushort spawnFrameAcc = linked.Slot.FrameAcc24;
+        Assert.Null(linked.GunModel);
+        Assert.Equal(0x19, linked.PropFlags);
+        Assert.Equal(shipped.U8(0x35), linked.Mode);          // gInitObjectFromDef.c:377 seed
+        Assert.Equal(shipped.U16(0x36), linked.Kind);         // gInitObjectFromDef.c:378 seed
+        Assert.NotEqual(0, linked.Mode);
+
+        Assert.True(pads.SendEntityCommand(unit, 0x79, 0xE1));
+        Assert.True(pads.SendEntityCommand(unit, 0x2B, 71));
+        Assert.True(pads.SendEntityCommand(unit, 0x2D, 0));
+        Assert.True(pads.SendEntityCommand(unit, 0x2E, 3));
+        Assert.Equal(4, queue.Count);
+        AdvanceOneSoloFrame(scene);
+        Assert.Equal(3, linked.Mode);
+        Assert.Equal(71, linked.Kind);
+        Assert.Equal(0x1D, linked.PropFlags);
+        Assert.Equal(((byte)0x79, (byte)0xE1), queue[0]);  // foreign opcode remains queued
+        Assert.Equal(1, queue.Count);                      // processed commands compacted away
+        Assert.Null(linked.GunModel);                      // 0x2E consumed, no rebind for type 8
+        Assert.Null(linked.Slot.Target18);                 // still no scheduler step behind the guard
+        Assert.Equal(spawnFrameAcc, linked.Slot.FrameAcc24);
+
+        // A consumed slot behind the foreign one is compacted over it (func_8002A5B4) and the
+        // non-zero argument clears the bit (asm 0x8002CB9C: andi 0xFB).
+        Assert.True(pads.SendEntityCommand(unit, 0x2D, 1));
+        Assert.Equal(2, queue.Count);
+        AdvanceOneSoloFrame(scene);
+        Assert.Equal(0x19, linked.PropFlags);
+        Assert.Equal(1, queue.Count);
+        Assert.Equal(((byte)0x79, (byte)0xE1), queue[0]);
+
+        // Four foreign opcodes: the walk advances past every slot and consumes nothing.
+        Assert.True(pads.SendEntityCommand(unit, 0x7A, 0xE2));
+        Assert.True(pads.SendEntityCommand(unit, 0x7B, 0xE3));
+        Assert.True(pads.SendEntityCommand(unit, 0x7C, 0xE4));
+        Assert.Equal(4, queue.Count);
+        AdvanceOneSoloFrame(scene);
+        Assert.Equal(4, queue.Count);
+        Assert.Equal(((byte)0x79, (byte)0xE1), queue[0]);
+        Assert.Equal(((byte)0x7C, (byte)0xE4), queue[3]);
+        Assert.Equal(0x19, linked.PropFlags);
+        Assert.Equal(3, linked.Mode);
+        Assert.Equal(71, linked.Kind);
+    }
+
+    /// <summary>
+    /// Todo 77 regression, routing half (gSendCommandByTag 8004DC64.c:58-62, gSendCommandByGroup
+    /// 8004DD68.c:42-46 -> gSendEntityCommand 8004DA84.c:81-87). The shipped 0x2D sends are tag and
+    /// group sends (RPNS ops 56/57, 80069D68.c:382-391); decoded as RPNS bytecode and run through
+    /// the scene's VM state, they now reach the spawned type-8 unit's obj +0x0C slots and its tick
+    /// consumes them: the tag send with argument 0 sets flag 0x04 and freezes the yaw, the group
+    /// send with argument 1 clears it again. A tag or group that matches no unit stores nothing.
+    /// Removing the SpawnedCsacUnit branch of the tag walk fails at the first +0xDF assertion,
+    /// removing the group walk at the second.
+    /// </summary>
+    [ConftFact]
+    public void ConftType8Turret_TagAndGroupSends_ReachTheSpawnedUnitsQueue_AndTheTickConsumesThem()
+    {
+        var scene = SpawnConftScene(out var spawner, 18);
+        var unit = Unit(spawner, 18);
+        var linked = Assert.IsType<LinkedTurretPlacement>(unit.LinkedTurret);
+        var pads = scene.PurchasePads!;
+        int heading = linked.Heading;
+        int group = unit.SourceSlot.Record.U8(0x1D);              // obj +0x17 of the unit (8002A5F4.c:120)
+        Assert.Equal(0x19, linked.PropFlags);
+
+        // push c, push b, push a, op: op 56 (0x38) -> gSendCommandByTag(c, b, a).
+        static byte[] Send(int op, int c, int b, int a) =>
+            new[] { (byte)(0x80 | (c & 0x7F)), (byte)(0x80 | b), (byte)(0x80 | a), (byte)op, (byte)0 };
+
+        // M3B shape: tag 55, opcode 0x2D, argument 0 - here the unit's own record id.
+        RpnsScriptVm.Execute(Send(0x38, 18, 0x2D, 0), pads.VmState);
+        Assert.Equal(1, pads.QueuedCommandCount(unit));           // 8004DA84.c:81-87 stored the pair
+        Assert.Equal(0x19, linked.PropFlags);
+        // A tag no unit carries stores nothing (8004DC64.c:59).
+        RpnsScriptVm.Execute(Send(0x38, 0x7E, 0x2D, 0), pads.VmState);
+        Assert.Equal(1, pads.QueuedCommandCount(unit));
+        AdvanceOneSoloFrame(scene);
+        Assert.Equal(0x1D, linked.PropFlags);                     // asm 0x8002CBB0
+        Assert.Equal(0, pads.QueuedCommandCount(unit));
+        Assert.Equal(heading, linked.Yaw);
+
+        // M4A1 shape: group 32, opcode 0x2D, argument 1 - op 57 (0x39) -> gSendCommandByGroup(c, b, a).
+        RpnsScriptVm.Execute(Send(0x39, group ^ 0x7F, 0x2D, 1), pads.VmState);
+        Assert.Equal(0, pads.QueuedCommandCount(unit));           // group mismatch: no slot
+        Assert.Equal(0x1D, linked.PropFlags);
+        RpnsScriptVm.Execute(Send(0x39, group, 0x2D, 1), pads.VmState);
+        Assert.Equal(1, pads.QueuedCommandCount(unit));
+        AdvanceOneSoloFrame(scene);
+        Assert.Equal(0x19, linked.PropFlags);                     // asm 0x8002CB9C
+        Assert.Equal(0, pads.QueuedCommandCount(unit));
+    }
+
+    /// <summary>
+    /// Todo 77 regression, search half (gUpdatePropTick.c:192-208). The shipped CONFT record 18 is
+    /// re-authored as a searching prop (tACT +0x40 = 0x04: steer without the fixed target) with
+    /// mode seed 0, kind 1 and the shipped range 6144 (+0x3E -> obj +0xEA). While the mode is 0 the
+    /// search never runs: the timer stays 0 and no target is found although the walker is in
+    /// range. The tag send of opcode 0x29 with argument 1 (mode 1 = class filter "entity type",
+    /// kind 1 = the player walker) then makes the tick run gFindTargetEntity(self, 1, 1, 1,
+    /// 6144 &lt;&lt; 4, 0xffff0000, 0) on its next timer expiry, which is the same frame: the found
+    /// pair (+0xE0/+0xE4) is the walker's entity, the timer reloads 1500 and counts down by dt, and
+    /// the turret steers at the walker's bearing instead of the heading. A walker outside
+    /// range &lt;&lt; 4 falls back to the heading (:206), and so does a found id that no longer
+    /// matches the cached one (:200). Removing the search branch fails at the found-pair
+    /// assertion, removing the range test at the heading assertion after the walker leaves.
+    /// </summary>
+    [ConftFact]
+    public void ConftType8Turret_SearchOpcode_RunsThePropTargetSearch_AndTracksTheFoundTarget()
+    {
+        var scene = SpawnConftScene(out var spawner, 18);
+        var shipped = Unit(spawner, 18).SourceSlot.Record;
+        byte[] src = (byte[])shipped.Source.Clone();
+        src[0x40] = 0x04;                                     // steer + search, no fixed target
+        src[0x35] = 0;                                        // +0xDE seed: mode 0
+        BinaryPrimitives.WriteUInt16LittleEndian(src.AsSpan(0x36), 1);   // +0xDC seed: entity type 1
+        var searching = shipped with { Id = 0x1F1A, Source = src };
+        var unit = Assert.IsType<SpawnedCsacUnit>(spawner.TrySpawn(spawner.Register(searching)!, 1));
+        var linked = Assert.IsType<LinkedTurretPlacement>(unit.LinkedTurret);
+        var pads = scene.PurchasePads!;
+        int heading = linked.Heading;
+        Assert.Equal(1, linked.PropFlags);
+        Assert.Equal(11, linked.Speed);
+        Assert.Equal(0, linked.Mode);
+        Assert.Equal(1, linked.Kind);
+        Assert.Equal(6144, linked.Range);                     // gInitObjectFromDef.c:373
+        Assert.Equal(0, linked.Timer);                        // gInitObjectFromDef.c:375
+        Assert.Null(linked.Found);
+
+        var walker = scene.Walker!;
+        // The frame moves the walker, so it is placed before every frame like the flag-0x04 test.
+        void PlaceWalker(int x)
+        {
+            walker.X = x;
+            walker.Y = unit.Y + 2500;
+            walker.Z = unit.Z + 5000;
+        }
+        int nearX = unit.X + 15000, farX = unit.X + 0x100000;
+        PlaceWalker(nearX);
+        AdvanceOneSoloFrame(scene);
+        Assert.Null(linked.Found);                            // :188-191: mode 0 never searches
+        Assert.Equal(0, linked.Timer);
+        int turnedYaw = linked.Yaw;
+        Assert.Equal((heading + RetailClock.LocomotionTicks * 11) & 0xFFF, turnedYaw);
+
+        // push 0x1F1A (op 3, high byte first), push 0x29, push 1, op 56: the tag send of opcode
+        // 0x29 with argument 1.
+        RpnsScriptVm.Execute(new byte[] { 0x03, 0x1F, 0x1A, 0xA9, 0x81, 0x38, 0x00 }, pads.VmState);
+        Assert.Equal(1, pads.QueuedCommandCount(unit));
+        PlaceWalker(nearX);
+        AdvanceOneSoloFrame(scene);
+        Assert.Equal(1, linked.Mode);                         // asm 0x8002CB80
+        Assert.Equal(1, linked.Kind);
+        Assert.Equal(0, pads.QueuedCommandCount(unit));
+        // :193-198: timer 0 - 8 <= 0 runs the search and reloads 1500.
+        Assert.NotNull(linked.Found);
+        Assert.Equal(scene.Actor.Id, linked.Found!.Id);       // the player walker's entity (type 1)
+        Assert.Equal(1, linked.Found.Mode16);
+        Assert.Equal(linked.Found.Id, linked.FoundId);
+        Assert.Equal(1500, linked.Timer);
+        int dx = linked.Found.Vec5CX - linked.ReferenceVertex.X;
+        int dz = linked.Found.Vec5CZ - linked.ReferenceVertex.Z;
+        int bearing = LobMotion.Atan2(dx, dz) & 0xFFF;         // :210
+        Assert.NotEqual(heading, bearing);
+        // :250-258: one rate-limited step of min(8 * 11, |diff|) towards the desired angle.
+        static int StepTowards(int from, int to)
+        {
+            int diff = (to - from) & 0xFFF;
+            if (diff > 0x800) diff -= 0x1000;
+            int step = Math.Min(RetailClock.LocomotionTicks * 11, Math.Abs(diff));
+            return (from + (diff < 0 ? -step : step)) & 0xFFF;
+        }
+        Assert.Equal(StepTowards(turnedYaw, bearing), linked.Yaw);
+        Assert.Equal(0, linked.Pitch);                         // tACT bit 1 clear: no pitch aim
+
+        // The timer counts down and the turret keeps tracking while the pair is valid.
+        PlaceWalker(nearX);
+        AdvanceOneSoloFrame(scene);
+        Assert.Equal(1500 - RetailClock.LocomotionTicks, linked.Timer);
+        Assert.Equal(scene.Actor.Id, linked.Found!.Id);
+        int tracked = StepTowards(StepTowards(turnedYaw, bearing), bearing);
+        Assert.Equal(tracked, linked.Yaw);
+
+        // :206: the found target outside range << 4 falls back to the heading.
+        PlaceWalker(farX);
+        AdvanceOneSoloFrame(scene);
+        Assert.NotNull(linked.Found);                          // the pair itself stays valid
+        int outOfRange = StepTowards(tracked, heading);
+        Assert.Equal(outOfRange, linked.Yaw);
+
+        // :200: a found id that no longer matches the cached one falls back as well, even though
+        // the walker is back inside the range.
+        PlaceWalker(nearX);
+        AdvanceOneSoloFrame(scene);
+        int resumed = StepTowards(outOfRange, bearing);
+        Assert.Equal(resumed, linked.Yaw);
+        linked.Found!.Id++;
+        PlaceWalker(nearX);
+        AdvanceOneSoloFrame(scene);
+        linked.Found!.Id--;
+        Assert.Equal(StepTowards(resumed, heading), linked.Yaw);
     }
 
     /// <summary>
