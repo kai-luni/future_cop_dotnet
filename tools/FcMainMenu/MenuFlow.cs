@@ -396,8 +396,19 @@ public sealed class MenuFlow
                 return new MenuPanel(label(0x2710, "Weapons"), entries, Selected, "ARROWS: SELECT / CHANGE   ENTER: START   ESC: BACK");
             }
             case MenuScreen.Results when Level?.MatchResult is MatchOutcome outcome:
+            {
+                // Stat ids 12..14 as the retail results columns resolve them (func_80059E9C): the
+                // registered player against the opponent / Sky Captain side.
+                var stats = Level.ResultStats;
+                string[] entries =
+                {
+                    $"Helipad claims: {stats.Player.Stat12} - {stats.Opponent.Stat12}",
+                    $"Score: {stats.Player.Stat13} - {stats.Opponent.Stat13}",
+                    $"Total: {stats.Player.Stat14} - {stats.Opponent.Stat14}",
+                };
                 return new MenuPanel(outcome == MatchOutcome.Victory ? "Victory" : "Defeat",
-                    Array.Empty<string>(), -1, "ENTER / ESC: RETURN TO MENU");
+                    entries, -1, "ENTER / ESC: RETURN TO MENU");
+            }
             default:
                 return null;
         }
