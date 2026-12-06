@@ -26,9 +26,9 @@ never reach the mixer even though the positional path is fully working.
 
 ## Task
 
-1. Read the spawn record's `+0x11` byte in the port's spawn-table path and emit its creation
-   sound positionally at the spawned object when it is non-zero, with retail's type ranges for
-   the non-positional fallback. Do not hard-code a sound id: take it from the record.
+1. Read the spawn definition record's `+0x16` byte in the spawn-table constructors
+   (`gInitSpawnMotionState.c:94` copies it to object `soundId11` at `+0x11`). Do not read the
+   spawn record's `+0x11` flags byte. Use the retail positional/non-positional branches below.
 2. Give `RailPathMover` the end-sound producer (`gStepMoverObject.c:222`) and wire it in the
    live host.
 3. Emit the retirement horn `0x18` from the production retirement path.

@@ -66,6 +66,7 @@ public sealed partial class LevelScene
     private readonly Dictionary<int, short[]> _widthsByModelId = new();
     // D_8009FA58: the player entities the trigger tests read, keyed by actor record id (12 / 16).
     private readonly Dictionary<int, PlayerTarget> _playerTargets = new();
+    private readonly List<ICsacNodeId?> _playerSlots = new(2);
     private MechBody? _secondPlayer;
     private int _secondPlayerId;
     private PlayerUnit? _secondPlayerUnit;
@@ -1368,6 +1369,8 @@ public sealed partial class LevelScene
             // entity the message carries (8003151C.c:105-122), so the scene walks the D_8009FA58
             // entries it has (80031DE8.c:19) instead of measuring from the P1 body alone.
             var players = _playerTargets.Values;
+            _playerSlots.Clear();
+            foreach (var player in players) _playerSlots.Add(player);
             foreach (var pad in pads.Pads)
             {
                 // The pad gate itself (unkA0 bit 0x10) sits before the test in 8003151C.c:106.
@@ -1381,7 +1384,8 @@ public sealed partial class LevelScene
                         continue;
                     // The pad script's op-30 result (63 accept / 73 deny) plays once here, mirroring
                     // the frame-close consume of gUpdateFrameCloseHud.c:45 -> func_80049260.
-                    PlaySessionSfx(pads.TryTriggerPad(pad, player, frameTime: _purchaseFrameTime).SfxId);
+                    PlaySessionSfx(pads.TryTriggerPad(pad, player, frameTime: _purchaseFrameTime,
+                        playerSlots: _playerSlots).SfxId);
                     // Type 14 uses its byte at +0x28 for attachment behavior (80030DE0.c:115).
                 }
             }
@@ -2859,11 +2863,13 @@ public sealed partial class LevelScene
         // spin/animation clock (:149-238) are not modelled.
         int scenePropPrims = 0;
         int visibleProps = 0;
-        if (!ScenePropsDisabled && ObjectRegistry.SceneProps.Count > 0)
+        if (!ScenePropsDisabled && ObjectRegistry.SceneRenderProps.Count > 0)
         {
             var propBasis = new int[9];
-            foreach (var prop in ObjectRegistry.SceneProps)
+            foreach (var prop in ObjectRegistry.SceneRenderProps)
             {
+                // Type 12 uses this pass as a stand-in for the retail entity message-3 draw.
+                if (prop is PlacedProp placed && (placed.ObjectFlags & 0x20) != 0) continue;
                 int row = prop.Row - originX, column = prop.Column - originZ;
                 if ((uint)row >= 5 || (uint)column >= 5) continue;
                 if (window[row * 5 + column].Mask == 0) continue;

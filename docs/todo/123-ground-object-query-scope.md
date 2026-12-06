@@ -1,14 +1,13 @@
 ## Problem
 
-The port's dynamic ground-object query only knows elevators. `MapObjectRegistry.ProbeGroundObjects`
-walks the registered list, but the only production registration is
-`GroundObjectEntry.ForElevator` (`MapObjectRegistry.cs:860`), so a non-elevator object that retail's
-`gFindGroundObjectAtPosition` (`func_8006320C`) would test never enters the table. Walking onto such
-an object would fall through to the terrain height instead of standing on its box.
+The port's dynamic ground-object query does not cover every retail producer yet. Walking onto an
+object not registered with `MapObjectRegistry.ProbeGroundObjects` can fall through to the terrain
+height instead of standing on its box.
 
 ## Status
 
-IN_PROGRESS (task/1205c-123b) - two of the four sites wired; the other two have no loader (see `## Open`).
+IN_PROGRESS (batch/daily-todos-2026-12-04-12) - type-12 now uses the production loader and query;
+type 25 and the remaining linked kinds still lack a loader (see `## Open`).
 
 ## Evidence
 
@@ -38,7 +37,7 @@ IN_PROGRESS (task/1205c-123b) - two of the four sites wired; the other two have 
   mover object `gInitMoverObject.c:195` gated on `obj->flags & 4` (type 25); elevator
   `gInitElevator.c:120` (already ported). `gStepElevator.c` only declares the symbol (`:87`), it
   never calls it.
-- **No shipped mission reaches those four registrations.** Parsing all five retail mission archives
+- **The five checked Precinct Assault archives do not reach those four registrations.** Parsing
   (`PA/{CONFT,HK,JOKE,OVMP,SLIM}.MIS`) with the same SHOC/SHDR + tACT walk that
   `MissionEntities.Parse` uses: type 12 appears 0 times, type 25 appears 0 times, type 5 appears 51
   times with flags `0x82148` (40: CONFT, JOKE, OVMP, SLIM), `0x2148` (10: HK) and `0x2009d` (1: HK)
@@ -46,6 +45,7 @@ IN_PROGRESS (task/1205c-123b) - two of the four sites wired; the other two have 
   `unk40 = 0x7` (no `0x10`; the other four missions match). Only type 10 exists (CONFT ids
   15/24/37/39, JOKE and SLIM ids 249/262, `flags = 0x38298`), which is the elevator path that
   already works.
+- The Campaign is different: `CW/M2C.MIS` contains 13 type-12 props loaded by `LevelScene`.
 - Port, done and reviewed: `GroundObjectEntry` implements the flag gate, the strict radius test, the
   strided box walk with the first-box skip, first hit wins, the rounded height, and the inverse view
   matrix; `GroundObjectQueryTests` pins it with a rotated pose and a rotated-plus-translated pose
@@ -62,10 +62,8 @@ IN_PROGRESS (task/1205c-123b) - two of the four sites wired; the other two have 
 
 ## Acceptance
 
-- Each of the four sites has a test that fails when the registration call is removed. Because no
-  shipped mission carries such a record (see `## Evidence`), the test feeds a synthetic record
-  through the real loader entry point of that path rather than through a hand-registered entry; the
-  test comment must state that retail data does not exercise the path.
+- Each of the four sites has a test that fails when the registration call is removed. Tests go
+  through the real loader; use shipped records when available, and identify synthetic cases.
 - One test proves the cull coupling: a registered non-elevator entry is a miss while its
   `0x20000000` bit is clear and a hit after the cull pass sets it, with no test-side write to
   `Flags` in between.
@@ -88,21 +86,22 @@ IN_PROGRESS (task/1205c-123b) - two of the four sites wired; the other two have 
   `gEntityBaseHandler.c:106-107` does, `gAtan2(unk78, unk80) & 0xFFF` over `DirX`/`DirZ`.
 - Tests: `GroundObjectRegistrationTests` (5 cases). Mutations: disabling either registration call
   fails its site test; suppressing the live flag refresh fails the cull-coupling test.
+- Type 12 uses `PlacedProp` through `MapObjectRegistry.PlaceMissionObjects`. It holds a live slot;
+  message 2 supplies the pose and ground kind, and message 5 removes the entry and slot. The
+  shared ground query reads the transformed frame centre at obj+0x5C and the probe radius from
+  obj+0x6E (`gInitModelInstance` instance +0x46). The active cull can use either player in split mode.
+  `PlacedPropGroundObjectTests` checks both the loader/query and changed pixels in the retail M2C scene.
 
 ## Open
 
-- **Type 12 (`gHandlePlacedPropMsg.c:86`) is not wired.** The port has no placed-prop loader: no
-  class handles `EntityHandlerKind.PlacedProp`, `CreateMissionObject` returns null for type 12, and
-  `LevelScene.cs:193` already records that type 25 is never placed. Wiring it needs a type-12
-  message-2 handler port first; that is outside this todo's scope and was not invented.
-- **Type 25 (`gInitMoverObject.c:195`, `flags & 4`) is not wired** for the same reason: there is no
-  mover-object loader in the port (`gStepMoverObject` / `func_8002EED8` have no counterpart).
+- **Type 25 (`gInitMoverObject.c:195`, `flags & 4`) is not wired.** There is no mover-object loader
+  in the port (`gStepMoverObject` / `func_8002EED8` have no counterpart). Do not register invisible movers.
 - The `unk40 & 0x10` gate is wired for the only kind the port loads through `gInitObjectFromDef`
   (type 8). Kinds 6/30/33/36 also dispatch to that function in the C, but `LinkedTurretPlacement.Create`
   returns null for them, so they have no loader to hook.
-- The four paths are parity work only: on the five retail missions every one of their gates is
-  closed, so no gameplay change is expected from this todo. If a future asset or a cheat path opens
-  one, the wiring has to already be there.
+- The type-12 draw uses the scene-node window as a stand-in. It buckets by entity position and
+  honors `flags & 0x20`, but does not implement the retail per-view entity grid and message-3 pass.
+  The port does not implement the base damage arms for these props.
 - Types 89 and 99 records do carry `unk40 & 0x10` (e.g. CONFT type 89 id 318, `unk40 = 0x11`;
   type 99 ids 69-80, `unk40 = 0x10/0x18/0x30`), but `gGetEntityHandlerForType.c` does not dispatch
   them to `gInitObjectFromDef`, so the gate is not reached for them. Whether another handler routes
