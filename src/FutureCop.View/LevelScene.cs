@@ -140,6 +140,7 @@ public sealed partial class LevelScene
                     // The fallback world's func_80047284 requests land on the same positional hook;
                     // with an army world present its own OnPlaySound (LevelSceneArmy) is the one used.
                     OnPlaySound = PlayWorldSound,
+                    OnSpawnCreated = PlaySpawnCreationSound,
                 };
             return _enemyFire;
         }
@@ -187,6 +188,20 @@ public sealed partial class LevelScene
         if (SfxMixer is not { } mixer) return;
         var (lx, lz, langle) = SoundListener?.Invoke() ?? DefaultSoundListener();
         mixer.PlayPositionalEffect(unchecked((byte)id), x, z, lx, lz, langle);
+    }
+
+    /// <summary>
+    /// gSpawnObjectFromTable.c:424-478 for a spawn the enemy-fire drain constructed: the
+    /// player-relative types play non-positionally (func_80046C84) for the nearest player in range,
+    /// all others positionally (func_80047284) through <see cref="PlayWorldSound"/>. The players are
+    /// gPlayerEntities / gPlayerEntity2 at their +0x50 position; gPlayerCount is the walker world's.
+    /// </summary>
+    private void PlaySpawnCreationSound(int type, byte soundId, int x, int y, int z)
+    {
+        var second = _secondPlayer is { } p2 ? (p2.X, p2.Y, p2.Z) : ((int, int, int)?)null;
+        int players = second is null ? 1 : Math.Max(1, _walkerWorld?.Players ?? 1);
+        SpawnCreationSound.Emit(type, soundId, (x, y, z), players, MechWorld, second,
+            (id, _) => PlayPlayerOneShot(id), PlayWorldSound);
     }
 
     /// <summary>
@@ -1940,7 +1955,7 @@ public sealed partial class LevelScene
     {
         EnemyWorld? spawns = _armyWorld ?? _enemyFire?.World;
         spawns?.TypeAtOwnerSpawns.Add(new TypeAtOwnerSpawn(column, SpawnColumnKind(1, column),
-            0, new[] { unit.WorldX, unit.WorldY, unit.WorldZ }, 0));
+            0, new[] { unit.WorldX, unit.WorldY, unit.WorldZ }, 0) { Row = 1 });
     }
 
     /// <summary>gSpawnTypeAtOwner column 3 of gRetirePlayerUnit.c:98, on the player entity itself.</summary>
@@ -2024,9 +2039,9 @@ public sealed partial class LevelScene
         EnemyWorld? spawns = _armyWorld ?? _enemyFire?.World;
         if (spawns is null) return;
         spawns.TypeAtOwnerSpawns.Add(new TypeAtOwnerSpawn(RetireDebrisColumnOwner,
-            SpawnColumnKind(1, RetireDebrisColumnOwner), 0, new[] { x, y, z }, 0));
+            SpawnColumnKind(1, RetireDebrisColumnOwner), 0, new[] { x, y, z }, 0) { Row = 1 });
         spawns.TypeAtOwnerSpawns.Add(new TypeAtOwnerSpawn(RetireDebrisColumnChild,
-            SpawnColumnKind(1, RetireDebrisColumnChild), 0, new[] { x, y, z }, 0));
+            SpawnColumnKind(1, RetireDebrisColumnChild), 0, new[] { x, y, z }, 0) { Row = 1 });
     }
 
     /// <summary>

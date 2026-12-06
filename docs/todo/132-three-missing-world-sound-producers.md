@@ -112,11 +112,56 @@ The horn is gated on byte `+0xDE` of the control block being zero — the same `
 equivalent yet for `gPlayNonpositionalSoundEffect` on this path — the two-player branch of producer
 1 needs one, or needs to be implemented in terms of the existing non-positional entry point.
 
-### Partial implementation
+### Status (task/132-codex, 2026-12-06)
 
-The non-session player retirement horn is wired to the scene mixer and covered by a production
-retirement test. The DE gate is represented but its opcode writer is not wired; the gate test sets
-it directly and does not prove that producer. Spawn creation sound remains unimplemented: the
-object byte comes from definition +0x16, not spawn record +0x11. Rail mover remains unimplemented:
-the stopped branch requires a real loop channel, flag and end-sound source; test-assigned state
-would not establish the production path. Full acceptance remains open.
+**Delivered - retirement horn `0x18`** (at base `de5b5db`): non-session retirement path, covered
+by `RetirementHornTests`. The `+0xDE` gate writer (opcodes `0x29..0x2C`) stays with todo 77.
+
+**Delivered - spawn-table creation sound, on the drained gSpawnTypeAtOwner path.**
+`src/FutureCop.Game/SpawnCreationSound.cs` ports `gSpawnObjectFromTable.c:424-478` (branch order
+checked against the asm at `8003F078-8003F1A0`: two players play only when `dist < dist2`, then P1
+within `0x1FFFF`, else P2 within `0x1FFFF`). The id is the definition's `+0x16` byte
+(`gInitSpawnMotionState.c:94`; all seven constructors call `func_8003C14C`, kind `0x5E` through
+`gSetupParticleEmitter.c:122`). `TypeAtOwnerSpawn.Row` carries the bank;
+`LevelEnemyFire.DrainRequests` resolves the id per `(row, column)` and raises `OnSpawnCreated`;
+`LevelScene.PlaySpawnCreationSound` binds it to the scene mixer (positional via `PlayWorldSound`,
+player-relative via `PlayPlayerOneShot`). This covers the enemy fire tail
+(`gFireEntityWeapon.c:441,448`, row 0 - e.g. the impact columns `0x29`/`0x2B` with ids 32/30 in
+most missions), the player retirement debris (`gRetirePlayerUnit.c:98-99`, row 1) and the player
+`0xCD` spawn. Tests: `SpawnCreationSoundTests.PlayerRetirementDebrisPlaysItsCreationSoundPositionallyAtTheDeathPosition`
+(production: CONFT retire -> column 3 id `0x19` at the death x/z drained into a mixer voice,
+column 9 id 0 emits nothing) plus branch-table vectors. Mutations that bite: removing the
+`OnSpawnCreated` call, dropping `Row = 1` on the retirement spawn, deleting the zero-id return.
+
+### Remaining
+
+1. **Player-fire spawns of `LevelWeapons` play no creation sound.** `LevelWeapons.SpawnEffect`,
+   `SpawnCellEvent`, `AttachPartEffect` and `AttachNearPlayerEffect` model row-1
+   gSpawnTypeAtOwner calls (`gWeaponFireDispatch.c:287-297`, `gBeamPartUpdate.c:424-437`,
+   `gWriteCellEventValue.c:58`, `gAttachPartEffect.c`, `gAttachNearPlayerEffect.c`) and CONFT's
+   row 1 has ids on columns such as `100..115` (several in the player-relative range). The anchor
+   is not settled for all of them: the `t60` block (`b = 0x64`) and the beam muzzle
+   (`unk49 = 0x60`) set the `0x40` bit, so `holder34` is the arm instance (`state + 0x178 +
+   offset * 76`) and the sound sits at that instance's `+0x28` translation, which the port does
+   not expose as a world position. The shot-owner case anchors on the shot `+0x50` and the beam
+   impact (`unk49 = 5`) on the spawn position; wire those with the arm-instance translation.
+2. **Spawn creation gates around the sound are not ported.** gSpawnTypeAtOwner's `(flags & 5) == 4`
+   deferral (`gSpawnTypeAtOwner.c:84-92`) and gSpawnObjectFromTable's player-distance gate
+   (`gSpawnObjectFromTable.c:299-313`) suppress the object, and therefore its sound; the drain creates every recorded
+   spawn. For positional ids the mixer's own `0x1FFFF` listener gate covers most of the gap. The
+   recursive child chain (`gSpawnObjectFromTable.c:486-502`) is not spawned either, so child creation sounds are missing.
+3. **Mover end sound (`gStepMoverObject.c:219-223`) - BLOCKED on the unported type-25 mover.**
+   `gStepMoverObject` is `func_8002F30C`, reached only from `gHandleMoverEntityMsg`
+   (`func_8002F7C8`, message 6, `gHandleMoverEntityMsg.c:43-46`), the type-25 handler
+   (`MapObjectRegistry.cs:171` maps `25 => EntityHandlerKind.Mover`). `RailPathMover` ports the
+   `func_80050D14`/`func_8005027C` path movers of type-5 rail vehicles and must not take this
+   branch. The end sound needs three things the port lacks: the mover object itself
+   (`gInitMoverObject`/`func_8002EED8`, `gProcessMoverCommands`/`func_8002F280`, the step and its
+   draw), its loop channel (`+0x21` start sound armed by the step, started and flagged `0x400000`
+   by `gCullActiveEntitiesSplit.c:148-153` via `gAllocPositionalSoundChannel`), and placement.
+   `git grep -n -e func_8002F7C8 -e func_8002F30C -e func_8002EED8 -e func_8002F280
+   -e gStepMoverObject -e gInitMoverObject -e gHandleMoverEntityMsg -e gProcessMoverCommands
+   -- src tools` finds only comments (`CsacUnitSpawner.cs:638`, `LevelScene.cs:209`), and
+   `PlacedPropGroundObjectTests.Type25Mover_IsNotRegisteredAndTakesNoLiveSlot` pins that type-25
+   records are not registered (todo 123). Porting the mover is a separate subsystem; once it
+   exists, its step owns the `0x400000` clear and the positional `+0xA4` end sound.
