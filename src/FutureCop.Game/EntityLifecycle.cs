@@ -117,7 +117,7 @@ public abstract class LiveEntity
     public short Word1A { get; set; }
 
     /// <summary>obj+0x1C (s16): health; below 0 the frame sweep sends message 4 (8004CE04.c:59-60).</summary>
-    public short Health { get; set; }
+    public virtual short Health { get; set; }
 
     /// <summary>obj+0x1E (s16): the spawn health (8002A5F4.c:134), the range of the quartile index.</summary>
     public short MaxHealth { get; set; }

@@ -815,8 +815,11 @@ public sealed class SkyCaptainSystem
             unchecked
             {
                 var o = _d.Body;
-                self.Unk1C = (short)o.F1E;            // unk1C = unk1E
-                // gFlagQuartileChange (+0x20 / +0x24 & 0x40000): HUD side, not ported here.
+                int old1C = self.Unk1C;               // s32 old1C = self->unk1C (gResetDroneApproach.c:64)
+                o.F1C = (short)o.F1E;                 // self->unk1C = self->unk1E (:65)
+                self.Unk1C = o.F1C;
+                if (o.F20 != 0 && (o.Flags24 & 0x40000) == 0)
+                    FlagQuartileChange(o, old1C);     // (:66-68)
                 self.Ai.Limit = (short)(((short)o.F1E >> 1) - (NextRandom() & 0x3F));
                 self.UnkFA = 0;
                 PushToBody(_d);
@@ -1012,7 +1015,15 @@ public sealed class SkyCaptainSystem
         /// </summary>
         public void SpawnEntitySlotTypes(int tableIndex, HoverEnemy o, int a2, int a3, int a4) =>
             _ = _sys.OnSpawnEntitySlotTypes?.Invoke(tableIndex, o, a2, a3, a4);
-        public void FlagQuartileChange(HoverEnemy o) { }
+        public void FlagQuartileChange(HoverEnemy o, int previousHealth)
+        {
+            if (_sys.Target is not { } owner || _sys.SourceWorld is not { } world) return;
+            owner.Health = o.F1C;
+            owner.MaxHealth = unchecked((short)o.F1E);
+            owner.Flags19 = o.F19;
+            owner.SlotIndex = o.F20;
+            LiveEntity.FlagQuartileChange(owner, world, previousHealth);
+        }
         public int SessionWord13() => _sys.Difficulty;
         public int FrameTime() => _sys._frameTime;
 

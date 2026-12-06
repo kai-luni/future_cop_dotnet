@@ -176,7 +176,7 @@ public static class HoverEnemyTick
                     o.Flags24 |= 0x35u;
                     o.F100 = (ushort)((10 - k) * 150 + 600);
                     if (o.F20 != 0 && (o.Flags24 & 0x40000) == 0)
-                        w.FlagQuartileChange(o);
+                        w.FlagQuartileChange(o, 0);   // gUpdateHoverEnemy.c:256-258: literal 0 comparison value
                     o.F1C = -1;
                     w.SpawnEntitySlotTypes(o.F20, o, 0, (o.F19 >> 3) & 0x1E, 2);
                     if (o.RecF48 == 0)
