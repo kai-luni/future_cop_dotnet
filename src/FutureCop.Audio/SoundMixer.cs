@@ -200,10 +200,13 @@ public sealed class SoundMixer
     public int AllocPositionalChannel(byte effectId, int ownerKey, int sourceX, int sourceZ,
         int listenerX, int listenerZ, int listenerAngle, int masterVolume = 0x7F)
     {
-        var entry = _bank.LookupEffect(effectId);
+        // gResolveSoundRecordIndex(sound, D_800A1830, 0x47) (gAllocPositionalSoundChannel.c:56-59):
+        // the 0xFF slot returns -1 without a channel or voice.
+        var entry = _bank.LookupWeaponState(effectId);
         if (entry == null || entry.Samples.Count == 0)
         {
-            PlayPositionalCore(effectId, sourceX, sourceZ, listenerX, listenerZ, listenerAngle, masterVolume, positionalChannelIndex: null);
+            RecordPlay(new SoundPlay(SoundPlayKind.Positional, effectId, 0, SpatialSound.CenterPan,
+                sourceX, sourceZ, false));
             return -1;
         }
 
@@ -309,8 +312,11 @@ public sealed class SoundMixer
         int listenerX, int listenerZ, int listenerAngle, int masterVolume, int? positionalChannelIndex)
     {
         // gResolveSoundRecordIndex(id, D_800A1880, 0x45): a null entry is the 0xFF slot and aborts
-        // without a voice (func_80047284.c:21-23).
-        var entry = _bank.LookupEffect(effectId);
+        // without a voice (func_80047284.c:21-23). A tracked channel plays the record its
+        // allocation resolved in D_800A1830 (limit 0x47, gAllocPositionalSoundChannel.c:56, :66).
+        var entry = positionalChannelIndex is null
+            ? _bank.LookupEffect(effectId)
+            : _bank.LookupWeaponState(effectId);
         if (entry == null || entry.Samples.Count == 0)
         {
             RecordPlay(new SoundPlay(SoundPlayKind.Positional, effectId, 0, SpatialSound.CenterPan,
@@ -361,7 +367,7 @@ public sealed class SoundMixer
             var voice = _voices[voiceIndex];
             (voice.LeftGain, voice.RightGain) = ComputeGains(mix.Volume, pan, voice.Sample);
         }
-        else if (_bank.LookupEffect(ch.EffectId) is { Samples.Count: > 0 } entry)
+        else if (_bank.LookupWeaponState(ch.EffectId) is { Samples.Count: > 0 } entry)
         {
             PlayOneShotEntryLocked(entry, mix.Volume, pan, channelIndex);
         }
