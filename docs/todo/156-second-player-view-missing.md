@@ -4,7 +4,7 @@ A two-player session updates both players but renders only player 1's view. Play
 
 ## Evidence
 
-- Retail `gRunSessionFrame.c:233-260` iterates the player views and draws their scene and HUD separately.
+- Retail `gRunSessionFrame.c:236-251,274-289` selects each player's view and draws its region pass and HUD separately.
 - `src/FutureCop.View/LevelScene.cs`, `AdvanceSplitFrame`, runs both players' simulation without a second view pass. `tools/FcMainMenu/MenuFlow.cs`, `BuildHud(1)`, can assemble player 2's HUD data but does not draw it.
 - `SplitScreenFrameDriverTests` covers player 2's movement and purchase in the real menu-driven session; this is not evidence that a second view is visible.
 
