@@ -4,6 +4,13 @@ namespace FutureCop.View;
 
 public enum MatchOutcome { Victory, Defeat }
 
+/// <summary>
+/// The two stat columns of the results screen: the registered player's and its opponent's
+/// (<see cref="ResultStatColumn"/>). The opponent column is the no-player selection in a solo
+/// Sky Captain match, i.e. the Sky Captain's session words.
+/// </summary>
+public readonly record struct MatchResultStats(ResultStatColumn Player, ResultStatColumn Opponent);
+
 public sealed partial class LevelScene
 {
     // gBindGameSessionPointers (80069B1C) binds session +0xEC, pointer-bank word 2, to
@@ -14,6 +21,21 @@ public sealed partial class LevelScene
 
     /// <summary>The solo Precinct Assault result, latched when the retail screen countdown expires.</summary>
     public MatchOutcome? MatchResult { get; private set; }
+
+    /// <summary>
+    /// The stat ids 12..14 of both results columns, read from the live session words like the
+    /// retail draw does (gDrawPlayerResultsScreen 80028164:169-174 -> gDrawResultsTextBlock:80 ->
+    /// gGetPlayerResultsStat). The first column is the registered player, indexed by its control
+    /// +0xC1 slot (<see cref="MechBody.Port"/>); the second is the other player, or the no-player
+    /// selection (0x22/0x1A/0x20) in a solo Sky Captain match, where 80028164:125-129 passes 0
+    /// because gSinglePlayerEntity is set.
+    /// </summary>
+    public MatchResultStats ResultStats => _walker is { } walker && _purchasePads is { } pads
+        ? new MatchResultStats(
+            PlayerResultsStats.ReadColumn(pads.VmState.GameSession, walker.Port),
+            PlayerResultsStats.ReadColumn(pads.VmState.GameSession,
+                _skyCaptain?.Record is { Id: > 0 } ? null : _secondPlayer?.Port))
+        : default;
 
     private static void InitializeMatchResults(RpnsVmState vm)
     {
