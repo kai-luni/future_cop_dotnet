@@ -59,12 +59,13 @@ transferred `leaf_vsound_r5_harness.c` vectors live in
 
 ## Open
 
-- `gStepMoverObject.c:222` end sound has no port producer: `RailPathMover` (only instantiated
-  by `CsacUnitSpawner.cs:187` for type-5 rail vehicles) carries no sound hook, and type-25
-  movers are never placed by `CreateMissionObject`.
-- `gSpawnObjectFromTable.c:451-475` (`object->soundId11`) has no port producer: no `soundId11`
-  anywhere in `src/`; explosion audibility currently rides on the wired weapon-fire sound
-  (8005F6E8.c:452). Candidate follow-up: port the spawn-table sound at the shot-impact spawn.
-- `gSignalFirstTeamRetirement.c:45` horn `0x18` has no port producer in the retirement path.
+- The three missing producers were delivered by PR #53 (todo 132, merge `e7bfee7`):
+  `gStepMoverObject.c:217-224` mover end sound (`MoverObject.cs`, `MoverEndSoundTests`),
+  `gSpawnObjectFromTable.c:424-478` spawn creation sound (`SpawnCreationSound.cs`,
+  `SpawnCreationSoundTests`, `PlayerFireCreationSoundTests`), and the retirement horn `0x18`
+  (`LevelScene.cs:2111-2125`, `RetirementHornTests`). Its `+0xDE` suppression gate has no
+  production writer; see todo 161.
+- Still open: the audible check in `tools/FcMainMenu` (Acceptance 1). The scene tests assert
+  mixer state only.
 - Haptics (`world.Rumble`, `PlayerUnitHooks.Shake`) are unwired as well but the host has
   no rumble device; shake is covered by entry `89`.
