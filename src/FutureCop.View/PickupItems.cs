@@ -39,7 +39,13 @@ public sealed class PickupItems
     public PlayerResupplyState Player { get; }
 
     /// <summary>Both slots of gPlayerEntities; null entries are skipped by func_8002FC90:131.</summary>
-    public IReadOnlyList<PlayerResupplyState?> Players { get; }
+    public IReadOnlyList<PlayerResupplyState?> Players { get; private set; }
+
+    internal void AttachSecondPlayer(PlayerResupplyState player, bool sharedGaugesBlocked)
+    {
+        Players = new[] { Player, player };
+        Sharing = new CoOpSharing(2, sharedGaugesBlocked);
+    }
 
     /// <summary>gPlayerCount / gGameSession-&gt;unk5C.</summary>
     public CoOpSharing Sharing { get; set; } = CoOpSharing.Solo;
@@ -104,12 +110,19 @@ public sealed class PickupItems
     /// <param name="y">Player y, world units.</param>
     /// <param name="z">Player z, world units.</param>
     /// <returns>Number of pickups that paid out this frame.</returns>
-    public int Update(int x, int y, int z)
+    public int Update(int x, int y, int z) => Update(Player, x, y, z);
+
+    internal void UpdateSecondPlayer(int x, int y, int z)
     {
-        Player.X = x;
-        Player.Y = y;
-        Player.Z = z;
-        int paid = _field.Update(Context);
+        if (Players.Count > 1 && Players[1] is { } player) Update(player, x, y, z);
+    }
+
+    private int Update(PlayerResupplyState player, int x, int y, int z)
+    {
+        player.X = x;
+        player.Y = y;
+        player.Z = z;
+        int paid = _field.Update(new ResupplyContext(player, Players, Sharing, FrameDelta));
         Payouts += paid;
         return paid;
     }

@@ -307,7 +307,7 @@ public sealed class MenuFlow
             {
                 var level = new LevelScene(mission) { EnableCsacSpawner = _enableLevelMovement };
                 if (_enableLevelMovement) level.EnableMechMovement();
-                if (_enableLevelMovement) level.EnableFiring();
+                if (_enableLevelMovement) level.EnableFiring(FrontEnd.Session);
                 // gGameSession +0x0C == 2 (gSelectPrecinctAssault2P): the mission's second player
                 // record joins as D_8009FA58[1] and the frames below run the split frame.
                 if (_enableLevelMovement && FrontEnd.Session.Players == 2) level.EnableSecondPlayer();
@@ -624,8 +624,8 @@ public sealed class MenuFlow
     /// The HUD game block of player slot <paramref name="side"/> (+0xC1). Retail runs
     /// <c>gDrawInGameHud</c> once per view (<c>gRunSessionFrame.c:233-260</c>); the port draws
     /// player 0's view only, so slot 1 is the block the second player's HUD would read, not a
-    /// painted view. P2 has no ported weapon slots or gauge state (todo 100), so those words stay
-    /// at the base block's values.
+    /// painted view. P2's gauge animation state is still unported, so that word stays at the base
+    /// block's value.
     /// </summary>
     internal HudGameBlock BuildHud(int side = 0)
     {
@@ -660,7 +660,7 @@ public sealed class MenuFlow
 
         // func_8006C080 reads the three slot ids at +0x90 and their counters at +0x84/+0x8A straight
         // out of the player control block, so the bar shows the live loadout of the fire path.
-        var slots = side == 0 ? Level?.Weapons?.Slots : null;
+        var slots = side == 0 ? Level?.Weapons?.Slots : Level?.Pickups?.Players.ElementAtOrDefault(1)?.Slots;
         // object->unkAC->unk300 (8005A9C4.c:18): the type-35 marker entity attached to this player's
         // info target, as the marker node func_8005A9C4 walks. Null until the marker's first
         // message 6 attached it (and after its message 5), which leaves the radar without blips.
