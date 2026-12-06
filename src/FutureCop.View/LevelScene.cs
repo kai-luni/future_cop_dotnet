@@ -768,12 +768,15 @@ public sealed partial class LevelScene
     private void UpdateHudLabel(int elapsed)
     {
         if (_purchasePads is not { } pads) return;
-        UpdateHudLabel(ref _hudLabel, _playerUnit, pads, elapsed);
-        UpdateHudLabel(ref _secondHudLabel, _secondPlayerUnit, pads, elapsed);
+        UpdateHudLabel(ref _hudLabel, _playerUnit, pads, _playerAim, elapsed);
+        // The second player's control block carries no ported lock state (its firing path is
+        // still unported, see the RunEntityWorldTick note), so a 0x5F there has no +0x6C
+        // pointer to clear; the entry is still consumed like retail's.
+        UpdateHudLabel(ref _secondHudLabel, _secondPlayerUnit, pads, null, elapsed);
     }
 
     private static void UpdateHudLabel(ref HudLabelState label, PlayerUnit? player, PurchasePadSystem pads,
-        int elapsed)
+        PlayerAim? aim, int elapsed)
     {
         if (player is null) return;
         if (label.Owner != player)
@@ -784,13 +787,32 @@ public sealed partial class LevelScene
         if (pads.QueuedCommandCount(player) != 0)
         {
             var queue = pads.CommandQueueOf(player);
+            // gDispatchQueuedPlayerCommands (800585B8, gDispatchQueuedPlayerCommands.c:76-106):
+            // the switch acts on the handled opcodes and dequeues the slot through
+            // func_8002A5B4 without advancing i, so a following handled entry runs in the same
+            // pass; every other op stays queued (i++). This port wires 0x5F and 0x61; 0x60/0x62
+            // keep their retail fields pending until those are ported.
             for (int i = 0; i < queue.Count;)
             {
                 var (kind, value) = queue[i];
-                if (kind != 0x61) { i++; continue; }
-                label.Index = value;
-                label.Ticks = 900;
-                queue.RemoveAt(i);
+                switch (kind)
+                {
+                    case 0x5F:
+                        // :83-85 clears the control block's current target pointer (+0x6C) only -
+                        // the ported handle is PlayerAim.Target (gAcquirePlayerLockOnTarget.c:62);
+                        // the exclusion pointer (+0x70) and the aim slew stay like retail's unk70.
+                        aim?.ClearTarget();
+                        queue.RemoveAt(i);
+                        break;
+                    case 0x61:
+                        label.Index = value;
+                        label.Ticks = 900;
+                        queue.RemoveAt(i);
+                        break;
+                    default:
+                        i++;
+                        break;
+                }
             }
         }
         if (label.Ticks > 0) label.Ticks -= elapsed;
