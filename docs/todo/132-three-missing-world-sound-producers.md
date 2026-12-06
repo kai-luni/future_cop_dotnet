@@ -120,3 +120,15 @@ it directly and does not prove that producer. Spawn creation sound remains unimp
 object byte comes from definition +0x16, not spawn record +0x11. Rail mover remains unimplemented:
 the stopped branch requires a real loop channel, flag and end-sound source; test-assigned state
 would not establish the production path. Full acceptance remains open.
+
+### C mapping discrepancy (2026-12-06)
+
+`gStepMoverObject` is `func_8002F30C`, dispatched for message 6 by
+`gHandleMoverEntityMsg.c:43-46` (`func_8002F7C8`), a scripted moving-prop
+handler. `RailPathMover` instead ports the `func_80050D14` / `func_8005027C`
+path-mover family (see `RailPathMover.cs:7-15` and
+`gUpdatePathMoverMotion.c:18-19`). The cited end-sound branch therefore cannot
+be attached to type-5 rail vehicles on this evidence. Determine the real port
+and production path for `func_8002F7C8`, including the loop-channel flag writer,
+before implementing the sound. Spawn creation sound also remains undelivered;
+no new regression test or mixer producer has been added.
