@@ -26,6 +26,13 @@ loadout containing them is dead weight the player cannot distinguish from a miss
 2. Make the ammo and sound behaviour of a rejected action consistent with that decision
    instead of the current mixed state.
 
+## Parity audit
+
+- **.NET vs PS1 — five actions dispatch now; downstream parity is partial.** `LevelWeapons.cs:316-397` covers the dispatch and ammo rules omitted in the original report. The dome upkeep/contact loop (`gUpdateDomeFieldEffect`), kind-15 proximity checks (`gStepProjectileMotion.c:166-208`) and effect-object/cell consumers for actions `0x11`/`0x0F` are not proved by dispatch tests.
+- **Resolution.** Keep action dispatch. Trace actual loadout/equip routes and close one downstream family at a time: `0x05` static and `0x09` jittered lob motion/contact; `0x0D` dome; `0x0F` cell event; `0x11` attachment/callback. Reuse shared attachment rendering with Todo 105 without counting it as evidence for all five actions.
+- **Reuse.** `leaf_render_harness.c:751` (`8005D690`) supplies dome allocation/toggle/timer cases; `shot-move.vectors` and `radial-blast.vectors` cover their named helpers, not the complete kind-15 lifecycle. Keep `PlayerLockAndWeaponActionTests.ShippedActionConsumesAmmoAndDispatches` as the entry-point guard.
+- **New tests.** Drive each remaining real consumer from the shipped weapon in a production frame: proximity hit versus excluded target with single retirement blast; dome activation and contact/cleanup; cell event consumed; sprite follows and expires with its owner. Do not use a marker or ammo decrement alone as proof of the effect.
+
 ## Acceptance
 
 - Each of the five shipped ids either produces its retail behaviour (projectile, effect,

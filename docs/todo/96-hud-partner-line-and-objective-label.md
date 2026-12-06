@@ -24,6 +24,13 @@ happened for 900 frames.
 2. Implement player command `0x61`: write the label index to `+0xA4` and start the 900
    frame timer at `+0xAE`.
 
+## Parity audit
+
+- **.NET vs PS1 — label delivered, partner feed delivered for an attached body only.** `MenuFlow.cs:570-588` reads both feeds; `LevelScene.cs:666-704` owns timer/partner state. Retail draws the label at `gDrawInGameHud.c:203-208` and the partner line at `gDrawRadarMarkers.c:114-123`. The 900 duration is retail clock ticks, not rendered frames.
+- **Resolution.** Keep the solo label path; finish real two-player creation and per-side HUD state with Todo 100. Check the `unk5C` gate and dead zone for both viewports; do not declare split screen playable based on manual attachment.
+- **Reuse.** The `8005A9C4` cases in `leaf_scene_harness.c` and `hud-radar.vectors` give line/side packets. Keep `HudLiveFeedTests.PlayerCommandArmsLabelThroughMenuHudAndExpires` and `AttachedPartnerReachesMenuHudAndHonoursDeadZone`.
+- **New tests.** After selecting split screen in the host, step both players across the dead zone and inspect each viewport. Route `0x61` to only one player and check that player's raster label and expiry without borrowing P1 state.
+
 ## Acceptance
 
 - With two players active the partner bearing line appears and disappears inside the
