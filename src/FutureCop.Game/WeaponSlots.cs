@@ -52,6 +52,13 @@ public sealed class WeaponSlots
     /// </summary>
     public byte WeaponState { get; set; } = WeaponButtonHeld;
 
+    /// <summary>
+    /// +0xC1: player slot / controller port (s8), 0 for the first player and the index of the free
+    /// slot for the second (800579D4.c:188-191). func_8006BD48:59 scales the limits with session
+    /// +0x98 for every non-zero value and with +0x8 only for zero.
+    /// </summary>
+    public sbyte Port { get; set; }
+
     /// <summary>Empty block; every slot fires nothing until <see cref="Reset"/> ran.</summary>
     public WeaponSlots() { }
 
@@ -62,12 +69,14 @@ public sealed class WeaponSlots
     /// </summary>
     /// <param name="slotIds">The three ids of gGameSession + 0x28..+0x30.</param>
     /// <param name="registry">The retail registry the ids resolve against.</param>
-    /// <param name="difficulty">Session difficulty: 1 adds a quarter, 2 half, 3 gives 9999.</param>
+    /// <param name="difficulty">Session +0x08: 1 adds a quarter, 2 half, 3 gives 9999.</param>
+    /// <param name="secondaryDifficulty">Session +0x98 for non-zero ports, when supplied.</param>
     public void Reset(IReadOnlyList<byte> slotIds, IReadOnlyDictionary<byte, WeaponRecord> registry,
-        int difficulty = DefaultDifficulty)
+        int difficulty = DefaultDifficulty, int? secondaryDifficulty = null)
     {
         ArgumentNullException.ThrowIfNull(slotIds);
         ArgumentNullException.ThrowIfNull(registry);
+        int mode = Port == 0 ? difficulty : secondaryDifficulty ?? difficulty;
         WeaponState = WeaponButtonHeld;
         for (int i = 0; i < Count; i++)
         {
@@ -83,8 +92,8 @@ public sealed class WeaponSlots
                 continue;
             }
 
-            Ammo[i] = Scale(record.AmmoA, difficulty);
-            Reserve[i] = Scale(record.AmmoB, difficulty);
+            Ammo[i] = Scale(record.AmmoA, mode);
+            Reserve[i] = Scale(record.AmmoB, mode);
             Cycles[i] = record.BurstA;
             // func_8006AB38:104-105: a weapon whose first half carries flag 4 only fires on the press
             // edge, so the button state starts at 0 instead of "held".

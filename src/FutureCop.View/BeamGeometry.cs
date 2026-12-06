@@ -23,9 +23,16 @@ namespace FutureCop.View;
 /// <param name="StartWidth">half-width word of the muzzle position node (s1-&gt;unk48, record +0x48; gAllocPositionNode arg2).</param>
 /// <param name="EndWidth">half-width word of the far position node: (s1-&gt;unk4A &amp; 8) ? 0 : s1-&gt;unk48 (gBeamPartUpdate.c:393).</param>
 /// <param name="EffectColumn">s1-&gt;unk15, the muzzle effect column (record +0x15, the child column).</param>
+/// <param name="AimPart">s1-&gt;unk1E, the locked-beam aim selector (record +0x1E): below 4 the far
+/// end is that part vertex of the lock's instance, otherwise the scatter radius below applies
+/// (gBeamPartUpdate.c:272-281).</param>
+/// <param name="RadiusWord">s1-&gt;unk34, the locked-beam scatter radius word (record +0x34): the
+/// radius is the word &lt;&lt; 4, or the lock's own instance radius &gt;&gt; 1 when the word is negative
+/// (gBeamPartUpdate.c:277-281).</param>
 public sealed record RibbonParams(
     int Segments, int Strips, byte R, byte G, byte B, short Divisor,
-    int Arg9, short Arg10, int Arg11, int StartWidth, int EndWidth, byte EffectColumn)
+    int Arg9, short Arg10, int Arg11, int StartWidth, int EndWidth, byte EffectColumn,
+    byte AimPart = 0xFF, short RadiusWord = 0)
 {
     /// <summary>
     /// gBeamPartUpdate.c:398-401: without an s1 record the ribbon is built from the fixed set
@@ -38,8 +45,9 @@ public sealed record RibbonParams(
 
     /// <summary>
     /// Parses a kind-0x58 spawn record (D_800A7040[1][column]) in the Unk6B23C_S1 layout the beam
-    /// update reads: unk15 at +0x15, unk36/unk38 at +0x36/+0x38, unk3B..unk3D at +0x3B..+0x3D,
-    /// unk3E/unk40/unk42/unk44 at +0x3E/+0x40/+0x42/+0x44, unk48/unk4A at +0x48/+0x4A.
+    /// update reads: unk15 at +0x15, unk1E at +0x1E, unk34 at +0x34, unk36/unk38 at +0x36/+0x38,
+    /// unk3B..unk3D at +0x3B..+0x3D, unk3E/unk40/unk42/unk44 at +0x3E/+0x40/+0x42/+0x44,
+    /// unk48/unk4A at +0x48/+0x4A.
     /// </summary>
     public static RibbonParams? FromSpawnRecord(SpawnTableRecord? record)
     {
@@ -53,22 +61,8 @@ public sealed record RibbonParams(
             Arg9: S16(0x40), Arg10: S16(0x42), Arg11: S16(0x44),
             StartWidth: startWidth,
             EndWidth: (BinaryPrimitives.ReadUInt16LittleEndian(p.AsSpan(0x4A)) & 8) != 0 ? 0 : startWidth,
-            EffectColumn: p[0x15])
-        { PartVertex = p[0x1E], RadiusWord = S16(0x34) };
+            EffectColumn: p[0x15], AimPart: p[0x1E], RadiusWord: S16(0x34));
     }
-
-    /// <summary>
-    /// s1-&gt;unk1E (record + 0x1E): with a lock, a value below 4 is the vertex index the far end is
-    /// placed on (gBeamPartUpdate.c:273-276, gTransformPartVertex of the target instance c + 0x28).
-    /// The shipped id 0x03 record carries 0xFF, so it takes the radius word instead.
-    /// </summary>
-    public byte PartVertex { get; init; }
-
-    /// <summary>
-    /// s1-&gt;unk34 (record +0x34): the scatter radius word of a locked 0x0B beam, <c>unk34 &lt;&lt; 4</c>
-    /// when it is not negative (gBeamPartUpdate.c:278-282).
-    /// </summary>
-    public short RadiusWord { get; init; }
 
     /// <summary>
     /// gSpawnChainBeamArcs with params (func_8006A524): the arc ribbon reuses the s1 words but

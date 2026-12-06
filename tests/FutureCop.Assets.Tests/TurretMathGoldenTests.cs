@@ -185,7 +185,7 @@ public sealed class TurretMathGoldenTests
             if (r.FindValid) world.Entities.Add(cand);
 
             EnemyAttackScheduler.Step(linked.Slot, r.Dt, owner, null, 1, world);
-            linked.Tick(r.Dt);
+            linked.Tick(r.Dt, owner, world);
 
             string ctx = $"row {i} ({r.Name} tick={r.Tick})";
             Assert.True((linked.Target is not null) == r.TargetValid, $"{ctx}: TargetValid");

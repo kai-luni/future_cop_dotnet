@@ -1,10 +1,13 @@
 ## Problem
 
-The port's dynamic ground-object query only knows elevators. `MapObjectRegistry.ProbeGroundObjects`
-walks the registered list, but the only production registration is
-`GroundObjectEntry.ForElevator` (`MapObjectRegistry.cs:860`), so a non-elevator object that retail's
-`gFindGroundObjectAtPosition` (`func_8006320C`) would test never enters the table. Walking onto such
-an object would fall through to the terrain height instead of standing on its box.
+The port's dynamic ground-object query does not cover every retail producer yet. Walking onto an
+object not registered with `MapObjectRegistry.ProbeGroundObjects` can fall through to the terrain
+height instead of standing on its box.
+
+## Status
+
+IN_PROGRESS (batch/daily-todos-2026-12-04-12) - type-12 now uses the production loader and query;
+type 25 and the remaining linked kinds still lack a loader (see `## Open`).
 
 ## Evidence
 
@@ -34,7 +37,7 @@ an object would fall through to the terrain height instead of standing on its bo
   mover object `gInitMoverObject.c:195` gated on `obj->flags & 4` (type 25); elevator
   `gInitElevator.c:120` (already ported). `gStepElevator.c` only declares the symbol (`:87`), it
   never calls it.
-- **No shipped mission reaches those four registrations.** Parsing all five retail mission archives
+- **The five checked Precinct Assault archives do not reach those four registrations.** Parsing
   (`PA/{CONFT,HK,JOKE,OVMP,SLIM}.MIS`) with the same SHOC/SHDR + tACT walk that
   `MissionEntities.Parse` uses: type 12 appears 0 times, type 25 appears 0 times, type 5 appears 51
   times with flags `0x82148` (40: CONFT, JOKE, OVMP, SLIM), `0x2148` (10: HK) and `0x2009d` (1: HK)
@@ -42,6 +45,7 @@ an object would fall through to the terrain height instead of standing on its bo
   `unk40 = 0x7` (no `0x10`; the other four missions match). Only type 10 exists (CONFT ids
   15/24/37/39, JOKE and SLIM ids 249/262, `flags = 0x38298`), which is the elevator path that
   already works.
+- The Campaign is different: `CW/M2C.MIS` contains 13 type-12 props loaded by `LevelScene`.
 - Port, done and reviewed: `GroundObjectEntry` implements the flag gate, the strict radius test, the
   strided box walk with the first-box skip, first hit wins, the rounded height, and the inverse view
   matrix; `GroundObjectQueryTests` pins it with a rotated pose and a rotated-plus-translated pose
@@ -58,20 +62,46 @@ an object would fall through to the terrain height instead of standing on its bo
 
 ## Acceptance
 
-- Each of the four sites has a test that fails when the registration call is removed. Because no
-  shipped mission carries such a record (see `## Evidence`), the test feeds a synthetic record
-  through the real loader entry point of that path rather than through a hand-registered entry; the
-  test comment must state that retail data does not exercise the path.
+- Each of the four sites has a test that fails when the registration call is removed. Tests go
+  through the real loader; use shipped records when available, and identify synthetic cases.
 - One test proves the cull coupling: a registered non-elevator entry is a miss while its
   `0x20000000` bit is clear and a hit after the cull pass sets it, with no test-side write to
   `Flags` in between.
 - `GroundObjectQueryTests` and `ElevatorTests` stay green and the retail suite stays green.
 
+## Implementation
+
+- `GroundObjectEntry.ForEntity(surface, model, id, pose)` creates an entry that refreshes `Flags`,
+  `Matrix`, `RadiusCenter`, `Radius` and `BoxIndex` from a `GroundObjectPose` delegate on every
+  probe, which is what `func_8006320C` does by dereferencing `Entry.obj` (`8006320C.c:56-58`). The
+  pose comes from `SpawnedCsacUnit.GroundObjectPose()` (the obj +0x24 flags, the +0x2C matrix with
+  the +0x50 origin, and the +0x5C centre / +0x68 radius of `func_80013AF0`). Because the flag word is
+  read live, the existing `EntityWorld.CullActive` pass is the only writer of `0x20000000`;
+  `CullActiveElevators` and the elevator registration are unchanged.
+- Wired in `CsacUnitSpawner.TrySpawn`, both with entry id 0 like the C:
+  - `gInitRailMoverEntity.c:124-126` (type 5 / 28, `flags & 0x4000`) after `RailPathMover.Initialize`.
+  - `gInitObjectFromDef.c:399-401` (`st->unk40 & 0x10`, tACT +0x40) inside the `LinkedTurretPlacement`
+    arm, with the gun model (`record.Model()`, obj +0x28) as the box table.
+- `SpawnedCsacUnit` now implements `IGroundSurface`; its `Yaw()` answers message 0xF the way
+  `gEntityBaseHandler.c:106-107` does, `gAtan2(unk78, unk80) & 0xFFF` over `DirX`/`DirZ`.
+- Tests: `GroundObjectRegistrationTests` (5 cases). Mutations: disabling either registration call
+  fails its site test; suppressing the live flag refresh fails the cull-coupling test.
+- Type 12 uses `PlacedProp` through `MapObjectRegistry.PlaceMissionObjects`. It holds a live slot;
+  message 2 supplies the pose and ground kind, and message 5 removes the entry and slot. The
+  shared ground query reads the transformed frame centre at obj+0x5C and the probe radius from
+  obj+0x6E (`gInitModelInstance` instance +0x46). The active cull can use either player in split mode.
+  `PlacedPropGroundObjectTests` checks both the loader/query and changed pixels in the retail M2C scene.
+
 ## Open
 
-- The four paths are parity work only: on the five retail missions every one of their gates is
-  closed, so no gameplay change is expected from this todo. If a future asset or a cheat path opens
-  one, the wiring has to already be there.
+- **Type 25 (`gInitMoverObject.c:195`, `flags & 4`) is not wired.** There is no mover-object loader
+  in the port (`gStepMoverObject` / `func_8002EED8` have no counterpart). Do not register invisible movers.
+- The `unk40 & 0x10` gate is wired for the only kind the port loads through `gInitObjectFromDef`
+  (type 8). Kinds 6/30/33/36 also dispatch to that function in the C, but `LinkedTurretPlacement.Create`
+  returns null for them, so they have no loader to hook.
+- The type-12 draw uses the scene-node window as a stand-in. It buckets by entity position and
+  honors `flags & 0x20`, but does not implement the retail per-view entity grid and message-3 pass.
+  The port does not implement the base damage arms for these props.
 - Types 89 and 99 records do carry `unk40 & 0x10` (e.g. CONFT type 89 id 318, `unk40 = 0x11`;
   type 99 ids 69-80, `unk40 = 0x10/0x18/0x30`), but `gGetEntityHandlerForType.c` does not dispatch
   them to `gInitObjectFromDef`, so the gate is not reached for them. Whether another handler routes
@@ -79,41 +109,3 @@ an object would fall through to the terrain height instead of standing on its bo
 - The `gRotatingPropEntityHandler` unit (type 16, 50 records) is not decompiled in the reference
   repo, so whether it registers a ground object is unknown; the `gRegisterGroundObject` caller list
   does not name it.
-
-## Status
-
-`IN_PROGRESS (batch/daily-todos-2026-12-04-12)` — one of the four `gRegisterGroundObject` sites is
-wired. Type 5, type 25 and the linked gate are open; this file tracks them.
-
-## Implementation
-
-**Type 12 (done).** `PlacedProp` (`MapObjectRegistry.cs:624`) mirrors the message-2 arm of
-`gHandlePlacedPropMsg.c:79-89`: base handler, rotation from `src+0x24`/`src+0x26` with roll 0,
-height `gGetGroundHeight + (src+0x28 << 4)`, state byte `src+0x2A`, then registration. It holds a
-live slot, which is correct: `gLoadActorChunk.c:163` has no type-12 case and falls into the
-`default` arm, so the prop is spawned as a runtime entity via `gSpawnQueuedEntityAndGetId`.
-Message 5 removes the ground entry and the live slot. It is drawn through the scene-prop pass
-(`LevelScene.cs:2609-2630`, `ISceneRenderProp`). Tests: `PlacedPropGroundObjectTests` (4).
-Verified on shipped data: M2C loads with 13 placed props.
-
-## Open
-
-- **Type 5** (`gInitRailMoverEntity.c:124-126`, `flags & 0x4000`): not wired. Neither the gate nor
-  the render/step path exists.
-- **Type 25 movers** (`gInitMoverObject.c:195`, `flags & 4`): not wired, deliberately. 11 shipped
-  records carry the bit (OV 8, M3B 3) and each would take a live slot (M4A1: 57 -> 114 of 128).
-  Needs `gStepMoverObject` (225 C lines) and a draw path first.
-- **Linked gate** `unk40 & 0x10` (`gInitObjectFromDef.c:399-401`): not wired. Exactly one shipped
-  linked record opens it (M4A1 id 163, kind 6); handler/step path not ported.
-- **Draw path deviation, unlabelled.** Type-12 props are drawn by the scene-node rule bucketed by
-  the rotated 3DBB centre `>> 17`. Retail draws them as entities: `gRunRegionObjectPass` sends
-  message 3, which calls `gSubmitModelWithUvOffset`; the base handler skips the draw when
-  `flags & 0x20` is set; the grid is built from the entity position (`gBuildSingleViewObjectGrid`,
-  `x >> 15`/`>> 17`). The 5x5 window is a stand-in. Label it as such, or honour `flags & 0x20`
-  and bucket by position.
-- **`RadiusCenter`** (`MapObjectRegistry.cs:1123`) is set to the prop position, but retail tests
-  `&matrix[12]`, i.e. obj+0x5C: the rotated bound centre for frame `v70` plus the position
-  (`gHandlePlacedPropMsg.c:87-88` writes it, `gFindGroundObjectAtPosition.c:57` reads it). The
-  elevator already uses `ReferenceVertex` for this. Related: the C `Transform` layout puts `radius`
-  at obj+0x6E, which is `ModelInstance.unk46` (3DBB short 7); the port reads short 6 `<< 4`, a
-  reading inherited from `Elevator.cs:344`.

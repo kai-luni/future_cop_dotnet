@@ -11,17 +11,16 @@ namespace FutureCop.Assets.Tests;
 /// (<c>gHandlePlacedPropMsg.c:86</c>), registered AND drawn through the scene-prop render pass.
 /// Shipped CW data opens this path - M2C 13, OV 3, M1A1 2, M3B 2, LAX1 1, M3A 1 type-12 records
 /// (22 props) - so the registration and the visibility below are live gameplay, not parity-only
-/// wiring. The type-25 mover arm (<c>gInitMoverObject.c:195</c>) and the <c>unk40 &amp; 0x10</c>
-/// linked gate (<c>gInitObjectFromDef.c:399-401</c>) stay unregistered until their step/draw
-/// paths exist (docs/todo/123 "not parity work"): the third test pins that.
+/// wiring. The type-25 mover arm (<c>gInitMoverObject.c:195</c>) stays unregistered until its
+/// step/draw path exists; the partially implemented linked gate is tested separately.
 /// </summary>
 public sealed class PlacedPropGroundObjectTests
 {
-    private static Model SingleBoxModel()
+    private static Model SingleBoxModel(short centerX = 0, short probeRadius = 0x40)
     {
-        // One 3DBB record (count 1, so the first box is not skipped): centre (0, 16, 0), half sizes
+        // One 3DBB record (count 1, so the first box is not skipped): centre (centerX, 16, 0), half sizes
         // (1, 4, 1) in 16-unit cells -> a 32-unit square top at (16 + 4) << 4 = 320 local units;
-        // short 6 is the coarse radius (table +0x14), 0x40 << 4 = 1024 world units.
+        // Short 7 (obj+0x6E) supplies the probe radius; deliberately leave short 6 at zero.
         using var bytes = new MemoryStream();
         using var writer = new BinaryWriter(bytes);
         writer.Write(ChunkReader.TagValue("Cobj"));
@@ -34,7 +33,7 @@ public sealed class PlacedPropGroundObjectTests
         writer.Write(16 + 16);
         writer.Write(1);
         writer.Write(-1);
-        foreach (short value in new short[] { 0, 16, 0, 1, 4, 1, 0x40, 0 })
+        foreach (short value in new short[] { centerX, 16, 0, 1, 4, 1, 0, probeRadius })
             writer.Write(value);
         string path = Path.GetTempFileName();
         try
@@ -75,7 +74,7 @@ public sealed class PlacedPropGroundObjectTests
         var source = new byte[0x2C];
         source[0x2A] = 0x5A;
         var record = Record(PlacedProp.EntityType, 0x100000, 0x200000, 0x38298, source);
-        var registry = RegistryWithModel(SingleBoxModel(), groundHeight: 0);
+        var registry = RegistryWithModel(SingleBoxModel(centerX: 32, probeRadius: 1));
 
         Assert.Equal(1, registry.PlaceMissionObjects(new[] { record }));
         // gLoadActorChunk.c:105-146 default path -> gSpawnQueuedEntity.c:50-62: the prop is a
@@ -84,9 +83,11 @@ public sealed class PlacedPropGroundObjectTests
 
         // func_8006320C:56 gates on 0x20000000, which only the active-set cull writes: a miss
         // before the cull, a hit after it - with no test-side write to the flags in between.
-        Assert.Null(Probe(registry, record.X, record.Z));
+        int centerX = record.X + (32 << 4);
+        Assert.Null(Probe(registry, centerX, record.Z));
         registry.CullActiveElevators(record.X, record.Z);
-        var hit = Probe(registry, record.X, record.Z);
+        // The small radius makes using the origin instead of the frame centre fail this probe.
+        var hit = Probe(registry, centerX, record.Z);
         Assert.NotNull(hit);
         Assert.Equal((byte)0x5A, hit!.Value.Id);
         Assert.Equal(256, hit!.Value.Height); // (320 + 0x80) & -0x100, func_8006320C.c:81
@@ -125,6 +126,12 @@ public sealed class PlacedPropGroundObjectTests
         scene.Render(new LevelCamera(0.0, 20.0, 0x1200));
         int visibleWithProp = scene.VisibleSceneProps;
         Assert.True(visibleWithProp > 0, "no scene prop entered the 5x5 cell window at the prop's cell");
+        var withProp = (byte[])scene.Rgb.Clone();
+        prop.ObjectFlags |= 0x20;
+        scene.Render(new LevelCamera(0.0, 20.0, 0x1200));
+        Assert.Equal(visibleWithProp - 1, scene.VisibleSceneProps);
+        Assert.False(withProp.AsSpan().SequenceEqual(scene.Rgb), "the retail prop did not change any pixels");
+        prop.ObjectFlags &= ~0x20u;
         Assert.Equal(0, prop.OnMessage(5, 0, 0));
         Assert.Equal(12, scene.ObjectRegistry.PlacedProps.Count);
         Assert.DoesNotContain(prop, scene.ObjectRegistry.PlacedProps);
@@ -135,7 +142,8 @@ public sealed class PlacedPropGroundObjectTests
         // still draws other scene props - so the zero delta is the cell-window cull, not an empty
         // mask. Re-placing goes through the same loader entry (the record is the shipped one).
         Assert.Equal(1, scene.ObjectRegistry.PlaceMissionObjects(new[] { prop.Record }));
-        var current = Assert.Single(scene.ObjectRegistry.PlacedProps);
+        Assert.Equal(13, scene.ObjectRegistry.PlacedProps.Count);
+        var current = Assert.Single(scene.ObjectRegistry.PlacedProps, item => item.Id == prop.Id);
         int farX = (prop.Row + 4) << 17, farZ = prop.Column << 17;
         scene.AttachWalker(new MechBody { X = farX, Y = ground, Z = farZ, Form = 0 });
         scene.Render(new LevelCamera(0.0, 20.0, 0x1200));
@@ -194,5 +202,9 @@ public sealed class PlacedPropGroundObjectTests
         // Out of range the same pass clears the bit again and the entry goes back to a miss.
         registry.CullActiveElevators(record.X + EntityWorld.ActiveRange * 4, record.Z);
         Assert.Null(Probe(registry, record.X, record.Z));
+
+        // Same far P1, but now P2 is within the placed object's active range.
+        registry.CullActiveElevators(record.X + EntityWorld.ActiveRange * 4, record.Z, (record.X, record.Z));
+        Assert.NotNull(Probe(registry, record.X, record.Z));
     }
 }

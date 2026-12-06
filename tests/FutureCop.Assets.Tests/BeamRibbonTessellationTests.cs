@@ -129,4 +129,177 @@ public sealed class BeamRibbonTessellationTests
         Assert.Equal((end.X, end.Y, end.Z), rings[n]);
         Assert.NotEqual(straight, rings);
     }
+
+    /// <summary>
+    /// The submission stage, through live fire: CONFT weapon id 0x03 (type 0x0B, s1 column 0x32)
+    /// is fired with LevelWeapons.TryFireSlot, stepped with AdvanceBeams and rendered with
+    /// LevelScene.Render into an IPrimitiveSink. The flat triangles of the beam quads
+    /// (LevelScene.QueueRibbon, AddBeamQuad) are isolated by rendering the same view without the
+    /// beam primitives. Each quad's two end midpoints (the centre line between the widened
+    /// corners) must form one chain whose 16 nodes are the projected func_80070E48 rings the
+    /// weapons stage produced, and the interior nodes must leave the straight line between the
+    /// projected muzzle and far end. A submission that emits the straight Start-to-End quads
+    /// fails both: its nodes lie on that line (within the pixel rounding) and are not the rings.
+    /// </summary>
+    [ConftFact]
+    public void LiveFire0x0BSubmitsTheTessellatedRingsNotTheStraightQuads()
+    {
+        string mis = LevelSceneRetirementTests.FindMission()!;
+        var scene = new LevelScene(mis);
+        scene.EnableMechMovement();
+        scene.EnableFiring();
+        var parts = PlayerAssembly.Build(scene.Actor, new MisFile(mis).Models, mainFrame: 0);
+        var weapons = scene.Weapons!;
+        weapons.Equip(new byte[] { 0x03, 0x03, 0x03 });
+        weapons.Slots.Ammo[0] = 3;
+        var body = scene.Walker!;
+        // Horizontal shot: the muzzle-to-end segment stays clear of the floor, so the whole
+        // strip (not a clipped remainder) is submitted.
+        body.AxisX = 0x10000;
+        body.AxisY = 0;
+        body.AxisZ = 0;
+        weapons.Slots.Timers[0] = 0;
+        Assert.Equal(1, weapons.TryFireSlot(body, parts, 0));
+        weapons.AdvanceBeams();
+        Assert.False(Assert.Single(weapons.Beams).ClippedToGround);
+        var ribbon = Assert.IsType<RibbonBeam>(Assert.Single(weapons.BeamPrimitives));
+        int segments = ribbon.Params.Segments;
+        Assert.Equal(0xF, segments);
+
+        var sink = new FlatTriangleSink();
+        scene.Sink = sink;
+        List<(int X, int Y)>? bestChain = null;
+        int bestYaw = -1;
+        double bestDeviation = 0;
+        for (int yaw = 0; yaw < 360; yaw += 15)
+        {
+            var chain = SubmittedCentreLine(scene, weapons, sink, yaw, segments);
+            if (chain is null) continue;
+            double deviation = MaxOffLine(chain);
+            if (bestChain is null || deviation > bestDeviation)
+            {
+                bestChain = chain;
+                bestYaw = yaw;
+                bestDeviation = deviation;
+            }
+        }
+        Assert.NotNull(bestChain);
+        Assert.True(bestDeviation > 1.5,
+            $"every submitted quad end lies on the straight muzzle-to-end line (max {bestDeviation:0.00} px " +
+            $"over {segments} segments at yaw {bestYaw}): the straight Start-to-End quads, not the rings");
+
+        // The chain nodes are the projected ring positions, in strip order (the view of the
+        // chosen yaw is rendered again so LastView is the one the chain was submitted for).
+        scene.Render(new LevelCamera(bestYaw, 20.0, 0x1200));
+        for (int i = 0; i <= segments; i++)
+        {
+            var expected = ProjectRing(scene, ribbon.Rings[i]);
+            Assert.True(expected is { } e && e == bestChain![i],
+                $"chain node {i} {bestChain![i]} is not the projected ring {expected} (yaw {bestYaw})");
+        }
+    }
+
+    /// <summary>
+    /// Renders yaw <paramref name="yaw"/> with the live beam primitives, then the same view with
+    /// them cleared, and returns the centre line of the beam quads: the ordered nodes from the
+    /// first quad's start end to the last quad's far end. Null when the view clipped a segment.
+    /// </summary>
+    private static List<(int X, int Y)>? SubmittedCentreLine(LevelScene scene, LevelWeapons weapons,
+        FlatTriangleSink sink, int yaw, int segments)
+    {
+        var primitives = weapons.BeamPrimitives.ToList();
+        sink.Triangles.Clear();
+        scene.Render(new LevelCamera(yaw, 20.0, 0x1200));
+        if (scene.BeamQuadPrimitives != segments) return null;
+        var withBeam = sink.Triangles.ToList();
+
+        weapons.BeamPrimitives.Clear();
+        sink.Triangles.Clear();
+        scene.Render(new LevelCamera(yaw, 20.0, 0x1200));
+        Assert.Equal(0, scene.BeamQuadPrimitives);
+        var withoutBeam = sink.Triangles.ToList();
+        weapons.BeamPrimitives.AddRange(primitives);
+
+        // FlatFace emits (v0, v1, v3) then (v1, v3, v2) per quad (AddBeamQuad's Work order), so
+        // the beam's flat triangles are the ones the beam-free render does not contain.
+        var beam = new List<((int X, int Y) A, (int X, int Y) B, (int X, int Y) C)>();
+        int other = 0;
+        foreach (var tri in withBeam)
+        {
+            if (other < withoutBeam.Count && tri == withoutBeam[other]) other++;
+            else beam.Add(tri);
+        }
+        Assert.Equal(withoutBeam.Count, other);
+        Assert.Equal(2 * segments, beam.Count);
+
+        // Quad i: triangle (a, b, c) and (b, d, c) with a/b the widened corners of ring i and
+        // c/d those of ring i + 1; the midpoint of each pair is the ring's screen position.
+        var quads = new List<((int X, int Y) From, (int X, int Y) To)>();
+        for (int i = 0; i < beam.Count; i += 2)
+        {
+            var (a, b, c) = beam[i];
+            var d = beam[i + 1].B;
+            Assert.Equal((beam[i + 1].A, beam[i + 1].C), (b, c));
+            quads.Add((Midpoint(a, b), Midpoint(c, d)));
+        }
+
+        // Order the quads into the strip chain from the node no quad ends at.
+        var start = Assert.Single(quads, q => !quads.Any(o => o.To == q.From));
+        var chain = new List<(int X, int Y)> { start.From, start.To };
+        while (chain.Count < segments + 1)
+        {
+            var next = quads.Single(q => q.From == chain[^1]);
+            chain.Add(next.To);
+        }
+        return chain;
+    }
+
+    private static (int X, int Y) Midpoint((int X, int Y) p, (int X, int Y) q) => ((p.X + q.X) / 2, (p.Y + q.Y) / 2);
+
+    /// <summary>Largest perpendicular distance of the interior chain nodes from the node 0 to node n line, in pixels.</summary>
+    private static double MaxOffLine(List<(int X, int Y)> chain)
+    {
+        var (ax, ay) = chain[0];
+        var (bx, by) = chain[^1];
+        double dx = bx - ax, dy = by - ay;
+        double len = Math.Sqrt(dx * dx + dy * dy);
+        Assert.True(len > 0, "the beam's ends project to the same pixel");
+        double best = 0;
+        for (int i = 1; i < chain.Count - 1; i++)
+            best = Math.Max(best, Math.Abs((chain[i].X - ax) * dy - (chain[i].Y - ay) * dx) / len);
+        return best;
+    }
+
+    /// <summary>
+    /// LevelScene.ProjectWorldVertex for one world position, with the view of the last render:
+    /// the mech-local model units composed with the view, projected through the GTE at the
+    /// screen centre (160, 120) with the scene's focal length.
+    /// </summary>
+    private static (int X, int Y)? ProjectRing(LevelScene scene, (int X, int Y, int Z) ring)
+    {
+        int[] identity = { 0x10000, 0, 0, 0, 0x10000, 0, 0, 0, 0x10000 };
+        int lx = (ring.X - scene.MechWorld.X) >> 4, ly = (ring.Y - scene.MechWorld.Y) >> 4,
+            lz = (ring.Z - scene.MechWorld.Z) >> 4;
+        var local = new Gte.Mat(identity, lx << 4, ly << 4, lz << 4);
+        var point = ModelRender.Project(Gte.Load(ScriptRender.Compose(local, scene.LastView!.Value)),
+            new[] { new Vertex(0, 0, 0) }, LevelScene.Focal, 160 << 16, 120 << 16, 1);
+        if (point.Length == 0 || (point[0].Clip & 1) != 0) return null;
+        return ((short)(point[0].Xy & 0xFFFF), (short)(point[0].Xy >> 16));
+    }
+
+    private sealed class FlatTriangleSink : IPrimitiveSink
+    {
+        public List<((int X, int Y) A, (int X, int Y) B, (int X, int Y) C)> Triangles { get; } = new();
+
+        public void TexturedTriangle(
+            int x0, int y0, int u0, int v0, byte r0, byte g0, byte b0,
+            int x1, int y1, int u1, int v1, byte r1, byte g1, byte b1,
+            int x2, int y2, int u2, int v2, byte r2, byte g2, byte b2,
+            ushort tpage, ushort clut, bool semi)
+        {
+        }
+
+        public void FlatTriangle(int x0, int y0, int x1, int y1, int x2, int y2,
+            byte red, byte green, byte blue) => Triangles.Add(((x0, y0), (x1, y1), (x2, y2)));
+    }
 }

@@ -328,4 +328,37 @@ public static class EntityCommandDispatch
         }
         return delivered;
     }
+
+    /// <summary>
+    /// The +0x17 group byte of a live entity. Only spawned Csac units carry one in the port (the
+    /// tACT record's +0x1D byte, gInitEntityBase.c:120); the others report -1 so no script group
+    /// matches them.
+    /// </summary>
+    public static int GroupOf(LiveEntity entity) => entity switch
+    {
+        SpawnedCsacUnit unit => unit.SourceSlot.Record.U8(0x1D),
+        _ => -1,
+    };
+
+    /// <summary>
+    /// Port of <c>gSendCommandByGroup</c> (<c>func_8004DD68</c>, <c>gSendCommandByGroup.c:42-46</c>):
+    /// <paramref name="send"/> is <c>gSendEntityCommand(entity, kind, value, 1)</c> at each match.
+    /// </summary>
+    /// <param name="units">The entity list D_8009FA40 (<see cref="EntityWorld.Units"/>).</param>
+    /// <param name="group">Group value matched against +0x17.</param>
+    /// <returns>Number of matched entities.</returns>
+    public static int SendCommandByGroup(IReadOnlyList<LiveEntity> units, int group, int kind, int value,
+        Func<LiveEntity, int, int, bool> send)
+    {
+        ArgumentNullException.ThrowIfNull(units);
+        ArgumentNullException.ThrowIfNull(send);
+        int delivered = 0;
+        foreach (var entity in units)
+        {
+            if (entity.RuntimeId == 0 || GroupOf(entity) != group) continue;    // gSendCommandByGroup.c:43-44
+            send(entity, kind, value);
+            delivered++;
+        }
+        return delivered;
+    }
 }

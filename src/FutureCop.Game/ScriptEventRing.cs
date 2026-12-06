@@ -73,12 +73,22 @@ public sealed class ScriptEventRing
     public int StreamDeadline { get; set; }
 
     /// <summary>
-    /// Portrait/voice stop <c>gStopPortraitStreamAndVoice</c> (<c>func_80029DD8</c>), called by
-    /// <see cref="Queue"/> before the insert when <c>Flags &amp; 0x70</c> has no <c>0x40</c> bit, and
-    /// by <see cref="QueueEntityStreamRequest"/> before the entity hook whenever a priority request
-    /// preempts a non-empty ring (<c>gQueueEntityStreamRequest.c:79</c>, no flag check).
+    /// Register guard byte <c>D_8009F69C</c> (<c>gRegisterGuard</c>): latched to 1 by
+    /// <see cref="StopPortraitStreamAndVoice"/> (<c>gStopPortraitStreamAndVoice.c:40</c>) and cleared
+    /// when the consumer starts the next request (<c>gServiceStreamRequestQueue.c:121</c>, the scene
+    /// frame close) or by module stream init (<c>gInitModuleStream.c:144</c>). While it is nonzero the
+    /// stop is a no-op, so one preemption releases the voice once until the next stream start.
     /// </summary>
-    public Action? StopPortraitStreamAndVoice { get; set; }
+    public byte RegisterGuard { get; set; }
+
+    /// <summary>
+    /// Tracked voice release <c>gStopTrackedSoundVoice</c> (<c>func_80023E84</c>): the inner call of
+    /// <see cref="StopPortraitStreamAndVoice"/> (<c>gStopPortraitStreamAndVoice.c:41</c>), which
+    /// releases the tracked voice handle <c>D_800A0A80</c> and clears bit <c>0x10</c> of
+    /// <see cref="Flags"/> (<c>gMarkPortraitVoiceStopped</c>). Unbound while the host has no tracked
+    /// voice; the state transition around it does not depend on this hook.
+    /// </summary>
+    public Action? ReleaseTrackedVoice { get; set; }
 
     /// <summary>
     /// Entity state hook <c>gSetType34StreamState</c> (<c>func_80041DC4</c>), called by
@@ -123,10 +133,11 @@ public sealed class ScriptEventRing
     /// Test seam standing in for the C harnesses writing the <c>D_800A0BC0</c> global directly
     /// (<c>leaf_ui_r4_harness.c:383-386</c>); production code never calls it.
     /// </summary>
-    internal void SeedSlot(int index, short value, byte state)
+    internal void SeedSlot(int index, short value, byte state, object? entity = null)
     {
         _values[index] = value;
         _states[index] = state;
+        _entities[index] = entity;
     }
 
     /// <summary>
@@ -154,9 +165,9 @@ public sealed class ScriptEventRing
     /// <c>gQueueScriptEvent</c> (<c>func_80029974</c>, <c>gQueueScriptEvent.c:58</c>): same two
     /// guards as <see cref="Append"/>, then either a direct <see cref="Append"/> when the ring is
     /// empty (<c>Count &lt;= 0</c>) and <c>Flags &amp; 0x70 == 0</c>, or the latch path when
-    /// <c>Flags &amp; 0x40</c> is set (<see cref="Latch"/> = 1), otherwise a stop call before the
-    /// insert. The insert writes slot <c>Head - 1</c> (wrapping to 7), moves the head and caps the
-    /// count at 8.
+    /// <c>Flags &amp; 0x40</c> is set (<see cref="Latch"/> = 1), otherwise the guarded stop
+    /// <see cref="StopPortraitStreamAndVoice"/> before the insert. The insert writes slot
+    /// <c>Head - 1</c> (wrapping to 7), moves the head and caps the count at 8.
     /// </summary>
     public void Queue(int value)
     {
@@ -172,7 +183,7 @@ public sealed class ScriptEventRing
         if ((Flags & 0x40) != 0)
             Latch = 1;
         else
-            StopPortraitStreamAndVoice?.Invoke();
+            StopPortraitStreamAndVoice();
 
         int index = Head - 1;
         if (index < 0)
@@ -221,7 +232,7 @@ public sealed class ScriptEventRing
         }
         else
         {
-            StopPortraitStreamAndVoice?.Invoke(); // :79
+            StopPortraitStreamAndVoice(); // :79
             SetType34StreamState?.Invoke(entity, value); // :80
 
             int index = Head - 1; // :82
@@ -237,5 +248,26 @@ public sealed class ScriptEventRing
         }
 
         return 1; // :97
+    }
+
+    /// <summary>
+    /// <c>gStopPortraitStreamAndVoice</c> (<c>func_80029DD8</c>, <c>gStopPortraitStreamAndVoice.c:35-46</c>):
+    /// runs only while <see cref="RegisterGuard"/> is 0. It latches the guard, releases the tracked
+    /// voice through <see cref="ReleaseTrackedVoice"/>, clears <see cref="StreamDeadline"/> and
+    /// <see cref="Latch"/>, and only then rewrites <see cref="Flags"/> as <c>(old &amp; 0xDF) | 0x08</c>
+    /// with the value read after the release call (clears <c>0x20</c>, sets <c>0x08</c>). A set guard
+    /// skips the whole body. Retail callers besides <see cref="Queue"/>: <c>func_80025B7C</c>,
+    /// <c>func_80029A60</c>, <c>func_80029EB8</c> and <c>func_8002A26C</c>.
+    /// </summary>
+    public void StopPortraitStreamAndVoice()
+    {
+        if (RegisterGuard != 0)
+            return;
+        RegisterGuard = 1;
+        ReleaseTrackedVoice?.Invoke();
+        byte flag = Flags;
+        StreamDeadline = 0;
+        Latch = 0;
+        Flags = (byte)((flag & 0xDF) | 0x8);
     }
 }

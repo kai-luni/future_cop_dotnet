@@ -356,9 +356,9 @@ public interface ISceneRenderProp
     int Y { get; }
     /// <summary>World z (obj +0x58).</summary>
     int Z { get; }
-    /// <summary>Scene bucket row of the rotated 3DBB bound centre (x &gt;&gt; 17).</summary>
+    /// <summary>Row of the render bucket (x &gt;&gt; 17).</summary>
     int Row { get; }
-    /// <summary>Scene bucket column of the rotated 3DBB bound centre (z &gt;&gt; 17).</summary>
+    /// <summary>Column of the render bucket (z &gt;&gt; 17).</summary>
     int Column { get; }
     /// <summary>Fills the 3x3 rotation basis (row-major, 1.0 = 0x10000).</summary>
     void Basis(int[] basis);
@@ -504,22 +504,12 @@ public sealed class SceneProp : ISceneRenderProp
     public int Column { get; }
 
     /// <summary>
-    /// Bucket of <c>gSpawnSceneNode.c:360-431</c> through <see cref="Bucketize"/>; the centred
-    /// bucket differs from the raw origin bucket for 14 of HK's 151 records, 4 of JOKE's and 4 of
-    /// SLIM's 75, and none of CONFT's 89 (OVMP has no type-0x60 records).
-    /// </summary>
-    private (int Row, int Column) Bucket()
-    {
-        var basis = new int[9];
-        Basis(basis);
-        return Bucketize(X, Z, basis, _frameBounds);
-    }
-
-    /// <summary>
-    /// Bucket of <c>gSpawnSceneNode.c:360-431</c>, shared with <see cref="PlacedProp"/>: the first
-    /// 3DBB bound centre (<c>model + 0x34 + 8</c>, <see cref="Model.FrameBounds"/>[0][0..2]) rotated
-    /// by <paramref name="basis"/> and added to the origin, bucketed <c>&gt;&gt; 17</c>. A model
-    /// without a 3DBB record falls back to the raw origin.
+    /// Bucket of <c>gSpawnSceneNode.c:360-431</c>. Retail transforms the bound centre of the first
+    /// 3DBB record - the three s16 words at <c>model + 0x34 + 8</c>, i.e.
+    /// <see cref="Model.FrameBounds"/>[0][0..2], <c>&lt;&lt; 4</c> to world units - with the node
+    /// matrix, adds the node origin and buckets <c>&gt;&gt; 17</c>; the raw origin instead drifts by
+    /// a cell near a bucket edge. A model without a 3DBB record falls back to the origin; retail
+    /// dereferences the model there, and every placed node has one.
     /// </summary>
     /// <remarks>
     /// <c>gSpawnSceneNode.c:366-371</c> does not multiply the bound centre by the node matrix
@@ -531,18 +521,21 @@ public sealed class SceneProp : ISceneRenderProp
     /// i.e. <c>basis[0]</c>, <c>basis[3]</c>, <c>basis[6]</c> and <c>basis[2]</c>, <c>basis[5]</c>,
     /// <c>basis[8]</c>) give the x and z offset. The load truncates the matrix to 1.3.12
     /// (<c>w &gt;&gt; 4</c>, s16), so the offset is <c>(R * centre &gt;&gt; 12) &lt;&lt; 4</c> world
-    /// units.
+    /// units; the centred bucket differs from the raw origin bucket for 14 of HK's 151 records,
+    /// 4 of JOKE's and 4 of SLIM's 75, and none of CONFT's 89 (OVMP has no type-0x60 records).
     /// </remarks>
-    internal static (int Row, int Column) Bucketize(int x, int z, int[] basis, IReadOnlyList<short[]>? frameBounds)
+    private (int Row, int Column) Bucket()
     {
-        if (frameBounds is not { Count: > 0 } frames || frames[0].Length < 3)
-            return (x >> 17, z >> 17);
+        if (_frameBounds is not { Count: > 0 } frames || frames[0].Length < 3)
+            return (X >> 17, Z >> 17);
         var bounds = frames[0];
+        var basis = new int[9];
+        Basis(basis);
         // gGteLoadRotation + gGteTransformWords on the first 3DBB centre (model +0x34 + 8): mvmva
         // over V0, IR1..IR3 out, << 4 to world units (the store negates IR2, which only affects y).
         var rotation = Gte.Load(new Gte.Mat(basis, 0, 0, 0));
         var (offsetX, _, offsetZ, _) = Gte.Mvmva(rotation, bounds[0], bounds[1], bounds[2]);
-        return ((x + (offsetX << 4)) >> 17, (z + (offsetZ << 4)) >> 17);
+        return ((X + (offsetX << 4)) >> 17, (Z + (offsetZ << 4)) >> 17);
     }
 
     /// <summary>
@@ -585,29 +578,6 @@ public sealed class SceneProp : ISceneRenderProp
 }
 
 /// <summary>
-/// A registered non-elevator ground object: its world position feeds the active-set cull and its
-/// <see cref="ObjectFlags"/> (+0x24) is the live flag word the ground query tests against
-/// <c>0x20000000</c> (<c>func_8006320C:56</c> dereferences the stored object).
-/// </summary>
-internal interface IGroundObjectOwner : IGroundSurface
-{
-    /// <summary>Object flags at +0x24; the cull sets / clears bit <c>0x20000000</c>.</summary>
-    uint ObjectFlags { get; set; }
-    /// <summary>World height (obj +0x54).</summary>
-    int Y { get; }
-    /// <summary>The 3DBB model of the object (obj +0x28 Cobj), the probe's box source.</summary>
-    Model? Model { get; }
-    /// <summary>obj +0xA0 state byte (src-&gt;x2A), the id the ground registration is keyed with.</summary>
-    byte GroundKind { get; }
-    /// <summary>
-    /// Fills <paramref name="matrix"/> with the object's 12 transform words (<c>obj +0x2C</c>:
-    /// row-major 3x3 at 0..8, world translation at 9..11), the <c>t-&gt;matrix</c> the ground query
-    /// transforms through (<c>func_8006320C:59-61,77</c>).
-    /// </summary>
-    void FillMatrix(int[] matrix);
-}
-
-/// <summary>
 /// Port of the type-12 placed prop of <c>gHandlePlacedPropMsg</c> (<c>func_80041C6C</c>).
 /// <c>gLoadActorChunk</c> does not recognize type 12 (<c>gLoadActorChunk.c:105-146</c>): the
 /// default path spawns it as a runtime entity through <c>gSpawnQueuedEntityAndGetId</c>
@@ -625,16 +595,17 @@ internal interface IGroundObjectOwner : IGroundSurface
 /// base handler skips the draw when <c>flags &amp; 0x20</c> is set, and the grid comes from the
 /// entity position (<c>gBuildSingleViewObjectGrid</c>, <c>x &gt;&gt; 15</c>/<c>&gt;&gt; 17</c>). The port
 /// instead feeds the prop to the scene-node cell-window pass (<see cref="ISceneRenderProp"/>),
-/// bucketed by the rotated 3DBB bound centre <c>&gt;&gt; 17</c>. Consequence: <c>flags &amp; 0x20</c> is
-/// not honoured and the bucket can differ from the entity-position bucket.
+/// using the entity position <c>&gt;&gt; 17</c> and honoring <c>flags &amp; 0x20</c>.
 /// </para>
 /// </summary>
-public sealed class PlacedProp : IRegisteredMapObject, IGroundObjectOwner, ISceneRenderProp
+public sealed class PlacedProp : IRegisteredMapObject, IGroundSurface, ISceneRenderProp
 {
     /// <summary>Retail dispatch type byte of the placed prop (gGetEntityHandlerForType.c:64-69).</summary>
     public const int EntityType = 12;
 
     private readonly int[] _basis = new int[9];
+    private readonly Vec3 _probeCenter;
+    private readonly short _probeRadius;
 
     internal PlacedProp(EntityRecord record, int groundHeight, Model? model, int runtimeId)
     {
@@ -656,8 +627,19 @@ public sealed class PlacedProp : IRegisteredMapObject, IGroundObjectOwner, IScen
         // bit 0x80 selects the 0x01000000 form.
         ObjectFlags = record.Flags & 0xFFBFFFFFu;
         if ((ObjectFlags & 0x80) != 0) ObjectFlags |= 0x01000000u;
-        (Row, Column) = SceneProp.Bucketize(X, Z, _basis, model?.FrameBounds);
+        (Row, Column) = (X >> 17, Z >> 17);
+        // Message 2 transforms the frame-zero vertex into obj+0x5C. The ground query
+        // reads obj+0x6E (instance +0x46, gInitModelInstance's unk06), not the radius at +0x68.
+        if (model?.FrameBounds is { Count: > 0 } frames && frames[0] is { Length: >= 8 } bounds)
+        {
+            var (cx, cy, cz) = Gte.TransformWorld(Gte.Load(new Gte.Mat(_basis, X, Y, Z)),
+                bounds[0], bounds[1], bounds[2]);
+            _probeCenter = new Vec3(cx, cy, cz);
+            _probeRadius = bounds[7];
+        }
     }
+
+    internal GroundObjectPose GroundPose() => new(ObjectFlags, _basis, X, Y, Z, _probeCenter, _probeRadius);
 
     /// <summary>The original mission record (the tACT spawn request).</summary>
     public EntityRecord Record { get; }
@@ -674,9 +656,9 @@ public sealed class PlacedProp : IRegisteredMapObject, IGroundObjectOwner, IScen
     public int Y { get; }
     /// <summary>World z (record +0x10, obj +0x58).</summary>
     public int Z { get; }
-    /// <summary>Scene bucket row of the rotated 3DBB bound centre (<see cref="SceneProp.Bucketize"/>).</summary>
+    /// <summary>Render bucket row from the entity position.</summary>
     public int Row { get; }
-    /// <summary>Scene bucket column of the rotated 3DBB bound centre (<see cref="SceneProp.Bucketize"/>).</summary>
+    /// <summary>Render bucket column from the entity position.</summary>
     public int Column { get; }
     /// <summary>obj +0xA0: src-&gt;x2A, the value the ground registration is keyed with.</summary>
     public byte GroundKind { get; }
@@ -827,7 +809,7 @@ public sealed class MapObjectRegistry
     private readonly List<Elevator> _groundElevators = new(24);
     private readonly List<GroundObjectEntry> _groundObjects = new(24);
     /// <summary>Registered non-elevator ground objects whose 0x20000000 bit the cull below owns.</summary>
-    private readonly List<IGroundObjectOwner> _groundCulled = new(24);
+    private readonly List<PlacedProp> _groundCulled = new(24);
 
     /// <summary>Placed type-10 elevators registered in the ground-object table (max 24, 8006314C.c:36-47).</summary>
     public IReadOnlyList<Elevator> Elevators => _groundElevators;
@@ -892,7 +874,6 @@ public sealed class MapObjectRegistry
     {
         int placed = 0;
         if (!LiveObjects.IsAllocated) return placed;
-        _placedProps.Clear();
         foreach (var record in records)
         {
             if (LiveObjects.Count >= LiveObjectRegistry.Capacity) break;
@@ -1029,30 +1010,34 @@ public sealed class MapObjectRegistry
 
     /// <summary>
     /// Applies the active-cull bit (<c>0x20000000</c>) of <c>gCullActiveEntitiesSolo</c>
-    /// (<c>8004DF28.c:142-143,182-188</c>) to placed elevators and registered placed props so
-    /// <see cref="ProbeGroundObjects"/> (<c>8006320C.c:55</c>) sees active objects (including
-    /// <c>AlwaysActiveFlag</c> bit 8) in range. Spawned units keep their own cull in
-    /// <see cref="EntityWorld"/> and are not in these lists.
+    /// (<c>8004DF28.c:142-143,182-188</c>) to placed elevators and props so
+    /// <see cref="ProbeGroundObjects"/> (<c>8006320C.c:55</c>) sees active ground objects.
+    /// <paramref name="splitPlayer"/> applies the two-player rule of <c>gCullActiveEntitiesSplit</c>
+    /// (<c>func_8004E248</c>) the way <see cref="EntityWorld.CullActive"/> does.
     /// </summary>
-    public void CullActiveElevators(int x, int z)
+    public void CullActiveElevators(int x, int z, (int X, int Z)? splitPlayer = null)
     {
         foreach (var lift in _groundElevators)
         {
-            int adx = Math.Abs(lift.X - x), adz = Math.Abs(lift.Z - z);
-            int dist = adx + adz - Math.Min(adx, adz) / 2;
-            if ((lift.ObjectFlags & LiveEntity.AlwaysActiveFlag) != 0 || dist < EntityWorld.ActiveRange)
-                lift.ObjectFlags = (lift.ObjectFlags | 0x20000000u) & 0xFDFFFFFFu;
-            else
-                lift.ObjectFlags &= 0xDFFFFFFFu;
+            lift.ObjectFlags = CullGroundFlags(lift.X, lift.Z, lift.ObjectFlags);
         }
         foreach (var owner in _groundCulled)
         {
-            int adx = Math.Abs(owner.X - x), adz = Math.Abs(owner.Z - z);
+            owner.ObjectFlags = CullGroundFlags(owner.X, owner.Z, owner.ObjectFlags);
+        }
+
+        uint CullGroundFlags(int objX, int objZ, uint flags)
+        {
+            int adx = Math.Abs(objX - x), adz = Math.Abs(objZ - z);
             int dist = adx + adz - Math.Min(adx, adz) / 2;
-            if ((owner.ObjectFlags & LiveEntity.AlwaysActiveFlag) != 0 || dist < EntityWorld.ActiveRange)
-                owner.ObjectFlags = (owner.ObjectFlags | 0x20000000u) & 0xFDFFFFFFu;
-            else
-                owner.ObjectFlags &= 0xDFFFFFFFu;
+            if (splitPlayer is { } second && dist > 0x21FFF)
+            {
+                int adx2 = Math.Abs(objX - second.X), adz2 = Math.Abs(objZ - second.Z);
+                dist = Math.Min(dist, adx2 + adz2 - Math.Min(adx2, adz2) / 2);
+            }
+            return (flags & LiveEntity.AlwaysActiveFlag) != 0 || dist < EntityWorld.ActiveRange
+                ? (flags | 0x20000000u) & 0xFDFFFFFFu
+                : flags & 0xDFFFFFFFu;
         }
     }
 
@@ -1091,7 +1076,8 @@ public sealed class MapObjectRegistry
                 // message 2. The entry reads the owner's flags live (func_8006320C:56), so the
                 // active-set cull is seen without a stale copy. A full 24-slot table
                 // (func_8006314C:36-47) leaves the prop live but unprobeable, as in retail.
-                if (RegisterOwnedGroundObject(prop)) _groundCulled.Add(prop);
+                if (RegisterGroundObject(GroundObjectEntry.ForEntity(prop, prop.Model, prop.GroundKind, prop.GroundPose)))
+                    _groundCulled.Add(prop);
                 _placedProps.Add(prop);
                 return prop;
             case MountedTurretCarrier.EntityType:
@@ -1117,32 +1103,6 @@ public sealed class MapObjectRegistry
         if (!LiveObjects.Unregister(lift)) LiveObjects.Unregister(lift.Id);
     }
 
-    /// <summary>
-    /// Registers a non-elevator ground object (<c>gRegisterGroundObject</c> at
-    /// <c>gHandlePlacedPropMsg.c:86</c>): the entry reads the owner's flags live
-    /// (<c>func_8006320C:56</c>) and refreshes its transform from the owner on every probe, so
-    /// neither the matrix nor the coarse radius can go stale. Returns false when the 24-slot
-    /// table is full (<c>func_8006314C:36-47</c> answers 0 there and the caller ignores it).
-    /// </summary>
-    private bool RegisterOwnedGroundObject(IGroundObjectOwner owner)
-    {
-        var entry = GroundObjectEntry.ForRegisteredObject(owner, owner.Model, owner.GroundKind,
-            () => owner.ObjectFlags);
-        entry.RefreshTransform = () =>
-        {
-            owner.FillMatrix(entry.Matrix);
-            // Known deviation, tracked in todo 123: retail tests the query against &matrix[12], i.e.
-            // the rotated bound centre for frame v70 plus the position (gHandlePlacedPropMsg.c:87-88
-            // writes it, gFindGroundObjectAtPosition.c:57 reads it), not the bare translation used
-            // here. The radius source is inherited from Elevator.cs:344 (3DBB short 6 << 4) whereas
-            // the C Transform layout puts radius at obj+0x6E, ModelInstance.unk46 (short 7).
-            entry.RadiusCenter = new Vec3(entry.Matrix[9], entry.Matrix[10], entry.Matrix[11]);
-            if (owner.Model?.FrameBounds is { Count: > 0 } boxes)
-                entry.Radius = (short)(unchecked((short)boxes[0][6]) << 4);
-        };
-        entry.RefreshTransform();
-        return RegisterGroundObject(entry);
-    }
 
     private void RemovePlacedProp(PlacedProp prop)
     {
@@ -1184,6 +1144,9 @@ public sealed class MapObjectRegistry
         _deferredSpawnRequests.Clear();
         _groundElevators.Clear();
         _groundObjects.Clear();
+        _groundCulled.Clear();
+        _placedProps.Clear();
+        _sceneRenderProps.Clear();
         // The scene-node pool (D_8009F934) is refilled on level load, so no type-96 node survives a reload.
         _deferredSceneProps.Clear();
         HasDeferralPool = true;

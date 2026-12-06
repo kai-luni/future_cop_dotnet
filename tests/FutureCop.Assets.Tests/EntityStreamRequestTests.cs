@@ -8,8 +8,8 @@ namespace FutureCop.Assets.Tests;
 /// <c>gQueueEntityStreamRequest.c:53-97</c>) reached from the RPNS VM through opcodes 14 (normal)
 /// and 15 (priority). The ring cases transfer one to one from the PS1 reference harness block
 /// <c>tests/host/leaf_entity_harness.c:883-945</c> (<c>@leaf 80029A60</c>, 42 checks). The screen
-/// state word <c>D_8009FA00</c>, the stream stop <c>func_80029DD8</c> and the entity state hook
-/// <c>func_80041DC4</c> are injected as delegates. No shipped mission script is known to use
+/// state word <c>D_8009FA00</c>, the voice release inside the real stream stop <c>func_80029DD8</c>,
+/// and the entity state hook <c>func_80041DC4</c> are observed through delegates. No shipped mission script is known to use
 /// opcodes 14/15, so these tests are harness parity, not a retail-script exercise of the path.
 /// </summary>
 public sealed class EntityStreamRequestTests
@@ -31,19 +31,17 @@ public sealed class EntityStreamRequestTests
         public uint Screen = RunningScreen;
         public readonly ScriptEventRing Ring;
 
-        public Harness(int count, int head, byte flags)
+        public Harness(int count, int head, byte flags, int voiceVolume = 0)
         {
-            Ring = new ScriptEventRing(() => Screen, () => 0);
+            Ring = new ScriptEventRing(() => Screen, () => voiceVolume);
             for (int i = 0; i < ScriptEventRing.Capacity; i++)
             {
-                Ring.SeedSlot(i, (short)(0x1100 + i), 0x69);
-                Ring.Head = i;
-                Assert.Equal(1, Ring.QueueEntityStreamRequest(0x2200 + i, new object(), priority: true));
+                Ring.SeedSlot(i, (short)(0x1100 + i), 0x69, new object());
             }
             Ring.Count = count;
             Ring.Head = head;
             Ring.Flags = flags;
-            Ring.StopPortraitStreamAndVoice = () => Calls.Add("stop");
+            Ring.ReleaseTrackedVoice = () => Calls.Add("stop");
             Ring.SetType34StreamState = (_, id) => Calls.Add($"mark:{id}");
         }
     }
@@ -169,7 +167,7 @@ public sealed class EntityStreamRequestTests
         var entity = new object();
         var before = Image(h.Ring);
         string? imageAtStop = null;
-        h.Ring.StopPortraitStreamAndVoice = () =>
+        h.Ring.ReleaseTrackedVoice = () =>
         {
             h.Calls.Add("stop");
             imageAtStop = string.Join(',', Image(h.Ring).Values);
@@ -181,6 +179,24 @@ public sealed class EntityStreamRequestTests
         Assert.Equal(4, h.Ring.Count);
         Assert.Equal(0, h.Ring.Head); // head 1 steps back to slot 0 without wrapping
         AssertOnlySlotWritten(h.Ring, before, 0, 88, entity);
+    }
+
+    [Fact]
+    public void PriorityRequest_ReusesGuardedPortraitStopAcrossProducers()
+    {
+        var h = new Harness(3, 1, 0x20, voiceVolume: 1);
+        h.Ring.StreamDeadline = 0x1234;
+        h.Ring.Latch = 1;
+
+        Assert.Equal(1, h.Ring.QueueEntityStreamRequest(88, new object(), priority: true));
+        h.Ring.Queue(7);
+
+        Assert.Equal(new[] { "stop", "mark:88" }, h.Calls);
+        Assert.Equal((byte)1, h.Ring.RegisterGuard);
+        Assert.Equal((byte)8, h.Ring.Flags);
+        Assert.Equal(0, h.Ring.StreamDeadline);
+        Assert.Equal(0, h.Ring.Latch);
+        Assert.Equal((short)7, h.Ring.GetValue(h.Ring.Head));
     }
 
     /// <summary>
@@ -292,7 +308,7 @@ public sealed class EntityStreamRequestTests
         int stops = 0;
         var ring = new ScriptEventRing(() => RunningScreen, () => 0) { Count = 1, Head = 1, Flags = 0x40 };
         ring.SeedSlot(1, (short)0x0001, 0x69);
-        ring.StopPortraitStreamAndVoice = () => stops++;
+        ring.ReleaseTrackedVoice = () => stops++;
         var state = new RpnsVmState { EventRing = ring };
 
         int result = RpnsScriptVm.Execute(new byte[] { 0xA1, (byte)opcode, 0x00 }, state, entity: null);

@@ -205,14 +205,14 @@ public sealed class BeamRibbonTracerTests
         weapons.BeamHitWorld = world;
 
         var record = weapons.Registry[0x03];
-        // Segment (0,0x100,0) -> (0x200,0x100,0); the hit entity sits on it, the candidate 0x2000
-        // to the side (inside the 0x7FFF per-axis arc limit of func_8006A524).
+        weapons.LockedEntity = () => hit;
+        // The lock supplies the arc source; the candidate is inside the 0x7FFF per-axis limit.
         foreach (var (half, expectArcs) in new[] { (record.HalfB!, true), (record.HalfA, false) })
         {
             weapons.Beams.Clear();
             weapons.BeamPrimitives.Clear();
             weapons.EffectSpawns.Clear();
-            weapons.Beams.Add(new Beam(half, 0, 0x100, 0, new[] { 0x100, 0, 0 }, 0x2000, 0));
+            weapons.Beams.Add(new Beam(half, 0, 0x100, 0, (0x100, 0x100, 0), 0, hit, scattered: true));
             weapons.AdvanceBeams();
 
             var beam = weapons.Beams[0];
