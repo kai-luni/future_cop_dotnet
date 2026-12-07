@@ -672,36 +672,49 @@ public sealed class SkyCaptainSystem
     }
 
     /// <summary>
-    /// gRearmDroneWander (80035698.c:121-159): health back to the spawn maximum, the AI record words
-    /// restored, the body back at its home position with a random heading and the initial state of the
-    /// spawn (AI record +0x1D, written by func_800331CC:200) re-armed.
+    /// gRearmDroneWander (gRearmDroneWander.c:128-161) through the one port,
+    /// <see cref="StrategicDroneHandler.RearmDroneWander"/>: health back to the spawn maximum, the AI
+    /// record words restored, the attack target parked (func_80033608(self, 0), :139), mode 0 and the
+    /// strategic position refreshed (func_800330E8, :142-143), the body back at its home position
+    /// with a random heading and the initial state of the spawn (AI record +0x1D) re-armed.
     /// </summary>
     private void RearmDrone()
     {
         if (Drone is not { } d) return;
-        var o = d.Body;
-        var ai = d.Ai;
-        o.F1C = unchecked((short)o.F1E);                                          // :122
-        ai.Limit = unchecked((short)(((short)o.F1E >> 1) - (Random.Next() & 0x3F))); // :123
-        o.F19 &= 0x0F;                                                            // :124
-        o.F4 = ai.BaseF4;                                                         // :126 (ai+0x24)
-        o.Flags24 &= 0xFDFFFFCAu;                                                 // :127
-        o.FA = 4;                                                                 // :131
-        o.F8 = ai.PromoteTo;                                                      // :132 (ai+0x20)
-        ai.TickTimer = 0;                                                         // :133 (ai+0x18)
-        ai.Mode = 0;                                                              // :136 (ai+0x1A)
-        var (sin, cos) = MechMath.SinCos(Random.Next() & 0xFFF);                  // :142
-        o.Dir[0] = sin; o.Dir[1] = 0; o.Dir[2] = cos;                             // :142-146 (+0x78)
-        o.E8[0] = o.E8[1] = o.E8[2] = 0;                                          // :139-141
-        o.Pos[0] = o.D0X; o.Pos[1] = o.D4Y; o.Pos[2] = o.D8Z;                     // :147
-        BuildBasis(o);                                                            // :148 func_800193F8
-        o.FA = ai.InitialFA;                                                      // :158 (ai+0x1D)
+        StrategicDroneHandler.RearmDroneWander(d, new RearmWorld(this, d));
         if (Target is { } target)
         {
-            target.Health = o.F1C;
+            target.Health = d.Body.F1C;
             target.RefreshCoord();
         }
-        Economy.FE0 = 9;                                                          // :161
+    }
+
+    /// <summary>The scene callees gRearmDroneWander reaches; the handler uses no other member.</summary>
+    private sealed class RearmWorld : IStrategicDroneWorld
+    {
+        private readonly SkyCaptainSystem _sys;
+        private readonly StrategicDrone _d;
+
+        public RearmWorld(SkyCaptainSystem sys, StrategicDrone d)
+        {
+            _sys = sys; _d = d;
+        }
+
+        public int NextRandom() => _sys.Random.Next();
+        public void SetSessionE0(int value) => _sys.Economy.FE0 = value;
+        // func_80033608(self, 0): the null target path of the scene's attack-slot port.
+        public void SetDroneAttackTarget(StrategicDrone drone) =>
+            new TickWorld(_sys, _d, static _ => 0).SetDroneAttackTarget(_sys._strategy, null);
+        public void UpdateDroneStrategicPosition(StrategicDrone drone) => _sys.UpdateStrategicPosition(_d);
+        public void BuildBasisFromAxis(HoverEnemy o) => BuildBasis(o);
+
+        public int FrameDelta => throw new NotSupportedException();
+        public int PlayerUnk14 => throw new NotSupportedException();
+        public int InitStrategicDrone(StrategicDrone drone) => throw new NotSupportedException();
+        public void UpdateStrategicDrone(StrategicDrone drone) => throw new NotSupportedException();
+        public int InitHoverEnemy(StrategicDrone drone) => throw new NotSupportedException();
+        public int UpdateHoverEnemy(StrategicDrone drone) => throw new NotSupportedException();
+        public int EntityBaseHandler(int message, StrategicDrone drone) => throw new NotSupportedException();
     }
 
     /// <summary>Copies the words the tick shares with the body (+0x1C/+0xDC/+0xF4/+0xF8/+0xFA).</summary>
