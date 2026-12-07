@@ -180,6 +180,26 @@ public sealed class RetirementChainHookTests
     }
 
     [Fact]
+    public void SelectEntitySlotType_ConsumesRandomOnlyAfterRetailGates()
+    {
+        int rolls = 0;
+        var (registry, _) = RecordingRegistry(random: () => { rolls++; return 1; });
+
+        // gSelectEntitySlotType (func_8003B4E0) gates the call itself, not just its result.
+        registry.SetSlotDescriptor(4, Desc(slotFlags: 1, overrideColumn: 0x77));
+        Assert.Equal(0x11, registry.SelectEntitySlotType(4, 0, mode: true));
+        Assert.Equal(0, rolls);
+
+        registry.SetSlotDescriptor(4, Desc(slotFlags: 2, overrideColumn: 0x77));
+        Assert.Equal(0x31, registry.SelectEntitySlotType(4, 2, mode: true));
+        Assert.Equal(0, rolls);
+        Assert.Equal(0x11, registry.SelectEntitySlotType(4, 0, mode: false));
+        Assert.Equal(0, rolls);
+        Assert.Equal(0x77, registry.SelectEntitySlotType(4, 0, mode: true));
+        Assert.Equal(1, rolls);
+    }
+
+    [Fact]
     public void GetSlotSpawnByte_DispatchesPerMode_Unk3_Unk2_Unk1_AndZero()
     {
         var (registry, _) = RecordingRegistry();
