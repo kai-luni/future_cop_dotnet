@@ -43,15 +43,32 @@ public sealed class SkyCaptainUnitCountTests
         Assert.Equal(economy.F78, session[RpnsVmState.SessionHelisP2]);
 
         // Run until the Csac spawner has put a team-2 tank on the map; the counts stay one word.
+        // Team 2 credits (+0x68, the second score word, gUpdateDroneStrategy.c:257) so the build order
+        // can buy; in a match they come from kills and outposts.
+        scene.Objectives!.Score.Score[1] = 20;
+
+        // A build-order purchase (gUpdateDroneStrategy: +0xB0/C[i][0] with f74 += n for tanks,
+        // +0xB4/C[i][1] with f78 += n for aircraft) must raise session word 29/30 by the same n.
         SpawnedCsacUnit? tank = null;
-        for (int f = 0; f < 2000 && tank is null; f++)
+        int purchaseFrames = 0;
+        for (int f = 0; f < 2000 && (tank is null || purchaseFrames == 0); f++)
         {
+            int tanks = Bought(economy, 0), aircraft = Bought(economy, 1);
+            int w29 = session[RpnsVmState.SessionTanksP2], w30 = session[RpnsVmState.SessionHelisP2];
             Frame(scene);
             Assert.Equal(economy.F74, session[RpnsVmState.SessionTanksP2]);
             Assert.Equal(economy.F78, session[RpnsVmState.SessionHelisP2]);
-            tank = scene.Entities!.Units.OfType<SpawnedCsacUnit>()
+            int nTanks = Bought(economy, 0) - tanks, nAircraft = Bought(economy, 1) - aircraft;
+            if (nTanks > 0 || nAircraft > 0)
+            {
+                purchaseFrames++;
+                Assert.Equal(w29 + nTanks, session[RpnsVmState.SessionTanksP2]);
+                Assert.Equal(w30 + nAircraft, session[RpnsVmState.SessionHelisP2]);
+            }
+            tank ??= scene.Entities!.Units.OfType<SpawnedCsacUnit>()
                 .FirstOrDefault(u => u.Team == 2 && u.EntityType == 5);
         }
+        Assert.True(purchaseFrames > 0, "the build order bought nothing");
         Assert.NotNull(tank);
 
         // Kill it through the production damage path (message 14 -> deferred message 4 -> retire
@@ -68,5 +85,16 @@ public sealed class SkyCaptainUnitCountTests
         Assert.Equal(before - 1, session[RpnsVmState.SessionTanksP2]);
         Assert.Equal(economy.F74, session[RpnsVmState.SessionTanksP2]);
         Assert.True(session[RpnsVmState.SessionTanksP2] >= 0);
+    }
+
+    /// <summary>
+    /// Units the build order bought so far: column 0 tanks (<c>+0xB0</c> plus every <c>C[i][0]</c>),
+    /// column 1 aircraft (<c>+0xB4</c> plus every <c>C[i][1]</c>).
+    /// </summary>
+    private static int Bought(DroneStrategy.Glob economy, int column)
+    {
+        int sum = column == 0 ? economy.FB0 : economy.FB4;
+        foreach (var row in economy.C) sum += row[column];
+        return sum;
     }
 }
