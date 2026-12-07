@@ -100,6 +100,32 @@ public sealed class DroneStrategyTests
         Assert.Equal(43, w.G.F68);          // 100 -1 -6 -50
     }
 
+    /// <summary>
+    /// Todo 159: with the RPNS session bank bound (D_8009FA94 is both gGameSession and the strategy
+    /// glob, gInterpretEntityScript.c:13), a tank purchase (defence f74 += 1, :686-693) and an aircraft
+    /// batch (f78 += n, :700-715) land in session words 29/30 by exactly the units bought.
+    /// </summary>
+    [Fact]
+    public void Mode2_Purchases_RaiseTheBoundSessionWords()
+    {
+        var w = new MockStrategyWorld();
+        var self = NewSelf();
+        w.G.S4C = 9;
+        w.G.F68 = 100;
+        w.G.F74 = 7;
+        w.G.F78 = 3;
+        var session = new int[0x40];
+        w.G.BindSessionBank(session);
+        Assert.Equal((7, 3), (session[29], session[30]));
+        w.UnitList.Add(Unit(0x1C, 1, 0, 0x20000, 0));    // within 0x23FFF
+        DroneStrategy.Tick(self, w);
+        Assert.Equal(1, w.G.FB0);
+        Assert.Equal(7 + w.G.FB0, session[29]);
+        Assert.True(w.G.FB4 > 0);
+        Assert.Equal(3 + w.G.FB4, session[30]);
+        Assert.Equal((w.G.F74, w.G.F78), (session[29], session[30]));
+    }
+
     // ---- Mode-1 entry: two type-5 near posA, non-ruling team (:520-541, :570-575) ----
 
     [Fact]
