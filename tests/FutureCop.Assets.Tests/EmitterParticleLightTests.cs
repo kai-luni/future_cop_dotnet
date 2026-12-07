@@ -129,4 +129,93 @@ public sealed class EmitterParticleLightTests
         _ = new WeaponRibbonEmitter(flaggedParams, (0, 0, 0), Gte.Mat.Identity(0, 0, 0), () => 0u, lights);
         Assert.Equal(ParticleLight.MaxLiveLights, lights.Count);
     }
+
+    [Fact]
+    public void UnlitParticleRemainsUnlitAtExactThresholdAndSpawnsLightAboveIt()
+    {
+        // PS1 gUpdateParticleLight.c:67-81 (leaf 800753D0): size = particle.Size << 5;
+        // when particle.Light is null, a light node is lazily allocated only for size > 0x500
+        // (particle.Size > 0x28), never at equality (0x28 << 5 == 0x500).
+        // Synthetic kind 0x57 payload:
+        // - Size = 0x1E (< 0x20, so SpawnParticleLight skips initial allocation because 0x1E << 1 < 0x40)
+        // - Stage durations = { 4096, 4096, 4096 } (total = 12288) and SizeDelta = 48
+        //   => SizeRate = (48 << 12) / 12288 = 16
+        // - Frames = { (200, 120, 80), (40, 40, 20), (10, 10, 5) }
+        //   => Slopes[0] = (-160, -80, -60), keeping the particle in Stage 0 (no age-out)
+        // - Limit = 0x7FFF, Gravity = 16, Flags = 2 (bit 1 enabled; EmitterEffectParams adds 0x8000 for gravity)
+        byte[] payload = new byte[0x58];
+        System.Buffers.Binary.BinaryPrimitives.WriteUInt16LittleEndian(payload.AsSpan(0x34), 0x001E);
+        System.Buffers.Binary.BinaryPrimitives.WriteInt16LittleEndian(payload.AsSpan(0x36), 48);
+        payload[0x38] = 200; payload[0x39] = 120; payload[0x3A] = 80;
+        payload[0x3B] = 40;  payload[0x3C] = 40;  payload[0x3D] = 20;
+        payload[0x3E] = 10;  payload[0x3F] = 10;  payload[0x40] = 5;
+        System.Buffers.Binary.BinaryPrimitives.WriteInt16LittleEndian(payload.AsSpan(0x42), 4096);
+        System.Buffers.Binary.BinaryPrimitives.WriteInt16LittleEndian(payload.AsSpan(0x44), 4096);
+        System.Buffers.Binary.BinaryPrimitives.WriteInt16LittleEndian(payload.AsSpan(0x46), 4096);
+        System.Buffers.Binary.BinaryPrimitives.WriteInt16LittleEndian(payload.AsSpan(0x48), 0x7FFF);
+        System.Buffers.Binary.BinaryPrimitives.WriteInt16LittleEndian(payload.AsSpan(0x52), 16);
+        System.Buffers.Binary.BinaryPrimitives.WriteUInt16LittleEndian(payload.AsSpan(0x56), 0x0002);
+
+        var record = new SpawnTableRecord(SpawnTableEntry.KindEmitter, 0, 0, 0, payload);
+        var emitterParams = Assert.IsType<EmitterEffectParams>(EmitterEffectParams.FromRecord(record));
+        var anchor = (X: 0x1234, Y: 0x2345, Z: 0x3456);
+        var lights = new List<ParticleLight>();
+        var emitter = new WeaponRibbonEmitter(emitterParams, anchor, Gte.Mat.Identity(0, 0, 0), () => 0x123u, lights);
+
+        var initialParticle = Assert.Single(emitter.Particles);
+        Assert.Equal((ushort)0x1E, initialParticle.Size);
+        Assert.Null(initialParticle.Light);
+        Assert.Empty(lights);
+
+        // Step 1: step = 160 => shift = 2560 => scale = (16 * 2560) >> 12 = 10 => Size = 0x28 (size = 0x500).
+        // Strict comparator (size > 0x500) must NOT allocate a light at exact equality.
+        bool alive = emitter.Advance(160, anchor, ownerRetired: false, ground: null);
+        Assert.True(alive);
+        var atThreshold = Assert.Single(emitter.Particles);
+        Assert.Equal((ushort)0x28, atThreshold.Size);
+        Assert.Equal(0x500, atThreshold.Size << 5);
+        Assert.Null(atThreshold.Light);
+        Assert.Empty(lights);
+
+        // Step 2: step = 16 => shift = 256 => scale = (16 * 256) >> 12 = 1 => Size = 0x29 (size = 0x520).
+        // Crossing above 0x500 lazily allocates a single light node at the particle's current coordinates and RGB.
+        alive = emitter.Advance(16, anchor, ownerRetired: false, ground: null);
+        Assert.True(alive);
+        var aboveThreshold = Assert.Single(emitter.Particles);
+        Assert.Equal((ushort)0x29, aboveThreshold.Size);
+        Assert.Equal(0x520, aboveThreshold.Size << 5);
+        var light = Assert.Single(lights);
+        Assert.Same(light, aboveThreshold.Light);
+        Assert.Equal(0x520, light.Radius);
+        Assert.Equal(aboveThreshold.X, light.X);
+        Assert.Equal(aboveThreshold.Y, light.Y);
+        Assert.Equal(aboveThreshold.Z, light.Z);
+        Assert.Equal(aboveThreshold.R, light.Red);
+        Assert.Equal(aboveThreshold.G, light.Green);
+        Assert.Equal(aboveThreshold.B, light.Blue);
+        Assert.Equal(0x123, light.Angle);
+        Assert.Equal(ParticleLight.BillboardKind, light.Kind);
+        Assert.Equal(-1, light.Lifetime);
+        int createdY = light.Y;
+
+        // Step 3: step = 16 => Size = 0x2A (size = 0x540).
+        // Existing light keeps the exact same node identity and updates radius, RGB, and coordinates.
+        alive = emitter.Advance(16, anchor, ownerRetired: false, ground: null);
+        Assert.True(alive);
+        var updated = Assert.Single(emitter.Particles);
+        Assert.Equal((ushort)0x2A, updated.Size);
+        Assert.Same(light, Assert.Single(lights));
+        Assert.Same(light, updated.Light);
+        Assert.Equal(0x540, light.Radius);
+        Assert.Equal(updated.R, light.Red);
+        Assert.Equal(updated.G, light.Green);
+        Assert.Equal(updated.B, light.Blue);
+        Assert.Equal((byte)80, light.Red);
+        Assert.Equal((byte)60, light.Green);
+        Assert.Equal((byte)34, light.Blue);
+        Assert.Equal(updated.X, light.X);
+        Assert.Equal(updated.Y, light.Y);
+        Assert.Equal(updated.Z, light.Z);
+        Assert.NotEqual(createdY, light.Y);
+    }
 }
