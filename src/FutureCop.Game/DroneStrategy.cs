@@ -15,8 +15,45 @@ public static class DroneStrategy
     {
         public int S4C;                       // +0x4C strategy level 0..9
         public int F68;                        // +0x68 credit balance
-        public int F74;                        // +0x74 per-turn limit vs 0x14
-        public int F78;                        // +0x78 per-turn limit vs 0x14
+
+        // +0x74/+0x78: the Sky Captain's tank and helicopter counts, gGameSession[29]/[30]. Retail has
+        // one block: D_8009FA94 is both gGameSession (gInterpretEntityScript.c:13) and this glob, so
+        // the native init (gInitStrategicDrone.c:223-232) and build-order purchases (f74/f78 += n)
+        // write the very words the unit retire scripts decrement (#29/#30 op25) and the HUD reads.
+        private int[]? _sessionBank;
+        private int _f74, _f78;
+
+        /// <summary>+0x74 tank count (gGameSession[29]); limit 0x14.</summary>
+        public int F74
+        {
+            get => _sessionBank is { } bank ? bank[SessionTanks] : _f74;
+            set { if (_sessionBank is { } bank) bank[SessionTanks] = value; else _f74 = value; }
+        }
+
+        /// <summary>+0x78 helicopter count (gGameSession[30]); limit 0x14.</summary>
+        public int F78
+        {
+            get => _sessionBank is { } bank ? bank[SessionHelis] : _f78;
+            set { if (_sessionBank is { } bank) bank[SessionHelis] = value; else _f78 = value; }
+        }
+
+        private const int SessionTanks = 0x74 / 4;   // 29
+        private const int SessionHelis = 0x78 / 4;   // 30
+
+        /// <summary>
+        /// Makes <see cref="F74"/>/<see cref="F78"/> the words 29/30 of the RPNS session bank, the one
+        /// store of retail. Values written before the bind (the spawn's init stock) move into the bank.
+        /// </summary>
+        public void BindSessionBank(int[] gameSession)
+        {
+            ArgumentNullException.ThrowIfNull(gameSession);
+            if (gameSession.Length <= SessionHelis) throw new ArgumentException("session bank too small", nameof(gameSession));
+            int f74 = F74, f78 = F78;
+            _sessionBank = gameSession;
+            F74 = f74;
+            F78 = f78;
+        }
+
         // The four helipad outposts per side increment these counters via RPNS op 21 (80069D68.c:244).
         // No decrement: these are cumulative claims, not a count of all currently held outposts.
         public int F84;                        // +0x84 P1, gGameSession[33] (800336DC.c:822 checks == 4)

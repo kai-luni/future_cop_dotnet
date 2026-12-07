@@ -651,6 +651,8 @@ public sealed partial class LevelScene
         if (_purchasePads is not null)
         {
             if (_skyCaptain.Record is { Id: > 0 }) InitializeMatchResults(_purchasePads.VmState);
+            // D_8009FA94 is one block: the Sky Captain's +0x74/+0x78 counts are session words 29/30.
+            _skyCaptain.Economy.BindSessionBank(_purchasePads.VmState.GameSession);
             // Route RPNS op 56 (func_8004DC64) commands 0x52 (seek/snap) and 0x53 (freeze/unfreeze)
             // to placed type-10 elevators (80041728.c:88-136).
             var prevTag = _purchasePads.VmState.OnCommandByTag;

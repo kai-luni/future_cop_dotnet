@@ -710,11 +710,15 @@ public class LevelSceneMapZoneTargetTests
         // Note: Sky Captain also shares team 2's score bank in 1P mode, so observe pad 108's own fire record
         // and P2's heli counter directly.
         p2Helipad.MapZoneTimer = 0;
+        // Word 30 is also the Sky Captain's +0x78 helicopter count (gInitStrategicDrone.c:223-232); its
+        // build order adds every bought aircraft to +0xB4 or a C[i][1] counter as well (DroneStrategy
+        // f78 += n paths), so the pad's own share of the word is the rest.
+        int hoverHelis = pads.VmState.GameSession[RpnsVmState.SessionHelisP2] - StrategyAircraft(scene);
         for (int i = 0; i < 5; i++) scene.AdvanceSkyCaptain(RetailClock.TicksPerFrame);
         var p2Target = Assert.Single(scene.PlayerTargets, t => t.RecordId == 16);
         Assert.Same(p2Target, scene.MapZoneTargetOf(p2Helipad));
         Assert.Null(p2Helipad.LastFire);
-        Assert.Equal(0, pads.VmState.GameSession[RpnsVmState.SessionHelisP2]);
+        Assert.Equal(hoverHelis, pads.VmState.GameSession[RpnsVmState.SessionHelisP2] - StrategyAircraft(scene));
 
         // Production candidate table must contain each player target exactly once across repeated frames.
         var table = scene.MapZoneCandidates();
@@ -729,12 +733,15 @@ public class LevelSceneMapZoneTargetTests
         // buyer here, so drive P2's own translated word (WeaponInput.SpecialMask, the L1 bit
         // func_800576A8 produces) through SecondHeldPadWord; this frame's player update decodes it into
         // P2's phase. P1 stays far away with no word, so it can never stand in for P2's edge.
+        // Session word 30 is also the strategy glob's +0x78 and starts at the native init stock
+        // (gInitStrategicDrone.c:223-232); the purchase adds one to it.
+        int helis0 = pads.VmState.GameSession[RpnsVmState.SessionHelisP2] - StrategyAircraft(scene);
         scene.SecondHeldPadWord = WeaponInput.SpecialMask;
         scene.AdvanceWalker(0, 0, AnalogPad.Digital);
         scene.AdvanceSkyCaptain(RetailClock.TicksPerFrame);
         Assert.True(p2Helipad.LastFire is { Triggered: true, Accepted: true });
         Assert.Equal(4, scene.Objectives.Score.Score[1]);
-        Assert.Equal(1, pads.VmState.GameSession[RpnsVmState.SessionHelisP2]);
+        Assert.Equal(helis0 + 1, pads.VmState.GameSession[RpnsVmState.SessionHelisP2] - StrategyAircraft(scene));
 
         var previousFire = p2Helipad.LastFire;
         scene.Objectives.Score.Score[1] = 5;
@@ -745,7 +752,16 @@ public class LevelSceneMapZoneTargetTests
         Assert.Equal(0x258, p2Helipad.MapZoneTimer);
         Assert.Equal(previousFire, p2Helipad.LastFire);
         Assert.Equal(5, scene.Objectives.Score.Score[1]);
-        Assert.Equal(1, pads.VmState.GameSession[RpnsVmState.SessionHelisP2]);
+        Assert.Equal(helis0 + 1, pads.VmState.GameSession[RpnsVmState.SessionHelisP2] - StrategyAircraft(scene));
+    }
+
+    /// <summary>Aircraft the Sky Captain's build order bought so far: <c>+0xB4</c> plus every <c>C[i][1]</c>.</summary>
+    private static int StrategyAircraft(LevelScene scene)
+    {
+        var economy = scene.SkyCaptain.Economy;
+        int sum = economy.FB4;
+        foreach (var row in economy.C) sum += row[1];
+        return sum;
     }
 
     /// <summary>
