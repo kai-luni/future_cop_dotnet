@@ -290,9 +290,14 @@ public sealed record ResupplyContext(
 /// <para>
 /// <b>Not ported.</b> func_8002FC90:164 calls gSetEntityGaugeValue (the HUD gauge) and :169
 /// gFlagQuartileChange (the map-occupancy quartile latch); neither has a counterpart in the port,
-/// so only the entity fields are written. func_8006BDFC:70-76 also swaps the two range words
-/// <c>+0x44</c>/<c>+0x50</c> of the cached registry record; those two words are not modelled by
-/// <see cref="WeaponRecord"/> and no ported path reads them, so the swap is left out.
+/// so only the entity fields are written. func_8006BDFC:70-76 swaps the two <c>s32</c> resource
+/// words <c>+0x44</c>/<c>+0x50</c> (<c>aRSL</c> slots 0 and 3 loaded by func_8006A918:95-101) on
+/// the cached registry record (<see cref="WeaponSlotLimits.ResourceWord44"/> /
+/// <see cref="WeaponSlotLimits.ResourceWord50"/>); in the C runtime gWeaponFireDispatch
+/// (func_8006ACB0:225-265) consumes <c>+0x44</c> as the projectile model pointer and
+/// gWeaponSlotUpdate (func_8006BA50:215-222) swaps them back on reserve exhaustion, whereas the
+/// port's fire path still reads <see cref="ShotDefinition.ModelId"/>, so the swap's downstream
+/// projectile-model effect is currently latent (and does not alter muzzle-arm selection).
 /// </para>
 /// </remarks>
 public sealed class WeaponPickups
@@ -397,9 +402,11 @@ public sealed class WeaponPickups
     }
 
     /// <summary>
-    /// The limits func_8006BD48 selects: <c>+0x08</c> for the ammo refill (flag 0) and <c>+0x28</c>
-    /// for the reserve refill (flag != 0), plus the cycle byte <c>+0x2A</c> func_8006BDFC:71 copies
-    /// into +0x93.
+    /// The cached registry record fields func_8006BD48 and func_8006BDFC access: <c>+0x08</c> for
+    /// the ammo refill (flag 0), <c>+0x28</c> for the reserve refill (flag != 0), the cycle byte
+    /// <c>+0x2A</c> func_8006BDFC:71 copies into +0x93, and the two <c>s32</c> resource words
+    /// <c>+0x44</c>/<c>+0x50</c> (<c>aRSL</c> slots 0 and 3) func_8006BDFC:72-75 swaps on a
+    /// nonpositive reserve refill.
     /// </summary>
     /// <param name="id">Registry id (record byte 0).</param>
     public WeaponSlotLimits LimitsOf(byte id) =>
@@ -458,18 +465,38 @@ public sealed class WeaponPickups
     }
 
     /// <summary>
-    /// func_8006BDFC (gRefillWeaponSlotReserve): while the reserve counter is not positive, copy the
-    /// record's cycle byte into +0x93 and reload the reserve from the scaled <c>+0x28</c> word.
+    /// func_8006BDFC (gRefillWeaponSlotReserve, gRefillWeaponSlotReserve.c:62-78): while the
+    /// reserve counter (+0x8A) is not positive, copy the cached registry record's cycle byte
+    /// (+0x2A) into +0x93 and swap its two <c>s32</c> resource words <c>+0x44</c>/<c>+0x50</c>
+    /// (<c>aRSL</c> slots 0 and 3 populated by gRegistryLoad, func_8006A918:95-101), then
+    /// unconditionally reload the reserve from the scaled <c>+0x28</c> word via func_8006BD48.
     /// </summary>
+    /// <remarks>
+    /// C consumer: gWeaponFireDispatch (func_8006ACB0:225-265) passes <c>config + 0x44</c> as the
+    /// projectile resource pointer to gSpawnDirectShot, gSpawnJitterProjectile, gSpawnLobShot,
+    /// gSpawnStaticProjectile and gSpawnTargetedShot, and gWeaponSlotUpdate (func_8006BA50:215-222)
+    /// swaps <c>+0x44</c>/<c>+0x50</c> back when reserve empties. Because the port's fire path
+    /// currently reads the static <see cref="ShotDefinition.ModelId"/>, this swap is latent at
+    /// runtime and does not change muzzle selection.
+    /// </remarks>
     /// <param name="slots">The control block.</param>
     /// <param name="slot">Slot index.</param>
     public void RefillReserve(WeaponSlots slots, int slot)
     {
         ArgumentNullException.ThrowIfNull(slots);
         if (slot < 0 || slot >= WeaponSlots.Count) return;
-        if (!Registry.ContainsKey(slots.SlotIds[slot])) return;
+        byte id = slots.SlotIds[slot];
+        if (!Registry.ContainsKey(id)) return;
         if (slots.Reserve[slot] <= 0)
-            slots.Cycles[slot] = LimitsOf(slots.SlotIds[slot]).CycleByte;
+        {
+            var limits = LimitsOf(id);
+            slots.Cycles[slot] = limits.CycleByte;
+            _limits[id] = limits with
+            {
+                ResourceWord44 = limits.ResourceWord50,
+                ResourceWord50 = limits.ResourceWord44,
+            };
+        }
         slots.Reserve[slot] = ReserveLimit(slots, slot);
     }
 
@@ -760,7 +787,9 @@ public sealed class WeaponPickups
             _limits[record.Id] = new WeaponSlotLimits(
                 b(data.AsSpan(rec + 0x08)),
                 b(data.AsSpan(rec + 0x28)),
-                data[rec + 0x2A]);
+                data[rec + 0x2A],
+                ResourceWord(record, 0),
+                ResourceWord(record, 3));
         }
     }
 
@@ -771,7 +800,19 @@ public sealed class WeaponPickups
         // Without the archive bytes the port falls back on the two ammunition words the registry
         // record does expose; CONFT's +0x08 equals +0x06 in all 210 records, +0x28 is not modelled.
         return new WeaponSlotLimits((short)record.AmmoA, (short)record.AmmoB,
-            (byte)Math.Max(1, record.BurstA));
+            (byte)Math.Max(1, record.BurstA),
+            ResourceWord(record, 0),
+            ResourceWord(record, 3));
+    }
+
+    /// <summary>
+    /// gRegistryLoad (func_8006A918:95-101) resolves the four aRSL pairs into <c>entry-&gt;unk44[0..3]</c>
+    /// (<c>+0x44..+0x50</c>), storing zero when the pair's id word is zero.
+    /// </summary>
+    private static int ResourceWord(WeaponRecord record, int index)
+    {
+        var resources = record.HalfA.Resources;
+        return index < resources.Count ? resources[index].Id : 0;
     }
 
     /// <summary>gGetScaledWeaponReserveLimit:65-77, identical to <see cref="WeaponSlots"/>'s reset.</summary>
@@ -785,10 +826,19 @@ public sealed class WeaponPickups
 }
 
 /// <summary>
-/// The three limit words of one registry record that the refills read:
-/// <c>+0x08</c> (ammo, flag 0), <c>+0x28</c> (reserve, flag != 0) and <c>+0x2A</c> (cycle byte).
+/// The cached registry record fields that the refills read and mutate:
+/// <c>+0x08</c> (ammo, flag 0), <c>+0x28</c> (reserve, flag != 0), <c>+0x2A</c> (cycle byte),
+/// and the two <c>s32</c> resource words <c>+0x44</c>/<c>+0x50</c> (<c>aRSL</c> slots 0 and 3,
+/// swapped by func_8006BDFC:72-75 when a reserve refill finds <c>+0x8A &lt;= 0</c>).
 /// </summary>
 /// <param name="AmmoWord">s16 at record + 0x08.</param>
 /// <param name="ReserveWord">s16 at record + 0x28.</param>
 /// <param name="CycleByte">u8 at record + 0x2A, the shots of a reload cycle.</param>
-public readonly record struct WeaponSlotLimits(short AmmoWord, short ReserveWord, byte CycleByte);
+/// <param name="ResourceWord44">s32 at record + 0x44 (<c>entry-&gt;unk44[0]</c>, aRSL slot 0).</param>
+/// <param name="ResourceWord50">s32 at record + 0x50 (<c>entry-&gt;unk44[3]</c>, aRSL slot 3).</param>
+public readonly record struct WeaponSlotLimits(
+    short AmmoWord,
+    short ReserveWord,
+    byte CycleByte,
+    int ResourceWord44 = 0,
+    int ResourceWord50 = 0);
