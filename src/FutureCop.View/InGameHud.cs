@@ -87,6 +87,43 @@ public sealed class InGameHud : IHudDevice
     public static void Paint(byte[] rgb, HudGameBlock game, HudSession session, HudGlobals globals, Vram? vram) =>
         HudDraw.Draw(new InGameHud(rgb, globals.FrameTime, null, vram), game, session, globals);
 
+    /// <summary>Texture page of the portrait panel: 15-bit at VRAM (0x3C0, 0x100) (func_800485AC TPAGE <c>0xE100011F</c>).</summary>
+    public const ushort PanelTpage = 0x11F;
+
+    /// <summary>
+    /// gEmitHudPanelSprite (<c>func_800485AC</c>, gEmitHudPanelSprite.c:60-122): the portrait panel
+    /// sprite. Nothing is drawn while the frame switch <c>D_8009FAC8</c> is 0 or
+    /// <c>gStreamPreemptFlag[0]</c> is set; otherwise the TPAGE packet selects <see cref="PanelTpage"/>
+    /// and an opaque SPRT <c>0x64</c> with the neutral <c>0x80</c> tint copies the frame at
+    /// <c>(u, 0xCC)</c> to row <c>0xB2</c>. Solo: <c>x = 0xF4</c>, 0x40x0x30 from <c>u = 0</c>.
+    /// Split screen: 0x20 wide at <c>x = (sub == 0) &lt;&lt; 7</c>, <c>u = 0x20</c> for sub-screen 1.
+    /// </summary>
+    /// <param name="rgb">Frame buffer, 320x240, 3 bytes per pixel.</param>
+    /// <param name="vram">Texture memory holding the uploaded portrait frame.</param>
+    /// <param name="subScreen">The argument: the sub-screen index (0 or 1).</param>
+    /// <param name="playerCount"><c>gPlayerCount[0]</c>.</param>
+    /// <param name="frameSwitch"><c>D_8009FAC8</c> (non-zero while a portrait frame plays).</param>
+    /// <param name="streamPreempted"><c>gStreamPreemptFlag[0] != 0</c>.</param>
+    public static void PaintPanelSprite(byte[] rgb, Vram vram, int subScreen, int playerCount,
+        bool frameSwitch, bool streamPreempted)
+    {
+        ArgumentNullException.ThrowIfNull(vram);
+        if (!frameSwitch || streamPreempted) return;                            // :69-74
+        bool solo = playerCount == 1;
+        int x = solo ? 0xF4 : (subScreen == 0 ? 1 : 0) << 7;                   // :76-79
+        int width = solo ? 0x40 : 0x20;
+        int u = !solo && subScreen == 1 ? 0x20 : 0;                            // :107-116
+        const int y = 0xB2, height = 0x30, v = 0xCC;
+        var device = new InGameHud(rgb);
+        for (int row = 0; row < height; row++)
+            for (int col = 0; col < width; col++)
+            {
+                // SPRT 0x64: textured, opaque, tint 0x80 = unmodulated texels; 0x0000 is skipped.
+                var (r, g, b, transparent) = vram.SampleRgb(PanelTpage, 0, u + col, v + row);
+                if (!transparent) device.Put(x + col, y + row, r, g, b, opaque: true);
+            }
+    }
+
     /// <inheritdoc/>
     public void Marker() { }
 

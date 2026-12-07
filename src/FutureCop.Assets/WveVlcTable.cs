@@ -114,6 +114,25 @@ public sealed class WveVlcTable
         return new WveVlcTable(lengthsA, valuesA, lengthsB, valuesB);
     }
 
+    /// <summary>
+    /// The 0xE0 symbols func_80089A88 falls back to when its symbol argument is null
+    /// (D_8009C560 of the retail image, little endian). gMoviePrepareDecodeTables
+    /// (func_80086134) and gDecodeMdecFrameToVram (func_800861E4) build their tables
+    /// this way, so the streamed portrait frames (CANM) decode with these symbols.
+    /// </summary>
+    private static readonly byte[] DefaultSymbolBytes = Convert.FromBase64String(
+        "AP4BAP8DAQT/BwIA/gMBCP8LAwD9AwEM/w8BEP8TAgT+BwEU/xcBGP8bARz/Hx98BAD8AwII/gsB" +
+        "IP8jAST/JwUA+wMGAPoDAwT9BwIM/g8BKP8rASz/LwEw/zMBNP83BwD5AwQE/AcDCP0LAhD+EwIU" +
+        "/hcBOP87ATz/PwFA/0MIAPgDCQD3AwoA9gMLAPUDBQT7BwQI/AsDDP0PAxD9EwIY/hsCHP4fAiD+" +
+        "IwFE/0cBSP9LAUz/TwFQ/1MBVP9XDAD0Aw0A8wMOAPIDDwDxAwYE+gcHBPkHBQj7CwQM/A8DFP0X" +
+        "AiT+JwIo/isBWP9bAVz/XwFg/2MBZP9nAWj/axAA8AMRAO8DEgDuAxMA7QMUAOwDFQDrAxYA6gMX" +
+        "AOkDGADoAxkA5wMaAOYDGwDlAxwA5AMdAOMDHgDiAx8A4QMgAOADIQDfAyIA3gMjAN0DJADcAyUA" +
+        "2wMmANoDJwDZAygA2AMIBPgHCQT3BwoE9gcLBPUHDAT0Bw0E8wcOBPIHDwTxBxAE8AcRBO8HEgTu" +
+        "BwMY/RsCLP4vAjD+MwI0/jcCOP47Ajz+PwJA/kMBbP9vAXD/cwF0/3cBeP97AXz/fw==");
+
+    /// <summary>func_80089A88 with a null symbol argument: the tables built from D_8009C560.</summary>
+    public static WveVlcTable BuildDefault() => Build(ReadSymbols(DefaultSymbolBytes));
+
     private static void Fill(byte[] lengths, ushort[] values, ReadOnlySpan<byte> codes, ReadOnlySpan<ushort> symbols, int maxBits, int codeShift)
     {
         for (int i = 0; i < symbols.Length; i++)
