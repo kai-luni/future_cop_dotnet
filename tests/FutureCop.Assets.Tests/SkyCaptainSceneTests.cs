@@ -506,4 +506,70 @@ public class SkyCaptainSceneTests
         sys.Advance(1, Flat);
         Assert.Single(sys.BuiltUnits);
     }
+
+    private static (SkyCaptainSystem sys, int[] session) SpawnWithBoundSession(
+        int difficulty, int seed, int priorTanks, int priorHelis, int priorFb0, int priorFb4)
+    {
+        var sys = new SkyCaptainSystem
+        {
+            Difficulty = difficulty,
+            Random = new RetailRandom(seed),
+        };
+        var session = new int[0x40];
+        sys.Economy.BindSessionBank(session);
+        session[RpnsVmState.SessionTanksP2] = priorTanks;
+        session[RpnsVmState.SessionHelisP2] = priorHelis;
+        sys.Economy.FB0 = priorFb0;
+        sys.Economy.FB4 = priorFb4;
+        sys.SpawnFromRecords(new[] { Record(SkyCaptainSystem.SkyCaptainType, 0x00400000, 0, 0x00400000) },
+            (0, 0, 0), Flat);
+        return (sys, session);
+    }
+
+    [Theory]
+    [InlineData(2)] // 4th RetailRandom draw & 3 == 2 -> 9 + 2 - 1 == 10 (exact v == 10)
+    [InlineData(8)] // 4th RetailRandom draw & 3 == 3 -> 9 + 3 - 1 == 11, clamped to v == 10
+    public void SpawnFromRecords_PositiveDifficulty_V10_PreservesBoundSessionHelisAndClearsFb4(int seed)
+    {
+        const int priorHelis = 7;
+        const int priorFb4 = 5;
+        var (sys, session) = SpawnWithBoundSession(
+            difficulty: 1, seed: seed, priorTanks: 3, priorHelis: priorHelis, priorFb0: 4, priorFb4: priorFb4);
+
+        Assert.Equal(10, sys.Economy.F74);
+        Assert.Equal(10, session[RpnsVmState.SessionTanksP2]);
+        Assert.Equal(10, sys.Economy.FB0);
+        Assert.Equal(0, sys.Economy.FB4);
+        Assert.Equal(priorHelis, sys.Economy.F78);
+        Assert.Equal(priorHelis, session[RpnsVmState.SessionHelisP2]);
+    }
+
+    [Fact]
+    public void SpawnFromRecords_PositiveDifficulty_BelowCap_WritesBothHeliCounts()
+    {
+        // seed 1: 4th RetailRandom draw & 3 == 0 -> v = 9 + 0 - 1 = 8 (< 10), 10 - v = 2.
+        var (sys, session) = SpawnWithBoundSession(
+            difficulty: 1, seed: 1, priorTanks: 3, priorHelis: 7, priorFb0: 4, priorFb4: 5);
+
+        Assert.Equal(8, sys.Economy.F74);
+        Assert.Equal(8, session[RpnsVmState.SessionTanksP2]);
+        Assert.Equal(8, sys.Economy.FB0);
+        Assert.Equal(2, sys.Economy.FB4);
+        Assert.Equal(2, sys.Economy.F78);
+        Assert.Equal(2, session[RpnsVmState.SessionHelisP2]);
+    }
+
+    [Fact]
+    public void SpawnFromRecords_ZeroDifficulty_ZerosTankAndHeliCounts()
+    {
+        var (sys, session) = SpawnWithBoundSession(
+            difficulty: 0, seed: 8, priorTanks: 3, priorHelis: 7, priorFb0: 4, priorFb4: 5);
+
+        Assert.Equal(0, sys.Economy.F74);
+        Assert.Equal(0, session[RpnsVmState.SessionTanksP2]);
+        Assert.Equal(0, sys.Economy.FB0);
+        Assert.Equal(0, sys.Economy.FB4);
+        Assert.Equal(0, sys.Economy.F78);
+        Assert.Equal(0, session[RpnsVmState.SessionHelisP2]);
+    }
 }

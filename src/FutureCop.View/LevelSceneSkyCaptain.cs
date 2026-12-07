@@ -498,8 +498,19 @@ public sealed class SkyCaptainSystem
         Economy.F68 = Economy.FB8 = Economy.FBC = 0;
         Array.Clear(Economy.A0);
         foreach (var slot in Economy.C) Array.Clear(slot);
-        Economy.F74 = Economy.FB0 = Difficulty > 0 ? Math.Min(10, 9 + (Random.Next() & 3) - Difficulty) : 0;
-        Economy.F78 = Economy.FB4 = Difficulty > 0 ? 10 - Economy.F74 : 0;
+        if (Difficulty > 0)
+        {
+            int v = Math.Min(10, 9 + (Random.Next() & 3) - Difficulty);
+            Economy.F74 = Economy.FB0 = v;
+            Economy.FB4 = 10 - v;
+            // gInitStrategicDrone.c:224-227: keep session word 30 (F78) when v == 10, while FB4 is 0.
+            if (v < 10) Economy.F78 = 10 - v;
+        }
+        else
+        {
+            Economy.F74 = Economy.FB0 = 0;
+            Economy.F78 = Economy.FB4 = 0;
+        }
     }
 
     /// <summary>Message 6 against the live scene: terrain height and LOS/fire raycasts from the level map.</summary>
