@@ -23,6 +23,12 @@ public class FixedPointLeafParityTests
     public void SignedDotProduct(int x, int y, int z, int expected) =>
         Assert.Equal(expected, MechMath.Dot(2 * Q16, -3 * Q16, 4 * Q16, x, y, z));
 
+    // func_8001AB00 gVectorDot: derived from extracting bits 16..47 of each signed product.
+    // The products 0x8000, 0x8000, -1 extract to 0, 0, -1 before addition.
+    [Fact]
+    public void FractionalDotProductExtractsEachSignedProduct() =>
+        Assert.Equal(-1, MechMath.Dot(1, 1, -1, 32768, 32768, 1));
+
     // func_800187C8 gIntegerRoot: the 15 sqrt-q8 cases of tests/portable/a1-a2.v1.json. The root is
     // a Q8 square root of the unsigned 32-bit input, so 2 -> 362 and 0xFFFFFFFF saturates at 0xFFFFFF.
     [Theory]
