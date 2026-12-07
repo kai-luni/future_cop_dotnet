@@ -1,5 +1,6 @@
 using FutureCop.Assets;
 using FutureCop.Game;
+using FutureCop.Game.Mech;
 using FutureCop.View;
 using Xunit;
 
@@ -83,16 +84,83 @@ public sealed class RetirementHornTests
 
         // func_80025CFC.c:44: a set info+0xDE still raises the team flag but plays nothing. The
         // scene must be non-session, or the session arm would suppress the horn and the DE byte
-        // would never be the deciding gate.
+        // would never be the deciding gate. info+0xDE is the walker body's +0xDE (Grab).
         var scene = NonSessionScene();
         var mixer = new SoundMixer(SoundBank.FromMisFile(Conft));
         scene.SfxMixer = mixer;
         var unit = scene.PlayerUnit!;
-        unit.RetireHornGateDE = 1;
+        scene.Walker!.Grab = 1;
         Assert.Equal(1, unit.Retire());
-        unit.RetireHornGateDE = 0;
+        scene.Walker!.Grab = 0;
         unit.Respawn();
         Assert.Equal(1, unit.Retire()); // silent: the DE=1 retire already raised gTeamFlag[slot]
         Assert.Empty(Horns(mixer));
+    }
+
+    // ---- todo 161: the production writer of info+0xDE -------------------------------------------------
+
+    /// <summary>
+    /// CW/M2C.MIS ground whose func_80066F78 probe under the walker yields surface attribute 1
+    /// (section 7, grid cell (4, 6), tile (2, 3)): gApplyPlayerSurfaceEffect case 1
+    /// (gApplyPlayerSurfaceEffect.c:158-180) then writes info+0xDE for a walker in form 0 that is
+    /// neither in a session nor invulnerable. The mission's walker spawn is not on it.
+    /// </summary>
+    private const int M2cSinkingX = 542720, M2cSinkingZ = 813056;
+
+    private static string M2cMission()
+    {
+        string disc = LevelTerrainTests.FindDisc()
+            ?? throw new InvalidOperationException("Retail disc not found.");
+        return Path.Combine(disc, "CW", "M2C.MIS");
+    }
+
+    /// <summary>The non-session M2C scene with the horn drained through its own mixer.</summary>
+    private static (LevelScene Scene, SoundMixer Mixer) M2cScene()
+    {
+        string mis = M2cMission();
+        var scene = new LevelScene(mis);
+        scene.EnableMechMovement();
+        var bank = SoundBank.FromMisFile(mis);
+        Assert.NotNull(bank.LookupEffect(0x18));
+        var mixer = new SoundMixer(bank);
+        scene.SfxMixer = mixer;
+        scene.SoundListener = () => (0x1234, 0x5678, 0);
+        return (scene, mixer);
+    }
+
+    [RetailFact]
+    public void RetirementOnASinkingSurfaceSetsTheWalkerGrabByteAndPlaysNoHorn()
+    {
+        var (scene, mixer) = M2cScene();
+        var walker = scene.Walker!;
+        var unit = scene.PlayerUnit!;
+        Assert.Equal(0, walker.Grab);
+        walker.X = M2cSinkingX;
+        walker.Y = MechGround.Probe(scene.Map, new Vec3(M2cSinkingX, 0x100000, M2cSinkingZ)).Height;
+        walker.Z = M2cSinkingZ;
+
+        // The walker update of the frame (func_80055988 -> gTickOnFootPhysics -> func_80053188 case 1)
+        // is the only writer of +0xDE; nothing here sets the byte.
+        scene.AdvanceSoloFrame(RetailClock.TicksPerFrame, 1, 0, AnalogPad.Digital);
+        Assert.Equal(1, walker.Grab);
+        Assert.Equal(1, walker.Hazard);
+
+        Assert.Equal(1, unit.Retire());
+        Assert.Empty(Horns(mixer));
+    }
+
+    [RetailFact]
+    public void RetirementOnSolidGroundAfterTheSameFramesPlaysTheHornOnce()
+    {
+        var (scene, mixer) = M2cScene();
+        var walker = scene.Walker!;
+        var unit = scene.PlayerUnit!;
+        scene.AdvanceSoloFrame(RetailClock.TicksPerFrame, 1, 0, AnalogPad.Digital);
+        Assert.Equal(0, walker.Grab);
+
+        Assert.Equal(1, unit.Retire());
+        var play = Assert.Single(Horns(mixer));
+        Assert.Equal((0, 0), (play.SourceX, play.SourceZ));
+        Assert.True(play.Started);
     }
 }

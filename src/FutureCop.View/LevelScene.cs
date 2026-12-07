@@ -2119,7 +2119,10 @@ public sealed partial class LevelScene
         if ((uint)slot >= (uint)_teamRetired.Length) return;                              // a negative slot is not modelled
         if (_teamRetired[slot] != 0) return;                                              // func_80025CFC.c:42
         _teamRetired[slot] = 1;                                                           // :43
-        if (unit.RetireHornGateDE != 0) return;                                           // :44
+        // :44: info+0xDE is the retiring player's own state block (arg0+0xAC), i.e. its walker
+        // body's Grab byte, which gApplyPlayerSurfaceEffect.c:178 sets on surface attribute 1.
+        MechBody? body = ReferenceEquals(unit, _secondPlayerUnit) ? _secondPlayer : _walker;
+        if (body is { Grab: not 0 }) return;                                              // :44
         PlayWorldSound(RetirementHorn, 0, 0, -1);                                         // :45
     }
 
