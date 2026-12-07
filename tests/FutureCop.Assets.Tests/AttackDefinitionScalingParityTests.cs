@@ -10,7 +10,7 @@ namespace FutureCop.Assets.Tests;
 /// type 0x62.
 /// </summary>
 /// <remarks>
-/// func_80060838 (gLoadAttackDefinition, src/game/memory-resources/gLoadAttackDefinition.c:74-83)
+/// func_80060838 (gLoadAttackDefinition, src/game/memory-resources/gLoadAttackDefinition.c:74-84)
 /// copies 0x20 bytes of the chunk payload into the next D_800A2300 slot and scales the two s16
 /// fields separately: <c>unk08 = (unk08 &lt;&lt; 12) / 218</c> and <c>unk0A = (unk0A &lt;&lt; 12) / 218</c>.
 /// </remarks>
@@ -63,8 +63,8 @@ public sealed class AttackDefinitionScalingParityTests
         Assert.Equal(2048, entry.W0A);
     }
 
-    // C divides toward zero. -100 << 12 = -409600 = -(1878 * 218 + 22) -> -1878 (floor: -1879).
-    // -217 << 12 = -888832 = -(4077 * 218 + 172) -> -4077 (floor: -4078).
+    // The PS1-target unit divides toward zero (also verified with a scratch QEMU leaf case).
+    // -409600 = -(1878 * 218 + 196) -> -1878; -888832 = -(4077 * 218 + 46) -> -4077.
     [Fact]
     public void NegativeNonMultiplesTruncateTowardZero()
     {
