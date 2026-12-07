@@ -130,9 +130,6 @@ public sealed class PlayerUnit : LiveEntity
     /// <summary>info+0xC1: the player slot the gauge table D_8009FA8C is indexed with.</summary>
     public byte SlotC1 { get; init; }
 
-    /// <summary>info+0xDE: a non-zero byte suppresses the first-team-retirement horn (func_80025CFC.c:44). No port writer is known.</summary>
-    public byte RetireHornGateDE { get; set; }
-
     /// <summary>
     /// The checkpoint info+0xC4 the respawn restores. gRespawnPlayerEntity copies the full
     /// <c>Vec3s32</c> into the model coordinate (80058714.c:138), so all three axes are kept.

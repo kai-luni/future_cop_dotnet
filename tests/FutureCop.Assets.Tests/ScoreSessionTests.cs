@@ -16,7 +16,10 @@ public sealed class ScoreSessionTests
         var words = scene.PurchasePads!.VmState.GameSession;
 
         var session = scene.ScoreSession(new HudSession { Count1 = 1, Count2 = 2, Count3 = 3, Count4 = 4 });
-        Assert.Equal((0, 0, 0, 0), Counts(session));
+        // +0x74/+0x78 start at the Sky Captain's native init stock (gInitStrategicDrone.c:223-232).
+        var economy = scene.SkyCaptain.Economy;
+        Assert.True(economy.F74 > 0 && economy.F78 > 0);
+        Assert.Equal((0, 0, economy.F74, economy.F78), Counts(session));
 
         (words[27], words[28], words[29], words[30]) = (19, 20, 21, 99);
         session = scene.ScoreSession(session);

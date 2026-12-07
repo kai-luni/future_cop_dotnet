@@ -651,6 +651,8 @@ public sealed partial class LevelScene
         if (_purchasePads is not null)
         {
             if (_skyCaptain.Record is { Id: > 0 }) InitializeMatchResults(_purchasePads.VmState);
+            // D_8009FA94 is one block: the Sky Captain's +0x74/+0x78 counts are session words 29/30.
+            _skyCaptain.Economy.BindSessionBank(_purchasePads.VmState.GameSession);
             // Route RPNS op 56 (func_8004DC64) commands 0x52 (seek/snap) and 0x53 (freeze/unfreeze)
             // to placed type-10 elevators (80041728.c:88-136).
             var prevTag = _purchasePads.VmState.OnCommandByTag;
@@ -2119,7 +2121,10 @@ public sealed partial class LevelScene
         if ((uint)slot >= (uint)_teamRetired.Length) return;                              // a negative slot is not modelled
         if (_teamRetired[slot] != 0) return;                                              // func_80025CFC.c:42
         _teamRetired[slot] = 1;                                                           // :43
-        if (unit.RetireHornGateDE != 0) return;                                           // :44
+        // :44: info+0xDE is the retiring player's own state block (arg0+0xAC), i.e. its walker
+        // body's Grab byte, which gApplyPlayerSurfaceEffect.c:178 sets on surface attribute 1.
+        MechBody? body = ReferenceEquals(unit, _secondPlayerUnit) ? _secondPlayer : _walker;
+        if (body is { Grab: not 0 }) return;                                              // :44
         PlayWorldSound(RetirementHorn, 0, 0, -1);                                         // :45
     }
 

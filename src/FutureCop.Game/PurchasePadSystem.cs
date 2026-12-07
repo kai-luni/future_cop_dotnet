@@ -761,8 +761,10 @@ public sealed class PurchasePadSystem
     /// <see cref="RpnsVmState.GameSession"/> so retail <c>Cfun</c> script timers (e.g.,
     /// <c>CONFT.MIS</c> T0/T1/T5/T6/T32..T39) can drain the build-order words at
     /// <c>+0xB0..+0xDC</c> (indices 44..55) into <see cref="CsacUnitSpawner"/>. Score words
-    /// (<c>+0x64/+0x68/+0x7C/+0x80</c>) are synced by <see cref="SyncFromMatchScore"/>, and active
-    /// unit counts (<c>+0x6C..+0x78</c>, indices 27..30) stay owned by the RPNS scripts.
+    /// (<c>+0x64/+0x68/+0x7C/+0x80</c>) are synced by <see cref="SyncFromMatchScore"/>. The P2 unit
+    /// counts (<c>+0x74/+0x78</c>, indices 29/30) need no copy: <see cref="DroneStrategy.Glob.BindSessionBank"/>
+    /// makes them the same storage, as in retail. The P1 counts (indices 27/28) have no native writer
+    /// and stay owned by the RPNS scripts.
     /// </summary>
     public void SyncFromEconomy(DroneStrategy.Glob economy)
     {
