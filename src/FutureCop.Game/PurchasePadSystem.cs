@@ -761,8 +761,13 @@ public sealed class PurchasePadSystem
     /// <see cref="RpnsVmState.GameSession"/> so retail <c>Cfun</c> script timers (e.g.,
     /// <c>CONFT.MIS</c> T0/T1/T5/T6/T32..T39) can drain the build-order words at
     /// <c>+0xB0..+0xDC</c> (indices 44..55) into <see cref="CsacUnitSpawner"/>. Score words
-    /// (<c>+0x64/+0x68/+0x7C/+0x80</c>) are synced by <see cref="SyncFromMatchScore"/>, and active
-    /// unit counts (<c>+0x6C..+0x78</c>, indices 27..30) stay owned by the RPNS scripts.
+    /// (<c>+0x64/+0x68/+0x7C/+0x80</c>) are synced by <see cref="SyncFromMatchScore"/>.
+    /// The P2 tank and helicopter counts (<c>+0x74/+0x78</c>, indices 29/30) are one word in retail:
+    /// <c>D_8009FA94</c> is both <c>gGameSession</c> (<c>gInterpretEntityScript.c:13</c>) and the
+    /// strategy glob, so the native init (<c>gInitStrategicDrone.c:223-232</c>) and build-order
+    /// purchases (<c>gUpdateDroneStrategy</c>, <c>f74/f78 += n</c>) write the same word the unit
+    /// retire scripts decrement (<c>#29 op25</c> / <c>#30 op25</c> in every PA mission). The P1
+    /// counts (indices 27/28) have no native writer and stay owned by the RPNS scripts.
     /// </summary>
     public void SyncFromEconomy(DroneStrategy.Glob economy)
     {
@@ -770,6 +775,8 @@ public sealed class PurchasePadSystem
         var s = VmState.GameSession;
         if (s.Length <= 56) return;
         s[19] = economy.S4C;                          // +0x4C
+        s[RpnsVmState.SessionTanksP2] = economy.F74;  // +0x74
+        s[RpnsVmState.SessionHelisP2] = economy.F78;  // +0x78
         s[33] = economy.F84;                          // +0x84
         s[34] = economy.F88;                          // +0x88
         s[39] = economy.F9C;                          // +0x9C
@@ -797,6 +804,8 @@ public sealed class PurchasePadSystem
         var s = VmState.GameSession;
         if (s.Length <= 56) return;
         economy.S4C = s[19];
+        economy.F74 = s[RpnsVmState.SessionTanksP2];  // +0x74
+        economy.F78 = s[RpnsVmState.SessionHelisP2];  // +0x78
         economy.F84 = s[33];
         economy.F88 = s[34];
         economy.F9C = s[39];
