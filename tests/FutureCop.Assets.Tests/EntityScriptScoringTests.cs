@@ -27,6 +27,9 @@ public class EntityScriptScoringTests
         score.Score[1] = 5;
         Assert.Equal(0, session[RpnsVmState.SessionScoreP1]);
         Assert.Equal(0, session[31]);
+        // session[30] is the Sky Captain's helicopter count (+0x78 of D_8009FA94), seeded by the native
+        // init stock (gInitStrategicDrone.c:223-232) before any purchase.
+        int helis0 = session[RpnsVmState.SessionHelisP2];
 
         // CONFT's P2 helipad (Cact 108) spends one point, increments session[30] and queues Csac 33.
         // Trigger the scene's pad for the P2 actor; the viewer only supports attaching a P1 walker.
@@ -37,7 +40,7 @@ public class EntityScriptScoringTests
         pads.SyncToMatchScore(score);
         scene.AdvanceSkyCaptain(0);
         Assert.Equal(4, score.Score[1]);
-        Assert.Equal(1, session[RpnsVmState.SessionHelisP2]);
+        Assert.Equal(helis0 + 1, session[RpnsVmState.SessionHelisP2]);
 
         var bought = Assert.Single(spawner.SpawnedUnits, u => u.SourceSlot.Record.Id == 33);
         var record = bought.SourceSlot.Record;
@@ -67,11 +70,20 @@ public class EntityScriptScoringTests
         // shot type-9 flyer breaks off into the tumble (state 3, dive, retire at the ground impact) or
         // falls through to the base handler and retires at once. Play the retail frame - walker stage
         // plus the solo stage that ticks the unit - until the body is gone either way.
+        // Word 30 is shared with the Sky Captain's build order (+0x78, f78 += n), so measure the retire
+        // script's own decrement in the frame that sweeps the body, with no purchase in that frame.
+        int retireDelta = 0, creditsSpentInRetireFrame = 0;
         for (int i = 0; i < 600 && world.Units.Contains(unit); i++)
         {
+            int w30 = session[RpnsVmState.SessionHelisP2], credits = scene.SkyCaptain.Economy.F68;
             scene.AdvanceWalker(1, 0, AnalogPad.Digital);
             scene.AdvanceSkyCaptain(RetailClock.TicksPerFrame);
+            if (!world.Units.Contains(unit))
+                (retireDelta, creditsSpentInRetireFrame) =
+                    (session[RpnsVmState.SessionHelisP2] - w30, credits - scene.SkyCaptain.Economy.F68);
         }
+        Assert.Equal(0, creditsSpentInRetireFrame);
+        Assert.Equal(-1, retireDelta);
         Assert.DoesNotContain(unit, world.Units);
         Assert.DoesNotContain(bought, scene.ObjectRegistry.LiveObjects.Entries);
         // The swept body stops counting against its slot: gRecordSpawnedUnitRetirement (80061020,
@@ -90,7 +102,6 @@ public class EntityScriptScoringTests
         Assert.Equal(3, score.Total[1]);
         Assert.Equal(11, session[RpnsVmState.SessionScoreP1]);
         Assert.Equal(1, session[31]);
-        Assert.Equal(0, session[RpnsVmState.SessionHelisP2]);
         // Fixed expectation: +0x68 is the second score word the in-game HUD draws
         // (gDrawInGameHud.c:138-139, D_8009FA94 +0x64 is a two-word score array) and the strategic
         // drone reads the same word as its credit balance (gUpdateDroneStrategy.c:257). Killing a

@@ -212,7 +212,11 @@ public class LevelSceneGapTests
         scene.Objectives!.Score.Score[0] = 5;
 
         var start = scene.ScoreSession(new HudSession());
-        Assert.Equal((0, 0, 0, 0), (start.Count1, start.Count2, start.Count3, start.Count4));
+        // +0x74/+0x78 (Count3/Count4) carry the Sky Captain's native init stock
+        // (gInitStrategicDrone.c:223-232): D_8009FA94 is both the session bank and the strategy glob.
+        var stock = (scene.SkyCaptain.Economy.F74, scene.SkyCaptain.Economy.F78);
+        Assert.True(stock.F74 > 0 && stock.F78 > 0, $"no native stock {stock}");
+        Assert.Equal((0, 0, stock.F74, stock.F78), (start.Count1, start.Count2, start.Count3, start.Count4));
 
         // Node 106 selects a D_800A8F90 candidate of its own node id 12 (80031DE8.c:121-140); the P1
         // player entity is such a candidate and stands in the zone centre. The box test of
@@ -224,7 +228,7 @@ public class LevelSceneGapTests
         Assert.True(pad.LastFire is { Triggered: true }, "the node did not fire");
         Assert.Equal(100, words0[RpnsVmState.SessionHelisP1]);
         var bought = scene.ScoreSession(new HudSession());
-        Assert.Equal((0, 100, 0, 0), (bought.Count1, bought.Count2, bought.Count3, bought.Count4));
+        Assert.Equal((0, 100, stock.F74, stock.F78), (bought.Count1, bought.Count2, bought.Count3, bought.Count4));
         // The score slot and the score session word are the untouched observable of this walk: the
         // value of 5 set above passes SyncFromMatchScore (LevelScene:386) into word 25 and back out
         // (:413) without the script (there is none, 80031C74.c:106-108) changing it.
