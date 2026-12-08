@@ -102,6 +102,67 @@ public sealed class TurretSkyCaptainDamageTests
         Assert.True((target.Flags & LiveEntity.DamagedFlag) != 0, "the base damage flag 0x02000000 was not set");
     }
 
+    /// <summary>Distance of <paramref name="p"/> from the ray through <paramref name="o"/> along <paramref name="d"/>.</summary>
+    private static double LineDistance((int X, int Y, int Z) o, (int X, int Y, int Z) d, (int X, int Y, int Z) p)
+    {
+        double n = Math.Sqrt((double)d.X * d.X + (double)d.Y * d.Y + (double)d.Z * d.Z);
+        double ux = d.X / n, uy = d.Y / n, uz = d.Z / n;
+        double vx = p.X - o.X, vy = p.Y - o.Y, vz = p.Z - o.Z;
+        double t = vx * ux + vy * uy + vz * uz;
+        double ex = vx - t * ux, ey = vy - t * uy, ez = vz - t * uz;
+        return Math.Sqrt(ex * ex + ey * ey + ez * ez);
+    }
+
+    /// <summary>
+    /// The type-2 fire path aims at the target's obj+0x5C (gFireEntityWeapon.c:254-256,
+    /// gSolveLeadDirection on <c>s1 + 0x5C</c>), and the drone's +0x5C is the basis-transformed 3DBB
+    /// frame centre every drone tick stores last (gUpdateStrategicDrone.c:233 ->
+    /// gUpdateHoverEnemy.c:381-384), not the body position +0x50. Aiming at +0x50 put the bolt
+    /// about 2900 units above the pair centre at closest approach, a trajectory the matched original
+    /// pair code (gTestEntityPairCollision.c:94) rejects. The candidate the turret searches must
+    /// therefore carry the pair centre, and the bolt fired through the production frame must fly at it.
+    /// </summary>
+    [ConftFact]
+    public void OwnTurretAimsItsDirectShotAtTheSkyCaptainPairCentre()
+    {
+        var scene = CreateScene();
+        var sky = scene.SkyCaptain!;
+        var target = sky.Target!;
+        var drone = sky.Drone!;
+        var spawner = scene.CsacSpawner!;
+        Assert.True(spawner.ApplyCommandById(OwnTurretRecord, CsacUnitSpawner.CommandQueueBurst, 1));
+        Frame(scene);
+        var turret = Assert.Single(spawner.SpawnedUnits.Where(u => u.RecordId == OwnTurretRecord));
+        var linked = Assert.IsType<LinkedTurretPlacement>(turret.LinkedTurret);
+        var fire = scene.EnemyFire!;
+        int firedAtStart = FiredCount(linked);
+
+        int frame;
+        for (frame = 0; frame < 900 && fire.ShotCount == 0; frame++)
+        {
+            PinDroneAheadOfMuzzle(scene, linked, 0x8000);
+            Frame(scene);
+        }
+        Assert.True(FiredCount(linked) > firedAtStart, "the turret never fired");
+        Assert.Equal(SkyCaptainRecord, linked.TargetId);
+        var bolt = Assert.Single(fire.ShotViews);
+
+        // The searched candidate: +0x50 stays the body position, +0x5C is the live pair centre.
+        var centre = target.PairCoord!.Value;
+        var candidate = Assert.Single(scene.ArmyAttackWorld!.Entities.Where(e => e.Id == SkyCaptainRecord));
+        Assert.Equal((drone.Body.Pos[0], drone.Body.Pos[1], drone.Body.Pos[2]),
+            (candidate.PositionX, candidate.PositionY, candidate.PositionZ));
+        Assert.Equal((centre.X, centre.Y, centre.Z), (candidate.Vec5CX, candidate.Vec5CY, candidate.Vec5CZ));
+
+        // The fired bolt's line passes the pair centre, not the body origin it used to aim at.
+        var origin = (bolt.X, bolt.Y, bolt.Z);
+        var dir = (bolt.DirX, bolt.DirY, bolt.DirZ);
+        double toCentre = LineDistance(origin, dir, (centre.X, centre.Y, centre.Z));
+        double toBody = LineDistance(origin, dir, (drone.Body.Pos[0], drone.Body.Pos[1], drone.Body.Pos[2]));
+        Assert.True(toCentre < 1024, $"bolt line misses the +0x5C pair centre by {toCentre:F0}");
+        Assert.True(toCentre < toBody, $"bolt line is nearer the +0x50 body ({toBody:F0}) than the centre ({toCentre:F0})");
+    }
+
     [ConftFact]
     public void OwnTurretShotInFlightDoesNotDamageAGroundedCorpse()
     {
