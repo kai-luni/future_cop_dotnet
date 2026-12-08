@@ -403,36 +403,44 @@ public sealed class DeferredSpawnStreamingTests
         var scene = StartConftScene();
         scene.EnableSecondPlayer();
         var reg = scene.ObjectRegistry;
-        var anchors = scene.CurrentViewGroundAnchors;
-        Assert.Equal(2, anchors.Count);
 
-        // Place P1 and P2 far apart relative to P1's reported anchor.
+        // Place P1 and P2 far apart and step one split frame so SecondChaseCamera projects
+        // P2's ground anchor at the new position.
         var p1 = scene.Walker!;
         var p2 = scene.SecondPlayer!;
         p2.X = p1.X + 0x80000;
         p2.Z = p1.Z;
+        scene.AdvanceSplitFrame(RetailClock.TicksPerFrame, 0, 0, AnalogPad.Digital, 0, AnalogPad.Digital);
+
+        var p2Anchor = scene.ViewGroundAnchorTable[1].ToXZ();
+        var anchors = scene.CurrentViewGroundAnchors;
+        Assert.Equal(2, anchors.Count);
+        Assert.Equal(p2Anchor, anchors[1]);
+        Assert.NotEqual((p2.X, p2.Z), p2Anchor);
 
         // Place deferred owner on CONFT flag-4 cell 0x1F (row 0, kind 0x57 -> bucket 5) out of P1's range
-        // but within P2's inclusive 0x1FFFF range.
+        // but on view 1's exact inclusive 0x1FFFF boundary.
         var owner = new MapOccupancySubject
         {
             Id = 5002,
             DeferSpawnWord = 77,
-            X = p2.X + 0x1FFFF,
+            X = p2Anchor.X + 0x1FFFF,
             Y = 0,
-            Z = p2.Z,
+            Z = p2Anchor.Z,
         };
         Assert.Equal(0, reg.TrySpawnAtOwner(owner, column: 0x1F, arg2: 0, row: 0, arg4: 0));
         var wrapper = Assert.Single(reg.DeferredSpawnNodes);
 
-        // Split frame: P1 rejects (> 0x1FFFF), P2 rescues (<= 0x1FFFF).
+        // Split frame: P1 rejects (> 0x1FFFF), P2's projected view-1 anchor rescues (<= 0x1FFFF).
         scene.AdvanceSplitFrame(RetailClock.TicksPerFrame, 0, 0, AnalogPad.Digital, 0, AnalogPad.Digital);
+        Assert.Equal(p2Anchor, scene.ViewGroundAnchorTable[1].ToXZ());
         Assert.True(wrapper.IsLive);
         Assert.Equal(1, reg.ListHeads[5]);
 
-        // Move P2 out of range too -> now neither anchor is within 0x1FFFF, so the node retires.
-        p2.X = owner.X - 0x20000;
+        // Shift P2 by 1 unit in -X so view 1's projected anchor moves to owner.X - 0x20000 -> node retires.
+        p2.X -= 1;
         scene.AdvanceSplitFrame(RetailClock.TicksPerFrame, 0, 0, AnalogPad.Digital, 0, AnalogPad.Digital);
+        Assert.Equal(owner.X - 0x20000, scene.ViewGroundAnchorTable[1].X);
         Assert.False(wrapper.IsLive);
         Assert.Equal(0, reg.ListHeads[5]);
     }
@@ -479,11 +487,19 @@ public sealed class DeferredSpawnStreamingTests
     {
         var scene = StartConftScene();
         var reg = scene.ObjectRegistry;
-        var anchor = Assert.Single(scene.CurrentViewGroundAnchors);
 
-        // Elevate player Y above 0x1FFFF: ViewGroundAnchors still anchors at ground Y = 0
-        // (gGetViewGroundAnchor sets middle component to 0), so (anchor.X, 0x20000, anchor.Z) is out of range.
+        // Elevate player Y above 0x1FFFF and settle the spring-follow eye through production frames.
+        // ViewGroundAnchors still anchors at ground height y = 0 (min(unk54, 0) in gUpdateCameraAnchor),
+        // so (anchor.X, 0x20000, anchor.Z) is out of range while (anchor.X, 0x1FFFF, anchor.Z) is inside.
         scene.Walker!.Y = 0x20000;
+        for (int i = 0; i < 60 && scene.ChaseCamera.FollowHeight != scene.Walker.Y; i++)
+            scene.AdvanceSoloFrame(RetailClock.TicksPerFrame, 0, 0, AnalogPad.Digital);
+        Assert.Equal(scene.Walker.Y, scene.ChaseCamera.FollowHeight);
+
+        var anchor = scene.ViewGroundAnchorTable[0].ToXZ();
+        Assert.Equal(anchor, Assert.Single(scene.CurrentViewGroundAnchors));
+        Assert.NotEqual((scene.Walker.X, scene.Walker.Z), anchor);
+
         var owner = new MapOccupancySubject
         {
             Id = 5003,
@@ -496,11 +512,13 @@ public sealed class DeferredSpawnStreamingTests
         var wrapper = Assert.Single(reg.DeferredSpawnNodes);
 
         scene.AdvanceSoloFrame(RetailClock.TicksPerFrame, 0, 0, AnalogPad.Digital);
+        Assert.Equal(anchor, scene.ViewGroundAnchorTable[0].ToXZ());
         Assert.False(wrapper.IsLive);
         Assert.Equal(0, reg.ListHeads[5]);
 
         owner.Y = 0x1FFFF;
         scene.AdvanceSoloFrame(RetailClock.TicksPerFrame, 0, 0, AnalogPad.Digital);
+        Assert.Equal(anchor, scene.ViewGroundAnchorTable[0].ToXZ());
         Assert.True(wrapper.IsLive);
         Assert.Equal(1, reg.ListHeads[5]);
     }

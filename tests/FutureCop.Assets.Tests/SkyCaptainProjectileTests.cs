@@ -42,13 +42,16 @@ public sealed class SkyCaptainProjectileTests
         Assert.NotNull(sky.AttackEnv.OnPlaySound);
 
         // Park the walker inside the Captain's slot range (record +0x30 -> slot +0x0A,
-        // 0x1800 &lt;&lt; 4 = 0x18000) of its home node: the boss still has to acquire the target
-        // and fire through its own message-6 tick, nothing is forced onto a slot.
+        // 0x1800 &lt;&lt; 4 = 0x18000) of its home node and re-attach so ChaseCamera and
+        // ViewGroundAnchorTable[0] initialize at the parked walker before frame 0:
+        // target acquisition uses the drone's own candidate range (func_8004E5F0), while
+        // the muzzle gSpawnTypeAtOwner tail checks gGetViewGroundAnchor against 0x1FFFF.
         var walker = scene.Walker!;
         walker.X = drone.Body.Pos[0] + 0x8000;
         walker.Y = drone.Body.Pos[1];
         walker.Z = drone.Body.Pos[2];
         walker.AxisX = walker.AxisY = walker.AxisZ = walker.VelocityY = 0;
+        scene.AttachWalker(walker);
 
         int shotFrame = -1;
         for (int f = 0; f < 120; f++)

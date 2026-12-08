@@ -5,8 +5,8 @@ namespace FutureCop.View;
 public sealed partial class LevelScene
 {
     /// <summary>
-    /// Current view ground anchors reported by <see cref="ViewGroundAnchors"/> (player-position
-    /// stand-in; no retail camera projection is implemented).
+    /// Current view ground anchors reported by <see cref="ViewGroundAnchors"/> (projected from
+    /// each active view's camera record into <see cref="ViewGroundAnchorTable"/>).
     /// </summary>
     internal IReadOnlyList<(int X, int Z)> CurrentViewGroundAnchors => ViewGroundAnchors();
 

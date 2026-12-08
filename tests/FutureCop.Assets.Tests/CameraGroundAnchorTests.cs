@@ -349,4 +349,40 @@ public sealed class CameraGroundAnchorTests
         Assert.NotEqual(expectedP1, expectedP2);
         Assert.NotEqual((p2.X, p2.Z), scene.ViewGroundAnchorTable[1].ToXZ());
     }
+
+    [ConftFact]
+    public void SpawnDistanceGateUsesProjectedAnchorInsteadOfPlayerPosition()
+    {
+        var scene = StartConftScene();
+        var reg = scene.ObjectRegistry;
+
+        // Elevate player onto raised ground (Y > 0x1FFFF) and settle the chase camera so the
+        // projected anchor on y = 0 lies farther than 0x1FFFF from (walker.X, 0, walker.Z).
+        scene.Walker!.Y = 0x30000;
+        for (int i = 0; i < 60 && scene.ChaseCamera.FollowHeight != scene.Walker.Y; i++)
+            scene.AdvanceSoloFrame(RetailClock.TicksPerFrame, 0, 0, AnalogPad.Digital);
+        Assert.Equal(scene.Walker.Y, scene.ChaseCamera.FollowHeight);
+
+        var anchor = scene.ViewGroundAnchorTable[0].ToXZ();
+        Assert.Equal(anchor, Assert.Single(scene.CurrentViewGroundAnchors));
+        Assert.False(SpawnTableFactory.IsWithinGroundRange((anchor.X, 0, anchor.Z), (scene.Walker.X, scene.Walker.Z)),
+            "Expected elevated view anchor to sit outside 0x1FFFF of the walker's feet X/Z.");
+
+        // Place a CONFT flag-4 deferred owner at the projected anchor (distance 0 <= 0x1FFFF from
+        // the projected anchor, > 0x1FFFF from player X/Z) and drive one production frame.
+        var owner = new MapOccupancySubject
+        {
+            Id = 5004,
+            DeferSpawnWord = 99,
+            X = anchor.X,
+            Y = 0,
+            Z = anchor.Z,
+        };
+        Assert.Equal(0, reg.TrySpawnAtOwner(owner, column: 0x1F, arg2: 0, row: 0, arg4: 0));
+        var wrapper = Assert.Single(reg.DeferredSpawnNodes);
+
+        scene.AdvanceSoloFrame(RetailClock.TicksPerFrame, 0, 0, AnalogPad.Digital);
+        Assert.True(wrapper.IsLive);
+        Assert.Equal(1, reg.ListHeads[5]);
+    }
 }
