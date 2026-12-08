@@ -1,5 +1,7 @@
 using System.Text;
 using FutureCop.Game;
+using FutureCop.Game.Mech;
+using FutureCop.View;
 using Xunit;
 
 namespace FutureCop.Assets.Tests;
@@ -217,5 +219,134 @@ public sealed class CameraGroundAnchorTests
         foreach (var c in candidates)
             if (!string.IsNullOrEmpty(c) && File.Exists(c)) return File.ReadAllBytes(c);
         return null;
+    }
+
+    private static LevelScene StartConftScene()
+    {
+        var scene = new LevelScene(LevelSceneRetirementTests.FindMission()!);
+        scene.EnableMechMovement();
+        scene.EnableObjectives();
+        return scene;
+    }
+
+    [ConftFact]
+    public void AdvanceSoloFrameUpdatesCameraRecordAndProjectedAnchorOnPitchedAndRaisedView()
+    {
+        var scene = StartConftScene();
+        Assert.True(scene.ChaseCamera.HasCamera);
+        var spawnAnchor = scene.ViewGroundAnchorTable[0];
+
+        // Cycle preset 0 -> 1 -> 2 -> 3 -> 4 (pitch 0x1AE, offsetY 0x5000) through AdvanceSoloFrame.
+        for (int i = 0; i < 4; i++)
+        {
+            scene.AdvanceSoloFrame(RetailClock.TicksPerFrame, 0, ChaseCameraState.CameraButtonMask, AnalogPad.Digital);
+            scene.AdvanceSoloFrame(RetailClock.TicksPerFrame, 0, 0, AnalogPad.Digital);
+            scene.AdvanceSoloFrame(RetailClock.TicksPerFrame, 0, 0, AnalogPad.Digital);
+        }
+        Assert.Equal(4, scene.ChaseCamera.State);
+
+        // Put the player on raised ground (Y > 0x1FFFF) and advance production frames so
+        // gUpdateChaseCamera eases pitch toward 0x1AE and follows the elevated walker.
+        scene.Walker!.Y = 0x30000;
+        for (int i = 0; i < 60; i++)
+            scene.AdvanceSoloFrame(RetailClock.TicksPerFrame, 0, 0, AnalogPad.Digital);
+
+        var camera = scene.ChaseCamera.AnchorCamera;
+        var expected = CameraGroundAnchor.Project(camera, scene.PlayerUnit!.WorldY);
+        var actual = scene.ViewGroundAnchorTable[0];
+
+        Assert.Equal(0x1AE, scene.ChaseCamera.CameraPitch);
+        Assert.Equal(expected, actual);
+        Assert.NotEqual(spawnAnchor, actual);
+        Assert.Equal(scene.ChaseCamera.Eye, (camera.EyeX, camera.EyeY, camera.EyeZ));
+        Assert.Equal(-RetailAngles.SinCos(0x1AE).Sin, camera.AxisY);
+        Assert.NotEqual((scene.Walker.X, scene.Walker.Z), actual.ToXZ());
+    }
+
+    [ConftFact]
+    public void RenderCellWindowOriginUsesProjectedAnchorInsteadOfPlayerPosition()
+    {
+        var scene = StartConftScene();
+        // CONFT pad 47 sits amid visible type-0x60 scene props (see DeferredScenePropTests).
+        // Find the furthest-south prop on that column or the furthest-north prop so placing the
+        // player just south of a 0x20000 cell edge puts a visible prop in column 4 of the
+        // projected window [pair.CellZ .. pair.CellZ + 4] while excluding it from [playerCellZ .. playerCellZ + 4].
+        var pad = scene.PurchasePads!.FindPad(47)!;
+        int padCellX = pad.WorldX >> 17;
+        int padCellZ = pad.WorldZ >> 17;
+        var prop = scene.ObjectRegistry.SceneRenderProps
+            .OfType<SceneProp>()
+            .First(p => p.ModelId > 0 && Math.Abs(p.Row - padCellX) <= 1 && Math.Abs(p.Column - padCellZ) <= 1);
+
+        int boundaryZ = (prop.Column - 2) << 17;
+        int walkerX = prop.Row << 17;
+        int walkerZ = boundaryZ - 0x4000;
+        int ground = LevelGround.Height(scene.Map, walkerX, 0x100000, walkerZ, out _);
+
+        scene.AttachWalker(new MechBody { X = walkerX, Y = ground, Z = walkerZ, Angle = 0, Form = 0 });
+        scene.Walker!.Y = 0x40000;
+        for (int i = 0; i < 8; i++)
+            scene.AdvanceSoloFrame(RetailClock.TicksPerFrame, 0, 0, AnalogPad.Digital);
+
+        var pair = scene.ViewGroundAnchorTable[0];
+        int playerCellZ = (scene.Walker.Z >> 17) - 2;
+        Assert.Equal(prop.Column - 5, playerCellZ);
+        Assert.True(pair.CellZ >= prop.Column - 4, $"Expected projected CellZ >= {prop.Column - 4}, got {pair.CellZ}");
+        Assert.True(prop.Column - pair.CellZ < 5, "Prop should sit inside the projected 5x5 window.");
+
+        // Render with the viewer camera looking toward +Z (Yaw 0): the projected origin brings
+        // prop.Column into the 5x5 cell window while the player-position origin would exclude it.
+        scene.Render(new LevelCamera(0.0, 20.0, 0x1200));
+        int visibleAtProjected = scene.VisibleSceneProps;
+        int playerCellX = (scene.Walker.X >> 17) - 2;
+        var rotation = Gte.Load(scene.LastView!.Value with { Tx = 0, Ty = 0, Tz = 0 });
+        var eye = scene.Eye;
+        var playerWindow = CellWindow.Sample(scene.Map, eye.X, eye.Y, eye.Z, playerCellZ, playerCellX, 1, rotation);
+        int visibleAtPlayer = 0;
+        foreach (var candidate in scene.ObjectRegistry.SceneRenderProps)
+        {
+            if (candidate is PlacedProp placed && (placed.ObjectFlags & 0x20) != 0) continue;
+            if (candidate is MoverObject mover && (mover.ObjectFlags & 0x20) != 0) continue;
+            int row = candidate.Row - playerCellX;
+            int col = candidate.Column - playerCellZ;
+            if ((uint)row < 5 && (uint)col < 5 && playerWindow[row * 5 + col].Mask != 0)
+                visibleAtPlayer++;
+        }
+        Assert.True(visibleAtProjected > visibleAtPlayer,
+            $"Expected projected cell window ({pair.CellZ}, {pair.CellX}) to include more visible props than player window ({playerCellZ}, {playerCellX}): {visibleAtProjected} vs {visibleAtPlayer}");
+    }
+
+    [ConftFact]
+    public void AdvanceSplitFrameUpdatesSecondPlayerAnchorFromItsOwnCamera()
+    {
+        var scene = StartConftScene();
+        scene.EnableSecondPlayer();
+
+        var p1 = scene.Walker!;
+        var p2 = scene.SecondPlayer!;
+        p2.X = p1.X + 0x40000;
+        p2.Y = 0x30000;
+        p2.Z = p1.Z + 0x20000;
+        p2.Angle = 0x400; // 90 degrees yaw, distinct from P1
+
+        // Press Select on port 1 only so P2 transitions to preset 1 while P1 stays at preset 0.
+        scene.AdvanceSplitFrame(RetailClock.TicksPerFrame, 0, 0, AnalogPad.Digital,
+            ChaseCameraState.CameraButtonMask, AnalogPad.Digital);
+        scene.AdvanceSplitFrame(RetailClock.TicksPerFrame, 0, 0, AnalogPad.Digital, 0, AnalogPad.Digital);
+
+        Assert.Equal(0, scene.ChaseCamera.State);
+        Assert.Equal(1, scene.SecondChaseCamera.State);
+        Assert.True(scene.SecondChaseCamera.HasCamera);
+
+        var p1Cam = scene.ChaseCamera.AnchorCamera;
+        var p2Cam = scene.SecondChaseCamera.AnchorCamera;
+        Assert.NotEqual(p1Cam, p2Cam);
+
+        var expectedP1 = CameraGroundAnchor.Project(p1Cam, scene.PlayerUnit!.WorldY);
+        var expectedP2 = CameraGroundAnchor.Project(p2Cam, scene.SecondPlayerUnit!.WorldY);
+        Assert.Equal(expectedP1, scene.ViewGroundAnchorTable[0]);
+        Assert.Equal(expectedP2, scene.ViewGroundAnchorTable[1]);
+        Assert.NotEqual(expectedP1, expectedP2);
+        Assert.NotEqual((p2.X, p2.Z), scene.ViewGroundAnchorTable[1].ToXZ());
     }
 }

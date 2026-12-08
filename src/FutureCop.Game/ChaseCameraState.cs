@@ -1,5 +1,7 @@
 using System;
 using System.Collections.Generic;
+using FutureCop.Assets;
+using FutureCop.Game.Mech;
 
 namespace FutureCop.Game;
 
@@ -64,8 +66,89 @@ public sealed class ChaseCameraState
         new(6, 0x0A, 18, -90.0, State56ElevationDelta, Zoom300ModelUnits),
     };
 
+    private readonly record struct ViewPresetEntry(
+        short Yaw,
+        short Pitch,
+        int Distance,
+        int OffsetX,
+        int OffsetY,
+        int OffsetZ);
+
+    // Retail D_8009AD08[0..18] (asm/us/main.s:161663-161758). Entries 0..8 get their boom
+    // distance lazily from gComputeBoomDistance(pitch) (gResetActorAndPlaceView.c:198-206).
+    private static readonly ViewPresetEntry[] ViewPresetTable =
+    {
+        new(0,                    0x014A, ComputeBoomDistance(0x014A), 0, 0x4000, 0),
+        new(0,                    0x0212, ComputeBoomDistance(0x0212), 0, 0,      0x2000),
+        new(0,                    0x03A2, ComputeBoomDistance(0x03A2), 0, 0x4000, 0x2000),
+        new(0x0400,               0x014A, ComputeBoomDistance(0x014A), 0, 0x4000, 0x2000),
+        new(0x0C00,               0x014A, ComputeBoomDistance(0x014A), 0, 0x4000, 0x2000),
+        new(0,                    0x01AE, ComputeBoomDistance(0x01AE), 0, 0x5000, 0),
+        new(0x0200,               0x014A, ComputeBoomDistance(0x014A), 0, 0x4000, 0x2000),
+        new(0x0E00,               0x014A, ComputeBoomDistance(0x014A), 0, 0x4000, 0x2000),
+        new(0x0800,               0x014A, ComputeBoomDistance(0x014A), 0, 0x4000, 0x2000),
+        new(0x0600,               0x0200, 0xB000,                      0, 0,      0),
+        new(0x0A00,               0x0200, 0xB000,                      0, 0,      0),
+        new(0x0E00,               0x0200, 0xB000,                      0, 0,      0),
+        new(0x0200,               0x0200, 0xB000,                      0, 0,      0),
+        new(0x0200,               0x0300, 0x9000,                      0, 0,      0),
+        new(0x0600,               0x0300, 0x9000,                      0, 0,      0),
+        new(0x0A00,               0x0300, 0x9000,                      0, 0,      0),
+        new(unchecked((short)0xFE00), 0x0300, 0x9000,                  0, 0,      0),
+        new(0,                    0x0200, 0xB000,                      0, 0,      0),
+        new(0,                    0x00FF, -1,                          0, 0x5800, 0),
+    };
+
+    // Retail D_8009AEC4[0..6].indices (asm/us/main.s:161759-161800).
+    private static readonly sbyte[][] PresetIndices =
+    {
+        new sbyte[] { 3, 0, 1, 2, -1 },
+        new sbyte[] { 3, 0, 1, 2, -1 },
+        new sbyte[] { 3, 0, 1, 2, -1 },
+        new sbyte[] { 3, 0, 1, 2, -1 },
+        new sbyte[] { 3, 5, 2, -1 },
+        new sbyte[] { 3, 18, 0, 1, 2, -1 },
+        new sbyte[] { 3, 18, 0, 1, 2, -1 },
+    };
+
     /// <summary>Current chase camera preset state <c>0..6</c> (<c>info-&gt;state</c>, <c>800569EC.c:232-246</c>).</summary>
     public int State { get; set; }
+
+    /// <summary>True once <see cref="PlaceAtSpawn"/> or <see cref="StepTransform"/> populated the camera record.</summary>
+    public bool HasCamera { get; private set; }
+
+    /// <summary>Active camera yaw (<c>gCamera-&gt;yaw</c> at <c>+0x20</c>, signed 12-bit).</summary>
+    public int CameraYaw { get; private set; }
+
+    /// <summary>Active camera pitch (<c>gCamera-&gt;pitch</c> at <c>+0x1C</c>, signed 12-bit).</summary>
+    public int CameraPitch { get; private set; }
+
+    /// <summary>Active camera eye (<c>gCamera-&gt;eye</c> at <c>+0x7C/+0x80/+0x84</c>, <c>gSetCameraPosition.c:54</c>).</summary>
+    public (int X, int Y, int Z) Eye { get; private set; }
+
+    /// <summary>Spring-eased follow height (<c>info+0xD4</c>, <c>gSpringFollowHeight.c:44-89</c>).</summary>
+    public int FollowHeight { get; private set; }
+
+    /// <summary>Zoom accumulator (<c>info-&gt;zoom</c> at <c>+0xA8</c>, <c>gUpdateChaseCamera.c:310-337</c>).</summary>
+    public int Zoom { get; private set; }
+
+    private int _followAccum;
+    private int _offsetX, _offsetY, _offsetZ;
+    private int _currentSlot = 1;
+    private int _nextSlot = 1;
+    private int _blockedTimer;
+    private int _cooldown = 900;
+    private int _halfTickAccum;
+    // gCamera->rotation (+0x58..+0x78): three row-major 16.16 axes built by gBuildRotationMatrix.
+    // Axis58 = [0..2] (+0x58), Axis64 = [3..5] (+0x64), Axis70 = [6..8] (+0x70).
+    private readonly int[] _rotation = new int[9];
+
+    /// <summary>
+    /// Current camera words mapped into the <c>*gCamera</c> layout (<c>gSetCameraRotation.c:49-50</c>,
+    /// <c>gSetCameraPosition.c:54</c>, <c>gUpdateCameraAnchor.c:4-13</c>).
+    /// </summary>
+    public CameraGroundAnchorCamera AnchorCamera =>
+        new(_rotation[6], _rotation[7], _rotation[8], Eye.X, Eye.Y, Eye.Z);
 
     /// <summary>
     /// The shake charge <c>info+0xD0</c>: <c>gAddCameraShake</c> (func_80057358, called from
@@ -90,6 +173,365 @@ public sealed class ChaseCameraState
         State = 0;
         ButtonPhase = WeaponInput.PhaseIdle;
         Shake = 0;
+        HasCamera = false;
+        CameraYaw = 0;
+        CameraPitch = 0;
+        Eye = default;
+        FollowHeight = 0;
+        Zoom = 0;
+        _followAccum = 0;
+        _offsetX = _offsetY = _offsetZ = 0;
+        _currentSlot = 1;
+        _nextSlot = 1;
+        _blockedTimer = 0;
+        _cooldown = 900;
+        _halfTickAccum = 0;
+        Array.Clear(_rotation);
+    }
+
+    /// <summary>
+    /// Initializes the chase camera at player spawn (<c>gResetActorAndPlaceView</c>,
+    /// <c>src/game/gameplay-ai/gResetActorAndPlaceView.c:237-289</c>).
+    /// </summary>
+    public void PlaceAtSpawn(int posX, int posY, int posZ, int heading)
+    {
+        Reset();
+        var entry = ViewPresetTable[PresetIndices[0][1]];
+        int yaw = unchecked(heading + entry.Yaw);
+        Eye = ComputeCameraEye(posX, posY, posZ, heading, yaw, entry.Pitch, entry.Distance,
+            entry.OffsetX, entry.OffsetY, entry.OffsetZ, zoom: 0, heightBias: 0);
+        SetCameraRotation(yaw, entry.Pitch);
+        _offsetX = entry.OffsetX;
+        _offsetY = entry.OffsetY;
+        _offsetZ = entry.OffsetZ;
+        FollowHeight = posY;
+        _followAccum = 0;
+        HasCamera = true;
+    }
+
+    /// <summary>
+    /// Updates the camera transform for one frame (<c>gUpdateChaseCamera</c>,
+    /// <c>src/game/gpu-2d-hud/gUpdateChaseCamera.c:249-564</c>): spring follow height, sight-line
+    /// fallback, yaw/pitch smoothing, offset lerp, <c>gComputeCameraEye</c>,
+    /// <c>gSetCameraRotation</c>, zoom shift, shake jitter, and <c>gSetCameraPosition</c>.
+    /// </summary>
+    public void StepTransform(
+        int posX,
+        int posY,
+        int posZ,
+        (int X, int Y, int Z) aimPoint,
+        int heading,
+        int elapsed,
+        LevelMap? map = null)
+    {
+        int speed = unchecked(elapsed + _halfTickAccum) >> 1;
+        _halfTickAccum = unchecked(elapsed + _halfTickAccum) & 1;
+
+        int followY = SpringFollowHeight(posY, elapsed, speed);
+        int state = ((State % PresetCount) + PresetCount) % PresetCount;
+        var indices = PresetIndices[state];
+        uint flags = Presets[state].Flags;
+
+        if ((flags & 9) != 0)
+        {
+            Zoom = unchecked((short)(Zoom + elapsed));
+            int limit = (flags & 1) != 0 ? 256 : 300;
+            if (Zoom > limit) Zoom = limit;
+        }
+        else
+        {
+            Zoom = unchecked((short)(Zoom - elapsed));
+            if (Zoom < 0) Zoom = 0;
+        }
+
+        if (_cooldown > 0)
+            _cooldown = unchecked((short)(_cooldown - elapsed));
+
+        if ((flags & 2) != 0)
+            heading = -1024;
+
+        if ((flags & 4) != 0 && map is not null)
+        {
+            var probe = ViewPresetTable[indices[_currentSlot]];
+            var testEye = ComputeCameraEye(posX, followY, posZ, heading,
+                unchecked(heading + probe.Yaw), probe.Pitch, probe.Distance,
+                probe.OffsetX, probe.OffsetY, probe.OffsetZ, Zoom, heightBias: 0);
+            int blocked = TestCameraSightLine(map, aimPoint, testEye);
+            if (blocked != 0 || _currentSlot != 1)
+            {
+                _blockedTimer = unchecked((short)(_blockedTimer + elapsed));
+                if (_blockedTimer > 120)
+                {
+                    _blockedTimer = 0;
+                    if (_currentSlot != 1)
+                    {
+                        var primary = ViewPresetTable[indices[1]];
+                        var primaryEye = ComputeCameraEye(posX, followY, posZ, heading,
+                            unchecked(heading + primary.Yaw), primary.Pitch, primary.Distance,
+                            primary.OffsetX, primary.OffsetY, primary.OffsetZ, Zoom, heightBias: 0);
+                        if (TestCameraSightLine(map, aimPoint, primaryEye) == 0)
+                        {
+                            blocked = 0;
+                            _currentSlot = 1;
+                            _nextSlot = 1;
+                        }
+                    }
+                    if (blocked != 0)
+                    {
+                        _nextSlot++;
+                        if (indices[_nextSlot] < 0) _nextSlot = 2;
+                        var candidate = ViewPresetTable[indices[_nextSlot]];
+                        var candidateEye = ComputeCameraEye(posX, followY, posZ, heading,
+                            unchecked(heading + candidate.Yaw), candidate.Pitch, candidate.Distance,
+                            candidate.OffsetX, candidate.OffsetY, candidate.OffsetZ, Zoom, heightBias: 0);
+                        if (TestCameraSightLine(map, aimPoint, candidateEye) == 0)
+                            _currentSlot = _nextSlot;
+                        else
+                            _blockedTimer = 120;
+                    }
+                }
+            }
+            else
+            {
+                _blockedTimer = 0;
+            }
+        }
+
+        var offset = ViewPresetTable[indices[_currentSlot]];
+        int yaw = EaseAngleShortest(CameraYaw, unchecked(heading + offset.Yaw), speed);
+        int pitch = EaseAngleShortest(CameraPitch, offset.Pitch, speed);
+
+        int pitchRate = (elapsed << 9) >> 8;
+        int oldPitch = CameraPitch;
+        if (pitch > oldPitch)
+        {
+            if (pitch - oldPitch > pitchRate) pitch = oldPitch + pitchRate;
+        }
+        else if (oldPitch - pitch > pitchRate)
+        {
+            pitch = oldPitch - pitchRate;
+        }
+
+        yaw &= 0xFFF;
+        if (yaw >= 0x800) yaw -= 0x1000;
+        int normalYaw = CameraYaw & 0xFFF;
+        if (normalYaw >= 0x800) normalYaw -= 0x1000;
+        CameraYaw = normalYaw;
+        int yawDiff = normalYaw - yaw;
+        if (Math.Abs(yawDiff) >= 0x800)
+            yaw += yawDiff > 0 ? 0x1000 : -0x1000;
+
+        int yawRate = (elapsed << 10) >> 8;
+        int oldYaw = CameraYaw;
+        if (yaw > oldYaw)
+        {
+            if (yaw - oldYaw > yawRate) yaw = oldYaw + yawRate;
+        }
+        else if (oldYaw - yaw > yawRate)
+        {
+            yaw = oldYaw - yawRate;
+        }
+
+        int distance = ComputeBoomDistance(pitch);
+        int dx = unchecked(offset.OffsetX - _offsetX);
+        int dy = unchecked(offset.OffsetY - _offsetY);
+        int dz = unchecked(offset.OffsetZ - _offsetZ);
+        int length = NormalizeGetLength(ref dx, ref dy, ref dz);
+        int offsetRate = (elapsed * 5 << 8) >> 4;
+        if (length < offsetRate)
+        {
+            _offsetX = offset.OffsetX;
+            _offsetY = offset.OffsetY;
+            _offsetZ = offset.OffsetZ;
+        }
+        else
+        {
+            _offsetX = unchecked(_offsetX + MechMath.Fmul(dx, offsetRate));
+            _offsetY = unchecked(_offsetY + MechMath.Fmul(dy, offsetRate));
+            _offsetZ = unchecked(_offsetZ + MechMath.Fmul(dz, offsetRate));
+        }
+
+        var eye = ComputeCameraEye(posX, followY, posZ, heading, yaw, pitch, distance,
+            _offsetX, _offsetY, _offsetZ, Zoom, heightBias: 0);
+        SetCameraRotation(yaw, pitch);
+        eye = VectorMulAdd(eye, _rotation[6], _rotation[7], _rotation[8], unchecked(Zoom << 7));
+        if (Shake != 0)
+        {
+            var (axis64, axis58) = ShakeJitter();
+            eye = VectorMulAdd(eye, _rotation[3], _rotation[4], _rotation[5], unchecked(axis64 << 3));
+            eye = VectorMulAdd(eye, _rotation[0], _rotation[1], _rotation[2], unchecked(axis58 << 3));
+        }
+        Eye = eye;
+        HasCamera = true;
+    }
+
+    private void SetCameraRotation(int yaw, int pitch)
+    {
+        // gSetCameraRotation (func_80017860, gSetCameraRotation.c:49-53): writes gCamera->rotation (+0x58..+0x78)
+        // via gBuildRotationMatrix(yaw, pitch, 0), plus pitch (+0x1C) and yaw (+0x20).
+        MechWalker.RotationMatrix(yaw, pitch, 0, _rotation);
+        CameraPitch = pitch;
+        CameraYaw = yaw;
+    }
+
+    private int SpringFollowHeight(int targetY, int elapsed, int speed)
+    {
+        int delta = unchecked(targetY - FollowHeight);
+        int value = targetY;
+        if (delta != 0)
+        {
+            int v = unchecked(delta << 3);
+            int step = MechMath.Fmul(v, v);
+            v = MechMath.Fmul(step, v);
+            int rounded = v < 0 ? unchecked(v + 7) : v;
+            v = rounded >> 3;
+            if ((v ^ _followAccum) < 0) _followAccum = 0;
+            for (int i = speed; i > 0; i--)
+                _followAccum = unchecked(_followAccum + v);
+            step = (_followAccum >> 14) * elapsed;
+            if (Math.Abs(step) < 256) step = 0;
+            if (Math.Abs(delta) < Math.Abs(step)) step = delta;
+            value = unchecked(FollowHeight + step);
+        }
+        else
+        {
+            _followAccum = 0;
+        }
+        FollowHeight = value;
+        return value;
+    }
+
+    /// <summary>gComputeBoomDistance (func_800564A8, gComputeBoomDistance.c:38-59).</summary>
+    public static int ComputeBoomDistance(int pitch)
+    {
+        int value = unchecked(0x10000 - (((pitch - 0x14A) << 16) / 600));
+        value = unchecked(0x10000 - MechMath.Fmul(value, value));
+        int r = unchecked(MechMath.Fmul(0x20000, value) + 0xD800);
+        return r <= 0x8FFF ? 0x9000 : r;
+    }
+
+    private static int EaseAngleShortest(int current, int target, int steps)
+    {
+        current &= 0xFFF;
+        if (current >= 0x800) current -= 0x1000;
+        target &= 0xFFF;
+        if (target >= 0x800) target -= 0x1000;
+        int difference = target - current;
+        if (Math.Abs(difference) >= 0x800)
+            current += difference > 0 ? 0x1000 : -0x1000;
+        int start = current;
+        for (int i = steps; i > 0; i--)
+            current = (current * 31 + target) / 32;
+        if (current == start && current != target)
+        {
+            if (difference < 0)
+            {
+                if (-difference < steps) steps = -difference;
+                current -= steps;
+            }
+            else
+            {
+                if (difference < steps) steps = difference;
+                current += steps;
+            }
+        }
+        return current;
+    }
+
+    private static int NormalizeGetLength(ref int x, ref int y, ref int z)
+    {
+        int ax = x < 0 ? unchecked(-x) : x;
+        int ay = y < 0 ? unchecked(-y) : y;
+        int az = z < 0 ? unchecked(-z) : z;
+        int m = Math.Max(ax, Math.Max(ay, az));
+        if (m < 0x200)
+        {
+            x <<= 10; y <<= 10; z <<= 10;
+        }
+        else if (m > 0x800000)
+        {
+            x >>= 10; y >>= 10; z >>= 10;
+        }
+        int sum = unchecked(MechMath.Fmul(x, x) + MechMath.Fmul(y, y) + MechMath.Fmul(z, z));
+        int len = MechMath.Sqrt12(sum);
+        int t = len << 2;
+        if (t >= 2)
+        {
+            int scale = unchecked((int)(0x80000000u / (uint)(t >> 1)));
+            x = MechMath.Fmul(x, scale);
+            y = MechMath.Fmul(y, scale);
+            z = MechMath.Fmul(z, scale);
+        }
+        if (m < 0x200) t >>= 10;
+        else if (m > 0x800000) t = len << 12;
+        return t;
+    }
+
+    private static (int X, int Y, int Z) VectorMulAdd((int X, int Y, int Z) a, int bx, int by, int bz, int scale) =>
+        (unchecked(a.X + MechMath.Fmul(bx, scale)),
+         unchecked(a.Y + MechMath.Fmul(by, scale)),
+         unchecked(a.Z + MechMath.Fmul(bz, scale)));
+
+    private static (int X, int Y, int Z) ComputeCameraEye(
+        int posX, int posY, int posZ,
+        int heading, int angle, int pitch, int distance,
+        int offsetX, int offsetY, int offsetZ,
+        int zoom, int heightBias)
+    {
+        var (sinH, cosH) = MechMath.SinCos(heading);
+        int f = 0x100 - (zoom / 2);
+        int vx = (offsetX * f) / 256;
+        int vy = (offsetY * f) / 256 - ((heightBias * 21 * 256) >> 16);
+        int vz = (offsetZ * f) / 256;
+        vy = unchecked(vy + posY);
+        distance = unchecked(distance + posY / 2);
+
+        var (sinP, cosP) = MechMath.SinCos(pitch);
+        int scale;
+        if (cosP > 0)
+        {
+            scale = sinP > 0
+                ? CameraGroundAnchor.Fmulu(cosP, 0x80000000u / (uint)(sinP >> 1))
+                : -CameraGroundAnchor.Fmulu(cosP, 0x80000000u / (uint)((-sinP) >> 1));
+        }
+        else
+        {
+            scale = sinP <= 0
+                ? CameraGroundAnchor.Fmulu(-cosP, 0x80000000u / (uint)((-sinP) >> 1))
+                : -CameraGroundAnchor.Fmulu(-cosP, 0x80000000u / (uint)(sinP >> 1));
+        }
+        scale = MechMath.Fmul(unchecked(distance - vy), scale);
+        if (scale < 0) scale = unchecked(-scale);
+
+        int rx = unchecked(MechMath.Fmul(cosH, vz) - MechMath.Fmul(sinH, vx));
+        int rz = unchecked(MechMath.Fmul(sinH, vz) + MechMath.Fmul(cosH, vx));
+        var (sinA, cosA) = MechMath.SinCos(angle);
+        int outX = unchecked(rz + posX - MechMath.Fmul(scale, sinA));
+        int outZ = unchecked((rx + posZ) - MechMath.Fmul(scale, cosA));
+        return (outX, distance, outZ);
+    }
+
+    private static int TestCameraSightLine(LevelMap map, (int X, int Y, int Z) from, (int X, int Y, int Z) to)
+    {
+        var start = new Vec3(from.X, from.Y, from.Z);
+        var end = new Vec3(to.X, to.Y, to.Z);
+        var mid = new Vec3((start.X + end.X) >> 1, (start.Y + end.Y) >> 1, (start.Z + end.Z) >> 1);
+        if (start.Y <= 0x7FFF)
+        {
+            while (mid.Y > 0x8000)
+            {
+                end = mid;
+                mid = new Vec3((start.X + end.X) >> 1, (start.Y + end.Y) >> 1, (start.Z + end.Z) >> 1);
+            }
+        }
+        var ray = MechCollision.Ray(map, end, start, floors: true, callerS1: 1);
+        if ((ray.Result & 0x8000) != 0 && ray.Hit is { } hit)
+        {
+            ray = MechCollision.Ray(map, start, hit, floors: true, callerS1: 1);
+            if ((ray.Result & 0x8000) != 0)
+                return 0;
+        }
+        return ray.Result;
     }
 
     /// <summary>
@@ -169,7 +611,13 @@ public sealed class ChaseCameraState
     {
         ButtonPhase = DecodeButtonEdge(translatedPadWord, CameraButtonMask, ButtonPhase);
         if (ButtonPhase == WeaponInput.PhasePressed && !frozen)
+        {
             CyclePreset();
+            _nextSlot = 1;
+            _currentSlot = 1;
+            _blockedTimer = 0;
+            _cooldown = 900;
+        }
         return ApplyCameraZoneOverlap(zones, x, z, radius);
     }
 
