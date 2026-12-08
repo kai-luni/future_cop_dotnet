@@ -192,6 +192,55 @@ public class PortraitPlaybackTests
         Assert.All(rgbOff, b => Assert.Equal(Sentinel, b));
     }
 
+    /// <summary>
+    /// Two portraits in a row. The bank end of the first performs the voice release of
+    /// gMarkPortraitVoiceStopped.c:33-38 - the only writer that clears the <c>0x10</c> latch of
+    /// gStepSynchronizedPortrait.c:56 - so the <c>0x70</c> gate of the request queue
+    /// (gServiceStreamRequestQueue.c:81) opens again, and the start of the second runs the queue flush
+    /// of func_80029520 (:118, gFlushDeferredAssetReleases.c:57-59): chunk count and frame sum go to
+    /// zero and <c>current</c> to <c>0xFF</c> before the new chunks land. Without the one the queue
+    /// never serves the second request; without the other the first portrait's two chunks stay queued
+    /// and replay.
+    /// </summary>
+    [MissionFact(M2C)]
+    public void TwoSuccessivePortraitsBothPlay()
+    {
+        string mission = RetailMissions.Find(M2C)!;
+        var banks = CanmPortraitBank.FindAll(File.ReadAllBytes(mission));
+        Assert.True(banks.Count >= 4, "M2C carries fewer than four CANM chunks");
+        var scene = CrimeWarScene();
+        var portrait = scene.Portrait!;
+        var ring = scene.PurchasePads!.VmState.EventRing;
+
+        Play(PortraitStreamId, 0);
+        // The queue flush of the second start drops the first portrait's queue before its own chunks
+        // land, so the slots hold the next two chunks in file order and the frame index restarts.
+        Play(PortraitStreamId + 1, 2);
+
+        void Play(int streamId, int firstChunk)
+        {
+            ring.Append((short)streamId);
+            AdvanceFrame(scene, 1);   // the request: the 0x40 load bit and the id latch
+            Assert.Equal(streamId, portrait.OutStreamId);
+            Assert.Equal(0, portrait.ChunkCount);       // func_80029520 zeroed the queue
+            Assert.Equal(0, portrait.FrameTotal);
+            Assert.Equal(PortraitPlayback.NoFrame, portrait.Current);
+            AdvanceFrame(scene, 1);   // the module's chunks, then the frame-close step
+            Assert.Equal(2, portrait.ChunkCount);
+            Assert.Equal(banks[firstChunk].FrameCount + banks[firstChunk + 1].FrameCount,
+                portrait.FrameTotal);
+            Assert.Equal(banks[firstChunk].Offset, portrait.QueuedChunk(0)!.Offset);
+            Assert.Equal(banks[firstChunk + 1].Offset, portrait.QueuedChunk(1)!.Offset);
+            Assert.Equal(0, portrait.Current);
+            Assert.True(scene.FrameSwitch);
+            // One tick per frame until the bank is spent (:68-70 turns the switch off).
+            for (int tick = 0; tick < 4000 && scene.FrameSwitch; tick++)
+                AdvanceFrame(scene, 1);
+            Assert.False(scene.FrameSwitch);
+            Assert.Equal(portrait.FrameTotal - 1, portrait.Current);
+        }
+    }
+
     [MissionFact(M2C)]
     public void PortraitPanel_IsSuppressedWhileTheStreamIsPreempted()
     {

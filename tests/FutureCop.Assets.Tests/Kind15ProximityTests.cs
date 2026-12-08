@@ -47,7 +47,16 @@ public sealed class Kind15ProximityTests
     /// Fires <paramref name="id"/> through the pad path and flies the shot to retirement, returning
     /// the position it holds at the start of every frame plus the position it retires at.
     /// </summary>
-    private static List<(int X, int Y, int Z)> FireAndFly(LevelScene scene, LevelWeapons weapons, byte id)
+    private static List<(int X, int Y, int Z)> FireAndFly(LevelScene scene, LevelWeapons weapons, byte id) =>
+        FireAndFly(scene, weapons, id, null).Flight;
+
+    /// <summary>
+    /// <see cref="FireAndFly(LevelScene, LevelWeapons, byte)"/> with the frame-by-frame blast count of
+    /// <paramref name="target"/>: entry <c>i</c> is the number of message-9 blasts it has taken after
+    /// the frame that started at <c>Flight[i]</c>, so a test can tell the frame a blast landed on.
+    /// </summary>
+    private static (List<(int X, int Y, int Z)> Flight, List<int> Blasts) FireAndFly(
+        LevelScene scene, LevelWeapons weapons, byte id, ProximityTarget? target)
     {
         weapons.Equip(new byte[] { id, 1, 0 });
         Shot? shot = null;
@@ -58,13 +67,15 @@ public sealed class Kind15ProximityTests
         }
         Assert.NotNull(shot);
         var positions = new List<(int X, int Y, int Z)>();
+        var blasts = new List<int>();
         while (weapons.Shots.Contains(shot) && positions.Count < 400)
         {
             positions.Add((shot.X, shot.Y, shot.Z));
             scene.AdvanceSoloFrame(RetailClock.TicksPerFrame, 1, 0, AnalogPad.Digital);
+            blasts.Add(target?.Hits.Count ?? 0);
         }
         positions.Add((shot.X, shot.Y, shot.Z));
-        return positions;
+        return (positions, blasts);
     }
 
     private static (int X, int Y, int Z) SpawnPoint()
@@ -85,12 +96,17 @@ public sealed class Kind15ProximityTests
 
     /// <summary>
     /// gStepProjectileMotion.c:168-207 against the shipped static lob: a candidate inside the two
-    /// radii stops the projectile at the contact point through the transition of :196-204, and the
-    /// retirement blast of gHandleProjectileMessage.c:89-90 (the port's stand-in for the unported
-    /// gSpawnEntityPrimaryType impact path) lands once, from the ship's own source word.
+    /// radii takes the contact writes of :196-203 - lifetime 0x12C, velocity (0, -0x8000, 0), the
+    /// radius word cleared, gravity 0x8000, the spin angle cleared and the control word
+    /// <c>(unkD0 &amp; 0xFE) | 2</c> - and the shot then keeps falling. Bit 0 of the control word is
+    /// <em>cleared</em> by that write, so the motion gate of :208 stays open, the gravity of :242-245
+    /// and the ray of :247-261 keep running, and the shot only retires on the 0x12C lifetime
+    /// (:267-268). The single message-4 blast of gHandleProjectileMessage.c:89-90 (the port's stand-in
+    /// for the unported gSpawnEntityPrimaryType impact path) therefore lands at the retirement
+    /// position, from the ship's own source word.
     /// </summary>
     [ConftFact]
-    public void StaticLobDetonatesOnAProximityCandidateAndBlastsOnce()
+    public void StaticLobContactKeepsTheShotFallingAndBlastsAtRetirement()
     {
         var probe = NewScene(out var probeWeapons, out _);
         var free = FireAndFly(probe, probeWeapons, 0x22);
@@ -103,19 +119,61 @@ public sealed class Kind15ProximityTests
         var target = new ProximityTarget(9201, CandidateOf(spawn));
         scene.Entities!.Spawn(target);
 
-        var flight = FireAndFly(scene, weapons, 0x22);
-        // gStepProjectileMotion.c:203 clears control bit 0, so the projectile stops at the contact
-        // point instead of falling any further: the flight has no movement left.
-        Assert.Equal(2, flight.Count);
-        Assert.Equal(flight[0], flight[1]);
+        var (flight, blasts) = FireAndFly(scene, weapons, 0x22, target);
+        // The candidate sits 0x4E20 below the launch point, so the contact of :195 happens on the
+        // first motion frame, with the shot still at the launch point.
         Assert.Equal(spawn, flight[0]);
+        // :197 velocity.y = -0x8000 with the 0x8000 gravity of :201: one frame of the flick at
+        // 5 ticks steps the shot down by 555 units, not up and not by a shorter word.
+        Assert.Equal(-555, flight[1].Y - flight[0].Y);
+        // The motion block keeps running after the contact: the shot descends frame after frame.
+        for (int i = 2; i <= 5; i++)
+            Assert.True(flight[i].Y < flight[i - 1].Y,
+                "frame " + i + " did not descend: " + string.Join(",", flight.Take(i + 1).Select(p => p.Y - spawn.Y)));
+        // :196 lifetime 0x12C at 5 ticks per frame: 60 steps and the retirement position.
+        Assert.Equal(61, flight.Count);
         Assert.Empty(weapons.Shots);
+        // It landed on the way (:219-246 bounces it) and retired 62 units above the launch point, so
+        // the retirement position is not the contact position.
+        Assert.NotEqual(flight[0], flight[^1]);
 
-        // One message-9 blast from the retired projectile, carrying the ship's source word
-        // (gHandleProjectileMessage.c:89-90 -> gApplyRadialContactDamage).
+        // One message-9 blast, on the frame the shot retired - not on the contact frame, and not at
+        // the contact point: gHandleProjectileMessage.c:89-90 runs where the shot ends up.
+        Assert.All(blasts.Take(blasts.Count - 1), count => Assert.Equal(0, count));
+        Assert.Equal(1, blasts[^1]);
         var hit = Assert.Single(target.Hits);
         Assert.True(hit.Amount > 0);
         Assert.Equal(weapons.BeamSourceWord & 0xFFFFu, hit.SourceWord);
+    }
+
+    /// <summary>
+    /// The combined radius of :190-195 pins both sides of the comparison. The count of a delta is
+    /// <c>(d &gt;&gt; 4)^2 &gt;&gt; 12</c> per axis and the threshold is <c>(h * h) &gt;&gt; 12</c> plus
+    /// <c>((r + 2h) * r) &gt;&gt; 12</c>, 1024 for this shipped pair. A candidate at 0x7800 counts 900
+    /// and is taken on the first frame; one at 0x9C40 counts 1525 and is left alone. Halving either
+    /// shift moves one of the two across the threshold.
+    /// </summary>
+    [ConftFact]
+    public void ProximityContactBoundaryMatchesTheCombinedRadius()
+    {
+        var probe = NewScene(out var probeWeapons, out _);
+        var free = FireAndFly(probe, probeWeapons, 0x22);
+        var spawn = free[0];
+
+        // 0x7800 below the launch point: 900, inside the 1024 of :195.
+        var inside = NewScene(out var insideWeapons, out _);
+        var near = new ProximityTarget(9207, (spawn.X, spawn.Y - 0x7800, spawn.Z));
+        inside.Entities!.Spawn(near);
+        var contact = FireAndFly(inside, insideWeapons, 0x22);
+        Assert.Equal(spawn, contact[0]);
+        Assert.Equal(-555, contact[1].Y - contact[0].Y);      // the contact of :196-203, first frame
+        Assert.Equal(61, contact.Count);
+
+        // 0x9C40 below: 1525, outside it - the shot keeps the probe flight.
+        var outside = NewScene(out var outsideWeapons, out _);
+        var far = new ProximityTarget(9208, (spawn.X, spawn.Y - 0x9C40, spawn.Z));
+        outside.Entities!.Spawn(far);
+        Assert.Equal(free, FireAndFly(outside, outsideWeapons, 0x22));
     }
 
     /// <summary>
@@ -173,7 +231,8 @@ public sealed class Kind15ProximityTests
     /// :182 - a candidate whose team byte +0x18 equals the cached owner's is skipped. The fixture
     /// gives the outpost a radius-only coordinate so the region-pass pair test cannot take the shot
     /// first (gTestEntityPairCollision.c:92/94 reject a zero width and height); the proximity test
-    /// reads the radius word +0x6E alone.
+    /// reads the radius word +0x6E alone. The other team byte takes the contact of :196-203, which
+    /// does not stop the shot (see <see cref="StaticLobContactKeepsTheShotFallingAndBlastsAtRetirement"/>).
     /// </summary>
     [ConftFact]
     public void ProximitySkipsTheFiringTeam()
@@ -191,14 +250,16 @@ public sealed class Kind15ProximityTests
         var free = FireAndFly(NewScene(out var probeWeapons, out _), probeWeapons, 0x22);
         Assert.Equal(free, FireAndFly(scene, weapons, 0x22));
 
-        // Any other team byte is a candidate and stops the shot at the launch point.
+        // Any other team byte is a candidate: the contact writes of :196-203 land on the first motion
+        // frame, at the launch point, and the shot keeps flying until its 0x12C lifetime runs out.
         var hostile = NewScene(out var hostileWeapons, out _);
         var other = Objective(9302, CandidateOf(spawn), ownerTeam ^ 0x7F);
         hostile.Entities!.Spawn(other);
         var contact = FireAndFly(hostile, hostileWeapons, 0x22);
-        Assert.Equal(2, contact.Count);
-        Assert.Equal(contact[0], contact[1]);
-        Assert.True(other.Health < 500);      // and the contact blast reached it (`health` 500)
+        Assert.Equal(spawn, contact[0]);
+        Assert.NotEqual(contact[0], contact[1]);   // the contact does not stop the shot
+        Assert.Equal(61, contact.Count);
+        Assert.True(other.Health < 500);      // and the retirement blast reached it (`health` 500)
     }
 
     /// <summary>

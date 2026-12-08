@@ -1304,7 +1304,7 @@ public sealed partial class LevelScene
         if (_purchasePads is { } pads)
             PlaySessionSfx(pads.VmState.SessionPointerBank[RpnsVmState.PointerBankSfxSlot]);
         // gParseStreamedModuleChunks (func_8002902C): the requested module's blocks land while the
-        // 0x40 load bit of gServiceStreamRequestQueue.c:121 is set, so the portrait chunks of that
+        // 0x40 load bit of gServiceStreamRequestQueue.c:115 is set, so the portrait chunks of that
         // stream arrive before the frame-close hook steps the animation.
         _portrait?.ServiceChunks();
         ServiceScriptEvents(dt);
@@ -1339,10 +1339,10 @@ public sealed partial class LevelScene
     /// Services the script event ring of the scene's VM state at frame close the way
     /// <c>gServiceStreamRequestQueue</c> (<c>func_80029C34</c>) does. A stream started by a previous
     /// entry ends when its deadline passes (<c>gUpdatePortraitStream.c:44-50</c>). The service then
-    /// returns while <c>Flags &amp; 0x70</c> is set (<c>:80-82</c>), takes at most one entry per frame
-    /// (<c>index = (index + 1) &amp; 7</c>, <c>count -= 1</c>, <c>:127-128</c>) and latches
+    /// returns while <c>Flags &amp; 0x70</c> is set (<c>:81-83</c>), takes at most one entry per frame
+    /// (<c>index = (index + 1) &amp; 7</c>, <c>count -= 1</c>, <c>:122-123</c>) and latches
     /// <c>Flags = 0x40</c> with a deadline of <c>0xBB8</c> ticks for the stream it starts
-    /// (<c>:121-123</c>). A later event therefore meets a busy ring and is queued at head - 1 by
+    /// (<c>:115-117</c>). A later event therefore meets a busy ring and is queued at head - 1 by
     /// <c>gQueueScriptEvent</c> (<c>:72-78</c>) instead of being applied directly (<c>:63</c>): while
     /// the <c>0x40</c> bit is set it only latches (<c>:66-67</c>); on any other non-empty ring it runs
     /// the guarded portrait stop (<c>func_80029DD8</c>), whose guard this start clears again (<c>:121</c>).
@@ -1385,8 +1385,9 @@ public sealed partial class LevelScene
         ring.Flags = 0x40;
         ring.Latch = 0;
         ring.StreamDeadline = unchecked(frameTick + 0xBB8);
-        // gServiceStreamRequestQueue.c:124: the stream id latch (gOutStreamId) and the chunks of the
-        // requested module, whose CANM arm queues the portrait frames (PortraitPlayback.StartStream).
+        // gServiceStreamRequestQueue.c:114: the stream id latch (gOutStreamId) and, with the queue
+        // flush of :118, the chunks of the requested module, whose CANM arm queues the portrait
+        // frames (PortraitPlayback.StartStream).
         _portrait?.StartStream(value);
         OnScriptEvent?.Invoke(value);
         // Tail of func_80029C34 (:121): starting the request re-arms the guarded portrait stop, so the

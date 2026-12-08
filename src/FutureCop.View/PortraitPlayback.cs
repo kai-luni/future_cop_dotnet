@@ -14,7 +14,7 @@ namespace FutureCop.View;
 /// <para>
 /// The queue layout is the one the two C files disagree on only by name:
 /// <c>gParseStreamedModuleChunks.c:18</c> calls byte <c>+0x11</c> <c>count</c> and byte <c>+0x12</c>
-/// <c>sum</c>, while <c>gStepSynchronizedPortrait.c:5-6</c> reads <c>+0x12</c> as <c>count</c> and
+/// <c>sum</c>, while <c>gStepSynchronizedPortrait.c:4-5</c> reads <c>+0x12</c> as <c>count</c> and
 /// <c>+0x13</c> as <c>current</c>. So the parser's <c>sum</c> is the frame total the step compares its
 /// index against, and <c>current</c> is the byte gInitModuleStream.c:133 seeds with <c>0xFF</c>.
 /// </para>
@@ -26,7 +26,11 @@ namespace FutureCop.View;
 /// <para>
 /// Not ported: the companion voice. Retail starts it with gAcquireTrackedSoundVoice /
 /// gStartTrackedSoundVoice (<c>:57-58</c>) and the port has no tracked voice table, so the flag latch
-/// runs and <see cref="StartVoice"/> carries the call for a host that ever gets one.
+/// runs and <see cref="StartVoice"/> carries the call for a host that ever gets one. The release side
+/// matters even without a voice: only gMarkPortraitVoiceStopped
+/// (<c>gMarkPortraitVoiceStopped.c:35-37</c>) clears the <c>0x10</c> latch, and <c>0x70</c> of that
+/// byte is what closes the request queue of gServiceStreamRequestQueue.c:81, so <see cref="Step"/>
+/// performs the release itself while <see cref="StartVoice"/> is unbound.
 /// </para>
 /// </remarks>
 public sealed class PortraitPlayback
@@ -108,11 +112,26 @@ public sealed class PortraitPlayback
     }
 
     /// <summary>
-    /// Starts the portrait of <paramref name="streamId"/>: the id latch of
-    /// gServiceStreamRequestQueue.c:124 (<c>gOutStreamId = value</c>), whose caller has already written
-    /// <c>Flags = 0x40</c> and the load deadline.
+    /// Starts the portrait of <paramref name="streamId"/>: the id latch (<c>gOutStreamId = value</c>,
+    /// gServiceStreamRequestQueue.c:114), whose caller has already written <c>Flags = 0x40</c> (:115)
+    /// and the load deadline (:117), followed by the queue flush of func_80029520 (:118).
     /// </summary>
-    public void StartStream(int streamId) => OutStreamId = streamId;
+    /// <remarks>
+    /// func_80029520 is gFlushDeferredAssetReleases, which releases the deferred references and then
+    /// writes the queue bytes <c>+0x11</c>, <c>+0x12</c> and <c>+0x13</c>
+    /// (<c>gFlushDeferredAssetReleases.c:57-59</c>): the chunk count and the frame sum drop to zero and
+    /// <c>current</c> becomes <c>0xFF</c>. Without it the second portrait of a mission keeps the chunk
+    /// count of the first, so gParseStreamedModuleChunks.c:177 refuses the new chunks and the old ones
+    /// replay. The frame slots keep their pointers, as in retail (see <see cref="Reset"/>); the port
+    /// has no deferred reference queue, so only the three queue bytes are written.
+    /// </remarks>
+    public void StartStream(int streamId)
+    {
+        OutStreamId = streamId;
+        ChunkCount = 0;
+        FrameTotal = 0;
+        Current = NoFrame;
+    }
 
     /// <summary>
     /// The requested module's chunks: the <c>CANM</c> arm of gParseStreamedModuleChunks
@@ -121,7 +140,7 @@ public sealed class PortraitPlayback
     /// <remarks>
     /// Retail reads the module over the frames that follow the request and parses each of its chunks as
     /// it lands, so the port delivers them at the frame close after the request, while the <c>0x40</c>
-    /// load bit of gServiceStreamRequestQueue.c:121 is still set. It has neither a module streamer nor
+    /// load bit of gServiceStreamRequestQueue.c:115 is still set. It has neither a module streamer nor
     /// an SPU upload, so the chunks are the mission's next <c>CANM</c> ones in file order - at most two,
     /// the retail portrait's own limit - and the block completion of <c>:164</c> follows the delivery
     /// instead of the return of gUploadCvkSpuDataAndWait. A mission with no <c>CANM</c> chunk (every
@@ -186,6 +205,12 @@ public sealed class PortraitPlayback
         {
             _ring.Flags &= 0xDF;                                     // :69
             if ((_ring.Flags & 0x10) == 0) _ring.Flags |= 8;          // :70
+            // The voice of :57-58 ends here in the port: nothing else clears the 0x10 latch of :56,
+            // and while it stays set the queue service of gServiceStreamRequestQueue.c:81
+            // (Flags & 0x70) refuses every later request - the second portrait of a mission would
+            // never play. Retail clears it from gMarkPortraitVoiceStopped when the tracked voice
+            // ends; a host that binds StartVoice owns that call itself.
+            if (StartVoice is null) MarkVoiceStopped();
             return 0;
         }
         if (index == Current) return 1;                              // :73
@@ -193,6 +218,20 @@ public sealed class PortraitPlayback
         if (!Resolve(index, out var chunk, out int local)) return 1;
         Uploads.Queue(0, chunk, local, CanmPortraitBank.VramX, CanmPortraitBank.VramY, 0); // :83-84
         return 1;
+    }
+
+    /// <summary>
+    /// gMarkPortraitVoiceStopped (<c>func_80029720</c>, <c>gMarkPortraitVoiceStopped.c:33-38</c>): the
+    /// tracked voice teardown of the portrait. It clears <c>0x10</c> of the shared flag byte and, with
+    /// the value read before that clear lacking <c>0x20</c>, sets <c>0x08</c> as well. The port calls it
+    /// at the bank end while <see cref="StartVoice"/> is unbound (see <see cref="Step"/>).
+    /// </summary>
+    private void MarkVoiceStopped()
+    {
+        byte state = _ring.Flags;
+        _ring.Flags = (byte)(state & 0xEF);
+        if ((state & 0x20) == 0)
+            _ring.Flags = (byte)(state & 0xEF | 8);
     }
 
     /// <summary>

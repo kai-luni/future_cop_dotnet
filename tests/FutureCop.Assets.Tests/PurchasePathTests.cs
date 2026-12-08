@@ -363,6 +363,17 @@ public sealed class PurchasePathTests
         // purchase burst into a live unit.
         scene.AdvanceSkyCaptain(RetailClock.TicksPerFrame);
         Assert.Contains(scene.CsacSpawner!.SpawnedUnits, u => u.SourceSlot.Record.Id == 34);
+        // The bought helicopter is a live unit of D_800A8F90 now, so the normally drawn frame emits
+        // its faces - the same Render the zero-primitive assertion above ran, with the camera on the
+        // unit because the pad's spawn point is not the pad's own frame.
+        var bought = scene.CsacSpawner!.SpawnedUnits.Single(u => u.SourceSlot.Record.Id == 34);
+        walker.X = bought.X;
+        walker.Y = bought.Y;
+        walker.Z = bought.Z;
+        scene.AttachWalker(walker);
+        scene.Render(new LevelCamera(0.0, 20.0, 0x1200));
+        Assert.True(scene.SpawnedUnitPrimitives > 0,
+            "the bought unit drew " + scene.SpawnedUnitPrimitives + " primitives");
 
         var session = scene.ScoreSession(new HudSession());
         Assert.Equal((1, 3), (session.Mode, session.Score0));

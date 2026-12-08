@@ -492,9 +492,13 @@ public sealed class LevelWeapons
         if (_fireClock > block.ToggleDeadline) block.Active = !block.Active;
         block.ToggleDeadline = unchecked(_fireClock + 60);
         // :89-92: an armed press copies the parameters of the firing half into the block, and a
-        // contact limit below the target radius follows it at 8/5. The C also switches flag bit 2
-        // on the owner's reserve word (stat +0x8A, :82-88); that bit only selects the 1000-damage
-        // and lobe-sprite branches of gUpdateDomeFieldEffect, neither of which is ported.
+        // contact limit below the target radius follows it at 8/5. The C also mirrors the slot
+        // counter (stat +0x8A, :82-88) into bit 4 of the block's flags and of the dome mesh's +0x18:
+        // while the counter is positive the block keeps bit 4, which selects the 1000-damage and
+        // lobe-sprite branches of gUpdateDomeFieldEffect (:353-355, :370-376); once it is spent the
+        // mesh keeps bit 4 instead, which gates the owner-facing dot test of :327-331. The port
+        // models the spent state - neither of the two block-flag branches is ported, so the random
+        // draw of :356-361 and the dot test of UpdateDomeContact always apply.
         if (block.Active)
         {
             block.TargetRadius = half.DamageWord;
@@ -547,14 +551,15 @@ public sealed class LevelWeapons
     /// </summary>
     /// <remarks>
     /// <para>
-    /// Spring, :208-213: <c>unk4C - v48</c> is the remaining distance, so
+    /// Spring, :202-206: <c>unk4C - v48</c> is the remaining distance, so
     /// <c>velocity += ((target - radius) * 2 - velocity * 8) * dt &gt;&gt; 8</c> and
     /// <c>radius += velocity</c>. The two radii of the contact comparison are taken from the radius
-    /// <em>before</em> that update (<c>v48</c> at :213, :216-217).
+    /// <em>before</em> that update (<c>v48</c> at :202, then <c>twice</c> and <c>scale</c> of
+    /// :207-208).
     /// </para>
     /// <para>
-    /// Centre, :218-243: a player owner (<c>+0x16 == 1</c>) copies its 3x4 matrix and lifts the y
-    /// translation by 0x1000 (:227-228); every other owner fetches part 0 through
+    /// Centre, :209-237: a player owner (<c>+0x16 == 1</c>) copies its 3x4 matrix and lifts the y
+    /// translation by 0x1000 (:222); every other owner fetches part 0 through
     /// gTransformPartVertex. The port's owner is the walker, whose +0x50 is <see cref="MechBody"/>
     /// and whose y therefore gets the same 0x1000. The pose is the last one the fire path recorded:
     /// the block update runs before this frame's gWeaponSlotInput, like gUpdateWorldEffects in the
@@ -567,30 +572,31 @@ public sealed class LevelWeapons
     /// <c>+0x4E * 16</c> (:314-326) and the narrow phase compares the sum of the squared offsets -
     /// each shifted right by four, squared and shifted back by twelve - with
     /// <c>(v48^2 &gt;&gt; 12) + ((r + 2 * v48) * r &gt;&gt; 12)</c> for the candidate radius
-    /// r = +0x6E (:332-340). A hit kicks the radius velocity to -0x10 (:345) and sends message 0xE
-    /// - kind byte 8, the owner's +0x14 as source, the damage word as the payload - to the
-    /// candidate (:350-368). The damage is the block's +0x50 base word for every kind but 2, 7 and
-    /// 0xF, which take a 1-in-8 random 0x12C draw instead (:352-365): the C's 1000-damage branch
-    /// there is gated on flag bit 2, which the port does not model.
+    /// r = +0x6E (:332-340), after the owner-facing dot test of :327-331. A hit kicks the radius
+    /// velocity to -0x10 (:345) and sends message 0xE - kind byte 8, the owner's +0x14 as source,
+    /// the damage word as the payload - to the candidate (:350-368). The damage is the block's
+    /// +0x50 base word for every kind but 2, 7 and 0xF, which take a 1-in-8 random 0x12C draw
+    /// instead (:352-365): the C's 1000-damage branch there is gated on bit 4 of the block's flags,
+    /// which the port does not model - and that same split is what leaves `+0x18` bit 4 of the mesh
+    /// set, the gate of the dot test (gWeaponEffectUpdate.c:82-88).
     /// </para>
     /// <para>
-    /// Not ported, all of it visual: the 3x4 matrix copy, the twelve lobe arcs of :235-241
-    /// (gSpawnLobeArc), the armed-lobe sprite of :370-376 (gTakeArmedLobePoint,
-    /// gCreateRibbonBeam) and the owner-facing dot test of :327-331, which needs flag bit 2 of the
-    /// owner slot.
+    /// Not ported, all of it visual: the 3x4 matrix copy, the twelve lobe arcs of :238-244
+    /// (gSpawnLobeArc) and the armed-lobe sprite of :370-376 (gTakeArmedLobePoint,
+    /// gCreateRibbonBeam).
     /// </para>
     /// </remarks>
     private void UpdateDomeContact(DomeEffectBlock block, int delta)
     {
         if (delta <= 0) return;
-        int v48 = block.Radius;                                             // :208
+        int v48 = block.Radius;                                             // :202
         block.RadiusVelocity += ((block.TargetRadius - v48) * 2 - block.RadiusVelocity * 8) * delta >> 8;
         block.Radius += block.RadiusVelocity;
-        int twice = v48 * 2;                                                // :213
-        int scale = (v48 * v48) >> 12;                                       // :214
+        int twice = v48 * 2;                                                // :207
+        int scale = (v48 * v48) >> 12;                                       // :208
         if (BeamHitWorld is not { } world) return;
         var body = _lastBody;
-        int centreX = body?.X ?? 0, centreY = (body?.Y ?? 0) + 0x1000, centreZ = body?.Z ?? 0;   // :227-228
+        int centreX = body?.X ?? 0, centreY = (body?.Y ?? 0) + 0x1000, centreZ = body?.Z ?? 0;   // :222
         int limit = block.ContactLimit * 16;                                 // :314
         var candidates = new List<LiveEntity>(world.Active.Count + ExtraHitTargets.Count);
         candidates.AddRange(world.Active);
@@ -604,6 +610,16 @@ public sealed class LevelWeapons
             int dx = unchecked(coord.X - centreX), dy = unchecked(coord.Y - centreY),
                 dz = unchecked(coord.Z - centreZ);
             if (Math.Abs(dx) >= limit || Math.Abs(dy) >= limit || Math.Abs(dz) >= limit) continue;
+            // :327-331: with +0x18 bit 4 of the dome mesh set, a candidate behind the owner is
+            // skipped (gVectorDot(delta, &self->unk30) < 0, 16.16 middle-word products,
+            // gVectorDot.c:50-69). unk30..+8 is the owner's +0x44/+0x48/+0x4C row copied at
+            // :216-218, the facing axis the port keeps on MechBody. gWeaponEffectUpdate.c:82-88
+            // sets that bit while the slot counter is spent (<= 0) and clears it otherwise; the
+            // spent branch is the one the port implements (see ToggleDome), so the test applies.
+            int dot = (int)(((long)dx * (body?.AxisX ?? 0)) >> 16)
+                + (int)(((long)dy * (body?.AxisY ?? 0)) >> 16)
+                + (int)(((long)dz * (body?.AxisZ ?? 0)) >> 16);
+            if (dot < 0) continue;
             int sx = dx >> 4, sy = dy >> 4, sz = dz >> 4;
             int r2 = (coord.Radius + twice) * coord.Radius;                                    // :335-336
             int dist = (sx * sx >> 12) + (sy * sy >> 12) + (sz * sz >> 12);                     // :332-339
@@ -775,11 +791,16 @@ public sealed class LevelWeapons
         /// </summary>
         internal int Radius;
         /// <summary>
-        /// Bit 0 of the control word <c>+0xD0</c>: set on landing (:234) and on a proximity contact
-        /// (:203), and the gate of the whole motion block at :208.
+        /// Bit 0 of the control word <c>+0xD0</c>: set on landing (:234), cleared by a proximity
+        /// contact (:203), and the gate of the whole motion block at :208.
         /// </summary>
         internal bool MotionDisabled;
-        /// <summary><c>+0xD1</c>: the spin angle the contact clears (:202) and that the port does not render.</summary>
+        /// <summary>
+        /// Bit 1 of the control word <c>+0xD0</c>: set by the contact write of :203 and the gate of the
+        /// spin step of :215-217. The spawners write the word zero, so it starts clear.
+        /// </summary>
+        internal bool Spinning;
+        /// <summary><c>+0xD1</c>: the spin angle <c>unkD1 += step</c> advances (:216) and the contact clears (:202).</summary>
         internal int Spin;
 
         internal Kind15Motion(int[] velocity, int gravity, int remaining, int[]? leashHome, int radius)
@@ -851,10 +872,14 @@ public sealed class LevelWeapons
             // gStepProjectileMotion.c:168-207: the proximity blast, once per frame before the motion
             // gate and only for a shot whose radius word +0xD2 is set.
             if (motion.Radius != 0) DetonateOnProximity(shot, motion);
-            // :208 `if (!(self->unkD0 & 1))`: the landing branch (:234), the proximity contact
-            // (:203) and the retire marker all disable motion, gravity, spin and the ray.
+            // :208 `if (!(self->unkD0 & 1))`: the landing branch (:234) and the retire marker are the
+            // only writers of control bit 0 - the proximity contact of :203 clears it, so the motion,
+            // the gravity and the ray keep running after a hit.
             if (!motion.MotionDisabled)
             {
+                // :215-217: while control bit 1 is set the spin angle advances by the step and the
+                // matrix at +0x2C is rebuilt from it; the port keeps the angle and draws no matrix.
+                if (motion.Spinning) motion.Spin += delta;
                 if (!lobShot)
                 {
                     int ground = BeamGroundMap is { } map
@@ -952,13 +977,20 @@ public sealed class LevelWeapons
     /// </summary>
     /// <remarks>
     /// The hit transition (:196-204) is kept whole: lifetime 0x12C, velocity (0, -0x8000, 0), the
-    /// radius word cleared, gravity 0x8000, the spin angle cleared, control bit 0 set and bit 1
-    /// with it, then <c>gSpawnEntityPrimaryType(self)</c>. Retail keeps sweeping after a hit, but
-    /// the cleared radius cannot match again on that entity. The port stops at the first hit
-    /// because the only thing the C then does is that call, and <c>func_8003BC0C</c> (the map
-    /// occupancy spawn of the entity's own column, gSpawnEntityPrimaryType.c:50-59) is not ported -
-    /// the projectile keeps its contact position as a stationary node and retires through the
-    /// message-4 blast, which is the port's stand-in for the unported impact path.
+    /// radius word cleared, gravity 0x8000, the spin angle cleared, control bit 0 <em>cleared</em> and
+    /// bit 1 set (<c>unkD0 = (unkD0 &amp; 0xFE) | 2</c>, :203), then <c>gSpawnEntityPrimaryType(self)</c>.
+    /// The shot is therefore not stopped by the contact: the motion block of :208 sees bit 0 clear and
+    /// keeps falling under the 0x8000 gravity, spinning (:215-217) and living the 0x12C lifetime, until
+    /// it retires on the ray (:257), the landing (:233) or the lifetime (:268) - and the blast is the
+    /// ordinary message-4 one of that retirement, not a blast at the contact point.
+    /// <para>
+    /// Retail keeps sweeping after a hit: <c>s4</c> and <c>s5</c> are cached before the loop
+    /// (:172-173), so the cleared radius word does not change the comparison and a later candidate of
+    /// the same sweep can match too. The port keeps that sweep; each match repeats the writes above,
+    /// which are idempotent, and calls <c>gSpawnEntityPrimaryType(self)</c>, whose map-occupancy spawn
+    /// <c>func_8003BC0C</c> (gSpawnEntityPrimaryType.c:50-59) is not ported, so the port has no node to
+    /// add for it.
+    /// </para>
     /// </remarks>
     private void DetonateOnProximity(Shot shot, Kind15Motion motion)
     {
@@ -983,7 +1015,8 @@ public sealed class LevelWeapons
             int r = c.Radius;                                                                 // :193 +0x6E
             int dist = (sx * sx >> 12) + (sy * sy >> 12) + (sz * sz >> 12);                    // :190-194
             if (dist >= scale + ((r + twice) * r >> 12)) continue;                             // :195
-            // :196-203: the whole contact record, not just the radius.
+            // :196-203: the whole contact record, not just the radius. The control word keeps the
+            // shot alive: bit 0 clears and bit 1 sets, so the motion block of :208 still runs.
             motion.Remaining = 0x12C;
             motion.Velocity[0] = 0;
             motion.Velocity[1] = -0x8000;
@@ -991,13 +1024,8 @@ public sealed class LevelWeapons
             motion.Radius = 0;
             motion.Gravity = 0x8000;
             motion.Spin = 0;
-            motion.MotionDisabled = true;   // (unkD0 & 0xFE) | 2: motion off, spin on
-            // The C leaves the converted entity alive for the 0x12C lifetime above and calls
-            // gSpawnEntityPrimaryType(self), whose map-occupancy spawn func_8003BC0C is not ported.
-            // The port therefore ends the shot at the contact point: the single message-4 blast of
-            // gHandleProjectileMessage.c:89-90 is its stand-in for that impact node.
-            motion.Stop = true;
-            return;
+            motion.MotionDisabled = false;
+            motion.Spinning = true;         // (unkD0 & 0xFE) | 2
         }
     }
 

@@ -59,11 +59,25 @@ decode and the compositor of todo 165 are unchanged.
   (`:68-72`), the `current` compare (`:73-74`), the chunk walk of `:75-82` and the
   `gQueueVramUpload(0, chunk, 0x3C0, 0x1CC, 0)` of `:83-84`. `Reset` is `gInitModuleStream.c:130-133`
   (`0xFF` in `current`).
-- `src/FutureCop.View/VramUploadRing.cs`: `func_8001BBEC` (`gQueueVramUpload.c:70-87`, four 20-byte
-  entries, write index wraps at four) and the MDEC arm of `func_8001B4A8`
-  (`gSubmitRenderFrame.c:302-330`: reclaim of the `unk4` release word, then `func_800861E4` on every
-  queued entry). `CanmPortraitBank.UploadFrame` gained the destination-rectangle overload the drained
-  entry needs.
+- **Corrected in the PR 60 review - the queue no longer wedges after the first portrait.**
+  `Step` latches `0x30` at `:56` and only `gMarkPortraitVoiceStopped` (`gMarkPortraitVoiceStopped.c:33-38`)
+  clears the `0x10` half of it, while `gServiceStreamRequestQueue.c:81` refuses every request
+  under `Flags & 0x70`. The port has no tracked voice, so nothing cleared `0x10`: after one
+  portrait the flags stayed at `0x16`/`0x36` for good and the next request was never served.
+  `PortraitPlayback.Step` now performs the release itself at the bank end while `StartVoice` is
+  unbound (`MarkVoiceStopped`: `0x10` cleared, `0x08` set when the pre-clear value lacked `0x20`).
+- **Corrected in the PR 60 review - the start runs the retail queue flush.**
+  `gServiceStreamRequestQueue.c:114-118` latches the id at `:114` and then calls `func_80029520`,
+  i.e. `gFlushDeferredAssetReleases`, which zeroes `+0x11` (chunk count) and `+0x12` (frame sum) and
+  writes `0xFF` into `+0x13` (`current`) at `gFlushDeferredAssetReleases.c:57-59`.
+  `PortraitPlayback.StartStream` now does those three writes, so a later portrait is not refused by
+  `gParseStreamedModuleChunks.c:177` and does not replay the first one's chunks.
+- `src/FutureCop.View/VramUploadRing.cs`: `func_8001BBEC` (`gQueueVramUpload.c:46-62`, four 20-byte
+  entries written at :53-57, write index wraps at four at :59-61) and the MDEC arm of
+  `func_8001B4A8` (`gSubmitRenderFrame.c:331-357`: reclaim of the `unk4` release word at :332-344,
+  then `func_800861E4` on every queued entry at :346-357; the `0x14`-slot LoadImage queue the
+  earlier note cited as :302-330 is a different ring). `CanmPortraitBank.UploadFrame` gained the
+  destination-rectangle overload the drained entry needs.
 - `src/FutureCop.View/HudLayoutMode.cs`: `func_80048790` (`gCheckHudLayoutNeedsAdvance.c:33-47`) and
   `func_800487CC` (`gUpdateHudLayoutMode.c:34-62`), mode 2 forced on the frame-switch rising edge and
   cycled off by the advance probe once the switch falls.
@@ -76,11 +90,17 @@ decode and the compositor of todo 165 are unchanged.
 - `tests/../PortraitPlaybackTests.cs`: `CrimeWarPortrait_PlaysEveryThirtyTicks_FromTheRequestRingToThePanel`
   (M2C: request through the ring, index 0 at the start tick and still 0 at tick 30, 1 at 31, the second
   chunk at index 15, VRAM `(0x3C0,0x1CC)` equal to the decoded frame per texel, the painted panel per
-  pixel, and the panel gone in the frame the bank ends), `PortraitPanel_IsSuppressedWhileTheStreamIsPreempted`
-  and `SplitScreenFrame_PaintsHalfThePortraitPerSubScreen`.
+  pixel, and the panel gone in the frame the bank ends), `PortraitPanel_IsSuppressedWhileTheStreamIsPreempted`,
+  `SplitScreenFrame_PaintsHalfThePortraitPerSubScreen` and, added by the PR 60 review,
+  `TwoSuccessivePortraitsBothPlay` (two successive requests: the second start drops the first
+  portrait's queue - chunk count 0, frame sum 0, `current` `0xFF` - then queues the next two chunks
+  in file order and plays them from index 0 to the end).
 - Mutations, one at a time, restored byte-identically (`sha256sum` of both files before and after):
   `FrameTicks = 15` -> `CrimeWarPortrait_...` red; the frame-close step removed -> all three tests red.
   3/3 green restored, full retail suite `4569 passed, 0 failed, 0 skipped` (exit 0).
+- Mutations of the PR 60 review, one at a time and restored byte-identically: the bank-end voice
+  release removed -> `TwoSuccessivePortraitsBothPlay` red; the whole `StartStream` reset removed ->
+  same test red; only the `FrameTotal` write removed -> same test red (that one survived before).
 
 ### Assumptions and open items
 
@@ -104,3 +124,10 @@ decode and the compositor of todo 165 are unchanged.
   (frame clock reset during playback) and an index past a shorter first chunk of an unequal pair.
 - The playtest check ("the panel animates at the bottom right when a radio message plays") is not
   executed here.
+- A preemption *during* a portrait still cannot clear the `0x10` latch: the guarded stop
+  (`gStopPortraitStreamAndVoice.c:40-45`) rewrites only `0x20`/`0x08`, and the `0x10` clear lives in
+  the `ReleaseTrackedVoice` hook (`gStopPortraitStreamAndVoice.c:41` -> `func_80023E84` ->
+  `gMarkPortraitVoiceStopped`), which the port leaves unbound. The stop therefore leaves `0x1E`, and
+  the request queue is only reopened when the `0xBB8` deadline ends the stream. Not part of the
+  reported wedge (a portrait that ends normally now releases its own latch) and left open rather
+  than invented.

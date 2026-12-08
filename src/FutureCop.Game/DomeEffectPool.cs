@@ -40,7 +40,7 @@ public sealed class DomeEffectBlock
     public int NextSpend;
 
     /// <summary>
-    /// Block +0x4C: the radius the spring of gUpdateDomeFieldEffect.c:208-213 expands toward. Written
+    /// Block +0x4C: the radius the spring of gUpdateDomeFieldEffect.c:202-206 expands toward. Written
     /// by the arming branch of gWeaponEffectUpdate.c:89-91 from <c>extra-&gt;low</c> (def + 0x0E).
     /// </summary>
     public int TargetRadius;
@@ -59,10 +59,10 @@ public sealed class DomeEffectBlock
     /// </summary>
     public int Damage;
 
-    /// <summary>Block +0x48: the spring radius (:208-213, zeroed while unarmed at :385-388).</summary>
+    /// <summary>Block +0x48: the spring radius (:202-206, zeroed while unarmed at :385-388).</summary>
     public int Radius;
 
-    /// <summary>Block +0x4A: the radius velocity of the spring (:208-213, kicked at :341-346).</summary>
+    /// <summary>Block +0x4A: the radius velocity of the spring (:202-206, kicked at :341-346).</summary>
     public int RadiusVelocity;
 }
 

@@ -8,8 +8,8 @@ namespace FutureCop.Assets.Tests;
 /// <summary>
 /// Todo 97, family 0x0D: the dome field of the shipped id 0x05 (CONFT kind 13, action 0x0D) for the
 /// part that dispatch tests never reached - the per-frame gUpdateDomeFieldEffect (func_8005D8F4) of
-/// gUpdateWorldEffects (func_8005E0AC), i.e. the spring of :208-213, the owner-centred volume of
-/// :218-243 and the contact walk of :301-368 that sends message 0xE with the block's damage word.
+/// gUpdateWorldEffects (func_8005E0AC), i.e. the spring of :202-206, the owner-centred volume of
+/// :209-237 and the contact walk of :302-368 that sends message 0xE with the block's damage word.
 /// Everything runs the production frame (pad -> LevelScene.AdvanceSoloFrame -> LevelWeapons); the
 /// candidates are the fixture.
 /// </summary>
@@ -72,8 +72,9 @@ public sealed class DomeFieldContactTests
         }
         // A constant radius of the target word would reach the candidate on the first armed frame
         // (its narrow-phase threshold is 0x33C already); only the spring delays the contact until
-        // the radius has grown (:208-213, :332-340).
-        Assert.True(firstHit >= 2, "the field hit a 0x5000 candidate after " + firstHit + " frames");
+        // the radius has grown (:202-206, :332-340). The third armed frame is the exact one the
+        // shipped spring and the shipped 0x51E contact limit produce.
+        Assert.Equal(3, firstHit);
         Assert.True(block.Radius > 0 && block.Radius < block.TargetRadius,
             "the spring radius " + block.Radius + " of " + block.TargetRadius + " did not expand");
 
@@ -87,6 +88,35 @@ public sealed class DomeFieldContactTests
         for (int f = 0; f < 4; f++)
             scene.AdvanceSoloFrame(RetailClock.TicksPerFrame, 1, 0, AnalogPad.Digital);
         Assert.Equal(before + 4, target.Hits.Count);
+    }
+
+    /// <summary>
+    /// :327-331 - the owner-facing test. +0x18 bit 4 of the dome mesh is set while the slot counter is
+    /// spent (gWeaponEffectUpdate.c:82-88), so a candidate behind the owner is skipped:
+    /// <c>gVectorDot(delta, &amp;self->unk30) &lt; 0</c> for an offset against the owner's
+    /// +0x44/+0x48/+0x4C axis. Both candidates of this frame sit at the same distance, so only the
+    /// direction can tell them apart.
+    /// </summary>
+    [ConftFact]
+    public void DomeFieldContactSkipsTheCandidatesBehindTheOwner()
+    {
+        var scene = NewScene(out var weapons, out var walker);
+        weapons.Equip(new byte[] { 0x05, 1, 0 });
+        // walker.AxisX = 0x10000: the frame faces +x, so -x is behind the owner. At 0x1000 the
+        // distance count of :332-339 is 16, inside the 256 the combined radius keeps even while the
+        // field is contracted around its own owner.
+        var behind = new DomeCandidate(9405, walker.X - 0x1000, walker.Y, walker.Z);
+        var front = new DomeCandidate(9406, walker.X + 0x1000, walker.Y, walker.Z);
+        scene.Entities!.Spawn(behind);
+        scene.Entities!.Spawn(front);
+
+        scene.AdvanceSoloFrame(RetailClock.TicksPerFrame, 1, WeaponInput.PrimaryMask, AnalogPad.Digital);
+        Assert.True(weapons.DomeActive);
+        for (int f = 0; f < 40; f++)
+            scene.AdvanceSoloFrame(RetailClock.TicksPerFrame, 1, 0, AnalogPad.Digital);
+
+        Assert.Empty(behind.Hits);                                        // :327-331
+        Assert.NotEmpty(front.Hits);                                      // and the same field hits in front
     }
 
     /// <summary>

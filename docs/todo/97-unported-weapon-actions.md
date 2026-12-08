@@ -52,10 +52,18 @@ shown red with its production change removed or inverted.
 - `gStepProjectileMotion.c:166-208` is ported whole into `LevelWeapons.DetonateOnProximity`:
   owner-id drop (:165-167), the `+0xD2` gate (:168-169), the walk of D_800A8F90 with the id
   (:180), kind 0x0B (:181), team (:182) and `+0x24` bit 0 (:183) rejections, the 0xFFFF delta
-  bound (:187-189), the combined-radius comparison (:190-195) and the contact record of :196-204
-  (lifetime 0x12C, velocity `(0, -0x8000, 0)`, radius cleared, gravity 0x8000, spin cleared,
-  control bits `(unkD0 & 0xFE) | 2`). The mover also keeps the C's motion gate: landing (:234)
-  and contact (:203) both stop gravity, the ground snap and the ray (:208).
+  bound (:187-189), the combined-radius comparison (:190-195) and the contact record of :196-203
+  (lifetime 0x12C, velocity `(0, -0x8000, 0)`, radius cleared, gravity 0x8000, spin angle cleared,
+  control word `(unkD0 & 0xFE) | 2`). **Corrected in the PR 60 review:** the contact *clears* bit 0
+  of `+0xD0` and sets bit 1, so it does not stop the shot. The motion gate of :208 stays open, the
+  shot keeps falling under the 0x8000 gravity of :242-245, spins (:215-217) and lives the 0x12C
+  lifetime until it retires on the ray (:257), the landing (:233) or the lifetime (:268). Only the
+  landing writes bit 0 (`self->unkD0 |= 1`, :234). The blast is therefore the ordinary message-4
+  blast of that retirement, never a blast at the contact point.
+- The sweep continues after a hit: `s4`/`s5` are cached before the loop (:172-173), so the cleared
+  radius word does not change the comparison and a later candidate of the same sweep can match too.
+  The earlier note that "the cleared radius cannot match again" was wrong. The port keeps the
+  sweep; each match repeats the :196-203 writes, which are idempotent.
 - The radius word is the spawner's `args.unk4A`: `gSpawnStaticProjectile.c:142` carries
   `obj+0x04` (def + 0x10, `0x0400` in CONFT) into `gInitKind15Projectile.c:133`, while
   `gSpawnJitterProjectile.c:173` writes zero. Action 0x09 is therefore inert for proximity by
@@ -63,40 +71,57 @@ shown red with its production change removed or inverted.
 - `LevelScene.EnableFiring` wires `LevelWeapons.OwnerTeam` from the player record's `+0x18`
   (`_playerTeam`), the C's cached-owner team.
 - Not ported: `gSpawnEntityPrimaryType(self)` (:204), i.e. the map-occupancy spawn of
-  `func_8003BC0C` (`gSpawnEntityPrimaryType.c:50-59`). Because the impact node the C keeps alive
-  for the 0x12C lifetime does not exist in the port, the shot ends at the contact point and its
-  message-4 retirement blast (`gHandleProjectileMessage.c:89-90`) is the impact. The spin
-  (`+0xD1`/`gBuildRotationMatrix`) is visual and unported.
-- Tests (`Kind15ProximityTests`): `StaticLobDetonatesOnAProximityCandidateAndBlastsOnce` (id 0x22
-  stops at the launch point, one blast, source word, no further movement),
+  `func_8003BC0C` (`gSpawnEntityPrimaryType.c:50-59`). The port has no node to add for it; the shot
+  itself keeps flying and its message-4 retirement blast (`gHandleProjectileMessage.c:89-90`) is
+  applied where it retires. The spin step (`unkD1 += step`, :215-217) is kept as
+  `Kind15Motion.Spin`; the `gBuildRotationMatrix` output is visual and unported.
+- Tests (`Kind15ProximityTests`): `StaticLobContactKeepsTheShotFallingAndBlastsAtRetirement` (id
+  0x22: the contact lands on the first motion frame at the launch point, the next frame steps the
+  shot 555 units down, the following frames keep descending, the shot retires on its 0x12C lifetime
+  after 60 steps at a position that is not the contact point, and the single blast arrives on that
+  last frame), `ProximityContactBoundaryMatchesTheCombinedRadius` (a 0x7800 candidate counts 900 of
+  the 1024 and is taken on the first frame, a 0x9C40 one counts 1525 and is left alone),
   `JitterLobHasNoProximityStage` (id 0x24 flies through the same candidate), and
   `ProximitySkipsExcludedCandidates` / `ProximitySkipsTheFiringTeam` (each rejection keeps the
-  untouched probe flight).
+  untouched probe flight; the other team byte takes the contact and keeps flying).
 - Mutations: removing the contact call -> 2 red; removing the team gate -> 1 red; removing the
-  kind-0x0B gate -> 1 red.
+  kind-0x0B gate -> 1 red. Review of PR 60 added two the earlier suite let through: flipping the
+  contact `velocity.y` to `+0x8000` -> 2 red, and shifting the combined-radius term
+  `((r + 2h) * r) >> 13` -> 1 red; shifting the distance sum `(d >> 4)^2 >> 13` -> 2 red.
 
 ### Family 0x0D - dome upkeep and contact (closed)
 
 - `gUpdateDomeFieldEffect` (`func_8005D8F4`) now runs in full for the owner block, from
-  `LevelWeapons.UpdateDomeAmmo`: the damped spring of :208-213 toward the target radius
-  (taken from the radius before the update, `v48`), the unarmed reset of :385-388, and the
-  contact walk of :301-368 - id (:305), team (:308) and `0x01000084` (:311) rejections, the
-  `+0x4E * 16` broad phase (:314-326), the narrow phase of :332-340, the `-0x10` radius kick
-  (:345) and message 0xE with kind byte 8, the player's `+0x14` as source and the block's `+0x50`
-  as damage for every candidate kind but 2, 7 and 0xF (:350-365, whose 1-in-8 0x12C draw is
-  ported; the 1000-damage branch needs flag bit 2 and is not).
+  `LevelWeapons.UpdateDomeAmmo`: the damped spring of :202-206 toward the target radius
+  (taken from the radius before the update, `v48`, with `twice` and `scale` of :207-208), the
+  unarmed reset of :385-388, and the contact walk of :302-368 - id (:305), team (:308) and
+  `0x01000084` (:311) rejections, the `+0x4E * 16` broad phase (:314-326), the owner-facing dot
+  test of :327-331, the narrow phase of :332-340, the `-0x10` radius kick (:345) and message 0xE
+  with kind byte 8, the player's `+0x14` as source and the block's `+0x50` as damage for every
+  candidate kind but 2, 7 and 0xF (:350-365, whose 1-in-8 0x12C draw is ported; the 1000-damage
+  branch needs flag bit 4 of the block and is not).
 - `gWeaponEffectUpdate.c:89-92` now copies the firing half's parameters into the block: interval
   (def + 0x0A), target radius (def + 0x0E, `0x333` for the shipped id 0x05), contact limit
   (def + 0x10, raised to `low * 8 / 5` = `0x51E`) and base damage (def + 0x0C, `0x14`).
-- Not ported, all visual or owner-facing: the 3x4 matrix copy, the twelve lobe arcs (:235-241,
-  `gSpawnLobeArc`), the armed-lobe sprite of :370-376 and the owner-facing dot test of :327-331
-  (it needs flag bit 2 of the owner slot).
+- **Corrected in the PR 60 review:** the owner-facing dot test of :327-331 *is* in the branch the
+  port implements and is now ported. It is gated on `+0x18` bit 4 of the dome mesh, which
+  `gWeaponEffectUpdate.c:82-88` sets while the slot counter is spent (`<= 0`) and clears while it is
+  positive; the port models the spent state (the random 0x12C draw branch, no block flag bit 4), so
+  a candidate behind the owner's `+0x44/+0x48/+0x4C` axis - `gVectorDot(delta, &unk30) < 0`
+  (`gVectorDot.c:50-69`) - is skipped. The earlier note called that test visual and unported and the
+  port hit candidates behind the owner that retail skips.
+- Not ported, all visual: the 3x4 matrix copy, the twelve lobe arcs of :238-244 (`gSpawnLobeArc`)
+  and the armed-lobe sprite of :370-376.
 - Tests (`DomeFieldContactTests`): `DomeFieldContactExpandsWithTheSpringAndDeliversTheBaseDamage`
-  (a 0x5000 candidate is untouched on the armed frame and contacted only once the spring has
-  expanded the field, then once per frame with the 0x14 damage word and the player source) and
-  `DomeFieldContactSkipsRejectedCandidates` (broad phase, `0x84` flag, team byte).
+  (a 0x5000 candidate is untouched on the armed frame and contacted on the exact third armed frame,
+  the one the shipped spring produces, then once per frame with the 0x14 damage word and the player
+  source), `DomeFieldContactSkipsTheCandidatesBehindTheOwner` (two candidates at the same distance,
+  only the one in front is contacted) and `DomeFieldContactSkipsRejectedCandidates` (broad phase,
+  `0x84` flag, team byte).
 - Mutations: removing the contact call -> 1 red; replacing the spring with a constant target
-  radius -> 1 red.
+  radius -> 1 red. Review of PR 60 replaced the loose `firstHit >= 2` with the exact frame and added
+  two the earlier suite let through: the spring gain `* 2` -> `* 4` -> 1 red, and dropping the
+  direction test -> 1 red (flipping it -> 2 red).
 
 ### Family 0x0F - the cell-event word (consumed and ported; the shipped weapon's branch is inert)
 
