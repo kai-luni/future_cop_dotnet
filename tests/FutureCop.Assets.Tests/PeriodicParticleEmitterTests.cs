@@ -614,6 +614,76 @@ public sealed class PeriodicParticleEmitterTests
     }
 
     /// <summary>
+    /// Every live shipped kind-0x5E cell of the disc (431 records in 14 archives, 430 cells) through the production
+    /// factory of its own mission (<see cref="SpawnTableFactory.FromMission"/>, gSpawnTypeAtOwner ->
+    /// gSpawnObjectFromTable:325-326 -> func_800447F0): one emitter per created 0x5E object, period
+    /// = basePeriod doubled exactly when flags8D &amp; 0x30, an initial burst, and retirement after
+    /// the owner goes away (message 7) once the live particles have drained.
+    /// </summary>
+    [ConftFact]
+    public void EveryShippedKind5ERecordSpawnsStepsAndRetiresThroughTheFactory()
+    {
+        string disc = LevelTerrainTests.FindDisc()!;
+        int records = 0, doubled = 0, missions = 0, shadowed = 0, cells = 0;
+        foreach (var path in Directory.GetFiles(disc, "*.MIS", SearchOption.AllDirectories).OrderBy(p => p))
+        {
+            var bytes = File.ReadAllBytes(path);
+            bool any = false;
+            for (int row = 0; row < 2; row++)
+                foreach (var record in EnemySpawnTable.ScanBankRecords(bytes, row))
+                {
+                    if (record.Kind != PeriodicParticleEmitter.KindByte) continue;
+                    any = true;
+                    records++;
+                    var factory = SpawnTableFactory.FromMission(bytes);
+                    // A later record installed into the same cell replaces it (gInstallSpawnRecord);
+                    // a shadowed record never reaches gSpawnObjectFromTable.
+                    if (!ReferenceEquals(factory.Resolve(row, record.Column), record)
+                        && factory.Resolve(row, record.Column)?.Payload.AsSpan().SequenceEqual(record.Payload) != true)
+                    {
+                        shadowed++;
+                        continue;
+                    }
+                    cells++;
+                    uint seed = 0x2468ACE1;
+                    factory.Random = () => seed = unchecked(seed * 1103515245 + 12345);
+                    var created = new List<SpawnedTableObject>();
+                    var at = (0x80000, 0x3000, 0x80000);
+                    var outcome = factory.SpawnTypeAtOwner(record.Column, row, at, new[] { (at.Item1, at.Item3) },
+                        created, owner: at);
+                    string id = $"{Path.GetFileName(path)} bank {row} column 0x{record.Column:X2}";
+                    Assert.True(SpawnTableFactory.IsCreated(outcome), $"{id}: {outcome}");
+                    var first = created[0];
+                    Assert.Equal(record.Column, first.Type);
+                    var emitter = first.PeriodicEmitter;
+                    Assert.True(emitter is not null, id);
+                    Assert.Equal(created.Count(c => c.Record.Kind == PeriodicParticleEmitter.KindByte),
+                        created.Count(c => c.PeriodicEmitter is not null));
+                    var def = PeriodicEmitterDefinition.FromPayload(record.Payload)!;
+                    bool doubles = (def.Unk5B & 0x30) != 0;
+                    if (doubles) doubled++;
+                    Assert.Equal(doubles ? (ushort)(emitter!.BasePeriod << 1) : emitter!.BasePeriod, emitter.Period);
+                    Assert.True(emitter.TotalParticlesSpawned > 0, $"{id}: no initial burst");
+
+                    var pool = factory.ParticlePoolState;
+                    bool alive = true;
+                    for (int f = 0; f < 30 && alive; f++) alive = emitter.AdvanceFrame(RetailClock.TicksPerFrame, pool);
+                    if (alive) emitter.RetireOwner(pool);
+                    for (int f = 0; f < 3000 && alive; f++) alive = emitter.AdvanceFrame(RetailClock.TicksPerFrame, pool);
+                    Assert.False(alive, $"{id}: never retired");
+                    Assert.True(emitter.IsRetired, id);
+                    Assert.Equal(0, emitter.ActiveCount);
+                }
+            if (any) missions++;
+        }
+        Assert.Equal(431, records);
+        Assert.Equal(14, missions);
+        // One M3A bank-1 column-0x15 record is replaced by a later record of the same cell.
+        Assert.Equal((430, 1), (cells, shadowed));
+        Assert.Equal(90, doubled); // shipped cells with flags8D & 0x30 run at the doubled period
+    }
+
+    /// <summary>
     /// func_80044260 rejects a projected node only on its screen halves and on signed SZ3 &lt; 0x41
     /// (<c>mfc2 $19; slti 0x41</c>); it reads no FLAG word or clip byte. A node at SZ3 0x200 in the
     /// screen centre is therefore drawn, although the model batch's clip bit 0 (SZ3 &lt; 0x400)
