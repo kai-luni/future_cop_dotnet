@@ -39,31 +39,95 @@ loadout containing them is dead weight the player cannot distinguish from a miss
   cell event) or is documented as inert with the ammo rule it follows.
 - Regression test per action family through `LevelWeapons`; full retail suite green.
 
+## Implementation
+
+Two of the five families are closed on `task/t97`; the other three stay open with the exact
+remaining gap under Open. Every new test drives the shipped id through
+`LevelScene.AdvanceSoloFrame` (pad -> `LevelWeapons`), and each was shown red with its production
+change removed.
+
+### Family 0x05 / 0x09 - kind-15 motion and proximity contact (closed)
+
+- `gStepProjectileMotion.c:166-208` is ported whole into `LevelWeapons.DetonateOnProximity`:
+  owner-id drop (:165-167), the `+0xD2` gate (:168-169), the walk of D_800A8F90 with the id
+  (:180), kind 0x0B (:181), team (:182) and `+0x24` bit 0 (:183) rejections, the 0xFFFF delta
+  bound (:187-189), the combined-radius comparison (:190-195) and the contact record of :196-204
+  (lifetime 0x12C, velocity `(0, -0x8000, 0)`, radius cleared, gravity 0x8000, spin cleared,
+  control bits `(unkD0 & 0xFE) | 2`). The mover also keeps the C's motion gate: landing (:234)
+  and contact (:203) both stop gravity, the ground snap and the ray (:208).
+- The radius word is the spawner's `args.unk4A`: `gSpawnStaticProjectile.c:142` carries
+  `obj+0x04` (def + 0x10, `0x0400` in CONFT) into `gInitKind15Projectile.c:133`, while
+  `gSpawnJitterProjectile.c:173` writes zero. Action 0x09 is therefore inert for proximity by
+  construction, and the code comment says so instead of leaving it ambiguous.
+- `LevelScene.EnableFiring` wires `LevelWeapons.OwnerTeam` from the player record's `+0x18`
+  (`_playerTeam`), the C's cached-owner team.
+- Not ported: `gSpawnEntityPrimaryType(self)` (:204), i.e. the map-occupancy spawn of
+  `func_8003BC0C` (`gSpawnEntityPrimaryType.c:50-59`). Because the impact node the C keeps alive
+  for the 0x12C lifetime does not exist in the port, the shot ends at the contact point and its
+  message-4 retirement blast (`gHandleProjectileMessage.c:89-90`) is the impact. The spin
+  (`+0xD1`/`gBuildRotationMatrix`) is visual and unported.
+- Tests (`Kind15ProximityTests`): `StaticLobDetonatesOnAProximityCandidateAndBlastsOnce` (id 0x22
+  stops at the launch point, one blast, source word, no further movement),
+  `JitterLobHasNoProximityStage` (id 0x24 flies through the same candidate), and
+  `ProximitySkipsExcludedCandidates` / `ProximitySkipsTheFiringTeam` (each rejection keeps the
+  untouched probe flight).
+- Mutations: removing the contact call -> 2 red; removing the team gate -> 1 red; removing the
+  kind-0x0B gate -> 1 red.
+
+### Family 0x0D - dome upkeep and contact (closed)
+
+- `gUpdateDomeFieldEffect` (`func_8005D8F4`) now runs in full for the owner block, from
+  `LevelWeapons.UpdateDomeAmmo`: the damped spring of :208-213 toward the target radius
+  (taken from the radius before the update, `v48`), the unarmed reset of :385-388, and the
+  contact walk of :301-368 - id (:305), team (:308) and `0x01000084` (:311) rejections, the
+  `+0x4E * 16` broad phase (:314-326), the narrow phase of :332-340, the `-0x10` radius kick
+  (:345) and message 0xE with kind byte 8, the player's `+0x14` as source and the block's `+0x50`
+  as damage for every candidate kind but 2, 7 and 0xF (:350-365, whose 1-in-8 0x12C draw is
+  ported; the 1000-damage branch needs flag bit 2 and is not).
+- `gWeaponEffectUpdate.c:89-92` now copies the firing half's parameters into the block: interval
+  (def + 0x0A), target radius (def + 0x0E, `0x333` for the shipped id 0x05), contact limit
+  (def + 0x10, raised to `low * 8 / 5` = `0x51E`) and base damage (def + 0x0C, `0x14`).
+- Not ported, all visual or owner-facing: the 3x4 matrix copy, the twelve lobe arcs (:235-241,
+  `gSpawnLobeArc`), the armed-lobe sprite of :370-376 and the owner-facing dot test of :327-331
+  (it needs flag bit 2 of the owner slot).
+- Tests (`DomeFieldContactTests`): `DomeFieldContactExpandsWithTheSpringAndDeliversTheBaseDamage`
+  (a 0x5000 candidate is untouched on the armed frame and contacted only once the spring has
+  expanded the field, then once per frame with the 0x14 damage word and the player source) and
+  `DomeFieldContactSkipsRejectedCandidates` (broad phase, `0x84` flag, team byte).
+- Mutations: removing the contact call -> 1 red; replacing the spring with a constant target
+  radius -> 1 red.
+
 ## Open
 
-- Whether every one of the five is reachable from a loadout the player can actually equip
-  is unverified: the pad scripts that equip specific ids were not traced.
-
-- `ShippedActionConsumesAmmoAndDispatches` drives all five IDs through the menu level's
-  frame path. It verifies sound and ammo, kind-15 launch and motion, the dome toggle,
-  the cell event's kind/value, and the attached node's spawn column/kind/lifetime.
-- The dome toggle and upkeep do not yet run the lobe/mesh/contact loop of
-  `gUpdateDomeFieldEffect`. Cell events and part effects reach the viewer's marker
-  feed, but their retail effect objects, part callbacks and rendering are not ported.
-- Kind-15 spawn, gravity, bounce and retirement blast are wired; the proximity
-  trigger in `gStepProjectileMotion.c:166-208` and exact kind-15 entity-pair handling
-  still need parity tests and implementation. These actions are not inert in PA.
-- For CONFT id `0x22`, the first half's descriptor word at record `0x17C490`
-  plus `0x14` is `0x0400`: `gSpawnStaticProjectile.c:142` carries obj `+0x04`
-  into the initializer's `unkD2` (`gInitKind15Projectile.c:133`). The id `0x24`
-  jitter spawner instead writes zero (`gSpawnJitterProjectile.c:173`). On contact,
-  `gStepProjectileMotion.c:195-204` resets lifetime, velocity, gravity, radius and
-  flags and calls `gSpawnEntityPrimaryType`; the port currently carries none of
-  that proximity state through `AdvanceKind15`. Implement and test the complete
-  transition and spawned object, not just the radius check.
-- Run of 2026-12-03: an independent expert confirmed the dispatch-level handling above
-  (all five actions consume ammo, queue the sound and take their branch) and confirmed
-  that none of them is inert. It refused to call the todo closed because the residual
-  parity gaps named above are real. Nothing was committed; the remaining work is the
-  dome lobe/mesh/contact loop, the `0x0F` cell event object, the `0x11` part callback
-  object, and the kind-15 proximity trigger.
+- `ShippedActionConsumesAmmoAndDispatches` still guards the dispatch of all five ids (sound,
+  ammo, kind-15 launch, dome toggle, cell-event column/kind/value, attached node
+  column/kind/lifetime). It is an entry-point guard only, as the parity audit asked.
+- Whether every one of the five is reachable from a loadout the player can actually equip is
+  still unverified: the pad scripts that equip specific ids were not traced.
+- **Family 0x0F (cell event, id 0x23) - open.** The port spawns the column through the row-1
+  spawn table, writes the firing half's `def + 0x00` into the record's `+0x2E`
+  (`gWriteCellEventValue.c:58-61`, `gSpawnObjectFromTable.c:347-349`) and shows the object as a
+  viewer marker. Unported, and the reason the family is not closed: the `+0x2E` value is only
+  ever read as the object's *event id* by `gHandleObjectEventMessages.c:70-84`
+  (`func_8003C980`, message 9 -> `callback(14, handler, &event, 0)`), which needs the object's
+  link record and message-9 firing, and the kind-0x5C object's own handler chain
+  (`gHandleDomeMeshEffect.c:62-93` init, `gTickEffectNodes` stepping, whose `+0x2E` gate calls
+  `func_8006D520` every fourth frame). The port has no per-object handler/link chain, so the
+  written value currently reaches nothing but the spawn record.
+- **Family 0x11 (attachment/callback, id 0x12) - open.** The port keeps one node per owner,
+  clears bit 2 / sets bit 0 of the column's cell flags and spawns the object at the arm's part-0
+  vertex with the node lifetime `0x96` refreshed by later shots (`gAttachPartEffect.c:205-206,
+  222-223, 265-271`); that node is also only a viewer marker. Unported: the node's per-frame
+  callback `gHandleBeamSweepEffect` (`func_8005CA04`, installed at
+  `gAttachPartEffect.c:224-225`), whose `unk20->type == 0x57` branch ticks the target lifetime,
+  sweeps segments and delivers hits along them (`gHandleBeamSweepEffect.c:93-123`,
+  `gSweepBeamSegments`); the node payload words `+0x1C/+0x1E/+0x2B` from
+  `arg5+0x00/+0x0E/+0x13` (:234-237); the `0x0C` flag block and the `&node->self` owner
+  argument of `gSpawnTypeAtOwner` (:227-228); and the `D_800A22B0` sprite-pool render step.
+  Note for the next run: the shipped column `0x64` resolves to kind `0x59`, so the callback's
+  `0x57` branch is not taken for this weapon - the segment sweep has to be proved with a
+  `0x57` column before it can be counted for id 0x12.
+- Run of 2026-12-03: an independent expert confirmed the dispatch-level handling
+  (all five actions consume ammo, queue the sound and take their branch) and that none of them
+  is inert. This run closed the kind-15 proximity family (0x05/0x09) and the dome contact family
+  (0x0D); the `0x0F` and `0x11` object/callback families above are the residue.
