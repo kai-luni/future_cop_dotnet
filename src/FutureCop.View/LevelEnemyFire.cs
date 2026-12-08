@@ -520,12 +520,18 @@ public sealed class LevelEnemyFire
         }
 
         bool spawned = false;
-        foreach (var entity in active)
+        // The type-0x25 Sky Captain drone is a normal member of D_800A8F90, so the region pass
+        // offers it to every projectile pair (func_800623FC -> func_800620D8:99-100) and its
+        // message 11 reaches gEntityBaseHandler like any other entity's (todo 182). The port keeps
+        // the drone's target block outside the active list in ExtraRadialRecipients, the same
+        // members the radial walk adds (RadialContactDamage.ApplyWorld); they carry no runtime id.
+        foreach (var entity in active.Concat(world.ExtraRadialRecipients))
         {
             // The collision grid skips inactive entries and flag 4 (80062C3C.c / 80062874.c).
             // obj+0x5C is the pair coordinate: a moving target answers with its transformed frame
             // centre (gUpdateHoverEnemy.c:381-384, LiveEntity.PairCoord).
-            if (ReferenceEquals(entity, player) || entity.RuntimeId <= 0 || (entity.Flags & 4) != 0 ||
+            bool listed = entity.RuntimeId > 0 || world.ExtraRadialRecipients.Contains(entity);
+            if (ReferenceEquals(entity, player) || !listed || (entity.Flags & 4) != 0 ||
                 entity.PairCoord is not { } coord || !PassesShotGate(shot, entity) ||
                 !EntityPairCollision.ReachesPartTest(coord, shotCoord)) continue;
 
