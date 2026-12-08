@@ -131,6 +131,32 @@ public sealed record LinkedTurretPlacement(Model BaseModel, Gte.Mat BasePose, Gt
         _frameZ = frameZ;
     }
 
+    /// <summary>
+    /// Spawn poses of the type-11 base a kinds 8/33/36 record spawns at obj +0x104
+    /// (gInitObjectFromDef.c:280-297 -&gt; gInitType11Entity, mode 8 taking the alternate tACT fields
+    /// at gInitType11Entity.c:139-148) and of the parent over it: the base sits on the ranked
+    /// surface plus the lift with the tACT +0x46 heading (:160-180, the yaw-only branch for
+    /// <c>flag &amp; 1 == 0</c>, tACT +0x44), and the parent's own heading matrix (tACT +0x38) is
+    /// translated to the base's frame vertex 0 - part 0 of model +0x30 - under that pose
+    /// (gInitObjectFromDef.c:385-386, including the GTE rounding of gGteTransformVerticesWide).
+    /// </summary>
+    internal static (Gte.Mat BasePose, Gte.Mat ParentPose) LinkedBasePoses(EntityRecord record,
+        Func<int, Model?> resolveModel, Func<int, int, int, int> querySurfaceHeight, Model baseModel,
+        int vertexIndex)
+    {
+        int selector = (sbyte)record.U8(0x34);
+        int rank = selector == 0 ? -1 : selector == 1 ? -2 : selector - 2;
+        int lift = (short)record.U16(0x3A) << 4;
+        var basePose = ScriptRender.Rotation(record.U16(0x46), 0, 0) with
+        {
+            Tx = record.X, Ty = querySurfaceHeight(record.X, record.Z, rank) + lift, Tz = record.Z,
+        };
+        var vertex = baseModel.Vertices[1][vertexIndex];
+        var (x, y, z) = Gte.TransformWorld(Gte.Load(basePose), vertex.X, vertex.Y, vertex.Z);
+        var parentPose = ScriptRender.Rotation(record.U16(0x38), 0, 0) with { Tx = x, Ty = y, Tz = z };
+        return (basePose, parentPose);
+    }
+
     internal static LinkedTurretPlacement? Create(EntityRecord record, Func<int, Model?> resolveModel,
         Func<int, int, int, int> querySurfaceHeight, AttackDefinitionTable? attackTable = null)
     {
@@ -149,21 +175,8 @@ public sealed record LinkedTurretPlacement(Model BaseModel, Gte.Mat BasePose, Gt
         // i.e. byte 0 of 4DGI word 9, and uses it to index the first 4DVL frame.
         int vertexIndex = (byte)model.Header[9];
         if (vertexIndex >= vertices.Count) return null;
-        var vertex = vertices[vertexIndex];
 
-        // gInitType11Entity:137-180 uses the alternate tACT fields for a linked type 8.
-        int selector = (sbyte)record.U8(0x34);
-        int rank = selector == 0 ? -1 : selector == 1 ? -2 : selector - 2;
-        int lift = (short)record.U16(0x3A) << 4;
-        var basePose = ScriptRender.Rotation(record.U16(0x46), 0, 0) with
-        {
-            Tx = record.X, Ty = querySurfaceHeight(record.X, record.Z, rank) + lift, Tz = record.Z,
-        };
-
-        // gInitObjectFromDef:364,385-386: the parent has its own heading, but its
-        // world origin comes from the base's transformed attachment (including GTE rounding).
-        var (x, y, z) = Gte.TransformWorld(Gte.Load(basePose), vertex.X, vertex.Y, vertex.Z);
-        var turretPose = ScriptRender.Rotation(record.U16(0x38), 0, 0) with { Tx = x, Ty = y, Tz = z };
+        var (basePose, turretPose) = LinkedBasePoses(record, resolveModel, querySurfaceHeight, model, vertexIndex);
 
         // gInitObjectFromDef:357-378 derives the prop flags and the turn speed from tACT.
         int tACT = record.U8(0x40);
