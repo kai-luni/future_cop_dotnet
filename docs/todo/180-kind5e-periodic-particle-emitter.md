@@ -44,72 +44,83 @@ and retire it with its owner. Keep the creation-sound wiring untouched.
   assert the emitter produced particles and eventually retired.
 - The base fails: no emitter is allocated for any kind-`0x5E` spawn.
 
-## Progress (second worker, on top of draft aad6a68)
+## Status
 
-### Implemented (draft preserved, no replacement)
+Acceptance evidence complete on `task/eight-1208-180` (expert run, local commits 49c01bd, 59c298a,
+eecf570, b16e270 on top of 9deaaae); not reviewed, not playtested. Draw-path gaps outside the
+acceptance are listed under `## Open`. They should become a separate follow-up todo before this
+file is deleted.
+
+## Implementation
 
 - `src/FutureCop.Game/PeriodicParticleEmitter.cs`: `Allocate` (`func_800447F0`), `Setup`
   (`func_80043430`), `OnMessage` (`func_80044610`), `AdvanceFrame` (`func_8003F2AC` /
   `func_8003CAE4` / `func_800441DC`), `RetireOwner`, `FreeEmitter`.
-- `src/FutureCop.Game/SpawnTableFactory.cs`: one emitter per created `0x5E` object, failed
+- `src/FutureCop.Game/SpawnTableFactory.cs`: one emitter per created `0x5E` object. A failed
   constructor rejects the spawn (no object, no creation sound).
-- `src/FutureCop.View/LevelSceneParticles.cs`: scene registration, per-frame step and the
-  point-tile pass; `PeriodicParticlesDisabled` is the port-only whole-feature switch.
-- `LevelScene.cs` / `LevelWeapons.cs` carry the draft wiring (reserved for serial integration).
+- `src/FutureCop.View/LevelSceneParticles.cs`: scene registration, the per-frame step, and the
+  point-tile pass (`func_800445B0` / `func_80044260`):
+  - `PointTileStyle` follows the `flags8D` packet choice at `0x80044420..0x80044468`.
+  - `ProjectPointTile` rejects a tile only on the unsigned `SXY2` halves (`< 0x140`, `< 0xF0`)
+    and signed `SZ3 < 0x41` (`mfc2 $19; slti 0x41`). It does not use the model batch's clip byte,
+    which also drops `SZ3 < 0x400`.
+  - The tile size is `node+0x18 >> 13`, with no minimum.
+  - Emitters are skipped on `+0x0F` bit 3 only.
+- Port-only switches: `PeriodicParticlesDisabled` turns off the whole feature.
+  `PointTileRasterSuppressed` keeps everything running and writes no tile pixel.
 
-### Proven by `PeriodicParticleEmitterTests` (27 cases)
+## Done (evidence)
 
-- `@leaf 800447F0` (`leaf_hud_r3_harness.c:219-339`): alloc failure (one `0xAC`/tag-1 request,
-  no setup, no free), setup failure (the allocated block freed once, period/phase/update untouched),
-  success (update = `D_80044610`, period = basePeriod, phase 0, definition forwarded), doubling
-  for `0x30`/`0x10`/`0x20` and none for `0x08`/`0x40`, and the `u16` store of `0x8001 << 1`.
-- `@leaf 80043430` (`leaf_runtime_harness.c:1753-1882`): burst pulled to capacity, the field
-  copies, `unk72 = (-50 << 12) / 100`, `+0x76..+0x7A` from the rotation matrix with
-  `(unk3E, -unk40, 0)`, the `0x1C` free list, `-1` capacity mapping, the `0x2BC` cap, zero and
-  negative capacity failing after the motion init only, low-detail halving from 11, a failed pool
-  allocation stopping before the colour rates, and the secondary pool. The leaf's callee order
-  check is not observable through the port (no call log) and is not transferred.
-- Authored kind `0x5E` through `SpawnTableFactory.SpawnTypeAtOwner` and
-  `AdvanceFrame(RetailClock.TicksPerFrame)`: exactly one emitter and one creation sound per
-  created object, `period` plain or doubled, the initial burst of `unk34` particles, periodic
-  bursts every `(unk2A * 75) >> 10` ticks (`unk28 = 3` gives two: the counter reaches `-1` before
-  the `unk07 >= 0` test, `gStepSpawnNodeTimers.c:73-90`), retirement once the bursts and the
-  `(unk20 * 300) >> 16`-tick particles are spent, and owner retirement (message 7, no further
-  bursts, immediate with `+0x32` bit `0x1000`).
-- Shipped CONFT replay (port-only scene test): the replay's weapon fire creates the `0x5E`
-  emitters (column `0x15`, bank 1, cell `+0x28 = -1`, single burst), the scene queues their point
-  tiles and retires them once drained.
-- Whole-feature-disable control: with `PeriodicParticlesDisabled`, CONFT and OVMP reproduce the
-  pre-todo-180 raster digests exactly at frame 0 and frame 120.
-- Mutation control: disabling `RegisterPeriodicEmitter`, `QueuePeriodicParticles` or
-  `AdvancePeriodicEmitters` each fails the scene test with its own message.
+- `@leaf 800447F0` and `@leaf 80043430`: `PeriodicParticleEmitterTests` leaf cases (alloc
+  failure, setup failure with the single free, period plain and doubled, `u16` store, clamping,
+  pool layout). The leaf's callee-order check is not transferred because the port has no call log.
+- Production path, shipped data: `EveryShippedKind5ERecordSpawnsStepsAndRetiresThroughTheFactory`
+  spawns all 430 live `0x5E` cells of the disc through their own mission's
+  `SpawnTableFactory.FromMission`. The disc has 431 records; one M3A bank-1 column-`0x15` record is
+  shadowed by a later install. For each cell the test checks one emitter per created `0x5E`
+  object, a period doubled exactly for the 90 cells with `flags8D & 0x30`, an initial burst, and
+  retirement with zero live particles after the owner goes away.
+- Scene path: `ConftReplaySpawnsShippedKind5EEmittersQueuesPointTilesAndRetiresThem`. The CONFT
+  replay's beam impacts (`gBeamPartUpdate.c:424-429`) create the emitters through the scene's own
+  factory. All of them are the shipped bank-1 column-`0x15` record. The scene steps and draws
+  them, and they leave the scene once drained.
+- Base fails: at `a86fb57` the emitter type does not exist. Mutations that cut registration, the
+  per-frame step, the initial burst, freeing, or doubling each turn the matching tests red.
+- Raster goldens: the seven CONFT frame-120 digests were re-pinned in 59c298a, a golden-only
+  commit. `ConftFrame120DigestsDifferFromThePreTodo180DigestsByThePointTilesAlone` pins both the
+  old and the new digest for every configuration:
+  - With only the tile raster suppressed, each configuration reproduces its pre-180 digest.
+  - With the raster on, the frame has 66 queued tiles, all opaque 1x1 `0x60` tiles: the record
+    has `flags8D` 0 and size tier 1, and `flags1A` is `0x0406`, so the `0x100` path is not taken.
+    43 pixels change. Each changed pixel lies on a tile and has the colour of the last tile drawn
+    there.
+  - The other 23 tile pixels are covered by nearer primitives or already had the tile colour.
+  - Frame-0 and OVMP digests are unchanged.
+- Shipped `flags8D` census (431 records): `0x00` 299, `0x02` 28, `0x08` 14, `0x10` 57,
+  `0x16` 14, `0x18` 2, `0x19` 15, `0x1A` 2. No record uses `0x20`. One record uses
+  `flags1A & 0x100` (M4A1, bank 1, column `0x61`, `flags8D 0x1A`).
 
-### The five raster regressions are isolated, not resolved
+## Open
 
-`LevelSceneRasterGoldenTests` keeps five red cases, all CONFT frame-120 digests (`LevelSceneRgb`
-zone 0, `WithoutTextureAnimations` zone 0, `WithoutTheSemiBlend` zone 0, both
-`WithoutTheSceneProps` variants); every frame-0 digest and the OVMP zone-3 digests pass. The
-control above shows the whole difference is the point-tile pass on the emitters the replay's
-weapon fire spawns (28 emitters, 66 tiles at frame 120). No golden is updated: the expected
-primitives and pixels are not independently derived from the original yet.
-
-Points for the draw-path comparison against `func_80044260` (`gDrawObjectPointTiles.c`):
-
-- With `flags1A & 0x100` the original projects from the `func_8003D9C4` mesh-slot position minus
-  the view anchor and culls on `func_8001A100 > 0x1FFFF`; the draft measures the emitter position
-  against `MechWorld` with the same `0x1FFFF` magnitude but a different reference point.
-- Blend selection: the original emits a `0x62` tile with a draw-mode word `0xE10006A0` for
-  `flags8D & 0x10`, `0xE1000680` for `flags8D & 0x20`, no draw-mode word for `flags8D & 0x08`,
-  and a `0x60` tile otherwise. The draft treats any of `0x38` as semi-transparent and only `0x10`
-  as additive, which follows the port's existing `PackTpage` bit layout; under the GPU's layout
-  (`ABR` at bits 6-7) the two draw-mode words select the same mode. Unresolved.
-- The screen cull (`0x140`, `0xF0`, depth `>= 0x41`) matches. `DrawPointTile` does not honour the
-  port-only `SemiBlendDisabled` switch; doing so would not change the red cases either way.
-
-### Open
-
-- Derive the expected frame-120 primitives/pixels for CONFT from the original draw path, then
-  update the five goldens.
-- Review the reserved wiring in `LevelScene.cs` (`OnPeriodicEmitterSpawned` hook, the
-  `AdvancePeriodicEmitters` call, `QueuePeriodicParticles` in the draw queue) and
-  `LevelWeapons.cs` (`SyncPeriodicEmitters`) during serial integration.
+- `flags1A & 0x100`: the C takes the transform block from `gGetObjectTransform`
+  (`func_8003D9C4`), meaning the owner's `+0x04` block or the emitter's own block at `+0x34`.
+  It culls the block position against the view-anchor argument at `0x1FFFF` and rotates the nodes
+  by that block (`func_8001006C(slot, sp+0x10, 3)`). The port culls the emitter position against
+  the mech and draws the nodes unrotated. This affects only M4A1 bank 1 column `0x61`. The port
+  has no owner transform block for `0x5E` objects.
+- `flags8D` `0x08` without `0x10`/`0x20` (14 records): the C emits a `0x62` tile with no `0xE1`
+  word, so the GPU keeps the previous packet's blend mode. The port's painter pass does not track
+  GPU state and uses ABR 0.
+- Ordering: the C tag is `0x03000000 | ((SZ3 - 0x100) & 0xFFFF)`, appended to the packet pool and
+  submitted through the ordering table (`gSubmitRenderFrame.c:62-63`). The port sorts on the
+  unmasked `SZ3 - 0x100` against its own primitive keys, because the OT bucket mapping is not
+  ported. The two differ only for `SZ3 < 0x100`, and none of the CONFT tiles have that.
+- GPU backend: `IPrimitiveSink` has no semi-transparent flat primitive, so `DrawPointTile`
+  draws blended tiles opaque on the GPU path. The software raster blends.
+- Projection uses the port's viewer camera (`ViewTransform.Turn`, `ProjectWorldVertex` placement),
+  like every other effect in these goldens. It does not use the retail `gCamera` eye/rotation
+  two-step (`func_80010820` + `func_8001006C` + `func_80010750`). Tile positions are therefore
+  port-camera positions, not retail-captured ones.
+- Review of the reserved wiring in `LevelScene.cs` (`OnPeriodicEmitterSpawned`,
+  `AdvancePeriodicEmitters`, `QueuePeriodicParticles`) and `LevelWeapons.cs`
+  (`SyncPeriodicEmitters`), plus a personal playtest.
