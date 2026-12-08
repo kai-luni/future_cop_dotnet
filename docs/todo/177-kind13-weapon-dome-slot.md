@@ -62,11 +62,24 @@ the block (gWeaponEffectUpdate.c:53-70) and `UpdateDomeAmmo` spends from the blo
   block. With the upkeep forced back to slot 0 the test fails on the slot-1 counter
   (expected 561, actual 749).
 
+- `LevelScene.DomePool` owns the mission's single `DomeEffectPool` (`D_800A22F0`) and passes it to
+  both P0 (`LevelWeapons`) and P1 (`LevelScene.AttachSecondPlayerResupply`), preserving P0-then-P1
+  allocation order across both `EnableFiring` -> `EnableSecondPlayer`/`AttachSecondPlayer` and
+  `AttachSecondPlayer` -> `EnableFiring`. Rebinding P1 via `AttachSecondPlayer` releases the
+  previous P1 `WeaponSlots` owner from `DomePool` without disturbing P0's blocks.
+- Production CONFT two-player scene tests in `DomeEffectLoadoutTests` verify shared-pool identity,
+  P0-then-P1 order and 4-entry capacity, reverse call order, P1 rebind without leaked blocks or
+  disruption to an active P0 block, and lazy slot-0 fallback for a plain P0 beside P1; mutating
+  `AttachSecondPlayerResupply` back to a private `new WeaponSlots { Port = body.Port }` fails all
+  four CONFT two-player tests.
+
 ## Open
 
+- Second-player weapon firing dispatch is not implemented in `LevelScene` (`_secondPlayerWeaponInput`
+  only polls the special/capture button), so second-player dome firing is not exercised or claimed.
 - Assumption: retail clears the whole table once per level start; the port re-runs the loadout
-  reset on equip, so `DomeEffectPool.Release(owner)` drops the owner's entries before the
-  allocation. Retail has no per-owner release.
+  reset on equip and P1 rebind, so `DomeEffectPool.Release(owner)` drops only that owner's
+  entries before allocation. Retail has no per-owner release.
 - Block +0x08 (the copy of owner +0x08) is not modelled: the port's control block has no such
   word and no gameplay read of it is known.
 - At the pinned base the upkeep already spent from the first kind-13 slot (the Codex partial);

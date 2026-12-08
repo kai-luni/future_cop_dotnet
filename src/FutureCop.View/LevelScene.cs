@@ -298,10 +298,18 @@ public sealed partial class LevelScene
     private readonly RetailRandom _weaponRandom = new();
     private WeaponPickups? _pickupField;
     private PickupItems? _pickups;
+    private readonly DomeEffectPool _domePool = new();
+    private WeaponSlots? _secondSlots;
     private IReadOnlyList<byte> _secondLoadout = WeaponSlots.DefaultSlotIds;
     private bool _sharedResupplyGaugesBlocked;
     private readonly Dictionary<WeaponPickup, LiveEntity> _pickupEntities = new();
     private bool _pickupsBoundToCsac;
+
+    /// <summary>
+    /// D_800A22F0 of this mission (gInitEffectPools.c:47): the single four-entry dome block table
+    /// shared by both player control blocks.
+    /// </summary>
+    public DomeEffectPool DomePool => _domePool;
 
     /// <summary>
     /// The weapon pickups lying on this mission's map, or null until firing is enabled. The field is
@@ -319,7 +327,7 @@ public sealed partial class LevelScene
         get
         {
             if (_weapons is null && _fireEnabled)
-                _weapons = new LevelWeapons(_file, _playerWeaponInput)
+                _weapons = new LevelWeapons(_file, _playerWeaponInput, domePool: _domePool)
                 {
                     Random = () => unchecked((uint)_weaponRandom.Next()),
                     SpawnFactory = SpawnFactory,
@@ -1535,8 +1543,10 @@ public sealed partial class LevelScene
     private void AttachSecondPlayerResupply()
     {
         if (_secondPlayer is not { } body || _pickups is null || _pickupField is null) return;
-        var slots = new WeaponSlots { Port = body.Port };
+        if (_secondSlots is not null) _domePool.Release(_secondSlots);
+        var slots = new WeaponSlots { Port = body.Port, DomePool = _domePool };
         slots.Reset(_secondLoadout, _pickupField.Registry, _pickupField.Difficulty, _pickupField.SecondaryDifficulty);
+        _secondSlots = slots;
         _pickups.AttachSecondPlayer(PlayerResupplyState.ForWalker(slots,
             () => SecondPlayerUnit?.Health ?? 0,
             v => { if (SecondPlayerUnit is { } unit) unit.Health = (short)v; },

@@ -195,4 +195,145 @@ public sealed class DomeEffectLoadoutTests
         Assert.Equal(0, lazy!.Slot);
         Assert.Same(lazy, pool.Find(p2));
     }
+
+    private static PrecinctAssaultSession TwoPlayerSession(byte[] p0Loadout, byte[] p1Loadout)
+    {
+        var session = new PrecinctAssaultSession
+        {
+            Players = 2,
+            Split = 1,
+            PlayerOption = WeaponSlots.DefaultDifficulty,
+            PlayerOption2 = WeaponSlots.DefaultDifficulty,
+        };
+        for (int i = 0; i < WeaponSlots.Count; i++)
+        {
+            session.Loadout[i] = p0Loadout[i];
+            session.Loadout[WeaponSlots.Count + i] = p1Loadout[i];
+        }
+        return session;
+    }
+
+    /// <summary>
+    /// Production CONFT two-player setup (EnableFiring then EnableSecondPlayer): both player control
+    /// blocks share the scene's single four-entry D_800A22F0 table in P0-then-P1 order and hit the
+    /// shared four-entry capacity together.
+    /// </summary>
+    [ConftFact]
+    public void ProductionConftTwoPlayerSceneSharesOnePoolInOrderAndCapacity()
+    {
+        var scene = new LevelScene(LevelSceneRetirementTests.FindMission()!);
+        scene.EnableMechMovement();
+        var session = TwoPlayerSession(new byte[] { 0x05, 0x05, 0x05 }, new byte[] { 0x10, 0x05, 0x05 });
+        scene.EnableFiring(session);
+        scene.EnableSecondPlayer();
+
+        var p0 = scene.Weapons!.Slots;
+        var p1 = scene.Pickups!.Players[1]!.Slots;
+        Assert.NotSame(p0, p1);
+        Assert.Same(scene.DomePool, scene.Weapons.DomePool);
+        Assert.Same(scene.DomePool, p0.DomePool);
+        Assert.Same(scene.DomePool, p1.DomePool);
+
+        // P0 claims entries 0..2 (slots 0..2); P1 claims the last free entry 3 (slot 1) and stops at capacity 4.
+        Assert.All(scene.DomePool.Blocks, Assert.NotNull);
+        Assert.Equal(new[] { 0, 1, 2 }, scene.DomePool.Blocks.Take(3).Select(b => b!.Slot));
+        Assert.All(scene.DomePool.Blocks.Take(3), b => Assert.Same(p0, b!.Owner));
+        Assert.Same(p1, scene.DomePool.Blocks[3]!.Owner);
+        Assert.Equal(1, scene.DomePool.Blocks[3]!.Slot);
+        Assert.Same(scene.DomePool.Blocks[0], scene.DomePool.Find(p0));
+        Assert.Same(scene.DomePool.Blocks[3], scene.DomePool.Find(p1));
+    }
+
+    /// <summary>
+    /// Reverse production call order (EnableSecondPlayer before EnableFiring): AttachSecondPlayerResupply
+    /// still runs after P0's loadout reset in EnableFiring, so both owners share the scene's pool in
+    /// P0-then-P1 order (gPrepareAndSubmitFrame.c:150-157).
+    /// </summary>
+    [ConftFact]
+    public void ProductionConftAttachSecondPlayerBeforeEnableFiringSharesPoolInOriginalOrder()
+    {
+        var scene = new LevelScene(LevelSceneRetirementTests.FindMission()!);
+        scene.EnableMechMovement();
+        scene.EnableSecondPlayer();
+        var session = TwoPlayerSession(new byte[] { 0x05, 0x10, 0x20 }, new byte[] { 0x10, 0x05, 0x20 });
+        scene.EnableFiring(session);
+
+        var p0 = scene.Weapons!.Slots;
+        var p1 = scene.Pickups!.Players[1]!.Slots;
+        Assert.Same(scene.DomePool, p0.DomePool);
+        Assert.Same(scene.DomePool, p1.DomePool);
+        Assert.Equal(2, scene.DomePool.Blocks.Count(b => b is not null));
+        Assert.Same(p0, scene.DomePool.Blocks[0]!.Owner);
+        Assert.Equal(0, scene.DomePool.Blocks[0]!.Slot);
+        Assert.Same(p1, scene.DomePool.Blocks[1]!.Owner);
+        Assert.Equal(1, scene.DomePool.Blocks[1]!.Slot);
+        Assert.Same(scene.DomePool.Blocks[0], scene.DomePool.Find(p0));
+        Assert.Same(scene.DomePool.Blocks[1], scene.DomePool.Find(p1));
+    }
+
+    /// <summary>
+    /// Rebinding the second player through AttachSecondPlayer releases the previous P1 blocks from the
+    /// scene's pool without leaking duplicates or disturbing an active P0 dome block.
+    /// </summary>
+    [ConftFact]
+    public void ProductionConftRebindingSecondPlayerReleasesOldBlocksWithoutDisruptingP0()
+    {
+        var scene = new LevelScene(LevelSceneRetirementTests.FindMission()!);
+        scene.EnableMechMovement();
+        var session = TwoPlayerSession(new byte[] { 0x05, 0x10, 0x20 }, new byte[] { 0x05, 0x05, 0x10 });
+        scene.EnableFiring(session);
+        var weapons = scene.Weapons!;
+        weapons.LockedTarget = () => null;
+
+        Frame(scene, WeaponInput.PrimaryMask);
+        Assert.True(weapons.DomeActive);
+        var p0Block = scene.DomePool.Find(weapons.Slots)!;
+
+        scene.EnableSecondPlayer();
+        var p1First = scene.Pickups!.Players[1]!.Slots;
+        Assert.Equal(3, scene.DomePool.Blocks.Count(b => b is not null));
+        Assert.NotNull(scene.DomePool.Find(p1First));
+
+        scene.AttachSecondPlayer(new MechBody(), 99);
+        scene.AttachSecondPlayer(new MechBody(), scene.SecondActor!.Id);
+
+        var p1Current = scene.Pickups.Players[1]!.Slots;
+        Assert.NotSame(p1First, p1Current);
+        Assert.Same(scene.DomePool, p1Current.DomePool);
+        Assert.Null(scene.DomePool.Find(p1First));
+        Assert.Equal(3, scene.DomePool.Blocks.Count(b => b is not null));
+        Assert.Same(p0Block, scene.DomePool.Blocks[0]);
+        Assert.Same(p0Block, scene.DomePool.Find(weapons.Slots));
+        Assert.True(weapons.DomeActive);
+        Assert.Equal(new[] { 0, 1 },
+            scene.DomePool.Blocks.Where(b => b is not null && ReferenceEquals(b.Owner, p1Current)).Select(b => b!.Slot));
+        Assert.Same(scene.DomePool.Blocks[1], scene.DomePool.Find(p1Current));
+    }
+
+    /// <summary>
+    /// When P0 carries no kind-13 record in a two-player CONFT scene, P1 takes entry 0 and P0 keeps
+    /// the lazy slot-0 allocation path (gWeaponEffectUpdate.c:53-60) in the same pool.
+    /// </summary>
+    [ConftFact]
+    public void ProductionConftPlainP0KeepsLazySlotZeroFallbackBesideP1()
+    {
+        var scene = new LevelScene(LevelSceneRetirementTests.FindMission()!);
+        scene.EnableMechMovement();
+        var session = TwoPlayerSession(new byte[] { 0x00, 0x10, 0x20 }, new byte[] { 0x05, 0x10, 0x20 });
+        scene.EnableFiring(session);
+        scene.EnableSecondPlayer();
+
+        var p0 = scene.Weapons!.Slots;
+        var p1 = scene.Pickups!.Players[1]!.Slots;
+        Assert.Same(scene.DomePool, p1.DomePool);
+        Assert.Same(p1, scene.DomePool.Blocks[0]!.Owner);
+        Assert.Null(scene.DomePool.Find(p0));
+
+        var lazy = scene.DomePool.FindOrAllocate(p0);
+        Assert.NotNull(lazy);
+        Assert.Same(p0, lazy!.Owner);
+        Assert.Equal(0, lazy.Slot);
+        Assert.Same(lazy, scene.DomePool.Blocks[1]);
+        Assert.Same(p1, scene.DomePool.Blocks[0]!.Owner);
+    }
 }

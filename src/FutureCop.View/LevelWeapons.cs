@@ -248,12 +248,14 @@ public sealed class LevelWeapons
     {
     }
 
-    internal LevelWeapons(MisFile file, WeaponInput input, double shotSlowMotion = ShotSlowMotionDefault)
+    internal LevelWeapons(MisFile file, WeaponInput input, double shotSlowMotion = ShotSlowMotionDefault,
+        DomeEffectPool? domePool = null)
     {
         ArgumentNullException.ThrowIfNull(file);
         _file = file;
         _input = input;
         _shotSlowMotion = shotSlowMotion > 0 ? shotSlowMotion : 1.0;
+        if (domePool is not null) Slots.DomePool = domePool;
         Registry = WeaponCatalog.LoadRegistry(file);
         foreach (var record in EnemySpawnTable.ScanBankRecords(file.Bytes, 1))
         {
