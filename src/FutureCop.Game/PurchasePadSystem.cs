@@ -401,14 +401,14 @@ public sealed class PurchasePadSystem
         };
 
         // gSendEntityCommand (8004DA84.c:81-87) stores the pair in the addressed entity's obj +0x0C
-        // slots whatever the kind. The port binds those slots only for spawned Csac units
-        // (SpawnedCsacUnit.CommandQueue), whose tick consumers are the linked-prop dispatch
-        // (gUpdatePropTick.c:170) and the attack scheduler (8005FFB8.c); the other entity classes
-        // keep their kind-specific handlers, so only spawned units receive the unhandled kinds
-        // of the tag/group walks.
+        // slots whatever the kind. The port binds those slots for spawned Csac units and Cact
+        // linked props (IEntityCommandTarget.CommandQueue), whose tick consumers are the linked-prop
+        // dispatch (gUpdatePropTick.c:170) and the attack scheduler (8005FFB8.c); the other entity
+        // classes keep their kind-specific handlers, so only command-queue targets receive the
+        // unhandled kinds of the tag/group walks.
         bool SendToListedEntity(LiveEntity entity, int kind, int value)
         {
-            return entity is SpawnedCsacUnit && SendEntityCommand(entity, kind, value);
+            return entity is IEntityCommandTarget && SendEntityCommand(entity, kind, value);
         }
 
         // RPNS op 56 (8004DC64.c:46-62): map zones, timers and the no-op bypass the entity list.
@@ -453,7 +453,17 @@ public sealed class PurchasePadSystem
         VmState.OnCommandByGroup = (group, kind, value) =>
         {
             if (entityWorld is { } units)
-                EntityCommandDispatch.SendCommandByGroup(units.Units, group, kind, value, SendToListedEntity);
+            {
+                foreach (var entity in units.Units.ToArray())
+                {
+                    if (entity.RuntimeId == 0) continue;
+                    int entityGroup = entity is IEntityCommandTarget target
+                        ? target.CommandGroup
+                        : EntityCommandDispatch.GroupOf(entity);
+                    if (entityGroup == group)
+                        SendToListedEntity(entity, kind, value);
+                }
+            }
             prevGroup?.Invoke(group, kind, value);
         };
     }
@@ -1297,9 +1307,9 @@ public sealed class PurchasePadSystem
         if (!AcceptsEntityCommand(entity.DispatchType, kind))
             return true;
         var queue = CommandQueueOf(entity);
-        // The spawned unit's obj +0x0C slots are this queue, so its own tick (the linked-prop
+        // The entity's obj +0x0C slots are this queue, so its own tick (the linked-prop
         // command dispatch of gUpdatePropTick.c:170) consumes what the sends store here.
-        if (entity is SpawnedCsacUnit unit) unit.CommandQueue = queue;
+        if (entity is IEntityCommandTarget target) target.CommandQueue = queue;
         if (queue.TryEnqueue((byte)kind, (byte)value))
             return true;                                                        // :57-63
         return retry && EnqueuePendingCommand(entity, (byte)kind, (byte)value);  // :65-68
@@ -1468,6 +1478,12 @@ public sealed class PurchasePadSystem
         }
         return fired;
     }
+}
+
+internal interface IEntityCommandTarget
+{
+    EntityCommandQueue? CommandQueue { get; set; }
+    int CommandGroup { get; }
 }
 
 /// <summary>

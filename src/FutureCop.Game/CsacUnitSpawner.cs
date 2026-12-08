@@ -116,7 +116,7 @@ public sealed class CsacSpawnerSlot
 /// and retirement are modeled; the class-5 behavior and mounted-part contact path are absent.
 /// </para>
 /// </remarks>
-public sealed class SpawnedCsacUnit : LiveEntity, IRegisteredMapObject, ICsacNodeId, IGroundSurface
+public sealed class SpawnedCsacUnit : LiveEntity, IRegisteredMapObject, ICsacNodeId, IGroundSurface, IEntityCommandTarget
 {
     private readonly Func<int, int, int?>? _groundSampler;
     private readonly Func<int, int, int, int>? _querySurfaceHeight;
@@ -325,6 +325,9 @@ public sealed class SpawnedCsacUnit : LiveEntity, IRegisteredMapObject, ICsacNod
     /// tick the message-6 gUpdatePropTick. Mutually exclusive with <see cref="LinkedTurret"/>.
     /// </summary>
     public LinkedPropPlacement? LinkedProp { get; internal set; }
+    /// <inheritdoc/>
+    int IEntityCommandTarget.CommandGroup => SourceSlot.Record.U8(0x1D);
+
     /// <summary>
     /// obj +0x0C: the four { kind, value } command slots gSendEntityCommand fills (8004DA84.c:57-63).
     /// Bound by <see cref="PurchasePadSystem.SendEntityCommand"/> to the slots it fills, so the
@@ -413,18 +416,8 @@ public sealed class SpawnedCsacUnit : LiveEntity, IRegisteredMapObject, ICsacNod
         if (LinkedProp is { } prop)
         {
             // Kind 6 runs the same gUpdatePropTick (func_8002CC30): the +0xC queue first (:170),
-            // then the +0x28 model guard (:171), the scheduler step (:172) and the steering tick.
-            if (CommandQueue is { } commands && commands[0].Kind != 0)
-                prop.DispatchModelVariantCommands(commands);
-            if (prop.Model is not null)
-            {
-                StepArmyAttack(dt);
-                prop.Tick(dt, _attackOwner, _attackWorld);
-            }
-            // :293-296 (label done, reached under flag 0x04 as well, not behind the model guard):
-            // gAdvanceAnimTrack(self, self->anim, dt, 0) while the model carries a clip table.
-            if (Animation is { IsAnimated: true } anim)
-                anim.Advance(dt, 0);
+            // then the +0x28 model guard (:171), the scheduler step (:172), steering, and anim (:293-296).
+            prop.StepMessage6(dt, CommandQueue, _attackOwner, _attackWorld, Animation, SyncAttackOwner);
             return;
         }
 
@@ -494,11 +487,7 @@ public sealed class SpawnedCsacUnit : LiveEntity, IRegisteredMapObject, ICsacNod
     internal void ArmLinkedPropAttack(EnemyWorld attackWorld)
     {
         if (LinkedTurret is not { Slot.Definition: not null } && LinkedProp is not { Slot.Definition: not null }) return;
-        _attackOwner = attackWorld.NewOwner();
-        _attackOwner.Mode16 = (byte)EntityType;
-        _attackOwner.Type18 = (byte)Team;
-        _attackOwner.Word14 = (ushort)RecordId;
-        _attackOwner.LineOfSightProbe = attackWorld.DefaultLineOfSightProbe;
+        _attackOwner = LinkedPropPlacement.CreateAttackOwner(attackWorld, EntityType, Team, RecordId);
         SyncAttackOwner();
     }
 
@@ -506,6 +495,11 @@ public sealed class SpawnedCsacUnit : LiveEntity, IRegisteredMapObject, ICsacNod
     private void SyncAttackOwner()
     {
         if (_attackOwner is null) return;
+        if (LinkedProp is { } prop)
+        {
+            prop.SyncAttackOwner(_attackOwner, X, Y, Z, Team, Flags);
+            return;
+        }
         _attackOwner.PositionX = X;
         _attackOwner.PositionY = Y;
         _attackOwner.PositionZ = Z;
@@ -526,20 +520,6 @@ public sealed class SpawnedCsacUnit : LiveEntity, IRegisteredMapObject, ICsacNod
             _attackOwner.HeadingX = linked.TurretPose.W[6];
             _attackOwner.HeadingY = linked.TurretPose.W[7];
             _attackOwner.HeadingZ = linked.TurretPose.W[8];
-        }
-        else if (LinkedProp is { } prop)
-        {
-            // The same +0x5C / +0x44..+0x4C words of the kind-6 prop (gInitObjectFromDef.c:395-397,
-            // gUpdatePropTick.c:283-291) over its own matrix.
-            _attackOwner.Vec5CX = prop.ReferenceVertex.X;
-            _attackOwner.Vec5CY = prop.ReferenceVertex.Y;
-            _attackOwner.Vec5CZ = prop.ReferenceVertex.Z;
-            _attackOwner.FacingX = prop.Pose.W[6];
-            _attackOwner.FacingY = prop.Pose.W[7];
-            _attackOwner.FacingZ = prop.Pose.W[8];
-            _attackOwner.HeadingX = prop.Pose.W[6];
-            _attackOwner.HeadingY = prop.Pose.W[7];
-            _attackOwner.HeadingZ = prop.Pose.W[8];
         }
         else
         {
