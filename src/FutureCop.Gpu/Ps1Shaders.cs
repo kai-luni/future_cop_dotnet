@@ -56,7 +56,7 @@ precision mediump float;
 #endif
 
 uniform sampler2D uTexture;
-uniform float uAlphaMode;   // 0 = single pass, 1 = semi pass, 2 = opaque pass, 3 = backdrop
+uniform float uAlphaMode;   // 0 = single pass, 1 = semi pass, 2 = opaque pass, 3 = backdrop, 4 = flat, 5 = semi flat
 uniform float uColorScale;  // 1.0 normally, 0.25 for ABR3 (quarter addition)
 uniform vec4 uBackdrop;     // frame background, written by the backdrop quad
 
@@ -69,6 +69,16 @@ void main()
     // whatever was in the window. The backdrop quad therefore paints the whole screen with a
     // colour that arrives as a vec4 uniform - glClearColor cannot be used because float
     // parameters do not survive the softfp/hardfp boundary on the device.
+    if (uAlphaMode > 4.5)
+    {
+        // Semi-transparent untextured polygon (a 0x62 TILE): the vertex colour like the flat mode
+        // below, but with the STP half alpha so ABR 0's SrcAlpha factor averages it with the
+        // background; the other ABR modes ignore alpha. uColorScale quarters it for ABR 3, as for a
+        // texel. Nothing is sampled, so nothing is discarded.
+        gl_FragColor = vec4(vColor * (1.0 / 255.0) * uColorScale, 0.5);
+        return;
+    }
+
     if (uAlphaMode > 3.5)
     {
         // Untextured model polygon: the CPU path (LevelScene.FlatFace) fills the triangle with one

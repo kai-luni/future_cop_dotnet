@@ -374,6 +374,11 @@ public class ScTaMapTileAnimationTests
         public void FlatTriangle(int x0, int y0, int x1, int y1, int x2, int y2, byte red, byte green, byte blue)
         {
         }
+
+        public void SemiTransparentFlatTriangle(int x0, int y0, int x1, int y1, int x2, int y2,
+            byte red, byte green, byte blue, int abr)
+        {
+        }
     }
 
     /// <summary>

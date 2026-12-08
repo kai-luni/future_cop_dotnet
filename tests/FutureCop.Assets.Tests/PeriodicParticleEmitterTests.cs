@@ -585,16 +585,17 @@ public sealed class PeriodicParticleEmitterTests
     }
 
     /// <summary>
-    /// The packet choice of <c>func_80044260</c> (<c>0x80044420..0x80044468</c>) for every shipped
-    /// <c>flags8D</c> value (census of the 431 disc records: 0x00, 0x02, 0x08, 0x10, 0x16, 0x18, 0x19,
-    /// 0x1A) plus 0x20/0x30: 0x10 wins over 0x20, the two draw-mode words carry ABR 1 and 0 in bits
-    /// 5-6, 0x08 alone is a 0x62 tile without a draw-mode word, the rest an opaque 0x60 tile.
+    /// The packet choice of <c>func_80044260</c> (<c>gDrawObjectPointTiles.c:159-178</c>) for every
+    /// shipped <c>flags8D</c> value (census of the 431 disc records: 0x00, 0x02, 0x08, 0x10, 0x16,
+    /// 0x18, 0x19, 0x1A) plus 0x20/0x30: 0x10 wins over 0x20, the two draw-mode words carry ABR 1
+    /// and 0 in bits 5-6, 0x08 alone is a 0x62 tile without a draw-mode word (Abr -1: the mode is
+    /// the preceding packet's, decided only by the draw order), the rest an opaque 0x60 tile.
     /// </summary>
     [Theory]
     [InlineData(0x00, 0x60, 0u, false, 0)]
     [InlineData(0x02, 0x60, 0u, false, 0)]
     [InlineData(0x01, 0x60, 0u, false, 0)]
-    [InlineData(0x08, 0x62, 0u, true, 0)]
+    [InlineData(0x08, 0x62, 0u, true, -1)]
     [InlineData(0x10, 0x62, 0xE10006A0u, true, 1)]
     [InlineData(0x16, 0x62, 0xE10006A0u, true, 1)]
     [InlineData(0x18, 0x62, 0xE10006A0u, true, 1)]
@@ -786,6 +787,158 @@ public sealed class PeriodicParticleEmitterTests
         Assert.Equal(43, changed);
         Assert.Equal(lastTile.Count, changed + covered + alreadyTileColour);
         Assert.Equal(PostTodo180ConftFrame120, Sha256Hex(after));
+    }
+
+    /// <summary>
+    /// A 0x62 TILE carries neither a texture-page nor a draw-mode word, so a tile without the 0xE1
+    /// word (<c>flags8D &amp; 0x08</c> alone, <c>gDrawObjectPointTiles.c:172-177</c>, 14 shipped records)
+    /// blends with the semi-transparency mode the preceding packet of the ordering left in the GPU
+    /// (<c>gSubmitRenderFrame.c:207-247</c>): a textured polygon's texture-page word or another
+    /// tile's 0xE1 word. The CONFT replay's live emitters are switched alternately to
+    /// <c>0x10</c> (own 0xE1 word, ABR 1) and <c>0x08</c> (bare) - the +0x8D byte
+    /// <c>func_80044260</c> reads at draw time - and the frame is drawn twice. Through a recording
+    /// sink, every semi-transparent flat triangle of a bare tile must carry the mode of the last
+    /// texture-page or 0xE1 word before it in the stream, which is 1 after a 0x10 tile and 0 after
+    /// the terrain, never a constant. Through the software raster, every pixel a tile changes must
+    /// be that mode's blend of the tile colour over the pixel the same frame has with the tile
+    /// raster suppressed.
+    /// </summary>
+    [ConftFact]
+    public void BareFlags8D08TileBlendsWithTheModeOfThePrecedingPacket()
+    {
+        var (flow, level) = OpenLevel(0, "CONFT.MIS");
+        Replay(flow);
+        Assert.NotEmpty(level.PeriodicEmitters);
+        for (int i = 0; i < level.PeriodicEmitters.Count; i++)
+            level.PeriodicEmitters[i].Flags8D = (i % 2 == 0) ? (byte)0x10 : (byte)0x08;
+
+        var sink = new BlendRecordingSink();
+        level.Sink = sink;
+        level.Render(flow.Camera);
+        level.Sink = null;
+        var tiles = level.LastPointTiles.ToList();
+        Assert.Equal(level.PeriodicParticleTiles, tiles.Count);
+        Assert.NotEmpty(tiles);
+        Assert.All(tiles, t => Assert.True(t.Semi));
+        Assert.Contains(tiles, t => t.Flags8D == 0x10);
+        Assert.Contains(tiles, t => t.Flags8D == 0x08);
+
+        // GPU path: two consecutive semi-transparent flat triangles per tile. The painter's order
+        // among the tiles is far key first, ties in queue order (LevelScene.DrawOrder), so the
+        // i-th pair belongs to the i-th tile of that order.
+        Assert.Equal(2 * tiles.Count, sink.SemiFlatCount);
+        var drawOrder = tiles.Select((t, i) => (t, i)).OrderByDescending(p => p.t.Key).ThenBy(p => p.i).Select(p => p.t).ToList();
+        var semiAbrs = new List<int>();
+        int current = 0, texturedSeen = 0, nextTile = -1, inherited1 = 0, inherited0 = 0;
+        foreach (var (textured, abr) in sink.Calls)
+        {
+            if (textured)
+            {
+                current = abr;
+                texturedSeen++;
+                continue;
+            }
+            if (abr < 0) continue; // opaque flat triangle (a beam quad): no mode word
+            if (semiAbrs.Count % 2 == 0)
+            {
+                nextTile++;
+                var tile = drawOrder[nextTile];
+                if ((tile.Flags8D & 0x30) != 0)
+                {
+                    // The 0xE1 word is drawn right before its tile and sets the mode.
+                    Assert.Equal((LevelScene.PointTileStyle(tile.Flags8D).DrawMode >> 5) & 3, (uint)abr);
+                    current = abr;
+                }
+                else
+                {
+                    Assert.True(texturedSeen > 0, "a bare tile was drawn before any textured packet; the initial mode is not observable here");
+                    Assert.Equal(current, abr);
+                    if (abr == 1) inherited1++; else if (abr == 0) inherited0++;
+                }
+                Assert.Equal(abr, tile.Abr);
+            }
+            semiAbrs.Add(abr);
+        }
+        Assert.Equal(drawOrder.Count, nextTile + 1);
+        _output.WriteLine($"tiles in draw order (flags8D, ABR): {string.Join(", ", drawOrder.Select(t => $"({t.Flags8D:X2},{t.Abr})"))}");
+        // The bare tiles inherit both modes in this frame: a constant stand-in (the former ABR 0) is wrong.
+        Assert.True(inherited1 > 0, "no bare tile followed a 0x10 tile's draw-mode word");
+        Assert.True(inherited0 > 0, "no bare tile followed a textured packet of mode 0");
+
+        // Software raster: the same frame with and without the tile raster.
+        level.PointTileRasterSuppressed = true;
+        level.Render(flow.Camera);
+        var before = (byte[])level.Rgb.Clone();
+        level.PointTileRasterSuppressed = false;
+        level.Render(flow.Camera);
+        var after = level.Rgb;
+        Assert.Equal(drawOrder.Select(t => (t.X, t.Y, t.Abr)).OrderBy(a => a), level.LastPointTiles.Select(t => (t.X, t.Y, t.Abr)).OrderBy(a => a));
+
+        // The last tile drawn on a pixel, in painter's order, decides it.
+        var lastTile = new Dictionary<(int X, int Y), (uint Colour, int Abr)>();
+        foreach (var t in drawOrder)
+            for (int y = t.Y; y < t.Y + t.Size; y++)
+                for (int x = t.X; x < t.X + t.Size; x++)
+                    lastTile[(x, y)] = (t.Colour, t.Abr);
+        int changed = 0, blendedAway = 0;
+        for (int y = 0; y < LevelScene.Height; y++)
+            for (int x = 0; x < LevelScene.Width; x++)
+            {
+                if (!lastTile.TryGetValue((x, y), out var tile)) continue;
+                int o = (y * LevelScene.Width + x) * 3;
+                uint was = (uint)((before[o] << 16) | (before[o + 1] << 8) | before[o + 2]);
+                uint now = (uint)((after[o] << 16) | (after[o + 1] << 8) | after[o + 2]);
+                uint expected = BlendChannels(was, tile.Colour, tile.Abr);
+                if (was != now)
+                {
+                    Assert.Equal(expected, now);
+                    changed++;
+                }
+                else if (expected != was) blendedAway++; // covered by a nearer primitive
+            }
+        _output.WriteLine($"changed {changed}, covered {blendedAway}");
+        Assert.True(changed > 0, "no tile pixel changed");
+    }
+
+
+    private static uint BlendChannels(uint back, uint front, int abr)
+    {
+        int Channel(int b, int f) => abr switch
+        {
+            0 => (b + f) >> 1,
+            1 => Math.Min(255, b + f),
+            2 => Math.Max(0, b - f),
+            _ => Math.Min(255, b + (f >> 2)),
+        };
+        return (uint)((Channel((int)(back >> 16) & 0xFF, (int)(front >> 16) & 0xFF) << 16)
+            | (Channel((int)(back >> 8) & 0xFF, (int)(front >> 8) & 0xFF) << 8)
+            | Channel((int)back & 0xFF, (int)front & 0xFF));
+    }
+
+    /// <summary>
+    /// The painter's pass as the GPU would receive it: every textured triangle by the ABR of its
+    /// texture-page word, every flat triangle by the ABR it is drawn under (-1 when opaque).
+    /// </summary>
+    private sealed class BlendRecordingSink : IPrimitiveSink
+    {
+        public List<(bool Textured, int Abr)> Calls { get; } = new();
+        public int SemiFlatCount { get; private set; }
+
+        public void TexturedTriangle(
+            int x0, int y0, int u0, int v0, byte r0, byte g0, byte b0,
+            int x1, int y1, int u1, int v1, byte r1, byte g1, byte b1,
+            int x2, int y2, int u2, int v2, byte r2, byte g2, byte b2,
+            ushort tpage, ushort clut, bool semi) => Calls.Add((true, (tpage >> 5) & 3));
+
+        public void FlatTriangle(int x0, int y0, int x1, int y1, int x2, int y2,
+            byte red, byte green, byte blue) => Calls.Add((false, -1));
+
+        public void SemiTransparentFlatTriangle(int x0, int y0, int x1, int y1, int x2, int y2,
+            byte red, byte green, byte blue, int abr)
+        {
+            Calls.Add((false, abr));
+            SemiFlatCount++;
+        }
     }
 
     private const string PreTodo180ConftFrame120 =

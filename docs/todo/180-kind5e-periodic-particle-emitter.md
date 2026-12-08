@@ -60,7 +60,12 @@ file is deleted.
   constructor rejects the spawn (no object, no creation sound).
 - `src/FutureCop.View/LevelSceneParticles.cs`: scene registration, the per-frame step, and the
   point-tile pass (`func_800445B0` / `func_80044260`):
-  - `PointTileStyle` follows the `flags8D` packet choice at `0x80044420..0x80044468`.
+  - `PointTileStyle` follows the `flags8D` packet choice at `gDrawObjectPointTiles.c:159-178`. A tile
+    without the `0xE1` word (`flags8D & 0x08` alone) blends with the semi-transparency mode the
+    preceding packet of the painter's pass left in the GPU (`_gpuAbr`: every `Tri` sets it from its
+    texture-page word, a tile's own `0xE1` word sets it before the tile). The software raster applies
+    the four GPU modes like `Tri` does; the GPU path draws the tile through the new
+    `IPrimitiveSink.SemiTransparentFlatTriangle`, which the renderer blends by that mode.
   - `ProjectPointTile` rejects a tile only on the unsigned `SXY2` halves (`< 0x140`, `< 0xF0`)
     and signed `SZ3 < 0x41` (`mfc2 $19; slti 0x41`). It does not use the model batch's clip byte,
     which also drops `SZ3 < 0x400`.
@@ -99,6 +104,24 @@ file is deleted.
 - Shipped `flags8D` census (431 records): `0x00` 299, `0x02` 28, `0x08` 14, `0x10` 57,
   `0x16` 14, `0x18` 2, `0x19` 15, `0x1A` 2. No record uses `0x20`. One record uses
   `flags1A & 0x100` (M4A1, bank 1, column `0x61`, `flags8D 0x1A`).
+- Inherited blend mode and GPU semi-transparency:
+  - C: `gDrawObjectPointTiles.c:159-178` chooses the packet (`0x10` -> `0xE10006A0` + `0x62`,
+    `0x20` -> `0xE1000680` + `0x62`, `0x08` -> bare `0x62`, else `0x60`); `:182-200` takes the
+    `0xE1` packet before the tile's; `gSubmitRenderFrame.c:207-247` links the pools backwards, so the
+    lower address (the `0xE1` word) draws before its tile. A `0x62` TILE carries no texture-page or
+    draw-mode word, so a bare tile blends with the mode the preceding packet left.
+  - `BareFlags8D08TileBlendsWithTheModeOfThePrecedingPacket`: the CONFT replay's live emitters are
+    switched alternately to `0x10` and `0x08` (the `+0x8D` byte `func_80044260` reads at draw time).
+    Through a recording sink every semi-transparent flat triangle of a bare tile carries the mode of
+    the last texture-page or `0xE1` word before it: 0 after the terrain, 1 right after a `0x10`
+    tile. Through the software raster every pixel a tile changes is that mode's blend over the
+    frame with the tile raster suppressed (43 changed, 23 covered pixels, as for the opaque frame).
+  - GPU: `TextureKey.FlatSemi(abr)` is a flat key that carries the mode in bits 5..6;
+    `GlEs2Renderer` draws it in `Ps1AlphaMode.SemiFlat` (vertex colour, alpha 0.5, no sampling)
+    under `BlendForAbr`; opaque flat polygons are unchanged. `SemiTransparentFlatPrimitive_BlendsByTheAbrItsKeyCarries`
+    pins all four modes, `SceneCommandEmitterTests` the key translation.
+  - CONFT frame-0, frame-120 and OVMP digests are unchanged: every CONFT tile is an opaque `0x60`
+    tile (`flags8D` 0), which draws as before. No digest was re-pinned.
 
 ## Open
 
@@ -108,15 +131,18 @@ file is deleted.
   by that block (`func_8001006C(slot, sp+0x10, 3)`). The port culls the emitter position against
   the mech and draws the nodes unrotated. This affects only M4A1 bank 1 column `0x61`. The port
   has no owner transform block for `0x5E` objects.
-- `flags8D` `0x08` without `0x10`/`0x20` (14 records): the C emits a `0x62` tile with no `0xE1`
-  word, so the GPU keeps the previous packet's blend mode. The port's painter pass does not track
-  GPU state and uses ABR 0.
+- Ordering: the C tag is `0x03000000 | ((SZ3 - 0x100) & 0xFFFF)`, appended to the packet pool and
+  submitted through the ordering table (`gSubmitRenderFrame.c:62-63`). The port sorts on the
+  unmasked `SZ3 - 0x100` against its own primitive keys, because the OT bucket mapping is not
+  ported. The two differ only for `SZ3 < 0x100`, and none of the CONFT tiles have that. The same
+  gap bounds the inherited blend mode of a bare `0x62` tile: it follows the preceding packet of the
+  port's painter's pass, not of the retail ordering table. The port's flat faces (beam quads and
+  model faces without a texture record) have no retail texture-page word, so they leave the mode
+  unchanged; on the hardware their retail packets would set it.
 - Ordering: the C tag is `0x03000000 | ((SZ3 - 0x100) & 0xFFFF)`, appended to the packet pool and
   submitted through the ordering table (`gSubmitRenderFrame.c:62-63`). The port sorts on the
   unmasked `SZ3 - 0x100` against its own primitive keys, because the OT bucket mapping is not
   ported. The two differ only for `SZ3 < 0x100`, and none of the CONFT tiles have that.
-- GPU backend: `IPrimitiveSink` has no semi-transparent flat primitive, so `DrawPointTile`
-  draws blended tiles opaque on the GPU path. The software raster blends.
 - Projection uses the port's viewer camera (`ViewTransform.Turn`, `ProjectWorldVertex` placement),
   like every other effect in these goldens. It does not use the retail `gCamera` eye/rotation
   two-step (`func_80010820` + `func_8001006C` + `func_80010750`). Tile positions are therefore

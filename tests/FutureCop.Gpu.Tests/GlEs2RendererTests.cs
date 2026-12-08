@@ -233,6 +233,45 @@ public class GlEs2RendererTests
         }
     }
 
+    [Theory]
+    [InlineData(0, GlEnums.FuncAdd, GlEnums.SrcAlpha, GlEnums.OneMinusSrcAlpha, 1f)]
+    [InlineData(1, GlEnums.FuncAdd, GlEnums.One, GlEnums.One, 1f)]
+    [InlineData(2, GlEnums.FuncReverseSubtract, GlEnums.One, GlEnums.One, 1f)]
+    [InlineData(3, GlEnums.FuncAdd, GlEnums.One, GlEnums.One, 0.25f)]
+    public void SemiTransparentFlatPrimitive_BlendsByTheAbrItsKeyCarries(int abr, int equation, int source,
+        int destination, float scale)
+    {
+        var (renderer, gl) = Create();
+        using (renderer)
+        {
+            var key = TextureKey.FlatSemi(abr);
+            Assert.True(key.IsFlat);
+            Assert.Equal(abr, key.Abr);
+            // An opaque model face, a 0x62 TILE drawn under this ABR (a point tile without a
+            // texture page, LevelScene.DrawPointTile) and another opaque face: only the TILE blends,
+            // with the equation and factors of its mode, and no texture is resolved for any of them.
+            Ps1Primitive[] prims = { Tri(TextureKey.Flat), Tri(key, semi: true, dx: 10), Tri(TextureKey.Flat, dx: 20) };
+            renderer.Render(prims);
+
+            var draws = gl.SceneDraws;
+            Assert.Equal(3, draws.Count);
+            Assert.False(draws[0].BlendEnabled);
+            Assert.Equal((float)Ps1AlphaMode.Flat, draws[0].AlphaMode);
+            DrawRecord tile = draws[1];
+            Assert.True(tile.BlendEnabled);
+            Assert.Equal(equation, tile.BlendEquation);
+            Assert.Equal(source, tile.BlendSource);
+            Assert.Equal(destination, tile.BlendDestination);
+            Assert.Equal((float)Ps1AlphaMode.SemiFlat, tile.AlphaMode);
+            Assert.Equal(scale, tile.ColorScale);
+            Assert.False(draws[2].BlendEnabled);
+            Assert.Equal((float)Ps1AlphaMode.Flat, draws[2].AlphaMode);
+            Assert.Equal(draws[0].Texture, tile.Texture);
+            Assert.Equal(draws[0].Texture, draws[2].Texture);
+            Assert.Equal(3, renderer.LastTriangleCount);
+        }
+    }
+
     [Fact]
     public void SemiTransparentNeighbour_DoesNotReorderedTheStream()
     {
