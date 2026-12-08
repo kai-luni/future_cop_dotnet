@@ -425,4 +425,271 @@ public class LinkedPropPlacementTests
         Assert.Equal(3, prop.Mode);
         Assert.Equal(71, prop.Kind);
     }
+
+    /// <summary>
+    /// Production load-to-frame regression for the shipped CW/M3B.MIS Cact type-6 record 55:
+    /// boots LevelScene through normal mode initialization (EnableMechMovement + EnableFiring)
+    /// with no simulated Csac container mutation or manual spawner registration/TrySpawn.
+    /// Proves CactLinkedPropLoader places record 55 into EntityWorld at scene load with its
+    /// original record id/type/fields, observes the shipped zone-213 stop send (pool 0x315) and
+    /// zone-172 resume send (pool 0x1f8) through AdvanceSoloFrame, and independently detects
+    /// loader removal, command-dispatch bypass, and steering/flag-0x04 bypass.
+    /// </summary>
+    [MissionFact(M3B)]
+    public void ShippedM3BRecord55_CactLoad_RegistersAtSceneLoadAndSteersUnderShippedRpnsSends()
+    {
+        string mission = RetailMissions.Find(M3B)!;
+        byte[] bytes = File.ReadAllBytes(mission);
+        var shipped = MissionEntities.Parse(bytes).Single(r => r.Id == 55 && r.Type == 6);
+        Assert.Equal(EntityContainer.Cact, shipped.Container);
+
+        var scene = new LevelScene(mission) { EnableCsacSpawner = true };
+        scene.EnableMechMovement();
+        scene.EnableFiring();
+
+        // No fake Csac slot or spawned Csac unit for record 55.
+        var spawner = scene.CsacSpawner!;
+        Assert.DoesNotContain(spawner.Slots, s => s.Record.Id == 55);
+        Assert.DoesNotContain(spawner.SpawnedUnits, u => u.RecordId == 55);
+
+        // Loader check: removing CactLinkedPropLoader fails here.
+        var entity = Assert.Single(scene.Entities!.Units.OfType<CactLinkedPropEntity>(), e => e.RecordId == 55);
+        Assert.Equal(EntityContainer.Cact, entity.Record.Container);
+        Assert.Equal(6, entity.DispatchType);
+        Assert.True(entity.RuntimeId > 0);
+        Assert.Equal(0u, entity.Flags & LiveEntity.SpawnedUnitFlag);
+        Assert.Equal(0, entity.Group);
+
+        var prop = entity.Placement;
+        var model = scene.ModelById(12)!;
+        Assert.Same(model, prop.Model);
+        Assert.Equal(0x200, prop.Heading);
+        Assert.Equal(0x200, prop.Yaw);
+        Assert.Equal(0, prop.Pitch);
+        Assert.Equal(1, prop.PropFlags);
+        Assert.Equal(2, prop.Speed);
+        Assert.Equal(2048, prop.Range);
+        Assert.Equal(0, prop.Mode);
+        Assert.Equal(0, prop.Kind);
+        Assert.Equal(0, prop.Timer);
+        Assert.Equal(1, (int)prop.Slot.Definition!.Key);
+        int ground = LevelGround.PlacementHeight(scene.Map, shipped.X, shipped.Z, -1) ?? 0;
+        Assert.Equal(shipped.X, entity.X);
+        Assert.Equal(ground, entity.Y);
+        Assert.Equal(shipped.Z, entity.Z);
+        int[] spawnBasis = Ps1.Rotation(0x200, 0, 0);
+        var frame = model.FrameBounds[0];
+        var spawnVertex = Ps1.Transform((entity.X, entity.Y, entity.Z), spawnBasis, frame[0], frame[1], frame[2]);
+        Assert.Equal(spawnBasis, prop.Pose.W);
+        Assert.Equal(spawnVertex, prop.ReferenceVertex);
+
+        var pads = scene.PurchasePads!;
+        var sent = new List<(int Tag, int Op, int Arg)>();
+        var prevTag = pads.VmState.OnCommandByTag;
+        pads.VmState.OnCommandByTag = (tag, op, arg) =>
+        {
+            if (tag == 55) sent.Add((tag, op, arg));
+            prevTag?.Invoke(tag, op, arg);
+        };
+
+        // Frame 1 at player spawn (inside shipped zone 213): BroadcastMessage6 runs before
+        // RunMapZoneTriggers, and record 55 is outside ActiveRange (0x38000), so zone 213's
+        // shipped script (0x30d / pool 0x315) enqueues (55, 0x2D, 0) onto the live Cact entity.
+        AdvanceOneSoloFrame(scene);
+        Assert.Equal(new[] { (55, 0x2D, 0) }, sent);
+        Assert.Equal(1, pads.QueuedCommandCount(entity));
+        Assert.Same(pads.CommandQueueOf(entity), entity.CommandQueue);
+        Assert.Equal(1, prop.PropFlags);
+        Assert.Equal(0x200, prop.Yaw);
+
+        // Move player within ActiveRange of record 55 (outside zone 172) so CullActiveSolo admits
+        // Cact 55 and BroadcastMessage6 ticks it: DispatchModelVariantCommands consumes (0x2D, 0),
+        // setting flag 0x04, and the flag-0x04 guard skips the mode-0 turn.
+        var walker = scene.Walker!;
+        (walker.X, walker.Y, walker.Z) = (entity.X, entity.Y, entity.Z);
+        AdvanceOneSoloFrame(scene);
+        Assert.Equal(0, pads.QueuedCommandCount(entity));
+        Assert.Equal(5, prop.PropFlags);
+        Assert.Equal(0x200, prop.Yaw);
+        Assert.Equal(spawnBasis, prop.Pose.W);
+        Assert.Equal(spawnVertex, prop.ReferenceVertex);
+
+        for (int tick = 0; tick < 2; tick++)
+        {
+            AdvanceOneSoloFrame(scene);
+            Assert.Equal(0x200, prop.Yaw);
+            Assert.Equal(spawnBasis, prop.Pose.W);
+            Assert.Equal(spawnVertex, prop.ReferenceVertex);
+        }
+
+        // Move player into shipped zone 172 (flags=0x4, RequiresWalkerMode) and press L1 across
+        // two solo frames (RunEntityWorldTick decodes the L1 edge for the next frame's zone scan).
+        var zone172 = pads.ActiveMapZones.Single(z => z.RecordId == 172);
+        (walker.X, walker.Y, walker.Z) = (zone172.WorldX, zone172.WorldY, zone172.WorldZ);
+        uint l1Word = MechInput.TranslatePadButtons(
+            MechInput.MapPadButtons((ushort)PadButtons.L1, PadMapping.Default), 1, 0);
+        scene.AdvanceSoloFrame(RetailClock.LocomotionTicks, 1, l1Word, AnalogPad.Digital);
+        Assert.Single(sent);
+        AdvanceOneSoloFrame(scene);
+        Assert.Equal(new[] { (55, 0x2D, 0), (55, 0x2D, 1), (55, 0x3E, 0) }, sent);
+        Assert.Equal(2, pads.QueuedCommandCount(entity));
+        Assert.Equal(5, prop.PropFlags);
+        Assert.Equal(0x200, prop.Yaw);
+
+        // Next frame consumes (0x2D, 1): flag 0x04 clears, foreign (0x3E, 0) stays queued,
+        // and mode-0 steering turns by dt * 2.
+        AdvanceOneSoloFrame(scene);
+        Assert.Equal(1, pads.QueuedCommandCount(entity));
+        Assert.Equal(((byte)0x3E, (byte)0), pads.CommandQueueOf(entity)[0]);
+        Assert.Equal(1, prop.PropFlags);
+        int expectedYaw1 = (0x200 + RetailClock.LocomotionTicks * 2) & 0xFFF;
+        Assert.Equal(expectedYaw1, prop.Yaw);
+        Assert.Equal(Ps1.Rotation(expectedYaw1, 0, 0), prop.Pose.W);
+        Assert.NotEqual(spawnVertex, prop.ReferenceVertex);
+
+        AdvanceOneSoloFrame(scene);
+        int expectedYaw2 = (expectedYaw1 + RetailClock.LocomotionTicks * 2) & 0xFFF;
+        Assert.Equal(expectedYaw2, prop.Yaw);
+
+        // Execute shipped stop bytes (pool 0x315) again and verify steering freezes at expectedYaw2.
+        var pool = RpnsPool.Extract(bytes)!;
+        byte[] stopBytes = pool.Slice(0x315)[..4].ToArray();
+        Assert.Equal(new byte[] { 0xB7, 0xAD, 0x80, 0x38 }, stopBytes);
+        RpnsScriptVm.Execute(stopBytes, pads.VmState);
+        Assert.Equal(2, pads.QueuedCommandCount(entity));
+        AdvanceOneSoloFrame(scene);
+        Assert.Equal(1, pads.QueuedCommandCount(entity));
+        Assert.Equal(((byte)0x3E, (byte)0), pads.CommandQueueOf(entity)[0]);
+        Assert.Equal(5, prop.PropFlags);
+        Assert.Equal(expectedYaw2, prop.Yaw);
+        AdvanceOneSoloFrame(scene);
+        Assert.Equal(expectedYaw2, prop.Yaw);
+    }
+
+    /// <summary>
+    /// Production load-to-frame regression for CW/M4A1.MIS group 32: boots real LevelScene,
+    /// verifies all 35 shipped Cact type-6 records (including group-32 396 and 421, and ground
+    /// type-6 163) load in archive order into EntityWorld, lets zone 409 burst-spawn Csac type-20
+    /// record 399, verifies 396 and 421 acquire the walker and steer while live, then executes the
+    /// shipped group-32 send (pool 0x57d: push 32, push 0x2D, push 0, op 57): 396 and 421 consume
+    /// 0x2D and freeze steering while non-group-32 Cact 163 is untouched and live type-20 399
+    /// keeps (0x2D, 0) unconsumed in its CommandQueue.
+    /// </summary>
+    [MissionFact(M4A1)]
+    public void ShippedM4A1Group32_CactLoad_Reaches396And421AndLeavesType20_399Unaffected()
+    {
+        string mission = RetailMissions.Find(M4A1)!;
+        byte[] bytes = File.ReadAllBytes(mission);
+        var pool = RpnsPool.Extract(bytes)!;
+        byte[] groupSend = pool.Slice(0x57d)[..4].ToArray();
+        Assert.Equal(new byte[] { 0xA0, 0xAD, 0x80, 0x39 }, groupSend);
+
+        var scene = new LevelScene(mission) { EnableCsacSpawner = true };
+        scene.EnableFiring();
+
+        var expectedCact6Ids = MissionEntities.Parse(bytes)
+            .Where(r => r.Container == EntityContainer.Cact && r.Type == 6)
+            .Select(r => r.Id)
+            .ToArray();
+        var loaded = scene.Entities!.Units.OfType<CactLinkedPropEntity>().ToList();
+        Assert.Equal(expectedCact6Ids, loaded.Select(e => e.RecordId).ToArray());
+
+        var prop396 = loaded.Single(e => e.RecordId == 396);
+        var prop421 = loaded.Single(e => e.RecordId == 421);
+        var prop163 = loaded.Single(e => e.RecordId == 163);
+        Assert.Equal(32, prop396.Group);
+        Assert.Equal(32, prop421.Group);
+        Assert.Equal(0, prop163.Group);
+        Assert.Equal(0x20, prop163.Placement.PropFlags & 0x20); // tACT +0x40 = 0x14 -> ground object
+        Assert.Equal(1, prop396.Placement.PropFlags);
+        Assert.Equal(1, prop396.Placement.Mode);
+        Assert.Equal(1, prop396.Placement.Kind);
+        Assert.Equal(1, prop421.Placement.PropFlags);
+        Assert.Equal(1, prop421.Placement.Mode);
+        Assert.Equal(1, prop421.Placement.Kind);
+
+        // Place walker inside zone 409 (near 396, 421, and Csac 399): 396 and 421 find the walker
+        // and begin steering toward it, while zone 409's script 0x21a burst-spawns Csac 399.
+        var pads = scene.PurchasePads!;
+        var zone409 = pads.ActiveMapZones.Single(z => z.RecordId == 409);
+        var walker = new MechBody { X = zone409.WorldX, Y = zone409.WorldY, Z = zone409.WorldZ, Form = 0 };
+        scene.AttachWalker(walker);
+        static void StepFrame(LevelScene s) =>
+            s.AdvanceSoloFrame(RetailClock.LocomotionTicks, 0, 0, AnalogPad.Digital);
+
+        StepFrame(scene);
+        Assert.Equal(scene.Actor.Id, prop396.Placement.Found?.Id);
+        Assert.Equal(scene.Actor.Id, prop421.Placement.Found?.Id);
+        int yaw396Frame1 = prop396.Placement.Yaw;
+        int yaw421Frame1 = prop421.Placement.Yaw;
+        Assert.NotEqual(prop396.Placement.Heading, yaw396Frame1);
+        Assert.NotEqual(prop421.Placement.Heading, yaw421Frame1);
+
+        var unit399 = Assert.Single(scene.CsacSpawner!.SpawnedUnits, u => u.RecordId == 399);
+        Assert.Equal(20, unit399.DispatchType);
+        Assert.IsType<MountedTurretCarrier>(unit399.RuntimeObject);
+        Assert.Equal(0, pads.QueuedCommandCount(unit399));
+
+        // Second frame confirms ongoing steering before the group send.
+        (walker.X, walker.Y, walker.Z) = (zone409.WorldX, zone409.WorldY, zone409.WorldZ);
+        StepFrame(scene);
+        int yaw396BeforeStop = prop396.Placement.Yaw;
+        int yaw421BeforeStop = prop421.Placement.Yaw;
+        Assert.NotEqual(yaw396Frame1, yaw396BeforeStop);
+        Assert.NotEqual(yaw421Frame1, yaw421BeforeStop);
+
+        // Deliver shipped group-32 stop send (pool 0x57d) while 396, 421, and 399 are all live.
+        // Note: zone 409's 0x21a script also sent (421, 0x1E, 1) to prop421, which stays queued
+        // past DispatchModelVariantCommands alongside the newly queued (0x2D, 0).
+        Assert.Equal(1, pads.QueuedCommandCount(prop421));
+        Assert.Equal(((byte)0x1E, (byte)1), pads.CommandQueueOf(prop421)[0]);
+        RpnsScriptVm.Execute(groupSend, pads.VmState);
+        Assert.Equal(1, pads.QueuedCommandCount(prop396));
+        Assert.Equal(2, pads.QueuedCommandCount(prop421));
+        Assert.Equal(1, pads.QueuedCommandCount(unit399));
+        Assert.Equal(0, pads.QueuedCommandCount(prop163));
+
+        // Next 3 frames: 396 and 421 consume (0x2D, 0), set flag 0x04, and freeze steering even as
+        // the walker moves (421's foreign 0x1E stays queued); type-20 399 leaves (0x2D, 0) unconsumed.
+        for (int tick = 0; tick < 3; tick++)
+        {
+            (walker.X, walker.Y, walker.Z) = (zone409.WorldX + (tick + 1) * 1000, zone409.WorldY, zone409.WorldZ);
+            StepFrame(scene);
+            Assert.Equal(0, pads.QueuedCommandCount(prop396));
+            Assert.Equal(1, pads.QueuedCommandCount(prop421));
+            Assert.Equal(((byte)0x1E, (byte)1), pads.CommandQueueOf(prop421)[0]);
+            Assert.Equal(5, prop396.Placement.PropFlags);
+            Assert.Equal(5, prop421.Placement.PropFlags);
+            Assert.Equal(yaw396BeforeStop, prop396.Placement.Yaw);
+            Assert.Equal(yaw421BeforeStop, prop421.Placement.Yaw);
+            Assert.Equal(1, pads.QueuedCommandCount(unit399));
+            Assert.Equal(((byte)0x2D, (byte)0), pads.CommandQueueOf(unit399)[0]);
+        }
+
+        // Resume group 32 (arg 1), then retire 399 so its shipped retire script (0x577, which
+        // includes pool 0x57d) runs through EntityWorld and freezes 396 and 421 again.
+        RpnsScriptVm.Execute(new byte[] { 0xA0, 0xAD, 0x81, 0x39, 0x00 }, pads.VmState);
+        (walker.X, walker.Y, walker.Z) = (zone409.WorldX, zone409.WorldY, zone409.WorldZ);
+        StepFrame(scene);
+        Assert.Equal(1, prop396.Placement.PropFlags);
+        Assert.Equal(1, prop421.Placement.PropFlags);
+        int yaw396Resumed = prop396.Placement.Yaw;
+        int yaw421Resumed = prop421.Placement.Yaw;
+        Assert.NotEqual(yaw396BeforeStop, yaw396Resumed);
+        Assert.NotEqual(yaw421BeforeStop, yaw421Resumed);
+
+        LiveEntity.Retire(unit399, scene.Entities!);
+        Assert.Equal(1, prop396.Placement.PropFlags);
+        Assert.Equal(2, pads.QueuedCommandCount(prop396)); // 0x577 queues (0x2D, 0) and (0x1E, 0)
+        Assert.Equal(3, pads.QueuedCommandCount(prop421)); // (0x1E, 1), (0x2D, 0), (0x1E, 0)
+        (walker.X, walker.Y, walker.Z) = (zone409.WorldX + 4000, zone409.WorldY, zone409.WorldZ);
+        StepFrame(scene);
+        Assert.Equal(5, prop396.Placement.PropFlags);
+        Assert.Equal(5, prop421.Placement.PropFlags);
+        Assert.Equal(1, pads.QueuedCommandCount(prop396)); // 0x2D consumed; 0x1E stays queued
+        Assert.Equal(((byte)0x1E, (byte)0), pads.CommandQueueOf(prop396)[0]);
+        Assert.Equal(2, pads.QueuedCommandCount(prop421)); // 0x2D consumed; both 0x1E stay queued
+        Assert.Equal(yaw396Resumed, prop396.Placement.Yaw);
+        Assert.Equal(yaw421Resumed, prop421.Placement.Yaw);
+    }
 }

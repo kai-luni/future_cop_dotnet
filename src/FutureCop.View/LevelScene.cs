@@ -706,10 +706,20 @@ public sealed partial class LevelScene
             _purchasePads.VmState.OnCommandByTeam = (team, kind, value) =>
             {
                 if (_entities is { } world)
+                {
                     EntityCommandDispatch.SendCommandByTeam(world.Units, team, kind, value,
                         (entity, k, v) => entity is Type35MarkerEntity marker
                             ? marker.SendCommand((byte)k, (byte)v)
                             : _purchasePads.SendEntityCommand(entity, k, v));
+                    if (team >= 0)
+                    {
+                        foreach (var entity in world.Units.ToArray())
+                        {
+                            if (entity is CactLinkedPropEntity prop && entity.RuntimeId != 0 && prop.Team == team)
+                                _purchasePads.SendEntityCommand(prop, kind, value);
+                        }
+                    }
+                }
                 prevTeam?.Invoke(team, kind, value);
             };
         }
@@ -745,6 +755,20 @@ public sealed partial class LevelScene
             // Outposts are driven by EntityWorld, not the generic registry wrapper.
             ObjectRegistry.LiveObjects.Unregister(unit);
         };
+        // Cact type-6 linked props (gLoadActorChunk 8004D6D4.c:145-164 -> gSpawnQueuedEntityAndGetId):
+        // placed at scene load into EntityWorld (D_8009FA40) before FinishLevelLoad replays
+        // deferred map occupancy, reusing LinkedPropPlacement and armed against _armyWorld.
+        CactLinkedPropLoader.LoadFromRecords(
+            records,
+            _entities,
+            ObjectRegistry,
+            ModelById,
+            (x, z, rank) => LevelGround.PlacementHeight(Map, x, z, rank) ?? 0,
+            _armyWorld?.Table,
+            _armyWorld,
+            id => _modelsById.TryGetValue(id, out var m) ? m.AnimationClips : null,
+            _csacSpawner.Random.Next,
+            r => CactLinkedPropLoader.PassesInlineLoadScript(_file.Bytes, r, _purchasePads?.VmState));
         ObjectRegistry.FinishLevelLoad();
         ObjectRegistry.ScreenState = MapObjectRegistry.ScreenStateImmediatePlay;
         ObjectRegistry.CullActiveElevators(MechWorld.X, MechWorld.Z);

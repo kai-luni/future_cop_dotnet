@@ -143,6 +143,66 @@ public sealed class LinkedPropPlacement
     }
 
     /// <summary>
+    /// Runs the full message-6 <c>gUpdatePropTick</c> (<c>func_8002CC30</c>) sequence shared by
+    /// <c>Csac</c>-spawned and <c>Cact</c>-loaded type-6 linked props: variant command dispatch
+    /// (<c>:170</c>), the <c>+0x28</c> model guard (<c>:171</c>), attack scheduler step (<c>:172</c>),
+    /// steering (<c>:173-291</c>), and animation advance (<c>:293-296</c>).
+    /// </summary>
+    internal void StepMessage6(
+        int dt,
+        EntityCommandQueue? commands,
+        EnemyEntity? attackOwner,
+        EnemyWorld? attackWorld,
+        UnitAnimation? animation,
+        Action? syncAttackOwner)
+    {
+        if (commands is not null && commands[0].Kind != 0)
+            DispatchModelVariantCommands(commands);
+        if (Model is not null)
+        {
+            if (attackOwner is not null && attackWorld is not null && Slot.Definition is not null)
+            {
+                syncAttackOwner?.Invoke();
+                EnemyAttackScheduler.Step(Slot, dt, attackOwner, null, 1, attackWorld);
+            }
+            Tick(dt, attackOwner, attackWorld);
+        }
+        if (animation is { IsAnimated: true } anim)
+            anim.Advance(dt, 0);
+    }
+
+    internal static EnemyEntity CreateAttackOwner(EnemyWorld attackWorld, int entityType, int team, int recordId)
+    {
+        var owner = attackWorld.NewOwner();
+        owner.Mode16 = (byte)entityType;
+        owner.Type18 = (byte)team;
+        owner.Word14 = (ushort)recordId;
+        owner.LineOfSightProbe = attackWorld.DefaultLineOfSightProbe;
+        return owner;
+    }
+
+    internal void SyncAttackOwner(EnemyEntity owner, int x, int y, int z, int team, uint flags)
+    {
+        owner.PositionX = x;
+        owner.PositionY = y;
+        owner.PositionZ = z;
+        // The same +0x5C / +0x44..+0x4C words of the kind-6 prop (gInitObjectFromDef.c:395-397,
+        // gUpdatePropTick.c:283-291) over its own matrix.
+        owner.Vec5CX = ReferenceVertex.X;
+        owner.Vec5CY = ReferenceVertex.Y;
+        owner.Vec5CZ = ReferenceVertex.Z;
+        owner.FacingX = Pose.W[6];
+        owner.FacingY = Pose.W[7];
+        owner.FacingZ = Pose.W[8];
+        owner.HeadingX = Pose.W[6];
+        owner.HeadingY = Pose.W[7];
+        owner.HeadingZ = Pose.W[8];
+        owner.Team14 = unchecked((ushort)team);
+        owner.FlagWord24 = flags;
+        owner.State1C = (flags & LiveEntity.RetiredFlag) != 0 ? unchecked((short)-1) : (short)0;
+    }
+
+    /// <summary>
     /// gUpdatePropTick (func_8002CC30) for the kind-6 prop: the flag-0x04 early return of :173
     /// (the caller already ran the scheduler step at :172), the mode-0 turn of :188-191, the
     /// fixed-target and 1500-tick search steering of :181-233 and the rate-limited rotation of

@@ -1736,6 +1736,7 @@ public sealed class MapObjectRegistry
     {
         PlayerUnit p => (p.WorldX, p.WorldY, p.WorldZ),
         SpawnedCsacUnit u => (u.X, u.Y, u.Z),
+        CactLinkedPropEntity c => (c.X, c.Y, c.Z),
         CaptureObjective o => (o.X, o.Y, o.Z),
         ObjectiveChildPart { Parent: { } p } => (p.X, p.Y, p.Z),
         _ => (entity.GroundPosition.X, entity.Coord?.Y ?? 0, entity.GroundPosition.Z),
