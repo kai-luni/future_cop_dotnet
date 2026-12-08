@@ -668,6 +668,10 @@ public sealed partial class LevelScene
         vmState.EventRing = new ScriptEventRing(
             () => unchecked((uint)ObjectRegistry.ScreenState),
             () => ScriptVoiceVolume);
+        // D_800A0C30's animation half and func_80029748 live with the request ring: the CANM chunks
+        // are the mission's own (retail queues them as the requested module's chunks arrive, see
+        // PortraitPlayback.StartStream).
+        _portrait = new PortraitPlayback(vmState.EventRing, CanmPortraitBank.FindAll(_file.Bytes));
         var spawnerRecords = records.Where(r => r.Container == EntityContainer.Csac).ToDictionary(r => r.HeaderOffset);
         _purchasePads = PurchasePadSystem.LoadFromMission(_file.Bytes, _csacSpawner, vmState: vmState,
             random: _csacSpawner.Random, world: _entities,
@@ -1299,7 +1303,21 @@ public sealed partial class LevelScene
         // script's accept beep lands, since the pad call sites already consumed their own fires.
         if (_purchasePads is { } pads)
             PlaySessionSfx(pads.VmState.SessionPointerBank[RpnsVmState.PointerBankSfxSlot]);
+        // gParseStreamedModuleChunks (func_8002902C): the requested module's blocks land while the
+        // 0x40 load bit of gServiceStreamRequestQueue.c:121 is set, so the portrait chunks of that
+        // stream arrive before the frame-close hook steps the animation.
+        _portrait?.ServiceChunks();
         ServiceScriptEvents(dt);
+        // gUpdateFrameCloseHud (func_800486FC:47-51), the hook gRefreshSoloFrameHud (:33) runs for one
+        // player and gRunSessionFrame.c:308 runs for the split frame - both pass enable = 1. The
+        // portrait step writes the frame switch, func_800487CC(0) turns it into the layout mode
+        // (mode 2 on the rising edge) and the mode-2 gate decides whether the solo panel is emitted.
+        if (_portrait is { } portrait)
+        {
+            _frameSwitch = portrait.Step(_purchaseFrameTime);
+            _hudLayout.Update(0, _frameSwitch, ObjectRegistry.ScreenState);
+            _panelShown = _hudLayout.Mode == 2 && _secondPlayer is null;
+        }
         // gRunGameFrameLoop.c:140: gUpdateSoundSlotTimers(gFrameDelta) ticks the 32-slot scene voice table.
         UpdateSceneSoundSlotTimers(dt);
         return LastSoloFrame = new SoloFrameResult(dt, steps, dispatched, message6, spawned, swept);
@@ -1367,6 +1385,9 @@ public sealed partial class LevelScene
         ring.Flags = 0x40;
         ring.Latch = 0;
         ring.StreamDeadline = unchecked(frameTick + 0xBB8);
+        // gServiceStreamRequestQueue.c:124: the stream id latch (gOutStreamId) and the chunks of the
+        // requested module, whose CANM arm queues the portrait frames (PortraitPlayback.StartStream).
+        _portrait?.StartStream(value);
         OnScriptEvent?.Invoke(value);
         // Tail of func_80029C34 (:121): starting the request re-arms the guarded portrait stop, so the
         // next non-loading preemption in gQueueScriptEvent can release the voice again.
@@ -1462,6 +1483,10 @@ public sealed partial class LevelScene
     /// </summary>
     private int _scriptEventTick;
     private bool _walkerFrameOpen;
+    private PortraitPlayback? _portrait;
+    private readonly HudLayoutMode _hudLayout = new();
+    private int _frameSwitch;
+    private bool _panelShown;
 
     /// <summary>
     /// Number of queued-command passes the scene has executed. Retail runs at most one per frame;
@@ -1982,6 +2007,61 @@ public sealed partial class LevelScene
             PlayerCount = _secondPlayer is null ? globals.PlayerCount : Math.Max(2, globals.PlayerCount),
             TargetLockTexpageWord = _hudTargetLockTexpageWord,
         };
+    }
+
+    /// <summary>
+    /// The portrait playback of the running mission (<c>func_80029748</c> with the animation half of
+    /// <c>D_800A0C30</c> and the upload ring <c>D_800A0660</c>), or null before
+    /// <see cref="EnableObjectives"/> built the script event ring it reads its flags from.
+    /// </summary>
+    public PortraitPlayback? Portrait => _portrait;
+
+    /// <summary>gHudMode2 (<c>D_8009FAB8</c>) with its overlay timer (<c>D_8009F760</c>).</summary>
+    public HudLayoutMode HudLayout => _hudLayout;
+
+    /// <summary>
+    /// gFrameSwitch (<c>D_8009FAC8</c>): nonzero while a portrait frame plays. The frame-close hook
+    /// writes it once per frame (<c>gUpdateFrameCloseHud.c:47</c>).
+    /// </summary>
+    public bool FrameSwitch => _frameSwitch != 0;
+
+    /// <summary>
+    /// gStreamPreemptFlag (<c>D_8009F9B0</c>): raised by func_80041DC4 for a kind-<c>0x22</c> entity
+    /// that takes over the stream (<c>gSetType34StreamState.c:41</c>) and lowered again by that
+    /// entity's own handler (<c>gStepPortraitScreen.c:47</c>, func_8004228C). The port has no type-34
+    /// handler, so nothing raises or lowers it here; the panel paint honours it so the gate exists.
+    /// </summary>
+    public int StreamPreemptFlag { get; set; }
+
+    /// <summary>
+    /// Paints the portrait panel of one sub-screen face (<c>gEmitHudPanelSprite</c>,
+    /// <see cref="InGameHud.PaintPanelSprite"/>) into <paramref name="rgb"/>.
+    /// </summary>
+    /// <remarks>
+    /// The drain of the upload ring comes first: retail submits the ring in the sub-screen frame
+    /// (<c>func_8001B4A8</c>, <c>gSubmitRenderFrame.c:317-330</c>) before the HUD of that frame is
+    /// rasterised. One player goes through the frame-close gate of
+    /// <c>gUpdateFrameCloseHud.c:49-51</c> (mode 2, enable, one player); the split frame emits both
+    /// sub-screens unconditionally (<c>gRunSessionFrame.c:274,307</c>) and only
+    /// <see cref="InGameHud.PaintPanelSprite"/>'s own gates decide.
+    /// </remarks>
+    /// <param name="rgb">Frame buffer, 320x240, 3 bytes per pixel.</param>
+    /// <param name="subScreen">Sub-screen face; the solo layout ignores it and draws at <c>0xF4</c>.</param>
+    /// <returns>True when the solo gate let the panel through.</returns>
+    public bool PaintPortraitPanel(byte[] rgb, int subScreen)
+    {
+        ArgumentNullException.ThrowIfNull(rgb);
+        _portrait?.Submit(Vram);
+        if (_secondPlayer is not null)
+        {
+            InGameHud.PaintPanelSprite(rgb, Vram, subScreen, playerCount: 2,
+                FrameSwitch, StreamPreemptFlag != 0);
+            return true;
+        }
+        if (!_panelShown) return false;
+        InGameHud.PaintPanelSprite(rgb, Vram, subScreen: 0, playerCount: 1,
+            FrameSwitch, StreamPreemptFlag != 0);
+        return true;
     }
 
     /// <summary>
