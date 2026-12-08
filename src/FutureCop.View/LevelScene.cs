@@ -179,6 +179,15 @@ public sealed partial class LevelScene
                 _spawnFactory = SpawnTableFactory.FromMission(_file.Bytes);
                 _spawnFactory.Random = () => unchecked((uint)_weaponRandom.Next());
                 _spawnFactory.OnPeriodicEmitterSpawned = RegisterPeriodicEmitter;
+                // gSpawnObjectFromTable.c:411-413: the record's +0x2E strength and +0x30 radius start
+                // a func_800410BC blast at the spawn point. The walker is the level's active list
+                // (D_800A8F98) and the call carries no source record (D_8009F374 is 0 here).
+                _spawnFactory.OnRadialContact = (position, strength, radius) =>
+                {
+                    if (Entities is { } world)
+                        RadialContactDamage.Apply(world, new[] { position.X, position.Y, position.Z },
+                            strength, radius, 0, null);
+                };
             }
             return _spawnFactory;
         }

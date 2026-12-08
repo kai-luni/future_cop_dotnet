@@ -634,8 +634,10 @@ public sealed class LevelWeapons
         {
             value = half.ObjWord00;
             // gSpawnObjectFromTable.c:347-349 installs the source descriptor pointer on the
-            // instance. +0x2E is therefore a live bank word, not a change to the MIS bytes.
+            // instance. +0x2E is therefore a live bank word, not a change to the MIS bytes: the
+            // installed D_800A7040 record is the copy gSpawnObjectFromTable.c:411-413 reads it from.
             BinaryPrimitives.WriteUInt16LittleEndian(record.Payload.AsSpan(0x2E), (ushort)value);
+            SpawnFactory?.SetCellEventValue(column, 1, (ushort)value);
         }
         // The procedural object is still represented by the existing viewer marker.
         EffectSpawns.Add(new WeaponEffectSpawn(column, record.Kind, 1, value, ArmSecondaryLifetime,

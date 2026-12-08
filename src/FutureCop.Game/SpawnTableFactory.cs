@@ -136,6 +136,25 @@ public sealed class SpawnTableFactory
         return new SpawnTableFactory(records);
     }
 
+    /// <summary>
+    /// The radial contact blast of <c>gSpawnObjectFromTable.c:411-413</c>: every object whose record
+    /// carries a non-zero +0x2E strength and a positive +0x30 radius runs
+    /// gApplyRadialContactDamage (func_800410BC) at the spawn point with D_8009F374 as the source
+    /// record. The level wires this to <see cref="RadialContactDamage.Apply"/>.
+    /// </summary>
+    public Action<(int X, int Y, int Z), int, int>? OnRadialContact { get; set; }
+
+    /// <summary>D_800A7040[<paramref name="row"/>][<paramref name="column"/>] as installed, or null.</summary>
+    public SpawnRecordCell? GetCell(int row, byte column) => _table.GetSpawnRecordCell(row, column);
+
+    /// <summary>
+    /// The <c>result->def->value</c> store of gWriteCellEventValue (<c>gWriteCellEventValue.c:59-61</c>)
+    /// on the shared bank record, so the spawn path of <see cref="SpawnTypeAtOwner"/> and the
+    /// event readers see the written word.
+    /// </summary>
+    public bool SetCellEventValue(byte column, int row, ushort value) =>
+        _table.SetSpawnCellEventValue(row, column, value);
+
     /// <summary>func_8003B3D8: the D_800A6578 flag word of a cell.</summary>
     public ushort GetCellFlags(int row, byte column) => _table.GetCellFlags(row, column);
 
@@ -229,6 +248,14 @@ public sealed class SpawnTableFactory
             if (periodicEmitter is null) return false;
         }
         var spawned = new SpawnedTableObject(type, row, source, depth, periodicEmitter);
+        // :411-417: the record's +0x2E is the strength of the radial contact blast the new object
+        // runs at its own position and +0x30 its radius (gApplyRadialContactDamage, func_800410BC,
+        // with D_8009F374 as the source record). A non-positive radius sends the object message 9
+        // instead, which the kind handlers forward to gHandleObjectEventMessages: that needs the
+        // table objects' func24 chain, which the port does not keep (see
+        // docs/todo/97-unported-weapon-actions.md).
+        if (_table.GetSpawnRecordCell(row, type) is { Unk2E: not 0 } cell && cell.Unk30 > 0)
+            OnRadialContact?.Invoke(position, cell.Unk2E, cell.Unk30);
         // :419-421 links the object, :424-478 plays its sound - before the child chain below.
         created.Add(spawned);
         if (periodicEmitter is not null)
