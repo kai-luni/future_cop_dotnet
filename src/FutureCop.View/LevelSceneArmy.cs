@@ -67,10 +67,8 @@ public sealed partial class LevelScene
         // without a resolvable model falls back to the entity origin.
         world.TransformPartVertex = (slot, actor) =>
         {
-            var unit = FindArmyUnitBySlot(slot);
-            return unit is null
-                ? (actor.PositionX, actor.PositionY, actor.PositionZ)
-                : UnitPartVertex(unit, slot.Part23, id => _modelsById.TryGetValue(id, out var m) ? m : null);
+            var vertex = ArmySlotPartVertex(slot);
+            return vertex ?? (actor.PositionX, actor.PositionY, actor.PositionZ);
         };
         world.OnTraceMapRay = (actor, target) =>
             MechCollision.Ray(
@@ -105,17 +103,32 @@ public sealed partial class LevelScene
     }
 
     /// <summary>
-    /// Finds the spawned unit whose attack slot <paramref name="slot"/> is: the army handler's slot
-    /// (<see cref="SpawnedCsacUnit.AttackSlot"/>) or the linked turret's obj +0xA0 slot
-    /// (<see cref="LinkedTurretPlacement.Slot"/>), which func_80060238 stepped with this very slot.
+    /// func_80017668 (8005F6E8.c:191) for the owner of the attack slot <paramref name="slot"/>:
+    /// the slot's +0x23 part index into the firing entity's own obj +0x28 instance. The owner is
+    /// the spawned unit whose army handler slot (<see cref="SpawnedCsacUnit.AttackSlot"/>) or
+    /// linked turret/prop slot (<see cref="LinkedTurretPlacement.Slot"/>,
+    /// <see cref="LinkedPropPlacement.Slot"/>) this is, or the Cact linked prop armed against
+    /// this world through <see cref="CactLinkedPropEntity.ArmAttack"/> (its obj +0xA0 slot,
+    /// gInitObjectFromDef.c:393, stepped by the same gStepAttackScheduler); null when no live
+    /// entity owns the slot, so the caller keeps the actor-position fallback.
     /// </summary>
-    private SpawnedCsacUnit? FindArmyUnitBySlot(AttackSlot slot)
+    private (int X, int Y, int Z)? ArmySlotPartVertex(AttackSlot slot)
     {
-        if (_csacSpawner is null) return null;
-        foreach (var unit in _csacSpawner.SpawnedUnits)
+        foreach (var unit in _csacSpawner?.SpawnedUnits ?? Enumerable.Empty<SpawnedCsacUnit>())
         {
-            if (ReferenceEquals(unit.AttackSlot, slot)) return unit;
-            if (unit.LinkedTurret is { } linked && ReferenceEquals(linked.Slot, slot)) return unit;
+            if (ReferenceEquals(unit.AttackSlot, slot)
+                || unit.LinkedTurret is { } linked && ReferenceEquals(linked.Slot, slot)
+                || unit.LinkedProp is { } prop && ReferenceEquals(prop.Slot, slot))
+                return UnitPartVertex(unit, slot.Part23, id => _modelsById.TryGetValue(id, out var m) ? m : null);
+        }
+        if (_entities is { Units.Count: > 0 } entities)
+        {
+            foreach (var entity in entities.Units)
+            {
+                if (entity is CactLinkedPropEntity cact && cact.RuntimeId != 0
+                    && ReferenceEquals(cact.Placement.Slot, slot))
+                    return UnitPartVertex(cact, slot.Part23);
+            }
         }
         return null;
     }
@@ -176,13 +189,26 @@ public sealed partial class LevelScene
             view.Team14 = unchecked((ushort)_skyCaptain.Team);
         }
         view.Id = record.Id;
-        int x = drone.Body.Pos[0], y = drone.Body.Pos[1], z = drone.Body.Pos[2];
-        view.PositionX = x;
-        view.PositionY = y;
-        view.PositionZ = z;
-        view.Vec5CX = x;
-        view.Vec5CY = y;
-        view.Vec5CZ = z;
+        view.PositionX = drone.Body.Pos[0];
+        view.PositionY = drone.Body.Pos[1];
+        view.PositionZ = drone.Body.Pos[2];
+        // obj+0x5C is not the body position +0x50: every drone tick ends in gUpdateHoverEnemy
+        // (gUpdateStrategicDrone.c:233), which stores the basis-transformed 3DBB frame centre there
+        // (gUpdateHoverEnemy.c:381-384) - the port's SkyCaptainTarget.PairCoord. The type-2 fire
+        // path aims at that word (gFireEntityWeapon.c:254-256, gSolveLeadDirection on s1+0x5C) and
+        // the target search's line-of-sight ray ends there (gFindTargetEntity.c:157).
+        if (_skyCaptain.Target?.PairCoord is { } centre)
+        {
+            view.Vec5CX = centre.X;
+            view.Vec5CY = centre.Y;
+            view.Vec5CZ = centre.Z;
+        }
+        else
+        {
+            view.Vec5CX = drone.Body.Pos[0];
+            view.Vec5CY = drone.Body.Pos[1];
+            view.Vec5CZ = drone.Body.Pos[2];
+        }
         view.FlagWord24 = drone.Body.Flags24;
     }
 

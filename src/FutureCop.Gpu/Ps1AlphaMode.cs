@@ -26,4 +26,12 @@ public enum Ps1AlphaMode
     /// <c>LevelScene.FlatFace</c> fills the same triangle on the CPU. No texture is sampled.
     /// </summary>
     Flat = 4,
+
+    /// <summary>
+    /// Semi-transparent untextured polygon (a 0x62 TILE, <c>LevelScene.DrawPointTile</c>): like
+    /// <see cref="Flat"/>, but the vertex colour leaves with the STP half alpha so that ABR 0
+    /// (SrcAlpha / OneMinusSrcAlpha) averages it with the background; the other ABR modes ignore
+    /// alpha. No texture is sampled, so nothing is discarded. Blending follows the primitive's ABR.
+    /// </summary>
+    SemiFlat = 5,
 }

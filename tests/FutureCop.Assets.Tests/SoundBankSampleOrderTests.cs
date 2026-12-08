@@ -21,12 +21,12 @@ public class SoundBankSampleOrderTests
     private static SoundBank LoadLevelBank() =>
         SoundBank.FromMisFile(Path.Combine(LevelTerrainTests.FindDisc()!, "CW", "M1A1.MIS"));
 
-    /// <summary>Renders one variant at centred pan 0x40 and volume 0x7F, the PlayEffect default.</summary>
+    /// <summary>Renders one variant at centred pan 0x40 and the PlayEffect default volume.</summary>
     private static short[] ExpectedRender(DecodedSoundSample sample)
     {
-        // gComputeStereoVoiceLevels (800223B0.c:40-48) at pan 64, volume 127, then the 0.7 mix headroom
-        // of ComputeGains (SoundMixer.cs:317-324).
-        int gain = (127 * sample.LeftVolume) >> 7;
+        // gComputeStereoVoiceLevels (800223B0.c:40-48) at pan 64 and volume 0x40 (the D_8009F330
+        // word gInitSoundState sets, 80044F8C.c:48), then the 0.7 mix headroom of ComputeGains.
+        int gain = (0x40 * sample.LeftVolume) >> 7;
         float scale = gain / 127f * 0.7f;
         var pcm = new short[RenderFrames * 2];
         for (int i = 0; i < RenderFrames; i++)

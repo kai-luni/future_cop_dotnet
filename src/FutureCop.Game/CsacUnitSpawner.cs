@@ -116,7 +116,7 @@ public sealed class CsacSpawnerSlot
 /// and retirement are modeled; the class-5 behavior and mounted-part contact path are absent.
 /// </para>
 /// </remarks>
-public sealed class SpawnedCsacUnit : LiveEntity, IRegisteredMapObject, ICsacNodeId, IGroundSurface
+public sealed class SpawnedCsacUnit : LiveEntity, IRegisteredMapObject, ICsacNodeId, IGroundSurface, IEntityCommandTarget
 {
     private readonly Func<int, int, int?>? _groundSampler;
     private readonly Func<int, int, int, int>? _querySurfaceHeight;
@@ -320,6 +320,15 @@ public sealed class SpawnedCsacUnit : LiveEntity, IRegisteredMapObject, ICsacNod
     /// <summary>Visual base and initial turret pose for a supported linked type-8 spawn.</summary>
     public LinkedTurretPlacement? LinkedTurret { get; internal set; }
     /// <summary>
+    /// The type-6 linked prop of a spawn whose record is dispatch type 6 (gHandleLinkedPropEntity
+    /// for kind 6): its init is the message-2 branch of gInitObjectFromDef without a child and its
+    /// tick the message-6 gUpdatePropTick. Mutually exclusive with <see cref="LinkedTurret"/>.
+    /// </summary>
+    public LinkedPropPlacement? LinkedProp { get; internal set; }
+    /// <inheritdoc/>
+    int IEntityCommandTarget.CommandGroup => SourceSlot.Record.U8(0x1D);
+
+    /// <summary>
     /// obj +0x0C: the four { kind, value } command slots gSendEntityCommand fills (8004DA84.c:57-63).
     /// Bound by <see cref="PurchasePadSystem.SendEntityCommand"/> to the slots it fills, so the
     /// linked-prop tick consumes what the script sends store; null until the first send.
@@ -404,6 +413,14 @@ public sealed class SpawnedCsacUnit : LiveEntity, IRegisteredMapObject, ICsacNod
             return;
         }
 
+        if (LinkedProp is { } prop)
+        {
+            // Kind 6 runs the same gUpdatePropTick (func_8002CC30): the +0xC queue first (:170),
+            // then the +0x28 model guard (:171), the scheduler step (:172), steering, and anim (:293-296).
+            prop.StepMessage6(dt, CommandQueue, _attackOwner, _attackWorld, Animation, SyncAttackOwner);
+            return;
+        }
+
         if (HoverMover is { } hover && _hoverWorld is not null)
         {
             if (X != hover.Pos[0] || Y != hover.Pos[1] || Z != hover.Pos[2])
@@ -456,23 +473,21 @@ public sealed class SpawnedCsacUnit : LiveEntity, IRegisteredMapObject, ICsacNod
             return handler.Step(dt, _attackOwner, _attackWorld);
         if (LinkedTurret is { Slot.Definition: not null } linked)
             return EnemyAttackScheduler.Step(linked.Slot, dt, _attackOwner, null, 1, _attackWorld);
+        if (LinkedProp is { Slot.Definition: not null } prop)
+            return EnemyAttackScheduler.Step(prop.Slot, dt, _attackOwner, null, 1, _attackWorld);
         return 0;
     }
 
     /// <summary>
-    /// Gives a linked type-8 turret with an armed +0xA0 slot its own entity block in the attack
-    /// world: func_80060238 uses it as the actor and func_800600E8 as the search context
-    /// (8004E80C.c:113-134 reads its position), and it joins the candidate table like every
-    /// spawned entity (8004D4F8.c:56-59).
+    /// Gives a linked type-8 turret or type-6 prop with an armed +0xA0 slot its own entity block
+    /// in the attack world: func_80060238 uses it as the actor and func_800600E8 as the search
+    /// context (8004E80C.c:113-134 reads its position), and it joins the candidate table like
+    /// every spawned entity (8004D4F8.c:56-59).
     /// </summary>
-    internal void ArmLinkedTurretAttack(EnemyWorld attackWorld)
+    internal void ArmLinkedPropAttack(EnemyWorld attackWorld)
     {
-        if (LinkedTurret is not { Slot.Definition: not null }) return;
-        _attackOwner = attackWorld.NewOwner();
-        _attackOwner.Mode16 = (byte)EntityType;
-        _attackOwner.Type18 = (byte)Team;
-        _attackOwner.Word14 = (ushort)RecordId;
-        _attackOwner.LineOfSightProbe = attackWorld.DefaultLineOfSightProbe;
+        if (LinkedTurret is not { Slot.Definition: not null } && LinkedProp is not { Slot.Definition: not null }) return;
+        _attackOwner = LinkedPropPlacement.CreateAttackOwner(attackWorld, EntityType, Team, RecordId);
         SyncAttackOwner();
     }
 
@@ -480,6 +495,11 @@ public sealed class SpawnedCsacUnit : LiveEntity, IRegisteredMapObject, ICsacNod
     private void SyncAttackOwner()
     {
         if (_attackOwner is null) return;
+        if (LinkedProp is { } prop)
+        {
+            prop.SyncAttackOwner(_attackOwner, X, Y, Z, Team, Flags);
+            return;
+        }
         _attackOwner.PositionX = X;
         _attackOwner.PositionY = Y;
         _attackOwner.PositionZ = Z;
@@ -618,6 +638,11 @@ public sealed class SpawnedCsacUnit : LiveEntity, IRegisteredMapObject, ICsacNod
         if (LinkedTurret is { } linked)
         {
             linked.TurretPose.W.CopyTo(basis, 0);
+            return;
+        }
+        if (LinkedProp is { } prop)
+        {
+            prop.Pose.W.CopyTo(basis, 0);
             return;
         }
         if (HoverMover is { } hover && (hover.BasisRows[2][0] | hover.BasisRows[2][1] | hover.BasisRows[2][2]) != 0)
@@ -1138,12 +1163,25 @@ public sealed class CsacUnitSpawner
             // asm 0x8002CA44-0x8002CA4C armed the obj +0xA0 slot above; the entity block it searches
             // and fires from is the spawned unit's own entry in D_800A8F90 (8004D4F8.c:56-59).
             if (AttackWorld is { } attackWorld)
-                unit.ArmLinkedTurretAttack(attackWorld);
+                unit.ArmLinkedPropAttack(attackWorld);
             // gInitObjectFromDef.c:399-401: st->unk40 (tACT +0x40) bit 0x10 registers the prop as a
             // ground object. Retail data never opens this gate (every shipped kinds-6/8/30/33/36
             // record carries unk40 without 0x10); see docs/todo/123-ground-object-query-scope.md.
             if ((slot.Record.U8(0x40) & 0x10) != 0)
                 _registry?.RegisterGroundObject(GroundObjectEntry.ForEntity(unit, placement.GunModel,
+                    0, unit.GroundObjectPose));
+        }
+        else if (ResolveModel is { } resolve && QuerySurfaceHeight is { } surface
+            && LinkedPropPlacement.Create(slot.Record, resolve, surface, AttackTable) is { } prop)
+        {
+            // Dispatch type 6: the same handler's init without a child (gInitObjectFromDef.c:297-299,
+            // the ground placement of :387-391); the unit is placed at the prop's obj +0x50.
+            unit.LinkedProp = prop;
+            (unit.X, unit.Y, unit.Z) = (prop.Pose.Tx, prop.Pose.Ty, prop.Pose.Tz);
+            if (AttackWorld is { } attackWorld)
+                unit.ArmLinkedPropAttack(attackWorld);
+            if ((slot.Record.U8(0x40) & 0x10) != 0)
+                _registry?.RegisterGroundObject(GroundObjectEntry.ForEntity(unit, prop.Model,
                     0, unit.GroundObjectPose));
         }
         // gInitRailMoverEntity.c:124-126: a type-5/28 mover whose entity flags carry 0x4000 registers

@@ -34,6 +34,7 @@ public sealed record WeaponEffectSpawn(
     int X, int Y, int Z, Shot? AnchorShot, int ArmSide, bool NearPlayer, int Age = 0)
 {
     internal WeaponRibbonEmitter? RibbonEmitter { get; init; }
+    internal PeriodicParticleEmitter? PeriodicEmitter { get; init; }
 }
 
 /// <summary>
@@ -83,9 +84,13 @@ public sealed class LevelWeapons
     private IReadOnlyList<PlayerPart>? _lastParts;
     private readonly Dictionary<Shot, Kind15Motion> _kind15 = new();
     private int _fireClock;
-    private int _domeDeadline;
-    private int _domeNextSpend;
-    private bool _domeActive;
+
+    /// <summary>
+    /// D_800A22F0 of this mission: the dome blocks the loadout reset allocated, one per kind-13
+    /// slot (gResetPlayerWeaponLoadout.c:106-107). Shared with <see cref="Slots"/>.
+    /// </summary>
+    public DomeEffectPool DomePool => Slots.DomePool;
+
     private WeaponEffectSpawn? _attachedEffect;
 
     internal Action? CycleTarget { get; set; }
@@ -109,8 +114,8 @@ public sealed class LevelWeapons
     internal Func<LiveEntity, CollisionCoord?>? EntityAimPoint { get; set; }
     internal bool WorldAlignedPose { get; set; }
 
-    /// <summary>State +0x0C and flag bit 0 of gWeaponEffectUpdate's player-owned dome block.</summary>
-    public bool DomeActive => _domeActive;
+    /// <summary>Flag bit 0 of the player-owned dome block of D_800A22F0 (gWeaponEffectUpdate.c).</summary>
+    public bool DomeActive => DomePool.Find(Slots)?.Active == true;
 
     /// <summary>The retail registry the slot ids resolve against (gRegistryFind / D_800A3340).</summary>
     public IReadOnlyDictionary<byte, WeaponRecord> Registry { get; }
@@ -244,12 +249,14 @@ public sealed class LevelWeapons
     {
     }
 
-    internal LevelWeapons(MisFile file, WeaponInput input, double shotSlowMotion = ShotSlowMotionDefault)
+    internal LevelWeapons(MisFile file, WeaponInput input, double shotSlowMotion = ShotSlowMotionDefault,
+        DomeEffectPool? domePool = null)
     {
         ArgumentNullException.ThrowIfNull(file);
         _file = file;
         _input = input;
         _shotSlowMotion = shotSlowMotion > 0 ? shotSlowMotion : 1.0;
+        if (domePool is not null) Slots.DomePool = domePool;
         Registry = WeaponCatalog.LoadRegistry(file);
         foreach (var record in EnemySpawnTable.ScanBankRecords(file.Bytes, 1))
         {
@@ -395,12 +402,11 @@ public sealed class LevelWeapons
                     shot = SpawnKind15(body, half, kind15Model, muzzle, target);
                 break;
             case 0x0D:
-                if (!ToggleDome())
+                if (!ToggleDome(half.GapTicks))
                 {
                     LastShot = $"slot {slot}: {record.Name} dome is off";
                     return 0;
                 }
-                _domeInterval = half.GapTicks;
                 break;
             case 0x0F:
                 // gWriteCellEventValue.c:54-62: spawn column at owner, then write the
@@ -466,21 +472,29 @@ public sealed class LevelWeapons
         return 1;
     }
 
-    private bool ToggleDome()
+    private bool ToggleDome(int interval)
     {
-        // gWeaponEffectUpdate.c:59-94: an untouched block initially has flags and time zero.
-        if (_fireClock > _domeDeadline) _domeActive = !_domeActive;
-        _domeDeadline = unchecked(_fireClock + 60);
-        return _domeActive;
+        // gWeaponEffectUpdate.c:53-60: the first block of the owner, whatever slot it was
+        // allocated for; an owner without one (a loadout without a kind-13 record) gets the lazy
+        // slot-0 block, and a full table fails the call.
+        var block = DomePool.FindOrAllocate(Slots);
+        if (block is null) return false;
+        block.Interval = interval;
+        // gWeaponEffectUpdate.c:59-66: an untouched block initially has flags and time zero.
+        if (_fireClock > block.ToggleDeadline) block.Active = !block.Active;
+        block.ToggleDeadline = unchecked(_fireClock + 60);
+        return block.Active;
     }
 
     internal void UpdateDomeAmmo(int delta)
     {
         _fireClock = unchecked(_fireClock + delta);
-        // gUpdateDomeFieldEffect.c:244-291 and gAllocDomeEffectBlock.c:159:
-        // the lazily allocated player block uses slot zero, even when dispatch used another slot.
-        const int domeSlot = 0;
-        if (!_domeActive || _fireClock <= _domeDeadline || _fireClock <= _domeNextSpend) return;
+        // gUpdateDomeFieldEffect.c:244-291: the upkeep of the owner's block spends from the
+        // counter of the slot the block was allocated for (+0x54), reserve first.
+        var block = DomePool.Find(Slots);
+        if (block is null || !block.Active || _fireClock <= block.ToggleDeadline ||
+            _fireClock <= block.NextSpend) return;
+        int domeSlot = block.Slot;
         int counter = Slots.CounterOf(domeSlot, out bool reserve);
         if (counter > 0)
         {
@@ -488,11 +502,9 @@ public sealed class LevelWeapons
             if (reserve) Slots.Reserve[domeSlot] = counter;
             else Slots.Ammo[domeSlot] = counter;
         }
-        if (counter <= 0) _domeActive = false;
-        _domeNextSpend = unchecked(_fireClock + _domeInterval);
+        if (counter <= 0) block.Active = false;
+        block.NextSpend = unchecked(_fireClock + block.Interval);
     }
-
-    private int _domeInterval;
 
     private static ushort SpawnFlags(SpawnTableRecord record) => record.Payload.Length >= 0x34
         ? BinaryPrimitives.ReadUInt16LittleEndian(record.Payload.AsSpan(0x32)) : (ushort)0;
@@ -983,7 +995,11 @@ public sealed class LevelWeapons
         foreach (var beam in Beams) UpdateBeamFrame(beam);
         foreach (var beam in Beams) beam.Advance();
         AgeEffectSpawns();
-        if (stepEmitters) AdvanceRibbonEmitters(RetailClock.TicksPerFrame, BeamGroundMap);
+        if (stepEmitters)
+        {
+            AdvanceRibbonEmitters(RetailClock.TicksPerFrame, BeamGroundMap);
+            SyncPeriodicEmitters(RetailClock.TicksPerFrame, advanceStandalone: true, BeamGroundMap);
+        }
         Beams.RemoveAll(b => b.Expired);
     }
 
@@ -1103,8 +1119,35 @@ public sealed class LevelWeapons
             }
             emitter = new WeaponRibbonEmitter(parameters, (x, y, z), basis, Random, ParticleLights);
         }
+        PeriodicParticleEmitter? periodicEmitter = null;
+        if (SpawnFactory is not null)
+        {
+            if (_created.Count > 0) periodicEmitter = _created[0].PeriodicEmitter;
+        }
+        else if (record.Kind == PeriodicParticleEmitter.KindByte &&
+                 PeriodicEmitterDefinition.FromPayload(record.Payload) is { } def)
+        {
+            periodicEmitter = PeriodicParticleEmitter.Allocate(def);
+            if (periodicEmitter is not null)
+            {
+                periodicEmitter.Row = 1;
+                periodicEmitter.Column = column;
+                periodicEmitter.Flags10 |= 2;
+                periodicEmitter.WorldPosition = (x, y, z);
+                periodicEmitter.Matrix[9] = x;
+                periodicEmitter.Matrix[10] = y;
+                periodicEmitter.Matrix[11] = z;
+                periodicEmitter.Random = Random;
+                periodicEmitter.HasOwner = anchorShot is not null;
+                if (periodicEmitter.OnMessage(0) == 0)
+                {
+                    periodicEmitter.OnMessage(10);
+                    periodicEmitter = null;
+                }
+            }
+        }
         EffectSpawns.Add(new WeaponEffectSpawn(column, record.Kind, 1, paramWord, lifetimeTicks,
-            x, y, z, anchorShot, armSide, nearPlayer) { RibbonEmitter = emitter });
+            x, y, z, anchorShot, armSide, nearPlayer) { RibbonEmitter = emitter, PeriodicEmitter = periodicEmitter });
     }
 
     /// <summary>
@@ -1202,7 +1245,7 @@ public sealed class LevelWeapons
         for (int i = EffectSpawns.Count - 1; i >= 0; i--)
         {
             var e = EffectSpawns[i];
-            if (e.RibbonEmitter is not null) continue;
+            if (e.RibbonEmitter is not null || e.PeriodicEmitter is not null) continue;
             if (e.AnchorShot is { } shot)
             {
                 if (!Shots.Contains(shot))
@@ -1240,6 +1283,58 @@ public sealed class LevelWeapons
             else
                 EffectSpawns[i] = effect with { Age = effect.Age + step, X = position.Item1,
                     Y = position.Item2, Z = position.Item3 };
+        }
+    }
+
+    internal void SyncPeriodicEmitters(int step, bool advanceStandalone, LevelMap? ground)
+    {
+        var pool = SpawnFactory?.ParticlePoolState;
+        for (int i = EffectSpawns.Count - 1; i >= 0; i--)
+        {
+            var effect = EffectSpawns[i];
+            if (effect.PeriodicEmitter is not { } emitter) continue;
+
+            if (effect.AnchorShot is { } shot)
+            {
+                if (Shots.Contains(shot))
+                {
+                    emitter.UpdateOwnerPosition(shot.X, shot.Y, shot.Z);
+                    EffectSpawns[i] = effect with { X = shot.X, Y = shot.Y, Z = shot.Z };
+                }
+                else if (!emitter.OwnerRetired)
+                {
+                    emitter.RetireOwner(pool);
+                }
+            }
+            else if (effect.NearPlayer)
+            {
+                if (_lastBody is not null && _lastParts is not null)
+                {
+                    var pos = Muzzle(_lastBody, _lastParts, effect.ArmSide);
+                    emitter.UpdateOwnerPosition(pos.X, pos.Y, pos.Z);
+                    effect = effect with { X = pos.X, Y = pos.Y, Z = pos.Z };
+                }
+                int nextAge = effect.Age + step;
+                EffectSpawns[i] = effect with { Age = nextAge };
+                if (nextAge > effect.LifetimeTicks && !emitter.OwnerRetired)
+                    emitter.RetireOwner(pool);
+            }
+
+            if (advanceStandalone)
+            {
+                var standalonePool = pool ?? new PeriodicParticlePoolState();
+                Func<int, int, int, int>? groundHeight = ground is not null
+                    ? (wx, wy, wz) => LevelGround.Height(ground, wx, wy, wz, out _)
+                    : null;
+                if (!emitter.AdvanceFrame(step, standalonePool, groundHeight))
+                {
+                    EffectSpawns.RemoveAt(i);
+                    continue;
+                }
+            }
+
+            if (emitter.IsRetired || emitter.IsFreed)
+                EffectSpawns.RemoveAt(i);
         }
     }
 

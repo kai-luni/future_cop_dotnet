@@ -105,11 +105,19 @@ public class LineQuadGeometryTests
         var scene = new LevelScene(LevelSceneRetirementTests.FindMission()!) { EnableCsacSpawner = true };
         scene.EnableMechMovement();
         scene.EnableObjectives();
+        // Only the turret under test spawns (todo 183): an ambient turret's shot must not be the
+        // one rendered as ShotViews[0].
         var spawner = scene.CsacSpawner!;
+        spawner.GatePredicate = (slot, _) => slot.Record.Id == 26;
         Assert.True(spawner.ApplyCommandById(26, CsacUnitSpawner.CommandQueueBurst, 1));
         scene.AdvanceSoloFrame(RetailClock.LocomotionTicks, 1, 0, AnalogPad.Digital);
         var unit = Assert.Single(spawner.SpawnedUnits.Where(u => u.RecordId == 26));
-        scene.Walker!.X = unit.X;
+        // The walker stands 0x2000 beside the turret, not on it (todo 183): the player pair runs the
+        // retail part test (gTestEntityPairCollision.c:91-95, gTestPartPairHit 80061CAC.c:126-162)
+        // and the bolt model's box extends 4480 units (extent 280 << 4) behind its position along the
+        // flight, so a walker on the turret's base takes the first bolt on its spawn frame and the
+        // flight these tests follow never exists. 0x2000 keeps the camera anchor on the turret.
+        scene.Walker!.X = unit.X - 0x2000;
         scene.Walker.Y = unit.Y;
         scene.Walker.Z = unit.Z;
         scene.AttachWalker(scene.Walker);
@@ -261,5 +269,10 @@ public class LineQuadGeometryTests
         public void FlatTriangle(int x0, int y0, int x1, int y1, int x2, int y2,
             byte red, byte green, byte blue) =>
             Triangles.Add(((x0, y0), (x1, y1), (x2, y2)));
+
+        public void SemiTransparentFlatTriangle(int x0, int y0, int x1, int y1, int x2, int y2,
+            byte red, byte green, byte blue, int abr)
+        {
+        }
     }
 }

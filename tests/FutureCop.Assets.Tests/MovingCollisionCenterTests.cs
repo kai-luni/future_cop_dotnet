@@ -182,15 +182,21 @@ public sealed class MovingCollisionCenterTests
         var (scene, unit) = LoadSceneWithFlyer();
         var pair = unit.PairCoord!.Value;
         var origin = unit.Coord!.Value;
-        // The direct shot's own box is 0x400 wide (LevelEnemyFire.DeliverContacts). The sensitive
-        // boundary is the coarse sphere of the pair test (800620D8.c:60-73): the octagonal 3D
-        // distance must stay under both radii, pair.Radius + 0x400, and the origin record lies the
-        // frame offset lower, so a dy halfway between the two thresholds passes for the transformed
-        // centre and fails for the origin.
-        int box = pair.Radius + 0x400;
-        int dy = box - 1 - (pair.Y - origin.Y) / 2;
+        // The definition below names no bolt model, so the shot carries no 3DBB record and pairs
+        // as a point of radius and height 0 (the null-model branch of func_80013AF0,
+        // CollisionCoord in LevelEnemyFire.AdvanceShots). Both records share the radius, so the
+        // boundary that separates them is the height slab of the pair test (800620D8.c:92-94):
+        // |dy| must stay under (pair.Height + shot.Height) << 4 for the transformed centre, and the
+        // origin record lies the frame offset lower, so a dy in the upper part of that slab passes
+        // for the centre and fails for the origin. The slab is also the flyer's single part box
+        // (extent 175 << 4 about the centre), so the same dy is inside the part the coarse gate
+        // hands to gTestPartPairHit (gTestEntityPairCollision.c:95); the old dy on the coarse
+        // sphere's edge was above every part and the original rejects it.
+        int slab = (pair.Height + 0) << 4;
+        int dy = slab - 1 - (pair.Y - origin.Y) / 2;
         int x = pair.X, y = pair.Y + dy, z = pair.Z;
-        var shotCoord = new CollisionCoord(x, y, z, 0x400, 0x400, 0x400);
+        var shotCoord = new CollisionCoord(x, y, z, 0, 0, 0);
+        Assert.NotEqual(0u, EntityPairCollision.PartHitMask(pair, shotCoord));
         Assert.True(EntityPairCollision.ReachesPartTest(pair, shotCoord),
             $"transformed centre {Describe(pair)} misses the shot {Describe(shotCoord)}");
         Assert.False(EntityPairCollision.ReachesPartTest(origin, shotCoord),

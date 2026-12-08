@@ -42,7 +42,10 @@ public class TurretFireDeliveryTests
         var scene = new LevelScene(LevelSceneRetirementTests.FindMission()!) { EnableCsacSpawner = true };
         scene.EnableMechMovement();
         scene.EnableObjectives();
+        // Only the turret under test spawns: with the drone's pair centre as the aim point
+        // (todo 183), an ambient turret that acquires the drone first would own Shots[0].
         var spawner = scene.CsacSpawner!;
+        spawner.GatePredicate = (slot, _) => slot.Record.Id == 26;
         Assert.True(spawner.ApplyCommandById(26, CsacUnitSpawner.CommandQueueBurst, 1));
         AdvanceOneSoloFrame(scene); // drain: the burst spawns the unit
         var unit = Assert.Single(spawner.SpawnedUnits.Where(u => u.RecordId == 26));
@@ -94,9 +97,12 @@ public class TurretFireDeliveryTests
         Assert.Equal(scene.SkyCaptain!.Record!.Id, linked.TargetId);
 
         // The shot sits in the scene's shot list, spawned at the func_80017668 part-vertex muzzle:
-        // the gun model's slot+0x23 part vertex under the live TurretPose (the barrel end), not
-        // the entity origin (LevelSceneArmy.cs TransformPartVertex, todo 82).
-        var muzzle = PlayerAssembly.Point(linked.GunModel!, 0, linked.Slot.Part23, linked.TurretPose);
+        // the gun model's slot+0x23 part vertex under the TurretPose the fire tick used (the
+        // barrel end), not the entity origin (LevelSceneArmy.cs TransformPartVertex, todo 82). The
+        // turret is still turning towards the off-axis pair centre when the angle gate first
+        // passes, so the muzzle is compared with the pose at that tick, not the later pose.
+        var muzzle = PlayerAssembly.Point(linked.GunModel!, 0, linked.Slot.Part23,
+            linked.TurretPose with { W = poseAtFire });
         Assert.Equal(muzzle, (shot.MuzzleX, shot.MuzzleY, shot.MuzzleZ));
         Assert.NotEqual((unit.X, unit.Y, unit.Z), (shot.MuzzleX, shot.MuzzleY, shot.MuzzleZ));
 

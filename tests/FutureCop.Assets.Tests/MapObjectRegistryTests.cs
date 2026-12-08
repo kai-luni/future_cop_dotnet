@@ -428,4 +428,42 @@ public sealed class MapObjectRegistryTests
         Assert.False(reg.HasDeferralPool);
         Assert.Equal(MapObjectRegistry.ScreenStateImmediatePlay, reg.ScreenState);
     }
+
+    [Fact]
+    public void InstallSpawnRecord_CapturesDefinitionPositionSoundAndUnk24_AndInitClearsBuckets()
+    {
+        var registry = new MapObjectRegistry();
+        registry.InitMissionSpawnState();
+        registry.SpawnTableRow = 1;
+
+        var rec = new byte[0x50];
+        rec[0x04] = 0x59;
+        BinaryPrimitives.WriteInt32LittleEndian(rec.AsSpan(0x08), 123_456);
+        BinaryPrimitives.WriteInt32LittleEndian(rec.AsSpan(0x0C), 7_890);
+        BinaryPrimitives.WriteInt32LittleEndian(rec.AsSpan(0x10), 654_321);
+        rec[0x14] = 0x44;
+        rec[0x15] = 0x45;
+        rec[0x16] = 0x2A;
+        BinaryPrimitives.WriteInt32LittleEndian(rec.AsSpan(0x24), 99);
+
+        var cell = registry.InstallSpawnRecord(rec);
+        Assert.NotNull(cell);
+        Assert.Equal((123_456, 7_890, 654_321), (cell.X, cell.Y, cell.Z));
+        Assert.Equal((byte)0x2A, cell.SoundId);
+        Assert.Equal(99, cell.Unk24);
+
+        registry.MarkSpawnRecordChains(1);
+        var owner = new MapOccupancySubject { Id = 1, DeferSpawnWord = 5, X = 123_456, Y = 0, Z = 654_321 };
+        Assert.Equal(0, registry.TrySpawnAtOwner(owner, 0x44, 0, 1, 0));
+        registry.StepDeferredSpawns(new[] { (123_456, 654_321) });
+        Assert.Equal(1, registry.ListHeads[1]);
+        Assert.Single(registry.GetSpawnBucketNodes(1));
+
+        registry.InitMissionSpawnState();
+        Assert.Empty(registry.DeferredSpawnNodes);
+        Assert.Empty(registry.DeferredSpawnRequests);
+        Assert.False(registry.HasPendingSpawns);
+        Assert.All(registry.ListHeads, c => Assert.Equal(0, c));
+        Assert.All(registry.SpawnListHeads, head => Assert.Null(head));
+    }
 }

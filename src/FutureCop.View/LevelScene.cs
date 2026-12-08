@@ -89,6 +89,19 @@ public sealed partial class LevelScene
         /// <summary>When true, <see cref="Face"/> is a flat untextured beam quad drawn in <see cref="BeamColour"/>.</summary>
         public bool BeamQuad;
         public uint BeamColour;
+        /// <summary>When true, draws a kind-0x5E point tile (<c>gDrawObjectPointTiles</c>).</summary>
+        public bool PointTile;
+        public int TileX;
+        public int TileY;
+        public int TileSize;
+        public bool TileSemi;
+        /// <summary>
+        /// Bits 5..6 of the tile's 0xE1 draw-mode word, or -1 when it has none (flags8D &amp; 0x08
+        /// alone) and the GPU's previous mode is used, resolved in <c>DrawPointTile</c>.
+        /// </summary>
+        public int TileAbr;
+        /// <summary>Index of the tile in <c>LastPointTiles</c>, where the resolved mode is written back.</summary>
+        public int TileIndex;
     }
     private readonly uint[] _texpages = TerrainRender.DefaultTexpages();
     private readonly int _mechCx, _mechCy, _mechCz;
@@ -143,6 +156,7 @@ public sealed partial class LevelScene
                     OnSpawnCreated = PlaySpawnCreationSound,
                     SpawnFactory = SpawnFactory,
                     ViewGroundAnchors = ViewGroundAnchors,
+                    ResolveModel = ModelById,
                 };
             return _enemyFire;
         }
@@ -156,19 +170,18 @@ public sealed partial class LevelScene
     /// The mission's one D_800A7040 table with its D_800A6578 flag grid, shared by the enemy fire
     /// drain and the player's weapons so the runtime flag writes of the attach paths are seen by both.
     /// </summary>
-    private SpawnTableFactory SpawnFactory => _spawnFactory ??= SpawnTableFactory.FromMission(_file.Bytes);
-
-    /// <summary>
-    /// gGetViewGroundAnchor(i) for i &lt; gPlayerCount (D_800A3190, the views' ground anchors that
-    /// gUpdateCameraAnchor writes). The port's views follow their player, the same stand-in the cell
-    /// window origin uses, so each anchor is that player's x/z.
-    /// </summary>
-    private IReadOnlyList<(int X, int Z)> ViewGroundAnchors()
+    private SpawnTableFactory SpawnFactory
     {
-        var first = _walker is { } walker ? (walker.X, walker.Z) : (MechWorld.X, MechWorld.Z);
-        return _secondPlayer is { } second && (_walkerWorld?.Players ?? 1) >= 2
-            ? new[] { first, (second.X, second.Z) }
-            : new[] { first };
+        get
+        {
+            if (_spawnFactory is null)
+            {
+                _spawnFactory = SpawnTableFactory.FromMission(_file.Bytes);
+                _spawnFactory.Random = () => unchecked((uint)_weaponRandom.Next());
+                _spawnFactory.OnPeriodicEmitterSpawned = RegisterPeriodicEmitter;
+            }
+            return _spawnFactory;
+        }
     }
 
     /// <summary>Enables the enemy-to-player fire path; the scene then steps the units' attack slots.</summary>
@@ -298,10 +311,18 @@ public sealed partial class LevelScene
     private readonly RetailRandom _weaponRandom = new();
     private WeaponPickups? _pickupField;
     private PickupItems? _pickups;
+    private readonly DomeEffectPool _domePool = new();
+    private WeaponSlots? _secondSlots;
     private IReadOnlyList<byte> _secondLoadout = WeaponSlots.DefaultSlotIds;
     private bool _sharedResupplyGaugesBlocked;
     private readonly Dictionary<WeaponPickup, LiveEntity> _pickupEntities = new();
     private bool _pickupsBoundToCsac;
+
+    /// <summary>
+    /// D_800A22F0 of this mission (gInitEffectPools.c:47): the single four-entry dome block table
+    /// shared by both player control blocks.
+    /// </summary>
+    public DomeEffectPool DomePool => _domePool;
 
     /// <summary>
     /// The weapon pickups lying on this mission's map, or null until firing is enabled. The field is
@@ -319,7 +340,7 @@ public sealed partial class LevelScene
         get
         {
             if (_weapons is null && _fireEnabled)
-                _weapons = new LevelWeapons(_file, _playerWeaponInput)
+                _weapons = new LevelWeapons(_file, _playerWeaponInput, domePool: _domePool)
                 {
                     Random = () => unchecked((uint)_weaponRandom.Next()),
                     SpawnFactory = SpawnFactory,
@@ -698,10 +719,20 @@ public sealed partial class LevelScene
             _purchasePads.VmState.OnCommandByTeam = (team, kind, value) =>
             {
                 if (_entities is { } world)
+                {
                     EntityCommandDispatch.SendCommandByTeam(world.Units, team, kind, value,
                         (entity, k, v) => entity is Type35MarkerEntity marker
                             ? marker.SendCommand((byte)k, (byte)v)
                             : _purchasePads.SendEntityCommand(entity, k, v));
+                    if (team >= 0)
+                    {
+                        foreach (var entity in world.Units.ToArray())
+                        {
+                            if (entity is CactLinkedPropEntity prop && entity.RuntimeId != 0 && prop.Team == team)
+                                _purchasePads.SendEntityCommand(prop, kind, value);
+                        }
+                    }
+                }
                 prevTeam?.Invoke(team, kind, value);
             };
         }
@@ -737,6 +768,20 @@ public sealed partial class LevelScene
             // Outposts are driven by EntityWorld, not the generic registry wrapper.
             ObjectRegistry.LiveObjects.Unregister(unit);
         };
+        // Cact type-6 linked props (gLoadActorChunk 8004D6D4.c:145-164 -> gSpawnQueuedEntityAndGetId):
+        // placed at scene load into EntityWorld (D_8009FA40) before FinishLevelLoad replays
+        // deferred map occupancy, reusing LinkedPropPlacement and armed against _armyWorld.
+        CactLinkedPropLoader.LoadFromRecords(
+            records,
+            _entities,
+            ObjectRegistry,
+            ModelById,
+            (x, z, rank) => LevelGround.PlacementHeight(Map, x, z, rank) ?? 0,
+            _armyWorld?.Table,
+            _armyWorld,
+            id => _modelsById.TryGetValue(id, out var m) ? m.AnimationClips : null,
+            _csacSpawner.Random.Next,
+            r => CactLinkedPropLoader.PassesInlineLoadScript(_file.Bytes, r, _purchasePads?.VmState));
         ObjectRegistry.FinishLevelLoad();
         ObjectRegistry.ScreenState = MapObjectRegistry.ScreenStateImmediatePlay;
         ObjectRegistry.CullActiveElevators(MechWorld.X, MechWorld.Z);
@@ -1220,8 +1265,9 @@ public sealed partial class LevelScene
         // :181 gUpdateMapZoneTriggers (80031DE8.c) with the pad clock of the frame.
         RunMapZoneTriggers(dt);
         // 80027178: gStepMapTileAnimations(gFrameDelta) follows gStepPendingMessages, before the
-        // entity world tick. The D_800A2730 counters it moves feed the next draw's mode-1 ramp.
-        TilePattern.StepMapTileAnimations(_tilePatternSource, dt, () => unchecked((uint)_weaponRandom.Next()));
+        // entity world tick. It steps the D_8009FA04 ScTA map tile animation list and the
+        // D_800A2730 counters feeding the next draw's mode-1 ramp.
+        TilePattern.StepMapTileAnimations(Map.TileAnimations, _tilePatternSource, dt, () => unchecked((uint)_weaponRandom.Next()));
         _weapons?.AdvanceKind15(dt);
         _weapons?.UpdateDomeAmmo(dt);
         // :182 gProcessDeferredEntityUpdates: message 4 for entities whose health went below 0.
@@ -1526,16 +1572,20 @@ public sealed partial class LevelScene
         body.Port = 1; // gInitPlayerUnit.c:188-190 stores the registration index in control +0xC1.
         _secondPlayer = body;
         _secondPlayerId = actorId;
+        SecondChaseCamera.PlaceAtSpawn(body.X, body.Y, body.Z, body.Angle);
         AttachSecondPlayerResupply();
         UpdatePlayerTarget(actorId, body, _secondPlayerWeaponInput);
+        if (_walkerWorld?.Players >= 2) UpdateCameraGroundAnchors();
         if (_purchasePads is { } pads) pads.TargetCandidatesStale = true;
     }
 
     private void AttachSecondPlayerResupply()
     {
         if (_secondPlayer is not { } body || _pickups is null || _pickupField is null) return;
-        var slots = new WeaponSlots { Port = body.Port };
+        if (_secondSlots is not null) _domePool.Release(_secondSlots);
+        var slots = new WeaponSlots { Port = body.Port, DomePool = _domePool };
         slots.Reset(_secondLoadout, _pickupField.Registry, _pickupField.Difficulty, _pickupField.SecondaryDifficulty);
+        _secondSlots = slots;
         _pickups.AttachSecondPlayer(PlayerResupplyState.ForWalker(slots,
             () => SecondPlayerUnit?.Health ?? 0,
             v => { if (SecondPlayerUnit is { } unit) unit.Health = (short)v; },
@@ -1769,6 +1819,14 @@ public sealed partial class LevelScene
     public int SpawnedUnitPrimitives { get; private set; }
 
     /// <summary>
+    /// Faces the last <see cref="Render"/> drew for the Cact linked props of
+    /// <see cref="Entities"/> (kinds 6/8/30/33/36, <see cref="CactLinkedPropLoader"/>): the
+    /// parent model plus the type-11 base of the kinds that spawn one. Kept apart from
+    /// <see cref="SpawnedUnitPrimitives"/>, which counts the Csac units only.
+    /// </summary>
+    public int CactLinkedPropPrimitives { get; private set; }
+
+    /// <summary>
     /// Faces the last <see cref="Render"/> drew for the enemy direct shots in flight
     /// (<see cref="LevelEnemyFire.ShotViews"/>): the bolt model of each attack definition's +0x20
     /// aRSL entry, drawn with the player shots' flight-basis matrix (func_8005E47C, 8005F6E8.c:414).
@@ -1927,7 +1985,7 @@ public sealed partial class LevelScene
         if (_walkerWorld is not null) SfxMixer?.SetEntityLoop(body.Port, 0xFF);
         _walker = body;
         _playerAim = new PlayerAim();
-        ChaseCamera.Reset();
+        ChaseCamera.PlaceAtSpawn(body.X, body.Y, body.Z, body.Angle);
         _walkerWorld = new FutureCop.Game.Mech.MechWorld(Map)
         {
             // Dynamic ground-object probe (func_8006320C) over placed type-10 elevators.
@@ -1973,6 +2031,7 @@ public sealed partial class LevelScene
         };
         _playerGaugeState = InitialPlayerGaugeState(_playerUnit.Health, _playerUnit.MaxHealth);
         UpdatePlayerTarget(Actor.Id, body, _playerWeaponInput);
+        UpdateCameraGroundAnchors();
         if (_purchasePads is { } pads) pads.TargetCandidatesStale = true;
         ObjectRegistry.CullActiveElevators(body.X, body.Z);
     }
@@ -2011,6 +2070,7 @@ public sealed partial class LevelScene
         };
         AttachSecondPlayer(body, actor.Id);
         _walkerWorld.Players = 2;
+        UpdateCameraGroundAnchors();
     }
 
     private void RecordPlayerSpawnTypeAtOwner(PlayerUnit unit, int column)
@@ -2259,6 +2319,9 @@ public sealed partial class LevelScene
         uint? secondFlags = null, AnalogPad secondPad = default)
     {
         if (_walker is null || _walkerWorld is null) throw new InvalidOperationException("Attach a walker first");
+        _inEntityWorldTick = true;
+        try
+        {
         _walkerWorld.Pads[0] = pad;
         UpdateHudLabel(soloFrameDelta ?? steps * RetailClock.LocomotionTicks);
         // func_800588D4:259 runs the player unit update, not the bare walker: func_80055988 applies the
@@ -2335,7 +2398,23 @@ public sealed partial class LevelScene
             // rejects a dead player. Pausing the shot queue would dump it at the checkpoint.
             if (_enemyFire is not null && playerUnit is not null && _entities is not null)
             {
-                var fireTarget = CoordOf(_parts[0].Model.Id, _walker.X, _walker.Y, _walker.Z);
+                // The player's pair coordinate is its model instance (obj+0x28): func_800588D4
+                // (@0x80058B7C) refreshes obj+0x5C from the frame record of obj+0x70 (the frame
+                // func_800175F8 applied, MechBody.InstanceFrame) through the obj+0x2C basis,
+                // gSetModelFrame (gSetModelFrame.c:98-104, asm 0x80017608-0x8001765C) rewrites
+                // obj+0x68/+0x6C/+0x6E from the same frame record on every frame change (radius
+                // word 6 << 4, height word 4, width word 7, the triple func_80013AF0 binds from
+                // frame 0), and gTestPartPairHit (80061CAC.c:126-137) reads that record through
+                // the same basis for the part test. The shot queue's other members carry the same
+                // pose through LiveEntity.PairCoord (CollisionCoordOf).
+                var fireTarget = CollisionCoord.FromModel(_walker.X, _walker.Y, _walker.Z, _parts[0].Model,
+                    _walker.InstanceFrame, _walker.Basis);
+                var frameBounds = _parts[0].Model.FrameBounds;
+                if ((uint)_walker.InstanceFrame < (uint)frameBounds.Count && frameBounds[_walker.InstanceFrame].Length >= 8)
+                {
+                    var record = frameBounds[_walker.InstanceFrame];
+                    fireTarget = fireTarget with { Radius = record[6] << 4, Height = (short)(ushort)record[4], Width = (short)(ushort)record[7] };
+                }
                 _enemyFire.Sync(_csacSpawner?.SpawnedUnits ?? Array.Empty<SpawnedCsacUnit>(),
                     _walker.X, _walker.Y, _walker.Z, _playerTeam);
                 _enemyFire.Tick(ticks, playerUnit, fireTarget, _entities);
@@ -2369,6 +2448,7 @@ public sealed partial class LevelScene
 
         // func_800588D4 frame order: gSlewEntityAim (:287) builds the pose before gWeaponSlotInput
         // (:290) uses it as the muzzle. This frame's shot first moves the arm on a later frame.
+        var p1AimPoint = (_walker.X, _walker.Y, _walker.Z);
         if (canPollPlayer)
         {
             if (_playerAim.Target is null) AcquirePlayerLock(automatic: true);
@@ -2378,12 +2458,14 @@ public sealed partial class LevelScene
             int mainFrame = _animateWalker ? _walker.Track.Frame : main.Frame;
             var basis = ScriptRender.Rotation(_walker.Angle, 0, _walker.Lift);
             var anchor = PlayerAssembly.Point(main.Model, mainFrame, 0, basis);
-            _playerAim.Slew(_walker.Angle, (_walker.X + anchor.X, _walker.Y + anchor.Y, _walker.Z + anchor.Z),
+            p1AimPoint = (_walker.X + anchor.X, _walker.Y + anchor.Y, _walker.Z + anchor.Z);
+            _playerAim.Slew(_walker.Angle, p1AimPoint,
                 HudLockedTarget);
         }
         if (!zeroSubstepSoloFrame || canPollPlayer) UpdateWalkerPose();
         // gRunEntityWorldTick.c:103-112 steps the active list before admitting the pending spawns.
         _weapons?.AdvanceRibbonEmitters(frameDelta, Map);
+        AdvancePeriodicEmitters(frameDelta);
         if (canPollPlayer)
         {
             _playerAim.Validate(_walker);
@@ -2401,15 +2483,41 @@ public sealed partial class LevelScene
         // The region-pass pair sweep (:191) offers the spawned units after the player update.
         AdvanceUnitCapture();
 
-        // gUpdatePlayerEntity (800588D4.c:292) calls gUpdateChaseCamera (800569EC.c:228-246)
+        // gUpdatePlayerEntity (800588D4.c:292) calls gUpdateChaseCamera (800569EC.c:228-564)
         // after gWeaponSlotInput (:290): decode the Select edge (0x40000), cycle info->state 0..6,
-        // and gate states 5 and 6 on gTestCameraZoneOverlap (80031B40.c:74-89).
-        ChaseCamera.Step(padWord, ActiveMapZones, _walker.X, _walker.Z, PlayerCollisionRadius,
-            frozen: _walker.Frozen != 0);
-        // gUpdateChaseCamera decays the shake charge by the same elapsed the player update got
-        // (800569EC.c:535-540); gApplyPlayerHealthDamage raised it earlier in this frame (:130).
-        ChaseCamera.DecayShake(ticks);
+        // gate states 5 and 6 on gTestCameraZoneOverlap (80031B40.c:74-89), and update camera
+        // rotation (+0x70/+0x74/+0x78) and eye (+0x7C/+0x80/+0x84).
+        if (canPollPlayer)
+        {
+            ChaseCamera.Step(padWord, ActiveMapZones, _walker.X, _walker.Z, PlayerCollisionRadius,
+                frozen: _walker.Frozen != 0);
+            ChaseCamera.StepTransform(_walker.X, _walker.Y, _walker.Z, p1AimPoint, _walker.Angle, frameDelta, Map);
+            // gUpdateChaseCamera decays the shake charge by the same elapsed the player update got
+            // (800569EC.c:535-540); gApplyPlayerHealthDamage raised it earlier in this frame (:130).
+            ChaseCamera.DecayShake(ticks);
+        }
+        if (secondFlags is { } secondPadWord && _secondPlayer is { } secondPlayer && (_walkerWorld?.Players ?? 1) >= 2
+            && _secondPlayerUnit?.Dead != true)
+        {
+            uint p2Pad = secondPadWord | _secondPadWord;
+            SecondChaseCamera.Step(p2Pad, ActiveMapZones, secondPlayer.X, secondPlayer.Z, PlayerCollisionRadius,
+                frozen: secondPlayer.Frozen != 0);
+            SecondChaseCamera.StepTransform(secondPlayer.X, secondPlayer.Y, secondPlayer.Z,
+                (secondPlayer.X, secondPlayer.Y, secondPlayer.Z), secondPlayer.Angle, frameDelta, Map);
+            SecondChaseCamera.DecayShake(ticks);
+        }
+        // gUpdateViewAnchorsOnScratchpad (func_80026E5C -> func_80066C9C): update per-view ground
+        // anchors after each view's camera transform is final and before deferred spawns read them.
+        UpdateCameraGroundAnchors();
+        // gRunEntityWorldTick.c:106-113: gStreamDeferredSpawns (8003FF7C) and D_8009F314 drain.
+        StepDeferredSpawns();
         return result;
+        }
+        finally
+        {
+            FlushPendingPeriodicEmitters();
+            _inEntityWorldTick = false;
+        }
     }
 
     /// <summary>
@@ -2904,8 +3012,8 @@ public sealed partial class LevelScene
         var rotation = Gte.Load(view with { Tx = 0, Ty = 0, Tz = 0 });
         var gte = new TerrainRender.GteSetup(rotation, Focal, Ofx, Ofy, 1);
 
-        // gUpdateCameraAnchor: window origin = (look-at ground point >> 17) - 2 on both axes.
-        int originZ = (pivotWorld.Z >> 17) - 2, originX = (pivotWorld.X >> 17) - 2;
+        // gUpdateCameraAnchor: window origin = (projected ground anchor >> 17) - 2 on both axes.
+        var (originZ, originX) = CellWindowOrigin(pivotWorld);
         var window = CellWindow.Sample(Map, eye.Item1, eye.Item2, eye.Item3, originZ, originX, 1, rotation);
 
         _drawQueue.Clear();
@@ -3178,15 +3286,39 @@ public sealed partial class LevelScene
         }
         SpawnedUnitPrimitives = spawnedUnits;
 
+        // Cact linked props (kinds 6/8/30/33/36, CactLinkedPropLoader) live in the same
+        // D_8009FA40 list retail draws entity by entity: the parent's obj +0x28 model at its
+        // +0x2C matrix with the tracked frame (gSetModelFrame, 800382B4.c:282-283) and, for the
+        // kinds that spawned the type-11 base at +0x104 (gInitObjectFromDef.c:280-299), that
+        // base's model at its own instance matrix (gInitType11Entity.c:160-180). Counted apart
+        // from SpawnedUnitPrimitives, which stays the Csac units' count.
+        int cactProps = 0;
+        foreach (var entity in _entities?.Units ?? Enumerable.Empty<LiveEntity>())
+        {
+            if (entity is not CactLinkedPropEntity prop || prop.RuntimeId == 0) continue;
+            if (prop.BaseModel is { } baseModel && prop.BasePose is { } basePose
+                && baseModel.Vertices.TryGetValue(1, out var baseVerts) && baseVerts.Count > 0)
+                cactProps += QueueModel(baseModel, baseVerts, 0, PlacedMatrix(basePose.Tx, basePose.Ty, basePose.Tz, view, basePose.W), 0xFF, ref drawOrder);
+            if (prop.Model is { } model)
+            {
+                int frame = Math.Max(0, (int)(prop.Animation?.Frame ?? 0));
+                if (model.Vertices.TryGetValue(frame + 1, out var verts) && verts.Count > 0)
+                    cactProps += QueueModel(model, verts, frame, PlacedMatrix(prop.X, prop.Y, prop.Z, view, prop.Placement.Pose.W), 0xFF, ref drawOrder);
+            }
+        }
+        CactLinkedPropPrimitives = cactProps;
+
         // Painter's order, far first, stable for equal keys (submission order). Viewer convention:
         // retail sorts into an ordering table whose bucket mapping is not ported; both keys are SZ3
         // averages. An unstable sort reorders coplanar terrain packets whenever the mech is added.
         int emitterQuads = QueueWeaponRibbonEmitters(view, ref drawOrder);
+        PeriodicParticleTiles = QueuePeriodicParticles(view, ref drawOrder);
         int enemyMuzzlePrimitives = QueueEnemyMuzzleEffects(view, ref drawOrder);
         _drawQueue.Sort(DrawOrder);
         foreach (var item in _drawQueue)
         {
             if (item.Packet is { } packet) DrawPacket(packet);
+            else if (item.PointTile) DrawPointTile(item);
             else if (item.BeamQuad) FlatFace(item.Face, item.BeamColour);
             else DrawModelFace(item.Face, item.Model!);
         }
@@ -3352,6 +3484,11 @@ public sealed partial class LevelScene
     internal void Tri(uint xy0, uint uv0, uint c0, uint xy1, uint uv1, uint c1, uint xy2, uint uv2, uint c2,
         ushort tpage, ushort clut, bool semi)
     {
+        // Every textured packet carries its texture-page word, and the GPU loads the semi-transparency
+        // mode from bits 5..6 of that word as it draws the packet. A following 0x62 TILE without a
+        // draw-mode word blends with this mode (LevelSceneParticles.DrawPointTile); the update comes
+        // before the degenerate test because the retail packet reaches the GPU either way.
+        _gpuAbr = (tpage >> 5) & 3;
         int x0 = Sx(xy0), y0 = Sy(xy0), x1 = Sx(xy1), y1 = Sy(xy1), x2 = Sx(xy2), y2 = Sy(xy2);
         int area = (x1 - x0) * (y2 - y0) - (y1 - y0) * (x2 - x0);
         if (area == 0) return;
@@ -3536,7 +3673,7 @@ public sealed partial class LevelScene
     private static void FillUnitBasis(SpawnedCsacUnit unit, int[] basis) => unit.FillBasis(basis);
 
     /// <summary>Placement of a model at a world position, relative to the mech origin.</summary>
-    private Gte.Mat PlacedMatrix(int x, int y, int z, Gte.Mat view, int[]? basis = null)
+    internal Gte.Mat PlacedMatrix(int x, int y, int z, Gte.Mat view, int[]? basis = null)
     {
         int lx = (x - MechWorld.X) >> 4;
         int ly = (y - MechWorld.Y) >> 4;
@@ -3786,7 +3923,7 @@ public sealed partial class LevelScene
         int prims = 0;
         foreach (var effect in _weapons.EffectSpawns)
         {
-            if (effect.RibbonEmitter is not null || effect.NearPlayer) continue;
+            if (effect.RibbonEmitter is not null || effect.PeriodicEmitter is not null || effect.NearPlayer) continue;
             var centre = ProjectWorld(effect.X, effect.Y, effect.Z, view);
             if (centre is null) continue;
             int cx = centre.Value.X, cy = centre.Value.Y;

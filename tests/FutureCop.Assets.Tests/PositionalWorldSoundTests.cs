@@ -64,7 +64,7 @@ public sealed class PositionalWorldSoundTests
         Assert.Equal(0x2F, play.Id);
         Assert.Equal((0x111, 0x222), (play.SourceX, play.SourceZ));
         Assert.True(play.Started);
-        var mix = SpatialSound.ComputeAttenuation(0x111, 0x222, 0, 0, 0x7F);
+        var mix = SpatialSound.ComputeAttenuation(0x111, 0x222, 0, 0, 0x40);
         Assert.True(mix.Audible);
         Assert.Equal(mix.Volume, play.Volume);
         Assert.Equal(SpatialSound.ComputePan(mix.Dx, mix.Dz, 0), play.Pan);
@@ -73,11 +73,12 @@ public sealed class PositionalWorldSoundTests
     [ConftFact]
     public void PositionalZeroSourceIsNonPositionalFullVolumeCenterPan()
     {
-        // func_800458E8.c:88-101: (0, 0) means "at the listener" - like func_80046C84(id, 0).
+        // func_800458E8.c:88-101: (0, 0) means "at the listener" - like func_80046C84(id, 0):
+        // mix->volume = D_8009F330, which gInitSoundState (80044F8C.c:48) sets to 0x40.
         var mixer = ConftMixer();
         Assert.True(mixer.PlayPositionalEffect(0x2F, 0, 0, 0x12345, 0x6789, 0x400));
         var play = Assert.Single(mixer.RecentPlays);
-        Assert.Equal(0x7F, play.Volume);
+        Assert.Equal(0x40, play.Volume);
         Assert.Equal(0x40, play.Pan);
         Assert.Equal(1, mixer.ActiveVoiceCount);
     }
@@ -318,12 +319,20 @@ public sealed class PositionalWorldSoundTests
     private static LevelScene SpawnTurretScene(out SpawnedCsacUnit unit, out LinkedTurretPlacement linked)
     {
         var scene = StartScene();
+        // Only the turret under test spawns (todo 183): the fire sound read back below must be
+        // this turret's, not an ambient turret's that acquired the drone first.
         var spawner = scene.CsacSpawner!;
+        spawner.GatePredicate = (slot, _) => slot.Record.Id == 26;
         Assert.True(spawner.ApplyCommandById(26, CsacUnitSpawner.CommandQueueBurst, 1));
         scene.AdvanceSoloFrame(RetailClock.LocomotionTicks, 1, 0, AnalogPad.Digital);
         unit = Assert.Single(spawner.SpawnedUnits.Where(u => u.RecordId == 26));
         linked = Assert.IsType<LinkedTurretPlacement>(unit.LinkedTurret);
-        scene.Walker!.X = unit.X;
+        // The walker stands 0x2000 beside the turret, not on it (todo 183): the player pair runs the
+        // retail part test (gTestEntityPairCollision.c:91-95, gTestPartPairHit 80061CAC.c:126-162)
+        // and the bolt model's box extends 4480 units (extent 280 << 4) behind its position along the
+        // flight, so a walker on the turret's base takes the first bolt on its spawn frame and the
+        // flight these tests follow never exists. 0x2000 keeps the camera anchor on the turret.
+        scene.Walker!.X = unit.X - 0x2000;
         scene.Walker.Y = unit.Y;
         scene.Walker.Z = unit.Z;
         scene.AttachWalker(scene.Walker);

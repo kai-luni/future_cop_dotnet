@@ -113,6 +113,15 @@ public sealed class LevelEnemyFire
     public SpawnTableFactory SpawnFactory { get; set; }
 
     /// <summary>
+    /// Resolves a bolt model id (the attack definition's +0x20 aRSL entry, <see cref="Shot.ModelId"/>)
+    /// to its model for the pair test's 3DBB box, as the spawned projectile's coordinate is bound
+    /// to its model (gSpawnDirectShot.c:91 -> gProjectileInit -> func_80013BD8 -> gInitModelInstance,
+    /// func_80013AF0: radius, height and width of the first 3DBB record). Null or an unresolved id
+    /// leaves the shot with a radius/height/width of zero, the null-model branch.
+    /// </summary>
+    public Func<int, Model?>? ResolveModel { get; set; }
+
+    /// <summary>
     /// gGetViewGroundAnchor(i) for i &lt; gPlayerCount (the (x, z) pairs of D_800A3190) for the
     /// distance gate of gSpawnObjectFromTable.c:299-313. Null uses the player position last handed
     /// to <see cref="Sync"/>.
@@ -495,7 +504,12 @@ public sealed class LevelEnemyFire
                 shot.Y = unchecked(shot.Y + (int)(((long)shot.DirY * shot.Scale) >> 16));
                 shot.Z = unchecked(shot.Z + (int)(((long)shot.DirZ * shot.Scale) >> 16));
             }
-            var shotCoord = new CollisionCoord(shot.X, shot.Y, shot.Z, 0x400, 0x400, 0x400);
+            // The bolt's own pair coordinate: the 3DBB box of its model at the shot's position with
+            // the flight basis of its direction (the player-weapon path's shot coordinate,
+            // LevelScene.DeliverShotContacts), so gTestPartPairHit can test both models' parts.
+            CollisionCoord shotCoord = ResolveModel?.Invoke(shot.ModelId) is { } boltModel
+                ? CollisionCoord.FromModel(shot.X, shot.Y, shot.Z, boltModel, basis: ShotMotion.FlightBasis(new[] { shot.DirX, shot.DirY, shot.DirZ }))
+                : new CollisionCoord(shot.X, shot.Y, shot.Z, 0, 0, 0);
             bool hit = DeliverContacts(shot, shotCoord, player, playerCoord, world, active);
             int leashX = shot.X - shot.HomeX, leashY = shot.Y - shot.HomeY, leashZ = shot.Z - shot.HomeZ;
             int dist = Octagonal(leashX, leashY, leashZ);
@@ -511,8 +525,15 @@ public sealed class LevelEnemyFire
         // (gFireEntityWeapon.c:193-199; gSpawnDirectShot.c:85-87): they neither enter the player
         // contact bucket (:76) nor trigger the message-11 veto (gHandlePlayerHitMessage.c:83-85).
         ProjectileContact? contact = null;
+        // The player pair takes the same two-sided test as every entity pair (todo 183): the coarse
+        // gate runs on the projectile's model box (the shot coordinate above) against the walker's
+        // instance box, then gTestPartPairHit tests both models' parts - the walker's model carries
+        // bit 27 (model 15 flags 0x8A010173, one part of 371 frame records) and so do the bolt
+        // models, so the pair takes the case-3 path (80061CAC.c:126-162) with the walker's frame
+        // record at its instance frame (obj+0x70) through its obj+0x2C basis.
         bool playerHit = !player.Dead && PassesShotGate(shot, player) &&
-            EntityPairCollision.ReachesPartTest(playerCoord, shotCoord);
+            EntityPairCollision.ReachesPartTest(playerCoord, shotCoord) &&
+            EntityPairCollision.PartHitMask(playerCoord, shotCoord) != 0;   // gTestEntityPairCollision.c:91-95
         if (playerHit)
         {
             contact = CreateContact(shot);
@@ -520,14 +541,25 @@ public sealed class LevelEnemyFire
         }
 
         bool spawned = false;
-        foreach (var entity in active)
+        // The type-0x25 Sky Captain drone is a normal member of D_800A8F90, so the region pass
+        // offers it to every projectile pair (func_800623FC -> func_800620D8:99-100) and its
+        // message 11 reaches gEntityBaseHandler like any other entity's (todo 182). The port keeps
+        // the drone's target block outside the active list in ExtraRadialRecipients, the same
+        // members the radial walk adds (RadialContactDamage.ApplyWorld); they carry no runtime id.
+        foreach (var entity in active.Concat(world.ExtraRadialRecipients))
         {
             // The collision grid skips inactive entries and flag 4 (80062C3C.c / 80062874.c).
             // obj+0x5C is the pair coordinate: a moving target answers with its transformed frame
             // centre (gUpdateHoverEnemy.c:381-384, LiveEntity.PairCoord).
-            if (ReferenceEquals(entity, player) || entity.RuntimeId <= 0 || (entity.Flags & 4) != 0 ||
-                entity.PairCoord is not { } coord || !PassesShotGate(shot, entity) ||
-                !EntityPairCollision.ReachesPartTest(coord, shotCoord)) continue;
+            bool listed = entity.RuntimeId > 0 || world.ExtraRadialRecipients.Contains(entity);
+            if (ReferenceEquals(entity, player) || !listed || (entity.Flags & 4) != 0 ||
+                entity.PairCoord is not { } coord || !PassesShotGate(shot, entity)) continue;
+            // gTestEntityPairCollision.c:91-95: the coarse distance and height slab, then the
+            // two-sided gTestPartPairHit with both models' 3DBB boxes; only a non-zero mask
+            // exchanges message 11 (case F of the todo 182 probe: a bolt that passes the coarse
+            // gate between the drone's parts leaves health untouched).
+            if (!EntityPairCollision.ReachesPartTest(coord, shotCoord) ||
+                EntityPairCollision.PartHitMask(coord, shotCoord) == 0) continue;
 
             contact ??= CreateContact(shot);
             // gTestEntityPairCollision's candidate gate and message exchange (800623FC.c,

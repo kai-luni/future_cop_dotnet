@@ -153,20 +153,112 @@ public sealed class TurretTargetingTests
         var walker = scene.Walker!;
         var player = scene.PlayerUnit!;
         short start = player.Health;
-        int x = walker.X - 0x400, y = walker.Y, z = walker.Z;
+        // The tank's slot fires late in this fixture: the map ray from the tank's obj+0x5C to the
+        // parked enemy's obj+0x5C (gFindTargetEntity.c:157) is blocked for an enemy 0x8000 along +X,
+        // so the slot only fires once the free-roaming Sky Captain drifts into view (target 287,
+        // frame 2662, measured with the base production code). Since the pair test's part gate (todo 183) the
+        // drone's own bolt is no longer consumed by the coarse gate alone on its way to the walker
+        // and reaches the walker first (frame 2022, 25 damage), which ends the loop before the tank
+        // fires. The parked enemy therefore stands 0x8000 along +Z, where the world's own probe
+        // shows the ray clear at ground level (measured over eight directions and three ranges):
+        // the tank holds that enemy from the start and fires at frame 121.
+        int x = walker.X, y = walker.Y, z = walker.Z;
         for (int frame = 0; frame < 3000 && player.Health == start; frame++)
         {
             Pin(shooter, x, y, z);
-            shooter.DirX = 0x10000;
-            shooter.DirZ = 0;
-            Pin(enemy, x + 0x8000, y, z);
-            (walker.X, walker.Y, walker.Z) = (x + 0x400, y, z);
+            shooter.DirX = 0;
+            shooter.DirZ = 0x10000;
+            Pin(enemy, x, y, z + 0x8000);
+            (walker.X, walker.Y, walker.Z) = (x, y, z + 0x400);
             Frame(scene);
         }
 
+        // The slot's cached target is the parked enemy (the view follows the unit's ticked
+        // position, a few hundred units off the pin), not the drone or another candidate.
+        var target = Assert.IsType<EnemyEntity>(slot.Target18);
+        Assert.InRange(Math.Abs(target.PositionX - x) + Math.Abs(target.PositionZ - (z + 0x8000)), 0, 0x400);
         Assert.True(slot.AmmoGate20 < ammo, "the friendly tank never fired at the parked enemy");
         Assert.Equal(start - 50, player.Health);
         Assert.Equal(1, scene.EnemyFire!.HitsDelivered);
+    }
+
+    /// <summary>
+    /// Runs the tank fixture of <see cref="OwnArmyTankDirectShotUsesTheSamePlayerContactRule"/> with
+    /// the walker at (<paramref name="walkerDx"/>, +Z <paramref name="walkerDz"/>) from the tank and
+    /// returns the frame the player's health first changed (-1 when it never did), the number of
+    /// bolts whose position passed the coarse gate (gTestEntityPairCollision.c:45-94) against the
+    /// walker's instance coordinate, and the shot count at the end.
+    /// </summary>
+    private static (int HitFrame, int CoarsePasses, int PartHits) RunTankFixture(int walkerDx, int walkerDz)
+    {
+        const int enemyId = 0x1900;
+        var scene = CreateScene(TankBaseRecord, enemyId);
+        var shooter = SpawnTank(scene, LoadTankRecord());
+        var enemy = SpawnEnemyTank(scene, enemyId);
+        var slot = Assert.IsType<AttackSlot>(shooter.AttackSlot);
+        short ammo = slot.AmmoGate20;
+        var walker = scene.Walker!;
+        var player = scene.PlayerUnit!;
+        short start = player.Health;
+        var walkerModel = scene.Parts[0].Model;
+        int x = walker.X, y = walker.Y, z = walker.Z;
+        int coarsePasses = 0, partHits = 0, hitFrame = -1;
+        for (int frame = 0; frame < 400 && hitFrame < 0 && enemy.Health >= 0; frame++)
+        {
+            Pin(shooter, x, y, z);
+            shooter.DirX = 0;
+            shooter.DirZ = 0x10000;
+            Pin(enemy, x, y, z + 0x8000);
+            (walker.X, walker.Y, walker.Z) = (x + walkerDx, y, z + walkerDz);
+            Frame(scene);
+            if (player.Health != start) hitFrame = frame;
+            // The pair the scene hands LevelEnemyFire (CollisionCoord.FromModel: obj+0x5C through
+            // obj+0x2C, frame-0 radius/height/width, the frame record of obj+0x70) against the
+            // bolt's model box (LevelEnemyFire.AdvanceShots).
+            var walkerCoord = CollisionCoord.FromModel(walker.X, walker.Y, walker.Z, walkerModel,
+                walker.InstanceFrame, walker.Basis);
+            foreach (var bolt in scene.EnemyFire!.ShotViews)
+            {
+                var boltModel = new MisFile(LevelSceneRetirementTests.FindMission()!).Models.First(m => m.Id == bolt.ModelId);
+                var boltCoord = CollisionCoord.FromModel(bolt.X, bolt.Y, bolt.Z, boltModel, 0,
+                    ShotMotion.FlightBasis(new[] { bolt.DirX, bolt.DirY, bolt.DirZ }));
+                if (!EntityPairCollision.ReachesPartTest(walkerCoord, boltCoord)) continue;
+                coarsePasses++;
+                if (EntityPairCollision.PartHitMask(walkerCoord, boltCoord) != 0) partHits++;
+            }
+        }
+        Assert.True(slot.AmmoGate20 < ammo, "the friendly tank never fired at the parked enemy");
+        return (hitFrame, coarsePasses, partHits);
+    }
+
+    [ConftFact]
+    public void OwnTankShotThatPassesTheCoarseGateBesideTheWalkerPartsLeavesThePlayerUntouched()
+    {
+        // The walker stands 0xBB8 beside the tank's firing line and 0x2000 ahead of it. The bolt's
+        // ground distance to obj+0x5C is under the width slab (211 + 262) << 4 and its 3D distance
+        // under the summed radii, so gTestEntityPairCollision.c:91-94 reaches gTestPartPairHit; the
+        // bolt's model-12 box has no x/y extent (3DBB record {0, 0, 3, 0, 0, 262, 262, 262}) and
+        // the walker's frame record spans +-132 in x ({0, 189, 16, 132, 189, 164, 283, 211}), so
+        // the case-3 test (80061CAC.c:126-146) finds no overlapping pair and message 11 is not
+        // exchanged (:98-100). A coarse-gate-only player branch (the previous port) damages here.
+        var (hitFrame, coarsePasses, partHits) = RunTankFixture(walkerDx: 0xBB8, walkerDz: 0x2000);
+        Assert.True(coarsePasses > 0, "no bolt reached the coarse gate against the walker's instance box");
+        Assert.Equal(0, partHits);
+        Assert.Equal(-1, hitFrame);
+    }
+
+    [ConftFact]
+    public void OwnTankShotInsideAWalkerPartDamagesThePlayerOnTheRetailsFirstAcceptedFrame()
+    {
+        // The same fixture with the walker on the firing line, 0x2000 ahead of the tank (the
+        // tank+0x2000 case of the todo 183 retail-binary probe, obj/todo183-player): the SLUS pair
+        // chain (func_800623FC -> func_800620D8 -> func_80061CAC under qemu-mipsel) rejects the
+        // bolt's frame-120 position and accepts its frame-121 position with part mask 0x80008000,
+        // so the port's first contact is frame 121. The previous 0x400 shot box reached its coarse
+        // gate only at frame 122. (The consuming bolt is retired on its contact frame, so the
+        // in-flight survey of the fixture sees no bolt here; the hit frame is the assertion.)
+        var (hitFrame, _, _) = RunTankFixture(walkerDx: 0, walkerDz: 0x2000);
+        Assert.Equal(121, hitFrame);
     }
 
     [ConftFact]

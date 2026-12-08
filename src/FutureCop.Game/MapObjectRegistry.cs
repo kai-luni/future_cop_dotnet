@@ -27,7 +27,7 @@ public readonly record struct SlotSpawnDescriptor(
 /// One deferred spawn request parked by func_800402DC via func_8003FD74 when a map cell's flag
 /// word satisfies <c>(flags &amp; 5) == 4</c> and the owner's +0x08 word is non-zero.
 /// </summary>
-public readonly record struct DeferredSpawnRequest(byte Column, int Row, MapOccupancySubject Owner, int Arg3);
+public readonly record struct DeferredSpawnRequest(byte Column, int Row, MapOccupancySubject? Owner, int Arg3);
 
 /// <summary>
 /// Metadata of one installed <c>D_800A7040</c> (<c>gSpawnRecordMap</c>) spawn record
@@ -40,14 +40,29 @@ public sealed class SpawnRecordCell
     /// <summary>Record type byte (+0x04): 0x57..0x5A, 0x5C..0x5E (8003C590.c:9,110-125).</summary>
     public byte Type { get; init; }
 
+    /// <summary>Definition world X (+0x08, <c>gStreamDeferredSpawns.c:59</c>).</summary>
+    public int X { get; init; }
+
+    /// <summary>Definition world Y (+0x0C, <c>gStreamDeferredSpawns.c:60</c>).</summary>
+    public int Y { get; init; }
+
+    /// <summary>Definition world Z (+0x10, <c>gStreamDeferredSpawns.c:61</c>).</summary>
+    public int Z { get; init; }
+
     /// <summary>Column id (+0x14, 8003C404.c:57, 8003C500.c:55).</summary>
     public byte Id { get; init; }
 
     /// <summary>Next column link in the same bank (+0x15, 8003C590.c:12,139-151).</summary>
     public byte Next { get; init; }
 
+    /// <summary>Creation sound id (+0x16 -> <c>soundId11</c>, <c>gInitSpawnMotionState.c:94</c>).</summary>
+    public byte SoundId { get; init; }
+
     /// <summary>Word at +0x20 checked by func_8003C590 (8003C590.c:14,131).</summary>
     public int Unk20 { get; init; }
+
+    /// <summary>Word at +0x24 suppressing child chains when non-zero (<c>gSpawnObjectFromTable.c:490</c>).</summary>
+    public int Unk24 { get; init; }
 
     /// <summary>Normalized s16 at +0x28 (8003C404.c:61-67, 8003C590.c:16,106).</summary>
     public short Unk28 { get; set; }
@@ -85,6 +100,24 @@ public sealed class MapOccupancySubject
 
     /// <summary>Owner word at +0x08; non-zero selects the deferred request path in func_800402DC:88.</summary>
     public int DeferSpawnWord { get; set; }
+
+    /// <summary>Owner world X (+0x50) used by <c>gStreamDeferredSpawns</c> (<c>gStreamDeferredSpawns.c:166</c>).</summary>
+    public int X { get; set; }
+
+    /// <summary>Owner world Y (+0x54) used by <c>gStreamDeferredSpawns</c> (<c>gStreamDeferredSpawns.c:167</c>).</summary>
+    public int Y { get; set; }
+
+    /// <summary>Owner world Z (+0x58) used by <c>gStreamDeferredSpawns</c> (<c>gStreamDeferredSpawns.c:168</c>).</summary>
+    public int Z { get; set; }
+
+    /// <summary>Backing live entity when created from <see cref="LiveEntity"/>, supplying live id and position.</summary>
+    internal LiveEntity? LiveEntity { get; init; }
+
+    internal int CurrentDeferSpawnWord => LiveEntity?.RuntimeId ?? DeferSpawnWord;
+
+    internal (int X, int Y, int Z) CurrentPosition => LiveEntity is { } entity
+        ? MapObjectRegistry.LiveEntityPosition(entity)
+        : (X, Y, Z);
 
     /// <summary>Linked entity at +0xC0, followed by func_8003BF50 for kind 7.</summary>
     public MapOccupancySubject? LinkC0 { get; set; }
@@ -837,16 +870,25 @@ public sealed class MapObjectRegistry
     private readonly SpawnRecordCell?[,] _spawnRecordCells = new SpawnRecordCell?[SpawnGridRows, SlotTableSize];
     private readonly ushort[,] _cellFlags = new ushort[SpawnGridRows, SlotTableSize];
     private readonly int[] _listHeads = new int[ListHeadCount];
+    private readonly DeferredSpawnObjectNode?[] _bucketHeads = new DeferredSpawnObjectNode?[ListHeadCount];
     private readonly Stack<MapOccupancySubject> _deferredQueue = new();
     private readonly List<DeferredSpawnRequest> _deferredSpawnRequests = new();
+    private readonly List<DeferredSpawnNode> _deferredSpawnNodes = new();
+    private DeferredSpawnObjectNode? _pendingSpawnHead;
 
     private int _deferredPoolRemaining;
 
     /// <summary>D_8009F310 (<c>gSpawnTableRow</c>): active bank (0 or 1) selected by Csfx 0x56 (8003F79C.c:60, 8003BFD0.c:79).</summary>
     public int SpawnTableRow { get; set; }
 
-    /// <summary>D_800A1070[0..6] list-head words cleared by <see cref="InitMissionSpawnState"/> (8003F79C.c:66-68).</summary>
+    /// <summary>D_800A1070[0..6] node counts per bucket, cleared by <see cref="InitMissionSpawnState"/> (8003F79C.c:66-68).</summary>
     public IReadOnlyList<int> ListHeads => _listHeads;
+
+    /// <summary>D_800A1070[0..6] active spawn-object bucket list heads (<c>gListHeads</c>).</summary>
+    public IReadOnlyList<DeferredSpawnObjectNode?> SpawnListHeads => _bucketHeads;
+
+    /// <summary>True when <c>D_8009F314</c> (<c>gPendingSpawnList</c>) holds objects waiting to enter <c>D_800A1070</c>.</summary>
+    public bool HasPendingSpawns => _pendingSpawnHead is not null;
 
     /// <summary>Number of deferred registrations replayed by the most recent <see cref="FinishLevelLoad"/> call.</summary>
     public int LastLoadReplayedCount { get; private set; }
@@ -868,6 +910,15 @@ public sealed class MapObjectRegistry
 
     /// <summary>Requests parked by func_800402DC via func_8003FD74 when (cellFlags &amp; 5) == 4.</summary>
     public IReadOnlyList<DeferredSpawnRequest> DeferredSpawnRequests => _deferredSpawnRequests;
+
+    /// <summary>Live <c>D_8009F30C</c> request wrappers in newest-first order.</summary>
+    public IReadOnlyList<DeferredSpawnNode> DeferredSpawnNodes => _deferredSpawnNodes;
+
+    /// <summary>Optional hook invoked when <c>gSpawnDeferredNode</c> constructs a <see cref="DeferredSpawnObjectNode"/>.</summary>
+    public Action<DeferredSpawnObjectNode>? OnDeferredObjectCreated { get; set; }
+
+    /// <summary>Optional hook invoked when <c>gRetireDeferredNodes</c> unlinks and notifies a node.</summary>
+    public Action<DeferredSpawnObjectNode>? OnDeferredObjectRetired { get; set; }
 
     /// <summary>D_8009F800 live-object registry (0x80 slots + count word + message-6 broadcast).</summary>
     public LiveObjectRegistry LiveObjects { get; } = new();
@@ -1294,9 +1345,13 @@ public sealed class MapObjectRegistry
         Array.Clear(_spawnRecordCells);
         Array.Clear(_cellFlags);
         Array.Clear(_listHeads);
+        Array.Clear(_bucketHeads);
+        _pendingSpawnHead = null;
         SpawnTableRow = 0;
         LastLoadReplayedCount = 0;
         _deferredQueue.Clear();
+        foreach (var node in _deferredSpawnNodes) node.IsLinked = false;
+        _deferredSpawnNodes.Clear();
         _deferredSpawnRequests.Clear();
         _groundElevators.Clear();
         _groundObjects.Clear();
@@ -1355,9 +1410,14 @@ public sealed class MapObjectRegistry
     {
         if (data.Length < 0x2C || (uint)SpawnTableRow >= SpawnGridRows) return null;
         byte type = data[0x04];
+        int x = BinaryPrimitives.ReadInt32LittleEndian(data[0x08..]);
+        int y = BinaryPrimitives.ReadInt32LittleEndian(data[0x0C..]);
+        int z = BinaryPrimitives.ReadInt32LittleEndian(data[0x10..]);
         byte id = data[0x14];
         byte next = data[0x15];
+        byte soundId = data[0x16];
         int unk20 = BinaryPrimitives.ReadInt32LittleEndian(data[0x20..]);
+        int unk24 = BinaryPrimitives.ReadInt32LittleEndian(data[0x24..]);
         short unk28 = BinaryPrimitives.ReadInt16LittleEndian(data[0x28..]);
         short unk2A = BinaryPrimitives.ReadInt16LittleEndian(data[0x2A..]);
         ushort recordFlags = data.Length >= 0x34 ? BinaryPrimitives.ReadUInt16LittleEndian(data[0x32..]) : (ushort)0;
@@ -1385,9 +1445,14 @@ public sealed class MapObjectRegistry
         var cell = new SpawnRecordCell
         {
             Type = type,
+            X = x,
+            Y = y,
+            Z = z,
             Id = id,
             Next = next,
+            SoundId = soundId,
             Unk20 = unk20,
+            Unk24 = unk24,
             Unk28 = unk28,
             Unk2A = unk2A,
             Unk48 = unk48,
@@ -1667,14 +1732,32 @@ public sealed class MapObjectRegistry
     /// func_8003BF50 have no live-entity counterpart, so the spawn bank stays 0 unless the type
     /// is 1 or 0x12.
     /// </summary>
-    private static MapOccupancySubject SubjectOf(LiveEntity entity) => new()
+    internal static (int X, int Y, int Z) LiveEntityPosition(LiveEntity entity) => entity switch
     {
-        Id = entity.RecordId,
-        EntityType = unchecked((byte)entity.DispatchType),
-        TableIndex = entity.SlotIndex,
-        Flags = entity.Flags,
-        DeferSpawnWord = entity.RuntimeId,
+        PlayerUnit p => (p.WorldX, p.WorldY, p.WorldZ),
+        SpawnedCsacUnit u => (u.X, u.Y, u.Z),
+        CactLinkedPropEntity c => (c.X, c.Y, c.Z),
+        CaptureObjective o => (o.X, o.Y, o.Z),
+        ObjectiveChildPart { Parent: { } p } => (p.X, p.Y, p.Z),
+        _ => (entity.GroundPosition.X, entity.Coord?.Y ?? 0, entity.GroundPosition.Z),
     };
+
+    private static MapOccupancySubject SubjectOf(LiveEntity entity)
+    {
+        var (x, y, z) = LiveEntityPosition(entity);
+        return new MapOccupancySubject
+        {
+            Id = entity.RecordId,
+            EntityType = unchecked((byte)entity.DispatchType),
+            TableIndex = entity.SlotIndex,
+            Flags = entity.Flags,
+            DeferSpawnWord = entity.RuntimeId,
+            X = x,
+            Y = y,
+            Z = z,
+            LiveEntity = entity,
+        };
+    }
 
     /// <summary>
     /// <see cref="SpawnEntitySlotTypes(byte, MapOccupancySubject, int, int, int)"/> for the retire
@@ -1827,14 +1910,247 @@ public sealed class MapObjectRegistry
         {
             if (owner is null) return 0;
             if (owner.DeferSpawnWord != 0)
-                // gQueueDeferredSpawnRequest (func_8003FD74) prepends to the list.
-                _deferredSpawnRequests.Insert(0, new DeferredSpawnRequest(column, row, owner, 0));
+                QueueDeferredSpawnRequest(column, row, owner);
             return 0;
         }
 
         return SpawnFactory is not null
             ? SpawnFactory(owner, column, row, arg2, arg4, BatchSpawnActive)
             : 1;
+    }
+
+    /// <summary>
+    /// Port of <c>gQueueDeferredSpawnRequest</c> (<c>func_8003FD74</c>, <c>gQueueDeferredSpawnRequest.c:50-71</c>):
+    /// allocates a request node, caches <c>owner.DeferSpawnWord</c> when <paramref name="owner"/> is non-null,
+    /// and prepends it to <c>D_8009F30C</c> (<see cref="DeferredSpawnNodes"/> / <see cref="DeferredSpawnRequests"/>).
+    /// </summary>
+    public DeferredSpawnNode QueueDeferredSpawnRequest(
+        byte column,
+        int row,
+        MapOccupancySubject? owner,
+        DeferredSpawnPlacement? placement = null)
+    {
+        ValidateRow(row);
+        int cachedId = owner?.CurrentDeferSpawnWord ?? 0;
+        var node = new DeferredSpawnNode(column, row, owner, cachedId, placement)
+        {
+            IsLinked = true,
+        };
+        _deferredSpawnNodes.Insert(0, node);
+        _deferredSpawnRequests.Insert(0, new DeferredSpawnRequest(column, row, owner, placement?.Arg3 ?? 0));
+        return node;
+    }
+
+    /// <summary>
+    /// Snapshot of the active objects currently linked in <c>D_800A1070[<paramref name="bucket"/>]</c>
+    /// in head-to-tail traversal order.
+    /// </summary>
+    public IReadOnlyList<DeferredSpawnObjectNode> GetSpawnBucketNodes(int bucket)
+    {
+        if ((uint)bucket >= ListHeadCount)
+            throw new ArgumentOutOfRangeException(nameof(bucket), $"Bucket must be 0..{ListHeadCount - 1}, got {bucket}.");
+        var list = new List<DeferredSpawnObjectNode>();
+        for (var node = _bucketHeads[bucket]; node is not null; node = node.Next)
+            list.Add(node);
+        return list;
+    }
+
+    /// <summary>
+    /// Port of <c>gStreamDeferredSpawns</c> (<c>func_8003FF7C</c>, <c>gStreamDeferredSpawns.c:132-216</c>):
+    /// walks <c>D_8009F30C</c> against the view ground anchors <c>(x, 0, z)</c>, unlinks/frees stale
+    /// wrappers whose owner id changed, retires live nodes that left range via <see cref="RetireDeferredNodes"/>,
+    /// and instantiates dormant nodes that entered range via <see cref="SpawnDeferredNode"/>.
+    /// </summary>
+    public void StreamDeferredSpawns(
+        IReadOnlyList<(int X, int Z)> viewAnchors,
+        Action<DeferredSpawnObjectNode>? onCreated = null,
+        Action<DeferredSpawnObjectNode>? onRetired = null)
+    {
+        ArgumentNullException.ThrowIfNull(viewAnchors);
+
+        int i = 0;
+        while (i < _deferredSpawnNodes.Count)
+        {
+            var node = _deferredSpawnNodes[i];
+            if ((uint)node.Row >= SpawnGridRows || _spawnRecordMap[node.Row, node.Column] == 0)
+            {
+                i++;
+                continue;
+            }
+
+            (int X, int Y, int Z) pos;
+            if (node.Owner is { } owner)
+            {
+                if (owner.CurrentDeferSpawnWord != node.CachedOwnerId)
+                {
+                    UnlinkDeferredNodeAt(i);
+                    continue;
+                }
+                pos = owner.CurrentPosition;
+            }
+            else if (node.Placement is { } placement && (placement.Flags & 4) != 0)
+            {
+                pos = (placement.X, placement.Y, placement.Z);
+            }
+            else
+            {
+                var cell = _spawnRecordCells[node.Row, node.Column];
+                pos = cell is not null ? (cell.X, cell.Y, cell.Z) : (0, 0, 0);
+            }
+
+            bool inRange = DeferredSpawnStreaming.IsInRange(pos, viewAnchors);
+            if ((node.Flags & DeferredSpawnNode.LiveFlag) != 0)
+            {
+                if (!inRange)
+                    RetireDeferredNodes(node, onRetired);
+            }
+            else
+            {
+                if (inRange)
+                    SpawnDeferredNode(node, pos, viewAnchors, onCreated);
+            }
+
+            i++;
+        }
+    }
+
+    /// <summary>
+    /// Port of <c>gRunEntityWorldTick</c> (<c>func_8003F570</c>, <c>gRunEntityWorldTick.c:106-113</c>):
+    /// runs <see cref="StreamDeferredSpawns"/> when <c>D_8009F30C</c> is non-empty, then drains
+    /// <c>D_8009F314</c> into <c>D_800A1070[0..6]</c> via <c>gPrependSpawnNodeByKind</c>.
+    /// </summary>
+    public void StepDeferredSpawns(
+        IReadOnlyList<(int X, int Z)> viewAnchors,
+        Action<DeferredSpawnObjectNode>? onCreated = null,
+        Action<DeferredSpawnObjectNode>? onRetired = null)
+    {
+        ArgumentNullException.ThrowIfNull(viewAnchors);
+        if (_deferredSpawnNodes.Count > 0)
+            StreamDeferredSpawns(viewAnchors, onCreated, onRetired);
+        DrainPendingSpawns();
+    }
+
+    /// <summary>
+    /// Port of <c>gRunEntityWorldTick.c:109-113</c>: drains <c>D_8009F314</c> (<c>gPendingSpawnList</c>)
+    /// into <c>D_800A1070[0..6]</c> via <see cref="DeferredSpawnStreaming.PrependSpawnNodeByKind"/>.
+    /// </summary>
+    public void DrainPendingSpawns()
+    {
+        while (_pendingSpawnHead is not null)
+        {
+            var next = _pendingSpawnHead.Next;
+            _pendingSpawnHead.Next = null;
+            DeferredSpawnStreaming.PrependSpawnNodeByKind(_pendingSpawnHead, _bucketHeads);
+            _pendingSpawnHead = next;
+        }
+        SyncListHeadCounts();
+    }
+
+    /// <summary>
+    /// Port of <c>gRetireDeferredNodes</c> (<c>func_8003FE90</c>, <c>gRetireDeferredNodes.c:35-69</c>):
+    /// unlinks every object in <c>D_800A1070[0..6]</c> owned by <paramref name="target"/>, sends callback
+    /// message 10, and clears bit 0 of <paramref name="target"/>'s flags.
+    /// </summary>
+    public void RetireDeferredNodes(DeferredSpawnNode target, Action<DeferredSpawnObjectNode>? onRetired = null)
+    {
+        ArgumentNullException.ThrowIfNull(target);
+        DeferredSpawnStreaming.RetireDeferredNodes(target, _bucketHeads, node =>
+        {
+            OnDeferredObjectRetired?.Invoke(node);
+            onRetired?.Invoke(node);
+        });
+        SyncListHeadCounts();
+    }
+
+    /// <summary>
+    /// Port of <c>gSpawnDeferredNode</c> (<c>func_8003FE0C</c>, <c>gSpawnDeferredNode.c:55-68</c>):
+    /// creates the <c>0x4C</c>-byte model anchor with <c>owner = node</c>, invokes
+    /// <c>gSpawnObjectFromTable</c>, and sets bit 0 of <paramref name="node"/>'s flags on success.
+    /// </summary>
+    internal bool SpawnDeferredNode(
+        DeferredSpawnNode node,
+        (int X, int Y, int Z) position,
+        IReadOnlyList<(int X, int Z)> viewAnchors,
+        Action<DeferredSpawnObjectNode>? onCreated = null)
+    {
+        if ((uint)node.Row >= SpawnGridRows) return false;
+        var cell = _spawnRecordCells[node.Row, node.Column];
+        byte overrideFlag = cell is not null ? (byte)4 : (byte)0;
+        var anchor = new DeferredSpawnModelAnchor(node, node.Column, node.Row, overrideFlag);
+        if (!SpawnDeferredObjectFromTable(anchor, link: null, node.Column, node.Row, position, viewAnchors, depth: 0, onCreated))
+            return false;
+
+        node.Flags |= DeferredSpawnNode.LiveFlag;
+        return true;
+    }
+
+    private bool SpawnDeferredObjectFromTable(
+        DeferredSpawnModelAnchor anchor,
+        DeferredSpawnObjectNode? link,
+        byte column,
+        int row,
+        (int X, int Y, int Z) position,
+        IReadOnlyList<(int X, int Z)> viewAnchors,
+        int depth,
+        Action<DeferredSpawnObjectNode>? onCreated)
+    {
+        if (_spawnRecordMap[row, column] == 0) return false;
+        var cell = _spawnRecordCells[row, column];
+        if (cell is null) return false;
+
+        if ((_cellFlags[row, column] & 5) == 0 && !DeferredSpawnStreaming.IsInRange(position, viewAnchors))
+            return false;
+
+        if (!DeferredSpawnStreaming.IsSupportedKind(cell.Type))
+            return false;
+
+        byte flags10 = (byte)(_cellFlags[row, column] & 0xFF);
+        if (row == 1) flags10 |= 2;
+
+        var spawned = new DeferredSpawnObjectNode
+        {
+            Column = column,
+            Row = row,
+            Kind = cell.Type,
+            SoundId = cell.SoundId,
+            Flags10 = flags10,
+            Owner = anchor,
+            Depth = depth,
+            Position = position,
+            Next = _pendingSpawnHead,
+        };
+        _pendingSpawnHead = spawned;
+        OnDeferredObjectCreated?.Invoke(spawned);
+        onCreated?.Invoke(spawned);
+
+        if (link is not null && link.Column == column && (_spawnRecordCells[row, link.Column]?.Next ?? 0) == 0)
+            return true;
+        if (cell.Unk24 != 0) return true;
+        if (cell.Next == 0) return true;
+        if ((cell.RecordFlags & 0x800) != 0) return true;
+        if (depth >= SlotTableSize) return true;
+
+        SpawnDeferredObjectFromTable(anchor, spawned, cell.Next, row, position, viewAnchors, depth + 1, onCreated);
+        return true;
+    }
+
+    private void UnlinkDeferredNodeAt(int index)
+    {
+        var node = _deferredSpawnNodes[index];
+        node.IsLinked = false;
+        _deferredSpawnNodes.RemoveAt(index);
+        _deferredSpawnRequests.RemoveAt(index);
+    }
+
+    private void SyncListHeadCounts()
+    {
+        for (int i = 0; i < ListHeadCount; i++)
+        {
+            int count = 0;
+            for (var node = _bucketHeads[i]; node is not null; node = node.Next)
+                count++;
+            _listHeads[i] = count;
+        }
     }
 
     /// <summary>
