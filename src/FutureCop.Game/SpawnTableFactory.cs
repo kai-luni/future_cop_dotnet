@@ -61,8 +61,9 @@ public readonly record struct SpawnedTableObject(byte Type, int Row, SpawnTableR
 /// of a view anchor (<c>gStreamDeferredSpawns.c:179-207</c>); gSpawnObjectFromTable then skips its
 /// own distance gate because the cell carries bit 2. The port runs that first stream pass at the
 /// request (<see cref="SpawnAtOwnerOutcome.Streamed"/>); the later despawn and respawn of a live
-/// node whose owner leaves and re-enters range are not modelled. Without an owner the request is
-/// dropped (<c>:85-87</c>).
+/// node whose owner leaves and re-enters range are handled by the registry's
+/// <see cref="DeferredSpawnStreaming"/> pass rather than this sound-only table). Without an owner
+/// the request is dropped (<c>:85-87</c>).
 /// </para>
 /// </remarks>
 public sealed class SpawnTableFactory
@@ -167,17 +168,25 @@ public sealed class SpawnTableFactory
         return InRange(position, viewAnchors);
     }
 
+    /// <summary>True when ground anchor <c>(ax, 0, az)</c> lies within gVectorLength3D <see cref="PlayerRange"/> of <paramref name="position"/>.</summary>
+    public static bool IsWithinGroundRange((int X, int Y, int Z) position, (int X, int Z) anchor) =>
+        Mech.MechMath.VectorLength3D(unchecked(position.X - anchor.X), position.Y, unchecked(position.Z - anchor.Z)) <= PlayerRange;
+
     /// <summary>Some anchor <c>(x, 0, z)</c> within gVectorLength3D <see cref="PlayerRange"/> of the position.</summary>
-    private static bool InRange((int X, int Y, int Z) position, IReadOnlyList<(int X, int Z)> viewAnchors)
+    public static bool IsInPlayerRange((int X, int Y, int Z) position, IReadOnlyList<(int X, int Z)> viewAnchors)
     {
+        ArgumentNullException.ThrowIfNull(viewAnchors);
         bool found = false;
-        foreach (var (ax, az) in viewAnchors)
+        foreach (var anchor in viewAnchors)
         {
-            if (Mech.MechMath.VectorLength3D(unchecked(position.X - ax), position.Y, unchecked(position.Z - az)) <= PlayerRange)
+            if (IsWithinGroundRange(position, anchor))
                 found = true;
         }
         return found;
     }
+
+    private static bool InRange((int X, int Y, int Z) position, IReadOnlyList<(int X, int Z)> viewAnchors) =>
+        IsInPlayerRange(position, viewAnchors);
 
     private bool SpawnObjectFromTable(byte type, int row, (int X, int Y, int Z) position,
         IReadOnlyList<(int X, int Z)> viewAnchors, SpawnedTableObject? link, int depth,

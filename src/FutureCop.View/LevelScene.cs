@@ -2410,6 +2410,8 @@ public sealed partial class LevelScene
         // gUpdateChaseCamera decays the shake charge by the same elapsed the player update got
         // (800569EC.c:535-540); gApplyPlayerHealthDamage raised it earlier in this frame (:130).
         ChaseCamera.DecayShake(ticks);
+        // gRunEntityWorldTick.c:106-113: gStreamDeferredSpawns (8003FF7C) and D_8009F314 drain.
+        StepDeferredSpawns();
         return result;
     }
 
