@@ -1178,7 +1178,7 @@ public class LinkedTurretTrackingTests
     /// shared with the port; the aim, rate limit, matrix rebuild and GTE transform below are
     /// transcribed straight from the C source.
     /// </summary>
-    private static class Ps1
+    internal static class Ps1
     {
         /// <summary>gBuildRotationMatrix (func_800188D0), z == 0 paths used by the turret tick.</summary>
         public static int[] Rotation(int x, int y, int z)

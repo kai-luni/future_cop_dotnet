@@ -1,0 +1,258 @@
+using System.Buffers.Binary;
+using FutureCop.Assets;
+
+namespace FutureCop.Game;
+
+/// <summary>
+/// A type-6 linked prop (gHandleLinkedPropEntity for kind 6, gGetEntityHandlerForType.c:64-69):
+/// the message-2 init of gInitObjectFromDef (func_8002C584) for a kind that spawns no child
+/// entity, and the message-6 tick gUpdatePropTick (func_8002CC30) over the fields that init
+/// writes. Retail runs the same two functions for kinds 6 and 8; the port keeps the type-8
+/// gun in <see cref="LinkedTurretPlacement"/> because that placement also carries the type-11
+/// base the scene draws, which a kind-6 prop does not have (gInitObjectFromDef.c:297-299 clears
+/// obj +0x100/+0x104 for every kind other than 8, 0x21 and 0x24). The steering half of
+/// <see cref="Tick"/> and the queue walk of <see cref="DispatchModelVariantCommands"/> are the
+/// type-8 twin's; the angle helpers are shared with it.
+/// </summary>
+public sealed class LinkedPropPlacement
+{
+    private LinkedPropPlacement() { }
+
+    /// <summary>obj +0x28: the prop's own model, the record's first Cobj (<see cref="EntityRecord.Model()"/>).</summary>
+    public Model? Model { get; private set; }
+    /// <summary>obj +0x2C matrix and +0x50 position: the heading matrix over the ground placement.</summary>
+    public Gte.Mat Pose { get; private set; }
+    /// <summary>obj +0xEC heading: the authored spawn heading (tACT +0x38), the fallback aim.</summary>
+    public int Heading { get; private set; }
+    /// <summary>obj +0xF2 yaw, stepped towards the desired angle each tick.</summary>
+    public int Yaw { get; private set; }
+    /// <summary>obj +0xF4 pitch, stepped towards the desired angle each tick.</summary>
+    public int Pitch { get; private set; }
+    /// <summary>obj +0xE8 speed: the per-tick angle step is dt * speed.</summary>
+    public int Speed { get; private set; }
+    /// <summary>obj +0xDF, derived from tACT +0x40 exactly like gInitObjectFromDef.c:357-385.</summary>
+    public int PropFlags { get; private set; }
+    /// <summary>obj +0xDC: the search class the opcodes 0x29..0x2C store; seeded from tACT +0x36.</summary>
+    public int Kind { get; private set; }
+    /// <summary>obj +0xDE: the mode byte the opcodes 0x29..0x2C store; seeded from tACT +0x35.</summary>
+    public int Mode { get; private set; }
+    /// <summary>obj +0xEA range: tACT +0x3E, the search radius as <c>range &lt;&lt; 4</c>.</summary>
+    public int Range { get; private set; }
+    /// <summary>obj +0xF0 timer: the 1500-tick reload of the prop's own search.</summary>
+    public int Timer { get; private set; }
+    /// <summary>obj +0xE0 found: the entity the prop's own gFindTargetEntity returned.</summary>
+    public EnemyEntity? Found { get; private set; }
+    /// <summary>obj +0xE4 foundId: the id of <see cref="Found"/> at the search that found it.</summary>
+    public int FoundId { get; private set; }
+    /// <summary>obj +0xA0: the attack scheduler slot initialized from the tACT descriptor at +0x24.</summary>
+    public AttackSlot Slot { get; } = new();
+    /// <summary>obj +0xB8 (= <see cref="Slot"/> +0x18): the acquired target, or null when absent.</summary>
+    public LinkedTurretTarget? Target => Slot.Target18 is { } t
+        ? new LinkedTurretTarget(t.Id, t.Vec5CX, t.Vec5CY, t.Vec5CZ)
+        : null;
+    /// <summary>obj +0xBC (= <see cref="Slot"/> +0x1C): the cached target id.</summary>
+    public int TargetId => Slot.Target18Value;
+    /// <summary>obj +0x5C: the model's frame-0 vertex under the current pose.</summary>
+    public (int X, int Y, int Z) ReferenceVertex { get; private set; }
+
+    private short _frameX, _frameY, _frameZ;
+
+    /// <summary>
+    /// The kind-6 branch of gInitObjectFromDef for a type-6 record: the entity base the spawner
+    /// already built (gInitEntityBase through func_8002AD58 message 2), no child entity, the
+    /// +0xDF flags and the steering fields from tACT +0x40, the heading matrix, the ground
+    /// placement without a child (<c>+0x54 = gQuerySurfaceHeight(+0x50, rank) + (st+0x3A &lt;&lt; 4)</c>,
+    /// gInitObjectFromDef.c:387-391), the unconditional attack slot (func_80060668 over st+0x24)
+    /// and the frame vertex transformed into +0x5C (:395-397). Returns null for any other type.
+    /// </summary>
+    internal static LinkedPropPlacement? Create(EntityRecord record, Func<int, Model?> resolveModel,
+        Func<int, int, int, int> querySurfaceHeight, AttackDefinitionTable? attackTable)
+    {
+        if (record.Type != 6 || record.Source.Length < 0x41)                      // tACT +0x40 is the last byte read
+            return null;
+
+        int propFlags = 0;
+        int speed = 0;
+        int mode = 0, kind = 0, range = 0, timer = 0;
+        int tACT = record.U8(0x40);
+        if ((tACT & 1) != 0) propFlags = 0x10;                                   // fixed target +0xB8
+        if ((tACT & 2) != 0) propFlags |= 8;                                      // pitch aim
+        int heading = unchecked((short)record.U16(0x38));
+        if ((tACT & 4) != 0 || (tACT & 1) != 0)
+        {
+            speed = (unchecked((short)record.U16(0x3C)) * 16 / 218) >> 4;        // steering speed
+            propFlags |= 1;
+            range = record.U16(0x3E);
+            mode = record.U8(0x35);
+            kind = record.U16(0x36);
+        }
+        if ((tACT & 8) != 0)
+        {
+            speed = (unchecked((short)record.U16(0x3C)) * 16 / 300) >> 4;
+            timer = heading;                                                      // the spin block's x rotation
+            propFlags |= 2;
+        }
+        if ((tACT & 0x10) != 0) propFlags |= 0x20;                                // ground object
+        if ((tACT & 0x20) != 0) propFlags |= 0x40;                                // heading +-0x300 limit
+
+        // gInitObjectFromDef.c:387-391: no child, so the position is the record's x/z on the
+        // ranked surface plus the lift; the rank mapping of st+0x34 is the base's.
+        int selector = (sbyte)record.U8(0x34);
+        int rank = selector == 0 ? -1 : selector == 1 ? -2 : selector - 2;
+        int lift = (short)record.U16(0x3A) << 4;
+        var pose = ScriptRender.Rotation(heading, 0, 0) with
+        {
+            Tx = record.X, Ty = querySurfaceHeight(record.X, record.Z, rank) + lift, Tz = record.Z,
+        };
+
+        int modelId = record.Model();
+        Model? model = modelId != 0 ? resolveModel(modelId) : null;
+        // Retail dereferences obj +0x28 for the frame table unconditionally (:395); the port
+        // tolerates a record without a resolvable model and leaves the frame vertex at zero.
+        short frameX = 0, frameY = 0, frameZ = 0;
+        if (model is { FrameBounds.Count: > 0 } && model.FrameBounds[0] is { Length: >= 3 } frame)
+        {
+            frameX = frame[0];
+            frameY = frame[1];
+            frameZ = frame[2];
+        }
+
+        var placement = new LinkedPropPlacement
+        {
+            Model = model,
+            Pose = pose,
+            Heading = heading,
+            Yaw = heading,
+            Pitch = 0,
+            Speed = speed,
+            PropFlags = propFlags,
+            Mode = mode,
+            Kind = kind,
+            Range = range,
+            Timer = timer,
+            _frameX = frameX,
+            _frameY = frameY,
+            _frameZ = frameZ,
+        };
+        placement.ReferenceVertex = Gte.TransformWorld(Gte.Load(pose), frameX, frameY, frameZ);
+
+        // gInitAttackSchedulerSlot(st+0x24, obj +0xA0) is unconditional (gInitObjectFromDef.c:393).
+        if (attackTable is not null)
+            EnemyAttackScheduler.InitSlot(placement.Slot, LinkedTurretPlacement.ReadDescriptor(record), attackTable);
+        return placement;
+    }
+
+    /// <summary>
+    /// gUpdatePropTick (func_8002CC30) for the kind-6 prop: the flag-0x04 early return of :173
+    /// (the caller already ran the scheduler step at :172), the mode-0 turn of :188-191, the
+    /// fixed-target and 1500-tick search steering of :181-233 and the rate-limited rotation of
+    /// :235-291 that rebuilds the matrix and the +0x5C vertex. The spin block (:174-180, flag 2)
+    /// has no port counterpart yet. The animation step at :293-296 runs in the caller.
+    /// </summary>
+    internal void Tick(int dt, EnemyEntity? ctx, EnemyWorld? world)
+    {
+        if ((PropFlags & 4) != 0) return;                                       // :173
+        if ((PropFlags & 1) == 0) return;                                        // idle prop (:193)
+
+        int desiredYaw = Heading, desiredPitch = 0;                            // fallback (:232-233)
+        EnemyEntity? aim = null;
+        if ((PropFlags & 0x10) != 0)
+        {
+            // :183: fixed target at +0xB8 while +0xBC still equals target->id.
+            if (Slot.Target18 is { } target && Slot.Target18Value == target.Id)
+                aim = target;
+        }
+        else if (Mode == 0)
+        {
+            desiredYaw = (Yaw + 0x800) & 0xFFF;                                // :188-191
+        }
+        else
+        {
+            // :193-208: the prop's own search, then the id validation and the range limit.
+            Timer = unchecked((short)(Timer - dt));
+            if (Timer <= 0)
+            {
+                Found = FindPropTarget(ctx, world);
+                Timer = 1500;
+                if (Found is not null) FoundId = Found.Id;
+            }
+            if (Found is { } found && found.Id == FoundId
+                && unchecked(Mech.MechMath.VectorLength3D(found.Vec5CX - ReferenceVertex.X,
+                    found.Vec5CY - ReferenceVertex.Y, found.Vec5CZ - ReferenceVertex.Z)) < (Range << 4))
+                aim = found;
+        }
+        if (aim is not null)
+        {
+            int dx = aim.Vec5CX - ReferenceVertex.X;
+            int dy = aim.Vec5CY - ReferenceVertex.Y;
+            int dz = aim.Vec5CZ - ReferenceVertex.Z;
+            desiredYaw = LobMotion.Atan2(dx, dz) & 0xFFF;                       // :210
+            desiredPitch = (PropFlags & 8) != 0 ? LinkedTurretPlacement.PitchTowards(dx, dy, dz) : 0;
+        }
+
+        if (Yaw != desiredYaw && (PropFlags & 0x40) != 0)
+        {
+            int limit = (desiredYaw - Heading) & 0xFFF;
+            if (limit > 0x800) limit -= 0x1000;
+            if (limit < -0x300) desiredYaw = (Heading - 0x300) & 0xFFF;
+            else if (limit > 0x300) desiredYaw = (Heading + 0x300) & 0xFFF;
+        }
+        if (Yaw != desiredYaw || Pitch != desiredPitch)
+        {
+            if (Yaw != desiredYaw)
+                Yaw = (Yaw + LinkedTurretPlacement.StepAngle(dt, Speed, desiredYaw - Yaw)) & 0xFFF;
+            if (Pitch != desiredPitch)
+                Pitch = (Pitch + LinkedTurretPlacement.StepAngle(dt, Speed, desiredPitch - Pitch)) & 0xFFF;
+            ScriptRender.Rotation(Yaw, Pitch, 0).W.CopyTo(Pose.W, 0);
+            ReferenceVertex = Gte.TransformWorld(Gte.Load(Pose), _frameX, _frameY, _frameZ);
+        }
+    }
+
+    /// <summary>
+    /// gUpdatePropTick.c:195: <c>gFindTargetEntity(self, mode, kind, 1, range &lt;&lt; 4, 0xffff0000, 0)</c>
+    /// through the port's func_8004E80C.
+    /// </summary>
+    private EnemyEntity? FindPropTarget(EnemyEntity? ctx, EnemyWorld? world)
+    {
+        if (ctx is null || world is null) return null;
+        return EnemyAttackScheduler.FindTargetEntity(ctx, world.Entities.ToArray(),
+            Mode, Kind, 1, Range << 4, unchecked((int)0xFFFF0000), 0, () => (int)world.Random());
+    }
+
+    /// <summary>
+    /// func_8002CB20 gDispatchModelVariantCommands on the prop's four +0xC slots, the walk of
+    /// <see cref="LinkedTurretPlacement.DispatchModelVariantCommands"/>: op 0 ends the walk;
+    /// 0x29..0x2C store mode = op - 0x28 and the zero-extended argument as the kind halfword; 0x2D
+    /// sets flag 0x04 for argument 0 and clears it otherwise; 0x2E rebinds the model only for
+    /// unk16 == 0x1E, which a type-6 prop never is (asm 0x8002CBC4), so it is consumed without
+    /// effect; an unknown opcode stays queued. Consumed slots are compacted without advancing.
+    /// </summary>
+    internal void DispatchModelVariantCommands(EntityCommandQueue commands)
+    {
+        for (int i = 0; i < EntityCommandQueue.SlotCount;)
+        {
+            var (op, arg) = commands[i];
+            if (op == 0) break;
+            switch (op)
+            {
+                case 0x29:
+                case 0x2A:
+                case 0x2B:
+                case 0x2C:
+                    Mode = op - 0x28;                                         // asm 0x8002CB80
+                    Kind = arg;                                               // asm 0x8002CB88
+                    break;
+                case 0x2D:
+                    if (arg != 0) PropFlags &= ~4;                            // asm 0x8002CB9C
+                    else PropFlags |= 4;                                      // asm 0x8002CBB0
+                    break;
+                case 0x2E:
+                    break;
+                default:
+                    i++;                                                     // asm 0x8002CBF0-F4
+                    continue;
+            }
+            commands.RemoveAt(i);                                             // func_8002A5B4
+        }
+    }
+}

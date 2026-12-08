@@ -1,4 +1,4 @@
-IN_PROGRESS (task/1205-77)
+IN_PROGRESS (task/eight-1208-77)
 
 ## Problem
 
@@ -124,23 +124,77 @@ Second delivery on `task/1205-77` (routing and the prop search):
   tests): tag branch removed (2), group walk removed (1), search removed (1), range test removed
   (1), id validation removed (1), timer reload removed (1), mode-0 branch disabled (5).
 
+Third delivery on `task/eight-1208-77` (type 6, the shipped receiver):
+
+- **Reachability decode (shipped data, this delivery).** The RPNS pool of every mission on the disc
+  (PA CONFT/HK/JOKE/OVMP/SLIM, CW FE/LAX1/LAX2/M1A1/M2C/M3A/M3B/M4A1/OV/UN) was disassembled with a
+  symbolic operand stack, both from every record script start (header +0x24/+0x28/+0x2C) and from
+  every pool offset, resolving ops 56/57/58 (tag/group/team) through the record id, the tACT +0x1D
+  group byte and the +0x1C team byte. Exactly four sends carry an opcode of 0x29..0x2D, all 0x2D,
+  all with immediate operands (no `arg1`, variable or pointer-bank operand feeds any of them, and
+  no op 58 send exists for them): M3B pool 0x1f8 `B7 AD 81 38` (tag 55, arg 1; script 0x1f3 of
+  Cact record 172, type 95) and 0x315 `B7 AD 80 38` (tag 55, arg 0; script 0x30d of record 213,
+  type 95); M4A1 pool 0x14f `82 A3 AD 80 38` (`const+` 163, tag 163, arg 0; script 0x142 of
+  record 307, type 95) and 0x57d `A0 AD 80 39` (group 32, arg 0; script 1 = 0x577 of the Csac
+  type-20 record 399, which is itself in group 32). Receivers: M3B 55 (type 6), M4A1 163 (type 6),
+  group 32 = M4A1 396 and 421 (type 6) and 399 (type 20). No type-8 record is addressed. All four
+  type-6 records are Cact actors (gLoadActorChunk) and carry tACT +0x40 = 0x04 (163: 0x14) with
+  mode 0 (55, 163: the yaw + 0x800 turn) or mode 1 / kind 1 (396, 421: the player-class search),
+  so the flag stops a visible turn on every one of them.
+- **Type-20 verdict (from C).** `gHandleMountedTurretCarrierMessages` (func_800395A8) routes
+  message 6 to func_800382B4 (gHandleType5Entity) and the +0x158 child sync; its only walk of the
+  +0x0C slots removes opcodes 0x32..0x34 while unk15A == 1 (gHandleType5Entity.c:266-278) and never
+  calls func_8002CB20 - gUpdatePropTick.c is the sole caller in the source tree. So record 399 does
+  not consume 0x29..0x2D; retail leaves the pair queued, exactly as the port's spawned type-20 unit
+  does. No carrier change was needed.
+- **Type-6 init and tick** (`LinkedPropPlacement.cs`): the kind-6 branch of gInitObjectFromDef
+  (func_8002C584) - no child (+0x100/+0x104 cleared, :297-299), +0xDF from st+0x40 bits 0/1/4/8/
+  0x10/0x20, the heading matrix with +0xEC = +0xF2 = st+0x38 and +0xF4 = 0, the steering fields
+  (+0xE8 = (st+0x3C * 16 / 218) >> 4, +0xEA, +0xDE, +0xDC) for bits 4 or 1, +0xF0 = st+0x38 for
+  bit 8, the ground placement without a child (+0x54 = gQuerySurfaceHeight(+0x50, rank of st+0x34)
+  + (st+0x3A << 4), :387-391), the unconditional attack slot (:393) and the frame vertex in +0x5C
+  (:395-397). `SpawnedCsacUnit.LinkedProp` carries it; `StepRetailMover` runs the gUpdatePropTick
+  order of the type-8 path - queue dispatch (:170), +0x28 model guard (:171), scheduler step
+  (:172), the flag-0x04 early return and steering (:173-291) - and then the animation step of
+  :293-296 (`gAdvanceAnimTrack(self, anim, dt, 0)` while the model has a clip table), which the
+  type-8 twin still lacks. `FillBasis`, `SyncAttackOwner`, `StepArmyAttack`,
+  `ArmLinkedPropAttack` and the spawn placement of `CsacUnitSpawner` handle the kind-6 prop like
+  the turret; the angle helpers of `LinkedTurretPlacement` (`StepAngle`, `PitchTowards`,
+  `ReadDescriptor`) are shared.
+- Regressions (`LinkedPropPlacementTests`, 4 tests through `LevelScene.AdvanceSoloFrame`):
+  `ShippedM3BRecord55_Type6Prop_...` loads the shipped CW/M3B.MIS scene, spawns the shipped record
+  55 through the spawner and lets the mission's own scripts deliver the shipped stop send (captured
+  as (55, 0x2D, 0) through the scene VM) before the shipped resume and stop bytes are executed
+  from the mission pool; `ConftType6Prop_Flag04Command_...` (fixed target, the scheduler acquires
+  under the flag, the animation still advances, argument 1 resumes), `ShippedM4A1GroupSend_...`
+  (the shipped group-32 bytes freeze a searching group-32 prop and skip a group-7 twin) and
+  `ConftType6PropWithoutModel_ConsumesVariantCommandsBeforeTheModelGuard_...` (harness vectors).
+  Mutations on the 18 turret + prop tests: dispatch call removed (4 failures), flag-0x04 return
+  removed (3), dispatch moved behind the model guard (1), animation step removed (1), mode-0 turn
+  removed (1), scheduler step removed (1), 0x2D polarity swapped (4), ground placement replaced by
+  the record y (2), steering divisor 300 (2), steering gate without bit 4 (2); the rank mapping
+  mutation survives (ranks -1 and -2 return the same height at record 55's position).
+
 ## Open
 
-- **Type 6 (the shipped receiver) is not ported - unbuildable without a type-6 prop tick.** The four
-  shipped 0x2D sends reach type-6 records (reachability audit above). Retail ticks them through
-  `gHandleLinkedPropEntity` (`gGetEntityHandlerForType.c:64-69` maps types 6/8/30/33/36 to it) and
-  so through `gUpdatePropTick.c:170-173`, but the port has no type-6 object at all:
-  `LinkedTurretPlacement.Create` returns null for every type but 8 (its first guard), and no other
-  port code handles type 6. The tag/group sends now reach a spawned type-6 unit's queue if one is
-  spawned, but nothing consumes it; building the type-6 tick needs its own init path
-  (`gInitObjectFromDef.c` kinds 6 and the message-2 setup of func_8002C584) first. Not attempted
-  here to avoid inventing it.
-- The shipped M4A1 group-32 send also addresses the type-20 Csac record 399. Its spawned unit now
-  receives the pair in obj +0x0C, but the port has no type-20 consumer
-  (`gHandleMountedTurretCarrierMessages`, func_800395A8), so the pair stays queued there as well.
+- **Cact placement of the shipped receivers.** M3B 55/163 and M4A1 396/421 are load-time actors;
+  the port's `MapObjectRegistry.CreateMissionObject` (not editable in this delivery) returns null
+  for types 6 and 8, so a Crime War scene does not place them. The regressions spawn the shipped
+  record through the Csac path of the same handler (func_8006125C -> message 2 -> func_8002C584);
+  the Cact branch of gLoadActorChunk (func_8004D6D4) remains to be ported for the linked kinds.
+- The M3B scene delivers the stop send on its second frame through the type-95 trigger scripts;
+  retail runs those scripts from their own trigger conditions, which this delivery did not audit.
+- The View's slot-to-unit lookups (`LevelSceneArmy.FindArmyUnitBySlot`, `LevelEnemyFire`) match
+  `LinkedTurret` only, so a firing type-6 prop's muzzle falls back to the actor position instead
+  of the model part vertex (func_80017668 through obj +0x28).
+- The scheduler step's own pass over the +0xC slots (gStepAttackScheduler.c:162-167 ->
+  func_8005FFB8, opcodes 0x1E..0x26) reads the port's owner-block queue, which
+  `PurchasePadSystem.SendEntityCommand` does not fill: a foreign 0x1E..0x26 pair stays queued in
+  the port where retail would apply it (type 8 and type 6 alike).
 - Only spawned Csac units receive tag/group sends of kinds without a port handler; markers,
   elevators, pads and the players keep their kind-specific routes.
-- The spin block (:174-180, flag 2) and the animation step at :293-296, which also runs under flag
-  0x04, have no linked-gun counterpart in the port.
+- The spin block (:174-180, flag 2) and the animation step at :293-296 for the type-8 turret, which
+  also runs under flag 0x04, have no linked-gun counterpart in the port; the kind-6 prop ports the
+  animation step but not the spin.
 - The port carries no obj +0x68 radius for the prop or its candidates, so the :206 limit compares
   the plain vector length.
