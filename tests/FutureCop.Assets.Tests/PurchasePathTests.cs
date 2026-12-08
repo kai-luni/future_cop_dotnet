@@ -370,6 +370,102 @@ public sealed class PurchasePathTests
         Assert.Equal(0, pads.VmState.GameSession[RpnsVmState.SessionHelisP1]);
     }
 
+    /// <summary>
+    /// Todo 158: CONFT's P1 small-aircraft pad - Cact 106, the mission's only type-95 map zone whose
+    /// <c>Cact</c> slot 0 (+0x24) is 0. Retail stores that raw word and rebases it by the RPNS pool
+    /// base before the Cact handler runs (80024EC8.c:145-147 latches the base via
+    /// func_8004D924, 800319D4.c:137 copies it onto the zone node), so <c>node-&gt;script</c> is the
+    /// pool-base pointer: offset 0, the one-credit helicopter purchase script. 80031C74.c:106
+    /// therefore runs it on every accepted box hit, and the port's <c>FireMapZone</c> must not treat
+    /// slot 0 as "no script".
+    ///
+    /// This regression drives the live host frame - <see cref="LevelScene.AdvanceSoloFrame"/>, the
+    /// entry tools/FcMainMenu/MenuFlow.cs:597 calls with the word func_800576A8 produced - through the
+    /// walker's own production player target and the map-zone rescan of 80031DE8.c:119-144. No pad
+    /// flag is forced (Cact 106 ships enabled, flags 0x06) and no pad method is called directly. A
+    /// fresh L1 press edge must debit the P1 bank exactly once and launch Csac 34, the jboC 22 small
+    /// helicopter; standing on the pad without a press must buy nothing (80031C74.c:102).
+    /// </summary>
+    [RetailFact]
+    public void SmallAircraftPurchaseOnTheHostInputPathDebitsOnceAndLaunchesCsac34()
+    {
+        string path = LevelSceneRetirementTests.FindMission()!;
+        var scene = new LevelScene(path) { EnableCsacSpawner = true };
+        scene.EnableObjectives();
+        // Keep the solo Sky Captain AI from spending out of the session bank mid-test (todo-111 does the same).
+        scene.SkyCaptain!.Drone!.Ai.TickTimer = 600;
+        var pads = scene.PurchasePads!;
+        var pad = pads.FindPad(106)!;
+        // Cact 106: type-95 map zone, node id 12, flags 0x06 (stay linked + walker-only), script slot 0.
+        // It ships enabled (no bit 0x10); nothing below forces it on.
+        Assert.Equal((PurchasePadKind.MapZone, 12, 0x06), (pad.Kind, (int)pad.TargetId, pad.Flags));
+        Assert.Equal(0, pad.Script0Offset);
+        Assert.True(pad.IsEnabled);
+        Assert.True(pad.RequiresWalkerMode);
+
+        // The walker stands on the pad centre in walker (on-foot) form. The flag-4 gate of
+        // 80031C74.c:102 only accepts a type-1 candidate whose control block is on the press edge.
+        scene.AttachWalker(new MechBody { X = pad.WorldX, Y = pad.WorldY, Z = pad.WorldZ, Form = 0 });
+        scene.Objectives!.Score.Score[0] = 5;
+        uint l1 = TranslatedPadWord(PadButtons.L1);
+
+        // The loader seeds the node timer with a random byte (800319D4.c:142), which can run out
+        // ~50 frames in - long enough for a CONFT Cfun to top the P1 bank up and mask the debit.
+        // Zeroing it forces the D_800A8F90 rescan of 80031DE8.c:119-144 onto the next frame so the
+        // walker's own node-12 player target is cached deterministically. This is rescan timing only:
+        // the enable bit is untouched and the purchase below still runs through the host input path
+        // (PadScoreBankTests.cs:29 and PositionalWorldSoundTests.cs:288 zero the same timer).
+        pad.MapZoneTimer = 0;
+
+        // Occupancy alone must not buy: the forced rescan caches the walker, but the idle phase keeps
+        // the flag-4 gate shut (80031C74.c:102), so nothing is debited and no aircraft launches.
+        scene.AdvanceSoloFrame(RetailClock.TicksPerFrame, 0, 0, AnalogPad.Digital);
+        Assert.Equal(12, scene.MapZoneTargetOf(pad)?.RecordId);
+        Assert.Null(pad.LastFire);
+        Assert.Equal(5, scene.Objectives.Score.Score[0]);
+        Assert.Equal(0, pads.VmState.GameSession[RpnsVmState.SessionHelisP1]);
+
+        // One fresh L1 press edge through the host translation (MenuFlow.cs:577-597 idiom, as in
+        // PadScoreBankTests.PadFireReportsTheTargetPlayersBank): the next frame decodes idle->press,
+        // then the frame after that reads the press edge and the node runs its pool-offset-0 script
+        // (80031C74.c:106). steps=0 keeps the bare walker out of the mech animation tick.
+        scene.AdvanceSoloFrame(RetailClock.TicksPerFrame, 0, l1, AnalogPad.Digital);
+        Assert.Null(pad.LastFire);
+        Assert.Equal(5, scene.Objectives.Score.Score[0]);
+        scene.AdvanceSoloFrame(RetailClock.TicksPerFrame, 0, 0, AnalogPad.Digital);
+
+        var fire = pad.LastFire ?? throw new InvalidOperationException("pad 106 did not fire on the press edge");
+        Assert.Equal(12, pad.MapZoneTargetId);
+        Assert.True(fire.Triggered);
+        Assert.True(fire.Accepted);                                 // pool offset 0 is the purchase script
+        Assert.Equal((5, 4), (fire.ScoreBefore, fire.ScoreAfter));   // the P1 bank is debited exactly once
+        Assert.Equal(4, scene.Objectives.Score.Score[0]);
+        Assert.Equal(1, pads.VmState.GameSession[RpnsVmState.SessionHelisP1]);
+
+        // The queued burst (SPAWNER_CMD_ID 34, 8006158C) is drained by the registered spawner update
+        // (gUpdateRegisteredSpawners / func_800616A0): Csac 34, the jboC 22 small helicopter, launches.
+        Assert.Single(scene.CsacSpawner!.SpawnedUnits.Where(u => u.SourceSlot.Record.Id == 34));
+
+        // Standing idle on the pad must not re-buy: the gate needs a fresh press edge (80031C74.c:102).
+        scene.AdvanceSoloFrame(RetailClock.TicksPerFrame, 0, 0, AnalogPad.Digital);
+        Assert.Equal(4, scene.Objectives.Score.Score[0]);
+        Assert.Equal(1, pads.VmState.GameSession[RpnsVmState.SessionHelisP1]);
+    }
+
+    /// <summary>
+    /// The translated pad word the live host feeds LevelScene (MenuFlow.cs:577-597):
+    /// <see cref="MechInput.RefreshPadWords"/> maps the raw button set through the CONFT.MIS mapping
+    /// and <see cref="MechInput.TranslatePadButtons"/> (func_800576A8) produces the word
+    /// gWeaponSlotInput decodes. <see cref="PadButtons.L1"/> lands on the special mask
+    /// <see cref="WeaponInput.SpecialMask"/> (0x02000000).
+    /// </summary>
+    private static uint TranslatedPadWord(PadButtons buttons)
+    {
+        var words = new uint[2];
+        MechInput.RefreshPadWords(words, buttons, PadMapping.Default);
+        return MechInput.TranslatePadButtons(words[0], players: 1, words[1]);
+    }
+
     [ConftFact]
     public void TheGreenPadOutlineRequiresExplicitOptInForEachFrame()
     {
