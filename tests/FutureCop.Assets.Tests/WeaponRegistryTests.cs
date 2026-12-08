@@ -13,7 +13,7 @@ namespace FutureCop.Assets.Tests;
 public class WeaponRegistryTests
 {
     /// <summary>Builds one tACT chunk with a 0x63 payload and an aRSL list, like the retail archive.</summary>
-    private static byte[] SyntheticRecord(byte id, int section, int modelId, byte action, short ammoA,
+    internal static byte[] SyntheticRecord(byte id, int section, int modelId, byte action, short ammoA,
         byte flags = 0, short ammoB = 0, byte actionB = 0)
     {
         uint tact = ChunkReader.TagValue("tACT"), arsl = ChunkReader.TagValue("aRSL");
@@ -58,19 +58,6 @@ public class WeaponRegistryTests
         Assert.Equal(3, record.HalfA.Action);
         Assert.Equal(44, record.HalfA.ModelId);
         Assert.Equal(0, record.AmmoB);
-    }
-
-    [Fact]
-    public void ResetTracksKind13SlotsInAllocationOrder()
-    {
-        // Synthetic registry controls: action byte is the record's kind byte.
-        var registry = WeaponCatalog.BuildRegistry(SyntheticRecord(5, 0x44, 44, 13, 10), new[] { 44 });
-        Assert.Equal(13, registry[5].Kind);
-        var slots = new WeaponSlots();
-        slots.Reset(new byte[] { 0x99, 5, 0x98 }, registry);
-        Assert.Equal(new[] { 1 }, slots.DomeSlots);
-        slots.Reset(new byte[] { 5, 0x99, 5 }, registry);
-        Assert.Equal(new[] { 0, 2 }, slots.DomeSlots);
     }
 
     [Fact]
