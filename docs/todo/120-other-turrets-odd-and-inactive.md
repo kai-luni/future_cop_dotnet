@@ -54,3 +54,39 @@ todo instead of changing art.
 
 - Positions and family of the affected turrets; nothing about them is proven yet.
 - Whether the family is the type-11 record set that Todo 102 proved never installs its attack slot.
+
+## Implementation
+
+Identified: the reported guns are the paused half of the CONFT type-8 family, and their
+inactivity is the original's paid, script-gated activation. No port behaviour changed — the port
+already runs the whole chain end to end; the two tests of
+`tests/FutureCop.Assets.Tests/CornerTurretActivationTests.cs` pin the reading.
+
+- **Records.** CONFT carries 32 type-8 `Csac` records, all with the linked gun/base pair Cobj 20/21.
+  Sixteen are the standing "base defender" turrets of the two home pads (tSAC +0x10 = 0). The other
+  sixteen ship with tSAC +0x10 bit 0 set, i.e. a paused spawner (`80060E74.c:124-136`,
+  `800616A0.c:62-73`): ids 45, 85, 157, 158, 162, 176, 180, 182, 184, 198, 199, 202, 203, 217, 220,
+  224 at cells (10,16)/(11,16), (10,9)/(11,9), (18,9)/(19,9), (18,16)/(19,16) — the four neutral
+  corner compounds, two slots per cell, one per team. No gun stands there at level load.
+- **Activation is original.** The pause is cleared only by `gApplyRegisteredSpawnerCommand` command
+  0x46 with a non-zero argument (`800614BC.c:44-52`), whose only caller is script VM opcode 60
+  (`gApplySpawnerCommandById`, `8006158C.c:41-52`, `80069D68.c:394-396`). In CONFT the only bytecode
+  that issues `SPAWNERCMD(157, 0x46, 1)`/`(158, 0x46, 1)` is the slot-0 script of type-14 pad 150
+  (RPNS offset 215, obj+0x94), the "buy the corner gun for 2 credits" action (debits `S[25]`, bumps
+  `S[27]`, cap 20). That pad loads disabled (`tACT` +0x28 = 0x36, obj+0xA0 bit 0x10 set), and message
+  10 rejects every pair while the bit is set (`gDispatchTriggerAttachmentEntity.c:104-110`); bit 0x10
+  is cleared by command 0x7A(1) (`gProcessTriggerEntityCommands.c:65-78`), which the compound's own
+  pad 152 (A0 = 0x06, RPNS offset 327) issues once the payer's `S[25]` exceeds 29.
+- **Port parity.** All three links are ported and were exercised through the production path
+  (`AdvanceSoloFrame` → pad walk → `TryTriggerPad` → `RpnsScriptVm.Execute` → `ApplyPadCommand7A` /
+  `CsacUnitSpawner.ApplyCommand` → `gUpdateRegisteredSpawners` drain). With `S[25]` above the gate the
+  compound purchase enables pads 150/151 (0x36 → 0x26), the gun pad's script unpauses 157 and 158,
+  and the spawner emits both as `LinkedTurretPlacement` (gun 20 on base 21, key 3) — rendered standing
+  on their pads in the same frame set. The other team's twins (85, 162) stay paused and emit nothing.
+  A player who never holds 30 credits at the compound sees exactly the reported "odd and unusable"
+  state; that is the original gate, not a missing path.
+- **Not this todo.** The same compounds also carry 16 Cact type-11 records (models 28/29) that
+  `LevelSceneTerrainSigns.cs:25` skips because their model carries animation clips; that missing
+  emplacement art is the parallel type-11 analysis, not an activation gap.
+- **Proof.** `CornerTurretActivationTests` (2 tests, both RED under a scratch mutation: a no-op
+  `ApplyPadCommand7A` and an inverted status clear in `CsacUnitSpawner.ApplyCommand`).
