@@ -89,6 +89,13 @@ public sealed partial class LevelScene
         /// <summary>When true, <see cref="Face"/> is a flat untextured beam quad drawn in <see cref="BeamColour"/>.</summary>
         public bool BeamQuad;
         public uint BeamColour;
+        /// <summary>When true, draws a kind-0x5E point tile (<c>gDrawObjectPointTiles</c>).</summary>
+        public bool PointTile;
+        public int TileX;
+        public int TileY;
+        public int TileSize;
+        public bool TileSemi;
+        public int TileAbr;
     }
     private readonly uint[] _texpages = TerrainRender.DefaultTexpages();
     private readonly int _mechCx, _mechCy, _mechCz;
@@ -156,7 +163,19 @@ public sealed partial class LevelScene
     /// The mission's one D_800A7040 table with its D_800A6578 flag grid, shared by the enemy fire
     /// drain and the player's weapons so the runtime flag writes of the attach paths are seen by both.
     /// </summary>
-    private SpawnTableFactory SpawnFactory => _spawnFactory ??= SpawnTableFactory.FromMission(_file.Bytes);
+    private SpawnTableFactory SpawnFactory
+    {
+        get
+        {
+            if (_spawnFactory is null)
+            {
+                _spawnFactory = SpawnTableFactory.FromMission(_file.Bytes);
+                _spawnFactory.Random = () => unchecked((uint)_weaponRandom.Next());
+                _spawnFactory.OnPeriodicEmitterSpawned = RegisterPeriodicEmitter;
+            }
+            return _spawnFactory;
+        }
+    }
 
     /// <summary>
     /// gGetViewGroundAnchor(i) for i &lt; gPlayerCount (D_800A3190, the views' ground anchors that
@@ -2260,6 +2279,9 @@ public sealed partial class LevelScene
         uint? secondFlags = null, AnalogPad secondPad = default)
     {
         if (_walker is null || _walkerWorld is null) throw new InvalidOperationException("Attach a walker first");
+        _inEntityWorldTick = true;
+        try
+        {
         _walkerWorld.Pads[0] = pad;
         UpdateHudLabel(soloFrameDelta ?? steps * RetailClock.LocomotionTicks);
         // func_800588D4:259 runs the player unit update, not the bare walker: func_80055988 applies the
@@ -2385,6 +2407,7 @@ public sealed partial class LevelScene
         if (!zeroSubstepSoloFrame || canPollPlayer) UpdateWalkerPose();
         // gRunEntityWorldTick.c:103-112 steps the active list before admitting the pending spawns.
         _weapons?.AdvanceRibbonEmitters(frameDelta, Map);
+        AdvancePeriodicEmitters(frameDelta);
         if (canPollPlayer)
         {
             _playerAim.Validate(_walker);
@@ -2411,6 +2434,12 @@ public sealed partial class LevelScene
         // (800569EC.c:535-540); gApplyPlayerHealthDamage raised it earlier in this frame (:130).
         ChaseCamera.DecayShake(ticks);
         return result;
+        }
+        finally
+        {
+            FlushPendingPeriodicEmitters();
+            _inEntityWorldTick = false;
+        }
     }
 
     /// <summary>
@@ -3183,11 +3212,13 @@ public sealed partial class LevelScene
         // retail sorts into an ordering table whose bucket mapping is not ported; both keys are SZ3
         // averages. An unstable sort reorders coplanar terrain packets whenever the mech is added.
         int emitterQuads = QueueWeaponRibbonEmitters(view, ref drawOrder);
+        PeriodicParticleTiles = QueuePeriodicParticles(view, ref drawOrder);
         int enemyMuzzlePrimitives = QueueEnemyMuzzleEffects(view, ref drawOrder);
         _drawQueue.Sort(DrawOrder);
         foreach (var item in _drawQueue)
         {
             if (item.Packet is { } packet) DrawPacket(packet);
+            else if (item.PointTile) DrawPointTile(item);
             else if (item.BeamQuad) FlatFace(item.Face, item.BeamColour);
             else DrawModelFace(item.Face, item.Model!);
         }
@@ -3787,7 +3818,7 @@ public sealed partial class LevelScene
         int prims = 0;
         foreach (var effect in _weapons.EffectSpawns)
         {
-            if (effect.RibbonEmitter is not null || effect.NearPlayer) continue;
+            if (effect.RibbonEmitter is not null || effect.PeriodicEmitter is not null || effect.NearPlayer) continue;
             var centre = ProjectWorld(effect.X, effect.Y, effect.Z, view);
             if (centre is null) continue;
             int cx = centre.Value.X, cy = centre.Value.Y;

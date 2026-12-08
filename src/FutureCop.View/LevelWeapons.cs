@@ -34,6 +34,7 @@ public sealed record WeaponEffectSpawn(
     int X, int Y, int Z, Shot? AnchorShot, int ArmSide, bool NearPlayer, int Age = 0)
 {
     internal WeaponRibbonEmitter? RibbonEmitter { get; init; }
+    internal PeriodicParticleEmitter? PeriodicEmitter { get; init; }
 }
 
 /// <summary>
@@ -983,7 +984,11 @@ public sealed class LevelWeapons
         foreach (var beam in Beams) UpdateBeamFrame(beam);
         foreach (var beam in Beams) beam.Advance();
         AgeEffectSpawns();
-        if (stepEmitters) AdvanceRibbonEmitters(RetailClock.TicksPerFrame, BeamGroundMap);
+        if (stepEmitters)
+        {
+            AdvanceRibbonEmitters(RetailClock.TicksPerFrame, BeamGroundMap);
+            SyncPeriodicEmitters(RetailClock.TicksPerFrame, advanceStandalone: true, BeamGroundMap);
+        }
         Beams.RemoveAll(b => b.Expired);
     }
 
@@ -1103,8 +1108,35 @@ public sealed class LevelWeapons
             }
             emitter = new WeaponRibbonEmitter(parameters, (x, y, z), basis, Random, ParticleLights);
         }
+        PeriodicParticleEmitter? periodicEmitter = null;
+        if (SpawnFactory is not null)
+        {
+            if (_created.Count > 0) periodicEmitter = _created[0].PeriodicEmitter;
+        }
+        else if (record.Kind == PeriodicParticleEmitter.KindByte &&
+                 PeriodicEmitterDefinition.FromPayload(record.Payload) is { } def)
+        {
+            periodicEmitter = PeriodicParticleEmitter.Allocate(def);
+            if (periodicEmitter is not null)
+            {
+                periodicEmitter.Row = 1;
+                periodicEmitter.Column = column;
+                periodicEmitter.Flags10 |= 2;
+                periodicEmitter.WorldPosition = (x, y, z);
+                periodicEmitter.Matrix[9] = x;
+                periodicEmitter.Matrix[10] = y;
+                periodicEmitter.Matrix[11] = z;
+                periodicEmitter.Random = Random;
+                periodicEmitter.HasOwner = anchorShot is not null;
+                if (periodicEmitter.OnMessage(0) == 0)
+                {
+                    periodicEmitter.OnMessage(10);
+                    periodicEmitter = null;
+                }
+            }
+        }
         EffectSpawns.Add(new WeaponEffectSpawn(column, record.Kind, 1, paramWord, lifetimeTicks,
-            x, y, z, anchorShot, armSide, nearPlayer) { RibbonEmitter = emitter });
+            x, y, z, anchorShot, armSide, nearPlayer) { RibbonEmitter = emitter, PeriodicEmitter = periodicEmitter });
     }
 
     /// <summary>
@@ -1202,7 +1234,7 @@ public sealed class LevelWeapons
         for (int i = EffectSpawns.Count - 1; i >= 0; i--)
         {
             var e = EffectSpawns[i];
-            if (e.RibbonEmitter is not null) continue;
+            if (e.RibbonEmitter is not null || e.PeriodicEmitter is not null) continue;
             if (e.AnchorShot is { } shot)
             {
                 if (!Shots.Contains(shot))
@@ -1240,6 +1272,58 @@ public sealed class LevelWeapons
             else
                 EffectSpawns[i] = effect with { Age = effect.Age + step, X = position.Item1,
                     Y = position.Item2, Z = position.Item3 };
+        }
+    }
+
+    internal void SyncPeriodicEmitters(int step, bool advanceStandalone, LevelMap? ground)
+    {
+        var pool = SpawnFactory?.ParticlePoolState;
+        for (int i = EffectSpawns.Count - 1; i >= 0; i--)
+        {
+            var effect = EffectSpawns[i];
+            if (effect.PeriodicEmitter is not { } emitter) continue;
+
+            if (effect.AnchorShot is { } shot)
+            {
+                if (Shots.Contains(shot))
+                {
+                    emitter.UpdateOwnerPosition(shot.X, shot.Y, shot.Z);
+                    EffectSpawns[i] = effect with { X = shot.X, Y = shot.Y, Z = shot.Z };
+                }
+                else if (!emitter.OwnerRetired)
+                {
+                    emitter.RetireOwner(pool);
+                }
+            }
+            else if (effect.NearPlayer)
+            {
+                if (_lastBody is not null && _lastParts is not null)
+                {
+                    var pos = Muzzle(_lastBody, _lastParts, effect.ArmSide);
+                    emitter.UpdateOwnerPosition(pos.X, pos.Y, pos.Z);
+                    effect = effect with { X = pos.X, Y = pos.Y, Z = pos.Z };
+                }
+                int nextAge = effect.Age + step;
+                EffectSpawns[i] = effect with { Age = nextAge };
+                if (nextAge > effect.LifetimeTicks && !emitter.OwnerRetired)
+                    emitter.RetireOwner(pool);
+            }
+
+            if (advanceStandalone)
+            {
+                var standalonePool = pool ?? new PeriodicParticlePoolState();
+                Func<int, int, int, int>? groundHeight = ground is not null
+                    ? (wx, wy, wz) => LevelGround.Height(ground, wx, wy, wz, out _)
+                    : null;
+                if (!emitter.AdvanceFrame(step, standalonePool, groundHeight))
+                {
+                    EffectSpawns.RemoveAt(i);
+                    continue;
+                }
+            }
+
+            if (emitter.IsRetired || emitter.IsFreed)
+                EffectSpawns.RemoveAt(i);
         }
     }
 

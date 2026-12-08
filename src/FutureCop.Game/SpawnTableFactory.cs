@@ -25,7 +25,8 @@ public enum SpawnAtOwnerOutcome
 /// One object gSpawnObjectFromTable created: its spawn type (table column), bank, definition and
 /// recursion depth (0 for the requested type, 1.. for the child chain).
 /// </summary>
-public readonly record struct SpawnedTableObject(byte Type, int Row, SpawnTableRecord Record, int Depth)
+public readonly record struct SpawnedTableObject(byte Type, int Row, SpawnTableRecord Record, int Depth,
+    PeriodicParticleEmitter? PeriodicEmitter = null)
 {
     /// <summary>The object's <c>soundId11</c>, the definition's <c>+0x16</c> byte (gInitSpawnMotionState.c:94).</summary>
     public byte SoundId => SpawnCreationSound.SoundIdOf(Record.Payload);
@@ -74,6 +75,31 @@ public sealed class SpawnTableFactory
     // D_800A7040 presence and the D_800A6578 flag grid, through the ported gInstallSpawnRecord
     // (func_8003C404) and gMarkSpawnRecordChains (func_8003C590) of the registry.
     private readonly MapObjectRegistry _table = new();
+    private readonly List<PeriodicParticleEmitter> _pendingPeriodicEmitters = new();
+
+    /// <summary>Shared global particle counter, frame counter, and packet-pool guard state.</summary>
+    public PeriodicParticlePoolState ParticlePoolState { get; } = new();
+
+    /// <summary>Allocator/detail-gate override for <see cref="PeriodicParticleEmitter.Allocate"/>.</summary>
+    public IPeriodicEmitterMemory? EmitterMemory { get; set; }
+
+    /// <summary>PRNG handed to newly constructed <see cref="PeriodicParticleEmitter"/> instances.</summary>
+    public Func<uint> Random { get; set; } = () => 0u;
+
+    /// <summary>Optional listener notified whenever a kind-<c>0x5E</c> emitter is created and initialized.</summary>
+    public Action<PeriodicParticleEmitter>? OnPeriodicEmitterSpawned { get; set; }
+
+    /// <summary>Emitters created by <see cref="SpawnTypeAtOwner"/> since the last <see cref="DrainPendingPeriodicEmitters"/> call.</summary>
+    public IReadOnlyList<PeriodicParticleEmitter> PendingPeriodicEmitters => _pendingPeriodicEmitters;
+
+    /// <summary>Drains all pending kind-<c>0x5E</c> emitters queued by <see cref="SpawnTypeAtOwner"/>.</summary>
+    public PeriodicParticleEmitter[] DrainPendingPeriodicEmitters()
+    {
+        if (_pendingPeriodicEmitters.Count == 0) return Array.Empty<PeriodicParticleEmitter>();
+        var result = _pendingPeriodicEmitters.ToArray();
+        _pendingPeriodicEmitters.Clear();
+        return result;
+    }
 
     /// <summary>
     /// Installs <paramref name="records"/> in order with gInstallSpawnRecord (a later record of the
@@ -143,10 +169,10 @@ public sealed class SpawnTableFactory
             // :84-92: no owner returns 0; an owner with an id parks the request, which the frame's
             // stream pass instantiates at the owner when it is in range (see remarks).
             if (owner is not { } at || !InRange(at, viewAnchors)) return SpawnAtOwnerOutcome.Deferred;
-            return SpawnObjectFromTable(column, row, at, viewAnchors, null, 0, created)
+            return SpawnObjectFromTable(column, row, at, viewAnchors, null, 0, created, hasOwner: true)
                 ? SpawnAtOwnerOutcome.Streamed : SpawnAtOwnerOutcome.Rejected;
         }
-        return SpawnObjectFromTable(column, row, position, viewAnchors, null, 0, created)
+        return SpawnObjectFromTable(column, row, position, viewAnchors, null, 0, created, hasOwner: owner is not null)
             ? SpawnAtOwnerOutcome.Created : SpawnAtOwnerOutcome.Rejected;
     }
 
@@ -181,15 +207,26 @@ public sealed class SpawnTableFactory
 
     private bool SpawnObjectFromTable(byte type, int row, (int X, int Y, int Z) position,
         IReadOnlyList<(int X, int Z)> viewAnchors, SpawnedTableObject? link, int depth,
-        List<SpawnedTableObject> created)
+        List<SpawnedTableObject> created, bool hasOwner)
     {
         if (Resolve(row, type) is not { } source) return false; // :287-289
         if (!DistanceGatePasses(GetCellFlags(row, type), position, viewAnchors)) return false; // :299-313
         // :315-345: kinds 0x57..0x5A and 0x5C..0x5E have constructors; 0x5B and anything else fail.
         if (source.Kind is not (0x57 or 0x58 or 0x59 or 0x5A or 0x5C or 0x5D or 0x5E)) return false;
-        var spawned = new SpawnedTableObject(type, row, source, depth);
+        PeriodicParticleEmitter? periodicEmitter = null;
+        if (source.Kind == PeriodicParticleEmitter.KindByte)
+        {
+            periodicEmitter = SpawnPeriodicEmitter(type, row, source, position, hasOwner);
+            if (periodicEmitter is null) return false;
+        }
+        var spawned = new SpawnedTableObject(type, row, source, depth, periodicEmitter);
         // :419-421 links the object, :424-478 plays its sound - before the child chain below.
         created.Add(spawned);
+        if (periodicEmitter is not null)
+        {
+            _pendingPeriodicEmitters.Add(periodicEmitter);
+            OnPeriodicEmitterSpawned?.Invoke(periodicEmitter);
+        }
 
         // :486-499. The link test compares the link's own type and its unk06, which
         // gInitSpawnMotionState.c:93 copies from the definition's child byte +0x15.
@@ -202,8 +239,39 @@ public sealed class SpawnTableFactory
         // six levels); the bound only keeps a malformed table from recursing without end.
         if (depth >= MapObjectRegistry.SlotTableSize) return true;
         // :500: gSpawnObjectFromTable(parent, object, childType, 0, arg4).
-        SpawnObjectFromTable(child, row, position, viewAnchors, spawned, depth + 1, created);
+        SpawnObjectFromTable(child, row, position, viewAnchors, spawned, depth + 1, created, hasOwner);
         return true;
+    }
+
+    private PeriodicParticleEmitter? SpawnPeriodicEmitter(byte type, int row, SpawnTableRecord source,
+        (int X, int Y, int Z) position, bool hasOwner)
+    {
+        var def = PeriodicEmitterDefinition.FromPayload(source.Payload);
+        if (def is null) return null;
+        if (_table.GetSpawnRecordCell(row, type) is { } cell)
+        {
+            def.Unk28 = unchecked((sbyte)cell.Unk28);
+            def.Unk2A = unchecked((ushort)cell.Unk2A);
+        }
+        var emitter = PeriodicParticleEmitter.Allocate(def, EmitterMemory, ParticlePoolState);
+        if (emitter is null) return null;
+
+        emitter.Row = row;
+        emitter.Column = type;
+        if (row == 1) emitter.Flags10 |= 2;
+        emitter.WorldPosition = position;
+        emitter.Matrix[9] = position.X;
+        emitter.Matrix[10] = position.Y;
+        emitter.Matrix[11] = position.Z;
+        emitter.Random = Random;
+        emitter.HasOwner = hasOwner;
+
+        if (emitter.OnMessage(0, ParticlePoolState) == 0)
+        {
+            emitter.OnMessage(10, ParticlePoolState);
+            return null;
+        }
+        return emitter;
     }
 
     private static ushort Flags32(SpawnTableRecord record) => record.Payload.Length >= 0x34
