@@ -276,7 +276,8 @@ public sealed class SceneSoundVoiceTests
             p.Kind == SoundMixer.SoundPlayKind.Positional && p.SourceX == sx && p.SourceZ == sz);
         Assert.Equal(prop.Voice, play.Id);
         Assert.True(play.Started);
-        var expectedMix = SpatialSound.ComputeAttenuation(sx, sz, sx + 0x800, sz, 0x7F);
+        // Bound D_8009F330 = 0x40 from gInitSoundState (80044F8C.c:48).
+        var expectedMix = SpatialSound.ComputeAttenuation(sx, sz, sx + 0x800, sz, 0x40);
         Assert.Equal(expectedMix.Volume, play.Volume);
         Assert.Equal(SpatialSound.ComputePan(expectedMix.Dx, expectedMix.Dz, 0), play.Pan);
         Assert.True(mixer.ActiveVoiceCount > 0);
