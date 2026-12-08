@@ -9,11 +9,43 @@ player stands on raised ground.
 
 ## Status
 
-Open. Attempt 1 (Vibe) landed the tested projection/reader slice only: `CameraGroundAnchor.Project`
-and `CameraGroundAnchorTable` in `src/FutureCop.Game/CameraGroundAnchor.cs`, with 27 focused tests
-in `tests/FutureCop.Assets.Tests/CameraGroundAnchorTests.cs`. Nothing feeds the table from a frame
-yet: `LevelScene.ViewGroundAnchors()` still returns the player's X/Z, and the port has no production
-writer for the six camera-record words the projection reads. The acceptance below is unchanged.
+Open (partial — camera producer, per-frame table update, and cell-window origin landed; spawn distance
+gate `ViewGroundAnchors()` remains on the player-position stand-in due to out-of-scope tests).
+
+Delivered:
+- Attempt 1 landed `CameraGroundAnchor.Project` and `CameraGroundAnchorTable` in
+  `src/FutureCop.Game/CameraGroundAnchor.cs` with 27 instruction-pinned tests in
+  `tests/FutureCop.Assets.Tests/CameraGroundAnchorTests.cs`.
+- Attempt 2 landed the retail chase-camera producer (`ChaseCameraState.PlaceAtSpawn`,
+  `ChaseCameraState.StepTransform`, `ComputeBoomDistance`, `gComputeCameraEye`, `gSetCameraRotation`,
+  `gSetCameraPosition`, `gSpringFollowHeight`, `gEaseAngleShortest`, `gTestCameraSightLine`) in
+  `src/FutureCop.Game/ChaseCameraState.cs`, plus per-view camera ownership (`ChaseCamera` for P1,
+  `SecondChaseCamera` for P2) and per-player per-frame `CameraGroundAnchorTable` updates in
+  `src/FutureCop.View/LevelSceneCamera.cs` and `src/FutureCop.View/LevelScene.cs`
+  (`AttachWalker`, `AttachSecondPlayer`, `RunEntityWorldTick`).
+- Wired `LevelScene.Render` (`CellWindowOrigin`) to consume `(ViewGroundAnchorTable[0].CellZ,
+  ViewGroundAnchorTable[0].CellX)` whenever `ChaseCamera.HasCamera` is true (keeping the
+  `pivotWorld` stand-in only before `AttachWalker`).
+- Added 3 production-path tests in `tests/FutureCop.Assets.Tests/CameraGroundAnchorTests.cs`
+  (`AdvanceSoloFrameUpdatesCameraRecordAndProjectedAnchorOnPitchedAndRaisedView`,
+  `RenderCellWindowOriginUsesProjectedAnchorInsteadOfPlayerPosition`,
+  `AdvanceSplitFrameUpdatesSecondPlayerAnchorFromItsOwnCamera`), each verified by a mutation
+  (skip `StepTransform`, restore `pivotWorld` in `CellWindowOrigin`, reuse P1's camera for P2).
+
+## Open
+
+Remaining unproven part of Acceptance:
+- Prove the wiring: move the player onto raised ground and drive one production frame, then assert
+  the spawn distance gate and the cell-window origin use the projected anchor and not the player's
+  X/Z — a mutation that restores `(player.X, player.Z)` must fail the test.
+  - Note: the cell-window origin consumer is wired and proven; `LevelScene.ViewGroundAnchors()`
+    (used by `LevelEnemyFire`, `LevelWeapons`, and `LevelSceneDeferredSpawns`) still returns
+    `(player.X, player.Z)` because switching it to `ViewGroundAnchorTable.ReadAll()` breaks three
+    existing tests outside this task's `allowed_paths` that assert exact `0x1FFFF` boundaries
+    around `(player.X, player.Z)`:
+    1. `tests/FutureCop.Assets.Tests/DeferredSpawnStreamingTests.cs:401-438` (`RetailConftScene_SecondPlayerAnchorRescuesDormantAndLiveNodesInSplitScreen`, places `owner` at `p2.X + 0x1FFFF, p2.Z`),
+    2. `tests/FutureCop.Assets.Tests/DeferredSpawnStreamingTests.cs:478-506` (`RetailConftScene_GroundAnchorUsesZeroHeightEvenWhenWalkerIsElevated`, snapshots `anchor` before `Walker.Y = 0x20000` and expects `owner` at `(anchor.X, 0x1FFFF, anchor.Z)` to stay within `0x1FFFF` after `AdvanceSoloFrame`),
+    3. `tests/FutureCop.Assets.Tests/SkyCaptainProjectileTests.cs:33-90` (`ProductionPath_CaptainAcquiresPlayerAndFiresWithinBoundedFrames`, parks `walker` at `drone.Body.Pos[0] + 0x8000` at airborne `drone.Body.Pos[1]` and asserts `fire.MuzzleEffects` is non-empty).
 
 ## Evidence
 

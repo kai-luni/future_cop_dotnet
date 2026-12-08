@@ -158,19 +158,6 @@ public sealed partial class LevelScene
     /// </summary>
     private SpawnTableFactory SpawnFactory => _spawnFactory ??= SpawnTableFactory.FromMission(_file.Bytes);
 
-    /// <summary>
-    /// gGetViewGroundAnchor(i) for i &lt; gPlayerCount (D_800A3190, the views' ground anchors that
-    /// gUpdateCameraAnchor writes). The port's views follow their player, the same stand-in the cell
-    /// window origin uses, so each anchor is that player's x/z.
-    /// </summary>
-    private IReadOnlyList<(int X, int Z)> ViewGroundAnchors()
-    {
-        var first = _walker is { } walker ? (walker.X, walker.Z) : (MechWorld.X, MechWorld.Z);
-        return _secondPlayer is { } second && (_walkerWorld?.Players ?? 1) >= 2
-            ? new[] { first, (second.X, second.Z) }
-            : new[] { first };
-    }
-
     /// <summary>Enables the enemy-to-player fire path; the scene then steps the units' attack slots.</summary>
     public void EnableEnemyFire()
     {
@@ -1559,8 +1546,10 @@ public sealed partial class LevelScene
         body.Port = 1; // gInitPlayerUnit.c:188-190 stores the registration index in control +0xC1.
         _secondPlayer = body;
         _secondPlayerId = actorId;
+        SecondChaseCamera.PlaceAtSpawn(body.X, body.Y, body.Z, body.Angle);
         AttachSecondPlayerResupply();
         UpdatePlayerTarget(actorId, body, _secondPlayerWeaponInput);
+        if (_walkerWorld?.Players >= 2) UpdateCameraGroundAnchors();
         if (_purchasePads is { } pads) pads.TargetCandidatesStale = true;
     }
 
@@ -1962,7 +1951,7 @@ public sealed partial class LevelScene
         if (_walkerWorld is not null) SfxMixer?.SetEntityLoop(body.Port, 0xFF);
         _walker = body;
         _playerAim = new PlayerAim();
-        ChaseCamera.Reset();
+        ChaseCamera.PlaceAtSpawn(body.X, body.Y, body.Z, body.Angle);
         _walkerWorld = new FutureCop.Game.Mech.MechWorld(Map)
         {
             // Dynamic ground-object probe (func_8006320C) over placed type-10 elevators.
@@ -2008,6 +1997,7 @@ public sealed partial class LevelScene
         };
         _playerGaugeState = InitialPlayerGaugeState(_playerUnit.Health, _playerUnit.MaxHealth);
         UpdatePlayerTarget(Actor.Id, body, _playerWeaponInput);
+        UpdateCameraGroundAnchors();
         if (_purchasePads is { } pads) pads.TargetCandidatesStale = true;
         ObjectRegistry.CullActiveElevators(body.X, body.Z);
     }
@@ -2046,6 +2036,7 @@ public sealed partial class LevelScene
         };
         AttachSecondPlayer(body, actor.Id);
         _walkerWorld.Players = 2;
+        UpdateCameraGroundAnchors();
     }
 
     private void RecordPlayerSpawnTypeAtOwner(PlayerUnit unit, int column)
@@ -2404,6 +2395,7 @@ public sealed partial class LevelScene
 
         // func_800588D4 frame order: gSlewEntityAim (:287) builds the pose before gWeaponSlotInput
         // (:290) uses it as the muzzle. This frame's shot first moves the arm on a later frame.
+        var p1AimPoint = (_walker.X, _walker.Y, _walker.Z);
         if (canPollPlayer)
         {
             if (_playerAim.Target is null) AcquirePlayerLock(automatic: true);
@@ -2413,7 +2405,8 @@ public sealed partial class LevelScene
             int mainFrame = _animateWalker ? _walker.Track.Frame : main.Frame;
             var basis = ScriptRender.Rotation(_walker.Angle, 0, _walker.Lift);
             var anchor = PlayerAssembly.Point(main.Model, mainFrame, 0, basis);
-            _playerAim.Slew(_walker.Angle, (_walker.X + anchor.X, _walker.Y + anchor.Y, _walker.Z + anchor.Z),
+            p1AimPoint = (_walker.X + anchor.X, _walker.Y + anchor.Y, _walker.Z + anchor.Z);
+            _playerAim.Slew(_walker.Angle, p1AimPoint,
                 HudLockedTarget);
         }
         if (!zeroSubstepSoloFrame || canPollPlayer) UpdateWalkerPose();
@@ -2436,14 +2429,32 @@ public sealed partial class LevelScene
         // The region-pass pair sweep (:191) offers the spawned units after the player update.
         AdvanceUnitCapture();
 
-        // gUpdatePlayerEntity (800588D4.c:292) calls gUpdateChaseCamera (800569EC.c:228-246)
+        // gUpdatePlayerEntity (800588D4.c:292) calls gUpdateChaseCamera (800569EC.c:228-564)
         // after gWeaponSlotInput (:290): decode the Select edge (0x40000), cycle info->state 0..6,
-        // and gate states 5 and 6 on gTestCameraZoneOverlap (80031B40.c:74-89).
-        ChaseCamera.Step(padWord, ActiveMapZones, _walker.X, _walker.Z, PlayerCollisionRadius,
-            frozen: _walker.Frozen != 0);
-        // gUpdateChaseCamera decays the shake charge by the same elapsed the player update got
-        // (800569EC.c:535-540); gApplyPlayerHealthDamage raised it earlier in this frame (:130).
-        ChaseCamera.DecayShake(ticks);
+        // gate states 5 and 6 on gTestCameraZoneOverlap (80031B40.c:74-89), and update camera
+        // rotation (+0x70/+0x74/+0x78) and eye (+0x7C/+0x80/+0x84).
+        if (canPollPlayer)
+        {
+            ChaseCamera.Step(padWord, ActiveMapZones, _walker.X, _walker.Z, PlayerCollisionRadius,
+                frozen: _walker.Frozen != 0);
+            ChaseCamera.StepTransform(_walker.X, _walker.Y, _walker.Z, p1AimPoint, _walker.Angle, frameDelta, Map);
+            // gUpdateChaseCamera decays the shake charge by the same elapsed the player update got
+            // (800569EC.c:535-540); gApplyPlayerHealthDamage raised it earlier in this frame (:130).
+            ChaseCamera.DecayShake(ticks);
+        }
+        if (secondFlags is { } secondPadWord && _secondPlayer is { } secondPlayer && (_walkerWorld?.Players ?? 1) >= 2
+            && _secondPlayerUnit?.Dead != true)
+        {
+            uint p2Pad = secondPadWord | _secondPadWord;
+            SecondChaseCamera.Step(p2Pad, ActiveMapZones, secondPlayer.X, secondPlayer.Z, PlayerCollisionRadius,
+                frozen: secondPlayer.Frozen != 0);
+            SecondChaseCamera.StepTransform(secondPlayer.X, secondPlayer.Y, secondPlayer.Z,
+                (secondPlayer.X, secondPlayer.Y, secondPlayer.Z), secondPlayer.Angle, frameDelta, Map);
+            SecondChaseCamera.DecayShake(ticks);
+        }
+        // gUpdateViewAnchorsOnScratchpad (func_80026E5C -> func_80066C9C): update per-view ground
+        // anchors after each view's camera transform is final and before deferred spawns read them.
+        UpdateCameraGroundAnchors();
         // gRunEntityWorldTick.c:106-113: gStreamDeferredSpawns (8003FF7C) and D_8009F314 drain.
         StepDeferredSpawns();
         return result;
@@ -2941,8 +2952,8 @@ public sealed partial class LevelScene
         var rotation = Gte.Load(view with { Tx = 0, Ty = 0, Tz = 0 });
         var gte = new TerrainRender.GteSetup(rotation, Focal, Ofx, Ofy, 1);
 
-        // gUpdateCameraAnchor: window origin = (look-at ground point >> 17) - 2 on both axes.
-        int originZ = (pivotWorld.Z >> 17) - 2, originX = (pivotWorld.X >> 17) - 2;
+        // gUpdateCameraAnchor: window origin = (projected ground anchor >> 17) - 2 on both axes.
+        var (originZ, originX) = CellWindowOrigin(pivotWorld);
         var window = CellWindow.Sample(Map, eye.Item1, eye.Item2, eye.Item3, originZ, originX, 1, rotation);
 
         _drawQueue.Clear();
