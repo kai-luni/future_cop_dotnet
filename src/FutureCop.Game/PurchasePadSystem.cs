@@ -67,7 +67,17 @@ public sealed class PurchasePad
     /// <summary>Field selector for type-14 triggers (<c>self-&gt;unkA1</c>, <c>8002F8B8.c:64</c>).</summary>
     public byte MatchSelector { get; }
 
-    /// <summary>RPNS offset of the primary trigger script (slot 0, executed on pad activation).</summary>
+    /// <summary>
+    /// The port's "no script" sentinel for <see cref="Script0Offset"/>. Retail never needs one: the
+    /// loader rebases every queued request by the RPNS pool base before its tag switch
+    /// (gLoadQueuedAssets.c:145, <c>gRegisterResourceWithBias.c:29</c>), and the zone loader copies
+    /// that rebased word into <c>node-&gt;script</c> (gLoadMapZone.c:115), so a raw offset of 0 becomes
+    /// the pool base - never 0 - and <c>if (node-&gt;script != 0)</c> (gTestMapZoneTrigger.c:106) tests
+    /// an absolute address. The port keeps the raw offset, so it needs a separate marker.
+    /// </summary>
+    public const int NoScript = -1;
+
+    /// <summary>RPNS offset of the primary trigger script (slot 0, executed on pad activation); <see cref="NoScript"/> when absent.</summary>
     public int Script0Offset { get; set; }
 
     /// <summary>RPNS offset of the enable/capture script (slot 2, executed by cmd 0x7A when flags &amp; 0x20).</summary>
@@ -1025,8 +1035,8 @@ public sealed class PurchasePadSystem
     /// Runs the script of a map zone whose box test fired (<c>func_80031C74</c>, 80031C74.c:106-108):
     /// <c>gInterpretEntityScript(node-&gt;script, 0, other-&gt;unk14 &amp; 0x7FFF, 0)</c>. The VM of the C
     /// node list is the same one the pads share, so a node the node list owned needs no separate VM.
-    /// The script slot is the record's Cact slot 0 (see <see cref="ResetMapZoneScript"/>); it is 0 for
-    /// every zone of CONFT.MIS except 5, 234 and 240, and a 0 slot skips the call.
+    /// The script slot is the record's Cact slot 0 (see <see cref="ResetMapZoneScript"/>); a slot the
+    /// port marks <see cref="NoScript"/> skips the call.
     /// </summary>
     public PurchaseResult FireMapZone(PurchasePad pad, ICsacNodeId target)
     {
@@ -1036,8 +1046,14 @@ public sealed class PurchasePadSystem
         int before = VmState.GameSession[scoreSlot];
         // 80031C74.c:106-115: a missing script only skips the VM call, not the box hit.
         // The script word is node+0x18 (asm/us/main.s:40283); node+0x1C is the cached target
-        // (80031DE8.c:112-118), which is the word zeroed by the loader (800319D4.c:139).
-        var result = pad.Script0Offset == 0
+        // (80031DE8.c:112-118), which is the word zeroed by the loader (gLoadMapZone.c:139).
+        // Retail's non-zero test (gTestMapZoneTrigger.c:106) tests an absolute pointer: the queued
+        // request's +0x24 word is rebased by the RPNS pool base before the tag switch
+        // (gLoadQueuedAssets.c:145, gRegisterResourceWithBias.c:29) and the zone loader then copies
+        // the rebased value into node->script (gLoadMapZone.c:115), so a raw offset of 0 becomes the
+        // pool base and still runs the pool's first script (CONFT.MIS Cact 106). The port keeps the
+        // raw offset, so only an offset the port has no script for is negative (<see cref="NoScript"/>).
+        var result = pad.Script0Offset < 0
             ? new PurchaseResult(true, false, 0, before, before)
             : RunPadScript(pad.Script0Offset, target.RecordId, before, scoreSlot);
         // 80031C74.c:110-113: flag 1 retires a live non-player target after the script,

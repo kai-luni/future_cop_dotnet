@@ -192,7 +192,9 @@ public sealed class MapZoneReleaseTests
             {
                 if (commandTag.HasValue ? pad.RecordId == commandTag.Value : (pad.RecordId == 106 || pad.RecordId == firstRecordId))
                 {
-                    pad.SetMapZoneScript(0);
+                    // Offset 0 is a real script (the pool base), so a scriptless node needs the
+                    // port's sentinel (PurchasePad.NoScript).
+                    pad.SetMapZoneScript(PurchasePad.NoScript);
                     pad.MapZoneTimer = 0;
                 }
                 else
@@ -307,7 +309,7 @@ public sealed class MapZoneReleaseTests
 
         // 1) Type-1 live entity hit by a flag-1 stay zone must not receive ResetFlag or retire.
         stayZone.Flags = 0x03;
-        stayZone.SetMapZoneScript(0);
+        stayZone.SetMapZoneScript(PurchasePad.NoScript); // offset 0 is a real script, not "none"
         var playerLike = new LiveMapZoneProbe(recordId: 75, dispatchType: 1, stayZone.WorldX, stayZone.WorldY, stayZone.WorldZ)
         {
             RetireScript = 99,
