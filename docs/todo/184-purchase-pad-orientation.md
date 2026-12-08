@@ -86,3 +86,120 @@ orientation the original gives them.
 - Whether the defect is a global composition error (affecting all `SceneProps`) or specific to the
   pad tiles is exactly what step 2 has to settle; if it is global, other `SceneProps` are already
   drawn wrong today and the census tests would not have caught it.
+
+## Implementation
+
+Status: **cause not established**. No divergence exists in the node-orientation path this todo
+names, and the pad graphics the report describes are not drawn by that path. Everything below is a
+retail-data result from `build/disc/files/PA/CONFT.MIS`; no production file was changed.
+
+### The original's node orientation, step by step
+
+- `gLoadActorChunk.c:109-110` (`case 0x60: gLoadDeferredSceneAsset`) resolves the record's first
+  `aRSL` Cobj and calls `gSpawnSceneNode(record - 4, model, -1, 0)` (`gLoadDeferredSceneAsset.c:58-59`,
+  `gSpawnSceneNode.c:246`): request pointer = the `tACT` payload, `arg3` null, so the transform is
+  built from the record, never from a passed matrix.
+- Position: `node +0x28/+0x2C/+0x30 = req +0x08/+0x0C/+0x10`, y replaced by
+  `gQuerySurfaceHeight(pos, sel) + (req+0x1A << 4)` unless the alignment code `+0x1C` is -99
+  (`gSpawnSceneNode.c:292-299`).
+- Angles: `px = req+0x14`, `py = req+0x18`, `pz = req+0x16`, each replaced by
+  `func_80019668() & 0xFFF` when negative, `pz` forced to 0 and `+0x16` taken as the positional-sound
+  id when flag bit 0x40 of `+0x1D` is set (`:301-325`), then
+  `gBuildRotationMatrix(px, py, pz, &node->mat[0][0])` (`:326`).
+- `gBuildRotationMatrix` (func_800188D0): `x` is the Y turn, `y` the X turn, `z` the Z turn. For the
+  pad records only `x = 0x400` or `0xC00` is non-zero, so the `z == 0 && y == 0` arm applies
+  (`gBuildRotationMatrix.c:64-73`): `m[0] = cx`, `m[8] = m[0]`, `m[6] = sx`, `m[2] = -sx`, `m[4] =
+  0x10000`, `m[1] = m[3] = m[5] = m[7] = 0`, with `(sx, cx)` from `gSinCos` (func_8001846C,
+  `gSinCos.c:26-46`: 4096-step table, quadrants 0..3 = `(s, c)`, `(c, -s)`, `(-s, -c)`, `(-c, s)`).
+  The 9 words are row-major, i.e. rows are the images of the local axes in the engine's row-vector
+  convention: `gGteLoadRotation` (func_80010820) packs `R11 = m[0]`, `R12 = m[3]`, `R13 = -m[1]`,
+  `R21 = m[6]`, `R22 = -m[4]`, `R23 = -m[7]`, `R31 = m[2]`, `R32 = m[5]`, `R33 = m[8]` (register
+  pairs `$0..$4`, first component in the low half), i.e. `R = F*M^T` with `F = diag(1,-1,1)`, and
+  `mvmva` then computes `MAC = R*V = F*(v^T M)^T`.
+- Q6 row scales: row `i` (words `+0x4`, `+0x10`, `+0x1C`) times `(s8)(req+0x1F+i) >> 6`, skipped
+  when the three bytes are `0x40` (`gSpawnSceneNode.c:328-349`; the guard compares the byte and the
+  `u16` at `+0x20` against `0x4040`).
+- Upright correction: `req+0x22 != 0` sets flat 1, 3, 5, 7 to 0 and flat 4 to `0x10000`
+  (`:351-357`) — five writes, all present.
+- Draw: `gDrawCellWindowModels.c:243` submits the node; `gProjectModelInstance` (func_80013F08) hands
+  the node block (`+0x4` matrix, `+0x28` position) to `gTransformToViewSpace` (func_800178DC:
+  position -= eye, `gGteLoadRotation(camera->matrix)`, `gGteTransformWords(block, dest, 4)`) and
+  loads the result with `gGteLoadMatrix` (func_80010750) before `func_8001047C` projects the model
+  vertices. `func_8001006C` masks each word to `s16` after `>> 4` and stores `(IR1 << 4, -IR2 << 4,
+  IR3 << 4)`.
+
+`SceneProp.Basis` (`MapObjectRegistry.cs:589-608`), `MechWalker.RotationMatrix`
+(`MechWalker.cs:368-448`), `RetailAngles.SinCos`, `Gte.Load`/`Gte.Mvmva`/`Gte.Rtps` and
+`ScriptRender.Compose` reproduce every step above; the composed matrix equals `L * P` in row-major
+storage, which is exactly what `gTransformToViewSpace` + `func_8001006C` produce. Verified by
+arithmetic against the retail register packing (`tests/golden/render.vectors` `ml_pack` agrees) and
+by the C-derived constants now pinned in `tests/FutureCop.Assets.Tests/PurchasePadOrientationTests.cs`.
+
+### What the pads actually are
+
+Rendering CONFT through `LevelScene.Render` at the P1 base (`(562944, 871936)`) with retail data
+separates the layers:
+
+- The black floor plate with the yellow unit glyph at pads `106`/`107` is **map terrain**, not a
+  prop: disabling the type-0x60 pass (`ScenePropsDisabled`) and, separately, the type-11 sign pass
+  (`TerrainSignsDisabled`) leaves it byte-identical. No scene node of any kind sits at the pad
+  centre; the nearest model-62 tile (`196`) is 13562 manhattan units away.
+- The unit/cost glyphs are Cact **type-0x0B** actors (models 40 and 41) at `(560512, 872700)`,
+  `(568832, 897792)`, `(1405824, 830852)`, `(1397632, 806146)` with `+0x26` yaws 0x400, 0x800, 0xC00
+  and 0x000; they go through `LoadTerrainSigns` -> `gInitType11Entity.c:172-183` (the plain yaw
+  matrix `[c,0,-s; 0,0x10000,0; s,0,c]`, byte-identical to `MechWalker.RotationMatrix`'s yaw arm).
+- Model 62 is a wedge-shaped prop (vertices 0..23, 3DBB `0 -218 625 380 423 675 883 775`, apron at
+  local +z 1046..1300) drawn near, not on, the pads.
+
+So the todo's premise - purchase pads = model-62 type-0x60 nodes - does not hold on the shipped
+data, and the pad plate's painted arrow is a tile graphic, not a node transform.
+
+### Candidates eliminated
+
+1. Angle plumbing: `+0x14` is the yaw (`py = +0x18`, `pz = +0x16`), and `unk50.half.low = req+0x14`
+   in the spin path (`gSpawnSceneNode.c:270`) confirms it. Port matches.
+2. Yaw sense inside `RotationMatrix`: byte-for-byte the retail C for all four fast-path arms,
+   including `m[2] = -sx`, `m[6] = sx` and the `sy/cy/sx/cx >> 2` three-axis arm. `SinCos` matches
+   `gSinCos` quadrants exactly.
+3. The `Gte.Mat` row/column question: `Gte.Load` reproduces the func_80010750/80010820 packing and
+   `render.vectors`'s `ml_pack` matches it; `Compose` is `gTransformToViewSpace` + `func_8001006C`,
+   and the composition of a node basis with an inverse view lands exactly on the identity
+   (`PurchasePadOrientationTests`).
+4. Q6 scaling and the upright correction: row order, guard and the five flat indices match.
+5. `ShowPadMarkers` is viewer-only and off in play.
+6. The pad plate and the glyphs come from paths (terrain tiles, type-11 actors) whose orientation
+   math is also C-faithful; no per-model yaw table or pad special case was added, and none is
+   justified by the data.
+
+### Tests added
+
+`tests/FutureCop.Assets.Tests/PurchasePadOrientationTests.cs`:
+
+- `PadTile196KeepsTheAuthoredQuarterTurnThroughTheComposition` - basis, composed 9 words, composed
+  translation and the loaded `R`/`TR` of tile `196` (yaw 0x400), constants derived from the C by
+  hand (not read off the port).
+- `PadTiles352And353KeepTheAuthoredThreeQuarterTurnThroughTheComposition` - the same for `352`/`353`
+  (yaw 0xC00), whose front is the mirror of tile 196's.
+- `NonPadProp83StaysUnrotatedThroughTheSameComposition` - model-55 node `83` (yaw 0, no tilt, no
+  spin): identity basis and a composed matrix equal to the view, so a global composition change
+  cannot silently rotate unrelated props.
+
+Mutation evidence (each mutation reverted with `git checkout`, `git diff --stat` empty afterwards):
+
+| mutation | result |
+| --- | --- |
+| `RotationMatrix` yaw arm `m[6] = -sx; m[2] = sx` | 2 failed (both pad tests), guard green |
+| `ScriptRender.Compose` load `pw[i*3+j]` instead of `pw[j*3+i]` | 3 failed (all) |
+
+Full suite with `FC_REQUIRE_RETAIL=1` (`dotnet test tests/FutureCop.Assets.Tests/FutureCop.Assets.Tests.csproj`):
+4569 passed, 0 failed, 0 skipped, exit 0 (was 4566 before the three new tests).
+
+### Open
+
+- The reported defect is not reproducible from the data: the pad plate is terrain and every
+  orientation path involved is C-faithful, so the tests above pin the retail orientation rather than
+  a fix. To close this, the playtest needs the base, the pad id and a screenshot of the original next
+  to the port's render for that same view.
+- If the arrow on the pad plate really is mirrored against the original, the remaining suspect is the
+  tile packet's UV-to-corner pairing in `TerrainRender.EmitPolygon` (func_800648E8), which is outside
+  this todo's scope and has no per-pixel reference in this worktree.
