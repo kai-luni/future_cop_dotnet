@@ -41,10 +41,11 @@ loadout containing them is dead weight the player cannot distinguish from a miss
 
 ## Implementation
 
-Two of the five families are closed on `task/t97`; the other three stay open with the exact
-remaining gap under Open. Every new test drives the shipped id through
-`LevelScene.AdvanceSoloFrame` (pad -> `LevelWeapons`), and each was shown red with its production
-change removed.
+All five families are settled on `task/t97`: `0x05`/`0x09` and `0x0D` are ported, `0x0F` is
+ported where the shipped data reaches a consumer, and `0x11` is proved inert for the shipped
+columns. Each new test drives the shipped id through `LevelScene.AdvanceSoloFrame`
+(pad -> `LevelWeapons`) or the shipped spawn record through its production path, and each was
+shown red with its production change removed or inverted.
 
 ### Family 0x05 / 0x09 - kind-15 motion and proximity contact (closed)
 
@@ -97,6 +98,77 @@ change removed.
 - Mutations: removing the contact call -> 1 red; replacing the spring with a constant target
   radius -> 1 red.
 
+### Family 0x0F - the cell-event word (consumed and ported; the shipped weapon's branch is inert)
+
+- The previous audit reported `+0x2E` as only the event id of `gHandleObjectEventMessages.c:105`.
+  That is one of five readers. Searched as the literal offset (`0x2E`, `unk2E`, `field2e`,
+  `eventId`, `->event`) over every C file, as the definition-pointer dereference
+  (`lw $v0, 0x20($s0)` then `lhu $v0, 0x2E($v0)`) in `asm/us/main.s`, and through the
+  `Source`/`Def`/`Sub`/`Unk5C048Def` struct views:
+  1. `gSpawnObjectFromTable.c:411-417` - strength `+0x2E` and radius `+0x30` of a
+     `gApplyRadialContactDamage` (`func_800410BC`) blast at the spawn point; a non-positive
+     radius sends the new object message 9 instead (:415).
+  2. `gTickEffectNodes.c:116`, `:144`, `:146` - the truthiness gate of the `func_8006D520` call
+     (asm `0x8006D8D4`, `0x8006DB6C`, `0x8006DBBC`).
+  3. `gDrawGroundMarker.c:103` (`func_80041428`) and `:131` (`func_800413EC`) - the strength
+     argument of both wrappers.
+  4. `gHandleObjectEventMessages.c:105` - the event id of `handler->callback(14, ...)`.
+  5. `gHandleBeamObjectMsg.c:167` - `def->event` handed to `gCreateRibbonBeam` (ribbon kinds only,
+     never a kind-0x5C cell).
+- Ported: reader 1, on the installed D_800A7040 record. `SpawnRecordCell` now carries `+0x2E`
+  (mutable) and `+0x30`; the store of `gWriteCellEventValue.c:59-61` goes through
+  `MapObjectRegistry.SetSpawnCellEventValue` (kind-0x5C guard of `:59`), so the write and the read
+  share one word again, and `LevelScene` wires `OnRadialContact` to
+  `RadialContactDamage.Apply` (no source record: `D_8009F374` is 0 on this path).
+- Shipped records that exercise it: row 0 column `0x47` (kind 0x57, `1000` / `119`) and row 1
+  column `0x6B` (kind 0x5C, `50` / `20291` - superseded in the bank by a later kind-0x5A record).
+- Inert for the shipped weapon: column `0xAA` is kind 0x5C with `+0x2E = 0x12C` and `+0x30 = 0`,
+  so `:412-415` takes the message-9 branch. That branch needs the table objects' `func24` chain
+  (`gHandleDomeMeshEffect.c:92` -> message 9 -> `gHandleObjectEventMessages.c:99-113` -> the
+  anchor's link -> the *player's* handler), and the delivered record is the 12-byte
+  `struct Unk3C980Event` while `gHandlePlayerHitMessage.c:82-88` reads `+0x1A`/`+0x24` of it - past
+  its end. The port keeps no such chain and the store is a no-op on the value anyway: the firing
+  half's `def + 0x0C` is `0x12C`, exactly the word the level already holds.
+- Readers 2/3 read the same word while the object lives. For column `0xAA` the gate opens
+  (`300 != 0`) and the width `+0x4C` (`58982`) already exceeds the limit `+0x38` (`2048`), so the
+  object retires on its first tick and `func_8006D520` runs there (`+0x9A != +0x12` after the
+  growth of `+0x34`). What it does not reach is a candidate: the banded wrapper's inner dead zone
+  is the previous width shifted left by four (`58982 << 4 = 0xE67E0`), far above the whole culled
+  entity range, so `func_800410BC`'s `d >= D_8009F324` test rejects every object. Not ported:
+  recorded instead of invented.
+- Tests (`CellEventConsumptionTests`): `ShippedCellEventRecordsBlastAtTheSpawnPoint` (column
+  `0x47` blasts a probe 100 units inside its 119 radius and not one at 500; column `0xAA` spawns
+  without a blast), `ShippedCellEventWritesTheInstalledRecordAndBlastsNothing` (id `0x23` writes
+  `0x12C` into the installed word and no candidate of the cell takes a hit),
+  `CellEventStoreIgnoresNonDomeMeshRecords` (the kind-0x5C guard).
+- Mutations: dropping the contact call -> 1 red; dropping the 0x5C guard -> 1 red; dropping the
+  bank write -> 1 red; installing the first record of a cell instead of the last -> 2 red.
+
+### Family 0x11 - the attach node's sweep (confirmed inert for shipped data)
+
+- The gate is `gHandleBeamSweepEffect.c:99` and `:105`: `obj->unk20->type == 0x57` reads the
+  spawned object's definition kind at `+0x04`. Every reader of the node payload words
+  `+0x1C/+0x1E/+0x2B` sits behind it: the lifetime tick and `gSweepBeamSegments`
+  (`gHandleBeamSweepEffect.c:106-121`, `func_8005C344`), and the contact spawn
+  (`gSweepBeamSegments.c:167-168`, `gSpawnBeamContactImpact.c:44-46`).
+- Shipped enumeration, all five PA missions: every half with action `0x11` spawns row-1 column
+  `0x64`, and the *installed* record of that column is kind `0x59`. The bank holds a kind-0x57
+  record first (payload `+0x32 = 4`) and a kind-0x59 one last (`+0x32 = 0x2000`);
+  `gInstallSpawnRecord` (`8003C404.c:55-69` with `8003C2A4.c:68,80-83`) replaces the slot, so the
+  0x57 record is never the live one. No shipped action-0x11 column resolves to the emitter kind.
+- Not ported, and inert for that reason: the segment sweep, the target-lifetime tick, the payload
+  words `+0x1E/+0x2B` and the `D_800A22B0` sprite pass. `+0x1C` is kept as
+  `WeaponEffectSpawn.ParamWord` (`gAttachPartEffect.c:254`); the other two are not written
+  because nothing can read them for kind 0x59. `D_8005CA04` additionally has no caller in the
+  decompiled corpus - only its address is taken (`asm/us/main.s 0x8005CDDC-0x8005CDE0`,
+  `gAttachPartEffect.c:244`) - so the sweep is blocked on an update loop the original does not
+  expose. A future 0x57 attach column must port `gHandleBeamSweepEffect` first.
+- Test: `NoShippedAttachmentColumnSpawnsTheEmitterKind` asserts the installed kind of every
+  shipped action-0x11 column across the five PA missions, plus the double install of column
+  `0x64` and the wins-last rule.
+- Mutation: installing the first record of a cell instead of the last -> that test and the
+  kind-0x5C guard test red.
+
 ## Open
 
 - `ShippedActionConsumesAmmoAndDispatches` still guards the dispatch of all five ids (sound,
@@ -104,30 +176,10 @@ change removed.
   column/kind/lifetime). It is an entry-point guard only, as the parity audit asked.
 - Whether every one of the five is reachable from a loadout the player can actually equip is
   still unverified: the pad scripts that equip specific ids were not traced.
-- **Family 0x0F (cell event, id 0x23) - open.** The port spawns the column through the row-1
-  spawn table, writes the firing half's `def + 0x00` into the record's `+0x2E`
-  (`gWriteCellEventValue.c:58-61`, `gSpawnObjectFromTable.c:347-349`) and shows the object as a
-  viewer marker. Unported, and the reason the family is not closed: the `+0x2E` value is only
-  ever read as the object's *event id* by `gHandleObjectEventMessages.c:70-84`
-  (`func_8003C980`, message 9 -> `callback(14, handler, &event, 0)`), which needs the object's
-  link record and message-9 firing, and the kind-0x5C object's own handler chain
-  (`gHandleDomeMeshEffect.c:62-93` init, `gTickEffectNodes` stepping, whose `+0x2E` gate calls
-  `func_8006D520` every fourth frame). The port has no per-object handler/link chain, so the
-  written value currently reaches nothing but the spawn record.
-- **Family 0x11 (attachment/callback, id 0x12) - open.** The port keeps one node per owner,
-  clears bit 2 / sets bit 0 of the column's cell flags and spawns the object at the arm's part-0
-  vertex with the node lifetime `0x96` refreshed by later shots (`gAttachPartEffect.c:205-206,
-  222-223, 265-271`); that node is also only a viewer marker. Unported: the node's per-frame
-  callback `gHandleBeamSweepEffect` (`func_8005CA04`, installed at
-  `gAttachPartEffect.c:224-225`), whose `unk20->type == 0x57` branch ticks the target lifetime,
-  sweeps segments and delivers hits along them (`gHandleBeamSweepEffect.c:93-123`,
-  `gSweepBeamSegments`); the node payload words `+0x1C/+0x1E/+0x2B` from
-  `arg5+0x00/+0x0E/+0x13` (:234-237); the `0x0C` flag block and the `&node->self` owner
-  argument of `gSpawnTypeAtOwner` (:227-228); and the `D_800A22B0` sprite-pool render step.
-  Note for the next run: the shipped column `0x64` resolves to kind `0x59`, so the callback's
-  `0x57` branch is not taken for this weapon - the segment sweep has to be proved with a
-  `0x57` column before it can be counted for id 0x12.
 - Run of 2026-12-03: an independent expert confirmed the dispatch-level handling
   (all five actions consume ammo, queue the sound and take their branch) and that none of them
   is inert. This run closed the kind-15 proximity family (0x05/0x09) and the dome contact family
-  (0x0D); the `0x0F` and `0x11` object/callback families above are the residue.
+  (0x0D).
+- Run of 2026-12-04: the `0x0F` word was traced to four readers the earlier audit had missed, and
+  its spawn-time consumer is ported; both `0x0F` and `0x11` are closed as inert for the shipped
+  data (see Implementation).
