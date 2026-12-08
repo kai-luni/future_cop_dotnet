@@ -556,7 +556,9 @@ public sealed class LevelWeapons
     /// Centre, :218-243: a player owner (<c>+0x16 == 1</c>) copies its 3x4 matrix and lifts the y
     /// translation by 0x1000 (:227-228); every other owner fetches part 0 through
     /// gTransformPartVertex. The port's owner is the walker, whose +0x50 is <see cref="MechBody"/>
-    /// and whose y therefore gets the same 0x1000.
+    /// and whose y therefore gets the same 0x1000. The pose is the last one the fire path recorded:
+    /// the block update runs before this frame's gWeaponSlotInput, like gUpdateWorldEffects in the
+    /// entity world tick that precedes the player update.
     /// </para>
     /// <para>
     /// Contact, :301-368: D_800A8F90 entries are skipped when their id +0x08 is not positive
