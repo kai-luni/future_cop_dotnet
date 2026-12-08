@@ -248,6 +248,52 @@ Fifth delivery on `task/eight-1208-77-cact` (the remaining linked-prop kinds, th
   falls back to the actor origin (1), loader restricted to kind 6 (2), parent origin replaced by the
   record's ground point (1).
 
+Sixth delivery on `task/eight-1208-77-queue` (shared `+0xC` queue for `func_8005FFB8` on linked props):
+
+- **C opcode audit (`gApplyAttackCommands.c:61-109`, `asm/us/main.s:93334-93421`).**
+  `func_8005FFB8` walks up to four `{op, arg}` slots at `obj +0x0C` (`while (i < 4)` at `:73`),
+  stopping on `op == 0` (`:75-77`):
+  - `0x1E`: `arg == 0` sets `obj->flags |= 0x100`, non-zero clears `0x100` (`:88-94`); consumes via
+    `func_8002A5B4` (`:107`).
+  - `0x1F..0x23`: writes `obj->unk06 = op - 0x1E` (`1..5`) and `obj->unk08 = arg` (`:80-87`); consumes
+    (`:107`).
+  - `0x26`: looks up `func_8005FF70(arg)`; when `idx >= 0`, writes `obj->entry = &D_800A2300[idx]`
+    and `obj->unk20 = obj->entry->unk02` (`:95-101`); always consumes (`:107`).
+  - `0x24`, `0x25` and `0x3E`: not in `func_8005FFB8` (`slti $v0, $v1, 0x24` then `beq $v1, 0x26`
+    at `main.s:93352-93367`); hit `default: p += 2; i++; continue;` (`:102-105`), leaving them
+    queued without stopping the walk. `0x3E` is instead handled upstream by `func_8004CECC`
+    (`gDispatchQueuedEntityCommands.c:111-113`, `entity->unk23 = arg`, consumed at `:212` before
+    message 6).
+- **Explicit shared queue (`EntityCommandQueue.cs`, `EnemyEntities.cs`, `PurchasePadSystem.cs`,
+  `LinkedPropPlacement.cs`).** `EntityCommandQueue` moves to its own file (`RawOps`/`RawArgs`);
+  `AttackCommandQueue` wraps `EntityCommandQueue` (`SharedQueue`) and `EnemyEntity.BindCommandQueue`
+  binds the attack owner's `+0x0C` view to the host entity's queue. `LinkedPropPlacement.StepMessage6`
+  calls `attackOwner.BindCommandQueue(commands)` before `DispatchModelVariantCommands`
+  (`gUpdatePropTick.c:170`), preserving `:170` -> `:171` (`Model` null guard) -> `:172`
+  (`gStepAttackScheduler.c:165-167` -> `func_8005FFB8`) -> `:173-291` (`Tick`) -> `:293-296`
+  (`Animation`).
+- **Regressions (`SchedulerCommandQueueTests` + updated `LinkedPropPlacementTests.ShippedM4A1Group32...`
+  through `LevelScene.AdvanceSoloFrame`):**
+  - `ShippedM4A1_Scripts0x21aAnd0x577_ClearAndSetAttackDisableBitAndFiringThroughAdvanceSoloFrame`:
+    zone 409's `0x21a` sends `(421, 0x1E, 1)`, clearing `Slot.Flags` bit `0x100` so prop 421
+    acquires `scene.Actor.Id` and emits key-12 fire sounds (`ArmySounds`) while group-32 peer 396
+    stays disabled (`0x100`); retiring `Csac` 399 runs `0x577` (`0x2D, 0` and `0x1E, 0`),
+    restoring `0x100` on 421/396 and halting 421's timeline and firing. `ShippedM4A1Group32...`
+    now asserts `(0x1E, 1)` and `(0x1E, 0)` consumption and `Slot.Flags & 0x100` instead of the
+    pre-delivery "0x1E stays queued" gap.
+  - `ShippedM3B_Script0x1f3_LeavesForeign0x3EInSharedQueueAndConsumesTrailingAttackOpcodes`:
+    zone 172's `0x1f3` delivers `(55, 0x2D, 1)` and `(55, 0x3E, 0)`; `(0x3E, 0)` stays intact at
+    slot 0 across `func_8002CB20` and `func_8005FFB8` without mutating `Slot`, and trailing
+    `0x26`/`0x22`/`0x1E` and `0x26`/`0x1F` opcodes behind it are consumed and enable direct-shot
+    firing (`ArmyShots`).
+  - `LinkedProp_VariantDispatchPrecedesModelGuard_SchedulerBehindGuard_And24_25StayQueued`:
+    `Model == null` consumes `0x2D` (`:170`) and leaves `0x1E` queued (`:171`); `Model != null`
+    leaves `0x24`/`0x25` queued while consuming unknown-key `0x26` without mutating `Slot`.
+- **Mutations killed on the 12 focused tests (`SchedulerCommandQueueTests` + `LinkedPropPlacementTests`):**
+  bypass `BindCommandQueue` (4 failures), move scheduler outside `Model` guard (2), swallow `0x1E`
+  in `DispatchModelVariantCommands` (4), skip `0x1E` in `ApplyCommands` (3), skip `0x1F..0x23`
+  (1), skip `0x26` (2), halt instead of advance on unknown opcode in `ApplyCommands` (2).
+
 ## Open
 
 - The kinds 8/33/36 type-11 base is a pose on the `CactLinkedPropEntity`, not the second live entity
@@ -266,11 +312,11 @@ Fifth delivery on `task/eight-1208-77-cact` (the remaining linked-prop kinds, th
   ported; no shipped mission carries a type 36, so nothing exercises them.
 - Kind 30's four model references at `obj +0x108` (`gInitObjectFromDef.c:337-353`, from the def's
   aRSL list) are not carried: no ported reader consumes them.
-- The scheduler step's own pass over the `+0xC` slots (`gStepAttackScheduler.c:162-167` ->
-  `func_8005FFB8`, opcodes `0x1E..0x26`) reads the port's owner-block queue (`EnemyEntity.Queue`), which
-  `PurchasePadSystem.SendEntityCommand` does not fill: foreign `0x1E..0x26` / `0x3E` pairs (seen in
-  M4A1 script `0x21a` for 421, `0x577` for group 32, and M3B `0x1f3` for 55) stay queued in
-  `EntityCommandQueue` where retail would apply them.
+- `PurchasePadSystem.RunEntityCommands` (`func_8004CECC`) handles only `0x3D` (`gDispatchQueuedEntityCommands.c:106-110`),
+  not `0x3E` (`entity->unk23 = arg`, `:111-113`), so `0x3E` (seen in M3B `0x1f3` for 55) stays in
+  `EntityCommandQueue` past both `func_8002CB20` and `func_8005FFB8`. `SpawnedCsacUnit` paths
+  outside `LinkedPropPlacement.StepMessage6` (the `Csac` type-8 `LinkedTurret` and mobile types
+  5/9/28 in `CsacUnitSpawner.cs`) do not bind `_attackOwner.Queue` to `CommandQueue`.
 - Only `SpawnedCsacUnit` and `CactLinkedPropEntity` receive unhandled tag/group sends via
   `PurchasePadSystem` (`IEntityCommandTarget`); markers, elevators, movers, pads and players keep their
   own routes.

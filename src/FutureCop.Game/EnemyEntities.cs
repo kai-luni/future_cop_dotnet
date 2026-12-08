@@ -3,14 +3,25 @@ namespace FutureCop.Game;
 /// <summary>
 /// Command queue of an entity: four (op, arg) byte pairs at object +0x0C.
 /// C: 8005FFB8.c:25-28 (struct Script5FFB8), 8002A5B4.c:9-13 (struct Blah).
+/// Backed by an <see cref="EntityCommandQueue"/> so the host entity's command queue and the
+/// scheduler's owner-block queue share the same four +0x0C slots explicitly.
 /// </summary>
 public sealed class AttackCommandQueue
 {
-    public byte[] Ops { get; } = new byte[4];
-    public byte[] Args { get; } = new byte[4];
+    internal EntityCommandQueue SharedQueue { get; }
+
+    public AttackCommandQueue() : this(new EntityCommandQueue()) { }
+
+    internal AttackCommandQueue(EntityCommandQueue sharedQueue)
+    {
+        SharedQueue = sharedQueue ?? throw new ArgumentNullException(nameof(sharedQueue));
+    }
+
+    public byte[] Ops => SharedQueue.RawOps;
+    public byte[] Args => SharedQueue.RawArgs;
 
     /// <summary>Opcode at slot 0, the object's +0x0C byte checked by func_80060238 (80060238.c:162-165).</summary>
-    public byte Command0 => Ops[0];
+    public byte Command0 => SharedQueue.RawOps[0];
 }
 
 /// <summary>Script block behind an owner's +0x9C pointer (80060238.c:18-20, 253-262).</summary>
@@ -216,6 +227,19 @@ public sealed class EnemyEntity
     /// <summary>s16 at ((block behind +0xB4)->+0xAC)+0x324 for class byte 0x12 (8005F6E8.c:250-254).</summary>
     public short TimerB4Sub324 { get; set; }
     public AttackCommandQueue Queue { get; set; } = new(); // +0x0C command queue
+
+    /// <summary>
+    /// Binds this attack owner block's +0x0C view to the entity's single
+    /// <see cref="EntityCommandQueue"/> so <see cref="EnemyAttackScheduler.Step"/>
+    /// (<c>gStepAttackScheduler.c:162-167</c> -&gt; <c>gApplyAttackCommands.c:61-108</c>) reads and
+    /// compacts the same four slots left by earlier passes.
+    /// </summary>
+    internal void BindCommandQueue(EntityCommandQueue queue)
+    {
+        ArgumentNullException.ThrowIfNull(queue);
+        if (!ReferenceEquals(Queue.SharedQueue, queue))
+            Queue = new AttackCommandQueue(queue);
+    }
     public SpawnBlock? SpawnBlock { get; set; }   // +0x9C
     /// <summary>
     /// Mode-3 line-of-sight verdict of func_800684AC per candidate; SkyCaptainSystem.BindMap wires it
