@@ -13,7 +13,8 @@ namespace FutureCop.Assets.Tests;
 /// </summary>
 /// <remarks>
 /// This pins the decode, the upload and the compositor. Live playback (CANM queueing, the 30-tick frame
-/// timing of func_80029748 and the gHudMode2 caller gate) is not wired into the game loop yet.
+/// timing of func_80029748 and the gHudMode2 caller gate) is pinned by todo 167 in
+/// <see cref="PortraitPlaybackTests"/>.
 /// </remarks>
 public sealed class PortraitPanelTests
 {

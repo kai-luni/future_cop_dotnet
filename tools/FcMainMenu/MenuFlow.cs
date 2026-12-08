@@ -733,6 +733,9 @@ public sealed class MenuFlow
                 Level.Render(Camera);
                 InGameHud.Paint(Level.Rgb, BuildHud(), Level.ScoreSession(Session),
                     Level.HudGlobals(Globals), Level.Vram);
+                // gEmitHudPanelSprite (func_800485AC) of the sub-screen: this host draws one view, so
+                // the solo face and P1's half of a split frame (sub-screen 0) are the ones painted.
+                Level.PaintPortraitPanel(Level.Rgb, 0);
                 FrameBlit.RgbToBgrx(Level.Rgb, LevelScene.Width, LevelScene.Height, bgrx, scale);
                 return;
             }
@@ -747,6 +750,7 @@ public sealed class MenuFlow
             a = GC.GetAllocatedBytesForCurrentThread();
             InGameHud.Paint(Level.Rgb, BuildHud(), Level.ScoreSession(Session),
                 Level.HudGlobals(Globals), Level.Vram);
+            Level.PaintPortraitPanel(Level.Rgb, 0);
             BytesHud = GC.GetAllocatedBytesForCurrentThread() - a;
             MsHud = Stopwatch.GetElapsedTime(t).TotalMilliseconds;
             t = Stopwatch.GetTimestamp();

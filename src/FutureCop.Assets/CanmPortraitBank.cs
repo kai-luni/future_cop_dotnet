@@ -103,7 +103,14 @@ public sealed class CanmPortraitBank
     /// the mask bit, on every pixel. The texels are therefore never the transparent 0x0000. The
     /// 5-bit components are the top bits of the port's MDEC model output.
     /// </remarks>
-    public void UploadFrame(Vram vram, int index, WveVlcTable table)
+    public void UploadFrame(Vram vram, int index, WveVlcTable table) =>
+        UploadFrame(vram, index, table, VramX, VramY);
+
+    /// <summary>
+    /// The same upload at the destination rectangle the drained ring entry carries
+    /// (gSubmitRenderFrame hands the entry's <c>unkC</c>/<c>unk10</c> to func_800861E4).
+    /// </summary>
+    public void UploadFrame(Vram vram, int index, WveVlcTable table, int x, int y)
     {
         ArgumentNullException.ThrowIfNull(vram);
         var frame = DecodeFrame(index, table);
@@ -115,6 +122,6 @@ public sealed class CanmPortraitBank
             ushort texel = (ushort)(0x8000 | ((b >> 3) << 10) | ((g >> 3) << 5) | (r >> 3));
             BinaryPrimitives.WriteUInt16LittleEndian(cells.AsSpan(i * 2), texel);
         }
-        vram.LoadRect(VramX, VramY, frame.Width, frame.Height, cells);
+        vram.LoadRect(x, y, frame.Width, frame.Height, cells);
     }
 }
