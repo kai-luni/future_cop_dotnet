@@ -332,6 +332,9 @@ public class LevelSceneRasterGoldenTests
                      .OrderByDescending(p => p.t.Key).ThenBy(p => p.i))
         {
             Assert.False(t.Semi);
+            Assert.True(t.Sz3 >= 0x100,
+                $"CONFT {configuration} point tile entered SZ3 < 0x100 window: SZ3=0x{t.Sz3:X}");
+            Assert.Equal(LevelScene.PointTileOrderKey(t.Sz3), t.Key);
             for (int y = t.Y; y < t.Y + t.Size; y++)
                 for (int x = t.X; x < t.X + t.Size; x++)
                     lastTile[(x, y)] = t.Colour;
