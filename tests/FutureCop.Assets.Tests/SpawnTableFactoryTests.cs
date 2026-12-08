@@ -114,4 +114,17 @@ public sealed class SpawnTableFactoryTests
         Assert.Equal(new byte[] { 7 }, Spawn(factory, 0x60, (0x40000, 0, 0)).Created.Select(c => c.SoundId));
         Assert.Equal(new byte[] { 7, 8 }, Spawn(factory, 0x60, (0, 0, 0)).Created.Select(c => c.SoundId));
     }
+
+    [Fact]
+    public void SharedRangeHelper_MatchesInclusiveBoundaryAndGroundHeightZero()
+    {
+        var anchors = new[] { (10_000, 20_000) };
+        Assert.True(SpawnTableFactory.IsInPlayerRange((10_000 + SpawnTableFactory.PlayerRange, 0, 20_000), anchors));
+        Assert.False(SpawnTableFactory.IsInPlayerRange((10_000 + SpawnTableFactory.PlayerRange + 1, 0, 20_000), anchors));
+        Assert.True(SpawnTableFactory.IsInPlayerRange((10_000, SpawnTableFactory.PlayerRange, 20_000), anchors));
+        Assert.False(SpawnTableFactory.IsInPlayerRange((10_000, SpawnTableFactory.PlayerRange + 1, 20_000), anchors));
+        Assert.Equal(
+            SpawnTableFactory.IsInPlayerRange((10_000 + 92_000, 0, 20_000 + 92_000), anchors),
+            DeferredSpawnStreaming.IsInRange((10_000 + 92_000, 0, 20_000 + 92_000), anchors));
+    }
 }
