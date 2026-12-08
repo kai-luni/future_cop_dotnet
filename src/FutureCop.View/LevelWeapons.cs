@@ -410,7 +410,7 @@ public sealed class LevelWeapons
                     shot = SpawnKind15(body, half, kind15Model, muzzle, target);
                 break;
             case 0x0D:
-                if (!ToggleDome(half.GapTicks))
+                if (!ToggleDome(half))
                 {
                     LastShot = $"slot {slot}: {record.Name} dome is off";
                     return 0;
@@ -480,38 +480,141 @@ public sealed class LevelWeapons
         return 1;
     }
 
-    private bool ToggleDome(int interval)
+    private bool ToggleDome(ShotDefinition half)
     {
         // gWeaponEffectUpdate.c:53-60: the first block of the owner, whatever slot it was
         // allocated for; an owner without one (a loadout without a kind-13 record) gets the lazy
         // slot-0 block, and a full table fails the call.
         var block = DomePool.FindOrAllocate(Slots);
         if (block is null) return false;
-        block.Interval = interval;
+        block.Interval = half.GapTicks;
         // gWeaponEffectUpdate.c:59-66: an untouched block initially has flags and time zero.
         if (_fireClock > block.ToggleDeadline) block.Active = !block.Active;
         block.ToggleDeadline = unchecked(_fireClock + 60);
+        // :89-92: an armed press copies the parameters of the firing half into the block, and a
+        // contact limit below the target radius follows it at 8/5. The C also switches flag bit 2
+        // on the owner's reserve word (stat +0x8A, :82-88); that bit only selects the 1000-damage
+        // and lobe-sprite branches of gUpdateDomeFieldEffect, neither of which is ported.
+        if (block.Active)
+        {
+            block.TargetRadius = half.DamageWord;
+            block.ContactLimit = ReadHalfWord(half, 0x10);
+            block.Damage = unchecked((short)half.ObjWord00);
+            if (block.ContactLimit < block.TargetRadius)
+                block.ContactLimit = block.TargetRadius * 8 / 5;
+        }
         return block.Active;
     }
 
+    /// <summary>
+    /// gUpdateWorldEffects (func_8005E0AC) for the owner's block, i.e. the per-frame
+    /// gUpdateDomeFieldEffect (func_8005D8F4) of one dome weapon: the spring and contact pass of the
+    /// armed block, then the ammo upkeep that spends from the counter of the slot the block was
+    /// allocated for (+0x54, reserve first, :244-291).
+    /// </summary>
     internal void UpdateDomeAmmo(int delta)
     {
         _fireClock = unchecked(_fireClock + delta);
-        // gUpdateDomeFieldEffect.c:244-291: the upkeep of the owner's block spends from the
-        // counter of the slot the block was allocated for (+0x54), reserve first.
         var block = DomePool.Find(Slots);
-        if (block is null || !block.Active || _fireClock <= block.ToggleDeadline ||
-            _fireClock <= block.NextSpend) return;
-        int domeSlot = block.Slot;
-        int counter = Slots.CounterOf(domeSlot, out bool reserve);
-        if (counter > 0)
+        if (block is null) return;
+        // :385-388: an unarmed block carries neither a radius nor a radius velocity.
+        if (!block.Active)
         {
-            counter--;
-            if (reserve) Slots.Reserve[domeSlot] = counter;
-            else Slots.Ammo[domeSlot] = counter;
+            block.Radius = 0;
+            block.RadiusVelocity = 0;
+            return;
         }
-        if (counter <= 0) block.Active = false;
-        block.NextSpend = unchecked(_fireClock + block.Interval);
+        if (_fireClock > block.ToggleDeadline && _fireClock > block.NextSpend)
+        {
+            int domeSlot = block.Slot;
+            int counter = Slots.CounterOf(domeSlot, out bool reserve);
+            if (counter > 0)
+            {
+                counter--;
+                if (reserve) Slots.Reserve[domeSlot] = counter;
+                else Slots.Ammo[domeSlot] = counter;
+            }
+            if (counter <= 0) block.Active = false;   // :270, disarmed by the empty counter
+            block.NextSpend = unchecked(_fireClock + block.Interval);
+        }
+        UpdateDomeContact(block, delta);
+    }
+
+    /// <summary>
+    /// The armed pass of gUpdateDomeFieldEffect.c:208-384: the damped spring that expands the field
+    /// toward its target radius, the owner-centred contact volume and the message 0xE the field sends
+    /// to every candidate inside it.
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// Spring, :208-213: <c>unk4C - v48</c> is the remaining distance, so
+    /// <c>velocity += ((target - radius) * 2 - velocity * 8) * dt &gt;&gt; 8</c> and
+    /// <c>radius += velocity</c>. The two radii of the contact comparison are taken from the radius
+    /// <em>before</em> that update (<c>v48</c> at :213, :216-217).
+    /// </para>
+    /// <para>
+    /// Centre, :218-243: a player owner (<c>+0x16 == 1</c>) copies its 3x4 matrix and lifts the y
+    /// translation by 0x1000 (:227-228); every other owner fetches part 0 through
+    /// gTransformPartVertex. The port's owner is the walker, whose +0x50 is <see cref="MechBody"/>
+    /// and whose y therefore gets the same 0x1000.
+    /// </para>
+    /// <para>
+    /// Contact, :301-368: D_800A8F90 entries are skipped when their id +0x08 is not positive
+    /// (:305), when their team byte +0x18 equals the owner's (:308) or when their flag word +0x24
+    /// carries 0x01000084 (:311). The broad phase rejects on any axis offset of
+    /// <c>+0x4E * 16</c> (:314-326) and the narrow phase compares the sum of the squared offsets -
+    /// each shifted right by four, squared and shifted back by twelve - with
+    /// <c>(v48^2 &gt;&gt; 12) + ((r + 2 * v48) * r &gt;&gt; 12)</c> for the candidate radius
+    /// r = +0x6E (:332-340). A hit kicks the radius velocity to -0x10 (:345) and sends message 0xE
+    /// - kind byte 8, the owner's +0x14 as source, the damage word as the payload - to the
+    /// candidate (:350-368). The damage is the block's +0x50 base word for every kind but 2, 7 and
+    /// 0xF, which take a 1-in-8 random 0x12C draw instead (:352-365): the C's 1000-damage branch
+    /// there is gated on flag bit 2, which the port does not model.
+    /// </para>
+    /// <para>
+    /// Not ported, all of it visual: the 3x4 matrix copy, the twelve lobe arcs of :235-241
+    /// (gSpawnLobeArc), the armed-lobe sprite of :370-376 (gTakeArmedLobePoint,
+    /// gCreateRibbonBeam) and the owner-facing dot test of :327-331, which needs flag bit 2 of the
+    /// owner slot.
+    /// </para>
+    /// </remarks>
+    private void UpdateDomeContact(DomeEffectBlock block, int delta)
+    {
+        if (delta <= 0) return;
+        int v48 = block.Radius;                                             // :208
+        block.RadiusVelocity += ((block.TargetRadius - v48) * 2 - block.RadiusVelocity * 8) * delta >> 8;
+        block.Radius += block.RadiusVelocity;
+        int twice = v48 * 2;                                                // :213
+        int scale = (v48 * v48) >> 12;                                       // :214
+        if (BeamHitWorld is not { } world) return;
+        var body = _lastBody;
+        int centreX = body?.X ?? 0, centreY = (body?.Y ?? 0) + 0x1000, centreZ = body?.Z ?? 0;   // :227-228
+        int limit = block.ContactLimit * 16;                                 // :314
+        var candidates = new List<LiveEntity>(world.Active.Count + ExtraHitTargets.Count);
+        candidates.AddRange(world.Active);
+        candidates.AddRange(ExtraHitTargets);
+        foreach (var candidate in candidates)
+        {
+            if (candidate.RuntimeId <= 0 && !ExtraHitTargets.Contains(candidate)) continue;   // :305
+            if (EntityCommandDispatch.TeamOf(candidate) == OwnerTeam) continue;              // :308
+            if ((candidate.Flags & 0x01000084) != 0) continue;                                // :311
+            if (candidate.PairCoord is not { } coord) continue;
+            int dx = unchecked(coord.X - centreX), dy = unchecked(coord.Y - centreY),
+                dz = unchecked(coord.Z - centreZ);
+            if (Math.Abs(dx) >= limit || Math.Abs(dy) >= limit || Math.Abs(dz) >= limit) continue;
+            int sx = dx >> 4, sy = dy >> 4, sz = dz >> 4;
+            int r2 = (coord.Radius + twice) * coord.Radius;                                    // :335-336
+            int dist = (sx * sx >> 12) + (sy * sy >> 12) + (sz * sz >> 12);                     // :332-339
+            if (dist >= scale + (r2 >> 12)) continue;                                           // :340
+            block.RadiusVelocity = -0x10;                                                       // :345
+            short damage = candidate.DispatchType is 2 or 7 or 0x0F
+                ? (short)(((int)(Random() & 7) == 7) ? 0x12C : 0)                               // :356-361
+                : unchecked((short)block.Damage);                                               // :364
+            // :350-368: msg.c = 8, msg.b = the damage word, msg.a = the owner's +0x14 and msg.d =
+            // the owner block. The port has no live entity for the player's weapon, so the
+            // attacker stays null like the beam callbacks (LevelScene hands it out for both).
+            candidate.HandleMessage(14, world, new DirectHit(BeamSourceWord, damage, 8, BeamAttacker));
+        }
     }
 
     private static ushort SpawnFlags(SpawnTableRecord record) => record.Payload.Length >= 0x34
