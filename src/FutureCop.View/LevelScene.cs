@@ -179,6 +179,15 @@ public sealed partial class LevelScene
                 _spawnFactory = SpawnTableFactory.FromMission(_file.Bytes);
                 _spawnFactory.Random = () => unchecked((uint)_weaponRandom.Next());
                 _spawnFactory.OnPeriodicEmitterSpawned = RegisterPeriodicEmitter;
+                // gSpawnObjectFromTable.c:411-413: the record's +0x2E strength and +0x30 radius start
+                // a func_800410BC blast at the spawn point. The walker is the level's active list
+                // (D_800A8F98) and the call carries no source record (D_8009F374 is 0 here).
+                _spawnFactory.OnRadialContact = (position, strength, radius) =>
+                {
+                    if (Entities is { } world)
+                        RadialContactDamage.Apply(world, new[] { position.X, position.Y, position.Z },
+                            strength, radius, 0, null);
+                };
             }
             return _spawnFactory;
         }
@@ -413,6 +422,9 @@ public sealed partial class LevelScene
         // cb.unk00 = self->unk14: the scene passes the player actor id ORed with 0x8000, the same
         // source word the projectile contacts carry (ApplyBaseDamage strips it with 0x7FFF).
         Weapons!.BeamSourceWord = unchecked((uint)Actor.Id) | 0x8000;
+        // The cached owner's team byte the kind-15 proximity test skips
+        // (gStepProjectileMotion.c:170-176,182). The player's own record carries it (obj+0x18).
+        Weapons!.OwnerTeam = _playerTeam;
         // The Captain lives outside the port's entity list, but retail finds it in the collision grid
         // and delivers projectile pairs through message 11 (gTestEntityPairCollision.c:96-99).
         if (_skyCaptain?.Target is { } captain && !Weapons!.ExtraHitTargets.Contains(captain))
