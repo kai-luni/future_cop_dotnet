@@ -59,6 +59,11 @@ public sealed class WeaponSlots
     /// </summary>
     public sbyte Port { get; set; }
 
+    private readonly List<int> _domeSlots = new();
+
+    /// <summary>Slots allocating dome blocks in loadout order (gResetPlayerWeaponLoadout).</summary>
+    public IReadOnlyList<int> DomeSlots => _domeSlots;
+
     /// <summary>Empty block; every slot fires nothing until <see cref="Reset"/> ran.</summary>
     public WeaponSlots() { }
 
@@ -78,6 +83,7 @@ public sealed class WeaponSlots
         ArgumentNullException.ThrowIfNull(registry);
         int mode = Port == 0 ? difficulty : secondaryDifficulty ?? difficulty;
         WeaponState = WeaponButtonHeld;
+        _domeSlots.Clear();
         for (int i = 0; i < Count; i++)
         {
             byte id = i < slotIds.Count ? slotIds[i] : (byte)0;
@@ -98,6 +104,7 @@ public sealed class WeaponSlots
             // func_8006AB38:104-105: a weapon whose first half carries flag 4 only fires on the press
             // edge, so the button state starts at 0 instead of "held".
             if ((record.FlagsA & 4) != 0) WeaponState = 0;
+            if (record.Kind == 13) _domeSlots.Add(i);
         }
     }
 

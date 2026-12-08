@@ -478,8 +478,8 @@ public sealed class LevelWeapons
     {
         _fireClock = unchecked(_fireClock + delta);
         // gUpdateDomeFieldEffect.c:244-291 and gAllocDomeEffectBlock.c:159:
-        // the lazily allocated player block uses slot zero, even when dispatch used another slot.
-        const int domeSlot = 0;
+        // The owner lookup selects the first allocated block; lazy allocation uses slot zero.
+        int domeSlot = Slots.DomeSlots.Count > 0 ? Slots.DomeSlots[0] : 0;
         if (!_domeActive || _fireClock <= _domeDeadline || _fireClock <= _domeNextSpend) return;
         int counter = Slots.CounterOf(domeSlot, out bool reserve);
         if (counter > 0)

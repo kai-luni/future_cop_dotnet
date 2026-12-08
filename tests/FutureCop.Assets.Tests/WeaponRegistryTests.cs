@@ -61,6 +61,19 @@ public class WeaponRegistryTests
     }
 
     [Fact]
+    public void ResetTracksKind13SlotsInAllocationOrder()
+    {
+        // Synthetic registry controls: action byte is the record's kind byte.
+        var registry = WeaponCatalog.BuildRegistry(SyntheticRecord(5, 0x44, 44, 13, 10), new[] { 44 });
+        Assert.Equal(13, registry[5].Kind);
+        var slots = new WeaponSlots();
+        slots.Reset(new byte[] { 0x99, 5, 0x98 }, registry);
+        Assert.Equal(new[] { 1 }, slots.DomeSlots);
+        slots.Reset(new byte[] { 5, 0x99, 5 }, registry);
+        Assert.Equal(new[] { 0, 2 }, slots.DomeSlots);
+    }
+
+    [Fact]
     public void RegistryIgnoresPayloadsOfOtherTypes()
     {
         var data = SyntheticRecord(id: 0x10, section: 0x44, modelId: 44, action: 3, ammoA: 145);
