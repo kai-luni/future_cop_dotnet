@@ -203,3 +203,90 @@ Full suite with `FC_REQUIRE_RETAIL=1` (`dotnet test tests/FutureCop.Assets.Tests
 - If the arrow on the pad plate really is mirrored against the original, the remaining suspect is the
   tile packet's UV-to-corner pairing in `TerrainRender.EmitPolygon` (func_800648E8), which is outside
   this todo's scope and has no per-pixel reference in this worktree.
+
+## Second attempt
+
+Status: **layer established, no C-vs-port divergence found, no production behaviour changed.**
+The first attempt's derivation of the node-orientation path stands; its conclusion about *which
+layer draws the pad* does not.
+
+### The pad is a type-11 model, not terrain
+
+Method: the pad is rendered from `build/disc/files/PA/CONFT.MIS` through `LevelScene.Render` with
+the walker parked on pad 106 `(562944, 871936)` (`AttachWalker`, `DrawMech = false`) and the camera
+straight down (`LevelCamera(0, 89, 0x900)`; screen right = world +x, screen down = world +z), then
+the frame is captured and diffed against the two diagnostic passes. Counts, not source reading:
+
+| comparison | changed pixels | bbox |
+| --- | --- | --- |
+| both passes vs `TerrainSignsDisabled` | 5623 | (87,85)-(167,158) = the whole plate |
+| both passes vs `ScenePropsDisabled` | 35 | (310,0)-(319,5) = a screen corner |
+| both passes vs both disabled | - | the pad is empty terrain, plate and icon gone |
+
+The same split appears from the base overview (`LevelCamera(0, 55, 0x2C00)`): the sign pass owns 693
+pixels at the two icon plates, the prop pass 2662 pixels on four translucent wedges and the shaft
+over the walker. So the black plate with the unit icon and the cost digit - what a player stands on
+and reads as "the pad" - is `Cact` type `0x0B` record `10` (model 40, aircraft) and `11` (model 41)
+of the P1 base, `17`/`32` of the P2 base, drawn by the `QueueTerrainSigns` pass. It is not a map
+tile, and the first attempt's "the pad graphic is pure map terrain" is wrong: toggling
+`TerrainSignsDisabled` alone removes the plate.
+
+Two further corrections to the first attempt's census: type-0x60 node `196` (model 62) sits at
+`(562432, 884986)`, manhattan 4730 from the pad centre - 296 model units, well inside the pad's
+6544 half-extent - not 13562 units away. Model 40 and 41 are the same twelve-vertex, nine-polygon
+wedge (bounds `x -154..153`, `y -1..451`, `z -156..188`, front at local -z); they differ only in
+texture, so the icon of a pad is its record's model and the facing of a pad is its record's yaw.
+
+### The type-11 orientation path is C-faithful at every step
+
+| step | C | port |
+| --- | --- | --- |
+| record gate | `gLoadActorChunk.c:157-163` spawns the Cact actor at load (`gGetEntityHandlerForType` -> `gSpawnQueuedEntityAndGetId`) | `LevelSceneTerrainSigns.cs:19-25` |
+| fields | `gInitType11Entity.c:148-151`: `mode = +0x24`, `base = +0x28`, `flag = +0x25`, `angle = +0x26` | same offsets at `:28-32` |
+| surface rank | `gInitType11Entity.c:153-162` (`mode 0 -> -1`, `1 -> -2`, else `mode - 2`), height `gQuerySurfaceHeight(...) + base` | `:29-31` |
+| angle range | `gInitType11Entity.c:171` `gSinCos`, 12-bit (`gSinCos.c:36-58`) | `RetailAngles.SinCos`, same quadrants |
+| basis | `gInitType11Entity.c:172-183` nine words, `row0 = (cos,0,-sin)`, `row1 = (0,0x10000,0)`, `row2 = (sin,0,cos)` | `:33-34`, byte-identical |
+| draw | `gHandleType11EntityMessages.c:68-69` message 2 -> `gProjectModelInstance` -> `gTransformToViewSpace` | `QueueTerrainSigns` `:48-58`, same `Compose` as the scene props |
+
+Behavioural check that the yaw is read, applied and signed as the C says: record 11 (`+0x26 = 0x800`)
+and record 17 (`+0x26 = 0x000`) are the same model, and their plates render exactly half a turn
+apart - the cost digit jumps from below the icon to above it while the icon flips - which neither a
+dropped yaw nor a masked angle can produce.
+
+### Terrain eliminated with the retail harness, not by reading
+
+`tests/golden/level.vectors` carries 73 `TILE` cases whose expectations were emitted by the
+*unmodified* retail units (`gcc 2.7.2` + `maspsx`, qemu, GTE cop2 traps): `fnv1a32` of the whole
+packet pool plus all thirteen words of packet 0. `LevelTerrainTests` runs them every suite, so
+`func_800648BC`/`func_800648E8`/`func_80065134` in `TerrainRender` - including the UV-to-corner
+pairing, the `v3,v2` fan reorder of the `k == 1` and `k == 3/5/7` layouts and the `0x800`
+`gTileUvOffset` shift - are byte-identical to retail. The last suspect of the first attempt, a wrong
+UV-to-corner pairing in `EmitPolygon`, cannot be the cause: the emitted packets are the retail ones.
+
+### Regression pinning the layer
+
+`tests/FutureCop.Assets.Tests/PurchasePadOrientationTests.cs`, next to the first attempt's three
+tests (which stay green):
+
+- `Pad106PlateIsDrawnByTheTerrainSignPass` - the reference-count method above as an assertion: the
+  sign pass must own more than 2000 pixels of the pad close-up with a bbox over the plate, the prop
+  pass fewer than 500. Mutation: `QueueTerrainSigns` returning early -> red ("only changed 0
+  pixels").
+- `PadPlateSignsKeepTheAuthoredHeadingsOfTheType11Basis` - the nine basis words of records
+  10/11/17/32, hand-derived from `gInitType11Entity.c:172-183`, plus the half-turn relation between
+  the two bases. Mutation: `-sin` -> `sin` in the basis -> red.
+
+Read through the new `LevelScene.TerrainSignPlacement` probe (`LevelSceneTerrainSigns.cs:41-46`), the
+read-only counterpart of the existing `TerrainSignsDisabled` switch.
+
+### Open
+
+- The absolute heading still has no reference in this worktree: the port applies the C's formula to
+  the C's field with the C's sign, but nothing here proves what the original *looks* like, so a
+  global sign error that the C itself carried cannot be excluded. What settles it: one screenshot of
+  the original at CONFT pads 106/107 (or 108/109) from any fixed camera, compared against
+  `LevelScene` at the same camera - the plate's icon and digit make the heading readable.
+- Seventeen type-0x0B records of model 28 (the helipad markers, six vertex chunks and one animation
+  clip) are not drawn at all, because `LevelSceneTerrainSigns.cs:25` skips animated models. That
+  is a missing graphic at the outposts, not a rotated one, and it needs the type-11 animation tick
+  (`gHandleType11EntityMessages.c:91-94`) rather than a static frame.

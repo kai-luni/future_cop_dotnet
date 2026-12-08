@@ -216,4 +216,129 @@ public sealed class PurchasePadOrientationTests
         Assert.Equal(InverseQuarterTurnView, composed.W);
         Assert.Equal((77056, 11520, -407296), (composed.Tx, composed.Ty, composed.Tz));
     }
+
+    /// <summary>
+    /// The windowed <see cref="LevelScene"/> of CONFT with the walker parked on pad 106 of the P1
+    /// base and the walker model hidden, so only terrain and the two optional prop/sign passes are
+    /// on screen.
+    /// </summary>
+    private static LevelScene PadScene()
+    {
+        var scene = new LevelScene(Mission());
+        scene.EnableObjectives();
+        var pad = scene.PurchasePads!.FindPad(106)!;
+        int y = LevelGround.PlacementHeight(scene.Map, pad.WorldX, pad.WorldZ, -1) ?? 0;
+        scene.AttachWalker(new MechBody { X = pad.WorldX, Y = y, Z = pad.WorldZ, Form = 0 });
+        scene.DrawMech = false;
+        return scene;
+    }
+
+    private static byte[] Frame(LevelScene scene)
+    {
+        var copy = new byte[scene.Rgb.Length];
+        Array.Copy(scene.Rgb, copy, copy.Length);
+        return copy;
+    }
+
+    /// <summary>Changed-pixel count and bounding box between two frames of the same scene.</summary>
+    private static (int Count, int X0, int Y0, int X1, int Y1) FrameDiff(byte[] a, byte[] b)
+    {
+        int count = 0, x0 = LevelScene.Width, y0 = LevelScene.Height, x1 = -1, y1 = -1;
+        for (int p = 0; p < a.Length / 3; p++)
+        {
+            if (a[p * 3] == b[p * 3] && a[p * 3 + 1] == b[p * 3 + 1] && a[p * 3 + 2] == b[p * 3 + 2]) continue;
+            count++;
+            int x = p % LevelScene.Width, y = p / LevelScene.Width;
+            x0 = Math.Min(x0, x); x1 = Math.Max(x1, x);
+            y0 = Math.Min(y0, y); y1 = Math.Max(y1, y);
+        }
+
+        return (count, x0, y0, x1, y1);
+    }
+
+    /// <summary>
+    /// Which layer paints the purchase pad. Straight down onto pad 106 of the P1 base, the plate with
+    /// the unit icon and the cost digit is entirely the type-11 sign pass: <c>Cact</c> type 0x0B
+    /// records 10 (model 40) and 11 (model 41), created at load by <c>gLoadActorChunk.c:157-163</c>
+    /// and initialised through message 2 (<c>gHandleType11EntityMessages.c:68-69</c> ->
+    /// <c>gInitType11Entity.c:148-183</c>). Measured on the shipped mission: hiding that pass removes
+    /// 5623 pixels of the close-up, i.e. the whole plate, and the remaining terrain leaves the pad
+    /// empty. The type-0x60 pass is *not* the pad: the nearest node of the window (196, model 62) is
+    /// 296 model units away (record <c>(562432, 884986)</c> against the pad centre
+    /// <c>(562944, 871936)</c>) and hides 35 pixels in a screen corner. A pad drawn by the terrain
+    /// tiles instead would need the tile packets to change with this switch; they do not, they are the
+    /// same packets either way.
+    /// </summary>
+    [RetailFact]
+    public void Pad106PlateIsDrawnByTheTerrainSignPass()
+    {
+        var scene = PadScene();
+        // Straight down, north up: screen right is world +x, screen down is world +z.
+        var camera = new LevelCamera(0, 89, 0x900);
+
+        scene.Render(camera);
+        var both = Frame(scene);
+        scene.TerrainSignsDisabled = true;
+        scene.Render(camera);
+        var noSigns = Frame(scene);
+        scene.TerrainSignsDisabled = false;
+        scene.ScenePropsDisabled = true;
+        scene.Render(camera);
+        var noProps = Frame(scene);
+        scene.ScenePropsDisabled = false;
+
+        var signs = FrameDiff(both, noSigns);
+        var props = FrameDiff(both, noProps);
+        Assert.True(signs.Count > 2000,
+            $"the type-11 sign pass has to own the pad plate, but it only changed {signs.Count} pixels");
+        Assert.InRange(signs.X0, 60, 180);
+        Assert.InRange(signs.Y1, 60, 180);
+        Assert.True(props.Count < 500,
+            $"no type-0x60 node may own the pad plate, but the prop pass changed {props.Count} pixels");
+    }
+
+    /// <summary>
+    /// The heading the two P1 and the two P2 purchase pads ship with. <c>gInitType11Entity.c:148-151</c>
+    /// takes <c>mode = +0x24</c>, <c>flag = +0x25</c>, the yaw from <c>+0x26</c> and the height offset
+    /// from <c>+0x28</c>; <c>:171</c> runs <c>gSinCos</c> (12-bit angle, <c>gSinCos.c:36-58</c>) and
+    /// <c>:172-183</c> writes the nine basis words <c>row0 = (cos, 0, -sin)</c>,
+    /// <c>row1 = (0, 0x10000, 0)</c>, <c>row2 = (sin, 0, cos)</c>. The four records carry 0x400,
+    /// 0x800, 0x000 and 0xC00, and the two bases are half a turn apart: record 10 (P1 aircraft) is the
+    /// 180 degree image of record 32 (P2 aircraft), record 11 of record 17. That is the whole of the
+    /// pad's orientation - the plate is a model, its yaw is the record's, and no per-pad table exists
+    /// in the port.
+    /// </summary>
+    [RetailFact]
+    public void PadPlateSignsKeepTheAuthoredHeadingsOfTheType11Basis()
+    {
+        var signs = PadScene().TerrainSignPlacement.Where(s => s.ModelId is 40 or 41).ToList();
+        Assert.Equal(4, signs.Count);
+
+        const int One = 0x10000;
+        (int ModelId, int X, int Z, int[] Basis) Expected(int model, int x, int z,
+            int r0x, int r0z, int r2x, int r2z)
+        {
+            var basis = new[] { r0x, 0, r0z, 0, One, 0, r2x, 0, r2z };
+            var actual = signs.Single(s => s.X == x && s.Z == z);
+            Assert.Equal(model, actual.ModelId);
+            Assert.Equal(basis, actual.Basis);
+            return actual;
+        }
+
+        // Record 10, model 40, +0x26 = 0x400: a quarter turn, so local +z (the plate's front) lands on
+        // world +x and local +x on world -z.
+        var p1Aircraft = Expected(40, 560512, 872700, 0, -One, One, 0);
+        // Record 11, model 41, +0x26 = 0x800: half a turn, the front points at world -z.
+        var p1Tank = Expected(41, 568832, 897792, -One, 0, 0, -One);
+        // Record 17, model 41, +0x26 = 0x000: no turn, the front points at world +z.
+        var p2Tank = Expected(41, 1397632, 806146, One, 0, 0, One);
+        // Record 32, model 40, +0x26 = 0xC00: three quarters, the front points at world +x.
+        var p2Aircraft = Expected(40, 1405824, 830852, 0, One, -One, 0);
+
+        // The front of each plate is row 2, the half-turn pairs are exact negations of each other.
+        Assert.Equal(new[] { One, 0, 0 }, p1Aircraft.Basis[6..9]);
+        Assert.Equal(new[] { -One, 0, 0 }, p2Aircraft.Basis[6..9]);
+        Assert.Equal(new[] { 0, 0, -One }, p1Tank.Basis[6..9]);
+        Assert.Equal(new[] { 0, 0, One }, p2Tank.Basis[6..9]);
+    }
 }

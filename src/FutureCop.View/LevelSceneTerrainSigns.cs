@@ -38,6 +38,13 @@ public sealed partial class LevelScene
     // Pixel regression probe: omit just the signs while keeping the same terrain and camera.
     internal bool TerrainSignsDisabled { get; set; }
 
+    /// <summary>
+    /// Placement probe of the type-11 signs: model id, world position and the nine basis words the
+    /// record produced (<c>gInitType11Entity.c:172-183</c>). Read-only; the draw path never uses it.
+    /// </summary>
+    internal IReadOnlyList<(int ModelId, int X, int Z, int[] Basis)> TerrainSignPlacement =>
+        _terrainSigns.Select(s => (s.Model.Id, s.X, s.Z, (int[])s.Basis.Clone())).ToArray();
+
     private void QueueTerrainSigns(Gte.Mat view, ref int drawOrder)
     {
         if (TerrainSignsDisabled) return;
