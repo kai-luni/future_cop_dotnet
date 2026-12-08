@@ -1,95 +1,95 @@
 ## Problem
 
-In the CONFT record-26 → Sky Captain scenario of todo 182, the port damages the drone on a bolt
-trajectory that the original pair code rejects. Two port divergences combine:
+In the CONFT record-26 → Sky Captain scenario of todo 182, the port damaged the drone on a bolt
+trajectory that the original pair code rejects. Two divergences combined:
 
-1. **Aim point.** The type-2 fire path aims at the target's `obj+0x5C`, but the port publishes the
-   drone's body position `obj+0x50` as that word, so the bolt flies about 2600–2900 units above the
-   drone's pair centre.
-2. **Contact gate.** `LevelEnemyFire` accepts an enemy-shot contact on the coarse pair gate alone
-   (`EntityPairCollision.ReachesPartTest`) with a fixed `0x400/0x400/0x400` bolt box. The original
-   also runs the two-sided part test (`gTestPartPairHit`) with the bolt model's own 3DBB box.
+1. **Aim point.** The type-2 fire path aims at the target's `obj+0x5C`; the port published the body
+   position `obj+0x50` there, so the bolt flew about 2600–2900 units above the drone's pair centre.
+2. **Contact gate.** `LevelEnemyFire` accepted an enemy-shot contact on the coarse pair gate alone,
+   with a fixed `0x400/0x400/0x400` bolt box; the original then runs the two-sided part test with
+   the bolt model's own 3DBB box.
 
-The two hide each other: with the wrong aim the coarse-only gate still accepts (frame 21), so the
-port ends 750 → 650 where the original stays at 750.
+## Status
+
+DELIVERED on `task/eight-1208-183` (commits `d38c232` aim, then the contact commit below). The
+port's first contact frame on the unadjusted trajectory now equals the first frame the original pair
+code accepts. One audit finding remains open (below); the todo file is kept for it.
+
+- `d38c232`: `SyncArmySkyCaptainCandidate` publishes `SkyCaptainTarget.PairCoord` as the candidate's
+  `Vec5C` and keeps `Position` at the body position (`gFireEntityWeapon.c:241-256`,
+  `gUpdateHoverEnemy.c:381-384`). Regression: `TurretSkyCaptainDamageTests.OwnTurretAimsItsDirectShotAtTheSkyCaptainPairCentre`.
+  The six turret-26 tests are isolated or attributed (ambient spawns gated to record 26, the muzzle
+  compared with the pose at the fire tick, the bolt flight test follows a bolt that contacts).
+  Measured at `d38c232` alone: 4491 passed, 0 failed.
+- Contact commit: `LevelEnemyFire.AdvanceShots` builds the bolt coordinate from the bolt model's 3DBB
+  at the shot position with the flight basis (`CollisionCoord.FromModel` + `ShotMotion.FlightBasis`,
+  the construction `LevelScene.DeliverShotContacts` already uses), resolved through the new
+  `ResolveModel` hook (`LevelScene` passes `ModelById`; an unresolved model pairs as radius 0, the
+  null-model branch of func_80013AF0). `DeliverContacts` requires a non-zero
+  `EntityPairCollision.PartHitMask` after `ReachesPartTest` for entity targets
+  (`gTestEntityPairCollision.c:91-95`).
 
 ## Evidence
 
-- Original aim: `gFireEntityWeapon.c:241-256` (type 2 → `gSolveLeadDirection(pos, vec, …, s1 + 0x5C,
-  s1 + 0x78, s1->unk84)`); the target search's line-of-sight ray also ends at `+0x5C`
-  (`gFindTargetEntity.c:157`). The drone's `+0x5C` is written last in every drone tick:
-  `gUpdateStrategicDrone.c:233` → `gUpdateHoverEnemy.c:381-384`
-  (`gGteTransformVerticesWide(f70 frame centre, o + 0x5C)`), which the port already computes as
-  `SkyCaptainTarget.PairCoord` (`LevelSceneSkyCaptain.cs`, `PairCoord` getter).
-- Port aim: `LevelSceneArmy.SyncArmySkyCaptainCandidate` (`src/FutureCop.View/LevelSceneArmy.cs:179-185`)
-  copies `drone.Body.Pos` into both `Position` and `Vec5C`; `EnemyWeaponFire` type 2
-  (`src/FutureCop.Game/EnemyWeaponFire.cs:112-118`) and `LinkedTurretPlacement` (`:373-383`) read `Vec5C`.
-- Port contact: `src/FutureCop.View/LevelEnemyFire.cs` (`shotCoord = new CollisionCoord(…, 0x400,
-  0x400, 0x400)`; `DeliverContacts` gates the player and every entity with `ReachesPartTest` only).
-  The player-weapon path already adds `EntityPairCollision.PartHitMask` (`LevelScene.cs`, the
-  `hitsBody` check). Original: `gTestEntityPairCollision.c:91-95` (coarse distance, height slab
-  `|dy| < (ha + hb) << 4`, then `gTestPartPairHit`). CONFT bolt model 14 3DBB: radius 280 << 4 = 4480,
-  `H = 0`, `W = 280`.
-- Matched original runs (QEMU, unchanged PS1 units at `76bbd148`, details in todo 182):
-  - Current port trajectory (`obj/todo182-qemu/`): port contact frame 21; original rejects frames
-    21–39 (frame 21 part mask 0; frames 24–31 height slab, `|dy| = 2912 >= 2896` at frame 27).
-  - With an experimental aim fix (candidate `Vec5C = PairCoord`; private copy
-    `obj/todo182-qemu-postfix/`, regenerated from the unchanged `TurretSkyCaptainDamageTests`
-    positive scenario): port contact frame 175, 750 → 650; the original on the same unadjusted
-    trajectory rejects frame 175 (part mask 0) and accepts frames 176–184 (`0x80004000`, message 11,
-    750 → 650, `+0x24 = 0x02092348`). The remaining one-frame difference is divergence 2.
-- Experimental patch and evidence (private, git-ignored): `obj/todo182-aimfix/aim-fix.patch`
-  (production change plus test `OwnTurretAimsItsDirectShotAtTheSkyCaptainPairCentre`). With it,
-  the three `TurretSkyCaptainDamageTests` pass; reverting the production line fails the new test on
-  both assertions (candidate `Vec5C` (638529, 17791, 832276) instead of the pair centre
-  (639248, 15072, 834672); bolt line misses the centre by 4330). The full
-  `FutureCop.Assets.Tests` run with the patch (`FC_REQUIRE_RETAIL=1`): 4446 passed, 6 failed,
-  0 skipped (`obj/todo182-aimfix/full-assets-with-fix.txt`); unpatched base: the same filtered set passes.
-  The six failures are existing turret-26 tests that pin the drone at `unit + (28000, 3000, 19000)`
-  with ambient CONFT spawns enabled and take the first shot in the list:
-  `TurretFireDeliveryTests.ConftType8Turret26_FireRequestBecomesSceneShot_DirectionFollowsTurretPose`,
-  `TurretMuzzlePartTests.ConftTurret26ShotLeavesFromThePartVertexMuzzle_NotTheActorPosition`,
-  `EnemyBoltAndMuzzleTests.ConftTurret26MuzzleEffectIsRecordedAtTheBarrelEndAndDrawn`,
-  `MuzzleEffectGeometryTests.ConftTurretMuzzleRendersAnAdditiveRingThenRetiresOnSimulationTicks`,
-  `PositionalWorldSoundTests.TurretFirePlaysTheFireSoundPositionallyAtTheShooter`,
-  `LineQuadGeometryTests.ConftTurret26Bolt_EmitsType7LineQuadInSceneRenderPass`.
-  Diagnosis: with the corrected aim, ambient record 28 (605680, 868912) fires at the drone first (tick 1),
-  so `Shots[0]` is not turret 26's. A scratch run that only adds
-  `spawner.GatePredicate = (slot, _) => slot.Record.Id == 26` fixes five of the six; two tests in
-  `EnemyBoltAndMuzzleTests` then fail: `ConftTurret26MuzzleEffectIsRecordedAtTheBarrelEndAndDrawn`
-  because turret 26 now fires while still turning (the muzzle is compared with the post-frame pose),
-  and the previously passing `ConftTurret26BoltIsCarriedOnTheShotAndDrawnForTheWholeFlight` because
-  its bolt now hits the drone and leaves the list (`ShotViews[0]` out of range). These are test assumptions tied to the old aim; they need a
-  reviewed update, not weaker asserts.
-- Test scenario note: `TurretSkyCaptainDamageTests` pins the drone along the turret's *current*
-  forward row every frame. With the corrected aim the turret turns toward the off-axis pair
-  centre, so the pinned drone moves with it; the hit then comes only at frame 175. A fixed world
-  pin hits at frame 41 (diagnostic, not a test).
+- Matched original run (QEMU, unchanged PS1 units at `76bbd148`, `obj/todo182-qemu/` in the task
+  worktree, `run_probe.sh`; inputs regenerated from the delivered port by `extract/`, scenario and
+  loop of `OwnTurretDirectShotDamagesTheSkyCaptainItTargets`, `inputs_provenance.txt`):
+  - Port: `NET_HIT_FRAME=176`, 750 → 650; `PRE_HIT_FRAME=175` is the bolt's last in-flight position.
+  - Original, unadjusted trajectory: frame 175 passes the coarse gate with part mask 0 and exchanges
+    no message 11 (probe case F, hp 750); frames 176–184 `partMask=0x80004000`, message 11, 750 → 650
+    (`+0x24 = 0x02092348`); frames 185–190 pass the coarse gate with mask 0 (hp stays 750); from 191
+    the coarse gate fails. `ALL_CASES_PASS`, COP2 traps 6400.
+  - Port and original therefore agree on every sampled frame: reject 175, accept from 176.
+- Mutations (full retail suite, `FC_REQUIRE_RETAIL=1`): aim reverted (`Vec5C = body Pos`) → 3 red
+  (the three `TurretSkyCaptainDamageTests`); part test reverted → 3 red
+  (`OwnTurretShotThatPassesTheCoarseGateBetweenTheDronePartsDoesNotDamageIt`,
+  `OwnTurretDirectShotDamagesTheSkyCaptainItTargets`, and the existing
+  `TurretLifecycleTests.LethalProjectileHitRunsTheGunRetireScriptOnceAndNoScriptForTheShell`).
+- Drone's attack-world view (`LevelSceneSkyCaptain.cs`, `Vec5C = o.Pos`): not changed. Its LOS
+  endpoint is the same `+0x5C` word in the original, but the drone's own slots and search were not
+  exercised against the original here, so there is no evidence either way.
 
-## Task
+## Tests repaired with the contact change (not weakened)
 
-1. Publish the drone's `obj+0x5C` (`SkyCaptainTarget.PairCoord` centre) as the army candidate's
-   `Vec5C`, keep `Position` at `obj+0x50`, and update the six turret-26 tests listed above. Each
-   update needs evidence: isolate turret 26 or attribute the shot by shooter, compare the muzzle
-   with the pose at the fire tick, and handle a bolt that legitimately hits the drone.
-   Check whether the drone's own attack-world view (`LevelSceneSkyCaptain.cs`, `Vec5C = o.Pos`,
-   commented as a stand-in) needs the same value for its LOS endpoint; change it only with evidence.
-2. Bring `LevelEnemyFire` contact parity to `gTestEntityPairCollision.c:91-95`: a bolt coordinate
-   from the bolt model's 3DBB (`CollisionCoord.FromModel` with `ShotMotion.FlightBasis`) and the
-   two-sided part test (`PartHitMask`) after the coarse gate, for entity targets. Audit the player
-   branch separately against the original pair, since the player walker's part data and pose
-   source differ.
-3. Rerun the todo 182 QEMU probe with inputs regenerated from the delivered port and record
-   matching frames.
+- `MovingCollisionCenterTests.EnemyDirectShotAgainstTheFlyerIsDecidedByTheTransformedCenter`: the
+  old shot sat on the coarse sphere's edge, above every flyer part, a position the original rejects
+  (model-less shot, `gTestPartPairHit` mode 1). The shot now sits in the upper part of the height
+  slab (`(Height + shot height) << 4`), which passes for the transformed centre, fails for the origin
+  record and is inside the flyer's single part box; a part-mask assertion was added.
+- `TurretTargetingTests.OwnArmyTankDirectShotUsesTheSamePlayerContactRule` (red with the part
+  gate): in the old arrangement the tank's slot never held the parked enemy (the map ray from the
+  tank's `+0x5C` to the enemy's `+0x5C`, `gFindTargetEntity.c:157`, is blocked 0x8000 along +X) and
+  only fired at the free-roaming drone late (target 287, frame 2662, measured with base
+  production). With the part gate the drone's own bolt, which the coarse gate alone used to consume
+  on an entity one frame earlier, reaches the walker first (frame 2022, 25 damage) and ends the loop
+  before the tank fires. The parked enemy now stands 0x8000 along +Z, where the world's own probe
+  shows the ray clear at ground level (eight directions, three ranges); the tank holds that enemy
+  (asserted), fires at frame 121 and the walker takes the slot's 50 once. The shooter stays the
+  tank; all three original assertions are kept.
 
 ## Acceptance
 
-- Normal CONFT record 26 → drone 287 through `AdvanceSoloFrame`: the candidate's `Vec5C` equals the
-  pair centre, the fired bolt's line passes the pair centre, health goes 750 → 650, and the
-  first port contact frame equals the first frame the original pair code accepts on that same,
-  unadjusted trajectory (QEMU, unchanged units). Proof that the test fails when the aim and the
-  part test are each reverted.
-- Production rejection control: a bolt that passes the coarse gate but misses the parts (the
-  original's case-F geometry) does not damage the drone; the grounded-corpse control still holds.
-- Existing enemy-shot paths: turret damage on the player walker, the player-hit tests, and the six
-  listed turret-26 tests pass without weakened assertions; full retail suite green at the delivery SHA.
+- Candidate `Vec5C` = pair centre, bolt line through it, 750 → 650, first port contact frame (176)
+  equal to the first original-accepted frame; red when the aim or the part test is reverted. — Met
+  (`OwnTurretAimsItsDirectShotAtTheSkyCaptainPairCentre`, `OwnTurretDirectShotDamagesTheSkyCaptainItTargets`
+  pins frames 175/176 from the probe).
+- Production rejection control (coarse pass, part miss) and the grounded-corpse control. — Met
+  (`OwnTurretShotThatPassesTheCoarseGateBetweenTheDronePartsDoesNotDamageIt`, drone 3000 units beside
+  the forward row; `OwnTurretShotInFlightDoesNotDamageAGroundedCorpse`).
+- Turret damage on the player walker, the player-hit tests and the six turret-26 tests pass; full
+  retail suite green at the delivery SHA. — Met: 4492 passed, 0 failed, 0 skipped.
+
+## Open
+
+- **Player pair of the enemy-shot contact pass (audit, no change).** The original runs the same
+  coarse gate and `gTestPartPairHit` for the player pair; the walker's model carries collision parts,
+  so the part test there needs the walker's animated part pose, which `LevelEnemyFire` does not
+  receive (`LevelScene` hands it `CoordOf`, a box without a pose). The player branch therefore keeps
+  its previous `0x400` shot box and coarse-only gate. Measured side effect of the model box alone:
+  the drone's model-44 shot at the walker hits for 25 with the model box where the `0x400` box
+  missed; without the walker's part test neither input can be checked against the original. With
+  the player branch on its `0x400` box, the part gate still changes which bolts reach it: the
+  drone's model-44 bolt that the base consumed on an entity at frame 2021 now passes that part miss
+  and hits the walker at frame 2022 for 25 (measured, `TurretTargetingTests` tank fixture). Needs a
+  probe with the walker's pose (as for the drone) before any change.
+- Todo 182 stays open for the unidentified live playtest occurrence; its CONFT scenario now matches.
