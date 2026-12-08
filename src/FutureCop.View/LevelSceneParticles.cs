@@ -32,7 +32,12 @@ public sealed partial class LevelScene
     /// </summary>
     internal bool PeriodicParticlesDisabled { get; set; }
 
-    /// <summary>One point tile queued by the last <see cref="Render"/> (attribution diagnostics).</summary>
+    /// <summary>
+    /// One point tile queued by the last <see cref="Render"/> (attribution diagnostics). <c>Abr</c>
+    /// is the GPU semi-transparency mode the tile was drawn under: bits 5..6 of its own 0xE1
+    /// draw-mode word, or the mode the preceding packet left active when it has none
+    /// (<see cref="DrawPointTile"/> writes that resolved value back).
+    /// </summary>
     internal readonly record struct PointTileRecord(int Emitter, int X, int Y, int Size, uint Colour,
         bool Semi, int Abr, int Key, ushort Flags1A, byte Flags8D);
 
@@ -87,19 +92,31 @@ public sealed partial class LevelScene
     internal const uint AverageDrawMode = 0xE1000680;
 
     /// <summary>
+    /// The GPU's semi-transparency mode (bits 5..6 of the texture-page register) as the last
+    /// packet of the painter's pass left it. Only a packet that carries the field changes it: a
+    /// textured polygon's texture-page word (<see cref="Tri"/>) or an <c>0xE1</c> draw-mode word
+    /// (<see cref="DrawPointTile"/>). A <c>0x62</c> TILE carries neither, so a tile without a
+    /// draw-mode word (<c>flags8D &amp; 0x08</c> alone) blends with the mode the preceding packet
+    /// left active, whatever packet that is. Like the register, the value survives from one
+    /// <see cref="Render"/> to the next; it starts at the GPU reset value 0.
+    /// </summary>
+    private int _gpuAbr;
+
+    /// <summary>
     /// The packet choice of <c>gDrawObjectPointTiles</c> (<c>func_80044260</c>, the <c>lbu 0x8D</c> block
-    /// at <c>0x80044420..0x80044468</c>): <c>flags8D &amp; 0x10</c> gives a <c>0x62</c> tile behind the
+    /// at <c>gDrawObjectPointTiles.c:159-178</c>): <c>flags8D &amp; 0x10</c> gives a <c>0x62</c> tile behind the
     /// draw-mode word <c>0xE10006A0</c>, else <c>&amp; 0x20</c> a <c>0x62</c> tile behind <c>0xE1000680</c>,
     /// else <c>&amp; 0x08</c> a <c>0x62</c> tile with no draw-mode word, else an opaque <c>0x60</c> tile.
     /// <c>Abr</c> is bits 5-6 of the draw-mode word (the GPU's semi-transparency field, the same
-    /// field <see cref="Tri"/> reads from a tpage); without a draw-mode word the GPU keeps the mode
-    /// of the previous packet, which the port's painter pass does not track, so ABR 0 stands in.
+    /// field <see cref="Tri"/> reads from a tpage); -1 when there is no draw-mode word, because the
+    /// TILE then blends with the mode of the preceding packet (<see cref="_gpuAbr"/>), which only
+    /// the draw order decides.
     /// </summary>
     internal static (byte Code, uint DrawMode, bool Semi, int Abr) PointTileStyle(byte flags8D)
     {
         if ((flags8D & 0x10) != 0) return (0x62, AdditiveDrawMode, true, (int)(AdditiveDrawMode >> 5) & 3);
         if ((flags8D & 0x20) != 0) return (0x62, AverageDrawMode, true, (int)(AverageDrawMode >> 5) & 3);
-        if ((flags8D & 0x08) != 0) return (0x62, 0, true, 0);
+        if ((flags8D & 0x08) != 0) return (0x62, 0, true, -1);
         return (0x60, 0, false, 0);
     }
 
@@ -185,6 +202,7 @@ public sealed partial class LevelScene
                     TileSize = size,
                     TileSemi = style.Semi,
                     TileAbr = style.Abr,
+                    TileIndex = LastPointTiles.Count,
                 });
                 LastPointTiles.Add(new PointTileRecord(e, sx, sy, size, colour, style.Semi, style.Abr, sz - 0x100,
                     emitter.Flags1A, emitter.Flags8D));
@@ -194,8 +212,26 @@ public sealed partial class LevelScene
         return tiles;
     }
 
+    /// <summary>
+    /// Rasterizes one queued point tile. A semi-transparent tile (<c>0x62</c>) blends with the mode
+    /// of its own 0xE1 draw-mode word when it has one (<c>gDrawObjectPointTiles.c:182-193</c> takes
+    /// the word's packet before the tile's and <c>gSubmitRenderFrame.c:207-224</c> links the pool so
+    /// the lower address draws first), otherwise with the mode the preceding packet left active.
+    /// The blend is the GPU's four-mode semi-transparency (<see cref="Tri"/> applies the same one
+    /// to a texel).
+    /// </summary>
     private void DrawPointTile(DrawItem item)
     {
+        int abr = 0;
+        if (item.TileSemi)
+        {
+            // The draw-mode word is drawn before its tile and sets the mode; a tile without one
+            // inherits whatever the painter's pass left in the register.
+            if (item.TileAbr >= 0) _gpuAbr = item.TileAbr;
+            abr = _gpuAbr;
+            var record = LastPointTiles[item.TileIndex];
+            LastPointTiles[item.TileIndex] = record with { Abr = abr };
+        }
         if (PointTileRasterSuppressed || item.TileSize <= 0) return; // a 0x0 TILE covers no pixel
         int x0 = item.TileX;
         int y0 = item.TileY;
@@ -209,8 +245,16 @@ public sealed partial class LevelScene
         {
             int x1 = x0 + size;
             int y1 = y0 + size;
-            Sink.FlatTriangle(x0, y0, x1, y0, x0, y1, r, g, b);
-            Sink.FlatTriangle(x1, y0, x1, y1, x0, y1, r, g, b);
+            if (!item.TileSemi)
+            {
+                Sink.FlatTriangle(x0, y0, x1, y0, x0, y1, r, g, b);
+                Sink.FlatTriangle(x1, y0, x1, y1, x0, y1, r, g, b);
+            }
+            else
+            {
+                Sink.SemiTransparentFlatTriangle(x0, y0, x1, y0, x0, y1, r, g, b, abr);
+                Sink.SemiTransparentFlatTriangle(x1, y0, x1, y1, x0, y1, r, g, b, abr);
+            }
             return;
         }
 
@@ -226,27 +270,36 @@ public sealed partial class LevelScene
             int rowBase = (y * Width + minX) * 3;
             for (int x = minX; x <= maxX; x++, rowBase += 3)
             {
-                if (item.TileSemi)
-                {
-                    int br = rgbBuf[rowBase], bg = rgbBuf[rowBase + 1], bb = rgbBuf[rowBase + 2];
-                    if (item.TileAbr == 1)
-                    {
-                        rgbBuf[rowBase] = (byte)Math.Min(255, br + r);
-                        rgbBuf[rowBase + 1] = (byte)Math.Min(255, bg + g);
-                        rgbBuf[rowBase + 2] = (byte)Math.Min(255, bb + b);
-                    }
-                    else
-                    {
-                        rgbBuf[rowBase] = (byte)((br + r) >> 1);
-                        rgbBuf[rowBase + 1] = (byte)((bg + g) >> 1);
-                        rgbBuf[rowBase + 2] = (byte)((bb + b) >> 1);
-                    }
-                }
-                else
+                if (!item.TileSemi)
                 {
                     rgbBuf[rowBase] = r;
                     rgbBuf[rowBase + 1] = g;
                     rgbBuf[rowBase + 2] = b;
+                    continue;
+                }
+                int br = rgbBuf[rowBase], bg = rgbBuf[rowBase + 1], bb = rgbBuf[rowBase + 2];
+                switch (abr)
+                {
+                    case 0:
+                        rgbBuf[rowBase] = (byte)((br + r) >> 1);
+                        rgbBuf[rowBase + 1] = (byte)((bg + g) >> 1);
+                        rgbBuf[rowBase + 2] = (byte)((bb + b) >> 1);
+                        break;
+                    case 1:
+                        rgbBuf[rowBase] = (byte)Math.Min(255, br + r);
+                        rgbBuf[rowBase + 1] = (byte)Math.Min(255, bg + g);
+                        rgbBuf[rowBase + 2] = (byte)Math.Min(255, bb + b);
+                        break;
+                    case 2:
+                        rgbBuf[rowBase] = (byte)Math.Max(0, br - r);
+                        rgbBuf[rowBase + 1] = (byte)Math.Max(0, bg - g);
+                        rgbBuf[rowBase + 2] = (byte)Math.Max(0, bb - b);
+                        break;
+                    default:
+                        rgbBuf[rowBase] = (byte)Math.Min(255, br + (r >> 2));
+                        rgbBuf[rowBase + 1] = (byte)Math.Min(255, bg + (g >> 2));
+                        rgbBuf[rowBase + 2] = (byte)Math.Min(255, bb + (b >> 2));
+                        break;
                 }
             }
         }

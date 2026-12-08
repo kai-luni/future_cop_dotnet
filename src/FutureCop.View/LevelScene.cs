@@ -95,7 +95,13 @@ public sealed partial class LevelScene
         public int TileY;
         public int TileSize;
         public bool TileSemi;
+        /// <summary>
+        /// Bits 5..6 of the tile's 0xE1 draw-mode word, or -1 when it has none (flags8D &amp; 0x08
+        /// alone) and the GPU's previous mode is used, resolved in <c>DrawPointTile</c>.
+        /// </summary>
         public int TileAbr;
+        /// <summary>Index of the tile in <c>LastPointTiles</c>, where the resolved mode is written back.</summary>
+        public int TileIndex;
     }
     private readonly uint[] _texpages = TerrainRender.DefaultTexpages();
     private readonly int _mechCx, _mechCy, _mechCz;
@@ -3431,6 +3437,11 @@ public sealed partial class LevelScene
     internal void Tri(uint xy0, uint uv0, uint c0, uint xy1, uint uv1, uint c1, uint xy2, uint uv2, uint c2,
         ushort tpage, ushort clut, bool semi)
     {
+        // Every textured packet carries its texture-page word, and the GPU loads the semi-transparency
+        // mode from bits 5..6 of that word as it draws the packet. A following 0x62 TILE without a
+        // draw-mode word blends with this mode (LevelSceneParticles.DrawPointTile); the update comes
+        // before the degenerate test because the retail packet reaches the GPU either way.
+        _gpuAbr = (tpage >> 5) & 3;
         int x0 = Sx(xy0), y0 = Sy(xy0), x1 = Sx(xy1), y1 = Sy(xy1), x2 = Sx(xy2), y2 = Sy(xy2);
         int area = (x1 - x0) * (y2 - y0) - (y1 - y0) * (x2 - x0);
         if (area == 0) return;
