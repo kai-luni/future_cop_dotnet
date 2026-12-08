@@ -39,7 +39,7 @@ public sealed partial class LevelScene
     /// (<see cref="DrawPointTile"/> writes that resolved value back).
     /// </summary>
     internal readonly record struct PointTileRecord(int Emitter, int X, int Y, int Size, uint Colour,
-        bool Semi, int Abr, int Key, ushort Flags1A, byte Flags8D);
+        bool Semi, int Abr, int Key, int Sz3, ushort Flags1A, byte Flags8D);
 
     /// <summary>The point tiles the last <see cref="Render"/> queued, in queue order.</summary>
     internal List<PointTileRecord> LastPointTiles { get; } = new();
@@ -51,7 +51,7 @@ public sealed partial class LevelScene
     /// </summary>
     internal bool PointTileRasterSuppressed { get; set; }
 
-    private void RegisterPeriodicEmitter(PeriodicParticleEmitter emitter)
+    internal void RegisterPeriodicEmitter(PeriodicParticleEmitter emitter)
     {
         if (PeriodicParticlesDisabled) return;
         if (_periodicEmitters.Contains(emitter)) return;
@@ -137,6 +137,30 @@ public sealed partial class LevelScene
     }
 
     /// <summary>
+    /// Computes the point-tile painter's-order key from projected <c>SZ3</c>, matching the low 16 bits
+    /// of the retail packet tag word <c>0x03000000 | ((SZ3 - 0x100) &amp; 0xFFFF)</c>
+    /// (<c>gDrawObjectPointTiles.c:224-232</c>).
+    /// </summary>
+    /// <remarks>
+    /// In retail, <c>gDrawObjectPointTiles.c:226-227</c> rejects <c>SZ3 &lt; 0x41</c> and `:228-230`
+    /// masks <c>(SZ3 - 0x100) &amp; 0xFFFF</c> into the packet tag; <c>gSubmitRenderFrame.c:146-147,
+    /// 198-201, 207-249, 362</c> then compare the 24-bit key <c>tag &amp; 0xFFFFFF</c> as an unsigned
+    /// index into the reverse ordering table (higher bucket drawn first). Consequently, tiles in
+    /// <c>SZ3 in [0x41, 0xFF]</c> wrap to <c>[0xFF41, 0xFFFF]</c> and sort above e.g. <c>SZ3 = 0x200</c>
+    /// (key <c>0x0100</c>), so retail draws the <c>0x80</c> tile before the <c>0x200</c> tile. An unmasked
+    /// signed <c>sz - 0x100</c> would be negative and invert that order.
+    /// <para>
+    /// Difference from retail after this fix: a fully faithful port would bucket every primitive
+    /// through the quantized reverse ordering table (<c>gSubmitRenderFrame.c:207-249, 362</c>);
+    /// instead, <see cref="Render"/> (<c>LevelScene.cs:3301, 3401-3405</c>) sorts a flat
+    /// <c>List&lt;DrawItem&gt;</c> by descending signed <c>Key</c> with submission-order tie-breaking.
+    /// Masking here makes tile-vs-tile order match retail inside the <c>[0x41, 0xFF]</c> window without
+    /// introducing an ordering table or disturbing other primitive kinds' keys.
+    /// </para>
+    /// </remarks>
+    internal static int PointTileOrderKey(int sz3) => (sz3 - 0x100) & 0xFFFF;
+
+    /// <summary>
     /// Port of <c>gDrawPointTileList</c> (<c>func_800445B0</c>) and <c>gDrawObjectPointTiles</c>
     /// (<c>func_80044260</c>): projects each active particle node of every emitter in
     /// <see cref="_periodicEmitters"/> and queues one <c>TILE</c> per node into <see cref="_drawQueue"/>.
@@ -151,7 +175,8 @@ public sealed partial class LevelScene
     /// <item>Culling: <see cref="ProjectPointTile"/> (screen bounds and <c>SZ3 &gt;= 0x41</c> only).</item>
     /// <item>Colour: the three bytes at node <c>+0x15..+0x17</c> (<c>lw 0x14; srl 8</c>); size: width and
     /// height both <c>node+0x18 &gt;&gt; 13</c>; packet choice: <see cref="PointTileStyle"/>; order key
-    /// <c>SZ3 - 0x100</c> (the tag's low half).</item>
+    /// <c>(SZ3 - 0x100) &amp; 0xFFFF</c> (<see cref="PointTileOrderKey"/>, matching the tag's 16-bit
+    /// unsigned key at <c>gDrawObjectPointTiles.c:228-230</c>).</item>
     /// </list>
     /// Not modelled: with <c>flags1A &amp; 0x100</c> the C takes the transform block from
     /// <c>gGetObjectTransform</c> (<c>func_8003D9C4</c>, the owner's block or the emitter's own at
@@ -191,9 +216,10 @@ public sealed partial class LevelScene
 
                 int size = node.SizeTier; // node+0x18 >> 13 for both width and height
                 uint colour = (uint)((node.R << 16) | (node.G << 8) | node.B);
+                int key = PointTileOrderKey(sz);
                 _drawQueue.Add(new DrawItem
                 {
-                    Key = sz - 0x100,
+                    Key = key,
                     Order = drawOrder++,
                     PointTile = true,
                     BeamColour = colour,
@@ -204,8 +230,8 @@ public sealed partial class LevelScene
                     TileAbr = style.Abr,
                     TileIndex = LastPointTiles.Count,
                 });
-                LastPointTiles.Add(new PointTileRecord(e, sx, sy, size, colour, style.Semi, style.Abr, sz - 0x100,
-                    emitter.Flags1A, emitter.Flags8D));
+                LastPointTiles.Add(new PointTileRecord(e, sx, sy, size, colour, style.Semi, style.Abr, key,
+                    sz, emitter.Flags1A, emitter.Flags8D));
                 tiles++;
             }
         }

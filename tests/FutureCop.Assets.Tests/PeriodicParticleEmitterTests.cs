@@ -573,6 +573,8 @@ public sealed class PeriodicParticleEmitterTests
         });
         Assert.True(level.PeriodicParticleTiles > 0, "the point-tile pass queues the live particles");
         Assert.True(level.PeriodicParticleTiles <= level.PeriodicEmitters.Sum(e => e.ActiveCount));
+        Assert.All(level.LastPointTiles, t => Assert.True(t.Sz3 >= 0x100,
+            $"shipped CONFT tile fell below SZ3 0x100: SZ3=0x{t.Sz3:X}"));
 
         for (int f = 0; f < 6; f++) flow.Advance(1.0 / 60.0, PadButtons.Up, AnalogPad.Digital);
         Assert.True(level.PeriodicEmitters.Count < emittersAt120, "drained emitters retire and leave the scene");
@@ -753,6 +755,8 @@ public sealed class PeriodicParticleEmitterTests
             Assert.Equal(1, t.Size);
             Assert.False(t.Semi);
             Assert.Equal(0, t.Flags8D);
+            Assert.True(t.Sz3 >= 0x100, $"shipped CONFT tile entered SZ3 < 0x100 window: SZ3=0x{t.Sz3:X}");
+            Assert.Equal(LevelScene.PointTileOrderKey(t.Sz3), t.Key);
             Assert.Contains(emitter.ActiveParticles,
                 n => (uint)((n.R << 16) | (n.G << 8) | n.B) == t.Colour && n.SizeTier == t.Size);
         });
@@ -939,6 +943,115 @@ public sealed class PeriodicParticleEmitterTests
             Calls.Add((false, abr));
             SemiFlatCount++;
         }
+    }
+
+    /// <summary>
+    /// <c>gDrawObjectPointTiles.c:228-230</c> masks <c>(SZ3 - 0x100) &amp; 0xFFFF</c> into the
+    /// packet tag and <c>gSubmitRenderFrame.c:146-147, 198-201, 207-249, 362</c> compare that 24-bit
+    /// field as an unsigned reverse-OT key. Tiles in the near window <c>[0x41, 0xFF]</c> therefore
+    /// wrap to <c>[0xFF41, 0xFFFF]</c>, above <c>SZ3 = 0x200</c> (<c>0x0100</c>).
+    /// </summary>
+    [Theory]
+    [InlineData(0x41, 0xFF41)]
+    [InlineData(0x80, 0xFF80)]
+    [InlineData(0xFF, 0xFFFF)]
+    [InlineData(0x100, 0x0000)]
+    [InlineData(0x200, 0x0100)]
+    public void PointTileOrderKeyMasksSz3Minus0x100To16Bits(int sz3, int expectedKey)
+    {
+        Assert.Equal(expectedKey, LevelScene.PointTileOrderKey(sz3));
+    }
+
+    /// <summary>
+    /// Pins the <c>SZ3 &lt; 0x100</c> ordering inversion in both submission directions: a tile at
+    /// <c>SZ3 = 0x80</c> (masked key <c>0xFF80</c>, signed <c>-0x80</c>) versus a tile at
+    /// <c>SZ3 = 0x200</c> (key <c>0x0100</c>) projecting to the same screen pixel. In retail's
+    /// unsigned reverse ordering table (<c>gDrawObjectPointTiles.c:224-232</c>,
+    /// <c>gSubmitRenderFrame.c:207-249, 362</c>), bucket <c>0xFF80</c> is drawn before bucket
+    /// <c>0x0100</c>, so the <c>0x200</c> tile overwrites the <c>0x80</c> tile regardless of queue
+    /// order. Removing the 16-bit mask inverts the comparison (<c>-0x80 &lt; 0x0100</c>) and fails.
+    /// </summary>
+    [ConftTheory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void PointTileAtSz30x80DrawsBefore0x200InBothSubmissionOrdersLikeRetail(bool submit0x80First)
+    {
+        var scene = new LevelScene(LevelSceneRetirementTests.FindMission()!);
+        scene.DrawMech = false;
+        scene.ScenePropsDisabled = true;
+        scene.TerrainSignsDisabled = true;
+        var camera = new LevelCamera(Yaw: 0.0, Elevation: 0.0, Distance: 0x200);
+
+        scene.Render(camera);
+        int bgOffset = (40 * LevelScene.Width + 160) * 3;
+        Assert.Equal((0, 0, 0), (scene.Rgb[bgOffset], scene.Rgb[bgOffset + 1], scene.Rgb[bgOffset + 2]));
+
+        var tileNear = new PeriodicParticleNode
+        {
+            X4 = 0, Y6 = 40, Z8 = 0x80,
+            R = 0xFF, G = 0x11, B = 0x22,
+            W18 = 1 << 13,
+        };
+        var tileFar = new PeriodicParticleNode
+        {
+            X4 = 0, Y6 = 80, Z8 = 0x200,
+            R = 0x11, G = 0x22, B = 0xFF,
+            W18 = 1 << 13,
+        };
+        if (submit0x80First) tileNear.Next = tileFar;
+        else tileFar.Next = tileNear;
+
+        var emitter = new PeriodicParticleEmitter
+        {
+            PosX = scene.Eye.X,
+            PosY = scene.Eye.Y,
+            PosZ = scene.Eye.Z,
+            Flags8D = 0,
+            ActiveHead = submit0x80First ? tileNear : tileFar,
+        };
+        scene.RegisterPeriodicEmitter(emitter);
+
+        var sink = new TileOrderRecordingSink();
+        scene.Sink = sink;
+        scene.Render(camera);
+        scene.Sink = null;
+
+        Assert.Equal(2, scene.LastPointTiles.Count);
+        var recNear = Assert.Single(scene.LastPointTiles, t => t.Sz3 == 0x80);
+        var recFar = Assert.Single(scene.LastPointTiles, t => t.Sz3 == 0x200);
+        Assert.Equal((160, 40, 0xFF80), (recNear.X, recNear.Y, recNear.Key));
+        Assert.Equal((160, 40, 0x0100), (recFar.X, recFar.Y, recFar.Key));
+
+        // Each 1x1 opaque 0x60 tile emits two FlatTriangles spanning (160, 40)..(161, 41).
+        var tileColours = sink.FlatCalls
+            .Where(c => (c.X0 == 160 || c.X0 == 161) && c.Y0 == 40)
+            .Select(c => (c.R, c.G, c.B))
+            .ToArray();
+        Assert.Equal(new (byte, byte, byte)[]
+        {
+            (0xFF, 0x11, 0x22), (0xFF, 0x11, 0x22),
+            (0x11, 0x22, 0xFF), (0x11, 0x22, 0xFF),
+        }, tileColours);
+
+        scene.Render(camera);
+        Assert.Equal((0x11, 0x22, 0xFF), (scene.Rgb[bgOffset], scene.Rgb[bgOffset + 1], scene.Rgb[bgOffset + 2]));
+    }
+
+    private sealed class TileOrderRecordingSink : IPrimitiveSink
+    {
+        public List<(int X0, int Y0, byte R, byte G, byte B)> FlatCalls { get; } = new();
+
+        public void TexturedTriangle(
+            int x0, int y0, int u0, int v0, byte r0, byte g0, byte b0,
+            int x1, int y1, int u1, int v1, byte r1, byte g1, byte b1,
+            int x2, int y2, int u2, int v2, byte r2, byte g2, byte b2,
+            ushort tpage, ushort clut, bool semi) { }
+
+        public void FlatTriangle(int x0, int y0, int x1, int y1, int x2, int y2,
+            byte red, byte green, byte blue) => FlatCalls.Add((x0, y0, red, green, blue));
+
+        public void SemiTransparentFlatTriangle(int x0, int y0, int x1, int y1, int x2, int y2,
+            byte red, byte green, byte blue, int abr) { }
     }
 
     private const string PreTodo180ConftFrame120 =

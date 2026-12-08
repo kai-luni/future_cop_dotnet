@@ -66,6 +66,11 @@ file is deleted.
     texture-page word, a tile's own `0xE1` word sets it before the tile). The software raster applies
     the four GPU modes like `Tri` does; the GPU path draws the tile through the new
     `IPrimitiveSink.SemiTransparentFlatTriangle`, which the renderer blends by that mode.
+  - `PointTileOrderKey` masks `(SZ3 - 0x100) & 0xFFFF` like the retail tag word
+    (`gDrawObjectPointTiles.c:224-232`) so near tiles in `SZ3` `[0x41, 0xFF]` wrap to
+    `[0xFF41, 0xFFFF]` and sort before `0x200` (`0x0100`) as in the retail reverse OT
+    (`gSubmitRenderFrame.c:146-147, 198-201, 207-249, 362`). `LevelScene` still sorts its flat
+    `_drawQueue` (`LevelScene.cs:3301, 3401-3405`) rather than bucketing into an ordering table.
   - `ProjectPointTile` rejects a tile only on the unsigned `SXY2` halves (`< 0x140`, `< 0xF0`)
     and signed `SZ3 < 0x41` (`mfc2 $19; slti 0x41`). It does not use the model batch's clip byte,
     which also drops `SZ3 < 0x400`.
@@ -122,6 +127,19 @@ file is deleted.
     pins all four modes, `SceneCommandEmitterTests` the key translation.
   - CONFT frame-0, frame-120 and OVMP digests are unchanged: every CONFT tile is an opaque `0x60`
     tile (`flags8D` 0), which draws as before. No digest was re-pinned.
+- Point-tile order key masking:
+  - `LevelScene.PointTileOrderKey` masks `(SZ3 - 0x100) & 0xFFFF` (`gDrawObjectPointTiles.c:224-232`),
+    matching the 16-bit key compared as an unsigned 24-bit index in `gSubmitRenderFrame.c:146-147,
+    198-201, 207-249, 362`.
+  - `PointTileOrderKeyMasksSz3Minus0x100To16Bits` and
+    `PointTileAtSz30x80DrawsBefore0x200InBothSubmissionOrdersLikeRetail` pin the `[0x41, 0xFF]`
+    inversion window (`SZ3 = 0x80` key `0xFF80` drawn before `SZ3 = 0x200` key `0x0100`) in both
+    submission orders, through both the primitive sink and the software rasterizer.
+  - `ConftFrame120DigestsDifferFromThePreTodo180DigestsByThePointTilesAlone`,
+    `ConftFrame120DeltaIsExactlyTheQueuedPointTiles`, and
+    `ConftReplaySpawnsShippedKind5EEmittersQueuesPointTilesAndRetiresThem` assert `SZ3 >= 0x100`
+    on every shipped CONFT point tile; all 7 golden configurations stay outside the `[0x41, 0xFF]`
+    window and all digests remain unchanged.
 
 ## Open
 
@@ -131,18 +149,14 @@ file is deleted.
   by that block (`func_8001006C(slot, sp+0x10, 3)`). The port culls the emitter position against
   the mech and draws the nodes unrotated. This affects only M4A1 bank 1 column `0x61`. The port
   has no owner transform block for `0x5E` objects.
-- Ordering: the C tag is `0x03000000 | ((SZ3 - 0x100) & 0xFFFF)`, appended to the packet pool and
-  submitted through the ordering table (`gSubmitRenderFrame.c:62-63`). The port sorts on the
-  unmasked `SZ3 - 0x100` against its own primitive keys, because the OT bucket mapping is not
-  ported. The two differ only for `SZ3 < 0x100`, and none of the CONFT tiles have that. The same
-  gap bounds the inherited blend mode of a bare `0x62` tile: it follows the preceding packet of the
-  port's painter's pass, not of the retail ordering table. The port's flat faces (beam quads and
-  model faces without a texture record) have no retail texture-page word, so they leave the mode
-  unchanged; on the hardware their retail packets would set it.
-- Ordering: the C tag is `0x03000000 | ((SZ3 - 0x100) & 0xFFFF)`, appended to the packet pool and
-  submitted through the ordering table (`gSubmitRenderFrame.c:62-63`). The port sorts on the
-  unmasked `SZ3 - 0x100` against its own primitive keys, because the OT bucket mapping is not
-  ported. The two differ only for `SZ3 < 0x100`, and none of the CONFT tiles have that.
+- Ordering table bucket quantization and inherited blend mode: point-tile keys now match retail's
+  `(SZ3 - 0x100) & 0xFFFF` masking (`gDrawObjectPointTiles.c:224-232`), so tile-vs-tile order
+  matches inside `SZ3` `[0x41, 0xFF]`, but `LevelScene.Render` still sorts a flat list rather than
+  quantizing into a retail ordering table (`gSubmitRenderFrame.c:207-249, 362`). That remaining
+  OT difference bounds the inherited blend mode of a bare `0x62` tile: it follows the preceding
+  packet of the port's painter's pass, not of the retail ordering table. The port's flat faces
+  (beam quads and model faces without a texture record) have no retail texture-page word, so they
+  leave the mode unchanged; on the hardware their retail packets would set it.
 - Projection uses the port's viewer camera (`ViewTransform.Turn`, `ProjectWorldVertex` placement),
   like every other effect in these goldens. It does not use the retail `gCamera` eye/rotation
   two-step (`func_80010820` + `func_8001006C` + `func_80010750`). Tile positions are therefore
