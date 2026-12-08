@@ -200,6 +200,11 @@ public sealed class LinkedPropPlacement
         UnitAnimation? animation,
         Action? syncAttackOwner)
     {
+        // Both gDispatchModelVariantCommands (gUpdatePropTick.c:170) and the scheduler's own
+        // +0xC pass (gUpdatePropTick.c:172 -> gStepAttackScheduler.c:165-167 -> func_8005FFB8)
+        // operate on the same four obj +0x0C slots of the host entity.
+        if (commands is not null && attackOwner is not null)
+            attackOwner.BindCommandQueue(commands);
         if (commands is not null && commands[0].Kind != 0)
             DispatchModelVariantCommands(commands);
         if (Model is not null)

@@ -626,13 +626,20 @@ public class LinkedPropPlacementTests
         int yaw421Frame1 = prop421.Placement.Yaw;
         Assert.NotEqual(prop396.Placement.Heading, yaw396Frame1);
         Assert.NotEqual(prop421.Placement.Heading, yaw421Frame1);
+        // Zone 409's 0x21a script ran after BroadcastMessage6, queueing (0x1E, 1) on prop421
+        // before the next frame's scheduler pass applies it.
+        Assert.Equal(1, pads.QueuedCommandCount(prop421));
+        Assert.Equal(((byte)0x1E, (byte)1), pads.CommandQueueOf(prop421)[0]);
+        Assert.Equal(0x100, prop421.Placement.Slot.Flags & 0x100);
 
         var unit399 = Assert.Single(scene.CsacSpawner!.SpawnedUnits, u => u.RecordId == 399);
         Assert.Equal(20, unit399.DispatchType);
         Assert.IsType<MountedTurretCarrier>(unit399.RuntimeObject);
         Assert.Equal(0, pads.QueuedCommandCount(unit399));
 
-        // Second frame confirms ongoing steering before the group send.
+        // Second frame confirms ongoing steering before the group send; prop421's scheduler pass
+        // (gUpdatePropTick.c:172 -> gStepAttackScheduler.c:165-167 -> func_8005FFB8) also
+        // consumes (0x1E, 1) and clears flag 0x100 on its attack slot.
         (walker.X, walker.Y, walker.Z) = (zone409.WorldX, zone409.WorldY, zone409.WorldZ);
         StepFrame(scene);
         int yaw396BeforeStop = prop396.Placement.Yaw;
@@ -641,25 +648,26 @@ public class LinkedPropPlacementTests
         Assert.NotEqual(yaw421Frame1, yaw421BeforeStop);
 
         // Deliver shipped group-32 stop send (pool 0x57d) while 396, 421, and 399 are all live.
-        // Note: zone 409's 0x21a script also sent (421, 0x1E, 1) to prop421, which stays queued
-        // past DispatchModelVariantCommands alongside the newly queued (0x2D, 0).
-        Assert.Equal(1, pads.QueuedCommandCount(prop421));
-        Assert.Equal(((byte)0x1E, (byte)1), pads.CommandQueueOf(prop421)[0]);
+        // prop421's (0x1E, 1) was already consumed by the scheduler pass on frame 2, clearing
+        // bit 0x100 while prop396 keeps its authored 0x100.
+        Assert.Equal(0, pads.QueuedCommandCount(prop421));
+        Assert.Equal(0, prop421.Placement.Slot.Flags & 0x100);
+        Assert.Equal(0x100, prop396.Placement.Slot.Flags & 0x100);
         RpnsScriptVm.Execute(groupSend, pads.VmState);
         Assert.Equal(1, pads.QueuedCommandCount(prop396));
-        Assert.Equal(2, pads.QueuedCommandCount(prop421));
+        Assert.Equal(1, pads.QueuedCommandCount(prop421));
         Assert.Equal(1, pads.QueuedCommandCount(unit399));
         Assert.Equal(0, pads.QueuedCommandCount(prop163));
 
         // Next 3 frames: 396 and 421 consume (0x2D, 0), set flag 0x04, and freeze steering even as
-        // the walker moves (421's foreign 0x1E stays queued); type-20 399 leaves (0x2D, 0) unconsumed.
+        // the walker moves; type-20 399 leaves (0x2D, 0) unconsumed.
         for (int tick = 0; tick < 3; tick++)
         {
             (walker.X, walker.Y, walker.Z) = (zone409.WorldX + (tick + 1) * 1000, zone409.WorldY, zone409.WorldZ);
             StepFrame(scene);
             Assert.Equal(0, pads.QueuedCommandCount(prop396));
-            Assert.Equal(1, pads.QueuedCommandCount(prop421));
-            Assert.Equal(((byte)0x1E, (byte)1), pads.CommandQueueOf(prop421)[0]);
+            Assert.Equal(0, pads.QueuedCommandCount(prop421));
+            Assert.Equal(0, prop421.Placement.Slot.Flags & 0x100);
             Assert.Equal(5, prop396.Placement.PropFlags);
             Assert.Equal(5, prop421.Placement.PropFlags);
             Assert.Equal(yaw396BeforeStop, prop396.Placement.Yaw);
@@ -683,14 +691,15 @@ public class LinkedPropPlacementTests
         LiveEntity.Retire(unit399, scene.Entities!);
         Assert.Equal(1, prop396.Placement.PropFlags);
         Assert.Equal(2, pads.QueuedCommandCount(prop396)); // 0x577 queues (0x2D, 0) and (0x1E, 0)
-        Assert.Equal(3, pads.QueuedCommandCount(prop421)); // (0x1E, 1), (0x2D, 0), (0x1E, 0)
+        Assert.Equal(2, pads.QueuedCommandCount(prop421)); // 0x577 queues (0x2D, 0) and (0x1E, 0)
         (walker.X, walker.Y, walker.Z) = (zone409.WorldX + 4000, zone409.WorldY, zone409.WorldZ);
         StepFrame(scene);
         Assert.Equal(5, prop396.Placement.PropFlags);
         Assert.Equal(5, prop421.Placement.PropFlags);
-        Assert.Equal(1, pads.QueuedCommandCount(prop396)); // 0x2D consumed; 0x1E stays queued
-        Assert.Equal(((byte)0x1E, (byte)0), pads.CommandQueueOf(prop396)[0]);
-        Assert.Equal(2, pads.QueuedCommandCount(prop421)); // 0x2D consumed; both 0x1E stay queued
+        Assert.Equal(0, pads.QueuedCommandCount(prop396)); // 0x2D and 0x1E both consumed
+        Assert.Equal(0, pads.QueuedCommandCount(prop421)); // 0x2D and 0x1E both consumed
+        Assert.Equal(0x100, prop396.Placement.Slot.Flags & 0x100);
+        Assert.Equal(0x100, prop421.Placement.Slot.Flags & 0x100);
         Assert.Equal(yaw396Resumed, prop396.Placement.Yaw);
         Assert.Equal(yaw421Resumed, prop421.Placement.Yaw);
     }
