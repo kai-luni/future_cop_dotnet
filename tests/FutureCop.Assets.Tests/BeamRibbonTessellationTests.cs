@@ -301,5 +301,10 @@ public sealed class BeamRibbonTessellationTests
 
         public void FlatTriangle(int x0, int y0, int x1, int y1, int x2, int y2,
             byte red, byte green, byte blue) => Triangles.Add(((x0, y0), (x1, y1), (x2, y2)));
+
+        public void SemiTransparentFlatTriangle(int x0, int y0, int x1, int y1, int x2, int y2,
+            byte red, byte green, byte blue, int abr)
+        {
+        }
     }
 }

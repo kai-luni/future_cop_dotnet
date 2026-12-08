@@ -28,6 +28,9 @@ public sealed class SceneCommandEmitter : IPrimitiveSink
     /// <summary>Number of textured triangles that carry the semi-transparency packet bit.</summary>
     public int SemiCount { get; private set; }
 
+    /// <summary>Number of semi-transparent untextured polygons (0x62 point tiles) for the current frame.</summary>
+    public int SemiFlatCount { get; private set; }
+
     /// <summary>Every distinct (tpage, clut) pair seen since the last <see cref="ResetTextures"/>.</summary>
     public IReadOnlyCollection<TextureKey> TextureKeys => _keys.Keys;
 
@@ -38,6 +41,7 @@ public sealed class SceneCommandEmitter : IPrimitiveSink
         TexturedCount = 0;
         FlatCount = 0;
         SemiCount = 0;
+        SemiFlatCount = 0;
     }
 
     /// <summary>Forgets the remembered texture pages, e.g. after the VRAM was reloaded.</summary>
@@ -67,6 +71,18 @@ public sealed class SceneCommandEmitter : IPrimitiveSink
             new Ps1Vertex(x1, y1, 0, 0, red, green, blue),
             new Ps1Vertex(x2, y2, 0, 0, red, green, blue));
         FlatCount++;
+    }
+
+    public void SemiTransparentFlatTriangle(int x0, int y0, int x1, int y1, int x2, int y2,
+        byte red, byte green, byte blue, int abr)
+    {
+        // The TILE packet has no texture-page word; the blend mode travels in the key instead,
+        // where the renderer reads it for every other primitive.
+        _stream.Add(TextureKey.FlatSemi(abr), true,
+            new Ps1Vertex(x0, y0, 0, 0, red, green, blue),
+            new Ps1Vertex(x1, y1, 0, 0, red, green, blue),
+            new Ps1Vertex(x2, y2, 0, 0, red, green, blue));
+        SemiFlatCount++;
     }
 
     /// <summary>

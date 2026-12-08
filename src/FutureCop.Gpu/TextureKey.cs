@@ -12,8 +12,17 @@ public readonly record struct TextureKey(ushort Tpage, ushort Clut)
     /// </summary>
     public static TextureKey Flat { get; } = new(0xFFFF, 0xFFFF);
 
-    /// <summary>True for the flat-polygon sentinel, which never resolves to a texture.</summary>
-    public bool IsFlat => Tpage == 0xFFFF && Clut == 0xFFFF;
+    /// <summary>
+    /// Sentinel for a semi-transparent untextured polygon (a 0x62 TILE, <c>LevelScene.DrawPointTile</c>).
+    /// Like <see cref="Flat"/> nothing is sampled, but bits 5..6 of the Tpage word carry the
+    /// semi-transparency mode the TILE is drawn under, which is where the GPU keeps it in every
+    /// packet that sets it (a texture-page word or an 0xE1 draw-mode word). A TILE sets neither,
+    /// so the value is the mode of the preceding packet or of the TILE's own 0xE1 word.
+    /// </summary>
+    public static TextureKey FlatSemi(int abr) => new((ushort)(0xFF00 | ((abr & 3) << 5)), 0xFFFF);
+
+    /// <summary>True for the flat-polygon sentinels (Tpage top byte 0xFF), which never resolve to a texture.</summary>
+    public bool IsFlat => (Tpage & 0xFF00) == 0xFF00 && Clut == 0xFFFF;
     /// <summary>tpage bits 5..6: 0 = (back+fg)/2, 1 = min(255, back+fg), 2 = max(0, back-fg), 3 = min(255, back+fg/4).</summary>
     public int Abr => (Tpage >> 5) & 3;
 
