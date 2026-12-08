@@ -112,7 +112,12 @@ public class LineQuadGeometryTests
         Assert.True(spawner.ApplyCommandById(26, CsacUnitSpawner.CommandQueueBurst, 1));
         scene.AdvanceSoloFrame(RetailClock.LocomotionTicks, 1, 0, AnalogPad.Digital);
         var unit = Assert.Single(spawner.SpawnedUnits.Where(u => u.RecordId == 26));
-        scene.Walker!.X = unit.X;
+        // The walker stands 0x2000 beside the turret, not on it (todo 183): the player pair runs the
+        // retail part test (gTestEntityPairCollision.c:91-95, gTestPartPairHit 80061CAC.c:126-162)
+        // and the bolt model's box extends 4480 units (extent 280 << 4) behind its position along the
+        // flight, so a walker on the turret's base takes the first bolt on its spawn frame and the
+        // flight these tests follow never exists. 0x2000 keeps the camera anchor on the turret.
+        scene.Walker!.X = unit.X - 0x2000;
         scene.Walker.Y = unit.Y;
         scene.Walker.Z = unit.Z;
         scene.AttachWalker(scene.Walker);

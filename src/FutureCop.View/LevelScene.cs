@@ -2398,7 +2398,23 @@ public sealed partial class LevelScene
             // rejects a dead player. Pausing the shot queue would dump it at the checkpoint.
             if (_enemyFire is not null && playerUnit is not null && _entities is not null)
             {
-                var fireTarget = CoordOf(_parts[0].Model.Id, _walker.X, _walker.Y, _walker.Z);
+                // The player's pair coordinate is its model instance (obj+0x28): func_800588D4
+                // (@0x80058B7C) refreshes obj+0x5C from the frame record of obj+0x70 (the frame
+                // func_800175F8 applied, MechBody.InstanceFrame) through the obj+0x2C basis,
+                // gSetModelFrame (gSetModelFrame.c:98-104, asm 0x80017608-0x8001765C) rewrites
+                // obj+0x68/+0x6C/+0x6E from the same frame record on every frame change (radius
+                // word 6 << 4, height word 4, width word 7, the triple func_80013AF0 binds from
+                // frame 0), and gTestPartPairHit (80061CAC.c:126-137) reads that record through
+                // the same basis for the part test. The shot queue's other members carry the same
+                // pose through LiveEntity.PairCoord (CollisionCoordOf).
+                var fireTarget = CollisionCoord.FromModel(_walker.X, _walker.Y, _walker.Z, _parts[0].Model,
+                    _walker.InstanceFrame, _walker.Basis);
+                var frameBounds = _parts[0].Model.FrameBounds;
+                if ((uint)_walker.InstanceFrame < (uint)frameBounds.Count && frameBounds[_walker.InstanceFrame].Length >= 8)
+                {
+                    var record = frameBounds[_walker.InstanceFrame];
+                    fireTarget = fireTarget with { Radius = record[6] << 4, Height = (short)(ushort)record[4], Width = (short)(ushort)record[7] };
+                }
                 _enemyFire.Sync(_csacSpawner?.SpawnedUnits ?? Array.Empty<SpawnedCsacUnit>(),
                     _walker.X, _walker.Y, _walker.Z, _playerTeam);
                 _enemyFire.Tick(ticks, playerUnit, fireTarget, _entities);
