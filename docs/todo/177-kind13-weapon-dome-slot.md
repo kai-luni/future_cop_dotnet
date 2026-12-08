@@ -41,3 +41,48 @@ loadouts without a kind-13 record.
 - Fire the kind-13 weapon through the production scene path and assert the dome counter decreases
   on the carrying slot while the other slots keep their counters.
 - The base fails both: no kind is available at load and the dome always reads slot 0.
+
+## Status (task/eight-1208-177-recovery)
+
+Done: `src/FutureCop.Game/DomeEffectPool.cs` models D_800A22F0 (four entries, first free
+allocation returning null when full, owner lookup taking the owner's first block, lazy slot-0
+block, `Clear` for gInitEffectPools.c:47). `WeaponRecord.Kind` is the record byte +0x04
+(the first half's action). `WeaponSlots.Reset` allocates one block per kind-13 slot into the
+pool with the loop index as the slot (gResetPlayerWeaponLoadout.c:106-107);
+`LevelWeapons` keeps the toggle flag, the +0x0C/+0x14 deadlines and the +0x10 interval on
+the block (gWeaponEffectUpdate.c:53-70) and `UpdateDomeAmmo` spends from the block's slot
+(gUpdateDomeFieldEffect.c:258-287). Tests: `tests/FutureCop.Assets.Tests/DomeEffectLoadoutTests.cs`.
+
+- The `@leaf 8006AB38` case, the two kind-13 slots, the re-equip without a second block per
+  slot, the fifth allocation and the cross-owner lookup are synthetic-registry unit tests.
+- The gameplay test equips `{0x00, 0x05, 0x10}` through `LevelWeapons.Equip` (fixture setup;
+  not a shipped layout), then runs `LevelScene.AdvanceSoloFrame` with the Cross mask (real
+  input path): the shot and the 188 upkeep spends of 200 frames leave slot 1 only, the reserve
+  counters and the other slots stay, and the paying block is the slot-1 block of the control
+  block. With the upkeep forced back to slot 0 the test fails on the slot-1 counter
+  (expected 561, actual 749).
+
+- `LevelScene.DomePool` owns the mission's single `DomeEffectPool` (`D_800A22F0`) and passes it to
+  both P0 (`LevelWeapons`) and P1 (`LevelScene.AttachSecondPlayerResupply`), preserving P0-then-P1
+  allocation order across both `EnableFiring` -> `EnableSecondPlayer`/`AttachSecondPlayer` and
+  `AttachSecondPlayer` -> `EnableFiring`. Rebinding P1 via `AttachSecondPlayer` releases the
+  previous P1 `WeaponSlots` owner from `DomePool` without disturbing P0's blocks.
+- Production CONFT two-player scene tests in `DomeEffectLoadoutTests` verify shared-pool identity,
+  P0-then-P1 order and 4-entry capacity, reverse call order, P1 rebind without leaked blocks or
+  disruption to an active P0 block, and lazy slot-0 fallback for a plain P0 beside P1; mutating
+  `AttachSecondPlayerResupply` back to a private `new WeaponSlots { Port = body.Port }` fails all
+  four CONFT two-player tests.
+
+## Open
+
+- Second-player weapon firing dispatch is not implemented in `LevelScene` (`_secondPlayerWeaponInput`
+  only polls the special/capture button), so second-player dome firing is not exercised or claimed.
+- Assumption: retail clears the whole table once per level start; the port re-runs the loadout
+  reset on equip and P1 rebind, so `DomeEffectPool.Release(owner)` drops only that owner's
+  entries before allocation. Retail has no per-owner release.
+- Block +0x08 (the copy of owner +0x08) is not modelled: the port's control block has no such
+  word and no gameplay read of it is known.
+- At the pinned base the upkeep already spent from the first kind-13 slot (the Codex partial);
+  the slot-0 constant of the pre-partial base is reproduced only by the mutation above.
+- The result of the action-0x0D dispatch when the table is full (return 0, no ammo spent)
+  follows the existing port branch; its ammo rule belongs to todo 97.

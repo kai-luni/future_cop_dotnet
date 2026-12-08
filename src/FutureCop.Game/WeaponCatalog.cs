@@ -72,6 +72,9 @@ public sealed record ShotDefinition(
 public sealed record WeaponRecord(byte Id, int SectionId, ShotDefinition HalfA, ShotDefinition? HalfB,
     int RecordOffset)
 {
+    /// <summary>Registry record +0x04, the kind used by gResetPlayerWeaponLoadout.</summary>
+    public int Kind => HalfA.Action;
+
     /// <summary>Ammunition word of the first half (record + 0x06), which seeds the slot counter.</summary>
     public int AmmoA => HalfA.AmmoWord;
 
