@@ -204,14 +204,68 @@ Fourth delivery on `task/eight-1208-77-agy` (`Cact` type-6 scene-load path):
   bypassed in `Tick` (5 failures), `Tick` bypassed in `StepMessage6` (5 failures), `PurchasePadSystem`
   `IEntityCommandTarget` routing restricted back to `SpawnedCsacUnit` (2 failures).
 
+Fifth delivery on `task/eight-1208-77-cact` (the remaining linked-prop kinds, their draw and muzzle):
+
+- **Kinds 8/30/33/36 load.** `gGetEntityHandlerForType.c:64-69` routes kinds 6, 8, 30, 33 and 36 to
+  `gHandleLinkedPropEntity`, and `gLoadActorChunk` (`8004D6D4.c:145-164`) spawns every `Cact` record
+  of those kinds, so `CactLinkedPropLoader` now loads them all (`CactLinkedPropEntity.EntityTypes`).
+  `LinkedPropPlacement.Create` runs the per-kind child branch of `gInitObjectFromDef`: kinds 8/33/36
+  spawn the type-11 base at `obj +0x104` (`:280-299`) and the parent's origin is that base's frame
+  vertex 0 under its instance matrix (`:385-386`; base placed by `gInitType11Entity.c:139-180` - the
+  ranked surface plus the lift with the tACT +0x46 heading, the yaw-only branch for tACT +0x44 bit 0
+  clear), carried as `BaseModel`/`BasePose` exactly like the Csac type-8 twin
+  (`LinkedTurretPlacement.LinkedBasePoses`, extracted from `Create` without behaviour change); kinds
+  6 and 30 spawn no child and keep the ground placement (`:387-391`); kind 30 also clears +0x100 and
+  inits four model references at +0x108 (`:337-353`, not read by any ported code); kind 36 sets entity
+  flag bit 0 (`:335`). Shipped census of the Cact linked-prop records on the disc: M4A1 31 type 8
+  (Cobj 29 on base 30, key 6 with slot flag 0x100), M3B 22 type 30, M1A1 8 type 33 (Cobj 50 on base
+  51, tACT +0x40 = 0x08) plus 33 type 8, M2C 9 type 8 / 3 type 30, M3A 45 type 8 / 5 type 30, LAX1
+  4 type 8 / 15 type 30, LAX2 13 type 8 / 1 type 30; no shipped mission carries a type 36.
+- **Unit-pass draw.** `LevelScene.Render` walks the `CactLinkedPropEntity`s of `EntityWorld` after
+  the Csac units: the parent's `obj +0x28` model at its live +0x2C matrix with the tracked frame and,
+  for the kinds that spawn one, the type-11 base model at `BasePose`. The face count is
+  `LevelScene.CactLinkedPropPrimitives`, kept apart from `SpawnedUnitPrimitives` (unchanged,
+  Csac units only).
+- **Muzzle.** The army world's `func_80017668` binding (`8005F6E8.c:191`) resolves the slot owner
+  through `LevelScene.ArmySlotPartVertex`: the `SpawnedCsacUnit` bindings (army, linked turret and
+  linked prop slots) as before, plus the `Cact` prop armed against `_armyWorld`, whose part vertex
+  is `UnitPartVertex(CactLinkedPropEntity)` over `Placement.Pose`; a slot without a live owner keeps
+  the actor-position fallback. `LevelEnemyFire` steps and drains `_armyWorld` (its `World` is only the
+  no-army fallback), so the Cact prop's direct-shot request carries the model part vertex.
+- **Regressions (`LinkedPropPlacementTests`, 9 prop + 14 turret = 23 focused):**
+  `ShippedM4A1Record131_Type8CactLoad_SpawnsItsType11Base_AndTheUnitPassDrawsBothModels` (base pose
+  = rank -1 surface + 1925 << 4 at the record x/z with identity heading; parent origin = the base's
+  part-0 vertex under that pose; `CactLinkedPropPrimitives` drops on retire by exactly the base's +
+  the gun's accepted faces, each measured through the scene's own `QueueModel`/`PlacedMatrix`),
+  `ShippedM3BRecord97_Type30CactLoad_HasNoChildOrSteering_AndIsDrawnAtItsGroundPoint` (no child,
+  +0xDF 0, a frame beside the walker leaves the pose, the gun's faces drop by its exact count) and
+  `ShippedM4A1Record43_FiringType6CactProp_MuzzleIsItsModelPartVertex_NotTheActorPosition` (key 1,
+  slot flags 0x02, class 1: the production scheduler acquires the walker and every
+  `ArmyShots` request of the slot carries the exact part-vertex coordinates, none the actor origin).
+  The M4A1 archive-order assertion of the fourth delivery now covers every linked-prop kind.
+- **Mutations killed on the 23 focused tests:** unit pass skips the base (1), unit pass skips the
+  parent model (2), `ArmySlotPartVertex` ignores `Cact` props (1), `UnitPartVertex(CactLinkedPropEntity)`
+  falls back to the actor origin (1), loader restricted to kind 6 (2), parent origin replaced by the
+  record's ground point (1).
+
 ## Open
 
-- `Cact` type 8 (e.g. M4A1 carries 31 `Cact` type-8 records) and the remaining `Cact` linked-prop
-  dispatch types (`30`, `33`, `36`) are not loaded by `CactLinkedPropLoader` (scoped to type 6).
-- The View's slot-to-unit lookups (`LevelSceneArmy.FindArmyUnitBySlot`, `LevelEnemyFire`) match
-  `LinkedTurret` on `SpawnedCsacUnit` only, so a firing type-6 prop's muzzle falls back to the actor
-  position instead of the model part vertex (`func_80017668` through `obj +0x28`), and `LevelScene.Render`
-  only iterates `SpawnedCsacUnit`s (`CactLinkedPropEntity` meshes are not drawn in the unit pass).
+- The kinds 8/33/36 type-11 base is a pose on the `CactLinkedPropEntity`, not the second live entity
+  retail spawns at `obj +0x104` (`gInitObjectFromDef.c:280-299`): the child's own message traffic
+  (`gHandleLinkedPropEntity` messages 4/9/11/14 syncing flags, bit `0x2000000` and `+0x1C` to it, and
+  the `obj +0xB4` back-link) has no port counterpart, and the base is never targetable or hittable on
+  its own. The slope branch of `gInitType11Entity` (tACT +0x44 bit 0 -> `gGetGroundHeight` +
+  `gBuildBasisFromPair`, `gInitType11Entity.c:160-168`) is not ported: the 27 M3A type-8 records with
+  `+0x44 = 1` get the yaw-only base and are placed off the retail surface normal.
+- Kind 33's second child (a type-6 entity at `obj +0x100`, `gInitObjectFromDef.c:302-321`: spawned from
+  the same def with its position pair replaced by the def's `+0x24` pair, `st->unk04` temporarily 6 and
+  `unk38` swapped for `unk42` = tACT +0x42, then placed at the base's part-1 vertex) is not spawned: the
+  port has no machinery for a `Cact`-spawned child entity tree, so the M1A1 kind-33 records (8) draw
+  their gun and base but not that third model. Kind 36's capture fields (`+0xF6..+0xFE` from `st+0x48`,
+  `:326-335`) and the `gTryCaptureObjective` path (`func_8002D1A0`, message 10 for kind 0x24) are not
+  ported; no shipped mission carries a type 36, so nothing exercises them.
+- Kind 30's four model references at `obj +0x108` (`gInitObjectFromDef.c:337-353`, from the def's
+  aRSL list) are not carried: no ported reader consumes them.
 - The scheduler step's own pass over the `+0xC` slots (`gStepAttackScheduler.c:162-167` ->
   `func_8005FFB8`, opcodes `0x1E..0x26`) reads the port's owner-block queue (`EnemyEntity.Queue`), which
   `PurchasePadSystem.SendEntityCommand` does not fill: foreign `0x1E..0x26` / `0x3E` pairs (seen in
