@@ -32,6 +32,20 @@ public sealed partial class LevelScene
     /// </summary>
     internal bool PeriodicParticlesDisabled { get; set; }
 
+    /// <summary>One point tile queued by the last <see cref="Render"/> (attribution diagnostics).</summary>
+    internal readonly record struct PointTileRecord(int Emitter, int X, int Y, int Size, uint Colour,
+        bool Semi, int Abr, int Key, ushort Flags1A, byte Flags8D);
+
+    /// <summary>The point tiles the last <see cref="Render"/> queued, in queue order.</summary>
+    internal List<PointTileRecord> LastPointTiles { get; } = new();
+
+    /// <summary>
+    /// Port-only diagnostic: when true the emitters are created, advanced and their tiles queued
+    /// exactly as in production, but <see cref="DrawPointTile"/> writes no pixel. The golden
+    /// attribution test uses it to show the point-tile raster is the only pixel change of the feature.
+    /// </summary>
+    internal bool PointTileRasterSuppressed { get; set; }
+
     private void RegisterPeriodicEmitter(PeriodicParticleEmitter emitter)
     {
         if (PeriodicParticlesDisabled) return;
@@ -66,19 +80,61 @@ public sealed partial class LevelScene
         _pendingPeriodicEmitters.Clear();
     }
 
+    /// <summary>The GP0 <c>0xE1</c> draw-mode word <c>func_80044260</c> emits before a tile of an emitter with <c>flags8D &amp; 0x10</c>.</summary>
+    internal const uint AdditiveDrawMode = 0xE10006A0;
+
+    /// <summary>The GP0 <c>0xE1</c> draw-mode word <c>func_80044260</c> emits for <c>flags8D &amp; 0x20</c> (no <c>0x10</c>).</summary>
+    internal const uint AverageDrawMode = 0xE1000680;
+
+    /// <summary>
+    /// The packet choice of <c>gDrawObjectPointTiles</c> (<c>func_80044260</c>, the <c>lbu 0x8D</c> block
+    /// at <c>0x80044420..0x80044468</c>): <c>flags8D &amp; 0x10</c> gives a <c>0x62</c> tile behind the
+    /// draw-mode word <c>0xE10006A0</c>, else <c>&amp; 0x20</c> a <c>0x62</c> tile behind <c>0xE1000680</c>,
+    /// else <c>&amp; 0x08</c> a <c>0x62</c> tile with no draw-mode word, else an opaque <c>0x60</c> tile.
+    /// <c>Abr</c> is bits 5-6 of the draw-mode word (the GPU's semi-transparency field, the same
+    /// field <see cref="Tri"/> reads from a tpage); without a draw-mode word the GPU keeps the mode
+    /// of the previous packet, which the port's painter pass does not track, so ABR 0 stands in.
+    /// </summary>
+    internal static (byte Code, uint DrawMode, bool Semi, int Abr) PointTileStyle(byte flags8D)
+    {
+        if ((flags8D & 0x10) != 0) return (0x62, AdditiveDrawMode, true, (int)(AdditiveDrawMode >> 5) & 3);
+        if ((flags8D & 0x20) != 0) return (0x62, AverageDrawMode, true, (int)(AverageDrawMode >> 5) & 3);
+        if ((flags8D & 0x08) != 0) return (0x62, 0, true, 0);
+        return (0x60, 0, false, 0);
+    }
+
     /// <summary>
     /// Port of <c>gDrawPointTileList</c> (<c>func_800445B0</c>) and <c>gDrawObjectPointTiles</c>
-    /// (<c>func_80044260</c>): projects each active particle node of every visible emitter in
-    /// <see cref="_periodicEmitters"/> and queues a <c>size x size</c> point tile into <see cref="_drawQueue"/>.
+    /// (<c>func_80044260</c>): projects each active particle node of every emitter in
+    /// <see cref="_periodicEmitters"/> and queues one <c>TILE</c> per node into <see cref="_drawQueue"/>.
     /// </summary>
+    /// <remarks>
+    /// Rules taken from the C, in order:
+    /// <list type="bullet">
+    /// <item>Emitters whose <c>+0x0F</c> flag byte has bit 3 set are skipped (<c>gDrawPointTileList.c</c>).</item>
+    /// <item>Without <c>flags1A &amp; 0x100</c> the translation is the emitter position <c>+0x28..+0x30</c>
+    /// under the camera rotation, and each node's <c>(+0x04, +0x06, +0x08)</c> is the GTE vertex
+    /// (world units &gt;&gt; 4, so the port projects <c>position + (node &lt;&lt; 4)</c>).</item>
+    /// <item>Culling: screen x below <c>0x140</c> and y below <c>0xF0</c> (unsigned), <c>SZ3 &gt;= 0x41</c>.</item>
+    /// <item>Colour: the three bytes at node <c>+0x15..+0x17</c> (<c>lw 0x14; srl 8</c>); size: width and
+    /// height both <c>node+0x18 &gt;&gt; 13</c>; packet choice: <see cref="PointTileStyle"/>; order key
+    /// <c>SZ3 - 0x100</c> (the tag's low half).</item>
+    /// </list>
+    /// Not modelled: with <c>flags1A &amp; 0x100</c> the C takes the transform block from
+    /// <c>gGetObjectTransform</c> (<c>func_8003D9C4</c>, the owner's block or the emitter's own at
+    /// <c>+0x34</c>), culls its distance to the view anchor argument at <c>0x1FFFF</c> and rotates the
+    /// nodes by that block; the port culls against the mech and draws unrotated. One shipped record
+    /// uses the flag (M4A1, bank 1, column 0x61); see todo 180.
+    /// </remarks>
     private int QueuePeriodicParticles(Gte.Mat view, ref int drawOrder)
     {
+        LastPointTiles.Clear();
         if (PeriodicParticlesDisabled || _periodicEmitters.Count == 0) return 0;
         int tiles = 0;
         for (int e = 0; e < _periodicEmitters.Count; e++)
         {
             var emitter = _periodicEmitters[e];
-            if ((emitter.Flags0F & 9) != 0) continue; // retired (1) or hidden (8)
+            if ((emitter.Flags0F & 8) != 0) continue; // gDrawPointTileList: node->flags & 8
             if ((emitter.Flags1A & 0x100) != 0)
             {
                 int dist = MechMath.VectorLength3D(
@@ -88,8 +144,7 @@ public sealed partial class LevelScene
                 if (dist > SpawnTableFactory.PlayerRange) continue;
             }
 
-            bool semi = (emitter.Flags8D & 0x38) != 0;
-            int abr = (emitter.Flags8D & 0x10) != 0 ? 1 : 0;
+            var style = PointTileStyle(emitter.Flags8D);
             for (var node = emitter.ActiveHead; node is not null; node = node.Next)
             {
                 int wx = unchecked(emitter.PosX + (node.X4 << 4));
@@ -103,7 +158,7 @@ public sealed partial class LevelScene
                 int sz = projected.Value.Z;
                 if ((uint)sx >= Width || (uint)sy >= Height || sz < 0x41) continue;
 
-                int size = Math.Max(1, node.SizeTier);
+                int size = node.SizeTier; // node+0x18 >> 13 for both width and height
                 uint colour = (uint)((node.R << 16) | (node.G << 8) | node.B);
                 _drawQueue.Add(new DrawItem
                 {
@@ -114,9 +169,11 @@ public sealed partial class LevelScene
                     TileX = sx,
                     TileY = sy,
                     TileSize = size,
-                    TileSemi = semi,
-                    TileAbr = abr,
+                    TileSemi = style.Semi,
+                    TileAbr = style.Abr,
                 });
+                LastPointTiles.Add(new PointTileRecord(e, sx, sy, size, colour, style.Semi, style.Abr, sz - 0x100,
+                    emitter.Flags1A, emitter.Flags8D));
                 tiles++;
             }
         }
@@ -125,6 +182,7 @@ public sealed partial class LevelScene
 
     private void DrawPointTile(DrawItem item)
     {
+        if (PointTileRasterSuppressed || item.TileSize <= 0) return; // a 0x0 TILE covers no pixel
         int x0 = item.TileX;
         int y0 = item.TileY;
         int size = item.TileSize;

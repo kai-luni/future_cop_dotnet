@@ -555,9 +555,19 @@ public sealed class PeriodicParticleEmitterTests
 
         int emittersAt120 = level.PeriodicEmitters.Count;
         Assert.True(emittersAt120 > 0, "the replay's weapon fire creates 0x5E emitters");
+        // Every live emitter is the shipped bank-1 column-0x15 record (the beam's impact column,
+        // gBeamPartUpdate.c:424-429), constructed by the scene's own factory - no test object.
+        var shippedRecord = Assert.Single(SpawnRecords("CONFT.MIS", 1), r => r.Column == 0x15);
+        Assert.Equal(PeriodicParticleEmitter.KindByte, shippedRecord.Kind);
+        var shipped = PeriodicEmitterDefinition.FromPayload(shippedRecord.Payload)!;
         Assert.All(level.PeriodicEmitters, e =>
         {
             Assert.NotNull(e.Definition);
+            Assert.Equal(0x15, e.Column);
+            Assert.Equal(1, e.Row);
+            Assert.Equal(shipped.Unk20, e.Definition!.Unk20);
+            Assert.Equal(shipped.Unk34, e.Definition.Unk34);
+            Assert.Equal(shipped.Unk36, e.Definition.Unk36);
             Assert.Equal(e.BasePeriod, e.Period); // shipped cells carry no flags8D & 0x30
             Assert.False(e.IsRetired);
         });
@@ -572,6 +582,121 @@ public sealed class PeriodicParticleEmitterTests
         Assert.Equal(0, level.PeriodicParticlePool.RemainingCounter);
         level.Render(flow.Camera);
         Assert.Equal(0, level.PeriodicParticleTiles);
+    }
+
+    /// <summary>
+    /// The packet choice of <c>func_80044260</c> (<c>0x80044420..0x80044468</c>) for every shipped
+    /// <c>flags8D</c> value (census of the 431 disc records: 0x00, 0x02, 0x08, 0x10, 0x16, 0x18, 0x19,
+    /// 0x1A) plus 0x20/0x30: 0x10 wins over 0x20, the two draw-mode words carry ABR 1 and 0 in bits
+    /// 5-6, 0x08 alone is a 0x62 tile without a draw-mode word, the rest an opaque 0x60 tile.
+    /// </summary>
+    [Theory]
+    [InlineData(0x00, 0x60, 0u, false, 0)]
+    [InlineData(0x02, 0x60, 0u, false, 0)]
+    [InlineData(0x01, 0x60, 0u, false, 0)]
+    [InlineData(0x08, 0x62, 0u, true, 0)]
+    [InlineData(0x10, 0x62, 0xE10006A0u, true, 1)]
+    [InlineData(0x16, 0x62, 0xE10006A0u, true, 1)]
+    [InlineData(0x18, 0x62, 0xE10006A0u, true, 1)]
+    [InlineData(0x19, 0x62, 0xE10006A0u, true, 1)]
+    [InlineData(0x1A, 0x62, 0xE10006A0u, true, 1)]
+    [InlineData(0x20, 0x62, 0xE1000680u, true, 0)]
+    [InlineData(0x28, 0x62, 0xE1000680u, true, 0)]
+    [InlineData(0x30, 0x62, 0xE10006A0u, true, 1)]
+    public void PointTilePacketChoiceFollowsFlags8DLikeTheOriginal(byte flags8D, byte code, uint drawMode,
+        bool semi, int abr)
+    {
+        var style = LevelScene.PointTileStyle(flags8D);
+        Assert.Equal(code, style.Code);
+        Assert.Equal(drawMode, style.DrawMode);
+        Assert.Equal(semi, style.Semi);
+        Assert.Equal(abr, style.Abr);
+    }
+
+    /// <summary>
+    /// Primitive-by-primitive attribution of the CONFT frame-120 delta. With the whole simulation on
+    /// (emitters spawned from the shipped table by the replay's beam impacts, stepped and queued) and
+    /// only the point-tile raster suppressed, the frame is the pre-todo-180 digest exactly. Every
+    /// queued tile is an opaque 1x1 0x60 tile (the shipped CONFT record has flags8D 0 and node size
+    /// tier 1) in its node's +0x15..+0x17 colour, and every changed pixel is the colour of the last
+    /// tile drawn on it; the remaining tile pixels are covered by nearer primitives later in the
+    /// painter's pass or already had the tile colour.
+    /// </summary>
+    [ConftFact]
+    public void ConftFrame120DeltaIsExactlyTheQueuedPointTiles()
+    {
+        var (flow, level) = OpenLevel(0, "CONFT.MIS");
+        Replay(flow);
+
+        level.PointTileRasterSuppressed = true;
+        level.Render(flow.Camera);
+        Assert.Equal(PreTodo180ConftFrame120, Sha256Hex(level.Rgb));
+        var before = (byte[])level.Rgb.Clone();
+
+        level.PointTileRasterSuppressed = false;
+        level.Render(flow.Camera);
+        var after = (byte[])level.Rgb.Clone();
+        var tiles = level.LastPointTiles.ToList();
+
+        var shipped = PeriodicEmitterDefinition.FromPayload(
+            Assert.Single(SpawnRecords("CONFT.MIS", 1), r => r.Column == 0x15).Payload)!;
+        Assert.Equal(0, shipped.Unk5B); // flags8D 0: an opaque 0x60 tile
+        Assert.Equal(0, shipped.Flags32 & 0x100); // the emitter-position path of func_80044260
+        Assert.Equal(66, tiles.Count);
+        Assert.Equal(tiles.Count, level.PeriodicParticleTiles);
+        Assert.All(tiles, t =>
+        {
+            var emitter = level.PeriodicEmitters[t.Emitter];
+            Assert.Equal(0x15, emitter.Column);
+            Assert.Equal(1, emitter.Row);
+            Assert.Equal(1, t.Size);
+            Assert.False(t.Semi);
+            Assert.Equal(0, t.Flags8D);
+            Assert.Contains(emitter.ActiveParticles,
+                n => (uint)((n.R << 16) | (n.G << 8) | n.B) == t.Colour && n.SizeTier == t.Size);
+        });
+
+        // Painter's order among the tiles: far key first, ties in queue order (LevelScene.DrawOrder).
+        var lastTile = new Dictionary<(int X, int Y), uint>();
+        foreach (var t in tiles.Select((t, i) => (t, i)).OrderByDescending(p => p.t.Key).ThenBy(p => p.i))
+            for (int y = t.t.Y; y < t.t.Y + t.t.Size; y++)
+                for (int x = t.t.X; x < t.t.X + t.t.Size; x++)
+                    lastTile[(x, y)] = t.t.Colour;
+
+        int changed = 0, covered = 0, alreadyTileColour = 0;
+        for (int y = 0; y < LevelScene.Height; y++)
+            for (int x = 0; x < LevelScene.Width; x++)
+            {
+                int o = (y * LevelScene.Width + x) * 3;
+                uint was = (uint)((before[o] << 16) | (before[o + 1] << 8) | before[o + 2]);
+                uint now = (uint)((after[o] << 16) | (after[o + 1] << 8) | after[o + 2]);
+                bool hasTile = lastTile.TryGetValue((x, y), out uint colour);
+                if (was != now)
+                {
+                    Assert.True(hasTile, $"pixel {x},{y} changed outside every queued tile");
+                    Assert.Equal(colour, now);
+                    changed++;
+                }
+                else if (hasTile)
+                {
+                    if (now == colour) alreadyTileColour++;
+                    else covered++;
+                }
+            }
+        Assert.Equal(43, changed);
+        Assert.Equal(lastTile.Count, changed + covered + alreadyTileColour);
+        Assert.Equal(PostTodo180ConftFrame120, Sha256Hex(after));
+    }
+
+    private const string PreTodo180ConftFrame120 =
+        "0BC2A5EA1767957DB7E4528ED23B4E3FEB645CF26F76A2F8BD53B56CA8820D18";
+    private const string PostTodo180ConftFrame120 =
+        "850628107DD460D60D47B2A5F7ADFB4D3657858E0A62CEBBB5A8025E6931D0E1";
+
+    private static List<SpawnTableRecord> SpawnRecords(string mission, int row)
+    {
+        string path = Path.Combine(LevelTerrainTests.FindDisc()!, "PA", mission);
+        return EnemySpawnTable.ScanBankRecords(File.ReadAllBytes(path), row);
     }
 
     /// <summary>
