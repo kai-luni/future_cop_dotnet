@@ -37,28 +37,54 @@ adds the world's `ExtraRadialRecipients` (the port's list for retail table membe
   `func_80032F3C` → `gEntityBaseHandler` case 11 → `gApplyEntityBaseDamage`, which subtracts the
   projectile's +0x1A from +0x1C unless +0x24 bit 0x80 is set (`8002AA1C.c:87–103`).
 
-### Matched original run (unchanged C under qemu-mipsel)
+### Matched original run (unchanged C/asm under qemu-mipsel)
 
-A host probe built like `tests/host/model-part-contact/run.sh` (gcc 2.7.2, maspsx,
-`crt0.s`, software model of the two COP2 helpers) links the unchanged reference units at
-`76bbd148`: `gProcessCellCollisionPairs`, `gTestEntityPairCollision`, `gTestPartPairHit` with its
-four leaves, `gHandleDirectShotProjectile`, `gHandleTumblingFlyer`, `gEntityBaseHandler` and
-`gApplyEntityBaseDamage`. `func_800357C0` itself is not executed (computed-goto jump table); its
-message-11 case is read from source and the probe calls `func_80032F3C` directly. Every other
-extern is a fail-stub; the quartile notify and the damage script are counters. Inputs are the
-closest-approach frame of the .NET production run below and the retail 3DBB shapes of models 56
-and 14; the bolt's flight basis is the port's `ShotMotion.FlightBasis` (the original needs a
-COP2 cross product). The harness was not committed (outside the owned files); its source,
-inputs and output are kept in the task report.
+Reproducible replacement probe built from read-only PS1 decomp `/home/kai-luni/git/future-cop-lapd-ps1`
+at `76bbd148d7ffcbe195079bd9cd1d5aed738f094f` (using `gcc-2.7.2-cdk`, `maspsx.py`, `fix_align.py`,
+`crt0.s`, and `$HOME/.local/share/qemu-user/extracted/usr/bin/qemu-mipsel`; preserved with inputs
+provenance and raw stdout under git-ignored `obj/todo182-qemu/`).
 
-| Case | Part test | Message 11 to drone | Drone health |
+Linked unchanged PS1 units: `gProcessCellCollisionPairs` (`func_800623FC`),
+`gTestEntityPairCollision` (`func_800620D8`), `gTestPartPairHit` (`func_80061CAC`) with all
+leaves (`gFindFirstOverlappingModelBox` `func_800618CC`, `gBoxOverlapBitmask` `func_800619C0`,
+`gBuildViewMatrix` `func_80018860`, `gTransposeMatrix3x3` `func_80019470`, `gMulMatrixVector`
+`func_8001A81C`, `gTransformPointQ16` `func_8001A970`, plus retail GTE asm `gGteLoadRotation`
+`func_80010820` and `gGteTransformWords` `func_8001006C`), `gHandleDirectShotProjectile`
+(`func_80036624`), `gHandleStrategicDroneMessage` (`func_800357C0`), `gHandleTumblingFlyer`
+(`func_80032F3C`), `gEntityBaseHandler` (`func_8002AD58`), `gApplyEntityBaseDamage`
+(`func_8002AA1C`), `gFlagQuartileChange` (`func_8003BA50`), and `gQuarterIndex` (`func_8003B65C`).
+
+Declared shims/substitutions (all unreached externs are fail-traps):
+- **COP2 instructions**: `qemu-mipsel` lacks PS1 GTE hardware, so `ctc2`/`mtc2`/`mfc2`/`mvmva` in
+  `func_80010820` and `func_8001006C` trap on `SIGILL` into a software GTE register file
+  (mirroring `tests/host/env_harness.c`; 5088 traps executed).
+- **`func_800357C0` jump table**: `gHandleStrategicDroneMessage.c` compiles `label_table.2` in
+  `.rdata` while referencing extern `jtbl_80011318`; the build script aliases `jtbl_80011318` to
+  `label_table.2` in the generated assembly without modifying the PS1 source.
+- **Inputs & flight basis**: seeded from retail `PA/CONFT.MIS` (SHA-256 `d0e32fdf...`) and
+  `SLUS_007.39` (SHA-256 `892f8482...`) plus the `TurretSkyCaptainDamageTests` frame trace
+  (turret 26 fires frame 10, `.NET` hits frame 21, closest approach frame 27 `octDist` 3840),
+  using `ShotMotion.FlightBasis` for the bolt's 3x3 basis to avoid `func_80019904`'s `$gp+0x39C`
+  small-data table, and a counter/recorder stub for `func_80069D68` (`gInterpretEntityScript`).
+- **Aim-height alignment on the positive pair (`dy = -2912`)**: in the unadjusted `.NET` trace,
+  `LevelSceneArmy.SyncArmySkyCaptainCandidate` publishes `drone.Body.Pos.Y` (`17833`) to `Vec5CY`
+  rather than retail `obj+0x5C` (`PairCoord.Y` `15200`). Along that unadjusted trajectory
+  `gTestPartPairHit` still overlaps on frames 24–31 (`0x80004000`), while
+  `gTestEntityPairCollision:94` rejects `|dy| >= 2896` (`2896` at frame 24, `2912` at frame 27;
+  Case U). Aligning the frame-27 bolt Y to `PairCoord.Y` (`15200`) passes both `gTestEntityPairCollision`
+  and `gTestPartPairHit` across frames 22–29.
+
+| Case (at frame 27 unless noted) | `gTestPartPairHit` | Msg 11 (`bolt` / `drone`) | Drone health / `+0x24` |
 | --- | --- | --- | --- |
-| A matched frame, bolt first in cell | mask 0x80004000 (bolt part 0, drone part 1) | 1 | 750 → 650, +0x24 gains 0x02000000, quartile notify 1, damage script 1 |
-| B same frame, drone first | mask 0x40008000 | 1 | 750 → 650 |
-| C bolt 0x8000 further along +x (miss) | not reached | 0 | 750 |
-| D drone id equal to the shooter's (owner gate) | not reached | 0 | 750 |
-| E drone +0x24 bit 0x80 | mask 0x80004000 | 1 | 750 (contact, no damage) |
-| F three contacts | 3 | 3 | 750 → 450 |
+| U unadjusted `.NET` frame 27 (`\|dy\|=2912 >= 2896`) | `0x80004000` (bypassed by `:94`) | 0 / 0 | 750 / `0x00092348` |
+| A positive, bolt first in cell (`PairCoord.Y` aligned) | `0x80004000` | 1 (`val1c=-1`) / 1 (`0x40008000`) | 650 / `0x02092348`, script 1 (`src=26`) |
+| B positive, drone first in cell | `0x40008000` | 1 (`val1c=-1`) / 1 (`0x40008000`) | 650 / `0x02092348`, script 1 (`src=26`) |
+| C negative control: `+0x8000` X miss | not reached | 0 / 0 | 750 / `0x00092348` |
+| D negative control: owner gate (`drone.id14 = 26`) | not reached (`msg10` ret `0`) | 0 / 0 | 750 / `0x00092348` |
+| E negative control: invulnerable (`+0x24 \|= 0x80`) | `0x80004000` | 1 (`val1c=-1`) / 1 (`0x40008000`) | 750 / `0x000923c8`, script 0 |
+| F negative control: `.NET` hit frame 21 (coarse pass, part miss) | `0x00000000` | 0 / 0 | 750 / `0x00092348` |
+| G positive: local player id match in `func_800357C0` | `0x80004000` | 1 / 1 | 650 / `0x02092348`, `D_8009FA94->unkE0=5` |
+| H positive: three contacts | `0x80004000` | 3 / 3 | 750 → 450 |
 
 ### Matched .NET run (production frame, before the fix)
 
@@ -92,25 +118,42 @@ Reproduce the report with a known turret and map, starting with CONFT record 26 
   `OwnTurretShotInFlightDoesNotDamageAGroundedCorpse` is the rejection control: the same bolt is in
   flight when the drone becomes a corpse (+0xFA 5), and health and the damaged flag stay unchanged
   because the pair coordinate is null, as retail's flag-4 corpse stays out of the pair pass.
-- Impact feedback was not examined; the port draws no hit effect for this contact beyond the
-  existing muzzle effect, which was not part of the report.
+- Impact behavior (source-verified; live audio/video not claimed from source):
+  - `gFireEntityWeapon.c:202–203,341,414–449` and `EnemyWeaponFire.cs:62,77,188,250–267`:
+    `flagC8` starts at `0` (`EnemyWeaponFire.cs:62`, `flagC8 = false`) and is only set to
+    `s2->unk1A != 0` (`s2.W1A != 0`, impact column 43) in `case 12` (tracer beam,
+    `gFireEntityWeapon.c:341`, `EnemyWeaponFire.cs:188`), which gates
+    `gSpawnTypeAtOwner(..., s2->unk1A, ..., 0x800)` at `gFireEntityWeapon.c:444–449`
+    (`EnemyWeaponFire.cs:263–267`). Type 2 takes `default:` (`gFireEntityWeapon.c:414–417`), so
+    type 2 never opens `flagC8`; it only opens `s7` (`s2->unk1B != 0`, on-fire muzzle column 220,
+    `gFireEntityWeapon.c:202,431–442`, `EnemyWeaponFire.cs:77,250–262`).
+  - `gHandleDirectShotProjectile.c:144–157`: on message 11, a non-mode-`0x15` projectile (`mode == 2`)
+    sets `self->val1c = -1` and returns `0` without spawning an impact effect or playing audio.
+  - HP (`+0x1C`) and damaged flag (`+0x24` bit `0x02000000`) are updated independently in
+    `gApplyEntityBaseDamage.c:100–103` (`EntityLifecycle.ApplyBaseDamage`);
+    `TurretSkyCaptainDamageTests.cs:100–102` asserts `target.Health == 650`,
+    `(short)drone.Body.F1C == 650`, and `(target.Flags & LiveEntity.DamagedFlag) != 0`, while
+    `OwnTurretShotInFlightDoesNotDamageAGroundedCorpse` (`:145–148`) asserts `!sky.Visible`,
+    `target.PairCoord == null`, `target.Health == 750`, and `(target.Flags & LiveEntity.DamagedFlag) == 0`.
 
 ## Acceptance
 
-- Identify the map, turret record/type and team, weapon, and target state. Record whether the shot was fired, whether contact was accepted, and Sky Captain's health before and after the shot in both versions. — Done above: fired yes in both; contact accepted in retail (case A/B) and in the port after the fix, not before; health 750 → 650 in both.
-- If the port diverges, cover the corrected behavior with a regression test that fires through the production turret update and asserts the resulting health; do not inject the hit directly. Include a miss or rejection control. If the behavior already matches the original in the reported case, document the evidence instead of changing damage rules. — Done: `TurretSkyCaptainDamageTests` (hit through the production frame, corpse rejection control). `FC_REQUIRE_RETAIL=1 FC_RETAIL_DISC=$PWD/build/disc/files ~/.dotnet/dotnet test tests/FutureCop.Assets.Tests/FutureCop.Assets.Tests.csproj`: 4419 passed, 0 failed.
+- Identify the map, turret record/type and team, weapon, and target state. Record whether the shot was fired, whether contact was accepted, and Sky Captain's health before and after the shot in both versions. — Done above: fired yes in both; contact accepted in retail (probe Cases A/B with `PairCoord.Y` alignment; unadjusted `.NET` trajectory hits coarse `0x400` in port at frame 21 vs `|dy| >= 2896` slab gate at `:94` on frames 24–31 in retail) and in the port after the fix, not before; health 750 → 650 in both.
+- If the port diverges, cover the corrected behavior with a regression test that fires through the production turret update and asserts the resulting health; do not inject the hit directly. Include a miss or rejection control. If the behavior already matches the original in the reported case, document the evidence instead of changing damage rules. — Done: `TurretSkyCaptainDamageTests` (2 passed, 0 failed, 0 skipped with `FC_REQUIRE_RETAIL=1`).
 
 ## Open
 
 - A pure geometric miss could not be arranged through the production path: the drone's pair
   volume (radius 10736 plus the bolt's 1024) is large against the slot range and the bolt leash
   (both 6144 << 4), and the turret aims at the drone. The rejection control therefore uses the
-  grounded corpse; retail's miss (probe case C) and owner gate (case D) are covered by the
-  original-side probe only.
+  grounded corpse; retail's miss (probe Case C), owner gate (Case D), `+0x24` `0x80` guard
+  (Case E), and frame-21 part-miss (Case F) are covered by the original-side probe only.
 - `LevelEnemyFire` still accepts a contact on the coarse pair gate alone
   (`EntityPairCollision.ReachesPartTest`) and gives its bolt a 0x400/0x400/0x400 coordinate, while
   retail runs the two-sided part test (`gTestPartPairHit`, models 56 and 14 both carry parts) and
-  the bolt's own 3DBB radius 280 << 4. This is the pre-existing rule for every entity on that path
-  (tanks, walker, outposts) and is not changed here; for the matched frame both accept.
+  the bolt's own 3DBB radius 280 << 4 (`H = 0`). Additionally, `LevelSceneArmy.SyncArmySkyCaptainCandidate`
+  publishes `drone.Body.Pos` rather than `PairCoord` (`obj+0x5C`) into `Vec5C`, shifting the port's
+  turret aim ~2633 units higher in Y on the `TurretSkyCaptainDamageTests` frame. These pre-existing
+  port behaviors are not changed here.
 - The exact playtest occurrence (map, turret, moment) remains unidentified; the resolved scenario
-  is record 26 on CONFT, the candidate named in this todo.
+  is record 26 on CONFT, the candidate named in this todo (not equated with Kai's unrecorded live playtest).
