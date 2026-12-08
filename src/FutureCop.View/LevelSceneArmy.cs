@@ -67,10 +67,8 @@ public sealed partial class LevelScene
         // without a resolvable model falls back to the entity origin.
         world.TransformPartVertex = (slot, actor) =>
         {
-            var unit = FindArmyUnitBySlot(slot);
-            return unit is null
-                ? (actor.PositionX, actor.PositionY, actor.PositionZ)
-                : UnitPartVertex(unit, slot.Part23, id => _modelsById.TryGetValue(id, out var m) ? m : null);
+            var vertex = ArmySlotPartVertex(slot);
+            return vertex ?? (actor.PositionX, actor.PositionY, actor.PositionZ);
         };
         world.OnTraceMapRay = (actor, target) =>
             MechCollision.Ray(
@@ -105,17 +103,32 @@ public sealed partial class LevelScene
     }
 
     /// <summary>
-    /// Finds the spawned unit whose attack slot <paramref name="slot"/> is: the army handler's slot
-    /// (<see cref="SpawnedCsacUnit.AttackSlot"/>) or the linked turret's obj +0xA0 slot
-    /// (<see cref="LinkedTurretPlacement.Slot"/>), which func_80060238 stepped with this very slot.
+    /// func_80017668 (8005F6E8.c:191) for the owner of the attack slot <paramref name="slot"/>:
+    /// the slot's +0x23 part index into the firing entity's own obj +0x28 instance. The owner is
+    /// the spawned unit whose army handler slot (<see cref="SpawnedCsacUnit.AttackSlot"/>) or
+    /// linked turret/prop slot (<see cref="LinkedTurretPlacement.Slot"/>,
+    /// <see cref="LinkedPropPlacement.Slot"/>) this is, or the Cact linked prop armed against
+    /// this world through <see cref="CactLinkedPropEntity.ArmAttack"/> (its obj +0xA0 slot,
+    /// gInitObjectFromDef.c:393, stepped by the same gStepAttackScheduler); null when no live
+    /// entity owns the slot, so the caller keeps the actor-position fallback.
     /// </summary>
-    private SpawnedCsacUnit? FindArmyUnitBySlot(AttackSlot slot)
+    private (int X, int Y, int Z)? ArmySlotPartVertex(AttackSlot slot)
     {
-        if (_csacSpawner is null) return null;
-        foreach (var unit in _csacSpawner.SpawnedUnits)
+        foreach (var unit in _csacSpawner?.SpawnedUnits ?? Enumerable.Empty<SpawnedCsacUnit>())
         {
-            if (ReferenceEquals(unit.AttackSlot, slot)) return unit;
-            if (unit.LinkedTurret is { } linked && ReferenceEquals(linked.Slot, slot)) return unit;
+            if (ReferenceEquals(unit.AttackSlot, slot)
+                || unit.LinkedTurret is { } linked && ReferenceEquals(linked.Slot, slot)
+                || unit.LinkedProp is { } prop && ReferenceEquals(prop.Slot, slot))
+                return UnitPartVertex(unit, slot.Part23, id => _modelsById.TryGetValue(id, out var m) ? m : null);
+        }
+        if (_entities is { Units.Count: > 0 } entities)
+        {
+            foreach (var entity in entities.Units)
+            {
+                if (entity is CactLinkedPropEntity cact && cact.RuntimeId != 0
+                    && ReferenceEquals(cact.Placement.Slot, slot))
+                    return UnitPartVertex(cact, slot.Part23);
+            }
         }
         return null;
     }
