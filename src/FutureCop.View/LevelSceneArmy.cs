@@ -176,13 +176,26 @@ public sealed partial class LevelScene
             view.Team14 = unchecked((ushort)_skyCaptain.Team);
         }
         view.Id = record.Id;
-        int x = drone.Body.Pos[0], y = drone.Body.Pos[1], z = drone.Body.Pos[2];
-        view.PositionX = x;
-        view.PositionY = y;
-        view.PositionZ = z;
-        view.Vec5CX = x;
-        view.Vec5CY = y;
-        view.Vec5CZ = z;
+        view.PositionX = drone.Body.Pos[0];
+        view.PositionY = drone.Body.Pos[1];
+        view.PositionZ = drone.Body.Pos[2];
+        // obj+0x5C is not the body position +0x50: every drone tick ends in gUpdateHoverEnemy
+        // (gUpdateStrategicDrone.c:233), which stores the basis-transformed 3DBB frame centre there
+        // (gUpdateHoverEnemy.c:381-384) - the port's SkyCaptainTarget.PairCoord. The type-2 fire
+        // path aims at that word (gFireEntityWeapon.c:254-256, gSolveLeadDirection on s1+0x5C) and
+        // the target search's line-of-sight ray ends there (gFindTargetEntity.c:157).
+        if (_skyCaptain.Target?.PairCoord is { } centre)
+        {
+            view.Vec5CX = centre.X;
+            view.Vec5CY = centre.Y;
+            view.Vec5CZ = centre.Z;
+        }
+        else
+        {
+            view.Vec5CX = drone.Body.Pos[0];
+            view.Vec5CY = drone.Body.Pos[1];
+            view.Vec5CZ = drone.Body.Pos[2];
+        }
         view.FlagWord24 = drone.Body.Flags24;
     }
 

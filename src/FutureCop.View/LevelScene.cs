@@ -150,6 +150,7 @@ public sealed partial class LevelScene
                     OnSpawnCreated = PlaySpawnCreationSound,
                     SpawnFactory = SpawnFactory,
                     ViewGroundAnchors = ViewGroundAnchors,
+                    ResolveModel = ModelById,
                 };
             return _enemyFire;
         }

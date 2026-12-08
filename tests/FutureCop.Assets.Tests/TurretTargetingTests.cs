@@ -153,17 +153,30 @@ public sealed class TurretTargetingTests
         var walker = scene.Walker!;
         var player = scene.PlayerUnit!;
         short start = player.Health;
-        int x = walker.X - 0x400, y = walker.Y, z = walker.Z;
+        // The tank's slot fires late in this fixture: the map ray from the tank's obj+0x5C to the
+        // parked enemy's obj+0x5C (gFindTargetEntity.c:157) is blocked for an enemy 0x8000 along +X,
+        // so the slot only fires once the free-roaming Sky Captain drifts into view (target 287,
+        // frame 2662, measured with the base production code). Since the pair test's part gate (todo 183) the
+        // drone's own bolt is no longer consumed by the coarse gate alone on its way to the walker
+        // and reaches the walker first (frame 2022, 25 damage), which ends the loop before the tank
+        // fires. The parked enemy therefore stands 0x8000 along +Z, where the world's own probe
+        // shows the ray clear at ground level (measured over eight directions and three ranges):
+        // the tank holds that enemy from the start and fires at frame 121.
+        int x = walker.X, y = walker.Y, z = walker.Z;
         for (int frame = 0; frame < 3000 && player.Health == start; frame++)
         {
             Pin(shooter, x, y, z);
-            shooter.DirX = 0x10000;
-            shooter.DirZ = 0;
-            Pin(enemy, x + 0x8000, y, z);
-            (walker.X, walker.Y, walker.Z) = (x + 0x400, y, z);
+            shooter.DirX = 0;
+            shooter.DirZ = 0x10000;
+            Pin(enemy, x, y, z + 0x8000);
+            (walker.X, walker.Y, walker.Z) = (x, y, z + 0x400);
             Frame(scene);
         }
 
+        // The slot's cached target is the parked enemy (the view follows the unit's ticked
+        // position, a few hundred units off the pin), not the drone or another candidate.
+        var target = Assert.IsType<EnemyEntity>(slot.Target18);
+        Assert.InRange(Math.Abs(target.PositionX - x) + Math.Abs(target.PositionZ - (z + 0x8000)), 0, 0x400);
         Assert.True(slot.AmmoGate20 < ammo, "the friendly tank never fired at the parked enemy");
         Assert.Equal(start - 50, player.Health);
         Assert.Equal(1, scene.EnemyFire!.HitsDelivered);

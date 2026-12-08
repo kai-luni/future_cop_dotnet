@@ -105,7 +105,10 @@ public class LineQuadGeometryTests
         var scene = new LevelScene(LevelSceneRetirementTests.FindMission()!) { EnableCsacSpawner = true };
         scene.EnableMechMovement();
         scene.EnableObjectives();
+        // Only the turret under test spawns (todo 183): an ambient turret's shot must not be the
+        // one rendered as ShotViews[0].
         var spawner = scene.CsacSpawner!;
+        spawner.GatePredicate = (slot, _) => slot.Record.Id == 26;
         Assert.True(spawner.ApplyCommandById(26, CsacUnitSpawner.CommandQueueBurst, 1));
         scene.AdvanceSoloFrame(RetailClock.LocomotionTicks, 1, 0, AnalogPad.Digital);
         var unit = Assert.Single(spawner.SpawnedUnits.Where(u => u.RecordId == 26));

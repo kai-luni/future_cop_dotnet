@@ -11,10 +11,11 @@ scenario still does not match the original end to end, and the playtest occurren
   D_800A8F90 member) to every projectile pair, but the port's enemy-shot contact pass never saw it,
   so no turret bolt could change its health. `LevelEnemyFire.DeliverContacts` now also walks
   `EntityWorld.ExtraRadialRecipients`. Damage rules are unchanged.
-- Not delivered (moved to `183-turret-direct-shot-contact-parity.md`): the turret aims at the wrong
-  drone point (`obj+0x50` instead of `obj+0x5C`), and the port accepts enemy-shot contacts on the
-  coarse pair gate alone. Because of both, the port damages the drone on a trajectory the original
-  pair code rejects (see "Reconciliation" below).
+- Delivered by #183 (`task/eight-1208-183`, see `183-turret-direct-shot-contact-parity.md`): the
+  turret aims at the drone's `obj+0x5C` pair centre and the enemy-shot contact pass runs the part
+  test with the bolt model's box after the coarse gate. On the unadjusted trajectory the port's
+  first contact (frame 176) now equals the first frame the original pair code accepts; the
+  original rejects frame 175 (coarse pass, part mask 0) as the port now does.
 
 ## Evidence
 
@@ -180,7 +181,9 @@ two sides actually show:
   both versions. — Identified (CONFT record 26, type 8, team 1, key 3 type 2, damage 100; drone
   record 287, 750). Port: fired yes, contact accepted, 750 → 650. Original: firing not executed
   (source only); on the port's trajectory contact rejected, health 750; on a −2912 Y-adjusted
-  replay, accepted, 750 → 650. **Not met as "same in both"** until #183's aim fix lands.
+  replay, accepted, 750 → 650. Met since #183: port contact frame 176, 750 → 650; original on the
+  same unadjusted trajectory rejects 175 and accepts 176–184, 750 → 650 (QEMU probe regenerated
+  from the delivered port).
 - If the port diverges, cover the corrected behavior with a regression test that fires through the
   production turret update and asserts the resulting health; do not inject the hit directly. Include
   a miss or rejection control. — Met for the membership slice only:
@@ -190,11 +193,11 @@ two sides actually show:
 
 ## Open
 
-- #183: aim at `obj+0x5C` and enemy-shot part test / bolt model box (the remaining divergences of
-  this scenario).
+- #183 delivered the aim and the enemy-shot part test; its open item is the player pair of the
+  same contact pass (the walker's part test needs a pose the port does not feed it yet).
 - A pure geometric miss could not be arranged through the production path; retail's miss (case C),
   owner gate (D), `+0x24` `0x80` guard (E), and part miss (F) are covered by the original-side
   probe only.
 - The exact playtest occurrence (map, turret, moment) remains unidentified; record 26 on CONFT is
-  the candidate named in this todo, not Kai's unrecorded live playtest. Close this todo only after
-  #183 delivers and the scenario matches in both versions, or with Kai's decision on the playtest.
+  the candidate named in this todo, not Kai's unrecorded live playtest. The CONFT scenario now
+  matches in both versions; close this todo with Kai's decision on the playtest.

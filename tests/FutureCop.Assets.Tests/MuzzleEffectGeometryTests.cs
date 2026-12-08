@@ -206,7 +206,10 @@ public sealed class MuzzleEffectGeometryTests
         var scene = new LevelScene(Mission()) { EnableCsacSpawner = true };
         scene.EnableMechMovement();
         scene.EnableObjectives();
+        // Only the turret under test spawns (todo 183): an ambient turret's fire would be the
+        // muzzle effect read back.
         var spawner = scene.CsacSpawner!;
+        spawner.GatePredicate = (slot, _) => slot.Record.Id == 26;
         Assert.True(spawner.ApplyCommandById(26, CsacUnitSpawner.CommandQueueBurst, 1));
         AdvanceOneSoloFrame(scene);
         unit = Assert.Single(spawner.SpawnedUnits.Where(u => u.RecordId == 26));

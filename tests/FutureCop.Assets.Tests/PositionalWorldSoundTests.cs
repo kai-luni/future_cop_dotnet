@@ -319,7 +319,10 @@ public sealed class PositionalWorldSoundTests
     private static LevelScene SpawnTurretScene(out SpawnedCsacUnit unit, out LinkedTurretPlacement linked)
     {
         var scene = StartScene();
+        // Only the turret under test spawns (todo 183): the fire sound read back below must be
+        // this turret's, not an ambient turret's that acquired the drone first.
         var spawner = scene.CsacSpawner!;
+        spawner.GatePredicate = (slot, _) => slot.Record.Id == 26;
         Assert.True(spawner.ApplyCommandById(26, CsacUnitSpawner.CommandQueueBurst, 1));
         scene.AdvanceSoloFrame(RetailClock.LocomotionTicks, 1, 0, AnalogPad.Digital);
         unit = Assert.Single(spawner.SpawnedUnits.Where(u => u.RecordId == 26));
