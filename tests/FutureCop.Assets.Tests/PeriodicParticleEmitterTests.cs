@@ -614,6 +614,36 @@ public sealed class PeriodicParticleEmitterTests
     }
 
     /// <summary>
+    /// func_80044260 rejects a projected node only on its screen halves and on signed SZ3 &lt; 0x41
+    /// (<c>mfc2 $19; slti 0x41</c>); it reads no FLAG word or clip byte. A node at SZ3 0x200 in the
+    /// screen centre is therefore drawn, although the model batch's clip bit 0 (SZ3 &lt; 0x400)
+    /// would drop it.
+    /// </summary>
+    [Theory]
+    [InlineData(0, 0x200, true)]
+    [InlineData(0, 0x41, true)]
+    [InlineData(0, 0x40, false)]
+    [InlineData(0, 0x3FF, true)]
+    [InlineData(0x400, 0x200, false)] // x far right of 0x140
+    [InlineData(-0x400, 0x200, false)] // negative x wraps to a large unsigned half
+    public void PointTileNearClipIsSz3Below0x41Only(int trx, int trz, bool drawn)
+    {
+        var identity = new short[] { 0x1000, 0, 0, 0, 0x1000, 0, 0, 0, 0x1000 };
+        var placed = new Gte.Loaded(identity, trx, 0, trz);
+        var tile = LevelScene.ProjectPointTile(placed);
+        Assert.Equal(drawn, tile is not null);
+        if (tile is { } t)
+        {
+            Assert.Equal(trz, t.Z);
+            Assert.Equal(160, t.X);
+            Assert.Equal(120, t.Y);
+            if (trz < 0x400)
+                Assert.Equal(1, ModelRender.Project(placed, new[] { new Vertex(0, 0, 0) },
+                    LevelScene.Focal, 160 << 16, 120 << 16, 1)[0].Clip & 1);
+        }
+    }
+
+    /// <summary>
     /// Primitive-by-primitive attribution of the CONFT frame-120 delta. With the whole simulation on
     /// (emitters spawned from the shipped table by the replay's beam impacts, stepped and queued) and
     /// only the point-tile raster suppressed, the frame is the pre-todo-180 digest exactly. Every

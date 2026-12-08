@@ -104,6 +104,22 @@ public sealed partial class LevelScene
     }
 
     /// <summary>
+    /// The projection and screen test of one node in <c>func_80044260</c>: <c>rtps</c> on the
+    /// placed vertex, then accept only when the low and high halves of <c>SXY2</c> (<c>mfc2 $14</c>)
+    /// are below <c>0x140</c> / <c>0xF0</c> unsigned and the signed <c>SZ3</c> (<c>mfc2 $19</c>) is at
+    /// least <c>0x41</c>. The original reads neither the GTE FLAG word nor a clip byte, so unlike
+    /// the model batch (<c>ModelRender.Project</c>,
+    /// whose clip bit 0 also covers <c>SZ3 &lt; 0x400</c>) a near point between 0x41 and 0x3FF is drawn.
+    /// </summary>
+    internal static (int X, int Y, int Z)? ProjectPointTile(Gte.Loaded placed)
+    {
+        var (sxy, sz3, _, _, _) = Gte.Rtps(placed, 0, 0, 0, Focal, Ofx, Ofy, 1);
+        int sx = sxy & 0xFFFF, sy = (int)((uint)sxy >> 16);
+        if (sx >= 0x140 || sy >= 0xF0 || sz3 < 0x41) return null;
+        return (sx, sy, sz3);
+    }
+
+    /// <summary>
     /// Port of <c>gDrawPointTileList</c> (<c>func_800445B0</c>) and <c>gDrawObjectPointTiles</c>
     /// (<c>func_80044260</c>): projects each active particle node of every emitter in
     /// <see cref="_periodicEmitters"/> and queues one <c>TILE</c> per node into <see cref="_drawQueue"/>.
@@ -115,7 +131,7 @@ public sealed partial class LevelScene
     /// <item>Without <c>flags1A &amp; 0x100</c> the translation is the emitter position <c>+0x28..+0x30</c>
     /// under the camera rotation, and each node's <c>(+0x04, +0x06, +0x08)</c> is the GTE vertex
     /// (world units &gt;&gt; 4, so the port projects <c>position + (node &lt;&lt; 4)</c>).</item>
-    /// <item>Culling: screen x below <c>0x140</c> and y below <c>0xF0</c> (unsigned), <c>SZ3 &gt;= 0x41</c>.</item>
+    /// <item>Culling: <see cref="ProjectPointTile"/> (screen bounds and <c>SZ3 &gt;= 0x41</c> only).</item>
     /// <item>Colour: the three bytes at node <c>+0x15..+0x17</c> (<c>lw 0x14; srl 8</c>); size: width and
     /// height both <c>node+0x18 &gt;&gt; 13</c>; packet choice: <see cref="PointTileStyle"/>; order key
     /// <c>SZ3 - 0x100</c> (the tag's low half).</item>
@@ -150,13 +166,11 @@ public sealed partial class LevelScene
                 int wx = unchecked(emitter.PosX + (node.X4 << 4));
                 int wy = unchecked(emitter.PosY + (node.Y6 << 4));
                 int wz = unchecked(emitter.PosZ + (node.Z8 << 4));
-                var projected = ProjectWorldVertex(wx, wy, wz, view);
-                if (projected is null) continue;
-
-                int sx = Sx((uint)projected.Value.Xy);
-                int sy = Sy((uint)projected.Value.Xy);
-                int sz = projected.Value.Z;
-                if ((uint)sx >= Width || (uint)sy >= Height || sz < 0x41) continue;
+                int lx = (wx - MechWorld.X) >> 4, ly = (wy - MechWorld.Y) >> 4, lz = (wz - MechWorld.Z) >> 4;
+                var placed = Gte.Load(ScriptRender.Compose(
+                    new Gte.Mat(IdentityRotation, lx << 4, ly << 4, lz << 4), view));
+                if (ProjectPointTile(placed) is not { } tile) continue;
+                var (sx, sy, sz) = tile;
 
                 int size = node.SizeTier; // node+0x18 >> 13 for both width and height
                 uint colour = (uint)((node.R << 16) | (node.G << 8) | node.B);
