@@ -30,20 +30,22 @@ public sealed partial class LevelScene
 
     /// <summary>
     /// <c>gGetViewGroundAnchor(i)</c> for <c>i &lt; gPlayerCount</c> (<c>D_800A3190</c>,
-    /// <c>func_80069580</c>). Keeps the player-position stand-in while three out-of-scope tests
-    /// (<c>DeferredSpawnStreamingTests.RetailConftScene_GroundAnchorUsesZeroHeightEvenWhenWalkerIsElevated</c>,
-    /// <c>DeferredSpawnStreamingTests.RetailConftScene_SecondPlayerAnchorRescuesDormantAndLiveNodesInSplitScreen</c>,
-    /// and <c>SkyCaptainProjectileTests.ProductionPath_CaptainAcquiresPlayerAndFiresWithinBoundedFrames</c>)
-    /// assert exact <c>0x1FFFF</c> boundaries around <c>(walker.X, walker.Z)</c>; the projected
-    /// pairs are stored per frame in <see cref="ViewGroundAnchorTable"/> and consumed by
-    /// <see cref="CellWindowOrigin"/>.
+    /// <c>func_80069580</c>). Returns the per-frame projected ground anchors from
+    /// <see cref="ViewGroundAnchorTable"/> (entry 0 for solo play, entries 0 and 1 for split play),
+    /// falling back to the player pivot only before <c>AttachWalker</c> populates a camera record.
     /// </summary>
     private IReadOnlyList<(int X, int Z)> ViewGroundAnchors()
     {
-        var first = _walker is { } walker ? (walker.X, walker.Z) : (MechWorld.X, MechWorld.Z);
-        return _secondPlayer is { } second && (_walkerWorld?.Players ?? 1) >= 2
-            ? new[] { first, (second.X, second.Z) }
-            : new[] { first };
+        if (!ChaseCamera.HasCamera)
+        {
+            var first = _walker is { } walker ? (walker.X, walker.Z) : (MechWorld.X, MechWorld.Z);
+            return _secondPlayer is { } second && (_walkerWorld?.Players ?? 1) >= 2
+                ? new[] { first, (second.X, second.Z) }
+                : new[] { first };
+        }
+        return _secondPlayer is not null && (_walkerWorld?.Players ?? 1) >= 2 && SecondChaseCamera.HasCamera
+            ? _viewGroundAnchors.ReadAll()
+            : new[] { _viewGroundAnchors[0].ToXZ() };
     }
 
     /// <summary>
