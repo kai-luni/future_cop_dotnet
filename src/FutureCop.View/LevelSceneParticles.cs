@@ -1,0 +1,254 @@
+using FutureCop.Assets;
+using FutureCop.Game;
+using FutureCop.Game.Mech;
+
+namespace FutureCop.View;
+
+/// <summary>
+/// Scene-side driver and point-tile renderer for kind-<c>0x5E</c> <see cref="PeriodicParticleEmitter"/>
+/// instances spawned through <see cref="SpawnTableFactory"/> (<c>gRunEntityWorldTick</c> bucket
+/// <c>D_800A1070[3]</c>, <c>gTickChainEffectList</c> <c>func_800441DC</c>, and
+/// <c>gDrawPointTileList</c> / <c>gDrawObjectPointTiles</c> <c>func_800445B0</c> / <c>func_80044260</c>).
+/// </summary>
+public sealed partial class LevelScene
+{
+    private readonly List<PeriodicParticleEmitter> _periodicEmitters = new();
+    private readonly HashSet<PeriodicParticleEmitter> _pendingPeriodicEmitters = new();
+    private bool _inEntityWorldTick;
+
+    /// <summary>Live kind-<c>0x5E</c> periodic particle emitters registered with this scene.</summary>
+    public IReadOnlyList<PeriodicParticleEmitter> PeriodicEmitters => _periodicEmitters;
+
+    /// <summary>Shared global particle counter, frame counter, and packet-pool state of this scene.</summary>
+    public PeriodicParticlePoolState PeriodicParticlePool => SpawnFactory.ParticlePoolState;
+
+    /// <summary>Point tiles queued into the painter's-order pass during the last <see cref="Render"/>.</summary>
+    public int PeriodicParticleTiles { get; private set; }
+
+    /// <summary>
+    /// When true, no kind-<c>0x5E</c> emitter is created or advanced and no point tile is queued: the
+    /// whole feature is off, as before todo 180. Tests use it as the disable control that must
+    /// reproduce the pre-todo digests; production leaves it false.
+    /// </summary>
+    internal bool PeriodicParticlesDisabled { get; set; }
+
+    /// <summary>One point tile queued by the last <see cref="Render"/> (attribution diagnostics).</summary>
+    internal readonly record struct PointTileRecord(int Emitter, int X, int Y, int Size, uint Colour,
+        bool Semi, int Abr, int Key, ushort Flags1A, byte Flags8D);
+
+    /// <summary>The point tiles the last <see cref="Render"/> queued, in queue order.</summary>
+    internal List<PointTileRecord> LastPointTiles { get; } = new();
+
+    /// <summary>
+    /// Port-only diagnostic: when true the emitters are created, advanced and their tiles queued
+    /// exactly as in production, but <see cref="DrawPointTile"/> writes no pixel. The golden
+    /// attribution test uses it to show the point-tile raster is the only pixel change of the feature.
+    /// </summary>
+    internal bool PointTileRasterSuppressed { get; set; }
+
+    private void RegisterPeriodicEmitter(PeriodicParticleEmitter emitter)
+    {
+        if (PeriodicParticlesDisabled) return;
+        if (_periodicEmitters.Contains(emitter)) return;
+        if (_inEntityWorldTick) _pendingPeriodicEmitters.Add(emitter);
+        _periodicEmitters.Add(emitter);
+    }
+
+    private void AdvancePeriodicEmitters(int dt)
+    {
+        if (PeriodicParticlesDisabled) return;
+        if (_spawnFactory is null && _periodicEmitters.Count == 0) return;
+        var pool = SpawnFactory.ParticlePoolState;
+        pool.FrameCounter = unchecked(pool.FrameCounter + 1);
+
+        _weapons?.SyncPeriodicEmitters(dt, advanceStandalone: false, Map);
+        if (_periodicEmitters.Count == 0) return;
+
+        Func<int, int, int, int> groundHeight = (wx, wy, wz) => LevelGround.Height(Map, wx, wy, wz, out _);
+        for (int i = _periodicEmitters.Count - 1; i >= 0; i--)
+        {
+            var emitter = _periodicEmitters[i];
+            if (_pendingPeriodicEmitters.Contains(emitter)) continue;
+            if (!emitter.AdvanceFrame(dt, pool, groundHeight))
+                _periodicEmitters.RemoveAt(i);
+        }
+        _weapons?.SyncPeriodicEmitters(0, advanceStandalone: false, Map);
+    }
+
+    private void FlushPendingPeriodicEmitters()
+    {
+        _pendingPeriodicEmitters.Clear();
+    }
+
+    /// <summary>The GP0 <c>0xE1</c> draw-mode word <c>func_80044260</c> emits before a tile of an emitter with <c>flags8D &amp; 0x10</c>.</summary>
+    internal const uint AdditiveDrawMode = 0xE10006A0;
+
+    /// <summary>The GP0 <c>0xE1</c> draw-mode word <c>func_80044260</c> emits for <c>flags8D &amp; 0x20</c> (no <c>0x10</c>).</summary>
+    internal const uint AverageDrawMode = 0xE1000680;
+
+    /// <summary>
+    /// The packet choice of <c>gDrawObjectPointTiles</c> (<c>func_80044260</c>, the <c>lbu 0x8D</c> block
+    /// at <c>0x80044420..0x80044468</c>): <c>flags8D &amp; 0x10</c> gives a <c>0x62</c> tile behind the
+    /// draw-mode word <c>0xE10006A0</c>, else <c>&amp; 0x20</c> a <c>0x62</c> tile behind <c>0xE1000680</c>,
+    /// else <c>&amp; 0x08</c> a <c>0x62</c> tile with no draw-mode word, else an opaque <c>0x60</c> tile.
+    /// <c>Abr</c> is bits 5-6 of the draw-mode word (the GPU's semi-transparency field, the same
+    /// field <see cref="Tri"/> reads from a tpage); without a draw-mode word the GPU keeps the mode
+    /// of the previous packet, which the port's painter pass does not track, so ABR 0 stands in.
+    /// </summary>
+    internal static (byte Code, uint DrawMode, bool Semi, int Abr) PointTileStyle(byte flags8D)
+    {
+        if ((flags8D & 0x10) != 0) return (0x62, AdditiveDrawMode, true, (int)(AdditiveDrawMode >> 5) & 3);
+        if ((flags8D & 0x20) != 0) return (0x62, AverageDrawMode, true, (int)(AverageDrawMode >> 5) & 3);
+        if ((flags8D & 0x08) != 0) return (0x62, 0, true, 0);
+        return (0x60, 0, false, 0);
+    }
+
+    /// <summary>
+    /// The projection and screen test of one node in <c>func_80044260</c>: <c>rtps</c> on the
+    /// placed vertex, then accept only when the low and high halves of <c>SXY2</c> (<c>mfc2 $14</c>)
+    /// are below <c>0x140</c> / <c>0xF0</c> unsigned and the signed <c>SZ3</c> (<c>mfc2 $19</c>) is at
+    /// least <c>0x41</c>. The original reads neither the GTE FLAG word nor a clip byte, so unlike
+    /// the model batch (<c>ModelRender.Project</c>,
+    /// whose clip bit 0 also covers <c>SZ3 &lt; 0x400</c>) a near point between 0x41 and 0x3FF is drawn.
+    /// </summary>
+    internal static (int X, int Y, int Z)? ProjectPointTile(Gte.Loaded placed)
+    {
+        var (sxy, sz3, _, _, _) = Gte.Rtps(placed, 0, 0, 0, Focal, Ofx, Ofy, 1);
+        int sx = sxy & 0xFFFF, sy = (int)((uint)sxy >> 16);
+        if (sx >= 0x140 || sy >= 0xF0 || sz3 < 0x41) return null;
+        return (sx, sy, sz3);
+    }
+
+    /// <summary>
+    /// Port of <c>gDrawPointTileList</c> (<c>func_800445B0</c>) and <c>gDrawObjectPointTiles</c>
+    /// (<c>func_80044260</c>): projects each active particle node of every emitter in
+    /// <see cref="_periodicEmitters"/> and queues one <c>TILE</c> per node into <see cref="_drawQueue"/>.
+    /// </summary>
+    /// <remarks>
+    /// Rules taken from the C, in order:
+    /// <list type="bullet">
+    /// <item>Emitters whose <c>+0x0F</c> flag byte has bit 3 set are skipped (<c>gDrawPointTileList.c</c>).</item>
+    /// <item>Without <c>flags1A &amp; 0x100</c> the translation is the emitter position <c>+0x28..+0x30</c>
+    /// under the camera rotation, and each node's <c>(+0x04, +0x06, +0x08)</c> is the GTE vertex
+    /// (world units &gt;&gt; 4, so the port projects <c>position + (node &lt;&lt; 4)</c>).</item>
+    /// <item>Culling: <see cref="ProjectPointTile"/> (screen bounds and <c>SZ3 &gt;= 0x41</c> only).</item>
+    /// <item>Colour: the three bytes at node <c>+0x15..+0x17</c> (<c>lw 0x14; srl 8</c>); size: width and
+    /// height both <c>node+0x18 &gt;&gt; 13</c>; packet choice: <see cref="PointTileStyle"/>; order key
+    /// <c>SZ3 - 0x100</c> (the tag's low half).</item>
+    /// </list>
+    /// Not modelled: with <c>flags1A &amp; 0x100</c> the C takes the transform block from
+    /// <c>gGetObjectTransform</c> (<c>func_8003D9C4</c>, the owner's block or the emitter's own at
+    /// <c>+0x34</c>), culls its distance to the view anchor argument at <c>0x1FFFF</c> and rotates the
+    /// nodes by that block; the port culls against the mech and draws unrotated. One shipped record
+    /// uses the flag (M4A1, bank 1, column 0x61); see todo 180.
+    /// </remarks>
+    private int QueuePeriodicParticles(Gte.Mat view, ref int drawOrder)
+    {
+        LastPointTiles.Clear();
+        if (PeriodicParticlesDisabled || _periodicEmitters.Count == 0) return 0;
+        int tiles = 0;
+        for (int e = 0; e < _periodicEmitters.Count; e++)
+        {
+            var emitter = _periodicEmitters[e];
+            if ((emitter.Flags0F & 8) != 0) continue; // gDrawPointTileList: node->flags & 8
+            if ((emitter.Flags1A & 0x100) != 0)
+            {
+                int dist = MechMath.VectorLength3D(
+                    unchecked(emitter.PosX - MechWorld.X),
+                    unchecked(emitter.PosY - MechWorld.Y),
+                    unchecked(emitter.PosZ - MechWorld.Z));
+                if (dist > SpawnTableFactory.PlayerRange) continue;
+            }
+
+            var style = PointTileStyle(emitter.Flags8D);
+            for (var node = emitter.ActiveHead; node is not null; node = node.Next)
+            {
+                int wx = unchecked(emitter.PosX + (node.X4 << 4));
+                int wy = unchecked(emitter.PosY + (node.Y6 << 4));
+                int wz = unchecked(emitter.PosZ + (node.Z8 << 4));
+                int lx = (wx - MechWorld.X) >> 4, ly = (wy - MechWorld.Y) >> 4, lz = (wz - MechWorld.Z) >> 4;
+                var placed = Gte.Load(ScriptRender.Compose(
+                    new Gte.Mat(IdentityRotation, lx << 4, ly << 4, lz << 4), view));
+                if (ProjectPointTile(placed) is not { } tile) continue;
+                var (sx, sy, sz) = tile;
+
+                int size = node.SizeTier; // node+0x18 >> 13 for both width and height
+                uint colour = (uint)((node.R << 16) | (node.G << 8) | node.B);
+                _drawQueue.Add(new DrawItem
+                {
+                    Key = sz - 0x100,
+                    Order = drawOrder++,
+                    PointTile = true,
+                    BeamColour = colour,
+                    TileX = sx,
+                    TileY = sy,
+                    TileSize = size,
+                    TileSemi = style.Semi,
+                    TileAbr = style.Abr,
+                });
+                LastPointTiles.Add(new PointTileRecord(e, sx, sy, size, colour, style.Semi, style.Abr, sz - 0x100,
+                    emitter.Flags1A, emitter.Flags8D));
+                tiles++;
+            }
+        }
+        return tiles;
+    }
+
+    private void DrawPointTile(DrawItem item)
+    {
+        if (PointTileRasterSuppressed || item.TileSize <= 0) return; // a 0x0 TILE covers no pixel
+        int x0 = item.TileX;
+        int y0 = item.TileY;
+        int size = item.TileSize;
+        uint colour = item.BeamColour;
+        byte r = (byte)(colour >> 16);
+        byte g = (byte)(colour >> 8);
+        byte b = (byte)colour;
+
+        if (Sink is not null)
+        {
+            int x1 = x0 + size;
+            int y1 = y0 + size;
+            Sink.FlatTriangle(x0, y0, x1, y0, x0, y1, r, g, b);
+            Sink.FlatTriangle(x1, y0, x1, y1, x0, y1, r, g, b);
+            return;
+        }
+
+        int maxX = Math.Min(Width - 1, x0 + size - 1);
+        int maxY = Math.Min(Height - 1, y0 + size - 1);
+        int minX = Math.Max(0, x0);
+        int minY = Math.Max(0, y0);
+        if (minX > maxX || minY > maxY) return;
+
+        byte[] rgbBuf = Rgb;
+        for (int y = minY; y <= maxY; y++)
+        {
+            int rowBase = (y * Width + minX) * 3;
+            for (int x = minX; x <= maxX; x++, rowBase += 3)
+            {
+                if (item.TileSemi)
+                {
+                    int br = rgbBuf[rowBase], bg = rgbBuf[rowBase + 1], bb = rgbBuf[rowBase + 2];
+                    if (item.TileAbr == 1)
+                    {
+                        rgbBuf[rowBase] = (byte)Math.Min(255, br + r);
+                        rgbBuf[rowBase + 1] = (byte)Math.Min(255, bg + g);
+                        rgbBuf[rowBase + 2] = (byte)Math.Min(255, bb + b);
+                    }
+                    else
+                    {
+                        rgbBuf[rowBase] = (byte)((br + r) >> 1);
+                        rgbBuf[rowBase + 1] = (byte)((bg + g) >> 1);
+                        rgbBuf[rowBase + 2] = (byte)((bb + b) >> 1);
+                    }
+                }
+                else
+                {
+                    rgbBuf[rowBase] = r;
+                    rgbBuf[rowBase + 1] = g;
+                    rgbBuf[rowBase + 2] = b;
+                }
+            }
+        }
+    }
+}

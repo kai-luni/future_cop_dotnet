@@ -35,6 +35,13 @@ namespace FutureCop.Assets.Tests;
 /// in CONFT, 216 in a 35x49 box in OVMP. Verified by clearing LevelWeapons.EffectSpawns and
 /// BeamPrimitives before the final Render, which reproduces the previous hashes exactly; frame 0
 /// is untouched (no effects are live at spawn).
+///
+/// The seven CONFT frame-120 hashes were re-pinned for todo 180: the replay's beam impacts spawn the
+/// shipped kind-0x5E emitters (bank 1, column 0x15), and their particles are drawn as point tiles
+/// (gDrawObjectPointTiles, func_80044260): 66 opaque 1x1 tiles, 43 changed pixels. The
+/// ConftFrame120DigestsDifferFromThePreTodo180DigestsByThePointTilesAlone theory pins both the old
+/// and the new hash of every configuration: suppressing only the tile raster gives back the old one.
+/// The OVMP frame-120 hashes and every frame-0 hash pass unchanged with the emitters on.
 /// </summary>
 public class LevelSceneRasterGoldenTests
 {
@@ -137,7 +144,7 @@ public class LevelSceneRasterGoldenTests
     [ConftTheory]
     [InlineData(0, "CONFT.MIS",
         "F4739454351EBE74C559CECC88884C15B689243261B0D94A915BC4B0B8CCE44A",
-        "0BC2A5EA1767957DB7E4528ED23B4E3FEB645CF26F76A2F8BD53B56CA8820D18")]
+        "850628107DD460D60D47B2A5F7ADFB4D3657858E0A62CEBBB5A8025E6931D0E1")]
     [InlineData(3, "OVMP.MIS",
         "3BEA86CE03C1647E58FE0D5CA9758527D1A39342BDD33584548B97A62FA7B067",
         "7665BA1DC072B1AA4577143E8DDDF9FF93D03007B72745AADAC6CC12D5AC1E72")]
@@ -164,7 +171,7 @@ public class LevelSceneRasterGoldenTests
     [ConftTheory]
     [InlineData(0, "CONFT.MIS",
         "F4739454351EBE74C559CECC88884C15B689243261B0D94A915BC4B0B8CCE44A",
-        "8667E05AC0C59520FB019EEE81D5FFB1106700EE4F8CC5C8B54CB252B4ADB2C2")]
+        "945A924758D749FCD92C5D31CD1FD97600DDE385A1A98DB99FE348E6FEE0A436")]
     [InlineData(3, "OVMP.MIS",
         "3BEA86CE03C1647E58FE0D5CA9758527D1A39342BDD33584548B97A62FA7B067",
         "0410021BBDFEAD50C41328F5210456C56E4C982D03E34C14DD44A06CD92E074C")]
@@ -189,7 +196,7 @@ public class LevelSceneRasterGoldenTests
     [ConftTheory]
     [InlineData(0, "CONFT.MIS",
         "52B29872CC95AA27A3E51A38FEEC91B333CF0CF921ABCFE5241569614B065342",
-        "33B88BAF4EE6F10557337143EBB0F10ACC80255CB97F3A1112212EC04DAEDC02")]
+        "147AC44B251A544F1C81087C9D9BD0B7F06835B2F48C06B372929BBCBD71885C")]
     [InlineData(3, "OVMP.MIS",
         "0F27FE1D8D70AE6BAC3E48BFB7DC2837495F8E9F6EFD90AFDE25F8656EFF36E6",
         "A351CDE712699682902282A6165370808E0F4F1697795B214E1F62D6FD5A20A4")]
@@ -217,11 +224,11 @@ public class LevelSceneRasterGoldenTests
     /// </summary>
     [ConftTheory]
     [InlineData(false,
-        "395E190C7BA0908C75A544082940E6F1D82E529C3910EBBBF0BFEAD4D1F43CDA",
-        "E953E3153FB978FC23516ADCBA1A74710144237A76A797F37822183C828851B9")]
+        "ABD6A5A50DED8ABD1CBA3604579D2E34E09DD2028BFC2CFC74B13081F6FD664E",
+        "DC3618E64D1EE3BBC08C16D6736C5EEE63E40ADFB8F6350F098A223CD8C20C4D")]
     [InlineData(true,
-        "2A09F6454C096688C33CBC4D593EC03E0E30DCD35E02B6D2755027929C74554C",
-        "15DD1241270A7A7200527633CF6DF2EBCD3AE0F2708A427728EA684E4EAB6FC8")]
+        "5E0321FCA231092C4D4DD329571A53DB9F04B1B03A18659357D279544CFD1453",
+        "BAB7F0876D047DB4BEF881AFE62F00D2B937DE2C076A652C9EEB2331AD85B5D2")]
     public void WithoutTheScenePropsAndTerrainSignsTheConftFrameIsThePreTodo50Frame(
         bool freezeFlipbooks, string expectedFrameNHash, string expectedBlendOnFrameNHash)
     {
@@ -252,6 +259,98 @@ public class LevelSceneRasterGoldenTests
         level.SemiBlendDisabled = false;
         level.Render(flow.Camera);
         Assert.Equal(expectedBlendOnFrameNHash, Sha256Hex(level.Rgb));
+    }
+
+    /// <summary>
+    /// Todo 180 attribution of the five re-pinned CONFT frame-120 digests: in every configuration the
+    /// kind-0x5E emitters are spawned, stepped and queued exactly as in production, and suppressing
+    /// only the point-tile raster (<c>LevelScene.PointTileRasterSuppressed</c>) gives back the digest
+    /// pinned before todo 180. With the raster on, every changed pixel lies on a queued tile and has
+    /// the colour of the last tile drawn there (all CONFT tiles are opaque 1x1 0x60 tiles), so the
+    /// new digest differs from the old one by the point tiles alone.
+    /// </summary>
+    [ConftTheory]
+    [InlineData("default",
+        "0BC2A5EA1767957DB7E4528ED23B4E3FEB645CF26F76A2F8BD53B56CA8820D18", 
+        "850628107DD460D60D47B2A5F7ADFB4D3657858E0A62CEBBB5A8025E6931D0E1")]
+    [InlineData("no-texture-animations",
+        "8667E05AC0C59520FB019EEE81D5FFB1106700EE4F8CC5C8B54CB252B4ADB2C2", 
+        "945A924758D749FCD92C5D31CD1FD97600DDE385A1A98DB99FE348E6FEE0A436")]
+    [InlineData("no-semi-blend",
+        "33B88BAF4EE6F10557337143EBB0F10ACC80255CB97F3A1112212EC04DAEDC02", 
+        "147AC44B251A544F1C81087C9D9BD0B7F06835B2F48C06B372929BBCBD71885C")]
+    [InlineData("no-props-animated",
+        "395E190C7BA0908C75A544082940E6F1D82E529C3910EBBBF0BFEAD4D1F43CDA", 
+        "ABD6A5A50DED8ABD1CBA3604579D2E34E09DD2028BFC2CFC74B13081F6FD664E")]
+    [InlineData("no-props-animated-blend-on",
+        "E953E3153FB978FC23516ADCBA1A74710144237A76A797F37822183C828851B9", 
+        "DC3618E64D1EE3BBC08C16D6736C5EEE63E40ADFB8F6350F098A223CD8C20C4D")]
+    [InlineData("no-props-frozen",
+        "2A09F6454C096688C33CBC4D593EC03E0E30DCD35E02B6D2755027929C74554C", 
+        "5E0321FCA231092C4D4DD329571A53DB9F04B1B03A18659357D279544CFD1453")]
+    [InlineData("no-props-frozen-blend-on",
+        "15DD1241270A7A7200527633CF6DF2EBCD3AE0F2708A427728EA684E4EAB6FC8", 
+        "BAB7F0876D047DB4BEF881AFE62F00D2B937DE2C076A652C9EEB2331AD85B5D2")]
+    public void ConftFrame120DigestsDifferFromThePreTodo180DigestsByThePointTilesAlone(
+        string configuration, string preTodo180Hash, string expectedHash)
+    {
+        var (flow, level) = OpenLevel(0, "CONFT.MIS");
+        bool blendOnAtEnd = configuration.EndsWith("-blend-on");
+        switch (configuration)
+        {
+            case "no-texture-animations":
+                level.TextureAnimationsDisabled = true;
+                break;
+            case "no-semi-blend":
+                level.SemiBlendDisabled = true;
+                level.TextureAnimationsDisabled = true;
+                break;
+            case "no-props-animated" or "no-props-animated-blend-on"
+                or "no-props-frozen" or "no-props-frozen-blend-on":
+                level.ScenePropsDisabled = true;
+                level.TerrainSignsDisabled = true;
+                level.TextureAnimationsDisabled = configuration.StartsWith("no-props-frozen");
+                level.SemiBlendDisabled = true;
+                break;
+        }
+        // The pinned tests render frame 0 before the replay; keep the same call sequence.
+        level.Render(flow.Camera);
+        Replay(flow);
+        if (blendOnAtEnd) level.SemiBlendDisabled = false;
+
+        level.PointTileRasterSuppressed = true;
+        level.Render(flow.Camera);
+        Assert.Equal(preTodo180Hash, Sha256Hex(level.Rgb));
+        var before = (byte[])level.Rgb.Clone();
+
+        level.PointTileRasterSuppressed = false;
+        level.Render(flow.Camera);
+        var after = level.Rgb;
+        Assert.NotEmpty(level.LastPointTiles);
+        var lastTile = new Dictionary<(int X, int Y), uint>();
+        foreach (var (t, _) in level.LastPointTiles.Select((t, i) => (t, i))
+                     .OrderByDescending(p => p.t.Key).ThenBy(p => p.i))
+        {
+            Assert.False(t.Semi);
+            for (int y = t.Y; y < t.Y + t.Size; y++)
+                for (int x = t.X; x < t.X + t.Size; x++)
+                    lastTile[(x, y)] = t.Colour;
+        }
+        int changed = 0;
+        for (int y = 0; y < LevelScene.Height; y++)
+            for (int x = 0; x < LevelScene.Width; x++)
+            {
+                int o = (y * LevelScene.Width + x) * 3;
+                if (before[o] == after[o] && before[o + 1] == after[o + 1] && before[o + 2] == after[o + 2]) continue;
+                Assert.True(lastTile.TryGetValue((x, y), out uint colour), $"pixel {x},{y} changed off every tile");
+                Assert.Equal(colour, (uint)((after[o] << 16) | (after[o + 1] << 8) | after[o + 2]));
+                changed++;
+            }
+        // 66 queued tiles; 43 pixels change, the rest are covered by nearer primitives or already
+        // carried the tile colour.
+        Assert.Equal(66, level.LastPointTiles.Count);
+        Assert.Equal(43, changed);
+        Assert.Equal(expectedHash, Sha256Hex(after));
     }
 
     [ConftTheory]
