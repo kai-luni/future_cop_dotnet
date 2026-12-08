@@ -91,6 +91,22 @@ public static class TilePattern
     }
 
     /// <summary>
+    /// <c>gStepMapTileAnimations</c> (<c>func_80063568</c>): steps the <c>D_8009FA04</c>
+    /// <see cref="ScTaMapTileAnimationList"/> entry list and then ticks the <c>D_800A2730</c>
+    /// mode-1 counter table.
+    /// </summary>
+    public static void StepMapTileAnimations(
+        ScTaMapTileAnimationList? animations,
+        byte[] state,
+        int dt,
+        Func<uint> nextRandom)
+    {
+        ArgumentNullException.ThrowIfNull(nextRandom);
+        animations?.Step(dt, nextRandom);
+        StepMapTileAnimations(state, dt, nextRandom);
+    }
+
+    /// <summary>
     /// The counter half of <c>gStepMapTileAnimations</c> (<c>func_80063568</c>): one frame of the
     /// mode-1 source table <c>D_800A2730</c>. While the SLFX flag <paramref name="state"/>[0x201]
     /// (<c>D_800A2931</c>) is zero the table is left alone. Otherwise the frame delta plus the
@@ -99,8 +115,8 @@ public static class TilePattern
     /// <c>func_80019668() &amp; 0x3F</c>, stores <c>that + 0x40</c> in the reload plane
     /// [0x100..0x1FF] and continues from twice that value. Byte [0x200] then keeps the low two bits
     /// of the step itself, which is what the retail code writes (800638AC-800638C8), not the
-    /// remainder of the sum. The entry-list half of the function (the <c>D_8009FA04</c> texture
-    /// animation records) is not ported.
+    /// remainder of the sum. Use the <see cref="StepMapTileAnimations(ScTaMapTileAnimationList?, byte[], int, Func{uint})"/>
+    /// overload to step the <c>D_8009FA04</c> <c>ScTA</c> entry-list half alongside this counter loop.
     /// </summary>
     /// <param name="state">The 0x202-byte table: counters, reload values, remainder byte, SLFX flag.</param>
     /// <param name="dt">The frame delta in retail clock ticks (<c>gFrameDelta</c>).</param>

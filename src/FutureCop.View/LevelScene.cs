@@ -1220,8 +1220,9 @@ public sealed partial class LevelScene
         // :181 gUpdateMapZoneTriggers (80031DE8.c) with the pad clock of the frame.
         RunMapZoneTriggers(dt);
         // 80027178: gStepMapTileAnimations(gFrameDelta) follows gStepPendingMessages, before the
-        // entity world tick. The D_800A2730 counters it moves feed the next draw's mode-1 ramp.
-        TilePattern.StepMapTileAnimations(_tilePatternSource, dt, () => unchecked((uint)_weaponRandom.Next()));
+        // entity world tick. It steps the D_8009FA04 ScTA map tile animation list and the
+        // D_800A2730 counters feeding the next draw's mode-1 ramp.
+        TilePattern.StepMapTileAnimations(Map.TileAnimations, _tilePatternSource, dt, () => unchecked((uint)_weaponRandom.Next()));
         _weapons?.AdvanceKind15(dt);
         _weapons?.UpdateDomeAmmo(dt);
         // :182 gProcessDeferredEntityUpdates: message 4 for entities whose health went below 0.
