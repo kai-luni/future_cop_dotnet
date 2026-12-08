@@ -57,6 +57,32 @@ the active view as listener (`LevelSceneArmy`, `LevelEnemyFire`, the elevator en
 transferred `leaf_vsound_r5_harness.c` vectors live in
 `tests/FutureCop.Assets.Tests/PositionalWorldSoundTests.cs`.
 
+## Implementation
+
+The three remaining producers were delivered by PR #53 (todo 132, merge `e7bfee7`), already an
+ancestor of `todo/integration` and of this branch. Re-verified at `f18bc58` with the full retail
+suite and one RED mutation per producer (2026-12-08):
+
+- `gSpawnObjectFromTable.c:424-478` creation sound: `SpawnCreationSound.Emit`
+  (`src/FutureCop.Game/SpawnCreationSound.cs:64`), wired at `LevelScene.PlaySpawnCreationSound`
+  (`LevelScene.cs:239`, bound as `OnSpawnCreated` at :156/:348, drained by
+  `LevelSceneDeferredSpawns.cs:30`). `SpawnCreationSoundTests` and
+  `PlayerFireCreationSoundTests` assert the shipped ids, positions and counts from retail scenes
+  without a coincident fire event for the debris cases; mutating the `Emit` call in
+  `LevelScene.cs` turns 4 of their tests RED.
+- `gStepMoverObject.c:217-224` type-25 mover end sound: `MoverObject.cs:388`
+  (`PlaySound?.Invoke(EndSound, X, Z, -1)`), bound by `LevelScene.BindMoverSounds`
+  (`LevelScene.cs:251-266`) to `PlayWorldSound`. Reachability: type 25 appears 0 times in the
+  five Precinct Assault archives (todo 123 evidence); the shipped record is `CW/UN.MIS` id 348
+  (mode 4, loop 0x5E, end 0x5F), exercised by `MoverEndSoundTests` on that retail scene.
+  Mutating `MoverObject.cs:388` turns it RED.
+- `gSignalFirstTeamRetirement.c:45` horn `0x18`: `LevelScene.OnFirstTeamRetirement`
+  (`LevelScene.cs:2176-2189`, `PlayWorldSound(RetirementHorn, 0, 0, -1)` at :2188), gated on the
+  non-session retire path and `info+0xDE`. `RetirementHornTests` asserts id `0x18` at (0, 0),
+  played once, plus both suppression arms; mutating the `PlayWorldSound` call turns it RED.
+
+Full suite at `f18bc58` with `FC_REQUIRE_RETAIL=1`: 4566 passed, 0 failed, 0 skipped, exit 0.
+
 ## Open
 
 - The three missing producers were delivered by PR #53 (todo 132, merge `e7bfee7`):
