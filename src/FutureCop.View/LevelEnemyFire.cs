@@ -525,13 +525,15 @@ public sealed class LevelEnemyFire
         // (gFireEntityWeapon.c:193-199; gSpawnDirectShot.c:85-87): they neither enter the player
         // contact bucket (:76) nor trigger the message-11 veto (gHandlePlayerHitMessage.c:83-85).
         ProjectileContact? contact = null;
-        // The player pair keeps its previous 0x400 shot box (todo 183, player-branch audit): the
-        // original runs the coarse gate on the projectile's model box and then gTestPartPairHit
-        // against the walker's own part boxes, and the port has no walker part pose to feed that
-        // test, so the model box is not handed to this branch on its own.
-        var playerShotCoord = new CollisionCoord(shot.X, shot.Y, shot.Z, 0x400, 0x400, 0x400);
+        // The player pair takes the same two-sided test as every entity pair (todo 183): the coarse
+        // gate runs on the projectile's model box (the shot coordinate above) against the walker's
+        // instance box, then gTestPartPairHit tests both models' parts - the walker's model carries
+        // bit 27 (model 15 flags 0x8A010173, one part of 371 frame records) and so do the bolt
+        // models, so the pair takes the case-3 path (80061CAC.c:126-162) with the walker's frame
+        // record at its instance frame (obj+0x70) through its obj+0x2C basis.
         bool playerHit = !player.Dead && PassesShotGate(shot, player) &&
-            EntityPairCollision.ReachesPartTest(playerCoord, playerShotCoord);
+            EntityPairCollision.ReachesPartTest(playerCoord, shotCoord) &&
+            EntityPairCollision.PartHitMask(playerCoord, shotCoord) != 0;   // gTestEntityPairCollision.c:91-95
         if (playerHit)
         {
             contact = CreateContact(shot);
