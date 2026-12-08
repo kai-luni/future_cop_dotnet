@@ -413,6 +413,9 @@ public sealed partial class LevelScene
         // cb.unk00 = self->unk14: the scene passes the player actor id ORed with 0x8000, the same
         // source word the projectile contacts carry (ApplyBaseDamage strips it with 0x7FFF).
         Weapons!.BeamSourceWord = unchecked((uint)Actor.Id) | 0x8000;
+        // The cached owner's team byte the kind-15 proximity test skips
+        // (gStepProjectileMotion.c:170-176,182). The player's own record carries it (obj+0x18).
+        Weapons!.OwnerTeam = _playerTeam;
         // The Captain lives outside the port's entity list, but retail finds it in the collision grid
         // and delivers projectile pairs through message 11 (gTestEntityPairCollision.c:96-99).
         if (_skyCaptain?.Target is { } captain && !Weapons!.ExtraHitTargets.Contains(captain))

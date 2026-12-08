@@ -184,6 +184,14 @@ public sealed class LevelWeapons
     public Func<uint> Random { get; set; } = () => 0u;
 
     /// <summary>
+    /// obj+0x18 of the entity the player's projectiles carry as their cached owner (the shot's
+    /// +0xC8/+0xCC pair): the team the proximity test of gStepProjectileMotion.c:170-176,182 skips.
+    /// 0xFF is the C's value for a shot whose owner pointer was dropped (:170 sets s1 = 0xFF), and
+    /// no port entity reports that team, so nothing is skipped until the scene wires its player.
+    /// </summary>
+    public int OwnerTeam { get; set; } = 0xFF;
+
+    /// <summary>
     /// The two arm recoil timers (state + 0x174 / + 0x176) and their displacement. Retail's only body
     /// reaction to a shot: func_8006ACB0:137-139 stamps 0x84 for slot 1 and func_80057E40:202-215 slides
     /// that arm along its own axis while the timer runs.
@@ -611,9 +619,16 @@ public sealed class LevelWeapons
         // Only the jitter spawner randomises the word (gSpawnJitterProjectile.c:174-175,
         // args.unk40 = v + v * (rand & 0x1F) / 64).
         if (half.Action == 9) lifetime += lifetime * (int)(Random() & 0x1F) / 64;
+        // The proximity radius +0xD2 of gStepProjectileMotion.c:168-207 is the spawner's args.unk4A
+        // (gInitKind15Projectile.c:133 dest->unkD2 = p->unk4A). Only gSpawnStaticProjectile writes
+        // it - args.unk4A = obj->unk04 at gSpawnStaticProjectile.c:142, i.e. def + 0x10 of the
+        // firing half - while gSpawnJitterProjectile.c:173 writes zero (action 9 never detonates on
+        // proximity) and the kind-7 lob spawner of actions 4/0x14 has no proximity stage at all
+        // because its mover gStepBurstProjectileMotion.c:121-178 never tests a radius.
+        int proximity = half.Action == 5 ? ReadHalfWord(half, 0x10) : 0;
         var shot = new Shot(half, model, origin[0], origin[1], origin[2], direction: direction, positionDivisor: 1);
         _kind15.Add(shot, new Kind15Motion(velocity, lob ? half.ArcWord << 4 : 0x10000, lifetime,
-            lobShot ? new[] { body.X, body.Y, body.Z } : null));
+            lobShot ? new[] { body.X, body.Y, body.Z } : null, proximity));
         Shots.Add(shot);
         return shot;
     }
@@ -647,18 +662,30 @@ public sealed class LevelWeapons
         internal bool Stop;
         /// <summary>Launch-side home of a kind-7 lob shot for the 0x58000 leash, else null.</summary>
         internal readonly int[]? LeashHome;
+        /// <summary>
+        /// <c>+0xD2</c>: the proximity blast radius of gStepProjectileMotion.c:168-207, zero when the
+        /// spawner wrote none. Cleared by the contact itself (:198).
+        /// </summary>
+        internal int Radius;
+        /// <summary>
+        /// Bit 0 of the control word <c>+0xD0</c>: set on landing (:234) and on a proximity contact
+        /// (:203), and the gate of the whole motion block at :208.
+        /// </summary>
+        internal bool MotionDisabled;
+        /// <summary><c>+0xD1</c>: the spin angle the contact clears (:202) and that the port does not render.</summary>
+        internal int Spin;
 
-        internal Kind15Motion(int[] velocity, int gravity, int remaining, int[]? leashHome)
+        internal Kind15Motion(int[] velocity, int gravity, int remaining, int[]? leashHome, int radius)
         {
             Velocity = velocity;
             Gravity = gravity;
             Remaining = remaining;
             LeashHome = leashHome;
+            Radius = radius;
         }
     }
 
     internal bool IsKind15(Shot shot) => _kind15.ContainsKey(shot);
-
     internal void RetireKind15(Shot shot)
     {
         if (_kind15.TryGetValue(shot, out var motion)) motion.Stop = true;
@@ -714,66 +741,77 @@ public sealed class LevelWeapons
                 RadialContactDamage.Apply(blastWorld, new[] { shot.X, shot.Y, shot.Z },
                     shot.Definition.ObjWord00, shot.Definition.DamageWord << 4, BeamSourceWord,
                     BeamAttacker);
-            if (!lobShot)
+            // gStepProjectileMotion.c:168-207: the proximity blast, once per frame before the motion
+            // gate and only for a shot whose radius word +0xD2 is set.
+            if (motion.Radius != 0) DetonateOnProximity(shot, motion);
+            // :208 `if (!(self->unkD0 & 1))`: the landing branch (:234), the proximity contact
+            // (:203) and the retire marker all disable motion, gravity, spin and the ray.
+            if (!motion.MotionDisabled)
             {
-                int ground = BeamGroundMap is { } map
-                    ? LevelGround.Height(map, old.X, old.Y, old.Z, out _) : int.MinValue;
-                if (ground >= old.Y)
+                if (!lobShot)
                 {
-                    position[1] = ground;
-                    if (Math.Abs(velocity[0]) < 0x1800 && Math.Abs(velocity[1]) < 0x1800 &&
-                        Math.Abs(velocity[2]) < 0x1800)
-                        motion.Stop = true;
+                    int ground = BeamGroundMap is { } map
+                        ? LevelGround.Height(map, old.X, old.Y, old.Z, out _) : int.MinValue;
+                    if (ground >= old.Y)
+                    {
+                        position[1] = ground;
+                        if (Math.Abs(velocity[0]) < 0x1800 && Math.Abs(velocity[1]) < 0x1800 &&
+                            Math.Abs(velocity[2]) < 0x1800)
+                        {
+                            motion.Stop = true;
+                            motion.MotionDisabled = true;   // :234 self->unkD0 |= 1
+                        }
+                        else
+                        {
+                            velocity[0] = velocity[0] * 7 / 8;
+                            velocity[1] = -(velocity[1] * 5 / 8);
+                            velocity[2] = velocity[2] * 7 / 8;
+                        }
+                    }
                     else
                     {
-                        velocity[0] = velocity[0] * 7 / 8;
-                        velocity[1] = -(velocity[1] * 5 / 8);
-                        velocity[2] = velocity[2] * 7 / 8;
+                        int bias = motion.Gravity * delta / 300;
+                        velocity[1] = velocity[1] > 0 && velocity[1] < bias ? 0 : velocity[1] - bias;
                     }
                 }
                 else
                 {
-                    int bias = motion.Gravity * delta / 300;
-                    velocity[1] = velocity[1] > 0 && velocity[1] < bias ? 0 : velocity[1] - bias;
+                    // gStepBurstProjectileMotion.c:136-138: unkA0.y = oldA4 - (unkAC * arg1) / 300,
+                    // with no zero clamp (the clamp of gStepProjectileMotion.c:244 is kind-0xF only).
+                    velocity[1] -= motion.Gravity * delta / 300;
                 }
-            }
-            else
-            {
-                // gStepBurstProjectileMotion.c:136-138: unkA0.y = oldA4 - (unkAC * arg1) / 300,
-                // with no zero clamp (the clamp of gStepProjectileMotion.c:244 is kind-0xF only).
-                velocity[1] -= motion.Gravity * delta / 300;
-            }
 
-            if (!motion.Stop)
-            {
-                var beforeStep = new Vec3(shot.X, shot.Y, shot.Z);
-                for (int i = 0; i < 3; i++)
-                    position[i] += MechMath.Fmul(velocity[i], delta * 218);
-                // The kind-7 ray tests floor tiles (gStepBurstProjectileMotion.c:144 passes 1
-                // where gStepProjectileMotion.c:257 passes 0) and keeps the pre-step position on
-                // a hit (:144-149); only the kind-0xF hit snaps to the hit point (:259).
-                if (BeamGroundMap is { } groundMap &&
-                    MechCollision.Ray(groundMap, beforeStep, new Vec3(shot.X, shot.Y, shot.Z),
-                        floors: lobShot, callerS1: 0).Hit is { } hit)
+                if (!motion.Stop)
                 {
-                    if (!lobShot)
+                    var beforeStep = new Vec3(shot.X, shot.Y, shot.Z);
+                    for (int i = 0; i < 3; i++)
+                        position[i] += MechMath.Fmul(velocity[i], delta * 218);
+                    // The kind-7 ray tests floor tiles (gStepBurstProjectileMotion.c:144 passes 1
+                    // where gStepProjectileMotion.c:257 passes 0) and keeps the pre-step position on
+                    // a hit (:144-149); only the kind-0xF hit snaps to the hit point (:259).
+                    if (BeamGroundMap is { } groundMap &&
+                        MechCollision.Ray(groundMap, beforeStep, new Vec3(shot.X, shot.Y, shot.Z),
+                            floors: lobShot, callerS1: 0).Hit is { } hit)
                     {
-                        position[0] = hit.X;
-                        position[1] = hit.Y;
-                        position[2] = hit.Z;
+                        if (!lobShot)
+                        {
+                            position[0] = hit.X;
+                            position[1] = hit.Y;
+                            position[2] = hit.Z;
+                        }
+                        else
+                        {
+                            // gStepBurstProjectileMotion.c:144-149: on a hit the position word is
+                            // never written, so the lob shot keeps its pre-step position.
+                            position[0] = beforeStep.X;
+                            position[1] = beforeStep.Y;
+                            position[2] = beforeStep.Z;
+                        }
+                        motion.Stop = true;
                     }
-                    else
-                    {
-                        // gStepBurstProjectileMotion.c:144-149: on a hit the position word is
-                        // never written, so the lob shot keeps its pre-step position.
-                        position[0] = beforeStep.X;
-                        position[1] = beforeStep.Y;
-                        position[2] = beforeStep.Z;
-                    }
-                    motion.Stop = true;
+                    velocity.CopyTo(shot.Direction, 0);
+                    MechMath.Normalize(shot.Direction);
                 }
-                velocity.CopyTo(shot.Direction, 0);
-                MechMath.Normalize(shot.Direction);
             }
             // gHandleProjectileMsg.c:158-160: retire the kind-7 shot once it is more than 0x58000
             // (planar, func_8001A750) from the firer's position at spawn.
@@ -791,6 +829,68 @@ public sealed class LevelWeapons
                     shot.Definition.DamageWord << 4, BeamSourceWord, BeamAttacker);
             Shots.Remove(shot);
             _kind15.Remove(shot);
+        }
+    }
+
+    /// <summary>
+    /// gStepProjectileMotion.c:168-207, the proximity blast of a projectile that carries a radius
+    /// word. The entity list D_800A8F90 is walked in order and a candidate is skipped when its id
+    /// +0x08 is not positive (:180), when its kind byte +0x16 is 0x0B (:181), when its team byte
+    /// +0x18 equals the cached owner's (:182, 0xFF when there is no owner, :170-176) or when bit 0
+    /// of its flag word +0x24 is set (:183). A delta axis above 0xFFFF rejects the candidate
+    /// (:187-189), and the octagonal sum of the squared deltas - each shifted right by four,
+    /// squared and shifted back by twelve - is compared with <c>(h * h) &gt;&gt; 12</c> plus
+    /// <c>((r + 2h) * r) &gt;&gt; 12</c> for the candidate radius r = +0x6E (:190-195), i.e. the
+    /// two radii combined.
+    /// </summary>
+    /// <remarks>
+    /// The hit transition (:196-204) is kept whole: lifetime 0x12C, velocity (0, -0x8000, 0), the
+    /// radius word cleared, gravity 0x8000, the spin angle cleared, control bit 0 set and bit 1
+    /// with it, then <c>gSpawnEntityPrimaryType(self)</c>. Retail keeps sweeping after a hit, but
+    /// the cleared radius cannot match again on that entity. The port stops at the first hit
+    /// because the only thing the C then does is that call, and <c>func_8003BC0C</c> (the map
+    /// occupancy spawn of the entity's own column, gSpawnEntityPrimaryType.c:50-59) is not ported -
+    /// the projectile keeps its contact position as a stationary node and retires through the
+    /// message-4 blast, which is the port's stand-in for the unported impact path.
+    /// </remarks>
+    private void DetonateOnProximity(Shot shot, Kind15Motion motion)
+    {
+        if (BeamHitWorld is not { } world) return;
+        int h = motion.Radius;
+        int twice = h * 2;
+        int scale = (h * h) >> 12;                                  // :173 s5
+        int ownTeam = OwnerTeam;                                    // :170-176 s1
+        var candidates = new List<LiveEntity>(world.Active.Count + ExtraHitTargets.Count);
+        candidates.AddRange(world.Active);
+        candidates.AddRange(ExtraHitTargets);
+        foreach (var candidate in candidates)
+        {
+            if (candidate.RuntimeId <= 0 && !ExtraHitTargets.Contains(candidate)) continue;   // :180
+            if (candidate.DispatchType == 0x0B) continue;                                     // :181
+            if (EntityCommandDispatch.TeamOf(candidate) == ownTeam) continue;                 // :182
+            if ((candidate.Flags & 1) != 0) continue;                                         // :183
+            if (candidate.PairCoord is not { } c) continue;
+            int dx = unchecked(c.X - shot.X), dy = unchecked(c.Y - shot.Y), dz = unchecked(c.Z - shot.Z);
+            if (Math.Abs(dx) > 0xFFFF || Math.Abs(dy) > 0xFFFF || Math.Abs(dz) > 0xFFFF) continue;
+            int sx = dx >> 4, sy = dy >> 4, sz = dz >> 4;
+            int r = c.Radius;                                                                 // :193 +0x6E
+            int dist = (sx * sx >> 12) + (sy * sy >> 12) + (sz * sz >> 12);                    // :190-194
+            if (dist >= scale + ((r + twice) * r >> 12)) continue;                             // :195
+            // :196-203: the whole contact record, not just the radius.
+            motion.Remaining = 0x12C;
+            motion.Velocity[0] = 0;
+            motion.Velocity[1] = -0x8000;
+            motion.Velocity[2] = 0;
+            motion.Radius = 0;
+            motion.Gravity = 0x8000;
+            motion.Spin = 0;
+            motion.MotionDisabled = true;   // (unkD0 & 0xFE) | 2: motion off, spin on
+            // The C leaves the converted entity alive for the 0x12C lifetime above and calls
+            // gSpawnEntityPrimaryType(self), whose map-occupancy spawn func_8003BC0C is not ported.
+            // The port therefore ends the shot at the contact point: the single message-4 blast of
+            // gHandleProjectileMessage.c:89-90 is its stand-in for that impact node.
+            motion.Stop = true;
+            return;
         }
     }
 
