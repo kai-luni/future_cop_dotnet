@@ -94,14 +94,81 @@ RED proofs (each mutation applied, run, reverted byte-identically):
 - deleting the `0x7A` arm of `PurchasePadSystem.OnCommandByTag` → both tests fail
   ("Cfun T30 did not open pad 47 through the tag dispatch" and the enable assertion).
 
+### Second attempt: independent verification of the gate, then the visible side
+
+The first attempt could only show RED by mutation because it found nothing to fix. This attempt
+re-derived the load-bearing parts from the shipped data and then answered the question it left open -
+*what does the original show at those pads* - on its own:
+
+- **The bytecode, decoded by hand.** The `Cfun` `tEXT` payload of the live mission (`_timerBytecode`,
+  `PurchasePadSystem.cs:321`) is `0x7B0` bytes. `T30`'s trigger at `0x33D` is
+  `99 10 B1 23 00` = push `25`, op 16 load, push `49`, op 35 (`a < b`, i.e. `49 < gGameSession[25]`),
+  end. Its action at `0x342` is `AF FA 81 38` / `B3 FA 81 38` = tag `47` / tag `51`, cmd `0x7A`,
+  arg `1` through op 56, then `B2 C7 80 3C` / `B4 C7 80 3C` = spawner `50` / `52`, cmd `0x47`,
+  arg `0` through op 60. That is the *whole* action: the pads open and two props spawn, nothing else.
+- **The frame loops match their C line for line.** `PurchasePadSystem.TickTimers`
+  (`:1460-1482`) against `gTickScriptTimers.c:51-66` (skip `count == 0`, fire only on
+  `remaining < 0`, re-add the period, run the action only for a non-zero trigger, decrement `count`
+  when it is positive) and `ApplyPadCommand7A` (`:835-852`) against
+  `gProcessTriggerEntityCommands.c:65-79` (clear `unkA0` bit `0x10`, run `unk9C` when bit `0x20`
+  was set, else set bit `0x10`).
+- **The pads exist in the running viewer.** `MenuFlow.StartScene` builds the level with
+  `EnableCsacSpawner` and calls `EnableFiring` (`tools/FcMainMenu/MenuFlow.cs:308-310`), which runs
+  `EnableObjectives` (`src/FutureCop.View/LevelScene.cs:384`); that is where `_purchasePads` and the
+  spawner are created (`:664-671`). No viewer path skips them.
+- **The buy works off the pad's own ground, not a test-forced Y.** `IsInsidePad` compares Y as well
+  (`PurchasePadSystem.cs:1285-1294`), and `LevelGround.Height` at the heavy pads is `0`, exactly the
+  `WorldY` the loader stores (`groundHeight` at `:708`), so the existing tests' `walker.Y = pad.WorldY`
+  is the production height rather than a convenience. A probe standing only on the pad's XZ in
+  `AdvanceSoloFrame` opened pad `47` at `50` credits, fired it with one L1 edge
+  (`Triggered`, `Accepted`, sfx 63, `50 -> 0`) and launched `Csac 7` (type `0x1C`, model 37) plus the
+  `Csac 50` generator. No production deviation.
+
+### The visible side (what Kai actually reported)
+
+Retail shows **no prompt, no icon and no highlight** for these pads:
+
+- No 2D or renderer file reaches the pad classes. Grepping the whole PS1 source for the four handler
+  symbols (`8003151C` type-14 dispatch, `80031C74` map-zone node, `80031004` pad commands,
+  `80030DE0` pad init) leaves only `gameplay-ai/*` consumers plus the two boot-frontend tables
+  `gGetEntityHandlerForType.c:19` and `gRetireEntity.c`; nothing under `gpu-2d-hud` or
+  `renderer-scene`. The pad's message handler draws nothing either
+  (`gDispatchTriggerAttachmentEntity.c:104-120`).
+- The in-game HUD is fully enumerated at `gDrawInGameHud.c:176-313`: health bars, score block,
+  four counters, objective label, stage line, markers. There is no purchase text and no pad icon to
+  port, which is the same `no original draw path` the todo-111 prompt acceptance is stuck on.
+- The cues the original does give, and which the port reproduces:
+  the base's model-62 pad plates (drawn as `SceneProps`, `LevelScene.cs:3078-3106`; their facing is
+  todo 184's open defect, not a missing control) and the two type-`0x0B` generator props that the
+  enable action spawns at the pads - `Csac 50` (model 35) at pad `47`, `Csac 52` (model 36) at pad
+  `51`, resolved through `gGetEntityHandlerForType.c:72-73` -> `gType11EntityHandler` and drawn from
+  the live entity list (`LevelScene.cs:3259-3285`). Both models ship (`10` vertices,
+  `x=[-154,153] y=[-1,451] z=[-156,188]`), so the prop is small: about `40%` of a pad plate's
+  `x` span (`Cobj` 62 is `x=[-381,380] z=[-50,1300]`).
+- Render evidence (the scene's own 320x240 frame, walker on pad `47`, camera
+  `LevelCamera(30, 35, 0x1C00)`): at `49` credits the frame holds the plate and the mech and no prop;
+  at `50` the same camera adds exactly the two generator primitives (45 -> 47 queued) and 66 changed
+  pixels in a 17x20 box at the pad. The player sees an unlabelled plate until the gate opens and a
+  small prop afterwards - in the port and, as far as the shipped data goes, in the original too.
+
+`ConftHeavyPadsSpawnTheirGeneratorPropsOnlyWhenTheScoreGateOpens` pins that cue: both `Csac 50`/`52`
+records resolve to a shipped model, none exists at `49` credits, both appear at `50` with type `0x0B`
+and models 35/36 inside their own pad's trigger box. RED arm: deleting the `op 60` arm of
+`RpnsScriptVm` (`:402`) reds it (and, because the buys also queue through op 60, the launch test).
+
 ### Open
 
-- **Kai's playtest still has to settle the visible side.** Nothing here proves the pads are
-  *discoverable* in the window: retail draws no pad geometry, the only cue is the `Csac 50`/`52`
-  generator props spawned by the same timer action plus the HUD score, and the todo-111 prompt
-  question is still open (`no original draw path found`). Whether `50` credits and the L1 press are
-  reachable "in the state the original offers them" at the CONFT P1 base is a playtest call, not a
-  test-suite call.
+- **Both attempts land on the same verdict, so what is left is one playtest question: at which bank
+  did the failed purchase happen?** Neither retail nor the port tells a player that a pad needs
+  `> 49` credits: there is no prompt, no icon and no highlight in the original. Todo 111 owns the
+  press-vs-standing prompt (`docs/todo/111-purchase-needs-a-button.md`, acceptance still open: `no
+  original draw path found`); a heavy-pad hint invented here would not be original behaviour and must
+  not be added. Below `50` the pad staying dark is the correct routing - above `50` the only cue is
+  the small generator prop, which may not read as a control. The replay has to record the mission,
+  the bank value at the refused purchase and whether the two type-`0x0B` props were on the pads.
+- Unverified in this attempt: no retail binary or capture was available, so "what the original
+  draws" rests on the code census above plus the shipped models, not on a captured retail frame.
+  The model-35/36 footprint is a weak cue in either rendering; nothing in the data makes it bigger.
 - Known, non-visible parity shortcut kept as is: the port applies the `0x7A` pair inline in the
   issuing script, while retail queues it in the pad's `+0x0C` slots and runs it from the pad's
   message 6 (`gDispatchTriggerAttachmentEntity.c:124-125`). End state is identical, one frame

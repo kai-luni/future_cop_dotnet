@@ -212,4 +212,58 @@ public sealed class HeavyUnitPurchaseEnableTests
         Assert.Single(scene.CsacSpawner.SpawnedUnits, u => u.SourceSlot.Record.Id == 8);
         Assert.Single(scene.CsacSpawner.SpawnedUnits, u => u.SourceSlot.Record.Id == 7);
     }
+
+    /// <summary>
+    /// Pins the only visible cue the original gives at a heavy pad. Neither the type-14 handler
+    /// (<c>gDispatchTriggerAttachmentEntity.c</c>, invisible volume) nor any 2D file reaches the pad
+    /// records - <c>gDrawInGameHud.c:176-313</c> draws health bars, score, the four counters, the
+    /// objective label, the stage line and the markers, and no pad prompt exists. What a player
+    /// sees instead is the pad it stands on plus the two type-0x0B props the enable action itself
+    /// spawns at the pads: the same T30 action that sends <c>cmd 0x7A</c> to tags 47 and 51 also
+    /// runs <c>op 60</c> (<c>gInterpretEntityScript.c:395-397</c> -> <c>gApplySpawnerCommandById</c>
+    /// <c>func_8006158C</c> -> <c>gApplyRegisteredSpawnerCommand</c> <c>func_800614BC</c>) for spawners
+    /// 50 and 52 (<c>tEXT 0x342</c>:
+    /// <c>B2 C7 80 3C</c> / <c>B4 C7 80 3C</c>). Those are Csac 50 (model 35) and Csac 52 (model 36),
+    /// type 11 (<c>gGetEntityHandlerForType.c:72-73</c> -> <c>gType11EntityHandler</c>), so they are
+    /// ordinary drawn props, and the port queues them through the live entity list
+    /// (<c>LevelScene.cs:3259-3285</c>).
+    /// <para>
+    /// RED arm: dropping the <c>op 60</c> arm of <see cref="RpnsScriptVm"/> leaves both pads
+    /// enabled but unmarked, which turns the post-gate assertions red.
+    /// </para>
+    /// </summary>
+    [RetailFact]
+    public void ConftHeavyPadsSpawnTheirGeneratorPropsOnlyWhenTheScoreGateOpens()
+    {
+        var scene = StartScene(out var pads);
+        var heavyTank = pads.FindPad(47)!;
+        var aircraft = pads.FindPad(51)!;
+        scene.AttachWalker(new MechBody { X = 0, Y = 0, Z = 0, Form = 0 });
+
+        // Both cue props resolve to a real model, so the cue is renderable at all.
+        Assert.NotNull(scene.ModelById(35));
+        Assert.NotNull(scene.ModelById(36));
+
+        // Arm 1: below the gate neither generator exists; the pads are just the base floor.
+        AdvancePinned(scene, 49, FramesToEvaluateOnce);
+        Assert.DoesNotContain(scene.CsacSpawner!.SpawnedUnits, u => u.SourceSlot.Record.Id is 50 or 52);
+
+        // Arm 2: crossing the gate spawns both generators at the pads they belong to, in the same
+        // frame the pads open.
+        AdvancePinned(scene, 50, FramesToEvaluateOnce);
+        Assert.True(heavyTank.IsEnabled);
+        Assert.True(aircraft.IsEnabled);
+        var tankCue = Assert.Single(scene.CsacSpawner.SpawnedUnits, u => u.SourceSlot.Record.Id == 50);
+        Assert.Equal(0x0B, tankCue.EntityType);
+        Assert.Equal(35, tankCue.ModelId);
+        // Inside pad 47's own trigger box: the player standing on the pad sees it at their feet.
+        Assert.InRange(Math.Abs(heavyTank.WorldX - tankCue.X), 0, heavyTank.ExtentX);
+        Assert.InRange(Math.Abs(heavyTank.WorldZ - tankCue.Z), 0, heavyTank.ExtentZ);
+
+        var aircraftCue = Assert.Single(scene.CsacSpawner.SpawnedUnits, u => u.SourceSlot.Record.Id == 52);
+        Assert.Equal(0x0B, aircraftCue.EntityType);
+        Assert.Equal(36, aircraftCue.ModelId);
+        Assert.InRange(Math.Abs(aircraft.WorldX - aircraftCue.X), 0, aircraft.ExtentX);
+        Assert.InRange(Math.Abs(aircraft.WorldZ - aircraftCue.Z), 0, aircraft.ExtentZ);
+    }
 }
