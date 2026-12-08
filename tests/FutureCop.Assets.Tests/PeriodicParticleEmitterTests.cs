@@ -1,9 +1,6 @@
-using System;
-using System.IO;
-using System.Linq;
+using System.Buffers.Binary;
 using System.Security.Cryptography;
 using FcMainMenu;
-using FutureCop.Assets;
 using FutureCop.Game;
 using FutureCop.Game.Mech;
 using FutureCop.View;
@@ -12,26 +9,524 @@ using Xunit.Abstractions;
 
 namespace FutureCop.Assets.Tests;
 
-public class PeriodicParticleEmitterTests
+/// <summary>
+/// Todo 180: the kind-<c>0x5E</c> periodic particle emitter. Three layers:
+/// <list type="number">
+/// <item>The C leaf cases of <c>func_800447F0</c> (<c>tests/host/leaf_hud_r3_harness.c:219</c>) and
+/// <c>func_80043430</c> (<c>tests/host/leaf_runtime_harness.c:1753</c>) of the PS1 repo, run through
+/// the ported <see cref="PeriodicParticleEmitter.Allocate"/> / <see cref="PeriodicParticleEmitter.Setup"/>
+/// with a recording allocator in place of the heap (<c>func_80017EBC</c>/<c>func_800181D4</c>).</item>
+/// <item>An authored kind-<c>0x5E</c> record through the production spawn
+/// (<see cref="SpawnTableFactory.SpawnTypeAtOwner"/>) and the per-frame step the scene drives
+/// (<see cref="PeriodicParticleEmitter.AdvanceFrame"/> with <see cref="RetailClock.TicksPerFrame"/>).</item>
+/// <item>The shipped CONFT/OVMP emitters through the real replay. The whole-feature-disable control
+/// (<c>LevelScene.PeriodicParticlesDisabled</c>, port-only) must reproduce the pre-todo-180 raster
+/// digests, so any pixel difference is the point-tile pass and nothing else.</item>
+/// </list>
+/// </summary>
+public sealed class PeriodicParticleEmitterTests
 {
     private readonly ITestOutputHelper _output;
-    private const uint KeyEnter = 36, KeyDown = 116;
 
     public PeriodicParticleEmitterTests(ITestOutputHelper output) => _output = output;
 
-    [ConftFact]
-    public void DiagnoseConftFrame120()
+    /// <summary>
+    /// Stands in for <c>func_80017EBC</c>/<c>func_800181D4</c>/<c>func_80017B88</c>: records every
+    /// allocation request and free, hands back prepared blocks, and answers the detail gate.
+    /// </summary>
+    private sealed class RecordingMemory : IPeriodicEmitterMemory
     {
-        string disc = LevelTerrainTests.FindDisc()!;
-        var flow = new MenuFlow(Path.Combine(disc, "CW", "FE.MIS"), SceneKind.Level, TextWriter.Null, TextWriter.Null, enableLevelMovement: true);
+        public List<(int Size, int Tag)> Allocs { get; } = new();
+        public List<object> Frees { get; } = new();
+        public Queue<object?> Results { get; } = new();
+        public int LowDetail { get; set; }
+
+        public object? Alloc(int size, int tag)
+        {
+            Allocs.Add((size, tag));
+            if (Results.Count > 0) return Results.Dequeue();
+            if (size == PeriodicParticleEmitter.ObjectByteSize) return new PeriodicParticleEmitter();
+            var nodes = new PeriodicParticleNode[size / PeriodicParticleEmitter.NodeByteSize];
+            for (int i = 0; i < nodes.Length; i++) nodes[i] = new PeriodicParticleNode();
+            return nodes;
+        }
+
+        public void Free(object block) => Frees.Add(block);
+        public int IsLowDetail() => LowDetail;
+    }
+
+    private const byte Column = 0x15;
+    private const byte Sound = 0x2A;
+
+    /// <summary>
+    /// An authored <c>0x60</c>-byte kind-<c>0x5E</c> definition: kind at +0x04, column +0x14, child
+    /// +0x15, sound +0x16 (gInitSpawnMotionState.c:91-94), burst interval +0x28/+0x2A, burst count
+    /// +0x34, pool capacity +0x36, flags +0x5A/+0x5B.
+    /// </summary>
+    private static byte[] EmitterPayload(short unk28 = 3, ushort unk2A = 0x100, int unk20 = 0x8000,
+        short unk34 = 5, short unk36 = 40, ushort flags32 = 0, byte flags8D = 0)
+    {
+        var payload = new byte[PeriodicEmitterDefinition.RequiredByteSize];
+        payload[0x04] = PeriodicParticleEmitter.KindByte;
+        payload[0x14] = Column;
+        payload[0x15] = 0;
+        payload[0x16] = Sound;
+        BinaryPrimitives.WriteInt32LittleEndian(payload.AsSpan(0x20), unk20);
+        BinaryPrimitives.WriteInt16LittleEndian(payload.AsSpan(0x28), unk28);
+        BinaryPrimitives.WriteUInt16LittleEndian(payload.AsSpan(0x2A), unk2A);
+        BinaryPrimitives.WriteInt16LittleEndian(payload.AsSpan(0x34), unk34);
+        BinaryPrimitives.WriteInt16LittleEndian(payload.AsSpan(0x36), unk36);
+        BinaryPrimitives.WriteUInt16LittleEndian(payload.AsSpan(0x32), flags32);
+        payload[0x5B] = flags8D;
+        return payload;
+    }
+
+    private static PeriodicEmitterDefinition Definition(byte[] payload) =>
+        PeriodicEmitterDefinition.FromPayload(payload)!;
+
+    // ---------------------------------------------------------------------------------------------
+    // @leaf 800447F0 (leaf_hud_r3_harness.c:219-339): gAllocPeriodicParticleEmitter
+    // ---------------------------------------------------------------------------------------------
+
+    [Fact]
+    public void AllocFailureMakesOneAcTag1RequestAndNeitherSetsUpNorFrees()
+    {
+        var memory = new RecordingMemory();
+        memory.Results.Enqueue(null);
+        int setups = 0;
+
+        var emitter = PeriodicParticleEmitter.Allocate(Definition(EmitterPayload()), memory,
+            setupOverride: (_, _) => { setups++; return true; });
+
+        Assert.Null(emitter);
+        Assert.Equal(new[] { (PeriodicParticleEmitter.ObjectByteSize, 1) }, memory.Allocs);
+        Assert.Equal(0, setups);
+        Assert.Empty(memory.Frees);
+    }
+
+    [Fact]
+    public void SetupFailureFreesTheAllocatedBlockOnceAndSkipsThePeriodPhaseUpdateInit()
+    {
+        // A zero pool capacity fails func_80043430 after the motion init; the block handed back by
+        // the allocator carries stale period/phase/update words that the failure must not touch.
+        var memory = new RecordingMemory();
+        var block = new PeriodicParticleEmitter { BasePeriod = 0x1111, Period = 0x1111, Phase = 0x7777, Flags8D = 0x30 };
+        memory.Results.Enqueue(block);
+
+        var emitter = PeriodicParticleEmitter.Allocate(Definition(EmitterPayload(unk36: 0)), memory);
+
+        Assert.Null(emitter);
+        Assert.Same(block, Assert.Single(memory.Frees));
+        Assert.Equal(new[] { (PeriodicParticleEmitter.ObjectByteSize, 1) }, memory.Allocs);
+        Assert.Equal((ushort)0x1111, block.Period);
+        Assert.Equal((short)0x7777, block.Phase);
+        Assert.Null(block.UpdateHandler);
+    }
+
+    [Fact]
+    public void SuccessInstallsTheUpdateHandlerForwardsTheDefinitionAndClearsThePhase()
+    {
+        var memory = new RecordingMemory();
+        var block = new PeriodicParticleEmitter { Phase = 0x7777 };
+        memory.Results.Enqueue(block);
+        var definition = Definition(EmitterPayload(unk36: 0x100));
+
+        var emitter = PeriodicParticleEmitter.Allocate(definition, memory);
+
+        Assert.Same(block, emitter);
+        Assert.Same(definition, emitter!.Definition);
+        Assert.Equal(PeriodicParticleEmitter.UpdateHandlerName, emitter.UpdateHandler);
+        Assert.Equal(0, emitter.Phase);
+        Assert.Equal((ushort)0x100, emitter.BasePeriod);
+        Assert.Equal(emitter.BasePeriod, emitter.Period);
+        Assert.Empty(memory.Frees);
+        Assert.Equal(new[]
+        {
+            (PeriodicParticleEmitter.ObjectByteSize, 1),
+            (0x100 * PeriodicParticleEmitter.NodeByteSize, 1),
+            (5 * PeriodicParticleEmitter.NodeByteSize, 1), // secondary pool: burst 5 < capacity 0x100
+        }, memory.Allocs);
+    }
+
+    /// <summary>period = basePeriod, doubled only while flags8D &amp; 0x30 (leaf :279-326).</summary>
+    [Theory]
+    [InlineData(0x00, 7, 7)]
+    [InlineData(0x30, 0x100, 0x200)]
+    [InlineData(0x10, 3, 6)]
+    [InlineData(0x20, 3, 6)]
+    [InlineData(0x08, 6, 6)]
+    [InlineData(0x40, 5, 5)]
+    public void PeriodIsBasePeriodDoubledOnlyForFlags8DMask0x30(byte flags8D, int basePeriod, int expectedPeriod)
+    {
+        var emitter = PeriodicParticleEmitter.Allocate(Definition(EmitterPayload(unk36: (short)basePeriod,
+            unk34: (short)basePeriod, flags8D: flags8D)), new RecordingMemory());
+
+        Assert.NotNull(emitter);
+        Assert.Equal((ushort)basePeriod, emitter!.BasePeriod);
+        Assert.Equal((ushort)expectedPeriod, emitter.Period);
+    }
+
+    /// <summary>
+    /// The doubled value is stored as u16 (leaf :328-338). func_80043430 clamps the capacity to
+    /// 0x2BC, so 0x8001 can only reach the period through the setup stub, as in the leaf.
+    /// </summary>
+    [Fact]
+    public void DoubledPeriodIsStoredAsU16()
+    {
+        var emitter = PeriodicParticleEmitter.Allocate(Definition(EmitterPayload(flags8D: 0x20)),
+            new RecordingMemory(), setupOverride: (p, _) => { p.BasePeriod = 0x8001; p.Flags8D = 0x20; return true; });
+
+        Assert.NotNull(emitter);
+        Assert.Equal((ushort)0x0002, emitter!.Period);
+    }
+
+    // ---------------------------------------------------------------------------------------------
+    // @leaf 80043430 (leaf_runtime_harness.c:1753-1882): gSetupParticleEmitter
+    // ---------------------------------------------------------------------------------------------
+
+    /// <summary>The leaf's emitter_reset definition (leaf_runtime_harness.c:1717-1741).</summary>
+    private static PeriodicEmitterDefinition LeafDefinition(short unk34 = 20, short unk36 = 10) => new()
+    {
+        Unk34 = unk34,
+        Unk36 = unk36,
+        Unk38 = 0x1111,
+        Unk3A = 0x2222,
+        Unk3C = 50,
+        Unk3E = 0x40,
+        Unk40 = 0x10,
+        Unk42 = 0x100,
+        Unk44 = 0x3333,
+        Unk46 = 0x4444,
+        Unk48 = 0x5555,
+        Unk4A = 0x6666,
+        Unk4C = 0x7777,
+        Unk4E = 0x8888,
+        Unk50 = 0x08,
+        Unk51 = 0xA1,
+        Unk52 = 0xA2,
+        Unk53 = 0xA3,
+        Unk54 = 0xA4,
+        Unk55 = 0xA5,
+        Unk56 = 0xA6,
+        Unk58 = -10,
+        Unk5A = 5,
+        Unk5B = 6,
+        Unk5C = unchecked((short)0x9999),
+        Unk5E = 0x3F,
+        Unk5F = 0x2C,
+    };
+
+    [Fact]
+    public void SetupPullsTheBurstCountToTheCapacityAndPopulatesTheEmitterFields()
+    {
+        var memory = new RecordingMemory();
+        var p = new PeriodicParticleEmitter();
+        var src = LeafDefinition();
+
+        Assert.True(PeriodicParticleEmitter.Setup(p, src, memory));
+
+        Assert.Equal((short)10, src.Unk34);
+        Assert.Equal((ushort)10, p.BasePeriod);
+        Assert.Equal((short)10, p.BurstCount);
+        Assert.Equal((ushort)0x3333, p.Unk7C);
+        Assert.Equal((ushort)0x1111, p.Unk80);
+        Assert.Equal((ushort)0x2222, p.Unk82);
+        Assert.Equal((ushort)0x4444, p.Unk7E);
+        Assert.Equal((ushort)0x5555, p.Unk9C);
+        Assert.Equal((ushort)0x6666, p.Unk9E);
+        Assert.Equal(unchecked((short)0x7777), p.Unk84);
+        Assert.Equal(unchecked((short)0x8888), p.Unk86);
+        Assert.Equal((byte)5, p.Flags8C);
+        Assert.Equal((byte)6, p.Flags8D);
+        Assert.Equal((byte)0xA1, p.Rgb0R);
+        Assert.Equal((byte)0xA5, p.Rgb1G);
+        Assert.Equal(unchecked((short)0x9999), p.UnkA0); // s16 for the consumer (gSpawnEmitterParticles.c:64,174)
+        Assert.Equal((byte)0x0F, p.UnkA2);
+        Assert.Equal((byte)0x0C, p.UnkA3);
+        Assert.Equal((short)10, p.UnkA6);
+        Assert.Equal((sbyte)4, p.Unk8E);
+        Assert.Equal((short)-2048, p.Unk72); // (-50 << 12) / 100
+        Assert.Null(p.SecondaryBuffer);
+
+        // +0x76..+0x7A = ((matrix[6..8] >> 4) * unk42) >> 12 for gBuildRotationMatrix(unk3E, -unk40, 0)
+        // (gSetupParticleEmitter.c:185-188). The leaf stubs the matrix; the port calls the real
+        // rotation, so the formula is pinned against its output.
+        int[] rot = new int[9];
+        MechWalker.RotationMatrix(0x40, -0x10, 0, rot);
+        Assert.Equal(unchecked((short)(((rot[6] >> 4) * 0x100) >> 12)), p.Unk76);
+        Assert.Equal(unchecked((short)(((rot[7] >> 4) * 0x100) >> 12)), p.Unk78);
+        Assert.Equal(unchecked((short)(((rot[8] >> 4) * 0x100) >> 12)), p.Unk7A);
+
+        Assert.Equal(new[] { (10 * PeriodicParticleEmitter.NodeByteSize, 1) }, memory.Allocs);
+        var pool = Assert.IsType<PeriodicParticleNode[]>(p.PrimaryPool);
+        Assert.Equal(10, pool.Length);
+        Assert.Same(pool[0], p.FreeHead);
+        for (int i = 0; i < 9; i++) Assert.Same(pool[i + 1], pool[i].Next);
+        Assert.Null(pool[9].Next);
+        Assert.Null(p.ActiveHead);
+        Assert.Equal(0, p.ActiveCount);
+        Assert.Equal((short)0, p.Unk74);
+        Assert.Equal((short)0, p.Unk70);
+    }
+
+    [Fact]
+    public void SetupMapsACapacityOfMinusOneToTheBurstCount()
+    {
+        var p = new PeriodicParticleEmitter();
+        var src = LeafDefinition(unk34: 33, unk36: -1);
+
+        Assert.True(PeriodicParticleEmitter.Setup(p, src, new RecordingMemory()));
+
+        Assert.Equal((short)33, src.Unk36);
+        Assert.Equal((ushort)33, p.BasePeriod);
+        Assert.Equal((short)33, p.BurstCount);
+        Assert.Equal(33, p.PrimaryPool!.Length);
+        Assert.Null(p.SecondaryBuffer);
+    }
+
+    [Fact]
+    public void SetupCapsBothCountsAt0x2BC()
+    {
+        var p = new PeriodicParticleEmitter();
+        var src = LeafDefinition(unk34: 800, unk36: 0x1000);
+
+        Assert.True(PeriodicParticleEmitter.Setup(p, src, new RecordingMemory()));
+
+        Assert.Equal((short)0x2BC, src.Unk36);
+        Assert.Equal((short)0x2BC, src.Unk34);
+        Assert.Equal((ushort)0x2BC, p.BasePeriod);
+        Assert.Equal(0x2BC, p.PrimaryPool!.Length);
+        Assert.Null(p.PrimaryPool[0x2BC - 1].Next);
+        Assert.Null(p.SecondaryBuffer);
+    }
+
+    [Theory]
+    [InlineData(0)]
+    [InlineData(-2)]
+    public void SetupFailsANonPositiveCapacityAfterTheMotionInitOnly(short unk36)
+    {
+        var memory = new RecordingMemory();
+        var p = new PeriodicParticleEmitter();
+        var src = LeafDefinition(unk36: unk36);
+
+        Assert.False(PeriodicParticleEmitter.Setup(p, src, memory));
+
+        Assert.Empty(memory.Allocs);
+        Assert.Null(p.PrimaryPool);
+        Assert.Equal((byte)0, p.Unk06); // func_8003C14C ran before the clamp
+    }
+
+    [Fact]
+    public void SetupHalvesBothCountsInLowDetailModeFromElevenUp()
+    {
+        var memory = new RecordingMemory { LowDetail = 1 };
+        var p = new PeriodicParticleEmitter();
+        var src = LeafDefinition(unk34: 20, unk36: 20);
+
+        Assert.True(PeriodicParticleEmitter.Setup(p, src, memory));
+
+        Assert.Equal((short)10, src.Unk34);
+        Assert.Equal((short)10, src.Unk36);
+        Assert.Equal(10, p.PrimaryPool!.Length);
+
+        memory = new RecordingMemory { LowDetail = 1 };
+        p = new PeriodicParticleEmitter();
+        src = LeafDefinition(unk34: 10, unk36: 10);
+        Assert.True(PeriodicParticleEmitter.Setup(p, src, memory));
+        Assert.Equal((short)10, src.Unk34);
+        Assert.Equal(10, p.PrimaryPool!.Length);
+    }
+
+    [Fact]
+    public void SetupAFailedPoolAllocationStopsBeforeTheColourRates()
+    {
+        var memory = new RecordingMemory();
+        memory.Results.Enqueue(null);
+        var p = new PeriodicParticleEmitter();
+        var src = LeafDefinition();
+        src.Unk51 = 0; src.Unk54 = 100; src.Unk58 = 0x20; // would give unk96 = (100 << 12) / 0x20
+
+        Assert.False(PeriodicParticleEmitter.Setup(p, src, memory));
+
+        Assert.Null(p.PrimaryPool);
+        Assert.Equal(new[] { (10 * PeriodicParticleEmitter.NodeByteSize, 1) }, memory.Allocs);
+        Assert.Equal((short)0, p.Unk96);
+    }
+
+    [Fact]
+    public void SetupAllocatesTheSecondaryPoolWhenTheBurstCountIsBelowTheCapacity()
+    {
+        var memory = new RecordingMemory();
+        var p = new PeriodicParticleEmitter();
+        var src = LeafDefinition(unk34: 5, unk36: 10);
+
+        Assert.True(PeriodicParticleEmitter.Setup(p, src, memory));
+
+        Assert.Equal(5, Assert.IsType<PeriodicParticleNode[]>(p.SecondaryBuffer).Length);
+        Assert.Equal(new[] { (10 * PeriodicParticleEmitter.NodeByteSize, 1), (5 * PeriodicParticleEmitter.NodeByteSize, 1) },
+            memory.Allocs);
+    }
+
+    // ---------------------------------------------------------------------------------------------
+    // Production spawn and frame step with an authored kind 0x5E record
+    // ---------------------------------------------------------------------------------------------
+
+    private static (SpawnTableFactory Factory, List<SpawnedTableObject> Created) Spawn(byte[] payload,
+        bool withOwner, out PeriodicParticleEmitter emitter)
+    {
+        var factory = new SpawnTableFactory(new[]
+        {
+            new SpawnTableRecord(PeriodicParticleEmitter.KindByte, Column, 0, 1, payload),
+        });
+        factory.Random = () => 0x12345678u;
+        var created = new List<SpawnedTableObject>();
+        var outcome = factory.SpawnTypeAtOwner(Column, 1, (0x1000, 0x2000, 0x3000), new[] { (0, 0) }, created,
+            owner: withOwner ? (0x1000, 0x2000, 0x3000) : null);
+        Assert.Equal(SpawnAtOwnerOutcome.Created, outcome);
+        emitter = Assert.Single(created).PeriodicEmitter!;
+        return (factory, created);
+    }
+
+    /// <summary>
+    /// gSpawnObjectFromTable:325-326 allocates one emitter per created 0x5E object; the creation
+    /// sound stays the single per-object report of :424-478.
+    /// </summary>
+    [Theory]
+    [InlineData(0x00, false, 40)]
+    [InlineData(0x30, true, 80)]
+    public void AuthoredKind5ESpawnsOneEmitterWithTheOriginalPeriodAndOneCreationSound(byte flags8D, bool withOwner, int expectedPeriod)
+    {
+        var (factory, created) = Spawn(EmitterPayload(flags8D: flags8D), withOwner, out var emitter);
+
+        var spawned = Assert.Single(created);
+        Assert.Equal(Sound, spawned.SoundId);
+        Assert.Same(emitter, spawned.PeriodicEmitter);
+        Assert.Same(emitter, Assert.Single(factory.PendingPeriodicEmitters));
+        Assert.Equal(PeriodicParticleEmitter.UpdateHandlerName, emitter.UpdateHandler);
+        Assert.Equal((ushort)expectedPeriod, emitter.Period);
+        Assert.Equal((ushort)40, emitter.BasePeriod);
+        Assert.Equal(0, emitter.Phase);
+        Assert.Equal((1, Column), (emitter.Row, emitter.Column));
+        Assert.Equal((0x1000, 0x2000, 0x3000), emitter.WorldPosition);
+        Assert.Equal(withOwner, emitter.HasOwner);
+
+        // Message 0 ran the initial burst of unk34 particles from the free list.
+        Assert.Equal(1, emitter.BurstCountTriggered);
+        Assert.Equal(5, emitter.TotalParticlesSpawned);
+        Assert.Equal(5, emitter.ActiveCount);
+        Assert.Equal(5, factory.ParticlePoolState.RemainingCounter);
+    }
+
+    [Fact]
+    public void AuthoredKind5EBurstsOncePerIntervalAndRetiresWhenTheBurstsAndParticlesAreSpent()
+    {
+        // unk28 = 3 periodic bursts every (0x100 * 75) >> 10 = 18 ticks; unk20 = 0x8000 gives a
+        // (0x8000 * 300) >> 16 = 150-tick particle life. The scene steps TicksPerFrame per frame.
+        var (factory, _) = Spawn(EmitterPayload(), withOwner: false, out var emitter);
+        var pool = factory.ParticlePoolState;
+
+        int lastBurstFrame = -1, retiredAt = -1;
+        for (int frame = 1; frame <= 120 && retiredAt < 0; frame++)
+        {
+            bool alive = emitter.AdvanceFrame(RetailClock.TicksPerFrame, pool);
+            if (emitter.BurstCountTriggered == 3 && lastBurstFrame < 0) lastBurstFrame = frame;
+            if (!alive) retiredAt = frame;
+        }
+
+        // unk28 = 3: the counter reaches 0 on the third interval and is set to -1 before the
+        // "unk07 >= 0" test raises the burst flag (gStepSpawnNodeTimers.c:73-90), so two periodic
+        // bursts follow the initial one.
+        Assert.Equal(3, emitter.BurstCountTriggered);
+        Assert.Equal(-1, emitter.Unk07);
+        Assert.Equal(15, emitter.TotalParticlesSpawned);
+        Assert.InRange(lastBurstFrame, 8, 10); // two 18-tick intervals from the spawn
+        Assert.InRange(retiredAt, lastBurstFrame + 28, lastBurstFrame + 34); // after the 150-tick life drained
+        Assert.True(emitter.IsRetired);
+        Assert.True(emitter.IsFreed);
+        Assert.Equal(0, emitter.ActiveCount);
+        Assert.Equal(0, pool.RemainingCounter);
+        Assert.Null(emitter.PrimaryPool);
+        Assert.Null(emitter.SecondaryBuffer);
+    }
+
+    /// <summary>
+    /// The owner-retirement call the scene makes (LevelWeapons.SyncPeriodicEmitters): message 7,
+    /// no further periodic bursts, immediate retirement with flags +0x32 bit 0x1000
+    /// (gStepSpawnNodeTimers.c:131-141), otherwise the live particles drain first.
+    /// </summary>
+    [Theory]
+    [InlineData(0x0000, false)]
+    [InlineData(0x1000, true)]
+    public void OwnerRetirementStopsThePeriodicBurstsAndRetiresTheEmitter(ushort flags32, bool immediate)
+    {
+        var (factory, _) = Spawn(EmitterPayload(flags32: flags32), withOwner: true, out var emitter);
+        var pool = factory.ParticlePoolState;
+        factory.DrainPendingPeriodicEmitters();
+
+        emitter.RetireOwner(pool);
+
+        Assert.True(emitter.OwnerRetired);
+        Assert.Equal(-1, emitter.Unk07);
+        Assert.Equal((short)0, emitter.IntervalTicks);
+        Assert.Equal(immediate, emitter.IsRetired);
+        Assert.Equal(5, emitter.ActiveCount);
+
+        int retiredAt = -1;
+        for (int frame = 1; frame <= 120 && retiredAt < 0; frame++)
+            if (!emitter.AdvanceFrame(RetailClock.TicksPerFrame, pool)) retiredAt = frame;
+
+        Assert.Equal(1, emitter.BurstCountTriggered);
+        Assert.Equal(5, emitter.TotalParticlesSpawned);
+        Assert.True(emitter.IsFreed);
+        if (immediate) Assert.Equal(1, retiredAt);
+        else Assert.InRange(retiredAt, 28, 34);
+        Assert.Equal(0, pool.RemainingCounter);
+    }
+
+    [Fact]
+    public void AKinD5ESpawnWhosePoolAllocationFailsIsRejectedLikeAnyFailedConstructor()
+    {
+        var factory = new SpawnTableFactory(new[]
+        {
+            new SpawnTableRecord(PeriodicParticleEmitter.KindByte, Column, 0, 1, EmitterPayload()),
+        });
+        var memory = new RecordingMemory();
+        memory.Results.Enqueue(null);
+        factory.EmitterMemory = memory;
+        var created = new List<SpawnedTableObject>();
+
+        var outcome = factory.SpawnTypeAtOwner(Column, 1, (0, 0, 0), new[] { (0, 0) }, created);
+
+        Assert.Equal(SpawnAtOwnerOutcome.Rejected, outcome);
+        Assert.Empty(created); // gSpawnObjectFromTable:325-326: no object, so no creation sound either
+        Assert.Empty(factory.PendingPeriodicEmitters);
+    }
+
+    // ---------------------------------------------------------------------------------------------
+    // The shipped emitters through the real replay (port-only scene tests)
+    // ---------------------------------------------------------------------------------------------
+
+    private const uint KeyEnter = 36, KeyRight = 114, KeyDown = 116;
+
+    private static (MenuFlow Flow, LevelScene Level) OpenLevel(int zone, string mission)
+    {
+        string frontEnd = Path.Combine(LevelTerrainTests.FindDisc()!, "CW", "FE.MIS");
+        var flow = new MenuFlow(frontEnd, SceneKind.Level, TextWriter.Null, TextWriter.Null, enableLevelMovement: true);
         flow.HandleKey(KeyDown);
         flow.HandleKey(KeyDown);
         flow.HandleKey(KeyEnter);
         flow.HandleKey(KeyEnter);
         flow.HandleKey(KeyEnter);
+        for (int i = 0; i < zone; i++) flow.HandleKey(KeyRight);
         flow.HandleKey(KeyEnter);
         flow.HandleKey(KeyEnter);
         var level = Assert.IsType<LevelScene>(flow.Level);
+        Assert.Equal(mission, Path.GetFileName(level.MissionPath));
+        return (flow, level);
+    }
+
+    private static void Replay(MenuFlow flow)
+    {
         for (int f = 0; f < 120; f++)
         {
             PadButtons b = PadButtons.Up;
@@ -41,17 +536,71 @@ public class PeriodicParticleEmitterTests
             if ((f % 40) < 12) b |= PadButtons.Square;
             flow.Advance(1.0 / 60.0, b, AnalogPad.Digital);
         }
+    }
+
+    private static string Sha256Hex(byte[] data) => Convert.ToHexString(SHA256.HashData(data));
+
+    /// <summary>
+    /// The CONFT replay's weapon fire spawns the shipped kind-<c>0x5E</c> muzzle emitters through
+    /// the scene's factory; the scene registers, advances and draws them, and retires them once
+    /// their single burst (cell +0x28 = -1, gStepSpawnNodeTimers.c:73-90) has drained.
+    /// </summary>
+    [ConftFact]
+    public void ConftReplaySpawnsShippedKind5EEmittersQueuesPointTilesAndRetiresThem()
+    {
+        var (flow, level) = OpenLevel(0, "CONFT.MIS");
+
+        Replay(flow);
         level.Render(flow.Camera);
-        string h = Convert.ToHexString(SHA256.HashData(level.Rgb));
-        _output.WriteLine($"Frame120 hash={h} tiles={level.PeriodicParticleTiles} emitters={level.PeriodicEmitters.Count} fx={level.Weapons.EffectSpawns.Count}");
-        if (level.PeriodicEmitters.Count > 0)
+
+        int emittersAt120 = level.PeriodicEmitters.Count;
+        Assert.True(emittersAt120 > 0, "the replay's weapon fire creates 0x5E emitters");
+        Assert.All(level.PeriodicEmitters, e =>
         {
-            var e0 = level.PeriodicEmitters[0];
-            _output.WriteLine($"e0: col={e0.Column:X2} u20={e0.Definition!.Unk20} u28={e0.Definition.Unk28} u2a={e0.Definition.Unk2A} u34={e0.Definition.Unk34} u36={e0.Definition.Unk36} f1a={e0.Flags1A:X4} f8d={e0.Flags8D:X2} active={e0.ActiveCount}");
-            foreach (var p in e0.ActiveParticles)
-                _output.WriteLine($"  p pos=({p.X4},{p.Y6},{p.Z8}) rem={p.RemainingTicks} sz={p.SizeTier} rgb=({p.R},{p.G},{p.B})");
-        }
-        foreach (var fx in level.Weapons.EffectSpawns.Take(10))
-            _output.WriteLine($"fx col={fx.Column:X2} kind={fx.Kind:X2} pe={(fx.PeriodicEmitter != null)} age={fx.Age}/{fx.LifetimeTicks}");
+            Assert.NotNull(e.Definition);
+            Assert.Equal(e.BasePeriod, e.Period); // shipped cells carry no flags8D & 0x30
+            Assert.False(e.IsRetired);
+        });
+        Assert.True(level.PeriodicParticleTiles > 0, "the point-tile pass queues the live particles");
+        Assert.True(level.PeriodicParticleTiles <= level.PeriodicEmitters.Sum(e => e.ActiveCount));
+
+        for (int f = 0; f < 6; f++) flow.Advance(1.0 / 60.0, PadButtons.Up, AnalogPad.Digital);
+        Assert.True(level.PeriodicEmitters.Count < emittersAt120, "drained emitters retire and leave the scene");
+
+        for (int f = 0; f < 60; f++) flow.Advance(1.0 / 60.0, PadButtons.Up, AnalogPad.Digital);
+        Assert.Empty(level.PeriodicEmitters);
+        Assert.Equal(0, level.PeriodicParticlePool.RemainingCounter);
+        level.Render(flow.Camera);
+        Assert.Equal(0, level.PeriodicParticleTiles);
+    }
+
+    /// <summary>
+    /// The whole-feature-disable control: with no emitter registered, advanced or drawn, the
+    /// replay reproduces the pre-todo-180 raster digests of <see cref="LevelSceneRasterGoldenTests"/>
+    /// exactly, for both frame 0 and frame 120. Whatever the default path changes in those frames
+    /// is therefore the point-tile pass alone.
+    /// </summary>
+    [ConftTheory]
+    [InlineData(0, "CONFT.MIS",
+        "F4739454351EBE74C559CECC88884C15B689243261B0D94A915BC4B0B8CCE44A",
+        "0BC2A5EA1767957DB7E4528ED23B4E3FEB645CF26F76A2F8BD53B56CA8820D18")]
+    [InlineData(3, "OVMP.MIS",
+        "3BEA86CE03C1647E58FE0D5CA9758527D1A39342BDD33584548B97A62FA7B067",
+        "7665BA1DC072B1AA4577143E8DDDF9FF93D03007B72745AADAC6CC12D5AC1E72")]
+    public void WholeFeatureDisableReproducesThePreTodo180RasterDigests(int zone, string mission,
+        string expectedFrame0Hash, string expectedFrameNHash)
+    {
+        var (flow, level) = OpenLevel(zone, mission);
+        level.PeriodicParticlesDisabled = true;
+
+        level.Render(flow.Camera);
+        Assert.Equal(expectedFrame0Hash, Sha256Hex(level.Rgb));
+
+        Replay(flow);
+        level.Render(flow.Camera);
+
+        Assert.Equal(expectedFrameNHash, Sha256Hex(level.Rgb));
+        Assert.Empty(level.PeriodicEmitters);
+        Assert.Equal(0, level.PeriodicParticleTiles);
     }
 }

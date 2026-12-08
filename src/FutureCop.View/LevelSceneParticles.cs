@@ -25,8 +25,16 @@ public sealed partial class LevelScene
     /// <summary>Point tiles queued into the painter's-order pass during the last <see cref="Render"/>.</summary>
     public int PeriodicParticleTiles { get; private set; }
 
+    /// <summary>
+    /// When true, no kind-<c>0x5E</c> emitter is created or advanced and no point tile is queued: the
+    /// whole feature is off, as before todo 180. Tests use it as the disable control that must
+    /// reproduce the pre-todo digests; production leaves it false.
+    /// </summary>
+    internal bool PeriodicParticlesDisabled { get; set; }
+
     private void RegisterPeriodicEmitter(PeriodicParticleEmitter emitter)
     {
+        if (PeriodicParticlesDisabled) return;
         if (_periodicEmitters.Contains(emitter)) return;
         if (_inEntityWorldTick) _pendingPeriodicEmitters.Add(emitter);
         _periodicEmitters.Add(emitter);
@@ -34,6 +42,7 @@ public sealed partial class LevelScene
 
     private void AdvancePeriodicEmitters(int dt)
     {
+        if (PeriodicParticlesDisabled) return;
         if (_spawnFactory is null && _periodicEmitters.Count == 0) return;
         var pool = SpawnFactory.ParticlePoolState;
         pool.FrameCounter = unchecked(pool.FrameCounter + 1);
@@ -64,7 +73,7 @@ public sealed partial class LevelScene
     /// </summary>
     private int QueuePeriodicParticles(Gte.Mat view, ref int drawOrder)
     {
-        if (_periodicEmitters.Count == 0) return 0;
+        if (PeriodicParticlesDisabled || _periodicEmitters.Count == 0) return 0;
         int tiles = 0;
         for (int e = 0; e < _periodicEmitters.Count; e++)
         {
