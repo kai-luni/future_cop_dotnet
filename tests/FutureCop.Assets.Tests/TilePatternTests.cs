@@ -266,6 +266,30 @@ public class TilePatternTests
         Assert.All(fresh[..0x100], b => Assert.Equal((byte)0xFE, b));
     }
 
+    [Fact]
+    public void StepMapTileAnimations_WithScTaList_StepsEntriesBeforeCounterHalf()
+    {
+        var src = new byte[4 * 6];
+        System.Buffers.Binary.BinaryPrimitives.WriteUInt16LittleEndian(src.AsSpan(2 * 6), 0x1234);
+        var dst = new byte[6];
+        var entry = new ScTaAnimationEntry(4, 0, 3, 0, 10, 0, src, 0, dst, 0);
+        var list = new ScTaMapTileAnimationList();
+        list.Prepend(new ScTaAnimationChunk(1, 0, 0, new[] { entry }));
+
+        var state = new byte[0x202];
+        state[0x201] = 1;
+        // First draw (2) goes to type-3 ScTA entry (2 % 4 = 2); next 256 draws go to D_800A2730.
+        uint[] draws = Enumerable.Repeat(0x15u, 0x101).Prepend(2u).ToArray();
+        int cursor = 0;
+
+        TilePattern.StepMapTileAnimations(list, state, 5, () => draws[cursor++]);
+
+        Assert.Equal(2, entry.Cur);
+        Assert.Equal((ushort)0x1234, entry.DestinationWord(0));
+        Assert.Equal(0x101, cursor);
+        Assert.Equal((byte)0x55, state[0x100]); // (0x15 & 0x3F) + 0x40
+    }
+
     internal static string? FindM2cMission()
     {
         string? disc = LevelTerrainTests.FindDisc();
