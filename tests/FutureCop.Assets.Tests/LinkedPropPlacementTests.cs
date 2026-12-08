@@ -588,10 +588,12 @@ public class LinkedPropPlacementTests
         scene.EnableFiring();
 
         var expectedCact6Ids = MissionEntities.Parse(bytes)
-            .Where(r => r.Container == EntityContainer.Cact && r.Type == 6)
+            .Where(r => r.Container == EntityContainer.Cact && CactLinkedPropEntity.EntityTypes.Contains(r.Type))
             .Select(r => r.Id)
             .ToArray();
         var loaded = scene.Entities!.Units.OfType<CactLinkedPropEntity>().ToList();
+        // Every Cact record of a kind gGetEntityHandlerForType.c:64-69 routes to
+        // gHandleLinkedPropEntity loads in archive order (gLoadActorChunk 8004D6D4.c:145-164).
         Assert.Equal(expectedCact6Ids, loaded.Select(e => e.RecordId).ToArray());
 
         var prop396 = loaded.Single(e => e.RecordId == 396);
@@ -691,5 +693,209 @@ public class LinkedPropPlacementTests
         Assert.Equal(2, pads.QueuedCommandCount(prop421)); // 0x2D consumed; both 0x1E stay queued
         Assert.Equal(yaw396Resumed, prop396.Placement.Yaw);
         Assert.Equal(yaw421Resumed, prop421.Placement.Yaw);
+    }
+
+    /// <summary>
+    /// Shipped CW/M4A1.MIS Cact type-8 record 131 (gun Cobj 29, base Cobj 30, tACT +0x40 = 0x04,
+    /// key 6, lift 1925): gGetEntityHandlerForType.c:64-69 routes kind 8 to gHandleLinkedPropEntity,
+    /// whose init spawns the type-11 base at obj +0x104 (gInitObjectFromDef.c:280-299) and places
+    /// the parent at the base's frame vertex 0 (:385-386), so the record's own x/z is the base's
+    /// position and the gun sits at the transformed vertex, not on the record's ground point.
+    /// The base pose is gInitType11Entity's yaw-only branch (tACT +0x44 bit 0 clear): the ranked
+    /// surface plus the lift with the tACT +0x46 heading. Both models are drawn by the unit pass:
+    /// retiring the prop and rendering again drops the face count by exactly the faces of the
+    /// base at its pose plus the faces of the gun at its own, each measured through the scene's
+    /// own QueueModel walk under the matrices the pass composes. The 31 shipped type-8 records
+    /// all pass LinkedPropPlacement's base gates (static base, no slope flag).
+    /// </summary>
+    [MissionFact(M4A1)]
+    public void ShippedM4A1Record131_Type8CactLoad_SpawnsItsType11Base_AndTheUnitPassDrawsBothModels()
+    {
+        string mission = RetailMissions.Find(M4A1)!;
+        var scene = new LevelScene(mission) { EnableCsacSpawner = true };
+        scene.EnableFiring();
+        var zone = scene.PurchasePads!.ActiveMapZones.First();
+        scene.AttachWalker(new MechBody { X = zone.WorldX, Y = zone.WorldY, Z = zone.WorldZ, Form = 0 });
+
+        var shipped = MissionEntities.Parse(File.ReadAllBytes(mission)).Single(r => r.Id == 131 && r.Type == 8
+            && r.Container == EntityContainer.Cact);
+        Assert.Equal(EntityContainer.Cact, shipped.Container);
+        var type8 = scene.Entities!.Units.OfType<CactLinkedPropEntity>().Where(e => e.DispatchType == 8).ToList();
+        Assert.Equal(31, type8.Count);
+
+        var entity = type8.Single(e => e.RecordId == 131);
+        var prop = entity.Placement;
+        var gun = scene.ModelById(29)!;
+        var baseModel = scene.ModelById(30)!;
+        Assert.Same(gun, prop.Model);                           // obj +0x28: the first Cobj
+        Assert.Same(baseModel, prop.BaseModel);                 // obj +0x104's model: the second Cobj
+        Assert.NotNull(prop.BasePose);
+        Assert.Equal(1, prop.PropFlags);                        // tACT +0x40 = 0x04: steering only (bit 2 -> flag 1)
+        Assert.Equal(18, prop.Speed);                           // (4096 * 16 / 218) >> 4 = 300 >> 4
+        Assert.Equal(8192, prop.Range);
+        Assert.Equal(6, (int)prop.Slot.Definition!.Key);
+
+        // gInitType11Entity.c:160-180: base on the rank -1 surface + lift 1925 << 4, heading +0x46.
+        int ground = LevelGround.PlacementHeight(scene.Map, shipped.X, shipped.Z, -1) ?? 0;
+        int baseY = ground + (1925 << 4);
+        Assert.Equal((shipped.X, baseY, shipped.Z), (prop.BasePose!.Value.Tx, prop.BasePose.Value.Ty, prop.BasePose.Value.Tz));
+        Assert.Equal(Ps1.Rotation(0, 0, 0), prop.BasePose.Value.W);
+        // gInitObjectFromDef.c:385-386: the parent's origin is the base's part-0 vertex under that
+        // pose (GTE rounding included), with the parent's own tACT +0x38 heading (0).
+        int part0 = (byte)baseModel.Header[9];
+        var baseFrame = baseModel.Vertices[1];
+        var expectedOrigin = Ps1.Transform((shipped.X, baseY, shipped.Z), Ps1.Rotation(0, 0, 0),
+            baseFrame[part0].X, baseFrame[part0].Y, baseFrame[part0].Z);
+        Assert.NotEqual(baseY, entity.Y);                       // the gun hangs off the base's vertex, not its origin
+        Assert.Equal(expectedOrigin, (entity.X, entity.Y, entity.Z));
+        Assert.Equal(expectedOrigin, (prop.Pose.Tx, prop.Pose.Ty, prop.Pose.Tz));
+        Assert.Equal(Ps1.Rotation(0, 0, 0), prop.Pose.W);
+
+        // The unit pass draws the base and the gun: the live-scene count exceeds the count after
+        // the prop retires by exactly the two models' accepted faces under the pass's matrices.
+        // Stand the walker beside the prop first so both models are inside the view frustum.
+        var walker = scene.Walker!;
+        (walker.X, walker.Y, walker.Z) = (entity.X + 6000, entity.Y, entity.Z);
+        scene.AdvanceSoloFrame(RetailClock.LocomotionTicks, 0, 0, AnalogPad.Digital);
+        var camera = new LevelCamera(0.0, 20.0, 0x1200);
+        scene.Render(camera);
+        int withProp = scene.CactLinkedPropPrimitives;
+        int spawnedUnitsWithProp = scene.SpawnedUnitPrimitives;
+        var view = scene.LastView!.Value;
+        int order = 0;
+        var basePose = prop.BasePose.Value;
+        int expectedFaces = scene.QueueModel(baseModel, baseFrame, 0,
+                scene.PlacedMatrix(basePose.Tx, basePose.Ty, basePose.Tz, view, basePose.W), 0xFF, ref order)
+            + scene.QueueModel(gun, gun.Vertices[1], 0,
+                scene.PlacedMatrix(prop.Pose.Tx, prop.Pose.Ty, prop.Pose.Tz, view, prop.Pose.W), 0xFF, ref order);
+        Assert.True(expectedFaces > 0);
+        Assert.Equal(withProp, scene.CactLinkedPropPrimitives);  // the measurement did not touch the last render
+
+        LiveEntity.Retire(entity, scene.Entities);
+        scene.Render(camera);
+        Assert.Equal(withProp - expectedFaces, scene.CactLinkedPropPrimitives);
+        Assert.Equal(spawnedUnitsWithProp, scene.SpawnedUnitPrimitives); // the Csac count is untouched
+    }
+
+    /// <summary>
+    /// Shipped CW/M3B.MIS Cact type-30 records (22, gun Cobj 19/21/30, tACT +0x40 = 0): kind 30
+    /// takes the no-child branch of gInitObjectFromDef (:337-353: +0x100/+0x104 cleared, four model
+    /// references at +0x108) and the common init, which leaves +0xDF at 0, so the tick's flag-1
+    /// gate (:193) never steers it. The placement is the record's x/z on the ranked surface plus
+    /// the lift (:387-391) like a kind-6 prop, and the model is drawn by the unit pass.
+    /// </summary>
+    [MissionFact(M3B)]
+    public void ShippedM3BRecord97_Type30CactLoad_HasNoChildOrSteering_AndIsDrawnAtItsGroundPoint()
+    {
+        string mission = RetailMissions.Find(M3B)!;
+        byte[] bytes = File.ReadAllBytes(mission);
+        var scene = new LevelScene(mission) { EnableCsacSpawner = true };
+        scene.EnableMechMovement();
+        scene.EnableFiring();
+
+        var shipped = MissionEntities.Parse(bytes).Single(r => r.Id == 97 && r.Type == 30
+            && r.Container == EntityContainer.Cact);
+        var type30 = scene.Entities!.Units.OfType<CactLinkedPropEntity>().Where(e => e.DispatchType == 30).ToList();
+        Assert.Equal(22, type30.Count);
+
+        var entity = type30.Single(e => e.RecordId == 97);
+        var prop = entity.Placement;
+        Assert.Same(scene.ModelById(19), prop.Model);
+        Assert.Null(prop.BaseModel);                            // :339 obj->unk100 = 0
+        Assert.Null(prop.BasePose);                             // :338 obj->unk104 = 0
+        Assert.Equal(0, prop.PropFlags);                        // tACT +0x40 = 0 -> +0xDF stays 0 (:357)
+        Assert.Equal(0, prop.Speed);
+        Assert.Equal(0, prop.Mode);
+        Assert.Equal(0, prop.Range);
+        Assert.Equal(0xC04, prop.Heading);
+        int ground = LevelGround.PlacementHeight(scene.Map, shipped.X, shipped.Z, -1) ?? 0;
+        Assert.Equal((shipped.X, ground, shipped.Z), (entity.X, entity.Y, entity.Z));
+        Assert.Equal(Ps1.Rotation(0xC04, 0, 0), prop.Pose.W);
+        Assert.Equal(1, (int)prop.Slot.Definition!.Key);        // :393 is unconditional
+
+        // Flag 0 never set: a frame with the walker beside the record leaves the pose untouched.
+        var walker = scene.Walker!;
+        (walker.X, walker.Y, walker.Z) = (entity.X + 2000, entity.Y, entity.Z);
+        AdvanceOneSoloFrame(scene);
+        Assert.Equal(0xC04, prop.Yaw);
+        Assert.Equal(Ps1.Rotation(0xC04, 0, 0), prop.Pose.W);
+        Assert.Null(prop.Target);
+
+        var camera = new LevelCamera(0.0, 20.0, 0x1200);
+        scene.Render(camera);
+        int withProp = scene.CactLinkedPropPrimitives;
+        int spawnedUnitsWithProp = scene.SpawnedUnitPrimitives;
+        LiveEntity.Retire(entity, scene.Entities);
+        scene.Render(camera);
+        int gunFaces = withProp - scene.CactLinkedPropPrimitives;
+        Assert.True(gunFaces > 0, "the kind-30 model drew no faces");
+        Assert.Equal(spawnedUnitsWithProp, scene.SpawnedUnitPrimitives);
+        var gun = scene.ModelById(19)!;
+        var view = scene.LastView!.Value;
+        int order = 0;
+        Assert.Equal(gunFaces, scene.QueueModel(gun, gun.Vertices[1], 0,
+            scene.PlacedMatrix(prop.Pose.Tx, prop.Pose.Ty, prop.Pose.Tz, view, prop.Pose.W), 0xFF, ref order));
+    }
+
+    /// <summary>
+    /// The muzzle of a firing Cact prop: func_8005F6E8 (8005F6E8.c:191) takes the shot's origin
+    /// through func_80017668 on the firing entity's own obj +0x28 instance - the prop's model
+    /// under the live +0x2C matrix - with the slot's +0x23 part index. Retail knows no
+    /// actor-position fallback for an entity with a model; the port's SpawnedCsacUnit-only slot
+    /// lookups (LevelSceneArmy / LevelEnemyFire) used to drop a Cact prop to its actor position.
+    /// Shipped M4A1 record 43 (Cact type 6, Cobj 45, tACT +0x40 = 0, key 1 with flags 0x02, class
+    /// 1, range 6144) has no steering flag and a live scheduler: with the walker beside it the
+    /// slot acquires the player through the production scheduler and fires, and every direct-shot
+    /// request (ArmyShots, the func_8005E47C arguments of 8005F6E8.c:414 whose home is the
+    /// muzzle transform of :191) carries the model's part vertex under the entity pose - asserted
+    /// as exact coordinates through LevelScene.UnitPartVertex(CactLinkedPropEntity), which reads
+    /// Placement.Pose and differs from the entity origin - never the actor position.
+    /// </summary>
+    [MissionFact(M4A1)]
+    public void ShippedM4A1Record43_FiringType6CactProp_MuzzleIsItsModelPartVertex_NotTheActorPosition()
+    {
+        string mission = RetailMissions.Find(M4A1)!;
+        var scene = new LevelScene(mission) { EnableCsacSpawner = true };
+        scene.EnableFiring();
+
+        var entity = scene.Entities!.Units.OfType<CactLinkedPropEntity>().Single(e => e.RecordId == 43 && e.DispatchType == 6);
+        var prop = entity.Placement;
+        Assert.Equal(0, prop.PropFlags);                        // tACT +0x40 = 0: no steering, the pose is static
+        Assert.Equal(0x2, prop.Slot.Flags);                     // key 1 descriptor: no 0x100 disable gate
+        Assert.Equal(1, prop.Slot.TargetClass06);               // class 1: entity type
+        int part = prop.Slot.Part23;
+        var origin = (entity.X, entity.Y, entity.Z);
+        var partVertex = LevelScene.UnitPartVertex(entity, part);
+        Assert.NotEqual(origin, partVertex);                    // the part vertex is off the entity origin
+
+        var walker = new MechBody { X = entity.X + 3000, Y = entity.Y, Z = entity.Z, Form = 0 };
+        scene.AttachWalker(walker);
+        static void StepFrame(LevelScene s) => s.AdvanceSoloFrame(RetailClock.LocomotionTicks, 0, 0, AnalogPad.Digital);
+
+        int playerId = scene.Actor.Id;
+        int partVertexShots = 0, originShots = 0;
+        for (int tick = 1; tick <= 400 && partVertexShots < 2; tick++)
+        {
+            walker.X = entity.X + 3000 + (tick % 5) * 500;
+            walker.Y = entity.Y + 2000;
+            walker.Z = entity.Z + 2000 - (tick % 5) * 400;
+            StepFrame(scene);
+
+            foreach (var shot in scene.ArmyShots)
+            {
+                if (!ReferenceEquals(shot.Slot, prop.Slot)) continue;
+                if (shot.MuzzleX == partVertex.X && shot.MuzzleY == partVertex.Y && shot.MuzzleZ == partVertex.Z)
+                {
+                    partVertexShots++;
+                    Assert.Equal(playerId, prop.TargetId);
+                }
+                if (shot.MuzzleX == origin.X && shot.MuzzleY == origin.Y && shot.MuzzleZ == origin.Z)
+                    originShots++;
+            }
+        }
+
+        Assert.Equal(playerId, prop.TargetId);                  // acquired through the production scheduler
+        Assert.True(partVertexShots >= 2, $"no shot left the model part vertex (partVertexShots={partVertexShots}, originShots={originShots})");
+        Assert.Equal(0, originShots);
     }
 }

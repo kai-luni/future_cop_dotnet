@@ -4,15 +4,16 @@ using FutureCop.Assets;
 namespace FutureCop.Game;
 
 /// <summary>
-/// A type-6 linked prop (gHandleLinkedPropEntity for kind 6, gGetEntityHandlerForType.c:64-69):
-/// the message-2 init of gInitObjectFromDef (func_8002C584) for a kind that spawns no child
-/// entity, and the message-6 tick gUpdatePropTick (func_8002CC30) over the fields that init
-/// writes. Retail runs the same two functions for kinds 6 and 8; the port keeps the type-8
-/// gun in <see cref="LinkedTurretPlacement"/> because that placement also carries the type-11
-/// base the scene draws, which a kind-6 prop does not have (gInitObjectFromDef.c:297-299 clears
-/// obj +0x100/+0x104 for every kind other than 8, 0x21 and 0x24). The steering half of
-/// <see cref="Tick"/> and the queue walk of <see cref="DispatchModelVariantCommands"/> are the
-/// type-8 twin's; the angle helpers are shared with it.
+/// A linked prop of the kinds gGetEntityHandlerForType.c:64-69 routes to gHandleLinkedPropEntity
+/// (6, 8, 30, 33, 36): the message-2 init of gInitObjectFromDef (func_8002C584) and the
+/// message-6 tick gUpdatePropTick (func_8002CC30) over the fields that init writes. Kind 6
+/// spawns no child entity; kinds 8/33/36 spawn the type-11 base at obj +0x104 (:280-299) whose
+/// frame vertex 0 places the parent (:385-386), carried here as <see cref="BaseModel"/>/
+/// <see cref="BasePose"/>; kind 30 spawns none and inits four model refs at +0x108 (:337-353).
+/// Retail runs the same two functions for the Csac type-8 gun, which the port keeps in
+/// <see cref="LinkedTurretPlacement"/> because that placement also carries the type-11 base the
+/// scene draws for a spawned unit. The steering half of <see cref="Tick"/> and the queue walk of
+/// <see cref="DispatchModelVariantCommands"/> are the type-8 twin's; the angle helpers are shared.
 /// </summary>
 public sealed class LinkedPropPlacement
 {
@@ -57,23 +58,39 @@ public sealed class LinkedPropPlacement
 
     private short _frameX, _frameY, _frameZ;
 
+    /// <summary>obj +0x104's type-11 base model (record.Model(1)) for kinds 8/33/36, else null.</summary>
+    public Model? BaseModel { get; private set; }
     /// <summary>
-    /// The kind-6 branch of gInitObjectFromDef for a type-6 record: the entity base the spawner
-    /// already built (gInitEntityBase through func_8002AD58 message 2), no child entity, the
-    /// +0xDF flags and the steering fields from tACT +0x40, the heading matrix, the ground
-    /// placement without a child (<c>+0x54 = gQuerySurfaceHeight(+0x50, rank) + (st+0x3A &lt;&lt; 4)</c>,
-    /// gInitObjectFromDef.c:387-391), the unconditional attack slot (func_80060668 over st+0x24)
-    /// and the frame vertex transformed into +0x5C (:395-397). Returns null for any other type.
+    /// The type-11 base's instance matrix and position (<c>gInitType11Entity.c:160-180</c>) for
+    /// kinds 8/33/36, else null. The parent's <see cref="Pose"/> origin is this base's frame vertex 0
+    /// (<c>gInitObjectFromDef.c:385-386</c>).
+    /// </summary>
+    public Gte.Mat? BasePose { get; private set; }
+    /// <summary>
+    /// gInitObjectFromDef for a Cact linked-prop record of kind 6, 8, 30, 33 or 36: the entity
+    /// base the loader already built (gInitEntityBase through func_8002AD58 message 2), the child
+    /// branch of the kind (none for 6 and 30, the type-11 base for 8/33/36), the +0xDF flags and
+    /// the steering fields from tACT +0x40, the heading matrix, the placement (the ground point
+    /// of :387-391 without a child, the base's frame vertex 0 with one, :385-386), the
+    /// unconditional attack slot (func_80060668 over st+0x24) and the frame vertex transformed
+    /// into +0x5C (:395-397). Returns null for any other type, and for a kinds 8/33/36 record
+    /// whose base model the port cannot place (missing, scripted, animated or slope-aligned base).
     /// </summary>
     internal static LinkedPropPlacement? Create(EntityRecord record, Func<int, Model?> resolveModel,
         Func<int, int, int, int> querySurfaceHeight, AttackDefinitionTable? attackTable)
     {
-        if (record.Type != 6 || record.Source.Length < 0x41)                      // tACT +0x40 is the last byte read
+        if (record.Source.Length < 0x41)                                          // tACT +0x40 is the last byte read
+            return null;
+        // gGetEntityHandlerForType.c:64-69 routes kinds 6, 8, 30, 33 and 36 to gHandleLinkedPropEntity,
+        // whose message 2 is this same gInitObjectFromDef; the child branches differ per kind.
+        int kind = record.Type;
+        bool childBase = kind is 8 or 33 or 36;                                   // :280 (0x24 = kind 36)
+        if (kind != 6 && !childBase && kind != 30)
             return null;
 
         int propFlags = 0;
         int speed = 0;
-        int mode = 0, kind = 0, range = 0, timer = 0;
+        int mode = 0, kindValue = 0, range = 0, timer = 0;
         int tACT = record.U8(0x40);
         if ((tACT & 1) != 0) propFlags = 0x10;                                   // fixed target +0xB8
         if ((tACT & 2) != 0) propFlags |= 8;                                      // pitch aim
@@ -84,7 +101,7 @@ public sealed class LinkedPropPlacement
             propFlags |= 1;
             range = record.U16(0x3E);
             mode = record.U8(0x35);
-            kind = record.U16(0x36);
+            kindValue = record.U16(0x36);
         }
         if ((tACT & 8) != 0)
         {
@@ -94,16 +111,6 @@ public sealed class LinkedPropPlacement
         }
         if ((tACT & 0x10) != 0) propFlags |= 0x20;                                // ground object
         if ((tACT & 0x20) != 0) propFlags |= 0x40;                                // heading +-0x300 limit
-
-        // gInitObjectFromDef.c:387-391: no child, so the position is the record's x/z on the
-        // ranked surface plus the lift; the rank mapping of st+0x34 is the base's.
-        int selector = (sbyte)record.U8(0x34);
-        int rank = selector == 0 ? -1 : selector == 1 ? -2 : selector - 2;
-        int lift = (short)record.U16(0x3A) << 4;
-        var pose = ScriptRender.Rotation(heading, 0, 0) with
-        {
-            Tx = record.X, Ty = querySurfaceHeight(record.X, record.Z, rank) + lift, Tz = record.Z,
-        };
 
         int modelId = record.Model();
         Model? model = modelId != 0 ? resolveModel(modelId) : null;
@@ -117,9 +124,46 @@ public sealed class LinkedPropPlacement
             frameZ = frame[2];
         }
 
+        Model? baseModel = null;
+        Gte.Mat? basePose = null;
+        Gte.Mat pose;
+        if (childBase)
+        {
+            // :280-299: the type-11 child is spawned with the record's own def (base model =
+            // record.Model(1)); :385-386 then takes the parent's position from its vertex 0.
+            // The port carries the base as a pose, not a second live entity, like the Csac
+            // type-8 twin (LinkedTurretPlacement.Create); the slope branch of gInitType11Entity
+            // (tACT +0x44 bit 0, gGetGroundHeight basis) has no port counterpart yet.
+            int baseId = record.Model(1);
+            if (baseId == 0 || resolveModel(baseId) is not { IsScripted: false } bm
+                || bm.AnimationClips.Count != 0 || bm.Header.Length <= 9
+                || !bm.Vertices.TryGetValue(1, out var baseVerts)
+                || (byte)bm.Header[9] >= baseVerts.Count)
+                return null;
+            baseModel = bm;
+            var poses = LinkedTurretPlacement.LinkedBasePoses(
+                record, resolveModel, querySurfaceHeight, bm, (byte)bm.Header[9]);
+            pose = poses.ParentPose;
+            basePose = poses.BasePose;
+        }
+        else
+        {
+            // gInitObjectFromDef.c:387-391: no child, so the position is the record's x/z on the
+            // ranked surface plus the lift; the rank mapping of st+0x34 is the base's.
+            int selector = (sbyte)record.U8(0x34);
+            int rank = selector == 0 ? -1 : selector == 1 ? -2 : selector - 2;
+            int lift = (short)record.U16(0x3A) << 4;
+            pose = ScriptRender.Rotation(heading, 0, 0) with
+            {
+                Tx = record.X, Ty = querySurfaceHeight(record.X, record.Z, rank) + lift, Tz = record.Z,
+            };
+        }
+
         var placement = new LinkedPropPlacement
         {
             Model = model,
+            BaseModel = baseModel,
+            BasePose = basePose,
             Pose = pose,
             Heading = heading,
             Yaw = heading,
@@ -127,7 +171,7 @@ public sealed class LinkedPropPlacement
             Speed = speed,
             PropFlags = propFlags,
             Mode = mode,
-            Kind = kind,
+            Kind = kindValue,
             Range = range,
             Timer = timer,
             _frameX = frameX,

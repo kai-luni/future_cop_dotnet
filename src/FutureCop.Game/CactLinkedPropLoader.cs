@@ -5,9 +5,10 @@ using FutureCop.Game.Mech;
 namespace FutureCop.Game;
 
 /// <summary>
-/// A live type-6 linked prop spawned from a <c>Cact</c> mission record at load time
+/// A live linked prop spawned from a <c>Cact</c> mission record at load time
 /// (<c>gLoadActorChunk</c> <c>8004D6D4.c:145-164</c> -&gt; <c>gSpawnQueuedEntityAndGetId</c> -&gt;
-/// <c>gHandleLinkedPropEntity</c> message 2 <c>gInitObjectFromDef</c> / message 6 <c>gUpdatePropTick</c>).
+/// <c>gHandleLinkedPropEntity</c> message 2 <c>gInitObjectFromDef</c> / message 6 <c>gUpdatePropTick</c>)
+/// for one of the kinds <c>gGetEntityHandlerForType.c:64-69</c> routes there: 6, 8, 30, 33 or 36.
 /// Lives in <see cref="EntityWorld"/> (<c>D_8009FA40</c>) without a <see cref="CsacSpawnerSlot"/> or
 /// <see cref="LiveEntity.SpawnedUnitFlag"/>, reuses <see cref="LinkedPropPlacement"/> for init,
 /// variant-command dispatch, and steering, and answers <c>+0x0C</c> tag/group/team sends through
@@ -15,8 +16,13 @@ namespace FutureCop.Game;
 /// </summary>
 public sealed class CactLinkedPropEntity : LiveEntity, IEntityCommandTarget, ICsacNodeId, IGroundSurface
 {
-    /// <summary>Retail dispatch type byte handled by this class.</summary>
+    /// <summary>Retail dispatch type byte of the kind-6 prop (no child entity).</summary>
     public const int EntityType = 6;
+    /// <summary>
+    /// Every dispatch type byte <c>gGetEntityHandlerForType.c:64-69</c> routes to
+    /// <c>gHandleLinkedPropEntity</c>.
+    /// </summary>
+    public static readonly int[] EntityTypes = { 6, 8, 30, 33, 36 };
 
     private EnemyWorld? _attackWorld;
     private EnemyEntity? _attackOwner;
@@ -42,6 +48,7 @@ public sealed class CactLinkedPropEntity : LiveEntity, IEntityCommandTarget, ICs
         SlotIndex = (byte)record.U8(0x20);
         Flags = record.Flags & 0xFFBFFFFFu;
         if ((Flags & IgnoreHitsFlag) != 0) Flags |= RetiredFlag;
+        if (record.Type == 36) Flags |= 1;                                       // gInitObjectFromDef.c:335
 
         Coord = placement.Model is { } model
             ? CollisionCoord.FromModel(X, Y, Z, model, animation?.Frame ?? 0, placement.Pose.W)
@@ -60,7 +67,7 @@ public sealed class CactLinkedPropEntity : LiveEntity, IEntityCommandTarget, ICs
         ArgumentNullException.ThrowIfNull(resolveModel);
         ArgumentNullException.ThrowIfNull(querySurfaceHeight);
 
-        if (record.Container != EntityContainer.Cact || record.Type != EntityType)
+        if (record.Container != EntityContainer.Cact || !EntityTypes.Contains(record.Type))
             return null;
 
         if (LinkedPropPlacement.Create(record, resolveModel, querySurfaceHeight, attackTable) is not { } placement)
@@ -82,6 +89,15 @@ public sealed class CactLinkedPropEntity : LiveEntity, IEntityCommandTarget, ICs
 
     /// <summary>Primary Cobj model (<c>obj +0x28</c>), or null when absent.</summary>
     public Model? Model => Placement.Model;
+
+    /// <summary>
+    /// The type-11 base spawned at <c>obj +0x104</c> for kinds 8/33/36 (<c>gInitObjectFromDef.c:280-299</c>),
+    /// carried as a pose like the Csac type-8 twin; null for kinds 6 and 30.
+    /// </summary>
+    public Model? BaseModel => Placement.BaseModel;
+
+    /// <summary>Instance matrix of <see cref="BaseModel"/> (<c>gInitType11Entity.c:160-180</c>).</summary>
+    public Gte.Mat? BasePose => Placement.BasePose;
 
     /// <summary>Optional animation track (<c>entity +0x120</c>) when the model carries clips.</summary>
     public UnitAnimation? Animation { get; }
@@ -188,10 +204,10 @@ public sealed class CactLinkedPropEntity : LiveEntity, IEntityCommandTarget, ICs
 }
 
 /// <summary>
-/// Port of the <c>Cact</c> type-6 actor path of <c>gLoadActorChunk</c>
-/// (<c>func_8004D6D4</c>, <c>8004D6D4.c:145-164</c>): spawns shipped <c>Cact</c> type-6 linked
-/// props into <see cref="EntityWorld"/> at scene load without creating synthetic <c>Csac</c>
-/// spawner slots.
+/// Port of the <c>Cact</c> actor path of <c>gLoadActorChunk</c> (<c>func_8004D6D4</c>,
+/// <c>8004D6D4.c:145-164</c>) for the linked-prop kinds (<c>gGetEntityHandlerForType.c:64-69</c>:
+/// 6, 8, 30, 33, 36): spawns the shipped <c>Cact</c> records of those kinds into
+/// <see cref="EntityWorld"/> at scene load without creating synthetic <c>Csac</c> spawner slots.
 /// </summary>
 public static class CactLinkedPropLoader
 {
@@ -222,7 +238,8 @@ public static class CactLinkedPropLoader
     }
 
     /// <summary>
-    /// Spawns every qualifying <c>Cact</c> type-6 record from <paramref name="records"/> into
+    /// Spawns every qualifying <c>Cact</c> linked-prop record (kinds 6, 8, 30, 33, 36) from
+    /// <paramref name="records"/> into
     /// <paramref name="world"/> in archive order, queues/applies map occupancy in
     /// <paramref name="registry"/>, and arms its attack owner in <paramref name="attackWorld"/>.
     /// </summary>
@@ -246,7 +263,7 @@ public static class CactLinkedPropLoader
         var loaded = new List<CactLinkedPropEntity>();
         foreach (var record in records)
         {
-            if (record.Container != EntityContainer.Cact || record.Type != CactLinkedPropEntity.EntityType)
+            if (record.Container != EntityContainer.Cact || !CactLinkedPropEntity.EntityTypes.Contains(record.Type))
                 continue;
             if (shouldLoad is not null && !shouldLoad(record))
                 continue;

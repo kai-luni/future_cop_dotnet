@@ -34,6 +34,22 @@ public sealed partial class LevelScene
     }
 
     /// <summary>
+    /// func_80017668 for a Cact linked prop (kinds 6/8/30/33/36): its obj +0x28 instance is the
+    /// prop's own model (<see cref="CactLinkedPropEntity.Model"/>) under the live +0x2C matrix
+    /// the prop tick rebuilds (<see cref="LinkedPropPlacement.Pose"/>), with the tracked frame.
+    /// The fallback is the entity origin, like the spawned-unit path.
+    /// </summary>
+    internal static (int X, int Y, int Z) UnitPartVertex(CactLinkedPropEntity prop, int part)
+    {
+        if (prop.Model is { } model)
+        {
+            int frame = Math.Max(0, (int)(prop.Animation?.Frame ?? 0));
+            return PointVertex(model, frame, part, new Gte.Mat(prop.Placement.Pose.W, prop.X, prop.Y, prop.Z), (prop.X, prop.Y, prop.Z));
+        }
+        return (prop.X, prop.Y, prop.Z);
+    }
+
+    /// <summary>
     /// PlayerAssembly.Point with the shipped models' unused part slots guarded: model->parts[part]
     /// is a u8 that retail reads as 0xFF for unused slots (past the frame data), so the port falls
     /// back to part 0 and then to the entity origin instead of throwing on the out-of-range index.
