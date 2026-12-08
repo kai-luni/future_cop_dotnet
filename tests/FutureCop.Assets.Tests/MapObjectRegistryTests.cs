@@ -193,6 +193,42 @@ public sealed class MapObjectRegistryTests
     }
 
     [Fact]
+    public void SpawnGate_DeferredOwnerRequests_AreNewestFirstAndClearedOnMissionInit()
+    {
+        int factoryCalls = 0;
+        var registry = new MapObjectRegistry
+        {
+            SpawnFactory = (_, _, _, _, _, _) => { factoryCalls++; return 1; },
+        };
+        registry.InitMissionSpawnState();
+        var first = new MapOccupancySubject { Id = 10, DeferSpawnWord = 1 };
+        var second = new MapOccupancySubject { Id = 11, DeferSpawnWord = 2 };
+        registry.SetSpawnCell(row: 0, column: 0x22, value: 1);
+        registry.SetCellFlags(row: 0, column: 0x22, flags: 4);
+        registry.SetSpawnCell(row: 1, column: 0x23, value: 1);
+        registry.SetCellFlags(row: 1, column: 0x23, flags: 4);
+
+        Assert.Equal(0, registry.TrySpawnAtOwner(first, column: 0x22, arg2: 3, row: 0, arg4: 4));
+        Assert.Equal(0, registry.TrySpawnAtOwner(second, column: 0x23, arg2: 5, row: 1, arg4: 6));
+        Assert.Equal(0, factoryCalls);
+        Assert.Equal(2, registry.DeferredSpawnRequests.Count);
+        var newest = registry.DeferredSpawnRequests[0];
+        Assert.Equal((byte)0x23, newest.Column);
+        Assert.Equal(1, newest.Row);
+        Assert.Same(second, newest.Owner);
+        Assert.Equal(0, newest.Arg3);
+        var oldest = registry.DeferredSpawnRequests[1];
+        Assert.Equal((byte)0x22, oldest.Column);
+        Assert.Equal(0, oldest.Row);
+        Assert.Same(first, oldest.Owner);
+        Assert.Equal(0, oldest.Arg3);
+
+        registry.InitMissionSpawnState();
+        Assert.Empty(registry.DeferredSpawnRequests);
+        Assert.Equal(0, factoryCalls);
+    }
+
+    [Fact]
     public void GetEntitySpawnBank_MatchesRetailLinkRules()
     {
         var playerClass = new MapOccupancySubject { EntityType = 0x12 };

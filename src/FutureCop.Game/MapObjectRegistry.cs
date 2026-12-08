@@ -1827,7 +1827,8 @@ public sealed class MapObjectRegistry
         {
             if (owner is null) return 0;
             if (owner.DeferSpawnWord != 0)
-                _deferredSpawnRequests.Add(new DeferredSpawnRequest(column, row, owner, 0));
+                // gQueueDeferredSpawnRequest (func_8003FD74) prepends to the list.
+                _deferredSpawnRequests.Insert(0, new DeferredSpawnRequest(column, row, owner, 0));
             return 0;
         }
 
