@@ -237,10 +237,10 @@ public sealed record LinkedTurretPlacement(Model BaseModel, Gte.Mat BasePose, Gt
 
     /// <summary>
     /// The 16-byte descriptor (struct Unk60668In, 80060668.c:15-25) at source + 0x24, the argument
-    /// the spawn passes to func_80060668 (asm 0x8002CA44-0x8002CA4C). Same layout as
-    /// ArmyTypeHandler.ReadDescriptor.
+    /// the spawn passes to func_80060668 (asm 0x8002CA44-0x8002CA4C; the kind-6 prop through
+    /// gInitObjectFromDef.c:393). Same layout as ArmyTypeHandler.ReadDescriptor.
     /// </summary>
-    private static AttackDescriptorConfig ReadDescriptor(EntityRecord record)
+    internal static AttackDescriptorConfig ReadDescriptor(EntityRecord record)
     {
         byte[] s = record.Source;
         int o = 0x24;
@@ -397,9 +397,9 @@ public sealed record LinkedTurretPlacement(Model BaseModel, Gte.Mat BasePose, Gt
         if (Yaw != desiredYaw || Pitch != desiredPitch)
         {
             if (Yaw != desiredYaw)
-                Yaw = (Yaw + StepAngle(dt, desiredYaw - Yaw)) & 0xFFF;
+                Yaw = (Yaw + StepAngle(dt, Speed, desiredYaw - Yaw)) & 0xFFF;
             if (Pitch != desiredPitch)
-                Pitch = (Pitch + StepAngle(dt, desiredPitch - Pitch)) & 0xFFF;
+                Pitch = (Pitch + StepAngle(dt, Speed, desiredPitch - Pitch)) & 0xFFF;
             // gBuildRotationMatrix(yaw, pitch, 0, matrix): func_800188D0 with the yaw in the
             // first slot; the translation words (+0x50) keep the attachment, so only the nine
             // rotation words of TurretPose are rewritten.
@@ -425,7 +425,7 @@ public sealed record LinkedTurretPlacement(Model BaseModel, Gte.Mat BasePose, Gt
     /// gUpdatePropTick.c:215-249: octagonal planar distance of the delta, then
     /// pitch = -(atan2(dy, planar) &lt;&lt; 12) &gt;&gt; 12 clamped to +-512.
     /// </summary>
-    private static int PitchTowards(int dx, int dy, int dz)
+    internal static int PitchTowards(int dx, int dy, int dz)
     {
         int a = Math.Abs(dx), b = Math.Abs(dz);
         if (a < b) (a, b) = (b, a);
@@ -484,13 +484,13 @@ public sealed record LinkedTurretPlacement(Model BaseModel, Gte.Mat BasePose, Gt
     /// <summary>
     /// One rate-limited angle advance of gUpdatePropTick.c:250-258/273-281: the difference is
     /// wrapped into -0x800..0x800, the step is dt * speed clamped to the absolute difference and
-    /// signed like it.
+    /// signed like it. Shared with the kind-6 prop (<see cref="LinkedPropPlacement"/>).
     /// </summary>
-    private int StepAngle(int dt, int rawDiff)
+    internal static int StepAngle(int dt, int speed, int rawDiff)
     {
         int diff = rawDiff & 0xFFF;
         if (diff > 0x800) diff -= 0x1000;
-        int step = dt * Speed;
+        int step = dt * speed;
         int magnitude = Math.Abs(diff);
         if (magnitude < step) step = magnitude;
         return diff < 0 ? -step : step;
