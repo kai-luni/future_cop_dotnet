@@ -175,26 +175,53 @@ Third delivery on `task/eight-1208-77` (type 6, the shipped receiver):
   the record y (2), steering divisor 300 (2), steering gate without bit 4 (2); the rank mapping
   mutation survives (ranks -1 and -2 return the same height at record 55's position).
 
+Fourth delivery on `task/eight-1208-77-agy` (`Cact` type-6 scene-load path):
+
+- **`CactLinkedPropLoader` & `CactLinkedPropEntity` (`src/FutureCop.Game/CactLinkedPropLoader.cs`).**
+  Ports the `Cact` type-6 actor path of `gLoadActorChunk` (`8004D6D4.c:145-164` ->
+  `gSpawnQueuedEntityAndGetId` `8004D4D4.c`): `LevelScene.EnableObjectives` spawns every qualifying
+  `Cact` type-6 record into `EntityWorld` (`D_8009FA40`) in archive order (without creating a
+  synthetic `Csac` slot/timer and without `SpawnedUnitFlag`), queues/applies map occupancy in
+  `MapObjectRegistry` before `FinishLevelLoad` (with `LiveEntityPosition` returning `(c.X, c.Y, c.Z)`),
+  registers ground objects when `tACT +0x40 & 0x10` is set, and arms the attack owner in `_armyWorld`.
+- **Shared tick & command routing.** `LinkedPropPlacement.StepMessage6`, `CreateAttackOwner`, and
+  `SyncAttackOwner` are shared between `SpawnedCsacUnit` and `CactLinkedPropEntity`.
+  `PurchasePadSystem` routes op 56 (tag) and op 57 (group) sends to `IEntityCommandTarget` (`SpawnedCsacUnit`
+  and `CactLinkedPropEntity`), and `LevelScene`'s op 58 (team) handler includes `CactLinkedPropEntity`.
+- **Regressions (`LinkedPropPlacementTests`, 6 prop + 14 turret = 20 focused tests passing):**
+  - `ShippedM3BRecord55_CactLoad_RegistersAtSceneLoadAndSteersUnderShippedRpnsSends` boots real
+    `CW/M3B.MIS` (`EnableMechMovement` + `EnableFiring`) with no `Csac` mutation or manual spawn,
+    verifies `Cact` type-6 record 55 in `EntityWorld`, observes shipped zone-213 stop (`0x30d` / pool `0x315`)
+    and zone-172 resume (`0x1f3` / pool `0x1f8`) sends through `AdvanceSoloFrame`, and re-tests pool `0x315`.
+  - `ShippedM4A1Group32_CactLoad_Reaches396And421AndLeavesType20_399Unaffected` boots real
+    `CW/M4A1.MIS` (`EnableFiring`), verifies all 35 `Cact` type-6 records load in archive order (including
+    group-32 396/421 and ground-flagged 163), lets zone 409 burst-spawn `Csac` type-20 399, verifies 396/421
+    search-steer and then freeze on the shipped group-32 send (pool `0x57d`) while non-group-32 163 is
+    untouched and live type-20 399 keeps `(0x2D, 0)` unconsumed in its `CommandQueue`, and exercises 399's
+    retire script `0x577`.
+- **Mutations killed on the 20 focused tests:** loader call removed in `LevelScene.cs` (2 failures),
+  `DispatchModelVariantCommands` bypassed in `StepMessage6` (6 failures), flag-`0x04` early return
+  bypassed in `Tick` (5 failures), `Tick` bypassed in `StepMessage6` (5 failures), `PurchasePadSystem`
+  `IEntityCommandTarget` routing restricted back to `SpawnedCsacUnit` (2 failures).
+
 ## Open
 
-- **Cact placement of the shipped receivers.** M3B 55/163 and M4A1 396/421 are load-time actors;
-  the port's `MapObjectRegistry.CreateMissionObject` (not editable in this delivery) returns null
-  for types 6 and 8, so a Crime War scene does not place them. The regressions spawn the shipped
-  record through the Csac path of the same handler (func_8006125C -> message 2 -> func_8002C584);
-  the Cact branch of gLoadActorChunk (func_8004D6D4) remains to be ported for the linked kinds.
-- The M3B scene delivers the stop send on its second frame through the type-95 trigger scripts;
-  retail runs those scripts from their own trigger conditions, which this delivery did not audit.
+- `Cact` type 8 (e.g. M4A1 carries 31 `Cact` type-8 records) and the remaining `Cact` linked-prop
+  dispatch types (`30`, `33`, `36`) are not loaded by `CactLinkedPropLoader` (scoped to type 6).
 - The View's slot-to-unit lookups (`LevelSceneArmy.FindArmyUnitBySlot`, `LevelEnemyFire`) match
-  `LinkedTurret` only, so a firing type-6 prop's muzzle falls back to the actor position instead
-  of the model part vertex (func_80017668 through obj +0x28).
-- The scheduler step's own pass over the +0xC slots (gStepAttackScheduler.c:162-167 ->
-  func_8005FFB8, opcodes 0x1E..0x26) reads the port's owner-block queue, which
-  `PurchasePadSystem.SendEntityCommand` does not fill: a foreign 0x1E..0x26 pair stays queued in
-  the port where retail would apply it (type 8 and type 6 alike).
-- Only spawned Csac units receive tag/group sends of kinds without a port handler; markers,
-  elevators, pads and the players keep their kind-specific routes.
-- The spin block (:174-180, flag 2) and the animation step at :293-296 for the type-8 turret, which
-  also runs under flag 0x04, have no linked-gun counterpart in the port; the kind-6 prop ports the
+  `LinkedTurret` on `SpawnedCsacUnit` only, so a firing type-6 prop's muzzle falls back to the actor
+  position instead of the model part vertex (`func_80017668` through `obj +0x28`), and `LevelScene.Render`
+  only iterates `SpawnedCsacUnit`s (`CactLinkedPropEntity` meshes are not drawn in the unit pass).
+- The scheduler step's own pass over the `+0xC` slots (`gStepAttackScheduler.c:162-167` ->
+  `func_8005FFB8`, opcodes `0x1E..0x26`) reads the port's owner-block queue (`EnemyEntity.Queue`), which
+  `PurchasePadSystem.SendEntityCommand` does not fill: foreign `0x1E..0x26` / `0x3E` pairs (seen in
+  M4A1 script `0x21a` for 421, `0x577` for group 32, and M3B `0x1f3` for 55) stay queued in
+  `EntityCommandQueue` where retail would apply them.
+- Only `SpawnedCsacUnit` and `CactLinkedPropEntity` receive unhandled tag/group sends via
+  `PurchasePadSystem` (`IEntityCommandTarget`); markers, elevators, movers, pads and players keep their
+  own routes.
+- The spin block (`:174-180`, flag 2) and the animation step at `:293-296` for the type-8 turret, which
+  also runs under flag `0x04`, have no linked-gun counterpart in the port; the kind-6 prop ports the
   animation step but not the spin.
-- The port carries no obj +0x68 radius for the prop or its candidates, so the :206 limit compares
+- The port carries no `obj +0x68` radius for the prop or its candidates, so the `:206` limit compares
   the plain vector length.
