@@ -34,6 +34,49 @@ HUD transformation up to the drawn arrow position and compare with retail.
 - The comparison attributes the deviations in direction and distance to a concrete step
   of the draw chain, or proves which of the checked steps match retail.
 
+## Status
+
+Symptom explained as retail behaviour and pinned by a regression; awaiting Kai's live-window confirmation.
+
+## Implementation
+
+- **The white mark is the HUD-relative heading tick, not an arrow on the mech.** Retail
+  `func_80047F30` (`gDrawInGameHud.c:201-202`) reaches `func_8004EDC8`
+  (`gDrawTargetMarkers.c:60`) and `func_8005A9C4` (`gDrawRadarMarkers.c:109-112`), which
+  emit a `LINE_F2` via `func_8005A740` (`gEmitAngledLine.c:41-58`): code `0x40808080`
+  (opcode `0x40`, grey `0x808080`; the `0xF8F8F8`/`0xF800` call-site arguments are ignored),
+  a 6 px segment at radius 24..30 px around the radar origin (`0x280000` = 40 px on side 0,
+  y bias `0x2C0000` = 44 px), rotated by `-(heading) - 0x800`. The tick sits on the radar
+  ring and rotates with the mech; it never attaches to the mech model, so "too far from the
+  mech" is the retail placement.
+- **Chain walk (origin -> endpoints -> viewport offset -> pixels): every stage matches.**
+  Endpoints derived independently from `gEmitAngledLine.c:54-57` with the retail sine table
+  `D_8009A234` (cross-checked against the `LINE` cases of `radar-markers.vectors`):
+  heading 0 -> `(16,44)->(10,44)`, heading 64 -> `(16,46)->(10,46)`, heading 341 ->
+  `(19,55)->(14,58)`. The port emits identical packets and the production painter
+  rasterises them identically; both builds carry absolute screen coordinates in the packet,
+  so no further viewport offset exists in either.
+- **Reproduction.** The CONFT spawn pose is exactly the reported frame 8386 (slot 0,
+  heading 0, X/Z `(581632, 739062)`). Rendering the retail level through `MenuFlow` and
+  `InGameHud.Paint` at headings 0/64/341 lights exactly the predicted grey pixels and
+  nothing else: at heading 0 the only exact `0x808080` pixels of the whole frame are
+  `x=10..16, y=44` (the retail capture), at heading 64 `x=10..16, y=46`, at heading 341 the
+  diagonal `(19,55),(17-18,56),(15-16,57),(14,58)`.
+- **Regression.** `RadarHeadingIndicatorTests.ReportedFramesPinTheHeadingLineThroughMenuHudAndPainter`
+  pins both reported frames and the strongly non-cardinal heading 341 through
+  `MenuFlow.BuildHud` and the real painter: wiring (heading/side), origin `0x280000`, angle
+  `-(heading)-0x800`, code word `0x40808080`, endpoints, and the exact full-frame `0x808080`
+  raster. Mutation-proven RED then GREEN: dropping the sign flip fails at heading 64 (angle
+  -1984 vs -2112), a one-pixel y-bias offset fails at heading 0 (endpoints y 45 vs 44), and
+  a painter-only one-pixel x shift fails the raster assertion while the endpoints still
+  pass. Heading 0 alone cannot catch the sign flip (cardinal), which is why 64 and 341 are
+  pinned as well.
+- **What Kai should look at.** In the game window (`tools/FcMainMenu`, CONFT), the grey tick
+  on the left radar ring is the heading indicator: it sits 24..30 px from the radar centre
+  (the centre marks the mech), rotates with Left/Right, and by design never touches the
+  mech. The renders above go through the same `MenuFlow.RenderScene` paint call the window
+  uses, but a fixture or render does not replace the live-window comparison.
+
 ## Open
 
 - Original CONFT gameplay (PCSX-ReARMed, retail SLUS-00739, 320×240, slot 0): the capture and
