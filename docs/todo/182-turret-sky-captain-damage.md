@@ -4,12 +4,17 @@ During the Precinct Assault playtest, turret fire appeared not to damage Sky Cap
 
 ## Status
 
-FIXED (task/eight-1208-182) — a demonstrated port divergence, not a miss and not misleading feedback.
-Retail delivers a turret's type-2 direct shot to the Sky Captain drone through the region pair pass
-and subtracts the weapon damage from its health; the port never offered the drone to its enemy-shot
-contact pass, so a bolt that reached the drone changed nothing. `LevelEnemyFire.DeliverContacts` now
-adds the world's `ExtraRadialRecipients` (the port's list for retail table members kept outside
-`Active`, which already holds the Captain) to its candidates. Damage rules are unchanged.
+PARTIAL (task/eight-1208-182) — one demonstrated port divergence is fixed; the CONFT record-26
+scenario still does not match the original end to end, and the playtest occurrence is unidentified.
+
+- Delivered slice (candidate membership, `b2f46ec`): retail offers the Sky Captain drone (a normal
+  D_800A8F90 member) to every projectile pair, but the port's enemy-shot contact pass never saw it,
+  so no turret bolt could change its health. `LevelEnemyFire.DeliverContacts` now also walks
+  `EntityWorld.ExtraRadialRecipients`. Damage rules are unchanged.
+- Not delivered (moved to `183-turret-direct-shot-contact-parity.md`): the turret aims at the wrong
+  drone point (`obj+0x50` instead of `obj+0x5C`), and the port accepts enemy-shot contacts on the
+  coarse pair gate alone. Because of both, the port damages the drone on a trajectory the original
+  pair code rejects (see "Reconciliation" below).
 
 ## Evidence
 
@@ -136,24 +141,60 @@ Reproduce the report with a known turret and map, starting with CONFT record 26 
     `OwnTurretShotInFlightDoesNotDamageAGroundedCorpse` (`:145–148`) asserts `!sky.Visible`,
     `target.PairCoord == null`, `target.Health == 750`, and `(target.Flags & LiveEntity.DamagedFlag) == 0`.
 
+## Reconciliation of the two runs (Opus, base `bb195c8`)
+
+Re-ran `bash obj/todo182-qemu/run_probe.sh` (exit 0, `ALL_CASES_PASS`, 5088 COP2 traps). What the
+two sides actually show:
+
+- **Fired.** The port fires (production frame, `FiredCount` rises, bolt in flight). The original
+  side never executed targeting or projectile spawn: the QEMU probe starts at the pair pass with the
+  bolt state copied from the `.NET` trace. "Fired" on the original side is source-derived only
+  (`gFireEntityWeapon.c:241-256` type 2 → `gSpawnDirectShot`), not observed.
+- **Contact, same trajectory.** On the unadjusted `.NET` trajectory the port accepts at frame 21
+  (coarse `ReachesPartTest` with a 0x400 bolt box). The original rejects every sampled frame 21–39:
+  frame 21 by `gTestPartPairHit` (mask 0, case F), frames 24–31 by the
+  `gTestEntityPairCollision.c:94` height slab (`|dy| >= 2896`, case U at frame 27), the rest by
+  the coarse gate. So **with the current port aim, the original would leave health at 750 where the
+  port goes 750 → 650.**
+- **The 650 positive is a different trajectory.** Cases A/B/G/H move the bolt Y by −2912 (to the
+  drone's `obj+0x5C` height); they prove the original pair/damage chain accepts a turret bolt on
+  the drone, not that it accepts the port's bolt.
+- **Cause of the height gap (source-proven).** `gFireEntityWeapon.c:254-256` aims type 2 at
+  `s1 + 0x5C` (`gSolveLeadDirection`), and the drone's `+0x5C` is the basis-transformed 3DBB frame
+  centre written last in every drone tick (`gUpdateStrategicDrone.c:233` → `gUpdateHoverEnemy.c:381-384`),
+  the value the port already computes as `SkyCaptainTarget.PairCoord`.
+  `LevelSceneArmy.SyncArmySkyCaptainCandidate` publishes `drone.Body.Pos` (`+0x50`) as `Vec5C`.
+- **Experimental aim fix (not delivered, see #183).** Publishing `PairCoord` as the candidate's
+  `Vec5C` and regenerating the trace from the unchanged positive test scenario gives: first shot
+  frame 10, port contact frame 175 (750 → 650). Running the original pair code on that **unadjusted**
+  trajectory (private copy `obj/todo182-qemu-postfix/`, exit 0, `ALL_CASES_PASS`, 6464 COP2 traps):
+  frame 175 part mask 0 (reject), frames 176–184 `0x80004000`, message 11, 750 → 650,
+  `+0x24 = 0x02092348`, script 1 (src 26); frames 185+ reject. Same outcome in both, contact one
+  frame earlier in the port (coarse-only gate). The patch is not committed because it turns six
+  existing out-of-scope tests red; details in #183.
+
 ## Acceptance
 
-- Identify the map, turret record/type and team, weapon, and target state. Record whether the shot was fired, whether contact was accepted, and Sky Captain's health before and after the shot in both versions. — Done above: fired yes in both; contact accepted in retail (probe Cases A/B with `PairCoord.Y` alignment; unadjusted `.NET` trajectory hits coarse `0x400` in port at frame 21 vs `|dy| >= 2896` slab gate at `:94` on frames 24–31 in retail) and in the port after the fix, not before; health 750 → 650 in both.
-- If the port diverges, cover the corrected behavior with a regression test that fires through the production turret update and asserts the resulting health; do not inject the hit directly. Include a miss or rejection control. If the behavior already matches the original in the reported case, document the evidence instead of changing damage rules. — Done: `TurretSkyCaptainDamageTests` (2 passed, 0 failed, 0 skipped with `FC_REQUIRE_RETAIL=1`).
+- Identify the map, turret record/type and team, weapon, and target state. Record whether the shot
+  was fired, whether contact was accepted, and Sky Captain's health before and after the shot in
+  both versions. — Identified (CONFT record 26, type 8, team 1, key 3 type 2, damage 100; drone
+  record 287, 750). Port: fired yes, contact accepted, 750 → 650. Original: firing not executed
+  (source only); on the port's trajectory contact rejected, health 750; on a −2912 Y-adjusted
+  replay, accepted, 750 → 650. **Not met as "same in both"** until #183's aim fix lands.
+- If the port diverges, cover the corrected behavior with a regression test that fires through the
+  production turret update and asserts the resulting health; do not inject the hit directly. Include
+  a miss or rejection control. — Met for the membership slice only:
+  `TurretSkyCaptainDamageTests` (positive 750 → 650 RED without `b2f46ec`; grounded-corpse
+  rejection control). The positive currently passes on a trajectory the original rejects; it proves
+  the drone reaches the contact pass, not trajectory parity.
 
 ## Open
 
-- A pure geometric miss could not be arranged through the production path: the drone's pair
-  volume (radius 10736 plus the bolt's 1024) is large against the slot range and the bolt leash
-  (both 6144 << 4), and the turret aims at the drone. The rejection control therefore uses the
-  grounded corpse; retail's miss (probe Case C), owner gate (Case D), `+0x24` `0x80` guard
-  (Case E), and frame-21 part-miss (Case F) are covered by the original-side probe only.
-- `LevelEnemyFire` still accepts a contact on the coarse pair gate alone
-  (`EntityPairCollision.ReachesPartTest`) and gives its bolt a 0x400/0x400/0x400 coordinate, while
-  retail runs the two-sided part test (`gTestPartPairHit`, models 56 and 14 both carry parts) and
-  the bolt's own 3DBB radius 280 << 4 (`H = 0`). Additionally, `LevelSceneArmy.SyncArmySkyCaptainCandidate`
-  publishes `drone.Body.Pos` rather than `PairCoord` (`obj+0x5C`) into `Vec5C`, shifting the port's
-  turret aim ~2633 units higher in Y on the `TurretSkyCaptainDamageTests` frame. These pre-existing
-  port behaviors are not changed here.
-- The exact playtest occurrence (map, turret, moment) remains unidentified; the resolved scenario
-  is record 26 on CONFT, the candidate named in this todo (not equated with Kai's unrecorded live playtest).
+- #183: aim at `obj+0x5C` and enemy-shot part test / bolt model box (the remaining divergences of
+  this scenario).
+- A pure geometric miss could not be arranged through the production path; retail's miss (case C),
+  owner gate (D), `+0x24` `0x80` guard (E), and part miss (F) are covered by the original-side
+  probe only.
+- The exact playtest occurrence (map, turret, moment) remains unidentified; record 26 on CONFT is
+  the candidate named in this todo, not Kai's unrecorded live playtest. Close this todo only after
+  #183 delivers and the scenario matches in both versions, or with Kai's decision on the playtest.
