@@ -207,6 +207,7 @@ public sealed class SpawnedCsacUnit : LiveEntity, IRegisteredMapObject, ICsacNod
             // The unit's own entity block: func_80060238 uses it as the actor and
             // func_800600E8 as the search context (8004E80C.c:113-134 reads its position).
             _attackOwner = attackWorld.NewOwner();
+            _attackOwner.Id = id;
             _attackOwner.Mode16 = (byte)EntityType;
             _attackOwner.Type18 = (byte)Team;
             _attackOwner.Word14 = (ushort)RecordId;
@@ -214,10 +215,14 @@ public sealed class SpawnedCsacUnit : LiveEntity, IRegisteredMapObject, ICsacNod
             SyncAttackOwner();
             // Type 9 steps the slot from the tail of func_800324E0 (800324E0.c:372-373), and only
             // when the entity's +0xA0 word is set - gInitHoverEnemy stores the slot pointer there
-            // (80032180.c:205), so an armed unit carries a non-zero word.
+            // (80032180.c:205), so an armed unit carries a non-zero word. Also bind the attack
+            // world/owner so gUpdateHoverEnemy.c:171-175 can run gFindTargetEntity and keep state 0
+            // alive at gUpdateHoverEnemy.c:228-237.
             if (_hoverWorld is not null)
             {
                 _hoverWorld.AttackStep = StepArmyAttack;
+                _hoverWorld.AttackWorld = attackWorld;
+                _hoverWorld.AttackOwner = _attackOwner;
                 if (HoverMover is { } hover && ArmyHandler.HasAttack) hover.FA0 = 1;
             }
         }
@@ -429,9 +434,12 @@ public sealed class SpawnedCsacUnit : LiveEntity, IRegisteredMapObject, ICsacNod
                 hover.Pos[1] = Y;
                 hover.Pos[2] = Z;
             }
+            _hoverWorld.RefreshTrackedTarget(hover);
+            SyncAttackOwner();
             // 80032F3C.c:72-73 -> 800324E0.c:154-386
             HoverEnemyTick.Tick(hover, dt, _hoverWorld);
             SyncFromHoverMover();
+            SyncAttackOwner();
             return;
         }
 
@@ -539,6 +547,14 @@ public sealed class SpawnedCsacUnit : LiveEntity, IRegisteredMapObject, ICsacNod
         _attackOwner.State1C = (Flags & RetiredFlag) != 0 ? unchecked((short)-1) : (short)0;
     }
 
+    internal void RetireAttackOwner()
+    {
+        if (_attackOwner is null) return;
+        _attackOwner.Id = 0;
+        _attackOwner.FlagWord24 = Flags | RetiredFlag;
+        _attackOwner.State1C = unchecked((short)-1);
+    }
+
     private void SyncFromHoverMover()
     {
         if (HoverMover is not { } hover) return;
@@ -583,11 +599,73 @@ public sealed class SpawnedCsacUnit : LiveEntity, IRegisteredMapObject, ICsacNod
             ? _heightGrid.Sample(pos)
             : _groundSampler?.Invoke(pos[0], pos[2]) ?? 0;
         public int GetGroundHeight(int[] pos) => _groundSampler?.Invoke(pos[0], pos[2]) ?? 0;
-        public HoverEnemyHit? FindTargetEntity(HoverEnemy o) => null;
+        public HoverEnemyHit? FindTargetEntity(HoverEnemy o)
+        {
+            if (Owner is not null && AttackWorld is { } world && AttackOwner is { } owner)
+            {
+                Owner.SyncFromHoverMover();
+                Owner.SyncAttackOwner();
+                // gUpdateHoverEnemy.c:171-175: gFindTargetEntity(o, o->f105, o->f106, o->f104,
+                // o->f108 << 4, 0xFFFF0000, 0). State 0 survives gUpdateHoverEnemy.c:228-237 only
+                // while o->fC8 != 0, which is what allows the tail at gUpdateHoverEnemy.c:371-373
+                // to step the +0xA0 attack scheduler.
+                var found = EnemyAttackScheduler.FindTargetEntity(
+                    owner,
+                    world.Entities.ToArray(),
+                    o.F105,
+                    o.F106,
+                    o.F104,
+                    o.F108 << 4,
+                    unchecked((int)0xFFFF0000),
+                    0,
+                    _nextRandom);
+                if (found is not null)
+                {
+                    _trackedEntity = found;
+                    _trackedHit = new HoverEnemyHit
+                    {
+                        Id = found.Id,
+                        F14 = found.Team14,
+                        Pos = new[] { found.PositionX, found.PositionY, found.PositionZ },
+                    };
+                    return _trackedHit;
+                }
+            }
+            _trackedEntity = null;
+            _trackedHit = null;
+            return null;
+        }
+
+        internal EnemyWorld? AttackWorld { get; set; }
+        internal EnemyEntity? AttackOwner { get; set; }
+        private EnemyEntity? _trackedEntity;
+        private HoverEnemyHit? _trackedHit;
+
+        internal void RefreshTrackedTarget(HoverEnemy o)
+        {
+            if (_trackedEntity is { } entity && _trackedHit is { } hit && ReferenceEquals(o.C8, hit))
+            {
+                hit.Id = entity.Id;
+                hit.F14 = entity.Team14;
+                hit.Pos[0] = entity.PositionX;
+                hit.Pos[1] = entity.PositionY;
+                hit.Pos[2] = entity.PositionZ;
+            }
+            else
+            {
+                _trackedEntity = null;
+                _trackedHit = null;
+            }
+        }
+
         // 800324E0.c:372-373 steps the entity's +0xA0 slot; the unit forwards that to its
         // ArmyTypeHandler slot so a type-9 drone fires from the same place as retail.
         public Func<int, int>? AttackStep { get; set; }
-        public void StepAttackScheduler(HoverEnemy o, int dt) => AttackStep?.Invoke(dt);
+        public void StepAttackScheduler(HoverEnemy o, int dt)
+        {
+            Owner?.SyncFromHoverMover();
+            AttackStep?.Invoke(dt);
+        }
         public void SpawnEntitySlotTypes(int tableIndex, HoverEnemy o, int a2, int a3, int a4) { }
         public void FlagQuartileChange(HoverEnemy o, int previousHealth)
         {
@@ -1243,7 +1321,10 @@ public sealed class CsacUnitSpawner
         ArgumentNullException.ThrowIfNull(entity);
         // The sweep unlinks and frees the same instance (8004D598.c:54-66); stop its broadcasts too.
         if (entity is SpawnedCsacUnit unit)
+        {
+            unit.RetireAttackOwner();
             _registry?.LiveObjects.Unregister(unit);
+        }
 
         int targetId = entity.RecordId;
         for (int i = 0; i < _count; i++)
