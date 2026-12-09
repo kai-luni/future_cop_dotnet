@@ -162,7 +162,7 @@ public sealed class CactLinkedPropEntity : LiveEntity, IEntityCommandTarget, ICs
     {
         var coord = PairCoord ?? CollisionCoord.FromFrameBounds(X, Y, Z, Array.Empty<short[]>());
         return new GroundObjectPose(Flags, Placement.Pose.W, X, Y, Z,
-            new Vec3(coord.X, coord.Y, coord.Z), (short)coord.Width);
+            new Vec3(coord.X, coord.Y, coord.Z), (short)coord.Width);   // 0x80063284; func_80013AF0 0x80013B44
     }
 
     internal void ArmAttack(EnemyWorld attackWorld)
