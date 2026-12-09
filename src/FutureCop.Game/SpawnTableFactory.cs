@@ -313,7 +313,20 @@ public sealed class SpawnTableFactory
         emitter.Random = Random;
         emitter.HasOwner = hasOwner;
         if (hasOwner && ownerBlock is { Length: >= 9 } basis)
+        {
             emitter.UpdateOwnerBlock(basis, position.X, position.Y, position.Z);
+        }
+        else if (hasOwner)
+        {
+            // gGetObjectTransform returns the owner's block, never an identity at the world origin.
+            // A caller that supplies no basis still carries the owner position - the position the
+            // spawn placed the object at - with the identity rotation, so the point-tile cull of
+            // gDrawObjectPointTiles.c:62-83 measures the owner position, the same point the
+            // object position +0x28..0x30 gave before the owner block existed.
+            emitter.OwnerBlock[9] = position.X;
+            emitter.OwnerBlock[10] = position.Y;
+            emitter.OwnerBlock[11] = position.Z;
+        }
 
         if (emitter.OnMessage(0, ParticlePoolState) == 0)
         {
