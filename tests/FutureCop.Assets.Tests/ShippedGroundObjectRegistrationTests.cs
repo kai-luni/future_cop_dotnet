@@ -232,4 +232,62 @@ public sealed class ShippedGroundObjectRegistrationTests
         Assert.Same(prop, hit.Surface);
         Assert.Equal(prop.GroundKind, hit.Id);
     }
+
+    /// <summary>
+    /// Todo 123, box base index (<c>8006320C.c:61</c>: <c>offset = (t-&gt;index &lt;&lt; 4) + 8</c> with
+    /// <c>t-&gt;index</c> = <c>lh(obj + 0x70)</c>). Census of that halfword over the shipped ground
+    /// objects, walker parked on each object, 120 production frames apiece, all 14 loadable shipped
+    /// missions: the 22 type-12 props (M2C 13, OV 3, M1A1 2, M3B 2, LAX1 1, M3A 1), the ten
+    /// option-bit-4 movers (M3B 26/72/73, OV 28/128/179/180/276/431/443/647) and the single registered
+    /// Cact linked prop (M4A1 163) never left frame 0. Models 18/53/99 carry several boxes, so a
+    /// non-zero index would have changed which box the walk visits. The animation that could move
+    /// the index is live in the same archives - M4A1 type-8 record 162 (model 50, 12 boxes) swings
+    /// 0..11 and M3A type-6 records 211/213/214 (model 70, 15 boxes) swing 0..9 - but none of them
+    /// carries tACT +0x40 bit 0x10, so none is registered. The non-zero base itself is therefore
+    /// pinned by the synthetic entry regression
+    /// (<see cref="GroundObjectQueryTests.LiveEntry_BoxWalkStartsAtThePoseFrameIndex_NotAtFrameZero"/>);
+    /// this test records the negative census and proves it is not vacuous.
+    /// </summary>
+    [MissionFact(M4A1)]
+    public void ShippedM4A1Record163_FrameIndexStaysZero_AndTheAnimatingNeighbourIsNotRegistered()
+    {
+        var scene = new LevelScene(RetailMissions.Find(M4A1)!) { EnableCsacSpawner = true };
+        scene.EnableObjectives();
+        var prop = Assert.Single(scene.Entities!.Units.OfType<CactLinkedPropEntity>(), e => e.RecordId == 163);
+        var model = Assert.IsType<Model>(prop.Placement.Model);
+        Assert.Equal(5, model.FrameBounds.Count);
+        // No clip table, so func_80044B34 (gUpdatePropTick.c:294) cannot move the track and
+        // func_800175F8 (gSetModelFrame.c:70-76) early-returns on the unchanged frame.
+        Assert.Empty(model.AnimationClips);
+        Assert.Null(prop.Animation);
+
+        PlaceWalker(scene, prop.X, prop.Z);
+        for (int tick = 0; tick < 40; tick++)
+        {
+            Frame(scene);
+            Assert.Equal(0, prop.GroundObjectPose().Frame);   // obj +0x70
+        }
+        var hit = Assert.IsType<GroundObjectHit>(
+            scene.ObjectRegistry.ProbeGroundObjects(BoxTopProbe(model, prop.GroundObjectPose())));
+        Assert.Same(prop, hit.Surface);
+        Assert.Equal(0, hit.Id);
+
+        // The animation that could move the base is live in this mission, and it is not registered.
+        var neighbour = Assert.Single(scene.Entities.Units.OfType<CactLinkedPropEntity>(), e => e.RecordId == 162);
+        Assert.Equal(8, neighbour.Record.Type);
+        Assert.Equal(0x23, neighbour.Record.U8(0x40));
+        Assert.Equal(0, neighbour.Record.U8(0x40) & 0x10);
+        Assert.Equal(12, neighbour.Placement.Model!.FrameBounds.Count);
+        Assert.True(neighbour.Animation is { IsAnimated: true });
+        PlaceWalker(scene, neighbour.X, neighbour.Z);
+        int frame = 0;
+        for (int tick = 0; tick < 120 && frame == 0; tick++)
+        {
+            Frame(scene);
+            frame = neighbour.Animation!.Frame;
+        }
+        Assert.NotEqual(0, frame);
+        var neighbourProbe = BoxTopProbe(neighbour.Placement.Model, neighbour.GroundObjectPose());
+        Assert.NotSame(neighbour, scene.ObjectRegistry.ProbeGroundObjects(neighbourProbe)?.Surface);
+    }
 }
