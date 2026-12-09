@@ -199,6 +199,51 @@ public sealed class RocketSlotHitTests
     }
 
     /// <summary>
+    /// A type-9 Csac aircraft is a lock candidate like any other unit (LevelScene offers every
+    /// <c>SpawnedCsacUnit</c> with its team word to gAcquirePlayerLockOnTarget), and its pair is
+    /// written at spawn: <c>obj-&gt;unk84 = obj-&gt;unkF4 &gt;&gt; 8</c> after
+    /// <c>obj-&gt;unkF4 = (src-&gt;unk46 &lt;&lt; 12) / 300</c> (gInitHoverEnemy.c:232-233), with
+    /// gUpdateHoverEnemy.c:344-350 advancing the <c>+0x78</c> accumulator and normalising it. The
+    /// action-2 shot at a locked type-9 aircraft therefore marches the solver along
+    /// <see cref="HoverEnemy.Dir"/> by <c>F4 &gt;&gt; 8</c>, not along the plain lock line.
+    /// </summary>
+    [ConftFact]
+    public void LockedActionTwoLeadsAHoveringUnit()
+    {
+        var scene = new LevelScene(LevelSceneRetirementTests.FindMission()!) { EnableCsacSpawner = true };
+        scene.EnableMechMovement();
+        scene.EnableFiring();
+        var weapons = scene.Weapons!;
+        EquipLeadShot(weapons);
+
+        var (flyer, hover) = LockHover(scene);
+        Assert.NotEqual(0, hover.F4 >> 8);
+
+        var shot = Fire(weapons, scene, reserveHalf: false);
+        Assert.Equal(2, shot.Definition.Action);
+
+        Assert.Same(flyer, weapons.LockedEntity!.Invoke());
+        var lockPoint = scene.HudLockedTarget!.Value;
+        // The dispatch's call shape, with the flyer's own +0x78/+0x84 pair as the C writes it.
+        var expected = new int[3];
+        LeadDirectionSolver.Solve(
+            new[] { shot.Muzzle.X, shot.Muzzle.Y, shot.Muzzle.Z }, expected,
+            shot.Definition.SpeedWord, shot.Definition.ArcWord << 4,
+            new[] { lockPoint.X, lockPoint.Y, lockPoint.Z },
+            new[] { hover.Dir[0], hover.Dir[1], hover.Dir[2] }, hover.F4 >> 8);
+        Assert.Equal(expected, shot.Direction);
+
+        // Not the plain lock line of :170-176 (the answer of a block whose +0x84 is the zero of
+        // gInitEntityBase.c:164), and not the facing axis of :146-151.
+        var lockLine = new[] { lockPoint.X - shot.Muzzle.X, lockPoint.Y - shot.Muzzle.Y, lockPoint.Z - shot.Muzzle.Z };
+        MechMath.Normalize(lockLine);
+        Assert.NotEqual(lockLine, shot.Direction);
+        var facing = new[] { 0, 0, 0x10000 };
+        MechMath.Normalize(facing);
+        Assert.NotEqual(facing, shot.Direction);
+    }
+
+    /// <summary>
     /// gWeaponFireDispatch.c:170-180: action 2 falls back to action 1 only without a lock, so the
     /// no-lock shot flies along the owner axis like every other direct action of :146-151.
     /// </summary>
@@ -250,6 +295,29 @@ public sealed class RocketSlotHitTests
         for (int i = 0; i < 3; i++) Frame(scene);
         Assert.Same(tank, scene.Weapons!.LockedEntity!.Invoke());
         return (tank, rail);
+    }
+
+    /// <summary>
+    /// Spawns Csac record 99 (team-2 type-9 aircraft) and puts the walker behind and beside it, inside
+    /// the 0x18000 lock box and the 0xF9EE cone, so the aircraft of that record is the lock while its
+    /// hover tick keeps stepping and turning.
+    /// </summary>
+    private static (SpawnedCsacUnit Flyer, HoverEnemy Hover) LockHover(LevelScene scene)
+    {
+        Assert.Equal(LeadShotId, scene.Weapons!.Slots.SlotIds[1]);
+        Assert.True(scene.CsacSpawner!.ApplyCommandById(99, CsacUnitSpawner.CommandQueueBurst, 1));
+        Frame(scene);
+        var flyer = Assert.Single(scene.CsacSpawner.SpawnedUnits.Where(unit => unit.RecordId == 99));
+        Assert.Equal(BuildOrderSpawner.AircraftEntityType, flyer.EntityType);
+        var hover = flyer.HoverMover ?? throw new InvalidOperationException("the aircraft has no hover mover");
+        var walker = scene.Walker!;
+        (walker.X, walker.Y, walker.Z) = (hover.Pos[0] - 0x3000, walker.Y, hover.Pos[2] - 0x10000);
+        walker.Angle = 0;
+        walker.AxisX = 0;
+        walker.AxisZ = 0x10000;
+        for (int i = 0; i < 3; i++) Frame(scene);
+        Assert.Same(flyer, scene.Weapons!.LockedEntity!.Invoke());
+        return (flyer, hover);
     }
 
     private static Shot Fire(LevelWeapons weapons, LevelScene scene, bool reserveHalf)

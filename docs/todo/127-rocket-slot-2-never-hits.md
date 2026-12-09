@@ -92,15 +92,23 @@ weapon of the default loadout, not an exotic pick.
   function with the same rounding as `gSolveLeadDirection.c` (`dir * scale >> 10`, the `scale << 4 <
   step` iteration budget of 8, `travelled >= distance || travelled >= arg3`, the half-step bias and the
   final normalise), so nothing was duplicated: the enemy path (`func_8005F6E8`) already calls it with
-  its own `<< 4` step. `LevelWeapons.TargetMotion` supplies the pair: the rail mover publishes `+0x78`
-  and `+0x84` (`gStepPathMover.c:183`, `:248`), every other lockable block answers zeros where the
-  solver's step is zero and its result is the plain `normalize(posB - posA)` of `:170-176`. The action-2
-  spawn keeps `t1` = the lock and `t2` = 0 (`:205-212`), so the shot carries the pursuit word and no
-  secondary column of its own.
-- Tests, both through `LevelScene` + `LevelWeapons` (`RocketSlotHitTests`):
+  its own `<< 4` step. `LevelWeapons.TargetMotion` supplies the pair from the two kinds of block that
+  publish it in retail: the rail mover, where `gStepPathMover.c:183` writes the current speed to
+  `op + 0x84` and `:248` the heading to `op + 0x78`; and a hover unit, where `gInitHoverEnemy.c:232-233`
+  stores `obj->unk84 = obj->unkF4 >> 8` after `obj->unkF4 = (src->unk46 << 12) / 300` while
+  `gUpdateHoverEnemy.c:344-350` keeps the `f78` accumulator normalised. `HoverEnemy` carries both words
+  (`Dir` = `+0x78`, `F4` = `+0xF4`), nothing rewrites `+0xF4` after the spawn, so a locked flyer answers
+  `(Dir, F4 >> 8)`. Every other block answers zeros like an unwritten retail block
+  (`gInitEntityBase.c:164` stores `+0x84 = 0`), where the solver's step is zero and its result is the
+  plain `normalize(posB - posA)` of `:170-176`. The action-2 spawn keeps `t1` = the lock and `t2` = 0
+  (`:205-212`), so the shot carries the pursuit word and no secondary column of its own.
+- Tests, all through `LevelScene` + `LevelWeapons` (`RocketSlotHitTests`):
   `LockedActionTwoSolvesTheLeadDirection` fires registry id `0x13` (both halves action `2`) out of slot
   2 at a locked, rail-moving team-2 tank (Csac record 57) and pins the launch vector against
   `LeadDirectionSolver.Solve` for that target state, against the lock line and against the facing axis;
+  `LockedActionTwoLeadsAHoveringUnit` fires the same record at a locked team-2 type-9 aircraft (Csac
+  record 99) and pins the launch vector against `Solve` with that flyer's live `Dir` and `F4 >> 8`
+  (`27962 >> 8 = 109`), against the lock line and against the facing axis;
   `ActionTwoWithoutLockFiresAlongTheFacingAxis` pins the no-lock branch (facing axis, `PursuitState` 0,
   no `PursuitTarget`).
 - Mutation proof: reverting `TryFireSlot` to the unconditional action-2 remap and dropping the solver
@@ -111,6 +119,14 @@ weapon of the default loadout, not an exotic pick.
   `[-40573, -928, -51495]`). The no-lock branch is unchanged by construction, so it goes red only under
   the second mutation, not under the first. `LevelWeapons.cs` was restored byte-identically after each
   mutant (sha256 match) and the worktree left clean.
+- Mutation proof of the hover arm: deleting the `SpawnedCsacUnit { HoverMover: { } hover }` arm of
+  `TargetMotion` (the flyer then answers `(0, 0, 0, 0)` and the solver returns the lock line) fails
+  `LockedActionTwoLeadsAHoveringUnit` (`RocketSlotHitTests.cs:234`: expected `[2446, 57627, 31275]`,
+  got `[3848, 57998, 30484]`) and leaves the other eight rows of `RocketSlotHitTests` - the rail mover
+  and the no-lock cases included - green. Rebuilt between mutant and restore; the restored file matched
+  the pre-mutation sha256 (`4c07c392ac51b1f3bc61eb16f819cb6c5c74f244efe74114aec2eca8464a30f4`).
+- Full retail suite after the hover rework: 4689 passed, 0 failed, 0 skipped (the reviewed head measured
+  4688/0/0; the new fact is the flyer row of `RocketSlotHitTests`).
 - Full retail suite after the change: 4650 passed, 0 failed, 0 skipped (baseline 4648/0/0; the two new
   facts).
 
@@ -120,9 +136,13 @@ weapon of the default loadout, not an exotic pick.
   against the loadout art before closing.
 - Personal playtest through `tools/FcMainMenu` (Csac tank, outpost, Sky Captain) is still
   required for the acceptance; it has not been done.
-- The `+0x84` writer of a hovering lock is not modelled, so the pair `TargetMotion` answers for a
-  flyer is `(0, 0, 0, 0)` and an action-2 shot at one keeps the lock line. Only the rail mover's
-  `+0x78`/`+0x84` pair is ported (`gStepPathMover.c:183`, `:248`).
+- The lead of a locked hover unit rides on its live `+0x78`/`+0xF4` words, so the port matches retail
+  for a type-9 Csac aircraft (`gInitHoverEnemy.c:233`, `gUpdateHoverEnemy.c:344-350`). A lock on the Sky
+  Captain's own block still answers zeros: retail's `+0x84` there is the word `func_80032180` writes
+  inside `gInitStrategicDrone` before `:172-174` scales `+0xF4` by the difficulty, and the port's
+  `StrategicDrone` rewrites the body's `F4`, so that stale scale word is not carried.
+- Whether a player loadout actually reaches a locked hover unit in play is still Kai's playtest
+  question; the fire path itself now leads it, but no report covers a flying lock.
 - The target-velocity lead of `gGuidedProjectileUpdate.c:475-477` (serial newer than the shot's)
   and the "target complete" drop of `:478-486` (`+0x324` halfword of a type 1 / 0x12 target) are
   not ported; neither is reached by a lock on an existing unit.

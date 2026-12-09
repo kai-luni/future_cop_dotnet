@@ -1181,16 +1181,26 @@ public sealed class LevelWeapons
 
     /// <summary>
     /// The <c>+0x78</c> direction triple and the <c>+0x84</c> scale word of a locked block: the pair
-    /// gWeaponFireDispatch.c:198-205 reads for the action-2 march. Only the rail mover publishes
-    /// both words in this port (gStepPathMover.c:183 writes the current speed to <c>op + 0x84</c> and
-    /// :248 the heading to <c>op + 0x78</c>), and it is the only moving block a lock can hold. Every
-    /// other block answers zeros like an unwritten retail block: the solver's step is then zero and
-    /// its result is the plain <c>normalize(posB - posA)</c> of the lock line.
+    /// gWeaponFireDispatch.c:198-205 reads for the action-2 march.
+    /// <list type="bullet">
+    /// <item>A rail mover publishes both words live: gStepPathMover.c:183 writes the current speed to
+    /// <c>op + 0x84</c> and :248 the heading to <c>op + 0x78</c>.</item>
+    /// <item>A hover unit writes the speed word once at spawn, <c>obj-&gt;unk84 = obj-&gt;unkF4 &gt;&gt; 8</c>
+    /// after <c>obj-&gt;unkF4 = (src-&gt;unk46 &lt;&lt; 12) / 300</c> (gInitHoverEnemy.c:232-233), and
+    /// gUpdateHoverEnemy.c:344-350 keeps the <c>+0x78</c> accumulator normalised, so the pair is
+    /// <see cref="HoverEnemy.Dir"/> and <see cref="HoverEnemy.F4"/> <c>&gt;&gt; 8</c>. Nothing rewrites
+    /// <c>+0xF4</c> after the spawn, so reading it live is that stored word.</item>
+    /// </list>
+    /// Every other block answers zeros like an unwritten retail block (gInitEntityBase.c:164 stores
+    /// <c>+0x84 = 0</c>): the solver's step is then zero and its result is the plain
+    /// <c>normalize(posB - posA)</c> of the lock line.
     /// </summary>
     private static (int X, int Y, int Z, int Scale) TargetMotion(LiveEntity? target) => target switch
     {
         SpawnedCsacUnit { RailMover: { IsInitialized: true } rail } =>
             (rail.Dir[0], rail.Dir[1], rail.Dir[2], rail.CurrentSpeed),
+        SpawnedCsacUnit { HoverMover: { } hover } =>
+            (hover.Dir[0], hover.Dir[1], hover.Dir[2], hover.F4 >> 8),
         _ => (0, 0, 0, 0),
     };
 
