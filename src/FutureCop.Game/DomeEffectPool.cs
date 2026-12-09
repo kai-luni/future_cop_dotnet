@@ -38,6 +38,32 @@ public sealed class DomeEffectBlock
 
     /// <summary>Block +0x14: gFrameTime + interval of the last upkeep spend.</summary>
     public int NextSpend;
+
+    /// <summary>
+    /// Block +0x4C: the radius the spring of gUpdateDomeFieldEffect.c:202-206 expands toward. Written
+    /// by the arming branch of gWeaponEffectUpdate.c:89-91 from <c>extra-&gt;low</c> (def + 0x0E).
+    /// </summary>
+    public int TargetRadius;
+
+    /// <summary>
+    /// Block +0x4E: the broad-phase limit of the contact walk, <c>limit = unk4E * 16</c> at
+    /// gUpdateDomeFieldEffect.c:314. Written from <c>extra-&gt;high</c> (def + 0x10), raised to
+    /// <c>low * 8 / 5</c> when it is below the target radius (:91).
+    /// </summary>
+    public int ContactLimit;
+
+    /// <summary>
+    /// Block +0x50: the base damage the contact pins into message 0xE for every candidate kind but
+    /// 2, 7 and 0xF (gUpdateDomeFieldEffect.c:363-365). Written from <c>extra-&gt;other</c>
+    /// (def + 0x0C).
+    /// </summary>
+    public int Damage;
+
+    /// <summary>Block +0x48: the spring radius (:202-206, zeroed while unarmed at :385-388).</summary>
+    public int Radius;
+
+    /// <summary>Block +0x4A: the radius velocity of the spring (:202-206, kicked at :341-346).</summary>
+    public int RadiusVelocity;
 }
 
 /// <summary>

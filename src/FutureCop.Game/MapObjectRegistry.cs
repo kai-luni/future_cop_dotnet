@@ -75,6 +75,16 @@ public sealed class SpawnRecordCell
 
     /// <summary>Flags halfword at +0x32 checked by func_8003C2A4 (8003C2A4.c:68,81).</summary>
     public ushort RecordFlags { get; init; }
+
+    /// <summary>
+    /// Strength halfword at +0x2E: the radial blast strength of gSpawnObjectFromTable.c:411-413 and
+    /// the event id of gHandleObjectEventMessages.c:105. Mutable because gWriteCellEventValue
+    /// (func_8005C048) writes it into the installed record (gWriteCellEventValue.c:58-61).
+    /// </summary>
+    public ushort Unk2E { get; set; }
+
+    /// <summary>Blast radius at +0x30 (gSpawnObjectFromTable.c:412-413); 0 selects the message-9 branch of :415.</summary>
+    public short Unk30 { get; init; }
 }
 
 /// <summary>
@@ -1420,6 +1430,8 @@ public sealed class MapObjectRegistry
         int unk24 = BinaryPrimitives.ReadInt32LittleEndian(data[0x24..]);
         short unk28 = BinaryPrimitives.ReadInt16LittleEndian(data[0x28..]);
         short unk2A = BinaryPrimitives.ReadInt16LittleEndian(data[0x2A..]);
+        ushort unk2E = data.Length >= 0x30 ? BinaryPrimitives.ReadUInt16LittleEndian(data[0x2E..]) : (ushort)0;
+        short unk30 = data.Length >= 0x32 ? BinaryPrimitives.ReadInt16LittleEndian(data[0x30..]) : (short)0;
         ushort recordFlags = data.Length >= 0x34 ? BinaryPrimitives.ReadUInt16LittleEndian(data[0x32..]) : (ushort)0;
         short unk48 = data.Length >= 0x4A ? BinaryPrimitives.ReadInt16LittleEndian(data[0x48..]) : (short)0;
 
@@ -1457,6 +1469,8 @@ public sealed class MapObjectRegistry
             Unk2A = unk2A,
             Unk48 = unk48,
             RecordFlags = recordFlags,
+            Unk2E = unk2E,
+            Unk30 = unk30,
         };
         _spawnRecordCells[SpawnTableRow, id] = cell;
         _spawnRecordMap[SpawnTableRow, id] = 1;
@@ -1468,6 +1482,22 @@ public sealed class MapObjectRegistry
     {
         ValidateRow(row);
         return _spawnRecordCells[row, column];
+    }
+
+    /// <summary>
+    /// Port of the <c>result->def->value = event->value</c> store of gWriteCellEventValue
+    /// (<c>gWriteCellEventValue.c:59-61</c>) on the installed D_800A7040 record, i.e. the word
+    /// gSpawnObjectFromTable.c:411-413 and gHandleObjectEventMessages.c:105 read back. The C only
+    /// writes it when the spawned definition's kind byte (+0x04) is 0x5C.
+    /// </summary>
+    /// <returns>True when a kind-0x5C record of that cell received the value.</returns>
+    public bool SetSpawnCellEventValue(int row, byte column, ushort value)
+    {
+        ValidateRow(row);
+        var cell = _spawnRecordCells[row, column];
+        if (cell is null || cell.Type != SpawnTableEntry.KindDomeMeshEffect) return false;
+        cell.Unk2E = value;
+        return true;
     }
 
     /// <summary>

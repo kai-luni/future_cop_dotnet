@@ -179,6 +179,15 @@ public sealed partial class LevelScene
                 _spawnFactory = SpawnTableFactory.FromMission(_file.Bytes);
                 _spawnFactory.Random = () => unchecked((uint)_weaponRandom.Next());
                 _spawnFactory.OnPeriodicEmitterSpawned = RegisterPeriodicEmitter;
+                // gSpawnObjectFromTable.c:411-413: the record's +0x2E strength and +0x30 radius start
+                // a func_800410BC blast at the spawn point. The walker is the level's active list
+                // (D_800A8F98) and the call carries no source record (D_8009F374 is 0 here).
+                _spawnFactory.OnRadialContact = (position, strength, radius) =>
+                {
+                    if (Entities is { } world)
+                        RadialContactDamage.Apply(world, new[] { position.X, position.Y, position.Z },
+                            strength, radius, 0, null);
+                };
             }
             return _spawnFactory;
         }
@@ -413,6 +422,9 @@ public sealed partial class LevelScene
         // cb.unk00 = self->unk14: the scene passes the player actor id ORed with 0x8000, the same
         // source word the projectile contacts carry (ApplyBaseDamage strips it with 0x7FFF).
         Weapons!.BeamSourceWord = unchecked((uint)Actor.Id) | 0x8000;
+        // The cached owner's team byte the kind-15 proximity test skips
+        // (gStepProjectileMotion.c:170-176,182). The player's own record carries it (obj+0x18).
+        Weapons!.OwnerTeam = _playerTeam;
         // The Captain lives outside the port's entity list, but retail finds it in the collision grid
         // and delivers projectile pairs through message 11 (gTestEntityPairCollision.c:96-99).
         if (_skyCaptain?.Target is { } captain && !Weapons!.ExtraHitTargets.Contains(captain))
@@ -656,6 +668,10 @@ public sealed partial class LevelScene
         vmState.EventRing = new ScriptEventRing(
             () => unchecked((uint)ObjectRegistry.ScreenState),
             () => ScriptVoiceVolume);
+        // D_800A0C30's animation half and func_80029748 live with the request ring: the CANM chunks
+        // are the mission's own (retail queues them as the requested module's chunks arrive, see
+        // PortraitPlayback.StartStream).
+        _portrait = new PortraitPlayback(vmState.EventRing, CanmPortraitBank.FindAll(_file.Bytes));
         var spawnerRecords = records.Where(r => r.Container == EntityContainer.Csac).ToDictionary(r => r.HeaderOffset);
         _purchasePads = PurchasePadSystem.LoadFromMission(_file.Bytes, _csacSpawner, vmState: vmState,
             random: _csacSpawner.Random, world: _entities,
@@ -1287,7 +1303,21 @@ public sealed partial class LevelScene
         // script's accept beep lands, since the pad call sites already consumed their own fires.
         if (_purchasePads is { } pads)
             PlaySessionSfx(pads.VmState.SessionPointerBank[RpnsVmState.PointerBankSfxSlot]);
+        // gParseStreamedModuleChunks (func_8002902C): the requested module's blocks land while the
+        // 0x40 load bit of gServiceStreamRequestQueue.c:115 is set, so the portrait chunks of that
+        // stream arrive before the frame-close hook steps the animation.
+        _portrait?.ServiceChunks();
         ServiceScriptEvents(dt);
+        // gUpdateFrameCloseHud (func_800486FC:47-51), the hook gRefreshSoloFrameHud (:33) runs for one
+        // player and gRunSessionFrame.c:308 runs for the split frame - both pass enable = 1. The
+        // portrait step writes the frame switch, func_800487CC(0) turns it into the layout mode
+        // (mode 2 on the rising edge) and the mode-2 gate decides whether the solo panel is emitted.
+        if (_portrait is { } portrait)
+        {
+            _frameSwitch = portrait.Step(_purchaseFrameTime);
+            _hudLayout.Update(0, _frameSwitch, ObjectRegistry.ScreenState);
+            _panelShown = _hudLayout.Mode == 2 && _secondPlayer is null;
+        }
         // gRunGameFrameLoop.c:140: gUpdateSoundSlotTimers(gFrameDelta) ticks the 32-slot scene voice table.
         UpdateSceneSoundSlotTimers(dt);
         return LastSoloFrame = new SoloFrameResult(dt, steps, dispatched, message6, spawned, swept);
@@ -1309,10 +1339,10 @@ public sealed partial class LevelScene
     /// Services the script event ring of the scene's VM state at frame close the way
     /// <c>gServiceStreamRequestQueue</c> (<c>func_80029C34</c>) does. A stream started by a previous
     /// entry ends when its deadline passes (<c>gUpdatePortraitStream.c:44-50</c>). The service then
-    /// returns while <c>Flags &amp; 0x70</c> is set (<c>:80-82</c>), takes at most one entry per frame
-    /// (<c>index = (index + 1) &amp; 7</c>, <c>count -= 1</c>, <c>:127-128</c>) and latches
+    /// returns while <c>Flags &amp; 0x70</c> is set (<c>:81-83</c>), takes at most one entry per frame
+    /// (<c>index = (index + 1) &amp; 7</c>, <c>count -= 1</c>, <c>:122-123</c>) and latches
     /// <c>Flags = 0x40</c> with a deadline of <c>0xBB8</c> ticks for the stream it starts
-    /// (<c>:121-123</c>). A later event therefore meets a busy ring and is queued at head - 1 by
+    /// (<c>:115-117</c>). A later event therefore meets a busy ring and is queued at head - 1 by
     /// <c>gQueueScriptEvent</c> (<c>:72-78</c>) instead of being applied directly (<c>:63</c>): while
     /// the <c>0x40</c> bit is set it only latches (<c>:66-67</c>); on any other non-empty ring it runs
     /// the guarded portrait stop (<c>func_80029DD8</c>), whose guard this start clears again (<c>:121</c>).
@@ -1355,6 +1385,10 @@ public sealed partial class LevelScene
         ring.Flags = 0x40;
         ring.Latch = 0;
         ring.StreamDeadline = unchecked(frameTick + 0xBB8);
+        // gServiceStreamRequestQueue.c:114: the stream id latch (gOutStreamId) and, with the queue
+        // flush of :118, the chunks of the requested module, whose CANM arm queues the portrait
+        // frames (PortraitPlayback.StartStream).
+        _portrait?.StartStream(value);
         OnScriptEvent?.Invoke(value);
         // Tail of func_80029C34 (:121): starting the request re-arms the guarded portrait stop, so the
         // next non-loading preemption in gQueueScriptEvent can release the voice again.
@@ -1450,6 +1484,10 @@ public sealed partial class LevelScene
     /// </summary>
     private int _scriptEventTick;
     private bool _walkerFrameOpen;
+    private PortraitPlayback? _portrait;
+    private readonly HudLayoutMode _hudLayout = new();
+    private int _frameSwitch;
+    private bool _panelShown;
 
     /// <summary>
     /// Number of queued-command passes the scene has executed. Retail runs at most one per frame;
@@ -1970,6 +2008,61 @@ public sealed partial class LevelScene
             PlayerCount = _secondPlayer is null ? globals.PlayerCount : Math.Max(2, globals.PlayerCount),
             TargetLockTexpageWord = _hudTargetLockTexpageWord,
         };
+    }
+
+    /// <summary>
+    /// The portrait playback of the running mission (<c>func_80029748</c> with the animation half of
+    /// <c>D_800A0C30</c> and the upload ring <c>D_800A0660</c>), or null before
+    /// <see cref="EnableObjectives"/> built the script event ring it reads its flags from.
+    /// </summary>
+    public PortraitPlayback? Portrait => _portrait;
+
+    /// <summary>gHudMode2 (<c>D_8009FAB8</c>) with its overlay timer (<c>D_8009F760</c>).</summary>
+    public HudLayoutMode HudLayout => _hudLayout;
+
+    /// <summary>
+    /// gFrameSwitch (<c>D_8009FAC8</c>): nonzero while a portrait frame plays. The frame-close hook
+    /// writes it once per frame (<c>gUpdateFrameCloseHud.c:47</c>).
+    /// </summary>
+    public bool FrameSwitch => _frameSwitch != 0;
+
+    /// <summary>
+    /// gStreamPreemptFlag (<c>D_8009F9B0</c>): raised by func_80041DC4 for a kind-<c>0x22</c> entity
+    /// that takes over the stream (<c>gSetType34StreamState.c:41</c>) and lowered again by that
+    /// entity's own handler (<c>gStepPortraitScreen.c:47</c>, func_8004228C). The port has no type-34
+    /// handler, so nothing raises or lowers it here; the panel paint honours it so the gate exists.
+    /// </summary>
+    public int StreamPreemptFlag { get; set; }
+
+    /// <summary>
+    /// Paints the portrait panel of one sub-screen face (<c>gEmitHudPanelSprite</c>,
+    /// <see cref="InGameHud.PaintPanelSprite"/>) into <paramref name="rgb"/>.
+    /// </summary>
+    /// <remarks>
+    /// The drain of the upload ring comes first: retail submits the ring in the sub-screen frame
+    /// (<c>func_8001B4A8</c>, <c>gSubmitRenderFrame.c:317-330</c>) before the HUD of that frame is
+    /// rasterised. One player goes through the frame-close gate of
+    /// <c>gUpdateFrameCloseHud.c:49-51</c> (mode 2, enable, one player); the split frame emits both
+    /// sub-screens unconditionally (<c>gRunSessionFrame.c:274,307</c>) and only
+    /// <see cref="InGameHud.PaintPanelSprite"/>'s own gates decide.
+    /// </remarks>
+    /// <param name="rgb">Frame buffer, 320x240, 3 bytes per pixel.</param>
+    /// <param name="subScreen">Sub-screen face; the solo layout ignores it and draws at <c>0xF4</c>.</param>
+    /// <returns>True when the solo gate let the panel through.</returns>
+    public bool PaintPortraitPanel(byte[] rgb, int subScreen)
+    {
+        ArgumentNullException.ThrowIfNull(rgb);
+        _portrait?.Submit(Vram);
+        if (_secondPlayer is not null)
+        {
+            InGameHud.PaintPanelSprite(rgb, Vram, subScreen, playerCount: 2,
+                FrameSwitch, StreamPreemptFlag != 0);
+            return true;
+        }
+        if (!_panelShown) return false;
+        InGameHud.PaintPanelSprite(rgb, Vram, subScreen: 0, playerCount: 1,
+            FrameSwitch, StreamPreemptFlag != 0);
+        return true;
     }
 
     /// <summary>

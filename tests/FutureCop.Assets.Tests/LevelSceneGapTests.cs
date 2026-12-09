@@ -144,13 +144,16 @@ public class LevelSceneGapTests
     /// func_80031DE8 unlink and free the node (80031DE8.c:172-184), so a one-shot MapZone fires once.
     /// A node with flag 2 returns 0, stays linked and is tested again next frame. CONFT has no one-shot
     /// zone aimed at the player (its flag-0 zones 235-244, 5 and 9 target Csac ids), so the test
-    /// clears flag 2 on the player's helipad 106 (flags 0x06, no script) and compares with the
-    /// untouched node: neither buys anything (that needs a script), both fire, and only the one-shot
-    /// node is freed after its first hit.
+    /// clears flag 2 on the player's helipad 106 (flags 0x06) and compares with the untouched node:
+    /// both buy a helicopter on every fire, and only the one-shot node is freed after its first hit.
+    /// Cact 106's slot 0 is the raw RPNS offset 0, which is a real script: the loader rebases every
+    /// queued request by the pool base before the zone loader copies it into <c>node-&gt;script</c>
+    /// (gLoadQueuedAssets.c:145, gRegisterResourceWithBias.c:29, gLoadMapZone.c:115), so pool byte 0
+    /// (the P1 helipad purchase script) runs here.
     /// </summary>
     [ConftTheory]
-    [InlineData(true, 5, 0)]      // one-shot: fired once, then the node is gone
-    [InlineData(false, 5, 0)]     // stay: fires on each of the three frames, nothing is bought
+    [InlineData(true, 4, 1)]      // one-shot: bought once (5 -> 4, 1 heli), then the node is gone
+    [InlineData(false, 2, 3)]     // stay: buys on each of the three frames (5 -> 2, 3 helis)
     public void OneShotMapZoneFiresOnceAndStayZoneKeepsFiring(bool oneShot, int scoreAfter, int helis)
     {
         string path = LevelSceneRetirementTests.FindMission()!;
@@ -173,13 +176,15 @@ public class LevelSceneGapTests
 
         // The loader timer of the node is a random byte (800319D4.c:142); the box test runs every
         // frame the cached target exists (:159-168), so the three fired frames need no rescan. Cact
-        // 106's slot 0 is 0, so :106-108 runs no script: every frame returns 1 without spending a
-        // point or counting a heli, and only the flag-2 outcome (linked vs freed) differs.
+        // 106's slot 0 is the raw offset 0, which gTestMapZoneTrigger.c:106 never treats as missing
+        // once rebased (gLoadQueuedAssets.c:145), so each fire runs the pool's helipad script and
+        // buys one helicopter for one point; only the flag-2 outcome (linked vs freed) differs.
         for (int frame = 0; frame < 3; frame++)
         {
             scene.AdvanceSkyCaptain(RetailClock.TicksPerFrame);
             Assert.True(pad.LastFire is { Triggered: true }, $"frame {frame}: the node did not fire");
-            Assert.False(pad.LastFire!.Value.Accepted, $"frame {frame}: a script ran");
+            Assert.True(pad.LastFire!.Value.Accepted, $"frame {frame}: the helipad script did not buy");
+            Assert.Equal(63, pad.LastFire!.Value.SfxId);
         }
 
         Assert.Equal(scoreAfter, scene.ScoreSession(new HudSession()).Score0);

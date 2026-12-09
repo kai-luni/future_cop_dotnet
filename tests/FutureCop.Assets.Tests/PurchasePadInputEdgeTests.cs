@@ -167,4 +167,84 @@ public sealed class PurchasePadInputEdgeTests
         Assert.Equal(450, score[1]);
         Assert.Equal(500, score[0]);
     }
+
+    /// <summary>
+    /// Todo 158. The P1 base helipad is a type-95 map zone (Cact 106) whose <c>Cact</c> slot 0 is the
+    /// raw RPNS offset 0. Retail never stores that raw word in <c>node-&gt;script</c>: the queued
+    /// request is rebased by the pool base before the tag switch (gLoadQueuedAssets.c:145,
+    /// <c>gRegisterResourceWithBias.c:29</c>) and the zone loader copies the rebased value
+    /// (gLoadMapZone.c:115), so <c>if (node-&gt;script != 0)</c> (gTestMapZoneTrigger.c:106) holds and
+    /// pool byte 0 - the helipad purchase body - runs. Reading the raw 0 as "no script" made the pad
+    /// fire without buying, which is the reported unresponsive small-aircraft purchase.
+    ///
+    /// This is the host-input regression: the pad is found by the real loader, the walker stands in
+    /// its box, the node caches the player through the real D_800A8F90 scan, and only the translated
+    /// L1 word of the player's own control block (func_800576A8 -&gt; gWeaponSlotInput -&gt;
+    /// <c>ptrAC-&gt;unk40</c>, 80031C74.c:102) opens the gate. No pad flag is forced and
+    /// <see cref="PurchasePadSystem.FireMapZone"/> is never called directly, so the trigger path, the
+    /// debit and the launch are all production code.
+    /// </summary>
+    [ConftFact]
+    public void MapZoneHelipadDebitsAndLaunchesOnTheOwnPressEdgeOnly()
+    {
+        var scene = new LevelScene(LevelSceneRetirementTests.FindMission()!) { EnableCsacSpawner = true };
+        scene.EnableObjectives();
+        scene.SkyCaptain!.Drone!.Ai.TickTimer = 600;
+        var pads = scene.PurchasePads!;
+        var pad = pads.FindPad(106)!;
+        Assert.Equal(PurchasePadKind.MapZone, pad.Kind);
+        Assert.Equal(0, pad.Script0Offset);      // raw offset 0, i.e. the pool base script
+        Assert.True(pad.IsEnabled);
+        Assert.True(pad.RequiresWalkerMode);
+        scene.AttachWalker(new MechBody { X = pad.WorldX, Y = pad.WorldY, Z = pad.WorldZ, Form = 0 });
+        var score = scene.Objectives!.Score.Score;
+        var session = pads.VmState.GameSession;
+        var bank = session[RpnsVmState.SessionScoreP1];
+        Assert.Equal(bank, score[0]);
+
+        // 80031DE8.c:119-144: the node rescan is jittered by its u16 timer (800319D4.c:142), so the
+        // cached target arrives after a random number of frames. Until then nothing can fire.
+        for (int frame = 0; scene.MapZoneTargetOf(pad)?.RecordId != 12; frame++)
+        {
+            Assert.Null(pad.LastFire);
+            Assert.True(frame < 600, "the node never cached the P1 player");
+            scene.AdvanceSoloFrame(Dt, 0, 0, AnalogPad.Digital);
+        }
+
+        // Standing on the pad is not a purchase: the flag-4 gate of 80031C74.c:102 refuses a busy
+        // (idle-phase) player, so the walk fires nothing while L1 is untouched.
+        for (int frame = 0; frame < 3; frame++)
+        {
+            scene.AdvanceSoloFrame(Dt, 0, 0, AnalogPad.Digital);
+            Assert.Null(pad.LastFire);
+        }
+        int s0 = score[0];
+        Assert.Equal(0, session[RpnsVmState.SessionHelisP1]);
+
+        // Press L1: the first frame decodes the press edge (the scan of that frame still saw idle),
+        // the second frame's scan sees the press edge, opens the gate and runs the purchase body.
+        uint l1 = TranslatedPadWord(PadButtons.L1);
+        scene.AdvanceSoloFrame(Dt, 0, l1, AnalogPad.Digital);
+        Assert.Null(pad.LastFire);
+        Assert.Equal(s0, score[0]);
+        scene.AdvanceSoloFrame(Dt, 0, l1, AnalogPad.Digital);
+        Assert.True(pad.LastFire is { Triggered: true, Accepted: true });
+        Assert.Equal(63, pad.LastFire!.Value.SfxId);           // purchase-accepted sfx
+        Assert.Equal(s0 - 1, score[0]);                        // exactly one point
+        Assert.Equal(1, session[RpnsVmState.SessionHelisP1]);
+
+        // Held: the phase is off the press edge, so the gate blocks every further scan.
+        for (int frame = 0; frame < 2; frame++)
+        {
+            scene.AdvanceSoloFrame(Dt, 0, l1, AnalogPad.Digital);
+            Assert.Equal(s0 - 1, score[0]);
+            Assert.Equal(1, session[RpnsVmState.SessionHelisP1]);
+        }
+
+        // The counted helicopter is queued by the script and drained into the live Csac 34 unit.
+        for (int frame = 0; frame < 3; frame++)
+            scene.AdvanceSoloFrame(Dt, 0, 0, AnalogPad.Digital);
+        Assert.Contains(scene.CsacSpawner!.SpawnedUnits, u => u.SourceSlot.Record.Id == 34);
+        Assert.Equal(1, session[RpnsVmState.SessionHelisP1]);
+    }
 }

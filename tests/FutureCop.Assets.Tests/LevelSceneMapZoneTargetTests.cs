@@ -248,24 +248,28 @@ public class LevelSceneMapZoneTargetTests
     }
 
     /// <summary>
-    /// A type-95 record whose <c>Cact</c> slot 0 is 0 (CONFT zone 106, the only such zone) has no
-    /// script to run: the box test of 80031C74.c:84-100 accepts the target, the busy gate of :102
-    /// passes, :104-115 runs the script only when <c>node-&gt;script != 0</c>, and the node returns 1
-    /// (<c>(node-&gt;flags &amp; 2) == 0</c> is false for its flags 0x06). So it fires on every frame the
-    /// player stands in it and the session bank never moves. The dangerous alternative is reading
-    /// pool byte 0 as the script: that byte is <c>0x99</c> = <c>op 25</c> on an empty operand stack,
-    /// not a helipad script, so nothing is bought either — the test pins the session words of both
-    /// arms and the per-frame fire instead.
+    /// A type-95 record whose <c>Cact</c> slot 0 is the raw offset 0 (CONFT zone 106, the only such
+    /// zone) <em>does</em> have a script: retail rebases the queued request's +0x24 word by the RPNS
+    /// pool base before the tag switch (gLoadQueuedAssets.c:145, gRegisterResourceWithBias.c:29) and
+    /// the zone loader copies the rebased word into <c>node-&gt;script</c> (gLoadMapZone.c:115), so
+    /// <c>node-&gt;script != 0</c> (gTestMapZoneTrigger.c:106) holds and pool byte 0 - the P1 helipad
+    /// purchase body - runs. The box test of 80031C74.c:84-100 accepts the target, the busy gate of
+    /// :102 passes, :104-115 runs that body, and the node returns 1 (<c>(node-&gt;flags &amp; 2) == 0</c>
+    /// is false for its flags 0x06). With an empty P1 bank the body takes its refusal arm: no debit,
+    /// no counted helicopter, and the refusal sfx 73 instead of the purchase sfx 63. The test pins
+    /// that the script runs (rather than being skipped for a zero offset, which would leave sfx 0)
+    /// and that the refusal leaves every session and script word alone.
     /// </summary>
     [ConftFact]
-    public void ZoneWithoutAScriptFiresWithoutTouchingTheVm()
+    public void ZoneRawOffsetZeroRunsTheHelipadScriptAndAnEmptyBankRefuses()
     {
         var scene = LoadScene();
         var pads = scene.PurchasePads!;
         var zone = pads.FindPad(106)!;
-        Assert.Equal(0, zone.Script0Offset);
+        Assert.Equal(0, zone.Script0Offset);                     // raw offset: the pool base script
         Assert.Equal(0x99, pads.Pool.Bytes[0]);
         var session = pads.VmState.GameSession;
+        Assert.Equal(0, session[RpnsVmState.SessionScoreP1]);     // the refusing bank
         Assert.Equal(0, session[RpnsVmState.SessionHelisP1]);
 
         var walker = scene.Walker!;
@@ -282,9 +286,10 @@ public class LevelSceneMapZoneTargetTests
         scene.AdvanceSkyCaptain(1);
 
         Assert.True(zone.LastFire is { Triggered: true });       // :115 returns 1 on the box hit
-        Assert.False(zone.LastFire!.Value.Accepted);             // no script ran
+        Assert.False(zone.LastFire!.Value.Accepted);             // the empty bank refuses to pay
+        Assert.Equal(73, zone.LastFire!.Value.SfxId);            // the script's refusal sfx
         Assert.False(scene.IsMapZoneReleased(zone));             // flags 2: the node stays linked
-        // No script output and no score, heli or tank word moved: :106-108 never entered the VM.
+        // No score, heli or tank word moved.
         // (gGameSession[19] is the economy mirror of SyncFromEconomy, written before any script.)
         Assert.Equal(bank[6], session[6]);
         Assert.Equal(bank[RpnsVmState.SessionScoreP1], session[RpnsVmState.SessionScoreP1]);
@@ -292,7 +297,7 @@ public class LevelSceneMapZoneTargetTests
         Assert.Equal(bank[RpnsVmState.SessionTanksP1], session[RpnsVmState.SessionTanksP1]);
         Assert.Equal(vars, pads.VmState.ScriptVars);
 
-        // The cached target stays; the next frame tests it again and fires again without a script.
+        // The cached target stays; the next frame tests it again and the script refuses again.
         scene.AdvanceSkyCaptain(1);
         Assert.True(zone.LastFire is { Triggered: true });
         Assert.False(zone.LastFire!.Value.Accepted);

@@ -268,12 +268,12 @@ public sealed class PurchasePathTests
     /// <summary>
     /// The scene walk of a map zone (func_80031DE8, 80031DE8.c:85-204): node 106 caches a D_800A8F90
     /// candidate of its node id 12 (:119-144, 106 is <c>id == 12</c> at tACT +0x1C, 800319D4.c:137)
-    /// and tests it against its box every frame (:159-168 / 80031C74.c:84-100). It has no script to
-    /// run: <c>Cact</c> 106's +0x24 word is 0 in CONFT.MIS, and 80031C74.c:106-108 enters
-    /// <c>gInterpretEntityScript</c> only for a non-zero <c>node-&gt;script</c> (loaded from the
-    /// request's +0x24, 800319D4.c:137). So the node fires, buys nothing and never reaches the
-    /// helipad script at pool byte 0 (0x99 = <c>op 25 gGameSession[25]--</c>). The purchase itself is
-    /// covered on a hand-built pad (<see cref="ConftMis_LoadsPurchasePadsAndSpawnsHeliAndTankAndDreadnought"/>).
+    /// and tests it against its box every frame (:159-168 / 80031C74.c:84-100). Its script slot 0 is
+    /// the raw RPNS offset 0, which is the pool's first script - the P1 helipad purchase body: the
+    /// loader rebases the request's +0x24 word by the pool base before the zone loader copies it into
+    /// <c>node-&gt;script</c> (gLoadQueuedAssets.c:145, gRegisterResourceWithBias.c:29,
+    /// gLoadMapZone.c:115), so <c>node-&gt;script != 0</c> (gTestMapZoneTrigger.c:106) holds and the
+    /// fire buys a helicopter (Csac 34) for one point of the session score.
     /// The old test read the score of a hover walker over the pad; the player is only ever a
     /// <i>candidate</i> of the scan now, never the tested target by its own right.
     /// </summary>
@@ -299,34 +299,35 @@ public sealed class PurchasePathTests
         Assert.DoesNotContain(scene.CsacSpawner!.SpawnedUnits, u => u.SourceSlot.Record.Id == 34);
         Assert.Null(pad.LastFire);
 
-        // Walker form, same cached target: the box test passes and 80031C74.c:104-115 returns 1
-        // without a script (node->script == 0). The node keeps flag 2 (:176-184 keeps it linked).
+        // Walker form, same cached target: the box test passes, the gate opens and 80031C74.c:104-115
+        // runs the pool's helipad script: one point spent, one helicopter counted and spawned. The
+        // node keeps flag 2 (:176-184 keeps it linked).
         player.Busy = false;
         walker.Form = 0;
         scene.AdvanceSkyCaptain(RetailClock.TicksPerFrame);
         var fire = pad.LastFire ?? throw new InvalidOperationException("zone 106 did not fire");
         Assert.Equal(12, pad.MapZoneTargetId);
         Assert.True(fire.Triggered);
-        Assert.False(fire.Accepted);                                     // no script ran
-        Assert.Equal((5, 5), (fire.ScoreBefore, fire.ScoreAfter));
-        Assert.Equal(0, pads.VmState.GameSession[RpnsVmState.SessionHelisP1]);
-        // No script word moved: the pool's zone bodies are the only writers of the script vars here.
-        Assert.Equal(0, pads.VmState.ScriptVars[25]);
-        Assert.Equal(0, pads.VmState.ScriptVars[16]);
-        // No burst is queued, so the drain of the next update cannot turn anything into a unit.
+        Assert.True(fire.Accepted);                                      // the helipad script bought
+        Assert.Equal(63, fire.SfxId);                                    // purchase sfx
+        Assert.Equal((5, 4), (fire.ScoreBefore, fire.ScoreAfter));       // one point spent
+        Assert.Equal(1, pads.VmState.GameSession[RpnsVmState.SessionHelisP1]);
+        // The counted helicopter is queued by the script in this tick; the next update's spawner
+        // drain turns the queued burst into the live Csac 34 unit.
         scene.AdvanceSkyCaptain(RetailClock.TicksPerFrame);
-        Assert.Empty(scene.CsacSpawner.SpawnedUnits);
+        Assert.Contains(scene.CsacSpawner.SpawnedUnits, u => u.SourceSlot.Record.Id == 34);
         Assert.False(scene.IsMapZoneReleased(pad));                      // flags 2: the node stays linked
     }
 
     /// <summary>
     /// The normally drawn frame has no debug pad outlines, but the player's helipad node
     /// still fires and the HUD session carries the play mode. Node 106 stands on
-    /// (-480, 0, 871944) with flag 2 and no script (Cact +0x24 = 0, 800319D4.c:137): the box test of
-    /// 80031C74.c:84-100 accepts the player every frame, :104-115 returns 1, and without a script
-    /// (80031C74.c:106-108) the session bank is untouched - 5 points and 0 helis stay. The bought
-    /// unit and its face count are covered on a hand-built pad (the retail 106 buys nothing), so this
-    /// test pins the no-script arm of the walk in a real render.
+    /// (-480, 0, 871944) with flag 2: the box test of 80031C74.c:84-100 accepts the player every
+    /// frame, :104-115 returns 1, and the script of :106-108 runs - slot 0 is the raw RPNS offset 0,
+    /// the pool's first script (the helipad purchase body), because the loader rebases the request's
+    /// +0x24 word by the pool base before the zone loader copies it into <c>node-&gt;script</c>
+    /// (gLoadQueuedAssets.c:145, gRegisterResourceWithBias.c:29, gLoadMapZone.c:115). So the fire of
+    /// the first frame spends one point, counts one helicopter and spawns Csac 34.
     /// </summary>
     [RetailFact]
     public void SceneKeepsPadDetectionAndScoreSessionWithoutDebugOutlines()
@@ -354,20 +355,30 @@ public sealed class PurchasePathTests
         scene.AdvanceSkyCaptain(RetailClock.TicksPerFrame);
         var fire = pad.LastFire ?? throw new InvalidOperationException("zone 106 did not fire");
         Assert.True(fire.Triggered);
-        Assert.False(fire.Accepted);                                     // no script ran
-        Assert.Equal((5, 5), (fire.ScoreBefore, fire.ScoreAfter));
+        Assert.True(fire.Accepted);                                      // the helipad script bought
+        Assert.Equal((5, 4), (fire.ScoreBefore, fire.ScoreAfter));
 
         // The stay node fires again on the next frame as well (800616A0 ahead of the node walk,
-        // 80031DE8.c:90) and still buys nothing: no unit, no burst.
+        // 80031DE8.c:90) and buys a second helicopter: the flagged Csac 34 spawner drains the
+        // purchase burst into a live unit.
         scene.AdvanceSkyCaptain(RetailClock.TicksPerFrame);
-        Assert.Empty(scene.CsacSpawner!.SpawnedUnits);
+        Assert.Contains(scene.CsacSpawner!.SpawnedUnits, u => u.SourceSlot.Record.Id == 34);
+        // The bought helicopter is a live unit of D_800A8F90 now, so the normally drawn frame emits
+        // its faces - the same Render the zero-primitive assertion above ran, with the camera on the
+        // unit because the pad's spawn point is not the pad's own frame.
+        var bought = scene.CsacSpawner!.SpawnedUnits.Single(u => u.SourceSlot.Record.Id == 34);
+        walker.X = bought.X;
+        walker.Y = bought.Y;
+        walker.Z = bought.Z;
+        scene.AttachWalker(walker);
         scene.Render(new LevelCamera(0.0, 20.0, 0x1200));
-        Assert.Equal(0, scene.SpawnedUnitPrimitives);
+        Assert.True(scene.SpawnedUnitPrimitives > 0,
+            "the bought unit drew " + scene.SpawnedUnitPrimitives + " primitives");
 
         var session = scene.ScoreSession(new HudSession());
-        Assert.Equal((1, 5), (session.Mode, session.Score0));
-        Assert.Equal(5, pads.VmState.GameSession[RpnsVmState.SessionScoreP1]);
-        Assert.Equal(0, pads.VmState.GameSession[RpnsVmState.SessionHelisP1]);
+        Assert.Equal((1, 3), (session.Mode, session.Score0));
+        Assert.Equal(3, pads.VmState.GameSession[RpnsVmState.SessionScoreP1]);
+        Assert.Equal(2, pads.VmState.GameSession[RpnsVmState.SessionHelisP1]);
     }
 
     [ConftFact]
