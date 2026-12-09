@@ -83,6 +83,36 @@ weapon of the default loadout, not an exotic pick.
   `+0xD8`, so the `strength > 0` gate of `gHandleDirectShotProjectile.c:164` fails. The zero
   damage word def `+0x0E` is retail-faithful; the `0x4F` of def `+0x1B` is the
   `gSpawnTypeAtOwner` effect column of `:279-286` and carries no damage.
+- `gSolveLeadDirection` (`func_8005E2A0`) is now wired for action `2`. `TryFireSlot` keeps action `2`
+  only while the slot holds a lock and aims it with `LeadDirectionSolver.Solve` in the dispatch call
+  shape of `gWeaponFireDispatch.c:198-205`: step `*(s16*)(def + 0x12)` unshifted, travel limit
+  `*(s16*)(def + 0x16) << 4`, march start the lock's `+0x5C` (`posB`, `:141-151`), direction the
+  lock's `+0x78` and scale the `*(s32*)(lock + 0x84)` word. Without a lock the port keeps retail's
+  remap to `1` (`:170-180`), so the shot flies along the owner axis. `LeadDirectionSolver` is the same
+  function with the same rounding as `gSolveLeadDirection.c` (`dir * scale >> 10`, the `scale << 4 <
+  step` iteration budget of 8, `travelled >= distance || travelled >= arg3`, the half-step bias and the
+  final normalise), so nothing was duplicated: the enemy path (`func_8005F6E8`) already calls it with
+  its own `<< 4` step. `LevelWeapons.TargetMotion` supplies the pair: the rail mover publishes `+0x78`
+  and `+0x84` (`gStepPathMover.c:183`, `:248`), every other lockable block answers zeros where the
+  solver's step is zero and its result is the plain `normalize(posB - posA)` of `:170-176`. The action-2
+  spawn keeps `t1` = the lock and `t2` = 0 (`:205-212`), so the shot carries the pursuit word and no
+  secondary column of its own.
+- Tests, both through `LevelScene` + `LevelWeapons` (`RocketSlotHitTests`):
+  `LockedActionTwoSolvesTheLeadDirection` fires registry id `0x13` (both halves action `2`) out of slot
+  2 at a locked, rail-moving team-2 tank (Csac record 57) and pins the launch vector against
+  `LeadDirectionSolver.Solve` for that target state, against the lock line and against the facing axis;
+  `ActionTwoWithoutLockFiresAlongTheFacingAxis` pins the no-lock branch (facing axis, `PursuitState` 0,
+  no `PursuitTarget`).
+- Mutation proof: reverting `TryFireSlot` to the unconditional action-2 remap and dropping the solver
+  call fails `LockedActionTwoSolvesTheLeadDirection` (`RocketSlotHitTests.cs:187`: expected the solved
+  `[8828, -3851, 64829]`, got the lock line `[9062, -3953, 64813]`). Dropping the lock gate of the aim
+  instead (solver marching from a zeroed lock point, remap removed) fails
+  `ActionTwoWithoutLockFiresAlongTheFacingAxis` (`:223`: expected `[0, 0, 65504]`, got
+  `[-40573, -928, -51495]`). The no-lock branch is unchanged by construction, so it goes red only under
+  the second mutation, not under the first. `LevelWeapons.cs` was restored byte-identically after each
+  mutant (sha256 match) and the worktree left clean.
+- Full retail suite after the change: 4650 passed, 0 failed, 0 skipped (baseline 4648/0/0; the two new
+  facts).
 
 ## Open
 
@@ -90,8 +120,9 @@ weapon of the default loadout, not an exotic pick.
   against the loadout art before closing.
 - Personal playtest through `tools/FcMainMenu` (Csac tank, outpost, Sky Captain) is still
   required for the acceptance; it has not been done.
-- `gSolveLeadDirection` (action `2`, `:198-205`) stays unported: `TryFireSlot` still maps action
-  `2` to `1`. The retail remap at `:178-180` only applies without a lock.
+- The `+0x84` writer of a hovering lock is not modelled, so the pair `TargetMotion` answers for a
+  flyer is `(0, 0, 0, 0)` and an action-2 shot at one keeps the lock line. Only the rail mover's
+  `+0x78`/`+0x84` pair is ported (`gStepPathMover.c:183`, `:248`).
 - The target-velocity lead of `gGuidedProjectileUpdate.c:475-477` (serial newer than the shot's)
   and the "target complete" drop of `:478-486` (`+0x324` halfword of a type 1 / 0x12 target) are
   not ported; neither is reached by a lock on an existing unit.
