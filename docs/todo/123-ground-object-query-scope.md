@@ -116,15 +116,26 @@ parity items are listed under `## Open`, so the file stays on the board.
     That matches `sll $v1,$v1,4` at 0x8006328C and the strict reject on `func_8001A750`.
   - Fixture correction: the synthetic `GroundObjectRegistrationTests.PlatformModel` carried its
     radius only in word 6, leaving word 7 = 0, which is probe radius 0 in the C. It now carries the
-    same radius in word 7. No assertion changed.
+    radius in word 7 and 0 in word 6, so a producer that passed the culling radius would reject
+    every probe. No assertion changed. No shipped-data test changed result: the 4566 baseline
+    tests stay green at the new head.
 - **Cull coupling.**
   - Shipped proofs: each `ShippedGroundObjectRegistrationTests` case runs one
     `LevelScene.AdvanceSoloFrame` with the walker out of range (bit clear, miss) and one with the
     walker on the object (bit set, hit), with no test-side write to any flag word.
   - Synthetic twin: `GroundObjectRegistrationTests.RegisteredRailMover_MissesUntilTheActiveCullRaisesTheProbeBit`.
   - `CullActiveElevators` and the elevator registration are unchanged.
-- **Mutations** (each restored with `git checkout --`): see the delivering commit message for the
-  exact failing tests.
+- **Mutations** (each restored with `git checkout --`; filter = ground-object, elevator, placed-prop,
+  linked-prop and linked-turret suites, 58 tests):
+  - Cact registration call removed (`CactLinkedPropLoader.cs`): 1 failed, `ShippedM4A1Record163_*`.
+  - Cact radius back to `coord.Radius`: 1 failed, `ShippedM4A1Record163_*`.
+  - Csac radius back to `coord.Radius`: fails `RailMoverWithFlag4000_*` and `RegisteredRailMover_*`.
+  - Mover registration (`MapObjectRegistry.cs:1278`) removed: 2 failed, `Type25Mover_*` and
+    `ShippedM3BMovers_*`.
+  - Type-12 registration (`:1263`) removed: 3 failed, `Type12PlacedProp_*`, `CullPass_*` and
+    `ShippedM2CPlacedProps_*`.
+  - Cact pose forced to report `0x20000000`: 1 failed, `ShippedM4A1Record163_*` at its pre-cull
+    miss.
 
 ## Open
 
