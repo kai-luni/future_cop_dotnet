@@ -301,39 +301,43 @@ public sealed record LinkedTurretPlacement(Model BaseModel, Gte.Mat BasePose, Gt
     /// coverage only: no test shows a gunless turret acquiring a target through the scene.
     ///
     /// Ported (todo 77): the +0xC command queue opcodes 0x29..0x2D of func_8002CB20
-    /// (gDispatchModelVariantCommands.c:72-85) - kind/mode at +0xDC/+0xDE (ops 0x29..0x2C,
-    /// <see cref="Kind"/>/<see cref="Mode"/>) and the flag bit 0x04 at +0xDF (op 0x2D) - are
-    /// consumed by <see cref="DispatchModelVariantCommands"/> before the model guard, exactly
-    /// like retail (gUpdatePropTick.c:170-171); the only other port consumer of the queue is
-    /// EnemyAttackScheduler.ApplyCommands (8005FFB8.c), which handles opcodes 0x1E..0x26 from
-    /// inside the scheduler step. Bit 0x04 does not end the tick: it is tested after the
-    /// scheduler step at :172 and only jumps from :173 past the spin and steering blocks.
-    /// Still unported: the 0x2E model swap, which applies only when unk16 == 0x1E and so never
-    /// to a type-8 gun (the opcode is consumed without effect), and the animation step at
-    /// gUpdatePropTick.c:293-296, which also runs under flag 0x04.
+    /// (gDispatchModelVariantCommands.c:72-85, C harness leaf_fewmore_b_harness.c:131, marker
+    /// 8002CB20). Ops 0x29..0x2C write <see cref="Mode"/> (+0xDE = op - 0x28) and
+    /// <see cref="Kind"/> (+0xDC = argument). Op 0x2D sets flag 0x04 at +0xDF for a zero argument
+    /// and clears it for a non-zero one. <see cref="DispatchModelVariantCommands"/> consumes all of
+    /// them before the model guard, exactly like retail (gUpdatePropTick.c:170-171). The scheduler's
+    /// own pass (8005FFB8.c, opcodes 0x1E..0x26) is the only other consumer of the queue.
+    /// Readers in gUpdatePropTick: +0xDE at :188 (mode 0 turns to yaw + 0x800) and :195 (the class
+    /// selector of the prop's gFindTargetEntity search), +0xDC at :195 (the class value), and flag
+    /// 0x04 at :173. Bit 0x04 does not end the tick: it is tested after the scheduler step at :172
+    /// and jumps only past the spin and steering blocks to the animation step at :293-296.
+    /// Still unported for this type-8 Csac twin: the 0x2E model swap (it needs unk16 == 0x1E, asm
+    /// 0x8002CBC4, which a type-8 gun never is, so the opcode is consumed without effect) and the
+    /// :293-296 animation step. The kind-6/Cact twin (<see cref="LinkedPropPlacement"/>) runs both
+    /// the dispatch and the animation step.
     ///
-    /// Shipped-data reachability of 0x29..0x2D for a type-8 gun: none found. The search decoded
-    /// (RPNS ops 56/57/58 per func_80069D68.c:379-391, not a byte grep) every script entry of the
-    /// 15 MIS and 4 DEM mission files with both operand-stack seeds: the 1248 record script words
-    /// (header +0x24/+0x28/+0x2C, the obj+0x94/+0x98/+0x9C pointers that every func_80069D68
-    /// caller reads), the header load scripts (+0x38 inline and +0x30 relative, func_80028BCC) and
-    /// the Cfun tEXT timer scripts (func_80049564). No decoded send has a computed kind, and the
-    /// only opcode in range is 0x2D, at four send sites: M3B pc 507/792 (tag 55) and M4A1 pc
-    /// 339/1408 (tag 163, group 32). Retail picks the receivers at send time from the unit list -
-    /// tag u16 obj+0x14 (func_8004DC64, asm 0x8004DD08), group u8 obj+0x17 (func_8004DD68, asm
-    /// 0x8004DD94), team u8 obj+0x18 (func_8004DDF4, asm 0x8004DE20) - and the only runtime
-    /// writers of those bytes are func_8002A5F4 (gInitEntityBase.c:119-122, copied from the tACT
-    /// record at spawn, so streamed and Csac-spawned units carry their own record's id/group) and
-    /// func_8002D1A0 (the team of a type-0x24 capture objective and its +0x104 child). In M3B and
-    /// M4A1 tag 55 and tag 163 resolve to type-6 records and group 32 to the type-6 records
-    /// 396/421 and the type-20 Csac record 399; no type-8 record in those two files has id 55 or
-    /// 163 or group 32. The retry path (func_8004D9EC queue, gStepPendingMessages.c func_8004DB74)
-    /// re-sends to the same entity pointer and never re-targets, and the C producers of the +0xC slots are only the
-    /// three script sends plus that retry (asm: func_8004DA84 is called from func_80069D68,
-    /// func_8004DC64, func_8004DD68, func_8004DDF4 and func_8004DB74 only). So the shipped sends
-    /// reach type 6, which retail ticks through the same gUpdatePropTick (gGetEntityHandlerForType.c:64-68)
-    /// but the port has no prop tick for (LinkedTurretPlacement.Create accepts type 8 only); an edited
-    /// mission can reach the handler on a type-8 gun. #77 stays open for type 6.
+    /// Shipped-data reachability for a type-8 gun: none. Two independent decodes of every RPNS
+    /// pool and every Cfun tEXT blob of the 15 shipped MIS files agree; the DEM files carry no
+    /// Cact/Csac requests. Both decodes apply the operand-stack semantics of func_80069D68
+    /// (gInterpretEntityScript.c:179-411; sends are op 56 tag or self, 57 group, 58 team). They start
+    /// from every record script word (header +0x24/+0x28/+0x2C) and every post-NUL offset, fork at
+    /// op 20, and add a brute-force decode from every byte of every file. The only sends with an
+    /// opcode operand in 0x29..0x2D are four 0x2D sends, all with immediate operands, and no send
+    /// has a computed opcode. Sites (op byte):
+    /// - M3B pool 0x1fb (tag 55, arg 1) and 0x318 (tag 55, arg 0);
+    /// - M4A1 pool 0x153 (tag 163, arg 0) and 0x580 (group 32, arg 0).
+    /// Receivers are picked at send time from the unit list:
+    /// - tag u16 obj +0x14 (func_8004DC64), group u8 obj +0x17 (func_8004DD68), team u8 obj +0x18
+    ///   (func_8004DDF4). These are copied from the tACT record by func_8002A5F4
+    ///   (gInitEntityBase.c:119-122).
+    /// - Tag 55 (M3B) and tag 163 (M4A1) resolve to type-6 Cact records; group 32 resolves to the
+    ///   type-6 records 396/421 and the type-20 Csac record 399.
+    /// - M3B carries no type-8 record. No M4A1 type-8 record has id 163 or group 32.
+    /// The only C producers of the +0xC slots go through func_8004DA84 (jal at 0x8004DC04 retry
+    /// func_8004DB74, 0x8004DD30 tag, 0x8004DDBC group, 0x8004DE48 team, 0x8006A410 script VM).
+    /// The type-6 receivers run the same gUpdatePropTick (gGetEntityHandlerForType.c:64-69) through
+    /// LinkedPropPlacement, so the handler is live in shipped data there. Only an edited mission
+    /// reaches it on a type-8 gun.
     ///
     /// Ported search branch (todo 77): the steering prop without a fixed target and a non-zero
     /// mode runs its own gFindTargetEntity search every 1500 ticks (gUpdatePropTick.c:192-233) over
