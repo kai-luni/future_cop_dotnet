@@ -134,18 +134,78 @@ orientation the original gives them.
      with yaw `0`/`0xC00`; `Csac 146`/`49` at outpost `t14 150`/`151` with `Cobj 27`/`33` at yaw
      `0x400`) are **`Csac` type-11 entities** (`gHandleType11EntityMessages` -> `gInitType11Entity`
      `func_8002DC94`, `gInitType11Entity.c:119-189`).
-  3. `SpawnedCsacUnit` (`src/FutureCop.Game/CsacUnitSpawner.cs`) has no type-11 init handler
-     (`:171-198`) and `FillBasis` (`:635-663`) falls through to `ModelPartPose.Identity` (`yaw = 0`),
-     leaving `Y = record.Y` instead of `gQuerySurfaceHeight + unk28` (`gInitType11Entity.c:162`) and
-     leaving the yaw at `0` instead of building the `tACT +0x26` basis (`:171-180`: `(cos,0,-sin;
-     0,0x10000,0; sin,0,cos)`) or slope-aligned `gBuildBasisFromPair` (`:163-169`). Those owned-base
-     pad signs therefore render facing `+Z` (`0x0`, sideways/into the wall) instead of `0x400`/
-     `0x800`/`0xC00`.
+  3. `SpawnedCsacUnit` (`src/FutureCop.Game/CsacUnitSpawner.cs`) had no type-11 init handler, so
+     `FillBasis` fell through to `ModelPartPose.Identity` and `Y` stayed at `record.Y` - the pad
+     signs therefore rendered facing `+Z`. Fixed in `## Implementation` below.
+
+## Implementation (second attempt, 2026-12-09)
+
+The fix is the type-11 init arm `gInitType11Entity` (`func_8002DC94`) on the `Csac` spawn path.
+
+- **C walk** (`src/game/gameplay-ai/gInitType11Entity.c`):
+  1. `:134-138` `w = arg1->weapon` (the tACT source block) and `mode = w->mode` at source `+0x04`,
+     which is the dispatch type byte `MissionEntities.EntityRecord.Type`; `0x18` is remapped to `0xB`.
+  2. `:139-145` modes `8/0x21/0x24` take the alternate field set (`+0x34` selector, `+0x44` flag,
+     `+0x3A << 4` lift, `+0x46` angle) and write `flags = (flags | 0x11) & 0xFFEFDEF7`. A type-11
+     record carries `mode == 11`, so it never enters this branch - the flag-word write does not apply
+     to it. The same alternate set is what `LinkedTurretPlacement.LinkedBasePoses`
+     (`src/FutureCop.Game/LinkedTurretPlacement.cs:143-158`) already uses for the type-8/33/36 base,
+     which corroborates the offset mapping.
+  3. `:146-152` the default set a type-11 record uses: `+0x24` selector, `+0x28` lift, `+0x25` flag,
+     `+0x26` yaw; `gEntityBaseHandler(2, ...)` (`:147`) is the port's `LiveEntity` base init.
+  4. `:153-161` selector mapping `0 -> -1`, `1 -> -2`, else `mode - 2` (the rank of
+     `LevelGround.PlacementHeight`).
+  5. `:162` `pos.y = gQuerySurfaceHeight(&pos, sel) + base` - the surface snap.
+  6. `:163-169` `flag & 1` refines the height with `gGetGroundHeight` (`func_80066F78`, its second
+     argument is the surface normal) and builds `rows[0] = normal x dir`, `rows[1] = normal`,
+     `rows[2] = rows[0] x normal` through `gBuildBasisFromPair` (`func_800192AC`).
+  7. `:171-180` otherwise the explicit yaw matrix `[cos, 0, -sin; 0, 0x10000, 0; sin, 0, cos]` from
+     `gSinCos` (`func_8001846C`) of `+0x26`.
+  8. `:182-184` starts the model's animation track when `model->anim != 0`. No shipped sign model
+     carries a clip table - the `Csac` type-11 models of the five PA missions are 27, 31, 33, 34, 35,
+     36, 38 and 39, all with zero clips - so retail skips the track start too.
+  9. `:185-187` loads the basis, transforms one frame vertex into `+0x5C` and clears the child at
+     `+0xB4`; the port computes `+0x5C` through `CollisionCoordOf` and a `Csac` type-11 record spawns
+     no child (`gHandleType11EntityMessages.c:84-90` forwards to a child only when `+0xB4 != 0`).
+- **Port (before)**: `CsacUnitSpawner.cs` dispatched per type in the `SpawnedCsacUnit` ctor - type 9
+  hover (`:183-195`), type 5/28 rail mover (`:195-204`), type 6 linked prop and types 8/33/36 linked
+  turret in `TrySpawn` (`:1211-1245`) - and `FillBasis` (`:678-714`) held the linked-turret,
+  linked-prop, hover, ground-mover and identity arms. Type 11 matched none of them, hence the identity fallback.
+- **Port (after)**: a `Type11EntityType` arm in the ctor (`CsacUnitSpawner.cs:206-235`) reads the
+  default field set, sets `Y` from `QuerySurfaceHeight(X, Z, rank) + lift` and stores the `+0x26`
+  yaw matrix; `FillBasis` gained the `_type11Basis` arm just before the identity fallback
+  (`:705-712`). It is the twin of the already-ported Cact type-11 sign placement
+  (`src/FutureCop.View/LevelSceneTerrainSigns.cs:19-34`), same offsets and same matrix.
+- **Slope branch left out, not guessed**: it needs the `func_80066F78` surface normal, which the
+  spawn path does not carry, and it is unreachable on the shipped data - all twelve `CONFT` `Csac`
+  type-11 records and every `Csac` type-11 record of the five PA missions carry `+0x25 = 0`
+  (fresh census, `FC_RETAIL_DISC`). The comment in the arm records that.
+- **Spawn path evidence**: the four outpost sign pairs spawn through a real capture - the slot-0
+  RPNS script of the outpost trigger bursts them (command `0x47`; e.g. trigger 152 bursts
+  `Csac 146`/`49`, 169 bursts `74`/`43`, 191 bursts `186`/`48`, 213 bursts `208`/`60`). Before this
+  arm those units spawned with `ModelPartPose.Identity`. The home-base pairs `50`/`52`/`54`/`56`
+  are not addressed by any op-60 spawner command in `CONFT`'s RPNS pool, and the base triggers
+  `47`/`51`/`53`/`55` (`flags 0x22`) never capture in the port, so those four are only reachable
+  through the spawner command path (see `## Open`).
+- **Tests** (all in `tests/FutureCop.Assets.Tests/DeferredScenePropTests.cs`, all through
+  `LevelScene.AdvanceSoloFrame` and the production `LevelScene.UnitBasisOf` draw basis):
+  `ConftBaseSigns_KeepTheirAuthoredYawThroughTheSpawner` (`Csac 50` yaw `0x800`, `52` yaw `0x400`),
+  `ConftOutpostSigns_FaceTheirAuthoredYawOnceTheOutpostIsCaptured` (capture of trigger 152 spawns
+  `146`/`49`, both yaw `0x400`), `OvmpType11Sign_SnapsToTheQueriedSurfaceHeightInsteadOfTheRecordY`
+  (`OVMP 50`: `record.Y = 0`, surface `-8192`). Mutation: deleting the ctor arm turns all three red,
+  deleting only the `FillBasis` arm turns the basis assertions red and leaves the `Y` assertion
+  green; both files restored byte-identically. Full retail suite afterwards: 4654 passed, 0 failed,
+  0 skipped.
 
 ## Open
 
-- Implement `gInitType11Entity` (`func_8002DC94`, `gInitType11Entity.c:119-189`) in
-  `src/FutureCop.Game/CsacUnitSpawner.cs` for `Csac` type-11 spawns (`50`/`52`/`54`/`56`/outpost
-  pads `146`/`49`/`74`/`43`/`186`/`48`/`208`/`60`): surface snap from `tACT +0x24`/`+0x28` and
-  basis from `tACT +0x26` (or `gBuildBasisFromPair` when `+0x25 & 1`).
-- Kai's playtest in `tools/FcMainMenu` remains open until the `Csac` type-11 fix lands.
+- The home-base signs `50`/`52` (P1) and `54`/`56` (P2) are never burst by `CONFT`'s RPNS scripts and
+  their base triggers `47`/`51`/`53`/`55` do not capture in the port, so the port never spawns them.
+  That is a spawn gate, not an orientation defect; the type-11 arm places them correctly once a
+  slot is burst. Not investigated further here.
+- The slope-aligned branch (`+0x25 & 1`) stays unported and unexercised: no shipped `Csac` type-11
+  record takes it.
+- No retail frame was captured for the signs themselves; the orientation evidence is the C and the
+  shipped record bytes, not a pixel comparison.
+- Kai's playtest in `tools/FcMainMenu` remains open until the `Csac` type-11 fix is played.
+

@@ -521,4 +521,127 @@ public sealed class DeferredScenePropTests
 
         Assert.Equal((4800, 3200, -1600), ComposeCornerOffset(prop284, view0, 100, 200, 300));
     }
+
+    /// <summary>
+    /// The yaw basis gInitType11Entity writes when the flag byte at tACT +0x25 has bit 0 clear:
+    /// <c>[cos, 0, -sin; 0, 0x10000, 0; sin, 0, cos]</c> over gSinCos of tACT +0x26
+    /// (<c>gInitType11Entity.c:171-180</c>). At 0x400 and 0x800 the sine and cosine are 0 and
+    /// -/+0x10000, so the shipped sign yaws pin to exact integers.
+    /// </summary>
+    private static int[] Type11YawBasis(int yaw) => yaw switch
+    {
+        0x400 => new[] { 0, 0, -65536, 0, 65536, 0, 65536, 0, 0 },
+        0x800 => new[] { -65536, 0, 0, 0, 65536, 0, 0, 0, -65536 },
+        _ => throw new ArgumentOutOfRangeException(nameof(yaw), yaw, "no shipped type-11 sign carries this yaw"),
+    };
+
+    /// <summary>One solo frame of the live production path with the given pad buttons.</summary>
+    private static void Frame(LevelScene scene, PadButtons buttons, int steps = 1)
+    {
+        var words = new uint[2];
+        MechInput.RefreshPadWords(words, buttons, PadMapping.Default);
+        uint translated = MechInput.TranslatePadButtons(words[0], players: 1, words[1]);
+        scene.HeldButtons = buttons;
+        scene.HeldPadWord = translated;
+        scene.AdvanceSoloFrame(RetailClock.TicksPerFrame, steps, translated, AnalogPad.Digital);
+    }
+
+    /// <summary>
+    /// The purchase-pad signs of a captured base or outpost are Csac type-11 entities
+    /// (<c>gHandleType11EntityMessages</c> -> <c>gInitType11Entity</c>, <c>8002DEA8.c:68-69</c> ->
+    /// <c>gInitType11Entity.c:119-189</c>), not type-0x60 scene nodes. CONFT's P1 base pair
+    /// <c>Csac 50</c>/<c>52</c> carries the authored yaws 0x800 and 0x400 at tACT +0x26, so the
+    /// spawn init's yaw matrix must reach the draw basis instead of the identity fallback.
+    /// </summary>
+    [RetailFact]
+    public void ConftBaseSigns_KeepTheirAuthoredYawThroughTheSpawner()
+    {
+        var scene = new LevelScene(Mission()) { EnableCsacSpawner = true };
+        scene.EnableMechMovement();
+        scene.EnableObjectives();
+        var spawner = scene.CsacSpawner!;
+        // Keep the frame deterministic: only the two base signs may spawn.
+        spawner.GatePredicate = (slot, _) => slot.Record.Id is 50 or 52;
+
+        var sign0x800 = spawner.Slots.Single(s => s.Record.Id == 50);
+        var sign0x400 = spawner.Slots.Single(s => s.Record.Id == 52);
+        Assert.Equal((2048, 1024), (sign0x800.Record.U16(0x26), sign0x400.Record.U16(0x26)));
+        Assert.Equal(EntityHandlerKind.Type11, sign0x800.Handler);
+        Assert.True(spawner.ApplyCommandById(50, CsacUnitSpawner.CommandQueueBurst, 1));
+        Assert.True(spawner.ApplyCommandById(52, CsacUnitSpawner.CommandQueueBurst, 1));
+        scene.AdvanceSoloFrame(RetailClock.TicksPerFrame, 1, 0, AnalogPad.Digital);
+
+        var unit0x800 = Assert.Single(spawner.SpawnedUnits.Where(u => u.RecordId == 50));
+        var unit0x400 = Assert.Single(spawner.SpawnedUnits.Where(u => u.RecordId == 52));
+        Assert.Equal(11, unit0x800.EntityType);
+        Assert.Equal(Type11YawBasis(0x800), LevelScene.UnitBasisOf(unit0x800));
+        Assert.Equal(Type11YawBasis(0x400), LevelScene.UnitBasisOf(unit0x400));
+
+        // The middle row is the untouched up vector and the third row is the yaw direction
+        // (sin, 0, cos) of the record, which is (1, 0, 0) at 0x400.
+        var basis = new int[9];
+        unit0x400.FillBasis(basis);
+        Assert.Equal((0, 0x10000, 0), (basis[3], basis[4], basis[5]));
+        Assert.Equal((65536, 0), (basis[6], basis[8]));
+    }
+
+    /// <summary>
+    /// The outpost signs are spawned by the capture script of the outpost trigger, not by the
+    /// spawner's interval timer: capturing CONFT's outpost trigger 152 runs its RPNS slot-0 script,
+    /// which bursts <c>Csac 146</c> and <c>49</c> (command 0x47). Both carry yaw 0x400 at tACT +0x26
+    /// (Cobj 27 and 33) and must reach the draw basis with that yaw.
+    /// </summary>
+    [RetailFact]
+    public void ConftOutpostSigns_FaceTheirAuthoredYawOnceTheOutpostIsCaptured()
+    {
+        var scene = new LevelScene(Mission()) { EnableCsacSpawner = true };
+        scene.EnableMechMovement();
+        scene.EnableObjectives();
+        var outpost = scene.PurchasePads!.FindPad(152)!;
+        scene.Objectives!.Score.Score[0] = 500;
+        var walker = scene.Walker!;
+        (walker.X, walker.Y, walker.Z) = (outpost.WorldX, outpost.WorldY, outpost.WorldZ);
+
+        Frame(scene, PadButtons.None);
+        Frame(scene, PadButtons.L1);      // capture phase 1
+        Frame(scene, PadButtons.L1);      // the capture script bursts the signs
+        Frame(scene, PadButtons.None);
+        for (int i = 0; i < 3; i++) Frame(scene, PadButtons.None);
+
+        Assert.True(outpost.IsRetired, "the outpost capture script did not run");
+        var spawner = scene.CsacSpawner!;
+        var sign27 = Assert.Single(spawner.SpawnedUnits.Where(u => u.RecordId == 146));
+        var sign33 = Assert.Single(spawner.SpawnedUnits.Where(u => u.RecordId == 49));
+        Assert.Equal((27, 33), (sign27.ModelId, sign33.ModelId));
+        Assert.Equal(new[] { 0, 0, -65536, 0, 65536, 0, 65536, 0, 0 }, LevelScene.UnitBasisOf(sign27));
+        Assert.Equal(new[] { 0, 0, -65536, 0, 65536, 0, 65536, 0, 0 }, LevelScene.UnitBasisOf(sign33));
+    }
+
+    /// <summary>
+    /// <c>gInitType11Entity.c:162</c> replaces the record's y with
+    /// <c>gQuerySurfaceHeight(&amp;pos, sel) + base</c> (sel from tACT +0x24, base from tACT +0x28).
+    /// OVMP's sign 50 carries y 0 in the record while the highest surface at its position is -8192,
+    /// so the spawn must land on the queried height. CONFT cannot show this - every one of its
+    /// type-11 records stands on height 0 - which is why the snap is pinned on OVMP.
+    /// </summary>
+    [RetailFact]
+    public void OvmpType11Sign_SnapsToTheQueriedSurfaceHeightInsteadOfTheRecordY()
+    {
+        var scene = new LevelScene(PaMission("OVMP.MIS")) { EnableCsacSpawner = true };
+        scene.EnableMechMovement();
+        scene.EnableObjectives();
+        var spawner = scene.CsacSpawner!;
+        var slot = spawner.Slots.Single(s => s.Record.Id == 50);
+        Assert.Equal(0, slot.Record.Y);
+        Assert.Equal(0, (sbyte)slot.Record.U8(0x24));      // terrain selector 0 -> rank -1
+        Assert.Equal(0, slot.Record.U16(0x28));            // base height
+        spawner.GatePredicate = (s, _) => s.Record.Id == 50;
+        Assert.True(spawner.ApplyCommandById(50, CsacUnitSpawner.CommandQueueBurst, 1));
+        scene.AdvanceSoloFrame(RetailClock.TicksPerFrame, 1, 0, AnalogPad.Digital);
+
+        var sign = Assert.Single(spawner.SpawnedUnits.Where(u => u.RecordId == 50));
+        Assert.Equal(-8192, sign.Y);
+        Assert.Equal(LevelGround.PlacementHeight(scene.Map, sign.X, sign.Z, -1), sign.Y);
+        Assert.Equal(Type11YawBasis(0x800), LevelScene.UnitBasisOf(sign));
+    }
 }

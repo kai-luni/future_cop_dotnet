@@ -1,3 +1,4 @@
+using System.Buffers.Binary;
 using FutureCop.Assets;
 using FutureCop.Game.Mech;
 
@@ -126,6 +127,12 @@ public sealed class SpawnedCsacUnit : LiveEntity, IRegisteredMapObject, ICsacNod
     private readonly EnemyWorld? _attackWorld;
     private EnemyEntity? _attackOwner;
 
+    /// <summary>
+    /// Dispatch type of <c>gHandleType11EntityMessages</c> (func_8002DEA8), the handler func_8002AE54
+    /// installs for type 11 (8002AE54.c:53-105); its message-2 init is gInitType11Entity.
+    /// </summary>
+    public const int Type11EntityType = 11;
+
     public SpawnedCsacUnit(
         int id,
         CsacSpawnerSlot sourceSlot,
@@ -195,6 +202,35 @@ public sealed class SpawnedCsacUnit : LiveEntity, IRegisteredMapObject, ICsacNod
                 RailMover = rail;
                 SyncFromRailMover();
             }
+        }
+        else if (EntityType == Type11EntityType)
+        {
+            // gHandleType11EntityMessages case 2 runs the spawn init gInitType11Entity
+            // (8002DEA8.c:68-69 -> func_8002DC94). A type-11 record's mode word is its dispatch type
+            // (`w->mode` at tACT +0x04, gInitType11Entity.c:138), so it takes the default field set of
+            // :146-152 - never the modes 8/0x21/0x24 alternate set of :139-145 that the linked type-8
+            // base uses through LinkedTurretPlacement - and the flag word write of :141 does not apply.
+            // Default set: terrain selector tACT +0x24, flag byte +0x25, yaw +0x26, lift +0x28.
+            int selector = unchecked((sbyte)record.U8(0x24));
+            int rank = selector == 0 ? -1 : selector == 1 ? -2 : selector - 2;   // :153-161
+            int lift = record.Source.Length >= 0x2C
+                ? BinaryPrimitives.ReadInt32LittleEndian(record.Source.AsSpan(0x28))
+                : 0;
+            if (querySurfaceHeight is { } surface)
+            {
+                // :162: pos.y = gQuerySurfaceHeight(&pos, sel) + base.
+                Y = unchecked(surface(X, Z, rank) + lift);
+            }
+            // :171-180: the explicit yaw matrix [cos, 0, -sin; 0, 0x10000, 0; sin, 0, cos] from
+            // gSinCos(angle) (func_8001846C). The slope-aligned branch of :163-169 (flag & 1, which
+            // refines the height with func_80066F78 and builds the basis with func_800192AC) is left
+            // out because it is unreachable for the shipped records: all twelve CONFT Csac type-11
+            // records - and every Csac type-11 record on the disc - carry +0x25 = 0.
+            var (sin, cos) = RetailAngles.SinCos(record.U16(0x26));
+            _type11Basis = new int[9];
+            _type11Basis[0] = cos; _type11Basis[1] = 0; _type11Basis[2] = -sin;
+            _type11Basis[3] = 0; _type11Basis[4] = 0x10000; _type11Basis[5] = 0;
+            _type11Basis[6] = sin; _type11Basis[7] = 0; _type11Basis[8] = cos;
         }
 
         // The general handler switch of func_8002AE54: types 5, 9 and 28 install the attack
@@ -619,18 +655,25 @@ public sealed class SpawnedCsacUnit : LiveEntity, IRegisteredMapObject, ICsacNod
     private readonly int[] _basis = new int[9];
 
     /// <summary>
+    /// The basis gInitType11Entity writes at entity +0x2C (<c>gInitType11Entity.c:171-180</c>), or
+    /// null for the other dispatch types. Set once at spawn from the record's yaw at tACT +0x26.
+    /// </summary>
+    private readonly int[]? _type11Basis;
+
+    /// <summary>
     /// Fills <paramref name="basis"/> with the rotation of this unit, the same basis the draw path
     /// hands to the GTE: the hover basis while the flyer has one, the authored turret basis or fixed
-    /// yaw of a ground mover, otherwise the identity.
+    /// yaw of a ground mover, the authored yaw of a type-11 unit, otherwise the identity.
     /// </summary>
     /// <remarks>
     /// Flyers use the three-axis body basis <c>gUpdateHoverEnemy</c> builds at +0x2C with
     /// gBuildBasisZFromPair (800324E0.c:382); ground movers take the fixed-yaw branch of
     /// gOrientEntityBasis (+0x140 path direction, func_80037EB4, gOrientEntityBasis.c:75-90), which
     /// gStepPathMover re-runs every step (8005027C.c:256); a linked prop uses the turret basis its own
-    /// tick builds (gUpdatePropTick.c:176-178/286-288). A unit without an initialized mover keeps the
-    /// identity placement - testing DirX/DirZ instead would rotate a unit whose rail-mover
-    /// initialization failed, because the spawner's default heading is (0x10000, 0).
+    /// tick builds (gUpdatePropTick.c:176-178/286-288), a type-11 unit the basis its spawn init wrote
+    /// (gInitType11Entity.c:171-180). A unit without an initialized mover keeps the identity placement
+    /// - testing DirX/DirZ instead would rotate a unit whose rail-mover initialization failed, because
+    /// the spawner's default heading is (0x10000, 0).
     /// </remarks>
     public void FillBasis(int[] basis)
     {
@@ -657,6 +700,14 @@ public sealed class SpawnedCsacUnit : LiveEntity, IRegisteredMapObject, ICsacNod
             basis[0] = DirZ; basis[1] = 0; basis[2] = -DirX;
             basis[3] = 0; basis[4] = 0x10000; basis[5] = 0;
             basis[6] = DirX; basis[7] = 0; basis[8] = DirZ;
+            return;
+        }
+        if (_type11Basis is { } type11)
+        {
+            // A type-11 unit keeps the basis its spawn init built (gInitType11Entity.c:171-180); no
+            // other arm of the handler rewrites it, so the draw, the collision centre and the
+            // ground-object pose all use the authored yaw.
+            type11.CopyTo(basis, 0);
             return;
         }
         ModelPartPose.Identity.CopyTo(basis, 0);
