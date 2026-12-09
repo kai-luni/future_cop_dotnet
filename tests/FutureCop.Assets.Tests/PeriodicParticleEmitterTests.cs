@@ -1133,11 +1133,13 @@ public sealed class PeriodicParticleEmitterTests
     /// Spawns one kind-<c>0x5E</c> record through the production factory of the M4A1 mission - the
     /// shipped record when <paramref name="payload"/> is null, else a full <c>0x60</c>-byte
     /// definition - with <paramref name="ownerBlock"/> as the owner's transform block, registers
-    /// the emitter with the scene's own spawn hook and renders one frame.
+    /// the emitter with the scene's own spawn hook and renders one frame. <paramref name="withOwner"/>
+    /// and <paramref name="withBlock"/> pick the three owner cases: owner plus block, no owner, and
+    /// an owner whose request carries no block.
     /// </summary>
     private static (LevelScene Scene, PeriodicParticleEmitter Emitter, List<(int X, int Y, int Z)> Tiles)
         RenderSpawnedEmitter(byte[] mission, byte[]? payload, byte column, Gte.Mat ownerBlock, int offset,
-            bool withOwner = true)
+            bool withOwner = true, bool withBlock = true)
     {
         var factory = payload is null
             ? SpawnTableFactory.FromMission(mission)
@@ -1151,7 +1153,7 @@ public sealed class PeriodicParticleEmitterTests
         var at = (mx + offset, my, mz + offset);
         var created = new List<SpawnedTableObject>();
         var outcome = factory.SpawnTypeAtOwner(column, 1, at, new[] { (at.Item1, at.Item3) }, created,
-            owner: withOwner ? at : null, ownerBlock: withOwner ? ownerBlock.W : null);
+            owner: withOwner ? at : null, ownerBlock: withOwner && withBlock ? ownerBlock.W : null);
         Assert.True(SpawnTableFactory.IsCreated(outcome), outcome.ToString());
         var emitter = Assert.Single(created).PeriodicEmitter!;
         scene.RegisterPeriodicEmitter(emitter);
@@ -1242,5 +1244,89 @@ public sealed class PeriodicParticleEmitterTests
         Assert.True(farther.ActiveCount > 0);
         Assert.Empty(fartherTiles);
         Assert.Equal(0, fartherScene.PeriodicParticleTiles);
+    }
+
+    /// <summary>
+    /// <c>gGetObjectTransform</c> never answers an identity block at the world origin: an owned spawn
+    /// whose request carries no basis still culls on the owner position, the point the object
+    /// position <c>+0x28..+0x30</c> gave before the owner block existed. The shipped
+    /// <c>flags1A &amp; 0x100</c> record (M4A1 bank 1, column <c>0x61</c>) queues its 80 tiles for
+    /// owner plus block, for no owner and for an owner without a block; without the factory's
+    /// owner-position fallback the third case keeps <c>(0,0,0)</c> and queues none.
+    /// </summary>
+    [MissionFact(M4A1Mission)]
+    public void OwnedSpawnWithoutAnOwnerBlockCullsOnTheOwnerPosition()
+    {
+        byte[] mission = File.ReadAllBytes(RetailMissions.Find(M4A1Mission)!);
+
+        var (_, withBlockEmitter, withBlockTiles) =
+            RenderSpawnedEmitter(mission, null, 0x61, ShotOwnerBlock(), 0x900);
+        var (_, noOwnerEmitter, noOwnerTiles) =
+            RenderSpawnedEmitter(mission, null, 0x61, ShotOwnerBlock(), 0x900, withOwner: false);
+        var (scene, noBlockEmitter, noBlockTiles) =
+            RenderSpawnedEmitter(mission, null, 0x61, ShotOwnerBlock(), 0x900, withBlock: false);
+
+        Assert.True(withBlockEmitter.HasOwner);
+        Assert.False(noOwnerEmitter.HasOwner);
+        Assert.True(noBlockEmitter.HasOwner);
+        // The third case records the owner position under the identity rotation, not the origin.
+        var (mx, my, mz) = scene.MechWorld;
+        Assert.Equal(new[] { mx + 0x900, my, mz + 0x900 }, noBlockEmitter.OwnerBlock[9..12]);
+        Assert.Equal(Gte.Mat.Identity(0, 0, 0).W[..9], noBlockEmitter.OwnerBlock[..9]);
+        // A supplied block still wins unchanged.
+        Assert.Equal(ShotOwnerBlock().W, withBlockEmitter.OwnerBlock[..9]);
+
+        // The same non-zero tile count for all three.
+        Assert.Equal(80, withBlockEmitter.ActiveCount);
+        Assert.Equal(80, withBlockTiles.Count);
+        Assert.Equal(withBlockTiles, noOwnerTiles);
+        Assert.Equal(withBlockTiles, noBlockTiles);
+    }
+
+    /// <summary>
+    /// The <see cref="LevelWeapons"/> wiring of the owner block. An owned weapon-effect spawn reaches
+    /// its emitter through <c>SpawnEffect</c>'s <c>CreateFromTable</c> call, which hands the owner basis
+    /// it already built for the ribbon emitter to gSpawnTypeAtOwner, and <c>SyncPeriodicEmitters</c>
+    /// then re-reads the live shot every frame. No shipped weapon spawns the disc's one
+    /// <c>flags1A &amp; 0x100</c> record (M4A1 bank 1, column <c>0x61</c>; see the board file's
+    /// <c>## Open</c>), so the test installs that record's shape - kind <c>0x5E</c> with
+    /// <c>+0x32 = 0x0100</c> - at the secondary column of the shipped weapon <c>0x13</c>, whose
+    /// effect spawn is owned by the projectile it just created.
+    /// </summary>
+    [ConftFact]
+    public void WeaponEffectSpawnCarriesTheShotBasisAndTheSyncFollowsTheLiveShot()
+    {
+        var (_, scene) = OpenLevel(0, "CONFT.MIS");
+        var weapons = scene.Weapons!;
+        weapons.SpawnFactory = new SpawnTableFactory(new[]
+        {
+            new SpawnTableRecord(PeriodicParticleEmitter.KindByte, 0x6E, 0, 1, RadialEmitterPayload(0x0100)),
+        });
+        weapons.SpawnFactory.Random = () => 0x12345678u;
+        weapons.Equip(new byte[] { 0x13, 1, 0 });
+        Assert.Equal(0x6E, weapons.RecordOf(0)!.HalfA.SecondaryColumn);
+
+        Assert.Equal(1, weapons.Advance(scene.Walker!, scene.Parts, WeaponInput.PrimaryMask));
+
+        var shot = Assert.Single(weapons.Shots);
+        var effect = Assert.Single(weapons.EffectSpawns);
+        Assert.Equal((0x6E, shot), (effect.Column, effect.AnchorShot));
+        var emitter = Assert.IsType<PeriodicParticleEmitter>(effect.PeriodicEmitter);
+        Assert.Equal((ushort)0x0100, emitter.Flags1A);
+        Assert.True(emitter.HasOwner);
+        // The block gGetObjectTransform walks to: the shot's flight basis, not the identity, and its
+        // position at the muzzle rather than a bare translation.
+        Assert.Equal(ShotMotion.FlightBasis(shot.Direction), emitter.OwnerBlock[..9]);
+        Assert.NotEqual(Gte.Mat.Identity(0, 0, 0).W[..9], emitter.OwnerBlock[..9]);
+        var spawnAt = (shot.X, shot.Y, shot.Z);
+        Assert.Equal(new[] { spawnAt.X, spawnAt.Y, spawnAt.Z }, emitter.OwnerBlock[9..12]);
+
+        // The re-sync reads the live shot: the block translation follows it away from the spawn point.
+        weapons.AdvanceShots(4);
+        var moved = Assert.Single(weapons.Shots);
+        Assert.NotEqual(spawnAt, (moved.X, moved.Y, moved.Z));
+        weapons.SyncPeriodicEmitters(RetailClock.TicksPerFrame, advanceStandalone: false, null);
+        Assert.Equal(new[] { moved.X, moved.Y, moved.Z }, emitter.OwnerBlock[9..12]);
+        Assert.Equal(ShotMotion.FlightBasis(moved.Direction), emitter.OwnerBlock[..9]);
     }
 }

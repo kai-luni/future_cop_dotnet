@@ -179,6 +179,22 @@ file is deleted.
     tiles at `(108,117)`, `SZ3 0x1DEE`. The same record with the identity block: 5 tiles at
     `(210,175)`, `SZ3 0x19B0`. The same record with `+0x32` cleared: `(210,175)` for both bases, i.e.
     the flag-less branch ignores the block basis.
+  - `OwnedSpawnWithoutAnOwnerBlockCullsOnTheOwnerPosition`: the same shipped record through
+    `SpawnTypeAtOwner` with owner plus block, with no owner, and with an owner whose request carries
+    no block. All three queue the 80 tiles at `(171,134)`; the third keeps the spawn position at
+    `OwnerBlock[9..11]` under the identity rotation instead of the world origin. The fallback lives
+    once, in `SpawnTableFactory.SpawnPeriodicEmitter` (the place that records the owner), so the
+    callers that pass their basis are unchanged. Removing it reddens the test
+    (`OwnerBlock[9..12]` becomes `[0,0,0]`, 0 tiles); the file was restored byte-identically
+    (`sha256sum` equal to the pre-mutation copy, empty `git status --porcelain` for it) and rebuilt
+    between mutant and restore.
+  - `WeaponEffectSpawnCarriesTheShotBasisAndTheSyncFollowsTheLiveShot`: the `LevelWeapons` wiring.
+    CONFT weapon `0x13` spawns its owned secondary effect at column `0x6E`; with the shipped
+    column-`0x61` record's shape installed at that cell (`0x5E`, `+0x32 = 0x0100`) the emitter's
+    `OwnerBlock` is the shot's flight basis at the muzzle, and `SyncPeriodicEmitters` then moves the
+    block translation to the live shot's new position. Passing `null` for the `ownerBlock` argument
+    of `SpawnEffect`'s `CreateFromTable` call reddens it (the block stays the identity basis);
+    restored byte-identically (`git checkout`, `sha256sum` equal to `git show HEAD:`) and rebuilt.
 - `flags1A & 0x100` mutations: reverting the draw branch to the emitter-position cull with no block
   rotation reddens `NodesRotateByTheOwnerBlockOnlyWithFlags1A0x100` (rotated `(108,117)` becomes
   `(210,175)`); restoring the old `Matrix[9..11] >> 4` node offset reddens both new tests
@@ -200,6 +216,14 @@ file is deleted.
   like every other effect in these goldens. It does not use the retail `gCamera` eye/rotation
   two-step (`func_80010820` + `func_8001006C` + `func_80010750`). Tile positions are therefore
   port-camera positions, not retail-captured ones.
+- No shipped weapon reaches a `flags1A & 0x100` record. The disc's only such record (M4A1, bank 1,
+  column `0x61`) is not the secondary column, the `+0x1A` impact column or the muzzle effect column
+  of any weapon half of `M4A1.MIS`: that mission's kind-`0x5E` effect columns are `0x15`, `0x1B`,
+  `0x20` and `0x35`, each with `+0x32` without `0x100`, and `0x61` appears in no seam. The
+  `LevelWeapons` owner-block wiring is therefore pinned by
+  `WeaponEffectSpawnCarriesTheShotBasisAndTheSyncFollowsTheLiveShot` at the shipped owned secondary
+  column `0x6E` with that record's shape installed there; the renderer half stays covered by the
+  M4A1 tests above. A shipped path that spawns column `0x61` with an owner would close the gap.
 - Review of the reserved wiring in `LevelScene.cs` (`OnPeriodicEmitterSpawned`,
   `AdvancePeriodicEmitters`, `QueuePeriodicParticles`) and `LevelWeapons.cs`
   (`SyncPeriodicEmitters`), plus a personal playtest.
