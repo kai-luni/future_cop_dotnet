@@ -258,6 +258,17 @@ public sealed class PeriodicParticleEmitter
     // 12-word matrix at +0x34..+0x60
     public int[] Matrix { get; } = { 0x10000, 0, 0, 0, 0x10000, 0, 0, 0, 0x10000, 0, 0, 0 };
 
+    /// <summary>
+    /// The transform block <c>gGetObjectTransform</c> (<c>func_8003D9C4</c>) returns while the
+    /// object has an owner node at <c>+0x1C</c>: the owner's block at <c>+0x04</c>, i.e. the
+    /// nine-word 3x3 basis in 16.16 followed by the s32 position at words 9..11
+    /// (<c>gGetObjectTransform.c:54-63</c>; the anchor node's <c>+0x34</c> shadow block of
+    /// <c>gCreateModelNode.c:175-181</c> and <c>:215-216</c>). The point-tile pass draws with this
+    /// block when <see cref="Flags1A"/> bit <c>0x100</c> is set and with the object's own block
+    /// <see cref="Matrix"/> otherwise (<c>gDrawObjectPointTiles.c:57-106</c>).
+    /// </summary>
+    public int[] OwnerBlock { get; } = { 0x10000, 0, 0, 0, 0x10000, 0, 0, 0, 0x10000, 0, 0, 0 };
+
     // Emitter fields (+0x64..+0xA8)
     public PeriodicParticleNode? FreeHead { get; internal set; }
     public PeriodicParticleNode? ActiveHead { get; internal set; }
@@ -561,7 +572,11 @@ public sealed class PeriodicParticleEmitter
         }
     }
 
-    /// <summary>Updates the emitter's world origin when following an owner (e.g. a live projectile).</summary>
+    /// <summary>
+    /// Updates the emitter's world origin when following an owner (e.g. a live projectile). The
+    /// owner's position at <c>+0x28..+0x30</c> is the position of its transform block as well, so
+    /// the block translation of <see cref="Matrix"/> and <see cref="OwnerBlock"/> follow it.
+    /// </summary>
     public void UpdateOwnerPosition(int x, int y, int z)
     {
         PosX = x;
@@ -570,6 +585,29 @@ public sealed class PeriodicParticleEmitter
         Matrix[9] = x;
         Matrix[10] = y;
         Matrix[11] = z;
+        OwnerBlock[9] = x;
+        OwnerBlock[10] = y;
+        OwnerBlock[11] = z;
+    }
+
+    /// <summary>
+    /// Writes the owner's transform block (<paramref name="basis"/> is its 3x3 in 16.16, followed
+    /// by the owner position) so the point-tile pass can cull and rotate by it
+    /// (<c>gDrawObjectPointTiles.c:57-106</c>). The C reads the block through the owner chain on
+    /// every draw, so the wiring keeps it current. For a weapon-fire spawn that block is the arm
+    /// instance of a muzzle spawn or the shot's flight basis: the anchor node of
+    /// <c>gCreateModelNode</c> points its <c>+0x34</c> shadow block at the owner's <c>+0x28</c>
+    /// (<c>gCreateModelNode.c:175-181</c>), and <c>gGetObjectTransform</c> then returns that block
+    /// plus four (<c>gGetObjectTransform.c:54-60</c>).
+    /// </summary>
+    public void UpdateOwnerBlock(int[] basis, int x, int y, int z)
+    {
+        ArgumentNullException.ThrowIfNull(basis);
+        if (basis.Length < 9) throw new ArgumentException("A transform block basis has nine words.", nameof(basis));
+        Array.Copy(basis, OwnerBlock, 9);
+        OwnerBlock[9] = x;
+        OwnerBlock[10] = y;
+        OwnerBlock[11] = z;
     }
 
     /// <summary>
@@ -847,18 +885,16 @@ public sealed class PeriodicParticleEmitter
             }
 
             RotateShortTriple(Matrix, n);
-            if ((Flags1A & 0x100) != 0)
-            {
-                n.X4 = unchecked((short)(n.X4 + (Matrix[9] >> 4)));
-                n.Y6 = unchecked((short)(n.Y6 + (Matrix[10] >> 4)));
-                n.Z8 = unchecked((short)(n.Z8 + (Matrix[11] >> 4)));
-            }
-            else
-            {
-                n.X4 = unchecked((short)(n.X4 + ((Matrix[9] - PosX) >> 4)));
-                n.Y6 = unchecked((short)(n.Y6 + ((Matrix[10] - PosY) >> 4)));
-                n.Z8 = unchecked((short)(n.Z8 + ((Matrix[11] - PosZ) >> 4)));
-            }
+            // gSpawnEmitterParticles.c:234-243: with flags1A & 0x100 the offset is expressed in the
+            // object's own block (self->mat34, whose position is the placement offset inside the
+            // owner) and the point-tile pass places it by that block; without the flag it is
+            // relative to the object position +0x28..+0x30 (mat->x - self->unk28). The port's
+            // Matrix holds the block's world position, so the offset inside the block -
+            // Matrix[9..11] - position - is the same in both cases; the placement offset of
+            // gBuildNodePlacement is not modelled (SpawnTableFactory remarks).
+            n.X4 = unchecked((short)(n.X4 + ((Matrix[9] - PosX) >> 4)));
+            n.Y6 = unchecked((short)(n.Y6 + ((Matrix[10] - PosY) >> 4)));
+            n.Z8 = unchecked((short)(n.Z8 + ((Matrix[11] - PosZ) >> 4)));
 
             n.B14 = 0;
             int tier = Unk8E < 0

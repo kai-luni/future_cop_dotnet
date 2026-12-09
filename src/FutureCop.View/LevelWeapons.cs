@@ -1337,23 +1337,25 @@ public sealed class LevelWeapons
     {
         if (column == 0) return;
         if (!_spawnRow1.TryGetValue(column, out var record)) return;
+        // The owner's transform block: the arm instance for a muzzle spawn, the shot's flight
+        // basis otherwise. It is the block gGetObjectTransform (func_8003D9C4) walks to from the
+        // spawned object (gCreateModelNode.c:175-181), so the periodic emitter's point tiles cull
+        // and rotate by it (gDrawObjectPointTiles.c:57-106), and the ribbon emitter's basis.
+        Gte.Mat basis;
+        if (nearPlayer && _lastBody is not null && _lastParts is not null)
+            basis = ArmMatrix(_lastBody, _lastParts, armSide);
+        else
+        {
+            int[] direction = anchorShot?.Direction ?? (_lastBody is { } body ? Facing(body) : new[] { 0, 0, 0x10000 });
+            basis = new Gte.Mat(ShotMotion.FlightBasis(direction), 0, 0, 0);
+        }
         // An owner spawn (gWeaponFireDispatch.c:289) hands the shot entity - id from
         // gSpawnQueuedEntity - to gSpawnTypeAtOwner; every other player spawn passes owner 0.
         if (!CreateFromTable(column, (x, y, z), soundAnchor,
-                anchorShot is not null ? (anchorShot.X, anchorShot.Y, anchorShot.Z) : null)) return;
+                anchorShot is not null ? (anchorShot.X, anchorShot.Y, anchorShot.Z) : null, basis.W)) return;
         WeaponRibbonEmitter? emitter = null;
         if (EmitterEffectParams.FromRecord(record) is { } parameters && (parameters.Flags & 4) == 0)
-        {
-            Gte.Mat basis;
-            if (nearPlayer && _lastBody is not null && _lastParts is not null)
-                basis = ArmMatrix(_lastBody, _lastParts, armSide);
-            else
-            {
-                int[] direction = anchorShot?.Direction ?? (_lastBody is { } body ? Facing(body) : new[] { 0, 0, 0x10000 });
-                basis = new Gte.Mat(ShotMotion.FlightBasis(direction), 0, 0, 0);
-            }
             emitter = new WeaponRibbonEmitter(parameters, (x, y, z), basis, Random, ParticleLights);
-        }
         PeriodicParticleEmitter? periodicEmitter = null;
         if (SpawnFactory is not null)
         {
@@ -1374,6 +1376,7 @@ public sealed class LevelWeapons
                 periodicEmitter.Matrix[11] = z;
                 periodicEmitter.Random = Random;
                 periodicEmitter.HasOwner = anchorShot is not null;
+                if (periodicEmitter.HasOwner) periodicEmitter.UpdateOwnerBlock(basis.W, x, y, z);
                 if (periodicEmitter.OnMessage(0) == 0)
                 {
                     periodicEmitter.OnMessage(10);
@@ -1391,13 +1394,14 @@ public sealed class LevelWeapons
     /// its child chain - reports its creation sound at <paramref name="soundAnchor"/>.
     /// </summary>
     private bool CreateFromTable(byte column, (int X, int Y, int Z) position, (int X, int Y, int Z) soundAnchor,
-        (int X, int Y, int Z)? owner = null)
+        (int X, int Y, int Z)? owner = null, int[]? ownerBlock = null)
     {
         if (SpawnFactory is not { } factory) return true;
         _created.Clear();
         var anchors = ViewGroundAnchors?.Invoke()
             ?? (_lastBody is { } body ? new[] { (body.X, body.Z) } : Array.Empty<(int X, int Z)>());
-        if (!SpawnTableFactory.IsCreated(factory.SpawnTypeAtOwner(column, PlayerSpawnBank, position, anchors, _created, owner)))
+        if (!SpawnTableFactory.IsCreated(factory.SpawnTypeAtOwner(column, PlayerSpawnBank, position, anchors,
+                _created, owner, ownerBlock)))
             return false;
         foreach (var created in _created)
             OnSpawnCreated?.Invoke(created.Type, created.SoundId, soundAnchor.X, soundAnchor.Y, soundAnchor.Z);
@@ -1533,7 +1537,10 @@ public sealed class LevelWeapons
             {
                 if (Shots.Contains(shot))
                 {
+                    // gGetObjectTransform reads the owner's block on every draw, so the block
+                    // follows the live shot: its position and its flight basis.
                     emitter.UpdateOwnerPosition(shot.X, shot.Y, shot.Z);
+                    emitter.UpdateOwnerBlock(ShotMotion.FlightBasis(shot.Direction), shot.X, shot.Y, shot.Z);
                     EffectSpawns[i] = effect with { X = shot.X, Y = shot.Y, Z = shot.Z };
                 }
                 else if (!emitter.OwnerRetired)
@@ -1547,6 +1554,8 @@ public sealed class LevelWeapons
                 {
                     var pos = Muzzle(_lastBody, _lastParts, effect.ArmSide);
                     emitter.UpdateOwnerPosition(pos.X, pos.Y, pos.Z);
+                    emitter.UpdateOwnerBlock(ArmMatrix(_lastBody, _lastParts, effect.ArmSide).W, pos.X, pos.Y,
+                        pos.Z);
                     effect = effect with { X = pos.X, Y = pos.Y, Z = pos.Z };
                 }
                 int nextAge = effect.Age + step;

@@ -78,6 +78,32 @@ file is deleted.
   - Emitters are skipped on `+0x0F` bit 3 only.
 - Port-only switches: `PeriodicParticlesDisabled` turns off the whole feature.
   `PointTileRasterSuppressed` keeps everything running and writes no tile pixel.
+- `flags1A & 0x100` owner block (`gDrawObjectPointTiles.c:55-106`): the C takes the transform block
+  from `gGetObjectTransform` (`func_8003D9C4`, `gGetObjectTransform.c:54-63`) - the owner's `+0x04`
+  block while the object has an owner node at `+0x1C` (the anchor node of
+  `gCreateModelNode.c:175-181`, whose `+0x34` shadow block points at the owner's `+0x28`), otherwise
+  the object's own block at `+0x34`. It culls the block position `+0x24..+0x2C` against the view
+  anchor argument at `0x1FFFF` (`:62-83`), composes the camera rotation with the block basis and the
+  block translation (`:84-105`; `func_8001006C(block, sp+0x10, 3)` rotates the three basis rows into
+  `sp+0x10`, `func_80010820`/`func_8001006C`/`func_80010750` then load it) and keeps the node words
+  `+0x04..+0x08` as the `rtps` vertex, so the block rotation turns each node about the block origin.
+  - `PeriodicParticleEmitter.OwnerBlock` / `UpdateOwnerBlock`: the owner's block as a 12-word
+    basis-plus-position copy. The C reads it through live pointers on every draw, so the wiring keeps
+    it current instead: `SpawnTableFactory.SpawnTypeAtOwner` takes the owner basis and records it on
+    the created emitter (the child chain shares it, `gSpawnObjectFromTable.c:353-356`), `LevelWeapons`
+    passes the basis it already builds for the ribbon emitter - the arm instance `ArmMatrix` for a
+    muzzle spawn, `ShotMotion.FlightBasis` for a shot owner - and re-syncs it with the live owner
+    (`SyncPeriodicEmitters`).
+  - `LevelSceneParticles.QueuePeriodicParticles`: block selection, the `0x1FFFF` cull on the block
+    position and `ScriptRender.Compose` of the block matrix with the camera, the node words as the
+    vertex (`ProjectPointTile` gained the vertex parameters).
+  - `PeriodicParticleEmitter.SpawnParticles`: the node offsets are block-relative in both branches.
+    The port's `Matrix[9..11]` is the block's world position, so the placement offset mat34 carries
+    for the `0x100` branch reduces to `Matrix[9..11] - position` (0), the same quantity the flag-less
+    branch already added (`gSpawnEmitterParticles.c:234-243`).
+  - Not modelled: the composed block `func_8003D9F8` writes at spawn time (that function has no
+    verified decompilation in the reference, only failing offline candidates), so the port keeps the
+    object's own basis at `Matrix[0..8]` identity and composes the owner rotation once, in the draw.
 
 ## Done (evidence)
 
@@ -140,15 +166,28 @@ file is deleted.
     `ConftReplaySpawnsShippedKind5EEmittersQueuesPointTilesAndRetiresThem` assert `SZ3 >= 0x100`
     on every shipped CONFT point tile; all 7 golden configurations stay outside the `[0x41, 0xFF]`
     window and all digests remain unchanged.
+- `flags1A & 0x100` owner block, production frame path (`MissionFact("CW/M4A1.MIS")`, one `Render`
+  per case, tiles read from `LevelScene.LastPointTiles`):
+  - `ShippedM4A1Column61RecordDrawsItsNodesAtTheOwnerBlockThroughTheFramePath`: the shipped bank-1
+    column-`0x61` record through `SpawnTableFactory.FromMission` with a 37-degree shot basis. All 80
+    node offsets are 0 (the record's `+0x5C` burst radius is 0), so the block rotation turns them
+    about themselves and all 80 tiles are at `(171,134)` with `SZ3 0x1C92`; only the block-relative
+    node offset makes them appear at all. A second spawn `0x30000` units from the view anchor queues
+    no tile although its own player-range gate passed, so the cut measures the block position.
+  - `NodesRotateByTheOwnerBlockOnlyWithFlags1A0x100`: an authored `0x5E` record with a non-zero burst
+    radius, all four block/flag combinations through the same path. Flagged + 37-degree basis: 5
+    tiles at `(108,117)`, `SZ3 0x1DEE`. The same record with the identity block: 5 tiles at
+    `(210,175)`, `SZ3 0x19B0`. The same record with `+0x32` cleared: `(210,175)` for both bases, i.e.
+    the flag-less branch ignores the block basis.
+- `flags1A & 0x100` mutations: reverting the draw branch to the emitter-position cull with no block
+  rotation reddens `NodesRotateByTheOwnerBlockOnlyWithFlags1A0x100` (rotated `(108,117)` becomes
+  `(210,175)`); restoring the old `Matrix[9..11] >> 4` node offset reddens both new tests
+  (`(108,117)` becomes `(96,38)`, the shipped nodes `(0,0,0)` become `(144,-608,-3952)`). Both files
+  were restored byte-identically (`sha256sum -c` against the pre-mutation copies) and rebuilt between
+  mutant and restore. Full suite after the restore: 4650 passed, 0 failed, 0 skipped.
 
 ## Open
 
-- `flags1A & 0x100`: the C takes the transform block from `gGetObjectTransform`
-  (`func_8003D9C4`), meaning the owner's `+0x04` block or the emitter's own block at `+0x34`.
-  It culls the block position against the view-anchor argument at `0x1FFFF` and rotates the nodes
-  by that block (`func_8001006C(slot, sp+0x10, 3)`). The port culls the emitter position against
-  the mech and draws the nodes unrotated. This affects only M4A1 bank 1 column `0x61`. The port
-  has no owner transform block for `0x5E` objects.
 - Ordering table bucket quantization and inherited blend mode: point-tile keys now match retail's
   `(SZ3 - 0x100) & 0xFFFF` masking (`gDrawObjectPointTiles.c:224-232`), so tile-vs-tile order
   matches inside `SZ3` `[0x41, 0xFF]`, but `LevelScene.Render` still sorts a flat list rather than
