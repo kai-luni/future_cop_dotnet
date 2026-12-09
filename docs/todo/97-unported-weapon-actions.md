@@ -199,8 +199,67 @@ shown red with its production change removed or inverted.
 - `ShippedActionConsumesAmmoAndDispatches` still guards the dispatch of all five ids (sound,
   ammo, kind-15 launch, dome toggle, cell-event column/kind/value, attached node
   column/kind/lifetime). It is an entry-point guard only, as the parity audit asked.
-- Whether every one of the five is reachable from a loadout the player can actually equip is
-  still unverified: the pad scripts that equip specific ids were not traced.
+
+### Loadout reachability (closed, 2026-12-09)
+
+All five ids are offered by shipped data. No pad script equips a weapon: the only route from
+retail data into a player slot is the front-end loadout screen.
+
+- **Selector.** `gLoadoutTable` (`D_8009C0A8`, `gClampLoadoutSelections.c:10`,
+  `gDrawLoadoutScreen.c:8`) holds the three row lists - primary `D_8009C030`
+  (`gDrawLoadoutScreen.c:99`), heavy `D_8009C050` (`:100`), special through the pointer word at
+  `D_8009C0D0` (`:102`). `gInitSelectionIndices.c:53-60` swaps that word: `D_8009C090` with four
+  rows while `gGameSession +0x5C == 1` (Precinct Assault), else `D_8009C070` with five. Row byte
+  +0 is the weapon id; +1/+2 are the row's atlas sprite ids and +4 the text id of its number
+  (`gDrawLoadoutListRow.c:53-55`). Port: `PrecinctAssaultData.LoadoutRows`,
+  `LoadoutList0Address`/`LoadoutList1Address`/`LoadoutList2SplitOnAddress`.
+- **Row limits.** `gInitSelectionIndices.c:70-84` sets the column minimum to 1 unless the
+  unlock word (`gGameSession` +0x8C/+0x90/+0x94, written by `gApplyPasswordUnlocks.c:222-227`
+  and restored from the profile) is set, takes the maximum from the mission record
+  (`D_8009B4E4` +0x19..+0x1B) and clamps the cursor; `gClampLoadoutSelections.c:47-59` resets a
+  row above the maximum to the minimum. All five PA records (`D_8009B72C` = 3, 7, 10, 15, 6)
+  carry `4 / 3 / 3`.
+- **Write.** `gFinalizeMissionLoadout.c:83-88` stores the confirmed row bytes of the three
+  columns (and of both ports) into `gGameSession[10..15]`.
+- **Slot.** `gResetActorAndPlaceView.c:224-235` copies them into the player block
+  `+0x90..+0x92`; `gResetPlayerWeaponLoadout.c:78` resolves them with `gRegistryFind`. Port:
+  `PrecinctAssaultFrontEnd.InitSelectionIndices`/`FinalizeMissionLoadout` (`:332-407`),
+  `LevelScene.EnableFiring` -> `LevelWeapons.Equip` (`LevelScene.cs:383`), host row cursor
+  `tools/FcMainMenu/MenuFlow.cs:244`.
+
+| id | action | column / row | offered | note |
+|----|--------|--------------|---------|------|
+| `0x05` | `0x0D` | primary / 0 | yes | row 0: confirm needs the column unlock word (+0x8C) |
+| `0x12` | `0x11` | heavy / 2 | yes | row 2 of 4, limit 3 |
+| `0x22` | `0x05` | special / 2 | yes | row 2 of the four-row PA list, limit 3 |
+| `0x23` | `0x0F` | special / 3 | yes | last PA row; the five-row Crime War list puts it on row 4 |
+| `0x24` | `0x09` | special / 0 | yes | row 0: confirm needs the column unlock word (+0x94) |
+
+- **Row 0.** Retail's row-cursor update is not in the decompiled corpus - the loadout item table
+  is data only (`D_8009B760`, "nonmatching" in the asm split) - so whether the cursor can step
+  onto row 0 without the unlock word cannot be proved from the C. The port's host wraps at the
+  column minimum (`MenuFlow.cs:244`), i.e. row 0 needs the word; the shipped rows are the same
+  either way. Not established: the retail cursor's lower bound.
+- **Negative result (the pads).** Every RPNS pool of the 15 shipped mission files was decoded -
+  the 5 PA files and the 10 CW files including `FE.MIS`: 1311 NUL-terminated scripts, plus every
+  one of the 23000 pool bytes tried as a script entry offset. No instruction writes
+  `gGameSession[10..15]`: no store (`29`), add/sub (`48`/`52`) or inc/dec (`21`/`25`) carries that
+  index, and none of the 517 session writes and 690 session reads in those scripts has a computed
+  index - every one is a literal, so no operand path can reach the loadout words either. The
+  session words the pads do write are 25/26 (score), 27..34 and 40..43 (counters), plus the
+  pointer bank at `+0x39`; the purchase path spends score and fires spawner commands (op 60).
+  `Csac`/`Cact` gate scripts are a single `0x00` (see `docs/precinct-assault-map-objects.md`).
+  So the menu row tables are the only source of a weapon id, and all five ids come from them.
+- Tests (`PlayerLockAndWeaponActionTests`): `LoadoutRowsOfferEveryShippedWeaponAndTheMissionLimitsAllowTheRow`
+  (row bytes, the 4/3/3 limits of all five PA records, the CONFT registry id and action of each
+  row, the five-row list's row 4), `RowZeroOfAColumnOnlyReachesTheConfirmWithTheColumnUnlock`
+  (init raises a row-0 start to 1 and the confirm then yields the row-1 id; with the unlock word
+  the confirm yields `0x05`/`0x24`), and `ConfirmedLoadoutRowEquipsTheShippedIdAndTheSoloFrameFiresIt`
+  (all five ids confirmed through the host loadout screen, then fired through
+  `LevelScene.AdvanceSoloFrame` on their own slot: ammo -1 and the family marker of
+  `ShippedActionConsumesAmmoAndDispatches`).
+- Mutations of the new tests: the heavy column cut to three rows -> 1 red; `0x23` moved to row 2
+  -> 1 red (the scene case, since the confirm then writes `0x22` into the special slot).
 - Run of 2026-12-03: an independent expert confirmed the dispatch-level handling
   (all five actions consume ammo, queue the sound and take their branch) and that none of them
   is inert. This run closed the kind-15 proximity family (0x05/0x09) and the dome contact family
