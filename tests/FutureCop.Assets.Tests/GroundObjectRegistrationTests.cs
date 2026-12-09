@@ -8,9 +8,10 @@ namespace FutureCop.Assets.Tests;
 
 /// <summary>
 /// The non-elevator registration sites of <c>gRegisterGroundObject</c> (<c>func_8006314C</c>) and
-/// their coupling to the active-set cull, todo 123. No shipped mission opens any of these gates
-/// (see the Evidence of <c>docs/todo/123-ground-object-query-scope.md</c>), so every record here
-/// is synthetic and is fed through the production loader of its path.
+/// their coupling to the active-set cull, todo 123. No shipped Csac record opens the gates tested
+/// here (see the Evidence of <c>docs/todo/123-ground-object-query-scope.md</c>), so every record
+/// here is synthetic and is fed through the production loader of its path; the shipped sites are
+/// covered by <see cref="ShippedGroundObjectRegistrationTests"/>.
 /// </summary>
 public sealed class GroundObjectRegistrationTests
 {
@@ -18,8 +19,10 @@ public sealed class GroundObjectRegistrationTests
 
     /// <summary>
     /// A real 3DBB model (parsed through <see cref="MisFile"/> so the part count and stride are
-    /// populated): frame 0 carries radius word 1 (256 world units), box 1 is a 256-unit square
-    /// centred on the frame origin with its top 1024 units up.
+    /// populated): frame 0 carries the probe radius 1 (256 world units) in word 7, the +0x6E
+    /// halfword func_8006320C reads (asm 0x80063284), and 0 in word 6, the +0x68 culling radius
+    /// the probe does not read - so a pose that passed word 6 would reject every position. Box 1
+    /// is a 256-unit square centred on the frame origin with its top 1024 units up.
     /// </summary>
     private static Model PlatformModel()
     {
@@ -35,7 +38,7 @@ public sealed class GroundObjectRegistrationTests
         writer.Write(16 + 2 * 16);
         writer.Write(2);
         writer.Write(-1);
-        foreach (short value in new short[] { 0, 0x10, 0, 0, 0x20, 0, 1, 0 })
+        foreach (short value in new short[] { 0, 0x10, 0, 0, 0x20, 0, 0, 1 })
             writer.Write(value);
         foreach (short value in new short[] { 0, 0x40, 0, 0x10, 0x40, 0x10, 0, 0 })
             writer.Write(value);

@@ -708,16 +708,19 @@ public sealed class SpawnedCsacUnit : LiveEntity, IRegisteredMapObject, ICsacNod
     /// <summary>
     /// The live object fields of this unit for the ground-object query (<c>func_8006320C</c> through
     /// <c>Entry.obj</c>): the flag word at +0x24, the matrix at +0x2C (basis rows plus the world
-    /// origin at +0x50), and the frame-0 centre at +0x5C with the instance radius at +0x68 that
-    /// <c>func_80013AF0</c> binds. A unit without a model keeps the unbound radius 0, which makes
-    /// the strict radius test reject every position, as the null-model branch of the C does.
+    /// origin at +0x50), and the frame-0 centre at +0x5C with the probe radius halfword at +0x6E.
+    /// func_8006320C reads only that halfword (asm 0x80063284 <c>lh 0x46(obj + 0x28)</c>), which
+    /// func_80013AF0 writes at 0x80013B44 from frame-0 word 7 (<see cref="CollisionCoord.Width"/>);
+    /// the +0x68 dword (0x80013B1C, word 6 &lt;&lt; 4) is the culling radius and is not read by the
+    /// probe. A unit without a model keeps the unbound radius 0, which makes the strict radius
+    /// test reject every position, as the null-model branch of the C does.
     /// </summary>
     internal GroundObjectPose GroundObjectPose()
     {
         var coord = CollisionCoordOf();
         FillBasis(_basis);
         return new GroundObjectPose(Flags, _basis, X, Y, Z, new Vec3(coord.X, coord.Y, coord.Z),
-            (short)coord.Radius);
+            (short)coord.Width);                                               // 0x80063284
     }
 }
 
@@ -1165,8 +1168,9 @@ public sealed class CsacUnitSpawner
             if (AttackWorld is { } attackWorld)
                 unit.ArmLinkedPropAttack(attackWorld);
             // gInitObjectFromDef.c:399-401: st->unk40 (tACT +0x40) bit 0x10 registers the prop as a
-            // ground object. Retail data never opens this gate (every shipped kinds-6/8/30/33/36
-            // record carries unk40 without 0x10); see docs/todo/123-ground-object-query-scope.md.
+            // ground object. No shipped Csac linked-prop record opens this gate (the only shipped
+            // record with the bit is the Cact type-6 M4A1 163, loaded by CactLinkedPropLoader);
+            // see docs/todo/123-ground-object-query-scope.md.
             if ((slot.Record.U8(0x40) & 0x10) != 0)
                 _registry?.RegisterGroundObject(GroundObjectEntry.ForEntity(unit, placement.GunModel,
                     0, unit.GroundObjectPose));
