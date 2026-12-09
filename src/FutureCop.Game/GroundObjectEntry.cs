@@ -58,7 +58,10 @@ public sealed class GroundObjectEntry
     public Vec3 RadiusCenter { get; set; }
     /// <summary>Coarse radius in 1/16 world units (<c>Transform.radius</c>, tested against <c>Radius &lt;&lt; 4</c>).</summary>
     public short Radius { get; set; }
-    /// <summary>Base box index into the 3DBB table (<c>Transform.index</c>).</summary>
+    /// <summary>
+    /// Base box index into the 3DBB table (<c>Transform.index</c>, obj +0x70): the live model frame
+    /// index, refreshed from <see cref="GroundObjectPose.Frame"/> on every probe of a live entry.
+    /// </summary>
     public short BoxIndex { get; set; }
 
     /// <summary>
@@ -80,7 +83,10 @@ public sealed class GroundObjectEntry
             Matrix[11] = pose.Z;
             RadiusCenter = pose.Center;
             Radius = pose.Radius;
-            BoxIndex = 0;
+            // 8006320C.c:61: offset = (t->index << 4) + 8, i.e. the box walk starts at the instance
+            // frame index lh(obj + 0x70), the field func_80013AF0 zeroes (gInitModelInstance.c:87)
+            // and func_800175F8 advances on every frame change (gSetModelFrame.c:70-76).
+            BoxIndex = pose.Frame;
         }
 
         // 8006320C.c:56: require object flag 0x20000000.
@@ -162,11 +168,19 @@ public sealed class GroundObjectEntry
 /// The object fields <c>func_8006320C</c> dereferences through <c>Entry.obj</c> on every probe
 /// (<c>8006320C.c:56-58</c>) for an entity that registered itself: the +0x24 flag word, the 3x3
 /// basis of the matrix at +0x2C with the world origin at +0x50, the transformed frame vertex at
-/// +0x5C (the coarse radius centre, <c>matrix + 0x30</c>) and the probe radius halfword at +0x6E
-/// (asm 0x80063280-0x8006328C: <c>lh 0x46(obj + 0x28)</c>, shifted left by four by the probe itself).
-/// That halfword is instance +0x46, the frame-0 word 7 <c>func_80013AF0</c> copies
+/// +0x5C (the coarse radius centre, <c>matrix + 0x30</c>), the probe radius halfword at +0x6E
+/// (asm 0x80063280-0x8006328C: <c>lh 0x46(obj + 0x28)</c>, shifted left by four by the probe itself)
+/// and the frame index at +0x70 (asm 0x800632B4, the base of the box walk).
+/// That radius halfword is instance +0x46, the frame-0 word 7 <c>func_80013AF0</c> copies
 /// (<c>gInitModelInstance.c:85</c>), i.e. <see cref="CollisionCoord.Width"/>; it is not the
 /// +0x68 culling radius (frame-0 word 6 &lt;&lt; 4, <see cref="CollisionCoord.Radius"/>).
 /// </summary>
+/// <param name="Frame">
+/// obj +0x70: the instance frame index <c>func_80013AF0</c> resets to 0
+/// (<c>gInitModelInstance.c:87</c>) and <c>func_800175F8</c> advances together with the +0x68
+/// radius and the +0x6E halfword (<c>gSetModelFrame.c:70-76</c>). <c>func_8006320C</c> uses it as
+/// the base of the strided box walk (<c>offset = (t->index &lt;&lt; 4) + 8</c>), so it is the live
+/// animation frame a registered object is posed at, not a static model property.
+/// </param>
 public readonly record struct GroundObjectPose(
-    uint Flags, int[] Basis, int X, int Y, int Z, Vec3 Center, short Radius);
+    uint Flags, int[] Basis, int X, int Y, int Z, Vec3 Center, short Radius, short Frame);

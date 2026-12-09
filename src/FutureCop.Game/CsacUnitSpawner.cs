@@ -708,19 +708,26 @@ public sealed class SpawnedCsacUnit : LiveEntity, IRegisteredMapObject, ICsacNod
     /// <summary>
     /// The live object fields of this unit for the ground-object query (<c>func_8006320C</c> through
     /// <c>Entry.obj</c>): the flag word at +0x24, the matrix at +0x2C (basis rows plus the world
-    /// origin at +0x50), and the frame-0 centre at +0x5C with the probe radius halfword at +0x6E.
+    /// origin at +0x50), and the frame centre at +0x5C with the probe radius halfword at +0x6E and
+    /// the frame index at +0x70.
     /// func_8006320C reads only that halfword (asm 0x80063284 <c>lh 0x46(obj + 0x28)</c>), which
     /// func_80013AF0 writes at 0x80013B44 from frame-0 word 7 (<see cref="CollisionCoord.Width"/>);
     /// the +0x68 dword (0x80013B1C, word 6 &lt;&lt; 4) is the culling radius and is not read by the
-    /// probe. A unit without a model keeps the unbound radius 0, which makes the strict radius
+    /// probe. The box walk starts at the instance frame index +0x70 (asm 0x800632B4), which the
+    /// handler's animation step commits through <c>func_800175F8</c>
+    /// (<c>gHandleType5Entity.c:283</c> for the rail mover and its type-28 twin,
+    /// <c>gUpdatePropTick.c:293-296</c> for the linked prop).
+    /// A unit without a model keeps the unbound radius 0, which makes the strict radius
     /// test reject every position, as the null-model branch of the C does.
     /// </summary>
     internal GroundObjectPose GroundObjectPose()
     {
+        // obj +0x70: the frame func_800175F8 last committed from the +0x12C / +0xD4 word.
+        short frame = Animation?.Frame ?? 0;
         var coord = CollisionCoordOf();
         FillBasis(_basis);
         return new GroundObjectPose(Flags, _basis, X, Y, Z, new Vec3(coord.X, coord.Y, coord.Z),
-            (short)coord.Width);                                               // 0x80063284
+            (short)coord.Width, frame);                                        // 0x80063284, 0x800632B4
     }
 }
 
