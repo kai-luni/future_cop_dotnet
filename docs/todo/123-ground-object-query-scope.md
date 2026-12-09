@@ -137,6 +137,10 @@ parity items are listed under `## Open`, so the file stays on the board.
   - Cact pose forced to report `0x20000000`: 1 failed, `ShippedM4A1Record163_*` at its pre-cull
     miss.
 
+## Done
+
+- Review rework (PR #61): the probe radius is now pinned by boundary probes - `GroundObjectRegistrationTests.RegisteredRailMover_ProbeRadiusIsWord7ShiftedByFour` (word 7 = 1 -> 16 units: XZ 15 hits, 16 misses) and `ShippedGroundObjectRegistrationTests.ShippedM4A1Record163_ProbeRadiusIsFrame0Word7_HitsAtDistance40351_MissesAt40352` (2522 << 4 = 40352, plus `pose.Radius == FrameBounds[0][7]`, 0x80013B44 -> 0x80063284); they kill the previously green mutants Csac `(short)(coord.Width << 4)`, Cact `(short)0x7FF` and Csac `(short)0x7FF`.
+
 ## Open
 
 - **Rail mover for Cact and types 20/26.** The port registers only Csac types 5/28.
