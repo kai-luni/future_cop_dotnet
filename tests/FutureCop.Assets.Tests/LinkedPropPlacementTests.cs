@@ -907,4 +907,188 @@ public class LinkedPropPlacementTests
         Assert.True(partVertexShots >= 2, $"no shot left the model part vertex (partVertexShots={partVertexShots}, originShots={originShots})");
         Assert.Equal(0, originShots);
     }
+
+    /// <summary>
+    /// Loads a re-authored CONFT type-6 record through the production Cact loader
+    /// (<see cref="CactLinkedPropLoader.LoadFromRecords"/>, gLoadActorChunk 8004D6D4.c:145-164 ->
+    /// gSpawnQueuedEntityAndGetId) into the scene's EntityWorld, so the shipped receiver - not a
+    /// spawned unit - is what <see cref="LevelScene.AdvanceSoloFrame"/> delivers message 6 to.
+    /// </summary>
+    private static CactLinkedPropEntity LoadCactType6(LevelScene scene, EntityRecord record)
+    {
+        var loaded = CactLinkedPropLoader.LoadFromRecords(
+            new[] { record with { Container = EntityContainer.Cact } },
+            scene.Entities!,
+            scene.ObjectRegistry,
+            scene.ModelById,
+            (x, z, rank) => LevelGround.PlacementHeight(scene.Map, x, z, rank) ?? 0,
+            scene.ArmyAttackWorld?.Table,
+            scene.ArmyAttackWorld,
+            scene.CsacSpawner!.AnimationClips,
+            scene.CsacSpawner.Random.Next);
+        return Assert.Single(loaded);
+    }
+
+    /// <summary>
+    /// Todo 77 type-6 receiver, flag half: the queued <c>0x2D</c> send of the shipped type-6 props
+    /// (M3B tag 55, M4A1 tag 163 / group 32) sets flag <c>0x04</c> of obj +0xDF
+    /// (gDispatchModelVariantCommands.c:79-85) on the <c>Cact</c> receiver, and the early return of
+    /// gUpdatePropTick.c:173 skips only the spin and steering blocks: the scheduler step of :172
+    /// still acquires the walker and the animation step of :293-296 still advances the track. The
+    /// record is CONFT 18 re-authored as type 6 with the animated model 49 and the fixed-target
+    /// flags, loaded through CactLinkedPropLoader. Removing the dispatch call of :170 fails at the
+    /// flag and frozen-yaw assertions, removing the :173 return at the frozen-yaw and acquisition
+    /// assertions, removing the :293-296 step at the Elapsed assertion.
+    /// </summary>
+    [ConftFact]
+    public void CactType6Prop_QueuedFlag04Command_KeepsSchedulerAndAnimationRunning()
+    {
+        var scene = ConftScene();
+        var pads = scene.PurchasePads!;
+        Assert.True(scene.ModelById(49)!.AnimationClips.Count > 0);
+        var entity = LoadCactType6(scene, ConftType6(0x1F31, 49, 0x05));
+        var prop = entity.Placement;
+        var anim = Assert.IsType<UnitAnimation>(entity.Animation);
+        Assert.True(anim.IsAnimated);
+        Assert.NotNull(prop.Slot.Definition);
+        Assert.Equal(0x11, prop.PropFlags);                      // 0x10 fixed target | 1 steering
+        int heading = prop.Heading;
+        int[] spawnBasis = prop.Pose.W.ToArray();
+        var spawnVertex = prop.ReferenceVertex;
+
+        var walker = scene.Walker!;
+        (walker.X, walker.Y, walker.Z) = (entity.X + 3000, entity.Y, entity.Z);
+
+        // The stop send the four shipped 0x2D sites deliver (M3B pool 0x315, M4A1 pool 0x57d).
+        Assert.True(pads.SendEntityCommand(entity, 0x2D, 0));
+        Assert.Equal(1, pads.QueuedCommandCount(entity));
+        int elapsed = anim.Track.Elapsed;
+        AdvanceOneSoloFrame(scene);
+        Assert.Equal(0x15, prop.PropFlags);                      // asm 0x8002CBB0: ori 0x4
+        Assert.Equal(0, pads.QueuedCommandCount(entity));
+        Assert.Equal(heading, prop.Yaw);                         // :173 skipped the steering block
+        Assert.Equal(spawnBasis, prop.Pose.W);
+        Assert.Equal(spawnVertex, prop.ReferenceVertex);
+        Assert.Equal(elapsed + RetailClock.LocomotionTicks, anim.Track.Elapsed);   // :293-296 still ran
+
+        // :172 still runs under the bit: the scheduler acquires the walker in range.
+        int playerId = scene.Actor.Id;
+        for (int tick = 0; tick < 100 && prop.TargetId != playerId; tick++)
+        {
+            walker.X = entity.X + 3000 + (tick % 5) * 500;
+            walker.Y = entity.Y + 2000;
+            walker.Z = entity.Z + 2000 - (tick % 5) * 400;
+            AdvanceOneSoloFrame(scene);
+            Assert.Equal(heading, prop.Yaw);                     // :173 every frame
+            Assert.Equal(spawnBasis, prop.Pose.W);
+            Assert.Equal(spawnVertex, prop.ReferenceVertex);
+            Assert.Equal(elapsed + RetailClock.LocomotionTicks, anim.Track.Elapsed);
+            elapsed = anim.Track.Elapsed;
+            Assert.Equal(0x15, prop.PropFlags);
+        }
+        Assert.Equal(playerId, prop.TargetId);
+        Assert.Equal(playerId, prop.Target!.Id);
+    }
+
+    /// <summary>
+    /// Todo 77 type-6 receiver, mode/kind half: opcodes <c>0x29..0x2C</c> store
+    /// <c>op - 0x28</c> in obj +0xDE and the argument in obj +0xDC
+    /// (gDispatchModelVariantCommands.c:72-78, asm 0x8002CB80/0x8002CB88), and the type-6 readers of
+    /// gUpdatePropTick consume them: :188-191 turns to yaw + 0x800 only while +0xDE is 0, and
+    /// :195 passes +0xDE/+0xDC as the class of the prop's own gFindTargetEntity search. The CONFT
+    /// type-6 record is seeded mode 0 / kind 0 (tACT +0x35/+0x36), so the queued opcode alone
+    /// switches the tick from the idle turn to a player-class search that finds the walker.
+    /// Removing the dispatch call of :170 fails at the Mode/Kind and Found assertions.
+    /// </summary>
+    [ConftFact]
+    public void CactType6Prop_QueuedModeOpcodes_WriteTheModeKindTheType6ReaderConsumes()
+    {
+        var scene = ConftScene();
+        var pads = scene.PurchasePads!;
+        var entity = LoadCactType6(scene, ConftType6(0x1F32, 20, 0x04, mode: 0, kind: 0));
+        var prop = entity.Placement;
+        Assert.Equal(1, prop.PropFlags);                         // steering only, no fixed target
+        Assert.Equal(0, prop.Mode);
+        Assert.Equal(0, prop.Kind);
+        Assert.NotEqual(0, prop.Speed);
+
+        var walker = scene.Walker!;
+        (walker.X, walker.Y, walker.Z) = (entity.X + 15000, entity.Y + 2500, entity.Z + 5000);
+
+        // :188-191: mode 0 turns to yaw + 0x800 and never runs the search.
+        int heading = prop.Heading;
+        AdvanceOneSoloFrame(scene);
+        Assert.Null(prop.Found);
+        Assert.Equal(0, prop.Timer);
+        Assert.Equal((heading + RetailClock.LocomotionTicks * prop.Speed) & 0xFFF, prop.Yaw);
+
+        // The reader: mode 1 / kind 1 is the player class, so :195 now runs and finds the walker
+        // on the frame the opcode lands (the timer of :193 is still at its seed 0).
+        Assert.True(pads.SendEntityCommand(entity, 0x29, 1));
+        int before = prop.Yaw;
+        AdvanceOneSoloFrame(scene);
+        Assert.Equal(1, prop.Mode);                              // asm 0x8002CB80
+        Assert.Equal(1, prop.Kind);                              // asm 0x8002CB88
+        Assert.Equal(0, pads.QueuedCommandCount(entity));
+        Assert.Equal(scene.Actor.Id, prop.Found!.Id);
+        Assert.Equal(1500, prop.Timer);                          // :197 reload
+        int bearing = LobMotion.Atan2(prop.Found.Vec5CX - prop.ReferenceVertex.X,
+            prop.Found.Vec5CZ - prop.ReferenceVertex.Z) & 0xFFF; // :210
+        int diff = (bearing - before) & 0xFFF;
+        if (diff > 0x800) diff -= 0x1000;
+        int step = Math.Min(RetailClock.LocomotionTicks * prop.Speed, Math.Abs(diff));
+        Assert.Equal((before + (diff < 0 ? -step : step)) & 0xFFF, prop.Yaw);
+
+        // The rest of the family stores the same pair: the mode half is op - 0x28.
+        foreach (int op in new[] { 0x2A, 0x2B, 0x2C })
+        {
+            Assert.True(pads.SendEntityCommand(entity, op, 7));
+            Assert.Equal(1, pads.QueuedCommandCount(entity));
+            AdvanceOneSoloFrame(scene);
+            Assert.Equal(op - 0x28, prop.Mode);                  // asm 0x8002CB80
+            Assert.Equal(7, prop.Kind);                          // asm 0x8002CB88
+            Assert.Equal(0, pads.QueuedCommandCount(entity));
+        }
+    }
+
+    /// <summary>
+    /// Todo 77 type-6 receiver, queue half: a foreign opcode ahead of the stop send is not
+    /// swallowed. gDispatchModelVariantCommands.c:91-94 leaves an unknown opcode in place
+    /// (asm 0x8002CBF0-F4) and compacts only the consumed slot (func_8002A5B4), so the <c>0x3E</c>
+    /// pair - the shipped M3B 0x1f3 neighbour, handled by func_8004CECC and by no prop consumer -
+    /// stays at slot 0 across both the :170 pass and the scheduler pass of :172, while the
+    /// <c>0x2D</c> behind it is consumed and the tick still turns. Removing the dispatch call of
+    /// :170 fails at the flag, queue and frozen-yaw assertions.
+    /// </summary>
+    [ConftFact]
+    public void CactType6Prop_ForeignOpcodeAheadOfTheStopSend_StaysQueued()
+    {
+        var scene = ConftScene();
+        var pads = scene.PurchasePads!;
+        var entity = LoadCactType6(scene, ConftType6(0x1F33, 20, 0x04, mode: 0, kind: 0));
+        var prop = entity.Placement;
+        var queue = pads.CommandQueueOf(entity);
+        Assert.Equal(1, prop.PropFlags);
+        Assert.NotEqual(0, prop.Speed);
+        int heading = prop.Heading;
+        var walker = scene.Walker!;
+        (walker.X, walker.Y, walker.Z) = (entity.X + 3000, entity.Y, entity.Z);
+
+        Assert.True(pads.SendEntityCommand(entity, 0x3E, 7));
+        Assert.True(pads.SendEntityCommand(entity, 0x2D, 0));
+        Assert.Equal(2, queue.Count);
+        AdvanceOneSoloFrame(scene);
+        Assert.Equal(5, prop.PropFlags);                         // the 0x2D behind the foreign slot ran
+        Assert.Equal(1, queue.Count);                            // and only that slot was consumed
+        Assert.Equal(((byte)0x3E, (byte)7), queue[0]);
+        Assert.Equal(heading, prop.Yaw);                         // :173 skipped the mode-0 turn
+
+        Assert.True(pads.SendEntityCommand(entity, 0x2D, 1));
+        Assert.Equal(2, queue.Count);
+        AdvanceOneSoloFrame(scene);
+        Assert.Equal(1, prop.PropFlags);
+        Assert.Equal(1, queue.Count);
+        Assert.Equal(((byte)0x3E, (byte)7), queue[0]);
+        Assert.Equal((heading + RetailClock.LocomotionTicks * prop.Speed) & 0xFFF, prop.Yaw);
+    }
 }
