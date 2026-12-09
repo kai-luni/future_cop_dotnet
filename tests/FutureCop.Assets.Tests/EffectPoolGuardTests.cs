@@ -15,8 +15,10 @@ namespace FutureCop.Assets.Tests;
 /// against <see cref="PeriodicParticlePoolState.PrimPoolFreeSlots"/>, and <c>+0x08</c> (packet count) is
 /// <see cref="PeriodicParticleEmitter.Period"/> against
 /// <see cref="PeriodicParticlePoolState.PacketPoolFreeSlots"/>. Message 0 subtracts the 50-slot reserve
-/// from each pool and refuses when either remainder is strictly less than the request; otherwise it
-/// fills the definition-derived words. Message 1 masks <c>flags0f</c> with 0x0B.
+/// from each pool and refuses when either remainder compares strictly less than the request; both the
+/// remainder and the request are compared as unsigned words (<c>sltu</c>, todo 192), the request after
+/// an <c>s16</c> sign extension. Otherwise it fills the definition-derived words. Message 1 masks
+/// <c>flags0f</c> with 0x0B.
 /// </para>
 /// <para>
 /// <see cref="PeriodicParticleEmitter.OnMessage"/> clears <c>Unk0C</c>/<c>Unk16</c> after an admitted
@@ -132,6 +134,79 @@ public sealed class EffectPoolGuardTests
 
         Assert.Equal(expectedReturn, emitter.OnMessage(0, pool));
         Assert.Equal(expectedBursts, emitter.BurstCountTriggered);
+    }
+
+    // ---------------------------------------------------------------------------------------------
+    // @leaf 8003C7B8: unsigned operand widths (gGuardEffectPoolMessage.c:44-45, sltu at 0x8003C820)
+    // ---------------------------------------------------------------------------------------------
+
+    /// <summary>
+    /// Retail compares the <c>u32</c> <c>free - 50</c> result with the request, so a headroom below
+    /// zero wraps to a huge value: 10 free slots minus the 50-slot margin is 0xFFFFFFD8 as unsigned,
+    /// which is not less than the request, and the branch to the refusal exit is not taken.
+    /// </summary>
+    [Theory]
+    [InlineData(10, 1000)] // primitive pool wraps alone
+    [InlineData(1000, 10)] // packet pool wraps alone
+    [InlineData(0, 0)]     // 0 - 50 = -50 wraps in both pools
+    public void MessageZeroAdmitsWhenTheMarginSubtractionWrapsNegative(int primFreeSlots, int packetFreeSlots)
+    {
+        var (emitter, pool) = Guarded(primFreeSlots, packetFreeSlots);
+        Request(emitter, 4, 4);
+
+        Assert.Equal(0, Verdict(emitter, 0, pool));
+    }
+
+    /// <summary>
+    /// The request counts are <c>s16</c> (<c>lh</c> at 0x8003C810 / 0x8003C880) and the compare is
+    /// <c>sltu</c>, so a negative count sign-extends to a huge unsigned operand and is refused.
+    /// </summary>
+    [Theory]
+    [InlineData(-1, 4)]  // +0x0A negative
+    [InlineData(-50, 4)] // +0x0A negative, far below the headroom
+    [InlineData(4, -1)]  // +0x08 negative after the s16 sign extension of 0xFFFF
+    public void MessageZeroRefusesANegativeRequest(int primCount, int packetCount)
+    {
+        var (emitter, pool) = Guarded(1000, 1000);
+        Request(emitter, primCount, packetCount);
+
+        Assert.Equal(1, Verdict(emitter, 0, pool));
+    }
+
+    /// <summary>
+    /// The exact boundary of each pool in unsigned space, at the margin itself and at a larger
+    /// headroom: <c>free - 50 == request</c> admits and <c>free - 50 == request - 1</c> refuses.
+    /// </summary>
+    [Theory]
+    [InlineData(50, 1000, 0, 0, 0)]       // primitive: 0 == 0 admits
+    [InlineData(50, 1000, 1, 0, 1)]       // primitive: 0 < 1 refuses
+    [InlineData(1000, 50, 0, 0, 0)]       // packet: 0 == 0 admits
+    [InlineData(1000, 50, 0, 1, 1)]       // packet: 0 < 1 refuses
+    [InlineData(450, 1000, 400, 400, 0)]  // primitive: 400 == 400 admits
+    [InlineData(449, 1000, 400, 400, 1)]  // primitive: 399 < 400 refuses
+    [InlineData(1000, 450, 400, 400, 0)]  // packet: 400 == 400 admits
+    [InlineData(1000, 449, 400, 400, 1)]  // packet: 399 < 400 refuses
+    public void MessageZeroPinsTheUnsignedHeadroomBoundary(
+        int primFreeSlots, int packetFreeSlots, int primCount, int packetCount, int expected)
+    {
+        var (emitter, pool) = Guarded(primFreeSlots, packetFreeSlots);
+        Request(emitter, primCount, packetCount);
+
+        Assert.Equal(expected, Verdict(emitter, 0, pool));
+    }
+
+    /// <summary>
+    /// The wrapped admission also reaches the public handler: the guard does not refuse, so message 0
+    /// runs the burst and <see cref="PeriodicParticleEmitter.BurstCountTriggered"/> increments.
+    /// </summary>
+    [Fact]
+    public void OnMessageZeroBurstsWhenTheMarginSubtractionWrapsNegative()
+    {
+        var (emitter, pool) = Guarded(10, 10);
+        Request(emitter, 4, 4);
+
+        Assert.Equal(1, emitter.OnMessage(0, pool));
+        Assert.Equal(1, emitter.BurstCountTriggered);
     }
 
     // ---------------------------------------------------------------------------------------------
