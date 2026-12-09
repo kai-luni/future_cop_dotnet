@@ -341,4 +341,184 @@ public sealed class DeferredScenePropTests
         scene.Render(new LevelCamera(0.0, 20.0, 0x1200));
         Assert.True(scene.PadMarkerLines >= 12);
     }
+
+    private sealed class CapturedTriangles : IPrimitiveSink
+    {
+        public List<((int X, int Y) A, (int X, int Y) B, (int X, int Y) C)> Triangles { get; } = new();
+
+        public void TexturedTriangle(
+            int x0, int y0, int u0, int v0, byte r0, byte g0, byte b0,
+            int x1, int y1, int u1, int v1, byte r1, byte g1, byte b1,
+            int x2, int y2, int u2, int v2, byte r2, byte g2, byte b2,
+            ushort tpage, ushort clut, bool semi) =>
+            Triangles.Add(((x0, y0), (x1, y1), (x2, y2)));
+
+        public void FlatTriangle(int x0, int y0, int x1, int y1, int x2, int y2,
+            byte red, byte green, byte blue) =>
+            Triangles.Add(((x0, y0), (x1, y1), (x2, y2)));
+
+        public void SemiTransparentFlatTriangle(int x0, int y0, int x1, int y1, int x2, int y2,
+            byte red, byte green, byte blue, int abr)
+        {
+        }
+    }
+
+    private static (int X, int Y, int Z) ComposeCornerOffset(ISceneRenderProp prop, Gte.Mat view,
+        short vx, short vy, short vz)
+    {
+        var basis = new int[9];
+        prop.Basis(basis);
+        var composed = ScriptRender.Compose(new Gte.Mat(basis, 0, 0, 0), view);
+        var loaded = Gte.Load(composed);
+        var (ox, oy, oz) = Gte.TransformWorld(loaded, 0, 0, 0);
+        var (cx, cy, cz) = Gte.TransformWorld(loaded, vx, vy, vz);
+        return (cx - ox, cy - oy, cz - oz);
+    }
+
+    /// <summary>
+    /// TODO 184 numeric oracle: pins the CONFT model-62 nodes named in the todo (P1 pair 196/197 at
+    /// yaw 0x400 and P2 pair 352/353 at yaw 0xC00) through the real <see cref="LevelScene.Render"/>
+    /// composition path (<see cref="SceneProp.Basis"/> -&gt; <see cref="ScriptRender.Compose"/> -&gt;
+    /// <see cref="Gte.Load"/> -&gt; <see cref="Gte.TransformWorld"/> / <see cref="ModelRender.Project"/>)
+    /// against the unmodified retail C (<c>gSpawnSceneNode.c:301-357</c>,
+    /// <c>gBuildRotationMatrix</c> <c>func_800188D0</c>, <c>gSetCameraRotation</c>
+    /// <c>func_80017860</c>, <c>gTransformToViewSpace</c> <c>func_800178DC</c>,
+    /// <c>gGteLoadMatrix</c> <c>func_80010750</c>, <c>gGteTransformVerticesWide</c>
+    /// <c>func_80010234</c>) under qemu-mipsel, plus end-to-end <see cref="IPrimitiveSink"/>
+    /// screen-space triangle verification on node 196.
+    /// </summary>
+    [RetailFact]
+    public void ConftModel62Nodes_MatchRetailComposedCameraSpaceAndProjectedRender()
+    {
+        var scene = new LevelScene(Mission());
+        scene.EnableObjectives();
+        var props = scene.ObjectRegistry.SceneProps;
+
+        var p196 = props.Single(p => p.Id == 196);
+        var p197 = props.Single(p => p.Id == 197);
+        var p352 = props.Single(p => p.Id == 352);
+        var p353 = props.Single(p => p.Id == 353);
+
+        // Exact authored yaws and bases (gBuildRotationMatrix 0x400 / 0xC00).
+        int[] expected0x400 = { 0, 0, -65536, 0, 65536, 0, 65536, 0, 0 };
+        int[] expected0xC00 = { 0, 0, 65536, 0, 65536, 0, -65536, 0, 0 };
+        foreach (var p in new[] { p196, p197 })
+        {
+            var b = new int[9];
+            p.Basis(b);
+            Assert.Equal(expected0x400, b);
+        }
+        foreach (var p in new[] { p352, p353 })
+        {
+            var b = new int[9];
+            p.Basis(b);
+            Assert.Equal(expected0xC00, b);
+        }
+
+        // Capture real LevelScene.Render view matrices at 0 deg (camera forward +Z, right +X) and
+        // 90 deg (camera forward -X, right +Z).
+        scene.AttachWalker(new MechBody { X = p196.X, Y = p196.Y, Z = p196.Z, Form = 0 });
+        scene.DrawMech = false;
+        scene.Render(new LevelCamera(0.0, 0.0, 0));
+        var view0 = scene.LastView!.Value;
+        scene.Render(new LevelCamera(90.0, 0.0, 0));
+        var view90 = scene.LastView!.Value;
+
+        // Cobj 62 corners: v[16] = (380, -642, 1046), v[19] = (-381, -393, 1300),
+        // FrameBounds[0] max = (380, 205, 1300) — compared against the QEMU C oracle.
+        Assert.Equal((16736, -10272, -6080), ComposeCornerOffset(p196, view0, 380, -642, 1046));
+        Assert.Equal((20800, -6288, 6096), ComposeCornerOffset(p196, view0, -381, -393, 1300));
+        Assert.Equal((-6080, -10272, -16736), ComposeCornerOffset(p196, view90, 380, -642, 1046));
+        Assert.Equal((20800, 3280, -6080), ComposeCornerOffset(p197, view0, 380, 205, 1300));
+        Assert.Equal((-16736, -10272, 6080), ComposeCornerOffset(p352, view0, 380, -642, 1046));
+        Assert.Equal((-20800, -6288, -6096), ComposeCornerOffset(p353, view0, -381, -393, 1300));
+
+        // End-to-end LevelScene.Render check via IPrimitiveSink: node 196's additive beam quad
+        // vertices v[16], v[18], v[19] land at the exact projected screen pixels under the scene pass.
+        var cam = new LevelCamera(0.0, 20.0, 0x1200);
+        var withoutProps = new CapturedTriangles();
+        scene.Sink = withoutProps;
+        scene.ScenePropsDisabled = true;
+        scene.Render(cam);
+
+        var withProps = new CapturedTriangles();
+        scene.Sink = withProps;
+        scene.ScenePropsDisabled = false;
+        scene.Render(cam);
+
+        Assert.True(withProps.Triangles.Count > withoutProps.Triangles.Count);
+        var model62 = new MisFile(Mission()).Models.Single(m => m.Id == 62);
+        var basis196 = new int[9];
+        p196.Basis(basis196);
+        var local196 = new Gte.Mat(basis196,
+            ((p196.X - scene.MechWorld.X) >> 4) << 4,
+            ((p196.Y - scene.MechWorld.Y) >> 4) << 4,
+            ((p196.Z - scene.MechWorld.Z) >> 4) << 4);
+        var projected = ModelRender.Project(
+            Gte.Load(ScriptRender.Compose(local196, scene.LastView!.Value)),
+            model62.Vertices[1],
+            LevelScene.Focal, (LevelScene.Width / 2) << 16, (LevelScene.Height / 2) << 16, 1);
+
+        foreach (int idx in new[] { 16, 18, 19 })
+        {
+            var pt = ((int)(short)(projected[idx].Xy & 0xFFFF), (int)(short)(projected[idx].Xy >> 16));
+            Assert.Contains(withProps.Triangles, t => t.A == pt || t.B == pt || t.C == pt);
+            Assert.DoesNotContain(withoutProps.Triangles, t => t.A == pt || t.B == pt || t.C == pt);
+        }
+    }
+
+    /// <summary>
+    /// Non-pad type-0x60 orientation regression: HK 131 (non-uniform Q6 scale 0x40/0x33/0x40, sound
+    /// form flags 0x42) and HK 163 (yaw -1, pitch 0x18, scale 0x17) match the QEMU C oracle
+    /// (<c>gSpawnSceneNode.c:301-357</c> + <c>func_800178DC</c>) through <see cref="LevelScene.Render"/>.
+    /// </summary>
+    [RetailFact]
+    public void HkNonPadType96Nodes_MatchRetailBasisAndComposedCameraSpace()
+    {
+        var scene = new LevelScene(HkMission());
+        scene.EnableObjectives();
+        var props = scene.ObjectRegistry.SceneProps;
+
+        var p131 = props.Single(p => p.Id == 131);
+        var p163 = props.Single(p => p.Id == 163);
+        scene.AttachWalker(new MechBody { X = p131.X, Y = p131.Y, Z = p131.Z, Form = 0 });
+        scene.DrawMech = false;
+        scene.Render(new LevelCamera(0.0, 0.0, 0));
+        var view0 = scene.LastView!.Value;
+
+        var b131 = new int[9];
+        p131.Basis(b131);
+        Assert.Equal(new[] { 65536, 0, 0, 0, 52224, 0, 0, 0, 65536 }, b131);
+        Assert.Equal((1600, 2560, 4800), ComposeCornerOffset(p131, view0, 100, 200, 300));
+
+        var b163 = new int[9];
+        p163.Basis(b163);
+        Assert.Equal(new[] { 23552, 0, 35, -2, 23536, 866, -36, -867, 23536 }, b163);
+        Assert.Equal((560, 1088, 1760), ComposeCornerOffset(p163, view0, 100, 200, 300));
+    }
+
+    /// <summary>
+    /// Type-12 <see cref="PlacedProp"/> composition regression (M2C.MIS record 284, yaw 0x400):
+    /// <c>gHandlePlacedPropMsg.c:82</c> + <c>func_800178DC</c> via <see cref="LevelScene.Render"/>
+    /// matches the QEMU C oracle <c>(4800, 3200, -1600)</c> for corner <c>(100, 200, 300)</c>.
+    /// </summary>
+    [RetailFact]
+    public void M2cType12PlacedProp_MatchesRetailComposedCameraSpaceAndRender()
+    {
+        string mis = Path.Combine(LevelTerrainTests.FindDisc()!, "CW", "M2C.MIS");
+        var scene = new LevelScene(mis);
+        scene.EnableObjectives();
+        var prop284 = scene.ObjectRegistry.PlacedProps.Single(p => p.Id == 284);
+
+        var basis = new int[9];
+        ((ISceneRenderProp)prop284).Basis(basis);
+        Assert.Equal(new[] { 0, 0, -65536, 0, 65536, 0, 65536, 0, 0 }, basis);
+
+        scene.AttachWalker(new MechBody { X = prop284.X, Y = prop284.Y, Z = prop284.Z, Form = 0 });
+        scene.DrawMech = false;
+        scene.Render(new LevelCamera(0.0, 0.0, 0));
+        var view0 = scene.LastView!.Value;
+
+        Assert.Equal((4800, 3200, -1600), ComposeCornerOffset(prop284, view0, 100, 200, 300));
+    }
 }
