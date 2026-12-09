@@ -54,10 +54,15 @@ public sealed class ShippedGroundObjectRegistrationTests
     /// </summary>
     private static Vec3 BoxTopProbe(Model model, GroundObjectPose pose)
     {
-        int[] basis = pose.Basis;
         int index = model.CollisionPartCount >= 2 ? model.CollisionPartStride >> 4 : 0;
         short[] box = model.FrameBounds[index];
-        int lx = box[0] << 4, ly = ((box[1] + box[4]) << 4) - 0x100, lz = box[2] << 4;
+        return ModelToWorld(pose, box[0] << 4, ((box[1] + box[4]) << 4) - 0x100, box[2] << 4);
+    }
+
+    /// <summary>Maps a model-space point to world space through the pose the entry reads (see <see cref="BoxTopProbe"/>).</summary>
+    private static Vec3 ModelToWorld(GroundObjectPose pose, int lx, int ly, int lz)
+    {
+        int[] basis = pose.Basis;
         int W(int j) => MechMath.Fmul(lx, basis[j]) + MechMath.Fmul(ly, basis[3 + j]) + MechMath.Fmul(lz, basis[6 + j]);
         return new Vec3(pose.X + W(0), pose.Y + W(1), pose.Z + W(2));
     }
@@ -104,6 +109,56 @@ public sealed class ShippedGroundObjectRegistrationTests
         Assert.Equal(0x20000000u, plain.Flags & 0x20000000u);
         var plainProbe = BoxTopProbe(plain.Placement.Model!, plain.GroundObjectPose());
         Assert.NotSame(plain, scene.ObjectRegistry.ProbeGroundObjects(plainProbe)?.Surface);
+    }
+
+    /// <summary>
+    /// The probe radius of shipped record 163 is pinned at its edge. <c>func_80013AF0</c> writes
+    /// frame-0 word 7 to the +0x6E halfword at 0x80013B44 and <c>func_8006320C</c> reads it with
+    /// <c>lh 0x46(obj + 0x28)</c> at 0x80063284, shifting it left by four itself (0x8006328C), so the
+    /// entry's radius is 2522 &lt;&lt; 4 = 40352 and <c>func_8001A750(centre, pos) &gt;= 40352</c> rejects.
+    /// Box 3 (model centre (1, 267, 276), half-extent (329, 204, 1268), all &lt;&lt; 4) is the only box
+    /// reaching that far from the frame-0 centre (16, 6336, 22432); the anchor (4510, top - 0x100,
+    /// -15672) lies about 40350 from it with margins of 768 in x and 200 in z. The prop yaws on its
+    /// tick, so the two probes keep the anchor's world z offset from the live +0x5C centre and set the
+    /// world x offset so that <c>func_8001A750</c> = |dz| + |dx| - (|dx| &gt;&gt; 1) is exactly 40351 (hit)
+    /// and 40352 (miss); they are two units apart, both inside box 3. The radius comes from the frame
+    /// table, not from the pose under test: a pose with any narrower radius misses at 40351, any wider
+    /// one hits at 40352.
+    /// </summary>
+    [MissionFact(M4A1)]
+    public void ShippedM4A1Record163_ProbeRadiusIsFrame0Word7_HitsAtDistance40351_MissesAt40352()
+    {
+        var scene = new LevelScene(RetailMissions.Find(M4A1)!) { EnableCsacSpawner = true };
+        scene.EnableFiring();
+        var prop = Assert.Single(scene.Entities!.Units.OfType<CactLinkedPropEntity>(), e => e.RecordId == 163);
+        var model = Assert.IsType<Model>(prop.Placement.Model);
+        Assert.Equal(new short[] { 1, 396, 1402, 792, 496, 2394, 2570, 2522 }, model.FrameBounds[0]);
+        Assert.Equal(new short[] { 1, 267, 276, 329, 204, 1268, 1326, 1310 }, model.FrameBounds[3]);
+        PlaceWalker(scene, prop.X, prop.Z);
+        Frame(scene);
+        Assert.Equal(0x20000000u, prop.Flags & 0x20000000u);
+
+        const int radius = 2522 << 4;
+        var pose = prop.GroundObjectPose();
+        var anchor = ModelToWorld(pose, 16 + 4494, ((267 + 204) << 4) - 0x100, -15672);
+        int dz = anchor.Z - pose.Center.Z, sx = Math.Sign(anchor.X - pose.Center.X);
+        Assert.InRange(Math.Abs(anchor.X - pose.Center.X), 1, Math.Abs(dz) - 1); // |dx| < |dz|
+        int half = radius - 1 - Math.Abs(dz);                                    // (|dx| + 1) >> 1 at 40351
+        var inside = new Vec3(pose.Center.X + sx * 2 * half, anchor.Y, pose.Center.Z + dz);
+        var edge = new Vec3(pose.Center.X + sx * (2 * half + 2), anchor.Y, pose.Center.Z + dz);
+        Assert.Equal(radius - 1, ApproxDistanceXz(pose.Center, inside));
+        Assert.Equal(radius, ApproxDistanceXz(pose.Center, edge));
+
+        Assert.Equal(model.FrameBounds[0][7], pose.Radius);   // 0x80013B44 -> 0x80063284
+        Assert.Same(prop, Assert.IsType<GroundObjectHit>(scene.ObjectRegistry.ProbeGroundObjects(inside)).Surface);
+        Assert.Null(scene.ObjectRegistry.ProbeGroundObjects(edge));
+    }
+
+    /// <summary>The fixture's copy of <c>func_8001A750</c> (8001A750.c:33-53), used only to place the probes.</summary>
+    private static int ApproxDistanceXz(Vec3 a, Vec3 b)
+    {
+        int x = Math.Abs(a.X - b.X), z = Math.Abs(a.Z - b.Z);
+        return x + z - (Math.Min(x, z) >> 1);
     }
 
     /// <summary>
