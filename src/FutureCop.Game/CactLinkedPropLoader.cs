@@ -153,11 +153,16 @@ public sealed class CactLinkedPropEntity : LiveEntity, IEntityCommandTarget, ICs
 
     int IGroundSurface.Yaw() => Placement.Yaw & 0xFFF;
 
+    /// <summary>
+    /// The live object fields <c>func_8006320C</c> reads for this prop (see
+    /// <see cref="FutureCop.Game.GroundObjectPose"/>): the probe radius is the +0x6E halfword
+    /// (<see cref="CollisionCoord.Width"/>, asm 0x80063284), not the +0x68 culling radius.
+    /// </summary>
     internal GroundObjectPose GroundObjectPose()
     {
         var coord = PairCoord ?? CollisionCoord.FromFrameBounds(X, Y, Z, Array.Empty<short[]>());
         return new GroundObjectPose(Flags, Placement.Pose.W, X, Y, Z,
-            new Vec3(coord.X, coord.Y, coord.Z), (short)coord.Radius);
+            new Vec3(coord.X, coord.Y, coord.Z), (short)coord.Width);   // 0x80063284; func_80013AF0 0x80013B44
     }
 
     internal void ArmAttack(EnemyWorld attackWorld)

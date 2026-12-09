@@ -8,9 +8,10 @@ namespace FutureCop.Assets.Tests;
 
 /// <summary>
 /// The non-elevator registration sites of <c>gRegisterGroundObject</c> (<c>func_8006314C</c>) and
-/// their coupling to the active-set cull, todo 123. No shipped mission opens any of these gates
-/// (see the Evidence of <c>docs/todo/123-ground-object-query-scope.md</c>), so every record here
-/// is synthetic and is fed through the production loader of its path.
+/// their coupling to the active-set cull, todo 123. No shipped Csac record opens the gates tested
+/// here (see the Evidence of <c>docs/todo/123-ground-object-query-scope.md</c>), so every record
+/// here is synthetic and is fed through the production loader of its path; the shipped sites are
+/// covered by <see cref="ShippedGroundObjectRegistrationTests"/>.
 /// </summary>
 public sealed class GroundObjectRegistrationTests
 {
@@ -18,8 +19,12 @@ public sealed class GroundObjectRegistrationTests
 
     /// <summary>
     /// A real 3DBB model (parsed through <see cref="MisFile"/> so the part count and stride are
-    /// populated): frame 0 carries radius word 1 (256 world units), box 1 is a 256-unit square
-    /// centred on the frame origin with its top 1024 units up.
+    /// populated): frame 0 carries the probe radius 1 in word 7, the +0x6E halfword func_8006320C
+    /// reads (asm 0x80063284) and shifts left by four itself (0x8006328C), so the probe radius is
+    /// 1 &lt;&lt; 4 = 16 world units (pinned by <see cref="RegisteredRailMover_ProbeRadiusIsWord7ShiftedByFour"/>);
+    /// word 6, the +0x68 culling radius the probe does not read, is 0 - so a pose that passed word 6
+    /// would reject every position. Box 1 spans 256 world units either side of the frame origin in
+    /// x and z (half-extent 0x10 &lt;&lt; 4), with its top 2048 units up.
     /// </summary>
     private static Model PlatformModel()
     {
@@ -35,7 +40,7 @@ public sealed class GroundObjectRegistrationTests
         writer.Write(16 + 2 * 16);
         writer.Write(2);
         writer.Write(-1);
-        foreach (short value in new short[] { 0, 0x10, 0, 0, 0x20, 0, 1, 0 })
+        foreach (short value in new short[] { 0, 0x10, 0, 0, 0x20, 0, 0, 1 })
             writer.Write(value);
         foreach (short value in new short[] { 0, 0x40, 0, 0x10, 0x40, 0x10, 0, 0 })
             writer.Write(value);
@@ -114,6 +119,32 @@ public sealed class GroundObjectRegistrationTests
         Assert.Equal(0, hit.Id);
         // Box 1 top = (0x40 + 0x40) << 4 = 2048 above the origin, rounded to 0x100 (8006320C.c:78).
         Assert.Equal((unit.Y + 2048 + 0x80) & -0x100, hit.Height);
+    }
+
+    /// <summary>
+    /// The probe radius of a registered Csac unit is frame-0 word 7 (the +0x6E halfword
+    /// func_80013AF0 writes at 0x80013B44) shifted left by four once, by the probe itself
+    /// (8006320C.c:58, asm 0x80063284 <c>lh</c> + 0x8006328C <c>sll 4</c>): word 7 = 1 gives 16 world
+    /// units and the strict <c>func_8001A750(centre, pos) &gt;= radius</c> reject. Both probes lie
+    /// inside box 1 (half-extent 256), so only the radius test separates them: XZ distance 15 hits
+    /// and 16 misses. A pose that pre-shifts the halfword (256) or passes any wider value hits at 16.
+    /// </summary>
+    [Fact]
+    public void RegisteredRailMover_ProbeRadiusIsWord7ShiftedByFour()
+    {
+        var model = PlatformModel();
+        var (spawner, registry, world) = RailSpawner(model);
+        var unit = SpawnRail(spawner, model, 0x4000);
+        world.Spawn(unit);
+        world.CullActive(unit.X, unit.Z);
+        Assert.Equal(1, model.FrameBounds[0][7]);
+
+        var centre = unit.GroundObjectPose().Center;
+        // Along +x only, func_8001A750 reduces to |dx| (z = 0, min = 0).
+        var inside = new Vec3(centre.X + 15, unit.Y, centre.Z);
+        var edge = new Vec3(centre.X + 16, unit.Y, centre.Z);
+        Assert.Same(unit, Assert.IsType<GroundObjectHit>(registry.ProbeGroundObjects(inside)).Surface);
+        Assert.Null(registry.ProbeGroundObjects(edge));
     }
 
     /// <summary>

@@ -401,6 +401,27 @@ public sealed class ChaseCameraState
         return value;
     }
 
+    /// <summary>
+    /// Test seam for the spring of <c>gSpringFollowHeight</c> (func_80056530,
+    /// <c>src/game/gpu-2d-hud/gSpringFollowHeight.c:44-89</c>): seeds the camera words <c>+0xD4</c>
+    /// and <c>+0xD8</c>, then runs that retail path once and reports the returned value, the stored
+    /// height and the stored velocity accumulator.
+    /// </summary>
+    internal (int Returned, int Height, int Accum) SpringFollowHeightProbe(
+        int height, int accum, int targetY, int elapsed, int speed)
+    {
+        FollowHeight = height;
+        _followAccum = accum;
+        int returned = SpringFollowHeight(targetY, elapsed, speed);
+        return (returned, FollowHeight, _followAccum);
+    }
+
+    /// <summary>
+    /// The retail spring state words <c>+0xD4</c> (height) and <c>+0xD8</c> (velocity accumulator)
+    /// left by <see cref="PlaceAtSpawn"/> or <see cref="StepTransform"/>.
+    /// </summary>
+    internal (int Height, int Accum) SpringFollowState => (FollowHeight, _followAccum);
+
     /// <summary>gComputeBoomDistance (func_800564A8, gComputeBoomDistance.c:38-59).</summary>
     public static int ComputeBoomDistance(int pitch)
     {

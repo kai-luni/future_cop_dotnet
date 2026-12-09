@@ -1,4 +1,8 @@
-IN_PROGRESS (task/eight-1208-77)
+## Status
+
+IN_PROGRESS (task/p77-opus) - the 0x29..0x2D handler and its flag-0x04 early return are
+ported on both prop ticks; the reachability audit is closed (see `## Open`). The remaining items
+under `## Open` keep the file on the board.
 
 ## Problem
 
@@ -9,7 +13,8 @@ prop's kind/mode and can end the prop tick early.
 
 ## Evidence
 
-- `src/FutureCop.Game/LinkedTurretPlacement.cs:242-246` records the gap in a doc comment: opcodes
+- (Historical, before the deliveries below.) `src/FutureCop.Game/LinkedTurretPlacement.cs:242-246`
+  recorded the gap in a doc comment: opcodes
   `0x29..0x2C` write kind/mode at `+0xDC`/`+0xDE`, opcode `0x2D` sets flag bit `0x04` at `+0xDF`.
 - Retail dispatch site: `gUpdatePropTick.c:170` runs the queue before the `+0x28` model guard at
   `:171`; the handler is `gDispatchModelVariantCommands.c`.
@@ -46,26 +51,6 @@ Audit, then port only what the original actually does:
 - If implemented: a regression fails when the opcode handler is removed and another fails when the
   flag-`0x04` early return is removed; both run through the production tick.
 - The full retail suite is green with no skips and no weakened assertions.
-
-## Open
-
-The reader side is already established by a research pass on this head, so the audit does not have
-to repeat it; only the reachability question remains:
-
-- Writers: `gDispatchModelVariantCommands.c:72-78` for `0x29..0x2C`, `:79-84` for `0x2D`.
-- Readers of the kind/mode bytes: the steering half of the prop tick only - `gUpdatePropTick.c:195`
-  (`gFindTargetEntity(self, mode, type, ...)`) and the `mode == 0` "face backwards" branch at
-  `:188`.
-- Reader of flag `0x04`: `gUpdatePropTick.c:173`, which jumps to the end of the steering block. It
-  is **after** the scheduler step at `:172` and does not stop the animation step at `:293-296`, so
-  the flag ends the turret's aim tracking, not the whole tick. An earlier version of this entry
-  said "before the scheduler steps"; that was wrong.
-- No fire visual is gated on any of those fields: the muzzle transform
-  (`gFireEntityWeapon.c:191`), the projectile spawn (`:414-416`), the secondary column
-  (`:431-441`) and the fire sound (`:452`) read only the attack def and the slot.
-- Reachability in shipped data is still open: no PA mission script examined so far queues a
-  `+0xC` opcode in this range, but the search forms and the full opcode stream per mission have to
-  be recorded in the delivering change before anything is called unreachable.
 
 ## Implementation
 
@@ -295,6 +280,56 @@ Sixth delivery on `task/eight-1208-77-queue` (shared `+0xC` queue for `func_8005
   (1), skip `0x26` (2), halt instead of advance on unknown opcode in `ApplyCommands` (2).
 
 ## Open
+
+**Audit record (task/p77-opus; re-verified independently of the earlier decode).**
+
+- Retail addresses read:
+  - Handler: `func_8002CB20` (`gDispatchModelVariantCommands.c:65-95`; asm 0x8002CB20-0x8002CC0C,
+    0x2E gate `unk16 == 0x1E` at 0x8002CBC4). C harness `leaf_fewmore_b_harness.c:131`, marker
+    8002CB20.
+  - Prop tick: `gUpdatePropTick.c:170` (dispatch, asm 0x8002CC58) before the model guard `:171`
+    (0x8002CC60-68), the scheduler step `:172` (0x8002CC84-94), the flag-0x04 test `:173`
+    (0x8002CC9C) and the animation step `:293-296`.
+  - Queue producers: the five `jal func_8004DA84` sites - 0x8004DC04 (`func_8004DB74` retry),
+    0x8004DD30 (tag `func_8004DC64`), 0x8004DDBC (group `func_8004DD68`), 0x8004DE48 (team
+    `func_8004DDF4`) and 0x8006A410 (script VM `func_80069D68`). No `%hi/%lo` reference to
+    `func_8004DA84` exists. Receiver keys are copied from tACT by `func_8002A5F4`
+    (`gInitEntityBase.c:119-122`).
+- Readers:
+  - `+0xDE` (mode): `gUpdatePropTick.c:188` (mode 0 turns to yaw + 0x800) and `:195` (class
+    selector of `gFindTargetEntity`).
+  - `+0xDC` (kind): `:195` (class value).
+  - Flag `0x04` at `+0xDF`: `:173`, which skips the spin and steering blocks only. The scheduler
+    (`:172`) and the animation (`:293-296`) still run.
+  - The only other writers are the seeds `gInitObjectFromDef.c:357-404` (+0xDF bits, +0xDE/+0xDC
+    from st +0x35/+0x36).
+- Shipped-data search that decided reachability:
+  - Scope: a scratch symbolic decoder (not committed) over every RPNS pool and every Cfun tEXT
+    blob of the 15 shipped MIS files.
+  - Semantics: `gInterpretEntityScript.c:179-411`. Sends are op 56 (c == 0 self, else tag), 57
+    (group) and 58 (team).
+  - Starts: every record script word (header +0x24/+0x28/+0x2C, with the owner bound for self
+    sends) and every post-NUL offset, with a fork at op 20.
+  - Superset check: a brute-force decode from every byte of every file.
+  - Result: the only in-range sends are four `0x2D` sends with immediate operands. No send has a
+    computed opcode, and there is no self send or op-58 send in range. Sites (op byte):
+    - M3B pool 0x1fb (tag 55, arg 1, script of Cact 172);
+    - M3B pool 0x318 (tag 55, arg 0, script of Cact 213);
+    - M4A1 pool 0x153 (tag 163, arg 0, script of Cact 307);
+    - M4A1 pool 0x580 (group 32, arg 0).
+  - Inline header load scripts: no brute-force hit lies inside a SHOC/SHDR request header.
+  - Receivers: M3B tag 55 = Cact type 6 (M3B carries no type-8 record). M4A1 tag 163 = Cact type
+    6. M4A1 group 32 = Cact 396/421 (type 6) and Csac 399 (type 20). The 31 M4A1 type-8 records
+    have groups {2, 3, 4, 5, 6, 61} and none has id 163.
+  - Verdict: **no shipped send reaches a type-8 prop.** The shipped sends reach the type-6 twin,
+    which runs the same `gUpdatePropTick`, so the handler is live gameplay there. Type 20 does not
+    call `func_8002CB20`.
+  - The type-8 handler stays: it is the same C function on the same tick, not code added for the
+    todo.
+- Regressions through `LevelScene.AdvanceSoloFrame`: see `## Implementation`. The mutations
+  re-run on task/p77-opus are recorded in the delivering commit message.
+
+**Still open:**
 
 - The kinds 8/33/36 type-11 base is a pose on the `CactLinkedPropEntity`, not the second live entity
   retail spawns at `obj +0x104` (`gInitObjectFromDef.c:280-299`): the child's own message traffic
