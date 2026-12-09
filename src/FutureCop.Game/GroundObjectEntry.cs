@@ -162,8 +162,11 @@ public sealed class GroundObjectEntry
 /// The object fields <c>func_8006320C</c> dereferences through <c>Entry.obj</c> on every probe
 /// (<c>8006320C.c:56-58</c>) for an entity that registered itself: the +0x24 flag word, the 3x3
 /// basis of the matrix at +0x2C with the world origin at +0x50, the transformed frame vertex at
-/// +0x5C (the coarse radius centre, <c>matrix + 0x30</c>) and the instance radius
-/// <c>func_80013AF0</c> binds from frame word 6 (<c>&lt;&lt; 4</c>, Q4).
+/// +0x5C (the coarse radius centre, <c>matrix + 0x30</c>) and the probe radius halfword at +0x6E
+/// (asm 0x80063280-0x8006328C: <c>lh 0x46(obj + 0x28)</c>, shifted left by four by the probe itself).
+/// That halfword is instance +0x46, the frame-0 word 7 <c>func_80013AF0</c> copies
+/// (<c>gInitModelInstance.c:85</c>), i.e. <see cref="CollisionCoord.Width"/>; it is not the
+/// +0x68 culling radius (frame-0 word 6 &lt;&lt; 4, <see cref="CollisionCoord.Radius"/>).
 /// </summary>
 public readonly record struct GroundObjectPose(
     uint Flags, int[] Basis, int X, int Y, int Z, Vec3 Center, short Radius);
