@@ -631,9 +631,12 @@ public sealed class PeriodicParticleEmitter
         switch (message)
         {
             case 0:
-                if (poolState.PrimPoolFreeSlots - PeriodicParticlePoolState.GuardMargin < Phase)
+                // gGuardEffectPoolMessage.c:44-45 compares the u32 `free - 50` result with the
+                // sign-extended s16 request counts as unsigned (`lh` + `sltu` at 0x8003C820 and
+                // 0x8003C88C), so a wrapped negative headroom compares huge and admits.
+                if ((uint)(poolState.PrimPoolFreeSlots - PeriodicParticlePoolState.GuardMargin) < (uint)(int)Phase)
                     return 1;
-                if (poolState.PacketPoolFreeSlots - PeriodicParticlePoolState.GuardMargin < Period)
+                if ((uint)(poolState.PacketPoolFreeSlots - PeriodicParticlePoolState.GuardMargin) < (uint)(int)(short)Period)
                     return 1;
                 if (Definition is { } def)
                 {
