@@ -299,6 +299,7 @@ public sealed class MenuFlow
         Preview = null;
         Level = null;
         Camera = Camera with { PresetState = 0 };
+        SecondCamera = SecondCamera with { PresetState = 0 };
         SceneLeft?.Invoke();
     }
 
@@ -320,6 +321,7 @@ public sealed class MenuFlow
                 if (_enableLevelMovement && FrontEnd.Session.Players == 2) level.EnableSecondPlayer();
                 Level = level;
                 Camera = Camera with { PresetState = level.ChaseCamera.State };
+                SecondCamera = SecondCamera with { PresetState = level.SecondChaseCamera.State };
                 _maxHealth = level.Walker?.Health ?? 0;
                 _maxHealthSecond = level.SecondPlayer?.Health ?? 0;
                 _pendingWalkerTicks = 0;
@@ -610,6 +612,7 @@ public sealed class MenuFlow
             Level.AdvanceSoloFrame(frameTicks, steps, flags, externalPad);
         }
         Camera = Camera with { PresetState = Level.ChaseCamera.State };
+        SecondCamera = SecondCamera with { PresetState = Level.SecondChaseCamera.State };
         if (Level.Weapons != null)
         {
             foreach (var ev in Level.Weapons.DrainSoundEvents())
@@ -646,10 +649,9 @@ public sealed class MenuFlow
 
     /// <summary>
     /// The HUD game block of player slot <paramref name="side"/> (+0xC1). Retail runs
-    /// <c>gDrawInGameHud</c> once per view (<c>gRunSessionFrame.c:233-260</c>); the port draws
-    /// player 0's view only, so slot 1 is the block the second player's HUD would read, not a
-    /// painted view. P2's gauge animation state is still unported, so that word stays at the base
-    /// block's value.
+    /// <c>gDrawInGameHud</c> once per view (<c>gRunSessionFrame.c:249-250,285-286</c>);
+    /// <see cref="RenderScene"/> paints slot 1 into the right sub-screen of a split frame. P2's
+    /// gauge animation state is still unported, so that word stays at the base block's value.
     /// </summary>
     internal HudGameBlock BuildHud(int side = 0)
     {
@@ -743,27 +745,21 @@ public sealed class MenuFlow
         {
             if (!Profile)
             {
-                Level.Render(Camera);
-                InGameHud.Paint(Level.Rgb, BuildHud(), Level.ScoreSession(Session),
-                    Level.HudGlobals(Globals), Level.Vram);
-                // gEmitHudPanelSprite (func_800485AC) of the sub-screen: this host draws one view, so
-                // the solo face and P1's half of a split frame (sub-screen 0) are the ones painted.
-                Level.PaintPortraitPanel(Level.Rgb, 0);
+                RenderLevelViews();
+                PaintLevelHud();
                 FrameBlit.RgbToBgrx(Level.Rgb, LevelScene.Width, LevelScene.Height, bgrx, scale);
                 return;
             }
             long t = Stopwatch.GetTimestamp();
             long a = GC.GetAllocatedBytesForCurrentThread();
-            Level.Render(Camera);
+            RenderLevelViews();
             BytesLevel = GC.GetAllocatedBytesForCurrentThread() - a;
             MsLevel = Stopwatch.GetElapsedTime(t).TotalMilliseconds;
             Packets = Level.TilePackets;
             Cells = Level.VisibleCells;
             t = Stopwatch.GetTimestamp();
             a = GC.GetAllocatedBytesForCurrentThread();
-            InGameHud.Paint(Level.Rgb, BuildHud(), Level.ScoreSession(Session),
-                Level.HudGlobals(Globals), Level.Vram);
-            Level.PaintPortraitPanel(Level.Rgb, 0);
+            PaintLevelHud();
             BytesHud = GC.GetAllocatedBytesForCurrentThread() - a;
             MsHud = Stopwatch.GetElapsedTime(t).TotalMilliseconds;
             t = Stopwatch.GetTimestamp();
@@ -775,11 +771,50 @@ public sealed class MenuFlow
     }
 
     /// <summary>
+    /// The region passes of the frame: one view solo, both sub-screens of the split frame
+    /// (gRunSessionFrame.c:236-313) from the same simulation frame.
+    /// </summary>
+    private void RenderLevelViews()
+    {
+        if (Level!.SecondPlayer is not null) Level.RenderSplit(Camera, SecondCamera);
+        else Level.Render(Camera);
+    }
+
+    /// <summary>
+    /// gDrawInGameHud and gEmitHudPanelSprite of each view: the solo HUD and face, or per sub-screen
+    /// the HUD of that player's slot and its half of the face through the sub-screen's draw offset
+    /// and area (gRunSessionFrame.c:250,274 for sub-screen 0, :286,307 for sub-screen 1).
+    /// </summary>
+    private void PaintLevelHud()
+    {
+        var level = Level!;
+        if (level.SecondPlayer is null)
+        {
+            InGameHud.Paint(level.Rgb, BuildHud(), level.ScoreSession(Session),
+                level.HudGlobals(Globals), level.Vram);
+            level.PaintPortraitPanel(level.Rgb, 0);
+            return;
+        }
+        for (int side = 0; side < 2; side++)
+        {
+            InGameHud.Paint(level.Rgb, BuildHud(side), level.ScoreSession(Session),
+                level.HudGlobals(Globals), level.Vram, HudViewport.For(side));
+            level.PaintPortraitPanel(level.Rgb, side);
+        }
+    }
+
+    /// <summary>
     /// Camera of the level view: orbit around the walker layered with the retail chase-camera
     /// preset state (<c>info-&gt;state</c> 0..6, <c>src/game/800569EC.c:228-246</c>), synced from
     /// <see cref="LevelScene.ChaseCamera"/> on every <see cref="Advance"/> call.
     /// </summary>
     public LevelCamera Camera { get; set; } = new LevelCamera();
+
+    /// <summary>
+    /// Camera of player 2's view in a split frame: the same orbit, with the preset state of
+    /// <see cref="LevelScene.SecondChaseCamera"/> synced on every <see cref="Advance"/> call.
+    /// </summary>
+    public LevelCamera SecondCamera { get; set; } = new LevelCamera();
 
     private static char KeyName(uint code) => code switch
     {
