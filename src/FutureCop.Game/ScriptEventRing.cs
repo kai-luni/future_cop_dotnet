@@ -69,6 +69,8 @@ public sealed class ScriptEventRing
     /// <c>gParseStreamedModuleChunks.c:164-165</c> clears the deadline and the <c>0x40</c> bit when
     /// the last chunk arrives, and the <c>0x10</c>/<c>0x20</c> bits (<c>gStepSynchronizedPortrait.c:56-70</c>,
     /// <c>gMarkPortraitVoiceStopped.c:35-37</c>) hold the gate only until the voice ends.
+    /// The guarded stream stop and the <c>gOutStreamId = -1</c> reset of
+    /// <c>gUpdatePortraitStream.c:44-50</c> are not ported and are tracked as todo 215.
     /// </summary>
     public int StreamDeadline { get; set; }
 

@@ -21,7 +21,8 @@ Render player 2's camera view and HUD alongside player 1's in the existing two-p
 
 IN_PROGRESS: playtest pending. Delivered by commits `df61cfa` (two-player TILE/WINDOW vectors), `12ab4d8`
 (per-player view passes), `18e5b7d` (both views and HUDs in the menu split frame), `3dff492`
-(`tests/FutureCop.Assets.Tests/SplitScreenViewTests.cs`) and `885f8ef` (citation fix).
+(`tests/FutureCop.Assets.Tests/SplitScreenViewTests.cs`), `885f8ef` (citation fix), `5ee13a4` (package merge,
+scene-node placement) and `69a0995` (split-frame scene-node placement test).
 
 ## Open
 
