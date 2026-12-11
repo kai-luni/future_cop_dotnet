@@ -123,7 +123,7 @@ public sealed class InGameHud : IHudDevice
 
     /// <summary>
     /// Draws the HUD of <paramref name="game"/> into the sub-screen <paramref name="viewport"/>
-    /// (<c>gDrawInGameHud</c> once per view, gRunSessionFrame.c:249-250,285-286).
+    /// (<c>gDrawInGameHud</c> once per view, gRunSessionFrame.c:250-251,288-289).
     /// </summary>
     public static void Paint(byte[] rgb, HudGameBlock game, HudSession session, HudGlobals globals, Vram? vram,
         HudViewport viewport) =>

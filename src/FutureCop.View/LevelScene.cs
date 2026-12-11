@@ -3164,7 +3164,7 @@ public sealed partial class LevelScene
     /// (gRunSessionFrame.c:315). Not modelled: the point tiles of the kind-0x5E emitters, which are
     /// left out of both passes until todo 213 gives them the half-screen projection, player 2's own
     /// mech (todo 214), and the flag 0x20 that hides the other player in some camera states
-    /// (gRunSessionFrame.c:239-243, 277-281). The GPU sink path draws one view only.
+    /// (gRunSessionFrame.c:239-243, 278-282). The GPU sink path draws one view only.
     /// </remarks>
     /// <param name="first">Camera of player 1's view.</param>
     /// <param name="second">Camera of player 2's view.</param>

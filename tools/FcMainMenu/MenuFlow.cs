@@ -649,7 +649,7 @@ public sealed class MenuFlow
 
     /// <summary>
     /// The HUD game block of player slot <paramref name="side"/> (+0xC1). Retail runs
-    /// <c>gDrawInGameHud</c> once per view (<c>gRunSessionFrame.c:249-250,285-286</c>);
+    /// <c>gDrawInGameHud</c> once per view (<c>gRunSessionFrame.c:250-251,288-289</c>);
     /// <see cref="RenderScene"/> paints slot 1 into the right sub-screen of a split frame. P2's
     /// gauge animation state is still unported, so that word stays at the base block's value.
     /// </summary>
@@ -783,7 +783,7 @@ public sealed class MenuFlow
     /// <summary>
     /// gDrawInGameHud and gEmitHudPanelSprite of each view: the solo HUD and face, or per sub-screen
     /// the HUD of that player's slot and its half of the face through the sub-screen's draw offset
-    /// and area (gRunSessionFrame.c:250,274 for sub-screen 0, :286,307 for sub-screen 1).
+    /// and area (gRunSessionFrame.c:251,274 for sub-screen 0, :289,307 for sub-screen 1).
     /// </summary>
     private void PaintLevelHud()
     {
