@@ -37,7 +37,10 @@ public sealed class PortraitPreemptionTests
     /// <summary>
     /// Guard-0 branch through the VM producer (op 13 = <c>gQueueScriptEvent</c>): guard latched
     /// before the release, release sees the old flags/latch/deadline and the unwritten ring, then
-    /// deadline and latch clear before the flag rewrite to <c>(0x35 &amp; 0xDF) | 0x08</c>.
+    /// deadline and latch clear before the flag rewrite. The release is <c>func_80023E84</c>, whose
+    /// last statement is <c>gMarkPortraitVoiceStopped</c> (<c>gStopTrackedSoundVoice.c:68</c>), so the
+    /// rewrite of <c>gStopPortraitStreamAndVoice.c:45</c> reads <c>0x35 &amp; 0xEF = 0x25</c> and yields
+    /// <c>(0x25 &amp; 0xDF) | 0x08 = 0x0D</c>. The ring stays unwritten until the entry is inserted.
     /// </summary>
     [Fact]
     public void Op13_NonLoadingPreemption_RunsGuardedStopInOriginalOrder()
@@ -50,7 +53,7 @@ public sealed class PortraitPreemptionTests
         RpnsScriptVm.Execute(new byte[] { 0xA1, 0x0D, 0x00 }, state);
 
         Assert.Equal(new[] { "1:35:127:4660:1:1" }, seenAtRelease);
-        Assert.Equal("1:1D:0:0:2:0", State(ring)); // guard, (0x35 & 0xDF) | 0x08, latch, deadline, count, head
+        Assert.Equal("1:0D:0:0:2:0", State(ring)); // guard, (0x25 & 0xDF) | 0x08, latch, deadline, count, head
         Assert.Equal((short)0x21, ring.GetValue(0)); // the entry is inserted after the stop (head - 1 = 0)
         Assert.Equal((byte)0, ring.GetState(0));
     }
@@ -73,7 +76,7 @@ public sealed class PortraitPreemptionTests
         RpnsScriptVm.Execute(new byte[] { 0xA2, 0x0D, 0x00 }, state); // guard 1: body skipped
 
         Assert.Equal(1, releases);
-        Assert.Equal("1:1D:0:0:3:7", State(ring)); // same stop state, count 3, head 1 - 1 - 1 = 7
+        Assert.Equal("1:0D:0:0:3:7", State(ring)); // same stop state, count 3, head 1 - 1 - 1 = 7
         Assert.Equal((short)0x22, ring.GetValue(7));
 
         var harness = SeededRing(2, 0xAA, 6); // leaf_vsound_r5_harness.c:296-300
@@ -86,19 +89,21 @@ public sealed class PortraitPreemptionTests
         Assert.Equal(1, releases);
         Assert.Equal("2:AA:6:5:2:0", State(harness));
         Assert.Equal((short)0x23, harness.GetValue(0));
-        Assert.Equal(afterStop, "1:1D:0:0:2:0");
+        Assert.Equal(afterStop, "1:0D:0:0:2:0");
     }
 
     /// <summary>
-    /// Flag rewrite through op 13 for gate bits without <c>0x40</c> (<c>0x20 &rarr; 0x08</c> and
-    /// <c>0x35 &rarr; 0x1D</c> of <c>leaf_vsound_r5_harness.c:283,315-316</c>; <c>0x10</c> is kept
-    /// and <c>0x08</c> set). <c>0xFF &rarr; 0xDF</c> (<c>:310-311</c>) carries the <c>0x40</c> bit, so
-    /// the producer latches instead; the harness reaches it by calling the function itself.
+    /// Flag rewrite through op 13 for gate bits without <c>0x40</c> (<c>0x20 &rarr; 0x08</c> of
+    /// <c>leaf_vsound_r5_harness.c:283,315-316</c>). The harness stubs <c>func_80023E84</c>, so its
+    /// <c>0x35 &rarr; 0x1D</c> and <c>0x10 &rarr; 0x18</c> keep bit <c>0x10</c>; the port runs that call's
+    /// <c>gMarkPortraitVoiceStopped</c> tail (<c>gStopTrackedSoundVoice.c:68</c>), so the bit clears and
+    /// the rewrite reads <c>flags &amp; 0xEF</c>. <c>0xFF</c> carries the <c>0x40</c> bit, so the
+    /// producer latches instead; the harness reaches it by calling the function itself.
     /// </summary>
     [Theory]
     [InlineData((byte)0x20, (byte)0x08)]
-    [InlineData((byte)0x35, (byte)0x1D)]
-    [InlineData((byte)0x10, (byte)0x18)]
+    [InlineData((byte)0x35, (byte)0x0D)]
+    [InlineData((byte)0x10, (byte)0x08)]
     public void Op13_FlagRewrite_MatchesLeafVsoundR5(byte flags, byte expected)
     {
         var ring = SeededRing(0, flags, 0x7f);
@@ -113,15 +118,16 @@ public sealed class PortraitPreemptionTests
     }
 
     /// <summary><c>leaf_vsound_r5_harness.c:308-311</c>: bit <c>0x20</c> clears and <c>0x08</c> sets even
-    /// when both are already present.</summary>
+    /// when both are already present. The <c>gMarkPortraitVoiceStopped</c> tail of the release also
+    /// clears <c>0x10</c> (<c>gMarkPortraitVoiceStopped.c:35</c>), which the harness stub leaves set.</summary>
     [Fact]
-    public void StopPortraitStreamAndVoice_BitfieldFF_MapsToDF()
+    public void StopPortraitStreamAndVoice_BitfieldFF_MapsToCF()
     {
         var ring = SeededRing(0, 0xFF, 0);
 
         ring.StopPortraitStreamAndVoice();
 
-        Assert.Equal((byte)0xDF, ring.Flags);
+        Assert.Equal((byte)0xCF, ring.Flags);
         Assert.Equal((byte)1, ring.RegisterGuard);
         Assert.Equal(0, ring.StreamDeadline);
     }
