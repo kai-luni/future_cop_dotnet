@@ -1949,6 +1949,14 @@ public sealed partial class LevelScene
     public int VisibleSceneProps { get; private set; }
 
     /// <summary>
+    /// Scene props whose model the last <see cref="Render"/> queued into the frame: the drawn-nodes
+    /// counterpart of <see cref="VisibleSceneProps"/>, which stops at the cell mask. The difference is the
+    /// nodes the hide bit, the subcell band test (<see cref="VisibleSceneProps"/>'s doc) or a missing model
+    /// took out.
+    /// </summary>
+    public int DrawnSceneProps { get; private set; }
+
+    /// <summary>
     /// The Cact type-0x60 nodes the last <see cref="Render"/> considered after the hide test, with what
     /// the pass measured and whether the node reached the draw queue. Diagnostics for the node tests;
     /// the production paths do not read it.
@@ -3270,10 +3278,11 @@ public sealed partial class LevelScene
         // (x >> 17, z >> 17) bucket of the rotated 3DBB bound centre (gSpawnSceneNode.c:360-431) and
         // gDrawCellWindowModels.c:141-146 only draws buckets inside the current 5x5 cell window whose
         // mask is non-zero, then skips the node when its hide bit is set (:150) and draws it with the
-        // yaw and frame the frame clock produces (:154-223). The per-node subcell band test
-        // (mask & node->unk4E, :153) is not modelled.
+        // yaw and frame the frame clock produces (:154-223), and requires the node's own sub-cell band
+        // to share a sub-cell with the cell mask (:153).
         int scenePropPrims = 0;
         int visibleProps = 0;
+        int drawnProps = 0;
         _sceneNodePasses.Clear();
         if (!ScenePropsDisabled && ObjectRegistry.SceneRenderProps.Count > 0)
         {
@@ -3302,11 +3311,22 @@ public sealed partial class LevelScene
                 // (4DVL chunk frame + 1) the model is drawn from.
                 int frame = 0;
                 bool queued = false;
+                ushort band = 0;
+                uint cellMask = (uint)window[row * 5 + column].Mask;
                 if (_modelsById.TryGetValue(prop.ModelId, out var propModel))
                 {
+                    // gDrawCellWindowModels.c:153: the node is only drawn when its own band word shares a
+                    // sub-cell with the cell mask, i.e. when its footprint is not in a culled corner. The
+                    // animation below only runs inside that test, like the original's nesting.
+                    bool inBand = true;
                     if (node is not null)
+                    {
+                        band = node.SubcellBand(propModel);
+                        inBand = (cellMask & band) != 0;
+                    }
+                    if (inBand && node is not null)
                         frame = node.StepFrame(_purchaseFrameTime, propModel, _csacSpawner is { } spawner ? spawner.Random.Next : null);
-                    if (propModel.Vertices.TryGetValue(frame + 1, out var propVerts) && propVerts.Count > 0)
+                    if (inBand && propModel.Vertices.TryGetValue(frame + 1, out var propVerts) && propVerts.Count > 0)
                     {
                         var local = new Gte.Mat(propBasis,
                             ((prop.X - MechWorld.X) >> 4) << 4,
@@ -3320,12 +3340,14 @@ public sealed partial class LevelScene
                             AssignSceneSoundVoice(voiced);
                     }
                 }
+                if (queued) drawnProps++;
                 if (prop is SceneProp considered)
-                    _sceneNodePasses.Add(new SceneNodePass(considered.Id, considered.ModelId, queued, sin, cos, frame));
+                    _sceneNodePasses.Add(new SceneNodePass(considered.Id, considered.ModelId, queued, sin, cos, frame, band, cellMask));
             }
         }
         ScenePropPrimitives = scenePropPrims;
         VisibleSceneProps = visibleProps;
+        DrawnSceneProps = drawnProps;
 
         // The walker: mech-local parts composed with the view, the same path as WireframeScene.
         int mechFaces = 0;

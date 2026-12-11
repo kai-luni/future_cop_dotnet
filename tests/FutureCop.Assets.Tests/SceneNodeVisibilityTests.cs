@@ -35,8 +35,8 @@ public sealed class SceneNodeVisibilityTests
     }
 
     /// <summary>
-    /// OV's ten hidden nodes are in the registry with the bit set, the pass never queues one of them,
-    /// and a node of the same window without the bit is still drawn.
+    /// OV's ten hidden nodes are in the registry with the bit set and the pass never lets one of them
+    /// through, while the same window still holds nodes without the bit.
     /// </summary>
     [RetailFact]
     public void OvDoesNotDrawItsTenHiddenNodes()
@@ -49,9 +49,11 @@ public sealed class SceneNodeVisibilityTests
         scene.Render(new LevelCamera(0.0, 20.0, 0x1200));
 
         Assert.DoesNotContain(scene.SceneNodePasses, p => Hidden.Contains(p.Id));
-        // Non-vacuous: the window around that cell draws other nodes, so the absence above is the
-        // bit and not an empty window.
-        Assert.Contains(scene.SceneNodePasses, p => !Hidden.Contains(p.Id) && p.Drawn);
+        // Non-vacuous: the window around that cell considers its three non-hidden nodes 33, 34 and 656,
+        // so the absence above is the bit and not an empty window. None of the three survives the
+        // sub-cell band test of :153 (TODO 210), so the drawn evidence for an OV node is the next test,
+        // which clears the bit of 534 in this same window.
+        Assert.Equal(new[] { 33, 34, 656 }, scene.SceneNodePasses.Select(p => p.Id).Order());
     }
 
     /// <summary>

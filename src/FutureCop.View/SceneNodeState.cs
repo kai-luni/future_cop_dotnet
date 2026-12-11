@@ -13,7 +13,10 @@ namespace FutureCop.View;
 /// <param name="Sin">Sine the pass stored in the drawn matrix (entry 6), <c>gDrawCellWindowModels.c:206-222</c>.</param>
 /// <param name="Cos">Cosine the pass stored in the drawn matrix (entry 0), <c>gDrawCellWindowModels.c:206-222</c>.</param>
 /// <param name="Frame">Animation frame the pass drew, <c>node +0x48</c> (<c>gDrawCellWindowModels.c:154-183</c>).</param>
-public readonly record struct SceneNodePass(int Id, int ModelId, bool Drawn, int Sin, int Cos, int Frame);
+/// <param name="Band">Sub-cell band word <c>node +0x4E</c> (<c>gSpawnSceneNode.c:358-431</c>).</param>
+/// <param name="CellMask">Mask of the window cell the node fell in (<c>gDrawCellWindowModels.c:153</c>).</param>
+public readonly record struct SceneNodePass(
+    int Id, int ModelId, bool Drawn, int Sin, int Cos, int Frame, ushort Band, uint CellMask);
 
 /// <summary>
 /// Mutable state of one Cact type-0x60 scene node: the node words the retail drawer reads and writes
@@ -245,5 +248,74 @@ public sealed class SceneNodeState
         }
         if (s != CurrentFrame) CurrentFrame = s; // :182-183: gSetModelFrame only on a change
         return CurrentFrame;
+    }
+
+    /// <summary>
+    /// Sub-cell band word <c>node +0x4E</c>: the 4x4 coverage of the node's own footprint inside its map
+    /// cell, which <c>gDrawCellWindowModels.c:153</c> intersects with the cell mask. Retail builds it once
+    /// at spawn (<c>gSpawnSceneNode.c:358-431</c>) and stores it on the node, so it is cached here too.
+    /// </summary>
+    internal ushort SubcellBand(Model model)
+    {
+        ArgumentNullException.ThrowIfNull(model);
+        return _band ??= BuildBand(model);
+    }
+
+    private ushort? _band;
+
+    /// <summary>
+    /// <c>gSpawnSceneNode.c:358-431</c>: the model's first <c>3DBB</c> record supplies the bound centre
+    /// (three s16 at <c>model +0x34 + 8</c>) and the box half extents (the next three), each shifted left
+    /// by four into world units. The centre is rotated into world space with the node matrix
+    /// (<c>gGteLoadRotation</c> + <c>gGteTransformWords</c>, i.e. <see cref="Gte.Load"/> /
+    /// <see cref="Gte.Mvmva"/>) and offset by the node origin; the extents are folded into <c>lo</c>/<c>hi</c>
+    /// by sign and added to that centre; the four edges then go through <c>gBuildSubcellMask</c>
+    /// (<c>func_80083764</c>).
+    /// </summary>
+    /// <remarks>
+    /// The fold of <c>:392-410</c> reads <c>mtx[0]</c>, <c>mtx[3]</c> and <c>mtx[6]</c> for the x edges and
+    /// <c>mtx[2]</c>, <c>mtx[5]</c>, <c>mtx[8]</c> for the z edges. <c>mtx[3]</c>, <c>mtx[5]</c> and
+    /// <c>mtx[6]</c> are zero in the block the original builds, so the band is axis aligned: the rotated
+    /// box is a diagonal, and only the two diagonal words contribute.
+    /// </remarks>
+    private ushort BuildBand(Model model)
+    {
+        var basis = new int[9];
+        Prop.Basis(basis);
+        var bounds = model.FrameBounds is { Count: > 0 } frames ? frames[0] : Array.Empty<short>();
+        var rotation = Gte.Load(new Gte.Mat(basis, 0, 0, 0));
+        var (offsetX, _, offsetZ, _) = bounds.Length >= 3
+            ? Gte.Mvmva(rotation, bounds[0], bounds[1], bounds[2])
+            : (0, (short)0, (short)0, 0u);
+        int x = Prop.X + (offsetX << 4);
+        int z = Prop.Z + (offsetZ << 4);
+        int extentX = bounds.Length > 3 ? bounds[3] << 4 : 0;
+        int extentZ = bounds.Length > 5 ? bounds[5] << 4 : 0;
+        int lo = extentX > 0 ? -extentX : extentX;
+        int hi = extentX > 0 ? extentX : -extentX;
+        int lo2 = extentZ > 0 ? -extentZ : extentZ;
+        int hi2 = extentZ > 0 ? extentZ : -extentZ;
+        return SubcellMask(z, x, z + lo2, z + hi2, x + lo, x + hi);
+    }
+
+    /// <summary>
+    /// <c>gBuildSubcellMask</c> (<c>func_80083764</c>): an edge is quantised with <c>(edge &gt;&gt; 15) &amp; 3</c>
+    /// when it falls in the cell of <paramref name="x"/>/<paramref name="y"/> (<c>edge &gt;&gt; 17</c>),
+    /// and clamps to subcell 0 (left/top) or 3 (right/bottom) when it does not; bit
+    /// <c>0x8000 &gt;&gt; (row * 4 + col)</c> is then set for every covered subcell.
+    /// </summary>
+    internal static ushort SubcellMask(int x, int y, int left, int right, int top, int bottom)
+    {
+        left = (left >> 17) != (x >> 17) ? 0 : (left >> 15) & 3;
+        right = (right >> 17) != (x >> 17) ? 3 : (right >> 15) & 3;
+        top = (top >> 17) != (y >> 17) ? 0 : (top >> 15) & 3;
+        bottom = (bottom >> 17) != (y >> 17) ? 3 : (bottom >> 15) & 3;
+        int mask = 0;
+        for (int i = left + top * 4; i < 16; i++)
+        {
+            if ((i & 3) >= left && (i & 3) <= right && (i >> 2) >= top && (i >> 2) <= bottom)
+                mask |= 0x8000 >> i;
+        }
+        return (ushort)mask;
     }
 }
