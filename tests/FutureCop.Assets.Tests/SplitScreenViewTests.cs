@@ -403,6 +403,67 @@ public sealed class SplitScreenViewTests
         Assert.Empty(level.LastPointTiles);
     }
 
+    /// <summary>
+    /// T8: a scene node is placed relative to the viewing player of its pass. In the settled CONFT
+    /// session player 1 stands at cell (x 4, z 5) and player 2 at (x 10, z 7); their 5x5 windows start
+    /// at (x 2, z 3) and (x 8, z 5). Node 350 (model 62) sits at cell (x 10, z 6), inside player 2's
+    /// window and four cells past player 1's, so only pass 1 may consider and draw it. Player 2's
+    /// camera is turned to orbit yaw 180 (as T2a turns it) so the node lies in front of that view; the
+    /// turn changes neither cell window, which comes from the chase camera's ground anchor. Hiding it with
+    /// the retail op 62 command (<c>0x1B</c>, index 0) through the production VM leaves exactly its
+    /// pixels: they must all lie in player 2's sub-screen [0xA0, 0x140) and none in [0, 0xA0).
+    /// Placing the node relative to player 1 (<see cref="LevelScene.MechWorld"/>) inside pass 1 moves
+    /// it out of player 2's picture, so its pixels vanish.
+    /// </summary>
+    [ConftFact]
+    public void SceneNodeOfPlayerTwosWindowIsDrawnOnlyInTheRightSubScreen()
+    {
+        const int Node = 350;
+        var flow = SplitSession();
+        var level = flow.Level!;
+        var p2 = level.SecondPlayer!;
+        var node = level.ObjectRegistry.SceneProps.Single(p => p.Id == Node);
+        Assert.Equal((4, 5), (level.MechWorld.X >> 17, level.MechWorld.Z >> 17));
+        Assert.Equal((10, 7), (p2.X >> 17, p2.Z >> 17));
+        Assert.Equal((10, 6), (node.Row, node.Column));
+
+        var second = flow.SecondCamera with { Yaw = 180.0 };
+        level.RenderSplit(flow.Camera, second);
+        var passes = level.LastSplitPasses;
+        var (firstZ, firstX) = passes[0]!.CellOrigin;
+        var (secondZ, secondX) = passes[1]!.CellOrigin;
+        Assert.Equal((3, 2), (firstZ, firstX));
+        Assert.Equal((5, 8), (secondZ, secondX));
+        Assert.True((uint)(node.Row - secondX) < 5 && (uint)(node.Column - secondZ) < 5, "node is outside player 2's window");
+        Assert.True(node.Row - firstX >= 5 + 1, "node is not at least one cell outside player 1's window");
+
+        Assert.DoesNotContain(passes[0]!.SceneNodes, n => n.Id == Node);
+        Assert.Contains(passes[1]!.SceneNodes, n => n.Id == Node && n.Drawn);
+        // gRunSessionFrame.c:315 re-selects player 1's view: the node diagnostics are pass 0's again.
+        Assert.Equal(passes[0]!.SceneNodes, level.SceneNodePasses);
+        Assert.Equal(passes[0]!.DrawnSceneProps, level.DrawnSceneProps);
+        var shown = Snapshot(level.Rgb);
+
+        var hide = new byte[] { 0x03, Node >> 8, Node & 0xFF, 0x80 | 0x1B, 0x80, 0x3E, 0 };
+        RpnsScriptVm.Execute(hide, level.PurchasePads!.VmState);
+        Assert.True(level.SceneNodeStateOf(Node)!.Hidden);
+        level.RenderSplit(flow.Camera, second);
+        Assert.DoesNotContain(level.LastSplitPasses[1]!.SceneNodes, n => n.Id == Node);
+        var hidden = Snapshot(level.Rgb);
+
+        int left = 0, right = 0;
+        for (int y = 0; y < H; y++)
+            for (int x = 0; x < W; x++)
+            {
+                int o = (y * W + x) * 3;
+                if (shown[o] == hidden[o] && shown[o + 1] == hidden[o + 1] && shown[o + 2] == hidden[o + 2]) continue;
+                if (x < Half) left++;
+                else right++;
+            }
+        Assert.True(left == 0, $"node {Node} changed {left} pixels of player 1's sub-screen [0, 0xA0)");
+        Assert.True(right > 0, $"node {Node} draws no pixel in player 2's sub-screen [0xA0, 0x140)");
+    }
+
     [ConftFact]
     public void SplitRenderingNeedsTheSecondPlayerAndTheSoftwarePath()
     {

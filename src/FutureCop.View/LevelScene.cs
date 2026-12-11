@@ -3271,12 +3271,14 @@ public sealed partial class LevelScene
 
     /// <summary>
     /// Per-pass record of the last <see cref="RenderSplit"/>: the inputs of the pass and what its
-    /// terrain stage produced. Filled only by split rendering; the solo frame records nothing.
+    /// terrain stage produced, and the scene nodes its node loop considered. Filled only by split
+    /// rendering; the solo frame records nothing.
     /// </summary>
     internal sealed record SplitPassStats(ViewPass Pass, (int X, int Y, int Z) Eye, Gte.Mat View,
         (int CellZ, int CellX) CellOrigin, CellWindowEntry[] Window, IReadOnlyList<int> DrawnSections,
         IReadOnlyList<uint[]> TerrainPackets, int VisibleCells, int TilePackets, int MechFaces,
-        int PeriodicParticleTiles, int QueuedPrimitives);
+        int PeriodicParticleTiles, int QueuedPrimitives, IReadOnlyList<SceneNodePass> SceneNodes,
+        int DrawnSceneProps);
 
     private readonly SplitPassStats?[] _splitPasses = new SplitPassStats?[2];
     private List<uint[]>? _passTerrainPackets;
@@ -3295,8 +3297,8 @@ public sealed partial class LevelScene
     /// Nothing is simulated: both views show the same frame.
     /// </summary>
     /// <remarks>
-    /// Afterwards player 1's view is current again (eye, view matrix, listener yaw and the frame
-    /// counters), as retail re-selects player 1's view record after the sub-screens
+    /// Afterwards player 1's view is current again (eye, view matrix, listener yaw, the frame
+    /// counters and the scene-node diagnostics), as retail re-selects player 1's view record after the sub-screens
     /// (gRunSessionFrame.c:315). Not modelled: the point tiles of the kind-0x5E emitters, which are
     /// left out of both passes until todo 213 gives them the half-screen projection, player 2's own
     /// mech (todo 214), and the flag 0x20 that hides the other player in some camera states
@@ -3330,13 +3332,14 @@ public sealed partial class LevelScene
         int ScenePropPrimitives, int VisibleSceneProps, int BeamQuadPrimitives, int EnemyShotPrimitives,
         int PickupPrimitives, int ElevatorPrimitives, int BuiltUnitPrimitives, int SpawnedUnitPrimitives,
         int CactLinkedPropPrimitives, int PeriodicParticleTiles, int WeaponEffectLines, int DeathEffectLines,
-        int EnemyShotLines, int EnemyMuzzleEffectLines, int SkyCaptainPrimitives, int PadMarkerLines);
+        int EnemyShotLines, int EnemyMuzzleEffectLines, int SkyCaptainPrimitives, int PadMarkerLines,
+        int DrawnSceneProps, SceneNodePass[] SceneNodePasses);
 
     private ViewState CaptureViewState() => new(Eye, LastView, _lastCameraAngle, VisibleCells, DrawnSections,
         TilePackets, MechFaces, ScenePropPrimitives, VisibleSceneProps, BeamQuadPrimitives, EnemyShotPrimitives,
         PickupPrimitives, ElevatorPrimitives, BuiltUnitPrimitives, SpawnedUnitPrimitives, CactLinkedPropPrimitives,
         PeriodicParticleTiles, WeaponEffectLines, DeathEffectLines, EnemyShotLines, EnemyMuzzleEffectLines,
-        SkyCaptainPrimitives, PadMarkerLines);
+        SkyCaptainPrimitives, PadMarkerLines, DrawnSceneProps, _sceneNodePasses.ToArray());
 
     private void RestoreViewState(ViewState v)
     {
@@ -3363,6 +3366,9 @@ public sealed partial class LevelScene
         EnemyMuzzleEffectLines = v.EnemyMuzzleEffectLines;
         SkyCaptainPrimitives = v.SkyCaptainPrimitives;
         PadMarkerLines = v.PadMarkerLines;
+        DrawnSceneProps = v.DrawnSceneProps;
+        _sceneNodePasses.Clear();
+        _sceneNodePasses.AddRange(v.SceneNodePasses);
     }
 
     private int RenderPass(LevelCamera camera, WeaponPickups? pickupField, ViewPass pass, ChaseCameraState chase)
@@ -3376,7 +3382,7 @@ public sealed partial class LevelScene
             if (split)
                 _splitPasses[pass.Player] = new SplitPassStats(pass, Eye, LastView!.Value, _passCellOrigin, _passWindow!,
                     DrawnSections, _passTerrainPackets!, VisibleCells, TilePackets, MechFaces,
-                    PeriodicParticleTiles, queued);
+                    PeriodicParticleTiles, queued, _sceneNodePasses.ToArray(), DrawnSceneProps);
             return queued;
         }
         finally
