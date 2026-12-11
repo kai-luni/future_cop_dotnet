@@ -271,6 +271,23 @@ public sealed class SoundMixer
         PlayPositionalCore(effectId, sourceX, sourceZ, listenerX, listenerZ, listenerAngle, masterVolume ?? MusicVolume, positionalChannelIndex: null);
 
     /// <summary>
+    /// The two-listener form of gPlayPositionalSoundEffect (func_80047284.c) over
+    /// gPlaySpatialSoundBankSlot (func_80046F9C.c) for a split session: it hands the second live
+    /// player record (D_800A1920[1]) to func_800458E8, whose case gSoundSpatialMode == 2 keeps a
+    /// source audible while either listener is within 0x1FFFF and mixes at the greater of the two
+    /// attenuated volumes. With any other <see cref="SoundSpatialMode"/> the call keeps the
+    /// single-listener mix, like the C switch only reaching case 2 for a two-listener count. The
+    /// pan still comes from listener 0 through gComputeSpatialSoundPan (func_800460D4).
+    /// </summary>
+    /// <param name="secondListenerX">Second player world X (D_800A1920[1].position[0]).</param>
+    /// <param name="secondListenerZ">Second player world Z (D_800A1920[1].position[2]).</param>
+    public bool PlayPositionalEffect(byte effectId, int sourceX, int sourceZ,
+        int listenerX, int listenerZ, int listenerAngle,
+        int secondListenerX, int secondListenerZ, int? masterVolume = null) =>
+        PlayPositionalCore(effectId, sourceX, sourceZ, listenerX, listenerZ, listenerAngle,
+            masterVolume ?? MusicVolume, positionalChannelIndex: null, secondListenerX, secondListenerZ);
+
+    /// <summary>
     /// Allocates a tracked positional channel (<c>gAllocPositionalSoundChannel</c>,
     /// <c>func_80045678</c>) and routes the initial playback request through the shared
     /// positional sound path. Returns the channel index (<c>0..29</c>), or <c>-1</c> when the
@@ -391,7 +408,8 @@ public sealed class SoundMixer
     }
 
     private bool PlayPositionalCore(byte effectId, int sourceX, int sourceZ,
-        int listenerX, int listenerZ, int listenerAngle, int masterVolume, int? positionalChannelIndex)
+        int listenerX, int listenerZ, int listenerAngle, int masterVolume, int? positionalChannelIndex,
+        int? secondListenerX = null, int? secondListenerZ = null)
     {
         // gResolveSoundRecordIndex(id, D_800A1880, 0x45): a null entry is the 0xFF slot and aborts
         // without a voice (func_80047284.c:21-23). A tracked channel plays the record its
@@ -406,7 +424,13 @@ public sealed class SoundMixer
             return false;
         }
         // gComputeSpatialSoundAttenuation (func_800458E8): 0 means inaudible, no voice is started.
-        var mix = SpatialSound.ComputeAttenuation(sourceX, sourceZ, listenerX, listenerZ, masterVolume);
+        // Case 2 of the C switch measures both listener records; the tracked-channel callers have
+        // no second listener and keep case 1.
+        var mix = secondListenerX is int secondX && secondListenerZ is int secondZ
+            && SoundSpatialMode == 2
+            ? SpatialSound.ComputeAttenuation(sourceX, sourceZ, listenerX, listenerZ,
+                secondX, secondZ, masterVolume)
+            : SpatialSound.ComputeAttenuation(sourceX, sourceZ, listenerX, listenerZ, masterVolume);
         if (!mix.Audible)
         {
             RecordPlay(new SoundPlay(SoundPlayKind.Positional, effectId, 0, SpatialSound.CenterPan,
