@@ -46,6 +46,13 @@ public sealed class VramUploadRing
     public int SubmitIndex { get; private set; }
 
     /// <summary>
+    /// Slot <paramref name="slot"/> of <c>D_800A0660</c> as the last enqueue left it. Retail reads the
+    /// table only through gSubmitRenderFrame (<c>func_8001B4A8</c>); this seam lets a test observe the
+    /// descriptor gQueueVramUpload (<c>func_8001BBEC</c>) stored without decoding it.
+    /// </summary>
+    internal Entry Slot(int slot) => _entries[slot];
+
+    /// <summary>
     /// func_80029650 (<c>gReleaseStreamAssetReference</c>) for a submitted entry whose release word is
     /// not zero; unbound until a producer that owns an asset queues an entry.
     /// </summary>
