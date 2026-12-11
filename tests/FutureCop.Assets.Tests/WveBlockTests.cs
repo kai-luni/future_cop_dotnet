@@ -107,9 +107,9 @@ public class WveBlockTests
         table.LengthsA[5122] = 3;
         table.ValuesA[5122] = 0x2468;
         table.LengthsB[329] = 2;
-        table.ValuesB[329] = WveBlockDecoder.Literal;
+        table.ValuesB[329] = 0x7C1F;
         table.LengthsA[7166] = 2;
-        table.ValuesA[7166] = WveBlockDecoder.EndOfBlock;
+        table.ValuesA[7166] = 0xFE00;
         return table;
     }
 
@@ -117,7 +117,7 @@ public class WveBlockTests
     {
         ushort[] original = (ushort[])stream.Clone();
         ushort[] expected = decoded
-            .Concat(Enumerable.Repeat(WveBlockDecoder.EndOfBlock, WveBlockDecoder.TrailerWords))
+            .Concat(Enumerable.Repeat((ushort)0xFE00, 64))
             .ToArray();
         Assert.Equal(expected, WveBlockDecoder.Decode(SyntheticTable(), stream));
         Assert.Equal(original, stream);
