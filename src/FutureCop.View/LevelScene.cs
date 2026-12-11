@@ -757,6 +757,10 @@ public sealed partial class LevelScene
                 }
                 prevTeam?.Invoke(team, kind, value);
             };
+            // RPNS op 62 (80069D68.c:401-403 -> gSendSceneNodeCommandById, func_800841C4): map zones and
+            // the type-6 props command the Cact type-0x60 nodes by id. OV zone 532 shows its ten hidden
+            // nodes with ten op-62 commands, and twelve OV type-6 objects hide one node each.
+            _purchasePads.VmState.OnSceneNodeCommandById = SendSceneNodeCommandById;
         }
         _entities.OnSpawnedUnitRetired = _csacSpawner.RecordSpawnedUnitRetirement;
 
@@ -1978,8 +1982,58 @@ public sealed partial class LevelScene
     internal SceneNodeState? SceneNodeStateOf(int id)
     {
         foreach (var prop in ObjectRegistry.SceneProps)
-            if (prop.Id == id) return NodeState(prop);
+            if (prop.Id == id && NodeState(prop) is { Retired: false } node) return node;
         return null;
+    }
+
+    /// <summary>
+    /// RPNS op 62 (<c>gSendSceneNodeCommandById</c>, <c>func_800841C4</c>): resolve the scene node by
+    /// the id at <c>node +0x54</c> and apply one of the three commands the original implements.
+    /// </summary>
+    /// <param name="id">Node id to match (<c>gSendSceneNodeCommandById.c:79-81</c>).</param>
+    /// <param name="mode">Command byte; anything but <c>0x19</c>, <c>0x1A</c> or <c>0x1B</c> does nothing (:71).</param>
+    /// <param name="index">Command value; the zero/non-zero split of :86-127.</param>
+    /// <remarks>
+    /// The command bodies are the original's own:
+    /// <list type="bullet">
+    /// <item><description><c>0x19</c> (:86-108): a zero index unlinks and frees the node, a negative one
+    /// sets the sound deadline +0x50 to -1 and a positive one to <c>gFrameTime + index * 300</c>; both
+    /// then clear the low flag bits, bit 0x80 (the sweep form) included.</description></item>
+    /// <item><description><c>0x1A</c> (:110-116): a zero index sets flag 0x08 and freezes the animation,
+    /// otherwise the delay +0x4D becomes <c>0x12C / index</c> and bit 0x08 is cleared.</description></item>
+    /// <item><description><c>0x1B</c> (:118-126): a zero index sets the hide bit 0x10, any other value
+    /// clears it.</description></item>
+    /// </list>
+    /// An unknown id and an unknown command byte return without touching anything, like the original.
+    /// </remarks>
+    private void SendSceneNodeCommandById(int id, int mode, int index)
+    {
+        if (SceneNodeStateOf(id) is not { } node) return;
+        switch (mode)
+        {
+            case 0x19:
+                if (index == 0)
+                    node.Retired = true; // :93-100: unlink from the bucket and free the block
+                else
+                {
+                    node.SoundTime = index < 0 ? -1 : unchecked(_purchaseFrameTime + index * 300); // :101-106
+                    node.Flags &= 0x7F; // :107
+                }
+                break;
+            case 0x1A:
+                if (index == 0)
+                    node.Flags |= 0x08; // :111-113
+                else
+                {
+                    node.Timer = unchecked((byte)(0x12C / index)); // :115
+                    node.Flags &= 0xF7;
+                }
+                break;
+            case 0x1B:
+                if (index == 0) node.Flags |= 0x10; // :119-121
+                else node.Flags &= 0xEF; // :123-125
+                break;
+        }
     }
 
     /// <summary>
@@ -3234,9 +3288,10 @@ public sealed partial class LevelScene
                 if (window[row * 5 + column].Mask == 0) continue;
                 visibleProps++;
                 // gDrawCellWindowModels.c:150: a node whose flag byte carries bit 0x10 is not drawn at
-                // all (script command 0x1B sets and clears that bit, so it stays readable here).
+                // all (script command 0x1B sets and clears that bit, so it stays readable here). A node
+                // command 0x19 retired is gone from the retail bucket entirely.
                 SceneNodeState? node = prop is SceneProp sceneProp ? NodeState(sceneProp) : null;
-                if (node is { Hidden: true }) continue;
+                if (node is { Hidden: true } or { Retired: true }) continue;
                 bool queued = false;
                 if (_modelsById.TryGetValue(prop.ModelId, out var propModel)
                     && propModel.Vertices.TryGetValue(1, out var propVerts) && propVerts.Count > 0)

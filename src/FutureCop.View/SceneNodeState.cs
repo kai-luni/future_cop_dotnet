@@ -32,6 +32,9 @@ public sealed class SceneNodeState
         Prop = prop;
         // gSpawnSceneNode.c:246-248 (flags4C = req byte +0x1D) and :268-270 (the static-node bit).
         Flags = (byte)(prop.Flags | 0x80);
+        // gSpawnSceneNode.c:255-265: animation delay +0x4D = 300 / rate, 0xFF when the rate is 1 and 0
+        // when it is 0 (static).
+        Timer = prop.AnimateRate switch { 0 => (byte)0, 1 => (byte)0xFF, var rate => (byte)(300 / rate) };
     }
 
     /// <summary>The registry prop this node state belongs to.</summary>
@@ -47,4 +50,28 @@ public sealed class SceneNodeState
 
     /// <summary>True when <see cref="Flags"/> carries the hide bit <c>0x10</c> (<c>:150</c>).</summary>
     public bool Hidden => (Flags & 0x10) != 0;
+
+    /// <summary>
+    /// Animation delay <c>node +0x4D</c>: the frame dwell the drawer divides the clock by
+    /// (<c>gDrawCellWindowModels.c:154-183</c>). Command <c>0x1A</c> rewrites it with
+    /// <c>0x12C / index</c> (<c>gSendSceneNodeCommandById.c:115</c>).
+    /// </summary>
+    public byte Timer { get; set; }
+
+    /// <summary>
+    /// Scheduled positional-sound deadline <c>node +0x50</c> that
+    /// <c>gReclaimStaleSceneNodes.c:83-84</c> compares with <c>gFrameTime</c>; negative means the
+    /// node is never due. Command <c>0x19</c> rewrites it (<c>gSendSceneNodeCommandById.c:101-107</c>).
+    /// The port has no scheduled-sound reclaimer, so this is state only - no sound is stopped or
+    /// started from it.
+    /// </summary>
+    public int SoundTime { get; set; } = -1;
+
+    /// <summary>
+    /// True once command <c>0x19</c> with a zero index ran: retail unlinks the node from its cell
+    /// bucket and frees the block there (<c>gSendSceneNodeCommandById.c:93-100</c>), so it is gone from
+    /// the pass and from later id lookups. The registry prop stays, because
+    /// <c>MapObjectRegistry</c> owns the load-time lists.
+    /// </summary>
+    public bool Retired { get; set; }
 }
