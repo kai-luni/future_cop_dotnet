@@ -125,14 +125,16 @@ public sealed class ScriptEventRingTests
         Assert.Equal(expectedValues, Enumerable.Range(0, ScriptEventRing.Capacity).Select(ring.GetValue).ToArray());
         Assert.Equal(expectedStates, Enumerable.Range(0, ScriptEventRing.Capacity).Select(ring.GetState).ToArray());
         // Only the latch path writes the latch in the C table, which stubs func_80029DD8. The real
-        // stop (leaf_vsound_r5_harness.c:282-284) clears it and rewrites the flags (0xDF mask, 0x08 set).
+        // stop (leaf_vsound_r5_harness.c:282-284) clears it and rewrites the flags (0xDF mask, 0x08 set);
+        // its release call also runs the gMarkPortraitVoiceStopped tail (gStopTrackedSoundVoice.c:68)
+        // that clears bit 0x10, which that harness stubs away.
         Assert.Equal(path switch
         {
             EventPath.LatchEvent => (byte)1,
             EventPath.StopEvent => (byte)0,
             _ => (byte)0xA5,
         }, ring.Latch);
-        Assert.Equal(path == EventPath.StopEvent ? (byte)((flags & 0xDF) | 0x8) : flags, ring.Flags);
+        Assert.Equal(path == EventPath.StopEvent ? (byte)((flags & 0xCF) | 0x8) : flags, ring.Flags);
         Assert.Equal(path == EventPath.StopEvent ? (byte)1 : (byte)0, ring.RegisterGuard);
     }
 
