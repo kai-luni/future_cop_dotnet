@@ -64,6 +64,52 @@ public sealed class GroundObjectQueryTests
     }
 
     [Fact]
+    public void LiveEntry_BoxWalkStartsAtThePoseFrameIndex_NotAtFrameZero()
+    {
+        // 8006320C.c:61: offset = (t->index << 4) + 8, where t->index is the instance frame index
+        // lh(obj + 0x70): func_80013AF0 zeroes it (gInitModelInstance.c:87) and func_800175F8
+        // advances it (gSetModelFrame.c:70-76). Two frames, one part: stride 32 (one box per frame),
+        // so base 0 walks frame 0's box and base 1 walks frame 1's box. Both boxes share their top
+        // and half sizes; only the x centre differs (0 vs 200 << 4), so a probe distinguishes them.
+        var model = ReadReal3DbbModel(2, 1,
+            new short[] { 0, 16, 0, 1, 4, 1, 0, 0x100 },
+            new short[] { 200, 16, 0, 1, 4, 1, 0, 0x100 });
+        Assert.Equal((1, 32), (model.CollisionPartCount, model.CollisionPartStride));
+
+        var surface = new StubSurface();
+        short frame = 0;
+        var identity = new int[9];
+        identity[0] = identity[4] = identity[8] = 0x10000;
+        var entry = GroundObjectEntry.ForEntity(surface, model, 55, () => new GroundObjectPose(
+            0x20000000u, identity, 0, 0, 0, new Vec3(0, 0, 0), 400, frame));
+        var registry = new MapObjectRegistry();
+        Assert.True(registry.RegisterGroundObject(entry));
+
+        var frame0Box = new Vec3(0, 0, 0);
+        var frame1Box = new Vec3(200 << 4, 0, 0);
+
+        // Frame 0: box 0 hits at its rounded top, the frame-1 box is out of reach.
+        Assert.Equal(0, entry.BoxIndex);
+        Assert.Equal(256, Assert.IsType<GroundObjectHit>(registry.ProbeGroundObjects(frame0Box)).Height);
+        Assert.Null(registry.ProbeGroundObjects(frame1Box));
+        Assert.Equal(0, entry.BoxIndex);
+
+        // Frame 1: the live pose moves the base of the walk - the frame-1 box hits and the frame-0
+        // box must now miss (a fixed base of 0 would report the opposite on both probes).
+        frame = 1;
+        var hit = Assert.IsType<GroundObjectHit>(registry.ProbeGroundObjects(frame1Box));
+        Assert.Same(surface, hit.Surface);
+        Assert.Equal(256, hit.Height);
+        Assert.Null(registry.ProbeGroundObjects(frame0Box));
+        Assert.Equal(1, entry.BoxIndex);
+
+        // Back to frame 0: the base follows the live value again.
+        frame = 0;
+        Assert.Equal(256, Assert.IsType<GroundObjectHit>(registry.ProbeGroundObjects(frame0Box)).Height);
+        Assert.Null(registry.ProbeGroundObjects(frame1Box));
+    }
+
+    [Fact]
     public void FlagClearAndExactRadiusMissAndLeaveOutputVectorUntouched()
     {
         // Mirrors leaf_ai_r4_harness.c:600 (@leaf 8006320C): flagless and exact-radius candidates miss.

@@ -1,3 +1,4 @@
+using System.Buffers.Binary;
 using FutureCop.Assets;
 using FutureCop.Game.Mech;
 
@@ -126,6 +127,12 @@ public sealed class SpawnedCsacUnit : LiveEntity, IRegisteredMapObject, ICsacNod
     private readonly EnemyWorld? _attackWorld;
     private EnemyEntity? _attackOwner;
 
+    /// <summary>
+    /// Dispatch type of <c>gHandleType11EntityMessages</c> (func_8002DEA8), the handler func_8002AE54
+    /// installs for type 11 (8002AE54.c:53-105); its message-2 init is gInitType11Entity.
+    /// </summary>
+    public const int Type11EntityType = 11;
+
     public SpawnedCsacUnit(
         int id,
         CsacSpawnerSlot sourceSlot,
@@ -196,6 +203,35 @@ public sealed class SpawnedCsacUnit : LiveEntity, IRegisteredMapObject, ICsacNod
                 SyncFromRailMover();
             }
         }
+        else if (EntityType == Type11EntityType)
+        {
+            // gHandleType11EntityMessages case 2 runs the spawn init gInitType11Entity
+            // (8002DEA8.c:68-69 -> func_8002DC94). A type-11 record's mode word is its dispatch type
+            // (`w->mode` at tACT +0x04, gInitType11Entity.c:138), so it takes the default field set of
+            // :146-152 - never the modes 8/0x21/0x24 alternate set of :139-145 that the linked type-8
+            // base uses through LinkedTurretPlacement - and the flag word write of :141 does not apply.
+            // Default set: terrain selector tACT +0x24, flag byte +0x25, yaw +0x26, lift +0x28.
+            int selector = unchecked((sbyte)record.U8(0x24));
+            int rank = selector == 0 ? -1 : selector == 1 ? -2 : selector - 2;   // :153-161
+            int lift = record.Source.Length >= 0x2C
+                ? BinaryPrimitives.ReadInt32LittleEndian(record.Source.AsSpan(0x28))
+                : 0;
+            if (querySurfaceHeight is { } surface)
+            {
+                // :162: pos.y = gQuerySurfaceHeight(&pos, sel) + base.
+                Y = unchecked(surface(X, Z, rank) + lift);
+            }
+            // :171-180: the explicit yaw matrix [cos, 0, -sin; 0, 0x10000, 0; sin, 0, cos] from
+            // gSinCos(angle) (func_8001846C). The slope-aligned branch of :163-169 (flag & 1, which
+            // refines the height with func_80066F78 and builds the basis with func_800192AC) is left
+            // out because it is unreachable for the shipped records: all twelve CONFT Csac type-11
+            // records - and every Csac type-11 record on the disc - carry +0x25 = 0.
+            var (sin, cos) = RetailAngles.SinCos(record.U16(0x26));
+            _type11Basis = new int[9];
+            _type11Basis[0] = cos; _type11Basis[1] = 0; _type11Basis[2] = -sin;
+            _type11Basis[3] = 0; _type11Basis[4] = 0x10000; _type11Basis[5] = 0;
+            _type11Basis[6] = sin; _type11Basis[7] = 0; _type11Basis[8] = cos;
+        }
 
         // The general handler switch of func_8002AE54: types 5, 9 and 28 install the attack
         // scheduler slot at +0xA0 in their message-2 arm (800378BC.c:103, 80032180.c:205,
@@ -207,6 +243,7 @@ public sealed class SpawnedCsacUnit : LiveEntity, IRegisteredMapObject, ICsacNod
             // The unit's own entity block: func_80060238 uses it as the actor and
             // func_800600E8 as the search context (8004E80C.c:113-134 reads its position).
             _attackOwner = attackWorld.NewOwner();
+            _attackOwner.Id = id;
             _attackOwner.Mode16 = (byte)EntityType;
             _attackOwner.Type18 = (byte)Team;
             _attackOwner.Word14 = (ushort)RecordId;
@@ -214,10 +251,14 @@ public sealed class SpawnedCsacUnit : LiveEntity, IRegisteredMapObject, ICsacNod
             SyncAttackOwner();
             // Type 9 steps the slot from the tail of func_800324E0 (800324E0.c:372-373), and only
             // when the entity's +0xA0 word is set - gInitHoverEnemy stores the slot pointer there
-            // (80032180.c:205), so an armed unit carries a non-zero word.
+            // (80032180.c:205), so an armed unit carries a non-zero word. Also bind the attack
+            // world/owner so gUpdateHoverEnemy.c:171-175 can run gFindTargetEntity and keep state 0
+            // alive at gUpdateHoverEnemy.c:228-237.
             if (_hoverWorld is not null)
             {
                 _hoverWorld.AttackStep = StepArmyAttack;
+                _hoverWorld.AttackWorld = attackWorld;
+                _hoverWorld.AttackOwner = _attackOwner;
                 if (HoverMover is { } hover && ArmyHandler.HasAttack) hover.FA0 = 1;
             }
         }
@@ -429,9 +470,12 @@ public sealed class SpawnedCsacUnit : LiveEntity, IRegisteredMapObject, ICsacNod
                 hover.Pos[1] = Y;
                 hover.Pos[2] = Z;
             }
+            _hoverWorld.RefreshTrackedTarget(hover);
+            SyncAttackOwner();
             // 80032F3C.c:72-73 -> 800324E0.c:154-386
             HoverEnemyTick.Tick(hover, dt, _hoverWorld);
             SyncFromHoverMover();
+            SyncAttackOwner();
             return;
         }
 
@@ -539,6 +583,14 @@ public sealed class SpawnedCsacUnit : LiveEntity, IRegisteredMapObject, ICsacNod
         _attackOwner.State1C = (Flags & RetiredFlag) != 0 ? unchecked((short)-1) : (short)0;
     }
 
+    internal void RetireAttackOwner()
+    {
+        if (_attackOwner is null) return;
+        _attackOwner.Id = 0;
+        _attackOwner.FlagWord24 = Flags | RetiredFlag;
+        _attackOwner.State1C = unchecked((short)-1);
+    }
+
     private void SyncFromHoverMover()
     {
         if (HoverMover is not { } hover) return;
@@ -583,11 +635,73 @@ public sealed class SpawnedCsacUnit : LiveEntity, IRegisteredMapObject, ICsacNod
             ? _heightGrid.Sample(pos)
             : _groundSampler?.Invoke(pos[0], pos[2]) ?? 0;
         public int GetGroundHeight(int[] pos) => _groundSampler?.Invoke(pos[0], pos[2]) ?? 0;
-        public HoverEnemyHit? FindTargetEntity(HoverEnemy o) => null;
+        public HoverEnemyHit? FindTargetEntity(HoverEnemy o)
+        {
+            if (Owner is not null && AttackWorld is { } world && AttackOwner is { } owner)
+            {
+                Owner.SyncFromHoverMover();
+                Owner.SyncAttackOwner();
+                // gUpdateHoverEnemy.c:171-175: gFindTargetEntity(o, o->f105, o->f106, o->f104,
+                // o->f108 << 4, 0xFFFF0000, 0). State 0 survives gUpdateHoverEnemy.c:228-237 only
+                // while o->fC8 != 0, which is what allows the tail at gUpdateHoverEnemy.c:371-373
+                // to step the +0xA0 attack scheduler.
+                var found = EnemyAttackScheduler.FindTargetEntity(
+                    owner,
+                    world.Entities.ToArray(),
+                    o.F105,
+                    o.F106,
+                    o.F104,
+                    o.F108 << 4,
+                    unchecked((int)0xFFFF0000),
+                    0,
+                    _nextRandom);
+                if (found is not null)
+                {
+                    _trackedEntity = found;
+                    _trackedHit = new HoverEnemyHit
+                    {
+                        Id = found.Id,
+                        F14 = found.Team14,
+                        Pos = new[] { found.PositionX, found.PositionY, found.PositionZ },
+                    };
+                    return _trackedHit;
+                }
+            }
+            _trackedEntity = null;
+            _trackedHit = null;
+            return null;
+        }
+
+        internal EnemyWorld? AttackWorld { get; set; }
+        internal EnemyEntity? AttackOwner { get; set; }
+        private EnemyEntity? _trackedEntity;
+        private HoverEnemyHit? _trackedHit;
+
+        internal void RefreshTrackedTarget(HoverEnemy o)
+        {
+            if (_trackedEntity is { } entity && _trackedHit is { } hit && ReferenceEquals(o.C8, hit))
+            {
+                hit.Id = entity.Id;
+                hit.F14 = entity.Team14;
+                hit.Pos[0] = entity.PositionX;
+                hit.Pos[1] = entity.PositionY;
+                hit.Pos[2] = entity.PositionZ;
+            }
+            else
+            {
+                _trackedEntity = null;
+                _trackedHit = null;
+            }
+        }
+
         // 800324E0.c:372-373 steps the entity's +0xA0 slot; the unit forwards that to its
         // ArmyTypeHandler slot so a type-9 drone fires from the same place as retail.
         public Func<int, int>? AttackStep { get; set; }
-        public void StepAttackScheduler(HoverEnemy o, int dt) => AttackStep?.Invoke(dt);
+        public void StepAttackScheduler(HoverEnemy o, int dt)
+        {
+            Owner?.SyncFromHoverMover();
+            AttackStep?.Invoke(dt);
+        }
         public void SpawnEntitySlotTypes(int tableIndex, HoverEnemy o, int a2, int a3, int a4) { }
         public void FlagQuartileChange(HoverEnemy o, int previousHealth)
         {
@@ -619,18 +733,25 @@ public sealed class SpawnedCsacUnit : LiveEntity, IRegisteredMapObject, ICsacNod
     private readonly int[] _basis = new int[9];
 
     /// <summary>
+    /// The basis gInitType11Entity writes at entity +0x2C (<c>gInitType11Entity.c:171-180</c>), or
+    /// null for the other dispatch types. Set once at spawn from the record's yaw at tACT +0x26.
+    /// </summary>
+    private readonly int[]? _type11Basis;
+
+    /// <summary>
     /// Fills <paramref name="basis"/> with the rotation of this unit, the same basis the draw path
     /// hands to the GTE: the hover basis while the flyer has one, the authored turret basis or fixed
-    /// yaw of a ground mover, otherwise the identity.
+    /// yaw of a ground mover, the authored yaw of a type-11 unit, otherwise the identity.
     /// </summary>
     /// <remarks>
     /// Flyers use the three-axis body basis <c>gUpdateHoverEnemy</c> builds at +0x2C with
     /// gBuildBasisZFromPair (800324E0.c:382); ground movers take the fixed-yaw branch of
     /// gOrientEntityBasis (+0x140 path direction, func_80037EB4, gOrientEntityBasis.c:75-90), which
     /// gStepPathMover re-runs every step (8005027C.c:256); a linked prop uses the turret basis its own
-    /// tick builds (gUpdatePropTick.c:176-178/286-288). A unit without an initialized mover keeps the
-    /// identity placement - testing DirX/DirZ instead would rotate a unit whose rail-mover
-    /// initialization failed, because the spawner's default heading is (0x10000, 0).
+    /// tick builds (gUpdatePropTick.c:176-178/286-288), a type-11 unit the basis its spawn init wrote
+    /// (gInitType11Entity.c:171-180). A unit without an initialized mover keeps the identity placement
+    /// - testing DirX/DirZ instead would rotate a unit whose rail-mover initialization failed, because
+    /// the spawner's default heading is (0x10000, 0).
     /// </remarks>
     public void FillBasis(int[] basis)
     {
@@ -657,6 +778,14 @@ public sealed class SpawnedCsacUnit : LiveEntity, IRegisteredMapObject, ICsacNod
             basis[0] = DirZ; basis[1] = 0; basis[2] = -DirX;
             basis[3] = 0; basis[4] = 0x10000; basis[5] = 0;
             basis[6] = DirX; basis[7] = 0; basis[8] = DirZ;
+            return;
+        }
+        if (_type11Basis is { } type11)
+        {
+            // A type-11 unit keeps the basis its spawn init built (gInitType11Entity.c:171-180); no
+            // other arm of the handler rewrites it, so the draw, the collision centre and the
+            // ground-object pose all use the authored yaw.
+            type11.CopyTo(basis, 0);
             return;
         }
         ModelPartPose.Identity.CopyTo(basis, 0);
@@ -708,19 +837,26 @@ public sealed class SpawnedCsacUnit : LiveEntity, IRegisteredMapObject, ICsacNod
     /// <summary>
     /// The live object fields of this unit for the ground-object query (<c>func_8006320C</c> through
     /// <c>Entry.obj</c>): the flag word at +0x24, the matrix at +0x2C (basis rows plus the world
-    /// origin at +0x50), and the frame-0 centre at +0x5C with the probe radius halfword at +0x6E.
+    /// origin at +0x50), and the frame centre at +0x5C with the probe radius halfword at +0x6E and
+    /// the frame index at +0x70.
     /// func_8006320C reads only that halfword (asm 0x80063284 <c>lh 0x46(obj + 0x28)</c>), which
     /// func_80013AF0 writes at 0x80013B44 from frame-0 word 7 (<see cref="CollisionCoord.Width"/>);
     /// the +0x68 dword (0x80013B1C, word 6 &lt;&lt; 4) is the culling radius and is not read by the
-    /// probe. A unit without a model keeps the unbound radius 0, which makes the strict radius
+    /// probe. The box walk starts at the instance frame index +0x70 (asm 0x800632B4), which the
+    /// handler's animation step commits through <c>func_800175F8</c>
+    /// (<c>gHandleType5Entity.c:283</c> for the rail mover and its type-28 twin,
+    /// <c>gUpdatePropTick.c:293-296</c> for the linked prop).
+    /// A unit without a model keeps the unbound radius 0, which makes the strict radius
     /// test reject every position, as the null-model branch of the C does.
     /// </summary>
     internal GroundObjectPose GroundObjectPose()
     {
+        // obj +0x70: the frame func_800175F8 last committed from the +0x12C / +0xD4 word.
+        short frame = Animation?.Frame ?? 0;
         var coord = CollisionCoordOf();
         FillBasis(_basis);
         return new GroundObjectPose(Flags, _basis, X, Y, Z, new Vec3(coord.X, coord.Y, coord.Z),
-            (short)coord.Width);                                               // 0x80063284
+            (short)coord.Width, frame);                                        // 0x80063284, 0x800632B4
     }
 }
 
@@ -1236,7 +1372,10 @@ public sealed class CsacUnitSpawner
         ArgumentNullException.ThrowIfNull(entity);
         // The sweep unlinks and frees the same instance (8004D598.c:54-66); stop its broadcasts too.
         if (entity is SpawnedCsacUnit unit)
+        {
+            unit.RetireAttackOwner();
             _registry?.LiveObjects.Unregister(unit);
+        }
 
         int targetId = entity.RecordId;
         for (int i = 0; i < _count; i++)

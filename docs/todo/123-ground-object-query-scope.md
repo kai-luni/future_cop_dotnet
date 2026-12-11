@@ -119,6 +119,56 @@ parity items are listed under `## Open`, so the file stays on the board.
     radius in word 7 and 0 in word 6, so a producer that passed the culling radius would reject
     every probe. No assertion changed. No shipped-data test changed result: the 4566 baseline
     tests stay green at the new head.
+- **Box base index (this delivery).** The C starts the box walk at the instance frame index, not at
+  frame 0: `gFindGroundObjectAtPosition.c:61` `offset = (t->index << 4) + 8` with `t->index` =
+  `lh(obj + 0x70)`, then `:67` adds the table stride once and drops one box when `count >= 2`.
+  - Frame-index trace: `gInitEntityBase.c:143` binds the instance through `func_80013BD8` ->
+    `func_80013AF0`, which resets `instance->frame = 0` (`gInitModelInstance.c:87`); that is the value
+    a freshly initialised object carries. Only `func_800175F8` (`gSetModelFrame.c:70-76`) advances it,
+    together with the +0x68 radius and the +0x6E halfword. Its animation-step callers on the
+    registered paths are `gUpdatePropTick.c:293-296` (linked prop: `func_80044B34`, then
+    `func_800175F8(&obj + 0x28, obj + 0xD4)`) and `gHandleType5Entity.c:283` plus its type-28 twin
+    (rail mover: `func_800175F8(&obj + 0x28, obj + 0xD4)`).
+  - Fix: `GroundObjectPose` carries `Frame` (obj +0x70) and `GroundObjectEntry.Probe` refreshes
+    `BoxIndex = pose.Frame` on every probe, next to `Flags`, `Matrix`, `RadiusCenter` and `Radius` -
+    the same fields the C re-reads through `Entry.obj`. Producers: `CactLinkedPropEntity.GroundObjectPose`
+    and `SpawnedCsacUnit.GroundObjectPose` report the live `UnitAnimation.Frame` (obj +0x12C / +0xD4);
+    `PlacedProp.GroundPose` and `MoverObject.GroundPose` report 0, because no arm of
+    `gHandlePlacedPropMsg` / `gStepMoverObject` calls `func_800175F8`. No per-model special cases; the
+    `count >= 2` skip is unchanged.
+  - Shipped census (walker parked on the object, one production `LevelScene.AdvanceSoloFrame` per
+    tick, 120 ticks per object, all 14 loadable shipped missions - FE.MIS has no Cptc/GRDB header; the
+    record walk of `MissionEntities.Parse` still stands for the PA archives, where no Cact/Csac
+    object loads):
+    - type 12: M2C 280/281/282/284/285/233/234/324/79/78/86/833/834, OV 61/672/141, M1A1 97/71,
+      M3B 94/28, LAX1 47, M3A 57 - frame 0 at every tick. Models 18/53/99 carry 3-4 boxes, so a
+      non-zero base would have moved the walk.
+    - type 25 option bit 4: M3B 26/72/73, OV 28/128/179/180/276/431/443/647 - frame 0. OV 128 and 431
+      could not be sampled: the shared frame tick aborts in the unported lob-shot path
+      (`EnemyWeaponFire.cs:291`, `8005F6E8.c:264`). Their model 48 has one box and `gStepMoverObject`
+      never calls `func_800175F8`, so the base cannot leave 0.
+    - Cact linked prop: M4A1 163 (model 52, 5 boxes) - frame 0 for 120 ticks; model 52 carries no AnmD
+      clip, so `func_80044B34` returns before moving the track and `func_800175F8` early-returns on the
+      unchanged frame.
+    - Csac: no spawned unit of any mission passed either registration gate (`flags & 0x4000`, or the
+      type-8/type-6 arm with `st + 0x40 & 0x10`), so no Csac entry has a frame index to spend.
+    - Non-vacuous control: the animation does move frames in the same archives - M4A1 type-8 record 162
+      (model 50, 12 boxes) swings 0..11, M3A type-6 211/213/214 (model 70, 15 boxes) swing 0..9, and
+      the LAX1 (model 56) and LAX2 (model 48) type-6 props swing 0..1 - but every one of those records
+      carries `tACT +0x40` without bit 0x10 (0x23/0x00/0x03), so none of them is registered.
+    - Result: no shipped record pins a non-zero base. The negative census is recorded in
+      `ShippedGroundObjectRegistrationTests.ShippedM4A1Record163_FrameIndexStaysZero_AndTheAnimatingNeighbourIsNotRegistered`
+      (M4A1 163 stays at 0 and still hits at `BoxTopProbe`, while the animating type-8 neighbour 162
+      leaves frame 0 and has no entry).
+  - Regressions:
+    - synthetic `GroundObjectQueryTests.LiveEntry_BoxWalkStartsAtThePoseFrameIndex_NotAtFrameZero`:
+      a two-frame one-part model whose boxes differ only in x, so base 0 hits frame 0's box and misses
+      frame 1's, base 1 the other way round, and `BoxIndex` follows the live pose.
+    - shipped: the census test above (negative result, non-vacuous control).
+  - Mutation: `BoxIndex = pose.Frame` back to `BoxIndex = 0` (`GroundObjectEntry.cs:89`) fails
+    `LiveEntry_BoxWalkStartsAtThePoseFrameIndex_NotAtFrameZero` and nothing else - 36 of the 37
+    ground-object/elevator/placed-prop tests stay green; restored byte-identically (`sha256sum`
+    8c0ea8880512cb3d3f6b7bfe927ce37416ac27912d06b4959a48e48f6f6bf204, rebuilt before the restore run).
 - **Cull coupling.**
   - Shipped proofs: each `ShippedGroundObjectRegistrationTests` case runs one
     `LevelScene.AdvanceSoloFrame` with the walker out of range (bit clear, miss) and one with the
@@ -146,9 +196,6 @@ parity items are listed under `## Open`, so the file stays on the board.
 - **Rail mover for Cact and types 20/26.** The port registers only Csac types 5/28.
   `gInitRailMoverEntity` is also reached by Cact rail movers and by types 20/26. No shipped record of
   types 5/20/26/28 carries `0x4000` (census above), so this stays unwired by design.
-- **Box base index.** The C starts the box walk at `lh(obj + 0x70)` (the instance frame,
-  0x800632B4). `GroundObjectEntry.ForEntity` always uses index 0. This differs only for a registered
-  object whose model frame is not 0. Not yet checked for the shipped M3B/OV movers and M4A1 163.
 - **Csac linked-prop kinds 30/33/36.** On the Csac path, the `unk40 & 0x10` gate is wired on the
   type-8 and type-6 arms only. No shipped Csac linked-prop record carries the bit.
 - **Types 89 and 99.** They carry `unk40 & 0x10` (e.g. CONFT type 89 id 318, type 99 ids 69-80), but

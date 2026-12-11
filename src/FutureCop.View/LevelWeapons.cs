@@ -369,11 +369,12 @@ public sealed class LevelWeapons
             _soundEvents.Add(new WeaponSoundEvent(WeaponSoundKind.OneShot, LowAmmoSoundId, slot));
         }
 
-        // func_8006ACB0:157-158: keep the existing action-2 fallback until guided shot
-        // target state (gSolveLeadDirection at :198-205) is wired to the mover.
+        // gWeaponFireDispatch.c:170-180: action 2 falls back to 1 only when the control holds no
+        // target block (state + 0x6C == 0); with a lock it keeps action 2 and solves the lead
+        // direction instead (gSolveLeadDirection, :198-205).
         int action = half.Action;
         var target = LockedTarget?.Invoke();
-        if (action == 2) action = 1;
+        if (action == 2 && target is null) action = 1;
 
         // Beam weapons do not go through gWeaponFireDispatch at all: gWeaponSlotUpdate:188-190 routes
         // the types 10..12 and 14 to gBeamPartUpdate (func_8006B23C), which keeps a segment alive
@@ -446,6 +447,9 @@ public sealed class LevelWeapons
                     {
                         direction = new[] { lockPoint.X - muzzle.X, lockPoint.Y - muzzle.Y, lockPoint.Z - muzzle.Z };
                         MechMath.Normalize(direction);
+                        // :198-205: action 2 replaces that vector with the lead solution, and passes
+                        // the lock as t1 with t2 = 0 (no secondary column of its own).
+                        if (action == 2) direction = SolveLeadDirection(lockPoint, muzzle, half);
                     }
                     shot = new Shot(half, model, muzzle.X, muzzle.Y, muzzle.Z, 1.0, 0.0,
                         direction: direction, positionDivisor: 1,
@@ -1148,6 +1152,59 @@ public sealed class LevelWeapons
     }
 
     /// <summary>
+    /// gWeaponFireDispatch.c:198-205, the action-2 aim: <c>gSolveLeadDirection(&amp;posA, &amp;vec,
+    /// *(s16*)(def + 0x12), *(s16*)(def + 0x16) &lt;&lt; 4, &amp;posB, lock + 0x78,
+    /// *(s32*)(lock + 0x84))</c>. The marched start is the lock's own <c>+0x5C</c> (<c>posB</c>), the
+    /// march runs along the lock's <c>+0x78</c> direction by its <c>+0x84</c> scale, and the solver
+    /// resolves the residual back to the muzzle (<c>posA</c> = <paramref name="muzzle"/>).
+    /// </summary>
+    /// <remarks>
+    /// <see cref="LeadDirectionSolver.Solve"/> is the same function with the same rounding, so the
+    /// action-2 aim is the dispatch's call shape of it, not a copy: the enemy path already reaches it
+    /// with its own step shift (func_8005F6E8, <see cref="EnemyWeaponFire"/>).
+    /// </remarks>
+    private int[] SolveLeadDirection(CollisionCoord lockPoint, (int X, int Y, int Z) muzzle,
+        ShotDefinition half)
+    {
+        var (dx, dy, dz, scale) = TargetMotion(LockedEntity?.Invoke());
+        var direction = new int[3];
+        LeadDirectionSolver.Solve(
+            target: new[] { muzzle.X, muzzle.Y, muzzle.Z },
+            output: direction,
+            step: half.SpeedWord,                 // def + 0x12, not shifted: the player call shape
+            maxDistance: half.ArcWord << 4,       // def + 0x16 << 4
+            start: new[] { lockPoint.X, lockPoint.Y, lockPoint.Z },
+            direction: new[] { dx, dy, dz },
+            scale: scale);
+        return direction;
+    }
+
+    /// <summary>
+    /// The <c>+0x78</c> direction triple and the <c>+0x84</c> scale word of a locked block: the pair
+    /// gWeaponFireDispatch.c:198-205 reads for the action-2 march.
+    /// <list type="bullet">
+    /// <item>A rail mover publishes both words live: gStepPathMover.c:183 writes the current speed to
+    /// <c>op + 0x84</c> and :248 the heading to <c>op + 0x78</c>.</item>
+    /// <item>A hover unit writes the speed word once at spawn, <c>obj-&gt;unk84 = obj-&gt;unkF4 &gt;&gt; 8</c>
+    /// after <c>obj-&gt;unkF4 = (src-&gt;unk46 &lt;&lt; 12) / 300</c> (gInitHoverEnemy.c:232-233), and
+    /// gUpdateHoverEnemy.c:344-350 keeps the <c>+0x78</c> accumulator normalised, so the pair is
+    /// <see cref="HoverEnemy.Dir"/> and <see cref="HoverEnemy.F4"/> <c>&gt;&gt; 8</c>. Nothing rewrites
+    /// <c>+0xF4</c> after the spawn, so reading it live is that stored word.</item>
+    /// </list>
+    /// Every other block answers zeros like an unwritten retail block (gInitEntityBase.c:164 stores
+    /// <c>+0x84 = 0</c>): the solver's step is then zero and its result is the plain
+    /// <c>normalize(posB - posA)</c> of the lock line.
+    /// </summary>
+    private static (int X, int Y, int Z, int Scale) TargetMotion(LiveEntity? target) => target switch
+    {
+        SpawnedCsacUnit { RailMover: { IsInitialized: true } rail } =>
+            (rail.Dir[0], rail.Dir[1], rail.Dir[2], rail.CurrentSpeed),
+        SpawnedCsacUnit { HoverMover: { } hover } =>
+            (hover.Dir[0], hover.Dir[1], hover.Dir[2], hover.F4 >> 8),
+        _ => (0, 0, 0, 0),
+    };
+
+    /// <summary>
     /// func_8006ACB0:133: vertex 0 of the 76-byte arm record at state + 0x178 + side * 76, through
     /// func_80017668, which returns a world position. The two records are the fifth and third
     /// hierarchy entries (func_80052D7C:57-60), i.e. <c>parts[2]</c> and <c>parts[3]</c> of
@@ -1337,23 +1394,25 @@ public sealed class LevelWeapons
     {
         if (column == 0) return;
         if (!_spawnRow1.TryGetValue(column, out var record)) return;
+        // The owner's transform block: the arm instance for a muzzle spawn, the shot's flight
+        // basis otherwise. It is the block gGetObjectTransform (func_8003D9C4) walks to from the
+        // spawned object (gCreateModelNode.c:175-181), so the periodic emitter's point tiles cull
+        // and rotate by it (gDrawObjectPointTiles.c:57-106), and the ribbon emitter's basis.
+        Gte.Mat basis;
+        if (nearPlayer && _lastBody is not null && _lastParts is not null)
+            basis = ArmMatrix(_lastBody, _lastParts, armSide);
+        else
+        {
+            int[] direction = anchorShot?.Direction ?? (_lastBody is { } body ? Facing(body) : new[] { 0, 0, 0x10000 });
+            basis = new Gte.Mat(ShotMotion.FlightBasis(direction), 0, 0, 0);
+        }
         // An owner spawn (gWeaponFireDispatch.c:289) hands the shot entity - id from
         // gSpawnQueuedEntity - to gSpawnTypeAtOwner; every other player spawn passes owner 0.
         if (!CreateFromTable(column, (x, y, z), soundAnchor,
-                anchorShot is not null ? (anchorShot.X, anchorShot.Y, anchorShot.Z) : null)) return;
+                anchorShot is not null ? (anchorShot.X, anchorShot.Y, anchorShot.Z) : null, basis.W)) return;
         WeaponRibbonEmitter? emitter = null;
         if (EmitterEffectParams.FromRecord(record) is { } parameters && (parameters.Flags & 4) == 0)
-        {
-            Gte.Mat basis;
-            if (nearPlayer && _lastBody is not null && _lastParts is not null)
-                basis = ArmMatrix(_lastBody, _lastParts, armSide);
-            else
-            {
-                int[] direction = anchorShot?.Direction ?? (_lastBody is { } body ? Facing(body) : new[] { 0, 0, 0x10000 });
-                basis = new Gte.Mat(ShotMotion.FlightBasis(direction), 0, 0, 0);
-            }
             emitter = new WeaponRibbonEmitter(parameters, (x, y, z), basis, Random, ParticleLights);
-        }
         PeriodicParticleEmitter? periodicEmitter = null;
         if (SpawnFactory is not null)
         {
@@ -1374,6 +1433,7 @@ public sealed class LevelWeapons
                 periodicEmitter.Matrix[11] = z;
                 periodicEmitter.Random = Random;
                 periodicEmitter.HasOwner = anchorShot is not null;
+                if (periodicEmitter.HasOwner) periodicEmitter.UpdateOwnerBlock(basis.W, x, y, z);
                 if (periodicEmitter.OnMessage(0) == 0)
                 {
                     periodicEmitter.OnMessage(10);
@@ -1391,13 +1451,14 @@ public sealed class LevelWeapons
     /// its child chain - reports its creation sound at <paramref name="soundAnchor"/>.
     /// </summary>
     private bool CreateFromTable(byte column, (int X, int Y, int Z) position, (int X, int Y, int Z) soundAnchor,
-        (int X, int Y, int Z)? owner = null)
+        (int X, int Y, int Z)? owner = null, int[]? ownerBlock = null)
     {
         if (SpawnFactory is not { } factory) return true;
         _created.Clear();
         var anchors = ViewGroundAnchors?.Invoke()
             ?? (_lastBody is { } body ? new[] { (body.X, body.Z) } : Array.Empty<(int X, int Z)>());
-        if (!SpawnTableFactory.IsCreated(factory.SpawnTypeAtOwner(column, PlayerSpawnBank, position, anchors, _created, owner)))
+        if (!SpawnTableFactory.IsCreated(factory.SpawnTypeAtOwner(column, PlayerSpawnBank, position, anchors,
+                _created, owner, ownerBlock)))
             return false;
         foreach (var created in _created)
             OnSpawnCreated?.Invoke(created.Type, created.SoundId, soundAnchor.X, soundAnchor.Y, soundAnchor.Z);
@@ -1533,7 +1594,10 @@ public sealed class LevelWeapons
             {
                 if (Shots.Contains(shot))
                 {
+                    // gGetObjectTransform reads the owner's block on every draw, so the block
+                    // follows the live shot: its position and its flight basis.
                     emitter.UpdateOwnerPosition(shot.X, shot.Y, shot.Z);
+                    emitter.UpdateOwnerBlock(ShotMotion.FlightBasis(shot.Direction), shot.X, shot.Y, shot.Z);
                     EffectSpawns[i] = effect with { X = shot.X, Y = shot.Y, Z = shot.Z };
                 }
                 else if (!emitter.OwnerRetired)
@@ -1547,6 +1611,8 @@ public sealed class LevelWeapons
                 {
                     var pos = Muzzle(_lastBody, _lastParts, effect.ArmSide);
                     emitter.UpdateOwnerPosition(pos.X, pos.Y, pos.Z);
+                    emitter.UpdateOwnerBlock(ArmMatrix(_lastBody, _lastParts, effect.ArmSide).W, pos.X, pos.Y,
+                        pos.Z);
                     effect = effect with { X = pos.X, Y = pos.Y, Z = pos.Z };
                 }
                 int nextAge = effect.Age + step;

@@ -56,3 +56,42 @@ delivered and closed.
 - Existing `EffectPoolGuardTests` cases still pass unchanged.
 - A mutation reverting to the signed `<` turns the new tests red; prove it and restore byte-identically.
 - Full retail suite green with 0 failed and 0 skipped.
+
+## Status
+
+Guard fixed on `task/1209-192` (commit `d0c2cdd`), all acceptance bullets met. The file stays because
+the pool accounting that would make the wrap reachable in production is still not wired: nothing writes
+`PrimPoolFreeSlots` / `PacketPoolFreeSlots`, which keep their `int.MaxValue / 2` defaults
+(`PeriodicParticleEmitter.cs:68`, `:71`). The divergence below is therefore only reachable through the
+tests until a real accounting path exists; do not wire one just to reach it.
+
+Item 1 of `## Task` (how `func_80044610` drives the free count below the margin) is **not** established:
+no shipped path decrements the pool words in the port, and the retail pool owners
+(`D_8009F9F0` / `D_8009FA28` for the prim pool, `D_8009FA90` / `D_8009F9C0` for the packet pool) are not
+ported yet. The comparison itself is now faithful independently of that question.
+
+## Done (evidence)
+
+- Operand widths, retail asm `asm/us/main.s` `func_8003C7B8` (`@leaf 8003C7B8`): `0x8003C810`
+  `lh $v1,0xA($a2)` sign-extends the primitive request, `0x8003C818` `srl $v0,$a3,4` is the divide-by-52
+  quotient of `gGuardEffectPoolMessage.c:44`, `0x8003C81C` `addiu $v0,$v0,-0x32` subtracts the 50-slot
+  margin, `0x8003C820` `sltu $v0,$v0,$v1` compares unsigned; the packet side repeats it at `0x8003C880`
+  `lh $v1,0x8($a2)` / `0x8003C88C` `sltu` for `:45`.
+- Port, `src/FutureCop.Game/PeriodicParticleEmitter.cs:637` and `:639`: `free - GuardMargin` is
+  reinterpreted as `uint` and the request is sign-extended, `(uint)(int)Phase` (s16) and
+  `(uint)(int)(short)Period` (`+0x08` is `u16` in the emitter but `s16` in `gGuardEffectPoolMessage.c:6`).
+- New tests in `tests/FutureCop.Assets.Tests/EffectPoolGuardTests.cs`:
+  `MessageZeroAdmitsWhenTheMarginSubtractionWrapsNegative` (10 free / 10 free / 0 free all admit),
+  `MessageZeroRefusesANegativeRequest` (`+0x0A` at -1 and -50 refused, `+0x08` at 0xFFFF sign-extends to
+  -1 and is refused), `MessageZeroPinsTheUnsignedHeadroomBoundary` (per pool: headroom 0 and 400 admit at
+  equality, 1 and 401 refuse), and `OnMessageZeroBurstsWhenTheMarginSubtractionWrapsNegative` (the wrapped
+  admission reaches the public handler and runs the burst). No existing case was replaced or weakened.
+- Mutation: with both comparisons reverted to the signed `<` and a rebuild, the guard suite reported
+  `Failed: 6, Passed: 31`; the six red cases were the three wrap-admit rows plus
+  `OnMessageZeroBurstsWhenTheMarginSubtractionWrapsNegative` and the two `+0x0A` negative rows. The
+  packet negative row and the boundary theory stay green because `u16` and `s16` agree there, so they pin
+  the widths rather than the wrap. Restored file is byte-identical:
+  `sha256sum` = `64f1d76249b59b2612717c986acb1803a304f7a1784781cdab224ae81f4b3a68` for both the working
+  tree and `git show HEAD:src/FutureCop.Game/PeriodicParticleEmitter.cs`; `git status --porcelain` empty.
+- Full suite, `FC_REQUIRE_RETAIL=1` with the retail disc and SLUS: 4663 passed, 0 failed, 0 skipped
+  (baseline at `3b62fe8` was 4648 passed; the 15 added rows are the new guard vectors).

@@ -78,6 +78,32 @@ file is deleted.
   - Emitters are skipped on `+0x0F` bit 3 only.
 - Port-only switches: `PeriodicParticlesDisabled` turns off the whole feature.
   `PointTileRasterSuppressed` keeps everything running and writes no tile pixel.
+- `flags1A & 0x100` owner block (`gDrawObjectPointTiles.c:55-106`): the C takes the transform block
+  from `gGetObjectTransform` (`func_8003D9C4`, `gGetObjectTransform.c:54-63`) - the owner's `+0x04`
+  block while the object has an owner node at `+0x1C` (the anchor node of
+  `gCreateModelNode.c:175-181`, whose `+0x34` shadow block points at the owner's `+0x28`), otherwise
+  the object's own block at `+0x34`. It culls the block position `+0x24..+0x2C` against the view
+  anchor argument at `0x1FFFF` (`:62-83`), composes the camera rotation with the block basis and the
+  block translation (`:84-105`; `func_8001006C(block, sp+0x10, 3)` rotates the three basis rows into
+  `sp+0x10`, `func_80010820`/`func_8001006C`/`func_80010750` then load it) and keeps the node words
+  `+0x04..+0x08` as the `rtps` vertex, so the block rotation turns each node about the block origin.
+  - `PeriodicParticleEmitter.OwnerBlock` / `UpdateOwnerBlock`: the owner's block as a 12-word
+    basis-plus-position copy. The C reads it through live pointers on every draw, so the wiring keeps
+    it current instead: `SpawnTableFactory.SpawnTypeAtOwner` takes the owner basis and records it on
+    the created emitter (the child chain shares it, `gSpawnObjectFromTable.c:353-356`), `LevelWeapons`
+    passes the basis it already builds for the ribbon emitter - the arm instance `ArmMatrix` for a
+    muzzle spawn, `ShotMotion.FlightBasis` for a shot owner - and re-syncs it with the live owner
+    (`SyncPeriodicEmitters`).
+  - `LevelSceneParticles.QueuePeriodicParticles`: block selection, the `0x1FFFF` cull on the block
+    position and `ScriptRender.Compose` of the block matrix with the camera, the node words as the
+    vertex (`ProjectPointTile` gained the vertex parameters).
+  - `PeriodicParticleEmitter.SpawnParticles`: the node offsets are block-relative in both branches.
+    The port's `Matrix[9..11]` is the block's world position, so the placement offset mat34 carries
+    for the `0x100` branch reduces to `Matrix[9..11] - position` (0), the same quantity the flag-less
+    branch already added (`gSpawnEmitterParticles.c:234-243`).
+  - Not modelled: the composed block `func_8003D9F8` writes at spawn time (that function has no
+    verified decompilation in the reference, only failing offline candidates), so the port keeps the
+    object's own basis at `Matrix[0..8]` identity and composes the owner rotation once, in the draw.
 
 ## Done (evidence)
 
@@ -140,15 +166,44 @@ file is deleted.
     `ConftReplaySpawnsShippedKind5EEmittersQueuesPointTilesAndRetiresThem` assert `SZ3 >= 0x100`
     on every shipped CONFT point tile; all 7 golden configurations stay outside the `[0x41, 0xFF]`
     window and all digests remain unchanged.
+- `flags1A & 0x100` owner block, production frame path (`MissionFact("CW/M4A1.MIS")`, one `Render`
+  per case, tiles read from `LevelScene.LastPointTiles`):
+  - `ShippedM4A1Column61RecordDrawsItsNodesAtTheOwnerBlockThroughTheFramePath`: the shipped bank-1
+    column-`0x61` record through `SpawnTableFactory.FromMission` with a 37-degree shot basis. All 80
+    node offsets are 0 (the record's `+0x5C` burst radius is 0), so the block rotation turns them
+    about themselves and all 80 tiles are at `(171,134)` with `SZ3 0x1C92`; only the block-relative
+    node offset makes them appear at all. A second spawn `0x30000` units from the view anchor queues
+    no tile although its own player-range gate passed, so the cut measures the block position.
+  - `NodesRotateByTheOwnerBlockOnlyWithFlags1A0x100`: an authored `0x5E` record with a non-zero burst
+    radius, all four block/flag combinations through the same path. Flagged + 37-degree basis: 5
+    tiles at `(108,117)`, `SZ3 0x1DEE`. The same record with the identity block: 5 tiles at
+    `(210,175)`, `SZ3 0x19B0`. The same record with `+0x32` cleared: `(210,175)` for both bases, i.e.
+    the flag-less branch ignores the block basis.
+  - `OwnedSpawnWithoutAnOwnerBlockCullsOnTheOwnerPosition`: the same shipped record through
+    `SpawnTypeAtOwner` with owner plus block, with no owner, and with an owner whose request carries
+    no block. All three queue the 80 tiles at `(171,134)`; the third keeps the spawn position at
+    `OwnerBlock[9..11]` under the identity rotation instead of the world origin. The fallback lives
+    once, in `SpawnTableFactory.SpawnPeriodicEmitter` (the place that records the owner), so the
+    callers that pass their basis are unchanged. Removing it reddens the test
+    (`OwnerBlock[9..12]` becomes `[0,0,0]`, 0 tiles); the file was restored byte-identically
+    (`sha256sum` equal to the pre-mutation copy, empty `git status --porcelain` for it) and rebuilt
+    between mutant and restore.
+  - `WeaponEffectSpawnCarriesTheShotBasisAndTheSyncFollowsTheLiveShot`: the `LevelWeapons` wiring.
+    CONFT weapon `0x13` spawns its owned secondary effect at column `0x6E`; with the shipped
+    column-`0x61` record's shape installed at that cell (`0x5E`, `+0x32 = 0x0100`) the emitter's
+    `OwnerBlock` is the shot's flight basis at the muzzle, and `SyncPeriodicEmitters` then moves the
+    block translation to the live shot's new position. Passing `null` for the `ownerBlock` argument
+    of `SpawnEffect`'s `CreateFromTable` call reddens it (the block stays the identity basis);
+    restored byte-identically (`git checkout`, `sha256sum` equal to `git show HEAD:`) and rebuilt.
+- `flags1A & 0x100` mutations: reverting the draw branch to the emitter-position cull with no block
+  rotation reddens `NodesRotateByTheOwnerBlockOnlyWithFlags1A0x100` (rotated `(108,117)` becomes
+  `(210,175)`); restoring the old `Matrix[9..11] >> 4` node offset reddens both new tests
+  (`(108,117)` becomes `(96,38)`, the shipped nodes `(0,0,0)` become `(144,-608,-3952)`). Both files
+  were restored byte-identically (`sha256sum -c` against the pre-mutation copies) and rebuilt between
+  mutant and restore. Full suite after the restore: 4650 passed, 0 failed, 0 skipped.
 
 ## Open
 
-- `flags1A & 0x100`: the C takes the transform block from `gGetObjectTransform`
-  (`func_8003D9C4`), meaning the owner's `+0x04` block or the emitter's own block at `+0x34`.
-  It culls the block position against the view-anchor argument at `0x1FFFF` and rotates the nodes
-  by that block (`func_8001006C(slot, sp+0x10, 3)`). The port culls the emitter position against
-  the mech and draws the nodes unrotated. This affects only M4A1 bank 1 column `0x61`. The port
-  has no owner transform block for `0x5E` objects.
 - Ordering table bucket quantization and inherited blend mode: point-tile keys now match retail's
   `(SZ3 - 0x100) & 0xFFFF` masking (`gDrawObjectPointTiles.c:224-232`), so tile-vs-tile order
   matches inside `SZ3` `[0x41, 0xFF]`, but `LevelScene.Render` still sorts a flat list rather than
@@ -161,6 +216,14 @@ file is deleted.
   like every other effect in these goldens. It does not use the retail `gCamera` eye/rotation
   two-step (`func_80010820` + `func_8001006C` + `func_80010750`). Tile positions are therefore
   port-camera positions, not retail-captured ones.
+- No shipped weapon reaches a `flags1A & 0x100` record. The disc's only such record (M4A1, bank 1,
+  column `0x61`) is not the secondary column, the `+0x1A` impact column or the muzzle effect column
+  of any weapon half of `M4A1.MIS`: that mission's kind-`0x5E` effect columns are `0x15`, `0x1B`,
+  `0x20` and `0x35`, each with `+0x32` without `0x100`, and `0x61` appears in no seam. The
+  `LevelWeapons` owner-block wiring is therefore pinned by
+  `WeaponEffectSpawnCarriesTheShotBasisAndTheSyncFollowsTheLiveShot` at the shipped owned secondary
+  column `0x6E` with that record's shape installed there; the renderer half stays covered by the
+  M4A1 tests above. A shipped path that spawns column `0x61` with an owner would close the gap.
 - Review of the reserved wiring in `LevelScene.cs` (`OnPeriodicEmitterSpawned`,
   `AdvancePeriodicEmitters`, `QueuePeriodicParticles`) and `LevelWeapons.cs`
   (`SyncPeriodicEmitters`), plus a personal playtest.

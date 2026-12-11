@@ -1,8 +1,10 @@
 ## Status
 
-IN_PROGRESS (task/p77-opus) - the 0x29..0x2D handler and its flag-0x04 early return are
-ported on both prop ticks; the reachability audit is closed (see `## Open`). The remaining items
-under `## Open` keep the file on the board.
+DONE for the command opcodes. The `0x29..0x2D` handler and its flag-0x04 early return run on both
+prop ticks - the type-8 linked turret and the type-6 `Cact`/`Csac` linked prop that the four
+shipped sends actually address - with the reachability audit closed (see `## Open`) and
+`LevelScene.AdvanceSoloFrame` regressions on both receivers. The remaining `## Open` bullets are
+linked-prop kind gaps (base entity, kind 30 references, `0x3E`), not gaps of this todo.
 
 ## Problem
 
@@ -279,6 +281,52 @@ Sixth delivery on `task/eight-1208-77-queue` (shared `+0xC` queue for `func_8005
   in `DispatchModelVariantCommands` (4), skip `0x1E` in `ApplyCommands` (3), skip `0x1F..0x23`
   (1), skip `0x26` (2), halt instead of advance on unknown opcode in `ApplyCommands` (2).
 
+Seventh delivery on `task/1209-77` (type-6 receiver: call sites recorded, reader regressions):
+
+- **Receiver identity.** All four shipped `0x2D` sends land on `Cact` type-6 records (M3B tag 55,
+  M4A1 tag 163, M4A1 group 32 = 396/421), which `gLoadActorChunk` (`8004D6D4.c:145-164`) spawns
+  through `gHandleLinkedPropEntity` (message 2 `gInitObjectFromDef`, message 6 `gUpdatePropTick`).
+  The port tick that owns such a record is `CactLinkedPropEntity.HandleMessage`
+  (`src/FutureCop.Game/CactLinkedPropLoader.cs:191-197`, `LiveObjectRegistry.MessageFrameTick`) ->
+  `LinkedPropPlacement.StepMessage6` (`src/FutureCop.Game/LinkedPropPlacement.cs:195-220`). That
+  method already called the handler at base commit `3b62fe8`: it binds the shared `+0x0C` queue and
+  calls `DispatchModelVariantCommands` at `:207-209` before the `+0x28` model guard (`:210`), then
+  `gStepAttackScheduler` (`:215`, `gUpdatePropTick.c:172`), `Tick` (`:217`; the flag-`0x04` early
+  return is `:263` = `:173`), the steering of `:181-291` and the animation step (`:219-220` =
+  `:293-296`). The `Csac`-spawned type-6 twin runs the same method
+  (`CsacUnitSpawner.cs:415-420`). No production code changed for this delivery; the call sites were
+  the only gap in the record.
+- **A type-6 record carries `+0xDC`/`+0xDE`.** `+0xDE` = `Mode`, `+0xDC` = `Kind`
+  (`gDispatchModelVariantCommands.c:72-78`, asm 0x8002CB80/0x8002CB88), seeded from tACT
+  `+0x35`/`+0x36` by `gInitObjectFromDef.c:357-404` for every record with `tACT +0x40` bit 4 or
+  bit 1 (`LinkedPropPlacement.Create:98-105`). The type-6 readers are `gUpdatePropTick.c:188-192`
+  (`Mode == 0` -> the `yaw + 0x800` turn, `LinkedPropPlacement.Tick:274`) and `:195` (`Mode`/`Kind`
+  are the class pair of `gFindTargetEntity`, `FindPropTarget:324-329`). A `0x2D` send writes neither
+  word: it sets/clears flag `0x04` of `+0xDF` (`gDispatchModelVariantCommands.c:79-85`), i.e. only
+  the early return of `:173`, so the scheduler of `:172` and the animation of `:294-295` still run.
+- **Regressions (`LinkedPropPlacementTests`, every frame through `LevelScene.AdvanceSoloFrame` on a
+  `CactLinkedPropEntity` loaded by `CactLinkedPropLoader.LoadFromRecords` from a CONFT type-6
+  record):**
+  - `CactType6Prop_QueuedFlag04Command_KeepsSchedulerAndAnimationRunning`: the queued `(0x2D, 0)`
+    sets `0x04`, the yaw/basis/vertex freeze, the animation track still advances by dt every frame,
+    and the scheduler still acquires the walker (`Slot.Target18`/`TargetId` = `scene.Actor.Id`).
+  - `CactType6Prop_QueuedModeOpcodes_WriteTheModeKindTheType6ReaderConsumes`: mode 0 / kind 0 seeds
+    turn on the `yaw + 0x800` branch; `(0x29, 1)` then switches the same record to the
+    player-class search (`Found` = `scene.Actor.Id`, timer reload 1500, yaw stepped to the `:210`
+    bearing), and `0x2A..0x2C` store `op - 0x28` plus the argument and are consumed.
+  - `CactType6Prop_ForeignOpcodeAheadOfTheStopSend_StaysQueued`: `(0x3E, 7)` stays at slot 0 across
+    both the `:170` pass and the scheduler pass of `:172`, the `(0x2D, 0)` behind it is consumed and
+    freezes the turn, `(0x2D, 1)` resumes it.
+  - Mutations on `task/1209-77` (29 focused `LinkedPropPlacementTests` +
+    `LinkedTurretTrackingTests` + `SchedulerCommandQueueTests` cases): the
+    `DispatchModelVariantCommands` call removed from `StepMessage6` (12 failures, the three new ones
+    included), the flag-`0x04` early return removed in `Tick` (7, two of the new ones; the mode/kind
+    case stays green because it never sets the bit), the scheduler step removed from
+    `StepMessage6` (4, including the flag case's acquisition), the animation step removed (2,
+    including the flag case's `Elapsed`). `LinkedPropPlacement.cs` was restored byte for byte
+    (`sha256sum` equal to `git show HEAD:src/FutureCop.Game/LinkedPropPlacement.cs`, empty
+    `git status --porcelain` for it) and rebuilt between each mutant and the restore.
+
 ## Open
 
 **Audit record (task/p77-opus; re-verified independently of the earlier decode).**
@@ -328,6 +376,17 @@ Sixth delivery on `task/eight-1208-77-queue` (shared `+0xC` queue for `func_8005
     todo.
 - Regressions through `LevelScene.AdvanceSoloFrame`: see `## Implementation`. The mutations
   re-run on task/p77-opus are recorded in the delivering commit message.
+
+**Superseded by the seventh delivery on `task/1209-77`** (this file's earlier reading of the gap):
+
+- The type-6 receiver is **not** an open item and never lacked a call site at base commit
+  `3b62fe8`: `LinkedPropPlacement.StepMessage6` ran `DispatchModelVariantCommands` before the
+  `+0x28` model guard already, so the third/fourth deliveries' wiring is what the seventh delivery
+  pins with regressions (`CactLinkedPropLoader.cs:191-197` ->
+  `LinkedPropPlacement.cs:195-220`). Anything above that still describes the type-6 tick as
+  unported predates those deliveries; the reader list and the shipped-data search of this record
+  stand unchanged and were re-confirmed (a type-6 record does carry `+0xDC`/`+0xDE`, seeded by
+  `gInitObjectFromDef.c:357-404`, read at `gUpdatePropTick.c:188-192` and `:195`).
 
 **Still open:**
 
