@@ -16,8 +16,13 @@ portrait that is already loaded, so the wrong animation frames are shown.
 ## Task
 
 Add the equality shortcut before the start block with the original's observable effect: clear bit `0x08`,
-keep the current stream, its chunks and its deadline. Do not reset the current stream id when the load
-deadline expires; chunkless streams depend on that deadline.
+keep the current stream, its chunks and its deadline.
+
+Deliberate deviation at the load deadline: retail `src/game/platform/gUpdatePortraitStream.c:44-50`
+clears the deadline, runs the guarded stop `gStopPortraitStreamAndVoice` and, with bit `0x40` still set,
+zeroes `gBitFieldState` and writes `gOutStreamId = -1`. The port does not run that stop and keeps the
+current stream id, because it has no audio-stream completion and chunkless streams (PA/CONFT.MIS has no
+`CANM`) use that deadline as their normal end. Porting the retail expiry path is todo 215.
 
 ## Acceptance
 

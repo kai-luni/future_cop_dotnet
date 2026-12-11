@@ -1374,7 +1374,8 @@ public sealed partial class LevelScene
     /// <summary>
     /// Services the script event ring of the scene's VM state at frame close the way
     /// <c>gServiceStreamRequestQueue</c> (<c>func_80029C34</c>) does. A stream started by a previous
-    /// entry ends when its deadline passes (<c>gUpdatePortraitStream.c:44-50</c>). The service then
+    /// entry ends when its deadline passes, which deliberately differs from
+    /// <c>gUpdatePortraitStream.c:44-50</c> (see the remarks). The service then
     /// returns while <c>Flags &amp; 0x70</c> is set (<c>:81-83</c>), takes at most one entry per frame
     /// (<c>index = (index + 1) &amp; 7</c>, <c>count -= 1</c>, <c>:122-123</c>) and latches
     /// <c>Flags = 0x40</c> with a deadline of <c>0xBB8</c> ticks for the stream it starts
@@ -1382,7 +1383,8 @@ public sealed partial class LevelScene
     /// <c>gQueueScriptEvent</c> (<c>:72-78</c>) instead of being applied directly (<c>:63</c>): while
     /// the <c>0x40</c> bit is set it only latches (<c>:66-67</c>); on any other non-empty ring it runs
     /// the guarded portrait stop (<c>func_80029DD8</c>), whose guard this start clears again (<c>:121</c>).
-    /// The same-stream shortcut (<c>gOutStreamId</c>) and the audio start itself are not ported.
+    /// A request for the stream that is already current takes the same-stream shortcut of
+    /// <c>:94-97</c> (todo 211); the audio start itself is not ported.
     /// </summary>
     /// <remarks>
     /// <c>0xBB8</c> is retail's load-timeout fallback, not how a stream normally ends: it stands in
@@ -1392,6 +1394,16 @@ public sealed partial class LevelScene
     /// <c>gMarkPortraitVoiceStopped.c:35-37</c>) hold the gate only until the voice ends. The
     /// clock compared against the deadline is <see cref="_scriptEventTick"/>, accumulated from the
     /// <paramref name="dt"/> of each <see cref="AdvanceSoloFrame"/> call.
+    /// <para>
+    /// Deliberate deviation at the deadline: retail <c>gUpdatePortraitStream.c:44-50</c> clears the
+    /// deadline, runs the guarded stop <c>gStopPortraitStreamAndVoice</c> (<c>func_80029DD8</c>, which
+    /// also clears <c>gLatchFlag</c> and rewrites the flags as <c>(flags &amp; 0xDF) | 0x08</c>) and,
+    /// with bit <c>0x40</c> still set, zeroes <c>gBitFieldState</c> and writes <c>gOutStreamId = -1</c>;
+    /// <c>:51-56</c> then restarts the VAGM stream. The port only clears the deadline and, with
+    /// <c>0x40</c> set, the flags and the latch: it runs no guarded stop and keeps the stream id,
+    /// because it has no audio-stream completion and chunkless streams (PA/CONFT.MIS carries no
+    /// <c>CANM</c>) use this deadline as their normal end. The unported expiry path is todo 215.
+    /// </para>
     /// </remarks>
     private void ServiceScriptEvents(int dt)
     {
@@ -1407,6 +1419,9 @@ public sealed partial class LevelScene
         // so this counter is accumulated from it rather than from the frame count.
         _scriptEventTick = unchecked(_scriptEventTick + dt);
         int frameTick = _scriptEventTick;
+        // Deliberate deviation from gUpdatePortraitStream.c:44-50 (see remarks, todo 215): retail also
+        // runs gStopPortraitStreamAndVoice here and sets gOutStreamId = -1 while bit 0x40 is set; the
+        // port keeps the id and skips the stop because chunkless streams end on this deadline.
         if (ring.StreamDeadline != 0 && ring.StreamDeadline < frameTick)
         {
             ring.StreamDeadline = 0;

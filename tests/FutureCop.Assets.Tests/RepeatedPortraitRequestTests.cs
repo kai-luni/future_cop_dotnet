@@ -175,10 +175,14 @@ public sealed class RepeatedPortraitRequestTests
 
     /// <summary>
     /// A stream without module chunks (PA/CONFT.MIS carries no <c>CANM</c>) leaves the load state only
-    /// through the <c>0xBB8</c> deadline of <c>gUpdatePortraitStream.c:44-50</c>, which clears the
-    /// deadline, the flags and the latch but not <c>gOutStreamId</c>. A duplicate request queued
-    /// during that load is therefore still the same stream when the deadline passes: it clears bit
-    /// <c>0x08</c> and arms no new deadline, which is what keeps a chunkless stream alive.
+    /// through the <c>0xBB8</c> deadline. This pins the port's deliberate deviation at that deadline,
+    /// not retail: <c>gUpdatePortraitStream.c:44-50</c> clears the deadline, runs the guarded stop
+    /// <c>gStopPortraitStreamAndVoice</c> and, with bit <c>0x40</c> still set, zeroes the flags and
+    /// writes <c>gOutStreamId = -1</c>. The port clears only the deadline, the flags and the latch and
+    /// keeps the stream id, because it has no audio-stream completion and a chunkless stream ends on
+    /// this deadline. A duplicate request queued during that load is therefore still the same stream
+    /// in the port when the deadline passes: it clears bit <c>0x08</c> and arms no new deadline. The
+    /// unported retail expiry path is todo 215.
     /// </summary>
     [ConftFact]
     public void DeadlineExpiryKeepsTheStreamIdSoADuplicateStaysTheSameStream()
@@ -214,8 +218,8 @@ public sealed class RepeatedPortraitRequestTests
         }
         Assert.True(frames < 200, "the load deadline never expired");
 
-        Assert.Equal(0, ring.Flags & 0x40);            // gUpdatePortraitStream.c:44-50
-        Assert.Equal(Message, portrait.OutStreamId);   // the id survives the expiry
+        Assert.Equal(0, ring.Flags & 0x40);            // the expiry cleared the load bit
+        Assert.Equal(Message, portrait.OutStreamId);   // port deviation: retail writes -1 (:47-49, todo 215)
         Assert.Equal((head + 1) & 7, ring.Head);       // the duplicate was serviced, not left behind
         Assert.Equal(new short[] { Message }, starts); // and the shortcut handled it, not :118
         Assert.Equal(0, ring.StreamDeadline);          // so no new 0xBB8 deadline was armed
