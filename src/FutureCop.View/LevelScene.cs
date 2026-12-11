@@ -1394,14 +1394,25 @@ public sealed partial class LevelScene
         }
         if ((ring.Flags & 0x70) != 0) return;
         if (ring.TakeNext() is not { } value) return;
-        ring.Flags = 0x40;
-        ring.Latch = 0;
-        ring.StreamDeadline = unchecked(frameTick + 0xBB8);
-        // gServiceStreamRequestQueue.c:114: the stream id latch (gOutStreamId) and, with the queue
-        // flush of :118, the chunks of the requested module, whose CANM arm queues the portrait
-        // frames (PortraitPlayback.StartStream).
-        _portrait?.StartStream(value);
-        OnScriptEvent?.Invoke(value);
+        // gServiceStreamRequestQueue.c:94-97: a request for the stream that is already current only
+        // clears bit 0x08 (gBitFieldState &= 0xF7) and falls through to the queue tail, so the
+        // requested id (gOutStreamId), the chunks already loaded for it and its deadline stay and
+        // the start block of :114-118 below is skipped.
+        if (_portrait is { } current && value == current.OutStreamId)
+        {
+            ring.Flags = (byte)(ring.Flags & 0xF7);
+        }
+        else
+        {
+            ring.Flags = 0x40;
+            ring.Latch = 0;
+            ring.StreamDeadline = unchecked(frameTick + 0xBB8);
+            // gServiceStreamRequestQueue.c:114: the stream id latch (gOutStreamId) and, with the queue
+            // flush of :118, the chunks of the requested module, whose CANM arm queues the portrait
+            // frames (PortraitPlayback.StartStream).
+            _portrait?.StartStream(value);
+            OnScriptEvent?.Invoke(value);
+        }
         // Tail of func_80029C34 (:121): starting the request re-arms the guarded portrait stop, so the
         // next non-loading preemption in gQueueScriptEvent can release the voice again.
         ring.RegisterGuard = 0;
