@@ -23,3 +23,8 @@ script command can flip it.
 - Rendering OV does not draw nodes 534-543; a neighbouring node without the bit is still drawn.
 - Removing the bit test turns the regression RED.
 - The placed-prop and mover branches are unchanged and their tests stay green.
+
+## Status
+
+DONE: delivered by commit `ee712e0`; the acceptance is proven by
+`tests/FutureCop.Assets.Tests/SceneNodeVisibilityTests.cs`.

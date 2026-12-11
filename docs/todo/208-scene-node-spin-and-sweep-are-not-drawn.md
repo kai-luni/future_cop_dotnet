@@ -24,3 +24,8 @@ complement, the sweep fold and the zero-angle branch, and expose the rotation us
 - The zero-angle branch yields the identity triple and a rate of 0 leaves the static basis.
 - Removing the clock term turns the regression RED.
 - No golden digest changes; a change there is a finding for the reviewer, not a fixture to update.
+
+## Status
+
+DONE: delivered by commit `9afd374`; the acceptance is proven by
+`tests/FutureCop.Assets.Tests/SceneNodeSpinTests.cs`.

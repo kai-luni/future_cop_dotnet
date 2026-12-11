@@ -26,18 +26,7 @@ write order and the `MaxHealth / 3` limit rule.
 - Removing the resupply gauge update turns the regression RED.
 - Existing pickup, gauge and HUD tests stay green.
 
-## Verification and report
+## Status
 
-Full retail run (required):
-FC_REQUIRE_RETAIL=1 FC_RETAIL_DISC="$PWD/build/disc/files" \
-  FUTURECOP_SLUS="$PWD/build/disc/files/SLUS_007.39" \
-  dotnet test tests/FutureCop.Assets.Tests/FutureCop.Assets.Tests.csproj
-Baseline 4681 passed / 0 failed / 0 skipped. Take the exit code on the line directly after the command.
-
-Two commits on branch task/211 (one per TODO, conventional messages). For each TODO the mutation proof:
-break the change, show the expected RED message, restore byte-identically (sha256 before/after), rebuild,
-green. Worktree left clean; never push, merge or use --no-verify.
-
-Report in English: commit SHAs per TODO, files with rationale, exact commands with exit codes and
-Passed/Failed/Skipped, both mutation proofs, and anything unproven. State explicitly that your
-LevelScene.cs diff stays inside the two regions named in the brief.
+DONE: delivered by commit `260be54`; the acceptance is proven by
+`tests/FutureCop.Assets.Tests/PlayerResupplyGaugeTests.cs`.

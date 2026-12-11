@@ -148,7 +148,7 @@ public sealed class RpnsVmState
     /// Invoked by op 62 (<c>gSendSceneNodeCommandById</c>, <c>func_800841C4</c>,
     /// <c>80069D68.c:401-403</c>): (nodeId, mode, index). The operand order is the one the retail call
     /// site at <c>8006A4AC-0x8006A4B8</c> sets up - <c>$a0 = c</c> (the id), <c>$a1 = b</c> (the mode)
-    /// and <c>$a2 = a</c> (the index) - not the <c>(b, c, a)</c> order the read-only decompilation
+    /// and <c>$a2 = a</c> (the index) - the same <c>(c, b, a)</c> order the read-only decompilation
     /// prints at <c>gInterpretEntityScript.c:402</c>.
     /// </summary>
     public Action<int, int, int>? OnSceneNodeCommandById { get; set; }

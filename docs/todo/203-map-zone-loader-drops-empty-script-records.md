@@ -32,3 +32,8 @@ zones or pads.
 - A regression asserts the record count, the presence of the named pads and the draw count; restoring
   the removed condition turns it RED.
 - The existing purchase, map-zone and retail suites stay green.
+
+## Status
+
+DONE: delivered by commit `5dbc822`; the acceptance is proven by
+`tests/FutureCop.Assets.Tests/PadLoaderRecordsTests.cs`.

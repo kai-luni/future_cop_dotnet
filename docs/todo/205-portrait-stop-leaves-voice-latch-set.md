@@ -28,19 +28,7 @@ two branches of `gMarkPortraitVoiceStopped.c:31-39`.
 - The `0x20`-set branch leaves `0x08` clear; the guard and the deadline/latch clears keep working.
 - Removing the clear turns the regression RED; full retail suite green.
 
-## Verification and report
+## Status
 
-Full retail run (required):
-
-```
-FC_REQUIRE_RETAIL=1 FC_RETAIL_DISC="$PWD/build/disc/files" \
-  FUTURECOP_SLUS="$PWD/build/disc/files/SLUS_007.39" \
-  dotnet test tests/FutureCop.Assets.Tests/FutureCop.Assets.Tests.csproj
-```
-
-Take the exit code on the line directly after the command.
-
-Commit locally on `task/205` only (conventional message, one commit per logical step); never push, merge
-or use `--no-verify`; leave the worktree clean. Report in English: commit SHA(s), files with rationale,
-exact commands with exit codes and Passed/Failed/Skipped, the mutation proof with the RED message and
-the byte-identical restore, and anything unproven.
+DONE: delivered by commit `2c61b0f`; the acceptance is proven by
+`tests/FutureCop.Assets.Tests/PortraitStopLatchTests.cs`.

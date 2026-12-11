@@ -28,3 +28,8 @@ entity, so the status change happens on the frame after the script issues it. Le
   justified in a comment by the two C lines above.
 - Restoring the immediate call turns the new regression RED.
 - Full retail suite green.
+
+## Status
+
+DONE: delivered by commit `5dbc822`; the acceptance is proven by
+`tests/FutureCop.Assets.Tests/PadEnableFrameDelayTests.cs`.

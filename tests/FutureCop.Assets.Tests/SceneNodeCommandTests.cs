@@ -64,7 +64,8 @@ public sealed class SceneNodeCommandTests
     /// <summary>
     /// The call site loads <c>$a0 = c</c> (the id), <c>$a1 = b</c> (the mode) and <c>$a2 = a</c> (the
     /// index), so the hook receives (id, mode, index) - the order the two neighbouring engine commands
-    /// use, not the <c>(b, c, a)</c> the read-only decompilation prints.
+    /// use and the <c>(c, b, a)</c> the read-only decompilation prints at
+    /// <c>gInterpretEntityScript.c:402</c>.
     /// </summary>
     [Fact]
     public void Op62DeliversIdModeAndIndex()

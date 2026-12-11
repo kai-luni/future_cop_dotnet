@@ -24,3 +24,8 @@ draw pass, keeping the existing visible-prop counter's meaning.
 - The existing `VisibleSceneProps` counter keeps its current meaning and a separate counter reports the
   nodes actually drawn.
 - Removing the band test turns the regression RED.
+
+## Status
+
+DONE: delivered by commit `37686c6`; the acceptance is proven by
+`tests/FutureCop.Assets.Tests/SceneNodeBandTests.cs`.

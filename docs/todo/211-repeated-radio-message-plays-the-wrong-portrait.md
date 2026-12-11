@@ -30,3 +30,8 @@ current stream id, because it has no audio-stream completion and chunkless strea
   reload); a different id still reloads and plays.
 - Removing the shortcut turns the regression RED.
 - The existing portrait tests stay green.
+
+## Status
+
+DONE: delivered by commit `97ae35d`; the acceptance is proven by
+`tests/FutureCop.Assets.Tests/RepeatedPortraitRequestTests.cs`. The deadline deviation comments were corrected afterwards; the unported expiry path is todo 215.

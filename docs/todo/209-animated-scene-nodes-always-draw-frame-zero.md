@@ -25,3 +25,8 @@ vertex set, tracking the current frame per node.
 - Cases whose frame-to-vertex-set mapping is ambiguous (M3A model 42 has 6 vertex frames and 12 bound
   records) are implemented only where proven, and the rest are reported as open.
 - No golden digest changes; a change is a finding, not a fixture update.
+
+## Status
+
+DONE: delivered by commit `cf2af7a`; the acceptance is proven by
+`tests/FutureCop.Assets.Tests/SceneNodeAnimationTests.cs`.
