@@ -33,15 +33,30 @@ public class SoundBankRoutingTests
         finally { File.Delete(path); }
     }
 
+    // func_80047344: a new slot publishes byte 4 clamped to [1,10] and byte 5 capped at 4
+    // (80047344.c:73-84); a repeated low-byte key returns before those clamps (80047344.c:64-67).
+    [Fact]
+    public void ParserNormalizesFirstRegistrationFlags()
+    {
+        var bank = SoundBank.FromMisBytes(Fixture());
+
+        Assert.Equal(1, bank.LookupWeaponState(5)!.Flags4);
+        Assert.Equal(4, bank.LookupWeaponState(5)!.Flags5);
+        Assert.Equal(10, bank.LookupEffect(5)!.Flags4);
+        Assert.Equal(2, bank.LookupEffect(5)!.Flags5);
+        Assert.Equal(0, bank.LookupEffect(7)!.Flags5);
+    }
+
     private static byte[] Fixture()
     {
-        var cshd = new byte[46];
-        U16(cshd, 2, 1); U16(cshd, 4, 1); U16(cshd, 6, 3); U16(cshd, 8, 10);
-        U16(cshd, 10, 0x2a); cshd[17] = 1;
+        var cshd = new byte[58];
+        U16(cshd, 2, 1); U16(cshd, 4, 1); U16(cshd, 6, 4); U16(cshd, 8, 10);
+        U16(cshd, 10, 0x2a); cshd[15] = 9; cshd[17] = 1;
         cshd[18] = 5; cshd[19] = 0x46; cshd[20] = 0; cshd[21] = 0x82;
-        U16(cshd, 22, 0x3b); cshd[24] = 1;
+        U16(cshd, 22, 0x3b); cshd[24] = 1; cshd[26] = 20; cshd[27] = 2;
         cshd[30] = 5; cshd[31] = 0x45; cshd[32] = 0x81;
-        U16(cshd, 34, 0x12a); cshd[36] = 1; cshd[41] = 1; cshd[42] = 6;
+        U16(cshd, 34, 0x12a); cshd[36] = 1; cshd[38] = 20; cshd[39] = 2; cshd[41] = 1; cshd[42] = 6;
+        U16(cshd, 46, 0x51); cshd[48] = 1; cshd[50] = 3; cshd[54] = 7;
         var vh = new byte[72]; vh[4] = 2;
         I32(vh, 0x10, 24); I32(vh, 0x14, 48);
         U16(vh, 42, 0x1000); I32(vh, 44, 0);

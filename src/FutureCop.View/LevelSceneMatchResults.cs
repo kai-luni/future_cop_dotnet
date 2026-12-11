@@ -19,8 +19,31 @@ public sealed partial class LevelScene
     private const int ResultWord = 0x40 / 4;
     private const int DefeatWord = 0x44 / 4;
 
+    private int _soloResultsRoundCounter;
+
+    /// <summary>
+    /// Solo results round counter, mirroring retail <c>gGameSession +0x4C</c> on results entry
+    /// (initialized to 0 in <c>gGameMain.c:207</c> and written as 0 on fresh solo CONFT entry in
+    /// <c>gHandleProfileListItem.c:150-180</c> because <c>D_8009B4E4[3].unk1F == 0</c>). Isolated
+    /// from <see cref="RpnsVmState.GameSession"/>[19] because the port copies the separate Sky
+    /// Captain AI strategy default <see cref="SkyCaptainSystem.Economy"/>.<c>S4C</c> (4) into slot
+    /// 19 via <see cref="PurchasePadSystem.SyncFromEconomy"/>.
+    /// </summary>
+    internal int SoloResultsRoundCounter
+    {
+        get => _soloResultsRoundCounter;
+        set => _soloResultsRoundCounter = value;
+    }
+
     /// <summary>The solo Precinct Assault result, latched when the retail screen countdown expires.</summary>
     public MatchOutcome? MatchResult { get; private set; }
+
+    /// <summary>
+    /// The solo round the results screen presents: <see cref="SoloResultsRoundCounter"/> plus one,
+    /// snapshotted with <see cref="MatchResult"/> on the single frame that enters the results screen
+    /// (gDrawPlayerResultsScreen 80028164:108-118). Null outside a solo match.
+    /// </summary>
+    public int? ResultRound { get; private set; }
 
     /// <summary>
     /// The stat ids 12..14 of both results columns, read from the live session words like the
@@ -63,5 +86,24 @@ public sealed partial class LevelScene
         // the red goal action writes +0x40 = 1; the blue goal leaves the boot value of 0.
         MatchResult = vm.GameSession[ResultWord] == vm.GameSession[DefeatWord]
             ? MatchOutcome.Defeat : MatchOutcome.Victory;
+
+        // 80028164:108-118 initializes only when its cache is still empty, i.e. on the first results
+        // draw; this frame is that draw for the port, and AdvanceFrame returns before this method
+        // again while MatchResult is set. The round text is formatted only when gPlayerCount == 1.
+        if (_secondPlayer is null && ResultRound is null)
+            ResultRound = LatchSoloRound(ref _soloResultsRoundCounter, MatchResult.Value);
+    }
+
+    /// <summary>
+    /// The solo counter of the first results draw (gDrawPlayerResultsScreen 80028164:108-118): the
+    /// display is the round counter plus one, and that counter steps by one only when the two result
+    /// words differ (<c>gScratchBlockPtr[2] == 0</c>), which is the victory case. Returns the
+    /// snapshot the later draws re-render unchanged.
+    /// </summary>
+    internal static int LatchSoloRound(ref int roundCounter, MatchOutcome outcome)
+    {
+        int round = roundCounter + 1;
+        if (outcome == MatchOutcome.Victory) roundCounter = round;
+        return round;
     }
 }

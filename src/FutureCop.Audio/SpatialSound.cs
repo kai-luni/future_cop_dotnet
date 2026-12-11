@@ -4,7 +4,8 @@ namespace FutureCop.Assets;
 /// Positional world-sound math of the retail PS1 platform sound path:
 /// gApproximateLength2 (func_8001A074), gRotateVector2Q16 (func_8001A578) over gSinCos
 /// (func_8001846C, <see cref="RetailAngles.SinCos"/>), gComputeSpatialSoundAttenuation
-/// (func_800458E8, single-listener case 1 with the stereo pan flag set) and
+/// (func_800458E8, single-listener case 1 and the two-listener case 2 of the split frame, both
+/// with the stereo pan flag set) and
 /// gComputeSpatialSoundPan (func_800460D4, single-listener branch).
 /// </summary>
 public static class SpatialSound
@@ -98,6 +99,61 @@ public static class SpatialSound
         }
         // Stereo pan enabled: mix-&gt;flag = 0, so the pan comes from ComputePan, not from here.
         return new SpatialMix(true, (sbyte)value, CenterPan, true, dx, dz);
+    }
+
+    /// <summary>
+    /// func_800458E8 gComputeSpatialSoundAttenuation, case gSoundSpatialMode == 2 (the split
+    /// frame): the source is measured against both live listener records
+    /// (D_800A1920[0]/[1], gRunGameFrameLoop.c:143-172) and is rejected only when both distances
+    /// exceed <see cref="MaxAudibleDistance"/> (func_800458E8.c:147). The mix then takes the
+    /// greater of the two attenuated volumes (func_800458E8.c:152), so the nearer listener wins
+    /// in either order. Deliberately out of scope here: the 2P non-positional origin mix
+    /// (func_800458E8.c:88-101) and split pan - the returned <see cref="SpatialMix.Dx"/>/
+    /// <see cref="SpatialMix.Dz"/> stay listener 0's deltas (mix-&gt;dx0/dz0), so
+    /// <see cref="ComputePan"/> still pans from player 1.
+    /// </summary>
+    public static SpatialMix ComputeAttenuation(int sourceX, int sourceZ, int listenerX, int listenerZ,
+        int secondListenerX, int secondListenerZ, int masterVolume)
+    {
+        if (sourceX == 0 && sourceZ == 0)
+            return new SpatialMix(true, masterVolume, CenterPan, false, 0, 0);
+
+        int dx = sourceX - listenerX;
+        int dz = sourceZ - listenerZ;
+        int dx1 = sourceX - secondListenerX;
+        int dz1 = sourceZ - secondListenerZ;
+        int d0 = ApproxLength2(dx, dz);
+        int d1 = ApproxLength2(dx1, dz1);
+        if (d0 > MaxAudibleDistance && d1 > MaxAudibleDistance)
+            return new SpatialMix(false, 0, CenterPan, false, dx, dz);
+
+        int value0 = Attenuate(d0, masterVolume);
+        int value1 = Attenuate(d1, masterVolume);
+        // func_800458E8.c:152: volume = value1 - (((value1 - value0) >> 31) & (value1 - value0)),
+        // the mask picking the greater attenuated volume of the two listener records.
+        int difference = value1 - value0;
+        int volume = value1 - ((difference >> 31) & difference);
+        // Stereo pan enabled: mix-&gt;flag = 0, so the pan comes from listener 0, not from here.
+        return new SpatialMix(true, (sbyte)volume, CenterPan, true, dx, dz);
+    }
+
+    /// <summary>
+    /// ATTEN_SC of the func_800458E8 macros (func_800458E8.c:20-25): RAW is the linear fall of
+    /// the master volume across <see cref="AttenuationFullRange"/> world units in 32-bit
+    /// wraparound, floored at 0 and saturated to the master volume when the subtraction overflows
+    /// (OVER_SC). Only the case-2 branch of the C uses this formula; case 1 keeps its own form.
+    /// </summary>
+    private static int Attenuate(int distance, int masterVolume)
+    {
+        unchecked
+        {
+            if (distance < 0) return masterVolume;                          // RAW: d < 0
+            int span = distance <= AttenuationFullRange ? distance : AttenuationFullRange;
+            int scaled = (span * masterVolume) >> 17;
+            if (masterVolume < masterVolume - scaled) return masterVolume;   // OVER_SC
+            int raw = masterVolume - scaled;                                // RAW
+            return raw < 0 ? 0 : raw;                                       // ATTEN_SC
+        }
     }
 
     /// <summary>

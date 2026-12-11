@@ -14,7 +14,14 @@ namespace FcMainMenu;
 public enum MenuScreen { Main, Setup, Hub, Loadout, Scene, Quit, Results }
 
 /// <summary>Text panel of a sub-menu screen: heading, rows, highlighted row and key hint.</summary>
-public sealed record MenuPanel(string Heading, IReadOnlyList<string> Entries, int Selected, string Hint);
+public sealed record MenuPanel(string Heading, IReadOnlyList<string> Entries, int Selected, string Hint)
+{
+    /// <summary>
+    /// The solo round line the retail results screen prints on the centre header line
+    /// (gDrawPlayerResultsScreen 80028164:108-118); null on every other panel.
+    /// </summary>
+    public string? Round { get; init; }
+}
 
 /// <summary>What accepting the loadout opens.</summary>
 public enum SceneKind
@@ -407,7 +414,13 @@ public sealed class MenuFlow
                     $"Total: {stats.Player.Stat14} - {stats.Opponent.Stat14}",
                 };
                 return new MenuPanel(outcome == MatchOutcome.Victory ? "Victory" : "Defeat",
-                    entries, -1, "ENTER / ESC: RETURN TO MENU");
+                    entries, -1, "ENTER / ESC: RETURN TO MENU")
+                {
+                    // func_80028164:114 writes the round text through gResultsRoundFormat (%02d,
+                    // D_8009F300) into the six-byte prefix of the solo centre header; the snapshot is
+                    // taken on the first draw, so reading the panel again reports the same round.
+                    Round = Level.ResultRound is int round ? $"Round {round:00}" : null,
+                };
             }
             default:
                 return null;

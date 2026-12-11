@@ -226,13 +226,19 @@ public sealed partial class LevelScene
     /// func_80047284 notification for the world-position producers (enemy/turret fire
     /// 8005F6E8.c:452, the elevator stop sound 80041880.c:255, ...): plays the effect through
     /// <see cref="SfxMixer"/> with the active view as listener. The channel word (arg, -1 in
-    /// retail) has no port counterpart; the voice class is always the one-shot class 1.
+    /// retail) has no port counterpart; the voice class is always the one-shot class 1. In a split
+    /// session the live second player's record (D_800A1920[1], gRunGameFrameLoop.c:143-172) is the
+    /// second listener, so func_800458E8 case 2 measures both players and keeps the source at the
+    /// greater of the two volumes; the pan stays player 1's.
     /// </summary>
     private void PlayWorldSound(int id, int x, int z, int arg)
     {
         if (SfxMixer is not { } mixer) return;
         var (lx, lz, langle) = SoundListener?.Invoke() ?? DefaultSoundListener();
-        mixer.PlayPositionalEffect(unchecked((byte)id), x, z, lx, lz, langle);
+        if (_secondPlayer is { } second && (_walkerWorld?.Players ?? 1) >= 2)
+            mixer.PlayPositionalEffect(unchecked((byte)id), x, z, lx, lz, langle, second.X, second.Z);
+        else
+            mixer.PlayPositionalEffect(unchecked((byte)id), x, z, lx, lz, langle);
     }
 
     /// <summary>
@@ -1265,6 +1271,12 @@ public sealed partial class LevelScene
         _frameIndex++;
         if (secondFlags.HasValue) CullActiveSplit();
         else CullActiveSolo();
+        // gRunGameFrameLoop.c:161-172 fills one D_800A1920 record per live player entity and
+        // publishes the count with gSetSoundSpatialMode (:184). The port resolves its listeners at
+        // the play call instead (todo 85), so the count comes from the same live players here: two
+        // for a split session, one otherwise. func_800458E8 only measures the second record in the
+        // two-listener case.
+        SfxMixer?.SetSoundSpatialMode(_secondPlayer is not null && (_walkerWorld?.Players ?? 1) >= 2 ? 2 : 1);
         // :179 gDispatchQueuedEntityCommands: the pairs scripts queued before this frame.
         int dispatched = DispatchQueuedCommands(dt);
         // D_8009FA58 holds the player positions of the previous frame's player update (:183 runs after
