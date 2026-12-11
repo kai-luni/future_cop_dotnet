@@ -1939,9 +1939,48 @@ public sealed partial class LevelScene
     /// <summary>
     /// Scene props that fell inside the frame's 5x5 cell window with a non-zero cell mask, whether
     /// or not their model could be drawn. The retail drawer culls on exactly that
-    /// (<c>gDrawCellWindowModels.c:91-100</c>); the subcell band test is not modelled.
+    /// (<c>gDrawCellWindowModels.c:141-146</c>); the hide bit and the subcell band test are not part
+    /// of this count.
     /// </summary>
     public int VisibleSceneProps { get; private set; }
+
+    /// <summary>
+    /// The Cact type-0x60 nodes the last <see cref="Render"/> considered after the hide test, with what
+    /// the pass measured and whether the node reached the draw queue. Diagnostics for the node tests;
+    /// the production paths do not read it.
+    /// </summary>
+    public IReadOnlyList<SceneNodePass> SceneNodePasses => _sceneNodePasses;
+
+    private readonly List<SceneNodePass> _sceneNodePasses = new();
+
+    /// <summary>Mutable node words of the Cact type-0x60 nodes, keyed by their registry prop.</summary>
+    private readonly Dictionary<SceneProp, SceneNodeState> _sceneNodeStates = new();
+
+    /// <summary>
+    /// Node state of <paramref name="prop"/>, created on first use from the record's flag byte
+    /// (<c>gSpawnSceneNode.c:246-270</c>). The state outlives a frame: script commands and the
+    /// animation timer are node words, not per-frame values.
+    /// </summary>
+    private SceneNodeState NodeState(SceneProp prop)
+    {
+        if (_sceneNodeStates.TryGetValue(prop, out var node)) return node;
+        node = new SceneNodeState(prop);
+        _sceneNodeStates[prop] = node;
+        return node;
+    }
+
+    /// <summary>
+    /// Node state of the scene node whose record id is <paramref name="id"/>, or null when the mission
+    /// has no such node. <c>gSendSceneNodeCommandById</c> resolves its target the same way, by the
+    /// id at <c>node +0x54</c>; it walks the cell buckets from the last one backwards, while this
+    /// walks the registry in load order, so the two only differ if a mission ships a duplicate id.
+    /// </summary>
+    internal SceneNodeState? SceneNodeStateOf(int id)
+    {
+        foreach (var prop in ObjectRegistry.SceneProps)
+            if (prop.Id == id) return NodeState(prop);
+        return null;
+    }
 
     /// <summary>
     /// The HUD session with the live score words (D_8009FA94 + 0x64). +0x5C is 1 in a Precinct Assault
@@ -3175,11 +3214,12 @@ public sealed partial class LevelScene
 
         // Static scene nodes of the deferred-scene branch (Cact type 0x60): the node lives in the
         // (x >> 17, z >> 17) bucket of the rotated 3DBB bound centre (gSpawnSceneNode.c:360-431) and
-        // gDrawCellWindowModels.c:91-146 only draws buckets inside the current 5x5 cell window whose
-        // mask is non-zero. The per-node subcell band test (mask & node->unk4E, :96-100) and the
-        // spin/animation clock (:149-238) are not modelled.
+        // gDrawCellWindowModels.c:141-146 only draws buckets inside the current 5x5 cell window whose
+        // mask is non-zero, then skips the node when its hide bit is set (:150). The per-node subcell
+        // band test (mask & node->unk4E, :153) and the spin/animation clock (:154-223) are not modelled.
         int scenePropPrims = 0;
         int visibleProps = 0;
+        _sceneNodePasses.Clear();
         if (!ScenePropsDisabled && ObjectRegistry.SceneRenderProps.Count > 0)
         {
             var propBasis = new int[9];
@@ -3193,18 +3233,28 @@ public sealed partial class LevelScene
                 if ((uint)row >= 5 || (uint)column >= 5) continue;
                 if (window[row * 5 + column].Mask == 0) continue;
                 visibleProps++;
-                if (!_modelsById.TryGetValue(prop.ModelId, out var propModel)
-                    || !propModel.Vertices.TryGetValue(1, out var propVerts) || propVerts.Count == 0) continue;
-                prop.Basis(propBasis);
-                var local = new Gte.Mat(propBasis,
-                    ((prop.X - MechWorld.X) >> 4) << 4,
-                    ((prop.Y - MechWorld.Y) >> 4) << 4,
-                    ((prop.Z - MechWorld.Z) >> 4) << 4);
-                var matrix = ScriptRender.Compose(local, view);
-                scenePropPrims += QueueModel(propModel, propVerts, 0, matrix, 0xFF, ref drawOrder);
-                // gDrawCellWindowModels.c:236-237: assign or refresh positional voice when node +0x57 != 0.
-                if (prop is SceneProp sceneProp && sceneProp.Voice != 0)
-                    AssignSceneSoundVoice(sceneProp);
+                // gDrawCellWindowModels.c:150: a node whose flag byte carries bit 0x10 is not drawn at
+                // all (script command 0x1B sets and clears that bit, so it stays readable here).
+                SceneNodeState? node = prop is SceneProp sceneProp ? NodeState(sceneProp) : null;
+                if (node is { Hidden: true }) continue;
+                bool queued = false;
+                if (_modelsById.TryGetValue(prop.ModelId, out var propModel)
+                    && propModel.Vertices.TryGetValue(1, out var propVerts) && propVerts.Count > 0)
+                {
+                    prop.Basis(propBasis);
+                    var local = new Gte.Mat(propBasis,
+                        ((prop.X - MechWorld.X) >> 4) << 4,
+                        ((prop.Y - MechWorld.Y) >> 4) << 4,
+                        ((prop.Z - MechWorld.Z) >> 4) << 4);
+                    var matrix = ScriptRender.Compose(local, view);
+                    scenePropPrims += QueueModel(propModel, propVerts, 0, matrix, 0xFF, ref drawOrder);
+                    queued = true;
+                    // gDrawCellWindowModels.c:236-237: assign or refresh positional voice when node +0x57 != 0.
+                    if (prop is SceneProp voiced && voiced.Voice != 0)
+                        AssignSceneSoundVoice(voiced);
+                }
+                if (prop is SceneProp considered)
+                    _sceneNodePasses.Add(new SceneNodePass(considered.Id, considered.ModelId, queued));
             }
         }
         ScenePropPrimitives = scenePropPrims;
