@@ -392,7 +392,16 @@ public sealed partial class LevelScene
             }
             _pickups = new PickupItems(_pickupField,
                 PlayerResupplyState.ForWalker(weapons.Slots, () => PlayerUnit?.Health ?? 0,
-                    v => { if (PlayerUnit is { } unit) unit.Health = (short)v; },
+                    // gApplyPlayerResupply.c:163-169 writes +0x1C and then calls
+                    // gSetEntityGaugeValue(obj->unkAC, 0, value): the health word first, then the same
+                    // gauge handler the damage path uses (PlayerUnit.Tick), so the HUD gauge and its
+                    // quartile edge sounds see the heal.
+                    v =>
+                    {
+                        if (PlayerUnit is not { } unit) return;
+                        unit.Health = (short)v;
+                        OnPlayerGauge(unit, unit.Health);
+                    },
                     () => PlayerUnit?.MaxHealth ?? 0));
             AttachSecondPlayerResupply();
         }
