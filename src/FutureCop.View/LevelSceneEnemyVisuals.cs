@@ -76,9 +76,10 @@ public sealed partial class LevelScene
     private Gte.Mat EnemyShotMatrix(EnemyShotView shot, Gte.Mat view)
     {
         var basis = ShotMotion.FlightBasis(new[] { shot.DirX, shot.DirY, shot.DirZ });
-        int lx = (shot.X - MechWorld.X) >> 4;
-        int ly = (shot.Y - MechWorld.Y) >> 4;
-        int lz = (shot.Z - MechWorld.Z) >> 4;
+        var origin = Pass.Origin;
+        int lx = (shot.X - origin.X) >> 4;
+        int ly = (shot.Y - origin.Y) >> 4;
+        int lz = (shot.Z - origin.Z) >> 4;
         var local = new Gte.Mat(new[]
         {
             basis[0], basis[1], basis[2],
@@ -116,6 +117,7 @@ public sealed partial class LevelScene
     {
         if (_enemyFire is not { ShotCount: > 0 } fire) return 0;
         int lines = 0;
+        var pass = Pass;
         foreach (var shot in fire.ShotViews)
         {
             if (!_modelsById.TryGetValue(shot.ModelId, out var boltModel)
@@ -126,7 +128,7 @@ public sealed partial class LevelScene
                 if ((poly.Flags1 & 0xF) != 7) continue;
                 if (poly.V0 >= boltVerts.Count || poly.V1 >= boltVerts.Count) continue;
                 var projected = ModelRender.Project(matrix,
-                    new[] { boltVerts[poly.V0], boltVerts[poly.V1] }, Focal, Ofx, Ofy, 1);
+                    new[] { boltVerts[poly.V0], boltVerts[poly.V1] }, Focal, pass.Ofx, Ofy, pass.PlayerCount);
                 if (projected.Length < 2) continue;
                 // Unclipped type-7 parts are already queued as tapered quads by QueueEnemyShots.
                 if ((projected[0].Clip & 1) == 0 && (projected[1].Clip & 1) == 0)
@@ -209,7 +211,7 @@ public sealed partial class LevelScene
         int prims = 0;
         foreach (var effect in _domeMuzzleEffects)
         {
-            var (mx, my, mz) = MechWorld;
+            var (mx, my, mz) = Pass.Origin;
             int x = (effect.X - mx) >> 4, y = (effect.Y - my) >> 4, z = (effect.Z - mz) >> 4;
             int reach = 0x1FFFF + (effect.Size << 4);
             // gDrawShadedModel.c:286-300: the node basis turns the patch only with mesh flag 8;
@@ -230,9 +232,10 @@ public sealed partial class LevelScene
     private int QueueFlatRing(DomeMuzzleEffect effect, Gte.Loaded matrix, ref int drawOrder)
     {
         int prims = 0;
+        var pass = Pass;
         foreach (var (a, b, c, d) in effect.RingQuads())
         {
-            var v = ModelRender.Project(matrix, new[] { a, b, c, d }, Focal, Ofx, Ofy, 1);
+            var v = ModelRender.Project(matrix, new[] { a, b, c, d }, Focal, pass.Ofx, Ofy, pass.PlayerCount);
             if (((v[0].Clip | v[1].Clip | v[2].Clip | v[3].Clip) & 1) != 0) continue;
             int depth = v.Min(point => point.Z) - 0x100;
             uint[] packet;
@@ -334,7 +337,8 @@ public sealed partial class LevelScene
                     (short)((corner.Z * (corner.B == 0 ? v.X : v.Z)) >> 12));
             }
         }
-        var projected = ModelRender.Project(matrix, verts, Focal, Ofx, Ofy, 1);
+        var pass = Pass;
+        var projected = ModelRender.Project(matrix, verts, Focal, pass.Ofx, Ofy, pass.PlayerCount);
 
         // gDrawShadedModel.c:246-282: the per-step delta toward the target colour, by mesh width.
         int div = mesh.MeshWidth, cnt = mesh.Height;

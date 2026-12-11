@@ -3,6 +3,30 @@ using FutureCop.Assets;
 namespace FutureCop.View;
 
 /// <summary>
+/// Screen placement of one HUD: the draw offset added to every x the HUD emits and the draw area
+/// its pixels are clipped to. A split frame draws sub-screen <c>n</c> with the draw offset
+/// <c>0xA0 * n</c> and the draw area <c>[0xA0 * n, 0xA0 * n + 0xA0)</c>
+/// (gSubmitRenderFrame.c:251-289, parity from gEndSubScreenFrame.c:47-53), so the HUD of
+/// sub-screen 1 emits local coordinates in <c>[0, 0xA0)</c> and lands in the right half.
+/// </summary>
+/// <param name="OffsetX">Draw offset x.</param>
+/// <param name="ClipX0">First column of the draw area.</param>
+/// <param name="ClipX1">One past the last column of the draw area.</param>
+public readonly record struct HudViewport(int OffsetX, int ClipX0, int ClipX1)
+{
+    /// <summary>The one-player screen: no offset, all 0x140 columns.</summary>
+    public static HudViewport Solo => new(0, 0, LevelScene.Width);
+
+    /// <summary>Sub-screen <paramref name="subScreen"/> (0 or 1) of a two-player frame.</summary>
+    public static HudViewport For(int subScreen)
+    {
+        if (subScreen is not (0 or 1)) throw new ArgumentOutOfRangeException(nameof(subScreen));
+        int x = LevelScene.SubScreenWidth * subScreen;
+        return new HudViewport(x, x, x + LevelScene.SubScreenWidth);
+    }
+}
+
+/// <summary>
 /// The in-game HUD rasteriser: an <see cref="IHudDevice"/> that paints the retail 2D calls into an
 /// RGB frame. <see cref="HudDraw"/> decides what is drawn, this class only turns each call into
 /// pixels.
@@ -37,6 +61,7 @@ public sealed class InGameHud : IHudDevice
     private readonly ISlotRegistry _registry;
     private readonly SlotRasterSink _slotSink;
     private readonly Vram? _vram;
+    private readonly HudViewport _viewport;
     private ushort _radarPage;
 
     /// <summary>Creates a device that paints into <paramref name="rgb"/> (320x240, 3 bytes per pixel).</summary>
@@ -65,6 +90,14 @@ public sealed class InGameHud : IHudDevice
     /// which is what a HUD without a loaded mission archive gets.
     /// </param>
     public InGameHud(byte[] rgb, int frameTime, ISlotRegistry? registry, Vram? vram)
+        : this(rgb, frameTime, registry, vram, HudViewport.Solo) { }
+
+    /// <summary>
+    /// Creates a device that paints into the sub-screen <paramref name="viewport"/> of
+    /// <paramref name="rgb"/>: every pixel is moved by the viewport's draw offset and clipped to its
+    /// draw area.
+    /// </summary>
+    public InGameHud(byte[] rgb, int frameTime, ISlotRegistry? registry, Vram? vram, HudViewport viewport)
     {
         ArgumentNullException.ThrowIfNull(rgb);
         if (rgb.Length < LevelScene.Width * LevelScene.Height * 3)
@@ -74,6 +107,7 @@ public sealed class InGameHud : IHudDevice
         _registry = registry ?? NullSlotRegistry.Instance;
         _slotSink = new SlotRasterSink(this, vram);
         _vram = vram;
+        _viewport = viewport;
     }
 
     /// <summary>Draws the HUD of <paramref name="game"/> over the finished frame.</summary>
@@ -86,6 +120,14 @@ public sealed class InGameHud : IHudDevice
     /// </summary>
     public static void Paint(byte[] rgb, HudGameBlock game, HudSession session, HudGlobals globals, Vram? vram) =>
         HudDraw.Draw(new InGameHud(rgb, globals.FrameTime, null, vram), game, session, globals);
+
+    /// <summary>
+    /// Draws the HUD of <paramref name="game"/> into the sub-screen <paramref name="viewport"/>
+    /// (<c>gDrawInGameHud</c> once per view, gRunSessionFrame.c:250-251,288-289).
+    /// </summary>
+    public static void Paint(byte[] rgb, HudGameBlock game, HudSession session, HudGlobals globals, Vram? vram,
+        HudViewport viewport) =>
+        HudDraw.Draw(new InGameHud(rgb, globals.FrameTime, null, vram, viewport), game, session, globals);
 
     /// <summary>Texture page of the portrait panel: 15-bit at VRAM (0x3C0, 0x100) (func_800485AC TPAGE <c>0xE100011F</c>).</summary>
     public const ushort PanelTpage = 0x11F;
@@ -105,7 +147,17 @@ public sealed class InGameHud : IHudDevice
     /// <param name="frameSwitch"><c>D_8009FAC8</c> (non-zero while a portrait frame plays).</param>
     /// <param name="streamPreempted"><c>gStreamPreemptFlag[0] != 0</c>.</param>
     public static void PaintPanelSprite(byte[] rgb, Vram vram, int subScreen, int playerCount,
-        bool frameSwitch, bool streamPreempted)
+        bool frameSwitch, bool streamPreempted) =>
+        PaintPanelSprite(rgb, vram, subScreen, playerCount, frameSwitch, streamPreempted, HudViewport.Solo);
+
+    /// <summary>
+    /// <see cref="PaintPanelSprite(byte[], Vram, int, int, bool, bool)"/> into the sub-screen
+    /// <paramref name="viewport"/>: the sprite position is the local one of gEmitHudPanelSprite.c,
+    /// moved by the viewport's draw offset and clipped to its draw area, so sub-screen 1's half
+    /// lands at <c>0xA0</c> next to sub-screen 0's half at <c>0x80</c>.
+    /// </summary>
+    public static void PaintPanelSprite(byte[] rgb, Vram vram, int subScreen, int playerCount,
+        bool frameSwitch, bool streamPreempted, HudViewport viewport)
     {
         ArgumentNullException.ThrowIfNull(vram);
         if (!frameSwitch || streamPreempted) return;                            // :69-74
@@ -114,7 +166,7 @@ public sealed class InGameHud : IHudDevice
         int width = solo ? 0x40 : 0x20;
         int u = !solo && subScreen == 1 ? 0x20 : 0;                            // :107-116
         const int y = 0xB2, height = 0x30, v = 0xCC;
-        var device = new InGameHud(rgb);
+        var device = new InGameHud(rgb, 0, null, null, viewport);
         for (int row = 0; row < height; row++)
             for (int col = 0; col < width; col++)
             {
@@ -337,8 +389,9 @@ public sealed class InGameHud : IHudDevice
         int x1 = packet.X1, y1 = packet.Y1;
         int x2 = packet.X2, y2 = packet.Y2;
 
-        int minX = Math.Max(0, Math.Min(x0, Math.Min(x1, x2)));
-        int maxX = Math.Min(LevelScene.Width - 1, Math.Max(x0, Math.Max(x1, x2)));
+        // The draw area in the HUD's own coordinates; Put adds the draw offset.
+        int minX = Math.Max(_viewport.ClipX0 - _viewport.OffsetX, Math.Min(x0, Math.Min(x1, x2)));
+        int maxX = Math.Min(_viewport.ClipX1 - _viewport.OffsetX - 1, Math.Max(x0, Math.Max(x1, x2)));
         int minY = Math.Max(0, Math.Min(y0, Math.Min(y1, y2)));
         int maxY = Math.Min(LevelScene.Height - 1, Math.Max(y0, Math.Max(y1, y2)));
 
@@ -457,7 +510,9 @@ public sealed class InGameHud : IHudDevice
 
     private void Put(int x, int y, int r, int g, int b, bool opaque)
     {
-        if ((uint)x >= LevelScene.Width || (uint)y >= LevelScene.Height) return;
+        // Sub-screen draw offset and draw area; the solo viewport is offset 0 over [0, 0x140).
+        x += _viewport.OffsetX;
+        if (x < _viewport.ClipX0 || x >= _viewport.ClipX1 || (uint)y >= LevelScene.Height) return;
         int offset = (y * LevelScene.Width + x) * 3;
         if (opaque)
         {

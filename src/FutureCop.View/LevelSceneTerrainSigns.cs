@@ -41,12 +41,13 @@ public sealed partial class LevelScene
     private void QueueTerrainSigns(Gte.Mat view, ref int drawOrder)
     {
         if (TerrainSignsDisabled) return;
+        var origin = Pass.Origin;
         foreach (var sign in _terrainSigns)
         {
             var local = new Gte.Mat(sign.Basis,
-                ((sign.X - MechWorld.X) >> 4) << 4,
-                ((sign.Y - MechWorld.Y) >> 4) << 4,
-                ((sign.Z - MechWorld.Z) >> 4) << 4);
+                ((sign.X - origin.X) >> 4) << 4,
+                ((sign.Y - origin.Y) >> 4) << 4,
+                ((sign.Z - origin.Z) >> 4) << 4);
             QueueModel(sign.Model, sign.Vertices, 0, ScriptRender.Compose(local, view), 0xFF, ref drawOrder);
         }
     }

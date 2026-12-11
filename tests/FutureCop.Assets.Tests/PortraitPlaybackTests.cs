@@ -277,8 +277,10 @@ public class PortraitPlaybackTests
         Assert.True(scene.FrameSwitch);
 
         // gRunSessionFrame.c:274,307 emit both sub-screens unconditionally; gEmitHudPanelSprite.c:76-79
-        // and :107-116 put 0x20 pixels at x = 0x80 (u 0) and x = 0 (u 0x20) for a two-player frame.
-        foreach (var (sub, x0, u0) in new[] { (0, 0x80, 0), (1, 0, 0x20) })
+        // and :107-116 put 0x20 pixels at local x = 0x80 (u 0) and x = 0 (u 0x20) for a two-player
+        // frame, and sub-screen 1 is drawn with the draw offset +0xA0 (gSubmitRenderFrame.c:251-289),
+        // so its half lands at x = 0xA0 of the frame.
+        foreach (var (sub, x0, u0) in new[] { (0, 0x80, 0), (1, 0xA0, 0x20) })
         {
             var rgb = SentinelFrame();
             Assert.True(scene.PaintPortraitPanel(rgb, sub));

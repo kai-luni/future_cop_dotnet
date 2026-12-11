@@ -51,7 +51,18 @@ public sealed partial class LevelScene
     /// <summary>GTE H. func_80063FF8 encodes the 1-player view cone |x| &lt;= 0.3125 z, |y| &lt;= 0.234 z,
     /// i.e. 160/H and 120/H with H = 0x200 on the 320 x 240 screen.</summary>
     public const int Focal = 0x200;
+    /// <summary>
+    /// Solo GTE OFX/OFY (gRunScreenModule.c:80, <c>gSetGeomOffsetAndH(0xA0, 0x78, 0x200)</c> for one
+    /// player). The view passes read the OFX of <see cref="ViewPass"/> instead; this constant stays
+    /// for <c>LevelSceneParticles.ProjectPointTile</c>, whose half-screen projection is todo 213.
+    /// </summary>
     private const int Ofx = 160 << 16, Ofy = 120 << 16;
+
+    /// <summary>Split-screen GTE OFX: <c>gSetGeomOffsetAndH(0x50, ...)</c> when gPlayerCount != 1 (gRunScreenModule.c:80).</summary>
+    internal const int SplitOfx = 0x50 << 16;
+
+    /// <summary>Width of one split-screen sub-screen: the draw area of gSubmitRenderFrame.c:251-289.</summary>
+    internal const int SubScreenWidth = 0xA0;
 
     private readonly MisFile _file;
     private readonly TextureBank _textures;
@@ -2180,7 +2191,11 @@ public sealed partial class LevelScene
     /// <see cref="InGameHud.PaintPanelSprite"/>'s own gates decide.
     /// </remarks>
     /// <param name="rgb">Frame buffer, 320x240, 3 bytes per pixel.</param>
-    /// <param name="subScreen">Sub-screen face; the solo layout ignores it and draws at <c>0xF4</c>.</param>
+    /// <param name="subScreen">
+    /// Sub-screen face; the solo layout ignores it and draws at <c>0xF4</c>. In a split frame the
+    /// face is drawn through that sub-screen's draw offset and area (<see cref="HudViewport.For"/>),
+    /// so sub-screen 1's local <c>x = 0</c> lands at <c>0xA0</c>.
+    /// </param>
     /// <returns>True when the solo gate let the panel through.</returns>
     public bool PaintPortraitPanel(byte[] rgb, int subScreen)
     {
@@ -2189,7 +2204,7 @@ public sealed partial class LevelScene
         if (_secondPlayer is not null)
         {
             InGameHud.PaintPanelSprite(rgb, Vram, subScreen, playerCount: 2,
-                FrameSwitch, StreamPreemptFlag != 0);
+                FrameSwitch, StreamPreemptFlag != 0, HudViewport.For(subScreen));
             return true;
         }
         if (!_panelShown) return false;
@@ -3190,9 +3205,9 @@ public sealed partial class LevelScene
     /// </summary>
     private const double ShakeDegreesPerJitter = 360.0 / 4096.0 * 8.0 / 16.0;
 
-    private LevelCamera ApplyCameraShake(LevelCamera camera)
+    private static LevelCamera ApplyCameraShake(LevelCamera camera, ChaseCameraState chase)
     {
-        var (axis64, axis58) = ChaseCamera.ShakeJitter();
+        var (axis64, axis58) = chase.ShakeJitter();
         if (axis64 == 0 && axis58 == 0) return camera;
         double yaw = ((camera.Yaw + axis64 * ShakeDegreesPerJitter) % 360.0 + 360.0) % 360.0;
         double elevation = Math.Clamp(camera.Elevation + axis58 * ShakeDegreesPerJitter, 5.0, 85.0);
@@ -3208,14 +3223,166 @@ public sealed partial class LevelScene
     /// </param>
     public int Render(LevelCamera camera, WeaponPickups? pickupField = null)
     {
+        if (Sink is null) Array.Clear(Rgb);
+        return RenderPass(camera, pickupField, SoloPass(), ChaseCamera);
+    }
+
+    /// <summary>
+    /// One region pass of the frame (<c>gRunRegionPass(view, player)</c>): which player's view is
+    /// drawn, the world origin every placement is taken relative to, the GTE setup the pass
+    /// projects with and the screen rectangle it lands in.
+    /// </summary>
+    /// <param name="Player">View index: 0 for player 1, 1 for player 2.</param>
+    /// <param name="Origin">World origin of the pass: the viewing player's position.</param>
+    /// <param name="PlayerCount">gPlayerCount (<c>D_8009FA0C</c>): 1 selects the 0x140-wide projection.</param>
+    /// <param name="Ofx">GTE OFX (16.16) of the pass.</param>
+    /// <param name="OffsetX">Draw offset x of the sub-screen (gSubmitRenderFrame.c:251-289).</param>
+    /// <param name="ClipX0">First screen column of the sub-screen draw area.</param>
+    /// <param name="ClipX1">One past the last screen column of the sub-screen draw area.</param>
+    internal readonly record struct ViewPass(int Player, (int X, int Y, int Z) Origin, int PlayerCount, int Ofx,
+        int OffsetX, int ClipX0, int ClipX1);
+
+    /// <summary>
+    /// The pass being rendered, or null outside a render. Null reads as <see cref="SoloPass"/>, so the
+    /// helpers that tests call between frames keep the solo projection relative to
+    /// <see cref="MechWorld"/>.
+    /// </summary>
+    private ViewPass? _pass;
+
+    private ViewPass Pass => _pass ?? SoloPass();
+
+    /// <summary>The one-player pass: player 1 at <see cref="MechWorld"/>, OFX 0xA0, the full 0x140 columns.</summary>
+    private ViewPass SoloPass() => new(0, MechWorld, 1, Ofx, 0, 0, Width);
+
+    /// <summary>
+    /// Per-pass record of the last <see cref="RenderSplit"/>: the inputs of the pass and what its
+    /// terrain stage produced. Filled only by split rendering; the solo frame records nothing.
+    /// </summary>
+    internal sealed record SplitPassStats(ViewPass Pass, (int X, int Y, int Z) Eye, Gte.Mat View,
+        (int CellZ, int CellX) CellOrigin, CellWindowEntry[] Window, IReadOnlyList<int> DrawnSections,
+        IReadOnlyList<uint[]> TerrainPackets, int VisibleCells, int TilePackets, int MechFaces,
+        int PeriodicParticleTiles, int QueuedPrimitives);
+
+    private readonly SplitPassStats?[] _splitPasses = new SplitPassStats?[2];
+    private List<uint[]>? _passTerrainPackets;
+    private (int CellZ, int CellX) _passCellOrigin;
+    private CellWindowEntry[]? _passWindow;
+
+    /// <summary>The two passes of the last <see cref="RenderSplit"/> (player 1, then player 2).</summary>
+    internal IReadOnlyList<SplitPassStats?> LastSplitPasses => _splitPasses;
+
+    /// <summary>
+    /// Renders the two-player frame of <c>gRunSessionFrame.c:236-313</c> into <see cref="Rgb"/>: the
+    /// region pass of player 1's view into the left sub-screen, then player 2's into the right one.
+    /// Both passes run with gPlayerCount 2, i.e. <c>gSetGeomOffsetAndH(0x50, 0x78, 0x200)</c>
+    /// (gRunScreenModule.c:80) and the 0xA0-wide clip of the projection helpers; sub-screen 1 is
+    /// drawn with the draw offset +0xA0 and the draw area [0xA0, 0x140) (gSubmitRenderFrame.c:251-289).
+    /// Nothing is simulated: both views show the same frame.
+    /// </summary>
+    /// <remarks>
+    /// Afterwards player 1's view is current again (eye, view matrix, listener yaw and the frame
+    /// counters), as retail re-selects player 1's view record after the sub-screens
+    /// (gRunSessionFrame.c:315). Not modelled: the point tiles of the kind-0x5E emitters, which are
+    /// left out of both passes until todo 213 gives them the half-screen projection, player 2's own
+    /// mech (todo 214), and the flag 0x20 that hides the other player in some camera states
+    /// (gRunSessionFrame.c:239-243, 278-282). The GPU sink path draws one view only.
+    /// </remarks>
+    /// <param name="first">Camera of player 1's view.</param>
+    /// <param name="second">Camera of player 2's view.</param>
+    public void RenderSplit(LevelCamera first, LevelCamera second)
+    {
+        ArgumentNullException.ThrowIfNull(first);
+        ArgumentNullException.ThrowIfNull(second);
+        if (_secondPlayer is not { } secondPlayer || (_walkerWorld?.Players ?? 1) != 2)
+            throw new InvalidOperationException("split rendering needs the second player (EnableSecondPlayer)");
+        if (Sink is not null)
+            throw new InvalidOperationException("split rendering draws into Rgb; the GPU sink path has one view");
+
+        Array.Clear(Rgb);
+        _splitPasses[0] = _splitPasses[1] = null;
+        var firstPass = new ViewPass(0, MechWorld, 2, SplitOfx, 0, 0, SubScreenWidth);
+        var secondPass = new ViewPass(1, (secondPlayer.X, secondPlayer.Y, secondPlayer.Z), 2, SplitOfx,
+            SubScreenWidth, SubScreenWidth, 2 * SubScreenWidth);
+        RenderPass(first, null, firstPass, ChaseCamera);
+        var p1 = CaptureViewState();
+        RenderPass(second, null, secondPass, SecondChaseCamera);
+        RestoreViewState(p1);
+    }
+
+    /// <summary>The per-frame view outputs a later pass overwrites; see <see cref="RenderSplit"/>.</summary>
+    private sealed record ViewState((int X, int Y, int Z) Eye, Gte.Mat? View, int CameraAngle,
+        int VisibleCells, IReadOnlyList<int> DrawnSections, int TilePackets, int MechFaces,
+        int ScenePropPrimitives, int VisibleSceneProps, int BeamQuadPrimitives, int EnemyShotPrimitives,
+        int PickupPrimitives, int ElevatorPrimitives, int BuiltUnitPrimitives, int SpawnedUnitPrimitives,
+        int CactLinkedPropPrimitives, int PeriodicParticleTiles, int WeaponEffectLines, int DeathEffectLines,
+        int EnemyShotLines, int EnemyMuzzleEffectLines, int SkyCaptainPrimitives, int PadMarkerLines);
+
+    private ViewState CaptureViewState() => new(Eye, LastView, _lastCameraAngle, VisibleCells, DrawnSections,
+        TilePackets, MechFaces, ScenePropPrimitives, VisibleSceneProps, BeamQuadPrimitives, EnemyShotPrimitives,
+        PickupPrimitives, ElevatorPrimitives, BuiltUnitPrimitives, SpawnedUnitPrimitives, CactLinkedPropPrimitives,
+        PeriodicParticleTiles, WeaponEffectLines, DeathEffectLines, EnemyShotLines, EnemyMuzzleEffectLines,
+        SkyCaptainPrimitives, PadMarkerLines);
+
+    private void RestoreViewState(ViewState v)
+    {
+        Eye = v.Eye;
+        LastView = v.View;
+        _lastCameraAngle = v.CameraAngle;
+        VisibleCells = v.VisibleCells;
+        DrawnSections = v.DrawnSections;
+        TilePackets = v.TilePackets;
+        MechFaces = v.MechFaces;
+        ScenePropPrimitives = v.ScenePropPrimitives;
+        VisibleSceneProps = v.VisibleSceneProps;
+        BeamQuadPrimitives = v.BeamQuadPrimitives;
+        EnemyShotPrimitives = v.EnemyShotPrimitives;
+        PickupPrimitives = v.PickupPrimitives;
+        ElevatorPrimitives = v.ElevatorPrimitives;
+        BuiltUnitPrimitives = v.BuiltUnitPrimitives;
+        SpawnedUnitPrimitives = v.SpawnedUnitPrimitives;
+        CactLinkedPropPrimitives = v.CactLinkedPropPrimitives;
+        PeriodicParticleTiles = v.PeriodicParticleTiles;
+        WeaponEffectLines = v.WeaponEffectLines;
+        DeathEffectLines = v.DeathEffectLines;
+        EnemyShotLines = v.EnemyShotLines;
+        EnemyMuzzleEffectLines = v.EnemyMuzzleEffectLines;
+        SkyCaptainPrimitives = v.SkyCaptainPrimitives;
+        PadMarkerLines = v.PadMarkerLines;
+    }
+
+    private int RenderPass(LevelCamera camera, WeaponPickups? pickupField, ViewPass pass, ChaseCameraState chase)
+    {
+        _pass = pass;
+        bool split = pass.PlayerCount != 1;
+        _passTerrainPackets = split ? new List<uint[]>() : null;
+        try
+        {
+            int queued = RenderPassBody(camera, pickupField, pass, chase);
+            if (split)
+                _splitPasses[pass.Player] = new SplitPassStats(pass, Eye, LastView!.Value, _passCellOrigin, _passWindow!,
+                    DrawnSections, _passTerrainPackets!, VisibleCells, TilePackets, MechFaces,
+                    PeriodicParticleTiles, queued);
+            return queued;
+        }
+        finally
+        {
+            _pass = null;
+            _passTerrainPackets = null;
+            _passWindow = null;
+        }
+    }
+
+    private int RenderPassBody(LevelCamera camera, WeaponPickups? pickupField, ViewPass pass, ChaseCameraState chase)
+    {
         _renderingPickupField = pickupField is null
             ? null
             : new PickupItems(pickupField, new PlayerResupplyState(new WeaponSlots()));
-        if (Sink is null) Array.Clear(Rgb);
+        var origin = pass.Origin;
         // View of the mech-local frame (model units, pivot = walker centre), applying the active
         // retail chase-camera preset offset (D_8009AEC4[PresetState] / D_8009AD08, 800569EC.c:305-513)
-        // and the shake jitter of the current hit (gUpdateChaseCamera.c:516-533).
-        var effective = ApplyCameraShake(camera.ResolvePreset());
+        // and the shake jitter of the current hit (gUpdateChaseCamera.c:516-533) of this view's
+        // chase camera.
+        var effective = ApplyCameraShake(camera.ResolvePreset(), chase);
         var view = ViewTransform.Turn(effective.Yaw, effective.Elevation, _mechCx, _mechCy, _mechCz, effective.Distance);
         LastView = view;
         // The listener yaw of positional SFX (D_800A1920[0].angle): the active view's camera yaw in
@@ -3228,19 +3395,22 @@ public sealed partial class LevelScene
         double A(int i, int j) => view.W[i + 3 * j] / 65536.0;
         double ex = 0, ey = 0, ez = 0;
         for (int i = 0; i < 3; i++) { ex -= A(i, 0) * t[i]; ey -= A(i, 1) * t[i]; ez -= A(i, 2) * t[i]; }
-        // Mech-local model units -> world units (x16); the mech stands at MechWorld with its local
-        // origin on the ground (world y up). The local frame is not rotated against the world.
-        var eye = (MechWorld.X + (int)Math.Round(ex * 16), MechWorld.Y + (int)Math.Round(ey * 16),
-            MechWorld.Z + (int)Math.Round(ez * 16));
+        // Mech-local model units -> world units (x16); the viewing player stands at the pass origin
+        // with its local origin on the ground (world y up). The local frame is not rotated against
+        // the world.
+        var eye = (origin.X + (int)Math.Round(ex * 16), origin.Y + (int)Math.Round(ey * 16),
+            origin.Z + (int)Math.Round(ez * 16));
         Eye = eye;
-        var pivotWorld = (X: MechWorld.X + _mechCx * 16, Z: MechWorld.Z + _mechCz * 16);
+        var pivotWorld = (X: origin.X + _mechCx * 16, Z: origin.Z + _mechCz * 16);
 
         var rotation = Gte.Load(view with { Tx = 0, Ty = 0, Tz = 0 });
-        var gte = new TerrainRender.GteSetup(rotation, Focal, Ofx, Ofy, 1);
+        var gte = new TerrainRender.GteSetup(rotation, Focal, pass.Ofx, Ofy, pass.PlayerCount);
 
         // gUpdateCameraAnchor: window origin = (projected ground anchor >> 17) - 2 on both axes.
-        var (originZ, originX) = CellWindowOrigin(pivotWorld);
-        var window = CellWindow.Sample(Map, eye.Item1, eye.Item2, eye.Item3, originZ, originX, 1, rotation);
+        var (originZ, originX) = CellWindowOrigin(pass.Player, pivotWorld);
+        var window = CellWindow.Sample(Map, eye.Item1, eye.Item2, eye.Item3, originZ, originX, pass.PlayerCount, rotation);
+        _passCellOrigin = (originZ, originX);
+        _passWindow = window;
 
         _drawQueue.Clear();
         int drawOrder = 0;
@@ -3279,6 +3449,7 @@ public sealed partial class LevelScene
                         mask >>= 1;
                     }
                 packetsTotal += packets.Count;
+                _passTerrainPackets?.AddRange(packets);
                 foreach (var packet in packets)
                 {
                     // Packet depth: the 24-bit field of the tag word, sign-extended like the original.
@@ -3349,9 +3520,9 @@ public sealed partial class LevelScene
                     if (inBand && propModel.Vertices.TryGetValue(frame + 1, out var propVerts) && propVerts.Count > 0)
                     {
                         var local = new Gte.Mat(propBasis,
-                            ((prop.X - MechWorld.X) >> 4) << 4,
-                            ((prop.Y - MechWorld.Y) >> 4) << 4,
-                            ((prop.Z - MechWorld.Z) >> 4) << 4);
+                            ((prop.X - origin.X) >> 4) << 4,
+                            ((prop.Y - origin.Y) >> 4) << 4,
+                            ((prop.Z - origin.Z) >> 4) << 4);
                         var matrix = ScriptRender.Compose(local, view);
                         scenePropPrims += QueueModel(propModel, propVerts, frame, matrix, 0xFF, ref drawOrder);
                         queued = true;
@@ -3372,11 +3543,20 @@ public sealed partial class LevelScene
         // The walker: mech-local parts composed with the view, the same path as WireframeScene.
         int mechFaces = 0;
         var bodyView = view;
+        // Player 1's mech in model units from the pass origin: zero in the solo pass and in player
+        // 1's own split pass, P1 - P2 in player 2's pass, where retail draws player 1 as one more
+        // entity of the view.
+        int mx = (MechWorld.X - origin.X) >> 4, my = (MechWorld.Y - origin.Y) >> 4, mz = (MechWorld.Z - origin.Z) >> 4;
+        bool mechOffset = (mx | my | mz) != 0;
         if (!_poseHeading.HasValue && _animateWalker && _walker is { Angle: not 0 } walker)
         {
             var (sin, cos) = MechMath.SinCos(walker.Angle);
-            var heading = new Gte.Mat(new[] { cos, 0, -sin, 0, 0x10000, 0, sin, 0, cos }, 0, 0, 0);
+            var heading = new Gte.Mat(new[] { cos, 0, -sin, 0, 0x10000, 0, sin, 0, cos }, mx << 4, my << 4, mz << 4);
             bodyView = ScriptRender.Compose(heading, view);
+        }
+        else if (mechOffset)
+        {
+            bodyView = ScriptRender.Compose(new Gte.Mat(IdentityRotation, mx << 4, my << 4, mz << 4), view);
         }
         // gRetirePlayerUnit.c:110-111 sets 0x800000 on the dead player, which hides the corpse in the
         // retail submit pass: the body is not drawn while the player unit waits out its respawn
@@ -3467,8 +3647,8 @@ public sealed partial class LevelScene
             {
                 var r = body.BasisRows;
                 var local = new Gte.Mat(new[] { r[0][0], r[0][1], r[0][2], r[1][0], r[1][1], r[1][2], r[2][0], r[2][1], r[2][2] },
-                    ((body.Pos[0] - MechWorld.X) >> 4) << 4, ((body.Pos[1] - MechWorld.Y) >> 4) << 4,
-                    ((body.Pos[2] - MechWorld.Z) >> 4) << 4);
+                    ((body.Pos[0] - origin.X) >> 4) << 4, ((body.Pos[1] - origin.Y) >> 4) << 4,
+                    ((body.Pos[2] - origin.Z) >> 4) << 4);
                 var matrix = ScriptRender.Compose(local, view);
                 skyCaptain += QueueModel(skyModel, skyVerts, skyFrame, matrix, 0xFF, ref drawOrder);
             }
@@ -3487,9 +3667,9 @@ public sealed partial class LevelScene
                     || !model.Vertices.TryGetValue(1, out var verts) || verts.Count == 0) continue;
                 MechWalker.RotationMatrix(lift.Angle, 0, 0, liftBasis);
                 var local = new Gte.Mat(liftBasis,
-                    ((lift.X - MechWorld.X) >> 4) << 4,
-                    ((lift.Y - MechWorld.Y) >> 4) << 4,
-                    ((lift.Z - MechWorld.Z) >> 4) << 4);
+                    ((lift.X - origin.X) >> 4) << 4,
+                    ((lift.Y - origin.Y) >> 4) << 4,
+                    ((lift.Z - origin.Z) >> 4) << 4);
                 var matrix = ScriptRender.Compose(local, view);
                 elevatorPrims += QueueModel(model, verts, 0, matrix, 0xFF, ref drawOrder);
             }
@@ -3510,8 +3690,8 @@ public sealed partial class LevelScene
                     unit.DirZ, 0, -unit.DirX,
                     0, 0x10000, 0,
                     unit.DirX, 0, unit.DirZ,
-                }, ((unit.X - MechWorld.X) >> 4) << 4, ((unit.Y - MechWorld.Y) >> 4) << 4,
-                    ((unit.Z - MechWorld.Z) >> 4) << 4);
+                }, ((unit.X - origin.X) >> 4) << 4, ((unit.Y - origin.Y) >> 4) << 4,
+                    ((unit.Z - origin.Z) >> 4) << 4);
                 var matrix = ScriptRender.Compose(local, view);
                 builtUnits += QueueModel(model, verts, 0, matrix, 0xFF, ref drawOrder);
             }
@@ -3576,7 +3756,17 @@ public sealed partial class LevelScene
         // retail sorts into an ordering table whose bucket mapping is not ported; both keys are SZ3
         // averages. An unstable sort reorders coplanar terrain packets whenever the mech is added.
         int emitterQuads = QueueWeaponRibbonEmitters(view, ref drawOrder);
-        PeriodicParticleTiles = QueuePeriodicParticles(view, ref drawOrder);
+        if (pass.PlayerCount == 1)
+        {
+            PeriodicParticleTiles = QueuePeriodicParticles(view, ref drawOrder);
+        }
+        else
+        {
+            // Todo 213: LevelSceneParticles projects its tiles with the solo OFX and width and
+            // writes them without the sub-screen offset, so a split pass leaves them out.
+            LastPointTiles.Clear();
+            PeriodicParticleTiles = 0;
+        }
         int enemyMuzzlePrimitives = QueueEnemyMuzzleEffects(view, ref drawOrder);
         _drawQueue.Sort(DrawOrder);
         foreach (var item in _drawQueue)
@@ -3645,7 +3835,8 @@ public sealed partial class LevelScene
             if (pad.IsRetired) continue;
             bool mapZone = pad.Kind == PurchasePadKind.MapZone;
             if (mapZone && (pad.Flags & 2) == 0 && pad.Released) continue;
-            if (Math.Abs(pad.WorldX - MechWorld.X) >= maxPadDist || Math.Abs(pad.WorldZ - MechWorld.Z) >= maxPadDist)
+            var origin = Pass.Origin;
+            if (Math.Abs(pad.WorldX - origin.X) >= maxPadDist || Math.Abs(pad.WorldZ - origin.Z) >= maxPadDist)
                 continue;
             byte[] colour = mapZone ? PadZoneColour : pad.IsEnabled ? PadAttachmentColour : PadDisabledColour;
             int y = pad.WorldY;
@@ -3753,7 +3944,10 @@ public sealed partial class LevelScene
         // draw-mode word blends with this mode (LevelSceneParticles.DrawPointTile); the update comes
         // before the degenerate test because the retail packet reaches the GPU either way.
         _gpuAbr = (tpage >> 5) & 3;
+        var pass = Pass;
         int x0 = Sx(xy0), y0 = Sy(xy0), x1 = Sx(xy1), y1 = Sy(xy1), x2 = Sx(xy2), y2 = Sy(xy2);
+        // Sub-screen draw offset and draw area (gSubmitRenderFrame.c:251-289); 0 and [0, 0x140) solo.
+        x0 += pass.OffsetX; x1 += pass.OffsetX; x2 += pass.OffsetX;
         int area = (x1 - x0) * (y2 - y0) - (y1 - y0) * (x2 - x0);
         if (area == 0) return;
         int u0 = (int)(uv0 & 0xFF), v0 = (int)((uv0 >> 8) & 0xFF), u1 = (int)(uv1 & 0xFF), v1 = (int)((uv1 >> 8) & 0xFF);
@@ -3769,7 +3963,7 @@ public sealed partial class LevelScene
                 tpage, clut, semi);
             return;
         }
-        int minX = Math.Max(0, Math.Min(x0, Math.Min(x1, x2))), maxX = Math.Min(Width - 1, Math.Max(x0, Math.Max(x1, x2)));
+        int minX = Math.Max(pass.ClipX0, Math.Min(x0, Math.Min(x1, x2))), maxX = Math.Min(pass.ClipX1 - 1, Math.Max(x0, Math.Max(x1, x2)));
         int minY = Math.Max(0, Math.Min(y0, Math.Min(y1, y2))), maxY = Math.Min(Height - 1, Math.Max(y0, Math.Max(y1, y2)));
         if (minX > maxX || minY > maxY) return;
         int abr = (tpage >> 5) & 3;
@@ -3870,9 +4064,10 @@ public sealed partial class LevelScene
     private Gte.Mat ShotMatrix(Shot shot, Gte.Mat view)
     {
         var basis = ShotMotion.FlightBasis(shot.Direction);
-        int lx = (shot.X - MechWorld.X) >> 4;
-        int ly = (shot.Y - MechWorld.Y) >> 4;
-        int lz = (shot.Z - MechWorld.Z) >> 4;
+        var origin = Pass.Origin;
+        int lx = (shot.X - origin.X) >> 4;
+        int ly = (shot.Y - origin.Y) >> 4;
+        int lz = (shot.Z - origin.Z) >> 4;
         var local = new Gte.Mat(new[]
         {
             basis[0], basis[1], basis[2],
@@ -3894,10 +4089,11 @@ public sealed partial class LevelScene
         if (_projectedScratch.Length < verts.Count)
             _projectedScratch = new ScreenVertex[verts.Count];
         Span<ScreenVertex> projected = _projectedScratch.AsSpan(0, verts.Count);
+        var pass = Pass;
         if (model.IsScripted)
-            ScriptRender.Project(model, verts, frame, matrix, Focal, Ofx, Ofy, 1, projected);
+            ScriptRender.Project(model, verts, frame, matrix, Focal, pass.Ofx, Ofy, pass.PlayerCount, projected);
         else
-            ModelRender.Project(Gte.Load(matrix), verts, Focal, Ofx, Ofy, 1, projected);
+            ModelRender.Project(Gte.Load(matrix), verts, Focal, pass.Ofx, Ofy, pass.PlayerCount, projected);
         var widths = _widthsByModelId.TryGetValue(model.Id, out var w) ? w : Array.Empty<short>();
         _facesScratch.Clear();
         ModelRender.WalkTextured(model.Polygons, projected, widths, mask, 0, _facesScratch);
@@ -3939,9 +4135,10 @@ public sealed partial class LevelScene
     /// <summary>Placement of a model at a world position, relative to the mech origin.</summary>
     internal Gte.Mat PlacedMatrix(int x, int y, int z, Gte.Mat view, int[]? basis = null)
     {
-        int lx = (x - MechWorld.X) >> 4;
-        int ly = (y - MechWorld.Y) >> 4;
-        int lz = (z - MechWorld.Z) >> 4;
+        var origin = Pass.Origin;
+        int lx = (x - origin.X) >> 4;
+        int ly = (y - origin.Y) >> 4;
+        int lz = (z - origin.Z) >> 4;
         // 0x10000 is 1.0 in engine matrix units (Gte.Load shifts the rotation right by 4).
         var local = new Gte.Mat(basis ?? IdentityRotation, lx << 4, ly << 4, lz << 4);
         return ScriptRender.Compose(local, view);
@@ -4238,23 +4435,27 @@ public sealed partial class LevelScene
     /// <summary>Projects one world position, keeping the depth word (SZ3) the beam widths need.</summary>
     private ScreenVertex? ProjectWorldVertex(int x, int y, int z, Gte.Mat view)
     {
-        int lx = (x - MechWorld.X) >> 4;
-        int ly = (y - MechWorld.Y) >> 4;
-        int lz = (z - MechWorld.Z) >> 4;
+        var pass = Pass;
+        int lx = (x - pass.Origin.X) >> 4;
+        int ly = (y - pass.Origin.Y) >> 4;
+        int lz = (z - pass.Origin.Z) >> 4;
         var local = new Gte.Mat(IdentityRotation, lx << 4, ly << 4, lz << 4);
         var point = ModelRender.Project(Gte.Load(ScriptRender.Compose(local, view)),
-            new[] { new Vertex(0, 0, 0) }, Focal, Ofx, Ofy, 1);
+            new[] { new Vertex(0, 0, 0) }, Focal, pass.Ofx, Ofy, pass.PlayerCount);
         if (point.Length == 0 || (point[0].Clip & 1) != 0) return null;
         return point[0];
     }
 
     private void Line(int x0, int y0, int x1, int y1, byte[] colour)
     {
+        var pass = Pass;
+        x0 += pass.OffsetX;
+        x1 += pass.OffsetX;
         int dx = Math.Abs(x1 - x0), dy = -Math.Abs(y1 - y0);
         int sx = x0 < x1 ? 1 : -1, sy = y0 < y1 ? 1 : -1, err = dx + dy;
         while (true)
         {
-            if (x0 >= 0 && x0 < Width && y0 >= 0 && y0 < Height)
+            if (x0 >= pass.ClipX0 && x0 < pass.ClipX1 && y0 >= 0 && y0 < Height)
             {
                 int o = (y0 * Width + x0) * 3;
                 Rgb[o] = colour[0];
@@ -4325,9 +4526,11 @@ public sealed partial class LevelScene
 
     internal void FlatFace(TexturedFace face, uint colour)
     {
+        var pass = Pass;
         void Fill(uint p0, uint p1, uint p2)
         {
-            int x0 = Sx(p0), y0 = Sy(p0), x1 = Sx(p1), y1 = Sy(p1), x2 = Sx(p2), y2 = Sy(p2);
+            int x0 = Sx(p0) + pass.OffsetX, y0 = Sy(p0), x1 = Sx(p1) + pass.OffsetX, y1 = Sy(p1);
+            int x2 = Sx(p2) + pass.OffsetX, y2 = Sy(p2);
             int area = (x1 - x0) * (y2 - y0) - (y1 - y0) * (x2 - x0);
             if (area == 0) return;
             if (Sink is not null)
@@ -4336,7 +4539,7 @@ public sealed partial class LevelScene
                     (byte)(colour >> 16), (byte)(colour >> 8), (byte)colour);
                 return;
             }
-            int minX = Math.Max(0, Math.Min(x0, Math.Min(x1, x2))), maxX = Math.Min(Width - 1, Math.Max(x0, Math.Max(x1, x2)));
+            int minX = Math.Max(pass.ClipX0, Math.Min(x0, Math.Min(x1, x2))), maxX = Math.Min(pass.ClipX1 - 1, Math.Max(x0, Math.Max(x1, x2)));
             int minY = Math.Max(0, Math.Min(y0, Math.Min(y1, y2))), maxY = Math.Min(Height - 1, Math.Max(y0, Math.Max(y1, y2)));
             if (minX > maxX || minY > maxY) return;
             byte cr = (byte)(colour >> 16), cg = (byte)(colour >> 8), cb = (byte)colour;
