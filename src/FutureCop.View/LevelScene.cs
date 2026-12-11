@@ -3270,8 +3270,8 @@ public sealed partial class LevelScene
         // (x >> 17, z >> 17) bucket of the rotated 3DBB bound centre (gSpawnSceneNode.c:360-431) and
         // gDrawCellWindowModels.c:141-146 only draws buckets inside the current 5x5 cell window whose
         // mask is non-zero, then skips the node when its hide bit is set (:150) and draws it with the
-        // yaw the frame clock produces (:184-223). The per-node subcell band test (mask & node->unk4E,
-        // :153) and the animation clock (:154-183) are not modelled.
+        // yaw and frame the frame clock produces (:154-223). The per-node subcell band test
+        // (mask & node->unk4E, :153) is not modelled.
         int scenePropPrims = 0;
         int visibleProps = 0;
         _sceneNodePasses.Clear();
@@ -3298,23 +3298,30 @@ public sealed partial class LevelScene
                 // entries, so a spinning or sweeping node turns with the frame clock.
                 int sin = propBasis[6], cos = propBasis[0];
                 if (node is not null) (sin, cos) = node.StepRotation(_purchaseFrameTime, propBasis);
+                // gDrawCellWindowModels.c:154-183: the frame index of the clock drives which vertex chunk
+                // (4DVL chunk frame + 1) the model is drawn from.
+                int frame = 0;
                 bool queued = false;
-                if (_modelsById.TryGetValue(prop.ModelId, out var propModel)
-                    && propModel.Vertices.TryGetValue(1, out var propVerts) && propVerts.Count > 0)
+                if (_modelsById.TryGetValue(prop.ModelId, out var propModel))
                 {
-                    var local = new Gte.Mat(propBasis,
-                        ((prop.X - MechWorld.X) >> 4) << 4,
-                        ((prop.Y - MechWorld.Y) >> 4) << 4,
-                        ((prop.Z - MechWorld.Z) >> 4) << 4);
-                    var matrix = ScriptRender.Compose(local, view);
-                    scenePropPrims += QueueModel(propModel, propVerts, 0, matrix, 0xFF, ref drawOrder);
-                    queued = true;
-                    // gDrawCellWindowModels.c:236-237: assign or refresh positional voice when node +0x57 != 0.
-                    if (prop is SceneProp voiced && voiced.Voice != 0)
-                        AssignSceneSoundVoice(voiced);
+                    if (node is not null)
+                        frame = node.StepFrame(_purchaseFrameTime, propModel, _csacSpawner is { } spawner ? spawner.Random.Next : null);
+                    if (propModel.Vertices.TryGetValue(frame + 1, out var propVerts) && propVerts.Count > 0)
+                    {
+                        var local = new Gte.Mat(propBasis,
+                            ((prop.X - MechWorld.X) >> 4) << 4,
+                            ((prop.Y - MechWorld.Y) >> 4) << 4,
+                            ((prop.Z - MechWorld.Z) >> 4) << 4);
+                        var matrix = ScriptRender.Compose(local, view);
+                        scenePropPrims += QueueModel(propModel, propVerts, frame, matrix, 0xFF, ref drawOrder);
+                        queued = true;
+                        // gDrawCellWindowModels.c:236-237: assign or refresh positional voice when node +0x57 != 0.
+                        if (prop is SceneProp voiced && voiced.Voice != 0)
+                            AssignSceneSoundVoice(voiced);
+                    }
                 }
                 if (prop is SceneProp considered)
-                    _sceneNodePasses.Add(new SceneNodePass(considered.Id, considered.ModelId, queued, sin, cos));
+                    _sceneNodePasses.Add(new SceneNodePass(considered.Id, considered.ModelId, queued, sin, cos, frame));
             }
         }
         ScenePropPrimitives = scenePropPrims;

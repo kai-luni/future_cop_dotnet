@@ -12,7 +12,8 @@ namespace FutureCop.View;
 /// <param name="Drawn">True when the pass queued the node's model into the frame.</param>
 /// <param name="Sin">Sine the pass stored in the drawn matrix (entry 6), <c>gDrawCellWindowModels.c:206-222</c>.</param>
 /// <param name="Cos">Cosine the pass stored in the drawn matrix (entry 0), <c>gDrawCellWindowModels.c:206-222</c>.</param>
-public readonly record struct SceneNodePass(int Id, int ModelId, bool Drawn, int Sin, int Cos);
+/// <param name="Frame">Animation frame the pass drew, <c>node +0x48</c> (<c>gDrawCellWindowModels.c:154-183</c>).</param>
+public readonly record struct SceneNodePass(int Id, int ModelId, bool Drawn, int Sin, int Cos, int Frame);
 
 /// <summary>
 /// Mutable state of one Cact type-0x60 scene node: the node words the retail drawer reads and writes
@@ -164,5 +165,85 @@ public sealed class SceneNodeState
         basis[6] = 0;
         basis[8] = 0x10000;
         return (0, 0x10000);
+    }
+
+    /// <summary>Current frame <c>node +0x48</c>: the vertex chunk the pass draws (<c>chunk index = frame + 1</c>).</summary>
+    public int CurrentFrame { get; private set; }
+
+    /// <summary>
+    /// Advances the animation of <c>gDrawCellWindowModels.c:154-183</c> and returns the frame the node
+    /// draws.
+    /// </summary>
+    /// <param name="frameTime">Frame clock <c>gFrameTime</c> (<c>D_8009FAA4</c>).</param>
+    /// <param name="model">The node's model; its frame count is the low half of the flag word (<c>model +0x0C</c>).</param>
+    /// <param name="random"><c>func_800196C4</c>, the reload source of the ping-pong countdown; null reads 0.</param>
+    /// <returns>The frame index, also stored as <see cref="CurrentFrame"/>.</returns>
+    /// <remarks>
+    /// <para>
+    /// The advance only runs while flag <c>0x08</c> is clear and the delay <c>+0x4D</c> is non-zero. Three
+    /// modes follow, selected by the node flags:
+    /// </para>
+    /// <list type="bullet">
+    /// <item><description><c>0x20</c> (<c>:157-170</c>): a random ping-pong. The delay loses the low three
+    /// clock bits and, when it underflows or wraps past <c>0xF0</c>, the frame flips between 0 and 1 and
+    /// the delay reloads from <c>func_800196C4</c> (<c>&amp; 0x7F</c> turning to 0, <c>&amp; 0xF</c> turning
+    /// to 1).</description></item>
+    /// <item><description><c>0x04</c> (<c>:171-177</c>): the triangle wave. The signed clock remainder over
+    /// <c>2 * delay * (frames - 1)</c> is divided by the delay, and an index past the last frame folds back
+    /// through <c>k = frames - 2; s = k - (s - frames)</c>.</description></item>
+    /// <item><description>otherwise (<c>:178-181</c>): the plain loop over <c>delay * frames</c>, on the
+    /// unsigned clock.</description></item>
+    /// </list>
+    /// <para>
+    /// The frame count is the low 16 bits of the model flag word, which equals the number of <c>4DVL</c>
+    /// vertex chunks on every shipped animated scene node (9 on HK models 61/62, 6 on M3A 42, 15 and 10 on
+    /// JOKE and SLIM). A zero divisor, which would be the compiler's <c>break 7</c> trap in retail, leaves
+    /// the frame unchanged here.
+    /// </para>
+    /// </remarks>
+    internal int StepFrame(int frameTime, Model model, Func<int>? random)
+    {
+        ArgumentNullException.ThrowIfNull(model);
+        if ((Flags & 0x08) != 0 || Timer == 0) return CurrentFrame; // :155-156
+        int frames = (int)(model.Flags & 0xFFFFu);
+        int s = CurrentFrame;
+        if ((Flags & 0x20) != 0)
+        {
+            int w = unchecked((byte)(Timer - (frameTime & 7)));
+            Timer = unchecked((byte)w);
+            if ((byte)(w - 1) >= 0xF0)
+            {
+                if (s == 1)
+                {
+                    s = 0;
+                    w = unchecked((byte)((random?.Invoke() ?? 0) & 0x7F));
+                }
+                else
+                {
+                    s = 1;
+                    w = unchecked((byte)((random?.Invoke() ?? 0) & 0xF));
+                }
+                Timer = unchecked((byte)(w + 1));
+            }
+        }
+        else if ((Flags & 0x04) != 0)
+        {
+            int span = (Timer << 1) * (frames - 1);
+            if (span == 0) return CurrentFrame;
+            s = frameTime % span / Timer;
+            if (s >= frames)
+            {
+                int k = frames - 2;
+                s = k - (s - frames);
+            }
+        }
+        else
+        {
+            int span = Timer * frames;
+            if (span == 0) return CurrentFrame;
+            s = (int)((uint)frameTime % (uint)span) / Timer;
+        }
+        if (s != CurrentFrame) CurrentFrame = s; // :182-183: gSetModelFrame only on a change
+        return CurrentFrame;
     }
 }
