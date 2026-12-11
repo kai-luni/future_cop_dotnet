@@ -515,6 +515,7 @@ sealed class MenuWindow : IDisposable
     public void DrawPanel(MenuPanel panel, string? unavailableArchive, string? failedMission) {
         XSetForeground(display, DrawGc, 0x10182e); XFillRectangle(display, Target, DrawGc, 0, 0, (uint)width, (uint)height);
         Text(panel.Heading, 50, 0x73c5ff);
+        if (panel.Round is { } round) Text(round, 68, 0xffffff);
         foreach (var row in X11PanelLayout.Rows(panel.Entries, panel.Selected, width, MeasureText))
             TextAt(row.Text, row.X, row.Y, row.Color);
         Text(panel.Hint, 218, 0xc0c0c0);

@@ -87,16 +87,39 @@ public class PrecinctAssaultMatchEndTests
         Assert.Equal(outcome, level.MatchResult);
         Assert.Equal(1, vm.GameSession[17]);
         Assert.Equal(team - 1, vm.GameSession[16]);
+
+        // func_80028164:114 presents the session word +0x4C plus one and :116 advances that word to
+        // the presented round only when the two result words differ, i.e. on victory.
+        int roundWord = LevelScene.RoundWord;
+        Assert.True(level.ResultRound.HasValue, "the solo results screen must present a round");
+        int round = level.ResultRound.GetValueOrDefault();
+        Assert.Equal(outcome == MatchOutcome.Victory ? round : round - 1, vm.GameSession[roundWord]);
+
         flow.HandleKey(enter);
         Assert.Equal(MenuScreen.Results, flow.Screen);
         flow.HandleKeyRelease(enter);
         var panel = Assert.IsType<MenuPanel>(flow.Panel((_, fallback) => fallback));
         Assert.Equal(heading, panel.Heading);
+        Assert.Equal($"Round {round:00}", panel.Round);
         var pixels = new byte[BitmapPanel.Width * BitmapPanel.Height * 3];
         var blank = (byte[])pixels.Clone();
         BitmapPanel.Render(blank, panel with { Heading = "" });
         BitmapPanel.Render(pixels, panel);
         Assert.False(pixels.AsSpan().SequenceEqual(blank));
+
+        // The round line has to reach the rendered panel, not just the panel data.
+        var withoutRound = new byte[BitmapPanel.Width * BitmapPanel.Height * 3];
+        BitmapPanel.Render(withoutRound, panel with { Round = null });
+        Assert.False(pixels.AsSpan().SequenceEqual(withoutRound),
+            "the solo results panel must render the round label");
+
+        // Reading the panel again reports the same snapshot: retail formats the text on the first
+        // draw only (80028164:108-118), so nothing is reformatted or counted twice.
+        var reread = Assert.IsType<MenuPanel>(flow.Panel((_, fallback) => fallback));
+        Assert.Equal(panel.Round, reread.Round);
+        Assert.Equal(panel.Entries, reread.Entries);
+        Assert.Equal(round, level.ResultRound);
+        Assert.Equal(outcome == MatchOutcome.Victory ? round : round - 1, vm.GameSession[roundWord]);
 
         int frameTime = flow.Globals.FrameTime;
         long steps = level.WalkerSteps;
@@ -111,6 +134,8 @@ public class PrecinctAssaultMatchEndTests
         Assert.Equal(position, (walker.X, walker.Y, walker.Z));
         Assert.Equal(1, matchEnded);
         Assert.Equal(0, sceneLeft);
+        Assert.Equal(round, level.ResultRound);
+        Assert.Equal(outcome == MatchOutcome.Victory ? round : round - 1, vm.GameSession[roundWord]);
 
         flow.HandleKey(enter);
         Assert.Equal(MenuScreen.Loadout, flow.Screen);

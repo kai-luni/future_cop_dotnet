@@ -19,8 +19,24 @@ public sealed partial class LevelScene
     private const int ResultWord = 0x40 / 4;
     private const int DefeatWord = 0x44 / 4;
 
+    /// <summary>
+    /// gGameSession +0x4C, the word the first solo results draw formats plus one and advances on a
+    /// win (gDrawPlayerResultsScreen 80028164:114-116). Retail has one session block, so this is the
+    /// same word func_800331CC:134-139 clamps to 0..9 and that
+    /// <see cref="PurchasePadSystem.SyncFromEconomy"/> copies from <c>DroneStrategy.Glob.S4C</c>
+    /// (<c>+0x4C</c>, 800336DC.c:62-82), not a second counter beside it.
+    /// </summary>
+    internal const int RoundWord = 0x4C / 4;
+
     /// <summary>The solo Precinct Assault result, latched when the retail screen countdown expires.</summary>
     public MatchOutcome? MatchResult { get; private set; }
+
+    /// <summary>
+    /// The solo round the results screen presents: <see cref="RoundWord"/> plus one, snapshotted with
+    /// <see cref="MatchResult"/> on the single frame that enters the results screen
+    /// (gDrawPlayerResultsScreen 80028164:108-118). Null outside a solo match.
+    /// </summary>
+    public int? ResultRound { get; private set; }
 
     /// <summary>
     /// The stat ids 12..14 of both results columns, read from the live session words like the
@@ -63,5 +79,25 @@ public sealed partial class LevelScene
         // the red goal action writes +0x40 = 1; the blue goal leaves the boot value of 0.
         MatchResult = vm.GameSession[ResultWord] == vm.GameSession[DefeatWord]
             ? MatchOutcome.Defeat : MatchOutcome.Victory;
+
+        // 80028164:108-118 initializes only when its cache is still empty, i.e. on the first results
+        // draw; this frame is that draw for the port, and AdvanceFrame returns before this method
+        // again while MatchResult is set. The round text is formatted only when gPlayerCount == 1.
+        if (_secondPlayer is null)
+            ResultRound = LatchSoloRound(vm.GameSession, MatchResult.Value);
+    }
+
+    /// <summary>
+    /// The solo counter of the first results draw (gDrawPlayerResultsScreen 80028164:108-118): the
+    /// display is session +0x4C plus one, and that word steps by one only when the two result words
+    /// differ (<c>gScratchBlockPtr[2] == 0</c>), which is the victory case. Returns the snapshot the
+    /// later draws re-render unchanged.
+    /// </summary>
+    internal static int LatchSoloRound(int[] session, MatchOutcome outcome)
+    {
+        ArgumentNullException.ThrowIfNull(session);
+        int round = session[RoundWord] + 1;
+        if (outcome == MatchOutcome.Victory) session[RoundWord] = round;
+        return round;
     }
 }
