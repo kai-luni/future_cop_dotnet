@@ -766,6 +766,10 @@ public sealed partial class LevelScene
                 }
                 prevTeam?.Invoke(team, kind, value);
             };
+            // RPNS op 62 (80069D68.c:401-403 -> gSendSceneNodeCommandById, func_800841C4): map zones and
+            // the type-6 props command the Cact type-0x60 nodes by id. OV zone 532 shows its ten hidden
+            // nodes with ten op-62 commands, and twelve OV type-6 objects hide one node each.
+            _purchasePads.VmState.OnSceneNodeCommandById = SendSceneNodeCommandById;
         }
         _entities.OnSpawnedUnitRetired = _csacSpawner.RecordSpawnedUnitRetirement;
 
@@ -1959,9 +1963,106 @@ public sealed partial class LevelScene
     /// <summary>
     /// Scene props that fell inside the frame's 5x5 cell window with a non-zero cell mask, whether
     /// or not their model could be drawn. The retail drawer culls on exactly that
-    /// (<c>gDrawCellWindowModels.c:91-100</c>); the subcell band test is not modelled.
+    /// (<c>gDrawCellWindowModels.c:141-146</c>); the hide bit and the subcell band test are not part
+    /// of this count.
     /// </summary>
     public int VisibleSceneProps { get; private set; }
+
+    /// <summary>
+    /// Scene props whose model the last <see cref="Render"/> queued into the frame: the drawn-nodes
+    /// counterpart of <see cref="VisibleSceneProps"/>, which stops at the cell mask. The difference is the
+    /// nodes the hide bit, the subcell band test (<see cref="VisibleSceneProps"/>'s doc) or a missing model
+    /// took out.
+    /// </summary>
+    public int DrawnSceneProps { get; private set; }
+
+    /// <summary>
+    /// The Cact type-0x60 nodes the last <see cref="Render"/> considered after the hide test, with what
+    /// the pass measured and whether the node reached the draw queue. Diagnostics for the node tests;
+    /// the production paths do not read it.
+    /// </summary>
+    public IReadOnlyList<SceneNodePass> SceneNodePasses => _sceneNodePasses;
+
+    private readonly List<SceneNodePass> _sceneNodePasses = new();
+
+    /// <summary>Mutable node words of the Cact type-0x60 nodes, keyed by their registry prop.</summary>
+    private readonly Dictionary<SceneProp, SceneNodeState> _sceneNodeStates = new();
+
+    /// <summary>
+    /// Node state of <paramref name="prop"/>, created on first use from the record's flag byte
+    /// (<c>gSpawnSceneNode.c:246-270</c>). The state outlives a frame: script commands and the
+    /// animation timer are node words, not per-frame values.
+    /// </summary>
+    private SceneNodeState NodeState(SceneProp prop)
+    {
+        if (_sceneNodeStates.TryGetValue(prop, out var node)) return node;
+        node = new SceneNodeState(prop);
+        _sceneNodeStates[prop] = node;
+        return node;
+    }
+
+    /// <summary>
+    /// Node state of the scene node whose record id is <paramref name="id"/>, or null when the mission
+    /// has no such node. <c>gSendSceneNodeCommandById</c> resolves its target the same way, by the
+    /// id at <c>node +0x54</c>; it walks the cell buckets from the last one backwards, while this
+    /// walks the registry in load order, so the two only differ if a mission ships a duplicate id.
+    /// </summary>
+    internal SceneNodeState? SceneNodeStateOf(int id)
+    {
+        foreach (var prop in ObjectRegistry.SceneProps)
+            if (prop.Id == id && NodeState(prop) is { Retired: false } node) return node;
+        return null;
+    }
+
+    /// <summary>
+    /// RPNS op 62 (<c>gSendSceneNodeCommandById</c>, <c>func_800841C4</c>): resolve the scene node by
+    /// the id at <c>node +0x54</c> and apply one of the three commands the original implements.
+    /// </summary>
+    /// <param name="id">Node id to match (<c>gSendSceneNodeCommandById.c:79-81</c>).</param>
+    /// <param name="mode">Command byte; anything but <c>0x19</c>, <c>0x1A</c> or <c>0x1B</c> does nothing (:71).</param>
+    /// <param name="index">Command value; the zero/non-zero split of :86-127.</param>
+    /// <remarks>
+    /// The command bodies are the original's own:
+    /// <list type="bullet">
+    /// <item><description><c>0x19</c> (:86-108): a zero index unlinks and frees the node, a negative one
+    /// sets the sound deadline +0x50 to -1 and a positive one to <c>gFrameTime + index * 300</c>; both
+    /// then clear the low flag bits, bit 0x80 (the sweep form) included.</description></item>
+    /// <item><description><c>0x1A</c> (:110-116): a zero index sets flag 0x08 and freezes the animation,
+    /// otherwise the delay +0x4D becomes <c>0x12C / index</c> and bit 0x08 is cleared.</description></item>
+    /// <item><description><c>0x1B</c> (:118-126): a zero index sets the hide bit 0x10, any other value
+    /// clears it.</description></item>
+    /// </list>
+    /// An unknown id and an unknown command byte return without touching anything, like the original.
+    /// </remarks>
+    private void SendSceneNodeCommandById(int id, int mode, int index)
+    {
+        if (SceneNodeStateOf(id) is not { } node) return;
+        switch (mode)
+        {
+            case 0x19:
+                if (index == 0)
+                    node.Retired = true; // :93-100: unlink from the bucket and free the block
+                else
+                {
+                    node.SoundTime = index < 0 ? -1 : unchecked(_purchaseFrameTime + index * 300); // :101-106
+                    node.Flags &= 0x7F; // :107
+                }
+                break;
+            case 0x1A:
+                if (index == 0)
+                    node.Flags |= 0x08; // :111-113
+                else
+                {
+                    node.Timer = unchecked((byte)(0x12C / index)); // :115
+                    node.Flags &= 0xF7;
+                }
+                break;
+            case 0x1B:
+                if (index == 0) node.Flags |= 0x10; // :119-121
+                else node.Flags &= 0xEF; // :123-125
+                break;
+        }
+    }
 
     /// <summary>
     /// The HUD session with the live score words (D_8009FA94 + 0x64). +0x5C is 1 in a Precinct Assault
@@ -3195,11 +3296,14 @@ public sealed partial class LevelScene
 
         // Static scene nodes of the deferred-scene branch (Cact type 0x60): the node lives in the
         // (x >> 17, z >> 17) bucket of the rotated 3DBB bound centre (gSpawnSceneNode.c:360-431) and
-        // gDrawCellWindowModels.c:91-146 only draws buckets inside the current 5x5 cell window whose
-        // mask is non-zero. The per-node subcell band test (mask & node->unk4E, :96-100) and the
-        // spin/animation clock (:149-238) are not modelled.
+        // gDrawCellWindowModels.c:141-146 only draws buckets inside the current 5x5 cell window whose
+        // mask is non-zero, then skips the node when its hide bit is set (:150) and draws it with the
+        // yaw and frame the frame clock produces (:154-223), and requires the node's own sub-cell band
+        // to share a sub-cell with the cell mask (:153).
         int scenePropPrims = 0;
         int visibleProps = 0;
+        int drawnProps = 0;
+        _sceneNodePasses.Clear();
         if (!ScenePropsDisabled && ObjectRegistry.SceneRenderProps.Count > 0)
         {
             var propBasis = new int[9];
@@ -3213,22 +3317,57 @@ public sealed partial class LevelScene
                 if ((uint)row >= 5 || (uint)column >= 5) continue;
                 if (window[row * 5 + column].Mask == 0) continue;
                 visibleProps++;
-                if (!_modelsById.TryGetValue(prop.ModelId, out var propModel)
-                    || !propModel.Vertices.TryGetValue(1, out var propVerts) || propVerts.Count == 0) continue;
+                // gDrawCellWindowModels.c:150: a node whose flag byte carries bit 0x10 is not drawn at
+                // all (script command 0x1B sets and clears that bit, so it stays readable here). A node
+                // command 0x19 retired is gone from the retail bucket entirely.
+                SceneNodeState? node = prop is SceneProp sceneProp ? NodeState(sceneProp) : null;
+                if (node is { Hidden: true } or { Retired: true }) continue;
                 prop.Basis(propBasis);
-                var local = new Gte.Mat(propBasis,
-                    ((prop.X - MechWorld.X) >> 4) << 4,
-                    ((prop.Y - MechWorld.Y) >> 4) << 4,
-                    ((prop.Z - MechWorld.Z) >> 4) << 4);
-                var matrix = ScriptRender.Compose(local, view);
-                scenePropPrims += QueueModel(propModel, propVerts, 0, matrix, 0xFF, ref drawOrder);
-                // gDrawCellWindowModels.c:236-237: assign or refresh positional voice when node +0x57 != 0.
-                if (prop is SceneProp sceneProp && sceneProp.Voice != 0)
-                    AssignSceneSoundVoice(sceneProp);
+                // gDrawCellWindowModels.c:184-223: the drawn yaw of the frame replaces the static basis
+                // entries, so a spinning or sweeping node turns with the frame clock.
+                int sin = propBasis[6], cos = propBasis[0];
+                if (node is not null) (sin, cos) = node.StepRotation(_purchaseFrameTime, propBasis);
+                // gDrawCellWindowModels.c:154-183: the frame index of the clock drives which vertex chunk
+                // (4DVL chunk frame + 1) the model is drawn from.
+                int frame = 0;
+                bool queued = false;
+                ushort band = 0;
+                uint cellMask = (uint)window[row * 5 + column].Mask;
+                if (_modelsById.TryGetValue(prop.ModelId, out var propModel))
+                {
+                    // gDrawCellWindowModels.c:153: the node is only drawn when its own band word shares a
+                    // sub-cell with the cell mask, i.e. when its footprint is not in a culled corner. The
+                    // animation below only runs inside that test, like the original's nesting.
+                    bool inBand = true;
+                    if (node is not null)
+                    {
+                        band = node.SubcellBand(propModel);
+                        inBand = (cellMask & band) != 0;
+                    }
+                    if (inBand && node is not null)
+                        frame = node.StepFrame(_purchaseFrameTime, propModel, _csacSpawner is { } spawner ? spawner.Random.Next : null);
+                    if (inBand && propModel.Vertices.TryGetValue(frame + 1, out var propVerts) && propVerts.Count > 0)
+                    {
+                        var local = new Gte.Mat(propBasis,
+                            ((prop.X - MechWorld.X) >> 4) << 4,
+                            ((prop.Y - MechWorld.Y) >> 4) << 4,
+                            ((prop.Z - MechWorld.Z) >> 4) << 4);
+                        var matrix = ScriptRender.Compose(local, view);
+                        scenePropPrims += QueueModel(propModel, propVerts, frame, matrix, 0xFF, ref drawOrder);
+                        queued = true;
+                        // gDrawCellWindowModels.c:236-237: assign or refresh positional voice when node +0x57 != 0.
+                        if (prop is SceneProp voiced && voiced.Voice != 0)
+                            AssignSceneSoundVoice(voiced);
+                    }
+                }
+                if (queued) drawnProps++;
+                if (prop is SceneProp considered)
+                    _sceneNodePasses.Add(new SceneNodePass(considered.Id, considered.ModelId, queued, sin, cos, frame, band, cellMask));
             }
         }
         ScenePropPrimitives = scenePropPrims;
         VisibleSceneProps = visibleProps;
+        DrawnSceneProps = drawnProps;
 
         // The walker: mech-local parts composed with the view, the same path as WireframeScene.
         int mechFaces = 0;
