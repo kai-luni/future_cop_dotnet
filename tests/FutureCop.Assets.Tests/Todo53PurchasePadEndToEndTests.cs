@@ -71,14 +71,21 @@ public sealed class Todo53PurchasePadEndToEndTests
         Assert.Equal((rec47.X, rec47.Y, rec47.Z), (player.X, player.Y, player.Z));
         Assert.True(PurchasePadSystem.IsInsidePad(pad47, player.X, player.Y, player.Z, player.Radius));
 
-        // One frame: T30's action enables the pads, the type-14 walk of 8003151C fires pad 47
-        // (script 0x63F debits gGameSession[25] by 50, latches ScriptVars[18] and queues a burst
-        // on Csac 7), and the :210 spawner drain spawns the unit in the same frame.
+        // T30's action runs in the frame that fires it and only stores cmd 0x7A in the pads' +0x0C
+        // slots (8004DA84.c:57-63); the pads open on the next frame's message 6
+        // (gProcessTriggerEntityCommands.c:52-84). That frame is the one that fires pad 47: script
+        // 0x63F debits gGameSession[25] by 50, latches ScriptVars[18] and queues a burst on Csac 7,
+        // and the :210 spawner drain spawns the unit in the same frame.
         int scoreBefore = scene.Objectives.Score.Score[0];
         // The type-14 pad gates on the L1 special phase (8002F8B8.c:122 via 8003151C's flag-0x04
         // arg): decode the translated L1 word through the walker so the pad scan inside the next
         // frame sees the press edge. AdvanceSoloFrame scans pads before it decodes the word
         // (800271A4.c:181 before :183), so the edge must be decoded one step ahead.
+        scene.AdvanceWalker(0, 0x02000000, AnalogPad.Digital);
+        scene.AdvanceSoloFrame(RetailClock.TicksPerFrame, 0, 0, AnalogPad.Digital);
+        Assert.False(pad47.IsEnabled, "cmd 0x7A was applied in the frame that sent it");
+        Assert.Equal(scoreBefore, scene.Objectives.Score.Score[0]);
+        // Fresh L1 press edge for the opened pad, then the frame that buys.
         scene.AdvanceWalker(0, 0x02000000, AnalogPad.Digital);
         var frame1 = scene.AdvanceSoloFrame(RetailClock.TicksPerFrame, 0, 0, AnalogPad.Digital);
         Assert.True(pad47.IsEnabled);
