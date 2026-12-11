@@ -50,14 +50,19 @@ public sealed partial class LevelScene
 
     /// <summary>
     /// Coarse 5x5 cell-window origin <c>(cellZ, cellX)</c> (<c>D_8009F834</c> /
-    /// <c>gSampleCellWindow</c>, <c>func_80066C9C</c>) from view 0's stored anchor pair. Falls back
-    /// to the viewer pivot only when view 0 has no camera record yet (static preview without a walker).
+    /// <c>gSampleCellWindow</c>, <c>func_80066C9C</c>) of view <paramref name="view"/>: the anchor
+    /// pair the view's own chase camera stored (<c>gRunRegionPass(view, ...)</c> reads
+    /// <c>D_800A3190[view]</c>). Falls back to the viewer pivot only when that view has no camera
+    /// record yet (static preview without a walker).
     /// </summary>
-    private (int CellZ, int CellX) CellWindowOrigin((int X, int Z) pivotWorld)
+    /// <param name="view">View index: 0 for player 1, 1 for player 2.</param>
+    /// <param name="pivotWorld">Viewer pivot of the pass, the fallback anchor.</param>
+    private (int CellZ, int CellX) CellWindowOrigin(int view, (int X, int Z) pivotWorld)
     {
-        if (ChaseCamera.HasCamera)
+        var chase = view == 0 ? ChaseCamera : SecondChaseCamera;
+        if (chase.HasCamera)
         {
-            var pair = _viewGroundAnchors[0];
+            var pair = _viewGroundAnchors[view];
             return (pair.CellZ, pair.CellX);
         }
         return ((pivotWorld.Z >> 17) - 2, (pivotWorld.X >> 17) - 2);
