@@ -1,3 +1,4 @@
+using FutureCop.Assets;
 using FutureCop.Game;
 
 namespace FutureCop.View;
@@ -9,7 +10,9 @@ namespace FutureCop.View;
 /// <param name="Id">Node id (<c>node +0x54</c>, the record's <c>+0x00</c>).</param>
 /// <param name="ModelId">Resolved <c>Cobj</c> id of the node's model.</param>
 /// <param name="Drawn">True when the pass queued the node's model into the frame.</param>
-public readonly record struct SceneNodePass(int Id, int ModelId, bool Drawn);
+/// <param name="Sin">Sine the pass stored in the drawn matrix (entry 6), <c>gDrawCellWindowModels.c:206-222</c>.</param>
+/// <param name="Cos">Cosine the pass stored in the drawn matrix (entry 0), <c>gDrawCellWindowModels.c:206-222</c>.</param>
+public readonly record struct SceneNodePass(int Id, int ModelId, bool Drawn, int Sin, int Cos);
 
 /// <summary>
 /// Mutable state of one Cact type-0x60 scene node: the node words the retail drawer reads and writes
@@ -74,4 +77,92 @@ public sealed class SceneNodeState
     /// <c>MapObjectRegistry</c> owns the load-time lists.
     /// </summary>
     public bool Retired { get; set; }
+
+    /// <summary>
+    /// Base yaw <c>node +0x50</c> of the sweep form: the record's first angle
+    /// <c>(s16) +0x14</c> (<c>gSpawnSceneNode.c:269</c>, <c>unk50.half.low</c>).
+    /// </summary>
+    public int BaseAngle => Prop.Yaw;
+
+    /// <summary>
+    /// Sweep half-width <c>node +0x52</c>: <c>((s32) +0x23 &lt;&lt; 12) / 360</c> as a signed halfword
+    /// (<c>gSpawnSceneNode.c:270</c>, <c>unk50.half.high</c>).
+    /// </summary>
+    public int Amplitude => unchecked((short)((Prop.Record.U8(0x23) << 12) / 360));
+
+    /// <summary>
+    /// Overwrites the four yaw entries of <paramref name="basis"/> with the rotation
+    /// <c>gDrawCellWindowModels.c:184-223</c> derives from the frame clock, and returns the
+    /// sine/cosine pair that was stored.
+    /// </summary>
+    /// <param name="frameTime">Frame clock <c>gFrameTime</c> (<c>D_8009FAA4</c>).</param>
+    /// <param name="basis">
+    /// Node matrix, row-major, 1.0 = 0x10000, as <see cref="SceneProp.Basis"/> filled it. Entries 0, 2, 6
+    /// and 8 are the yaw; the other five stay untouched, exactly like the original's writes to
+    /// <c>+0x04</c>/<c>+0x0C</c>/<c>+0x1C</c>/<c>+0x24</c>.
+    /// </param>
+    /// <returns>
+    /// The stored <c>(sin, cos)</c>: entries 6 and 0 of the matrix, <c>(0, 0x10000)</c> for the
+    /// zero-angle branch of <c>:212-218</c>, and the static basis entries when the spin byte is 0
+    /// (<c>:185-187</c> leaves the node matrix alone).
+    /// </returns>
+    /// <remarks>
+    /// <para>
+    /// <c>d = node +0x56</c> (the record's <c>+0x22</c>) drives the turn: <c>e = ((gFrameTime &amp; 0xFFF) * d)
+    /// &amp; 0xFFF</c> for a positive rate and the complement <c>~((gFrameTime &amp; 0xFFF) * -d) &amp; 0xFFF</c>
+    /// for a negative one, so the two directions turn opposite ways.
+    /// </para>
+    /// <para>
+    /// With flag <c>0x80</c> (every deferred scene node, <c>gSpawnSceneNode.c:268-270</c>) and a non-zero
+    /// half-width the angle becomes the triangle sweep of <c>:191-210</c>: <c>e = (m * (e &lt;&lt; 1)) / 4096</c>
+    /// folded at <c>e &gt; m</c> back through <c>m - (e - m)</c>, doubled and offset by the base yaw.
+    /// </para>
+    /// <para>
+    /// The binary is <c>RetailAngles.SinCos</c> (<c>gSinCos</c>, <c>func_8001846C</c>), the same table
+    /// <see cref="SceneProp.SoundPosition"/> uses for the emitter position.
+    /// </para>
+    /// </remarks>
+    internal (int Sin, int Cos) StepRotation(int frameTime, int[] basis)
+    {
+        ArgumentNullException.ThrowIfNull(basis);
+        int spin = unchecked((sbyte)Prop.Spin);
+        if (spin == 0) return (basis[6], basis[0]); // :185-187: no spin byte, the static basis is drawn
+
+        int t = frameTime & 0xFFF;
+        int angle = spin >= 0 ? (t * spin) & 0xFFF : (~(t * -spin)) & 0xFFF;
+        int amplitude = Amplitude;
+        if ((Flags & 0x80) != 0 && amplitude != 0)
+        {
+            int doubled = angle << 1;
+            angle = (amplitude * doubled) / 4096;
+            if (amplitude < angle)
+            {
+                angle -= amplitude;
+                if ((amplitude >> 1) < angle) angle = amplitude - angle;
+                angle <<= 1;
+            }
+            else
+            {
+                if ((amplitude >> 1) < angle) angle = amplitude - angle;
+                angle = -(angle << 1);
+            }
+            angle += BaseAngle;
+        }
+
+        if (angle != 0)
+        {
+            var (sin, cos) = RetailAngles.SinCos(angle);
+            basis[0] = cos;
+            basis[2] = -sin;
+            basis[6] = sin;
+            basis[8] = cos;
+            return (sin, cos);
+        }
+
+        basis[0] = 0x10000;
+        basis[2] = 0;
+        basis[6] = 0;
+        basis[8] = 0x10000;
+        return (0, 0x10000);
+    }
 }

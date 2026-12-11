@@ -3269,8 +3269,9 @@ public sealed partial class LevelScene
         // Static scene nodes of the deferred-scene branch (Cact type 0x60): the node lives in the
         // (x >> 17, z >> 17) bucket of the rotated 3DBB bound centre (gSpawnSceneNode.c:360-431) and
         // gDrawCellWindowModels.c:141-146 only draws buckets inside the current 5x5 cell window whose
-        // mask is non-zero, then skips the node when its hide bit is set (:150). The per-node subcell
-        // band test (mask & node->unk4E, :153) and the spin/animation clock (:154-223) are not modelled.
+        // mask is non-zero, then skips the node when its hide bit is set (:150) and draws it with the
+        // yaw the frame clock produces (:184-223). The per-node subcell band test (mask & node->unk4E,
+        // :153) and the animation clock (:154-183) are not modelled.
         int scenePropPrims = 0;
         int visibleProps = 0;
         _sceneNodePasses.Clear();
@@ -3292,11 +3293,15 @@ public sealed partial class LevelScene
                 // command 0x19 retired is gone from the retail bucket entirely.
                 SceneNodeState? node = prop is SceneProp sceneProp ? NodeState(sceneProp) : null;
                 if (node is { Hidden: true } or { Retired: true }) continue;
+                prop.Basis(propBasis);
+                // gDrawCellWindowModels.c:184-223: the drawn yaw of the frame replaces the static basis
+                // entries, so a spinning or sweeping node turns with the frame clock.
+                int sin = propBasis[6], cos = propBasis[0];
+                if (node is not null) (sin, cos) = node.StepRotation(_purchaseFrameTime, propBasis);
                 bool queued = false;
                 if (_modelsById.TryGetValue(prop.ModelId, out var propModel)
                     && propModel.Vertices.TryGetValue(1, out var propVerts) && propVerts.Count > 0)
                 {
-                    prop.Basis(propBasis);
                     var local = new Gte.Mat(propBasis,
                         ((prop.X - MechWorld.X) >> 4) << 4,
                         ((prop.Y - MechWorld.Y) >> 4) << 4,
@@ -3309,7 +3314,7 @@ public sealed partial class LevelScene
                         AssignSceneSoundVoice(voiced);
                 }
                 if (prop is SceneProp considered)
-                    _sceneNodePasses.Add(new SceneNodePass(considered.Id, considered.ModelId, queued));
+                    _sceneNodePasses.Add(new SceneNodePass(considered.Id, considered.ModelId, queued, sin, cos));
             }
         }
         ScenePropPrimitives = scenePropPrims;
