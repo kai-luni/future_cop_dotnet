@@ -488,7 +488,15 @@ public sealed class ChaseCameraState
         return t;
     }
 
-    private static (int X, int Y, int Z) VectorMulAdd((int X, int Y, int Z) a, int bx, int by, int bz, int scale) =>
+    /// <summary>
+    /// <c>gVectorMulAdd</c> (<c>func_8001AC28</c>, <c>src/game/utilities/gVectorMulAdd.c:41-76</c>):
+    /// <c>out = a + b * scale</c> per component, with <c>b * scale</c> the middle 32 bits of the
+    /// signed 64-bit product (<c>(hi &lt;&lt; 16) | (lo &gt;&gt; 16)</c>, i.e. <c>MechMath.Fmul</c>), so a
+    /// negative fractional product floors. Moves the eye along <c>camera-&gt;axis70</c> by
+    /// <c>zoom &lt;&lt; 7</c> and along <c>axis64</c>/<c>axis58</c> by the shake offsets
+    /// (<c>gUpdateChaseCamera.c:513-533</c>). Internal only to pin the arithmetic from tests.
+    /// </summary>
+    internal static (int X, int Y, int Z) VectorMulAdd((int X, int Y, int Z) a, int bx, int by, int bz, int scale) =>
         (unchecked(a.X + MechMath.Fmul(bx, scale)),
          unchecked(a.Y + MechMath.Fmul(by, scale)),
          unchecked(a.Z + MechMath.Fmul(bz, scale)));
