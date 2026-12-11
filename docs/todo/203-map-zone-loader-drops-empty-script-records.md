@@ -8,9 +8,10 @@ in that mission.
 ## Evidence
 
 - Original: `src/game/gameplay-ai/gLoadMapZone.c:110-143` (`gLoadMapZone`, `func_800319D4`) keeps the
-  record unconditionally and ends with `node->f16 = func_80019668() & 0xFF`; the trigger-attachment
-  sibling `gInitTriggerAttachmentEntity.c:100-158` behaves the same way. Neither loader tests the first
-  script byte.
+  record unconditionally and ends with `node->f16 = func_80019668() & 0xFF`, so every installed map zone
+  consumes exactly one draw of the shared PRNG; the trigger-attachment sibling
+  `gInitTriggerAttachmentEntity.c:100-158` keeps a zero-script record the same way but draws no random.
+  Neither loader tests the first script byte.
 - Port: `src/FutureCop.Game/PurchasePadSystem.cs:690` exits the record loop
   (`if (s0 != 0 && ((uint)s0 >= (uint)pool.Length || pool.Bytes[s0] == 0)) break;`), so the remaining
   records of that section are never installed.
