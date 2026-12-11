@@ -89,6 +89,68 @@ public class WveBlockTests
         }
     }
 
+    /// <summary>
+    /// func_80089BBC reads both tables through gMovieVlcTableA/gMovieVlcTableB, so
+    /// the decomp harness (test_80089BBC) points them at its own tables and seeds
+    /// three entries. This builds that state in a fresh instance: a zero symbol
+    /// list keeps retail data out, and every slot the vectors do not configure
+    /// holds a fixed non-escape filler, so an index read from the wrong bit
+    /// position consumes bits and ends as a read past the stream.
+    /// </summary>
+    private static WveVlcTable SyntheticTable()
+    {
+        WveVlcTable table = WveVlcTable.Build(new ushort[WveVlcTable.SymbolCount]);
+        Array.Fill(table.LengthsA, (byte)13);
+        Array.Fill(table.ValuesA, (ushort)0);
+        Array.Fill(table.LengthsB, (byte)9);
+        Array.Fill(table.ValuesB, (ushort)0);
+        table.LengthsA[5122] = 3;
+        table.ValuesA[5122] = 0x2468;
+        table.LengthsB[329] = 2;
+        table.ValuesB[329] = WveBlockDecoder.Literal;
+        table.LengthsA[7166] = 2;
+        table.ValuesA[7166] = WveBlockDecoder.EndOfBlock;
+        return table;
+    }
+
+    private static void AssertCompactStream(ushort[] stream, params ushort[] decoded)
+    {
+        ushort[] original = (ushort[])stream.Clone();
+        ushort[] expected = decoded
+            .Concat(Enumerable.Repeat(WveBlockDecoder.EndOfBlock, WveBlockDecoder.TrailerWords))
+            .ToArray();
+        Assert.Equal(expected, WveBlockDecoder.Decode(SyntheticTable(), stream));
+        Assert.Equal(original, stream);
+    }
+
+    [Fact]
+    public void ImmediateTerminatorEmitsTheHeaderAndPadding()
+    {
+        // test_80089BBC end[12]: words 0/1 are copied, word 2 (7) is the DC prefix,
+        // word 3 (0xBAD0) is reserved and skipped, and the reservoir 0x7FC0,0x0000
+        // already starts with 0111111111, the 0x1FF terminator. No block is
+        // emitted, so the prefix never reaches the output.
+        ushort[] stream = { 0xACE1, 0x0087, 7, 0xBAD0, 0x7FC0, 0, 0, 0, 0, 0, 0, 0 };
+
+        AssertCompactStream(stream, 0xACE1, 0x0087);
+    }
+
+    [Fact]
+    public void CompactStreamDecodesAcrossTheLiteralEscapeRefill()
+    {
+        // test_80089BBC stream[12]: the reservoir 0x5568,0x0524 holds
+        // 0101010101 | 101 | 00000000 10 | 1001001000110100 | 11 | 0111111111
+        // — block code 0x155, primary entry 5122 (0x2468, three bits), a secondary
+        // escape (index 329 = 0x7C1F) whose literal word 0x9234 is the reservoir's
+        // last nine bits plus the first seven of the refilled 0x69BF, then primary
+        // entry 7166 (end of block) and the 0x1FF terminator. The secondary
+        // escape's eight-bit shift is what makes the reservoir cross into 0x69BF,
+        // and 0xE000 is refilled after the literal.
+        ushort[] stream = { 0x1234, 0xFEDC, 5, 0xBEEF, 0x5568, 0x0524, 0x69BF, 0xE000, 0, 0, 0, 0 };
+
+        AssertCompactStream(stream, 0x1234, 0xFEDC, 0x1555, 0x2468, 0x9234, 0xFE00);
+    }
+
     [Fact]
     public void TruncatedStreamIsRejected()
     {
