@@ -174,8 +174,13 @@ public sealed class SoundBank
                             list.Add(decoded);
                     }
 
-                    // Existing bank keys append samples without re-registering IDs (80047344.c:64-67).
-                    if (!bankFlags.TryAdd(bankIndex, (f4, f5, f6, f7))) continue;
+                    // A new slot publishes bounded metadata: byte 4 is raised to 1 and capped at 10,
+                    // byte 5 is capped at 4 (80047344.c:73-84).
+                    byte publishedF4 = f4 == 0 ? (byte)1 : f4 > 0xA ? (byte)0xA : f4;
+                    byte publishedF5 = f5 > 4 ? (byte)4 : f5;
+
+                    // Existing bank keys append samples without re-registering IDs or metadata (80047344.c:64-67).
+                    if (!bankFlags.TryAdd(bankIndex, (publishedF4, publishedF5, f6, f7))) continue;
 
                     // gRegisterSoundBankByKey (80047344.c:88-103)
                     for (int k = 0; k < 4; k++)
