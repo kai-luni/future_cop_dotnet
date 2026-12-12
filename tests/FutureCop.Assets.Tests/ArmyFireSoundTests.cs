@@ -162,7 +162,8 @@ public sealed class ArmyFireSoundTests
     {
         // The production host holds at most MaxPlayerWeaponSlots weapon loops and one walker
         // entity loop; the remaining voices are one-shots the pool evicts (func_80046B04 steals
-        // the lowest-priority one-shot of D_8009F744 when the free list is empty).
+        // the lowest-priority one-shot of D_8009F744 when the free list is empty and that voice's
+        // priority is lower than the request).
         var scene = SpawnUnitScene(77, out var unit);
         var mixer = new SoundMixer(SoundBank.FromMisFile(Conft));
         scene.SfxMixer = mixer;
@@ -177,8 +178,8 @@ public sealed class ArmyFireSoundTests
         }
         Assert.Equal(SoundMixer.MaxPlayerWeaponSlots, loops);
         Assert.Equal(SoundMixer.MaxPlayerWeaponSlots, mixer.ActiveWeaponLoopCount);
-        // func_80046B04 caps every bank at its record's unk14 (2..4 in CONFT, :70), so the fillers
-        // rotate through distinct CONFT banks instead of repeating one.
+        // func_80046B04 caps every bank at its record's unk14 (1..3 for these CONFT banks, :70), so
+        // the fillers rotate through distinct CONFT banks instead of repeating one.
         byte[] fillerBanks =
         {
             0x2F, 0x30, 0x31, 0x32, 0x33, 0x34, 0x35, 0x36, 0x37, 0x38, 0x39,
@@ -187,9 +188,16 @@ public sealed class ArmyFireSoundTests
         foreach (byte filler in fillerBanks)
         {
             if (mixer.ActiveVoiceCount >= SoundMixer.MaxVoices) break;
-            Assert.True(mixer.PlayEffect(filler, 1), $"the filler one-shot 0x{filler:X2} did not start");
+            Assert.True(mixer.PlayEffect(filler), $"the filler one-shot 0x{filler:X2} did not start");
         }
         Assert.Equal(SoundMixer.MaxVoices, mixer.ActiveVoiceCount);
+        // The fillers started on earlier frames: one func_800462D0 update (clamped to 0x12C ticks,
+        // gUpdateSoundVoiceAssignments.c:153-173, :216-225) decays their D_8009F744 priorities
+        // (0x40 + (7 << 4) + 0x64 = 276). Fresh class-1 fillers outrank the fire request
+        // (volume + (7 << 4) <= 176), so retail would drop it on the frame they started
+        // (gAllocPrioritySoundVoice.c:72-74). The weapon loops only spend their grace tick here.
+        mixer.StepTicks(SoundMixer.MaxVoiceUpdateDeltaTicks);
+        Assert.Equal(SoundMixer.MaxPlayerWeaponSlots, mixer.ActiveWeaponLoopCount);
 
         int soundId = unit.ArmyHandler!.Slot.Definition!.W1C;
         var play = RunUntilOwnFireSound(scene, unit, soundId, mixer);
