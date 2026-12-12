@@ -134,7 +134,7 @@ public class SchedulerCommandQueueTests
     /// a direct shot while (0x51, 1) remains at slot 0.
     /// </summary>
     [MissionFact(M3B)]
-    public void ShippedM3B_Script0x1f3_LeavesForeign0x3EInSharedQueueAndConsumesTrailingAttackOpcodes()
+    public void ShippedM3B_Script0x1f3_LeavesForeign0x51InSharedQueueAndConsumesTrailingAttackOpcodes()
     {
         string mission = RetailMissions.Find(M3B)!;
         var scene = new LevelScene(mission) { EnableCsacSpawner = true };

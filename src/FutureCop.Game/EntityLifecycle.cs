@@ -148,13 +148,13 @@ public abstract class LiveEntity
     public uint SourceUnitWord { get; set; }
 
     /// <summary>
-    /// obj+0x92: the high byte of the model UV offset gSubmitModelWithUvOffset applies
+    /// obj+0x92: the low byte of the model UV offset gSubmitModelWithUvOffset applies
     /// (gInitEntityBase.c:116, gSubmitModelWithUvOffset.c:63-67). The 0x44 arm zeroes it and mirrors it
     /// onto the children of kinds 1/20/28 (8004CECC.c:151-174).
     /// </summary>
     public byte Uv92 { get; set; }
 
-    /// <summary>obj+0x93: the low byte of the model UV offset; the 0x44 arm writes the argument (8004CECC.c:151-174).</summary>
+    /// <summary>obj+0x93: the high byte of the model UV offset; the 0x44 arm writes the argument (8004CECC.c:151-174).</summary>
     public byte Uv93 { get; set; }
 
     /// <summary>
