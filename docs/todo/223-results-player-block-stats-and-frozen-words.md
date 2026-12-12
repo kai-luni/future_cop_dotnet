@@ -1,6 +1,6 @@
 ## Problem
 
-Two deviations of the results text block, both in the same function family (func_80027F80 over
+Three deviations of the results text block, all in the same function family (func_80027F80 over
 func_80059E9C), so they share one todo.
 
 1. **Unmodelled stat ids.** `gGetPlayerResultsStat` always answers with a word: the player block for the
@@ -10,6 +10,12 @@ func_80059E9C), so they share one todo.
 2. **No freeze after the first frame.** Retail renders the raw stat words on its first results frame and
    from the second frame on re-renders the words cached in the `gScratchBlockPtr` block, while the port
    rebuilds a fresh cache on every read and re-reads the live session words each time.
+3. **Cursor not advanced for an unmodelled stat.** The raw-word cursor (block word 1) is the index the next
+   stat word is stored at or read from. Retail increments it once per stat code, unconditionally; the port
+   returns before the increment when its stat reader answers null, so every unmodelled id leaves the cursor
+   one word behind. The drawn lines are unaffected while every read starts from a fresh block with `Reuse`
+   off, but the reuse/freeze work of item 2 reads the words back at those indices, so the drift becomes a
+   wrong value on the second frame of exactly the rows this todo models.
 
 ## Evidence
 
@@ -64,6 +70,38 @@ and `src/FutureCop.View/ResultsTextBlock.cs:89-94` documents the same deviation 
 (its range `gGetPlayerResultsStat.c:64-97` overshoots the file, which ends at `:92`; the ids in question are
 `:64-91`).
 
+C, `src/game/gpu-2d-hud/gDrawResultsTextBlock.c:77-92` - the cursor step is unconditional, on the fetch
+path (`:81`) and on the cache path (`:83`) alike:
+
+```c
+                if (gScratchBlockPtr->unk0 == 0) {
+                    t = gGetPlayerResultsStat(player, c);
+                    ((s32 *)gScratchBlockPtr)[gScratchBlockPtr->unk4] = t;
+                } else {
+                    t = ((s32 *)gScratchBlockPtr)[gScratchBlockPtr->unk4];
+                }
+                gScratchBlockPtr->unk4 = gScratchBlockPtr->unk4 + 1;    /* :85 */
+```
+
+Port, `src/FutureCop.View/ResultsTextBlock.cs:152-160` (condensed, the line references are exact) - the step
+sits after the fetch, so the early return of `:155` skips it:
+
+```csharp
+            if (!scratch.Reuse)
+            {
+                // Deviation (see Draw): an id the port does not model draws no line (todo 223).
+                if (stat(id) is not int fetched) return;          /* :155, returns before the step */
+                value = fetched;
+                scratch[scratch.Cursor] = value;
+            }
+            else value = scratch[scratch.Cursor];
+            scratch.Cursor = scratch.Cursor + 1;                   /* :160 */
+```
+
+Every read from the port's panel starts a new block at `Cursor = 3` with `Reuse` off
+(`LevelSceneMatchResults.cs:122-131`), and the drawn value is the fetched one, never the word read back -
+which is why the drift is invisible today and only the caching of item 2 exposes it.
+
 Port, `src/FutureCop.View/LevelSceneMatchResults.cs:154-155`:
 
 ```csharp
@@ -91,7 +129,10 @@ drawn (`:139-143`). Fixing this todo flips those assertions; they must be replac
    re-render the cache (`ResultsTextBlockScratch.Reuse`) instead of re-reading the session, matching
    `gDrawPlayerResultsScreen.c:201` + `gDrawResultsTextBlock.c:79-84`. Keep the cursor reset to 3 per
    frame (`:121`).
-3. Keep the deviation comments in code and test truthful: after the port no longer differs, remove them.
+3. Advance the raw-word cursor exactly like `gDrawResultsTextBlock.c:85` - once per stat code, before the
+   value is formatted and independent of whether the reader modelled the id - so the words the cache latches
+   keep the retail indices. Do not make the drawn line of an unmodelled id depend on that step.
+4. Keep the deviation comments in code and test truthful: after the port no longer differs, remove them.
 
 ## Acceptance
 
@@ -101,8 +142,13 @@ drawn (`:139-143`). Fixing this todo flips those assertions; they must be replac
   draws a line with the player's value, for both the player and the opponent column.
 - A test asserts that a second write to a session word after the first results frame does **not** change
   `ResultRows` (the cache is latched), and that a re-entry clears the cache.
+- A test asserts the cursor advance of an unmodelled id: a stream whose first stat code is an id the port
+  does not model and whose second is a modelled one draws the modelled value on both the first frame and
+  the reuse frame of the same entry. With the early return the reuse frame reads the modelled word for the
+  unmodelled row and an unwritten word for the modelled one.
 - Mutation 1: returning null for the player-block ids again turns the first test red.
 - Mutation 2: dropping the reuse flag (re-reading the live words) turns the second test red.
+- Mutation 3: moving the cursor step back behind the null return turns the cursor test red.
 - Restore byte-identically after each mutation, rebuild, and report the assets suite (and the Gpu suite,
   since the panel's rows change) with 0 failed and 0 skipped.
 
