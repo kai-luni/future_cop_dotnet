@@ -177,9 +177,15 @@ public sealed class SpawnTableFactory
     /// <param name="created">Receives the created objects.</param>
     /// <param name="owner">The +0x50 position of the owner entity when the call has an owner with a
     /// non-zero id (the shot of an owner spawn, the player), else null.</param>
+    /// <param name="ownerBlock">The 3x3 basis of the owner's transform block, in 16.16, when the
+    /// call has an owner: the block <c>gGetObjectTransform</c> (<c>func_8003D9C4</c>) walks to
+    /// through the anchor node the C builds here (<c>gCreateModelNode.c:175-181</c>), i.e. the arm
+    /// instance of a muzzle spawn or the shot's flight basis. Recorded on the created
+    /// <see cref="PeriodicParticleEmitter"/> so its point-tile draw can cull and rotate by it
+    /// (<c>gDrawObjectPointTiles.c:57-106</c>).</param>
     public SpawnAtOwnerOutcome SpawnTypeAtOwner(byte column, int row, (int X, int Y, int Z) position,
         IReadOnlyList<(int X, int Z)> viewAnchors, List<SpawnedTableObject> created,
-        (int X, int Y, int Z)? owner = null)
+        (int X, int Y, int Z)? owner = null, int[]? ownerBlock = null)
     {
         ArgumentNullException.ThrowIfNull(viewAnchors);
         ArgumentNullException.ThrowIfNull(created);
@@ -189,10 +195,12 @@ public sealed class SpawnTableFactory
             // :84-92: no owner returns 0; an owner with an id parks the request, which the frame's
             // stream pass instantiates at the owner when it is in range (see remarks).
             if (owner is not { } at || !InRange(at, viewAnchors)) return SpawnAtOwnerOutcome.Deferred;
-            return SpawnObjectFromTable(column, row, at, viewAnchors, null, 0, created, hasOwner: true)
+            return SpawnObjectFromTable(column, row, at, viewAnchors, null, 0, created, hasOwner: true,
+                    ownerBlock)
                 ? SpawnAtOwnerOutcome.Streamed : SpawnAtOwnerOutcome.Rejected;
         }
-        return SpawnObjectFromTable(column, row, position, viewAnchors, null, 0, created, hasOwner: owner is not null)
+        return SpawnObjectFromTable(column, row, position, viewAnchors, null, 0, created,
+                hasOwner: owner is not null, ownerBlock)
             ? SpawnAtOwnerOutcome.Created : SpawnAtOwnerOutcome.Rejected;
     }
 
@@ -235,7 +243,7 @@ public sealed class SpawnTableFactory
 
     private bool SpawnObjectFromTable(byte type, int row, (int X, int Y, int Z) position,
         IReadOnlyList<(int X, int Z)> viewAnchors, SpawnedTableObject? link, int depth,
-        List<SpawnedTableObject> created, bool hasOwner)
+        List<SpawnedTableObject> created, bool hasOwner, int[]? ownerBlock = null)
     {
         if (Resolve(row, type) is not { } source) return false; // :287-289
         if (!DistanceGatePasses(GetCellFlags(row, type), position, viewAnchors)) return false; // :299-313
@@ -244,7 +252,7 @@ public sealed class SpawnTableFactory
         PeriodicParticleEmitter? periodicEmitter = null;
         if (source.Kind == PeriodicParticleEmitter.KindByte)
         {
-            periodicEmitter = SpawnPeriodicEmitter(type, row, source, position, hasOwner);
+            periodicEmitter = SpawnPeriodicEmitter(type, row, source, position, hasOwner, ownerBlock);
             if (periodicEmitter is null) return false;
         }
         var spawned = new SpawnedTableObject(type, row, source, depth, periodicEmitter);
@@ -274,13 +282,16 @@ public sealed class SpawnTableFactory
         // No shipped bank carries a child cycle (all 15 CW/PA archives checked, chains end within
         // six levels); the bound only keeps a malformed table from recursing without end.
         if (depth >= MapObjectRegistry.SlotTableSize) return true;
-        // :500: gSpawnObjectFromTable(parent, object, childType, 0, arg4).
-        SpawnObjectFromTable(child, row, position, viewAnchors, spawned, depth + 1, created, hasOwner);
+        // :500: gSpawnObjectFromTable(parent, object, childType, 0, arg4). Every created object of
+        // the request keeps the same parent (<c>object->parent1C = parent</c>, :353-356), so the
+        // child chain shares the owner block.
+        SpawnObjectFromTable(child, row, position, viewAnchors, spawned, depth + 1, created, hasOwner,
+            ownerBlock);
         return true;
     }
 
     private PeriodicParticleEmitter? SpawnPeriodicEmitter(byte type, int row, SpawnTableRecord source,
-        (int X, int Y, int Z) position, bool hasOwner)
+        (int X, int Y, int Z) position, bool hasOwner, int[]? ownerBlock)
     {
         var def = PeriodicEmitterDefinition.FromPayload(source.Payload);
         if (def is null) return null;
@@ -301,6 +312,21 @@ public sealed class SpawnTableFactory
         emitter.Matrix[11] = position.Z;
         emitter.Random = Random;
         emitter.HasOwner = hasOwner;
+        if (hasOwner && ownerBlock is { Length: >= 9 } basis)
+        {
+            emitter.UpdateOwnerBlock(basis, position.X, position.Y, position.Z);
+        }
+        else if (hasOwner)
+        {
+            // gGetObjectTransform returns the owner's block, never an identity at the world origin.
+            // A caller that supplies no basis still carries the owner position - the position the
+            // spawn placed the object at - with the identity rotation, so the point-tile cull of
+            // gDrawObjectPointTiles.c:62-83 measures the owner position, the same point the
+            // object position +0x28..0x30 gave before the owner block existed.
+            emitter.OwnerBlock[9] = position.X;
+            emitter.OwnerBlock[10] = position.Y;
+            emitter.OwnerBlock[11] = position.Z;
+        }
 
         if (emitter.OnMessage(0, ParticlePoolState) == 0)
         {

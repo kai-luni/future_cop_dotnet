@@ -79,10 +79,133 @@ orientation the original gives them.
   assertion weakened, no golden re-pinned without per-pixel attribution, no skip added.
 - No unrelated scene prop changes orientation: the non-pad node regression stays green.
 
+## Findings (Settled 2026-12-09)
+
+- **Step 1 (`gSpawnSceneNode.c:301-357` vs `SceneProp.Basis` `MapObjectRegistry.cs:599-619`)**:
+  Line-by-line parity holds for every step of the basis construction:
+  1. Angle sources: `px = req->unk14` (`+0x14`, `gSpawnSceneNode.c:301-307`) -> `SceneProp.Yaw`
+     (`MapObjectRegistry.cs:491`); `py = req->unk18` (`+0x18`, `gSpawnSceneNode.c:308-315`) ->
+     `SceneProp.Pitch` (`MapObjectRegistry.cs:497`); `pz` & flags bit `0x40` sound gate
+     (`gSpawnSceneNode.c:316-325`): when `(node->flags4C & 0x40) != 0`, `pz = 0` and
+     `node->unk57 = (u8)req->unk16`, else `pz = req->unk16` and `node->unk57 = 0` ->
+     `SceneProp.Flags`/`Roll`/`Voice` (`MapObjectRegistry.cs:484,505,515`). Negative-angle
+     randomisation (`:304-306,312-314,321-323`) is absent by design (CONFT carries zero negative
+     angles; HK's 44 negative yaws are masked `& 0xFFF` inside `MechWalker.RotationMatrix`).
+  2. Matrix build: `gBuildRotationMatrix(px, py, pz, &node->mat[0][0])` (`func_800188D0`,
+     `gSpawnSceneNode.c:326`) -> `MechWalker.RotationMatrix(Yaw, Pitch, Roll, matrix)`
+     (`MapObjectRegistry.cs:602`, `MechWalker.cs:368-448`), matching QEMU `ROT` golden vectors.
+  3. Q6 row scaling (`gSpawnSceneNode.c:327-349`): gate `req->unk1F != 0x40 || req->unk20 != 0x4040`,
+     signed byte scale per row `i` at `req[0x1F + i]`, `(val * scale) >> 6` -> `ScaleX != 0x40 ||
+     ScaleY != 0x40 || ScaleZ != 0x40` (`MapObjectRegistry.cs:603-609`). Negative-scale jitter
+     (`:332-337`) is unreachable on shipped PA missions.
+  4. Upright correction (`gSpawnSceneNode.c:351-357`): when `node->unk56 != 0` (`req->unk22`),
+     `mat[1][1] = 0x10000` (`[4]`), `mat[2][1] = 0` (`[7]`), `mat[1][2] = 0` (`[5]`),
+     `mat[1][0] = 0` (`[3]`), `mat[0][1] = 0` (`[1]`) -> `Spin != 0` (`MapObjectRegistry.cs:610-618`).
+  5. Note `gDrawCellWindowModels.c:184-234` overwrites yaw per-frame when `Spin != 0`, while all
+     47 CONFT `Cobj 62` nodes carry `Spin = 0`, `AnimateRate = 0`, `Flags = 0x02`, `Scale = 0x40`.
+
+- **Step 2 (Numeric oracle — QEMU retail C vs `LevelScene.Render`)**:
+  Executed unmodified retail C + GTE asm (`func_800188D0`, `func_80017860` `gSetCameraRotation.c:47-54`,
+  `func_80018860` `gBuildViewMatrix.c:50-62`, `func_800178DC` `gTransformToViewSpace.c:50-63`,
+  `func_80010750` `gGteLoadMatrix.c`, `func_80010820` `gGteLoadRotation.c`, `func_8001006C`
+  `gGteTransformWords.c`, `func_80010234`) under `qemu-mipsel` against `LevelScene.Render`'s real
+  composition path (`SceneProp.Basis` / `PlacedProp` -> `ScriptRender.Compose(local, view)` ->
+  `Gte.Load` -> `Gte.TransformWorld` / `IPrimitiveSink`). Zero divergence across every tested case:
+  - CONFT `196` (`Cobj 62`, yaw `0x400`): basis `[0,0,-65536, 0,65536,0, 65536,0,0]`; `v[16]`
+    `(380,-642,1046)` -> `(16736,-10272,-6080)` at `cam 0°` and `(-6080,-10272,-16736)` at `cam 90°`;
+    `v[19]` `(-381,-393,1300)` -> `(20800,-6288,6096)`.
+  - CONFT `197` (`Cobj 62`, yaw `0x400`): `FrameBounds[0]` max `(380,205,1300)` -> `(20800,3280,-6080)`.
+  - CONFT `352`, `353` (`Cobj 62`, yaw `0xC00`): basis `[0,0,65536, 0,65536,0, -65536,0,0]`;
+    `v[16]` -> `(-16736,-10272,6080)` and `v[19]` -> `(-20800,-6288,-6096)`.
+  - Non-pad type-0x60 `HK 131` (Q6 scale `0x40/0x33/0x40`, flags `0x42`): `(100,200,300)` -> `(1600,2560,4800)`.
+  - Non-pad type-0x60 `HK 163` (yaw `-1`, pitch `0x18`, scale `0x17`): `(100,200,300)` -> `(560,1088,1760)`.
+  - Type-12 `PlacedProp` `M2C 284` (yaw `0x400`): `(100,200,300)` -> `(4800,3200,-1600)`.
+  - Pinned in `tests/FutureCop.Assets.Tests/DeferredScenePropTests.cs` (`ConftModel62Nodes_*`,
+    `HkNonPadType96Nodes_*`, `M2cType12PlacedProp_*`).
+
+- **Narrowed root cause (why owned-base purchase pads appear rotated)**:
+  1. `Cobj 62` is not the purchase-pad tile: geometry/texture/height inspection (`4DVL` `v[0..11]`
+     pedestal `y=0..206`, `v[16..19]` additive beam `tpage=0xbe, clut=0x7f58` at `y=-642..-393,
+     z=1046..1300`) and rendered frames show `Cobj 62` is a wall-mounted spotlight sitting at
+     `y=12288` on the perimeter parapet and shining outward onto the `y=0` courtyard/pads. Its
+     shipped orientation is already identical to retail C.
+  2. The purchase-pad signs spawned **when a base or outpost is owned** (`CONFT` `Csac 50`/`52` at
+     P1 base `t14 47`/`51` with `Cobj 35`/`36` at yaw `0x800`/`0x400`; `Csac 54`/`56` at P2 base
+     with yaw `0`/`0xC00`; `Csac 146`/`49` at outpost `t14 150`/`151` with `Cobj 27`/`33` at yaw
+     `0x400`) are **`Csac` type-11 entities** (`gHandleType11EntityMessages` -> `gInitType11Entity`
+     `func_8002DC94`, `gInitType11Entity.c:119-189`).
+  3. `SpawnedCsacUnit` (`src/FutureCop.Game/CsacUnitSpawner.cs`) had no type-11 init handler, so
+     `FillBasis` fell through to `ModelPartPose.Identity` and `Y` stayed at `record.Y` - the pad
+     signs therefore rendered facing `+Z`. Fixed in `## Implementation` below.
+
+## Implementation (second attempt, 2026-12-09)
+
+The fix is the type-11 init arm `gInitType11Entity` (`func_8002DC94`) on the `Csac` spawn path.
+
+- **C walk** (`src/game/gameplay-ai/gInitType11Entity.c`):
+  1. `:134-138` `w = arg1->weapon` (the tACT source block) and `mode = w->mode` at source `+0x04`,
+     which is the dispatch type byte `MissionEntities.EntityRecord.Type`; `0x18` is remapped to `0xB`.
+  2. `:139-145` modes `8/0x21/0x24` take the alternate field set (`+0x34` selector, `+0x44` flag,
+     `+0x3A << 4` lift, `+0x46` angle) and write `flags = (flags | 0x11) & 0xFFEFDEF7`. A type-11
+     record carries `mode == 11`, so it never enters this branch - the flag-word write does not apply
+     to it. The same alternate set is what `LinkedTurretPlacement.LinkedBasePoses`
+     (`src/FutureCop.Game/LinkedTurretPlacement.cs:143-158`) already uses for the type-8/33/36 base,
+     which corroborates the offset mapping.
+  3. `:146-152` the default set a type-11 record uses: `+0x24` selector, `+0x28` lift, `+0x25` flag,
+     `+0x26` yaw; `gEntityBaseHandler(2, ...)` (`:147`) is the port's `LiveEntity` base init.
+  4. `:153-161` selector mapping `0 -> -1`, `1 -> -2`, else `mode - 2` (the rank of
+     `LevelGround.PlacementHeight`).
+  5. `:162` `pos.y = gQuerySurfaceHeight(&pos, sel) + base` - the surface snap.
+  6. `:163-169` `flag & 1` refines the height with `gGetGroundHeight` (`func_80066F78`, its second
+     argument is the surface normal) and builds `rows[0] = normal x dir`, `rows[1] = normal`,
+     `rows[2] = rows[0] x normal` through `gBuildBasisFromPair` (`func_800192AC`).
+  7. `:171-180` otherwise the explicit yaw matrix `[cos, 0, -sin; 0, 0x10000, 0; sin, 0, cos]` from
+     `gSinCos` (`func_8001846C`) of `+0x26`.
+  8. `:182-184` starts the model's animation track when `model->anim != 0`. No shipped sign model
+     carries a clip table - the `Csac` type-11 models of the five PA missions are 27, 31, 33, 34, 35,
+     36, 38 and 39, all with zero clips - so retail skips the track start too.
+  9. `:185-187` loads the basis, transforms one frame vertex into `+0x5C` and clears the child at
+     `+0xB4`; the port computes `+0x5C` through `CollisionCoordOf` and a `Csac` type-11 record spawns
+     no child (`gHandleType11EntityMessages.c:84-90` forwards to a child only when `+0xB4 != 0`).
+- **Port (before)**: `CsacUnitSpawner.cs` dispatched per type in the `SpawnedCsacUnit` ctor - type 9
+  hover (`:183-195`), type 5/28 rail mover (`:195-204`), type 6 linked prop and types 8/33/36 linked
+  turret in `TrySpawn` (`:1211-1245`) - and `FillBasis` (`:678-714`) held the linked-turret,
+  linked-prop, hover, ground-mover and identity arms. Type 11 matched none of them, hence the identity fallback.
+- **Port (after)**: a `Type11EntityType` arm in the ctor (`CsacUnitSpawner.cs:206-235`) reads the
+  default field set, sets `Y` from `QuerySurfaceHeight(X, Z, rank) + lift` and stores the `+0x26`
+  yaw matrix; `FillBasis` gained the `_type11Basis` arm just before the identity fallback
+  (`:705-712`). It is the twin of the already-ported Cact type-11 sign placement
+  (`src/FutureCop.View/LevelSceneTerrainSigns.cs:19-34`), same offsets and same matrix.
+- **Slope branch left out, not guessed**: it needs the `func_80066F78` surface normal, which the
+  spawn path does not carry, and it is unreachable on the shipped data - all twelve `CONFT` `Csac`
+  type-11 records and every `Csac` type-11 record of the five PA missions carry `+0x25 = 0`
+  (fresh census, `FC_RETAIL_DISC`). The comment in the arm records that.
+- **Spawn path evidence**: the four outpost sign pairs spawn through a real capture - the slot-0
+  RPNS script of the outpost trigger bursts them (command `0x47`; e.g. trigger 152 bursts
+  `Csac 146`/`49`, 169 bursts `74`/`43`, 191 bursts `186`/`48`, 213 bursts `208`/`60`). Before this
+  arm those units spawned with `ModelPartPose.Identity`. The home-base pairs `50`/`52`/`54`/`56`
+  are not addressed by any op-60 spawner command in `CONFT`'s RPNS pool, and the base triggers
+  `47`/`51`/`53`/`55` (`flags 0x22`) never capture in the port, so those four are only reachable
+  through the spawner command path (see `## Open`).
+- **Tests** (all in `tests/FutureCop.Assets.Tests/DeferredScenePropTests.cs`, all through
+  `LevelScene.AdvanceSoloFrame` and the production `LevelScene.UnitBasisOf` draw basis):
+  `ConftBaseSigns_KeepTheirAuthoredYawThroughTheSpawner` (`Csac 50` yaw `0x800`, `52` yaw `0x400`),
+  `ConftOutpostSigns_FaceTheirAuthoredYawOnceTheOutpostIsCaptured` (capture of trigger 152 spawns
+  `146`/`49`, both yaw `0x400`), `OvmpType11Sign_SnapsToTheQueriedSurfaceHeightInsteadOfTheRecordY`
+  (`OVMP 50`: `record.Y = 0`, surface `-8192`). Mutation: deleting the ctor arm turns all three red,
+  deleting only the `FillBasis` arm turns the basis assertions red and leaves the `Y` assertion
+  green; both files restored byte-identically. Full retail suite afterwards: 4654 passed, 0 failed,
+  0 skipped.
+
 ## Open
 
-- Kai's exact base and pad ids are unrecorded. The CONFT P1 pair (`106`/`107` against tiles `196`/
-  `197`) is the candidate named here, not necessarily the pad he saw.
-- Whether the defect is a global composition error (affecting all `SceneProps`) or specific to the
-  pad tiles is exactly what step 2 has to settle; if it is global, other `SceneProps` are already
-  drawn wrong today and the census tests would not have caught it.
+- The home-base signs `50`/`52` (P1) and `54`/`56` (P2) are never burst by `CONFT`'s RPNS scripts and
+  their base triggers `47`/`51`/`53`/`55` do not capture in the port, so the port never spawns them.
+  That is a spawn gate, not an orientation defect; the type-11 arm places them correctly once a
+  slot is burst. Not investigated further here.
+- The slope-aligned branch (`+0x25 & 1`) stays unported and unexercised: no shipped `Csac` type-11
+  record takes it.
+- No retail frame was captured for the signs themselves; the orientation evidence is the C and the
+  shipped record bytes, not a pixel comparison.
+- Kai's playtest in `tools/FcMainMenu` remains open until the `Csac` type-11 fix is played.
+

@@ -276,8 +276,14 @@ public sealed class MoverObject : IRegisteredMapObject, IGroundSurface, ISceneRe
     /// <summary>The current 3x3 matrix (+0x2C, row-major).</summary>
     public void Basis(int[] basis) => _matrix.CopyTo(basis, 0);
 
+    /// <summary>
+    /// The object fields of the ground query. The frame index at +0x70 stays 0: the mover is bound
+    /// through <c>func_80013BD8</c> -> <c>func_80013AF0</c> (<c>gInitEntityBase.c:143</c>,
+    /// <c>gInitModelInstance.c:87</c>) and <c>gStepMoverObject</c> never calls
+    /// <c>func_800175F8</c>, so the box walk starts at frame 0.
+    /// </summary>
     internal GroundObjectPose GroundPose() => new(ObjectFlags, _matrix, X, Y, Z, Centre,
-        _frames is { Count: > 0 } f && f[0] is { Length: >= 8 } b ? b[7] : (short)0);
+        _frames is { Count: > 0 } f && f[0] is { Length: >= 8 } b ? b[7] : (short)0, 0);
 
     /// <summary>
     /// The cull's loop-channel arm (<c>gCullActiveEntitiesSolo.c:150-157</c>): records the channel

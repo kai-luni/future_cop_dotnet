@@ -90,6 +90,57 @@ public sealed class ArmyFireSoundTests
         Assert.Equal(SpatialSound.ComputePan(-0x800, 0, 0), play.Pan);
     }
 
+    [ConftTheory]
+    [InlineData(6)] // type-9 lob unit, team 2, key 4 -> 0x51
+    [InlineData(8)] // type-9 lob unit, team 1, key 4 -> 0x51
+    public void FreeStandingType9LobUnitFirePlaysSound0x51PositionallyAtTheShooter(int recordId)
+    {
+        var scene = SpawnUnitScene(recordId, out var unit);
+        Assert.Equal(BuildOrderSpawner.AircraftEntityType, unit.EntityType);
+        Assert.NotNull(unit.HoverMover);
+        var mixer = new SoundMixer(SoundBank.FromMisFile(Conft));
+        scene.SfxMixer = mixer;
+        // Listener 0x800 east of the shooter: the pan must reflect the shooter's position.
+        scene.SoundListener = () => (unit.X + 0x800, unit.Z, 0);
+        int soundId = unit.ArmyHandler!.Slot.Definition!.W1C;
+        Assert.Equal(0x51, soundId);
+
+        var play = RunUntilOwnFireSound(scene, unit, soundId, mixer);
+        Assert.Equal(0, unit.HoverMover!.FA); // gUpdateHoverEnemy.c:371: scheduler steps only in state 0
+        Assert.NotNull(unit.HoverMover.C8);   // gUpdateHoverEnemy.c:228-230: state 0 survives while fC8 != 0
+        var armySound = Assert.Single(scene.ArmySounds, s => s.Id == soundId);
+        Assert.Equal((unit.X, unit.Z), (armySound.X, armySound.Z));
+        var ownPlay = Assert.Single(mixer.RecentPlays,
+            p => p.Kind == SoundMixer.SoundPlayKind.Positional && p.Id == soundId && p.Started);
+        Assert.Equal(play, ownPlay);
+        Assert.Equal(SoundMixer.SoundPlayKind.Positional, play.Kind);
+        Assert.Equal(0x51, play.Id);
+        Assert.Equal((unit.X, unit.Z), (play.SourceX, play.SourceZ));
+        Assert.True(play.Started, "the type-9 lob fire sound started no voice");
+        Assert.True(mixer.ActiveVoiceCount > 0, "the type-9 lob fire sound is not audible");
+        Assert.True(play.Volume < 0x7F, $"volume {play.Volume} should be attenuated");
+        Assert.Equal(SpatialSound.ComputePan(-0x800, 0, 0), play.Pan);
+    }
+
+    [Fact]
+    public void HoverEnemyTickClearsTrackedTargetWhenRetargetSearchReturnsNull()
+    {
+        var enemy = HoverTestValues.NewEnemy();
+        enemy.Type = BuildOrderSpawner.AircraftEntityType;
+        enemy.FA = 0;
+        enemy.F100 = 100;
+        enemy.F102 = 0; // expires on dt = 1 -> runs FindTargetEntity (gUpdateHoverEnemy.c:168-174)
+        enemy.C8 = new HoverEnemyHit { Id = 42, Pos = new[] { 0, 0, 0 } };
+        enemy.CC = 42;
+        var world = new MockHoverWorld { Target = null };
+
+        HoverEnemyTick.Tick(enemy, 1, world);
+
+        Assert.Null(enemy.C8);
+        Assert.Equal(1, enemy.FA); // gUpdateHoverEnemy.c:235-236: null fC8 flips state back to 1
+        Assert.Equal(0, world.SchedulerCalls);
+    }
+
     [ConftFact]
     public void FreeStandingUnitFireReachesTheMixerButIsGatedBeyondTheAudibleDistance()
     {

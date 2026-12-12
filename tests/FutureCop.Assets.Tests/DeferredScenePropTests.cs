@@ -341,4 +341,307 @@ public sealed class DeferredScenePropTests
         scene.Render(new LevelCamera(0.0, 20.0, 0x1200));
         Assert.True(scene.PadMarkerLines >= 12);
     }
+
+    private sealed class CapturedTriangles : IPrimitiveSink
+    {
+        public List<((int X, int Y) A, (int X, int Y) B, (int X, int Y) C)> Triangles { get; } = new();
+
+        public void TexturedTriangle(
+            int x0, int y0, int u0, int v0, byte r0, byte g0, byte b0,
+            int x1, int y1, int u1, int v1, byte r1, byte g1, byte b1,
+            int x2, int y2, int u2, int v2, byte r2, byte g2, byte b2,
+            ushort tpage, ushort clut, bool semi) =>
+            Triangles.Add(((x0, y0), (x1, y1), (x2, y2)));
+
+        public void FlatTriangle(int x0, int y0, int x1, int y1, int x2, int y2,
+            byte red, byte green, byte blue) =>
+            Triangles.Add(((x0, y0), (x1, y1), (x2, y2)));
+
+        public void SemiTransparentFlatTriangle(int x0, int y0, int x1, int y1, int x2, int y2,
+            byte red, byte green, byte blue, int abr)
+        {
+        }
+    }
+
+    private static (int X, int Y, int Z) ComposeCornerOffset(ISceneRenderProp prop, Gte.Mat view,
+        short vx, short vy, short vz)
+    {
+        var basis = new int[9];
+        prop.Basis(basis);
+        var composed = ScriptRender.Compose(new Gte.Mat(basis, 0, 0, 0), view);
+        var loaded = Gte.Load(composed);
+        var (ox, oy, oz) = Gte.TransformWorld(loaded, 0, 0, 0);
+        var (cx, cy, cz) = Gte.TransformWorld(loaded, vx, vy, vz);
+        return (cx - ox, cy - oy, cz - oz);
+    }
+
+    /// <summary>
+    /// TODO 184 numeric oracle: pins the CONFT model-62 nodes named in the todo (P1 pair 196/197 at
+    /// yaw 0x400 and P2 pair 352/353 at yaw 0xC00) through the real <see cref="LevelScene.Render"/>
+    /// composition path (<see cref="SceneProp.Basis"/> -&gt; <see cref="ScriptRender.Compose"/> -&gt;
+    /// <see cref="Gte.Load"/> -&gt; <see cref="Gte.TransformWorld"/> / <see cref="ModelRender.Project"/>)
+    /// against the unmodified retail C (<c>gSpawnSceneNode.c:301-357</c>,
+    /// <c>gBuildRotationMatrix</c> <c>func_800188D0</c>, <c>gSetCameraRotation</c>
+    /// <c>func_80017860</c>, <c>gTransformToViewSpace</c> <c>func_800178DC</c>,
+    /// <c>gGteLoadMatrix</c> <c>func_80010750</c>, <c>gGteTransformVerticesWide</c>
+    /// <c>func_80010234</c>) under qemu-mipsel, plus end-to-end <see cref="IPrimitiveSink"/>
+    /// screen-space triangle verification on node 196.
+    /// </summary>
+    [RetailFact]
+    public void ConftModel62Nodes_MatchRetailComposedCameraSpaceAndProjectedRender()
+    {
+        var scene = new LevelScene(Mission());
+        scene.EnableObjectives();
+        var props = scene.ObjectRegistry.SceneProps;
+
+        var p196 = props.Single(p => p.Id == 196);
+        var p197 = props.Single(p => p.Id == 197);
+        var p352 = props.Single(p => p.Id == 352);
+        var p353 = props.Single(p => p.Id == 353);
+
+        // Exact authored yaws and bases (gBuildRotationMatrix 0x400 / 0xC00).
+        int[] expected0x400 = { 0, 0, -65536, 0, 65536, 0, 65536, 0, 0 };
+        int[] expected0xC00 = { 0, 0, 65536, 0, 65536, 0, -65536, 0, 0 };
+        foreach (var p in new[] { p196, p197 })
+        {
+            var b = new int[9];
+            p.Basis(b);
+            Assert.Equal(expected0x400, b);
+        }
+        foreach (var p in new[] { p352, p353 })
+        {
+            var b = new int[9];
+            p.Basis(b);
+            Assert.Equal(expected0xC00, b);
+        }
+
+        // Capture real LevelScene.Render view matrices at 0 deg (camera forward +Z, right +X) and
+        // 90 deg (camera forward -X, right +Z).
+        scene.AttachWalker(new MechBody { X = p196.X, Y = p196.Y, Z = p196.Z, Form = 0 });
+        scene.DrawMech = false;
+        scene.Render(new LevelCamera(0.0, 0.0, 0));
+        var view0 = scene.LastView!.Value;
+        scene.Render(new LevelCamera(90.0, 0.0, 0));
+        var view90 = scene.LastView!.Value;
+
+        // Cobj 62 corners: v[16] = (380, -642, 1046), v[19] = (-381, -393, 1300),
+        // FrameBounds[0] max = (380, 205, 1300) — compared against the QEMU C oracle.
+        Assert.Equal((16736, -10272, -6080), ComposeCornerOffset(p196, view0, 380, -642, 1046));
+        Assert.Equal((20800, -6288, 6096), ComposeCornerOffset(p196, view0, -381, -393, 1300));
+        Assert.Equal((-6080, -10272, -16736), ComposeCornerOffset(p196, view90, 380, -642, 1046));
+        Assert.Equal((20800, 3280, -6080), ComposeCornerOffset(p197, view0, 380, 205, 1300));
+        Assert.Equal((-16736, -10272, 6080), ComposeCornerOffset(p352, view0, 380, -642, 1046));
+        Assert.Equal((-20800, -6288, -6096), ComposeCornerOffset(p353, view0, -381, -393, 1300));
+
+        // End-to-end LevelScene.Render check via IPrimitiveSink: node 196's additive beam quad
+        // vertices v[16], v[18], v[19] land at the exact projected screen pixels under the scene pass.
+        var cam = new LevelCamera(0.0, 20.0, 0x1200);
+        var withoutProps = new CapturedTriangles();
+        scene.Sink = withoutProps;
+        scene.ScenePropsDisabled = true;
+        scene.Render(cam);
+
+        var withProps = new CapturedTriangles();
+        scene.Sink = withProps;
+        scene.ScenePropsDisabled = false;
+        scene.Render(cam);
+
+        Assert.True(withProps.Triangles.Count > withoutProps.Triangles.Count);
+        var model62 = new MisFile(Mission()).Models.Single(m => m.Id == 62);
+        var basis196 = new int[9];
+        p196.Basis(basis196);
+        var local196 = new Gte.Mat(basis196,
+            ((p196.X - scene.MechWorld.X) >> 4) << 4,
+            ((p196.Y - scene.MechWorld.Y) >> 4) << 4,
+            ((p196.Z - scene.MechWorld.Z) >> 4) << 4);
+        var projected = ModelRender.Project(
+            Gte.Load(ScriptRender.Compose(local196, scene.LastView!.Value)),
+            model62.Vertices[1],
+            LevelScene.Focal, (LevelScene.Width / 2) << 16, (LevelScene.Height / 2) << 16, 1);
+
+        foreach (int idx in new[] { 16, 18, 19 })
+        {
+            var pt = ((int)(short)(projected[idx].Xy & 0xFFFF), (int)(short)(projected[idx].Xy >> 16));
+            Assert.Contains(withProps.Triangles, t => t.A == pt || t.B == pt || t.C == pt);
+            Assert.DoesNotContain(withoutProps.Triangles, t => t.A == pt || t.B == pt || t.C == pt);
+        }
+    }
+
+    /// <summary>
+    /// Non-pad type-0x60 orientation regression: HK 131 (non-uniform Q6 scale 0x40/0x33/0x40, sound
+    /// form flags 0x42) and HK 163 (yaw -1, pitch 0x18, scale 0x17) match the QEMU C oracle
+    /// (<c>gSpawnSceneNode.c:301-357</c> + <c>func_800178DC</c>) through <see cref="LevelScene.Render"/>.
+    /// </summary>
+    [RetailFact]
+    public void HkNonPadType96Nodes_MatchRetailBasisAndComposedCameraSpace()
+    {
+        var scene = new LevelScene(HkMission());
+        scene.EnableObjectives();
+        var props = scene.ObjectRegistry.SceneProps;
+
+        var p131 = props.Single(p => p.Id == 131);
+        var p163 = props.Single(p => p.Id == 163);
+        scene.AttachWalker(new MechBody { X = p131.X, Y = p131.Y, Z = p131.Z, Form = 0 });
+        scene.DrawMech = false;
+        scene.Render(new LevelCamera(0.0, 0.0, 0));
+        var view0 = scene.LastView!.Value;
+
+        var b131 = new int[9];
+        p131.Basis(b131);
+        Assert.Equal(new[] { 65536, 0, 0, 0, 52224, 0, 0, 0, 65536 }, b131);
+        Assert.Equal((1600, 2560, 4800), ComposeCornerOffset(p131, view0, 100, 200, 300));
+
+        var b163 = new int[9];
+        p163.Basis(b163);
+        Assert.Equal(new[] { 23552, 0, 35, -2, 23536, 866, -36, -867, 23536 }, b163);
+        Assert.Equal((560, 1088, 1760), ComposeCornerOffset(p163, view0, 100, 200, 300));
+    }
+
+    /// <summary>
+    /// Type-12 <see cref="PlacedProp"/> composition regression (M2C.MIS record 284, yaw 0x400):
+    /// <c>gHandlePlacedPropMsg.c:82</c> + <c>func_800178DC</c> via <see cref="LevelScene.Render"/>
+    /// matches the QEMU C oracle <c>(4800, 3200, -1600)</c> for corner <c>(100, 200, 300)</c>.
+    /// </summary>
+    [RetailFact]
+    public void M2cType12PlacedProp_MatchesRetailComposedCameraSpaceAndRender()
+    {
+        string mis = Path.Combine(LevelTerrainTests.FindDisc()!, "CW", "M2C.MIS");
+        var scene = new LevelScene(mis);
+        scene.EnableObjectives();
+        var prop284 = scene.ObjectRegistry.PlacedProps.Single(p => p.Id == 284);
+
+        var basis = new int[9];
+        ((ISceneRenderProp)prop284).Basis(basis);
+        Assert.Equal(new[] { 0, 0, -65536, 0, 65536, 0, 65536, 0, 0 }, basis);
+
+        scene.AttachWalker(new MechBody { X = prop284.X, Y = prop284.Y, Z = prop284.Z, Form = 0 });
+        scene.DrawMech = false;
+        scene.Render(new LevelCamera(0.0, 0.0, 0));
+        var view0 = scene.LastView!.Value;
+
+        Assert.Equal((4800, 3200, -1600), ComposeCornerOffset(prop284, view0, 100, 200, 300));
+    }
+
+    /// <summary>
+    /// The yaw basis gInitType11Entity writes when the flag byte at tACT +0x25 has bit 0 clear:
+    /// <c>[cos, 0, -sin; 0, 0x10000, 0; sin, 0, cos]</c> over gSinCos of tACT +0x26
+    /// (<c>gInitType11Entity.c:171-180</c>). At 0x400 and 0x800 the sine and cosine are 0 and
+    /// -/+0x10000, so the shipped sign yaws pin to exact integers.
+    /// </summary>
+    private static int[] Type11YawBasis(int yaw) => yaw switch
+    {
+        0x400 => new[] { 0, 0, -65536, 0, 65536, 0, 65536, 0, 0 },
+        0x800 => new[] { -65536, 0, 0, 0, 65536, 0, 0, 0, -65536 },
+        _ => throw new ArgumentOutOfRangeException(nameof(yaw), yaw, "no shipped type-11 sign carries this yaw"),
+    };
+
+    /// <summary>One solo frame of the live production path with the given pad buttons.</summary>
+    private static void Frame(LevelScene scene, PadButtons buttons, int steps = 1)
+    {
+        var words = new uint[2];
+        MechInput.RefreshPadWords(words, buttons, PadMapping.Default);
+        uint translated = MechInput.TranslatePadButtons(words[0], players: 1, words[1]);
+        scene.HeldButtons = buttons;
+        scene.HeldPadWord = translated;
+        scene.AdvanceSoloFrame(RetailClock.TicksPerFrame, steps, translated, AnalogPad.Digital);
+    }
+
+    /// <summary>
+    /// The purchase-pad signs of a captured base or outpost are Csac type-11 entities
+    /// (<c>gHandleType11EntityMessages</c> -> <c>gInitType11Entity</c>, <c>8002DEA8.c:68-69</c> ->
+    /// <c>gInitType11Entity.c:119-189</c>), not type-0x60 scene nodes. CONFT's P1 base pair
+    /// <c>Csac 50</c>/<c>52</c> carries the authored yaws 0x800 and 0x400 at tACT +0x26, so the
+    /// spawn init's yaw matrix must reach the draw basis instead of the identity fallback.
+    /// </summary>
+    [RetailFact]
+    public void ConftBaseSigns_KeepTheirAuthoredYawThroughTheSpawner()
+    {
+        var scene = new LevelScene(Mission()) { EnableCsacSpawner = true };
+        scene.EnableMechMovement();
+        scene.EnableObjectives();
+        var spawner = scene.CsacSpawner!;
+        // Keep the frame deterministic: only the two base signs may spawn.
+        spawner.GatePredicate = (slot, _) => slot.Record.Id is 50 or 52;
+
+        var sign0x800 = spawner.Slots.Single(s => s.Record.Id == 50);
+        var sign0x400 = spawner.Slots.Single(s => s.Record.Id == 52);
+        Assert.Equal((2048, 1024), (sign0x800.Record.U16(0x26), sign0x400.Record.U16(0x26)));
+        Assert.Equal(EntityHandlerKind.Type11, sign0x800.Handler);
+        Assert.True(spawner.ApplyCommandById(50, CsacUnitSpawner.CommandQueueBurst, 1));
+        Assert.True(spawner.ApplyCommandById(52, CsacUnitSpawner.CommandQueueBurst, 1));
+        scene.AdvanceSoloFrame(RetailClock.TicksPerFrame, 1, 0, AnalogPad.Digital);
+
+        var unit0x800 = Assert.Single(spawner.SpawnedUnits.Where(u => u.RecordId == 50));
+        var unit0x400 = Assert.Single(spawner.SpawnedUnits.Where(u => u.RecordId == 52));
+        Assert.Equal(11, unit0x800.EntityType);
+        Assert.Equal(Type11YawBasis(0x800), LevelScene.UnitBasisOf(unit0x800));
+        Assert.Equal(Type11YawBasis(0x400), LevelScene.UnitBasisOf(unit0x400));
+
+        // The middle row is the untouched up vector and the third row is the yaw direction
+        // (sin, 0, cos) of the record, which is (1, 0, 0) at 0x400.
+        var basis = new int[9];
+        unit0x400.FillBasis(basis);
+        Assert.Equal((0, 0x10000, 0), (basis[3], basis[4], basis[5]));
+        Assert.Equal((65536, 0), (basis[6], basis[8]));
+    }
+
+    /// <summary>
+    /// The outpost signs are spawned by the capture script of the outpost trigger, not by the
+    /// spawner's interval timer: capturing CONFT's outpost trigger 152 runs its RPNS slot-0 script,
+    /// which bursts <c>Csac 146</c> and <c>49</c> (command 0x47). Both carry yaw 0x400 at tACT +0x26
+    /// (Cobj 27 and 33) and must reach the draw basis with that yaw.
+    /// </summary>
+    [RetailFact]
+    public void ConftOutpostSigns_FaceTheirAuthoredYawOnceTheOutpostIsCaptured()
+    {
+        var scene = new LevelScene(Mission()) { EnableCsacSpawner = true };
+        scene.EnableMechMovement();
+        scene.EnableObjectives();
+        var outpost = scene.PurchasePads!.FindPad(152)!;
+        scene.Objectives!.Score.Score[0] = 500;
+        var walker = scene.Walker!;
+        (walker.X, walker.Y, walker.Z) = (outpost.WorldX, outpost.WorldY, outpost.WorldZ);
+
+        Frame(scene, PadButtons.None);
+        Frame(scene, PadButtons.L1);      // capture phase 1
+        Frame(scene, PadButtons.L1);      // the capture script bursts the signs
+        Frame(scene, PadButtons.None);
+        for (int i = 0; i < 3; i++) Frame(scene, PadButtons.None);
+
+        Assert.True(outpost.IsRetired, "the outpost capture script did not run");
+        var spawner = scene.CsacSpawner!;
+        var sign27 = Assert.Single(spawner.SpawnedUnits.Where(u => u.RecordId == 146));
+        var sign33 = Assert.Single(spawner.SpawnedUnits.Where(u => u.RecordId == 49));
+        Assert.Equal((27, 33), (sign27.ModelId, sign33.ModelId));
+        Assert.Equal(new[] { 0, 0, -65536, 0, 65536, 0, 65536, 0, 0 }, LevelScene.UnitBasisOf(sign27));
+        Assert.Equal(new[] { 0, 0, -65536, 0, 65536, 0, 65536, 0, 0 }, LevelScene.UnitBasisOf(sign33));
+    }
+
+    /// <summary>
+    /// <c>gInitType11Entity.c:162</c> replaces the record's y with
+    /// <c>gQuerySurfaceHeight(&amp;pos, sel) + base</c> (sel from tACT +0x24, base from tACT +0x28).
+    /// OVMP's sign 50 carries y 0 in the record while the highest surface at its position is -8192,
+    /// so the spawn must land on the queried height. CONFT cannot show this - every one of its
+    /// type-11 records stands on height 0 - which is why the snap is pinned on OVMP.
+    /// </summary>
+    [RetailFact]
+    public void OvmpType11Sign_SnapsToTheQueriedSurfaceHeightInsteadOfTheRecordY()
+    {
+        var scene = new LevelScene(PaMission("OVMP.MIS")) { EnableCsacSpawner = true };
+        scene.EnableMechMovement();
+        scene.EnableObjectives();
+        var spawner = scene.CsacSpawner!;
+        var slot = spawner.Slots.Single(s => s.Record.Id == 50);
+        Assert.Equal(0, slot.Record.Y);
+        Assert.Equal(0, (sbyte)slot.Record.U8(0x24));      // terrain selector 0 -> rank -1
+        Assert.Equal(0, slot.Record.U16(0x28));            // base height
+        spawner.GatePredicate = (s, _) => s.Record.Id == 50;
+        Assert.True(spawner.ApplyCommandById(50, CsacUnitSpawner.CommandQueueBurst, 1));
+        scene.AdvanceSoloFrame(RetailClock.TicksPerFrame, 1, 0, AnalogPad.Digital);
+
+        var sign = Assert.Single(spawner.SpawnedUnits.Where(u => u.RecordId == 50));
+        Assert.Equal(-8192, sign.Y);
+        Assert.Equal(LevelGround.PlacementHeight(scene.Map, sign.X, sign.Z, -1), sign.Y);
+        Assert.Equal(Type11YawBasis(0x800), LevelScene.UnitBasisOf(sign));
+    }
 }

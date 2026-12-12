@@ -748,7 +748,14 @@ public sealed class PlacedProp : IRegisteredMapObject, IGroundSurface, ISceneRen
         }
     }
 
-    internal GroundObjectPose GroundPose() => new(ObjectFlags, _basis, X, Y, Z, _probeCenter, _probeRadius);
+    /// <summary>
+    /// The object fields of the ground query. The frame index at +0x70 stays 0: message 2 binds the
+    /// instance through <c>func_80013BD8</c> -> <c>func_80013AF0</c>
+    /// (<c>gInitEntityBase.c:143</c> -> <c>gInitModelInstance.c:87</c>) and no placed-prop arm calls
+    /// <c>func_800175F8</c>, so the box walk starts at frame 0.
+    /// </summary>
+    internal GroundObjectPose GroundPose() =>
+        new(ObjectFlags, _basis, X, Y, Z, _probeCenter, _probeRadius, 0);
 
     /// <summary>The original mission record (the tACT spawn request).</summary>
     public EntityRecord Record { get; }
