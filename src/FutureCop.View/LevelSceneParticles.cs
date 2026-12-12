@@ -136,7 +136,7 @@ public sealed partial class LevelScene
     /// area (<c>gSubmitRenderFrame.c:251-289</c>, <c>0xA0</c> wide in split) to clip tiles at
     /// <c>sx &gt;= 0xA0</c>; the port rejects <c>sx &gt;= width</c> directly so split
     /// <see cref="LastPointTiles"/> / <see cref="PeriodicParticleTiles"/> match the sub-screen
-    /// width while drawing the same pixels.
+    /// width while drawing the same pixels. (todo 224)
     /// </remarks>
     /// <param name="placed">Loaded GTE matrix: the camera rotation, or the camera-composed owner block.</param>
     /// <param name="vx">Node <c>+0x04</c>: the vertex <c>rtps</c> transforms, 0 when the port folded it

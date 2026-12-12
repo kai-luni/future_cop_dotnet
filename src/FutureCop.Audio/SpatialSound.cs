@@ -151,6 +151,7 @@ public static class SpatialSound
     /// listeners (D_8009F734 == 2) and the stereo pan flag is set (D_8009F730 != 0): mode 0 is hard
     /// left, mode 1 is hard right, every other mode stays centred. An ownerless call (arg3 == 0,
     /// gPlayPositionalSoundEffect.c:39) is always centred.
+    /// (origin pan of owner-carrying cues other than death/gauge: todo 225)
     /// </summary>
     /// <param name="masterVolume">D_8009F330 gMusicVolume, written to mix-&gt;volume.</param>
     /// <param name="ownerMode">The owner entity's data +0xC1 byte (PlayerUnit.SlotC1 of the
