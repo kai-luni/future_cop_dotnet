@@ -1104,8 +1104,9 @@ public sealed partial class LevelScene
         if (_walker is { } first) players.Add(new RadarEntityBlip(first.X, first.Z, 0, playerFlags));
         if (_secondPlayer is { } second) players.Add(new RadarEntityBlip(second.X, second.Z, 0));
 
-        // gInitEntityBase copies obj+0x23 from tACT source +0x1E. Capture changes it to MarkA/MarkB
-        // (gTryCaptureObjective); use the live mark rather than reading the original record again.
+        // gInitEntityBase copies obj+0x23 from tACT source +0x1E (8002A5F4.c:132) and the 0x3E arm of
+        // the entry pass overwrites it (8004CECC.c:111-113); Capture changes it to MarkA/MarkB
+        // (gTryCaptureObjective). Read that live byte rather than the original record again.
         var entities = new List<RadarEntityBlip>();
         if (_entities is { } world)
         {
@@ -1114,9 +1115,11 @@ public sealed partial class LevelScene
                 if (entity.RuntimeId <= 0) continue;
                 int type = entity switch
                 {
+                    // The Csac loader seeds its own bytes straight from the slot's tACT record and does
+                    // not write the live +0x23 (CsacUnitSpawner, outside this change).
                     SpawnedCsacUnit unit => unit.SourceSlot.Record.U8(0x1E),
                     CaptureObjective objective => objective.Mark,
-                    _ => 0,
+                    _ => entity.Word23,
                 };
                 if (type == 0) continue;
                 var (x, z) = entity.GroundPosition;

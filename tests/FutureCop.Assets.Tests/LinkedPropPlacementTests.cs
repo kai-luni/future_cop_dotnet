@@ -536,11 +536,12 @@ public class LinkedPropPlacementTests
         Assert.Equal(5, prop.PropFlags);
         Assert.Equal(0x200, prop.Yaw);
 
-        // Next frame consumes (0x2D, 1): flag 0x04 clears, foreign (0x3E, 0) stays queued,
-        // and mode-0 steering turns by dt * 2.
+        // Next frame: the entry pass of func_8004CECC applies (0x3E, 0) at :179 - the arm stores the
+        // argument at obj+0x23 (8004CECC.c:111-113) and compacts the pair - and the prop tick of :180
+        // then consumes (0x2D, 1): flag 0x04 clears and mode-0 steering turns by dt * 2.
         AdvanceOneSoloFrame(scene);
-        Assert.Equal(1, pads.QueuedCommandCount(entity));
-        Assert.Equal(((byte)0x3E, (byte)0), pads.CommandQueueOf(entity)[0]);
+        Assert.Equal(0, pads.QueuedCommandCount(entity));
+        Assert.Equal(0, entity.Word23);                          // the shipped argument is 0
         Assert.Equal(1, prop.PropFlags);
         int expectedYaw1 = (0x200 + RetailClock.LocomotionTicks * 2) & 0xFFF;
         Assert.Equal(expectedYaw1, prop.Yaw);
@@ -556,10 +557,9 @@ public class LinkedPropPlacementTests
         byte[] stopBytes = pool.Slice(0x315)[..4].ToArray();
         Assert.Equal(new byte[] { 0xB7, 0xAD, 0x80, 0x38 }, stopBytes);
         RpnsScriptVm.Execute(stopBytes, pads.VmState);
-        Assert.Equal(2, pads.QueuedCommandCount(entity));
-        AdvanceOneSoloFrame(scene);
         Assert.Equal(1, pads.QueuedCommandCount(entity));
-        Assert.Equal(((byte)0x3E, (byte)0), pads.CommandQueueOf(entity)[0]);
+        AdvanceOneSoloFrame(scene);
+        Assert.Equal(0, pads.QueuedCommandCount(entity));
         Assert.Equal(5, prop.PropFlags);
         Assert.Equal(expectedYaw2, prop.Yaw);
         AdvanceOneSoloFrame(scene);
@@ -1054,11 +1054,13 @@ public class LinkedPropPlacementTests
     /// <summary>
     /// Todo 77 type-6 receiver, queue half: a foreign opcode ahead of the stop send is not
     /// swallowed. gDispatchModelVariantCommands.c:91-94 leaves an unknown opcode in place
-    /// (asm 0x8002CBF0-F4) and compacts only the consumed slot (func_8002A5B4), so the <c>0x3E</c>
-    /// pair - the shipped M3B 0x1f3 neighbour, handled by func_8004CECC and by no prop consumer -
-    /// stays at slot 0 across both the :170 pass and the scheduler pass of :172, while the
-    /// <c>0x2D</c> behind it is consumed and the tick still turns. Removing the dispatch call of
-    /// :170 fails at the flag, queue and frozen-yaw assertions.
+    /// (asm 0x8002CBF0-F4) and compacts only the consumed slot (func_8002A5B4), so the <c>0x51</c>
+    /// pair - handled by neither the prop consumer nor the entry pass of func_8004CECC
+    /// (<c>8004CECC.c:76-211</c>) - stays at slot 0 across both the :170 pass and the scheduler pass
+    /// of :172, while the <c>0x2D</c> behind it is consumed and the tick still turns. Removing the
+    /// dispatch call of :170 fails at the flag, queue and frozen-yaw assertions. The pair was
+    /// <c>0x3E</c> before todo 229: that kind is an arm of the entry pass itself
+    /// (<c>8004CECC.c:111-113</c>), so the pass consumes it before the prop tick.
     /// </summary>
     [ConftFact]
     public void CactType6Prop_ForeignOpcodeAheadOfTheStopSend_StaysQueued()
@@ -1074,13 +1076,13 @@ public class LinkedPropPlacementTests
         var walker = scene.Walker!;
         (walker.X, walker.Y, walker.Z) = (entity.X + 3000, entity.Y, entity.Z);
 
-        Assert.True(pads.SendEntityCommand(entity, 0x3E, 7));
+        Assert.True(pads.SendEntityCommand(entity, 0x51, 7));
         Assert.True(pads.SendEntityCommand(entity, 0x2D, 0));
         Assert.Equal(2, queue.Count);
         AdvanceOneSoloFrame(scene);
         Assert.Equal(5, prop.PropFlags);                         // the 0x2D behind the foreign slot ran
         Assert.Equal(1, queue.Count);                            // and only that slot was consumed
-        Assert.Equal(((byte)0x3E, (byte)7), queue[0]);
+        Assert.Equal(((byte)0x51, (byte)7), queue[0]);
         Assert.Equal(heading, prop.Yaw);                         // :173 skipped the mode-0 turn
 
         Assert.True(pads.SendEntityCommand(entity, 0x2D, 1));
@@ -1088,7 +1090,7 @@ public class LinkedPropPlacementTests
         AdvanceOneSoloFrame(scene);
         Assert.Equal(1, prop.PropFlags);
         Assert.Equal(1, queue.Count);
-        Assert.Equal(((byte)0x3E, (byte)7), queue[0]);
+        Assert.Equal(((byte)0x51, (byte)7), queue[0]);
         Assert.Equal((heading + RetailClock.LocomotionTicks * prop.Speed) & 0xFFF, prop.Yaw);
     }
 }

@@ -449,16 +449,10 @@ public sealed class PurchasePadSystem
         };
 
         // gSendEntityCommand (8004DA84.c:81-87) stores the pair in the addressed entity's obj +0x0C
-        // slots whatever the kind. The port binds those slots for spawned Csac units and Cact
-        // linked props (IEntityCommandTarget.CommandQueue), whose tick consumers are the linked-prop
-        // dispatch (gUpdatePropTick.c:170) and the attack scheduler pass that follows (:172 ->
-        // gStepAttackScheduler.c:162-167 -> gApplyAttackCommands.c:61-108) over the same queue; the
-        // other entity classes keep their kind-specific handlers, so only command-queue targets
-        // receive the unhandled kinds of the tag/group walks.
-        bool SendToListedEntity(LiveEntity entity, int kind, int value)
-        {
-            return entity is IEntityCommandTarget && SendEntityCommand(entity, kind, value);
-        }
+        // slots whatever the kind. The entry pass of func_8004CECC applies every kind for every live
+        // entity, so the tag/group/team walks store for all of them; the IEntityCommandTarget classes
+        // keep the same queue object their own tick consumers read (linked-prop variant dispatch,
+        // attack scheduler, pad message 6).
 
         // RPNS op 56 (8004DC64.c:46-62): map zones, timers and the no-op bypass the entity list.
         var prevTag = VmState.OnCommandByTag;
@@ -491,7 +485,7 @@ public sealed class PurchasePadSystem
                             break;
                         default:
                             // 8004DC64.c:58-62: every other kind goes to the matching entity's slots.
-                            SendToListedEntity(entity, op, arg);
+                            SendEntityCommand(entity, op, arg);
                             break;
                     }
                 }
@@ -514,7 +508,7 @@ public sealed class PurchasePadSystem
                         ? target.CommandGroup
                         : EntityCommandDispatch.GroupOf(entity);
                     if (entityGroup == group)
-                        SendToListedEntity(entity, kind, value);
+                        SendEntityCommand(entity, kind, value);
                 }
             }
             prevGroup?.Invoke(group, kind, value);
@@ -1488,17 +1482,22 @@ public sealed class PurchasePadSystem
     internal ReadOnlySpan<PendingEntityCommand> PendingCommands => _pendingCommands;
 
     /// <summary>
-    /// The entry pass of func_8004CECC (<c>8004CECC.c:67-241</c>) for the kinds this port routes, and
-    /// the retry walk of gStepPendingMessages (func_8004DB74, <c>8004DB74.c</c>) that precedes it.
-    /// It walks the frame's active table D_800A8F90 (<see cref="EntityWorld.Active"/>, the same set
+    /// The entry pass of func_8004CECC (<c>8004CECC.c:67-241</c>) and the retry walk of
+    /// gStepPendingMessages (func_8004DB74, <c>8004DB74.c</c>) that precedes it. It walks the frame's
+    /// active table D_800A8F90 (<see cref="EntityWorld.Active"/>, the same set
     /// gApplyRadialContactDamage reads): every active entity with a positive runtime id consumes up to
     /// four queued pairs. An entity the frame's cull dropped keeps its pairs queued, so a command
     /// never runs earlier than in retail. <see cref="TargetCandidates"/> is not the set to walk here:
     /// it is the map-zone scan's projection of the table (only the entities that expose the Csac node
     /// fields, with a null slot for every other active entity), so an entity without them would lose
-    /// its commands. A 0x3D sets the reset bit, the no-retire bit for the value 1
-    /// and runs gRetireEntity (func_8004D958, <c>8004CECC.c:108-114</c>). Compaction follows
-    /// func_8002A5B4 (<c>:232</c>); a kind without a handler here is skipped but stays queued.
+    /// its commands. The arms are the retail ones: 0x38/0x41/0x42/0x43/0x3A write the header words,
+    /// 0x39 clears the sound bit before the +0x21 store, 0x3B/0x3F/0x40/0x45 toggle flag bits, 0x3C
+    /// clears 0x1000080 and sends message 14, 0x3D sets the reset bit (plus the no-retire bit for the
+    /// value 1) and runs gRetireEntity (func_8004D958, <c>:106-113</c>), 0x3E writes the radar mark
+    /// byte, 0x44 writes the model UV offset and 0x64/0x65 report a spawn command
+    /// (<see cref="EntityWorld.OnSpawnCommand"/>). 0x38/0x44/0x45 also mirror onto the children of
+    /// kinds 1/20/28 (<c>:122-205</c>). Compaction follows func_8002A5B4 (<c>:212</c>); a kind without
+    /// a handler here advances the cursor and stays queued (<c>:207-211</c>).
     /// </summary>
     /// <param name="world">
     /// The entity world whose active table D_800A8F90 the pass walks (<see cref="EntityWorld.Active"/>,
@@ -1517,21 +1516,152 @@ public sealed class PurchasePadSystem
         {
             if (entity.RuntimeId == 0) continue;                                  // :69-71
             if (!_commandQueues.TryGetValue(entity, out var queue)) continue;
-            // :76-240 reads entry 0, applies the kind and compacts the pair away; retail keeps
-            // reading the moved-up entry with the index unchanged, so one entity can run four pairs.
+            if (queue.Count == 0) continue;                                       // :73-76
+            // :76-240 reads the entry at index, applies the arm and compacts the pair away; retail
+            // leaves the index alone, so the loop re-reads the pair that moved up and one entity can
+            // run four pairs. The default arm advances the cursor instead and keeps the pair.
             for (int index = 0; index < EntityCommandQueue.SlotCount && index < queue.Count;)
             {
-                var (kind, value) = queue[index];
-                if (kind != 0x3D) { index++; continue; }
-                entity.Flags |= LiveEntity.ResetFlag;                             // :109
-                if (value == 1) entity.Flags |= LiveEntity.NoRetireScriptFlag;     // :110-112
-                LiveEntity.Retire(entity, world);                                 // :113
-                queue.RemoveAt(index);
+                var (op, arg) = queue[index];
+                switch (op)
+                {
+                    case 0x39:
+                        // :83-89: the positional channel stop (gStopSoundChannelByIndex,
+                        // func_800457B8) has no counterpart - the port allocates no channels, see
+                        // LiveEntity.Retire - but the flag clear and the +0x21 store are retail's.
+                        if ((entity.Flags & 0x400000) != 0) entity.Flags &= ~0x400000u;
+                        entity.Word21 = arg;
+                        break;
+                    case 0x3A:
+                        entity.Word1A = arg;                                      // :90-92
+                        break;
+                    case 0x3B:
+                        // :180-183: the inverted test of this one arm.
+                        if (arg != 0) entity.Flags &= ~4u;
+                        else entity.Flags |= 4u;
+                        break;
+                    case 0x3C:
+                    {
+                        entity.Flags &= ~0x1000080u;                              // :94
+                        // :97-103: a small argument turns into "one more than the current health",
+                        // i.e. a lethal hit; the mask clears it for an entity already at or below 0.
+                        short damage = arg < 2
+                            ? (entity.Health >= 0 ? unchecked((short)((ushort)entity.Health + 1)) : (short)0)
+                            : unchecked((short)arg);
+                        // :104: the payload is {0, value, kind 1, null attacker} of message 14.
+                        if (damage > 0)
+                            entity.HandleMessage(14, world, new DirectHit(0, damage, 1, null));
+                        break;
+                    }
+                    case 0x3D:
+                        entity.Flags |= LiveEntity.ResetFlag;                     // :107
+                        if (arg == 1) entity.Flags |= LiveEntity.NoRetireScriptFlag; // :108
+                        LiveEntity.Retire(entity, world);                         // :109
+                        break;
+                    case 0x3E:
+                        entity.Word23 = arg;                                      // :111-113
+                        break;
+                    case 0x3F:
+                        if (arg != 0) entity.Flags |= 0x1000080u;                 // :114-117
+                        else entity.Flags &= ~0x1000080u;
+                        break;
+                    case 0x40:
+                        if (arg != 0) entity.Flags |= 0x20000u;                   // :118-121
+                        else entity.Flags &= ~0x20000u;
+                        break;
+                    case 0x38:
+                    {
+                        // :122-141: health = arg * 100, mirrored onto the child of a kind-20 entity and
+                        // onto the four child slots of a kind-28 entity.
+                        short health = unchecked((short)(arg * 100));
+                        entity.Health = health;
+                        if (entity.DispatchType is 20 or 28)
+                        {
+                            for (int slot = 0; slot < ChildSlotCount(entity); slot++)
+                                if (ChildSlot(entity, slot) is { } child) child.Health = health;
+                        }
+                        break;
+                    }
+                    case 0x41:
+                        entity.Health = arg;                                      // :142-144
+                        break;
+                    case 0x42:
+                        entity.Group17 = arg;                                     // :145-147
+                        break;
+                    case 0x43:
+                        entity.Team18 = arg;                                      // :148-150
+                        break;
+                    case 0x44:
+                    {
+                        // :151-174: the model UV offset. The high byte is arg >> 8, which for the
+                        // zero-extended byte is always 0 (asm 0x8004D184: sra $a3, $s1, 8).
+                        entity.Uv92 = 0;
+                        entity.Uv93 = arg;
+                        if (entity.DispatchType is 1 or 20 or 28)
+                        {
+                            byte high = (byte)(arg >> 8);
+                            for (int slot = 0; slot < ChildSlotCount(entity); slot++)
+                            {
+                                if (ChildSlot(entity, slot) is not { } child) continue;
+                                child.Uv92 = high;
+                                child.Uv93 = arg;
+                            }
+                        }
+                        break;
+                    }
+                    case 0x45:
+                    {
+                        // :184-205: hide (clear 0x20) or show the entity and its children.
+                        if (arg != 0) entity.Flags &= ~0x20u;
+                        else entity.Flags |= 0x20u;
+                        if (entity.DispatchType is 1 or 20 or 28)
+                        {
+                            for (int slot = 0; slot < ChildSlotCount(entity); slot++)
+                            {
+                                if (ChildSlot(entity, slot) is not { } child) continue;
+                                if (arg != 0) child.Flags &= ~0x20u;
+                                else child.Flags |= 0x20u;
+                            }
+                        }
+                        break;
+                    }
+                    case 0x64:
+                    case 0x65:
+                        // :176-179: gDispatchSpawnCommand (func_8003FD10) - 0x64 spawns
+                        // (gSpawnTypeAtOwner, func_800402DC), 0x65 retires by owner and kind
+                        // (func_8003FB90). The spawn cell table is not ported, so the world only
+                        // reports the pair; the entry is consumed like every handled one.
+                        world.OnSpawnCommand?.Invoke(op, entity, arg);
+                        break;
+                    default:
+                        index++;                                                  // :207-211
+                        continue;
+                }
+                queue.RemoveAt(index);                                             // :212
                 applied++;
             }
         }
         return applied;
     }
+
+    /// <summary>
+    /// Number of child pointers the propagation arms of the entry pass walk: the four +0x158 slots of
+    /// a kind-28 entity, otherwise the single child of kinds 1 and 20 (<c>8004CECC.c:154-174</c>).
+    /// </summary>
+    private static int ChildSlotCount(LiveEntity entity) => entity.DispatchType == 28 ? 4 : 1;
+
+    /// <summary>
+    /// The child a propagation arm reaches for <paramref name="slot"/> (<c>8004CECC.c:160-166</c> and
+    /// asm 0x8004D18C-0x8004D1E4): +0xDC of a kind-1 entity, children[0] (+0x158) of a kind-20 entity
+    /// and the slot-th +0x158 pointer of a kind-28 entity.
+    /// </summary>
+    private static LiveEntity? ChildSlot(LiveEntity entity, int slot) => entity.DispatchType switch
+    {
+        1 => slot == 0 ? entity.ChildDC : null,
+        20 => slot == 0 ? entity.Children[0] : null,
+        28 => entity.Children[slot],
+        _ => null,
+    };
 
     // gEnqueuePendingMessage (8004D9EC.c:52-68): the first free of the 16 message entries with the
     // target's current id and a 600-tick timer; a full table reports failure before the target is
