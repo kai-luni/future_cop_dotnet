@@ -36,7 +36,8 @@ public sealed class BeamProductPathTests
         var (sx, _, sz) = scene.MechWorld;
         int ground = LevelGround.Height(scene.Map, sx, 0x200000, sz, out _);
 
-        var weapons = new LevelWeapons(new MisFile(mis));
+        scene.EnableFiring();
+        var weapons = scene.Weapons!;
         var def = weapons.RecordOf(WeaponSlots.PrimarySlot)!.HalfB!;
         Assert.Equal(1, def.Half);
 
@@ -84,7 +85,8 @@ public sealed class BeamProductPathTests
         var (sx, _, sz) = scene.MechWorld;
         int ground = LevelGround.Height(scene.Map, sx, 0x200000, sz, out _);
 
-        var weapons = new LevelWeapons(new MisFile(mis));
+        scene.EnableFiring();
+        var weapons = scene.Weapons!;
         var def = weapons.RecordOf(WeaponSlots.PrimarySlot)!.HalfB!;
         var beam = new Beam(def, sx, ground + 0x100000, sz, new[] { 0x10000, 0, 0 }, 0x2000);
         var end = beam.End;

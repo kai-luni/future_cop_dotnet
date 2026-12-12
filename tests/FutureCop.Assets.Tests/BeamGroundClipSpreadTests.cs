@@ -37,7 +37,8 @@ public sealed class BeamGroundClipSpreadTests
         // depend on the walker's body height.
         int ground = LevelGround.Height(scene.Map, sx, 0x200000, sz, out _);
 
-        var weapons = new LevelWeapons(new MisFile(mis));
+        scene.EnableFiring();
+        var weapons = scene.Weapons!;
         var def = weapons.RecordOf(WeaponSlots.PrimarySlot)!.HalfB!;
         Assert.Equal(1, def.Half);
         Assert.Equal(2, def.ObjWord00);
