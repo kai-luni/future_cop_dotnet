@@ -115,7 +115,7 @@ public class ResultsTextBlockTests
     }
 
     [RetailFact]
-    public void SoloResultsPanelDecodesTheRetailColumnWithTheLiveSessionWords()
+    public void SoloResultsPanelDrawsThePlayerBlockRowsOfBothColumns()
     {
         string disc = Assert.IsType<string>(LevelTerrainTests.FindDisc());
         var level = new LevelScene(Path.Combine(disc, "PA", "CONFT.MIS"));
@@ -129,28 +129,175 @@ public class ResultsTextBlockTests
         level.AdvanceSoloFrame(1, 0, 0, AnalogPad.Digital);
         Assert.Equal(MatchOutcome.Victory, level.MatchResult);
 
-        // Retail reads the words at draw time (80028164:164 -> 80027F80:84 -> 80059E9C:41), so the
-        // rows follow the live session bank of the running match.
+        // The middle stat stream D_8009AC2C is { 0x4C, 0x4D, 0x4E, 0x53, 0x4F, 0x50, 0x51, 0x52 }: the
+        // session ids 12/13/14 and then the player-block ids 19 and 15..18 of gGetPlayerResultsStat
+        // (:89-90 for 19, :78 for 15/16, :74-78 for 17/18). The centre label stream draws the rows
+        // D_8009F2C0 names for them: ids 14/16/17 (Outposts Claimed, Current Points, Points Scored)
+        // and 18/19/20/21/22 (Total Time, First Death, First Outpost, Time as Walker, Time as
+        // Hovercraft).
         vm.GameSession[0x21] = 4212;
         vm.GameSession[0x19] = 6300;
         vm.GameSession[0x1F] = 7400;
+        vm.GameSession[0x22] = 4213;
+        vm.GameSession[0x1A] = 6301;
+        vm.GameSession[0x20] = 7401;
         var rows = level.ResultRows;
 
-        // Only the three session-word ids are ported; the player-block rows of the stream draw
-        // nothing and are omitted (see the deviation on ResultsTextBlock.Draw, todo 223).
-        Assert.Equal(new[] { "Outposts Claimed", "Current Points", "Points Scored" },
-            rows.Select(row => row.Label).ToArray());
-        Assert.Equal(new[] { "4212", "6300", "7400" }, rows.Select(row => row.Player).ToArray());
         Assert.Equal(new[]
         {
-            vm.GameSession[0x22].ToString(), vm.GameSession[0x1A].ToString(), vm.GameSession[0x20].ToString(),
-        }, rows.Select(row => row.Opponent).ToArray());
+            "Outposts Claimed", "Current Points", "Points Scored", "Total Time", "First Death",
+            "First Outpost", "Time as Walker", "Time as Hovercraft",
+        }, rows.Select(row => row.Label).ToArray());
 
-        // A second write shows through the same call: nothing is latched by the panel. Deviation from
-        // retail, which reuses the words of its first drawn frame (gDrawPlayerResultsScreen.c:201 ->
-        // gDrawResultsTextBlock.c:79-84, todo 223).
+        // The session rows follow the live words of both columns (0x21/0x19/0x1F and, without a
+        // player, 0x22/0x1A/0x20 of gGetPlayerResultsStat.c:48-61).
+        Assert.Equal(new[] { "4212", "6300", "7400" }, rows.Take(3).Select(row => row.Player).ToArray());
+        Assert.Equal(new[] { "4213", "6301", "7401" }, rows.Take(3).Select(row => row.Opponent).ToArray());
+
+        // The five player-block rows draw a line on both sides. No ported code writes the block words
+        // yet (the writer audit of todo 223), so both columns render the zero of a fresh block: the
+        // ids from 15 on print as the 300-tick time (gDrawResultsTextBlock.c:96-98). The no-player
+        // column substitutes gPlayerEntities[0]->player for id 19 (:89), answers 0 for 17/18
+        // (:70-71) and reads the module defaults table of :86 for 15/16, which the port holds empty.
+        Assert.Equal(new[] { "00:00", "00:00", "00:00", "00:00", "00:00" },
+            rows.Skip(3).Select(row => row.Player).ToArray());
+        Assert.Equal(new[] { "00:00", "00:00", "00:00", "00:00", "00:00" },
+            rows.Skip(3).Select(row => row.Opponent).ToArray());
+
+        // The block of the column is the live player unit of that side: the panel is the port's
+        // player block, not a second copy of the session words.
+        Assert.Equal(0, walker.Port);
+    }
+
+    [RetailFact]
+    public void ResultsWordRowsFreezeOnTheFirstDrawAndTheNextEntryClearsThem()
+    {
+        string disc = Assert.IsType<string>(LevelTerrainTests.FindDisc());
+        var level = new LevelScene(Path.Combine(disc, "PA", "CONFT.MIS"));
+        level.EnableMechMovement();
+        level.EnableObjectives();
+        var pads = Assert.IsType<PurchasePadSystem>(level.PurchasePads);
+        var vm = pads.VmState;
+        vm.SessionPointerBank[2] = 1;
+        vm.GameSession[0x40 / 4] = 0;
+        level.AdvanceSoloFrame(1, 0, 0, AnalogPad.Digital);
+        Assert.Equal(MatchOutcome.Victory, level.MatchResult);
+
+        // The frame loop re-copies the score words from the match every frame, so the words the draw
+        // reads are written after the entry frame, like the VM writes of the production path.
+        vm.GameSession[0x19] = 6300;
+
+        // The first draw of the entry fetches the raw words (gDrawPlayerResultsScreen.c:121 resets the
+        // cursor, :201 leaves word 0 zero), so this read is retail's first results frame.
+        Assert.Equal("6300", level.ResultRows[1].Player);
+
+        // gDrawPlayerResultsScreen.c:201 sets word 0 after that frame, so the later frames re-render
+        // the words of gDrawResultsTextBlock.c:79-84 instead of re-reading the session bank.
         vm.GameSession[0x19] = 6301;
+        Assert.Equal("6300", level.ResultRows[1].Player);
+
+        // A new entry re-allocates the block (gDrawPlayerResultsScreen.c:108-111), so the next draw is
+        // a fetch frame again and follows the live words.
+        level.ResetResultsTextBlock();
         Assert.Equal("6301", level.ResultRows[1].Player);
+    }
+
+    [Fact]
+    public void AnUnansweredStatWordStillStepsTheCursorSoTheNextRowKeepsItsIndex()
+    {
+        // A stream whose first stat code is an id the port cannot answer (0x4F = 15, the defaults
+        // table word of a no-player column) and whose second is a modelled one (0x51 = 17, the
+        // walker time word). gDrawResultsTextBlock.c:85 steps the raw-word cursor for both.
+        byte[] stream = { 0x4F, 0x51, 0x1B };
+        var scratch = new ResultsTextBlockScratch { Cursor = 3 };
+        var queried = new List<int>();
+        var first = new List<ResultsTextLine>();
+
+        ResultsTextBlock.Draw(HostLabels, stream, 100, 8,
+            id => { queried.Add(id); return id == 0x11 ? 9000 : null; }, FixtureWidth, scratch, first);
+
+        Assert.Equal(new[] { 15, 17 }, queried);
+        // The unanswered row draws nothing (deviation, see Draw) but stores no word; the modelled one
+        // lands on the word the cursor had reached.
+        Assert.Equal(new ResultsTextLine("00:30", 98, 42, 8), Assert.Single(first));
+        Assert.Equal(5, scratch.Cursor);
+        Assert.Equal(0, scratch[3]);
+        Assert.Equal(9000, scratch[4]);
+
+        // The re-render of the same entry starts at word 3 again and reads the words back at the same
+        // indices: the modelled row keeps its value, the unanswered one shows the unwritten word.
+        scratch.Cursor = 3;
+        scratch.Reuse = true;
+        var reuse = new List<ResultsTextLine>();
+        ResultsTextBlock.Draw(HostLabels, stream, 100, 8, id => { queried.Add(id); return null; },
+            FixtureWidth, scratch, reuse);
+
+        Assert.Equal(new[] { 15, 17 }, queried);
+        Assert.Equal(new[]
+        {
+            new ResultsTextLine("00:00", 98, 33, 8),
+            new ResultsTextLine("00:30", 98, 42, 8),
+        }, reuse);
+        Assert.Equal(5, scratch.Cursor);
+    }
+
+    [Fact]
+    public void PlayerBlockIdsFollowTheCHostVectors()
+    {
+        // tests/host/leaf_hw_free_a_harness.c:803-880 (@leaf 80059E9C): one player block with -1501 at
+        // +0x20, 1602 at +0x24, a = 700, b = -250 and index 1; a defaults table with 0x4321 at
+        // values[5] and 1555/-1666 at +0x48/+0x4C; the fallback block with a = 3000, b = 450.
+        var session = new int[0x30];
+        for (int i = 0; i < session.Length; i++) session[i] = 1000 + i * 7;
+        var block = new PlayerStatWords { A = 700, B = -250 };
+        SetWord32(block, 0x10, -1501);
+        SetWord32(block, 0x12, 1602);
+        block[5] = 0xBEEF;
+        var defaults = new PlayerStatWords();
+        defaults[5] = 0x4321;
+        SetWord32(defaults, 0x10, 1555);
+        SetWord32(defaults, 0x12, -1666);
+        var fallback = new PlayerStatWords { A = 3000, B = 450 };
+
+        // Ids below 15: the zero-extended u16 of the block, or of the defaults table without a player
+        // (gGetPlayerResultsStat.c:65-66).
+        Assert.Equal(0xBEEF, PlayerResultsStats.Resolve(session, 1, block, fallback, defaults, 5));
+        Assert.Equal(0x4321, PlayerResultsStats.Resolve(session, null, null, fallback, defaults, 5));
+
+        // Ids 12..14 are session words indexed by the signed block index (:48-61), 0x22/0x1A/0x20
+        // without a player.
+        Assert.Equal(session[0x22], PlayerResultsStats.Resolve(session, 1, block, fallback, defaults, 12));
+        Assert.Equal(session[0x1A], PlayerResultsStats.Resolve(session, 1, block, fallback, defaults, 13));
+        Assert.Equal(session[0x20], PlayerResultsStats.Resolve(session, 1, block, fallback, defaults, 14));
+        Assert.Equal(session[0x22], PlayerResultsStats.Resolve(session, null, null, fallback, defaults, 12));
+
+        // Ids 15/16: the s32 at +0x20/+0x24 of the block (:78) or at +0x48/+0x4C of the defaults
+        // table (:86), aliasing two u16 value words.
+        Assert.Equal(-1501, PlayerResultsStats.Resolve(session, 1, block, fallback, defaults, 15));
+        Assert.Equal(1602, PlayerResultsStats.Resolve(session, 1, block, fallback, defaults, 16));
+        Assert.Equal(1555, PlayerResultsStats.Resolve(session, null, null, fallback, defaults, 15));
+        Assert.Equal(-1666, PlayerResultsStats.Resolve(session, null, null, fallback, defaults, 16));
+        // Without the defaults table those two ids have no word to print.
+        Assert.Null(PlayerResultsStats.Resolve(session, null, null, fallback, null, 15));
+        Assert.Null(PlayerResultsStats.Resolve(session, null, null, fallback, null, 16));
+
+        // Ids 17/18: a and b of the block, 0 without a player (:70-71, :74-78).
+        Assert.Equal(700, PlayerResultsStats.Resolve(session, 1, block, fallback, defaults, 17));
+        Assert.Equal(-250, PlayerResultsStats.Resolve(session, 1, block, fallback, defaults, 18));
+        Assert.Equal(0, PlayerResultsStats.Resolve(session, null, null, fallback, defaults, 17));
+        Assert.Equal(0, PlayerResultsStats.Resolve(session, null, null, fallback, defaults, 18));
+
+        // From 19 on the sum a + b, substituting gPlayerEntities[0]->player without a column (:88-90).
+        Assert.Equal(450, PlayerResultsStats.Resolve(session, 1, block, fallback, defaults, 19));
+        Assert.Equal(3450, PlayerResultsStats.Resolve(session, null, null, fallback, defaults, 19));
+        Assert.Equal(450, PlayerResultsStats.Resolve(session, 1, block, fallback, defaults, 25));
+    }
+
+    /// <summary>Writes the two u16 value words the ids 15 and 16 alias (gGetPlayerResultsStat.c:78).</summary>
+    private static void SetWord32(PlayerStatWords block, int firstValue, int value)
+    {
+        block[firstValue] = unchecked((ushort)value);
+        block[firstValue + 1] = unchecked((ushort)(value >> 16));
     }
 
     private static byte[] LoadSlus()
