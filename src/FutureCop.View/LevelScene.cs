@@ -3725,7 +3725,8 @@ public sealed partial class LevelScene
         // mech too and only the mech it does not view can be hidden: player 1's pass sets +0x24 bit
         // 0x20 on player 2 while player 2's info +0x324 > 0 (gRunSessionFrame.c:239-243) and player
         // 2's pass sets it on player 1 the same way (:278-282); gEntityBaseHandler.c:83-87 skips the
-        // draw of an entity carrying that bit. The solo pass (:250, solo frame) sets it on nobody.
+        // draw of an entity carrying that bit. The solo frame is another function and sets it on
+        // nobody.
         bool hidesSecond = pass.PlayerCount != 1 && pass.Player == 0 && _secondPlayerUnit is { DamageTimer324: > 0 };
         bool hidesFirst = pass.PlayerCount != 1 && pass.Player == 1 && _playerUnit is { DamageTimer324: > 0 };
         // gRetirePlayerUnit.c:110-111 sets 0x800000 on the dead player, which hides the corpse in the
