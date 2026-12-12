@@ -1008,13 +1008,17 @@ public sealed class SplitScreenViewTests
     }
 
     [ConftFact]
-    public void SplitRenderingNeedsTheSecondPlayerAndTheSoftwarePath()
+    public void SplitRenderingNeedsTheSecondPlayerAndAcceptsASink()
     {
         var solo = SplitScreenFrameDriverTests.StartConftLevel(menuDowns: 2);
         Assert.Throws<InvalidOperationException>(() => solo.Level!.RenderSplit(solo.Camera, solo.Camera));
+        // A sink no longer blocks the split frame (todo 236): both region passes emit into it, each
+        // opened by its own draw area (gSubmitRenderFrame.c:251-264), see SplitSinkTests.
         var flow = SplitScreenFrameDriverTests.StartConftLevel(menuDowns: 3);
         flow.Level!.Sink = new NullSink();
-        Assert.Throws<InvalidOperationException>(() => flow.Level.RenderSplit(flow.Camera, flow.SecondCamera));
+        flow.Level.RenderSplit(flow.Camera, flow.SecondCamera);
+        Assert.NotNull(flow.Level.LastSplitPasses[1]);
+        Assert.True(flow.Level.LastSplitPasses[0]!.QueuedPrimitives > 0);
     }
 
     private sealed class NullSink : IPrimitiveSink

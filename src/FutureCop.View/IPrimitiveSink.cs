@@ -21,6 +21,22 @@ namespace FutureCop.View;
 /// </remarks>
 public interface IPrimitiveSink
 {
+    /// <summary>
+    /// Sets the draw area of the primitives that follow, in PS1 screen pixels and exclusive at
+    /// <paramref name="x1"/> / <paramref name="y1"/>. A two-player frame starts every region pass
+    /// with one (<c>gBuildDrawAreaPacket</c> of <c>gSubmitRenderFrame.c:251-264</c>): the 0xA0-wide
+    /// column the sub-screen owns, so the GPU clips what the software raster clips. The solo frame
+    /// sets none and keeps the whole 320x240 screen.
+    /// </summary>
+    /// <remarks>
+    /// The default body ignores the command, which suits a recording sink that only counts
+    /// primitives; the GPU emitter keeps it in the command stream so the renderer can scissor each
+    /// pass (FutureCop.Gpu.SceneBridge.SceneCommandEmitter).
+    /// </remarks>
+    void SetDrawArea(int x0, int y0, int x1, int y1)
+    {
+    }
+
     /// <summary>One textured, colour-modulated triangle; <paramref name="semi"/> is packet bit 1.</summary>
     void TexturedTriangle(
         int x0, int y0, int u0, int v0, byte r0, byte g0, byte b0,

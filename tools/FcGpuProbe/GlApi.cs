@@ -290,6 +290,9 @@ internal sealed class GlApi : IGpuApi
     [DllImport(Lib, EntryPoint = "glViewport")]
     private static extern void glViewport(int x, int y, int width, int height);
 
+    [DllImport(Lib, EntryPoint = "glScissor")]
+    private static extern void glScissor(int x, int y, int width, int height);
+
     [DllImport(Lib, EntryPoint = "glClear")]
     private static extern void glClear(uint mask);
 
@@ -309,6 +312,8 @@ internal sealed class GlApi : IGpuApi
     private static extern void glDrawArrays(uint mode, int first, int count);
 
     public void Viewport(int x, int y, int width, int height) => glViewport(x, y, width, height);
+
+    public void Scissor(int x, int y, int width, int height) => glScissor(x, y, width, height);
 
     public void Clear(int mask) => glClear((uint)mask);
 

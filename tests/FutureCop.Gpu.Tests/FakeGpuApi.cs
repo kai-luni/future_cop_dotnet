@@ -17,11 +17,13 @@ public sealed class DrawRecord
     public float AlphaMode;
     public float ColorScale;
     public float[] Backdrop = Array.Empty<float>();
+    public bool ScissorEnabled;
+    public (int X, int Y, int Width, int Height) Scissor;
 
     public override string ToString() =>
         $"draw(mode={Mode}, first={First}, count={Count}, tex={Texture}, blend={BlendEnabled}, " +
         $"eq={BlendEquation}, src={BlendSource}, dst={BlendDestination}, alpha={AlphaMode}, scale={ColorScale}, " +
-        $"backdrop=[{string.Join(",", Backdrop)}])";
+        $"backdrop=[{string.Join(",", Backdrop)}], scissor={(ScissorEnabled ? Scissor.ToString() : "off")})";
 }
 
 /// <summary>
@@ -42,6 +44,7 @@ public sealed class FakeGpuApi : IGpuApi
     internal int NextBufferAllocationError { get; set; }
     internal int NextTextureUploadError { get; set; }
     public List<(int X, int Y, int Width, int Height)> Viewports { get; } = new();
+    public List<(int X, int Y, int Width, int Height)> Scissors { get; } = new();
     public Dictionary<int, string> UniformNames { get; } = new();
     public Dictionary<string, float[]> UniformValues { get; } = new();
     public Dictionary<int, string> ShaderSources { get; } = new();
@@ -59,6 +62,8 @@ public sealed class FakeGpuApi : IGpuApi
     public int GeneratedBuffers => _bufferIds.Count;
 
     public bool CurrentBlendEnabled { get; private set; }
+    public bool CurrentScissorEnabled { get; private set; }
+    public (int X, int Y, int Width, int Height) CurrentScissor { get; private set; }
     public int CurrentBlendEquation { get; private set; } = GlEnums.FuncAdd;
     public int CurrentBlendSource { get; private set; } = GlEnums.One;
     public int CurrentBlendDestination { get; private set; } = GlEnums.Zero;
@@ -257,18 +262,27 @@ public sealed class FakeGpuApi : IGpuApi
         Viewports.Add((x, y, width, height));
     }
 
+    public void Scissor(int x, int y, int width, int height)
+    {
+        Calls.Add($"Scissor({x},{y},{width},{height})");
+        Scissors.Add((x, y, width, height));
+        CurrentScissor = (x, y, width, height);
+    }
+
     public void Clear(int mask) => Calls.Add($"Clear({mask})");
 
     public void Enable(int cap)
     {
         Calls.Add($"Enable({cap})");
         if (cap == GlEnums.Blend) CurrentBlendEnabled = true;
+        if (cap == GlEnums.ScissorTest) CurrentScissorEnabled = true;
     }
 
     public void Disable(int cap)
     {
         Calls.Add($"Disable({cap})");
         if (cap == GlEnums.Blend) CurrentBlendEnabled = false;
+        if (cap == GlEnums.ScissorTest) CurrentScissorEnabled = false;
     }
 
     public void BlendFunc(int sourceFactor, int destinationFactor)
@@ -315,6 +329,8 @@ public sealed class FakeGpuApi : IGpuApi
             AlphaMode = Uniform("uAlphaMode").Length > 0 ? Uniform("uAlphaMode")[0] : float.NaN,
             ColorScale = Uniform("uColorScale").Length > 0 ? Uniform("uColorScale")[0] : float.NaN,
             Backdrop = Uniform("uBackdrop"),
+            ScissorEnabled = CurrentScissorEnabled,
+            Scissor = CurrentScissor,
         });
     }
 
