@@ -221,6 +221,25 @@ public sealed class SpawnTableFactory
         return InRange(position, viewAnchors);
     }
 
+    /// <summary>
+    /// Port of <c>gApplySpawnTypeFlags</c> (<c>func_8003B3F8</c>, <c>gApplySpawnTypeFlags.c:38-44</c>):
+    /// returns the newly created object's <c>+0x10</c> flags byte with the selected spawn cell's
+    /// first flag byte ORed in - only when <c>D_800A7040[row][column]</c> holds a record, so a decoy
+    /// record in the other row leaves the byte alone.
+    /// </summary>
+    /// <param name="flags10">The object's <c>+0x10</c> flags byte before the call.</param>
+    /// <param name="cellFlags">The cell's D_800A6578 flag word as the port keeps it.</param>
+    /// <param name="recordPresent"><c>gSpawnRecordMap[row][column] != 0</c>.</param>
+    /// <remarks>
+    /// The C cell is a four-byte word (<c>u8 gSpawnTypeFlags[][0x100][4]</c>) and the OR reads only
+    /// byte [0]; the port keeps the cell as a sixteen-bit flag word
+    /// (<see cref="MapObjectRegistry.GetCellFlags"/>), whose low byte is that same byte [0]. The C
+    /// masks its <c>u32 column</c> with <c>0xFF</c> before the lookup, which the port's byte column
+    /// already guarantees.
+    /// </remarks>
+    public static byte ApplySpawnTypeFlags(byte flags10, ushort cellFlags, bool recordPresent) =>
+        recordPresent ? (byte)(flags10 | (byte)(cellFlags & 0xFF)) : flags10;
+
     /// <summary>True when ground anchor <c>(ax, 0, az)</c> lies within gVectorLength3D <see cref="PlayerRange"/> of <paramref name="position"/>.</summary>
     public static bool IsWithinGroundRange((int X, int Y, int Z) position, (int X, int Z) anchor) =>
         Mech.MechMath.VectorLength3D(unchecked(position.X - anchor.X), position.Y, unchecked(position.Z - anchor.Z)) <= PlayerRange;
@@ -305,6 +324,11 @@ public sealed class SpawnTableFactory
 
         emitter.Row = row;
         emitter.Column = type;
+        // :348-350: gApplySpawnTypeFlags(object, type, arg4) merges the selected cell's first flag
+        // byte into the new object's +0x10, then row 1 sets bit 1. Both run right after the
+        // constructor and before the init callback.
+        emitter.Flags10 = ApplySpawnTypeFlags(emitter.Flags10, GetCellFlags(row, type),
+            Resolve(row, type) is not null);
         if (row == 1) emitter.Flags10 |= 2;
         emitter.WorldPosition = position;
         emitter.Matrix[9] = position.X;
