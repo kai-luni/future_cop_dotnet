@@ -406,15 +406,13 @@ public sealed class MenuFlow
             }
             case MenuScreen.Results when Level?.MatchResult is MatchOutcome outcome:
             {
-                // Stat ids 12..14 as the retail results columns resolve them (func_80059E9C): the
-                // registered player against the opponent / Sky Captain side.
-                var stats = Level.ResultStats;
-                string[] entries =
-                {
-                    $"Helipad claims: {stats.Player.Stat12} - {stats.Opponent.Stat12}",
-                    $"Score: {stats.Player.Stat13} - {stats.Opponent.Stat13}",
-                    $"Total: {stats.Player.Stat14} - {stats.Opponent.Stat14}",
-                };
+                // The retail results table, decoded from the disc's label and stat streams by
+                // gDrawResultsTextBlock (func_80027F80) with the live session words: one line per row
+                // that has a value on either player side. gGetPlayerResultsStat's player-block ids
+                // (values[], the walker/hover time words) are not ported, so those rows are omitted.
+                string[] entries = Level.ResultRows
+                    .Select(row => $"{row.Label}: {row.Player} - {row.Opponent}")
+                    .ToArray();
                 return new MenuPanel(outcome == MatchOutcome.Victory ? "Victory" : "Defeat",
                     entries, -1, "ENTER / ESC: RETURN TO MENU")
                 {
