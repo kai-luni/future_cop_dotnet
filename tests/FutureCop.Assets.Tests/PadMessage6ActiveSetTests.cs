@@ -89,4 +89,59 @@ public sealed class PadMessage6ActiveSetTests
         Assert.True(pad.IsEnabled, "cmd 0x7A did not reach the pad inside D_800A8F90");
         Assert.Equal(0, pads.QueuedCommandCount(entity));
     }
+
+    /// <summary>
+    /// Split-screen variant through <see cref="LevelScene.AdvanceSplitFrame"/>
+    /// (<c>gRunSessionFrame.c:226-229</c>): <c>gCullActiveEntitiesSplit</c>
+    /// (<c>func_8004E248</c>, <c>gCullActiveEntitiesSplit.c:80-142</c>) measures each entity
+    /// against P1 (<c>D_8009FA58</c>) and, when <c>d &gt; 0x21FFF</c> (<c>:121-136</c>), uses P2
+    /// (<c>D_8009FA5C</c>) when closer before <c>d &lt; 0x38000</c> (<c>:93, :140</c>) selects
+    /// <c>D_800A8F90</c>. One split frame delivers message 6 to a pad in P2's range even when
+    /// outside P1's range, while a pad in neither range keeps its queued command.
+    ///
+    /// RED arm: passing <c>second: null</c> in <c>LevelScene.CullActiveSplit</c> drops pad 47 from
+    /// <c>D_800A8F90</c>, so pad 47 stays disabled with its queued command unconsumed.
+    /// </summary>
+    [ConftFact]
+    public void ConftSplitFrameDeliversMessage6ToPadInSecondPlayerRangeAndSkipsPadInNeitherRange()
+    {
+        var scene = new LevelScene(LevelSceneRetirementTests.FindMission()!) { EnableCsacSpawner = true };
+        scene.EnableObjectives();
+        var pads = scene.PurchasePads!;
+
+        var p1Pad = pads.FindPad(153)!;
+        var p2Pad = pads.FindPad(47)!;
+        var farPad = pads.FindPad(53)!;
+        var p1Entity = Assert.IsType<PurchasePad.AttachmentEntity>(p1Pad.Attachment);
+        var p2Entity = Assert.IsType<PurchasePad.AttachmentEntity>(p2Pad.Attachment);
+        var farEntity = Assert.IsType<PurchasePad.AttachmentEntity>(farPad.Attachment);
+
+        // Keep Cfun T30 from queueing its own cmd 0x7A to pad 47 during this frame.
+        pads.Timers[30].Count = 0;
+        Assert.False(p2Pad.IsEnabled);
+        Assert.False(farPad.IsEnabled);
+
+        // P1 stands on pad 153; P2 stands on pad 47 (0x4CC70 > 0x38000 from P1); pad 53 is > 0xC0000
+        // from both players.
+        scene.AttachWalker(new MechBody { X = p1Pad.WorldX, Y = p1Pad.WorldY, Z = p1Pad.WorldZ, Form = 0 });
+        scene.EnableSecondPlayer();
+        var second = scene.SecondPlayer!;
+        (second.X, second.Y, second.Z) = (p2Pad.WorldX, p2Pad.WorldY, p2Pad.WorldZ);
+
+        pads.VmState.OnCommandByTag!(47, 0x7A, 1);
+        pads.VmState.OnCommandByTag!(53, 0x7A, 1);
+        Assert.Equal(1, pads.QueuedCommandCount(p2Entity));
+        Assert.Equal(1, pads.QueuedCommandCount(farEntity));
+
+        scene.AdvanceSplitFrame(Dt, 0, 0, AnalogPad.Digital, 0, AnalogPad.Digital);
+
+        Assert.Contains(p1Entity, scene.Entities!.Active);
+        Assert.Contains(p2Entity, scene.Entities.Active);
+        Assert.True(p2Pad.IsEnabled, "cmd 0x7A did not reach pad 47 inside P2's D_800A8F90 range");
+        Assert.Equal(0, pads.QueuedCommandCount(p2Entity));
+
+        Assert.DoesNotContain(farEntity, scene.Entities.Active);
+        Assert.False(farPad.IsEnabled, "message 6 (:228) must not reach a pad outside both players' ranges");
+        Assert.Equal(1, pads.QueuedCommandCount(farEntity));
+    }
 }
