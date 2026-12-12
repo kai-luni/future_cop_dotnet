@@ -220,12 +220,12 @@ public sealed partial class LevelScene
 
     /// <summary>
     /// The listener of positional world SFX (D_800A1920[0]): world X/Z plus the 4096-step yaw the
-    /// pan is rotated by. Defaults to the active view's camera eye and last rendered camera yaw,
-    /// falling back to the player position before the first <see cref="Render"/>.
+    /// pan is rotated by. Defaults to player 1's entity position and the yaw of player 1's own view
+    /// record (<c>gRunGameFrameLoop.c:160-163</c>: the slot's <c>gCamera+0x20</c> through
+    /// <c>gSelectViewRecord</c>), falling back to the last rendered angle before that camera exists.
     /// </summary>
     public Func<(int X, int Z, int Angle)>? SoundListener { get; set; }
     private int _lastCameraAngle;
-    private bool _hasEye;
 
     /// <summary>
     /// Optional second listener override for split sessions (<c>D_800A1920[1]</c>); defaults to
@@ -236,13 +236,13 @@ public sealed partial class LevelScene
     // gSetPositionAngleEntry (func_80045884, gSetPositionAngleEntry.c:39): (angle + 0x1000) % 0x1000.
     private static int NormalizeListenerAngle(int angle) => ((angle % 0x1000) + 0x1000) % 0x1000;
 
+    // gRunGameFrameLoop.c:160-163 hands gSetPositionAngleEntry the player entity's +0x50/+0x58 and
+    // the yaw of that player's own view record, so neither the rendered camera eye nor the orbit
+    // camera angle of a drawn frame is a listener source.
     private (int X, int Z, int Angle) DefaultSoundListener()
     {
-        var (x, _, z) = _hasEye ? Eye : (MechWorld.X, MechWorld.Y, MechWorld.Z);
-        int angle = _hasEye
-            ? _lastCameraAngle
-            : ChaseCamera.HasCamera ? NormalizeListenerAngle(ChaseCamera.CameraYaw) : _lastCameraAngle;
-        return (x, z, angle);
+        int angle = ChaseCamera.HasCamera ? NormalizeListenerAngle(ChaseCamera.CameraYaw) : _lastCameraAngle;
+        return (MechWorld.X, MechWorld.Z, angle);
     }
 
     private (int X, int Z, int Angle) DefaultSecondSoundListener(MechBody second)
@@ -3370,7 +3370,7 @@ public sealed partial class LevelScene
     /// Nothing is simulated: both views show the same frame.
     /// </summary>
     /// <remarks>
-    /// Afterwards player 1's view is current again (eye, view matrix, listener yaw, the frame
+    /// Afterwards player 1's view is current again (eye, view matrix, the drawn yaw, the frame
     /// counters and the scene-node diagnostics), as retail re-selects player 1's view record after the sub-screens
     /// (gRunSessionFrame.c:315). Not modelled: player 2's own mech (todo 214), and the flag 0x20 that hides the
     /// other player in some camera states (gRunSessionFrame.c:239-243, 278-282). The GPU sink path draws one view only.
@@ -3477,10 +3477,10 @@ public sealed partial class LevelScene
         var effective = ApplyCameraShake(camera.ResolvePreset(), chase);
         var view = ViewTransform.Turn(effective.Yaw, effective.Elevation, _mechCx, _mechCy, _mechCz, effective.Distance);
         LastView = view;
-        // The listener yaw of positional SFX (D_800A1920[0].angle): the active view's camera yaw in
-        // 4096-step units (gSetPositionAngleEntry.c stores (angle + 0x1000) % 0x1000).
+        // The yaw of the drawn view in 4096-step units (gSetPositionAngleEntry.c:39 stores
+        // (angle + 0x1000) % 0x1000). It reaches the listener record only as the pre-chase-camera
+        // fallback: D_800A1920[0].angle is the view record's own yaw (gRunGameFrameLoop.c:160-163).
         _lastCameraAngle = unchecked((int)Math.Round(effective.Yaw * 4096.0 / 360.0)) & 0xFFF;
-        _hasEye = true;
 
         // Eye in mech-local model units: camera = A p + T/16 vanishes at the eye -> e = -A^T T / 16.
         double[] t = { view.Tx / 16.0, view.Ty / 16.0, view.Tz / 16.0 };
