@@ -20,8 +20,8 @@ public sealed partial class LevelScene
 
             if (!_modelsById.TryGetValue(record.Model(), out var model)
                 || !model.Vertices.TryGetValue(1, out var vertices) || vertices.Count == 0) continue;
-            // Only the stationary signs here: animated props and slope-aligned actors need
-            // the type-11 entity update or terrain normal path, respectively.
+            // Only the stationary clip-less signs here: animated actors join EntityWorld as
+            // CactType11Entity; slope-aligned actors need the terrain normal path.
             if (model.AnimationClips.Count != 0 || (record.U8(0x25) & 1) != 0) continue;
 
             // gInitType11Entity.c:148-180: surface rank, signed height offset and yaw.

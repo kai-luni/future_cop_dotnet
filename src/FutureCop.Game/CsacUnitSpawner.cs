@@ -499,6 +499,14 @@ public sealed class SpawnedCsacUnit : LiveEntity, IRegisteredMapObject, ICsacNod
             StepArmyAttack(dt);
             if (rail.Retired && _world is not null)
                 LiveEntity.Retire(this, _world);
+            return;
+        }
+
+        if (EntityType == Type11EntityType && Animation is { IsAnimated: true } anim)
+        {
+            // gHandleType11EntityMessages.c:91-95: while model->unk10 != 0,
+            // gAdvanceAnimTrack(object, object->unkA0, data, 0) and gSetModelFrame(&object->model, object->unkAC).
+            anim.Advance(dt);
         }
     }
 

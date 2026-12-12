@@ -857,6 +857,16 @@ public sealed partial class LevelScene
             id => _modelsById.TryGetValue(id, out var m) ? m.AnimationClips : null,
             _csacSpawner.Random.Next,
             r => CactLinkedPropLoader.PassesInlineLoadScript(_file.Bytes, r, _purchasePads?.VmState));
+        // Animated Cact type-11 actors (gLoadActorChunk 8004D6D4.c:145-164 -> gHandleType11EntityMessages):
+        // clip-less static signs stay in LoadTerrainSigns above.
+        CactType11Loader.LoadFromRecords(
+            records,
+            _entities,
+            ObjectRegistry,
+            ModelById,
+            (x, z, rank) => LevelGround.PlacementHeight(Map, x, z, rank) ?? 0,
+            _csacSpawner.Random.Next,
+            r => CactLinkedPropLoader.PassesInlineLoadScript(_file.Bytes, r, _purchasePads?.VmState));
         ObjectRegistry.FinishLevelLoad();
         ObjectRegistry.ScreenState = MapObjectRegistry.ScreenStateImmediatePlay;
         ObjectRegistry.CullActiveElevators(MechWorld.X, MechWorld.Z);
@@ -1959,6 +1969,12 @@ public sealed partial class LevelScene
     /// <see cref="SpawnedUnitPrimitives"/>, which counts the Csac units only.
     /// </summary>
     public int CactLinkedPropPrimitives { get; private set; }
+
+    /// <summary>
+    /// Faces the last <see cref="Render"/> drew for animated Cact type-11 actors in
+    /// <see cref="Entities"/> (<see cref="CactType11Loader"/>).
+    /// </summary>
+    public int CactType11Primitives { get; private set; }
 
     /// <summary>
     /// Faces the last <see cref="Render"/> drew for the enemy direct shots in flight
@@ -3432,14 +3448,14 @@ public sealed partial class LevelScene
         int VisibleCells, IReadOnlyList<int> DrawnSections, int TilePackets, int MechFaces,
         int ScenePropPrimitives, int VisibleSceneProps, int BeamQuadPrimitives, int EnemyShotPrimitives,
         int PickupPrimitives, int ElevatorPrimitives, int BuiltUnitPrimitives, int SpawnedUnitPrimitives,
-        int CactLinkedPropPrimitives, int PeriodicParticleTiles, int WeaponEffectLines, int DeathEffectLines,
+        int CactLinkedPropPrimitives, int CactType11Primitives, int PeriodicParticleTiles, int WeaponEffectLines, int DeathEffectLines,
         int EnemyShotLines, int EnemyMuzzleEffectLines, int SkyCaptainPrimitives, int PadMarkerLines,
         int DrawnSceneProps, SceneNodePass[] SceneNodePasses);
 
     private ViewState CaptureViewState() => new(Eye, LastView, _lastCameraAngle, VisibleCells, DrawnSections,
         TilePackets, MechFaces, ScenePropPrimitives, VisibleSceneProps, BeamQuadPrimitives, EnemyShotPrimitives,
         PickupPrimitives, ElevatorPrimitives, BuiltUnitPrimitives, SpawnedUnitPrimitives, CactLinkedPropPrimitives,
-        PeriodicParticleTiles, WeaponEffectLines, DeathEffectLines, EnemyShotLines, EnemyMuzzleEffectLines,
+        CactType11Primitives, PeriodicParticleTiles, WeaponEffectLines, DeathEffectLines, EnemyShotLines, EnemyMuzzleEffectLines,
         SkyCaptainPrimitives, PadMarkerLines, DrawnSceneProps, _sceneNodePasses.ToArray());
 
     private void RestoreViewState(ViewState v)
@@ -3460,6 +3476,7 @@ public sealed partial class LevelScene
         BuiltUnitPrimitives = v.BuiltUnitPrimitives;
         SpawnedUnitPrimitives = v.SpawnedUnitPrimitives;
         CactLinkedPropPrimitives = v.CactLinkedPropPrimitives;
+        CactType11Primitives = v.CactType11Primitives;
         PeriodicParticleTiles = v.PeriodicParticleTiles;
         WeaponEffectLines = v.WeaponEffectLines;
         DeathEffectLines = v.DeathEffectLines;
@@ -3845,7 +3862,7 @@ public sealed partial class LevelScene
                 // frame n is vertex mega-block n + 1 of the 3DBB record.
                 int frame = Math.Max(0, (int)(unit.Animation?.Frame ?? 0));
                 if (!_modelsById.TryGetValue(unit.ModelId, out var model)
-                    || !model.Vertices.TryGetValue(frame + 1, out var verts) || verts.Count == 0) continue;
+                    || !model.Vertices.TryGetValue(model.IsScripted ? 1 : frame + 1, out var verts) || verts.Count == 0) continue;
                 var matrix = UnitMatrix(unit, view);
                 spawnedUnits += QueueModel(model, verts, frame, matrix, 0xFF, ref drawOrder);
             }
@@ -3873,6 +3890,19 @@ public sealed partial class LevelScene
             }
         }
         CactLinkedPropPrimitives = cactProps;
+
+        // Animated Cact type-11 actors (gHandleType11EntityMessages -> gEntityBaseHandler case 3,
+        // gEntityBaseHandler.c:83-87): drawn at their gInitType11Entity placement with the tracked
+        // frame unless flag 0x20 is set.
+        int cactType11 = 0;
+        foreach (var entity in _entities?.Units ?? Enumerable.Empty<LiveEntity>())
+        {
+            if (entity is not CactType11Entity actor || actor.RuntimeId == 0 || (actor.Flags & 0x20) != 0) continue;
+            int frame = Math.Max(0, (int)actor.Animation.Frame);
+            if (actor.Model.Vertices.TryGetValue(actor.Model.IsScripted ? 1 : frame + 1, out var verts) && verts.Count > 0)
+                cactType11 += QueueModel(actor.Model, verts, frame, PlacedMatrix(actor.X, actor.Y, actor.Z, view, actor.Basis), 0xFF, ref drawOrder);
+        }
+        CactType11Primitives = cactType11;
 
         // Painter's order, far first, stable for equal keys (submission order). Viewer convention:
         // retail sorts into an ordering table whose bucket mapping is not ported; both keys are SZ3
