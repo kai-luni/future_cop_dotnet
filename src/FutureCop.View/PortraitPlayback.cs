@@ -208,9 +208,10 @@ public sealed class PortraitPlayback
             // The voice of :57-58 ends here in the port: nothing else clears the 0x10 latch of :56,
             // and while it stays set the queue service of gServiceStreamRequestQueue.c:81
             // (Flags & 0x70) refuses every later request - the second portrait of a mission would
-            // never play. Retail clears it from gMarkPortraitVoiceStopped when the tracked voice
-            // ends; a host that binds StartVoice owns that call itself.
-            if (StartVoice is null) MarkVoiceStopped();
+            // never play. Retail clears it from gMarkPortraitVoiceStopped (func_80029720,
+            // ScriptEventRing.MarkPortraitVoiceStopped) when the tracked voice ends; a host that
+            // binds StartVoice owns that call itself.
+            if (StartVoice is null) _ring.MarkPortraitVoiceStopped();
             return 0;
         }
         if (index == Current) return 1;                              // :73
@@ -218,20 +219,6 @@ public sealed class PortraitPlayback
         if (!Resolve(index, out var chunk, out int local)) return 1;
         Uploads.Queue(0, chunk, local, CanmPortraitBank.VramX, CanmPortraitBank.VramY, 0); // :83-84
         return 1;
-    }
-
-    /// <summary>
-    /// gMarkPortraitVoiceStopped (<c>func_80029720</c>, <c>gMarkPortraitVoiceStopped.c:33-38</c>): the
-    /// tracked voice teardown of the portrait. It clears <c>0x10</c> of the shared flag byte and, with
-    /// the value read before that clear lacking <c>0x20</c>, sets <c>0x08</c> as well. The port calls it
-    /// at the bank end while <see cref="StartVoice"/> is unbound (see <see cref="Step"/>).
-    /// </summary>
-    private void MarkVoiceStopped()
-    {
-        byte state = _ring.Flags;
-        _ring.Flags = (byte)(state & 0xEF);
-        if ((state & 0x20) == 0)
-            _ring.Flags = (byte)(state & 0xEF | 8);
     }
 
     /// <summary>

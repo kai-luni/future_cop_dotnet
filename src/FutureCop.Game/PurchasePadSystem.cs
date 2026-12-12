@@ -60,12 +60,16 @@ public sealed class PurchasePad
 
     /// <summary>
     /// Entity id matched by the trigger (type 95: <c>node-&gt;id</c> at tACT +0x1C, e.g. 12 for P1,
-    /// 16 for P2; type 14: <c>self-&gt;unkA2</c> at tACT +0x2A).
+    /// 16 for P2; type 14: <c>self-&gt;unkA2</c> at tACT +0x2A, rewritten by command 0x78,
+    /// <c>gProcessTriggerEntityCommands.c:66-67</c>).
     /// </summary>
-    public short TargetId { get; }
+    public short TargetId { get; internal set; }
 
-    /// <summary>Field selector for type-14 triggers (<c>self-&gt;unkA1</c>, <c>8002F8B8.c:64</c>).</summary>
-    public byte MatchSelector { get; }
+    /// <summary>
+    /// Field selector for type-14 triggers (<c>self-&gt;unkA1</c>, <c>8002F8B8.c:64</c>), rewritten by
+    /// command 0x79 (<c>gProcessTriggerEntityCommands.c:68-69</c>).
+    /// </summary>
+    public byte MatchSelector { get; internal set; }
 
     /// <summary>
     /// The port's "no script" sentinel for <see cref="Script0Offset"/>. Retail never needs one: the
@@ -141,8 +145,15 @@ public sealed class PurchasePad
     /// <summary>Type-14 attachments stop triggering as soon as gRetireEntity clears their id.</summary>
     public bool IsRetired => _attachment is { RuntimeId: 0 };
 
-    internal void SpawnAttachment(EntityWorld world) =>
-        _attachment = world.Spawn(new AttachmentEntity(this) { RetireScript = _retireScriptOffset });
+    /// <summary>The live type-14 entity of this pad, or null for a map zone (a node, not an entity).</summary>
+    internal LiveEntity? Attachment => _attachment;
+
+    internal void SpawnAttachment(EntityWorld world, PurchasePadSystem system) =>
+        _attachment = world.Spawn(new AttachmentEntity(this)
+        {
+            RetireScript = _retireScriptOffset,
+            Owner = system,
+        });
 
     // Type 95 is a map-zone node, not an entity. Type 14 uses the shared entity lifecycle;
     // keep the obj+0x24 flag word separate from the pad's +0xA0 trigger flags.
@@ -151,12 +162,39 @@ public sealed class PurchasePad
         public AttachmentEntity(PurchasePad pad) => Pad = pad;
 
         public PurchasePad Pad { get; }
+
+        /// <summary>The pad system that owns the slots and the RPNS pool of this pad's commands.</summary>
+        public PurchasePadSystem? Owner { get; init; }
+
+        /// <summary>
+        /// True while the pad phase runs this entity's message 6. The frame's own message-6 broadcast
+        /// (<c>800271A4.c:180</c>) reaches a pad the cull kept in D_800A8F90, but the port applies the
+        /// slots in the pad phase instead: the scene pushes <see cref="MatchScore"/> into
+        /// gGameSession[25/26] at the start of that phase (the port hook of 8002D1A0), so a slot-2
+        /// capture script applying a debit between :180 and :181 would be overwritten by it.
+        /// </summary>
+        public bool PadPhaseMessage { get; internal set; }
+
         public override int RecordId => Pad.RecordId;
         public override int DispatchType => (int)PurchasePadKind.TriggerAttachment;
         public override (int X, int Z) GroundPosition => (Pad.WorldX, Pad.WorldZ);
 
-        public override int HandleMessage(int message, EntityWorld world, object? data) =>
-            BaseHandler(message, this, world, data);
+        /// <summary>
+        /// gDispatchTriggerAttachmentEntity (<c>gDispatchTriggerAttachmentEntity.c:103-129</c>):
+        /// message 6 runs gProcessTriggerEntityCommands when the entity holds a queued pair
+        /// (<c>if (self-&gt;unk0C != 0)</c>, :123-126) and returns 0 like every other message of the
+        /// class handler that this port reaches; the rest is the base chain.
+        /// </summary>
+        public override int HandleMessage(int message, EntityWorld world, object? data)
+        {
+            if (message == 6)
+            {
+                if (PadPhaseMessage && Owner is { } owner && owner.QueuedCommandCount(this) > 0)
+                    owner.ProcessPadCommands(this);
+                return 0;
+            }
+            return BaseHandler(message, this, world, data);
+        }
     }
 
     public PurchasePad(
@@ -378,7 +416,7 @@ public sealed class PurchasePadSystem
                 _pads.Add(pad);
                 _padsById[pad.RecordId] = pad;
                 if (pad.Kind == PurchasePadKind.TriggerAttachment)
-                    pad.SpawnAttachment(entityWorld);
+                    pad.SpawnAttachment(entityWorld, this);
                 else if (pad.Kind == PurchasePadKind.MapZone && !pad.Released)
                     _activeMapZones.Add(pad);
             }
@@ -437,8 +475,12 @@ public sealed class PurchasePadSystem
 
                     switch (op)
                     {
-                        case 0x7A when entity is PurchasePad.AttachmentEntity attachment:
-                            ApplyPadCommand7A(attachment.Pad, arg); // 80031004.c:65-78
+                        case 0x7A when entity is PurchasePad.AttachmentEntity:
+                            // gSendEntityCommand stores the pair in the pad's four +0x0C slots
+                            // (8004DA84.c:57-63) whatever the kind; the enable/disable itself runs
+                            // in the next frame's message 6 (gDispatchTriggerAttachmentEntity.c:123-126
+                            // -> gProcessTriggerEntityCommands.c:52-84, todo 204).
+                            SendEntityCommand(entity, op, arg);
                             break;
                         case 0x3D:
                             // gSendEntityCommand(entity, 0x3D, arg, 1) stores the pair in the
@@ -685,9 +727,14 @@ public sealed class PurchasePadSystem
                 int wz = BinaryPrimitives.ReadInt32LittleEndian(src[16..]);
                 int sourceY = BinaryPrimitives.ReadInt32LittleEndian(src[12..]);
 
-                // func_80031C74 runs node->script only when it is non-zero (80031C74.c:106-108), so a
-                // type-95 record without a script still is a node; only its missing script is dropped.
-                if (s0 != 0 && ((uint)s0 >= (uint)pool.Length || pool.Bytes[s0] == 0))
+                // Only an offset outside the RPNS pool drops the record (todo 203): both loaders
+                // install a record whose script is empty (gLoadMapZone.c:110-143,
+                // gInitTriggerAttachmentEntity.c:100-158) and draw one func_80019668() value per
+                // installed record. A record whose +0x24 word points at a zero byte runs that byte as
+                // an empty script that returns at once - the queued offset is rebased by the pool base
+                // before the tag switch (gLoadQueuedAssets.c:145), so node->script is never 0 and the
+                // non-zero test of gTestMapZoneTrigger.c:106 passes.
+                if ((uint)s0 >= (uint)pool.Length)
                     break;
 
                 if (entityType == 95 && src.Length >= 0x1E)
@@ -837,7 +884,8 @@ public sealed class PurchasePadSystem
     }
 
     /// <summary>
-    /// Applies trigger-entity command <c>0x7A</c> (<c>func_80031004</c>, <c>80031004.c:65-78</c>):
+    /// The <c>0x7A</c> arm of the pad command consumer (<c>gProcessTriggerEntityCommands.c:65-78</c>,
+    /// the message-6 pass <see cref="ProcessPadCommands"/> runs):
     /// <paramref name="arg"/> == 0 disables the pad (sets bit 0x10); <paramref name="arg"/> != 0
     /// enables it (clears bit 0x10) and, if bit 0x20 is set, executes its slot-2 script
     /// (outpost capture cost-30 deduction and turret/helipad activation in <c>CONFT.MIS</c>).
@@ -858,6 +906,61 @@ public sealed class PurchasePadSystem
         else
         {
             pad.Flags = (byte)(pad.Flags | 0x10);
+        }
+    }
+
+    /// <summary>
+    /// gProcessTriggerEntityCommands (<c>gProcessTriggerEntityCommands.c:52-84</c>): the message-6
+    /// consumer of a type-14 pad's four <c>+0x0C</c> slots. It reads slot <c>i</c> until a free slot,
+    /// applies <c>0x78</c> (<c>unkA2 = arg</c>, :66-67), <c>0x79</c> (<c>unkA1 = arg</c>, :68-69) and
+    /// <c>0x7A</c> (:70-79, <see cref="ApplyPadCommand7A"/>), consumes each applied pair with
+    /// gRemoveEntityCommand (func_8002A5B4) without advancing the cursor (:82) and leaves any other
+    /// kind queued (:80-81).
+    /// </summary>
+    /// <param name="entity">The <see cref="PurchasePad.AttachmentEntity"/> whose message 6 ran.</param>
+    internal void ProcessPadCommands(PurchasePad.AttachmentEntity entity)
+    {
+        ArgumentNullException.ThrowIfNull(entity);
+        var queue = CommandQueueOf(entity);
+        int index = 0;
+        while (index < queue.Count)
+        {
+            var (op, arg) = queue[index];
+            switch (op)
+            {
+                case 0x78:
+                    entity.Pad.TargetId = unchecked((short)arg);   // self->unkA2 = arg
+                    break;
+                case 0x79:
+                    entity.Pad.MatchSelector = arg;                // self->unkA1 = arg
+                    break;
+                case 0x7A:
+                    ApplyPadCommand7A(entity.Pad, arg);
+                    break;
+                default:
+                    index++;
+                    continue;
+            }
+            queue.RemoveAt(index);                                     // func_8002A5B4, slot i re-read
+        }
+    }
+
+    // gDispatchTriggerAttachmentEntity.c:123-126: the message 6 of every type-14 entity consumes its
+    // +0x0C slots. Retail broadcasts message 6 over the culled table D_800A8F90 (800271A4.c:180); the
+    // port delivers it at the opening of the frame's pad phase to every loaded pad, because the pad
+    // walk of this port does not ride that table either - the scene tests the loaded pads directly,
+    // the same way messages 10/11 are driven. The phase sits after the pad phase's score sync and
+    // before the pad scripts, so an enable still lands on the frame after the command was sent and a
+    // slot-2 capture script that debits gGameSession[25] is not overwritten by the sync.
+    internal void StepPadCommandSlots()
+    {
+        foreach (var pad in _pads)
+        {
+            if (pad.Attachment is not PurchasePad.AttachmentEntity entity || entity.RuntimeId == 0)
+                continue;
+            entity.PadPhaseMessage = true;
+            entity.HandleMessage(6, _entityWorld, null);
+            entity.PadPhaseMessage = false;
         }
     }
 
@@ -1475,6 +1578,9 @@ public sealed class PurchasePadSystem
     /// </summary>
     public int TickTimers(int elapsedTicks)
     {
+        // The pad phase opens with the slots the previous frame's scripts left (message 6); the Cfun
+        // timers and the pad scripts of this frame follow.
+        StepPadCommandSlots();
         if (_timerBytecode.Length == 0 || _timers.Count == 0)
             return 0;
         int fired = 0;

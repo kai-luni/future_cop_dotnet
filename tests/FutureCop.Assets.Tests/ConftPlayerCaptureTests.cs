@@ -103,6 +103,9 @@ public sealed class ConftPlayerCaptureTests
         // The claim script queues its retire command while it runs; gDispatchQueuedEntityCommands
         // only acts on it at the top of the next frame, so one more frame is needed before
         // IsRetired flips. L1 is released here, so the held phase blocks any second purchase.
+        // The pads the claim enables only take cmd 0x7A on the following frame
+        // (gProcessTriggerEntityCommands.c:52-84), which is why the retire needs one frame past that.
+        Frame(scene, PadButtons.None);
         Frame(scene, PadButtons.None);
 
         var hud = scene.ScoreSession(new HudSession());

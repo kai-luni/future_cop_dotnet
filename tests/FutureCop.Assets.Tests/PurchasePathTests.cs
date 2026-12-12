@@ -526,6 +526,10 @@ public sealed class PurchasePathTests
         Assert.Equal(6, scene.PadMarkerLines);
         scene.AdvanceWalker(0, 0x02000000, AnalogPad.Digital);
         scene.AdvanceSkyCaptain(RetailClock.TicksPerFrame);
+        // The claim frame only queues cmd 0x7A; the pads open and their slot-2 script deducts the 30
+        // credits on the next frame (8004DA84.c:57-63, then gProcessTriggerEntityCommands.c:52-84).
+        Assert.Equal(100, scene.ScoreSession(new HudSession()).Score0);
+        scene.AdvanceSkyCaptain(RetailClock.TicksPerFrame);
         Assert.Equal(70, scene.ScoreSession(new HudSession()).Score0);
         scene.Render(camera);
         Assert.Equal(0, scene.PadMarkerLines);
@@ -582,7 +586,10 @@ public sealed class PurchasePathTests
         scene.Objectives!.Score.Score[0] = 100;
 
         var frames = new List<(int Score, int Total1, int Total2)>();
-        for (int frame = 0; frame <= 6; frame++)
+        // Frame 1 fires the claim but only queues cmd 0x7A, so the 30-credit slot-2 deduction of the
+        // opened pads (80031004.c:65-78) and the capture totals land on frame 2; six further frames
+        // still show the spent claim, i.e. the helipad is claimed once.
+        for (int frame = 0; frame <= 7; frame++)
         {
             if (frame > 0)
             {
@@ -599,7 +606,7 @@ public sealed class PurchasePathTests
 
         Assert.True(tankPad.IsEnabled);
         Assert.True(helipad.IsEnabled);
-        Assert.Equal(new[] { (100, 0, 0) }.Concat(Enumerable.Repeat((70, 1, 0), 6)), frames);
+        Assert.Equal(new[] { (100, 0, 0), (100, 0, 0) }.Concat(Enumerable.Repeat((70, 1, 0), 6)), frames);
         Assert.Equal(0, entity.RuntimeId);
         Assert.Equal(LiveEntity.ResetFlag, entity.Flags & (LiveEntity.ResetFlag | LiveEntity.NoRetireScriptFlag));
 
@@ -638,16 +645,23 @@ public sealed class PurchasePathTests
         };
 
         var liveAfterClaim = Array.Empty<LiveEntity>();
+        bool claimed = false;
         for (int frame = 0; frame <= 6; frame++)
         {
             if (frame > 0)
             {
                 // The claim pad gates on the L1 special phase (8002F8B8.c:122 via 8003151C's
                 // flag-0x04 arg), so the walker must drive the translated L1 word for the pad to fire.
-                if (frame > 1) scene.AdvanceWalker(1, 0x02000000, AnalogPad.Digital);
+                // One frame earlier than before todo 204: the claim now only queues cmd 0x7A, so the
+                // pads open one frame later (8004DA84.c:57-63 -> gProcessTriggerEntityCommands.c:52-84)
+                // and the one-shot group-50 burst of tEXT+824 still finds the freed slots.
+                scene.AdvanceWalker(1, 0x02000000, AnalogPad.Digital);
                 scene.AdvanceSkyCaptain(RetailClock.TicksPerFrame);
-                if (frame == 1)
-                    liveAfterClaim = world.Units.Where(e => e.RuntimeId != 0 && retireTags.Contains(e.RecordId)).ToArray();
+            }
+            if (!claimed && claim.IsRetired)
+            {
+                claimed = true;
+                liveAfterClaim = world.Units.Where(e => e.RuntimeId != 0 && retireTags.Contains(e.RecordId)).ToArray();
             }
             _output.WriteLine($"Frame {frame}: score={field.Score.Score[0]}, pad152.IsRetired={claim.IsRetired}, " +
                 string.Join("; ", outpostTags.Select(tag =>
@@ -718,8 +732,13 @@ public sealed class PurchasePathTests
         Assert.False(helipad.IsEnabled);
         pads.VmState.GameSession[RpnsVmState.SessionScoreP2] = 100;
 
-        // Exercise the east-side branch of 152 -> 149 -> 153 with the retail P2 tag.
+        // Exercise the east-side branch of 152 -> 149 -> 153 with the retail P2 tag. The claim script
+        // only stores cmd 0x7A in the pads' +0x0C slots (8004DA84.c:57-63); the helipads open on the
+        // next frame's message 6 (gProcessTriggerEntityCommands.c:52-84), which is what the pad phase
+        // of a real frame runs through LevelScene.
         Assert.True(pads.TryTriggerPad(pads.FindPad(152)!, new PlayerTarget(16, 0, 0, 0, 0, busy: false)).Triggered);
+        Assert.False(helipad.IsEnabled);
+        pads.StepPadCommandSlots();
         Assert.True(helipad.IsEnabled);
         var session = scene.ScoreSession(new HudSession());
         Assert.Equal((0, 1), (session.Total1, session.Total2));

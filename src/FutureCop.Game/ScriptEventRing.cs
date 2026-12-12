@@ -69,6 +69,8 @@ public sealed class ScriptEventRing
     /// <c>gParseStreamedModuleChunks.c:164-165</c> clears the deadline and the <c>0x40</c> bit when
     /// the last chunk arrives, and the <c>0x10</c>/<c>0x20</c> bits (<c>gStepSynchronizedPortrait.c:56-70</c>,
     /// <c>gMarkPortraitVoiceStopped.c:35-37</c>) hold the gate only until the voice ends.
+    /// The guarded stream stop and the <c>gOutStreamId = -1</c> reset of
+    /// <c>gUpdatePortraitStream.c:44-50</c> are not ported and are tracked as todo 215.
     /// </summary>
     public int StreamDeadline { get; set; }
 
@@ -84,9 +86,10 @@ public sealed class ScriptEventRing
     /// <summary>
     /// Tracked voice release <c>gStopTrackedSoundVoice</c> (<c>func_80023E84</c>): the inner call of
     /// <see cref="StopPortraitStreamAndVoice"/> (<c>gStopPortraitStreamAndVoice.c:41</c>), which
-    /// releases the tracked voice handle <c>D_800A0A80</c> and clears bit <c>0x10</c> of
-    /// <see cref="Flags"/> (<c>gMarkPortraitVoiceStopped</c>). Unbound while the host has no tracked
-    /// voice; the state transition around it does not depend on this hook.
+    /// releases the tracked voice handle <c>D_800A0A80</c>; the <c>gMarkPortraitVoiceStopped</c> tail
+    /// that clears bit <c>0x10</c> of <see cref="Flags"/> stays with the stop
+    /// (<see cref="MarkPortraitVoiceStopped"/>), not with this hook. Unbound while the host has no
+    /// tracked voice; the state transition around it does not depend on this hook.
     /// </summary>
     public Action? ReleaseTrackedVoice { get; set; }
 
@@ -251,12 +254,30 @@ public sealed class ScriptEventRing
     }
 
     /// <summary>
+    /// <c>gMarkPortraitVoiceStopped</c> (<c>func_80029720</c>, <c>gMarkPortraitVoiceStopped.c:31-39</c>):
+    /// the tracked voice teardown. It clears <c>0x10</c> of the shared flag byte and, with the value
+    /// read before that clear lacking <c>0x20</c>, sets <c>0x08</c> as well. It is the last statement of
+    /// <c>gStopTrackedSoundVoice</c> (<c>gStopTrackedSoundVoice.c:68</c>), the voice release of
+    /// <see cref="StopPortraitStreamAndVoice"/>, so that stop always clears the <c>0x10</c> latch and
+    /// opens the <c>0x70</c> gate of the request queue again. The bank end of
+    /// <c>PortraitPlayback.Step</c> calls it too.
+    /// </summary>
+    public void MarkPortraitVoiceStopped()
+    {
+        byte state = Flags;
+        Flags = (byte)(state & 0xEF);
+        if ((state & 0x20) == 0)
+            Flags = (byte)((state & 0xEF) | 0x08);
+    }
+
+    /// <summary>
     /// <c>gStopPortraitStreamAndVoice</c> (<c>func_80029DD8</c>, <c>gStopPortraitStreamAndVoice.c:35-46</c>):
     /// runs only while <see cref="RegisterGuard"/> is 0. It latches the guard, releases the tracked
-    /// voice through <see cref="ReleaseTrackedVoice"/>, clears <see cref="StreamDeadline"/> and
+    /// voice through <see cref="ReleaseTrackedVoice"/> whose tail is <see cref="MarkPortraitVoiceStopped"/>
+    /// (<c>gStopTrackedSoundVoice.c:55-69</c>), clears <see cref="StreamDeadline"/> and
     /// <see cref="Latch"/>, and only then rewrites <see cref="Flags"/> as <c>(old &amp; 0xDF) | 0x08</c>
-    /// with the value read after the release call (clears <c>0x20</c>, sets <c>0x08</c>). A set guard
-    /// skips the whole body. Retail callers besides <see cref="Queue"/>: <c>func_80025B7C</c>,
+    /// with the value read after that mark (clears <c>0x20</c>, sets <c>0x08</c>). A set guard skips
+    /// the whole body. Retail callers besides <see cref="Queue"/>: <c>func_80025B7C</c>,
     /// <c>func_80029A60</c>, <c>func_80029EB8</c> and <c>func_8002A26C</c>.
     /// </summary>
     public void StopPortraitStreamAndVoice()
@@ -265,6 +286,7 @@ public sealed class ScriptEventRing
             return;
         RegisterGuard = 1;
         ReleaseTrackedVoice?.Invoke();
+        MarkPortraitVoiceStopped();
         byte flag = Flags;
         StreamDeadline = 0;
         Latch = 0;
