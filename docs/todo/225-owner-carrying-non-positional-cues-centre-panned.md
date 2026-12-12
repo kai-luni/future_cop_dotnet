@@ -113,17 +113,24 @@ Thread the owner through both seams so the cues reach `PlayEffectForOwner`:
 
 ## Open
 
-- Which byte the mix actually reads is not settled for these cues. `func_800458E8` reaches the mode through
-  one extra pointer: `extra->data` at `+0xAC`, then `mode` at `+0xC1`
-  (`gComputeSpatialSoundAttenuation.c:25-32`), while the port passes the byte straight from
-  `PlayerUnit.SlotC1` = info `+0xC1` (`PlayerUnit.cs:130-131`, `SoundMixer.PlayEffectForOwner`
-  `SoundMixer.cs:249-255`). That identity is right only if the object retail hands over is the info record
-  itself; the decompiled callers disagree about the type they pass (`gSpawnObjectFromTable.c:99-100`
-  `struct Player *`, `gPlayGaugeEdgeSound.c:14,46` `s32 gPlayerEntities[]`, and
-  `gDrawPlayerResultsScreen.c:25-28,124`, where `gPlayerEntities->unkAC` is the info pointer).
-  Establish which pointer the four call sites forward - and whether
-  one `+0xAC` dereference has to be modelled - before wiring more owners, or the new cues will pan by the
-  wrong byte.
+- Which byte the mix actually reads is settled for the two cues that carry an owner today; it stays open
+  only for the other call sites. `func_800458E8` reaches the mode through one extra pointer: `extra->data`
+  at `+0xAC`, then `mode` at `+0xC1` (`gComputeSpatialSoundAttenuation.c:25-32`), while the port passes the
+  byte straight from `PlayerUnit.SlotC1` = info `+0xC1` (`PlayerUnit.cs:130-131`,
+  `SoundMixer.PlayEffectForOwner` `SoundMixer.cs:249-255`). For death and gauge that identity is confirmed:
+  the death cue hands over the retiring entity `o` (`gRetirePlayerUnit.c:100`) whose `data` pointer sits at
+  `+0xAC` and whose `Data.team` byte sits at `+0xC1` (`gRetirePlayerUnit.c:6-7`), and the gauge cue hands
+  over `gPlayerEntities[side]` where `side` is the same `+0xC1` byte of the info record that
+  `gSetEntityGaugeValue` forwards as its `object` (`gPlayGaugeEdgeSound.c:4-7,14,46`,
+  `gSetEntityGaugeValue.c:61,64`) - so the pan byte is the slot byte `SlotC1` in both.
+  Still open for the two unported sites: the reference does not show the block layout of the pointer they
+  forward. `gSpawnObjectFromTable.c:62-67` models `struct Player` only up to `+0x58` (no `+0xAC`), and it
+  passes the table base cast to `s32` (`:451`, `:453`, `:468`), so whether that is an entity with a `data`
+  block or the info record itself is not visible there. `gUpdatePlayerFormAndMotion.c:182` passes `obj`,
+  whose `+0xAC` is its `state` block (`UnkS2_55988`, `:44-50`), and that state record names `+0xC0` as
+  `unkC0` while leaving `+0xC1` inside `padC1` (`UnkS1_55988`, `:15-23`) - the byte is not named there.
+  Establish which pointer each of the two sites forwards - and whether one `+0xAC` dereference has to be
+  modelled - before wiring more owners, or the new cues will pan by the wrong byte.
 - Which other non-positional call sites pass an entity is not fully enumerated here: `func_80046C84` has 27
   call sites (`gPlayNonpositionalSoundEffect.c:28-35`), and this todo verified only the four named above.
   The rest should be swept in the same change if they carry a player pointer.
