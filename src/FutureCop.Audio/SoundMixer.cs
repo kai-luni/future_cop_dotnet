@@ -105,7 +105,6 @@ public sealed class SoundMixer
         /// (gReleaseSoundVoice.c:121-122): non-null marks a voice of a tracked channel, which is the
         /// one state that makes a class-0 bank head stealable (gAllocPrioritySoundVoice.c:81).</summary>
         public int? PositionalChannelIndex;
-        public bool IsOneShot => !IsPlayerWeaponLoop && EntityLoopStream is null && PositionalChannelIndex is null;
     }
 
     /// <summary>One active voice as gAllocPrioritySoundVoice (func_80046B04) left it.</summary>
@@ -566,7 +565,7 @@ public sealed class SoundMixer
         if (voiceIndex >= 0)
         {
             var voice = _voices[voiceIndex];
-            (voice.LeftGain, voice.RightGain) = ComputeGains(mix.Volume, pan, voice.Sample);
+            (voice.LeftGain, voice.RightGain) = ComputeGains(mix.Volume, pan, voice.Sample!);
         }
         else if (_bank.LookupWeaponState(ch.EffectId) is { Samples.Count: > 0 } entry)
         {
