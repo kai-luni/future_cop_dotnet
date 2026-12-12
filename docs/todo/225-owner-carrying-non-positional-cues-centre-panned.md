@@ -113,27 +113,39 @@ Thread the owner through both seams so the cues reach `PlayEffectForOwner`:
 
 ## Open
 
-- Which byte the mix actually reads is settled for the two cues that carry an owner today; it stays open
-  only for the other call sites. `func_800458E8` reaches the mode through one extra pointer: `extra->data`
-  at `+0xAC`, then `mode` at `+0xC1` (`gComputeSpatialSoundAttenuation.c:25-32`), while the port passes the
-  byte straight from `PlayerUnit.SlotC1` = info `+0xC1` (`PlayerUnit.cs:130-131`,
-  `SoundMixer.PlayEffectForOwner` `SoundMixer.cs:249-255`). For death and gauge that identity is confirmed:
-  the death cue hands over the retiring entity `o` (`gRetirePlayerUnit.c:100`) whose `data` pointer sits at
-  `+0xAC` and whose `Data.team` byte sits at `+0xC1` (`gRetirePlayerUnit.c:6-7`), and the gauge cue hands
-  over `gPlayerEntities[side]` where `side` is the same `+0xC1` byte of the info record that
-  `gSetEntityGaugeValue` forwards as its `object` (`gPlayGaugeEdgeSound.c:4-7,14,46`,
-  `gSetEntityGaugeValue.c:61,64`) - so the pan byte is the slot byte `SlotC1` in both.
-  Still open for the two unported sites: the reference does not show the block layout of the pointer they
-  forward. `gSpawnObjectFromTable.c:62-67` models `struct Player` only up to `+0x58` (no `+0xAC`), and it
-  passes the table base cast to `s32` (`:451`, `:453`, `:468`), so whether that is an entity with a `data`
-  block or the info record itself is not visible there. `gUpdatePlayerFormAndMotion.c:182` passes `obj`,
-  whose `+0xAC` is its `state` block (`UnkS2_55988`, `:44-50`), and that state record names `+0xC0` as
-  `unkC0` while leaving `+0xC1` inside `padC1` (`UnkS1_55988`, `:15-23`) - the byte is not named there.
-  Establish which pointer each of the two sites forwards - and whether one `+0xAC` dereference has to be
-  modelled - before wiring more owners, or the new cues will pan by the wrong byte.
+- Answered (todo 225): both sites forward the player entity, so the pan byte is the slot byte
+  `SlotC1` (info +0xC1) the death and gauge cues already read, and no extra dereference has to be
+  modelled on the port side.
+  - `gSpawnObjectFromTable.c:99` declares `gPlayerEntities` as `struct Player *` at `D_8009FA58`, and
+    the same table's owner (`gInitPlayerUnit.c:59`, `struct Object *gPlayerEntities[]`; `:45` the
+    state pointer at +0xAC; `:10-11` its `index` at +0xC1) shows `state + 0xC1 = index` is the slot
+    the unit was registered at (`:189-190`, doc `:100` "The chosen slot goes to state +0xC1 and
+    D_8009FA58[slot]"). `(s32)gPlayerEntities` (`:451`, `:468`) and `(s32)gPlayerEntity2` (`:453`)
+    are therefore those entities, and their +0xAC -> +0xC1 byte is `PlayerUnit.SlotC1`.
+  - `gUpdatePlayerFormAndMotion.c:182` passes `obj`, whose `+0xAC` is its `state` (`:50`) and whose
+    `state+0xC1` lies in `padC1` (`:15-23`) - the same +0xAC -> +0xC1 chain
+    `gComputeSpatialSoundAttenuation.c:72` reads, and the byte `gInitPlayerUnit` stores the slot in.
+  Both seams now carry that entity, so the origin mix pans these cues by the owner's slot.
+- Unmet first acceptance bullet (player 2 arm): retail can never play the spawn creation cue with
+  `gPlayerEntity2` as owner, so no split-frame test can record the `0x7F` pan of that cue.
+  `gSpawnObjectFromTable.c:449-455` (asm `asm/us/main.s` 8003F078-8003F0AC: `slt dist,dist2`,
+  then `slt 0x1FFFF,dist`, then `slt 0x1FFFF,dist2`) calls
+  `gPlayNonpositionalSoundEffect(soundId11, gPlayerEntity2)` only when `dist < dist2` and
+  `dist > 0x1FFFF` and `dist2 <= 0x1FFFF` - impossible for an approximate length, so the two-player
+  arm only ever reaches `gPlayerEntities`. The port keeps the branch (`SpawnCreationSound.cs`,
+  `TwoPlayerNonPositionalOnlyPlaysWhenTheFirstPlayerIsStrictlyNearer` pins it) and passes the slot it
+  selects, so the seam is wired for slot 1 but retail never asks for it. Player 1's creation cue
+  (pan 0) is proven in `tests/FutureCop.Assets.Tests/OwnerCueSplitPanTests.cs`.
 - Which other non-positional call sites pass an entity is not fully enumerated here: `func_80046C84` has 27
   call sites (`gPlayNonpositionalSoundEffect.c:28-35`), and this todo verified only the four named above.
   The rest should be swept in the same change if they carry a player pointer.
 - The two-player arm of `gSpawnObjectFromTable.c:449-455` only tries `gPlayerEntity2` when
   `dist < dist2`, so an owner is not always available; the port keeps that asymmetry
   (`SpawnCreationSound.cs:85-91`) and the todo must not "fix" it.
+
+## Status
+
+IN_PROGRESS (task/1212b-225). Both seams carry the owner and are proven on the split production
+path (`OwnerCueSplitPanTests.cs`: refused-transform cue pan 0 for P1 and 0x7F for P2, player-1
+spawn creation cue pan 0, ownerless cue 0x40, positional cue unchanged). The player-2 arm of the
+first acceptance bullet is unreachable retail code (see Open), so this file stays.
