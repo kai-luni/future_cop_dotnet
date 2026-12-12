@@ -116,7 +116,10 @@ public sealed class HeavyUnitPurchaseEnableTests
         Assert.Equal((0x33D, 0x342), (t30.TriggerOffset, t30.ActionOffset));
         Assert.Equal(1, t30.Count);
 
-        scene.AttachWalker(new MechBody { X = 0, Y = 0, Z = 0, Form = 0 });
+        // Stand on the heavy tank pad: message 6 rides the culled table D_800A8F90 (800271A4.c:178-180,
+        // 8004DF28.c:142), which only keeps entities within 0x38000 of the player. Pad 51 is 55680
+        // units from pad 47, inside the same range.
+        scene.AttachWalker(new MechBody { X = heavyTank.WorldX, Y = heavyTank.WorldY, Z = heavyTank.WorldZ, Form = 0 });
 
         // Arm 1: 49 credits. The timer's trigger (tEXT 0x33D: push 25; load; push 49; op 35 = 49 <
         // score) is false, so the action never runs and both pads stay closed across more than one
@@ -145,7 +148,10 @@ public sealed class HeavyUnitPurchaseEnableTests
         var scene = StartScene(out var pads);
         var heavyTank = pads.FindPad(47)!;
         var aircraft = pads.FindPad(51)!;
-        scene.AttachWalker(new MechBody { X = 0, Y = 0, Z = 0, Form = 0 });
+        // Stand on the heavy tank pad: message 6 rides the culled table D_800A8F90 (800271A4.c:178-180,
+        // 8004DF28.c:142), which only keeps entities within 0x38000 of the player. Pad 51 is 55680
+        // units from pad 47, inside the same range.
+        scene.AttachWalker(new MechBody { X = heavyTank.WorldX, Y = heavyTank.WorldY, Z = heavyTank.WorldZ, Form = 0 });
 
         // Open both pads through the production enable path only: the Cfun timer fires on its own
         // once the bank is above 49.
@@ -238,7 +244,10 @@ public sealed class HeavyUnitPurchaseEnableTests
         var scene = StartScene(out var pads);
         var heavyTank = pads.FindPad(47)!;
         var aircraft = pads.FindPad(51)!;
-        scene.AttachWalker(new MechBody { X = 0, Y = 0, Z = 0, Form = 0 });
+        // Stand on the heavy tank pad: message 6 rides the culled table D_800A8F90 (800271A4.c:178-180,
+        // 8004DF28.c:142), which only keeps entities within 0x38000 of the player. Pad 51 is 55680
+        // units from pad 47, inside the same range.
+        scene.AttachWalker(new MechBody { X = heavyTank.WorldX, Y = heavyTank.WorldY, Z = heavyTank.WorldZ, Form = 0 });
 
         // Both cue props resolve to a real model, so the cue is renderable at all.
         Assert.NotNull(scene.ModelById(35));
