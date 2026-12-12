@@ -152,17 +152,54 @@ drawn (`:139-143`). Fixing this todo flips those assertions; they must be replac
 - Restore byte-identically after each mutation, rebuild, and report the assets suite (and the Gpu suite,
   since the panel's rows change) with 0 failed and 0 skipped.
 
+## Stat-word writer audit (player block +0x00..+0x2F, `struct Player` of gGetPlayerResultsStat.c:2)
+
+| Word | Writer (C) | Port location | Ported |
+| --- | --- | --- | --- |
+| +0x00..+0x1F (values[0..15]) | none in the reference; the block is allocated zeroed | `PlayerStatWords` (`src/FutureCop.Game/PlayerResultsStats.cs:23-50`), zeroed at construction | yes (zero) |
+| +0x10 (values[8], message-5 outpost counter) | `gHandleLinkedPropEntity.c:195`, `:220` (`unkAC->unk10++`) | `MatchScore.OutpostCaptures`, `src/FutureCop.Game/CaptureObjective.cs:460`, written at `:577` and `:609` | yes, on the match score instead of the player block |
+| +0x12 (values[9], capture counter) | `gTryCaptureObjective.c:231` (`unkAC->unk12++`) | `MatchScore.Captures`, `CaptureObjective.cs:456`, written at `:540` | yes, on the match score instead of the player block |
+| +0x20 (s32, id 15 "First Death") | no writer in the reference | none | no |
+| +0x24 (s32, id 16 "First Outpost") | `gUpdatePlayerEntity.c:251-252` (`= gFrameTime` once the session word +0x84 + 4*slot is above zero) | none | no |
+| +0x28 (id 17 "Time as Walker"), +0x2C (id 18 "Time as Hovercraft"), sum = id 19 "Total Time" | `gUpdatePlayerEntity.c:250` (`*(s32 *)((u8 *)data + (data->unkAD << 2) + 0x28) += arg1`: form 0 walker, form 1 hover) | none | no |
+
+The row names come from the retail label table D_8009F2C0 (labels 14/16/17/18/19/20/21/22), which
+resolves the vocabulary the first Open item below called unresolved: 19 is the `a + b` total time,
+17/18 the two form times, 16 the outpost stamp of `gUpdatePlayerEntity.c:252`, 15 the first death.
+
+The two ported counters live on `MatchScore`, keyed by player slot, not on the player block. They are
+ids 8/9, which no results stream draws, so this todo neither reads nor moves them.
+
+## Status
+
+IN_PROGRESS (task/1212b-223). The three deviations of the todo are ported and proven on the production
+path: `ResultsTextBlockTests.SoloResultsPanelDrawsThePlayerBlockRowsOfBothColumns` (the eight rows of
+D_8009AC2C on both columns), `...ResultsWordRowsFreezeOnTheFirstDrawAndTheNextEntryClearsThem` (the
+cache of the first draw and the per-entry reset) and
+`...AnUnansweredStatWordStillStepsTheCursorSoTheNextRowKeepsItsIndex` (the unconditional cursor step),
+plus the host vectors of `...PlayerBlockIdsFollowTheCHostVectors`. What remains open is the writer
+side of the block: the ids 15..19 draw now, but their words are the zero of a fresh block because no
+ported code writes them (audit above). The file stays because the audit is part of this todo.
+
 ## Open
 
-- The stat vocabulary behind the ids is still unresolved in the reference (`gGetPlayerResultsStat.c:35-36`,
-  `gDrawResultsTextBlock.c:54-55`); which row of the retail stream shows which counter must come from the
-  retail data, not from a guess. `ResultsTextBlockTests.cs:112` shows the middle stream ends on the five ids
-  0x13/0x0F/0x10/0x11/0x12, and `gDrawResultsTextBlock.c:86-92` formats the ids from 15 on as a 300-tick
-  time, so 0x13 is a time and 0x0F..0x12 decimals - the meaning of each counter is not confirmed.
-- When the retail cache is cleared again is not confirmed. Word 0 is only written by the 0xC8 allocation
-  (`gDrawPlayerResultsScreen.c:108-111`), which runs when `gScratchBlockPtr == 0`; the reference does not
-  show who frees that block, so the port has to decide the per-match reset explicitly and say so.
-- Word 2 (the session comparison flag, `:111`) is read for the WINNER/LOSER choice and the solo counter at
-  `:141-161` and `:178-182`; the port keeps that decision outside the block today
-  (`LevelSceneMatchResults`). Whether the todo should also move it into the block is a design question, not
-  a parity one.
+- The writers of +0x24 (id 16) and +0x28/+0x2C (ids 17/18, and the id 19 sum) are not ported, so the
+  five player-block rows print `00:00`. Porting `gUpdatePlayerEntity.c:250-252` fills them; that code
+  lives outside the files of this todo.
+- The stat vocabulary behind the ids was unresolved in the reference (`gGetPlayerResultsStat.c:35-36`,
+  `gDrawResultsTextBlock.c:54-55`); the D_8009F2C0 label pairing of the audit above resolves the rows
+  this todo draws, the counters of the other streams remain unnamed.
+- The block is instantiated per results entry by `LevelSceneMatchResults` (`_playerStatWords`,
+  `_opponentStatWords`) because its retail owner is the player's state block (`+0xAC`), which
+  `src/FutureCop.Game/Mech/MechBody.cs` does not model yet - also outside the files of this todo.
+- The module defaults table behind `gSinglePlayerEntity[0]->defaults` (`gGetPlayerResultsStat.c:66,86`)
+  has no loader, so the no-player column reads an empty table (`_resultsDefaults`) and answers 0.
+- No code that frees the 0xC8 block is known. Word 0 is only written by the allocation
+  (`gDrawPlayerResultsScreen.c:108-111`), which runs when `gScratchBlockPtr == 0`; the port therefore
+  resets the block on every results entry (`LevelSceneMatchResults.ResetResultsTextBlock`).
+- Word 2 (the session comparison flag, `:111`) is read for the WINNER/LOSER choice and the solo counter
+  at `:141-161` and `:178-182`; the port keeps that decision outside the block today
+  (`LevelSceneMatchResults`). Whether it should move into the block is a design question, not a parity
+  one.
+- `tools/FcMainMenu/MenuFlow.cs:409-412` still carries the old comment "the player-block ids ... are
+  not ported, so those rows are omitted"; the comment is stale, the code path is not.
