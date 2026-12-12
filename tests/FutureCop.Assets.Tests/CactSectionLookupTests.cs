@@ -140,6 +140,72 @@ public sealed class CactSectionLookupTests
     }
 
     [Fact]
+    public void LoadFromMission_Cact0x5B_SameIdNonTactPrecedingSection_IsSkipped()
+    {
+        const uint reqId = 0x22;
+
+        // Preceding section with the SAME id 0x22 and a well-formed type-0x5B layout, but a non-tACT
+        // tag ('TEST'). func_80019C38 (gFindSectionPayload.c:53) matches only when both the +8 id
+        // equals arg3 AND the +0 word equals the tag arg2 (0x74414354 'tACT', passed by
+        // func_8003BDA0 at gLoadActorDef5B.c:41-42), so this section is skipped via its +4 length
+        // (gFindSectionPayload.c:55-56) and must not install slot 2.
+        var decoyItems = new byte[20];
+        for (int i = 0; i < decoyItems.Length; i++) decoyItems[i] = (byte)(0x10 + i);
+        byte[] preceding = BuildTactType5BSection(
+            sectionId: reqId,
+            slot: 2,
+            overrideColumn: 0x41,
+            slotFlags: 0x0002,
+            columnKind: 0x21,
+            spawnColumn: 0x22,
+            itemBytes20: decoyItems);
+        BinaryPrimitives.WriteUInt32LittleEndian(preceding.AsSpan(0x00), TagTest);
+
+        // Real matching tACT type-0x5B section with the same id after it.
+        var realItems = new byte[20];
+        for (int i = 0; i < realItems.Length; i++) realItems[i] = (byte)(0x70 + i);
+        byte[] real = BuildTactType5BSection(
+            sectionId: reqId,
+            slot: 7,
+            overrideColumn: 0x55,
+            slotFlags: 0x0005,
+            columnKind: 0x61,
+            spawnColumn: 0x62,
+            itemBytes20: realItems);
+
+        var sdatPayload = new byte[preceding.Length + real.Length];
+        preceding.CopyTo(sdatPayload, 0);
+        real.CopyTo(sdatPayload, preceding.Length);
+
+        byte[] mission = BuildCactShdrSdat(reqId, sdatPayload);
+
+        var registry = new MapObjectRegistry();
+        int loaded = registry.LoadFromMission(mission);
+
+        Assert.Equal(1, loaded);
+        for (int s = 0; s < MapObjectRegistry.SlotTableSize; s++)
+        {
+            if (s != 7) Assert.Null(registry.GetSlotDescriptor((byte)s));
+        }
+
+        SlotSpawnDescriptor? installed = registry.GetSlotDescriptor(7);
+        Assert.NotNull(installed);
+        SlotSpawnDescriptor desc = installed.Value;
+        Assert.Equal((byte)0x61, desc.ColumnKind);
+        Assert.Equal((byte)0x62, desc.SpawnColumn);
+        Assert.Equal((ushort)0x0005, desc.SlotFlags);
+        Assert.Equal((byte)0x55, desc.OverrideColumn);
+        Assert.NotNull(desc.Items);
+        Assert.Equal(5, desc.Items.Count);
+        for (int i = 0; i < 5; i++)
+        {
+            int o = i * 4;
+            Assert.Equal(new SlotSpawnItem(realItems[o], realItems[o + 1], realItems[o + 2], realItems[o + 3]),
+                desc.Items[i]);
+        }
+    }
+
+    [Fact]
     public void LoadFromMission_Cact0x5B_MissOrZeroId_InstallsNothing()
     {
         var items = new byte[20];
