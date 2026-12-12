@@ -62,7 +62,11 @@ public sealed class MechWorld
     public MechWorld(LevelMap map) => Map = map;
 
     public LevelMap Map { get; }
-    /// <summary>D_8009FA0C. Only 1 is supported (2P collision/camera paths are not ported).</summary>
+    /// <summary>
+    /// D_8009FA0C. 1 selects the solo frame, 2 the split frame of gRunSessionFrame. With 2 the
+    /// ticks run a port-only fallback that skips the rival-player contact test of func_8005220C
+    /// (see <see cref="MechWalker.Tick"/>); the actor candidate list D_800A8DC0 is not ported.
+    /// </summary>
     public int Players { get; set; } = 1;
     /// <summary>gGameSession + 0x08 / + 0x98 per player side (fall-damage divisor, attribute-1 rescue).</summary>
     public int[] SessionMode { get; } = new int[2];

@@ -3,14 +3,25 @@ namespace FutureCop.Game;
 /// <summary>
 /// Command queue of an entity: four (op, arg) byte pairs at object +0x0C.
 /// C: 8005FFB8.c:25-28 (struct Script5FFB8), 8002A5B4.c:9-13 (struct Blah).
+/// Backed by an <see cref="EntityCommandQueue"/> so the host entity's command queue and the
+/// scheduler's owner-block queue share the same four +0x0C slots explicitly.
 /// </summary>
 public sealed class AttackCommandQueue
 {
-    public byte[] Ops { get; } = new byte[4];
-    public byte[] Args { get; } = new byte[4];
+    internal EntityCommandQueue SharedQueue { get; }
+
+    public AttackCommandQueue() : this(new EntityCommandQueue()) { }
+
+    internal AttackCommandQueue(EntityCommandQueue sharedQueue)
+    {
+        SharedQueue = sharedQueue ?? throw new ArgumentNullException(nameof(sharedQueue));
+    }
+
+    public byte[] Ops => SharedQueue.RawOps;
+    public byte[] Args => SharedQueue.RawArgs;
 
     /// <summary>Opcode at slot 0, the object's +0x0C byte checked by func_80060238 (80060238.c:162-165).</summary>
-    public byte Command0 => Ops[0];
+    public byte Command0 => SharedQueue.RawOps[0];
 }
 
 /// <summary>Script block behind an owner's +0x9C pointer (80060238.c:18-20, 253-262).</summary>
@@ -47,6 +58,23 @@ public sealed class AttackDefinition
     public byte W1F { get; set; }              // +0x1F: message type byte (8005F6E8.c:331)
     /// <summary>"aRSL"-resolved word at definition +0x20 (80060838.c:86-95); 0 when absent (8005F6E8.c:414).</summary>
     public int ResolvedW20 { get; set; }
+
+    /// <summary>
+    /// The entry that func_80060668:87 addresses for a key the mission never loaded: func_8005FF70
+    /// returns -1 (8005FF70.c:41) and the index arithmetic is <c>idx * 0x30 + D_800A2300</c>
+    /// (asm main.s:93834-93840: <c>sll 1</c>, <c>addu</c>, <c>sll 4</c> = idx * 0x30, plus %lo(D_800A2300)), so the slot pointer becomes <c>&amp;D_800A2300[-1] = 0x800A22D0</c>.
+    /// That window is BSS: the PS-X EXE header of SLUS_007.39 gives t_addr 0x80010000 and t_size
+    /// 0x8F800, so the loaded image ends at 0x8009F800, and the startup clears .bss
+    /// (docs/FUNCTION_MAP.md:77). Every byte the scheduler reads from the phantom is therefore 0 -
+    /// key +0x00 (0x800A22D0), type +0x01 (0x800A22D1), +0x02 (0x800A22D2), +0x06 (0x800A22D6) and
+    /// +0x0A (0x800A22DA). No instruction in asm/us/main.s references that range: the surrounding
+    /// symbols are D_800A22C0 (gLockEndpoints, both pointers read at offset 0, asm
+    /// main.s:88015-88103), D_800A22E8 (a single s16 store, main.s:91267) and D_800A22F0
+    /// (gDomeEffectBlock) - the dome pointer array aliases +0x20 of the phantom, a field only the
+    /// fire dispatcher would read (8005F6E8.c:414) after the scheduler already returned. Sharing one
+    /// all-zero instance reproduces those reads without modelling the wild pointer.
+    /// </summary>
+    public static AttackDefinition Phantom { get; } = new();
 }
 
 /// <summary>Runtime definition table D_800A2300 with its active count D_8009F7F8.</summary>
@@ -102,8 +130,13 @@ public sealed class AttackSlot
     public int Target18Value { get; set; }             // +0x1C cached target id
     public short AmmoGate20 { get; set; }              // +0x20 s16 ammo/"armed" counter
     public byte Playing22 { get; set; }                // +0x22 playing byte
-    public byte Toggle23 { get; set; }                 // +0x23 toggled byte
-    public byte Part23 { get; set; }                   // +0x23 as read by func_8005F6E8 (a0->unk23 muzzle part)
+    /// <summary>
+    /// +0x23: the single byte func_80060238 toggles on burst expiry when flags carry 0x20
+    /// (80060238.c:187-189) and func_8005F6E8 reads as the muzzle part index (8005F6E8.c:191).
+    /// One physical byte, so the two views alias.
+    /// </summary>
+    public byte Toggle23 { get; set; }
+    public byte Part23 { get => Toggle23; set => Toggle23 = value; }
     public ushort FrameAcc24 { get; set; }             // +0x24 frame accumulator (s16 cooldown in the fire tail)
     public ushort Burst26 { get; set; }                // +0x26 repeat/burst counter
 }
@@ -123,10 +156,31 @@ public sealed record DirectSpawnArgs(
     short SlotValue,
     byte SrcColumn,
     int Mask,
-    EnemyEntity? Target);
+    EnemyEntity? Target)
+{
+    /// <summary>The firing entity's +0x14, saved when gSpawnDirectShot.c:73,102 builds the request.</summary>
+    public int? ShooterRecordId { get; init; }
+
+    /// <summary>The firing entity's +0x18, copied into the shot by gSpawnDirectShot.c:76.</summary>
+    public byte Kind { get; init; }
+}
 
 /// <summary>Arguments recorded for the secondary gSpawnTypeAtOwner spawns (func_800402DC, 8005F6E8.c:441-448).</summary>
-public sealed record TypeAtOwnerSpawn(int Column, int Kind, int OwnerRet, int[] Position, int MarkerWord);
+public sealed record TypeAtOwnerSpawn(int Column, int Kind, int OwnerRet, int[] Position, int MarkerWord)
+{
+    /// <summary>
+    /// The D_800A7040 bank (gSpawnTypeAtOwner's <c>row</c> argument): 0 for the enemy fire tail
+    /// (gFireEntityWeapon.c:441,448), 1 for the player's own spawns (gRetirePlayerUnit.c:98-99).
+    /// </summary>
+    public int Row { get; init; }
+
+    /// <summary>
+    /// True when the call's owner is an entity with an id (the player of gRetirePlayerUnit.c:98-99
+    /// and of the 0xCD spawn), whose <see cref="Position"/> is that owner's +0x50: a deferred cell
+    /// then reaches the stream pass (gSpawnTypeAtOwner.c:88-90, <see cref="SpawnTableFactory"/>).
+    /// </summary>
+    public bool OwnedByEntity { get; init; }
+}
 
 /// <summary>
 /// The entity/object block the attack cluster operates on. The C reference files each
@@ -173,6 +227,19 @@ public sealed class EnemyEntity
     /// <summary>s16 at ((block behind +0xB4)->+0xAC)+0x324 for class byte 0x12 (8005F6E8.c:250-254).</summary>
     public short TimerB4Sub324 { get; set; }
     public AttackCommandQueue Queue { get; set; } = new(); // +0x0C command queue
+
+    /// <summary>
+    /// Binds this attack owner block's +0x0C view to the entity's single
+    /// <see cref="EntityCommandQueue"/> so <see cref="EnemyAttackScheduler.Step"/>
+    /// (<c>gStepAttackScheduler.c:162-167</c> -&gt; <c>gApplyAttackCommands.c:61-108</c>) reads and
+    /// compacts the same four slots left by earlier passes.
+    /// </summary>
+    internal void BindCommandQueue(EntityCommandQueue queue)
+    {
+        ArgumentNullException.ThrowIfNull(queue);
+        if (!ReferenceEquals(Queue.SharedQueue, queue))
+            Queue = new AttackCommandQueue(queue);
+    }
     public SpawnBlock? SpawnBlock { get; set; }   // +0x9C
     /// <summary>
     /// Mode-3 line-of-sight verdict of func_800684AC per candidate; SkyCaptainSystem.BindMap wires it
@@ -224,7 +291,16 @@ public sealed class EnemyWorld
     }
 
     public Func<uint> Random { get; set; } = () => 0u;
-    public Func<byte, EnemyEntity, (int X, int Y, int Z)>? TransformPartVertex { get; set; }
+    /// <summary>
+    /// Probe func_800684AC handed to actor blocks whose owner did not bind their own
+    /// (<see cref="EnemyEntity.LineOfSightProbe"/>); the scene sets it to MechCollision.Ray.
+    /// </summary>
+    public Func<EnemyEntity, EnemyEntity, bool>? DefaultLineOfSightProbe { get; set; }
+    /// <summary>
+    /// func_80017668 gTransformPartVertex (8005F6E8.c:191): the slot supplies the part index
+    /// (+0x23) and the actor its model instance; the binding resolves both to a world position.
+    /// </summary>
+    public Func<AttackSlot, EnemyEntity, (int X, int Y, int Z)>? TransformPartVertex { get; set; }
     public Func<EnemyEntity, EnemyEntity, int>? OnTraceMapRay { get; set; }
     public List<(int Id, int X, int Z, int Arg)> SoundsPlayed { get; } = new();
     public Action<int, int, int, int>? OnPlaySound { get; set; }
@@ -264,8 +340,8 @@ public sealed class EnemyWorld
     public List<(byte Subtype, int A4)> RayAttacks { get; } = new();
     public Func<byte, int, int>? OnFireRayAttack { get; set; }
 
-    internal (int X, int Y, int Z) Muzzle(byte part, EnemyEntity actor) =>
-        TransformPartVertex?.Invoke(part, actor)
+    internal (int X, int Y, int Z) Muzzle(AttackSlot slot, EnemyEntity actor) =>
+        TransformPartVertex?.Invoke(slot, actor)
         ?? throw new NotImplementedException(
             "EnemyWeaponFire.cs: muzzle transform func_80017668 (8005F6E8.c:191) is not part of this headless port");
 

@@ -128,7 +128,7 @@ public sealed class HudDrawVectorTests
     }
 
     /// <summary>An <see cref="IHudDevice"/> that formats each call the way the harness records it.</summary>
-    private sealed class Recorder : IHudDevice
+    internal sealed class Recorder : IHudDevice
     {
         public List<string> Calls { get; } = new();
 

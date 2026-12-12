@@ -115,7 +115,7 @@ public sealed class LevelSection
     /// <summary>+0x36F as left by the loader: -1, or the tile definition index of an SLFX chunk.</summary>
     public sbyte TileSet { get; internal set; }
 
-    internal LevelSection(int id, byte[] data, int sectBase)
+    public LevelSection(int id, byte[] data, int sectBase)
     {
         Id = id;
         Data = data;
@@ -192,8 +192,9 @@ public sealed class LevelMap
 
     public MapHeader Header { get; }
     public TileDefinitionTable TileDefinitions { get; } = new();
+    public ScTaMapTileAnimationList TileAnimations { get; } = new();
     public IReadOnlyCollection<LevelSection> Sections => _sections.Values;
-    /// <summary>Ctil records whose payload carries an ScTA (texture animation) chunk; not ported.</summary>
+    /// <summary>Ctil records whose payload carries an ScTA (texture animation) chunk.</summary>
     public IReadOnlyList<int> SectionsWithAnimations => _animated;
     private readonly List<int> _animated = new();
 
@@ -239,8 +240,27 @@ public sealed class LevelMap
     /// <summary>func_800639D4 over one Ctil payload.</summary>
     private void LoadSection(int id, byte[] data)
     {
+        var section = ParseSectionChunks(id, data, TileDefinitions, TileAnimations, out bool hasAnimation);
+        if (section != null) _sections[id] = section;
+        if (hasAnimation) _animated.Add(id);
+    }
+
+    /// <summary>
+    /// <c>gParseMapSectionChunks</c> (<c>func_800639D4</c>) over one Ctil chunk buffer.
+    /// </summary>
+    public static LevelSection? ParseSectionChunks(
+        int id,
+        byte[] data,
+        TileDefinitionTable tileDefinitions,
+        ScTaMapTileAnimationList tileAnimations,
+        out bool hasAnimation)
+    {
+        ArgumentNullException.ThrowIfNull(data);
+        ArgumentNullException.ThrowIfNull(tileDefinitions);
+        ArgumentNullException.ThrowIfNull(tileAnimations);
         uint scla = 0x53634C41, slfx = 0x534C4658, scta = 0x53635441, sect = 0x53656374;
         LevelSection? section = null;
+        hasAnimation = false;
         int p = 0;
         while (p + 12 <= data.Length)
         {
@@ -254,15 +274,23 @@ public sealed class LevelMap
             {
                 if (type != slfx) continue;
                 uint value = BinaryPrimitives.ReadUInt32LittleEndian(data.AsSpan(chunk + 8));
-                int index = TileDefinitions.Add(value);
+                int index = tileDefinitions.Add(value);
                 if (section == null) throw new InvalidDataException($"Ctil {id}: SLFX before any Sect chunk");
                 section.TileSet = (sbyte)index;
                 continue;
             }
             if (type == scta)
             {
-                // Texture animation records (relocation + D_8009FA04 chain) are not ported.
-                _animated.Add(id);
+                if (section == null)
+                {
+                    int rawCount = chunk + 12 <= data.Length
+                        ? BinaryPrimitives.ReadInt32LittleEndian(data.AsSpan(chunk + 8))
+                        : 0;
+                    if (rawCount > 0)
+                        throw new InvalidDataException($"Ctil {id}: ScTA before any Sect chunk");
+                }
+                tileAnimations.ParseAndPrepend(id, data, chunk, size, section?.UvOffset ?? 0);
+                hasAnimation = true;
                 continue;
             }
             if (type != sect) continue;
@@ -271,8 +299,8 @@ public sealed class LevelMap
             if (chunk + 0x3CC > data.Length)
                 throw new InvalidDataException($"Ctil {id}: Sect chunk at 0x{chunk:X} is truncated");
             section = new LevelSection(id, data, chunk);
-            _sections[id] = section;
         }
-        TileDefinitions.Record(id);
+        tileDefinitions.Record(id);
+        return section;
     }
 }

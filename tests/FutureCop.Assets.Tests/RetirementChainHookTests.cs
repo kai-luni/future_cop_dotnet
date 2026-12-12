@@ -180,6 +180,26 @@ public sealed class RetirementChainHookTests
     }
 
     [Fact]
+    public void SelectEntitySlotType_ConsumesRandomOnlyAfterRetailGates()
+    {
+        int rolls = 0;
+        var (registry, _) = RecordingRegistry(random: () => { rolls++; return 1; });
+
+        // gSelectEntitySlotType (func_8003B4E0) gates the call itself, not just its result.
+        registry.SetSlotDescriptor(4, Desc(slotFlags: 1, overrideColumn: 0x77));
+        Assert.Equal(0x11, registry.SelectEntitySlotType(4, 0, mode: true));
+        Assert.Equal(0, rolls);
+
+        registry.SetSlotDescriptor(4, Desc(slotFlags: 2, overrideColumn: 0x77));
+        Assert.Equal(0x31, registry.SelectEntitySlotType(4, 2, mode: true));
+        Assert.Equal(0, rolls);
+        Assert.Equal(0x11, registry.SelectEntitySlotType(4, 0, mode: false));
+        Assert.Equal(0, rolls);
+        Assert.Equal(0x77, registry.SelectEntitySlotType(4, 0, mode: true));
+        Assert.Equal(1, rolls);
+    }
+
+    [Fact]
     public void GetSlotSpawnByte_DispatchesPerMode_Unk3_Unk2_Unk1_AndZero()
     {
         var (registry, _) = RecordingRegistry();
@@ -311,8 +331,9 @@ public sealed class RetirementChainHookTests
         var weapons = new LevelWeapons(file);
         var record = weapons.RecordOf(WeaponSlots.PrimarySlot)!;   // boot loadout 0x00 = the beam
         Assert.Equal(0x0A, record.HalfA.Action);
-        var beamDef = record.HalfB!;                              // rumbler: damage 512 (def + 0x0C)
+        var beamDef = record.HalfB!;                              // rumbler: damage 2 (def + 0x0C), spread 512 (def + 0x0E)
         Assert.Equal(0x0A, beamDef.Action);
+        Assert.Equal(2, beamDef.ObjWord00);
         Assert.Equal(512, beamDef.DamageWord);
 
         var world = new EntityWorld();
@@ -322,17 +343,20 @@ public sealed class RetirementChainHookTests
 
         weapons.BeamHitWorld = world;
         weapons.BeamSourceWord = 0x8021;
-        var beam = new Beam(beamDef, 0, 0x100, 0, new[] { 0x100, 0, 0 }, 0x20000);
+        // gBeamPartUpdate.c:358-361: the locked radial half calls back to this flag combination.
+        target.Flags = 0x200000;
+        weapons.LockedEntity = () => target;
+        var beam = new Beam(beamDef, 0, 0x100, 0, (0x1000, 0x100, 0), 0, target, scattered: false);
         weapons.Beams.Add(beam);
 
-        // func_8006B23C:196-201 (do_cb): the callback delivers message 14 with the record
+        // gBeamPartUpdate.c:380-385 (do_cb): the callback delivers message 14 with the record
         // 8005F018.c:407 builds - source self->unk14, damage s3->unk0C, kind e->unk1F.
         int hits = weapons.DeliverBeamHits(world);
 
         Assert.Equal(1, hits);
         var payload = Assert.Single(target.Hits);
         Assert.Equal(0x8021u, payload.SourceWord);             // cb.unk00 = self->unk14
-        Assert.Equal((short)512, payload.Damage);               // cb.unk04 = s3->unk0C (def + 0x0C)
+        Assert.Equal((short)2, payload.Damage);                 // cb.unk04 = s3->unk0C (def + 0x0C)
         Assert.Equal((byte)1, payload.Kind);                    // cb.unk06 = e->unk1F (def + 0x1F)
         Assert.Null(payload.Attacker);                          // cb.unk08 = self: no live entity
     }
@@ -348,17 +372,21 @@ public sealed class RetirementChainHookTests
         }
 
         var weapons = new LevelWeapons(new MisFile(mis));
-        var beamDef = weapons.RecordOf(WeaponSlots.PrimarySlot)!.HalfB!;
-
+        // Only a clear, locked trace can call back. Put the lock below the actual terrain.
+        var scene = new LevelScene(mis);
+        scene.EnableMechMovement();
+        var (x, _, z) = scene.MechWorld;
+        int ground = LevelGround.Height(scene.Map, x, 0x200000, z, out _);
+        var beamDef = weapons.RecordOf(WeaponSlots.PrimarySlot)!.HalfA;
         var world = new EntityWorld();
-        var behind = new HitEntity(4, new CollisionCoord(0x8000, 0x100, 0, 0x800, 0x100, 0x400));
+        var behind = new HitEntity(4, new CollisionCoord(x, ground - 0x4000, z, 0x800, 0x100, 0x400));
         world.Spawn(behind);
-        world.CullActive(0x800, 0);
-
-        weapons.BeamHitWorld = world;
-        weapons.BeamSourceWord = 0x8021;
-        // Short beam: the far end stops 0x2000 short of the entity, the segment never reaches it.
-        var beam = new Beam(beamDef, 0, 0x100, 0, new[] { 0x100, 0, 0 }, 0x1000);
+        world.CullActive(x, z);
+        weapons.LockedEntity = () => behind;
+        var beam = new Beam(beamDef, x, ground + 0x4000, z, (x, ground - 0x4000, z), 0,
+            behind, scattered: false);
+        beam.ClipToGround(scene.Map);
+        Assert.True(beam.ClippedToGround);
         weapons.Beams.Add(beam);
 
         Assert.Equal(0, weapons.DeliverBeamHits(world));

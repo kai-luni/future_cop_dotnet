@@ -3,6 +3,30 @@ using FutureCop.Assets;
 namespace FutureCop.View;
 
 /// <summary>
+/// Screen placement of one HUD: the draw offset added to every x the HUD emits and the draw area
+/// its pixels are clipped to. A split frame draws sub-screen <c>n</c> with the draw offset
+/// <c>0xA0 * n</c> and the draw area <c>[0xA0 * n, 0xA0 * n + 0xA0)</c>
+/// (gSubmitRenderFrame.c:251-289, parity from gEndSubScreenFrame.c:47-53), so the HUD of
+/// sub-screen 1 emits local coordinates in <c>[0, 0xA0)</c> and lands in the right half.
+/// </summary>
+/// <param name="OffsetX">Draw offset x.</param>
+/// <param name="ClipX0">First column of the draw area.</param>
+/// <param name="ClipX1">One past the last column of the draw area.</param>
+public readonly record struct HudViewport(int OffsetX, int ClipX0, int ClipX1)
+{
+    /// <summary>The one-player screen: no offset, all 0x140 columns.</summary>
+    public static HudViewport Solo => new(0, 0, LevelScene.Width);
+
+    /// <summary>Sub-screen <paramref name="subScreen"/> (0 or 1) of a two-player frame.</summary>
+    public static HudViewport For(int subScreen)
+    {
+        if (subScreen is not (0 or 1)) throw new ArgumentOutOfRangeException(nameof(subScreen));
+        int x = LevelScene.SubScreenWidth * subScreen;
+        return new HudViewport(x, x, x + LevelScene.SubScreenWidth);
+    }
+}
+
+/// <summary>
 /// The in-game HUD rasteriser: an <see cref="IHudDevice"/> that paints the retail 2D calls into an
 /// RGB frame. <see cref="HudDraw"/> decides what is drawn, this class only turns each call into
 /// pixels.
@@ -15,8 +39,7 @@ namespace FutureCop.View;
 /// </para>
 /// <para>
 /// Text uses the port's 3x5 digit font, not the retail 8x8 glyph atlas: the atlas lives in VRAM and
-/// is not decoded yet, so letter shapes and advances are an approximation. Only digits, '/', '-' and
-/// the 'L' of the stage line exist.
+/// is not decoded yet, so glyph shapes and advances are an approximation.
 /// </para>
 /// <para>
 /// <see cref="SlotsBar"/> runs <c>func_8006C080</c>, <c>func_8006BF44</c> and <c>func_800491F8</c>:
@@ -37,6 +60,9 @@ public sealed class InGameHud : IHudDevice
     private readonly int _frameTime;
     private readonly ISlotRegistry _registry;
     private readonly SlotRasterSink _slotSink;
+    private readonly Vram? _vram;
+    private readonly HudViewport _viewport;
+    private ushort _radarPage;
 
     /// <summary>Creates a device that paints into <paramref name="rgb"/> (320x240, 3 bytes per pixel).</summary>
     /// <param name="rgb">Frame buffer, 3 bytes per pixel, top row first.</param>
@@ -64,6 +90,14 @@ public sealed class InGameHud : IHudDevice
     /// which is what a HUD without a loaded mission archive gets.
     /// </param>
     public InGameHud(byte[] rgb, int frameTime, ISlotRegistry? registry, Vram? vram)
+        : this(rgb, frameTime, registry, vram, HudViewport.Solo) { }
+
+    /// <summary>
+    /// Creates a device that paints into the sub-screen <paramref name="viewport"/> of
+    /// <paramref name="rgb"/>: every pixel is moved by the viewport's draw offset and clipped to its
+    /// draw area.
+    /// </summary>
+    public InGameHud(byte[] rgb, int frameTime, ISlotRegistry? registry, Vram? vram, HudViewport viewport)
     {
         ArgumentNullException.ThrowIfNull(rgb);
         if (rgb.Length < LevelScene.Width * LevelScene.Height * 3)
@@ -72,6 +106,8 @@ public sealed class InGameHud : IHudDevice
         _frameTime = frameTime;
         _registry = registry ?? NullSlotRegistry.Instance;
         _slotSink = new SlotRasterSink(this, vram);
+        _vram = vram;
+        _viewport = viewport;
     }
 
     /// <summary>Draws the HUD of <paramref name="game"/> over the finished frame.</summary>
@@ -84,6 +120,61 @@ public sealed class InGameHud : IHudDevice
     /// </summary>
     public static void Paint(byte[] rgb, HudGameBlock game, HudSession session, HudGlobals globals, Vram? vram) =>
         HudDraw.Draw(new InGameHud(rgb, globals.FrameTime, null, vram), game, session, globals);
+
+    /// <summary>
+    /// Draws the HUD of <paramref name="game"/> into the sub-screen <paramref name="viewport"/>
+    /// (<c>gDrawInGameHud</c> once per view, gRunSessionFrame.c:250-251,288-289).
+    /// </summary>
+    public static void Paint(byte[] rgb, HudGameBlock game, HudSession session, HudGlobals globals, Vram? vram,
+        HudViewport viewport) =>
+        HudDraw.Draw(new InGameHud(rgb, globals.FrameTime, null, vram, viewport), game, session, globals);
+
+    /// <summary>Texture page of the portrait panel: 15-bit at VRAM (0x3C0, 0x100) (func_800485AC TPAGE <c>0xE100011F</c>).</summary>
+    public const ushort PanelTpage = 0x11F;
+
+    /// <summary>
+    /// gEmitHudPanelSprite (<c>func_800485AC</c>, gEmitHudPanelSprite.c:60-122): the portrait panel
+    /// sprite. Nothing is drawn while the frame switch <c>D_8009FAC8</c> is 0 or
+    /// <c>gStreamPreemptFlag[0]</c> is set; otherwise the TPAGE packet selects <see cref="PanelTpage"/>
+    /// and an opaque SPRT <c>0x64</c> with the neutral <c>0x80</c> tint copies the frame at
+    /// <c>(u, 0xCC)</c> to row <c>0xB2</c>. Solo: <c>x = 0xF4</c>, 0x40x0x30 from <c>u = 0</c>.
+    /// Split screen: 0x20 wide at <c>x = (sub == 0) &lt;&lt; 7</c>, <c>u = 0x20</c> for sub-screen 1.
+    /// </summary>
+    /// <param name="rgb">Frame buffer, 320x240, 3 bytes per pixel.</param>
+    /// <param name="vram">Texture memory holding the uploaded portrait frame.</param>
+    /// <param name="subScreen">The argument: the sub-screen index (0 or 1).</param>
+    /// <param name="playerCount"><c>gPlayerCount[0]</c>.</param>
+    /// <param name="frameSwitch"><c>D_8009FAC8</c> (non-zero while a portrait frame plays).</param>
+    /// <param name="streamPreempted"><c>gStreamPreemptFlag[0] != 0</c>.</param>
+    public static void PaintPanelSprite(byte[] rgb, Vram vram, int subScreen, int playerCount,
+        bool frameSwitch, bool streamPreempted) =>
+        PaintPanelSprite(rgb, vram, subScreen, playerCount, frameSwitch, streamPreempted, HudViewport.Solo);
+
+    /// <summary>
+    /// <see cref="PaintPanelSprite(byte[], Vram, int, int, bool, bool)"/> into the sub-screen
+    /// <paramref name="viewport"/>: the sprite position is the local one of gEmitHudPanelSprite.c,
+    /// moved by the viewport's draw offset and clipped to its draw area, so sub-screen 1's half
+    /// lands at <c>0xA0</c> next to sub-screen 0's half at <c>0x80</c>.
+    /// </summary>
+    public static void PaintPanelSprite(byte[] rgb, Vram vram, int subScreen, int playerCount,
+        bool frameSwitch, bool streamPreempted, HudViewport viewport)
+    {
+        ArgumentNullException.ThrowIfNull(vram);
+        if (!frameSwitch || streamPreempted) return;                            // :69-74
+        bool solo = playerCount == 1;
+        int x = solo ? 0xF4 : (subScreen == 0 ? 1 : 0) << 7;                   // :76-79
+        int width = solo ? 0x40 : 0x20;
+        int u = !solo && subScreen == 1 ? 0x20 : 0;                            // :107-116
+        const int y = 0xB2, height = 0x30, v = 0xCC;
+        var device = new InGameHud(rgb, 0, null, null, viewport);
+        for (int row = 0; row < height; row++)
+            for (int col = 0; col < width; col++)
+            {
+                // SPRT 0x64: textured, opaque, tint 0x80 = unmodulated texels; 0x0000 is skipped.
+                var (r, g, b, transparent) = vram.SampleRgb(PanelTpage, 0, u + col, v + row);
+                if (!transparent) device.Put(x + col, y + row, r, g, b, opaque: true);
+            }
+    }
 
     /// <inheritdoc/>
     public void Marker() { }
@@ -199,7 +290,8 @@ public sealed class InGameHud : IHudDevice
             globals.FrameTime,
             game.Player.RadarMarkers,
             globals.PlayerCount,
-            session.Mode);
+            session.Mode,
+            game.Partner);
 
         // 8005A9C4.c:111-112 - heading indicator via func_8005A740 (LINE_F2, code 0x40808080).
         DrawRadarLine(result.HeadingLine);
@@ -209,6 +301,51 @@ public sealed class InGameHud : IHudDevice
 
         for (int i = 0; i < result.Triangles.Count; i++)
             DrawRadarTriangle(result.Triangles[i]);
+    }
+
+    /// <inheritdoc/>
+    public void RadarPacket(RadarHudPacket packet)
+    {
+        static short Low(uint word) => unchecked((short)word);
+        static short High(uint word) => unchecked((short)(word >> 16));
+
+        uint code = packet.Command >> 24;
+        int r = (byte)packet.Command, g = (byte)(packet.Command >> 8), b = (byte)(packet.Command >> 16);
+        short x = Low(packet.Word2), y = High(packet.Word2);
+        short x1 = Low(packet.Word3), y1 = High(packet.Word3);
+        short x2 = Low(packet.Word4), y2 = High(packet.Word4);
+        switch (code)
+        {
+            case 0xE1:
+                _radarPage = (ushort)(packet.Command & 0x9FF);
+                break;
+            case 0x60:
+            case 0x62:
+                Fill(x, y, x1, y1, r, g, b, opaque: code == 0x60);
+                break;
+            case 0x66 when _vram is { } vram:
+                for (int dy = 0; dy < y2; dy++)
+                for (int dx = 0; dx < x2; dx++)
+                {
+                    ushort texel = vram.SampleRaw(_radarPage, (ushort)y1,
+                        (byte)x1 + dx, (byte)(x1 >> 8) + dy);
+                    if (texel == 0) continue;
+                    var (tr, tg, tb, _) = Vram.Abgr1555ToRgb(texel);
+                    Put(x + dx, y + dy, Math.Min(255, tr * r / 128), Math.Min(255, tg * g / 128),
+                        Math.Min(255, tb * b / 128), opaque: (texel & 0x8000) == 0);
+                }
+                break;
+            case 0x42:
+                DrawRadarLine(new RadarLinePacket(packet.Tag, packet.Command, x, y, x1, y1));
+                break;
+            case 0x20:
+            case 0x28:
+                DrawRadarTriangle(new RadarTrianglePacket(packet.Tag, packet.Command, x, y, x1, y1, x2, y2));
+                if (code == 0x28)
+                    DrawRadarTriangle(new RadarTrianglePacket(packet.Tag, packet.Command,
+                        x1, y1, x2, y2, Low(packet.Word5), High(packet.Word5)));
+                break;
+        }
     }
 
     /// <summary>
@@ -252,8 +389,9 @@ public sealed class InGameHud : IHudDevice
         int x1 = packet.X1, y1 = packet.Y1;
         int x2 = packet.X2, y2 = packet.Y2;
 
-        int minX = Math.Max(0, Math.Min(x0, Math.Min(x1, x2)));
-        int maxX = Math.Min(LevelScene.Width - 1, Math.Max(x0, Math.Max(x1, x2)));
+        // The draw area in the HUD's own coordinates; Put adds the draw offset.
+        int minX = Math.Max(_viewport.ClipX0 - _viewport.OffsetX, Math.Min(x0, Math.Min(x1, x2)));
+        int maxX = Math.Min(_viewport.ClipX1 - _viewport.OffsetX - 1, Math.Max(x0, Math.Max(x1, x2)));
         int minY = Math.Max(0, Math.Min(y0, Math.Min(y1, y2)));
         int maxY = Math.Min(LevelScene.Height - 1, Math.Max(y0, Math.Max(y1, y2)));
 
@@ -309,7 +447,7 @@ public sealed class InGameHud : IHudDevice
         {
             // Every character advances, whether or not this font can draw it - otherwise the pen and
             // TextWidth would disagree about where a string ends.
-            if (Glyphs.TryGetValue(c, out var glyph))
+            if (Glyphs.TryGetValue(char.ToUpperInvariant(c), out var glyph))
             {
                 for (int row = 0; row < 5; row++)
                 {
@@ -372,7 +510,9 @@ public sealed class InGameHud : IHudDevice
 
     private void Put(int x, int y, int r, int g, int b, bool opaque)
     {
-        if ((uint)x >= LevelScene.Width || (uint)y >= LevelScene.Height) return;
+        // Sub-screen draw offset and draw area; the solo viewport is offset 0 over [0, 0x140).
+        x += _viewport.OffsetX;
+        if (x < _viewport.ClipX0 || x >= _viewport.ClipX1 || (uint)y >= LevelScene.Height) return;
         int offset = (y * LevelScene.Width + x) * 3;
         if (opaque)
         {
@@ -418,5 +558,30 @@ public sealed class InGameHud : IHudDevice
         ['/'] = new[] { 0b001, 0b001, 0b010, 0b100, 0b100 },
         ['-'] = new[] { 0b000, 0b000, 0b111, 0b000, 0b000 },
         ['L'] = new[] { 0b100, 0b100, 0b100, 0b100, 0b111 },
+        ['A'] = new[] { 0b010, 0b101, 0b111, 0b101, 0b101 },
+        ['B'] = new[] { 0b110, 0b101, 0b110, 0b101, 0b110 },
+        ['C'] = new[] { 0b011, 0b100, 0b100, 0b100, 0b011 },
+        ['D'] = new[] { 0b110, 0b101, 0b101, 0b101, 0b110 },
+        ['E'] = new[] { 0b111, 0b100, 0b110, 0b100, 0b111 },
+        ['F'] = new[] { 0b111, 0b100, 0b110, 0b100, 0b100 },
+        ['G'] = new[] { 0b011, 0b100, 0b101, 0b101, 0b011 },
+        ['H'] = new[] { 0b101, 0b101, 0b111, 0b101, 0b101 },
+        ['I'] = new[] { 0b111, 0b010, 0b010, 0b010, 0b111 },
+        ['J'] = new[] { 0b001, 0b001, 0b001, 0b101, 0b010 },
+        ['K'] = new[] { 0b101, 0b101, 0b110, 0b101, 0b101 },
+        ['M'] = new[] { 0b101, 0b111, 0b111, 0b101, 0b101 },
+        ['N'] = new[] { 0b101, 0b111, 0b111, 0b111, 0b101 },
+        ['O'] = new[] { 0b010, 0b101, 0b101, 0b101, 0b010 },
+        ['P'] = new[] { 0b110, 0b101, 0b110, 0b100, 0b100 },
+        ['Q'] = new[] { 0b010, 0b101, 0b101, 0b111, 0b011 },
+        ['R'] = new[] { 0b110, 0b101, 0b110, 0b101, 0b101 },
+        ['S'] = new[] { 0b011, 0b100, 0b010, 0b001, 0b110 },
+        ['T'] = new[] { 0b111, 0b010, 0b010, 0b010, 0b010 },
+        ['U'] = new[] { 0b101, 0b101, 0b101, 0b101, 0b111 },
+        ['V'] = new[] { 0b101, 0b101, 0b101, 0b101, 0b010 },
+        ['W'] = new[] { 0b101, 0b101, 0b111, 0b111, 0b101 },
+        ['X'] = new[] { 0b101, 0b101, 0b010, 0b101, 0b101 },
+        ['Y'] = new[] { 0b101, 0b101, 0b010, 0b010, 0b010 },
+        ['Z'] = new[] { 0b111, 0b001, 0b010, 0b100, 0b111 },
     };
 }

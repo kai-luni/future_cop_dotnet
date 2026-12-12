@@ -68,8 +68,9 @@ public static class EnemyWeaponFire
             if (s1 is not null && s1.Id != slot.Target18Value)   // 8005F6E8.c:187-189
                 goto Fail;
 
-            // Muzzle from the model part transform (8005F6E8.c:191).
-            (pos[0], pos[1], pos[2]) = env.Muzzle(slot.Part23, actor);
+            // Muzzle from the model part transform (8005F6E8.c:191): the slot's +0x23 byte is the
+            // part index into the actor's model instance (obj + 0x28).
+            (pos[0], pos[1], pos[2]) = env.Muzzle(slot, actor);
 
             uint s4 = PackSpawnFlags(slot.Flags);
             s2 = slot.Definition!;                               // 8005F6E8.c:201
@@ -233,7 +234,11 @@ public static class EnemyWeaponFire
                     if ((slot.Flags & 0x2000) != 0) temp |= 2;
                     ret = env.SpawnDirectShot(new DirectSpawnArgs( // 8005F6E8.c:414-416
                         slot, s2, pos[0], pos[1], pos[2], vec[0], vec[1], vec[2], s4,
-                        type, slot.TargetClass06, (short)slot.Value08, (byte)s2.W1B, temp, s1));
+                        type, slot.TargetClass06, (short)slot.Value08, (byte)s2.W1B, temp, s1)
+                    {
+                        ShooterRecordId = actor.Word14,
+                        Kind = actor.Type18,
+                    });
                     goto Tail;
             }
 

@@ -1,0 +1,318 @@
+using System.Buffers.Binary;
+
+namespace FutureCop.Game;
+
+/// <summary>Result of one <see cref="SpawnTableFactory.SpawnTypeAtOwner"/> call.</summary>
+public enum SpawnAtOwnerOutcome
+{
+    /// <summary>D_800A7040[row][column] is empty (<c>gSpawnTypeAtOwner.c:81-83</c>).</summary>
+    NoRecord,
+    /// <summary>The cell's <c>(flags &amp; 5) == 4</c> deferral (<c>gSpawnTypeAtOwner.c:84-92</c>).</summary>
+    Deferred,
+    /// <summary>gSpawnObjectFromTable failed: player-distance gate or a kind without constructor.</summary>
+    Rejected,
+    /// <summary>The object (and possibly its child chain) was created.</summary>
+    Created,
+    /// <summary>
+    /// A deferred request of an owner with an id, instantiated by the same frame's
+    /// gStreamDeferredSpawns pass because the owner lies within range (see remarks of
+    /// <see cref="SpawnTableFactory"/>).
+    /// </summary>
+    Streamed,
+}
+
+/// <summary>
+/// One object gSpawnObjectFromTable created: its spawn type (table column), bank, definition and
+/// recursion depth (0 for the requested type, 1.. for the child chain).
+/// </summary>
+public readonly record struct SpawnedTableObject(byte Type, int Row, SpawnTableRecord Record, int Depth,
+    PeriodicParticleEmitter? PeriodicEmitter = null)
+{
+    /// <summary>The object's <c>soundId11</c>, the definition's <c>+0x16</c> byte (gInitSpawnMotionState.c:94).</summary>
+    public byte SoundId => SpawnCreationSound.SoundIdOf(Record.Payload);
+}
+
+/// <summary>
+/// The creation decisions of gSpawnTypeAtOwner (<c>func_800402DC</c>) and gSpawnObjectFromTable
+/// (<c>func_8003E984</c>) over the mission's D_800A7040 spawn table: which objects a request
+/// creates, so their creation sounds (<see cref="SpawnCreationSound"/>) play exactly for those.
+/// </summary>
+/// <remarks>
+/// <para>
+/// Ported in retail order: the empty-cell return and the <c>(flags &amp; 5) == 4</c> deferral of
+/// <c>gSpawnTypeAtOwner.c:81-92</c>; then <c>gSpawnObjectFromTable.c</c>'s empty-definition return
+/// (<c>:287-289</c>), the player-distance gate for cells whose flag byte has neither bit 0 nor bit 2
+/// (<c>:299-313</c>: some view ground anchor <c>(x, 0, z)</c> within gVectorLength3D 0x1FFFF of the
+/// object), the constructor switch where kind 0x5B and unknown kinds create nothing
+/// (<c>:315-345</c>), and the child chain (<c>:486-502</c>): unless the link test hits, the
+/// definition's <c>+0x24</c> word is non-zero, its child type <c>+0x15</c> is zero or its
+/// <c>+0x32</c> flags carry 0x800, the child type is spawned recursively with the new object as link.
+/// </para>
+/// <para>
+/// Not modelled: the constructors' own pool failures, and the object's resolved world position of
+/// gBuildNodePlacement / gResolveNodeTransform (<c>:296-297</c>), which adds the definition's
+/// placement offset; the gate and the child use the request's position instead.
+/// </para>
+/// <para>
+/// A deferred cell with an owner whose id is set is parked by gQueueDeferredSpawnRequest
+/// (<c>gSpawnTypeAtOwner.c:88-90</c>). The fire paths that request it run in the entity message 6
+/// (<c>gRunSoloSessionFrame.c:180</c>), and the same frame's gRunEntityWorldTick (<c>:183</c>) runs
+/// gStreamDeferredSpawns (<c>func_8003FF7C</c>), which instantiates the request through
+/// gSpawnDeferredNode when the owner's <c>+0x50</c> position lies within gVectorLength3D 0x1FFFF
+/// of a view anchor (<c>gStreamDeferredSpawns.c:179-207</c>); gSpawnObjectFromTable then skips its
+/// own distance gate because the cell carries bit 2. The port runs that first stream pass at the
+/// request (<see cref="SpawnAtOwnerOutcome.Streamed"/>); the later despawn and respawn of a live
+/// node whose owner leaves and re-enters range are handled by the registry's
+/// <see cref="DeferredSpawnStreaming"/> pass rather than this sound-only table). Without an owner
+/// the request is dropped (<c>:85-87</c>).
+/// </para>
+/// </remarks>
+public sealed class SpawnTableFactory
+{
+    /// <summary>The gate of <c>gSpawnObjectFromTable.c:306</c>: gVectorLength3D(diff) &lt;= 0x1FFFF.</summary>
+    public const int PlayerRange = 0x1FFFF;
+
+    private readonly Dictionary<(int Row, byte Column), SpawnTableRecord> _records = new();
+    // D_800A7040 presence and the D_800A6578 flag grid, through the ported gInstallSpawnRecord
+    // (func_8003C404) and gMarkSpawnRecordChains (func_8003C590) of the registry.
+    private readonly MapObjectRegistry _table = new();
+    private readonly List<PeriodicParticleEmitter> _pendingPeriodicEmitters = new();
+
+    /// <summary>Shared global particle counter, frame counter, and packet-pool guard state.</summary>
+    public PeriodicParticlePoolState ParticlePoolState { get; } = new();
+
+    /// <summary>Allocator/detail-gate override for <see cref="PeriodicParticleEmitter.Allocate"/>.</summary>
+    public IPeriodicEmitterMemory? EmitterMemory { get; set; }
+
+    /// <summary>PRNG handed to newly constructed <see cref="PeriodicParticleEmitter"/> instances.</summary>
+    public Func<uint> Random { get; set; } = () => 0u;
+
+    /// <summary>Optional listener notified whenever a kind-<c>0x5E</c> emitter is created and initialized.</summary>
+    public Action<PeriodicParticleEmitter>? OnPeriodicEmitterSpawned { get; set; }
+
+    /// <summary>Emitters created by <see cref="SpawnTypeAtOwner"/> since the last <see cref="DrainPendingPeriodicEmitters"/> call.</summary>
+    public IReadOnlyList<PeriodicParticleEmitter> PendingPeriodicEmitters => _pendingPeriodicEmitters;
+
+    /// <summary>Drains all pending kind-<c>0x5E</c> emitters queued by <see cref="SpawnTypeAtOwner"/>.</summary>
+    public PeriodicParticleEmitter[] DrainPendingPeriodicEmitters()
+    {
+        if (_pendingPeriodicEmitters.Count == 0) return Array.Empty<PeriodicParticleEmitter>();
+        var result = _pendingPeriodicEmitters.ToArray();
+        _pendingPeriodicEmitters.Clear();
+        return result;
+    }
+
+    /// <summary>
+    /// Installs <paramref name="records"/> in order with gInstallSpawnRecord (a later record of the
+    /// same cell replaces the earlier one unless both carry <c>+0x32</c> bit 0, 8003C2A4.c:68,80-83;
+    /// the cell's low flag byte is cleared, 8003C404.c:57), then marks the chains of both banks
+    /// with gMarkSpawnRecordChains as gFinishLevelLoad does (8003FAD4.c:81-82).
+    /// </summary>
+    public SpawnTableFactory(IEnumerable<SpawnTableRecord> records)
+    {
+        ArgumentNullException.ThrowIfNull(records);
+        foreach (var record in records)
+        {
+            if ((uint)record.Row >= MapObjectRegistry.SpawnGridRows) continue;
+            _table.SpawnTableRow = record.Row;
+            if (_table.InstallSpawnRecord(record.Payload) is not null)
+                _records[(record.Row, record.Column)] = record;
+        }
+        _table.SpawnTableRow = 0;
+        for (int row = 0; row < MapObjectRegistry.SpawnGridRows; row++)
+            _table.MarkSpawnRecordChains(row);
+    }
+
+    /// <summary>
+    /// Both banks of the mission's standalone spawn-record stream (<see cref="EnemySpawnTable"/>),
+    /// the complete runtime D_800A7040. (<see cref="MapObjectRegistry.LoadFromMission"/> installs only
+    /// the Csfx/Cact-embedded records, so its flag grid lacks most of these cells.)
+    /// </summary>
+    public static SpawnTableFactory FromMission(ReadOnlySpan<byte> mission)
+    {
+        var records = new List<SpawnTableRecord>();
+        for (int row = 0; row < MapObjectRegistry.SpawnGridRows; row++)
+            records.AddRange(EnemySpawnTable.ScanBankRecords(mission, row));
+        return new SpawnTableFactory(records);
+    }
+
+    /// <summary>
+    /// The radial contact blast of <c>gSpawnObjectFromTable.c:411-413</c>: every object whose record
+    /// carries a non-zero +0x2E strength and a positive +0x30 radius runs
+    /// gApplyRadialContactDamage (func_800410BC) at the spawn point with D_8009F374 as the source
+    /// record. The level wires this to <see cref="RadialContactDamage.Apply"/>.
+    /// </summary>
+    public Action<(int X, int Y, int Z), int, int>? OnRadialContact { get; set; }
+
+    /// <summary>D_800A7040[<paramref name="row"/>][<paramref name="column"/>] as installed, or null.</summary>
+    public SpawnRecordCell? GetCell(int row, byte column) => _table.GetSpawnRecordCell(row, column);
+
+    /// <summary>
+    /// The <c>result->def->value</c> store of gWriteCellEventValue (<c>gWriteCellEventValue.c:59-61</c>)
+    /// on the shared bank record, so the spawn path of <see cref="SpawnTypeAtOwner"/> and the
+    /// event readers see the written word.
+    /// </summary>
+    public bool SetCellEventValue(byte column, int row, ushort value) =>
+        _table.SetSpawnCellEventValue(row, column, value);
+
+    /// <summary>func_8003B3D8: the D_800A6578 flag word of a cell.</summary>
+    public ushort GetCellFlags(int row, byte column) => _table.GetCellFlags(row, column);
+
+    /// <summary>Writes the flag word of a cell (the runtime writers gAttachPartEffect / gAttachNearPlayerEffect).</summary>
+    public void SetCellFlags(int row, byte column, ushort flags) => _table.SetCellFlags(row, column, flags);
+
+    /// <summary>D_800A7040[<paramref name="row"/>][<paramref name="column"/>], or null.</summary>
+    public SpawnTableRecord? Resolve(int row, byte column) =>
+        _records.TryGetValue((row, column), out var record) ? record : null;
+
+    /// <summary>
+    /// gSpawnTypeAtOwner (<c>gSpawnTypeAtOwner.c:79-95</c>) followed by gSpawnObjectFromTable:
+    /// appends every created object (the requested one first, then its child chain) to
+    /// <paramref name="created"/>.
+    /// </summary>
+    /// <param name="column">The spawn type.</param>
+    /// <param name="row">The bank (gGetEntitySpawnBank of the owner).</param>
+    /// <param name="position">The object position the gate measures (see remarks).</param>
+    /// <param name="viewAnchors">gGetViewGroundAnchor(i) for i &lt; gPlayerCount: the (x, z) pairs.</param>
+    /// <param name="created">Receives the created objects.</param>
+    /// <param name="owner">The +0x50 position of the owner entity when the call has an owner with a
+    /// non-zero id (the shot of an owner spawn, the player), else null.</param>
+    public SpawnAtOwnerOutcome SpawnTypeAtOwner(byte column, int row, (int X, int Y, int Z) position,
+        IReadOnlyList<(int X, int Z)> viewAnchors, List<SpawnedTableObject> created,
+        (int X, int Y, int Z)? owner = null)
+    {
+        ArgumentNullException.ThrowIfNull(viewAnchors);
+        ArgumentNullException.ThrowIfNull(created);
+        if (Resolve(row, column) is null) return SpawnAtOwnerOutcome.NoRecord; // :81-83
+        if ((GetCellFlags(row, column) & 5) == 4)
+        {
+            // :84-92: no owner returns 0; an owner with an id parks the request, which the frame's
+            // stream pass instantiates at the owner when it is in range (see remarks).
+            if (owner is not { } at || !InRange(at, viewAnchors)) return SpawnAtOwnerOutcome.Deferred;
+            return SpawnObjectFromTable(column, row, at, viewAnchors, null, 0, created, hasOwner: true)
+                ? SpawnAtOwnerOutcome.Streamed : SpawnAtOwnerOutcome.Rejected;
+        }
+        return SpawnObjectFromTable(column, row, position, viewAnchors, null, 0, created, hasOwner: owner is not null)
+            ? SpawnAtOwnerOutcome.Created : SpawnAtOwnerOutcome.Rejected;
+    }
+
+    /// <summary>True for <see cref="SpawnAtOwnerOutcome.Created"/> and <see cref="SpawnAtOwnerOutcome.Streamed"/>.</summary>
+    public static bool IsCreated(SpawnAtOwnerOutcome outcome) =>
+        outcome is SpawnAtOwnerOutcome.Created or SpawnAtOwnerOutcome.Streamed;
+
+    /// <summary>
+    /// The player-distance gate of <c>gSpawnObjectFromTable.c:299-313</c>: skipped when the cell's
+    /// flag byte has bit 0 or bit 2, otherwise some anchor <c>(x, 0, z)</c> must lie within
+    /// gVectorLength3D <see cref="PlayerRange"/> of the object - the middle component of the
+    /// anchor is 0 (gGetViewGroundAnchor), so the object's full y enters the length.
+    /// </summary>
+    public static bool DistanceGatePasses(ushort cellFlags, (int X, int Y, int Z) position,
+        IReadOnlyList<(int X, int Z)> viewAnchors)
+    {
+        if (((byte)cellFlags & 5) != 0) return true;
+        return InRange(position, viewAnchors);
+    }
+
+    /// <summary>True when ground anchor <c>(ax, 0, az)</c> lies within gVectorLength3D <see cref="PlayerRange"/> of <paramref name="position"/>.</summary>
+    public static bool IsWithinGroundRange((int X, int Y, int Z) position, (int X, int Z) anchor) =>
+        Mech.MechMath.VectorLength3D(unchecked(position.X - anchor.X), position.Y, unchecked(position.Z - anchor.Z)) <= PlayerRange;
+
+    /// <summary>Some anchor <c>(x, 0, z)</c> within gVectorLength3D <see cref="PlayerRange"/> of the position.</summary>
+    public static bool IsInPlayerRange((int X, int Y, int Z) position, IReadOnlyList<(int X, int Z)> viewAnchors)
+    {
+        ArgumentNullException.ThrowIfNull(viewAnchors);
+        bool found = false;
+        foreach (var anchor in viewAnchors)
+        {
+            if (IsWithinGroundRange(position, anchor))
+                found = true;
+        }
+        return found;
+    }
+
+    private static bool InRange((int X, int Y, int Z) position, IReadOnlyList<(int X, int Z)> viewAnchors) =>
+        IsInPlayerRange(position, viewAnchors);
+
+    private bool SpawnObjectFromTable(byte type, int row, (int X, int Y, int Z) position,
+        IReadOnlyList<(int X, int Z)> viewAnchors, SpawnedTableObject? link, int depth,
+        List<SpawnedTableObject> created, bool hasOwner)
+    {
+        if (Resolve(row, type) is not { } source) return false; // :287-289
+        if (!DistanceGatePasses(GetCellFlags(row, type), position, viewAnchors)) return false; // :299-313
+        // :315-345: kinds 0x57..0x5A and 0x5C..0x5E have constructors; 0x5B and anything else fail.
+        if (source.Kind is not (0x57 or 0x58 or 0x59 or 0x5A or 0x5C or 0x5D or 0x5E)) return false;
+        PeriodicParticleEmitter? periodicEmitter = null;
+        if (source.Kind == PeriodicParticleEmitter.KindByte)
+        {
+            periodicEmitter = SpawnPeriodicEmitter(type, row, source, position, hasOwner);
+            if (periodicEmitter is null) return false;
+        }
+        var spawned = new SpawnedTableObject(type, row, source, depth, periodicEmitter);
+        // :411-417: the record's +0x2E is the strength of the radial contact blast the new object
+        // runs at its own position and +0x30 its radius (gApplyRadialContactDamage, func_800410BC,
+        // with D_8009F374 as the source record). A non-positive radius sends the object message 9
+        // instead, which the kind handlers forward to gHandleObjectEventMessages: that needs the
+        // table objects' func24 chain, which the port does not keep (see
+        // docs/todo/97-unported-weapon-actions.md).
+        if (_table.GetSpawnRecordCell(row, type) is { Unk2E: not 0 } cell && cell.Unk30 > 0)
+            OnRadialContact?.Invoke(position, cell.Unk2E, cell.Unk30);
+        // :419-421 links the object, :424-478 plays its sound - before the child chain below.
+        created.Add(spawned);
+        if (periodicEmitter is not null)
+        {
+            _pendingPeriodicEmitters.Add(periodicEmitter);
+            OnPeriodicEmitterSpawned?.Invoke(periodicEmitter);
+        }
+
+        // :486-499. The link test compares the link's own type and its unk06, which
+        // gInitSpawnMotionState.c:93 copies from the definition's child byte +0x15.
+        if (link is { } parent && parent.Record.Column == type && parent.Record.ChildColumn == 0) return true;
+        if (I32(source.Payload, 0x24) != 0) return true;
+        byte child = source.ChildColumn;
+        if (child == 0) return true;
+        if ((Flags32(source) & 0x800) != 0) return true;
+        // No shipped bank carries a child cycle (all 15 CW/PA archives checked, chains end within
+        // six levels); the bound only keeps a malformed table from recursing without end.
+        if (depth >= MapObjectRegistry.SlotTableSize) return true;
+        // :500: gSpawnObjectFromTable(parent, object, childType, 0, arg4).
+        SpawnObjectFromTable(child, row, position, viewAnchors, spawned, depth + 1, created, hasOwner);
+        return true;
+    }
+
+    private PeriodicParticleEmitter? SpawnPeriodicEmitter(byte type, int row, SpawnTableRecord source,
+        (int X, int Y, int Z) position, bool hasOwner)
+    {
+        var def = PeriodicEmitterDefinition.FromPayload(source.Payload);
+        if (def is null) return null;
+        if (_table.GetSpawnRecordCell(row, type) is { } cell)
+        {
+            def.Unk28 = unchecked((sbyte)cell.Unk28);
+            def.Unk2A = unchecked((ushort)cell.Unk2A);
+        }
+        var emitter = PeriodicParticleEmitter.Allocate(def, EmitterMemory, ParticlePoolState);
+        if (emitter is null) return null;
+
+        emitter.Row = row;
+        emitter.Column = type;
+        if (row == 1) emitter.Flags10 |= 2;
+        emitter.WorldPosition = position;
+        emitter.Matrix[9] = position.X;
+        emitter.Matrix[10] = position.Y;
+        emitter.Matrix[11] = position.Z;
+        emitter.Random = Random;
+        emitter.HasOwner = hasOwner;
+
+        if (emitter.OnMessage(0, ParticlePoolState) == 0)
+        {
+            emitter.OnMessage(10, ParticlePoolState);
+            return null;
+        }
+        return emitter;
+    }
+
+    private static ushort Flags32(SpawnTableRecord record) => record.Payload.Length >= 0x34
+        ? BinaryPrimitives.ReadUInt16LittleEndian(record.Payload.AsSpan(0x32)) : (ushort)0;
+
+    private static int I32(byte[] payload, int offset) => payload.Length >= offset + 4
+        ? BinaryPrimitives.ReadInt32LittleEndian(payload.AsSpan(offset)) : 0;
+}

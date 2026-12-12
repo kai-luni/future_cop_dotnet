@@ -80,7 +80,12 @@ public sealed class WeaponPickup
     /// <summary>Descriptor +0x3A: spin rate; <c>((rate &lt;&lt; 4) / 218) &gt;&gt; 4</c> lands in +0xD4.</summary>
     public short Rate { get; init; }
     /// <summary>Last hierarchy entry: the Cobj id of the first aRSL reference, 0 when there is none.</summary>
-    public int ModelId { get; init; }
+    /// <remarks>
+    /// Defaults to <see cref="WeaponPickups.NoModel"/>, not 0: no mission resource is named 0, but a
+    /// lookup by id would still match the first model in a list that carries none, and the pickup
+    /// would then borrow an unrelated model. func_8002ACB4:60-62 draws nothing without a model.
+    /// </remarks>
+    public int ModelId { get; init; } = WeaponPickups.NoModel;
     /// <summary>File offset of the 0x3C-byte placement descriptor (<c>chunk + 0x08</c>).</summary>
     public int RecordOffset { get; init; }
 
@@ -175,15 +180,23 @@ public sealed class PlayerResupplyState
     {
         ArgumentNullException.ThrowIfNull(gauge);
         ArgumentNullException.ThrowIfNull(setGauge);
-        var state = new PlayerResupplyState(slots) { GaugeMax = gaugeMax, _gauge = gauge() };
-        state.OnGaugeChanged = setGauge;
+        return new PlayerResupplyState(slots) { GaugeMax = gaugeMax, _readGauge = gauge, OnGaugeChanged = setGauge };
+    }
+
+    /// <summary>Binds +0x1C and +0x1E to the current entity (gApplyPlayerResupply.c:145-163).</summary>
+    public static PlayerResupplyState ForWalker(WeaponSlots slots, Func<int> gauge, Action<int> setGauge,
+        Func<int> gaugeMax)
+    {
+        ArgumentNullException.ThrowIfNull(gaugeMax);
+        var state = ForWalker(slots, gauge, setGauge, 0);
+        state._readGaugeMax = gaugeMax;
         return state;
     }
 
-    /// <summary>+0x1C: the gauge word the health bits raise.</summary>
+    /// <summary>+0x1C: the live gauge word the health bits read and raise (gApplyPlayerResupply.c:145-163).</summary>
     public int Gauge
     {
-        get => _gauge;
+        get => _readGauge?.Invoke() ?? _gauge;
         set
         {
             _gauge = value;
@@ -192,6 +205,7 @@ public sealed class PlayerResupplyState
     }
 
     private int _gauge;
+    private Func<int>? _readGauge;
 
     /// <summary>
     /// Called whenever the health bits write +0x1C, so a host can mirror the word into its own
@@ -200,8 +214,19 @@ public sealed class PlayerResupplyState
     /// </summary>
     public Action<int>? OnGaugeChanged { get; set; }
 
-    /// <summary>+0x1E: its maximum, also the +0x1E the spawn place lookup writes (func_8002FA20:88).</summary>
-    public int GaugeMax { get; set; }
+    /// <summary>+0x1E: the entity maximum used by both resupply paths (gApplyPlayerResupply.c:145-163).</summary>
+    public int GaugeMax
+    {
+        get => _readGaugeMax?.Invoke() ?? _gaugeMax;
+        set
+        {
+            _readGaugeMax = null;
+            _gaugeMax = value;
+        }
+    }
+
+    private int _gaugeMax;
+    private Func<int>? _readGaugeMax;
 
     /// <summary>+0x324: first timer, set to 0x34BC by payload bit 0x40000.</summary>
     public int TimerA { get; set; }
@@ -265,9 +290,14 @@ public sealed record ResupplyContext(
 /// <para>
 /// <b>Not ported.</b> func_8002FC90:164 calls gSetEntityGaugeValue (the HUD gauge) and :169
 /// gFlagQuartileChange (the map-occupancy quartile latch); neither has a counterpart in the port,
-/// so only the entity fields are written. func_8006BDFC:70-76 also swaps the two range words
-/// <c>+0x44</c>/<c>+0x50</c> of the cached registry record; those two words are not modelled by
-/// <see cref="WeaponRecord"/> and no ported path reads them, so the swap is left out.
+/// so only the entity fields are written. func_8006BDFC:70-76 swaps the two <c>s32</c> resource
+/// words <c>+0x44</c>/<c>+0x50</c> (<c>aRSL</c> slots 0 and 3 loaded by func_8006A918:95-101) on
+/// the cached registry record (<see cref="WeaponSlotLimits.ResourceWord44"/> /
+/// <see cref="WeaponSlotLimits.ResourceWord50"/>); in the C runtime gWeaponFireDispatch
+/// (func_8006ACB0:225-265) consumes <c>+0x44</c> as the projectile model pointer and
+/// gWeaponSlotUpdate (func_8006BA50:215-222) swaps them back on reserve exhaustion, whereas the
+/// port's fire path still reads <see cref="ShotDefinition.ModelId"/>, so the swap's downstream
+/// projectile-model effect is currently latent (and does not alter muzzle-arm selection).
 /// </para>
 /// </remarks>
 public sealed class WeaponPickups
@@ -290,6 +320,14 @@ public sealed class WeaponPickups
     public const byte PlacementPayloadType = 0x10;
     /// <summary>Byte offset of the placement record from the chunk start (func_80019C38 - 4).</summary>
     public const int RecordFromChunk = 0x08;
+    /// <summary>
+    /// <see cref="WeaponPickup.ModelId"/> of a record whose aRSL list carries no Cobj entry. -1 can
+    /// never be a model id, so the draw path finds no model and the record draws nothing, exactly
+    /// like the null instance func_8002ACB4:60-62 skips. 0 is not usable as "no model": a task-21
+    /// probe of PA/CONFT.MIS found the port's model list populated with ids 12..66 and no 0, so a
+    /// later loader that does index from 0 would make every missing entry draw a real model.
+    /// </summary>
+    public const int NoModel = -1;
 
     private readonly List<WeaponPickup> _items = new();
     private readonly Dictionary<byte, WeaponSlotLimits> _limits = new();
@@ -298,27 +336,47 @@ public sealed class WeaponPickups
     public IReadOnlyDictionary<byte, WeaponRecord> Registry { get; }
 
     /// <summary>
-    /// Difficulty that scales both limits, exactly like gGetScaledWeaponReserveLimit:76-77 and
+    /// gGameSession +0x8, the first player's difficulty level: it scales the limits of every
+    /// control block whose +0xC1 byte is zero, exactly like gGetScaledWeaponReserveLimit:65-77 and
     /// gResetPlayerWeaponLoadout:85-99 (1 adds a quarter, 2 half, 3 gives 9999).
     /// </summary>
     public int Difficulty { get; }
+
+    /// <summary>
+    /// gGameSession +0x98, the second player's difficulty level: it scales the limits of every
+    /// control block whose +0xC1 byte is non-zero (func_8006BD48:59-63). Both levels start at 1
+    /// (gGameMain.c:205-206).
+    /// </summary>
+    public int SecondaryDifficulty { get; }
 
     /// <summary>Live pickups, in archive order.</summary>
     public IReadOnlyList<WeaponPickup> Items => _items;
 
     /// <summary>Number of pickups that already paid out and retired.</summary>
-    public int CollectedCount => _items.Count(i => i.Collected);
+    public int CollectedCount { get; private set; }
 
     /// <summary>Number of pickups still on the map.</summary>
-    public int RemainingCount => _items.Count(i => !i.Collected);
+    public int RemainingCount => _items.Count;
+
+    /// <summary>
+    /// Invoked immediately after <see cref="Update"/> retires a pickup on contact
+    /// (gApplyRotatingPropProximityEffect, 8002FF6C.c:77-79 -> gRetireEntity, 8004D958.c:48-60),
+    /// allowing the owning scene to retire the backing Csac entity and arm its respawn countdown.
+    /// </summary>
+    public Action<WeaponPickup>? OnRetired { get; set; }
 
     /// <summary>Empty field; <see cref="FromMission"/> fills it from the archive.</summary>
+    /// <param name="registry">The registry the slot ids resolve against.</param>
+    /// <param name="difficulty">Session +0x8, scaling the blocks with a zero +0xC1 byte.</param>
+    /// <param name="missionBytes">Mission bytes carrying the type-0x63 definitions.</param>
+    /// <param name="secondaryDifficulty">Session +0x98, scaling the blocks with a non-zero +0xC1 byte.</param>
     public WeaponPickups(IReadOnlyDictionary<byte, WeaponRecord> registry, int difficulty = WeaponSlots.DefaultDifficulty,
-        byte[]? missionBytes = null)
+        byte[]? missionBytes = null, int secondaryDifficulty = WeaponSlots.DefaultDifficulty)
     {
         ArgumentNullException.ThrowIfNull(registry);
         Registry = registry;
         Difficulty = difficulty;
+        SecondaryDifficulty = secondaryDifficulty;
         if (missionBytes is not null) ReadLimits(missionBytes);
     }
 
@@ -326,14 +384,29 @@ public sealed class WeaponPickups
     public WeaponPickup Add(WeaponPickup pickup)
     {
         ArgumentNullException.ThrowIfNull(pickup);
-        _items.Add(pickup);
+        if (!pickup.Collected) _items.Add(pickup);
         return pickup;
     }
 
+    /// <summary>Swaps one item for another in place, keeping its archive position.</summary>
+    /// <param name="current">Item to replace; must be the entry in <see cref="Items"/>.</param>
+    /// <param name="replacement">New item at the same index.</param>
+    public void Replace(WeaponPickup current, WeaponPickup replacement)
+    {
+        ArgumentNullException.ThrowIfNull(current);
+        ArgumentNullException.ThrowIfNull(replacement);
+        int index = _items.IndexOf(current);
+        if (index < 0) throw new ArgumentException("item is not part of this field", nameof(current));
+        if (replacement.Collected) _items.RemoveAt(index);
+        else _items[index] = replacement;
+    }
+
     /// <summary>
-    /// The limits func_8006BD48 selects: <c>+0x08</c> for the ammo refill (flag 0) and <c>+0x28</c>
-    /// for the reserve refill (flag != 0), plus the cycle byte <c>+0x2A</c> func_8006BDFC:71 copies
-    /// into +0x93.
+    /// The cached registry record fields func_8006BD48 and func_8006BDFC access: <c>+0x08</c> for
+    /// the ammo refill (flag 0), <c>+0x28</c> for the reserve refill (flag != 0), the cycle byte
+    /// <c>+0x2A</c> func_8006BDFC:71 copies into +0x93, and the two <c>s32</c> resource words
+    /// <c>+0x44</c>/<c>+0x50</c> (<c>aRSL</c> slots 0 and 3) func_8006BDFC:72-75 swaps on a
+    /// nonpositive reserve refill.
     /// </summary>
     /// <param name="id">Registry id (record byte 0).</param>
     public WeaponSlotLimits LimitsOf(byte id) =>
@@ -345,19 +418,29 @@ public sealed class WeaponPickups
     /// </summary>
     /// <param name="slot">Slot index 0..2 (+0x84 / +0x8A index).</param>
     /// <param name="slots">The control block.</param>
-    public int AmmoLimit(WeaponSlots slots, int slot)
-    {
-        ArgumentNullException.ThrowIfNull(slots);
-        if (slot < 0 || slot >= WeaponSlots.Count) return 0;
-        return ScaleLimit(LimitsOf(slots.SlotIds[slot]).AmmoWord, Difficulty);
-    }
+    public int AmmoLimit(WeaponSlots slots, int slot) => ScaledLimit(slots, slot, 0);
 
     /// <summary>Scaled reserve limit of a slot, i.e. gGetScaledWeaponReserveLimit(obj, tgt, 1).</summary>
-    public int ReserveLimit(WeaponSlots slots, int slot)
+    public int ReserveLimit(WeaponSlots slots, int slot) => ScaledLimit(slots, slot, 1);
+
+    /// <summary>
+    /// gGetScaledWeaponReserveLimit:53-77: the limit of a slot's counter. The low byte of
+    /// <paramref name="flag"/> selects the record's <c>+0x28</c> word when non-zero and <c>+0x08</c>
+    /// otherwise. The control block's +0xC1 byte (<see cref="WeaponSlots.Port"/>) then selects the
+    /// session scalar: <see cref="SecondaryDifficulty"/> for every non-zero value, <see
+    /// cref="Difficulty"/> only for zero. The scaling keeps the C's arithmetic shift, so a negative
+    /// word rounds toward negative infinity.
+    /// </summary>
+    /// <param name="slots">The control block.</param>
+    /// <param name="slot">Slot index 0..2 (+0x84 / +0x8A index).</param>
+    /// <param name="flag">Only its low byte is read, as in the C.</param>
+    public int ScaledLimit(WeaponSlots slots, int slot, int flag)
     {
         ArgumentNullException.ThrowIfNull(slots);
         if (slot < 0 || slot >= WeaponSlots.Count) return 0;
-        return ScaleLimit(LimitsOf(slots.SlotIds[slot]).ReserveWord, Difficulty);
+        var limits = LimitsOf(slots.SlotIds[slot]);
+        int value = (flag & 0xFF) != 0 ? limits.ReserveWord : limits.AmmoWord;
+        return ScaleLimit(value, slots.Port == 0 ? Difficulty : SecondaryDifficulty);
     }
 
     /// <summary>
@@ -382,18 +465,38 @@ public sealed class WeaponPickups
     }
 
     /// <summary>
-    /// func_8006BDFC (gRefillWeaponSlotReserve): while the reserve counter is not positive, copy the
-    /// record's cycle byte into +0x93 and reload the reserve from the scaled <c>+0x28</c> word.
+    /// func_8006BDFC (gRefillWeaponSlotReserve, gRefillWeaponSlotReserve.c:62-78): while the
+    /// reserve counter (+0x8A) is not positive, copy the cached registry record's cycle byte
+    /// (+0x2A) into +0x93 and swap its two <c>s32</c> resource words <c>+0x44</c>/<c>+0x50</c>
+    /// (<c>aRSL</c> slots 0 and 3 populated by gRegistryLoad, func_8006A918:95-101), then
+    /// unconditionally reload the reserve from the scaled <c>+0x28</c> word via func_8006BD48.
     /// </summary>
+    /// <remarks>
+    /// C consumer: gWeaponFireDispatch (func_8006ACB0:225-265) passes <c>config + 0x44</c> as the
+    /// projectile resource pointer to gSpawnDirectShot, gSpawnJitterProjectile, gSpawnLobShot,
+    /// gSpawnStaticProjectile and gSpawnTargetedShot, and gWeaponSlotUpdate (func_8006BA50:215-222)
+    /// swaps <c>+0x44</c>/<c>+0x50</c> back when reserve empties. Because the port's fire path
+    /// currently reads the static <see cref="ShotDefinition.ModelId"/>, this swap is latent at
+    /// runtime and does not change muzzle selection.
+    /// </remarks>
     /// <param name="slots">The control block.</param>
     /// <param name="slot">Slot index.</param>
     public void RefillReserve(WeaponSlots slots, int slot)
     {
         ArgumentNullException.ThrowIfNull(slots);
         if (slot < 0 || slot >= WeaponSlots.Count) return;
-        if (!Registry.ContainsKey(slots.SlotIds[slot])) return;
+        byte id = slots.SlotIds[slot];
+        if (!Registry.ContainsKey(id)) return;
         if (slots.Reserve[slot] <= 0)
-            slots.Cycles[slot] = LimitsOf(slots.SlotIds[slot]).CycleByte;
+        {
+            var limits = LimitsOf(id);
+            slots.Cycles[slot] = limits.CycleByte;
+            _limits[id] = limits with
+            {
+                ResourceWord44 = limits.ResourceWord50,
+                ResourceWord50 = limits.ResourceWord44,
+            };
+        }
         slots.Reserve[slot] = ReserveLimit(slots, slot);
     }
 
@@ -509,16 +612,36 @@ public sealed class WeaponPickups
         if (target is null || target.EntityType != 1) return 0;
 
         int paid = 0;
-        foreach (var item in _items)
+        for (int i = 0; i < _items.Count;)
         {
-            if (item.Collected) continue;
-            if (!Overlaps(item, x, y, z)) continue;
+            var item = _items[i];
+            if (item.Collected)
+            {
+                _items.RemoveAt(i);
+                continue;
+            }
+            if (!Overlaps(item, x, y, z))
+            {
+                i++;
+                continue;
+            }
             int accumulator = item.Accumulator;
             var outcome = Apply(ctx, target, item.Payload, item.Amount, ref accumulator, item.Period);
             item.Accumulator = accumulator;
-            if (!outcome.Paid) continue;
-            paid++;
-            if (item.RetiresOnCollect) item.Collected = true;
+            if (outcome.Paid) paid++;
+            // func_8002FF6C:76-79 retires unconditionally on contact when 0x02000000 is set,
+            // even when gApplyPlayerResupply returned early below the interval period.
+            if (item.RetiresOnCollect)
+            {
+                item.Collected = true;
+                _items.RemoveAt(i);
+                CollectedCount++;
+                OnRetired?.Invoke(item);
+            }
+            else
+            {
+                i++;
+            }
         }
         return paid;
     }
@@ -538,13 +661,15 @@ public sealed class WeaponPickups
     /// <param name="data">Mission bytes (MisFile.Bytes).</param>
     /// <param name="registry">The mission's registry, for the slot limits.</param>
     /// <param name="map">Terrain of the same mission; null leaves the ground term at 0, like a failed query.</param>
-    /// <param name="difficulty">Difficulty scaling the limits.</param>
+    /// <param name="difficulty">Session +0x8, scaling the blocks with a zero +0xC1 byte.</param>
+    /// <param name="secondaryDifficulty">Session +0x98, scaling the blocks with a non-zero +0xC1 byte.</param>
     public static WeaponPickups FromMission(byte[] data, IReadOnlyDictionary<byte, WeaponRecord> registry,
-        LevelMap? map, int difficulty = WeaponSlots.DefaultDifficulty)
+        LevelMap? map, int difficulty = WeaponSlots.DefaultDifficulty,
+        int secondaryDifficulty = WeaponSlots.DefaultDifficulty)
     {
         ArgumentNullException.ThrowIfNull(data);
         ArgumentNullException.ThrowIfNull(registry);
-        var field = new WeaponPickups(registry, difficulty, data);
+        var field = new WeaponPickups(registry, difficulty, data, secondaryDifficulty);
         uint tact = ChunkReader.TagValue("tACT");
         uint arsl = ChunkReader.TagValue("aRSL");
         for (int p = 0; p + 0x44 <= data.Length; p += 4)
@@ -559,27 +684,11 @@ public sealed class WeaponPickups
             // func_80019C38:60 returns chunk + 0x0C and func_8004D6D4:103 steps four bytes back, so the
             // record base is chunk + 0x08 and its type word sits at chunk + 0x0C.
             int rec = p + RecordFromChunk;
-            var span = data.AsSpan(rec);
-            int x = System.Buffers.Binary.BinaryPrimitives.ReadInt32LittleEndian(span.Slice(0x08));
-            int z = System.Buffers.Binary.BinaryPrimitives.ReadInt32LittleEndian(span.Slice(0x10));
-            int kindType = (sbyte)span[0x24];
-            int kind = span[0x25];
-            int value = System.Buffers.Binary.BinaryPrimitives.ReadUInt16LittleEndian(span.Slice(0x26));
-            int height = System.Buffers.Binary.BinaryPrimitives.ReadInt16LittleEndian(span.Slice(0x28));
-            int halfX = System.Buffers.Binary.BinaryPrimitives.ReadInt16LittleEndian(span.Slice(0x2A)) << 4;
-            int halfY = System.Buffers.Binary.BinaryPrimitives.ReadInt16LittleEndian(span.Slice(0x2C)) << 4;
-            int halfZ = System.Buffers.Binary.BinaryPrimitives.ReadInt16LittleEndian(span.Slice(0x2E)) << 4;
-            int speed = System.Buffers.Binary.BinaryPrimitives.ReadInt32LittleEndian(span.Slice(0x30));
-            uint payload = System.Buffers.Binary.BinaryPrimitives.ReadUInt32LittleEndian(span.Slice(0x34));
-            short angle = System.Buffers.Binary.BinaryPrimitives.ReadInt16LittleEndian(span.Slice(0x38));
-            short rate = System.Buffers.Binary.BinaryPrimitives.ReadInt16LittleEndian(span.Slice(0x3A));
 
-            int ground = 0;
-            if (map is not null)
-                ground = LevelGround.PlacementHeight(map, x, z, WeaponPickup.GroundRank(kindType)) ?? 0;
-            int y = ground + (height << 4);
-
-            int modelId = 0;
+            // func_8004D6D4:143-150 resolves the record's aRSL pairs through func_80019BF0 and hands the
+            // list to the spawn path; no model is attached when no pair resolves. A record without an
+            // aRSL Cobj entry therefore draws nothing (func_8002ACB4:60-62 skips a null instance).
+            int modelId = NoModel;
             int list = p + length;
             if (list + 12 <= data.Length &&
                 System.Buffers.Binary.BinaryPrimitives.ReadUInt32LittleEndian(data.AsSpan(list)) == arsl &&
@@ -595,30 +704,77 @@ public sealed class WeaponPickups
                 }
             }
 
-            field.Add(new WeaponPickup
-            {
-                X = x,
-                Y = y,
-                Z = z,
-                HalfX = halfX,
-                HalfY = halfY,
-                HalfZ = halfZ,
-                Payload = payload,
-                Amount = -1,                     // func_8002FF6C:76 passes -1
-                Period = WeaponPickup.RetailPeriod(speed),
-                SectionId = section,
-                KindType = kindType,
-                Kind = kind,
-                Value = value,
-                Height = height,
-                Speed = speed,
-                Angle = angle,
-                Rate = rate,
-                ModelId = modelId,
-                RecordOffset = rec,
-            });
+            field.Add(FromDescriptor(data.AsSpan(rec), section, rec, modelId, map));
         }
         return field;
+    }
+
+    /// <summary>
+    /// Builds one <see cref="WeaponPickup"/> from a parsed type-0x10 <see cref="EntityRecord"/>,
+    /// mirroring gInitRotatingProp (func_8002FA20, 8002FA20.c:78-122) for Csac respawns:
+    /// ground-snapped y (<c>ground + (height &lt;&lt; 4)</c>), box extents (<c>&lt;&lt; 4</c>),
+    /// payload word, reciprocal period and the first aRSL Cobj id (or <see cref="NoModel"/>).
+    /// </summary>
+    public static WeaponPickup? FromRecord(EntityRecord record, LevelMap? map)
+    {
+        ArgumentNullException.ThrowIfNull(record);
+        if (record.Type != PlacementPayloadType || record.Source.Length < 0x3C) return null;
+        int modelId = NoModel;
+        foreach (var resource in record.Resources)
+        {
+            if (resource.Type == "Cobj")
+            {
+                modelId = resource.Id;
+                break;
+            }
+        }
+        return FromDescriptor(record.Source, record.Id, record.ChunkOffset + RecordFromChunk, modelId, map);
+    }
+
+    private static WeaponPickup FromDescriptor(ReadOnlySpan<byte> span, int section, int recordOffset,
+        int modelId, LevelMap? map)
+    {
+        int x = System.Buffers.Binary.BinaryPrimitives.ReadInt32LittleEndian(span.Slice(0x08));
+        int z = System.Buffers.Binary.BinaryPrimitives.ReadInt32LittleEndian(span.Slice(0x10));
+        int kindType = (sbyte)span[0x24];
+        int kind = span[0x25];
+        int value = System.Buffers.Binary.BinaryPrimitives.ReadUInt16LittleEndian(span.Slice(0x26));
+        int height = System.Buffers.Binary.BinaryPrimitives.ReadInt16LittleEndian(span.Slice(0x28));
+        int halfX = System.Buffers.Binary.BinaryPrimitives.ReadInt16LittleEndian(span.Slice(0x2A)) << 4;
+        int halfY = System.Buffers.Binary.BinaryPrimitives.ReadInt16LittleEndian(span.Slice(0x2C)) << 4;
+        int halfZ = System.Buffers.Binary.BinaryPrimitives.ReadInt16LittleEndian(span.Slice(0x2E)) << 4;
+        int speed = System.Buffers.Binary.BinaryPrimitives.ReadInt32LittleEndian(span.Slice(0x30));
+        uint payload = System.Buffers.Binary.BinaryPrimitives.ReadUInt32LittleEndian(span.Slice(0x34));
+        short angle = System.Buffers.Binary.BinaryPrimitives.ReadInt16LittleEndian(span.Slice(0x38));
+        short rate = System.Buffers.Binary.BinaryPrimitives.ReadInt16LittleEndian(span.Slice(0x3A));
+
+        int ground = 0;
+        if (map is not null)
+            ground = LevelGround.PlacementHeight(map, x, z, WeaponPickup.GroundRank(kindType)) ?? 0;
+        int y = ground + (height << 4);
+
+        return new WeaponPickup
+        {
+            X = x,
+            Y = y,
+            Z = z,
+            HalfX = halfX,
+            HalfY = halfY,
+            HalfZ = halfZ,
+            Payload = payload,
+            Amount = -1,                     // func_8002FF6C:76 passes -1
+            Period = WeaponPickup.RetailPeriod(speed),
+            SectionId = section,
+            KindType = kindType,
+            Kind = kind,
+            Value = value,
+            Height = height,
+            Speed = speed,
+            Angle = angle,
+            Rate = rate,
+            ModelId = modelId,
+            RecordOffset = recordOffset,
+        };
     }
 
     private void ReadLimits(byte[] data)
@@ -631,7 +787,9 @@ public sealed class WeaponPickups
             _limits[record.Id] = new WeaponSlotLimits(
                 b(data.AsSpan(rec + 0x08)),
                 b(data.AsSpan(rec + 0x28)),
-                data[rec + 0x2A]);
+                data[rec + 0x2A],
+                ResourceWord(record, 0),
+                ResourceWord(record, 3));
         }
     }
 
@@ -642,7 +800,19 @@ public sealed class WeaponPickups
         // Without the archive bytes the port falls back on the two ammunition words the registry
         // record does expose; CONFT's +0x08 equals +0x06 in all 210 records, +0x28 is not modelled.
         return new WeaponSlotLimits((short)record.AmmoA, (short)record.AmmoB,
-            (byte)Math.Max(1, record.BurstA));
+            (byte)Math.Max(1, record.BurstA),
+            ResourceWord(record, 0),
+            ResourceWord(record, 3));
+    }
+
+    /// <summary>
+    /// gRegistryLoad (func_8006A918:95-101) resolves the four aRSL pairs into <c>entry-&gt;unk44[0..3]</c>
+    /// (<c>+0x44..+0x50</c>), storing zero when the pair's id word is zero.
+    /// </summary>
+    private static int ResourceWord(WeaponRecord record, int index)
+    {
+        var resources = record.HalfA.Resources;
+        return index < resources.Count ? resources[index].Id : 0;
     }
 
     /// <summary>gGetScaledWeaponReserveLimit:65-77, identical to <see cref="WeaponSlots"/>'s reset.</summary>
@@ -650,16 +820,25 @@ public sealed class WeaponPickups
     {
         1 => value + (value >> 2),
         2 => value + (value >> 1),
-        3 => 9999,
+        3 => 0x270F,
         _ => value,
     };
 }
 
 /// <summary>
-/// The three limit words of one registry record that the refills read:
-/// <c>+0x08</c> (ammo, flag 0), <c>+0x28</c> (reserve, flag != 0) and <c>+0x2A</c> (cycle byte).
+/// The cached registry record fields that the refills read and mutate:
+/// <c>+0x08</c> (ammo, flag 0), <c>+0x28</c> (reserve, flag != 0), <c>+0x2A</c> (cycle byte),
+/// and the two <c>s32</c> resource words <c>+0x44</c>/<c>+0x50</c> (<c>aRSL</c> slots 0 and 3,
+/// swapped by func_8006BDFC:72-75 when a reserve refill finds <c>+0x8A &lt;= 0</c>).
 /// </summary>
 /// <param name="AmmoWord">s16 at record + 0x08.</param>
 /// <param name="ReserveWord">s16 at record + 0x28.</param>
 /// <param name="CycleByte">u8 at record + 0x2A, the shots of a reload cycle.</param>
-public readonly record struct WeaponSlotLimits(short AmmoWord, short ReserveWord, byte CycleByte);
+/// <param name="ResourceWord44">s32 at record + 0x44 (<c>entry-&gt;unk44[0]</c>, aRSL slot 0).</param>
+/// <param name="ResourceWord50">s32 at record + 0x50 (<c>entry-&gt;unk44[3]</c>, aRSL slot 3).</param>
+public readonly record struct WeaponSlotLimits(
+    short AmmoWord,
+    short ReserveWord,
+    byte CycleByte,
+    int ResourceWord44 = 0,
+    int ResourceWord50 = 0);

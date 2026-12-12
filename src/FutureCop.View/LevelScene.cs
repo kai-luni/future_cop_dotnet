@@ -4,11 +4,38 @@ using FutureCop.Game.Mech;
 
 namespace FutureCop.View;
 
-/// <summary>Camera of the level start view: orbit around the mech pivot.</summary>
-/// <param name="Yaw">Degrees about the world y axis.</param>
-/// <param name="Elevation">Degrees above the horizon.</param>
-/// <param name="Distance">Eye distance from the pivot in model units (world units / 16).</param>
-public sealed record LevelCamera(double Yaw = 30.0, double Elevation = 35.0, int Distance = 0x1C00);
+/// <summary>
+/// Camera of the level view: orbit around the mech pivot layered with the retail chase-camera
+/// preset state (<c>D_8009AEC4[0..6]</c> / <c>D_8009AD08</c>, <c>src/game/800569EC.c:232-246,305-513</c>).
+/// </summary>
+/// <param name="Yaw">Base orbit yaw in degrees about the world y axis.</param>
+/// <param name="Elevation">Base elevation in degrees above the horizon.</param>
+/// <param name="Distance">Base eye distance from the pivot in model units (world units / 16).</param>
+/// <param name="PresetState">Retail chase-camera preset state <c>0..6</c> (<c>info-&gt;state</c>).</param>
+public sealed record LevelCamera(double Yaw = 30.0, double Elevation = 35.0, int Distance = 0x1C00, int PresetState = 0)
+{
+    /// <summary>
+    /// Applies the retail preset offset for <see cref="PresetState"/> on top of this orbit camera.
+    /// Preset 0 returns this camera unchanged.
+    /// </summary>
+    public LevelCamera ResolvePreset()
+    {
+        int state = ((PresetState % ChaseCameraState.PresetCount) + ChaseCameraState.PresetCount) % ChaseCameraState.PresetCount;
+        if (state == 0) return this;
+        var preset = ChaseCameraState.GetPreset(state);
+        double yaw = ((Yaw + preset.YawOffsetDegrees) % 360.0 + 360.0) % 360.0;
+        double elevation = Math.Clamp(Elevation + preset.ElevationOffsetDegrees, 5.0, 85.0);
+        int distance = Math.Max(0x400, Distance + preset.DistanceOffsetModelUnits);
+        return new LevelCamera(yaw, elevation, distance, state);
+    }
+}
+
+/// <summary>
+/// One retirement effect of the player unit: the kind-7 request func_80058C3C queues from
+/// gRetirePlayerUnit.c:97, with the world position it was spawned at (the child's +0x5C aim point)
+/// and its age in ticks.
+/// </summary>
+public sealed record PlayerDeathEffect(int Kind, int X, int Y, int Z, int Age);
 
 /// <summary>
 /// First runnable start of a Precinct Assault map: the retail terrain of the mission (GRDB grid +
@@ -17,28 +44,52 @@ public sealed record LevelCamera(double Yaw = 30.0, double Elevation = 35.0, int
 /// (PlayerForm) at the clip-rect centre in the static viewer, or at the mission spawn for WALK.
 /// The software rasterizer only turns the emitted packets into pixels; it is a viewer, not a GPU port.
 /// </summary>
-public sealed class LevelScene
+public sealed partial class LevelScene
 {
     public const int Width = 320;
     public const int Height = 240;
     /// <summary>GTE H. func_80063FF8 encodes the 1-player view cone |x| &lt;= 0.3125 z, |y| &lt;= 0.234 z,
     /// i.e. 160/H and 120/H with H = 0x200 on the 320 x 240 screen.</summary>
     public const int Focal = 0x200;
+    /// <summary>
+    /// Solo GTE OFX/OFY (gRunScreenModule.c:80, <c>gSetGeomOffsetAndH(0xA0, 0x78, 0x200)</c> for one
+    /// player). The view passes read the OFX of <see cref="ViewPass"/> instead; this constant stays
+    /// for <c>LevelSceneParticles.ProjectPointTile</c>, whose half-screen projection is todo 213.
+    /// </summary>
     private const int Ofx = 160 << 16, Ofy = 120 << 16;
+
+    /// <summary>Split-screen GTE OFX: <c>gSetGeomOffsetAndH(0x50, ...)</c> when gPlayerCount != 1 (gRunScreenModule.c:80).</summary>
+    internal const int SplitOfx = 0x50 << 16;
+
+    /// <summary>Width of one split-screen sub-screen: the draw area of gSubmitRenderFrame.c:251-289.</summary>
+    internal const int SubScreenWidth = 0xA0;
 
     private readonly MisFile _file;
     private readonly TextureBank _textures;
+    /// <summary>
+    /// The 3DTA texture animations of the loaded mission, stepped once per frame like the retail
+    /// list <c>D_8009F564</c> (func_800136C8, called with gFrameDelta from 8002703C.c:113).
+    /// </summary>
+    private readonly TextureAnimationSet _textureAnimations;
     private IReadOnlyList<PlayerPart> _parts;
     private readonly Dictionary<int, Dictionary<int, TextureRecord>> _texByModel = new();
     private readonly Dictionary<int, Model> _modelsById = new();
     private readonly Dictionary<int, short[]> _widthsByModelId = new();
+    // D_8009FA58: the player entities the trigger tests read, keyed by actor record id (12 / 16).
+    private readonly Dictionary<int, PlayerTarget> _playerTargets = new();
+    private readonly List<ICsacNodeId?> _playerSlots = new(2);
+    private MechBody? _secondPlayer;
+    private int _secondPlayerId;
+    private PlayerUnit? _secondPlayerUnit;
     // Per-frame scratch storage. The old draw queue allocated closures and used a LINQ sort; the
     // terrain vertex buffer and packet lists were also recreated. Reuse them between frames.
     private readonly List<DrawItem> _drawQueue = new();
     private readonly byte[] _vertexBuffer = new byte[TerrainRender.VertexBufferBytes];
     private readonly List<uint[]> _packets = new();
+    private ScreenVertex[] _projectedScratch = Array.Empty<ScreenVertex>();
+    private readonly List<TexturedFace> _facesScratch = new();
 
-    /// <summary>One queued primitive of the painter's-order pass: a terrain packet or a model face.</summary>
+    /// <summary>One queued primitive of the painter's-order pass: a terrain packet, a model face or a beam quad.</summary>
     private struct DrawItem
     {
         public int Key;
@@ -46,6 +97,22 @@ public sealed class LevelScene
         public uint[]? Packet;
         public TexturedFace Face;
         public Model? Model;
+        /// <summary>When true, <see cref="Face"/> is a flat untextured beam quad drawn in <see cref="BeamColour"/>.</summary>
+        public bool BeamQuad;
+        public uint BeamColour;
+        /// <summary>When true, draws a kind-0x5E point tile (<c>gDrawObjectPointTiles</c>).</summary>
+        public bool PointTile;
+        public int TileX;
+        public int TileY;
+        public int TileSize;
+        public bool TileSemi;
+        /// <summary>
+        /// Bits 5..6 of the tile's 0xE1 draw-mode word, or -1 when it has none (flags8D &amp; 0x08
+        /// alone) and the GPU's previous mode is used, resolved in <c>DrawPointTile</c>.
+        /// </summary>
+        public int TileAbr;
+        /// <summary>Index of the tile in <c>LastPointTiles</c>, where the resolved mode is written back.</summary>
+        public int TileIndex;
     }
     private readonly uint[] _texpages = TerrainRender.DefaultTexpages();
     private readonly int _mechCx, _mechCy, _mechCz;
@@ -57,6 +124,196 @@ public sealed class LevelScene
     private MechBody? _walker;
     private FutureCop.Game.Mech.MechWorld? _walkerWorld;
     private bool _animateWalker;
+    private PlayerUnit? _playerUnit;
+    private LevelEnemyFire? _enemyFire;
+
+    /// <summary>
+    /// The player entity of the solo session (8005908C), created with the walker in
+    /// <see cref="AttachWalker"/>. Its health word feeds the HUD armour gauge and its retire/respawn
+    /// state gates the walker update, so the scene can lose the level instead of running on.
+    /// </summary>
+    public PlayerUnit? PlayerUnit => _playerUnit;
+
+    /// <summary>
+    /// The mission's second type-1 player record (id 16 in CONFT.MIS): the entity gInitPlayerUnit
+    /// (800579D4.c:176-191) places in the first free slot D_8009FA58[1] of a two-player session.
+    /// Null when the mission ships one player actor only.
+    /// </summary>
+    public PlayerActor? SecondActor { get; }
+
+    /// <summary>The second player's body once <see cref="EnableSecondPlayer"/> ran.</summary>
+    public MechBody? SecondPlayer => _secondPlayer;
+
+    /// <summary>The second player's entity (checkpoint, hit flash, respawn countdown), or null until
+    /// <see cref="EnableSecondPlayer"/>.</summary>
+    public PlayerUnit? SecondPlayerUnit => _secondPlayerUnit;
+
+    /// <summary>
+    /// The hostile fire path. <see cref="EnableObjectives"/> builds it for the running level, so the
+    /// playable entry (MenuFlow calls EnableFiring, which calls EnableObjectives) arms enemy fire
+    /// without an explicit <see cref="EnableEnemyFire"/>.
+    /// </summary>
+    public LevelEnemyFire? EnemyFire
+    {
+        get
+        {
+            if (_enemyFire is null && _enemyFireEnabled)
+                _enemyFire = new LevelEnemyFire(_file.Bytes, Map, ArmyAttackWorld?.Table,
+                    () => ArmyAttackWorld, () => _skyCaptain?.AttackEnv)
+                {
+                    // The fallback world's func_80047284 requests land on the same positional hook;
+                    // with an army world present its own OnPlaySound (LevelSceneArmy) is the one used.
+                    OnPlaySound = PlayWorldSound,
+                    OnSpawnCreated = PlaySpawnCreationSound,
+                    SpawnFactory = SpawnFactory,
+                    ViewGroundAnchors = ViewGroundAnchors,
+                    ResolveModel = ModelById,
+                };
+            return _enemyFire;
+        }
+    }
+
+    private bool _enemyFireEnabled;
+
+    private SpawnTableFactory? _spawnFactory;
+
+    /// <summary>
+    /// The mission's one D_800A7040 table with its D_800A6578 flag grid, shared by the enemy fire
+    /// drain and the player's weapons so the runtime flag writes of the attach paths are seen by both.
+    /// </summary>
+    private SpawnTableFactory SpawnFactory
+    {
+        get
+        {
+            if (_spawnFactory is null)
+            {
+                _spawnFactory = SpawnTableFactory.FromMission(_file.Bytes);
+                _spawnFactory.Random = () => unchecked((uint)_weaponRandom.Next());
+                _spawnFactory.OnPeriodicEmitterSpawned = RegisterPeriodicEmitter;
+                // gSpawnObjectFromTable.c:411-413: the record's +0x2E strength and +0x30 radius start
+                // a func_800410BC blast at the spawn point. The walker is the level's active list
+                // (D_800A8F98) and the call carries no source record (D_8009F374 is 0 here).
+                _spawnFactory.OnRadialContact = (position, strength, radius) =>
+                {
+                    if (Entities is { } world)
+                        RadialContactDamage.Apply(world, new[] { position.X, position.Y, position.Z },
+                            strength, radius, 0, null);
+                };
+            }
+            return _spawnFactory;
+        }
+    }
+
+    /// <summary>Enables the enemy-to-player fire path; the scene then steps the units' attack slots.</summary>
+    public void EnableEnemyFire()
+    {
+        _enemyFireEnabled = true;
+        _ = EnemyFire;
+    }
+
+    /// <summary>
+    /// The level sound mixer (the D_800A7938 voice pool) that world-sound producers play through,
+    /// wired by the live host (FcMainMenu assigns <c>LevelAudio.Mixer</c> on scene entry). When
+    /// null, positional and session sound requests are dropped silently.
+    /// </summary>
+    public SoundMixer? SfxMixer { get; set; }
+
+    /// <summary>
+    /// The listener of positional world SFX (D_800A1920[0]): world X/Z plus the 4096-step yaw the
+    /// pan is rotated by. Defaults to the active view's camera eye and last rendered camera yaw,
+    /// falling back to the player position before the first <see cref="Render"/>.
+    /// </summary>
+    public Func<(int X, int Z, int Angle)>? SoundListener { get; set; }
+    private int _lastCameraAngle;
+    private bool _hasEye;
+
+    private (int X, int Z, int Angle) DefaultSoundListener()
+    {
+        var (x, _, z) = _hasEye ? Eye : (MechWorld.X, MechWorld.Y, MechWorld.Z);
+        return (x, z, _lastCameraAngle);
+    }
+
+    /// <summary>
+    /// func_80047284 notification for the world-position producers (enemy/turret fire
+    /// 8005F6E8.c:452, the elevator stop sound 80041880.c:255, ...): plays the effect through
+    /// <see cref="SfxMixer"/> with the active view as listener. The channel word (arg, -1 in
+    /// retail) has no port counterpart; the voice class is always the one-shot class 1. In a split
+    /// session the live second player's record (D_800A1920[1], gRunGameFrameLoop.c:143-172) is the
+    /// second listener, so func_800458E8 case 2 measures both players and keeps the source at the
+    /// greater of the two volumes; the pan stays player 1's.
+    /// </summary>
+    private void PlayWorldSound(int id, int x, int z, int arg)
+    {
+        if (SfxMixer is not { } mixer) return;
+        var (lx, lz, langle) = SoundListener?.Invoke() ?? DefaultSoundListener();
+        if (_secondPlayer is { } second && (_walkerWorld?.Players ?? 1) >= 2)
+            mixer.PlayPositionalEffect(unchecked((byte)id), x, z, lx, lz, langle, second.X, second.Z);
+        else
+            mixer.PlayPositionalEffect(unchecked((byte)id), x, z, lx, lz, langle);
+    }
+
+    /// <summary>
+    /// gSpawnObjectFromTable.c:424-478 for a spawn the enemy-fire drain constructed: the
+    /// player-relative types play non-positionally (func_80046C84) for the nearest player in range,
+    /// all others positionally (func_80047284) through <see cref="PlayWorldSound"/>. The players are
+    /// gPlayerEntities / gPlayerEntity2 at their +0x50 position; gPlayerCount is the walker world's.
+    /// </summary>
+    private void PlaySpawnCreationSound(int type, byte soundId, int x, int y, int z)
+    {
+        var second = _secondPlayer is { } p2 ? (p2.X, p2.Y, p2.Z) : ((int, int, int)?)null;
+        int players = second is null ? 1 : Math.Max(1, _walkerWorld?.Players ?? 1);
+        SpawnCreationSound.Emit(type, soundId, (x, y, z), players, MechWorld, second,
+            (id, _) => PlayPlayerOneShot(id), PlayWorldSound);
+    }
+
+    /// <summary>
+    /// The positional channel calls of the type-25 movers and their end sound, bound to the level
+    /// mixer with the active view as listener: the cull's loop start
+    /// (<c>gCullActiveEntitiesSolo.c:150-160</c>, gAllocPositionalSoundChannel /
+    /// gSetSoundChannelPosition), the stop of gStepMoverObject.c:219-221 and of the cull
+    /// (gStopSoundChannelByIndex), and the end sound of gStepMoverObject.c:222 (func_80047284).
+    /// Without a mixer no channel is allocated, so no 0x400000 latch is set either.
+    /// </summary>
+    private void BindMoverSounds()
+    {
+        ObjectRegistry.AllocPositionalSoundChannel = (sound, id, x, z) =>
+        {
+            if (SfxMixer is not { } mixer) return -1;
+            var (lx, lz, langle) = SoundListener?.Invoke() ?? DefaultSoundListener();
+            return mixer.AllocPositionalChannel(unchecked((byte)sound), id, x, z, lx, lz, langle);
+        };
+        ObjectRegistry.SetSoundChannelPosition = (_, x, z, channel) =>
+        {
+            if (SfxMixer is not { } mixer) return;
+            var (lx, lz, langle) = SoundListener?.Invoke() ?? DefaultSoundListener();
+            mixer.SetPositionalChannelPosition(channel, x, z, lx, lz, langle);
+        };
+        ObjectRegistry.StopSoundChannel = (_, channel) => SfxMixer?.StopPositionalChannel(channel);
+        ObjectRegistry.PlayPositionalSound = PlayWorldSound;
+    }
+
+    /// <summary>
+    /// 80041880.c:255: every placed type-10 lift plays its stop sound through the level mixer.
+    /// </summary>
+    private void BindElevatorSounds()
+    {
+        foreach (var lift in ObjectRegistry.Elevators)
+            lift.PlaySound ??= PlayWorldSound;
+    }
+
+    /// <summary>
+    /// gPlayPendingSessionSoundEffect (func_80049260.c:28-34), the frame-close consume of session
+    /// word 60 (D_8009FACC, bound to the session at gBindGameSessionPointers.c:48): a nonzero id
+    /// below 0x82 plays once through the non-positional entry (func_80046C84(id, 0)), and every
+    /// nonzero id is cleared so the request is consumed exactly once.
+    /// </summary>
+    internal void PlaySessionSfx(int id)
+    {
+        if (id == 0) return;
+        if (id < 0x82) SfxMixer?.PlayEffect(unchecked((byte)id));
+        if (_purchasePads is not null)
+            _purchasePads.VmState.SessionPointerBank[RpnsVmState.PointerBankSfxSlot] = 0;
+    }
 
     /// <summary>Use the mission's player record and body model for the interactive WALK viewer.</summary>
     public void EnableMechMovement()
@@ -71,7 +328,27 @@ public sealed class LevelScene
     }
 
     private LevelWeapons? _weapons;
+    /// <summary>
+    /// The mission PRNG behind <see cref="LevelWeapons.Random"/> (func_80019668): retail draws the
+    /// ribbon wobble, the chain-arc start index and the tracer flags word from one global stream, so
+    /// the scene keeps one generator per level and hands it to the weapons it creates. Seeded with
+    /// the retail default, so a mission stays reproducible.
+    /// </summary>
+    private readonly RetailRandom _weaponRandom = new();
+    private WeaponPickups? _pickupField;
     private PickupItems? _pickups;
+    private readonly DomeEffectPool _domePool = new();
+    private WeaponSlots? _secondSlots;
+    private IReadOnlyList<byte> _secondLoadout = WeaponSlots.DefaultSlotIds;
+    private bool _sharedResupplyGaugesBlocked;
+    private readonly Dictionary<WeaponPickup, LiveEntity> _pickupEntities = new();
+    private bool _pickupsBoundToCsac;
+
+    /// <summary>
+    /// D_800A22F0 of this mission (gInitEffectPools.c:47): the single four-entry dome block table
+    /// shared by both player control blocks.
+    /// </summary>
+    public DomeEffectPool DomePool => _domePool;
 
     /// <summary>
     /// The weapon pickups lying on this mission's map, or null until firing is enabled. The field is
@@ -88,7 +365,14 @@ public sealed class LevelScene
     {
         get
         {
-            if (_weapons is null && _fireEnabled) _weapons = new LevelWeapons(_file);
+            if (_weapons is null && _fireEnabled)
+                _weapons = new LevelWeapons(_file, _playerWeaponInput, domePool: _domePool)
+                {
+                    Random = () => unchecked((uint)_weaponRandom.Next()),
+                    SpawnFactory = SpawnFactory,
+                    ViewGroundAnchors = ViewGroundAnchors,
+                    OnSpawnCreated = PlaySpawnCreationSound,
+                };
             return _weapons;
         }
     }
@@ -96,27 +380,118 @@ public sealed class LevelScene
     private bool _fireEnabled;
 
     /// <summary>Enables firing for the interactive viewer; the scene then advances live projectiles.</summary>
-    public void EnableFiring()
+    /// <param name="session">The confirmed loadouts and difficulty options, or retail boot defaults.</param>
+    public void EnableFiring(PrecinctAssaultSession? session = null)
     {
         _fireEnabled = true;
-        _ = Weapons;
-        // func_8002FC90:188-199 refills the control block the fire path spends from, and the gauge
-        // bits at +0x1C/+0x1E raise the same health word the walker carries.
-        _pickups = new PickupItems(_file, Map,
-            PlayerResupplyState.ForWalker(Weapons!.Slots, () => Walker!.Health,
-                v => Walker!.Health = (short)v, 0x7F00));
+        var weapons = Weapons!;
+        // gApplyPlayerResupply.c:188-199 refills the live weapon control block. Its health path
+        // reads and writes the entity's +0x1C and caps it at that entity's +0x1E (:145-163).
+        if (_pickups is null)
+        {
+            int difficulty = session?.PlayerOption ?? WeaponSlots.DefaultDifficulty;
+            int secondaryDifficulty = session?.PlayerOption2 ?? WeaponSlots.DefaultDifficulty;
+            _pickupField = WeaponPickups.FromMission(_file.Bytes, weapons.Registry, Map,
+                difficulty, secondaryDifficulty);
+            _pickupField.OnRetired = RetirePickupEntity;
+            if (session is not null)
+            {
+                // gResetActorAndPlaceView.c:224-234 copies the three session ids for each port.
+                weapons.Equip(session.Loadout.Take(WeaponSlots.Count).Select(id => (byte)id).ToArray(), difficulty);
+                _secondLoadout = session.Loadout.Skip(WeaponSlots.Count).Select(id => (byte)id).ToArray();
+                _sharedResupplyGaugesBlocked = session.Split != 0;
+            }
+            _pickups = new PickupItems(_pickupField,
+                PlayerResupplyState.ForWalker(weapons.Slots, () => PlayerUnit?.Health ?? 0,
+                    // gApplyPlayerResupply.c:163-169 writes +0x1C and then calls
+                    // gSetEntityGaugeValue(obj->unkAC, 0, value): the health word first, then the same
+                    // gauge handler the damage path uses (PlayerUnit.Tick), so the HUD gauge and its
+                    // quartile edge sounds see the heal.
+                    v =>
+                    {
+                        if (PlayerUnit is not { } unit) return;
+                        unit.Health = (short)v;
+                        OnPlayerGauge(unit, unit.Health);
+                    },
+                    () => PlayerUnit?.MaxHealth ?? 0));
+            AttachSecondPlayerResupply();
+        }
         EnableObjectives();
+        // gBeamPartUpdate (func_8006B23C) traces the segment against the level map every frame
+        // (:346) and delivers its callback into the entity table (:196-201). Both wirings are the
+        // level's: without them a live beam would only be drawn and never clipped or delivered.
+        Weapons!.CycleTarget = () => AcquirePlayerLock(automatic: false);
+        Weapons!.LockedTarget = ReadPlayerLockPoint;
+        Weapons!.LockedEntity = () =>
+            _playerAim.Target is { } locked && LockIdentity(locked) > 0 ? locked : null;
+        Weapons!.EntityAimPoint = EntityAimPoint;
+        // The part-vertex aim of a locked 0x0B beam (gBeamPartUpdate.c:273-275): func_80017668 on
+        // the lock's own instance (c + 0x28), the same transform the enemy fire paths use for
+        // their muzzles. A lock without a model transform answers null and the beam keeps its
+        // stand-in.
+        Weapons!.LockedPartVertex = (entity, part) =>
+        {
+            if (entity is SpawnedCsacUnit unit)
+                return UnitPartVertex(unit, part, id => _modelsById.TryGetValue(id, out var m) ? m : null);
+            if (entity is not SkyCaptainTarget || _skyCaptain?.Drone?.Body is not { } body
+                || _skyCaptain.ModelSource?.Invoke(_skyCaptain.ModelId) is not { } model)
+                return null;
+            var basis = new int[9];
+            for (int r = 0; r < 3; r++)
+                for (int c = 0; c < 3; c++)
+                    basis[r * 3 + c] = body.BasisRows[r][c];
+            int x = body.Pos[0], y = body.Pos[1], z = body.Pos[2];
+            return PointVertex(model, Math.Max(0, (int)body.F12C), part, new Gte.Mat(basis, x, y, z), (x, y, z));
+        };
+        Weapons!.BeamGroundMap = Map;
+        Weapons!.BeamHitWorld = _entities;
+        // cb.unk00 = self->unk14: the scene passes the player actor id ORed with 0x8000, the same
+        // source word the projectile contacts carry (ApplyBaseDamage strips it with 0x7FFF).
+        Weapons!.BeamSourceWord = unchecked((uint)Actor.Id) | 0x8000;
+        // The cached owner's team byte the kind-15 proximity test skips
+        // (gStepProjectileMotion.c:170-176,182). The player's own record carries it (obj+0x18).
+        Weapons!.OwnerTeam = _playerTeam;
+        // The Captain lives outside the port's entity list, but retail finds it in the collision grid
+        // and delivers projectile pairs through message 11 (gTestEntityPairCollision.c:96-99).
+        if (_skyCaptain?.Target is { } captain && !Weapons!.ExtraHitTargets.Contains(captain))
+            Weapons.ExtraHitTargets.Add(captain);
+        BindInitialPickupsToCsacSpawner();
     }
 
     private ObjectiveField? _objectives;
     private int _playerTeam;
     private Action<CaptureObjective, int>? _onPostCaptureScript;
+    private readonly List<Type35MarkerEntity> _markerEntities = new();
+    // gPlayerEntities[i]->info->unk300 (D_8009FA58, 8005A9C4.c:18): the type-35 marker entity each
+    // player slot's info block points at, set by gSetPlayerInfoTarget on the marker's message 6.
+    private readonly PlayerInfoTargetTable _playerInfoTargets = new();
 
     /// <summary>
     /// The capturable outposts (entity type 0x24) of this mission and the match score they feed, or
     /// null until the live level is enabled.
     /// </summary>
     public ObjectiveField? Objectives => _objectives;
+
+    /// <summary>
+    /// The type-35 radar marker entities spawned from the mission's Cact records (every Precinct
+    /// Assault map carries exactly one), or empty until the live level is enabled.
+    /// </summary>
+    public IReadOnlyList<Type35MarkerEntity> MarkerEntities => _markerEntities;
+
+    /// <summary>
+    /// The radar marker node of player slot <paramref name="playerSlot"/>: the attached type-35
+    /// entity (<c>info-&gt;unk300</c>, <c>8005A9C4.c:18</c>) as a <see cref="RadarMarkerNode"/> for
+    /// <see cref="HudPlayerBlock.RadarMarkers"/>, or null when no marker attached to that slot
+    /// (before the first message 6, or after its message 5).
+    /// </summary>
+    public RadarMarkerNode? RadarMarkerNodeFor(int playerSlot)
+    {
+        if (_playerInfoTargets[playerSlot] is not { } marker) return null;
+        var slots = new RadarMarkerSlot[RadarMarkers.MaxMarkerSlots];
+        for (int i = 0; i < slots.Length; i++)
+            slots[i] = new RadarMarkerSlot(marker.FlagBytes[i], marker.PosA(i), marker.PosB(i));
+        return new RadarMarkerNode(marker.ActiveMask, slots);
+    }
 
     /// <summary>
     /// Hook for the post-capture script call at 8002D1A0.c:238-239
@@ -130,12 +505,25 @@ public sealed class LevelScene
     }
 
     /// <summary>
+    /// The candidate table of the map-zone scan (D_800A8F90 for <c>func_80031DE8</c>): the scene's
+    /// own extras plus, per frame, every spawned unit that carries the scan fields
+    /// (<see cref="ICsacNodeId"/>). Live entities without them (props, projectiles) are not
+    /// candidates, exactly like the entities retail never links into that list.
+    /// </summary>
+    public IList<ICsacNodeId> MapZoneScanMembers =>
+        _purchasePads?.ExtraCandidates ?? PurchasePadSystem.ReadOnlyCandidates;
+
+    /// <summary>
     /// Places the mission's outposts: every type-0x24 record of a Csac request (32 in CONFT.MIS). The
     /// player's team is the team byte of its own record (source + 0x1C, func_8002A5F4:118).
     /// </summary>
     public void EnableObjectives()
     {
         if (_objectives is not null) return;
+        // Enemy fire is part of the running level (message 6 steps the attack scheduler of every
+        // unit), not of a static preview. The path itself is built at the end of this method, once
+        // the army world it steps the units against exists.
+        _enemyFireEnabled = true;
         var records = MissionEntities.Load(_file);
         _playerTeam = records.FirstOrDefault(r => r.Type == 1 && r.Id == Actor.Id)?.Team ?? 0;
         var outpostRecords = records.Where(r => r.Type == CaptureObjective.EntityType).ToList();
@@ -145,7 +533,54 @@ public sealed class LevelScene
         // Sky Captain (type 0x25): spawn before MatchScore so gSinglePlayerEntity's team and id
         // come from one source of truth (including DebugFallbackSpawn).
         _skyCaptain = new SkyCaptainSystem();
+        _skyCaptain.AttackEnv.Table = AttackDefinitionLoader.LoadFromMission(_file.Bytes);
         _skyCaptain.BindMap(Map);
+        // The Captain's own func_8005F6E8 fire path, wired like the army world's
+        // (EnableArmyAttackWorld): when one of its slots fires (80060238.c:285-286 ->
+        // 8005F6E8.c), the muzzle transform (:191), the shot spawns (:264, :339, :414-416),
+        // the target message (:335) and the fire sound (:452) must land somewhere real instead
+        // of throwing on the unmodelled runtime call. The requests stay recorded on AttackEnv
+        // (SkyCaptainShots and the LobShots / TracerBeams / TypeAtOwnerSpawns lists).
+        _skyCaptain.AttackEnv.Random = () => unchecked((uint)_skyCaptain.Random.Next());
+        _skyCaptain.AttackEnv.TransformPartVertex = (slot, actor) =>
+        {
+            // func_80017668 on the Captain's model instance (obj +0x28): the slot's +0x23 part
+            // index into the record model's part table, placed with the body basis (+0x2C).
+            var body = _skyCaptain.Drone?.Body;
+            int x = actor.PositionX, y = actor.PositionY, z = actor.PositionZ;
+            if (body is not null && _skyCaptain.ModelSource?.Invoke(_skyCaptain.ModelId) is { } model)
+            {
+                var basis = new int[9];
+                for (int r = 0; r < 3; r++)
+                    for (int c = 0; c < 3; c++)
+                        basis[r * 3 + c] = body.BasisRows[r][c];
+                return PointVertex(model, Math.Max(0, (int)body.F12C), slot.Part23,
+                    new Gte.Mat(basis, x, y, z), (x, y, z));
+            }
+            return (x, y, z);
+        };
+        _skyCaptain.AttackEnv.OnSpawnDirectShot = _ => 0;
+        _skyCaptain.AttackEnv.OnSpawnLobShot = (type, column) =>
+        {
+            _skyCaptain.AttackEnv.LobShots.Add((type, column));
+            return 0;
+        };
+        _skyCaptain.AttackEnv.OnSpawnTracerBeam = (_, _, _, _) => 1;
+        _skyCaptain.AttackEnv.OnTargetMessage = _ => { };
+        _skyCaptain.AttackEnv.OnPlaySound = PlayWorldSound;
+        // func_8003B898 for the drone body (800324E0.c:261): the impact slot-type spawn runs
+        // through the same registry the retire footprints use (8002A810.c:128-133).
+        _skyCaptain.OnSpawnEntitySlotTypes = (index, o, a2, mask, mode) =>
+            ObjectRegistry.SpawnEntitySlotTypes(unchecked((byte)index), new MapOccupancySubject
+            {
+                Id = _skyCaptain.Record?.Id ?? 0,
+                EntityType = SkyCaptainSystem.SkyCaptainType,
+                TableIndex = unchecked((byte)index),
+                Flags = o.Flags24,
+            }, a2, mask, mode);
+        // The model table backs the body's collision coordinate (func_80013AF0 reads the frame bounds
+        // of the instance at spawn), so it has to be wired before SpawnFromRecords creates the target.
+        _skyCaptain.ModelSource = id => _modelsById.TryGetValue(id, out var m) ? m : null;
         _skyCaptain.SpawnFromRecords(records, MechWorld,
             pos => LevelGround.Height(Map, pos[0], pos[1], pos[2], out _), Actor.Id, objectives);
         int droneTeam = _skyCaptain.Drone is not null ? _skyCaptain.Team : -1;
@@ -164,8 +599,10 @@ public sealed class LevelScene
         ObjectRegistry.InitMissionSpawnState();
         ObjectRegistry.ScreenState = MapObjectRegistry.ScreenStateLoading;
         ObjectRegistry.GroundHeight = pos => LevelGround.Height(Map, pos.X, pos.Y, pos.Z, out _);
+        ObjectRegistry.PlacementHeight = (x, z, rank) => LevelGround.PlacementHeight(Map, x, z, rank) ?? 0;
         ObjectRegistry.ResolveModel = id => _modelsById.TryGetValue(id, out var m) ? m : null;
         ObjectRegistry.ReadElevatorRider = ReadPlayerElevatorRider;
+        BindMoverSounds();
         ObjectRegistry.LoadFromMission(_file.Bytes);
         ObjectRegistry.LiveObjects.Allocate();
 
@@ -184,6 +621,21 @@ public sealed class LevelScene
             SpawnObjective(objectives[i], outpostRecords[i].Container == EntityContainer.Csac);
         }
 
+        // The drone body answers its messages through the same script runner and model table as the
+        // rest of the level: func_800357C0 -> gHandleTumblingFlyer -> gEntityBaseHandler, whose damage
+        // and retire scripts run in gInterpretEntityScript (8002AA1C.c:128-130, 800324E0.c:257).
+        if (_skyCaptain is not null)
+        {
+            _skyCaptain.SourceWorld = _entities;
+            _skyCaptain.RunScript = RunEntityScript;
+            // func_800410BC walks D_800A8F98, where retail's cull keeps the type-0x25 drone as a
+            // normal member; the port's target block lives outside EntityWorld.Units, so it joins
+            // the radial walk through the world's extras. Registered once here - the rearm of
+            // 800357C0.c:148-161 keeps the same target block and adds nothing.
+            if (_skyCaptain.Target is { } captain && !_entities.ExtraRadialRecipients.Contains(captain))
+                _entities.ExtraRadialRecipients.Add(captain);
+        }
+
         // Place supported Cact mission actors: type-10 elevators (CONFT: 4 [15, 24, 37, 39],
         // JOKE: 2 [262, 249], SLIM: 2 [262, 249], HK: 0, OVMP: 0).
         //
@@ -195,19 +647,75 @@ public sealed class LevelScene
         // (func_80017668), animation/attack-scheduler callbacks (func_80044B34 / func_80060238 /
         // func_8005F6E8), and a dedicated carrier+child render pass.
         ObjectRegistry.PlaceMissionObjects(records);
+        BindElevatorSounds();
+
+        // Type-35 radar marker entities (Cact records; every PA map carries exactly one). Retail
+        // spawns them through gLoadActorChunk like every actor, so they join D_8009FA40 (the entity
+        // world, not the D_8009F800 map-object registry) and take message 6 from the frame
+        // broadcast; message 2 arms the player-info target attach that the first message 6 runs.
+        foreach (var record in records)
+        {
+            if (record.Type != Type35MarkerEntity.EntityType || record.Container != EntityContainer.Cact) continue;
+            var marker = Type35MarkerEntity.FromRecord(record);
+            marker.PlayerTargets = _playerInfoTargets;
+            _entities.Spawn(marker);
+            marker.HandleMessage(2, _entities, null);
+            _markerEntities.Add(marker);
+        }
+
+        // Cact type 0x60: static scene nodes, dispatched before entity creation
+        // (gLoadActorChunk.c:109-110 -> func_80084110 -> gSpawnSceneNode). CONFT.MIS carries 89,
+        // among them the five Cobj-62 props of the P1 base pad cells (8,12)..(9,13).
+        ObjectRegistry.PlaceDeferredSceneAssets(records);
+        LoadTerrainSigns(records);
 
         _csacSpawner = new CsacUnitSpawner(ObjectRegistry, world: _entities)
         {
             SessionActive = 1, // D_8009FA94 +0x5C == 1 in Precinct Assault (8006125C.c:50)
             SinglePlayerTeam = droneTeam,
             Player0Team = _playerTeam,
+            // The mission-wide coarse grid built by func_800695A8 (BindMap above).
+            HeightGrid = _skyCaptain!.HeightGrid,
+            // The clip table of the spawned model (model +0x30) backs the entity's animation track.
+            AnimationClips = id => _modelsById.TryGetValue(id, out var m) ? m.AnimationClips : null,
+            ResolveModel = ModelById,
         };
-        _csacSpawner.RegisterFromRecords(records, r => MissionEntities.ReadSpawnerParameters(_file.Bytes, r));
-        _purchasePads = PurchasePadSystem.LoadFromMission(_file.Bytes, _csacSpawner, random: _csacSpawner.Random,
-            world: _entities, groundHeight: (x, z, rank) => LevelGround.PlacementHeight(Map, x, z, rank) ?? 0);
+        _csacSpawner.LoadPathNetworks(_file.Bytes,
+            (x, z, mode) => LevelGround.PlacementHeight(Map, x, z, mode) ?? 0);
+        // Seed gs[3] = 1 (1P mode, inferred from gInitModeDependentState.c:55 / gInitializeMissionModule.c:210)
+        // before LoadFromMission runs any inline load scripts (e.g., CONFT.MIS Cact 287..297 gate on gs[3] == 1).
+        var vmState = new RpnsVmState();
+        vmState.InitRetailRandomState(_csacSpawner.Random); // 80069B58.c:47-54
+        vmState.GameSession[RpnsVmState.SessionPlayerCount] = 1;
+        // Script event ring gates (D_800A0BC0 producers, gAppendScriptEvent.c:52-53): the live
+        // screen state word D_8009FA00 (5 while loading, 4 in the running loop) and the voice
+        // volume D_8009F338, which sound init sets to 0x40 (gInitSoundState.c:50) and only the
+        // options screen or saved settings rewrite (the port has neither).
+        vmState.EventRing = new ScriptEventRing(
+            () => unchecked((uint)ObjectRegistry.ScreenState),
+            () => ScriptVoiceVolume);
+        // D_800A0C30's animation half and func_80029748 live with the request ring: the CANM chunks
+        // are the mission's own (retail queues them as the requested module's chunks arrive, see
+        // PortraitPlayback.StartStream).
+        _portrait = new PortraitPlayback(vmState.EventRing, CanmPortraitBank.FindAll(_file.Bytes));
+        var spawnerRecords = records.Where(r => r.Container == EntityContainer.Csac).ToDictionary(r => r.HeaderOffset);
+        _purchasePads = PurchasePadSystem.LoadFromMission(_file.Bytes, _csacSpawner, vmState: vmState,
+            random: _csacSpawner.Random, world: _entities,
+            groundHeight: (x, z, rank) => LevelGround.PlacementHeight(Map, x, z, rank) ?? 0,
+            registerSpawner: offset =>
+            {
+                if (spawnerRecords.TryGetValue(offset, out var record))
+                    _csacSpawner.Register(record, MissionEntities.ReadSpawnerParameters(_file.Bytes, record));
+            });
+        if (_purchasePads is null)
+            _csacSpawner.RegisterFromRecords(records, r => MissionEntities.ReadSpawnerParameters(_file.Bytes, r));
+        // Todo 02: the army attack world the type 5/9/28 handlers fire into (see LevelSceneArmy.cs).
+        EnableArmyAttackWorld();
         if (_purchasePads is not null)
         {
-            _purchasePads.VmState.GameSession[RpnsVmState.SessionPlayerCount] = 1;
+            if (_skyCaptain.Record is { Id: > 0 }) InitializeMatchResults(_purchasePads.VmState);
+            // D_8009FA94 is one block: the Sky Captain's +0x74/+0x78 counts are session words 29/30.
+            _skyCaptain.Economy.BindSessionBank(_purchasePads.VmState.GameSession);
             // Route RPNS op 56 (func_8004DC64) commands 0x52 (seek/snap) and 0x53 (freeze/unfreeze)
             // to placed type-10 elevators (80041728.c:88-136).
             var prevTag = _purchasePads.VmState.OnCommandByTag;
@@ -221,8 +729,58 @@ public sealed class LevelScene
                             lift.TryQueueCommand((byte)op, (byte)arg);
                     }
                 }
+                // gSendCommandByTag (8004DC64.c:46-62): every kind except the 0x7C/0x7E/0x69 bypasses
+                // reaches the type-25 mover carrying that record id (gSendEntityCommand); its step
+                // consumes 0x50 (gProcessMoverCommands.c:47-50) and leaves the others queued.
+                if (op is not (0x7C or 0x7E or 0x69))
+                {
+                    foreach (var mover in ObjectRegistry.Movers)
+                        if (mover.Record.Id == tag)
+                            mover.TryQueueCommand((byte)op, (byte)arg);
+                }
+                // gSendCommandByTag (8004DC64.c:46-62) delivers every kind except the 0x7C/0x7E/0x69
+                // bypasses to the entity carrying that record id. The type-35 marker keeps its
+                // command slots in itself (+0x0C, gStepType35Commands), so its tag is routed here;
+                // the kinds the pad system already routes (0x7A/0x3D) stay with prevTag.
+                if (op is not (0x7C or 0x7E or 0x69 or 0x7A or 0x3D))
+                {
+                    foreach (var marker in _markerEntities)
+                        if (marker.RecordId == tag)
+                            marker.SendCommand((byte)op, (byte)arg);
+                }
+                // The player entity carrying that record id is D_8009FA58[0] or [1]; each keeps its
+                // own four command slots (+0x0C).
+                if (op == 0x61 && (_playerUnit is { } player && player.RecordId == tag ? player
+                    : _secondPlayerUnit is { } second && second.RecordId == tag ? second : null) is { } addressed)
+                    _purchasePads.SendEntityCommand(addressed, op, arg);
                 prevTag?.Invoke(tag, op, arg);
             };
+            // RPNS op 58 (80069D68.c:386-388 -> gSendCommandByTeam, func_8004DDF4): match the entity
+            // list D_8009FA40 by team (+0x18) and id != 0, and store the pair in each match's slots.
+            var prevTeam = _purchasePads.VmState.OnCommandByTeam;
+            _purchasePads.VmState.OnCommandByTeam = (team, kind, value) =>
+            {
+                if (_entities is { } world)
+                {
+                    EntityCommandDispatch.SendCommandByTeam(world.Units, team, kind, value,
+                        (entity, k, v) => entity is Type35MarkerEntity marker
+                            ? marker.SendCommand((byte)k, (byte)v)
+                            : _purchasePads.SendEntityCommand(entity, k, v));
+                    if (team >= 0)
+                    {
+                        foreach (var entity in world.Units.ToArray())
+                        {
+                            if (entity is CactLinkedPropEntity prop && entity.RuntimeId != 0 && prop.Team == team)
+                                _purchasePads.SendEntityCommand(prop, kind, value);
+                        }
+                    }
+                }
+                prevTeam?.Invoke(team, kind, value);
+            };
+            // RPNS op 62 (80069D68.c:401-403 -> gSendSceneNodeCommandById, func_800841C4): map zones and
+            // the type-6 props command the Cact type-0x60 nodes by id. OV zone 532 shows its ten hidden
+            // nodes with ten op-62 commands, and twelve OV type-6 objects hide one node each.
+            _purchasePads.VmState.OnSceneNodeCommandById = SendSceneNodeCommandById;
         }
         _entities.OnSpawnedUnitRetired = _csacSpawner.RecordSpawnedUnitRetirement;
 
@@ -233,11 +791,19 @@ public sealed class LevelScene
             slot.TotalSpawned++;
             if (slot.RemainingCount > 0) slot.RemainingCount--;
         }
+        BindInitialPickupsToCsacSpawner();
         _csacSpawner.OnPostSpawnScript = (slot, unit) =>
         {
+            if (slot.Record.Type == WeaponPickups.PlacementPayloadType)
+            {
+                SpawnCsacPickup(slot, unit);
+                return;
+            }
             if (slot.Record.Type != CaptureObjective.EntityType)
             {
-                // As for the outposts, use model bounds for the 800620D8.c:58-94 pair test.
+                // As for the outposts, use model bounds for the 800620D8.c:58-94 pair test. The stored
+                // record stays at the world origin with the first-frame bounds; the pair test and the
+                // banded radial walk read the transformed centre (<see cref="LiveEntity.PairCoord"/>).
                 unit.Coord = CoordOf(unit.ModelId, unit.X, unit.Y, unit.Z);
                 return;
             }
@@ -248,9 +814,311 @@ public sealed class LevelScene
             // Outposts are driven by EntityWorld, not the generic registry wrapper.
             ObjectRegistry.LiveObjects.Unregister(unit);
         };
+        // Cact type-6 linked props (gLoadActorChunk 8004D6D4.c:145-164 -> gSpawnQueuedEntityAndGetId):
+        // placed at scene load into EntityWorld (D_8009FA40) before FinishLevelLoad replays
+        // deferred map occupancy, reusing LinkedPropPlacement and armed against _armyWorld.
+        CactLinkedPropLoader.LoadFromRecords(
+            records,
+            _entities,
+            ObjectRegistry,
+            ModelById,
+            (x, z, rank) => LevelGround.PlacementHeight(Map, x, z, rank) ?? 0,
+            _armyWorld?.Table,
+            _armyWorld,
+            id => _modelsById.TryGetValue(id, out var m) ? m.AnimationClips : null,
+            _csacSpawner.Random.Next,
+            r => CactLinkedPropLoader.PassesInlineLoadScript(_file.Bytes, r, _purchasePads?.VmState));
         ObjectRegistry.FinishLevelLoad();
         ObjectRegistry.ScreenState = MapObjectRegistry.ScreenStateImmediatePlay;
         ObjectRegistry.CullActiveElevators(MechWorld.X, MechWorld.Z);
+        // Build the fire path here, after the army world exists: the playable entry (MenuFlow calls
+        // EnableFiring, which calls this method) must not need an explicit EnableEnemyFire, and
+        // RunEntityWorldTick gates the tick on the field being non-null.
+        _ = EnemyFire;
+    }
+
+    private void BindInitialPickupsToCsacSpawner()
+    {
+        if (_pickupsBoundToCsac || _pickupField is null || _csacSpawner is null || _entities is null) return;
+        _pickupsBoundToCsac = true;
+        // All Precinct Assault type-0x10 pickups are Csac spawners (maxConcurrent = 1, remainingCount = -1).
+        // Account for the initial placement (8006125C.c:48-49) and attach a targetable LiveEntity
+        // (8004D4F8.c:59) so the retail tSAC countdown (800616A0.c:70-76) only ticks after pickup
+        // retirement and no duplicate Csac model spawns while the item is still uncollected.
+        foreach (var slot in _csacSpawner.Slots)
+        {
+            if (slot.Record.Type != WeaponPickups.PlacementPayloadType) continue;
+            var item = _pickupField.Items.FirstOrDefault(p => p.SectionId == slot.Record.Id && !_pickupEntities.ContainsKey(p));
+            if (item is null) continue;
+            slot.TotalSpawned++;
+            if (slot.RemainingCount > 0) slot.RemainingCount--;
+            var entity = new PickupEntity(slot.Record, item.X, item.Z);
+            _entities.Spawn(entity, targetable: true);
+            _pickupEntities[item] = entity;
+        }
+    }
+
+    private void SpawnCsacPickup(CsacSpawnerSlot slot, SpawnedCsacUnit unit)
+    {
+        // Type-0x10 pickups are driven by WeaponPickups (8002FA20.c / 8002FF6C.c), not the generic
+        // registry wrapper. Keep unit in EntityWorld without a hit coord so contact retirement runs
+        // gRetireEntity (8004D958.c) -> gSweepRetiredEntities (8004D598.c) ->
+        // gRecordSpawnedUnitRetirement (80061020.c) to free the Csac slot for the next respawn.
+        ObjectRegistry.LiveObjects.Unregister(unit);
+        if (_pickupField is null) return;
+        var pickup = WeaponPickups.FromRecord(slot.Record, Map);
+        if (pickup is null) return;
+        unit.Y = pickup.Y;
+        _pickupEntities[pickup] = unit;
+        _pickupField.Add(pickup);
+    }
+
+    private void RetirePickupEntity(WeaponPickup item)
+    {
+        if (_entities is null || !_pickupEntities.Remove(item, out var entity)) return;
+        // gApplyRotatingPropProximityEffect (8002FF6C.c:78) calls gRetireEntity (8004D958.c:48-60).
+        LiveEntity.Retire(entity, _entities);
+    }
+
+    private sealed class PickupEntity : LiveEntity
+    {
+        private readonly int _recordId;
+        private readonly (int X, int Z) _ground;
+
+        public PickupEntity(EntityRecord record, int x, int z)
+        {
+            _recordId = record.Id;
+            _ground = (x, z);
+            DamageScript = record.Scripts.ElementAtOrDefault(0);
+            RetireScript = record.Scripts.ElementAtOrDefault(1);
+            Health = MaxHealth = unchecked((short)record.Health);
+        }
+
+        public override int RecordId => _recordId;
+        public override int DispatchType => WeaponPickups.PlacementPayloadType;
+        public override (int X, int Z) GroundPosition => _ground;
+        public override int HandleMessage(int message, EntityWorld world, object? data) =>
+            BaseHandler(message, this, world, data);
+    }
+
+    /// <summary>
+    /// The objective label words of one player's control block (+0xA4 index, +0xAE frames left).
+    /// <see cref="Owner"/> is the unit whose queue armed them; a replaced unit starts without a label.
+    /// </summary>
+    private struct HudLabelState
+    {
+        public int Index;
+        public int Ticks;
+        public PlayerUnit? Owner;
+    }
+
+    private HudLabelState _hudLabel;
+    private HudLabelState _secondHudLabel;
+
+    /// <summary>
+    /// Player +0xA4/+0xAE of slot <paramref name="side"/> (<c>D_8009FA58[side]</c>'s control block):
+    /// the label index command 0x61 armed and the frames it stays up.
+    /// </summary>
+    public (int Index, int Ticks) HudLabel(int side)
+    {
+        var (state, unit) = side switch
+        {
+            0 => (_hudLabel, _playerUnit),
+            1 => (_secondHudLabel, _secondPlayerUnit),
+            _ => (default(HudLabelState), null),
+        };
+        return unit is not null && state.Owner == unit ? (state.Index, state.Ticks) : default;
+    }
+
+    // gDispatchQueuedPlayerCommands (800585B8) runs inside each player entity's func_800588D4
+    // (gUpdatePlayerEntity.c:213), followed by the +0xAE countdown of gUpdateChaseCamera (800569EC)
+    // with the frame's elapsed retail ticks. Both players of D_8009FA58 carry their own words.
+    private void UpdateHudLabel(int elapsed)
+    {
+        if (_purchasePads is not { } pads) return;
+        UpdateHudLabel(ref _hudLabel, _playerUnit, pads, _playerAim, elapsed);
+        // The second player's control block carries no ported lock state (its firing path is
+        // still unported, see the RunEntityWorldTick note), so a 0x5F there has no +0x6C
+        // pointer to clear; the entry is still consumed like retail's.
+        UpdateHudLabel(ref _secondHudLabel, _secondPlayerUnit, pads, null, elapsed);
+    }
+
+    private static void UpdateHudLabel(ref HudLabelState label, PlayerUnit? player, PurchasePadSystem pads,
+        PlayerAim? aim, int elapsed)
+    {
+        if (player is null) return;
+        if (label.Owner != player)
+        {
+            label.Owner = player;
+            label.Index = label.Ticks = 0;
+        }
+        if (pads.QueuedCommandCount(player) != 0)
+        {
+            var queue = pads.CommandQueueOf(player);
+            // gDispatchQueuedPlayerCommands (800585B8, gDispatchQueuedPlayerCommands.c:76-106):
+            // the switch acts on the handled opcodes and dequeues the slot through
+            // func_8002A5B4 without advancing i, so a following handled entry runs in the same
+            // pass; every other op stays queued (i++). This port wires 0x5F and 0x61; 0x60/0x62
+            // keep their retail fields pending until those are ported.
+            for (int i = 0; i < queue.Count;)
+            {
+                var (kind, value) = queue[i];
+                switch (kind)
+                {
+                    case 0x5F:
+                        // :83-85 clears the control block's current target pointer (+0x6C) only -
+                        // the ported handle is PlayerAim.Target (gAcquirePlayerLockOnTarget.c:62);
+                        // the exclusion pointer (+0x70) and the aim slew stay like retail's unk70.
+                        aim?.ClearTarget();
+                        queue.RemoveAt(i);
+                        break;
+                    case 0x61:
+                        label.Index = value;
+                        label.Ticks = 900;
+                        queue.RemoveAt(i);
+                        break;
+                    default:
+                        i++;
+                        break;
+                }
+            }
+        }
+        if (label.Ticks > 0) label.Ticks -= elapsed;
+    }
+
+    public RadarReference? HudPartner(int side)
+    {
+        var body = side == 0 ? _secondPlayer : _walker;
+        return body is null ? null : new RadarReference(body.X, body.Z, unchecked((short)body.Angle));
+    }
+
+    /// <summary>The current lock's world aim point (player control +0x6C), supplied by lock-on.</summary>
+    public (int X, int Y, int Z)? HudLockedTarget =>
+        ReadPlayerLockPoint() is { } point ? (point.X, point.Y, point.Z) : null;
+
+    private PlayerAim _playerAim = new();
+
+    private int LockIdentity(LiveEntity entity) => entity is SkyCaptainTarget
+        // The Captain is simulated outside EntityWorld.Units. Its collision binding is
+        // removed for the grounded corpse and restored by the existing rearm path.
+        ? (entity.Coord.HasValue ? entity.RecordId : 0)
+        : entity.RuntimeId;
+
+    private void AcquirePlayerLock(bool automatic)
+    {
+        if (_walker is not { } body || _entities is not { } world) return;
+        _playerAim.Acquire(body, _playerTeam, LockCandidates(), automatic);
+
+        IEnumerable<(LiveEntity Entity, int Team, int Id)> LockCandidates()
+        {
+            foreach (var entity in world.Active)
+            {
+                int? team = entity switch
+                {
+                    SpawnedCsacUnit unit => unit.Team,
+                    CaptureObjective objective => objective.Team,
+                    ObjectiveChildPart child => child.Team,
+                    _ => null,
+                };
+                if (team.HasValue) yield return (entity, team.Value, entity.RuntimeId);
+            }
+            if (_skyCaptain?.Target is { } captain)
+                yield return (captain, _skyCaptain.Team, LockIdentity(captain));
+        }
+    }
+
+    private CollisionCoord? ReadPlayerLockPoint() =>
+        _playerAim.Target is { } target ? EntityAimPoint(target) : null;
+
+    /// <summary>
+    /// The +0x5C centre of one live entity, for a reader that holds the block itself (a shot's
+    /// spawn target unkC4) rather than the player control's current +0x6C handle. A retired
+    /// entity has no identity left and no aim point.
+    /// </summary>
+    private CollisionCoord? EntityAimPoint(LiveEntity target)
+    {
+        if (LockIdentity(target) <= 0) return null;
+        var (x, z) = target.GroundPosition;
+        int y = target switch
+        {
+            SpawnedCsacUnit unit => unit.Y,
+            CaptureObjective objective => objective.Y,
+            ObjectiveChildPart { Parent: { } parent } => parent.Y,
+            _ => target.Coord?.Y ?? 0,
+        };
+        var coord = BindShotTargetPose(target, target.Coord ?? new CollisionCoord(x, y, z, 0, 0, 0));
+        if (coord.PartPose is { } pose && (uint)pose.Frame < (uint)pose.Model.FrameBounds.Count &&
+            pose.Model.FrameBounds[pose.Frame] is { Length: >= 3 } bounds)
+        {
+            // gSlewEntityAim.c:128-131 reads target +0x5C, not the ground position at +0x50.
+            (x, y, z) = Gte.TransformWorld(Gte.Load(pose.Matrix), bounds[0], bounds[1], bounds[2]);
+        }
+        return coord with { X = x, Y = y, Z = z };
+    }
+
+    public RadarHudFrame BuildRadarFrame(int side, bool showMap)
+    {
+        var body = side == 0 ? _walker : _secondPlayer;
+        var (sin, cos) = MechMath.SinCos(body?.Angle ?? 0);
+        uint playerFlags = _playerUnit?.Flags ?? 0;
+        var players = new List<RadarEntityBlip>(2);
+        if (_walker is { } first) players.Add(new RadarEntityBlip(first.X, first.Z, 0, playerFlags));
+        if (_secondPlayer is { } second) players.Add(new RadarEntityBlip(second.X, second.Z, 0));
+
+        // gInitEntityBase copies obj+0x23 from tACT source +0x1E. Capture changes it to MarkA/MarkB
+        // (gTryCaptureObjective); use the live mark rather than reading the original record again.
+        var entities = new List<RadarEntityBlip>();
+        if (_entities is { } world)
+        {
+            foreach (var entity in world.Active)
+            {
+                if (entity.RuntimeId <= 0) continue;
+                int type = entity switch
+                {
+                    SpawnedCsacUnit unit => unit.SourceSlot.Record.U8(0x1E),
+                    CaptureObjective objective => objective.Mark,
+                    _ => 0,
+                };
+                if (type == 0) continue;
+                var (x, z) = entity.GroundPosition;
+                entities.Add(new RadarEntityBlip(x, z, (byte)type, entity.Flags));
+            }
+        }
+
+        RadarEntityBlip? soloOpponent = null;
+        if (_skyCaptain?.Target is { } captain)
+        {
+            var (x, z) = captain.GroundPosition;
+            soloOpponent = new RadarEntityBlip(x, z, 0, captain.Flags);
+        }
+        return new RadarHudFrame(sin, cos)
+        {
+            ShowMap = showMap,
+            PlayerFlags = playerFlags,
+            MapBounds = Map.Header.WorldClipRect,
+            Players = players,
+            SoloOpponent = soloOpponent,
+            Entities = entities,
+            TargetLock = ProjectHudLock(playerFlags),
+        };
+    }
+
+    private RadarTargetLock? ProjectHudLock(uint flags)
+    {
+        if ((flags & LiveEntity.RetiredFlag) != 0 || HudLockedTarget is not { } target ||
+            LastView is not { } view) return null;
+
+        var (x, y, z) = MechWorld;
+        var (tx, ty, tz) = target;
+        var ray = MechCollision.Ray(Map, new Vec3(x, y, z), new Vec3(tx, ty, tz),
+            floors: true, callerS1: unchecked((int)0x80000000));
+        var clip = ray.Hit ?? new Vec3(tx, ty, tz);
+        if (ProjectWorldVertex(x, y, z, view) is not { } anchor ||
+            ProjectWorldVertex(clip.X, clip.Y, clip.Z, view) is not { } clipped ||
+            ProjectWorldVertex(tx, ty, tz, view) is not { } aimed) return null;
+        return new RadarTargetLock((short)Sx((uint)anchor.Xy), (short)Sy((uint)anchor.Xy), anchor.Z,
+            (short)Sx((uint)clipped.Xy), (short)Sy((uint)clipped.Xy),
+            (short)Sx((uint)aimed.Xy), (short)Sy((uint)aimed.Xy));
     }
 
     private ElevatorRider? ReadPlayerElevatorRider(int slot)
@@ -261,9 +1129,13 @@ public sealed class LevelScene
 
     private void SpawnObjective(CaptureObjective objective, bool targetable)
     {
-        objective.Coord = CoordOf(objective.ModelId, objective.X, objective.Y, objective.Z);
+        objective.Coord = _modelsById.TryGetValue(objective.ModelId, out var objectiveModel)
+            ? CollisionCoord.FromModel(objective.X, objective.Y, objective.Z, objectiveModel)
+            : CoordOf(objective.ModelId, objective.X, objective.Y, objective.Z);
         if (objective.ChildPart is { } child)
-            child.Coord = CoordOf(child.ModelId, objective.X, objective.Y, objective.Z);
+            child.Coord = _modelsById.TryGetValue(child.ModelId, out var childModel)
+                ? CollisionCoord.FromModel(objective.X, objective.Y, objective.Z, childModel)
+                : CoordOf(child.ModelId, objective.X, objective.Y, objective.Z);
         _entities!.SpawnObjective(objective, targetable);
         // gInitEntityBase ends with gQueueOrApplyMapOccupancy (8002A5F4.c:167); during load this
         // stacks onto D_8009F708 for replay in FinishLevelLoad, and at runtime applies immediately.
@@ -289,6 +1161,8 @@ public sealed class LevelScene
         RpnsScriptVm.Execute(script, pads.VmState, arg1, arg2);
         pads.SyncToMatchScore(objectives.Score);
         if (_skyCaptain is { } skyAfter) pads.SyncToEconomy(skyAfter.Economy);
+        // The script's op-30 write to session word 60 is consumed at frame close, exactly where
+        // retail's gUpdateFrameCloseHud.c:45 hook runs func_80049260 (see AdvanceSoloFrame).
     }
 
     private SkyCaptainSystem? _skyCaptain;
@@ -299,8 +1173,8 @@ public sealed class LevelScene
 
     /// <summary>
     /// The entity list (D_8009FA40) for outposts, their child parts, trigger attachments, spawned units
-    /// and projectile contacts, or null until the live level is enabled. <see cref="AdvanceWalker"/>
-    /// runs its retirement stages every frame.
+    /// and projectile contacts, or null until the live level is enabled. <see cref="AdvanceSoloFrame"/>
+    /// culls and sweeps it once per frame.
     /// </summary>
     public EntityWorld? Entities => _entities;
 
@@ -315,75 +1189,707 @@ public sealed class LevelScene
     /// <summary>Retail-keyed Csac spawner registered from the mission's Csac records, or null until enabled.</summary>
     public CsacUnitSpawner? CsacSpawner => _csacSpawner;
 
+    /// <summary>
+    /// Counts one rendered frame for the trigger time (<see cref="PurchaseFrameTime"/>): the scene
+    /// ticks it with the frame counter of the screen capture (80029F48.c:85), which only a draw runs.
+    /// </summary>
+    public void AdvanceDrawFrame() => _purchaseFrameTime = unchecked(_purchaseFrameTime + 1);
+
+    /// <summary>The frame counter the trigger paths read (<c>D_8009FAA4</c>).</summary>
+    public int PurchaseFrameTime => _purchaseFrameTime;
+
     /// <summary>The purchase-pad system the mission loaded, with the shared RPNS VM state.</summary>
     public PurchasePadSystem? PurchasePads => _purchasePads;
 
+    /// <summary>Live linked map zones (<c>D_8009F6F8</c>), or an empty list before objectives are enabled.</summary>
+    public IReadOnlyList<PurchasePad> ActiveMapZones =>
+        _purchasePads?.ActiveMapZones ?? Array.Empty<PurchasePad>();
+
+    /// <summary>Player model collision radius (<c>obj+0x68</c>, <c>func_80013AF0</c>).</summary>
+    public int PlayerCollisionRadius =>
+        _parts.Count > 0 ? CoordOf(_parts[0].Model.Id, MechWorld.X, MechWorld.Y, MechWorld.Z).Radius : 0;
+
     /// <summary>
     /// Opt-in flag to advance purchase pads, drain <see cref="CsacSpawner"/> and broadcast
-    /// message 6 over <see cref="ObjectRegistry"/> during <see cref="AdvanceSkyCaptain"/>.
+    /// message 6 over <see cref="ObjectRegistry"/> during <see cref="AdvanceSoloFrame"/>; the drain runs
+    /// before the map-zone scan of that frame.
     /// </summary>
     public bool EnableCsacSpawner { get; set; }
 
     /// <summary>The 1P Precinct Assault Sky Captain, or null until the live level is enabled.</summary>
     public SkyCaptainSystem? SkyCaptain => _skyCaptain;
 
-    /// <summary>Message 6 of the Sky Captain (800271A4.c:180) for <paramref name="dt"/> clock ticks.</summary>
+    /// <summary>
+    /// Direct shots the Sky Captain's attack slots requested through func_8005E47C
+    /// (8005F6E8.c:414-416), in fire order - <see cref="ArmyShots"/> for the army world. The port
+    /// has no enemy projectile entity for the boss yet, so the requests stay recorded on
+    /// <see cref="SkyCaptainSystem.AttackEnv"/> like the army's.
+    /// </summary>
+    public IReadOnlyList<DirectSpawnArgs> SkyCaptainShots =>
+        _skyCaptain is null ? Array.Empty<DirectSpawnArgs>() : _skyCaptain.AttackEnv.DirectShots;
+
+    /// <summary>The counters of the last simulated solo frame.</summary>
+    public SoloFrameResult LastSoloFrame { get; private set; }
+
+    /// <summary>
+    /// One solo simulation frame (<c>gRunSoloSessionFrame</c>, <c>800271A4.c:177-217</c>) in the
+    /// retail phase order: the cull (<c>:178</c>), the queued entity commands (<c>:179</c>), message 6
+    /// (<c>:180</c>), the map-zone triggers (<c>:181</c>), the deferred updates (<c>:182</c>), the
+    /// entity world tick (<c>:183</c>, whose player update runs <paramref name="steps"/> locomotion
+    /// substeps), the region-pass projectile pairs (<c>:200</c>), the registered spawners (<c>:210</c>)
+    /// and the retirement sweep (<c>:212</c>).
+    /// </summary>
+    /// <remarks>
+    /// This is the only owner of that order. Input decoding stays in the host, drawing in the
+    /// renderer, and a call covers exactly one frame: the per-frame passes run once, no matter how
+    /// many locomotion substeps the frame carries. <paramref name="dt"/> is the frame's own clock
+    /// delta (<c>gFrameDelta</c>), not the tick count of the substeps.
+    /// </remarks>
+    /// <param name="dt">The frame delta in retail clock ticks (<c>gFrameDelta</c>, <c>8002703C.c:15,71</c>).</param>
+    /// <param name="steps">Locomotion substeps of this frame (one per eight ticks, <c>func_800588D4</c>).</param>
+    /// <param name="flags">The translated pad word the player update consumes.</param>
+    /// <param name="pad">The analog pad state of the frame.</param>
+    /// <returns>The pass counters of the frame.</returns>
+    public SoloFrameResult AdvanceSoloFrame(int dt, int steps, uint flags, AnalogPad pad) =>
+        AdvanceFrame(dt, steps, flags, pad, secondFlags: null, secondPad: default);
+
+    /// <summary>
+    /// One two-player split-screen frame (<c>gRunSessionFrame</c>, <c>gRunSessionFrame.c:184-234</c>),
+    /// the frame <c>gRunGameFrameLoop</c> selects when <c>D_8009FA0C != 1</c>
+    /// (<c>gRunGameFrameLoop.c:130-135</c>). The simulation phases are the solo order with the
+    /// split differences: the cull measures against both players
+    /// (<c>gCullActiveEntitiesSplit</c>, <c>:226</c>), the map-zone walk (<c>:230</c>) tests both
+    /// D_8009FA58 entries, and the entity world tick (<c>:231</c>) steps the second player's
+    /// <c>func_800588D4</c> after the first one's from <paramref name="secondFlags"/> and
+    /// <paramref name="secondPad"/> (port 1). <paramref name="secondFlags"/> is P2's translated word
+    /// (<c>func_800576A8</c> of its own pad, <c>:184-187</c> decodes both), which P2's control
+    /// block then reads for the pad gate. The per-player view steps of <c>:233-260</c> (view
+    /// anchors, region pass, HUD) are not part of this entry: the port draws P1's view only.
+    /// </summary>
+    public SoloFrameResult AdvanceSplitFrame(int dt, int steps, uint flags, AnalogPad pad,
+        uint secondFlags, AnalogPad secondPad)
+    {
+        if (_secondPlayer is null || _secondPlayerUnit is null || _walkerWorld?.Players != 2)
+            throw new InvalidOperationException("EnableSecondPlayer first");
+        SecondHeldPadWord = secondFlags;
+        return AdvanceFrame(dt, steps, flags, pad, secondFlags, secondPad);
+    }
+
+    private SoloFrameResult AdvanceFrame(int dt, int steps, uint flags, AnalogPad pad,
+        uint? secondFlags, AnalogPad secondPad)
+    {
+        ArgumentOutOfRangeException.ThrowIfNegative(dt);
+        ArgumentOutOfRangeException.ThrowIfNegative(steps);
+        if (MatchResult.HasValue) return default;
+        if (steps > 0 && (_walker is null || _walkerWorld is null))
+            throw new InvalidOperationException("Attach a walker first");
+
+        // 8002703C.c:110-114: gStepAnimations(gFrameDelta) runs in the frame-time step, before the
+        // passes below, so the frame that is drawn after this call already shows the stepped frame.
+        if (!TextureAnimationsDisabled) _textureAnimations.Advance(dt);
+
+        // :178 gCullActiveEntitiesSolo rebuilds D_800A8F90 for this frame: the command pass, the
+        // map-zone scan (80031DE8.c:90) and the deferred updates all read that table. The split
+        // frame runs gCullActiveEntitiesSplit instead (:226).
+        _walkerFrameOpen = false;
+        _frameIndex++;
+        if (secondFlags.HasValue) CullActiveSplit();
+        else CullActiveSolo();
+        // gRunGameFrameLoop.c:161-172 fills one D_800A1920 record per live player entity and
+        // publishes the count with gSetSoundSpatialMode (:184). The port resolves its listeners at
+        // the play call instead (todo 85), so the count comes from the same live players here: two
+        // for a split session, one otherwise. func_800458E8 only measures the second record in the
+        // two-listener case.
+        SfxMixer?.SetSoundSpatialMode(_secondPlayer is not null && (_walkerWorld?.Players ?? 1) >= 2 ? 2 : 1);
+        // :179 gDispatchQueuedEntityCommands: the pairs scripts queued before this frame.
+        int dispatched = DispatchQueuedCommands(dt);
+        // D_8009FA58 holds the player positions of the previous frame's player update (:183 runs after
+        // :180), which is what the army handlers see in func_8004E80C during this message 6.
+        if (_walker is { } walker)
+        {
+            UpdatePlayerTargets();
+            // Publish the player target before the army handlers step their shared slots.
+            _enemyFire?.Sync(_csacSpawner?.SpawnedUnits ?? Array.Empty<SpawnedCsacUnit>(),
+                walker.X, walker.Y, walker.Z, _playerTeam);
+        }
+        // :180 gBroadcastEntityMessage(6, gFrameDelta, 0), including the type-37 Sky Captain tick.
+        int message6 = BroadcastMessage6(dt);
+        // :181 gUpdateMapZoneTriggers (80031DE8.c) with the pad clock of the frame.
+        RunMapZoneTriggers(dt);
+        // 80027178: gStepMapTileAnimations(gFrameDelta) follows gStepPendingMessages, before the
+        // entity world tick. It steps the D_8009FA04 ScTA map tile animation list and the
+        // D_800A2730 counters feeding the next draw's mode-1 ramp.
+        TilePattern.StepMapTileAnimations(Map.TileAnimations, _tilePatternSource, dt, () => unchecked((uint)_weaponRandom.Next()));
+        _weapons?.AdvanceKind15(dt);
+        _weapons?.UpdateDomeAmmo(dt);
+        // :182 gProcessDeferredEntityUpdates: message 4 for entities whose health went below 0.
+        RunDeferredUpdates();
+        // :183 gRunEntityWorldTick: the player frame tail runs even when locomotion has no substeps.
+        if (_walker is not null)
+            _ = RunEntityWorldTick(steps, flags, pad, soloFrameDelta: dt, secondFlags, secondPad);
+        // :200 func_80026D5C region pass: the projectile pairs leave their shot list here.
+        DeliverShotContactsPhase();
+        // :210 gUpdateRegisteredSpawners: a due unit spawns before the sweep sees the list.
+        int spawned = RunRegisteredSpawners(dt);
+        // :212 gSweepRetiredEntities: message 5 and the unlink, once per frame.
+        int swept = SweepRetiredEntities();
+        AdvanceMatchResults(dt);
+        // Frame close (gUpdateFrameCloseHud.c:45 with ScreenState 4): the pending session sound
+        // (word 60 / D_8009FACC) plays once and is cleared - this is where the post-capture
+        // script's accept beep lands, since the pad call sites already consumed their own fires.
+        if (_purchasePads is { } pads)
+            PlaySessionSfx(pads.VmState.SessionPointerBank[RpnsVmState.PointerBankSfxSlot]);
+        // gParseStreamedModuleChunks (func_8002902C): the requested module's blocks land while the
+        // 0x40 load bit of gServiceStreamRequestQueue.c:115 is set, so the portrait chunks of that
+        // stream arrive before the frame-close hook steps the animation.
+        _portrait?.ServiceChunks();
+        ServiceScriptEvents(dt);
+        // gUpdateFrameCloseHud (func_800486FC:47-51), the hook gRefreshSoloFrameHud (:33) runs for one
+        // player and gRunSessionFrame.c:308 runs for the split frame - both pass enable = 1. The
+        // portrait step writes the frame switch, func_800487CC(0) turns it into the layout mode
+        // (mode 2 on the rising edge) and the mode-2 gate decides whether the solo panel is emitted.
+        if (_portrait is { } portrait)
+        {
+            _frameSwitch = portrait.Step(_purchaseFrameTime);
+            _hudLayout.Update(0, _frameSwitch, ObjectRegistry.ScreenState);
+            _panelShown = _hudLayout.Mode == 2 && _secondPlayer is null;
+        }
+        // gRunGameFrameLoop.c:140: gUpdateSoundSlotTimers(gFrameDelta) ticks the 32-slot scene voice table.
+        UpdateSceneSoundSlotTimers(dt);
+        return LastSoloFrame = new SoloFrameResult(dt, steps, dispatched, message6, spawned, swept);
+    }
+
+    /// <summary>
+    /// Voice volume word D_8009F338 (gVoiceVolumeBase): 0x40 from sound init (gInitSoundState.c:50).
+    /// </summary>
+    private const int ScriptVoiceVolume = 0x40;
+
+    /// <summary>
+    /// Sink for the stream start of one serviced script event ring entry (RPNS ops 12/13, the value
+    /// the script pushed), standing in for <c>func_80029520</c> in <c>gServiceStreamRequestQueue</c>.
+    /// Set by the live host; the retail audio transition around it is not ported.
+    /// </summary>
+    public Action<short>? OnScriptEvent { get; set; }
+
+    /// <summary>
+    /// Services the script event ring of the scene's VM state at frame close the way
+    /// <c>gServiceStreamRequestQueue</c> (<c>func_80029C34</c>) does. A stream started by a previous
+    /// entry ends when its deadline passes, which deliberately differs from
+    /// <c>gUpdatePortraitStream.c:44-50</c> (see the remarks). The service then
+    /// returns while <c>Flags &amp; 0x70</c> is set (<c>:81-83</c>), takes at most one entry per frame
+    /// (<c>index = (index + 1) &amp; 7</c>, <c>count -= 1</c>, <c>:122-123</c>) and latches
+    /// <c>Flags = 0x40</c> with a deadline of <c>0xBB8</c> ticks for the stream it starts
+    /// (<c>:115-117</c>). A later event therefore meets a busy ring and is queued at head - 1 by
+    /// <c>gQueueScriptEvent</c> (<c>:72-78</c>) instead of being applied directly (<c>:63</c>): while
+    /// the <c>0x40</c> bit is set it only latches (<c>:66-67</c>); on any other non-empty ring it runs
+    /// the guarded portrait stop (<c>func_80029DD8</c>), whose guard this start clears again (<c>:121</c>).
+    /// A request for the stream that is already current takes the same-stream shortcut of
+    /// <c>:94-97</c> (todo 211); the audio start itself is not ported.
+    /// </summary>
+    /// <remarks>
+    /// <c>0xBB8</c> is retail's load-timeout fallback, not how a stream normally ends: it stands in
+    /// for the unported audio start. On a normal load <c>gParseStreamedModuleChunks.c:164-165</c>
+    /// clears the deadline and the <c>0x40</c> bit once the last chunk has arrived, and the
+    /// <c>0x10</c>/<c>0x20</c> bits (<c>gStepSynchronizedPortrait.c:56-70</c>,
+    /// <c>gMarkPortraitVoiceStopped.c:35-37</c>) hold the gate only until the voice ends. The
+    /// clock compared against the deadline is <see cref="_scriptEventTick"/>, accumulated from the
+    /// <paramref name="dt"/> of each <see cref="AdvanceSoloFrame"/> call.
+    /// <para>
+    /// Deliberate deviation at the deadline: retail <c>gUpdatePortraitStream.c:44-50</c> clears the
+    /// deadline, runs the guarded stop <c>gStopPortraitStreamAndVoice</c> (<c>func_80029DD8</c>, which
+    /// also clears <c>gLatchFlag</c> and rewrites the flags as <c>(flags &amp; 0xDF) | 0x08</c>) and,
+    /// with bit <c>0x40</c> still set, zeroes <c>gBitFieldState</c> and writes <c>gOutStreamId = -1</c>;
+    /// <c>:51-56</c> then restarts the VAGM stream. The port only clears the deadline and, with
+    /// <c>0x40</c> set, the flags and the latch: it runs no guarded stop and keeps the stream id,
+    /// because it has no audio-stream completion and chunkless streams (PA/CONFT.MIS carries no
+    /// <c>CANM</c>) use this deadline as their normal end. The unported expiry path is todo 215.
+    /// </para>
+    /// </remarks>
+    private void ServiceScriptEvents(int dt)
+    {
+        if (_purchasePads is not { } pads) return;
+        var ring = pads.VmState.EventRing;
+        // Retail's gFrameTickCounter (D_8009FA2C) is a free-running VSync counter: gFrameCallback
+        // (func_8001EFF8) adds 5 to it on every VSync (gFrameCallback.c:60). gFrameDelta, the step
+        // the gameplay code receives, is a separate quantity: gStepGameplayFrameTime
+        // (func_8002703C) waits for gGameClock (D_8009FA60) to advance by at least five ticks
+        // (gStepGameplayFrameTime.c:67-72) and smooths that difference, and gGameClock itself only
+        // grows in screen states 4 and 13 (gFrameCallback.c:57-59). So the two counters agree during
+        // uninterrupted gameplay but are not the same clock. The host passes its frame delta as dt,
+        // so this counter is accumulated from it rather than from the frame count.
+        _scriptEventTick = unchecked(_scriptEventTick + dt);
+        int frameTick = _scriptEventTick;
+        // Deliberate deviation from gUpdatePortraitStream.c:44-50 (see remarks, todo 215): retail also
+        // runs gStopPortraitStreamAndVoice here and sets gOutStreamId = -1 while bit 0x40 is set; the
+        // port keeps the id and skips the stop because chunkless streams end on this deadline.
+        if (ring.StreamDeadline != 0 && ring.StreamDeadline < frameTick)
+        {
+            ring.StreamDeadline = 0;
+            if ((ring.Flags & 0x40) != 0)
+            {
+                ring.Flags = 0;
+                ring.Latch = 0;
+            }
+        }
+        if ((ring.Flags & 0x70) != 0) return;
+        if (ring.TakeNext() is not { } value) return;
+        // gServiceStreamRequestQueue.c:94-97: a request for the stream that is already current only
+        // clears bit 0x08 (gBitFieldState &= 0xF7) and falls through to the queue tail, so the
+        // requested id (gOutStreamId), the chunks already loaded for it and its deadline stay and
+        // the start block of :114-118 below is skipped.
+        if (_portrait is { } current && value == current.OutStreamId)
+        {
+            ring.Flags = (byte)(ring.Flags & 0xF7);
+        }
+        else
+        {
+            ring.Flags = 0x40;
+            ring.Latch = 0;
+            ring.StreamDeadline = unchecked(frameTick + 0xBB8);
+            // gServiceStreamRequestQueue.c:114: the stream id latch (gOutStreamId) and, with the queue
+            // flush of :118, the chunks of the requested module, whose CANM arm queues the portrait
+            // frames (PortraitPlayback.StartStream).
+            _portrait?.StartStream(value);
+            OnScriptEvent?.Invoke(value);
+        }
+        // Tail of func_80029C34 (:121): starting the request re-arms the guarded portrait stop, so the
+        // next non-loading preemption in gQueueScriptEvent can release the voice again.
+        ring.RegisterGuard = 0;
+    }
+
+    /// <summary>
+    /// Message 6 of the Sky Captain (800271A4.c:180) for <paramref name="dt"/> clock ticks, with the
+    /// legacy Csac and pad stages of a scene driven without the walker update. The full retail frame
+    /// order lives in <see cref="AdvanceSoloFrame"/>; this entry point stays for previews and tests
+    /// that step the spawner and the pad clock on their own.
+    /// </summary>
+    /// <remarks>
+    /// Called right after <see cref="AdvanceWalker"/> it continues that frame, so it does not repeat
+    /// the queued-command pass the walker's retirement stage already ran; called on its own it opens
+    /// its own frame. <see cref="CommandPassCount"/> makes that ownership observable.
+    /// </remarks>
     public void AdvanceSkyCaptain(int dt)
     {
+        if (!_walkerFrameOpen) _frameIndex++;
+        _walkerFrameOpen = false;
         _skyCaptain?.Advance(dt, this);
         if (EnableCsacSpawner && _csacSpawner is not null)
         {
+            // D_8009FA58 as the last player update left it (see AdvanceSoloFrame).
+            if (_walker is { }) UpdatePlayerTargets();
             ObjectRegistry.BroadcastMessage6(dt);
-            AdvancePurchasePads(dt);
+            // func_800616A0 (gUpdateRegisteredSpawners) runs in the entity update, before the node
+            // list walk of func_80031DE8 (:90): a unit due this frame stands in D_800A8F90 for this
+            // frame's scan, which is why the drain precedes it.
             _csacSpawner.Drain(dt);
+            // gCullActiveEntitiesSolo (800271A4.c:178) rebuilds D_800A8F90 before the zone scan (:90)
+            // and the command pass (func_8004CECC) read it. AdvanceWalker normally ran it already for
+            // this frame; this path can also run without the walker step, so it culls on its own.
+            _entities?.CullActive(_walker?.X ?? MechWorld.X, _walker?.Z ?? MechWorld.Z);
+            AdvancePurchasePads(dt, dispatchCommands: true);
+            // gRunSoloSessionFrame (800271A4.c:210-212) sweeps retired entities after spawners and
+            // timers, decrementing Csac TotalSpawned via gRecordSpawnedUnitRetirement (8004D598.c:51-52).
+            _entities?.SweepRetired();
         }
     }
 
-    // 80031DE8.c:176-184 + 80031C74.c:115: a type-95 node whose flags carry bit 2 is a "stay"
-    // trigger (the box test returns 0 to the caller); every other node is unlinked and freed the
-    // first time its box test fires, so a one-shot pad never triggers twice.
-    private readonly HashSet<int> _retiredMapZonePads = new();
+    /// <summary>gCullActiveEntitiesSolo (:178) for the entity list D_8009FA40 and the placed elevators.</summary>
+    private void CullActiveSolo()
+    {
+        int x = _walker?.X ?? MechWorld.X, z = _walker?.Z ?? MechWorld.Z;
+        _entities?.CullActive(x, z);
+        ObjectRegistry.CullActiveElevators(x, z);
+    }
 
-    private void AdvancePurchasePads(int dt)
+    /// <summary>
+    /// gCullActiveEntitiesSplit (<c>func_8004E248</c>, <c>gRunSessionFrame.c:226</c>) for the entity
+    /// list and the placed elevators: the distance to the first player, or the smaller one to the
+    /// second player when that exceeds 0x21FFF (the focus override D_8009F9A0 is not modelled).
+    /// </summary>
+    private void CullActiveSplit()
+    {
+        int x = _walker?.X ?? MechWorld.X, z = _walker?.Z ?? MechWorld.Z;
+        (int X, int Z)? second = _secondPlayer is { } body ? (body.X, body.Z) : null;
+        _entities?.CullActive(x, z, second);
+        ObjectRegistry.CullActiveElevators(x, z, second);
+    }
+
+    /// <summary>
+    /// gDispatchQueuedEntityCommands (:179, func_8004CECC): the (kind, value) pairs a script queued
+    /// before this frame act only after the issuing script returned, so the pass never nests in the
+    /// script or in the pad trigger that ran it. gStepPendingMessages (8004DB74) retries full slot
+    /// tables first.
+    /// </summary>
+    /// <remarks>
+    /// Retail runs this pass once per frame (800271A4.c:179). The port has three drivers that can
+    /// reach it - <see cref="AdvanceSoloFrame"/>, <see cref="AdvanceWalker"/>'s retirement stage and
+    /// <see cref="AdvanceSkyCaptain"/> - and the legacy pair calls the last two in one frame, so a
+    /// frame marker makes the pass idempotent within <see cref="_frameIndex"/>: the second and third
+    /// caller of the same frame return 0 without touching the queue. Pairs queued during a pass stay
+    /// pending until the next frame's pass, which is where the retail order puts them as well.
+    /// </remarks>
+    private int DispatchQueuedCommands(int dt)
+    {
+        if (_entities is not { } world) return 0;
+        if (_lastCommandPassFrame == _frameIndex) return 0;
+        _lastCommandPassFrame = _frameIndex;
+        CommandPassCount++;
+        return PurchasePads?.RunEntityCommands(world, dt) ?? 0;
+    }
+
+    private long _frameIndex;
+    private long _lastCommandPassFrame = -1;
+    /// <summary>
+    /// Stand-in for the retail frame tick counter <c>gFrameTickCounter</c> (<c>D_8009FA2C</c>) as the
+    /// script event ring sees it: advanced by the <c>dt</c> of every <see cref="AdvanceSoloFrame"/>,
+    /// the way <c>gFrameCallback</c> adds 5 per VSync (<c>gFrameCallback.c:60</c>).
+    /// </summary>
+    private int _scriptEventTick;
+    private bool _walkerFrameOpen;
+    private PortraitPlayback? _portrait;
+    private readonly HudLayoutMode _hudLayout = new();
+    private int _frameSwitch;
+    private bool _panelShown;
+
+    /// <summary>
+    /// Number of queued-command passes the scene has executed. Retail runs at most one per frame;
+    /// the golden-order tests read this to hold the legacy <see cref="AdvanceWalker"/> +
+    /// <see cref="AdvanceSkyCaptain"/> pair to that rule.
+    /// </summary>
+    public int CommandPassCount { get; private set; }
+
+    /// <summary>
+    /// gBroadcastEntityMessage(6, dt, 0) (:180) over both halves of the port's entity storage: the
+    /// active table D_800A8F90 (<see cref="EntityWorld.BroadcastMessage"/>, func_8004CD6C) and the
+    /// live-object registry D_8009F800 that carries the map objects and Csac wrappers
+    /// (<see cref="MapObjectRegistry.BroadcastMessage6"/>). The type-37 Sky Captain tick is the
+    /// message-6 arm of func_800357C0 and runs in the same phase.
+    /// </summary>
+    private int BroadcastMessage6(int dt)
+    {
+        // Lifts created after load (a Csac-spawned type-10 record) join the same positional hook.
+        BindElevatorSounds();
+        int delivered = _entities?.BroadcastMessage(LiveObjectRegistry.MessageFrameTick, dt) ?? 0;
+        // func_8004CD6C.c:41-54 skips entries with id <= 0; an unallocated registry reports zero.
+        delivered += ObjectRegistry.BroadcastMessage6(dt);
+        _skyCaptain?.Advance(dt, this);
+        return delivered;
+    }
+
+    /// <summary>gUpdateMapZoneTriggers (:181) with the pad clock, timer and score sync of the frame.</summary>
+    private void RunMapZoneTriggers(int dt) => AdvancePurchasePads(dt, dispatchCommands: false);
+
+    /// <summary>gProcessDeferredEntityUpdates (:182, 8004CE04.c:49-66).</summary>
+    private void RunDeferredUpdates() => _entities?.ProcessDeferredUpdates();
+
+    /// <summary>gUpdateRegisteredSpawners (:210, 800616A0.c): the Csac slot timers of the frame.</summary>
+    private int RunRegisteredSpawners(int dt) =>
+        EnableCsacSpawner && _csacSpawner is not null ? _csacSpawner.Drain(dt) : 0;
+
+    /// <summary>gSweepRetiredEntities (:212, 8004D598.c:39-71): message 5, the unlink and the free.</summary>
+    private int SweepRetiredEntities() => _entities?.SweepRetired() ?? 0;
+
+    /// <summary>The region-pass projectile pairs of the frame (<see cref="DeliverShotContacts"/>).</summary>
+    private void DeliverShotContactsPhase()
+    {
+        if (_entities is { } world) DeliverShotContacts(world);
+    }
+
+    private void AdvancePurchasePads(int dt, bool dispatchCommands)
     {
         if (_purchasePads is not { } pads || _objectives is not { } objectives) return;
         _purchaseFrameTime = unchecked(_purchaseFrameTime + dt);
+        // Refresh D_8009FA58 player targets before syncing D_800A8F90 (retail spawns players into
+        // D_8009FA40 with flag 8 in 800579D4.c:207, so gCullActiveEntitiesSolo/Split always place
+        // them in D_800A8F90 for 80031DE8.c:119-144).
+        if (_walker is { }) UpdatePlayerTargets();
+        // D_800A8F90 for this frame, in the frame order retail walks it (the node list, 80031DE8.c:90).
+        // A table a caller assigned itself stays as it is; the walk below then rescans from it.
+        if (!pads.OwnsTable) pads.SyncTargetCandidates(_entities?.Active, _playerTargets.Values);
         if (_skyCaptain is { } sky) pads.SyncFromEconomy(sky.Economy);
         pads.SyncFromMatchScore(objectives.Score);
         pads.TickTimers(dt);
-        if (_walker is { } walker)
+        if (_walker is { })
         {
-            // Zone tests use obj+0x50/54/58 with the model instance radius at +0x68 (80031C74.c).
-            var position = CoordOf(_parts[0].Model.Id, walker.X, walker.Y, walker.Z);
+            UpdateMapZoneTriggers(pads, dt);
+            // Type-14 trigger attachments: func_8003151C message 10 tests a pad against the player
+            // entity the message carries (8003151C.c:105-122), so the scene walks the D_8009FA58
+            // entries it has (80031DE8.c:19) instead of measuring from the P1 body alone.
+            var players = _playerTargets.Values;
+            _playerSlots.Clear();
+            foreach (var player in players) _playerSlots.Add(player);
             foreach (var pad in pads.Pads)
             {
-                // Not the retail list walk of 80031DE8.c: what is missing is not a pad cooldown but
-                // the target-selection iteration of func_80031DE8. There, the cached target is
-                // re-tested every frame while it still exists (the +0x258+rand&0x3F node timer only
-                // defers re-selection, 80031DE8.c:119-159); the selection scan over the candidate
-                // table (D_800A8F90) picks the nearest entity on the same node id, skipping ids
-                // <= 0 and types 0x15 and 0x12 (:121-144). The port instead gates on the record's
-                // TargetId (+0x1C; 800319D4.c:137) and feeds the player directly instead of selecting
-                // a matching Csac. CONFT's one-shot MapZones 235-244, 5 and 9 target Csac ids
-                // (e.g. 75, 77, 172), so the scene never runs their scoring scripts (80031C74.c:106-108).
-                // Only MapZone flags control release (80031C74.c:115); type 14 uses
-                // its byte at +0x28 for attachment behavior (80030DE0.c:115).
-                bool oneShotMapZone = pad.Kind == PurchasePadKind.MapZone && (pad.Flags & 2) == 0;
-                if (oneShotMapZone && _retiredMapZonePads.Contains(pad.RecordId))
-                    continue; // one-shot node already fired and was freed
-                if (PurchasePadSystem.IsInsidePad(pad, position.X, position.Y, position.Z, position.Radius)
-                    && pads.TryTriggerPad(pad, Actor.Id, isHoverMode: walker.Form != 0,
-                        frameTime: _purchaseFrameTime).Triggered
-                    && oneShotMapZone)
+                // The pad gate itself (unkA0 bit 0x10) sits before the test in 8003151C.c:106.
+                if (pad.Kind != PurchasePadKind.TriggerAttachment) continue;
+                if (pad.IsRetired || !pad.IsEnabled) continue;
+                foreach (var player in players)
                 {
-                    // 80031C74.c:115 returns 1 (release) for a node without flag 2, so the fired
-                    // node is unlinked and freed by 80031DE8.c:176-184 and never fires again.
-                    _retiredMapZonePads.Add(pad.RecordId);
+                    // The entity's own obj+0x50/54/58 and its model radius at +0x68 (80031C74.c:84-100)
+                    // are the collision coordinate the entity carries; do not measure from the P1 body.
+                    if (!PurchasePadSystem.IsInsidePad(pad, player.X, player.Y, player.Z, player.Radius))
+                        continue;
+                    // The pad script's op-30 result (63 accept / 73 deny) plays once here, mirroring
+                    // the frame-close consume of gUpdateFrameCloseHud.c:45 -> func_80049260.
+                    PlaySessionSfx(pads.TryTriggerPad(pad, player, frameTime: _purchaseFrameTime,
+                        playerSlots: _playerSlots).SfxId);
+                    // Type 14 uses its byte at +0x28 for attachment behavior (80030DE0.c:115).
                 }
             }
         }
+        // func_8004CECC: the (kind, value) pairs a script queued this frame act only after the issuing
+        // script returned, so gRetireEntity (8004CECC.c:108-114) never nests in the script or in the
+        // pad trigger that ran it. gStepPendingMessages (8004DB74) retries full slot tables first.
+        // The solo frame dispatches the queue in its own phase before message 6 (800271A4.c:179); the
+        // legacy AdvanceSkyCaptain path dispatches through the same once-per-frame marker.
+        if (dispatchCommands) DispatchQueuedCommands(dt);
         pads.SyncToMatchScore(objectives.Score);
         if (_skyCaptain is { } skyAfter) pads.SyncToEconomy(skyAfter.Economy);
+    }
+
+    /// <summary>
+    /// The D_8009FA58 entries a trigger test of this frame reads (80031DE8.c:19, 8003151C.c:105-122):
+    /// the P1 body at slot 0 and — only when the caller attached a second player body — slot 1.
+    /// </summary>
+    public IReadOnlyList<PlayerTarget> PlayerTargets => _playerTargets.Values.ToList();
+
+    /// <summary>
+    /// Registers a second player entity in D_8009FA58[1] for both the map-zone candidate table
+    /// (800579D4.c:189,207; 8004E248.c:140) and the type-14 trigger walk (8003151C.c:105-122).
+    /// Replacing an existing second player removes its previous registration so no duplicate entries
+    /// accumulate.
+    /// </summary>
+    /// <param name="body">The second player's body; only slot 1 accepts it.</param>
+    /// <param name="actorId">Its actor record id (obj+0x14): 16 in CONFT.MIS.</param>
+    public void AttachSecondPlayer(MechBody body, int actorId)
+    {
+        ArgumentNullException.ThrowIfNull(body);
+        ArgumentOutOfRangeException.ThrowIfZero(actorId);
+        if (actorId == Actor.Id)
+            throw new ArgumentException($"Second player actor id {actorId} collides with player 1.", nameof(actorId));
+        if (_secondPlayerId != 0 && _secondPlayerId != actorId && _playerTargets.Remove(_secondPlayerId, out var removed))
+            removed.Detach();
+        body.Port = 1; // gInitPlayerUnit.c:188-190 stores the registration index in control +0xC1.
+        _secondPlayer = body;
+        _secondPlayerId = actorId;
+        SecondChaseCamera.PlaceAtSpawn(body.X, body.Y, body.Z, body.Angle);
+        AttachSecondPlayerResupply();
+        UpdatePlayerTarget(actorId, body, _secondPlayerWeaponInput);
+        if (_walkerWorld?.Players >= 2) UpdateCameraGroundAnchors();
+        if (_purchasePads is { } pads) pads.TargetCandidatesStale = true;
+    }
+
+    private void AttachSecondPlayerResupply()
+    {
+        if (_secondPlayer is not { } body || _pickups is null || _pickupField is null) return;
+        if (_secondSlots is not null) _domePool.Release(_secondSlots);
+        var slots = new WeaponSlots { Port = body.Port, DomePool = _domePool };
+        slots.Reset(_secondLoadout, _pickupField.Registry, _pickupField.Difficulty, _pickupField.SecondaryDifficulty);
+        _secondSlots = slots;
+        _pickups.AttachSecondPlayer(PlayerResupplyState.ForWalker(slots,
+            () => SecondPlayerUnit?.Health ?? 0,
+            v => { if (SecondPlayerUnit is { } unit) unit.Health = (short)v; },
+            () => SecondPlayerUnit?.MaxHealth ?? 0), _sharedResupplyGaugesBlocked);
+    }
+
+    /// <summary>
+    /// Refreshes the D_8009FA58 entities of this frame: the P1 body and, once attached, the second
+    /// player. <c>unkAC-&gt;unk40</c> is the player control block's L1 action phase, not the mech
+    /// form: 0 is the frame L1 is newly pressed and every other value blocks the pad (80031C74.c:102,
+    /// 8002F8B8.c:122, 80055E10.c:9-20). <see cref="CaptureCandidate.IsSpecialActionBlocked"/> decodes
+    /// it. Each entry reads its <em>own</em> control block: P1 from <see cref="_playerWeaponInput"/>,
+    /// P2 from <see cref="_secondPlayerWeaponInput"/> (80031C74.c:102 reads the contacted player's
+    /// <c>other-&gt;ptrAC-&gt;unk40</c>, 8002F8B8.c:110-125 sweeps each D_8009FA58 entry's own word).
+    /// </summary>
+    private void UpdatePlayerTargets()
+    {
+        if (_walker is { } walker) UpdatePlayerTarget(Actor.Id, walker, _playerWeaponInput);
+        if (_secondPlayer is { } second && _secondPlayerId != 0)
+            UpdatePlayerTarget(_secondPlayerId, second, _secondPlayerWeaponInput);
+    }
+
+    private void UpdatePlayerTarget(int id, MechBody body, WeaponInput input)
+    {
+        if (!_playerTargets.TryGetValue(id, out var target))
+            _playerTargets[id] = target = new PlayerTarget(id, body.X, body.Y, body.Z);
+        var position = CoordOf(_parts[0].Model.Id, body.X, body.Y, body.Z);
+        target.X = position.X;
+        target.Y = position.Y;
+        target.Z = position.Z;
+        target.Radius = position.Radius;
+        // Retail reads the contacted player's own control-block word here, not the mech form and not
+        // the other player's word: a type-1 entity is rejected by 80031C74.c:102
+        // (`other->ptrAC->unk40 != 0`) and by the type-14 player list (8002F8B8.c:110-125, the
+        // per-entry `(*p)->unkAC->unk40` sweep) while that word is off the L1 press edge. +0xAC is the
+        // control block (80055E10.c:22-25) and +0x40 inside it is `control->special.phase`
+        // (80055E10.c:9-20), which gWeaponSlotInput decodes from L1 (0x02000000, seeded at
+        // 800573A4.c:261-262) every frame. <paramref name="input"/> is this player's own decoder, so
+        // P2's gate never follows P1's pad (and vice versa).
+        target.Busy = CaptureCandidate.IsSpecialActionBlocked(input.SpecialPhase);
+        SyncArmyPlayerTarget(id, target);
+        SyncSkyCaptainPlayerTarget(id, target);
+    }
+
+    /// <summary>
+    /// func_80031DE8 (80031DE8.c:87-208), the per-frame walk of the map-zone node list D_8009F6F8:
+    /// every node with <c>node-&gt;id != -1</c> (every CONFT map zone, 80031DE8.c:111-162) drops a
+    /// cached target whose id changed, rescans D_800A8F90 when its timer ran out, and tests its
+    /// cached target against the trigger box every frame while that target exists. Unassigned nodes
+    /// (<c>node-&gt;id == -1</c>) test the D_8009FA58 player targets directly (:164-199). A non-zero
+    /// box test releases the node unless it carries flag 2 (:172-184), modelled as
+    /// <see cref="PurchasePad.Released"/>.
+    /// </summary>
+
+    private void UpdateMapZoneTriggers(PurchasePadSystem pads, int dt)
+    {
+        // 800319D4.c:114–119 prepends nodes; 80031DE8.c:102–104 starts at the head.
+        for (int index = pads.ActiveMapZones.Count - 1; index >= 0; index--)
+        {
+            var node = pads.ActiveMapZones[index];
+            if (node.MapZoneReleasePending)                                // :105-107, :176-184
+            {
+                if (pads.ReleaseMapZoneAt(index)) return;
+                continue;
+            }
+            if (!node.IsEnabled) continue;                                 // :108-110
+
+            if (node.TargetId == -1)                                       // :111, :164-199 (unassigned node tests D_8009FA58[0..1])
+            {
+                foreach (var player in _playerTargets.Values)
+                {
+                    if (!MapZoneBoxAccepts(node, player)) continue;
+                    PlaySessionSfx(pads.FireMapZone(node, player).SfxId);
+                    if ((node.Flags & 2) == 0)
+                    {
+                        if (pads.ReleaseMapZoneAt(index)) return;
+                        break;
+                    }
+                }
+                continue;
+            }
+
+            // :112-118: drop invalid targets, including a detached scene player. The node resets to
+            // 600 and goes straight to the next entry: this frame neither decrements nor rescans it.
+            if (node.MapZoneTarget is { } cached &&
+                (node.MapZoneTargetId != cached.RecordId
+                    || cached is PlayerTarget { IsDetached: true }
+                    || cached is LiveEntity { RuntimeId: 0 }))
+            {
+                node.MapZoneTarget = null;                                 // :114
+                node.MapZoneTimer = 0x258;                                 // :115 (u16 node->t+0x16)
+                continue;
+            }
+
+            // :119: the timer is compared against delta only; it is never decremented here.
+            if (node.MapZoneTimer < dt)
+            {
+                var target = pads.SelectMapZoneTarget(node); // :120-144
+                if (!ReferenceEquals(node.MapZoneTarget, target))          // :145-150
+                {
+                    node.MapZoneTarget = target;
+                    if (target is not null) node.MapZoneTargetId = target.RecordId;
+                }
+                // :151-157 (asm/us/main.s:40447-40456): rearm from the existing u16 timer with
+                // +600 + (rand & 0x3F); on a miss store and goto next (no second +600 and no -= delta);
+                // on a hit add another +600 before falling through to -= delta (:159).
+                node.MapZoneTimer = unchecked((ushort)(node.MapZoneTimer + 0x258 + (pads.Random.Next() & 0x3F)));
+                if (target is null) continue;
+                node.MapZoneTimer = unchecked((ushort)(node.MapZoneTimer + 0x258));
+            }
+            // :159-160: u16 node->timer -= delta runs on non-rescan frames and on rescan hits,
+            // wrapping in 16 bits.
+            node.MapZoneTimer = unchecked((ushort)(node.MapZoneTimer - dt));
+            if (node.MapZoneTarget is not { } nodeTarget) continue;
+
+            // :168-174: the cached target is tested against the box every frame while it exists.
+            if (!MapZoneBoxAccepts(node, nodeTarget)) continue;
+            // :106-115: the script of the node runs with arg2 = target id & 0x7FFF, then the node
+            // returns 1 and is unlinked and freed unless it carries flag 2 (:115).
+            PlaySessionSfx(pads.FireMapZone(node, nodeTarget).SfxId);
+            if ((node.Flags & 2) == 0 && pads.ReleaseMapZoneAt(index)) return;
+        }
+    }
+
+    /// <summary>
+    /// The box test of func_80031C74 (80031C74.c:84-103) without the script side: on every axis
+    /// <c>|node - target| - target radius - node extent &lt; 0</c>, with both <see cref="PurchasePad"/>
+    /// (<c>WorldX/Y/Z</c>) and <see cref="ICsacNodeId"/> (<c>X/Y/Z</c>) in full world units (retail
+    /// stores <c>node-&gt;x/y/z &gt;&gt; 8</c> in <c>s16</c> and shifts back by <c>&lt;&lt; 8</c>).
+    /// </summary>
+    public static bool MapZoneBoxAccepts(PurchasePad node, ICsacNodeId target)
+    {
+        ArgumentNullException.ThrowIfNull(node);
+        ArgumentNullException.ThrowIfNull(target);
+        long dx = Math.Abs((long)node.WorldX - target.X) - target.Radius - node.ExtentX;
+        long dz = Math.Abs((long)node.WorldZ - target.Z) - target.Radius - node.ExtentZ;
+        long dy = Math.Abs((long)node.WorldY - target.Y) - target.Radius - node.ExtentY;
+        if (dx >= 0 || dz >= 0 || dy >= 0) return false;
+        // 80031C74.c:102: <c>other->unk16 == 1 &amp;&amp; (node->flags &amp; 4) &amp;&amp; other->ptrAC->unk40 != 0</c>
+        // rejects any type-1 entity whose control block is busy after the box, before the script of :106.
+        // The entity carries its own control-block word (<see cref="ICsacNodeId.Busy"/>), not the class.
+        return !(node.RequiresWalkerMode && target.DispatchType == 1 && target.Busy);
+    }
+
+    /// <summary>The cached target of a map zone (<c>node-&gt;target</c>, 80031DE8.c:131), or null.</summary>
+    public ICsacNodeId? MapZoneTargetOf(PurchasePad node) => node.MapZoneTarget;
+
+    /// <summary>True once the map-zone node was freed (<c>gFreeBlock</c>, 80031DE8.c:182).</summary>
+    public bool IsMapZoneReleased(PurchasePad node) => node.Released;
+
+    /// <summary>
+    /// A read-only snapshot of D_800A8F90 as the map-zone scan reads it (80031DE8.c:119-144): the
+    /// frame's active entities (<see cref="EntityWorld.Active"/>, published to
+    /// <see cref="PurchasePadSystem.TargetCandidates"/>) followed by the candidates an owner added.
+    /// The returned list is isolated from subsequent frame rebuilds and
+    /// <see cref="AddMapZoneCandidate"/> calls (or returns the caller-owned table after
+    /// <see cref="SetMapZoneCandidates"/>).
+    /// </summary>
+    public IReadOnlyList<ICsacNodeId?> MapZoneCandidates() =>
+        _purchasePads?.TargetCandidates ?? Array.Empty<ICsacNodeId?>();
+
+    /// <summary>
+    /// Adds a candidate to the scan of D_800A8F90 (80031DE8.c:127-144) on top of the active entities,
+    /// where it stays for the rest of the scene, unlike the per-frame active list.
+    /// </summary>
+    public void AddMapZoneCandidate(ICsacNodeId? candidate)
+    {
+        if (_purchasePads is not { } pads) throw new InvalidOperationException("Enable the level first");
+        pads.AddTargetCandidate(candidate);
+        // A unit placed inside a zone's box fires on the frame it exists (80031DE8.c:119-144 reads the
+        // table of that frame); the walk may already have passed this node, so rescan it here.
+        if (_walker is null) return;
+        foreach (var node in pads.ActiveMapZones)
+            pads.RescanMapZoneTarget(node, 1);
+    }
+
+    /// <summary>
+    /// Supplies D_800A8F90 as the scene's own table: the scan of 80031DE8.c:127-144 then walks exactly
+    /// this list every frame. The owning scene stops publishing <see cref="EntityWorld.Active"/>.
+    /// </summary>
+    public void SetMapZoneCandidates(IReadOnlyList<ICsacNodeId?> candidates)
+    {
+        ArgumentNullException.ThrowIfNull(candidates);
+        if (_purchasePads is not { } pads) throw new InvalidOperationException("Enable the level first");
+        pads.TargetCandidates = candidates;
+        pads.OwnsTable = true;
+        pads.TargetCandidatesStale = false;
+        // The table of the current scan changed: the node keeps its cached target where the new scan
+        // finds the same entity and drops it where it does not, so no stale candidate outlives it.
+        if (_walker is null) return;
+        foreach (var node in pads.ActiveMapZones)
+            pads.RescanMapZoneTarget(node, 1);
+    }
+
+    /// <summary>
+    /// The target the candidate scan of 80031DE8.c:119-144 picks for <paramref name="node"/> out of
+    /// <paramref name="candidates"/> (default: <see cref="MapZoneCandidates"/>), or null.
+    /// </summary>
+    public ICsacNodeId? MapZoneTarget(PurchasePad node, IReadOnlyList<ICsacNodeId?>? candidates = null)
+    {
+        ArgumentNullException.ThrowIfNull(node);
+        return candidates is not null
+            ? PurchasePadSystem.SelectMapZoneTarget(node, candidates)
+            : _purchasePads?.SelectMapZoneTarget(node);
     }
 
     /// <summary>Faces and marker lines the last <see cref="Render"/> drew for the Sky Captain.</summary>
@@ -412,8 +1918,177 @@ public sealed class LevelScene
     /// </summary>
     public int SpawnedUnitPrimitives { get; private set; }
 
+    /// <summary>
+    /// Faces the last <see cref="Render"/> drew for the Cact linked props of
+    /// <see cref="Entities"/> (kinds 6/8/30/33/36, <see cref="CactLinkedPropLoader"/>): the
+    /// parent model plus the type-11 base of the kinds that spawn one. Kept apart from
+    /// <see cref="SpawnedUnitPrimitives"/>, which counts the Csac units only.
+    /// </summary>
+    public int CactLinkedPropPrimitives { get; private set; }
+
+    /// <summary>
+    /// Faces the last <see cref="Render"/> drew for the enemy direct shots in flight
+    /// (<see cref="LevelEnemyFire.ShotViews"/>): the bolt model of each attack definition's +0x20
+    /// aRSL entry, drawn with the player shots' flight-basis matrix (func_8005E47C, 8005F6E8.c:414).
+    /// </summary>
+    public int EnemyShotPrimitives { get; private set; }
+
+    /// <summary>
+    /// Primitives the last <see cref="Render"/> drew for the live enemy muzzle effects
+    /// (<see cref="LevelEnemyFire.MuzzleEffects"/>, the gSpawnTypeAtOwner spawns of 8005F6E8.c:431-441):
+    /// flat rings or flagged dome patches for kind-0x5C records, and marker lines for other kinds.
+    /// </summary>
+    public int EnemyMuzzleEffectLines { get; private set; }
+
+    /// <summary>
+    /// On-top lines the last <see cref="Render"/> drew for the type-7 (tapered-line) primitives of
+    /// the enemy bolt models - the port's <c>WalkTextured</c> only queues face primitives, so the
+    /// line bolts (CONFT Cobj 12/14/54) are drawn as segments like the beams.
+    /// </summary>
+    public int EnemyShotLines { get; private set; }
+
+    /// <summary>
+    /// Flat quads the last <see cref="Render"/> queued into the painter's-order draw queue for the
+    /// live beams' ribbon/tracer/arc geometry (<see cref="LevelWeapons.BeamPrimitives"/>, the
+    /// gBeamPartUpdate.c:389-422 dispatch). Replaces the old post-sort 1px beam lines.
+    /// </summary>
+    public int BeamQuadPrimitives { get; private set; }
+
+    /// <summary>
+    /// Primitives the last <see cref="Render"/> drew for the live player secondary/muzzle/
+    /// impact effect spawns (<see cref="LevelWeapons.EffectSpawns"/>, the gSpawnTypeAtOwner calls of
+    /// gWeaponFireDispatch.c:287-297 and gBeamPartUpdate.c:424-437): emitter quads for kind-0x57
+    /// records (gDrawRibbonList geometry) plus the fallback marker lines of the rest.
+    /// </summary>
+    public int WeaponEffectLines { get; private set; }
+
+    /// <summary>
+    /// Faces the last <see cref="Render"/> drew for the live weapon pickups; the models are the ones
+    /// <see cref="DrawnPickupPlacements"/> lists.
+    /// </summary>
+    public int PickupPrimitives { get; private set; }
+
+    /// <summary>Explicitly show viewer-only purchase-pad outlines; off in normal play.</summary>
+    public bool ShowPadMarkers { get; set; }
+
     /// <summary>Outline lines the last <see cref="Render"/> drew for the purchase pads (viewer markers).</summary>
     public int PadMarkerLines { get; private set; }
+
+    /// <summary>
+    /// Diagnostic switch of the Cact type-0x60 pass: when true <see cref="Render"/> leaves the
+    /// static scene nodes out of the frame. Production never sets it.
+    /// </summary>
+    internal bool ScenePropsDisabled { get; set; }
+
+    /// <summary>
+    /// Faces the last <see cref="Render"/> drew for the static scene nodes of the Cact type-0x60
+    /// branch in <see cref="ObjectRegistry.SceneProps"/>.
+    /// </summary>
+    public int ScenePropPrimitives { get; private set; }
+
+    /// <summary>
+    /// Scene props that fell inside the frame's 5x5 cell window with a non-zero cell mask, whether
+    /// or not their model could be drawn. The retail drawer culls on exactly that
+    /// (<c>gDrawCellWindowModels.c:141-146</c>); the hide bit and the subcell band test are not part
+    /// of this count.
+    /// </summary>
+    public int VisibleSceneProps { get; private set; }
+
+    /// <summary>
+    /// Scene props whose model the last <see cref="Render"/> queued into the frame: the drawn-nodes
+    /// counterpart of <see cref="VisibleSceneProps"/>, which stops at the cell mask. The difference is the
+    /// nodes the hide bit, the subcell band test (<see cref="VisibleSceneProps"/>'s doc) or a missing model
+    /// took out.
+    /// </summary>
+    public int DrawnSceneProps { get; private set; }
+
+    /// <summary>
+    /// The Cact type-0x60 nodes the last <see cref="Render"/> considered after the hide test, with what
+    /// the pass measured and whether the node reached the draw queue. Diagnostics for the node tests;
+    /// the production paths do not read it.
+    /// </summary>
+    public IReadOnlyList<SceneNodePass> SceneNodePasses => _sceneNodePasses;
+
+    private readonly List<SceneNodePass> _sceneNodePasses = new();
+
+    /// <summary>Mutable node words of the Cact type-0x60 nodes, keyed by their registry prop.</summary>
+    private readonly Dictionary<SceneProp, SceneNodeState> _sceneNodeStates = new();
+
+    /// <summary>
+    /// Node state of <paramref name="prop"/>, created on first use from the record's flag byte
+    /// (<c>gSpawnSceneNode.c:246-270</c>). The state outlives a frame: script commands and the
+    /// animation timer are node words, not per-frame values.
+    /// </summary>
+    private SceneNodeState NodeState(SceneProp prop)
+    {
+        if (_sceneNodeStates.TryGetValue(prop, out var node)) return node;
+        node = new SceneNodeState(prop);
+        _sceneNodeStates[prop] = node;
+        return node;
+    }
+
+    /// <summary>
+    /// Node state of the scene node whose record id is <paramref name="id"/>, or null when the mission
+    /// has no such node. <c>gSendSceneNodeCommandById</c> resolves its target the same way, by the
+    /// id at <c>node +0x54</c>; it walks the cell buckets from the last one backwards, while this
+    /// walks the registry in load order, so the two only differ if a mission ships a duplicate id.
+    /// </summary>
+    internal SceneNodeState? SceneNodeStateOf(int id)
+    {
+        foreach (var prop in ObjectRegistry.SceneProps)
+            if (prop.Id == id && NodeState(prop) is { Retired: false } node) return node;
+        return null;
+    }
+
+    /// <summary>
+    /// RPNS op 62 (<c>gSendSceneNodeCommandById</c>, <c>func_800841C4</c>): resolve the scene node by
+    /// the id at <c>node +0x54</c> and apply one of the three commands the original implements.
+    /// </summary>
+    /// <param name="id">Node id to match (<c>gSendSceneNodeCommandById.c:79-81</c>).</param>
+    /// <param name="mode">Command byte; anything but <c>0x19</c>, <c>0x1A</c> or <c>0x1B</c> does nothing (:71).</param>
+    /// <param name="index">Command value; the zero/non-zero split of :86-127.</param>
+    /// <remarks>
+    /// The command bodies are the original's own:
+    /// <list type="bullet">
+    /// <item><description><c>0x19</c> (:86-108): a zero index unlinks and frees the node, a negative one
+    /// sets the sound deadline +0x50 to -1 and a positive one to <c>gFrameTime + index * 300</c>; both
+    /// then clear the low flag bits, bit 0x80 (the sweep form) included.</description></item>
+    /// <item><description><c>0x1A</c> (:110-116): a zero index sets flag 0x08 and freezes the animation,
+    /// otherwise the delay +0x4D becomes <c>0x12C / index</c> and bit 0x08 is cleared.</description></item>
+    /// <item><description><c>0x1B</c> (:118-126): a zero index sets the hide bit 0x10, any other value
+    /// clears it.</description></item>
+    /// </list>
+    /// An unknown id and an unknown command byte return without touching anything, like the original.
+    /// </remarks>
+    private void SendSceneNodeCommandById(int id, int mode, int index)
+    {
+        if (SceneNodeStateOf(id) is not { } node) return;
+        switch (mode)
+        {
+            case 0x19:
+                if (index == 0)
+                    node.Retired = true; // :93-100: unlink from the bucket and free the block
+                else
+                {
+                    node.SoundTime = index < 0 ? -1 : unchecked(_purchaseFrameTime + index * 300); // :101-106
+                    node.Flags &= 0x7F; // :107
+                }
+                break;
+            case 0x1A:
+                if (index == 0)
+                    node.Flags |= 0x08; // :111-113
+                else
+                {
+                    node.Timer = unchecked((byte)(0x12C / index)); // :115
+                    node.Flags &= 0xF7;
+                }
+                break;
+            case 0x1B:
+                if (index == 0) node.Flags |= 0x10; // :119-121
+                else node.Flags &= 0xEF; // :123-125
+                break;
+        }
+    }
 
     /// <summary>
     /// The HUD session with the live score words (D_8009FA94 + 0x64). +0x5C is 1 in a Precinct Assault
@@ -446,6 +2121,114 @@ public sealed class LevelScene
     }
 
     /// <summary>
+    /// The second game block <c>D_8009F9EC</c> (extern at gDrawInGameHud.c:47) as the live one-player
+    /// Sky Captain publishes it. The retail block is the strategic drone object itself - gInitStrategicDrone
+    /// publishes it (<c>gSinglePlayerEntity = obj</c>, gInitStrategicDrone.c:243) - so its +0x1C/+0x1E are the
+    /// body's health and max health (gInitStrategicDrone.c:186-197, gUpdateStrategicDrone.c:134).
+    /// +0x134 is the 0xB4 AI record; gInitHudGauge starts the gauge record at AI +0xA0 with
+    /// (health, maxHealth) (gInitStrategicDrone.c:244-245, gInitHudGauge.c:39-56), which puts the value
+    /// at +0xA4 and the Q16 scale <c>0x600000 / maxHealth</c> at +0xA8. gUpdateStrategicDrone.c:134
+    /// refreshes +0xA4 from the body every tick, so the two words the HUD multiplies at
+    /// gDrawInGameHud.c:299-301 always describe the live health fraction.
+    /// </summary>
+    /// <returns>The block, or null when the mission has no live Sky Captain.</returns>
+    public HudGameBlock? SecondGameBlock
+    {
+        get
+        {
+            if (_skyCaptain?.Drone is not { } drone) return null;
+            int health = drone.Body.F1C;                  // game +0x1C
+            int maxHealth = drone.Body.F1E;               // game +0x1E
+            return new HudGameBlock
+            {
+                Health = health,
+                MaxHealth = maxHealth,
+                Extra = new HudExtraBlock
+                {
+                    A4 = health,                                              // ai +0xA4
+                    A8 = maxHealth > 0 ? 0x600000 / maxHealth : 0,            // ai +0xA8
+                },
+            };
+        }
+    }
+
+    /// <summary>
+    /// The host's HUD globals with <see cref="SecondGameBlock"/> attached: the port's feed for the
+    /// one-player second gauge, stage line and trailing slot icon of gDrawInGameHud.c:118-120,
+    /// :151-152 and gDrawThreeSlotStatusBar.c. The block is set from the live scene on every call and
+    /// is null when the mission has no live Sky Captain (retail keeps D_8009F9EC null then).
+    /// </summary>
+    public HudGlobals HudGlobals(HudGlobals globals)
+    {
+        ArgumentNullException.ThrowIfNull(globals);
+        return globals with
+        {
+            SecondGame = SecondGameBlock,
+            PlayerCount = _secondPlayer is null ? globals.PlayerCount : Math.Max(2, globals.PlayerCount),
+            TargetLockTexpageWord = _hudTargetLockTexpageWord,
+        };
+    }
+
+    /// <summary>
+    /// The portrait playback of the running mission (<c>func_80029748</c> with the animation half of
+    /// <c>D_800A0C30</c> and the upload ring <c>D_800A0660</c>), or null before
+    /// <see cref="EnableObjectives"/> built the script event ring it reads its flags from.
+    /// </summary>
+    public PortraitPlayback? Portrait => _portrait;
+
+    /// <summary>gHudMode2 (<c>D_8009FAB8</c>) with its overlay timer (<c>D_8009F760</c>).</summary>
+    public HudLayoutMode HudLayout => _hudLayout;
+
+    /// <summary>
+    /// gFrameSwitch (<c>D_8009FAC8</c>): nonzero while a portrait frame plays. The frame-close hook
+    /// writes it once per frame (<c>gUpdateFrameCloseHud.c:47</c>).
+    /// </summary>
+    public bool FrameSwitch => _frameSwitch != 0;
+
+    /// <summary>
+    /// gStreamPreemptFlag (<c>D_8009F9B0</c>): raised by func_80041DC4 for a kind-<c>0x22</c> entity
+    /// that takes over the stream (<c>gSetType34StreamState.c:41</c>) and lowered again by that
+    /// entity's own handler (<c>gStepPortraitScreen.c:47</c>, func_8004228C). The port has no type-34
+    /// handler, so nothing raises or lowers it here; the panel paint honours it so the gate exists.
+    /// </summary>
+    public int StreamPreemptFlag { get; set; }
+
+    /// <summary>
+    /// Paints the portrait panel of one sub-screen face (<c>gEmitHudPanelSprite</c>,
+    /// <see cref="InGameHud.PaintPanelSprite"/>) into <paramref name="rgb"/>.
+    /// </summary>
+    /// <remarks>
+    /// The drain of the upload ring comes first: retail submits the ring in the sub-screen frame
+    /// (<c>func_8001B4A8</c>, <c>gSubmitRenderFrame.c:317-330</c>) before the HUD of that frame is
+    /// rasterised. One player goes through the frame-close gate of
+    /// <c>gUpdateFrameCloseHud.c:49-51</c> (mode 2, enable, one player); the split frame emits both
+    /// sub-screens unconditionally (<c>gRunSessionFrame.c:274,307</c>) and only
+    /// <see cref="InGameHud.PaintPanelSprite"/>'s own gates decide.
+    /// </remarks>
+    /// <param name="rgb">Frame buffer, 320x240, 3 bytes per pixel.</param>
+    /// <param name="subScreen">
+    /// Sub-screen face; the solo layout ignores it and draws at <c>0xF4</c>. In a split frame the
+    /// face is drawn through that sub-screen's draw offset and area (<see cref="HudViewport.For"/>),
+    /// so sub-screen 1's local <c>x = 0</c> lands at <c>0xA0</c>.
+    /// </param>
+    /// <returns>True when the solo gate let the panel through.</returns>
+    public bool PaintPortraitPanel(byte[] rgb, int subScreen)
+    {
+        ArgumentNullException.ThrowIfNull(rgb);
+        _portrait?.Submit(Vram);
+        if (_secondPlayer is not null)
+        {
+            InGameHud.PaintPanelSprite(rgb, Vram, subScreen, playerCount: 2,
+                FrameSwitch, StreamPreemptFlag != 0, HudViewport.For(subScreen));
+            return true;
+        }
+        if (!_panelShown) return false;
+        InGameHud.PaintPanelSprite(rgb, Vram, subScreen: 0, playerCount: 1,
+            FrameSwitch, StreamPreemptFlag != 0);
+        return true;
+    }
+
+    /// <summary>
     /// Opt in to a caller-initialized one-player walker. Initialization and clip records must be
     /// supplied from a verified game state; this viewer does not invent a retail spawn state.
     /// Platforms, dynamic objects, 2P, script/sound side effects and rendered pose are not integrated.
@@ -455,25 +2238,348 @@ public sealed class LevelScene
         ArgumentNullException.ThrowIfNull(body);
         if (body.Port != 0) throw new NotSupportedException("Only player port 0 is integrated");
         _animateWalker = false;
+        if (_walkerWorld is not null) SfxMixer?.SetEntityLoop(body.Port, 0xFF);
         _walker = body;
+        _playerAim = new PlayerAim();
+        ChaseCamera.PlaceAtSpawn(body.X, body.Y, body.Z, body.Angle);
         _walkerWorld = new FutureCop.Game.Mech.MechWorld(Map)
         {
             // Dynamic ground-object probe (func_8006320C) over placed type-10 elevators.
             GroundObjects = ObjectRegistry.ProbeGroundObjects,
+            // func_80046C84 non-positional one-shots raised by the walker update, e.g. the refused
+            // transform cue 0x2A of func_80055988:182 (MechPlayer.RefusedSound).
+            Sound = PlayPlayerOneShot,
+            // func_80046E88 is called at (0, 0): the solo player uses full SE volume, centered.
+            LoopingSound = (stream, track) => SfxMixer?.SetEntityLoop(stream, (byte)track),
         };
         MechWorld = (body.X, body.Y, body.Z);
+        // func_8005908C: one player unit per session; its checkpoint (+0xC4) is the full position
+        // func_80058714:138 copies back after the death countdown, and :169-171 refills the three
+        // weapon slots to their scaled maximum before the animation reset.
+        _playerUnit = new PlayerUnit(Actor.Id, body.X, body.Y, body.Z, body.Health, new PlayerUnitHooks
+        {
+            // gRetirePlayerUnit.c:97-100: the kind-7 retirement effect at the death position and the
+            // debris columns 3 and 9 of the player spawn bank, recorded through the shared
+            // gSpawnTypeAtOwner path; the body stays hidden until the respawn.
+            Retired = OnPlayerRetired,
+            FirstTeamRetirement = OnFirstTeamRetirement,
+            SpawnTypeAtOwner = RecordPlayerSpawnTypeAtOwner,
+            // gApplyPlayerHealthDamage:130 -> gAddCameraShake (func_80057358): the clamped shake
+            // word feeds the chase camera charge, which gUpdateChaseCamera decays and jitters by.
+            Shake = (_, amount) => ChaseCamera.AddShake(amount),
+            // func_8005A190: the gauge fill machine's edges play gPlayGaugeEdgeSound (func_8005A154).
+            Gauge = OnPlayerGauge,
+            // gRetirePlayerUnit:100 sound 0x41; retail gates it on gGameSession->active == 1
+            // (D_8009FA94+0x5C, the Csac spawner's SessionActive in Precinct Assault).
+            Sound = (_, id) => { if (_csacSpawner is { SessionActive: 1 }) PlayPlayerOneShot(id); },
+            Respawned = _ =>
+            {
+                // gRespawnPlayerEntity:169-171 refills the three weapon slots before the animation reset.
+                if (_pickupField is not null && _fireEnabled)
+                    for (int slot = 0; slot < 3; slot++) _pickupField.RefillAmmo(Weapons!.Slots, slot, -1);
+                // gRespawnPlayerEntity:176 gResetCompoundEntityAnimation: both tracks restart at
+                // clip 0 and the motion/state words go back to the spawn values.
+                ResetWalkerForRespawn(body);
+            },
+        })
+        {
+            Checkpoint = (body.X, body.Y, body.Z),
+        };
+        _playerGaugeState = InitialPlayerGaugeState(_playerUnit.Health, _playerUnit.MaxHealth);
+        UpdatePlayerTarget(Actor.Id, body, _playerWeaponInput);
+        UpdateCameraGroundAnchors();
+        if (_purchasePads is { } pads) pads.TargetCandidatesStale = true;
         ObjectRegistry.CullActiveElevators(body.X, body.Z);
+    }
+
+    /// <summary>
+    /// Spawns the second player of a two-player session (<c>D_8009FA0C == 2</c>, the frame
+    /// <see cref="AdvanceSplitFrame"/> drives): the mission's second type-1 record becomes the
+    /// player entity of <c>D_8009FA58[1]</c> the way gInitPlayerUnit (800579D4.c:176-191) fills the
+    /// first free slot, with its own body on port 1 (the info +0xC1 side, 800579D4.c:191) and its
+    /// own player unit. The world then counts two players. P2's loadout can receive pickups, but its
+    /// weapon firing, chase camera and view are not ported. Rival-player contact is the port-only
+    /// fallback documented in <see cref="FutureCop.Game.Mech.MechWalker.Tick"/>.
+    /// </summary>
+    public void EnableSecondPlayer()
+    {
+        if (_walker is null || _walkerWorld is null)
+            throw new InvalidOperationException("Attach a walker first");
+        if (_secondPlayerUnit is not null) return;
+        var actor = SecondActor
+            ?? throw new InvalidDataException($"mission {MissionPath} has no second player actor");
+        var body = MechSpawn.CreateWalker(actor, PlayerForm.ModelOf(actor, _file.Models, 0), Map,
+            PlayerForm.ModelOf(actor, _file.Models, 2));
+        _secondPlayerUnit = new PlayerUnit(actor.Id, body.X, body.Y, body.Z, body.Health, new PlayerUnitHooks
+        {
+            Retired = OnPlayerRetired,
+            FirstTeamRetirement = OnFirstTeamRetirement,
+            SpawnTypeAtOwner = RecordPlayerSpawnTypeAtOwner,
+            // gRetirePlayerUnit:100 sound 0x41, gated on gGameSession->active == 1 like P1's.
+            Sound = (_, id) => { if (_csacSpawner is { SessionActive: 1 }) PlayPlayerOneShot(id); },
+            // gRespawnPlayerEntity:176 gResetCompoundEntityAnimation on P2's own body.
+            Respawned = _ => ResetWalkerForRespawn(body),
+        })
+        {
+            SlotC1 = 1,
+            Checkpoint = (body.X, body.Y, body.Z),
+        };
+        AttachSecondPlayer(body, actor.Id);
+        _walkerWorld.Players = 2;
+        UpdateCameraGroundAnchors();
+    }
+
+    private void RecordPlayerSpawnTypeAtOwner(PlayerUnit unit, int column)
+    {
+        EnemyWorld? spawns = _armyWorld ?? _enemyFire?.World;
+        spawns?.TypeAtOwnerSpawns.Add(new TypeAtOwnerSpawn(column, SpawnColumnKind(1, column),
+            0, new[] { unit.WorldX, unit.WorldY, unit.WorldZ }, 0) { Row = 1, OwnedByEntity = true });
+    }
+
+    /// <summary>gSpawnTypeAtOwner column 3 of gRetirePlayerUnit.c:98, on the player entity itself.</summary>
+    public const int RetireDebrisColumnOwner = 3;
+
+    /// <summary>gSpawnTypeAtOwner column 9 of gRetirePlayerUnit.c:99, on the player's child part.</summary>
+    public const int RetireDebrisColumnChild = 9;
+
+    /// <summary>The first-team-retirement horn of func_80025CFC.c:45 (gSignalFirstTeamRetirement).</summary>
+    public const int RetirementHorn = 0x18;
+
+    /// <summary>args.kind = 7 of the retirement projectile func_80058C3C queues (gRetirePlayerUnit.c:97).</summary>
+    public const int RetirementEffectKind = 7;
+
+    /// <summary>
+    /// Horizontal distance budget of the kind-7 retirement entity, in world position units:
+    /// <c>gApproximateDistanceXzHalfMin(&amp;self-&gt;unk50, &amp;self-&gt;unkC8) &gt; 0x58000</c> retires it
+    /// (gHandleProjectileMsg.c:158-160 -&gt; gRetireEntity func_8004D958).
+    /// </summary>
+    public const int DeathEffectMaxDistance = 0x58000;
+
+    /// <summary>gSpawnPlayerRetirementProjectile.c:140 launches with the angle band (rand &amp; 0xF) | 0xE0.</summary>
+    public const int RetirementEffectFastestAngle = 0xEF;
+
+    /// <summary>
+    /// Fastest horizontal step of the retirement entity per retail tick: gSolveLobVector stores
+    /// |v| = angle * 300 (gSolveLobVector.c:110) as the +0xA0 motion vector of the spawn, and
+    /// gStepBurstProjectileMotion.c:143 advances the position by
+    /// <c>gVectorAddScaled(&amp;unk50, &amp;unkA0, arg1 * 218, tmp)</c> - the middle 32 bits of
+    /// <c>v * (delta * 218)</c> (func_8001ACA4). Truncated to whole position units per tick.
+    /// </summary>
+    public const int DeathEffectFastestStepPerTick = (RetirementEffectFastestAngle * 300 * 218) >> 16;
+
+    /// <summary>
+    /// Ticks the kind-7 retirement effect stays live, derived from the retail retire rule. The
+    /// handler is <c>gHandleProjectileMsg</c> (func_80036E6C, src/game/gameplay-ai/gHandleProjectileMsg.c:52,
+    /// asm/us/main.s:45934) and it has <b>no</b> frame counter and no record lifetime word: message 3
+    /// advances the position and then retires the entity only when it is more than
+    /// <see cref="DeathEffectMaxDistance"/> away from <c>unkC8</c> (gHandleProjectileMsg.c:158-160),
+    /// the position snapshot taken at spawn (gInitLinkedProjectile.c:138-139) - the death point.
+    /// Because only the horizontal distance counts, the shortest possible life is an axis-aligned
+    /// flight at the fastest speed of the launch band, i.e.
+    /// <c>0x58000 / DeathEffectFastestStepPerTick</c> = 1515 ticks. Any elevation shrinks the
+    /// horizontal component and only lengthens the window, so this is the earliest frame retail can
+    /// retire the effect. The port's cross marker does not simulate the trajectory (retail aims the
+    /// launch vector at the camera, gSpawnPlayerRetirementProjectile.c:141), so it is aged against
+    /// this lower bound instead of an invented frame count. Consequences the tests pin: the effect
+    /// outlives both respawn countdowns (1200 and 150 ticks, gRetirePlayerUnit.c:105-112) and
+    /// disappears at solo frame 190 (8 ticks per frame).
+    /// </summary>
+    public const int DeathEffectLifetime =
+        (DeathEffectMaxDistance + DeathEffectFastestStepPerTick - 1) / DeathEffectFastestStepPerTick;
+
+    private readonly List<PlayerDeathEffect> _deathEffects = new();
+
+    /// <summary>gTeamFlag (D_8009F65C) of func_80025CFC: one entry per player slot (info+0xC1).</summary>
+    private readonly byte[] _teamRetired = new byte[2];
+
+    /// <summary>
+    /// The live retirement effects of the player unit (the func_80058C3C kind-7 spawns of
+    /// gRetirePlayerUnit.c:97), in spawn order with their age in ticks.
+    /// </summary>
+    public IReadOnlyList<PlayerDeathEffect> DeathEffects => _deathEffects.ToArray();
+
+    /// <summary>Lines the last <see cref="Render"/> drew for the retirement effects.</summary>
+    public int DeathEffectLines { get; private set; }
+
+    /// <summary>
+    /// The view half of gRetirePlayerUnit (func_80058D78.c:97-100): the kind-7 retirement effect at
+    /// the child's +0x5C aim point (position + <see cref="LevelEnemyFire.AimHeight"/>) and the debris
+    /// of columns 3 and 9 of the player spawn bank (row 1), recorded through the shared
+    /// <see cref="EnemyWorld.TypeAtOwnerSpawns"/> path so the fire view drains and draws them like the
+    /// enemy muzzle effects. The death sound 0x41 is audio (todo 92). The 0x800000 flag of :110-111
+    /// hides the corpse in retail's submit pass; the port hides the body in <see cref="Render"/> through
+    /// the unit's <see cref="PlayerUnit.Dead"/> state instead.
+    /// </summary>
+    private void OnPlayerRetired(PlayerUnit unit)
+    {
+        int x = unit.WorldX, y = unit.WorldY, z = unit.WorldZ;
+        _deathEffects.Add(new PlayerDeathEffect(RetirementEffectKind, x, y + LevelEnemyFire.AimHeight, z, 0));
+        EnemyWorld? spawns = _armyWorld ?? _enemyFire?.World;
+        if (spawns is null) return;
+        spawns.TypeAtOwnerSpawns.Add(new TypeAtOwnerSpawn(RetireDebrisColumnOwner,
+            SpawnColumnKind(1, RetireDebrisColumnOwner), 0, new[] { x, y, z }, 0) { Row = 1, OwnedByEntity = true });
+        spawns.TypeAtOwnerSpawns.Add(new TypeAtOwnerSpawn(RetireDebrisColumnChild,
+            SpawnColumnKind(1, RetireDebrisColumnChild), 0, new[] { x, y, z }, 0) { Row = 1, OwnedByEntity = true });
+    }
+
+    /// <summary>
+    /// gSignalFirstTeamRetirement (func_80025CFC.c:40-46), called from the non-session retire path of
+    /// gRetirePlayerUnit.c:134-135 (gGameSession->active != 1 and gScreenState != 5). The team is the
+    /// signed slot byte at info+0xC1; the first retirement of a team raises gTeamFlag[slot] and, unless
+    /// info+0xDE is set, plays horn 0x18 with the retail argument pair (0, 0) and channel -1 - not a
+    /// world position, so (0, 0) reaches the mixer as "at the listener" (func_800458E8.c:88-101).
+    /// </summary>
+    private void OnFirstTeamRetirement(PlayerUnit unit)
+    {
+        if (_csacSpawner is { SessionActive: 1 }) return;                                 // :113: the session path has no horn
+        if (ObjectRegistry.ScreenState == MapObjectRegistry.ScreenStateLoading) return;   // :134
+        int slot = (sbyte)unit.SlotC1;
+        if ((uint)slot >= (uint)_teamRetired.Length) return;                              // a negative slot is not modelled
+        if (_teamRetired[slot] != 0) return;                                              // func_80025CFC.c:42
+        _teamRetired[slot] = 1;                                                           // :43
+        // :44: info+0xDE is the retiring player's own state block (arg0+0xAC), i.e. its walker
+        // body's Grab byte, which gApplyPlayerSurfaceEffect.c:178 sets on surface attribute 1.
+        MechBody? body = ReferenceEquals(unit, _secondPlayerUnit) ? _secondPlayer : _walker;
+        if (body is { Grab: not 0 }) return;                                              // :44
+        PlayWorldSound(RetirementHorn, 0, 0, -1);                                         // :45
+    }
+
+    /// <summary>D_800A7040[row][column]'s kind byte (gSpawnTypeAtOwner.c:88-90 returns 0 when absent).</summary>
+    private byte SpawnColumnKind(int row, int column) =>
+        EnemySpawnTable.Resolve(_file.Bytes, row, (byte)column)?.Kind ?? 0;
+
+    /// <summary>
+    /// The view half of gResetCompoundEntityAnimation (func_80051AF8, called from
+    /// gRespawnPlayerEntity.c:176): both walker tracks restart at clip 0 (the walker branch of
+    /// :137-141, state unkAD == 0) and the entity/state words go back to the zeroed spawn values of
+    /// gInitPlayerUnit - motion, impulses, pending shift, the filtered normal (0x10000 up), bits 0x01
+    /// and state 0. The footprint is rebuilt at t = 0 by func_800518A8 (:144).
+    /// </summary>
+    private void ResetWalkerForRespawn(MechBody walker)
+    {
+        MechAnimation.Play(walker.Track, 0, 1, 0);
+        MechAnimation.Play(walker.CompanionTrack, 0, 1, 0);
+        walker.InstanceFrame = walker.Track.Frame;
+        if (walker.FrameBounds is { } bounds && (uint)walker.InstanceFrame < (uint)bounds.Count)
+            MechPlayer.MorphBounds(walker, 0);
+        walker.Clip = 0;                                   // unkBA = 0
+        walker.Wall = 0;                                   // unkB8 = 0
+        walker.Bits = 1;                                   // unkB9 = 1
+        walker.State = 0;                                  // unkBB = 0
+        walker.Timer = 0;                                  // unkC2 = 0
+        walker.Idle = 0;                                   // unkC3 = 0
+        walker.Lift = 0;                                   // unkF0 = 0
+        walker.LiftHeight = 0;                             // unkF2 = 0
+        walker.VelocityX = walker.VelocityY = walker.VelocityZ = 0;
+        walker.Speed = 0;
+        walker.Platform = null;                            // unkC4 = 0
+        walker.Form = 0;                                   // unkAD = 0 (walker branch)
+        walker.Request = 0;                                // unk2FD = 0
+        walker.Lock = 0;                                   // unkC0 = 0
+        walker.Progress = 0;
+        walker.Bank = 0;                                   // unkC2 = 0
+        walker.Throttle = 0;                               // unkDC = 0
+        walker.ShiftX = walker.ShiftY = walker.ShiftZ = 0; // unkE0..E8 = 0
+        walker.Grab = 0;                                   // unkDE = 0
+        walker.Hazard = 0;                                 // unk146 = 0
+        walker.Slow = 0;                                   // unk147 = 0
+        walker.ImpulseX = walker.ImpulseY = walker.ImpulseZ = 0;  // unk150..158 = 0
+        walker.MotionX = walker.MotionY = walker.MotionZ = 0;     // unk15C..164 = 0
+        walker.NormalX = 0; walker.NormalY = 0x10000; walker.NormalZ = 0;  // unk168..170
+    }
+
+    /// <summary>
+    /// Retail chase-camera preset state (<c>info-&gt;state</c>, <c>src/game/800569EC.c:228-246</c>)
+    /// stepped on every <see cref="AdvanceSoloFrame"/> call from the translated pad word and live MapZones.
+    /// </summary>
+    public ChaseCameraState ChaseCamera { get; } = new();
+
+    /// <summary>
+    /// The gauge record's edge sound byte <c>+0x13</c> of the default template D_8009AFA0
+    /// (word 0x0E140002), played by <c>gPlayGaugeEdgeSound</c> (func_8005A154) on both edges of the
+    /// fill machine. The per-slot second argument of func_80046C84 has no port counterpart.
+    /// </summary>
+    private const int GaugeEdgeSound = 0x0E;
+
+    /// <summary>func_80046C84 (gPlayNonpositionalSoundEffect): a non-positional one-shot through the level mixer.</summary>
+    private void PlayPlayerOneShot(int id) => SfxMixer?.PlayEffect(unchecked((byte)id));
+
+    // The three-state fill machine of func_8005A190 over the player's HUD gauge: gInitHudGauge
+    // (func_8005A0C4) starts a full gauge in state 2 with limit = maxHealth / 3.
+    internal static int InitialPlayerGaugeState(int health, int maxHealth)
+    {
+        int value = Math.Max(0, health);
+        return value > maxHealth / 3 ? 2 : value > 0 ? 1 : 0;
+    }
+
+    private int _playerGaugeState = 2;
+
+    /// <summary>Player gauge state at player-info +0x64, maintained by gSetEntityGaugeValue.</summary>
+    public int PlayerGaugeState => _playerGaugeState;
+
+    /// <summary>
+    /// The <see cref="PlayerUnitHooks.Gauge"/> listener, i.e. <c>gSetEntityGaugeValue(info, 0, value)</c>
+    /// (func_8005A190, <c>src/game/gpu-2d-hud/gSetEntityGaugeValue.c</c>): value at or above the limit
+    /// is state 2, coming down from 2 is state 1 with an edge sound, and state 1 at zero is state 0
+    /// with an edge sound.
+    /// </summary>
+    private void OnPlayerGauge(PlayerUnit unit, int value)
+    {
+        int v = Math.Max(0, value);
+        int limit = (int)unit.MaxHealth / 3;
+        if (v >= limit) { _playerGaugeState = 2; return; }
+        if (_playerGaugeState == 2) { _playerGaugeState = 1; PlayPlayerOneShot(GaugeEdgeSound); }
+        else if (_playerGaugeState == 1 && v <= 0) { _playerGaugeState = 0; PlayPlayerOneShot(GaugeEdgeSound); }
     }
 
     /// <summary>The attached walker body, so callers can read its health for the HUD.</summary>
     public MechBody? Walker => _walker;
 
-    /// <summary>Advance the persistent walker by caller-supplied retail steps and input flags.</summary>
+    /// <summary>
+    /// Legacy locomotion driver: culls the frame's entity table, runs the player update with
+    /// <paramref name="steps"/> substeps and then the retirement stages in the order this preview
+    /// path always used. The retail frame order lives in <see cref="AdvanceSoloFrame"/>; a host that
+    /// wants the frame should call that one instead.
+    /// </summary>
     public int AdvanceWalker(int steps, uint flags, AnalogPad pad)
     {
         if (_walker is null || _walkerWorld is null) throw new InvalidOperationException("Attach a walker first");
-        ObjectRegistry.CullActiveElevators(_walker.X, _walker.Z);
+        // One legacy frame: the walker's retirement stage owns the queued-command pass of this frame,
+        // and a following AdvanceSkyCaptain continues the same frame (see CommandPassCount).
+        _frameIndex++;
+        _walkerFrameOpen = true;
+        // D_800A8F90 membership for the map-zone scan of this frame (80031DE8.c:119-144).
+        CullActiveSolo();
+        int ticks = steps * RetailClock.LocomotionTicks;
+        int frames = ticks / RetailClock.TicksPerFrame;
+        _weapons?.AdvanceKind15(ticks);
+        _weapons?.UpdateDomeAmmo(ticks);
+        int result = RunEntityWorldTick(steps, flags, pad);
+        if (frames > 0) AdvanceRetirement();
+        // Tick placed type-10 elevators on the walker clock when EnableCsacSpawner is off; when
+        // EnableCsacSpawner is on, the solo frame broadcasts message 6 over LiveObjects once.
+        if (!EnableCsacSpawner && ticks > 0 && ObjectRegistry.Elevators.Count > 0)
+        {
+            foreach (var lift in ObjectRegistry.Elevators.ToArray())
+                lift.OnMessage(LiveObjectRegistry.MessageFrameTick, ticks, 0);
+        }
+        return result;
+    }
+
+    /// <summary>
+    /// The entity world tick of the frame (<c>gRunEntityWorldTick</c>, <c>800271A4.c:183</c>): the
+    /// player unit update of <c>func_800588D4</c> with <paramref name="steps"/> locomotion substeps,
+    /// then the shot, beam, pickup, capture, recoil, pose and chase-camera steps that hang off it.
+    /// </summary>
+    private int RunEntityWorldTick(int steps, uint flags, AnalogPad pad, int? soloFrameDelta = null,
+        uint? secondFlags = null, AnalogPad secondPad = default)
+    {
+        if (_walker is null || _walkerWorld is null) throw new InvalidOperationException("Attach a walker first");
+        _inEntityWorldTick = true;
+        try
+        {
         _walkerWorld.Pads[0] = pad;
+        UpdateHudLabel(soloFrameDelta ?? steps * RetailClock.LocomotionTicks);
         // func_800588D4:259 runs the player unit update, not the bare walker: func_80055988 applies the
         // position shift, the L1+R1 form change, the control masks, and then dispatches to the walker
         // or the hover integrator by the form. The trigger below reads the pad word it masks in place.
@@ -485,57 +2591,244 @@ public sealed class LevelScene
         // word for callers that only drive locomotion, so the step uses the union and the trigger
         // gets what the masking left of it.
         uint padWord = flags | _padWord;
-        int result = FutureCop.Game.Mech.MechPlayer.Update(_walker, _walkerWorld, ticks, steps,
-            ref padWord, out bool formChanged);
-        // Bit 0 of the out word is per call (func_800588D4:260-265 spawns on it that frame only).
-        FormChanged = formChanged;
-        WalkerSteps += steps;
-        MechWorld = (_walker.X, _walker.Y, _walker.Z);
-        _weapons?.AdvanceShots(frames);
-        // Beams live on the 60 Hz frame, like the trigger that spawns them.
-        for (int f = 0; f < frames; f++) _weapons?.AdvanceBeams();
-        // func_8002FF6C runs per frame against the player's position.
-        _pickups?.Update(_walker.X, _walker.Y, _walker.Z);
-        // Message 10 of func_8002D664 hands the touching entity to gTryCaptureObjective, using the
-        // player's model instance radius at obj+0x68 (8002D1A0.c:169, 80013AF0.c:83).
-        var playerCoord = CoordOf(_parts[0].Model.Id, _walker.X, _walker.Y, _walker.Z);
-        _objectives?.Touch(new CaptureCandidate(Actor.Id, 1, _playerTeam, _walker.X, _walker.Y, _walker.Z,
-            playerCoord.Radius));
-        // func_800588D4 frame order: :287 gSlewEntityAim composes the arm instances and decays the recoil
-        // timers (func_80057E40:201-215), :290 gWeaponSlotInput fires from those instances. The pose is
-        // therefore built BEFORE the trigger, and the muzzle of this frame's shot sits on the displaced
-        // arm - a kick stamped by the shot itself first moves the arm on the next frame.
-        _weapons?.AdvanceRecoil(RetailClock.TicksPerFrame * frames);
-        UpdateWalkerPose();
-        _weapons?.Advance(_walker, _parts, padWord, RetailClock.TicksPerFrame * frames);
-        if (frames > 0) AdvanceRetirement();
-        // Tick placed type-10 elevators on the walker clock when EnableCsacSpawner is off; when
-        // EnableCsacSpawner is on, AdvanceSkyCaptain broadcasts message 6 over LiveObjects once.
-        if (!EnableCsacSpawner && ticks > 0 && ObjectRegistry.Elevators.Count > 0)
+        var playerUnit = _playerUnit;
+        bool wasDead = playerUnit?.Dead == true;
+        if (playerUnit is not null && !wasDead)
         {
-            foreach (var lift in ObjectRegistry.Elevators.ToArray())
-                lift.OnMessage(LiveObjectRegistry.MessageFrameTick, ticks, 0);
+            // The entity's +0x1C health word is the authority (80058210.c:101-102 subtracts the
+            // damage there); the walker's +0x1E stays the fall-damage scale MechWalker:886 reads.
+            playerUnit.WorldX = _walker.X;
+            playerUnit.WorldY = _walker.Y;
+            playerUnit.WorldZ = _walker.Z;
         }
+        // func_800588D4:223-225 steps info+0x31A down by this frame's delta before the mask test of
+        // gUpdatePlayerFormAndMotion.c:254 reads it, so the frame that reaches 0 is already unmasked.
+        // PlayerUnit.Tick below applies that step once per frame; the mask reads the word it leaves.
+        _walker.HitControlBlock = playerUnit?.HitFlashAfter(ticks) ?? 0;
+        int result = 0;
+        if (!wasDead)
+        {
+            result = FutureCop.Game.Mech.MechPlayer.Update(_walker, _walkerWorld, ticks, steps,
+                ref padWord, out bool formChanged);
+            // Bit 0 of the out word is per call (func_800588D4:260-265 spawns on it that frame only).
+            FormChanged = formChanged;
+            WalkerSteps += steps;
+        }
+        else
+        {
+            FormChanged = false;
+        }
+        ProcessedPadWord = padWord;
+        MechWorld = (_walker.X, _walker.Y, _walker.Z);
+        if (playerUnit is not null)
+        {
+            if (!wasDead && !playerUnit.Dead)
+            {
+                playerUnit.WorldX = _walker.X;
+                playerUnit.WorldY = _walker.Y;
+                playerUnit.WorldZ = _walker.Z;
+            }
+            // func_800588D4:223-236 ticks the hit flash, the damage timer and the respawn countdown.
+            playerUnit.Tick(ticks);
+            if (wasDead && !playerUnit.Dead)
+            {
+                // func_80058714:138 copies the whole checkpoint Vec3 back into the model coordinate.
+                _walker.X = playerUnit.WorldX;
+                _walker.Y = playerUnit.WorldY;
+                _walker.Z = playerUnit.WorldZ;
+                MechWorld = (_walker.X, _walker.Y, _walker.Z);
+            }
+        }
+        // gRunEntityWorldTick steps every player entity of D_8009FA40 in list order, so the second
+        // player's func_800588D4 follows the first one's here (the split frame passes P2's word).
+        if (secondFlags is { } secondWord && _secondPlayer is { } second && _secondPlayerUnit is { } secondUnit)
+            StepSecondPlayer(second, secondUnit, ticks, steps, secondWord, secondPad);
+        bool canPollPlayer = !wasDead && playerUnit?.Dead != true;
+        bool zeroSubstepSoloFrame = soloFrameDelta.HasValue && steps == 0;
+        int legacyDelta = RetailClock.TicksPerFrame * frames;
+        int frameDelta = soloFrameDelta ?? legacyDelta;
+        int fireTicks = 0;
+        if (!zeroSubstepSoloFrame)
+        {
+            // Shots still move and expire during the respawn countdown; the contact gate
+            // rejects a dead player. Pausing the shot queue would dump it at the checkpoint.
+            if (_enemyFire is not null && playerUnit is not null && _entities is not null)
+            {
+                // The player's pair coordinate is its model instance (obj+0x28): func_800588D4
+                // (@0x80058B7C) refreshes obj+0x5C from the frame record of obj+0x70 (the frame
+                // func_800175F8 applied, MechBody.InstanceFrame) through the obj+0x2C basis,
+                // gSetModelFrame (gSetModelFrame.c:98-104, asm 0x80017608-0x8001765C) rewrites
+                // obj+0x68/+0x6C/+0x6E from the same frame record on every frame change (radius
+                // word 6 << 4, height word 4, width word 7, the triple func_80013AF0 binds from
+                // frame 0), and gTestPartPairHit (80061CAC.c:126-137) reads that record through
+                // the same basis for the part test. The shot queue's other members carry the same
+                // pose through LiveEntity.PairCoord (CollisionCoordOf).
+                var fireTarget = CollisionCoord.FromModel(_walker.X, _walker.Y, _walker.Z, _parts[0].Model,
+                    _walker.InstanceFrame, _walker.Basis);
+                var frameBounds = _parts[0].Model.FrameBounds;
+                if ((uint)_walker.InstanceFrame < (uint)frameBounds.Count && frameBounds[_walker.InstanceFrame].Length >= 8)
+                {
+                    var record = frameBounds[_walker.InstanceFrame];
+                    fireTarget = fireTarget with { Radius = record[6] << 4, Height = (short)(ushort)record[4], Width = (short)(ushort)record[7] };
+                }
+                _enemyFire.Sync(_csacSpawner?.SpawnedUnits ?? Array.Empty<SpawnedCsacUnit>(),
+                    _walker.X, _walker.Y, _walker.Z, _playerTeam);
+                _enemyFire.Tick(ticks, playerUnit, fireTarget, _entities);
+                fireTicks = ticks;
+            }
+            _weapons?.AdvanceShots(frames);
+            for (int f = 0; f < frames; f++) _weapons?.AdvanceBeams(stepEmitters: false);
+        }
+
+        AdvanceEnemyMuzzleEffects(frameDelta, fireTicks);
+
+        // The port scans the pickup field here in place of the frame's collision-grid contacts
+        // (gRunSoloSessionFrame:192 -> gTestEntityPairCollision:99-100). The retail box test is
+        // gApplyRotatingPropProximityEffect (8002FF6C), called by gHandleRotatingPropMsg on message 11.
+        if (_pickups is { } pickups)
+        {
+            pickups.Update(_walker.X, _walker.Y, _walker.Z);
+            if (secondFlags.HasValue && _secondPlayer is { } partner && _secondPlayerUnit is { Dead: false })
+                pickups.UpdateSecondPlayer(partner.X, partner.Y, partner.Z);
+        }
+        _weapons?.AdvanceRecoil(frameDelta);
+
+        // The retirement effects age on the same clock as the fire tail's muzzle effects
+        // (LevelEnemyFire.Tick ages them with ticks).
+        for (int i = _deathEffects.Count - 1; i >= 0; i--)
+        {
+            var effect = _deathEffects[i];
+            if (effect.Age + ticks > DeathEffectLifetime) _deathEffects.RemoveAt(i);
+            else _deathEffects[i] = effect with { Age = effect.Age + ticks };
+        }
+
+        // func_800588D4 frame order: gSlewEntityAim (:287) builds the pose before gWeaponSlotInput
+        // (:290) uses it as the muzzle. This frame's shot first moves the arm on a later frame.
+        var p1AimPoint = (_walker.X, _walker.Y, _walker.Z);
+        if (canPollPlayer)
+        {
+            if (_playerAim.Target is null) AcquirePlayerLock(automatic: true);
+            if (_playerAim.Target is { } target) _playerAim.CheckIdentity(LockIdentity(target));
+
+            var main = _parts[0];
+            int mainFrame = _animateWalker ? _walker.Track.Frame : main.Frame;
+            var basis = ScriptRender.Rotation(_walker.Angle, 0, _walker.Lift);
+            var anchor = PlayerAssembly.Point(main.Model, mainFrame, 0, basis);
+            p1AimPoint = (_walker.X + anchor.X, _walker.Y + anchor.Y, _walker.Z + anchor.Z);
+            _playerAim.Slew(_walker.Angle, p1AimPoint,
+                HudLockedTarget);
+        }
+        if (!zeroSubstepSoloFrame || canPollPlayer) UpdateWalkerPose();
+        // gRunEntityWorldTick.c:103-112 steps the active list before admitting the pending spawns.
+        _weapons?.AdvanceRibbonEmitters(frameDelta, Map);
+        AdvancePeriodicEmitters(frameDelta);
+        if (canPollPlayer)
+        {
+            _playerAim.Validate(_walker);
+            _weapons?.Advance(_walker, _parts, padWord, frameDelta);
+            AdvancePlayerCapture(_walker, padWord, pollSpecial: _weapons is null);
+        }
+        // gUpdatePlayerEntity (func_800588D4:290) runs gWeaponSlotInput once per player entity, so the
+        // second player's control block decodes from its own word in this same tick (80055E10.c:55-80;
+        // a locked control +0x310 returns before any phase advances, mirrored by the Frozen gate). The
+        // next frame's pad scan (800271A4.c:181) then reads P2's own edge from P2's target word
+        // (80031C74.c:102, 8002F8B8.c:110-125), never P1's. P2's firing path is still unported,
+        // so only the special phase is decoded here.
+        if (_secondPlayer is { } secondInput && secondInput.Frozen == 0)
+            _secondPlayerWeaponInput.PollSpecial(SecondHeldPadWord);
+        // The region-pass pair sweep (:191) offers the spawned units after the player update.
+        AdvanceUnitCapture();
+
+        // gUpdatePlayerEntity (800588D4.c:292) calls gUpdateChaseCamera (800569EC.c:228-564)
+        // after gWeaponSlotInput (:290): decode the Select edge (0x40000), cycle info->state 0..6,
+        // gate states 5 and 6 on gTestCameraZoneOverlap (80031B40.c:74-89), and update camera
+        // rotation (+0x70/+0x74/+0x78) and eye (+0x7C/+0x80/+0x84).
+        if (canPollPlayer)
+        {
+            ChaseCamera.Step(padWord, ActiveMapZones, _walker.X, _walker.Z, PlayerCollisionRadius,
+                frozen: _walker.Frozen != 0);
+            ChaseCamera.StepTransform(_walker.X, _walker.Y, _walker.Z, p1AimPoint, _walker.Angle, frameDelta, Map);
+            // gUpdateChaseCamera decays the shake charge by the same elapsed the player update got
+            // (800569EC.c:535-540); gApplyPlayerHealthDamage raised it earlier in this frame (:130).
+            ChaseCamera.DecayShake(ticks);
+        }
+        if (secondFlags is { } secondPadWord && _secondPlayer is { } secondPlayer && (_walkerWorld?.Players ?? 1) >= 2
+            && _secondPlayerUnit?.Dead != true)
+        {
+            uint p2Pad = secondPadWord | _secondPadWord;
+            SecondChaseCamera.Step(p2Pad, ActiveMapZones, secondPlayer.X, secondPlayer.Z, PlayerCollisionRadius,
+                frozen: secondPlayer.Frozen != 0);
+            SecondChaseCamera.StepTransform(secondPlayer.X, secondPlayer.Y, secondPlayer.Z,
+                (secondPlayer.X, secondPlayer.Y, secondPlayer.Z), secondPlayer.Angle, frameDelta, Map);
+            SecondChaseCamera.DecayShake(ticks);
+        }
+        // gUpdateViewAnchorsOnScratchpad (func_80026E5C -> func_80066C9C): update per-view ground
+        // anchors after each view's camera transform is final and before deferred spawns read them.
+        UpdateCameraGroundAnchors();
+        // gRunEntityWorldTick.c:106-113: gStreamDeferredSpawns (8003FF7C) and D_8009F314 drain.
+        StepDeferredSpawns();
         return result;
+        }
+        finally
+        {
+            FlushPendingPeriodicEmitters();
+            _inEntityWorldTick = false;
+        }
     }
 
     /// <summary>
-    /// The entity stages of the solo frame (800271A4.c:177-212) that turn a lethal hit into message 5:
-    /// the cull (:178, func_8004DF28), the deferred updates that send message 4 to every entity whose
-    /// health went below 0 (:182, func_8004CE04), the pair collision of the region pass that delivers
-    /// message 11 (:191, func_80026D5C -&gt; 80062FB4 -&gt; 80062614 -&gt; 800623FC -&gt; 800620D8) and the
-    /// retirement sweep that sends message 5 (:212, func_8004D598). The walker step above stands in
-    /// for the message-6 broadcast of :180, so a shot fired this frame is tested this frame, and a
-    /// lethal hit retires on the next frame, as in retail. A call that advances several frames at once
-    /// runs the stages once, after the batched shot motion.
+    /// func_800588D4 (gUpdatePlayerEntity) for the second player entity: the position words, the
+    /// hit-flash step, the masked control word into the walker or hover integrator
+    /// (<see cref="FutureCop.Game.Mech.MechPlayer.Update"/> on the shared world, the body on port 1),
+    /// then the unit's damage timer and respawn countdown with the checkpoint copy of
+    /// func_80058714:138. Player 2's pickup scan follows both body updates; weapon firing, aim and
+    /// chase camera are still P1-only in the port.
+    /// </summary>
+    private void StepSecondPlayer(MechBody body, PlayerUnit unit, int ticks, int steps, uint flags, AnalogPad pad)
+    {
+        _walkerWorld!.Pads[1] = pad;
+        bool wasDead = unit.Dead;
+        if (!wasDead)
+        {
+            unit.WorldX = body.X;
+            unit.WorldY = body.Y;
+            unit.WorldZ = body.Z;
+        }
+        body.HitControlBlock = unit.HitFlashAfter(ticks);
+        if (!wasDead)
+        {
+            uint padWord = flags | _secondPadWord;
+            _ = FutureCop.Game.Mech.MechPlayer.Update(body, _walkerWorld, ticks, steps, ref padWord, out _);
+        }
+        unit.Tick(ticks);
+        if (wasDead && !unit.Dead)
+        {
+            body.X = unit.WorldX;
+            body.Y = unit.WorldY;
+            body.Z = unit.WorldZ;
+        }
+    }
+
+    /// <summary>
+    /// The retirement stages of the legacy <see cref="AdvanceWalker"/> driver, in the order that path
+    /// always used: the cull (:178, func_8004DF28), the deferred updates that send message 4 to every
+    /// entity whose health went below 0 (:182, func_8004CE04), the pair collision of the region pass
+    /// that delivers message 11 (:191, func_80026D5C -&gt; 80062FB4 -&gt; 80062614 -&gt; 800623FC -&gt;
+    /// 800620D8), the queued command pass and the retirement sweep that sends message 5 (:212,
+    /// func_8004D598). The solo frame runs the same phases in the retail order through
+    /// <see cref="AdvanceSoloFrame"/>.
     /// </summary>
     private void AdvanceRetirement()
     {
         if (_entities is not { } world || _walker is null) return;
-        world.CullActive(_walker.X, _walker.Z);
-        world.ProcessDeferredUpdates();
+        CullActiveSolo();
+        RunDeferredUpdates();
         DeliverShotContacts(world);
-        world.SweepRetired();
+        // A capture script of this step can queue a 0x3D pair through OnPostCaptureScript; the entry
+        // pass applies it before the sweep, as func_8004CECC does. The pending-message timers are
+        // stepped by the session frame in AdvancePurchasePads, so no elapsed time is passed here.
+        DispatchQueuedCommands(0);
+        SweepRetiredEntities();
     }
 
     /// <summary>
@@ -558,12 +2851,16 @@ public sealed class LevelScene
         if (_weapons is not { Shots.Count: > 0 } weapons) return;
         foreach (var shot in weapons.Shots.ToArray())
         {
-            var shotCoord = CollisionCoord.FromFrameBounds(shot.X, shot.Y, shot.Z, shot.Model.FrameBounds);
+            var shotCoord = CollisionCoord.FromModel(shot.X, shot.Y, shot.Z, shot.Model, basis: ShotMotion.FlightBasis(shot.Direction));
             var projectile = new ProjectileContact(Actor.Id, unchecked((short)shot.Definition.ObjWord00),
-                (byte)shot.Definition.ObjWord0E, shot.X, shot.Z);
-            DeliverShotContact(world, projectile, shotCoord);
+                (byte)shot.Definition.ObjWord0E, shot.X, shot.Z, shot.Y,
+                weapons.IsKind15(shot) ? ProjectileBlast.None
+                    : ProjectileBlast.FromDefinition(shot.Definition, shot.Muzzle.X, shot.Muzzle.Y, shot.Muzzle.Z));
+            DeliverShotContact(world, projectile, shotCoord, weapons.ExtraHitTargets, BindShotTargetPose);
             // A contact that was spawned into the list touched an entity: the shot left the weapon.
-            if (projectile.RuntimeId != 0) weapons.Shots.Remove(shot);
+            if (projectile.RuntimeId == 0) continue;
+            if (weapons.IsKind15(shot)) weapons.RetireKind15(shot);
+            else weapons.Shots.Remove(shot);
         }
     }
 
@@ -578,20 +2875,29 @@ public sealed class LevelScene
     /// carry 0x200 (800620D8.c:75; without it no projectile ever hits); the projectile's own message 10
     /// (80036624.c:127-142) only vetoes its owner, its carrier and same-kind projectiles, none of which
     /// is an outpost or child part; the per-cell bucketing of 80062614.c is not modelled because
-    /// 800620D8.c:59 rejects pairs that far apart anyway. The per-part hit test of func_80061CAC is
-    /// stubbed: <see cref="EntityPairCollision.ReachesPartTest"/> reports a hit for the whole
-    /// part, because every Precinct Assault model carries the per-part bit (0x8000000, 8002A5F4.c:133-138).
+    /// 800620D8.c:59 rejects pairs that far apart anyway.
     /// </remarks>
     public static void DeliverShotContact(EntityWorld world, ProjectileContact projectile, CollisionCoord shotCoord)
+        => DeliverShotContact(world, projectile, shotCoord, Array.Empty<LiveEntity>());
+
+    private static void DeliverShotContact(EntityWorld world, ProjectileContact projectile, CollisionCoord shotCoord,
+        IReadOnlyList<LiveEntity> extraHitTargets,
+        Func<LiveEntity, CollisionCoord, CollisionCoord>? bindTargetPose = null)
     {
+        // The Sky Captain keeps its target block through rearm and has no runtime id in the port.
+        // Apply the same pair and message checks, but only require an id for world entries.
+        var candidates = world.Active.ToArray().Where(entity => entity.RuntimeId > 0).Concat(extraHitTargets);
         bool spawned = false;
-        foreach (var entity in world.Active.ToArray())
+        foreach (var entity in candidates)
         {
             if (entity is ProjectileContact) continue;
-            if (entity.RuntimeId <= 0 || (entity.Flags & 4) != 0 || entity.Coord is not { } coord) continue;
+            if ((entity.Flags & 4) != 0 || entity.PairCoord is not { } coord) continue;
             if ((entity.Flags & LiveEntity.PairGateFlag) != 0 && entity.HandleMessage(10, world, projectile) == 0)
                 continue;
-            if (!EntityPairCollision.ReachesPartTest(coord, shotCoord)) continue;
+            // The current damage handlers consume the other entity, not the mask's halfwords.
+            bool hitsBody = EntityPairCollision.ReachesPartTest(coord, shotCoord)
+                && EntityPairCollision.PartHitMask(bindTargetPose?.Invoke(entity, coord) ?? coord, shotCoord) != 0;
+            if (!hitsBody && !ShotHitsLinkedTurretBase(entity, shotCoord)) continue;
             if (!spawned && projectile.RuntimeId == 0)
             {
                 world.Spawn(projectile);
@@ -613,11 +2919,14 @@ public sealed class LevelScene
     /// </summary>
     public PadButtons HeldButtons { get; set; }
 
+    /// <summary>Translated pad word after the player control masks.</summary>
+    public uint ProcessedPadWord { get; private set; }
+
     private uint _padWord;
 
     /// <summary>
     /// The translated pad word gWeaponSlotInput reads (func_800576A8, stored at state + 0x30). The
-    /// caller sets this before <see cref="AdvanceWalker"/>: it is the same word
+    /// caller sets this before <see cref="AdvanceSoloFrame"/>: it is the same word
     /// <see cref="MechInput.TranslatePadButtons"/> produced for the walker, not the raw button set.
     /// </summary>
     public uint HeldPadWord
@@ -626,9 +2935,27 @@ public sealed class LevelScene
         set => _padWord = value;
     }
 
+    private uint _secondPadWord;
+
+    /// <summary>
+    /// The second player's translated pad word, the P2 counterpart of <see cref="HeldPadWord"/>:
+    /// func_800576A8 (gTranslatePadButtons) reads D_8009F7C0[port] per player index and stores the
+    /// result at that player's control block +0x30 (gUpdatePlayerEntity / func_800588D4:258), and
+    /// gWeaponSlotInput (80055E10.c:65) decodes it into the control block's special phase (+0x40).
+    /// The caller sets this before <see cref="AdvanceSoloFrame"/> when a second player is attached;
+    /// it is the translated word, not the raw button set. The pad gate reads P2's own decoded phase,
+    /// never P1's (gTestMapZoneTrigger.c:102, gTestEntityFieldMatch.c:110-125).
+    /// </summary>
+    public uint SecondHeldPadWord
+    {
+        get => _secondPadWord;
+        set => _secondPadWord = value;
+    }
+
     private void UpdateWalkerPose()
     {
-        if (_animateWalker && _walker is { } walker)
+        if (_walker is { } walker && (_animateWalker || _playerAim.Pitch != 0 ||
+            _playerAim.YawOffset != 0 || _poseHeading.HasValue))
         {
             // The drawn frames are the ones the instances carry, never a function of state + 0xBC:
             // the body frame is +0xD4 set by func_800549F0:878/:916 on foot and by
@@ -636,20 +2963,33 @@ public sealed class LevelScene
             // the companion frame is +0xAC of its track (func_80055988:240/:247). func_800597C0:254-269
             // reads state + 0xBC only for the two polygon-group masks. The lift of :235-237 is already
             // in the position (obj + 0x54), so the assembly itself is not raised.
-            int mainFrame = walker.Track.Frame;
-            int companionFrame = walker.CompanionTrack.Clips is null ? -1 : walker.CompanionTrack.Frame;
-            if (_parts[0].Frame != mainFrame || _poseCompanionFrame != companionFrame
-                || _poseProgress != walker.Progress)
+            int mainFrame = _animateWalker ? walker.Track.Frame : _parts[0].Frame;
+            int companionFrame = !_animateWalker ? _parts[1].Frame
+                : walker.CompanionTrack.Clips is null ? -1 : walker.CompanionTrack.Frame;
+            int? heading = _playerAim.Pitch != 0 || _playerAim.YawOffset != 0 ? walker.Angle : null;
+            int roll = heading.HasValue ? walker.Lift : 0;
+            if (_parts[0].Frame != mainFrame || _poseCompanionFrame != companionFrame ||
+                _poseProgress != walker.Progress || _poseHeading != heading || _poseRoll != roll ||
+                _posePitch != _playerAim.Pitch || _poseYawOffset != _playerAim.YawOffset)
             {
+                _poseHeading = heading;
+                _poseRoll = roll;
+                _posePitch = _playerAim.Pitch;
+                _poseYawOffset = _playerAim.YawOffset;
                 _poseProgress = walker.Progress;
                 _poseCompanionFrame = companionFrame;
                 var (mainMask, companionMask) = PlayerForm.Masks(walker.Progress);
-                _parts = PlayerAssembly.Build(Actor, _file.Models, mainFrame, companionFrame, mainMask, companionMask);
+                _parts = PlayerAssembly.Build(Actor, _file.Models, mainFrame, companionFrame, mainMask, companionMask,
+                    heading: heading, pitch: _posePitch, yawOffset: _poseYawOffset, roll: roll);
                 _poseMatrices = _parts.Select(p => p.Matrix).ToArray();
             }
         }
+        if (_weapons is not null) _weapons.WorldAlignedPose = _poseHeading.HasValue;
         ApplyRecoil();
     }
+
+    private int? _poseHeading;
+    private int _poseRoll, _posePitch, _poseYawOffset;
 
     // -1 = no pose built from the walker yet, so the first UpdateWalkerPose always assembles.
     private int _poseProgress = -1;
@@ -720,13 +3060,39 @@ public sealed class LevelScene
     public int MechFaces { get; private set; }
     public IReadOnlyList<int> DrawnSections { get; private set; } = Array.Empty<int>();
     public (int X, int Y, int Z) Eye { get; private set; }
+    /// <summary>View matrix computed by the last <see cref="Render"/> call.</summary>
+    public Gte.Mat? LastView { get; private set; }
 
     /// <summary>
-    /// Ramp table D_800A2630 for the k == 6/7 colour variants. Viewer placeholder, not retail:
-    /// gBuildTilePattern func_800654F8 (which fills it from the SLFX definition and the frame time)
-    /// is not ported, so every entry is the neutral modulation 0x80.
+    /// Ramp table <c>D_800A2630</c> for the <c>k == 6/7</c> colour variants, built by
+    /// <see cref="TilePattern.BuildTilePattern"/> (<c>gBuildTilePattern</c> / <c>func_800654F8</c>)
+    /// from the SLFX tile definition (<see cref="TileDefinitionTable"/>) of the tileset being drawn
+    /// and <see cref="PurchaseFrameTime"/> (<c>D_8009FAA4</c>). Inside <see cref="Render"/> it is
+    /// rebuilt wherever retail's region draw calls <c>gBuildTilePattern</c> (gDrawRegionTiles.c:66-71):
+    /// the cached tileset id starts at -1 every frame, so the first drawn region rebuilds the ramp
+    /// and every later region does so again only when its tileset differs. A mode-0 definition
+    /// therefore moves with <see cref="PurchaseFrameTime"/>, a mode-1 one with the counter table
+    /// <see cref="_tilePatternSource"/>. The constructor also primes the ramp from definition 0 so
+    /// it is not the 0x80 placeholder before the first draw; retail has no such call. The map
+    /// screen's own rebuild (gDrawMapView.c:118) is viewer code that is not ported.
     /// </summary>
     public byte[] Ramp { get; } = Enumerable.Repeat((byte)0x80, 256).ToArray();
+
+    /// <summary>
+    /// The mode-1 source table <c>D_800A2730</c>: 256 countdown counters (<c>[0..0xFF]</c>), their
+    /// reload values (<c>[0x100..0x1FF]</c>), the step remainder byte (<c>[0x200]</c>) and the SLFX
+    /// flag (<c>[0x201]</c> = <c>D_800A2931</c>, set by gParseMapSectionChunks.c:111-113 when a
+    /// definition's top nibble is 1). Zeroed at load like <c>gInitMapTables</c> and ticked once per
+    /// <see cref="AdvanceSoloFrame"/> by <see cref="TilePattern.StepMapTileAnimations"/> from the
+    /// mission PRNG (<c>func_80019668</c>). A zeroed table blends to the flat <c>base &gt;&gt; shift</c>
+    /// ramp, and the first tick reloads every counter at twice its reload value, which the blend
+    /// mirrors back to 0; so the first frames of a mode-1 mission show the flat ramp in retail as
+    /// well, and it only takes shape once the counters have counted past their reload values.
+    /// </summary>
+    private readonly byte[] _tilePatternSource = new byte[0x202];
+
+    /// <summary>Model of the loaded mission by record id (CONFT.MIS model table).</summary>
+    internal Model? ModelById(int id) => _modelsById.TryGetValue(id, out var model) ? model : null;
 
     public LevelScene(string misPath)
     {
@@ -738,11 +3104,23 @@ public sealed class LevelScene
                 _widthsByModelId[model.Id] = model.Widths.TryGetValue(1, out var w) ? w.ToArray() : Array.Empty<short>();
         }
         Map = LevelMap.FromMisFile(misPath);
+        // D_800A2931 as the SLFX parse left it: latched for the whole mission once any definition
+        // has the top nibble 1 (gParseMapSectionChunks.c:111-113), until the next gInitMapTables.
+        _tilePatternSource[0x201] = Map.TileDefinitions.SlfxFlag;
+        if (Map.TileDefinitions.Count > 0)
+            TilePattern.BuildTilePattern(Map.TileDefinitions.Value(0), Ramp, _tilePatternSource, _purchaseFrameTime);
         _textures = TextureBank.FromMisFile(misPath);
+        // gFinishLevelLoad.c:91-103 uploads this STP gray texel for additive primitives.
+        _textures.Vram.LoadRect(0x380, 0x100, 2, 2, new byte[] { 0x10, 0xC2, 0x10, 0xC2, 0x10, 0xC2, 0x10, 0xC2 });
+        _textureAnimations = new TextureAnimationSet(_file.Models);
         // D_800A8EA4 = gTexpageBaseTable[9] = the packed word of Cbmp slot 9 (80063C5C.c:144).
         var hudPage = _textures.Resources.FirstOrDefault(r => r.Id == HudTexpageResourceId);
+        // gDrawTargetMarker uses the preceding entry, D_800A8EA0 (Cbmp slot 8).
+        var lockPage = _textures.Resources.FirstOrDefault(r => r.Id == HudTexpageResourceId - 1);
+        _hudTargetLockTexpageWord = lockPage is null ? 0u : ((uint)lockPage.Clut << 16) | lockPage.Tpage;
         HudTexpageWord = hudPage is null ? 0u : ((uint)hudPage.Clut << 16) | hudPage.Tpage;
         Actor = _file.PlayerActors.FirstOrDefault() ?? throw new InvalidDataException("mission has no player actor");
+        SecondActor = _file.PlayerActors.Count > 1 ? _file.PlayerActors[1] : null;
         _parts = PlayerForm.Build(Actor, _file.Models, 0);
         _poseMatrices = _parts.Select(p => p.Matrix).ToArray();
 
@@ -803,6 +3181,7 @@ public sealed class LevelScene
     /// HUD on its solid-block fallback.
     /// </summary>
     public uint HudTexpageWord { get; }
+    private readonly uint _hudTargetLockTexpageWord;
 
     /// <summary>
     /// Cbmp resource id whose packed word is <c>gTexpageBaseTable[9]</c> = <c>D_800A8EA4</c>.
@@ -814,35 +3193,249 @@ public sealed class LevelScene
     /// <summary>Local y range of the assembled walker in model units (min, max).</summary>
     public (double Min, double Max) MechBounds { get; private set; }
 
+    /// <summary>
+    /// World placements of the pickups the last <see cref="Render"/> drew: exactly one entry per live
+    /// <see cref="WeaponPickup"/>, in archive order. This is the list the draw pass consumes, so it is
+    /// what a test can count without a rasterizer.
+    /// </summary>
+    public IReadOnlyList<PlacedPickup> DrawnPickupPlacements => _drawnPickupPlacements;
+
+    private readonly List<PlacedPickup> _drawnPickupPlacements = new();
+
+    /// <summary>Pickup list of the frame being rendered, or null for the scene's own.</summary>
+    private PickupItems? _renderingPickupField;
+
+    /// <summary>One pickup model at one world position: what the frame draws for a live pickup.</summary>
+    /// <param name="Model">The mission model whose Cobj id the pickup named (null when it has none).</param>
+    /// <param name="X">World x of the placement.</param>
+    /// <param name="Y">World y of the placement.</param>
+    /// <param name="Z">World z of the placement.</param>
+    public readonly record struct PlacedPickup(Model? Model, int X, int Y, int Z);
+
+    /// <summary>
+    /// Viewer mapping of the axis jitter of <c>gUpdateChaseCamera</c> (<c>gUpdateChaseCamera.c:516-533</c>,
+    /// <c>random &lt;&lt; 3</c> along the 4096-fixed camera axes +0x64/+0x58) onto the orbit camera:
+    /// yaw and elevation offsets in degrees, so a hit visibly kicks the rendered view while the
+    /// shake charge decays. A zero charge leaves the camera unchanged.
+    /// </summary>
+    private const double ShakeDegreesPerJitter = 360.0 / 4096.0 * 8.0 / 16.0;
+
+    private static LevelCamera ApplyCameraShake(LevelCamera camera, ChaseCameraState chase)
+    {
+        var (axis64, axis58) = chase.ShakeJitter();
+        if (axis64 == 0 && axis58 == 0) return camera;
+        double yaw = ((camera.Yaw + axis64 * ShakeDegreesPerJitter) % 360.0 + 360.0) % 360.0;
+        double elevation = Math.Clamp(camera.Elevation + axis58 * ShakeDegreesPerJitter, 5.0, 85.0);
+        return camera with { Yaw = yaw, Elevation = elevation };
+    }
+
     /// <summary>Renders one frame. Returns the number of drawn primitives.</summary>
-    public int Render(LevelCamera camera)
+    /// <param name="camera">Camera to render from.</param>
+    /// <param name="pickupField">
+    /// Pickup list for this frame, or null for the scene's own. The draw path is identical either
+    /// way, so a test can feed a field the retail archive cannot produce (a record without an aRSL
+    /// Cobj entry) and read <see cref="DrawnPickupPlacements"/> back without a rasterizer.
+    /// </param>
+    public int Render(LevelCamera camera, WeaponPickups? pickupField = null)
     {
         if (Sink is null) Array.Clear(Rgb);
-        // View of the mech-local frame (model units, pivot = walker centre). Viewer camera, not the
-        // retail chase camera func_800569EC.
-        var view = ViewTransform.Turn(camera.Yaw, camera.Elevation, _mechCx, _mechCy, _mechCz, camera.Distance);
+        return RenderPass(camera, pickupField, SoloPass(), ChaseCamera);
+    }
+
+    /// <summary>
+    /// One region pass of the frame (<c>gRunRegionPass(view, player)</c>): which player's view is
+    /// drawn, the world origin every placement is taken relative to, the GTE setup the pass
+    /// projects with and the screen rectangle it lands in.
+    /// </summary>
+    /// <param name="Player">View index: 0 for player 1, 1 for player 2.</param>
+    /// <param name="Origin">World origin of the pass: the viewing player's position.</param>
+    /// <param name="PlayerCount">gPlayerCount (<c>D_8009FA0C</c>): 1 selects the 0x140-wide projection.</param>
+    /// <param name="Ofx">GTE OFX (16.16) of the pass.</param>
+    /// <param name="OffsetX">Draw offset x of the sub-screen (gSubmitRenderFrame.c:251-289).</param>
+    /// <param name="ClipX0">First screen column of the sub-screen draw area.</param>
+    /// <param name="ClipX1">One past the last screen column of the sub-screen draw area.</param>
+    internal readonly record struct ViewPass(int Player, (int X, int Y, int Z) Origin, int PlayerCount, int Ofx,
+        int OffsetX, int ClipX0, int ClipX1);
+
+    /// <summary>
+    /// The pass being rendered, or null outside a render. Null reads as <see cref="SoloPass"/>, so the
+    /// helpers that tests call between frames keep the solo projection relative to
+    /// <see cref="MechWorld"/>.
+    /// </summary>
+    private ViewPass? _pass;
+
+    private ViewPass Pass => _pass ?? SoloPass();
+
+    /// <summary>The one-player pass: player 1 at <see cref="MechWorld"/>, OFX 0xA0, the full 0x140 columns.</summary>
+    private ViewPass SoloPass() => new(0, MechWorld, 1, Ofx, 0, 0, Width);
+
+    /// <summary>
+    /// Per-pass record of the last <see cref="RenderSplit"/>: the inputs of the pass and what its
+    /// terrain stage produced, and the scene nodes its node loop considered. Filled only by split
+    /// rendering; the solo frame records nothing.
+    /// </summary>
+    internal sealed record SplitPassStats(ViewPass Pass, (int X, int Y, int Z) Eye, Gte.Mat View,
+        (int CellZ, int CellX) CellOrigin, CellWindowEntry[] Window, IReadOnlyList<int> DrawnSections,
+        IReadOnlyList<uint[]> TerrainPackets, int VisibleCells, int TilePackets, int MechFaces,
+        int PeriodicParticleTiles, int QueuedPrimitives, IReadOnlyList<SceneNodePass> SceneNodes,
+        int DrawnSceneProps);
+
+    private readonly SplitPassStats?[] _splitPasses = new SplitPassStats?[2];
+    private List<uint[]>? _passTerrainPackets;
+    private (int CellZ, int CellX) _passCellOrigin;
+    private CellWindowEntry[]? _passWindow;
+
+    /// <summary>The two passes of the last <see cref="RenderSplit"/> (player 1, then player 2).</summary>
+    internal IReadOnlyList<SplitPassStats?> LastSplitPasses => _splitPasses;
+
+    /// <summary>
+    /// Renders the two-player frame of <c>gRunSessionFrame.c:236-313</c> into <see cref="Rgb"/>: the
+    /// region pass of player 1's view into the left sub-screen, then player 2's into the right one.
+    /// Both passes run with gPlayerCount 2, i.e. <c>gSetGeomOffsetAndH(0x50, 0x78, 0x200)</c>
+    /// (gRunScreenModule.c:80) and the 0xA0-wide clip of the projection helpers; sub-screen 1 is
+    /// drawn with the draw offset +0xA0 and the draw area [0xA0, 0x140) (gSubmitRenderFrame.c:251-289).
+    /// Nothing is simulated: both views show the same frame.
+    /// </summary>
+    /// <remarks>
+    /// Afterwards player 1's view is current again (eye, view matrix, listener yaw, the frame
+    /// counters and the scene-node diagnostics), as retail re-selects player 1's view record after the sub-screens
+    /// (gRunSessionFrame.c:315). Not modelled: the point tiles of the kind-0x5E emitters, which are
+    /// left out of both passes until todo 213 gives them the half-screen projection, player 2's own
+    /// mech (todo 214), and the flag 0x20 that hides the other player in some camera states
+    /// (gRunSessionFrame.c:239-243, 278-282). The GPU sink path draws one view only.
+    /// </remarks>
+    /// <param name="first">Camera of player 1's view.</param>
+    /// <param name="second">Camera of player 2's view.</param>
+    public void RenderSplit(LevelCamera first, LevelCamera second)
+    {
+        ArgumentNullException.ThrowIfNull(first);
+        ArgumentNullException.ThrowIfNull(second);
+        if (_secondPlayer is not { } secondPlayer || (_walkerWorld?.Players ?? 1) != 2)
+            throw new InvalidOperationException("split rendering needs the second player (EnableSecondPlayer)");
+        if (Sink is not null)
+            throw new InvalidOperationException("split rendering draws into Rgb; the GPU sink path has one view");
+
+        Array.Clear(Rgb);
+        _splitPasses[0] = _splitPasses[1] = null;
+        var firstPass = new ViewPass(0, MechWorld, 2, SplitOfx, 0, 0, SubScreenWidth);
+        var secondPass = new ViewPass(1, (secondPlayer.X, secondPlayer.Y, secondPlayer.Z), 2, SplitOfx,
+            SubScreenWidth, SubScreenWidth, 2 * SubScreenWidth);
+        RenderPass(first, null, firstPass, ChaseCamera);
+        var p1 = CaptureViewState();
+        RenderPass(second, null, secondPass, SecondChaseCamera);
+        RestoreViewState(p1);
+    }
+
+    /// <summary>The per-frame view outputs a later pass overwrites; see <see cref="RenderSplit"/>.</summary>
+    private sealed record ViewState((int X, int Y, int Z) Eye, Gte.Mat? View, int CameraAngle,
+        int VisibleCells, IReadOnlyList<int> DrawnSections, int TilePackets, int MechFaces,
+        int ScenePropPrimitives, int VisibleSceneProps, int BeamQuadPrimitives, int EnemyShotPrimitives,
+        int PickupPrimitives, int ElevatorPrimitives, int BuiltUnitPrimitives, int SpawnedUnitPrimitives,
+        int CactLinkedPropPrimitives, int PeriodicParticleTiles, int WeaponEffectLines, int DeathEffectLines,
+        int EnemyShotLines, int EnemyMuzzleEffectLines, int SkyCaptainPrimitives, int PadMarkerLines,
+        int DrawnSceneProps, SceneNodePass[] SceneNodePasses);
+
+    private ViewState CaptureViewState() => new(Eye, LastView, _lastCameraAngle, VisibleCells, DrawnSections,
+        TilePackets, MechFaces, ScenePropPrimitives, VisibleSceneProps, BeamQuadPrimitives, EnemyShotPrimitives,
+        PickupPrimitives, ElevatorPrimitives, BuiltUnitPrimitives, SpawnedUnitPrimitives, CactLinkedPropPrimitives,
+        PeriodicParticleTiles, WeaponEffectLines, DeathEffectLines, EnemyShotLines, EnemyMuzzleEffectLines,
+        SkyCaptainPrimitives, PadMarkerLines, DrawnSceneProps, _sceneNodePasses.ToArray());
+
+    private void RestoreViewState(ViewState v)
+    {
+        Eye = v.Eye;
+        LastView = v.View;
+        _lastCameraAngle = v.CameraAngle;
+        VisibleCells = v.VisibleCells;
+        DrawnSections = v.DrawnSections;
+        TilePackets = v.TilePackets;
+        MechFaces = v.MechFaces;
+        ScenePropPrimitives = v.ScenePropPrimitives;
+        VisibleSceneProps = v.VisibleSceneProps;
+        BeamQuadPrimitives = v.BeamQuadPrimitives;
+        EnemyShotPrimitives = v.EnemyShotPrimitives;
+        PickupPrimitives = v.PickupPrimitives;
+        ElevatorPrimitives = v.ElevatorPrimitives;
+        BuiltUnitPrimitives = v.BuiltUnitPrimitives;
+        SpawnedUnitPrimitives = v.SpawnedUnitPrimitives;
+        CactLinkedPropPrimitives = v.CactLinkedPropPrimitives;
+        PeriodicParticleTiles = v.PeriodicParticleTiles;
+        WeaponEffectLines = v.WeaponEffectLines;
+        DeathEffectLines = v.DeathEffectLines;
+        EnemyShotLines = v.EnemyShotLines;
+        EnemyMuzzleEffectLines = v.EnemyMuzzleEffectLines;
+        SkyCaptainPrimitives = v.SkyCaptainPrimitives;
+        PadMarkerLines = v.PadMarkerLines;
+        DrawnSceneProps = v.DrawnSceneProps;
+        _sceneNodePasses.Clear();
+        _sceneNodePasses.AddRange(v.SceneNodePasses);
+    }
+
+    private int RenderPass(LevelCamera camera, WeaponPickups? pickupField, ViewPass pass, ChaseCameraState chase)
+    {
+        _pass = pass;
+        bool split = pass.PlayerCount != 1;
+        _passTerrainPackets = split ? new List<uint[]>() : null;
+        try
+        {
+            int queued = RenderPassBody(camera, pickupField, pass, chase);
+            if (split)
+                _splitPasses[pass.Player] = new SplitPassStats(pass, Eye, LastView!.Value, _passCellOrigin, _passWindow!,
+                    DrawnSections, _passTerrainPackets!, VisibleCells, TilePackets, MechFaces,
+                    PeriodicParticleTiles, queued, _sceneNodePasses.ToArray(), DrawnSceneProps);
+            return queued;
+        }
+        finally
+        {
+            _pass = null;
+            _passTerrainPackets = null;
+            _passWindow = null;
+        }
+    }
+
+    private int RenderPassBody(LevelCamera camera, WeaponPickups? pickupField, ViewPass pass, ChaseCameraState chase)
+    {
+        _renderingPickupField = pickupField is null
+            ? null
+            : new PickupItems(pickupField, new PlayerResupplyState(new WeaponSlots()));
+        var origin = pass.Origin;
+        // View of the mech-local frame (model units, pivot = walker centre), applying the active
+        // retail chase-camera preset offset (D_8009AEC4[PresetState] / D_8009AD08, 800569EC.c:305-513)
+        // and the shake jitter of the current hit (gUpdateChaseCamera.c:516-533) of this view's
+        // chase camera.
+        var effective = ApplyCameraShake(camera.ResolvePreset(), chase);
+        var view = ViewTransform.Turn(effective.Yaw, effective.Elevation, _mechCx, _mechCy, _mechCz, effective.Distance);
+        LastView = view;
+        // The listener yaw of positional SFX (D_800A1920[0].angle): the active view's camera yaw in
+        // 4096-step units (gSetPositionAngleEntry.c stores (angle + 0x1000) % 0x1000).
+        _lastCameraAngle = unchecked((int)Math.Round(effective.Yaw * 4096.0 / 360.0)) & 0xFFF;
+        _hasEye = true;
 
         // Eye in mech-local model units: camera = A p + T/16 vanishes at the eye -> e = -A^T T / 16.
         double[] t = { view.Tx / 16.0, view.Ty / 16.0, view.Tz / 16.0 };
         double A(int i, int j) => view.W[i + 3 * j] / 65536.0;
         double ex = 0, ey = 0, ez = 0;
         for (int i = 0; i < 3; i++) { ex -= A(i, 0) * t[i]; ey -= A(i, 1) * t[i]; ez -= A(i, 2) * t[i]; }
-        // Mech-local model units -> world units (x16); the mech stands at MechWorld with its local
-        // origin on the ground (world y up). The local frame is not rotated against the world.
-        var eye = (MechWorld.X + (int)Math.Round(ex * 16), MechWorld.Y + (int)Math.Round(ey * 16),
-            MechWorld.Z + (int)Math.Round(ez * 16));
+        // Mech-local model units -> world units (x16); the viewing player stands at the pass origin
+        // with its local origin on the ground (world y up). The local frame is not rotated against
+        // the world.
+        var eye = (origin.X + (int)Math.Round(ex * 16), origin.Y + (int)Math.Round(ey * 16),
+            origin.Z + (int)Math.Round(ez * 16));
         Eye = eye;
-        var pivotWorld = (X: MechWorld.X + _mechCx * 16, Z: MechWorld.Z + _mechCz * 16);
+        var pivotWorld = (X: origin.X + _mechCx * 16, Z: origin.Z + _mechCz * 16);
 
         var rotation = Gte.Load(view with { Tx = 0, Ty = 0, Tz = 0 });
-        var gte = new TerrainRender.GteSetup(rotation, Focal, Ofx, Ofy, 1);
+        var gte = new TerrainRender.GteSetup(rotation, Focal, pass.Ofx, Ofy, pass.PlayerCount);
 
-        // gUpdateCameraAnchor: window origin = (look-at ground point >> 17) - 2 on both axes.
-        int originZ = (pivotWorld.Z >> 17) - 2, originX = (pivotWorld.X >> 17) - 2;
-        var window = CellWindow.Sample(Map, eye.Item1, eye.Item2, eye.Item3, originZ, originX, 1, rotation);
+        // gUpdateCameraAnchor: window origin = (projected ground anchor >> 17) - 2 on both axes.
+        var (originZ, originX) = CellWindowOrigin(pass.Player, pivotWorld);
+        var window = CellWindow.Sample(Map, eye.Item1, eye.Item2, eye.Item3, originZ, originX, pass.PlayerCount, rotation);
+        _passCellOrigin = (originZ, originX);
+        _passWindow = window;
 
         _drawQueue.Clear();
         int drawOrder = 0;
+        int lastTileSet = -1;
         var ctx = new TerrainRender.EmitContext(_texpages, Ramp, 0);
         var drawn = new List<int>();
         int packetsTotal = 0;
@@ -856,6 +3449,11 @@ public sealed class LevelScene
                 // A window cell whose section is missing in the map (corrupt or partial level data)
                 // is drawn as empty instead of failing the whole frame.
                 if (Map.Section(entry.SectionId) is not { } section) continue;
+                if (section.TileSet != -1 && section.TileSet != lastTileSet)
+                {
+                    lastTileSet = section.TileSet;
+                    TilePattern.BuildTilePattern(Map.TileDefinitions.Value(lastTileSet), Ramp, _tilePatternSource, _purchaseFrameTime);
+                }
                 drawn.Add(entry.SectionId);
                 var buffer = _vertexBuffer;
                 TerrainRender.ProjectGrid(section, buffer, entry.X, entry.Y, entry.Z, (uint)entry.Mask << 16, gte);
@@ -872,6 +3470,7 @@ public sealed class LevelScene
                         mask >>= 1;
                     }
                 packetsTotal += packets.Count;
+                _passTerrainPackets?.AddRange(packets);
                 foreach (var packet in packets)
                 {
                     // Packet depth: the 24-bit field of the tag word, sign-extended like the original.
@@ -887,29 +3486,108 @@ public sealed class LevelScene
         DrawnSections = drawn;
         TilePackets = packetsTotal;
 
+        // Static scene nodes of the deferred-scene branch (Cact type 0x60): the node lives in the
+        // (x >> 17, z >> 17) bucket of the rotated 3DBB bound centre (gSpawnSceneNode.c:360-431) and
+        // gDrawCellWindowModels.c:141-146 only draws buckets inside the current 5x5 cell window whose
+        // mask is non-zero, then skips the node when its hide bit is set (:150) and draws it with the
+        // yaw and frame the frame clock produces (:154-223), and requires the node's own sub-cell band
+        // to share a sub-cell with the cell mask (:153).
+        int scenePropPrims = 0;
+        int visibleProps = 0;
+        int drawnProps = 0;
+        _sceneNodePasses.Clear();
+        if (!ScenePropsDisabled && ObjectRegistry.SceneRenderProps.Count > 0)
+        {
+            var propBasis = new int[9];
+            foreach (var prop in ObjectRegistry.SceneRenderProps)
+            {
+                // Type 12 uses this pass as a stand-in for the retail entity message-3 draw.
+                if (prop is PlacedProp placed && (placed.ObjectFlags & 0x20) != 0) continue;
+                // Type 25 draws through gEntityBaseHandler message 3 as well (gHandleMoverEntityMsg.c:51-52).
+                if (prop is MoverObject mover && (mover.ObjectFlags & 0x20) != 0) continue;
+                int row = prop.Row - originX, column = prop.Column - originZ;
+                if ((uint)row >= 5 || (uint)column >= 5) continue;
+                if (window[row * 5 + column].Mask == 0) continue;
+                visibleProps++;
+                // gDrawCellWindowModels.c:150: a node whose flag byte carries bit 0x10 is not drawn at
+                // all (script command 0x1B sets and clears that bit, so it stays readable here). A node
+                // command 0x19 retired is gone from the retail bucket entirely.
+                SceneNodeState? node = prop is SceneProp sceneProp ? NodeState(sceneProp) : null;
+                if (node is { Hidden: true } or { Retired: true }) continue;
+                prop.Basis(propBasis);
+                // gDrawCellWindowModels.c:184-223: the drawn yaw of the frame replaces the static basis
+                // entries, so a spinning or sweeping node turns with the frame clock.
+                int sin = propBasis[6], cos = propBasis[0];
+                if (node is not null) (sin, cos) = node.StepRotation(_purchaseFrameTime, propBasis);
+                // gDrawCellWindowModels.c:154-183: the frame index of the clock drives which vertex chunk
+                // (4DVL chunk frame + 1) the model is drawn from.
+                int frame = 0;
+                bool queued = false;
+                ushort band = 0;
+                uint cellMask = (uint)window[row * 5 + column].Mask;
+                if (_modelsById.TryGetValue(prop.ModelId, out var propModel))
+                {
+                    // gDrawCellWindowModels.c:153: the node is only drawn when its own band word shares a
+                    // sub-cell with the cell mask, i.e. when its footprint is not in a culled corner. The
+                    // animation below only runs inside that test, like the original's nesting.
+                    bool inBand = true;
+                    if (node is not null)
+                    {
+                        band = node.SubcellBand(propModel);
+                        inBand = (cellMask & band) != 0;
+                    }
+                    if (inBand && node is not null)
+                        frame = node.StepFrame(_purchaseFrameTime, propModel, _csacSpawner is { } spawner ? spawner.Random.Next : null);
+                    if (inBand && propModel.Vertices.TryGetValue(frame + 1, out var propVerts) && propVerts.Count > 0)
+                    {
+                        var local = new Gte.Mat(propBasis,
+                            ((prop.X - origin.X) >> 4) << 4,
+                            ((prop.Y - origin.Y) >> 4) << 4,
+                            ((prop.Z - origin.Z) >> 4) << 4);
+                        var matrix = ScriptRender.Compose(local, view);
+                        scenePropPrims += QueueModel(propModel, propVerts, frame, matrix, 0xFF, ref drawOrder);
+                        queued = true;
+                        // gDrawCellWindowModels.c:236-237: assign or refresh positional voice when node +0x57 != 0.
+                        if (prop is SceneProp voiced && voiced.Voice != 0)
+                            AssignSceneSoundVoice(voiced);
+                    }
+                }
+                if (queued) drawnProps++;
+                if (prop is SceneProp considered)
+                    _sceneNodePasses.Add(new SceneNodePass(considered.Id, considered.ModelId, queued, sin, cos, frame, band, cellMask));
+            }
+        }
+        ScenePropPrimitives = scenePropPrims;
+        VisibleSceneProps = visibleProps;
+        DrawnSceneProps = drawnProps;
+
         // The walker: mech-local parts composed with the view, the same path as WireframeScene.
         int mechFaces = 0;
         var bodyView = view;
-        if (_animateWalker && _walker is { Angle: not 0 } walker)
+        // Player 1's mech in model units from the pass origin: zero in the solo pass and in player
+        // 1's own split pass, P1 - P2 in player 2's pass, where retail draws player 1 as one more
+        // entity of the view.
+        int mx = (MechWorld.X - origin.X) >> 4, my = (MechWorld.Y - origin.Y) >> 4, mz = (MechWorld.Z - origin.Z) >> 4;
+        bool mechOffset = (mx | my | mz) != 0;
+        if (!_poseHeading.HasValue && _animateWalker && _walker is { Angle: not 0 } walker)
         {
             var (sin, cos) = MechMath.SinCos(walker.Angle);
-            var heading = new Gte.Mat(new[] { cos, 0, -sin, 0, 0x10000, 0, sin, 0, cos }, 0, 0, 0);
+            var heading = new Gte.Mat(new[] { cos, 0, -sin, 0, 0x10000, 0, sin, 0, cos }, mx << 4, my << 4, mz << 4);
             bodyView = ScriptRender.Compose(heading, view);
         }
-        foreach (var part in DrawMech ? _parts : Array.Empty<PlayerPart>())
+        else if (mechOffset)
+        {
+            bodyView = ScriptRender.Compose(new Gte.Mat(IdentityRotation, mx << 4, my << 4, mz << 4), view);
+        }
+        // gRetirePlayerUnit.c:110-111 sets 0x800000 on the dead player, which hides the corpse in the
+        // retail submit pass: the body is not drawn while the player unit waits out its respawn
+        // countdown, and comes back with the respawn. DrawMech stays the host's own visibility flag.
+        foreach (var part in DrawMech && _playerUnit is not { Dead: true } ? _parts : Array.Empty<PlayerPart>())
         {
             // A model without the requested frame chunk is left out of the frame.
             if (!part.Model.Vertices.TryGetValue(part.Model.IsScripted ? 1 : part.Frame + 1, out var partVerts)) continue;
             var composed = ScriptRender.Compose(part.Matrix, bodyView);
-            var projected = part.Model.IsScripted
-                ? ScriptRender.Project(part.Model, partVerts, part.Frame, composed, Focal, Ofx, Ofy, 1)
-                : ModelRender.Project(Gte.Load(composed), partVerts, Focal, Ofx, Ofy, 1);
-            var widths = part.Model.Widths.TryGetValue(1, out var pw) ? pw.ToArray() : Array.Empty<short>();
-            foreach (var face in ModelRender.WalkTextured(part.Model.Polygons, projected, widths, part.Mask, 0))
-            {
-                _drawQueue.Add(new DrawItem { Key = face.Work.Z, Order = drawOrder++, Face = face, Model = part.Model });
-                mechFaces++;
-            }
+            mechFaces += QueueModel(part.Model, partVerts, part.Frame, composed, part.Mask, ref drawOrder);
         }
         MechFaces = mechFaces;
 
@@ -921,74 +3599,79 @@ public sealed class LevelScene
             {
                 if (!shot.Model.Vertices.TryGetValue(1, out var shotVerts) || shotVerts.Count == 0) continue;
                 var shotMatrix = ShotMatrix(shot, view);
-                var projected = shot.Model.IsScripted
-                    ? ScriptRender.Project(shot.Model, shotVerts, 0, shotMatrix, Focal, Ofx, Ofy, 1)
-                    : ModelRender.Project(Gte.Load(shotMatrix), shotVerts, Focal, Ofx, Ofy, 1);
-                var shotWidths = shot.Model.Widths.TryGetValue(1, out var sw) ? sw.ToArray() : Array.Empty<short>();
-                foreach (var face in ModelRender.WalkTextured(shot.Model.Polygons, projected, shotWidths, 0xFF, 0))
-                    _drawQueue.Add(new DrawItem { Key = face.Work.Z, Order = drawOrder++, Face = face, Model = shot.Model });
+                QueueModel(shot.Model, shotVerts, 0, shotMatrix, 0xFF, ref drawOrder);
             }
         }
 
+        // Live beam geometry (gBeamPartUpdate.c:389-422): ribbons, tracers and chain arcs queued as
+        // flat quads into the same painter's-order list, so they sort with the scene instead of the
+        // old post-sort 1px line pass.
+        BeamQuadPrimitives = _weapons is null ? 0 : QueueBeamGeometry(view, ref drawOrder);
+
+        // Enemy direct shots in flight (func_8005E47C, 8005F6E8.c:414): the bolt model the attack
+        // definition's +0x20 aRSL entry resolves to, flown by LevelEnemyFire.Tick, drawn with the
+        // same flight-basis matrix path as the player's shots above.
+        EnemyShotPrimitives = QueueEnemyShots(view, ref drawOrder);
+
         // Weapon pickups lying on the map (func_8002FA20). Same pipeline as the shots: local offset
         // from the mech origin, no rotation, sorted into the shared list by depth.
-        if (_pickups is { RemainingCount: > 0 } pickups)
+        // One model at one position per live pickup: a record whose ModelId names no mission model
+        // (WeaponPickups.NoModel, i.e. no aRSL Cobj entry) adds no model, like the null instance
+        // func_8002ACB4:60-62 skips, and is still listed so the count stays one entry per pickup.
+        _drawnPickupPlacements.Clear();
+        int pickupPrims = 0;
+        if ((_renderingPickupField ?? _pickups) is { RemainingCount: > 0 } pickups)
         {
             foreach (var item in pickups.Items)
             {
                 if (item.Collected) continue;
-                var model = _file.Models.FirstOrDefault(m => m.Id == item.ModelId);
-                if (model is null) continue;
-                if (!model.Vertices.TryGetValue(1, out var verts) || verts.Count == 0) continue;
+                _modelsById.TryGetValue(item.ModelId, out var model);
+                List<Vertex>? frame = null;
+                if (model is not null && (!model.Vertices.TryGetValue(1, out frame) || frame.Count == 0))
+                    model = null;
+
+                _drawnPickupPlacements.Add(new PlacedPickup(model, item.X, item.Y, item.Z));
+                if (model is null || frame is null) continue;
                 var pickupMatrix = PickupMatrix(item, view);
-                var projected = model.IsScripted
-                    ? ScriptRender.Project(model, verts, 0, pickupMatrix, Focal, Ofx, Ofy, 1)
-                    : ModelRender.Project(Gte.Load(pickupMatrix), verts, Focal, Ofx, Ofy, 1);
-                var widths = model.Widths.TryGetValue(1, out var pw) ? pw.ToArray() : Array.Empty<short>();
-                foreach (var face in ModelRender.WalkTextured(model.Polygons, projected, widths, 0xFF, 0))
-                    _drawQueue.Add(new DrawItem { Key = face.Work.Z, Order = drawOrder++, Face = face, Model = model });
+                pickupPrims += QueueModel(model, frame, 0, pickupMatrix, 0xFF, ref drawOrder);
             }
         }
+        PickupPrimitives = pickupPrims;
+        QueueTerrainSigns(view, ref drawOrder);
 
         // Outposts (type 0x24): the record's own model and the child gInitObjectFromDef spawns from the
         // second aRSL model (8002C584.c:286-295), both at the outpost position, unrotated like pickups.
         if (_objectives is { } objectives)
         {
             foreach (var objective in objectives.Objectives)
-                foreach (int modelId in new[] { objective.ModelId, objective.ChildModelId })
+            {
+                for (int slot = 0; slot < 2; slot++)
                 {
-                    var model = _file.Models.FirstOrDefault(m => m.Id == modelId);
-                    if (model is null || !model.Vertices.TryGetValue(1, out var verts) || verts.Count == 0) continue;
+                    int modelId = slot == 0 ? objective.ModelId : objective.ChildModelId;
+                    if (!_modelsById.TryGetValue(modelId, out var model)
+                        || !model.Vertices.TryGetValue(1, out var verts) || verts.Count == 0) continue;
                     var matrix = PlacedMatrix(objective.X, objective.Y, objective.Z, view);
-                    var projected = model.IsScripted
-                        ? ScriptRender.Project(model, verts, 0, matrix, Focal, Ofx, Ofy, 1)
-                        : ModelRender.Project(Gte.Load(matrix), verts, Focal, Ofx, Ofy, 1);
-                    var widths = model.Widths.TryGetValue(1, out var ow) ? ow.ToArray() : Array.Empty<short>();
-                    foreach (var face in ModelRender.WalkTextured(model.Polygons, projected, widths, 0xFF, 0))
-                        _drawQueue.Add(new DrawItem { Key = face.Work.Z, Order = drawOrder++, Face = face, Model = model });
+                    QueueModel(model, verts, 0, matrix, 0xFF, ref drawOrder);
                 }
+            }
         }
 
         // Sky Captain: its record model placed with the body basis (+0x2C rows) at +0x50. First light;
         // the row/column convention of the basis against the GTE matrix is not verified yet.
         int skyCaptain = 0;
-        if (_skyCaptain is { Visible: true } sky && _file.Models.FirstOrDefault(m => m.Id == sky.ModelId) is { } skyModel
-            && skyModel.Vertices.TryGetValue(1, out var skyVerts) && skyVerts.Count > 0)
+        if (_skyCaptain is { Visible: true } sky && _modelsById.TryGetValue(sky.ModelId, out var skyModel))
         {
             var body = sky.Drone!.Body;
-            var r = body.BasisRows;
-            var local = new Gte.Mat(new[] { r[0][0], r[0][1], r[0][2], r[1][0], r[1][1], r[1][2], r[2][0], r[2][1], r[2][2] },
-                ((body.Pos[0] - MechWorld.X) >> 4) << 4, ((body.Pos[1] - MechWorld.Y) >> 4) << 4,
-                ((body.Pos[2] - MechWorld.Z) >> 4) << 4);
-            var matrix = ScriptRender.Compose(local, view);
-            var projected = skyModel.IsScripted
-                ? ScriptRender.Project(skyModel, skyVerts, 0, matrix, Focal, Ofx, Ofy, 1)
-                : ModelRender.Project(Gte.Load(matrix), skyVerts, Focal, Ofx, Ofy, 1);
-            var widths = skyModel.Widths.TryGetValue(1, out var kw) ? kw.ToArray() : Array.Empty<short>();
-            foreach (var face in ModelRender.WalkTextured(skyModel.Polygons, projected, widths, 0xFF, 0))
+            // 800324E0.c:163-164 advances +0x120 and hands +0x12C to gSetModelFrame.
+            int skyFrame = Math.Max(0, (int)(body.Animation?.Frame ?? 0));
+            if (skyModel.Vertices.TryGetValue(skyFrame + 1, out var skyVerts) && skyVerts.Count > 0)
             {
-                _drawQueue.Add(new DrawItem { Key = face.Work.Z, Order = drawOrder++, Face = face, Model = skyModel });
-                skyCaptain++;
+                var r = body.BasisRows;
+                var local = new Gte.Mat(new[] { r[0][0], r[0][1], r[0][2], r[1][0], r[1][1], r[1][2], r[2][0], r[2][1], r[2][2] },
+                    ((body.Pos[0] - origin.X) >> 4) << 4, ((body.Pos[1] - origin.Y) >> 4) << 4,
+                    ((body.Pos[2] - origin.Z) >> 4) << 4);
+                var matrix = ScriptRender.Compose(local, view);
+                skyCaptain += QueueModel(skyModel, skyVerts, skyFrame, matrix, 0xFF, ref drawOrder);
             }
         }
 
@@ -1004,20 +3687,12 @@ public sealed class LevelScene
                 if (!_modelsById.TryGetValue(modelId, out var model)
                     || !model.Vertices.TryGetValue(1, out var verts) || verts.Count == 0) continue;
                 MechWalker.RotationMatrix(lift.Angle, 0, 0, liftBasis);
-                var local = new Gte.Mat(liftBasis.ToArray(),
-                    ((lift.X - MechWorld.X) >> 4) << 4,
-                    ((lift.Y - MechWorld.Y) >> 4) << 4,
-                    ((lift.Z - MechWorld.Z) >> 4) << 4);
+                var local = new Gte.Mat(liftBasis,
+                    ((lift.X - origin.X) >> 4) << 4,
+                    ((lift.Y - origin.Y) >> 4) << 4,
+                    ((lift.Z - origin.Z) >> 4) << 4);
                 var matrix = ScriptRender.Compose(local, view);
-                var projected = model.IsScripted
-                    ? ScriptRender.Project(model, verts, 0, matrix, Focal, Ofx, Ofy, 1)
-                    : ModelRender.Project(Gte.Load(matrix), verts, Focal, Ofx, Ofy, 1);
-                var widths = _widthsByModelId.TryGetValue(model.Id, out var lw) ? lw : Array.Empty<short>();
-                foreach (var face in ModelRender.WalkTextured(model.Polygons, projected, widths, 0xFF, 0))
-                {
-                    _drawQueue.Add(new DrawItem { Key = face.Work.Z, Order = drawOrder++, Face = face, Model = model });
-                    elevatorPrims++;
-                }
+                elevatorPrims += QueueModel(model, verts, 0, matrix, 0xFF, ref drawOrder);
             }
         }
         ElevatorPrimitives = elevatorPrims;
@@ -1036,18 +3711,10 @@ public sealed class LevelScene
                     unit.DirZ, 0, -unit.DirX,
                     0, 0x10000, 0,
                     unit.DirX, 0, unit.DirZ,
-                }, ((unit.X - MechWorld.X) >> 4) << 4, ((unit.Y - MechWorld.Y) >> 4) << 4,
-                    ((unit.Z - MechWorld.Z) >> 4) << 4);
+                }, ((unit.X - origin.X) >> 4) << 4, ((unit.Y - origin.Y) >> 4) << 4,
+                    ((unit.Z - origin.Z) >> 4) << 4);
                 var matrix = ScriptRender.Compose(local, view);
-                var projected = model.IsScripted
-                    ? ScriptRender.Project(model, verts, 0, matrix, Focal, Ofx, Ofy, 1)
-                    : ModelRender.Project(Gte.Load(matrix), verts, Focal, Ofx, Ofy, 1);
-                var widths = _widthsByModelId.TryGetValue(model.Id, out var uw) ? uw : Array.Empty<short>();
-                foreach (var face in ModelRender.WalkTextured(model.Polygons, projected, widths, 0xFF, 0))
-                {
-                    _drawQueue.Add(new DrawItem { Key = face.Work.Z, Order = drawOrder++, Face = face, Model = model });
-                    builtUnits++;
-                }
+                builtUnits += QueueModel(model, verts, 0, matrix, 0xFF, ref drawOrder);
             }
         }
         BuiltUnitPrimitives = builtUnits;
@@ -1056,42 +3723,91 @@ public sealed class LevelScene
         // 8006125C.c:74-76 adds them through gSpawnTargetableEntityId. Retirement clears the
         // runtime id (8004D958.c:59) before the sweep unlinks the unit (8004D598.c:55-64).
         // The world holds specialized outpost entities, not their spawner wrappers; the objective
-        // pass above draws them. SpawnedCsacUnit has no heading, so its model is placed unrotated.
+        // pass above draws them. Rail units and flyers carry their heading in the mover (+0x140
+        // direction / +0x78 flight vector), so the model is placed with that basis.
         int spawnedUnits = 0;
         if (_entities is { Units.Count: > 0 } entities)
         {
             foreach (var entity in entities.Units)
             {
                 if (entity is not SpawnedCsacUnit unit || unit.RuntimeId == 0) continue;
-                if (!_modelsById.TryGetValue(unit.ModelId, out var model)
-                    || !model.Vertices.TryGetValue(1, out var verts) || verts.Count == 0) continue;
-                var matrix = PlacedMatrix(unit.X, unit.Y, unit.Z, view);
-                var projected = model.IsScripted
-                    ? ScriptRender.Project(model, verts, 0, matrix, Focal, Ofx, Ofy, 1)
-                    : ModelRender.Project(Gte.Load(matrix), verts, Focal, Ofx, Ofy, 1);
-                var widths = _widthsByModelId.TryGetValue(model.Id, out var cw) ? cw : Array.Empty<short>();
-                foreach (var face in ModelRender.WalkTextured(model.Polygons, projected, widths, 0xFF, 0))
+                // Type-0x10 pickups are drawn through the _pickups pass above (ground-snapped by
+                // func_8002FA20), never a second time as a generic Csac unit.
+                if (unit.EntityType == WeaponPickups.PlacementPayloadType) continue;
+                if (unit.LinkedTurret is { } linked && linked.BaseModel.Vertices.TryGetValue(1, out var baseVerts))
                 {
-                    _drawQueue.Add(new DrawItem { Key = face.Work.Z, Order = drawOrder++, Face = face, Model = model });
-                    spawnedUnits++;
+                    var pose = linked.BasePose;
+                    var baseMatrix = PlacedMatrix(pose.Tx, pose.Ty, pose.Tz, view, pose.W);
+                    spawnedUnits += QueueModel(linked.BaseModel, baseVerts, 0, baseMatrix, 0xFF, ref drawOrder);
                 }
+                // gSetModelFrame(instance, o->unk12C) picks the tracked frame (800382B4.c:282-283);
+                // frame n is vertex mega-block n + 1 of the 3DBB record.
+                int frame = Math.Max(0, (int)(unit.Animation?.Frame ?? 0));
+                if (!_modelsById.TryGetValue(unit.ModelId, out var model)
+                    || !model.Vertices.TryGetValue(frame + 1, out var verts) || verts.Count == 0) continue;
+                var matrix = UnitMatrix(unit, view);
+                spawnedUnits += QueueModel(model, verts, frame, matrix, 0xFF, ref drawOrder);
             }
         }
         SpawnedUnitPrimitives = spawnedUnits;
 
+        // Cact linked props (kinds 6/8/30/33/36, CactLinkedPropLoader) live in the same
+        // D_8009FA40 list retail draws entity by entity: the parent's obj +0x28 model at its
+        // +0x2C matrix with the tracked frame (gSetModelFrame, 800382B4.c:282-283) and, for the
+        // kinds that spawned the type-11 base at +0x104 (gInitObjectFromDef.c:280-299), that
+        // base's model at its own instance matrix (gInitType11Entity.c:160-180). Counted apart
+        // from SpawnedUnitPrimitives, which stays the Csac units' count.
+        int cactProps = 0;
+        foreach (var entity in _entities?.Units ?? Enumerable.Empty<LiveEntity>())
+        {
+            if (entity is not CactLinkedPropEntity prop || prop.RuntimeId == 0) continue;
+            if (prop.BaseModel is { } baseModel && prop.BasePose is { } basePose
+                && baseModel.Vertices.TryGetValue(1, out var baseVerts) && baseVerts.Count > 0)
+                cactProps += QueueModel(baseModel, baseVerts, 0, PlacedMatrix(basePose.Tx, basePose.Ty, basePose.Tz, view, basePose.W), 0xFF, ref drawOrder);
+            if (prop.Model is { } model)
+            {
+                int frame = Math.Max(0, (int)(prop.Animation?.Frame ?? 0));
+                if (model.Vertices.TryGetValue(frame + 1, out var verts) && verts.Count > 0)
+                    cactProps += QueueModel(model, verts, frame, PlacedMatrix(prop.X, prop.Y, prop.Z, view, prop.Placement.Pose.W), 0xFF, ref drawOrder);
+            }
+        }
+        CactLinkedPropPrimitives = cactProps;
+
         // Painter's order, far first, stable for equal keys (submission order). Viewer convention:
         // retail sorts into an ordering table whose bucket mapping is not ported; both keys are SZ3
         // averages. An unstable sort reorders coplanar terrain packets whenever the mech is added.
+        int emitterQuads = QueueWeaponRibbonEmitters(view, ref drawOrder);
+        if (pass.PlayerCount == 1)
+        {
+            PeriodicParticleTiles = QueuePeriodicParticles(view, ref drawOrder);
+        }
+        else
+        {
+            // Todo 213: LevelSceneParticles projects its tiles with the solo OFX and width and
+            // writes them without the sub-screen offset, so a split pass leaves them out.
+            LastPointTiles.Clear();
+            PeriodicParticleTiles = 0;
+        }
+        int enemyMuzzlePrimitives = QueueEnemyMuzzleEffects(view, ref drawOrder);
         _drawQueue.Sort(DrawOrder);
         foreach (var item in _drawQueue)
         {
             if (item.Packet is { } packet) DrawPacket(packet);
+            else if (item.PointTile) DrawPointTile(item);
+            else if (item.BeamQuad) FlatFace(item.Face, item.BeamColour);
             else DrawModelFace(item.Face, item.Model!);
         }
 
-        // Live beams (func_8006B23C) are drawn after the sorted faces: the ribbon builder retail uses
-        // is not ported, so each beam is one line from muzzle to far end and must sit on top.
-        if (_weapons is { Beams.Count: > 0 } beams) BeamLines(beams, view);
+        // Player secondary/muzzle/impact effect spawns (gSpawnTypeAtOwner, gWeaponFireDispatch.c:287-297
+        // and gBeamPartUpdate.c:424-437) sit on top like the enemy muzzle effects; the beams' own
+        // ribbon/tracer geometry was queued into the sorted pass above.
+        WeaponEffectLines = emitterQuads + DrawWeaponEffectMarkers(view);
+        // The retirement effects of a dead player (func_80058C3C, gRetirePlayerUnit.c:97) sit on top
+        // like the weapon effect markers.
+        DeathEffectLines = DrawPlayerDeathEffects(view);
+        // Enemy bolt lines and the unported muzzle kinds retain their overlay markers.
+        EnemyShotLines = DrawEnemyShotLines(view);
+        EnemyMuzzleEffectLines = enemyMuzzlePrimitives + DrawEnemyMuzzleMarkers(view);
         // Sky Captain marker (basis axes at the body), on top like the beams so it is always visible.
         var markers = _skyCaptain?.MarkerSegments();
         for (int m = 0; markers is not null && m < markers.Count; m++)
@@ -1104,7 +3820,7 @@ public sealed class LevelScene
             skyCaptain++;
         }
         SkyCaptainPrimitives = skyCaptain;
-        PadMarkerLines = PadMarkers(view);
+        PadMarkerLines = ShowPadMarkers ? PadMarkers(view) : 0;
         return _drawQueue.Count;
     }
 
@@ -1128,6 +3844,7 @@ public sealed class LevelScene
     /// lines off distant rooftops. The cutoff borrows the initial range of the retail active-entity
     /// list (8004DF28.c:101,142), not its octagonal distance, overflow adjustment, or drawing rules.
     /// </remarks>
+    /// <param name="view">View matrix of the frame.</param>
     private int PadMarkers(Gte.Mat view)
     {
         if (_purchasePads is not { Pads.Count: > 0 } pads) return 0;
@@ -1138,8 +3855,9 @@ public sealed class LevelScene
             if (!pad.RequiresWalkerMode) continue;
             if (pad.IsRetired) continue;
             bool mapZone = pad.Kind == PurchasePadKind.MapZone;
-            if (mapZone && (pad.Flags & 2) == 0 && _retiredMapZonePads.Contains(pad.RecordId)) continue;
-            if (Math.Abs(pad.WorldX - MechWorld.X) >= maxPadDist || Math.Abs(pad.WorldZ - MechWorld.Z) >= maxPadDist)
+            if (mapZone && (pad.Flags & 2) == 0 && pad.Released) continue;
+            var origin = Pass.Origin;
+            if (Math.Abs(pad.WorldX - origin.X) >= maxPadDist || Math.Abs(pad.WorldZ - origin.Z) >= maxPadDist)
                 continue;
             byte[] colour = mapZone ? PadZoneColour : pad.IsEnabled ? PadAttachmentColour : PadDisabledColour;
             int y = pad.WorldY;
@@ -1222,11 +3940,35 @@ public sealed class LevelScene
         }
     }
 
+    /// <summary>
+    /// Diagnostic switch of <see cref="Tri"/>: when true the modulated texel is written without the
+    /// PS1 semi-transparency blend (the tpage ABR mode). Production never sets it; the golden
+    /// attribution test uses it to reproduce the digests of the pre-blend baseline, which proves that
+    /// the blend is the only cause of the re-recorded frame 0 / frame 120 hashes.
+    /// </summary>
+    internal bool SemiBlendDisabled { get; set; }
+
+    /// <summary>
+    /// Diagnostic switch for the 3DTA texture flipbooks: when true the frame stepper leaves them on
+    /// the on-disc frame. Production never sets it; the golden attribution test uses it next to
+    /// <see cref="SemiBlendDisabled"/> so its pre-blend digests stay comparable across commits that
+    /// predate the flipbooks.
+    /// </summary>
+    internal bool TextureAnimationsDisabled { get; set; }
+
     /// <summary>Textured, colour-modulated triangle; xy = packed screen word, uv = low 16 bits (u | v &lt;&lt; 8).</summary>
-    private void Tri(uint xy0, uint uv0, uint c0, uint xy1, uint uv1, uint c1, uint xy2, uint uv2, uint c2,
+    internal void Tri(uint xy0, uint uv0, uint c0, uint xy1, uint uv1, uint c1, uint xy2, uint uv2, uint c2,
         ushort tpage, ushort clut, bool semi)
     {
+        // Every textured packet carries its texture-page word, and the GPU loads the semi-transparency
+        // mode from bits 5..6 of that word as it draws the packet. A following 0x62 TILE without a
+        // draw-mode word blends with this mode (LevelSceneParticles.DrawPointTile); the update comes
+        // before the degenerate test because the retail packet reaches the GPU either way.
+        _gpuAbr = (tpage >> 5) & 3;
+        var pass = Pass;
         int x0 = Sx(xy0), y0 = Sy(xy0), x1 = Sx(xy1), y1 = Sy(xy1), x2 = Sx(xy2), y2 = Sy(xy2);
+        // Sub-screen draw offset and draw area (gSubmitRenderFrame.c:251-289); 0 and [0, 0x140) solo.
+        x0 += pass.OffsetX; x1 += pass.OffsetX; x2 += pass.OffsetX;
         int area = (x1 - x0) * (y2 - y0) - (y1 - y0) * (x2 - x0);
         if (area == 0) return;
         int u0 = (int)(uv0 & 0xFF), v0 = (int)((uv0 >> 8) & 0xFF), u1 = (int)(uv1 & 0xFF), v1 = (int)((uv1 >> 8) & 0xFF);
@@ -1242,52 +3984,89 @@ public sealed class LevelScene
                 tpage, clut, semi);
             return;
         }
-        int minX = Math.Max(0, Math.Min(x0, Math.Min(x1, x2))), maxX = Math.Min(Width - 1, Math.Max(x0, Math.Max(x1, x2)));
+        int minX = Math.Max(pass.ClipX0, Math.Min(x0, Math.Min(x1, x2))), maxX = Math.Min(pass.ClipX1 - 1, Math.Max(x0, Math.Max(x1, x2)));
         int minY = Math.Max(0, Math.Min(y0, Math.Min(y1, y2))), maxY = Math.Min(Height - 1, Math.Max(y0, Math.Max(y1, y2)));
         if (minX > maxX || minY > maxY) return;
         int abr = (tpage >> 5) & 3;
         double inv = 1.0 / area;
-        Span<int> rgb = stackalloc int[3];
         int r0 = (int)(c0 >> 16) & 0xFF, g0 = (int)(c0 >> 8) & 0xFF, b0c = (int)c0 & 0xFF;
         int r1 = (int)(c1 >> 16) & 0xFF, g1 = (int)(c1 >> 8) & 0xFF, b1c = (int)c1 & 0xFF;
         int r2 = (int)(c2 >> 16) & 0xFF, g2 = (int)(c2 >> 8) & 0xFF, b2c = (int)c2 & 0xFF;
+        var (pageX, pageY, depthBits) = Vram.DecodeTpage(tpage);
+        var (clutX, clutY) = Vram.DecodeClut(clut);
+        var vram = _textures.Vram;
+        var cells = vram.Cells;
+        int clutRow = clutY * Vram.Width + clutX;
+        bool fastVram = depthBits switch
+        {
+            0 => pageX + 63 < Vram.Width && pageY + 255 < Vram.Height && clutX + 15 < Vram.Width && clutY < Vram.Height,
+            1 => pageX + 127 < Vram.Width && pageY + 255 < Vram.Height && clutX + 255 < Vram.Width && clutY < Vram.Height,
+            _ => pageX + 255 < Vram.Width && pageY + 255 < Vram.Height,
+        };
+        byte[] rgbBuf = Rgb;
+        int dw0x = y1 - y2, dw0y = x2 - x1;
+        int dw1x = y2 - y0, dw1y = x0 - x2;
+        int dw2x = y0 - y1, dw2y = x1 - x0;
+        int rowW0 = (x1 - minX) * (y2 - minY) - (y1 - minY) * (x2 - minX);
+        int rowW1 = (x2 - minX) * (y0 - minY) - (y2 - minY) * (x0 - minX);
+        int rowW2 = (x0 - minX) * (y1 - minY) - (y0 - minY) * (x1 - minX);
+        bool positiveArea = area > 0;
         for (int y = minY; y <= maxY; y++)
-            for (int x = minX; x <= maxX; x++)
+        {
+            int w0 = rowW0, w1 = rowW1, w2 = rowW2;
+            int rowBase = (y * Width + minX) * 3;
+            for (int x = minX; x <= maxX; x++, w0 += dw0x, w1 += dw1x, w2 += dw2x, rowBase += 3)
             {
-                int w0 = (x1 - x) * (y2 - y) - (y1 - y) * (x2 - x);
-                int w1 = (x2 - x) * (y0 - y) - (y2 - y) * (x0 - x);
-                int w2 = (x0 - x) * (y1 - y) - (y0 - y) * (x1 - x);
-                if (area > 0 ? (w0 < 0 || w1 < 0 || w2 < 0) : (w0 > 0 || w1 > 0 || w2 > 0)) continue;
+                if (positiveArea ? ((w0 | w1 | w2) < 0) : (w0 > 0 || w1 > 0 || w2 > 0)) continue;
                 double b0 = w0 * inv, b1 = w1 * inv, b2 = w2 * inv;
                 int u = (int)Math.Round(b0 * u0 + b1 * u1 + b2 * u2), v = (int)Math.Round(b0 * v0 + b1 * v1 + b2 * v2);
-                ushort raw = _textures.Vram.SampleRaw(tpage, clut, u, v);
-                if (raw == 0) continue; // PS1: texel 0x0000 is fully transparent
-                var (tr, tg, tb, _) = Vram.Abgr1555ToRgb(raw);
-                int o = (y * Width + x) * 3;
-                rgb[0] = tr; rgb[1] = tg; rgb[2] = tb;
-                for (int ch = 0; ch < 3; ch++)
+                ushort raw;
+                if (fastVram)
                 {
-                    double cm = ch switch
+                    int tx = u & 0xFF, ty = v & 0xFF;
+                    int cellRow = (pageY + ty) * Vram.Width + pageX;
+                    raw = depthBits switch
                     {
-                        0 => b0 * r0 + b1 * r1 + b2 * r2,
-                        1 => b0 * g0 + b1 * g1 + b2 * g2,
-                        _ => b0 * b0c + b1 * b1c + b2 * b2c,
+                        0 => cells[clutRow + ((cells[cellRow + (tx >> 2)] >> ((tx & 3) * 4)) & 0x0F)],
+                        1 => cells[clutRow + ((cells[cellRow + (tx >> 1)] >> ((tx & 1) * 8)) & 0xFF)],
+                        _ => cells[cellRow + tx],
                     };
-                    int value = Math.Min(255, (int)(rgb[ch] * cm / 128.0));
-                    if (semi && (raw & 0x8000) != 0)
-                    {
-                        int back = Rgb[o + ch];
-                        value = abr switch
-                        {
-                            0 => (back + value) >> 1,
-                            1 => Math.Min(255, back + value),
-                            2 => Math.Max(0, back - value),
-                            _ => Math.Min(255, back + (value >> 2)),
-                        };
-                    }
-                    Rgb[o + ch] = (byte)value;
                 }
+                else
+                {
+                    raw = vram.SampleRaw(tpage, clut, u, v);
+                }
+                if (raw == 0) continue; // PS1: texel 0x0000 is fully transparent
+                int r5 = raw & 0x1F, g5 = (raw >> 5) & 0x1F, b5 = (raw >> 10) & 0x1F;
+                int tr = (r5 << 3) | (r5 >> 2);
+                int tg = (g5 << 3) | (g5 >> 2);
+                int tb = (b5 << 3) | (b5 >> 2);
+                int vr = Math.Min(255, (int)(tr * (b0 * r0 + b1 * r1 + b2 * r2) / 128.0));
+                int vg = Math.Min(255, (int)(tg * (b0 * g0 + b1 * g1 + b2 * g2) / 128.0));
+                int vb = Math.Min(255, (int)(tb * (b0 * b0c + b1 * b1c + b2 * b2c) / 128.0));
+                if (!SemiBlendDisabled && semi && (raw & 0x8000) != 0)
+                {
+                    int br = rgbBuf[rowBase], bg = rgbBuf[rowBase + 1], bb = rgbBuf[rowBase + 2];
+                    switch (abr)
+                    {
+                        case 0:
+                            vr = (br + vr) >> 1; vg = (bg + vg) >> 1; vb = (bb + vb) >> 1; break;
+                        case 1:
+                            vr = Math.Min(255, br + vr); vg = Math.Min(255, bg + vg); vb = Math.Min(255, bb + vb); break;
+                        case 2:
+                            vr = Math.Max(0, br - vr); vg = Math.Max(0, bg - vg); vb = Math.Max(0, bb - vb); break;
+                        default:
+                            vr = Math.Min(255, br + (vr >> 2)); vg = Math.Min(255, bg + (vg >> 2)); vb = Math.Min(255, bb + (vb >> 2)); break;
+                    }
+                }
+                rgbBuf[rowBase] = (byte)vr;
+                rgbBuf[rowBase + 1] = (byte)vg;
+                rgbBuf[rowBase + 2] = (byte)vb;
             }
+            rowW0 += dw0y;
+            rowW1 += dw1y;
+            rowW2 += dw2y;
+        }
     }
 
     /// <summary>
@@ -1306,9 +4085,10 @@ public sealed class LevelScene
     private Gte.Mat ShotMatrix(Shot shot, Gte.Mat view)
     {
         var basis = ShotMotion.FlightBasis(shot.Direction);
-        int lx = (shot.X - MechWorld.X) >> 4;
-        int ly = (shot.Y - MechWorld.Y) >> 4;
-        int lz = (shot.Z - MechWorld.Z) >> 4;
+        var origin = Pass.Origin;
+        int lx = (shot.X - origin.X) >> 4;
+        int ly = (shot.Y - origin.Y) >> 4;
+        int lz = (shot.Z - origin.Z) >> 4;
         var local = new Gte.Mat(new[]
         {
             basis[0], basis[1], basis[2],
@@ -1325,64 +4105,378 @@ public sealed class LevelScene
     /// </summary>
     private Gte.Mat PickupMatrix(WeaponPickup item, Gte.Mat view) => PlacedMatrix(item.X, item.Y, item.Z, view);
 
-    /// <summary>Unrotated placement of a model at a world position, relative to the mech origin.</summary>
-    private Gte.Mat PlacedMatrix(int x, int y, int z, Gte.Mat view)
+    internal int QueueModel(Model model, IReadOnlyList<Vertex> verts, int frame, Gte.Mat matrix, int mask, ref int drawOrder)
     {
-        int lx = (x - MechWorld.X) >> 4;
-        int ly = (y - MechWorld.Y) >> 4;
-        int lz = (z - MechWorld.Z) >> 4;
+        if (_projectedScratch.Length < verts.Count)
+            _projectedScratch = new ScreenVertex[verts.Count];
+        Span<ScreenVertex> projected = _projectedScratch.AsSpan(0, verts.Count);
+        var pass = Pass;
+        if (model.IsScripted)
+            ScriptRender.Project(model, verts, frame, matrix, Focal, pass.Ofx, Ofy, pass.PlayerCount, projected);
+        else
+            ModelRender.Project(Gte.Load(matrix), verts, Focal, pass.Ofx, Ofy, pass.PlayerCount, projected);
+        var widths = _widthsByModelId.TryGetValue(model.Id, out var w) ? w : Array.Empty<short>();
+        _facesScratch.Clear();
+        ModelRender.WalkTextured(model.Polygons, projected, widths, mask, 0, _facesScratch);
+        int count = _facesScratch.Count;
+        for (int i = 0; i < count; i++)
+            _drawQueue.Add(new DrawItem { Key = _facesScratch[i].Work.Z, Order = drawOrder++, Face = _facesScratch[i], Model = model });
+        return count;
+    }
+
+    private static readonly int[] IdentityRotation =
+    {
+        0x10000, 0, 0,
+        0, 0x10000, 0,
+        0, 0, 0x10000,
+    };
+
+    /// <summary>Scratch rotation for <see cref="UnitMatrix"/>; filled per unit, consumed by Compose.</summary>
+    private readonly int[] _unitBasis = new int[9];
+
+    /// <summary>
+    /// Rotation basis of one Csac unit, as <see cref="UnitMatrix"/> hands it to the GTE. Exposed to
+    /// tests so the rows can be compared against the retail basis per heading instead of only
+    /// comparing rendered images.
+    /// </summary>
+    internal static int[] UnitBasisOf(SpawnedCsacUnit unit)
+    {
+        var basis = new int[9];
+        FillUnitBasis(unit, basis);
+        return basis;
+    }
+
+    /// <summary>
+    /// Fills <paramref name="basis"/> with the rotation of <paramref name="unit"/>, the basis the draw
+    /// and the collision centre share. The rule lives on the unit
+    /// (<see cref="SpawnedCsacUnit.FillBasis"/>) because the mover update and the draw both need it.
+    /// </summary>
+    private static void FillUnitBasis(SpawnedCsacUnit unit, int[] basis) => unit.FillBasis(basis);
+
+    /// <summary>Placement of a model at a world position, relative to the mech origin.</summary>
+    internal Gte.Mat PlacedMatrix(int x, int y, int z, Gte.Mat view, int[]? basis = null)
+    {
+        var origin = Pass.Origin;
+        int lx = (x - origin.X) >> 4;
+        int ly = (y - origin.Y) >> 4;
+        int lz = (z - origin.Z) >> 4;
         // 0x10000 is 1.0 in engine matrix units (Gte.Load shifts the rotation right by 4).
-        var local = new Gte.Mat(new[]
-        {
-            0x10000, 0, 0,
-            0, 0x10000, 0,
-            0, 0, 0x10000,
-        }, lx << 4, ly << 4, lz << 4);
+        var local = new Gte.Mat(basis ?? IdentityRotation, lx << 4, ly << 4, lz << 4);
         return ScriptRender.Compose(local, view);
     }
 
     /// <summary>
-    /// Draws every live beam as a line from muzzle to far end, projected with the level camera. The
-    /// beam is the one thing retail hands to a ribbon builder the port does not have, so the geometry
-    /// is retail and only the look is the viewer's.
+    /// Model matrix of one Csac unit at its world position, rotated by the heading its locomotion
+    /// mover keeps. Retail orients such an entity through gOrientEntityBasis (func_80037EB4).
     /// </summary>
-    private void BeamLines(LevelWeapons weapons, Gte.Mat view)
+    /// <remarks>
+    /// <para>
+    /// Ground movers (rail path types 5 and 28) take the fixed-yaw branch of gOrientEntityBasis
+    /// (func_80037EB4, src/game/renderer-scene/gOrientEntityBasis.c:75-90), which builds the basis
+    /// straight from the path direction vector at +0x140: row0 = (dz, 0, -dx), row1 = (0, 1, 0),
+    /// row2 = (dx, 0, dz). gStepPathMover re-runs it every step (8005027C.c:256), so a curve turns
+    /// continuously instead of snapping.
+    /// </para>
+    /// <para>
+    /// Flyers (type-9 hover mover) use the full three-axis body basis instead: gUpdateHoverEnemy
+    /// builds rows 0..2 with gBuildBasisZFromPair(dir, up) at +0x2C (800324E0.c:382, 80019310.c:44-49)
+    /// after tilting the up vector by the band error (+0x2000 at :380). Row 2 is the flight vector
+    /// including its y component, which is the nose pitch. <see cref="HoverEnemy.BasisRows"/> already
+    /// holds that basis, built by the same function in the tick, so it is handed over unchanged.
+    /// </para>
+    /// <para>
+    /// Linked turrets use their authored yaw. Other units without a mover keep the identity
+    /// orientation. The mover test is <see cref="SpawnedCsacUnit.IsMobile"/>, not the
+    /// heading words: the spawner seeds DirX/DirZ with (0x10000, 0) even when its rail-mover
+    /// initialization failed, so a heading test would turn such a unit by 90 degrees.
+    /// </para>
+    /// </remarks>
+    private Gte.Mat UnitMatrix(SpawnedCsacUnit unit, Gte.Mat view)
     {
-        foreach (var beam in weapons.Beams)
+        FillUnitBasis(unit, _unitBasis); // scratch, consumed by PlacedMatrix
+        return PlacedMatrix(unit.X, unit.Y, unit.Z, view, _unitBasis);
+    }
+
+    /// <summary>
+    /// Queues the live beams' geometry (<see cref="LevelWeapons.BeamPrimitives"/>, the per-type
+    /// dispatch of gBeamPartUpdate.c:389-422) into the painter's-order draw queue as flat quads, so
+    /// the ribbon/tracer segments sort with the scene instead of the old post-sort 1px line pass.
+    /// Returns the number of quads queued.
+    /// </summary>
+    private int QueueBeamGeometry(Gte.Mat view, ref int drawOrder)
+    {
+        if (_weapons is not { BeamPrimitives.Count: > 0 } weapons) return 0;
+        int quads = 0;
+        foreach (var prim in weapons.BeamPrimitives)
         {
-            var a = ProjectWorld(beam.X, beam.Y, beam.Z, view);
-            var b = ProjectWorld(beam.End.X, beam.End.Y, beam.End.Z, view);
-            if (a is null || b is null) continue;
-            // Pale blue, the tracer colour func_8006B23C:418-421 asks for (0x300/0x200 with 0x30).
-            Line(a.Value.X, a.Value.Y, b.Value.X, b.Value.Y, new byte[] { 0xB0, 0xD8, 0xFF });
+            switch (prim)
+            {
+                case RibbonBeam ribbon:
+                    quads += QueueRibbon(ribbon.Params, ribbon.Rings, view, ref drawOrder);
+                    break;
+                case ChainArcBeam arc:
+                    quads += QueueRibbon(arc.Params, arc.Rings, view, ref drawOrder);
+                    break;
+                case TracerBeam tracer:
+                    quads += QueueTracer(tracer, view, ref drawOrder);
+                    break;
+            }
         }
+        return quads;
+    }
+
+    /// <summary>
+    /// One ribbon strip of gCreateRibbonBeam (func_8007377C) as <paramref name="rings"/>.Count - 1
+    /// screen quads: the func_80070E48 ring positions (BeamGeometry.TessellateStrip) are each
+    /// projected on their own, each widened perpendicular to its screen direction by
+    /// <c>(widthWord &lt;&lt; 9) / SZ3</c> and coloured by the node's gradient
+    /// (<c>(channel &lt;&lt; 12) / divisor</c> per segment). Returns the quads queued.
+    /// </summary>
+    private int QueueRibbon(RibbonParams p, IReadOnlyList<(int X, int Y, int Z)> rings,
+        Gte.Mat view, ref int drawOrder)
+    {
+        int n = rings.Count - 1;
+        var pts = new ScreenVertex?[n + 1];
+        for (int i = 0; i <= n; i++)
+            pts[i] = ProjectWorldVertex(rings[i].X, rings[i].Y, rings[i].Z, view);
+        int quads = 0;
+        for (int i = 0; i < n; i++)
+        {
+            var a = pts[i];
+            var b = pts[i + 1];
+            if (a is null || b is null) continue;
+            int ax = Sx((uint)a.Value.Xy), ay = Sy((uint)a.Value.Xy);
+            int bx = Sx((uint)b.Value.Xy), by = Sy((uint)b.Value.Xy);
+            double dx = bx - ax, dy = by - ay;
+            double len = Math.Sqrt(dx * dx + dy * dy);
+            if (len < 1) continue;
+            double ux = -dy / len, uy = dx / len;
+            int w0 = (int)(ux * HalfWidth(p.StartWidth + (p.EndWidth - p.StartWidth) * i / n, a.Value.Z));
+            int w1 = (int)(ux * HalfWidth(p.StartWidth + (p.EndWidth - p.StartWidth) * (i + 1) / n, b.Value.Z));
+            int v0 = (int)(uy * HalfWidth(p.StartWidth + (p.EndWidth - p.StartWidth) * i / n, a.Value.Z));
+            int v1 = (int)(uy * HalfWidth(p.StartWidth + (p.EndWidth - p.StartWidth) * (i + 1) / n, b.Value.Z));
+            uint colour = (uint)((p.ChannelAt(p.R, i) << 16) | (p.ChannelAt(p.G, i) << 8) | p.ChannelAt(p.B, i));
+            AddBeamQuad(ax, ay, a.Value.Z, bx, by, b.Value.Z, w0, v0, w1, v1, colour, ref drawOrder);
+            quads++;
+        }
+        return quads;
+    }
+
+    /// <summary>
+    /// One tracer band of gSpawnTracerBeam/gDrawTracerBand (func_8006F0E8 / func_8006F310): a single
+    /// quad between the projected ends with the core colour (D_8009F380/84) and the half width
+    /// <c>((width &gt;&gt; 1) &lt;&lt; 9) / SZ3</c> floored at 3 per end. Returns the quads queued (0 or 1).
+    /// </summary>
+    private int QueueTracer(TracerBeam tracer, Gte.Mat view, ref int drawOrder)
+    {
+        var a = ProjectWorldVertex(tracer.Start.X, tracer.Start.Y, tracer.Start.Z, view);
+        var b = ProjectWorldVertex(tracer.End.X, tracer.End.Y, tracer.End.Z, view);
+        if (a is null || b is null) return 0;
+        int ax = Sx((uint)a.Value.Xy), ay = Sy((uint)a.Value.Xy);
+        int bx = Sx((uint)b.Value.Xy), by = Sy((uint)b.Value.Xy);
+        double dx = bx - ax, dy = by - ay;
+        double len = Math.Sqrt(dx * dx + dy * dy);
+        if (len < 1) return 0;
+        double ux = -dy / len, uy = dx / len;
+        int w0 = TracerHalfWidth(tracer.Width, a.Value.Z), w1 = TracerHalfWidth(tracer.Width, b.Value.Z);
+        AddBeamQuad(ax, ay, a.Value.Z, bx, by, b.Value.Z,
+            (int)(ux * w0), (int)(uy * w0), (int)(ux * w1), (int)(uy * w1), tracer.CoreRgb, ref drawOrder);
+        return 1;
+    }
+
+    /// <summary>Half width of a ribbon vertex in pixels: <c>(widthWord &lt;&lt; 9) / SZ3</c>, at least 1.</summary>
+    private static int HalfWidth(int widthWord, int z) => z > 0 ? Math.Max(1, (widthWord << 9) / z) : 1;
+
+    /// <summary>Half width of a tracer band end (gDrawTracerBand): <c>((width &gt;&gt; 1) &lt;&lt; 9) / depth</c>, floored at 3.</summary>
+    private static int TracerHalfWidth(int width, int z) => z > 0 ? Math.Max(3, ((width >> 1) << 9) / z) : 3;
+
+    /// <summary>Queues one flat beam quad: corners (x0±ox0, y0±oy0) and (x1±ox1, y1±oy1), keyed by mean depth.</summary>
+    private void AddBeamQuad(int x0, int y0, int z0, int x1, int y1, int z1,
+        int ox0, int oy0, int ox1, int oy1, uint colour, ref int drawOrder)
+    {
+        int key = (z0 + z1) / 2;
+        _drawQueue.Add(new DrawItem
+        {
+            Key = key,
+            Order = drawOrder++,
+            BeamQuad = true,
+            BeamColour = colour,
+            // Work holds (v0, v1, v3, v2); FlatFace draws Fill(v0, v1, v2) + Fill(v1, v3, v2).
+            Face = new TexturedFace(4, 0, new Work(
+                PackXy(x0 + ox0, y0 + oy0), PackXy(x0 - ox0, y0 - oy0),
+                PackXy(x1 + ox1, y1 + oy1), PackXy(x1 - ox1, y1 - oy1), key), 0),
+        });
+    }
+
+    private static int PackXy(int x, int y) => ((y & 0xFFFF) << 16) | (x & 0xFFFF);
+
+    // gDrawRibbonList.c:213-258, 287-395: an optional header followed by the active
+    // particle chain, with a projected normal per point and one POLY_GT4 per segment.
+    private int QueueWeaponRibbonEmitters(Gte.Mat view, ref int drawOrder)
+    {
+        if (_weapons is null) return 0;
+        int quads = 0;
+        foreach (var effect in _weapons.EffectSpawns)
+        {
+            if (effect.RibbonEmitter is not { } emitter) continue;
+            var p = emitter.Parameters;
+            var (x, y, z) = emitter.Anchor;
+            var points = new List<(ScreenVertex Screen, int Size, uint Colour, int TextureFrame)>();
+            void AddPoint(int px, int py, int pz, int size, uint colour, int frame) =>
+                points.Add((ProjectWorldVertex(px, py, pz, view) ?? new ScreenVertex(0, 0, 1),
+                    (short)size, colour, frame));
+
+            if ((emitter.Flags & 0x2000) == 0)
+            {
+                var (r, g, b) = p.Frames[0];
+                AddPoint(x, y, z, p.Size, (uint)(r | (g << 8) | (b << 16)), 1);
+            }
+            foreach (var node in emitter.Particles)
+            {
+                if (node.HitGround) break;
+                AddPoint(node.X, node.Y, node.Z, node.Size, node.PacketColour, node.TextureFrame);
+            }
+            if (points.Count < 2) continue;
+            var normals = new (int X, int Y)[points.Count];
+            for (int i = 0; i < points.Count; i++)
+            {
+                var prev = points[Math.Max(i - 1, 0)].Screen;
+                var next = points[Math.Min(i + 1, points.Count - 1)].Screen;
+                if ((prev.Clip | points[i].Screen.Clip | next.Clip) == 0xC0)
+                    normals[i] = EmitterRibbonNormal(prev, next, points[i].Size);
+            }
+            for (int i = 0; i + 1 < points.Count; i++)
+            {
+                var a = points[i];
+                var b = points[i + 1];
+                if ((a.Screen.Clip | b.Screen.Clip) != 0xC0) continue;
+                int ax = Sx((uint)a.Screen.Xy), ay = Sy((uint)a.Screen.Xy);
+                int bx = Sx((uint)b.Screen.Xy), by = Sy((uint)b.Screen.Xy);
+                var (dx0, dy0) = normals[i];
+                var (dx1, dy1) = normals[i + 1];
+                uint xy0 = (uint)PackXy(ax + dx0, ay + dy0), xy1 = (uint)PackXy(ax - dx0, ay - dy0);
+                uint xy2 = (uint)PackXy(bx + dx1, by + dy1), xy3 = (uint)PackXy(bx - dx1, by - dy1);
+                var tex = EmitterRibbonTexture.Resolve(p.TextureMode, b.TextureFrame);
+                uint uv0 = (uint)(tex.U | (tex.V << 8));
+                uint uv1 = uv0 + (uint)(tex.Width - 1);
+                uint dv = (uint)((tex.Height - 1) << 8);
+                int depth = (a.Screen.Z + b.Screen.Z) >> 1;
+                _drawQueue.Add(new DrawItem
+                {
+                    Key = depth - 0x100,
+                    Order = drawOrder++,
+                    Packet = new uint[]
+                    {
+                        0x0C000000u | (ushort)(depth - 0x100),
+                        0x3E000000u | a.Colour, xy0, uv0 | ((uint)tex.Clut << 16),
+                        0x3E000000u | a.Colour, xy1, uv1 | ((uint)tex.Tpage << 16),
+                        b.Colour, xy2, uv0 + dv,
+                        b.Colour, xy3, uv1 + dv,
+                    },
+                });
+                quads++;
+            }
+        }
+        return quads;
+    }
+
+    private static (int X, int Y) EmitterRibbonNormal(ScreenVertex previous, ScreenVertex next, int size)
+    {
+        int dx = Sy((uint)next.Xy) - Sy((uint)previous.Xy);
+        int dy = Sx((uint)previous.Xy) - Sx((uint)next.Xy);
+        int a = Math.Max(Math.Abs(dx), Math.Abs(dy)), b = Math.Min(Math.Abs(dx), Math.Abs(dy));
+        if ((a >> 1) < b)
+        {
+            int q = 74 * (a + b) + a + 32 * b;
+            b = a - b;
+            a = q >> 7;
+        }
+        int length = a + (b >> 2) - (b >> 6);
+        if (length == 0) return default;
+        int width = Math.Max(3, (size << 9) / previous.Z);
+        int scale = (width << 10) / length;
+        return ((short)((dx * scale) >> 10), (short)((dy * scale) >> 10));
+    }
+
+    /// <summary>Viewer markers for secondary effects whose retail renderer is not yet ported.</summary>
+    private int DrawWeaponEffectMarkers(Gte.Mat view)
+    {
+        if (_weapons is null) return 0;
+        int prims = 0;
+        foreach (var effect in _weapons.EffectSpawns)
+        {
+            if (effect.RibbonEmitter is not null || effect.PeriodicEmitter is not null || effect.NearPlayer) continue;
+            var centre = ProjectWorld(effect.X, effect.Y, effect.Z, view);
+            if (centre is null) continue;
+            int cx = centre.Value.X, cy = centre.Value.Y;
+            byte[] colour = effect.ParamWord == BeamGeometry.ImpactEffectFlag ? ImpactEffectColour
+                : WeaponMuzzleEffectColour;
+            Line(cx - 5, cy, cx + 5, cy, colour);
+            Line(cx, cy - 5, cx, cy + 5, colour);
+            Line(cx - 3, cy - 3, cx + 3, cy + 3, colour);
+            prims += 3;
+        }
+        return prims;
+    }
+
+    private static readonly byte[] WeaponMuzzleEffectColour = { 0xFF, 0xD0, 0x50 };
+    private static readonly byte[] ImpactEffectColour = { 0xFF, 0x60, 0x60 };
+    private static readonly byte[] DeathEffectColour = { 0xFF, 0x80, 0x20 };
+
+    /// <summary>
+    /// Draws the live retirement effects (<see cref="DeathEffects"/>, the func_80058C3C kind-7 spawns
+    /// of gRetirePlayerUnit.c:97) as an explosion cross at each effect position, on top like the
+    /// weapon effect markers: the retail kind-7 projectile object is not built by the port, so the
+    /// marker is viewer presentation. Returns the lines drawn.
+    /// </summary>
+    private int DrawPlayerDeathEffects(Gte.Mat view)
+    {
+        int lines = 0;
+        foreach (var effect in _deathEffects)
+        {
+            var centre = ProjectWorld(effect.X, effect.Y, effect.Z, view);
+            if (centre is null) continue;
+            int cx = centre.Value.X, cy = centre.Value.Y;
+            Line(cx - 8, cy, cx + 8, cy, DeathEffectColour);
+            Line(cx, cy - 8, cx, cy + 8, DeathEffectColour);
+            Line(cx - 5, cy - 5, cx + 5, cy + 5, DeathEffectColour);
+            Line(cx - 5, cy + 5, cx + 5, cy - 5, DeathEffectColour);
+            lines += 4;
+        }
+        return lines;
     }
 
     /// <summary>Projects one world position to screen pixels, or null when it is behind the camera.</summary>
     private (int X, int Y)? ProjectWorld(int x, int y, int z, Gte.Mat view)
     {
-        int lx = (x - MechWorld.X) >> 4;
-        int ly = (y - MechWorld.Y) >> 4;
-        int lz = (z - MechWorld.Z) >> 4;
-        var local = new Gte.Mat(new[]
-        {
-            0x10000, 0, 0,
-            0, 0x10000, 0,
-            0, 0, 0x10000,
-        }, lx << 4, ly << 4, lz << 4);
+        var p = ProjectWorldVertex(x, y, z, view);
+        return p is null ? null : (Sx((uint)p.Value.Xy), Sy((uint)p.Value.Xy));
+    }
+
+    /// <summary>Projects one world position, keeping the depth word (SZ3) the beam widths need.</summary>
+    private ScreenVertex? ProjectWorldVertex(int x, int y, int z, Gte.Mat view)
+    {
+        var pass = Pass;
+        int lx = (x - pass.Origin.X) >> 4;
+        int ly = (y - pass.Origin.Y) >> 4;
+        int lz = (z - pass.Origin.Z) >> 4;
+        var local = new Gte.Mat(IdentityRotation, lx << 4, ly << 4, lz << 4);
         var point = ModelRender.Project(Gte.Load(ScriptRender.Compose(local, view)),
-            new[] { new Vertex(0, 0, 0) }, Focal, Ofx, Ofy, 1);
+            new[] { new Vertex(0, 0, 0) }, Focal, pass.Ofx, Ofy, pass.PlayerCount);
         if (point.Length == 0 || (point[0].Clip & 1) != 0) return null;
-        return (Sx((uint)point[0].Xy), Sy((uint)point[0].Xy));
+        return point[0];
     }
 
     private void Line(int x0, int y0, int x1, int y1, byte[] colour)
     {
+        var pass = Pass;
+        x0 += pass.OffsetX;
+        x1 += pass.OffsetX;
         int dx = Math.Abs(x1 - x0), dy = -Math.Abs(y1 - y0);
         int sx = x0 < x1 ? 1 : -1, sy = y0 < y1 ? 1 : -1, err = dx + dy;
         while (true)
         {
-            if (x0 >= 0 && x0 < Width && y0 >= 0 && y0 < Height)
+            if (x0 >= pass.ClipX0 && x0 < pass.ClipX1 && y0 >= 0 && y0 < Height)
             {
                 int o = (y0 * Width + x0) * 3;
                 Rgb[o] = colour[0];
@@ -1406,10 +4500,21 @@ public sealed class LevelScene
         return map;
     }
 
-    /// <summary>Mech face, drawn like WireframeScene.DrawTexturedFace (3DTL record, unmodulated texels).</summary>
-    private void DrawModelFace(TexturedFace face, Model model)
+    /// <summary>
+    /// Mech face, drawn like WireframeScene.DrawTexturedFace (3DTL record, unmodulated texels).
+    /// A face whose loaded flags carry bit 1 keeps the semi-transparency bit of the retail packet
+    /// (<c>tmp = (fl &amp; 2) &lt;&lt; 24</c>, 80015F38.c:73) and is blended by the ABR mode of its
+    /// texture page (tpage bits 5..6): the Sky Captain's searchlight cone is eight such faces over the
+    /// three texture records 0x02F0/0x0300/0x0310 on the additive page 0x00BE (CLUT 0x7F58), which
+    /// painted the scene black while drawn opaque.
+    /// </summary>
+    internal void DrawModelFace(TexturedFace face, Model model)
     {
         bool hasRec = TextureLookup(model).TryGetValue(face.TextureOffset, out var rec);
+        // func_800136C8:155-172 writes the active 3DTA frame straight into the 3DTL record, so the
+        // face samples the swapped UV pair; the colour and texture-page words stay untouched.
+        if (hasRec && _textureAnimations.TryGetUvPair(model.Id, rec.Offset, out var animatedA, out var animatedB))
+            rec = rec with { Uv0 = animatedA, Uv1 = animatedB };
         uint uvA = hasRec ? rec.Uv0 : 0, uvB = hasRec ? rec.Uv1 : 0;
         uint UV(int i) => i switch
         {
@@ -1426,25 +4531,27 @@ public sealed class LevelScene
         const uint w = 0x808080;
         uint a = (uint)face.Work.Xy0, b = (uint)face.Work.Xy1, c2 = (uint)face.Work.Xy2, d = (uint)face.Work.Xy3;
         if (face.Type == 3)
-            Tri(a, UV(0), w, b, UV(1), w, c2, UV(2), w, rec.Tpage, rec.Clut, false);
+            Tri(a, UV(0), w, b, UV(1), w, c2, UV(2), w, rec.Tpage, rec.Clut, face.Semi);
         else if (face.Type == 4)
         {
             // Work holds (v0, v1, v3, v2).
-            Tri(a, UV(0), w, b, UV(1), w, c2, UV(3), w, rec.Tpage, rec.Clut, false);
-            Tri(b, UV(1), w, d, UV(2), w, c2, UV(3), w, rec.Tpage, rec.Clut, false);
+            Tri(a, UV(0), w, b, UV(1), w, c2, UV(3), w, rec.Tpage, rec.Clut, face.Semi);
+            Tri(b, UV(1), w, d, UV(2), w, c2, UV(3), w, rec.Tpage, rec.Clut, face.Semi);
         }
         else
         {
-            Tri(a, UV(0), w, b, UV(1), w, c2, UV(2), w, rec.Tpage, rec.Clut, false);
-            Tri(b, UV(1), w, d, UV(3), w, c2, UV(2), w, rec.Tpage, rec.Clut, false);
+            Tri(a, UV(0), w, b, UV(1), w, c2, UV(2), w, rec.Tpage, rec.Clut, face.Semi);
+            Tri(b, UV(1), w, d, UV(3), w, c2, UV(2), w, rec.Tpage, rec.Clut, face.Semi);
         }
     }
 
-    private void FlatFace(TexturedFace face, uint colour)
+    internal void FlatFace(TexturedFace face, uint colour)
     {
+        var pass = Pass;
         void Fill(uint p0, uint p1, uint p2)
         {
-            int x0 = Sx(p0), y0 = Sy(p0), x1 = Sx(p1), y1 = Sy(p1), x2 = Sx(p2), y2 = Sy(p2);
+            int x0 = Sx(p0) + pass.OffsetX, y0 = Sy(p0), x1 = Sx(p1) + pass.OffsetX, y1 = Sy(p1);
+            int x2 = Sx(p2) + pass.OffsetX, y2 = Sy(p2);
             int area = (x1 - x0) * (y2 - y0) - (y1 - y0) * (x2 - x0);
             if (area == 0) return;
             if (Sink is not null)
@@ -1453,16 +4560,31 @@ public sealed class LevelScene
                     (byte)(colour >> 16), (byte)(colour >> 8), (byte)colour);
                 return;
             }
-            for (int y = Math.Max(0, Math.Min(y0, Math.Min(y1, y2))); y <= Math.Min(Height - 1, Math.Max(y0, Math.Max(y1, y2))); y++)
-                for (int x = Math.Max(0, Math.Min(x0, Math.Min(x1, x2))); x <= Math.Min(Width - 1, Math.Max(x0, Math.Max(x1, x2))); x++)
+            int minX = Math.Max(pass.ClipX0, Math.Min(x0, Math.Min(x1, x2))), maxX = Math.Min(pass.ClipX1 - 1, Math.Max(x0, Math.Max(x1, x2)));
+            int minY = Math.Max(0, Math.Min(y0, Math.Min(y1, y2))), maxY = Math.Min(Height - 1, Math.Max(y0, Math.Max(y1, y2)));
+            if (minX > maxX || minY > maxY) return;
+            byte cr = (byte)(colour >> 16), cg = (byte)(colour >> 8), cb = (byte)colour;
+            byte[] rgbBuf = Rgb;
+            int dw0x = y1 - y2, dw0y = x2 - x1;
+            int dw1x = y2 - y0, dw1y = x0 - x2;
+            int dw2x = y0 - y1, dw2y = x1 - x0;
+            int rowW0 = (x1 - minX) * (y2 - minY) - (y1 - minY) * (x2 - minX);
+            int rowW1 = (x2 - minX) * (y0 - minY) - (y2 - minY) * (x0 - minX);
+            int rowW2 = (x0 - minX) * (y1 - minY) - (y0 - minY) * (x1 - minX);
+            bool positiveArea = area > 0;
+            for (int y = minY; y <= maxY; y++)
+            {
+                int w0 = rowW0, w1 = rowW1, w2 = rowW2;
+                int rowBase = (y * Width + minX) * 3;
+                for (int x = minX; x <= maxX; x++, w0 += dw0x, w1 += dw1x, w2 += dw2x, rowBase += 3)
                 {
-                    int w0 = (x1 - x) * (y2 - y) - (y1 - y) * (x2 - x);
-                    int w1 = (x2 - x) * (y0 - y) - (y2 - y) * (x0 - x);
-                    int w2 = (x0 - x) * (y1 - y) - (y0 - y) * (x1 - x);
-                    if (area > 0 ? (w0 < 0 || w1 < 0 || w2 < 0) : (w0 > 0 || w1 > 0 || w2 > 0)) continue;
-                    int o = (y * Width + x) * 3;
-                    Rgb[o] = (byte)(colour >> 16); Rgb[o + 1] = (byte)(colour >> 8); Rgb[o + 2] = (byte)colour;
+                    if (positiveArea ? ((w0 | w1 | w2) < 0) : (w0 > 0 || w1 > 0 || w2 > 0)) continue;
+                    rgbBuf[rowBase] = cr; rgbBuf[rowBase + 1] = cg; rgbBuf[rowBase + 2] = cb;
                 }
+                rowW0 += dw0y;
+                rowW1 += dw1y;
+                rowW2 += dw2y;
+            }
         }
         uint a = (uint)face.Work.Xy0, b = (uint)face.Work.Xy1, c = (uint)face.Work.Xy2, d = (uint)face.Work.Xy3;
         Fill(a, b, c);

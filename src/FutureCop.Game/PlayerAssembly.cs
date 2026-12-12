@@ -69,7 +69,7 @@ public static class PlayerAssembly
     /// </summary>
     public static IReadOnlyList<PlayerPart> Build(PlayerActor actor, IReadOnlyList<Model> models,
         int mainFrame = -1, int companionFrame = -1, int mainMask = 0x03, int companionMask = 0x05,
-        int height = 0)
+        int height = 0, int? heading = null, int pitch = 0, int yawOffset = 0, int roll = 0)
     {
         if (actor.Resources.Count < 5) throw new InvalidDataException($"Actor {actor.Id} lacks player resources");
         Model Get(int slot)
@@ -83,14 +83,17 @@ public static class PlayerAssembly
         if (companionFrame < 0) companionFrame = companion.AnimationStarts.Count > 0 ? companion.AnimationStarts[0] : 0;
         // func_80055988 lifts the body by (progress << 12) >> 16 through obj+0x54; the engine
         // stores the world y negated, so the lift subtracts from the root translation.
-        var mainMatrix = Gte.Mat.Identity(0, 0, 0) with { Ty = -height };
+        var mainMatrix = ScriptRender.Rotation(heading ?? 0, 0, roll) with { Ty = -height };
         var anchor = Point(main, mainFrame, 0, mainMatrix);
-        var companionMatrix = Gte.Mat.Identity(anchor.X, anchor.Y, anchor.Z);
+        // gSlewEntityAim.c:191 and gUpdateTwoPartRig.c:80-97: build the full yaw
+        // before composing the arm joints, avoiding a second quantized heading multiply.
+        var companionMatrix = ScriptRender.Rotation((heading ?? 0) + yawOffset, pitch, roll)
+            with { Tx = anchor.X, Ty = anchor.Y, Tz = anchor.Z };
         var joints = FindJoints(companion, companionFrame, companionMatrix);
         if (joints.Third is null || joints.Fifth is null)
             throw new InvalidDataException($"Model {companion.Id} does not provide both attachment matrices");
         var point2 = Point(companion, companionFrame, 2, companionMatrix);
-        var extraMatrix = Gte.Mat.Identity(point2.X, point2.Y, point2.Z);
+        var extraMatrix = companionMatrix with { Tx = point2.X, Ty = point2.Y, Tz = point2.Z };
         return new[] { new PlayerPart(main, mainFrame, mainMatrix, mainMask),
             new PlayerPart(companion, companionFrame, companionMatrix, companionMask),
             new PlayerPart(twin, 0, joints.Fifth.Value, 1),

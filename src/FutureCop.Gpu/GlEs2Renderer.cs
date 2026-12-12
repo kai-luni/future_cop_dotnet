@@ -287,8 +287,12 @@ public sealed class GlEs2Renderer : IDisposable
             ref readonly Ps1Primitive prim = ref primitives[i];
             if (prim.Key.IsFlat)
             {
-                // Untextured model polygon: vertex colour only, no texture, no blending.
-                AppendTriangle(in prim, _defaultTexture, NoBlend, Ps1AlphaMode.Flat);
+                // Untextured polygon: vertex colour only, no texture. A semi-transparent one (a 0x62
+                // TILE) blends by the ABR its key carries; an opaque one (a model face) does not blend.
+                if (prim.SemiTransparent)
+                    AppendTriangle(in prim, _defaultTexture, prim.Key.Abr, Ps1AlphaMode.SemiFlat);
+                else
+                    AppendTriangle(in prim, _defaultTexture, NoBlend, Ps1AlphaMode.Flat);
                 triangleCount++;
                 continue;
             }

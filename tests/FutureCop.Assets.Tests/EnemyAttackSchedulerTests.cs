@@ -68,6 +68,17 @@ public class EnemyAttackSchedulerTests
 
     // func_80060668 (80060668.c:77-107, asm main.s:93819-93905) and func_8005FF70.
     [Fact]
+    public void InitSlotAcceptsZeroEffectKey()
+    {
+        // leaf_fifty_b_harness.c:225-226; gInitAttackSchedulerSlot.c:83-87.
+        var definition = new AttackDefinition { Key = 0 };
+        var table = new AttackDefinitionTable(new[] { definition });
+        var slot = new AttackSlot();
+        EnemyAttackScheduler.InitSlot(slot, new AttackDescriptorConfig { Key = 0 }, table);
+        Assert.Same(definition, slot.Definition);
+    }
+
+    [Fact]
     public void InitSlotPopulatesEveryFieldFromConfigAndDefinitionTable()
     {
         var table = new AttackDefinitionTable(new[]
@@ -125,13 +136,41 @@ public class EnemyAttackSchedulerTests
         Assert.Equal(expected, EnemyAttackScheduler.CosineClamped(angle));
     }
 
-    // func_8005FF70: unknown key -> -1; func_80060668:87 forms table[-1] (wild access).
+    // func_8005FF70: unknown key -> -1; func_80060668:87 forms table[-1] = &D_800A2300[-1]
+    // (asm 93834-93840, stride 0x30) = 0x800A22D0 - a cleared BSS window, so every field reads 0
+    // (AttackDefinition.Phantom). The slot is installed, but the scheduler stops on descriptor type
+    // 0 (80060238.c:169-171) and, redundantly, on the +0x20 gate word seeded from entry +0x02
+    // (asm 93885-93891, 80060238.c:175-176): no acquisition, no shot.
     [Fact]
-    public void InitSlotWithUnknownKeyMatchesRetailOutOfBoundsCondition()
+    public void InitSlotWithUnknownKeyInstallsTheZeroFilledPreTableEntry()
+    {
+        var table = new AttackDefinitionTable(new[] { new AttackDefinition { Key = 0x10, W02 = 0xBEEF } });
+        var slot = new AttackSlot();
+        EnemyAttackScheduler.InitSlot(slot, new AttackDescriptorConfig { Key = 0x99, FlagsF02 = 0x20, RangeF06 = 0x40 }, table);
+
+        Assert.Same(AttackDefinition.Phantom, slot.Definition);
+        Assert.Equal(0, slot.Definition!.Type);
+        Assert.Equal(0, slot.AmmoGate20);
+        // The descriptor half still lands (asm 93841-93873): only the entry fields come from the
+        // phantom.
+        Assert.Equal(0x20, slot.Flags);
+        Assert.Equal(0x40, slot.Value08);
+    }
+
+    // func_80060238 with a phantom descriptor: type 0 returns 0 before target acquisition, so the
+    // slot keeps its cached target pair untouched and never fires.
+    [Fact]
+    public void SchedulerStepOnThePhantomEntryReturnsWithoutFiring()
     {
         var table = new AttackDefinitionTable(new[] { new AttackDefinition { Key = 0x10 } });
-        Assert.Throws<IndexOutOfRangeException>(
-            () => EnemyAttackScheduler.InitSlot(new AttackSlot(), new AttackDescriptorConfig { Key = 0x99 }, table));
+        var slot = new AttackSlot();
+        EnemyAttackScheduler.InitSlot(slot, new AttackDescriptorConfig { Key = 0x99 }, table);
+        var world = new EnemyWorld(1, 100); // one free slot, target slot limit 100
+        var owner = world.NewOwner();
+
+        Assert.Equal(0, EnemyAttackScheduler.Step(slot, 5, owner, null, 1, world));
+        Assert.Null(slot.Target18);
+        Assert.Equal(0, slot.Target18Value);
     }
 
     // func_8005FFB8 (8005FFB8.c:61-108) and func_8002A5B4 (8002A5B4.c:40-58).

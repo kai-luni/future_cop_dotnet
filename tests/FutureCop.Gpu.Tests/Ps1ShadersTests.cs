@@ -42,4 +42,13 @@ public class Ps1ShadersTests
     [InlineData("if (texel.a < 0.75) discard;")]
     public void FragmentShader_ImplementsTheThreeDiscardRules(string rule) =>
         Assert.Contains(rule, Ps1Shaders.Fragment);
+
+    [Fact]
+    public void FragmentShader_SemiFlatWritesTheVertexColourWithTheStpHalfAlpha()
+    {
+        // A 0x62 TILE has no texel: nothing is sampled or discarded, the vertex colour leaves with
+        // alpha 0.5 (ABR 0's SrcAlpha factor) and uColorScale quarters it for ABR 3 like a texel.
+        Assert.Contains("gl_FragColor = vec4(vColor * (1.0 / 255.0) * uColorScale, 0.5);", Ps1Shaders.Fragment);
+        Assert.Contains("if (uAlphaMode > 4.5)", Ps1Shaders.Fragment);
+    }
 }

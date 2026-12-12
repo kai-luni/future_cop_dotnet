@@ -1,0 +1,306 @@
+using FcMainMenu;
+using FutureCop.Game;
+using FutureCop.Game.Mech;
+using FutureCop.View;
+using Xunit;
+
+namespace FutureCop.Assets.Tests;
+
+public sealed class HudLiveFeedTests
+{
+    private static MenuFlow StartMission()
+    {
+        string mission = Assert.IsType<string>(LevelSceneRetirementTests.FindMission());
+        string disc = Path.GetDirectoryName(Path.GetDirectoryName(mission))!;
+        var flow = new MenuFlow(Path.Combine(disc, "CW", "FE.MIS"), SceneKind.Level,
+            TextWriter.Null, TextWriter.Null, enableLevelMovement: true);
+        foreach (uint key in new uint[] { 116, 116, 36, 36, 36, 36, 36 })
+            flow.HandleKey(key);
+        Assert.Equal(MenuScreen.Scene, flow.Screen);
+        return flow;
+    }
+
+    [ConftFact]
+    public void LiveConftUnitEmitsOriginalRadarPackets()
+    {
+        var flow = StartMission();
+        var level = Assert.IsType<LevelScene>(flow.Level);
+        level.Walker!.Angle = 0;
+        var spawner = Assert.IsType<CsacUnitSpawner>(level.CsacSpawner);
+        var slot = Assert.Single(spawner.Slots, s => s.Record.Id == 26);
+        var unit = Assert.IsType<SpawnedCsacUnit>(spawner.TrySpawn(slot, 0));
+        level.Entities!.CullActive(level.MechWorld.X, level.MechWorld.Z);
+        Assert.Contains(unit, level.Entities.Active);
+
+        var hud = flow.BuildHud();
+        var session = level.ScoreSession(flow.Session);
+        var globals = level.HudGlobals(flow.Globals);
+        var device = new HudRadarDrawVectorTests.Recorder();
+        HudDraw.Draw(device, hud, session, globals);
+
+        Assert.Equal(HudRadarDrawVectorTests.ReadPackets("conft"), device.Packets);
+
+        // Render through the same desktop entry point that blits the gameplay HUD.
+        var bgrx = new byte[LevelScene.Width * LevelScene.Height * 4];
+        level.Render(flow.Camera);
+        var withoutHud = new byte[bgrx.Length];
+        FrameBlit.RgbToBgrx(level.Rgb, LevelScene.Width, LevelScene.Height, withoutHud, 1);
+        flow.RenderScene(bgrx, 1);
+        int pixel = (16 * LevelScene.Width + 40) * 4;
+        Assert.False(bgrx.AsSpan(pixel, 4).SequenceEqual(withoutHud.AsSpan(pixel, 4)));
+    }
+
+    [ConftFact]
+    public void PlayerCommandArmsLabelThroughMenuHudAndExpires()
+    {
+        var flow = StartMission();
+        var level = Assert.IsType<LevelScene>(flow.Level);
+        var player = Assert.IsType<PlayerUnit>(level.PlayerUnit);
+        var pads = Assert.IsType<PurchasePadSystem>(level.PurchasePads);
+        pads.VmState.OnCommandByTag!(player.RecordId, 0x61, 3);
+
+        Assert.Equal(0, flow.BuildHud().Player.ValueAe);
+        level.AdvanceSoloFrame(0, 0, 0, AnalogPad.Digital);
+        Assert.Equal(0, pads.QueuedCommandCount(player));
+        Assert.Equal(3, flow.BuildHud().Player.ValueA4);
+        Assert.Equal(900, flow.BuildHud().Player.ValueAe);
+
+        byte[] Paint()
+        {
+            var rgb = new byte[LevelScene.Width * LevelScene.Height * 3];
+            InGameHud.Paint(rgb, flow.BuildHud(), new HudSession(), level.HudGlobals(flow.Globals));
+            return rgb.Skip(74 * 320 * 3).Take(5 * 320 * 3).ToArray();
+        }
+
+        var armed = Paint();
+        for (int tick = 0; tick < 899; tick++)
+            level.AdvanceSoloFrame(1, 0, 0, AnalogPad.Digital);
+        Assert.Equal(1, flow.BuildHud().Player.ValueAe);
+        Assert.Equal(armed, Paint());
+        level.AdvanceSoloFrame(1, 0, 0, AnalogPad.Digital);
+        Assert.Equal(0, flow.BuildHud().Player.ValueAe);
+        Assert.NotEqual(armed, Paint());
+    }
+
+    [ConftFact]
+    public void AttachedPartnerReachesMenuHudAndHonoursDeadZone()
+    {
+        var flow = StartMission();
+        var level = Assert.IsType<LevelScene>(flow.Level);
+        var player = level.Walker!;
+        var partner = new MechBody { Port = 1, X = player.X + 0x30000, Z = player.Z };
+        level.AttachSecondPlayer(partner, 16);
+        var globals = level.HudGlobals(flow.Globals);
+        var session = new HudSession();
+        var reference = flow.BuildHud().Radar!.Value;
+        var bearing = new RadarReference(partner.X, partner.Z, 0);
+        var expected = RadarMarkers.DrawRadarMarkers(reference, 0, 0, null, 2, 0, bearing);
+        var line = Assert.IsType<RadarLinePacket>(expected.OtherPlayerBearingLine);
+        byte[] Paint()
+        {
+            var rgb = new byte[LevelScene.Width * LevelScene.Height * 3];
+            InGameHud.Paint(rgb, flow.BuildHud(), session, globals);
+            return rgb;
+        }
+
+        int pixel = (line.Y1 * LevelScene.Width + line.X1) * 3;
+        byte present = Paint()[pixel];
+        partner.X = player.X;
+        Assert.Equal(2, globals.PlayerCount);
+        Assert.Equal(0x80, present);
+        Assert.NotEqual(present, Paint()[pixel]);
+    }
+
+    private const double FrameSeconds = 0.033;
+    private const int DeadZone = 0x2000;
+
+    /// <summary>
+    /// The HUD block of player slot <paramref name="side"/> painted by <see cref="InGameHud.Paint"/>;
+    /// <paramref name="partner"/> and <paramref name="label"/> drop one feed of the same block.
+    /// </summary>
+    private static byte[] PaintSide(MenuFlow flow, int side, HudSession session, bool partner = true,
+        bool label = true)
+    {
+        var level = Assert.IsType<LevelScene>(flow.Level);
+        var hud = flow.BuildHud(side);
+        if (!partner) hud = hud with { Partner = null };
+        if (!label) hud = hud with { Player = hud.Player with { ValueAe = 0 } };
+        var rgb = new byte[LevelScene.Width * LevelScene.Height * 3];
+        InGameHud.Paint(rgb, hud, session, level.HudGlobals(flow.Globals));
+        return rgb;
+    }
+
+    private static RadarLinePacket? ExpectedPartnerLine(HudGameBlock hud, HudSession session)
+    {
+        Assert.NotNull(hud.Radar);
+        return RadarMarkers.DrawRadarMarkers(hud.Radar.Value, hud.Player.ValueC1, 0, null, 2, session.Mode,
+            hud.Partner).OtherPlayerBearingLine;
+    }
+
+    /// <summary>
+    /// Todo 96 with both players attached by the production host: the 2 PLAYER COMPETITIVE entry
+    /// attaches the second player (MenuFlow.StartScene -&gt; LevelScene.EnableSecondPlayer) and every
+    /// MenuFlow.Advance runs the split frame. Each side's HUD block then carries the other player
+    /// (D_8009FA58[1 - side], gDrawRadarMarkers.c:114-123) and draws the bearing line outside the
+    /// 0x2000 dead zone of gCheckRadarTargetBearing.c:41-59, none inside it. Retail draws the line only
+    /// while session +0x5C is 0: the 2P Precinct Assault entry stores split = 1 there
+    /// (gSelectPrecinctAssault2P.c:52) and hides it; Crime War 2P stores 0 (gSelectCrimeWar2P.c:54).
+    /// </summary>
+    [ConftFact]
+    public void TwoPlayerEntryShowsThePartnerBearingLineOnBothHudSidesOutsideTheDeadZone()
+    {
+        var flow = SplitScreenFrameDriverTests.StartConftLevel(menuDowns: 3);
+        var level = flow.Level!;
+        var p1 = level.Walker!;
+        var p2 = level.SecondPlayer!;
+        for (int i = 0; i < 5; i++) flow.Advance(FrameSeconds);
+        var globals = level.HudGlobals(flow.Globals);
+        Assert.Equal(2, globals.PlayerCount);
+        var unsplit = new HudSession();
+
+        p2.X = p1.X;
+        p2.Z = p1.Z + 0x30000;
+        var hud0 = flow.BuildHud(0);
+        var hud1 = flow.BuildHud(1);
+        Assert.Equal(0, hud0.Player.ValueC1);
+        Assert.Equal(1, hud1.Player.ValueC1);
+        Assert.Equal((p2.X, p2.Z), (hud0.Partner!.Value.X, hud0.Partner.Value.Z));
+        Assert.Equal((p1.X, p1.Z), (hud1.Partner!.Value.X, hud1.Partner.Value.Z));
+        Assert.Equal((p2.X, p2.Z), (hud1.Radar!.Value.X, hud1.Radar.Value.Z));
+
+        var line0 = Assert.IsType<RadarLinePacket>(ExpectedPartnerLine(hud0, unsplit));
+        var line1 = Assert.IsType<RadarLinePacket>(ExpectedPartnerLine(hud1, unsplit));
+        // The radar origins differ per side (8005A9C4.c:109: 0x280000 against 0x780000).
+        Assert.NotEqual(line0.X0, line1.X0);
+        var far0 = PaintSide(flow, 0, unsplit);
+        var far1 = PaintSide(flow, 1, unsplit);
+        var far0Without = PaintSide(flow, 0, unsplit, partner: false);
+        var far1Without = PaintSide(flow, 1, unsplit, partner: false);
+        // A pixel of each bearing line that only the partner feed lights.
+        int pixel0 = LinePixel(far0, far0Without, line0);
+        int pixel1 = LinePixel(far1, far1Without, line1);
+
+        // Inside the dead zone on one axis the bearing test fails and no line is emitted.
+        p2.X = p1.X;
+        p2.Z = p1.Z + DeadZone;
+        Assert.Null(ExpectedPartnerLine(flow.BuildHud(0), unsplit));
+        Assert.Null(ExpectedPartnerLine(flow.BuildHud(1), unsplit));
+        Assert.Equal(far0Without[pixel0], PaintSide(flow, 0, unsplit)[pixel0]);
+        Assert.Equal(far1Without[pixel1], PaintSide(flow, 1, unsplit)[pixel1]);
+
+        // The live Precinct Assault session carries split = 1 at +0x5C: retail draws no partner line,
+        // so the partner feed leaves no trace on either side's raster.
+        p2.X = p1.X;
+        p2.Z = p1.Z + 0x30000;
+        var live = level.ScoreSession(flow.Session);
+        Assert.Equal(1, live.Mode);
+        Assert.Null(ExpectedPartnerLine(flow.BuildHud(0), live));
+        Assert.Null(ExpectedPartnerLine(flow.BuildHud(1), live));
+        Assert.Equal(PaintSide(flow, 0, live), PaintSide(flow, 0, live, partner: false));
+        Assert.Equal(PaintSide(flow, 1, live), PaintSide(flow, 1, live, partner: false));
+    }
+
+    /// <summary>
+    /// Command 0x61 reaches the player entity carrying the addressed record id (gSendCommandByTag,
+    /// 8004DC64.c:46-62), so player 2's own control block arms +0xA4/+0xAE (gDispatchQueuedPlayerCommands.c:89-95)
+    /// during the split frame, and the label of each side stays up for exactly the 900 retail clock
+    /// ticks its +0xAE countdown runs (gUpdateChaseCamera.c:341-350).
+    /// </summary>
+    [ConftFact]
+    public void TwoPlayerEntryArmsAndExpiresTheObjectiveLabelOfBothPlayers()
+    {
+        var flow = SplitScreenFrameDriverTests.StartConftLevel(menuDowns: 3);
+        var level = flow.Level!;
+        var p1 = level.PlayerUnit!;
+        var p2 = level.SecondPlayerUnit!;
+        var pads = level.PurchasePads!;
+        for (int i = 0; i < 5; i++) flow.Advance(FrameSeconds);
+        Assert.Equal(0, flow.BuildHud(0).Player.ValueAe);
+        Assert.Equal(0, flow.BuildHud(1).Player.ValueAe);
+
+        var onCommandByTag = pads.VmState.OnCommandByTag!;
+        onCommandByTag(p2.RecordId, 0x61, 3);
+        onCommandByTag(p1.RecordId, 0x61, 0);
+        int frameTime = flow.Globals.FrameTime;
+        flow.Advance(FrameSeconds);
+        int elapsed = flow.Globals.FrameTime - frameTime;
+        Assert.Equal(0, pads.QueuedCommandCount(p2));
+        var hud1 = flow.BuildHud(1);
+        Assert.Equal(3, hud1.Player.ValueA4);
+        Assert.Equal(900 - elapsed, hud1.Player.ValueAe);
+        Assert.Equal(0, flow.BuildHud(0).Player.ValueA4);
+        Assert.Equal(hud1.Player.ValueAe, flow.BuildHud(0).Player.ValueAe);
+
+        // Label rows of each side (gDrawInGameHud.c:203-209: x 12 for side 0, centred on 148 for side 1).
+        // The second-game line of the Sky Captain blinks in the same rows, so every armed sample is
+        // compared with the same frame painted without the label timer.
+        byte[] Rows(byte[] rgb) => rgb.Skip(74 * LevelScene.Width * 3).Take(8 * LevelScene.Width * 3).ToArray();
+        byte[] Label(int side, bool label = true) => Rows(PaintSide(flow, side, new HudSession(), label: label));
+        var up0 = Label(0);
+        var up1 = Label(1);
+        int lastUpElapsed = elapsed, downElapsed;
+        while (true)
+        {
+            frameTime = flow.Globals.FrameTime;
+            flow.Advance(FrameSeconds);
+            elapsed += flow.Globals.FrameTime - frameTime;
+            if (flow.BuildHud(1).Player.ValueAe <= 0) break;
+            lastUpElapsed = elapsed;
+            up0 = Label(0);
+            up1 = Label(1);
+        }
+        downElapsed = elapsed;
+        var up0Cleared = Label(0, label: false);
+        var up1Cleared = Label(1, label: false);
+        Assert.NotEqual(up0, up0Cleared);
+        Assert.NotEqual(up1, up1Cleared);
+        Assert.True(lastUpElapsed < 900, $"label still up after {lastUpElapsed} ticks");
+        Assert.True(downElapsed >= 900, $"label gone after {downElapsed} ticks");
+        Assert.Equal(flow.BuildHud(1).Player.ValueAe, flow.BuildHud(0).Player.ValueAe);
+        // Only the timer runs out; +0xA4 keeps the index.
+        Assert.Equal(3, flow.BuildHud(1).Player.ValueA4);
+        // The frame that reached 900 ticks no longer paints the label of either side.
+        Assert.Equal(Label(0), Label(0, label: false));
+        Assert.Equal(Label(1), Label(1, label: false));
+
+        // The label of side 0 starts at x 12; the one of side 1 is centred on x 148
+        // (148 - TextWidth / 2 with the doubled width func_80049340 returns).
+        Assert.Equal(12, ChangedColumns(up0, up0Cleared).Min());
+        Assert.Equal(148 - HudDraw.DefaultLabels[3].Length * InGameHud.Advance, ChangedColumns(up1, up1Cleared).Min());
+    }
+
+    /// <summary>
+    /// The first pixel of the Bresenham run of <paramref name="line"/> (<see cref="InGameHud.DrawRadarLine"/>)
+    /// that differs between <paramref name="with"/> and <paramref name="without"/>.
+    /// </summary>
+    private static int LinePixel(byte[] with, byte[] without, RadarLinePacket line)
+    {
+        int x = line.X0, y = line.Y0;
+        int dx = Math.Abs(line.X1 - x), dy = -Math.Abs(line.Y1 - y);
+        int sx = x < line.X1 ? 1 : -1, sy = y < line.Y1 ? 1 : -1, err = dx + dy;
+        while (true)
+        {
+            int pixel = (y * LevelScene.Width + x) * 3;
+            if (with[pixel] != without[pixel]) return pixel;
+            if (x == line.X1 && y == line.Y1) break;
+            int e2 = err * 2;
+            if (e2 >= dy) { err += dy; x += sx; }
+            if (e2 <= dx) { err += dx; y += sy; }
+        }
+        throw new Xunit.Sdk.XunitException($"no pixel of the partner line {line} is visible");
+    }
+
+    private static IEnumerable<int> ChangedColumns(byte[] armed, byte[] expired)
+    {
+        int row = LevelScene.Width * 3;
+        for (int x = 0; x < LevelScene.Width; x++)
+            for (int y = 0; y < armed.Length / row; y++)
+                for (int c = 0; c < 3; c++)
+                    if (armed[y * row + x * 3 + c] != expired[y * row + x * 3 + c])
+                    {
+                        yield return x;
+                        y = armed.Length / row;
+                        break;
+                    }
+    }
+}
