@@ -1590,17 +1590,13 @@ public sealed class MapObjectRegistry
                 continue;
             }
 
-            // Cact: locate matching tACT chunk and handle definition types 0x57..0x5E (8004D6D4.c).
-            for (int q = pkt + 20; q + 12 <= pktEnd; q += 4)
+            // Cact: walk top-level SDAT section headers via func_80019C38 (gFindSectionPayload.c:40-60)
+            // for the matching tACT chunk and handle definition types 0x57..0x5E (8004D6D4.c:103-145,
+            // including func_8003BDA0 at gLoadActorDef5B.c:39-44 for 0x5B).
+            var data = FindSectionPayloadMinus4(
+                missionBytes.Slice(pkt + 20, pktEnd - (pkt + 20)), TagTact, reqId);
+            if (data.Length >= 0x10)
             {
-                if (BinaryPrimitives.ReadUInt32LittleEndian(missionBytes[q..]) != TagTact ||
-                    BinaryPrimitives.ReadUInt32LittleEndian(missionBytes[(q + 8)..]) != reqId)
-                {
-                    continue;
-                }
-                int tlen = (int)BinaryPrimitives.ReadUInt32LittleEndian(missionBytes[(q + 4)..]);
-                if (tlen < 0x18 || q + tlen > pktEnd) break;
-                var data = missionBytes.Slice(q + 8, tlen - 8);
                 byte type = data[4];
                 if (type == 0x5B)
                 {
@@ -1610,10 +1606,43 @@ public sealed class MapObjectRegistry
                 {
                     if (InstallSpawnRecord(data) is not null) loaded++;
                 }
-                break;
             }
         }
         return loaded;
+    }
+
+    /// <summary>
+    /// Port of <c>gFindSectionPayload</c> (<c>func_80019C38</c>, <c>gFindSectionPayload.c:40-60</c>):
+    /// walks top-level section headers by advancing each section's +4 length word and returns the
+    /// matching record slice starting at header + 8 (payload - 4, as passed by <c>func_8003BDA0</c>,
+    /// <c>gLoadActorDef5B.c:41-42</c>, and <c>func_8004D6D4</c>, <c>gLoadActorChunk.c:103</c>).
+    /// Managed deviation: on a miss or invalid section length, returns empty instead of C's
+    /// out-of-range <c>end + 0xC</c> pointer so callers install nothing.
+    /// </summary>
+    private static ReadOnlySpan<byte> FindSectionPayloadMinus4(
+        ReadOnlySpan<byte> sdatPayload, uint tag, uint sectionId)
+    {
+        // gFindSectionPayload.c:47-49: zero section ID immediately returns null.
+        if (sectionId == 0) return ReadOnlySpan<byte>.Empty;
+
+        int p = 0;
+        while (p + 12 <= sdatPayload.Length)
+        {
+            uint entryTag = BinaryPrimitives.ReadUInt32LittleEndian(sdatPayload[p..]);
+            int entryLen = BinaryPrimitives.ReadInt32LittleEndian(sdatPayload[(p + 4)..]);
+            uint entryId = BinaryPrimitives.ReadUInt32LittleEndian(sdatPayload[(p + 8)..]);
+            if (entryId == sectionId && entryTag == tag)
+            {
+                if (entryLen < 12 || entryLen > sdatPayload.Length - p)
+                    return ReadOnlySpan<byte>.Empty;
+                return sdatPayload.Slice(p + 8, entryLen - 8);
+            }
+
+            if (entryLen < 12 || entryLen > sdatPayload.Length - p)
+                break;
+            p += entryLen;
+        }
+        return ReadOnlySpan<byte>.Empty;
     }
 
     /// <summary>
