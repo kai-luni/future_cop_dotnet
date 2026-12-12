@@ -1,5 +1,6 @@
 using System.Buffers.Binary;
 using FutureCop.Assets;
+using FutureCop.Game.Mech;
 
 namespace FutureCop.Game;
 
@@ -139,18 +140,72 @@ public sealed record LinkedTurretPlacement(Model BaseModel, Gte.Mat BasePose, Gt
     /// <c>flag &amp; 1 == 0</c>, tACT +0x44), and the parent's own heading matrix (tACT +0x38) is
     /// translated to the base's frame vertex 0 - part 0 of model +0x30 - under that pose
     /// (gInitObjectFromDef.c:385-386, including the GTE rounding of gGteTransformVerticesWide).
+    /// With tACT +0x44 bit 0 set and a surface-normal probe supplied, the base instead takes the
+    /// slope branch of gInitType11Entity.c:163-169: the height is refined by gGetGroundHeight
+    /// (func_80066F78, a3 = 0 so no dynamic-object search) probing at the ranked height plus the
+    /// lift, and the basis is gBuildBasisFromPair (func_800192AC) of the surface normal and the
+    /// (cos, 0, sin) direction of the tACT +0x46 angle. <paramref name="probeGround"/> is the
+    /// func_80066F78 query over the loaded map (the scene passes <c>p =&gt; MechGround.Probe(Map, p)</c>);
+    /// a null probe keeps the yaw-only base, the pre-todo-231 port behaviour for callers without
+    /// a map.
     /// </summary>
     internal static (Gte.Mat BasePose, Gte.Mat ParentPose) LinkedBasePoses(EntityRecord record,
         Func<int, Model?> resolveModel, Func<int, int, int, int> querySurfaceHeight, Model baseModel,
-        int vertexIndex)
+        int vertexIndex, Func<Vec3, GroundProbe>? probeGround = null)
     {
         int selector = (sbyte)record.U8(0x34);
         int rank = selector == 0 ? -1 : selector == 1 ? -2 : selector - 2;
         int lift = (short)record.U16(0x3A) << 4;
-        var basePose = ScriptRender.Rotation(record.U16(0x46), 0, 0) with
+        // gInitType11Entity.c:162: pos.y = gQuerySurfaceHeight(&pos, sel) + base runs first in
+        // both branches; the slope branch then probes with that refined y as the ceiling.
+        int baseY = querySurfaceHeight(record.X, record.Z, rank) + lift;
+        Gte.Mat basePose;
+        if ((record.U8(0x44) & 1) != 0 && probeGround is not null)
         {
-            Tx = record.X, Ty = querySurfaceHeight(record.X, record.Z, rank) + lift, Tz = record.Z,
-        };
+            // :163-164: pos.y = gGetGroundHeight(&pos, &out, 0, 0) + base. a3 = 0 skips the
+            // dynamic-object search func_8006320C, so the terrain normal always stands.
+            var probe = probeGround(new Vec3(record.X, baseY, record.Z));
+            baseY = probe.Height + lift;
+            if (probe.Normal is { } normal)
+            {
+                // :165-169: vec = (cos, 0, sin) of the angle (gSinCos, func_8001846C), then
+                // gBuildBasisFromPair(&out, &vec, basis) (func_800192AC,
+                // gBuildBasisFromPair.c:49-55): rows[0] = normalize(first x second),
+                // rows[2] = rows[0] x first (NOT normalised again), rows[1] = first. The cross
+                // products are the GTE op of gGteCrossProduct (func_80010974, MechMath.GteCross)
+                // and the normalisation is gNormalizeVector (func_8001A180, MechMath.Normalize).
+                var (sin, cos) = MechMath.SinCos(unchecked((short)record.U16(0x46)));
+                int[] first = { normal.X, normal.Y, normal.Z };
+                int[] second = { cos, 0, sin };
+                var row0 = new int[3];
+                MechMath.GteCross(first, second, row0);
+                MechMath.Normalize(row0);
+                var row2 = new int[3];
+                MechMath.GteCross(row0, first, row2);
+                basePose = new Gte.Mat(
+                    new[] { row0[0], row0[1], row0[2], first[0], first[1], first[2], row2[0], row2[1], row2[2] },
+                    record.X, baseY, record.Z);
+            }
+            else
+            {
+                // func_80066F78 returns 0 without writing the normal on its early returns
+                // (gGetGroundHeight.c:137-157,192); retail then builds the basis from the
+                // unwritten stack vector (undefined). The port tolerates that case with the
+                // yaw-only basis at the refined height; no shipped bit-set record hits it.
+                basePose = ScriptRender.Rotation(record.U16(0x46), 0, 0) with
+                {
+                    Tx = record.X, Ty = baseY, Tz = record.Z,
+                };
+            }
+        }
+        else
+        {
+            // :170-180: the explicit yaw matrix [cos, 0, -sin; 0, 0x10000, 0; sin, 0, cos].
+            basePose = ScriptRender.Rotation(record.U16(0x46), 0, 0) with
+            {
+                Tx = record.X, Ty = baseY, Tz = record.Z,
+            };
+        }
         var vertex = baseModel.Vertices[1][vertexIndex];
         var (x, y, z) = Gte.TransformWorld(Gte.Load(basePose), vertex.X, vertex.Y, vertex.Z);
         var parentPose = ScriptRender.Rotation(record.U16(0x38), 0, 0) with { Tx = x, Ty = y, Tz = z };
@@ -158,11 +213,17 @@ public sealed record LinkedTurretPlacement(Model BaseModel, Gte.Mat BasePose, Gt
     }
 
     internal static LinkedTurretPlacement? Create(EntityRecord record, Func<int, Model?> resolveModel,
-        Func<int, int, int, int> querySurfaceHeight, AttackDefinitionTable? attackTable = null)
+        Func<int, int, int, int> querySurfaceHeight, AttackDefinitionTable? attackTable = null,
+        Func<Vec3, GroundProbe>? probeGround = null)
     {
-        // gInitObjectFromDef also links other types. This covers the static, yaw-only
-        // type-8 defenders shipped in Precinct Assault, not slope-aligned or animated bases.
-        if (record.Type != 8 || record.Source.Length < 0x48 || (record.U8(0x44) & 1) != 0)
+        // gInitObjectFromDef also links other types. This covers the static type-8 defenders
+        // shipped in Precinct Assault, not animated bases. A slope-aligned base (tACT +0x44
+        // bit 0) needs the surface-normal probe; without one it cannot be placed faithfully.
+        // No shipped Csac record sets the bit (todo 231 census), so the probe-less rejection
+        // is latent; the Cact loader's scene path supplies the probe.
+        if (record.Type != 8 || record.Source.Length < 0x48)
+            return null;
+        if ((record.U8(0x44) & 1) != 0 && probeGround is null)
             return null;
 
         int baseId = record.Model(1);
@@ -176,7 +237,7 @@ public sealed record LinkedTurretPlacement(Model BaseModel, Gte.Mat BasePose, Gt
         int vertexIndex = (byte)model.Header[9];
         if (vertexIndex >= vertices.Count) return null;
 
-        var (basePose, turretPose) = LinkedBasePoses(record, resolveModel, querySurfaceHeight, model, vertexIndex);
+        var (basePose, turretPose) = LinkedBasePoses(record, resolveModel, querySurfaceHeight, model, vertexIndex, probeGround);
 
         // gInitObjectFromDef:357-378 derives the prop flags and the turn speed from tACT.
         int tACT = record.U8(0x40);

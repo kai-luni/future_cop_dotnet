@@ -1,5 +1,6 @@
 using System.Buffers.Binary;
 using FutureCop.Assets;
+using FutureCop.Game.Mech;
 
 namespace FutureCop.Game;
 
@@ -74,10 +75,14 @@ public sealed class LinkedPropPlacement
     /// of :387-391 without a child, the base's frame vertex 0 with one, :385-386), the
     /// unconditional attack slot (func_80060668 over st+0x24) and the frame vertex transformed
     /// into +0x5C (:395-397). Returns null for any other type, and for a kinds 8/33/36 record
-    /// whose base model the port cannot place (missing, scripted, animated or slope-aligned base).
+    /// whose base model the port cannot place (missing, scripted or animated base). The base's
+    /// slope branch (tACT +0x44 bit 0, gInitType11Entity.c:163-169) runs when
+    /// <paramref name="probeGround"/> supplies the func_80066F78 surface normal; without a probe
+    /// the base keeps the yaw-only pose, the pre-todo-231 port behaviour.
     /// </summary>
     internal static LinkedPropPlacement? Create(EntityRecord record, Func<int, Model?> resolveModel,
-        Func<int, int, int, int> querySurfaceHeight, AttackDefinitionTable? attackTable)
+        Func<int, int, int, int> querySurfaceHeight, AttackDefinitionTable? attackTable,
+        Func<Vec3, GroundProbe>? probeGround = null)
     {
         if (record.Source.Length < 0x41)                                          // tACT +0x40 is the last byte read
             return null;
@@ -133,7 +138,8 @@ public sealed class LinkedPropPlacement
             // record.Model(1)); :385-386 then takes the parent's position from its vertex 0.
             // The port carries the base as a pose, not a second live entity, like the Csac
             // type-8 twin (LinkedTurretPlacement.Create); the slope branch of gInitType11Entity
-            // (tACT +0x44 bit 0, gGetGroundHeight basis) has no port counterpart yet.
+            // (tACT +0x44 bit 0, gGetGroundHeight basis) runs through LinkedBasePoses when the
+            // caller supplies the surface-normal probe (todo 231).
             int baseId = record.Model(1);
             if (baseId == 0 || resolveModel(baseId) is not { IsScripted: false } bm
                 || bm.AnimationClips.Count != 0 || bm.Header.Length <= 9
@@ -142,7 +148,7 @@ public sealed class LinkedPropPlacement
                 return null;
             baseModel = bm;
             var poses = LinkedTurretPlacement.LinkedBasePoses(
-                record, resolveModel, querySurfaceHeight, bm, (byte)bm.Header[9]);
+                record, resolveModel, querySurfaceHeight, bm, (byte)bm.Header[9], probeGround);
             pose = poses.ParentPose;
             basePose = poses.BasePose;
         }
