@@ -103,8 +103,9 @@ public sealed partial class LevelScene
     /// (D_8009ABF0) and, for both player sides, the middle stat stream (D_8009AC2C), paired by the
     /// line they draw on. The streams, the label table and the two formats come from SLUS_007.39 at
     /// run time (<see cref="ResultsTextBlockData"/>). The raw stat words are the ones the first draw
-    /// of the screen entry stored (gDrawPlayerResultsScreen.c:79-84,201); a row whose stat is
-    /// unavailable on both sides draws nothing and is omitted here.
+    /// of the screen entry stored (gDrawResultsTextBlock.c:79-84) and every later draw re-reads
+    /// (gDrawPlayerResultsScreen.c:201); a row whose stat is unavailable on both sides draws nothing
+    /// and is omitted here.
     /// </summary>
     public IReadOnlyList<MatchResultRow> ResultRows => BuildResultRows();
 
