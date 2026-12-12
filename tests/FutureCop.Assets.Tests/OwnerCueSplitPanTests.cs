@@ -221,6 +221,15 @@ public sealed class OwnerCueSplitPanTests
         var anonymous = SingleCue(mixer, before, PlayerUnit.DeathSound);
         Assert.Equal(SpatialSound.CenterPan, anonymous.Pan);
 
+        // The scene's own ownerless non-positional cue: gPlayPendingSessionSoundEffect
+        // (func_80049260.c:34) calls func_80046C84(id, 0), so even in this split frame the origin
+        // mix sees no entity and centres it (gComputeSpatialSoundAttenuation.c:70 needs extra != 0).
+        before = mixer.RecentPlays.Count;
+        scene.PlaySessionSfx(63);
+        var session = SingleCue(mixer, before, 63);
+        Assert.True(session.Started, "the session cue did not reach a mixer voice");
+        Assert.Equal(SpatialSound.CenterPan, session.Pan);
+
         // Weapon 0x23 fires action 0x0F at bank-1 column 0xAA (kind 0x5C, soundId11 0x40), which is
         // not a player-relative type: the positional branch of gSpawnObjectFromTable.c:473-477.
         weapons.Equip(new byte[] { 0x23, 1, 0 });

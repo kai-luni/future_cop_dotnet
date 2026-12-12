@@ -101,9 +101,20 @@ Thread the owner through both seams so the cues reach `PlayEffectForOwner`:
 
 ## Acceptance
 
-- A CONFT split-frame test where player 2 fires a player-relative spawn column (`0x3D..0x44` or
-  `0x64..0x76`, `gSpawnObjectFromTable.c:430`) records the creation sound with pan `0x7F` through
-  `SoundMixer`'s play log, and the same cue for player 1 records pan `0`.
+- Corrected acceptance (was: "A CONFT split-frame test where player 2 fires a player-relative spawn column
+  (`0x3D..0x44` or `0x64..0x76`, `gSpawnObjectFromTable.c:430`) records the creation sound with pan `0x7F`
+  through `SoundMixer`'s play log, and the same cue for player 1 records pan `0`."): retail never plays the
+  creation cue with `gPlayerEntity2` as owner, so no pan `0x7F` can be recorded for it. A CONFT split-frame
+  test pins what retail does with the distance-selected owner of a player-relative spawn column: when the
+  second player is nearer to the spawn anchor (the case of a spawn fired next to player 2) no creation cue
+  plays at all, and when player 1 is nearer and within `0x1FFFF` the cue carries `gPlayerEntities` and
+  records pan `0`. Proof (C and asm agree): `gSpawnObjectFromTable.c:449-455`; `asm/us/main.s`
+  `8003F078 slt $v0,$s0,$a0` / `8003F07C beqz $v0,.L8003F1A8` (dist in `$s0`, dist2 in `$a0`: skip unless
+  `dist < dist2`), `8003F088 slt $v0,$v1,$s0` / `8003F08C beqz $v0,.L8003F15C` (`$v1 = 0x1FFFF`:
+  `dist <= 0x1FFFF` goes to the `D_8009FA58` call at `8003F15C-8003F168`), `8003F090 slt $v0,$v1,$a0` /
+  `8003F094 bnez $v0,.L8003F1A8` (skip when `dist2 > 0x1FFFF`), then `8003F09C-8003F0A8` loads
+  `D_8009FA5C` (gPlayerEntity2) and `jal func_80046C84`. No other branch targets `8003F09C`, so that call
+  needs `dist2 <= 0x1FFFF < dist < dist2` - impossible for any signed values.
 - A split-frame test for the refused-transform cue `0x2A` records the owner's pan the same way.
 - A cue without an owner (e.g. `PlayWorldSound` positional calls are unaffected; an ownerless
   `PlayPlayerOneShot`) still records pan `0x40`.
@@ -126,26 +137,18 @@ Thread the owner through both seams so the cues reach `PlayEffectForOwner`:
     `state+0xC1` lies in `padC1` (`:15-23`) - the same +0xAC -> +0xC1 chain
     `gComputeSpatialSoundAttenuation.c:72` reads, and the byte `gInitPlayerUnit` stores the slot in.
   Both seams now carry that entity, so the origin mix pans these cues by the owner's slot.
-- Unmet first acceptance bullet (player 2 arm): retail can never play the spawn creation cue with
-  `gPlayerEntity2` as owner, so no split-frame test can record the `0x7F` pan of that cue.
-  `gSpawnObjectFromTable.c:449-455` (asm `asm/us/main.s` 8003F078-8003F0AC: `slt dist,dist2`,
-  then `slt 0x1FFFF,dist`, then `slt 0x1FFFF,dist2`) calls
-  `gPlayNonpositionalSoundEffect(soundId11, gPlayerEntity2)` only when `dist < dist2` and
-  `dist > 0x1FFFF` and `dist2 <= 0x1FFFF` - impossible for an approximate length, so the two-player
-  arm only ever reaches `gPlayerEntities`. The port keeps the branch (`SpawnCreationSound.cs`,
-  `TwoPlayerNonPositionalOnlyPlaysWhenTheFirstPlayerIsStrictlyNearer` pins it) and passes the slot it
-  selects, so the seam is wired for slot 1 but retail never asks for it. Player 1's creation cue
-  (pan 0) is proven in `tests/FutureCop.Assets.Tests/OwnerCueSplitPanTests.cs`.
-- Which other non-positional call sites pass an entity is not fully enumerated here: `func_80046C84` has 27
-  call sites (`gPlayNonpositionalSoundEffect.c:28-35`), and this todo verified only the four named above.
-  The rest should be swept in the same change if they carry a player pointer.
+- Answered (todo 225 rework): the player-2 arm of the first acceptance bullet is unreachable in retail
+  (proof under Acceptance), so the bullet was corrected. `OwnerCueSplitPanTests` pins both reachable
+  outcomes on the split production path: `SpawnCreationCueIsSilentWhenTheSecondPlayerIsNearerInTheSplitFrame`
+  (player 2 nearer: no cue) and `PlayerOneSpawnCreationCuePansHardLeftOfTheSplitMix` (player 1 nearer: pan 0).
+- Answered (todo 225 rework): all 58 `jal func_80046C84` sites in 27 functions are enumerated and
+  classified in `docs/todo/237-remaining-owner-carrying-nonpositional-cues.md`; the ported or unported
+  sites that still lack their player owner are tracked there.
 - The two-player arm of `gSpawnObjectFromTable.c:449-455` only tries `gPlayerEntity2` when
   `dist < dist2`, so an owner is not always available; the port keeps that asymmetry
   (`SpawnCreationSound.cs:85-91`) and the todo must not "fix" it.
 
 ## Status
 
-IN_PROGRESS (task/1212b-225). Both seams carry the owner and are proven on the split production
-path (`OwnerCueSplitPanTests.cs`: refused-transform cue pan 0 for P1 and 0x7F for P2, player-1
-spawn creation cue pan 0, ownerless cue 0x40, positional cue unchanged). The player-2 arm of the
-first acceptance bullet is unreachable retail code (see Open), so this file stays.
+IN_PROGRESS (task/1212b-225r). Every acceptance bullet, with bullet 1 corrected from the asm/C evidence above,
+is proven on the split production path in `tests/FutureCop.Assets.Tests/OwnerCueSplitPanTests.cs`.
