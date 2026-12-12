@@ -677,8 +677,8 @@ public sealed class SplitScreenViewTests
         level.Render(cam);
 
         // flags1A & 0x100 emitters on a unit block at the pass eye: the node at +0x04 is the GTE vertex,
-        // so X4 0x27 lands at sx 0x9D (inside pass 0's [0, 0xA0) after the +0xA0 draw offset of pass 1)
-        // and X4 0x58 at sx 0xFE (past the sub-screen of both).
+        // so X4 0x27 projects to sx 0x9D (inside pass 0's [0, 0xA0) and, after the +0xA0 draw offset,
+        // inside pass 1's [0xA0, 0x140)) and X4 0x58 to sx 0xFF (past both draw areas).
         PeriodicParticleEmitter MakeEmitter(int x4, byte r, byte g, byte b)
         {
             var e = new PeriodicParticleEmitter
