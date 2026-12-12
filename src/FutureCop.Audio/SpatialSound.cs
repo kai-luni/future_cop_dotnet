@@ -6,7 +6,7 @@ namespace FutureCop.Assets;
 /// (func_8001846C, <see cref="RetailAngles.SinCos"/>), gComputeSpatialSoundAttenuation
 /// (func_800458E8, single-listener case 1 and the two-listener case 2 of the split frame, both
 /// with the stereo pan flag set) and
-/// gComputeSpatialSoundPan (func_800460D4, single-listener branch).
+/// gComputeSpatialSoundPan (func_800460D4, single- and two-listener branches).
 /// </summary>
 public static class SpatialSound
 {
@@ -14,9 +14,13 @@ public static class SpatialSound
     public const int MaxAudibleDistance = 0x1FFFF;
     /// <summary>Linear attenuation spans this many world units (RAW macro, func_800458E8.c:30).</summary>
     public const int AttenuationFullRange = 0x20000;
-    /// <summary>Center pan (func_800458E8.c:91,103; gComputeSpatialSoundPan.c:38,42).</summary>
+    /// <summary>Center pan (func_800458E8.c:91,103; gComputeSpatialSoundPan.c:50).</summary>
     public const int CenterPan = 0x40;
-    /// <summary>Maximum pan value (gComputeSpatialSoundPan.c:38).</summary>
+    /// <summary>Per-listener center pan in two-listener mode (gComputeSpatialSoundPan.c:46-47).</summary>
+    public const int SplitHalfCenterPan = 0x20;
+    /// <summary>Per-listener maximum pan in two-listener mode (gComputeSpatialSoundPan.c:46-47).</summary>
+    public const int SplitHalfMaxPan = 0x40;
+    /// <summary>Maximum pan value (gComputeSpatialSoundPan.c:48,50).</summary>
     public const int MaxPan = 0x7F;
 
     /// <summary>func_8001A074 gApproximateLength2: two-piece linear 2D length approximation.</summary>
@@ -53,16 +57,18 @@ public static class SpatialSound
         y = Fmul(sin, px) + Fmul(cos, y);
     }
 
-    /// <summary>One computed spatial mix: func_800458E8's Mix458 for the single-listener case.</summary>
+    /// <summary>One computed spatial mix: func_800458E8's Mix458 for single- and two-listener frames.</summary>
     /// <param name="Audible">False when the source is beyond <see cref="MaxAudibleDistance"/>.</param>
     /// <param name="Volume">Distance-attenuated master volume (s8 like mix-&gt;volume).</param>
-    /// <param name="Pan">Center pan; only meaningful when <paramref name="PanFromListener"/> is false.</param>
-    /// <param name="PanFromListener">True when the stereo pan flag cleared the pan for
-    /// <see cref="ComputePan"/> (gSoundModeFlag != 0 branch of func_800458E8.c:121-127).</param>
-    /// <param name="Dx">Listener-relative source delta X (mix-&gt;dx0).</param>
-    /// <param name="Dz">Listener-relative source delta Z (mix-&gt;dz0).</param>
+    /// <param name="Pan">Center pan before <see cref="ComputePan(SpatialMix, int, int?, int)"/>, or the resolved pan.</param>
+    /// <param name="PanFromListener">True when the stereo pan flag cleared the mix flag (mix[2] == 0) for
+    /// <see cref="ComputePan(SpatialMix, int, int?, int)"/> (gSoundModeFlag != 0 branch of func_800458E8.c:117-122,154-159).</param>
+    /// <param name="Dx">Listener-0 relative source delta X (mix-&gt;dx0).</param>
+    /// <param name="Dz">Listener-0 relative source delta Z (mix-&gt;dz0).</param>
+    /// <param name="Dx1">Listener-1 relative source delta X (mix-&gt;dx1).</param>
+    /// <param name="Dz1">Listener-1 relative source delta Z (mix-&gt;dz1).</param>
     public readonly record struct SpatialMix(
-        bool Audible, int Volume, int Pan, bool PanFromListener, int Dx, int Dz);
+        bool Audible, int Volume, int Pan, bool PanFromListener, int Dx, int Dz, int Dx1 = 0, int Dz1 = 0);
 
     /// <summary>
     /// func_800458E8 gComputeSpatialSoundAttenuation, case gSoundSpatialMode == 1 with the stereo
@@ -103,14 +109,14 @@ public static class SpatialSound
 
     /// <summary>
     /// func_800458E8 gComputeSpatialSoundAttenuation, case gSoundSpatialMode == 2 (the split
-    /// frame): the source is measured against both live listener records
-    /// (D_800A1920[0]/[1], gRunGameFrameLoop.c:143-172) and is rejected only when both distances
-    /// exceed <see cref="MaxAudibleDistance"/> (func_800458E8.c:147). The mix then takes the
-    /// greater of the two attenuated volumes (func_800458E8.c:152), so the nearer listener wins
-    /// in either order. Deliberately out of scope here: the 2P non-positional origin mix
-    /// (func_800458E8.c:88-101) and split pan - the returned <see cref="SpatialMix.Dx"/>/
-    /// <see cref="SpatialMix.Dz"/> stay listener 0's deltas (mix-&gt;dx0/dz0), so
-    /// <see cref="ComputePan"/> still pans from player 1.
+    /// frame, gComputeSpatialSoundAttenuation.c:125-161): the source is measured against both live
+    /// listener records (D_800A1920[0]/[1], gRunGameFrameLoop.c:143-168) and is rejected only when
+    /// both distances exceed <see cref="MaxAudibleDistance"/> (func_800458E8.c:146). Both relative
+    /// vectors (<see cref="SpatialMix.Dx"/>/<see cref="SpatialMix.Dz"/> and
+    /// <see cref="SpatialMix.Dx1"/>/<see cref="SpatialMix.Dz1"/>) are retained so
+    /// <see cref="ComputeSplitPan"/> pans from both views; the mix takes the greater of the two
+    /// attenuated volumes (func_800458E8.c:153). Deliberately out of scope here: the 2P
+    /// non-positional origin mix (func_800458E8.c:88-101, todo 220).
     /// </summary>
     public static SpatialMix ComputeAttenuation(int sourceX, int sourceZ, int listenerX, int listenerZ,
         int secondListenerX, int secondListenerZ, int masterVolume)
@@ -125,16 +131,16 @@ public static class SpatialSound
         int d0 = ApproxLength2(dx, dz);
         int d1 = ApproxLength2(dx1, dz1);
         if (d0 > MaxAudibleDistance && d1 > MaxAudibleDistance)
-            return new SpatialMix(false, 0, CenterPan, false, dx, dz);
+            return new SpatialMix(false, 0, CenterPan, false, dx, dz, dx1, dz1);
 
         int value0 = Attenuate(d0, masterVolume);
         int value1 = Attenuate(d1, masterVolume);
-        // func_800458E8.c:152: volume = value1 - (((value1 - value0) >> 31) & (value1 - value0)),
+        // func_800458E8.c:153: volume = value1 - (((value1 - value0) >> 31) & (value1 - value0)),
         // the mask picking the greater attenuated volume of the two listener records.
         int difference = value1 - value0;
         int volume = value1 - ((difference >> 31) & difference);
-        // Stereo pan enabled: mix-&gt;flag = 0, so the pan comes from listener 0, not from here.
-        return new SpatialMix(true, (sbyte)volume, CenterPan, true, dx, dz);
+        // Stereo pan enabled: mix->flag = 0, so func_800460D4 computes the split pan from both views.
+        return new SpatialMix(true, (sbyte)volume, CenterPan, true, dx, dz, dx1, dz1);
     }
 
     /// <summary>
@@ -156,13 +162,59 @@ public static class SpatialSound
         }
     }
 
+    private static int SinglePanFromRotatedX(int rotatedX) =>
+        Math.Clamp((rotatedX >> 10) + CenterPan, 0, MaxPan);
+
+    private static int SplitHalfPanFromRotatedX(int rotatedX) =>
+        Math.Clamp((rotatedX >> 11) + SplitHalfCenterPan, 0, SplitHalfMaxPan);
+
     /// <summary>
-    /// func_800460D4 gComputeSpatialSoundPan, single-listener branch: rotates the listener-relative
-    /// delta by the listener yaw and clamps (x &gt;&gt; 10) + 0x40 into [0, 0x7F].
+    /// func_800460D4 gComputeSpatialSoundPan, single-listener branch (gComputeSpatialSoundPan.c:50-51):
+    /// rotates the listener-relative delta by the listener yaw and clamps (x &gt;&gt; 10) + 0x40 into [0, 0x7F].
     /// </summary>
     public static int ComputePan(int dx, int dz, int listenerAngle)
     {
         RotateVector2Q16(listenerAngle, ref dx, ref dz);
-        return Math.Clamp((dx >> 10) + CenterPan, 0, MaxPan);
+        return SinglePanFromRotatedX(dx);
+    }
+
+    /// <summary>
+    /// func_800460D4 gComputeSpatialSoundPan, two-listener branch (gComputeSpatialSoundPan.c:44-48):
+    /// rotates each listener-relative delta by its own view yaw via <c>func_8001A578</c>, clamps
+    /// (x &gt;&gt; 11) + 0x20 into [0, 0x40] per listener, and clamps the sum into [0, 0x7F].
+    /// </summary>
+    public static int ComputeSplitPan(int dx0, int dz0, int listenerAngle,
+        int dx1, int dz1, int secondListenerAngle)
+    {
+        RotateVector2Q16(listenerAngle, ref dx0, ref dz0);
+        RotateVector2Q16(secondListenerAngle, ref dx1, ref dz1);
+        return Math.Clamp(SplitHalfPanFromRotatedX(dx0) + SplitHalfPanFromRotatedX(dx1), 0, MaxPan);
+    }
+
+    /// <summary>
+    /// func_800460D4 gComputeSpatialSoundPan (gComputeSpatialSoundPan.c:40-55): computes the stereo
+    /// pan when <see cref="SpatialMix.PanFromListener"/> is true (mix[2] == 0) and clears it
+    /// (mix[2] = 1); an already computed mix is returned unchanged.
+    /// </summary>
+    public static SpatialMix ComputePan(SpatialMix mix, int listenerAngle,
+        int? secondListenerAngle = null, int spatialMode = 1)
+    {
+        if (!mix.PanFromListener)
+            return mix;
+
+        int dx0 = mix.Dx, dz0 = mix.Dz;
+        int dx1 = mix.Dx1, dz1 = mix.Dz1;
+        RotateVector2Q16(listenerAngle, ref dx0, ref dz0);
+        int pan;
+        if (spatialMode == 2 && secondListenerAngle is int angle1)
+        {
+            RotateVector2Q16(angle1, ref dx1, ref dz1);
+            pan = Math.Clamp(SplitHalfPanFromRotatedX(dx0) + SplitHalfPanFromRotatedX(dx1), 0, MaxPan);
+        }
+        else
+        {
+            pan = SinglePanFromRotatedX(dx0);
+        }
+        return mix with { Pan = pan, PanFromListener = false, Dx = dx0, Dz = dz0, Dx1 = dx1, Dz1 = dz1 };
     }
 }

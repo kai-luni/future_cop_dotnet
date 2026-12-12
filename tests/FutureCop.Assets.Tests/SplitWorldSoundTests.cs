@@ -7,31 +7,30 @@ using Xunit;
 namespace FutureCop.Assets.Tests;
 
 /// <summary>
-/// Todo 197: the split-volume rule of positional world one-shots.
+/// Todos 197 / 222: split-screen volume and dual-listener pan of positional world one-shots.
 /// </summary>
 /// <remarks>
 /// <para>
 /// gComputeSpatialSoundAttenuation (func_800458E8) switches on D_8009F734. Its case 2, the count
-/// gRunGameFrameLoop.c:143-172 publishes for a two-player frame, measures the source against both
+/// gRunGameFrameLoop.c:143-170 publishes for a two-player frame, measures the source against both
 /// D_800A1920 records: it rejects only when <em>both</em> distances exceed 0x1FFFF
-/// (func_800458E8.c:147) and mixes at the greater of the two attenuated volumes
-/// (func_800458E8.c:152). Volume and audibility only - the pan still comes from record 0 through
-/// gComputeSpatialSoundPan, and the 2P origin mix, split pan, tracked loops and the second
-/// viewport stay out of scope.
+/// (func_800458E8.c:146), mixes at the greater of the two attenuated volumes
+/// (func_800458E8.c:153), and retains both relative vectors (mix-&gt;dx0/dz0, mix-&gt;dx1/dz1).
+/// gComputeSpatialSoundPan (func_800460D4, gComputeSpatialSoundPan.c:40-54) then rotates each
+/// delta by its own live view yaw (D_800A1920[0]/[1].angle), computes
+/// clamp((x &gt;&gt; 11) + 0x20, 0, 0x40) per listener and caps the sum at 0x7F. The 2P
+/// non-positional origin mix, tracked loops and owner-based origin cues stay out of scope.
 /// </para>
 /// <para>
-/// The vectors come from tests/host/leaf_runtime_harness.c:1993-2025 of the PS1 reference
-/// (@leaf 800458E8, test_spatial_attenuation): with master volume 100, the stubbed distances
-/// (0x10000, 0) and the reverse give 100, (0x1FFFF, 0x20000) gives 1, and two out-of-range
-/// distances are silent. The harness stubs the distance returns, so every vector here is fed as
-/// axis-aligned X deltas whose length is re-checked with the production distance helper
-/// (func_8001A074, <see cref="SpatialSound.ApproxLength2"/>).
+/// Attenuation vectors come from tests/host/leaf_runtime_harness.c:1993-2025 (@leaf 800458E8,
+/// test_spatial_attenuation); dual-listener pan vectors come from tests/host/leaf_flow_harness.c:684-740
+/// (@leaf 800460D4, test_spatial_pan).
 /// </para>
 /// <para>
 /// The end-to-end cases drive the real CONFT producer: a free-standing Csac unit fires its
 /// definition sound (gFireEntityWeapon.c:451-453) at the live player record it engaged, through
-/// AdvanceSplitFrame with both player bodies live in the scene - no listener or mixer state is
-/// injected.
+/// AdvanceSplitFrame with both player bodies and chase cameras live in the scene - no listener or
+/// mixer state is injected.
 /// </para>
 /// </remarks>
 public sealed class SplitWorldSoundTests
@@ -68,9 +67,10 @@ public sealed class SplitWorldSoundTests
         Assert.True(first.Audible && second.Audible);
         Assert.Equal(100, first.Volume);  // the louder of 50 and 100 wins
         Assert.Equal(100, second.Volume); // the order of the listeners does not matter
-        Assert.Equal(SpatialSound.CenterPan, first.Pan); // the flag branch leaves the pan to listener 0
+        Assert.Equal(SpatialSound.CenterPan, first.Pan); // the flag branch defers pan to func_800460D4
         Assert.True(first.PanFromListener);
-        Assert.Equal(source - far, first.Dx); // mix->dx0 stays listener 0's delta
+        Assert.Equal(source - far, first.Dx);   // mix->dx0 is listener 0's delta
+        Assert.Equal(source - near, first.Dx1); // mix->dx1 is listener 1's delta
     }
 
     [Fact]
@@ -129,6 +129,90 @@ public sealed class SplitWorldSoundTests
         Assert.Equal(25, both.Volume); // 100 - ((0x18000 * 100) >> 17)
     }
 
+    // ------------------------------------------------ func_800460D4 dual-listener host vectors
+
+    [Fact]
+    public void SplitPanSumsPerListenerClampedHalvesAndCapsAt127()
+    {
+        // leaf_flow_harness.c:717-725: angle 0 leaves X unchanged, matching the stubbed rotation.
+        // 0x2000 -> (0x2000 >> 11) + 32 = 36; 0x4000 -> (0x4000 >> 11) + 32 = 40; sum = 76.
+        Assert.Equal(76, SpatialSound.ComputeSplitPan(0x2000, 0, 0, 0x4000, 0, 0));
+
+        // leaf_flow_harness.c:729-732: -0x20000 -> -64 + 32 clamps to 0;
+        // 0x100000 -> 512 + 32 clamps to 64; 0 + 64 = 64.
+        Assert.Equal(64, SpatialSound.ComputeSplitPan(-0x20000, 0, 0, 0x100000, 0, 0));
+
+        // Two saturated positive halves: 64 + 64 = 128 caps at 127 (0x7F).
+        Assert.Equal(127, SpatialSound.ComputeSplitPan(0x100000, 0, 0, 0x100000, 0, 0));
+
+        // Two saturated negative halves: 0 + 0 = 0.
+        Assert.Equal(0, SpatialSound.ComputeSplitPan(-0x100000, 0, 0, -0x100000, 0, 0));
+    }
+
+    [Fact]
+    public void ComputePanLeavesAlreadyComputedMixUnchanged()
+    {
+        // leaf_flow_harness.c:735-740: mix[2] != 0 (PanFromListener == false) skips rotation and leaves mix[1] intact.
+        var computed = new SpatialSound.SpatialMix(
+            Audible: true, Volume: 0x40, Pan: 0x12, PanFromListener: false,
+            Dx: 0x4000, Dz: 0, Dx1: 0x4000, Dz1: 0);
+        var result = SpatialSound.ComputePan(computed, listenerAngle: 0x111, secondListenerAngle: 0x222, spatialMode: 2);
+        Assert.Equal(computed, result);
+        Assert.Equal(0x12, result.Pan);
+        Assert.False(result.PanFromListener);
+
+        // Origin (0, 0) cues also set mix[2] = 1 (PanFromListener == false) at CenterPan (64).
+        var origin = SpatialSound.ComputeAttenuation(0, 0, 0x1234, 0x5678, -0x4321, 0x2222, 0x40);
+        Assert.False(origin.PanFromListener);
+        Assert.Equal(origin, SpatialSound.ComputePan(origin, 0x333, 0x777, spatialMode: 2));
+    }
+
+    [Fact]
+    public void SplitPanRotatesEachDeltaByItsOwnListenerAngle()
+    {
+        // P1 delta along +Z rotated by +90 deg (0x400) moves to -X; P2 delta along +Z rotated by -90 deg (0xC00) moves to +X.
+        int p1OnlyLeft = SpatialSound.ComputeSplitPan(0, 0x10000, 0x400, 0, 0, 0);
+        int p2SwingsRight = SpatialSound.ComputeSplitPan(0, 0x10000, 0x400, 0, 0x10000, 0xC00);
+        Assert.True(p1OnlyLeft < SpatialSound.CenterPan);
+        Assert.Equal(SpatialSound.CenterPan, p2SwingsRight);
+        Assert.NotEqual(p1OnlyLeft, p2SwingsRight);
+    }
+
+    [ConftFact]
+    public void MixerPlayPositionalEffectUsesSplitPanOnlyInSpatialMode2AndKeepsOriginAtCenter()
+    {
+        var bank = SoundBank.FromMisFile(Conft);
+        var mixer = new SoundMixer(bank);
+        Assert.NotNull(bank.LookupEffect(0x2F));
+
+        // Mode 2: both deltas and both angles enter ComputeSplitPan.
+        mixer.SetSoundSpatialMode(2);
+        Assert.True(mixer.PlayPositionalEffect(0x2F, 0x10000, 0x10000,
+            0x10000 - 0x2000, 0x10000, 0,
+            0x10000 - 0x4000, 0x10000, 0));
+        var splitPlay = Assert.Single(mixer.RecentPlays);
+        Assert.Equal(76, splitPlay.Pan);
+
+        // Changing only secondListenerAngle changes the recorded pan in mode 2, leaving volume unchanged.
+        Assert.True(mixer.PlayPositionalEffect(0x2F, 0x10000, 0x10000,
+            0x10000 - 0x2000, 0x10000, 0,
+            0x10000 - 0x4000, 0x10000, 0x800));
+        var turnedPlay = mixer.RecentPlays[^1];
+        Assert.Equal(splitPlay.Volume, turnedPlay.Volume);
+        Assert.Equal(60, turnedPlay.Pan); // 36 + ((-0x4000 >> 11) + 32 = 24) = 60
+
+        // Origin (0, 0) stays non-positional at center pan 64 in mode 2.
+        Assert.True(mixer.PlayPositionalEffect(0x2F, 0, 0, 0x2000, 0, 0x400, 0x4000, 0, 0xC00));
+        Assert.Equal(SpatialSound.CenterPan, mixer.RecentPlays[^1].Pan);
+
+        // Mode 1: falls back to single-listener attenuation & shift-10 pan from listener 0.
+        mixer.SetSoundSpatialMode(1);
+        Assert.True(mixer.PlayPositionalEffect(0x2F, 0x10000, 0x10000,
+            0x10000 - 0x2000, 0x10000, 0,
+            0x10000 - 0x4000, 0x10000, 0));
+        Assert.Equal(72, mixer.RecentPlays[^1].Pan); // (0x2000 >> 10) + 64 = 72
+    }
+
     // ------------------------------------------------ CONFT split-frame producer
 
     /// <summary>
@@ -165,21 +249,43 @@ public sealed class SplitWorldSoundTests
     }
 
     /// <summary>
-    /// Runs split frames until the unit's own one-shot reaches the mixer. The listener positions of
-    /// the frame that produced it are snapshotted before each step, because the two player bodies
-    /// step after the message-6 fire tail (gRunGameFrameLoop.c:183) and the port resolves its
-    /// listeners at the play call.
+    /// Independent retail arithmetic of <c>func_800460D4</c> (<c>gComputeSpatialSoundPan.c:44-48</c>)
+    /// over <c>func_8001A578</c> (<c>RetailAngles.SinCos</c>): avoids calling
+    /// <see cref="SpatialSound.ComputeSplitPan"/> in the test oracle.
+    /// </summary>
+    private static int IndependentRetailSplitPan(int sourceX, int sourceZ,
+        int listener0X, int listener0Z, int listener0Yaw,
+        int listener1X, int listener1Z, int listener1Yaw)
+    {
+        static int Half(int dx, int dz, int yaw)
+        {
+            var (sin, cos) = RetailAngles.SinCos(yaw);
+            int rx = unchecked((int)(((long)cos * dx) >> 16) - (int)(((long)sin * dz) >> 16));
+            return Math.Clamp((rx >> 11) + 32, 0, 64);
+        }
+
+        int h0 = Half(sourceX - listener0X, sourceZ - listener0Z, listener0Yaw);
+        int h1 = Half(sourceX - listener1X, sourceZ - listener1Z, listener1Yaw);
+        return Math.Clamp(h0 + h1, 0, 127);
+    }
+
+    /// <summary>
+    /// Runs split frames until the unit's own one-shot reaches the mixer. The listener positions and
+    /// view yaws of the frame that produced it are snapshotted before each step, because the two
+    /// player bodies and chase cameras step after the message-6 fire tail (gRunGameFrameLoop.c:183)
+    /// and the port resolves its listeners at the play call.
     /// </summary>
     private static SoundMixer.SoundPlay? RunUntilUnitFire(LevelScene scene, SoundMixer mixer,
         SpawnedCsacUnit unit, int soundId, MechBody player1, MechBody player2,
-        out (int X, int Z) player1At, out (int X, int Z) player2At, int frames = 300)
+        out (int X, int Z, int Yaw) player1At, out (int X, int Z, int Yaw) player2At,
+        uint p2Flags = 0, int frames = 300)
     {
         player1At = player2At = default;
         for (int tick = 0; tick < frames; tick++)
         {
-            player1At = (player1.X, player1.Z);
-            player2At = (player2.X, player2.Z);
-            scene.AdvanceSplitFrame(RetailClock.LocomotionTicks, 1, 0, AnalogPad.Digital, 0, AnalogPad.Digital);
+            player1At = (player1.X, player1.Z, scene.ChaseCamera.CameraYaw & 0xFFF);
+            player2At = (player2.X, player2.Z, scene.SecondChaseCamera.CameraYaw & 0xFFF);
+            scene.AdvanceSplitFrame(RetailClock.LocomotionTicks, 1, 0, AnalogPad.Digital, p2Flags, AnalogPad.Digital);
             // The identified one-shot of this producer: the unit's definition sound at its own
             // +0x50/+0x58 (8005F6E8.c:452), which the muzzle part leaves within 0x800 of.
             foreach (var play in mixer.RecentPlays)
@@ -222,13 +328,16 @@ public sealed class SplitWorldSoundTests
         int d1 = SpatialSound.ApproxLength2(own.SourceX - at2.X, own.SourceZ - at2.Z);
         Assert.True(d1 <= SpatialSound.MaxAudibleDistance, $"player 2 is {d1} from the source");
 
-        // func_800458E8 case 2 rescues it at the second record's attenuated volume.
+        // func_800458E8 case 2 rescues it at the second record's attenuated volume;
+        // func_800460D4 pans from both live listener deltas and view yaws (gRunGameFrameLoop.c:150-168).
         var expected = SpatialSound.ComputeAttenuation(own.SourceX, own.SourceZ,
             at1.X, at1.Z, at2.X, at2.Z, mixer.MusicVolume);
         Assert.True(expected.Audible);
         Assert.True(expected.Volume > 0);
         Assert.Equal(expected.Volume, own.Volume);
-        Assert.Equal(SpatialSound.ComputePan(expected.Dx, expected.Dz, 0), own.Pan);
+        Assert.Equal(
+            IndependentRetailSplitPan(own.SourceX, own.SourceZ, at1.X, at1.Z, at1.Yaw, at2.X, at2.Z, at2.Yaw),
+            own.Pan);
         Assert.True(own.Started, "the split-volume one-shot started no voice");
         Assert.True(mixer.ActiveVoiceCount > 0, "the one-shot is not audible");
     }
@@ -261,9 +370,84 @@ public sealed class SplitWorldSoundTests
         Assert.True(expected.Audible);
         Assert.True(expected.Volume > 0);
         Assert.Equal(expected.Volume, own.Volume);
-        // The pan is record 0's delta, so in this order the near listener also pans the voice.
-        Assert.Equal(SpatialSound.ComputePan(expected.Dx, expected.Dz, 0), own.Pan);
+        // func_800460D4 sums both clamped halves rotated by each player's live view yaw.
+        Assert.Equal(
+            IndependentRetailSplitPan(own.SourceX, own.SourceZ, at1.X, at1.Z, at1.Yaw, at2.X, at2.Z, at2.Yaw),
+            own.Pan);
         Assert.NotEqual(SpatialSound.CenterPan, own.Pan);
         Assert.True(own.Started);
+    }
+
+    [ConftFact]
+    public void SplitFrameChangingOnlySecondPlayerYawUpdatesPanPerRetailArithmeticWithUnchangedVolume()
+    {
+        static (SoundMixer.SoundPlay Play, (int X, int Z, int Yaw) At1, (int X, int Z, int Yaw) At2)
+            RunTurretWithP2Yaw(int p2Yaw)
+        {
+            var scene = new LevelScene(Conft) { EnableCsacSpawner = true };
+            scene.EnableMechMovement();
+            scene.EnableFiring();
+            var spawner = scene.CsacSpawner!;
+            spawner.GatePredicate = (slot, _) => slot.Record.Id == 26;
+            Assert.True(spawner.ApplyCommandById(26, CsacUnitSpawner.CommandQueueBurst, 1));
+            scene.AdvanceSoloFrame(RetailClock.LocomotionTicks, 1, 0, AnalogPad.Digital);
+            var unit = Assert.Single(spawner.SpawnedUnits.Where(u => u.RecordId == 26));
+            var linked = Assert.IsType<LinkedTurretPlacement>(unit.LinkedTurret);
+            int soundId = linked.Slot.Definition!.W1C & 0xFF;
+            Assert.NotEqual(0, soundId);
+
+            var player1 = scene.Walker!;
+            (player1.X, player1.Y, player1.Z, player1.Angle) = (unit.X - 0x4000, unit.Y, unit.Z, 0x100);
+            scene.AttachWalker(player1);
+            scene.EnableSecondPlayer();
+            var player2 = Assert.IsType<MechBody>(scene.SecondPlayer);
+            (player2.X, player2.Y, player2.Z, player2.Angle) =
+                (unit.X - 0x8000, unit.Y, unit.Z, (ushort)(p2Yaw & 0xFFF));
+            scene.SecondChaseCamera.PlaceAtSpawn(player2.X, player2.Y, player2.Z, player2.Angle);
+
+            var mixer = new SoundMixer(SoundBank.FromMisFile(Conft));
+            scene.SfxMixer = mixer;
+            var drone = scene.SkyCaptain!.Drone!;
+
+            for (int tick = 0; tick < 600; tick++)
+            {
+                drone.Body.Pos[0] = drone.Body.DC[0] = drone.Drone.Pos[0] = unit.X + 28000;
+                drone.Body.Pos[1] = drone.Body.DC[1] = drone.Drone.Pos[1] = unit.Y + 3000;
+                drone.Body.Pos[2] = drone.Body.DC[2] = drone.Drone.Pos[2] = unit.Z + 19000;
+                var at1 = (player1.X, player1.Z, scene.ChaseCamera.CameraYaw & 0xFFF);
+                var at2 = (player2.X, player2.Z, scene.SecondChaseCamera.CameraYaw & 0xFFF);
+                scene.AdvanceSplitFrame(RetailClock.LocomotionTicks, 1, 0, AnalogPad.Digital, 0, AnalogPad.Digital);
+                foreach (var play in mixer.RecentPlays)
+                {
+                    if (play.Kind == SoundMixer.SoundPlayKind.Positional && play.Id == soundId
+                        && (play.SourceX, play.SourceZ) == (unit.X, unit.Z))
+                        return (play, at1, at2);
+                }
+            }
+            Assert.Fail("the linked turret never fired in the split scene");
+            return default;
+        }
+
+        // Fixed non-origin source, same P1/P2 positions and P1 yaw, distinct view yaws; only P2 yaw changes.
+        var (playA, at1A, at2A) = RunTurretWithP2Yaw(0x000);
+        var (playB, at1B, at2B) = RunTurretWithP2Yaw(0x800);
+
+        Assert.NotEqual((0, 0), (playA.SourceX, playA.SourceZ));
+        Assert.Equal((playA.SourceX, playA.SourceZ), (playB.SourceX, playB.SourceZ));
+        Assert.Equal((at1A.X, at1A.Z, at1A.Yaw), (at1B.X, at1B.Z, at1B.Yaw));
+        Assert.Equal((at2A.X, at2A.Z), (at2B.X, at2B.Z));
+        Assert.NotEqual(at1A.Yaw, at2A.Yaw);
+        Assert.NotEqual(at1B.Yaw, at2B.Yaw);
+        Assert.NotEqual(at2A.Yaw, at2B.Yaw);
+
+        Assert.True(playA.Started && playB.Started);
+        Assert.Equal(playA.Volume, playB.Volume);
+        Assert.NotEqual(playA.Pan, playB.Pan);
+        Assert.Equal(
+            IndependentRetailSplitPan(playA.SourceX, playA.SourceZ, at1A.X, at1A.Z, at1A.Yaw, at2A.X, at2A.Z, at2A.Yaw),
+            playA.Pan);
+        Assert.Equal(
+            IndependentRetailSplitPan(playB.SourceX, playB.SourceZ, at1B.X, at1B.Z, at1B.Yaw, at2B.X, at2B.Z, at2B.Yaw),
+            playB.Pan);
     }
 }
