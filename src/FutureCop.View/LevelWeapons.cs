@@ -303,6 +303,22 @@ public sealed class LevelWeapons
     }
 
     /// <summary>
+    /// The projectile model of a shot: gWeaponFireDispatch passes <c>config + 0x44</c> (the live
+    /// aRSL slot-0 word) to its spawners (func_8006ACB0:225-265), so the model follows the shared
+    /// record's resource swap (func_8006BA50:219-221, func_8006BDFC:72-75) instead of the static
+    /// first Cobj reference <see cref="ShotDefinition.ModelId"/>. The swapped slot-3 model is
+    /// resolved lazily from the archive and cached like the preloaded slot-0 ones.
+    /// </summary>
+    private Model? ProjectileModel(WeaponRecord record)
+    {
+        int resourceId = WeaponSlots.ProjectileResourceWords(record).Word44;
+        if (_models.TryGetValue(resourceId, out var model)) return model;
+        model = _file.Models.FirstOrDefault(m => m.Id == resourceId);
+        if (model is not null) _models[resourceId] = model;
+        return model;
+    }
+
+    /// <summary>
     /// One frame of the weapon input: func_8006C3E0 subtracts the delta from the reload timers, then
     /// gWeaponSlotInput drives the three slot updates. Returns the number of shots that left a muzzle.
     /// </summary>
@@ -407,7 +423,7 @@ public sealed class LevelWeapons
             case 9:
             case 4:
             case 0x14:
-                if (_models.TryGetValue(half.ModelId, out var kind15Model))
+                if (ProjectileModel(record) is { } kind15Model)
                     shot = SpawnKind15(body, half, kind15Model, muzzle, target);
                 break;
             case 0x0D:
@@ -433,7 +449,7 @@ public sealed class LevelWeapons
             case 0x12:
             case 0x13:
             case 0x15:
-                if (_models.TryGetValue(half.ModelId, out var model))
+                if (ProjectileModel(record) is { } model)
                 {
                     // gWeaponFireDispatch.c:141-151, :170-176: posB is the locked target's +0x5C
                     // centre (the lock point), else posA + the owner axis, and the launch vector

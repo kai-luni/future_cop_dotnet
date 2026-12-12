@@ -1,3 +1,5 @@
+using System.Runtime.CompilerServices;
+
 namespace FutureCop.Assets;
 
 /// <summary>
@@ -155,10 +157,11 @@ public sealed class WeaponSlots
     }
 
     /// <summary>
-    /// func_8006BA50:195-217, the ammo half: decrement the counter the trigger selected, or flip its
+    /// func_8006BA50:195-222, the ammo half: decrement the counter the trigger selected, or flip its
     /// low bit while the owner is invulnerable so a mostly-spent weapon survives the phase. A spent
-    /// reserve counter clears itself. The cycle and timer arithmetic belongs to
-    /// <see cref="WeaponTrigger.TryFire"/> and is not repeated here.
+    /// reserve counter clears itself and exchanges the shared record's projectile resource words.
+    /// The cycle and timer arithmetic belongs to <see cref="WeaponTrigger.TryFire"/> and is not
+    /// repeated here.
     /// </summary>
     /// <param name="slot">Slot index.</param>
     /// <param name="counter">The counter value the trigger read for this shot.</param>
@@ -177,6 +180,64 @@ public sealed class WeaponSlots
         {
             Reserve[slot] = 0;
             Cycles[slot] = Math.Max(1, record.BurstA);
+            // func_8006BA50:219-221: the shot that empties the reserve also swaps the shared
+            // record's +0x44/+0x50 projectile words, so the next (first-half) shot spawns the
+            // other model.
+            SwapRecordProjectileWords(record);
         }
+    }
+
+    /// <summary>
+    /// The live aRSL projectile resource words of the shared registry records, keyed by the record
+    /// itself: gRegistryFind returns one global record per id, so both players' control blocks read
+    /// and swap the same +0x44/+0x50 pair (func_8006BA50:219-221, func_8006BDFC:72-75). An entry is
+    /// born from the authored words gRegistryLoad resolved (func_8006A918:95-101) and dies with the
+    /// record, like the retail registry cache D_800A3340.
+    /// </summary>
+    private static readonly ConditionalWeakTable<WeaponRecord, LiveResourceWords> LiveProjectileWords = new();
+
+    private sealed class LiveResourceWords
+    {
+        public int Word44;
+        public int Word50;
+    }
+
+    /// <summary>
+    /// The live aRSL projectile resource pair of a shared registry record: +0x44 (slot 0, the word
+    /// gWeaponFireDispatch passes to its spawners as the projectile model pointer,
+    /// func_8006ACB0:225-265) and +0x50 (slot 3). The authored values are the record's first and
+    /// fourth aRSL references; the two swap sites exchange them in place.
+    /// </summary>
+    public static (int Word44, int Word50) ProjectileResourceWords(WeaponRecord record)
+    {
+        ArgumentNullException.ThrowIfNull(record);
+        var words = LiveWords(record);
+        return (words.Word44, words.Word50);
+    }
+
+    /// <summary>
+    /// func_8006BA50:219-221 / func_8006BDFC:72-75: exchange the shared record's +0x44 and +0x50
+    /// projectile resource words. One pair per record, so every player slot carrying the id sees
+    /// the same swap.
+    /// </summary>
+    internal static void SwapRecordProjectileWords(WeaponRecord record)
+    {
+        ArgumentNullException.ThrowIfNull(record);
+        var words = LiveWords(record);
+        (words.Word44, words.Word50) = (words.Word50, words.Word44);
+    }
+
+    private static LiveResourceWords LiveWords(WeaponRecord record) =>
+        LiveProjectileWords.GetValue(record, r => new LiveResourceWords
+        {
+            Word44 = ResourceWord(r, 0),
+            Word50 = ResourceWord(r, 3),
+        });
+
+    /// <summary>gRegistryLoad's resolved aRSL pair (func_8006A918:95-101): entry index of the list.</summary>
+    private static int ResourceWord(WeaponRecord record, int index)
+    {
+        var resources = record.HalfA.Resources;
+        return index < resources.Count ? resources[index].Id : 0;
     }
 }
