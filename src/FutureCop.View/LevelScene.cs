@@ -3447,7 +3447,9 @@ public sealed partial class LevelScene
     /// (gRunSessionFrame.c:239-243, 278-282 and gEntityBaseHandler.c:83-87).
     /// Afterwards player 1's view is current again (eye, view matrix, the drawn yaw, the frame
     /// counters and the scene-node diagnostics), as retail re-selects player 1's view record after the sub-screens
-    /// (gRunSessionFrame.c:315). The GPU sink path draws one view only.
+    /// (gRunSessionFrame.c:315). With a sink attached both passes go through the sink, each opened by
+    /// its own draw-area command (<see cref="IPrimitiveSink.SetDrawArea"/>), so the GPU path clips a
+    /// sub-screen exactly where the software path does.
     /// </remarks>
     /// <param name="first">Camera of player 1's view.</param>
     /// <param name="second">Camera of player 2's view.</param>
@@ -3457,8 +3459,6 @@ public sealed partial class LevelScene
         ArgumentNullException.ThrowIfNull(second);
         if (_secondPlayer is not { } secondPlayer || (_walkerWorld?.Players ?? 1) != 2)
             throw new InvalidOperationException("split rendering needs the second player (EnableSecondPlayer)");
-        if (Sink is not null)
-            throw new InvalidOperationException("split rendering draws into Rgb; the GPU sink path has one view");
 
         Array.Clear(Rgb);
         _splitPasses[0] = _splitPasses[1] = null;
@@ -3539,6 +3539,10 @@ public sealed partial class LevelScene
         _pass = pass;
         bool split = pass.PlayerCount != 1;
         _passTerrainPackets = split ? new List<uint[]>() : null;
+        // gSubmitRenderFrame.c:251-264 writes the draw area of the pass into its display list before
+        // the pass's packets: x = ClipX0, y = 0, width = the 0xA0 sub-screen, height = 0xF0. The
+        // software path clips with the same rectangle; a sink clips at draw time (the GL scissor).
+        if (split) Sink?.SetDrawArea(pass.ClipX0, 0, pass.ClipX1, Height);
         try
         {
             int queued = RenderPassBody(camera, pickupField, pass, chase);

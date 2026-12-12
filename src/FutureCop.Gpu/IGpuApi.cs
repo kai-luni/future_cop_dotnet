@@ -99,6 +99,13 @@ public interface IGpuApi
 
     void Viewport(int x, int y, int width, int height);
 
+    /// <summary>
+    /// glScissor. The rectangle is in framebuffer pixels with the origin at the bottom left, like
+    /// GL; the renderer pairs it with <see cref="Enable"/> / <see cref="Disable"/> of
+    /// <see cref="GlEnums.ScissorTest"/> to clip a region pass to its own draw area.
+    /// </summary>
+    void Scissor(int x, int y, int width, int height);
+
     void Clear(int mask);
 
     void Enable(int cap);

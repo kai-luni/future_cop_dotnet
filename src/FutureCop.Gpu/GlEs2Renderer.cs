@@ -64,6 +64,11 @@ public sealed class GlEs2Renderer : IDisposable
     private float _colorScaleUniform = -1f;
     private int _viewportWidth = ScreenWidth;
     private int _viewportHeight = ScreenHeight;
+    /// <summary>Draw area in effect while the current frame is being expanded (null = whole screen).</summary>
+    private Ps1DrawArea? _frameArea;
+    /// <summary>Draw area currently set in GL; <see cref="_appliedAreaKnown"/> is false after a resize.</summary>
+    private Ps1DrawArea? _appliedArea;
+    private bool _appliedAreaKnown = true;
     private bool _disposed;
 
     public GlEs2Renderer(IGpuApi gl)
@@ -192,6 +197,8 @@ public sealed class GlEs2Renderer : IDisposable
         _viewportWidth = width;
         _viewportHeight = height;
         _gl.Viewport(0, 0, width, height);
+        // The GL scissor rectangle is in framebuffer pixels, so it must be recomputed.
+        _appliedAreaKnown = false;
     }
 
     /// <summary>
@@ -261,29 +268,40 @@ public sealed class GlEs2Renderer : IDisposable
     /// </summary>
     private static TextureKey TextureIdentity(TextureKey key) => key with { Tpage = (ushort)(key.Tpage & ~0x0060) };
 
-    /// <summary>Draws a command stream; the stream order is the draw order.</summary>
+    /// <summary>
+    /// Draws a command stream: the stream order is the draw order, and a draw-area command starts a
+    /// new clipping rectangle (<see cref="Ps1DrawArea"/>).
+    /// </summary>
     public void Render(Ps1CommandStream stream)
     {
         if (stream is null) throw new ArgumentNullException(nameof(stream));
-        Render(stream.Primitives);
+        RenderFrame(stream.Primitives, stream.DrawAreas);
     }
 
     /// <summary>Draws the primitives in the given order, batching adjacent triangles with equal state.</summary>
-    public void Render(ReadOnlySpan<Ps1Primitive> primitives)
+    public void Render(ReadOnlySpan<Ps1Primitive> primitives) => RenderFrame(primitives, null);
+
+    private void RenderFrame(ReadOnlySpan<Ps1Primitive> primitives, IReadOnlyList<Ps1DrawAreaCommand>? drawAreas)
     {
         ThrowIfDisposed();
 
         _vertexCount = 0;
         _runs.Clear();
+        _frameArea = null;
         // GLView owns and clears its own framebuffer, and fragments without geometry keep showing
         // the window background. Every frame therefore starts with a full-screen quad that paints
         // the backdrop colour; it is an ordinary run in the same VBO, so it costs one more
         // glDrawArrays and never merges with scene geometry (different alpha mode).
         AppendBackdrop();
         int triangleCount = 0;
+        int nextArea = 0;
 
         for (int i = 0; i < primitives.Length; i++)
         {
+            // A draw area holds from its own primitive to the next command, like the 0xE3/0xE4 pair
+            // the region pass writes into its display list (gSubmitRenderFrame.c:251-264).
+            while (drawAreas is not null && nextArea < drawAreas.Count && drawAreas[nextArea].First <= i)
+                _frameArea = drawAreas[nextArea++].Area;
             ref readonly Ps1Primitive prim = ref primitives[i];
             if (prim.Key.IsFlat)
             {
@@ -446,14 +464,16 @@ public sealed class GlEs2Renderer : IDisposable
         if (last >= 0)
         {
             DrawRun run = _runs[last];
-            if (run.First + run.Count == first && run.Texture == texture && run.Blend == blend && run.AlphaMode == mode)
+            // A different draw area starts a new run: one glDrawArrays must never cover two passes.
+            if (run.First + run.Count == first && run.Texture == texture && run.Blend == blend
+                && run.AlphaMode == mode && Nullable.Equals(run.Area, _frameArea))
             {
                 run.Count += 3;
                 _runs[last] = run;
                 return;
             }
         }
-        _runs.Add(new DrawRun(first, 3, texture, blend, mode));
+        _runs.Add(new DrawRun(first, 3, texture, blend, mode, _frameArea));
     }
 
     private static void WriteVertex(float[] target, int offset, in Ps1Vertex v)
@@ -509,6 +529,7 @@ public sealed class GlEs2Renderer : IDisposable
         for (int i = 0; i < _runs.Count; i++)
         {
             DrawRun run = _runs[i];
+            ApplyDrawArea(run.Area);
             ApplyBlend(run.Blend);
             ApplyAlphaMode(run.AlphaMode);
             if (_boundTexture != run.Texture)
@@ -520,6 +541,32 @@ public sealed class GlEs2Renderer : IDisposable
             draws++;
         }
         return draws;
+    }
+
+    /// <summary>
+    /// Clips the following draws to the run's draw area: glScissorTest plus glScissor, in framebuffer
+    /// pixels. A PS1 pixel maps onto the target by the viewport size, and GL's origin is the bottom
+    /// left while the primitives are top left, so the rectangle is flipped vertically. Without a
+    /// draw area the scissor test is off, which is the solo frame.
+    /// </summary>
+    private void ApplyDrawArea(Ps1DrawArea? area)
+    {
+        if (_appliedAreaKnown && Nullable.Equals(area, _appliedArea)) return;
+        if (area is { } a)
+        {
+            int left = a.X0 * _viewportWidth / ScreenWidth;
+            int right = a.X1 * _viewportWidth / ScreenWidth;
+            int top = a.Y0 * _viewportHeight / ScreenHeight;
+            int bottom = a.Y1 * _viewportHeight / ScreenHeight;
+            _gl.Enable(GlEnums.ScissorTest);
+            _gl.Scissor(left, _viewportHeight - bottom, Math.Max(0, right - left), Math.Max(0, bottom - top));
+        }
+        else
+        {
+            _gl.Disable(GlEnums.ScissorTest);
+        }
+        _appliedArea = area;
+        _appliedAreaKnown = true;
     }
 
     private void ApplyBlend(int blend)
@@ -570,15 +617,17 @@ public sealed class GlEs2Renderer : IDisposable
         public readonly int Texture;
         public readonly int Blend;
         public readonly int AlphaMode;
+        public readonly Ps1DrawArea? Area;
         public int Count;
 
-        public DrawRun(int first, int count, int texture, int blend, int alphaMode)
+        public DrawRun(int first, int count, int texture, int blend, int alphaMode, Ps1DrawArea? area = null)
         {
             First = first;
             Count = count;
             Texture = texture;
             Blend = blend;
             AlphaMode = alphaMode;
+            Area = area;
         }
     }
 
