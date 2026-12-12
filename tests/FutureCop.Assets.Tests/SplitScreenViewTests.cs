@@ -526,10 +526,11 @@ public sealed class SplitScreenViewTests
     }
 
     /// <summary>
-    /// T7b: split-pass point tiles match the shifted pass when players coincide, reject sx &gt;= 0xA0
-    /// in split projection (deviation from func_80044260:218's sltiu 0x140 before GPU draw-area
-    /// clip, todo 224), clip wide tiles to each sub-screen's draw area [0, 0xA0) / [0xA0, 0x140), and
-    /// cull Flags1A &amp; 0x100 emitters against the pass origin.
+    /// T7b: split-pass point tiles match the shifted pass when players coincide, reject only at the
+    /// retail <c>sltiu 0x140</c> / <c>sltiu 0xF0</c> bounds of <c>func_80044260</c>
+    /// (<c>gDrawObjectPointTiles.c:218,221</c>, no <c>gPlayerCount</c> branch), clip wide tiles to each
+    /// sub-screen's draw area [0, 0xA0) / [0xA0, 0x140), and cull Flags1A &amp; 0x100 emitters against
+    /// the pass origin.
     /// </summary>
     [ConftFact]
     public void SplitPassPointTilesMatchShiftedPassAndClipToDrawArea()
@@ -577,17 +578,22 @@ public sealed class SplitScreenViewTests
             }
         Assert.True(leftTilePixels > 0);
 
-        // 2. ProjectPointTile split OFX 0x50 and width 0xA0 vs solo OFX 0xA0 and width 0x140.
+        // 2. ProjectPointTile split OFX 0x50 vs solo OFX 0xA0, same reject bound 0x140 in both
+        //    (gDrawObjectPointTiles.c:218 sltiu 0x140), so a split column in [0xA0, 0x140) is queued.
         var identity = new short[] { 0x1000, 0, 0, 0, 0x1000, 0, 0, 0, 0x1000 };
         var splitCenter = LevelScene.ProjectPointTile(new Gte.Loaded(identity, 0, 0, 0x200),
             ofx: LevelScene.SplitOfx, width: LevelScene.SubScreenWidth);
         Assert.Equal((0x50, 0x78, 0x200), splitCenter);
-        Assert.NotNull(LevelScene.ProjectPointTile(new Gte.Loaded(identity, 0x4F, 0, 0x200),
+        Assert.Equal((0xA0, 0x78, 0x200), LevelScene.ProjectPointTile(new Gte.Loaded(identity, 0, 0, 0x200),
+            ofx: 0xA0 << 16, width: LevelScene.Width));
+        Assert.Equal((0xA0, 0x78, 0x200), LevelScene.ProjectPointTile(new Gte.Loaded(identity, 0x50, 0, 0x200),
             ofx: LevelScene.SplitOfx, width: LevelScene.SubScreenWidth));
-        Assert.Null(LevelScene.ProjectPointTile(new Gte.Loaded(identity, 0x50, 0, 0x200),
+        Assert.Equal((0x13F, 0x78, 0x200), LevelScene.ProjectPointTile(new Gte.Loaded(identity, 0xEF, 0, 0x200),
             ofx: LevelScene.SplitOfx, width: LevelScene.SubScreenWidth));
-        Assert.NotNull(LevelScene.ProjectPointTile(new Gte.Loaded(identity, 0x50, 0, 0x200),
-            ofx: LevelScene.SplitOfx, width: LevelScene.Width));
+        Assert.Null(LevelScene.ProjectPointTile(new Gte.Loaded(identity, 0xF0, 0, 0x200),
+            ofx: LevelScene.SplitOfx, width: LevelScene.SubScreenWidth));
+        Assert.Null(LevelScene.ProjectPointTile(new Gte.Loaded(identity, 0xA0, 0, 0x200),
+            ofx: 0xA0 << 16, width: LevelScene.Width));
 
         // 3. Draw-area clip at 0xA0 and 0x140 + Flags1A & 0x100 pass-origin culling/placement.
         var clipFlow = SplitSession();
@@ -642,6 +648,90 @@ public sealed class SplitScreenViewTests
         Assert.Equal(24, changed.Count);
         Assert.Equal(12, changed.Count(p => p.X is 0x9D or 0x9E or 0x9F && p.Y is >= 199 and <= 202 && (p.R, p.G, p.B) == (0x10, 0xE0, 0x20)));
         Assert.Equal(12, changed.Count(p => p.X is 0x13D or 0x13E or 0x13F && p.Y is >= 199 and <= 202 && (p.R, p.G, p.B) == (0x20, 0x40, 0xF0)));
+    }
+
+    /// <summary>
+    /// T7c: a split pass queues the point tiles of its own sub-screen <em>and</em> the ones past it, and
+    /// the draw area drops the pixels. The reject test of <c>func_80044260</c> is <c>sltiu 0x140</c> /
+    /// <c>sltiu 0xF0</c> (<c>gDrawObjectPointTiles.c:218,221</c>) with no <c>gPlayerCount</c> branch, so
+    /// a tile whose projection lands at <c>sx</c> in [0xA0, 0x140) stays in the queue and in the
+    /// counters; the <c>0xA0</c>-wide GPU draw area of the pass (<c>gSubmitRenderFrame.c:251-264</c>,
+    /// [0, 0xA0) for pass 0 and [0xA0, 0x140) for pass 1) is what keeps its pixels off the screen.
+    /// Player 2 is placed where player 1 stands, so both passes project the same two emitters and differ
+    /// only in the draw offset +0xA0 and the draw area.
+    /// </summary>
+    [ConftFact]
+    public void SplitPointTilePastTheSubScreenColumnIsQueuedAndLeftToTheDrawArea()
+    {
+        var flow = SplitSession();
+        var level = flow.Level!;
+        var p1 = level.Walker!;
+        var p2 = level.SecondPlayer!;
+        (p2.X, p2.Y, p2.Z, p2.Angle) = (p1.X, p1.Y, p1.Z, p1.Angle);
+        level.ChaseCamera.PlaceAtSpawn(p1.X, p1.Y, p1.Z, p1.Angle);
+        level.SecondChaseCamera.PlaceAtSpawn(p1.X, p1.Y, p1.Z, p1.Angle);
+        level.DrawMech = false;
+        level.ScenePropsDisabled = true;
+        level.TerrainSignsDisabled = true;
+        var cam = new LevelCamera(Yaw: 0.0, Elevation: 0.0, Distance: 0x200);
+        level.Render(cam);
+
+        // flags1A & 0x100 emitters on a unit block at the pass eye: the node at +0x04 is the GTE vertex,
+        // so X4 0x27 lands at sx 0x9D (inside pass 0's [0, 0xA0) after the +0xA0 draw offset of pass 1)
+        // and X4 0x58 at sx 0xFE (past the sub-screen of both).
+        PeriodicParticleEmitter MakeEmitter(int x4, byte r, byte g, byte b)
+        {
+            var e = new PeriodicParticleEmitter
+            {
+                Flags1A = 0x100,
+                Flags8D = 0,
+                PosX = level.Eye.X,
+                PosY = level.Eye.Y,
+                PosZ = level.Eye.Z,
+                ActiveHead = new PeriodicParticleNode { X4 = (short)x4, Y6 = -40, Z8 = 0x100, R = r, G = g, B = b, W18 = 4 << 13 },
+            };
+            e.Matrix[0] = 0x10000; e.Matrix[4] = 0x10000; e.Matrix[8] = 0x10000;
+            e.Matrix[9] = level.Eye.X; e.Matrix[10] = level.Eye.Y; e.Matrix[11] = level.Eye.Z;
+            return e;
+        }
+
+        level.RegisterPeriodicEmitter(MakeEmitter(0x27, 0x10, 0xE0, 0x20));
+        level.PointTileRasterSuppressed = true;
+        level.RenderSplit(cam, cam);
+        var insideOnly = Snapshot(level.Rgb);
+        Assert.Equal(1, level.LastSplitPasses[0]!.PeriodicParticleTiles);
+        Assert.Equal(1, level.LastSplitPasses[1]!.PeriodicParticleTiles);
+
+        // The emitter at sx 0xFF raises both pass counters (retail keeps 0xFF < 0x140) but writes no
+        // pixel: its columns 0xFF..0x102 are outside pass 0's [0, 0xA0) and its pass 1 columns
+        // 0xFF + 0xA0 = 0x19F..0x1A2 outside [0xA0, 0x140).
+        level.RegisterPeriodicEmitter(MakeEmitter(0x58, 0xE0, 0x30, 0x10));
+        level.RenderSplit(cam, cam);
+        var bothQueued = Snapshot(level.Rgb);
+        Assert.Equal(2, level.LastSplitPasses[0]!.PeriodicParticleTiles);
+        Assert.Equal(2, level.LastSplitPasses[1]!.PeriodicParticleTiles);
+        Assert.Equal(new[] { 0x9D, 0xFF }, level.LastPointTiles.Select(t => t.X).ToArray());
+        Assert.Equal(insideOnly, bothQueued);
+
+        level.PointTileRasterSuppressed = false;
+        level.RenderSplit(cam, cam);
+        var drawn = Snapshot(level.Rgb);
+
+        var changed = new List<(int X, int Y, byte R, byte G, byte B)>();
+        for (int y = 0; y < H; y++)
+            for (int x = 0; x < W; x++)
+            {
+                int o = (y * W + x) * 3;
+                if (bothQueued[o] != drawn[o] || bothQueued[o + 1] != drawn[o + 1] || bothQueued[o + 2] != drawn[o + 2])
+                    changed.Add((x, y, drawn[o], drawn[o + 1], drawn[o + 2]));
+            }
+        // Pass 0's tile clips to {0x9D, 0x9E, 0x9F}, pass 1's to {0x13D, 0x13E, 0x13F}: nothing of the
+        // sx 0xFF tile and nothing outside [0, 0xA0) / [0xA0, 0x140) reaches the frame.
+        Assert.Equal(24, changed.Count);
+        Assert.Equal(12, changed.Count(p => p.X is 0x9D or 0x9E or 0x9F && p.Y is >= 199 and <= 202 && (p.R, p.G, p.B) == (0x10, 0xE0, 0x20)));
+        Assert.Equal(12, changed.Count(p => p.X is 0x13D or 0x13E or 0x13F && p.Y is >= 199 and <= 202 && (p.R, p.G, p.B) == (0x10, 0xE0, 0x20)));
+        Assert.DoesNotContain(changed, p => (p.R, p.G, p.B) == (0xE0, 0x30, 0x10));
+        Assert.DoesNotContain(changed, p => p.X >= 2 * Half);
     }
 
     /// <summary>

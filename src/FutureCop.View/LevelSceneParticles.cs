@@ -124,19 +124,20 @@ public sealed partial class LevelScene
     /// The projection and screen test of one node in <c>func_80044260</c>
     /// (<c>gDrawObjectPointTiles.c:206-227</c>): <c>rtps</c> on the placed vertex with the pass
     /// offset <paramref name="ofx"/> (<c>gRunScreenModule.c:80</c>), then accept only when the low
-    /// and high halves of <c>SXY2</c> (<c>mfc2 $14</c>) are below <paramref name="width"/> /
-    /// <c>0xF0</c> unsigned and the signed <c>SZ3</c> (<c>mfc2 $19</c>) is at least <c>0x41</c>.
+    /// and high halves of <c>SXY2</c> (<c>mfc2 $14</c>) are below <c>0x140</c> / <c>0xF0</c>
+    /// unsigned (<c>sltiu</c> at <c>:218</c> and <c>:221</c>) and the signed <c>SZ3</c>
+    /// (<c>mfc2 $19</c>) is at least <c>0x41</c>.
     /// The original reads neither the GTE FLAG word nor a clip byte, so unlike the model batch
     /// (<c>ModelRender.Project</c>, whose clip bit 0 also covers <c>SZ3 &lt; 0x400</c>) a near point
     /// between 0x41 and 0x3FF is drawn.
     /// </summary>
     /// <remarks>
-    /// Deviation from <c>func_80044260</c>: the retail assembly tests <c>sltiu 0x140</c>
-    /// (<c>gDrawObjectPointTiles.c:218</c>) regardless of player count and relies on the GPU draw
-    /// area (<c>gSubmitRenderFrame.c:251-289</c>, <c>0xA0</c> wide in split) to clip tiles at
-    /// <c>sx &gt;= 0xA0</c>; the port rejects <c>sx &gt;= width</c> directly so split
-    /// <see cref="LastPointTiles"/> / <see cref="PeriodicParticleTiles"/> match the sub-screen
-    /// width while drawing the same pixels. (todo 224)
+    /// The <c>0x140</c> bound has no <c>gPlayerCount</c> branch (<c>gDrawObjectPointTiles.c:216-222</c>),
+    /// so a split pass queues every tile with <c>sx &lt; 0x140</c>; a tile the sub-screen does not own
+    /// writes no pixel because the GPU draw area is <c>0xA0</c> wide per pass
+    /// (<c>gSubmitRenderFrame.c:251-264</c>), which the port applies in <see cref="DrawPointTile"/>
+    /// (<c>Math.Max(pass.ClipX0, ...)</c> / <c>Math.Min(pass.ClipX1 - 1, ...)</c>). <paramref name="width"/>
+    /// therefore only selects the GTE clip width the pass projects with (<c>func_8001047C</c>).
     /// </remarks>
     /// <param name="placed">Loaded GTE matrix: the camera rotation, or the camera-composed owner block.</param>
     /// <param name="vx">Node <c>+0x04</c>: the vertex <c>rtps</c> transforms, 0 when the port folded it
@@ -144,14 +145,15 @@ public sealed partial class LevelScene
     /// <param name="vy">Node <c>+0x06</c>.</param>
     /// <param name="vz">Node <c>+0x08</c>.</param>
     /// <param name="ofx">Pass GTE OFX (16.16): <c>0xA0 &lt;&lt; 16</c> solo, <c>0x50 &lt;&lt; 16</c> split.</param>
-    /// <param name="width">Pass screen width: <c>0x140</c> solo, <c>0xA0</c> split.</param>
+    /// <param name="width">Pass projection width: <c>0x140</c> solo, <c>0xA0</c> split. It picks the GTE
+    /// clip width of the pass, not the reject bound, which is <c>0x140</c> either way.</param>
     internal static (int X, int Y, int Z)? ProjectPointTile(Gte.Loaded placed, short vx = 0, short vy = 0,
         short vz = 0, int ofx = Ofx, int width = Width)
     {
         int widthMode = width == Width ? 1 : 2;
         var (sxy, sz3, _, _, _) = Gte.Rtps(placed, vx, vy, vz, Focal, ofx, Ofy, widthMode);
         int sx = sxy & 0xFFFF, sy = (int)((uint)sxy >> 16);
-        if (sx >= width || sy >= 0xF0 || sz3 < 0x41) return null;
+        if (sx >= Width || sy >= 0xF0 || sz3 < 0x41) return null;
         return (sx, sy, sz3);
     }
 
@@ -200,7 +202,9 @@ public sealed partial class LevelScene
     /// <item>Without <c>flags1A &amp; 0x100</c> the translation is the emitter position <c>+0x28..+0x30</c>
     /// under the camera rotation, and each node's <c>(+0x04, +0x06, +0x08)</c> is the GTE vertex
     /// (world units &gt;&gt; 4, so the port projects <c>position + (node &lt;&lt; 4)</c>).</item>
-    /// <item>Culling: <see cref="ProjectPointTile"/> (screen bounds and <c>SZ3 &gt;= 0x41</c> only).</item>
+    /// <item>Culling: <see cref="ProjectPointTile"/> (<c>sx &lt; 0x140</c>, <c>sy &lt; 0xF0</c> and
+    /// <c>SZ3 &gt;= 0x41</c> only, whatever the pass); a tile past the sub-screen stays queued and
+    /// <see cref="DrawPointTile"/> clips it away with the draw area.</item>
     /// <item>Colour: the three bytes at node <c>+0x15..+0x17</c> (<c>lw 0x14; srl 8</c>); size: width and
     /// height both <c>node+0x18 &gt;&gt; 13</c>; packet choice: <see cref="PointTileStyle"/>; order key
     /// <c>(SZ3 - 0x100) &amp; 0xFFFF</c> (<see cref="PointTileOrderKey"/>, matching the tag's 16-bit
