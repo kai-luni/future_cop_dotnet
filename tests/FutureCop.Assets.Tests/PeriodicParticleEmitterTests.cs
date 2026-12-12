@@ -1130,6 +1130,21 @@ public sealed class PeriodicParticleEmitterTests
     }
 
     /// <summary>
+    /// The kind-<c>0x5E</c> definition anchored to a fired shot: long-lived (127 periodic bursts at
+    /// the <c>(0x100 * 75) &gt;&gt; 10 = 18</c>-tick interval, a <c>(0x8000 * 75) &gt;&gt; 14 = 150</c>-tick
+    /// countdown at <c>+0x04</c> and child type <c>0x33</c> at <c>+0x06</c>, gInitSpawnMotionState.c:105-107)
+    /// with <c>+0x32</c> bit <c>0x1000</c> clear, so an owner retirement must drain the live
+    /// particles instead of retiring the emitter on the spot (gStepSpawnNodeTimers.c:131-141).
+    /// </summary>
+    private static byte[] AnchoredEmitterPayload()
+    {
+        var payload = EmitterPayload(unk28: 0x7F);
+        payload[0x15] = 0x33;                                                    // child type
+        BinaryPrimitives.WriteInt32LittleEndian(payload.AsSpan(0x24), 0x8000);   // countdown source
+        return payload;
+    }
+
+    /// <summary>
     /// Spawns one kind-<c>0x5E</c> record through the production factory of the M4A1 mission - the
     /// shipped record when <paramref name="payload"/> is null, else a full <c>0x60</c>-byte
     /// definition - with <paramref name="ownerBlock"/> as the owner's transform block, registers
@@ -1328,5 +1343,77 @@ public sealed class PeriodicParticleEmitterTests
         weapons.SyncPeriodicEmitters(RetailClock.TicksPerFrame, advanceStandalone: false, null);
         Assert.Equal(new[] { moved.X, moved.Y, moved.Z }, emitter.OwnerBlock[9..12]);
         Assert.Equal(ShotMotion.FlightBasis(moved.Direction), emitter.OwnerBlock[..9]);
+    }
+
+    /// <summary>
+    /// The owner-retirement transition through the scene instead of a direct call: the shipped weapon
+    /// <c>0x13</c> fires a shot that carries its kind-<c>0x5E</c> secondary spawn, the shot dies on its
+    /// leash through <see cref="LevelWeapons.AdvanceShots"/>, and the scene's own
+    /// <see cref="LevelWeapons.SyncPeriodicEmitters"/> (the call of
+    /// <c>LevelSceneParticles.AdvancePeriodicEmitters</c>) retires the emitter owner through
+    /// <c>gStepSpawnNodeTimers.c:131-141</c>. That retirement is the full <c>func_8003CA80</c>
+    /// (<c>gRetireSpawnSlot.c:41-52</c>, host <c>tests/host/leaf_thirty_harness.c:609-639</c>,
+    /// <c>@leaf 8003CA80</c>): message 7, <c>Unk07 (+0x07) = -1</c>, <c>IntervalTicks (+0x14) = 0</c>,
+    /// <c>Unk06 (+0x06) = 0</c>, <c>Unk04 (+0x04) = -1</c> and <c>Flags0F (+0x0F) |= 2</c>, keeping an
+    /// unrelated flag bit. <c>+0x32</c> bit <c>0x1000</c> stays clear, so only the teardown branch
+    /// runs and the live particles still drain (<c>gStepSpawnNodeTimers.c:131-141</c> raises bit 0
+    /// only with that flag); the assertions run right after the synchronization, before any further
+    /// emitter tick could hide a missed reset.
+    /// </summary>
+    [ConftFact]
+    public void ShotRetirementThroughAdvanceShotsResetsTheAnchoredEmitterThroughTheSceneSync()
+    {
+        var (_, scene) = OpenLevel(0, "CONFT.MIS");
+        var weapons = scene.Weapons!;
+        weapons.SpawnFactory = new SpawnTableFactory(new[]
+        {
+            new SpawnTableRecord(PeriodicParticleEmitter.KindByte, 0x6E, 0, 1, AnchoredEmitterPayload()),
+        });
+        weapons.SpawnFactory.Random = () => 0x12345678u;
+        weapons.Equip(new byte[] { 0x13, 1, 0 });
+        Assert.Equal(0x6E, weapons.RecordOf(0)!.HalfA.SecondaryColumn);
+
+        Assert.Equal(1, weapons.Advance(scene.Walker!, scene.Parts, WeaponInput.PrimaryMask));
+
+        var shot = Assert.Single(weapons.Shots);
+        var effect = Assert.Single(weapons.EffectSpawns);
+        Assert.Equal((0x6E, shot), (effect.Column, effect.AnchorShot));
+        var emitter = Assert.IsType<PeriodicParticleEmitter>(effect.PeriodicEmitter);
+        Assert.Equal((ushort)0x0000, emitter.Flags1A); // the drain branch, not the immediate retire
+        Assert.True(emitter.HasOwner);
+
+        // Distinguishing pre-retirement values, seeded once the owner link above holds: a long-lived
+        // emitter (127 bursts, 18-tick interval, 150-tick countdown, child type 0x33), so every field
+        // func_8003CA80 writes differs from its reset value. Flags0F bit 0x10 belongs to no timer
+        // branch of func_8003CAE4, so a flags assignment instead of the OR would drop it.
+        emitter.Flags0F |= 0x10;
+        byte flagsBefore = emitter.Flags0F;
+        Assert.Equal(0, flagsBefore & 2);
+        Assert.Equal(0x33, emitter.Unk06);
+        Assert.Equal((short)150, emitter.Unk04);
+        Assert.Equal(127, emitter.Unk07);
+        Assert.Equal((short)18, emitter.IntervalTicks);
+
+        // Retire the shot the way the level does, one 60 Hz frame at a time. Nothing touches the
+        // emitter until the scene's synchronization runs.
+        int frames = 0;
+        while (weapons.Shots.Count > 0 && frames++ < 600) weapons.AdvanceShots(1);
+        Assert.Empty(weapons.Shots);
+        Assert.True(shot.Expired);
+        Assert.Single(weapons.EffectSpawns);
+        Assert.False(emitter.OwnerRetired);
+        Assert.False(emitter.IsRetired);
+
+        weapons.SyncPeriodicEmitters(RetailClock.TicksPerFrame, advanceStandalone: false, null);
+
+        Assert.True(emitter.OwnerRetired);
+        Assert.Equal(-1, emitter.Unk04);
+        Assert.Equal(0, emitter.Unk06);
+        Assert.Equal(-1, emitter.Unk07);
+        Assert.Equal((short)0, emitter.IntervalTicks);
+        Assert.Equal((byte)(flagsBefore | 2), emitter.Flags0F);
+        Assert.Equal(0, emitter.Flags0F & 1);
+        // The drain-branch entry stays registered until its live particles are gone.
+        Assert.Same(emitter, Assert.Single(weapons.EffectSpawns).PeriodicEmitter);
     }
 }
