@@ -53,8 +53,8 @@ public sealed partial class LevelScene
     public const int Focal = 0x200;
     /// <summary>
     /// Solo GTE OFX/OFY (gRunScreenModule.c:80, <c>gSetGeomOffsetAndH(0xA0, 0x78, 0x200)</c> for one
-    /// player). The view passes read the OFX of <see cref="ViewPass"/> instead; this constant stays
-    /// for <c>LevelSceneParticles.ProjectPointTile</c>, whose half-screen projection is todo 213.
+    /// player). The view passes and <c>LevelSceneParticles.ProjectPointTile</c> read the OFX of
+    /// <see cref="ViewPass"/>; this constant stays as the solo default.
     /// </summary>
     private const int Ofx = 160 << 16, Ofy = 120 << 16;
 
@@ -3311,10 +3311,8 @@ public sealed partial class LevelScene
     /// <remarks>
     /// Afterwards player 1's view is current again (eye, view matrix, listener yaw, the frame
     /// counters and the scene-node diagnostics), as retail re-selects player 1's view record after the sub-screens
-    /// (gRunSessionFrame.c:315). Not modelled: the point tiles of the kind-0x5E emitters, which are
-    /// left out of both passes until todo 213 gives them the half-screen projection, player 2's own
-    /// mech (todo 214), and the flag 0x20 that hides the other player in some camera states
-    /// (gRunSessionFrame.c:239-243, 278-282). The GPU sink path draws one view only.
+    /// (gRunSessionFrame.c:315). Not modelled: player 2's own mech (todo 214), and the flag 0x20 that hides the
+    /// other player in some camera states (gRunSessionFrame.c:239-243, 278-282). The GPU sink path draws one view only.
     /// </remarks>
     /// <param name="first">Camera of player 1's view.</param>
     /// <param name="second">Camera of player 2's view.</param>
@@ -3789,17 +3787,7 @@ public sealed partial class LevelScene
         // retail sorts into an ordering table whose bucket mapping is not ported; both keys are SZ3
         // averages. An unstable sort reorders coplanar terrain packets whenever the mech is added.
         int emitterQuads = QueueWeaponRibbonEmitters(view, ref drawOrder);
-        if (pass.PlayerCount == 1)
-        {
-            PeriodicParticleTiles = QueuePeriodicParticles(view, ref drawOrder);
-        }
-        else
-        {
-            // Todo 213: LevelSceneParticles projects its tiles with the solo OFX and width and
-            // writes them without the sub-screen offset, so a split pass leaves them out.
-            LastPointTiles.Clear();
-            PeriodicParticleTiles = 0;
-        }
+        PeriodicParticleTiles = QueuePeriodicParticles(view, ref drawOrder);
         int enemyMuzzlePrimitives = QueueEnemyMuzzleEffects(view, ref drawOrder);
         _drawQueue.Sort(DrawOrder);
         foreach (var item in _drawQueue)
