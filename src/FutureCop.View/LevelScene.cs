@@ -3843,7 +3843,8 @@ public sealed partial class LevelScene
                 _drawnPickupPlacements.Add(new PlacedPickup(model, item.X, item.Y, item.Z));
                 if (model is null || frame is null) continue;
                 var pickupMatrix = PickupMatrix(item, view);
-                pickupPrims += QueueModel(model, frame, 0, pickupMatrix, 0xFF, ref drawOrder);
+                ushort pickupUvOffset = _pickupEntities.TryGetValue(item, out var pickupEntity) ? pickupEntity.ModelUvOffset : (ushort)0;
+                pickupPrims += QueueModel(model, frame, 0, pickupMatrix, 0xFF, ref drawOrder, pickupUvOffset);
             }
         }
         PickupPrimitives = pickupPrims;
@@ -3851,6 +3852,8 @@ public sealed partial class LevelScene
 
         // Outposts (type 0x24): the record's own model and the child gInitObjectFromDef spawns from the
         // second aRSL model (8002C584.c:286-295), both at the outpost position, unrotated like pickups.
+        // Parent (gHandleLinkedPropEntity -> gEntityBaseHandler) and child (gHandleType11EntityMessages
+        // -> gEntityBaseHandler) both draw through gSubmitModelWithUvOffset (func_8002ACB4).
         if (_objectives is { } objectives)
         {
             foreach (var objective in objectives.Objectives)
@@ -3861,7 +3864,10 @@ public sealed partial class LevelScene
                     if (!_modelsById.TryGetValue(modelId, out var model)
                         || !model.Vertices.TryGetValue(1, out var verts) || verts.Count == 0) continue;
                     var matrix = PlacedMatrix(objective.X, objective.Y, objective.Z, view);
-                    QueueModel(model, verts, 0, matrix, 0xFF, ref drawOrder);
+                    ushort uvOffset = slot == 0
+                        ? objective.ModelUvOffset
+                        : objective.ChildPart?.ModelUvOffset ?? objective.ModelUvOffset;
+                    QueueModel(model, verts, 0, matrix, 0xFF, ref drawOrder, uvOffset);
                 }
             }
         }
@@ -3881,7 +3887,7 @@ public sealed partial class LevelScene
                     ((body.Pos[0] - origin.X) >> 4) << 4, ((body.Pos[1] - origin.Y) >> 4) << 4,
                     ((body.Pos[2] - origin.Z) >> 4) << 4);
                 var matrix = ScriptRender.Compose(local, view);
-                skyCaptain += QueueModel(skyModel, skyVerts, skyFrame, matrix, 0xFF, ref drawOrder);
+                skyCaptain += QueueModel(skyModel, skyVerts, skyFrame, matrix, 0xFF, ref drawOrder, sky.Target?.ModelUvOffset ?? 0);
             }
         }
 
@@ -3956,7 +3962,7 @@ public sealed partial class LevelScene
                 if (!_modelsById.TryGetValue(unit.ModelId, out var model)
                     || !model.Vertices.TryGetValue(model.IsScripted ? 1 : frame + 1, out var verts) || verts.Count == 0) continue;
                 var matrix = UnitMatrix(unit, view);
-                spawnedUnits += QueueModel(model, verts, frame, matrix, 0xFF, ref drawOrder);
+                spawnedUnits += QueueModel(model, verts, frame, matrix, 0xFF, ref drawOrder, unit.ModelUvOffset);
             }
         }
         SpawnedUnitPrimitives = spawnedUnits;
@@ -3978,7 +3984,7 @@ public sealed partial class LevelScene
             {
                 int frame = Math.Max(0, (int)(prop.Animation?.Frame ?? 0));
                 if (model.Vertices.TryGetValue(frame + 1, out var verts) && verts.Count > 0)
-                    cactProps += QueueModel(model, verts, frame, PlacedMatrix(prop.X, prop.Y, prop.Z, view, prop.Placement.Pose.W), 0xFF, ref drawOrder);
+                    cactProps += QueueModel(model, verts, frame, PlacedMatrix(prop.X, prop.Y, prop.Z, view, prop.Placement.Pose.W), 0xFF, ref drawOrder, prop.ModelUvOffset);
             }
         }
         CactLinkedPropPrimitives = cactProps;
@@ -3992,7 +3998,7 @@ public sealed partial class LevelScene
             if (entity is not CactType11Entity actor || actor.RuntimeId == 0 || (actor.Flags & 0x20) != 0) continue;
             int frame = Math.Max(0, (int)actor.Animation.Frame);
             if (actor.Model.Vertices.TryGetValue(actor.Model.IsScripted ? 1 : frame + 1, out var verts) && verts.Count > 0)
-                cactType11 += QueueModel(actor.Model, verts, frame, PlacedMatrix(actor.X, actor.Y, actor.Z, view, actor.Basis), 0xFF, ref drawOrder);
+                cactType11 += QueueModel(actor.Model, verts, frame, PlacedMatrix(actor.X, actor.Y, actor.Z, view, actor.Basis), 0xFF, ref drawOrder, actor.ModelUvOffset);
         }
         CactType11Primitives = cactType11;
 
@@ -4318,7 +4324,7 @@ public sealed partial class LevelScene
     /// </summary>
     private Gte.Mat PickupMatrix(WeaponPickup item, Gte.Mat view) => PlacedMatrix(item.X, item.Y, item.Z, view);
 
-    internal int QueueModel(Model model, IReadOnlyList<Vertex> verts, int frame, Gte.Mat matrix, int mask, ref int drawOrder)
+    internal int QueueModel(Model model, IReadOnlyList<Vertex> verts, int frame, Gte.Mat matrix, int mask, ref int drawOrder, ushort uvOffset = 0)
     {
         if (_projectedScratch.Length < verts.Count)
             _projectedScratch = new ScreenVertex[verts.Count];
@@ -4330,7 +4336,7 @@ public sealed partial class LevelScene
             ModelRender.Project(Gte.Load(matrix), verts, Focal, pass.Ofx, Ofy, pass.PlayerCount, projected);
         var widths = _widthsByModelId.TryGetValue(model.Id, out var w) ? w : Array.Empty<short>();
         _facesScratch.Clear();
-        ModelRender.WalkTextured(model.Polygons, projected, widths, mask, 0, _facesScratch);
+        ModelRender.WalkTextured(model.Polygons, projected, widths, mask, 0, _facesScratch, uvOffset);
         int count = _facesScratch.Count;
         for (int i = 0; i < count; i++)
             _drawQueue.Add(new DrawItem { Key = _facesScratch[i].Work.Z, Order = drawOrder++, Face = _facesScratch[i], Model = model });
@@ -4729,10 +4735,17 @@ public sealed partial class LevelScene
         if (hasRec && _textureAnimations.TryGetUvPair(model.Id, rec.Offset, out var animatedA, out var animatedB))
             rec = rec with { Uv0 = animatedA, Uv1 = animatedB };
         uint uvA = hasRec ? rec.Uv0 : 0, uvB = hasRec ? rec.Uv1 : 0;
-        uint UV(int i) => i switch
+        ushort uvOffset = face.UvOffset;
+        uint UV(int i)
         {
-            0 => uvA & 0xFFFF, 1 => uvA >> 16, 2 => uvB & 0xFFFF, _ => uvB >> 16,
-        };
+            uint raw = i switch
+            {
+                0 => uvA & 0xFFFF, 1 => uvA >> 16, 2 => uvB & 0xFFFF, _ => uvB >> 16,
+            };
+            // gEmitShadedPart.c:141-214 / gEmitFlatShadedPoly.c:133-179: 16-bit add of gModelUvOffset
+            // to each textured vertex UV halfword, including carry from u into v.
+            return ModelRender.ApplyUvOffset(raw, uvOffset);
+        }
         bool flat = hasRec && rec.TypeLoaded is 0 or 1;
         if (!hasRec || flat)
         {

@@ -157,6 +157,13 @@ public abstract class LiveEntity
     /// <summary>obj+0x93: the low byte of the model UV offset; the 0x44 arm writes the argument (8004CECC.c:151-174).</summary>
     public byte Uv93 { get; set; }
 
+    /// <summary>
+    /// Packed 16-bit model UV offset <c>(Uv93 &lt;&lt; 8) | Uv92</c> passed to
+    /// <c>gSetModelUvOffset(+0x92, +0x93)</c> when the high half of obj+0x90 is non-zero
+    /// (<c>gSubmitModelWithUvOffset.c:62-64</c>, <c>gSetModelUvOffset.c:39</c>).
+    /// </summary>
+    public ushort ModelUvOffset => (ushort)((Uv93 << 8) | Uv92);
+
     /// <summary>obj+0x94: the damage script, an RPNS offset (8002A5F4.c:108; 8002AA1C.c:128-130).</summary>
     public int DamageScript { get; set; }
 

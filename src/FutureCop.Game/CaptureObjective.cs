@@ -46,10 +46,10 @@ public sealed class ObjectiveChildPart : LiveEntity
     // inherited LiveEntity words.
 
     /// <summary>unk104-&gt;unk92: mirrored on capture (8002D1A0.c:209).</summary>
-    public int Value92 { get; internal set; }
+    public int Value92 { get => Uv92; internal set => Uv92 = (byte)value; }
 
     /// <summary>unk104-&gt;unk93: mirrored on capture (8002D1A0.c:211).</summary>
-    public int Value93 { get; internal set; }
+    public int Value93 { get => Uv93; internal set => Uv93 = (byte)value; }
 
     /// <summary>unk104-&gt;unkB4: the outpost that spawned this part (8002C584.c:298).</summary>
     public CaptureObjective? Parent { get; internal set; }
@@ -183,8 +183,8 @@ public sealed class CaptureObjective : LiveEntity
     public byte StateDE { get; private set; }
 
     /// <summary>obj+0x92 / +0x93.</summary>
-    public int Value92 { get; private set; }
-    public int Value93 { get; private set; }
+    public int Value92 { get => Uv92; private set => Uv92 = (byte)value; }
+    public int Value93 { get => Uv93; private set => Uv93 = (byte)value; }
 
     /// <summary>The two models of the record: the outpost itself (aRSL Cobj 0) and its child (aRSL Cobj 1).</summary>
     public int ModelId { get; }
