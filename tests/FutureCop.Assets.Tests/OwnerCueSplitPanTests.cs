@@ -148,6 +148,60 @@ public sealed class OwnerCueSplitPanTests
         Assert.All(chain, play => Assert.Equal((0, 0), (play.SourceX, play.SourceZ)));
     }
 
+    /// <summary>
+    /// The second-player arm of gSpawnObjectFromTable.c:449-455 is dead code: the
+    /// <c>gPlayerEntity2</c> call at :453 (asm 0x8003F09C-0x8003F0AC) is reached only through
+    /// <c>slt dist, dist2</c> true (0x8003F078), <c>slt 0x1FFFF, dist</c> true (0x8003F088) and
+    /// <c>slt 0x1FFFF, dist2</c> false (0x8003F090), i.e. <c>dist2 &lt;= 0x1FFFF &lt; dist &lt; dist2</c>.
+    /// So when the second player is the nearer one - the situation of a spawn the second player
+    /// fires next to itself - retail plays no creation cue at all, not a cue panned by
+    /// gPlayerEntity2's +0xC1 byte. The port's split frame only fires the first player's weapons, so
+    /// this drives the real player-1 fire path (weapon 0x12, action 0x11, column 0x64 anchored at
+    /// the muzzle, gAttachPartEffect.c:205-206) with the second player standing nearer to that
+    /// anchor; :424-478 reads only the anchor and the two player positions, never the shooter.
+    /// </summary>
+    [ConftFact]
+    public void SpawnCreationCueIsSilentWhenTheSecondPlayerIsNearerInTheSplitFrame()
+    {
+        // Probe scene: where the first fire puts the muzzle (the holder anchor of column 0x64).
+        var probe = StartSplitScene(out _);
+        var probeWeapons = Assert.IsType<LevelWeapons>(probe.Weapons);
+        probeWeapons.Equip(new byte[] { 0x12, 1, 0 });
+        probe.AdvanceSplitFrame(RetailClock.TicksPerFrame, 0, WeaponInput.PrimaryMask, AnalogPad.Digital,
+            0, AnalogPad.Digital);
+        var probeMuzzle = probeWeapons.LastMuzzle;
+
+        var scene = StartSplitScene(out var mixer);
+        var weapons = Assert.IsType<LevelWeapons>(scene.Weapons);
+        weapons.Equip(new byte[] { 0x12, 1, 0 });
+        var walker = Assert.IsType<MechBody>(scene.Walker);
+        var second = Assert.IsType<MechBody>(scene.SecondPlayer);
+        // Player 2 stands under the muzzle at player 1's height.
+        second.X = probeMuzzle.X;
+        second.Y = walker.Y;
+        second.Z = probeMuzzle.Z;
+        int before = mixer.RecentPlays.Count;
+
+        scene.AdvanceSplitFrame(RetailClock.TicksPerFrame, 0, WeaponInput.PrimaryMask, AnalogPad.Digital,
+            0, AnalogPad.Digital);
+
+        // The production spawn happened, at the anchor the distances below are measured from.
+        Assert.Equal(0x64, Assert.Single(weapons.EffectSpawns).Column);
+        var anchor = weapons.LastMuzzle;
+        Assert.Equal(probeMuzzle, anchor);
+        int dist = EnemyMath.ApproxVectorLength(new[]
+            { anchor.X - scene.MechWorld.X, anchor.Y - scene.MechWorld.Y, anchor.Z - scene.MechWorld.Z });
+        int dist2 = EnemyMath.ApproxVectorLength(new[]
+            { anchor.X - second.X, anchor.Y - second.Y, anchor.Z - second.Z });
+        Assert.True(dist2 < dist, $"player 2 is not nearer: dist={dist:X} dist2={dist2:X}");
+        Assert.True(dist2 <= SpawnCreationSound.PlayerRange, $"player 2 is out of range: dist2={dist2:X}");
+
+        // :449-455: dist < dist2 fails, so neither player is asked - no cue for column 0x64 or its
+        // child 0x68 (a nearest-player reading would play 0x10 panned hard right here).
+        Assert.DoesNotContain(mixer.RecentPlays.Skip(before), p =>
+            p.Kind == SoundMixer.SoundPlayKind.Effect && p.Id == 0x10);
+    }
+
     // ------------------------------------------------ ownerless and positional cues
 
     /// <summary>
@@ -166,6 +220,15 @@ public sealed class OwnerCueSplitPanTests
         mixer.PlayEffect(PlayerUnit.DeathSound);
         var anonymous = SingleCue(mixer, before, PlayerUnit.DeathSound);
         Assert.Equal(SpatialSound.CenterPan, anonymous.Pan);
+
+        // The scene's own ownerless non-positional cue: gPlayPendingSessionSoundEffect
+        // (func_80049260.c:34) calls func_80046C84(id, 0), so even in this split frame the origin
+        // mix sees no entity and centres it (gComputeSpatialSoundAttenuation.c:70 needs extra != 0).
+        before = mixer.RecentPlays.Count;
+        scene.PlaySessionSfx(63);
+        var session = SingleCue(mixer, before, 63);
+        Assert.True(session.Started, "the session cue did not reach a mixer voice");
+        Assert.Equal(SpatialSound.CenterPan, session.Pan);
 
         // Weapon 0x23 fires action 0x0F at bank-1 column 0xAA (kind 0x5C, soundId11 0x40), which is
         // not a player-relative type: the positional branch of gSpawnObjectFromTable.c:473-477.
