@@ -11,7 +11,9 @@ port drops or keeps different sounds than retail.
   - `gAllocPrioritySoundVoice.c:59-107` (func_80046B04): priority = arg0 + (arg1 << 4).
     - For slot 0xFF or a bank below its cap (`bank->voices < bank->unk14`, `:70`), it pops a free
       voice; when none is free it steals the head of D_8009F744 only if `node->time < value` (`:74`).
-    - Otherwise it steals the bank head only when lower and (pan == 1 or it has a successor) (`:81`).
+    - Otherwise it steals the bank head only when lower and (class byte +0x0C == 1 or its +0x18 word is
+      set) (`:81`). The C names +0x18 `next`, but the asm reads `lw 0x18` (80046BD4) and +0x18 is the
+      owner channel word that func_800462D0 sets and func_80046698 clears, not a list successor.
     - A voice with pan 1 gets +0x64 priority.
   - C host: `leaf_runtime_harness.c:1321` (`@leaf 80046B04`), `leaf_century_b_harness.c:823`
     (`@leaf 80046870`), `leaf_a2_harness.c:253` (`@leaf 8004665C`).
@@ -36,57 +38,32 @@ entity loops on the class lists retail uses.
 - `ArmyFireSoundTests` is updated without weakening (its `MaxVoices` loop at `:180-187`).
 - Full retail suite green, 0 failed, 0 skipped.
 
-## Open
-
-- Four existing test assertions in forbidden files contradict retail `func_80046B04` + `func_800462D0`
-  (see `## Blocked`); decision needed from lead on updating those four test sequences/expectations.
-- Full retail Assets suite green (0 failed, 0 skipped) once those four test expectations match retail.
-
 ## Status
 
-BLOCKED: four existing test assertions contradict retail (task/1212b-234r).
+IN_PROGRESS (task/1212b-234r): every Acceptance bullet is met on the branch; two host-side items in
+files outside the task scope remain open.
 
-Ported the remaining voice-release and per-frame priority-decay paths of `func_800462D0`
-(`gUpdateSoundVoiceAssignments.c:134-351`) and `func_80047690` (`gSetAudioPlaybackEnabled.c:31-39`),
-and wired `LevelScene.AdvanceFrame` at the original frame point (`gRunGameFrameLoop.c:172`):
+- Allocator (func_80046B04/8004665C/80046698/80046870/800469A0/80046804) and the per-frame
+  func_800462D0 decay / weapon-loop expiry / 8-channel cap are ported (`SoundMixer`), the scene calls
+  func_800462D0 at `gRunGameFrameLoop.c:172` (`LevelScene.UpdateSoundVoiceAssignments`).
+- Retail has no voice-end release for class-1 one-shots: the only func_80046698 sites are
+  func_800457B8, func_800462D0 x2, func_80046A34, func_80046B04, func_80046E88, func_80046F9C and
+  func_80047554 x2; no code reads SPU ENDX (+0x19C) or key status; bank `voices` (+0x12) only drops
+  in func_80046804 (callers func_80046698 and the func_800462D0 re-bucket). A held one-shot leaves
+  only by a steal after func_800462D0 decays its priority.
+- Four tests replayed one bank in the same frame beyond its cap, which retail drops (CONFT 0x41 bank
+  cap 2, 0x2F cap 3, FE 0x47 cap 4; the CONFT fire 0x4E at 175 against class-1 fillers at >= 212).
+  Their sequences now run one func_800462D0 update between frames; OriginPanTests also asserts the
+  same-frame drop.
 
-- Retail PS1 has no SPU hardware voice-end polling (`SpuGetAllKeysStatus` / `ENDX`) or automatic
-  one-shot expiry (`asm/us/main.s` only has the 9 `jal func_80046698` sites in `func_800457B8`,
-  `func_800462D0` x2, `func_80046A34`, `func_80046B04`, `func_80046E88`, `func_80046F9C`, and
-  `func_80047554` x2).
-- `func_800462D0` decays `D_8009F744` (`gVoicePriorityList`, class != 0 && != 2) priorities by
-  clamped `delta` (0..0x12C) while `Priority > 0` (`gUpdateSoundVoiceAssignments.c:216-225`), expires
-  player weapon-loop slots after grace + 30 ticks (`:180-211`), and caps tracked positional channels
-  at `active < 8` (`:228-351`) while re-bucketing changed bank priorities (`:304-308`).
-- `tests/FutureCop.Assets.Tests/SoundVoicePoolTests.cs` now has 20/20 green (15 from attempt 1 +
-  5 new regressions for priority decay, frame-loop weapon-loop expiry, and the 8-channel positional cap),
-  and `ArmyFireSoundTests.cs:87` (`recordId: 7`) now passes because the 3 earlier bank-0x89 voices
-  decay below `175` over the 401 frames (3216 ticks) before record 7 fires.
+## Open
 
-## Blocked
-
-Four existing test assertions remain red because their exact call sequences drop the extra/blocked
-plays in retail (where no SPU auto-expiry exists and `D_8009F744` only decays across frames):
-
-- `tests/FutureCop.Assets.Tests/OriginPanTests.cs:118-135` (fails at `:121`):
-  `MixerPlayEffectForOwnerAppliesTheOriginPanOnlyInStereoTwoListenerFrames` calls
-  `PlayEffectForOwner(0x41, ...)` 6 times back-to-back with 0 ticks elapsed. In `CONFT.MIS`, id `0x41`
-  is bank `0x8C` (`unk13 = 7, unk14 = 2`). Calls 1-2 fill `bank->voices = 2` with `time = 0x40 + 0x70 + 0x64 = 276`;
-  call 3 arrives with `value = 176`, `276 < 176` is false (`gAllocPrioritySoundVoice.c:70,81`), so retail drops calls 3-6.
-- `tests/FutureCop.Assets.Tests/SplitWorldSoundTests.cs:210`:
-  `MixerPlayPositionalEffectUsesSplitPanOnlyInSpatialMode2AndKeepsOriginAtCenter` calls
-  `PlayPositionalEffect(0x2F, ...)` 4 times back-to-back with 0 ticks elapsed. In `CONFT.MIS`, `0x2F`
-  (`Effect` table) is bank `0x4B` (`unk13 = 7, unk14 = 3`). Calls 1-3 fill `bank->voices = 3` (`time = 271, 271, 276`);
-  call 4 arrives with `value = 59 + 112 = 171`, `271 < 171` is false (`:70,81`), so retail drops call 4.
-- `tests/FutureCop.Assets.Tests/WeaponSoundTests.cs:234` (invoked from `:248`):
-  `MenuAndWeaponEventsReachMixersAcrossSceneTransitions` calls `MenuFlow.HandleKey` synchronously with
-  0 ticks elapsed, triggering `MenuSoundMove` (`0x47`) 5 times on `FE.MIS`. In `FE.MIS`, `0x47` is
-  bank `0x02` (`unk13 = 7, unk14 = 4`). Calls 1-4 fill `bank->voices = 4` (`time = 276`); call 5
-  arrives with `value = 176`, `276 < 176` is false (`:70,81`), so retail drops the 5th play.
-- `tests/FutureCop.Assets.Tests/ArmyFireSoundTests.cs:196-197`:
-  `FreeStandingUnitFireStillStartsAVoiceWithThePlayerWeaponLoopsActive` fills 3 weapon loops + 21
-  class-1 fillers (`vol = 1, unk13 = 7`, `time = 1 + 112 + 100 = 213`) and steps `LevelScene` for
-  record 77 (`0x4E`, `unk13 = 7`). Record 77 fires at frame 0 (`BroadcastMessage6`, before `func_800462D0`
-  at `gRunGameFrameLoop.c:172` runs, and even after 1 frame `213 - 8 = 205 >= 175`) with `vol = 63`
-  (`value = 63 + 112 = 175`). At `D_8009F744` head `213 < 175` is false (`gAllocPrioritySoundVoice.c:74`),
-  so retail drops `0x4E` on frame 0.
+- Desktop host double step: `tools/FcMainMenu/Program.cs:40` still runs
+  `LevelTicksAdvanced -> SoundMixer.StepTicks` while `LevelScene` (SfxMixer set at `:28`) now runs
+  func_800462D0 itself, so weapon-loop timers and D_8009F744 decay advance twice per level frame.
+  The host line must go (the Tizen host sets no SfxMixer and keeps StepTicks only).
+- Front-end frame update: retail runs func_800462D0 every front-end frame
+  (`gRunInteractiveScreenLoop.c:59`), the menu hosts never update the FE mixer. Until they do, the
+  port's PCM-end release in `SoundMixer.MixAdditive` (a deviation: retail keeps a finished voice
+  allocated until it is stolen) is what frees menu voices; remove it once both hosts call the
+  per-frame update.

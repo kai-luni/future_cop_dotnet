@@ -1125,6 +1125,10 @@ public sealed class SoundMixer
                     // (func_8004772C starts the sample after the allocation), so it is silent.
                     if (v.Sample is not { } sample) continue;
                     var pcm = sample.Pcm;
+                    // Deviation: the port frees a voice whose sample ended. Retail has no voice-end
+                    // release (no ENDX/key-status read; func_80046698 is only reached by explicit
+                    // stops, steals and func_800462D0), so a finished voice stays allocated until a
+                    // decayed-priority steal. Kept while the menu hosts run no per-frame update.
                     int idx0 = (int)v.Position;
                     if (idx0 >= pcm.Length)
                     {
