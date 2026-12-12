@@ -3397,12 +3397,14 @@ public sealed partial class LevelScene
         (int CellZ, int CellX) CellOrigin, CellWindowEntry[] Window, IReadOnlyList<int> DrawnSections,
         IReadOnlyList<uint[]> TerrainPackets, int VisibleCells, int TilePackets, int MechFaces,
         int PeriodicParticleTiles, int QueuedPrimitives, IReadOnlyList<SceneNodePass> SceneNodes,
-        int DrawnSceneProps);
+        int DrawnSceneProps, int OtherMechFaces, IReadOnlyList<PlayerPart> OtherMechParts);
 
     private readonly SplitPassStats?[] _splitPasses = new SplitPassStats?[2];
     private List<uint[]>? _passTerrainPackets;
     private (int CellZ, int CellX) _passCellOrigin;
     private CellWindowEntry[]? _passWindow;
+    private IReadOnlyList<PlayerPart> _passOtherMechParts = Array.Empty<PlayerPart>();
+    private int _passOtherMechFaces;
 
     /// <summary>The two passes of the last <see cref="RenderSplit"/> (player 1, then player 2).</summary>
     internal IReadOnlyList<SplitPassStats?> LastSplitPasses => _splitPasses;
@@ -3416,10 +3418,12 @@ public sealed partial class LevelScene
     /// Nothing is simulated: both views show the same frame.
     /// </summary>
     /// <remarks>
+    /// Both mechs are entities of each region pass, so both sub-screens draw both of them; the mech a
+    /// pass does not view is hidden while that player's info +0x324 is positive
+    /// (gRunSessionFrame.c:239-243, 278-282 and gEntityBaseHandler.c:83-87).
     /// Afterwards player 1's view is current again (eye, view matrix, the drawn yaw, the frame
     /// counters and the scene-node diagnostics), as retail re-selects player 1's view record after the sub-screens
-    /// (gRunSessionFrame.c:315). Not modelled: player 2's own mech (todo 214), and the flag 0x20 that hides the
-    /// other player in some camera states (gRunSessionFrame.c:239-243, 278-282). The GPU sink path draws one view only.
+    /// (gRunSessionFrame.c:315). The GPU sink path draws one view only.
     /// </remarks>
     /// <param name="first">Camera of player 1's view.</param>
     /// <param name="second">Camera of player 2's view.</param>
@@ -3441,6 +3445,23 @@ public sealed partial class LevelScene
         var p1 = CaptureViewState();
         RenderPass(second, null, secondPass, SecondChaseCamera);
         RestoreViewState(p1);
+    }
+
+    /// <summary>
+    /// The five instances of player 2's mech for this frame: func_800597C0 submits them for the
+    /// second player entity from that entity's own tracks (body frame +0xD4 of its walker track, the
+    /// companion frame +0xAC of the track at its +0xDC instance) and the polygon-group masks of its
+    /// form progress (+0xBC). Player 2's aim is not ported, so no pitch or yaw offset reaches the
+    /// assembly, and its heading is applied by the pass exactly like player 1's.
+    /// </summary>
+    private IReadOnlyList<PlayerPart> SecondPlayerParts(MechBody body)
+    {
+        var actor = SecondActor
+            ?? throw new InvalidOperationException("the mission has no second player actor");
+        int mainFrame = body.Track.Frame;
+        int companionFrame = body.CompanionTrack.Clips is null ? -1 : body.CompanionTrack.Frame;
+        var (mainMask, companionMask) = PlayerForm.Masks(body.Progress);
+        return PlayerAssembly.Build(actor, _file.Models, mainFrame, companionFrame, mainMask, companionMask);
     }
 
     /// <summary>The per-frame view outputs a later pass overwrites; see <see cref="RenderSplit"/>.</summary>
@@ -3500,7 +3521,8 @@ public sealed partial class LevelScene
             if (split)
                 _splitPasses[pass.Player] = new SplitPassStats(pass, Eye, LastView!.Value, _passCellOrigin, _passWindow!,
                     DrawnSections, _passTerrainPackets!, VisibleCells, TilePackets, MechFaces,
-                    PeriodicParticleTiles, queued, _sceneNodePasses.ToArray(), DrawnSceneProps);
+                    PeriodicParticleTiles, queued, _sceneNodePasses.ToArray(), DrawnSceneProps,
+                    _passOtherMechFaces, _passOtherMechParts);
             return queued;
         }
         finally
@@ -3508,6 +3530,8 @@ public sealed partial class LevelScene
             _pass = null;
             _passTerrainPackets = null;
             _passWindow = null;
+            _passOtherMechParts = Array.Empty<PlayerPart>();
+            _passOtherMechFaces = 0;
         }
     }
 
@@ -3697,10 +3721,18 @@ public sealed partial class LevelScene
         {
             bodyView = ScriptRender.Compose(new Gte.Mat(IdentityRotation, mx << 4, my << 4, mz << 4), view);
         }
+        // Both players are entities of the same region pass, so a split pass draws the other player's
+        // mech too and only the mech it does not view can be hidden: player 1's pass sets +0x24 bit
+        // 0x20 on player 2 while player 2's info +0x324 > 0 (gRunSessionFrame.c:239-243) and player
+        // 2's pass sets it on player 1 the same way (:278-282); gEntityBaseHandler.c:83-87 skips the
+        // draw of an entity carrying that bit. The solo pass (:250, solo frame) sets it on nobody.
+        bool hidesSecond = pass.PlayerCount != 1 && pass.Player == 0 && _secondPlayerUnit is { DamageTimer324: > 0 };
+        bool hidesFirst = pass.PlayerCount != 1 && pass.Player == 1 && _playerUnit is { DamageTimer324: > 0 };
         // gRetirePlayerUnit.c:110-111 sets 0x800000 on the dead player, which hides the corpse in the
         // retail submit pass: the body is not drawn while the player unit waits out its respawn
         // countdown, and comes back with the respawn. DrawMech stays the host's own visibility flag.
-        foreach (var part in DrawMech && _playerUnit is not { Dead: true } ? _parts : Array.Empty<PlayerPart>())
+        foreach (var part in DrawMech && _playerUnit is not { Dead: true } && !hidesFirst
+            ? _parts : Array.Empty<PlayerPart>())
         {
             // A model without the requested frame chunk is left out of the frame.
             if (!part.Model.Vertices.TryGetValue(part.Model.IsScripted ? 1 : part.Frame + 1, out var partVerts)) continue;
@@ -3708,6 +3740,41 @@ public sealed partial class LevelScene
             mechFaces += QueueModel(part.Model, partVerts, part.Frame, composed, part.Mask, ref drawOrder);
         }
         MechFaces = mechFaces;
+
+        // Player 2's mech: the other entity of the same region pass, drawn at its own world position
+        // and heading. Zero offset and heading in its own pass, P2 - P1 and its own heading in player
+        // 1's pass, where retail draws it as one more entity of that view.
+        int otherMechFaces = 0;
+        _passOtherMechParts = Array.Empty<PlayerPart>();
+        if (pass.PlayerCount != 1 && !hidesSecond && _secondPlayer is { } secondPlayer
+            && _secondPlayerUnit is not { Dead: true })
+        {
+            var secondParts = SecondPlayerParts(secondPlayer);
+            int sx = (secondPlayer.X - origin.X) >> 4, sy = (secondPlayer.Y - origin.Y) >> 4,
+                sz = (secondPlayer.Z - origin.Z) >> 4;
+            var secondView = view;
+            if (_animateWalker && secondPlayer.Angle != 0)
+            {
+                var (sin, cos) = MechMath.SinCos(secondPlayer.Angle);
+                var heading = new Gte.Mat(new[] { cos, 0, -sin, 0, 0x10000, 0, sin, 0, cos },
+                    sx << 4, sy << 4, sz << 4);
+                secondView = ScriptRender.Compose(heading, view);
+            }
+            else if ((sx | sy | sz) != 0)
+            {
+                secondView = ScriptRender.Compose(new Gte.Mat(IdentityRotation, sx << 4, sy << 4, sz << 4), view);
+            }
+            var drawnSecond = new List<PlayerPart>();
+            foreach (var part in secondParts)
+            {
+                if (!part.Model.Vertices.TryGetValue(part.Model.IsScripted ? 1 : part.Frame + 1, out var partVerts)) continue;
+                var composed = ScriptRender.Compose(part.Matrix, secondView);
+                otherMechFaces += QueueModel(part.Model, partVerts, part.Frame, composed, part.Mask, ref drawOrder);
+                drawnSecond.Add(part with { Matrix = composed });
+            }
+            _passOtherMechParts = drawnSecond;
+        }
+        _passOtherMechFaces = otherMechFaces;
 
         // Live projectiles, after the walker so they sort into the same painter's-order list and end
         // up behind or in front of the terrain and the mech by their own depth.
