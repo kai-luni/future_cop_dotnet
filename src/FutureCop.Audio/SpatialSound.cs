@@ -115,8 +115,8 @@ public static class SpatialSound
     /// vectors (<see cref="SpatialMix.Dx"/>/<see cref="SpatialMix.Dz"/> and
     /// <see cref="SpatialMix.Dx1"/>/<see cref="SpatialMix.Dz1"/>) are retained so
     /// <see cref="ComputeSplitPan"/> pans from both views; the mix takes the greater of the two
-    /// attenuated volumes (func_800458E8.c:153). Deliberately out of scope here: the 2P
-    /// non-positional origin mix (func_800458E8.c:88-101, todo 220).
+    /// attenuated volumes (func_800458E8.c:153). The 2P non-positional origin mix of the same C
+    /// branch (func_800458E8.c:88-101) is <see cref="ComputeOrigin"/> (todo 220).
     /// </summary>
     public static SpatialMix ComputeAttenuation(int sourceX, int sourceZ, int listenerX, int listenerZ,
         int secondListenerX, int secondListenerZ, int masterVolume)
@@ -141,6 +141,36 @@ public static class SpatialSound
         int volume = value1 - ((difference >> 31) & difference);
         // Stereo pan enabled: mix->flag = 0, so func_800460D4 computes the split pan from both views.
         return new SpatialMix(true, (sbyte)volume, CenterPan, true, dx, dz, dx1, dz1);
+    }
+
+    /// <summary>
+    /// func_800458E8 gComputeSpatialSoundAttenuation, (0, 0) non-positional origin branch
+    /// (gComputeSpatialSoundAttenuation.c:88-101): full master volume, the mix flag set so
+    /// gComputeSpatialSoundPan (gComputeSpatialSoundPan.c:40-55) never recomputes the pan, and the
+    /// pan taken from the owner entity's signed data +0xC1 mode byte when the frame has two
+    /// listeners (D_8009F734 == 2) and the stereo pan flag is set (D_8009F730 != 0): mode 0 is hard
+    /// left, mode 1 is hard right, every other mode stays centred. An ownerless call (arg3 == 0,
+    /// gPlayPositionalSoundEffect.c:39) is always centred.
+    /// </summary>
+    /// <param name="masterVolume">D_8009F330 gMusicVolume, written to mix-&gt;volume.</param>
+    /// <param name="ownerMode">The owner entity's data +0xC1 byte (PlayerUnit.SlotC1 of the
+    /// emitting player), or null when the effect carries no owner.</param>
+    /// <param name="spatialMode">D_8009F734 gSoundSpatialMode.</param>
+    /// <param name="stereoSoundMode">D_8009F730 gSoundModeFlag.</param>
+    public static SpatialMix ComputeOrigin(int masterVolume, sbyte? ownerMode, int spatialMode,
+        bool stereoSoundMode)
+    {
+        int pan = CenterPan;
+        if (spatialMode == 2 && stereoSoundMode && ownerMode is sbyte mode)
+        {
+            pan = mode switch
+            {
+                0 => 0,
+                1 => MaxPan,
+                _ => CenterPan,
+            };
+        }
+        return new SpatialMix(true, masterVolume, pan, false, 0, 0);
     }
 
     /// <summary>

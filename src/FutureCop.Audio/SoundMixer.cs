@@ -237,6 +237,29 @@ public sealed class SoundMixer
     }
 
     /// <summary>
+    /// Plays a nonpositional sound effect that carries an owner entity, matching
+    /// gPlayNonpositionalSoundEffect (id, owner) (80046C84.c:39-47): the owner reaches
+    /// gPlaySpatialSoundBankSlot as its arg3 entity pointer (gPlayNonpositionalSoundEffect.c:46) and
+    /// then func_800458E8 as <c>extra</c> (gPlaySpatialSoundBankSlot.c:79-85), whose (0, 0) origin
+    /// branch (<see cref="SpatialSound.ComputeOrigin"/>) pans by the owner's data +0xC1 mode byte in
+    /// a stereo two-listener frame. Volume is the D_8009F330 word and no distance is measured.
+    /// </summary>
+    /// <param name="effectId">Sound effect id, resolved against the SE table D_800A1880 with
+    /// limit 0x45 (ids &gt;= 0x46 route to D_800A18D0).</param>
+    /// <param name="ownerMode">The owner entity's signed data +0xC1 byte
+    /// (<c>PlayerUnit.SlotC1</c> of the emitting player).</param>
+    /// <param name="volume">Voice volume; null reads <see cref="MusicVolume"/> (D_8009F330).</param>
+    public bool PlayEffectForOwner(byte effectId, sbyte? ownerMode, int? volume = null)
+    {
+        int level = volume ?? MusicVolume;
+        var mix = SpatialSound.ComputeOrigin(level, ownerMode, SoundSpatialMode, StereoSoundMode);
+        var entry = _bank.LookupEffect(effectId);
+        bool started = PlayOneShotEntry(entry, mix.Volume, mix.Pan);
+        RecordPlay(new SoundPlay(SoundPlayKind.Effect, effectId, mix.Volume, mix.Pan, 0, 0, started));
+        return started;
+    }
+
+    /// <summary>
     /// Plays a high-table sound effect from D_800A18D0 (0x46..0x81, e.g. FE.MIS menu sounds) at
     /// the D_8009F330 word like every other SFX voice.
     /// </summary>

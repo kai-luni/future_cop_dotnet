@@ -2309,8 +2309,9 @@ public sealed partial class LevelScene
             // func_8005A190: the gauge fill machine's edges play gPlayGaugeEdgeSound (func_8005A154).
             Gauge = OnPlayerGauge,
             // gRetirePlayerUnit:100 sound 0x41; retail gates it on gGameSession->active == 1
-            // (D_8009FA94+0x5C, the Csac spawner's SessionActive in Precinct Assault).
-            Sound = (_, id) => { if (_csacSpawner is { SessionActive: 1 }) PlayPlayerOneShot(id); },
+            // (D_8009FA94+0x5C, the Csac spawner's SessionActive in Precinct Assault) and passes the
+            // retiring entity o as the effect's owner (func_80046C84).
+            Sound = (unit, id) => { if (_csacSpawner is { SessionActive: 1 }) PlayPlayerOneShot(id, unit); },
             Respawned = _ =>
             {
                 // gRespawnPlayerEntity:169-171 refills the three weapon slots before the animation reset.
@@ -2358,8 +2359,9 @@ public sealed partial class LevelScene
             SpawnTypeAtOwner = RecordPlayerSpawnTypeAtOwner,
             // func_8005A190: the gauge fill machine's edges play gPlayGaugeEdgeSound (func_8005A154).
             Gauge = OnPlayerGauge,
-            // gRetirePlayerUnit:100 sound 0x41, gated on gGameSession->active == 1 like P1's.
-            Sound = (_, id) => { if (_csacSpawner is { SessionActive: 1 }) PlayPlayerOneShot(id); },
+            // gRetirePlayerUnit:100 sound 0x41, gated on gGameSession->active == 1 like P1's and
+            // carrying P2's own entity as the effect owner.
+            Sound = (unit, id) => { if (_csacSpawner is { SessionActive: 1 }) PlayPlayerOneShot(id, unit); },
             // gRespawnPlayerEntity:176 gResetCompoundEntityAnimation on P2's own body.
             Respawned = _ => ResetWalkerForRespawn(body),
         })
@@ -2542,8 +2544,8 @@ public sealed partial class LevelScene
 
     /// <summary>
     /// Test observer at the <c>gPlayNonpositionalSoundEffect(id, owner)</c> (<c>func_80046C84</c>)
-    /// boundary so tests can verify the cue byte and owning player entity without altering mono
-    /// playback in <see cref="SfxMixer"/>.
+    /// boundary so tests can verify the cue byte and owning player entity alongside the mixer's
+    /// recorded origin pan in <see cref="SfxMixer"/>.
     /// </summary>
     internal Action<byte, PlayerUnit?>? OnPlayerOneShot { get; set; }
 
@@ -2552,13 +2554,16 @@ public sealed partial class LevelScene
 
     /// <summary>
     /// func_80046C84 (gPlayNonpositionalSoundEffect(id, owner)): carries the cue byte and owning
-    /// player entity to the effect boundary; playback remains mono here (todo 220 consumes owner).
+    /// player entity to the effect boundary. An owner reaches gPlaySpatialSoundBankSlot's entity
+    /// argument (gPlayNonpositionalSoundEffect.c:46) and takes the (0, 0) origin mix of func_800458E8
+    /// (todo 220); an anonymous effect plays the same centre mix as before.
     /// </summary>
     private void PlayPlayerOneShot(int id, PlayerUnit? owner)
     {
         byte effectId = unchecked((byte)id);
         OnPlayerOneShot?.Invoke(effectId, owner);
-        SfxMixer?.PlayEffect(effectId);
+        if (owner is null) SfxMixer?.PlayEffect(effectId);
+        else SfxMixer?.PlayEffectForOwner(effectId, unchecked((sbyte)owner.SlotC1));
     }
 
     // The three-state fill machine of func_8005A190 over the player's HUD gauge: gInitHudGauge
