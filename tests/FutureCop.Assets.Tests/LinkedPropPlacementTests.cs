@@ -42,6 +42,7 @@ public class LinkedPropPlacementTests
     private const string M3B = "CW/M3B.MIS";
     private const string M3A = "CW/M3A.MIS";
     private const string M4A1 = "CW/M4A1.MIS";
+    private const string M1A1 = "CW/M1A1.MIS";
 
     private static void AdvanceOneSoloFrame(LevelScene scene) =>
         scene.AdvanceSoloFrame(RetailClock.LocomotionTicks, 1, 0, AnalogPad.Digital);
@@ -1455,6 +1456,331 @@ public class LinkedPropPlacementTests
             }
             _recip = table;
             return table;
+        }
+    }
+
+    // ---- todo 232: the linked-prop spin block (tACT +0x40 bit 8 -> obj +0xDF flag 2) ----
+    // gInitObjectFromDef.c:380-383: with bit 8 the speed is (st+0x3C * 16 / 300) >> 4, the +0xF0
+    // timer is seeded to the st+0x38 heading and flag 2 is set. gUpdatePropTick.c:174-180 then
+    // advances yaw += dt * speed (mod 0x1000), rebuilds the matrix with gBuildRotationMatrix(timer,
+    // 0, yaw) (func_800188D0 - the MAIN builder, not the func_80018DC0 variant the init/steering
+    // halves use), reloads it and re-transforms the frame vertex into +0x5C, then goto done so the
+    // animation step still runs. The block sits after the flag-4 return (:173) and before the
+    // flag-1 gate (:181). Both linked ticks share it: LinkedPropPlacement.Tick (Cact kinds 6/33)
+    // and LinkedTurretPlacement.Tick (the Csac type-8 twin). Expected matrices below come from
+    // Spin232, an independent transcription of the MAIN builder's y == 0 subtree, never read back
+    // from the port; the z == 0 spawn/steering bases use Ps1.Rotation (both builders agree there).
+
+    /// <summary>One solo frame with no walker sub-steps: message 6 still runs at the locomotion dt.</summary>
+    private static void StepSpinFrame(LevelScene scene) =>
+        scene.AdvanceSoloFrame(RetailClock.LocomotionTicks, 0, 0, AnalogPad.Digital);
+
+    /// <summary>
+    /// Acceptance: shipped CW/M4A1 Cact record 279 (type 6, tACT +0x40 = 0x08, speed word 2048 ->
+    /// speed 6, heading 0xFFFF, non-animated Cobj 68) spins through the production LevelScene ->
+    /// CactLinkedPropLoader -> LinkedPropPlacement.Tick path. Each solo frame the yaw advances by
+    /// dt * 6 mod 0x1000, the matrix equals gBuildRotationMatrix(0xFFFF, 0, yaw) (Spin232, the MAIN
+    /// func_800188D0) and the +0x5C vertex is re-transformed from the frame vertex under it, while
+    /// the +0x50 translation, the timer and flag 2 stand. The nearby non-spin type-8 record 207
+    /// (flag 1, mode 0, speed 18) keeps its own steering form Ps1.Rotation(yaw, 0, 0) in the same
+    /// frames. A queued (0x2D, 0) still sets flag 4 and freezes yaw/matrix/vertex; (0x2D, 1) resumes.
+    /// Removing the spin block fails at the first yaw assertion; swapping the MAIN builder for the
+    /// func_80018DC0 variant fails at the matrix assertion (they differ in the z != 0, x != 0 branch).
+    /// </summary>
+    [MissionFact(M4A1)]
+    public void ShippedM4A1Record279_SpinFlag_AdvancesYawAndRebuildsTheMatrixAndVertex_StopsUnder0x2D()
+    {
+        string mission = RetailMissions.Find(M4A1)!;
+        var records = MissionEntities.Parse(File.ReadAllBytes(mission));
+        // The shipped M4A1 type-6 spin census: exactly these four records set tACT +0x40 bit 8.
+        Assert.Equal(new[] { 279, 308, 476, 477 }, records
+            .Where(r => r.Container == EntityContainer.Cact && r.Type == 6 && (r.U8(0x40) & 8) != 0)
+            .Select(r => r.Id).OrderBy(id => id).ToArray());
+        var shipped = records.Single(r => r.Id == 279 && r.Type == 6);
+        Assert.Equal(0x08, shipped.U8(0x40));
+        Assert.Equal(2048, shipped.U16(0x3C));
+        Assert.Equal(0xFFFF, shipped.U16(0x38));
+
+        var scene = new LevelScene(mission) { EnableCsacSpawner = true };
+        scene.EnableFiring();
+        var entity = scene.Entities!.Units.OfType<CactLinkedPropEntity>().Single(e => e.RecordId == 279);
+        var p = entity.Placement;
+        scene.AttachWalker(new MechBody { X = entity.X, Y = entity.Y, Z = entity.Z, Form = 0 });
+        var nb = scene.Entities!.Units.OfType<CactLinkedPropEntity>().Single(e => e.RecordId == 207);
+
+        // gInitObjectFromDef.c:380-383 init: flag 2, speed 6, the timer seeded to the heading.
+        Assert.Equal(2, p.PropFlags);
+        Assert.Equal(6, p.Speed);                                 // (2048 * 16 / 300) >> 4
+        Assert.Equal(-1, p.Heading);
+        Assert.Equal(-1, p.Timer);                                // +0xF0 = st+0x38 = 0xFFFF
+        Assert.Equal(-1, p.Yaw);
+        Assert.Equal(0, p.Pitch);
+        Assert.Null(entity.Animation);                            // Cobj 68 is non-animated
+        var frame = scene.ModelById(68)!.FrameBounds[0];
+        var spawnPos = (entity.X, entity.Y, entity.Z);
+        int[] spawnBasis = Ps1.Rotation(0xFFFF, 0, 0);            // z == 0: both builders agree
+        Assert.Equal(spawnBasis, p.Pose.W);
+        Assert.Equal(Ps1.Transform(spawnPos, spawnBasis, frame[0], frame[1], frame[2]), p.ReferenceVertex);
+        // The non-spin neighbour 207: flag 1, mode 0, speed 18, heading 0.
+        Assert.Equal(1, nb.Placement.PropFlags);
+        Assert.Equal(18, nb.Placement.Speed);
+        Assert.Equal(0, nb.Placement.Yaw);
+
+        int expectedYaw = p.Yaw;
+        int nbYaw = nb.Placement.Yaw;
+        for (int f = 0; f < 5; f++)
+        {
+            StepSpinFrame(scene);
+            expectedYaw = (expectedYaw + RetailClock.LocomotionTicks * 6) & 0xFFF;
+            Assert.Equal(expectedYaw, p.Yaw);                     // :175 yaw += dt * speed mod 0x1000
+            int[] expectedBasis = Spin232.Rotation(0xFFFF, 0, expectedYaw);   // :176 MAIN builder
+            Assert.Equal(expectedBasis, p.Pose.W);
+            Assert.NotEqual(spawnBasis, p.Pose.W);                // the matrix really moved
+            Assert.NotEqual(Ps1.Rotation(expectedYaw, 0, 0), p.Pose.W);   // not the steering (yaw,0,0) form
+            // :177-178 the +0x5C vertex re-transformed under the new matrix; +0x50 translation stands.
+            Assert.Equal(Ps1.Transform(spawnPos, expectedBasis, frame[0], frame[1], frame[2]), p.ReferenceVertex);
+            Assert.Equal(spawnPos, (entity.X, entity.Y, entity.Z));
+            Assert.Equal((spawnPos.X, spawnPos.Y, spawnPos.Z), (p.Pose.Tx, p.Pose.Ty, p.Pose.Tz));
+            Assert.Equal(2, p.PropFlags);
+            Assert.Equal(-1, p.Timer);                            // the spin never decrements the x angle
+            Assert.Equal(f + 1, entity.Message6Count);
+            // The nearby non-spin type-8 neighbour keeps its mode-0 steering, untouched by the spin.
+            nbYaw = (nbYaw + RetailClock.LocomotionTicks * 18) & 0xFFF;
+            Assert.Equal(nbYaw, nb.Placement.Yaw);
+            Assert.Equal(Ps1.Rotation(nbYaw, 0, 0), nb.Placement.Pose.W);
+            Assert.Equal(f + 1, nb.Message6Count);
+        }
+
+        // Acceptance: a queued (0x2D, 0) still freezes the prop (flag 4 return at :173 precedes spin).
+        var pads = scene.PurchasePads!;
+        Assert.True(pads.SendEntityCommand(entity, 0x2D, 0));
+        StepSpinFrame(scene);
+        Assert.Equal(6, p.PropFlags);
+        Assert.Equal(0, pads.QueuedCommandCount(entity));
+        int frozenYaw = p.Yaw;
+        Assert.Equal(expectedYaw, frozenYaw);                     // the stop frame itself does not spin
+        int[] frozenBasis = (int[])p.Pose.W.Clone();
+        var frozenVertex = p.ReferenceVertex;
+        int frozenMsg6 = entity.Message6Count;
+        for (int t = 0; t < 3; t++)
+        {
+            StepSpinFrame(scene);
+            Assert.Equal(6, p.PropFlags);
+            Assert.Equal(frozenYaw, p.Yaw);
+            Assert.Equal(frozenBasis, p.Pose.W);
+            Assert.Equal(frozenVertex, p.ReferenceVertex);
+            Assert.Equal(frozenMsg6 + t + 1, entity.Message6Count);   // still ticked, just frozen
+        }
+        Assert.True(pads.SendEntityCommand(entity, 0x2D, 1));
+        StepSpinFrame(scene);
+        Assert.Equal(2, p.PropFlags);
+        Assert.Equal((frozenYaw + RetailClock.LocomotionTicks * 6) & 0xFFF, p.Yaw);
+        Assert.Equal(Spin232.Rotation(0xFFFF, 0, p.Yaw), p.Pose.W);
+    }
+
+    /// <summary>
+    /// Acceptance: a non-spin neighbour is unchanged. Shipped CW/M4A1 Cact record 124 (type 6,
+    /// tACT +0x40 = 0x00, heading 0x400, Cobj 45) carries no flag 2, so the spin block never runs:
+    /// across solo frames its yaw stays at the heading, its matrix stays the spawn heading basis
+    /// and its +0x5C vertex stands, while message 6 still ticks it. A mutation that spins every
+    /// prop (dropping the flag-2 gate) rebuilds the matrix over the unseeded timer 0 and fails the
+    /// pose assertion even though its speed is 0.
+    /// </summary>
+    [MissionFact(M4A1)]
+    public void ShippedM4A1IdleRecord124_WithoutTheSpinFlag_StaysAtItsSpawnPoseWhileTicked()
+    {
+        string mission = RetailMissions.Find(M4A1)!;
+        var shipped = MissionEntities.Parse(File.ReadAllBytes(mission))
+            .Single(r => r.Id == 124 && r.Type == 6 && r.Container == EntityContainer.Cact);
+        Assert.Equal(0x00, shipped.U8(0x40));                     // no spin, no steering
+        var scene = new LevelScene(mission) { EnableCsacSpawner = true };
+        scene.EnableFiring();
+        var entity = scene.Entities!.Units.OfType<CactLinkedPropEntity>().Single(e => e.RecordId == 124);
+        var p = entity.Placement;
+        scene.AttachWalker(new MechBody { X = entity.X, Y = entity.Y, Z = entity.Z, Form = 0 });
+        Assert.Equal(0, p.PropFlags);
+        Assert.Equal(0, p.Speed);
+        Assert.Equal(1024, p.Heading);
+        Assert.Equal(1024, p.Yaw);
+        var frame = scene.ModelById(shipped.Model())!.FrameBounds[0];
+        var spawnPos = (entity.X, entity.Y, entity.Z);
+        int[] spawnBasis = Ps1.Rotation(1024, 0, 0);
+        Assert.Equal(spawnBasis, p.Pose.W);
+        var spawnVertex = Ps1.Transform(spawnPos, spawnBasis, frame[0], frame[1], frame[2]);
+        Assert.Equal(spawnVertex, p.ReferenceVertex);
+        for (int f = 0; f < 3; f++)
+        {
+            StepSpinFrame(scene);
+            Assert.Equal(f + 1, entity.Message6Count);            // the prop is still ticked
+            Assert.Equal(0, p.PropFlags);
+            Assert.Equal(1024, p.Yaw);
+            Assert.Equal(spawnBasis, p.Pose.W);
+            Assert.Equal(spawnVertex, p.ReferenceVertex);
+            Assert.Equal(spawnPos, (entity.X, entity.Y, entity.Z));
+        }
+    }
+
+    /// <summary>
+    /// Census: all eight shipped CW/M1A1 type-33 spin records (tACT +0x40 = 0x08, speed word 2457)
+    /// load through the production Cact loader with flag 2, speed (2457 * 16 / 300) >> 4 = 8 and the
+    /// +0xF0 timer seeded to the heading (gInitObjectFromDef.c:382), spanning the heading families
+    /// 0x000 / 0x400 / 0xC00. Type 33 shares LinkedPropPlacement.Tick with kind 6, so the same spin
+    /// block drives it; this pins the flag/speed/timer threading across the shipped spin census.
+    /// </summary>
+    [MissionFact(M1A1)]
+    public void ShippedM1A1_AllType33SpinRecords_LoadWithFlag2Speed8AndTheHeadingTimerSeed()
+    {
+        string mission = RetailMissions.Find(M1A1)!;
+        var scene = new LevelScene(mission) { EnableCsacSpawner = true };
+        scene.EnableFiring();
+        var spinRecords = MissionEntities.Parse(File.ReadAllBytes(mission))
+            .Where(r => r.Container == EntityContainer.Cact && r.Type == 33 && (r.U8(0x40) & 8) != 0)
+            .ToList();
+        Assert.Equal(new[] { 128, 129, 207, 210, 238, 378, 400, 472 },
+            spinRecords.Select(r => r.Id).OrderBy(id => id).ToArray());
+        var byId = scene.Entities!.Units.OfType<CactLinkedPropEntity>().ToLookup(e => e.RecordId);
+        foreach (var r in spinRecords)
+        {
+            Assert.Equal(0x08, r.U8(0x40));
+            Assert.Equal(2457, r.U16(0x3C));
+            var p = byId[r.Id].Single().Placement;
+            Assert.Equal(2, p.PropFlags);
+            Assert.Equal(8, p.Speed);                             // (2457 * 16 / 300) >> 4
+            int heading = unchecked((short)r.U16(0x38));
+            Assert.Equal(heading, p.Heading);
+            Assert.Equal(heading, p.Timer);                       // gInitObjectFromDef.c:382 seed
+            Assert.Equal(heading, p.Yaw);
+            Assert.Equal(0, p.Pitch);
+        }
+    }
+
+    /// <summary>
+    /// Csac twin parity: LinkedTurretPlacement.Tick carries the same flag-2 spin block. No shipped
+    /// PA record sets tACT +0x40 bit 8 (todo 232 census), so the twin's spin is latent in retail
+    /// data; CONFT record 18 (the shipped type-8 defender, gun Cobj 20, base Cobj 21, speed word
+    /// 2457, heading 0xC00) is re-authored with only the option byte set to 0x08 and spawned through
+    /// the production CsacUnitSpawner, exactly like the todo-77 ConftType6 vectors. The init seeds
+    /// the +0xF0 timer to the heading 3072 (gInitObjectFromDef.c:382 - the baseline left it 0), and
+    /// each frame the yaw advances by dt * 8 mod 0x1000 with TurretPose rebuilt by the MAIN builder
+    /// gBuildRotationMatrix(3072, 0, yaw) over the attachment translation, the base pose untouched.
+    /// (0x2D, 0) freezes it under flag 4 and (0x2D, 1) resumes. Removing the twin's spin block fails
+    /// at the yaw assertion; removing the timer seed fails at the matrix assertion (x angle 0).
+    /// </summary>
+    [ConftFact]
+    public void ConftType8Gun_SpinFlag_SpinsOverTheHeadingTimerSeed_AndStopsUnderFlag04()
+    {
+        var scene = ConftScene();
+        var shipped = MissionEntities.Parse(File.ReadAllBytes(LevelSceneRetirementTests.FindMission()!))
+            .Single(r => r.Id == 18 && r.Type == 8);
+        Assert.Equal(0x07, shipped.U8(0x40));                     // shipped: steering bits, no spin
+        Assert.Equal(2457, shipped.U16(0x3C));
+        Assert.Equal(0x0C00, shipped.U16(0x38));
+        byte[] src = (byte[])shipped.Source.Clone();
+        src[0x40] = 0x08;                                         // bit 8 on, steering bits off
+        var spinRecord = shipped with { Source = src };
+        var spawner = scene.CsacSpawner!;
+        var unit = Assert.IsType<SpawnedCsacUnit>(spawner.TrySpawn(spawner.Register(spinRecord)!, 1));
+        var lt = Assert.IsType<LinkedTurretPlacement>(unit.LinkedTurret);
+        Assert.Equal(2, lt.PropFlags);
+        Assert.Equal(8, lt.Speed);                                // (2457 * 16 / 300) >> 4
+        Assert.Equal(3072, lt.Heading);
+        Assert.Equal(3072, lt.Timer);                             // gInitObjectFromDef.c:382 seed
+        Assert.Equal(3072, lt.Yaw);
+        Assert.Equal(20, lt.GunModel!.Id);
+        var attachment = (lt.TurretPose.Tx, lt.TurretPose.Ty, lt.TurretPose.Tz);
+        int[] baseBasis = (int[])lt.BasePose.W.Clone();
+        var baseTrans = (lt.BasePose.Tx, lt.BasePose.Ty, lt.BasePose.Tz);
+        var frame = scene.ModelById(20)!.FrameBounds[0];
+        int[] spawnBasis = Ps1.Rotation(3072, 0, 0);
+        Assert.Equal(spawnBasis, lt.TurretPose.W);
+        Assert.Equal(Ps1.Transform(attachment, spawnBasis, frame[0], frame[1], frame[2]), lt.ReferenceVertex);
+
+        int expectedYaw = lt.Yaw;
+        for (int f = 0; f < 3; f++)
+        {
+            StepSpinFrame(scene);
+            expectedYaw = (expectedYaw + RetailClock.LocomotionTicks * 8) & 0xFFF;
+            Assert.Equal(expectedYaw, lt.Yaw);
+            int[] expectedBasis = Spin232.Rotation(3072, 0, expectedYaw);
+            Assert.Equal(expectedBasis, lt.TurretPose.W);
+            Assert.NotEqual(Ps1.Rotation(expectedYaw, 0, 0), lt.TurretPose.W);   // not the steering form
+            Assert.Equal(Ps1.Transform(attachment, expectedBasis, frame[0], frame[1], frame[2]), lt.ReferenceVertex);
+            Assert.Equal(attachment, (lt.TurretPose.Tx, lt.TurretPose.Ty, lt.TurretPose.Tz));
+            Assert.Equal(baseBasis, lt.BasePose.W);               // the base pose is never touched
+            Assert.Equal(baseTrans, (lt.BasePose.Tx, lt.BasePose.Ty, lt.BasePose.Tz));
+            Assert.Equal(3072, lt.Timer);
+            Assert.Equal(f + 1, unit.Message6Count);
+        }
+
+        var pads = scene.PurchasePads!;
+        Assert.True(pads.SendEntityCommand(unit, 0x2D, 0));
+        StepSpinFrame(scene);
+        Assert.Equal(6, lt.PropFlags);
+        int frozenYaw = lt.Yaw;
+        int[] frozenBasis = (int[])lt.TurretPose.W.Clone();
+        var frozenVertex = lt.ReferenceVertex;
+        for (int t = 0; t < 2; t++)
+        {
+            StepSpinFrame(scene);
+            Assert.Equal(6, lt.PropFlags);
+            Assert.Equal(frozenYaw, lt.Yaw);
+            Assert.Equal(frozenBasis, lt.TurretPose.W);
+            Assert.Equal(frozenVertex, lt.ReferenceVertex);
+        }
+        Assert.True(pads.SendEntityCommand(unit, 0x2D, 1));
+        StepSpinFrame(scene);
+        Assert.Equal(2, lt.PropFlags);
+        Assert.Equal((frozenYaw + RetailClock.LocomotionTicks * 8) & 0xFFF, lt.Yaw);
+        Assert.Equal(Spin232.Rotation(3072, 0, lt.Yaw), lt.TurretPose.W);
+    }
+
+    /// <summary>
+    /// Independent transcription of the spin block's matrix factory gBuildRotationMatrix
+    /// (func_800188D0, gBuildRotationMatrix.c) for the y == 0 subtree the spin always passes
+    /// (gUpdatePropTick.c:176 gBuildRotationMatrix(timer, 0, yaw)). Only the ported sine/cosine
+    /// table func_8001846C (RetailAngles.SinCos) is shared with the port; every product and shift
+    /// below is transcribed straight from the C. This is the MAIN builder, NOT the func_80018DC0
+    /// variant (ScriptRender.Rotation) the init/steering halves use: in the z != 0, x != 0 branch
+    /// the two differ (MAIN m1 = sz, m2 = -(cz*sx)>>12, m5 = (sz*sx)>>12, m6 = sx, m7 = 0; the
+    /// variant m1 = (cx*sz)>>12, m2 = -sx, m5 = 0, m6 = (cz*sx)>>12, m7 = (sz*sx)>>12). Ps1.Rotation
+    /// only covers z == 0, where both builders agree, so the spin needs this separate oracle.
+    /// </summary>
+    private static class Spin232
+    {
+        public static int[] Rotation(int x, int y, int z)
+        {
+            if (y != 0) throw new NotSupportedException("the spin block always passes y == 0");
+            x &= 0xFFF; z &= 0xFFF;
+            var m = new int[9];
+            if (z == 0)
+            {
+                m[4] = 0x10000;
+                if (x != 0)
+                {
+                    var (sx, cx) = RetailAngles.SinCos(x);
+                    m[0] = cx; m[8] = cx; m[6] = sx; m[2] = -sx;
+                }
+                else { m[0] = 0x10000; m[8] = 0x10000; }
+            }
+            else
+            {
+                var (sz, cz) = RetailAngles.SinCos(z);
+                if (x == 0)
+                {
+                    m[0] = cz; m[4] = cz; m[1] = sz; m[3] = -sz; m[8] = 0x10000;
+                }
+                else
+                {
+                    var (sx, cx) = RetailAngles.SinCos(x);
+                    m[6] = sx; m[7] = 0; m[8] = cx; m[1] = sz; m[4] = cz;
+                    int sx4 = sx >> 2, sz4 = sz >> 2, cz4 = cz >> 2, cx4 = cx >> 2;
+                    m[0] = (cz4 * cx4) >> 12;
+                    m[2] = -(cz4 * sx4) >> 12;
+                    m[3] = -(sz4 * cx4) >> 12;
+                    m[5] = (sz4 * sx4) >> 12;
+                }
+            }
+            return m;
         }
     }
 }
