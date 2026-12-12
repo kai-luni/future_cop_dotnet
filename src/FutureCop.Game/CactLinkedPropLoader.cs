@@ -61,7 +61,8 @@ public sealed class CactLinkedPropEntity : LiveEntity, IEntityCommandTarget, ICs
         Func<int, int, int, int> querySurfaceHeight,
         AttackDefinitionTable? attackTable,
         Func<int, IReadOnlyList<AnimationClip>?>? animationClips = null,
-        Func<int>? nextRandom = null)
+        Func<int>? nextRandom = null,
+        Func<Vec3, GroundProbe>? probeGround = null)
     {
         ArgumentNullException.ThrowIfNull(record);
         ArgumentNullException.ThrowIfNull(resolveModel);
@@ -70,7 +71,7 @@ public sealed class CactLinkedPropEntity : LiveEntity, IEntityCommandTarget, ICs
         if (record.Container != EntityContainer.Cact || !EntityTypes.Contains(record.Type))
             return null;
 
-        if (LinkedPropPlacement.Create(record, resolveModel, querySurfaceHeight, attackTable) is not { } placement)
+        if (LinkedPropPlacement.Create(record, resolveModel, querySurfaceHeight, attackTable, probeGround) is not { } placement)
             return null;
 
         UnitAnimation? animation = null;
@@ -252,6 +253,10 @@ public static class CactLinkedPropLoader
     /// <paramref name="records"/> into
     /// <paramref name="world"/> in archive order, queues/applies map occupancy in
     /// <paramref name="registry"/>, and arms its attack owner in <paramref name="attackWorld"/>.
+    /// <paramref name="probeGround"/> is the func_80066F78 surface-normal query of the loaded map
+    /// (gInitType11Entity.c:164, a3 = 0); the scene passes <c>p =&gt; MechGround.Probe(Map, p)</c> so
+    /// a kinds 8/33/36 base with tACT +0x44 bit 0 takes the slope basis (todo 231). Null keeps
+    /// the yaw-only base.
     /// </summary>
     public static IReadOnlyList<CactLinkedPropEntity> LoadFromRecords(
         IReadOnlyList<EntityRecord> records,
@@ -263,7 +268,8 @@ public static class CactLinkedPropLoader
         EnemyWorld? attackWorld = null,
         Func<int, IReadOnlyList<AnimationClip>?>? animationClips = null,
         Func<int>? nextRandom = null,
-        Func<EntityRecord, bool>? shouldLoad = null)
+        Func<EntityRecord, bool>? shouldLoad = null,
+        Func<Vec3, GroundProbe>? probeGround = null)
     {
         ArgumentNullException.ThrowIfNull(records);
         ArgumentNullException.ThrowIfNull(world);
@@ -280,7 +286,7 @@ public static class CactLinkedPropLoader
 
             var entity = CactLinkedPropEntity.Create(
                 record, resolveModel, querySurfaceHeight, attackTable ?? attackWorld?.Table,
-                animationClips, nextRandom);
+                animationClips, nextRandom, probeGround);
             if (entity is null) continue;
 
             // gLoadActorChunk (8004D6D4.c:163) -> gSpawnQueuedEntityAndGetId (8004D4D4.c):

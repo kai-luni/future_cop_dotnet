@@ -856,7 +856,12 @@ public sealed partial class LevelScene
             _armyWorld,
             id => _modelsById.TryGetValue(id, out var m) ? m.AnimationClips : null,
             _csacSpawner.Random.Next,
-            r => CactLinkedPropLoader.PassesInlineLoadScript(_file.Bytes, r, _purchasePads?.VmState));
+            r => CactLinkedPropLoader.PassesInlineLoadScript(_file.Bytes, r, _purchasePads?.VmState),
+            // gInitType11Entity.c:164 calls gGetGroundHeight(&pos, &out, 0, 0): a3 = 0 skips the
+            // dynamic-object search, so the probe is the bare terrain query of func_80066F78
+            // (MechGround.Probe without an object queue). It refines the type-11 base height and
+            // supplies the surface normal of the slope basis when tACT +0x44 bit 0 is set (todo 231).
+            probeGround: p => MechGround.Probe(Map, p));
         // Animated Cact type-11 actors (gLoadActorChunk 8004D6D4.c:145-164 -> gHandleType11EntityMessages):
         // clip-less static signs stay in LoadTerrainSigns above.
         CactType11Loader.LoadFromRecords(

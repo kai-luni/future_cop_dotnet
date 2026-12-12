@@ -40,6 +40,7 @@ public sealed class MissionFactAttribute : FactAttribute
 public class LinkedPropPlacementTests
 {
     private const string M3B = "CW/M3B.MIS";
+    private const string M3A = "CW/M3A.MIS";
     private const string M4A1 = "CW/M4A1.MIS";
 
     private static void AdvanceOneSoloFrame(LevelScene scene) =>
@@ -1090,5 +1091,368 @@ public class LinkedPropPlacementTests
         Assert.Equal(1, queue.Count);
         Assert.Equal(((byte)0x3E, (byte)7), queue[0]);
         Assert.Equal((heading + RetailClock.LocomotionTicks * prop.Speed) & 0xFFF, prop.Yaw);
+    }
+
+    // ---- todo 231: the slope-aligned type-11 base (tACT +0x44 bit 0) ----
+    // gInitType11Entity.c:163-169: with the bit set the base height is refined by gGetGroundHeight
+    // (func_80066F78, a3 = 0) and the basis is gBuildBasisFromPair (func_800192AC) of the surface
+    // normal and the (cos, 0, sin) direction of the tACT +0x46 angle. The production path is
+    // LevelScene -> CactLinkedPropLoader.LoadFromRecords -> LinkedPropPlacement.Create ->
+    // LinkedTurretPlacement.LinkedBasePoses, with the scene supplying p => MechGround.Probe(Map, p).
+    // Every expected pose below is re-computed by Slope231, an independent transcription of the C
+    // (see its doc comment), not read back from the port.
+
+    /// <summary>
+    /// Acceptance: shipped CW/M3A Cact record 76 (type 8, gun Cobj 20, base Cobj 21, tACT +0x44 = 1,
+    /// selector 0 -&gt; rank -1, lift 0, angle +0x46 = 0) loads through the production Cact loader with
+    /// the slope basis and refined height of gInitType11Entity.c:163-169, and the parent origin at
+    /// the base's part-0 vertex under that basis (gInitObjectFromDef.c:385-386). The slope basis
+    /// differs from the yaw-only branch, so dropping the flag branch fails the pose assertions.
+    /// </summary>
+    [MissionFact(M3A)]
+    public void ShippedM3ARecord76_SlopeBit_LoadsThroughCactLoader_WithTheIndependentSlopeBasisAndHeight()
+    {
+        string mission = RetailMissions.Find(M3A)!;
+        var scene = new LevelScene(mission) { EnableCsacSpawner = true };
+        scene.EnableFiring();
+        var map = scene.Map;
+        var shipped = MissionEntities.Parse(File.ReadAllBytes(mission))
+            .Single(r => r.Id == 76 && r.Container == EntityContainer.Cact);
+        Assert.Equal(8, shipped.Type);
+        Assert.Equal(1, shipped.U8(0x44) & 1);                 // the slope bit is set
+        Assert.Equal(0, (short)shipped.U16(0x3A));             // lift 0
+        Assert.Equal(0, shipped.U16(0x46));                    // angle 0
+
+        var entity = scene.Entities!.Units.OfType<CactLinkedPropEntity>().Single(e => e.RecordId == 76);
+        var baseModel = scene.ModelById(shipped.Model(1))!;
+        var (basePose, parentPose) = Slope231.BasePoses(shipped, map, baseModel);
+
+        // Non-vacuity: the slope basis is not the yaw-only matrix the port used before todo 231.
+        Assert.NotEqual(Ps1.Rotation(shipped.U16(0x46), 0, 0), basePose.W);
+        Assert.NotNull(entity.BasePose);
+        Assert.Equal(basePose.W, entity.BasePose!.Value.W);
+        Assert.Equal((basePose.Tx, basePose.Ty, basePose.Tz),
+            (entity.BasePose.Value.Tx, entity.BasePose.Value.Ty, entity.BasePose.Value.Tz));
+        // The parent (gun) origin is the base's frame vertex 0 under the slope basis, with the
+        // parent's own tACT +0x38 heading.
+        Assert.Equal(parentPose.W, entity.Placement.Pose.W);
+        Assert.Equal((parentPose.Tx, parentPose.Ty, parentPose.Tz),
+            (entity.Placement.Pose.Tx, entity.Placement.Pose.Ty, entity.Placement.Pose.Tz));
+        Assert.Equal((parentPose.Tx, parentPose.Ty, parentPose.Tz), (entity.X, entity.Y, entity.Z));
+    }
+
+    /// <summary>
+    /// Acceptance: the neighbouring shipped CW/M3A Cact record 142 (type 8, tACT +0x44 bit 0 clear,
+    /// angle +0x46 = 0xC00) keeps the yaw-only base of gInitType11Entity.c:170-180 - the ranked
+    /// surface plus the lift with the heading matrix, no slope refinement - even though the scene
+    /// now supplies a surface-normal probe to every linked prop.
+    /// </summary>
+    [MissionFact(M3A)]
+    public void ShippedM3ANeighbour142_WithoutTheSlopeBit_KeepsTheYawOnlyBase()
+    {
+        string mission = RetailMissions.Find(M3A)!;
+        var scene = new LevelScene(mission) { EnableCsacSpawner = true };
+        scene.EnableFiring();
+        var map = scene.Map;
+        var shipped = MissionEntities.Parse(File.ReadAllBytes(mission))
+            .Single(r => r.Id == 142 && r.Container == EntityContainer.Cact);
+        Assert.Equal(8, shipped.Type);
+        Assert.Equal(0, shipped.U8(0x44) & 1);                 // the slope bit is clear
+
+        var entity = scene.Entities!.Units.OfType<CactLinkedPropEntity>().Single(e => e.RecordId == 142);
+        var baseModel = scene.ModelById(shipped.Model(1))!;
+        var (basePose, parentPose) = Slope231.BasePoses(shipped, map, baseModel);
+
+        // The base pose is exactly the yaw-only branch, not a slope basis.
+        Assert.Equal(Ps1.Rotation(shipped.U16(0x46), 0, 0), entity.BasePose!.Value.W);
+        Assert.Equal(basePose.W, entity.BasePose.Value.W);
+        Assert.Equal((basePose.Tx, basePose.Ty, basePose.Tz),
+            (entity.BasePose.Value.Tx, entity.BasePose.Value.Ty, entity.BasePose.Value.Tz));
+        Assert.Equal((parentPose.Tx, parentPose.Ty, parentPose.Tz), (entity.X, entity.Y, entity.Z));
+        Assert.Equal(parentPose.W, entity.Placement.Pose.W);
+    }
+
+    /// <summary>
+    /// Census: all 27 shipped CW/M3A Cact records with tACT +0x44 bit 0 (kinds 8/33/36) load through
+    /// the production Cact loader with the independent slope basis and refined height, spanning both
+    /// angle families (0x000 and 0x400) and both flat and tilted surface normals. Each base pose and
+    /// parent origin is re-computed by Slope231 from the retail map, never read back from the port.
+    /// </summary>
+    [MissionFact(M3A)]
+    public void ShippedM3A_AllSlopeBitCactRecords_LoadWithTheIndependentSlopeBasis()
+    {
+        string mission = RetailMissions.Find(M3A)!;
+        var scene = new LevelScene(mission) { EnableCsacSpawner = true };
+        scene.EnableFiring();
+        var map = scene.Map;
+        var slopeRecords = MissionEntities.Parse(File.ReadAllBytes(mission))
+            .Where(r => r.Container == EntityContainer.Cact && r.Type is 8 or 33 or 36 && (r.U8(0x44) & 1) != 0)
+            .ToList();
+        Assert.Equal(27, slopeRecords.Count);                  // the shipped census
+
+        var byId = scene.Entities!.Units.OfType<CactLinkedPropEntity>().ToLookup(e => e.RecordId);
+        foreach (var shipped in slopeRecords)
+        {
+            var entity = byId[shipped.Id].Single();
+            var baseModel = scene.ModelById(shipped.Model(1))!;
+            var (basePose, parentPose) = Slope231.BasePoses(shipped, map, baseModel);
+            Assert.NotEqual(Ps1.Rotation(shipped.U16(0x46), 0, 0), basePose.W);   // slope, not yaw
+            Assert.Equal(basePose.W, entity.BasePose!.Value.W);
+            Assert.Equal((basePose.Tx, basePose.Ty, basePose.Tz),
+                (entity.BasePose.Value.Tx, entity.BasePose.Value.Ty, entity.BasePose.Value.Tz));
+            Assert.Equal((parentPose.Tx, parentPose.Ty, parentPose.Tz), (entity.X, entity.Y, entity.Z));
+            Assert.Equal(parentPose.W, entity.Placement.Pose.W);
+        }
+    }
+
+    /// <summary>
+    /// Csac parity mechanism: LinkedTurretPlacement.Create - the exact call CsacUnitSpawner makes for
+    /// a type-8 defender - takes the same slope branch when given a func_80066F78 surface-normal
+    /// probe, and still rejects the bit-set record without one (no shipped Csac record sets the bit,
+    /// so the probe-less rejection is latent). The placed base pose matches the independent Slope231
+    /// re-computation of shipped M3A record 76's data.
+    /// </summary>
+    [MissionFact(M3A)]
+    public void LinkedTurretCreate_SlopeBitRecord_PlacesTheSlopeBasisWithAProbe_AndRejectsWithoutOne()
+    {
+        string mission = RetailMissions.Find(M3A)!;
+        var scene = new LevelScene(mission);
+        var map = scene.Map;
+        var shipped = MissionEntities.Parse(File.ReadAllBytes(mission))
+            .Single(r => r.Id == 76 && r.Container == EntityContainer.Cact);
+        Model? Resolve(int id) => scene.ModelById(id);
+        int Surface(int x, int z, int rank) => LevelGround.PlacementHeight(map, x, z, rank) ?? 0;
+
+        var withProbe = LinkedTurretPlacement.Create(shipped, Resolve, Surface, null,
+            p => MechGround.Probe(map, p));
+        Assert.NotNull(withProbe);
+        var (basePose, parentPose) = Slope231.BasePoses(shipped, map, scene.ModelById(shipped.Model(1))!);
+        Assert.Equal(basePose.W, withProbe!.BasePose.W);
+        Assert.Equal((basePose.Tx, basePose.Ty, basePose.Tz),
+            (withProbe.BasePose.Tx, withProbe.BasePose.Ty, withProbe.BasePose.Tz));
+        Assert.Equal((parentPose.Tx, parentPose.Ty, parentPose.Tz),
+            (withProbe.TurretPose.Tx, withProbe.TurretPose.Ty, withProbe.TurretPose.Tz));
+
+        // Without a surface-normal probe the bit-set record cannot be placed faithfully: rejected.
+        Assert.Null(LinkedTurretPlacement.Create(shipped, Resolve, Surface));
+    }
+
+    /// <summary>
+    /// Independent re-computation of the todo 231 slope placement, transcribed straight from the
+    /// original C: gInitType11Entity.c:150-181 (both base branches and the parent vertex),
+    /// gGetGroundHeight.c func_80066F78 with a3 = 0 (the descriptor scan, best/lowest selection and
+    /// the edge-cross normal), gBuildBasisFromPair.c func_800192AC, gGteCrossProduct.c func_80010974
+    /// and gNormalizeVector func_8001A180 (the reciprocal-root table). It shares only already-verified
+    /// primitives with the port - LevelGround.Sample (gSampleTileHeight func_80067480),
+    /// LevelGround.PlacementHeight (gQuerySurfaceHeight func_80067684), RetailAngles.SinCos
+    /// (gSinCos func_8001846C) and Ps1.Rotation/Ps1.Transform (the yaw matrix and the GTE vertex
+    /// transform of gGteTransformVerticesWide) - exactly as the Ps1 oracle of the turret tests does.
+    /// The slope probe selection, normal, normalisation, cross products and basis assembly below are
+    /// independent of LinkedPropPlacement / LinkedTurretPlacement / MechGround.
+    /// </summary>
+    private static class Slope231
+    {
+        /// <summary>gInitType11Entity.c:160-181 + gInitObjectFromDef.c:385-386, both branches.</summary>
+        internal static (Gte.Mat BasePose, Gte.Mat ParentPose) BasePoses(EntityRecord r, LevelMap map, Model baseModel)
+        {
+            int sel = (sbyte)r.U8(0x34);
+            int rank = sel == 0 ? -1 : sel == 1 ? -2 : sel - 2;
+            int lift = (short)r.U16(0x3A) << 4;
+            // :162 pos.y = gQuerySurfaceHeight(&pos, sel) + base, in both branches.
+            int baseY = (LevelGround.PlacementHeight(map, r.X, r.Z, rank) ?? 0) + lift;
+            int[] w;
+            if ((r.U8(0x44) & 1) != 0)
+            {
+                // :163-164 pos.y = gGetGroundHeight(&pos, &out, 0, 0) + base.
+                var (h, n) = Probe(map, r.X, baseY, r.Z);
+                baseY = h + lift;
+                // :165-169 vec = (cos, 0, sin); gBuildBasisFromPair(&out, &vec, basis).
+                var (sin, cos) = RetailAngles.SinCos(r.U16(0x46));
+                w = Basis(n ?? throw new InvalidOperationException("slope probe wrote no normal"), cos, sin);
+            }
+            else
+            {
+                // :170-180 the explicit yaw matrix.
+                w = Ps1.Rotation(r.U16(0x46), 0, 0);
+            }
+            var basePose = new Gte.Mat(w, r.X, baseY, r.Z);
+            int part0 = (byte)baseModel.Header[9];
+            var v = baseModel.Vertices[1][part0];
+            var (px, py, pz) = Ps1.Transform((r.X, baseY, r.Z), w, v.X, v.Y, v.Z);
+            var parentPose = new Gte.Mat(Ps1.Rotation(r.U16(0x38), 0, 0), px, py, pz);
+            return (basePose, parentPose);
+        }
+
+        /// <summary>gBuildBasisFromPair.c:49-55: rows0 = normalize(first x second), rows2 = rows0 x
+        /// first (not normalised again), rows1 = first.</summary>
+        internal static int[] Basis(int[] normal, int cos, int sin)
+        {
+            int[] first = { normal[0], normal[1], normal[2] };
+            int[] second = { cos, 0, sin };
+            var row0 = GteCross(first, second);
+            Normalize(row0);
+            var row2 = GteCross(row0, first);
+            return new[] { row0[0], row0[1], row0[2], first[0], first[1], first[2], row2[0], row2[1], row2[2] };
+        }
+
+        /// <summary>func_80066F78 with a3 = 0: the terrain height and normalised normal, or (0, null)
+        /// on the early returns that leave the normal unwritten.</summary>
+        internal static (int Height, int[]? Normal) Probe(LevelMap m, int x, int y, int z)
+        {
+            var header = m.Header;
+            if (z < 0 || x < 0) return (0, null);
+            int cz = z >> 17, cx = x >> 17;
+            if (cz >= header.Width - 1 || cx >= header.Height - 1) return (0, null);
+            int idx = cz + header.Width * cx;
+            int a4 = (x >> 13) & 0xF;
+            int a5 = a4 * 16 + ((z >> 13) & 0xF);
+            var block = m.Section((int)((header.Entry(idx) >> 2) & 0x3FFF))!;
+            int hw = block.U16(0x3CC + a5 * 2);
+            int limit = y + 0x200;
+            int list = (hw >> 4) + 0x5D0;
+            int heights = (a4 + a5) * 3;
+            int cnt = hw & 0xF;
+            if (cnt == 0) return (0, null);
+            int lowest = 0x40000000, best = unchecked((int)0xC0000000);
+            uint bestPoly = 0, lowestPoly = 0;
+            int zl = (z << 3) & 0xFFFF, xl = (x << 3) & 0xFFFF;
+            while (cnt > 0)
+            {
+                uint s0 = block.U32(list); list += 4;
+                int type = (int)((s0 >> 15) & 0x7F);
+                if (type >= 0x47) break;
+                int quadrant = (int)((s0 >> 13) & 3);
+                if (quadrant == 0 || (block.Byte(0x370 + quadrant) & 0x40) == 0)
+                {
+                    if (LevelGround.Sample(block, heights, type, zl, xl, out int val))
+                    {
+                        if (val < lowest) { lowest = val; lowestPoly = s0; }
+                        if (val < limit && best < val) { best = val; bestPoly = s0; }
+                    }
+                }
+                cnt--;
+            }
+            if (lowest == 0x40000000) return (0, null);
+            if (best == unchecked((int)0xC0000000)) { best = lowest; bestPoly = lowestPoly; }
+            int ptype = (int)((bestPoly >> 15) & 0x7F);
+            uint corners = TerrainTables.VertexIndices(ptype);
+            int H(int i) => block.Height(heights + (int)((corners >> (8 * i)) & 0xFF));
+            int a = H(0), b = H(1), c = H(2);
+            int a3v = b - a, t0 = c - a;
+            int t1 = 0, t3 = 5, s7 = 0, fp = 0, l38 = 0;
+            if (ptype >= 0x3C)
+            {
+                if (xl < zl) { s7 = 0x20; fp = t3; l38 = 5; }
+                else { a3v = t0; l38 = 5; int d = H(3); s7 = 5; fp = 0x20; t0 = d - a; }
+            }
+            else
+            {
+                switch (TerrainTables.TileShape[ptype] >> 3)
+                {
+                    case 0: fp = 0x20; s7 = 0x20; l38 = 5; break;
+                    case 1: s7 = 5; l38 = 0x20; fp = 5; t1 = 1; break;
+                    case 2: fp = 0x20; l38 = 5; s7 = 5; break;
+                    case 3: s7 = 0x20; fp = 5; l38 = 5; break;
+                }
+            }
+            int n2 = (t0 << (s7 & 31)) - (a3v << (t3 & 31));
+            int t2 = 1 << ((t3 + l38) & 31);
+            int one = 1 << ((fp + s7) & 31);
+            int n1;
+            if (t1 != 0) { a3v = -a3v; n1 = t2 + one; } else n1 = t2 - one;
+            int n0 = (a3v << (fp & 31)) - (t0 << (l38 & 31));
+            var v = new[] { n0, n1, n2 };
+            Normalize(v);
+            return (best, v);
+        }
+
+        /// <summary>func_80010974: operands sra 4 into the 16-bit GTE registers, op 1 (sf = 1),
+        /// MAC sll 4 out.</summary>
+        internal static int[] GteCross(int[] a, int[] b)
+        {
+            long d1 = (short)(a[0] >> 4), d2 = (short)(a[1] >> 4), d3 = (short)(a[2] >> 4);
+            long i1 = (short)(b[0] >> 4), i2 = (short)(b[1] >> 4), i3 = (short)(b[2] >> 4);
+            return new[]
+            {
+                (int)((d2 * i3 - d3 * i2) >> 12) << 4,
+                (int)((d3 * i1 - d1 * i3) >> 12) << 4,
+                (int)((d1 * i2 - d2 * i1) >> 12) << 4,
+            };
+        }
+
+        /// <summary>gNormalizeVector func_8001A180: leading-sign-bit scaling then the reciprocal-root
+        /// table (func_8001A0F0 region), transcribed from the asm.</summary>
+        internal static void Normalize(int[] v)
+        {
+            int x = v[0], y = v[1], z = v[2];
+            int m = Math.Max(Math.Abs(x), Math.Max(Math.Abs(y), Math.Abs(z)));
+            int lzc = LeadingSignBits(m);
+            int shift = m != 0 ? 0x1F - lzc : 0;
+            if (shift >= 0x15) { shift -= 0x14; x >>= shift; y >>= shift; z >>= shift; }
+            else { shift = 0x14 - shift; x <<= shift; y <<= shift; z <<= shift; }
+            int sum = Fmul(x, x) + Fmul(y, y) + Fmul(z, z);
+            if (sum > 0)
+            {
+                int scale = ReciprocalRoot(sum);
+                v[0] = Fmul(x, scale); v[1] = Fmul(y, scale); v[2] = Fmul(z, scale);
+            }
+        }
+
+        private static int LeadingSignBits(int value)
+        {
+            uint u = value < 0 ? ~(uint)value : (uint)value;
+            int n = 0;
+            while (n < 32 && (u & 0x80000000u) == 0) { u <<= 1; n++; }
+            return n;
+        }
+
+        private static int Fmul(int a, int b) => unchecked((int)(((long)a * b) >> 16));
+
+        private static int ReciprocalRoot(int value)
+        {
+            int shift = 0x16 - (LeadingSignBits(value) & ~1);
+            if (shift <= 0) shift = 0;
+            int index = value >> (shift & 31);
+            uint entry = RecipTable()[index];
+            int mantissa = (int)((entry >> 5) << (int)(entry & 0x1F));
+            return mantissa >> ((shift >> 1) & 31);
+        }
+
+        private static uint[]? _recip;
+        private static uint[] RecipTable()
+        {
+            if (_recip is not null) return _recip;
+            var table = new uint[0x400];
+            for (uint input = 0; input < 0x400; input++)
+            {
+                uint remainder = 2, quotient = 0, carry = 0;
+                for (int i = 32; i > 0; i--)
+                {
+                    quotient <<= 1;
+                    if (carry != 0 || input < remainder) { remainder -= input; quotient |= 1; }
+                    carry = remainder & 0x80000000u;
+                    remainder <<= 1;
+                }
+                uint root = 0, rem2 = 0, val = quotient;
+                int j = 0x17;
+                do
+                {
+                    rem2 = (rem2 << 2) | (val >> 30);
+                    root <<= 1;
+                    uint trial = (root << 1) + 1;
+                    val <<= 2;
+                    if (rem2 >= trial) { rem2 -= trial; root++; }
+                } while (--j != -1);
+                uint value2 = root;
+                int sh = 0x15;
+                if (value2 != 0) sh -= LeadingSignBits(unchecked((int)value2));
+                if (sh > 0) value2 >>= sh;
+                value2 <<= 5;
+                value2 |= (uint)sh;
+                table[input] = value2;
+            }
+            _recip = table;
+            return table;
+        }
     }
 }
