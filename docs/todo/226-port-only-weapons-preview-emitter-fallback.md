@@ -59,6 +59,15 @@ Reachability of the fallback in the shipped game - it is **unreachable**:
 - Nothing exercises the fallback's `Flags10` today: `git grep -n Flags10 tests` finds only
   `SpawnTypeFlagsTests.cs`, which drives the factory path.
 
+## Status
+
+IN_PROGRESS (task/1212b-226) — **Decision: Remove the port-only fallback (Option 1)**.
+
+- **Reachability evidence:** In `src/`, the sole production construction of `LevelWeapons` is `LevelScene.Weapons` (`LevelScene.cs`), which unconditionally assigns `SpawnFactory = SpawnFactory`. `LevelScene.SpawnFactory` calls `SpawnTableFactory.FromMission(_file.Bytes)` (`SpawnTableFactory.cs`), which constructs unconditionally and never returns null, and nothing clears `LevelWeapons.SpawnFactory`.
+- **Parity change:** Dropped the `else if` periodic-emitter fallback in `LevelWeapons.SpawnEffect` and changed `LevelWeapons.CreateFromTable` to return `false` when `SpawnFactory` is null so all weapon effect spawns pass through `SpawnTableFactory.SpawnTypeAtOwner` (`gSpawnTypeAtOwner.c:81-94`, `gSpawnObjectFromTable.c:347-351`, `gApplySpawnTypeFlags.c:38-44`). Fixed the `SpawnEffect` doc comment (`gSpawnTypeAtOwner.c:88-90` -> `:81-83`).
+- **Preview tests:** Updated setup in `BeamGroundClipSpreadTests`, `BeamProductPathTests`, `BeamRadialSpreadTests`, `BeamRibbonTracerTests`, and `RetirementChainHookTests` to attach the production `SpawnTableFactory` (no assertions changed).
+- **Guard test:** Added `WeaponsPreviewFallbackGuardTests`. Pending mutation proof and full Assets/Gpu suite run before retiring this file.
+
 ## Task
 
 Settle the fallback, one of two ways, and record the choice here:
