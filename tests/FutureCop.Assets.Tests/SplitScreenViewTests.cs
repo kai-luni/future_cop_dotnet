@@ -528,8 +528,8 @@ public sealed class SplitScreenViewTests
     /// <summary>
     /// T7b: split-pass point tiles match the shifted pass when players coincide, reject sx &gt;= 0xA0
     /// in split projection (deviation from func_80044260:218's sltiu 0x140 before GPU draw-area
-    /// clip), clip wide tiles to each sub-screen's draw area [0, 0xA0) / [0xA0, 0x140), and cull
-    /// Flags1A &amp; 0x100 emitters against the pass origin.
+    /// clip, todo 224), clip wide tiles to each sub-screen's draw area [0, 0xA0) / [0xA0, 0x140), and
+    /// cull Flags1A &amp; 0x100 emitters against the pass origin.
     /// </summary>
     [ConftFact]
     public void SplitPassPointTilesMatchShiftedPassAndClipToDrawArea()

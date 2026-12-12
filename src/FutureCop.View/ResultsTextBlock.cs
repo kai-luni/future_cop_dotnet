@@ -89,8 +89,8 @@ public static class ResultsTextBlock
     /// <param name="stat">
     /// The stat reader (<c>gGetPlayerResultsStat</c>, func_80059E9C). Deviation: the original always
     /// answers with a word, while the port models only the session-word ids 12..14 and reports the
-    /// player-block ids of gGetPlayerResultsStat.c:64-97 as null. Such a line keeps its nine-pixel
-    /// pitch (the cursor and the y advance are untouched) but draws nothing.
+    /// player-block ids of gGetPlayerResultsStat.c:64-91 as null. Such a line keeps its nine-pixel
+    /// pitch (the cursor and the y advance are untouched) but draws nothing. (todo 223)
     /// </param>
     /// <param name="textWidth">The width measurer (<c>gMeasureTextWidthPx</c>, func_80049340).</param>
     /// <param name="scratch">The <c>gScratchBlockPtr</c> block of the current frame.</param>
@@ -151,7 +151,7 @@ public static class ResultsTextBlock
             int value;
             if (!scratch.Reuse)
             {
-                // Deviation (see Draw): an id the port does not model draws no line.
+                // Deviation (see Draw): an id the port does not model draws no line (todo 223).
                 if (stat(id) is not int fetched) return;
                 value = fetched;
                 scratch[scratch.Cursor] = value;

@@ -137,7 +137,7 @@ public class ResultsTextBlockTests
         var rows = level.ResultRows;
 
         // Only the three session-word ids are ported; the player-block rows of the stream draw
-        // nothing and are omitted (see the deviation on ResultsTextBlock.Draw).
+        // nothing and are omitted (see the deviation on ResultsTextBlock.Draw, todo 223).
         Assert.Equal(new[] { "Outposts Claimed", "Current Points", "Points Scored" },
             rows.Select(row => row.Label).ToArray());
         Assert.Equal(new[] { "4212", "6300", "7400" }, rows.Select(row => row.Player).ToArray());
@@ -146,7 +146,9 @@ public class ResultsTextBlockTests
             vm.GameSession[0x22].ToString(), vm.GameSession[0x1A].ToString(), vm.GameSession[0x20].ToString(),
         }, rows.Select(row => row.Opponent).ToArray());
 
-        // A second write shows through the same call: nothing is latched by the panel.
+        // A second write shows through the same call: nothing is latched by the panel. Deviation from
+        // retail, which reuses the words of its first drawn frame (gDrawPlayerResultsScreen.c:201 ->
+        // gDrawResultsTextBlock.c:79-84, todo 223).
         vm.GameSession[0x19] = 6301;
         Assert.Equal("6301", level.ResultRows[1].Player);
     }
