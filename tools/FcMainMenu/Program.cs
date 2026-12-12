@@ -37,7 +37,8 @@ flow.SceneLeft += () => {
 flow.MenuSoundTriggered += id => audio?.PlayMenuSound(id);
 flow.SceneStartSoundTriggered += id => { if (frontEndMixer != null) levelAudio?.PlayMenuSound(id, frontEndMixer); };
 flow.WeaponSoundTriggered += ev => levelAudio?.HandleWeaponSound(ev);
-flow.LevelTicksAdvanced += ticks => levelAudio?.StepTicks(ticks);
+// The level mixer gets no LevelTicksAdvanced step: LevelScene (SfxMixer above) runs func_800462D0
+// once per frame itself (gRunGameFrameLoop.c:172); a second step doubles timers and priority decay.
 Console.WriteLine("Arrows: navigate / move and turn in the level; Space: jump; Tab: camera; Enter: accept; Escape: back; Q: quit.");
 // The loop holds a 60 Hz frame budget instead of sleeping a fixed 16 ms after the work: that sleep
 // used to add its full length to the render time (a 10-12 ms level frame became a 28 ms frame, i.e.

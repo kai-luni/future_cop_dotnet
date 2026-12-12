@@ -596,4 +596,86 @@ public sealed class SoundVoicePoolTests
         Assert.Equal(new[] { 0, 1, 2, 3, 4, 5, 6, 7 },
             mixer.ActiveVoices.Select(v => v.OwnerChannel!.Value).OrderBy(c => c));
     }
+
+    // ------------------------------------------------ host wiring: one func_800462D0 per level frame
+
+    private static string RepoFile(params string[] parts)
+    {
+        for (var dir = new DirectoryInfo(AppContext.BaseDirectory); dir != null; dir = dir.Parent)
+        {
+            string candidate = Path.Combine(new[] { dir.FullName }.Concat(parts).ToArray());
+            if (File.Exists(candidate)) return candidate;
+        }
+        throw new FileNotFoundException(Path.Combine(parts));
+    }
+
+    /// <summary>Per-frame voice updates a host wires for the level mixer: the scene-owned
+    /// func_800462D0 (<c>LevelScene.UpdateSoundVoiceAssignments</c>, reached once the host hands the
+    /// scene its mixer) plus any <c>LevelTicksAdvanced -&gt; StepTicks</c> subscription.</summary>
+    private static (bool SceneOwnsUpdate, bool HostSteps) HostVoiceUpdates(string programPath)
+    {
+        string source = File.ReadAllText(programPath);
+        bool sceneOwnsUpdate = System.Text.RegularExpressions.Regex.IsMatch(source, @"\.SfxMixer\s*=");
+        bool hostSteps = System.Text.RegularExpressions.Regex.IsMatch(source,
+            @"LevelTicksAdvanced\s*\+=[^;]*StepTicks");
+        return (sceneOwnsUpdate, hostSteps);
+    }
+
+    [Fact]
+    public void EveryHostRunsTheLevelVoiceUpdateExactlyOncePerFrame()
+    {
+        // gRunGameFrameLoop.c:172 calls func_800462D0 once per frame. A host that hands LevelScene its
+        // mixer already gets that call from the scene; a second LevelTicksAdvanced -> StepTicks step
+        // would advance the weapon-loop timers and the D_8009F744 decay twice.
+        foreach (var host in new[] { new[] { "tools", "FcMainMenu", "Program.cs" },
+                                     new[] { "tools", "FcMainMenu.Tizen", "Program.cs" } })
+        {
+            var (sceneOwnsUpdate, hostSteps) = HostVoiceUpdates(RepoFile(host));
+            Assert.True((sceneOwnsUpdate ? 1 : 0) + (hostSteps ? 1 : 0) == 1,
+                $"{string.Join('/', host)}: scene update {sceneOwnsUpdate}, host StepTicks {hostSteps}");
+        }
+    }
+
+    [RetailFact]
+    public void DesktopHostLevelFrameDecaysAOneShotByTheFrameTicksOnce()
+    {
+        // The desktop host wiring (tools/FcMainMenu/Program.cs) on the production MenuFlow/LevelScene
+        // path: the host hands the scene its level mixer and, if it subscribes one, steps the mixer
+        // from LevelTicksAdvanced. func_800462D0 subtracts the frame's clamped tick delta once from
+        // every positive D_8009F744 priority (gUpdateSoundVoiceAssignments.c:153-173, :216-225).
+        string disc = LevelTerrainTests.FindDisc()!;
+        var (sceneOwnsUpdate, hostSteps) = HostVoiceUpdates(RepoFile("tools", "FcMainMenu", "Program.cs"));
+        Assert.True(sceneOwnsUpdate, "the desktop host no longer hands LevelScene its mixer");
+
+        var flow = new FcMainMenu.MenuFlow(Path.Combine(disc, "CW", "FE.MIS"), FcMainMenu.SceneKind.Level,
+            TextWriter.Null, TextWriter.Null, enableLevelMovement: true);
+        SoundMixer? mixer = null;
+        flow.SceneEntered += () =>
+        {
+            mixer = new SoundMixer(SoundBank.FromMisFile(flow.Level!.MissionPath));
+            flow.Level.SfxMixer = mixer;                       // Program.cs: flow.Level.SfxMixer = ...
+        };
+        if (hostSteps) flow.LevelTicksAdvanced += ticks => mixer?.StepTicks(ticks);
+        int frameTicks = 0, frames = 0;
+        flow.LevelTicksAdvanced += _ => { frameTicks += flow.Level!.LastSoloFrame.Ticks; frames++; };
+
+        const uint Down = 116, Right = 114, Enter = 36, Left = 113;
+        foreach (uint key in new[] { Down, Down, Enter, Enter, Enter, Right, Left, Enter, Down, Right,
+                                     Down, Down, Down, Enter })
+            flow.HandleKey(key);
+        Assert.Equal(FcMainMenu.MenuScreen.Scene, flow.Screen);
+        flow.HandleKeyRelease(Enter);
+        Assert.NotNull(mixer);
+
+        Assert.True(mixer!.PlayEffect(0x2F));
+        var played = mixer.ActiveVoices[^1];
+        Assert.Equal(1, played.Class);
+        // Several 60 Hz frames, so the frames also carry locomotion substeps (8 ticks each) and a
+        // LevelTicksAdvanced subscriber would receive a nonzero tick count.
+        for (int i = 0; i < 6; i++) flow.Advance(1.0 / 60);
+        Assert.Equal(6, frames);
+        Assert.InRange(frameTicks, 1, played.Priority - 1);
+        var after = mixer.ActiveVoices.Single(v => v.Generation == played.Generation);
+        Assert.Equal(played.Priority - frameTicks, after.Priority);
+    }
 }
