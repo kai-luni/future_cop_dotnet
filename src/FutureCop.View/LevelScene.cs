@@ -1688,7 +1688,12 @@ public sealed partial class LevelScene
         _secondSlots = slots;
         _pickups.AttachSecondPlayer(PlayerResupplyState.ForWalker(slots,
             () => SecondPlayerUnit?.Health ?? 0,
-            v => { if (SecondPlayerUnit is { } unit) unit.Health = (short)v; },
+            v =>
+            {
+                if (SecondPlayerUnit is not { } unit) return;
+                unit.Health = (short)v;
+                OnPlayerGauge(unit, unit.Health);
+            },
             () => SecondPlayerUnit?.MaxHealth ?? 0), _sharedResupplyGaugesBlocked);
     }
 
@@ -2285,7 +2290,9 @@ public sealed partial class LevelScene
         {
             Checkpoint = (body.X, body.Y, body.Z),
         };
-        _playerGaugeState = InitialPlayerGaugeState(_playerUnit.Health, _playerUnit.MaxHealth);
+        _playerEntitySlots[0] = _playerUnit;
+        _playerGauges[0].CopyFrom(GaugeEdgeState.DefaultTemplateBytes);
+        _playerGauges[0].InitHudGauge(_playerUnit.Health, _playerUnit.MaxHealth);
         UpdatePlayerTarget(Actor.Id, body, _playerWeaponInput);
         UpdateCameraGroundAnchors();
         if (_purchasePads is { } pads) pads.TargetCandidatesStale = true;
@@ -2315,6 +2322,8 @@ public sealed partial class LevelScene
             Retired = OnPlayerRetired,
             FirstTeamRetirement = OnFirstTeamRetirement,
             SpawnTypeAtOwner = RecordPlayerSpawnTypeAtOwner,
+            // func_8005A190: the gauge fill machine's edges play gPlayGaugeEdgeSound (func_8005A154).
+            Gauge = OnPlayerGauge,
             // gRetirePlayerUnit:100 sound 0x41, gated on gGameSession->active == 1 like P1's.
             Sound = (_, id) => { if (_csacSpawner is { SessionActive: 1 }) PlayPlayerOneShot(id); },
             // gRespawnPlayerEntity:176 gResetCompoundEntityAnimation on P2's own body.
@@ -2324,6 +2333,9 @@ public sealed partial class LevelScene
             SlotC1 = 1,
             Checkpoint = (body.X, body.Y, body.Z),
         };
+        _playerEntitySlots[1] = _secondPlayerUnit;
+        _playerGauges[1].CopyFrom(GaugeEdgeState.DefaultTemplateBytes);
+        _playerGauges[1].InitHudGauge(_secondPlayerUnit.Health, _secondPlayerUnit.MaxHealth);
         AttachSecondPlayer(body, actor.Id);
         _walkerWorld.Players = 2;
         UpdateCameraGroundAnchors();
@@ -2495,41 +2507,63 @@ public sealed partial class LevelScene
     public ChaseCameraState ChaseCamera { get; } = new();
 
     /// <summary>
-    /// The gauge record's edge sound byte <c>+0x13</c> of the default template D_8009AFA0
-    /// (word 0x0E140002), played by <c>gPlayGaugeEdgeSound</c> (func_8005A154) on both edges of the
-    /// fill machine. The per-slot second argument of func_80046C84 has no port counterpart.
+    /// Test observer at the <c>gPlayNonpositionalSoundEffect(id, owner)</c> (<c>func_80046C84</c>)
+    /// boundary so tests can verify the cue byte and owning player entity without altering mono
+    /// playback in <see cref="SfxMixer"/>.
     /// </summary>
-    private const int GaugeEdgeSound = 0x0E;
+    internal Action<byte, PlayerUnit?>? OnPlayerOneShot { get; set; }
 
     /// <summary>func_80046C84 (gPlayNonpositionalSoundEffect): a non-positional one-shot through the level mixer.</summary>
-    private void PlayPlayerOneShot(int id) => SfxMixer?.PlayEffect(unchecked((byte)id));
+    private void PlayPlayerOneShot(int id) => PlayPlayerOneShot(id, owner: null);
+
+    /// <summary>
+    /// func_80046C84 (gPlayNonpositionalSoundEffect(id, owner)): carries the cue byte and owning
+    /// player entity to the effect boundary; playback remains mono here (todo 220 consumes owner).
+    /// </summary>
+    private void PlayPlayerOneShot(int id, PlayerUnit? owner)
+    {
+        byte effectId = unchecked((byte)id);
+        OnPlayerOneShot?.Invoke(effectId, owner);
+        SfxMixer?.PlayEffect(effectId);
+    }
 
     // The three-state fill machine of func_8005A190 over the player's HUD gauge: gInitHudGauge
     // (func_8005A0C4) starts a full gauge in state 2 with limit = maxHealth / 3.
     internal static int InitialPlayerGaugeState(int health, int maxHealth)
     {
-        int value = Math.Max(0, health);
-        return value > maxHealth / 3 ? 2 : value > 0 ? 1 : 0;
+        var gauge = GaugeEdgeState.FromDefaultTemplate();
+        gauge.InitHudGauge(health, maxHealth);
+        return gauge.State;
     }
 
-    private int _playerGaugeState = 2;
+    private readonly GaugeEdgeState[] _playerGauges =
+    {
+        GaugeEdgeState.FromDefaultTemplate(),
+        GaugeEdgeState.FromDefaultTemplate(),
+    };
+    private readonly PlayerUnit?[] _playerEntitySlots = new PlayerUnit?[2];
 
-    /// <summary>Player gauge state at player-info +0x64, maintained by gSetEntityGaugeValue.</summary>
-    public int PlayerGaugeState => _playerGaugeState;
+    /// <summary>Player 1 gauge state at player-info +0x64, maintained by gSetEntityGaugeValue.</summary>
+    public int PlayerGaugeState => _playerGauges[0].State;
+
+    /// <summary>Player 2 gauge state at player-info +0x64, maintained by gSetEntityGaugeValue.</summary>
+    public int SecondPlayerGaugeState => _playerGauges[1].State;
+
+    /// <summary>Per-slot gauge record (<c>D_8009FA58[slot]-&gt;unkAC + 0x54</c>) for tests.</summary>
+    internal GaugeEdgeState GetPlayerGauge(int slot) => _playerGauges[slot];
 
     /// <summary>
     /// The <see cref="PlayerUnitHooks.Gauge"/> listener, i.e. <c>gSetEntityGaugeValue(info, 0, value)</c>
-    /// (func_8005A190, <c>src/game/gpu-2d-hud/gSetEntityGaugeValue.c</c>): value at or above the limit
-    /// is state 2, coming down from 2 is state 1 with an edge sound, and state 1 at zero is state 0
-    /// with an edge sound.
+    /// (func_8005A190, <c>src/game/gpu-2d-hud/gSetEntityGaugeValue.c</c>) followed on a falling edge
+    /// by <c>gPlayGaugeEdgeSound(info, gauge)</c> (func_8005A154, <c>src/game/platform/gPlayGaugeEdgeSound.c:46</c>),
+    /// which forwards the unsigned byte at gauge <c>+0x13</c> and <c>gPlayerEntities[object-&gt;side]</c>.
     /// </summary>
     private void OnPlayerGauge(PlayerUnit unit, int value)
     {
-        int v = Math.Max(0, value);
-        int limit = (int)unit.MaxHealth / 3;
-        if (v >= limit) { _playerGaugeState = 2; return; }
-        if (_playerGaugeState == 2) { _playerGaugeState = 1; PlayPlayerOneShot(GaugeEdgeSound); }
-        else if (_playerGaugeState == 1 && v <= 0) { _playerGaugeState = 0; PlayPlayerOneShot(GaugeEdgeSound); }
+        sbyte side = unchecked((sbyte)unit.SlotC1);
+        if ((uint)side >= (uint)_playerGauges.Length) return;
+        GaugeEdgeState.SetValue<PlayerUnit?>(side, _playerGauges[side], value, _playerEntitySlots,
+            (sound, owner) => PlayPlayerOneShot(sound, owner));
     }
 
     /// <summary>The attached walker body, so callers can read its health for the HUD.</summary>
