@@ -5,6 +5,9 @@ namespace FutureCop.Assets;
 /// Models the PS1 voice lifecycle from gPlayNonpositionalSoundEffect (80046C84.c),
 /// gRefreshPlayerWeaponSound (80046CF0.c), gPlayNextBankSample (8004772C.c),
 /// and the 30-tick voice refresh timeout with 1-tick grace in func_800462D0 (800462D0.c:180-211).
+/// Voices come from the 24-voice pool of gAllocPrioritySoundVoice (func_80046B04): a request takes
+/// a free voice while its bank is below the bank record's cap and otherwise steals the weakest
+/// voice, which is the global priority list head (slot 0xFF) or the bank head.
 /// The mixer starts in the retail sound state of gInitSoundState (80044F8C.c): the three volume
 /// words at 0x40, so every voice is bounded by the D_8009F330 word rather than the 0x7F maximum.
 /// </summary>
@@ -13,7 +16,21 @@ public sealed class SoundMixer
     public const int DefaultOutputSampleRate = 22050;
     public const int WeaponLoopRefreshTicks = 30;
     public const int MaxPlayerWeaponSlots = 3;
-    public const int MaxVoices = 16;
+    /// <summary>Voices in the pool D_800AACC8 that gInitSoundPools links into the free list
+    /// D_8009F73C (<c>gFreeSoundVoiceCount = 0x18</c>, gInitSoundPools.c:74, :81).</summary>
+    public const int MaxVoices = 0x18;
+    /// <summary>Bank slot 0xFF: "any bank", the request bypasses every bank cap and can only steal
+    /// from the global priority list (<c>gAllocPrioritySoundVoice.c:70-77</c>).</summary>
+    public const int AnyBankSlot = 0xFF;
+    /// <summary>Priority bonus of the class-1 one-shot request (<c>+ 0x64</c>,
+    /// <c>gAllocPrioritySoundVoice.c:96-99</c>).</summary>
+    public const int ClassOnePriorityBonus = 0x64;
+    /// <summary>Voice class arg2 of gAllocPrioritySoundVoice for the one-shot entries
+    /// (gPlayNonpositionalSoundEffect.c:46, gPlayPositionalSoundEffect.c:36): the priority list.</summary>
+    private const byte OneShotVoiceClass = 1;
+    /// <summary>Voice class arg2 of gAllocPrioritySoundVoice for the looping entries
+    /// (gRefreshPlayerWeaponSound.c:110, gPlaySoundIdOnVoice.c:71): the class-0 list.</summary>
+    private const byte LoopVoiceClass = 0;
     /// <summary>Maximum active positional channels in D_800A1160: D_8009F720 &lt; 0x1E
     /// (<c>gAllocPositionalSoundChannel.c:60</c>).</summary>
     public const int MaxPositionalChannels = 0x1E;
@@ -60,20 +77,64 @@ public sealed class SoundMixer
 
     private sealed class Voice
     {
-        public Voice(DecodedSoundSample sample) => Sample = sample;
-        public DecodedSoundSample Sample;
+        public DecodedSoundSample? Sample;
+        /// <summary>Bank slot +0x00 of the voice; <see cref="AnyBankSlot"/> for a voice no bank
+        /// record owns (gAllocPrioritySoundVoice.c:91).</summary>
         public byte BankIndex;
+        /// <summary>Volume arg0 of the request, stored at +0x04 (gAllocPrioritySoundVoice.c:92).</summary>
+        public int Volume;
+        /// <summary>Voice class arg2, stored in the +0x0C byte whose value selects the active list
+        /// (gLinkActiveSoundVoice.c:68-108): 0 and 2 keep their own list, every other value uses the
+        /// priority list. The same byte gates the bank-head steal (node->pan == 1, :81).</summary>
+        public byte VoiceClass;
+        /// <summary>Priority word +0x08 (the C's <c>time</c>): volume + (bank unk13 &lt;&lt; 4), plus
+        /// <see cref="ClassOnePriorityBonus"/> for class 1 (gAllocPrioritySoundVoice.c:86-99).</summary>
+        public int Priority;
+        /// <summary>Generation word +0x10 (gAllocPrioritySoundVoice.c:100-101).</summary>
+        public int Generation;
         public double Position;
         public double Step;
         public float LeftGain;
         public float RightGain;
-        public int TicksRemaining; // >0 for timed weapon loops, -1 for untimed voices
-        public int GraceTick;      // unk4 = 1 in 80046CF0.c:87,108; decremented first in 800462D0.c:192-193
+        public int TicksRemaining = -1; // >0 for timed weapon loops, -1 for untimed voices
+        public int GraceTick;           // unk4 = 1 in 80046CF0.c:87,108; decremented first in 800462D0.c:192-193
         public bool IsPlayerWeaponLoop;
         public int? EntityLoopStream;
         public byte EntityLoopTrack;
+        /// <summary>The owner channel word +0x18 that gReleaseSoundVoice clears
+        /// (gReleaseSoundVoice.c:121-122): non-null marks a voice of a tracked channel, which is the
+        /// one state that makes a class-0 bank head stealable (gAllocPrioritySoundVoice.c:81).</summary>
         public int? PositionalChannelIndex;
         public bool IsOneShot => !IsPlayerWeaponLoop && EntityLoopStream is null && PositionalChannelIndex is null;
+    }
+
+    /// <summary>One active voice as gAllocPrioritySoundVoice (func_80046B04) left it.</summary>
+    /// <param name="BankIndex">Bank slot word +0x00 (0xFF: no bank).</param>
+    /// <param name="Volume">Volume word +0x04 (arg0 of the request).</param>
+    /// <param name="Class">Voice class byte +0x0C (arg2 of the request).</param>
+    /// <param name="Priority">Priority word +0x08 (the C's <c>time</c>).</param>
+    /// <param name="Generation">Generation word +0x10 (D_8009F33C sequence).</param>
+    /// <param name="OwnerChannel">The owner word +0x18: a tracked positional channel, or null.</param>
+    public readonly record struct ActiveVoice(
+        byte BankIndex, int Volume, int Class, int Priority, int Generation, int? OwnerChannel);
+
+    /// <summary>The active voices in allocation order, oldest first.</summary>
+    public IReadOnlyList<ActiveVoice> ActiveVoices
+    {
+        get
+        {
+            lock (_gate)
+            {
+                var voices = new ActiveVoice[_voices.Count];
+                for (int i = 0; i < _voices.Count; i++)
+                {
+                    var v = _voices[i];
+                    voices[i] = new ActiveVoice(v.BankIndex, v.Volume, v.VoiceClass, v.Priority,
+                        v.Generation, v.PositionalChannelIndex);
+                }
+                return voices;
+            }
+        }
     }
 
     private struct PositionalChannelState
@@ -88,6 +149,12 @@ public sealed class SoundMixer
     private readonly object _gate = new();
     private readonly SoundBank _bank;
     private readonly List<Voice> _voices = new(MaxVoices);
+
+    /// <summary>D_8009F33C gNextSoundVoiceGeneration: every allocation stores this word in the
+    /// voice's +0x10 field and advances it, wrapping 0 to 1 (gAllocPrioritySoundVoice.c:100-104).
+    /// Retail only initialises it in the data segment and never rewrites it, so the setter exists
+    /// to reach the wrap; the advance itself lives in the allocator.</summary>
+    public int NextVoiceGeneration { get; set; } = 1;
     private readonly Dictionary<byte, int> _bankCursors = new();
     private readonly PositionalChannelState[] _positionalChannels = CreatePositionalChannels();
 
@@ -516,6 +583,132 @@ public sealed class SoundMixer
         }
     }
 
+    /// <summary>
+    /// func_80046B04 gAllocPrioritySoundVoice (gAllocPrioritySoundVoice.c:59-107): allocates a voice
+    /// for a request of priority <paramref name="volume"/> + (<paramref name="priorityShift"/> &lt;&lt; 4)
+    /// on bank <paramref name="slot"/>, or on any bank for 0xFF. The request takes a free voice while
+    /// the bank holds fewer voices than its cap; otherwise it steals the bank head (the global
+    /// priority list head for slot 0xFF) only when that voice's priority is strictly lower and, for a
+    /// bank, the head is class 1 or belongs to a tracked channel. The allocated voice carries the
+    /// slot, the volume, the class, the priority (+ <see cref="ClassOnePriorityBonus"/> for class 1)
+    /// and a fresh generation, and stays sample-less until its caller starts a bank sample.
+    /// </summary>
+    /// <param name="volume">Request volume (arg0), also the priority base.</param>
+    /// <param name="priorityShift">arg1, the bank record's unk13 byte (the entry's
+    /// <see cref="SoundBankEntry.Flags4"/>): the priority gains <c>priorityShift &lt;&lt; 4</c>.</param>
+    /// <param name="bankCapacity">The bank record's unk14 cap (the entry's
+    /// <see cref="SoundBankEntry.Flags5"/>) for <paramref name="slot"/>; ignored for 0xFF.</param>
+    /// <param name="voiceClass">arg2: 0 and 2 keep their own active list, 1 uses the priority
+    /// list (+0x64) - gLinkActiveSoundVoice.c:68-108.</param>
+    /// <param name="slot">Bank slot 0..0xFE, or <see cref="AnyBankSlot"/> (0xFF) for any bank.</param>
+    /// <returns>True when a voice was allocated.</returns>
+    public bool AllocPriorityVoice(int volume, int priorityShift, int bankCapacity, int voiceClass, int slot) =>
+        AllocPriorityVoice(volume, priorityShift, bankCapacity, voiceClass, slot, ownerChannel: null);
+
+    private bool AllocPriorityVoice(int volume, int priorityShift, int bankCapacity, int voiceClass,
+        int slot, int? ownerChannel)
+    {
+        lock (_gate)
+            return AllocPriorityVoiceLocked(volume, priorityShift, bankCapacity, (byte)voiceClass,
+                slot, ownerChannel) is not null;
+    }
+
+    /// <summary>The lock-held body of func_80046B04; returns the new voice or null.</summary>
+    private Voice? AllocPriorityVoiceLocked(int volume, int priorityShift, int bankCapacity,
+        byte voiceClass, int slot, int? ownerChannel)
+    {
+        int value = volume + (priorityShift << 4);          // gAllocPrioritySoundVoice.c:67
+        int bank = slot & 0xFF;
+        Voice? voice = null;                                // :65, the 80046B0C clear
+        if (slot == AnyBankSlot || BankVoiceCountLocked(bank) < bankCapacity)  // :70, unsigned bytes
+        {
+            voice = PopFreeVoiceLocked();
+            if (voice is null)
+            {
+                // :72-78: the weakest class-1/other voice of D_8009F744, only when strictly lower.
+                var node = PriorityListHeadLocked();
+                if (node != null && node.Priority < value)
+                {
+                    ReleaseVoiceLocked(node);
+                    voice = PopFreeVoiceLocked();
+                }
+            }
+        }
+        else
+        {
+            // :79-86: the bank head, only when strictly lower and class 1 or owned by a channel.
+            var node = BankHeadLocked(bank);
+            if (node != null && node.Priority < value && (node.VoiceClass == OneShotVoiceClass || node.PositionalChannelIndex is not null))
+            {
+                ReleaseVoiceLocked(node);
+                voice = PopFreeVoiceLocked();
+            }
+        }
+
+        if (voice is null) return null;
+
+        voice.BankIndex = (byte)bank;                       // :91 sw 0x0
+        voice.Volume = volume;                              // :92 sb 0x4
+        voice.VoiceClass = voiceClass;                      // :93 sb 0xC
+        voice.PositionalChannelIndex = ownerChannel;        // :94 sw 0x18
+        voice.Priority = value;                             // :95 sw 0x8
+        if (voiceClass == OneShotVoiceClass)
+            voice.Priority = value + ClassOnePriorityBonus; // :96-99
+        voice.Generation = NextVoiceGeneration;             // :100 sw 0x10
+        int next = unchecked(NextVoiceGeneration + 1);      // :101-104
+        NextVoiceGeneration = next == 0 ? 1 : next;
+        _voices.Add(voice);                                 // :105-106 gLinkActiveSoundVoice
+        return voice;
+    }
+
+    /// <summary>func_8004665C gPopFreeSoundVoice (gPopFreeSoundVoice.c:33-45): the free list holds
+    /// the voices the pool has left, so an empty pool yields null.</summary>
+    private Voice? PopFreeVoiceLocked() => _voices.Count < MaxVoices ? new Voice() : null;
+
+    /// <summary>func_80046698 gReleaseSoundVoice (gReleaseSoundVoice.c:88-124) for the allocator's
+    /// steal and the failed-start rollbacks: the voice leaves its active list, frees its slot in the
+    /// bank record (func_80046804) and clears its owner channel's handle.</summary>
+    private void ReleaseVoiceLocked(Voice voice) => _voices.Remove(voice);
+
+    /// <summary>The head of D_8009F744: the lowest-priority voice whose class is neither 0 nor 2,
+    /// which gLinkActiveSoundVoice inserts in ascending priority with equal priorities kept in
+    /// arrival order, so the earliest allocation of the lowest priority sits at the head.</summary>
+    private Voice? PriorityListHeadLocked()
+    {
+        Voice? head = null;
+        for (int i = 0; i < _voices.Count; i++)
+        {
+            var v = _voices[i];
+            if (v.VoiceClass is 0 or 2) continue;
+            if (head is null || v.Priority < head.Priority) head = v;
+        }
+        return head;
+    }
+
+    /// <summary>The head of D_800A7938[bank]->head, ordered the same way by
+    /// gInsertSoundBankVoiceByPriority (func_800469A0).</summary>
+    private Voice? BankHeadLocked(int bank)
+    {
+        Voice? head = null;
+        for (int i = 0; i < _voices.Count; i++)
+        {
+            var v = _voices[i];
+            if (v.BankIndex != bank) continue;
+            if (head is null || v.Priority < head.Priority) head = v;
+        }
+        return head;
+    }
+
+    /// <summary>The bank record's voice count +0x12, incremented by func_800469A0 and decremented by
+    /// func_80046804; the port derives it from the voices that carry the bank slot.</summary>
+    private int BankVoiceCountLocked(int bank)
+    {
+        int count = 0;
+        for (int i = 0; i < _voices.Count; i++)
+            if (_voices[i].BankIndex == bank) count++;
+        return count;
+    }
+
     private bool PlayOneShotEntry(SoundBankEntry? entry, int volume, int pan)
     {
         if (entry == null || entry.Samples.Count == 0) return false;
@@ -525,26 +718,19 @@ public sealed class SoundMixer
 
     private bool PlayOneShotEntryLocked(SoundBankEntry entry, int volume, int pan, int? positionalChannelIndex)
     {
+        // gPlaySpatialSoundBankSlot allocates first (func_80046F9C.c:82) and only then starts the
+        // bank sample through func_8004772C, so a rejected allocation does not advance the cursor.
+        // The class is 1 for the one-shot callers (gPlayNonpositionalSoundEffect.c:46) and 0 for a
+        // tracked channel (gUpdateSoundVoiceAssignments.c:321).
+        byte voiceClass = positionalChannelIndex is null ? OneShotVoiceClass : LoopVoiceClass;
+        var voice = AllocPriorityVoiceLocked(volume, entry.Flags4, entry.Flags5, voiceClass,
+            entry.BankIndex, positionalChannelIndex);
+        if (voice is null) return false;
         var sample = SelectNextSampleLocked(entry);
-        if (_voices.Count >= MaxVoices)
-        {
-            int evict = _voices.FindIndex(v => v.IsOneShot);
-            if (evict >= 0) _voices.RemoveAt(evict);
-            else return false;
-        }
-        var (lg, rg) = ComputeGains(volume, pan, sample);
-        _voices.Add(new Voice(sample)
-        {
-            BankIndex = entry.BankIndex,
-            Position = 0.0,
-            Step = sample.SampleRateHz / OutputSampleRate,
-            LeftGain = lg,
-            RightGain = rg,
-            TicksRemaining = -1,
-            GraceTick = 0,
-            IsPlayerWeaponLoop = false,
-            PositionalChannelIndex = positionalChannelIndex,
-        });
+        voice.Sample = sample;
+        voice.Position = 0.0;
+        voice.Step = sample.SampleRateHz / OutputSampleRate;
+        (voice.LeftGain, voice.RightGain) = ComputeGains(volume, pan, sample);
         return true;
     }
 
@@ -580,7 +766,7 @@ public sealed class SoundMixer
                 activeLoops++;
                 if (v.BankIndex == entry.BankIndex)
                 {
-                    var (lg, rg) = ComputeGains(level, pan, v.Sample);
+                    var (lg, rg) = ComputeGains(level, pan, v.Sample!);
                     v.LeftGain = lg;
                     v.RightGain = rg;
                     v.TicksRemaining = WeaponLoopRefreshTicks;
@@ -591,25 +777,19 @@ public sealed class SoundMixer
             if (activeLoops >= MaxPlayerWeaponSlots)
                 return false;
 
+            // gRefreshPlayerWeaponSound hands state to gPlaySpatialSoundBankSlot(0, 0, s2, object, 0)
+            // (gRefreshPlayerWeaponSound.c:110), so the loop is class 0 with no owner channel.
+            var voice = AllocPriorityVoiceLocked(level, entry.Flags4, entry.Flags5, LoopVoiceClass,
+                entry.BankIndex, ownerChannel: null);
+            if (voice is null) return false;
             var sample = SelectNextSampleLocked(entry);
-            if (_voices.Count >= MaxVoices)
-            {
-                int evict = _voices.FindIndex(v => v.IsOneShot);
-                if (evict >= 0) _voices.RemoveAt(evict);
-                else return false;
-            }
-            var (leftGain, rightGain) = ComputeGains(level, pan, sample);
-            _voices.Add(new Voice(sample)
-            {
-                BankIndex = entry.BankIndex,
-                Position = 0.0,
-                Step = sample.SampleRateHz / OutputSampleRate,
-                LeftGain = leftGain,
-                RightGain = rightGain,
-                TicksRemaining = WeaponLoopRefreshTicks,
-                GraceTick = 1,
-                IsPlayerWeaponLoop = true
-            });
+            voice.Sample = sample;
+            voice.Position = 0.0;
+            voice.Step = sample.SampleRateHz / OutputSampleRate;
+            (voice.LeftGain, voice.RightGain) = ComputeGains(level, pan, sample);
+            voice.TicksRemaining = WeaponLoopRefreshTicks;
+            voice.GraceTick = 1;
+            voice.IsPlayerWeaponLoop = true;
             return true;
         }
     }
@@ -631,7 +811,7 @@ public sealed class SoundMixer
                 var current = _voices[index];
                 if (current.EntityLoopTrack == track)
                 {
-                    (current.LeftGain, current.RightGain) = ComputeGains(level, pan, current.Sample);
+                    (current.LeftGain, current.RightGain) = ComputeGains(level, pan, current.Sample!);
                     return;
                 }
                 _voices.RemoveAt(index);
@@ -641,26 +821,24 @@ public sealed class SoundMixer
             // func_80046E88 resolves entity tracks in D_800A1830, not the effects table.
             var entry = _bank.LookupWeaponState(track);
             if (entry is null || entry.Samples.Count == 0) return;
+            // gPlaySoundIdOnVoice hands gAllocPrioritySoundVoice a $16 result of 0
+            // (gPlaySoundIdOnVoice.c:71), so an entity loop is class 0 with no owner channel.
+            var voice = AllocPriorityVoiceLocked(level, entry.Flags4, entry.Flags5, LoopVoiceClass,
+                entry.BankIndex, ownerChannel: null);
+            if (voice is null) return;
             var sample = SelectNextSampleLocked(entry);
-            if (!sample.Loops) return;
-
-            if (_voices.Count >= MaxVoices)
+            if (!sample.Loops)
             {
-                int evict = _voices.FindIndex(v => v.IsOneShot);
-                if (evict < 0) return;
-                _voices.RemoveAt(evict);
+                // The starter rejects the record and the caller frees the handle again
+                // (gPlaySoundIdOnVoice.c:75-82).
+                ReleaseVoiceLocked(voice);
+                return;
             }
-            var (leftGain, rightGain) = ComputeGains(level, pan, sample);
-            _voices.Add(new Voice(sample)
-            {
-                BankIndex = entry.BankIndex,
-                Step = sample.SampleRateHz / OutputSampleRate,
-                LeftGain = leftGain,
-                RightGain = rightGain,
-                TicksRemaining = -1,
-                EntityLoopStream = stream,
-                EntityLoopTrack = track,
-            });
+            voice.Sample = sample;
+            voice.Step = sample.SampleRateHz / OutputSampleRate;
+            (voice.LeftGain, voice.RightGain) = ComputeGains(level, pan, sample);
+            voice.EntityLoopStream = stream;
+            voice.EntityLoopTrack = track;
         }
     }
 
@@ -739,7 +917,10 @@ public sealed class SoundMixer
                 for (int vi = _voices.Count - 1; vi >= 0; vi--)
                 {
                     var v = _voices[vi];
-                    var pcm = v.Sample.Pcm;
+                    // A voice allocated without a bank sample never keyed on in retail
+                    // (func_8004772C starts the sample after the allocation), so it is silent.
+                    if (v.Sample is not { } sample) continue;
+                    var pcm = sample.Pcm;
                     int idx0 = (int)v.Position;
                     if (idx0 >= pcm.Length)
                     {
@@ -752,7 +933,7 @@ public sealed class SoundMixer
                     short s1;
                     if (idx0 + 1 < pcm.Length)
                         s1 = pcm[idx0 + 1];
-                    else if (v.Sample.Loops && v.Sample.LoopStartSample is int ls && ls < pcm.Length)
+                    else if (sample.Loops && sample.LoopStartSample is int ls && ls < pcm.Length)
                         s1 = pcm[ls];
                     else
                         s1 = 0;
@@ -764,7 +945,7 @@ public sealed class SoundMixer
                     v.Position += v.Step;
                     if (v.Position >= pcm.Length)
                     {
-                        if (v.Sample.Loops && v.Sample.LoopStartSample is int loopStart && loopStart < pcm.Length)
+                        if (sample.Loops && sample.LoopStartSample is int loopStart && loopStart < pcm.Length)
                         {
                             int loopLen = pcm.Length - loopStart;
                             v.Position = loopStart + ((v.Position - pcm.Length) % loopLen);

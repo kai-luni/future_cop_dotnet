@@ -177,8 +177,20 @@ public sealed class ArmyFireSoundTests
         }
         Assert.Equal(SoundMixer.MaxPlayerWeaponSlots, loops);
         Assert.Equal(SoundMixer.MaxPlayerWeaponSlots, mixer.ActiveWeaponLoopCount);
-        while (mixer.ActiveVoiceCount < SoundMixer.MaxVoices)
-            Assert.True(mixer.PlayEffect(0x2F), "the filler one-shot did not start");
+        // func_80046B04 caps every bank at its record's unk14 (2..4 in CONFT, :70), so the fillers
+        // rotate through distinct CONFT banks; the low volume keeps their priority (volume + unk13
+        // << 4 + the 0x64 one-shot bonus) below the fire sound's, so its request can steal the head
+        // of the 24-voice pool instead of finding no free voice.
+        byte[] fillerBanks =
+        {
+            0x2F, 0x30, 0x31, 0x32, 0x33, 0x34, 0x35, 0x36, 0x37, 0x38, 0x39,
+            0x3A, 0x3B, 0x3C, 0x3D, 0x3E, 0x3F, 0x40, 0x41, 0x42, 0x43,
+        };
+        foreach (byte filler in fillerBanks)
+        {
+            if (mixer.ActiveVoiceCount >= SoundMixer.MaxVoices) break;
+            Assert.True(mixer.PlayEffect(filler, 1), $"the filler one-shot 0x{filler:X2} did not start");
+        }
         Assert.Equal(SoundMixer.MaxVoices, mixer.ActiveVoiceCount);
 
         int soundId = unit.ArmyHandler!.Slot.Definition!.W1C;
