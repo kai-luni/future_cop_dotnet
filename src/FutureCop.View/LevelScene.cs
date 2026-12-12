@@ -227,10 +227,28 @@ public sealed partial class LevelScene
     private int _lastCameraAngle;
     private bool _hasEye;
 
+    /// <summary>
+    /// Optional second listener override for split sessions (<c>D_800A1920[1]</c>); defaults to
+    /// <see cref="SecondPlayer"/> X/Z and <see cref="SecondChaseCamera"/> yaw.
+    /// </summary>
+    public Func<(int X, int Z, int Angle)>? SecondSoundListener { get; set; }
+
+    // gSetPositionAngleEntry (func_80045884, gSetPositionAngleEntry.c:39): (angle + 0x1000) % 0x1000.
+    private static int NormalizeListenerAngle(int angle) => ((angle % 0x1000) + 0x1000) % 0x1000;
+
     private (int X, int Z, int Angle) DefaultSoundListener()
     {
         var (x, _, z) = _hasEye ? Eye : (MechWorld.X, MechWorld.Y, MechWorld.Z);
-        return (x, z, _lastCameraAngle);
+        int angle = _hasEye
+            ? _lastCameraAngle
+            : ChaseCamera.HasCamera ? NormalizeListenerAngle(ChaseCamera.CameraYaw) : _lastCameraAngle;
+        return (x, z, angle);
+    }
+
+    private (int X, int Z, int Angle) DefaultSecondSoundListener(MechBody second)
+    {
+        int angle = SecondChaseCamera.HasCamera ? NormalizeListenerAngle(SecondChaseCamera.CameraYaw) : 0;
+        return (second.X, second.Z, angle);
     }
 
     /// <summary>
@@ -238,18 +256,22 @@ public sealed partial class LevelScene
     /// 8005F6E8.c:452, the elevator stop sound 80041880.c:255, ...): plays the effect through
     /// <see cref="SfxMixer"/> with the active view as listener. The channel word (arg, -1 in
     /// retail) has no port counterpart; the voice class is always the one-shot class 1. In a split
-    /// session the live second player's record (D_800A1920[1], gRunGameFrameLoop.c:143-172) is the
-    /// second listener, so func_800458E8 case 2 measures both players and keeps the source at the
-    /// greater of the two volumes; the pan stays player 1's.
+    /// session both live listener records (D_800A1920[0]/[1], gRunGameFrameLoop.c:143-168) supply
+    /// their world X/Z and view yaw to func_800458E8 case 2 and func_800460D4.
     /// </summary>
     private void PlayWorldSound(int id, int x, int z, int arg)
     {
         if (SfxMixer is not { } mixer) return;
         var (lx, lz, langle) = SoundListener?.Invoke() ?? DefaultSoundListener();
         if (_secondPlayer is { } second && (_walkerWorld?.Players ?? 1) >= 2)
-            mixer.PlayPositionalEffect(unchecked((byte)id), x, z, lx, lz, langle, second.X, second.Z);
+        {
+            var (lx2, lz2, langle2) = SecondSoundListener?.Invoke() ?? DefaultSecondSoundListener(second);
+            mixer.PlayPositionalEffect(unchecked((byte)id), x, z, lx, lz, langle, lx2, lz2, langle2);
+        }
         else
+        {
             mixer.PlayPositionalEffect(unchecked((byte)id), x, z, lx, lz, langle);
+        }
     }
 
     /// <summary>

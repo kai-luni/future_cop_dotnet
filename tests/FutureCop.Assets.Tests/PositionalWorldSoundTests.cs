@@ -148,6 +148,9 @@ public sealed class PositionalWorldSoundTests
         Assert.Equal(0x41, SpatialSound.ComputePan(0x400, 0, 0));   // (0x400 >> 10) + 0x40 = 0x41
         Assert.Equal(0x42, SpatialSound.ComputePan(0x800, 0, 0));   // (0x800 >> 10) + 0x40 = 0x42
         Assert.Equal(0x3E, SpatialSound.ComputePan(-0x800, 0, 0));  // (-0x800 >> 10) + 0x40 = 0x3E
+        Assert.Equal(80, SpatialSound.ComputePan(0x4000, 0, 0));    // leaf_flow_harness.c:692: (0x4000 >> 10) + 0x40 = 80
+        Assert.Equal(0, SpatialSound.ComputePan(-0x20000, 0, 0));   // leaf_flow_harness.c:705: -128 + 64 clamps to 0
+        Assert.Equal(127, SpatialSound.ComputePan(0x200000, 0, 0)); // leaf_flow_harness.c:711: 2048 + 64 clamps to 0x7F
         Assert.Equal(0x7F, SpatialSound.ComputePan(0x40000000, 0, 0));  // clamp high
         Assert.Equal(0, SpatialSound.ComputePan(-0x40000000, 0, 0));     // clamp low
         // Quarter turn (0x400): sin = 0xFFFE, cos = 0, so a +x source rotates to center pan.
