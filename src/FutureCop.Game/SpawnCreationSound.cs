@@ -58,8 +58,10 @@ public static class SpawnCreationSound
     /// <param name="player1">gPlayerEntities (D_8009FA58) <c>+0x50</c> position.</param>
     /// <param name="player2">gPlayerEntity2 (D_8009FA5C) <c>+0x50</c> position; read only when
     /// <paramref name="playerCount"/> is at least 2.</param>
-    /// <param name="playNonPositional">gPlayNonpositionalSoundEffect(id, player): the player index
-    /// is 0 for gPlayerEntities, 1 for gPlayerEntity2.</param>
+    /// <param name="playNonPositional">gPlayNonpositionalSoundEffect(id, player): the second
+    /// argument is the position the distance gate measured and, at the same time, the owning player
+    /// entity retail forwards as the effect's owner (<c>:451</c> gPlayerEntities, <c>:453</c>
+    /// gPlayerEntity2, <c>:468</c> gPlayerEntities), i.e. the pool slot 0 or 1.</param>
     /// <param name="playPositional">gPlayPositionalSoundEffect(id, x, z, -1).</param>
     public static void Emit(int type, byte soundId, (int X, int Y, int Z) anchor, int playerCount,
         (int X, int Y, int Z) player1, (int X, int Y, int Z)? player2,

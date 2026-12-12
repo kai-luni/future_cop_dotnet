@@ -276,16 +276,20 @@ public sealed partial class LevelScene
 
     /// <summary>
     /// gSpawnObjectFromTable.c:424-478 for a spawn the enemy-fire drain constructed: the
-    /// player-relative types play non-positionally (func_80046C84) for the nearest player in range,
-    /// all others positionally (func_80047284) through <see cref="PlayWorldSound"/>. The players are
-    /// gPlayerEntities / gPlayerEntity2 at their +0x50 position; gPlayerCount is the walker world's.
+    /// player-relative types play non-positionally (func_80046C84) for the player the distance gate
+    /// selected, all others positionally (func_80047284) through <see cref="PlayWorldSound"/>. The
+    /// players are gPlayerEntities / gPlayerEntity2 at their +0x50 position; gPlayerCount is the
+    /// walker world's. The selected player is also the effect's owner - retail hands over that very
+    /// entity (<c>:451</c>, <c>:453</c>, <c>:468</c>), whose +0xC1 byte the split mix pans by
+    /// (gComputeSpatialSoundAttenuation.c:69-87) - so the callback's slot resolves to
+    /// <see cref="PlayerUnit"/> or <see cref="SecondPlayerUnit"/>.
     /// </summary>
     private void PlaySpawnCreationSound(int type, byte soundId, int x, int y, int z)
     {
         var second = _secondPlayer is { } p2 ? (p2.X, p2.Y, p2.Z) : ((int, int, int)?)null;
         int players = second is null ? 1 : Math.Max(1, _walkerWorld?.Players ?? 1);
         SpawnCreationSound.Emit(type, soundId, (x, y, z), players, MechWorld, second,
-            (id, _) => PlayPlayerOneShot(id), PlayWorldSound);
+            (id, ownerSlot) => PlayPlayerOneShot(id, PlayerEntityOf(ownerSlot)), PlayWorldSound);
     }
 
     /// <summary>
@@ -2286,8 +2290,11 @@ public sealed partial class LevelScene
             // Dynamic ground-object probe (func_8006320C) over placed type-10 elevators.
             GroundObjects = ObjectRegistry.ProbeGroundObjects,
             // func_80046C84 non-positional one-shots raised by the walker update, e.g. the refused
-            // transform cue 0x2A of func_80055988:182 (MechPlayer.RefusedSound).
-            Sound = PlayPlayerOneShot,
+            // transform cue 0x2A of func_80055988:182 (MechPlayer.RefusedSound). The cue carries the
+            // emitting body, which is the player entity retail forwards as the effect's owner
+            // (gUpdatePlayerFormAndMotion.c:182), so the split mix pans it by that player's +0xC1
+            // byte (gComputeSpatialSoundAttenuation.c:69-87).
+            Sound = (emitter, id) => PlayPlayerOneShot(id, PlayerEntityOf(emitter)),
             // func_80046E88 is called at (0, 0): the solo player uses full SE volume, centered.
             LoopingSound = (stream, track) => SfxMixer?.SetEntityLoop(stream, (byte)track),
         };
@@ -2565,6 +2572,29 @@ public sealed partial class LevelScene
         if (owner is null) SfxMixer?.PlayEffect(effectId);
         else SfxMixer?.PlayEffectForOwner(effectId, unchecked((sbyte)owner.SlotC1));
     }
+
+    /// <summary>
+    /// <c>D_8009FA58[slot]</c>: the player entity of a pool slot, 0 for
+    /// <see cref="PlayerUnit"/> (gPlayerEntities) and 1 for <see cref="SecondPlayerUnit"/>
+    /// (gPlayerEntity2, D_8009FA5C). The non-positional cues that carry an owner hand this entity's
+    /// +0xC1 byte to the origin mix (func_800458E8, gComputeSpatialSoundAttenuation.c:69-87).
+    /// </summary>
+    private PlayerUnit? PlayerEntityOf(int slot) => slot switch
+    {
+        0 => _playerUnit,
+        1 => _secondPlayerUnit,
+        _ => null,
+    };
+
+    /// <summary>
+    /// The player entity a walker body belongs to: the body of func_80055988 is the entity retail
+    /// forwards as the refused-transform cue's owner (gUpdatePlayerFormAndMotion.c:182), and a split
+    /// session integrates one body per player over one shared <see cref="FutureCop.Game.Mech.MechWorld"/>.
+    /// </summary>
+    private PlayerUnit? PlayerEntityOf(MechBody body) =>
+        ReferenceEquals(body, _secondPlayer) ? _secondPlayerUnit
+        : ReferenceEquals(body, _walker) ? _playerUnit
+        : null;
 
     // The three-state fill machine of func_8005A190 over the player's HUD gauge: gInitHudGauge
     // (func_8005A0C4) starts a full gauge in state 2 with limit = maxHealth / 3.

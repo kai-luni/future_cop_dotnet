@@ -40,7 +40,8 @@ public static class MechPlayer
             // :177-189
             if ((flags & FormChord) == FormChord && o.Lock == 0 && world.Focus == null && o.Grab == 0)
             {
-                if (o.Hazard != 0) world.Sound?.Invoke(RefusedSound);
+                // :182 forwards this entity as the cue's owner (gPlayNonpositionalSoundEffect(0x2A,(s32)obj)).
+                if (o.Hazard != 0) world.Sound?.Invoke(o, RefusedSound);
                 else o.Request = (byte)(1 - (byte)o.Form);
             }
             // :191-205
