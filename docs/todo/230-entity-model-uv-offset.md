@@ -44,5 +44,19 @@ sink. Reset to 0 after each entity.
 
 ## Open
 
-- Enumerate which port draw paths correspond to func_8002ACB4 callers (base handler, types 5/26/27)
-  before wiring; do not apply the offset to scene nodes or terrain.
+- Enumerated `func_8002ACB4` (`gSubmitModelWithUvOffset`, `gSubmitModelWithUvOffset.c:54-72`) callers in `asm/us/main.s` and their port draw paths:
+  - **Direct callers in `asm/us/main.s` (4 `jal func_8002ACB4` sites total):**
+    1. `0x8002ADC0` — `gEntityBaseHandler` (`func_8002AD58`, `gEntityBaseHandler.c:83-87`, case 3, unless `flags & 0x20`). Reached by every entity class that delegates message 3 to the base handler:
+       - Types 6, 8, 30, 33, 36 (`gHandleLinkedPropEntity.c:229`): port `_objectives` slot 0 (`CaptureObjective`, type 0x24) and `CactLinkedPropEntity` (`LevelScene.cs`).
+       - Type 11 (`gHandleType11EntityMessages.c:98`): port `_objectives` slot 1 (`ObjectiveChildPart`), `CactType11Entity`, `SpawnedCsacUnit` type 11 / `LinkedTurret` base, and `TerrainSign` (`LevelScene.cs`, `LevelSceneTerrainSigns.cs`).
+       - Type 9 / 37 (`gHandleTumblingFlyer.c:101`, `gHandleStrategicDroneMessage.c:200`): port `SpawnedCsacUnit` flyers and `_skyCaptain` (`SkyCaptainTarget`).
+       - Type 10 (`gHandleElevatorEntityMessages.c:61`), type 16 (`gHandleRotatingPropMsg.c:115`), type 20 / 28 (`gHandleMountedTurretCarrierMessages.c:70-72`, `gHandleType28Entity.c:78-84`), type 2 (`gHandleDirectShotProjectile.c:179`), types 12/13/14/25/29/31/32/35/38.
+    2. `0x80038640` — `gHandleType5Entity` (`func_800382B4`, `gHandleType5Entity.c:311`, `jtbl_800113DC[2]` = `0x80038614`, case 3 when `unk16 == 5 && model->unk10 != 0`, else `gEntityBaseHandler`): port `SpawnedCsacUnit` type 5.
+    3. `0x8002C528` — `gHandleType26Entity` (`func_8002C3F0`, `gHandleType26Entity.c:132`, `jtbl_8001104C[2]` = `0x8002C524`, case 3): port `SpawnedCsacUnit` type 26.
+    4. `0x8002EE04` — `gHandleType27EntityMessages` (`func_8002ED7C`, `gHandleType27EntityMessages.c:77`, case 3): port `SpawnedCsacUnit` type 27.
+  - **Excluded (do NOT call `func_8002ACB4`, must remain at offset 0):**
+    - Scene nodes (`_sceneProps`): `gDrawCellWindowModels.c:235` calls `gSubmitModelInstance` directly.
+    - Terrain: `gDrawRegionTiles` (`func_8006531C`), not model rendering.
+    - Player 1 & Player 2 mechs (`_parts`, `_secondPlayer`): `gHandlePlayerEntityMsg.c:86-87` returns 0 for case 3; player instances are drawn by `gDrawGlowDiscEffect` (`func_800597C0`) via `gSubmitModelInstance` (and CONFT `Cact` 1 carries `tACT +0x22 = 128`, which retail never passes through `func_8002ACB4`).
+    - Built units (`BuiltUnits`): retired port-only extension.
+  - **Note on `+0x22/+0x23` seeding outside `CaptureObjective.cs`:** `CaptureObjective.FromRecord` seeds `Value92`/`Value93` from `tACT +0x22/+0x23` (`gInitEntityBase.c:116-117`); `CsacUnitSpawner.cs`, `CactType11Entity.cs`, `CactLinkedPropLoader.cs`, `Elevator.cs`, and `LevelSceneTerrainSigns.cs` are outside this task's allowed files and do not yet copy `tACT +0x22/+0x23` into `LiveEntity.Uv92/Uv93` at spawn.
