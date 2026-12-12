@@ -114,17 +114,19 @@ public class PlayerResultsStatsTests
         Assert.Equal(0, walker.Port);
 
         // Retail reads the words at draw time (80028164 -> 80027F80 -> 80059E9C on every frame), so
-        // the panel data follows the live session bank. The frame loop re-copies S[25]/S[26] and
-        // S[31]/S[32] from the match score each frame (SyncFromMatchScore), which is why the VM
-        // writes land after the result latched; the results screen no longer steps the level.
+        // the panel data follows the live session bank. The frame row labels are the retail table
+        // strings of D_8009F2C0 that the centre label stream D_8009ABF0 draws on the rows of stat ids
+        // 12, 13 and 14. The frame loop re-copies S[25]/S[26] and S[31]/S[32] from the match score each
+        // frame (SyncFromMatchScore), which is why the VM writes land after the result latched; the
+        // results screen no longer steps the level.
         int[] written = WriteDistinctWordsThroughVm(vm);
         var panel = Assert.IsType<MenuPanel>(flow.Panel((_, fallback) => fallback));
         Assert.Equal("Victory", panel.Heading);
         Assert.Equal(new[]
         {
-            $"Helipad claims: {written[0x21]} - {written[0x22]}",
-            $"Score: {written[0x19]} - {written[0x1A]}",
-            $"Total: {written[0x1F]} - {written[0x20]}",
+            $"Outposts Claimed: {written[0x21]} - {written[0x22]}",
+            $"Current Points: {written[0x19]} - {written[0x1A]}",
+            $"Points Scored: {written[0x1F]} - {written[0x20]}",
         }, panel.Entries);
         Assert.Equal(new ResultStatColumn(written[0x21], written[0x19], written[0x1F]), level.ResultStats.Player);
         Assert.Equal(new ResultStatColumn(written[0x22], written[0x1A], written[0x20]), level.ResultStats.Opponent);
@@ -132,8 +134,8 @@ public class PlayerResultsStatsTests
         // A second VM write must show through the same panel: nothing is latched or defaulted.
         int[] rewritten = WriteDistinctWordsThroughVm(vm, 9000);
         panel = Assert.IsType<MenuPanel>(flow.Panel((_, fallback) => fallback));
-        Assert.Equal($"Score: {rewritten[0x19]} - {rewritten[0x1A]}", panel.Entries[1]);
-        Assert.NotEqual($"Score: {written[0x19]} - {written[0x1A]}", panel.Entries[1]);
+        Assert.Equal($"Current Points: {rewritten[0x19]} - {rewritten[0x1A]}", panel.Entries[1]);
+        Assert.NotEqual($"Current Points: {written[0x19]} - {written[0x1A]}", panel.Entries[1]);
         Assert.Equal(rewritten[0x22], level.ResultStats.Opponent.Stat12);
     }
 
