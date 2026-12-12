@@ -171,6 +171,11 @@ public sealed class PadEnableFrameDelayTests
         var entity = Assert.IsType<PurchasePad.AttachmentEntity>(pad.Attachment);
         Assert.False(pad.IsEnabled);
 
+        // Message 6 rides the culled table D_800A8F90 (800271A4.c:178-180), so the pad has to survive
+        // this frame's cull; the origin sits on the pad, as the player does when it buys there.
+        world.CullActive(pad.WorldX, pad.WorldZ);
+        Assert.Contains(entity, world.Active);
+
         // Nothing queued: the pad phase's message 6 is a no-op.
         Assert.Equal(0, pads.QueuedCommandCount(entity));
         pads.StepPadCommandSlots();

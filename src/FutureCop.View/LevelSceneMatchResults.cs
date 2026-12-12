@@ -11,6 +11,12 @@ public enum MatchOutcome { Victory, Defeat }
 /// </summary>
 public readonly record struct MatchResultStats(ResultStatColumn Player, ResultStatColumn Opponent);
 
+/// <summary>
+/// One row of the retail results table: the centre label and the value each player side prints on the
+/// same line (<see cref="LevelScene.ResultRows"/>).
+/// </summary>
+public readonly record struct MatchResultRow(string Label, string Player, string Opponent);
+
 public sealed partial class LevelScene
 {
     // gBindGameSessionPointers (80069B1C) binds session +0xEC, pointer-bank word 2, to
@@ -19,7 +25,20 @@ public sealed partial class LevelScene
     private const int ResultWord = 0x40 / 4;
     private const int DefeatWord = 0x44 / 4;
 
+    // The retail calls of func_80028164 that draw the table this panel shows: the centre label stream
+    // at x = 0xA0 colour 9 and the middle stat stream at x = 0x46 (player 1) and x = 0xFA (player 2)
+    // colour 8 (gDrawPlayerResultsScreen.c:157,164,167).
+    private const int CentreLabelX = 0xA0;
+    private const int MiddleStatX = 0x46;
+    private const int OpponentStatX = 0xFA;
+    private const int CentreLabelColour = 9;
+    private const int StatColour = 8;
+    // gDrawPlayerResultsScreen.c:120 resets the raw-word cursor before its eleven block calls.
+    private const int FirstStatWord = 3;
+
     private int _soloResultsRoundCounter;
+    private ResultsTextBlockData? _resultsTextData;
+    private bool _resultsTextDataLoaded;
 
     /// <summary>
     /// Solo results round counter, mirroring retail <c>gGameSession +0x4C</c> on results entry
@@ -59,6 +78,95 @@ public sealed partial class LevelScene
             PlayerResultsStats.ReadColumn(pads.VmState.GameSession,
                 _skyCaptain?.Record is { Id: > 0 } ? null : _secondPlayer?.Port))
         : default;
+
+    /// <summary>
+    /// The results table rows the panel prints, decoded from the retail streams by
+    /// <see cref="ResultsTextBlock"/> (gDrawResultsTextBlock, func_80027F80): the centre label stream
+    /// (D_8009ABF0) and, for both player sides, the middle stat stream (D_8009AC2C), paired by the
+    /// line they draw on. The streams, the label table and the two formats come from SLUS_007.39 at
+    /// run time (<see cref="ResultsTextBlockData"/>); a row whose stat is unavailable draws nothing
+    /// in either column and is omitted here.
+    /// </summary>
+    public IReadOnlyList<MatchResultRow> ResultRows => BuildResultRows();
+
+    private IReadOnlyList<MatchResultRow> BuildResultRows()
+    {
+        if (_walker is not { } walker || _purchasePads is not { } pads || ResultsTextData() is not { } data)
+            return Array.Empty<MatchResultRow>();
+
+        var session = pads.VmState.GameSession;
+        int? opponent = _skyCaptain?.Record is { Id: > 0 } ? null : _secondPlayer?.Port;
+        var labels = RenderResultsStream(data, data.CenterLabelCodes, CentreLabelX, CentreLabelColour,
+            _ => null);
+        var player = RenderResultsStream(data, data.MiddleStatCodes, MiddleStatX, StatColour,
+            id => SessionStat(session, walker.Port, id));
+        var rival = RenderResultsStream(data, data.MiddleStatCodes, OpponentStatX, StatColour,
+            id => SessionStat(session, opponent, id));
+
+        var rows = new List<MatchResultRow>();
+        foreach (var label in labels)
+        {
+            string? left = ValueAt(player, label.Y);
+            string? right = ValueAt(rival, label.Y);
+            if (left is null && right is null) continue;
+            rows.Add(new MatchResultRow(label.Text, left ?? string.Empty, right ?? string.Empty));
+        }
+        return rows;
+    }
+
+    /// <summary>
+    /// One block of func_80027F80 with the scratch block func_80028164 uses: cursor 3 and reuse off.
+    /// Retail sets word 0 after its first drawn frame (gDrawPlayerResultsScreen.c:200) and then
+    /// re-renders the cached words; the port's panel is read from the live session bank instead, so
+    /// every read is the first retail frame. The cache itself is ported and tested in
+    /// <see cref="ResultsTextBlockScratch"/>.
+    /// </summary>
+    private static List<ResultsTextLine> RenderResultsStream(ResultsTextBlockData data, byte[] stream,
+        int x, int colour, Func<int, int?> stat)
+    {
+        var lines = new List<ResultsTextLine>();
+        var scratch = new ResultsTextBlockScratch { Cursor = FirstStatWord };
+        ResultsTextBlock.Draw(data.Labels, stream, x, colour, stat, ResultTextWidth, scratch, lines);
+        return lines;
+    }
+
+    /// <summary>
+    /// func_80049340 returns twice the summed glyph advance. The text panel carries no retail glyph
+    /// metrics, so the port keeps the fixture unit of the host harness (eight per glyph,
+    /// tests/host/leaf_entity_harness.c:334-341); the panel prints the decoded text without the
+    /// retail x, so only the call sequence and the centring arithmetic depend on it.
+    /// </summary>
+    private static int ResultTextWidth(string text) => text.Length * 8;
+
+    /// <summary>The value drawn on line <paramref name="y"/>, if the stream drew one there.</summary>
+    private static string? ValueAt(List<ResultsTextLine> lines, int y)
+    {
+        foreach (var line in lines) if (line.Y == y) return line.Text;
+        return null;
+    }
+
+    /// <summary>
+    /// gGetPlayerResultsStat (func_80059E9C) for the ids the port models: 12, 13 and 14 are the
+    /// session words 0x21/0x19/0x1F plus the signed player index (<see cref="PlayerResultsStats"/>).
+    /// Every other id reads the player block (values[id], the s32 sums and the walker/hover time
+    /// words of gGetPlayerResultsStat.c:64-97), which the port does not model yet.
+    /// </summary>
+    private static int? SessionStat(IReadOnlyList<int> session, int? playerIndex, int id) =>
+        id is 12 or 13 or 14 ? PlayerResultsStats.Read(session, playerIndex, id) : null;
+
+    /// <summary>
+    /// The retail table of the running mission's disc image, loaded once. Null before the level
+    /// state exists and in a checkout without the executable.
+    /// </summary>
+    private ResultsTextBlockData? ResultsTextData()
+    {
+        if (!_resultsTextDataLoaded)
+        {
+            _resultsTextDataLoaded = true;
+            _resultsTextData = ResultsTextBlockData.LoadForMission(MissionPath);
+        }
+        return _resultsTextData;
+    }
 
     private static void InitializeMatchResults(RpnsVmState vm)
     {

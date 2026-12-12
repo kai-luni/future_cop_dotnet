@@ -93,27 +93,21 @@ public static class HoverEnemyTick
 
     /// <summary>
     /// Retarget + pursue/wander toggle for non-0x25 types (:167-197). A failed
-    /// search jumps past the id-drop (C goto L5E4) but keeps the toggle.
+    /// search clears +0xC8 and jumps past the id-drop (C goto L5E4) while keeping the toggle.
     /// </summary>
     private static void TickTargetBlock(HoverEnemy o, int dt, IHoverEnemyWorld w)
     {
         unchecked
         {
-            bool failed = false;
             o.F102 = (ushort)(o.F102 - dt);
             if (S16r(o.F102) < 0)
             {
                 o.F102 = (ushort)((w.NextRandom() & 0x1FF) + 0x384);
-                HoverEnemyHit? hit = w.FindTargetEntity(o);
-                if (hit is null)
-                    failed = true;
-                else
-                {
-                    o.C8 = hit;
-                    o.CC = hit.Id;
-                }
+                o.C8 = w.FindTargetEntity(o);
+                if (o.C8 is not null)
+                    o.CC = o.C8.Id;
             }
-            if (!failed && o.C8 is not null && o.CC != o.C8.Id)
+            else if (o.C8 is not null && o.CC != o.C8.Id)
             {
                 HoverEnemyInit.PickWanderTarget(o, w.NextRandom);
                 o.C8 = null;
@@ -325,6 +319,8 @@ public static class HoverEnemyTick
             o.Pos[2] += Fmul(spd, o.Dir[2]);
             if (o.Pos[1] < gL)
                 o.Pos[1] = gL;
+            // gUpdateHoverEnemy.c:371-374: non-0x25 units only step the +0xA0 scheduler in state 0
+            // (reached when TickTargetBlock keeps fC8 != 0 across ChooseChaseTarget at :228-237).
             if (o.Type == 0x25 || o.FA == 0)
             {
                 if (o.FA0 != 0)

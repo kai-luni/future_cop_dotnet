@@ -156,13 +156,18 @@ public sealed class CactLinkedPropEntity : LiveEntity, IEntityCommandTarget, ICs
     /// <summary>
     /// The live object fields <c>func_8006320C</c> reads for this prop (see
     /// <see cref="FutureCop.Game.GroundObjectPose"/>): the probe radius is the +0x6E halfword
-    /// (<see cref="CollisionCoord.Width"/>, asm 0x80063284), not the +0x68 culling radius.
+    /// (<see cref="CollisionCoord.Width"/>, asm 0x80063284), not the +0x68 culling radius, and the
+    /// box walk starts at the live frame index +0x70 (asm 0x800632B4), which the message-6 animation
+    /// step advances (<c>gUpdatePropTick.c:293-296</c>: <c>func_80044B34</c> then
+    /// <c>func_800175F8(instance, obj + 0xD4)</c>).
     /// </summary>
     internal GroundObjectPose GroundObjectPose()
     {
+        // obj +0xD4, committed to the instance frame at +0x70 by func_800175F8.
+        short frame = Animation?.Frame ?? 0;
         var coord = PairCoord ?? CollisionCoord.FromFrameBounds(X, Y, Z, Array.Empty<short[]>());
         return new GroundObjectPose(Flags, Placement.Pose.W, X, Y, Z,
-            new Vec3(coord.X, coord.Y, coord.Z), (short)coord.Width);   // 0x80063284; func_80013AF0 0x80013B44
+            new Vec3(coord.X, coord.Y, coord.Z), (short)coord.Width, frame);   // 0x80063284, 0x800632B4
     }
 
     internal void ArmAttack(EnemyWorld attackWorld)

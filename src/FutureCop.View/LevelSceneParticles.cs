@@ -121,18 +121,37 @@ public sealed partial class LevelScene
     }
 
     /// <summary>
-    /// The projection and screen test of one node in <c>func_80044260</c>: <c>rtps</c> on the
-    /// placed vertex, then accept only when the low and high halves of <c>SXY2</c> (<c>mfc2 $14</c>)
-    /// are below <c>0x140</c> / <c>0xF0</c> unsigned and the signed <c>SZ3</c> (<c>mfc2 $19</c>) is at
-    /// least <c>0x41</c>. The original reads neither the GTE FLAG word nor a clip byte, so unlike
-    /// the model batch (<c>ModelRender.Project</c>,
-    /// whose clip bit 0 also covers <c>SZ3 &lt; 0x400</c>) a near point between 0x41 and 0x3FF is drawn.
+    /// The projection and screen test of one node in <c>func_80044260</c>
+    /// (<c>gDrawObjectPointTiles.c:206-227</c>): <c>rtps</c> on the placed vertex with the pass
+    /// offset <paramref name="ofx"/> (<c>gRunScreenModule.c:80</c>), then accept only when the low
+    /// and high halves of <c>SXY2</c> (<c>mfc2 $14</c>) are below <paramref name="width"/> /
+    /// <c>0xF0</c> unsigned and the signed <c>SZ3</c> (<c>mfc2 $19</c>) is at least <c>0x41</c>.
+    /// The original reads neither the GTE FLAG word nor a clip byte, so unlike the model batch
+    /// (<c>ModelRender.Project</c>, whose clip bit 0 also covers <c>SZ3 &lt; 0x400</c>) a near point
+    /// between 0x41 and 0x3FF is drawn.
     /// </summary>
-    internal static (int X, int Y, int Z)? ProjectPointTile(Gte.Loaded placed)
+    /// <remarks>
+    /// Deviation from <c>func_80044260</c>: the retail assembly tests <c>sltiu 0x140</c>
+    /// (<c>gDrawObjectPointTiles.c:218</c>) regardless of player count and relies on the GPU draw
+    /// area (<c>gSubmitRenderFrame.c:251-289</c>, <c>0xA0</c> wide in split) to clip tiles at
+    /// <c>sx &gt;= 0xA0</c>; the port rejects <c>sx &gt;= width</c> directly so split
+    /// <see cref="LastPointTiles"/> / <see cref="PeriodicParticleTiles"/> match the sub-screen
+    /// width while drawing the same pixels. (todo 224)
+    /// </remarks>
+    /// <param name="placed">Loaded GTE matrix: the camera rotation, or the camera-composed owner block.</param>
+    /// <param name="vx">Node <c>+0x04</c>: the vertex <c>rtps</c> transforms, 0 when the port folded it
+    /// into the translation as the flag-less branch does.</param>
+    /// <param name="vy">Node <c>+0x06</c>.</param>
+    /// <param name="vz">Node <c>+0x08</c>.</param>
+    /// <param name="ofx">Pass GTE OFX (16.16): <c>0xA0 &lt;&lt; 16</c> solo, <c>0x50 &lt;&lt; 16</c> split.</param>
+    /// <param name="width">Pass screen width: <c>0x140</c> solo, <c>0xA0</c> split.</param>
+    internal static (int X, int Y, int Z)? ProjectPointTile(Gte.Loaded placed, short vx = 0, short vy = 0,
+        short vz = 0, int ofx = Ofx, int width = Width)
     {
-        var (sxy, sz3, _, _, _) = Gte.Rtps(placed, 0, 0, 0, Focal, Ofx, Ofy, 1);
+        int widthMode = width == Width ? 1 : 2;
+        var (sxy, sz3, _, _, _) = Gte.Rtps(placed, vx, vy, vz, Focal, ofx, Ofy, widthMode);
         int sx = sxy & 0xFFFF, sy = (int)((uint)sxy >> 16);
-        if (sx >= 0x140 || sy >= 0xF0 || sz3 < 0x41) return null;
+        if (sx >= width || sy >= 0xF0 || sz3 < 0x41) return null;
         return (sx, sy, sz3);
     }
 
@@ -169,6 +188,15 @@ public sealed partial class LevelScene
     /// Rules taken from the C, in order:
     /// <list type="bullet">
     /// <item>Emitters whose <c>+0x0F</c> flag byte has bit 3 set are skipped (<c>gDrawPointTileList.c</c>).</item>
+    /// <item>With <c>flags1A &amp; 0x100</c> the transform block comes from
+    /// <c>gGetObjectTransform</c> (<c>func_8003D9C4</c>): the owner's block at <c>+0x04</c> while the
+    /// object has an owner node at <c>+0x1C</c> (<see cref="PeriodicParticleEmitter.OwnerBlock"/>),
+    /// otherwise the object's own block at <c>+0x34</c> (<see cref="PeriodicParticleEmitter.Matrix"/>).
+    /// Its position at words 9..11 is culled against the same view anchor at <c>0x1FFFF</c>
+    /// (<c>gDrawObjectPointTiles.c:62-83</c>), the block basis composes with the camera rotation and
+    /// the block position with its translation (<c>:84-105</c>, <c>func_8001006C(block, sp+0x10, 3)</c>
+    /// rotates the basis rows into the matrix), and each node's <c>(+0x04, +0x06, +0x08)</c> stays the
+    /// GTE vertex, so the block rotation turns it about the block origin.</item>
     /// <item>Without <c>flags1A &amp; 0x100</c> the translation is the emitter position <c>+0x28..+0x30</c>
     /// under the camera rotation, and each node's <c>(+0x04, +0x06, +0x08)</c> is the GTE vertex
     /// (world units &gt;&gt; 4, so the port projects <c>position + (node &lt;&lt; 4)</c>).</item>
@@ -178,41 +206,65 @@ public sealed partial class LevelScene
     /// <c>(SZ3 - 0x100) &amp; 0xFFFF</c> (<see cref="PointTileOrderKey"/>, matching the tag's 16-bit
     /// unsigned key at <c>gDrawObjectPointTiles.c:228-230</c>).</item>
     /// </list>
-    /// Not modelled: with <c>flags1A &amp; 0x100</c> the C takes the transform block from
-    /// <c>gGetObjectTransform</c> (<c>func_8003D9C4</c>, the owner's block or the emitter's own at
-    /// <c>+0x34</c>), culls its distance to the view anchor argument at <c>0x1FFFF</c> and rotates the
-    /// nodes by that block; the port culls against the mech and draws unrotated. One shipped record
-    /// uses the flag (M4A1, bank 1, column 0x61); see todo 180.
+    /// Not modelled: the C reads the owner block through live pointers (<c>gGetObjectTransform</c>);
+    /// the port keeps a copy on the emitter, refreshed by the spawning wiring. The block's own
+    /// composition of the two rotations in <c>func_8003D9F8</c> at spawn time is not modelled
+    /// either (that function is not decompiled in the reference; see todo 180).
     /// </remarks>
     private int QueuePeriodicParticles(Gte.Mat view, ref int drawOrder)
     {
         LastPointTiles.Clear();
         if (PeriodicParticlesDisabled || _periodicEmitters.Count == 0) return 0;
+        // gRunViewScenePasses.c:84,92 passes the active view position; gRunScreenModule.c:80 sets OFX.
+        var pass = Pass;
+        var origin = pass.Origin;
+        int passWidth = pass.ClipX1 - pass.ClipX0;
         int tiles = 0;
         for (int e = 0; e < _periodicEmitters.Count; e++)
         {
             var emitter = _periodicEmitters[e];
             if ((emitter.Flags0F & 8) != 0) continue; // gDrawPointTileList: node->flags & 8
+
+            // gDrawObjectPointTiles.c:57-83: with flags1A & 0x100 the block comes from
+            // gGetObjectTransform and its position at words 9..11 is what the 0x1FFFF view-anchor
+            // cull measures; without the flag the object position at +0x28..+0x30 is used.
+            Gte.Loaded? blockMatrix = null;
             if ((emitter.Flags1A & 0x100) != 0)
             {
+                int[] block = emitter.HasOwner ? emitter.OwnerBlock : emitter.Matrix;
+                int bx = block[9], by = block[10], bz = block[11];
                 int dist = MechMath.VectorLength3D(
-                    unchecked(emitter.PosX - MechWorld.X),
-                    unchecked(emitter.PosY - MechWorld.Y),
-                    unchecked(emitter.PosZ - MechWorld.Z));
+                    unchecked(bx - origin.X), unchecked(by - origin.Y), unchecked(bz - origin.Z));
                 if (dist > SpawnTableFactory.PlayerRange) continue;
+                // :84-105: the block rotation composes with the camera rotation and the block
+                // position replaces the object position, exactly like the flag-less branch's
+                // camera-only matrix. The nodes stay the GTE vertices, so this rotation applies to
+                // them (func_8001006C(slot, sp+0x10, 3) rotates the three matrix rows the same way).
+                blockMatrix = Gte.Load(ScriptRender.Compose(
+                    new Gte.Mat(block[..9], unchecked(bx - origin.X), unchecked(by - origin.Y),
+                        unchecked(bz - origin.Z)), view));
             }
 
             var style = PointTileStyle(emitter.Flags8D);
             for (var node = emitter.ActiveHead; node is not null; node = node.Next)
             {
-                int wx = unchecked(emitter.PosX + (node.X4 << 4));
-                int wy = unchecked(emitter.PosY + (node.Y6 << 4));
-                int wz = unchecked(emitter.PosZ + (node.Z8 << 4));
-                int lx = (wx - MechWorld.X) >> 4, ly = (wy - MechWorld.Y) >> 4, lz = (wz - MechWorld.Z) >> 4;
-                var placed = Gte.Load(ScriptRender.Compose(
-                    new Gte.Mat(IdentityRotation, lx << 4, ly << 4, lz << 4), view));
-                if (ProjectPointTile(placed) is not { } tile) continue;
-                var (sx, sy, sz) = tile;
+                (int X, int Y, int Z)? tile;
+                if (blockMatrix is { } placedByBlock)
+                {
+                    tile = ProjectPointTile(placedByBlock, node.X4, node.Y6, node.Z8, pass.Ofx, passWidth);
+                }
+                else
+                {
+                    int wx = unchecked(emitter.PosX + (node.X4 << 4));
+                    int wy = unchecked(emitter.PosY + (node.Y6 << 4));
+                    int wz = unchecked(emitter.PosZ + (node.Z8 << 4));
+                    int lx = (wx - origin.X) >> 4, ly = (wy - origin.Y) >> 4, lz = (wz - origin.Z) >> 4;
+                    tile = ProjectPointTile(Gte.Load(ScriptRender.Compose(
+                        new Gte.Mat(IdentityRotation, lx << 4, ly << 4, lz << 4), view)),
+                        ofx: pass.Ofx, width: passWidth);
+                }
+                if (tile is not { } projected) continue;
+                var (sx, sy, sz) = projected;
 
                 int size = node.SizeTier; // node+0x18 >> 13 for both width and height
                 uint colour = (uint)((node.R << 16) | (node.G << 8) | node.B);
@@ -259,7 +311,9 @@ public sealed partial class LevelScene
             LastPointTiles[item.TileIndex] = record with { Abr = abr };
         }
         if (PointTileRasterSuppressed || item.TileSize <= 0) return; // a 0x0 TILE covers no pixel
-        int x0 = item.TileX;
+        var pass = Pass;
+        // Sub-screen draw offset and draw area (gSubmitRenderFrame.c:251-289); 0 and [0, 0x140) solo.
+        int x0 = item.TileX + pass.OffsetX;
         int y0 = item.TileY;
         int size = item.TileSize;
         uint colour = item.BeamColour;
@@ -284,9 +338,9 @@ public sealed partial class LevelScene
             return;
         }
 
-        int maxX = Math.Min(Width - 1, x0 + size - 1);
+        int maxX = Math.Min(pass.ClipX1 - 1, x0 + size - 1);
         int maxY = Math.Min(Height - 1, y0 + size - 1);
-        int minX = Math.Max(0, x0);
+        int minX = Math.Max(pass.ClipX0, x0);
         int minY = Math.Max(0, y0);
         if (minX > maxX || minY > maxY) return;
 

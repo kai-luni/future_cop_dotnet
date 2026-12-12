@@ -78,16 +78,38 @@ audible in the same level, so the positional sound path itself works.
   (gAllocPrioritySoundVoice.c func_80046B04). Observation, not fixed: retail's pool is 24
   voices (gInitSoundPools.c:74) and compares priorities on the steal; the port caps at 16 and
   evicts the first one-shot.
-- No production code change was needed; `LevelSceneArmy.cs` documents the mapping.
+- Type-9 hover fire gate restored (`task/1209-128`): `gGetEntityHandlerForType.c:56-57`
+  routes type 9 to `gHandleTumblingFlyer` (`gHandleTumblingFlyer.c:70-73` ->
+  `gInitHoverEnemy` / `gUpdateHoverEnemy`). In `gUpdateHoverEnemy.c:182-196`, `f100`
+  advances unconditionally by `dt` whenever `fFA < 2` (not gated on movement) and toggles
+  between state 1 (`fFE`) and state 0 (`fFC`). However, `case 0` (`gUpdateHoverEnemy.c:211-238`)
+  only stays in `fFA == 0` into the attack-scheduler tail (`gUpdateHoverEnemy.c:371-374`:
+  `if (o->type == 0x25 || o->fFA == 0) gStepAttackScheduler(...)`) when `o->fC8 != 0`
+  (`gUpdateHoverEnemy.c:228-237`); when `o->fC8 == 0`, `case 0` immediately resets
+  `fFA = 1` and `f100 = max(0x4B0, (s16)fFE)`. `CsacHoverWorld.FindTargetEntity` in
+  `src/FutureCop.Game/CsacUnitSpawner.cs` previously returned `null`, keeping `o.C8` null
+  and bouncing `o.FA` back to `1` on the same tick `F100` expired. Restored
+  `CsacHoverWorld.FindTargetEntity` (`gUpdateHoverEnemy.c:171-175` -> `gFindTargetEntity` via
+  `EnemyAttackScheduler.FindTargetEntity` with live tracked-target refresh, `_attackOwner.Id`
+  isolation, pre-fire `SyncFromHoverMover`/`SyncAttackOwner`, and `RetireAttackOwner` on
+  retirement), and fixed `HoverEnemyTick.TickTargetBlock` (`src/FutureCop.Game/HoverEnemyTick.cs`)
+  to clear `o.C8 = null` when `FindTargetEntity` returns `null` (`gUpdateHoverEnemy.c:171-174`).
+- Regression & verification (`tests/FutureCop.Assets.Tests/ArmyFireSoundTests.cs`):
+  - `FreeStandingType9LobUnitFirePlaysSound0x51PositionallyAtTheShooter` drives CONFT records
+    6 (team 2) and 8 (team 1) through `LevelScene.AdvanceSoloFrame`, asserts `FA == 0` and
+    `C8 != null`, one `ArmySounds` request for `0x51` at `(unit.X, unit.Z)`, and one started
+    positional voice through `SfxMixer`.
+  - `HoverEnemyTickClearsTrackedTargetWhenRetargetSearchReturnsNull` verifies null-retarget
+    clearing of `C8`.
+  - Mutation checks: stubbing `CsacHoverWorld.FindTargetEntity` back to `null` turned both
+    type-9 lob cases red (2 failed, 6 passed, 0 skipped in `ArmyFireSoundTests`); omitting the
+    null clear in `HoverEnemyTick.TickTargetBlock` turned
+    `HoverEnemyTickClearsTrackedTargetWhenRetargetSearchReturnsNull` red (1 failed, 7 passed,
+    0 skipped); both files were restored byte-identically.
+  - Full `FutureCop.Assets.Tests` suite with `FC_REQUIRE_RETAIL=1`: 4651 passed, 0 failed, 0 skipped.
 
 ## Open
 
-- Type-9 lob units (records 6 / 8, key 4 → `0x51`) do not reach the fire tail in the port
-  within 6000 frames after a burst spawn: the scheduler only steps while the hover state
-  `fFA == 0` (gUpdateHoverEnemy.c:371, port `HoverEnemyTick.cs:328`), and the spawned unit
-  stays in state 1 with its `F100` timer frozen once it stops moving. Whether retail keeps the
-  same state duration is unverified; the acceptance for an artillery unit firing is therefore
-  not met by a live test (the id resolution of `0x51` is covered by the data test).
 - Personal audible playtest in `tools/FcMainMenu` has not occurred.
 - Whether retail itself is silent for the `0x00` ids is unverified: the C plays the
   word unconditionally (`8005F6E8.c:451-453`), so a `0x00` there also resolves to the

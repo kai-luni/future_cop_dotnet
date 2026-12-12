@@ -946,17 +946,20 @@ public sealed class PurchasePadSystem
     }
 
     // gDispatchTriggerAttachmentEntity.c:123-126: the message 6 of every type-14 entity consumes its
-    // +0x0C slots. Retail broadcasts message 6 over the culled table D_800A8F90 (800271A4.c:180); the
-    // port delivers it at the opening of the frame's pad phase to every loaded pad, because the pad
-    // walk of this port does not ride that table either - the scene tests the loaded pads directly,
-    // the same way messages 10/11 are driven. The phase sits after the pad phase's score sync and
-    // before the pad scripts, so an enable still lands on the frame after the command was sent and a
-    // slot-2 capture script that debits gGameSession[25] is not overwritten by the sync.
+    // +0x0C slots. Retail broadcasts message 6 over the culled table D_800A8F90 (800271A4.c:180),
+    // which the cull of 8004DF28.c:113-143 rebuilt from D_8009FA40 in that same frame, so a pad the
+    // distance test of :142 dropped does not consume its slots. The port walks that set
+    // (EntityWorld.Active) here for the pad class, in table order; a pad outside the range keeps its
+    // pairs queued for a later frame. The phase sits after the pad phase's score sync and before the
+    // pad scripts, so an enable still lands on the frame after the command was sent and a slot-2
+    // capture script that debits gGameSession[25] is not overwritten by the sync.
     internal void StepPadCommandSlots()
     {
-        foreach (var pad in _pads)
+        // D_800A8F90 is this frame's membership; a snapshot keeps the walk stable when a slot-2
+        // capture script spawns or retires an entity.
+        foreach (var active in _entityWorld.Active.ToArray())
         {
-            if (pad.Attachment is not PurchasePad.AttachmentEntity entity || entity.RuntimeId == 0)
+            if (active is not PurchasePad.AttachmentEntity entity || entity.RuntimeId == 0)
                 continue;
             entity.PadPhaseMessage = true;
             entity.HandleMessage(6, _entityWorld, null);

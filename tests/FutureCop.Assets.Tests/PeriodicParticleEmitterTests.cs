@@ -1094,4 +1094,326 @@ public sealed class PeriodicParticleEmitterTests
         Assert.Empty(level.PeriodicEmitters);
         Assert.Equal(0, level.PeriodicParticleTiles);
     }
+
+    // ---------------------------------------------------------------------------------------------
+    // flags1A & 0x100: the gGetObjectTransform block of the point-tile pass
+    // ---------------------------------------------------------------------------------------------
+
+    private const string M4A1Mission = "CW/M4A1.MIS";
+
+    /// <summary>
+    /// The owner block of a weapon-fire spawn in the port's shape: the arm instance for a muzzle
+    /// spawn, the shot's flight basis otherwise (<c>gWeaponFireDispatch.c:283-296</c> hands the shot
+    /// to gSpawnTypeAtOwner, whose anchor node points its <c>+0x34</c> shadow block at the owner's
+    /// <c>+0x28</c>, <c>gCreateModelNode.c:175-181</c>). 37 degrees off the model Z axis keeps the
+    /// rotated nodes away from the unrotated ones.
+    /// </summary>
+    private static Gte.Mat ShotOwnerBlock() => new(ShotMotion.FlightBasis(Shot.Aim(37.0)), 0, 0, 0);
+
+    /// <summary>
+    /// A kind-<c>0x5E</c> definition with <paramref name="flags32"/> at <c>+0x32</c>
+    /// (<c>gInitSpawnMotionState.c:118</c> copies that word into the object's <c>+0x1A</c>) and a
+    /// non-zero burst radius at <c>+0x5C</c> (object <c>+0xA0</c>,
+    /// <c>gSpawnEmitterParticles.c:170-186</c>), so the nodes sit off the block origin and the
+    /// block rotation moves them.
+    /// </summary>
+    private static byte[] RadialEmitterPayload(ushort flags32)
+    {
+        var payload = EmitterPayload(unk34: 5, unk36: 40, flags32: flags32);
+        BinaryPrimitives.WriteUInt16LittleEndian(payload.AsSpan(0x3E), 0x400); // heading
+        BinaryPrimitives.WriteUInt16LittleEndian(payload.AsSpan(0x46), 0x1000); // life
+        BinaryPrimitives.WriteUInt16LittleEndian(payload.AsSpan(0x4C), 0x400); // pitch low
+        BinaryPrimitives.WriteUInt16LittleEndian(payload.AsSpan(0x4E), 0x400); // pitch high
+        BinaryPrimitives.WriteUInt16LittleEndian(payload.AsSpan(0x50), 0x20);  // colour-delta scale
+        BinaryPrimitives.WriteUInt16LittleEndian(payload.AsSpan(0x5C), 0x400); // burst radius
+        return payload;
+    }
+
+    /// <summary>
+    /// The kind-<c>0x5E</c> definition anchored to a fired shot: long-lived (127 periodic bursts at
+    /// the <c>(0x100 * 75) &gt;&gt; 10 = 18</c>-tick interval, a <c>(0x8000 * 75) &gt;&gt; 14 = 150</c>-tick
+    /// countdown at <c>+0x04</c> and child type <c>0x33</c> at <c>+0x06</c>, gInitSpawnMotionState.c:105-107)
+    /// with <c>+0x32</c> bit <c>0x1000</c> clear, so an owner retirement must drain the live
+    /// particles instead of retiring the emitter on the spot (gStepSpawnNodeTimers.c:131-141).
+    /// </summary>
+    private static byte[] AnchoredEmitterPayload()
+    {
+        var payload = EmitterPayload(unk28: 0x7F);
+        payload[0x15] = 0x33;                                                    // child type
+        BinaryPrimitives.WriteInt32LittleEndian(payload.AsSpan(0x24), 0x8000);   // countdown source
+        return payload;
+    }
+
+    /// <summary>
+    /// Spawns one kind-<c>0x5E</c> record through the production factory of the M4A1 mission - the
+    /// shipped record when <paramref name="payload"/> is null, else a full <c>0x60</c>-byte
+    /// definition - with <paramref name="ownerBlock"/> as the owner's transform block, registers
+    /// the emitter with the scene's own spawn hook and renders one frame. <paramref name="withOwner"/>
+    /// and <paramref name="withBlock"/> pick the three owner cases: owner plus block, no owner, and
+    /// an owner whose request carries no block.
+    /// </summary>
+    private static (LevelScene Scene, PeriodicParticleEmitter Emitter, List<(int X, int Y, int Z)> Tiles)
+        RenderSpawnedEmitter(byte[] mission, byte[]? payload, byte column, Gte.Mat ownerBlock, int offset,
+            bool withOwner = true, bool withBlock = true)
+    {
+        var factory = payload is null
+            ? SpawnTableFactory.FromMission(mission)
+            : new SpawnTableFactory(new[]
+            {
+                new SpawnTableRecord(PeriodicParticleEmitter.KindByte, column, 0, 1, payload),
+            });
+        factory.Random = () => 0x12345678u;
+        var scene = new LevelScene(Path.Combine(LevelTerrainTests.FindDisc()!, M4A1Mission));
+        var (mx, my, mz) = scene.MechWorld;
+        var at = (mx + offset, my, mz + offset);
+        var created = new List<SpawnedTableObject>();
+        var outcome = factory.SpawnTypeAtOwner(column, 1, at, new[] { (at.Item1, at.Item3) }, created,
+            owner: withOwner ? at : null, ownerBlock: withOwner && withBlock ? ownerBlock.W : null);
+        Assert.True(SpawnTableFactory.IsCreated(outcome), outcome.ToString());
+        var emitter = Assert.Single(created).PeriodicEmitter!;
+        scene.RegisterPeriodicEmitter(emitter);
+        scene.Render(new LevelCamera());
+        Assert.Equal(scene.PeriodicParticleTiles, scene.LastPointTiles.Count);
+        return (scene, emitter, scene.LastPointTiles.Select(t => (t.X, t.Y, t.Sz3)).ToList());
+    }
+
+    /// <summary>
+    /// <c>gDrawObjectPointTiles.c:57-105</c>: with <c>flags1A &amp; 0x100</c> the C builds the GTE
+    /// matrix from the block <c>gGetObjectTransform</c> returns - camera rotation composed with the
+    /// block's basis, translation from the block position (<c>:84-105</c>,
+    /// <c>func_8001006C(slot, sp+0x10, 3)</c> rotates the basis rows) - and the node words at
+    /// <c>+0x04..+0x08</c> stay the rtps vertex, so the block rotation turns each node around the
+    /// block origin. Without the flag (<c>:108-158</c>) only the camera rotation and the object
+    /// position <c>+0x28..+0x30</c> enter and the node stays unrotated.
+    /// </summary>
+    [MissionFact(M4A1Mission)]
+    public void NodesRotateByTheOwnerBlockOnlyWithFlags1A0x100()
+    {
+        byte[] mission = File.ReadAllBytes(RetailMissions.Find(M4A1Mission)!);
+        var flagged = RadialEmitterPayload(0x100);
+        var unflagged = RadialEmitterPayload(0x0000);
+
+        var (_, flaggedRotated, rotatedTiles) =
+            RenderSpawnedEmitter(mission, flagged, 0x61, ShotOwnerBlock(), 0x900);
+        var (_, flaggedPlain, plainTiles) =
+            RenderSpawnedEmitter(mission, flagged, 0x61, Gte.Mat.Identity(0, 0, 0), 0x900);
+        var (_, unflaggedRotated, unflaggedRotatedTiles) =
+            RenderSpawnedEmitter(mission, unflagged, 0x61, ShotOwnerBlock(), 0x900);
+        var (_, unflaggedPlain, unflaggedPlainTiles) =
+            RenderSpawnedEmitter(mission, unflagged, 0x61, Gte.Mat.Identity(0, 0, 0), 0x900);
+
+        Assert.Equal((ushort)0x0100, flaggedRotated.Flags1A);
+        Assert.Equal((ushort)0x0000, unflaggedRotated.Flags1A);
+        Assert.True(flaggedRotated.HasOwner);
+        // The block the wiring recorded is the owner's: the shot basis, at the spawn position.
+        Assert.Equal(ShotOwnerBlock().W, flaggedRotated.OwnerBlock[..9]);
+        Assert.Equal(flaggedRotated.OwnerBlock[..9], unflaggedRotated.OwnerBlock[..9]);
+        // The nodes really sit off the block origin, so the rotation acts on them.
+        Assert.All(flaggedRotated.ActiveParticles, n => Assert.NotEqual((0, 0, 0), (n.X4, n.Y6, n.Z8)));
+
+        // Flags1A & 0x100 taken: 5 nodes of size tier 7, every one rotated by the 37-degree block.
+        Assert.Equal(5, rotatedTiles.Count);
+        Assert.All(rotatedTiles, t => Assert.Equal((108, 117, 0x1DEE), t));
+        // The same record with the identity block: the unrotated projection of the same nodes.
+        Assert.Equal(5, plainTiles.Count);
+        Assert.All(plainTiles, t => Assert.Equal((210, 175, 0x19B0), t));
+        Assert.NotEqual(plainTiles, rotatedTiles);
+
+        // Flags1A & 0x100 not taken: the block basis is ignored, rotated or not.
+        Assert.Equal(5, unflaggedPlainTiles.Count);
+        Assert.All(unflaggedPlainTiles, t => Assert.Equal((210, 175, 0x19B0), t));
+        Assert.Equal(unflaggedPlainTiles, unflaggedRotatedTiles);
+        Assert.NotEqual(Gte.Mat.Identity(0, 0, 0).W, unflaggedRotated.OwnerBlock[..9]);
+    }
+
+    /// <summary>
+    /// The one shipped record with <c>flags1A &amp; 0x100</c> (M4A1, bank 1, column <c>0x61</c>):
+    /// its 80 nodes carry a zero offset (<c>+0x5C</c> is 0, so <c>gSpawnEmitterParticles.c:170-173</c>
+    /// stores <c>0, 0, 0</c>), so the block rotation turns them around themselves and the tile is the
+    /// block origin. The block position equals the emitter position for a table spawn
+    /// (<c>gSpawnObjectFromTable.c:368-381</c> copies the placement block over <c>+0x34</c>), so the
+    /// 0x1FFFF cull measures the same point either way; the frame still shows the emitted tiles
+    /// because the draw now places the nodes relative to the block instead of adding the block
+    /// position a second time.
+    /// </summary>
+    [MissionFact(M4A1Mission)]
+    public void ShippedM4A1Column61RecordDrawsItsNodesAtTheOwnerBlockThroughTheFramePath()
+    {
+        byte[] mission = File.ReadAllBytes(RetailMissions.Find(M4A1Mission)!);
+        var record = EnemySpawnTable.ScanBankRecords(mission, 1).Single(r => r.Column == 0x61);
+        Assert.Equal(PeriodicParticleEmitter.KindByte, record.Kind);
+        Assert.Equal((ushort)0x0100, BinaryPrimitives.ReadUInt16LittleEndian(record.Payload.AsSpan(0x32)));
+        Assert.Equal((ushort)0, BinaryPrimitives.ReadUInt16LittleEndian(record.Payload.AsSpan(0x5C)));
+
+        var (_, emitter, tiles) = RenderSpawnedEmitter(mission, null, 0x61, ShotOwnerBlock(), 0x900);
+
+        Assert.Equal(80, emitter.ActiveCount);
+        Assert.All(emitter.ActiveParticles, n => Assert.Equal((0, 0, 0), (n.X4, n.Y6, n.Z8)));
+        Assert.Equal(80, tiles.Count);
+        Assert.All(tiles, t => Assert.Equal((171, 134, 0x1C92), t));
+
+        // The 0x1FFFF cut measures the block position: the same record spawned 0x30000 units away
+        // from the view anchor queues no tile, although its own player-range gate passed.
+        var (fartherScene, farther, fartherTiles) =
+            RenderSpawnedEmitter(mission, null, 0x61, ShotOwnerBlock(), 0x30000);
+        Assert.True(farther.ActiveCount > 0);
+        Assert.Empty(fartherTiles);
+        Assert.Equal(0, fartherScene.PeriodicParticleTiles);
+    }
+
+    /// <summary>
+    /// <c>gGetObjectTransform</c> never answers an identity block at the world origin: an owned spawn
+    /// whose request carries no basis still culls on the owner position, the point the object
+    /// position <c>+0x28..+0x30</c> gave before the owner block existed. The shipped
+    /// <c>flags1A &amp; 0x100</c> record (M4A1 bank 1, column <c>0x61</c>) queues its 80 tiles for
+    /// owner plus block, for no owner and for an owner without a block; without the factory's
+    /// owner-position fallback the third case keeps <c>(0,0,0)</c> and queues none.
+    /// </summary>
+    [MissionFact(M4A1Mission)]
+    public void OwnedSpawnWithoutAnOwnerBlockCullsOnTheOwnerPosition()
+    {
+        byte[] mission = File.ReadAllBytes(RetailMissions.Find(M4A1Mission)!);
+
+        var (_, withBlockEmitter, withBlockTiles) =
+            RenderSpawnedEmitter(mission, null, 0x61, ShotOwnerBlock(), 0x900);
+        var (_, noOwnerEmitter, noOwnerTiles) =
+            RenderSpawnedEmitter(mission, null, 0x61, ShotOwnerBlock(), 0x900, withOwner: false);
+        var (scene, noBlockEmitter, noBlockTiles) =
+            RenderSpawnedEmitter(mission, null, 0x61, ShotOwnerBlock(), 0x900, withBlock: false);
+
+        Assert.True(withBlockEmitter.HasOwner);
+        Assert.False(noOwnerEmitter.HasOwner);
+        Assert.True(noBlockEmitter.HasOwner);
+        // The third case records the owner position under the identity rotation, not the origin.
+        var (mx, my, mz) = scene.MechWorld;
+        Assert.Equal(new[] { mx + 0x900, my, mz + 0x900 }, noBlockEmitter.OwnerBlock[9..12]);
+        Assert.Equal(Gte.Mat.Identity(0, 0, 0).W[..9], noBlockEmitter.OwnerBlock[..9]);
+        // A supplied block still wins unchanged.
+        Assert.Equal(ShotOwnerBlock().W, withBlockEmitter.OwnerBlock[..9]);
+
+        // The same non-zero tile count for all three.
+        Assert.Equal(80, withBlockEmitter.ActiveCount);
+        Assert.Equal(80, withBlockTiles.Count);
+        Assert.Equal(withBlockTiles, noOwnerTiles);
+        Assert.Equal(withBlockTiles, noBlockTiles);
+    }
+
+    /// <summary>
+    /// The <see cref="LevelWeapons"/> wiring of the owner block. An owned weapon-effect spawn reaches
+    /// its emitter through <c>SpawnEffect</c>'s <c>CreateFromTable</c> call, which hands the owner basis
+    /// it already built for the ribbon emitter to gSpawnTypeAtOwner, and <c>SyncPeriodicEmitters</c>
+    /// then re-reads the live shot every frame. No shipped weapon spawns the disc's one
+    /// <c>flags1A &amp; 0x100</c> record (M4A1 bank 1, column <c>0x61</c>; see the board file's
+    /// <c>## Open</c>), so the test installs that record's shape - kind <c>0x5E</c> with
+    /// <c>+0x32 = 0x0100</c> - at the secondary column of the shipped weapon <c>0x13</c>, whose
+    /// effect spawn is owned by the projectile it just created.
+    /// </summary>
+    [ConftFact]
+    public void WeaponEffectSpawnCarriesTheShotBasisAndTheSyncFollowsTheLiveShot()
+    {
+        var (_, scene) = OpenLevel(0, "CONFT.MIS");
+        var weapons = scene.Weapons!;
+        weapons.SpawnFactory = new SpawnTableFactory(new[]
+        {
+            new SpawnTableRecord(PeriodicParticleEmitter.KindByte, 0x6E, 0, 1, RadialEmitterPayload(0x0100)),
+        });
+        weapons.SpawnFactory.Random = () => 0x12345678u;
+        weapons.Equip(new byte[] { 0x13, 1, 0 });
+        Assert.Equal(0x6E, weapons.RecordOf(0)!.HalfA.SecondaryColumn);
+
+        Assert.Equal(1, weapons.Advance(scene.Walker!, scene.Parts, WeaponInput.PrimaryMask));
+
+        var shot = Assert.Single(weapons.Shots);
+        var effect = Assert.Single(weapons.EffectSpawns);
+        Assert.Equal((0x6E, shot), (effect.Column, effect.AnchorShot));
+        var emitter = Assert.IsType<PeriodicParticleEmitter>(effect.PeriodicEmitter);
+        Assert.Equal((ushort)0x0100, emitter.Flags1A);
+        Assert.True(emitter.HasOwner);
+        // The block gGetObjectTransform walks to: the shot's flight basis, not the identity, and its
+        // position at the muzzle rather than a bare translation.
+        Assert.Equal(ShotMotion.FlightBasis(shot.Direction), emitter.OwnerBlock[..9]);
+        Assert.NotEqual(Gte.Mat.Identity(0, 0, 0).W[..9], emitter.OwnerBlock[..9]);
+        var spawnAt = (shot.X, shot.Y, shot.Z);
+        Assert.Equal(new[] { spawnAt.X, spawnAt.Y, spawnAt.Z }, emitter.OwnerBlock[9..12]);
+
+        // The re-sync reads the live shot: the block translation follows it away from the spawn point.
+        weapons.AdvanceShots(4);
+        var moved = Assert.Single(weapons.Shots);
+        Assert.NotEqual(spawnAt, (moved.X, moved.Y, moved.Z));
+        weapons.SyncPeriodicEmitters(RetailClock.TicksPerFrame, advanceStandalone: false, null);
+        Assert.Equal(new[] { moved.X, moved.Y, moved.Z }, emitter.OwnerBlock[9..12]);
+        Assert.Equal(ShotMotion.FlightBasis(moved.Direction), emitter.OwnerBlock[..9]);
+    }
+
+    /// <summary>
+    /// The owner-retirement transition through the scene instead of a direct call: the shipped weapon
+    /// <c>0x13</c> fires a shot that carries its kind-<c>0x5E</c> secondary spawn, the shot dies on its
+    /// leash through <see cref="LevelWeapons.AdvanceShots"/>, and the scene's own
+    /// <see cref="LevelWeapons.SyncPeriodicEmitters"/> (the call of
+    /// <c>LevelSceneParticles.AdvancePeriodicEmitters</c>) retires the emitter owner through
+    /// <c>gStepSpawnNodeTimers.c:131-141</c>. That retirement is the full <c>func_8003CA80</c>
+    /// (<c>gRetireSpawnSlot.c:41-52</c>, host <c>tests/host/leaf_thirty_harness.c:609-639</c>,
+    /// <c>@leaf 8003CA80</c>): message 7, <c>Unk07 (+0x07) = -1</c>, <c>IntervalTicks (+0x14) = 0</c>,
+    /// <c>Unk06 (+0x06) = 0</c>, <c>Unk04 (+0x04) = -1</c> and <c>Flags0F (+0x0F) |= 2</c>, keeping an
+    /// unrelated flag bit. <c>+0x32</c> bit <c>0x1000</c> stays clear, so only the teardown branch
+    /// runs and the live particles still drain (<c>gStepSpawnNodeTimers.c:131-141</c> raises bit 0
+    /// only with that flag); the assertions run right after the synchronization, before any further
+    /// emitter tick could hide a missed reset.
+    /// </summary>
+    [ConftFact]
+    public void ShotRetirementThroughAdvanceShotsResetsTheAnchoredEmitterThroughTheSceneSync()
+    {
+        var (_, scene) = OpenLevel(0, "CONFT.MIS");
+        var weapons = scene.Weapons!;
+        weapons.SpawnFactory = new SpawnTableFactory(new[]
+        {
+            new SpawnTableRecord(PeriodicParticleEmitter.KindByte, 0x6E, 0, 1, AnchoredEmitterPayload()),
+        });
+        weapons.SpawnFactory.Random = () => 0x12345678u;
+        weapons.Equip(new byte[] { 0x13, 1, 0 });
+        Assert.Equal(0x6E, weapons.RecordOf(0)!.HalfA.SecondaryColumn);
+
+        Assert.Equal(1, weapons.Advance(scene.Walker!, scene.Parts, WeaponInput.PrimaryMask));
+
+        var shot = Assert.Single(weapons.Shots);
+        var effect = Assert.Single(weapons.EffectSpawns);
+        Assert.Equal((0x6E, shot), (effect.Column, effect.AnchorShot));
+        var emitter = Assert.IsType<PeriodicParticleEmitter>(effect.PeriodicEmitter);
+        Assert.Equal((ushort)0x0000, emitter.Flags1A); // the drain branch, not the immediate retire
+        Assert.True(emitter.HasOwner);
+
+        // Distinguishing pre-retirement values, seeded once the owner link above holds: a long-lived
+        // emitter (127 bursts, 18-tick interval, 150-tick countdown, child type 0x33), so every field
+        // func_8003CA80 writes differs from its reset value. Flags0F bit 0x10 belongs to no timer
+        // branch of func_8003CAE4, so a flags assignment instead of the OR would drop it.
+        emitter.Flags0F |= 0x10;
+        byte flagsBefore = emitter.Flags0F;
+        Assert.Equal(0, flagsBefore & 2);
+        Assert.Equal(0x33, emitter.Unk06);
+        Assert.Equal((short)150, emitter.Unk04);
+        Assert.Equal(127, emitter.Unk07);
+        Assert.Equal((short)18, emitter.IntervalTicks);
+
+        // Retire the shot the way the level does, one 60 Hz frame at a time. Nothing touches the
+        // emitter until the scene's synchronization runs.
+        int frames = 0;
+        while (weapons.Shots.Count > 0 && frames++ < 600) weapons.AdvanceShots(1);
+        Assert.Empty(weapons.Shots);
+        Assert.True(shot.Expired);
+        Assert.Single(weapons.EffectSpawns);
+        Assert.False(emitter.OwnerRetired);
+        Assert.False(emitter.IsRetired);
+
+        weapons.SyncPeriodicEmitters(RetailClock.TicksPerFrame, advanceStandalone: false, null);
+
+        Assert.True(emitter.OwnerRetired);
+        Assert.Equal(-1, emitter.Unk04);
+        Assert.Equal(0, emitter.Unk06);
+        Assert.Equal(-1, emitter.Unk07);
+        Assert.Equal((short)0, emitter.IntervalTicks);
+        Assert.Equal((byte)(flagsBefore | 2), emitter.Flags0F);
+        Assert.Equal(0, emitter.Flags0F & 1);
+        // The drain-branch entry stays registered until its live particles are gone.
+        Assert.Same(emitter, Assert.Single(weapons.EffectSpawns).PeriodicEmitter);
+    }
 }

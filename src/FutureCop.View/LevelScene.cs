@@ -53,8 +53,8 @@ public sealed partial class LevelScene
     public const int Focal = 0x200;
     /// <summary>
     /// Solo GTE OFX/OFY (gRunScreenModule.c:80, <c>gSetGeomOffsetAndH(0xA0, 0x78, 0x200)</c> for one
-    /// player). The view passes read the OFX of <see cref="ViewPass"/> instead; this constant stays
-    /// for <c>LevelSceneParticles.ProjectPointTile</c>, whose half-screen projection is todo 213.
+    /// player). The view passes and <c>LevelSceneParticles.ProjectPointTile</c> read the OFX of
+    /// <see cref="ViewPass"/>; this constant stays as the solo default.
     /// </summary>
     private const int Ofx = 160 << 16, Ofy = 120 << 16;
 
@@ -227,10 +227,28 @@ public sealed partial class LevelScene
     private int _lastCameraAngle;
     private bool _hasEye;
 
+    /// <summary>
+    /// Optional second listener override for split sessions (<c>D_800A1920[1]</c>); defaults to
+    /// <see cref="SecondPlayer"/> X/Z and <see cref="SecondChaseCamera"/> yaw.
+    /// </summary>
+    public Func<(int X, int Z, int Angle)>? SecondSoundListener { get; set; }
+
+    // gSetPositionAngleEntry (func_80045884, gSetPositionAngleEntry.c:39): (angle + 0x1000) % 0x1000.
+    private static int NormalizeListenerAngle(int angle) => ((angle % 0x1000) + 0x1000) % 0x1000;
+
     private (int X, int Z, int Angle) DefaultSoundListener()
     {
         var (x, _, z) = _hasEye ? Eye : (MechWorld.X, MechWorld.Y, MechWorld.Z);
-        return (x, z, _lastCameraAngle);
+        int angle = _hasEye
+            ? _lastCameraAngle
+            : ChaseCamera.HasCamera ? NormalizeListenerAngle(ChaseCamera.CameraYaw) : _lastCameraAngle;
+        return (x, z, angle);
+    }
+
+    private (int X, int Z, int Angle) DefaultSecondSoundListener(MechBody second)
+    {
+        int angle = SecondChaseCamera.HasCamera ? NormalizeListenerAngle(SecondChaseCamera.CameraYaw) : 0;
+        return (second.X, second.Z, angle);
     }
 
     /// <summary>
@@ -238,18 +256,22 @@ public sealed partial class LevelScene
     /// 8005F6E8.c:452, the elevator stop sound 80041880.c:255, ...): plays the effect through
     /// <see cref="SfxMixer"/> with the active view as listener. The channel word (arg, -1 in
     /// retail) has no port counterpart; the voice class is always the one-shot class 1. In a split
-    /// session the live second player's record (D_800A1920[1], gRunGameFrameLoop.c:143-172) is the
-    /// second listener, so func_800458E8 case 2 measures both players and keeps the source at the
-    /// greater of the two volumes; the pan stays player 1's.
+    /// session both live listener records (D_800A1920[0]/[1], gRunGameFrameLoop.c:143-168) supply
+    /// their world X/Z and view yaw to func_800458E8 case 2 and func_800460D4.
     /// </summary>
     private void PlayWorldSound(int id, int x, int z, int arg)
     {
         if (SfxMixer is not { } mixer) return;
         var (lx, lz, langle) = SoundListener?.Invoke() ?? DefaultSoundListener();
         if (_secondPlayer is { } second && (_walkerWorld?.Players ?? 1) >= 2)
-            mixer.PlayPositionalEffect(unchecked((byte)id), x, z, lx, lz, langle, second.X, second.Z);
+        {
+            var (lx2, lz2, langle2) = SecondSoundListener?.Invoke() ?? DefaultSecondSoundListener(second);
+            mixer.PlayPositionalEffect(unchecked((byte)id), x, z, lx, lz, langle, lx2, lz2, langle2);
+        }
         else
+        {
             mixer.PlayPositionalEffect(unchecked((byte)id), x, z, lx, lz, langle);
+        }
     }
 
     /// <summary>
@@ -686,6 +708,9 @@ public sealed partial class LevelScene
         // before LoadFromMission runs any inline load scripts (e.g., CONFT.MIS Cact 287..297 gate on gs[3] == 1).
         var vmState = new RpnsVmState();
         vmState.InitRetailRandomState(_csacSpawner.Random); // 80069B58.c:47-54
+        // gInitializeMissionModule (func_80024A24, gInitializeMissionModule.c:192-193) calls
+        // gInitReciprocalTable -> gSeedPrng(0x457) (then gSeedPrng(gGlobalTick) / demo seed, not modeled here).
+        _secondaryPrng.Seed(SecondaryPrng.DefaultSeed);
         vmState.GameSession[RpnsVmState.SessionPlayerCount] = 1;
         // Script event ring gates (D_800A0BC0 producers, gAppendScriptEvent.c:52-53): the live
         // screen state word D_8009FA00 (5 while loading, 4 in the running loop) and the voice
@@ -1688,7 +1713,12 @@ public sealed partial class LevelScene
         _secondSlots = slots;
         _pickups.AttachSecondPlayer(PlayerResupplyState.ForWalker(slots,
             () => SecondPlayerUnit?.Health ?? 0,
-            v => { if (SecondPlayerUnit is { } unit) unit.Health = (short)v; },
+            v =>
+            {
+                if (SecondPlayerUnit is not { } unit) return;
+                unit.Health = (short)v;
+                OnPlayerGauge(unit, unit.Health);
+            },
             () => SecondPlayerUnit?.MaxHealth ?? 0), _sharedResupplyGaugesBlocked);
     }
 
@@ -2015,6 +2045,15 @@ public sealed partial class LevelScene
     private readonly Dictionary<SceneProp, SceneNodeState> _sceneNodeStates = new();
 
     /// <summary>
+    /// Secondary PRNG stream (<c>func_800196C4</c>, <c>gAdvanceSecondaryPrng.c</c>), seeded with
+    /// <c>0x457</c> (<c>gInitReciprocalTable</c> <c>func_80019828</c> -&gt; <c>gSeedPrng</c> <c>func_800197A8</c>)
+    /// for the scene-node ping-pong reload (<c>gDrawCellWindowModels.c:163,166</c>).
+    /// </summary>
+    private readonly SecondaryPrng _secondaryPrng = new();
+
+    internal SecondaryPrng SecondaryRandom => _secondaryPrng;
+
+    /// <summary>
     /// Node state of <paramref name="prop"/>, created on first use from the record's flag byte
     /// (<c>gSpawnSceneNode.c:246-270</c>). The state outlives a frame: script commands and the
     /// animation timer are node words, not per-frame values.
@@ -2270,8 +2309,9 @@ public sealed partial class LevelScene
             // func_8005A190: the gauge fill machine's edges play gPlayGaugeEdgeSound (func_8005A154).
             Gauge = OnPlayerGauge,
             // gRetirePlayerUnit:100 sound 0x41; retail gates it on gGameSession->active == 1
-            // (D_8009FA94+0x5C, the Csac spawner's SessionActive in Precinct Assault).
-            Sound = (_, id) => { if (_csacSpawner is { SessionActive: 1 }) PlayPlayerOneShot(id); },
+            // (D_8009FA94+0x5C, the Csac spawner's SessionActive in Precinct Assault) and passes the
+            // retiring entity o as the effect's owner (func_80046C84).
+            Sound = (unit, id) => { if (_csacSpawner is { SessionActive: 1 }) PlayPlayerOneShot(id, unit); },
             Respawned = _ =>
             {
                 // gRespawnPlayerEntity:169-171 refills the three weapon slots before the animation reset.
@@ -2285,7 +2325,9 @@ public sealed partial class LevelScene
         {
             Checkpoint = (body.X, body.Y, body.Z),
         };
-        _playerGaugeState = InitialPlayerGaugeState(_playerUnit.Health, _playerUnit.MaxHealth);
+        _playerEntitySlots[0] = _playerUnit;
+        _playerGauges[0].CopyFrom(GaugeEdgeState.DefaultTemplateBytes);
+        _playerGauges[0].InitHudGauge(_playerUnit.Health, _playerUnit.MaxHealth);
         UpdatePlayerTarget(Actor.Id, body, _playerWeaponInput);
         UpdateCameraGroundAnchors();
         if (_purchasePads is { } pads) pads.TargetCandidatesStale = true;
@@ -2315,8 +2357,11 @@ public sealed partial class LevelScene
             Retired = OnPlayerRetired,
             FirstTeamRetirement = OnFirstTeamRetirement,
             SpawnTypeAtOwner = RecordPlayerSpawnTypeAtOwner,
-            // gRetirePlayerUnit:100 sound 0x41, gated on gGameSession->active == 1 like P1's.
-            Sound = (_, id) => { if (_csacSpawner is { SessionActive: 1 }) PlayPlayerOneShot(id); },
+            // func_8005A190: the gauge fill machine's edges play gPlayGaugeEdgeSound (func_8005A154).
+            Gauge = OnPlayerGauge,
+            // gRetirePlayerUnit:100 sound 0x41, gated on gGameSession->active == 1 like P1's and
+            // carrying P2's own entity as the effect owner.
+            Sound = (unit, id) => { if (_csacSpawner is { SessionActive: 1 }) PlayPlayerOneShot(id, unit); },
             // gRespawnPlayerEntity:176 gResetCompoundEntityAnimation on P2's own body.
             Respawned = _ => ResetWalkerForRespawn(body),
         })
@@ -2324,6 +2369,9 @@ public sealed partial class LevelScene
             SlotC1 = 1,
             Checkpoint = (body.X, body.Y, body.Z),
         };
+        _playerEntitySlots[1] = _secondPlayerUnit;
+        _playerGauges[1].CopyFrom(GaugeEdgeState.DefaultTemplateBytes);
+        _playerGauges[1].InitHudGauge(_secondPlayerUnit.Health, _secondPlayerUnit.MaxHealth);
         AttachSecondPlayer(body, actor.Id);
         _walkerWorld.Players = 2;
         UpdateCameraGroundAnchors();
@@ -2495,41 +2543,66 @@ public sealed partial class LevelScene
     public ChaseCameraState ChaseCamera { get; } = new();
 
     /// <summary>
-    /// The gauge record's edge sound byte <c>+0x13</c> of the default template D_8009AFA0
-    /// (word 0x0E140002), played by <c>gPlayGaugeEdgeSound</c> (func_8005A154) on both edges of the
-    /// fill machine. The per-slot second argument of func_80046C84 has no port counterpart.
+    /// Test observer at the <c>gPlayNonpositionalSoundEffect(id, owner)</c> (<c>func_80046C84</c>)
+    /// boundary so tests can verify the cue byte and owning player entity alongside the mixer's
+    /// recorded origin pan in <see cref="SfxMixer"/>.
     /// </summary>
-    private const int GaugeEdgeSound = 0x0E;
+    internal Action<byte, PlayerUnit?>? OnPlayerOneShot { get; set; }
 
     /// <summary>func_80046C84 (gPlayNonpositionalSoundEffect): a non-positional one-shot through the level mixer.</summary>
-    private void PlayPlayerOneShot(int id) => SfxMixer?.PlayEffect(unchecked((byte)id));
+    private void PlayPlayerOneShot(int id) => PlayPlayerOneShot(id, owner: null);
+
+    /// <summary>
+    /// func_80046C84 (gPlayNonpositionalSoundEffect(id, owner)): carries the cue byte and owning
+    /// player entity to the effect boundary. An owner reaches gPlaySpatialSoundBankSlot's entity
+    /// argument (gPlayNonpositionalSoundEffect.c:46) and takes the (0, 0) origin mix of func_800458E8
+    /// (todo 220); an anonymous effect plays the same centre mix as before.
+    /// </summary>
+    private void PlayPlayerOneShot(int id, PlayerUnit? owner)
+    {
+        byte effectId = unchecked((byte)id);
+        OnPlayerOneShot?.Invoke(effectId, owner);
+        if (owner is null) SfxMixer?.PlayEffect(effectId);
+        else SfxMixer?.PlayEffectForOwner(effectId, unchecked((sbyte)owner.SlotC1));
+    }
 
     // The three-state fill machine of func_8005A190 over the player's HUD gauge: gInitHudGauge
     // (func_8005A0C4) starts a full gauge in state 2 with limit = maxHealth / 3.
     internal static int InitialPlayerGaugeState(int health, int maxHealth)
     {
-        int value = Math.Max(0, health);
-        return value > maxHealth / 3 ? 2 : value > 0 ? 1 : 0;
+        var gauge = GaugeEdgeState.FromDefaultTemplate();
+        gauge.InitHudGauge(health, maxHealth);
+        return gauge.State;
     }
 
-    private int _playerGaugeState = 2;
+    private readonly GaugeEdgeState[] _playerGauges =
+    {
+        GaugeEdgeState.FromDefaultTemplate(),
+        GaugeEdgeState.FromDefaultTemplate(),
+    };
+    private readonly PlayerUnit?[] _playerEntitySlots = new PlayerUnit?[2];
 
-    /// <summary>Player gauge state at player-info +0x64, maintained by gSetEntityGaugeValue.</summary>
-    public int PlayerGaugeState => _playerGaugeState;
+    /// <summary>Player 1 gauge state at player-info +0x64, maintained by gSetEntityGaugeValue.</summary>
+    public int PlayerGaugeState => _playerGauges[0].State;
+
+    /// <summary>Player 2 gauge state at player-info +0x64, maintained by gSetEntityGaugeValue.</summary>
+    public int SecondPlayerGaugeState => _playerGauges[1].State;
+
+    /// <summary>Per-slot gauge record (<c>D_8009FA58[slot]-&gt;unkAC + 0x54</c>) for tests.</summary>
+    internal GaugeEdgeState GetPlayerGauge(int slot) => _playerGauges[slot];
 
     /// <summary>
     /// The <see cref="PlayerUnitHooks.Gauge"/> listener, i.e. <c>gSetEntityGaugeValue(info, 0, value)</c>
-    /// (func_8005A190, <c>src/game/gpu-2d-hud/gSetEntityGaugeValue.c</c>): value at or above the limit
-    /// is state 2, coming down from 2 is state 1 with an edge sound, and state 1 at zero is state 0
-    /// with an edge sound.
+    /// (func_8005A190, <c>src/game/gpu-2d-hud/gSetEntityGaugeValue.c</c>) followed on a falling edge
+    /// by <c>gPlayGaugeEdgeSound(info, gauge)</c> (func_8005A154, <c>src/game/platform/gPlayGaugeEdgeSound.c:46</c>),
+    /// which forwards the unsigned byte at gauge <c>+0x13</c> and <c>gPlayerEntities[object-&gt;side]</c>.
     /// </summary>
     private void OnPlayerGauge(PlayerUnit unit, int value)
     {
-        int v = Math.Max(0, value);
-        int limit = (int)unit.MaxHealth / 3;
-        if (v >= limit) { _playerGaugeState = 2; return; }
-        if (_playerGaugeState == 2) { _playerGaugeState = 1; PlayPlayerOneShot(GaugeEdgeSound); }
-        else if (_playerGaugeState == 1 && v <= 0) { _playerGaugeState = 0; PlayPlayerOneShot(GaugeEdgeSound); }
+        sbyte side = unchecked((sbyte)unit.SlotC1);
+        if ((uint)side >= (uint)_playerGauges.Length) return;
+        GaugeEdgeState.SetValue<PlayerUnit?>(side, _playerGauges[side], value, _playerEntitySlots,
+            (sound, owner) => PlayPlayerOneShot(sound, owner));
     }
 
     /// <summary>The attached walker body, so callers can read its health for the HUD.</summary>
@@ -3299,10 +3372,8 @@ public sealed partial class LevelScene
     /// <remarks>
     /// Afterwards player 1's view is current again (eye, view matrix, listener yaw, the frame
     /// counters and the scene-node diagnostics), as retail re-selects player 1's view record after the sub-screens
-    /// (gRunSessionFrame.c:315). Not modelled: the point tiles of the kind-0x5E emitters, which are
-    /// left out of both passes until todo 213 gives them the half-screen projection, player 2's own
-    /// mech (todo 214), and the flag 0x20 that hides the other player in some camera states
-    /// (gRunSessionFrame.c:239-243, 278-282). The GPU sink path draws one view only.
+    /// (gRunSessionFrame.c:315). Not modelled: player 2's own mech (todo 214), and the flag 0x20 that hides the
+    /// other player in some camera states (gRunSessionFrame.c:239-243, 278-282). The GPU sink path draws one view only.
     /// </remarks>
     /// <param name="first">Camera of player 1's view.</param>
     /// <param name="second">Camera of player 2's view.</param>
@@ -3537,7 +3608,7 @@ public sealed partial class LevelScene
                         inBand = (cellMask & band) != 0;
                     }
                     if (inBand && node is not null)
-                        frame = node.StepFrame(_purchaseFrameTime, propModel, _csacSpawner is { } spawner ? spawner.Random.Next : null);
+                        frame = node.StepFrame(_purchaseFrameTime, propModel, _secondaryPrng.Next);
                     if (inBand && propModel.Vertices.TryGetValue(frame + 1, out var propVerts) && propVerts.Count > 0)
                     {
                         var local = new Gte.Mat(propBasis,
@@ -3777,17 +3848,7 @@ public sealed partial class LevelScene
         // retail sorts into an ordering table whose bucket mapping is not ported; both keys are SZ3
         // averages. An unstable sort reorders coplanar terrain packets whenever the mech is added.
         int emitterQuads = QueueWeaponRibbonEmitters(view, ref drawOrder);
-        if (pass.PlayerCount == 1)
-        {
-            PeriodicParticleTiles = QueuePeriodicParticles(view, ref drawOrder);
-        }
-        else
-        {
-            // Todo 213: LevelSceneParticles projects its tiles with the solo OFX and width and
-            // writes them without the sub-screen offset, so a split pass leaves them out.
-            LastPointTiles.Clear();
-            PeriodicParticleTiles = 0;
-        }
+        PeriodicParticleTiles = QueuePeriodicParticles(view, ref drawOrder);
         int enemyMuzzlePrimitives = QueueEnemyMuzzleEffects(view, ref drawOrder);
         _drawQueue.Sort(DrawOrder);
         foreach (var item in _drawQueue)

@@ -4,6 +4,12 @@ using FutureCop.Game.Mech;
 namespace FutureCop.Game;
 
 /// <summary>Fixed-point lead-direction solver (func_8005E2A0).</summary>
+/// <remarks>
+/// The enemy fire path reaches it with a step of <c>def + 0x12 &lt;&lt; 4</c> (func_8005F6E8) and the
+/// player dispatch with the unshifted word of the same offset plus <c>def + 0x16 &lt;&lt; 4</c> as the
+/// travel limit (gWeaponFireDispatch.c:198-205); the body below is the C of gSolveLeadDirection.c
+/// for both call shapes.
+/// </remarks>
 public static class LeadDirectionSolver
 {
     /// <summary>

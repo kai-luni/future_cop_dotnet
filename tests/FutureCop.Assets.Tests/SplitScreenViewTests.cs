@@ -375,15 +375,170 @@ public sealed class SplitScreenViewTests
     }
 
     /// <summary>
-    /// T7: the kind-0x5E point tiles are left out of both split passes (todo 213). The CONFT fire
-    /// replay creates live emitters whose tiles the solo projection does queue, so the zero is not
-    /// the zero of an empty emitter list.
+    /// T7: kind-0x5E periodic particle point tiles are drawn in both split passes (todo 213).
+    /// The CONFT fire replay spawns live emitters through the production path; player 2 stands at a
+    /// distinct ground position nearby so both passes see the emitters from their own pass origin.
+    /// Pass 0 draws tiles in the left half [0, 0xA0) and pass 1 in the right half [0xA0, 0x140),
+    /// each projected with pass OFX (0x50 &lt;&lt; 16), pass width (0xA0), and pass origin, offset
+    /// once by pass.OffsetX and clipped to its own draw area. Solo render stays byte-identical.
     /// </summary>
     [ConftFact]
-    public void PointTilesAreLeftOutOfBothSplitPasses()
+    public void PointTilesAreDrawnInBothSplitPasses()
     {
         var flow = SplitSession();
         var level = flow.Level!;
+        var p1 = level.Walker!;
+        var p2 = level.SecondPlayer!;
+        for (int f = 0; f < 120; f++)
+        {
+            PadButtons b = PadButtons.Up;
+            int cycle = f % 120;
+            if (cycle is >= 30 and < 60) b |= PadButtons.Right;
+            else if (cycle is >= 90 and < 120) b |= PadButtons.Left;
+            if ((f % 40) < 12) b |= PadButtons.Square;
+
+            flow.Advance(1.0 / 60.0, b, AnalogPad.Digital);
+        }
+        Assert.NotEmpty(level.PeriodicEmitters);
+
+        // Place player 2 at a distinct ground position near player 1's emitters so both split
+        // passes see the live kind-0x5E emitters from different pass origins.
+        p2.X = p1.X + 0x2000;
+        p2.Z = p1.Z + 0x2000;
+        p2.Y = LevelGround.Height(level.Map, p2.X, 0x100000, p2.Z, out _);
+        p2.Angle = p1.Angle;
+        level.SecondChaseCamera.PlaceAtSpawn(p2.X, p2.Y, p2.Z, p2.Angle);
+        flow.Advance(1.0 / 60.0, PadButtons.None, AnalogPad.Digital);
+        Assert.NotEqual(level.MechWorld, (p2.X, p2.Y, p2.Z));
+
+        level.Render(flow.Camera);
+        Assert.True(level.PeriodicParticleTiles > 0, "the solo projection queues no tile: the check would be vacuous");
+        var soloBeforeSplit = Snapshot(level.Rgb);
+        int soloTilesBefore = level.PeriodicParticleTiles;
+        var soloListBefore = level.LastPointTiles.ToArray();
+
+        level.PointTileRasterSuppressed = true;
+        level.RenderSplit(flow.Camera, flow.SecondCamera);
+        var withoutTiles = Snapshot(level.Rgb);
+
+        level.PointTileRasterSuppressed = false;
+        level.RenderSplit(flow.Camera, flow.SecondCamera);
+        var withTiles = Snapshot(level.Rgb);
+
+        var pass0 = level.LastSplitPasses[0]!;
+        var pass1 = level.LastSplitPasses[1]!;
+        Assert.True(pass0.PeriodicParticleTiles > 0, "pass 0 queued no point tiles");
+        Assert.True(pass1.PeriodicParticleTiles > 0, "pass 1 queued no point tiles");
+
+        // Pass 1 is the last pass executed, so LastPointTiles holds pass 1's pass-local tiles.
+        Assert.Equal(pass1.PeriodicParticleTiles, level.LastPointTiles.Count);
+        Assert.All(level.LastPointTiles, t =>
+        {
+            Assert.InRange(t.X, 0, Half - 1);
+            Assert.InRange(t.Y, 0, LevelScene.Height - 1);
+            Assert.True(t.Sz3 >= 0x41);
+        });
+
+        // Recompute pass 1's tiles independently from the live emitters with pass 1's Origin, OFX
+        // and sub-screen width, and confirm it differs from using player 1's MechWorld origin.
+        var expectedPass1 = RecomputePointTiles(level.PeriodicEmitters, pass1.Pass.Origin,
+            pass1.View, pass1.Pass.Ofx, Half);
+        var wrongOriginPass1 = RecomputePointTiles(level.PeriodicEmitters, level.MechWorld,
+            pass1.View, pass1.Pass.Ofx, Half);
+        Assert.Equal(expectedPass1, level.LastPointTiles.Select(t => (t.X, t.Y, t.Sz3)).ToList());
+        Assert.False(wrongOriginPass1.SequenceEqual(expectedPass1),
+            "pass 1 matches MechWorld origin: the origin check would be vacuous");
+
+        // Attribute every changed pixel between suppressed and unsuppressed split frames:
+        // pass 0 writes in [0, 0xA0) and pass 1 writes in [0xA0, 0x140) with one +0xA0 offset.
+        var pass1LastTile = new Dictionary<(int X, int Y), uint>();
+        foreach (var (t, _) in level.LastPointTiles.Select((t, i) => (t, i))
+                     .OrderByDescending(p => p.t.Key).ThenBy(p => p.i))
+        {
+            Assert.False(t.Semi);
+            for (int y = t.Y; y < t.Y + t.Size && y < H; y++)
+                for (int x = t.X + Half; x < t.X + Half + t.Size && x < W; x++)
+                    if (x >= Half) pass1LastTile[(x, y)] = t.Colour;
+        }
+
+        int changedLeft = 0, changedRight = 0;
+        for (int y = 0; y < H; y++)
+            for (int x = 0; x < W; x++)
+            {
+                int o = (y * W + x) * 3;
+                if (withoutTiles[o] == withTiles[o] && withoutTiles[o + 1] == withTiles[o + 1] && withoutTiles[o + 2] == withTiles[o + 2])
+                    continue;
+                if (x < Half)
+                {
+                    changedLeft++;
+                }
+                else
+                {
+                    changedRight++;
+                    Assert.True(pass1LastTile.TryGetValue((x, y), out uint colour),
+                        $"right-half pixel ({x},{y}) changed outside pass 1's OffsetX-shifted tiles");
+                    Assert.Equal(colour, (uint)((withTiles[o] << 16) | (withTiles[o + 1] << 8) | withTiles[o + 2]));
+                }
+            }
+        Assert.True(changedLeft > 0, $"expected point-tile pixels in [0, 0xA0), got {changedLeft}");
+        Assert.True(changedRight > 0, $"expected point-tile pixels in [0xA0, 0x140), got {changedRight}");
+
+        // Solo render after split stays byte-identical.
+        level.Render(flow.Camera);
+        Assert.Equal(soloTilesBefore, level.PeriodicParticleTiles);
+        Assert.Equal(soloListBefore, level.LastPointTiles);
+        Assert.Equal(SHA256.HashData(soloBeforeSplit), SHA256.HashData(level.Rgb));
+    }
+
+    private static List<(int X, int Y, int Sz3)> RecomputePointTiles(
+        IReadOnlyList<PeriodicParticleEmitter> emitters, (int X, int Y, int Z) origin,
+        Gte.Mat view, int ofx, int width)
+    {
+        var identity = new[] { 0x10000, 0, 0, 0, 0x10000, 0, 0, 0, 0x10000 };
+        var result = new List<(int X, int Y, int Sz3)>();
+        foreach (var emitter in emitters)
+        {
+            if ((emitter.Flags0F & 8) != 0) continue;
+            Gte.Loaded? blockMatrix = null;
+            if ((emitter.Flags1A & 0x100) != 0)
+            {
+                int[] block = emitter.HasOwner ? emitter.OwnerBlock : emitter.Matrix;
+                int bx = block[9], by = block[10], bz = block[11];
+                if (MechMath.VectorLength3D(unchecked(bx - origin.X), unchecked(by - origin.Y), unchecked(bz - origin.Z)) > SpawnTableFactory.PlayerRange)
+                    continue;
+                blockMatrix = Gte.Load(ScriptRender.Compose(
+                    new Gte.Mat(block[..9], unchecked(bx - origin.X), unchecked(by - origin.Y), unchecked(bz - origin.Z)), view));
+            }
+            for (var node = emitter.ActiveHead; node is not null; node = node.Next)
+            {
+                (int X, int Y, int Z)? tile = blockMatrix is { } placed
+                    ? LevelScene.ProjectPointTile(placed, node.X4, node.Y6, node.Z8, ofx, width)
+                    : LevelScene.ProjectPointTile(Gte.Load(ScriptRender.Compose(
+                        new Gte.Mat(identity,
+                            ((unchecked(emitter.PosX + (node.X4 << 4)) - origin.X) >> 4) << 4,
+                            ((unchecked(emitter.PosY + (node.Y6 << 4)) - origin.Y) >> 4) << 4,
+                            ((unchecked(emitter.PosZ + (node.Z8 << 4)) - origin.Z) >> 4) << 4), view)),
+                        ofx: ofx, width: width);
+                if (tile is { } t) result.Add(t);
+            }
+        }
+        return result;
+    }
+
+    /// <summary>
+    /// T7b: split-pass point tiles match the shifted pass when players coincide, reject sx &gt;= 0xA0
+    /// in split projection (deviation from func_80044260:218's sltiu 0x140 before GPU draw-area
+    /// clip, todo 224), clip wide tiles to each sub-screen's draw area [0, 0xA0) / [0xA0, 0x140), and
+    /// cull Flags1A &amp; 0x100 emitters against the pass origin.
+    /// </summary>
+    [ConftFact]
+    public void SplitPassPointTilesMatchShiftedPassAndClipToDrawArea()
+    {
+        // 1. Coincident players with live CONFT emitters: right sub-screen is left shifted by 0xA0.
+        var flow = SplitSession();
+        var level = flow.Level!;
+        var p1 = level.Walker!;
+        var p2 = level.SecondPlayer!;
         for (int f = 0; f < 120; f++)
         {
             PadButtons b = PadButtons.Up;
@@ -393,14 +548,100 @@ public sealed class SplitScreenViewTests
             if ((f % 40) < 12) b |= PadButtons.Square;
             flow.Advance(1.0 / 60.0, b, AnalogPad.Digital);
         }
-        Assert.NotEmpty(level.PeriodicEmitters);
-        level.Render(flow.Camera);
-        Assert.True(level.PeriodicParticleTiles > 0, "the solo projection queues no tile: the check would be vacuous");
+        (p2.X, p2.Y, p2.Z, p2.Angle) = (p1.X, p1.Y, p1.Z, p1.Angle);
+        level.ChaseCamera.PlaceAtSpawn(p1.X, p1.Y, p1.Z, p1.Angle);
+        level.SecondChaseCamera.PlaceAtSpawn(p1.X, p1.Y, p1.Z, p1.Angle);
+        flow.Advance(FrameSeconds);
+        (p2.X, p2.Y, p2.Z, p2.Angle) = (p1.X, p1.Y, p1.Z, p1.Angle);
 
-        level.RenderSplit(flow.Camera, flow.SecondCamera);
-        Assert.Equal(0, level.LastSplitPasses[0]!.PeriodicParticleTiles);
-        Assert.Equal(0, level.LastSplitPasses[1]!.PeriodicParticleTiles);
-        Assert.Empty(level.LastPointTiles);
+        level.PointTileRasterSuppressed = true;
+        level.RenderSplit(flow.Camera, flow.Camera);
+        var noTiles = Snapshot(level.Rgb);
+        level.PointTileRasterSuppressed = false;
+        level.RenderSplit(flow.Camera, flow.Camera);
+        var withTiles = Snapshot(level.Rgb);
+
+        Assert.True(level.LastSplitPasses[0]!.PeriodicParticleTiles > 0);
+        Assert.Equal(level.LastSplitPasses[0]!.PeriodicParticleTiles, level.LastSplitPasses[1]!.PeriodicParticleTiles);
+        Assert.True(SameColumns(withTiles, 0, withTiles, Half, Half),
+            "coincident split frame with live point tiles differs between left and right sub-screens");
+        int leftTilePixels = 0;
+        for (int y = 0; y < H; y++)
+            for (int x = 0; x < Half; x++)
+            {
+                int l = (y * W + x) * 3, r = (y * W + x + Half) * 3;
+                bool lChanged = noTiles[l] != withTiles[l] || noTiles[l + 1] != withTiles[l + 1] || noTiles[l + 2] != withTiles[l + 2];
+                bool rChanged = noTiles[r] != withTiles[r] || noTiles[r + 1] != withTiles[r + 1] || noTiles[r + 2] != withTiles[r + 2];
+                Assert.Equal(lChanged, rChanged);
+                if (lChanged) leftTilePixels++;
+            }
+        Assert.True(leftTilePixels > 0);
+
+        // 2. ProjectPointTile split OFX 0x50 and width 0xA0 vs solo OFX 0xA0 and width 0x140.
+        var identity = new short[] { 0x1000, 0, 0, 0, 0x1000, 0, 0, 0, 0x1000 };
+        var splitCenter = LevelScene.ProjectPointTile(new Gte.Loaded(identity, 0, 0, 0x200),
+            ofx: LevelScene.SplitOfx, width: LevelScene.SubScreenWidth);
+        Assert.Equal((0x50, 0x78, 0x200), splitCenter);
+        Assert.NotNull(LevelScene.ProjectPointTile(new Gte.Loaded(identity, 0x4F, 0, 0x200),
+            ofx: LevelScene.SplitOfx, width: LevelScene.SubScreenWidth));
+        Assert.Null(LevelScene.ProjectPointTile(new Gte.Loaded(identity, 0x50, 0, 0x200),
+            ofx: LevelScene.SplitOfx, width: LevelScene.SubScreenWidth));
+        Assert.NotNull(LevelScene.ProjectPointTile(new Gte.Loaded(identity, 0x50, 0, 0x200),
+            ofx: LevelScene.SplitOfx, width: LevelScene.Width));
+
+        // 3. Draw-area clip at 0xA0 and 0x140 + Flags1A & 0x100 pass-origin culling/placement.
+        var clipFlow = SplitSession();
+        var scene = clipFlow.Level!;
+        scene.DrawMech = false;
+        scene.ScenePropsDisabled = true;
+        scene.TerrainSignsDisabled = true;
+        var sp2 = scene.SecondPlayer!;
+        var cam = new LevelCamera(Yaw: 0.0, Elevation: 0.0, Distance: 0x200);
+        scene.Render(cam);
+        var eyeOffset = (X: scene.Eye.X - scene.MechWorld.X, Y: scene.Eye.Y - scene.MechWorld.Y, Z: scene.Eye.Z - scene.MechWorld.Z);
+        Assert.True(MechMath.VectorLength3D(sp2.X - scene.MechWorld.X, sp2.Y - scene.MechWorld.Y, sp2.Z - scene.MechWorld.Z) > SpawnTableFactory.PlayerRange);
+
+        PeriodicParticleEmitter MakeBoundaryEmitter(int px, int py, int pz, byte r, byte g, byte b)
+        {
+            var e = new PeriodicParticleEmitter
+            {
+                Flags1A = 0x100,
+                Flags8D = 0,
+                PosX = px,
+                PosY = py,
+                PosZ = pz,
+                ActiveHead = new PeriodicParticleNode { X4 = 0x27, Y6 = -40, Z8 = 0x100, R = r, G = g, B = b, W18 = 4 << 13 },
+            };
+            e.Matrix[0] = 0x10000; e.Matrix[4] = 0x10000; e.Matrix[8] = 0x10000;
+            e.Matrix[9] = px; e.Matrix[10] = py; e.Matrix[11] = pz;
+            return e;
+        }
+        // Emitter at P1's eye and emitter at P2's eye, separated by > PlayerRange so each pass sees only its own.
+        scene.RegisterPeriodicEmitter(MakeBoundaryEmitter(scene.Eye.X, scene.Eye.Y, scene.Eye.Z, 0x10, 0xE0, 0x20));
+        scene.RegisterPeriodicEmitter(MakeBoundaryEmitter(sp2.X + eyeOffset.X, sp2.Y + eyeOffset.Y, sp2.Z + eyeOffset.Z, 0x20, 0x40, 0xF0));
+
+        scene.PointTileRasterSuppressed = true;
+        scene.RenderSplit(cam, cam);
+        var boundaryBase = Snapshot(scene.Rgb);
+        scene.PointTileRasterSuppressed = false;
+        scene.RenderSplit(cam, cam);
+        var boundaryDrawn = Snapshot(scene.Rgb);
+
+        Assert.Equal(1, scene.LastSplitPasses[0]!.PeriodicParticleTiles);
+        Assert.Equal(1, scene.LastSplitPasses[1]!.PeriodicParticleTiles);
+        var changed = new List<(int X, int Y, byte R, byte G, byte B)>();
+        for (int y = 0; y < H; y++)
+            for (int x = 0; x < W; x++)
+            {
+                int o = (y * W + x) * 3;
+                if (boundaryBase[o] != boundaryDrawn[o] || boundaryBase[o + 1] != boundaryDrawn[o + 1] || boundaryBase[o + 2] != boundaryDrawn[o + 2])
+                    changed.Add((x, y, boundaryDrawn[o], boundaryDrawn[o + 1], boundaryDrawn[o + 2]));
+            }
+        // Pass 0 tile at sx=0x9D size 4 clips to {0x9D, 0x9E, 0x9F} (no bleed into 0xA0);
+        // Pass 1 tile at sx=0x9D + OffsetX 0xA0 = 0x13D size 4 clips to {0x13D, 0x13E, 0x13F}.
+        Assert.Equal(24, changed.Count);
+        Assert.Equal(12, changed.Count(p => p.X is 0x9D or 0x9E or 0x9F && p.Y is >= 199 and <= 202 && (p.R, p.G, p.B) == (0x10, 0xE0, 0x20)));
+        Assert.Equal(12, changed.Count(p => p.X is 0x13D or 0x13E or 0x13F && p.Y is >= 199 and <= 202 && (p.R, p.G, p.B) == (0x20, 0x40, 0xF0)));
     }
 
     /// <summary>

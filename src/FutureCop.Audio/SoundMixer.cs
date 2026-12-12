@@ -237,6 +237,29 @@ public sealed class SoundMixer
     }
 
     /// <summary>
+    /// Plays a nonpositional sound effect that carries an owner entity, matching
+    /// gPlayNonpositionalSoundEffect (id, owner) (80046C84.c:39-47): the owner reaches
+    /// gPlaySpatialSoundBankSlot as its arg3 entity pointer (gPlayNonpositionalSoundEffect.c:46) and
+    /// then func_800458E8 as <c>extra</c> (gPlaySpatialSoundBankSlot.c:79-85), whose (0, 0) origin
+    /// branch (<see cref="SpatialSound.ComputeOrigin"/>) pans by the owner's data +0xC1 mode byte in
+    /// a stereo two-listener frame. Volume is the D_8009F330 word and no distance is measured.
+    /// </summary>
+    /// <param name="effectId">Sound effect id, resolved against the SE table D_800A1880 with
+    /// limit 0x45 (ids &gt;= 0x46 route to D_800A18D0).</param>
+    /// <param name="ownerMode">The owner entity's signed data +0xC1 byte
+    /// (<c>PlayerUnit.SlotC1</c> of the emitting player).</param>
+    /// <param name="volume">Voice volume; null reads <see cref="MusicVolume"/> (D_8009F330).</param>
+    public bool PlayEffectForOwner(byte effectId, sbyte? ownerMode, int? volume = null)
+    {
+        int level = volume ?? MusicVolume;
+        var mix = SpatialSound.ComputeOrigin(level, ownerMode, SoundSpatialMode, StereoSoundMode);
+        var entry = _bank.LookupEffect(effectId);
+        bool started = PlayOneShotEntry(entry, mix.Volume, mix.Pan);
+        RecordPlay(new SoundPlay(SoundPlayKind.Effect, effectId, mix.Volume, mix.Pan, 0, 0, started));
+        return started;
+    }
+
+    /// <summary>
     /// Plays a high-table sound effect from D_800A18D0 (0x46..0x81, e.g. FE.MIS menu sounds) at
     /// the D_8009F330 word like every other SFX voice.
     /// </summary>
@@ -272,20 +295,22 @@ public sealed class SoundMixer
 
     /// <summary>
     /// The two-listener form of gPlayPositionalSoundEffect (func_80047284.c) over
-    /// gPlaySpatialSoundBankSlot (func_80046F9C.c) for a split session: it hands the second live
-    /// player record (D_800A1920[1]) to func_800458E8, whose case gSoundSpatialMode == 2 keeps a
-    /// source audible while either listener is within 0x1FFFF and mixes at the greater of the two
-    /// attenuated volumes. With any other <see cref="SoundSpatialMode"/> the call keeps the
-    /// single-listener mix, like the C switch only reaching case 2 for a two-listener count. The
-    /// pan still comes from listener 0 through gComputeSpatialSoundPan (func_800460D4).
+    /// gPlaySpatialSoundBankSlot (func_80046F9C.c) for a split session: it hands both live
+    /// player records (D_800A1920[0]/[1]) to func_800458E8 and func_800460D4, whose
+    /// gSoundSpatialMode == 2 branches measure both listeners, mix at the greater attenuated
+    /// volume, and pan from both views rotated by their own live angles. With any other
+    /// <see cref="SoundSpatialMode"/> the call keeps the single-listener mix, like the C switch
+    /// only reaching case 2 for a two-listener count.
     /// </summary>
     /// <param name="secondListenerX">Second player world X (D_800A1920[1].position[0]).</param>
     /// <param name="secondListenerZ">Second player world Z (D_800A1920[1].position[2]).</param>
+    /// <param name="secondListenerAngle">Second listener yaw in 4096-step units (D_800A1920[1].angle).</param>
     public bool PlayPositionalEffect(byte effectId, int sourceX, int sourceZ,
         int listenerX, int listenerZ, int listenerAngle,
-        int secondListenerX, int secondListenerZ, int? masterVolume = null) =>
+        int secondListenerX, int secondListenerZ, int secondListenerAngle, int? masterVolume = null) =>
         PlayPositionalCore(effectId, sourceX, sourceZ, listenerX, listenerZ, listenerAngle,
-            masterVolume ?? MusicVolume, positionalChannelIndex: null, secondListenerX, secondListenerZ);
+            masterVolume ?? MusicVolume, positionalChannelIndex: null,
+            secondListenerX, secondListenerZ, secondListenerAngle);
 
     /// <summary>
     /// Allocates a tracked positional channel (<c>gAllocPositionalSoundChannel</c>,
@@ -409,7 +434,7 @@ public sealed class SoundMixer
 
     private bool PlayPositionalCore(byte effectId, int sourceX, int sourceZ,
         int listenerX, int listenerZ, int listenerAngle, int masterVolume, int? positionalChannelIndex,
-        int? secondListenerX = null, int? secondListenerZ = null)
+        int? secondListenerX = null, int? secondListenerZ = null, int? secondListenerAngle = null)
     {
         // gResolveSoundRecordIndex(id, D_800A1880, 0x45): a null entry is the 0xFF slot and aborts
         // without a voice (func_80047284.c:21-23). A tracked channel plays the record its
@@ -426,10 +451,12 @@ public sealed class SoundMixer
         // gComputeSpatialSoundAttenuation (func_800458E8): 0 means inaudible, no voice is started.
         // Case 2 of the C switch measures both listener records; the tracked-channel callers have
         // no second listener and keep case 1.
-        var mix = secondListenerX is int secondX && secondListenerZ is int secondZ
-            && SoundSpatialMode == 2
+        bool splitListeners = SoundSpatialMode == 2
+            && secondListenerX is int secondX && secondListenerZ is int secondZ
+            && secondListenerAngle is int;
+        var mix = splitListeners
             ? SpatialSound.ComputeAttenuation(sourceX, sourceZ, listenerX, listenerZ,
-                secondX, secondZ, masterVolume)
+                secondListenerX!.Value, secondListenerZ!.Value, masterVolume)
             : SpatialSound.ComputeAttenuation(sourceX, sourceZ, listenerX, listenerZ, masterVolume);
         if (!mix.Audible)
         {
@@ -438,9 +465,10 @@ public sealed class SoundMixer
             return false;
         }
         // gComputeSpatialSoundPan (func_800460D4) fills the pan when the mix flag stayed clear.
-        int pan = mix.PanFromListener
-            ? SpatialSound.ComputePan(mix.Dx, mix.Dz, listenerAngle)
-            : mix.Pan;
+        mix = SpatialSound.ComputePan(mix, listenerAngle,
+            splitListeners ? secondListenerAngle : null,
+            splitListeners ? 2 : 1);
+        int pan = mix.Pan;
         bool started;
         lock (_gate)
         {

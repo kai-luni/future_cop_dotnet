@@ -738,6 +738,9 @@ public sealed class PurchasePathTests
         // of a real frame runs through LevelScene.
         Assert.True(pads.TryTriggerPad(pads.FindPad(152)!, new PlayerTarget(16, 0, 0, 0, 0, busy: false)).Triggered);
         Assert.False(helipad.IsEnabled);
+        // Message 6 rides the culled table D_800A8F90 (800271A4.c:178-180): the pad phase reaches the
+        // helipad only when the frame's cull kept it, so cull from its own position first.
+        scene.Entities!.CullActive(helipad.WorldX, helipad.WorldZ);
         pads.StepPadCommandSlots();
         Assert.True(helipad.IsEnabled);
         var session = scene.ScoreSession(new HudSession());
