@@ -43,3 +43,37 @@ path and, for parity, on the Csac path instead of rejecting the record.
 - A neighbouring record without the bit keeps the yaw-only base.
 - Mutation: dropping the flag branch turns it red. Restore byte-identically and rebuild.
 - Full retail suite green, 0 failed, 0 skipped.
+
+## Status
+
+BLOCKED (task/1212b-231): no linked-prop spawn path carries the surface normal of `func_80066F78`,
+and every site that could supply it lies outside this task's allowed files.
+
+- `LinkedPropPlacement.Create` (`src/FutureCop.Game/LinkedPropPlacement.cs:79-80`) and
+  `CactLinkedPropEntity.Create` (`src/FutureCop.Game/CactLinkedPropLoader.cs:58-64`) receive the
+  terrain only as `Func<int, int, int, int> querySurfaceHeight` - the rank sampler of
+  `func_80067684`, a bare height (`src/FutureCop.Assets/LevelGround.cs:11-42`).
+- The normal-producing `MechGround.Probe` needs a `LevelMap`
+  (`src/FutureCop.Game/Mech/MechGround.cs:26`); no input of `Create` carries one, and the port keeps
+  no ambient map - every other spawn-time terrain query is handed the map explicitly
+  (`src/FutureCop.Game/Mech/MechSpawn.cs:13`).
+- The only caller of the Cact path, `CactLinkedPropLoader.LoadFromRecords`
+  (`src/FutureCop.Game/CactLinkedPropLoader.cs:256-266`), is reached from
+  `src/FutureCop.View/LevelScene.cs:849-859` with a `LevelGround.PlacementHeight` closure and nothing
+  else; the Csac twin gets the same height-only delegate
+  (`src/FutureCop.Game/CsacUnitSpawner.cs:1297`, `:1315`).
+- The same gap is already recorded for the Csac type-11 arm,
+  `docs/todo/184-purchase-pad-orientation.md:179-183`.
+
+## Open
+
+- Unmet: CW/M3A Cact record 76 through `CactLinkedPropLoader` with the `:163-169` basis and height
+  (blocked upstream of the code this task may edit).
+- Unmet: the neighbouring record without the bit keeps the yaw-only base (the yaw-only branch is the
+  current behaviour, but its partner slope branch could not be built, so no paired regression).
+- Unmet: mutation proof and the full retail suite (no production change was made).
+- Required before delivery, each outside the allowed files: `src/FutureCop.Game/CactLinkedPropLoader.cs`
+  forwards a new `Func<Vec3, GroundProbe>` to `LinkedPropPlacement.Create`;
+  `src/FutureCop.Game/CsacUnitSpawner.cs` forwards one to `LinkedTurretPlacement.Create` /
+  `LinkedPropPlacement.Create`; `src/FutureCop.View/LevelScene.cs` supplies
+  `p => MechGround.Probe(Map, p)` at both hook sites.
