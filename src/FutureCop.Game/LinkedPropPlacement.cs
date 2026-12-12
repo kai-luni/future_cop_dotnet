@@ -62,23 +62,30 @@ public sealed class LinkedPropPlacement
     /// <summary>obj +0x104's type-11 base model (record.Model(1)) for kinds 8/33/36, else null.</summary>
     public Model? BaseModel { get; private set; }
     /// <summary>
-    /// The type-11 base's instance matrix and position (<c>gInitType11Entity.c:160-180</c>) for
+    /// Instance matrix of <see cref="BaseModel"/> (<c>gInitType11Entity.c:160-180</c>) for
     /// kinds 8/33/36, else null. The parent's <see cref="Pose"/> origin is this base's frame vertex 0
     /// (<c>gInitObjectFromDef.c:385-386</c>).
     /// </summary>
     public Gte.Mat? BasePose { get; private set; }
     /// <summary>
+    /// The second (type-6) child spawned at <c>obj +0x100</c> for kind 33 (<c>0x21</c>,
+    /// <c>gInitObjectFromDef.c:303-325</c>), placed at the type-11 base's part-1 vertex with
+    /// heading <c>tACT +0x42</c> and model <c>record.Model(2)</c>; null for every other kind.
+    /// </summary>
+    public LinkedPropPlacement? Child { get; private set; }
+
+    /// <summary>
     /// gInitObjectFromDef for a Cact linked-prop record of kind 6, 8, 30, 33 or 36: the entity
     /// base the loader already built (gInitEntityBase through func_8002AD58 message 2), the child
-    /// branch of the kind (none for 6 and 30, the type-11 base for 8/33/36), the +0xDF flags and
-    /// the steering fields from tACT +0x40, the heading matrix, the placement (the ground point
-    /// of :387-391 without a child, the base's frame vertex 0 with one, :385-386), the
-    /// unconditional attack slot (func_80060668 over st+0x24) and the frame vertex transformed
-    /// into +0x5C (:395-397). Returns null for any other type, and for a kinds 8/33/36 record
-    /// whose base model the port cannot place (missing, scripted or animated base). The base's
-    /// slope branch (tACT +0x44 bit 0, gInitType11Entity.c:163-169) runs when
-    /// <paramref name="probeGround"/> supplies the func_80066F78 surface normal; without a probe
-    /// the base keeps the yaw-only pose, the pre-todo-231 port behaviour.
+    /// branch of the kind (none for 6 and 30, the type-11 base for 8/33/36, plus the second
+    /// type-6 child for 33), the +0xDF flags and the steering fields from tACT +0x40, the heading
+    /// matrix, the placement (the ground point of :387-391 without a child, the base's frame
+    /// vertex 0 with one, :385-386), the unconditional attack slot (func_80060668 over st+0x24)
+    /// and the frame vertex transformed into +0x5C (:395-397). Returns null for any other type,
+    /// and for a kinds 8/33/36 record whose base model the port cannot place (missing, scripted or
+    /// animated base). The base's slope branch (tACT +0x44 bit 0, gInitType11Entity.c:163-169) runs
+    /// when <paramref name="probeGround"/> supplies the func_80066F78 surface normal; without a
+    /// probe the base keeps the yaw-only pose, the pre-todo-231 port behaviour.
     /// </summary>
     internal static LinkedPropPlacement? Create(EntityRecord record, Func<int, Model?> resolveModel,
         Func<int, int, int, int> querySurfaceHeight, AttackDefinitionTable? attackTable,
@@ -93,44 +100,13 @@ public sealed class LinkedPropPlacement
         if (kind != 6 && !childBase && kind != 30)
             return null;
 
-        int propFlags = 0;
-        int speed = 0;
-        int mode = 0, kindValue = 0, range = 0, timer = 0;
-        int tACT = record.U8(0x40);
-        if ((tACT & 1) != 0) propFlags = 0x10;                                   // fixed target +0xB8
-        if ((tACT & 2) != 0) propFlags |= 8;                                      // pitch aim
-        int heading = unchecked((short)record.U16(0x38));
-        if ((tACT & 4) != 0 || (tACT & 1) != 0)
-        {
-            speed = (unchecked((short)record.U16(0x3C)) * 16 / 218) >> 4;        // steering speed
-            propFlags |= 1;
-            range = record.U16(0x3E);
-            mode = record.U8(0x35);
-            kindValue = record.U16(0x36);
-        }
-        if ((tACT & 8) != 0)
-        {
-            speed = (unchecked((short)record.U16(0x3C)) * 16 / 300) >> 4;
-            timer = heading;                                                      // the spin block's x rotation
-            propFlags |= 2;
-        }
-        if ((tACT & 0x10) != 0) propFlags |= 0x20;                                // ground object
-        if ((tACT & 0x20) != 0) propFlags |= 0x40;                                // heading +-0x300 limit
-
         int modelId = record.Model();
         Model? model = modelId != 0 ? resolveModel(modelId) : null;
-        // Retail dereferences obj +0x28 for the frame table unconditionally (:395); the port
-        // tolerates a record without a resolvable model and leaves the frame vertex at zero.
-        short frameX = 0, frameY = 0, frameZ = 0;
-        if (model is { FrameBounds.Count: > 0 } && model.FrameBounds[0] is { Length: >= 3 } frame)
-        {
-            frameX = frame[0];
-            frameY = frame[1];
-            frameZ = frame[2];
-        }
+        int heading = unchecked((short)record.U16(0x38));
 
         Model? baseModel = null;
         Gte.Mat? basePose = null;
+        List<Vertex>? baseVerts = null;
         Gte.Mat pose;
         if (childBase)
         {
@@ -143,7 +119,7 @@ public sealed class LinkedPropPlacement
             int baseId = record.Model(1);
             if (baseId == 0 || resolveModel(baseId) is not { IsScripted: false } bm
                 || bm.AnimationClips.Count != 0 || bm.Header.Length <= 9
-                || !bm.Vertices.TryGetValue(1, out var baseVerts)
+                || !bm.Vertices.TryGetValue(1, out baseVerts)
                 || (byte)bm.Header[9] >= baseVerts.Count)
                 return null;
             baseModel = bm;
@@ -163,6 +139,69 @@ public sealed class LinkedPropPlacement
             {
                 Tx = record.X, Ty = querySurfaceHeight(record.X, record.Z, rank) + lift, Tz = record.Z,
             };
+        }
+
+        var placement = CreatePlacement(record, heading, model, baseModel, basePose, pose, attackTable);
+        if (kind == 33)
+        {
+            // gInitObjectFromDef.c:303-321: swap st->unk38 with st->unk42, swap request +0x04
+            // (aRSL entries 0..1) with +0x24 (aRSL entries 4..5 -> record.Model(2)), set
+            // st->unk04 = 6, spawn child obj->unk100, and place it at the type-11 base's part-1
+            // vertex (gTransformPartVertex(base + 0x28, 1, child + 0x50)) before transforming +0x5C.
+            int childHeading = unchecked((short)record.U16(0x42));
+            int childModelId = record.Model(2);
+            Model? childModel = childModelId != 0 ? resolveModel(childModelId) : null;
+            int part1Index = (byte)(baseModel!.Header[9] >> 8);
+            if (part1Index >= baseVerts!.Count)
+                part1Index = (byte)baseModel.Header[9];
+            var part1Vertex = baseVerts[part1Index];
+            var (cx, cy, cz) = Gte.TransformWorld(Gte.Load(basePose!.Value), part1Vertex.X, part1Vertex.Y, part1Vertex.Z);
+            var childPose = ScriptRender.Rotation(childHeading, 0, 0) with { Tx = cx, Ty = cy, Tz = cz };
+            placement.Child = CreatePlacement(record, childHeading, childModel, null, null, childPose, attackTable);
+        }
+        return placement;
+    }
+
+    private static LinkedPropPlacement CreatePlacement(
+        EntityRecord record,
+        int heading,
+        Model? model,
+        Model? baseModel,
+        Gte.Mat? basePose,
+        Gte.Mat pose,
+        AttackDefinitionTable? attackTable)
+    {
+        int propFlags = 0;
+        int speed = 0;
+        int mode = 0, kindValue = 0, range = 0, timer = 0;
+        int tACT = record.U8(0x40);
+        if ((tACT & 1) != 0) propFlags = 0x10;                                   // fixed target +0xB8
+        if ((tACT & 2) != 0) propFlags |= 8;                                      // pitch aim
+        if ((tACT & 4) != 0 || (tACT & 1) != 0)
+        {
+            speed = (unchecked((short)record.U16(0x3C)) * 16 / 218) >> 4;        // steering speed
+            propFlags |= 1;
+            range = record.U16(0x3E);
+            mode = record.U8(0x35);
+            kindValue = record.U16(0x36);
+        }
+        if ((tACT & 8) != 0)
+        {
+            speed = (unchecked((short)record.U16(0x3C)) * 16 / 300) >> 4;
+            timer = heading;                                                      // the spin block's x rotation
+            propFlags |= 2;
+        }
+        if ((tACT & 0x10) != 0) propFlags |= 0x20;                                // ground object
+        if ((tACT & 0x20) != 0) propFlags |= 0x40;                                // heading +-0x300 limit
+
+        // Retail dereferences obj +0x28 for the frame table unconditionally (:395); the port
+        // tolerates a record without a resolvable model and leaves the frame vertex at zero.
+        short frameX = 0, frameY = 0, frameZ = 0;
+        if (model is { FrameBounds.Count: > 0 } && model.FrameBounds[0] is { Length: >= 3 } frame)
+        {
+            frameX = frame[0];
+            frameY = frame[1];
+            frameZ = frame[2];
         }
 
         var placement = new LinkedPropPlacement

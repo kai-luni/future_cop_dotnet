@@ -1783,4 +1783,157 @@ public class LinkedPropPlacementTests
             return m;
         }
     }
+
+    // ---- todo 235: kind-33 second (type-6) child at the base part-1 vertex ----
+    // gInitObjectFromDef.c:303-325: for st->unk04 == 0x21 (33), swaps st->unk38 with st->unk42,
+    // swaps request +0x04 (aRSL 0..1) with +0x24 (aRSL 4..5, record.Model(2)), sets st->unk04 = 6,
+    // spawns obj->unk100 via gSpawnQueuedEntity, links obj->unk100 / obj->unk104 and sets 0x800000,
+    // places the child at gTransformPartVertex(base + 0x28, 1, child + 0x50), and transforms +0x5C.
+
+    /// <summary>
+    /// Acceptance: loading CW/M1A1 spawns, for record 128 (and every shipped kind-33 record),
+    /// a type-6 child at the type-11 base's part-1 vertex with heading tACT +0x42 (0xC00),
+    /// ticked through AdvanceSoloFrame and drawn in the Cact unit pass with its faces
+    /// attributed to CactLinkedPropPrimitives (including todo 230's UV offset path).
+    /// Mutation: skipping the kind-33 child spawn turns this test red.
+    /// </summary>
+    [MissionFact(M1A1)]
+    public void ShippedM1A1Record128_Kind33_SpawnsType6ChildAtBasePart1Vertex_TicksAndDrawsAttributedFaces()
+    {
+        string mission = RetailMissions.Find(M1A1)!;
+        var records = MissionEntities.Parse(File.ReadAllBytes(mission));
+        var shipped = records.Single(r => r.Container == EntityContainer.Cact && r.Id == 128 && r.Type == 33);
+        Assert.Equal(0x400, shipped.U16(0x38));
+        Assert.Equal(0xC00, shipped.U16(0x42));
+        Assert.Equal(50, shipped.Model(0));
+        Assert.Equal(51, shipped.Model(1));
+        Assert.Equal(50, shipped.Model(2));
+
+        var scene = new LevelScene(mission) { EnableCsacSpawner = true };
+        scene.EnableFiring();
+
+        var parent = scene.Entities!.Units.OfType<CactLinkedPropEntity>().Single(e => e.RecordId == 128);
+        var child = Assert.Single(scene.Entities.Units.OfType<CactLinkedPropChildEntity>(), e => e.RecordId == 128);
+        Assert.Same(child, parent.Child);
+        Assert.Same(parent, child.Parent);
+        Assert.Equal(33, parent.DispatchType);
+        Assert.Equal(6, child.DispatchType);
+        Assert.True(child.RuntimeId > 0);
+        Assert.NotEqual(parent.RuntimeId, child.RuntimeId);
+        Assert.Equal(0, parent.HandleMessage(10, scene.Entities, child));
+        Assert.Equal(0, child.HandleMessage(10, scene.Entities, parent));
+
+        var baseModel = scene.ModelById(51)!;
+        var childModel = scene.ModelById(50)!;
+        Assert.Same(baseModel, parent.BaseModel);
+        Assert.Same(childModel, child.Model);
+
+        var basePose = parent.BasePose!.Value;
+        int part1 = (byte)(baseModel.Header[9] >> 8);
+        Assert.Equal(59, part1);
+        var v1 = baseModel.Vertices[1][part1];
+        var expectedChildOrigin = Ps1.Transform((basePose.Tx, basePose.Ty, basePose.Tz), basePose.W, v1.X, v1.Y, v1.Z);
+        Assert.Equal(expectedChildOrigin, (child.X, child.Y, child.Z));
+        Assert.NotEqual((parent.X, parent.Y, parent.Z), (child.X, child.Y, child.Z));
+
+        // Child init uses heading tACT +0x42 (0xC00), spin flag 2, speed 8, timer seeded to heading.
+        Assert.Equal(0xC00, child.Placement.Heading);
+        Assert.Equal(0xC00, child.Placement.Yaw);
+        Assert.Equal(0xC00, child.Placement.Timer);
+        Assert.Equal(2, child.Placement.PropFlags);
+        Assert.Equal(8, child.Placement.Speed);
+        int[] childSpawnBasis = Ps1.Rotation(0xC00, 0, 0);
+        Assert.Equal(childSpawnBasis, child.Placement.Pose.W);
+        var frame = childModel.FrameBounds[0];
+        Assert.Equal(Ps1.Transform(expectedChildOrigin, childSpawnBasis, frame[0], frame[1], frame[2]),
+            child.Placement.ReferenceVertex);
+
+        // Every shipped kind-33 record in M1A1 spawns its child at its own base part-1 vertex with tACT +0x42.
+        foreach (var r in records.Where(r => r.Container == EntityContainer.Cact && r.Type == 33))
+        {
+            var p = scene.Entities.Units.OfType<CactLinkedPropEntity>().Single(e => e.RecordId == r.Id);
+            var c = Assert.IsType<CactLinkedPropChildEntity>(p.Child);
+            var bp = p.BasePose!.Value;
+            var expectedOrigin = Ps1.Transform((bp.Tx, bp.Ty, bp.Tz), bp.W, v1.X, v1.Y, v1.Z);
+            Assert.Equal(expectedOrigin, (c.X, c.Y, c.Z));
+            Assert.Equal(unchecked((short)r.U16(0x42)), c.Placement.Heading);
+        }
+
+        // Tick through AdvanceSoloFrame with the walker beside record 128 so the cull keeps it active.
+        scene.AttachWalker(new MechBody { X = parent.X, Y = parent.Y, Z = parent.Z, Form = 0 });
+        int expectedChildYaw = child.Placement.Yaw;
+        for (int f = 0; f < 3; f++)
+        {
+            StepSpinFrame(scene);
+            expectedChildYaw = (expectedChildYaw + RetailClock.LocomotionTicks * 8) & 0xFFF;
+            Assert.Equal(f + 1, parent.Message6Count);
+            Assert.Equal(f + 1, child.Message6Count);
+            Assert.Equal(expectedChildYaw, child.Placement.Yaw);
+            int[] expectedBasis = Spin232.Rotation(0xC00, 0, expectedChildYaw);
+            Assert.Equal(expectedBasis, child.Placement.Pose.W);
+            Assert.Equal(expectedChildOrigin, (child.X, child.Y, child.Z));
+            Assert.Equal(Ps1.Transform(expectedChildOrigin, expectedBasis, frame[0], frame[1], frame[2]),
+                child.Placement.ReferenceVertex);
+        }
+
+        // Render and verify the child's faces are drawn and attributed to CactLinkedPropPrimitives,
+        // and that todo 230's UV offset path applies to the child.
+        var walker = scene.Walker!;
+        (walker.X, walker.Y, walker.Z) = (child.X + 4000, child.Y, child.Z);
+        StepSpinFrame(scene);
+        var camera = new LevelCamera(0.0, 20.0, 0x1200);
+        scene.Render(camera);
+        int withChild = scene.CactLinkedPropPrimitives;
+        int spawnedWithChild = scene.SpawnedUnitPrimitives;
+        byte[] rgbWithoutUv = (byte[])scene.Rgb.Clone();
+
+        var view = scene.LastView!.Value;
+        int order = 0;
+        int expectedChildFaces = scene.QueueModel(childModel, childModel.Vertices[1], 0,
+            scene.PlacedMatrix(child.X, child.Y, child.Z, view, child.Placement.Pose.W), 0xFF, ref order, child.ModelUvOffset);
+        Assert.True(expectedChildFaces > 0);
+        Assert.Equal(withChild, scene.CactLinkedPropPrimitives);
+
+        child.Uv93 = 0x10;
+        scene.Render(camera);
+        Assert.NotEqual(rgbWithoutUv, scene.Rgb);
+        child.Uv93 = 0;
+
+        LiveEntity.Retire(child, scene.Entities);
+        scene.Render(camera);
+        Assert.Equal(withChild - expectedChildFaces, scene.CactLinkedPropPrimitives);
+        Assert.Equal(spawnedWithChild, scene.SpawnedUnitPrimitives);
+
+        int expectedParentAndBaseFaces = scene.QueueModel(baseModel, baseModel.Vertices[1], 0,
+                scene.PlacedMatrix(basePose.Tx, basePose.Ty, basePose.Tz, view, basePose.W), 0xFF, ref order)
+            + scene.QueueModel(parent.Model!, parent.Model!.Vertices[1], 0,
+                scene.PlacedMatrix(parent.X, parent.Y, parent.Z, view, parent.Placement.Pose.W), 0xFF, ref order, parent.ModelUvOffset);
+        LiveEntity.Retire(parent, scene.Entities);
+        scene.Render(camera);
+        Assert.Equal(withChild - expectedChildFaces - expectedParentAndBaseFaces, scene.CactLinkedPropPrimitives);
+    }
+
+    /// <summary>
+    /// Acceptance: a kind-8 linked prop (and every non-33 Cact linked prop) spawns no second
+    /// type-6 child entity.
+    /// </summary>
+    [MissionFact(M4A1)]
+    public void ShippedM4A1Record131_Kind8_SpawnsNoSecondChildEntity()
+    {
+        string mission = RetailMissions.Find(M4A1)!;
+        var scene = new LevelScene(mission) { EnableCsacSpawner = true };
+        scene.EnableFiring();
+
+        var type8 = scene.Entities!.Units.OfType<CactLinkedPropEntity>().Where(e => e.DispatchType == 8).ToList();
+        Assert.Equal(31, type8.Count);
+        var record131 = type8.Single(e => e.RecordId == 131);
+        Assert.Null(record131.Child);
+        Assert.Null(record131.Placement.Child);
+        Assert.All(type8, prop =>
+        {
+            Assert.Null(prop.Child);
+            Assert.Null(prop.Placement.Child);
+        });
+        Assert.Empty(scene.Entities.Units.OfType<CactLinkedPropChildEntity>());
+    }
 }

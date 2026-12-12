@@ -3972,22 +3972,22 @@ public sealed partial class LevelScene
         SpawnedUnitPrimitives = spawnedUnits;
 
         // Cact linked props (kinds 6/8/30/33/36, CactLinkedPropLoader) live in the same
-        // D_8009FA40 list retail draws entity by entity: the parent's obj +0x28 model at its
-        // +0x2C matrix with the tracked frame (gSetModelFrame, 800382B4.c:282-283) and, for the
-        // kinds that spawned the type-11 base at +0x104 (gInitObjectFromDef.c:280-299), that
-        // base's model at its own instance matrix (gInitType11Entity.c:160-180). Counted apart
-        // from SpawnedUnitPrimitives, which stays the Csac units' count.
+        // D_8009FA40 list retail draws entity by entity: the prop's obj +0x28 model at its
+        // +0x2C matrix with the tracked frame (gSetModelFrame, 800382B4.c:282-283), the type-11
+        // base at +0x104 for kinds 8/33/36 (gInitObjectFromDef.c:280-299), and the second type-6
+        // child entity spawned at +0x100 for kind 33 (:303-325). Counted apart from
+        // SpawnedUnitPrimitives, which stays the Csac units' count.
         int cactProps = 0;
         foreach (var entity in _entities?.Units ?? Enumerable.Empty<LiveEntity>())
         {
-            if (entity is not CactLinkedPropEntity prop || prop.RuntimeId == 0) continue;
-            if (prop.BaseModel is { } baseModel && prop.BasePose is { } basePose
+            if (entity is not CactLinkedPropBase prop || prop.RuntimeId == 0) continue;
+            if (prop is CactLinkedPropEntity { BaseModel: { } baseModel, BasePose: { } basePose }
                 && baseModel.Vertices.TryGetValue(1, out var baseVerts) && baseVerts.Count > 0)
                 cactProps += QueueModel(baseModel, baseVerts, 0, PlacedMatrix(basePose.Tx, basePose.Ty, basePose.Tz, view, basePose.W), 0xFF, ref drawOrder);
             if (prop.Model is { } model)
             {
                 int frame = Math.Max(0, (int)(prop.Animation?.Frame ?? 0));
-                if (model.Vertices.TryGetValue(frame + 1, out var verts) && verts.Count > 0)
+                if (model.Vertices.TryGetValue(model.IsScripted ? 1 : frame + 1, out var verts) && verts.Count > 0)
                     cactProps += QueueModel(model, verts, frame, PlacedMatrix(prop.X, prop.Y, prop.Z, view, prop.Placement.Pose.W), 0xFF, ref drawOrder, prop.ModelUvOffset);
             }
         }
