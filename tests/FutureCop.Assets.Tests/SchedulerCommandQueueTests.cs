@@ -121,15 +121,17 @@ public class SchedulerCommandQueueTests
 
     /// <summary>
     /// Shipped CW/M3B.MIS script 0x1f3 (zone 172 -> tag 55: (0x2D, 1) and (0x3E, 0)):
-    /// 0x3E is a gDispatchQueuedEntityCommands opcode (8004CECC.c:111-113) that PurchasePadSystem
-    /// currently leaves in EntityCommandQueue and that is unknown to both
-    /// gDispatchModelVariantCommands (gUpdatePropTick.c:170) and func_8005FFB8 (8005FFB8.c:102-105).
-    /// Driven through AdvanceSoloFrame, (0x3E, 0) reaches the shared +0xC queue that
-    /// func_8005FFB8 walks, stays intact at slot 0 without touching Slot state, and does not
-    /// block trailing 0x1E..0x23 / 0x26 opcodes queued behind it: func_8005FFB8 skips index 0,
-    /// consumes and compacts slots 1..3 (switching definition to key 2, writing TargetClass06/Value08,
-    /// clearing 0x100), and when armed with key 1 / class 1 fires a direct shot while (0x3E, 0)
-    /// remains at slot 0.
+    /// 0x3E is an arm of gDispatchQueuedEntityCommands (8004CECC.c:111-113), so the entry pass of
+    /// :179 consumes that pair on the next frame - it stores the argument at obj+0x23 and compacts the
+    /// slot - and the prop tick of :180 (gDispatchModelVariantCommands, gUpdatePropTick.c:170) consumes
+    /// the (0x2D, 1) behind it without touching Slot state. Before todo 229 the port left the pair in
+    /// EntityCommandQueue, which is what the test name records.
+    /// A kind neither the entry pass nor func_8005FFB8 knows (<c>0x51</c>) then plays the foreign-slot
+    /// role the pair used to play: (0x51, 1) stays intact at slot 0 without touching Slot state and
+    /// does not block trailing 0x1E..0x23 / 0x26 opcodes queued behind it - func_8005FFB8
+    /// (8005FFB8.c:102-105) skips index 0, consumes and compacts slots 1..3 (switching definition to
+    /// key 2, writing TargetClass06/Value08, clearing 0x100), and when armed with key 1 / class 1 fires
+    /// a direct shot while (0x51, 1) remains at slot 0.
     /// </summary>
     [MissionFact(M3B)]
     public void ShippedM3B_Script0x1f3_LeavesForeign0x3EInSharedQueueAndConsumesTrailingAttackOpcodes()
@@ -159,19 +161,22 @@ public class SchedulerCommandQueueTests
         Assert.Equal(((byte)0x2D, (byte)1), pads.CommandQueueOf(entity)[0]);
         Assert.Equal(((byte)0x3E, (byte)0), pads.CommandQueueOf(entity)[1]);
 
-        // Next frame: 0x2D is consumed, (0x3E, 0) reaches func_8005FFB8 via the shared queue and
-        // stays intact at slot 0 without changing any attack slot field.
+        // Next frame: the entry pass of :179 applies (0x3E, 0) - the arm stores the argument at
+        // obj+0x23 and compacts the pair (8004CECC.c:111-113) - and the prop tick of :180 consumes
+        // the 0x2D, without changing any attack slot field.
         StepSoloFrame(scene);
-        Assert.Equal(1, pads.QueuedCommandCount(entity));
-        Assert.Equal(((byte)0x3E, (byte)0), pads.CommandQueueOf(entity)[0]);
+        Assert.Equal(0, pads.QueuedCommandCount(entity));
+        Assert.Equal(0, entity.Word23);
         Assert.Equal(0x100, entity.Placement.Slot.Flags);
         Assert.Equal(1, entity.Placement.Slot.Definition!.Key);
         Assert.Equal((byte)1, entity.Placement.Slot.TargetClass06);
         Assert.Equal((ushort)1, entity.Placement.Slot.Value08);
 
-        // Queue 0x26 (definition key 2), 0x22 (class 4, value 7) and 0x1E (clear 0x100) behind
-        // (0x3E, 0). func_8005FFB8 advances past slot 0 and consumes all three compacted slots
-        // in one frame, leaving only (0x3E, 0) at slot 0.
+        // Queue a kind that neither the entry pass nor the prop consumer handles (0x51), then
+        // 0x26 (definition key 2), 0x22 (class 4, value 7) and 0x1E (clear 0x100) behind it.
+        // func_8005FFB8 advances past slot 0 and consumes all three compacted slots in one frame,
+        // leaving only (0x51, 1) at slot 0.
+        Assert.True(pads.SendEntityCommand(entity, 0x51, 1));
         Assert.True(pads.SendEntityCommand(entity, 0x26, 2));
         Assert.True(pads.SendEntityCommand(entity, 0x22, 7));
         Assert.True(pads.SendEntityCommand(entity, 0x1E, 1));
@@ -179,15 +184,15 @@ public class SchedulerCommandQueueTests
 
         StepSoloFrame(scene);
         Assert.Equal(1, pads.QueuedCommandCount(entity));
-        Assert.Equal(((byte)0x3E, (byte)0), pads.CommandQueueOf(entity)[0]);
+        Assert.Equal(((byte)0x51, (byte)1), pads.CommandQueueOf(entity)[0]);
         Assert.Equal(2, entity.Placement.Slot.Definition!.Key);
         Assert.Equal((short)-1, entity.Placement.Slot.AmmoGate20);
         Assert.Equal((byte)4, entity.Placement.Slot.TargetClass06);
         Assert.Equal((ushort)7, entity.Placement.Slot.Value08);
         Assert.Equal(0, entity.Placement.Slot.Flags & 0x100);
 
-        // Restore key 1 / class 1 behind (0x3E, 0) with the walker beside record 55: the slot
-        // acquires the walker and fires a direct shot while (0x3E, 0) remains queued at slot 0.
+        // Restore key 1 / class 1 behind (0x51, 1) with the walker beside record 55: the slot
+        // acquires the walker and fires a direct shot while (0x51, 1) remains queued at slot 0.
         Assert.True(pads.SendEntityCommand(entity, 0x26, 1));
         Assert.True(pads.SendEntityCommand(entity, 0x1F, 1));
         int shotsBefore = scene.ArmyShots.Count(s => ReferenceEquals(s.Slot, entity.Placement.Slot));
@@ -199,10 +204,10 @@ public class SchedulerCommandQueueTests
                 break;
         }
         Assert.Equal(1, pads.QueuedCommandCount(entity));
-        Assert.Equal(((byte)0x3E, (byte)0), pads.CommandQueueOf(entity)[0]);
+        Assert.Equal(((byte)0x51, (byte)1), pads.CommandQueueOf(entity)[0]);
         Assert.Equal(scene.Actor.Id, entity.Placement.Slot.Target18Value);
         Assert.True(scene.ArmyShots.Count(s => ReferenceEquals(s.Slot, entity.Placement.Slot)) > shotsBefore,
-            "record 55 did not fire after 0x1E/0x26/0x1F were applied behind (0x3E, 0)");
+            "record 55 did not fire after 0x1E/0x26/0x1F were applied behind (0x51, 1)");
     }
 
     /// <summary>
