@@ -34,6 +34,12 @@ public sealed class SoundMixer
     /// <summary>Maximum active positional channels in D_800A1160: D_8009F720 &lt; 0x1E
     /// (<c>gAllocPositionalSoundChannel.c:60</c>).</summary>
     public const int MaxPositionalChannels = 0x1E;
+    /// <summary>Frame-delta clamp in gUpdateSoundVoiceAssignments (<c>0x12C</c>,
+    /// <c>gUpdateSoundVoiceAssignments.c:163-166</c>).</summary>
+    public const int MaxVoiceUpdateDeltaTicks = 0x12C;
+    /// <summary>Maximum simultaneously active tracked positional channels in
+    /// gUpdateSoundVoiceAssignments (<c>active &lt; 8</c>, <c>gUpdateSoundVoiceAssignments.c:295</c>).</summary>
+    public const int MaxActivePositionalChannels = 8;
 
     /// <summary>Which public entry produced a <see cref="SoundPlay"/>.</summary>
     public enum SoundPlayKind
@@ -140,14 +146,29 @@ public sealed class SoundMixer
     {
         public int OwnerKey;
         public byte EffectId;
+        public byte BankIndex;
+        public byte PriorityShift;
+        public byte BankCapacity;
         public int X;
         public int Z;
+        public int AttenuatedVolume;
         public int Priority;
+        public Voice? Voice;
     }
 
     private readonly object _gate = new();
     private readonly SoundBank _bank;
     private readonly List<Voice> _voices = new(MaxVoices);
+    /// <summary>D_8009F744 gVoicePriorityList: active voices with class != 0 &amp;&amp; class != 2,
+    /// inserted in ascending priority with equal priorities kept ahead
+    /// (<c>gLinkActiveSoundVoice.c:76-94</c>).</summary>
+    private readonly List<Voice> _priorityList = new(MaxVoices);
+    /// <summary>D_800A7938[bank].head: per-bank voices inserted in ascending priority
+    /// (<c>gInsertSoundBankVoiceByPriority.c:56-74</c>).</summary>
+    private readonly Dictionary<int, List<Voice>> _bankLists = new();
+    /// <summary>D_8009F728..D_8009F72C: active positional channel queue ordered by descending
+    /// priority (<c>gQueueSoundChannelByPriority.c:42-73</c>).</summary>
+    private readonly List<int> _channelQueue = new(MaxPositionalChannels);
 
     /// <summary>D_8009F33C gNextSoundVoiceGeneration: every allocation stores this word in the
     /// voice's +0x10 field and advances it, wrapping 0 to 1 (gAllocPrioritySoundVoice.c:100-104).
@@ -212,6 +233,17 @@ public sealed class SoundMixer
     public void SetVoiceVolume(int volume) => VoiceVolumeBase = ClampVolume(volume);
 
     private static int ClampVolume(int volume) => volume >= 0 ? (volume < 0x80 ? volume : 0x7F) : 0;
+
+    /// <summary>func_80047690 gSetAudioPlaybackEnabled: enables <see cref="StreamAudioFlag"/>
+    /// (D_8009F739 = 1) or halts all active voices via <see cref="StopAll"/> (gSoundHaltAllVoices(0),
+    /// <c>gSetAudioPlaybackEnabled.c:31-39</c>).</summary>
+    public void SetAudioPlaybackEnabled(bool enable)
+    {
+        if (enable)
+            StreamAudioFlag = true;
+        else
+            StopAll();
+    }
 
     /// <summary>func_800453B8 gInitSoundPools: empties the voice pool and the positional channel
     /// list. The bank sample cursors live in the loaded bank records and are not touched.</summary>
@@ -416,10 +448,16 @@ public sealed class SoundMixer
             {
                 OwnerKey = ownerKey,
                 EffectId = effectId,
+                BankIndex = entry.BankIndex,
+                PriorityShift = entry.Flags4,
+                BankCapacity = entry.Flags5,
                 X = sourceX,
                 Z = sourceZ,
+                AttenuatedVolume = 0,
                 Priority = 0,
+                Voice = null,
             };
+            QueueChannelByPriorityLocked(channelIndex);
         }
 
         PlayPositionalCore(effectId, sourceX, sourceZ, listenerX, listenerZ, listenerAngle, bound, channelIndex);
@@ -494,6 +532,8 @@ public sealed class SoundMixer
             if (ch.OwnerKey == -1) return;
             ch.OwnerKey = -1;
             ch.Priority = 0;
+            ch.AttenuatedVolume = 0;
+            _channelQueue.Remove(channelIndex); // gReleaseSoundChannel (func_80045548)
             RemovePositionalVoiceLocked(channelIndex);
         }
     }
@@ -539,8 +579,16 @@ public sealed class SoundMixer
         lock (_gate)
         {
             if (positionalChannelIndex is int idx)
-                _positionalChannels[idx].Priority = mix.Volume;
-            started = PlayOneShotEntryLocked(entry, mix.Volume, pan, positionalChannelIndex);
+            {
+                _positionalChannels[idx].AttenuatedVolume = mix.Volume;
+                _positionalChannels[idx].Priority = mix.Volume + (entry.Flags4 << 4);
+                _channelQueue.Remove(idx);
+                QueueChannelByPriorityLocked(idx);
+            }
+            var startedVoice = PlayOneShotEntryLocked(entry, mix.Volume, pan, positionalChannelIndex);
+            if (positionalChannelIndex is int chIdx)
+                _positionalChannels[chIdx].Voice = startedVoice;
+            started = startedVoice is not null;
         }
         RecordPlay(new SoundPlay(SoundPlayKind.Positional, effectId, mix.Volume, pan, sourceX, sourceZ, started));
         return started;
@@ -552,24 +600,31 @@ public sealed class SoundMixer
         var mix = SpatialSound.ComputeAttenuation(ch.X, ch.Z, listenerX, listenerZ, masterVolume);
         if (!mix.Audible || mix.Volume == 0)
         {
+            ch.AttenuatedVolume = 0;
             ch.Priority = 0;
             RemovePositionalVoiceLocked(channelIndex);
             return;
         }
 
-        ch.Priority = mix.Volume;
+        ch.AttenuatedVolume = mix.Volume;
+        ch.Priority = mix.Volume + (ch.PriorityShift << 4);
         int pan = mix.PanFromListener
             ? SpatialSound.ComputePan(mix.Dx, mix.Dz, listenerAngle)
             : mix.Pan;
-        int voiceIndex = _voices.FindIndex(v => v.PositionalChannelIndex == channelIndex);
-        if (voiceIndex >= 0)
+        var voice = ch.Voice;
+        if (voice is not null)
         {
-            var voice = _voices[voiceIndex];
             (voice.LeftGain, voice.RightGain) = ComputeGains(mix.Volume, pan, voice.Sample!);
+            if (voice.Priority != ch.Priority)
+            {
+                // gUpdateSoundVoiceAssignments.c:304-308: re-bucket in bank priority list.
+                voice.Priority = ch.Priority;
+                ReinsertBankVoiceLocked(voice);
+            }
         }
         else if (_bank.LookupWeaponState(ch.EffectId) is { Samples.Count: > 0 } entry)
         {
-            PlayOneShotEntryLocked(entry, mix.Volume, pan, channelIndex);
+            ch.Voice = PlayOneShotEntryLocked(entry, mix.Volume, pan, channelIndex);
         }
     }
 
@@ -578,8 +633,24 @@ public sealed class SoundMixer
         for (int i = _voices.Count - 1; i >= 0; i--)
         {
             if (_voices[i].PositionalChannelIndex == channelIndex)
-                _voices.RemoveAt(i);
+                ReleaseVoiceLocked(_voices[i]);
         }
+        _positionalChannels[channelIndex].Voice = null;
+    }
+
+    private void QueueChannelByPriorityLocked(int channelIndex)
+    {
+        // gQueueSoundChannelByPriority (func_800455DC, gQueueSoundChannelByPriority.c:42-73).
+        int priority = _positionalChannels[channelIndex].Priority;
+        if (priority == 0)
+        {
+            _channelQueue.Add(channelIndex);
+            return;
+        }
+        int index = 0;
+        while (index < _channelQueue.Count && _positionalChannels[_channelQueue[index]].Priority >= priority)
+            index++;
+        _channelQueue.Insert(index, channelIndex);
     }
 
     /// <summary>
@@ -657,65 +728,85 @@ public sealed class SoundMixer
         int next = unchecked(NextVoiceGeneration + 1);      // :101-104
         NextVoiceGeneration = next == 0 ? 1 : next;
         _voices.Add(voice);                                 // :105-106 gLinkActiveSoundVoice
+        if (voiceClass is not (0 or 2))
+            InsertSortedByPriority(_priorityList, voice);
+        if (bank != AnyBankSlot)
+            InsertSortedByPriority(GetOrCreateBankListLocked(bank), voice);
         return voice;
+    }
+
+    private static void InsertSortedByPriority(List<Voice> list, Voice voice)
+    {
+        int index = 0;
+        while (index < list.Count && voice.Priority >= list[index].Priority)
+            index++;
+        list.Insert(index, voice);
+    }
+
+    private List<Voice> GetOrCreateBankListLocked(int bank)
+    {
+        if (!_bankLists.TryGetValue(bank, out var list))
+        {
+            list = new List<Voice>();
+            _bankLists[bank] = list;
+        }
+        return list;
+    }
+
+    private void ReinsertBankVoiceLocked(Voice voice)
+    {
+        if (voice.BankIndex == AnyBankSlot) return;
+        if (_bankLists.TryGetValue(voice.BankIndex, out var list))
+        {
+            list.Remove(voice);
+            InsertSortedByPriority(list, voice);
+        }
     }
 
     /// <summary>func_8004665C gPopFreeSoundVoice (gPopFreeSoundVoice.c:33-45): the free list holds
     /// the voices the pool has left, so an empty pool yields null.</summary>
     private Voice? PopFreeVoiceLocked() => _voices.Count < MaxVoices ? new Voice() : null;
 
-    /// <summary>func_80046698 gReleaseSoundVoice (gReleaseSoundVoice.c:88-124) for the allocator's
-    /// steal and the failed-start rollbacks: the voice leaves its active list, frees its slot in the
-    /// bank record (func_80046804) and clears its owner channel's handle.</summary>
-    private void ReleaseVoiceLocked(Voice voice) => _voices.Remove(voice);
-
-    /// <summary>The head of D_8009F744: the lowest-priority voice whose class is neither 0 nor 2,
-    /// which gLinkActiveSoundVoice inserts in ascending priority with equal priorities kept in
-    /// arrival order, so the earliest allocation of the lowest priority sits at the head.</summary>
-    private Voice? PriorityListHeadLocked()
+    /// <summary>func_80046698 gReleaseSoundVoice (gReleaseSoundVoice.c:72-124): unlinks the voice
+    /// from its active list (D_8009F744/4C/54), returns it to the free pool, unlinks its bank
+    /// list (func_80046804) and clears its owner channel's handle (+0x28).</summary>
+    private void ReleaseVoiceLocked(Voice voice)
     {
-        Voice? head = null;
-        for (int i = 0; i < _voices.Count; i++)
+        if (!_voices.Remove(voice)) return;
+        if (voice.VoiceClass is not (0 or 2))
+            _priorityList.Remove(voice);
+        if (voice.BankIndex != AnyBankSlot && _bankLists.TryGetValue(voice.BankIndex, out var bankList))
+            bankList.Remove(voice);
+        if (voice.PositionalChannelIndex is int channelIndex &&
+            (uint)channelIndex < MaxPositionalChannels &&
+            ReferenceEquals(_positionalChannels[channelIndex].Voice, voice))
         {
-            var v = _voices[i];
-            if (v.VoiceClass is 0 or 2) continue;
-            if (head is null || v.Priority < head.Priority) head = v;
+            _positionalChannels[channelIndex].Voice = null;
         }
-        return head;
     }
 
-    /// <summary>The head of D_800A7938[bank]->head, ordered the same way by
+    /// <summary>The head of D_8009F744: the earliest lowest-priority voice whose class is neither
+    /// 0 nor 2, ordered at insertion by gLinkActiveSoundVoice (func_80046870).</summary>
+    private Voice? PriorityListHeadLocked() => _priorityList.Count > 0 ? _priorityList[0] : null;
+
+    /// <summary>The head of D_800A7938[bank]->head, ordered by
     /// gInsertSoundBankVoiceByPriority (func_800469A0).</summary>
-    private Voice? BankHeadLocked(int bank)
-    {
-        Voice? head = null;
-        for (int i = 0; i < _voices.Count; i++)
-        {
-            var v = _voices[i];
-            if (v.BankIndex != bank) continue;
-            if (head is null || v.Priority < head.Priority) head = v;
-        }
-        return head;
-    }
+    private Voice? BankHeadLocked(int bank) =>
+        _bankLists.TryGetValue(bank, out var list) && list.Count > 0 ? list[0] : null;
 
     /// <summary>The bank record's voice count +0x12, incremented by func_800469A0 and decremented by
-    /// func_80046804; the port derives it from the voices that carry the bank slot.</summary>
-    private int BankVoiceCountLocked(int bank)
-    {
-        int count = 0;
-        for (int i = 0; i < _voices.Count; i++)
-            if (_voices[i].BankIndex == bank) count++;
-        return count;
-    }
+    /// func_80046804.</summary>
+    private int BankVoiceCountLocked(int bank) =>
+        _bankLists.TryGetValue(bank, out var list) ? list.Count : 0;
 
     private bool PlayOneShotEntry(SoundBankEntry? entry, int volume, int pan)
     {
         if (entry == null || entry.Samples.Count == 0) return false;
         lock (_gate)
-            return PlayOneShotEntryLocked(entry, volume, pan, positionalChannelIndex: null);
+            return PlayOneShotEntryLocked(entry, volume, pan, positionalChannelIndex: null) is not null;
     }
 
-    private bool PlayOneShotEntryLocked(SoundBankEntry entry, int volume, int pan, int? positionalChannelIndex)
+    private Voice? PlayOneShotEntryLocked(SoundBankEntry entry, int volume, int pan, int? positionalChannelIndex)
     {
         // gPlaySpatialSoundBankSlot allocates first (func_80046F9C.c:82) and only then starts the
         // bank sample through func_8004772C, so a rejected allocation does not advance the cursor.
@@ -724,13 +815,13 @@ public sealed class SoundMixer
         byte voiceClass = positionalChannelIndex is null ? OneShotVoiceClass : LoopVoiceClass;
         var voice = AllocPriorityVoiceLocked(volume, entry.Flags4, entry.Flags5, voiceClass,
             entry.BankIndex, positionalChannelIndex);
-        if (voice is null) return false;
+        if (voice is null) return null;
         var sample = SelectNextSampleLocked(entry);
         voice.Sample = sample;
         voice.Position = 0.0;
         voice.Step = sample.SampleRateHz / OutputSampleRate;
         (voice.LeftGain, voice.RightGain) = ComputeGains(volume, pan, sample);
-        return true;
+        return voice;
     }
 
     /// <summary>Plays a retained front-end sample after the scene audio stream has started, at
@@ -813,7 +904,7 @@ public sealed class SoundMixer
                     (current.LeftGain, current.RightGain) = ComputeGains(level, pan, current.Sample!);
                     return;
                 }
-                _voices.RemoveAt(index);
+                ReleaseVoiceLocked(current);
             }
             if (track == 0xFF) return;
 
@@ -842,44 +933,158 @@ public sealed class SoundMixer
     }
 
     /// <summary>
-    /// Advances voice refresh timers by one audio update of <paramref name="deltaTicks"/>
-    /// matching func_800462D0 (800462D0.c:187-206): a freshly refreshed voice consumes its
-    /// grace flag (unk4) first, then counts down status (0x1E = 30) by deltaTicks.
+    /// Advances voice refresh timers and decays D_8009F744 one-shot priorities by one audio update
+    /// of <paramref name="deltaTicks"/> matching func_800462D0 (gUpdateSoundVoiceAssignments.c:134-225):
+    /// clamps delta to 0..0x12C, expires player weapon-loop slots after grace + 30 ticks via
+    /// gReleaseSoundVoice, and subtracts delta from every positive D_8009F744 priority.
     /// </summary>
     public void StepTicks(int deltaTicks = 1)
     {
-        if (deltaTicks <= 0) return;
         lock (_gate)
         {
-            for (int i = _voices.Count - 1; i >= 0; i--)
+            StepVoiceTimersAndDecayLocked(deltaTicks);
+        }
+    }
+
+    /// <summary>
+    /// Full per-frame update of func_800462D0 (<c>gUpdateSoundVoiceAssignments</c>,
+    /// <c>gUpdateSoundVoiceAssignments.c:130-352</c>): runs <see cref="StepTicks"/> and, when
+    /// <see cref="StreamAudioFlag"/> is set and positional channels are allocated, recomputes their
+    /// priorities against the live listener, re-sorts descending, keeps at most
+    /// <see cref="MaxActivePositionalChannels"/> (8) audible channels active with class-0 voices,
+    /// and releases excess or zero-priority channel voices via gReleaseSoundVoice.
+    /// </summary>
+    public void UpdateVoiceAssignments(int deltaTicks, int listenerX, int listenerZ, int listenerAngle,
+        int? masterVolume = null)
+    {
+        int bound = masterVolume ?? MusicVolume;
+        lock (_gate)
+        {
+            if (!SoundProcessingEnabled) return;
+            StepVoiceTimersAndDecayLocked(deltaTicks);
+            if (_channelQueue.Count == 0 || !StreamAudioFlag) return;
+
+            // gUpdateSoundVoiceAssignments.c:236-278: walk tail-to-head, recompute priority, rebuild queue.
+            var snapshot = new List<int>(_channelQueue.Count);
+            for (int i = _channelQueue.Count - 1; i >= 0; i--)
             {
-                var v = _voices[i];
-                if (v.TicksRemaining > 0)
+                int chIdx = _channelQueue[i];
+                ref var ch = ref _positionalChannels[chIdx];
+                if (ch.OwnerKey == -1) continue;
+                snapshot.Add(chIdx);
+                var mix = SpatialSound.ComputeAttenuation(ch.X, ch.Z, listenerX, listenerZ, bound);
+                if (mix.Audible && mix.Volume > 0)
                 {
-                    if (v.GraceTick > 0)
+                    ch.AttenuatedVolume = mix.Volume;
+                    ch.Priority = mix.Volume + (ch.PriorityShift << 4);
+                }
+                else
+                {
+                    ch.AttenuatedVolume = 0;
+                    ch.Priority = 0;
+                }
+            }
+
+            _channelQueue.Clear();
+            for (int i = 0; i < snapshot.Count; i++)
+                QueueChannelByPriorityLocked(snapshot[i]);
+
+            // gUpdateSoundVoiceAssignments.c:287-351: keep at most 8 nonzero-priority channels voiced.
+            int active = 0;
+            for (int i = 0; i < _channelQueue.Count; i++)
+            {
+                int chIdx = _channelQueue[i];
+                ref var ch = ref _positionalChannels[chIdx];
+                if (active >= MaxActivePositionalChannels || ch.Priority == 0)
+                {
+                    if (ch.Voice is { } release)
+                        ReleaseVoiceLocked(release);
+                    continue;
+                }
+
+                var mix = SpatialSound.ComputeAttenuation(ch.X, ch.Z, listenerX, listenerZ, bound);
+                int pan = mix.PanFromListener
+                    ? SpatialSound.ComputePan(mix.Dx, mix.Dz, listenerAngle)
+                    : mix.Pan;
+
+                if (ch.Voice is { } existing)
+                {
+                    (existing.LeftGain, existing.RightGain) = ComputeGains(ch.AttenuatedVolume, pan, existing.Sample!);
+                    active++;
+                    if (existing.Priority != ch.Priority)
                     {
-                        v.GraceTick--;
+                        existing.Priority = ch.Priority;
+                        ReinsertBankVoiceLocked(existing);
                     }
-                    else
+                }
+                else if (_bank.LookupWeaponState(ch.EffectId) is { Samples.Count: > 0 } entry)
+                {
+                    var voice = PlayOneShotEntryLocked(entry, ch.AttenuatedVolume, pan, chIdx);
+                    if (voice is not null)
                     {
-                        v.TicksRemaining -= deltaTicks;
-                        if (v.TicksRemaining <= 0)
-                            _voices.RemoveAt(i);
+                        ch.Voice = voice;
+                        active++;
                     }
                 }
             }
         }
     }
 
+    private void StepVoiceTimersAndDecayLocked(int deltaTicks)
+    {
+        if (!SoundProcessingEnabled) return;                        // gUpdateSoundVoiceAssignments.c:134-136
+        int delta = deltaTicks < 0                                  // :160-173: clamp [0, 0x12C]
+            ? 0
+            : (deltaTicks < 0x12D ? deltaTicks : MaxVoiceUpdateDeltaTicks);
+
+        // :180-211: D_800A10E0[0..5] weapon-loop grace and 30-tick expiry -> gReleaseSoundVoice.
+        for (int i = _voices.Count - 1; i >= 0; i--)
+        {
+            var v = _voices[i];
+            if (v.TicksRemaining > 0)
+            {
+                if (v.GraceTick > 0)
+                {
+                    v.GraceTick--;
+                }
+                else
+                {
+                    v.TicksRemaining -= delta;
+                    if (v.TicksRemaining <= 0)
+                        ReleaseVoiceLocked(v);
+                }
+            }
+        }
+
+        // :216-225 (asm 800463FC-8004642C): D_8009F744 priority decay without re-linking.
+        if (delta > 0)
+        {
+            for (int i = 0; i < _priorityList.Count; i++)
+            {
+                var v = _priorityList[i];
+                if (v.Priority > 0)
+                    v.Priority -= delta;
+            }
+        }
+    }
+
+    /// <summary>gSoundHaltAllVoices (func_80047554, gSoundHaltAllVoices.c:62-105): clears
+    /// <see cref="StreamAudioFlag"/>, releases all active voices and clears positional channels.</summary>
     public void StopAll()
     {
         lock (_gate)
         {
+            StreamAudioFlag = false;
             _voices.Clear();
+            _priorityList.Clear();
+            _bankLists.Clear();
+            _channelQueue.Clear();
             for (int i = 0; i < _positionalChannels.Length; i++)
             {
                 _positionalChannels[i].OwnerKey = -1;
                 _positionalChannels[i].Priority = 0;
+                _positionalChannels[i].AttenuatedVolume = 0;
+                _positionalChannels[i].Voice = null;
             }
         }
     }
@@ -923,7 +1128,7 @@ public sealed class SoundMixer
                     int idx0 = (int)v.Position;
                     if (idx0 >= pcm.Length)
                     {
-                        _voices.RemoveAt(vi);
+                        ReleaseVoiceLocked(v);
                         continue;
                     }
 
@@ -951,7 +1156,7 @@ public sealed class SoundMixer
                         }
                         else
                         {
-                            _voices.RemoveAt(vi);
+                            ReleaseVoiceLocked(v);
                         }
                     }
                 }

@@ -2,6 +2,7 @@ using System.Buffers.Binary;
 using System.Text;
 using FutureCop.Assets;
 using FutureCop.Game;
+using FutureCop.Game.Mech;
 using FutureCop.View;
 using Xunit;
 
@@ -436,5 +437,163 @@ public sealed class SoundVoicePoolTests
         play!(0x01, 0, 0, -1);
         Assert.Equal(20, mixer.ActiveVoiceCount);
         Assert.Equal(expected, mixer.ActiveVoices.Select(v => (int)v.BankIndex));
+    }
+
+    // ------------------------------------------------ per-frame release & decay (func_800462D0)
+
+    [Fact]
+    public void PriorityListDecaysPerFrameUntilNonPositiveWhileClassZeroStaysFixed()
+    {
+        // gUpdateSoundVoiceAssignments.c:216-225 (asm 800463FC-8004642C): D_8009F744 (class != 0 &&
+        // class != 2) subtracts clamped delta while Priority > 0 (allowing one cross below zero),
+        // while class-0 voices stay untouched.
+        var mixer = NewMixer();
+        Assert.True(mixer.AllocPriorityVoice(0x05, 0, bankCapacity: 2, voiceClass: 1, slot: RoomBank));
+        Assert.True(mixer.AllocPriorityVoice(0x40, 0, bankCapacity: 2, voiceClass: 1, slot: RoomBank));
+        Assert.Equal(0, mixer.AllocPositionalChannel(LoopBank, 0x40000001, 0, 0, 0, 0, 0));
+
+        // Initial priorities: class-1 0x69 (105) & 0xA4 (164); class-0 tracked channel 0x40 + 0x10 = 0x50 (80).
+        Assert.Equal(new[] { 105, 164, 80 }, mixer.ActiveVoices.Select(v => v.Priority));
+
+        // Delta clamp 0x12C (300): passing 500 only subtracts 300 from positive D_8009F744 priorities.
+        // 105 - 300 = -195; 164 - 300 = -136; class-0 stays 80.
+        mixer.StepTicks(500);
+        Assert.Equal(new[] { -195, -136, 80 }, mixer.ActiveVoices.Select(v => v.Priority));
+
+        // Once <= 0, further StepTicks calls do not decrement D_8009F744 priorities again.
+        mixer.StepTicks(10);
+        Assert.Equal(new[] { -195, -136, 80 }, mixer.ActiveVoices.Select(v => v.Priority));
+
+        // Now RoomBank's head (-195) is strictly below a fresh 0x01 request (0x01 + 0x10 = 17), so it steals.
+        Assert.True(mixer.PlayEffect(RoomBank, 0x01));
+        Assert.Equal(3, mixer.ActiveVoiceCount);
+        Assert.DoesNotContain(mixer.ActiveVoices, v => v.Generation == 1);
+    }
+
+    [ConftFact]
+    public void LevelSceneAdvanceSoloFrameDecaysWorldSoundPrioritiesAtFrameClose()
+    {
+        // gRunGameFrameLoop.c:172 -> gUpdateSoundVoiceAssignments (func_800462D0:216-225):
+        // CONFT id 0x2F (bank 0x4B, unk13 = 7, unk14 = 3) starts at priority 0x40 + 0x70 + 0x64 = 276.
+        var scene = new LevelScene(Conft);
+        scene.EnableMechMovement();
+        scene.EnableObjectives();
+        var mixer = new SoundMixer(SoundBank.FromMisFile(Conft));
+        scene.SfxMixer = mixer;
+        scene.SoundListener = () => (0, 0, 0);
+        var play = scene.EnemyFire!.OnPlaySound!;
+
+        for (int i = 0; i < 3; i++) play(0x2F, 0, 0, -1);
+        Assert.Equal(3, mixer.ActiveVoiceCount);
+        Assert.Equal(4, mixer.NextVoiceGeneration);
+
+        // Same frame: bank 0x4B is full and 276 < 176 is false -> 4th play is dropped.
+        play(0x2F, 0, 0, -1);
+        Assert.Equal(4, mixer.NextVoiceGeneration);
+
+        // Advance 21 solo frames at 5 ticks/frame (105 ticks): 276 -> 171 < 176.
+        for (int frame = 0; frame < 21; frame++)
+            scene.AdvanceSoloFrame(RetailClock.TicksPerFrame, 0, 0, AnalogPad.Digital);
+        Assert.All(mixer.ActiveVoices, v => Assert.Equal(276 - 105, v.Priority));
+
+        // Now a 4th play of 0x2F (raw value 176) steals the decayed head.
+        play(0x2F, 0, 0, -1);
+        Assert.Equal(3, mixer.ActiveVoiceCount);
+        Assert.Equal(5, mixer.NextVoiceGeneration);
+        Assert.DoesNotContain(mixer.ActiveVoices, v => v.Generation == 1);
+    }
+
+    [ConftFact]
+    public void LevelSceneAdvanceSoloFrameExpiresPlayerWeaponLoopAfterGraceAndThirtyTicks()
+    {
+        // gRunGameFrameLoop.c:172 -> gUpdateSoundVoiceAssignments.c:180-211:
+        // player weapon loop (unk4 = 1, status = 30) consumes grace on frame 1, then counts down
+        // 30 ticks across frames and releases the voice via gReleaseSoundVoice.
+        var scene = new LevelScene(Conft);
+        scene.EnableMechMovement();
+        scene.EnableObjectives();
+        var mixer = new SoundMixer(SoundBank.FromMisFile(Conft));
+        scene.SfxMixer = mixer;
+
+        Assert.True(mixer.RefreshWeaponLoop(0x1A));
+        Assert.Equal(1, mixer.ActiveWeaponLoopCount);
+
+        // Frame 1: consumes grace tick, status remains 30.
+        scene.AdvanceSoloFrame(RetailClock.TicksPerFrame, 0, 0, AnalogPad.Digital);
+        Assert.Equal(30, mixer.GetWeaponLoopTicksRemaining(0x1A));
+        Assert.Equal(1, mixer.ActiveWeaponLoopCount);
+
+        // Frames 2..6 (25 ticks): status = 5, voice still active.
+        for (int i = 0; i < 5; i++)
+            scene.AdvanceSoloFrame(RetailClock.TicksPerFrame, 0, 0, AnalogPad.Digital);
+        Assert.Equal(5, mixer.GetWeaponLoopTicksRemaining(0x1A));
+        Assert.Equal(1, mixer.ActiveWeaponLoopCount);
+
+        // Frame 7 (5 - 5 <= 0): released from both weapon slots and bank list.
+        scene.AdvanceSoloFrame(RetailClock.TicksPerFrame, 0, 0, AnalogPad.Digital);
+        Assert.Equal(0, mixer.ActiveWeaponLoopCount);
+        Assert.Equal(0, mixer.ActiveVoiceCount);
+    }
+
+    [ConftFact]
+    public void UpdateVoiceAssignmentsCapsTrackedPositionalChannelsAtEightAndReleasesOutOfRange()
+    {
+        // gUpdateSoundVoiceAssignments.c:228-351: at most 8 audible tracked channels stay voiced,
+        // ordered descending by priority; excess and zero-priority channels release via func_80046698.
+        var mixer = new SoundMixer(SoundBank.FromMisFile(Conft));
+        mixer.SetAudioPlaybackEnabled(true);
+
+        byte[] channelIds = { 0x22, 0x23, 0x24, 0x25, 0x26, 0x27, 0x28, 0x29, 0x2A, 0x2F };
+        for (int i = 0; i < channelIds.Length; i++)
+        {
+            int dist = (i + 1) * 0x1000;
+            Assert.Equal(i, mixer.AllocPositionalChannel(channelIds[i], 0x40000000 | (i + 1), dist, 0, 0, 0, 0));
+        }
+        Assert.Equal(10, mixer.ActiveVoiceCount);
+
+        // First per-frame assignment keeps only the 8 closest (highest-priority) channels 0..7.
+        mixer.UpdateVoiceAssignments(RetailClock.TicksPerFrame, 0, 0, 0);
+        Assert.Equal(SoundMixer.MaxActivePositionalChannels, mixer.ActiveVoiceCount);
+        Assert.Equal(new[] { 0, 1, 2, 3, 4, 5, 6, 7 },
+            mixer.ActiveVoices.Select(v => v.OwnerChannel!.Value).OrderBy(c => c));
+
+        // Move channel 0 beyond MaxAudibleDistance (0x1FFFF): UpdateVoiceAssignments sees priority 0,
+        // releases channel 0's voice and allocates a voice for channel 8.
+        mixer.SetPositionalChannelPosition(0, 0x30000, 0, 0, 0, 0);
+        mixer.UpdateVoiceAssignments(RetailClock.TicksPerFrame, 0, 0, 0);
+        Assert.Equal(SoundMixer.MaxActivePositionalChannels, mixer.ActiveVoiceCount);
+        Assert.Equal(new[] { 1, 2, 3, 4, 5, 6, 7, 8 },
+            mixer.ActiveVoices.Select(v => v.OwnerChannel!.Value).OrderBy(c => c));
+
+        // gSetAudioPlaybackEnabled(0) -> gSoundHaltAllVoices(0): clears StreamAudioFlag and all voices.
+        mixer.SetAudioPlaybackEnabled(false);
+        Assert.False(mixer.StreamAudioFlag);
+        Assert.Equal(0, mixer.ActiveVoiceCount);
+    }
+
+    [ConftFact]
+    public void LevelSceneAdvanceSoloFrameCapsTrackedPositionalChannelsAtEight()
+    {
+        // Production LevelScene frame seam: allocating 10 audible mover/prop channels through
+        // ObjectRegistry.AllocPositionalSoundChannel and stepping one frame caps active voices at 8.
+        var scene = new LevelScene(Conft);
+        scene.EnableMechMovement();
+        scene.EnableObjectives();
+        var mixer = new SoundMixer(SoundBank.FromMisFile(Conft));
+        scene.SfxMixer = mixer;
+        scene.SoundListener = () => (0, 0, 0);
+
+        byte[] channelIds = { 0x22, 0x23, 0x24, 0x25, 0x26, 0x27, 0x28, 0x29, 0x2A, 0x2F };
+        for (int i = 0; i < channelIds.Length; i++)
+        {
+            int ch = scene.ObjectRegistry.AllocPositionalSoundChannel!(channelIds[i], 0x40000000 | (i + 1), (i + 1) * 0x1000, 0);
+            Assert.Equal(i, ch);
+        }
+        Assert.Equal(10, mixer.ActiveVoiceCount);
+
+        scene.AdvanceSoloFrame(RetailClock.TicksPerFrame, 0, 0, AnalogPad.Digital);
+        Assert.Equal(SoundMixer.MaxActivePositionalChannels, mixer.ActiveVoiceCount);
+        Assert.Equal(new[] { 0, 1, 2, 3, 4, 5, 6, 7 },
+            mixer.ActiveVoices.Select(v => v.OwnerChannel!.Value).OrderBy(c => c));
     }
 }
