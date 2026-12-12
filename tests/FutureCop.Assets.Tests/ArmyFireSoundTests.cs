@@ -178,9 +178,7 @@ public sealed class ArmyFireSoundTests
         Assert.Equal(SoundMixer.MaxPlayerWeaponSlots, loops);
         Assert.Equal(SoundMixer.MaxPlayerWeaponSlots, mixer.ActiveWeaponLoopCount);
         // func_80046B04 caps every bank at its record's unk14 (2..4 in CONFT, :70), so the fillers
-        // rotate through distinct CONFT banks; the low volume keeps their priority (volume + unk13
-        // << 4 + the 0x64 one-shot bonus) below the fire sound's, so its request can steal the head
-        // of the 24-voice pool instead of finding no free voice.
+        // rotate through distinct CONFT banks instead of repeating one.
         byte[] fillerBanks =
         {
             0x2F, 0x30, 0x31, 0x32, 0x33, 0x34, 0x35, 0x36, 0x37, 0x38, 0x39,
