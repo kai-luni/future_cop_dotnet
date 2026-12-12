@@ -259,14 +259,28 @@ public sealed class LinkedPropPlacement
 
     /// <summary>
     /// gUpdatePropTick (func_8002CC30) for the kind-6 prop: the flag-0x04 early return of :173
-    /// (the caller already ran the scheduler step at :172), the mode-0 turn of :188-191, the
-    /// fixed-target and 1500-tick search steering of :181-233 and the rate-limited rotation of
-    /// :235-291 that rebuilds the matrix and the +0x5C vertex. The spin block (:174-180, flag 2)
-    /// has no port counterpart yet. The animation step at :293-296 runs in the caller.
+    /// (the caller already ran the scheduler step at :172), the flag-2 spin block of :174-180,
+    /// the mode-0 turn of :188-191, the fixed-target and 1500-tick search steering of :181-233
+    /// and the rate-limited rotation of :235-291 that rebuilds the matrix and the +0x5C vertex.
+    /// The animation step at :293-296 runs in the caller.
     /// </summary>
     internal void Tick(int dt, EnemyEntity? ctx, EnemyWorld? world)
     {
         if ((PropFlags & 4) != 0) return;                                       // :173
+        if ((PropFlags & 2) != 0)                                               // :174
+        {
+            // :175: the spin advances the yaw by the full dt * speed every tick - no difference
+            // clamp like the steering half's rate limit - and wraps into 0..0xFFF.
+            Yaw = (Yaw + dt * Speed) & 0xFFF;
+            // :176 gBuildRotationMatrix(timer, 0, yaw) (func_800188D0): the +0xF0 timer (the
+            // heading seed of gInitObjectFromDef.c:382) is the x angle and the yaw the z angle,
+            // the reverse of the steering rebuild's (yaw, pitch, 0). Only the nine rotation
+            // words of the +0x2C matrix are rewritten; the +0x50 translation stands.
+            MechWalker.RotationMatrix(Timer, 0, Yaw, Pose.W);
+            // :177-178: gGteLoadMatrix + gGteTransformVerticesWide of the frame vertex into +0x5C.
+            ReferenceVertex = Gte.TransformWorld(Gte.Load(Pose), _frameX, _frameY, _frameZ);
+            return;                                                             // :179 goto done
+        }
         if ((PropFlags & 1) == 0) return;                                        // idle prop (:193)
 
         int desiredYaw = Heading, desiredPitch = 0;                            // fallback (:232-233)
