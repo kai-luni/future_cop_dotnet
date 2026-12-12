@@ -76,6 +76,25 @@ public class GlEs2RendererDrawAreaTests
     }
 
     [Fact]
+    public void ADrawAreaIsFlippedVerticallyForTheGlOrigin()
+    {
+        // gBuildDrawAreaPacket takes any rectangle (x, y, w, h), so the renderer's mapping from the
+        // top-left screen space to GL's bottom-left framebuffer origin is pinned with a band that
+        // does not start at y = 0: PS1 rows [0x50, 0xF0) are GL rows [0, 0xA0).
+        var emitter = new SceneCommandEmitter();
+        emitter.SetDrawArea(0, 0x50, 0xA0, 0xF0);
+        AddTriangle(emitter, 8);
+
+        var (renderer, gl) = Create();
+        using (renderer)
+        {
+            renderer.Render(emitter.Stream);
+
+            Assert.Equal(new[] { (0, 0, 0xA0, 0xA0) }, gl.Scissors.ToArray());
+        }
+    }
+
+    [Fact]
     public void AFrameWithoutDrawAreasNeverTouchesTheScissorTest()
     {
         // The solo frame: the scene emits no draw area command, so the renderer keeps the scissor
