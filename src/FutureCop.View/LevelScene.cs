@@ -341,6 +341,20 @@ public sealed partial class LevelScene
             _purchasePads.VmState.SessionPointerBank[RpnsVmState.PointerBankSfxSlot] = 0;
     }
 
+    /// <summary>
+    /// gUpdateSoundVoiceAssignments (func_800462D0, gRunGameFrameLoop.c:172): advances weapon-loop
+    /// refresh timers, decays D_8009F744 priorities and updates/caps tracked positional channels
+    /// once per frame after simulation and sound emission.
+    /// </summary>
+    private void UpdateSoundVoiceAssignments(int dt)
+    {
+        if (SfxMixer is not { } mixer) return;
+        if (!mixer.StreamAudioFlag)
+            mixer.SetAudioPlaybackEnabled(true); // gPrepareAndSubmitFrame.c:58 / gRunSoloSessionFrame: func_80047690(1)
+        var (lx, lz, langle) = SoundListener?.Invoke() ?? DefaultSoundListener();
+        mixer.UpdateVoiceAssignments(dt, lx, lz, langle);
+    }
+
     /// <summary>Use the mission's player record and body model for the interactive WALK viewer.</summary>
     public void EnableMechMovement()
     {
@@ -1403,6 +1417,8 @@ public sealed partial class LevelScene
         }
         // gRunGameFrameLoop.c:140: gUpdateSoundSlotTimers(gFrameDelta) ticks the 32-slot scene voice table.
         UpdateSceneSoundSlotTimers(dt);
+        // gRunGameFrameLoop.c:172: gUpdateSoundVoiceAssignments() runs after the simulation/slot pass.
+        UpdateSoundVoiceAssignments(dt);
         return LastSoloFrame = new SoloFrameResult(dt, steps, dispatched, message6, spawned, swept);
     }
 

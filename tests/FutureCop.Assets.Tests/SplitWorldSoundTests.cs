@@ -207,6 +207,11 @@ public sealed class SplitWorldSoundTests
 
         // Mode 1: falls back to single-listener attenuation & shift-10 pan from listener 0.
         mixer.SetSoundSpatialMode(1);
+        // The listener count is set once per frame right before func_800462D0
+        // (gRunGameFrameLoop.c:170-172), so the mode-1 cue plays on a later frame. Without that
+        // update the CONFT 0x2F bank (unk14 = 3) still holds the three voices above at priority
+        // 271..276 and func_80046B04 drops the request (gAllocPrioritySoundVoice.c:70, :80-81).
+        mixer.StepTicks(SoundMixer.MaxVoiceUpdateDeltaTicks);
         Assert.True(mixer.PlayPositionalEffect(0x2F, 0x10000, 0x10000,
             0x10000 - 0x2000, 0x10000, 0,
             0x10000 - 0x4000, 0x10000, 0));

@@ -239,16 +239,26 @@ public class WeaponSoundTests
                 ? level!.RefreshWeaponLoop(ev.SoundId) : level!.PlayEffect(ev.SoundId));
         };
         flow.LevelTicksAdvanced += ticks => level?.StepTicks(ticks);
-        flow.HandleKey(Down); flow.HandleKey(Down); flow.HandleKey(Enter); flow.HandleKey(Enter);
-        flow.HandleKey(Enter); // Activate zone list.
-        flow.HandleKey(Right);
+        // gRunInteractiveScreenLoop (func_80027EE4) runs func_800462D0 every front-end frame before
+        // the menu update, so each key press meets the menu voices decayed by the frames since the
+        // last one (gUpdateSoundVoiceAssignments.c:216-225). Without it the FE 0x47 bank (unk14 = 4)
+        // keeps four move voices at priority 276 and func_80046B04 drops the fifth move sound
+        // (gAllocPrioritySoundVoice.c:70, :80-81). One clamped update (0x12C ticks) per press.
+        void PressMenuKey(uint key)
+        {
+            menu.StepTicks(SoundMixer.MaxVoiceUpdateDeltaTicks);
+            flow.HandleKey(key);
+        }
+        PressMenuKey(Down); PressMenuKey(Down); PressMenuKey(Enter); PressMenuKey(Enter);
+        PressMenuKey(Enter); // Activate zone list.
+        PressMenuKey(Right);
         Assert.Equal(MenuFlow.MenuSoundMove, events[^1]);
-        flow.HandleKey(LeftForSoundTest);
-        flow.HandleKey(Enter); // Open loadout.
-        flow.HandleKey(Down); flow.HandleKey(Right);
+        PressMenuKey(LeftForSoundTest);
+        PressMenuKey(Enter); // Open loadout.
+        PressMenuKey(Down); PressMenuKey(Right);
         Assert.Equal(MenuFlow.MenuSoundMove, events[^1]);
-        flow.HandleKey(116); flow.HandleKey(116); flow.HandleKey(116); // Return to ready.
-        flow.HandleKey(Enter);
+        PressMenuKey(116); PressMenuKey(116); PressMenuKey(116); // Return to ready.
+        PressMenuKey(Enter);
         Assert.Equal(MenuScreen.Scene, flow.Screen);
         flow.HandleKeyRelease(Enter);
         flow.HandleKey(52); // X11 Z: primary weapon.
