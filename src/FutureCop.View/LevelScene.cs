@@ -686,6 +686,9 @@ public sealed partial class LevelScene
         // before LoadFromMission runs any inline load scripts (e.g., CONFT.MIS Cact 287..297 gate on gs[3] == 1).
         var vmState = new RpnsVmState();
         vmState.InitRetailRandomState(_csacSpawner.Random); // 80069B58.c:47-54
+        // gInitializeMissionModule (func_80024A24, gInitializeMissionModule.c:192-193) calls
+        // gInitReciprocalTable -> gSeedPrng(0x457) (then gSeedPrng(gGlobalTick) / demo seed, not modeled here).
+        _secondaryPrng.Seed(SecondaryPrng.DefaultSeed);
         vmState.GameSession[RpnsVmState.SessionPlayerCount] = 1;
         // Script event ring gates (D_800A0BC0 producers, gAppendScriptEvent.c:52-53): the live
         // screen state word D_8009FA00 (5 while loading, 4 in the running loop) and the voice
@@ -2013,6 +2016,15 @@ public sealed partial class LevelScene
 
     /// <summary>Mutable node words of the Cact type-0x60 nodes, keyed by their registry prop.</summary>
     private readonly Dictionary<SceneProp, SceneNodeState> _sceneNodeStates = new();
+
+    /// <summary>
+    /// Secondary PRNG stream (<c>func_800196C4</c>, <c>gAdvanceSecondaryPrng.c</c>), seeded with
+    /// <c>0x457</c> (<c>gInitReciprocalTable</c> <c>func_80019828</c> -&gt; <c>gSeedPrng</c> <c>func_800197A8</c>)
+    /// for the scene-node ping-pong reload (<c>gDrawCellWindowModels.c:163,166</c>).
+    /// </summary>
+    private readonly SecondaryPrng _secondaryPrng = new();
+
+    internal SecondaryPrng SecondaryRandom => _secondaryPrng;
 
     /// <summary>
     /// Node state of <paramref name="prop"/>, created on first use from the record's flag byte
@@ -3537,7 +3549,7 @@ public sealed partial class LevelScene
                         inBand = (cellMask & band) != 0;
                     }
                     if (inBand && node is not null)
-                        frame = node.StepFrame(_purchaseFrameTime, propModel, _csacSpawner is { } spawner ? spawner.Random.Next : null);
+                        frame = node.StepFrame(_purchaseFrameTime, propModel, _secondaryPrng.Next);
                     if (inBand && propModel.Vertices.TryGetValue(frame + 1, out var propVerts) && propVerts.Count > 0)
                     {
                         var local = new Gte.Mat(propBasis,
