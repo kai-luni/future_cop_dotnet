@@ -585,16 +585,16 @@ public sealed class SplitWorldSoundTests
         Assert.Equal(2, mixer.SoundSpatialMode);
         Assert.NotEqual((play.SourceX, play.SourceZ), (fire.At1.X, fire.At1.Z));
         Assert.NotEqual(DrawnViewListenerYaw, fire.At1.Yaw);
+        Assert.Equal(
+            IndependentRetailSplitPan(play.SourceX, play.SourceZ, fire.At1.X, fire.At1.Z, fire.At1.Yaw,
+                fire.At2.X, fire.At2.Z, fire.At2.Yaw),
+            play.Pan);
         Assert.NotEqual(
             IndependentRetailSplitPan(play.SourceX, play.SourceZ, fire.At1.X, fire.At1.Z, DrawnViewListenerYaw,
                 fire.At2.X, fire.At2.Z, fire.At2.Yaw),
             play.Pan);
         Assert.NotEqual(
             IndependentRetailSplitPan(play.SourceX, play.SourceZ, fire.At1.X, fire.At1.Z, (fire.At1.Yaw + 0x800) & 0xFFF,
-                fire.At2.X, fire.At2.Z, fire.At2.Yaw),
-            play.Pan);
-        Assert.Equal(
-            IndependentRetailSplitPan(play.SourceX, play.SourceZ, fire.At1.X, fire.At1.Z, fire.At1.Yaw,
                 fire.At2.X, fire.At2.Z, fire.At2.Yaw),
             play.Pan);
         Assert.True(play.Started);
@@ -604,7 +604,7 @@ public sealed class SplitWorldSoundTests
     public void RenderedSplitFrameTakesPlayerOnesListenerPositionFromThePlayerEntity()
     {
         // Same fixture: player 1 is the nearer listener, so the mix volume of func_800458E8 case 2
-        // is its leg alone (88 at 0x4000 against player 2's 75 at 0x8000, func_800458E8.c:146-153).
+        // is its own leg (func_800458E8.c:146-153).
         var run = RunRenderedSplitFire(0x4000, 0x8000);
         Assert.NotNull(run);
         var fire = run!;
