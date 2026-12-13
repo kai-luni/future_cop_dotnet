@@ -617,7 +617,10 @@ public sealed class MenuFlow
                 WeaponSoundTriggered?.Invoke(ev);
         }
         if (Level.FormChanged)
-            WeaponSoundTriggered?.Invoke(new WeaponSoundEvent(WeaponSoundKind.OneShot, TransformSoundId, -1));
+            // func_800588D4 (gUpdatePlayerEntity.c:264) plays 0x15 with the transforming player
+            // object as the cue's owner; the split origin mix pans it by that entity's +0xC1 byte
+            // (gComputeSpatialSoundAttenuation.c:69-87).
+            WeaponSoundTriggered?.Invoke(new WeaponSoundEvent(WeaponSoundKind.OneShot, TransformSoundId, -1, Level.PlayerUnit));
         LevelTicksAdvanced?.Invoke(steps * RetailClock.LocomotionTicks);
         if (Level.MatchResult.HasValue)
         {

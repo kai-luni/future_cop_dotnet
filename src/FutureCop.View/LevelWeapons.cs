@@ -13,7 +13,14 @@ public enum WeaponSoundKind
     WeaponLoopRefresh
 }
 
-public readonly record struct WeaponSoundEvent(WeaponSoundKind Kind, byte SoundId, int Slot);
+/// <summary>
+/// One sound trigger of the fire path. <paramref name="Owner"/> is the player entity retail forwards
+/// as the second argument of gPlayNonpositionalSoundEffect (func_80046C84): <c>obj</c> of
+/// gWeaponSlotUpdate.c:181/:186 and <c>owner</c> of gWeaponFireDispatch.c:163. The split-frame origin
+/// mix pans the cue by that entity's +0xC1 byte (gComputeSpatialSoundAttenuation.c:69-87); a null
+/// owner keeps the centre mix.
+/// </summary>
+public readonly record struct WeaponSoundEvent(WeaponSoundKind Kind, byte SoundId, int Slot, PlayerUnit? Owner = null);
 
 /// <summary>
 /// One live secondary/muzzle/impact effect object spawned through gSpawnTypeAtOwner
@@ -158,6 +165,14 @@ public sealed class LevelWeapons
     /// else the spawn position.
     /// </summary>
     public Action<int, byte, int, int, int>? OnSpawnCreated { get; set; }
+
+    /// <summary>
+    /// The player entity of the firing body (<c>D_8009FA58[slot]</c>): the owner the empty/low-ammo
+    /// and fire cues carry to gPlayNonpositionalSoundEffect (gWeaponSlotUpdate.c:181/:186,
+    /// gWeaponFireDispatch.c:163). The scene resolves the body through its PlayerEntityOf; null
+    /// leaves the cue ownerless.
+    /// </summary>
+    internal Func<MechBody, PlayerUnit?>? OwnerOfBody { get; set; }
 
     private readonly List<SpawnedTableObject> _created = new();
 
@@ -375,14 +390,16 @@ public sealed class LevelWeapons
         if (counter <= 0)
         {
             LastShot = $"slot {slot} ({record.Name}) is empty";
-            // func_8006BA50:180-182: empty slot plays SE 0x0D and returns.
-            _soundEvents.Add(new WeaponSoundEvent(WeaponSoundKind.OneShot, EmptyAmmoSoundId, slot));
+            // func_8006BA50:180-182: empty slot plays SE 0x0D with the player entity (obj) as the
+            // cue's owner and returns.
+            _soundEvents.Add(new WeaponSoundEvent(WeaponSoundKind.OneShot, EmptyAmmoSoundId, slot, OwnerOfBody?.Invoke(body)));
             return 0;
         }
         if (counter == 5)
         {
-            // func_8006BA50:185-187: low-ammo warning plays SE 0x0E.
-            _soundEvents.Add(new WeaponSoundEvent(WeaponSoundKind.OneShot, LowAmmoSoundId, slot));
+            // func_8006BA50:185-187: low-ammo warning plays SE 0x0E with the player entity (obj) as
+            // the cue's owner.
+            _soundEvents.Add(new WeaponSoundEvent(WeaponSoundKind.OneShot, LowAmmoSoundId, slot, OwnerOfBody?.Invoke(body)));
         }
 
         // gWeaponFireDispatch.c:170-180: action 2 falls back to 1 only when the control holds no
@@ -401,9 +418,10 @@ public sealed class LevelWeapons
                 _soundEvents.Add(new WeaponSoundEvent(WeaponSoundKind.WeaponLoopRefresh, (byte)half.SoundId, slot));
             return FireBeam(body, parts, slot, half, record, ref counter);
         }
-        // gWeaponFireDispatch (8006ACB0.c:159-163) plays before action and model checks.
+        // gWeaponFireDispatch (8006ACB0.c:159-163) plays before action and model checks, with the
+        // player entity (owner) as the cue's owner.
         if (half.SoundId > 0)
-            _soundEvents.Add(new WeaponSoundEvent(WeaponSoundKind.OneShot, (byte)half.SoundId, slot));
+            _soundEvents.Add(new WeaponSoundEvent(WeaponSoundKind.OneShot, (byte)half.SoundId, slot, OwnerOfBody?.Invoke(body)));
 
         // A non-dome dispatch returns success even if its spawner produces no object.
         // gWeaponFireDispatch.c:267-276, 298-302; gWeaponSlotUpdate.c:194-214.
