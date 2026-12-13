@@ -773,7 +773,7 @@ public sealed class LevelWeapons
         // Known divergence, not yet ported: action 9 (gWeaponFireDispatch.c:242) reads the same
         // scaled word in retail, but its kind-0xF lifetime def + 0x18 is load-scaled too
         // ((x << 12) / 218, same function) and still read raw here, so it keeps the file word until
-        // both are ported together (docs/todo/114, Open).
+        // both are ported together (docs/todo/254, Open).
         int speedWord = lobShot ? half.RegistrySpeedWord : half.SpeedWord;
         int[] velocity = lob ? LobMotion.Solve(speedWord << 4, origin,
             target is { } point ? new[] { point.X, point.Y, point.Z }
