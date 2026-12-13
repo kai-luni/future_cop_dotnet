@@ -74,7 +74,11 @@ public sealed class MechWorld
     public bool[] Invulnerable { get; } = new bool[2];
     /// <summary>Pads by port (func_8001E7B8 input).</summary>
     public AnalogPad[] Pads { get; } = { AnalogPad.Centred, AnalogPad.Centred };
-    public RetailRandom Random { get; } = new();
+    /// <summary>
+    /// The mission's primary stream func_80019668. A level hands its one per-level generator here
+    /// (todo 246); a standalone world keeps its own default-seeded instance.
+    /// </summary>
+    public RetailRandom Random { get; set; } = new();
     /// <summary>
     /// The value func_800549F0 holds in $s1 (its entity pointer). func_80067914 reads it as an
     /// uninitialised best distance when the ceiling ray crosses several straight walls in one

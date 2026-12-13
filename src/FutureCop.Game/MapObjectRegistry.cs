@@ -241,6 +241,24 @@ public sealed class LiveObjectRegistry
 
     private IRegisteredMapObject?[]? _entries;
     private int _count;
+    // Append ordinal of each slot (todo 256): gAllocAndLinkEntity (func_8004D3FC) appends every new
+    // entity to the D_8009FA40 chain (gAppendEntityToList.c), so the message-6 walk visits entities in
+    // spawn order. The ordinal lets an entity the port ticks outside this table take its chain place.
+    private long[]? _ordinals;
+    private long _nextOrdinal;
+
+    /// <summary>
+    /// The append ordinal the next <see cref="Register"/> assigns. An entity the port ticks outside
+    /// this table records it at its spawn and passes it to
+    /// <see cref="BroadcastMessage(int, int, int, long, Action)"/> as its chain position.
+    /// </summary>
+    public long NextOrdinal => _nextOrdinal;
+
+    /// <summary>
+    /// Test observation of the message walk: invoked with each entry right before its
+    /// <see cref="IRegisteredMapObject.OnMessage"/>. Not part of the retail walk.
+    /// </summary>
+    internal Action<IRegisteredMapObject>? DeliveryTrace { get; set; }
 
     /// <summary>Whether the registry backing table is currently allocated (func_80060E28 vs func_80060E50).</summary>
     public bool IsAllocated => _entries is not null;
@@ -266,6 +284,7 @@ public sealed class LiveObjectRegistry
     public void Allocate()
     {
         _entries = new IRegisteredMapObject?[Capacity];
+        _ordinals = new long[Capacity];
         _count = 0;
     }
 
@@ -286,6 +305,7 @@ public sealed class LiveObjectRegistry
     {
         ArgumentNullException.ThrowIfNull(entry);
         if (_entries is null || _count >= Capacity) return false;
+        _ordinals![_count] = _nextOrdinal++;
         _entries[_count++] = entry;
         return true;
     }
@@ -341,25 +361,54 @@ public sealed class LiveObjectRegistry
     /// Broadcasts <paramref name="message"/> to every registered object whose <see cref="IRegisteredMapObject.Id"/>
     /// is strictly greater than 0 (func_8004CD6C.c:48-53). Returns the number of objects invoked.
     /// </summary>
-    public int BroadcastMessage(int message, int arg2, int arg3)
+    public int BroadcastMessage(int message, int arg2, int arg3) =>
+        Broadcast(message, arg2, arg3, long.MaxValue, null);
+
+    /// <summary>
+    /// <see cref="BroadcastMessage(int, int, int)"/> with one entity the port ticks outside this
+    /// table placed at its D_8009FA40 chain position (todo 256): <paramref name="atChainPosition"/>
+    /// runs before the first snapshot entry registered at or after <paramref name="chainOrdinal"/>
+    /// (a <see cref="NextOrdinal"/> value taken at that entity's spawn), or after the walk when there
+    /// is none. gBroadcastEntityMessage (8004CD6C.c:47-53) visits the table in chain order, which
+    /// gAppendEntityToList keeps in spawn order. The callback is not counted.
+    /// </summary>
+    public int BroadcastMessage(int message, int arg2, int arg3, long chainOrdinal, Action atChainPosition)
     {
-        if (_entries is null || _count == 0) return 0;
+        ArgumentNullException.ThrowIfNull(atChainPosition);
+        return Broadcast(message, arg2, arg3, chainOrdinal, atChainPosition);
+    }
+
+    private int Broadcast(int message, int arg2, int arg3, long chainOrdinal, Action? atChainPosition)
+    {
         // Walk a snapshot of the current count so callbacks that register or unregister entries
         // do not corrupt the loop cursor.
-        int snapshotCount = _count;
+        int snapshotCount = _entries is null ? 0 : _count;
         var snapshot = new IRegisteredMapObject[snapshotCount];
-        for (int i = 0; i < snapshotCount; i++) snapshot[i] = _entries[i]!;
-
-        int delivered = 0;
+        var ordinals = new long[snapshotCount];
         for (int i = 0; i < snapshotCount; i++)
         {
+            snapshot[i] = _entries![i]!;
+            ordinals[i] = _ordinals![i];
+        }
+
+        int delivered = 0;
+        bool placed = atChainPosition is null;
+        for (int i = 0; i < snapshotCount; i++)
+        {
+            if (!placed && ordinals[i] >= chainOrdinal)
+            {
+                placed = true;
+                atChainPosition!();
+            }
             var obj = snapshot[i];
             if (obj.Id > 0)
             {
+                DeliveryTrace?.Invoke(obj);
                 obj.OnMessage(message, arg2, arg3);
                 delivered++;
             }
         }
+        if (!placed) atChainPosition!();
         return delivered;
     }
 
@@ -375,7 +424,10 @@ public sealed class LiveObjectRegistry
     {
         int last = _count - 1;
         for (int i = index; i < last; i++)
+        {
             _entries![i] = _entries[i + 1];
+            _ordinals![i] = _ordinals[i + 1];
+        }
         _entries![last] = null;
         _count = last;
     }

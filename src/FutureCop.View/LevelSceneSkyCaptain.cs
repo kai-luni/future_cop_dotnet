@@ -264,9 +264,25 @@ public sealed class SkyCaptainSystem
         Func<int[], int>? groundHeight = null, int? playerId = null,
         IReadOnlyList<CaptureObjective>? objectives = null)
     {
+        PrepareFromRecords(records, playerPos, groundHeight, playerId, objectives);
+        CompleteSpawn();
+    }
+
+    /// <summary>
+    /// The draw-free half of <see cref="SpawnFromRecords"/>: selects the record and sets
+    /// <see cref="Record"/>, <see cref="Team"/>, <see cref="ModelId"/> and the strategy candidates.
+    /// <see cref="CompleteSpawn"/> builds the drone later, at the position of the record's request
+    /// in the load walk, because its four func_80019668 draws belong there in the primary stream
+    /// (todo 246).
+    /// </summary>
+    public void PrepareFromRecords(IReadOnlyList<EntityRecord> records, (int x, int y, int z) playerPos,
+        Func<int[], int>? groundHeight = null, int? playerId = null,
+        IReadOnlyList<CaptureObjective>? objectives = null)
+    {
         ArgumentNullException.ThrowIfNull(records);
         Drone = null;
         Record = null;
+        _pendingSpawn = null;
         Type16Units.Clear();
         foreach (var r in records)
             if (r.Type == Type16)
@@ -287,12 +303,28 @@ public sealed class SkyCaptainSystem
         Team = record.Team;
         LocalPlayerId = playerId;
         BuildStrategyUnits(records, playerId, playerPos, objectives);
+        _pendingSpawn = (records, playerPos, groundHeight);
+    }
+
+    /// <summary>
+    /// Message 2 of func_800357C0 for the prepared record: the base init, func_80032180 and
+    /// func_800331CC with their four func_80019668 draws (gInitHoverEnemy.c:263,
+    /// gInitStrategicDrone.c:198,207,217), then the target block. No-op without a prepared record.
+    /// </summary>
+    public void CompleteSpawn()
+    {
+        if (Record is not { } record || _pendingSpawn is not { } pending) return;
+        _pendingSpawn = null;
+        var (records, playerPos, groundHeight) = pending;
         Drone = Create(record, playerPos, groundHeight);
         Target = new SkyCaptainTarget(this, record);
         Spawner.ConfigureFromRecords(records, Team,
             (Drone.Body.Pos[0], Drone.Body.Pos[1], Drone.Body.Pos[2]), playerPos);
         Spawner.Reset(Economy);
     }
+
+    private (IReadOnlyList<EntityRecord> Records, (int x, int y, int z) PlayerPos, Func<int[], int>? GroundHeight)?
+        _pendingSpawn;
 
     private void BuildStrategyUnits(IReadOnlyList<EntityRecord> records, int? playerId,
         (int x, int y, int z) playerPos, IReadOnlyList<CaptureObjective>? objectives)

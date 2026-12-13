@@ -330,7 +330,10 @@ public sealed class SplitScreenViewTests
 
     /// <summary>
     /// T5: the solo frame is unchanged. The digests were recorded on base 96656df (before todo 156)
-    /// from the same menu session, frame and host call.
+    /// from the same menu session, frame and host call, and re-pinned for todo 246: the level now
+    /// draws every func_80019668 value from one primary stream, so the Sky Captain's patrol draws
+    /// follow the load and map-zone draws. A per-draw probe of these 30 frames puts every draw in its
+    /// retail phase; one generator per consumer gives back A12B49C4.../06730FB5....
     /// </summary>
     [ConftFact]
     public void SoloFrameIsByteIdenticalToTheRecordedBase()
@@ -340,9 +343,9 @@ public sealed class SplitScreenViewTests
         Assert.Null(flow.Level!.SecondPlayer);
         var bgrx = new byte[W * H * 4];
         flow.RenderScene(bgrx, 1);
-        Assert.Equal("A12B49C483DCF23C589BB7231987D6CAB0D9A109E990EB6A8C427E5D98F1C5FD",
+        Assert.Equal("C547679F5715B49FC47AA604BAE3985A123B29A34AC7C1924ECAFDFAA16A9994",
             Convert.ToHexString(SHA256.HashData(flow.Level.Rgb)));
-        Assert.Equal("06730FB5FE361D5CFC3AFF859F8AAF3E845D93814F4A099BEEA8B1C38A892C8C",
+        Assert.Equal("1BB6BE2053FFD7836F4CE2061C52830DAC6C19D8E5E378DA2B5989C708F11DB3",
             Convert.ToHexString(SHA256.HashData(bgrx)));
         Assert.Equal((265, 162, 4), (flow.Level.TilePackets, flow.Level.MechFaces, flow.Level.VisibleCells));
         Assert.All(flow.Level.LastSplitPasses, Assert.Null);

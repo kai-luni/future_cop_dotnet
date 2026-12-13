@@ -38,10 +38,18 @@ namespace FutureCop.Assets.Tests;
 ///
 /// The seven CONFT frame-120 hashes were re-pinned for todo 180: the replay's beam impacts spawn the
 /// shipped kind-0x5E emitters (bank 1, column 0x15), and their particles are drawn as point tiles
-/// (gDrawObjectPointTiles, func_80044260): 66 opaque 1x1 tiles, 43 changed pixels. The
+/// (gDrawObjectPointTiles, func_80044260): 66 opaque 1x1 tiles, 43 changed pixels (48 since todo 246). The
 /// ConftFrame120DigestsDifferFromThePreTodo180DigestsByThePointTilesAlone theory pins both the old
 /// and the new hash of every configuration: suppressing only the tile raster gives back the old one.
 /// The OVMP frame-120 hashes and every frame-0 hash pass unchanged with the emitters on.
+///
+/// The seven CONFT frame-120 hashes were re-pinned again for todo 246: the level draws every
+/// func_80019668 value from one primary stream, so the emitter particles of the beam impacts take
+/// their draws behind the load, Sky Captain, map-zone and Cfun-timer draws of the same stream. A
+/// per-draw probe of this replay puts every draw in its retail phase (gStepGameplayFrameTime.c:112,
+/// gRunSoloSessionFrame.c:180-212) and chain order. The tile-free digests (the pre-todo-180 column of
+/// the point-tile theory) and every frame-0 digest are unchanged, the 66 tiles stay, and 48 pixels
+/// change instead of 43. Restoring one generator per consumer gives back every previous digest.
 ///
 /// The three OVMP frame-120 hashes were re-pinned for todo 241: obj+0x92/+0x93 now carry the spawn
 /// record's tACT+0x22/+0x23 (<c>gInitEntityBase.c:116-117</c>), and the spawned-unit pass applies
@@ -151,7 +159,7 @@ public class LevelSceneRasterGoldenTests
     [ConftTheory]
     [InlineData(0, "CONFT.MIS",
         "F4739454351EBE74C559CECC88884C15B689243261B0D94A915BC4B0B8CCE44A",
-        "850628107DD460D60D47B2A5F7ADFB4D3657858E0A62CEBBB5A8025E6931D0E1")]
+        "C66D6E7DDF719A1E42F4D05305B215073F23FEDD34927586F7B72CC8896F5073")]
     [InlineData(3, "OVMP.MIS",
         "3BEA86CE03C1647E58FE0D5CA9758527D1A39342BDD33584548B97A62FA7B067",
         "8056B35931923B7AB631F1B11DE45367726D314EF74E3E860B1D986E71B1E19B")]
@@ -178,7 +186,7 @@ public class LevelSceneRasterGoldenTests
     [ConftTheory]
     [InlineData(0, "CONFT.MIS",
         "F4739454351EBE74C559CECC88884C15B689243261B0D94A915BC4B0B8CCE44A",
-        "945A924758D749FCD92C5D31CD1FD97600DDE385A1A98DB99FE348E6FEE0A436")]
+        "DD007D5FBBF7CA864074D9680F05867918567CE973B7C45A754A75A380D3781A")]
     [InlineData(3, "OVMP.MIS",
         "3BEA86CE03C1647E58FE0D5CA9758527D1A39342BDD33584548B97A62FA7B067",
         "151F030EEF3071ACE504ADBD42286CAD33A79391EC3D3B18109F2F8816751EBA")]
@@ -203,7 +211,7 @@ public class LevelSceneRasterGoldenTests
     [ConftTheory]
     [InlineData(0, "CONFT.MIS",
         "52B29872CC95AA27A3E51A38FEEC91B333CF0CF921ABCFE5241569614B065342",
-        "147AC44B251A544F1C81087C9D9BD0B7F06835B2F48C06B372929BBCBD71885C")]
+        "7E64509C059807F997DD260C2695B65AF0EDC6C8D216A58D52ECCC9A42EFAD9E")]
     [InlineData(3, "OVMP.MIS",
         "0F27FE1D8D70AE6BAC3E48BFB7DC2837495F8E9F6EFD90AFDE25F8656EFF36E6",
         "7BF2F5AD20A16271EF11A63865902F9454BB7571E6B7E119C8E03ABDED69215F")]
@@ -304,11 +312,11 @@ public class LevelSceneRasterGoldenTests
     /// </summary>
     [ConftTheory]
     [InlineData(false,
-        "ABD6A5A50DED8ABD1CBA3604579D2E34E09DD2028BFC2CFC74B13081F6FD664E",
-        "DC3618E64D1EE3BBC08C16D6736C5EEE63E40ADFB8F6350F098A223CD8C20C4D")]
+        "3808C789E91F508DE0A116409CE7045BF2F5E99275D841CED64D1099EBA1F85C",
+        "436E03124B808960686D93344E54B7F9C505868085F942D68EE55D84533BB026")]
     [InlineData(true,
-        "5E0321FCA231092C4D4DD329571A53DB9F04B1B03A18659357D279544CFD1453",
-        "BAB7F0876D047DB4BEF881AFE62F00D2B937DE2C076A652C9EEB2331AD85B5D2")]
+        "ACA312D2E0D2A3F14F873DBA7B29380D7B588D9FA59C6BACAE502A4A5206C640",
+        "7B83486D51A81106FFEC938E4037F858A9EA620A549D0B69357B8B53B045B887")]
     public void WithoutTheScenePropsAndTerrainSignsTheConftFrameIsThePreTodo50Frame(
         bool freezeFlipbooks, string expectedFrameNHash, string expectedBlendOnFrameNHash)
     {
@@ -352,25 +360,25 @@ public class LevelSceneRasterGoldenTests
     [ConftTheory]
     [InlineData("default",
         "0BC2A5EA1767957DB7E4528ED23B4E3FEB645CF26F76A2F8BD53B56CA8820D18", 
-        "850628107DD460D60D47B2A5F7ADFB4D3657858E0A62CEBBB5A8025E6931D0E1")]
+        "C66D6E7DDF719A1E42F4D05305B215073F23FEDD34927586F7B72CC8896F5073")]
     [InlineData("no-texture-animations",
         "8667E05AC0C59520FB019EEE81D5FFB1106700EE4F8CC5C8B54CB252B4ADB2C2", 
-        "945A924758D749FCD92C5D31CD1FD97600DDE385A1A98DB99FE348E6FEE0A436")]
+        "DD007D5FBBF7CA864074D9680F05867918567CE973B7C45A754A75A380D3781A")]
     [InlineData("no-semi-blend",
         "33B88BAF4EE6F10557337143EBB0F10ACC80255CB97F3A1112212EC04DAEDC02", 
-        "147AC44B251A544F1C81087C9D9BD0B7F06835B2F48C06B372929BBCBD71885C")]
+        "7E64509C059807F997DD260C2695B65AF0EDC6C8D216A58D52ECCC9A42EFAD9E")]
     [InlineData("no-props-animated",
         "395E190C7BA0908C75A544082940E6F1D82E529C3910EBBBF0BFEAD4D1F43CDA", 
-        "ABD6A5A50DED8ABD1CBA3604579D2E34E09DD2028BFC2CFC74B13081F6FD664E")]
+        "3808C789E91F508DE0A116409CE7045BF2F5E99275D841CED64D1099EBA1F85C")]
     [InlineData("no-props-animated-blend-on",
         "E953E3153FB978FC23516ADCBA1A74710144237A76A797F37822183C828851B9", 
-        "DC3618E64D1EE3BBC08C16D6736C5EEE63E40ADFB8F6350F098A223CD8C20C4D")]
+        "436E03124B808960686D93344E54B7F9C505868085F942D68EE55D84533BB026")]
     [InlineData("no-props-frozen",
         "2A09F6454C096688C33CBC4D593EC03E0E30DCD35E02B6D2755027929C74554C", 
-        "5E0321FCA231092C4D4DD329571A53DB9F04B1B03A18659357D279544CFD1453")]
+        "ACA312D2E0D2A3F14F873DBA7B29380D7B588D9FA59C6BACAE502A4A5206C640")]
     [InlineData("no-props-frozen-blend-on",
         "15DD1241270A7A7200527633CF6DF2EBCD3AE0F2708A427728EA684E4EAB6FC8", 
-        "BAB7F0876D047DB4BEF881AFE62F00D2B937DE2C076A652C9EEB2331AD85B5D2")]
+        "7B83486D51A81106FFEC938E4037F858A9EA620A549D0B69357B8B53B045B887")]
     public void ConftFrame120DigestsDifferFromThePreTodo180DigestsByThePointTilesAlone(
         string configuration, string preTodo180Hash, string expectedHash)
     {
@@ -429,10 +437,10 @@ public class LevelSceneRasterGoldenTests
                 Assert.Equal(colour, (uint)((after[o] << 16) | (after[o + 1] << 8) | after[o + 2]));
                 changed++;
             }
-        // 66 queued tiles; 43 pixels change, the rest are covered by nearer primitives or already
-        // carried the tile colour.
+        // 66 queued tiles; 48 pixels change (43 before todo 246 moved the particle draws onto the one
+        // primary stream), the rest are covered by nearer primitives or already carried the tile colour.
         Assert.Equal(66, level.LastPointTiles.Count);
-        Assert.Equal(43, changed);
+        Assert.Equal(48, changed);
         Assert.Equal(expectedHash, Sha256Hex(after));
     }
 
