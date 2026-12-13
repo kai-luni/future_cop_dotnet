@@ -27,10 +27,13 @@ offsets rather than the literal offset alone.
 
 ## Parity audit
 
-- **.NET vs PS1 — damage cadence delivered; launch angle unresolved.** `GrenadeSlot3Tests` exercises the default loadout from input through flight and damage; the old “never damages” claim does not describe that path now. `gSpawnLobShot.c:97,110-113`, `gHandleProjectileMsg.c:185-187` and `gUpdateLinkedDamageSource.c:62-64` support the lift and per-frame radial call. The `break 7` trace below prevents treating the port's flat solution as a verified retail trajectory.
-- **Resolution.** Capture an unmodified retail launch with a compatible PS1 BIOS/emulator trace: record solver inputs, exception entry/resume, velocity and first flight positions in order. Change only the proven discrepancy; do not infer gravity or move the radial damage to impact because the projectile looks like a grenade.
-- **Reuse.** `radial-blast.vectors` (57 C cases), `shot-move.vectors` for motion components, and both `GrenadeSlot3Tests` for existing scene guards. None proves the console's divide-exception outcome.
-- **New tests.** Once anchored to a real launch, pin the initial Y velocity, early positions and end reason in the production fire sequence; use the existing health/falloff checks to keep damage independent. Show a deliberate launch-solver mutation fails without changing the existing blast test.
+- **.NET vs PS1 — launch, flight and damage at parity in code.** The flat, far launch came from the
+  port solving with the raw file speed word: retail's gRegistryLoad divides def + 0x12 by 300 when it
+  caches the record (`gRegistryLoad.c:85-86` -> `gScaleRegistryObjectFields` ->
+  `gScaleDefinitionSubrecordFields.c:33`), so the shipped 4096 is solved as 13. With 13 the solver
+  never reaches its guarded zero `divu`; with 4096 the retail code would execute `break 7`.
+- **Reuse.** `radial-blast.vectors` (57 C cases) for the falloff, `GrenadeSlot3Tests` for the
+  production fire path, `LobAndBeamTests` for the solver goldens.
 
 ## Acceptance
 
@@ -43,67 +46,21 @@ offsets rather than the literal offset alone.
 
 ## Status
 
-Route: BLOCKED (package 1213, base 1873c7a, re-checked on 93e28b3). The damage acceptance is
-delivered; the launch/range acceptance cannot be proven retail-faithful from the disc image. The
-break site is confirmed down to the delay slots and the exception chain is now traced past the game's
-own handler, but the two facts that decide the launch vector are kernel/hardware facts.
-No production code changed.
+Code acceptance met (`LobAndBeamTests.TheLobSolverMatchesTheRetailMachineCode`,
+`TheRegistryHoldsTheSpeedWordDividedBy300`, both `GrenadeSlot3Tests`; fix on `task/1213-114x`);
+only Kai's personal playtest remains.
 
-- Met — retail proof of the slot-3 parameters and the impact->damage code. Re-checked against the
-  retail bytes of `PA/CONFT.MIS` (not just the prior note): registry id 0x20, tACT section 0x49,
-  chunk @0x17C2AC, 0x44-byte record @0x17C2C8, half a / def @0x17C2CC, action 4. def+0x12 speed word
-  = 4096 (0x1000), def+0x14 alt-speed = 0, def+0x16 arc word = 3072 (0xC00), def+0x0E damage word
-  = 1638 -> 0x6660 after `<< 4`. Impact->damage: `gWeaponFireDispatch.c:248-254` -> `gSpawnLobShot`
-  (`gSpawnLobShot.c:97,110-113`) -> kind-7 handler forwards message 6 (`gHandleProjectileMsg.c:185-187`)
-  -> `gUpdateLinkedDamageSource.c:62-64` -> `gApplyRadialContactDamage` (func_800410BC).
-- Met — damage parity. `GrenadeSlot3Tests.Slot3LobShotLiftsItsLaunchByTheModelRadiusAndLandsInsideTheRetailLeash`
-  and `...BlastsOnEveryFlightFrameAndNeverAtTheRetirementPoint` both pass on the base with the retail
-  disc (2 passed / 0 failed / 0 skipped). Lift, per-frame blast cadence and linear falloff are retail parity.
-- Unmet / blocked — range parity ("travels the same distance for the same launch"). With the shipped
-  speed word 4096, s1 = 0x12C0000, q = MUL16(s1,s1)>>1 = 0x2FC80000, 0x80000000/q = 2, so d truncates
-  to 0/1 and s0 = v2 = 0 for every planar length up to ~0x15555 (the fire scene uses owner axis
-  0x10000). The a0 rescale then divides by zero. Independent recomputation confirms the trap; a
-  different speed/arc pair is NOT what the shipped record carries, so the re-check requested below
-  does not remove it.
-- Address correction (evidence: `build/us/main_extra.s`): for a0 > 0, v2 == 0 the `blez $v0` at
-  0x8005E884 is taken to .L8005E894 -> .L8005E8A8, i.e. the NEGATIVE a0 rescale: `divu $zero,
-  0x80000000, 0` at 0x8005E8AC, `bnez $v1` at 0x8005E8B0 fails, `break 7` at 0x8005E8B8. The
-  0x8005E8F8/0x8005E904 site cited in the `GrenadeSlot3Tests` / `LobMotion.Divu` comments
-  is the POSITIVE rescale, reached only when v2 > 0; it is not the site
-  this record hits. The conclusion (a guarded zero `divu` -> `break 7`) is unchanged.
-- Exception chain, read to the end (evidence: `build/us/main_extra.s` 0x800768C4-0x80076A28 and
-  0x80077340-0x800773D4; `src/game/platform/gInstallExceptionVectorHook.c`,
-  `gDrawExceptionScreenAndHalt.c`). The game's own handler at 0x800768C4 routes ExcCode 0 (interrupt),
-  9 (Bp) and 8 (syscall) to the short path at 0x800769FC (`beqz` at 0x800768F8, `xori 0x9` at
-  0x80076900, `xori 0x8` at 0x8007690C), which restores `$at` and `$v0` from `D_800A6E38` and then
-  falls through into `D_80076A0C` - the eight saved words of the original vector
-  (0x80076A0C-0x80076A28, written by `func_80077340` before it writes the
-  `lui $k0,0x8007/ori $k0,$k0,0x68C4/jr $k0/nop` trampoline at 0x80-0x8C). Only the remaining
-  exception codes reach the endless register dump: it saves the whole file plus EPC/Status/Cause and
-  calls `func_800773D8` (`jal` at 0x800769F4, the unit of `gDrawExceptionScreenAndHalt.c`). A break is
-  therefore deliberately passed through to the kernel, never to the game's own crash screen. But the
-  installer is dead code: there is no `jal func_80077340` anywhere in `build/us/main_extra.s`, and
-  `analysis/analysis.json` marks `func_80077340` and `func_800772E0` unreachable with
-  `address_taken: false`. Retail runs the BIOS handler at 0x80000080, so the continuation after
-  `break 7` is kernel-side either way.
-- What the image does carry of that side: only the PSY-Q thunks B0(0x17)/B0(0x18)/B0(0x19) at
-  0x80091B60/0x80091B70/0x80091B80 ("PSY-Q kernel dispatch thunk" in `analysis/analysis.json`), which
-  the game calls on its IRQ path (`gDispatchIrqs.c:66`, `gInitIrqSubsystem.c:78`,
-  `gRestartIrqSubsys.c:60`). Their bodies are BIOS code, i.e. not on the disc.
-- The trap is a hot path, not a corner: both lob callers aim at a body-local point -
-  `gWeaponFireDispatch.c:141-151` takes `posB` from the lock block `state + 0x6C` (`+0x5C` centre) or,
-  without a lock, `posA + owner` axis, and `gFireEntityWeapon.c:383` passes the firer's own
-  `(u8 *)s1 + 0x5C`. With the shipped words (4096 `<< 4`, 0xC00 `<< 4`) the planar length stays under
-  0x15555, so unlocked slot-3 shots and locked ones closer than 0x15555 reach the guarded zero.
-- Both surviving readings measured against the port's arithmetic with the retail words and
-  dy = -lift (scratch run of `LobMotion.Solve`): LO = 0xFFFFFFFF gives velocity
-  (19660800, 0, 0); LO = the dividend 0x80000000 gives (65536, 0, 0). The elevation is 0 in both, so
-  the port's flat *direction* is insensitive to the value left in LO; the step magnitude differs by
-  300x. What stays open is whether the console resumes past the break at all.
-- Missing evidence: whether retail resumes at EPC+4 and which value `mflo $v0` at 0x8005E8BC then
-  reads. Resolution needs a BIOS-level reference for Bp or an emulator/hardware capture of an
-  unmodified retail launch (solver inputs, exception entry/resume, velocity, first flight positions).
-  Do not guess the trajectory.
+Playtest checklist (`tools/FcMainMenu`):
+- Mission: Precinct Assault (CONFT) or any zone with the Mortar Launcher equipped (the default
+  special weapon, registry id 0x20, fired with Circle).
+- Fire Circle once with no target lock, standing on open ground: the mortar must rise steeply,
+  arc over and come down a short distance ahead along the facing direction (about 0x10F00
+  position units in the CONFT test scene, well inside the 0x58000 maximum range), not shoot
+  flat into the distance.
+- Fire it at a locked enemy or turret a short way off: it must arc onto or near the target and
+  damage it; enemies near its flight path take blast damage on every frame it passes.
+- The game must not freeze or stall when firing (retail would lock up only for a degenerate aim
+  point a few units away, which the port continues through - see Open).
 
 ## Implementation
 
@@ -133,41 +90,51 @@ Delivered on `task/114-grenade` (merged as 446d68a / 75555f5):
   leash retirement, the blast cadence (exactly one hit on the launch point and on the second frame,
   none at the retirement point) and the linear falloff of `func_800410BC`.
 
+Retail launch (package 1213, `task/1213-114x`):
+
+- Root cause: `WeaponCatalog.ReadHalf` keeps the file word of def + 0x12 (4096), but retail's
+  registry copy holds `(s16)def[0x12] / 300` = 13: `func_8006A918` calls `func_8006A898` on both
+  halves (`gRegistryLoad.c:85-86`, asm 0x8006AA44-0x8006AA5C; half a = D_800A3344 + index * 0x54,
+  half b + 0x20), and `func_800607B8` stores def + 0x12 / 300 (`gScaleDefinitionSubrecordFields.c:33`,
+  asm 0x800607BC-0x800607E8). `gSpawnLobShot` reads that scaled word (`lh +0x06` of obj = def + 0x0C,
+  `sll 4`, asm 0x8005EB44-0x8005EB50, `gSpawnLobShot.c:113`).
+- Fix: `ShotDefinition.RegistrySpeedWord` (the /300 rule) and `LevelWeapons.SpawnKind15` solving with
+  `RegistrySpeedWord << 4` for actions 4/9/0x14. The arc word def + 0x16 is not rescaled at load.
+- Evidence beyond the C: the unmodified `func_8005E624` machine code of SLUS_007.39, run instruction
+  by instruction in a scratch interpreter (GTE only LZCS/LZCR, used by `func_80095900`), gives for
+  the production call of `GrenadeSlot3Tests` (lifted muzzle -> muzzle + facing axis, arc 0xC000)
+  velocity (28821, 55344, -354) with angle 13 << 4 and `break 7` at 0x8005E8B8 with 4096 << 4.
+  `LobMotion.Solve` matched the machine code on 302/302 further non-trapping vectors.
+- Retail outcome of the `break 7` itself: nothing in the game catches it (`func_80077340`, the
+  installer of the game's vector hook, has no caller), and the retail kernel treats BRK as an
+  unresolved exception - DeliverEvent(F0000010h, 1000h), then SystemErrorUnresolvedException,
+  an endless self-jump (psx-spx, BIOS "BREAK-Functions" and "BRK(1C00h) Division by zero"; same
+  behaviour in the OpenBIOS reimplementation, `syscallVerifier`). No resume at EPC + 4, so the
+  LO value after a zero `divu` never matters. The port's `LobMotion.Divu` continuation is now
+  labelled a deviation.
+- Result in the scene: a steep lob (first step +906 in y), apex and fall under
+  `gStepBurstProjectileMotion.c:136-143`, end on the floor-testing ray (`:144-149`, pre-step
+  position kept) about 0x10F00 planar units ahead after 146 frames, inside the 0x58000 leash.
+  The mover itself has no C golden; it follows the C order (gravity, `arg1 * 218` step, ray).
+- Tests: `LobAndBeamTests` (asset-free) pins four machine-code goldens, the /300 rule and the
+  file-word characterisation; `GrenadeSlot3Tests` now pins the registry speed 13, the steep launch,
+  apex, leash containment and the floor-ray end, and keeps the exact per-frame blast counts.
+- Changed existing expectations (they encoded the removed divergence): the launch test solved with
+  `half.SpeedWord << 4` and asserted a leash retirement; the cadence test asserted exactly one hit
+  at the launch point and none at the retirement point and a single-hit health value. The exact
+  per-target counts (`AssertBlasts`, unchanged) still separate a held-position blast from a
+  retirement blast; the health check now sums all hits.
+
 ## Open
 
-- `gSolveLobVector` guards all seven of its `divu`s with `bnez` + `break 7`
-  (`build/us/main_extra.s`: 0x8005E6E0/0x8005E6EC, 0x8005E730/0x8005E73C, 0x8005E770/0x8005E77C,
-  0x8005E7B8/0x8005E7C4, 0x8005E7FC/0x8005E808, 0x8005E8AC/0x8005E8B8, 0x8005E8F8/0x8005E904). The
-  shipped slot-3 record reaches a zero divisor: speed 4096 << 4 gives s1 = 0x12C0000, so
-  q = MUL16(s1, s1) >> 1 = 0x2FC80000 and d = MULU16(0xC000, 0x80000000 / q) = 1, hence
-  s0 = d / 2 = 0 and v2 = 0. The `a0 > 0` branch with v2 == 0 takes the `blez $v0` at 0x8005E884 to
-  .L8005E894 -> .L8005E8A8 (the negative a0 rescale), so retail executes `divu $zero, 0x80000000, 0`
-  at 0x8005E8AC, the `bnez $v1` at 0x8005E8B0 fails and retail runs `break 7` at 0x8005E8B8. (The
-  0x8005E8F8/0x8005E904 site is the positive rescale, reached only when v2 > 0; an earlier draft of
-  this note mislabelled the v2 == 0 path as .L8005E8E8 -> .L8005E8F4 / 0x8005E904.) The flat
-  trajectory the port produces (elevation 0) comes from
-  the port's `Divu` returning the hardware LO 0xFFFFFFFF for that trap, which is not a retail path.
-- Missing piece 1 (kernel): after the Bp exception, does the console resume at EPC+4 (0x8005E8BC,
-  `mflo $v0`) or return to the `break` at 0x8005E8B8? The exe loads at 0x80010000, 0x80000080 and
-  0x80000180 occur nowhere in the disassembly (the only `D_80000004` uses, at 0x80096554/0x800965AC
-  and 0x8009C3B0, are the kseg0 base constant), and the game's own vector installer
-  `func_80077340` has no caller, so the handler is the BIOS's and its Bp exit is not on the disc.
-- Missing piece 2 (hardware): which value a zero-divisor `divu` leaves in LO on the R3000A
-  (0xFFFFFFFF as `LobMotion.Divu` assumes, or the dividend), and whether a kernel handler written in
-  C preserves LO up to `mflo $v0` at 0x8005E8BC. Neither repository documents it; QEMU-user
-  (`tests/host/leaf_render_harness.c:40`, "qemu-user returns the dividend for x / 0") is not console
-  evidence.
-- Checked and unable to decide it: the two port conventions disagree (`LobMotion.Divu` continues with
-  -1, `CameraGroundAnchor` raises before the store), `git grep -n "break 7"` in the PS1 repository
-  finds only two unrelated comments (`gDrawGlowDiscEffect.c:133`, `gEmitRayBurst.c:76`), and no host
-  leaf suite covers `func_8005E624`.
-- Stale comments left untouched by this docs-only route: `src/FutureCop.Game/LobMotion.cs:158` and
-  `tests/FutureCop.Assets.Tests/GrenadeSlot3Tests.cs:128` still name 0x8005E8F8/0x8005E904 (the
-  positive rescale, `v2 > 0`) as the reached site; this record reaches 0x8005E8AC/0x8005E8B8.
-- Next step: a BIOS-level reference for Bp, or an emulator/hardware capture of an unmodified retail
-  slot-3 launch recording EPC after the exception, LO at 0x8005E8BC and the first flight positions.
-  Then either the reached site keeps the current flat launch or the launch vector changes. Do not
-  guess it before that. Until then the launch test in `GrenadeSlot3Tests` is a port-level
-  characterisation, not retail parity.
-- The playtest question "flies far, never damages" is answered for the no-arc branch of the
-  trajectory only; the elevation branch above stays unverified.
+- Playtest only (see Status).
+- Deviation kept on purpose: `LobMotion.Divu` returns LO = 0xFFFFFFFF for a zero divisor, where
+  retail locks up in the BIOS. With the registry speed it is reachable only for an aim point a few
+  planar units from the muzzle (machine code: angle 208, planar length 2 -> `break 7`).
+- Proposed split (not part of 114, needs its own board item): `WeaponCatalog.ReadHalf` keeps the
+  file words for every field `func_8006A898` rescales at load - def + 0x08 / + 0x0A
+  (`(x << 12) / 218`, `ReloadTicks` / `GapTicks`), def + 0x12 (`/ 300`, also read by
+  `ShotDefinition.StepWord`, `Shot`, `ShotSpawn.Compose` and `LevelWeapons` around the beam step),
+  def + 0x14 (`(x << 8) / 300` when non-zero, `AltSpeed`) and def + 0x18 (`(x << 12) / 218`, the
+  kind-0xF lifetime read in `LevelWeapons.SpawnKind15`). Whether each consumer already compensates
+  is unverified; the AI loader (`AttackDefinitionLoader`) applies the same rules.
