@@ -25,12 +25,25 @@ every later consumer once a scenario reaches it.
 - Turret trajectory: `TurretSkyCaptainDamageTests` pins the coarse-gate-only frame 99 and the first
   contact at 100 on the shared-stream trajectory. The todo-183 QEMU case covered the earlier
   trajectory (175/176); the new frames come from the ported pair code and were not re-run in QEMU.
+- Split-frame player order: `LevelScene.StepSecondPlayer` (`LevelScene.cs:3001-3002`) runs P2's
+  locomotion (`MechPlayer.Update`, `LevelScene.cs:3161`) before P1's weapon input
+  (`_weapons?.Advance`, `LevelScene.cs:3085`) and P1's chase-camera update and shake draws
+  (`ChaseCamera.Step`, `LevelScene.cs:3105`; `ShakeJitter` draws two func_80019668 values,
+  `ChaseCameraState.cs:615-623`). P2's func_80044B34 animation draws take `MechWorld.Random`, which is
+  the level's primary stream (`LevelScene.cs:2516-2519`; `MechAnimation.cs:42,79,85`), and both chase
+  cameras draw from that stream too (`LevelScene.cs:3523-3524`). Retail runs P1's whole func_800588D4
+  before P2's update: gRunEntityWorldTick walks the entity lists in order
+  (`gRunEntityWorldTick.c:58-101`), and func_800588D4 runs gWeaponSlotInput
+  (`gUpdatePlayerEntity.c:290`) and gUpdateChaseCamera (`:292`) before the next entity starts.
 
 ## Task
 
 Move the ribbon strip and negative-angle scene-node draws onto the level's primary stream in C order,
 decide whether the lift-249 order and the storage split need a fix, and migrate the remaining tests off
-the legacy driver pair where their values depend on draw order.
+the legacy driver pair where their values depend on draw order. Also decide whether the split frame
+must run P1's whole func_800588D4 (weapon input and chase camera included) before P2's locomotion, as
+retail does; probe a CONFT split scenario first, because the order only shifts the shared sequence
+when P2's locomotion actually draws.
 
 ## Acceptance
 
@@ -47,3 +60,6 @@ the legacy driver pair where their values depend on draw order.
 
 - The `gGlobalTick` seed is a playtest-visible difference only; keep `0x457` for reproducible tests unless
   a seed source is ported.
+- No probe yet shows whether a CONFT split scenario draws from the stream during P2's locomotion (the
+  func_80044B34 draws fire only on the clip's 0x40/0x20 flag bits, `MechAnimation.cs:79,85`), so the
+  split-frame order above is unprobed, not a demonstrated golden shift.
