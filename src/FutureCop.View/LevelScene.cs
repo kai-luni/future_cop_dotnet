@@ -2939,6 +2939,12 @@ public sealed partial class LevelScene
         // or the hover integrator by the form. The trigger below reads the pad word it masks in place.
         int ticks = steps * RetailClock.LocomotionTicks;
         int frames = ticks / RetailClock.TicksPerFrame;
+        // func_800588D4's arg1 is the payload of the frame's message 6, i.e. gFrameDelta
+        // (gRunSoloSessionFrame.c:180 and gRunSessionFrame.c:228 broadcast it, gHandlePlayerEntityMsg.c:95
+        // hands it on), so the stat store of :250 counts the frame delta, not locomotion substeps. The legacy
+        // AdvanceWalker driver has no frame delta of its own and keeps the frame count of its ticks.
+        int legacyDelta = RetailClock.TicksPerFrame * frames;
+        int frameDelta = soloFrameDelta ?? legacyDelta;
         // In retail there is one word: state + 0x30 carries the translated buttons, the walker
         // integrate reads it, and :260-266 masks it in place before :288 gWeaponSlotInput reads the
         // masked result. HeldPadWord is that word for the trigger; the flags argument is the same
@@ -2963,8 +2969,8 @@ public sealed partial class LevelScene
         if (!wasDead)
         {
             // func_800588D4:249-253 writes the stat block of the player before the pad translate and
-            // the form step of :257-259, so this frame's ticks land in the form the unit still has.
-            WritePlayerStatBlock(_walker, ticks);
+            // the form step of :257-259, so this frame's arg1 lands in the form the unit still has.
+            WritePlayerStatBlock(_walker, frameDelta);
             result = FutureCop.Game.Mech.MechPlayer.Update(_walker, _walkerWorld, ticks, steps,
                 ref padWord, out bool formChanged);
             // Bit 0 of the out word is per call (func_800588D4:260-265 spawns on it that frame only).
@@ -2999,11 +3005,9 @@ public sealed partial class LevelScene
         // gRunEntityWorldTick steps every player entity of D_8009FA40 in list order, so the second
         // player's func_800588D4 follows the first one's here (the split frame passes P2's word).
         if (secondFlags is { } secondWord && _secondPlayer is { } second && _secondPlayerUnit is { } secondUnit)
-            StepSecondPlayer(second, secondUnit, ticks, steps, secondWord, secondPad);
+            StepSecondPlayer(second, secondUnit, ticks, steps, secondWord, secondPad, frameDelta);
         bool canPollPlayer = !wasDead && playerUnit?.Dead != true;
         bool zeroSubstepSoloFrame = soloFrameDelta.HasValue && steps == 0;
-        int legacyDelta = RetailClock.TicksPerFrame * frames;
-        int frameDelta = soloFrameDelta ?? legacyDelta;
         int fireTicks = 0;
         if (!zeroSubstepSoloFrame)
         {
@@ -3141,7 +3145,10 @@ public sealed partial class LevelScene
     /// func_80058714:138. Player 2's pickup scan follows both body updates; weapon firing, aim and
     /// chase camera are still P1-only in the port.
     /// </summary>
-    private void StepSecondPlayer(MechBody body, PlayerUnit unit, int ticks, int steps, uint flags, AnalogPad pad)
+    /// <param name="ticks">Locomotion ticks of the port's driver, for the timers and the body update below.</param>
+    /// <param name="frameDelta">This frame's gFrameDelta, the arg1 of the stat store of :250.</param>
+    private void StepSecondPlayer(MechBody body, PlayerUnit unit, int ticks, int steps, uint flags,
+        AnalogPad pad, int frameDelta)
     {
         _walkerWorld!.Pads[1] = pad;
         bool wasDead = unit.Dead;
@@ -3155,8 +3162,9 @@ public sealed partial class LevelScene
         if (!wasDead)
         {
             // func_800588D4:249-253 on P2's own state block (the second player's control +0xC1 is
-            // 1, so its stamp tests the session word at +0x84 + 4).
-            WritePlayerStatBlock(body, ticks);
+            // 1, so its stamp tests the session word at +0x84 + 4). The store counts arg1, the frame
+            // delta of this frame's message 6, not the locomotion ticks of the call above.
+            WritePlayerStatBlock(body, frameDelta);
             uint padWord = flags | _secondPadWord;
             _ = FutureCop.Game.Mech.MechPlayer.Update(body, _walkerWorld, ticks, steps, ref padWord, out _);
         }
