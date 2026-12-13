@@ -1468,8 +1468,8 @@ public sealed partial class LevelScene
     /// <summary>
     /// Services the script event ring of the scene's VM state at frame close the way
     /// <c>gServiceStreamRequestQueue</c> (<c>func_80029C34</c>) does. A stream started by a previous
-    /// entry ends when its deadline passes, which deliberately differs from
-    /// <c>gUpdatePortraitStream.c:44-50</c> (see the remarks). The service then
+    /// entry ends when its load deadline passes (<c>gUpdatePortraitStream</c>, <c>func_8002A26C</c>,
+    /// <c>gUpdatePortraitStream.c:44-50</c>, see the remarks). The service then
     /// returns while <c>Flags &amp; 0x70</c> is set (<c>:81-83</c>), takes at most one entry per frame
     /// (<c>index = (index + 1) &amp; 7</c>, <c>count -= 1</c>, <c>:122-123</c>) and latches
     /// <c>Flags = 0x40</c> with a deadline of <c>0xBB8</c> ticks for the stream it starts
@@ -1489,14 +1489,21 @@ public sealed partial class LevelScene
     /// clock compared against the deadline is <see cref="_scriptEventTick"/>, accumulated from the
     /// <paramref name="dt"/> of each <see cref="AdvanceSoloFrame"/> call.
     /// <para>
-    /// Deliberate deviation at the deadline: retail <c>gUpdatePortraitStream.c:44-50</c> clears the
-    /// deadline, runs the guarded stop <c>gStopPortraitStreamAndVoice</c> (<c>func_80029DD8</c>, which
-    /// also clears <c>gLatchFlag</c> and rewrites the flags as <c>(flags &amp; 0xDF) | 0x08</c>) and,
-    /// with bit <c>0x40</c> still set, zeroes <c>gBitFieldState</c> and writes <c>gOutStreamId = -1</c>;
-    /// <c>:51-56</c> then restarts the VAGM stream. The port only clears the deadline and, with
-    /// <c>0x40</c> set, the flags and the latch: it runs no guarded stop and keeps the stream id,
-    /// because it has no audio-stream completion and chunkless streams (PA/CONFT.MIS carries no
-    /// <c>CANM</c>) use this deadline as their normal end. The unported expiry path is todo 215.
+    /// At the deadline the port follows <c>gUpdatePortraitStream.c:44-50</c>: the deadline clears
+    /// (<c>:45</c>), the guarded stop <c>gStopPortraitStreamAndVoice</c> (<c>func_80029DD8</c>,
+    /// <c>:46</c>) runs - which clears <c>gLatchFlag</c> and rewrites the flags as
+    /// <c>(flags &amp; 0xDF) | 0x08</c> unless <c>gRegisterGuard</c> is set - and, with bit
+    /// <c>0x40</c> of <c>gBitFieldState</c> still set, the bit field is zeroed (<c>:48</c>) and
+    /// <c>gOutStreamId</c> takes <c>-1</c> (<c>:49</c>). The VAGM restart of <c>:51-56</c> is not
+    /// ported (no audio stream, no <c>gCallGateFlag</c>/<c>gGameSuspended</c> model).
+    /// </para>
+    /// <para>
+    /// A chunkless stream (PA/CONFT.MIS carries no <c>CANM</c>) reaches that deadline with nothing
+    /// having completed its load, so the expiry is its normal end, exactly as in retail: the same
+    /// frame close clears the <c>0x70</c> gate and services the next entry. What the port cannot
+    /// reproduce is the reload of a repeated id: its chunk cursor is the mission's next <c>CANM</c>
+    /// pair in file order (<see cref="PortraitPlayback.ServiceChunks"/>), because it has no module
+    /// streamer attributing a chunk to a stream id.
     /// </para>
     /// </remarks>
     private void ServiceScriptEvents(int dt)
@@ -1513,16 +1520,19 @@ public sealed partial class LevelScene
         // so this counter is accumulated from it rather than from the frame count.
         _scriptEventTick = unchecked(_scriptEventTick + dt);
         int frameTick = _scriptEventTick;
-        // Deliberate deviation from gUpdatePortraitStream.c:44-50 (see remarks, todo 215): retail also
-        // runs gStopPortraitStreamAndVoice here and sets gOutStreamId = -1 while bit 0x40 is set; the
-        // port keeps the id and skips the stop because chunkless streams end on this deadline.
+        // gUpdatePortraitStream.c:44-50: the load deadline ends a stream that never completed. The
+        // deadline clears (:45), the guarded portrait stop gStopPortraitStreamAndVoice (func_80029DD8)
+        // runs (:46, which clears the deadline and the latch again and rewrites the flags) and, with
+        // bit 0x40 of gBitFieldState still set, the whole bit field is zeroed (:48) and gOutStreamId
+        // takes -1 (:49). The VAGM restart of :51-56 has no counterpart: the port has no audio stream.
         if (ring.StreamDeadline != 0 && ring.StreamDeadline < frameTick)
         {
             ring.StreamDeadline = 0;
+            ring.StopPortraitStreamAndVoice();
             if ((ring.Flags & 0x40) != 0)
             {
                 ring.Flags = 0;
-                ring.Latch = 0;
+                _portrait?.ClearOutStreamId();
             }
         }
         if ((ring.Flags & 0x70) != 0) return;
