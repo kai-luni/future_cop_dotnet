@@ -1,5 +1,3 @@
-IN_PROGRESS (task/1205-128)
-
 ## Problem
 
 When a Csac tank or artillery unit fires, the muzzle flash and the bolt are drawn but
@@ -8,15 +6,15 @@ audible in the same level, so the positional sound path itself works.
 
 ## Evidence
 
-- The producers are wired: `src/FutureCop.View/LevelSceneArmy.cs:94` assigns
-  `world.OnPlaySound = PlayWorldSound`, and `LevelScene.cs:169-175` plays the request
+- The producers are wired: `src/FutureCop.View/LevelSceneArmy.cs:97` assigns
+  `world.OnPlaySound = PlayWorldSound`, and `LevelScene.cs:262-275` plays the request
   through `SfxMixer` with the active view as listener. The menu host assigns the mixer
   on scene entry (`tools/FcMainMenu/Program.cs:28`).
 - The gate is unconditional in the port: `src/FutureCop.Game/EnemyWeaponFire.cs:270`
   and `:274` play `s2.W1C` at `actor.PositionX/PositionZ` on both the `SoundTail` and
   `SoundTailOnly` paths, so a firing unit always emits one request.
 - The one test that covers audibility drives a **linked turret**, not a free-standing
-  Csac unit: `tests/FutureCop.Assets.Tests/PositionalWorldSoundTests.cs:324-354`
+  Csac unit: `tests/FutureCop.Assets.Tests/PositionalWorldSoundTests.cs:346-376`
   (`TurretFirePlaysTheFireSoundPositionallyAtTheShooter`) belongs to the
   `SpawnTurretScene` fixture and asserts one `Positional` play. No test drives a
   type-5 tank or an artillery unit through `ArmySounds` and asserts a started voice.
@@ -27,10 +25,13 @@ audible in the same level, so the positional sound path itself works.
   `0x00` has **no entry** (starts no voice) while `0x1A, 0x2D, 0x2F, 0x4E, 0x50, 0x51`
   all resolve to one sample each.
 - Two ways the already-correct request can still be silent:
-  `src/FutureCop.Audio/SpatialSound.cs:13` gates the voice at
-  `MaxAudibleDistance = 0x1FFFF` (`:81`), and `src/FutureCop.Audio/SoundMixer.cs:14`
-  caps the pool at `MaxVoices = 16`, where `:203-208` evicts only a voice that is
-  `IsOneShot` — the player weapon loop is not, so a held trigger can starve the pool.
+  `src/FutureCop.Audio/SpatialSound.cs:14` gates the voice at
+  `MaxAudibleDistance = 0x1FFFF` (`:88`), and the voice pool can starve while the
+  player weapon loop is active. (Stale text fixed: when this todo was opened the port
+  capped the pool at 16 voices and evicted only `IsOneShot` voices; todo 234, commits
+  `c69d211`/`d701346`, since ported the retail 24-voice allocator of func_80046B04
+  with the per-bank cap and priority steal — `SoundMixer.cs:21` `MaxVoices = 0x18`,
+  `AllocPriorityVoice` `:678`.)
 
 ## Task
 
@@ -51,6 +52,37 @@ audible in the same level, so the positional sound path itself works.
   through `ArmySounds` and asserts a started positional voice, and fails when the
   `OnPlaySound` binding or the sound id is reverted.
 - Full retail suite green.
+
+## Status
+
+Code acceptance met (implementation commits `9ce9a9f` and `e2eb855` are ancestors of
+base `1873c7a`; `ArmyFireSoundTests` 8/8 green at that base, and both named mutations
+turn it red — removing `world.OnPlaySound = PlayWorldSound` at `LevelSceneArmy.cs:97`
+gives 6 failed / 2 passed with `NotImplementedException` at `EnemyEntities.cs:364`,
+playing id 0 instead of `s2.W1C` at `EnemyWeaponFire.cs:270/274` gives 6 failed /
+2 passed with "unit N never played its fire sound"; both files restored
+byte-identically, rebuilt, 8/8 green again; full retail suite at this exact base:
+4885 passed / 0 failed / 0 skipped, exit 0, package 1213 baseline, no production code
+changed by this status update); only Kai's personal playtest remains.
+
+Retail silence for the `0x00` ids is verified from the C, no playtest needed:
+`gResolveSoundRecordIndex.c:55,67` returns `0xFF` for id 0 (`if (id > 0)` gate) and
+`gPlayPositionalSoundEffect.c:35-36` skips the play on slot `0xFF`; the port matches
+(`SoundBank.cs:105`, `SoundMixer.cs:545-554`). No mobile CONFT record uses key 2, the
+only definition carrying `0x00`.
+
+In-game checklist (Kai, `tools/FcMainMenu`):
+
+1. Launch with the retail disc fixture, enter Precinct Assault 1P, pick the **conft**
+   map (CONFT.MIS) from the map list, any loadout, start the match.
+2. Buy a Csac tank (type 5) and a lob artillery flyer (type 9, records 6/8) and let
+   them engage enemies near the walker, within the camera's audible range.
+3. Every shot must be **audible and panned toward the firing unit's position** (tank
+   fire id `0x4E`, heavy tank `0x50`, lob `0x51`), and must stay audible while the
+   player weapon trigger is held (weapon loops active).
+4. Muzzle flash and bolt already draw; the sound is the part to confirm. A unit firing
+   from beyond `0x1FFFF` world units of the camera eye may be silent — that is the
+   retail distance rule, not a defect.
 
 ## Implementation
 
@@ -75,9 +107,10 @@ audible in the same level, so the positional sound path itself works.
   `MaxPlayerWeaponSlots` (3) weapon loops plus the single walker entity loop; the other voices
   are one-shots the pool evicts (`SoundMixer.PlayOneShotEntry`). Retail likewise steals only the
   head of the D_8009F744 priority list, i.e. a one-shot, when the free list is empty
-  (gAllocPrioritySoundVoice.c func_80046B04). Observation, not fixed: retail's pool is 24
-  voices (gInitSoundPools.c:74) and compares priorities on the steal; the port caps at 16 and
-  evicts the first one-shot.
+  (gAllocPrioritySoundVoice.c func_80046B04). Since delivered by todo 234 (commits
+  `c69d211`/`d701346`): the port now has the retail 24-voice pool (gInitSoundPools.c:74)
+  with the per-bank cap and the priority-comparing steal (`SoundMixer.MaxVoices = 0x18`,
+  `AllocPriorityVoice`); the earlier 16-voice/first-one-shot eviction is gone.
 - Type-9 hover fire gate restored (`task/1209-128`): `gGetEntityHandlerForType.c:56-57`
   routes type 9 to `gHandleTumblingFlyer` (`gHandleTumblingFlyer.c:70-73` ->
   `gInitHoverEnemy` / `gUpdateHoverEnemy`). In `gUpdateHoverEnemy.c:182-196`, `f100`
@@ -110,7 +143,4 @@ audible in the same level, so the positional sound path itself works.
 
 ## Open
 
-- Personal audible playtest in `tools/FcMainMenu` has not occurred.
-- Whether retail itself is silent for the `0x00` ids is unverified: the C plays the
-  word unconditionally (`8005F6E8.c:451-453`), so a `0x00` there also resolves to the
-  `0xFF` slot and starts no voice.
+- Personal audible playtest in `tools/FcMainMenu` has not occurred (checklist in Status).
