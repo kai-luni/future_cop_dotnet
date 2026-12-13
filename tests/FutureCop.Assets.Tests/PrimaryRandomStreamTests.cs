@@ -35,6 +35,10 @@ public sealed class PrimaryRandomStreamTests
         Assert.Same(primary, scene.PurchasePads!.Random);
         Assert.Same(primary, scene.SkyCaptain!.Random);
         Assert.Same(primary, scene.WalkerWorld!.Random);
+        // The chase cameras jitter by drawing func_80019668 inside their update
+        // (gUpdateChaseCamera.c:525,531), so they share the level stream too (todo 247).
+        Assert.Same(primary, scene.ChaseCamera.Random);
+        Assert.Same(primary, scene.SecondChaseCamera.Random);
         // The VM's op-11 source (RpnsVmState.InitRetailRandomState, 80069B58.c:47-54) is bound to it.
         Assert.Same(primary, scene.PurchasePads.VmState.RandomSource!.Target);
     }

@@ -3517,6 +3517,11 @@ public sealed partial class LevelScene
         MechWorld = (x, ground, z);
         GroundAttribute = attribute;
         (_mechCx, _mechCy, _mechCz) = MechCentre();
+        // Both chase cameras jitter by drawing func_80019668 inside their camera update
+        // (gUpdateChaseCamera.c:525,531), so they draw from the level's one primary stream (todo 246,
+        // seeded once per mission by gInitializeMissionModule.c:192-193).
+        ChaseCamera.Random = _primaryRandom;
+        SecondChaseCamera.Random = _primaryRandom;
     }
 
     private (int, int, int) MechCentre()
@@ -3605,9 +3610,16 @@ public sealed partial class LevelScene
     /// </summary>
     private const double ShakeDegreesPerJitter = 360.0 / 4096.0 * 8.0 / 16.0;
 
+    /// <summary>
+    /// Maps the jitter pair the last camera update drew (<see cref="ChaseCameraState.ShakeOffsets"/>)
+    /// onto the orbit camera. Retail draws both <c>func_80019668</c> values inside
+    /// <c>gUpdateChaseCamera</c>, once per camera update (<c>gUpdatePlayerEntity.c:292</c>), so this
+    /// render-time mapping must not draw: it would add a pair per rendered view and shift the
+    /// primary stream (todo 247).
+    /// </summary>
     private static LevelCamera ApplyCameraShake(LevelCamera camera, ChaseCameraState chase)
     {
-        var (axis64, axis58) = chase.ShakeJitter();
+        var (axis64, axis58) = chase.ShakeOffsets;
         if (axis64 == 0 && axis58 == 0) return camera;
         double yaw = ((camera.Yaw + axis64 * ShakeDegreesPerJitter) % 360.0 + 360.0) % 360.0;
         double elevation = Math.Clamp(camera.Elevation + axis58 * ShakeDegreesPerJitter, 5.0, 85.0);
