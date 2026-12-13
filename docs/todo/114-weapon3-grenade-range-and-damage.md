@@ -41,6 +41,44 @@ offsets rather than the literal offset alone.
 - Regression test drives the production fire path (launch, travel, impact) and fails if the speed,
   the lifetime or the impact handling is removed or changed back.
 
+## Status
+
+Route: BLOCKED (package 1213, base 1873c7a). The damage acceptance is delivered; the launch/range
+acceptance cannot be proven retail-faithful from the disc image. No production code changed.
+
+- Met — retail proof of the slot-3 parameters and the impact->damage code. Re-checked against the
+  retail bytes of `PA/CONFT.MIS` (not just the prior note): registry id 0x20, tACT section 0x49,
+  chunk @0x17C2AC, 0x44-byte record @0x17C2C8, half a / def @0x17C2CC, action 4. def+0x12 speed word
+  = 4096 (0x1000), def+0x14 alt-speed = 0, def+0x16 arc word = 3072 (0xC00), def+0x0E damage word
+  = 1638 -> 0x6660 after `<< 4`. Impact->damage: `gWeaponFireDispatch.c:248-254` -> `gSpawnLobShot`
+  (`gSpawnLobShot.c:97,110-113`) -> kind-7 handler forwards message 6 (`gHandleProjectileMsg.c:185-187`)
+  -> `gUpdateLinkedDamageSource.c:62-64` -> `gApplyRadialContactDamage` (func_800410BC).
+- Met — damage parity. `GrenadeSlot3Tests.Slot3LobShotLiftsItsLaunchByTheModelRadiusAndLandsInsideTheRetailLeash`
+  and `...BlastsOnEveryFlightFrameAndNeverAtTheRetirementPoint` both pass on the base with the retail
+  disc (2 passed / 0 failed / 0 skipped). Lift, per-frame blast cadence and linear falloff are retail parity.
+- Unmet / blocked — range parity ("travels the same distance for the same launch"). With the shipped
+  speed word 4096, s1 = 0x12C0000, q = MUL16(s1,s1)>>1 = 0x2FC80000, 0x80000000/q = 2, so d truncates
+  to 0/1 and s0 = v2 = 0 for every planar length up to ~0x15555 (the fire scene uses owner axis
+  0x10000). The a0 rescale then divides by zero. Independent recomputation confirms the trap; a
+  different speed/arc pair is NOT what the shipped record carries, so the re-check requested below
+  does not remove it.
+- Address correction (evidence: `build/us/main_extra.s`): for a0 > 0, v2 == 0 the `blez $v0` at
+  0x8005E884 is taken to .L8005E894 -> .L8005E8A8, i.e. the NEGATIVE a0 rescale: `divu $zero,
+  0x80000000, 0` at 0x8005E8AC, `bnez $v1` at 0x8005E8B0 fails, `break 7` at 0x8005E8B8. The
+  0x8005E8F8/0x8005E904 site cited in the Open narrative (and in the `GrenadeSlot3Tests` /
+  `LobMotion.Divu` comments) is the POSITIVE rescale, reached only when v2 > 0; it is not the site
+  this record hits. The conclusion (a guarded zero `divu` -> `break 7`) is unchanged.
+- Missing evidence: the retail outcome of `break 7` (trap / skip / resume, and the resulting launch
+  velocity) cannot be reconstructed from the disc. The exe loads at 0x80010000; the exception vectors
+  and kernel break dispatcher are BIOS-side, and the game's installed general-vector handler
+  (0x800768C4) ExcCode-9 branch has no `rfe`/jump and its tail runs into the swapped scratch
+  `D_80076A0C`. The port's `Divu` returning the hardware LO 0xFFFFFFFF (flat shot, elevation 0) is a
+  port-level continuation, not a retail path. Resolution needs a BIOS-level reference, a documented
+  console `break 7` behaviour, or an emulator/hardware capture of an unmodified retail launch (solver
+  inputs, exception entry/resume, velocity, first flight positions). Do not guess the trajectory.
+  Note: `CameraGroundAnchor` models its own `break 7` as a raised exception that aborts before the
+  store — a separate port-level convention, not retail proof for this solver.
+
 ## Implementation
 
 Delivered on `task/114-grenade` (merged as 446d68a / 75555f5):
@@ -76,9 +114,12 @@ Delivered on `task/114-grenade` (merged as 446d68a / 75555f5):
   0x8005E7B8/0x8005E7C4, 0x8005E7FC/0x8005E808, 0x8005E8AC/0x8005E8B8, 0x8005E8F8/0x8005E904). The
   shipped slot-3 record reaches a zero divisor: speed 4096 << 4 gives s1 = 0x12C0000, so
   q = MUL16(s1, s1) >> 1 = 0x2FC80000 and d = MULU16(0xC000, 0x80000000 / q) = 1, hence
-  s0 = d / 2 = 0 and v2 = 0. The `a0 > 0` branch with v2 == 0 falls through .L8005E8E8 to
-  .L8005E8F4, so retail executes `divu $zero, 0x80000000, 0`, the `bnez $v1` at 0x8005E8FC fails and
-  retail runs `break 7` at 0x8005E904. The flat trajectory the port produces (elevation 0) comes from
+  s0 = d / 2 = 0 and v2 = 0. The `a0 > 0` branch with v2 == 0 takes the `blez $v0` at 0x8005E884 to
+  .L8005E894 -> .L8005E8A8 (the negative a0 rescale), so retail executes `divu $zero, 0x80000000, 0`
+  at 0x8005E8AC, the `bnez $v1` at 0x8005E8B0 fails and retail runs `break 7` at 0x8005E8B8. (The
+  0x8005E8F8/0x8005E904 site is the positive rescale, reached only when v2 > 0; an earlier draft of
+  this note mislabelled the v2 == 0 path as .L8005E8E8 -> .L8005E8F4 / 0x8005E904.) The flat
+  trajectory the port produces (elevation 0) comes from
   the port's `Divu` returning the hardware LO 0xFFFFFFFF for that trap, which is not a retail path.
 - What retail does with that break is unresolved. Checked: the exe image starts at 0x80010000, so the
   exception vectors and the kernel break dispatcher are not part of the disc image; 0x80000180 does
