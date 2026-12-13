@@ -365,25 +365,56 @@ public static class CactLinkedPropLoader
         var loaded = new List<CactLinkedPropEntity>();
         foreach (var record in records)
         {
-            if (record.Container != EntityContainer.Cact || !CactLinkedPropEntity.EntityTypes.Contains(record.Type))
-                continue;
-            if (shouldLoad is not null && !shouldLoad(record))
-                continue;
-
-            var entity = CactLinkedPropEntity.Create(
-                record, resolveModel, querySurfaceHeight, attackTable ?? attackWorld?.Table,
-                animationClips, nextRandom, probeGround);
-            if (entity is null) continue;
-
-            // gLoadActorChunk (8004D6D4.c:163) -> gSpawnQueuedEntityAndGetId (8004D4D4.c):
-            // sequential runtime id + D_8009FA40 append, without SpawnedUnitFlag (0x10000000).
-            RegisterLinkedEntity(entity, record, world, registry, attackWorld);
-            if (entity.Child is { } child)
-                RegisterLinkedEntity(child, record, world, registry, attackWorld);
-
-            loaded.Add(entity);
+            var entity = SpawnRecord(record, world, registry, resolveModel, querySurfaceHeight,
+                attackTable, attackWorld, animationClips, nextRandom, shouldLoad, probeGround);
+            if (entity is not null) loaded.Add(entity);
         }
         return loaded;
+    }
+
+    /// <summary>
+    /// Spawns one <c>Cact</c> linked-prop record (kinds 6, 8, 30, 33, 36) into <paramref name="world"/>
+    /// as the archive-order walk of <c>gLoadActorChunk</c> (<c>func_8004D6D4</c>,
+    /// <c>8004D6D4.c:145-164</c>) reaches it: the inline-load-script filter, the per-record create,
+    /// the sequential runtime id + D_8009FA40 append, the map-occupancy queueing and the kind-33
+    /// second child (<c>gInitObjectFromDef.c:303-325</c>). Returns null when the record is not a
+    /// linked-prop <c>Cact</c> record, the filter suppresses it, or the create fails.
+    /// </summary>
+    public static CactLinkedPropEntity? SpawnRecord(
+        EntityRecord record,
+        EntityWorld world,
+        MapObjectRegistry? registry,
+        Func<int, Model?> resolveModel,
+        Func<int, int, int, int> querySurfaceHeight,
+        AttackDefinitionTable? attackTable = null,
+        EnemyWorld? attackWorld = null,
+        Func<int, IReadOnlyList<AnimationClip>?>? animationClips = null,
+        Func<int>? nextRandom = null,
+        Func<EntityRecord, bool>? shouldLoad = null,
+        Func<Vec3, GroundProbe>? probeGround = null)
+    {
+        ArgumentNullException.ThrowIfNull(record);
+        ArgumentNullException.ThrowIfNull(world);
+        ArgumentNullException.ThrowIfNull(resolveModel);
+        ArgumentNullException.ThrowIfNull(querySurfaceHeight);
+
+        if (record.Container != EntityContainer.Cact || !CactLinkedPropEntity.EntityTypes.Contains(record.Type))
+            return null;
+        if (shouldLoad is not null && !shouldLoad(record))
+            return null;
+
+        var entity = CactLinkedPropEntity.Create(
+            record, resolveModel, querySurfaceHeight, attackTable ?? attackWorld?.Table,
+            animationClips, nextRandom, probeGround);
+        if (entity is null) return null;
+
+        // gLoadActorChunk (8004D6D4.c:163) -> gSpawnQueuedEntityAndGetId (8004D4D4.c):
+        // sequential runtime id + D_8009FA40 append, without SpawnedUnitFlag (0x10000000).
+        RegisterLinkedEntity(entity, record, world, registry, attackWorld);
+        if (entity.Child is { } child)
+            RegisterLinkedEntity(child, record, world, registry, attackWorld);
+
+        return entity;
     }
 
     private static void RegisterLinkedEntity(
