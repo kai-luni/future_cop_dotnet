@@ -112,6 +112,15 @@ public sealed class PortraitPlayback
     }
 
     /// <summary>
+    /// The id reset of the load-deadline expiry, <c>gUpdatePortraitStream.c:49</c>:
+    /// <c>gOutStreamId = -1</c> on its own, with bit <c>0x40</c> of <c>gBitFieldState</c> still set
+    /// after the guarded stop of <c>:46</c>. The queue bytes stay as they are, as in the C: only
+    /// <see cref="Reset"/> (gInitModuleStream.c:130-133) and <see cref="StartStream"/> (the flush of
+    /// <c>func_80029520</c>) write those.
+    /// </summary>
+    public void ClearOutStreamId() => OutStreamId = -1;
+
+    /// <summary>
     /// Starts the portrait of <paramref name="streamId"/>: the id latch (<c>gOutStreamId = value</c>,
     /// gServiceStreamRequestQueue.c:114), whose caller has already written <c>Flags = 0x40</c> (:115)
     /// and the load deadline (:117), followed by the queue flush of func_80029520 (:118).

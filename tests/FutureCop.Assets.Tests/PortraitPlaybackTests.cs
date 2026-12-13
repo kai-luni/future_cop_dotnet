@@ -241,6 +241,40 @@ public class PortraitPlaybackTests
         }
     }
 
+    /// <summary>
+    /// The id reset of the load-deadline expiry, <c>gUpdatePortraitStream.c:49</c>: with bit
+    /// <c>0x40</c> still set after the guarded stop of <c>:46</c>, only <c>gOutStreamId</c> takes
+    /// <c>-1</c>. The queue bytes <c>0x10..0x13</c> keep their values, unlike
+    /// <see cref="PortraitPlayback.Reset"/> (gInitModuleStream.c:130-133, which writes them too): the
+    /// expiry arm of the C touches nothing but the id. The scene calls it from the frame close, see
+    /// <c>RepeatedPortraitRequestTests</c>.
+    /// </summary>
+    [MissionFact(M2C)]
+    public void ClearOutStreamId_WritesOnlyTheStreamId()
+    {
+        string mission = RetailMissions.Find(M2C)!;
+        var banks = CanmPortraitBank.FindAll(File.ReadAllBytes(mission));
+        Assert.True(banks.Count >= 2, "M2C carries fewer than two CANM chunks");
+        var ring = new ScriptEventRing(() => 0u, () => 1);
+        var portrait = new PortraitPlayback(ring, banks);
+        portrait.StartStream(PortraitStreamId);
+        portrait.EnqueueChunk(banks[0]);
+        portrait.EnqueueChunk(banks[1]);
+
+        portrait.ClearOutStreamId();
+
+        Assert.Equal(-1, portrait.OutStreamId);
+        Assert.Equal(2, portrait.ChunkCount);                                  // gParseStreamedModuleChunks.c:180
+        Assert.Equal(banks[0].FrameCount + banks[1].FrameCount, portrait.FrameTotal); // :185
+        Assert.Equal(PortraitPlayback.NoFrame, portrait.Current);
+
+        // The init path of gInitModuleStream.c:130-133 is the one that clears those bytes.
+        portrait.Reset();
+        Assert.Equal(-1, portrait.OutStreamId);
+        Assert.Equal(0, portrait.ChunkCount);
+        Assert.Equal(0, portrait.FrameTotal);
+    }
+
     [MissionFact(M2C)]
     public void PortraitPanel_IsSuppressedWhileTheStreamIsPreempted()
     {

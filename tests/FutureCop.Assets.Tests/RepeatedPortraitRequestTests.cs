@@ -174,19 +174,21 @@ public sealed class RepeatedPortraitRequestTests
     }
 
     /// <summary>
-    /// A stream without module chunks (PA/CONFT.MIS carries no <c>CANM</c>) leaves the load state only
-    /// through the <c>0xBB8</c> deadline. This pins the port's deliberate deviation at that deadline,
-    /// not retail: <c>gUpdatePortraitStream.c:44-50</c> clears the deadline, runs the guarded stop
-    /// <c>gStopPortraitStreamAndVoice</c> and, with bit <c>0x40</c> still set, zeroes the flags and
-    /// writes <c>gOutStreamId = -1</c>. The port clears only the deadline, the flags and the latch and
-    /// keeps the stream id, because it has no audio-stream completion and a chunkless stream ends on
-    /// this deadline. A duplicate request queued during that load is therefore still the same stream
-    /// in the port when the deadline passes: it clears bit <c>0x08</c> and arms no new deadline. The
-    /// unported retail expiry path is todo 215.
+    /// The <c>0xBB8</c> load deadline of a still-loading stream (PA/CONFT.MIS carries no <c>CANM</c>)
+    /// ends it the way <c>gUpdatePortraitStream.c:44-50</c> does: the deadline clears (<c>:45</c>),
+    /// the guarded stop <c>gStopPortraitStreamAndVoice</c> (<c>func_80029DD8</c>, <c>:46</c>) releases
+    /// the tracked voice before anything else, and with bit <c>0x40</c> still set the bit field is
+    /// zeroed (<c>:48</c>) and <c>gOutStreamId</c> takes <c>-1</c> (<c>:49</c>). A duplicate of the
+    /// same message queued during that load is therefore not the current stream any more: the same
+    /// frame close services it through the start block of <c>gServiceStreamRequestQueue.c:114-118</c>
+    /// instead of the <c>:94-97</c> shortcut. The end of the chunkless stream is unchanged - the
+    /// deadline still runs out after <c>0xBB8</c> ticks plus the strict compare of <c>:44</c> and the
+    /// <c>0x70</c> gate reopens in the expiry frame - because nothing ever completes its load.
     /// </summary>
     [ConftFact]
-    public void DeadlineExpiryKeepsTheStreamIdSoADuplicateStaysTheSameStream()
+    public void DeadlineExpiryRunsTheGuardedStopSoTheDuplicateStartsANewStream()
     {
+        const int dt = 100;
         string? path = LevelSceneRetirementTests.FindMission();
         Assert.True(path != null, "retail mission PA/CONFT.MIS is absent (FC_REQUIRE_RETAIL=1)");
         var scene = new LevelScene(path);
@@ -196,32 +198,49 @@ public sealed class RepeatedPortraitRequestTests
         var portrait = Assert.IsType<PortraitPlayback>(scene.Portrait);
         var starts = new List<short>();
         scene.OnScriptEvent = starts.Add;
+        int releases = 0;
+        string releaseState = "";
+        ring.ReleaseTrackedVoice = () =>
+        {
+            releases++;
+            // gStopPortraitStreamAndVoice.c:40-45: the guard is already latched, the flags and the
+            // latch are still the caller's, and gUpdatePortraitStream.c:45 cleared the deadline.
+            releaseState = $"{ring.RegisterGuard}:{ring.Flags:X2}:{ring.Latch}:{ring.StreamDeadline}";
+        };
 
         Request(pads, Message);
-        Frame(scene, dt: 100);
+        Frame(scene, dt);
         Assert.Equal(new short[] { Message }, starts);
         Assert.Equal(0x40, ring.Flags);
-        Assert.NotEqual(0, ring.StreamDeadline);
+        Assert.Equal(dt + 0xBB8, ring.StreamDeadline);
         Assert.Equal(0, portrait.ChunkCount); // no CANM chunk: nothing loads, the deadline decides
 
-        // The duplicate of the same message joins the ring while that chunkless stream loads.
+        // The duplicate of the same message joins the ring while that chunkless stream loads; the
+        // 0x40 bit makes gQueueScriptEvent.c:66-67 latch it instead of stopping anything.
         int head = ring.Head;
         Request(pads, Message);
         Assert.Equal(1, ring.Count);
         Assert.Equal(head, ring.Head);
 
-        int frames = 0;
-        while (ring.StreamDeadline != 0 && frames < 200)
+        // Run the clock past the deadline of :44 (strictly below the counter).
+        int deadline = ring.StreamDeadline;
+        int frames = 0, tick = dt;
+        while (tick <= deadline && frames < 200)
         {
-            Frame(scene, dt: 100);
+            Frame(scene, dt);
+            tick += dt;
             frames++;
         }
-        Assert.True(frames < 200, "the load deadline never expired");
-
-        Assert.Equal(0, ring.Flags & 0x40);            // the expiry cleared the load bit
-        Assert.Equal(Message, portrait.OutStreamId);   // port deviation: retail writes -1 (:47-49, todo 215)
-        Assert.Equal((head + 1) & 7, ring.Head);       // the duplicate was serviced, not left behind
-        Assert.Equal(new short[] { Message }, starts); // and the shortcut handled it, not :118
-        Assert.Equal(0, ring.StreamDeadline);          // so no new 0xBB8 deadline was armed
+        Assert.Equal(0xBB8 / dt + 1, frames); // the chunkless hold: 0xBB8 ticks plus the strict compare
+        Assert.Equal(1, releases);            // :46 ran the guarded stop once
+        Assert.Equal("1:40:0:0", releaseState);
+        Assert.Equal(new short[] { Message, Message }, starts); // :114-118, not the :94-97 shortcut
+        Assert.Equal((head + 1) & 7, ring.Head);               // the duplicate was serviced
+        Assert.Equal(Message, portrait.OutStreamId);            // the restarted stream latched its id
+        Assert.Equal(0x40, ring.Flags);                         // and its load bit of :115
+        Assert.Equal((byte)0, ring.Latch);
+        Assert.Equal((byte)0, ring.RegisterGuard);              // cleared again at :121
+        Assert.Equal(tick + 0xBB8, ring.StreamDeadline);        // :117 armed a fresh deadline
+        Assert.Equal(0, portrait.ChunkCount);
     }
 }
