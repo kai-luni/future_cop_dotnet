@@ -13,8 +13,7 @@ namespace FutureCop.Assets.Tests;
 /// <c>gHandleType35Msg</c> func_800426A8 / <c>gInitType35Entity</c> func_80042504 /
 /// <c>gStepType35Commands</c> func_800425BC / <c>gSetPlayerInfoTarget</c> func_800423F0), RPNS
 /// opcode 58 (<c>gSendCommandByTeam</c> func_8004DDF4 via <c>80069D68.c:386-388</c>) and the HUD
-/// feed of <see cref="HudPlayerBlock.RadarMarkers"/>. Docs: docs/todo/93-radar-objective-blips.md,
-/// docs/todo/94-rpns-op58-marker-commands.md.
+/// feed of <see cref="HudPlayerBlock.RadarMarkers"/>.
 /// </summary>
 public sealed class Type35MarkerEntityTests
 {
