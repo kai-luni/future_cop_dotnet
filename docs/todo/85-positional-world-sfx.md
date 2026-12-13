@@ -44,18 +44,29 @@ mixer has no way to play a sound at a world position.
 - `SoundsPlayed`/`ArmySounds` are drained by the production host rather than only by tests.
 - Regression test for pan/attenuation boundaries; full retail suite green.
 
-## Status (task/85-86-audio)
+## Status
 
-Done: `SpatialSound` ports `gApproximateLength2`/`gRotateVector2Q16`/
-`gComputeSpatialSoundAttenuation`/`gComputeSpatialSoundPan` (func_8001A074, func_8001A578,
-func_800458E8, func_800460D4) and `SoundMixer.PlayPositionalEffect` ports
-`gPlayPositionalSoundEffect` (func_80047284) over the positional starter; `LevelScene`
-exposes `SfxMixer`/`SoundListener` and plays every `OnPlaySound` request positionally with
-the active view as listener (`LevelSceneArmy`, `LevelEnemyFire`, the elevator end sound via
-`BindElevatorSounds`); FcMainMenu assigns `LevelAudio.Mixer` on scene entry and
-`FutureCop.View` references `FutureCop.Audio`. Pan/attenuation boundary tests and the
-transferred `leaf_vsound_r5_harness.c` vectors live in
-`tests/FutureCop.Assets.Tests/PositionalWorldSoundTests.cs`.
+Code acceptance met (`SpatialSound` ports func_8001A074/func_8001A578/func_800458E8/
+func_800460D4 and `SoundMixer.PlayPositionalEffect` ports func_80047284; every `OnPlaySound`
+producer is bound to `LevelScene.PlayWorldSound`, which `FcMainMenu` feeds the live
+`LevelAudio.Mixer`; proven by `PositionalWorldSoundTests` (16 passed),
+`ArmyFireSoundTests`/`SpawnCreationSoundTests`/`PlayerFireCreationSoundTests`/
+`MoverEndSoundTests`/`RetirementHornTests`/`EnemyWeaponFireTests`/`ElevatorTests` (68 passed),
+all with `FC_REQUIRE_RETAIL=1`); only Kai's personal playtest remains.
+
+In-game checklist (Kai, `tools/FcMainMenu`; needs X11 plus PipeWire `pw-play` - without an audio
+device the host prints `Level SFX unavailable: ...` and nothing can be judged):
+
+1. `dotnet run --project tools/FcMainMenu -- build/disc/files/CW/FE.MIS`, then Precinct Assault ->
+   Single Player -> zone `CONFT` (`PA/CONFT.MIS`) -> accept the loadout.
+2. Enemy fire: drive toward a hostile compound until a turret or a Csac unit shoots at you. The fire
+   SE (`0x4E` tanks and flyers, `0x50` heavy tanks, `0x51` lob units in CONFT) must come from the
+   shooter's side: louder in the ear on that side, quieter as you drive away, and silent past
+   `0x1FFFF` world units.
+3. Explosion: destroy a unit or let a spawn-table blast fire. Its creation SE must come from the
+   blast position (same panning rule), not from the screen centre and not at full volume.
+4. Report the map, mode and exactly what you heard. Silence with the mixer tests green is a host or
+   device problem, not a positional-mix regression.
 
 ## Implementation
 
@@ -64,34 +75,32 @@ ancestor of `todo/integration` and of this branch. Re-verified at `f18bc58` with
 suite and one RED mutation per producer (2026-12-08):
 
 - `gSpawnObjectFromTable.c:424-478` creation sound: `SpawnCreationSound.Emit`
-  (`src/FutureCop.Game/SpawnCreationSound.cs:64`), wired at `LevelScene.PlaySpawnCreationSound`
-  (`LevelScene.cs:239`, bound as `OnSpawnCreated` at :156/:348, drained by
-  `LevelSceneDeferredSpawns.cs:30`). `SpawnCreationSoundTests` and
+  (`src/FutureCop.Game/SpawnCreationSound.cs:66`), wired at `LevelScene.PlaySpawnCreationSound`
+  (`LevelScene.cs:287`, bound as `OnSpawnCreated` at :167/:414, drained by
+  `LevelSceneDeferredSpawns.cs:29-30`). `SpawnCreationSoundTests` and
   `PlayerFireCreationSoundTests` assert the shipped ids, positions and counts from retail scenes
   without a coincident fire event for the debris cases; mutating the `Emit` call in
   `LevelScene.cs` turns 4 of their tests RED.
-- `gStepMoverObject.c:217-224` type-25 mover end sound: `MoverObject.cs:388`
+- `gStepMoverObject.c:217-224` type-25 mover end sound: `MoverObject.cs:394`
   (`PlaySound?.Invoke(EndSound, X, Z, -1)`), bound by `LevelScene.BindMoverSounds`
-  (`LevelScene.cs:251-266`) to `PlayWorldSound`. Reachability: type 25 appears 0 times in the
+  (`LevelScene.cs:303-318`) to `PlayWorldSound`. Reachability: type 25 appears 0 times in the
   five Precinct Assault archives (todo 123 evidence); the shipped record is `CW/UN.MIS` id 348
   (mode 4, loop 0x5E, end 0x5F), exercised by `MoverEndSoundTests` on that retail scene.
-  Mutating `MoverObject.cs:388` turns it RED.
+  Mutating `MoverObject.cs:394` turns it RED.
 - `gSignalFirstTeamRetirement.c:45` horn `0x18`: `LevelScene.OnFirstTeamRetirement`
-  (`LevelScene.cs:2176-2189`, `PlayWorldSound(RetirementHorn, 0, 0, -1)` at :2188), gated on the
-  non-session retire path and `info+0xDE`. `RetirementHornTests` asserts id `0x18` at (0, 0),
-  played once, plus both suppression arms; mutating the `PlayWorldSound` call turns it RED.
+  (`LevelScene.cs:2527-2540`, `PlayWorldSound(RetirementHorn, 0, 0, -1)` at :2539), gated on the
+  non-session retire path and `info+0xDE` (`MechBody.Grab`, written by `MechWalker.cs:208` for
+  surface attribute 1, `gApplyPlayerSurfaceEffect.c:178`). `RetirementHornTests` asserts id `0x18`
+  at (0, 0), played once, plus both suppression arms; mutating the `PlayWorldSound` call turns it
+  RED.
 
-Full suite at `f18bc58` with `FC_REQUIRE_RETAIL=1`: 4566 passed, 0 failed, 0 skipped, exit 0.
+Full suite at `1873c7a` with `FC_REQUIRE_RETAIL=1`: 4885 passed, 0 failed, 0 skipped, exit 0
+(re-verified 2026-12-13 on `task/1213-85`); the producers' mutation proofs above are from the
+`f18bc58` run.
 
 ## Open
 
-- The three missing producers were delivered by PR #53 (todo 132, merge `e7bfee7`):
-  `gStepMoverObject.c:217-224` mover end sound (`MoverObject.cs`, `MoverEndSoundTests`),
-  `gSpawnObjectFromTable.c:424-478` spawn creation sound (`SpawnCreationSound.cs`,
-  `SpawnCreationSoundTests`, `PlayerFireCreationSoundTests`), and the retirement horn `0x18`
-  (`LevelScene.cs:2111-2125`, `RetirementHornTests`). Its `+0xDE` suppression gate has no
-  production writer; see todo 161.
-- Still open: the audible check in `tools/FcMainMenu` (Acceptance 1). The scene tests assert
-  mixer state only.
+- The audible check in `tools/FcMainMenu` (Acceptance 1): the scene tests assert mixer state and
+  started voices only, never speaker output. Checklist above.
 - Haptics (`world.Rumble`, `PlayerUnitHooks.Shake`) are unwired as well but the host has
   no rumble device; shake is covered by entry `89`.
