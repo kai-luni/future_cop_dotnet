@@ -66,7 +66,9 @@ public static class LobMotion
     /// func_8005E624:79-196. Writes the launch vector into <paramref name="out"/>
     /// (<c>x</c>, <c>y</c>, <c>z</c> in 16.16) and touches nothing else.
     /// </summary>
-    /// <param name="angle">Descriptor word def + 0x12; the magnitude becomes <c>angle * 300</c>.</param>
+    /// <param name="angle">Registry word def + 0x12 (already divided by 300 at load, see
+    /// <see cref="FutureCop.Assets.ShotDefinition.RegistrySpeedWord"/>), passed as <c>&lt;&lt; 4</c>; the
+    /// magnitude becomes <c>angle * 300</c>.</param>
     /// <param name="src">Launch position (<c>x</c>, <c>y</c>, <c>z</c>).</param>
     /// <param name="dst">Aim point (<c>x</c>, <c>y</c>, <c>z</c>).</param>
     /// <param name="scale">Descriptor word def + 0x16 (the arc word), passed as <c>&lt;&lt; 4</c>.</param>
@@ -87,8 +89,8 @@ public static class LobMotion
         int s1 = unchecked(angle * SpeedScale);
         int t = MechMath.Fmul(scale, len);
         int q = unchecked(MechMath.Fmul(s1, s1) >> 1);
-        // A zero divisor is a guarded `break 7` in retail (0x8005E6EC here); the port continues with
-        // the hardware LO value 0xFFFFFFFF (see Divu) instead of raising the trap.
+        // A zero divisor is a guarded `break 7` in retail (0x8005E6EC here). Deviation: the port
+        // continues with the hardware LO value 0xFFFFFFFF (see Divu) instead of the console lockup.
         int d = MechMath.FmulU(t, Divu(0x80000000u, unchecked((uint)q)));
         int s0 = d / 2;
 
@@ -139,6 +141,7 @@ public static class LobMotion
 
     /// <summary>
     /// MIPS <c>divu</c> with the retail guard collapsed: a zero divisor yields 0xFFFFFFFF in LO.
+    /// Deviation: retail never gets past a zero divisor here (see remarks).
     /// </summary>
     /// <remarks>
     /// <para>
@@ -152,11 +155,19 @@ public static class LobMotion
     /// 0x8005E6E0/0x8005E6EC, 0x8005E730/0x8005E73C, 0x8005E770/0x8005E77C, 0x8005E7B8/0x8005E7C4 and
     /// 0x8005E7FC/0x8005E808 for the <c>q</c> and half-length sites, 0x8005E8AC/0x8005E8B8 and
     /// 0x8005E8F8/0x8005E904 for the two <c>a0</c> rescales), so a zero divisor raises a break
-    /// exception instead of leaving a LO value behind. The 0xFFFFFFFF returned here is what the
-    /// hardware <c>divu</c> puts in LO for a zero divisor, i.e. a port-level continuation and not
-    /// retail behaviour: the shipped slot-3 record makes <c>s0</c> zero, whose zero <c>v2</c> reaches
-    /// the <c>break 7</c> at 0x8005E904. What retail does with that break is unresolved; see
-    /// <c>docs/todo/114-weapon3-grenade-range-and-damage.md</c>.
+    /// exception instead of leaving a LO value behind. Nothing in the game handles that exception:
+    /// the game's own vector hook (installer func_80077340) is never called, so the BIOS handler
+    /// runs, and the retail kernel treats a BRK as an unresolved exception - DeliverEvent(F0000010h,
+    /// 1000h) followed by SystemErrorUnresolvedException, an endless self-jump (psx-spx, BIOS
+    /// "BREAK-Functions" and "BRK(1C00h) Division by zero"). Retail therefore never resumes after
+    /// the <c>break</c>. The 0xFFFFFFFF returned here is what the hardware <c>divu</c> puts in LO
+    /// for a zero divisor (psx-spx, "CPU ALU Opcodes"): a deviation that keeps the port running
+    /// where the console locks up. Shipped player lob shots do not reach it: they solve with the
+    /// load-scaled speed word (<see cref="FutureCop.Assets.ShotDefinition.RegistrySpeedWord"/>), for
+    /// which <c>s0</c> stays positive unless the planar distance is a few units. The file word 4096
+    /// would make <c>s0</c> zero and reach the negative <c>a0</c> rescale - divu 0x8005E8AC, guard
+    /// 0x8005E8B0, <c>break 7</c> 0x8005E8B8; the 0x8005E8F8/0x8005E904 pair is the positive
+    /// rescale, reached only when <c>v2 &gt; 0</c>.
     /// </para>
     /// </remarks>
     private static int Divu(uint value, uint divisor) =>

@@ -57,6 +57,19 @@ public sealed record ShotDefinition(
     /// <summary>Per-tick step target of the mover: speed &lt;&lt; 4, or speed &lt;&lt; 1 when the
     /// alternate-speed selector is set (func_8005E47C:87-93).</summary>
     public int StepWord => AltSpeed != 0 ? SpeedWord << 1 : SpeedWord << 4;
+
+    /// <summary>
+    /// def + 0x12 as the registry copy holds it after gRegistryLoad: <see cref="SpeedWord"/> is the
+    /// word in the file, but func_8006A918 (gRegistryLoad.c:85-86, asm 0x8006AA44-0x8006AA5C) runs
+    /// gScaleRegistryObjectFields (func_8006A898) on both halves of the copied record, whose
+    /// gScaleDefinitionSubrecordFields (func_800607B8, gScaleDefinitionSubrecordFields.c:33, asm
+    /// 0x800607BC-0x800607E8) stores
+    /// <c>(s16)(def[0x12] / 300)</c> - a sign-extended, truncating division - back into def + 0x12.
+    /// gSolveLobVector reads that scaled word (<c>lh +0x06</c> of obj = def + 0x0C, then
+    /// <c>&lt;&lt; 4</c>, gSpawnLobShot.c:113 / asm 0x8005EB44-0x8005EB50, and
+    /// gWeaponFireDispatch.c:242).
+    /// </summary>
+    public int RegistrySpeedWord => (short)(SpeedWord / 300);
 }
 
 /// <summary>
