@@ -170,6 +170,10 @@ public sealed class TvLevelControl
         {
             _tickedScene = null;
             _suppressedNativeButtons = PadButtons.None;
+            // One front-end frame of the interactive screen loop (func_80027EE4,
+            // gRunInteractiveScreenLoop.c:57-59): the host steps the front-end mixer with the delta
+            // MenuFlow raises here, so menu voices decay like retail's func_800462D0.
+            if (elapsed > 0) Flow.AdvanceFrontEnd((double)elapsed / _frequency);
             return false;
         }
 

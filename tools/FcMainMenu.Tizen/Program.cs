@@ -70,6 +70,9 @@ internal sealed class MenuApp : NUIApplication
             flow.SceneLeft += StartAudio;
             flow.MatchEnded += StopAudio;
             flow.MenuSoundTriggered += id => { if (flow.Screen != MenuScreen.Scene) audio?.PlayMenuSound(id); };
+            // gRunInteractiveScreenLoop.c:57-59: the front-end mixer runs func_800462D0 every
+            // front-end frame, which TvLevelControl.Tick forwards from the NUI timer.
+            flow.FrontEndTicksAdvanced += ticks => audio?.StepTicks(ticks);
             flow.SceneStartSoundTriggered += id => { if (frontEndMixer != null) audio?.PlayTransferredMenuSound(id, frontEndMixer); };
             flow.WeaponSoundTriggered += ev => audio?.HandleWeaponSound(ev);
             flow.LevelTicksAdvanced += ticks => audio?.StepTicks(ticks);
