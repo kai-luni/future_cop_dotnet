@@ -215,8 +215,9 @@ public sealed class RepeatedPortraitRequestTests
         Assert.Equal(dt + 0xBB8, ring.StreamDeadline);
         Assert.Equal(0, portrait.ChunkCount); // no CANM chunk: nothing loads, the deadline decides
 
-        // The duplicate of the same message joins the ring while that chunkless stream loads; the
-        // 0x40 bit makes gQueueScriptEvent.c:66-67 latch it instead of stopping anything.
+        // The duplicate of the same message joins the ring while that chunkless stream loads. Op 12
+        // is gAppendScriptEvent, which queues it behind the head without the latch or the stop the
+        // op 13 producer runs (gQueueScriptEvent.c:63-69).
         int head = ring.Head;
         Request(pads, Message);
         Assert.Equal(1, ring.Count);
