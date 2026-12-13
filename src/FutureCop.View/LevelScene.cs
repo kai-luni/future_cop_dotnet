@@ -467,7 +467,13 @@ public sealed partial class LevelScene
                         unit.Health = (short)v;
                         OnPlayerGauge(unit, unit.Health);
                     },
-                    () => PlayerUnit?.MaxHealth ?? 0));
+                    () => PlayerUnit?.MaxHealth ?? 0,
+                    // func_8002FC90:179: obj->unkAC->unk324 = 0x34BC. The word lives in the same
+                    // info block as the gauge: route it into the unit the message-6 tick steps
+                    // (PlayerUnit.Tick, gUpdatePlayerEntity.c:294-296) and the split hide gate
+                    // reads (gRunSessionFrame.c:239-243), not into an unread state field.
+                    () => PlayerUnit?.DamageTimer324 ?? 0,
+                    v => { if (PlayerUnit is { } unit) unit.DamageTimer324 = (short)v; }));
             AttachSecondPlayerResupply();
         }
         EnableObjectives();
@@ -1798,7 +1804,12 @@ public sealed partial class LevelScene
                 unit.Health = (short)v;
                 OnPlayerGauge(unit, unit.Health);
             },
-            () => SecondPlayerUnit?.MaxHealth ?? 0), _sharedResupplyGaugesBlocked);
+            () => SecondPlayerUnit?.MaxHealth ?? 0,
+            // func_8002FC90:179 for the second gPlayerEntities slot: the same info-block binding
+            // as player 1, into the unit the split gate reads for player 2 (gRunSessionFrame.c:239).
+            () => SecondPlayerUnit?.DamageTimer324 ?? 0,
+            v => { if (SecondPlayerUnit is { } unit) unit.DamageTimer324 = (short)v; }),
+            _sharedResupplyGaugesBlocked);
     }
 
     /// <summary>

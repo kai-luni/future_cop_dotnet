@@ -1074,6 +1074,101 @@ public sealed class SplitScreenViewTests
             passes[1]!.OtherMechParts.Select(p => MatKey(p.Matrix)));
     }
 
+    /// <summary>
+    /// Todo 242: the resupply write of gApplyPlayerResupply.c:179 (func_8002FC90) must land in the
+    /// supplied player's info +0x324, the word the split hide gate reads - not in an unread
+    /// PlayerResupplyState field. Walking player 1 over CONFT's shipped timer pickup (section 291,
+    /// payload 0x03040000, bit 0x40000) through the live split frame sets
+    /// <see cref="PlayerUnit.DamageTimer324"/> to 0x34BC without the test touching the field; player
+    /// 2's region pass then hides player 1's mech (gRunSessionFrame.c:278-282) while player 1's own
+    /// pass keeps it, the partner's word stays its own (func_8002FC90:173 self-only), and the
+    /// message-6 tick steps the word down by the frame delta (gUpdatePlayerEntity.c:294-296).
+    /// </summary>
+    [ConftFact]
+    public void ResupplyTimerPickupHidesTheCollectingMechFromTheOtherPass()
+    {
+        var flow = SplitSession();
+        var level = flow.Level!;
+        var p1 = level.PlayerUnit!;
+        var p2 = level.SecondPlayerUnit!;
+        Assert.Equal(0, p1.DamageTimer324);
+        Assert.Equal(0, p2.DamageTimer324);
+
+        // Section 291 carries 0x03040000 (WeaponPickupTests.RetailPickupsMatchTheArchiveBytes).
+        var item = Assert.Single(level.Pickups!.Items, i => i.SectionId == 291);
+        var walker = level.Walker!;
+        var spawn = (walker.X, walker.Y, walker.Z);
+        Assert.False(WeaponPickups.Overlaps(item, walker.X, walker.Y, walker.Z));
+        // Place the body on the pickup and let the split frame's own proximity scan apply the
+        // payload (func_8002FF6C -> func_8002FC90); the test never writes DamageTimer324 itself.
+        (walker.X, walker.Y, walker.Z) = (item.X, item.Y, item.Z);
+        flow.Advance(1.0 / 60);
+        Assert.True(item.Collected);
+        Assert.Equal(WeaponPickups.TimerAValue, p1.DamageTimer324);   // func_8002FC90:179
+        Assert.Equal(0, p2.DamageTimer324);                           // func_8002FC90:173 self-only
+
+        // The scene's own split draw path hides player 1 in player 2's pass while +0x324 > 0.
+        // Restore the proven-visible spawn setup; the timer lives on the unit, not the position.
+        (walker.X, walker.Y, walker.Z) = spawn;
+        var (first, second) = StandPlayersInSight(level);
+        level.RenderSplit(first, second);
+        var passes = level.LastSplitPasses;
+        Assert.True(passes[0]!.MechFaces > 0, "player 1's own pass dropped its mech");
+        Assert.Equal(0, passes[1]!.MechFaces);                        // gRunSessionFrame.c:278-282
+        Assert.True(passes[1]!.OtherMechFaces > 0, "player 2's pass dropped player 2's own mech");
+
+        // The message-6 tick steps the word by the frame delta (gUpdatePlayerEntity.c:294-296).
+        int before = p1.DamageTimer324;
+        int delta = 0;
+        for (int i = 0; i < 8; i++)
+        {
+            flow.Advance(1.0 / 60);
+            delta += level.LastSoloFrame.Steps * RetailClock.LocomotionTicks;
+        }
+        Assert.True(delta > 0, "no locomotion substep stepped the timer");
+        Assert.Equal(before - delta, p1.DamageTimer324);
+        Assert.Equal(0, p2.DamageTimer324);
+    }
+
+    /// <summary>
+    /// Todo 242: the second gPlayerEntities slot is bound the same way (the AttachSecondPlayerResupply
+    /// ForWalker binding). Walking player 2 over CONFT's other shipped timer pickup (section 298,
+    /// payload 0x03040000) through the live split frame sets its own
+    /// <see cref="PlayerUnit.DamageTimer324"/> to 0x34BC; player 1's region pass then hides player 2's
+    /// mech (gRunSessionFrame.c:239-243) while player 2's own pass keeps it, and player 1's word stays
+    /// its own (func_8002FC90:173). The test never writes DamageTimer324 itself.
+    /// </summary>
+    [ConftFact]
+    public void SecondPlayerResupplyTimerPickupHidesItsMechFromPlayerOnesPass()
+    {
+        var flow = SplitSession();
+        var level = flow.Level!;
+        var p1 = level.PlayerUnit!;
+        var p2 = level.SecondPlayerUnit!;
+        Assert.Equal(0, p1.DamageTimer324);
+        Assert.Equal(0, p2.DamageTimer324);
+
+        var item = Assert.Single(level.Pickups!.Items, i => i.SectionId == 298);
+        var partner = level.SecondPlayer!;
+        Assert.False(WeaponPickups.Overlaps(item, partner.X, partner.Y, partner.Z));
+        (partner.X, partner.Y, partner.Z) = (item.X, item.Y, item.Z);
+        flow.Advance(1.0 / 60);
+        Assert.True(item.Collected);
+        Assert.Equal(WeaponPickups.TimerAValue, p2.DamageTimer324);   // second-slot binding, :179
+        Assert.Equal(0, p1.DamageTimer324);                           // func_8002FC90:173 self-only
+
+        // Player 1's pass hides player 2 (gRunSessionFrame.c:239-243); player 2's own pass keeps it.
+        // StandPlayersInSight repositions player 2 in front of player 1 (still at spawn) into the
+        // proven-visible setup; the timer lives on the unit, not the position.
+        var (first, second) = StandPlayersInSight(level);
+        level.RenderSplit(first, second);
+        var passes = level.LastSplitPasses;
+        Assert.Empty(passes[0]!.OtherMechParts);
+        Assert.Equal(0, passes[0]!.OtherMechFaces);                   // player 2 hidden in pass 0
+        Assert.True(passes[0]!.MechFaces > 0, "player 1's own pass dropped its mech");
+        Assert.True(passes[1]!.OtherMechFaces > 0, "player 2's own pass dropped player 2");
+    }
+
     [ConftFact]
     public void SplitRenderingNeedsTheSecondPlayerAndAcceptsASink()
     {
