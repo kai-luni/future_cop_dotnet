@@ -3034,8 +3034,9 @@ public sealed partial class LevelScene
         if (session.Length <= RpnsVmState.SessionHelipadClaimsP1 + 1) return;
         if (session[RpnsVmState.SessionGameMode] != 1) return;
         var block = data.Stats;
-        // :250 is a blind store to +0x28 + form*4; unkAD only holds 0 or 1 (func_80055988:196 stores
-        // 1 - form on a form change), so the two words below are its only destinations.
+        // :250 is a blind store to +0x28 + form*4; unkAD only holds 0 or 1 (gUpdatePlayerFormAndMotion
+        // :196 stores 1 when a change to hover starts and :217 stores 0 when it unwinds), so the two
+        // words below are its only destinations.
         if (data.Form == 0) block.A = unchecked(block.A + ticks);
         else if (data.Form == 1) block.B = unchecked(block.B + ticks);
         // :251-252 stamps once, on the first update that sees the player's claim word above zero.
