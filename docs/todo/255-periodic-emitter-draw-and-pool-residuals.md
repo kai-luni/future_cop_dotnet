@@ -31,6 +31,18 @@ b16e270 and closed in package 1214. Its draw-path gaps:
   `AdvancePeriodicEmitters`, `QueuePeriodicParticles`) and `LevelWeapons.cs`
   (`SyncPeriodicEmitters`), plus a personal playtest.
 
+### Effect pool accounting (from todo 192)
+
+Todo 192 (unsigned effect-pool guard) was delivered by d0c2cdd and closed in package 1214. The
+guard comparison is faithful, but nothing in production writes `PrimPoolFreeSlots` /
+`PacketPoolFreeSlots` (`src/FutureCop.Game/PeriodicParticleEmitter.cs:68`, `:71`, both default to
+`int.MaxValue / 2`), so the wrapped unsigned admission is unreachable in production until a real
+pool accounting path is wired. Item 1 of todo 192's Task — how `func_80044610` (the only caller of
+`gGuardEffectPoolMessage`) drives the free count below the 50-slot margin — was never established:
+no shipped path decrements the pool words in the port, and the retail pool owners
+(`D_8009F9F0` / `D_8009FA28` for the prim pool, `D_8009FA90` / `D_8009F9C0` for the packet pool)
+are not ported yet. Do not wire an accounting path just to reach the wrap.
+
 ## Evidence
 
 - C: `gDrawObjectPointTiles.c:159-178` (packet choice by `flags8D`), `:182-200` (the `0xE1` word
@@ -57,6 +69,21 @@ b16e270 and closed in package 1214. Its draw-path gaps:
   0x18/0x19/0x1A, none 0x20; one `flags1A & 0x100` record (M4A1 bank 1 column `0x61`). Every
   shipped CONFT point tile is opaque (`flags8D` 0) with `SZ3 >= 0x100`, outside the
   `[0x41, 0xFF]` inversion window; the seven frame-120 digests, frame-0 and OVMP are pinned.
+- Pool guard: C `gGuardEffectPoolMessage.c:44-45` — the `/ 52 - 50` and `/ 4 / 7 - 50` headroom
+  results are `u32`, compared `sltu` against the sign-extended `s16` request (asm `@leaf 8003C7B8`:
+  `lh $v1,0xA($a2)` 0x8003C810, `srl $v0,$a3,4` 0x8003C818, `addiu $v0,$v0,-0x32` 0x8003C81C,
+  `sltu` 0x8003C820; packet side `lh $v1,0x8($a2)` 0x8003C880 / `sltu` 0x8003C88C; host marker
+  `tests/host/leaf_century_a_harness.c:411`). Port delivered by d0c2cdd:
+  `PeriodicParticleEmitter.cs:675`, `:677` reinterpret `free - GuardMargin` as `uint` and
+  sign-extend the request (`(uint)(int)Phase`, `(uint)(int)(short)Period`).
+  `EffectPoolGuardTests` (37 cases green at 79cb223) pins the wrap admission
+  (`MessageZeroAdmitsWhenTheMarginSubtractionWrapsNegative`,
+  `OnMessageZeroBurstsWhenTheMarginSubtractionWrapsNegative`), the negative-request refusal
+  (`MessageZeroRefusesANegativeRequest`) and the headroom boundary
+  (`MessageZeroPinsTheUnsignedHeadroomBoundary`); the signed-compare mutation was red-proven at
+  delivery (6 red) and restored byte-identically. The free-slot properties have no production
+  writer: `git grep PrimPoolFreeSlots/PacketPoolFreeSlots -- src` finds only the declarations and
+  the guard reads.
 
 ## Task
 
@@ -74,6 +101,12 @@ b16e270 and closed in package 1214. Its draw-path gaps:
 4. Review the reserved wiring (`OnPeriodicEmitterSpawned`, `AdvancePeriodicEmitters`,
    `QueuePeriodicParticles`, `SyncPeriodicEmitters`); Kai's personal playtest of the emitter
    visuals is his bullet, not a worker's.
+5. Establish how `func_80044610` drives the retail free count below the 50-slot margin: trace the
+   retail pool owners (`gPrimPoolNext` D_8009F9F0 / `gPrimPoolEnd` D_8009FA28, `gPacketCursor`
+   D_8009FA90 / `gPacketLimit` D_8009F9C0) and their writers in the C, and whether any shipped
+   effect load reaches the margin.
+6. Only if a shipped production path needs it, port the pool accounting that writes
+   `PrimPoolFreeSlots` / `PacketPoolFreeSlots`; do not wire one just to reach the wrap.
 
 ## Acceptance
 
@@ -85,6 +118,12 @@ b16e270 and closed in package 1214. Its draw-path gaps:
   difference is measured and recorded as a labelled deviation.
 - The `flags1A & 0x100` owner-block path is exercised by a shipped record through the production
   seam, or the absence of such a seam is documented with the census.
+- The retail mechanism that drives the pool free count below the margin is documented with C
+  file:line, or shown unreachable for shipped data.
+- If pool accounting is ported: a production-path test drives the free slots below the margin and
+  pins the wrapped admission through `OnMessage`; the existing `EffectPoolGuardTests` cases stay
+  unchanged and green; a mutation reverting the accounting is red-proven and restored
+  byte-identically.
 - Full retail Assets suite green on the delivery SHA (0 failed, 0 skipped); asset-free CI green.
 
 ## Open
@@ -95,3 +134,5 @@ b16e270 and closed in package 1214. Its draw-path gaps:
 - The composed block `func_8003D9F8` writes at spawn time is not modelled (no verified
   decompilation in the reference); the port keeps `Matrix[0..8]` identity and composes the owner
   rotation once, in the draw. Revisit only with a verified decompilation or retail capture.
+- The pool wrap is reachable only through tests until an accounting path exists; the guard
+  comparison itself is already faithful (d0c2cdd), independently of the accounting question.
