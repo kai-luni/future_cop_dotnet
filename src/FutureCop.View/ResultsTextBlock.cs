@@ -87,10 +87,10 @@ public static class ResultsTextBlock
     /// <param name="x">The centre column of the block.</param>
     /// <param name="colour">The text colour; only its low halfword reaches the draw call.</param>
     /// <param name="stat">
-    /// The stat reader (<c>gGetPlayerResultsStat</c>, func_80059E9C). Deviation: the original always
-    /// answers with a word, while the port models only the session-word ids 12..14 and reports the
-    /// player-block ids of gGetPlayerResultsStat.c:64-91 as null. Such a line keeps its nine-pixel
-    /// pitch (the cursor and the y advance are untouched) but draws nothing. (todo 223)
+    /// The stat reader (<c>gGetPlayerResultsStat</c>, func_80059E9C). A null answer means the caller
+    /// has no word for that id: the line keeps its nine-pixel pitch and the raw-word cursor still
+    /// steps like gDrawResultsTextBlock.c:85, but the line itself draws nothing (deviation - retail
+    /// always answers, so the row would print a value).
     /// </param>
     /// <param name="textWidth">The width measurer (<c>gMeasureTextWidthPx</c>, func_80049340).</param>
     /// <param name="scratch">The <c>gScratchBlockPtr</c> block of the current frame.</param>
@@ -151,10 +151,17 @@ public static class ResultsTextBlock
             int value;
             if (!scratch.Reuse)
             {
-                // Deviation (see Draw): an id the port does not model draws no line (todo 223).
-                if (stat(id) is not int fetched) return;
+                // gDrawResultsTextBlock.c:80-83 fetches and stores; the cursor steps once per stat
+                // code whatever the reader answered (:85), so an id the port cannot resolve must not
+                // leave the words of the ids behind it shifted.
+                // Deviation: such an id draws no line here (retail always has a word to print).
+                if (stat(id) is not int fetched)
+                {
+                    scratch.Cursor = scratch.Cursor + 1;
+                    return;
+                }
+                scratch[scratch.Cursor] = fetched;
                 value = fetched;
-                scratch[scratch.Cursor] = value;
             }
             else value = scratch[scratch.Cursor];
             scratch.Cursor = scratch.Cursor + 1;

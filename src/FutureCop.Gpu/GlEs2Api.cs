@@ -58,7 +58,7 @@ public sealed class GlEs2Api : IGpuApi, IDisposable
         "glGenBuffers", "glBindBuffer", "glBufferData", "glBufferSubData", "glDeleteBuffers",
         "glEnableVertexAttribArray", "glDisableVertexAttribArray", "glVertexAttribPointer",
         "glGenTextures", "glBindTexture", "glDeleteTextures", "glActiveTexture", "glTexImage2D",
-        "glTexParameteri", "glViewport", "glClear", "glEnable", "glDisable", "glBlendFunc",
+        "glTexParameteri", "glViewport", "glScissor", "glClear", "glEnable", "glDisable", "glBlendFunc",
         "glBlendEquation", "glDrawArrays", "glGetError", "glGetString",
     };
 
@@ -169,6 +169,9 @@ public sealed class GlEs2Api : IGpuApi, IDisposable
     private delegate void ViewportFn(int x, int y, int width, int height);
 
     [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+    private delegate void ScissorFn(int x, int y, int width, int height);
+
+    [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
     private delegate void ClearFn(uint mask);
 
     [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
@@ -226,6 +229,7 @@ public sealed class GlEs2Api : IGpuApi, IDisposable
     private readonly TexImage2DFn _texImage2D;
     private readonly TexParameteriFn _texParameteri;
     private readonly ViewportFn _viewport;
+    private readonly ScissorFn _scissor;
     private readonly ClearFn _clear;
     private readonly EnableFn _enable;
     private readonly DisableFn _disable;
@@ -358,6 +362,7 @@ public sealed class GlEs2Api : IGpuApi, IDisposable
         _texImage2D = Bind<TexImage2DFn>(symbols, "glTexImage2D");
         _texParameteri = Bind<TexParameteriFn>(symbols, "glTexParameteri");
         _viewport = Bind<ViewportFn>(symbols, "glViewport");
+        _scissor = Bind<ScissorFn>(symbols, "glScissor");
         _clear = Bind<ClearFn>(symbols, "glClear");
         _enable = Bind<EnableFn>(symbols, "glEnable");
         _disable = Bind<DisableFn>(symbols, "glDisable");
@@ -627,6 +632,12 @@ public sealed class GlEs2Api : IGpuApi, IDisposable
     {
         ThrowIfDisposed();
         _viewport(x, y, width, height);
+    }
+
+    public void Scissor(int x, int y, int width, int height)
+    {
+        ThrowIfDisposed();
+        _scissor(x, y, width, height);
     }
 
     public void Clear(int mask)

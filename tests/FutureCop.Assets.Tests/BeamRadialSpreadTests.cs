@@ -40,7 +40,9 @@ public sealed class BeamRadialSpreadTests
             return;
         }
 
-        var weapons = new LevelWeapons(new MisFile(mis));
+        var scene = new LevelScene(mis);
+        scene.EnableFiring();
+        var weapons = scene.Weapons!;
         var beamDef = weapons.RecordOf(WeaponSlots.PrimarySlot)!.HalfB!;
         Assert.Equal(1, beamDef.Half);
         Assert.Equal(2, beamDef.ObjWord00);

@@ -47,6 +47,14 @@ public sealed class SceneCommandEmitter : IPrimitiveSink
     /// <summary>Forgets the remembered texture pages, e.g. after the VRAM was reloaded.</summary>
     public void ResetTextures() => _keys.Clear();
 
+    /// <summary>
+    /// Records the draw area of a region pass (<c>gBuildDrawAreaPacket</c> of
+    /// <c>gSubmitRenderFrame.c:251-264</c>): the primitives added after it are clipped to it, so a
+    /// two-player frame draws each sub-screen inside its own column.
+    /// </summary>
+    public void SetDrawArea(int x0, int y0, int x1, int y1) =>
+        _stream.AddDrawArea(new Ps1DrawArea(x0, y0, x1, y1));
+
     public void TexturedTriangle(
         int x0, int y0, int u0, int v0, byte r0, byte g0, byte b0,
         int x1, int y1, int u1, int v1, byte r1, byte g1, byte b1,

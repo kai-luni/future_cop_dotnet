@@ -1,5 +1,6 @@
 using System.Buffers.Binary;
 using FutureCop.Assets;
+using FutureCop.Game.Mech;
 
 namespace FutureCop.Game;
 
@@ -61,23 +62,34 @@ public sealed class LinkedPropPlacement
     /// <summary>obj +0x104's type-11 base model (record.Model(1)) for kinds 8/33/36, else null.</summary>
     public Model? BaseModel { get; private set; }
     /// <summary>
-    /// The type-11 base's instance matrix and position (<c>gInitType11Entity.c:160-180</c>) for
+    /// Instance matrix of <see cref="BaseModel"/> (<c>gInitType11Entity.c:160-180</c>) for
     /// kinds 8/33/36, else null. The parent's <see cref="Pose"/> origin is this base's frame vertex 0
     /// (<c>gInitObjectFromDef.c:385-386</c>).
     /// </summary>
     public Gte.Mat? BasePose { get; private set; }
     /// <summary>
+    /// The second (type-6) child spawned at <c>obj +0x100</c> for kind 33 (<c>0x21</c>,
+    /// <c>gInitObjectFromDef.c:303-325</c>), placed at the type-11 base's part-1 vertex with
+    /// heading <c>tACT +0x42</c> and model <c>record.Model(2)</c>; null for every other kind.
+    /// </summary>
+    public LinkedPropPlacement? Child { get; private set; }
+
+    /// <summary>
     /// gInitObjectFromDef for a Cact linked-prop record of kind 6, 8, 30, 33 or 36: the entity
     /// base the loader already built (gInitEntityBase through func_8002AD58 message 2), the child
-    /// branch of the kind (none for 6 and 30, the type-11 base for 8/33/36), the +0xDF flags and
-    /// the steering fields from tACT +0x40, the heading matrix, the placement (the ground point
-    /// of :387-391 without a child, the base's frame vertex 0 with one, :385-386), the
-    /// unconditional attack slot (func_80060668 over st+0x24) and the frame vertex transformed
-    /// into +0x5C (:395-397). Returns null for any other type, and for a kinds 8/33/36 record
-    /// whose base model the port cannot place (missing, scripted, animated or slope-aligned base).
+    /// branch of the kind (none for 6 and 30, the type-11 base for 8/33/36, plus the second
+    /// type-6 child for 33), the +0xDF flags and the steering fields from tACT +0x40, the heading
+    /// matrix, the placement (the ground point of :387-391 without a child, the base's frame
+    /// vertex 0 with one, :385-386), the unconditional attack slot (func_80060668 over st+0x24)
+    /// and the frame vertex transformed into +0x5C (:395-397). Returns null for any other type,
+    /// and for a kinds 8/33/36 record whose base model the port cannot place (missing, scripted or
+    /// animated base). The base's slope branch (tACT +0x44 bit 0, gInitType11Entity.c:163-169) runs
+    /// when <paramref name="probeGround"/> supplies the func_80066F78 surface normal; without a
+    /// probe the base keeps the yaw-only pose, the pre-todo-231 port behaviour.
     /// </summary>
     internal static LinkedPropPlacement? Create(EntityRecord record, Func<int, Model?> resolveModel,
-        Func<int, int, int, int> querySurfaceHeight, AttackDefinitionTable? attackTable)
+        Func<int, int, int, int> querySurfaceHeight, AttackDefinitionTable? attackTable,
+        Func<Vec3, GroundProbe>? probeGround = null)
     {
         if (record.Source.Length < 0x41)                                          // tACT +0x40 is the last byte read
             return null;
@@ -88,13 +100,83 @@ public sealed class LinkedPropPlacement
         if (kind != 6 && !childBase && kind != 30)
             return null;
 
+        int modelId = record.Model();
+        Model? model = modelId != 0 ? resolveModel(modelId) : null;
+        int heading = unchecked((short)record.U16(0x38));
+
+        Model? baseModel = null;
+        Gte.Mat? basePose = null;
+        List<Vertex>? baseVerts = null;
+        Gte.Mat pose;
+        if (childBase)
+        {
+            // :280-299: the type-11 child is spawned with the record's own def (base model =
+            // record.Model(1)); :385-386 then takes the parent's position from its vertex 0.
+            // The port carries the base as a pose, not a second live entity, like the Csac
+            // type-8 twin (LinkedTurretPlacement.Create); the slope branch of gInitType11Entity
+            // (tACT +0x44 bit 0, gGetGroundHeight basis) runs through LinkedBasePoses when the
+            // caller supplies the surface-normal probe (todo 231).
+            int baseId = record.Model(1);
+            if (baseId == 0 || resolveModel(baseId) is not { IsScripted: false } bm
+                || bm.AnimationClips.Count != 0 || bm.Header.Length <= 9
+                || !bm.Vertices.TryGetValue(1, out baseVerts)
+                || (byte)bm.Header[9] >= baseVerts.Count)
+                return null;
+            baseModel = bm;
+            var poses = LinkedTurretPlacement.LinkedBasePoses(
+                record, resolveModel, querySurfaceHeight, bm, (byte)bm.Header[9], probeGround);
+            pose = poses.ParentPose;
+            basePose = poses.BasePose;
+        }
+        else
+        {
+            // gInitObjectFromDef.c:387-391: no child, so the position is the record's x/z on the
+            // ranked surface plus the lift; the rank mapping of st+0x34 is the base's.
+            int selector = (sbyte)record.U8(0x34);
+            int rank = selector == 0 ? -1 : selector == 1 ? -2 : selector - 2;
+            int lift = (short)record.U16(0x3A) << 4;
+            pose = ScriptRender.Rotation(heading, 0, 0) with
+            {
+                Tx = record.X, Ty = querySurfaceHeight(record.X, record.Z, rank) + lift, Tz = record.Z,
+            };
+        }
+
+        var placement = CreatePlacement(record, heading, model, baseModel, basePose, pose, attackTable);
+        if (kind == 33)
+        {
+            // gInitObjectFromDef.c:303-321: swap st->unk38 with st->unk42, swap request +0x04
+            // (aRSL entries 0..1) with +0x24 (aRSL entries 4..5 -> record.Model(2)), set
+            // st->unk04 = 6, spawn child obj->unk100, and place it at the type-11 base's part-1
+            // vertex (gTransformPartVertex(base + 0x28, 1, child + 0x50)) before transforming +0x5C.
+            int childHeading = unchecked((short)record.U16(0x42));
+            int childModelId = record.Model(2);
+            Model? childModel = childModelId != 0 ? resolveModel(childModelId) : null;
+            int part1Index = (byte)(baseModel!.Header[9] >> 8);
+            if (part1Index >= baseVerts!.Count)
+                part1Index = (byte)baseModel.Header[9];
+            var part1Vertex = baseVerts[part1Index];
+            var (cx, cy, cz) = Gte.TransformWorld(Gte.Load(basePose!.Value), part1Vertex.X, part1Vertex.Y, part1Vertex.Z);
+            var childPose = ScriptRender.Rotation(childHeading, 0, 0) with { Tx = cx, Ty = cy, Tz = cz };
+            placement.Child = CreatePlacement(record, childHeading, childModel, null, null, childPose, attackTable);
+        }
+        return placement;
+    }
+
+    private static LinkedPropPlacement CreatePlacement(
+        EntityRecord record,
+        int heading,
+        Model? model,
+        Model? baseModel,
+        Gte.Mat? basePose,
+        Gte.Mat pose,
+        AttackDefinitionTable? attackTable)
+    {
         int propFlags = 0;
         int speed = 0;
         int mode = 0, kindValue = 0, range = 0, timer = 0;
         int tACT = record.U8(0x40);
         if ((tACT & 1) != 0) propFlags = 0x10;                                   // fixed target +0xB8
         if ((tACT & 2) != 0) propFlags |= 8;                                      // pitch aim
-        int heading = unchecked((short)record.U16(0x38));
         if ((tACT & 4) != 0 || (tACT & 1) != 0)
         {
             speed = (unchecked((short)record.U16(0x3C)) * 16 / 218) >> 4;        // steering speed
@@ -112,8 +194,6 @@ public sealed class LinkedPropPlacement
         if ((tACT & 0x10) != 0) propFlags |= 0x20;                                // ground object
         if ((tACT & 0x20) != 0) propFlags |= 0x40;                                // heading +-0x300 limit
 
-        int modelId = record.Model();
-        Model? model = modelId != 0 ? resolveModel(modelId) : null;
         // Retail dereferences obj +0x28 for the frame table unconditionally (:395); the port
         // tolerates a record without a resolvable model and leaves the frame vertex at zero.
         short frameX = 0, frameY = 0, frameZ = 0;
@@ -122,41 +202,6 @@ public sealed class LinkedPropPlacement
             frameX = frame[0];
             frameY = frame[1];
             frameZ = frame[2];
-        }
-
-        Model? baseModel = null;
-        Gte.Mat? basePose = null;
-        Gte.Mat pose;
-        if (childBase)
-        {
-            // :280-299: the type-11 child is spawned with the record's own def (base model =
-            // record.Model(1)); :385-386 then takes the parent's position from its vertex 0.
-            // The port carries the base as a pose, not a second live entity, like the Csac
-            // type-8 twin (LinkedTurretPlacement.Create); the slope branch of gInitType11Entity
-            // (tACT +0x44 bit 0, gGetGroundHeight basis) has no port counterpart yet.
-            int baseId = record.Model(1);
-            if (baseId == 0 || resolveModel(baseId) is not { IsScripted: false } bm
-                || bm.AnimationClips.Count != 0 || bm.Header.Length <= 9
-                || !bm.Vertices.TryGetValue(1, out var baseVerts)
-                || (byte)bm.Header[9] >= baseVerts.Count)
-                return null;
-            baseModel = bm;
-            var poses = LinkedTurretPlacement.LinkedBasePoses(
-                record, resolveModel, querySurfaceHeight, bm, (byte)bm.Header[9]);
-            pose = poses.ParentPose;
-            basePose = poses.BasePose;
-        }
-        else
-        {
-            // gInitObjectFromDef.c:387-391: no child, so the position is the record's x/z on the
-            // ranked surface plus the lift; the rank mapping of st+0x34 is the base's.
-            int selector = (sbyte)record.U8(0x34);
-            int rank = selector == 0 ? -1 : selector == 1 ? -2 : selector - 2;
-            int lift = (short)record.U16(0x3A) << 4;
-            pose = ScriptRender.Rotation(heading, 0, 0) with
-            {
-                Tx = record.X, Ty = querySurfaceHeight(record.X, record.Z, rank) + lift, Tz = record.Z,
-            };
         }
 
         var placement = new LinkedPropPlacement
@@ -253,14 +298,28 @@ public sealed class LinkedPropPlacement
 
     /// <summary>
     /// gUpdatePropTick (func_8002CC30) for the kind-6 prop: the flag-0x04 early return of :173
-    /// (the caller already ran the scheduler step at :172), the mode-0 turn of :188-191, the
-    /// fixed-target and 1500-tick search steering of :181-233 and the rate-limited rotation of
-    /// :235-291 that rebuilds the matrix and the +0x5C vertex. The spin block (:174-180, flag 2)
-    /// has no port counterpart yet. The animation step at :293-296 runs in the caller.
+    /// (the caller already ran the scheduler step at :172), the flag-2 spin block of :174-180,
+    /// the mode-0 turn of :188-191, the fixed-target and 1500-tick search steering of :181-233
+    /// and the rate-limited rotation of :235-291 that rebuilds the matrix and the +0x5C vertex.
+    /// The animation step at :293-296 runs in the caller.
     /// </summary>
     internal void Tick(int dt, EnemyEntity? ctx, EnemyWorld? world)
     {
         if ((PropFlags & 4) != 0) return;                                       // :173
+        if ((PropFlags & 2) != 0)                                               // :174
+        {
+            // :175: the spin advances the yaw by the full dt * speed every tick - no difference
+            // clamp like the steering half's rate limit - and wraps into 0..0xFFF.
+            Yaw = (Yaw + dt * Speed) & 0xFFF;
+            // :176 gBuildRotationMatrix(timer, 0, yaw) (func_800188D0): the +0xF0 timer (the
+            // heading seed of gInitObjectFromDef.c:382) is the x angle and the yaw the z angle,
+            // the reverse of the steering rebuild's (yaw, pitch, 0). Only the nine rotation
+            // words of the +0x2C matrix are rewritten; the +0x50 translation stands.
+            MechWalker.RotationMatrix(Timer, 0, Yaw, Pose.W);
+            // :177-178: gGteLoadMatrix + gGteTransformVerticesWide of the frame vertex into +0x5C.
+            ReferenceVertex = Gte.TransformWorld(Gte.Load(Pose), _frameX, _frameY, _frameZ);
+            return;                                                             // :179 goto done
+        }
         if ((PropFlags & 1) == 0) return;                                        // idle prop (:193)
 
         int desiredYaw = Heading, desiredPitch = 0;                            // fallback (:232-233)

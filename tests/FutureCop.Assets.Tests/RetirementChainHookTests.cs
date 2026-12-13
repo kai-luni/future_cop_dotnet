@@ -328,7 +328,7 @@ public sealed class RetirementChainHookTests
         }
 
         var file = new MisFile(mis);
-        var weapons = new LevelWeapons(file);
+        var weapons = new LevelWeapons(file) { SpawnFactory = SpawnTableFactory.FromMission(file.Bytes) };
         var record = weapons.RecordOf(WeaponSlots.PrimarySlot)!;   // boot loadout 0x00 = the beam
         Assert.Equal(0x0A, record.HalfA.Action);
         var beamDef = record.HalfB!;                              // rumbler: damage 2 (def + 0x0C), spread 512 (def + 0x0E)
@@ -371,10 +371,11 @@ public sealed class RetirementChainHookTests
             return;
         }
 
-        var weapons = new LevelWeapons(new MisFile(mis));
         // Only a clear, locked trace can call back. Put the lock below the actual terrain.
         var scene = new LevelScene(mis);
         scene.EnableMechMovement();
+        scene.EnableFiring();
+        var weapons = scene.Weapons!;
         var (x, _, z) = scene.MechWorld;
         int ground = LevelGround.Height(scene.Map, x, 0x200000, z, out _);
         var beamDef = weapons.RecordOf(WeaponSlots.PrimarySlot)!.HalfA;

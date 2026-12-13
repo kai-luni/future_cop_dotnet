@@ -268,7 +268,7 @@ Sixth delivery on `task/eight-1208-77-queue` (shared `+0xC` queue for `func_8005
     restoring `0x100` on 421/396 and halting 421's timeline and firing. `ShippedM4A1Group32...`
     now asserts `(0x1E, 1)` and `(0x1E, 0)` consumption and `Slot.Flags & 0x100` instead of the
     pre-delivery "0x1E stays queued" gap.
-  - `ShippedM3B_Script0x1f3_LeavesForeign0x3EInSharedQueueAndConsumesTrailingAttackOpcodes`:
+  - `ShippedM3B_Script0x1f3_LeavesForeign0x51InSharedQueueAndConsumesTrailingAttackOpcodes`:
     zone 172's `0x1f3` delivers `(55, 0x2D, 1)` and `(55, 0x3E, 0)`; `(0x3E, 0)` stays intact at
     slot 0 across `func_8002CB20` and `func_8005FFB8` without mutating `Slot`, and trailing
     `0x26`/`0x22`/`0x1E` and `0x26`/`0x1F` opcodes behind it are consumed and enable direct-shot
@@ -394,28 +394,32 @@ Seventh delivery on `task/1209-77` (type-6 receiver: call sites recorded, reader
   retail spawns at `obj +0x104` (`gInitObjectFromDef.c:280-299`): the child's own message traffic
   (`gHandleLinkedPropEntity` messages 4/9/11/14 syncing flags, bit `0x2000000` and `+0x1C` to it, and
   the `obj +0xB4` back-link) has no port counterpart, and the base is never targetable or hittable on
-  its own. The slope branch of `gInitType11Entity` (tACT +0x44 bit 0 -> `gGetGroundHeight` +
-  `gBuildBasisFromPair`, `gInitType11Entity.c:160-168`) is not ported: the 27 M3A type-8 records with
-  `+0x44 = 1` get the yaw-only base and are placed off the retail surface normal.
-- Kind 33's second child (a type-6 entity at `obj +0x100`, `gInitObjectFromDef.c:302-321`: spawned from
-  the same def with its position pair replaced by the def's `+0x24` pair, `st->unk04` temporarily 6 and
-  `unk38` swapped for `unk42` = tACT +0x42, then placed at the base's part-1 vertex) is not spawned: the
-  port has no machinery for a `Cact`-spawned child entity tree, so the M1A1 kind-33 records (8) draw
-  their gun and base but not that third model. Kind 36's capture fields (`+0xF6..+0xFE` from `st+0x48`,
-  `:326-335`) and the `gTryCaptureObjective` path (`func_8002D1A0`, message 10 for kind 0x24) are not
-  ported; no shipped mission carries a type 36, so nothing exercises them.
+  its own. Its slope branch (tACT +0x44 bit 0 -> `gGetGroundHeight` + `gBuildBasisFromPair`,
+  `gInitType11Entity.c:160-168`): delivered by todo 231 (PR #67).
+  Reviewer notes (PR #67), both still open: retail's list order is base, child, parent -
+  `gSpawnQueuedEntity` assigns id N to the parent, runs the init that spawns the base (N+1) and the
+  kind-33 child (N+2), and appends the parent only afterwards (`gSpawnQueuedEntity.c:57-59`,
+  `gInitObjectFromDef.c:285-318`) - while the port appends the parent first and gives its kind-33
+  child N+1 (`CactLinkedPropLoader.RegisterLinkedEntity`), with the base still a pose. And
+  `LinkedPropPlacement.Create` falls back to the part-0 index when the part-1 index is out of range,
+  while `gTransformPartVertex` indexes `model->parts[part]` unchecked (`gTransformPartVertex.c:86`);
+  retail has no fallback.
+- Kind 33's second child: delivered by todo 235 (PR #67).
+- Kind 36's capture fields (`+0xF6..+0xFE` from `st+0x48`, `:326-335`) and the
+  `gTryCaptureObjective` path (`func_8002D1A0`, message 10 for kind 0x24) are not ported; no shipped
+  mission carries a type 36, so nothing exercises them.
 - Kind 30's four model references at `obj +0x108` (`gInitObjectFromDef.c:337-353`, from the def's
   aRSL list) are not carried: no ported reader consumes them.
-- `PurchasePadSystem.RunEntityCommands` (`func_8004CECC`) handles only `0x3D` (`gDispatchQueuedEntityCommands.c:106-110`),
-  not `0x3E` (`entity->unk23 = arg`, `:111-113`), so `0x3E` (seen in M3B `0x1f3` for 55) stays in
-  `EntityCommandQueue` past both `func_8002CB20` and `func_8005FFB8`. `SpawnedCsacUnit` paths
-  outside `LinkedPropPlacement.StepMessage6` (the `Csac` type-8 `LinkedTurret` and mobile types
-  5/9/28 in `CsacUnitSpawner.cs`) do not bind `_attackOwner.Queue` to `CommandQueue`.
-- Only `SpawnedCsacUnit` and `CactLinkedPropEntity` receive unhandled tag/group sends via
-  `PurchasePadSystem` (`IEntityCommandTarget`); markers, elevators, movers, pads and players keep their
-  own routes.
-- The spin block (`:174-180`, flag 2) and the animation step at `:293-296` for the type-8 turret, which
-  also runs under flag `0x04`, have no linked-gun counterpart in the port; the kind-6 prop ports the
-  animation step but not the spin.
+- The whole entry pass of `func_8004CECC` and the tag/group/team pair the sends store in every live
+  entity's `+0x0C` slots: delivered by todo 229 (PR #67). `SpawnedCsacUnit` paths outside
+  `LinkedPropPlacement.StepMessage6` (the `Csac` type-8 `LinkedTurret` and mobile types 5/9/28 in
+  `CsacUnitSpawner.cs`) still do not bind `_attackOwner.Queue` to `CommandQueue`.
+- The spin block (`:174-180`, flag 2): delivered by todo 232 (PR #67). Still open: the animation step
+  at `:293-296` for the type-8 turret, which also runs under flag `0x04`, has no linked-gun
+  counterpart in the port.
+- The spin (:178) and the steering (:288) re-transform the frame vertex of animation frame 0
+  (`_frameX`/`_frameY`/`_frameZ`, taken from `FrameBounds[0]` at create time), while C transforms
+  `&self->model->frames->frame[self->frame]`, the current frame (`gUpdatePropTick.c:178,288`; port
+  `LinkedPropPlacement.Tick` and `LinkedTurretPlacement.Tick`).
 - The port carries no `obj +0x68` radius for the prop or its candidates, so the `:206` limit compares
   the plain vector length.

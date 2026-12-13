@@ -1,5 +1,6 @@
 using System.Buffers.Binary;
 using FutureCop.Assets;
+using FutureCop.Game.Mech;
 
 namespace FutureCop.Game;
 
@@ -83,7 +84,9 @@ public sealed record LinkedTurretPlacement(Model BaseModel, Gte.Mat BasePose, Gt
     /// <summary>
     /// obj +0xF0 (<c>timer</c>): seeded to 0 with the steering flag (gInitObjectFromDef.c:375);
     /// the search branch subtracts dt every tick and runs gFindTargetEntity when it is not
-    /// positive, then reloads 1500 (gUpdatePropTick.c:193-196).
+    /// positive, then reloads 1500 (gUpdatePropTick.c:193-196). With the spin flag (tACT +0x40
+    /// bit 8) it is instead seeded to the heading (gInitObjectFromDef.c:382) and read as the x
+    /// angle of the spin block's gBuildRotationMatrix(timer, 0, yaw) (gUpdatePropTick.c:176).
     /// </summary>
     public int Timer { get; private set; }
     /// <summary>
@@ -139,18 +142,72 @@ public sealed record LinkedTurretPlacement(Model BaseModel, Gte.Mat BasePose, Gt
     /// <c>flag &amp; 1 == 0</c>, tACT +0x44), and the parent's own heading matrix (tACT +0x38) is
     /// translated to the base's frame vertex 0 - part 0 of model +0x30 - under that pose
     /// (gInitObjectFromDef.c:385-386, including the GTE rounding of gGteTransformVerticesWide).
+    /// With tACT +0x44 bit 0 set and a surface-normal probe supplied, the base instead takes the
+    /// slope branch of gInitType11Entity.c:163-169: the height is refined by gGetGroundHeight
+    /// (func_80066F78, a3 = 0 so no dynamic-object search) probing at the ranked height plus the
+    /// lift, and the basis is gBuildBasisFromPair (func_800192AC) of the surface normal and the
+    /// (cos, 0, sin) direction of the tACT +0x46 angle. <paramref name="probeGround"/> is the
+    /// func_80066F78 query over the loaded map (the scene passes <c>p =&gt; MechGround.Probe(Map, p)</c>);
+    /// a null probe keeps the yaw-only base, the pre-todo-231 port behaviour for callers without
+    /// a map.
     /// </summary>
     internal static (Gte.Mat BasePose, Gte.Mat ParentPose) LinkedBasePoses(EntityRecord record,
         Func<int, Model?> resolveModel, Func<int, int, int, int> querySurfaceHeight, Model baseModel,
-        int vertexIndex)
+        int vertexIndex, Func<Vec3, GroundProbe>? probeGround = null)
     {
         int selector = (sbyte)record.U8(0x34);
         int rank = selector == 0 ? -1 : selector == 1 ? -2 : selector - 2;
         int lift = (short)record.U16(0x3A) << 4;
-        var basePose = ScriptRender.Rotation(record.U16(0x46), 0, 0) with
+        // gInitType11Entity.c:162: pos.y = gQuerySurfaceHeight(&pos, sel) + base runs first in
+        // both branches; the slope branch then probes with that refined y as the ceiling.
+        int baseY = querySurfaceHeight(record.X, record.Z, rank) + lift;
+        Gte.Mat basePose;
+        if ((record.U8(0x44) & 1) != 0 && probeGround is not null)
         {
-            Tx = record.X, Ty = querySurfaceHeight(record.X, record.Z, rank) + lift, Tz = record.Z,
-        };
+            // :163-164: pos.y = gGetGroundHeight(&pos, &out, 0, 0) + base. a3 = 0 skips the
+            // dynamic-object search func_8006320C, so the terrain normal always stands.
+            var probe = probeGround(new Vec3(record.X, baseY, record.Z));
+            baseY = probe.Height + lift;
+            if (probe.Normal is { } normal)
+            {
+                // :165-169: vec = (cos, 0, sin) of the angle (gSinCos, func_8001846C), then
+                // gBuildBasisFromPair(&out, &vec, basis) (func_800192AC,
+                // gBuildBasisFromPair.c:49-55): rows[0] = normalize(first x second),
+                // rows[2] = rows[0] x first (NOT normalised again), rows[1] = first. The cross
+                // products are the GTE op of gGteCrossProduct (func_80010974, MechMath.GteCross)
+                // and the normalisation is gNormalizeVector (func_8001A180, MechMath.Normalize).
+                var (sin, cos) = MechMath.SinCos(unchecked((short)record.U16(0x46)));
+                int[] first = { normal.X, normal.Y, normal.Z };
+                int[] second = { cos, 0, sin };
+                var row0 = new int[3];
+                MechMath.GteCross(first, second, row0);
+                MechMath.Normalize(row0);
+                var row2 = new int[3];
+                MechMath.GteCross(row0, first, row2);
+                basePose = new Gte.Mat(
+                    new[] { row0[0], row0[1], row0[2], first[0], first[1], first[2], row2[0], row2[1], row2[2] },
+                    record.X, baseY, record.Z);
+            }
+            else
+            {
+                // func_80066F78 returns 0 without writing the normal on its early returns
+                // (gGetGroundHeight.c:137-157,192); retail then builds the basis from the
+                // unwritten stack vector (undefined). The port tolerates that case with the
+                // yaw-only basis at the refined height; no shipped bit-set record hits it.
+                basePose = ScriptRender.Rotation(record.U16(0x46), 0, 0) with
+                {
+                    Tx = record.X, Ty = baseY, Tz = record.Z,
+                };
+            }
+        }
+        else
+        {
+            // :170-180: the explicit yaw matrix [cos, 0, -sin; 0, 0x10000, 0; sin, 0, cos].
+            basePose = ScriptRender.Rotation(record.U16(0x46), 0, 0) with
+            {
+                Tx = record.X, Ty = baseY, Tz = record.Z,
+            };
+        }
         var vertex = baseModel.Vertices[1][vertexIndex];
         var (x, y, z) = Gte.TransformWorld(Gte.Load(basePose), vertex.X, vertex.Y, vertex.Z);
         var parentPose = ScriptRender.Rotation(record.U16(0x38), 0, 0) with { Tx = x, Ty = y, Tz = z };
@@ -158,11 +215,17 @@ public sealed record LinkedTurretPlacement(Model BaseModel, Gte.Mat BasePose, Gt
     }
 
     internal static LinkedTurretPlacement? Create(EntityRecord record, Func<int, Model?> resolveModel,
-        Func<int, int, int, int> querySurfaceHeight, AttackDefinitionTable? attackTable = null)
+        Func<int, int, int, int> querySurfaceHeight, AttackDefinitionTable? attackTable = null,
+        Func<Vec3, GroundProbe>? probeGround = null)
     {
-        // gInitObjectFromDef also links other types. This covers the static, yaw-only
-        // type-8 defenders shipped in Precinct Assault, not slope-aligned or animated bases.
-        if (record.Type != 8 || record.Source.Length < 0x48 || (record.U8(0x44) & 1) != 0)
+        // gInitObjectFromDef also links other types. This covers the static type-8 defenders
+        // shipped in Precinct Assault, not animated bases. A slope-aligned base (tACT +0x44
+        // bit 0) needs the surface-normal probe; without one it cannot be placed faithfully.
+        // No shipped Csac record sets the bit (todo 231 census), so the probe-less rejection
+        // is latent; the Cact loader's scene path supplies the probe.
+        if (record.Type != 8 || record.Source.Length < 0x48)
+            return null;
+        if ((record.U8(0x44) & 1) != 0 && probeGround is null)
             return null;
 
         int baseId = record.Model(1);
@@ -176,13 +239,14 @@ public sealed record LinkedTurretPlacement(Model BaseModel, Gte.Mat BasePose, Gt
         int vertexIndex = (byte)model.Header[9];
         if (vertexIndex >= vertices.Count) return null;
 
-        var (basePose, turretPose) = LinkedBasePoses(record, resolveModel, querySurfaceHeight, model, vertexIndex);
+        var (basePose, turretPose) = LinkedBasePoses(record, resolveModel, querySurfaceHeight, model, vertexIndex, probeGround);
 
-        // gInitObjectFromDef:357-378 derives the prop flags and the turn speed from tACT.
+        // gInitObjectFromDef:357-383 derives the prop flags and the turn speed from tACT.
         int tACT = record.U8(0x40);
         int propFlags = 0;
         int speed = 0;
-        int mode = 0, kind = 0, range = 0;
+        int mode = 0, kind = 0, range = 0, timer = 0;
+        int heading = unchecked((short)record.U16(0x38));
         if ((tACT & 1) != 0) propFlags = 0x10;                                   // fixed target +0xB8
         if ((tACT & 2) != 0) propFlags |= 8;                                      // pitch aim
         if ((tACT & 4) != 0 || (tACT & 1) != 0)
@@ -198,6 +262,7 @@ public sealed record LinkedTurretPlacement(Model BaseModel, Gte.Mat BasePose, Gt
         if ((tACT & 8) != 0)
         {
             speed = (unchecked((short)record.U16(0x3C)) * 16 / 300) >> 4;
+            timer = heading;                                                      // gInitObjectFromDef.c:382: +0xF0 = st+0x38, the spin block's x angle
             propFlags |= 2;
         }
         if ((tACT & 0x10) != 0) propFlags |= 0x20;
@@ -221,14 +286,15 @@ public sealed record LinkedTurretPlacement(Model BaseModel, Gte.Mat BasePose, Gt
         var placement = new LinkedTurretPlacement(model, basePose, turretPose, frameX, frameY, frameZ)
         {
             GunModel = gunModel,
-            Heading = unchecked((short)record.U16(0x38)),
-            Yaw = unchecked((short)record.U16(0x38)),
+            Heading = heading,
+            Yaw = heading,
             Pitch = 0,
             Speed = speed,
             PropFlags = propFlags,
             Mode = mode,
             Kind = kind,
             Range = range,
+            Timer = timer,
         };
         placement.ReferenceVertex = Gte.TransformWorld(Gte.Load(turretPose), frameX, frameY, frameZ);
 
@@ -271,11 +337,14 @@ public sealed record LinkedTurretPlacement(Model BaseModel, Gte.Mat BasePose, Gt
         };
     }
     /// <summary>
-    /// Message-6 steering half of gUpdatePropTick (gUpdatePropTick.c:181-291) for a linked type-8
-    /// prop: validate the acquired target pair (obj +0xB8/+0xBC = <see cref="Slot"/> +0x18/+0x1C,
-    /// written by func_800600E8 at asm 0x80060208/0x80060214), compute the desired yaw and pitch
-    /// from the delta between both entities' +0x5C vectors (asm 0x8002CD2C-0x8002CD48), step both
-    /// angles by at most dt * speed towards them and rebuild the turret matrix when either moved.
+    /// Message-6 spin and steering half of gUpdatePropTick for a linked type-8 prop: the flag-2
+    /// spin block (gUpdatePropTick.c:174-180) advances the yaw by dt * speed and rebuilds the
+    /// turret matrix over the +0xF0 timer as the x angle, then the steering half
+    /// (gUpdatePropTick.c:181-291) validates the acquired target pair (obj +0xB8/+0xBC =
+    /// <see cref="Slot"/> +0x18/+0x1C, written by func_800600E8 at asm 0x80060208/0x80060214),
+    /// computes the desired yaw and pitch from the delta between both entities' +0x5C vectors
+    /// (asm 0x8002CD2C-0x8002CD48), steps both angles by at most dt * speed towards them and
+    /// rebuilds the turret matrix when either moved.
     /// The base pose and the attachment translation are never touched. The scheduler itself is
     /// stepped by the caller before this (asm 0x8002CC84-0x8002CC94), exactly like retail.
     ///
@@ -351,6 +420,18 @@ public sealed record LinkedTurretPlacement(Model BaseModel, Gte.Mat BasePose, Gt
         // :173 (asm 0x8002CC9C): flag 0x04 skips the spin and steering blocks; the caller
         // already ran the scheduler step (:172) and retail still runs the animation step.
         if ((PropFlags & 4) != 0) return;
+        if ((PropFlags & 2) != 0)                                               // :174
+        {
+            // :175-178: the flag-2 spin, the same block as the kind-6 Cact twin
+            // (LinkedPropPlacement.Tick): yaw += dt * speed wrapped into 0..0xFFF, then
+            // gBuildRotationMatrix(timer, 0, yaw) (func_800188D0) over the nine rotation words
+            // of TurretPose - the +0x50 attachment translation stands - and the frame vertex
+            // re-transformed into +0x5C. :179 goto done: the steering half never runs.
+            Yaw = (Yaw + dt * Speed) & 0xFFF;
+            MechWalker.RotationMatrix(Timer, 0, Yaw, TurretPose.W);
+            ReferenceVertex = Gte.TransformWorld(Gte.Load(TurretPose), _frameX, _frameY, _frameZ);
+            return;
+        }
         if ((PropFlags & 1) == 0) return;                                        // idle prop (:193)
 
         int desiredYaw = Heading, desiredPitch = 0;                            // fallback (:232-233)

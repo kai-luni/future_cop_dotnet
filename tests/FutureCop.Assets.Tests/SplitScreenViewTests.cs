@@ -526,10 +526,11 @@ public sealed class SplitScreenViewTests
     }
 
     /// <summary>
-    /// T7b: split-pass point tiles match the shifted pass when players coincide, reject sx &gt;= 0xA0
-    /// in split projection (deviation from func_80044260:218's sltiu 0x140 before GPU draw-area
-    /// clip, todo 224), clip wide tiles to each sub-screen's draw area [0, 0xA0) / [0xA0, 0x140), and
-    /// cull Flags1A &amp; 0x100 emitters against the pass origin.
+    /// T7b: split-pass point tiles match the shifted pass when players coincide, reject only at the
+    /// retail <c>sltiu 0x140</c> / <c>sltiu 0xF0</c> bounds of <c>func_80044260</c>
+    /// (<c>gDrawObjectPointTiles.c:218,221</c>, no <c>gPlayerCount</c> branch), clip wide tiles to each
+    /// sub-screen's draw area [0, 0xA0) / [0xA0, 0x140), and cull Flags1A &amp; 0x100 emitters against
+    /// the pass origin.
     /// </summary>
     [ConftFact]
     public void SplitPassPointTilesMatchShiftedPassAndClipToDrawArea()
@@ -577,17 +578,22 @@ public sealed class SplitScreenViewTests
             }
         Assert.True(leftTilePixels > 0);
 
-        // 2. ProjectPointTile split OFX 0x50 and width 0xA0 vs solo OFX 0xA0 and width 0x140.
+        // 2. ProjectPointTile split OFX 0x50 vs solo OFX 0xA0, same reject bound 0x140 in both
+        //    (gDrawObjectPointTiles.c:218 sltiu 0x140), so a split column in [0xA0, 0x140) is queued.
         var identity = new short[] { 0x1000, 0, 0, 0, 0x1000, 0, 0, 0, 0x1000 };
         var splitCenter = LevelScene.ProjectPointTile(new Gte.Loaded(identity, 0, 0, 0x200),
             ofx: LevelScene.SplitOfx, width: LevelScene.SubScreenWidth);
         Assert.Equal((0x50, 0x78, 0x200), splitCenter);
-        Assert.NotNull(LevelScene.ProjectPointTile(new Gte.Loaded(identity, 0x4F, 0, 0x200),
+        Assert.Equal((0xA0, 0x78, 0x200), LevelScene.ProjectPointTile(new Gte.Loaded(identity, 0, 0, 0x200),
+            ofx: 0xA0 << 16, width: LevelScene.Width));
+        Assert.Equal((0xA0, 0x78, 0x200), LevelScene.ProjectPointTile(new Gte.Loaded(identity, 0x50, 0, 0x200),
             ofx: LevelScene.SplitOfx, width: LevelScene.SubScreenWidth));
-        Assert.Null(LevelScene.ProjectPointTile(new Gte.Loaded(identity, 0x50, 0, 0x200),
+        Assert.Equal((0x13F, 0x78, 0x200), LevelScene.ProjectPointTile(new Gte.Loaded(identity, 0xEF, 0, 0x200),
             ofx: LevelScene.SplitOfx, width: LevelScene.SubScreenWidth));
-        Assert.NotNull(LevelScene.ProjectPointTile(new Gte.Loaded(identity, 0x50, 0, 0x200),
-            ofx: LevelScene.SplitOfx, width: LevelScene.Width));
+        Assert.Null(LevelScene.ProjectPointTile(new Gte.Loaded(identity, 0xF0, 0, 0x200),
+            ofx: LevelScene.SplitOfx, width: LevelScene.SubScreenWidth));
+        Assert.Null(LevelScene.ProjectPointTile(new Gte.Loaded(identity, 0xA0, 0, 0x200),
+            ofx: 0xA0 << 16, width: LevelScene.Width));
 
         // 3. Draw-area clip at 0xA0 and 0x140 + Flags1A & 0x100 pass-origin culling/placement.
         var clipFlow = SplitSession();
@@ -642,6 +648,90 @@ public sealed class SplitScreenViewTests
         Assert.Equal(24, changed.Count);
         Assert.Equal(12, changed.Count(p => p.X is 0x9D or 0x9E or 0x9F && p.Y is >= 199 and <= 202 && (p.R, p.G, p.B) == (0x10, 0xE0, 0x20)));
         Assert.Equal(12, changed.Count(p => p.X is 0x13D or 0x13E or 0x13F && p.Y is >= 199 and <= 202 && (p.R, p.G, p.B) == (0x20, 0x40, 0xF0)));
+    }
+
+    /// <summary>
+    /// T7c: a split pass queues the point tiles of its own sub-screen <em>and</em> the ones past it, and
+    /// the draw area drops the pixels. The reject test of <c>func_80044260</c> is <c>sltiu 0x140</c> /
+    /// <c>sltiu 0xF0</c> (<c>gDrawObjectPointTiles.c:218,221</c>) with no <c>gPlayerCount</c> branch, so
+    /// a tile whose projection lands at <c>sx</c> in [0xA0, 0x140) stays in the queue and in the
+    /// counters; the <c>0xA0</c>-wide GPU draw area of the pass (<c>gSubmitRenderFrame.c:251-264</c>,
+    /// [0, 0xA0) for pass 0 and [0xA0, 0x140) for pass 1) is what keeps its pixels off the screen.
+    /// Player 2 is placed where player 1 stands, so both passes project the same two emitters and differ
+    /// only in the draw offset +0xA0 and the draw area.
+    /// </summary>
+    [ConftFact]
+    public void SplitPointTilePastTheSubScreenColumnIsQueuedAndLeftToTheDrawArea()
+    {
+        var flow = SplitSession();
+        var level = flow.Level!;
+        var p1 = level.Walker!;
+        var p2 = level.SecondPlayer!;
+        (p2.X, p2.Y, p2.Z, p2.Angle) = (p1.X, p1.Y, p1.Z, p1.Angle);
+        level.ChaseCamera.PlaceAtSpawn(p1.X, p1.Y, p1.Z, p1.Angle);
+        level.SecondChaseCamera.PlaceAtSpawn(p1.X, p1.Y, p1.Z, p1.Angle);
+        level.DrawMech = false;
+        level.ScenePropsDisabled = true;
+        level.TerrainSignsDisabled = true;
+        var cam = new LevelCamera(Yaw: 0.0, Elevation: 0.0, Distance: 0x200);
+        level.Render(cam);
+
+        // flags1A & 0x100 emitters on a unit block at the pass eye: the node at +0x04 is the GTE vertex,
+        // so X4 0x27 projects to sx 0x9D (inside pass 0's [0, 0xA0) and, after the +0xA0 draw offset,
+        // inside pass 1's [0xA0, 0x140)) and X4 0x58 to sx 0xFF (past both draw areas).
+        PeriodicParticleEmitter MakeEmitter(int x4, byte r, byte g, byte b)
+        {
+            var e = new PeriodicParticleEmitter
+            {
+                Flags1A = 0x100,
+                Flags8D = 0,
+                PosX = level.Eye.X,
+                PosY = level.Eye.Y,
+                PosZ = level.Eye.Z,
+                ActiveHead = new PeriodicParticleNode { X4 = (short)x4, Y6 = -40, Z8 = 0x100, R = r, G = g, B = b, W18 = 4 << 13 },
+            };
+            e.Matrix[0] = 0x10000; e.Matrix[4] = 0x10000; e.Matrix[8] = 0x10000;
+            e.Matrix[9] = level.Eye.X; e.Matrix[10] = level.Eye.Y; e.Matrix[11] = level.Eye.Z;
+            return e;
+        }
+
+        level.RegisterPeriodicEmitter(MakeEmitter(0x27, 0x10, 0xE0, 0x20));
+        level.PointTileRasterSuppressed = true;
+        level.RenderSplit(cam, cam);
+        var insideOnly = Snapshot(level.Rgb);
+        Assert.Equal(1, level.LastSplitPasses[0]!.PeriodicParticleTiles);
+        Assert.Equal(1, level.LastSplitPasses[1]!.PeriodicParticleTiles);
+
+        // The emitter at sx 0xFF raises both pass counters (retail keeps 0xFF < 0x140) but writes no
+        // pixel: its columns 0xFF..0x102 are outside pass 0's [0, 0xA0) and its pass 1 columns
+        // 0xFF + 0xA0 = 0x19F..0x1A2 outside [0xA0, 0x140).
+        level.RegisterPeriodicEmitter(MakeEmitter(0x58, 0xE0, 0x30, 0x10));
+        level.RenderSplit(cam, cam);
+        var bothQueued = Snapshot(level.Rgb);
+        Assert.Equal(2, level.LastSplitPasses[0]!.PeriodicParticleTiles);
+        Assert.Equal(2, level.LastSplitPasses[1]!.PeriodicParticleTiles);
+        Assert.Equal(new[] { 0x9D, 0xFF }, level.LastPointTiles.Select(t => t.X).ToArray());
+        Assert.Equal(insideOnly, bothQueued);
+
+        level.PointTileRasterSuppressed = false;
+        level.RenderSplit(cam, cam);
+        var drawn = Snapshot(level.Rgb);
+
+        var changed = new List<(int X, int Y, byte R, byte G, byte B)>();
+        for (int y = 0; y < H; y++)
+            for (int x = 0; x < W; x++)
+            {
+                int o = (y * W + x) * 3;
+                if (bothQueued[o] != drawn[o] || bothQueued[o + 1] != drawn[o + 1] || bothQueued[o + 2] != drawn[o + 2])
+                    changed.Add((x, y, drawn[o], drawn[o + 1], drawn[o + 2]));
+            }
+        // Pass 0's tile clips to {0x9D, 0x9E, 0x9F}, pass 1's to {0x13D, 0x13E, 0x13F}: nothing of the
+        // sx 0xFF tile and nothing outside [0, 0xA0) / [0xA0, 0x140) reaches the frame.
+        Assert.Equal(24, changed.Count);
+        Assert.Equal(12, changed.Count(p => p.X is 0x9D or 0x9E or 0x9F && p.Y is >= 199 and <= 202 && (p.R, p.G, p.B) == (0x10, 0xE0, 0x20)));
+        Assert.Equal(12, changed.Count(p => p.X is 0x13D or 0x13E or 0x13F && p.Y is >= 199 and <= 202 && (p.R, p.G, p.B) == (0x10, 0xE0, 0x20)));
+        Assert.DoesNotContain(changed, p => (p.R, p.G, p.B) == (0xE0, 0x30, 0x10));
+        Assert.DoesNotContain(changed, p => p.X >= 2 * Half);
     }
 
     /// <summary>
@@ -705,14 +795,230 @@ public sealed class SplitScreenViewTests
         Assert.True(right > 0, $"node {Node} draws no pixel in player 2's sub-screen [0xA0, 0x140)");
     }
 
+    /// <summary>Pixels that differ between two frames, counted per sub-screen.</summary>
+    private static (int Left, int Right) ChangedPixels(byte[] a, byte[] b)
+    {
+        int left = 0, right = 0;
+        for (int y = 0; y < H; y++)
+            for (int x = 0; x < W; x++)
+            {
+                int o = (y * W + x) * 3;
+                if (a[o] == b[o] && a[o + 1] == b[o + 1] && a[o + 2] == b[o + 2]) continue;
+                if (x < Half) left++;
+                else right++;
+            }
+        return (left, right);
+    }
+
+    /// <summary>
+    /// Puts player 2 one quarter cell in front of player 1, facing it, with each view looking along
+    /// the other player's side (yaw 0 looks along world +Z, yaw 180 along -Z, ViewTransform.Turn), so
+    /// both mechs fall inside both sub-screens at the retail chase-camera elevation and distance.
+    /// </summary>
+    private static (LevelCamera First, LevelCamera Second) StandPlayersInSight(LevelScene level)
+    {
+        var p1 = level.Walker!;
+        var p2 = level.SecondPlayer!;
+        p2.X = p1.X;
+        p2.Z = p1.Z + 0x8000;
+        p2.Y = LevelGround.Height(level.Map, p2.X, 0x100000, p2.Z, out _);
+        p2.Angle = 0x800;
+        return (new LevelCamera(Yaw: 0.0, Elevation: 35.0, Distance: 0x1C00),
+            new LevelCamera(Yaw: 180.0, Elevation: 35.0, Distance: 0x1C00));
+    }
+
+    /// <summary>
+    /// Todo 214: both players are entities of each region pass of a split frame, so each pass queues
+    /// the mech it does not view as well - player 2 in player 1's pass at P2 - P1 and in its own pass
+    /// at the pass origin, oriented by its own heading +0xB0 and assembled from its own tracks and
+    /// group masks (gRunSessionFrame.c:236-251, 274-289 runs one region pass per view over the same
+    /// entity list). The expected instances are rebuilt here from player 2's body state with the
+    /// public assembly and composed with the pass view, so the check does not read the port's own
+    /// matrix back.
+    /// </summary>
     [ConftFact]
-    public void SplitRenderingNeedsTheSecondPlayerAndTheSoftwarePath()
+    public void BothMechsAreQueuedInBothSplitPassesAtTheirOwnPose()
+    {
+        var flow = SplitSession();
+        var level = flow.Level!;
+        var p2 = level.SecondPlayer!;
+        var (first, second) = StandPlayersInSight(level);
+        Assert.NotEqual(0, p2.Angle);
+
+        level.RenderSplit(first, second);
+        var passes = level.LastSplitPasses;
+
+        var models = new MisFile(RetailMissions.Find(level.MissionPath)!).Models;
+        var (mask, companionMask) = PlayerForm.Masks(p2.Progress);
+        var parts = PlayerAssembly.Build(level.SecondActor!, models, p2.Track.Frame,
+            p2.CompanionTrack.Clips is null ? -1 : p2.CompanionTrack.Frame, mask, companionMask);
+        Assert.Equal(PlayerForm.ModelOf(level.SecondActor!, models, 0).Id, parts[0].Model.Id);
+
+        var placed = new List<string[]>();
+        for (int v = 0; v < 2; v++)
+        {
+            var pass = passes[v]!;
+            var origin = pass.Pass.Origin;
+            // The entity's own frame: heading +0xB0 about its own position, (world - origin) >> 4 in
+            // model units like every other placed model of the pass.
+            var (sin, cos) = MechMath.SinCos(p2.Angle);
+            int sx = (p2.X - origin.X) >> 4, sy = (p2.Y - origin.Y) >> 4, sz = (p2.Z - origin.Z) >> 4;
+            var body = ScriptRender.Compose(
+                new Gte.Mat(new[] { cos, 0, -sin, 0, 0x10000, 0, sin, 0, cos }, sx << 4, sy << 4, sz << 4),
+                pass.View);
+            var expected = parts.Select(p => MatKey(ScriptRender.Compose(p.Matrix, body))).ToArray();
+            Assert.Equal(expected, pass.OtherMechParts.Select(p => MatKey(p.Matrix)));
+            Assert.Equal(parts.Select(p => (p.Model.Id, p.Frame, p.Mask)),
+                pass.OtherMechParts.Select(p => (p.Model.Id, p.Frame, p.Mask)));
+            Assert.True(pass.OtherMechFaces > 0, $"pass {v} queues no face of player 2's mech");
+            Assert.True(pass.MechFaces > 0, $"pass {v} queues no face of its own player's mech");
+            placed.Add(expected);
+        }
+        // The two passes place player 2 differently: P2 - P1 in player 1's pass, the origin in its own.
+        Assert.False(placed[0].SequenceEqual(placed[1]), "both passes queue player 2's mech at the same matrices");
+        Assert.Equal((0, 0, 0), ((p2.X - passes[1]!.Pass.Origin.X) >> 4, (p2.Y - passes[1]!.Pass.Origin.Y) >> 4,
+            (p2.Z - passes[1]!.Pass.Origin.Z) >> 4));
+        Assert.NotEqual((0, 0, 0), ((p2.X - passes[0]!.Pass.Origin.X) >> 4, (p2.Y - passes[0]!.Pass.Origin.Y) >> 4,
+            (p2.Z - passes[0]!.Pass.Origin.Z) >> 4));
+    }
+
+    /// <summary>
+    /// Todo 214: both sub-screens show both mechs. Hiding one player's entity (+0x24 bit 0x20,
+    /// gRunSessionFrame.c:239-243, 278-282) removes only that mech from the sub-screen that does not
+    /// view it, the host's own DrawMech flag removes player 1 from both, and turning player 2 moves
+    /// its mech in both - so each sub-screen carries pixels of both mechs.
+    /// </summary>
+    [ConftFact]
+    public void BothMechsReachBothSubScreens()
+    {
+        var flow = SplitSession();
+        var level = flow.Level!;
+        var p2 = level.SecondPlayer!;
+        var (first, second) = StandPlayersInSight(level);
+
+        level.RenderSplit(first, second);
+        var both = Snapshot(level.Rgb);
+        Assert.True(level.LastSplitPasses[0]!.OtherMechFaces > 0, "player 2's mech is not queued in player 1's pass");
+        Assert.True(level.LastSplitPasses[1]!.OtherMechFaces > 0, "player 2's mech is not queued in its own pass");
+
+        // Player 2's info +0x324 positive: player 1's pass hides it, its own pass keeps drawing it.
+        level.SecondPlayerUnit!.DamageTimer324 = 1;
+        level.RenderSplit(first, second);
+        var withoutP2 = Snapshot(level.Rgb);
+        level.SecondPlayerUnit!.DamageTimer324 = 0;
+        var (p2Left, p2Right) = ChangedPixels(both, withoutP2);
+        Assert.True(p2Left > 0, "player 2's mech draws no pixel in player 1's sub-screen");
+        Assert.Equal(0, p2Right);
+
+        // Player 1's info +0x324 positive: player 2's pass hides it, player 1's own pass keeps it.
+        level.PlayerUnit!.DamageTimer324 = 1;
+        level.RenderSplit(first, second);
+        var withoutP1 = Snapshot(level.Rgb);
+        level.PlayerUnit!.DamageTimer324 = 0;
+        var (p1Left, p1Right) = ChangedPixels(both, withoutP1);
+        Assert.True(p1Right > 0, "player 1's mech draws no pixel in player 2's sub-screen");
+        Assert.Equal(0, p1Left);
+
+        // Player 1's mech is drawn in its own sub-screen: the host flag removes it there.
+        level.DrawMech = false;
+        level.RenderSplit(first, second);
+        var withoutHostMech = Snapshot(level.Rgb);
+        level.DrawMech = true;
+        var (hostLeft, _) = ChangedPixels(both, withoutHostMech);
+        Assert.True(hostLeft > 0, "player 1's mech draws no pixel in its own sub-screen");
+        // Player 2's mech is drawn in its own sub-screen: turning it moves its pixels there.
+        p2.Angle = 0xC00;
+        level.RenderSplit(first, second);
+        var turned = Snapshot(level.Rgb);
+        p2.Angle = 0x800;
+        var (turnLeft, turnRight) = ChangedPixels(both, turned);
+        Assert.True(turnLeft > 0, "turning player 2 changed no pixel of player 1's sub-screen");
+        Assert.True(turnRight > 0, "turning player 2 changed no pixel of player 2's own sub-screen");
+
+        level.RenderSplit(first, second);
+        Assert.True(both.AsSpan().SequenceEqual(level.Rgb), "the frame differs after the flags were restored");
+    }
+
+    /// <summary>
+    /// Todo 214: the 0x20 hide flag of the other player. While player 1's region pass runs, retail
+    /// sets +0x24 bit 0x20 on player 2 and on its +0xDC instance when player 2's info +0x324 &gt; 0
+    /// (gRunSessionFrame.c:239-243, cleared again at :261-264), and player 2's pass does the same to
+    /// player 1 (:278-282, cleared at :309-312); gEntityBaseHandler.c:83-87 skips the draw of an
+    /// entity carrying that bit. The viewed mech of a pass and the solo frame are never hidden.
+    /// </summary>
+    [ConftFact]
+    public void TheMechAPassDoesNotViewIsHiddenWhileItsInfo324IsPositive()
+    {
+        var flow = SplitSession();
+        var level = flow.Level!;
+        var (first, second) = StandPlayersInSight(level);
+        level.RenderSplit(first, second);
+        var passes = level.LastSplitPasses;
+        // MechFaces is the mech of the pass's own player, OtherMechParts the second player's mech.
+        int firstInFirstPass = passes[0]!.MechFaces, firstInSecondPass = passes[1]!.MechFaces;
+        int secondInFirstPassFaces = passes[0]!.OtherMechFaces, secondInOwnPassFaces = passes[1]!.OtherMechFaces;
+        Assert.True(firstInFirstPass > 0, "player 1's mech is not queued in its own pass");
+        Assert.True(firstInSecondPass > 0, "player 1's mech is not queued in player 2's pass");
+        Assert.True(secondInFirstPassFaces > 0, "player 2's mech is not queued in player 1's pass");
+        Assert.True(secondInOwnPassFaces > 0, "player 2's mech is not queued in its own pass");
+        var secondInFirstPass = passes[0]!.OtherMechParts.Select(p => MatKey(p.Matrix)).ToArray();
+        var secondInOwnPass = passes[1]!.OtherMechParts.Select(p => MatKey(p.Matrix)).ToArray();
+
+        // gApplyPlayerResupply.c:179 writes 0x34BC into +0x324; any positive value sets the bit.
+        level.SecondPlayerUnit!.DamageTimer324 = WeaponPickups.TimerAValue;
+        level.RenderSplit(first, second);
+        passes = level.LastSplitPasses;
+        Assert.Empty(passes[0]!.OtherMechParts);
+        Assert.Equal(0, passes[0]!.OtherMechFaces);
+        // Player 1's own pass is untouched, and player 2's own pass still draws player 2.
+        Assert.Equal(firstInFirstPass, passes[0]!.MechFaces);
+        Assert.Equal(firstInSecondPass, passes[1]!.MechFaces);
+        Assert.Equal(secondInOwnPass, passes[1]!.OtherMechParts.Select(p => MatKey(p.Matrix)));
+
+        level.SecondPlayerUnit!.DamageTimer324 = 0;
+        level.RenderSplit(first, second);
+        Assert.Equal(secondInFirstPass,
+            level.LastSplitPasses[0]!.OtherMechParts.Select(p => MatKey(p.Matrix)));
+
+        level.PlayerUnit!.DamageTimer324 = WeaponPickups.TimerAValue;
+        level.RenderSplit(first, second);
+        passes = level.LastSplitPasses;
+        Assert.Equal(0, passes[1]!.MechFaces);
+        // Player 1's own pass still draws it, and player 2's pass still draws player 2.
+        Assert.Equal(firstInFirstPass, passes[0]!.MechFaces);
+        Assert.Equal(secondInFirstPass,
+            passes[0]!.OtherMechParts.Select(p => MatKey(p.Matrix)));
+        Assert.Equal(secondInOwnPassFaces, passes[1]!.OtherMechFaces);
+        Assert.Equal(secondInOwnPass,
+            passes[1]!.OtherMechParts.Select(p => MatKey(p.Matrix)));
+
+        // The solo pass queues player 1's mech whatever +0x324 holds.
+        level.Render(flow.Camera);
+        Assert.True(level.MechFaces > 0, "the solo pass dropped player 1's mech");
+
+        level.PlayerUnit!.DamageTimer324 = 0;
+        level.RenderSplit(first, second);
+        passes = level.LastSplitPasses;
+        Assert.Equal(firstInFirstPass, passes[0]!.MechFaces);
+        Assert.Equal(firstInSecondPass, passes[1]!.MechFaces);
+        Assert.Equal(secondInFirstPass,
+            passes[0]!.OtherMechParts.Select(p => MatKey(p.Matrix)));
+        Assert.Equal(secondInOwnPass,
+            passes[1]!.OtherMechParts.Select(p => MatKey(p.Matrix)));
+    }
+
+    [ConftFact]
+    public void SplitRenderingNeedsTheSecondPlayerAndAcceptsASink()
     {
         var solo = SplitScreenFrameDriverTests.StartConftLevel(menuDowns: 2);
         Assert.Throws<InvalidOperationException>(() => solo.Level!.RenderSplit(solo.Camera, solo.Camera));
+        // A sink no longer blocks the split frame (todo 236): both region passes emit into it, each
+        // opened by its own draw area (gSubmitRenderFrame.c:251-264), see SplitSinkTests.
         var flow = SplitScreenFrameDriverTests.StartConftLevel(menuDowns: 3);
         flow.Level!.Sink = new NullSink();
-        Assert.Throws<InvalidOperationException>(() => flow.Level.RenderSplit(flow.Camera, flow.SecondCamera));
+        flow.Level.RenderSplit(flow.Camera, flow.SecondCamera);
+        Assert.NotNull(flow.Level.LastSplitPasses[1]);
+        Assert.True(flow.Level.LastSplitPasses[0]!.QueuedPrimitives > 0);
     }
 
     private sealed class NullSink : IPrimitiveSink

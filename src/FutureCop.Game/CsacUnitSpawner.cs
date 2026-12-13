@@ -499,6 +499,14 @@ public sealed class SpawnedCsacUnit : LiveEntity, IRegisteredMapObject, ICsacNod
             StepArmyAttack(dt);
             if (rail.Retired && _world is not null)
                 LiveEntity.Retire(this, _world);
+            return;
+        }
+
+        if (EntityType == Type11EntityType && Animation is { IsAnimated: true } anim)
+        {
+            // gHandleType11EntityMessages.c:91-95: while model->unk10 != 0,
+            // gAdvanceAnimTrack(object, object->unkA0, data, 0) and gSetModelFrame(&object->model, object->unkAC).
+            anim.Advance(dt);
         }
     }
 
@@ -1294,7 +1302,15 @@ public sealed class CsacUnitSpawner
                 : null;
         }
         if (ResolveModel is { } resolveModel && QuerySurfaceHeight is { } surfaceHeight
-            && LinkedTurretPlacement.Create(slot.Record, resolveModel, surfaceHeight, AttackTable) is { } placement)
+            // todo 231 parity: LinkedTurretPlacement.Create takes the slope branch (tACT +0x44
+            // bit 0, gInitType11Entity.c:163-169) when given a func_80066F78 surface-normal probe.
+            // The spawner carries no normal source (GroundHeight is height-only) and no shipped
+            // Csac record sets the bit (todo 231 census), so the probe stays null here: a bit-set
+            // Csac base would still be rejected, a latent gap. Wiring it needs a spawner probe
+            // property plus the LevelScene spawner construction (outside todo 231's file scope;
+            // docs/todo/184-purchase-pad-orientation.md records the same gap for the direct arm).
+            && LinkedTurretPlacement.Create(slot.Record, resolveModel, surfaceHeight, AttackTable,
+                probeGround: null) is { } placement)
         {
             unit.LinkedTurret = placement;
             var pose = placement.TurretPose;
@@ -1312,7 +1328,10 @@ public sealed class CsacUnitSpawner
                     0, unit.GroundObjectPose));
         }
         else if (ResolveModel is { } resolve && QuerySurfaceHeight is { } surface
-            && LinkedPropPlacement.Create(slot.Record, resolve, surface, AttackTable) is { } prop)
+            // probeGround: null for the same reason as the type-8 call above (todo 231): kinds
+            // 33/36 Csac bases with tACT +0x44 bit 0 would keep the yaw-only base pose.
+            && LinkedPropPlacement.Create(slot.Record, resolve, surface, AttackTable,
+                probeGround: null) is { } prop)
         {
             // Dispatch type 6: the same handler's init without a child (gInitObjectFromDef.c:297-299,
             // the ground placement of :387-391); the unit is placed at the prop's obj +0x50.

@@ -40,7 +40,9 @@ public sealed class MissionFactAttribute : FactAttribute
 public class LinkedPropPlacementTests
 {
     private const string M3B = "CW/M3B.MIS";
+    private const string M3A = "CW/M3A.MIS";
     private const string M4A1 = "CW/M4A1.MIS";
+    private const string M1A1 = "CW/M1A1.MIS";
 
     private static void AdvanceOneSoloFrame(LevelScene scene) =>
         scene.AdvanceSoloFrame(RetailClock.LocomotionTicks, 1, 0, AnalogPad.Digital);
@@ -536,11 +538,12 @@ public class LinkedPropPlacementTests
         Assert.Equal(5, prop.PropFlags);
         Assert.Equal(0x200, prop.Yaw);
 
-        // Next frame consumes (0x2D, 1): flag 0x04 clears, foreign (0x3E, 0) stays queued,
-        // and mode-0 steering turns by dt * 2.
+        // Next frame: the entry pass of func_8004CECC applies (0x3E, 0) at :179 - the arm stores the
+        // argument at obj+0x23 (8004CECC.c:111-113) and compacts the pair - and the prop tick of :180
+        // then consumes (0x2D, 1): flag 0x04 clears and mode-0 steering turns by dt * 2.
         AdvanceOneSoloFrame(scene);
-        Assert.Equal(1, pads.QueuedCommandCount(entity));
-        Assert.Equal(((byte)0x3E, (byte)0), pads.CommandQueueOf(entity)[0]);
+        Assert.Equal(0, pads.QueuedCommandCount(entity));
+        Assert.Equal(0, entity.Word23);                          // the shipped argument is 0
         Assert.Equal(1, prop.PropFlags);
         int expectedYaw1 = (0x200 + RetailClock.LocomotionTicks * 2) & 0xFFF;
         Assert.Equal(expectedYaw1, prop.Yaw);
@@ -556,10 +559,9 @@ public class LinkedPropPlacementTests
         byte[] stopBytes = pool.Slice(0x315)[..4].ToArray();
         Assert.Equal(new byte[] { 0xB7, 0xAD, 0x80, 0x38 }, stopBytes);
         RpnsScriptVm.Execute(stopBytes, pads.VmState);
-        Assert.Equal(2, pads.QueuedCommandCount(entity));
-        AdvanceOneSoloFrame(scene);
         Assert.Equal(1, pads.QueuedCommandCount(entity));
-        Assert.Equal(((byte)0x3E, (byte)0), pads.CommandQueueOf(entity)[0]);
+        AdvanceOneSoloFrame(scene);
+        Assert.Equal(0, pads.QueuedCommandCount(entity));
         Assert.Equal(5, prop.PropFlags);
         Assert.Equal(expectedYaw2, prop.Yaw);
         AdvanceOneSoloFrame(scene);
@@ -1054,11 +1056,13 @@ public class LinkedPropPlacementTests
     /// <summary>
     /// Todo 77 type-6 receiver, queue half: a foreign opcode ahead of the stop send is not
     /// swallowed. gDispatchModelVariantCommands.c:91-94 leaves an unknown opcode in place
-    /// (asm 0x8002CBF0-F4) and compacts only the consumed slot (func_8002A5B4), so the <c>0x3E</c>
-    /// pair - the shipped M3B 0x1f3 neighbour, handled by func_8004CECC and by no prop consumer -
-    /// stays at slot 0 across both the :170 pass and the scheduler pass of :172, while the
-    /// <c>0x2D</c> behind it is consumed and the tick still turns. Removing the dispatch call of
-    /// :170 fails at the flag, queue and frozen-yaw assertions.
+    /// (asm 0x8002CBF0-F4) and compacts only the consumed slot (func_8002A5B4), so the <c>0x51</c>
+    /// pair - handled by neither the prop consumer nor the entry pass of func_8004CECC
+    /// (<c>8004CECC.c:76-211</c>) - stays at slot 0 across both the :170 pass and the scheduler pass
+    /// of :172, while the <c>0x2D</c> behind it is consumed and the tick still turns. Removing the
+    /// dispatch call of :170 fails at the flag, queue and frozen-yaw assertions. The pair was
+    /// <c>0x3E</c> before todo 229: that kind is an arm of the entry pass itself
+    /// (<c>8004CECC.c:111-113</c>), so the pass consumes it before the prop tick.
     /// </summary>
     [ConftFact]
     public void CactType6Prop_ForeignOpcodeAheadOfTheStopSend_StaysQueued()
@@ -1074,13 +1078,13 @@ public class LinkedPropPlacementTests
         var walker = scene.Walker!;
         (walker.X, walker.Y, walker.Z) = (entity.X + 3000, entity.Y, entity.Z);
 
-        Assert.True(pads.SendEntityCommand(entity, 0x3E, 7));
+        Assert.True(pads.SendEntityCommand(entity, 0x51, 7));
         Assert.True(pads.SendEntityCommand(entity, 0x2D, 0));
         Assert.Equal(2, queue.Count);
         AdvanceOneSoloFrame(scene);
         Assert.Equal(5, prop.PropFlags);                         // the 0x2D behind the foreign slot ran
         Assert.Equal(1, queue.Count);                            // and only that slot was consumed
-        Assert.Equal(((byte)0x3E, (byte)7), queue[0]);
+        Assert.Equal(((byte)0x51, (byte)7), queue[0]);
         Assert.Equal(heading, prop.Yaw);                         // :173 skipped the mode-0 turn
 
         Assert.True(pads.SendEntityCommand(entity, 0x2D, 1));
@@ -1088,7 +1092,848 @@ public class LinkedPropPlacementTests
         AdvanceOneSoloFrame(scene);
         Assert.Equal(1, prop.PropFlags);
         Assert.Equal(1, queue.Count);
-        Assert.Equal(((byte)0x3E, (byte)7), queue[0]);
+        Assert.Equal(((byte)0x51, (byte)7), queue[0]);
         Assert.Equal((heading + RetailClock.LocomotionTicks * prop.Speed) & 0xFFF, prop.Yaw);
+    }
+
+    // ---- todo 231: the slope-aligned type-11 base (tACT +0x44 bit 0) ----
+    // gInitType11Entity.c:163-169: with the bit set the base height is refined by gGetGroundHeight
+    // (func_80066F78, a3 = 0) and the basis is gBuildBasisFromPair (func_800192AC) of the surface
+    // normal and the (cos, 0, sin) direction of the tACT +0x46 angle. The production path is
+    // LevelScene -> CactLinkedPropLoader.LoadFromRecords -> LinkedPropPlacement.Create ->
+    // LinkedTurretPlacement.LinkedBasePoses, with the scene supplying p => MechGround.Probe(Map, p).
+    // Every expected pose below is re-computed by Slope231, an independent transcription of the C
+    // (see its doc comment), not read back from the port.
+
+    /// <summary>
+    /// Acceptance: shipped CW/M3A Cact record 76 (type 8, gun Cobj 20, base Cobj 21, tACT +0x44 = 1,
+    /// selector 0 -&gt; rank -1, lift 0, angle +0x46 = 0) loads through the production Cact loader with
+    /// the slope basis and refined height of gInitType11Entity.c:163-169, and the parent origin at
+    /// the base's part-0 vertex under that basis (gInitObjectFromDef.c:385-386). The slope basis
+    /// differs from the yaw-only branch, so dropping the flag branch fails the pose assertions.
+    /// </summary>
+    [MissionFact(M3A)]
+    public void ShippedM3ARecord76_SlopeBit_LoadsThroughCactLoader_WithTheIndependentSlopeBasisAndHeight()
+    {
+        string mission = RetailMissions.Find(M3A)!;
+        var scene = new LevelScene(mission) { EnableCsacSpawner = true };
+        scene.EnableFiring();
+        var map = scene.Map;
+        var shipped = MissionEntities.Parse(File.ReadAllBytes(mission))
+            .Single(r => r.Id == 76 && r.Container == EntityContainer.Cact);
+        Assert.Equal(8, shipped.Type);
+        Assert.Equal(1, shipped.U8(0x44) & 1);                 // the slope bit is set
+        Assert.Equal(0, (short)shipped.U16(0x3A));             // lift 0
+        Assert.Equal(0, shipped.U16(0x46));                    // angle 0
+
+        var entity = scene.Entities!.Units.OfType<CactLinkedPropEntity>().Single(e => e.RecordId == 76);
+        var baseModel = scene.ModelById(shipped.Model(1))!;
+        var (basePose, parentPose) = Slope231.BasePoses(shipped, map, baseModel);
+
+        // Non-vacuity: the slope basis is not the yaw-only matrix the port used before todo 231.
+        Assert.NotEqual(Ps1.Rotation(shipped.U16(0x46), 0, 0), basePose.W);
+        Assert.NotNull(entity.BasePose);
+        Assert.Equal(basePose.W, entity.BasePose!.Value.W);
+        Assert.Equal((basePose.Tx, basePose.Ty, basePose.Tz),
+            (entity.BasePose.Value.Tx, entity.BasePose.Value.Ty, entity.BasePose.Value.Tz));
+        // The parent (gun) origin is the base's frame vertex 0 under the slope basis, with the
+        // parent's own tACT +0x38 heading.
+        Assert.Equal(parentPose.W, entity.Placement.Pose.W);
+        Assert.Equal((parentPose.Tx, parentPose.Ty, parentPose.Tz),
+            (entity.Placement.Pose.Tx, entity.Placement.Pose.Ty, entity.Placement.Pose.Tz));
+        Assert.Equal((parentPose.Tx, parentPose.Ty, parentPose.Tz), (entity.X, entity.Y, entity.Z));
+    }
+
+    /// <summary>
+    /// Acceptance: the neighbouring shipped CW/M3A Cact record 142 (type 8, tACT +0x44 bit 0 clear,
+    /// angle +0x46 = 0xC00) keeps the yaw-only base of gInitType11Entity.c:170-180 - the ranked
+    /// surface plus the lift with the heading matrix, no slope refinement - even though the scene
+    /// now supplies a surface-normal probe to every linked prop.
+    /// </summary>
+    [MissionFact(M3A)]
+    public void ShippedM3ANeighbour142_WithoutTheSlopeBit_KeepsTheYawOnlyBase()
+    {
+        string mission = RetailMissions.Find(M3A)!;
+        var scene = new LevelScene(mission) { EnableCsacSpawner = true };
+        scene.EnableFiring();
+        var map = scene.Map;
+        var shipped = MissionEntities.Parse(File.ReadAllBytes(mission))
+            .Single(r => r.Id == 142 && r.Container == EntityContainer.Cact);
+        Assert.Equal(8, shipped.Type);
+        Assert.Equal(0, shipped.U8(0x44) & 1);                 // the slope bit is clear
+
+        var entity = scene.Entities!.Units.OfType<CactLinkedPropEntity>().Single(e => e.RecordId == 142);
+        var baseModel = scene.ModelById(shipped.Model(1))!;
+        var (basePose, parentPose) = Slope231.BasePoses(shipped, map, baseModel);
+
+        // The base pose is exactly the yaw-only branch, not a slope basis.
+        Assert.Equal(Ps1.Rotation(shipped.U16(0x46), 0, 0), entity.BasePose!.Value.W);
+        Assert.Equal(basePose.W, entity.BasePose.Value.W);
+        Assert.Equal((basePose.Tx, basePose.Ty, basePose.Tz),
+            (entity.BasePose.Value.Tx, entity.BasePose.Value.Ty, entity.BasePose.Value.Tz));
+        Assert.Equal((parentPose.Tx, parentPose.Ty, parentPose.Tz), (entity.X, entity.Y, entity.Z));
+        Assert.Equal(parentPose.W, entity.Placement.Pose.W);
+    }
+
+    /// <summary>
+    /// Census: all 27 shipped CW/M3A Cact records with tACT +0x44 bit 0 (kinds 8/33/36) load through
+    /// the production Cact loader with the independent slope basis and refined height, spanning both
+    /// angle families (0x000 and 0x400) and both flat and tilted surface normals. Each base pose and
+    /// parent origin is re-computed by Slope231 from the retail map, never read back from the port.
+    /// </summary>
+    [MissionFact(M3A)]
+    public void ShippedM3A_AllSlopeBitCactRecords_LoadWithTheIndependentSlopeBasis()
+    {
+        string mission = RetailMissions.Find(M3A)!;
+        var scene = new LevelScene(mission) { EnableCsacSpawner = true };
+        scene.EnableFiring();
+        var map = scene.Map;
+        var slopeRecords = MissionEntities.Parse(File.ReadAllBytes(mission))
+            .Where(r => r.Container == EntityContainer.Cact && r.Type is 8 or 33 or 36 && (r.U8(0x44) & 1) != 0)
+            .ToList();
+        Assert.Equal(27, slopeRecords.Count);                  // the shipped census
+
+        var byId = scene.Entities!.Units.OfType<CactLinkedPropEntity>().ToLookup(e => e.RecordId);
+        foreach (var shipped in slopeRecords)
+        {
+            var entity = byId[shipped.Id].Single();
+            var baseModel = scene.ModelById(shipped.Model(1))!;
+            var (basePose, parentPose) = Slope231.BasePoses(shipped, map, baseModel);
+            Assert.NotEqual(Ps1.Rotation(shipped.U16(0x46), 0, 0), basePose.W);   // slope, not yaw
+            Assert.Equal(basePose.W, entity.BasePose!.Value.W);
+            Assert.Equal((basePose.Tx, basePose.Ty, basePose.Tz),
+                (entity.BasePose.Value.Tx, entity.BasePose.Value.Ty, entity.BasePose.Value.Tz));
+            Assert.Equal((parentPose.Tx, parentPose.Ty, parentPose.Tz), (entity.X, entity.Y, entity.Z));
+            Assert.Equal(parentPose.W, entity.Placement.Pose.W);
+        }
+    }
+
+    /// <summary>
+    /// Csac parity mechanism: LinkedTurretPlacement.Create - the exact call CsacUnitSpawner makes for
+    /// a type-8 defender - takes the same slope branch when given a func_80066F78 surface-normal
+    /// probe, and still rejects the bit-set record without one (no shipped Csac record sets the bit,
+    /// so the probe-less rejection is latent). The placed base pose matches the independent Slope231
+    /// re-computation of shipped M3A record 76's data.
+    /// </summary>
+    [MissionFact(M3A)]
+    public void LinkedTurretCreate_SlopeBitRecord_PlacesTheSlopeBasisWithAProbe_AndRejectsWithoutOne()
+    {
+        string mission = RetailMissions.Find(M3A)!;
+        var scene = new LevelScene(mission);
+        var map = scene.Map;
+        var shipped = MissionEntities.Parse(File.ReadAllBytes(mission))
+            .Single(r => r.Id == 76 && r.Container == EntityContainer.Cact);
+        Model? Resolve(int id) => scene.ModelById(id);
+        int Surface(int x, int z, int rank) => LevelGround.PlacementHeight(map, x, z, rank) ?? 0;
+
+        var withProbe = LinkedTurretPlacement.Create(shipped, Resolve, Surface, null,
+            p => MechGround.Probe(map, p));
+        Assert.NotNull(withProbe);
+        var (basePose, parentPose) = Slope231.BasePoses(shipped, map, scene.ModelById(shipped.Model(1))!);
+        Assert.Equal(basePose.W, withProbe!.BasePose.W);
+        Assert.Equal((basePose.Tx, basePose.Ty, basePose.Tz),
+            (withProbe.BasePose.Tx, withProbe.BasePose.Ty, withProbe.BasePose.Tz));
+        Assert.Equal((parentPose.Tx, parentPose.Ty, parentPose.Tz),
+            (withProbe.TurretPose.Tx, withProbe.TurretPose.Ty, withProbe.TurretPose.Tz));
+
+        // Without a surface-normal probe the bit-set record cannot be placed faithfully: rejected.
+        Assert.Null(LinkedTurretPlacement.Create(shipped, Resolve, Surface));
+    }
+
+    /// <summary>
+    /// Independent re-computation of the todo 231 slope placement, transcribed straight from the
+    /// original C: gInitType11Entity.c:150-181 (both base branches and the parent vertex),
+    /// gGetGroundHeight.c func_80066F78 with a3 = 0 (the descriptor scan, best/lowest selection and
+    /// the edge-cross normal), gBuildBasisFromPair.c func_800192AC, gGteCrossProduct.c func_80010974
+    /// and gNormalizeVector func_8001A180 (the reciprocal-root table). It shares only already-verified
+    /// primitives with the port - LevelGround.Sample (gSampleTileHeight func_80067480),
+    /// LevelGround.PlacementHeight (gQuerySurfaceHeight func_80067684), RetailAngles.SinCos
+    /// (gSinCos func_8001846C) and Ps1.Rotation/Ps1.Transform (the yaw matrix and the GTE vertex
+    /// transform of gGteTransformVerticesWide) - exactly as the Ps1 oracle of the turret tests does.
+    /// The slope probe selection, normal, normalisation, cross products and basis assembly below are
+    /// independent of LinkedPropPlacement / LinkedTurretPlacement / MechGround.
+    /// </summary>
+    private static class Slope231
+    {
+        /// <summary>gInitType11Entity.c:160-181 + gInitObjectFromDef.c:385-386, both branches.</summary>
+        internal static (Gte.Mat BasePose, Gte.Mat ParentPose) BasePoses(EntityRecord r, LevelMap map, Model baseModel)
+        {
+            int sel = (sbyte)r.U8(0x34);
+            int rank = sel == 0 ? -1 : sel == 1 ? -2 : sel - 2;
+            int lift = (short)r.U16(0x3A) << 4;
+            // :162 pos.y = gQuerySurfaceHeight(&pos, sel) + base, in both branches.
+            int baseY = (LevelGround.PlacementHeight(map, r.X, r.Z, rank) ?? 0) + lift;
+            int[] w;
+            if ((r.U8(0x44) & 1) != 0)
+            {
+                // :163-164 pos.y = gGetGroundHeight(&pos, &out, 0, 0) + base.
+                var (h, n) = Probe(map, r.X, baseY, r.Z);
+                baseY = h + lift;
+                // :165-169 vec = (cos, 0, sin); gBuildBasisFromPair(&out, &vec, basis).
+                var (sin, cos) = RetailAngles.SinCos(r.U16(0x46));
+                w = Basis(n ?? throw new InvalidOperationException("slope probe wrote no normal"), cos, sin);
+            }
+            else
+            {
+                // :170-180 the explicit yaw matrix.
+                w = Ps1.Rotation(r.U16(0x46), 0, 0);
+            }
+            var basePose = new Gte.Mat(w, r.X, baseY, r.Z);
+            int part0 = (byte)baseModel.Header[9];
+            var v = baseModel.Vertices[1][part0];
+            var (px, py, pz) = Ps1.Transform((r.X, baseY, r.Z), w, v.X, v.Y, v.Z);
+            var parentPose = new Gte.Mat(Ps1.Rotation(r.U16(0x38), 0, 0), px, py, pz);
+            return (basePose, parentPose);
+        }
+
+        /// <summary>gBuildBasisFromPair.c:49-55: rows0 = normalize(first x second), rows2 = rows0 x
+        /// first (not normalised again), rows1 = first.</summary>
+        internal static int[] Basis(int[] normal, int cos, int sin)
+        {
+            int[] first = { normal[0], normal[1], normal[2] };
+            int[] second = { cos, 0, sin };
+            var row0 = GteCross(first, second);
+            Normalize(row0);
+            var row2 = GteCross(row0, first);
+            return new[] { row0[0], row0[1], row0[2], first[0], first[1], first[2], row2[0], row2[1], row2[2] };
+        }
+
+        /// <summary>func_80066F78 with a3 = 0: the terrain height and normalised normal, or (0, null)
+        /// on the early returns that leave the normal unwritten.</summary>
+        internal static (int Height, int[]? Normal) Probe(LevelMap m, int x, int y, int z)
+        {
+            var header = m.Header;
+            if (z < 0 || x < 0) return (0, null);
+            int cz = z >> 17, cx = x >> 17;
+            if (cz >= header.Width - 1 || cx >= header.Height - 1) return (0, null);
+            int idx = cz + header.Width * cx;
+            int a4 = (x >> 13) & 0xF;
+            int a5 = a4 * 16 + ((z >> 13) & 0xF);
+            var block = m.Section((int)((header.Entry(idx) >> 2) & 0x3FFF))!;
+            int hw = block.U16(0x3CC + a5 * 2);
+            int limit = y + 0x200;
+            int list = (hw >> 4) + 0x5D0;
+            int heights = (a4 + a5) * 3;
+            int cnt = hw & 0xF;
+            if (cnt == 0) return (0, null);
+            int lowest = 0x40000000, best = unchecked((int)0xC0000000);
+            uint bestPoly = 0, lowestPoly = 0;
+            int zl = (z << 3) & 0xFFFF, xl = (x << 3) & 0xFFFF;
+            while (cnt > 0)
+            {
+                uint s0 = block.U32(list); list += 4;
+                int type = (int)((s0 >> 15) & 0x7F);
+                if (type >= 0x47) break;
+                int quadrant = (int)((s0 >> 13) & 3);
+                if (quadrant == 0 || (block.Byte(0x370 + quadrant) & 0x40) == 0)
+                {
+                    if (LevelGround.Sample(block, heights, type, zl, xl, out int val))
+                    {
+                        if (val < lowest) { lowest = val; lowestPoly = s0; }
+                        if (val < limit && best < val) { best = val; bestPoly = s0; }
+                    }
+                }
+                cnt--;
+            }
+            if (lowest == 0x40000000) return (0, null);
+            if (best == unchecked((int)0xC0000000)) { best = lowest; bestPoly = lowestPoly; }
+            int ptype = (int)((bestPoly >> 15) & 0x7F);
+            uint corners = TerrainTables.VertexIndices(ptype);
+            int H(int i) => block.Height(heights + (int)((corners >> (8 * i)) & 0xFF));
+            int a = H(0), b = H(1), c = H(2);
+            int a3v = b - a, t0 = c - a;
+            int t1 = 0, t3 = 5, s7 = 0, fp = 0, l38 = 0;
+            if (ptype >= 0x3C)
+            {
+                if (xl < zl) { s7 = 0x20; fp = t3; l38 = 5; }
+                else { a3v = t0; l38 = 5; int d = H(3); s7 = 5; fp = 0x20; t0 = d - a; }
+            }
+            else
+            {
+                switch (TerrainTables.TileShape[ptype] >> 3)
+                {
+                    case 0: fp = 0x20; s7 = 0x20; l38 = 5; break;
+                    case 1: s7 = 5; l38 = 0x20; fp = 5; t1 = 1; break;
+                    case 2: fp = 0x20; l38 = 5; s7 = 5; break;
+                    case 3: s7 = 0x20; fp = 5; l38 = 5; break;
+                }
+            }
+            int n2 = (t0 << (s7 & 31)) - (a3v << (t3 & 31));
+            int t2 = 1 << ((t3 + l38) & 31);
+            int one = 1 << ((fp + s7) & 31);
+            int n1;
+            if (t1 != 0) { a3v = -a3v; n1 = t2 + one; } else n1 = t2 - one;
+            int n0 = (a3v << (fp & 31)) - (t0 << (l38 & 31));
+            var v = new[] { n0, n1, n2 };
+            Normalize(v);
+            return (best, v);
+        }
+
+        /// <summary>func_80010974: operands sra 4 into the 16-bit GTE registers, op 1 (sf = 1),
+        /// MAC sll 4 out.</summary>
+        internal static int[] GteCross(int[] a, int[] b)
+        {
+            long d1 = (short)(a[0] >> 4), d2 = (short)(a[1] >> 4), d3 = (short)(a[2] >> 4);
+            long i1 = (short)(b[0] >> 4), i2 = (short)(b[1] >> 4), i3 = (short)(b[2] >> 4);
+            return new[]
+            {
+                (int)((d2 * i3 - d3 * i2) >> 12) << 4,
+                (int)((d3 * i1 - d1 * i3) >> 12) << 4,
+                (int)((d1 * i2 - d2 * i1) >> 12) << 4,
+            };
+        }
+
+        /// <summary>gNormalizeVector func_8001A180: leading-sign-bit scaling then the reciprocal-root
+        /// table (func_8001A0F0 region), transcribed from the asm.</summary>
+        internal static void Normalize(int[] v)
+        {
+            int x = v[0], y = v[1], z = v[2];
+            int m = Math.Max(Math.Abs(x), Math.Max(Math.Abs(y), Math.Abs(z)));
+            int lzc = LeadingSignBits(m);
+            int shift = m != 0 ? 0x1F - lzc : 0;
+            if (shift >= 0x15) { shift -= 0x14; x >>= shift; y >>= shift; z >>= shift; }
+            else { shift = 0x14 - shift; x <<= shift; y <<= shift; z <<= shift; }
+            int sum = Fmul(x, x) + Fmul(y, y) + Fmul(z, z);
+            if (sum > 0)
+            {
+                int scale = ReciprocalRoot(sum);
+                v[0] = Fmul(x, scale); v[1] = Fmul(y, scale); v[2] = Fmul(z, scale);
+            }
+        }
+
+        private static int LeadingSignBits(int value)
+        {
+            uint u = value < 0 ? ~(uint)value : (uint)value;
+            int n = 0;
+            while (n < 32 && (u & 0x80000000u) == 0) { u <<= 1; n++; }
+            return n;
+        }
+
+        private static int Fmul(int a, int b) => unchecked((int)(((long)a * b) >> 16));
+
+        private static int ReciprocalRoot(int value)
+        {
+            int shift = 0x16 - (LeadingSignBits(value) & ~1);
+            if (shift <= 0) shift = 0;
+            int index = value >> (shift & 31);
+            uint entry = RecipTable()[index];
+            int mantissa = (int)((entry >> 5) << (int)(entry & 0x1F));
+            return mantissa >> ((shift >> 1) & 31);
+        }
+
+        private static uint[]? _recip;
+        private static uint[] RecipTable()
+        {
+            if (_recip is not null) return _recip;
+            var table = new uint[0x400];
+            for (uint input = 0; input < 0x400; input++)
+            {
+                uint remainder = 2, quotient = 0, carry = 0;
+                for (int i = 32; i > 0; i--)
+                {
+                    quotient <<= 1;
+                    if (carry != 0 || input < remainder) { remainder -= input; quotient |= 1; }
+                    carry = remainder & 0x80000000u;
+                    remainder <<= 1;
+                }
+                uint root = 0, rem2 = 0, val = quotient;
+                int j = 0x17;
+                do
+                {
+                    rem2 = (rem2 << 2) | (val >> 30);
+                    root <<= 1;
+                    uint trial = (root << 1) + 1;
+                    val <<= 2;
+                    if (rem2 >= trial) { rem2 -= trial; root++; }
+                } while (--j != -1);
+                uint value2 = root;
+                int sh = 0x15;
+                if (value2 != 0) sh -= LeadingSignBits(unchecked((int)value2));
+                if (sh > 0) value2 >>= sh;
+                value2 <<= 5;
+                value2 |= (uint)sh;
+                table[input] = value2;
+            }
+            _recip = table;
+            return table;
+        }
+    }
+
+    // ---- todo 232: the linked-prop spin block (tACT +0x40 bit 8 -> obj +0xDF flag 2) ----
+    // gInitObjectFromDef.c:380-383: with bit 8 the speed is (st+0x3C * 16 / 300) >> 4, the +0xF0
+    // timer is seeded to the st+0x38 heading and flag 2 is set. gUpdatePropTick.c:174-180 then
+    // advances yaw += dt * speed (mod 0x1000), rebuilds the matrix with gBuildRotationMatrix(timer,
+    // 0, yaw) (func_800188D0 - the MAIN builder, not the func_80018DC0 variant the init/steering
+    // halves use), reloads it and re-transforms the frame vertex into +0x5C, then goto done so the
+    // animation step still runs. The block sits after the flag-4 return (:173) and before the
+    // flag-1 gate (:181). Both linked ticks share it: LinkedPropPlacement.Tick (Cact kinds 6/33)
+    // and LinkedTurretPlacement.Tick (the Csac type-8 twin). Expected matrices below come from
+    // Spin232, an independent transcription of the MAIN builder's y == 0 subtree, never read back
+    // from the port; the z == 0 spawn/steering bases use Ps1.Rotation (both builders agree there).
+
+    /// <summary>One solo frame with no walker sub-steps: message 6 still runs at the locomotion dt.</summary>
+    private static void StepSpinFrame(LevelScene scene) =>
+        scene.AdvanceSoloFrame(RetailClock.LocomotionTicks, 0, 0, AnalogPad.Digital);
+
+    /// <summary>
+    /// Acceptance: shipped CW/M4A1 Cact record 279 (type 6, tACT +0x40 = 0x08, speed word 2048 ->
+    /// speed 6, heading 0xFFFF, non-animated Cobj 68) spins through the production LevelScene ->
+    /// CactLinkedPropLoader -> LinkedPropPlacement.Tick path. Each solo frame the yaw advances by
+    /// dt * 6 mod 0x1000, the matrix equals gBuildRotationMatrix(0xFFFF, 0, yaw) (Spin232, the MAIN
+    /// func_800188D0) and the +0x5C vertex is re-transformed from the frame vertex under it, while
+    /// the +0x50 translation, the timer and flag 2 stand. The nearby non-spin type-8 record 207
+    /// (flag 1, mode 0, speed 18) keeps its own steering form Ps1.Rotation(yaw, 0, 0) in the same
+    /// frames. A queued (0x2D, 0) still sets flag 4 and freezes yaw/matrix/vertex; (0x2D, 1) resumes.
+    /// Removing the spin block fails at the first yaw assertion; swapping the MAIN builder for the
+    /// func_80018DC0 variant fails at the matrix assertion (they differ in the z != 0, x != 0 branch).
+    /// </summary>
+    [MissionFact(M4A1)]
+    public void ShippedM4A1Record279_SpinFlag_AdvancesYawAndRebuildsTheMatrixAndVertex_StopsUnder0x2D()
+    {
+        string mission = RetailMissions.Find(M4A1)!;
+        var records = MissionEntities.Parse(File.ReadAllBytes(mission));
+        // The shipped M4A1 type-6 spin census: exactly these four records set tACT +0x40 bit 8.
+        Assert.Equal(new[] { 279, 308, 476, 477 }, records
+            .Where(r => r.Container == EntityContainer.Cact && r.Type == 6 && (r.U8(0x40) & 8) != 0)
+            .Select(r => r.Id).OrderBy(id => id).ToArray());
+        var shipped = records.Single(r => r.Id == 279 && r.Type == 6);
+        Assert.Equal(0x08, shipped.U8(0x40));
+        Assert.Equal(2048, shipped.U16(0x3C));
+        Assert.Equal(0xFFFF, shipped.U16(0x38));
+
+        var scene = new LevelScene(mission) { EnableCsacSpawner = true };
+        scene.EnableFiring();
+        var entity = scene.Entities!.Units.OfType<CactLinkedPropEntity>().Single(e => e.RecordId == 279);
+        var p = entity.Placement;
+        scene.AttachWalker(new MechBody { X = entity.X, Y = entity.Y, Z = entity.Z, Form = 0 });
+        var nb = scene.Entities!.Units.OfType<CactLinkedPropEntity>().Single(e => e.RecordId == 207);
+
+        // gInitObjectFromDef.c:380-383 init: flag 2, speed 6, the timer seeded to the heading.
+        Assert.Equal(2, p.PropFlags);
+        Assert.Equal(6, p.Speed);                                 // (2048 * 16 / 300) >> 4
+        Assert.Equal(-1, p.Heading);
+        Assert.Equal(-1, p.Timer);                                // +0xF0 = st+0x38 = 0xFFFF
+        Assert.Equal(-1, p.Yaw);
+        Assert.Equal(0, p.Pitch);
+        Assert.Null(entity.Animation);                            // Cobj 68 is non-animated
+        var frame = scene.ModelById(68)!.FrameBounds[0];
+        var spawnPos = (entity.X, entity.Y, entity.Z);
+        int[] spawnBasis = Ps1.Rotation(0xFFFF, 0, 0);            // z == 0: both builders agree
+        Assert.Equal(spawnBasis, p.Pose.W);
+        Assert.Equal(Ps1.Transform(spawnPos, spawnBasis, frame[0], frame[1], frame[2]), p.ReferenceVertex);
+        // The non-spin neighbour 207: flag 1, mode 0, speed 18, heading 0.
+        Assert.Equal(1, nb.Placement.PropFlags);
+        Assert.Equal(18, nb.Placement.Speed);
+        Assert.Equal(0, nb.Placement.Yaw);
+
+        int expectedYaw = p.Yaw;
+        int nbYaw = nb.Placement.Yaw;
+        for (int f = 0; f < 5; f++)
+        {
+            StepSpinFrame(scene);
+            expectedYaw = (expectedYaw + RetailClock.LocomotionTicks * 6) & 0xFFF;
+            Assert.Equal(expectedYaw, p.Yaw);                     // :175 yaw += dt * speed mod 0x1000
+            int[] expectedBasis = Spin232.Rotation(0xFFFF, 0, expectedYaw);   // :176 MAIN builder
+            Assert.Equal(expectedBasis, p.Pose.W);
+            Assert.NotEqual(spawnBasis, p.Pose.W);                // the matrix really moved
+            Assert.NotEqual(Ps1.Rotation(expectedYaw, 0, 0), p.Pose.W);   // not the steering (yaw,0,0) form
+            // :177-178 the +0x5C vertex re-transformed under the new matrix; +0x50 translation stands.
+            Assert.Equal(Ps1.Transform(spawnPos, expectedBasis, frame[0], frame[1], frame[2]), p.ReferenceVertex);
+            Assert.Equal(spawnPos, (entity.X, entity.Y, entity.Z));
+            Assert.Equal((spawnPos.X, spawnPos.Y, spawnPos.Z), (p.Pose.Tx, p.Pose.Ty, p.Pose.Tz));
+            Assert.Equal(2, p.PropFlags);
+            Assert.Equal(-1, p.Timer);                            // the spin never decrements the x angle
+            Assert.Equal(f + 1, entity.Message6Count);
+            // The nearby non-spin type-8 neighbour keeps its mode-0 steering, untouched by the spin.
+            nbYaw = (nbYaw + RetailClock.LocomotionTicks * 18) & 0xFFF;
+            Assert.Equal(nbYaw, nb.Placement.Yaw);
+            Assert.Equal(Ps1.Rotation(nbYaw, 0, 0), nb.Placement.Pose.W);
+            Assert.Equal(f + 1, nb.Message6Count);
+        }
+
+        // Acceptance: a queued (0x2D, 0) still freezes the prop (flag 4 return at :173 precedes spin).
+        var pads = scene.PurchasePads!;
+        Assert.True(pads.SendEntityCommand(entity, 0x2D, 0));
+        StepSpinFrame(scene);
+        Assert.Equal(6, p.PropFlags);
+        Assert.Equal(0, pads.QueuedCommandCount(entity));
+        int frozenYaw = p.Yaw;
+        Assert.Equal(expectedYaw, frozenYaw);                     // the stop frame itself does not spin
+        int[] frozenBasis = (int[])p.Pose.W.Clone();
+        var frozenVertex = p.ReferenceVertex;
+        int frozenMsg6 = entity.Message6Count;
+        for (int t = 0; t < 3; t++)
+        {
+            StepSpinFrame(scene);
+            Assert.Equal(6, p.PropFlags);
+            Assert.Equal(frozenYaw, p.Yaw);
+            Assert.Equal(frozenBasis, p.Pose.W);
+            Assert.Equal(frozenVertex, p.ReferenceVertex);
+            Assert.Equal(frozenMsg6 + t + 1, entity.Message6Count);   // still ticked, just frozen
+        }
+        Assert.True(pads.SendEntityCommand(entity, 0x2D, 1));
+        StepSpinFrame(scene);
+        Assert.Equal(2, p.PropFlags);
+        Assert.Equal((frozenYaw + RetailClock.LocomotionTicks * 6) & 0xFFF, p.Yaw);
+        Assert.Equal(Spin232.Rotation(0xFFFF, 0, p.Yaw), p.Pose.W);
+    }
+
+    /// <summary>
+    /// Acceptance: a non-spin neighbour is unchanged. Shipped CW/M4A1 Cact record 124 (type 6,
+    /// tACT +0x40 = 0x00, heading 0x400, Cobj 45) carries no flag 2, so the spin block never runs:
+    /// across solo frames its yaw stays at the heading, its matrix stays the spawn heading basis
+    /// and its +0x5C vertex stands, while message 6 still ticks it. A mutation that spins every
+    /// prop (dropping the flag-2 gate) rebuilds the matrix over the unseeded timer 0 and fails the
+    /// pose assertion even though its speed is 0.
+    /// </summary>
+    [MissionFact(M4A1)]
+    public void ShippedM4A1IdleRecord124_WithoutTheSpinFlag_StaysAtItsSpawnPoseWhileTicked()
+    {
+        string mission = RetailMissions.Find(M4A1)!;
+        var shipped = MissionEntities.Parse(File.ReadAllBytes(mission))
+            .Single(r => r.Id == 124 && r.Type == 6 && r.Container == EntityContainer.Cact);
+        Assert.Equal(0x00, shipped.U8(0x40));                     // no spin, no steering
+        var scene = new LevelScene(mission) { EnableCsacSpawner = true };
+        scene.EnableFiring();
+        var entity = scene.Entities!.Units.OfType<CactLinkedPropEntity>().Single(e => e.RecordId == 124);
+        var p = entity.Placement;
+        scene.AttachWalker(new MechBody { X = entity.X, Y = entity.Y, Z = entity.Z, Form = 0 });
+        Assert.Equal(0, p.PropFlags);
+        Assert.Equal(0, p.Speed);
+        Assert.Equal(1024, p.Heading);
+        Assert.Equal(1024, p.Yaw);
+        var frame = scene.ModelById(shipped.Model())!.FrameBounds[0];
+        var spawnPos = (entity.X, entity.Y, entity.Z);
+        int[] spawnBasis = Ps1.Rotation(1024, 0, 0);
+        Assert.Equal(spawnBasis, p.Pose.W);
+        var spawnVertex = Ps1.Transform(spawnPos, spawnBasis, frame[0], frame[1], frame[2]);
+        Assert.Equal(spawnVertex, p.ReferenceVertex);
+        for (int f = 0; f < 3; f++)
+        {
+            StepSpinFrame(scene);
+            Assert.Equal(f + 1, entity.Message6Count);            // the prop is still ticked
+            Assert.Equal(0, p.PropFlags);
+            Assert.Equal(1024, p.Yaw);
+            Assert.Equal(spawnBasis, p.Pose.W);
+            Assert.Equal(spawnVertex, p.ReferenceVertex);
+            Assert.Equal(spawnPos, (entity.X, entity.Y, entity.Z));
+        }
+    }
+
+    /// <summary>
+    /// Census: all eight shipped CW/M1A1 type-33 spin records (tACT +0x40 = 0x08, speed word 2457)
+    /// load through the production Cact loader with flag 2, speed (2457 * 16 / 300) >> 4 = 8 and the
+    /// +0xF0 timer seeded to the heading (gInitObjectFromDef.c:382), spanning the heading families
+    /// 0x000 / 0x400 / 0xC00. Type 33 shares LinkedPropPlacement.Tick with kind 6, so the same spin
+    /// block drives it; this pins the flag/speed/timer threading across the shipped spin census.
+    /// </summary>
+    [MissionFact(M1A1)]
+    public void ShippedM1A1_AllType33SpinRecords_LoadWithFlag2Speed8AndTheHeadingTimerSeed()
+    {
+        string mission = RetailMissions.Find(M1A1)!;
+        var scene = new LevelScene(mission) { EnableCsacSpawner = true };
+        scene.EnableFiring();
+        var spinRecords = MissionEntities.Parse(File.ReadAllBytes(mission))
+            .Where(r => r.Container == EntityContainer.Cact && r.Type == 33 && (r.U8(0x40) & 8) != 0)
+            .ToList();
+        Assert.Equal(new[] { 128, 129, 207, 210, 238, 378, 400, 472 },
+            spinRecords.Select(r => r.Id).OrderBy(id => id).ToArray());
+        var byId = scene.Entities!.Units.OfType<CactLinkedPropEntity>().ToLookup(e => e.RecordId);
+        foreach (var r in spinRecords)
+        {
+            Assert.Equal(0x08, r.U8(0x40));
+            Assert.Equal(2457, r.U16(0x3C));
+            var p = byId[r.Id].Single().Placement;
+            Assert.Equal(2, p.PropFlags);
+            Assert.Equal(8, p.Speed);                             // (2457 * 16 / 300) >> 4
+            int heading = unchecked((short)r.U16(0x38));
+            Assert.Equal(heading, p.Heading);
+            Assert.Equal(heading, p.Timer);                       // gInitObjectFromDef.c:382 seed
+            Assert.Equal(heading, p.Yaw);
+            Assert.Equal(0, p.Pitch);
+        }
+    }
+
+    /// <summary>
+    /// Csac twin parity: LinkedTurretPlacement.Tick carries the same flag-2 spin block. No shipped
+    /// PA record sets tACT +0x40 bit 8 (todo 232 census), so the twin's spin is latent in retail
+    /// data; CONFT record 18 (the shipped type-8 defender, gun Cobj 20, base Cobj 21, speed word
+    /// 2457, heading 0xC00) is re-authored with only the option byte set to 0x08 and spawned through
+    /// the production CsacUnitSpawner, exactly like the todo-77 ConftType6 vectors. The init seeds
+    /// the +0xF0 timer to the heading 3072 (gInitObjectFromDef.c:382 - the baseline left it 0), and
+    /// each frame the yaw advances by dt * 8 mod 0x1000 with TurretPose rebuilt by the MAIN builder
+    /// gBuildRotationMatrix(3072, 0, yaw) over the attachment translation, the base pose untouched.
+    /// (0x2D, 0) freezes it under flag 4 and (0x2D, 1) resumes. Removing the twin's spin block fails
+    /// at the yaw assertion; removing the timer seed fails at the matrix assertion (x angle 0).
+    /// </summary>
+    [ConftFact]
+    public void ConftType8Gun_SpinFlag_SpinsOverTheHeadingTimerSeed_AndStopsUnderFlag04()
+    {
+        var scene = ConftScene();
+        var shipped = MissionEntities.Parse(File.ReadAllBytes(LevelSceneRetirementTests.FindMission()!))
+            .Single(r => r.Id == 18 && r.Type == 8);
+        Assert.Equal(0x07, shipped.U8(0x40));                     // shipped: steering bits, no spin
+        Assert.Equal(2457, shipped.U16(0x3C));
+        Assert.Equal(0x0C00, shipped.U16(0x38));
+        byte[] src = (byte[])shipped.Source.Clone();
+        src[0x40] = 0x08;                                         // bit 8 on, steering bits off
+        var spinRecord = shipped with { Source = src };
+        var spawner = scene.CsacSpawner!;
+        var unit = Assert.IsType<SpawnedCsacUnit>(spawner.TrySpawn(spawner.Register(spinRecord)!, 1));
+        var lt = Assert.IsType<LinkedTurretPlacement>(unit.LinkedTurret);
+        Assert.Equal(2, lt.PropFlags);
+        Assert.Equal(8, lt.Speed);                                // (2457 * 16 / 300) >> 4
+        Assert.Equal(3072, lt.Heading);
+        Assert.Equal(3072, lt.Timer);                             // gInitObjectFromDef.c:382 seed
+        Assert.Equal(3072, lt.Yaw);
+        Assert.Equal(20, lt.GunModel!.Id);
+        var attachment = (lt.TurretPose.Tx, lt.TurretPose.Ty, lt.TurretPose.Tz);
+        int[] baseBasis = (int[])lt.BasePose.W.Clone();
+        var baseTrans = (lt.BasePose.Tx, lt.BasePose.Ty, lt.BasePose.Tz);
+        var frame = scene.ModelById(20)!.FrameBounds[0];
+        int[] spawnBasis = Ps1.Rotation(3072, 0, 0);
+        Assert.Equal(spawnBasis, lt.TurretPose.W);
+        Assert.Equal(Ps1.Transform(attachment, spawnBasis, frame[0], frame[1], frame[2]), lt.ReferenceVertex);
+
+        int expectedYaw = lt.Yaw;
+        for (int f = 0; f < 3; f++)
+        {
+            StepSpinFrame(scene);
+            expectedYaw = (expectedYaw + RetailClock.LocomotionTicks * 8) & 0xFFF;
+            Assert.Equal(expectedYaw, lt.Yaw);
+            int[] expectedBasis = Spin232.Rotation(3072, 0, expectedYaw);
+            Assert.Equal(expectedBasis, lt.TurretPose.W);
+            Assert.NotEqual(Ps1.Rotation(expectedYaw, 0, 0), lt.TurretPose.W);   // not the steering form
+            Assert.Equal(Ps1.Transform(attachment, expectedBasis, frame[0], frame[1], frame[2]), lt.ReferenceVertex);
+            Assert.Equal(attachment, (lt.TurretPose.Tx, lt.TurretPose.Ty, lt.TurretPose.Tz));
+            Assert.Equal(baseBasis, lt.BasePose.W);               // the base pose is never touched
+            Assert.Equal(baseTrans, (lt.BasePose.Tx, lt.BasePose.Ty, lt.BasePose.Tz));
+            Assert.Equal(3072, lt.Timer);
+            Assert.Equal(f + 1, unit.Message6Count);
+        }
+
+        var pads = scene.PurchasePads!;
+        Assert.True(pads.SendEntityCommand(unit, 0x2D, 0));
+        StepSpinFrame(scene);
+        Assert.Equal(6, lt.PropFlags);
+        int frozenYaw = lt.Yaw;
+        int[] frozenBasis = (int[])lt.TurretPose.W.Clone();
+        var frozenVertex = lt.ReferenceVertex;
+        for (int t = 0; t < 2; t++)
+        {
+            StepSpinFrame(scene);
+            Assert.Equal(6, lt.PropFlags);
+            Assert.Equal(frozenYaw, lt.Yaw);
+            Assert.Equal(frozenBasis, lt.TurretPose.W);
+            Assert.Equal(frozenVertex, lt.ReferenceVertex);
+        }
+        Assert.True(pads.SendEntityCommand(unit, 0x2D, 1));
+        StepSpinFrame(scene);
+        Assert.Equal(2, lt.PropFlags);
+        Assert.Equal((frozenYaw + RetailClock.LocomotionTicks * 8) & 0xFFF, lt.Yaw);
+        Assert.Equal(Spin232.Rotation(3072, 0, lt.Yaw), lt.TurretPose.W);
+    }
+
+    /// <summary>
+    /// Independent transcription of the spin block's matrix factory gBuildRotationMatrix
+    /// (func_800188D0, gBuildRotationMatrix.c) for the y == 0 subtree the spin always passes
+    /// (gUpdatePropTick.c:176 gBuildRotationMatrix(timer, 0, yaw)). Only the ported sine/cosine
+    /// table func_8001846C (RetailAngles.SinCos) is shared with the port; every product and shift
+    /// below is transcribed straight from the C. This is the MAIN builder, NOT the func_80018DC0
+    /// variant (ScriptRender.Rotation) the init/steering halves use: in the z != 0, x != 0 branch
+    /// the two differ (MAIN m1 = sz, m2 = -(cz*sx)>>12, m5 = (sz*sx)>>12, m6 = sx, m7 = 0; the
+    /// variant m1 = (cx*sz)>>12, m2 = -sx, m5 = 0, m6 = (cz*sx)>>12, m7 = (sz*sx)>>12). Ps1.Rotation
+    /// only covers z == 0, where both builders agree, so the spin needs this separate oracle.
+    /// </summary>
+    private static class Spin232
+    {
+        public static int[] Rotation(int x, int y, int z)
+        {
+            if (y != 0) throw new NotSupportedException("the spin block always passes y == 0");
+            x &= 0xFFF; z &= 0xFFF;
+            var m = new int[9];
+            if (z == 0)
+            {
+                m[4] = 0x10000;
+                if (x != 0)
+                {
+                    var (sx, cx) = RetailAngles.SinCos(x);
+                    m[0] = cx; m[8] = cx; m[6] = sx; m[2] = -sx;
+                }
+                else { m[0] = 0x10000; m[8] = 0x10000; }
+            }
+            else
+            {
+                var (sz, cz) = RetailAngles.SinCos(z);
+                if (x == 0)
+                {
+                    m[0] = cz; m[4] = cz; m[1] = sz; m[3] = -sz; m[8] = 0x10000;
+                }
+                else
+                {
+                    var (sx, cx) = RetailAngles.SinCos(x);
+                    m[6] = sx; m[7] = 0; m[8] = cx; m[1] = sz; m[4] = cz;
+                    int sx4 = sx >> 2, sz4 = sz >> 2, cz4 = cz >> 2, cx4 = cx >> 2;
+                    m[0] = (cz4 * cx4) >> 12;
+                    m[2] = -(cz4 * sx4) >> 12;
+                    m[3] = -(sz4 * cx4) >> 12;
+                    m[5] = (sz4 * sx4) >> 12;
+                }
+            }
+            return m;
+        }
+    }
+
+    // ---- todo 235: kind-33 second (type-6) child at the base part-1 vertex ----
+    // gInitObjectFromDef.c:303-325: for st->unk04 == 0x21 (33), swaps st->unk38 with st->unk42,
+    // swaps request +0x04 (aRSL 0..1) with +0x24 (aRSL 4..5, record.Model(2)), sets st->unk04 = 6,
+    // spawns obj->unk100 via gSpawnQueuedEntity, links obj->unk100 / obj->unk104 and sets 0x800000,
+    // places the child at gTransformPartVertex(base + 0x28, 1, child + 0x50), and transforms +0x5C.
+
+    /// <summary>
+    /// Acceptance: loading CW/M1A1 spawns, for record 128 (and every shipped kind-33 record),
+    /// a type-6 child at the type-11 base's part-1 vertex with heading tACT +0x42 (0xC00),
+    /// ticked through AdvanceSoloFrame and drawn in the Cact unit pass with its faces
+    /// attributed to CactLinkedPropPrimitives (including todo 230's UV offset path).
+    /// Mutation: skipping the kind-33 child spawn turns this test red.
+    /// </summary>
+    [MissionFact(M1A1)]
+    public void ShippedM1A1Record128_Kind33_SpawnsType6ChildAtBasePart1Vertex_TicksAndDrawsAttributedFaces()
+    {
+        string mission = RetailMissions.Find(M1A1)!;
+        var records = MissionEntities.Parse(File.ReadAllBytes(mission));
+        var shipped = records.Single(r => r.Container == EntityContainer.Cact && r.Id == 128 && r.Type == 33);
+        Assert.Equal(0x400, shipped.U16(0x38));
+        Assert.Equal(0xC00, shipped.U16(0x42));
+        Assert.Equal(50, shipped.Model(0));
+        Assert.Equal(51, shipped.Model(1));
+        Assert.Equal(50, shipped.Model(2));
+
+        var scene = new LevelScene(mission) { EnableCsacSpawner = true };
+        scene.EnableFiring();
+
+        var parent = scene.Entities!.Units.OfType<CactLinkedPropEntity>().Single(e => e.RecordId == 128);
+        var child = Assert.Single(scene.Entities.Units.OfType<CactLinkedPropChildEntity>(), e => e.RecordId == 128);
+        Assert.Same(child, parent.Child);
+        Assert.Same(parent, child.Parent);
+        Assert.Equal(33, parent.DispatchType);
+        Assert.Equal(6, child.DispatchType);
+        Assert.True(child.RuntimeId > 0);
+        Assert.NotEqual(parent.RuntimeId, child.RuntimeId);
+        Assert.Equal(0, parent.HandleMessage(10, scene.Entities, child));
+        Assert.Equal(0, child.HandleMessage(10, scene.Entities, parent));
+
+        var baseModel = scene.ModelById(51)!;
+        var childModel = scene.ModelById(50)!;
+        Assert.Same(baseModel, parent.BaseModel);
+        Assert.Same(childModel, child.Model);
+
+        var basePose = parent.BasePose!.Value;
+        int part1 = (byte)(baseModel.Header[9] >> 8);
+        Assert.Equal(59, part1);
+        var v1 = baseModel.Vertices[1][part1];
+        var expectedChildOrigin = Ps1.Transform((basePose.Tx, basePose.Ty, basePose.Tz), basePose.W, v1.X, v1.Y, v1.Z);
+        Assert.Equal(expectedChildOrigin, (child.X, child.Y, child.Z));
+        Assert.NotEqual((parent.X, parent.Y, parent.Z), (child.X, child.Y, child.Z));
+
+        // Child init uses heading tACT +0x42 (0xC00), spin flag 2, speed 8, timer seeded to heading.
+        Assert.Equal(0xC00, child.Placement.Heading);
+        Assert.Equal(0xC00, child.Placement.Yaw);
+        Assert.Equal(0xC00, child.Placement.Timer);
+        Assert.Equal(2, child.Placement.PropFlags);
+        Assert.Equal(8, child.Placement.Speed);
+        int[] childSpawnBasis = Ps1.Rotation(0xC00, 0, 0);
+        Assert.Equal(childSpawnBasis, child.Placement.Pose.W);
+        var frame = childModel.FrameBounds[0];
+        Assert.Equal(Ps1.Transform(expectedChildOrigin, childSpawnBasis, frame[0], frame[1], frame[2]),
+            child.Placement.ReferenceVertex);
+
+        // Every shipped kind-33 record in M1A1 spawns its child at its own base part-1 vertex with tACT +0x42.
+        foreach (var r in records.Where(r => r.Container == EntityContainer.Cact && r.Type == 33))
+        {
+            var p = scene.Entities.Units.OfType<CactLinkedPropEntity>().Single(e => e.RecordId == r.Id);
+            var c = Assert.IsType<CactLinkedPropChildEntity>(p.Child);
+            var bp = p.BasePose!.Value;
+            var expectedOrigin = Ps1.Transform((bp.Tx, bp.Ty, bp.Tz), bp.W, v1.X, v1.Y, v1.Z);
+            Assert.Equal(expectedOrigin, (c.X, c.Y, c.Z));
+            Assert.Equal(unchecked((short)r.U16(0x42)), c.Placement.Heading);
+        }
+
+        // Tick through AdvanceSoloFrame with the walker beside record 128 so the cull keeps it active.
+        scene.AttachWalker(new MechBody { X = parent.X, Y = parent.Y, Z = parent.Z, Form = 0 });
+        int expectedChildYaw = child.Placement.Yaw;
+        for (int f = 0; f < 3; f++)
+        {
+            StepSpinFrame(scene);
+            expectedChildYaw = (expectedChildYaw + RetailClock.LocomotionTicks * 8) & 0xFFF;
+            Assert.Equal(f + 1, parent.Message6Count);
+            Assert.Equal(f + 1, child.Message6Count);
+            Assert.Equal(expectedChildYaw, child.Placement.Yaw);
+            int[] expectedBasis = Spin232.Rotation(0xC00, 0, expectedChildYaw);
+            Assert.Equal(expectedBasis, child.Placement.Pose.W);
+            Assert.Equal(expectedChildOrigin, (child.X, child.Y, child.Z));
+            Assert.Equal(Ps1.Transform(expectedChildOrigin, expectedBasis, frame[0], frame[1], frame[2]),
+                child.Placement.ReferenceVertex);
+        }
+
+        // Render and verify the child's faces are drawn and attributed to CactLinkedPropPrimitives,
+        // and that todo 230's UV offset path applies to the child.
+        var walker = scene.Walker!;
+        (walker.X, walker.Y, walker.Z) = (child.X + 4000, child.Y, child.Z);
+        StepSpinFrame(scene);
+        var camera = new LevelCamera(0.0, 20.0, 0x1200);
+        scene.Render(camera);
+        int withChild = scene.CactLinkedPropPrimitives;
+        int spawnedWithChild = scene.SpawnedUnitPrimitives;
+        byte[] rgbWithoutUv = (byte[])scene.Rgb.Clone();
+
+        var view = scene.LastView!.Value;
+        int order = 0;
+        int expectedChildFaces = scene.QueueModel(childModel, childModel.Vertices[1], 0,
+            scene.PlacedMatrix(child.X, child.Y, child.Z, view, child.Placement.Pose.W), 0xFF, ref order, child.ModelUvOffset);
+        Assert.True(expectedChildFaces > 0);
+        Assert.Equal(withChild, scene.CactLinkedPropPrimitives);
+
+        child.Uv93 = 0x10;
+        scene.Render(camera);
+        Assert.NotEqual(rgbWithoutUv, scene.Rgb);
+        child.Uv93 = 0;
+
+        LiveEntity.Retire(child, scene.Entities);
+        scene.Render(camera);
+        Assert.Equal(withChild - expectedChildFaces, scene.CactLinkedPropPrimitives);
+        Assert.Equal(spawnedWithChild, scene.SpawnedUnitPrimitives);
+
+        int expectedParentAndBaseFaces = scene.QueueModel(baseModel, baseModel.Vertices[1], 0,
+                scene.PlacedMatrix(basePose.Tx, basePose.Ty, basePose.Tz, view, basePose.W), 0xFF, ref order)
+            + scene.QueueModel(parent.Model!, parent.Model!.Vertices[1], 0,
+                scene.PlacedMatrix(parent.X, parent.Y, parent.Z, view, parent.Placement.Pose.W), 0xFF, ref order, parent.ModelUvOffset);
+        LiveEntity.Retire(parent, scene.Entities);
+        scene.Render(camera);
+        Assert.Equal(withChild - expectedChildFaces - expectedParentAndBaseFaces, scene.CactLinkedPropPrimitives);
+    }
+
+    /// <summary>
+    /// Acceptance: a kind-8 linked prop (and every non-33 Cact linked prop) spawns no second
+    /// type-6 child entity.
+    /// </summary>
+    [MissionFact(M4A1)]
+    public void ShippedM4A1Record131_Kind8_SpawnsNoSecondChildEntity()
+    {
+        string mission = RetailMissions.Find(M4A1)!;
+        var scene = new LevelScene(mission) { EnableCsacSpawner = true };
+        scene.EnableFiring();
+
+        var type8 = scene.Entities!.Units.OfType<CactLinkedPropEntity>().Where(e => e.DispatchType == 8).ToList();
+        Assert.Equal(31, type8.Count);
+        var record131 = type8.Single(e => e.RecordId == 131);
+        Assert.Null(record131.Child);
+        Assert.Null(record131.Placement.Child);
+        Assert.All(type8, prop =>
+        {
+            Assert.Null(prop.Child);
+            Assert.Null(prop.Placement.Child);
+        });
+        Assert.Empty(scene.Entities.Units.OfType<CactLinkedPropChildEntity>());
     }
 }

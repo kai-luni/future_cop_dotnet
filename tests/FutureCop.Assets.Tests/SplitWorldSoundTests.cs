@@ -207,6 +207,11 @@ public sealed class SplitWorldSoundTests
 
         // Mode 1: falls back to single-listener attenuation & shift-10 pan from listener 0.
         mixer.SetSoundSpatialMode(1);
+        // The listener count is set once per frame right before func_800462D0
+        // (gRunGameFrameLoop.c:170-172), so the mode-1 cue plays on a later frame. Without that
+        // update the CONFT 0x2F bank (unk14 = 3) still holds the three voices above at priority
+        // 271..276 and func_80046B04 drops the request (gAllocPrioritySoundVoice.c:70, :80-81).
+        mixer.StepTicks(SoundMixer.MaxVoiceUpdateDeltaTicks);
         Assert.True(mixer.PlayPositionalEffect(0x2F, 0x10000, 0x10000,
             0x10000 - 0x2000, 0x10000, 0,
             0x10000 - 0x4000, 0x10000, 0));
@@ -449,5 +454,182 @@ public sealed class SplitWorldSoundTests
         Assert.Equal(
             IndependentRetailSplitPan(playB.SourceX, playB.SourceZ, at1B.X, at1B.Z, at1B.Yaw, at2B.X, at2B.Z, at2B.Yaw),
             playB.Pan);
+    }
+
+
+    // ------------------------------------------------ todo 227: listener 0 of a rendered split frame
+
+    /// <summary>
+    /// The listener state of the frame that produced a rendered split frame's one-shot.
+    /// </summary>
+    private sealed record RenderedSplitFire(SoundMixer.SoundPlay Play, SoundMixer Mixer,
+        (int X, int Z, int Yaw) At1, (int X, int Z, int Yaw) At2, (int X, int Y, int Z) Eye,
+        (int X, int Y, int Z) Player1);
+
+    /// <summary>
+    /// Player 1's heading of the fixture: the chase camera mirrors it into <c>gCamera+0x20</c>, far
+    /// from the 30 degree orbit yaw the drawn view of <see cref="RenderSplit"/> is built from.
+    /// </summary>
+    private const int Player1Heading = 0x900;
+
+    /// <summary>
+    /// The yaw the orbit camera of the drawn view would contribute in 4096-step units:
+    /// <c>LevelCamera</c> default yaw 30, preset 0, no shake.
+    /// </summary>
+    private static int DrawnViewListenerYaw => unchecked((int)Math.Round(30.0 * 4096.0 / 360.0)) & 0xFFF;
+
+    /// <summary>
+    /// The split session of <see cref="RunTurretWithP2Yaw"/> around the linked turret of Csac
+    /// record 26, with the two player bodies placed <paramref name="player1OffsetX"/> and
+    /// <paramref name="player2OffsetX"/> west of the shooter.
+    /// </summary>
+    private static LevelScene TurretSplitScene(int player1OffsetX, int player2OffsetX,
+        out SpawnedCsacUnit unit, out SoundMixer mixer, out int soundId, out MechBody player2)
+    {
+        var scene = new LevelScene(Conft) { EnableCsacSpawner = true };
+        scene.EnableMechMovement();
+        scene.EnableFiring();
+        var spawner = scene.CsacSpawner!;
+        spawner.GatePredicate = (slot, _) => slot.Record.Id == 26;
+        Assert.True(spawner.ApplyCommandById(26, CsacUnitSpawner.CommandQueueBurst, 1));
+        scene.AdvanceSoloFrame(RetailClock.LocomotionTicks, 1, 0, AnalogPad.Digital);
+        unit = Assert.Single(spawner.SpawnedUnits.Where(u => u.RecordId == 26));
+        var linked = Assert.IsType<LinkedTurretPlacement>(unit.LinkedTurret);
+        soundId = linked.Slot.Definition!.W1C & 0xFF;
+        Assert.NotEqual(0, soundId);
+
+        var player1 = scene.Walker!;
+        (player1.X, player1.Y, player1.Z, player1.Angle) =
+            (unit.X - player1OffsetX, unit.Y, unit.Z, Player1Heading);
+        scene.AttachWalker(player1);
+        scene.EnableSecondPlayer();
+        player2 = Assert.IsType<MechBody>(scene.SecondPlayer);
+        (player2.X, player2.Y, player2.Z, player2.Angle) = (unit.X - player2OffsetX, unit.Y, unit.Z, 0);
+        scene.SecondChaseCamera.PlaceAtSpawn(player2.X, player2.Y, player2.Z, player2.Angle);
+
+        mixer = new SoundMixer(SoundBank.FromMisFile(Conft));
+        scene.SfxMixer = mixer;
+        return scene;
+    }
+
+    /// <summary>
+    /// One split frame of the turret fixture with the sky captain's drone held inside the turret's
+    /// engagement range, as <see cref="RunTurretWithP2Yaw"/> does.
+    /// </summary>
+    private static void StepTurretFrame(LevelScene scene, SpawnedCsacUnit unit)
+    {
+        var drone = scene.SkyCaptain!.Drone!;
+        drone.Body.Pos[0] = drone.Body.DC[0] = drone.Drone.Pos[0] = unit.X + 28000;
+        drone.Body.Pos[1] = drone.Body.DC[1] = drone.Drone.Pos[1] = unit.Y + 3000;
+        drone.Body.Pos[2] = drone.Body.DC[2] = drone.Drone.Pos[2] = unit.Z + 19000;
+        scene.AdvanceSplitFrame(RetailClock.LocomotionTicks, 1, 0, AnalogPad.Digital, 0, AnalogPad.Digital);
+    }
+
+    /// <summary>The turret's own fire one-shot at its +0x50/+0x58 (8005F6E8.c:452), if it played.</summary>
+    private static SoundMixer.SoundPlay? TurretFire(SoundMixer mixer, SpawnedCsacUnit unit, int soundId)
+    {
+        foreach (var play in mixer.RecentPlays)
+        {
+            if (play.Kind != SoundMixer.SoundPlayKind.Positional || play.Id != soundId) continue;
+            if (play.SourceX != unit.X || Math.Abs(play.SourceZ - unit.Z) > 0x800) continue;
+            return play;
+        }
+        return null;
+    }
+
+    /// <summary>
+    /// The frame of the turret fixture that plays its one-shot, with a split frame rendered right
+    /// before the step that produces it. Pass 1 locates that step without drawing, pass 2 replays
+    /// it with the two orbit cameras of <see cref="RenderSplit"/>; drawing does not touch the
+    /// simulation. The listener state is snapshotted before the step because the fire tail runs
+    /// before the player and camera updates (gRunGameFrameLoop.c:183).
+    /// </summary>
+    private static RenderedSplitFire? RunRenderedSplitFire(int player1OffsetX, int player2OffsetX,
+        int frames = 600)
+    {
+        int fireTick = -1;
+        {
+            var scan = TurretSplitScene(player1OffsetX, player2OffsetX, out var scanUnit, out var scanMixer,
+                out var scanSoundId, out _);
+            for (int tick = 0; tick < frames && fireTick < 0; tick++)
+            {
+                StepTurretFrame(scan, scanUnit);
+                if (TurretFire(scanMixer, scanUnit, scanSoundId) is not null) fireTick = tick;
+            }
+        }
+        if (fireTick < 0) return null;
+
+        var scene = TurretSplitScene(player1OffsetX, player2OffsetX, out var unit, out var mixer, out var soundId,
+            out var player2);
+        for (int tick = 0; tick < fireTick; tick++) StepTurretFrame(scene, unit);
+        var player1 = scene.Walker!;
+        var at1 = (player1.X, player1.Z, scene.ChaseCamera.CameraYaw & 0xFFF);
+        var at2 = (player2.X, player2.Z, scene.SecondChaseCamera.CameraYaw & 0xFFF);
+        var playerAt = scene.MechWorld;
+        scene.RenderSplit(new LevelCamera(), new LevelCamera());
+        var eye = scene.Eye;
+        scene.AdvanceSplitFrame(RetailClock.LocomotionTicks, 1, 0, AnalogPad.Digital, 0, AnalogPad.Digital);
+        return TurretFire(mixer, unit, soundId) is { } play
+            ? new RenderedSplitFire(play, mixer, at1, at2, eye, playerAt)
+            : null;
+    }
+
+    [ConftFact]
+    public void RenderedSplitFramePansPlayerOneByHisOwnChaseCameraYawPerRetailArithmetic()
+    {
+        // Player 1 stands 0x4000 west of the firing turret, player 2 0x8000 west of it: both inside
+        // the 0x18000 target range and the 0x1FFFF audible distance, with different listener legs.
+        var run = RunRenderedSplitFire(0x4000, 0x8000);
+        Assert.NotNull(run);
+        var fire = run!;
+        var play = fire.Play;
+        var mixer = fire.Mixer;
+
+        // gRunGameFrameLoop.c:151/156 selects each slot's own view record for its listener angle:
+        // listener 0 carries player 1's gCamera+0x20, not the orbit yaw of the drawn view.
+        Assert.Equal(2, mixer.SoundSpatialMode);
+        Assert.NotEqual((play.SourceX, play.SourceZ), (fire.At1.X, fire.At1.Z));
+        Assert.NotEqual(DrawnViewListenerYaw, fire.At1.Yaw);
+        Assert.Equal(
+            IndependentRetailSplitPan(play.SourceX, play.SourceZ, fire.At1.X, fire.At1.Z, fire.At1.Yaw,
+                fire.At2.X, fire.At2.Z, fire.At2.Yaw),
+            play.Pan);
+        Assert.NotEqual(
+            IndependentRetailSplitPan(play.SourceX, play.SourceZ, fire.At1.X, fire.At1.Z, DrawnViewListenerYaw,
+                fire.At2.X, fire.At2.Z, fire.At2.Yaw),
+            play.Pan);
+        Assert.NotEqual(
+            IndependentRetailSplitPan(play.SourceX, play.SourceZ, fire.At1.X, fire.At1.Z, (fire.At1.Yaw + 0x800) & 0xFFF,
+                fire.At2.X, fire.At2.Z, fire.At2.Yaw),
+            play.Pan);
+        Assert.True(play.Started);
+    }
+
+    [ConftFact]
+    public void RenderedSplitFrameTakesPlayerOnesListenerPositionFromThePlayerEntity()
+    {
+        // Same fixture: player 1 is the nearer listener, so the mix volume of func_800458E8 case 2
+        // is its own leg (func_800458E8.c:146-153).
+        var run = RunRenderedSplitFire(0x4000, 0x8000);
+        Assert.NotNull(run);
+        var fire = run!;
+        var play = fire.Play;
+
+        // gRunGameFrameLoop.c:160-163 stores the player entity's +0x50/+0x58, not the +0x7C eye of
+        // the view record the renderer drew from.
+        var expected = SpatialSound.ComputeAttenuation(play.SourceX, play.SourceZ,
+            fire.At1.X, fire.At1.Z, fire.At2.X, fire.At2.Z, fire.Mixer.MusicVolume);
+        Assert.True(expected.Audible);
+        Assert.True(expected.Volume > 0);
+        Assert.Equal(expected.Volume, play.Volume);
+
+        // The eye of the drawn pass is a different point of the same frame and attenuates to a
+        // different volume, so the volume above is not the camera eye's.
+        Assert.Equal((fire.Player1.X, fire.Player1.Z), (fire.At1.X, fire.At1.Z));
+        Assert.NotEqual((fire.Player1.X, fire.Player1.Z), (fire.Eye.X, fire.Eye.Z));
+        var eyeMix = SpatialSound.ComputeAttenuation(play.SourceX, play.SourceZ,
+            fire.Eye.X, fire.Eye.Z, fire.At2.X, fire.At2.Z, fire.Mixer.MusicVolume);
+        Assert.NotEqual(eyeMix.Volume, expected.Volume);
+        Assert.True(play.Started);
     }
 }

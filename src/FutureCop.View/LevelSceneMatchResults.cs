@@ -40,6 +40,24 @@ public sealed partial class LevelScene
     private ResultsTextBlockData? _resultsTextData;
     private bool _resultsTextDataLoaded;
 
+    // The 0xC8 block gDrawPlayerResultsScreen allocates on its first draw
+    // (gDrawPlayerResultsScreen.c:108-111). Word 0 is the reuse flag of :201, word 1 the cursor :121
+    // resets per frame and words 3 on carry the raw stat words of the first drawn frame. Null outside
+    // a results screen entry.
+    private ResultsTextBlockScratch? _resultsScratch;
+
+    // The stat blocks of the two columns (gGetPlayerResultsStat.c:2): gDrawPlayerResultsScreen.c:125-130
+    // passes p1 = gPlayerEntities->unkAC and p2 = gPlayerEntity2[0]->unkAC, or 0 in a solo match. No
+    // ported code writes these words yet (the writer audit of todo 223), so they hold the zero of a
+    // fresh gAllocMemory block - the retail rows would show the times accumulated during the match.
+    private readonly PlayerStatWords _playerStatWords = new();
+    private readonly PlayerStatWords _opponentStatWords = new();
+
+    // gSinglePlayerEntity[0]->defaults (gGetPlayerResultsStat.c:66,86), the defaults table of the
+    // module asset. The port builds no module asset, so the table is empty: the no-player column
+    // answers the block's zero for the ids 15/16 instead of a retail default.
+    private readonly PlayerStatWords _resultsDefaults = new();
+
     /// <summary>
     /// Solo results round counter, mirroring retail <c>gGameSession +0x4C</c> on results entry
     /// (initialized to 0 in <c>gGameMain.c:207</c> and written as 0 on fresh solo CONFT entry in
@@ -84,8 +102,10 @@ public sealed partial class LevelScene
     /// <see cref="ResultsTextBlock"/> (gDrawResultsTextBlock, func_80027F80): the centre label stream
     /// (D_8009ABF0) and, for both player sides, the middle stat stream (D_8009AC2C), paired by the
     /// line they draw on. The streams, the label table and the two formats come from SLUS_007.39 at
-    /// run time (<see cref="ResultsTextBlockData"/>); a row whose stat is unavailable draws nothing
-    /// in either column and is omitted here.
+    /// run time (<see cref="ResultsTextBlockData"/>). The raw stat words are the ones the first draw
+    /// of the screen entry stored (gDrawResultsTextBlock.c:79-84) and every later draw re-reads
+    /// (gDrawPlayerResultsScreen.c:201); a row whose stat is unavailable on both sides draws nothing
+    /// and is omitted here.
     /// </summary>
     public IReadOnlyList<MatchResultRow> ResultRows => BuildResultRows();
 
@@ -96,12 +116,21 @@ public sealed partial class LevelScene
 
         var session = pads.VmState.GameSession;
         int? opponent = _skyCaptain?.Record is { Id: > 0 } ? null : _secondPlayer?.Port;
+
+        // gDrawPlayerResultsScreen.c:121 resets word 1 to 3 on every frame, before its eleven block
+        // calls, and the 0xC8 block is allocated only once per screen entry (:108-111). The port draws
+        // three of those eleven calls, so the words land at its own indices; the fetch/reuse semantics
+        // are retail's.
+        var scratch = _resultsScratch ??= new ResultsTextBlockScratch { Cursor = FirstStatWord };
+        scratch.Cursor = FirstStatWord;
         var labels = RenderResultsStream(data, data.CenterLabelCodes, CentreLabelX, CentreLabelColour,
-            _ => null);
-        var player = RenderResultsStream(data, data.MiddleStatCodes, MiddleStatX, StatColour,
-            id => SessionStat(session, walker.Port, id));
-        var rival = RenderResultsStream(data, data.MiddleStatCodes, OpponentStatX, StatColour,
-            id => SessionStat(session, opponent, id));
+            scratch, _ => null);
+        var player = RenderResultsStream(data, data.MiddleStatCodes, MiddleStatX, StatColour, scratch,
+            id => StatValue(session, walker.Port, _playerStatWords, id));
+        var rival = RenderResultsStream(data, data.MiddleStatCodes, OpponentStatX, StatColour, scratch,
+            id => StatValue(session, opponent, opponent is null ? null : _opponentStatWords, id));
+        // gDrawPlayerResultsScreen.c:201: from the next frame on the words cached above are re-rendered.
+        scratch.Reuse = true;
 
         var rows = new List<MatchResultRow>();
         foreach (var label in labels)
@@ -115,17 +144,13 @@ public sealed partial class LevelScene
     }
 
     /// <summary>
-    /// One block of func_80027F80 with the scratch block func_80028164 uses: cursor 3 and reuse off.
-    /// Retail sets word 0 after its first drawn frame (gDrawPlayerResultsScreen.c:200) and then
-    /// re-renders the cached words; the port's panel is read from the live session bank instead, so
-    /// every read is the first retail frame. The cache itself is ported and tested in
-    /// <see cref="ResultsTextBlockScratch"/>.
+    /// One block of func_80027F80 with the scratch block func_80028164 uses: the cursor the caller
+    /// reset to 3 and the block's word 0, which decides whether the words are fetched or re-read.
     /// </summary>
     private static List<ResultsTextLine> RenderResultsStream(ResultsTextBlockData data, byte[] stream,
-        int x, int colour, Func<int, int?> stat)
+        int x, int colour, ResultsTextBlockScratch scratch, Func<int, int?> stat)
     {
         var lines = new List<ResultsTextLine>();
-        var scratch = new ResultsTextBlockScratch { Cursor = FirstStatWord };
         ResultsTextBlock.Draw(data.Labels, stream, x, colour, stat, ResultTextWidth, scratch, lines);
         return lines;
     }
@@ -146,13 +171,15 @@ public sealed partial class LevelScene
     }
 
     /// <summary>
-    /// gGetPlayerResultsStat (func_80059E9C) for the ids the port models: 12, 13 and 14 are the
-    /// session words 0x21/0x19/0x1F plus the signed player index (<see cref="PlayerResultsStats"/>).
-    /// Every other id reads the player block (values[id], the s32 sums and the walker/hover time
-    /// words of gGetPlayerResultsStat.c:64-97), which the port does not model yet.
+    /// gGetPlayerResultsStat (func_80059E9C) for one results column: the session words of the ids
+    /// 12..14 and the player-block ids of the column (<see cref="PlayerResultsStats.Resolve"/>). The
+    /// block words are the column player's own (+0x00..+0x2F of its state block); a column without a
+    /// player reads <see cref="_resultsDefaults"/> for the ids 15/16 and 0 for 17/18
+    /// (gGetPlayerResultsStat.c:66,86,70-71), and the ids from 19 on substitute the registered
+    /// player's block (:89).
     /// </summary>
-    private static int? SessionStat(IReadOnlyList<int> session, int? playerIndex, int id) =>
-        id is 12 or 13 or 14 ? PlayerResultsStats.Read(session, playerIndex, id) : null;
+    private int? StatValue(IReadOnlyList<int> session, int? playerIndex, PlayerStatWords? player, int id) =>
+        PlayerResultsStats.Resolve(session, playerIndex, player, _playerStatWords, _resultsDefaults, id);
 
     /// <summary>
     /// The retail table of the running mission's disc image, loaded once. Null before the level
@@ -198,9 +225,20 @@ public sealed partial class LevelScene
         // 80028164:108-118 initializes only when its cache is still empty, i.e. on the first results
         // draw; this frame is that draw for the port, and AdvanceFrame returns before this method
         // again while MatchResult is set. The round text is formatted only when gPlayerCount == 1.
+        // The 0xC8 block itself is allocated at the top of that same draw (:108-111), so the entry
+        // frame starts with no cached stat words.
+        ResetResultsTextBlock();
         if (_secondPlayer is null && ResultRound is null)
             ResultRound = LatchSoloRound(ref _soloResultsRoundCounter, MatchResult.Value);
     }
+
+    /// <summary>
+    /// Forgets the results stat block, i.e. the <c>gScratchBlockPtr == 0</c> re-allocation of
+    /// gDrawPlayerResultsScreen.c:108-111: the next draw fetches the live stat words again instead of
+    /// re-rendering the cached ones. The reference does not show which code frees the block, so the
+    /// port resets it on every results entry (todo 223, Open).
+    /// </summary>
+    internal void ResetResultsTextBlock() => _resultsScratch = null;
 
     /// <summary>
     /// The solo counter of the first results draw (gDrawPlayerResultsScreen 80028164:108-118): the

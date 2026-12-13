@@ -19,7 +19,11 @@ public readonly record struct WireFace(int Type, int Group, Work Work);
 /// emitter turns it into the packet's semi-transparency bit (<c>tmp = (fl &amp; 2) &lt;&lt; 24</c>,
 /// 80015F38.c:73), so the face blends with the ABR mode of its texture page.
 /// </param>
-public readonly record struct TexturedFace(int Type, int Group, Work Work, ushort TextureOffset, bool Semi = false);
+/// <param name="UvOffset">
+/// Packed 16-bit UV offset <c>gModelUvOffset</c> (<c>(+0x93 &lt;&lt; 8) | +0x92</c>,
+/// <c>gSetModelUvOffset.c:39</c>, <c>gSubmitModelWithUvOffset.c:62-67</c>).
+/// </param>
+public readonly record struct TexturedFace(int Type, int Group, Work Work, ushort TextureOffset, bool Semi = false, ushort UvOffset = 0);
 
 /// <summary>
 /// Derived render path, ported from the decomp C:
@@ -172,23 +176,31 @@ public static class ModelRender
         WalkTextured(parts, vtx, widths, mask, bias)
             .ConvertAll(f => new WireFace(f.Type, f.Group, f.Work));
 
+    /// <summary>
+    /// Applies the packed 16-bit <c>gModelUvOffset</c> (<c>gEmitShadedPart.c:141-214</c>,
+    /// <c>gEmitFlatShadedPoly.c:133-179</c>) to a 16-bit <c>(v &lt;&lt; 8) | u</c> halfword,
+    /// including carry from u into v.
+    /// </summary>
+    public static uint ApplyUvOffset(uint uv16, ushort uvOffset) =>
+        uvOffset == 0 ? uv16 & 0xFFFFu : unchecked((ushort)(uv16 + uvOffset));
+
     /// <summary>Masked part walk returning each accepted face together with its 3DTL texture offset.</summary>
     public static List<TexturedFace> WalkTextured(IReadOnlyList<Polygon> parts, ScreenVertex[] vtx,
-        short[] widths, int mask, int bias)
+        short[] widths, int mask, int bias, ushort uvOffset = 0)
     {
         var faces = new List<TexturedFace>();
-        WalkTextured(parts, vtx, widths, mask, bias, faces);
+        WalkTextured(parts, vtx, widths, mask, bias, faces, uvOffset);
         return faces;
     }
 
     /// <summary>Masked part walk appending accepted faces to <paramref name="destination"/>.</summary>
     public static void WalkTextured(IReadOnlyList<Polygon> parts, ScreenVertex[] vtx,
-        short[] widths, int mask, int bias, List<TexturedFace> destination) =>
-        WalkTextured(parts, vtx.AsSpan(), widths, mask, bias, destination);
+        short[] widths, int mask, int bias, List<TexturedFace> destination, ushort uvOffset = 0) =>
+        WalkTextured(parts, vtx.AsSpan(), widths, mask, bias, destination, uvOffset);
 
     /// <summary>Masked part walk over a bounded vertex span appending accepted faces to <paramref name="destination"/>.</summary>
     public static void WalkTextured(IReadOnlyList<Polygon> parts, ReadOnlySpan<ScreenVertex> vtx,
-        short[] widths, int mask, int bias, List<TexturedFace> destination)
+        short[] widths, int mask, int bias, List<TexturedFace> destination, ushort uvOffset = 0)
     {
         for (int i = 0; i < parts.Count; i++)
         {
@@ -198,7 +210,7 @@ public static class ModelRender
             if ((mask & bit) == 0) continue;
             if (PartPrep(flags, p.V0, p.V1, p.V2, p.V3, vtx, widths, bias, out var work))
                 destination.Add(new TexturedFace((flags >> 8) & 0xF, (flags >> 12) & 7, work,
-                    p.TextureOffset, (flags & 2) != 0));
+                    p.TextureOffset, (flags & 2) != 0, uvOffset));
         }
     }
 

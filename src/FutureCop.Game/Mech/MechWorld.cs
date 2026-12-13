@@ -96,8 +96,14 @@ public sealed class MechWorld
     /// </summary>
     public Func<Vec3, GroundObjectHit?>? GroundObjects { get; set; }
 
-    /// <summary>func_80046C84(id, unit): non-positional sound effect (0x2A = transformation refused).</summary>
-    public Action<int>? Sound { get; set; }
+    /// <summary>
+    /// func_80046C84(id, unit): non-positional sound effect (0x2A = transformation refused). The
+    /// emitting body is the effect's owner (gUpdatePlayerFormAndMotion.c:182 passes <c>obj</c>), and
+    /// this world is shared by both players of a split session, so the hook carries it instead of
+    /// letting the sink assume the first one; the owner's +0xC1 byte decides the origin pan
+    /// (func_800458E8, gComputeSpatialSoundAttenuation.c:69-87).
+    /// </summary>
+    public Action<MechBody, int>? Sound { get; set; }
 
     /// <summary>D_800A1810[stream].track, the looping sound bound to each stream (func_800471C4).</summary>
     public int[] LoopingTracks { get; } = new int[2];

@@ -1,0 +1,254 @@
+using FutureCop.Assets;
+using FutureCop.Game;
+using FutureCop.Game.Mech;
+using FutureCop.View;
+using Xunit;
+
+namespace FutureCop.Assets.Tests;
+
+/// <summary>
+/// Todo 225: the two non-positional cues that carry a player entity as their owner reach the origin
+/// mix of gComputeSpatialSoundAttenuation (func_800458E8) with that entity, so a split frame pans
+/// them by the owner's <c>+0xC1</c> byte: mode 0 hard left, mode 1 hard right, anything else centre
+/// (<c>gComputeSpatialSoundAttenuation.c:69-87</c>).
+/// </summary>
+/// <remarks>
+/// <para>
+/// 1. The creation sound of a player-relative spawn type. gSpawnObjectFromTable.c:451/:453/:468
+/// pass <c>gPlayerEntities</c> / <c>gPlayerEntity2</c> itself as the second argument of
+/// gPlayNonpositionalSoundEffect, and gPlayNonpositionalSoundEffect.c:37-47 forwards it unchanged to
+/// gPlaySpatialSoundBankSlot's entity argument, which func_800458E8 reads as <c>extra</c>
+/// (gPlaySpatialSoundBankSlot.c:79-85). In the port the slot that Emit selected is that entity
+/// (<see cref="LevelScene.PlayerUnit"/> / <see cref="LevelScene.SecondPlayerUnit"/>).
+/// </para>
+/// <para>
+/// 2. The refused-transform cue 0x2A of gUpdatePlayerFormAndMotion.c:182, which forwards the
+/// transforming player object (<c>obj</c>, the entity func_80055988 drives) as the owner.
+/// </para>
+/// <para>
+/// Retail's two-listener origin mix only reads the owner in D_8009F734 == 2 frames with D_8009F730
+/// set, which is what <see cref="LevelScene.AdvanceSplitFrame"/> publishes
+/// (gRunGameFrameLoop.c:161-184); every ownerless cue keeps the centre pan.
+/// </para>
+/// </remarks>
+public sealed class OwnerCueSplitPanTests
+{
+    private static string Conft => LevelSceneRetirementTests.FindMission()!;
+
+    private static LevelScene StartSplitScene(out SoundMixer mixer)
+    {
+        string mission = Conft;
+        var scene = new LevelScene(mission) { EnableCsacSpawner = true };
+        scene.EnableMechMovement();
+        scene.EnableFiring();
+        scene.EnableSecondPlayer();
+        mixer = new SoundMixer(SoundBank.FromMisFile(mission));
+        scene.SfxMixer = mixer;
+        StepSplit(scene, flags: 0, secondFlags: 0);
+        Assert.Equal(2, mixer.SoundSpatialMode);   // gRunGameFrameLoop.c:161-184, D_8009F734 == 2
+        Assert.True(mixer.StereoSoundMode);        // D_8009F730 from gInitSoundState (func_80044F8C)
+        return scene;
+    }
+
+    private static void StepSplit(LevelScene scene, uint flags, uint secondFlags) =>
+        scene.AdvanceSplitFrame(RetailClock.TicksPerFrame, 1, flags, AnalogPad.Digital,
+            secondFlags, AnalogPad.Digital);
+
+    private static SoundMixer.SoundPlay SingleCue(SoundMixer mixer, int before, int id) =>
+        Assert.Single(mixer.RecentPlays.Skip(before), p =>
+            p.Kind == SoundMixer.SoundPlayKind.Effect && p.Id == id);
+
+    // ------------------------------------------------ gUpdatePlayerFormAndMotion.c:182 (0x2A)
+
+    /// <summary>
+    /// func_80055988:177-182 refuses the L1+R1 chord while state +0x146 is set and plays 0x2A with
+    /// the transforming object as owner. Player 1 is entity 0 of D_8009FA58, so its +0xC1 mode byte
+    /// is 0 and the origin mix pans the cue hard left.
+    /// </summary>
+    [ConftFact]
+    public void PlayerOneRefusedTransformCuePansHardLeftOfTheSplitMix()
+    {
+        var scene = StartSplitScene(out var mixer);
+        var unit = Assert.IsType<PlayerUnit>(scene.PlayerUnit);
+        Assert.Equal((byte)0, unit.SlotC1);          // info +0xC1 of D_8009FA58[0]
+        var body = Assert.IsType<MechBody>(scene.Walker);
+        body.Hazard = 1;                              // state +0x146
+        int before = mixer.RecentPlays.Count;
+
+        StepSplit(scene, MechPlayer.FormChord, secondFlags: 0);
+
+        var play = SingleCue(mixer, before, MechPlayer.RefusedSound);
+        Assert.True(play.Started, "the refused-transform cue did not reach a mixer voice");
+        Assert.Equal(0, play.Pan);                    // mode 0, func_800458E8.c:96-98
+        Assert.Equal((0, 0), (play.SourceX, play.SourceZ));
+        Assert.Equal(mixer.MusicVolume, play.Volume); // full D_8009F330 word, no attenuation
+        Assert.Equal((byte)0, body.Request);          // :182 plays the cue instead of a request
+        Assert.Equal(0, body.Lock);
+    }
+
+    /// <summary>
+    /// The same cue of the second player: func_80055988 runs for entity 1 of D_8009FA58, whose +0xC1
+    /// byte is 1, so the origin mix pans it hard right.
+    /// </summary>
+    [ConftFact]
+    public void PlayerTwoRefusedTransformCuePansHardRightOfTheSplitMix()
+    {
+        var scene = StartSplitScene(out var mixer);
+        var unit = Assert.IsType<PlayerUnit>(scene.SecondPlayerUnit);
+        Assert.Equal((byte)1, unit.SlotC1);          // info +0xC1 of D_8009FA58[1]
+        var body = Assert.IsType<MechBody>(scene.SecondPlayer);
+        body.Hazard = 1;
+        int before = mixer.RecentPlays.Count;
+
+        // func_800588D4 of the second entity runs after the first one's (gRunEntityWorldTick:183);
+        // P1 keeps a clean pad in this frame.
+        StepSplit(scene, flags: 0, secondFlags: MechPlayer.FormChord);
+
+        var play = SingleCue(mixer, before, MechPlayer.RefusedSound);
+        Assert.True(play.Started, "the refused-transform cue did not reach a mixer voice");
+        Assert.Equal(127, play.Pan);                  // mode 1, func_800458E8.c:99-101
+        Assert.Equal((0, 0), (play.SourceX, play.SourceZ));
+        Assert.Equal(mixer.MusicVolume, play.Volume);
+        Assert.Equal((byte)0, body.Request);
+    }
+
+    // ------------------------------------------------ gSpawnObjectFromTable.c:449-471
+
+    /// <summary>
+    /// Player 1 fires weapon 0x12, whose gAttachPartEffect action spawns bank-1 column 0x64 with
+    /// soundId11 0x10 (<c>gWeaponFireDispatch.c:271-274</c>). 0x64 and its child 0x68 are
+    /// player-relative types, so retail reaches gPlayNonpositionalSoundEffect with the nearer player
+    /// entity as the owner (<c>gSpawnObjectFromTable.c:451</c>) and the split mix pans both cues by
+    /// that entity's +0xC1 byte 0.
+    /// </summary>
+    [ConftFact]
+    public void PlayerOneSpawnCreationCuePansHardLeftOfTheSplitMix()
+    {
+        var scene = StartSplitScene(out var mixer);
+        var weapons = Assert.IsType<LevelWeapons>(scene.Weapons);
+        var factory = Assert.IsType<SpawnTableFactory>(weapons.SpawnFactory);
+        var head = Assert.IsType<SpawnTableRecord>(factory.Resolve(1, 0x64));
+        Assert.Equal((0x59, 0x68, 0x10), (head.Kind, head.ChildColumn, SpawnCreationSound.SoundIdOf(head.Payload)));
+        Assert.Equal(0x10, SpawnCreationSound.SoundIdOf(factory.Resolve(1, 0x68)!.Payload));
+        Assert.True(SpawnCreationSound.IsPlayerRelativeType(0x64)
+            && SpawnCreationSound.IsPlayerRelativeType(0x68));
+        weapons.Equip(new byte[] { 0x12, 1, 0 });
+        int before = mixer.RecentPlays.Count;
+
+        scene.AdvanceSplitFrame(RetailClock.TicksPerFrame, 0, WeaponInput.PrimaryMask, AnalogPad.Digital,
+            0, AnalogPad.Digital);
+
+        Assert.Equal(0x64, Assert.Single(weapons.EffectSpawns).Column);
+        var chain = mixer.RecentPlays.Skip(before).Where(p =>
+            p.Kind == SoundMixer.SoundPlayKind.Effect && p.Id == 0x10).ToArray();
+        Assert.Equal(2, chain.Length);                // column 0x64 and its child 0x68
+        Assert.All(chain, play => Assert.True(play.Started, "the creation sound did not reach a mixer voice"));
+        // Both carry gPlayerEntities (D_8009FA58[0], +0xC1 == 0): hard left of the split mix.
+        Assert.All(chain, play => Assert.Equal(0, play.Pan));
+        Assert.All(chain, play => Assert.Equal((0, 0), (play.SourceX, play.SourceZ)));
+    }
+
+    /// <summary>
+    /// The second-player arm of gSpawnObjectFromTable.c:449-455 is dead code: the
+    /// <c>gPlayerEntity2</c> call at :453 (asm 0x8003F09C-0x8003F0AC) is reached only through
+    /// <c>slt dist, dist2</c> true (0x8003F078), <c>slt 0x1FFFF, dist</c> true (0x8003F088) and
+    /// <c>slt 0x1FFFF, dist2</c> false (0x8003F090), i.e. <c>dist2 &lt;= 0x1FFFF &lt; dist &lt; dist2</c>.
+    /// So when the second player is the nearer one - the situation of a spawn the second player
+    /// fires next to itself - retail plays no creation cue at all, not a cue panned by
+    /// gPlayerEntity2's +0xC1 byte. The port's split frame only fires the first player's weapons, so
+    /// this drives the real player-1 fire path (weapon 0x12, action 0x11, column 0x64 anchored at
+    /// the muzzle, gAttachPartEffect.c:205-206) with the second player standing nearer to that
+    /// anchor; :424-478 reads only the anchor and the two player positions, never the shooter.
+    /// </summary>
+    [ConftFact]
+    public void SpawnCreationCueIsSilentWhenTheSecondPlayerIsNearerInTheSplitFrame()
+    {
+        // Probe scene: where the first fire puts the muzzle (the holder anchor of column 0x64).
+        var probe = StartSplitScene(out _);
+        var probeWeapons = Assert.IsType<LevelWeapons>(probe.Weapons);
+        probeWeapons.Equip(new byte[] { 0x12, 1, 0 });
+        probe.AdvanceSplitFrame(RetailClock.TicksPerFrame, 0, WeaponInput.PrimaryMask, AnalogPad.Digital,
+            0, AnalogPad.Digital);
+        var probeMuzzle = probeWeapons.LastMuzzle;
+
+        var scene = StartSplitScene(out var mixer);
+        var weapons = Assert.IsType<LevelWeapons>(scene.Weapons);
+        weapons.Equip(new byte[] { 0x12, 1, 0 });
+        var walker = Assert.IsType<MechBody>(scene.Walker);
+        var second = Assert.IsType<MechBody>(scene.SecondPlayer);
+        // Player 2 stands under the muzzle at player 1's height.
+        second.X = probeMuzzle.X;
+        second.Y = walker.Y;
+        second.Z = probeMuzzle.Z;
+        int before = mixer.RecentPlays.Count;
+
+        scene.AdvanceSplitFrame(RetailClock.TicksPerFrame, 0, WeaponInput.PrimaryMask, AnalogPad.Digital,
+            0, AnalogPad.Digital);
+
+        // The production spawn happened, at the anchor the distances below are measured from.
+        Assert.Equal(0x64, Assert.Single(weapons.EffectSpawns).Column);
+        var anchor = weapons.LastMuzzle;
+        Assert.Equal(probeMuzzle, anchor);
+        int dist = EnemyMath.ApproxVectorLength(new[]
+            { anchor.X - scene.MechWorld.X, anchor.Y - scene.MechWorld.Y, anchor.Z - scene.MechWorld.Z });
+        int dist2 = EnemyMath.ApproxVectorLength(new[]
+            { anchor.X - second.X, anchor.Y - second.Y, anchor.Z - second.Z });
+        Assert.True(dist2 < dist, $"player 2 is not nearer: dist={dist:X} dist2={dist2:X}");
+        Assert.True(dist2 <= SpawnCreationSound.PlayerRange, $"player 2 is out of range: dist2={dist2:X}");
+
+        // :449-455: dist < dist2 fails, so neither player is asked - no cue for column 0x64 or its
+        // child 0x68 (a nearest-player reading would play 0x10 panned hard right here).
+        Assert.DoesNotContain(mixer.RecentPlays.Skip(before), p =>
+            p.Kind == SoundMixer.SoundPlayKind.Effect && p.Id == 0x10);
+    }
+
+    // ------------------------------------------------ ownerless and positional cues
+
+    /// <summary>
+    /// The cues that carry no owner keep the centre mix (func_800458E8.c:96-101 falls back to 64),
+    /// and a positional creation sound still reaches func_80047284's listener pan: only the two
+    /// owner-carrying non-positional paths changed.
+    /// </summary>
+    [ConftFact]
+    public void OwnerlessNonPositionalCueStaysCentredAndAPositionalCueKeepsItsListenerPan()
+    {
+        var scene = StartSplitScene(out var mixer);
+        var weapons = Assert.IsType<LevelWeapons>(scene.Weapons);
+        // gPlayNonpositionalSoundEffect(id) without an entity argument: the anonymous path of
+        // LevelScene.PlayPlayerOneShot, i.e. PlayEffect rather than PlayEffectForOwner.
+        int before = mixer.RecentPlays.Count;
+        mixer.PlayEffect(PlayerUnit.DeathSound);
+        var anonymous = SingleCue(mixer, before, PlayerUnit.DeathSound);
+        Assert.Equal(SpatialSound.CenterPan, anonymous.Pan);
+
+        // The scene's own ownerless non-positional cue: gPlayPendingSessionSoundEffect
+        // (func_80049260.c:34) calls func_80046C84(id, 0), so even in this split frame the origin
+        // mix sees no entity and centres it (gComputeSpatialSoundAttenuation.c:70 needs extra != 0).
+        before = mixer.RecentPlays.Count;
+        scene.PlaySessionSfx(63);
+        var session = SingleCue(mixer, before, 63);
+        Assert.True(session.Started, "the session cue did not reach a mixer voice");
+        Assert.Equal(SpatialSound.CenterPan, session.Pan);
+
+        // Weapon 0x23 fires action 0x0F at bank-1 column 0xAA (kind 0x5C, soundId11 0x40), which is
+        // not a player-relative type: the positional branch of gSpawnObjectFromTable.c:473-477.
+        weapons.Equip(new byte[] { 0x23, 1, 0 });
+        var walker = Assert.IsType<MechBody>(scene.Walker);
+        var second = Assert.IsType<MechBody>(scene.SecondPlayer);
+        // The two live listener records of the split frame (D_800A1920[0]/[1]).
+        scene.SoundListener = () => (walker.X + 0x800, walker.Z, 0);
+        scene.SecondSoundListener = () => (second.X, second.Z, 0);
+        before = mixer.RecentPlays.Count;
+        scene.AdvanceSplitFrame(RetailClock.TicksPerFrame, 0, WeaponInput.PrimaryMask, AnalogPad.Digital,
+            0, AnalogPad.Digital);
+
+        var positional = Assert.Single(mixer.RecentPlays.Skip(before), p =>
+            p.Kind == SoundMixer.SoundPlayKind.Positional && p.Id == 0x40);
+        Assert.Equal((walker.X, walker.Z), (positional.SourceX, positional.SourceZ));
+        // func_80047284 -> gPlaySpatialSoundBankSlot -> func_800458E8 case 2 + func_800460D4: the
+        // source is mixed against both listeners, not panned by an owner byte.
+        var mix = SpatialSound.ComputeAttenuation(walker.X, walker.Z, walker.X + 0x800, walker.Z,
+            second.X, second.Z, mixer.MusicVolume);
+        Assert.Equal(SpatialSound.ComputePan(mix, 0, 0, 2).Pan, positional.Pan);
+    }
+}

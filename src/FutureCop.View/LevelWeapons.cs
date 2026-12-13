@@ -142,8 +142,8 @@ public sealed class LevelWeapons
 
     /// <summary>
     /// The D_800A7040 creation decisions the player's row-1 gSpawnTypeAtOwner calls go through
-    /// (deferral, player-distance gate, child chain). Null keeps the unconditional marker spawns of
-    /// a weapons preview without a scene; the level scene shares its table here.
+    /// (deferral, player-distance gate, child chain). The level scene shares its table here; when
+    /// null, <see cref="CreateFromTable"/> spawns nothing.
     /// </summary>
     public SpawnTableFactory? SpawnFactory { get; set; }
 
@@ -303,6 +303,22 @@ public sealed class LevelWeapons
     }
 
     /// <summary>
+    /// The projectile model of a shot: gWeaponFireDispatch passes <c>config + 0x44</c> (the live
+    /// aRSL slot-0 word) to its spawners (func_8006ACB0:225-265), so the model follows the shared
+    /// record's resource swap (func_8006BA50:219-221, func_8006BDFC:72-75) instead of the static
+    /// first Cobj reference <see cref="ShotDefinition.ModelId"/>. The swapped slot-3 model is
+    /// resolved lazily from the archive and cached like the preloaded slot-0 ones.
+    /// </summary>
+    private Model? ProjectileModel(WeaponRecord record)
+    {
+        int resourceId = WeaponSlots.ProjectileResourceWords(record).Word44;
+        if (_models.TryGetValue(resourceId, out var model)) return model;
+        model = _file.Models.FirstOrDefault(m => m.Id == resourceId);
+        if (model is not null) _models[resourceId] = model;
+        return model;
+    }
+
+    /// <summary>
     /// One frame of the weapon input: func_8006C3E0 subtracts the delta from the reload timers, then
     /// gWeaponSlotInput drives the three slot updates. Returns the number of shots that left a muzzle.
     /// </summary>
@@ -407,7 +423,7 @@ public sealed class LevelWeapons
             case 9:
             case 4:
             case 0x14:
-                if (_models.TryGetValue(half.ModelId, out var kind15Model))
+                if (ProjectileModel(record) is { } kind15Model)
                     shot = SpawnKind15(body, half, kind15Model, muzzle, target);
                 break;
             case 0x0D:
@@ -433,7 +449,7 @@ public sealed class LevelWeapons
             case 0x12:
             case 0x13:
             case 0x15:
-                if (_models.TryGetValue(half.ModelId, out var model))
+                if (ProjectileModel(record) is { } model)
                 {
                     // gWeaponFireDispatch.c:141-151, :170-176: posB is the locked target's +0x5C
                     // centre (the lock point), else posA + the owner axis, and the launch vector
@@ -1386,7 +1402,7 @@ public sealed class LevelWeapons
 
     /// <summary>
     /// The gSpawnTypeAtOwner fire tail (func_800402DC): resolves the column in D_800A7040 row 1 and
-    /// records the spawn. An unresolvable column returns 0 in retail (gSpawnTypeAtOwner.c:88-90)
+    /// records the spawn. An unresolvable column returns 0 in retail (gSpawnTypeAtOwner.c:81-83)
     /// and spawns nothing here.
     /// </summary>
     private void SpawnEffect(byte column, int x, int y, int z, int paramWord, int lifetimeTicks,
@@ -1413,47 +1429,22 @@ public sealed class LevelWeapons
         WeaponRibbonEmitter? emitter = null;
         if (EmitterEffectParams.FromRecord(record) is { } parameters && (parameters.Flags & 4) == 0)
             emitter = new WeaponRibbonEmitter(parameters, (x, y, z), basis, Random, ParticleLights);
-        PeriodicParticleEmitter? periodicEmitter = null;
-        if (SpawnFactory is not null)
-        {
-            if (_created.Count > 0) periodicEmitter = _created[0].PeriodicEmitter;
-        }
-        else if (record.Kind == PeriodicParticleEmitter.KindByte &&
-                 PeriodicEmitterDefinition.FromPayload(record.Payload) is { } def)
-        {
-            periodicEmitter = PeriodicParticleEmitter.Allocate(def);
-            if (periodicEmitter is not null)
-            {
-                periodicEmitter.Row = 1;
-                periodicEmitter.Column = column;
-                periodicEmitter.Flags10 |= 2;
-                periodicEmitter.WorldPosition = (x, y, z);
-                periodicEmitter.Matrix[9] = x;
-                periodicEmitter.Matrix[10] = y;
-                periodicEmitter.Matrix[11] = z;
-                periodicEmitter.Random = Random;
-                periodicEmitter.HasOwner = anchorShot is not null;
-                if (periodicEmitter.HasOwner) periodicEmitter.UpdateOwnerBlock(basis.W, x, y, z);
-                if (periodicEmitter.OnMessage(0) == 0)
-                {
-                    periodicEmitter.OnMessage(10);
-                    periodicEmitter = null;
-                }
-            }
-        }
+        // gSpawnObjectFromTable.c:347-351 / gApplySpawnTypeFlags.c:38-44: periodic emitters are
+        // constructed solely through SpawnFactory so cell flags and row-1 bits apply in retail order.
+        PeriodicParticleEmitter? periodicEmitter = _created.Count > 0 ? _created[0].PeriodicEmitter : null;
         EffectSpawns.Add(new WeaponEffectSpawn(column, record.Kind, 1, paramWord, lifetimeTicks,
             x, y, z, anchorShot, armSide, nearPlayer) { RibbonEmitter = emitter, PeriodicEmitter = periodicEmitter });
     }
 
     /// <summary>
     /// gSpawnTypeAtOwner(owner, column, block, 1, ...) through <see cref="SpawnFactory"/>: true when the
-    /// object was created (always, without a factory). Every created object - the requested one and
+    /// object was created (false without a factory). Every created object - the requested one and
     /// its child chain - reports its creation sound at <paramref name="soundAnchor"/>.
     /// </summary>
     private bool CreateFromTable(byte column, (int X, int Y, int Z) position, (int X, int Y, int Z) soundAnchor,
         (int X, int Y, int Z)? owner = null, int[]? ownerBlock = null)
     {
-        if (SpawnFactory is not { } factory) return true;
+        if (SpawnFactory is not { } factory) return false;
         _created.Clear();
         var anchors = ViewGroundAnchors?.Invoke()
             ?? (_lastBody is { } body ? new[] { (body.X, body.Z) } : Array.Empty<(int X, int Z)>());

@@ -125,17 +125,64 @@ public abstract class LiveEntity
     /// <summary>obj+0x20: the slot index into D_800A0C70 (8002A5F4.c:127).</summary>
     public byte SlotIndex { get; set; }
 
+    /// <summary>obj+0x17: the group byte gSendCommandByGroup matches (8004DD68.c:43); the 0x42 arm of the entry pass writes it (8004CECC.c:145-147).</summary>
+    public byte Group17 { get; set; }
+
+    /// <summary>obj+0x18: the team byte gSendCommandByTeam matches (8004DDF4.c:43); the 0x43 arm of the entry pass writes it (8004CECC.c:148-150).</summary>
+    public byte Team18 { get; set; }
+
+    /// <summary>obj+0x21: written by the 0x39 arm of the entry pass (8004CECC.c:83-89).</summary>
+    public byte Word21 { get; set; }
+
+    /// <summary>
+    /// obj+0x23: the radar blip kind gDrawMapRadarBlips reads (gDrawMapRadarBlips.c:44), seeded from
+    /// tACT +0x1E by gInitEntityBase (8002A5F4.c:132) and written by the 0x3E arm of the entry pass
+    /// (8004CECC.c:111-113).
+    /// </summary>
+    public byte Word23 { get; set; }
+
     /// <summary>obj+0x24: the flag word.</summary>
     public uint Flags { get; internal set; }
 
     /// <summary>obj+0x8C: who dealt the lethal hit (8002AA1C.c:114-121, 8002A940.c).</summary>
     public uint SourceUnitWord { get; set; }
 
+    /// <summary>
+    /// obj+0x92: the low byte of the model UV offset gSubmitModelWithUvOffset applies
+    /// (gInitEntityBase.c:116, gSubmitModelWithUvOffset.c:63-67). The 0x44 arm zeroes it and mirrors it
+    /// onto the children of kinds 1/20/28 (8004CECC.c:151-174).
+    /// </summary>
+    public byte Uv92 { get; set; }
+
+    /// <summary>obj+0x93: the high byte of the model UV offset; the 0x44 arm writes the argument (8004CECC.c:151-174).</summary>
+    public byte Uv93 { get; set; }
+
+    /// <summary>
+    /// Packed 16-bit model UV offset <c>(Uv93 &lt;&lt; 8) | Uv92</c> passed to
+    /// <c>gSetModelUvOffset(+0x92, +0x93)</c> when the high half of obj+0x90 is non-zero
+    /// (<c>gSubmitModelWithUvOffset.c:62-64</c>, <c>gSetModelUvOffset.c:39</c>).
+    /// </summary>
+    public ushort ModelUvOffset => (ushort)((Uv93 << 8) | Uv92);
+
     /// <summary>obj+0x94: the damage script, an RPNS offset (8002A5F4.c:108; 8002AA1C.c:128-130).</summary>
     public int DamageScript { get; set; }
 
     /// <summary>obj+0x98: the retire script, an RPNS offset (8002A5F4.c:109; 8004D958.c:53-55).</summary>
     public int RetireScript { get; set; }
+
+    /// <summary>
+    /// obj+0xDC: the linked child of a kind-1 entity, which the propagation arms of the entry pass
+    /// reach (8004CECC.c:154-174, :190-205). No class of this port links one yet: the player's child
+    /// part is not a <see cref="LiveEntity"/>.
+    /// </summary>
+    public LiveEntity? ChildDC { get; set; }
+
+    /// <summary>
+    /// obj+0x158..+0x167: the four child slots (obj+0xE0 + 0x78) of a kind-20 or kind-28 entity, which
+    /// the propagation arms of the entry pass walk one pointer at a time (8004CECC.c:129-140,
+    /// :159-170, :195-202). No class of this port links them yet.
+    /// </summary>
+    public LiveEntity?[] Children { get; } = new LiveEntity?[4];
 
     /// <summary>The collision coordinate, or null when the entity takes no part in pair collisions.</summary>
     public CollisionCoord? Coord { get; set; }
@@ -524,6 +571,16 @@ public sealed class EntityWorld
 
     /// <summary>gRecordSpawnedUnitRetirement (func_80061020), run before message 5 for 0x10000000 entities (8004D598.c:51-53).</summary>
     public Action<LiveEntity>? OnSpawnedUnitRetired { get; set; }
+
+    /// <summary>
+    /// gDispatchSpawnCommand (func_8003FD10, called by the 0x64/0x65 arms of the entry pass,
+    /// 8004CECC.c:176-179): <c>0x64</c> runs <c>gSpawnTypeAtOwner(object, kind, 0, 0, 0)</c>
+    /// (func_800402DC) and <c>0x65</c> runs <c>gRetireEntitiesByOwnerAndKind(object, kind)</c>
+    /// (func_8003FB90). Both work on the spawn cell table D_800A7040 and the deferred spawn list
+    /// D_8009F30C, which no ported subsystem owns yet, so the pass only reports the pair here; the
+    /// pair is consumed either way, as retail's gRemoveEntityCommand does.
+    /// </summary>
+    public Action<int, LiveEntity, int>? OnSpawnCommand { get; set; }
 
     /// <summary>
     /// Spawns <paramref name="entity"/> like gSpawnQueuedEntity (8004D444.c): the next runtime id, then

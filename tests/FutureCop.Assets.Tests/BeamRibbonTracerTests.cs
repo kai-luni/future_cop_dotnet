@@ -194,7 +194,8 @@ public sealed class BeamRibbonTracerTests
     public void TheSecondHalf0x0BHitSpawnsChainArcsButTheFirstHalfDoesNot()
     {
         string mis = FindMission();
-        var weapons = new LevelWeapons(new MisFile(mis));
+        var file = new MisFile(mis);
+        var weapons = new LevelWeapons(file) { SpawnFactory = SpawnTableFactory.FromMission(file.Bytes) };
         weapons.Random = () => 0u;
         var world = new EntityWorld();
         var hit = new BlastProbe(3, 0x100, 0, y: 0x100);
