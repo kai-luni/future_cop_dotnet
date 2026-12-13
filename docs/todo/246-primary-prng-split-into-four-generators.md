@@ -40,3 +40,49 @@ Create one primary stream per level and hand that instance to every `func_800196
   separate instances restored.
 - The full retail suite stays green; golden tests whose values change are regenerated only from C/disc
   evidence, not adjusted to the new port output.
+
+## Status
+
+Blocked on the retail draw **order**, not on the plumbing. The one-instance change is small (a single
+`RetailRandom` field, `CsacUnitSpawner` ctor, `SkyCaptainSystem.Random`, a settable `MechWorld.Random`)
+and was tried end to end on base `79cb223`: first acceptance bullet and the interleaving regression
+work, but the merged stream re-values everything downstream - 26 of 4898 retail tests fail
+(`Failed: 26, Passed: 4872`) - and those values cannot be re-derived from the C while the load-time
+draw position of the Sky Captain is unresolved (`## Open`). Production code left unchanged; nothing
+re-pinned.
+
+## Open
+
+Prerequisites before the three known consumers can share one instance.
+
+1. **Sky Captain spawn draws sit at the wrong point in the stream.** Retail runs the type-0x25 message-2
+   chain inside the `func_80024EC8` walk, at the record's archive position: `gInitHoverEnemy`
+   (`func_800320E4`) draws at `gInitHoverEnemy.c:263`, and `gInitStrategicDrone` (`func_800331CC`,
+   called from `func_800357C0`) draws at `gInitStrategicDrone.c:198,207,217` - four draws, exactly the
+   port's `LevelSceneSkyCaptain.cs:431,443,479,503`. In `PA/CONFT.MIS` the `Cact` type-0x25 records are
+   the *last* entity records: ids 287, 295, 296, 297 at `0x18aa98`, `0x18ae64`, `0x18af94`, `0x18b0c4`,
+   i.e. after the 30 type-95 pads (`0x17a794`..`0x17b770`), after the 89 type-0x60 props and after the
+   `Csac` blocks of `0x182138`..`0x18a9b8`. `LevelScene.EnableObjectives` spawns the Captain at `:575`
+   with `SpawnFromRecords` at `:624`, before `PurchasePadSystem.LoadFromMission` at `:738`, so sharing
+   the stream would consume those four draws *before* the 30 pad and 36 Csac loads that
+   `tests/FutureCop.Assets.Tests/LevelSceneMapZoneTargetTests.cs:489-509` pins (that test is the first
+   failure of the attempt: `pads.Random.Next()` and the pad/spawner timers shift).
+2. **Four 0x25 records against one port Captain.** Retail spawns every `Cact` record through its handler,
+   so CONFT runs the type-37 spawn chain four times; `SkyCaptainSystem.SpawnFromRecords`
+   (`LevelSceneSkyCaptain.cs:274-276`) keeps one. The merged stream's load offset depends on a
+   spawn-count question this todo does not own.
+3. **The `Cact` walk is still two passes** (todo 244: `LevelScene.cs:876-900` vs `gLoadActorChunk.c:157-164`),
+   so the archive position of the prop and type-11 draws on this stream is not settled either.
+4. **Blast radius of the merge at base:** 12 `LevelSceneRasterGoldenTests` theory cases, the
+   `SplitScreenViewTests` base hash, `PeriodicParticleEmitterTests.ConftFrame120DeltaIsExactlyTheQueuedPointTiles`
+   (43 -> 49 changed pixels), the two `LevelSceneMapZoneTargetTests` load-order tests, and ten
+   behavioural tests that read stream-driven words (`ArmyFireSoundTests`, `EntityScriptScoringTests`,
+   `MovingCollisionCenterTests`, `PurchasePadInputEdgeTests`, `RepeatedPortraitRequestTests`,
+   `SkyCaptainProjectileTests`, `SkyCaptainUnitCountTests`, two `TurretSkyCaptainDamageTests`,
+   `UnitHitAndDeathAnimationTests`). Only the plumbing and the regression are deliverable on this base.
+
+Plan once 1-3 are settled: one `RetailRandom` per level handed to the spawner, weapons, spawn factory,
+tile animations, Sky Captain and mech world; `gInitScriptVmState`'s 36 draws
+(`gInitScriptVmState.c:44-54`) must stay the level's first draws
+(`gInitializeMissionModule.c:196` before `gInitMissionSpawnState` at `:216`); then re-pin the digests
+with per-consumer attribution (revert the merge -> the old hashes reproduce).
