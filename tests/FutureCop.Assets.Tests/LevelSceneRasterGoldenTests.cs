@@ -42,6 +42,13 @@ namespace FutureCop.Assets.Tests;
 /// ConftFrame120DigestsDifferFromThePreTodo180DigestsByThePointTilesAlone theory pins both the old
 /// and the new hash of every configuration: suppressing only the tile raster gives back the old one.
 /// The OVMP frame-120 hashes and every frame-0 hash pass unchanged with the emitters on.
+///
+/// The three OVMP frame-120 hashes were re-pinned for todo 241: obj+0x92/+0x93 now carry the spawn
+/// record's tACT+0x22/+0x23 (<c>gInitEntityBase.c:116-117</c>), and the spawned-unit pass applies
+/// them (func_8002ACB4). The replay has 11 live Csac units of OVMP whose records carry a non-zero
+/// +0x23. The attribution test below zeroes those 11 seeds, reproduces the previous OVMP frame-120
+/// digest 7665BA1D... byte for byte, and splits the whole 5850-pixel delta onto the units; frame 0
+/// draws none of them, so its hash is untouched.
 /// </summary>
 public class LevelSceneRasterGoldenTests
 {
@@ -147,7 +154,7 @@ public class LevelSceneRasterGoldenTests
         "850628107DD460D60D47B2A5F7ADFB4D3657858E0A62CEBBB5A8025E6931D0E1")]
     [InlineData(3, "OVMP.MIS",
         "3BEA86CE03C1647E58FE0D5CA9758527D1A39342BDD33584548B97A62FA7B067",
-        "7665BA1DC072B1AA4577143E8DDDF9FF93D03007B72745AADAC6CC12D5AC1E72")]
+        "8056B35931923B7AB631F1B11DE45367726D314EF74E3E860B1D986E71B1E19B")]
     public void LevelSceneRgbMatchesBaselineSha256AcrossDeterministicPlay(
         int zone, string expectedMission, string expectedFrame0Hash, string expectedFrameNHash)
     {
@@ -174,7 +181,7 @@ public class LevelSceneRasterGoldenTests
         "945A924758D749FCD92C5D31CD1FD97600DDE385A1A98DB99FE348E6FEE0A436")]
     [InlineData(3, "OVMP.MIS",
         "3BEA86CE03C1647E58FE0D5CA9758527D1A39342BDD33584548B97A62FA7B067",
-        "0410021BBDFEAD50C41328F5210456C56E4C982D03E34C14DD44A06CD92E074C")]
+        "151F030EEF3071ACE504ADBD42286CAD33A79391EC3D3B18109F2F8816751EBA")]
     public void WithoutTextureAnimationsTheSameReplayReproducesTheIntegrationDigests(
         int zone, string expectedMission, string expectedFrame0Hash, string expectedFrameNHash)
     {
@@ -199,7 +206,7 @@ public class LevelSceneRasterGoldenTests
         "147AC44B251A544F1C81087C9D9BD0B7F06835B2F48C06B372929BBCBD71885C")]
     [InlineData(3, "OVMP.MIS",
         "0F27FE1D8D70AE6BAC3E48BFB7DC2837495F8E9F6EFD90AFDE25F8656EFF36E6",
-        "A351CDE712699682902282A6165370808E0F4F1697795B214E1F62D6FD5A20A4")]
+        "7BF2F5AD20A16271EF11A63865902F9454BB7571E6B7E119C8E03ABDED69215F")]
     public void WithoutTheSemiBlendTheSameReplayReproducesThePreBlendDigests(
         int zone, string expectedMission, string expectedFrame0Hash, string expectedFrameNHash)
     {
@@ -214,6 +221,79 @@ public class LevelSceneRasterGoldenTests
         level.Render(flow.Camera);
         string frameNHash = Sha256Hex(level.Rgb);
         Assert.True(expectedFrameNHash == frameNHash, $"Frame 120: expected {expectedFrameNHash}, got {frameNHash}");
+    }
+
+    /// <summary>
+    /// Todo 241 re-pinned the OVMP frame-120 digests: obj+0x92/+0x93 now hold the spawn record's
+    /// tACT+0x22/+0x23 on every base spawn (<c>gInitEntityBase.c:116-117</c>), and the spawned-unit
+    /// pass applies them through func_8002ACB4. The 120-frame replay has 11 live Csac units of
+    /// OVMP whose records carry a non-zero +0x23: eight type-8 at 0x1800, the type-5 id 77 and two
+    /// type-9s at 0x4C00. Frame 0 draws none of them, so its digest is unchanged. Zeroing those 11
+    /// seeds reproduces the pre-todo-241 digest exactly, and the 11 per-unit deltas are disjoint
+    /// and cover the whole 5850-pixel delta, so nothing else moved.
+    /// </summary>
+    [ConftFact]
+    public void TheOvpmpFrame120DigestDeltaIsTheUvOffsetSpawnSeedOfTheLiveCsacUnitsAlone()
+    {
+        var (flow, level) = OpenLevel(3, "OVMP.MIS");
+        level.Render(flow.Camera);
+        Assert.Equal("3BEA86CE03C1647E58FE0D5CA9758527D1A39342BDD33584548B97A62FA7B067",
+            Sha256Hex(level.Rgb));
+
+        Replay(flow);
+        level.Render(flow.Camera);
+        Assert.Equal("8056B35931923B7AB631F1B11DE45367726D314EF74E3E860B1D986E71B1E19B",
+            Sha256Hex(level.Rgb));
+        byte[] seeded = (byte[])level.Rgb.Clone();
+
+        var units = level.Entities!.Units.Where(u => u.ModelUvOffset != 0)
+            .Select(u => (Unit: u, Uv: u.ModelUvOffset)).ToList();
+        Assert.Equal(11, units.Count);
+        Assert.Equal(8, units.Count(u => u.Unit.DispatchType == 8 && u.Uv == 0x1800));
+        Assert.Single(units, u => u.Unit.DispatchType == 5 && u.Uv == 0x4C00);
+        Assert.Equal(2, units.Count(u => u.Unit.DispatchType == 9 && u.Uv == 0x4C00));
+        Assert.All(units, u => Assert.Equal(0, u.Unit.Uv92));
+
+        foreach (var (unit, _) in units)
+        {
+            unit.Uv92 = 0;
+            unit.Uv93 = 0;
+        }
+        level.Render(flow.Camera);
+        // The digest this file pinned before todo 241.
+        Assert.Equal("7665BA1DC072B1AA4577143E8DDDF9FF93D03007B72745AADAC6CC12D5AC1E72",
+            Sha256Hex(level.Rgb));
+        byte[] zeroed = (byte[])level.Rgb.Clone();
+        var whole = ChangedPixels(seeded, zeroed);
+        Assert.Equal(5850, whole.Count);
+
+        var union = new HashSet<int>();
+        foreach (var (unit, uv) in units)
+        {
+            unit.Uv92 = (byte)uv;
+            unit.Uv93 = (byte)(uv >> 8);
+            level.Render(flow.Camera);
+            var mine = ChangedPixels(level.Rgb, zeroed);
+            Assert.Subset(whole, mine);
+            Assert.Empty(union.Intersect(mine));
+            union.UnionWith(mine);
+            unit.Uv92 = 0;
+            unit.Uv93 = 0;
+        }
+        Assert.Equal(whole.Count, union.Count);
+        Assert.True(union.SetEquals(whole));
+    }
+
+    /// <summary>Indices of the pixels that differ between two RGB buffers.</summary>
+    private static HashSet<int> ChangedPixels(byte[] a, byte[] b)
+    {
+        var changed = new HashSet<int>();
+        for (int i = 0; i < a.Length; i += 3)
+        {
+            if (a[i] != b[i] || a[i + 1] != b[i + 1] || a[i + 2] != b[i + 2])
+                changed.Add(i / 3);
+        }
+        return changed;
     }
 
     /// <summary>

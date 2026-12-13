@@ -3929,7 +3929,7 @@ public sealed partial class LevelScene
                     ((lift.Y - origin.Y) >> 4) << 4,
                     ((lift.Z - origin.Z) >> 4) << 4);
                 var matrix = ScriptRender.Compose(local, view);
-                elevatorPrims += QueueModel(model, verts, 0, matrix, 0xFF, ref drawOrder);
+                elevatorPrims += QueueModel(model, verts, 0, matrix, 0xFF, ref drawOrder, lift.ModelUvOffset);
             }
         }
         ElevatorPrimitives = elevatorPrims;
@@ -3975,7 +3975,10 @@ public sealed partial class LevelScene
                 {
                     var pose = linked.BasePose;
                     var baseMatrix = PlacedMatrix(pose.Tx, pose.Ty, pose.Tz, view, pose.W);
-                    spawnedUnits += QueueModel(linked.BaseModel, baseVerts, 0, baseMatrix, 0xFF, ref drawOrder);
+                    // The base entity is spawned from the same tACT record (gInitObjectFromDef.c:285,
+                    // def.state = st), so gInitEntityBase seeds its +0x92/+0x93 with the same
+                    // +0x22/+0x23 bytes (8002A5F4.c:116-117); the port keeps them on the owner.
+                    spawnedUnits += QueueModel(linked.BaseModel, baseVerts, 0, baseMatrix, 0xFF, ref drawOrder, unit.ModelUvOffset);
                 }
                 // gSetModelFrame(instance, o->unk12C) picks the tracked frame (800382B4.c:282-283);
                 // frame n is vertex mega-block n + 1 of the 3DBB record.
@@ -4000,7 +4003,9 @@ public sealed partial class LevelScene
             if (entity is not CactLinkedPropBase prop || prop.RuntimeId == 0) continue;
             if (prop is CactLinkedPropEntity { BaseModel: { } baseModel, BasePose: { } basePose }
                 && baseModel.Vertices.TryGetValue(1, out var baseVerts) && baseVerts.Count > 0)
-                cactProps += QueueModel(baseModel, baseVerts, 0, PlacedMatrix(basePose.Tx, basePose.Ty, basePose.Tz, view, basePose.W), 0xFF, ref drawOrder);
+                // Same record as the prop (gInitObjectFromDef.c:285, def.state = st), hence the same
+                // +0x92/+0x93 seed (8002A5F4.c:116-117); the port keeps them on the owner.
+                cactProps += QueueModel(baseModel, baseVerts, 0, PlacedMatrix(basePose.Tx, basePose.Ty, basePose.Tz, view, basePose.W), 0xFF, ref drawOrder, prop.ModelUvOffset);
             if (prop.Model is { } model)
             {
                 int frame = Math.Max(0, (int)(prop.Animation?.Frame ?? 0));
