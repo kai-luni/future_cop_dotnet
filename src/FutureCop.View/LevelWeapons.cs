@@ -748,7 +748,16 @@ public sealed class LevelWeapons
         // CollisionCoord.FromFrameBounds maps. Only this spawner lifts;
         // gSpawnJitterProjectile.c:177 copies the position unchanged.
         if (lobShot) origin[1] += LaunchLift(model);
-        int[] velocity = lob ? LobMotion.Solve(half.SpeedWord << 4, origin,
+        // The solver's speed is the load-scaled registry word (def + 0x12 / 300,
+        // gScaleDefinitionSubrecordFields.c:33 via gRegistryLoad.c:85-86), not the file word: the
+        // shipped 0x20 record carries 4096, which the registry holds as 13, so gSolveLobVector runs
+        // with angle 13 << 4 and never reaches its guarded zero divisor for this weapon.
+        // Known divergence, not yet ported: action 9 (gWeaponFireDispatch.c:242) reads the same
+        // scaled word in retail, but its kind-0xF lifetime def + 0x18 is load-scaled too
+        // ((x << 12) / 218, same function) and still read raw here, so it keeps the file word until
+        // both are ported together (docs/todo/114, Open).
+        int speedWord = lobShot ? half.RegistrySpeedWord : half.SpeedWord;
+        int[] velocity = lob ? LobMotion.Solve(speedWord << 4, origin,
             target is { } point ? new[] { point.X, point.Y, point.Z }
                 : new[] { muzzle.X + body.AxisX, muzzle.Y + body.AxisY, muzzle.Z + body.AxisZ },
             half.ArcWord << 4) : new int[3];
