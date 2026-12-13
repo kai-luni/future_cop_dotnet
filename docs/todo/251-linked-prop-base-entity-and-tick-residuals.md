@@ -41,7 +41,8 @@ lose them. Items marked **Latent** have no shipped record known to reach them.
   `handler(2, ...)` (the init that spawns the children), then `gAppendEntityToList(entity)`;
   `gInitObjectFromDef.c:285-318` spawns base then kind-33 child inside that init. Port:
   `CactLinkedPropLoader.cs:380-382` registers the parent then the child via
-  `RegisterLinkedEntity` (`:389`), base still a pose. Distinct from todo 244, which orders the
+  `RegisterLinkedEntity` (`:389`), base still a pose. Distinct from the delivered archive-order
+  walk (todo 244, commit 7ca6542), which orders the
   *between-record* archive walk, not the within-record base/child/parent family.
 - **Part-1 fallback.** Port: `LinkedPropPlacement.cs:154-157` — `if (part1Index >=
   baseVerts.Count) part1Index = (byte)baseModel.Header[9]`. C: `gTransformPartVertex.c:86`
@@ -86,7 +87,8 @@ English comment, preserving integer widths, signedness, rounding and call order:
   message-4/9/11/14 flag/health sync, and make it targetable/hittable as retail is; keep the
   delivered slope branch (todo 231) and the kind-33 second child (todo 235).
 - Append the parent after its children so ids and `D_8009FA40` order match
-  `gSpawnQueuedEntity`; coordinate with todo 244's archive-order walk without duplicating it.
+  `gSpawnQueuedEntity`; coordinate with the delivered archive-order walk (todo 244, commit
+  7ca6542) without duplicating it.
 - Remove the part-1 fallback to match the unchecked `gTransformPartVertex` index (or document
   the retail behaviour for an out-of-range index from the C before changing it).
 - Bind `_attackOwner.Queue` to `CommandQueue` on the Csac type-8 turret and mobile type paths
