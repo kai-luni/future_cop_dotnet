@@ -376,6 +376,53 @@ public sealed class Type35MarkerEntityTests
         Assert.Equal(3, scene.RadarMarkerNodeFor(0)!.Slots[2].Flags);
     }
 
+    [ConftFact]
+    public void ClaimingAnOutpostPadRecoloursThatOutpostsMarkerThroughTheShippedScripts()
+    {
+        var scene = new LevelScene(LevelSceneRetirementTests.FindMission()!) { EnableCsacSpawner = true };
+        scene.EnableMechMovement();
+        scene.EnableFiring();
+        scene.Objectives!.Score.Score[0] = 100;                          // the claim chain debits 30
+
+        Frame(scene, PadButtons.None);
+        Assert.Equal(3, scene.RadarMarkerNodeFor(0)!.Slots[2].Flags);    // neutral colour index
+
+        // The retail outpost claim runs on the type-14 pads, not on the type-0x24 objective of
+        // gTryCaptureObjective: CONFT.MIS Cact 152 is the neutral claim pad (flags 0x06, selector 1,
+        // target 1) whose slot-0 script (RPNS 0x147) sends cmd 0x7A to tank pad 150 (80031004.c:65-78);
+        // 150's slot-2 script (RPNS 0xB5) sends cmd 0x7A to helipad 151; 151's slot-2 script (RPNS 0xF2)
+        // ends with gSendCommandByTag(264, 0x4C, 0x41) - marker slot 2 (arg >> 5) colour 1 (arg & 0x1F)
+        // (80069D68.c:382-384, gStepType35Commands.c:65-71).
+        var claim = scene.PurchasePads!.FindPad(152)!;
+        var tank = scene.PurchasePads.FindPad(150)!;
+        Assert.Equal(((byte)0x06, (byte)1, (short)1), (claim.Flags, claim.MatchSelector, claim.TargetId));
+        Assert.False(tank.IsEnabled);                                    // flag 0x10 until the 0x7A
+
+        var walker = scene.Walker!;
+        (walker.X, walker.Y, walker.Z) = (claim.WorldX, claim.WorldY, claim.WorldZ);
+        Frame(scene, PadButtons.None);
+        Frame(scene, PadButtons.L1);                                     // pad-claim press edge
+        Assert.False(tank.IsEnabled);
+        Frame(scene, PadButtons.L1);                                     // contact: 152 slot 0 runs
+        Assert.Equal(3, scene.RadarMarkerNodeFor(0)!.Slots[2].Flags);    // 0x7A waits for message 6
+        Frame(scene, PadButtons.None);                                   // 150 message 6: 0x7A + slot 2
+        Assert.True(tank.IsEnabled);
+        Frame(scene, PadButtons.None);                                   // 151 message 6: 0x4C 0x41 queued
+        Frame(scene, PadButtons.None);                                   // marker message 6: applied
+
+        var node = scene.RadarMarkerNodeFor(0)!;
+        Assert.Equal(1, node.Slots[2].Flags & 0x1F);                     // (3 & 0xE0) | 1
+        // Only the colour index of that outpost's slot changed; the other three outposts and the
+        // shipped 3-bit lanes are untouched.
+        Assert.Equal(new byte[] { 1, 2, 1, 3, 3, 3, 0, 0 }, node.Slots.Select(s => s.Flags).ToArray());
+        Assert.Equal(0x12489u, node.ActiveMask);
+        // Shipped-data note: mask 0x12489 leaves lanes 2..5 at 2, whose low bit is clear, so
+        // gDrawRadarMarkers (8005A9C4.c:130-140) never emits a triangle for an outpost lane and the
+        // recolour stays invisible on the radar. That is a property of the authored mask, not a port gap.
+        var drawn = RadarMarkers.DrawRadarMarkers(new RadarReference(0, 0, 0), side: 0, frameTime: 0x100, node);
+        Assert.Equal(2, drawn.Triangles.Count);                          // lanes 0 and 1 only
+    }
+
     [RetailFact]
     public void LiveHostBuildHudFeedsTheAttachedMarkerNodeIntoTheRadar()
     {
