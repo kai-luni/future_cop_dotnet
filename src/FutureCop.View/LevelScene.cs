@@ -3612,13 +3612,15 @@ public sealed partial class LevelScene
 
     /// <summary>
     /// Maps the jitter pair the last camera update drew (<see cref="ChaseCameraState.ShakeOffsets"/>)
-    /// onto the orbit camera. Retail draws both <c>func_80019668</c> values inside
-    /// <c>gUpdateChaseCamera</c>, once per camera update (<c>gUpdatePlayerEntity.c:292</c>), so this
-    /// render-time mapping must not draw: it would add a pair per rendered view and shift the
-    /// primary stream (todo 247).
+    /// onto the orbit camera, while the charge is live: <c>gUpdateChaseCamera.c:516-533</c> enters its
+    /// jitter block only when <c>info-&gt;shake != 0</c>. Retail draws both <c>func_80019668</c> values
+    /// inside the update, once per camera update (<c>gUpdatePlayerEntity.c:292</c>), so this
+    /// render-time mapping must not draw: it would add a pair per rendered view and shift the primary
+    /// stream (todo 247).
     /// </summary>
     private static LevelCamera ApplyCameraShake(LevelCamera camera, ChaseCameraState chase)
     {
+        if (chase.Shake == 0) return camera;
         var (axis64, axis58) = chase.ShakeOffsets;
         if (axis64 == 0 && axis58 == 0) return camera;
         double yaw = ((camera.Yaw + axis64 * ShakeDegreesPerJitter) % 360.0 + 360.0) % 360.0;
