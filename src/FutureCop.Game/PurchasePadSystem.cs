@@ -1329,12 +1329,15 @@ public sealed class PurchasePadSystem
         if (pad.IsRetired || !pad.IsEnabled)
             return new PurchaseResult(false, false, 0, before, before);
 
-        // Retail activates purchase pads by zone occupancy or entity contact, not a use button.
-        // gUpdateMapZoneTriggers.c:119-172 passes only the node and target to gTestMapZoneTrigger.c:84-108.
-        // gDispatchTriggerAttachmentEntity.c:104-122 uses gTestEntityFieldMatch.c:58-127 for message 10
-        // and applies the contact on message 11. The controller word decoded in
-        // gRunSoloSessionFrame.c:136 (split screen: gRunSessionFrame.c:186) is for the map/view
-        // toggle, not these gates.
+        // Zone occupancy alone does not spend: both entries reject a type-1 target while the contacted
+        // player's own control-block special phase is off the L1 press edge. Type 95 (map zone):
+        // gTestMapZoneTrigger.c:102 (`other->ptrAC->unk40 != 0` under flag bit 0x04) returns before the
+        // script call at :106. Type 14 (trigger attachment): gDispatchTriggerAttachmentEntity.c:105-109
+        // feeds ((unkA0 >> 2) & 1) into the gTestEntityFieldMatch.c:110-125 sweep of each D_8009FA58
+        // entry's unkAC->unk40, and message 11 runs the contact and its script
+        // (gApplyTriggerAttachmentContact.c:100-103). The phase comes from the player's own translated
+        // pad word (gWeaponSlotInput.c:61-65, gDecodeButtonEdge.c:43-55, L1 = 0x02000000 at
+        // gMapPadButtons.c:71); the map/view toggle word of gRunSessionFrame.c:186 is a different one.
         if (pad.Kind == PurchasePadKind.TriggerAttachment)
         {
             // Type 14 (gDispatchTriggerAttachmentEntity.c:104-109, message 10): the authored selector

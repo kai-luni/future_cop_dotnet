@@ -10,7 +10,9 @@ namespace FutureCop.Assets.Tests;
 /// retail's kind-7 lob shot - gWeaponFireDispatch.c:248-254 routes actions 4/0x14 to gSpawnLobShot
 /// (func_8005E9E4), which queues a kind-7 entity (gSpawnLobShot.c:91, handler D_80036E6C =
 /// func_80036E6C). The launch vector comes from gSolveLobVector(def + 0x12 &lt;&lt; 4, out, pos,
-/// posB, def + 0x16 &lt;&lt; 4) (gSpawnLobShot.c:97-98,:113), and the launch position itself is lifted
+/// posB, def + 0x16 &lt;&lt; 4) (gSpawnLobShot.c:97-98,:113), where def + 0x12 is the registry word
+/// gRegistryLoad already divided by 300 (gRegistryLoad.c:85-86 -> gScaleDefinitionSubrecordFields.c:33:
+/// the shipped 4096 is solved as 13), and the launch position itself is lifted
 /// by <c>(*p)-&gt;unk34-&gt;unk14 &lt;&lt; 4</c> before both the solver and the request see it
 /// (:110-111): <c>*p</c> is the record's first resource (the projectile model), its +0x34 is the
 /// frame table and the s16 at +0x14 is frame 0's collision radius - the same word func_80013AF0
@@ -23,10 +25,13 @@ namespace FutureCop.Assets.Tests;
 /// gApplyRadialContactDamage(position, +0x1A, +0xB0, +0xC0) (gUpdateLinkedDamageSource.c:62-64),
 /// where +0x1A = def + 0x0C and +0xB0 = def + 0x0E &lt;&lt; 4 (gSpawnLobShot.c:93/:97 -&gt;
 /// gInitLinkedProjectile.c:132/:134). Message 6 arrives before the world tick that moves the entity
-/// (gRunSoloSessionFrame:180 vs :183), so the blast runs on the frame the shot still holds the
-/// previous position, including the launch point, and never at the retirement point. These tests
-/// drive the production fire path (pad -&gt; LevelScene.AdvanceSoloFrame -&gt; LevelWeapons) and assert
-/// the retail lift, range and blast cadence.
+/// (gRunSoloSessionFrame:180 vs :183), so a blast always uses the position the shot still holds from
+/// the previous step, never the position that step sweeps it to. Because the floor-ray end keeps the
+/// pre-step position (:144-149), the frame that retires the shot blasts from the very position it
+/// held while flying, and the retirement position appended to the recorded flight duplicates that
+/// last blast centre instead of adding one. These tests drive the production fire path (pad -&gt;
+/// LevelScene.AdvanceSoloFrame -&gt; LevelWeapons) and assert the retail lift, launch, landing and
+/// blast cadence.
 /// </summary>
 public sealed class GrenadeSlot3Tests
 {
@@ -98,6 +103,11 @@ public sealed class GrenadeSlot3Tests
         var half = record.HalfA;
         Assert.Equal(4, half.Action); // gWeaponFireDispatch.c:248-249: action 4 -> gSpawnLobShot
         Assert.True(half.DamageWord > 0); // def + 0x0E, the blast radius word << 4
+        // The file word is 4096; gRegistryLoad.c:85-86 -> gScaleDefinitionSubrecordFields.c:33
+        // leaves 4096 / 300 = 13 in the registry copy that gSpawnLobShot.c:113 reads (lh +0x06 << 4).
+        Assert.Equal(4096, half.SpeedWord);
+        Assert.Equal(13, half.RegistrySpeedWord);
+        Assert.Equal(0xC00, half.ArcWord); // def + 0x16 is not rescaled at load
 
         // gSpawnLobShot.c:110 lifts the launch by (*p)->unk34->unk14 << 4: the projectile model's
         // frame-0 radius word (func_80013AF0 reads model + 0x34, lh +0x14 << 4, into the instance
@@ -120,38 +130,41 @@ public sealed class GrenadeSlot3Tests
         // The shot is a kind-15/lob mover, and its launch direction is exactly
         // gSolveLobVector(def + 0x12 << 4, pos, posB, def + 0x16 << 4) normalized: the solver starts
         // at the *lifted* position (:110 precedes :113) and aims at posB, which
-        // gWeaponFireDispatch.c:146-150 built from the unlifted muzzle plus the owner axis.
-        //
-        // Port-level characterisation, not retail parity: with the shipped speed word 4096 (s1 =
-        // 0x12C0000) the reciprocal d = MULU16(0xC000, 0x80000000 / q) truncates to 1, so s0 = 0 and
-        // the a0 rescale divides by zero at 0x8005E8F8 - a `divu` that retail guards with `bnez` and
-        // `break 7` (0x8005E8FC / 0x8005E904). Divu's 0xFFFFFFFF there collapses the elevation to
-        // phi = 0, which is where this flat launch comes from. What retail does with that break is
-        // unresolved (docs/todo/114), so this pins the port's current behaviour only.
+        // gWeaponFireDispatch.c:146-150 built from the unlifted muzzle plus the owner axis. With the
+        // registry word 13 the reciprocal chain keeps s0 positive, so none of the seven guarded
+        // `divu`s sees a zero divisor; LobAndBeamTests pins this very call against the retail machine
+        // code (velocity 28821, 55344, -354 for the muzzle of this scene).
         Assert.True(kind15);
-        var expected = LobMotion.Solve(half.SpeedWord << 4,
-            new[] { shot.Muzzle.X, shot.Muzzle.Y, shot.Muzzle.Z },
-            new[] { weapons.LastMuzzle.X + walker.AxisX, weapons.LastMuzzle.Y + walker.AxisY,
-                weapons.LastMuzzle.Z + walker.AxisZ },
-            half.ArcWord << 4);
+        var origin = new[] { shot.Muzzle.X, shot.Muzzle.Y, shot.Muzzle.Z };
+        var aim = new[] { weapons.LastMuzzle.X + walker.AxisX, weapons.LastMuzzle.Y + walker.AxisY,
+            weapons.LastMuzzle.Z + walker.AxisZ };
+        var velocity = LobMotion.Solve(half.RegistrySpeedWord << 4, origin, aim, half.ArcWord << 4);
+        var expected = velocity.ToArray();
         MechMath.Normalize(expected);
         Assert.Equal(expected, spawnDirection);
+        // A steep mortar lob: the vertical word dominates the planar one (|cos| * s1 vs sin * s1 of
+        // func_8005E624, elevation from the "1 + sqrt" root), and the planar part points along +x,
+        // the facing axis.
+        Assert.True(velocity[1] > velocity[0] && velocity[0] > 0,
+            $"not a steep lob along the facing axis: ({velocity[0]}, {velocity[1]}, {velocity[2]})");
 
-        // The shot flies more than one step and is retired by the 0x58000 planar leash of
-        // gHandleProjectileMsg.c:158-160, not while still inside it: the last position it holds before
-        // the retiring step is inside the leash, the retirement position is outside it.
+        // Flight: gStepBurstProjectileMotion.c:136-138 bends the rise into a fall, the shot never
+        // leaves the 0x58000 leash of gHandleProjectileMsg.c:158-160, and it ends on the floor-testing
+        // ray of :144-149, which keeps the pre-step position - so the retirement position equals the
+        // last position it held, unlike a leash retirement that happens after a step outward.
         Assert.True(positions.Count >= 3, "the shot retired before flying: " + positions.Count + " steps");
-        int before = EnemyMath.ApproxDistanceXz(new[] { positions[^2].X, positions[^2].Y, positions[^2].Z },
-            new[] { firer.X, firer.Y, firer.Z });
-        int after = EnemyMath.ApproxDistanceXz(new[] { positions[^1].X, positions[^1].Y, positions[^1].Z },
-            new[] { firer.X, firer.Y, firer.Z });
-        Assert.True(before <= LobShotLeash, $"shot stepped past the leash already at {before:X}");
-        Assert.True(after > LobShotLeash, $"shot retired inside the leash at {after:X}");
+        Assert.True(positions[1].Y > positions[0].Y, "the shot does not rise on its first step");
+        int apex = positions.Max(p => p.Y);
+        Assert.True(apex > positions[0].Y && positions[^1].Y < apex, "the flight has no apex");
+        foreach (var p in positions)
+            Assert.True(EnemyMath.ApproxDistanceXz(new[] { p.X, p.Y, p.Z }, new[] { firer.X, firer.Y, firer.Z })
+                <= LobShotLeash, $"shot left the leash at ({p.X:X}, {p.Z:X})");
+        Assert.Equal(positions[^2], positions[^1]);
         Assert.DoesNotContain(shot, weapons.Shots);
     }
 
     [ConftFact]
-    public void Slot3LobShotBlastsOnEveryFlightFrameAndNeverAtTheRetirementPoint()
+    public void Slot3LobShotBlastsOnEveryHeldFlightFrameAndNeverAtTheSweptPosition()
     {
         // Pass 1: fly the production shot once and record the position of every frame plus the
         // retirement position (FireSlot3AndFly).
@@ -195,19 +208,22 @@ public sealed class GrenadeSlot3Tests
         AssertBlasts(atRetirement);
         AssertBlasts(inside);
         AssertBlasts(beyond);
-        // The sharp pair: the launch point is blasted on the frame the shot still sits there, and
-        // the retirement point never is, because message 6 runs before the step that retires it.
-        Assert.Single(atLaunch.Hits);
-        Assert.Single(atSecond.Hits);
-        Assert.Empty(atRetirement.Hits);
-        Assert.Single(inside.Hits);
-        Assert.Empty(beyond.Hits);
+        // The exact counts above are the cadence: one blast per held frame, none for the retirement
+        // position. The steep retail lob climbs almost in place, so the launch point stays inside
+        // the radius for many frames; the shot ends on the floor ray holding its pre-step position,
+        // so the retirement point is a held position too and gets exactly its held-frame blasts -
+        // a blast at the swept/retirement position would add one more hit there.
+        Assert.True(atLaunch.Hits.Count > 1, "the launch point is blasted only once");
+        Assert.Equal(flight[^2], flight[^1]);
+        Assert.NotEmpty(inside.Hits);
 
-        // Linear falloff of func_800410BC at the same frame: 0x1000 off the centre is weaker.
-        var hit = Assert.Single(atLaunch.Hits);
-        var innerHit = Assert.Single(inside.Hits);
+        // Linear falloff of func_800410BC on the launch frame (the first hit of both targets):
+        // 0x1000 off the centre is weaker than the centre itself.
+        var hit = atLaunch.Hits[0];
+        var innerHit = inside.Hits[0];
         Assert.True(hit.Amount > 0);
-        Assert.Equal(unchecked((short)(atLaunch.MaxHealth - hit.Amount)), atLaunch.Health);
+        Assert.Equal(unchecked((short)(atLaunch.MaxHealth - atLaunch.Hits.Sum(h => h.Amount))),
+            atLaunch.Health);
         Assert.Equal(weapons.BeamSourceWord & 0xFFFFu, hit.SourceWord);
         Assert.True(innerHit.Amount > 0 && innerHit.Amount < hit.Amount,
             $"falloff broken: d=0 -> {hit.Amount}, d=0x1000 -> {innerHit.Amount}");

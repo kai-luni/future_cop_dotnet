@@ -136,7 +136,7 @@ Retail shows **no prompt, no icon and no highlight** for these pads:
   (`gDispatchTriggerAttachmentEntity.c:104-120`).
 - The in-game HUD is fully enumerated at `gDrawInGameHud.c:176-313`: health bars, score block,
   four counters, objective label, stage line, markers. There is no purchase text and no pad icon to
-  port, which is the same `no original draw path` the todo-111 prompt acceptance is stuck on.
+  port, which is the same `no original draw path` that closed the todo-111 prompt acceptance.
 - The cues the original does give, and which the port reproduces:
   the base's model-62 pad plates (drawn as `SceneProps`, `LevelScene.cs:3078-3106`; their facing is
   todo 184's open defect, not a missing control) and the two type-`0x0B` generator props that the
@@ -160,9 +160,11 @@ and models 35/36 inside their own pad's trigger box. RED arm: deleting the `op 6
 
 - **Both attempts land on the same verdict, so what is left is one playtest question: at which bank
   did the failed purchase happen?** Neither retail nor the port tells a player that a pad needs
-  `> 49` credits: there is no prompt, no icon and no highlight in the original. Todo 111 owns the
-  press-vs-standing prompt (`docs/todo/111-purchase-needs-a-button.md`, acceptance still open: `no
-  original draw path found`); a heavy-pad hint invented here would not be original behaviour and must
+  `> 49` credits: there is no prompt, no icon and no highlight in the original. Todo 111 settled the
+  press-vs-standing question (a fresh L1 edge spends, zone occupancy does not) and closed on the same
+  `no original draw path` finding - the solo frame draws only the in-game HUD, the status text and the
+  demo banner (`build/us/superai_partial/future_cop_partial_targets/sources/func_800271A4.c:124,141,158,163`).
+  A heavy-pad hint invented here would not be original behaviour and must
   not be added. Below `50` the pad staying dark is the correct routing - above `50` the only cue is
   the small generator prop, which may not read as a control. The replay has to record the mission,
   the bank value at the refused purchase and whether the two type-`0x0B` props were on the pads.

@@ -1,9 +1,10 @@
-# Radar: direction and distance of the white arrow still unexplained
-
 ## Problem
 
 In the playtest the white radar arrow points in the wrong direction and sits too
-far away from the player's own mech. The cause is still open.
+far away from the player's own mech. The cause is explained: the mark is the
+retail HUD-relative heading tick on the radar ring, never an arrow on the mech
+(Implementation, delivered by 090ec57); only Kai's live-window confirmation
+remains (Status).
 
 ## Evidence
 
@@ -12,8 +13,10 @@ far away from the player's own mech. The cause is still open.
 - The side selection is correct as well: `unkC1` corresponds to the player slot that
   retail sets on spawn and uses for the radar origin (`800579D4.c:176-190`,
   `8005A9C4.c:109`).
-- The comparisons against the C vectors confirm both inputs but do not explain the
-  deviation in the rendered HUD.
+- The comparisons against the C vectors confirm both inputs. The rendered-HUD
+  deviation is explained as retail placement: every stage of the chain walk
+  (origin, endpoints, viewport offset, pixels) matches retail (Implementation,
+  090ec57; `RadarHeadingIndicatorTests`).
 
 ## Task
 
@@ -23,7 +26,15 @@ HUD transformation up to the drawn arrow position and compare with retail.
 
 ## Parity audit
 
-- **.NET vs PS1 — symptom not yet reproduced.** The current integration branch already feeds the heading and side through `InGameHud.cs:188-210`; retail selects the radar origin and emits the white heading line in `gDrawRadarMarkers.c:109-112`, reached via `gDrawInGameHud.c:202` and `gDrawTargetMarkers.c:60`. The background pass on the preceding line is separate. PR #19 contains the HUD packet/live-feed changes from `812a204`, but they do not establish that the screen-space symptom is gone. The line is a HUD-relative heading indicator, not a world-space marker expected to sit on the model.
+- **.NET vs PS1 — symptom reproduced and explained as retail behaviour.** The CONFT
+  spawn pose is the reported frame 8386 (Open, `c5f4fd3`); the chain walk matches at
+  every stage and the regression pins it (`090ec57`). The integration branch feeds
+  the heading and side through `MenuFlow.BuildHud` (`MenuFlow.cs:672-697`) into
+  `InGameHud.Markers` (`InGameHud.cs:283-297`); retail selects the radar origin and
+  emits the white heading line in `gDrawRadarMarkers.c:109-112`, reached via
+  `gDrawInGameHud.c:202` and `gDrawTargetMarkers.c:60`. The background pass on the
+  preceding line is separate. The line is a HUD-relative heading indicator, not a
+  world-space marker expected to sit on the model.
 - **Resolution.** Capture the same CONFT location, heading and side in both builds. Identify whether the reported white mark is the heading `LINE_F2` or a different primitive. Compare radar origin, vector endpoints, viewport offset and final pixels in that order. Change only the first differing stage; if the matched outputs agree, document the HUD-relative placement as retail behaviour.
 - **Reuse.** `leaf_scene_harness.c` (`8005A9C4`) and `hud-radar.vectors`/`radar-markers.vectors` cover packet arithmetic and side selection. Keep the existing `RadarMarkerTests.DrawRadarMarkers_SelectsOriginHeadingAndTwoPlayerPartnerBearing` baseline.
 - **New tests.** Pin the reported frame through `MenuFlow` and the real HUD painter, checking both origin and line endpoints/raster at non-cardinal headings. Add a matching retail capture and prove the test catches a wrong rotation or offset. The fixtures alone do not replace the game-window comparison.
@@ -36,7 +47,27 @@ HUD transformation up to the drawn arrow position and compare with retail.
 
 ## Status
 
-Symptom explained as retail behaviour and pinned by a regression; awaiting Kai's live-window confirmation.
+Code acceptance met (reproduction documented in Open via `c5f4fd3`: retail
+PCSX-ReARMed CONFT frames 8386/8623 with walker angle, player slot and line
+pixels; chain walk and mutation-proven regression delivered by `090ec57`:
+`RadarHeadingIndicatorTests.ReportedFramesPinTheHeadingLineThroughMenuHudAndPainter`
+pins both reported frames plus heading 341 through `MenuFlow.BuildHud` and the
+real painter — 2/2 green at base `1873c7a`, including the
+`RadarMarkerTests.DrawRadarMarkers_SelectsOriginHeadingAndTwoPlayerPartnerBearing`
+baseline); only Kai's personal playtest remains.
+
+In-game checklist (`tools/FcMainMenu`, retail disc, 1 PLAYER CONFT):
+
+- Start CONFT (Down, Down, Enter x5) and look at the left radar ring at the
+  spawn pose: the grey/white heading tick sits ON the ring, 24..30 px from the
+  radar centre (pixels x=10..16, y=44 at 320x240) — not on the mech model.
+- Turn with Left/Right: the tick rotates around the radar centre with the
+  heading and never attaches to the mech; "too far from the mech" is the
+  retail HUD-relative placement.
+- The red centre marker is a separate primitive; do not mistake it for the
+  white/grey heading tick.
+- Confirm the live window shows the same retail placement (tick on the ring,
+  rotating with the heading). If it does, this todo can be closed.
 
 ## Implementation
 

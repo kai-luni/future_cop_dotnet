@@ -279,8 +279,8 @@ public sealed class SpawnTableFactory
         // runs at its own position and +0x30 its radius (gApplyRadialContactDamage, func_800410BC,
         // with D_8009F374 as the source record). A non-positive radius sends the object message 9
         // instead, which the kind handlers forward to gHandleObjectEventMessages: that needs the
-        // table objects' func24 chain, which the port does not keep (see
-        // docs/todo/97-unported-weapon-actions.md).
+        // table objects' func24 chain, which the port does not keep, so the message-9 branch has
+        // no consumer here.
         if (_table.GetSpawnRecordCell(row, type) is { Unk2E: not 0 } cell && cell.Unk30 > 0)
             OnRadialContact?.Invoke(position, cell.Unk2E, cell.Unk30);
         // :419-421 links the object, :424-478 plays its sound - before the child chain below.

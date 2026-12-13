@@ -7,8 +7,8 @@ the hover state; the port computes the loop id and calls a hook nobody listens t
 
 - Retail: `gTickHoverPhysics.c:234` drives `gSetEntityLoopingSound` (`func_800471C4`) with
   the hover loop ids `0x28`/`0x29`/`0x2A` depending on drive/lift state.
-- Port: `MechHover.cs:60` and `MechPlayer.cs:82` call `SetLoopingSound`
-  (`MechWorld.cs:102-113`, with track `0xFF` meaning stop). Before the fix,
+- Port: `MechHover.cs:62` and `MechPlayer.cs:83` call `SetLoopingSound`
+  (`MechWorld.cs:108-123`, with track `0xFF` meaning stop). Before the fix,
   `git grep -n "LoopingSound\s*=" -- src tools` showed no production assignment, only tests.
 - Retail: `gSetEntityLoopingSound` (`src/game/platform/gSetEntityLoopingSound.c`) returns for an
   unchanged track, stops the stream's handle, records the track, returns for `0xFF`, otherwise
@@ -24,7 +24,7 @@ the hover state; the port computes the loop id and calls a hook nobody listens t
 
 ## Parity audit
 
-- **.NET vs PS1 — wiring present; window audibility unverified.** `LevelScene.cs:1572` forwards track changes to `SfxMixer.SetEntityLoop`; `HoverEngineAudioTests` exercises the scene/mixer. This supersedes the earlier missing-hook evidence. The retail references remain `gTickHoverPhysics.c:234` and `gSetEntityLoopingSound` (`800471C4`).
+- **.NET vs PS1 — wiring present; window audibility unverified.** `LevelScene.cs:2339` (`AttachWalker`) forwards track changes to `SfxMixer.SetEntityLoop`; `HoverEngineAudioTests` exercises the scene/mixer. This supersedes the earlier missing-hook evidence. The retail references remain `gTickHoverPhysics.c:234` and `gSetEntityLoopingSound` (`800471C4`).
 - **Resolution.** No new implementation justified. In the actual FcMainMenu window check idle, drive, lift and stop after returning to walker; if PCM is present but inaudible, inspect host output rather than changing hover timing.
 - **Reuse.** `leaf_spu_r3_harness.c:433` gives same-track/no-op and `0xFF` stop semantics. Keep `MechLoopingSoundParityTests` and `HoverEngineAudioTests` for routing and PCM.
 - **New tests.** No new automated case until the window check identifies a gap; record host, mission and the four observed states. Do not equate mixer PCM with an audible device result.
@@ -38,7 +38,25 @@ the hover state; the port computes the loop id and calls a hook nobody listens t
 
 ## Status
 
-IN_PROGRESS (task/1205b-91). Delivered in `95c12ae`; the window playtest is the only open item.
+Code acceptance met (delivered in `95c12ae`, ancestor of base `1873c7a`;
+`HoverEngineAudioTests.SceneMixesIdleDriveAndLiftUntilTheWalkerMorphFinishes` plus the five
+`MechLoopingSoundParityTests` pass 6/6 with `FC_REQUIRE_RETAIL=1` on task/1213-91, exit 0;
+full retail suite green at this base: Assets 4885 passed / 0 failed / 0 skipped, Gpu 144/0/0);
+only Kai's personal playtest remains.
+
+In-game checklist (`tools/FcMainMenu` with the retail disc):
+
+1. Precinct Assault 1P (menu entry 3), map CONFT (`PA/CONFT.MIS`, the proving-test mission).
+2. Transform to hover: press both Shift keys together (the L1+R1 chord).
+3. Idle, hands off: a steady engine loop must be audible (track `0x28`).
+4. Hold Up arrow (drive): the loop must switch to the drive engine sound (`0x29`) and keep
+   looping without restarting while held.
+5. Hold Z (Square, lift): the loop must switch to the lift sound (`0x2A`).
+6. Release all keys: back to the idle loop.
+7. Both Shift keys again: the engine loop must stop when the reverse morph to walker
+   finishes, leaving silence (no lingering loop).
+8. If PCM is present but inaudible, inspect the host output (`pw-play`/PipeWire), not the
+   hover timing.
 
 ## Implementation
 

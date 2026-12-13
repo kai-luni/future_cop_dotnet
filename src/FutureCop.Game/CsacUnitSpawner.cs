@@ -1321,8 +1321,9 @@ public sealed class CsacUnitSpawner
                 unit.ArmLinkedPropAttack(attackWorld);
             // gInitObjectFromDef.c:399-401: st->unk40 (tACT +0x40) bit 0x10 registers the prop as a
             // ground object. No shipped Csac linked-prop record opens this gate (the only shipped
-            // record with the bit is the Cact type-6 M4A1 163, loaded by CactLinkedPropLoader);
-            // see docs/todo/123-ground-object-query-scope.md.
+            // record with the bit is the Cact type-6 M4A1 163, loaded by CactLinkedPropLoader); the
+            // census is recorded with the close of todo 123 (commit 8149623), whose residual
+            // ground-object sites live in docs/todo/253-ground-object-residual-sites.md.
             if ((slot.Record.U8(0x40) & 0x10) != 0)
                 _registry?.RegisterGroundObject(GroundObjectEntry.ForEntity(unit, placement.GunModel,
                     0, unit.GroundObjectPose));

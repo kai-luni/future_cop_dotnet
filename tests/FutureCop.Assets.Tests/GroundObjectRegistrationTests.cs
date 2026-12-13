@@ -8,8 +8,9 @@ namespace FutureCop.Assets.Tests;
 
 /// <summary>
 /// The non-elevator registration sites of <c>gRegisterGroundObject</c> (<c>func_8006314C</c>) and
-/// their coupling to the active-set cull, todo 123. No shipped Csac record opens the gates tested
-/// here (see the Evidence of <c>docs/todo/123-ground-object-query-scope.md</c>), so every record
+/// their coupling to the active-set cull. No shipped Csac record opens the gates tested here: the
+/// shipped census is recorded with the close of todo 123 (commit 8149623), and the residual
+/// ground-object sites live in <c>docs/todo/253-ground-object-residual-sites.md</c>. So every record
 /// here is synthetic and is fed through the production loader of its path; the shipped sites are
 /// covered by <see cref="ShippedGroundObjectRegistrationTests"/>.
 /// </summary>
