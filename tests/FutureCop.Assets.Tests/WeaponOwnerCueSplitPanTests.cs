@@ -22,7 +22,7 @@ namespace FutureCop.Assets.Tests;
 /// WeaponSoundTriggered, and the subscription plays through <see cref="LevelScene.PlayWeaponSound"/>
 /// - the same HandleWeaponSound boundary the desktop and Tizen hosts use - into the level mixer.
 /// Player 2 has no ported weapon fire or form change yet (LevelScene.StepSecondPlayer), so the
-/// 0x7F side of these cues stays open (docs/todo/237, Open).
+/// 0x7F side of these cues stays open (docs/todo/258, Open).
 /// </summary>
 public sealed class WeaponOwnerCueSplitPanTests
 {
