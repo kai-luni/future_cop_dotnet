@@ -375,6 +375,73 @@ public sealed class SplitScreenViewTests
     }
 
     /// <summary>
+    /// T6b: the frame the host hands to the window is the split frame of gRunSessionFrame.c:236-313:
+    /// each sub-screen is drawn from its own player's camera and carries its own slot's
+    /// gDrawInGameHud. Turning player 1's camera moves the left sub-screen only, turning player 2's
+    /// moves the right one only, so a solo frame or the same camera in both passes cannot pass; the
+    /// armour gauge of each half reads that player's own entity +0x1C (80058210.c:101,
+    /// gDrawInGameHud), so halving one player's health repaints only that player's half and slot 0's
+    /// HUD in both halves cannot pass either.
+    /// </summary>
+    [ConftFact]
+    public void HostFrameDrawsEachPlayersOwnViewAndHud()
+    {
+        var flow = SplitSession();
+        var level = flow.Level!;
+        var bgrx = new byte[W * H * 4];
+        void Draw() => flow.RenderScene(bgrx, 1);
+        Draw();
+        var both = Snapshot(level.Rgb);
+        Assert.True(NonBlankPixels(both, 0, Half) > 1000, "left sub-screen is empty");
+        Assert.True(NonBlankPixels(both, Half, W) > 1000, "right sub-screen is empty");
+
+        var first = flow.Camera;
+        var second = flow.SecondCamera;
+        flow.Camera = first with { Yaw = (first.Yaw + 90.0) % 360.0 };
+        Draw();
+        var firstTurned = Snapshot(level.Rgb);
+        Assert.False(SameColumns(both, 0, firstTurned, 0, Half),
+            "player 1's camera does not reach the left sub-screen");
+        Assert.True(SameColumns(both, Half, firstTurned, Half, Half),
+            "player 1's camera reached the right sub-screen");
+        flow.Camera = first;
+
+        flow.SecondCamera = second with { Yaw = (second.Yaw + 90.0) % 360.0 };
+        Draw();
+        var secondTurned = Snapshot(level.Rgb);
+        Assert.False(SameColumns(both, Half, secondTurned, Half, Half),
+            "player 2's camera does not reach the right sub-screen");
+        Assert.True(SameColumns(both, 0, secondTurned, 0, Half),
+            "player 2's camera reached the left sub-screen");
+        flow.SecondCamera = second;
+
+        short secondHealth = level.SecondPlayerUnit!.Health;
+        Assert.True(secondHealth > 2, "player 2 has no health word to halve");
+        level.SecondPlayerUnit.Health = (short)(secondHealth / 2);
+        Draw();
+        var secondHurt = Snapshot(level.Rgb);
+        Assert.False(SameColumns(both, Half, secondHurt, Half, Half),
+            "player 2's health does not reach the right half's HUD");
+        Assert.True(SameColumns(both, 0, secondHurt, 0, Half),
+            "player 2's health reached the left half's HUD");
+        level.SecondPlayerUnit.Health = secondHealth;
+
+        short firstHealth = level.PlayerUnit!.Health;
+        Assert.True(firstHealth > 2, "player 1 has no health word to halve");
+        level.PlayerUnit.Health = (short)(firstHealth / 2);
+        Draw();
+        var firstHurt = Snapshot(level.Rgb);
+        Assert.False(SameColumns(both, 0, firstHurt, 0, Half),
+            "player 1's health does not reach the left half's HUD");
+        Assert.True(SameColumns(both, Half, firstHurt, Half, Half),
+            "player 1's health reached the right half's HUD");
+        level.PlayerUnit.Health = firstHealth;
+
+        Draw();
+        Assert.True(both.AsSpan().SequenceEqual(level.Rgb), "the restored frame differs from the first one");
+    }
+
+    /// <summary>
     /// T7: kind-0x5E periodic particle point tiles are drawn in both split passes (todo 213).
     /// The CONFT fire replay spawns live emitters through the production path; player 2 stands at a
     /// distinct ground position nearby so both passes see the emitters from their own pass origin.
