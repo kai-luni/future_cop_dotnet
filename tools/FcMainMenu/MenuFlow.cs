@@ -71,6 +71,7 @@ public sealed class MenuFlow
     private readonly uint[] _padWords = new uint[2];
     private double _pendingWalkerTicks;
     private double _tickRemainder;
+    private double _frontEndTickRemainder;
     private int _maxHealth;
     private int _maxHealthSecond;
 
@@ -112,6 +113,10 @@ public sealed class MenuFlow
     public event Action<WeaponSoundEvent>? WeaponSoundTriggered;
     /// <summary>Raised after level locomotion/weapons advance by retail ticks (for 30-tick loop expiry).</summary>
     public event Action<int>? LevelTicksAdvanced;
+    /// <summary>Raised once per front-end frame with that frame's retail tick delta, so the host can
+    /// run func_800462D0 (gUpdateSoundVoiceAssignments) on the front-end mixer
+    /// (gRunInteractiveScreenLoop.c:57-59).</summary>
+    public event Action<int>? FrontEndTicksAdvanced;
 
     /// <param name="missionDirectory">Directory of the Precinct Assault maps; default is the disc
     /// layout, i.e. "PA" next to the "CW" directory that holds <paramref name="frontEndPath"/>.</param>
@@ -626,6 +631,26 @@ public sealed class MenuFlow
             Screen = MenuScreen.Results;
             MatchEnded?.Invoke();
         }
+    }
+
+    /// <summary>
+    /// Advances one front-end frame by the elapsed seconds and raises
+    /// <see cref="FrontEndTicksAdvanced"/> with the frame's retail tick delta. Retail's interactive
+    /// screen loop (gRunInteractiveScreenLoop, func_80027EE4, gRunInteractiveScreenLoop.c:49-60) runs
+    /// gUpdateSoundVoiceAssignments (func_800462D0) every front-end frame before
+    /// gUpdateAndDrawFrontEndMenu, so menu voices age and their D_8009F744 priorities decay by the
+    /// frame delta (gUpdateSoundVoiceAssignments.c:153-173, :216-225). The delta is carried like
+    /// <see cref="Advance"/>'s frame clock and clamped by the mixer (0..0x12C); the scene's own frame
+    /// loop runs that update on the level mixer, so a frame of the scene is not a front-end frame.
+    /// </summary>
+    public void AdvanceFrontEnd(double seconds)
+    {
+        if (Screen == MenuScreen.Scene || !double.IsFinite(seconds) || seconds <= 0) return;
+        _frontEndTickRemainder += seconds * RetailClock.TicksPerSecond;
+        int frameTicks = (int)_frontEndTickRemainder;
+        _frontEndTickRemainder -= frameTicks;
+        if (frameTicks <= 0) return;
+        FrontEndTicksAdvanced?.Invoke(frameTicks);
     }
 
     /// <summary>

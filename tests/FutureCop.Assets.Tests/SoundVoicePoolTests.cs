@@ -678,4 +678,160 @@ public sealed class SoundVoicePoolTests
         var after = mixer.ActiveVoices.Single(v => v.Generation == played.Generation);
         Assert.Equal(played.Priority - frameTicks, after.Priority);
     }
+
+    // ------------------------------------------------ front-end frames: one func_800462D0 per menu frame
+
+    /// <summary>Front-end mixer wiring of a host's program source: the front-end frame event
+    /// (<c>FrontEndTicksAdvanced</c>) must be stepped into a mixer, once.</summary>
+    private static bool HostStepsFrontEndVoices(string programPath) =>
+        System.Text.RegularExpressions.Regex.IsMatch(File.ReadAllText(programPath),
+            @"FrontEndTicksAdvanced\s*\+=[^;]*Step");
+
+    [Fact]
+    public void EveryHostStepsTheFrontEndMixerFromTheFrontEndFrameEvent()
+    {
+        // gRunInteractiveScreenLoop.c:57-59 runs func_800462D0 every front-end frame, so both hosts
+        // must step the front-end mixer from the frame delta MenuFlow raises.
+        foreach (var host in new[] { new[] { "tools", "FcMainMenu", "Program.cs" },
+                                     new[] { "tools", "FcMainMenu.Tizen", "Program.cs" } })
+            Assert.True(HostStepsFrontEndVoices(RepoFile(host)), $"{string.Join('/', host)} never steps the front-end mixer");
+    }
+
+    [RetailFact]
+    public void FrontEndFrameDecaysHeldMenuVoicesByTheFrameTicksOnce()
+    {
+        // Host path: MenuFlow raises one frame event per front-end frame and the host steps the
+        // front-end mixer with it (tools/FcMainMenu/Program.cs, tools/FcMainMenu.Tizen/Program.cs).
+        // func_800462D0 subtracts the clamped frame delta once from every positive D_8009F744
+        // priority (gUpdateSoundVoiceAssignments.c:153-173, :216-225), and no front-end frame runs it
+        // twice: a doubled update would decay the voice by two frames' ticks.
+        string fe = Path.Combine(LevelTerrainTests.FindDisc()!, "CW", "FE.MIS");
+        var flow = new FcMainMenu.MenuFlow(fe, FcMainMenu.SceneKind.Level, TextWriter.Null, TextWriter.Null);
+        var menu = new SoundMixer(SoundBank.FromMisFile(fe), MenuMusic.SampleRate);
+        var ticks = new List<int>();
+        flow.FrontEndTicksAdvanced += t => { ticks.Add(t); menu.StepTicks(t); };
+        flow.MenuSoundTriggered += id => menu.PlayEffect(id);
+
+        flow.HandleKey(116); // Down: the main menu's SINGLE PLAYER move (MenuFlow.MenuSoundMove 0x46)
+        var played = Assert.Single(menu.ActiveVoices);
+        var entry = SoundBank.FromMisFile(fe).LookupHigh(FcMainMenu.MenuFlow.MenuSoundMove)!;
+        Assert.Equal(0x40 + (entry.Flags4 << 4) + SoundMixer.ClassOnePriorityBonus, played.Priority);
+
+        for (int i = 0; i < 3; i++) flow.AdvanceFrontEnd(1.0 / 60);
+        Assert.Equal(new[] { RetailClock.TicksPerFrame, RetailClock.TicksPerFrame, RetailClock.TicksPerFrame }, ticks);
+        var after = menu.ActiveVoices.Single(v => v.Generation == played.Generation);
+        Assert.Equal(played.Priority - 3 * RetailClock.TicksPerFrame, after.Priority);
+    }
+
+    [Fact]
+    public void TvTimerTicksTheFrontEndVoiceUpdateOncePerMenuFrame()
+    {
+        // The Tizen host reaches the front-end frame through TvLevelControl.Tick (NUI timer), which is
+        // the only timer tick that runs while the front end, not a level, is on screen.
+        var flow = new FcMainMenu.MenuFlow("FE.MIS", FcMainMenu.SceneKind.Level, TextWriter.Null, TextWriter.Null);
+        long now = 0;
+        var control = new FcMainMenu.TvLevelControl(flow, () => now, 1_000_000);
+        var ticks = new List<int>();
+        flow.FrontEndTicksAdvanced += ticks.Add;
+
+        now += 16_667; // one 16 ms NUI timer tick
+        Assert.False(control.Tick());
+        Assert.Equal(new[] { RetailClock.TicksPerFrame }, ticks);
+        now += 16_667;
+        Assert.False(control.Tick());
+        Assert.Equal(new[] { RetailClock.TicksPerFrame, RetailClock.TicksPerFrame }, ticks);
+    }
+
+    [RetailFact]
+    public void MenuVoiceStaysAllocatedAndSilentAfterItsSampleEndsUntilASteal()
+    {
+        // Retail has no voice-end release: no code reads SPU ENDX (0x19C) and the only jal func_80046698
+        // sites are func_800457B8, func_800462D0 x2, func_80046A34, func_80046B04, func_80046E88,
+        // func_80046F9C and func_80047554 x2 (asm/us/main.s). A finished menu voice therefore keeps its
+        // pool slot - silent - until a later request steals it after func_800462D0 decayed it
+        // (gAllocPrioritySoundVoice.c:70-86).
+        string fe = Path.Combine(LevelTerrainTests.FindDisc()!, "CW", "FE.MIS");
+        var flow = new FcMainMenu.MenuFlow(fe, FcMainMenu.SceneKind.Level, TextWriter.Null, TextWriter.Null);
+        var menu = new SoundMixer(SoundBank.FromMisFile(fe), MenuMusic.SampleRate);
+        var starts = new List<bool>();
+        flow.FrontEndTicksAdvanced += ticks => menu.StepTicks(ticks);
+        flow.MenuSoundTriggered += id => starts.Add(menu.PlayEffect(id));
+
+        flow.HandleKey(116); // Down: menu move 0x46, 3976 PCM frames at 22050 Hz
+        var first = Assert.Single(menu.ActiveVoices);
+        Assert.True(starts[^1]);
+
+        // Mix past the sample end at the menu mixer's 14260 Hz: 3976 frames of PCM last 2572 frames.
+        var pcm = new short[285 * 2];
+        for (int chunk = 0; chunk < 14; chunk++)
+        {
+            Array.Clear(pcm);
+            menu.MixAdditive(pcm);
+            if (chunk >= 12) Assert.True(Rms(pcm) == 0.0, $"chunk {chunk} still carries audio");
+        }
+
+        var held = Assert.Single(menu.ActiveVoices);
+        Assert.Equal(first.Generation, held.Generation); // nothing released the finished voice
+        Assert.Equal(first.Priority, held.Priority);
+
+        // Fill the 0x46 bank to its unk14 cap of four without any decay: the finished voice keeps its
+        // slot, so the fourth request still fits and the fifth is dropped at the cap.
+        for (int i = 0; i < 3; i++) flow.HandleKey(116);
+        Assert.Equal(4, menu.ActiveVoices.Count);
+        Assert.Contains(menu.ActiveVoices, v => v.Generation == first.Generation);
+        flow.HandleKey(116);
+        Assert.False(starts[^1]);
+        Assert.Equal(4, menu.ActiveVoices.Count);
+
+        // func_800462D0 decay (one clamped 0x12C update) makes the held voices stealable; the voice
+        // whose sample ended is the oldest, so the steal takes it.
+        flow.AdvanceFrontEnd(1.0);
+        flow.HandleKey(116);
+        Assert.True(starts[^1]);
+        Assert.Equal(4, menu.ActiveVoices.Count);
+        Assert.DoesNotContain(menu.ActiveVoices, v => v.Generation == first.Generation);
+    }
+
+    [RetailFact]
+    public void FastMenuPressesWithinOneHundredTicksDropTheRequestOverTheBankCap()
+    {
+        // The four FE.MIS menu sounds sit in their own banks with unk13 = 7 and unk14 = 4, so a move
+        // voice holds priority 0x40 + (7 << 4) + 0x64 = 276 and the bank admits four of them
+        // (gAllocPrioritySoundVoice.c:70). A fifth request (176) is dropped while func_800462D0 has not
+        // decayed the bank head, and the next move after decay steals it.
+        string fe = Path.Combine(LevelTerrainTests.FindDisc()!, "CW", "FE.MIS");
+        var flow = new FcMainMenu.MenuFlow(fe, FcMainMenu.SceneKind.Level, TextWriter.Null, TextWriter.Null);
+        SoundMixer? menu = null;
+        var starts = new List<bool>();
+        flow.FrontEndTicksAdvanced += ticks => menu?.StepTicks(ticks);
+        flow.MenuSoundTriggered += id => starts.Add(menu is not null && menu.PlayEffect(id));
+
+        flow.HandleKey(116); flow.HandleKey(116); flow.HandleKey(36); // Main -> Setup, no mixer yet
+        Assert.Equal(FcMainMenu.MenuScreen.Setup, flow.Screen);
+        menu = new SoundMixer(SoundBank.FromMisFile(fe), MenuMusic.SampleRate);
+        starts.Clear();
+
+        // Four moves, one 60 Hz frame (5 ticks) apart: 20 ticks of decay, far inside 100 ticks.
+        for (int i = 0; i < 4; i++) { flow.HandleKey(116); flow.AdvanceFrontEnd(1.0 / 60); }
+        Assert.Equal(new[] { true, true, true, true }, starts);
+        Assert.Equal(4, menu.ActiveVoiceCount);
+        Assert.Equal(new[] { 276 - 20, 276 - 15, 276 - 10, 276 - 5 },
+            menu.ActiveVoices.Select(v => v.Priority).OrderBy(p => p));
+
+        flow.HandleKey(116); // fifth request at priority 176, below the bank head
+        Assert.False(starts[^1]);
+        Assert.Equal(4, menu.ActiveVoiceCount);
+
+        flow.AdvanceFrontEnd(1.0); // 300 ticks, clamped to 0x12C by func_800462D0
+        flow.HandleKey(116);
+        Assert.True(starts[^1]);
+        Assert.Equal(4, menu.ActiveVoiceCount);
+    }
+
+    private static double Rms(ReadOnlySpan<short> pcm)
+    {
+        double sum = 0;
+        for (int i = 0; i < pcm.Length; i++) sum += (double)pcm[i] * pcm[i];
+        return Math.Sqrt(sum / pcm.Length);
+    }
 }

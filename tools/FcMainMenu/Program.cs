@@ -35,6 +35,9 @@ flow.SceneLeft += () => {
     frontEndMixer = audio?.Mixer ?? frontEndMixer;
 };
 flow.MenuSoundTriggered += id => audio?.PlayMenuSound(id);
+// gRunInteractiveScreenLoop.c:57-59: every front-end frame runs func_800462D0 on the front-end
+// mixer before the menu update, so held menu voices decay and become stealable over time.
+flow.FrontEndTicksAdvanced += ticks => audio?.StepMenuVoices(ticks);
 flow.SceneStartSoundTriggered += id => { if (frontEndMixer != null) levelAudio?.PlayMenuSound(id, frontEndMixer); };
 flow.WeaponSoundTriggered += ev => levelAudio?.HandleWeaponSound(ev);
 // The level mixer gets no LevelTicksAdvanced step: LevelScene (SfxMixer above) runs func_800462D0
@@ -62,6 +65,10 @@ while (true) {
     if (flow.Screen == MenuScreen.Scene &&
         ReferenceEquals(priorLevel, flow.Level) && ReferenceEquals(priorPreview, flow.Preview))
         flow.Advance(Stopwatch.GetElapsedTime(lastFrame, now).TotalSeconds);
+    else
+        // One front-end frame of the interactive screen loop (func_80027EE4): the sound voice update
+        // of that frame reaches the front-end mixer through FrontEndTicksAdvanced.
+        flow.AdvanceFrontEnd(Stopwatch.GetElapsedTime(lastFrame, now).TotalSeconds);
     var screen = flow.Screen;
     if (screen == MenuScreen.Quit) break;
     double drawMs = 0;
@@ -140,6 +147,8 @@ sealed class MenuAudio : IDisposable
 
     public SoundMixer? Mixer => sfxMixer;
     public void PlayMenuSound(byte soundId) => sfxMixer?.PlayEffect(soundId);
+    /// <summary>One front-end frame's gUpdateSoundVoiceAssignments (func_800462D0) on the menu mixer.</summary>
+    public void StepMenuVoices(int ticks) => sfxMixer?.StepTicks(ticks);
 
     private void WriteLoop()
     {

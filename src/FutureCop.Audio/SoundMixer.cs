@@ -1147,14 +1147,15 @@ public sealed class SoundMixer
                     // (func_8004772C starts the sample after the allocation), so it is silent.
                     if (v.Sample is not { } sample) continue;
                     var pcm = sample.Pcm;
-                    // Deviation: the port frees a voice whose sample ended. Retail has no voice-end
-                    // release (no ENDX/key-status read; func_80046698 is only reached by explicit
-                    // stops, steals and func_800462D0), so a finished voice stays allocated until a
-                    // decayed-priority steal. Kept while the menu hosts run no per-frame update (todo 240).
+                    // Retail has no voice-end release: nothing reads SPU ENDX (0x19C) and the only
+                    // jal func_80046698 sites are func_800457B8, func_800462D0 x2, func_80046A34,
+                    // func_80046B04, func_80046E88, func_80046F9C and func_80047554 x2
+                    // (asm/us/main.s), so a finished voice keeps its pool slot, silent, until a
+                    // decayed-priority steal (gAllocPrioritySoundVoice.c:70-86).
                     int idx0 = (int)v.Position;
                     if (idx0 >= pcm.Length)
                     {
-                        ReleaseVoiceLocked(v);
+                        v.Position = pcm.Length;
                         continue;
                     }
 
@@ -1182,7 +1183,8 @@ public sealed class SoundMixer
                         }
                         else
                         {
-                            ReleaseVoiceLocked(v);
+                            // The sample played out: the voice stays allocated and silent.
+                            v.Position = pcm.Length;
                         }
                     }
                 }
