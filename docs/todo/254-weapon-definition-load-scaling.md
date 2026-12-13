@@ -158,5 +158,9 @@ Port the load-time scaling into the registry read path (`WeaponCatalog.ReadHalf`
   `DomeBlock.Interval` mapping (LevelWeapons.cs:510) is the existing documented seam. Scaling the
   word changes its value, not that mapping.
 - Whether retail's `break 7` lob-solver trap can still be reached by any shipped record after the
-  full scaling lands stays with todo 114's Open (the degenerate close-range aim); 254 does not
-  change the solver or its labelled deviation.
+  full scaling lands stays open here, carried from todo 114 (closed in package 1214 after Kai
+  playtested PR #68 at 53152aa): with the registry speed it is reachable only for an aim point a
+  few planar units from the muzzle (machine code: angle 208, planar length 2 -> `break 7`). The
+  port's `LobMotion.Divu` returns LO = 0xFFFFFFFF for a zero divisor where retail locks up in the
+  BIOS; that deviation is kept on purpose and labelled in code. 254 does not change the solver or
+  its labelled deviation.

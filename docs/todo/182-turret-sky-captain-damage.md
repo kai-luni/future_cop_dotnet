@@ -4,18 +4,20 @@ During the Precinct Assault playtest, turret fire appeared not to damage Sky Cap
 
 ## Status
 
-PARTIAL (task/eight-1208-182) — one demonstrated port divergence is fixed; the CONFT record-26
-scenario still does not match the original end to end, and the playtest occurrence is unidentified.
+PARTIAL (task/eight-1208-182) — the membership divergence is fixed and, since #183 (d38c232 aim,
+7726333 contact, b239997 player pair), the CONFT record-26 scenario matches the original on every
+sampled frame; the playtest occurrence is unidentified.
 
 - Delivered slice (candidate membership, `b2f46ec`): retail offers the Sky Captain drone (a normal
   D_800A8F90 member) to every projectile pair, but the port's enemy-shot contact pass never saw it,
   so no turret bolt could change its health. `LevelEnemyFire.DeliverContacts` now also walks
   `EntityWorld.ExtraRadialRecipients`. Damage rules are unchanged.
-- Delivered by #183 (`task/eight-1208-183`, see `183-turret-direct-shot-contact-parity.md`): the
-  turret aims at the drone's `obj+0x5C` pair centre and the enemy-shot contact pass runs the part
-  test with the bolt model's box after the coarse gate. On the unadjusted trajectory the port's
-  first contact (frame 176) now equals the first frame the original pair code accepts; the
-  original rejects frame 175 (coarse pass, part mask 0) as the port now does.
+- Delivered by #183 (`task/eight-1208-183`; d38c232 aim, 7726333 contact, b239997 player pair;
+  todo file closed in package 1214): the turret aims at the drone's `obj+0x5C` pair centre and the
+  enemy-shot contact pass runs the part test with the bolt model's box after the coarse gate. On
+  the unadjusted trajectory the port's first contact (frame 176) now equals the first frame the
+  original pair code accepts; the original rejects frame 175 (coarse pass, part mask 0) as the
+  port now does.
 
 ## Evidence
 
@@ -186,15 +188,30 @@ two sides actually show:
   from the delivered port).
 - If the port diverges, cover the corrected behavior with a regression test that fires through the
   production turret update and asserts the resulting health; do not inject the hit directly. Include
-  a miss or rejection control. — Met for the membership slice only:
-  `TurretSkyCaptainDamageTests` (positive 750 → 650 RED without `b2f46ec`; grounded-corpse
-  rejection control). The positive currently passes on a trajectory the original rejects; it proves
-  the drone reaches the contact pass, not trajectory parity.
+  a miss or rejection control. — Met: `TurretSkyCaptainDamageTests` (positive 750 → 650 RED without
+  `b2f46ec`; grounded-corpse rejection control; since #183 also
+  `OwnTurretShotThatPassesTheCoarseGateBetweenTheDronePartsDoesNotDamageIt` as the part-miss
+  control). Since d38c232 the positive passes on the trajectory the original accepts from frame
+  176 (QEMU probe, see Evidence); trajectory parity is pinned by
+  `OwnTurretDirectShotDamagesTheSkyCaptainItTargets` (frames 175/176).
 
 ## Open
 
-- #183 delivered the aim and the enemy-shot part test; its open item is the player pair of the
-  same contact pass (the walker's part test needs a pose the port does not feed it yet).
+- Carried from #183 (closed in package 1214): the player pair of the enemy-shot contact pass is
+  closed by b239997, with limits of its evidence: the walker's basis, position and frame fed to
+  the retail chain are the port's (no original run of the scenario exists), the pair is entered
+  directly at `func_800623FC` (the grid sweep `gSweepCollisionGridPairs` and the player's own
+  message-11 handler are outside the probe), and the six spawn-frame fixtures have no in-flight
+  sample.
+- Carried from #183: **frame-record radius/height/width of other model instances.**
+  `CollisionCoord.FromModel` binds the frame-0 triple for every member (`LiveEntity.PairCoord`,
+  the Sky Captain drone, Csac units, linked props) while `gSetModelFrame.c:98-104` rewrites it
+  from the current frame record on every frame change; the player pair now applies the frame
+  record locally in `LevelScene`. No decision changed on the sampled player frames, and the drone
+  side was not re-measured; left open rather than changing `FromModel` for every caller.
+- Carried from #183: the drone's attack-world view (`LevelSceneSkyCaptain.cs`, `Vec5C = o.Pos`)
+  was not changed. Its LOS endpoint is the same `+0x5C` word in the original, but the drone's own
+  slots and search were not exercised against the original, so there is no evidence either way.
 - A pure geometric miss could not be arranged through the production path; retail's miss (case C),
   owner gate (D), `+0x24` `0x80` guard (E), and part miss (F) are covered by the original-side
   probe only.
