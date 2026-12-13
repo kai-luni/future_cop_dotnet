@@ -667,7 +667,7 @@ public sealed partial class LevelScene
             // 8002AA1C.c:128-130 and 8004D958.c:53-55 run the entity's damage and retire scripts.
             OnScript = (_, script, arg1, arg2) => RunEntityScript(script, arg1, arg2),
             HasSlotDescriptor = slot => ObjectRegistry.GetSlotDescriptor(slot) is not null,
-            OnRetireFootprint = (entity, _, mask) => ObjectRegistry.SpawnEntitySlotTypes(entity, mask, mode: 2),
+            OnRetireFootprint = (entity, record, mask) => ObjectRegistry.SpawnEntitySlotTypes(entity, record, mask, mode: 2),
             OnRefreshSlotSpawns = (entity, mask) => ObjectRegistry.RefreshEntitySlotSpawns(entity, mask),
         };
         for (int i = 0; i < objectives.Count; i++)
@@ -3050,7 +3050,8 @@ public sealed partial class LevelScene
             var projectile = new ProjectileContact(Actor.Id, unchecked((short)shot.Definition.ObjWord00),
                 (byte)shot.Definition.ObjWord0E, shot.X, shot.Z, shot.Y,
                 weapons.IsKind15(shot) ? ProjectileBlast.None
-                    : ProjectileBlast.FromDefinition(shot.Definition, shot.Muzzle.X, shot.Muzzle.Y, shot.Muzzle.Z));
+                    : ProjectileBlast.FromDefinition(shot.Definition, shot.Muzzle.X, shot.Muzzle.Y, shot.Muzzle.Z),
+                flightAxis: shot.Direction);
             DeliverShotContact(world, projectile, shotCoord, weapons.ExtraHitTargets, BindShotTargetPose);
             // A contact that was spawned into the list touched an entity: the shot left the weapon.
             if (projectile.RuntimeId == 0) continue;

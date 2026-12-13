@@ -78,7 +78,7 @@ public interface IHoverEnemyWorld
     int GetGroundHeight(int[] pos);                    // func_80066F78
     HoverEnemyHit? FindTargetEntity(HoverEnemy o);     // func_8004E80C with o.f105/f106/f104/f108
     void StepAttackScheduler(HoverEnemy o, int dt);    // func_80060238 on +0xA0
-    void SpawnEntitySlotTypes(int tableIndex, HoverEnemy o, int arg2, int arg3, int arg4); // func_8003B898
+    void SpawnEntitySlotTypes(int tableIndex, HoverEnemy o, RetireOwnerRecord? arg2, int arg3, int arg4); // func_8003B898
     /// <summary>
     /// func_8003BA50 on the hover block. <paramref name="previousHealth"/> is the comparison value:
     /// <c>gResetDroneApproach</c> passes the saved <c>+0x1C</c> word before restoring <c>+0x1C</c>

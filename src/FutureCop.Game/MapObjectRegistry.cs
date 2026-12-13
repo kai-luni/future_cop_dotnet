@@ -1346,9 +1346,11 @@ public sealed class MapObjectRegistry
     /// <summary>
     /// Optional factory callback invoked by <see cref="TrySpawnAtOwner"/> (func_800402DC:93) when
     /// the spawn gate passes. Parameters: (owner, column, row, arg2, arg4, batchSpawnActive) -&gt;
-    /// retail spawn result (non-zero on success). Defaults to returning 1 when null.
+    /// retail spawn result (non-zero on success). Defaults to returning 1 when null. arg2 is the
+    /// retire-footprint <see cref="RetireOwnerRecord"/> the C forwards to gCreateModelNode (parent)
+    /// and gSpawnObjectFromTable (arg3); null for every non-retire spawn (8002A810.c:113).
     /// </summary>
-    public Func<MapOccupancySubject?, byte, int, int, int, byte, int>? SpawnFactory { get; set; }
+    public Func<MapOccupancySubject?, byte, int, RetireOwnerRecord?, int, byte, int>? SpawnFactory { get; set; }
 
     /// <summary>
     /// Port of func_8003F79C (gInitMissionSpawnState, 8003F79C.c:44-69): clears all 256 slots of
@@ -1701,10 +1703,11 @@ public sealed class MapObjectRegistry
     /// </summary>
     /// <param name="index">Entity's D_800A0C70 index (+0x20, passed as first C argument).</param>
     /// <param name="entity">The entity taking occupancy; supplies id, type and links for the spawn bank.</param>
-    /// <param name="arg2">Second C argument, forwarded to <see cref="TrySpawnAtOwner"/>.</param>
+    /// <param name="arg2">The retire-footprint <see cref="RetireOwnerRecord"/> (C arg2), forwarded to
+    /// <see cref="TrySpawnAtOwner"/>; null for the refresh and hover-impact spawns (8002A810.c:113).</param>
     /// <param name="flags">Five-bit column mask, <c>(+0x19 &gt;&gt; 3) &amp; 0x1E</c> at both call sites.</param>
     /// <param name="mode">0 for the single-entry column, 2 for the retire-footprint special.</param>
-    public int SpawnEntitySlotTypes(byte index, MapOccupancySubject entity, int arg2, int flags, int mode)
+    public int SpawnEntitySlotTypes(byte index, MapOccupancySubject entity, RetireOwnerRecord? arg2, int flags, int mode)
     {
         ArgumentNullException.ThrowIfNull(entity);
         if ((entity.Flags & MapOccupancySubject.SelfPositionedFlag) != 0)
@@ -1775,7 +1778,7 @@ public sealed class MapObjectRegistry
                 byte column = GetSlotSpawnByte((byte)entity.TableIndex, i, type);
                 if (column != 0)
                 {
-                    delivered += TrySpawnAtOwner(entity, column, 0, GetEntitySpawnBank(entity), 0);
+                    delivered += TrySpawnAtOwner(entity, column, null, GetEntitySpawnBank(entity), 0);
                     found = true;
                 }
             }
@@ -1785,7 +1788,7 @@ public sealed class MapObjectRegistry
         {
             byte column = GetSlotSpawnByte((byte)entity.TableIndex, 0, type);
             if (column != 0)
-                delivered += TrySpawnAtOwner(entity, column, 0, GetEntitySpawnBank(entity), 0);
+                delivered += TrySpawnAtOwner(entity, column, null, GetEntitySpawnBank(entity), 0);
         }
         BatchSpawnActive = 0;
         return delivered;
@@ -1826,12 +1829,13 @@ public sealed class MapObjectRegistry
     }
 
     /// <summary>
-    /// <see cref="SpawnEntitySlotTypes(byte, MapOccupancySubject, int, int, int)"/> for the retire
-    /// footprint hook <c>OnRetireFootprint(entity, record, mask)</c> (func_8003B898 mode 2): the
-    /// record block the C forwards as its arg2 is not ported and arg2 stays 0.
+    /// <see cref="SpawnEntitySlotTypes(byte, MapOccupancySubject, RetireOwnerRecord?, int, int)"/> for the
+    /// retire footprint hook <c>OnRetireFootprint(entity, record, mask)</c> (func_8003B898 mode 2): the
+    /// <paramref name="record"/> the type-2 owner lends (8002A810.c:117-125) is forwarded as the C arg2,
+    /// reaching gSpawnTypeAtOwner's placement/init consumers; null for a non-type-2/missing owner.
     /// </summary>
-    public int SpawnEntitySlotTypes(LiveEntity entity, int flags, int mode = 2) =>
-        SpawnEntitySlotTypes(entity.SlotIndex, SubjectOf(entity), 0, flags, mode);
+    public int SpawnEntitySlotTypes(LiveEntity entity, RetireOwnerRecord? record, int flags, int mode = 2) =>
+        SpawnEntitySlotTypes(entity.SlotIndex, SubjectOf(entity), record, flags, mode);
 
     /// <summary>
     /// <see cref="RefreshEntitySlotSpawns(MapOccupancySubject, int, (short, short))"/> for the
@@ -1958,7 +1962,7 @@ public sealed class MapObjectRegistry
         if (subject.TableIndex == 0) return 0;
         byte kind = GetSpawnDescColumn(subject);
         if (kind == 0) return 0;
-        return TrySpawnAtOwner(subject, kind, 0, GetEntitySpawnBank(subject), 0);
+        return TrySpawnAtOwner(subject, kind, null, GetEntitySpawnBank(subject), 0);
     }
 
     /// <summary>
@@ -1967,7 +1971,7 @@ public sealed class MapObjectRegistry
     /// a deferred request if <paramref name="owner"/> and <c>owner.DeferSpawnWord</c> (+0x08) are
     /// non-zero and returns 0. Otherwise constructs/spawns via <see cref="SpawnFactory"/>.
     /// </summary>
-    public int TrySpawnAtOwner(MapOccupancySubject? owner, byte column, int arg2, int row, int arg4)
+    public int TrySpawnAtOwner(MapOccupancySubject? owner, byte column, RetireOwnerRecord? arg2, int row, int arg4)
     {
         ValidateRow(row);
         if (_spawnRecordMap[row, column] == 0) return 0;

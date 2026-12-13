@@ -246,11 +246,12 @@ public sealed class SkyCaptainSystem
     /// <summary>
     /// gSpawnEntitySlotTypes(entity-&gt;unk20, entity, arg2, (+0x19 &gt;&gt; 3) &amp; 0x1E, mode)
     /// (func_8003B898) for the drone body - the ground-impact call 800324E0.c:261. LevelScene
-    /// wires this to <see cref="MapObjectRegistry.SpawnEntitySlotTypes(byte, MapOccupancySubject, int, int, int)"/>
+    /// wires this to <see cref="MapObjectRegistry.SpawnEntitySlotTypes(byte, MapOccupancySubject, RetireOwnerRecord?, int, int)"/>
     /// with the Captain's occupancy subject, the same registry the retire footprints use
-    /// (8002A810.c:128-133); null leaves the call a no-op in headless tests.
+    /// (8002A810.c:128-133); null leaves the call a no-op in headless tests. arg2 is the retire
+    /// record; the hover-impact call passes null (800324E0.c:261).
     /// </summary>
-    public Func<int, HoverEnemy, int, int, int, int>? OnSpawnEntitySlotTypes { get; set; }
+    public Func<int, HoverEnemy, RetireOwnerRecord?, int, int, int>? OnSpawnEntitySlotTypes { get; set; }
 
     /// <summary>
     /// Spawns the Sky Captain from the first type-0x25 record, a Cact before a Csac (the Cact is
@@ -1038,7 +1039,7 @@ public sealed class SkyCaptainSystem
         /// func_8003B898 on the body block, e.g. the ground-impact call 800324E0.c:261:
         /// gSpawnEntitySlotTypes(o-&gt;f20, o, 0, (o-&gt;f19 &gt;&gt; 3) &amp; 0x1E, 2).
         /// </summary>
-        public void SpawnEntitySlotTypes(int tableIndex, HoverEnemy o, int a2, int a3, int a4) =>
+        public void SpawnEntitySlotTypes(int tableIndex, HoverEnemy o, RetireOwnerRecord? a2, int a3, int a4) =>
             _ = _sys.OnSpawnEntitySlotTypes?.Invoke(tableIndex, o, a2, a3, a4);
         public void FlagQuartileChange(HoverEnemy o, int previousHealth)
         {

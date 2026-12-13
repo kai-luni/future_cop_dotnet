@@ -224,7 +224,7 @@ public sealed class RetirementChainHookTests
         // 8002A810.c:128-133: mask 0x1E = bits 1..4 -> items[] Unk0 (mode 2 selects the special
         // variant of func_8003B4E0, which still reads unk0; with the RNG at 0 nothing overrides).
         var entity = new ProbeEntity(9, type: 5, slotIndex: 4);
-        int delivered = registry.SpawnEntitySlotTypes(entity, flags: 0x1E, mode: 2);
+        int delivered = registry.SpawnEntitySlotTypes(entity, record: null, flags: 0x1E, mode: 2);
 
         Assert.Equal(2, delivered);
         Assert.Equal(new byte[] { 0x21, 0x41 }, columns);
@@ -243,7 +243,7 @@ public sealed class RetirementChainHookTests
             Id = 9, EntityType = 7, TableIndex = 0x66,
             Flags = MapOccupancySubject.SelfPositionedFlag,
         };
-        int delivered = registry.SpawnEntitySlotTypes(4, entity, arg2: 0, flags: 0x1E, mode: 2);
+        int delivered = registry.SpawnEntitySlotTypes(4, entity, arg2: null, flags: 0x1E, mode: 2);
 
         Assert.Equal(1, delivered);
         Assert.Equal(new byte[] { 0x66 }, columns);
@@ -257,7 +257,7 @@ public sealed class RetirementChainHookTests
         EnableColumn(registry, 0x11);
 
         var entity = new ProbeEntity(9, type: 5, slotIndex: 4);
-        int delivered = registry.SpawnEntitySlotTypes(entity, flags: 0xE0, mode: 2);
+        int delivered = registry.SpawnEntitySlotTypes(entity, record: null, flags: 0xE0, mode: 2);
 
         Assert.Equal(1, delivered);
         Assert.Equal(new byte[] { 0x11 }, columns);
