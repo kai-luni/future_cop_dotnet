@@ -87,6 +87,19 @@ public sealed class RpnsVmState
     /// <summary>gGameSession[3]: active player count (1 = 1P vs Sky Captain, 2 = 2P split-screen).</summary>
     public const int SessionPlayerCount = 3;
 
+    /// <summary>
+    /// gGameSession[23] (+0x5C): the game mode word. CONFT.MIS Cact 12's second load script stores 1
+    /// in it (op 29), and gUpdatePlayerEntity.c:249 gates the player stat-block writes on
+    /// <c>gGameSession-&gt;unk5C == 1</c>.
+    /// </summary>
+    public const int SessionGameMode = 23;
+
+    /// <summary>
+    /// gGameSession[33] (+0x84): Player 1's helipad claim count, the base of the per-player pair
+    /// <c>+0x84 + 4 * c1</c> gUpdatePlayerEntity.c:251 tests and the results stat id 12 reads.
+    /// </summary>
+    public const int SessionHelipadClaimsP1 = 33;
+
     /// <summary>gGameSession[25] (+0x64): Player 1 / Blue team score points.</summary>
     public const int SessionScoreP1 = 25;
 

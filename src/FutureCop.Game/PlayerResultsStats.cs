@@ -42,6 +42,16 @@ public sealed class PlayerStatWords
     public int Word32(int firstValue) =>
         unchecked((int)(_values[firstValue] | ((uint)_values[firstValue + 1] << 16)));
 
+    /// <summary>
+    /// Writes the signed 32-bit word <see cref="Word32"/> reads, low half first: the store
+    /// gUpdatePlayerEntity.c:252 makes into the pair at +0x24 when it stamps the first outpost.
+    /// </summary>
+    public void SetWord32(int firstValue, int value)
+    {
+        _values[firstValue] = unchecked((ushort)value);
+        _values[firstValue + 1] = unchecked((ushort)((uint)value >> 16));
+    }
+
     /// <summary>+0x28 (id 17): the ticks accumulated while the unit was in the walker form.</summary>
     public int A { get; set; }
 
