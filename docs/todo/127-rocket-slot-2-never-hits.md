@@ -1,5 +1,3 @@
-IN_PROGRESS (task/1205-127)
-
 ## Problem
 
 Weapon slot 2 (registry id `0x10`) fires and draws a projectile, but never lands a
@@ -33,6 +31,9 @@ weapon of the default loadout, not an exotic pick.
   for both halves of id `0x10`.
 - The secondary column is spawned but carries no damage argument:
   `LevelWeapons.cs:390-393` calls `SpawnEffect(0x4F, …, paramWord: 0, …)`.
+- The line numbers above are the pre-change state at `1873c7a`; the code they name now sits at
+  `LevelWeapons.cs:455-475` (the lock aim and the spawn word), `:393` (the action-2 remap) and `:981`,
+  `:1709` (the radial strength words).
 
 ## Task
 
@@ -55,6 +56,22 @@ weapon of the default loadout, not an exotic pick.
 - Regression test drives the production `LevelWeapons` path (not a hand-built
   `ProjectileContact`) and fails when the aim or the damage word is reverted.
 - Full retail suite green.
+
+## Status
+
+Code acceptance met (`RocketSlotHitTests` nine rows and `LeadDirectionSolverTests` green; the aim and
+damage-word mutation proof of Open re-run at `1873c7a`; retail Assets suite 4885 passed / 0 failed /
+0 skipped, exit 0); only Kai's personal playtest remains.
+
+In-game checklist - `tools/FcMainMenu`, Precinct Assault (`PA/CONFT.MIS`), solo, default loadout
+(`WeaponSlots.DefaultSlotIds` = `0x00, 0x10, 0x20`, so slot 2 is the second weapon):
+
+1. Csac tank: let a record-21 tank spawn, lock it with the target cycle and fire slot 2. Must be seen: the
+   projectile leaves the muzzle towards the tank instead of along the walker axis, still turns onto the tank
+   when it drives off after the shot, and the tank takes 25 damage per hit (it dies once its health is spent).
+2. Outpost: face an enemy outpost without a lock and fire slot 2. Must be seen: the outpost's health drops
+   per hit (50 in the port, see the double-amount note in Open).
+3. Sky Captain: fire slot 2 at the drone. Must be seen: its health gauge shortens and the drone reacts.
 
 ## Implementation
 
@@ -128,7 +145,8 @@ weapon of the default loadout, not an exotic pick.
 - Full retail suite after the hover rework: 4689 passed, 0 failed, 0 skipped (the reviewed head measured
   4688/0/0; the new fact is the flyer row of `RocketSlotHitTests`).
 - Full retail suite after the change: 4650 passed, 0 failed, 0 skipped (baseline 4648/0/0; the two new
-  facts).
+  facts). Both counts are the numbers of those runs; the base `1873c7a` of this package measures
+  4885/0/0 (see Status).
 
 ## Open
 
@@ -154,9 +172,10 @@ weapon of the default loadout, not an exotic pick.
   in `TryFireSlot`, or dropping the quarter ease in `Shot.Tick`, fails both rows of
   `PursuitTurnsShotOntoTargetMovedAfterLaunch`. A standing turret is reached by the launch vector
   alone, so only the moved-target rows prove the pursuit block.
-- PR #51 (head `c4d0a75`) reworks the beam end of `LevelWeapons` and adds `LockedOrigin` next to
-  `LockedEntity`, where this change adds `EntityAimPoint`: the two branches touch the same
-  declaration block and need a manual merge. Neither branch was merged or modified here.
+- The `LockedOrigin` collision with PR #51 (head `c4d0a75`) described here is gone: #51 landed as
+  `de5b5db` and was reconciled by `0389ebf`, and `LockedOrigin` is no longer a member of `LevelWeapons`
+  at `1873c7a` (`git grep LockedOrigin HEAD -- src` is empty), so `EntityAimPoint` is the only lock
+  declaration this todo adds.
 - A neutral outpost is never locked, in retail as in the port: the record flags of every outpost
   of this mission carry bit 0, which `gFindNearestOpposingEntity` rejects (`unk24 & 0x20005`).
   The outpost regression therefore fires along the facing axis. It observes 50 health lost per
