@@ -188,7 +188,7 @@ public sealed partial class LevelScene
             if (_spawnFactory is null)
             {
                 _spawnFactory = SpawnTableFactory.FromMission(_file.Bytes);
-                _spawnFactory.Random = () => unchecked((uint)_weaponRandom.Next());
+                _spawnFactory.Random = () => unchecked((uint)_primaryRandom.Next());
                 _spawnFactory.OnPeriodicEmitterSpawned = RegisterPeriodicEmitter;
                 // gSpawnObjectFromTable.c:411-413: the record's +0x2E strength and +0x30 radius start
                 // a func_800410BC blast at the spawn point. The walker is the level's active list
@@ -380,12 +380,21 @@ public sealed partial class LevelScene
 
     private LevelWeapons? _weapons;
     /// <summary>
-    /// The mission PRNG behind <see cref="LevelWeapons.Random"/> (func_80019668): retail draws the
-    /// ribbon wobble, the chain-arc start index and the tracer flags word from one global stream, so
-    /// the scene keeps one generator per level and hands it to the weapons it creates. Seeded with
-    /// the retail default, so a mission stays reproducible.
+    /// The level's one primary stream func_80019668 (gAdvancePrimaryPrng.c: one state table, one
+    /// cursor). Every consumer draws from this instance in frame order (todo 246): the weapons
+    /// (<see cref="LevelWeapons.Random"/>), the spawn factory, the map tile animations, the walker
+    /// world (<see cref="FutureCop.Game.Mech.MechWorld.Random"/>), the Sky Captain, the Csac
+    /// spawner with its script VM state, purchase pads and army world. Seeded with the retail
+    /// default 0x457 (gInitializeMissionModule.c:192-193 seeds once per mission; the gGlobalTick
+    /// seed of :180,193 is not modelled), so a mission stays reproducible.
     /// </summary>
-    private readonly RetailRandom _weaponRandom = new();
+    private readonly RetailRandom _primaryRandom = new();
+
+    /// <summary>Test observation of the level's primary stream and of the walker world drawing from it.</summary>
+    internal RetailRandom PrimaryRandom => _primaryRandom;
+
+    /// <inheritdoc cref="PrimaryRandom"/>
+    internal FutureCop.Game.Mech.MechWorld? WalkerWorld => _walkerWorld;
     private WeaponPickups? _pickupField;
     private PickupItems? _pickups;
     private readonly DomeEffectPool _domePool = new();
@@ -419,7 +428,7 @@ public sealed partial class LevelScene
             if (_weapons is null && _fireEnabled)
                 _weapons = new LevelWeapons(_file, _playerWeaponInput, domePool: _domePool)
                 {
-                    Random = () => unchecked((uint)_weaponRandom.Next()),
+                    Random = () => unchecked((uint)_primaryRandom.Next()),
                     SpawnFactory = SpawnFactory,
                     ViewGroundAnchors = ViewGroundAnchors,
                     OnSpawnCreated = PlaySpawnCreationSound,
@@ -574,6 +583,26 @@ public sealed partial class LevelScene
         _purchasePads?.ExtraCandidates ?? PurchasePadSystem.ReadOnlyCandidates;
 
     /// <summary>
+    /// The spawn half of the Sky Captain (func_800357C0 message 2): the drone body and its four
+    /// primary-stream draws (<see cref="SkyCaptainSystem.CompleteSpawn"/>), its D_8009FA40 chain
+    /// position (todo 256), then the radial-walk registration of its target block. Runs once.
+    /// </summary>
+    private void CompleteSkyCaptainSpawn()
+    {
+        if (_skyCaptain is not { Record: not null, Drone: null } sky) return;
+        sky.CompleteSpawn();
+        // gAllocAndLinkEntity appends the drone to D_8009FA40 here: every registry entry placed before
+        // this point precedes it in the message-6 walk, every unit spawned later follows it.
+        _skyCaptainChainOrdinal = ObjectRegistry.LiveObjects.NextOrdinal;
+        // func_800410BC walks D_800A8F98, where retail's cull keeps the type-0x25 drone as a
+        // normal member; the port's target block lives outside EntityWorld.Units, so it joins
+        // the radial walk through the world's extras. Registered once here - the rearm of
+        // 800357C0.c:148-161 keeps the same target block and adds nothing.
+        if (_entities is { } world && sky.Target is { } captain && !world.ExtraRadialRecipients.Contains(captain))
+            world.ExtraRadialRecipients.Add(captain);
+    }
+
+    /// <summary>
     /// Places the mission's outposts: every type-0x24 record of a Csac request (32 in CONFT.MIS). The
     /// player's team is the team byte of its own record (source + 0x1C, func_8002A5F4:118).
     /// </summary>
@@ -592,7 +621,7 @@ public sealed partial class LevelScene
             .ToList();
         // Sky Captain (type 0x25): spawn before MatchScore so gSinglePlayerEntity's team and id
         // come from one source of truth (including DebugFallbackSpawn).
-        _skyCaptain = new SkyCaptainSystem();
+        _skyCaptain = new SkyCaptainSystem { Random = _primaryRandom };
         _skyCaptain.AttackEnv.Table = AttackDefinitionLoader.LoadFromMission(_file.Bytes);
         _skyCaptain.BindMap(Map);
         // The Captain's own func_8005F6E8 fire path, wired like the army world's
@@ -639,11 +668,14 @@ public sealed partial class LevelScene
                 Flags = o.Flags24,
             }, a2, mask, mode);
         // The model table backs the body's collision coordinate (func_80013AF0 reads the frame bounds
-        // of the instance at spawn), so it has to be wired before SpawnFromRecords creates the target.
+        // of the instance at spawn), so it has to be wired before CompleteSpawn creates the target.
         _skyCaptain.ModelSource = id => _modelsById.TryGetValue(id, out var m) ? m : null;
-        _skyCaptain.SpawnFromRecords(records, MechWorld,
+        // Record, team and strategy candidates only: the four func_80019668 draws of the spawn
+        // (gInitHoverEnemy.c:263, gInitStrategicDrone.c:198,207,217) run at the record's archive
+        // position in the request walk below (CompleteSkyCaptainSpawn).
+        _skyCaptain.PrepareFromRecords(records, MechWorld,
             pos => LevelGround.Height(Map, pos[0], pos[1], pos[2], out _), Actor.Id, objectives);
-        int droneTeam = _skyCaptain.Drone is not null ? _skyCaptain.Team : -1;
+        int droneTeam = _skyCaptain.Record is not null ? _skyCaptain.Team : -1;
         int droneId = _skyCaptain.Record?.Id ?? -1;
         var score = new MatchScore(_playerTeam, singlePlayerTeam: droneTeam, singlePlayerEntityId: droneId);
         _skyCaptain.BindScore(score);
@@ -688,12 +720,6 @@ public sealed partial class LevelScene
         {
             _skyCaptain.SourceWorld = _entities;
             _skyCaptain.RunScript = RunEntityScript;
-            // func_800410BC walks D_800A8F98, where retail's cull keeps the type-0x25 drone as a
-            // normal member; the port's target block lives outside EntityWorld.Units, so it joins
-            // the radial walk through the world's extras. Registered once here - the rearm of
-            // 800357C0.c:148-161 keeps the same target block and adds nothing.
-            if (_skyCaptain.Target is { } captain && !_entities.ExtraRadialRecipients.Contains(captain))
-                _entities.ExtraRadialRecipients.Add(captain);
         }
 
         // Place supported Cact mission actors: type-10 elevators (CONFT: 4 [15, 24, 37, 39],
@@ -729,7 +755,7 @@ public sealed partial class LevelScene
         ObjectRegistry.PlaceDeferredSceneAssets(records);
         LoadTerrainSigns(records);
 
-        _csacSpawner = new CsacUnitSpawner(ObjectRegistry, world: _entities)
+        _csacSpawner = new CsacUnitSpawner(ObjectRegistry, random: _primaryRandom, world: _entities)
         {
             SessionActive = 1, // D_8009FA94 +0x5C == 1 in Precinct Assault (8006125C.c:50)
             SinglePlayerTeam = droneTeam,
@@ -772,20 +798,21 @@ public sealed partial class LevelScene
             },
             loadActor: offset =>
             {
-                // gLoadActorChunk -> gAllocAndLinkEntity appends the Captain to D_8009FA40 at its own
-                // Cact request (func_800357C0 message 2): every registry entry placed so far precedes
-                // it in the message-6 walk, every unit spawned later follows it (todo 256). In 1P
-                // CONFT.MIS that is Cact 287 at 0x18AA98.
+                // gLoadActorChunk -> message 2 of func_800357C0 (gInitStrategicDrone, func_800331CC)
+                // for the Captain's own Cact request, after its inline load scripts passed
+                // (gCreateModuleAssetFromHeader.c:74-83): its spawn draws and its D_8009FA40 chain
+                // position (todos 246, 256). In 1P CONFT.MIS that is Cact 287 at 0x18AA98, after
+                // every pad, Cfun and Csac draw of the walk.
                 if (_skyCaptain.Record is { Container: EntityContainer.Cact } r && r.HeaderOffset == offset)
-                    _skyCaptainChainOrdinal = ObjectRegistry.LiveObjects.NextOrdinal;
+                    CompleteSkyCaptainSpawn();
             });
         if (_purchasePads is null)
             _csacSpawner.RegisterFromRecords(records, r => MissionEntities.ReadSpawnerParameters(_file.Bytes, r));
-        // Deviation (pre-existing selection rule, not retail): a Captain whose Cact request the walk
-        // did not reach - no RPNS pool, a Csac-only record or the debug fallback - takes the chain
-        // place after every load-placed entry, still before every unit spawned at run time.
-        if (_skyCaptain.Drone is not null && _skyCaptainChainOrdinal == long.MaxValue)
-            _skyCaptainChainOrdinal = ObjectRegistry.LiveObjects.NextOrdinal;
+        // Deviation (pre-existing selection rule, not retail): a Captain record whose request the walk
+        // did not reach - no RPNS pool, a Csac-only record or the debug fallback - still spawns, after
+        // every load draw of the walk, and takes the chain place after every load-placed entry, still
+        // before every unit spawned at run time.
+        CompleteSkyCaptainSpawn();
         // Todo 02: the army attack world the type 5/9/28 handlers fire into (see LevelSceneArmy.cs).
         EnableArmyAttackWorld();
         if (_purchasePads is not null)
@@ -1404,6 +1431,8 @@ public sealed partial class LevelScene
         if (steps > 0 && (_walker is null || _walkerWorld is null))
             throw new InvalidOperationException("Attach a walker first");
 
+        // gStepGameplayFrameTime.c:112, before the session frame (todo 246).
+        StepMapTileAnimations(dt);
         // 8002703C.c:110-114: gStepAnimations(gFrameDelta) runs in the frame-time step, before the
         // passes below, so the frame that is drawn after this call already shows the stepped frame.
         if (!TextureAnimationsDisabled) _textureAnimations.Advance(dt);
@@ -1436,10 +1465,6 @@ public sealed partial class LevelScene
         int message6 = BroadcastMessage6(dt);
         // :181 gUpdateMapZoneTriggers (80031DE8.c) with the pad clock of the frame.
         RunMapZoneTriggers(dt);
-        // 80027178: gStepMapTileAnimations(gFrameDelta) follows gStepPendingMessages, before the
-        // entity world tick. It steps the D_8009FA04 ScTA map tile animation list and the
-        // D_800A2730 counters feeding the next draw's mode-1 ramp.
-        TilePattern.StepMapTileAnimations(Map.TileAnimations, _tilePatternSource, dt, () => unchecked((uint)_weaponRandom.Next()));
         _weapons?.AdvanceKind15(dt);
         _weapons?.UpdateDomeAmmo(dt);
         // :182 gProcessDeferredEntityUpdates: message 4 for entities whose health went below 0.
@@ -1743,6 +1768,21 @@ public sealed partial class LevelScene
         sky.Advance(dt, this);
         if (_armyWorld is { } army) SyncArmySkyCaptainCandidate(army);
     }
+
+    /// <summary>
+    /// gStepMapTileAnimations (func_80063568, gStepGameplayFrameTime.c:112): steps the D_8009FA04 ScTA
+    /// map tile animation list and the D_800A2730 counters feeding the next draw's mode-1 ramp. It runs
+    /// in the frame-time step after gStepPendingMessages (:111) and before gStepAnimations (:113) and the
+    /// session frame, so its func_80019668 draws precede every draw of message 6 (todo 246).
+    /// </summary>
+    private void StepMapTileAnimations(int dt)
+    {
+        MapTileAnimationTrace?.Invoke();
+        TilePattern.StepMapTileAnimations(Map.TileAnimations, _tilePatternSource, dt, () => unchecked((uint)_primaryRandom.Next()));
+    }
+
+    /// <summary>Test observation: invoked at the start of every map tile animation step.</summary>
+    internal Action? MapTileAnimationTrace { get; set; }
 
     /// <summary>
     /// gUpdateMapZoneTriggers (:181) with the pad clock, the pad command-slot walk and the score sync
@@ -2475,6 +2515,8 @@ public sealed partial class LevelScene
         ChaseCamera.PlaceAtSpawn(body.X, body.Y, body.Z, body.Angle);
         _walkerWorld = new FutureCop.Game.Mech.MechWorld(Map)
         {
+            // func_80044B34's animation draws (MechAnimation) take the level's primary stream.
+            Random = _primaryRandom,
             // Dynamic ground-object probe (func_8006320C) over placed type-10 elevators.
             GroundObjects = ObjectRegistry.ProbeGroundObjects,
             // func_80046C84 non-positional one-shots raised by the walker update, e.g. the refused

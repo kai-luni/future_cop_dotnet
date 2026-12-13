@@ -81,6 +81,19 @@ public sealed class TurretSkyCaptainDamageTests
         return true;
     }
 
+    /// <summary>
+    /// The coarse-gate-only frame and the first contact frame of the direct-shot trajectory below.
+    /// The matched original run (QEMU, unchanged PS1 units at 76bbd148, obj/todo182-qemu/inputs
+    /// regenerated from this test's loop; todo 183) covered the trajectory of the Captain's former own
+    /// generator: coarse gate with mask 0 at frame 175, first contact at 176 (mask 0x80004000,
+    /// 750 -> 650). Todo 246 moved the Captain's patrol draws onto the level's one primary stream, so
+    /// the drone moves differently between the pins and the turret fires earlier: on this trajectory
+    /// the ported pair code (gTestEntityPairCollision.c:91-100) passes the coarse gate with mask 0 at
+    /// frames 74-76 and 98-99 and first accepts at 100. These two frames are port output of the
+    /// matched pair code; the QEMU case was not re-run on this trajectory.
+    /// </summary>
+    private const int CoarseOnlyFrame = 99, ContactFrame = 100;
+
     [ConftFact]
     public void OwnTurretDirectShotDamagesTheSkyCaptainItTargets()
     {
@@ -112,8 +125,8 @@ public sealed class TurretSkyCaptainDamageTests
         // beyond the volume's reach at the spawn frame).
         bool boltInFlight = false;
         int contactFrame = -1;
-        bool frame175Coarse = false;
-        uint frame175Mask = 1;
+        bool coarseOnlyFrameCoarse = false;
+        uint coarseOnlyFrameMask = 1;
         for (int frame = 0; frame < 900 && target.Health == start; frame++)
         {
             PinDroneAheadOfMuzzle(scene, linked, 0x8000);
@@ -121,7 +134,7 @@ public sealed class TurretSkyCaptainDamageTests
             boltInFlight |= scene.EnemyFire!.ShotCount > 0 && target.Health == start;
             targetAcquired |= linked.TargetId == sky.Record.Id;
             if (target.Health != start) contactFrame = frame;
-            else if (frame == 175) ShotGates(scene, target, out frame175Coarse, out frame175Mask);
+            else if (frame == CoarseOnlyFrame) ShotGates(scene, target, out coarseOnlyFrameCoarse, out coarseOnlyFrameMask);
         }
 
         Assert.True(targetAcquired, "the turret never acquired the Sky Captain");
@@ -129,14 +142,12 @@ public sealed class TurretSkyCaptainDamageTests
         Assert.True(boltInFlight, "no bolt was ever in flight before the contact");
         // One contact of the key-3 shot: the weapon's +0x0C damage (100) leaves +0x1C.
         Assert.Equal(start - 100, target.Health);
-        // The matched original run (QEMU, unchanged PS1 units at 76bbd148, obj/todo182-qemu/inputs
-        // regenerated from this test's loop; todo 183): on this trajectory the pair code passes the
-        // coarse gate at the bolt's frame-175 position with part mask 0 and exchanges no message 11
-        // there; frame 176 is the first position it accepts (mask 0x80004000, 750 -> 650). The
-        // port's first contact must be that frame, not the coarse gate's frame.
-        Assert.True(frame175Coarse, "the bolt's frame-175 position no longer passes the coarse gate; re-run the probe");
-        Assert.Equal(0u, frame175Mask);
-        Assert.Equal(176, contactFrame);
+        // The pair code passes the coarse gate at the bolt's position of the frame before the contact
+        // with part mask 0 and exchanges no message 11 there; the next frame is the first position it
+        // accepts. The port's first contact must be that frame, not the coarse gate's frame.
+        Assert.True(coarseOnlyFrameCoarse, $"the bolt's frame-{CoarseOnlyFrame} position no longer passes the coarse gate; re-run the probe");
+        Assert.Equal(0u, coarseOnlyFrameMask);
+        Assert.Equal(ContactFrame, contactFrame);
         Assert.Equal(target.Health, (short)drone.Body.F1C);
         Assert.True((target.Flags & LiveEntity.DamagedFlag) != 0, "the base damage flag 0x02000000 was not set");
     }
@@ -249,7 +260,7 @@ public sealed class TurretSkyCaptainDamageTests
     }
 
     /// <summary>Lateral drone offset of the between-parts rejection control below.</summary>
-    private const int BetweenPartsLateral = 3500;
+    private const int BetweenPartsLateral = 1000;
 
     /// <summary>
     /// Todo 183 rejection control: gTestEntityPairCollision only exchanges message 11 when
@@ -259,13 +270,16 @@ public sealed class TurretSkyCaptainDamageTests
     /// the contact pass must leave the drone untouched for the whole flight.
     /// </summary>
     /// <remarks>
-    /// Scenario input moved by todo 256: the offset was 3000, the course QEMU case F checked. The
+    /// Scenario input moved twice. Todo 256: the offset was 3000, the course QEMU case F checked. The
     /// turret then aimed at the Captain's previous-frame +0x5C because the Captain ticked after the
     /// whole registry walk. Retail ticks the Captain at its D_8009FA40 chain position, before every
     /// unit spawned later (gAppendEntityToList.c, gBroadcastEntityMessage.c:47-53), so the turret's
-    /// gUpdatePropTick aim reads this frame's centre, and at 3000 the bolt now makes a real contact
-    /// (750 -> 650). 3500 restores a between-parts course (12 coarse-gate frames, all mask 0). Its part
-    /// masks come from the matched pair code (gTestEntityPairCollision.c:91-100), not a new QEMU run.
+    /// gUpdatePropTick aim reads this frame's centre, and at 3000 the bolt made a real contact
+    /// (750 -> 650); 3500 restored a between-parts course. Todo 246 then moved the Captain's patrol
+    /// draws onto the level's one primary stream: from 1750 to 5000 and at every negative offset down
+    /// to -3500 the bolt no longer reaches the coarse gate, at 750 and 1250 it hits, and at 1000 it
+    /// passes the coarse gate on six frames, all with mask 0. Those part masks come from the matched
+    /// pair code (gTestEntityPairCollision.c:91-100), not a new QEMU run.
     /// </remarks>
     [ConftFact]
     public void OwnTurretShotThatPassesTheCoarseGateBetweenTheDronePartsDoesNotDamageIt()

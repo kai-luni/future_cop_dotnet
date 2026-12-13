@@ -7,6 +7,10 @@ namespace FutureCop.Assets.Tests;
 
 /// <summary>
 /// A CONFT purchase enters the scene's targetable entity list (8006125C.c:74-76, 8004D4F8.c:56-59).
+/// The test runs on the production frame driver (<see cref="LevelScene.AdvanceSoloFrame"/>) since
+/// todo 246: the legacy AdvanceWalker + AdvanceSkyCaptain pair runs the spawners before the map-zone
+/// and timer phases and steps the player outside :183, so its func_80019668 draws were not in retail
+/// order and its values could not be re-derived on the one primary stream.
 /// For Csac 33 (type 9), the scene's base-handler substitute retires it on the frame after a
 /// lethal hit. Retail can tumble before retirement (80032F3C.c:74-101, 800324E0.c:242-295).
 /// This test checks the scene's retire script (8004D958.c:53-55) and removal (8004D598.c:46-54),
@@ -38,7 +42,8 @@ public class EntityScriptScoringTests
         Assert.True(pads.TryTriggerPad(pad, new PlayerTarget(pad.TargetId, 0, 0, 0, 0, busy: false),
             scoreSlot: RpnsVmState.SessionScoreP2).Accepted);
         pads.SyncToMatchScore(score);
-        scene.AdvanceSkyCaptain(0);
+        // :210 gUpdateRegisteredSpawners of the next production frame drains the queued burst.
+        scene.AdvanceSoloFrame(0, 0, 0, AnalogPad.Digital);
         Assert.Equal(4, score.Score[1]);
         Assert.Equal(helis0 + 1, session[RpnsVmState.SessionHelisP2]);
 
@@ -58,7 +63,7 @@ public class EntityScriptScoringTests
         scene.EnableMechMovement();
         var walker = scene.Walker!;
         (walker.X, walker.Y, walker.Z) = (coord.X, coord.Y, coord.Z);
-        scene.AdvanceWalker(1, 0, AnalogPad.Digital);
+        scene.AdvanceSoloFrame(RetailClock.LocomotionTicks, 1, 0, AnalogPad.Digital);
         var shot = new ProjectileContact(scene.Actor.Id, (short)(record.Health + 1), 0, coord.X, coord.Z);
         LevelScene.DeliverShotContact(world, shot, coord);
         Assert.True(unit.Health < 0);
@@ -76,8 +81,7 @@ public class EntityScriptScoringTests
         for (int i = 0; i < 600 && world.Units.Contains(unit); i++)
         {
             int w30 = session[RpnsVmState.SessionHelisP2], credits = scene.SkyCaptain.Economy.F68;
-            scene.AdvanceWalker(1, 0, AnalogPad.Digital);
-            scene.AdvanceSkyCaptain(RetailClock.TicksPerFrame);
+            scene.AdvanceSoloFrame(RetailClock.TicksPerFrame, 1, 0, AnalogPad.Digital);
             if (!world.Units.Contains(unit))
                 (retireDelta, creditsSpentInRetireFrame) =
                     (session[RpnsVmState.SessionHelisP2] - w30, credits - scene.SkyCaptain.Economy.F68);
@@ -87,29 +91,36 @@ public class EntityScriptScoringTests
         Assert.DoesNotContain(unit, world.Units);
         Assert.DoesNotContain(bought, scene.ObjectRegistry.LiveObjects.Entries);
         // The swept body stops counting against its slot: gRecordSpawnedUnitRetirement (80061020,
-        // 8004D598.c:51-52) drops the live counter of every slot with a matching record id. The same
-        // frame's spawner tick then spawns the replacement, so the slot counts exactly one live body.
-        Assert.Equal(1, bought.SourceSlot.TotalSpawned);
-        Assert.Equal(1, world.Units.Count(u => u.RecordId == record.Id));
+        // 8004D598.c:51-52) drops the live counter of every slot with a matching record id. The sweep
+        // (gRunSoloSessionFrame.c:212) follows that frame's spawners (:210), so after the frame that
+        // sweeps the body the slot counts no live body. (The legacy pair drained the spawners after its
+        // own sweep, where this slot's periodic 1500-tick timer happened to refill it in the same call.)
+        Assert.Equal(0, bought.SourceSlot.TotalSpawned);
+        Assert.Equal(0, world.Units.Count(u => u.RecordId == record.Id));
 
         // CONFT pool 0x4A2: 99 15 9F 15 9E 19 00 (80069D68.c:178-186,243-257) - session[25]++,
         // session[31]++, session[30]--. The P2 score word (+0x68) is not touched by it.
-        // The kill credit is +1 on top of the 10 that Cfun T26 stored into session[25] (S[25], the P1
-        // score word) when it fired once within its 250-tick period: Cact 12's load action zeroed
-        // countdown 4 (CONFT.MIS+0x181FB9, `80 84 1f`; gCreateModuleAssetFromHeader.c:77-83), so T26's
-        // trigger `84 12 80 21` passed and its action `8a 99 1d` (tEXT+0x2A7) wrote GameSession[25] = 10.
-        Assert.Equal(11, score.Score[0]);
+        // The kill credit is the only P1 score so far. Cfun T26 writes GameSession[25] = 10 once its
+        // 250-tick period runs out (Cact 12's load action zeroed countdown 4, CONFT.MIS+0x181FB9,
+        // `80 84 1f`; gCreateModuleAssetFromHeader.c:77-83; trigger `84 12 80 21`, action `8a 99 1d` at
+        // tEXT+0x2A7), but on the one primary stream (todo 246) the 10/16 roll of 80032F3C.c:84 takes
+        // the direct-retire branch, so the body is swept in the first frame after the hit, while T26
+        // still has 87 ticks to go. (On the legacy pair with separate generators the flyer tumbled for
+        // more than 250 ticks and the word read 10 + 1.)
+        Assert.Equal(1, pads.Timers[26].Count);
+        Assert.Equal(1, score.Score[0]);
         Assert.Equal(3, score.Total[1]);
-        Assert.Equal(11, session[RpnsVmState.SessionScoreP1]);
+        Assert.Equal(1, session[RpnsVmState.SessionScoreP1]);
         Assert.Equal(1, session[31]);
         // Fixed expectation: +0x68 is the second score word the in-game HUD draws
         // (gDrawInGameHud.c:138-139, D_8009FA94 +0x64 is a two-word score array) and the strategic
         // drone reads the same word as its credit balance (gUpdateDroneStrategy.c:257). Killing a
         // linked prop feeds it (gHandleLinkedPropEntity.c:192) and the mode-2 expansion payment
-        // spends it: n is clamped to f68 and reduced by (2 - (s4C >> 2)) * 2 before f68 -= n
-        // (gUpdateDroneStrategy.c:702-712). With s4C = 4 and f68 = 4 that pays exactly 2, so the
-        // P2 word ends at 2 in retail as well - the four points are 5 - 1 for the pad plus the
-        // 2-credit purchase, not a lost kill credit.
-        Assert.Equal(2, score.Score[1]);
+        // spends it (gUpdateDroneStrategy.c:702-712), but only while f78 < (s4C >> 2) + 4 = 5. With the
+        // Captain's spawn draws on the level's one primary stream (todo 246), gInitStrategicDrone.c:217-226
+        // stocks f78 = 5 (r = 9), the helipad purchase raises it to 6 and the retire script takes it back
+        // to 5, so no expansion is paid and the P2 word keeps 5 - 1 for the pad. (With the Captain's former
+        // own generator the stock was lower and a 2-credit expansion left 2.)
+        Assert.Equal(4, score.Score[1]);
     }
 }

@@ -788,7 +788,7 @@ public sealed class PeriodicParticleEmitterTests
                     else covered++;
                 }
             }
-        Assert.Equal(43, changed);
+        Assert.Equal(48, changed); // 43 before todo 246 put the particle draws on the one primary stream
         Assert.Equal(lastTile.Count, changed + covered + alreadyTileColour);
         Assert.Equal(PostTodo180ConftFrame120, Sha256Hex(after));
     }
@@ -1056,8 +1056,11 @@ public sealed class PeriodicParticleEmitterTests
 
     private const string PreTodo180ConftFrame120 =
         "0BC2A5EA1767957DB7E4528ED23B4E3FEB645CF26F76A2F8BD53B56CA8820D18";
+    // Re-pinned for todo 246 (one primary stream): the particle draws now follow the load, Sky
+    // Captain, map-zone and Cfun-timer draws of the same stream; the tile-free digest above is
+    // unchanged, and one generator per consumer gives back 850628107DD460D6...
     private const string PostTodo180ConftFrame120 =
-        "850628107DD460D60D47B2A5F7ADFB4D3657858E0A62CEBBB5A8025E6931D0E1";
+        "C66D6E7DDF719A1E42F4D05305B215073F23FEDD34927586F7B72CC8896F5073";
 
     private static List<SpawnTableRecord> SpawnRecords(string mission, int row)
     {

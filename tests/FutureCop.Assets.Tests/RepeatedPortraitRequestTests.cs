@@ -188,7 +188,13 @@ public sealed class RepeatedPortraitRequestTests
     [ConftFact]
     public void DeadlineExpiryRunsTheGuardedStopSoTheDuplicateStartsANewStream()
     {
-        const int dt = 100;
+        // Frame delta of the scenario (40 ticks, inside the retail gFrameDelta range). It was 100: a
+        // first frame of 100 ticks runs every Cfun timer whose load remainder is below 100, and since
+        // todo 246 put their trigger and action draws on the level's one primary stream, one of those
+        // actions appends message 0x1E to the ring ahead of the duplicate below, which then could not
+        // be the next serviced entry. With 40 the duplicate is queued before that event; one
+        // generator per consumer still passes with 100.
+        const int dt = 40;
         string? path = LevelSceneRetirementTests.FindMission();
         Assert.True(path != null, "retail mission PA/CONFT.MIS is absent (FC_REQUIRE_RETAIL=1)");
         var scene = new LevelScene(path);

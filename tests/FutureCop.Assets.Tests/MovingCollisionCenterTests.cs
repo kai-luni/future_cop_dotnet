@@ -334,11 +334,13 @@ public sealed class MovingCollisionCenterTests
     }
 
     // Frames of the CONFT patrol before the Captain's moving centre lines up with a mech muzzle,
-    // the fire distance and the trigger window measured on this head: the warm-up puts the pair
-    // centre 2443 units below the origin record, the plateau at pair.X - 45000 carries the walker
-    // (lane 12288), and the shot that leaves the weapon 9 frames into the held trigger reaches the
-    // pair gate 10 frames later with dy = 752 for the centre and 3195 for the origin record.
-    private const int CaptainDeliveryWarmupFrames = 166;
+    // and the fire distance. Re-measured for todo 246, which moved the Captain's patrol draws onto the
+    // level's one primary stream: after 166 frames two projectiles of the burst reach the pair
+    // (750 -> 700); after 168 the pair centre sits 1999 units below the origin record, the plateau at
+    // pair.X - 45000 carries the walker, and the one delivered shot meets the pair gate with dy = 368
+    // for the centre and 2367 for the origin record. With one generator per consumer, 166 still
+    // passes and was the value pinned here.
+    private const int CaptainDeliveryWarmupFrames = 168;
     private const int CaptainDeliveryDistance = 45000;
 
     /// <summary>
