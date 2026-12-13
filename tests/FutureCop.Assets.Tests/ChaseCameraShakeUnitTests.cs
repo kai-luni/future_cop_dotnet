@@ -1,4 +1,5 @@
 using FutureCop.Game;
+using FutureCop.Game.Mech;
 using Xunit;
 
 namespace FutureCop.Assets.Tests;
@@ -61,11 +62,36 @@ public class ChaseCameraShakeUnitTests
         var (a, b) = cam.ShakeJitter();
         Assert.InRange(a, -0x40, 0x3F);             // (rand & (mask-1)) - mask/2
         Assert.InRange(b, -0x40, 0x3F);
+    }
 
-        // Deterministic per instance: a second camera with the same seed draws the same jitter.
-        var twin = new ChaseCameraState();
+    /// <summary>
+    /// The jitter takes both values from the stream it was handed (<c>func_80019668</c>): <c>axis64</c>
+    /// first, then <c>axis58</c> (<c>gUpdateChaseCamera.c:525,531</c>), so the shared stream - not a
+    /// generator of the camera's own - decides them, and a second camera on it continues the sequence.
+    /// </summary>
+    [Fact]
+    public void ShakeJitterDrawsTheNextTwoValuesOfTheSharedStreamInCOrder()
+    {
+        var stream = new RetailRandom();
+        var reference = new RetailRandom();
+        var cam = new ChaseCameraState { Random = stream };
+        Assert.Same(stream, cam.Random);
+
+        Assert.Equal((0, 0), cam.ShakeJitter());            // zero charge: no draw at all
+        Assert.Equal(reference.Next(), stream.Next());      // the stream did not move
+
+        cam.AddShake(0x200);                                // charge 0x80 -> mask 0x80
+        const int mask = 0x80;
+        int r1 = reference.Next();
+        int r2 = reference.Next();
+        Assert.Equal(((r1 & (mask - 1)) - mask / 2, (r2 & (mask - 1)) - mask / 2), cam.ShakeJitter());
+        Assert.Equal(reference.Next(), stream.Next());      // exactly two draws
+
+        var twin = new ChaseCameraState { Random = stream };
         twin.AddShake(0x200);
-        Assert.Equal((a, b), twin.ShakeJitter());
+        int r3 = reference.Next();
+        int r4 = reference.Next();
+        Assert.Equal(((r3 & (mask - 1)) - mask / 2, (r4 & (mask - 1)) - mask / 2), twin.ShakeJitter());
     }
 
     [Fact]

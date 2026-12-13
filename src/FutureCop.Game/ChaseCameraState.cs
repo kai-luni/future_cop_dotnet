@@ -157,6 +157,22 @@ public sealed class ChaseCameraState
     /// </summary>
     public int Shake { get; private set; }
 
+    /// <summary>
+    /// The mission's primary stream <c>func_80019668</c> the shake jitter draws from
+    /// (<c>gUpdateChaseCamera.c:525,531</c>, listed in <c>gAdvancePrimaryPrng.c</c>). A level hands
+    /// its one per-level generator here (todo 246); a standalone camera keeps its own
+    /// default-seeded instance.
+    /// </summary>
+    public RetailRandom Random { get; set; } = new();
+
+    /// <summary>
+    /// The two jitter offsets of the last camera update in C order: <c>Axis64</c> along camera
+    /// <c>+0x64</c> and <c>Axis58</c> along <c>+0x58</c> (<c>gUpdateChaseCamera.c:525-533</c>).
+    /// Retail draws them inside the update, once per camera update; the renderer maps these stored
+    /// offsets instead of drawing a fresh pair per view.
+    /// </summary>
+    public (int Axis64, int Axis58) ShakeOffsets { get; private set; }
+
     /// <summary>Four-phase button edge state (<c>info+0x48</c>, <c>8005780C.c:43-56</c>); starts at <see cref="WeaponInput.PhaseIdle"/> (2).</summary>
     public int ButtonPhase { get; private set; } = WeaponInput.PhaseIdle;
 
@@ -173,6 +189,7 @@ public sealed class ChaseCameraState
         State = 0;
         ButtonPhase = WeaponInput.PhaseIdle;
         Shake = 0;
+        ShakeOffsets = default;
         HasCamera = false;
         CameraYaw = 0;
         CameraPitch = 0;
@@ -355,11 +372,14 @@ public sealed class ChaseCameraState
             _offsetX, _offsetY, _offsetZ, Zoom, heightBias: 0);
         SetCameraRotation(yaw, pitch);
         eye = VectorMulAdd(eye, _rotation[6], _rotation[7], _rotation[8], unchecked(Zoom << 7));
+        // The shake draws both func_80019668 values right here, inside the camera update
+        // (gUpdateChaseCamera.c:516-533, called from gUpdatePlayerEntity.c:292), so they take their
+        // place in the primary stream in frame order. The renderer reuses the stored pair.
+        ShakeOffsets = Shake != 0 ? ShakeJitter() : default;
         if (Shake != 0)
         {
-            var (axis64, axis58) = ShakeJitter();
-            eye = VectorMulAdd(eye, _rotation[3], _rotation[4], _rotation[5], unchecked(axis64 << 3));
-            eye = VectorMulAdd(eye, _rotation[0], _rotation[1], _rotation[2], unchecked(axis58 << 3));
+            eye = VectorMulAdd(eye, _rotation[3], _rotation[4], _rotation[5], unchecked(ShakeOffsets.Axis64 << 3));
+            eye = VectorMulAdd(eye, _rotation[0], _rotation[1], _rotation[2], unchecked(ShakeOffsets.Axis58 << 3));
         }
         Eye = eye;
         HasCamera = true;
@@ -585,23 +605,12 @@ public sealed class ChaseCameraState
         if (Shake > 0) Shake = Shake > elapsed ? Shake - elapsed : 0;
     }
 
-    // Stands in for the global PS1 RNG func_80019668 the retail jitter draws from; a fixed-seed
-    // xorshift keeps the port's camera output deterministic per chase-camera instance.
-    private uint _shakeRandom = 0x9E3779B9u;
-
-    private int NextShakeRandom()
-    {
-        _shakeRandom ^= _shakeRandom << 13;
-        _shakeRandom ^= _shakeRandom >> 17;
-        _shakeRandom ^= _shakeRandom << 5;
-        return unchecked((int)_shakeRandom);
-    }
-
     /// <summary>
     /// The view jitter of <c>gUpdateChaseCamera</c> (<c>gUpdateChaseCamera.c:516-533</c>): a non-zero
-    /// charge (capped at 255) becomes its highest power-of-two bit as a mask, and two RNG draws in
-    /// <c>[-mask/2, mask/2)</c> are the offsets along the camera axes +0x64 and +0x58. A zero
-    /// charge yields no jitter.
+    /// charge (capped at 255) becomes its highest power-of-two bit as a mask, and two draws of
+    /// <c>func_80019668</c> (<see cref="Random"/>) in <c>[-mask/2, mask/2)</c> are the offsets along
+    /// the camera axes +0x64 and +0x58, drawn in that C order. A zero charge yields no jitter and
+    /// draws nothing.
     /// </summary>
     public (int Axis64, int Axis58) ShakeJitter()
     {
@@ -609,8 +618,8 @@ public sealed class ChaseCameraState
         if (t <= 0) return (0, 0);
         if (t >= 256) t = 255;
         int mask = 1 << (31 - int.LeadingZeroCount(t));
-        return ((NextShakeRandom() & (mask - 1)) - mask / 2,
-                (NextShakeRandom() & (mask - 1)) - mask / 2);
+        return ((Random.Next() & (mask - 1)) - mask / 2,
+                (Random.Next() & (mask - 1)) - mask / 2);
     }
 
     /// <summary>
