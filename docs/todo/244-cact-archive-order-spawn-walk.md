@@ -28,9 +28,10 @@ share the mission's random generator - delivers message 6 in a different order.
   (`src/FutureCop.Game/CactLinkedPropLoader.cs:366-396`, `src/FutureCop.Game/CactType11Entity.cs:195-207`),
   so the second pass appends after every linked prop regardless of archive position.
 - Reviewer census (PR #67, reported, not re-run here): linked-prop records follow animated type-11
-  records in CW/M2C (38), CW/M3B (1) and CW/OV (89). The other missions interleave in archive order, so
-  their ids already match. That census decides how much shipped data the divergence touches; the
-  deliverer should re-derive it from the archive rather than trust this line.
+  records in CW/M2C (38), CW/M3B (1) and CW/OV (89). In the other missions the two passes still
+  yield the archive's relative record order, so the relative order of their ids already matches;
+  the absolute id values differ from retail anyway. That census decides how much shipped data the
+  divergence touches; the deliverer should re-derive it from the archive rather than trust this line.
 
 ## Task
 
