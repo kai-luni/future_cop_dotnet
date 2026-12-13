@@ -1451,6 +1451,9 @@ public sealed partial class LevelScene
         DeliverShotContactsPhase();
         // :210 gUpdateRegisteredSpawners: a due unit spawns before the sweep sees the list.
         int spawned = RunRegisteredSpawners(dt);
+        // :211 func_80026D9C -> gTickScriptTimers (func_80049564), gRunSessionFrame.c:319 on the
+        // split frame: the Cfun timers act after this frame's spawners (todo 257).
+        RunScriptTimers(dt);
         // :212 gSweepRetiredEntities: message 5 and the unlink, once per frame.
         int swept = SweepRetiredEntities();
         AdvanceMatchResults(dt);
@@ -1741,18 +1744,53 @@ public sealed partial class LevelScene
         if (_armyWorld is { } army) SyncArmySkyCaptainCandidate(army);
     }
 
-    /// <summary>gUpdateMapZoneTriggers (:181) with the pad clock, timer and score sync of the frame.</summary>
-    private void RunMapZoneTriggers(int dt) => AdvancePurchasePads(dt, dispatchCommands: false);
+    /// <summary>
+    /// gUpdateMapZoneTriggers (:181) with the pad clock, the pad command-slot walk and the score sync
+    /// of the frame. The Cfun timers run later, in <see cref="RunScriptTimers"/> (:211).
+    /// </summary>
+    private void RunMapZoneTriggers(int dt) => AdvancePurchasePads(dt, dispatchCommands: false, tickScriptTimers: false);
+
+    /// <summary>
+    /// func_80026D9C (gRunSoloSessionFrame.c:211, gRunSessionFrame.c:319): the scratchpad wrapper of
+    /// gTickScriptTimers (func_80049564), after gUpdateRegisteredSpawners (:210) and before
+    /// gSweepRetiredEntities (:212). The timer scripts read and write the session words, so the
+    /// economy and score syncs of the pad phase bracket the walk here as well.
+    /// </summary>
+    private void RunScriptTimers(int dt)
+    {
+        if (_purchasePads is not { } pads || _objectives is not { } objectives) return;
+        if (_skyCaptain is { } sky) pads.SyncFromEconomy(sky.Economy);
+        pads.SyncFromMatchScore(objectives.Score);
+        pads.TickScriptTimers(dt);
+        pads.SyncToMatchScore(objectives.Score);
+        if (_skyCaptain is { } skyAfter) pads.SyncToEconomy(skyAfter.Economy);
+    }
+
+    /// <summary>
+    /// Frame phases <see cref="FramePhaseTrace"/> reports; the timer walk itself reports through
+    /// <see cref="PurchasePadSystem.TimerWalkTrace"/>.
+    /// </summary>
+    internal enum FramePhase { RegisteredSpawners, ScriptTimers, SweepRetired }
+
+    /// <summary>Test observation of the frame-close phases (gRunSoloSessionFrame.c:210-212).</summary>
+    internal Action<FramePhase>? FramePhaseTrace { get; set; }
 
     /// <summary>gProcessDeferredEntityUpdates (:182, 8004CE04.c:49-66).</summary>
     private void RunDeferredUpdates() => _entities?.ProcessDeferredUpdates();
 
     /// <summary>gUpdateRegisteredSpawners (:210, 800616A0.c): the Csac slot timers of the frame.</summary>
-    private int RunRegisteredSpawners(int dt) =>
-        EnableCsacSpawner && _csacSpawner is not null ? _csacSpawner.Drain(dt) : 0;
+    private int RunRegisteredSpawners(int dt)
+    {
+        FramePhaseTrace?.Invoke(FramePhase.RegisteredSpawners);
+        return EnableCsacSpawner && _csacSpawner is not null ? _csacSpawner.Drain(dt) : 0;
+    }
 
     /// <summary>gSweepRetiredEntities (:212, 8004D598.c:39-71): message 5, the unlink and the free.</summary>
-    private int SweepRetiredEntities() => _entities?.SweepRetired() ?? 0;
+    private int SweepRetiredEntities()
+    {
+        FramePhaseTrace?.Invoke(FramePhase.SweepRetired);
+        return _entities?.SweepRetired() ?? 0;
+    }
 
     /// <summary>The region-pass projectile pairs of the frame (<see cref="DeliverShotContacts"/>).</summary>
     private void DeliverShotContactsPhase()
@@ -1760,7 +1798,7 @@ public sealed partial class LevelScene
         if (_entities is { } world) DeliverShotContacts(world);
     }
 
-    private void AdvancePurchasePads(int dt, bool dispatchCommands)
+    private void AdvancePurchasePads(int dt, bool dispatchCommands, bool tickScriptTimers = true)
     {
         if (_purchasePads is not { } pads || _objectives is not { } objectives) return;
         _purchaseFrameTime = unchecked(_purchaseFrameTime + dt);
@@ -1773,7 +1811,10 @@ public sealed partial class LevelScene
         if (!pads.OwnsTable) pads.SyncTargetCandidates(_entities?.Active, _playerTargets.Values);
         if (_skyCaptain is { } sky) pads.SyncFromEconomy(sky.Economy);
         pads.SyncFromMatchScore(objectives.Score);
-        pads.TickTimers(dt);
+        // The pad command-slot walk keeps the pad phase. The legacy AdvanceSkyCaptain path still runs
+        // the Cfun timers here, after its spawner drain; the frame drivers run them at :211.
+        if (tickScriptTimers) pads.TickTimers(dt);
+        else pads.StepPadCommandSlots();
         if (_walker is { })
         {
             UpdateMapZoneTriggers(pads, dt);
