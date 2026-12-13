@@ -99,7 +99,8 @@ Retail launch (package 1213, `task/1213-114x`):
   asm 0x800607BC-0x800607E8). `gSpawnLobShot` reads that scaled word (`lh +0x06` of obj = def + 0x0C,
   `sll 4`, asm 0x8005EB44-0x8005EB50, `gSpawnLobShot.c:113`).
 - Fix: `ShotDefinition.RegistrySpeedWord` (the /300 rule) and `LevelWeapons.SpawnKind15` solving with
-  `RegistrySpeedWord << 4` for actions 4/9/0x14. The arc word def + 0x16 is not rescaled at load.
+  `RegistrySpeedWord << 4` for the kind-7 lob actions 4/0x14. The arc word def + 0x16 is not
+  rescaled at load. Action 9 keeps the file word for now (see Open).
 - Evidence beyond the C: the unmodified `func_8005E624` machine code of SLUS_007.39, run instruction
   by instruction in a scratch interpreter (GTE only LZCS/LZCR, used by `func_80095900`), gives for
   the production call of `GrenadeSlot3Tests` (lifted muzzle -> muzzle + facing axis, arc 0xC000)
@@ -137,4 +138,8 @@ Retail launch (package 1213, `task/1213-114x`):
   `ShotDefinition.StepWord`, `Shot`, `ShotSpawn.Compose` and `LevelWeapons` around the beam step),
   def + 0x14 (`(x << 8) / 300` when non-zero, `AltSpeed`) and def + 0x18 (`(x << 12) / 218`, the
   kind-0xF lifetime read in `LevelWeapons.SpawnKind15`). Whether each consumer already compensates
-  is unverified; the AI loader (`AttackDefinitionLoader`) applies the same rules.
+  is unverified; the AI loader (`AttackDefinitionLoader`) applies the same rules. This includes the
+  player action-9 jitter lob (id 0x24): retail solves it with the scaled speed too
+  (`gWeaponFireDispatch.c:242`), but scaling only its speed made the port retire it after 15
+  frames because its lifetime is still the raw word, so speed and lifetime belong in one change
+  (it moves `Kind15ProximityTests` / `PlayerLockAndWeaponActionTests` expectations of todo 97).
