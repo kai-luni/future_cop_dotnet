@@ -769,9 +769,23 @@ public sealed partial class LevelScene
             {
                 if (spawnerRecords.TryGetValue(offset, out var record))
                     _csacSpawner.Register(record, MissionEntities.ReadSpawnerParameters(_file.Bytes, record));
+            },
+            loadActor: offset =>
+            {
+                // gLoadActorChunk -> gAllocAndLinkEntity appends the Captain to D_8009FA40 at its own
+                // Cact request (func_800357C0 message 2): every registry entry placed so far precedes
+                // it in the message-6 walk, every unit spawned later follows it (todo 256). In 1P
+                // CONFT.MIS that is Cact 287 at 0x18AA98.
+                if (_skyCaptain.Record is { Container: EntityContainer.Cact } r && r.HeaderOffset == offset)
+                    _skyCaptainChainOrdinal = ObjectRegistry.LiveObjects.NextOrdinal;
             });
         if (_purchasePads is null)
             _csacSpawner.RegisterFromRecords(records, r => MissionEntities.ReadSpawnerParameters(_file.Bytes, r));
+        // Deviation (pre-existing selection rule, not retail): a Captain whose Cact request the walk
+        // did not reach - no RPNS pool, a Csac-only record or the debug fallback - takes the chain
+        // place after every load-placed entry, still before every unit spawned at run time.
+        if (_skyCaptain.Drone is not null && _skyCaptainChainOrdinal == long.MaxValue)
+            _skyCaptainChainOrdinal = ObjectRegistry.LiveObjects.NextOrdinal;
         // Todo 02: the army attack world the type 5/9/28 handlers fire into (see LevelSceneArmy.cs).
         EnableArmyAttackWorld();
         if (_purchasePads is not null)
@@ -1264,6 +1278,14 @@ public sealed partial class LevelScene
     }
 
     private SkyCaptainSystem? _skyCaptain;
+    /// <summary>
+    /// The Captain's place in the D_8009FA40 chain as a <see cref="LiveObjectRegistry.NextOrdinal"/>
+    /// taken at its load spawn (todo 256); until then it ticks after every registry entry.
+    /// </summary>
+    private long _skyCaptainChainOrdinal = long.MaxValue;
+
+    /// <summary>Test observation: invoked right before each message-6 tick of the Sky Captain.</summary>
+    internal Action<SkyCaptainSystem>? SkyCaptainTickTrace { get; set; }
     private CsacUnitSpawner? _csacSpawner;
     private PurchasePadSystem? _purchasePads;
     private int _purchaseFrameTime;
@@ -1582,12 +1604,12 @@ public sealed partial class LevelScene
     {
         if (!_walkerFrameOpen) _frameIndex++;
         _walkerFrameOpen = false;
-        _skyCaptain?.Advance(dt, this);
         if (EnableCsacSpawner && _csacSpawner is not null)
         {
             // D_8009FA58 as the last player update left it (see AdvanceSoloFrame).
             if (_walker is { }) UpdatePlayerTargets();
-            ObjectRegistry.BroadcastMessage6(dt);
+            // The Captain takes its chain place inside the registry walk (todo 256).
+            BroadcastRegistryMessage6(dt);
             // func_800616A0 (gUpdateRegisteredSpawners) runs in the entity update, before the node
             // list walk of func_80031DE8 (:90): a unit due this frame stands in D_800A8F90 for this
             // frame's scan, which is why the drain precedes it.
@@ -1600,6 +1622,10 @@ public sealed partial class LevelScene
             // gRunSoloSessionFrame (800271A4.c:210-212) sweeps retired entities after spawners and
             // timers, decrementing Csac TotalSpawned via gRecordSpawnedUnitRetirement (8004D598.c:51-52).
             _entities?.SweepRetired();
+        }
+        else
+        {
+            TickSkyCaptain(dt);
         }
     }
 
@@ -1673,17 +1699,46 @@ public sealed partial class LevelScene
     /// active table D_800A8F90 (<see cref="EntityWorld.BroadcastMessage"/>, func_8004CD6C) and the
     /// live-object registry D_8009F800 that carries the map objects and Csac wrappers
     /// (<see cref="MapObjectRegistry.BroadcastMessage6"/>). The type-37 Sky Captain tick is the
-    /// message-6 arm of func_800357C0 and runs in the same phase.
+    /// message-6 arm of func_800357C0 and runs inside the registry walk at its chain position
+    /// (<see cref="BroadcastRegistryMessage6"/>).
     /// </summary>
     private int BroadcastMessage6(int dt)
     {
         // Lifts created after load (a Csac-spawned type-10 record) join the same positional hook.
         BindElevatorSounds();
+        // Deviation (pre-existing storage split): the EntityWorld half is walked before the whole
+        // registry, not interleaved with it in D_8009FA40 chain order.
         int delivered = _entities?.BroadcastMessage(LiveObjectRegistry.MessageFrameTick, dt) ?? 0;
         // func_8004CD6C.c:41-54 skips entries with id <= 0; an unallocated registry reports zero.
-        delivered += ObjectRegistry.BroadcastMessage6(dt);
-        _skyCaptain?.Advance(dt, this);
+        delivered += BroadcastRegistryMessage6(dt);
         return delivered;
+    }
+
+    /// <summary>
+    /// Message 6 over the live-object registry with the type-37 Sky Captain tick (func_800357C0
+    /// message 6) at its D_8009FA40 chain position (todo 256): after the entries placed before its
+    /// spawn, before every unit spawned later (gAppendEntityToList.c, gBroadcastEntityMessage.c:47-53,
+    /// gRunSoloSessionFrame.c:180).
+    /// </summary>
+    private int BroadcastRegistryMessage6(int dt)
+    {
+        if (_skyCaptain is null) return ObjectRegistry.BroadcastMessage6(dt);
+        return ObjectRegistry.LiveObjects.BroadcastMessage(LiveObjectRegistry.MessageFrameTick, dt, 0,
+            _skyCaptainChainOrdinal, () => TickSkyCaptain(dt));
+    }
+
+    /// <summary>
+    /// One message-6 tick of the Sky Captain, then the army world's view of it. Retail units read the
+    /// drone entity itself (+0x50, +0x5C written by gUpdateHoverEnemy.c:381-384), so a unit that ticks
+    /// after the Captain in the chain sees this frame's state; the port's army world searches a copy
+    /// (<see cref="SyncArmySkyCaptainCandidate"/>), which is refreshed here for those units.
+    /// </summary>
+    private void TickSkyCaptain(int dt)
+    {
+        if (_skyCaptain is not { } sky) return;
+        SkyCaptainTickTrace?.Invoke(sky);
+        sky.Advance(dt, this);
+        if (_armyWorld is { } army) SyncArmySkyCaptainCandidate(army);
     }
 
     /// <summary>gUpdateMapZoneTriggers (:181) with the pad clock, timer and score sync of the frame.</summary>

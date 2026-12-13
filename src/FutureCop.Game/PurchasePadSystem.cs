@@ -562,7 +562,8 @@ public sealed class PurchasePadSystem
         RetailRandom? random = null,
         EntityWorld? world = null,
         Func<int, int, int, int>? groundHeight = null,
-        Action<int>? registerSpawner = null)
+        Action<int>? registerSpawner = null,
+        Action<int>? loadActor = null)
     {
         var pool = RpnsPool.Extract(missionBytes);
         if (pool is null)
@@ -626,6 +627,11 @@ public sealed class PurchasePadSystem
                 if ((uint)second < (uint)loadRegion.Length)
                     RpnsScriptVm.Execute(loadRegion[second..], vmState, arg1: 0, arg2: -1);
             }
+
+            // gLoadActorChunk: a Cact request whose load scripts passed spawns its actor here, in
+            // archive order (gCreateModuleAssetFromHeader.c:74-83). The caller places the actors it
+            // owns (the Sky Captain) by the request's SHOC offset.
+            if (tag == TagCact) loadActor?.Invoke(off);
 
             int pkt = off + headerLen;
             if (pkt + 4 <= missionBytes.Length &&

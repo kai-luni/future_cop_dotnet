@@ -248,13 +248,25 @@ public sealed class TurretSkyCaptainDamageTests
         Assert.Equal(0u, target.Flags & LiveEntity.DamagedFlag);
     }
 
+    /// <summary>Lateral drone offset of the between-parts rejection control below.</summary>
+    private const int BetweenPartsLateral = 3500;
+
     /// <summary>
     /// Todo 183 rejection control: gTestEntityPairCollision only exchanges message 11 when
     /// gTestPartPairHit returns a non-zero mask after the coarse gate (gTestEntityPairCollision.c:91-100;
-    /// QEMU case F, frames 185-190 of the unadjusted scan). The drone pinned 3000 units beside the
-    /// turret's forward row puts the bolt on a course that passes the coarse gate between the
-    /// drone's parts; the contact pass must leave the drone untouched for the whole flight.
+    /// QEMU case F, frames 185-190 of the unadjusted scan). The drone pinned beside the turret's
+    /// forward row puts the bolt on a course that passes the coarse gate between the drone's parts;
+    /// the contact pass must leave the drone untouched for the whole flight.
     /// </summary>
+    /// <remarks>
+    /// Scenario input moved by todo 256: the offset was 3000, the course QEMU case F checked. The
+    /// turret then aimed at the Captain's previous-frame +0x5C because the Captain ticked after the
+    /// whole registry walk. Retail ticks the Captain at its D_8009FA40 chain position, before every
+    /// unit spawned later (gAppendEntityToList.c, gBroadcastEntityMessage.c:47-53), so the turret's
+    /// gUpdatePropTick aim reads this frame's centre, and at 3000 the bolt now makes a real contact
+    /// (750 -> 650). 3500 restores a between-parts course (12 coarse-gate frames, all mask 0). Its part
+    /// masks come from the matched pair code (gTestEntityPairCollision.c:91-100), not a new QEMU run.
+    /// </remarks>
     [ConftFact]
     public void OwnTurretShotThatPassesTheCoarseGateBetweenTheDronePartsDoesNotDamageIt()
     {
@@ -271,7 +283,7 @@ public sealed class TurretSkyCaptainDamageTests
         int frame;
         for (frame = 0; frame < 900 && fire.ShotCount == 0; frame++)
         {
-            PinDroneAheadOfMuzzle(scene, linked, 0x8000, 3000);
+            PinDroneAheadOfMuzzle(scene, linked, 0x8000, BetweenPartsLateral);
             Frame(scene);
         }
         Assert.True(FiredCount(linked) > 0, "the turret never fired");
@@ -280,7 +292,7 @@ public sealed class TurretSkyCaptainDamageTests
         int coarseFrames = 0;
         for (; frame < 1200 && fire.ShotCount > 0; frame++)
         {
-            PinDroneAheadOfMuzzle(scene, linked, 0x8000, 3000);
+            PinDroneAheadOfMuzzle(scene, linked, 0x8000, BetweenPartsLateral);
             Frame(scene);
             if (!ShotGates(scene, target, out bool coarse, out uint mask)) continue;
             if (!coarse) continue;
