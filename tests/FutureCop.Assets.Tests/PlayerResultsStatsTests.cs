@@ -132,7 +132,15 @@ public class PlayerResultsStatsTests
         // (:251-252) and +0x20 (id 15) has no writer. The no-player column answers 0 for 17/18
         // (:70-71), reads the empty defaults table of :86 for 15/16 and substitutes the active player's
         // block for 19 (:89), which is why its total repeats the player's.
-        Assert.Equal(1840, walker.Stats.A);
+        // The store of gUpdatePlayerEntity.c:250 adds arg1, this frame's gFrameDelta (the message 6
+        // payload of gRunSoloSessionFrame.c:180), so the walker word counts the fifty frames of this
+        // match with their own clock deltas and not their locomotion substeps: nineteen 0.017 s frames
+        // of 5 ticks each with a sixth where the carried fraction fills (96, the host carries the
+        // fraction of MenuFlow.Advance), twenty-nine countdown frames at the 0x3C cap of
+        // gStepGameplayFrameTime.c:102-104 (29 x 60 = 1740) and the last two frames at 4 and 2 ticks.
+        // 96 + 1740 + 4 + 2 = 1842, which the 300-tick conversion of gDrawResultsTextBlock.c:96-98
+        // still renders as the 00:06 of the rows below.
+        Assert.Equal(1842, walker.Stats.A);
         Assert.Equal(0, walker.Stats.B);
         Assert.Equal(0, walker.Stats.Word32(0x12));
         Assert.Equal(new[]
