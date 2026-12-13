@@ -1095,6 +1095,11 @@ public sealed class SkyCaptainTarget : LiveEntity
         RetireScript = record.Scripts.ElementAtOrDefault(1);
         Health = MaxHealth = unchecked((short)record.Health);
         SlotIndex = (byte)record.U8(0x20);
+        // gInitEntityBase seeds the model UV offset bytes from the spawn record
+        // (8002A5F4.c:116-117); the type-0x25 handler draws message 3 through the base
+        // handler (gEntityBaseHandler.c:83-87).
+        Uv92 = (byte)record.U8(0x22);
+        Uv93 = (byte)record.U8(0x23);
         if (system.Drone is { } drone)
         {
             Health = MaxHealth = unchecked((short)drone.Body.F1E);

@@ -43,6 +43,11 @@ public sealed class CactType11Entity : LiveEntity, ICsacNodeId, IEntityCommandTa
         SlotIndex = (byte)record.U8(0x20);
         Flags = record.Flags & 0xFFBFFFFFu;
         if ((Flags & IgnoreHitsFlag) != 0) Flags |= RetiredFlag;
+        // gInitEntityBase seeds the model UV offset bytes from the spawn record
+        // (8002A5F4.c:116-117); the type-11 handler draws with them through
+        // gEntityBaseHandler (gEntityBaseHandler.c:83-87 -> gSubmitModelWithUvOffset.c:62-67).
+        Uv92 = (byte)record.U8(0x22);
+        Uv93 = (byte)record.U8(0x23);
 
         // gInitType11Entity.c:185-186: transform frame-0 3DBB bound centre into obj +0x5C.
         Coord = CollisionCoord.FromModel(X, Y, Z, model, animation.Frame, basis);

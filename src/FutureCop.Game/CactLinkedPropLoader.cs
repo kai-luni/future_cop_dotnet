@@ -42,6 +42,13 @@ public abstract class CactLinkedPropBase : LiveEntity, IEntityCommandTarget, ICs
         if ((Flags & IgnoreHitsFlag) != 0) Flags |= RetiredFlag;
         if (isSecondChild || record.Type is 8 or 33 or 36) Flags |= PairGateFlag; // gInitObjectFromDef.c:301,317
         if (!isSecondChild && record.Type == 36) Flags |= 1;                      // gInitObjectFromDef.c:335
+        // gInitEntityBase seeds the model UV offset bytes from the spawn record
+        // (8002A5F4.c:116-117); gHandleLinkedPropEntity delegates message 3 to the
+        // base handler, which draws with them (gEntityBaseHandler.c:83-87). The second
+        // child is spawned from the same record (gInitObjectFromDef.c:303-325,
+        // def.state = st), so it takes the same bytes.
+        Uv92 = (byte)record.U8(0x22);
+        Uv93 = (byte)record.U8(0x23);
 
         Coord = placement.Model is { } model
             ? CollisionCoord.FromModel(X, Y, Z, model, animation?.Frame ?? 0, placement.Pose.W)

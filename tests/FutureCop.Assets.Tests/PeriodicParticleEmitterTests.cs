@@ -1069,7 +1069,9 @@ public sealed class PeriodicParticleEmitterTests
     /// The whole-feature-disable control: with no emitter registered, advanced or drawn, the
     /// replay reproduces the pre-todo-180 raster digests of <see cref="LevelSceneRasterGoldenTests"/>
     /// exactly, for both frame 0 and frame 120. Whatever the default path changes in those frames
-    /// is therefore the point-tile pass alone.
+    /// is therefore the point-tile pass alone. The OVMP frame-120 digest was re-pinned for todo 241
+    /// together with the rest of that file: it now includes the spawned Csac units' obj+0x92/+0x93
+    /// seed (<c>gInitEntityBase.c:116-117</c>), which no emitter switch touches.
     /// </summary>
     [ConftTheory]
     [InlineData(0, "CONFT.MIS",
@@ -1077,7 +1079,7 @@ public sealed class PeriodicParticleEmitterTests
         "0BC2A5EA1767957DB7E4528ED23B4E3FEB645CF26F76A2F8BD53B56CA8820D18")]
     [InlineData(3, "OVMP.MIS",
         "3BEA86CE03C1647E58FE0D5CA9758527D1A39342BDD33584548B97A62FA7B067",
-        "7665BA1DC072B1AA4577143E8DDDF9FF93D03007B72745AADAC6CC12D5AC1E72")]
+        "8056B35931923B7AB631F1B11DE45367726D314EF74E3E860B1D986E71B1E19B")]
     public void WholeFeatureDisableReproducesThePreTodo180RasterDigests(int zone, string mission,
         string expectedFrame0Hash, string expectedFrameNHash)
     {
