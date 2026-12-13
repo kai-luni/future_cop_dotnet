@@ -344,7 +344,9 @@ public sealed partial class LevelScene
     /// <summary>
     /// gUpdateSoundVoiceAssignments (func_800462D0, gRunGameFrameLoop.c:172): advances weapon-loop
     /// refresh timers, decays D_8009F744 priorities and updates/caps tracked positional channels
-    /// once per frame after simulation and sound emission.
+    /// once per frame after simulation and sound emission. In a split session both live listener
+    /// records (D_800A1920[0]/[1], gRunGameFrameLoop.c:143-168) supply their world X/Z and view yaw
+    /// to func_800458E8 case 2 and func_800460D4.
     /// </summary>
     private void UpdateSoundVoiceAssignments(int dt)
     {
@@ -352,7 +354,16 @@ public sealed partial class LevelScene
         if (!mixer.StreamAudioFlag)
             mixer.SetAudioPlaybackEnabled(true); // gPrepareAndSubmitFrame.c:58 / gRunSoloSessionFrame: func_80047690(1)
         var (lx, lz, langle) = SoundListener?.Invoke() ?? DefaultSoundListener();
-        mixer.UpdateVoiceAssignments(dt, lx, lz, langle);
+        if (_secondPlayer is { } second && (_walkerWorld?.Players ?? 1) >= 2)
+        {
+            var (lx2, lz2, langle2) = SecondSoundListener?.Invoke() ?? DefaultSecondSoundListener(second);
+            mixer.UpdateVoiceAssignments(dt, lx, lz, langle,
+                secondListenerX: lx2, secondListenerZ: lz2, secondListenerAngle: langle2);
+        }
+        else
+        {
+            mixer.UpdateVoiceAssignments(dt, lx, lz, langle);
+        }
     }
 
     /// <summary>Use the mission's player record and body model for the interactive WALK viewer.</summary>
