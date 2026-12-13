@@ -25,10 +25,13 @@ namespace FutureCop.Assets.Tests;
 /// gApplyRadialContactDamage(position, +0x1A, +0xB0, +0xC0) (gUpdateLinkedDamageSource.c:62-64),
 /// where +0x1A = def + 0x0C and +0xB0 = def + 0x0E &lt;&lt; 4 (gSpawnLobShot.c:93/:97 -&gt;
 /// gInitLinkedProjectile.c:132/:134). Message 6 arrives before the world tick that moves the entity
-/// the entity (gRunSoloSessionFrame:180 vs :183), so the blast runs on the frame the shot still holds the
-/// previous position, including the launch point, and never at the retirement point. These tests
-/// drive the production fire path (pad -&gt; LevelScene.AdvanceSoloFrame -&gt; LevelWeapons) and assert
-/// the retail lift, launch, landing and blast cadence.
+/// (gRunSoloSessionFrame:180 vs :183), so a blast always uses the position the shot still holds from
+/// the previous step, never the position that step sweeps it to. Because the floor-ray end keeps the
+/// pre-step position (:144-149), the frame that retires the shot blasts from the very position it
+/// held while flying, and the retirement position appended to the recorded flight duplicates that
+/// last blast centre instead of adding one. These tests drive the production fire path (pad -&gt;
+/// LevelScene.AdvanceSoloFrame -&gt; LevelWeapons) and assert the retail lift, launch, landing and
+/// blast cadence.
 /// </summary>
 public sealed class GrenadeSlot3Tests
 {
@@ -161,7 +164,7 @@ public sealed class GrenadeSlot3Tests
     }
 
     [ConftFact]
-    public void Slot3LobShotBlastsOnEveryFlightFrameAndNeverAtTheRetirementPoint()
+    public void Slot3LobShotBlastsOnEveryHeldFlightFrameAndNeverAtTheSweptPosition()
     {
         // Pass 1: fly the production shot once and record the position of every frame plus the
         // retirement position (FireSlot3AndFly).

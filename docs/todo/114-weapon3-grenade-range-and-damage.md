@@ -52,8 +52,15 @@ only Kai's personal playtest remains.
 
 Playtest checklist (`tools/FcMainMenu`):
 - Mission: Precinct Assault (CONFT) or any zone with the Mortar Launcher equipped (the default
-  special weapon, registry id 0x20, fired with Circle).
-- Fire Circle once with no target lock, standing on open ground: the mortar must rise steeply,
+  special weapon, registry id 0x20).
+- Fire it with `Circle` on a pad or key `C` on the keyboard
+  (`tools/FcMainMenu/MenuFlow.cs:487-488`).
+- Reload warning: until `docs/todo/254-weapon-definition-load-scaling.md` lands, `ReloadTicks` /
+  `GapTicks` still carry the raw file words (32 ticks), so the mortar refires about every 6 frames
+  instead of retail's 601 ticks (about 2 s; 254's field table). That cadence is the known
+  divergence 254 removes, not a defect of this delivery: judge the arc, the landing and the damage,
+  not the refire rate.
+- Fire it once with no target lock, standing on open ground: the mortar must rise steeply,
   arc over and come down a short distance ahead along the facing direction (about 0x10F00
   position units in the CONFT test scene, well inside the 0x58000 maximum range), not shoot
   flat into the distance.
@@ -123,8 +130,8 @@ Retail launch (package 1213, `task/1213-114x`):
 - Changed existing expectations (they encoded the removed divergence): the launch test solved with
   `half.SpeedWord << 4` and asserted a leash retirement; the cadence test asserted exactly one hit
   at the launch point and none at the retirement point and a single-hit health value. The exact
-  per-target counts (`AssertBlasts`, unchanged) still separate a held-position blast from a
-  retirement blast; the health check now sums all hits.
+  per-target counts (`AssertBlasts`, unchanged) now model one blast centre per held frame and none
+  for the step swept after the last one; the health check sums all hits.
 
 ## Open
 
@@ -132,14 +139,9 @@ Retail launch (package 1213, `task/1213-114x`):
 - Deviation kept on purpose: `LobMotion.Divu` returns LO = 0xFFFFFFFF for a zero divisor, where
   retail locks up in the BIOS. With the registry speed it is reachable only for an aim point a few
   planar units from the muzzle (machine code: angle 208, planar length 2 -> `break 7`).
-- Proposed split (not part of 114, needs its own board item): `WeaponCatalog.ReadHalf` keeps the
-  file words for every field `func_8006A898` rescales at load - def + 0x08 / + 0x0A
-  (`(x << 12) / 218`, `ReloadTicks` / `GapTicks`), def + 0x12 (`/ 300`, also read by
-  `ShotDefinition.StepWord`, `Shot`, `ShotSpawn.Compose` and `LevelWeapons` around the beam step),
-  def + 0x14 (`(x << 8) / 300` when non-zero, `AltSpeed`) and def + 0x18 (`(x << 12) / 218`, the
-  kind-0xF lifetime read in `LevelWeapons.SpawnKind15`). Whether each consumer already compensates
-  is unverified; the AI loader (`AttackDefinitionLoader`) applies the same rules. This includes the
-  player action-9 jitter lob (id 0x24): retail solves it with the scaled speed too
-  (`gWeaponFireDispatch.c:242`), but scaling only its speed made the port retire it after 15
-  frames because its lifetime is still the raw word, so speed and lifetime belong in one change
-  (it moves `Kind15ProximityTests` / `PlayerLockAndWeaponActionTests` expectations of todo 97).
+- Split off as `docs/todo/254-weapon-definition-load-scaling.md`: `WeaponCatalog.ReadHalf` keeps the
+  file words for every field `func_8006A898` rescales at load (+0x08 / +0x0A / +0x12 / +0x14 / +0x18),
+  so every consumer outside this delivery reads unscaled words. 254 carries the field table, the
+  shipped values (the mortar's reload 32 -> 601 among them) and the consumer list, including the
+  player action-9 jitter lob (id 0x24), whose speed and lifetime must be ported in one change
+  because it moves `Kind15ProximityTests` / `PlayerLockAndWeaponActionTests` expectations of todo 97.
