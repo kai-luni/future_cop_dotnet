@@ -857,35 +857,52 @@ public sealed partial class LevelScene
             // Outposts are driven by EntityWorld, not the generic registry wrapper.
             ObjectRegistry.LiveObjects.Unregister(unit);
         };
-        // Cact type-6 linked props (gLoadActorChunk 8004D6D4.c:145-164 -> gSpawnQueuedEntityAndGetId):
-        // placed at scene load into EntityWorld (D_8009FA40) before FinishLevelLoad replays
-        // deferred map occupancy, reusing LinkedPropPlacement and armed against _armyWorld.
-        CactLinkedPropLoader.LoadFromRecords(
-            records,
-            _entities,
-            ObjectRegistry,
-            ModelById,
-            (x, z, rank) => LevelGround.PlacementHeight(Map, x, z, rank) ?? 0,
-            _armyWorld?.Table,
-            _armyWorld,
-            id => _modelsById.TryGetValue(id, out var m) ? m.AnimationClips : null,
-            _csacSpawner.Random.Next,
-            r => CactLinkedPropLoader.PassesInlineLoadScript(_file.Bytes, r, _purchasePads?.VmState),
-            // gInitType11Entity.c:164 calls gGetGroundHeight(&pos, &out, 0, 0): a3 = 0 skips the
-            // dynamic-object search, so the probe is the bare terrain query of func_80066F78
-            // (MechGround.Probe without an object queue). It refines the type-11 base height and
-            // supplies the surface normal of the slope basis when tACT +0x44 bit 0 is set (todo 231).
-            probeGround: p => MechGround.Probe(Map, p));
-        // Animated Cact type-11 actors (gLoadActorChunk 8004D6D4.c:145-164 -> gHandleType11EntityMessages):
-        // clip-less static signs stay in LoadTerrainSigns above.
-        CactType11Loader.LoadFromRecords(
-            records,
-            _entities,
-            ObjectRegistry,
-            ModelById,
-            (x, z, rank) => LevelGround.PlacementHeight(Map, x, z, rank) ?? 0,
-            _csacSpawner.Random.Next,
-            r => CactLinkedPropLoader.PassesInlineLoadScript(_file.Bytes, r, _purchasePads?.VmState));
+        // Cact actors (gLoadActorChunk, func_8004D6D4, 8004D6D4.c:145-164): the chunk-list walk of
+        // func_80024EC8 (asm/us/main.s:25324-25661) visits every archive record once, in archive
+        // order, and dispatches it by type through gGetEntityHandlerForType (func_8002AE54): kinds
+        // 6/8/30/33/36 to gHandleLinkedPropEntity, type 11 to gType11EntityHandler. One walk here
+        // spawns, ids (D_8009F7A0) and appends (D_8009FA40) each record as the archive reaches it,
+        // so runtime ids, list order and the message-6 draw order of the shared mission generator
+        // follow the archive (todo 244). Both handlers place into EntityWorld before
+        // FinishLevelLoad replays deferred map occupancy; linked props reuse LinkedPropPlacement
+        // and arm against _armyWorld. Clip-less static signs stay in LoadTerrainSigns above.
+        Func<int, int, int, int> placementHeight = (x, z, rank) => LevelGround.PlacementHeight(Map, x, z, rank) ?? 0;
+        Func<EntityRecord, bool> passesLoadScript =
+            r => CactLinkedPropLoader.PassesInlineLoadScript(_file.Bytes, r, _purchasePads?.VmState);
+        foreach (var record in records)
+        {
+            if (record.Container != EntityContainer.Cact) continue;
+            if (CactLinkedPropEntity.EntityTypes.Contains(record.Type))
+            {
+                CactLinkedPropLoader.SpawnRecord(
+                    record,
+                    _entities,
+                    ObjectRegistry,
+                    ModelById,
+                    placementHeight,
+                    _armyWorld?.Table,
+                    _armyWorld,
+                    id => _modelsById.TryGetValue(id, out var m) ? m.AnimationClips : null,
+                    _csacSpawner.Random.Next,
+                    passesLoadScript,
+                    // gInitType11Entity.c:164 calls gGetGroundHeight(&pos, &out, 0, 0): a3 = 0 skips the
+                    // dynamic-object search, so the probe is the bare terrain query of func_80066F78
+                    // (MechGround.Probe without an object queue). It refines the type-11 base height and
+                    // supplies the surface normal of the slope basis when tACT +0x44 bit 0 is set (todo 231).
+                    probeGround: p => MechGround.Probe(Map, p));
+            }
+            else if (record.Type == CactType11Entity.EntityType)
+            {
+                CactType11Loader.SpawnRecord(
+                    record,
+                    _entities,
+                    ObjectRegistry,
+                    ModelById,
+                    placementHeight,
+                    _csacSpawner.Random.Next,
+                    passesLoadScript);
+            }
+        }
         ObjectRegistry.FinishLevelLoad();
         ObjectRegistry.ScreenState = MapObjectRegistry.ScreenStateImmediatePlay;
         ObjectRegistry.CullActiveElevators(MechWorld.X, MechWorld.Z);
