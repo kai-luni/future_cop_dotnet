@@ -43,8 +43,11 @@ offsets rather than the literal offset alone.
 
 ## Status
 
-Route: BLOCKED (package 1213, base 1873c7a). The damage acceptance is delivered; the launch/range
-acceptance cannot be proven retail-faithful from the disc image. No production code changed.
+Route: BLOCKED (package 1213, base 1873c7a, re-checked on 93e28b3). The damage acceptance is
+delivered; the launch/range acceptance cannot be proven retail-faithful from the disc image. The
+break site is confirmed down to the delay slots and the exception chain is now traced past the game's
+own handler, but the two facts that decide the launch vector are kernel/hardware facts.
+No production code changed.
 
 - Met — retail proof of the slot-3 parameters and the impact->damage code. Re-checked against the
   retail bytes of `PA/CONFT.MIS` (not just the prior note): registry id 0x20, tACT section 0x49,
@@ -65,19 +68,42 @@ acceptance cannot be proven retail-faithful from the disc image. No production c
 - Address correction (evidence: `build/us/main_extra.s`): for a0 > 0, v2 == 0 the `blez $v0` at
   0x8005E884 is taken to .L8005E894 -> .L8005E8A8, i.e. the NEGATIVE a0 rescale: `divu $zero,
   0x80000000, 0` at 0x8005E8AC, `bnez $v1` at 0x8005E8B0 fails, `break 7` at 0x8005E8B8. The
-  0x8005E8F8/0x8005E904 site cited in the Open narrative (and in the `GrenadeSlot3Tests` /
-  `LobMotion.Divu` comments) is the POSITIVE rescale, reached only when v2 > 0; it is not the site
+  0x8005E8F8/0x8005E904 site cited in the `GrenadeSlot3Tests` / `LobMotion.Divu` comments
+  is the POSITIVE rescale, reached only when v2 > 0; it is not the site
   this record hits. The conclusion (a guarded zero `divu` -> `break 7`) is unchanged.
-- Missing evidence: the retail outcome of `break 7` (trap / skip / resume, and the resulting launch
-  velocity) cannot be reconstructed from the disc. The exe loads at 0x80010000; the exception vectors
-  and kernel break dispatcher are BIOS-side, and the game's installed general-vector handler
-  (0x800768C4) ExcCode-9 branch has no `rfe`/jump and its tail runs into the swapped scratch
-  `D_80076A0C`. The port's `Divu` returning the hardware LO 0xFFFFFFFF (flat shot, elevation 0) is a
-  port-level continuation, not a retail path. Resolution needs a BIOS-level reference, a documented
-  console `break 7` behaviour, or an emulator/hardware capture of an unmodified retail launch (solver
-  inputs, exception entry/resume, velocity, first flight positions). Do not guess the trajectory.
-  Note: `CameraGroundAnchor` models its own `break 7` as a raised exception that aborts before the
-  store — a separate port-level convention, not retail proof for this solver.
+- Exception chain, read to the end (evidence: `build/us/main_extra.s` 0x800768C4-0x80076A28 and
+  0x80077340-0x800773D4; `src/game/platform/gInstallExceptionVectorHook.c`,
+  `gDrawExceptionScreenAndHalt.c`). The game's own handler at 0x800768C4 routes ExcCode 0 (interrupt),
+  9 (Bp) and 8 (syscall) to the short path at 0x800769FC (`beqz` at 0x800768F8, `xori 0x9` at
+  0x80076900, `xori 0x8` at 0x8007690C), which restores `$at` and `$v0` from `D_800A6E38` and then
+  falls through into `D_80076A0C` - the eight saved words of the original vector
+  (0x80076A0C-0x80076A28, written by `func_80077340` before it writes the
+  `lui $k0,0x8007/ori $k0,$k0,0x68C4/jr $k0/nop` trampoline at 0x80-0x8C). Only the remaining
+  exception codes reach the endless register dump: it saves the whole file plus EPC/Status/Cause and
+  calls `func_800773D8` (`jal` at 0x800769F4, the unit of `gDrawExceptionScreenAndHalt.c`). A break is
+  therefore deliberately passed through to the kernel, never to the game's own crash screen. But the
+  installer is dead code: there is no `jal func_80077340` anywhere in `build/us/main_extra.s`, and
+  `analysis/analysis.json` marks `func_80077340` and `func_800772E0` unreachable with
+  `address_taken: false`. Retail runs the BIOS handler at 0x80000080, so the continuation after
+  `break 7` is kernel-side either way.
+- What the image does carry of that side: only the PSY-Q thunks B0(0x17)/B0(0x18)/B0(0x19) at
+  0x80091B60/0x80091B70/0x80091B80 ("PSY-Q kernel dispatch thunk" in `analysis/analysis.json`), which
+  the game calls on its IRQ path (`gDispatchIrqs.c:66`, `gInitIrqSubsystem.c:78`,
+  `gRestartIrqSubsys.c:60`). Their bodies are BIOS code, i.e. not on the disc.
+- The trap is a hot path, not a corner: both lob callers aim at a body-local point -
+  `gWeaponFireDispatch.c:141-151` takes `posB` from the lock block `state + 0x6C` (`+0x5C` centre) or,
+  without a lock, `posA + owner` axis, and `gFireEntityWeapon.c:383` passes the firer's own
+  `(u8 *)s1 + 0x5C`. With the shipped words (4096 `<< 4`, 0xC00 `<< 4`) the planar length stays under
+  0x15555, so unlocked slot-3 shots and locked ones closer than 0x15555 reach the guarded zero.
+- Both surviving readings measured against the port's arithmetic with the retail words and
+  dy = -lift (scratch run of `LobMotion.Solve`): LO = 0xFFFFFFFF gives velocity
+  (19660800, 0, 0); LO = the dividend 0x80000000 gives (65536, 0, 0). The elevation is 0 in both, so
+  the port's flat *direction* is insensitive to the value left in LO; the step magnitude differs by
+  300x. What stays open is whether the console resumes past the break at all.
+- Missing evidence: whether retail resumes at EPC+4 and which value `mflo $v0` at 0x8005E8BC then
+  reads. Resolution needs a BIOS-level reference for Bp or an emulator/hardware capture of an
+  unmodified retail launch (solver inputs, exception entry/resume, velocity, first flight positions).
+  Do not guess the trajectory.
 
 ## Implementation
 
@@ -121,26 +147,27 @@ Delivered on `task/114-grenade` (merged as 446d68a / 75555f5):
   this note mislabelled the v2 == 0 path as .L8005E8E8 -> .L8005E8F4 / 0x8005E904.) The flat
   trajectory the port produces (elevation 0) comes from
   the port's `Divu` returning the hardware LO 0xFFFFFFFF for that trap, which is not a retail path.
-- What retail does with that break is unresolved. Checked: the exe image starts at 0x80010000, so the
-  exception vectors and the kernel break dispatcher are not part of the disc image; 0x80000180 does
-  not occur anywhere in the disassembly and no code writes into the vector page (the only
-  `D_80000004` uses, at 0x80096554/0x800965AC and 0x8009C3B0, are the kseg0 base constant). The game
-  does install its own general vector at 0x80000080 at runtime: the block at 0x800772E0 copies 8 words from
-  `D_80076A0C` into 0x80000080-0x8000009C and the block at 0x80077340 saves them there and writes
-  `lui $k0,0x8007` / `ori $k0,$k0,0x68C4` / `jr $k0` / `nop` (0x80077380-0x800773B4), i.e. handler
-  entry 0x800768C4 = `func_80076878 + 0x4C`. That handler stores the whole register file into
-  `D_800A6E38`, reads Cause at 0x800768E0 and sends ExcCode 0/8/9 (interrupt, syscall, break) to the
-  short path at 0x800769FC, which restores only $at and $v0. The remaining CP0 users are
-  0x8008C9C0/0x8008C9E0 (Status interrupt mask), 0x800958A0 (CU2 enable) and 0x80095E6C/0x80095E84
-  (EPC reads inside a library context-save block). There is no `rfe` and no jump in the ExcCode-9
-  branch of the handler, and its tail at 0x80076A08 runs into the 8-word scratch `D_80076A0C` that
-  the installer swaps with the vector, so the resume path after `break 7` cannot be reconstructed
-  from the disc image.
-- Next step: take the outcome from a BIOS-level reference (or a documented `break 7` behaviour for
-  the console) and then decide whether the port should trap, skip the zero division or keep the flat
-  shot. Do not guess the numbers: re-check the tACT 0x49 record (file 0x17C2CC, words +0x12/+0x16)
-  against the fire dispatch and both `<< 4` sites first, since a different pair removes the trap
-  entirely. Until then the launch test in `GrenadeSlot3Tests` is a port-level characterisation, not
-  retail parity.
+- Missing piece 1 (kernel): after the Bp exception, does the console resume at EPC+4 (0x8005E8BC,
+  `mflo $v0`) or return to the `break` at 0x8005E8B8? The exe loads at 0x80010000, 0x80000080 and
+  0x80000180 occur nowhere in the disassembly (the only `D_80000004` uses, at 0x80096554/0x800965AC
+  and 0x8009C3B0, are the kseg0 base constant), and the game's own vector installer
+  `func_80077340` has no caller, so the handler is the BIOS's and its Bp exit is not on the disc.
+- Missing piece 2 (hardware): which value a zero-divisor `divu` leaves in LO on the R3000A
+  (0xFFFFFFFF as `LobMotion.Divu` assumes, or the dividend), and whether a kernel handler written in
+  C preserves LO up to `mflo $v0` at 0x8005E8BC. Neither repository documents it; QEMU-user
+  (`tests/host/leaf_render_harness.c:40`, "qemu-user returns the dividend for x / 0") is not console
+  evidence.
+- Checked and unable to decide it: the two port conventions disagree (`LobMotion.Divu` continues with
+  -1, `CameraGroundAnchor` raises before the store), `git grep -n "break 7"` in the PS1 repository
+  finds only two unrelated comments (`gDrawGlowDiscEffect.c:133`, `gEmitRayBurst.c:76`), and no host
+  leaf suite covers `func_8005E624`.
+- Stale comments left untouched by this docs-only route: `src/FutureCop.Game/LobMotion.cs:158` and
+  `tests/FutureCop.Assets.Tests/GrenadeSlot3Tests.cs:128` still name 0x8005E8F8/0x8005E904 (the
+  positive rescale, `v2 > 0`) as the reached site; this record reaches 0x8005E8AC/0x8005E8B8.
+- Next step: a BIOS-level reference for Bp, or an emulator/hardware capture of an unmodified retail
+  slot-3 launch recording EPC after the exception, LO at 0x8005E8BC and the first flight positions.
+  Then either the reached site keeps the current flat launch or the launch vector changes. Do not
+  guess it before that. Until then the launch test in `GrenadeSlot3Tests` is a port-level
+  characterisation, not retail parity.
 - The playtest question "flies far, never damages" is answered for the no-arc branch of the
   trajectory only; the elevation branch above stays unverified.
