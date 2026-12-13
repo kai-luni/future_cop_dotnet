@@ -46,12 +46,11 @@ public sealed partial class LevelScene
     // a results screen entry.
     private ResultsTextBlockScratch? _resultsScratch;
 
-    // The stat blocks of the two columns (gGetPlayerResultsStat.c:2): gDrawPlayerResultsScreen.c:125-130
-    // passes p1 = gPlayerEntities->unkAC and p2 = gPlayerEntity2[0]->unkAC, or 0 in a solo match. No
-    // ported code writes these words yet (the writer audit of todo 223), so they hold the zero of a
-    // fresh gAllocMemory block - the retail rows would show the times accumulated during the match.
-    private readonly PlayerStatWords _playerStatWords = new();
-    private readonly PlayerStatWords _opponentStatWords = new();
+    // The stat block of the two columns (gGetPlayerResultsStat.c:2) belongs to the player entity
+    // itself: gDrawPlayerResultsScreen.c:125-130 passes p1 = gPlayerEntities->unkAC and
+    // p2 = gPlayerEntity2[0]->unkAC (or 0 in a solo match), which is MechBody.Stats, the state block
+    // +0xAC that func_800588D4:249-253 writes while the mission runs. The words of the first draw are
+    // therefore the times accumulated during the match, not the zero of a fresh block.
 
     // gSinglePlayerEntity[0]->defaults (gGetPlayerResultsStat.c:66,86), the defaults table of the
     // module asset. The port builds no module asset, so the table is empty: the no-player column
@@ -93,9 +92,16 @@ public sealed partial class LevelScene
     public MatchResultStats ResultStats => _walker is { } walker && _purchasePads is { } pads
         ? new MatchResultStats(
             PlayerResultsStats.ReadColumn(pads.VmState.GameSession, walker.Port),
-            PlayerResultsStats.ReadColumn(pads.VmState.GameSession,
-                _skyCaptain?.Record is { Id: > 0 } ? null : _secondPlayer?.Port))
+            PlayerResultsStats.ReadColumn(pads.VmState.GameSession, OpponentIndex))
         : default;
+
+    /// <summary>
+    /// The player index of the second results column, or null for the no-player selection. Retail
+    /// passes <c>p2 = gPlayerEntity2[0]-&gt;unkAC</c> and 0 only while <c>gSinglePlayerEntity</c> is set
+    /// (gDrawPlayerResultsScreen.c:125-130), which gInitStrategicDrone.c:243 publishes in a
+    /// one-player match: a session with a second player entity therefore draws that player's block.
+    /// </summary>
+    private int? OpponentIndex => _secondPlayer?.Port;
 
     /// <summary>
     /// The results table rows the panel prints, decoded from the retail streams by
@@ -115,7 +121,7 @@ public sealed partial class LevelScene
             return Array.Empty<MatchResultRow>();
 
         var session = pads.VmState.GameSession;
-        int? opponent = _skyCaptain?.Record is { Id: > 0 } ? null : _secondPlayer?.Port;
+        int? opponent = OpponentIndex;
 
         // gDrawPlayerResultsScreen.c:121 resets word 1 to 3 on every frame, before its eleven block
         // calls, and the 0xC8 block is allocated only once per screen entry (:108-111). The port draws
@@ -126,9 +132,9 @@ public sealed partial class LevelScene
         var labels = RenderResultsStream(data, data.CenterLabelCodes, CentreLabelX, CentreLabelColour,
             scratch, _ => null);
         var player = RenderResultsStream(data, data.MiddleStatCodes, MiddleStatX, StatColour, scratch,
-            id => StatValue(session, walker.Port, _playerStatWords, id));
+            id => StatValue(session, walker.Port, walker.Stats, id));
         var rival = RenderResultsStream(data, data.MiddleStatCodes, OpponentStatX, StatColour, scratch,
-            id => StatValue(session, opponent, opponent is null ? null : _opponentStatWords, id));
+            id => StatValue(session, opponent, opponent is null ? null : _secondPlayer?.Stats, id));
         // gDrawPlayerResultsScreen.c:201: from the next frame on the words cached above are re-rendered.
         scratch.Reuse = true;
 
@@ -179,7 +185,7 @@ public sealed partial class LevelScene
     /// player's block (:89).
     /// </summary>
     private int? StatValue(IReadOnlyList<int> session, int? playerIndex, PlayerStatWords? player, int id) =>
-        PlayerResultsStats.Resolve(session, playerIndex, player, _playerStatWords, _resultsDefaults, id);
+        PlayerResultsStats.Resolve(session, playerIndex, player, _walker?.Stats, _resultsDefaults, id);
 
     /// <summary>
     /// The retail table of the running mission's disc image, loaded once. Null before the level

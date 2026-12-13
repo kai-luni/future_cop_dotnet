@@ -84,6 +84,14 @@ public sealed class MechBody
     public IReadOnlyList<short[]>? FrameBounds { get; set; }
 
     // ---- state block (+0xAC) -------------------------------------------------------------
+    /// <summary>
+    /// +0x00..+0x2F: the stat block gGetPlayerResultsStat reads as <c>struct Player</c>
+    /// (gGetPlayerResultsStat.c:2) and func_800588D4 writes at :249-253 - the u16 value words of
+    /// +0x00..+0x1F, the first-outpost stamp at +0x24 and the two form times at +0x28/+0x2C. Zeroed
+    /// when the state block is allocated, like a fresh <c>gAllocMemory</c> block. No function of the
+    /// reference writes +0x20 (results id 15), so that word stays the zero of the allocation.
+    /// </summary>
+    public PlayerStatWords Stats { get; } = new();
     /// <summary>+0xAD: current form (0 walker, 1 hover).</summary>
     public sbyte Form { get; set; }
     /// <summary>+0xC0: form-change direction; non-zero blocks the stick read.</summary>

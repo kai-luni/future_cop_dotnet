@@ -2813,6 +2813,9 @@ public sealed partial class LevelScene
         int result = 0;
         if (!wasDead)
         {
+            // func_800588D4:249-253 writes the stat block of the player before the pad translate and
+            // the form step of :257-259, so this frame's ticks land in the form the unit still has.
+            WritePlayerStatBlock(_walker, ticks);
             result = FutureCop.Game.Mech.MechPlayer.Update(_walker, _walkerWorld, ticks, steps,
                 ref padWord, out bool formChanged);
             // Bit 0 of the out word is per call (func_800588D4:260-265 spawns on it that frame only).
@@ -3002,6 +3005,9 @@ public sealed partial class LevelScene
         body.HitControlBlock = unit.HitFlashAfter(ticks);
         if (!wasDead)
         {
+            // func_800588D4:249-253 on P2's own state block (the second player's control +0xC1 is
+            // 1, so its stamp tests the session word at +0x84 + 4).
+            WritePlayerStatBlock(body, ticks);
             uint padWord = flags | _secondPadWord;
             _ = FutureCop.Game.Mech.MechPlayer.Update(body, _walkerWorld, ticks, steps, ref padWord, out _);
         }
@@ -3012,6 +3018,30 @@ public sealed partial class LevelScene
             body.Y = unit.WorldY;
             body.Z = unit.WorldZ;
         }
+    }
+
+    /// <summary>
+    /// The stat-block writes of func_800588D4 (:249-253), inside its <c>gGameSession-&gt;unk5C == 1</c>
+    /// gate: the frame tick joins the form word <c>(data-&gt;unkAD &lt;&lt; 2) + 0x28</c> (+0x28 walker,
+    /// +0x2C hover) and, while +0x24 is still zero and the player's own claim word
+    /// <c>+0x84 + 4 * c1</c> is above zero, the frame time D_8009FAA4 is stamped into +0x24. The
+    /// destinations are the entity's state block (<see cref="MechBody.Stats"/>), the
+    /// <c>struct Player</c> gGetPlayerResultsStat reads; +0x20 (results id 15) has no writer.
+    /// </summary>
+    private void WritePlayerStatBlock(MechBody data, int ticks)
+    {
+        if (_purchasePads?.VmState.GameSession is not { } session) return;
+        if (session.Length <= RpnsVmState.SessionHelipadClaimsP1 + 1) return;
+        if (session[RpnsVmState.SessionGameMode] != 1) return;
+        var block = data.Stats;
+        // :250 is a blind store to +0x28 + form*4; unkAD only holds 0 or 1 (gUpdatePlayerFormAndMotion
+        // :196 stores 1 when a change to hover starts and :217 stores 0 when it unwinds), so the two
+        // words below are its only destinations.
+        if (data.Form == 0) block.A = unchecked(block.A + ticks);
+        else if (data.Form == 1) block.B = unchecked(block.B + ticks);
+        // :251-252 stamps once, on the first update that sees the player's claim word above zero.
+        if (block.Word32(0x12) == 0 && session[RpnsVmState.SessionHelipadClaimsP1 + data.Port] > 0)
+            block.SetWord32(0x12, PurchaseFrameTime);
     }
 
     /// <summary>
