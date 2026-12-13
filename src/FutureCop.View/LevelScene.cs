@@ -423,6 +423,9 @@ public sealed partial class LevelScene
                     SpawnFactory = SpawnFactory,
                     ViewGroundAnchors = ViewGroundAnchors,
                     OnSpawnCreated = PlaySpawnCreationSound,
+                    // gWeaponSlotUpdate.c:181/:186 and gWeaponFireDispatch.c:163 forward the firing
+                    // player entity as the cue's owner; the body resolves to D_8009FA58[slot].
+                    OwnerOfBody = PlayerEntityOf,
                 };
             return _weapons;
         }
@@ -2639,6 +2642,27 @@ public sealed partial class LevelScene
         OnPlayerOneShot?.Invoke(effectId, owner);
         if (owner is null) SfxMixer?.PlayEffect(effectId);
         else SfxMixer?.PlayEffectForOwner(effectId, unchecked((sbyte)owner.SlotC1));
+    }
+
+    /// <summary>
+    /// The mixer boundary of the weapon and form-change cues the hosts play from
+    /// <c>WeaponSoundTriggered</c> (the HandleWeaponSound of the desktop and Tizen hosts):
+    /// a loop refresh goes to gRefreshPlayerWeaponSound (80046CF0.c:110, class-0 loop, no owner
+    /// channel), a one-shot to func_80046C84 (gPlayNonpositionalSoundEffect.c:39-47). The cue's
+    /// owner entity reaches gPlaySpatialSoundBankSlot's entity argument and the (0, 0) origin mix
+    /// of func_800458E8 pans it by its +0xC1 byte in a stereo two-listener frame
+    /// (gComputeSpatialSoundAttenuation.c:69-87); an ownerless cue keeps the centre mix.
+    /// </summary>
+    public static void PlayWeaponSound(SoundMixer? mixer, WeaponSoundEvent ev)
+    {
+        if (mixer is null) return;
+        if (ev.Kind == WeaponSoundKind.WeaponLoopRefresh)
+        {
+            mixer.RefreshWeaponLoop(ev.SoundId);
+            return;
+        }
+        if (ev.Owner is { } owner) mixer.PlayEffectForOwner(ev.SoundId, unchecked((sbyte)owner.SlotC1));
+        else mixer.PlayEffect(ev.SoundId);
     }
 
     /// <summary>

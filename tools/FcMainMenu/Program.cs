@@ -240,13 +240,7 @@ sealed class LevelAudio : IDisposable
 
     public void PlayMenuSound(byte id, SoundMixer frontEnd) => mixer.PlayTransferredHigh(id, frontEnd);
 
-    public void HandleWeaponSound(WeaponSoundEvent ev)
-    {
-        if (ev.Kind == WeaponSoundKind.WeaponLoopRefresh)
-            mixer.RefreshWeaponLoop(ev.SoundId);
-        else
-            mixer.PlayEffect(ev.SoundId);
-    }
+    public void HandleWeaponSound(WeaponSoundEvent ev) => LevelScene.PlayWeaponSound(mixer, ev);
 
     public void StepTicks(int ticks) => mixer.StepTicks(ticks);
 
