@@ -25,16 +25,26 @@ every later consumer once a scenario reaches it.
 - Turret trajectory: `TurretSkyCaptainDamageTests` pins the coarse-gate-only frame 99 and the first
   contact at 100 on the shared-stream trajectory. The todo-183 QEMU case covered the earlier
   trajectory (175/176); the new frames come from the ported pair code and were not re-run in QEMU.
-- Split-frame player order: `LevelScene.StepSecondPlayer` (`LevelScene.cs:3001-3002`) runs P2's
-  locomotion (`MechPlayer.Update`, `LevelScene.cs:3161`) before P1's weapon input
-  (`_weapons?.Advance`, `LevelScene.cs:3085`) and P1's chase-camera update and shake draws
-  (`ChaseCamera.Step`, `LevelScene.cs:3105`; `ShakeJitter` draws two func_80019668 values,
+- Split-frame player order: `LevelScene.StepSecondPlayer` (`LevelScene.cs:3007-3008`) runs P2's
+  locomotion (`MechPlayer.Update`, `LevelScene.cs:3169`) before P1's weapon input
+  (`_weapons?.Advance`, `LevelScene.cs:3089`) and P1's chase-camera update and shake draws
+  (`ChaseCamera.Step`, `LevelScene.cs:3109`; `ShakeJitter` draws two func_80019668 values,
   `ChaseCameraState.cs:615-623`). P2's func_80044B34 animation draws take `MechWorld.Random`, which is
   the level's primary stream (`LevelScene.cs:2516-2519`; `MechAnimation.cs:42,79,85`), and both chase
-  cameras draw from that stream too (`LevelScene.cs:3523-3524`). Retail runs P1's whole func_800588D4
-  before P2's update: gRunEntityWorldTick walks the entity lists in order
-  (`gRunEntityWorldTick.c:58-101`), and func_800588D4 runs gWeaponSlotInput
-  (`gUpdatePlayerEntity.c:290`) and gUpdateChaseCamera (`:292`) before the next entity starts.
+  cameras draw from that stream too (`LevelScene.cs:3531-3532`). Retail runs P1's whole func_800588D4
+  before P2's update: the message-6 broadcast (`gRunSoloSessionFrame.c:180`, `gRunSessionFrame.c:228`)
+  walks the active entity table D_800A8F90 in order (`gBroadcastEntityMessage.c:47-53`), the player
+  handler dispatches message 6 to gUpdatePlayerEntity (`gHandlePlayerEntityMsg.c:94-95`), and
+  func_800588D4 runs gWeaponSlotInput (`gUpdatePlayerEntity.c:290`) and gUpdateChaseCamera (`:292`)
+  before the next entity starts.
+- Frame phase order: the port runs the player update at the `:183` equivalent — `RunEntityWorldTick`
+  called from `AdvanceFrame` (`LevelScene.cs:1474`, the shared path of `AdvanceSoloFrame` and
+  `AdvanceSplitFrame`) — after the map-zone triggers (`LevelScene.cs:1467`) and the deferred entity
+  updates (`LevelScene.cs:1471`); `BroadcastMessage6` (`LevelScene.cs:1465`, body `:1733-1743`) walks
+  only the EntityWorld and the registry, not the player. Retail runs the player inside the `:180`
+  message-6 broadcast, before both: `gRunSoloSessionFrame.c:180-183` and `gRunSessionFrame.c:228-231`
+  order broadcast, map-zone, deferred, world tick. The port's note (`LevelScene.cs:1455-1456`) records
+  `:183` after `:180`, so message 6's army handlers see the previous frame's player positions.
 
 ## Task
 
@@ -63,3 +73,7 @@ when P2's locomotion actually draws.
 - No probe yet shows whether a CONFT split scenario draws from the stream during P2's locomotion (the
   func_80044B34 draws fire only on the clip's 0x40/0x20 flag bits, `MechAnimation.cs:79,85`), so the
   split-frame order above is unprobed, not a demonstrated golden shift.
+- The frame phase-order residual above (player update at the `:183` equivalent instead of inside the
+  `:180` message-6 broadcast, before the map-zone and deferred phases) predates this package and is
+  unreached by the probed goldens as far as we know; it must be probed before any claim of a golden
+  shift or a fix.
