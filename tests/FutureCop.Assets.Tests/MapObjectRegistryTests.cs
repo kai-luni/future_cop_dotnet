@@ -165,7 +165,7 @@ public sealed class MapObjectRegistryTests
         var ownerNoDefer = new MapOccupancySubject { Id = 11, DeferSpawnWord = 0 };
 
         // Empty cell D_800A7040[0][0x22] == 0 -> rejected (800402DC.c:81-83).
-        Assert.Equal(0, registry.TrySpawnAtOwner(ownerWithDefer, column: 0x22, arg2: 0, row: 0, arg4: 0));
+        Assert.Equal(0, registry.TrySpawnAtOwner(ownerWithDefer, column: 0x22, arg2: null, row: 0, arg4: 0));
         Assert.Equal(0, factoryCalls);
         Assert.Empty(registry.DeferredSpawnRequests);
 
@@ -173,13 +173,13 @@ public sealed class MapObjectRegistryTests
         registry.SetSpawnCell(row: 0, column: 0x22, value: unchecked((int)0x800B0000));
         registry.SetCellFlags(row: 0, column: 0x22, flags: 4);
 
-        Assert.Equal(0, registry.TrySpawnAtOwner(null, column: 0x22, arg2: 0, row: 0, arg4: 0));
+        Assert.Equal(0, registry.TrySpawnAtOwner(null, column: 0x22, arg2: null, row: 0, arg4: 0));
         Assert.Empty(registry.DeferredSpawnRequests);
 
-        Assert.Equal(0, registry.TrySpawnAtOwner(ownerNoDefer, column: 0x22, arg2: 0, row: 0, arg4: 0));
+        Assert.Equal(0, registry.TrySpawnAtOwner(ownerNoDefer, column: 0x22, arg2: null, row: 0, arg4: 0));
         Assert.Empty(registry.DeferredSpawnRequests);
 
-        Assert.Equal(0, registry.TrySpawnAtOwner(ownerWithDefer, column: 0x22, arg2: 0, row: 0, arg4: 0));
+        Assert.Equal(0, registry.TrySpawnAtOwner(ownerWithDefer, column: 0x22, arg2: null, row: 0, arg4: 0));
         var req = Assert.Single(registry.DeferredSpawnRequests);
         Assert.Equal((byte)0x22, req.Column);
         Assert.Equal(0, req.Row);
@@ -188,7 +188,7 @@ public sealed class MapObjectRegistryTests
 
         // Clear flag bit 2 (or set bit 0 so (flags & 5) != 4) -> spawns directly.
         registry.SetCellFlags(row: 0, column: 0x22, flags: 5);
-        Assert.Equal(42, registry.TrySpawnAtOwner(ownerWithDefer, column: 0x22, arg2: 0, row: 0, arg4: 0));
+        Assert.Equal(42, registry.TrySpawnAtOwner(ownerWithDefer, column: 0x22, arg2: null, row: 0, arg4: 0));
         Assert.Equal(1, factoryCalls);
     }
 
@@ -208,8 +208,8 @@ public sealed class MapObjectRegistryTests
         registry.SetSpawnCell(row: 1, column: 0x23, value: 1);
         registry.SetCellFlags(row: 1, column: 0x23, flags: 4);
 
-        Assert.Equal(0, registry.TrySpawnAtOwner(first, column: 0x22, arg2: 3, row: 0, arg4: 4));
-        Assert.Equal(0, registry.TrySpawnAtOwner(second, column: 0x23, arg2: 5, row: 1, arg4: 6));
+        Assert.Equal(0, registry.TrySpawnAtOwner(first, column: 0x22, arg2: null, row: 0, arg4: 4));
+        Assert.Equal(0, registry.TrySpawnAtOwner(second, column: 0x23, arg2: null, row: 1, arg4: 6));
         Assert.Equal(0, factoryCalls);
         Assert.Equal(2, registry.DeferredSpawnRequests.Count);
         var newest = registry.DeferredSpawnRequests[0];
@@ -454,7 +454,7 @@ public sealed class MapObjectRegistryTests
 
         registry.MarkSpawnRecordChains(1);
         var owner = new MapOccupancySubject { Id = 1, DeferSpawnWord = 5, X = 123_456, Y = 0, Z = 654_321 };
-        Assert.Equal(0, registry.TrySpawnAtOwner(owner, 0x44, 0, 1, 0));
+        Assert.Equal(0, registry.TrySpawnAtOwner(owner, 0x44, null, 1, 0));
         registry.StepDeferredSpawns(new[] { (123_456, 654_321) });
         Assert.Equal(1, registry.ListHeads[1]);
         Assert.Single(registry.GetSpawnBucketNodes(1));

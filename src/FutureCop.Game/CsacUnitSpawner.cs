@@ -710,7 +710,7 @@ public sealed class SpawnedCsacUnit : LiveEntity, IRegisteredMapObject, ICsacNod
             Owner?.SyncFromHoverMover();
             AttackStep?.Invoke(dt);
         }
-        public void SpawnEntitySlotTypes(int tableIndex, HoverEnemy o, int a2, int a3, int a4) { }
+        public void SpawnEntitySlotTypes(int tableIndex, HoverEnemy o, RetireOwnerRecord? a2, int a3, int a4) { }
         public void FlagQuartileChange(HoverEnemy o, int previousHealth)
         {
             if (Owner is not { } unit || World is not { } world) return;

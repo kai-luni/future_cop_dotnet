@@ -166,6 +166,67 @@ public class LevelSceneRetirementTests
     }
 
     /// <summary>
+    /// Todo 249: a production retire killed by a type-2 owner forwards the retail record
+    /// (func_8002A810, gRetireEntityBase.c:112-133) through the View hook into the production spawn
+    /// gate func_800402DC (gSpawnTypeAtOwner.c:93 -> gCreateModelNode parent / gSpawnObjectFromTable
+    /// arg3). This observes the record at <see cref="MapObjectRegistry.SpawnFactory"/> - the spawn
+    /// consumer - not merely at the EntityWorld.OnRetireFootprint hand-over. The kill runs the
+    /// production message-14 damage handler (gApplyEntityBaseDamage, 8002AA1C.c:106-120) and the
+    /// production retire/footprint chain (ProcessDeferredUpdates -> message 4 -> func_8003B898).
+    /// </summary>
+    [ConftFact]
+    public void RetireFootprintDeliversTheType2OwnerRecordToTheSpawnGate()
+    {
+        var scene = new LevelScene(FindMission()!);
+        scene.EnableObjectives();
+        var registry = scene.ObjectRegistry;
+        var world = scene.Entities!;
+        var outpost = scene.Objectives!.Objectives.Single(o => o.Id == 113);
+
+        // Spawn table for the footprint gate (as the mission load populates it): slot 4, mode 2
+        // reads Unk0 = 0x21 at item 1; the kind-2 hit sets Flags19 bit 4 so (Flags19 >> 3) & 0x1E = 2
+        // selects item 1.
+        outpost.SlotIndex = 4;
+        registry.SetSlotDescriptor(4, new SlotSpawnDescriptor(0, 0, 1, 0,
+            new[] { default, new SlotSpawnItem(0x21, 0x72, 0, 0) }));
+        registry.SetSpawnCell(0, 0x21, 1);
+        registry.SetSpawnCell(0, 0x72, 1);
+
+        // Capture the record at the production spawn gate (func_800402DC:93). Only the retire
+        // footprint carries a record; refresh/primary spawns pass null (8002A810.c:113).
+        RetireOwnerRecord? delivered = null;
+        int recordCalls = 0;
+        registry.SpawnFactory = (_, _, _, arg2, _, _) =>
+        {
+            if (arg2 is not null) { recordCalls++; delivered = arg2; }
+            return 1;
+        };
+
+        world.CullActive(outpost.X, outpost.Z);
+        // A real type-2 projectile carrying a flight axis (gInitKind15Projectile.c:147-152).
+        var shot = new ProjectileContact(12, 600, 0, outpost.X, outpost.Z, outpost.Y,
+            flightAxis: new[] { 0x10000, 0x8000, -0x4000 });
+        world.Spawn(shot);
+        // Production message-14 damage: a kind-2 DirectHit from the projectile books
+        // SourceUnitWord = attacker.RuntimeId | 0x40000000 (8002AA1C.c:117) and sets the Flags19
+        // kind bits (:107-108), lethal to the 500-health outpost.
+        outpost.HandleMessage(14, world, new DirectHit((uint)shot.RecordId, 600, Kind: 2, Attacker: shot));
+        world.ProcessDeferredUpdates();
+        world.SweepRetired();
+
+        Assert.True(outpost.Freed, $"outpost not retired, health {outpost.Health}");
+        Assert.True(recordCalls > 0, "the retire footprint reached no record-bearing spawn gate call");
+        // gRetireEntityBase.c:117-125: +0x49 = 2, +0x04/+0x08/+0x0C = owner +0x78/+0x7C/+0x80,
+        // +0x40 = owner +0x1A.
+        var record = Assert.IsType<RetireOwnerRecord>(delivered);
+        Assert.Equal(2, record.Word49);
+        Assert.Equal(shot.Word78, record.Word04);
+        Assert.Equal(shot.Word7C, record.Word08);
+        Assert.Equal(shot.Word80, record.Word0C);
+        Assert.Equal(shot.Word1A, record.Word40);
+    }
+
+    /// <summary>
     /// Retail solo-frame order (800271A4.c:178-180): <c>gCullActiveEntitiesSolo</c> runs before
     /// weapon updates. An unlocked half-1 beam's radial pass must see entities newly spawned or
     /// entering active range in the same <see cref="LevelScene.AdvanceWalker"/> call.

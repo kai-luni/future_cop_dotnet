@@ -204,7 +204,7 @@ public sealed class HoverWanderTargetTests
         public int GetGroundHeight(int[] pos) => GroundHeight;
         public HoverEnemyHit? FindTargetEntity(HoverEnemy o) => throw new NotSupportedException();
         public void StepAttackScheduler(HoverEnemy o, int dt) => throw new NotSupportedException();
-        public void SpawnEntitySlotTypes(int tableIndex, HoverEnemy o, int arg2, int arg3, int arg4) =>
+        public void SpawnEntitySlotTypes(int tableIndex, HoverEnemy o, RetireOwnerRecord? arg2, int arg3, int arg4) =>
             throw new NotSupportedException();
         public void FlagQuartileChange(HoverEnemy o, int previousHealth) => throw new NotSupportedException();
         public int SessionWord13() => throw new NotSupportedException();

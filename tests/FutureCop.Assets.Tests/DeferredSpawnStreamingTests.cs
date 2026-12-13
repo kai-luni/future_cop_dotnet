@@ -161,7 +161,7 @@ public sealed class DeferredSpawnStreamingTests
             Y = 0,
             Z = anchorZ,
         };
-        Assert.Equal(0, registry.TrySpawnAtOwner(owner, column: 0x20, arg2: 0, row: 0, arg4: 0));
+        Assert.Equal(0, registry.TrySpawnAtOwner(owner, column: 0x20, arg2: null, row: 0, arg4: 0));
         var wrapper = Assert.Single(registry.DeferredSpawnNodes);
 
         registry.StepDeferredSpawns(anchors);
@@ -269,9 +269,9 @@ public sealed class DeferredSpawnStreamingTests
         var ownerMid = new MapOccupancySubject { Id = 2, DeferSpawnWord = 202, X = 0, Y = 0, Z = 0 };
         var ownerHead = new MapOccupancySubject { Id = 3, DeferSpawnWord = 303, X = 0, Y = 0, Z = 0 };
 
-        registry.TrySpawnAtOwner(ownerTail, 0x40, 0, 0, 0);
-        registry.TrySpawnAtOwner(ownerMid, 0x41, 0, 0, 0);
-        registry.TrySpawnAtOwner(ownerHead, 0x42, 0, 0, 0);
+        registry.TrySpawnAtOwner(ownerTail, 0x40, null, 0, 0);
+        registry.TrySpawnAtOwner(ownerMid, 0x41, null, 0, 0);
+        registry.TrySpawnAtOwner(ownerHead, 0x42, null, 0, 0);
 
         // Newest-first: [ownerHead, ownerMid, ownerTail].
         var headNode = registry.DeferredSpawnNodes[0];
@@ -332,7 +332,7 @@ public sealed class DeferredSpawnStreamingTests
         };
 
         // 1. Producer parks request without immediate spawn (Todo 174 contract retained).
-        Assert.Equal(0, reg.TrySpawnAtOwner(owner, column: 0x16, arg2: 0, row: 0, arg4: 0));
+        Assert.Equal(0, reg.TrySpawnAtOwner(owner, column: 0x16, arg2: null, row: 0, arg4: 0));
         Assert.Single(reg.DeferredSpawnRequests);
         var wrapper = Assert.Single(reg.DeferredSpawnNodes);
         Assert.False(wrapper.IsLive);
@@ -428,7 +428,7 @@ public sealed class DeferredSpawnStreamingTests
             Y = 0,
             Z = p2Anchor.Z,
         };
-        Assert.Equal(0, reg.TrySpawnAtOwner(owner, column: 0x1F, arg2: 0, row: 0, arg4: 0));
+        Assert.Equal(0, reg.TrySpawnAtOwner(owner, column: 0x1F, arg2: null, row: 0, arg4: 0));
         var wrapper = Assert.Single(reg.DeferredSpawnNodes);
 
         // Split frame: P1 rejects (> 0x1FFFF), P2's projected view-1 anchor rescues (<= 0x1FFFF).
@@ -508,7 +508,7 @@ public sealed class DeferredSpawnStreamingTests
             Y = 0x20000,
             Z = anchor.Z,
         };
-        Assert.Equal(0, reg.TrySpawnAtOwner(owner, column: 0x1F, arg2: 0, row: 0, arg4: 0));
+        Assert.Equal(0, reg.TrySpawnAtOwner(owner, column: 0x1F, arg2: null, row: 0, arg4: 0));
         var wrapper = Assert.Single(reg.DeferredSpawnNodes);
 
         scene.AdvanceSoloFrame(RetailClock.TicksPerFrame, 0, 0, AnalogPad.Digital);

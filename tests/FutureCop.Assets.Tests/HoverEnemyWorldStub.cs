@@ -23,7 +23,7 @@ internal sealed class MockHoverWorld : IHoverEnemyWorld
     public int GetGroundHeight(int[] pos) => GroundHeight;
     public HoverEnemyHit? FindTargetEntity(HoverEnemy o) => Target;
     public void StepAttackScheduler(HoverEnemy o, int dt) => SchedulerCalls++;
-    public void SpawnEntitySlotTypes(int tableIndex, HoverEnemy o, int a2, int a3, int a4) { }
+    public void SpawnEntitySlotTypes(int tableIndex, HoverEnemy o, RetireOwnerRecord? a2, int a3, int a4) { }
     public void FlagQuartileChange(HoverEnemy o, int previousHealth) { FlagCalls++; LastFlagValue = previousHealth; }
     public int SessionWord13() => 4;
     public int FrameTime() => 1234;

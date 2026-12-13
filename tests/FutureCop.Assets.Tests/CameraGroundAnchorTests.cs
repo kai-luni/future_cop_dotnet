@@ -378,7 +378,7 @@ public sealed class CameraGroundAnchorTests
             Y = 0,
             Z = anchor.Z,
         };
-        Assert.Equal(0, reg.TrySpawnAtOwner(owner, column: 0x1F, arg2: 0, row: 0, arg4: 0));
+        Assert.Equal(0, reg.TrySpawnAtOwner(owner, column: 0x1F, arg2: null, row: 0, arg4: 0));
         var wrapper = Assert.Single(reg.DeferredSpawnNodes);
 
         scene.AdvanceSoloFrame(RetailClock.TicksPerFrame, 0, 0, AnalogPad.Digital);
