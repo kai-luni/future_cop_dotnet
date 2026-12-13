@@ -8,15 +8,22 @@ happened for 900 frames.
 
 - Retail: partner line in `gDrawRadarMarkers.c:114-123` (only when two players are active
   and the session word `unk5C` is zero, with the dead zone from
-  `gCheckRadarTargetBearing.c:41-59`); objective label in `gDrawInGameHud.c:217-223`,
+  `gCheckRadarTargetBearing.c:41-59`); objective label in `gDrawInGameHud.c:204-208`,
   drawn from `D_8009F348[player + 0xA4]` while `player + 0xAE > 0`, written by player
   command `0x61` with `unkAE = 900` (`gDispatchQueuedPlayerCommands.c:89-95`).
-- Port: the drawing of the partner line exists (`RadarMarkers.cs:647-654`) but
-  `InGameHud.Markers` (`InGameHud.cs:196-201`) never passes `otherPlayer`, so only a pure
-  test (`RadarMarkerTests.cs:282-283`) exercises it.
-- The label path is dead end to end: `HudDraw.DrawLabel` (`HudDraw.cs:247-256`) needs
-  `ValueA4`/`ValueAe`, and `git grep -n "ValueA4\|ValueAe" -- tools src` outside the
-  drawing code is empty - nothing writes them, and player command `0x61` has no handler.
+- Port (delivered, 812a204 + 6040d5a): the partner feed is `LevelScene.HudPartner(side)`
+  (`LevelScene.cs:1047-1051`, `D_8009FA58[1 - side]`) stored by `MenuFlow.BuildHud(side)`
+  (`MenuFlow.cs:720`) and handed to `RadarMarkers.DrawRadarMarkers` by `InGameHud.Markers`
+  (`InGameHud.cs:283-294`), gated by `playerCount >= 2 && sessionMode == 0`
+  (`RadarMarkers.cs:842-845`, `gDrawRadarMarkers.c:114`).
+- Port (delivered, 812a204 + 6040d5a): RPNS op 56 routes command `0x61` to the player unit
+  carrying the addressed record id (`RpnsScriptVm.cs:403-407`, `LevelScene.cs:794-798`,
+  `gSendCommandByTag` 8004DC64.c:46-62); `LevelScene.UpdateHudLabel`
+  (`LevelScene.cs:994-1045`) keeps one (+0xA4, +0xAE) pair per player, stores the argument
+  and 900, and subtracts the frame's elapsed retail ticks; `BuildHud(side)` writes
+  `ValueA4`/`ValueAe` (`MenuFlow.cs:700-704`) and `HudDraw.Draw` paints the label while
+  `ValueAe > 0` (`HudDraw.cs:229,261-268`), before the session-mode gate like
+  `gDrawInGameHud.c:203-209`.
 
 ## Task
 
@@ -26,10 +33,22 @@ happened for 900 frames.
 
 ## Parity audit
 
-- **.NET vs PS1 — label delivered, partner feed delivered for an attached body only.** `MenuFlow.cs:570-588` reads both feeds; `LevelScene.cs:666-704` owns timer/partner state. Retail draws the label at `gDrawInGameHud.c:203-208` and the partner line at `gDrawRadarMarkers.c:114-123`. The 900 duration is retail clock ticks, not rendered frames.
-- **Resolution.** Keep the solo label path; finish real two-player creation and per-side HUD state with Todo 100. Check the `unk5C` gate and dead zone for both viewports; do not declare split screen playable based on manual attachment.
+- **.NET vs PS1 — label delivered, partner feed delivered for both player slots.**
+  `MenuFlow.BuildHud(side)` reads both feeds; `LevelScene.UpdateHudLabel`/`HudPartner`
+  own timer/partner state per slot. Retail draws the label at `gDrawInGameHud.c:203-208`
+  and the partner line at `gDrawRadarMarkers.c:114-123`. The 900 duration is retail clock
+  ticks (300/s, `RetailClock.TicksPerSecond`), not rendered frames: ~3 s, 180 frames at 60 Hz.
+- **Resolution.** Real two-player creation and per-side HUD state landed with Todo 100
+  (db4f2b1: production 2 PLAYER COMPETITIVE entry, `AdvanceSplitFrame`) and the split
+  viewport with PR #67 (1873c7a, todos 214/224/236: `RenderSplit`, per-side
+  `HudViewport.For(side)` painting). The `unk5C` gate and dead zone are checked for both
+  viewports by `TwoPlayerEntryShowsThePartnerBearingLineOnBothHudSidesOutsideTheDeadZone`;
+  split screen is not declared playable from manual attachment.
 - **Reuse.** The `8005A9C4` cases in `leaf_scene_harness.c` and `hud-radar.vectors` give line/side packets. Keep `HudLiveFeedTests.PlayerCommandArmsLabelThroughMenuHudAndExpires` and `AttachedPartnerReachesMenuHudAndHonoursDeadZone`.
-- **New tests.** After selecting split screen in the host, step both players across the dead zone and inspect each viewport. Route `0x61` to only one player and check that player's raster label and expiry without borrowing P1 state.
+- **New tests (delivered, 6040d5a).** `TwoPlayerEntryShowsThePartnerBearingLineOnBothHudSidesOutsideTheDeadZone`
+  steps both players across the dead zone after the production split-screen entry and inspects
+  each side's raster; `TwoPlayerEntryArmsAndExpiresTheObjectiveLabelOfBothPlayers` routes `0x61`
+  to one player's record id and checks that player's label and expiry without borrowing P1 state.
 
 ## Acceptance
 
@@ -37,23 +56,48 @@ happened for 900 frames.
   dead zone; the objective label renders for 900 frames after the command.
 - Regression test fails when either feed is removed; full retail suite green.
 
+## Status
+
+Code acceptance met (feeds 812a204, both-slot production-entry proofs 6040d5a, split
+viewport PR #67/1873c7a; proving tests 7 passed / 0 failed / 0 skipped at base 1873c7a
+with FC_REQUIRE_RETAIL=1); only Kai's personal playtest remains.
+
+In-game checklist (`tools/FcMainMenu`):
+
+- Precinct Assault -> 2 PLAYER COMPETITIVE (main menu entry 4), CONFT map: both
+  sub-screens render with their own radar, HUD and portrait half.
+- Objective label: capture an objective so the mission script sends command `0x61`
+  (RPNS op 56). The capturing player's own sub-screen shows the objective label at
+  row 74 (left side x 12, right side centred on 148) for 900 retail clock ticks
+  (~3 s, 180 frames at 60 Hz), then it disappears; the other player's sub-screen must
+  not show it.
+- Partner bearing line: in this Precinct Assault session (+0x5C = 1) no partner line
+  appears on either radar — retail hides it too (`gDrawRadarMarkers.c:114`). It is only
+  visible in a split = 0 session (Crime War 2P), an entry the menu does not offer yet;
+  its appearance and dead-zone behaviour on both sides are proven at raster level by
+  `TwoPlayerEntryShowsThePartnerBearingLineOnBothHudSidesOutsideTheDeadZone`.
+
 ## Open
 
-- Viewport gap: the port has one view. `MenuFlow.BuildHud(side)` now assembles the HUD block of
-  player slot 1 as well (radar reference and +0xC1 of the second player, partner = the first
-  player, the second player's label words), and the tests paint it through `InGameHud.Paint`
-  into a scratch buffer. No second viewport, chase camera or window blit draws that block yet
-  (todo 100); `RenderScene` still paints player 0's HUD only.
+- Viewport gap closed (PR #67, 1873c7a): `MenuFlow.PaintLevelHud` paints both slots
+  through `HudViewport.For(side)` (`MenuFlow.cs:786-802`, `InGameHud.cs:21-25`) and
+  `LevelScene.RenderSplit` renders both views (`LevelScene.cs:3456`);
+  `SplitScreenViewTests.SecondPlayersHudIsTranslatedIntoTheRightSubScreen` pins slot 1's
+  HUD into the right sub-screen. `RenderScene` no longer paints player 0's HUD only.
 - Mode gap: retail draws the partner line only while `gGameSession->unk5C == 0`
   (`gDrawRadarMarkers.c:114`). The port's only two-player entry is Precinct Assault, whose
   frontend stores `split = 1` at +0x5C (`gSelectPrecinctAssault2P.c:52`; the port's
-  `PrecinctAssaultFrontEnd` does the same and `LevelScene.ScoreSession` reports `Mode = 1`), so
-  the live two-player frame hides the line exactly like retail. The retail session that shows it
+  `PrecinctAssaultFrontEnd` does the same and `LevelScene.ScoreSession` reports `Mode = 1`),
+  so the live two-player frame hides the line exactly like retail. The retail session that shows it
   is Crime War 2P (`gSelectCrimeWar2P.c:53-54`: `players = 2`, `split = 0`), a mode the port's
-  menu does not offer. Until that entry exists, "appears with two players active" is proven at
-  the HUD-assembly and raster level with the +0x5C word set to 0, not in a live host session.
-- The second player's HUD block has no weapon slots and no gauge state (P2 has no ported weapon
-  slots, todo 100); those words keep the base block's values.
+  menu does not offer (`MenuFlow.cs:183-186` implements only entries 3/4). Until that entry exists,
+  "appears with two players active" is proven at the HUD-assembly and raster level with the
+  +0x5C word set to 0, not in a live host session.
+- The second player's weapon slots are ported (todo 130, 2b1e716: `BuildHud` reads
+  `Pickups.Players[1].Slots`, `MenuFlow.cs:687,705-713`;
+  `SplitLevelStartsWithEachPlayersSelectedLoadoutAndCounterScale`). P2's gauge animation
+  state (+0x64) is still unported: that word keeps the base block's value
+  (`MenuFlow.cs:696`).
 - `PlayerCommandArmsLabelThroughMenuHudAndExpires` checks live command routing,
   raster output, and expiry after 900 retail clock ticks (+0xAE is decremented by the
   elapsed delta in `gUpdateChaseCamera`). Removing the timer feed makes it fail.
@@ -63,15 +107,15 @@ happened for 900 frames.
   The port writes only `+0xA4` and `+0xAE`; no reader of those three words was found in the
   matched C for the player control block, so their meaning is unknown and they are not ported.
 - The retail countdown truncates to 16 bits (`(u16)cooldown - elapsed`,
-  `gUpdateChaseCamera.c:341-350`); the port keeps a plain `int`. When one delta overshoots the
-  remaining timer, retail stores the wrapped value and the HUD reads the word as `s16`
-  (`gDrawInGameHud.c:12,204`), so both hide the label; the stored words differ only in that case.
+  `gUpdateChaseCamera.c:341-350`); the port keeps a plain `int` (`LevelScene.cs:1044`).
+  When one delta overshoots the remaining timer, retail stores the wrapped value and the
+  HUD reads the word as `s16` (`gDrawInGameHud.c:12,204`), so both hide the label; the
+  stored words differ only in that case.
 
-## Status (task/1205c-96)
+## Implementation
 
-IN_PROGRESS - both task items are delivered for both player slots and verified through the
-production two-player entry (todo 100); the first acceptance line stays open on the viewport
-and mode gaps above.
+Delivered on task/1205c-96 (812a204 feeds, 6040d5a both-slot proofs), verified through the
+production two-player entry (todo 100, db4f2b1):
 
 - Partner feed: `LevelScene.HudPartner(side)` returns the other registered player body
   (`D_8009FA58[1 - idx]`, `gDrawRadarMarkers.c:119`). `MenuFlow.BuildHud(side)` stores it in
@@ -96,4 +140,7 @@ and mode gaps above.
   at or above 900 ticks.
 - Mutations on `task/1205c-96`: dropping the partner feed for slot 1 fails the partner test;
   routing 0x61 to player 1 only, or not decrementing player 2's timer, each fails the label test.
-  Full retail suite: 4245 passed, 0 failed, 0 skipped.
+  Full retail suite at delivery: 4245 passed, 0 failed, 0 skipped. Baseline at 1873c7a
+  (package brief): retail Assets 4885 / 0 / 0, Gpu 144 / 0 / 0, exit 0. This board-only update
+  ran the named proving tests (7 passed / 0 failed / 0 skipped, FC_REQUIRE_RETAIL=1), not the
+  full suite.
