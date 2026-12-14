@@ -150,7 +150,7 @@ public class ShotFlightTests
     }
 
     [RetailFact]
-    public void LevelShotFliesTheRetailLeashInThirtyTwoFrames()
+    public void LevelShotFliesTheRetailLeashWithTheScaledSpeedPair()
     {
         var scene = new LevelScene(FindMission()!);
         scene.EnableMechMovement();
@@ -174,9 +174,17 @@ public class ShotFlightTests
         while (w.Shots.Contains(shot) && frames < 5000) { scene.AdvanceWalker(1, 0, AnalogPad.Digital); frames++; }
         _out.WriteLine($"{w.LastShot}; lived {frames} frames, travelled {shot.Travelled}, ticks {shot.Age}");
 
-        // Eight retail ticks (see LevelWeapons.ShotSlowMotionDefault) at 5 / 20 ticks per frame.
-        Assert.Equal(8, shot.Age);
-        Assert.Equal(131324, shot.Travelled);
-        Assert.Equal((int)(8 * LevelWeapons.ShotSlowMotionDefault / RetailClock.TicksPerFrame), frames);
+        // The flight is the registry copy of the speed pair, not the file words: def + 0x12 is
+        // 8192 / 300 = 27 and def + 0x14 is (122 << 8) / 300 = 104 (gScaleDefinitionSubrecordFields.c:33-36
+        // via gRegistryLoad.c:85-86), so the alternate selector starts the mover at 27 << 1 = 54 and the
+        // acceleration word raises it by (104 * 1) / 16 = 6 per retail tick up to 27 << 4 = 432
+        // (func_80035B7C:441-446). 63 ticks of the ramp cover 15498 units, the remaining 115574 need 268
+        // constant steps of 432: 331 ticks cover 131274 units and the 332nd runs because the leash test
+        // of func_80035B7C:434 reads the distance before the step (:450), so the shot overshoots by one
+        // step to 131706. LevelWeapons runs the retail clock (ShotSlowMotionDefault = 1), i.e. five
+        // ticks per frame, so the 332 ticks land in 67 frames.
+        Assert.Equal(332, shot.Age);
+        Assert.Equal(131706, shot.Travelled);
+        Assert.Equal((332 + RetailClock.TicksPerFrame - 1) / RetailClock.TicksPerFrame, frames);
     }
 }

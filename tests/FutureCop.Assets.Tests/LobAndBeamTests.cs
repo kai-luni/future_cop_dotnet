@@ -84,33 +84,14 @@ public sealed class LobAndBeamTests
         Assert.Equal(new[] { vx, vy, vz }, v);
     }
 
-    [Theory]
-    // gScaleDefinitionSubrecordFields.c:33 (func_800607B8, asm 0x800607BC-0x800607E8), run on both
-    // registry halves by gRegistryLoad.c:85-86: def + 0x12 = (s16)def[0x12] / 300, a C division that
-    // truncates toward zero. 4096 is the word every shipped 0x20 (mortar) record carries.
-    [InlineData(4096, 13)]
-    [InlineData(-4096, -13)]
-    [InlineData(299, 0)]
-    [InlineData(300, 1)]
-    [InlineData(32767, 109)]
-    [InlineData(-32768, -109)]
-    public void TheRegistryHoldsTheSpeedWordDividedBy300(int fileWord, int registryWord)
-    {
-        var half = new ShotDefinition(
-            SectionId: 0x49, Half: 0, Action: 4, Flags: 0, ModelId: 1, ObjWord00: 0,
-            DamageWord: 0, SpeedWord: fileWord, AltSpeed: 0, ArcWord: 0xC00, ObjWord0E: 0, ObjWord12: 0,
-            SoundId: 0, SecondaryColumn: 0, Burst: 0, ReloadTicks: 0, GapTicks: 0, RecordOffset: 0,
-            Resources: Array.Empty<ResourceReference>());
-        Assert.Equal(registryWord, half.RegistrySpeedWord);
-    }
-
     [Fact]
     public void TheFileSpeedWordWouldReachTheGuardedZeroDivisor()
     {
         // With the unscaled file word (4096 << 4) the retail machine code executes `break 7` at
         // 0x8005E8B8 for this same production call (s0 = 0, negative a0 rescale). The port's Divu
         // continues with LO = 0xFFFFFFFF (deviation, the console locks up in the BIOS instead) and
-        // lands on a flat launch; the registry word of the test above is what retail solves with.
+        // lands on a flat launch; the registry word 13 that WeaponRegistryScalingTests pins is what
+        // retail solves with.
         var v = LobMotion.Solve(4096 << 4, new[] { 686888, 8982, 1022406 },
             new[] { 752420, 7638, 1021602 }, 0xC000);
         Assert.Equal(0, v[1]);

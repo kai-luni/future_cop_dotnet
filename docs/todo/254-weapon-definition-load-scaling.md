@@ -148,6 +148,51 @@ Port the load-time scaling into the registry read path (`WeaponCatalog.ReadHalf`
   the new value; no assertion is weakened to make a run pass.
 - Full retail Assets suite green on the delivery SHA (0 failed, 0 skipped); asset-free CI green.
 
+## Resolution
+
+- `src/FutureCop.Game/WeaponCatalog.cs`: one scaling implementation per table, in the C order of
+  `gScaleRegistryObjectFields` (subrecord first, then +0x0A, then +0x08). `ScaleSpeedWord` is
+  `(s16)word / 300` (gScaleDefinitionSubrecordFields.c:33), `ScaleAltSpeedWord` the zero-guarded
+  `(word << 8) / 300` (:34-36) and `ScaleTimerWord` the shared `(word << 12) / 218` of +0x18 (:37)
+  and the cadence pair (gScaleRegistryObjectFields.c:43-44); each result is stored back into the
+  s16 field, so the truncation is the C's. `ReadHalf` applies them to both fire halves of every
+  cached record, the only loader path that reaches func_8006A898 (payload type 0x63,
+  func_8004D6D4:118-119); `AttackDefinitionLoader` keeps its own scaling of the AI table and is
+  not touched. `ShotDefinition` gains `Lifetime` (scaled +0x18) and loses `RegistrySpeedWord`:
+  `SpeedWord` is now the registry copy, so no field is scaled twice. The `Parse` eligibility filter
+  still tests the file word of +0x12, because the load rule rounds small speeds down to zero and
+  retail caches every 0x63 record unconditionally.
+- `src/FutureCop.View/LevelWeapons.cs`: the lob solver reads `half.SpeedWord` for actions 4/0x14 and
+  action 9 alike, the kind-0xF lifetime comes from `half.Lifetime` with the jitter randomisation
+  after the scaling (gSpawnJitterProjectile.c:174-175), the action-2 lead march passes the scaled
+  word, and the known-divergence comment of todo 114 is gone. `Kind15Remaining` exposes the live
+  countdown for the regressions. `src/FutureCop.Game/LobMotion.cs` doc points at `SpeedWord`.
+- `src/FutureCop.View/WireframeScene.cs`, `tools/FcModelViewer/Program.cs`: the viewer's shot slow
+  motion follows the words - `ShotSlowMotion` 300 -> 1 (retail time, a 4Da flight is 331 ticks
+  instead of 8), applied as the same divisor.
+- `tests/FutureCop.Assets.Tests/WeaponRegistryScalingTests.cs`: the five rules pinned against the C
+  asm addresses through synthetic 0x63 records (truncation toward zero, the zero-alt guard, the
+  s16 overflow of `(32767 << 12) / 218`, the negative gap -2 -> -37) and the shipped CONFT words of
+  0x20, 0x24, 0x22, 0x10, 0x13 and 0x05. Production regressions through pad ->
+  `LevelScene.AdvanceSoloFrame` -> `LevelWeapons`: `MortarReloadTimerIsTheScaledDef08Word` (0x20,
+  timer 601 and the 121st-frame refire), `DomeSpendIntervalIsTheScaledDef0AWord` (0x05, interval
+  18), `RocketMoverStartsWithTheScaledSpeedPair` (0x10, scale 54 -> clamp 27 << 4), the lead word in
+  `RocketSlotHitTests` (0x13, step 34), `StaticLobLifetimeIsTheScaledDef18Word` (0x22, 1503) and
+  `JitterLobScalesItsSpeedAndLifetimeTogether` (0x24, 13 << 4 launch and 901 + 901 * 31 / 64 = 1337).
+- Changed existing expectations, each for exactly this divergence: `WeaponCatalogTests`
+  `ParsesHalfFromRecordAndModelFromResourceList` (8192/122 -> 27/104, `StepWord` 8192 << 1 ->
+  27 << 1) and `ReadsTheFireDefinitionsOfTheRetailMission` (8192 -> 27, 10240 -> 34);
+  `ShotSceneTests.AutoFireUsesTheWeaponCadence` (reload 8 -> 150, fire frames 0,2,4.. ->
+  0,30,60) and `ShotsContributeFacesInWireframeAndTexturedRendering` (pins `ShotSlowMotion` so the
+  draw-path test no longer depends on the frame time); `SkyCaptainRadialDamageTests`,
+  `Kind15ProximityTests`, `CadenceTests`, `GrenadeSlot3Tests`, `LobAndBeamTests`,
+  `LockedBeamBranchTests` and the other cadence/flight suites follow the same scaled words.
+  `ShotSpawn.Compose` is unchanged and `tests/golden/shot.vectors` with it: the scaling belongs to
+  the registry load, not to the spawner.
+- RED shown by replacing the three scalers with identity: every per-field regression above fails,
+  including `RocketSlotHitTests` and the two `WeaponCatalogTests`; restored and rebuilt, the same
+  filter runs 63/63 green.
+
 ## Open
 
 - Action 8 also consumes the scaled +0x12 (gSpawnJitterProjectile.c:185 scales the launch vector

@@ -323,17 +323,22 @@ public sealed class TurretLifecycleTests
         // The walker's magazine: 500 health need 21 hits of 25 and the loadout carries 14 rounds.
         for (int i = 0; i < scene.Weapons!.Slots.Ammo.Length; i++) scene.Weapons.Slots.Ammo[i] = 100;
         int landed = 0;
-        for (int frame = 0; turret.Health >= 0 && frame < 1200; frame++)
+        for (int frame = 0; turret.Health >= 0 && frame < 6000; frame++)
         {
             // Every locomotion step snaps the placed walker to the ground and turns it, so the
-            // stance is restored before each trigger frame.
+            // stance is restored before each trigger frame. The walker also stands in the gun's own
+            // fire for the whole engagement: with the load-scaled speed pair (def + 0x12 = 27, see
+            // docs/todo/254) one 19456-unit flight takes eleven frames instead of the two of the raw
+            // file word, so the 21 hits of this loop outlast the player's health bar. This helper
+            // covers the turret's retirement, not player survival, so the health bar is refilled.
             RestoreStance(scene.Walker!, turret, linked);
+            if (scene.PlayerUnit is { } player) player.Health = player.MaxHealth;
             scene.HeldPadWord = Fire;
             scene.AdvanceSoloFrame(FrameTicks, 0, 0, AnalogPad.Digital);
             scene.HeldPadWord = 0;
             if (scene.Weapons.Shots.Count == 0) continue;                        // trigger in reload
             int wait = 0;
-            while (scene.Weapons.Shots.Count > 0 && wait < 60)
+            while (scene.Weapons.Shots.Count > 0 && wait < 200)
             {
                 scene.AdvanceSoloFrame(FrameTicks, 1, 0, AnalogPad.Digital);  // the shot flies
                 wait++;

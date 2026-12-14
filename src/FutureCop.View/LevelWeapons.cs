@@ -230,24 +230,26 @@ public sealed class LevelWeapons
     /// retail one - retail runs at factor 1.
     /// </summary>
     /// <remarks>
-    /// Derivation (tACT 0x44a, slot 1 of the boot loadout; all values position units):
+    /// Derivation (tACT 0x44a, slot 1 of the boot loadout; all values position units, and the words
+    /// are the registry copy the load rule of gScaleDefinitionSubrecordFields.c:33-36 leaves behind,
+    /// see docs/todo/254):
     /// <list type="bullet">
-    /// <item>start speed unk84 = speed &lt;&lt; 1 = 8192 &lt;&lt; 1 = 16384, because the alternate word
-    /// obj+0x08 = 122 is set (func_8005E47C: args.unk2C, func_80035904:198);</item>
-    /// <item>acceleration (122 * delta) / 16 = +7 per tick up to unkD4 &lt;&lt; 4 = 131072
+    /// <item>start speed unk84 = def + 0x12 &lt;&lt; 1 = 27 &lt;&lt; 1 = 54, because the scaled alternate
+    /// word def + 0x14 = (122 &lt;&lt; 8) / 300 = 104 is set (func_8005E47C: args.unk2C,
+    /// func_80035904:198);</item>
+    /// <item>acceleration (104 * delta) / 16 = +6 per tick up to unkD4 &lt;&lt; 4 = 27 &lt;&lt; 4 = 432
     /// (func_80035B7C:441-447); step s3 = delta * unk84 (:450), added along the unit flight vector
     /// (:522, func_8001ACA4);</item>
-    /// <item>leash (unkA6 &lt;&lt; 8) = ((8192 &lt;&lt; 4) &gt;&gt; 8) &lt;&lt; 8 = 131072 (func_80035904:234, :434).</item>
+    /// <item>leash (unkA6 &lt;&lt; 8) = ((8192 &lt;&lt; 4) &gt;&gt; 8) &lt;&lt; 8 = 131072, the arc word is not
+    /// rescaled at load (func_80035904:234, :434).</item>
     /// </list>
-    /// Per tick the position runs 16391, 32789, 49194, 65606, 82025, 98451, 114884, 131324: eight
-    /// ticks, the ninth finds s4 &gt; 131072 and stops the shot. At 60 Hz retail passes delta = 5:
-    /// frame 1 ends at 82110, frame 2 at 164410, frame 3 stops it - two frames, 8 ticks = 27 ms.
-    /// Target flight time 0.3 .. 0.8 s = 90 .. 240 ticks, so factor = 90/8 .. 240/8 = 11.25 .. 30.
-    /// 20 sits in that band: 8 * 20 = 160 ticks = 0.53 s = 32 frames for the full range, and the
-    /// slowest-to-see shot of the loadout (tACT 0x49a: step 65536 against a 49152 leash, one tick)
-    /// still stays on screen for 20 / 5 = 4 frames.
+    /// The 63-tick ramp covers 15498 units, the 115574 that are left need 268 steps of 432: 331
+    /// ticks for the whole leash, i.e. 1.1 s of the retail clock - the mission data already lands in
+    /// the 0.3 .. 0.8 s band this viewer aims at (0x3F 227 ticks, 0x20 236, 0x22 236).
+    /// The factor is therefore 1, retail time: the 20 the port used before package 1216 belonged to
+    /// the raw file words, which were 300x too large and made the same flight 8 ticks long.
     /// </remarks>
-    public const double ShotSlowMotionDefault = 20.0;
+    public const double ShotSlowMotionDefault = 1.0;
 
     /// <summary>Slow-motion divisor this instance flies its shots with.</summary>
     public double ShotSlowMotion => _shotSlowMotion;
@@ -766,15 +768,13 @@ public sealed class LevelWeapons
         // CollisionCoord.FromFrameBounds maps. Only this spawner lifts;
         // gSpawnJitterProjectile.c:177 copies the position unchanged.
         if (lobShot) origin[1] += LaunchLift(model);
-        // The solver's speed is the load-scaled registry word (def + 0x12 / 300,
-        // gScaleDefinitionSubrecordFields.c:33 via gRegistryLoad.c:85-86), not the file word: the
-        // shipped 0x20 record carries 4096, which the registry holds as 13, so gSolveLobVector runs
-        // with angle 13 << 4 and never reaches its guarded zero divisor for this weapon.
-        // Known divergence, not yet ported: action 9 (gWeaponFireDispatch.c:242) reads the same
-        // scaled word in retail, but its kind-0xF lifetime def + 0x18 is load-scaled too
-        // ((x << 12) / 218, same function) and still read raw here, so it keeps the file word until
-        // both are ported together (docs/todo/254, Open).
-        int speedWord = lobShot ? half.RegistrySpeedWord : half.SpeedWord;
+        // The solver's speed is the load-scaled registry word, not the file word: gRegistryLoad.c:85-86
+        // runs gScaleDefinitionSubrecordFields.c:33 (<c>(s16)def[0x12] / 300</c>) on both halves, so the
+        // shipped 0x20 record carries 4096 in the file and 13 in the registry copy. gSolveLobVector
+        // runs with 13 << 4 (gSpawnLobShot.c:113, gWeaponFireDispatch.c:242) and never reaches its
+        // guarded zero divisor for this weapon. The lifetime below is scaled by the same load, so
+        // actions 4/0x14 and 9 all solve with the registry word.
+        int speedWord = half.SpeedWord;
         int[] velocity = lob ? LobMotion.Solve(speedWord << 4, origin,
             target is { } point ? new[] { point.X, point.Y, point.Z }
                 : new[] { muzzle.X + body.AxisX, muzzle.Y + body.AxisY, muzzle.Z + body.AxisZ },
@@ -783,11 +783,12 @@ public sealed class LevelWeapons
         if (!lob) direction[2] = 0x10000; // gInitKind15Projectile.c:150-156.
         else MechMath.Normalize(direction);
 
-        // Kind-0xF only: def + 0x18 is the lifetime word (see above); the kind-7 lob shot carries
-        // no lifetime and lives until impact or the 0x58000 leash.
-        int lifetime = lobShot ? int.MaxValue : ReadHalfWord(half, 0x18);
-        // Only the jitter spawner randomises the word (gSpawnJitterProjectile.c:174-175,
-        // args.unk40 = v + v * (rand & 0x1F) / 64).
+        // Kind-0xF only: def + 0x18 is the lifetime word, load-scaled to (x << 12) / 218
+        // (gScaleDefinitionSubrecordFields.c:37, gSpawnStaticProjectile.c:139 / gSpawnJitterProjectile.c:174);
+        // the kind-7 lob shot carries no lifetime and lives until impact or the 0x58000 leash.
+        int lifetime = lobShot ? int.MaxValue : half.Lifetime;
+        // Only the jitter spawner randomises the word, and it does so after the load scaling
+        // (gSpawnJitterProjectile.c:174-175, args.unk40 = v + v * (rand & 0x1F) / 64).
         if (half.Action == 9) lifetime += lifetime * (int)(Random() & 0x1F) / 64;
         // The proximity radius +0xD2 of gStepProjectileMotion.c:168-207 is the spawner's args.unk4A
         // (gInitKind15Projectile.c:133 dest->unkD2 = p->unk4A). Only gSpawnStaticProjectile writes
@@ -861,6 +862,13 @@ public sealed class LevelWeapons
     }
 
     internal bool IsKind15(Shot shot) => _kind15.ContainsKey(shot);
+    /// <summary>
+    /// The kind-0xF lifetime countdown <c>+0xC4</c> of a live shot (gStepProjectileMotion.c:267-268):
+    /// the spawner word args.unk40 - def + 0x18 of the firing half, load-scaled and, for action 9,
+    /// randomised once at spawn.
+    /// </summary>
+    internal int Kind15Remaining(Shot shot) =>
+        _kind15.TryGetValue(shot, out var motion) ? motion.Remaining : 0;
     internal void RetireKind15(Shot shot)
     {
         if (_kind15.TryGetValue(shot, out var motion)) motion.Stop = true;
@@ -1200,6 +1208,8 @@ public sealed class LevelWeapons
     /// *(s32*)(lock + 0x84))</c>. The marched start is the lock's own <c>+0x5C</c> (<c>posB</c>), the
     /// march runs along the lock's <c>+0x78</c> direction by its <c>+0x84</c> scale, and the solver
     /// resolves the residual back to the muzzle (<c>posA</c> = <paramref name="muzzle"/>).
+    /// The step is def + 0x12 of the registry copy, i.e. already divided by 300 by the load rule of
+    /// gScaleDefinitionSubrecordFields.c:33 (gRegistryLoad.c:85-86).
     /// </summary>
     /// <remarks>
     /// <see cref="LeadDirectionSolver.Solve"/> is the same function with the same rounding, so the
@@ -1214,7 +1224,7 @@ public sealed class LevelWeapons
         LeadDirectionSolver.Solve(
             target: new[] { muzzle.X, muzzle.Y, muzzle.Z },
             output: direction,
-            step: half.SpeedWord,                 // def + 0x12, not shifted: the player call shape
+            step: half.SpeedWord,                 // def + 0x12 of the registry copy, not shifted
             maxDistance: half.ArcWord << 4,       // def + 0x16 << 4
             start: new[] { lockPoint.X, lockPoint.Y, lockPoint.Z },
             direction: new[] { dx, dy, dz },
