@@ -1158,9 +1158,18 @@ public sealed class LevelWeapons
         int reach = half.ArcWord;
         var beam = LockedBeam(half, muzzle, beamSide)
             ?? new Beam(half, muzzle.X, muzzle.Y, muzzle.Z, direction, reach, beamSide);
-        // gCreateRibbonBeam draws the strip tessellation from the global primary Prng at
-        // creation; the port seeds its own stream once per beam instead.
-        beam.WobbleSeed = unchecked((int)Random());
+        // gBeamPartUpdate.c:389-402 runs once per firing cycle - gWeaponSlotUpdate.c:178 returns
+        // while the +0x78 reload timer is positive (gUpdatePlayerTargetLock.c:56-72 ticks it down) -
+        // and its own trace of :346-350 pulls v38 back before :389 builds the strip, so the rings of
+        // gBuildRibbonBeamStrip.c:354-356 come from the clipped far end. Their
+        // 3 * (segments - 1) primary-Prng draws belong to this frame of the shared stream.
+        if (half.Action == 0x0B)
+        {
+            if (BeamGroundMap is { } ground) beam.ClipToGround(ground);
+            var ribbon = RibbonParameters(half) ?? RibbonParams.Default;
+            beam.Rings = BeamGeometry.TessellateStrip(ribbon.Segments, ribbon.Arg9, ribbon.Arg10,
+                (beam.X, beam.Y, beam.Z), beam.End, Random);
+        }
         Beams.Add(beam);
 
         Slots.Cycles[slot] = state.Cycle;
@@ -1170,6 +1179,19 @@ public sealed class LevelWeapons
         LastShot = $"slot {slot} {record.Name}, {beam.Name} from side {MuzzleSide} at " +
                    $"{muzzle.X},{muzzle.Y},{muzzle.Z}, reach {reach}, ammo {counter - 1}";
         return 1;
+    }
+
+    /// <summary>
+    /// gBeamPartUpdate.c:250-257 plus the fixed set of :398-401: the ribbon words of a 0x0B shot,
+    /// the s1 record of row 1 when the definition names a kind-0x58 record, the shipped constants
+    /// otherwise. Null for every other action.
+    /// </summary>
+    internal RibbonParams? RibbonParameters(ShotDefinition def)
+    {
+        if (def.Action != 0x0B) return null;
+        return def.SecondaryColumn != 0
+            ? RibbonParams.FromSpawnRecord(_spawnRow1.GetValueOrDefault((byte)def.SecondaryColumn))
+            : null;
     }
 
     /// <summary>
@@ -1402,23 +1424,20 @@ public sealed class LevelWeapons
         int action = def.Action;
         // gBeamPartUpdate.c:252-257: a 0x0B beam resolves def + 0x1B as the s1 record of row 1,
         // accepted only when its kind byte is 0x58.
-        RibbonParams? s1 = action == 0x0B && def.SecondaryColumn != 0
-            ? RibbonParams.FromSpawnRecord(_spawnRow1.GetValueOrDefault((byte)def.SecondaryColumn))
-            : null;
+        RibbonParams? s1 = RibbonParameters(def);
 
         if (action == 0x0B)
         {
-            // One stream for the ribbon and the chain arcs after it: retail's builders both draw
-            // from the same global primary Prng in sequence, so the arcs continue where the strip
-            // stopped instead of replaying its draws.
-            var random = new RetailRandom(beam.WobbleSeed);
-            BeamPrimitives.Add(BeamGeometry.Ribbon(beam, s1, random));
+            // The rings are the ones the shot's own gBeamPartUpdate call tessellated from the shared
+            // stream (gBuildRibbonBeamStrip.c:354-356, three values per interior point); retail draws
+            // the stored strip per frame through gDrawRibbonList, so this rebuild adds no draw.
+            BeamPrimitives.Add(BeamGeometry.Ribbon(beam, s1));
             // gSpawnChainBeamArcs at :404, only inside the second half's `if (flag)` (:403): arcs
             // from the hit entity (c) to nearby others, but only when the swept test missed the
             // map - (s5 & 0xFF) ? 0 : c.
             if (def.Half == 1 && !beam.ClippedToGround && beam.LastHitEntity is { Coord: { } from })
                 BeamPrimitives.AddRange(BeamGeometry.Arcs(s1, (from.X, from.Y, from.Z),
-                    FindArcTargets(beam, from), random));
+                    FindArcTargets(beam, from), Random));
         }
         else if (action == 0x0C)
         {

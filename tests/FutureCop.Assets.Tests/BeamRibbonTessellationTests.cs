@@ -27,6 +27,17 @@ public sealed class BeamRibbonTessellationTests
 
     private static int Hex(string s) => unchecked((int)Convert.ToUInt32(s, 16));
 
+    /// <summary>
+    /// A func_80019668 stream at <paramref name="seed"/>, as the tests that pin the tessellator
+    /// against the host-built C vectors need it: gBuildRibbonBeamStrip.c:354-356 reads the one
+    /// primary Prng the level hands the weapons stage.
+    /// </summary>
+    private static Func<uint> Stream(int seed)
+    {
+        var random = new RetailRandom(seed);
+        return () => unchecked((uint)random.Next());
+    }
+
     private static (int X, int Y, int Z)[] Scenario(string name, out int count, out int width,
         out short side, out (int X, int Y, int Z) start, out (int X, int Y, int Z) end)
     {
@@ -64,7 +75,7 @@ public sealed class BeamRibbonTessellationTests
                 out var start, out var end);
             int seed = Hex(VectorLines(name).Single(l => l[1] == "seed")[2]);
             var rings = BeamGeometry.TessellateStrip(count, width, side, start, end,
-                new RetailRandom(seed));
+                Stream(seed));
             Assert.Equal(count + 1, rings.Length);
             for (int i = 0; i <= count; i++)
                 Assert.Equal(expected[i], rings[i]);
@@ -78,7 +89,7 @@ public sealed class BeamRibbonTessellationTests
         (int X, int Y, int Z) start = (0x10000, 0x2000, 0x30000);
         (int X, int Y, int Z) end = (0x18000, 0x2000, 0x50000);
         var rings = BeamGeometry.TessellateStrip(0xF, 0x7FD6, -0x1000, start, end,
-            new RetailRandom(0x457));
+            Stream(0x457));
         long dx = end.X - start.X, dy = end.Y - start.Y, dz = end.Z - start.Z;
         bool offLine = false;
         for (int i = 1; i < rings.Length - 1; i++)
@@ -97,12 +108,12 @@ public sealed class BeamRibbonTessellationTests
         (int X, int Y, int Z) start = (0x10000, 0x2000, 0x30000);
         (int X, int Y, int Z) end = (0x18000, 0x2000, 0x50000);
         var first = BeamGeometry.TessellateStrip(0xF, 0x7FD6, -0x1000, start, end,
-            new RetailRandom(0x457));
+            Stream(0x457));
         var again = BeamGeometry.TessellateStrip(0xF, 0x7FD6, -0x1000, start, end,
-            new RetailRandom(0x457));
+            Stream(0x457));
         Assert.Equal(first, again); // determinism
         var other = BeamGeometry.TessellateStrip(0xF, 0x7FD6, -0x1000, start, end,
-            new RetailRandom(0x1234));
+            Stream(0x1234));
         Assert.NotEqual(first, other); // seed sensitivity
     }
 
@@ -118,7 +129,7 @@ public sealed class BeamRibbonTessellationTests
         (int X, int Y, int Z) end = (0x18000, 0x2000, 0x50000);
         const int n = 0xF;
         var rings = BeamGeometry.TessellateStrip(n, 0x7FD6, -0x1000, start, end,
-            new RetailRandom(0x457));
+            Stream(0x457));
         var straight = new (int X, int Y, int Z)[n + 1];
         for (int i = 0; i <= n; i++)
             straight[i] = (

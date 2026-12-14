@@ -488,14 +488,27 @@ public sealed class SceneProp : ISceneRenderProp
     private readonly IReadOnlyList<short[]>? _frameBounds;
 
     internal SceneProp(EntityRecord record, int modelId, int x, int y, int z,
-        IReadOnlyList<short[]>? frameBounds)
+        IReadOnlyList<short[]>? frameBounds, Func<uint> draw)
     {
+        ArgumentNullException.ThrowIfNull(draw);
         Record = record;
         ModelId = modelId;
         X = x;
         Y = y;
         Z = z;
         _frameBounds = frameBounds;
+        // gSpawnSceneNode.c:301-323, in this order: the first angle, then the third, then the second,
+        // which is skipped to 0 on the positional-sound form (flag 0x40) before its draw.
+        Yaw = unchecked((short)record.U16(0x14));
+        if (Yaw < 0) Yaw = (int)(draw() & 0xFFF);
+        Pitch = unchecked((short)record.U16(0x18));
+        if (Pitch < 0) Pitch = (int)(draw() & 0xFFF);
+        Roll = 0;
+        if ((record.U8(0x1D) & 0x40) == 0)
+        {
+            Roll = unchecked((short)record.U16(0x16));
+            if (Roll < 0) Roll = (int)(draw() & 0xFFF);
+        }
         (int row, int column) = Bucket();
         Row = row;
         Column = column;
@@ -536,25 +549,25 @@ public sealed class SceneProp : ISceneRenderProp
     public byte Flags => (byte)Record.U8(0x1D);
 
     /// <summary>
-    /// First rotation angle (<c>source +0x14</c>), the Y-axis turn of <c>gBuildRotationMatrix</c>.
-    /// Retail replaces a negative value with <c>func_80019668() &amp; 0xFFF</c>
-    /// (<c>gSpawnSceneNode.c:301-307</c>); the port keeps the record value (see <see cref="Basis"/>).
+    /// First rotation angle (<c>source +0x14</c>), the Y-axis turn of <c>gBuildRotationMatrix</c>. A
+    /// negative record value becomes <c>func_80019668() &amp; 0xFFF</c> at spawn
+    /// (<c>gSpawnSceneNode.c:301-307</c>), drawn from the level's primary stream.
     /// </summary>
-    public int Yaw => unchecked((short)Record.U16(0x14));
+    public int Yaw { get; }
 
     /// <summary>
-    /// Third rotation angle (<c>source +0x18</c>), the X-axis turn (<c>gSpawnSceneNode.c:308-315</c>),
-    /// randomised by retail when negative (<c>:312-314</c>).
+    /// Third rotation angle (<c>source +0x18</c>), the X-axis turn, randomised at spawn when the
+    /// record value is negative (<c>gSpawnSceneNode.c:308-315</c>).
     /// </summary>
-    public int Pitch => unchecked((short)Record.U16(0x18));
+    public int Pitch { get; }
 
     /// <summary>
     /// Second rotation angle (<c>source +0x16</c>), the Z-axis turn, i.e. the third matrix argument
     /// of <c>gBuildRotationMatrix</c> (<c>gSpawnSceneNode.c:316-326</c>). Retail uses 0 and stores the
     /// raw byte as the positional sound id when <see cref="Flags"/> has bit 0x40; a negative value is
-    /// otherwise randomised (<c>:320-323</c>, see <see cref="Basis"/>).
+    /// otherwise randomised at spawn (<c>:320-323</c>).
     /// </summary>
-    public int Roll => (Flags & 0x40) != 0 ? 0 : unchecked((short)Record.U16(0x16));
+    public int Roll { get; }
 
     /// <summary>
     /// Positional sound id <c>(u8 source +0x16)</c> as node <c>+0x57</c>
@@ -638,15 +651,16 @@ public sealed class SceneProp : ISceneRenderProp
     /// are 0x40, then the upright correction a non-zero spin byte selects.
     /// </summary>
     /// <remarks>
-    /// Two random branches of retail are not modelled: a negative angle becomes
-    /// <c>func_80019668() &amp; 0xFFF</c> (<c>gSpawnSceneNode.c:301-323</c>) and a negative Q6 scale
-    /// row is jittered by <c>+64 + func_80019668() % (-2 * scale)</c> (<c>:328-337</c>). The port
-    /// keeps the record values; the angles still mask to 12 bits inside
-    /// <see cref="MechWalker.RotationMatrix"/>. HK is the only shipped map that reaches the angle
-    /// branch (44 of its 151 type-0x60 records carry <c>+0x14 &lt; 0</c>); no shipped record has a
-    /// negative scale byte, so the jitter branch is unreachable, but the Q6 scales are not uniform on
-    /// 50 of HK's 151 records (0x14-0x18, 0x33) and on 6 of JOKE's and 6 of SLIM's 75 (0x3C, 0x43,
-    /// 0x70, 0x79). Both counts are pinned by the HK census test.
+    /// The three angles are the spawn values of <see cref="Yaw"/>, <see cref="Pitch"/> and
+    /// <see cref="Roll"/>: retail draws a negative record angle from the primary Prng once, when
+    /// <c>gSpawnSceneNode</c> builds the node (<c>gSpawnSceneNode.c:301-323</c>), and the per-frame
+    /// draw of this basis reuses them. HK is the only shipped map that reaches that branch (44 of its
+    /// 151 type-0x60 records carry <c>+0x14 &lt; 0</c>); none of the five carries a negative
+    /// <c>+0x16</c> or <c>+0x18</c>. One random branch stays unmodelled: a negative Q6 scale row is
+    /// jittered by <c>+64 + func_80019668() % (-2 * scale)</c> (<c>:328-337</c>), which no shipped
+    /// record reaches, while the Q6 scales are not uniform on 50 of HK's 151 records
+    /// (0x14-0x18, 0x33) and on 6 of JOKE's and 6 of SLIM's 75 (0x3C, 0x43, 0x70, 0x79). Both
+    /// counts are pinned by the HK census test.
     /// </remarks>
     public void Basis(int[] matrix)
     {
@@ -1087,6 +1101,14 @@ public sealed class MapObjectRegistry
     /// </summary>
     public Func<int, int, int, int>? PlacementHeight { get; set; }
 
+    /// <summary>
+    /// func_80019668 (gAdvancePrimaryPrng): the level's one primary stream, which
+    /// <c>gSpawnSceneNode.c:301-323</c> draws from for a negative type-0x60 angle. The level binds
+    /// its generator here; an unbound registry answers 0, so a caller without a stream gets the mask
+    /// of 0 rather than a record value.
+    /// </summary>
+    public Func<uint> Random { get; set; } = () => 0u;
+
     /// <summary>Resolves an object's primary Cobj model for its 3DBB collision records.</summary>
     public Func<int, Model?>? ResolveModel { get; set; }
 
@@ -1134,7 +1156,8 @@ public sealed class MapObjectRegistry
     /// of <c>gSpawnSceneNode.c:292-431</c>: position from +0x08/+0x10, ground snap through
     /// <see cref="PlacementHeight"/> for every alignment code except -99, lift <c>(s16 +0x1A) &lt;&lt; 4</c>,
     /// the basis built from +0x14/+0x18/+0x16 with the Q6 row scales and the spin-byte upright
-    /// correction, and the cell bucket of the rotated 3DBB bound centre
+    /// correction, the negative-angle draws of +0x14/+0x18/+0x16 from the level's primary stream
+    /// (<see cref="Random"/>, <c>:301-323</c>), and the cell bucket of the rotated 3DBB bound centre
     /// (<see cref="SceneProp.Row"/>). <see cref="ResolveModel"/> supplies that centre.
     /// </para>
     /// <para>
@@ -1173,7 +1196,7 @@ public sealed class MapObjectRegistry
                 y = (PlacementHeight?.Invoke(x, z, rank) ?? 0) + (unchecked((short)record.U16(0x1A)) << 4);
             }
             _deferredSceneProps.Add(new SceneProp(record, modelId, x, y, z,
-                ResolveModel?.Invoke(modelId)?.FrameBounds));
+                ResolveModel?.Invoke(modelId)?.FrameBounds, Random));
         }
         RebuildSceneRenderProps();
         return _deferredSceneProps.Count;

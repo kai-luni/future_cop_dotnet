@@ -793,10 +793,10 @@ public sealed class PeriodicParticleEmitterTests
                     else covered++;
                 }
             }
-        Assert.Equal(orbit ? 48 : 43, changed);
+        Assert.Equal(orbit ? 45 : 47, changed);
         Assert.Equal(lastTile.Count, changed + covered + alreadyTileColour);
         Assert.Equal(orbit ? PostTodo180ConftFrame120
-            : "CEF139F566073E75999C57FB4F0B2AB763ECFEF6ECF9E4F601239CCCC3C59358", Sha256Hex(after));
+            : "B3DCD13DBEB3E099D97D9A129F7FFF3EDF1AC5F393F69A4D8061CF16CE1A0063", Sha256Hex(after));
     }
 
     /// <summary>
@@ -1070,11 +1070,12 @@ public sealed class PeriodicParticleEmitterTests
 
     private const string PreTodo180ConftFrame120 =
         "0BC2A5EA1767957DB7E4528ED23B4E3FEB645CF26F76A2F8BD53B56CA8820D18";
-    // Re-pinned for todo 246 (one primary stream): the particle draws now follow the load, Sky
-    // Captain, map-zone and Cfun-timer draws of the same stream; the tile-free digest above is
-    // unchanged, and one generator per consumer gives back 850628107DD460D6...
+    // Re-pinned for todo 246 (one primary stream) and again for todo 260 (the invented per-beam
+    // wobble-seed draw is gone): the particle draws follow the load, Sky Captain, map-zone and
+    // Cfun-timer draws of the same stream; the tile-free digest above is unchanged, and restoring
+    // the per-beam seed draw gives back the whole previous raster.
     private const string PostTodo180ConftFrame120 =
-        "C66D6E7DDF719A1E42F4D05305B215073F23FEDD34927586F7B72CC8896F5073";
+        "A88271B53FC794A91E35DC1E485B7C35758632C9B436A97E6D6187A4CA2602EB";
 
     private static List<SpawnTableRecord> SpawnRecords(string mission, int row)
     {
