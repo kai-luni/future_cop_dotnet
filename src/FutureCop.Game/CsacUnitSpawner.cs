@@ -948,6 +948,7 @@ public sealed class CsacUnitSpawner
     private readonly CsacSpawnerSlot?[] _slots = new CsacSpawnerSlot?[Capacity];
     private readonly List<SpawnedCsacUnit> _spawnedUnits = new();
     private readonly Dictionary<int, PathNetwork> _pathNetworks = new();
+    private readonly List<PathNetwork> _pathNetworkSlots = new();
     private readonly MapObjectRegistry? _registry;
     private readonly EntityWorld? _world;
     private int _count;
@@ -1057,10 +1058,26 @@ public sealed class CsacUnitSpawner
     {
         if (querySurfaceHeight is not null)
             QuerySurfaceHeight = querySurfaceHeight;
-        var loaded = PathNetwork.LoadFromMission(missionBytes, querySurfaceHeight ?? QuerySurfaceHeight);
+        var loaded = PathNetwork.LoadFromMission(missionBytes, querySurfaceHeight ?? QuerySurfaceHeight,
+            _pathNetworks);
+        int fresh = 0;
         foreach (var (id, net) in loaded)
-            _pathNetworks[id] = net;
-        return loaded.Count;
+        {
+            if (_pathNetworks.ContainsKey(id)) continue;
+            _pathNetworks.Add(id, net);
+            _pathNetworkSlots.Add(net); // func_800511E4:97-99, in stream order
+            fresh++;
+        }
+        return fresh;
+    }
+
+    /// <summary>func_8004F0F0: select a loaded table by slot and change bit 1 for modes 0 or 1.</summary>
+    public void SetPathNodeBlocked(int slot, int mode, int entry)
+    {
+        if ((uint)slot >= (uint)_pathNetworkSlots.Count || (mode != 0 && mode != 1)) return;
+        // The original does not bounds-check the entry; managed indexing throws for invalid entries.
+        var node = _pathNetworkSlots[slot].Nodes[entry];
+        node.NodeFlags = mode == 1 ? (byte)(node.NodeFlags | 2) : (byte)(node.NodeFlags & ~2);
     }
 
     private int? SampleGround(int x, int z)

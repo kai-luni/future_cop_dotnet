@@ -144,7 +144,8 @@ public sealed class PathNetwork
     /// </summary>
     public static Dictionary<int, PathNetwork> LoadFromMission(
         ReadOnlySpan<byte> missionBytes,
-        Func<int, int, int, int>? querySurfaceHeight = null)
+        Func<int, int, int, int>? querySurfaceHeight = null,
+        IReadOnlyDictionary<int, PathNetwork>? registered = null)
     {
         var result = new Dictionary<int, PathNetwork>();
         for (int off = 0; off + 0x30 <= missionBytes.Length; off += 4)
@@ -160,12 +161,15 @@ public sealed class PathNetwork
             if (headerLen < 0x30 || off + headerLen > missionBytes.Length) continue;
             int id = BinaryPrimitives.ReadInt32LittleEndian(missionBytes[(off + 0x1C)..]);
             int payloadSize = BinaryPrimitives.ReadInt32LittleEndian(missionBytes[(off + 0x20)..]);
-            if (payloadSize < 0x14 || payloadSize > missionBytes.Length) continue;
+            // func_800511E4 publishes only fresh resources; a repeated resource id reuses
+            // the first loaded table instead of consuming another placement slot or querying height.
+            if (payloadSize < 0x14 || payloadSize > missionBytes.Length ||
+                result.ContainsKey(id) || (registered?.ContainsKey(id) ?? false)) continue;
 
             byte[]? payload = ReassemblePayload(missionBytes, off + headerLen, payloadSize);
             if (payload is null) continue;
             if (ParsePayload(id, payload, querySurfaceHeight) is { } net)
-                result[id] = net;
+                result.Add(id, net);
         }
         return result;
     }

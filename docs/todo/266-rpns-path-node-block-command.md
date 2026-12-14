@@ -1,3 +1,11 @@
+## Status
+
+IN_PROGRESS (task/1216-266): opcode dispatch and loaded-slot mutation are implemented and covered by `RpnsPathNodeBlockedTests`; the load timing criterion remains open.
+
+## Open
+
+The scene pre-scans and publishes all archive Cnet networks before the actor request walk. Retail `gParseStreamedModuleChunks.c:105-120` runs header scripts during parsing and queues completed assets; `gLoadQueuedAssets.c:103-149,191-215` publishes networks only after parsing when requests are drained. Inline load scripts may therefore see future or not-yet-drained slots in the port. Exact queue timing, Cnet load gates and dependent mover resolution remain to be implemented and tested before closure.
+
 ## Problem
 
 Opcode 59 consumes three operands but never updates the path node consulted by rail movement. This is a latent interpreter difference; no shipped mission symptom is claimed.
@@ -6,7 +14,7 @@ Opcode 59 consumes three operands but never updates the path node consulted by r
 
 - PS1 `src/game/gameplay-ai/gInterpretEntityScript.c` (`func_80069D68`), 392-394 dispatch `gSetPathNodeBlocked(c,b,a)` without pushing. Lines 178-194 pop operands; 408-415 implement push and return.
 - PS1 `src/game/boot-frontend/gSetPathNodeBlocked.c:34-60` selects by load slot (`src/game/memory-resources/gLoadPathNodePositions.c:97-99`). `tests/host/leaf_more_harness.c:894-909` (`@leaf 8004F0F0`) covers bit preservation and bounds. Port `LevelScene.cs:769` loads networks; `src/FutureCop.Game/CsacUnitSpawner.cs:1047-1053` indexes by resource ID. `RailPathMover.cs:355-359,752` already changes and reads the blocked bit via mover commands, not this script route.
-- Port `src/FutureCop.View/LevelScene.cs:706,1292-1300` runs entity scripts through `src/FutureCop.Game/RpnsScriptVm.cs:266,287-305`. Operands are popped before dispatch; lines 428-436 explicitly leave this operation unimplemented and fall through without pushing.
+- At base `641a7172`, port `src/FutureCop.View/LevelScene.cs:706,1292-1300` ran entity scripts through `src/FutureCop.Game/RpnsScriptVm.cs:266,287-305`; operands were popped before dispatch and opcode 59 fell through without pushing. `RpnsPathNodeBlockedTests` now exercises the bound scene VM and live mover; the queue-timing gap above remains.
 - `tests/FutureCop.Assets.Tests/PurchasePathTests.cs:32,84` executes shared vectors. `git grep -niE '8181813b00' -- tests/golden/rpns-purchase.vectors` returns no matches for these encodings. This does not exclude other bytecode. The C probes below used the port's `tests/host/rpns-purchase/harness.c:158-184` with the original interpreter under QEMU, not a standalone VM leaf.
 
 ## Task
