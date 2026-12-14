@@ -1447,4 +1447,109 @@ public sealed class PeriodicParticleEmitterTests
         // The drain-branch entry stays registered until its live particles are gone.
         Assert.Same(emitter, Assert.Single(weapons.EffectSpawns).PeriodicEmitter);
     }
+
+    /// <summary>
+    /// Census of the shipped weapon seam for the <c>flags1A &amp; 0x100</c> owner-block path (todo 255
+    /// item 3). Exactly one shipped kind-<c>0x5E</c> record carries the bit - M4A1 bank 1 column
+    /// <c>0x61</c> (<c>flags32 = 0x0100</c>) - and no shipped weapon half names that column, so the
+    /// branch stays covered by the installed shape of
+    /// <see cref="WeaponEffectSpawnCarriesTheShotBasisAndTheSyncFollowsTheLiveShot"/>: no shipped seam
+    /// spawns the <c>0x100</c> record with an owner.
+    /// </summary>
+    [ConftFact]
+    public void ShippedFlags1A0x100EmitterRecordIsTheM4A1Column61AndNoWeaponHalfNamesIt()
+    {
+        string disc = LevelTerrainTests.FindDisc()!;
+        int records = 0, halves = 0, seamHalves = 0;
+        var flagged = new List<string>();
+        var seamColumns = new SortedSet<int>();
+        bool anyHalfNames61 = false;
+        foreach (var path in Directory.GetFiles(disc, "*.MIS", SearchOption.AllDirectories).OrderBy(p => p))
+        {
+            string name = Path.GetFileName(path);
+            var bytes = File.ReadAllBytes(path);
+            var emitterColumns = new HashSet<byte>();
+            for (int row = 0; row < 2; row++)
+                foreach (var record in EnemySpawnTable.ScanBankRecords(bytes, row))
+                {
+                    if (record.Kind != PeriodicParticleEmitter.KindByte) continue;
+                    records++;
+                    emitterColumns.Add(record.Column);
+                    var def = PeriodicEmitterDefinition.FromPayload(record.Payload)!;
+                    if ((def.Flags32 & 0x100) != 0)
+                        flagged.Add($"{name} bank {row} column 0x{record.Column:X2}");
+                }
+            // The player's slots come from the registry (payload 0x63), the actor weapons from the
+            // fired-shot parse; union both, then test the two column bytes the fire path reads.
+            var file = new MisFile(path);
+            var defs = WeaponCatalog.LoadRegistry(file).Values.SelectMany(r =>
+                r.HalfB is null ? new[] { r.HalfA } : new[] { r.HalfA, r.HalfB }).ToList();
+            defs.AddRange(WeaponCatalog.Load(file));
+            foreach (var half in defs)
+            {
+                halves++;
+                if (half.SecondaryColumn == 0x61 || half.ObjWord0E == 0x61) anyHalfNames61 = true;
+                foreach (int column in new[] { half.SecondaryColumn, half.ObjWord0E })
+                    if (column != 0 && emitterColumns.Contains((byte)column))
+                    {
+                        seamHalves++;
+                        seamColumns.Add(column);
+                    }
+            }
+        }
+        _output.WriteLine($"census: 5E records {records}, halves {halves}, seam halves {seamHalves}, " +
+            $"seam columns {string.Join(",", seamColumns.Select(c => $"0x{c:X2}"))}, " +
+            $"flagged {string.Join("; ", flagged)}");
+        Assert.Equal(431, records);
+        Assert.Equal(new[] { "M4A1.MIS bank 1 column 0x61" }, flagged);
+        Assert.False(anyHalfNames61, "a shipped weapon half names the flags1A-0x100 record's column");
+        // Every column a shipped half names that resolves to a kind-0x5E record of the same mission.
+        Assert.Equal(new[] { 0x15, 0x1B, 0x20, 0x2D, 0x35, 0x8E, 0x9E }, seamColumns.ToArray());
+        Assert.DoesNotContain(0x61, seamColumns.ToArray());
+    }
+
+    /// <summary>
+    /// The shipped CONFT frame 120 through the production replay: every queued point tile is the
+    /// opaque <c>0x60</c> packet of <c>gDrawObjectPointTiles.c:173-177</c> (<c>flags8D</c> without
+    /// <c>0x08</c>, so the <c>lui $t2, 0x6000</c> of the branch's delay slot survives and no
+    /// <c>0xE1</c> draw-mode word is emitted). No tile of the frame is semi-transparent, so none
+    /// inherits a blend mode and the retail ordering-table bucketing
+    /// (<c>gSubmitRenderFrame.c:207-249</c>) cannot change one, whatever order it produces: the
+    /// measured order deviation below is invisible in this frame.
+    /// <para>
+    /// The order deviation itself: the port orders the 66 tiles by descending <c>Key</c> with
+    /// submission-order ties, retail buckets the same 16-bit depth field
+    /// (<c>0x03000000 | ((SZ3 - 0x100) &amp; 0xFFFF)</c>, <c>gDrawObjectPointTiles.c:228-232</c>) into
+    /// <c>((depth - min) &gt;&gt; shift) + 1</c> and links each new packet in front of the bucket head,
+    /// so equal depths draw in reverse submission order. In this frame 63 of the 66 keys are distinct
+    /// and the three equal-key pairs lie on distinct 1x1 pixels, so neither tie-break moves a pixel.
+    /// </para>
+    /// </summary>
+    [ConftFact]
+    public void ConftFrame120PointTilesAreAllOpaqueSoTheRetailBucketOrderCannotChangeThem()
+    {
+        var (flow, level) = OpenLevel(0, "CONFT.MIS");
+        Replay(flow);
+        level.Render(flow.Camera);
+        var tiles = level.LastPointTiles.ToList();
+
+        Assert.Equal(66, tiles.Count);
+        Assert.All(tiles, t => Assert.Equal(0x00, t.Flags8D));
+        Assert.All(tiles, t => Assert.False(t.Semi));
+        Assert.All(tiles, t => Assert.Equal(0, t.Abr));
+        Assert.All(tiles, t => Assert.Equal(LevelScene.PointTileOrderKey(t.Sz3), t.Key));
+        Assert.All(tiles, t => Assert.Equal(1, t.Size));
+
+        Assert.Equal(63, tiles.Select(t => t.Key).Distinct().Count());
+        var ties = tiles.GroupBy(t => t.Key).Where(g => g.Count() > 1).ToList();
+        Assert.Equal(3, ties.Count);
+        foreach (var tie in ties)
+        {
+            Assert.Equal(2, tie.Count());
+            Assert.Equal(2, tie.Select(t => (t.X, t.Y)).Distinct().Count());
+        }
+        _output.WriteLine($"CONFT frame 120 point tiles: {tiles.Count}, distinct keys " +
+            $"{tiles.Select(t => t.Key).Distinct().Count()}, tie pairs " +
+            $"{string.Join(", ", ties.Select(g => $"0x{g.Key:X4}"))}");
+    }
 }
