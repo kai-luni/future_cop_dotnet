@@ -79,6 +79,95 @@ public sealed class ChaseCameraShakeStreamTests
         Assert.Equal(reference.PrimaryRandom.Next(), damaged.PrimaryRandom.Next());
     }
 
+    [ConftFact]
+    public void DamageShakeTranslatesTheRenderedEyeAlongThePitchedCameraAxis()
+    {
+        var shaken = SettledScene();
+        var unshaken = SettledScene();
+        shaken.PlayerUnit!.ApplyHit(Hit, 0x8001);
+
+        int observed = 0;
+        for (int frame = 0; frame < 3; frame++)
+        {
+            Frame(shaken);
+            Frame(unshaken);
+            var jitter = shaken.ChaseCamera.ShakeOffsets;
+            Assert.Equal((0, 0), unshaken.ChaseCamera.ShakeOffsets);
+            Assert.Equal(shaken.ChaseCamera.CameraPitch, unshaken.ChaseCamera.CameraPitch);
+            Assert.Equal(shaken.ChaseCamera.CameraYaw, unshaken.ChaseCamera.CameraYaw);
+            if (jitter.Axis64 == 0) continue;
+            observed++;
+
+            // The camera's +0x64 row is a world-space vector built from its actual pitch,
+            // not the viewer's elevation. The C adds FMUL(axis[i], random << 3) to eye[i].
+            int[] rotation = new int[9];
+            MechWalker.RotationMatrix(shaken.ChaseCamera.CameraYaw, shaken.ChaseCamera.CameraPitch, 0, rotation);
+            int expectedY = MechMath.Fmul(rotation[4], jitter.Axis64 << 3);
+            int expectedX = MechMath.Fmul(rotation[3], jitter.Axis64 << 3) +
+                MechMath.Fmul(rotation[0], jitter.Axis58 << 3);
+            int expectedZ = MechMath.Fmul(rotation[5], jitter.Axis64 << 3) +
+                MechMath.Fmul(rotation[2], jitter.Axis58 << 3);
+            Assert.NotEqual(0, expectedY);
+            Assert.NotEqual(0, rotation[5]); // the pitched axis has a horizontal component too
+
+            foreach (double elevation in new[] { 15.0, 35.0, 65.0 })
+            {
+                var camera = new LevelCamera(30.0, elevation, 0x1C00);
+                shaken.Render(camera);
+                unshaken.Render(camera);
+                Assert.Equal(unshaken.LastView!.Value.W, shaken.LastView!.Value.W);
+                Assert.InRange(shaken.Eye.X - unshaken.Eye.X, expectedX - 2, expectedX + 2);
+                Assert.InRange(shaken.Eye.Y - unshaken.Eye.Y, expectedY - 2, expectedY + 2);
+                Assert.InRange(shaken.Eye.Z - unshaken.Eye.Z, expectedZ - 2, expectedZ + 2);
+                double verticalTy = ((long)unshaken.LastView.Value.W[1] *
+                    MechMath.Fmul(rotation[3], jitter.Axis64 << 3) +
+                    (long)unshaken.LastView.Value.W[4] * expectedY +
+                    (long)unshaken.LastView.Value.W[7] *
+                    MechMath.Fmul(rotation[5], jitter.Axis64 << 3)) / 65536.0;
+                Assert.InRange(unshaken.LastView.Value.Ty - shaken.LastView.Value.Ty,
+                    Math.Floor(verticalTy), Math.Ceiling(verticalTy));
+                Assert.Equal(unshaken.LastView.Value.Tx - (jitter.Axis58 << 3), shaken.LastView.Value.Tx);
+            }
+        }
+        Assert.Equal(3, observed);
+
+        // Same frame, same renderer, no extra update or new random draw; zero-charge
+        // reference is unchanged when drawn again.
+        var zeroCamera = new LevelCamera(30.0, 35.0, 0x1C00);
+        unshaken.Render(zeroCamera);
+        var zeroEye = unshaken.Eye;
+        var zeroView = unshaken.LastView!.Value;
+        unshaken.Render(zeroCamera);
+        Assert.Equal(zeroEye, unshaken.Eye);
+        Assert.Equal((zeroView.Tx, zeroView.Ty, zeroView.Tz),
+            (unshaken.LastView!.Value.Tx, unshaken.LastView.Value.Ty, unshaken.LastView.Value.Tz));
+    }
+
+    [ConftFact]
+    public void LastShakingUpdateIsDrawnEvenWhenItsChargeDecaysToZero()
+    {
+        var shaken = SettledScene();
+        var unshaken = SettledScene();
+        shaken.PlayerUnit!.ApplyHit(Hit, 0x8001); // real damage -> gAddCameraShake
+        for (int i = 0; i < 7; i++) { Frame(shaken); Frame(unshaken); }
+        Assert.Equal(8, shaken.ChaseCamera.Shake);
+        Frame(shaken);
+        Frame(unshaken);
+        Assert.Equal(0, shaken.ChaseCamera.Shake);
+        var jitter = shaken.ChaseCamera.ShakeOffsets;
+        Assert.NotEqual((0, 0), jitter);
+        int[] rotation = new int[9];
+        MechWalker.RotationMatrix(shaken.ChaseCamera.CameraYaw, shaken.ChaseCamera.CameraPitch, 0, rotation);
+        int expectedY = MechMath.Fmul(rotation[4], jitter.Axis64 << 3);
+        Assert.NotEqual(0, expectedY);
+        var camera = new LevelCamera(30, 35, 0x1C00);
+        shaken.Render(camera);
+        unshaken.Render(camera);
+        Assert.InRange(shaken.Eye.Y - unshaken.Eye.Y, expectedY - 2, expectedY + 2);
+        Frame(shaken);
+        Assert.Equal((0, 0), shaken.ChaseCamera.ShakeOffsets);
+    }
+
     /// <summary>
     /// Acceptance 3: the draw sits at the camera update, not at the render. Two renders of the same
     /// frame reuse the stored pair - identical view matrices, no new pair stored - so a second
@@ -101,11 +190,9 @@ public sealed class ChaseCameraShakeStreamTests
         // gUpdateChaseCamera.c:512-533: even during a hit the right axis keeps the record yaw.
         Assert.NotEqual(0, offsets.Axis58);
         Assert.NotEqual(0, offsets.Axis64);
-        // Todo 239 deviation: the viewer still approximates +0x64 translation by elevation.
-        double pitch = -(camera.Elevation + offsets.Axis64 * 360.0 / 4096 * 8 / 16) * Math.PI / 180;
-        Assert.Equal((int)Math.Round(Math.Sin(pitch) * 65536), first.W[5]);
         reference.Render(camera);
         Assert.Equal(reference.ChaseCamera.CameraYaw, scene.ChaseCamera.CameraYaw);
+        Assert.Equal(reference.LastView!.Value.W, first.W);
         Assert.Equal(reference.LastView!.Value.Tx - (offsets.Axis58 << 3), first.Tx);
         Assert.Equal(scene.ActiveSoundListener.Angle,
             (int)Math.Round(Math.Atan2(-first.W[6], first.W[0]) * 4096 / Math.Tau) & 0xFFF);

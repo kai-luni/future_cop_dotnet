@@ -173,6 +173,14 @@ public sealed class ChaseCameraState
     /// </summary>
     public (int Axis64, int Axis58) ShakeOffsets { get; private set; }
 
+    /// <summary>
+    /// The last update's +0x64 displacement in world units, using its recorded 16.16
+    /// camera axis and the signed middle-product rounding of gVectorMulAdd.c:47-75.
+    /// It remains valid after the update decays the charge to zero.
+    /// </summary>
+    public (int X, int Y, int Z) ShakeAxis64Displacement =>
+        VectorMulAdd(default, _rotation[3], _rotation[4], _rotation[5], unchecked(ShakeOffsets.Axis64 << 3));
+
     /// <summary>Four-phase button edge state (<c>info+0x48</c>, <c>8005780C.c:43-56</c>); starts at <see cref="WeaponInput.PhaseIdle"/> (2).</summary>
     public int ButtonPhase { get; private set; } = WeaponInput.PhaseIdle;
 

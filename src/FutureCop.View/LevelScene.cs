@@ -3695,6 +3695,9 @@ public sealed partial class LevelScene
     /// </summary>
     internal bool UseOrbitYawForTests { get; set; }
 
+    /// <summary>Compare a drawn frame with its unshaken translation, without changing simulation or RNG.</summary>
+    internal bool SuppressDrawnShakeForTests { get; set; }
+
     /// <summary>
     /// gDrawViewLayers.c:63-69 loads the selected record's +0x28 matrix. gSetCameraRotation.c:49-53
     /// builds it from the yaw stored at +0x20 (gRunGameFrameLoop.c:156/162). The normal chase path
@@ -3708,23 +3711,26 @@ public sealed partial class LevelScene
         chase.HasCamera && !UseOrbitYawForTests ? -(chase.CameraYaw & 0xFFF) * 360.0 / 4096.0 : resolved.Yaw;
 
     /// <summary>
-    /// gUpdateChaseCamera.c:512-533 kicks the eye, not the yaw. Reuse the update's pair without
-    /// drawing again. The +0x58 (right) eye displacement subtracts from camera-space X. For the
-    /// vertical +0x64 kick retain a viewer elevation approximation (deviation, todo 239): retail
-    /// translates the eye on this axis too. Neither kick may rotate the view away from its yaw.
+    /// gUpdateChaseCamera.c:512-533 moves the eye, not the orientation. The +0x64
+    /// displacement is a world-space vector along the recorded camera's pitched up axis,
+    /// not world Y or the viewer's up axis. Project it into the viewer matrix before
+    /// subtracting it from translation. +0x58 retains the existing lateral mapping.
+    /// Reuse the pair from the update even if its charge decayed to zero afterwards.
     /// </summary>
     private Gte.Mat DrawnView(LevelCamera resolved, ChaseCameraState chase)
     {
-        double elevation = resolved.Elevation;
-        var (vertical, horizontal) = chase.Shake == 0 ? default : chase.ShakeOffsets;
-        if (vertical != 0)
-        {
-            const double degreesPerJitter = 360.0 / 4096.0 * 8.0 / 16.0;
-            elevation = Math.Clamp(elevation + vertical * degreesPerJitter, 5.0, 85.0);
-        }
-        var view = ViewTransform.Turn(DrawnViewYawDegrees(resolved, chase), elevation,
+        var view = ViewTransform.Turn(DrawnViewYawDegrees(resolved, chase), resolved.Elevation,
             _mechCx, _mechCy, _mechCz, resolved.Distance);
-        return view with { Tx = view.Tx - (horizontal << 3) };
+        if (SuppressDrawnShakeForTests) return view;
+        var delta = chase.ShakeAxis64Displacement;
+        int Project(int row) => unchecked((int)(((long)view.W[row] * delta.X +
+            (long)view.W[row + 3] * delta.Y + (long)view.W[row + 6] * delta.Z) >> 16));
+        return view with
+        {
+            Tx = unchecked(view.Tx - (chase.ShakeOffsets.Axis58 << 3) - Project(0)),
+            Ty = unchecked(view.Ty - Project(1)),
+            Tz = unchecked(view.Tz - Project(2)),
+        };
     }
 
     /// <summary>Renders one frame. Returns the number of drawn primitives.</summary>
