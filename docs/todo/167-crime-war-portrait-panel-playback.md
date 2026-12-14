@@ -93,13 +93,14 @@ decode and the compositor of todo 165 are unchanged.
 - `LevelScene`: the frame close of `AdvanceFrame` (both frame paths) runs
   `gUpdateFrameCloseHud.c:47-51` - step, `func_800487CC(0)`, and the `mode == 2 && one player` gate.
   `PaintPortraitPanel(rgb, subScreen)` drains the ring (the sub-screen submission of `func_8001B4A8`)
-  and calls `InGameHud.PaintPanelSprite` with the live `FrameSwitch` (`D_8009FAC8`) and
-  `StreamPreemptFlag` (`D_8009F9B0`): one player goes through the `func_800486FC:49-51` gate, the split
-  frame emits per sub-screen like `gRunSessionFrame.c:274,307`. `MenuFlow.RenderScene` calls it.
+  and calls `InGameHud.PaintPanelSprite` with the previous close's retained `FrameSwitch` and solo gate,
+  its drained portrait texels, and the live `StreamPreemptFlag` (`D_8009F9B0`): one player goes through
+  the `func_800486FC:49-51` gate, the split frame emits per sub-screen like
+  `gRunSessionFrame.c:274,307`. `MenuFlow.RenderScene` calls it.
 - `tests/../PortraitPlaybackTests.cs`: `CrimeWarPortrait_PlaysEveryThirtyTicks_FromTheRequestRingToThePanel`
   (M2C: request through the ring, index 0 at the start tick and still 0 at tick 30, 1 at 31, the second
   chunk at index 15, VRAM `(0x3C0,0x1CC)` equal to the decoded frame per texel, the painted panel per
-  pixel, and the panel gone in the frame the bank ends), `PortraitPanel_IsSuppressedWhileTheStreamIsPreempted`,
+  pixel, and the panel gone in the frame after the bank ends), `PortraitPanel_IsSuppressedWhileTheStreamIsPreempted`,
   `SplitScreenFrame_PaintsHalfThePortraitPerSubScreen` and, added by the PR 60 review,
   `TwoSuccessivePortraitsBothPlay` (two successive requests: the second start drops the first
   portrait's queue - chunk count 0, frame sum 0, `current` `0xFF` - then queues the next two chunks
@@ -145,15 +146,13 @@ decode and the compositor of todo 165 are unchanged.
   `gSubmitRenderFrame.c:331-357` and which the `gPlayerCount == 1` test of `:331` always lets
   through) and reaches the frame-close hook that steps the portrait and emits the panel only
   afterwards (`gRunGameFrameLoop.c:179` `func_80027D70` -> `gUpdateFrameCloseHud.c:47,50`, drawn by
-  the ordering-table submit of `:362` on the next frame). The frame retail displays therefore carries
-  the switch and the drained frame of the *previous* close. The port paints after this frame's close,
-  so it shows the pair the same close just produced: switch and frame stay matched, but the panel
-  appears one frame earlier than retail. The phase stays: a deferral is not a move of the drain but a
-  new state pair (the previous close's switch plus its drained frame kept across the frame boundary),
-  and the per-pixel assertions of `PortraitPlaybackTests` pin the current same-frame phase. Retail's
-  split frame is asymmetric on top of that - sub-screen 0 is emitted before the `:308` step and ended
-  at `:275`, so its half lags sub-screen 1's by one frame - while the port drains once, at the first
-  face it paints, and both halves show that drain.
+  the ordering-table submit of `gSubmitRenderFrame.c:362` on the next frame). The port now retains the
+  previous close's switch, solo layout gate and drained portrait texels together and paints that pair
+  one frame later. The upload-ring drain remains in the frame-end paint, while the portrait step stays
+  at frame close. `PortraitPlaybackTests` use decoded per-pixel expectations for the start, frame and
+  chunk transitions and the stop. Retail's split frame is asymmetric on top of that: sub-screen 0 is
+  emitted before the `gRunSessionFrame.c:308` step and ended at `:275`; the port retains one pair for
+  both halves, so the retail split timing difference remains open.
 - **`gStreamPreemptFlag` (`D_8009F9B0`) has no writer** (not attempted here): `func_80041DC4`
   (`gSetType34StreamState.c:41`) needs a kind-`0x22` entity handler and `func_8004228C` its message
   path, neither of which is ported. The paint honours the flag and the test raises it directly.

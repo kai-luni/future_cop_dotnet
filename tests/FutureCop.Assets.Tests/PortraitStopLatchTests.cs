@@ -73,8 +73,13 @@ public class PortraitStopLatchTests
         AdvanceFrame(scene);
         Assert.True(scene.FrameSwitch);
         Assert.Equal(0x36, ring.Flags); // 0x04 (stream), 0x02 (animation), 0x30 (voice latch)
+        var firstClose = SentinelFrame();
+        Assert.False(scene.PaintPortraitPanel(firstClose, 0));
+        Assert.All(firstClose, b => Assert.Equal(Sentinel, b));
+        AdvanceFrame(scene);
         var painted = SentinelFrame();
         Assert.True(scene.PaintPortraitPanel(painted, 0));
+        Assert.Contains(painted, b => b != Sentinel);
 
         // The radio message arrives while the portrait still plays: a non-empty, non-loading ring, so
         // gQueueScriptEvent.c:66-69 takes the guarded stop (<c>0x40</c> is clear, <c>0x30</c> is not).
@@ -96,6 +101,10 @@ public class PortraitStopLatchTests
         Assert.Equal(RadioMessage, portrait.OutStreamId);
         Assert.Equal((byte)0x40, ring.Flags); // the new stream of gServiceStreamRequestQueue.c:115
         Assert.False(scene.FrameSwitch);
+        var stoppingFrame = SentinelFrame();
+        Assert.True(scene.PaintPortraitPanel(stoppingFrame, 0));
+        Assert.Equal(painted, stoppingFrame); // prior close's packet survives the stop close
+        AdvanceFrame(scene);
         var afterStop = SentinelFrame();
         Assert.False(scene.PaintPortraitPanel(afterStop, 0));
         Assert.All(afterStop, b => Assert.Equal(Sentinel, b));

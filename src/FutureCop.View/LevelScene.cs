@@ -1609,6 +1609,26 @@ public sealed partial class LevelScene
         // (mode 2 on the rising edge) and the mode-2 gate decides whether the solo panel is emitted.
         if (_portrait is { } portrait)
         {
+            // Preserve the preceding close's panel and its drained texels before this close can
+            // enqueue another frame. Paint drains at frame end, after this hook in the port.
+            _displayPortraitSwitch = FrameSwitch;
+            _displayPortraitPanel = _panelShown;
+            if (_displayPortraitSwitch)
+            {
+                _displayPortraitVram ??= new Vram();
+                _displayPortraitCells ??= new byte[64 * 48 * 2];
+                var cells = Vram.Cells;
+                for (int y = 0; y < 48; y++)
+                    for (int x = 0; x < 64; x++)
+                    {
+                        ushort cell = cells[(CanmPortraitBank.VramY + y) * Vram.Width + CanmPortraitBank.VramX + x];
+                        int offset = (y * 64 + x) * 2;
+                        _displayPortraitCells[offset] = (byte)cell;
+                        _displayPortraitCells[offset + 1] = (byte)(cell >> 8);
+                    }
+                _displayPortraitVram.LoadRect(CanmPortraitBank.VramX, CanmPortraitBank.VramY,
+                    64, 48, _displayPortraitCells);
+            }
             _frameSwitch = portrait.Step(_purchaseFrameTime);
             _hudLayout.Update(0, _frameSwitch, ObjectRegistry.ScreenState);
             _panelShown = _hudLayout.Mode == 2 && _secondPlayer is null;
@@ -2577,6 +2597,11 @@ public sealed partial class LevelScene
     /// </summary>
     public int StreamPreemptFlag { get; set; }
 
+    private bool _displayPortraitSwitch;
+    private bool _displayPortraitPanel;
+    private Vram? _displayPortraitVram;
+    private byte[]? _displayPortraitCells;
+
     /// <summary>
     /// Paints the portrait panel of one sub-screen face (<c>gEmitHudPanelSprite</c>,
     /// <see cref="InGameHud.PaintPanelSprite"/>) into <paramref name="rgb"/>.
@@ -2589,12 +2614,9 @@ public sealed partial class LevelScene
     /// <c>gPlayerCount == 1</c> - and only then reaches the frame-close hook that steps the portrait
     /// and emits the panel (<c>gRunGameFrameLoop.c:179</c> <c>func_80027D70</c> ->
     /// <c>gUpdateFrameCloseHud.c:47</c> and <c>:50</c>, drawn by the ordering-table submit of
-    /// <c>:362</c> on the next frame). The frame retail displays therefore carries the frame switch
-    /// and the drained frame of the <em>previous</em> close, while this paint runs after this
-    /// frame's close and shows the pair that close just produced: switch and frame stay matched, but
-    /// the panel appears one frame earlier. Moving the drain does not change that - it would have to
-    /// carry the previous close's switch and drained frame across the frame boundary, which the port
-    /// does not keep - so the phase stays and the per-pixel tests pin it.
+    /// <c>:362</c> on the next frame). The port retains the previous close's switch, solo gate and
+    /// drained portrait texels together before stepping again. Its frame-end paint still drains the
+    /// upload ring into live VRAM, but draws the retained pair rather than the new close's result.
     /// </para>
     /// <para>
     /// One player goes through the frame-close gate of <c>gUpdateFrameCloseHud.c:49-51</c> (mode 2,
@@ -2603,7 +2625,7 @@ public sealed partial class LevelScene
     /// <see cref="InGameHud.PaintPanelSprite"/>'s own gates decide. Retail's split sub-screen 0 is
     /// emitted before the <c>:308</c> step of the same frame and ended at <c>:275</c>, so its half
     /// lags one frame behind sub-screen 1's; the port drains once, at the first face it paints, and
-    /// both halves show that drain.
+    /// both halves use the retained pair.
     /// </para>
     /// </remarks>
     /// <param name="rgb">Frame buffer, 320x240, 3 bytes per pixel.</param>
@@ -2619,13 +2641,13 @@ public sealed partial class LevelScene
         _portrait?.Submit(Vram);
         if (_secondPlayer is not null)
         {
-            InGameHud.PaintPanelSprite(rgb, Vram, subScreen, playerCount: 2,
-                FrameSwitch, StreamPreemptFlag != 0, HudViewport.For(subScreen));
+            InGameHud.PaintPanelSprite(rgb, _displayPortraitVram ?? Vram, subScreen, playerCount: 2,
+                _displayPortraitSwitch, StreamPreemptFlag != 0, HudViewport.For(subScreen));
             return true;
         }
-        if (!_panelShown) return false;
-        InGameHud.PaintPanelSprite(rgb, Vram, subScreen: 0, playerCount: 1,
-            FrameSwitch, StreamPreemptFlag != 0);
+        if (!_displayPortraitPanel) return false;
+        InGameHud.PaintPanelSprite(rgb, _displayPortraitVram ?? Vram, subScreen: 0, playerCount: 1,
+            _displayPortraitSwitch, StreamPreemptFlag != 0);
         return true;
     }
 

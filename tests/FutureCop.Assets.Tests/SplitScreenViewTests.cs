@@ -353,9 +353,15 @@ public sealed class SplitScreenViewTests
         scene.AttachWalker(new MechBody { X = 0x200000, Y = 0, Z = 0x200000, Form = 0 });
         scene.EnableSecondPlayer();
         scene.PurchasePads!.VmState.EventRing.Append(0x2A);
-        scene.AdvanceSoloFrame(1, 0, 0, AnalogPad.Digital);
-        scene.AdvanceSoloFrame(1, 0, 0, AnalogPad.Digital);
+        scene.AdvanceSplitFrame(1, 0, 0, AnalogPad.Digital, 0, AnalogPad.Digital);
+        scene.AdvanceSplitFrame(1, 0, 0, AnalogPad.Digital, 0, AnalogPad.Digital);
         Assert.True(scene.FrameSwitch);
+        var beforeDisplay = new byte[W * H * 3];
+        Array.Fill(beforeDisplay, Sentinel);
+        Assert.True(scene.PaintPortraitPanel(beforeDisplay, 0));
+        Assert.True(scene.PaintPortraitPanel(beforeDisplay, 1));
+        Assert.All(beforeDisplay, b => Assert.Equal(Sentinel, b));
+        scene.AdvanceSplitFrame(1, 0, 0, AnalogPad.Digital, 0, AnalogPad.Digital);
 
         var rgb = new byte[W * H * 3];
         Array.Fill(rgb, Sentinel);
