@@ -2570,6 +2570,7 @@ public sealed partial class LevelScene
             SecondGame = SecondGameBlock,
             PlayerCount = _secondPlayer is null ? globals.PlayerCount : Math.Max(2, globals.PlayerCount),
             TargetLockTexpageWord = _hudTargetLockTexpageWord,
+            Font = _hudFont,
         };
     }
 
@@ -3674,6 +3675,14 @@ public sealed partial class LevelScene
         _textures = TextureBank.FromMisFile(misPath);
         // gFinishLevelLoad.c:91-103 uploads this STP gray texel for additive primitives.
         _textures.Vram.LoadRect(0x380, 0x100, 2, 2, new byte[] { 0x10, 0xC2, 0x10, 0xC2, 0x10, 0xC2, 0x10, 0xC2 });
+        // The mission's Cfnt bank. func_8004783C empties the text renderer state, so the first bank the
+        // level's asset pass registers is slot 0 (gRegisterFontBank.c:59-60,125-131) and gLoadFontAsset
+        // (gLoadFontAsset.c:53-96) puts its bitmap and colour ramp in VRAM. Uploading after the texture
+        // pass is the retail order too: the Cbmp slot 9 page (0x380, 0x100) shares the font's columns and
+        // func_80063C5C re-runs func_80048DEC -> gLoadFontAsset(0) right after that upload, so the bank
+        // ends up on top in rows 0x101..0x11B (gLoadCbmpTexture.c:137-139, gReloadDefaultFontBank.c:45-48).
+        _hudFont = HudFont.FromMisFile(misPath);
+        _hudFont?.Upload(_textures.Vram);
         _textureAnimations = new TextureAnimationSet(_file.Models);
         // D_800A8EA4 = gTexpageBaseTable[9] = the packed word of Cbmp slot 9 (80063C5C.c:144).
         var hudPage = _textures.Resources.FirstOrDefault(r => r.Id == HudTexpageResourceId);
@@ -3737,6 +3746,14 @@ public sealed partial class LevelScene
 
     /// <summary>The mission's texture memory, i.e. the source the GPU texture cache decodes from.</summary>
     public Vram Vram => _textures.Vram;
+
+    /// <summary>
+    /// The mission's font bank (<c>D_8009F35C</c> with <c>D_8009F768</c> set): the first <c>Cfnt</c> of
+    /// the archive, already uploaded into <see cref="Vram"/>. Null when the mission ships no font, which
+    /// leaves <c>func_80049100</c> with nothing to draw - the state retail calls "no font loaded".
+    /// </summary>
+    public HudFont? HudFont => _hudFont;
+    private readonly HudFont? _hudFont;
 
     /// <summary>
     /// <c>D_800A8EA4</c> (<c>gEnvMapTexpageWord</c>): the packed <c>(CLUT &lt;&lt; 16) | TPAGE</c> word of
