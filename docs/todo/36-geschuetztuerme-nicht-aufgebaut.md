@@ -136,11 +136,15 @@ In the running game (`tools/FcMainMenu`, Precinct Assault, 1 player, Sky Captain
   path reaches this family in CONFT: the map-zone trigger retires a live non-player target only with
   node flag 1 (`gTestMapZoneTrigger.c:110-113`) and no loaded CONFT pad carries it, and command 0x3D
   retires a single entity (`gDispatchQueuedEntityCommands.c:106-110`) only from the slot-2 scripts of
-  the compound trigger attachments 151 and 153 (RPNS pool offsets 242 and 434, non-empty; record
-  151's four tagged 0x3D commands are exercised in `EntityCommandEntryPassTests`). Those commands
-  target the outposts and attachments 152, 156, 113, 159 and 119, none of them a type-8 gun, and
-  pad 152's own slot-2 offset 1807 is the pool's last byte and zero, so it sends nothing; the
-  type-11 emplacement records 245 and 253-255 are not purchase pads and carry no 0x3D script.
+  sixteen compound trigger attachments (149, 150, 151, 153, 166, 167, 170, 171, 188, 189, 192, 193,
+  210, 211, 214, 215): 36 tagged sends over 18 distinct targets (113, 119, 152, 156, 159, 169, 191,
+  194, 195, 213, 219, 223, 265, 267, 271, 274, 277, 279), sent as `gSendCommandByTag` with the
+  target record as tag (`gInterpretEntityScript.c:379-384`, op 0x38). Records 149 and 150 send to
+  152, records 151 and 153 to 156, 113, 159 and 119 (record 151's four tagged 0x3D commands are
+  exercised in `EntityCommandEntryPassTests`). No target is one of the sixteen standing or sixteen
+  paused type-8 guns of the census above, and pad 152's own slot-2 offset 1807 is the pool's last
+  byte and zero, so it sends nothing; the type-11 emplacement records 245 and 253-255 are not
+  purchase pads and carry no 0x3D script.
   Nothing to implement here; do not add a persistent base on inference.
 - A replay from the original CONFT loadout shows 16 standing guns at the first sampled live tick
   (8371), matching records 14, 18–23, 25–31, 36 and 38 in the port's first scene frame with guns.
