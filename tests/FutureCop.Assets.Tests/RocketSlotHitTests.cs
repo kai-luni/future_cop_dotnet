@@ -240,11 +240,15 @@ public sealed class RocketSlotHitTests
         Assert.Same(tank, weapons.LockedEntity!.Invoke());
         var lockPoint = scene.HudLockedTarget!.Value;
         // The call shape of the dispatch: step = def + 0x12, max travel = def + 0x16 << 4, the
-        // marched start is the lock's +0x5C, its +0x78 direction and its +0x84 scale.
+        // marched start is the lock's +0x5C, its +0x78 direction and its +0x84 scale. The step is the
+        // registry copy of the word: the file carries 10240 and gRegistryLoad.c:85-86 ->
+        // gScaleDefinitionSubrecordFields.c:33 stores 10240 / 300 = 34 back into def + 0x12
+        // (gWeaponFireDispatch.c:199-203 reads that copy, not the file).
+        Assert.Equal(34, shot.Definition.SpeedWord);
         var expected = new int[3];
         LeadDirectionSolver.Solve(
             new[] { shot.Muzzle.X, shot.Muzzle.Y, shot.Muzzle.Z }, expected,
-            shot.Definition.SpeedWord, shot.Definition.ArcWord << 4,
+            34, shot.Definition.ArcWord << 4,
             new[] { lockPoint.X, lockPoint.Y, lockPoint.Z },
             new[] { rail.Dir[0], rail.Dir[1], rail.Dir[2] }, rail.CurrentSpeed);
         Assert.Equal(expected, shot.Direction);

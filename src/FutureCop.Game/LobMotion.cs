@@ -67,7 +67,7 @@ public static class LobMotion
     /// (<c>x</c>, <c>y</c>, <c>z</c> in 16.16) and touches nothing else.
     /// </summary>
     /// <param name="angle">Registry word def + 0x12 (already divided by 300 at load, see
-    /// <see cref="FutureCop.Assets.ShotDefinition.RegistrySpeedWord"/>), passed as <c>&lt;&lt; 4</c>; the
+    /// <see cref="FutureCop.Assets.ShotDefinition.SpeedWord"/>), passed as <c>&lt;&lt; 4</c>; the
     /// magnitude becomes <c>angle * 300</c>.</param>
     /// <param name="src">Launch position (<c>x</c>, <c>y</c>, <c>z</c>).</param>
     /// <param name="dst">Aim point (<c>x</c>, <c>y</c>, <c>z</c>).</param>
@@ -163,7 +163,7 @@ public static class LobMotion
     /// the <c>break</c>. The 0xFFFFFFFF returned here is what the hardware <c>divu</c> puts in LO
     /// for a zero divisor (psx-spx, "CPU ALU Opcodes"): a deviation that keeps the port running
     /// where the console locks up. Shipped player lob shots do not reach it: they solve with the
-    /// load-scaled speed word (<see cref="FutureCop.Assets.ShotDefinition.RegistrySpeedWord"/>), for
+    /// load-scaled speed word (<see cref="FutureCop.Assets.ShotDefinition.SpeedWord"/>), for
     /// which <c>s0</c> stays positive unless the planar distance is a few units. The file word 4096
     /// would make <c>s0</c> zero and reach the negative <c>a0</c> rescale - divu 0x8005E8AC, guard
     /// 0x8005E8B0, <c>break 7</c> 0x8005E8B8; the 0x8005E8F8/0x8005E904 pair is the positive
