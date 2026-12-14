@@ -1,0 +1,241 @@
+using FutureCop.Assets;
+using FutureCop.Game;
+using FutureCop.Game.Mech;
+using FutureCop.View;
+using Xunit;
+using static FutureCop.Assets.Tests.LinkedTurretTrackingTests;
+
+namespace FutureCop.Assets.Tests;
+
+/// <summary>
+/// Todo 251 residuals of the linked-prop tick (<c>gUpdatePropTick</c>, <c>func_8002CC30</c>) and of
+/// the linked family's spawn path: the current animation frame in the spin/steering re-transform
+/// (<c>:178</c>/<c>:288</c>), the <c>done:</c> animation step of the type-8 gun (<c>:293-296</c>,
+/// flag <c>0x04</c> included), the entity's own <c>+0x0C</c> attack queue behind
+/// <c>func_8005FFB8</c> (<c>gStepAttackScheduler.c:165-167</c>) and the unchecked part-1 index of
+/// <c>gTransformPartVertex.c:86</c>.
+/// </summary>
+public class LinkedPropTickResidualTests
+{
+    private const string M1A1 = "CW/M1A1.MIS";
+    private const string M4A1 = "CW/M4A1.MIS";
+
+    private static string Mission => LevelSceneRetirementTests.FindMission()!;
+
+    private static void StepFrame(LevelScene scene) =>
+        scene.AdvanceSoloFrame(RetailClock.LocomotionTicks, 0, 0, AnalogPad.Digital);
+
+    /// <summary>
+    /// Item 7: <c>gUpdatePropTick.c:288</c> transforms <c>&amp;self-&gt;model-&gt;frames-&gt;frame[self-&gt;frame]</c> -
+    /// the frame the previous tick's <c>gSetModelFrame</c> committed to obj +0x70 - while the old
+    /// port re-used the frame-0 vertex cached at create. CW/M4A1 <c>Cact</c> record 162 is the one
+    /// shipped prop that both animates (Cobj 50 carries an AnmD clip table and 12 3DBB frames whose
+    /// first vertex differs per frame) and steers (<c>tACT +0x40 = 0x23</c>), but its fixed-target
+    /// descriptor acquires nothing in a headless scene, so the same record is re-authored with the
+    /// search flags of the todo-77 vectors (<c>+0x40 = 0x04</c>, mode 1, kind 1) and loaded through
+    /// the production <see cref="CactLinkedPropLoader"/>. Every frame in which the tick rebuilt the
+    /// matrix is checked against the frame the tick started with; the frame-0 mutation fails as soon
+    /// as the track leaves frame 0.
+    /// </summary>
+    [MissionFact(M4A1)]
+    public void ShippedM4A1Record162_AnimatingSteeringProp_TransformsTheCurrentFrameVertex()
+    {
+        string mission = RetailMissions.Find(M4A1)!;
+        var scene = new LevelScene(mission) { EnableCsacSpawner = true };
+        scene.EnableFiring();
+        var shipped = MissionEntities.Parse(File.ReadAllBytes(mission))
+            .Single(r => r.Id == 162 && r.Type == 8 && r.Container == EntityContainer.Cact);
+        var guns = scene.ModelById(shipped.Model())!;
+        Assert.NotEmpty(guns.AnimationClips);
+        Assert.True(guns.FrameBounds.Count > 2);
+        // The frame table really differs from frame 0, otherwise the assertion below is vacuous.
+        Assert.NotEqual((0, 31, 656),
+            (guns.FrameBounds[2][0], guns.FrameBounds[2][1], guns.FrameBounds[2][2]));
+
+        byte[] src = (byte[])shipped.Source.Clone();
+        src[0x40] = 0x04;                                     // steering only (bit 2 -> flag 1)
+        src[0x35] = 1;                                        // +0xDE mode: the entity-type search
+        src[0x36] = 1;                                        // +0xDC kind: class value 1 = the walker
+        var loaded = Assert.Single(CactLinkedPropLoader.LoadFromRecords(
+            new[] { shipped with { Id = 0x1F40, Source = src } },
+            scene.Entities!, scene.ObjectRegistry, scene.ModelById,
+            (x, z, rank) => LevelGround.PlacementHeight(scene.Map, x, z, rank) ?? 0,
+            scene.ArmyAttackWorld?.Table, scene.ArmyAttackWorld,
+            scene.CsacSpawner!.AnimationClips, scene.CsacSpawner.Random.Next));
+        var prop = loaded.Placement;
+        var anim = Assert.IsType<UnitAnimation>(loaded.Animation);
+        Assert.True(anim.IsAnimated);
+        Assert.Equal(1, prop.PropFlags & 1);                  // the steering half runs
+        Assert.Equal(1, prop.Mode);
+        Assert.Equal(1, prop.Kind);
+
+        var spawnPos = (loaded.X, loaded.Y, loaded.Z);
+        scene.AttachWalker(new MechBody
+        {
+            X = loaded.X + 3000, Y = loaded.Y + 1000, Z = loaded.Z + 2000, Form = 0,
+        });
+
+        int turns = 0, turnsPastFrameZero = 0;
+        for (int f = 0; f < 40; f++)
+        {
+            short frameAtTickStart = anim.Frame;
+            int yawBefore = prop.Yaw, pitchBefore = prop.Pitch;
+            StepFrame(scene);
+            Assert.Equal(f + 1, loaded.Message6Count);
+            if (prop.Yaw == yawBefore && prop.Pitch == pitchBefore) continue;   // no rebuild (:236)
+            turns++;
+            var bounds = guns.FrameBounds[frameAtTickStart];
+            Assert.Equal(Ps1.Transform(spawnPos, prop.Pose.W, bounds[0], bounds[1], bounds[2]),
+                prop.ReferenceVertex);
+            if (frameAtTickStart != 0) turnsPastFrameZero++;
+        }
+
+        Assert.True(turns > 1, $"the prop never steered (turns={turns})");
+        Assert.True(turnsPastFrameZero > 0,
+            $"the track never left frame 0 while steering (frame={anim.Frame})");
+    }
+
+    /// <summary>
+    /// Item 6, latent: <c>gUpdatePropTick.c:293-296</c> is the single exit label - <c>done:</c> -
+    /// so the animation step runs on every path, including the flag-0x04 early exit of <c>:173</c>.
+    /// No shipped type-8 gun animates (every CONFT gun is Cobj 20, which carries no clip table, so
+    /// the step is latent in retail data); the shipped record 18 is therefore re-authored with the
+    /// animated Cobj 49 as its gun and spawned through the production Csac spawner. The old port had
+    /// no step at all on this path, so both assertions fail without it.
+    /// </summary>
+    [ConftFact]
+    public void ConftType8Gun_AnimatedGunTrack_AdvancesEveryTickIncludingUnderFlag04()
+    {
+        var scene = new LevelScene(Mission) { EnableCsacSpawner = true };
+        scene.EnableMechMovement();
+        scene.EnableObjectives();
+        var spawner = scene.CsacSpawner!;
+        var pads = scene.PurchasePads!;
+        Assert.True(spawner.ApplyCommandById(18, CsacUnitSpawner.CommandQueueBurst, 1));
+        scene.AdvanceSoloFrame(RetailClock.LocomotionTicks, 1, 0, AnalogPad.Digital);
+        var shipped = Assert.Single(spawner.SpawnedUnits, u => u.RecordId == 18).SourceSlot.Record;
+        Assert.Empty(scene.ModelById(20)!.AnimationClips);     // the shipped gun is static
+        Assert.NotEmpty(scene.ModelById(49)!.AnimationClips);
+
+        var record = shipped with
+        {
+            Id = 0x1F24,
+            Resources = new[] { new ResourceReference("Cobj", 49), new ResourceReference("Cobj", 21) },
+        };
+        var unit = Assert.IsType<SpawnedCsacUnit>(spawner.TrySpawn(spawner.Register(record)!, 1));
+        var linked = Assert.IsType<LinkedTurretPlacement>(unit.LinkedTurret);
+        Assert.Same(scene.ModelById(49), linked.GunModel);
+        var anim = Assert.IsType<UnitAnimation>(unit.Animation);
+        Assert.True(anim.IsAnimated);
+        var walker = scene.Walker!;
+        (walker.X, walker.Y, walker.Z) = (unit.X, unit.Y, unit.Z);
+
+        int elapsed = anim.Track.Elapsed;
+        int frames = unit.Message6Count;
+        StepFrame(scene);
+        Assert.Equal(frames + 1, unit.Message6Count);
+        Assert.Equal(elapsed + RetailClock.LocomotionTicks, anim.Track.Elapsed);   // :293-296
+
+        // Flag 0x04 skips only the spin and steering blocks (:173 goto done).
+        Assert.True(pads.SendEntityCommand(unit, 0x2D, 0));
+        StepFrame(scene);
+        Assert.Equal(4, linked.PropFlags & 4);
+        Assert.Equal(0, pads.QueuedCommandCount(unit));
+        elapsed = anim.Track.Elapsed;
+        frames = unit.Message6Count;
+        StepFrame(scene);
+        Assert.Equal(frames + 1, unit.Message6Count);
+        Assert.Equal(elapsed + RetailClock.LocomotionTicks, anim.Track.Elapsed);
+    }
+
+    /// <summary>
+    /// Item 5: <c>func_80060238</c> applies the commands of its <c>arg2</c>, the entity block itself
+    /// (<c>gStepAttackScheduler.c:165-167</c>), whose <c>+0x0C</c> slots are where
+    /// <c>gSendEntityCommand</c> stores (<c>8004DA84.c:57-63</c>). The port bound the queue only in
+    /// <see cref="LinkedPropPlacement.StepMessage6"/>, so an attack opcode sent to a type-8 Csac
+    /// turret stayed queued forever. Shipped CONFT record 18 (attack key 3) is spawned through the
+    /// production spawner; opcode 0x1E is applied by <c>gApplyAttackCommands</c>
+    /// (<c>8005FFB8.c:88-94</c>) and the queue drains. Removing the bind leaves the pair queued.
+    /// </summary>
+    [ConftFact]
+    public void ConftType8Turret_AttackOpcodeSentToTheUnit_IsAppliedThroughItsOwnQueue()
+    {
+        var scene = new LevelScene(Mission) { EnableCsacSpawner = true };
+        scene.EnableMechMovement();
+        scene.EnableObjectives();
+        var spawner = scene.CsacSpawner!;
+        var pads = scene.PurchasePads!;
+        Assert.True(spawner.ApplyCommandById(18, CsacUnitSpawner.CommandQueueBurst, 1));
+        scene.AdvanceSoloFrame(RetailClock.LocomotionTicks, 1, 0, AnalogPad.Digital);
+        var unit = Assert.Single(spawner.SpawnedUnits, u => u.RecordId == 18);
+        var linked = Assert.IsType<LinkedTurretPlacement>(unit.LinkedTurret);
+        Assert.Equal(3, linked.Slot.Definition!.Key);
+        Assert.NotNull(linked.GunModel);
+        var walker = scene.Walker!;
+        (walker.X, walker.Y, walker.Z) = (unit.X, unit.Y, unit.Z);
+
+        // The 0x100 disable gate of 80060238.c:172-174: argument 1 clears it, argument 0 sets it.
+        Assert.True(pads.SendEntityCommand(unit, 0x1E, 1));
+        Assert.Equal(1, pads.QueuedCommandCount(unit));
+        StepFrame(scene);
+        Assert.Equal(0, pads.QueuedCommandCount(unit));
+        Assert.Equal(0, linked.Slot.Flags & 0x100);
+
+        Assert.True(pads.SendEntityCommand(unit, 0x1E, 0));
+        Assert.Equal(1, pads.QueuedCommandCount(unit));
+        StepFrame(scene);
+        Assert.Equal(0, pads.QueuedCommandCount(unit));
+        Assert.Equal(0x100, linked.Slot.Flags & 0x100);
+    }
+
+    /// <summary>
+    /// Item 3: <c>gTransformPartVertex.c:86</c> indexes <c>model-&gt;parts[part]</c> - byte
+    /// <c>part</c> of the 4DGI word at model +0x30 - with no bounds check, so an out-of-range part-1
+    /// index makes retail transform an undefined vertex out of adjacent memory. The port used to
+    /// substitute the part-0 index, which silently places the kind-33 child on a defined vertex
+    /// retail never uses; it now refuses the record. Deviation, labelled in
+    /// <see cref="LinkedPropPlacement"/>: the shifted read cannot be reproduced. The doctored copy
+    /// keeps the part-0 index valid, so only the part-1 index differs.
+    /// </summary>
+    [MissionFact(M1A1)]
+    public void Kind33Record_WithOutOfRangePart1Index_IsRejectedInsteadOfFallingBackToPart0()
+    {
+        string mission = RetailMissions.Find(M1A1)!;
+        var scene = new LevelScene(mission) { EnableCsacSpawner = true };
+        scene.EnableFiring();
+        var shipped = MissionEntities.Parse(File.ReadAllBytes(mission))
+            .Single(r => r.Id == 128 && r.Type == 33 && r.Container == EntityContainer.Cact);
+        int baseId = shipped.Model(1);
+        var baseModel = Assert.IsType<Model>(scene.ModelById(baseId));
+        int part0 = (byte)baseModel.Header[9];
+        int part1 = (byte)(baseModel.Header[9] >> 8);
+        Assert.True(part0 < baseModel.Vertices[1].Count);
+        Assert.True(part1 < baseModel.Vertices[1].Count);
+
+        IReadOnlyList<CactLinkedPropEntity> Load(Func<int, Model?> resolve) =>
+            CactLinkedPropLoader.LoadFromRecords(
+                new[] { shipped }, scene.Entities!, scene.ObjectRegistry, resolve,
+                (x, z, rank) => LevelGround.PlacementHeight(scene.Map, x, z, rank) ?? 0,
+                scene.ArmyAttackWorld?.Table, scene.ArmyAttackWorld,
+                scene.CsacSpawner!.AnimationClips, scene.CsacSpawner.Random.Next);
+
+        // Control: the shipped model loads the record with its child.
+        var control = Assert.Single(Load(scene.ModelById));
+        Assert.NotNull(control.Placement.Child);
+
+        // The same record with only the part-1 index of the base model pushed out of range.
+        var doctored = DoctorPart1(baseModel, part0, 0x40);
+        Assert.Empty(Load(id => id == baseId ? doctored : scene.ModelById(id)));
+    }
+
+    /// <summary>A copy of <paramref name="source"/> whose 4DGI part-1 byte is <paramref name="part1"/>.</summary>
+    private static Model DoctorPart1(Model source, int part0, int part1)
+    {
+        var copy = new Model { Id = source.Id, RecordOffset = source.RecordOffset };
+        copy.Header = (uint[])source.Header.Clone();
+        copy.Header[9] = (copy.Header[9] & 0xFFFFFF00u) | (uint)((part1 << 8) | part0);
+        foreach (var kv in source.Vertices) copy.Vertices[kv.Key] = kv.Value;
+        foreach (var kv in source.Normals) copy.Normals[kv.Key] = kv.Value;
+        return copy;
+    }
+}

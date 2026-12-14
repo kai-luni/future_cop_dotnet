@@ -132,3 +132,98 @@ knowledge survives the deletion of 77):
 - Spin block (flag 2): delivered by todo 232 (`a689e07`); present in both linked ticks.
 - Type-11 base slope branch (tACT +0x44 bit 0): delivered by todo 231 (`fd5f73c`).
 - Entry pass of `func_8004CECC` and the tag/group/team pair: delivered by todo 229 (`011833a`).
+
+## Implementation
+
+Delivered on `task/1216-251` from base `641a717` (items 3, 5, 6, 7; item 4 settled as a
+negative). Items 1, 2 and 8 remain open; see below.
+
+- **Item 7 — current animation frame (delivered).** `gUpdatePropTick.c:178` (spin) and `:288`
+  (steering) transform `&self->model->frames->frame[self->frame]`, the frame the previous
+  tick's `gSetModelFrame` (func_800175F8) committed to obj +0x70. Both ticks now take the frame
+  from `LinkedPropPlacement.FrameVertex(Model, animation.Frame)` instead of the frame-0 vertex
+  cached at create; the `_frameX/_frameY/_frameZ` caches of both placements are gone (the spawn
+  vertex of `gInitObjectFromDef.c:395-397` is still frame 0, computed from the local frame).
+  Regression `LinkedPropTickResidualTests.ShippedM4A1Record162_AnimatingSteeringProp_TransformsTheCurrentFrameVertex`
+  (shipped M4A1 Cact record 162, Cobj 50 with 12 3DBB frames; re-authored to the search flags
+  because its shipped fixed-target descriptor acquires nothing headless). Mutation
+  `FrameVertex` -> frame 0: red (`expected z=1248944, actual 1248960`), restored byte-identical
+  (`sha256sum -c OK`) and green. Reachability census (my run): the shipped animating linked
+  props are M3A 211/213/214 (u40 0x00, no spin/steer), M4A1 162 (u40 0x23, steers) and the
+  LAX1/LAX2 type-6 family (model 56/48, u40 0x03, but both 3DBB frames carry the same vertex
+  `0,204,34`, so they cannot show the divergence). No shipped animating prop spins.
+- **Item 6 — the `done:` animation step (delivered, latent in shipped data).**
+  `gUpdatePropTick.c:293-296` runs `gAdvanceAnimTrack(self, self->anim, dt, 0)` +
+  `gSetModelFrame` on the single exit label, flag `0x04` included (`:173 goto done`).
+  `LinkedTurretPlacement.StepAnimation` now runs on all three exits of `Tick` (flag 4, spin,
+  idle/steering tail) and `CsacUnitSpawner.StepRetailMover` passes the unit's own track
+  (obj +0xC8, created from the gun model = record.Model()). Regression
+  `ConftType8Gun_AnimatedGunTrack_AdvancesEveryTickIncludingUnderFlag04`: the shipped CONFT
+  gun Cobj 20 carries no clip table (`Assert.Empty(...AnimationClips)`), so record 18 is
+  re-authored with the animated Cobj 49 and spawned through `CsacSpawner.TrySpawn`; the track's
+  `Elapsed` advances by dt on the normal path and again under flag 0x04. Mutation of
+  `StepAnimation`: red (`Expected 8, Actual 0`), restored and green.
+- **Item 5 — the entity's own `+0x0C` queue (delivered, latent in shipped data).**
+  `gStepAttackScheduler.c:165-167` applies the commands of `arg2`, the entity block itself, so
+  `SpawnedCsacUnit.SyncAttackOwner` now binds `_attackOwner.Queue` to the unit's
+  `CommandQueue`; that covers the turret, hover and rail paths, which all step through
+  `StepArmyAttack`. Regression
+  `ConftType8Turret_AttackOpcodeSentToTheUnit_IsAppliedThroughItsOwnQueue` (shipped CONFT
+  record 18, attack key 3): `(0x1E, 1)` and `(0x1E, 0)` drain the queue and clear/set the
+  `0x100` gate of `80060238.c:172-174` (`gApplyAttackCommands`, `8005FFB8.c:88-94`). Mutation of
+  the bind: red (`Expected 0, Actual 1` queued pair), restored and green.
+  **Receiver census (my run, `MissionEntities.Parse` over the shipped MIS files).** The recorded
+  send inventory (two independent decodes, see `LinkedTurretPlacement`'s type-8 note) finds
+  exactly two shipped sends whose opcode operand is in `0x1E..0x26`: M4A1 script `0x21a`
+  (tag 421, op `0x1E`) and `0x577` (group 32, op `0x2D` then `0x1E`). Both receivers are
+  non-turret records: in M4A1 tag 421 is Cact record 421 (type 6, group 32) and group 32 is
+  Cact 396 (type 6), Cact 421 (type 6) and Csac 399 (type 20); M3B has no group-32 or id-421
+  attack record and no type-8 record; CONFT has neither id 421 nor a group-32 record. So no
+  shipped `0x1E..0x26` send reaches a type-8 turret or a type 5/9/28 mobile unit: the bind is
+  required for edited missions only, and the proof above uses the production send path on a
+  shipped receiver.
+- **Item 3 — part-1 index (delivered as a labelled deviation).** `gTransformPartVertex.c:86`
+  indexes `model->parts[part]` (byte `part` of the 4DGI word at model +0x30) with no bounds
+  check, so an out-of-range part-1 index makes retail transform an undefined vertex out of
+  adjacent memory - not the part-0 vertex the port substituted. `LinkedPropPlacement.Create`
+  now refuses such a record instead of placing the kind-33 child on a defined vertex retail
+  never uses; the refusal is marked "Deviation" in code. Regression
+  `Kind33Record_WithOutOfRangePart1Index_IsRejectedInsteadOfFallingBackToPart0` (shipped M1A1
+  record 128, base model doctored only in its part-1 byte, control run with the shipped
+  model). Mutation restoring the fallback: red (the record loaded with its child), restored and
+  green.
+- **Item 4 — kind-30 `+0x108` references (settled negative, nothing carried).** Writers:
+  `gInitObjectFromDef.c:342,351` (`obj->unk108[0..3]`, scripted-actor kind `0x1E` = 30).
+  Readers in the whole decompiled corpus: `gSetActorMode.c:99` (`obj->unk80 = obj->unk108`, the
+  single-word actor view reached from `gTickActor`/`gProcessActorCommandQueue`) and, on another
+  struct, `gInitHoverEnemy.c:225` (a `u16 unk108` of the hover record). No reader consumes the
+  linked-prop's four words, so `gUpdatePropTick` never observes them and the port leaves them
+  uncarried. This is a negative result, not a missing port.
+
+### Still open
+
+Unmet in code/tests on `task/1216-251`:
+
+- **Item 1 — the type-11 base as a live entity.** Still a pose (`BaseModel`/`BasePose`). Needs a
+  `LiveEntity` for `obj +0x104` (message 1 -> 0xB8, message 2 -> `gInitType11Entity`, message 6
+  -> the animation step, message 9 -> 0 while `+0xB4` is set, message 10 -> the `child->unk100`
+  identity test, messages 11/14 -> `gHandleLinkedPropEntity` on the back-link), the `+0xB4`
+  back-link into the parent, the parent's message-4/9/11/14 sync onto it as `unk104`, the
+  `0x200000 | 0x800000` child flags and `0x800000` parent flag (`gInitObjectFromDef.c:277-299`),
+  and targetability/collision as its own entity. Draw/collision paths change with it: the view's
+  `CactLinkedPropBase` pass and the Csac `ShotHitsLinkedTurretBase` shortcut
+  (`LevelSceneShotCollision.cs:10-21`) both assume the pose.
+- **Item 2 — spawn list order.** Retail assigns the parent id N, spawns base (N+1) and kind-33
+  child (N+2) inside the message-2 init, then appends the parent (`gSpawnQueuedEntity.c:57-59`),
+  so `D_8009FA40` holds base, child, parent. The port registers the parent first
+  (`CactLinkedPropLoader.RegisterLinkedEntity`, `:380-382`), so its ids and list order are
+  parent, child. Needs an id-first/append-last helper on `EntityWorld` (the pattern of
+  `SpawnObjective`, `EntityLifecycle.cs`) plus the base of item 1; the kind-33 child half alone
+  is provable today.
+- **Item 8 — the `obj +0x68` radius in the `:206` limit.** `gUpdatePropTick.c:206` compares
+  `gVectorLength3D(delta) - (target->radius + self->radius)` against `range << 4`; both ticks
+  compare the plain length. The prop's own radius is available (`CollisionCoord.Radius`, the
+  `frameBounds[0][6] << 4` of `+0x68`), but the candidates' is not: `EnemyEntity` carries no
+  radius and its producers include the player view (`LevelSceneArmy.cs`) and the drone view,
+  which are outside this todo's scope. Cross-cutting; needs `EnemyEntity.Radius68` populated by
+  every candidate producer before the limit can be faithful.
