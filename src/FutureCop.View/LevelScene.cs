@@ -223,6 +223,8 @@ public sealed partial class LevelScene
     /// pan is rotated by. Defaults to player 1's entity position and the yaw of player 1's own view
     /// record (<c>gRunGameFrameLoop.c:160-163</c>: the slot's <c>gCamera+0x20</c> through
     /// <c>gSelectViewRecord</c>), falling back to the last rendered angle before that camera exists.
+    /// While <see cref="CameraOverrideFocus"/> is set the position is that entity's instead
+    /// (<c>gRunGameFrameLoop.c:152-158</c>).
     /// </summary>
     public Func<(int X, int Z, int Angle)>? SoundListener { get; set; }
     private int _lastCameraAngle;
@@ -233,23 +235,97 @@ public sealed partial class LevelScene
     /// </summary>
     public Func<(int X, int Z, int Angle)>? SecondSoundListener { get; set; }
 
+    /// <summary>
+    /// The focus entity <c>D_8009F9A0</c> (<c>gFocusPositions[0]</c>): the scripted camera-override
+    /// object one of <c>gHandleCameraOverrideMsg</c>'s messages 2/6 handed to the global. While it is
+    /// set, every live slot's view record takes that entity's <c>+0x50/+0x58</c> instead of its
+    /// player entity's (<c>gRunGameFrameLoop.c:152-158</c> against <c>:160-163</c>) and the eye keeps
+    /// only its boom around that position (<c>gComputeCameraEye.c:117-124</c>). The port reads the
+    /// global on those two paths; the other retail consumers are not wired: the chase camera takes
+    /// the entity's heading, state and position (<c>gUpdateChaseCamera.c:275-281</c>), the scene pass
+    /// centres on it (<c>gRunViewScenePasses.c:80-84</c>) and the entity cull measures against it
+    /// (<c>gCullActiveEntitiesSplit.c:86-88</c>).
+    /// </summary>
+    public LiveEntity? CameraOverrideFocus { get; private set; }
+
+    /// <summary>
+    /// The focus transitions of <c>gHandleCameraOverrideMsg</c> (func_80039C58): message 2 hands
+    /// <paramref name="self"/> to the global unless its anim flags carry <c>0x40</c>
+    /// (<c>gHandleCameraOverrideMsg.c:104</c>), message 6 re-runs the same take or releases the global
+    /// when the object owns it and the <c>0x40</c> bit is set (<c>:120-127</c>), message 5 clears it
+    /// when it still points at <paramref name="self"/> (<c>:130</c>). The anim-flags word
+    /// (<c>obj+0xE0</c>) is an argument because the port has no anim-flag field.
+    /// </summary>
+    /// <remarks>
+    /// The handler is the type-80 object class (<c>EntityTypeDispatch.ResolveHandler</c>), and the
+    /// port has no producer for its messages: a type-80 Cact/Csac record is spawned as a generic
+    /// <see cref="SpawnedCsacUnit"/> and never runs func_80039C58, so shipped gameplay cannot set the
+    /// global yet. This entry point is the message path the handler will call.
+    /// </remarks>
+    public void SetCameraOverrideFocus(int message, LiveEntity self, uint animFlags = 0)
+    {
+        ArgumentNullException.ThrowIfNull(self);
+        bool release = (animFlags & 0x40) != 0;
+        switch (message)
+        {
+            case 2:
+                if (!release) CameraOverrideFocus = self;
+                break;
+            case 6:
+                if (ReferenceEquals(CameraOverrideFocus, self))
+                {
+                    if (release) CameraOverrideFocus = null;
+                }
+                else if (!release)
+                {
+                    CameraOverrideFocus = self;
+                }
+                break;
+            case 5:
+                if (ReferenceEquals(CameraOverrideFocus, self)) CameraOverrideFocus = null;
+                break;
+        }
+    }
+
     // gSetPositionAngleEntry (func_80045884, gSetPositionAngleEntry.c:39): (angle + 0x1000) % 0x1000.
     private static int NormalizeListenerAngle(int angle) => ((angle % 0x1000) + 0x1000) % 0x1000;
 
-    // gRunGameFrameLoop.c:160-163 hands gSetPositionAngleEntry the player entity's +0x50/+0x58 and
-    // the yaw of that player's own view record, so neither the rendered camera eye nor the orbit
-    // camera angle of a drawn frame is a listener source.
+    // gRunGameFrameLoop.c:152-163 hands gSetPositionAngleEntry either the focus entity's or the
+    // player entity's +0x50/+0x58 and the yaw of that slot's own view record, so neither the
+    // rendered camera eye nor the orbit camera angle of a drawn frame is a listener source.
     private (int X, int Z, int Angle) DefaultSoundListener()
     {
         int angle = ChaseCamera.HasCamera ? NormalizeListenerAngle(ChaseCamera.CameraYaw) : _lastCameraAngle;
-        return (MechWorld.X, MechWorld.Z, angle);
+        return FocusOrPlayerPosition(MechWorld.X, MechWorld.Z, angle);
     }
 
     private (int X, int Z, int Angle) DefaultSecondSoundListener(MechBody second)
     {
         int angle = SecondChaseCamera.HasCamera ? NormalizeListenerAngle(SecondChaseCamera.CameraYaw) : 0;
-        return (second.X, second.Z, angle);
+        return FocusOrPlayerPosition(second.X, second.Z, angle);
     }
+
+    // gRunGameFrameLoop.c:152-158: while gFocusPositions[0] is set the position pointer of every live
+    // slot is that entity's +0x50, not the player entity's; :160-163 is the player arm.
+    private (int X, int Z, int Angle) FocusOrPlayerPosition(int x, int z, int angle) =>
+        CameraOverrideFocus is { } focus
+            ? (focus.GroundPosition.X, focus.GroundPosition.Z, angle)
+            : (x, z, angle);
+
+    /// <summary>
+    /// The listener record <see cref="PlayWorldSound"/> mixes player 1's view with (D_800A1920[0]):
+    /// <see cref="SoundListener"/> when it is set, otherwise the ported default.
+    /// </summary>
+    public (int X, int Z, int Angle) ActiveSoundListener =>
+        SoundListener?.Invoke() ?? DefaultSoundListener();
+
+    /// <summary>
+    /// The second listener record of a split frame (D_800A1920[1]): <see cref="SecondSoundListener"/>
+    /// when it is set, otherwise <see cref="SecondPlayer"/>'s position and <see cref="SecondChaseCamera"/>'s
+    /// yaw.
+    /// </summary>
+    public (int X, int Z, int Angle) ActiveSecondSoundListener(MechBody second) =>
+        SecondSoundListener?.Invoke() ?? DefaultSecondSoundListener(second);
 
     /// <summary>
     /// func_80047284 notification for the world-position producers (enemy/turret fire
@@ -262,10 +338,10 @@ public sealed partial class LevelScene
     private void PlayWorldSound(int id, int x, int z, int arg)
     {
         if (SfxMixer is not { } mixer) return;
-        var (lx, lz, langle) = SoundListener?.Invoke() ?? DefaultSoundListener();
+        var (lx, lz, langle) = ActiveSoundListener;
         if (_secondPlayer is { } second && (_walkerWorld?.Players ?? 1) >= 2)
         {
-            var (lx2, lz2, langle2) = SecondSoundListener?.Invoke() ?? DefaultSecondSoundListener(second);
+            var (lx2, lz2, langle2) = ActiveSecondSoundListener(second);
             mixer.PlayPositionalEffect(unchecked((byte)id), x, z, lx, lz, langle, lx2, lz2, langle2);
         }
         else
@@ -305,13 +381,13 @@ public sealed partial class LevelScene
         ObjectRegistry.AllocPositionalSoundChannel = (sound, id, x, z) =>
         {
             if (SfxMixer is not { } mixer) return -1;
-            var (lx, lz, langle) = SoundListener?.Invoke() ?? DefaultSoundListener();
+            var (lx, lz, langle) = ActiveSoundListener;
             return mixer.AllocPositionalChannel(unchecked((byte)sound), id, x, z, lx, lz, langle);
         };
         ObjectRegistry.SetSoundChannelPosition = (_, x, z, channel) =>
         {
             if (SfxMixer is not { } mixer) return;
-            var (lx, lz, langle) = SoundListener?.Invoke() ?? DefaultSoundListener();
+            var (lx, lz, langle) = ActiveSoundListener;
             mixer.SetPositionalChannelPosition(channel, x, z, lx, lz, langle);
         };
         ObjectRegistry.StopSoundChannel = (_, channel) => SfxMixer?.StopPositionalChannel(channel);
@@ -1668,7 +1744,9 @@ public sealed partial class LevelScene
     /// <summary>
     /// gCullActiveEntitiesSplit (<c>func_8004E248</c>, <c>gRunSessionFrame.c:226</c>) for the entity
     /// list and the placed elevators: the distance to the first player, or the smaller one to the
-    /// second player when that exceeds 0x21FFF (the focus override D_8009F9A0 is not modelled).
+    /// second player when that exceeds 0x21FFF. The focus override <c>D_8009F9A0</c> that
+    /// <c>gCullActiveEntitiesSplit.c:86-88</c> reads here is modelled (<see cref="CameraOverrideFocus"/>)
+    /// but only consumed by the listener records and the eye, so the cull keeps both player positions.
     /// </summary>
     private void CullActiveSplit()
     {
@@ -3852,9 +3930,16 @@ public sealed partial class LevelScene
         for (int i = 0; i < 3; i++) { ex -= A(i, 0) * t[i]; ey -= A(i, 1) * t[i]; ez -= A(i, 2) * t[i]; }
         // Mech-local model units -> world units (x16); the viewing player stands at the pass origin
         // with its local origin on the ground (world y up). The local frame is not rotated against
-        // the world.
-        var eye = (origin.X + (int)Math.Round(ex * 16), origin.Y + (int)Math.Round(ey * 16),
-            origin.Z + (int)Math.Round(ez * 16));
+        // the world. While the focus entity is set the base of that sum is the entity's +0x50/+0x58
+        // instead of the pass origin: gUpdateChaseCamera.c:275-281 takes the position of the focus
+        // object and gComputeCameraEye.c:117-124 drops its offset vector while the boom (the local
+        // sum here) stays, so the eye follows the entity the listener record names. The port's entity
+        // surface publishes the +0x50/+0x58 pair only, so the base keeps the pass's y (+0x54).
+        var eyeBase = CameraOverrideFocus is { } focus
+            ? (X: focus.GroundPosition.X, Z: focus.GroundPosition.Z)
+            : (X: origin.X, Z: origin.Z);
+        var eye = (eyeBase.X + (int)Math.Round(ex * 16), origin.Y + (int)Math.Round(ey * 16),
+            eyeBase.Z + (int)Math.Round(ez * 16));
         Eye = eye;
         var pivotWorld = (X: origin.X + _mechCx * 16, Z: origin.Z + _mechCz * 16);
 

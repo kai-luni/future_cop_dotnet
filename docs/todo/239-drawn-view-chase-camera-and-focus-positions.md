@@ -113,3 +113,63 @@ Port, `src/FutureCop.View/LevelScene.cs:227-234` - the two public listener overr
   camera present (the seam of residual 3 keeps its meaning).
 - Restore byte-identically after each mutation, rebuild, and report the assets suite and the Gpu suite
   (the drawn view and the eye change) with 0 failed and 0 skipped.
+
+## Status
+
+Partial: task 2, 3 and 4 are ported and proven, task 1 (the drawn-view yaw source) is **not**
+delivered - it re-frames every pinned render and the board forbids mass re-pinning. The measured
+fallout and the shape of the patch are in `Open`; the change itself is one yaw source in
+`RenderPassBody`.
+
+## Implementation
+
+- **Task 2, the focus state and its transitions.** `LevelScene.CameraOverrideFocus` is `D_8009F9A0`
+  (`gFocusPositions[0]`); `LevelScene.SetCameraOverrideFocus(message, self, animFlags)` is the
+  focus path of `gHandleCameraOverrideMsg` (func_80039C58): message 2 takes `self` unless
+  `animflags & 0x40` (`gHandleCameraOverrideMsg.c:104`), message 6 takes or releases on that bit
+  (`:120-127`), message 5 clears only the owning pointer (`:130`). `animflags` is an argument because
+  the port has no `obj+0xE0` field.
+- **Task 2, the position source.** `LevelScene.FocusOrPlayerPosition` feeds both
+  `DefaultSoundListener` and `DefaultSecondSoundListener`: while the global is set both slots take
+  `focus.GroundPosition` (`obj+0x50`/`+0x58`), otherwise the player entity of that slot
+  (`gRunGameFrameLoop.c:152-158` against `:160-163`). The yaw stays the slot's own view record
+  (`gCamera+0x20`, `:156`/`:162`).
+- **Task 3, the eye.** In `RenderPassBody` the eye keeps its boom and moves its base onto the same
+  entity (`gUpdateChaseCamera.c:275-281` takes the focus position, `gComputeCameraEye.c:117-124`
+  drops the offset vector). The base keeps the pass's y because the port's entity surface publishes
+  the `+0x50`/`+0x58` pair only.
+- **Task 4, the seams.** `ActiveSoundListener`/`ActiveSecondSoundListener` are the one resolution the
+  mixer calls (`PlayWorldSound`, the mover channel hooks) and the tests read, so an override still
+  wins over the chase camera and over the focus entity.
+- **Tests**, `tests/FutureCop.Assets.Tests/CameraOverrideFocusTests.cs`:
+  `FocusEntityTakesBothListenerRecordsAndTheDrawnEyeAndClearingRestoresThePlayers` (split scene on the
+  production spawn/frame path, both listener records, the drawn eye, the mixer of a real world
+  one-shot, then message 5 restoring the players),
+  `SoundListenerOverrideWinsOverTheFocusEntityAndTheChaseCamera` and
+  `FocusTakesAndDropsFollowTheCameraOverrideMessages`.
+- **Mutations** (each turned the named test red, source restored byte-identically to
+  sha256 `180f0852f831f318aa2724e071022a4e2dc45a54baf90a4bf53b77f7c67d16dc` and rebuilt with
+  `dotnet test`): M1 player position source only -> 2 red; M2 eye base only -> 1 red; M3 override
+  ignored -> 1 red; M4 message 2 without the `0x40` gate -> 1 red.
+
+## Open
+
+- **Task 1, the drawn-view yaw source.** Applying it (drawn yaw = `ChaseCamera.CameraYaw` in degrees
+  while `ChaseCameraState.HasCamera` is set, the caller's orbit yaw only as the pre-record fallback,
+  and `_lastCameraAngle` from the same value) turns 29 of 4947 assets tests red: the pinned render
+  digests and tuples of `LevelSceneRasterGoldenTests` (17), `PeriodicParticleEmitterTests` (4),
+  `SplitScreenViewTests` (5), `DeferredScenePropTests` (1), `CsacUnitHeadingTests` (1) and
+  `MenuFlowCameraPresetTests` (1). The cause is the whole-frame re-projection: at the CONFT spawn the
+  live record carries `CameraYaw = 0` while the caller's orbit yaw is 30 degrees, so every drawn cell
+  of every pass moves and no per-pixel attribution is possible. The measured run was
+  `Failed 29, Passed 4918, Skipped 0`, exit 1. Deliberately not re-pinned: a follow-up task must
+  decide between the re-pin (with the restore-the-yaw-source proof the raster golden docs use for
+  earlier re-pins) and a different composition of the orbit and the recorded yaw.
+- **The take path has no ported producer.** `EntityTypeDispatch.ResolveHandler` maps type 80 to
+  `EntityHandlerKind.CameraOverride`, but no port class runs func_80039C58: a type-80 Cact/Csac
+  record is spawned as a generic `SpawnedCsacUnit`, so no shipped mission sets the global.
+  `SetCameraOverrideFocus` is the message path that handler will call; porting the handler itself
+  (messages 2/5/6 over `func_80050E0C`/`func_80050D14`, both live as `RailPathMover`) is still open.
+- The cull (`gCullActiveEntitiesSplit.c:86-88`), the chase camera's own override arm
+  (`gUpdateChaseCamera.c:275-281`) and the scene-pass centre (`gRunViewScenePasses.c:80-84`) do not
+  read the global yet.
