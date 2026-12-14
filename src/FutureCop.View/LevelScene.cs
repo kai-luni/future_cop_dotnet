@@ -483,6 +483,14 @@ public sealed partial class LevelScene
     private bool _pickupsBoundToCsac;
 
     /// <summary>
+    /// func_800306A0:169's <c>func_8002FC90</c> writer for the mission's type-32 pads
+    /// (<see cref="ResupplyActorEntity"/>): the live payload evaluator and the frame context its
+    /// co-op gates read. Null until the pickup path exists.
+    /// </summary>
+    public ResupplyWrite? ResupplyWriter =>
+        _pickupField is { } field && _pickups is { } items ? new ResupplyWrite(field, items.Context) : null;
+
+    /// <summary>
     /// D_800A22F0 of this mission (gInitEffectPools.c:47): the single four-entry dome block table
     /// shared by both player control blocks.
     /// </summary>
@@ -560,7 +568,13 @@ public sealed partial class LevelScene
                     // (PlayerUnit.Tick, gUpdatePlayerEntity.c:294-296) and the split hide gate
                     // reads (gRunSessionFrame.c:239-243), not into an unread state field.
                     () => PlayerUnit?.DamageTimer324 ?? 0,
-                    v => { if (PlayerUnit is { } unit) unit.DamageTimer324 = (short)v; }));
+                    v => { if (PlayerUnit is { } unit) unit.DamageTimer324 = (short)v; },
+                    // func_8002FC90:182: obj->unkAC->unk326 = 0x1770, the adjacent word of the same
+                    // info block. Route it into the countdown PlayerUnit.Tick steps
+                    // (gUpdatePlayerEntity.c:297-299) and ApplyHit drops hits against
+                    // (gApplyPlayerHealthDamage.c:97-99), not into an unread state field.
+                    () => PlayerUnit?.Invulnerability326 ?? 0,
+                    v => { if (PlayerUnit is { } unit) unit.Invulnerability326 = (short)v; }));
             AttachSecondPlayerResupply();
         }
         EnableObjectives();
@@ -802,6 +816,13 @@ public sealed partial class LevelScene
 
         // Place supported Cact mission actors: type-10 elevators (CONFT: 4 [15, 24, 37, 39],
         // JOKE: 2 [262, 249], SLIM: 2 [262, 249], HK: 0, OVMP: 0).
+        //
+        // Type 32 (resupply pad, func_80030960 / func_800306A0) is modelled by
+        // ResupplyActorEntity and spawned by ResupplyActorLoader, but not wired into this walk:
+        // every shipped type-32 record sits in a campaign map (CW: LAX1 11, LAX2 12, M1A1 11,
+        // M2C 15, M3A 16, M3B 16, M4A1 15, OV 16, UN 16 = 128), and none of the five Precinct Assault
+        // maps carries one, exactly like type 20 below. Spawning them here would also insert 128
+        // runtime ids into the archive-order sequences CactArchiveOrderTests pins for todo 244.
         //
         // Type 20 (mounted turret carrier, func_80039504 / func_800395A8 with child 0x15
         // func_80039298): deliberately NOT wired into LevelScene. Census of all five shipped
@@ -1069,6 +1090,34 @@ public sealed partial class LevelScene
             var entity = new PickupEntity(slot.Record, item.X, item.Z);
             _entities.Spawn(entity, targetable: true);
             _pickupEntities[item] = entity;
+        }
+    }
+
+    /// <summary>
+    /// Message 10 of every live type-32 pad (<see cref="ResupplyActorEntity"/>): each D_8009FA58
+    /// entry is offered as the contact of the frame's pair sweep, and the pad's own handler gates
+    /// the pair through gTestEntityFieldMatch and runs gCheckResupplyPadProximity
+    /// (gHandleResupplyEntity.c:80-86). Positions and radii are the ones
+    /// <see cref="UpdatePlayerTarget"/> publishes for the same entries.
+    /// </summary>
+    private void OfferResupplyContacts()
+    {
+        if (_pickups is not { } pickups || _entities is not { } world) return;
+        List<ICsacNodeId?>? slots = null;
+        for (int slot = 0; slot < pickups.Players.Count; slot++)
+        {
+            if (pickups.Players[slot] is not { } player) continue;
+            int id = slot == 0 ? Actor.Id : _secondPlayerId;
+            if (!_playerTargets.TryGetValue(id, out var target)) continue;
+            if (slots is null)
+            {
+                slots = new List<ICsacNodeId?>(_playerTargets.Count);
+                foreach (var entry in _playerTargets.Values) slots.Add(entry);
+            }
+            var contact = new ResupplyContact(target, player, slots);
+            foreach (var entity in world.Units)
+                if (entity is ResupplyActorEntity pad && entity.RuntimeId != 0)
+                    pad.HandleMessage(10, world, contact);
         }
     }
 
@@ -2077,7 +2126,12 @@ public sealed partial class LevelScene
             // func_8002FC90:179 for the second gPlayerEntities slot: the same info-block binding
             // as player 1, into the unit the split gate reads for player 2 (gRunSessionFrame.c:239).
             () => SecondPlayerUnit?.DamageTimer324 ?? 0,
-            v => { if (SecondPlayerUnit is { } unit) unit.DamageTimer324 = (short)v; }),
+            v => { if (SecondPlayerUnit is { } unit) unit.DamageTimer324 = (short)v; },
+            // func_8002FC90:182 for the second gPlayerEntities slot: the same info-block binding as
+            // player 1, into the countdown that gates the second unit's hits
+            // (gApplyPlayerHealthDamage.c:97-99).
+            () => SecondPlayerUnit?.Invulnerability326 ?? 0,
+            v => { if (SecondPlayerUnit is { } unit) unit.Invulnerability326 = (short)v; }),
             _sharedResupplyGaugesBlocked);
     }
 
@@ -3218,6 +3272,9 @@ public sealed partial class LevelScene
             if (secondFlags.HasValue && _secondPlayer is { } partner && _secondPlayerUnit is { Dead: false })
                 pickups.UpdateSecondPlayer(partner.X, partner.Y, partner.Z);
         }
+        // The type-32 pads take their message 10 from the same place: the frame's pair sweep offers
+        // every live pad each D_8009FA58 entry (gHandleResupplyEntity.c:80-86).
+        OfferResupplyContacts();
         _weapons?.AdvanceRecoil(frameDelta);
 
         // The retirement effects age on the same clock as the fire tail's muzzle effects
