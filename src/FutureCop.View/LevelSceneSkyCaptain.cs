@@ -194,9 +194,10 @@ public sealed class SkyCaptainSystem
     /// In the prologue (<c>main.s:92741</c>), <c>$s1</c> is loaded with the target entity pointer
     /// <c>a0-&gt;unk18</c> (a PS1 RAM address in <c>0x80000000..0x801FFFFF</c>, i.e. negative signed
     /// 32-bit, matching <c>func_800549F0</c>), so <c>callerS1 = unchecked((int)0x80000000)</c> is
-    /// passed. <see cref="EnemyWorld.OnTraceMapRay"/> receives <c>(actor, target)</c> rather than
-    /// the transformed muzzle <c>pos</c>, so <c>actor.Vec5C</c> is used as the ray origin until
-    /// muzzle transform (<c>func_80017668</c>) is wired.
+    /// passed. <see cref="EnemyWorld.OnTraceMapRay"/> receives <c>(actor, target, from)</c> where
+    /// <c>from</c> is the muzzle <c>pos</c> transformed by <c>func_80017668</c> at
+    /// <c>8005F6E8.c:191</c>, the point the C hands to both traces, so the ray starts at the
+    /// barrel end rather than at the actor's <c>Vec5C</c>.
     /// </item>
     /// </list>
     /// </remarks>
@@ -213,10 +214,10 @@ public sealed class SkyCaptainSystem
                 new Vec3(target.Vec5CX, target.Vec5CY, target.Vec5CZ),
                 floors: false,
                 callerS1: 0).Result == 0;
-        AttackEnv.OnTraceMapRay = (actor, target) =>
+        AttackEnv.OnTraceMapRay = (actor, target, from) =>
             MechCollision.Ray(
                 map,
-                new Vec3(actor.Vec5CX, actor.Vec5CY, actor.Vec5CZ),
+                new Vec3(from.X, from.Y, from.Z),
                 new Vec3(target.Vec5CX, target.Vec5CY, target.Vec5CZ),
                 floors: true,
                 callerS1: unchecked((int)0x80000000)).Result;

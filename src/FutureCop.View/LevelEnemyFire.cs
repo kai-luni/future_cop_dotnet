@@ -159,10 +159,12 @@ public sealed class LevelEnemyFire
             // headless path deterministic, the scene can inject the spawner's generator.
             Random = () => 0u,
         };
-        World.OnTraceMapRay = (actor, target) =>
+        // func_800684AC map ray (8005F6E8.c:328, 398): retail starts at the muzzle the :191
+        // transform just produced, not at the actor's +0x5C.
+        World.OnTraceMapRay = (actor, target, from) =>
             MechCollision.Ray(
                 map,
-                new Vec3(actor.Vec5CX, actor.Vec5CY, actor.Vec5CZ),
+                new Vec3(from.X, from.Y, from.Z),
                 new Vec3(target.Vec5CX, target.Vec5CY, target.Vec5CZ),
                 floors: true,
                 callerS1: unchecked((int)0x80000000)).Result;
