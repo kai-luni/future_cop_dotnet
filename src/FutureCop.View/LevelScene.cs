@@ -3217,6 +3217,9 @@ public sealed partial class LevelScene
         }
         // gRunEntityWorldTick steps every player entity of D_8009FA40 in list order, so the second
         // player's func_800588D4 follows the first one's here (the split frame passes P2's word).
+        // Its out word is a per-frame latch like P1's: a frame that does not run the second
+        // player's func_800588D4 (the solo frame, or a dead P2) reports no transform.
+        SecondFormChanged = false;
         if (secondFlags is { } secondWord && _secondPlayer is { } second && _secondPlayerUnit is { } secondUnit)
             StepSecondPlayer(second, secondUnit, ticks, steps, secondWord, secondPad, frameDelta);
         bool canPollPlayer = !wasDead && playerUnit?.Dead != true;
@@ -3359,7 +3362,9 @@ public sealed partial class LevelScene
     /// (<see cref="FutureCop.Game.Mech.MechPlayer.Update"/> on the shared world, the body on port 1),
     /// then the unit's damage timer and respawn countdown with the checkpoint copy of
     /// func_80058714:138. Player 2's pickup scan follows both body updates; weapon firing, aim and
-    /// chase camera are still P1-only in the port.
+    /// chase camera are still P1-only in the port. The form-change out word of its func_80055988
+    /// call is latched in <see cref="SecondFormChanged"/>, so the 0x15 cue of :264 carries P2's own
+    /// entity as owner; the weapon cues stay P1-only with the weapon path.
     /// </summary>
     /// <param name="ticks">Locomotion ticks of the port's driver, for the timers and the body update below.</param>
     /// <param name="frameDelta">This frame's gFrameDelta, the arg1 of the stat store of :250.</param>
@@ -3382,7 +3387,12 @@ public sealed partial class LevelScene
             // delta of this frame's message 6, not the locomotion ticks of the call above.
             WritePlayerStatBlock(body, frameDelta);
             uint padWord = flags | _secondPadWord;
-            _ = FutureCop.Game.Mech.MechPlayer.Update(body, _walkerWorld, ticks, steps, ref padWord, out _);
+            // :260-265 reads bit 0 of the out word: gUpdatePlayerEntity spawns the type-4 effect and
+            // plays 0x15 with this entity (P2's own object, D_8009FA58[1]) as the cue's owner, so
+            // P2's transform carries its own +0xC1 byte to the origin mix.
+            _ = FutureCop.Game.Mech.MechPlayer.Update(body, _walkerWorld, ticks, steps, ref padWord,
+                out bool formChanged);
+            SecondFormChanged = formChanged;
         }
         unit.Tick(ticks);
         if (wasDead && !unit.Dead)
@@ -3522,6 +3532,15 @@ public sealed partial class LevelScene
     /// and plays sound 0x15, which the viewer treats as a latch for its own effects.
     /// </summary>
     public bool FormChanged { get; private set; }
+
+    /// <summary>
+    /// The same latch for the second player entity (D_8009FA58[1], <see cref="SecondPlayerUnit"/>):
+    /// set when its own <see cref="FutureCop.Game.Mech.MechPlayer.Update"/> completed a transform this
+    /// step, i.e. bit 0 of the out word of its func_80055988 call. gUpdatePlayerEntity.c:260-268 turns
+    /// that bit into sound 0x15 with the transforming object as the cue's owner, so P2's cue carries
+    /// P2's +0xC1 byte (1) into the split origin mix.
+    /// </summary>
+    public bool SecondFormChanged { get; private set; }
 
     /// <summary>
     /// Pad buttons held this frame, for the HUD and for callers that only need the raw set.
