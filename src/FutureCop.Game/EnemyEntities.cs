@@ -215,6 +215,14 @@ public sealed class EnemyEntity
     public int Vec5CX { get; set; }               // +0x5C secondary/aim position (8005F6E8.c:231-233)
     public int Vec5CY { get; set; }
     public int Vec5CZ { get; set; }
+    /// <summary>
+    /// +0x68: the model-instance radius gInitModelInstance (func_80013AF0) writes from frame 0 of the
+    /// candidate's model (asm 0x80013B08-0x80013B44, <see cref="CollisionCoord.Radius"/>). The
+    /// linked-prop target search reads it as <c>target-&gt;radius</c> in the range limit of
+    /// <c>gUpdatePropTick.c:206</c>. This block is the entity block the search walks
+    /// (D_800A8F90), so every producer that publishes an entity into it fills the word.
+    /// </summary>
+    public int Radius68 { get; set; }
     public int HeadingX { get; set; }             // +0x78
     public int HeadingY { get; set; }             // +0x7C read by the lead solver (8005F6E8.c:255)
     public int HeadingZ { get; set; }             // +0x80

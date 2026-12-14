@@ -54,10 +54,12 @@ public sealed class LinkedPropPlacement
         : null;
     /// <summary>obj +0xBC (= <see cref="Slot"/> +0x1C): the cached target id.</summary>
     public int TargetId => Slot.Target18Value;
-    /// <summary>obj +0x5C: the model's frame-0 vertex under the current pose.</summary>
+    /// <summary>
+    /// obj +0x5C: the model's current frame vertex (frame[self->frame]) under the current pose,
+    /// recomputed at spawn and whenever the spin or steering block rebuilds the matrix
+    /// (gInitObjectFromDef.c:395-397, gUpdatePropTick.c:178/288).
+    /// </summary>
     public (int X, int Y, int Z) ReferenceVertex { get; private set; }
-
-    private short _frameX, _frameY, _frameZ;
 
     /// <summary>obj +0x104's type-11 base model (record.Model(1)) for kinds 8/33/36, else null.</summary>
     public Model? BaseModel { get; private set; }
@@ -151,9 +153,15 @@ public sealed class LinkedPropPlacement
             int childHeading = unchecked((short)record.U16(0x42));
             int childModelId = record.Model(2);
             Model? childModel = childModelId != 0 ? resolveModel(childModelId) : null;
+            // gTransformPartVertex.c:86 indexes model->parts[part] - byte `part` of the 4DGI word
+            // at +0x30 - with no bounds check, so retail reads past the frame's vertex list when
+            // the record's part-1 index is out of range (undefined adjacent memory, not part 0).
+            // Deviation: the port cannot reproduce that read and refuses the record instead of
+            // substituting the part-0 index, which would place the child on a defined vertex
+            // retail never uses.
             int part1Index = (byte)(baseModel!.Header[9] >> 8);
             if (part1Index >= baseVerts!.Count)
-                part1Index = (byte)baseModel.Header[9];
+                return null;
             var part1Vertex = baseVerts[part1Index];
             var (cx, cy, cz) = Gte.TransformWorld(Gte.Load(basePose!.Value), part1Vertex.X, part1Vertex.Y, part1Vertex.Z);
             var childPose = ScriptRender.Rotation(childHeading, 0, 0) with { Tx = cx, Ty = cy, Tz = cz };
@@ -219,9 +227,6 @@ public sealed class LinkedPropPlacement
             Kind = kindValue,
             Range = range,
             Timer = timer,
-            _frameX = frameX,
-            _frameY = frameY,
-            _frameZ = frameZ,
         };
         placement.ReferenceVertex = Gte.TransformWorld(Gte.Load(pose), frameX, frameY, frameZ);
 
@@ -259,10 +264,26 @@ public sealed class LinkedPropPlacement
                 syncAttackOwner?.Invoke();
                 EnemyAttackScheduler.Step(Slot, dt, attackOwner, null, 1, attackWorld);
             }
-            Tick(dt, attackOwner, attackWorld);
+            Tick(dt, attackOwner, attackWorld, animation);
         }
         if (animation is { IsAnimated: true } anim)
             anim.Advance(dt, 0);
+    }
+
+    /// <summary>
+    /// gUpdatePropTick.c:178 (spin) and :288 (steering) transform
+    /// <c>&amp;self-&gt;model-&gt;frames-&gt;frame[self-&gt;frame]</c> - the frame the previous tick's
+    /// animation step committed to obj +0x70 (<c>gSetModelFrame</c>, func_800175F8) - not the frame-0
+    /// vertex the spawn seeded (gInitObjectFromDef.c:395-397). <paramref name="frame"/> is
+    /// <c>self-&gt;frame</c> (<see cref="UnitAnimation.Frame"/>); a model without a 3DBB record, or an
+    /// index past the table, keeps the zero vertex the port already tolerates.
+    /// </summary>
+    internal static (short X, short Y, short Z) FrameVertex(Model? model, int frame)
+    {
+        if (model is { } m && (uint)frame < (uint)m.FrameBounds.Count
+            && m.FrameBounds[frame] is { Length: >= 3 } record)
+            return (record[0], record[1], record[2]);
+        return (0, 0, 0);
     }
 
     internal static EnemyEntity CreateAttackOwner(EnemyWorld attackWorld, int entityType, int team, int recordId)
@@ -294,6 +315,12 @@ public sealed class LinkedPropPlacement
         owner.Team14 = unchecked((ushort)team);
         owner.FlagWord24 = flags;
         owner.State1C = (flags & LiveEntity.RetiredFlag) != 0 ? unchecked((short)-1) : (short)0;
+        // obj +0x68 of the same block: the model-instance radius gInitModelInstance
+        // (func_80013AF0) writes from frame 0 of obj +0x28, which the target search of
+        // gUpdatePropTick.c:206 subtracts as self->radius.
+        owner.Radius68 = Model is { } model
+            ? CollisionCoord.FromFrameBounds(0, 0, 0, model.FrameBounds).Radius
+            : 0;
     }
 
     /// <summary>
@@ -303,7 +330,7 @@ public sealed class LinkedPropPlacement
     /// and the rate-limited rotation of :235-291 that rebuilds the matrix and the +0x5C vertex.
     /// The animation step at :293-296 runs in the caller.
     /// </summary>
-    internal void Tick(int dt, EnemyEntity? ctx, EnemyWorld? world)
+    internal void Tick(int dt, EnemyEntity? ctx, EnemyWorld? world, UnitAnimation? animation)
     {
         if ((PropFlags & 4) != 0) return;                                       // :173
         if ((PropFlags & 2) != 0)                                               // :174
@@ -316,8 +343,10 @@ public sealed class LinkedPropPlacement
             // the reverse of the steering rebuild's (yaw, pitch, 0). Only the nine rotation
             // words of the +0x2C matrix are rewritten; the +0x50 translation stands.
             MechWalker.RotationMatrix(Timer, 0, Yaw, Pose.W);
-            // :177-178: gGteLoadMatrix + gGteTransformVerticesWide of the frame vertex into +0x5C.
-            ReferenceVertex = Gte.TransformWorld(Gte.Load(Pose), _frameX, _frameY, _frameZ);
+            // :177-178: gGteLoadMatrix + gGteTransformVerticesWide of the current frame vertex
+            // (frame[self->frame]).
+            var (frameX, frameY, frameZ) = FrameVertex(Model, animation?.Frame ?? 0);
+            ReferenceVertex = Gte.TransformWorld(Gte.Load(Pose), frameX, frameY, frameZ);
             return;                                                             // :179 goto done
         }
         if ((PropFlags & 1) == 0) return;                                        // idle prop (:193)
@@ -346,7 +375,8 @@ public sealed class LinkedPropPlacement
             }
             if (Found is { } found && found.Id == FoundId
                 && unchecked(Mech.MechMath.VectorLength3D(found.Vec5CX - ReferenceVertex.X,
-                    found.Vec5CY - ReferenceVertex.Y, found.Vec5CZ - ReferenceVertex.Z)) < (Range << 4))
+                    found.Vec5CY - ReferenceVertex.Y, found.Vec5CZ - ReferenceVertex.Z)
+                    - (found.Radius68 + (ctx?.Radius68 ?? 0))) < (Range << 4))
                 aim = found;
         }
         if (aim is not null)
@@ -372,7 +402,10 @@ public sealed class LinkedPropPlacement
             if (Pitch != desiredPitch)
                 Pitch = (Pitch + LinkedTurretPlacement.StepAngle(dt, Speed, desiredPitch - Pitch)) & 0xFFF;
             ScriptRender.Rotation(Yaw, Pitch, 0).W.CopyTo(Pose.W, 0);
-            ReferenceVertex = Gte.TransformWorld(Gte.Load(Pose), _frameX, _frameY, _frameZ);
+            // :283-288: gGteTransformVerticesWide of the current frame vertex (frame[self->frame])
+            // into +0x5C.
+            var (frameX, frameY, frameZ) = FrameVertex(Model, animation?.Frame ?? 0);
+            ReferenceVertex = Gte.TransformWorld(Gte.Load(Pose), frameX, frameY, frameZ);
         }
     }
 

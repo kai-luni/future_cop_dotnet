@@ -117,22 +117,11 @@ public sealed record LinkedTurretPlacement(Model BaseModel, Gte.Mat BasePose, Gt
     /// </summary>
     public int TargetId => Slot.Target18Value;
     /// <summary>
-    /// obj +0x5C: world position of the turret model's frame vertex under the current pose,
-    /// recomputed at spawn and whenever an angle moved (gInitObjectFromDef.c:395-397,
-    /// gUpdatePropTick.c:283-285).
+    /// obj +0x5C: world position of the turret model's current frame vertex
+    /// (<c>frame[self-&gt;frame]</c>) under the current pose, recomputed at spawn and whenever an
+    /// angle moved (gInitObjectFromDef.c:395-397, gUpdatePropTick.c:283-288).
     /// </summary>
     public (int X, int Y, int Z) ReferenceVertex { get; private set; }
-
-    private readonly short _frameX, _frameY, _frameZ;
-
-    private LinkedTurretPlacement(Model baseModel, Gte.Mat basePose, Gte.Mat turretPose,
-        short frameX, short frameY, short frameZ)
-        : this(baseModel, basePose, turretPose)
-    {
-        _frameX = frameX;
-        _frameY = frameY;
-        _frameZ = frameZ;
-    }
 
     /// <summary>
     /// Spawn poses of the type-11 base a kinds 8/33/36 record spawns at obj +0x104
@@ -283,7 +272,7 @@ public sealed record LinkedTurretPlacement(Model BaseModel, Gte.Mat BasePose, Gt
             frameZ = frame[2];
         }
 
-        var placement = new LinkedTurretPlacement(model, basePose, turretPose, frameX, frameY, frameZ)
+        var placement = new LinkedTurretPlacement(model, basePose, turretPose)
         {
             GunModel = gunModel,
             Heading = heading,
@@ -381,9 +370,9 @@ public sealed record LinkedTurretPlacement(Model BaseModel, Gte.Mat BasePose, Gt
     /// 0x04 at :173. Bit 0x04 does not end the tick: it is tested after the scheduler step at :172
     /// and jumps only past the spin and steering blocks to the animation step at :293-296.
     /// Still unported for this type-8 Csac twin: the 0x2E model swap (it needs unk16 == 0x1E, asm
-    /// 0x8002CBC4, which a type-8 gun never is, so the opcode is consumed without effect) and the
-    /// :293-296 animation step. The kind-6/Cact twin (<see cref="LinkedPropPlacement"/>) runs both
-    /// the dispatch and the animation step.
+    /// 0x8002CBC4, which a type-8 gun never is, so the opcode is consumed without effect). Todo 251
+    /// added the :293-296 animation step, which the kind-6/Cact twin
+    /// (<see cref="LinkedPropPlacement"/>) already ran; see <see cref="StepAnimation"/>.
     ///
     /// Shipped-data reachability for a type-8 gun: none. Two independent decodes of every RPNS
     /// pool and every Cfun tEXT blob of the 15 shipped MIS files agree; the DEM files carry no
@@ -412,27 +401,38 @@ public sealed record LinkedTurretPlacement(Model BaseModel, Gte.Mat BasePose, Gt
     /// mode runs its own gFindTargetEntity search every 1500 ticks (gUpdatePropTick.c:192-233) over
     /// the entity's block in the attack world (<paramref name="ctx"/>/>, the port's entry of the
     /// D_800A8F90 table) and the candidate table (<paramref name="world"/>). Without an attack
-    /// world the search finds nothing and the prop falls back to the heading. The port carries no
-    /// obj +0x68 radius, so the range test of :206 compares the plain vector length.
+    /// world the search finds nothing and the prop falls back to the heading. The range test of
+    /// :206 subtracts both obj +0x68 radii (<see cref="EnemyEntity.Radius68"/>) from the vector
+    /// length, exactly like the C.
     /// </summary>
-    internal void Tick(int dt, EnemyEntity? ctx, EnemyWorld? world)
+    internal void Tick(int dt, EnemyEntity? ctx, EnemyWorld? world, UnitAnimation? animation)
     {
         // :173 (asm 0x8002CC9C): flag 0x04 skips the spin and steering blocks; the caller
         // already ran the scheduler step (:172) and retail still runs the animation step.
-        if ((PropFlags & 4) != 0) return;
+        if ((PropFlags & 4) != 0)
+        {
+            StepAnimation(dt, animation);                                        // :173 goto done
+            return;
+        }
         if ((PropFlags & 2) != 0)                                               // :174
         {
             // :175-178: the flag-2 spin, the same block as the kind-6 Cact twin
             // (LinkedPropPlacement.Tick): yaw += dt * speed wrapped into 0..0xFFF, then
             // gBuildRotationMatrix(timer, 0, yaw) (func_800188D0) over the nine rotation words
-            // of TurretPose - the +0x50 attachment translation stands - and the frame vertex
-            // re-transformed into +0x5C. :179 goto done: the steering half never runs.
+            // of TurretPose - the +0x50 attachment translation stands - and the current frame
+            // vertex re-transformed into +0x5C. :179 goto done: the steering half never runs.
             Yaw = (Yaw + dt * Speed) & 0xFFF;
             MechWalker.RotationMatrix(Timer, 0, Yaw, TurretPose.W);
-            ReferenceVertex = Gte.TransformWorld(Gte.Load(TurretPose), _frameX, _frameY, _frameZ);
+            var (spinX, spinY, spinZ) = LinkedPropPlacement.FrameVertex(GunModel, animation?.Frame ?? 0);
+            ReferenceVertex = Gte.TransformWorld(Gte.Load(TurretPose), spinX, spinY, spinZ);
+            StepAnimation(dt, animation);                                        // :179 goto done
             return;
         }
-        if ((PropFlags & 1) == 0) return;                                        // idle prop (:193)
+        if ((PropFlags & 1) == 0)                                                // idle prop (:193)
+        {
+            StepAnimation(dt, animation);
+            return;
+        }
 
         int desiredYaw = Heading, desiredPitch = 0;                            // fallback (:232-233)
         EnemyEntity? target = Slot.Target18;
@@ -466,10 +466,12 @@ public sealed record LinkedTurretPlacement(Model BaseModel, Gte.Mat BasePose, Gt
             }
             // :200-208: a stale found pair (the object was recycled) or a target outside
             // range << 4 falls back to the heading. gVectorLength3D(delta) - (target->radius +
-            // self->radius) < range << 4: the port carries no obj +0x68 radius for either entity.
+            // self->radius) < range << 4: both radii are the candidates' and the turret's own
+            // obj +0x68 (see <see cref="EnemyEntity.Radius68"/>).
             if (Found is { } found && found.Id == FoundId
                 && unchecked(Mech.MechMath.VectorLength3D(found.Vec5CX - ReferenceVertex.X,
-                    found.Vec5CY - ReferenceVertex.Y, found.Vec5CZ - ReferenceVertex.Z)) < (Range << 4))
+                    found.Vec5CY - ReferenceVertex.Y, found.Vec5CZ - ReferenceVertex.Z)
+                    - (found.Radius68 + (ctx?.Radius68 ?? 0))) < (Range << 4))
                 aim = found;
         }
         if (aim is not null)
@@ -502,9 +504,30 @@ public sealed record LinkedTurretPlacement(Model BaseModel, Gte.Mat BasePose, Gt
             // first slot; the translation words (+0x50) keep the attachment, so only the nine
             // rotation words of TurretPose are rewritten.
             ScriptRender.Rotation(Yaw, Pitch, 0).W.CopyTo(TurretPose.W, 0);
-            // gGteTransformVerticesWide of the frame vertex into +0x5C (:283-285).
-            ReferenceVertex = Gte.TransformWorld(Gte.Load(TurretPose), _frameX, _frameY, _frameZ);
+            // gGteTransformVerticesWide of the current frame vertex into +0x5C (:283-288).
+            var (frameX, frameY, frameZ) = LinkedPropPlacement.FrameVertex(GunModel, animation?.Frame ?? 0);
+            ReferenceVertex = Gte.TransformWorld(Gte.Load(TurretPose), frameX, frameY, frameZ);
         }
+        StepAnimation(dt, animation);                                            // :293-296 done:
+    }
+
+    /// <summary>
+    /// gUpdatePropTick.c:293-296 (<c>done:</c>): when the model carries a clip table,
+    /// <c>gAdvanceAnimTrack(self, self-&gt;anim, dt, 0)</c> (func_80044B34) steps the track and
+    /// <c>gSetModelFrame(&amp;self-&gt;model, self-&gt;animFrame)</c> (func_800175F8) commits the frame to
+    /// obj +0x70, which the next tick's spin (:178) and steering (:288) transform. Every behaviour
+    /// branch reaches this label, flag 0x04 included (gUpdatePropTick.c:173).
+    ///
+    /// Latent in shipped data: the step only runs when the gun model carries clips
+    /// (<see cref="UnitAnimation.IsAnimated"/>), and every shipped PA type-8 record's gun (Cobj 20)
+    /// is static - the census of the CONFT defenders in <see cref="Create"/> is the same one the
+    /// todo-232 spin note records. The kind-6/Cact twin runs the identical step through
+    /// <see cref="LinkedPropPlacement.StepMessage6"/>.
+    /// </summary>
+    private static void StepAnimation(int dt, UnitAnimation? animation)
+    {
+        if (animation is { IsAnimated: true } anim)
+            anim.Advance(dt, 0);
     }
 
     /// <summary>

@@ -462,7 +462,9 @@ public sealed class SpawnedCsacUnit : LiveEntity, IRegisteredMapObject, ICsacNod
                 StepArmyAttack(dt);
                 // gUpdatePropTick.c:195: the prop's own search runs over the unit's entity block
                 // (its D_800A8F90 entry) and the candidate table; StepArmyAttack synced the block.
-                linked.Tick(dt, _attackOwner, _attackWorld);
+                // :293-296 (done:) still advances the gun's own track after the flag-0x04 exit and
+                // after the spin, so the track rides along with the tick that owns it.
+                linked.Tick(dt, _attackOwner, _attackWorld, Animation);
             }
             return;
         }
@@ -556,10 +558,20 @@ public sealed class SpawnedCsacUnit : LiveEntity, IRegisteredMapObject, ICsacNod
         SyncAttackOwner();
     }
 
-    /// <summary>Publishes the unit's live position, facing and team into its actor block.</summary>
+    /// <summary>
+    /// Publishes the unit's live position, facing and team into its actor block, and binds the
+    /// block's +0x0C view to the entity's own command slots.
+    /// </summary>
     private void SyncAttackOwner()
     {
         if (_attackOwner is null) return;
+        // func_80060238 (gStepAttackScheduler.c:162-167) applies the commands of its arg2, the
+        // entity block itself, whose +0x0C slots are gSendEntityCommand's store (8004DA84.c:57-63):
+        // the attack opcodes 0x1E..0x26 sent to this unit must reach func_8005FFB8 through THIS
+        // entity's queue. The turret, hover and rail paths all step through here
+        // (StepArmyAttack), exactly like the C, which passes the entity block on every caller.
+        if (CommandQueue is { } commands)
+            _attackOwner.BindCommandQueue(commands);
         if (LinkedProp is { } prop)
         {
             prop.SyncAttackOwner(_attackOwner, X, Y, Z, Team, Flags);
@@ -568,6 +580,10 @@ public sealed class SpawnedCsacUnit : LiveEntity, IRegisteredMapObject, ICsacNod
         _attackOwner.PositionX = X;
         _attackOwner.PositionY = Y;
         _attackOwner.PositionZ = Z;
+        // obj +0x68 of the same block: the model-instance radius gInitModelInstance
+        // (func_80013AF0) writes from frame 0 of the unit's own model, which the linked tick's
+        // target search subtracts as self->radius (gUpdatePropTick.c:206).
+        _attackOwner.Radius68 = CollisionCoordOf().Radius;
         if (LinkedTurret is { } linked)
         {
             // obj +0x5C of a linked prop is the transformed frame vertex the tick keeps current

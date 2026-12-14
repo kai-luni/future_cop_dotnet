@@ -681,6 +681,24 @@ public sealed class EntityWorld
         return objective;
     }
 
+    /// <summary>
+    /// Spawns a parent whose message-2 init spawns children, in the order gSpawnQueuedEntity uses
+    /// (<c>8004D444.c:54-60</c>): the parent takes its id first (<c>:57</c> <c>entity-&gt;id =
+    /// ++gEntityIdCounter</c>), <paramref name="spawnChildren"/> runs the handler(2) spawn case
+    /// (<c>:58</c>) so every child it creates takes the next id and is linked in by its own
+    /// gSpawnQueuedEntity, and the parent is appended last (<c>:59</c> gAppendEntityToList). The
+    /// list therefore holds the children before the parent while the ids run parent N, child N+1.
+    /// </summary>
+    public T SpawnBeforeAppend<T>(T entity, Action spawnChildren) where T : LiveEntity
+    {
+        ArgumentNullException.ThrowIfNull(entity);
+        ArgumentNullException.ThrowIfNull(spawnChildren);
+        entity.RuntimeId = ++IdCounter;
+        spawnChildren();
+        _units.Add(entity);
+        return entity;
+    }
+
     /// <summary>gFindUnitById (8004D664.c:36-46): the first entity whose runtime id is <paramref name="id"/>.</summary>
     public LiveEntity? FindUnitById(int id)
     {
