@@ -60,7 +60,10 @@ happened for 900 frames.
 
 Code acceptance met (feeds 812a204, both-slot production-entry proofs 6040d5a, split
 viewport PR #67/1873c7a; proving tests 7 passed / 0 failed / 0 skipped at base 1873c7a
-with FC_REQUIRE_RETAIL=1); only Kai's personal playtest remains.
+with FC_REQUIRE_RETAIL=1); only Kai's personal playtest remains. The 16-bit countdown
+wrap and the 0x61 camera-word writes landed with 468e7e8 (see Open; full retail suite at
+that SHA: Assets 4948 / 0 / 0, Gpu 144 / 0 / 0, exit 0, FC_REQUIRE_RETAIL=1); the
+two-player window playtest below is still unperformed.
 
 In-game checklist (`tools/FcMainMenu`):
 
@@ -103,14 +106,33 @@ In-game checklist (`tools/FcMainMenu`):
   elapsed delta in `gUpdateChaseCamera`). Removing the timer feed makes it fail.
 - `AttachedPartnerReachesMenuHudAndHonoursDeadZone` reaches the HUD through the menu
   with a second body registered in the scene and fails if the partner feed is cut.
-- Command `0x61` also writes `+0xA7 = 1`, `+0xA6 = 1` and `+0xAA = 0` (`800585B8.c:91-93`).
-  The port writes only `+0xA4` and `+0xAE`; no reader of those three words was found in the
-  matched C for the player control block, so their meaning is unknown and they are not ported.
-- The retail countdown truncates to 16 bits (`(u16)cooldown - elapsed`,
-  `gUpdateChaseCamera.c:341-350`); the port keeps a plain `int` (`LevelScene.cs:1044`).
-  When one delta overshoots the remaining timer, retail stores the wrapped value and the
-  HUD reads the word as `s16` (`gDrawInGameHud.c:12,204`), so both hide the label; the
-  stored words differ only in that case.
+- Command `0x61` also writes `+0xA7 = 1`, `+0xA6 = 1` and `+0xAA = 0`
+  (`gDispatchQueuedPlayerCommands.c:91-93`, func_800585B8). Readers exist — the earlier
+  negative result missed the alias views of the same control block: `gUpdateChaseCamera`
+  reads them as `current`/`next`/`timer` of `Info569EC`
+  (`gUpdateChaseCamera.c:365,374-375,385,387,407-408,412,420,433`), whose `info` is the same
+  +0xAC block (`Obj569EC.info` and `Obj58.unkAC` both sit at +0xAC;
+  `gUpdatePlayerEntity.c:292` passes the player entity). `gPlacePlayerViews.c:116-119`
+  (flagA6/flagA7/valAA) and `gResetActorAndPlaceView.c:272-274` (fieldA6/fieldA7/fieldAA)
+  write the same 1/1/0 pattern. The writes are ported (468e7e8): `UpdateHudLabel` case 0x61
+  stores Current/Next/Timer in `HudLabelState`, exposed by `LevelScene.HudCameraWords(side)`;
+  `OvershootingFrameDeltaStoresTheRetailLabelWordAndHidesTheLabel` asserts (1, 1, 0) through
+  the production command path. Search: struct-offset scan of every local struct in
+  `src/**/*.c` with a field at +0xA4 (15 views), name greps `unkA6|unkA7|unkAA` and
+  raw-offset greps over `src/`; the other views (idle actor, type-35, trigger/emitter
+  blocks) are different entities, and `gDrawInGameHud.c`'s Player pads +0xA5..+0xAD.
+  Still open: the ported camera reader `ChaseCameraState.StepTransform` keeps its own
+  spawn-initialized slot state; wiring the command words into it touches
+  `src/FutureCop.Game/ChaseCameraState.cs`, outside this todo's file scope.
+- Resolved (468e7e8): the countdown stores the retail word `s16((u16)ticks - elapsed)`
+  (`LevelScene.UpdateHudLabel`; `gUpdateChaseCamera.c:341-350`: s16 gate, (u16) minuend,
+  16-bit store), and the HUD keeps the s16 read (`gDrawInGameHud.c:12,204`;
+  `HudDraw.ValueAe > 0` on the s16-range word).
+  `HudLiveFeedTests.OvershootingFrameDeltaStoresTheRetailLabelWordAndHidesTheLabel` drives
+  one 70000-tick delta over the remaining 900 through `AdvanceSoloFrame` and asserts the
+  stored word 0xF214 (s16 -3564), the hidden label raster and the closed gate; it fails
+  with the plain-int line restored byte-identically (Expected -3564 / Actual -69100;
+  sha256-verified restore, rebuilt between mutant and restore).
 
 ## Implementation
 
