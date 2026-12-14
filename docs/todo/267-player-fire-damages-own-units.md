@@ -16,25 +16,31 @@ been located in the C yet.
   with `0x8000` (`LevelScene.cs:596-598`), so a hit from the player is indistinguishable from an
   enemy hit inside the damage routine itself.
 - **Port, proximity paths today.** Both proximity loops already skip the owner's team
-  (`LevelWeapons.cs:645`, comment `:308` in `gStepProjectileMotion.c`; `LevelWeapons.cs:1048`,
-  comment `:170-176`), via `EntityCommandDispatch.TeamOf(candidate) == OwnerTeam`. The gap is
-  therefore specific to the direct-hit path, not a missing team byte.
+  (`LevelWeapons.cs:645`, comment `:308` in `gUpdateDomeFieldEffect.c` where the dome loop compares
+  `cand->unk18` against `self->unk04->unk18`; `LevelWeapons.cs:1048`, comment `:170-176` in
+  `gStepProjectileMotion.c`, comparison at `:182`), via
+  `EntityCommandDispatch.TeamOf(candidate) == OwnerTeam`.
+- **Working hypothesis, not established.** Those two loops being team-filtered and the
+  `ApplyBaseDamage` routine having no team test is consistent with the report, but it does not
+  prove which path delivered the damage Kai saw: the direct-hit causation is still unverified.
 - **C, checked and clean of a team test.** `gApplyEntityBaseDamage.c` has no team gate;
-  `gTestEntityPairCollision.c` delivers callback 11 for every pair that passes its flag test;
-  `gStepProjectileMotion.c:170-176` skips `o->unk18 == s1` only in the kind-15 proximity loop
-  (`s1` is the owner's team byte, `0xFF` without an owner). So the retail own-team filter for a
-  direct projectile hit is **not yet identified**. Candidates to check next: the collision-class
-  masks of the cell lists that feed `gProcessCellCollisionPairs`, the direct-shot projectile's own
-  contact handler (`gHandleDirectShotProjectile.c`, `gHandleProjectileMessage.c`,
-  `gHandleProjectileMsg.c`), the message-11 arm of the Csac/type-8 and type-11 families, and the
-  player's own collision bookkeeping (`gApplyPlayerCollisionImpulse.c`).
+  `gTestEntityPairCollision.c:91-100` delivers callback 11 only when `gTestPartPairHit` returns a
+  nonzero part-hit, so a pair merely passing the flag test does not deliver damage;
+  `gStepProjectileMotion.c:182` skips `o->unk18 == s1` only in the kind-15 proximity loop
+  (`s1` is the owner's team byte set at `:170-176`, `0xFF` without an owner). No own-team filter
+  for a direct projectile hit was found in these three files. Candidates to check next: the
+  collision-class masks of the cell lists that feed `gProcessCellCollisionPairs`, the direct-shot
+  projectile's own contact handler (`gHandleDirectShotProjectile.c`,
+  `gHandleProjectileMessage.c`, `gHandleProjectileMsg.c`), the message-11 arm of the Csac/type-8
+  and type-11 families, and the player's own collision bookkeeping
+  (`gApplyPlayerCollisionImpulse.c`).
 
 ## Task
 1. Reproduce in the port against retail data and pin the retail rule: which C function keeps own
    fire off own tanks, turrets and captured emplacements, and how it is expressed (team byte
    `+0x18`, collision-class mask, per-family message-11 arm, or a projectile contact filter).
-2. Port exactly that rule on the production direct-hit path, leaving enemy fire, self-damage and
-   the proximity loops unchanged.
+2. Port exactly that rule on the production path found in step 1, leaving enemy fire, self-damage
+   and the proximity loops unchanged.
 3. Add a regression over retail records with an own unit and an enemy unit on the same shot path,
    plus the mutation proof.
 
