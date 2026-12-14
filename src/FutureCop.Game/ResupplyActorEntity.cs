@@ -1,0 +1,445 @@
+using System.Buffers.Binary;
+using FutureCop.Assets;
+using FutureCop.Game.Mech;
+
+namespace FutureCop.Game;
+
+/// <summary>
+/// One player offered to a type-32 resupply pad as the message-10 contact, i.e. the <c>other</c>
+/// argument of gCheckResupplyPadProximity (func_80030498).
+/// </summary>
+/// <param name="Target">The contacting player entity as gTestEntityFieldMatch reads it (D_8009FA58).</param>
+/// <param name="Player">The same player's func_8002FC90 block, the payload target of func_8002FC90:169.</param>
+/// <param name="PlayerSlots">Both D_8009FA58 entries the flag-bit-2 filter of 8002F8B8.c:110-126 walks.</param>
+public sealed record ResupplyContact(
+    PlayerTarget Target,
+    PlayerResupplyState Player,
+    IReadOnlyList<ICsacNodeId?>? PlayerSlots = null);
+
+/// <summary>
+/// The writer one pad hands its payload to: the live <see cref="WeaponPickups"/> evaluator
+/// (func_8002FC90) and the frame context its co-op gates read.
+/// </summary>
+/// <param name="Field">The payload evaluator of the running level.</param>
+/// <param name="Context">gPlayerEntities, gPlayerCount / gGameSession-&gt;unk5C and gFrameDelta.</param>
+public readonly record struct ResupplyWrite(WeaponPickups Field, ResupplyContext Context);
+
+/// <summary>
+/// The type-32 resupply pad (actor script <c>gHandleResupplyEntity</c> func_80030960, tick
+/// <c>gUpdateResupplyEntity</c> func_800306A0, init <c>gInitTerrainEntity</c> func_800302E8 and
+/// pad proximity <c>gCheckResupplyPadProximity</c> func_80030498): the second retail producer of a
+/// <c>gApplyPlayerResupply</c> payload besides the type-0x10 pickup.
+/// </summary>
+/// <remarks>
+/// <para>
+/// The record supplies everything the payload write needs: <c>tACT + 0x34</c> (+0xB4, the bitmask,
+/// raised into the instant path by the <c>| 0x1000000</c> of func_800302E8:139), <c>tACT + 0x3C</c>
+/// (+0xC4, the instant amount of func_8002FC90:146-161), <c>tACT + 0x3A</c> (+0xBE, the state-4
+/// delay), <c>tACT + 0x2D</c>/<c>+0x2E</c> (+0xBC/+0xBA, the gTestEntityFieldMatch selector and
+/// value of message 10) and <c>tACT + 0x32</c> (+0xC6, the state-0 reach). The state machine of
+/// func_800306A0 applies the payload on the first tick of state 5 (countdown exactly 0x190), so a
+/// player who touches the pad twice - state 0 latching state 1, the clip-1 event moving to state 2,
+/// state 2 latching state 5 - receives its bitmask through func_8002FC90 exactly like a pickup.
+/// </para>
+/// <para>
+/// <b>Not modelled.</b> The draw half of the actor: message 3 (the model submission of
+/// gHandleResupplyEntity.c:87-96), the second model instance at +0xD4 with its track at +0x120
+/// (gUpdateResupplyEntity.c:194-199), the rotation matrix at +0xD8 (func_800188D0, :205) and the
+/// +0xA0 control-block word and +0xDC spawn-cell call that follow a payout on a type-1 owner
+/// (:173-180). None of them feeds the payload write; the port's pickups carry no renderer either.
+/// </para>
+/// </remarks>
+public sealed class ResupplyActorEntity : LiveEntity, ICsacNodeId
+{
+    /// <summary>Dispatch type byte <c>gGetEntityHandlerForType</c> maps to func_80030960 (8002AE54.c:90).</summary>
+    public const int EntityType = 32;
+
+    /// <summary>Message-1 answer, the entity block size (gHandleResupplyEntity.c:76).</summary>
+    public const int EntitySize = 0x134;
+
+    /// <summary><c>flags |= 0x800001</c> of func_800302E8:141 (bit 0x800000 is the pair gate).</summary>
+    public const uint InitialFlagMask = 0x800001;
+
+    /// <summary>Countdown value state 2 latches and state 5 applies at (func_80030498:150, func_800306A0:167).</summary>
+    public const short LatchedCountdown = 0x190;
+
+    /// <summary>Ticks of the state-4 delay unit (func_800306A0:230, <c>unkBE * 300</c>).</summary>
+    public const int DelayTicks = 300;
+
+    /// <summary>Payload bit func_800302E8:139 raises so the instant path never touches the null accumulator.</summary>
+    public const uint InstantFlag = WeaponPickups.Instant;
+
+    private Func<int>? _nextRandom;
+    private bool _animationSeeded;
+
+    private ResupplyActorEntity(EntityRecord record, Model model, int y)
+    {
+        Record = record;
+        Model = model;
+        X = record.X;
+        Y = y;
+        Z = record.Z;
+        Team = record.Team;
+        Group = record.U8(0x1D);
+
+        // gInitEntityBase (8002A5F4.c:108-138)
+        DamageScript = record.Scripts.ElementAtOrDefault(0);
+        RetireScript = record.Scripts.ElementAtOrDefault(1);
+        Health = MaxHealth = unchecked((short)record.Health);
+        Word1A = unchecked((short)record.U16(0x1A));
+        Flags19 = (byte)Math.Max(15, record.U8(0x1F));
+        SlotIndex = (byte)record.U8(0x20);
+        Flags = (record.Flags & 0xFFBFFFFFu) | InitialFlagMask;
+        if ((Flags & IgnoreHitsFlag) != 0) Flags |= RetiredFlag;
+        Uv92 = (byte)record.U8(0x22);
+        Uv93 = (byte)record.U8(0x23);
+
+        // func_800302E8:131-138 copies the spawn sub-block (tACT + 8, the record's Source); +0xC6 is
+        // the s16 of gCheckResupplyPadProximity.c:31, so the u16 record word sign-extends into it.
+        LimitC6 = unchecked((short)record.U16(0x2A));
+        MatchField = (byte)record.U8(0x25);
+        MatchValue = unchecked((short)record.U16(0x26));
+        Payload = BinaryPrimitives.ReadUInt32LittleEndian(record.Source.AsSpan(0x2C)) | InstantFlag;
+        Delay = unchecked((short)record.U16(0x32));
+        Amount = unchecked((short)record.U16(0x34));
+
+        // func_800302E8:144-145 zeroes the machine state and its countdown; +0xC8 starts at 0 (:167).
+        State = 0;
+        Countdown = 0;
+        Spin = 0;
+    }
+
+    /// <summary>
+    /// Builds the pad of one <c>Cact</c> type-32 record: the message-2 initializer func_800302E8 at
+    /// load time, as <see cref="CactType11Entity"/> does for its own handler.
+    /// </summary>
+    /// <param name="record">The mission record.</param>
+    /// <param name="resolveModel">Cobj lookup of the record's aRSL model id.</param>
+    /// <param name="querySurfaceHeight">func_80067684: ground height under x/z for a terrain rank.</param>
+    /// <param name="nextRandom">The mission generator the clip flags of func_80044B34 consume.</param>
+    /// <returns>The pad, or null when the record is not a modelled type-32 Cact record.</returns>
+    public static ResupplyActorEntity? Create(EntityRecord record, Func<int, Model?> resolveModel,
+        Func<int, int, int, int> querySurfaceHeight, Func<int> nextRandom)
+    {
+        ArgumentNullException.ThrowIfNull(record);
+        ArgumentNullException.ThrowIfNull(resolveModel);
+        ArgumentNullException.ThrowIfNull(querySurfaceHeight);
+        ArgumentNullException.ThrowIfNull(nextRandom);
+        if (record is not { Container: EntityContainer.Cact, Type: EntityType, Source.Length: >= 0x36 })
+            return null;
+        // func_800302E8:145 reads self->model unconditionally (func_80010234 on model +0x34).
+        if (resolveModel(record.Model()) is not { } model) return null;
+
+        // func_800302E8:145-161: the sub-block type byte picks the terrain rank, and pos.y becomes
+        // the ground height plus the signed lift word << 4.
+        int kind = record.U8(0x24);
+        int rank = kind == 0 ? -1 : kind == 1 ? -2 : kind - 2;
+        int lift = unchecked((short)record.U16(0x28)) << 4;
+        int y = unchecked(querySurfaceHeight(record.X, record.Z, rank) + lift);
+        var pad = new ResupplyActorEntity(record, model, y) { _nextRandom = nextRandom };
+        // func_800302E8:125: gSetAnimClipTable(model->unk10, track, 1, 0) - clip 0, forward.
+        pad.SeedAnimation();
+        return pad;
+    }
+
+    /// <summary>Original <c>Cact</c> mission record.</summary>
+    public EntityRecord Record { get; }
+
+    /// <summary>The record's first Cobj (<c>obj +0x28</c>).</summary>
+    public Model Model { get; }
+
+    /// <summary>The main animation track at <c>obj +0xA0</c> and its frame at <c>+0x70</c>.</summary>
+    public UnitAnimation Animation { get; private set; } = null!;
+
+    /// <summary>World x (<c>obj +0x50</c>).</summary>
+    public int X { get; }
+
+    /// <summary>Ground-placed world y (<c>obj +0x54</c>, func_800302E8:158-160).</summary>
+    public int Y { get; }
+
+    /// <summary>World z (<c>obj +0x58</c>).</summary>
+    public int Z { get; }
+
+    /// <summary>Team byte (<c>obj +0x18</c>, from tACT +0x1C).</summary>
+    public int Team { get; }
+
+    /// <summary>Group byte (<c>obj +0x17</c>, from tACT +0x1D).</summary>
+    public int Group { get; }
+
+    /// <summary>
+    /// <c>obj +0xB4</c>: the payload bitmask func_8002FC90 interprets. The record word tACT +0x34
+    /// with bit 0x01000000 raised by func_800302E8:139, so the interval path's accumulator
+    /// arguments of the call at func_800306A0:169 are never dereferenced.
+    /// </summary>
+    public uint Payload { get; }
+
+    /// <summary><c>obj +0xC4</c>, the instant amount passed to func_8002FC90 (tACT +0x3C).</summary>
+    public short Amount { get; }
+
+    /// <summary><c>obj +0xBE</c>, the state-4 delay in units of <see cref="DelayTicks"/> (tACT +0x3A).</summary>
+    public short Delay { get; }
+
+    /// <summary><c>obj +0xC6</c>: the state-0 horizontal reach, shifted left 4 (tACT +0x32).</summary>
+    public int LimitC6 { get; }
+
+    /// <summary><c>obj +0xBC</c>: the gTestEntityFieldMatch selector of message 10 (tACT +0x2D).</summary>
+    public byte MatchField { get; }
+
+    /// <summary><c>obj +0xBA</c>: the value that selector compares with (tACT +0x2E).</summary>
+    public short MatchValue { get; }
+
+    /// <summary><c>obj +0xBD</c>: the state-machine byte (0 idle, 1 latched, 2 armed, 3 spent, 4 delay, 5 payout).</summary>
+    public int State { get; private set; }
+
+    /// <summary><c>obj +0xCC</c>: the payout countdown, u16 in the C and read as s16 (func_800306A0:167,183).</summary>
+    public short Countdown { get; private set; }
+
+    /// <summary><c>obj +0xC0</c>: the state-4 timer (func_800306A0:230-240).</summary>
+    public int Timer { get; private set; }
+
+    /// <summary><c>obj +0xC8</c>: the 12-bit spin angle (func_800306A0:200-204).</summary>
+    public int Spin { get; private set; }
+
+    /// <summary><c>obj +0xD0</c>: the player the pad latched in state 2 (func_80030498:148-155).</summary>
+    public PlayerResupplyState? Target { get; private set; }
+
+    /// <summary>
+    /// The production writer of the level: the live <see cref="WeaponPickups"/> field and its frame
+    /// context. Null until the level's pickup path exists; the pad then applies nothing, like a
+    /// func_8002FC90 call whose player entity was never registered.
+    /// </summary>
+    public Func<ResupplyWrite?>? Sink { get; set; }
+
+    /// <summary>Payloads handed to func_8002FC90 by this pad.</summary>
+    public int Payouts { get; private set; }
+
+    /// <summary>Number of message-6 ticks delivered to this pad.</summary>
+    public int Message6Count { get; private set; }
+
+    /// <inheritdoc/>
+    public override int RecordId => Record.Id;
+
+    /// <inheritdoc/>
+    public override int DispatchType => EntityType;
+
+    /// <inheritdoc/>
+    public override (int X, int Z) GroundPosition => (X, Z);
+
+    /// <summary><c>obj +0x28</c> .. <c>+0x68</c>: the model coordinate func_80030498 subtracts.</summary>
+    public CollisionCoord ModelCoord => CollisionCoord.FromModel(X, Y, Z, Model, Animation.Frame);
+
+    /// <inheritdoc/>
+    public override CollisionCoord? PairCoord => ModelCoord;
+
+    int ICsacNodeId.RecordId => RecordId;
+    short ICsacNodeId.NodeId => unchecked((short)RecordId);
+    int ICsacNodeId.DispatchType => DispatchType;
+    int ICsacNodeId.X => X;
+    int ICsacNodeId.Y => Y;
+    int ICsacNodeId.Z => Z;
+    int ICsacNodeId.Radius => ModelCoord.Radius;
+    int ICsacNodeId.Field17 => Group;
+    int ICsacNodeId.Field18 => Team;
+
+    /// <inheritdoc/>
+    public override int HandleMessage(int message, EntityWorld world, object? data)
+    {
+        ArgumentNullException.ThrowIfNull(world);
+        switch (message)
+        {
+            case 1:
+                return EntitySize;
+            case 6:
+                Message6Count++;
+                return data is int dt ? Tick(dt) : 0;                        // gHandleResupplyEntity.c:97-98
+            case 10:
+                Contact(data);                                              // gHandleResupplyEntity.c:80-86
+                return 1;
+            default:
+                return BaseHandler(message, this, world, data);
+        }
+    }
+
+    /// <summary>func_800302E8:125 runs <c>gSetAnimClipTable(model-&gt;unk10, track, 1, 0)</c>.</summary>
+    private void SeedAnimation()
+    {
+        Animation = new UnitAnimation(Model.AnimationClips, () => _nextRandom?.Invoke() ?? 0);
+        _animationSeeded = true;
+    }
+
+    /// <summary>
+    /// func_80030960 case 10 (gHandleResupplyEntity.c:80-86): only states 0 and 2 collide, the
+    /// field match of func_8002F8B8 gates the proximity test, and its filter bit is the state-2 arm.
+    /// </summary>
+    private void Contact(object? data)
+    {
+        if (State != 0 && State != 2) return;
+        if (data is not ResupplyContact contact) return;
+        if (!PurchasePadSystem.TestEntityFieldMatch(MatchField, MatchValue, contact.Target,
+                contact.PlayerSlots, State == 2))
+            return;
+        PadProximity(contact);
+    }
+
+    /// <summary>
+    /// gCheckResupplyPadProximity (func_80030498:74-159): the octagonal 2D distance of the pad and
+    /// the contact against the state's reach, then the same fold on |dy|; state 0 starts clip 1 and
+    /// latches state 1, state 2 latches the payout.
+    /// </summary>
+    private void PadProximity(ResupplyContact contact)
+    {
+        var a = ModelCoord;
+        var b = contact.Target;
+        int dz = unchecked(a.Z - b.Z);
+        int dx = unchecked(a.X - b.X);
+        if (dz < 0) dz = -dz;
+        int ax = dx;
+        if (ax < 0) ax = -ax;
+        if (dz < ax)
+        {
+            dz ^= ax;
+            ax ^= dz;
+            dz ^= ax;
+        }
+        int sum = unchecked(dz + ax);
+        if ((dz >> 1) < ax)
+        {
+            sum = unchecked((sum << 6) + (sum << 3) + (sum << 1) + dz + (ax << 5));
+            ax = unchecked(dz - ax);
+            dz = sum >> 7;
+        }
+        int dist = unchecked(dz + (ax >> 2) - (ax >> 6));
+
+        int limit = State == 0 ? unchecked((LimitC6 << 4) + b.Radius + 0x4000) : unchecked(a.Radius + b.Radius);
+        if (dist >= limit) return;
+
+        dz = dist;
+        dx = unchecked(a.Y - b.Y);
+        if (dz < 0) dz = -dz;
+        ax = dx;
+        if (ax < 0) ax = -ax;
+        if (dz < ax)
+        {
+            dz ^= ax;
+            ax ^= dz;
+            dz ^= ax;
+        }
+        sum = unchecked(dz + ax);
+        if ((dz >> 1) < ax)
+        {
+            sum = unchecked((sum << 6) + (sum << 3) + (sum << 1) + dz + (ax << 5));
+            ax = unchecked(dz - ax);
+            dz = sum >> 7;
+        }
+        if (unchecked(dz + (ax >> 2) - (ax >> 6)) >= limit) return;
+
+        if (State == 0)
+        {
+            MechAnimation.Play(Animation.Track, 1, 1, 1);              // :145
+            State = 1;                                                  // :146
+            return;
+        }
+
+        // :149-155: latch the payout and keep the contacted entity, unwrapping a type-0x12 proxy.
+        State = 5;
+        Countdown = LatchedCountdown;
+        var player = contact.Player;
+        Target = player.EntityType == 0x12 ? player.ProxyTarget : player;
+    }
+
+    /// <summary>gUpdateResupplyEntity (func_800306A0:160-244) over the state fields it drives.</summary>
+    private int Tick(int delta)
+    {
+        if (State == 5)
+        {
+            if (Countdown == LatchedCountdown) ApplyPayload();               // :167-169
+            Countdown = unchecked((short)(Countdown - delta));               // :182
+            if (Countdown <= 0 && Target is not null)                        // :183-191
+            {
+                MechAnimation.Play(Animation.Track, 3, 1, 1);                // :188
+                State = 3;                                                   // :189
+            }
+        }
+
+        // :194-206: the spin direction follows the payload nibble; the second instance at +0xD4 and
+        // the rotation matrix at +0xD8 it also feeds are draw-only and not modelled.
+        if (State == 2 || State == 5)
+        {
+            Spin = (Payload & 0xF0) != 0
+                ? unchecked((Spin - (delta << 4))) & 0xFFF
+                : unchecked((Spin + (delta << 2))) & 0xFFF;
+        }
+
+        if (!_animationSeeded) return 0;
+
+        // :208-221: the main track advances and its event word selects the next state; bit 0 is the
+        // clip end, so the switch reads the first 6-bit event code.
+        uint advance = Animation.Advance(delta);
+        switch ((advance >> 1) & 0x3F)
+        {
+            case 1:
+                State = 2;                                                   // :224-226
+                break;
+            case 2:
+                State = 4;                                                   // :227-232
+                if (Delay >= 0) Timer = Delay * DelayTicks;
+                break;
+        }
+
+        if (State == 4 && Delay >= 0)                                        // :235-241
+        {
+            Timer -= delta;
+            if (Timer <= 0)
+            {
+                MechAnimation.Play(Animation.Track, 0, 1, 0);
+                State = 0;
+            }
+        }
+        return 0;
+    }
+
+    /// <summary>
+    /// func_800306A0:169: <c>func_8002FC90(owner, +0xB4, +0xC4, 0, 0)</c>. The payload carries the
+    /// instant bit (func_800302E8:139), so the two null accumulator arguments of the interval path
+    /// are unreachable and the local accumulator is discarded, as in the C.
+    /// </summary>
+    private void ApplyPayload()
+    {
+        if (Sink?.Invoke() is not { } write || Target is not { } target) return;
+        int accumulator = 0;
+        write.Field.Apply(write.Context, target, Payload, Amount, ref accumulator, 1);
+        Payouts++;
+    }
+}
+
+/// <summary>
+/// The <c>Cact</c> actor path of <c>gLoadActorChunk</c> (<c>func_8004D6D4</c>, 8004D6D4.c:145-164)
+/// for type-32 resupply pads: the sequential runtime id, the D_8009FA40 append and the message-2
+/// initializer func_800302E8 that retail runs for every actor it loads.
+/// </summary>
+public static class ResupplyActorLoader
+{
+    /// <summary>
+    /// Spawns one type-32 <c>Cact</c> record into <paramref name="world"/> as
+    /// <see cref="ResupplyActorEntity"/>. Returns null when the record is not a modelled type-32
+    /// record (no type-32 placement exists in any shipped Precinct Assault map, so this is the only
+    /// caller that produces one).
+    /// </summary>
+    /// <param name="record">The mission record.</param>
+    /// <param name="world">The entity world D_8009FA40.</param>
+    /// <param name="resolveModel">Cobj lookup of the record's aRSL model id.</param>
+    /// <param name="querySurfaceHeight">func_80067684, the ground height under the pad.</param>
+    /// <param name="nextRandom">The mission generator the clip flags consume.</param>
+    /// <param name="sink">func_800306A0:169's func_8002FC90 writer of the running level.</param>
+    public static ResupplyActorEntity? SpawnRecord(EntityRecord record, EntityWorld world,
+        Func<int, Model?> resolveModel, Func<int, int, int, int> querySurfaceHeight,
+        Func<int> nextRandom, Func<ResupplyWrite?>? sink)
+    {
+        ArgumentNullException.ThrowIfNull(world);
+        var pad = ResupplyActorEntity.Create(record, resolveModel, querySurfaceHeight, nextRandom);
+        if (pad is null) return null;
+        world.Spawn(pad);
+        pad.Sink = sink;
+        return pad;
+    }
+}
