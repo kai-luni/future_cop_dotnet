@@ -569,8 +569,15 @@ public sealed class DeferredScenePropTests
     /// <see cref="LevelScene.AdvanceSoloFrame"/> runs the real timer walk.
     /// </para>
     /// <para>
-    /// RED arm: deleting the <c>_type11Basis</c> arm of <see cref="SpawnedCsacUnit.FillBasis"/>
-    /// turns the basis and composed-corner assertions red; deleting the op-60 arm of
+    /// Orientation: the proof is the frame <see cref="LevelScene.Render"/> submits, not a matrix the
+    /// test rebuilds. <see cref="SubmittedSignGeometry"/> isolates each sign's triangles from the
+    /// renderer's own sink output and the four signs pin the pixels of their authored yaw.
+    /// </para>
+    /// <para>
+    /// RED arms: skipping the type-11 units before <c>UnitMatrix</c> in the Csac loop of
+    /// <see cref="LevelScene.Render"/> (<c>if (unit.EntityType == 11) continue;</c>) empties the
+    /// submitted geometry and turns the pixel pins red, as does deleting the <c>_type11Basis</c> arm
+    /// of <see cref="SpawnedCsacUnit.FillBasis"/>; deleting the op-60 arm of
     /// <see cref="RpnsScriptVm"/> leaves the signs unspawned.
     /// </para>
     /// </summary>
@@ -668,19 +675,28 @@ public sealed class DeferredScenePropTests
         sign52.FillBasis(basis);
         Assert.Equal(Type11YawBasis(0x400), basis);
 
-        // Composed through the production draw matrix (UnitMatrix -> PlacedMatrix ->
-        // ScriptRender.Compose) with the view of a real LevelScene.Render: for these exact bases the
-        // camera-space corner offsets are +-16x a permutation of the model vertex, the same mapping
-        // the QEMU oracle pins for Cobj 62 (16 * vz, 16 * vy, -16 * vx at yaw 0x400) and for the
-        // P2 pair 352/353 at yaw 0xC00.
+        // The orientation proof is the frame LevelScene.Render actually submits. SubmittedSignGeometry
+        // draws the frame twice with the same camera - once with the sign inside the Csac unit loop
+        // (LevelScene.cs:4385-4406) and once with its runtime id cleared, which is the retirement
+        // state the loop skips (:4390) - and keeps the triangles only the first frame emitted, so the
+        // pins below are the renderer's own pixels rather than a matrix this test re-derives. The
+        // sets separate by yaw exactly as the C basis of gInitType11Entity.c:171-180 demands
+        // ([cos, 0, -sin; 0, 1, 0; sin, 0, cos] over tACT +0x26): the two signs sharing model 35
+        // submit 8 faces at 0x800 and 2 at 0x000, the two sharing model 36 9 faces at 0x400 and 9
+        // different ones at 0xC00.
         scene.DrawMech = false;
-        scene.Render(new LevelCamera(0.0, 0.0, 0));
-        var view = scene.LastView!.Value;
-        Assert.Equal((3008, 7216, -2464), ComposedUnitCorner(scene, sign52, view, 154, 451, 188));
-        Assert.Equal((-2464, 7216, -3008), ComposedUnitCorner(scene, sign50, view, 154, 451, 188));
-        Assert.Equal((2464, -16, 2496), ComposedUnitCorner(scene, sign50, view, -154, -1, -156));
-        Assert.Equal((2464, 7216, 3008), ComposedUnitCorner(scene, sign54, view, 154, 451, 188));
-        Assert.Equal((-3008, 7216, 2464), ComposedUnitCorner(scene, sign56, view, 154, 451, 188));
+        var submitted50 = SubmittedSignGeometry(scene, sign50);
+        var submitted52 = SubmittedSignGeometry(scene, sign52);
+        var submitted54 = SubmittedSignGeometry(scene, sign54);
+        var submitted56 = SubmittedSignGeometry(scene, sign56);
+        Assert.Equal(HomeSignCorners(0x800), submitted50.Corners);
+        Assert.Equal(8, submitted50.Faces.Count);
+        Assert.Equal(HomeSignCorners(0x400), submitted52.Corners);
+        Assert.Equal(9, submitted52.Faces.Count);
+        Assert.Equal(HomeSignCorners(0x000), submitted54.Corners);
+        Assert.Equal(2, submitted54.Faces.Count);
+        Assert.Equal(HomeSignCorners(0xC00), submitted56.Corners);
+        Assert.Equal(9, submitted56.Faces.Count);
 
         // The P2 pads are still closed here although their signs spawned: op 60 runs on every frame
         // whatever the player position (gUpdateRegisteredSpawners.c:49-78), while the pads' own
@@ -716,25 +732,115 @@ public sealed class DeferredScenePropTests
     }
 
     /// <summary>
-    /// The camera-space offset a model vertex of <paramref name="unit"/> gets from the production
-    /// draw matrix - <see cref="LevelScene.PlacedMatrix"/> on the same basis
-    /// <see cref="LevelScene.UnitBasisOf"/> reports, composed with the frame's view.
+    /// What <see cref="LevelScene.Render"/> submitted for one spawned sign: the distinct screen
+    /// corners it emitted and the faces built from them, each face normalised to corner order.
     /// </summary>
-    private static (int X, int Y, int Z) ComposedUnitCorner(
-        LevelScene scene, SpawnedCsacUnit unit, Gte.Mat view, short vx, short vy, short vz)
+    private sealed record SignGeometry(
+        List<(int X, int Y)> Corners,
+        List<(int X0, int Y0, int X1, int Y1, int X2, int Y2)> Faces);
+
+    /// <summary>
+    /// The screen geometry <see cref="LevelScene.Render"/> submits for one spawned Csac sign.
+    /// <para>
+    /// The frame is drawn twice under the same camera: once with the sign inside the unit loop of
+    /// <c>LevelScene.cs:4385-4406</c> (<see cref="SpawnedCsacUnit"/> -&gt; <c>UnitMatrix</c> -&gt;
+    /// <c>QueueModel</c> -&gt; draw queue), and once with its runtime id cleared, which is the state
+    /// retirement leaves (<c>8004D958.c:59</c>) and the loop skips (:4390). The multiset difference is
+    /// exactly what the renderer emitted for that unit, so nothing here rebuilds the draw matrix.
+    /// </para>
+    /// <para>
+    /// The walker stands 2500 units short of the sign's <c>-z</c> side, which puts the sign in front
+    /// of the chase camera (<see cref="LevelCamera"/> preset 20 degrees / 0x1200) instead of at the
+    /// eye, and the player mech is not part of the assertions.
+    /// </para>
+    /// </summary>
+    private static SignGeometry SubmittedSignGeometry(LevelScene scene, SpawnedCsacUnit sign)
     {
-        var composed = scene.PlacedMatrix(unit.X, unit.Y, unit.Z, view, LevelScene.UnitBasisOf(unit));
-        var loaded = Gte.Load(composed);
-        var (ox, oy, oz) = Gte.TransformWorld(loaded, 0, 0, 0);
-        var (cx, cy, cz) = Gte.TransformWorld(loaded, vx, vy, vz);
-        return (cx - ox, cy - oy, cz - oz);
+        var camera = new LevelCamera(0.0, 20.0, 0x1200);
+        scene.AttachWalker(new MechBody { X = sign.X, Y = sign.Y, Z = sign.Z - 2500, Form = 0 });
+        var previousSink = scene.Sink;
+        int runtimeId = sign.RuntimeId;
+        try
+        {
+            var drawn = new CapturedTriangles();
+            scene.Sink = drawn;
+            scene.Render(camera);
+            var frame = drawn.Triangles.ToList();
+
+            var skipped = new CapturedTriangles();
+            scene.Sink = skipped;
+            sign.RuntimeId = 0;
+            scene.Render(camera);
+            var others = skipped.Triangles.ToList();
+
+            var faces = new List<(int X0, int Y0, int X1, int Y1, int X2, int Y2)>();
+            foreach (var triangle in frame)
+            {
+                if (others.Remove(triangle)) continue;
+                var corners = new[] { triangle.A, triangle.B, triangle.C }
+                    .OrderBy(p => p.Y).ThenBy(p => p.X).ToArray();
+                faces.Add((corners[0].X, corners[0].Y, corners[1].X, corners[1].Y, corners[2].X, corners[2].Y));
+            }
+            var submitted = faces
+                .SelectMany(f => new[] { (f.X0, f.Y0), (f.X1, f.Y1), (f.X2, f.Y2) })
+                .Distinct()
+                .OrderBy(p => p.Item2).ThenBy(p => p.Item1)
+                .ToList();
+            faces.Sort();
+            return new SignGeometry(submitted, faces);
+        }
+        finally
+        {
+            sign.RuntimeId = runtimeId;
+            scene.Sink = previousSink;
+        }
     }
+
+    /// <summary>
+    /// Screen corners <see cref="LevelScene.Render"/> submitted for one home-base sign, keyed by the
+    /// yaw the record carries at tACT +0x26. The pair that shares a model is the proof the authored
+    /// yaw reaches the draw: model 35 is submitted as 8 faces at 0x800 and as 2 at 0x000, model 36
+    /// as 9 faces at 0x400 and 9 others at 0xC00.
+    /// </summary>
+    private static (int X, int Y)[] HomeSignCorners(int yaw) => yaw switch
+    {
+        0x800 => new[]
+        {
+            (143, 90), (176, 90), (143, 119), (160, 119), (177, 119), (144, 135),
+            (143, 149), (160, 149), (177, 149),
+        },
+        0x400 => new[]
+        {
+            (143, 90), (142, 100), (168, 110), (168, 116), (169, 122), (179, 135),
+            (180, 141), (142, 148), (180, 148),
+        },
+        0x000 => new[] { (142, 100), (177, 100), (143, 148), (176, 148) },
+        0xC00 => new[]
+        {
+            (176, 90), (177, 100), (151, 110), (151, 116), (150, 122), (140, 135),
+            (139, 141), (139, 148), (177, 148),
+        },
+        _ => throw new ArgumentOutOfRangeException(nameof(yaw), yaw, "no home-base sign carries this yaw"),
+    };
+
+    /// <summary>
+    /// Screen corners <see cref="LevelScene.Render"/> submitted for either outpost sign: <c>Csac
+    /// 146</c> (Cobj 27) and <c>49</c> (Cobj 33) both carry the authored yaw 0x400, so the frame
+    /// places both on the same pixels, 12 faces each.
+    /// </summary>
+    private static readonly (int X, int Y)[] OutpostSignCorners =
+    {
+        (143, 90), (142, 100), (168, 110), (168, 113), (169, 119), (169, 122),
+        (179, 135), (179, 138), (180, 144), (142, 148), (180, 148),
+    };
 
     /// <summary>
     /// The outpost signs are spawned by the capture script of the outpost trigger, not by the
     /// spawner's interval timer: capturing CONFT's outpost trigger 152 runs its RPNS slot-0 script,
     /// which bursts <c>Csac 146</c> and <c>49</c> (command 0x47). Both carry yaw 0x400 at tACT +0x26
-    /// (Cobj 27 and 33) and must reach the draw basis with that yaw.
+    /// (Cobj 27 and 33) and must reach the drawn frame with that yaw:
+    /// <see cref="SubmittedSignGeometry"/> runs the production <see cref="LevelScene.Render"/> and
+    /// pins the pixels its Csac unit loop emitted for each of them.
     /// </summary>
     [RetailFact]
     public void ConftOutpostSigns_FaceTheirAuthoredYawOnceTheOutpostIsCaptured()
@@ -760,6 +866,18 @@ public sealed class DeferredScenePropTests
         Assert.Equal((27, 33), (sign27.ModelId, sign33.ModelId));
         Assert.Equal(new[] { 0, 0, -65536, 0, 65536, 0, 65536, 0, 0 }, LevelScene.UnitBasisOf(sign27));
         Assert.Equal(new[] { 0, 0, -65536, 0, 65536, 0, 65536, 0, 0 }, LevelScene.UnitBasisOf(sign33));
+
+        // Both signs have to reach the frame the same way the home-base pair does: through the Csac
+        // unit loop of LevelScene.Render (LevelScene.cs:4385-4406), which is what
+        // SubmittedSignGeometry observes. Same authored yaw, same submitted pixels.
+        scene.DrawMech = false;
+        var submitted27 = SubmittedSignGeometry(scene, sign27);
+        var submitted33 = SubmittedSignGeometry(scene, sign33);
+        Assert.Equal(OutpostSignCorners, submitted27.Corners);
+        Assert.Equal(12, submitted27.Faces.Count);
+        Assert.Equal(OutpostSignCorners, submitted33.Corners);
+        Assert.Equal(12, submitted33.Faces.Count);
+        Assert.Equal(submitted27.Faces, submitted33.Faces);
     }
 
     /// <summary>

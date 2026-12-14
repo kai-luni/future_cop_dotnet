@@ -87,8 +87,8 @@ a playtest, and it is still the second attempt's code (`## Implementation`) that
 the mutation runs.
 
 - **Bullet 1 — partially met.** The CONFT main-base signs `50`/`52` (P1) and `54`/`56` (P2) reach the
-  drawn basis and the composed draw matrix with the orientation the C gives them - pinned through
-  `LevelScene.AdvanceSoloFrame` and `LevelScene.Render` by
+  drawn basis and the frame `LevelScene.Render` submits with the orientation the C gives them -
+  pinned through `LevelScene.AdvanceSoloFrame` and the renderer's own sink output by
   `ConftHomeBaseSigns_SpawnThroughTheCfunGateWithTheirAuthoredYaw`, and the outpost pair `146`/`49`
   by `ConftOutpostSigns_FaceTheirAuthoredYawOnceTheOutpostIsCaptured`. No pixel comparison against a
   captured retail frame exists; that is the remaining half of this bullet and it needs the playtest.
@@ -275,12 +275,21 @@ the regression that pins it.
   is 0 as well) and each stands inside the pad box that spawned it (extent `6544`; sign 50 is
   `(896, 640)` from pad 47's centre, 52 is `(-3072, -1666)` from 51's, 54/56 likewise in 53/55).
   The P2 yaws match the census in `## Evidence` (P2 `54` = `0`, `56` = `0xC00`).
-- **Composed, not just the basis.** `LevelScene.Render(new LevelCamera(0, 0, 0))` then the production
-  draw matrix (`UnitMatrix` -> `PlacedMatrix` -> `ScriptRender.Compose`,
-  `LevelScene.cs:4686-4690, 4649-4665`) maps a model-space corner through the frame's loaded GTE:
-  sign 50 `(154, 451, 188)` -> `(-2464, 7216, -3008)`, sign 52 -> `(3008, 7216, -2464)`,
-  54 -> `(2464, 7216, 3008)`, 56 -> `(-3008, 7216, 2464)`, i.e. `+-16 x` the vertex permutation the
-  QEMU oracle pins for `Cobj 62` at `0x400` (`16*vz, 16*vy, -16*vx`) and for `352`/`353` at `0xC00`.
+- **Submitted, not re-derived.** The orientation proof is the frame the renderer publishes, not a
+  matrix the test rebuilds. `SubmittedSignGeometry` (`DeferredScenePropTests.cs`) draws the frame
+  twice through `LevelScene.Render` under the same camera - once with the sign in the Csac unit loop
+  (`LevelScene.cs:4385-4406`), once with its runtime id cleared, which is the state retirement
+  leaves (`8004D958.c:59`) and the loop skips (`:4390`) - and keeps the triangles only the first
+  frame emitted through its `IPrimitiveSink`, so the pinned values are the renderer's own screen
+  pixels. Home base, camera 2500 units off the sign's `-z` side (`LevelCamera(0, 20, 0x1200)`):
+  sign `50` 8 faces / 9 corners `(143,90) (176,90) (143,119) (160,119) (177,119) (144,135)
+  (143,149) (160,149) (177,149)`, `52` 9 / 9, `54` 2 / 4, `56` 9 / 9 (`HomeSignCorners` per yaw).
+  The two signs that share a model pin the yaw end to end: model 35 submits 8 faces at `0x800` and
+  2 at `0x000`, model 36 9 faces at `0x400` and 9 other pixels at `0xC00` - the `+-16 x` vertex
+  permutation the QEMU oracle pins for `Cobj 62` and for `352`/`353` seen from the chase camera. Outpost: `146` (Cobj 27) and `49` (Cobj 33) each submit 12 faces on the same 11
+  corners (`OutpostSignCorners`) at yaw `0x400`. The basis rows (`LevelScene.UnitBasisOf`,
+  `SpawnedCsacUnit.FillBasis`) stay asserted beside them, so a `FillBasis` regression and a
+  suppressed type-11 draw both fail.
 - **The P2 pair behaves differently from the P1 pair, and the difference is the C's own culling.**
   `op 60` runs on every frame for every registered spawner whatever the player position
   (`gUpdateRegisteredSpawners.c:49-78`), so `54`/`56` spawn even while the player stands at the P1
@@ -295,13 +304,20 @@ the regression that pins it.
   `ConftBaseSigns_KeepTheirAuthoredYawThroughTheSpawner`: it asserts the record bytes, the pads'
   `0x16` start state, the two timer entries, the 49-credit arm (no unit, no `op 60`, one-shots
   unspent), the 50-credit arm (both counts 0, the four commands, one unit each with type `0x0B`,
-  model and record position, inside its own pad box, the draw basis and the composed corners above),
-  and the P2 pad cull behaviour. RED proofs, each restored byte-identically (`sha256sum`):
+  model and record position, inside its own pad box, the draw basis and the submitted screen pixels
+  above), and the P2 pad cull behaviour. `ConftOutpostSigns_FaceTheirAuthoredYawOnceTheOutpostIsCaptured`
+  goes through the same render path - it used to assert only `LevelScene.UnitBasisOf` and never call
+  `Render`. RED proofs, each restored byte-identically (`sha256sum`):
   `CsacUnitSpawner.cs` without the `_type11Basis` arm of `FillBasis`
   (`a99d2d26…` -> `adf58e9d…` -> `a99d2d26…`) fails at the basis assertion
   (`[-65536,0,0,…]` vs `[65536,0,0,…]`, identity fallback); `RpnsScriptVm.cs` without the op-60 arm
-  (`43bd19c5…` -> `ef8a5c88…` -> `43bd19c5…`) fails at the `op 60` list (expected four, got none).
-  Rebuilt and green after each restore.
+  (`43bd19c5…` -> `ef8a5c88…` -> `43bd19c5…`) fails at the `op 60` list (expected four, got none);
+  `LevelScene.cs` with `if (unit.EntityType == 11) continue;` before `UnitMatrix` in the Csac loop
+  (`31af46f7…` -> `81357542…` -> `31af46f7…`) empties the submitted geometry and fails both sign
+  tests (`DeferredScenePropTests` 13 passed / 2 failed, `Collections differ … Actual: []`). That
+  third mutation is the one the review used to show the earlier proof was vacuous: the recomputed
+  `PlacedMatrix`/`ComposedUnitCorner` corners stayed green under it, the submitted pixels do not.
+  Rebuilt and green after each restore (`DeferredScenePropTests` 15 passed / 0 failed).
 
 ## Open
 
@@ -315,8 +331,8 @@ the regression that pins it.
 - The slope-aligned branch (`+0x25 & 1`) stays unported and unexercised: no shipped `Csac` type-11
   record takes it.
 - No retail frame was captured for the signs themselves; the orientation evidence is the C, the
-  shipped record bytes and the port's composed draw matrix, not a pixel comparison against a real
-  PS1 frame.
+  shipped record bytes and the screen pixels the port's `LevelScene.Render` submits, not a pixel
+  comparison against a real PS1 frame.
 - Kai's playtest in `tools/FcMainMenu` remains open until the `Csac` type-11 fix is played.
 
 
