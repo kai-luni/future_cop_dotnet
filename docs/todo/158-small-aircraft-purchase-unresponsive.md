@@ -33,16 +33,16 @@ before any `Cact` loads.
 `Cact 106` (the P1 base helipad, flags `0x06`, target id 12) is the only type-95 zone in `CONFT.MIS`
 whose `+0x24` is 0, and pool byte 0 is the P1 helipad purchase script (sfx 63, one point,
 `SPWID` of Csac 34). The port kept the *raw* offset in `PurchasePad.Script0Offset` and applied the
-retail non-zero test to it (`PurchasePadSystem.cs:1040`, `pad.Script0Offset == 0`), so exactly this
+retail non-zero test to it (`PurchasePadSystem.cs:1168`, `pad.Script0Offset < 0` today), so exactly this
 pad fired without running its script: the reported unresponsive small-aircraft purchase.
 
 ### The sentinel change
 
-- `PurchasePad.NoScript = -1` (`PurchasePadSystem.cs:78`) names the port's "no script" value, with
+- `PurchasePad.NoScript = -1` (`PurchasePadSystem.cs:82`) names the port's "no script" value, with
   the rebasing above cited in its docstring.
 - `FireMapZone` now tests `pad.Script0Offset < 0` instead of `== 0`, so raw offset 0 runs the pool's
   first script. A negative value cannot come from data: the loader rejects
-  `(uint)s0 >= (uint)pool.Length` (`PurchasePadSystem.cs:690`), so a present slot is always
+  `(uint)s0 >= (uint)pool.Length` (`PurchasePadSystem.cs:743`), so a present slot is always
   `0..pool.Length-1`. Only an authored `NoScript` is scriptless.
 - Comments corrected: the false "it is 0 for every zone of CONFT.MIS except 5, 234 and 240" claim is
   gone, and the rebasing is cited from `gLoadQueuedAssets.c:145`, `gRegisterResourceWithBias.c:29`
@@ -95,17 +95,98 @@ Full suite after the change: 4586 passed / 0 failed / 0 skipped (baseline 4585 p
   one changed here, and `TryTriggerPad` runs slot 0 unconditionally (unchanged). Test fixtures that
   author a scriptless pad now use the named sentinel.
 - `ResetMapZoneScript` has no production callers (only its own definition and a doc reference), as
-  the diagnosis claimed; `SetMapZoneScript` is called from tests only.
+  the diagnosis claimed; `SetMapZoneScript` is called from tests only. It is removed now, see the
+  status section.
+
+### Loader script-byte check closed (the former `## Open` item 1)
+
+What the port does today (`PurchasePadSystem.cs`, `LoadFromMission`, the `Cact` header read at
++0x24/+0x28/+0x2C): a record whose `+0x24` word is not inside the extracted `RPNS` pool
+(`(uint)s0 >= (uint)pool.Length`) is dropped, and the `break` also ends the `tACT` scan of that
+`Cact` request. It does not abort the mission walk - the outer `SHOC`/`SHDR` loop continues, so
+later records of the same mission still load.
+
+What retail does: there is no range test anywhere on the path.
+
+- `gLoadQueuedAssets.c:145-147` rebases the request's `+0x24`, `+0x28` and `+0x2C` words by
+  `gRequestOffsetBias` and dispatches tag `Cact` to `gLoadActorChunk` (`:191-193`).
+- `gLoadActorChunk.c:105-107` routes type `0x5F` to `gLoadMapZone`, and every other type, `0x0E`
+  included, falls to the default arm (`:145-165`) which resolves the `LSRA` list and spawns the
+  entity unconditionally.
+- `gLoadMapZone.c:115` (`node->f18 = obj->f24`) stores the rebased word as it stands;
+  `gInitTriggerAttachmentEntity.c:100-158` never looks at the script words at all.
+
+So retail keeps a record whose offset is out of the pool (and would follow a wild pointer on fire),
+it never skips one and never aborts the load. All 15 shipped missions were censused (read-only probe,
+not committed; the numbers below also match the port's own loader exactly):
+
+| mission | pool | type-95 | type-14 | records | `+0x24` outside pool | `pool[s0] == 0` | port installs |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| `PA/CONFT.MIS` | 1808 | 30 | 24 | 54 | 0 | 0 | 54 |
+| `PA/HK.MIS` | 1836 | 32 | 24 | 56 | 0 | 0 | 56 |
+| `PA/JOKE.MIS` | 1820 | 30 | 24 | 54 | 0 | 0 | 54 |
+| `PA/OVMP.MIS` | 1808 | 30 | 24 | 54 | 0 | 0 | 54 |
+| `PA/SLIM.MIS` | 1820 | 30 | 24 | 54 | 0 | 0 | 54 |
+| `CW/FE.MIS` | 4 | 0 | 0 | 0 | 0 | 0 | n/a (no GRDB map header) |
+| `CW/LAX1.MIS` | 2028 | 40 | 0 | 40 | 0 | 0 | 40 |
+| `CW/LAX2.MIS` | 624 | 31 | 0 | 31 | 0 | 0 | 31 |
+| `CW/M1A1.MIS` | 776 | 46 | 6 | 52 | 0 | 1 (297, type 14, `s0` 773) | 52 |
+| `CW/M2C.MIS` | 2128 | 86 | 0 | 86 | 0 | 0 | 86 |
+| `CW/M3A.MIS` | 1028 | 33 | 0 | 33 | 0 | 0 | 33 |
+| `CW/M3B.MIS` | 1896 | 67 | 0 | 67 | 0 | 2 (212, 247, `s0` 1894) | 67 |
+| `CW/M4A1.MIS` | 1876 | 71 | 0 | 71 | 0 | 0 | 71 |
+| `CW/OV.MIS` | 2032 | 118 | 0 | 118 | 0 | 0 | 118 |
+| `CW/UN.MIS` | 1516 | 66 | 0 | 66 | 0 | 0 | 66 |
+| **total** | | **710** | **126** | **836** | **0** | **3** | **836** |
+
+The port's own loader installs all 836 (measured through `LevelScene` for the 14 missions that carry
+a map header; the census and the port agree per mission on both counts). Two further facts make
+`break` and `continue` indistinguishable on this data: every `Cact` request carries exactly one
+`tACT` record matching its request id (census over all 15 missions: 710 type-95 requests and 126
+type-14 requests, max 1 record per request), so the `break` can never skip a sibling record.
+
+Mutation arms, same probe:
+
+| arm | pad census over the 15 missions |
+| --- | --- |
+| as delivered (`(uint)s0 >= (uint)pool.Length` then `break`) | 836 records, per-mission counts as above |
+| `break` -> `continue` | byte-identical census (`diff` clean) |
+| guard forced true (`(uint)s0 >= 0u`), i.e. the drop path taken | every mission installs 0 pads |
+
+The third arm shows the probe really reads the loader's decisions, so the "0 dropped" verdict of the
+first two is a measurement and not an artefact. The file was restored byte-identically after each
+arm (`sha256sum` `0fad307982df48e8b05cb332477bf0b3936cee4b917ec82dfb0546b3bbc053e9`) and rebuilt
+before the suite runs below.
+
+Verdict: no shipped record reaches the guard, so `break` versus `continue` and the range test itself
+cannot change which pads exist. Behaviour is unchanged; the guard stays, now documented at the call
+site with the retail semantics above.
+
+Full suite after the change: `FutureCop.Assets.Tests` 4947 passed / 0 failed / 0 skipped (same as
+the baseline; this delivery adds no test), `FutureCop.Gpu.Tests` 144 / 0 / 0, `tools/FcMainMenu`
+builds with 0 warnings and 0 errors.
+
+## Status
+
+Open. The press path and the raw-offset-0 script are delivered and green; the two follow-ups the
+first delivery left in `## Open` are now closed as follows, and only the running-window playtest is
+still missing.
+
+- **Loader record loop — closed, no behaviour change needed.** The port's out-of-pool guard never
+  fires on the shipped data, so `break` and `continue` install the same pads; the census below and
+  the mutation arms prove it. The guard stays as the port's protection against a corrupt mission
+  (retail has none: it stores a wild `node->script` pointer). See `## Implementation`.
+- **`ResetMapZoneScript` — removed.** No production caller, no test caller, no C counterpart
+  (`gLoadMapZone` writes `node->script` once at load, `gLoadMapZone.c:115`, and nothing rewrites it).
+  `SetMapZoneScript` stays; it is the fixture seam `MapZoneReleaseTests` uses, and no test called
+  `ResetMapZoneScript`, so nothing had to be migrated.
+- **Still unverified: the running-window playtest.** No visual confirmation of the launched small
+  aircraft in the normal game was performed in either delivery; the regressions cover input, debit,
+  `SessionHelisP1` and the drained Csac 34 unit only.
 
 ## Open
 
-- **Separate divergence, deliberately not fixed here: the loader's script-byte check.** At
-  `PurchasePadSystem.cs:690` the port breaks out of the `Cact` record loop when a zone's first script
-  byte is 0 (or the offset is out of range), while `gLoadMapZone` has no such check. The `s0 != 0`
-  guard in front of it is what keeps raw offset 0 loading, so the two interact, but changing it moves
-  which records become pads and needs its own todo file with its own mission-data census.
 - No running-window playtest was performed in this task: the acceptance line that asks for a visual
   confirmation of the launched aircraft in the normal game is **unverified** here (the regression
   covers input, debit, `SessionHelisP1` and the drained Csac 34 unit).
-- `ResetMapZoneScript` is dead code (no callers). Left in place; removing it is a separate cleanup.
 

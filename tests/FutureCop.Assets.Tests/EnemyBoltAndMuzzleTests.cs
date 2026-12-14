@@ -231,7 +231,7 @@ public class EnemyBoltAndMuzzleTests
             Target18Value = target.Id,
         };
         env.TransformPartVertex = (_, a) => (a.PositionX + 111, a.PositionY + 222, a.PositionZ + 333);
-        env.OnTraceMapRay = (_, _) => 0;
+        env.OnTraceMapRay = (_, _, _) => 0;
         env.OnSpawnDirectShot = _ => 0;   // the scene stub: owner ret 0 -> position branch
         env.OnPlaySound = (_, _, _, _) => { };
         actor.PositionX = 5000; actor.PositionY = 1000; actor.PositionZ = 6000;

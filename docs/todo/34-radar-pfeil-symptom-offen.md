@@ -37,7 +37,14 @@ HUD transformation up to the drawn arrow position and compare with retail.
   world-space marker expected to sit on the model.
 - **Resolution.** Capture the same CONFT location, heading and side in both builds. Identify whether the reported white mark is the heading `LINE_F2` or a different primitive. Compare radar origin, vector endpoints, viewport offset and final pixels in that order. Change only the first differing stage; if the matched outputs agree, document the HUD-relative placement as retail behaviour.
 - **Reuse.** `leaf_scene_harness.c` (`8005A9C4`) and `hud-radar.vectors`/`radar-markers.vectors` cover packet arithmetic and side selection. Keep the existing `RadarMarkerTests.DrawRadarMarkers_SelectsOriginHeadingAndTwoPlayerPartnerBearing` baseline.
-- **New tests.** Pin the reported frame through `MenuFlow` and the real HUD painter, checking both origin and line endpoints/raster at non-cardinal headings. Add a matching retail capture and prove the test catches a wrong rotation or offset. The fixtures alone do not replace the game-window comparison.
+- **New tests.** Delivered in two parts. `ReportedFramesPinTheHeadingLineThroughMenuHudAndPainter`
+  pins the reported frame through `MenuFlow.BuildHud` and the real HUD painter, checking the
+  origin and the line endpoints/raster at the non-cardinal headings 64 and 341.
+  `SecondPlayersHeadingTickPaintsIntoTheRightSubScreenAtNonCardinalHeadings` adds the offset
+  stage at the same non-cardinal headings (sub-screen 1, draw offset `0xA0`), because a solo
+  frame has offset 0 and cannot see a dropped offset at all. Both are mutation-proven against a
+  wrong rotation and a wrong offset. Still open: the matching retail capture of the same frame,
+  which needs the game window and is not reproducible here.
 
 ## Acceptance
 
@@ -47,14 +54,17 @@ HUD transformation up to the drawn arrow position and compare with retail.
 
 ## Status
 
-Code acceptance met (reproduction documented in Open via `c5f4fd3`: retail
-PCSX-ReARMed CONFT frames 8386/8623 with walker angle, player slot and line
-pixels; chain walk and mutation-proven regression delivered by `090ec57`:
-`RadarHeadingIndicatorTests.ReportedFramesPinTheHeadingLineThroughMenuHudAndPainter`
-pins both reported frames plus heading 341 through `MenuFlow.BuildHud` and the
-real painter — 2/2 green at base `1873c7a`, including the
-`RadarMarkerTests.DrawRadarMarkers_SelectsOriginHeadingAndTwoPlayerPartnerBearing`
-baseline); only Kai's personal playtest remains.
+Code acceptance met and re-proven at base `2274245` (reproduction documented in Open via
+`c5f4fd3`: retail PCSX-ReARMed CONFT frames 8386/8623 with walker angle, player slot and
+line pixels; chain walk delivered by `090ec57`, the split-frame viewport-offset arm added by
+this task): `RadarHeadingIndicatorTests.ReportedFramesPinTheHeadingLineThroughMenuHudAndPainter`
+pins both reported frames plus heading 341 through `MenuFlow.BuildHud` and the real painter,
+and `RadarHeadingIndicatorTests.SecondPlayersHeadingTickPaintsIntoTheRightSubScreenAtNonCardinalHeadings`
+pins the offset stage through `MenuFlow.BuildHud(1)` and the same painter. Counts at this base:
+`RadarHeadingIndicatorTests` 2/2, `RadarMarkerTests` 27/27 (including
+`RadarMarkerTests.DrawRadarMarkers_SelectsOriginHeadingAndTwoPlayerPartnerBearing`), full
+Assets 4973/0/0, Gpu 144/0/0, all exit 0. Only Kai's personal playtest remains; the retail
+capture of the same frame is the one part of the resolution this workspace cannot produce.
 
 In-game checklist (`tools/FcMainMenu`, retail disc, 1 PLAYER CONFT):
 
@@ -102,6 +112,22 @@ In-game checklist (`tools/FcMainMenu`, retail disc, 1 PLAYER CONFT):
   a painter-only one-pixel x shift fails the raster assertion while the endpoints still
   pass. Heading 0 alone cannot catch the sign flip (cardinal), which is why 64 and 341 are
   pinned as well.
+- **Second regression (split frame, offset stage).**
+  `RadarHeadingIndicatorTests.SecondPlayersHeadingTickPaintsIntoTheRightSubScreenAtNonCardinalHeadings`
+  drives the 2 PLAYER COMPETITIVE CONFT entry (`SplitScreenFrameDriverTests.StartConftLevel`),
+  `MenuFlow.BuildHud(1)` and the real `InGameHud` into sub-screen 1 (`HudViewport.For(1)`,
+  gSubmitRenderFrame.c:251-289) at headings 64 and 341: origin `0x780000`, angle
+  `-(heading)-0x800`, code word `0x40808080`, endpoints `(96,46)->(90,46)` and
+  `(99,55)->(94,58)`, and every `0x808080` pixel of both the marker pass and the whole HUD
+  paint, once at the local x and once moved by `0xA0`. At heading 64 the point-marker triangle
+  `0x200000f8` of player 2's live target has its vertex exactly on the line's `(95,46)` and
+  fills that pixel with its own red, so the grey run there is the six remaining pixels.
+  Mutation-proven at base `2274245`, each mutant restored byte-identically and rebuilt before
+  the next run: dropping the `-(heading)` sign is RED 0/2 (both tests); dropping
+  `x += _viewport.OffsetX` in `InGameHud.Put` was GREEN 28/28 before this test existed and is
+  now RED 1/2 (the right half stays empty); taking the side from player 1
+  (`slot = walker?.Port`) is RED 1/2 at the `ValueC1` wiring assertion; pinning the origin to
+  `0x280000` is RED 1/2 (origin 2621440 against 7864320).
 - **What Kai should look at.** In the game window (`tools/FcMainMenu`, CONFT), the grey tick
   on the left radar ring is the heading indicator: it sits 24..30 px from the radar centre
   (the centre marks the mech), rotates with Left/Right, and by design never touches the
@@ -122,3 +148,9 @@ In-game checklist (`tools/FcMainMenu`, retail disc, 1 PLAYER CONFT):
   but do not pin the exact scanout frame. They do not establish a rotation, distance, or update-order bug.
 - The separate red centre marker differs from the white/grey line. The original playtest did not
   specify a reproducible position or indicate which marker was mistaken for the white arrow.
+- **What this workspace can and cannot prove.** Satisfiable here, and proven: origin, endpoints,
+  viewport offset and final pixels of the heading line for the reported poses (solo) and for the
+  split-frame offset (side 1), plus that the regressions catch a wrong rotation, a wrong offset
+  and a wrong side. Not satisfiable here: the live retail capture of the same frame (emulator
+  window, RAM read and screenshot pipeline) and the identification of the white mark in the live
+  picture. Those two stay Kai's window comparison, which is why this todo stays open.

@@ -14,6 +14,12 @@ namespace FutureCop.Assets.Tests;
 /// projection bounds (<see cref="LevelScene.QueueModel"/>). The SHA-256 digests pin the default
 /// render at spawn and after a deterministic 120-frame replay.
 ///
+/// Todo 239 runs each replay twice. orbit=true restores just the pre-239 yaw source and
+/// retains the historical pins below. The chase pins come from 9be8b91 with the caller yaw
+/// set to -A (CONFT 0/117, OVMP 1024/1178 steps at frames 0/120). This changes the entire
+/// projection, including tile overlap (43 changed CONFT pixels) and UV coverage (2721 in OVMP).
+///
+/// The historical pixel counts below refer to the orbit control.
 /// The diagnostic switches isolate the parent baselines. With the two todo-50 render passes
 /// (type-0x60 scene props and type-11 signs) hidden, CONFT reproduces PR #27; the trigger overlay
 /// stays off. Those passes change 2,076 CONFT pixels at spawn and 8,886 at frame 120, and no OVMP
@@ -157,16 +163,23 @@ public class LevelSceneRasterGoldenTests
     }
 
     [ConftTheory]
-    [InlineData(0, "CONFT.MIS",
+    [InlineData(true, 0, "CONFT.MIS",
         "F4739454351EBE74C559CECC88884C15B689243261B0D94A915BC4B0B8CCE44A",
         "C66D6E7DDF719A1E42F4D05305B215073F23FEDD34927586F7B72CC8896F5073")]
-    [InlineData(3, "OVMP.MIS",
+    [InlineData(false, 0, "CONFT.MIS",
+        "DCA443D1795D3F2DE3DA2CE735BCB3B6390614BD4ACFDFE99B57D17AEB869254",
+        "CEF139F566073E75999C57FB4F0B2AB763ECFEF6ECF9E4F601239CCCC3C59358")]
+    [InlineData(true, 3, "OVMP.MIS",
         "3BEA86CE03C1647E58FE0D5CA9758527D1A39342BDD33584548B97A62FA7B067",
         "8056B35931923B7AB631F1B11DE45367726D314EF74E3E860B1D986E71B1E19B")]
+    [InlineData(false, 3, "OVMP.MIS",
+        "C17A83F992435C9CF0B1CE8A504B40448FFFD81586E7BD7BF245E3451CA61CB0",
+        "5D8FD3FF8DB0B7A608F52A8368EF58629EF81963846C8B5CFB7228157FFA7480")]
     public void LevelSceneRgbMatchesBaselineSha256AcrossDeterministicPlay(
-        int zone, string expectedMission, string expectedFrame0Hash, string expectedFrameNHash)
+        bool orbit, int zone, string expectedMission, string expectedFrame0Hash, string expectedFrameNHash)
     {
         var (flow, level) = OpenLevel(zone, expectedMission);
+        level.UseOrbitYawForTests = orbit;
 
         level.Render(flow.Camera);
         string frame0Hash = Sha256Hex(level.Rgb);
@@ -184,16 +197,23 @@ public class LevelSceneRasterGoldenTests
     /// Disabling just the flipbooks reproduces the integration parent's default frames.
     /// </summary>
     [ConftTheory]
-    [InlineData(0, "CONFT.MIS",
+    [InlineData(true, 0, "CONFT.MIS",
         "F4739454351EBE74C559CECC88884C15B689243261B0D94A915BC4B0B8CCE44A",
         "DD007D5FBBF7CA864074D9680F05867918567CE973B7C45A754A75A380D3781A")]
-    [InlineData(3, "OVMP.MIS",
+    [InlineData(false, 0, "CONFT.MIS",
+        "DCA443D1795D3F2DE3DA2CE735BCB3B6390614BD4ACFDFE99B57D17AEB869254",
+        "7137BE7516C2841269505B29B7CCFC0E16266D45DB70FE4B3A256A217129A06A")]
+    [InlineData(true, 3, "OVMP.MIS",
         "3BEA86CE03C1647E58FE0D5CA9758527D1A39342BDD33584548B97A62FA7B067",
         "151F030EEF3071ACE504ADBD42286CAD33A79391EC3D3B18109F2F8816751EBA")]
+    [InlineData(false, 3, "OVMP.MIS",
+        "C17A83F992435C9CF0B1CE8A504B40448FFFD81586E7BD7BF245E3451CA61CB0",
+        "5D8FD3FF8DB0B7A608F52A8368EF58629EF81963846C8B5CFB7228157FFA7480")]
     public void WithoutTextureAnimationsTheSameReplayReproducesTheIntegrationDigests(
-        int zone, string expectedMission, string expectedFrame0Hash, string expectedFrameNHash)
+        bool orbit, int zone, string expectedMission, string expectedFrame0Hash, string expectedFrameNHash)
     {
         var (flow, level) = OpenLevel(zone, expectedMission);
+        level.UseOrbitYawForTests = orbit;
         level.TextureAnimationsDisabled = true;
 
         level.Render(flow.Camera);
@@ -209,16 +229,23 @@ public class LevelSceneRasterGoldenTests
     /// integration parent's blend-off hashes, including the pre-blend OVMP hashes of aa1d386.
     /// </summary>
     [ConftTheory]
-    [InlineData(0, "CONFT.MIS",
+    [InlineData(true, 0, "CONFT.MIS",
         "52B29872CC95AA27A3E51A38FEEC91B333CF0CF921ABCFE5241569614B065342",
         "7E64509C059807F997DD260C2695B65AF0EDC6C8D216A58D52ECCC9A42EFAD9E")]
-    [InlineData(3, "OVMP.MIS",
+    [InlineData(false, 0, "CONFT.MIS",
+        "B178063AD528825B2740DCCFFCB9351BB92521CE8937EF9B0DA667848B2F2143",
+        "53586F6134CA28F6EC23674195C2B9D195F6EC1F3A5C22E210FDC68DCD1E8788")]
+    [InlineData(true, 3, "OVMP.MIS",
         "0F27FE1D8D70AE6BAC3E48BFB7DC2837495F8E9F6EFD90AFDE25F8656EFF36E6",
         "7BF2F5AD20A16271EF11A63865902F9454BB7571E6B7E119C8E03ABDED69215F")]
+    [InlineData(false, 3, "OVMP.MIS",
+        "37802197787FFDF16FC4EA1543FCAE158181E3642D4BE63B8D66CFFF8742FE01",
+        "7E5F89D0D56635F8A6D48EB69EF9DD6D2E8EFB8E5CADD5D88847E9076FBF9155")]
     public void WithoutTheSemiBlendTheSameReplayReproducesThePreBlendDigests(
-        int zone, string expectedMission, string expectedFrame0Hash, string expectedFrameNHash)
+        bool orbit, int zone, string expectedMission, string expectedFrame0Hash, string expectedFrameNHash)
     {
         var (flow, level) = OpenLevel(zone, expectedMission);
+        level.UseOrbitYawForTests = orbit;
         level.SemiBlendDisabled = true;
         level.TextureAnimationsDisabled = true;
 
@@ -237,20 +264,25 @@ public class LevelSceneRasterGoldenTests
     /// pass applies them through func_8002ACB4. The 120-frame replay has 11 live Csac units of
     /// OVMP whose records carry a non-zero +0x23: eight type-8 at 0x1800, the type-5 id 77 and two
     /// type-9s at 0x4C00. Frame 0 draws none of them, so its digest is unchanged. Zeroing those 11
-    /// seeds reproduces the pre-todo-241 digest exactly, and the 11 per-unit deltas are disjoint
-    /// and cover the whole 5850-pixel delta, so nothing else moved.
+    /// seeds reproduces the unseeded digest (pre-todo-241 for orbit). The unit deltas are disjoint
+    /// and cover the whole delta (5850 orbit, 2721 chase), so nothing else moved.
     /// </summary>
-    [ConftFact]
-    public void TheOvpmpFrame120DigestDeltaIsTheUvOffsetSpawnSeedOfTheLiveCsacUnitsAlone()
+    [ConftTheory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void TheOvpmpFrame120DigestDeltaIsTheUvOffsetSpawnSeedOfTheLiveCsacUnitsAlone(bool orbit)
     {
         var (flow, level) = OpenLevel(3, "OVMP.MIS");
+        level.UseOrbitYawForTests = orbit;
         level.Render(flow.Camera);
-        Assert.Equal("3BEA86CE03C1647E58FE0D5CA9758527D1A39342BDD33584548B97A62FA7B067",
+        Assert.Equal(orbit ? "3BEA86CE03C1647E58FE0D5CA9758527D1A39342BDD33584548B97A62FA7B067"
+            : "C17A83F992435C9CF0B1CE8A504B40448FFFD81586E7BD7BF245E3451CA61CB0",
             Sha256Hex(level.Rgb));
 
         Replay(flow);
         level.Render(flow.Camera);
-        Assert.Equal("8056B35931923B7AB631F1B11DE45367726D314EF74E3E860B1D986E71B1E19B",
+        Assert.Equal(orbit ? "8056B35931923B7AB631F1B11DE45367726D314EF74E3E860B1D986E71B1E19B"
+            : "5D8FD3FF8DB0B7A608F52A8368EF58629EF81963846C8B5CFB7228157FFA7480",
             Sha256Hex(level.Rgb));
         byte[] seeded = (byte[])level.Rgb.Clone();
 
@@ -268,12 +300,13 @@ public class LevelSceneRasterGoldenTests
             unit.Uv93 = 0;
         }
         level.Render(flow.Camera);
-        // The digest this file pinned before todo 241.
-        Assert.Equal("7665BA1DC072B1AA4577143E8DDDF9FF93D03007B72745AADAC6CC12D5AC1E72",
+        // The unseeded frame in each projection (orbit: before todo 241).
+        Assert.Equal(orbit ? "7665BA1DC072B1AA4577143E8DDDF9FF93D03007B72745AADAC6CC12D5AC1E72"
+            : "D9619BEFCB778F60721337312B862892C8EE5C360742FEB6CD5C1433FCE0B10C",
             Sha256Hex(level.Rgb));
         byte[] zeroed = (byte[])level.Rgb.Clone();
         var whole = ChangedPixels(seeded, zeroed);
-        Assert.Equal(5850, whole.Count);
+        Assert.Equal(orbit ? 5850 : 2721, whole.Count);
 
         var union = new HashSet<int>();
         foreach (var (unit, uv) in units)
@@ -311,16 +344,23 @@ public class LevelSceneRasterGoldenTests
     /// the spawned turrets and the two pinned hashes differ by the semi-blend pass.
     /// </summary>
     [ConftTheory]
-    [InlineData(false,
+    [InlineData(true, false,
         "3808C789E91F508DE0A116409CE7045BF2F5E99275D841CED64D1099EBA1F85C",
         "436E03124B808960686D93344E54B7F9C505868085F942D68EE55D84533BB026")]
-    [InlineData(true,
+    [InlineData(false, false,
+        "90EAC2F52280CCA300C2B24D416D9BCA1BF81783B0FF355B9D0B016D8D0AD256",
+        "B1427C014E3E4C1B15DBA423AB845433798F635B7AC6A931C0351EAA8262FB28")]
+    [InlineData(true, true,
         "ACA312D2E0D2A3F14F873DBA7B29380D7B588D9FA59C6BACAE502A4A5206C640",
         "7B83486D51A81106FFEC938E4037F858A9EA620A549D0B69357B8B53B045B887")]
+    [InlineData(false, true,
+        "CB49FB54517F87FBE5337705A4867821B9C435E7800EE55B54476D957F0F30EE",
+        "BF88885C7DBB78966A81E3ACA31AA962C6C7AB26EFAD2B706FEF53C25204782A")]
     public void WithoutTheScenePropsAndTerrainSignsTheConftFrameIsThePreTodo50Frame(
-        bool freezeFlipbooks, string expectedFrameNHash, string expectedBlendOnFrameNHash)
+        bool orbit, bool freezeFlipbooks, string expectedFrameNHash, string expectedBlendOnFrameNHash)
     {
         var (flow, level) = OpenLevel(0, "CONFT.MIS");
+        level.UseOrbitYawForTests = orbit;
         Assert.Equal(89, level.ObjectRegistry.SceneProps.Count);
         level.ScenePropsDisabled = true;
         level.TerrainSignsDisabled = true;
@@ -330,12 +370,14 @@ public class LevelSceneRasterGoldenTests
         Assert.Equal(0, level.ScenePropPrimitives);
         Assert.Equal(0, level.VisibleSceneProps);
         Assert.Equal(0, level.PadMarkerLines);
-        Assert.Equal("C8ACDF087AFC8E7F674E6155004BB027C5D9696D30436D41C79661A2449AB324",
+        Assert.Equal(orbit ? "C8ACDF087AFC8E7F674E6155004BB027C5D9696D30436D41C79661A2449AB324"
+            : "4BFA35734C21FF2D106E75184D6F38F917991304A3CDA94CF7E4F6331FCB1743",
             Sha256Hex(level.Rgb));
 
         level.SemiBlendDisabled = true;
         level.Render(flow.Camera);
-        Assert.Equal("D756CAE99866A944B67649D9DB0F61DA0AE591A0E967AFFEA8BBFC450ECE0452",
+        Assert.Equal(orbit ? "D756CAE99866A944B67649D9DB0F61DA0AE591A0E967AFFEA8BBFC450ECE0452"
+            : "4BFA35734C21FF2D106E75184D6F38F917991304A3CDA94CF7E4F6331FCB1743",
             Sha256Hex(level.Rgb));
 
         Replay(flow);
@@ -358,31 +400,53 @@ public class LevelSceneRasterGoldenTests
     /// new digest differs from the old one by the point tiles alone.
     /// </summary>
     [ConftTheory]
-    [InlineData("default",
-        "0BC2A5EA1767957DB7E4528ED23B4E3FEB645CF26F76A2F8BD53B56CA8820D18", 
+    [InlineData(true, "default",
+        "0BC2A5EA1767957DB7E4528ED23B4E3FEB645CF26F76A2F8BD53B56CA8820D18",
         "C66D6E7DDF719A1E42F4D05305B215073F23FEDD34927586F7B72CC8896F5073")]
-    [InlineData("no-texture-animations",
-        "8667E05AC0C59520FB019EEE81D5FFB1106700EE4F8CC5C8B54CB252B4ADB2C2", 
+    [InlineData(false, "default",
+        "8A03CBCC0B13AE6453CB3DE24085E04E5B2D00B93CE80384BDA30F531E5B09C8",
+        "CEF139F566073E75999C57FB4F0B2AB763ECFEF6ECF9E4F601239CCCC3C59358")]
+    [InlineData(true, "no-texture-animations",
+        "8667E05AC0C59520FB019EEE81D5FFB1106700EE4F8CC5C8B54CB252B4ADB2C2",
         "DD007D5FBBF7CA864074D9680F05867918567CE973B7C45A754A75A380D3781A")]
-    [InlineData("no-semi-blend",
-        "33B88BAF4EE6F10557337143EBB0F10ACC80255CB97F3A1112212EC04DAEDC02", 
+    [InlineData(false, "no-texture-animations",
+        "98C8CF404F46BF7007924ED27DF8FC62DF98E612117BF67C12C786F305A476EA",
+        "7137BE7516C2841269505B29B7CCFC0E16266D45DB70FE4B3A256A217129A06A")]
+    [InlineData(true, "no-semi-blend",
+        "33B88BAF4EE6F10557337143EBB0F10ACC80255CB97F3A1112212EC04DAEDC02",
         "7E64509C059807F997DD260C2695B65AF0EDC6C8D216A58D52ECCC9A42EFAD9E")]
-    [InlineData("no-props-animated",
-        "395E190C7BA0908C75A544082940E6F1D82E529C3910EBBBF0BFEAD4D1F43CDA", 
+    [InlineData(false, "no-semi-blend",
+        "907CC61FDC105B3BDFBFBA49FBB6EAAEDF6A3AE40509F3A4376BA02563D878E0",
+        "53586F6134CA28F6EC23674195C2B9D195F6EC1F3A5C22E210FDC68DCD1E8788")]
+    [InlineData(true, "no-props-animated",
+        "395E190C7BA0908C75A544082940E6F1D82E529C3910EBBBF0BFEAD4D1F43CDA",
         "3808C789E91F508DE0A116409CE7045BF2F5E99275D841CED64D1099EBA1F85C")]
-    [InlineData("no-props-animated-blend-on",
-        "E953E3153FB978FC23516ADCBA1A74710144237A76A797F37822183C828851B9", 
+    [InlineData(false, "no-props-animated",
+        "34CB29E67E766228A0984CFB5A13CEF47CD66A214FAA0F57DAB2226096ED1912",
+        "90EAC2F52280CCA300C2B24D416D9BCA1BF81783B0FF355B9D0B016D8D0AD256")]
+    [InlineData(true, "no-props-animated-blend-on",
+        "E953E3153FB978FC23516ADCBA1A74710144237A76A797F37822183C828851B9",
         "436E03124B808960686D93344E54B7F9C505868085F942D68EE55D84533BB026")]
-    [InlineData("no-props-frozen",
-        "2A09F6454C096688C33CBC4D593EC03E0E30DCD35E02B6D2755027929C74554C", 
+    [InlineData(false, "no-props-animated-blend-on",
+        "8176858CB450EE54399ECD6274B52C3B14F996A0ACAC1C356C3E4CA166AEE773",
+        "B1427C014E3E4C1B15DBA423AB845433798F635B7AC6A931C0351EAA8262FB28")]
+    [InlineData(true, "no-props-frozen",
+        "2A09F6454C096688C33CBC4D593EC03E0E30DCD35E02B6D2755027929C74554C",
         "ACA312D2E0D2A3F14F873DBA7B29380D7B588D9FA59C6BACAE502A4A5206C640")]
-    [InlineData("no-props-frozen-blend-on",
-        "15DD1241270A7A7200527633CF6DF2EBCD3AE0F2708A427728EA684E4EAB6FC8", 
+    [InlineData(false, "no-props-frozen",
+        "B4A1F6D77CBE3C09FB108D14F0D49CDD9F2BC468EA659D21D1DEE9EE6361C2EE",
+        "CB49FB54517F87FBE5337705A4867821B9C435E7800EE55B54476D957F0F30EE")]
+    [InlineData(true, "no-props-frozen-blend-on",
+        "15DD1241270A7A7200527633CF6DF2EBCD3AE0F2708A427728EA684E4EAB6FC8",
         "7B83486D51A81106FFEC938E4037F858A9EA620A549D0B69357B8B53B045B887")]
+    [InlineData(false, "no-props-frozen-blend-on",
+        "ACCA070FA26D3642E3BCAEAC98019C87267936F9350DF868F986612063FBA549",
+        "BF88885C7DBB78966A81E3ACA31AA962C6C7AB26EFAD2B706FEF53C25204782A")]
     public void ConftFrame120DigestsDifferFromThePreTodo180DigestsByThePointTilesAlone(
-        string configuration, string preTodo180Hash, string expectedHash)
+        bool orbit, string configuration, string preTodo180Hash, string expectedHash)
     {
         var (flow, level) = OpenLevel(0, "CONFT.MIS");
+        level.UseOrbitYawForTests = orbit;
         bool blendOnAtEnd = configuration.EndsWith("-blend-on");
         switch (configuration)
         {
@@ -437,10 +501,9 @@ public class LevelSceneRasterGoldenTests
                 Assert.Equal(colour, (uint)((after[o] << 16) | (after[o + 1] << 8) | after[o + 2]));
                 changed++;
             }
-        // 66 queued tiles; 48 pixels change (43 before todo 246 moved the particle draws onto the one
-        // primary stream), the rest are covered by nearer primitives or already carried the tile colour.
+        // 66 queued tiles; 48 pixels change in the orbit control, 43 in the chase projection.
         Assert.Equal(66, level.LastPointTiles.Count);
-        Assert.Equal(48, changed);
+        Assert.Equal(orbit ? 48 : 43, changed);
         Assert.Equal(expectedHash, Sha256Hex(after));
     }
 
@@ -457,7 +520,8 @@ public class LevelSceneRasterGoldenTests
         Assert.Equal(modelId, record.Model());
 
         int y = LevelGround.Height(level.Map, record.X, 0x100000, record.Z, out _);
-        level.AttachWalker(new MechBody { X = record.X + 0x1600, Y = y, Z = record.Z - 0x1000, Form = 0 });
+        level.AttachWalker(new MechBody { X = record.X + 0x1600, Y = y, Z = record.Z - 0x1000,
+            Angle = (ushort)((int)Math.Round(-yaw * 4096 / 360) & 0xFFF), Form = 0 });
         var camera = new LevelCamera(yaw, 20.0, 0x1200);
         level.Render(camera);
         Assert.Equal(0, level.PadMarkerLines);

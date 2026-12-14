@@ -79,6 +79,34 @@ orientation the original gives them.
   assertion weakened, no golden re-pinned without per-pixel attribution, no skip added.
 - No unrelated scene prop changes orientation: the non-pad node regression stays green.
 
+## Status (2026-12-14)
+
+Open, and it stays open: every code bullet below is met, but the todo's own visual acceptance needs
+a playtest, and it is still the second attempt's code (`## Implementation`) that carries it - the
+2026-12-14 work settled the spawn question and re-pinned it, it changed no production file except by
+the mutation runs.
+
+- **Bullet 1 — partially met.** The CONFT main-base signs `50`/`52` (P1) and `54`/`56` (P2) reach the
+  drawn basis and the frame `LevelScene.Render` submits with the orientation the C gives them -
+  pinned through `LevelScene.AdvanceSoloFrame` and the renderer's own sink output by
+  `ConftHomeBaseSigns_SpawnThroughTheCfunGateWithTheirAuthoredYaw`, and the outpost pair `146`/`49`
+  by `ConftOutpostSigns_FaceTheirAuthoredYawOnceTheOutpostIsCaptured`. No pixel comparison against a
+  captured retail frame exists; that is the remaining half of this bullet and it needs the playtest.
+- **Bullet 2 — met.** The fix restores `gInitType11Entity.c:171-180` on the spawn path
+  (`CsacUnitSpawner.cs:210-237, 795-802`), and the substituted value that was wrong for the earlier
+  passing case is the `ModelPartPose.Identity` fallback the pad signs used before the arm existed.
+- **Bullet 3 — met.** Two mutations, each with `sha256sum` before/after and a rebuild between mutant
+  and restore: `_type11Basis` arm removed from `FillBasis` and the `op 60` arm removed from
+  `RpnsScriptVm`; both turned the new regression red at the expected assertion and both files were
+  restored byte-identically (`a99d2d26…`, `43bd19c5…`).
+- **Bullet 4 — met.** `FC_REQUIRE_RETAIL=1 FC_RETAIL_DISC=build/disc/files
+  FUTURECOP_SLUS=build/disc/files/SLUS_007.39 dotnet test tests/FutureCop.Assets.Tests` ->
+  `Passed: 4947, Failed: 0, Skipped: 0`, exit 0; the GPU suite -> `Passed: 144, Failed: 0,
+  Skipped: 0`, exit 0; `dotnet build tools/FcMainMenu` -> 0 warnings, 0 errors. No skips added.
+- **Bullet 5 — met.** `ConftModel62Nodes_MatchRetailComposedCameraSpaceAndProjectedRender` and
+  `HkNonPadType96Nodes_*` stay green; no production file of the type-0x60 or type-12 path was
+  touched.
+
 ## Findings (Settled 2026-12-09)
 
 - **Step 1 (`gSpawnSceneNode.c:301-357` vs `SceneProp.Basis` `MapObjectRegistry.cs:599-619`)**:
@@ -183,13 +211,19 @@ The fix is the type-11 init arm `gInitType11Entity` (`func_8002DC94`) on the `Cs
 - **Spawn path evidence**: the four outpost sign pairs spawn through a real capture - the slot-0
   RPNS script of the outpost trigger bursts them (command `0x47`; e.g. trigger 152 bursts
   `Csac 146`/`49`, 169 bursts `74`/`43`, 191 bursts `186`/`48`, 213 bursts `208`/`60`). Before this
-  arm those units spawned with `ModelPartPose.Identity`. The home-base pairs `50`/`52`/`54`/`56`
-  are not addressed by any op-60 spawner command in `CONFT`'s RPNS pool, and the base triggers
-  `47`/`51`/`53`/`55` (`flags 0x22`) never capture in the port, so those four are only reachable
-  through the spawner command path (see `## Open`).
+  arm those units spawned with `ModelPartPose.Identity`. **Corrected 2026-12-14**: this bullet
+  originally said the home-base pairs `50`/`52`/`54`/`56` "are not addressed by any op-60 spawner
+  command in `CONFT`'s RPNS pool" and that the base triggers `47`/`51`/`53`/`55` "(`flags 0x22`)
+  never capture in the port". Both halves are wrong on the shipped data: the action scripts do
+  address them (`tEXT 0x342`: spawners `50`/`52`; `tEXT 0x358`: spawners `54`/`56`), the pads
+  carry `tACT +0x28 = 0x16` (not `0x22`), and they open and spawn once the score word passes 49 -
+  see `## Findings (settled 2026-12-14)`.
 - **Tests** (all in `tests/FutureCop.Assets.Tests/DeferredScenePropTests.cs`, all through
   `LevelScene.AdvanceSoloFrame` and the production `LevelScene.UnitBasisOf` draw basis):
-  `ConftBaseSigns_KeepTheirAuthoredYawThroughTheSpawner` (`Csac 50` yaw `0x800`, `52` yaw `0x400`),
+  `ConftBaseSigns_KeepTheirAuthoredYawThroughTheSpawner` (`Csac 50` yaw `0x800`, `52` yaw `0x400`;
+  replaced 2026-12-14 by `ConftHomeBaseSigns_SpawnThroughTheCfunGateWithTheirAuthoredYaw`, which
+  reaches the same signs through the real score gate instead of `GatePredicate` +
+  `ApplyCommandById`, and extends the pin to the P2 pair),
   `ConftOutpostSigns_FaceTheirAuthoredYawOnceTheOutpostIsCaptured` (capture of trigger 152 spawns
   `146`/`49`, both yaw `0x400`), `OvmpType11Sign_SnapsToTheQueriedSurfaceHeightInsteadOfTheRecordY`
   (`OVMP 50`: `record.Y = 0`, surface `-8192`). Mutation: deleting the ctor arm turns all three red,
@@ -197,15 +231,108 @@ The fix is the type-11 init arm `gInitType11Entity` (`func_8002DC94`) on the `Cs
   green; both files restored byte-identically. Full retail suite afterwards: 4654 passed, 0 failed,
   0 skipped.
 
+## Findings (settled 2026-12-14): the home-base signs are reachable, `## Open` was stale
+
+The open question of the second attempt was whether `CONFT`'s four main-base signs spawn at all.
+They do. Nothing in the spawn path was changed for this finding; the work is the evidence below plus
+the regression that pins it.
+
+- **The live `Cfun` payload, decoded as `PurchasePadSystem.LoadFromMission` reads it.**
+  `_timerBytecode` (`PurchasePadSystem.cs:369,407`) is `missionBytes[text + 12 .. text + tsize]` of
+  the `Cfun` request's `tEXT` sub-chunk (`:666`); on `PA/CONFT.MIS` that is 1968 (`0x7B0`) bytes
+  and the timer entries at `tFUN + 12 + i*20` carry the trigger/action offsets unchanged
+  (`:667-700`, `80019C38.c:60`). `T30` is `count 1, period 1500, trigger 0x33D, action 0x342`; `T31` is
+  `count 1, period 1525, trigger 0x353, action 0x358`.
+  - `T30` trigger `0x33D`: `99 10 B1 23 00` = push `0x19` (25 = `gGameSession[25]`, P1 score,
+    `RpnsScriptVm.cs:286-289`), op `0x10` load, push `0x31` (49), op `0x23` (35: `a < b`, i.e.
+    `49 < score`), op `0x00` end.
+  - `T30` action `0x342`: `AF FA 81 38` = push `0x2F` (47), push `0x7A`, push `1`, op `0x38` (56:
+    `gSendCommandByTag(c, b, a)`, `RpnsScriptVm.cs:416`, `gInterpretEntityScript.c:379-384`); `B3 FA 81 38` = the same for
+    tag `0x33` (51); `B2 C7 80 3C` = push `0x32` (50), push `0x47`, push `0`, op `0x3C` (60:
+    `gApplySpawnerCommandById(c, b, a)`, `RpnsScriptVm.cs:424`, `gInterpretEntityScript.c:395-397`); `B4 C7 80 3C` = the
+    same for spawner `0x34` (52); `00` end. Operands are pushed in the order `c, b, a`
+    (`RpnsScriptVm.cs:292-308`), so `B2 C7 80` is exactly `spawner 50, cmd 0x47, arg 0`.
+  - `T31` trigger `0x353`: `9A 10 B1 23 00` = `49 < gGameSession[26]` (26 = P2 score). Its action
+    `0x358`: `B5 FA 81 38` (tag 53), `B7 FA 81 38` (tag 55), `B6 C7 80 3C` (spawner 54),
+    `B8 C7 80 3C` (spawner 56), `00`. So the P2 pair has the same gate and the same spawn commands.
+  - Arg `0` of command `0x47` is the `else` branch of `gApplyRegisteredSpawnerCommand.c:57-91`: it
+    adds `0x1000` to the slot's flags, and the next `gUpdateRegisteredSpawners` drains bits 12..15
+    with `spawnMode 0` (`gUpdateRegisteredSpawners.c:65-67`). `MaxConcurrent`/`RemainingCount` gate
+    the burst to one unit (`gApplyRegisteredSpawnerCommand.c:58-63`).
+- **Observed on the production frame, no test hook.** `LevelScene.AdvanceSoloFrame` with the score
+  words pinned at 49 for one whole timer period spawns none of `50`/`52`/`54`/`56`, leaves
+  `Timers[30].Count = 1` and `Timers[31].Count = 1`, and keeps pads `47`/`51`/`53`/`55` closed
+  (`Flags 0x16`). Pinned at 50 both counts go to 0, all four `op 60` calls arrive
+  (`(50, 0x47, 0)`, `(52, 0x47, 0)`, `(54, 0x47, 0)`, `(56, 0x47, 0)`), and each sign spawns exactly
+  once with its record position:
+  | sign | record | type | model | position | `+0x26` | draw basis |
+  | --- | --- | --- | --- | --- | --- | --- |
+  | 50 | P1 pad 47 | `0x0B` | 35 | `(594560, 0, 897926)` | `0x800` | `[-65536,0,0, 0,65536,0, 0,0,-65536]` |
+  | 52 | P1 pad 51 | `0x0B` | 36 | `(560640, 0, 854916)` | `0x400` | `[0,0,-65536, 0,65536,0, 65536,0,0]` |
+  | 54 | P2 pad 53 | `0x0B` | 35 | `(1371520, 0, 806390)` | `0x0` | identity |
+  | 56 | P2 pad 55 | `0x0B` | 36 | `(1405696, 0, 848646)` | `0xC00` | `[0,0,65536, 0,65536,0, -65536,0,0]` |
+  All four pass the `gInitType11Entity.c:153-161` rank `-1` surface query to `y = 0` (the record `y`
+  is 0 as well) and each stands inside the pad box that spawned it (extent `6544`; sign 50 is
+  `(896, 640)` from pad 47's centre, 52 is `(-3072, -1666)` from 51's, 54/56 likewise in 53/55).
+  The P2 yaws match the census in `## Evidence` (P2 `54` = `0`, `56` = `0xC00`).
+- **Submitted, not re-derived.** The orientation proof is the frame the renderer publishes, not a
+  matrix the test rebuilds. `SubmittedSignGeometry` (`DeferredScenePropTests.cs`) draws the frame
+  twice through `LevelScene.Render` under the same camera - once with the sign in the Csac unit loop
+  (`LevelScene.cs:4385-4406`), once with its runtime id cleared, which is the state retirement
+  leaves (`8004D958.c:59`) and the loop skips (`:4390`) - and keeps the triangles only the first
+  frame emitted through its `IPrimitiveSink`, so the pinned values are the renderer's own screen
+  pixels. Home base, camera 2500 units off the sign's `-z` side (`LevelCamera(0, 20, 0x1200)`):
+  sign `50` 8 faces / 9 corners `(143,90) (176,90) (143,119) (160,119) (177,119) (144,135)
+  (143,149) (160,149) (177,149)`, `52` 9 / 9, `54` 2 / 4, `56` 9 / 9 (`HomeSignCorners` per yaw).
+  The two signs that share a model pin the yaw end to end: model 35 submits 8 faces at `0x800` and
+  2 at `0x000`, model 36 9 faces at `0x400` and 9 other pixels at `0xC00` - the `+-16 x` vertex
+  permutation the QEMU oracle pins for `Cobj 62` and for `352`/`353` seen from the chase camera. Outpost: `146` (Cobj 27) and `49` (Cobj 33) each submit 12 faces on the same 11
+  corners (`OutpostSignCorners`) at yaw `0x400`. The basis rows (`LevelScene.UnitBasisOf`,
+  `SpawnedCsacUnit.FillBasis`) stay asserted beside them, so a `FillBasis` regression and a
+  suppressed type-11 draw both fail.
+- **The P2 pair behaves differently from the P1 pair, and the difference is the C's own culling.**
+  `op 60` runs on every frame for every registered spawner whatever the player position
+  (`gUpdateRegisteredSpawners.c:49-78`), so `54`/`56` spawn even while the player stands at the P1
+  base. Their pads `53`/`55` stay closed there: the `0x7A` pair is only applied by the pad's
+  message 6 (`gDispatchTriggerAttachmentEntity.c:123-126` -> `gProcessTriggerEntityCommands.c:65-78`),
+  and the solo frame broadcasts message 6 over the culled table (`gCullActiveEntitiesSolo.c:101`
+  threshold `0x38000`, `gRunSoloSessionFrame.c:228`); `pad 47 -> pad 53` is `(780032, 89358)`. Move
+  the player to the P2 base and the queued command lands on the next frame and both pads open - the
+  regression asserts both halves. No retail enable path was invented and none is missing.
+- **Regression** `ConftHomeBaseSigns_SpawnThroughTheCfunGateWithTheirAuthoredYaw`
+  (`DeferredScenePropTests.cs`) replaces the `GatePredicate`/`ApplyCommandById` driven
+  `ConftBaseSigns_KeepTheirAuthoredYawThroughTheSpawner`: it asserts the record bytes, the pads'
+  `0x16` start state, the two timer entries, the 49-credit arm (no unit, no `op 60`, one-shots
+  unspent), the 50-credit arm (both counts 0, the four commands, one unit each with type `0x0B`,
+  model and record position, inside its own pad box, the draw basis and the submitted screen pixels
+  above), and the P2 pad cull behaviour. `ConftOutpostSigns_FaceTheirAuthoredYawOnceTheOutpostIsCaptured`
+  goes through the same render path - it used to assert only `LevelScene.UnitBasisOf` and never call
+  `Render`. RED proofs, each restored byte-identically (`sha256sum`):
+  `CsacUnitSpawner.cs` without the `_type11Basis` arm of `FillBasis`
+  (`a99d2d26…` -> `adf58e9d…` -> `a99d2d26…`) fails at the basis assertion
+  (`[-65536,0,0,…]` vs `[65536,0,0,…]`, identity fallback); `RpnsScriptVm.cs` without the op-60 arm
+  (`43bd19c5…` -> `ef8a5c88…` -> `43bd19c5…`) fails at the `op 60` list (expected four, got none);
+  `LevelScene.cs` with `if (unit.EntityType == 11) continue;` before `UnitMatrix` in the Csac loop
+  (`31af46f7…` -> `81357542…` -> `31af46f7…`) empties the submitted geometry and fails both sign
+  tests (`DeferredScenePropTests` 13 passed / 2 failed, `Collections differ … Actual: []`). That
+  third mutation is the one the review used to show the earlier proof was vacuous: the recomputed
+  `PlacedMatrix`/`ComposedUnitCorner` corners stayed green under it, the submitted pixels do not.
+  Rebuilt and green after each restore (`DeferredScenePropTests` 15 passed / 0 failed).
+
 ## Open
 
-- The home-base signs `50`/`52` (P1) and `54`/`56` (P2) are never burst by `CONFT`'s RPNS scripts and
-  their base triggers `47`/`51`/`53`/`55` do not capture in the port, so the port never spawns them.
-  That is a spawn gate, not an orientation defect; the type-11 arm places them correctly once a
-  slot is burst. Not investigated further here.
+- **Stale, corrected 2026-12-14.** This bullet used to read: "The home-base signs `50`/`52` (P1) and
+  `54`/`56` (P2) are never burst by `CONFT`'s RPNS scripts and their base triggers `47`/`51`/`53`/`55`
+  do not capture in the port, so the port never spawns them. That is a spawn gate, not an
+  orientation defect." That claim is refuted on the shipped data by the byte decode and the
+  production-frame observation in `## Findings (settled 2026-12-14)`: `T30`/`T31` burst exactly
+  those four spawners through `op 60` once the score word exceeds 49, and they are not capture
+  driven at all. What remain are only the visual items below.
 - The slope-aligned branch (`+0x25 & 1`) stays unported and unexercised: no shipped `Csac` type-11
   record takes it.
-- No retail frame was captured for the signs themselves; the orientation evidence is the C and the
-  shipped record bytes, not a pixel comparison.
+- No retail frame was captured for the signs themselves; the orientation evidence is the C, the
+  shipped record bytes and the screen pixels the port's `LevelScene.Render` submits, not a pixel
+  comparison against a real PS1 frame.
 - Kai's playtest in `tools/FcMainMenu` remains open until the `Csac` type-11 fix is played.
+
 

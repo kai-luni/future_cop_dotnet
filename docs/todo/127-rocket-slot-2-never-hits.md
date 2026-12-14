@@ -59,9 +59,15 @@ weapon of the default loadout, not an exotic pick.
 
 ## Status
 
-Code acceptance met (`RocketSlotHitTests` nine rows and `LeadDirectionSolverTests` green; the aim and
-damage-word mutation proof of Open re-run at `1873c7a`; retail Assets suite 4885 passed / 0 failed /
-0 skipped, exit 0); only Kai's personal playtest remains.
+Code acceptance met. The rocket-hit delivery (aim/lead/pursuit/damage-word chain) is unchanged and
+green. This round settled the remaining non-playtest Open items against the C: the two unported
+pursuit arms are documented unreachable for the shipped direct-shot family (negative verdict in
+Open); `CycleTarget` is covered through the production R1 input path
+(`FireButtonCycleMovesTheLockAndTheShotFollows`); and the outpost double damage is confirmed
+retail-faithful and pinned at 50 (the parent's `0x100` flag admits it to the collision grid). The
+delivery damage-word mutation was re-proven at this base (sha256 triple in Open). `RocketSlotHitTests`
+now ten rows green; full retail Assets 4948 passed / 0 failed / 0 skipped and Gpu 144/0/0, exit 0
+(`FcMainMenu` builds with 0 errors). Only Kai's personal playtest remains.
 
 In-game checklist - `tools/FcMainMenu`, Precinct Assault (`PA/CONFT.MIS`), solo, default loadout
 (`WeaponSlots.DefaultSlotIds` = `0x00, 0x10, 0x20`, so slot 2 is the second weapon):
@@ -70,7 +76,7 @@ In-game checklist - `tools/FcMainMenu`, Precinct Assault (`PA/CONFT.MIS`), solo,
    projectile leaves the muzzle towards the tank instead of along the walker axis, still turns onto the tank
    when it drives off after the shot, and the tank takes 25 damage per hit (it dies once its health is spent).
 2. Outpost: face an enemy outpost without a lock and fire slot 2. Must be seen: the outpost's health drops
-   per hit (50 in the port, see the double-amount note in Open).
+   50 per hit (retail-faithful double: parent + child both take message 11, see the settled note in Open).
 3. Sky Captain: fire slot 2 at the drone. Must be seen: its health gauge shortens and the drone reacts.
 
 ## Implementation
@@ -147,6 +153,16 @@ In-game checklist - `tools/FcMainMenu`, Precinct Assault (`PA/CONFT.MIS`), solo,
 - Full retail suite after the change: 4650 passed, 0 failed, 0 skipped (baseline 4648/0/0; the two new
   facts). Both counts are the numbers of those runs; the base `1873c7a` of this package measures
   4885/0/0 (see Status).
+- This round (base `a5971b4`, no source change to the delivery): added
+  `RocketSlotHitTests.FireButtonCycleMovesTheLockAndTheShotFollows` (the CycleTarget coverage of Open)
+  and tightened `FacingRocketHitReducesOutpostHealth` to `Assert.Equal(50, lost)` with the settled
+  retail-faithful-double comment. The cycle test spawns records 21/22 as stationary team-2 turrets via
+  `CsacUnitSpawner.ApplyCommandById(id, CommandQueueBurst, 1)`, steps the walker out of range once to
+  drop any spawn-time auto-lock (`PlayerAim.Validate`), then places both candidates nearly on the facing
+  axis (lateral `+0x1000`): the acquire cone is narrow (`PlayerAim.AcquireCone = 0xF9EE`), so a candidate
+  ~13° off-axis is rejected while a nearer-looking but wider one is not — on-axis placement makes the
+  nearer turret the deterministic first lock. `LevelScene.cs` is byte-identical to the base after the
+  reverted outpost-gate experiment (see Open).
 
 ## Open
 
@@ -161,11 +177,34 @@ In-game checklist - `tools/FcMainMenu`, Precinct Assault (`PA/CONFT.MIS`), solo,
   `StrategicDrone` rewrites the body's `F4`, so that stale scale word is not carried.
 - Whether a player loadout actually reaches a locked hover unit in play is still Kai's playtest
   question; the fire path itself now leads it, but no report covers a flying lock.
-- The target-velocity lead of `gGuidedProjectileUpdate.c:475-477` (serial newer than the shot's)
-  and the "target complete" drop of `:478-486` (`+0x324` halfword of a type 1 / 0x12 target) are
-  not ported; neither is reached by a lock on an existing unit.
+- The two unported pursuit arms of `gGuidedProjectileUpdate.c` are unreachable for the shipped
+  direct-shot family, so they stay unported (negative verdict; no production-path test can reach them):
+  - Target-velocity lead (`:474-475`, `if (p1->unk08 > self->unk08) gVectorAddScaled(...)`): the
+    extrapolation fires only when the bound lock's serial is NEWER than the shot's. Actions
+    `2/3/0x12/0x13/0x15` all route through `gSpawnDirectShot` (`gWeaponFireDispatch.c:183-232`), which
+    sets `unk30 = 1` with a lock / `0` without (`gSpawnDirectShot.c:107-108`); `gProjectileInit.c:187`
+    copies it to `unkE0` — never the seeking state `4` (`unk30 = 4` appears nowhere in `src/game`).
+    The only mid-flight re-bind of `unkC4` (`gFindNearestOpposingEntity`, `:312-325`) is gated on
+    `unkE0 == 4` (`:297`), which a direct shot never enters; the state-1/3 block only drops to `0`.
+    The lock is acquired before firing, so its serial (`++gEntityIdCounter`) is older than the shot's,
+    and the serial-match guard `:471` drops `p1` to `0` on a freed/respawned lock rather than re-binding
+    a newer one. Hence `p1->unk08 > self->unk08` is always false for shipped data.
+  - "Target complete" drop (`:482-486`, `+0x324` halfword of a type `1` / `0x12` target): the type guard
+    needs a player (`unk16 == 1`) or walker-proxy (`0x12`) lock. The port's production lock
+    (`LevelScene.LockCandidates`) offers only `SpawnedCsacUnit`, `CaptureObjective`, `ObjectiveChildPart`
+    and the Sky Captain target — never a player — so the guard is never satisfied. Retail's
+    `gFindNearestOpposingEntity.c:65-90` has no type filter, so a 2P opposing-player lock could reach it
+    in retail; the solo port does not model that lock. `Shot.Tick` (`src/FutureCop.View/Shot.cs:149-187`)
+    ports `:470-513` minus these two arms.
 - The lock is proven non-null in the menu level by `LockedRocketHitReducesTurretHealth`
-  (`LockedEntity` is the spawned turret of record 21); `CycleTarget` is still untested.
+  (`LockedEntity` is the spawned turret of record 21). `CycleTarget` is now covered through the
+  production input path: `RocketSlotHitTests.FireButtonCycleMovesTheLockAndTheShotFollows` drives the
+  R1 press edge (`WeaponInput.FireMask`; `gWeaponSlotInput.c:68-70` cycles via `func_8006C34C` before
+  any slot update) through `LevelScene.HeldPadWord`, asserts the lock moves from the nearer to the
+  farther of two stationary team-2 turrets (records 21/22, `gAcquirePlayerLockOnTarget.c:51-68`
+  excludes the current target and takes the next nearest), and that the slot-2 shot then aims at the
+  cycled lock point. No-op-ing the cycle wiring (`LevelScene.cs:492`) fails the row (RED, sha256
+  `236027bc…`); restoring it passes.
 - Mutation proof of the regression: reverting the aim to the facing axis fails both rows of
   `LockedRocketHitReducesTurretHealth`; zeroing the `ProjectileContact` amount word
   (`LevelScene.cs`, `shot.Definition.ObjWord00`) fails all six rows; not wiring `PursuitTarget`
@@ -178,8 +217,28 @@ In-game checklist - `tools/FcMainMenu`, Precinct Assault (`PA/CONFT.MIS`), solo,
   declaration this todo adds.
 - A neutral outpost is never locked, in retail as in the port: the record flags of every outpost
   of this mission carry bit 0, which `gFindNearestOpposingEntity` rejects (`unk24 & 0x20005`).
-  The outpost regression therefore fires along the facing axis. It observes 50 health lost per
-  hit: the outpost and its child part both take message 11 and the child forwards it to its
-  parent (`8002C584.c:86-87`). Retail's pair loop offers the projectile to every overlapping pair
-  too (`gProcessCellCollisionPairs`), but the grid bucketing of `80062614.c` is not modelled, so
-  the double amount is not confirmed against retail.
+  The outpost regression therefore fires along the facing axis. The 50 health lost per hit IS
+  retail-faithful (settled; behaviour left, pinned at 50). Retail's grid gate
+  `gBuildSingleViewObjectGrid.c:136-143` skips flag `4` but admits an entity on a coverage hit OR on
+  flag `0x100`; the stationary outpost parent carries `0x100` (record flags `0x00110148`,
+  `0x148 & 0x100 != 0`), so it enters the collision grid even without a coverage hit and is paired
+  with the projectile alongside its type-11 child. `gTestEntityPairCollision.c:96-99` delivers
+  message 11 to both paired entities, and the child also forwards its message 11 to the parent
+  (`gHandleType11EntityMessages.c:86-87`), so the parent takes 25 directly + 25 forwarded = 50.
+  Pinned by the unchanged-C/QEMU golden `child_pair_doubles_the_damage`
+  (`tests/host/outpost-retirement`: 3 shots of 100 -> health -100 = 600 = double; the harness offers
+  every live entity to the pair pass, and the parent's `0x100` confirms it is grid-eligible in full
+  retail, so the double is not a harness artefact). `FacingRocketHitReducesOutpostHealth` now asserts
+  `Assert.Equal(50, lost)`. Correction: the child-forwarding lines are
+  `gHandleType11EntityMessages.c:86-87` (`func_8002DEA8`), not the earlier `8002C584.c:86-87`
+  (`func_8002C584` is `gInitObjectFromDef`). The first attempt to "fix" the double by gating the
+  parent on flag `0x10` was a misreading of the grid gate (it is flag `4` / coverage / `0x100`, not
+  `0x10`) and broke 23 golden/scene tests; it was reverted, leaving `LevelScene.cs` byte-identical to
+  the base.
+- Delivery mutation re-proven at this base (`a5971b4`): swapping the projectile impact amount from
+  `shot.Definition.ObjWord00` (25) to `DamageWord` (0) in `LevelScene.DeliverShotContacts`
+  (`LevelScene.cs:3247`) fails six rows of `RocketSlotHitTests` (the turret, pursuit and outpost
+  damage rows; the four aim-only rows stay green), exit 1. sha256 triple of `LevelScene.cs`:
+  base/restored `c18dbe6a7f080b4e2cc7fe4856fd7b8cf686633e14ff5952bccbd72a28f540dd`, mutated
+  `47642b2d6e1d09827906cbf121a9341c8004ce9447c6c00efa3e9849ce80d2f9`, restored == base. GREEN after
+  restore: `RocketSlotHitTests` 10/0/0 and full Assets 4948/0/0, exit 0.

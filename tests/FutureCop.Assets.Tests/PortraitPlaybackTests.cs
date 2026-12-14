@@ -33,9 +33,14 @@ public class PortraitPlaybackTests
         return scene;
     }
 
-    /// <summary>One frame of retail time through the solo frame path (<c>gRunSoloSessionFrame</c>).</summary>
-    private static void AdvanceFrame(LevelScene scene, int ticks) =>
-        scene.AdvanceSoloFrame(ticks, 0, 0, AnalogPad.Digital);
+    /// <summary>One frame through the scene's solo or split production frame path.</summary>
+    private static void AdvanceFrame(LevelScene scene, int ticks)
+    {
+        if (scene.SecondPlayer is null)
+            scene.AdvanceSoloFrame(ticks, 0, 0, AnalogPad.Digital);
+        else
+            scene.AdvanceSplitFrame(ticks, 0, 0, AnalogPad.Digital, 0, AnalogPad.Digital);
+    }
 
     private static byte[] SentinelFrame()
     {
@@ -102,6 +107,44 @@ public class PortraitPlaybackTests
     }
 
     [MissionFact(M2C)]
+    public void PanelPaint_UsesPreviousCloseAtStartAndFrameTransition()
+    {
+        var banks = CanmPortraitBank.FindAll(File.ReadAllBytes(RetailMissions.Find(M2C)!));
+        var scene = CrimeWarScene();
+        scene.PurchasePads!.VmState.EventRing.Append(PortraitStreamId);
+
+        AdvanceFrame(scene, 1);
+        Assert.False(scene.PaintPortraitPanel(SentinelFrame(), 0));
+        AdvanceFrame(scene, 1); // close queues frame 0; this frame's submit precedes that close
+        Assert.True(scene.FrameSwitch);
+        var beforeStart = SentinelFrame();
+        Assert.False(scene.PaintPortraitPanel(beforeStart, 0));
+        Assert.All(beforeStart, b => Assert.Equal(Sentinel, b));
+
+        AdvanceFrame(scene, 1);
+        var first = SentinelFrame();
+        Assert.True(scene.PaintPortraitPanel(first, 0));
+        AssertSoloPanel(scene, first, banks[0], 0);
+        while (scene.Portrait!.Current == 0)
+        {
+            AdvanceFrame(scene, 1);
+            var frame = SentinelFrame();
+            Assert.True(scene.PaintPortraitPanel(frame, 0));
+            // Even when this close queues frame 1, its submit belongs to the next display.
+            AssertSoloPanel(scene, frame, banks[0], 0);
+        }
+        Assert.Equal(1, scene.Portrait!.Current);
+        // A second paint of the same frame must not expose the newly drained frame.
+        var repeat = SentinelFrame();
+        Assert.True(scene.PaintPortraitPanel(repeat, 0));
+        AssertSoloPanel(scene, repeat, banks[0], 0);
+        AdvanceFrame(scene, 1);
+        var second = SentinelFrame();
+        Assert.True(scene.PaintPortraitPanel(second, 0));
+        AssertSoloPanel(scene, second, banks[0], 1);
+    }
+
+    [MissionFact(M2C)]
     public void CrimeWarPortrait_PlaysEveryThirtyTicks_FromTheRequestRingToThePanel()
     {
         string mission = RetailMissions.Find(M2C)!;
@@ -135,19 +178,21 @@ public class PortraitPlaybackTests
         // :85 returns 1 while the bank lasts: gFrameSwitch (D_8009FAC8) is on.
         Assert.True(scene.FrameSwitch);
 
-        // The frame the panel shows: func_8001B4A8 drains the ring into VRAM, then the sprite of
-        // gEmitHudPanelSprite.c:113-121 copies it to (0xF4, 0xB2) because the switch is on.
+        // Frame 2's submit precedes this close: it drains frame 0 for the next frame, but
+        // the panel uses close 1's off switch (gRunSoloSessionFrame.c:206, gUpdateFrameCloseHud.c:47-50).
+        var beforeStart = SentinelFrame();
+        Assert.False(scene.PaintPortraitPanel(beforeStart, 0));
+        Assert.All(beforeStart, b => Assert.Equal(Sentinel, b));
+        AssertVramHoldsFrame(scene, banks[0], 0);
+        Assert.Equal(2, scene.HudLayout.Mode);
+        AdvanceFrame(scene, 1);
         var rgb = SentinelFrame();
         Assert.True(scene.PaintPortraitPanel(rgb, 0));
-        AssertVramHoldsFrame(scene, banks[0], 0);
         AssertSoloPanel(scene, rgb, banks[0], 0);
-        // func_800487CC:45-48 forced mode 2 on the frame switch's rising edge, which is the mode
-        // func_800486FC:49-51 requires before it emits the solo panel.
-        Assert.Equal(2, scene.HudLayout.Mode);
 
-        // :66-67 again: the index only moves once thirty ticks have passed, so ticks 2..30 repeat
-        // frame 0 and tick 31 is the first frame of index 1.
-        for (int tick = 3; tick <= 31; tick++)
+        // :66-67 again: the index only moves once thirty ticks have passed. The close at
+        // tick 32 queues frame 1, but the displayed panel still holds frame 0 until tick 33.
+        for (int tick = 4; tick <= 31; tick++)
         {
             AdvanceFrame(scene, 1);
             Assert.Equal(0, portrait.Current);
@@ -155,6 +200,11 @@ public class PortraitPlaybackTests
         }
         AdvanceFrame(scene, 1);
         Assert.Equal(1, portrait.Current);
+        var oldFrame = SentinelFrame();
+        Assert.True(scene.PaintPortraitPanel(oldFrame, 0));
+        AssertVramHoldsFrame(scene, banks[0], 1);
+        AssertSoloPanel(scene, oldFrame, banks[0], 0);
+        AdvanceFrame(scene, 1);
         var rgb1 = SentinelFrame();
         Assert.True(scene.PaintPortraitPanel(rgb1, 0));
         AssertVramHoldsFrame(scene, banks[0], 1);
@@ -168,6 +218,11 @@ public class PortraitPlaybackTests
             scene.PaintPortraitPanel(SentinelFrame(), 0);
         }
         Assert.Equal(banks[0].FrameCount, portrait.Current);
+        AssertVramHoldsFrame(scene, banks[1], 0);
+        var lastFirstChunk = SentinelFrame();
+        Assert.True(scene.PaintPortraitPanel(lastFirstChunk, 0));
+        AssertSoloPanel(scene, lastFirstChunk, banks[0], banks[0].FrameCount - 1);
+        AdvanceFrame(scene, 1);
         var rgb2 = SentinelFrame();
         Assert.True(scene.PaintPortraitPanel(rgb2, 0));
         AssertVramHoldsFrame(scene, banks[1], 0);
@@ -183,10 +238,13 @@ public class PortraitPlaybackTests
             scene.PaintPortraitPanel(SentinelFrame(), 0);
         }
         Assert.Equal(portrait.FrameTotal - 1, last);
-        // The same frame close that turned the switch off ran func_800487CC(:44-53): the cleared
-        // overlay timer with mode 2 makes the advance probe (:38-42) hold, so the mode cycles to 0
-        // and func_800486FC's gate (:49-51) drops the panel in the frame the bank ended.
+        // The falling edge updates the layout at this close, but its previous close's packet
+        // still draws the last frame (gUpdateFrameCloseHud.c:47-50; gSubmitRenderFrame.c:362).
         Assert.Equal(0, scene.HudLayout.Mode);
+        var lastFrame = SentinelFrame();
+        Assert.True(scene.PaintPortraitPanel(lastFrame, 0));
+        AssertSoloPanel(scene, lastFrame, banks[1], banks[1].FrameCount - 1);
+        AdvanceFrame(scene, 1);
         var rgbOff = SentinelFrame();
         Assert.False(scene.PaintPortraitPanel(rgbOff, 0));
         Assert.All(rgbOff, b => Assert.Equal(Sentinel, b));
@@ -284,6 +342,8 @@ public class PortraitPlaybackTests
         AdvanceFrame(scene, 1);   // the request
         AdvanceFrame(scene, 1);   // the module's chunks, then the frame-close step
         Assert.True(scene.FrameSwitch);
+        scene.PaintPortraitPanel(SentinelFrame(), 0); // drain close's queued frame at frame end
+        AdvanceFrame(scene, 1); // previous close is now the displayed panel
 
         // gEmitHudPanelSprite.c:71-73: a nonzero gStreamPreemptFlag[0] (D_8009F9B0) returns before
         // any packet is built, whatever the frame switch says.
@@ -302,6 +362,7 @@ public class PortraitPlaybackTests
     public void SplitScreenFrame_PaintsHalfThePortraitPerSubScreen()
     {
         var scene = CrimeWarScene();
+        var bank = CanmPortraitBank.FindAll(File.ReadAllBytes(RetailMissions.Find(M2C)!))[0];
         scene.AttachWalker(new MechBody { X = 0x200000, Y = 0, Z = 0x200000, Form = 0 });
         scene.EnableSecondPlayer();
         var ring = scene.PurchasePads!.VmState.EventRing;
@@ -309,28 +370,50 @@ public class PortraitPlaybackTests
         AdvanceFrame(scene, 1);   // the request
         AdvanceFrame(scene, 1);   // the module's chunks, then the frame-close step
         Assert.True(scene.FrameSwitch);
+        scene.PaintPortraitPanel(SentinelFrame(), 0); // drain close's queued frame
+        AdvanceFrame(scene, 1); // both faces use the previous close's pair in the port
 
         // gRunSessionFrame.c:274,307 emit both sub-screens unconditionally; gEmitHudPanelSprite.c:76-79
         // and :107-116 put 0x20 pixels at local x = 0x80 (u 0) and x = 0 (u 0x20) for a two-player
         // frame, and sub-screen 1 is drawn with the draw offset +0xA0 (gSubmitRenderFrame.c:251-289),
         // so its half lands at x = 0xA0 of the frame.
-        foreach (var (sub, x0, u0) in new[] { (0, 0x80, 0), (1, 0xA0, 0x20) })
+        CheckBothFaces(0);
+        while (scene.Portrait!.Current == 0)
         {
-            var rgb = SentinelFrame();
-            Assert.True(scene.PaintPortraitPanel(rgb, sub));
-            for (int y = 0; y < LevelScene.Height; y++)
-                for (int x = 0; x < LevelScene.Width; x++)
-                {
-                    int o = (y * LevelScene.Width + x) * 3;
-                    bool inside = x >= x0 && x < x0 + 0x20 && y >= 0xB2 && y < 0xB2 + 0x30;
-                    if (!inside)
+            AdvanceFrame(scene, 1);
+            scene.PaintPortraitPanel(SentinelFrame(), 0);
+            scene.PaintPortraitPanel(SentinelFrame(), 1);
+        }
+        Assert.Equal(1, scene.Portrait!.Current);
+        CheckBothFaces(0); // the live VRAM now holds frame 1, but both faces show frame 0
+        AssertVramHoldsFrame(scene, bank, 1);
+        AdvanceFrame(scene, 1);
+        CheckBothFaces(1);
+
+        void CheckBothFaces(int local)
+        {
+            // Verify against decoded retail data, not live VRAM, which paint also drains.
+            var decoded = bank.DecodeFrame(local, WveVlcTable.BuildDefault());
+            Assert.Equal(MdecDecodeStatus.Complete, decoded.Status);
+            foreach (var (sub, x0, u0) in new[] { (0, 0x80, 0), (1, 0xA0, 0x20) })
+            {
+                var rgb = SentinelFrame();
+                Assert.True(scene.PaintPortraitPanel(rgb, sub));
+                for (int y = 0; y < LevelScene.Height; y++)
+                    for (int x = 0; x < LevelScene.Width; x++)
                     {
-                        Assert.Equal(Sentinel, rgb[o]);
-                        continue;
+                        int o = (y * LevelScene.Width + x) * 3;
+                        bool inside = x >= x0 && x < x0 + 0x20 && y >= 0xB2 && y < 0xB2 + 0x30;
+                        if (!inside)
+                        {
+                            Assert.Equal(Sentinel, rgb[o]);
+                            continue;
+                        }
+                        int argb = decoded.Argb[(y - 0xB2) * 64 + u0 + x - x0];
+                        Assert.Equal((Expand5((argb >> 16) & 0xFF), Expand5((argb >> 8) & 0xFF),
+                            Expand5(argb & 0xFF)), (rgb[o], rgb[o + 1], rgb[o + 2]));
                     }
-                    var (r, g, b, _) = scene.Vram.SampleRgb(InGameHud.PanelTpage, 0, u0 + x - x0, 0xCC + y - 0xB2);
-                    Assert.Equal((r, g, b), (rgb[o], rgb[o + 1], rgb[o + 2]));
-                }
+            }
         }
     }
 }

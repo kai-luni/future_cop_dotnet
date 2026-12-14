@@ -8,7 +8,7 @@ namespace FutureCop.View;
 /// Camera of the level view: orbit around the mech pivot layered with the retail chase-camera
 /// preset state (<c>D_8009AEC4[0..6]</c> / <c>D_8009AD08</c>, <c>src/game/800569EC.c:232-246,305-513</c>).
 /// </summary>
-/// <param name="Yaw">Base orbit yaw in degrees about the world y axis.</param>
+/// <param name="Yaw">Orbit yaw in degrees, used only before this view has a chase record.</param>
 /// <param name="Elevation">Base elevation in degrees above the horizon.</param>
 /// <param name="Distance">Base eye distance from the pivot in model units (world units / 16).</param>
 /// <param name="PresetState">Retail chase-camera preset state <c>0..6</c> (<c>info-&gt;state</c>).</param>
@@ -223,6 +223,8 @@ public sealed partial class LevelScene
     /// pan is rotated by. Defaults to player 1's entity position and the yaw of player 1's own view
     /// record (<c>gRunGameFrameLoop.c:160-163</c>: the slot's <c>gCamera+0x20</c> through
     /// <c>gSelectViewRecord</c>), falling back to the last rendered angle before that camera exists.
+    /// While <see cref="CameraOverrideFocus"/> is set the position is that entity's instead
+    /// (<c>gRunGameFrameLoop.c:152-158</c>).
     /// </summary>
     public Func<(int X, int Z, int Angle)>? SoundListener { get; set; }
     private int _lastCameraAngle;
@@ -233,23 +235,97 @@ public sealed partial class LevelScene
     /// </summary>
     public Func<(int X, int Z, int Angle)>? SecondSoundListener { get; set; }
 
+    /// <summary>
+    /// The focus entity <c>D_8009F9A0</c> (<c>gFocusPositions[0]</c>): the scripted camera-override
+    /// object one of <c>gHandleCameraOverrideMsg</c>'s messages 2/6 handed to the global. While it is
+    /// set, every live slot's view record takes that entity's <c>+0x50/+0x58</c> instead of its
+    /// player entity's (<c>gRunGameFrameLoop.c:152-158</c> against <c>:160-163</c>) and the eye keeps
+    /// only its boom around that position (<c>gComputeCameraEye.c:117-124</c>). The port reads the
+    /// global on those two paths; the other retail consumers are not wired: the chase camera takes
+    /// the entity's heading, state and position (<c>gUpdateChaseCamera.c:275-281</c>), the scene pass
+    /// centres on it (<c>gRunViewScenePasses.c:80-84</c>) and the entity cull measures against it
+    /// (<c>gCullActiveEntitiesSplit.c:86-88</c>).
+    /// </summary>
+    public LiveEntity? CameraOverrideFocus { get; private set; }
+
+    /// <summary>
+    /// The focus transitions of <c>gHandleCameraOverrideMsg</c> (func_80039C58): message 2 hands
+    /// <paramref name="self"/> to the global unless its anim flags carry <c>0x40</c>
+    /// (<c>gHandleCameraOverrideMsg.c:104</c>), message 6 re-runs the same take or releases the global
+    /// when the object owns it and the <c>0x40</c> bit is set (<c>:120-127</c>), message 5 clears it
+    /// when it still points at <paramref name="self"/> (<c>:130</c>). The anim-flags word
+    /// (<c>obj+0xE0</c>) is an argument because the port has no anim-flag field.
+    /// </summary>
+    /// <remarks>
+    /// The handler is the type-80 object class (<c>EntityTypeDispatch.ResolveHandler</c>), and the
+    /// port has no producer for its messages: a type-80 Cact/Csac record is spawned as a generic
+    /// <see cref="SpawnedCsacUnit"/> and never runs func_80039C58, so shipped gameplay cannot set the
+    /// global yet. This entry point is the message path the handler will call.
+    /// </remarks>
+    public void SetCameraOverrideFocus(int message, LiveEntity self, uint animFlags = 0)
+    {
+        ArgumentNullException.ThrowIfNull(self);
+        bool release = (animFlags & 0x40) != 0;
+        switch (message)
+        {
+            case 2:
+                if (!release) CameraOverrideFocus = self;
+                break;
+            case 6:
+                if (ReferenceEquals(CameraOverrideFocus, self))
+                {
+                    if (release) CameraOverrideFocus = null;
+                }
+                else if (!release)
+                {
+                    CameraOverrideFocus = self;
+                }
+                break;
+            case 5:
+                if (ReferenceEquals(CameraOverrideFocus, self)) CameraOverrideFocus = null;
+                break;
+        }
+    }
+
     // gSetPositionAngleEntry (func_80045884, gSetPositionAngleEntry.c:39): (angle + 0x1000) % 0x1000.
     private static int NormalizeListenerAngle(int angle) => ((angle % 0x1000) + 0x1000) % 0x1000;
 
-    // gRunGameFrameLoop.c:160-163 hands gSetPositionAngleEntry the player entity's +0x50/+0x58 and
-    // the yaw of that player's own view record, so neither the rendered camera eye nor the orbit
-    // camera angle of a drawn frame is a listener source.
+    // gRunGameFrameLoop.c:152-163 hands gSetPositionAngleEntry either the focus entity's or the
+    // player entity's +0x50/+0x58 and the yaw of that slot's own view record, so neither the
+    // rendered camera eye nor the orbit camera angle of a drawn frame is a listener source.
     private (int X, int Z, int Angle) DefaultSoundListener()
     {
         int angle = ChaseCamera.HasCamera ? NormalizeListenerAngle(ChaseCamera.CameraYaw) : _lastCameraAngle;
-        return (MechWorld.X, MechWorld.Z, angle);
+        return FocusOrPlayerPosition(MechWorld.X, MechWorld.Z, angle);
     }
 
     private (int X, int Z, int Angle) DefaultSecondSoundListener(MechBody second)
     {
         int angle = SecondChaseCamera.HasCamera ? NormalizeListenerAngle(SecondChaseCamera.CameraYaw) : 0;
-        return (second.X, second.Z, angle);
+        return FocusOrPlayerPosition(second.X, second.Z, angle);
     }
+
+    // gRunGameFrameLoop.c:152-158: while gFocusPositions[0] is set the position pointer of every live
+    // slot is that entity's +0x50, not the player entity's; :160-163 is the player arm.
+    private (int X, int Z, int Angle) FocusOrPlayerPosition(int x, int z, int angle) =>
+        CameraOverrideFocus is { } focus
+            ? (focus.GroundPosition.X, focus.GroundPosition.Z, angle)
+            : (x, z, angle);
+
+    /// <summary>
+    /// The listener record <see cref="PlayWorldSound"/> mixes player 1's view with (D_800A1920[0]):
+    /// <see cref="SoundListener"/> when it is set, otherwise the ported default.
+    /// </summary>
+    public (int X, int Z, int Angle) ActiveSoundListener =>
+        SoundListener?.Invoke() ?? DefaultSoundListener();
+
+    /// <summary>
+    /// The second listener record of a split frame (D_800A1920[1]): <see cref="SecondSoundListener"/>
+    /// when it is set, otherwise <see cref="SecondPlayer"/>'s position and <see cref="SecondChaseCamera"/>'s
+    /// yaw.
+    /// </summary>
+    public (int X, int Z, int Angle) ActiveSecondSoundListener(MechBody second) =>
+        SecondSoundListener?.Invoke() ?? DefaultSecondSoundListener(second);
 
     /// <summary>
     /// func_80047284 notification for the world-position producers (enemy/turret fire
@@ -262,10 +338,10 @@ public sealed partial class LevelScene
     private void PlayWorldSound(int id, int x, int z, int arg)
     {
         if (SfxMixer is not { } mixer) return;
-        var (lx, lz, langle) = SoundListener?.Invoke() ?? DefaultSoundListener();
+        var (lx, lz, langle) = ActiveSoundListener;
         if (_secondPlayer is { } second && (_walkerWorld?.Players ?? 1) >= 2)
         {
-            var (lx2, lz2, langle2) = SecondSoundListener?.Invoke() ?? DefaultSecondSoundListener(second);
+            var (lx2, lz2, langle2) = ActiveSecondSoundListener(second);
             mixer.PlayPositionalEffect(unchecked((byte)id), x, z, lx, lz, langle, lx2, lz2, langle2);
         }
         else
@@ -305,13 +381,13 @@ public sealed partial class LevelScene
         ObjectRegistry.AllocPositionalSoundChannel = (sound, id, x, z) =>
         {
             if (SfxMixer is not { } mixer) return -1;
-            var (lx, lz, langle) = SoundListener?.Invoke() ?? DefaultSoundListener();
+            var (lx, lz, langle) = ActiveSoundListener;
             return mixer.AllocPositionalChannel(unchecked((byte)sound), id, x, z, lx, lz, langle);
         };
         ObjectRegistry.SetSoundChannelPosition = (_, x, z, channel) =>
         {
             if (SfxMixer is not { } mixer) return;
-            var (lx, lz, langle) = SoundListener?.Invoke() ?? DefaultSoundListener();
+            var (lx, lz, langle) = ActiveSoundListener;
             mixer.SetPositionalChannelPosition(channel, x, z, lx, lz, langle);
         };
         ObjectRegistry.StopSoundChannel = (_, channel) => SfxMixer?.StopPositionalChannel(channel);
@@ -400,6 +476,8 @@ public sealed partial class LevelScene
     private readonly DomeEffectPool _domePool = new();
     private WeaponSlots? _secondSlots;
     private IReadOnlyList<byte> _secondLoadout = WeaponSlots.DefaultSlotIds;
+    // gGameSession->unk5C != 0 (session.Split != 0): blocks shared co-op resupply gauges and halves
+    // player-damage camera shake (gApplyPlayerHealthDamage.c:126-128).
     private bool _sharedResupplyGaugesBlocked;
     private readonly Dictionary<WeaponPickup, LiveEntity> _pickupEntities = new();
     private bool _pickupsBoundToCsac;
@@ -1038,13 +1116,17 @@ public sealed partial class LevelScene
     }
 
     /// <summary>
-    /// The objective label words of one player's control block (+0xA4 index, +0xAE frames left).
+    /// The objective-label and camera words command 0x61 arms in one player's control block
+    /// (+0xA4 index, +0xAE frames left, +0xA6/+0xA7 preset slots, +0xAA blocked-view timer).
     /// <see cref="Owner"/> is the unit whose queue armed them; a replaced unit starts without a label.
     /// </summary>
     private struct HudLabelState
     {
         public int Index;
         public int Ticks;
+        public int Current;
+        public int Next;
+        public int Timer;
         public PlayerUnit? Owner;
     }
 
@@ -1064,6 +1146,25 @@ public sealed partial class LevelScene
             _ => (default(HudLabelState), null),
         };
         return unit is not null && state.Owner == unit ? (state.Index, state.Ticks) : default;
+    }
+
+    /// <summary>
+    /// The chase-camera words command 0x61 arms in the same control block: +0xA6 current preset
+    /// slot, +0xA7 next slot, +0xAA blocked-view timer (gDispatchQueuedPlayerCommands.c:91-93).
+    /// gUpdateChaseCamera.c:365-433 reads them as current/next/timer of the Info569EC view of the
+    /// same +0xAC block. The port's camera step (ChaseCameraState.StepTransform) keeps its own
+    /// spawn-initialized slot state, so these words record the command's writes; wiring them into
+    /// that camera state is a separate change outside this todo's file scope.
+    /// </summary>
+    public (int Current, int Next, int Timer) HudCameraWords(int side)
+    {
+        var (state, unit) = side switch
+        {
+            0 => (_hudLabel, _playerUnit),
+            1 => (_secondHudLabel, _secondPlayerUnit),
+            _ => (default(HudLabelState), null),
+        };
+        return unit is not null && state.Owner == unit ? (state.Current, state.Next, state.Timer) : default;
     }
 
     // gDispatchQueuedPlayerCommands (800585B8) runs inside each player entity's func_800588D4
@@ -1087,6 +1188,7 @@ public sealed partial class LevelScene
         {
             label.Owner = player;
             label.Index = label.Ticks = 0;
+            label.Current = label.Next = label.Timer = 0;
         }
         if (pads.QueuedCommandCount(player) != 0)
         {
@@ -1111,6 +1213,11 @@ public sealed partial class LevelScene
                     case 0x61:
                         label.Index = value;
                         label.Ticks = 900;
+                        // :91-93 also arms the chase-camera words of the same control block:
+                        // +0xA6 current slot = 1, +0xA7 next slot = 1, +0xAA blocked-view timer = 0.
+                        label.Current = 1;
+                        label.Next = 1;
+                        label.Timer = 0;
                         queue.RemoveAt(i);
                         break;
                     default:
@@ -1119,7 +1226,11 @@ public sealed partial class LevelScene
                 }
             }
         }
-        if (label.Ticks > 0) label.Ticks -= elapsed;
+        // gUpdateChaseCamera.c:341-350: the gate reads the stored s16 word (+0xAE is s16,
+        // gDrawInGameHud.c:12), the decrement subtracts the frame delta from (u16)cooldown,
+        // and the store writes only the low 16 bits back. An overshooting delta therefore
+        // stores the wrapped word, not the full negative int; the HUD reads it as s16.
+        if (label.Ticks > 0) label.Ticks = unchecked((short)((ushort)label.Ticks - elapsed));
     }
 
     public RadarReference? HudPartner(int side)
@@ -1498,6 +1609,26 @@ public sealed partial class LevelScene
         // (mode 2 on the rising edge) and the mode-2 gate decides whether the solo panel is emitted.
         if (_portrait is { } portrait)
         {
+            // Preserve the preceding close's panel and its drained texels before this close can
+            // enqueue another frame. Paint drains at frame end, after this hook in the port.
+            _displayPortraitSwitch = FrameSwitch;
+            _displayPortraitPanel = _panelShown;
+            if (_displayPortraitSwitch)
+            {
+                _displayPortraitVram ??= new Vram();
+                _displayPortraitCells ??= new byte[64 * 48 * 2];
+                var cells = Vram.Cells;
+                for (int y = 0; y < 48; y++)
+                    for (int x = 0; x < 64; x++)
+                    {
+                        ushort cell = cells[(CanmPortraitBank.VramY + y) * Vram.Width + CanmPortraitBank.VramX + x];
+                        int offset = (y * 64 + x) * 2;
+                        _displayPortraitCells[offset] = (byte)cell;
+                        _displayPortraitCells[offset + 1] = (byte)(cell >> 8);
+                    }
+                _displayPortraitVram.LoadRect(CanmPortraitBank.VramX, CanmPortraitBank.VramY,
+                    64, 48, _displayPortraitCells);
+            }
             _frameSwitch = portrait.Step(_purchaseFrameTime);
             _hudLayout.Update(0, _frameSwitch, ObjectRegistry.ScreenState);
             _panelShown = _hudLayout.Mode == 2 && _secondPlayer is null;
@@ -1668,7 +1799,9 @@ public sealed partial class LevelScene
     /// <summary>
     /// gCullActiveEntitiesSplit (<c>func_8004E248</c>, <c>gRunSessionFrame.c:226</c>) for the entity
     /// list and the placed elevators: the distance to the first player, or the smaller one to the
-    /// second player when that exceeds 0x21FFF (the focus override D_8009F9A0 is not modelled).
+    /// second player when that exceeds 0x21FFF. The focus override <c>D_8009F9A0</c> that
+    /// <c>gCullActiveEntitiesSplit.c:86-88</c> reads here is modelled (<see cref="CameraOverrideFocus"/>)
+    /// but only consumed by the listener records and the eye, so the cull keeps both player positions.
     /// </summary>
     private void CullActiveSplit()
     {
@@ -2464,17 +2597,36 @@ public sealed partial class LevelScene
     /// </summary>
     public int StreamPreemptFlag { get; set; }
 
+    private bool _displayPortraitSwitch;
+    private bool _displayPortraitPanel;
+    private Vram? _displayPortraitVram;
+    private byte[]? _displayPortraitCells;
+
     /// <summary>
     /// Paints the portrait panel of one sub-screen face (<c>gEmitHudPanelSprite</c>,
     /// <see cref="InGameHud.PaintPanelSprite"/>) into <paramref name="rgb"/>.
     /// </summary>
     /// <remarks>
-    /// The drain of the upload ring comes first: retail submits the ring in the sub-screen frame
-    /// (<c>func_8001B4A8</c>, <c>gSubmitRenderFrame.c:317-330</c>) before the HUD of that frame is
-    /// rasterised. One player goes through the frame-close gate of
-    /// <c>gUpdateFrameCloseHud.c:49-51</c> (mode 2, enable, one player); the split frame emits both
-    /// sub-screens unconditionally (<c>gRunSessionFrame.c:274,307</c>) and only
-    /// <see cref="InGameHud.PaintPanelSprite"/>'s own gates decide.
+    /// <para>
+    /// The drain of the upload ring comes first, then the panel. Retail drains it at the end of the
+    /// session frame - <c>gRunSoloSessionFrame.c:206</c> <c>gEndSubScreenFrame</c> calls
+    /// <c>func_8001B4A8(0)</c>, whose MDEC arm (<c>gSubmitRenderFrame.c:331-357</c>) runs for
+    /// <c>gPlayerCount == 1</c> - and only then reaches the frame-close hook that steps the portrait
+    /// and emits the panel (<c>gRunGameFrameLoop.c:179</c> <c>func_80027D70</c> ->
+    /// <c>gUpdateFrameCloseHud.c:47</c> and <c>:50</c>, drawn by the ordering-table submit of
+    /// <c>:362</c> on the next frame). The port retains the previous close's switch, solo gate and
+    /// drained portrait texels together before stepping again. Its frame-end paint still drains the
+    /// upload ring into live VRAM, but draws the retained pair rather than the new close's result.
+    /// </para>
+    /// <para>
+    /// One player goes through the frame-close gate of <c>gUpdateFrameCloseHud.c:49-51</c> (mode 2,
+    /// enable, one player); the split frame emits both sub-screens unconditionally
+    /// (<c>gRunSessionFrame.c:274,307</c>) and only
+    /// <see cref="InGameHud.PaintPanelSprite"/>'s own gates decide. Retail's split sub-screen 0 is
+    /// emitted before the <c>:308</c> step of the same frame and ended at <c>:275</c>, so its half
+    /// lags one frame behind sub-screen 1's; the port drains once, at the first face it paints, and
+    /// both halves use the retained pair.
+    /// </para>
     /// </remarks>
     /// <param name="rgb">Frame buffer, 320x240, 3 bytes per pixel.</param>
     /// <param name="subScreen">
@@ -2489,13 +2641,13 @@ public sealed partial class LevelScene
         _portrait?.Submit(Vram);
         if (_secondPlayer is not null)
         {
-            InGameHud.PaintPanelSprite(rgb, Vram, subScreen, playerCount: 2,
-                FrameSwitch, StreamPreemptFlag != 0, HudViewport.For(subScreen));
+            InGameHud.PaintPanelSprite(rgb, _displayPortraitVram ?? Vram, subScreen, playerCount: 2,
+                _displayPortraitSwitch, StreamPreemptFlag != 0, HudViewport.For(subScreen));
             return true;
         }
-        if (!_panelShown) return false;
-        InGameHud.PaintPanelSprite(rgb, Vram, subScreen: 0, playerCount: 1,
-            FrameSwitch, StreamPreemptFlag != 0);
+        if (!_displayPortraitPanel) return false;
+        InGameHud.PaintPanelSprite(rgb, _displayPortraitVram ?? Vram, subScreen: 0, playerCount: 1,
+            _displayPortraitSwitch, StreamPreemptFlag != 0);
         return true;
     }
 
@@ -2540,9 +2692,9 @@ public sealed partial class LevelScene
             Retired = OnPlayerRetired,
             FirstTeamRetirement = OnFirstTeamRetirement,
             SpawnTypeAtOwner = RecordPlayerSpawnTypeAtOwner,
-            // gApplyPlayerHealthDamage:130 -> gAddCameraShake (func_80057358): the clamped shake
-            // word feeds the chase camera charge, which gUpdateChaseCamera decays and jitters by.
-            Shake = (_, amount) => ChaseCamera.AddShake(amount),
+            // gApplyPlayerHealthDamage:126-130 -> gAddCameraShake (func_80057358): halve when unk5C != 0
+            // and feed the damaged entity's own chase camera charge.
+            Shake = ApplyPlayerShake,
             // func_8005A190: the gauge fill machine's edges play gPlayGaugeEdgeSound (func_8005A154).
             Gauge = OnPlayerGauge,
             // gRetirePlayerUnit:100 sound 0x41; retail gates it on gGameSession->active == 1
@@ -2594,6 +2746,8 @@ public sealed partial class LevelScene
             Retired = OnPlayerRetired,
             FirstTeamRetirement = OnFirstTeamRetirement,
             SpawnTypeAtOwner = RecordPlayerSpawnTypeAtOwner,
+            // gApplyPlayerHealthDamage:126-130 -> gAddCameraShake (func_80057358) on P2's own camera.
+            Shake = ApplyPlayerShake,
             // func_8005A190: the gauge fill machine's edges play gPlayGaugeEdgeSound (func_8005A154).
             Gauge = OnPlayerGauge,
             // gRetirePlayerUnit:100 sound 0x41, gated on gGameSession->active == 1 like P1's and
@@ -2612,6 +2766,18 @@ public sealed partial class LevelScene
         AttachSecondPlayer(body, actor.Id);
         _walkerWorld.Players = 2;
         UpdateCameraGroundAnchors();
+    }
+
+    /// <summary>
+    /// <c>gApplyPlayerHealthDamage</c> (<c>gApplyPlayerHealthDamage.c:126-130</c>): halves the
+    /// post-clamp shake amount when <c>gGameSession-&gt;unk5C != 0</c> and routes
+    /// <c>gAddCameraShake(object, max)</c> to the damaged player's own chase camera record
+    /// (<c>info-&gt;camera</c>, <c>gUpdateChaseCamera.c:292-294,516-541</c>).
+    /// </summary>
+    private void ApplyPlayerShake(PlayerUnit unit, int amount)
+    {
+        if (_sharedResupplyGaugesBlocked) amount /= 2;
+        (ReferenceEquals(unit, _secondPlayerUnit) ? SecondChaseCamera : ChaseCamera).AddShake(amount);
     }
 
     private void RecordPlayerSpawnTypeAtOwner(PlayerUnit unit, int column)
@@ -3111,7 +3277,10 @@ public sealed partial class LevelScene
             ChaseCamera.StepTransform(_walker.X, _walker.Y, _walker.Z, p1AimPoint, _walker.Angle, frameDelta, Map);
             // gUpdateChaseCamera decays the shake charge by the same elapsed the player update got
             // (800569EC.c:535-540); gApplyPlayerHealthDamage raised it earlier in this frame (:130).
-            ChaseCamera.DecayShake(ticks);
+            // That elapsed is the frame delta (gRunSoloSessionFrame.c:180/gRunSessionFrame.c:228
+            // broadcast it, gHandlePlayerEntityMsg.c:94-95 hands it on, gUpdatePlayerEntity.c:292
+            // forwards it), not the locomotion substeps the walker counts.
+            ChaseCamera.DecayShake(frameDelta);
         }
         if (secondFlags is { } secondPadWord && _secondPlayer is { } secondPlayer && (_walkerWorld?.Players ?? 1) >= 2
             && _secondPlayerUnit?.Dead != true)
@@ -3121,7 +3290,7 @@ public sealed partial class LevelScene
                 frozen: secondPlayer.Frozen != 0);
             SecondChaseCamera.StepTransform(secondPlayer.X, secondPlayer.Y, secondPlayer.Z,
                 (secondPlayer.X, secondPlayer.Y, secondPlayer.Z), secondPlayer.Angle, frameDelta, Map);
-            SecondChaseCamera.DecayShake(ticks);
+            SecondChaseCamera.DecayShake(frameDelta);
         }
         // gUpdateViewAnchorsOnScratchpad (func_80026E5C -> func_80066C9C): update per-view ground
         // anchors after each view's camera transform is final and before deferred spawns read them.
@@ -3611,29 +3780,56 @@ public sealed partial class LevelScene
     public readonly record struct PlacedPickup(Model? Model, int X, int Y, int Z);
 
     /// <summary>
-    /// Viewer mapping of the axis jitter of <c>gUpdateChaseCamera</c> (<c>gUpdateChaseCamera.c:516-533</c>,
-    /// <c>random &lt;&lt; 3</c> along the 4096-fixed camera axes +0x64/+0x58) onto the orbit camera:
-    /// yaw and elevation offsets in degrees, so a hit visibly kicks the rendered view while the
-    /// shake charge decays. A zero charge leaves the camera unchanged.
+    /// Test-only orbit-yaw control for the pre-239 digests and split geometry reference.
+    /// Restore only the drawn yaw source, never the listener, chase state or RNG. There is
+    /// no retail toggle; only FutureCop.Assets.Tests sets this internal property.
     /// </summary>
-    private const double ShakeDegreesPerJitter = 360.0 / 4096.0 * 8.0 / 16.0;
+    internal bool UseOrbitYawForTests { get; set; }
+
+    /// <summary>Compare a drawn frame with its unshaken translation, without changing simulation or RNG.</summary>
+    internal bool SuppressDrawnShakeForTests { get; set; }
 
     /// <summary>
-    /// Maps the jitter pair the last camera update drew (<see cref="ChaseCameraState.ShakeOffsets"/>)
-    /// onto the orbit camera, while the charge is live: <c>gUpdateChaseCamera.c:516-533</c> enters its
-    /// jitter block only when <c>info-&gt;shake != 0</c>. Retail draws both <c>func_80019668</c> values
-    /// inside the update, once per camera update (<c>gUpdatePlayerEntity.c:292</c>), so this
-    /// render-time mapping must not draw: it would add a pair per rendered view and shift the primary
-    /// stream (todo 247).
+    /// gDrawViewLayers.c:63-69 loads the selected record's +0x28 matrix. gSetCameraRotation.c:49-53
+    /// builds it from the yaw stored at +0x20 (gRunGameFrameLoop.c:156/162). The normal chase path
+    /// already eases and rate-limits heading + preset yaw, with heading = -1024 for flags &amp; 2
+    /// (gUpdateChaseCamera.c:353,433-438,459-490,512). Do not add the orbit or another preset yaw.
+    /// The right axis is (cos A, 0, -sin A) even at nonzero pitch (gBuildRotationMatrix.c:72-77;
+    /// gBuildViewMatrix.c:56 transposes, gGteLoadRotation.c:34-51 reads columns). Turn's right
+    /// axis is (cos θ, 0, sin θ), so θ = -A, consistent with gComputeCameraEye.c:169-181.
     /// </summary>
-    private static LevelCamera ApplyCameraShake(LevelCamera camera, ChaseCameraState chase)
+    private double DrawnViewYawDegrees(LevelCamera resolved, ChaseCameraState chase) =>
+        chase.HasCamera && !UseOrbitYawForTests ? -(chase.CameraYaw & 0xFFF) * 360.0 / 4096.0 : resolved.Yaw;
+
+    /// <summary>
+    /// gUpdateChaseCamera.c:512-533 moves the eye, not the orientation. Both shake terms are
+    /// world-space vectors along the recorded camera axes: +0x64 along the pitched up axis
+    /// (<c>_rotation[3..5]</c>) and +0x58 along the right axis (<c>_rotation[0..2]</c>), each
+    /// applied with the signed middle-product rounding of gVectorMulAdd (gUpdateChaseCamera.c:525-533).
+    /// Project the summed displacement into the viewer matrix instead of subtracting a raw
+    /// <c>&lt;&lt; 3</c> word from Tx: the two fixed-point products quantize per component, so the
+    /// shortcut differs once the world vector is rotated into the view (a lateral random of 1 at
+    /// yaw 0x200 gives retail (5,0,-6), which projects to 7, while the shortcut uses 8).
+    /// Reuse the pair from the update even if its charge decayed to zero afterwards.
+    /// </summary>
+    private Gte.Mat DrawnView(LevelCamera resolved, ChaseCameraState chase)
     {
-        if (chase.Shake == 0) return camera;
-        var (axis64, axis58) = chase.ShakeOffsets;
-        if (axis64 == 0 && axis58 == 0) return camera;
-        double yaw = ((camera.Yaw + axis64 * ShakeDegreesPerJitter) % 360.0 + 360.0) % 360.0;
-        double elevation = Math.Clamp(camera.Elevation + axis58 * ShakeDegreesPerJitter, 5.0, 85.0);
-        return camera with { Yaw = yaw, Elevation = elevation };
+        var view = ViewTransform.Turn(DrawnViewYawDegrees(resolved, chase), resolved.Elevation,
+            _mechCx, _mechCy, _mechCz, resolved.Distance);
+        if (SuppressDrawnShakeForTests) return view;
+        var axis64 = chase.ShakeAxis64Displacement;
+        var axis58 = chase.ShakeAxis58Displacement;
+        int dx = unchecked(axis64.X + axis58.X);
+        int dy = unchecked(axis64.Y + axis58.Y);
+        int dz = unchecked(axis64.Z + axis58.Z);
+        int Project(int row) => unchecked((int)(((long)view.W[row] * dx +
+            (long)view.W[row + 3] * dy + (long)view.W[row + 6] * dz) >> 16));
+        return view with
+        {
+            Tx = unchecked(view.Tx - Project(0)),
+            Ty = unchecked(view.Ty - Project(1)),
+            Tz = unchecked(view.Tz - Project(2)),
+        };
     }
 
     /// <summary>Renders one frame. Returns the number of drawn primitives.</summary>
@@ -3833,17 +4029,17 @@ public sealed partial class LevelScene
             ? null
             : new PickupItems(pickupField, new PlayerResupplyState(new WeaponSlots()));
         var origin = pass.Origin;
-        // View of the mech-local frame (model units, pivot = walker centre), applying the active
-        // retail chase-camera preset offset (D_8009AEC4[PresetState] / D_8009AD08, 800569EC.c:305-513)
-        // and the shake jitter of the current hit (gUpdateChaseCamera.c:516-533) of this view's
-        // chase camera.
-        var effective = ApplyCameraShake(camera.ResolvePreset(), chase);
-        var view = ViewTransform.Turn(effective.Yaw, effective.Elevation, _mechCx, _mechCy, _mechCz, effective.Distance);
+        // The caller still supplies elevation and distance with their preset offsets. Its
+        // resolved orbit yaw is only a fallback until the pass has a camera record.
+        var resolved = camera.ResolvePreset();
+        var view = DrawnView(resolved, chase);
         LastView = view;
-        // The yaw of the drawn view in 4096-step units (gSetPositionAngleEntry.c:39 stores
-        // (angle + 0x1000) % 0x1000). It reaches the listener record only as the pre-chase-camera
-        // fallback: D_800A1920[0].angle is the view record's own yaw (gRunGameFrameLoop.c:160-163).
-        _lastCameraAngle = unchecked((int)Math.Round(effective.Yaw * 4096.0 / 360.0)) & 0xFFF;
+        // The listener yaw of this view in 4096-step units (gSetPositionAngleEntry.c:39 stores
+        // (angle + 0x1000) % 0x1000): the view record's own yaw (gRunGameFrameLoop.c:160-163), the
+        // one angle the drawn matrix above is built from; the orbit yaw only before the record exists.
+        _lastCameraAngle = chase.HasCamera
+            ? NormalizeListenerAngle(chase.CameraYaw)
+            : unchecked((int)Math.Round(resolved.Yaw * 4096.0 / 360.0)) & 0xFFF;
 
         // Eye in mech-local model units: camera = A p + T/16 vanishes at the eye -> e = -A^T T / 16.
         double[] t = { view.Tx / 16.0, view.Ty / 16.0, view.Tz / 16.0 };
@@ -3852,9 +4048,16 @@ public sealed partial class LevelScene
         for (int i = 0; i < 3; i++) { ex -= A(i, 0) * t[i]; ey -= A(i, 1) * t[i]; ez -= A(i, 2) * t[i]; }
         // Mech-local model units -> world units (x16); the viewing player stands at the pass origin
         // with its local origin on the ground (world y up). The local frame is not rotated against
-        // the world.
-        var eye = (origin.X + (int)Math.Round(ex * 16), origin.Y + (int)Math.Round(ey * 16),
-            origin.Z + (int)Math.Round(ez * 16));
+        // the world. While the focus entity is set the base of that sum is the entity's +0x50/+0x58
+        // instead of the pass origin: gUpdateChaseCamera.c:275-281 takes the position of the focus
+        // object and gComputeCameraEye.c:117-124 drops its offset vector while the boom (the local
+        // sum here) stays, so the eye follows the entity the listener record names. The port's entity
+        // surface publishes the +0x50/+0x58 pair only, so the base keeps the pass's y (+0x54).
+        var eyeBase = CameraOverrideFocus is { } focus
+            ? (X: focus.GroundPosition.X, Z: focus.GroundPosition.Z)
+            : (X: origin.X, Z: origin.Z);
+        var eye = (eyeBase.X + (int)Math.Round(ex * 16), origin.Y + (int)Math.Round(ey * 16),
+            eyeBase.Z + (int)Math.Round(ez * 16));
         Eye = eye;
         var pivotWorld = (X: origin.X + _mechCx * 16, Z: origin.Z + _mechCz * 16);
 

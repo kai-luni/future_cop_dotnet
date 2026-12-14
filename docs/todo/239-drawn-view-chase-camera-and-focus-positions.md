@@ -113,3 +113,165 @@ Port, `src/FutureCop.View/LevelScene.cs:227-234` - the two public listener overr
   camera present (the seam of residual 3 keeps its meaning).
 - Restore byte-identically after each mutation, rebuild, and report the assets suite and the Gpu suite
   (the drawn view and the eye change) with 0 failed and 0 skipped.
+
+## Status
+
+PARTIAL, task 1 delivered. Task 1 (one yaw per live view) is committed as `dcb3729` and verified on
+that worktree: Assets 4972 passed / 0 failed / 0 skipped exit 0, Gpu 144/0/0 exit 0, `FcMainMenu`
+build exit 0. The mutation proof is the drawn yaw source itself: reverting `DrawnViewYawDegrees` to
+`resolved.Yaw` turns 25 of the 147 tests of the six affected groups red (exit 1), and restoring the
+file byte-identically (sha256 `7a54d4c8f980c826dfeb40ac69078bb51b37908a858a311fa8e19dd857f7bcc7`)
+with a rebuild returns all 147 green. Tasks 2-4 are as delivered in `9be8b91`; their message entry
+point still has no live take producer (see Open). The Problem and port excerpts above describe the
+pre-change state.
+
+Still open and therefore not a DONE: the take path has no ported producer, and Kai's window
+playtest has not happened. The `+0x64` elevation approximation named below was replaced in
+`661b58f` (drawn eye translated on the recorded pitched axis) and this rework closes the two
+remaining shake divergences (review finding): the charge now decays by the frame delta the
+camera update receives, and the `+0x58` term is the second `gVectorMulAdd` world vector instead
+of a raw `<< 3` Tx subtraction.
+
+## Implementation
+
+### Task 1: one yaw per live view
+
+- `gDrawViewLayers.c:63-69` selects the player's record and loads its matrix at +0x28.
+  `gSetCameraRotation.c:49-53` builds that matrix and stores the same yaw A at +0x20,
+  read for the listener at `gRunGameFrameLoop.c:156/162`. Spawn sets heading plus offset
+  (`gResetActorAndPlaceView.c:276-284`). On normal updates `gUpdateChaseCamera.c:353,433-438`
+  substitutes -1024 for heading when flags & 2 and eases toward heading plus preset yaw;
+  :459-490 wraps, chooses the short arc and limits the change before :512 sets rotation.
+  `RenderPassBody` therefore uses the pass's own recorded yaw once. The caller still supplies
+  preset-adjusted elevation and distance, and resolved orbit yaw **only before** a record exists.
+- **Sign:** for zero roll, even with pitch, the right axis of `gBuildRotationMatrix.c:72-77`
+  is (cos A, 0, -sin A). `gBuildViewMatrix.c:56` transposes; `gGteLoadRotation.c:34-51`
+  takes offsets 0, 12, 24 as the first GTE row. `ViewTransform.Turn` has right row
+  (cos θ, 0, sin θ), hence **θ = -A**, converting steps to degrees. The listener keeps A
+  modulo 4096. The draft's pitch-free forward/eye argument was wrong: in
+  `gComputeCameraEye.c:126-168,169-181`, scale depends on pitch and height, and X/Z are
+  base + (rz, rx) minus the rounded scale products with (sin A, cos A). The heading-rotated
+  offset cannot generally be omitted.
+- **Shake:** `gUpdateChaseCamera.c:512-533` sets rotation before applying zoom and then
+  the two eye displacements: `gVectorMulAdd(&local.out, &axis64, random1 << 3, ...)` and
+  `gVectorMulAdd(&local.out, &axis58, random2 << 3, ...)`, both 16.16 world direction vectors
+  with the signed middle-product rounding of `gVectorMulAdd.c:47-75`. The port keeps the
+  recorded pair (`ShakeOffsets`), projects the summed displacement into the viewer rows and
+  subtracts it from Tx/Ty/Tz; it does not change A. The charge decays by the same `elapsed`
+  the update received (`gUpdateChaseCamera.c:535-540`), which `gUpdatePlayerEntity.c:292`
+  forwards from the frame's message-6 payload (`gRunSoloSessionFrame.c:180`,
+  `gRunSessionFrame.c:228`, `gHandlePlayerEntityMsg.c:94-95`): the frame delta, not the
+  locomotion substeps. This proves yaw, pitch and the fixed-point eye displacement; a retail
+  screen capture of a shaken view is still not part of the evidence.
+
+### Task 1: projection attribution
+
+Reproduce the chase pins independently on `9be8b91`: use the same menu sessions, replay and
+feature masks, changing only the caller's yaw immediately before drawing to
+`-(CameraYaw & 4095) * 360.0 / 4096` (preset 0, no shake). These are port RGB/BGRX
+regression digests, not retail screenshots. Conversely, `UseOrbitYawForTests` is the
+**orbit-yaw control**: internal to View and visible to Assets.Tests, default false. Only the
+tests set it. It restores the old drawn yaw source without resetting the camera, simulation,
+listener or RNG. There is no gameplay switch. The complete historical pins remain beside
+the new ones (`orbit=true` or the explicit second draw).
+
+| Test group | C fact and changed observation | Control |
+|---|---|---|
+| LevelSceneRasterGolden | +0x28 follows +0x20. A at spawn/frame 120: CONFT 0/117, OVMP 1024/1178, not caller 30°. This reprojects every layer; the OVMP UV-seed union covers 2721 pixels. | Repeat each feature mask at orbit yaw, including the 5850-pixel UV union. Spawn the pad-sign camera at the original inspection angle; keep bounds. |
+| PeriodicParticleEmitter | Same matrix moves projected tiles, not their generator. CONFT: 66 queued, 43 pixels change; translucent overlaps require ordered blends. OVMP exposes 11 tile pixels. | Orbit reproduces old enabled/disabled hashes, 48 changed CONFT pixels and last-tile checks. |
+| SplitScreenView | Per-ID selection at :63 matters: P2's A is -2040, not P1's 0. Solo frame 30 uses 0 instead of 30°, changing RGB/BGRX and (packets, faces, cells) to (259,187,4). | Orbit restores both hashes and (265,162,4); independent solo references use each record's -A. Retain half isolation and clipping. |
+| MenuFlowCameraPreset | :353,438,459-490 mean preset fallback does not snap A. Drawn row and listener follow the intermediate yaw. | Original eye and matrix equality still required after easing settles. |
+| CsacUnitHeading | Spawn :283 supplies yaw, so the front tank inspection uses heading 0x800. | Same front view and distinct cyclic frames; no digest replaced. |
+| DeferredSceneProp | Spawn :283 sets A=-1024 for Turn(90°), then 0. | Original model-62 QEMU corner words and projected vertices unchanged. |
+| ChaseCameraShakeStream | :512-533 changes eye after rotation. A hit cannot rotate yaw. | Compare with an unhit frame, assert lateral Tx, viewer pitch, listener and repeat draw; no digest replaced. |
+
+### Tasks 2–4 (unchanged)
+
+- **Task 2, the focus state and its transitions.** `LevelScene.CameraOverrideFocus` is `D_8009F9A0`
+  (`gFocusPositions[0]`); `LevelScene.SetCameraOverrideFocus(message, self, animFlags)` is the
+  focus path of `gHandleCameraOverrideMsg` (func_80039C58): message 2 takes `self` unless
+  `animflags & 0x40` (`gHandleCameraOverrideMsg.c:104`), message 6 takes or releases on that bit
+  (`:120-127`), message 5 clears only the owning pointer (`:130`). `animflags` is an argument because
+  the port has no `obj+0xE0` field.
+- **Task 2, the position source.** `LevelScene.FocusOrPlayerPosition` feeds both
+  `DefaultSoundListener` and `DefaultSecondSoundListener`: while the global is set both slots take
+  `focus.GroundPosition` (`obj+0x50`/`+0x58`), otherwise the player entity of that slot
+  (`gRunGameFrameLoop.c:152-158` against `:160-163`). The yaw stays the slot's own view record
+  (`gCamera+0x20`, `:156`/`:162`).
+- **Task 3, the eye.** In `RenderPassBody` the eye keeps its boom and moves its base onto the same
+  entity (`gUpdateChaseCamera.c:275-281` takes the focus position, `gComputeCameraEye.c:117-124`
+  drops the offset vector). The base keeps the pass's y because the port's entity surface publishes
+  the `+0x50`/`+0x58` pair only.
+- **Task 4, the seams.** `ActiveSoundListener`/`ActiveSecondSoundListener` are the one resolution the
+  mixer calls (`PlayWorldSound`, the mover channel hooks) and the tests read, so an override still
+  wins over the chase camera and over the focus entity.
+- **Tests**, `tests/FutureCop.Assets.Tests/CameraOverrideFocusTests.cs`:
+  `FocusEntityTakesBothListenerRecordsAndTheDrawnEyeAndClearingRestoresThePlayers` (split scene on the
+  production spawn/frame path, both listener records, the drawn eye, the mixer of a real world
+  one-shot, then message 5 restoring the players),
+  `SoundListenerOverrideWinsOverTheFocusEntityAndTheChaseCamera` and
+  `FocusTakesAndDropsFollowTheCameraOverrideMessages`.
+- **Mutations** (each turned the named test red, source restored byte-identically to
+  sha256 `180f0852f831f318aa2724e071022a4e2dc45a54baf90a4bf53b77f7c67d16dc` and rebuilt with
+  `dotnet test`): M1 player position source only -> 2 red; M2 eye base only -> 1 red; M3 override
+  ignored -> 1 red; M4 message 2 without the `0x40` gate -> 1 red.
+
+### Task 1 verification
+
+Read-only checkout at `e1d383d`: ran the worktree projects with candidate Compile inputs
+and outputs redirected via MSBuild, not an installed commit. All counts below are
+passed/failed/skipped, Retail required. The same six original groups pass on `9be8b91`
+(0 · 125/0/0); the draft (1 · 96/29/0) goes green restoring
+**only** the orbit yaw expression (0 · 125/0/0). Restoring draft SHA-256
+`394110ae52c20be499a82cacb2655b2d8b6977ee3f986b4adb0686ad6a20d544` and rebuilding
+reproduces 1 · 96/29/0. The parent replay independently reproduced all
+25 distinct new SHA-256 pins. No old digest was dropped.
+
+Four tests isolate solo/split sign and slot, pre-record fallback, preset easing and hit
+shake. Before and after each mutation, LevelScene.cs SHA-256 was
+`7a54d4c8f980c826dfeb40ac69078bb51b37908a858a311fa8e19dd857f7bcc7`.
+Each arm and each restoration rebuilt via dotnet test.
+
+| Mutation | Mutant SHA-256 prefix | Exit · P/F/S | Restore exit · P/F/S |
+|---|---|---|---|
+| Orbit yaw instead of A | `035fee3cf44c` | 1 · 1/3/0 | 0 · 4/0/0 |
+| +A instead of -A | `9d2a2027af7b` | 1 · 2/2/0 | 0 · 4/0/0 |
+| P1 record for both passes | `4d6c2d590599` | 1 · 3/1/0 | 0 · 4/0/0 |
+| Omit +0x58 Tx shift | `6bbca36329c3` | 1 · 3/1/0 | 0 · 4/0/0 |
+| Restore draft +0x64 yaw kick | `b6b9abf22b41` | 1 · 3/1/0 | 0 · 4/0/0 |
+| Use +0x58 for viewer elevation | `94a80d3a8afa` | 1 · 3/1/0 | 0 · 4/0/0 |
+| Ignore missing record | `8391fd26bbfc` | 1 · 3/1/0 | 0 · 4/0/0 |
+
+Candidate: six groups 0 · 147/0/0; including shake, focus and hit feedback
+0 · 156/0/0. Full Assets 0 · 4972/0/0; Gpu 0 · 144/0/0; FcMainMenu
+build 0. The first redirected Assets run (1 · 4941/31/0) lacked the expected
+relative build/tools/tests paths. Re-ran with the actual worktree fixtures at the
+expected output depth, without changing tests or candidate code.
+
+At PS1 reference `76bbd148`, sandbox SIGSYS blocked GCC. The existing QEMU binaries
+(not freshly rebuilt) passed leaf_math, leaf_scene, leaf_hud_r4 and env (58 reference
+vectors; 59 using the port file). EnvironmentVectorTests ran 50/0/0; the
+TRANSPOSE, MULMV, VIEW and XF1D4 rows are not in that .NET class. No hardware claim.
+
+## Open
+
+- **Task 1 delivered** (`dcb3729`), the `+0x64` elevation approximation replaced in `661b58f`
+  and the two remaining shake divergences closed in the review rework: decay uses the frame
+  delta the camera update receives (`gUpdateChaseCamera.c:535-540` via
+  `gUpdatePlayerEntity.c:292`) and the `+0x58` term is the second `gVectorMulAdd` world vector
+  (`ShakeAxis58Displacement`) projected like the `+0x64` one. Regression:
+  `IrregularFrameDecaysTheShakeByTheFrameDeltaNotByTheLocomotionSubsteps` and the drawn-shift
+  assertions of `ChaseCameraShakeRoutingTests`/`ChaseCameraShakeStreamTests` (both use the
+  projected pair, not the raw `<< 3` word). Mutations: decay back to the substep ticks -> 4
+  failed (the new test among them); lateral term back to the `Axis58 << 3` Tx shortcut -> 1
+  failed (63 vs 64, the fixed-point rounding difference); both restored byte-identically,
+  `LevelScene.cs` sha256 `6a4b78c1f36e05edb1b8fa82b634e1ed4b7ce8c0f98e922c6ab54a172f0a4b01`,
+  full Assets suite 4991/0/0 exit 0.
+- **The take path has no ported producer.** `EntityTypeDispatch.ResolveHandler` maps type 80 to
+  `EntityHandlerKind.CameraOverride`, but no port class runs func_80039C58: a type-80 Cact/Csac
+  record is spawned as a generic `SpawnedCsacUnit`, so no shipped mission sets the global.
+  `SetCameraOverrideFocus` is the message path that handler will call; porting the handler itself
+  (messages 2/5/6 over `func_80050E0C`/`func_80050D14`, both live as `RailPathMover`) is still open.
+- The cull (`gCullActiveEntitiesSplit.c:86-88`), the chase camera's own override arm
+  (`gUpdateChaseCamera.c:275-281`) and the scene-pass centre (`gRunViewScenePasses.c:80-84`) do not
+  read the global yet.
