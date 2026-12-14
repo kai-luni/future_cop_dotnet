@@ -173,6 +173,94 @@ public sealed class EnemyWeaponRayMuzzleTests
     }
 
     /// <summary>
+    /// Retail CONFT drone 287's initialized body slot (key 7, type 12) acquires the real player
+    /// and fires through the solo-frame scheduler. The walker is parked beyond a retail wall;
+    /// the drone's position and flight state are pinned just before it on each frame. The model's
+    /// muzzle clears the face on the first fire; a body-start ray is blocked. The next fire is a
+    /// blocked-ray control. TargetMessage is recorded by EnemyWorld, but the scene's current
+    /// target-message callback is a no-op, so this does not claim player damage.
+    /// </summary>
+    [ConftFact]
+    public void CaptainType12_UsesMuzzleVerdictForTargetMessage()
+    {
+        var scene = new LevelScene(LevelSceneRetirementTests.FindMission()!);
+        scene.EnableMechMovement();
+        scene.EnableFiring();
+        var sky = scene.SkyCaptain!;
+        var drone = sky.Drone!;
+        var env = sky.AttackEnv;
+        var slot = drone.BodySlot;
+        Assert.Equal(287, sky.Record!.Id);
+        Assert.Equal(7, slot.Definition!.Key);
+        Assert.Equal(12, slot.Definition.Type);
+
+        var (origin, face) = FindZWall(scene.Map);
+        var body = new Vec3(origin.X, origin.Y, face.Z - 0x800);
+        var walker = scene.Walker!;
+        walker.X = body.X; walker.Y = body.Y; walker.Z = body.Z + 0x2000;
+        walker.AxisX = walker.AxisY = walker.AxisZ = walker.VelocityY = 0;
+        scene.AttachWalker(walker);
+
+        // Observe the unchanged production transform and map binding; neither result is substituted.
+        var transform = env.TransformPartVertex!;
+        AttackSlot? lastSlot = null;
+        (int X, int Y, int Z) muzzle = default;
+        env.TransformPartVertex = (s, a) =>
+        {
+            lastSlot = s;
+            return muzzle = transform(s, a);
+        };
+        var traces = SpyOnTraceMapRay(env);
+        var trace = env.OnTraceMapRay!;
+        var samples = new List<(RayTrace Ray, (int X, int Y, int Z) Muzzle, EnemyEntity Target)>();
+        env.OnTraceMapRay = (a, t, from) =>
+        {
+            int result = trace(a, t, from);
+            if (ReferenceEquals(lastSlot, slot)) samples.Add((traces[^1], muzzle, t));
+            return result;
+        };
+
+        for (int frame = 0; frame < 100 && samples.Count == 0; frame++)
+        {
+            drone.Body.Pos[0] = drone.Body.DC[0] = drone.Drone.Pos[0] = body.X;
+            drone.Body.Pos[1] = drone.Body.DC[1] = drone.Drone.Pos[1] = body.Y;
+            drone.Body.Pos[2] = drone.Body.DC[2] = drone.Drone.Pos[2] = body.Z;
+            drone.Body.FA = 0;
+            Frame(scene);
+        }
+
+        var first = Assert.Single(samples);
+        Assert.Single(env.TracerBeams);
+        Assert.Equal(scene.Actor.Id, first.Target.Id);
+        Assert.Same(first.Target, slot.Target18);
+        Assert.Same(first.Target, Assert.Single(env.TargetMessages));
+        Assert.Equal(first.Muzzle, first.Ray.From);
+        Assert.NotEqual(first.Ray.Body, first.Ray.From);
+        Assert.Equal(0, first.Ray.Result);
+        Assert.Equal(0, RayResult(scene.Map, first.Muzzle, first.Ray.To));
+        Assert.NotEqual(0, RayResult(scene.Map, first.Ray.Body, first.Ray.To));
+
+        // Continue with the same unaltered production slot and bindings. When the next tracer is
+        // blocked, it must not deliver another message to the player.
+        for (int frame = 0; frame < 100 && samples.Count < 2; frame++)
+        {
+            drone.Body.Pos[0] = drone.Body.DC[0] = drone.Drone.Pos[0] = body.X;
+            drone.Body.Pos[1] = drone.Body.DC[1] = drone.Drone.Pos[1] = body.Y;
+            drone.Body.Pos[2] = drone.Body.DC[2] = drone.Drone.Pos[2] = body.Z;
+            drone.Body.FA = 0;
+            Frame(scene);
+        }
+        Assert.Equal(2, samples.Count);
+        Assert.Equal(2, env.TracerBeams.Count);
+        var blocked = samples[1];
+        Assert.Same(first.Target, blocked.Target);
+        Assert.Equal(blocked.Muzzle, blocked.Ray.From);
+        Assert.NotEqual(0, blocked.Ray.Result);
+        Assert.Equal(blocked.Ray.Result, RayResult(scene.Map, blocked.Muzzle, blocked.Ray.To));
+        Assert.Single(env.TargetMessages);
+    }
+
+    /// <summary>
     /// The clear-line-of-sight veto of 8005F6E8.c:397-401 on the scene's own bindings: the Sky
     /// Captain's slot fires only when the segment from the muzzle to the target's +0x5C is clear.
     /// The arrangement pins the drone's body 2048 units in front of a modeled wall face, so its

@@ -235,18 +235,26 @@ two sides actually show:
   `(600952,16677,739514)`, pair `(598032,15584,741504)`. The cached production slot targets were
   also id 12. The differential rerun is supplemental port evidence, not original execution or
   proof of mode-3 behavior.
-- The fire ray is a separate, confirmed source-level gap: `gFireEntityWeapon.c:191,328,398`
+- The fire ray was a separate source-level gap at `22742456`: `gFireEntityWeapon.c:191,328,398`
   traces from the transformed **muzzle**, not either the body position or its pair centre.
-  `EnemyWeaponFire` passes only `(actor,target)` to `OnTraceMapRay`; the Sky Captain map binding
-  traces from `actor.Vec5C`, currently the body. On a controlled `AdvanceSoloFrame` sweep with
+  At that base `EnemyWeaponFire` passed only `(actor,target)` to `OnTraceMapRay`, and the Sky Captain
+  map binding traced from `actor.Vec5C`, then the body. On a controlled `AdvanceSoloFrame` sweep with
   the drone pinned relative to the player, at tick 1518 the actual type-12 ray origin was
   `(582623,17920,731891)`, muzzle `(584880,17824,728576)`, computed pair centre
   `(586128,18960,731392)`, target endpoint `(582100,7424,739062)`. The port map ray returned 0
   from the body, 0 from the computed pair centre, but 2 from the muzzle. The type-12 path sends
   the target message only on zero (`gFireEntityWeapon.c:328–335`). These alternative rays were
   evaluated by the port's map ray, not original C; the controlled positioning does not identify
-  a natural retail encounter. Substituting the pair centre would not fix this example. Correcting
-  the shared fire-ray API and all affected callers is outside the authorized files for this task.
+  a natural retail encounter. Substituting the pair centre would not fix this example.
+- The subsequent fire-ray change passes the transformed muzzle through the shared API at both
+  `EnemyWeaponFire.cs:176,229`. `CaptainType12_UsesMuzzleVerdictForTargetMessage` drives the
+  unmodified CONFT record-287 body slot (key 7, type 12) through `AdvanceSoloFrame`: with drone
+  position and flight state pinned and the player parked around a retail wall, the first muzzle ray
+  is clear and the body ray blocked. The slot acquires player 12, spawns a tracer and records the
+  target message. Its next blocked tracer records no additional message. The scene callback for that
+  message is a no-op, so this is dispatch evidence, not player-damage or retail-execution evidence. Reverting
+  only the type-12 start to the body makes the target-message assertion fail (1 failed, 2 passed);
+  reverting only the direct-shot start fails the other two tests (2 failed, 1 passed).
 
 ## Open
 
@@ -262,15 +270,10 @@ two sides actually show:
   `CollisionCoord.FromModel` still uses frame 0. No global correction is claimed.
 - **Drone attack-world view:** CONFT's mode-1 search does not use the seeker's `+0x5C`; other
   modes, especially mode 3, remain unverified on a naturally reached drone production path.
-  The active weapon-ray binding uses body position where C uses the muzzle; fix and prove that
-  shared API/caller issue in an authorized follow-up, not by substituting the pair centre.
-  Verified at this base: `gFireEntityWeapon.c:328` traces `gTraceMapRay(pos, s1 + 0x5C, ...)` where
-  `pos` was filled by the `gTransformPartVertex((u8 *)a1 + 0x28, a0->unk23, pos)` muzzle transform at
-  `:191`, while the port's `EnemyWorld.TraceMapRay` passes `actor.Vec5C` at both ends
-  (`LevelSceneArmy.cs:73-88`, callers `EnemyWeaponFire.cs:176,227`). So the C ray starts at the
-  barrel end and the port's at the body, which shifts both the clear-LOS test and the tracer hit
-  point. Narrow: the damage path of record 26 is unaffected (it resolves through the pair contact
-  pass measured above), so this needs its own todo rather than a change here.
+  The independent fire-ray start-point divergence at `gFireEntityWeapon.c:328,398` was corrected
+  through the shared muzzle API, with separate type-12 and direct-shot mutation coverage above.
+  Record 26's damage path resolves through the pair contact pass measured above; the controlled
+  fire-ray fixtures do not identify the reported playtest encounter.
 - A pure geometric miss could not be arranged through the production path; retail's miss (case C),
   owner gate (D), `+0x24` `0x80` guard (E), and part miss (F) are covered by the original-side
   probe only.
