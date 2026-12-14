@@ -144,11 +144,73 @@ public sealed class RocketSlotHitTests
 
         Fly(scene, weapons, shot);
 
-        // The outpost and its child part both take message 11 (the child forwards it to the parent,
-        // 8002C584.c:86-87), as retail's pair loop offers the projectile to every overlapping pair.
+        // The 50 (double) is retail-faithful, not a port artefact. Retail's grid gate
+        // (gBuildSingleViewObjectGrid.c:136-143) skips flag 4 but admits an entity on a coverage hit
+        // OR on flag 0x100; the stationary outpost parent carries 0x100 (record flags 0x00110148,
+        // 0x148 & 0x100 != 0), so it enters the collision grid even without a coverage hit and is
+        // paired with the projectile alongside its type-11 child. gTestEntityPairCollision.c:96-99
+        // delivers message 11 to both paired entities, and the child also forwards its message 11 to
+        // the parent (gHandleType11EntityMessages.c:86-87), so the parent takes 25 directly + 25
+        // forwarded = 50. Pinned by the unchanged-C/QEMU golden child_pair_doubles_the_damage
+        // (tests/host/outpost-retirement: 3 shots of 100 -> health -100 = 600 = double). Todo 127.
         int lost = health - outpost.Health;
-        Assert.True(lost >= 25 && lost % 25 == 0, $"outpost lost {lost} health");
+        Assert.Equal(50, lost);
         Assert.Empty(weapons.Shots);
+    }
+
+    /// <summary>
+    /// Todo 127: the fire button (R1) press edge cycles the lock through the production input path
+    /// (gWeaponSlotInput.c:68-70 calls func_8006C34C gAcquirePlayerLockOnTarget before any slot update;
+    /// gAcquirePlayerLockOnTarget.c:51-68 excludes the current target and takes the next nearest), and
+    /// the firing path then aims at the cycled lock. Two stationary team-2 turrets sit ahead of the
+    /// walker: the auto-acquire takes the nearer one, the R1 edge excludes it and takes the other, and
+    /// the slot-2 shot flies the normalize(lockPoint - muzzle) line of gWeaponFireDispatch.c:170-176 to
+    /// the new lock's +0x5C centre - not the old one.
+    /// </summary>
+    [ConftFact]
+    public void FireButtonCycleMovesTheLockAndTheShotFollows()
+    {
+        var scene = new LevelScene(LevelSceneRetirementTests.FindMission()!) { EnableCsacSpawner = true };
+        scene.EnableMechMovement();
+        scene.EnableFiring();
+        var weapons = scene.Weapons!;
+        Assert.True(scene.CsacSpawner!.ApplyCommandById(21, CsacUnitSpawner.CommandQueueBurst, 1));
+        Assert.True(scene.CsacSpawner!.ApplyCommandById(22, CsacUnitSpawner.CommandQueueBurst, 1));
+        Frame(scene);
+        var nearer = Assert.Single(scene.CsacSpawner.SpawnedUnits.Where(u => u.RecordId == 21));
+        var farther = Assert.Single(scene.CsacSpawner.SpawnedUnits.Where(u => u.RecordId == 22));
+        var walker = scene.Walker!;
+        walker.Angle = 0;
+        walker.AxisX = 0;
+        walker.AxisZ = 0x10000;
+        int baseX = walker.X, baseZ = walker.Z;
+        // Both ahead on the facing axis, only 0x1000 to the side so they sit well inside the narrow
+        // 0xF9EE acquire cone; the nearer one is strictly closer, so the auto-acquire takes it whatever
+        // the iteration order.
+        (nearer.X, nearer.Y, nearer.Z) = (baseX + 0x1000, walker.Y, baseZ + 0xC000);
+        (farther.X, farther.Y, farther.Z) = (baseX + 0x1000, walker.Y, baseZ + 0x10000);
+        // A spawn-time auto-acquire may already hold a lock at the record positions. Step the walker
+        // out of the 0x18000 box so gUpdatePlayerTargetLock (PlayerAim.Validate) drops it, then back,
+        // so the acquire re-runs on the placed positions and takes the strictly nearer turret.
+        walker.X = baseX + 0x40000;
+        Frame(scene);
+        walker.X = baseX;
+        for (int i = 0; i < 3; i++) Frame(scene);
+        Assert.Same(nearer, weapons.LockedEntity!.Invoke());
+
+        // The production cycle command: the R1 press edge (WeaponInput.FireMask), not a direct API call.
+        scene.HeldPadWord = WeaponInput.FireMask;
+        Frame(scene);
+        scene.HeldPadWord = 0;
+        Assert.Same(farther, weapons.LockedEntity!.Invoke());
+
+        // The firing path consumes the cycled lock: the shot aims at its centre, not the old target's.
+        var shot = Fire(weapons, scene, reserveHalf: false);
+        Assert.Same(farther, weapons.LockedEntity!.Invoke());
+        var lockPoint = scene.HudLockedTarget!.Value;
+        var expected = new[] { lockPoint.X - shot.Muzzle.X, lockPoint.Y - shot.Muzzle.Y, lockPoint.Z - shot.Muzzle.Z };
+        MechMath.Normalize(expected);
+        Assert.Equal(expected, shot.Direction);
     }
 
     /// <summary>Registry id whose two halves are both action 2 (tACT 0x46, model 45, step 10240).</summary>
