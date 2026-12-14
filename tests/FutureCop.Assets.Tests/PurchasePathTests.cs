@@ -51,8 +51,8 @@ public sealed class PurchasePathTests
         int.Parse(s, NumberStyles.AllowLeadingSign, CultureInfo.InvariantCulture);
 
     [Fact]
-    public void GoldenFixtureHasAllSixteenPurchaseCases() =>
-        Assert.Equal(16, GoldenRows().Count());
+    public void GoldenFixtureHasAllSixteenPurchaseCasesAndTheOp47Case() =>
+        Assert.Equal(17, GoldenRows().Count());
 
     [Theory]
     [MemberData(nameof(GoldenRows))]

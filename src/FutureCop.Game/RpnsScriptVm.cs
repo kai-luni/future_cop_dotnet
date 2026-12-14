@@ -176,6 +176,21 @@ public sealed class RpnsVmState
     /// <summary>Invoked by op 56 when <c>c != 0</c> (<c>func_8004DC64</c>, <c>80069D68.c:382-384</c>): (tag, op, arg).</summary>
     public Action<int, int, int>? OnCommandByTag { get; set; }
 
+    /// <summary>
+    /// Invoked by op 47 when <c>b == 0</c> (<c>ent-&gt;update(0xC, ent, a, 0)</c>,
+    /// <c>80069D68.c:373-374</c>): (script-owning entity, argument). The answer is pushed as the
+    /// signed result of the query. <c>entity</c> is null where the caller has no entity to ask.
+    /// </summary>
+    public Func<LiveEntity?, int, int>? OnSelfMessageQuery { get; set; }
+
+    /// <summary>
+    /// Invoked by op 47 when <c>b != 0</c> (<c>gSendMessageByTag(b, a)</c>, <c>func_8004DE80</c>,
+    /// <c>80069D68.c:375-377</c>): (tag, argument). The answer of the first matching entity is pushed;
+    /// a tag without a match answers 0. Distinct from <see cref="OnCommandByTag"/>, which queues a
+    /// command instead of returning a value.
+    /// </summary>
+    public Func<int, int, int>? OnQueryMessageByTag { get; set; }
+
     /// <summary>Invoked by op 57 (<c>func_8004DD68</c>, <c>80069D68.c:389-391</c>): (group, op, arg).</summary>
     public Action<int, int, int>? OnCommandByGroup { get; set; }
 
@@ -260,7 +275,8 @@ public static class RpnsScriptVm
     /// <param name="arg2">Optional initial stack value pushed when &gt;= 0 (<c>80069D68.c:172-175</c>).</param>
     /// <param name="entity">
     /// Script-owning entity <c>ent</c> (<c>80069D68.c:159</c>); ops 14/15 tag their stream request
-    /// with it (<c>:308-313</c>). Null when the caller has no entity to tag.
+    /// with it (<c>:308-313</c>) and op 47 asks it the zero-tag message-12 query (<c>:373-374</c>).
+    /// Null when the caller has no entity to tag or query.
     /// </param>
     /// <returns>1 for an empty script, 0 when disabled, or the final top-of-stack word.</returns>
     public static int Execute(ReadOnlySpan<byte> script, RpnsVmState state, int arg1 = 0, int arg2 = -1, object? entity = null)
@@ -425,9 +441,21 @@ public static class RpnsScriptVm
                 case 61: state.OnSpawnerCommandByGroup?.Invoke(c, b, a); break; // 80069D68.c:398-400: gSendSpawnerCommandByGroup
                 case 62: state.OnSceneNodeCommandById?.Invoke(c, b, a); break; // 80069D68.c:401-403: gSendSceneNodeCommandById
 
+                // Entity message query (80069D68.c:372-378): with b == 0 the script-owning entity
+                // answers <c>ent-&gt;update(0xC, ent, a, 0)</c>, otherwise the first D_8009FA40 entry
+                // whose +0x14 tag matches answers through gSendMessageByTag(b, a) (func_8004DE80).
+                // Both push the signed callback result, so a miss pushes 0 rather than a queued command.
+                case 47:
+                    if (b == 0)
+                        a = state.OnSelfMessageQuery?.Invoke(entity as LiveEntity, a) ?? 0;
+                    else
+                        a = state.OnQueryMessageByTag?.Invoke(b, a) ?? 0;
+                    push = true;
+                    break;
+
                 // Remaining unimplemented opcodes (not wired to a managed subsystem yet):
                 // 10 (gRandomTable), 22/23/26/27/49/50/53/54 (ptr/cd arithmetic),
-                // 47 (entity/tag query msg 0xC), 59 (path block).
+                // 59 (path block).
                 default:
                     break;
             }

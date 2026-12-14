@@ -690,6 +690,24 @@ public sealed class EntityWorld
     }
 
     /// <summary>
+    /// gSendMessageByTag (func_8004DE80, <c>gSendMessageByTag.c:40-49</c>): walks D_8009FA40 in list
+    /// order, sends message 12 (<c>entity-&gt;update(0xC, entity, arg, 0)</c>, the field query of
+    /// gEntityBaseHandler case 12) to the first entity whose +0x14 tag equals
+    /// <paramref name="tag"/> and returns its answer. The u16 tag matches only an argument in
+    /// 0..0xFFFF; a list without a match answers 0. Like the C the walk keeps an entry whose runtime
+    /// id is already 0 - only <see cref="SweepRetired"/> unlinks an entity.
+    /// </summary>
+    public int SendMessageByTag(int tag, int arg)
+    {
+        foreach (var entity in _units)
+        {
+            if ((entity.RecordId & 0xFFFF) != tag) continue;                      // :44
+            return entity.HandleMessage(12, this, arg);                           // :45
+        }
+        return 0;                                                                 // :48
+    }
+
+    /// <summary>
     /// The membership rule of gCullActiveEntitiesSolo (8004DF28.c:113-143, 182-188): every entity with
     /// a runtime id that has <see cref="LiveEntity.AlwaysActiveFlag"/> or lies closer than
     /// <see cref="ActiveRange"/> (<c>adx + adz - min / 2</c>) joins D_800A8F90 with 0x20000000 set and
