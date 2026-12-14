@@ -135,9 +135,13 @@ In the running game (`tools/FcMainMenu`, Precinct Assault, 1 player, Sky Captain
   the same outcome. A base left standing would need a retire of the gun alone, and neither non-lethal
   path reaches this family in CONFT: the map-zone trigger retires a live non-player target only with
   node flag 1 (`gTestMapZoneTrigger.c:110-113`) and no loaded CONFT pad carries it, and command 0x3D
-  retires a single entity (`gDispatchQueuedEntityCommands.c:106-110`) only from the scripts of the
-  type-11 emplacements 245 and 253-255. Nothing to implement here; do not add a persistent base on
-  inference.
+  retires a single entity (`gDispatchQueuedEntityCommands.c:106-110`) only from the slot-2 scripts of
+  the compound trigger attachments 151 and 153 (RPNS pool offsets 242 and 434, non-empty; record
+  151's four tagged 0x3D commands are exercised in `EntityCommandEntryPassTests`). Those commands
+  target the outposts and attachments 152, 156, 113, 159 and 119, none of them a type-8 gun, and
+  pad 152's own slot-2 offset 1807 is the pool's last byte and zero, so it sends nothing; the
+  type-11 emplacement records 245 and 253-255 are not purchase pads and carry no 0x3D script.
+  Nothing to implement here; do not add a persistent base on inference.
 - A replay from the original CONFT loadout shows 16 standing guns at the first sampled live tick
   (8371), matching records 14, 18–23, 25–31, 36 and 38 in the port's first scene frame with guns.
   The original frame 8623 also contains all 16; the earlier count of 14 omitted retail gun IDs 81
