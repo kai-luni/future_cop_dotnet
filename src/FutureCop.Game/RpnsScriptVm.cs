@@ -390,14 +390,18 @@ public static class RpnsScriptVm
 
                 // Variable inc/dec — note 80069D68.c:243-266 pushes index `a` back on stack
                 case 21: state.GameSession[a]++; push = true; break;
+                case 23: state.Countdowns[a] = unchecked(state.Countdowns[a] + 5); push = true; break;
                 case 24: state.ScriptVars[a]++; push = true; break;
                 case 25: state.GameSession[a]--; push = true; break;
+                case 27: state.Countdowns[a] = unchecked(state.Countdowns[a] - 5); push = true; break;
                 case 28: state.ScriptVars[a]--; push = true; break;
 
                 // Variable add/sub assign — note 80069D68.c:267-290 pushes index `a` back on stack
                 case 48: state.GameSession[a] += b; push = true; break;
+                case 50: state.Countdowns[a] = unchecked(state.Countdowns[a] + b * 5); push = true; break;
                 case 51: state.ScriptVars[a] += b; push = true; break;
                 case 52: state.GameSession[a] -= b; push = true; break;
+                case 54: state.Countdowns[a] = unchecked(state.Countdowns[a] - b * 5); push = true; break;
                 case 55: state.ScriptVars[a] -= b; push = true; break;
 
                 // Comparisons, arithmetic, boolean (80069D68.c:328-366)
@@ -433,8 +437,8 @@ public static class RpnsScriptVm
                 case 62: state.OnSceneNodeCommandById?.Invoke(c, b, a); break; // 80069D68.c:401-403: gSendSceneNodeCommandById
 
                 // Remaining unimplemented opcodes (not wired to a managed subsystem yet):
-                // 22/23/26/27/49/50/53/54 (ptr/cd arithmetic),
-                // 47 (entity/tag query msg 0xC), 59 (path block).
+                // 22/26/49/53 (ptr arithmetic), 23/27/50/54 (countdown arithmetic),
+                // 10 (gRandomTable), 47 (entity/tag query msg 0xC), 59 (path block).
                 default:
                     break;
             }
