@@ -1083,7 +1083,7 @@ public sealed class PurchasePathTests
         Assert.Equal(2, spawner.SpawnedUnits.Count(u => u.SourceSlot.Record.Id == unitRecordId));
     }
 
-    private static byte[] BuildSyntheticCfunMission(
+    internal static byte[] BuildSyntheticCfunMission(
         (int count, int period, int rawRem, int trig, int act)[] timers,
         byte[] timerBytecode)
     {
