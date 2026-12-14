@@ -20,16 +20,62 @@ all. Not yet recorded: which map, which turret positions, whether "activate" mea
 arm action or the built state, and whether these turrets are the same family as the ones Todo 112
 made appear early. The activation half of that report is tracked separately as Todo 120.
 
+That report predates the animated type-11 actor path (`2fcc018`, 2026-12-12, Todo 228): the corner
+compound emplacements it would have shown were neither loaded nor drawn at `6e2ab3d`. The *Startup
+family census* below enumerates what the base `2274245` draws instead.
+
 ## Task
 
 Compare the initial state and the build/rebuild logic of the turrets in the port with the PS1 original; clarify what the grey remains represent. Fix only proven deviations.
 
 ## Parity audit
 
-- **.NET vs PS1 — destroyed-state deviation; unidentified startup report.** `gHandleLinkedPropEntity.c` message 4 keeps the separate type-11 base and sets its bit 8. `gRecordSpawnedUnitRetirement.c:120-126` releases the slot; `gUpdateRegisteredSpawners.c:62-75` evaluates the next spawn. The port also decrements the spawn count (`CsacUnitSpawner.cs:1389-1404`), so “no rebuild machinery” is too broad. It stops drawing the base with the gun (`LevelScene.cs:3953-3966`). The presence and cause of the originally reported grey positions at startup are not established by this difference.
+- **.NET vs PS1 — destroyed-state deviation; startup families identified below.** `gHandleLinkedPropEntity.c:171-177` (message 4) keeps the separate type-11 base and sets its bit 8, so retail leaves a bare base standing after the gun dies. `gRecordSpawnedUnitRetirement.c:120-126` releases the slot; `gUpdateRegisteredSpawners.c:70-76` evaluates the next spawn. The port also decrements the spawn count (`CsacUnitSpawner.cs:1404-1409`) and gates the timer the same way (`CsacUnitSpawner.cs:1250`), so “no rebuild machinery” is too broad. It stops drawing the base with the gun (`LevelScene.cs:4319-4337`), i.e. the port never leaves the retail bare base behind. The startup state itself is enumerated in *Startup family census* below: no loaded family can draw a base without its gun, so this difference does not explain the report either.
 - **Resolution.** Map each reported location to a retail record and compare the first spawn tick, base variant/flags and slot timer through death and replacement. Model the base lifecycle separately from the gun where retail does, and reuse the real slot/script timing rather than adding an unconditional rebuild timer. Share the destroyed-state work with Todo 68; leave activation diagnosis to Todo 120.
 - **Reuse.** `leaf_scene_harness.c` (`80061020`) for retirement counters, `spawner_path_harness.c` and `csac-spawner.vectors` for slot timing, and `TurretDamageTests.PlayerProjectileHittingStandingTurretBaseDamagesTheTurret` as the entry point.
 - **New tests.** Start a real CONFT frame sequence, damage the gun below zero, then assert deferred death, retained flagged base, released slot, no early spawn and exactly one replacement on the retail tick. Compare rendered frames of the same location in the standing and destroyed states; a draw counter alone cannot explain the reported grey geometry.
+
+## Startup family census
+
+Base `2274245`: every turret-like object of CONFT that is drawn at level load was enumerated from the
+disc through the production loaders (`MissionEntities.Load`, `LevelScene` with `EnableCsacSpawner`)
+and through the production draw pass (`LevelScene.Render`), then matched against the handler the C
+routes its type to. The rule that decides the whole question: the C spawns a separate type-11 base
+child only for the types `8`, `0x21` and `0x24` (`gInitObjectFromDef.c:280-301`), always together
+with the parent that carries the gun model, and it never spawns a gun child for a bare type-11
+record (`gHandleType11EntityMessages.c:60-100`, draw in `gEntityBaseHandler.c:83-87`).
+
+| Family | CONFT records | Drawn at level load | Bare base retail-correct? |
+| --- | --- | --- | --- |
+| Type-8 `Csac` gun, standing (`tSAC` +0x10 = 0) | 16: 14, 18-23, 25-31, 36, 38 | base Cobj 21 plus gun Cobj 20 of the same unit (`LevelScene.cs:4319-4337`) | no bare state: `gInitObjectFromDef.c:280-301` spawns the base as the child of the gun's own entity |
+| Type-8 `Csac` gun, paused (`tSAC` +0x10 bit 0) | 16: 45, 85, 157, 158, 162, 176, 180, 182, 184, 198, 199, 202, 203, 217, 220, 224 | nothing | yes: `gUpdateRegisteredSpawners.c:70` skips the timer branch while flags bit 0 is set and only command 0x46 with a non-zero argument clears it (`gApplyRegisteredSpawnerCommand.c:47-56`), so retail creates no entity at all - gun and base both absent |
+| `Cact` linked props, kinds 6/8/30/33/36 (the only records besides 8/0x21/0x24 that get a type-11 base child at `obj+0x104`, `gGetEntityHandlerForType.c:64-69`) | none in CONFT | - | not applicable: the family does not exist in this mission |
+| Type-0x24 `Csac` outposts | 32: 13, 40, 41, 42, 44, 46, 61, 112, 113, 118, 119, 148, 165, 181, 209, 216, 265-280 | parent Cobj 31 plus child Cobj 32 (`LevelScene.cs:4219-4240`) | yes: an outpost carries no gun by design; `gInitObjectFromDef.c:280-301` gives it the type-11 part, `:326-336` the capture latch |
+| `Cact` type-11 emplacement, animated (model 28) | 16: 245-248, 250-261 | `CactType11Entity` through the animated actor pass (`LevelScene.cs:4365-4376`) | yes: the handler spawns no child, the emplacement art is one model (`gEntityBaseHandler.c:83-87`) |
+| `Cact` type-11 emplacement, clip-less sign (models 40/41 and 29) | 8: 10, 11, 17, 32, 147, 168, 190, 212 | static terrain signs (`LevelSceneTerrainSigns.cs:15-40`) | yes, the same single-model art |
+| Destroyed-state base | none at level load | not drawn separately | retail only: the base survives a lethal hit with bit 8 (`gHandleLinkedPropEntity.c:171-177`); the port retires base and gun in one pass, so the state is not reachable at startup |
+
+Measured on the production path at this base:
+
+- 900 solo frames after load: the 16 standing records are live, each with `LinkedTurret` base Cobj 21
+  and gun Cobj 20 and vertices on both. The 16 paused slots still carry flags `0x0001`, timer 7500 and
+  `TotalSpawned` 0, and no unit of those ids exists at any frame.
+- View from `(683520, 1078264)` (paused slot 157 beside outpost 113): `SpawnedCsacUnitPrimitives` 0,
+  `CactType11Primitives` 29, `ScenePropPrimitives` 12 - the compound shows its emplacement art and
+  neither a gun nor a base.
+- View from `(605680, 761904)` (record 14): `SpawnedCsacUnitPrimitives` 119 - the standing guns draw
+  base and gun.
+- 16 live `CactType11Entity` (model 28), 8 clip-less type-11 sign records, 32 objectives with a
+  `ChildPart` and model 31/32, and zero `Cact` records of the linked-prop kinds 6/8/30/33/36.
+- The todo-120 readings hold here unchanged: the type-8 corner half is paused by the `tSAC` flag, and
+  the compound emplacements are drawn through the animated actor pass.
+
+**Verdict.** No loaded family can draw a base without its gun, so a bare base at startup is not a
+port state at all and this todo's report is not reproducible from the loadout at this base. The
+turret-shaped objects of the corner compounds are the type-11 emplacement art (retail-correct,
+inert by design, Todo 120) and the capturable outposts; the paused type-8 slots contribute no
+geometry in retail and in the port. The only retail state that shows a bare base is the post-kill
+one, which the port currently does not reproduce.
 
 ## Acceptance
 
@@ -46,6 +92,17 @@ retail gun records and the two positions the earlier count of 14 omitted;
 release and the replacement on the timer wrap of `gUpdateRegisteredSpawners.c:70-75`; the first goes
 red when record 14 is suppressed in the production `TrySpawn`, the latter two when the retirement
 decrement of `gRecordSpawnedUnitRetirement` is removed); only Kai's personal playtest remains.
+
+Re-proved one mutation at a time on base `2274245` (`src/FutureCop.Game/CsacUnitSpawner.cs`,
+sha256 `a99d2d26…93834b` before and after every run): suppressing record 14 in the production
+`TrySpawn` (`e2938aae…b37a74c`) fails `InitialSceneSpawnsTheSixteenRetailGunRecords` (0 passed, 1
+failed); removing the retirement decrement (`03fc19ff…122e3bcf`) fails the lethal-fire and the
+purchase test (3 passed, 2 failed); making the command-0x46 enable path a no-op (`602d1a22…fbbd76a`)
+fails the purchase test (4 passed, 1 failed). After each restore all five `TurretLifecycleTests`
+pass. The report's grey objects are covered by the *Startup family census* above: no family drawn at
+level load can show a base without its gun, so the visible turret-like objects are retail-correct
+emplacement art (Todo 120) and outposts, and the paused type-8 slots draw nothing by design. What
+stays open is Kai's playtest and the destroyed-base draw deviation named under *Open*.
 
 In the running game (`tools/FcMainMenu`, Precinct Assault, 1 player, Sky Captain):
 
@@ -65,9 +122,12 @@ In the running game (`tools/FcMainMenu`, Precinct Assault, 1 player, Sky Captain
 - `TurretLifecycleTests` covers CONFT record 21 from the real load actions and player fire to
   removal of the gun and base, release of the slot, and replacement at the authored pose. The
   record 85 test checks the paused slot and timer after explicit enable, not the purchase input.
-- After a lethal hit the original synchronizes health to the linked base, so the deferred pass
-  retires both. This path does not explain the grey objects reported at game start. Their map,
-  positions, and matching original frame are still needed; do not infer a persistent base.
+- After a lethal hit the original synchronizes health to the linked base and then sets bit 8 on it in
+  `gHandleLinkedPropEntity.c:171-177`, so retail leaves a bare base standing after the gun is gone.
+  The port draws base and gun from one unit (`LevelScene.cs:4319-4337`) and retires both, so it never
+  shows that state. This is a real draw deviation from the original, but it is a destroyed-state only
+  path and not a startup cause; implementing it needs a matched original frame for how long the base
+  survives, which does not exist yet. Do not add a persistent base on inference alone.
 - A replay from the original CONFT loadout shows 16 standing guns at the first sampled live tick
   (8371), matching records 14, 18–23, 25–31, 36 and 38 in the port's first scene frame with guns.
   The original frame 8623 also contains all 16; the earlier count of 14 omitted retail gun IDs 81
@@ -75,5 +135,7 @@ In the running game (`tools/FcMainMenu`, Precinct Assault, 1 player, Sky Captain
   `InitialSceneSpawnsTheSixteenRetailGunRecords` pins the set and the two positions; suppressing
   record 14 in the production `TrySpawn` path in a scratch export fails the record-set assertion.
 - The two inspected objects near spawn are Type `0x24` outposts and their linked parts, not Type 8
-  turrets. Their positions do not identify the grey objects from the playtest. Rebuild timing is
-  currently evidenced by the C lifecycle comparison and the port test, not by an emulator replay.
+  turrets. No playtest recorded map positions or a matching original frame, so the exact objects of
+  the report still cannot be named; the census above bounds them to the families it lists and shows
+  that none of them can draw a bare base at startup. Rebuild timing is currently evidenced by the C
+  lifecycle comparison and the port test, not by an emulator replay.
