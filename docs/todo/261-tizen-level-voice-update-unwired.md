@@ -53,7 +53,58 @@ delete the dead API (`LevelAudio.StepTicks`, and the Tizen step if unused).
   assertion is weakened.
 - Full retail suite green on the delivery SHA.
 
+## Status
+
+Code acceptance met: the Tizen host hands the level mixer to `flow.Level.SfxMixer` on scene entry
+(`tools/FcMainMenu.Tizen/Program.cs:130`) and no longer steps the level mixer from
+`LevelTicksAdvanced` (`:78-80`), proven by
+`SoundVoicePoolTests.TizenHostLevelFrameDecaysAOneShotByTheFrameTicksOnce` (red under both mutations)
+and by `SoundVoicePoolTests.EveryHostRunsTheLevelVoiceUpdateExactlyOncePerFrame` staying green for
+both hosts. Only Kai's personal playtest remains.
+
+In-game checklist: TV device, Precinct Assault, any map; enter the level and fire until enemy fire
+and the elevator/lift stop sounds play - the world SFX must be panned by the player's view and must
+not stutter or repeat; then fire a weapon continuously for more than a minute and let the one-shot
+voices finish - a finished voice must stay silent without cutting a newer sound short, and after a
+pending rain of requests the oldest (most decayed) voice must be the one stolen, so voice steal
+timing must not lag the frame clock the way locomotion-clocked decay did.
+
 ## Open
 
 - Device playtest needed: Tizen level audio (world SFX, voice decay and steal timing) is audible
   only on the TV device; no host test stands in for it.
+- `LevelAudio.StepTicks` (`tools/FcMainMenu/Program.cs:245`) is still dead (no caller since todo 234).
+  It stays: deleting it needs an edit of the desktop host, which this wiring fix does not otherwise
+  touch; the Tizen `MenuAudio.StepTicks` callers that remain are the front-end frames
+  (`tools/FcMainMenu.Tizen/Program.cs:75`).
+
+## Implementation
+
+- `tools/FcMainMenu.Tizen/Program.cs:130` (func_800462D0 wiring, `gRunGameFrameLoop.c:172`):
+  `StartLevelAudio` assigns `flow.Level.SfxMixer = audio?.Mixer` right after creating the level
+  `MenuAudio`, in the same place and order as the desktop host (`tools/FcMainMenu/Program.cs:28`).
+  `LevelScene.UpdateSoundVoiceAssignments` (`src/FutureCop.View/LevelScene.cs:351-367`, called once
+  per frame at `:1508`) therefore runs the whole pass - the timer/decay part of
+  `gUpdateSoundVoiceAssignments.c:134-225` plus the positional channel pass - with the frame delta
+  and both split listeners, instead of returning at `:353`.
+- `tools/FcMainMenu.Tizen/Program.cs:78-80`: the `LevelTicksAdvanced -> audio.StepTicks` subscription
+  is removed, so the locomotion-clocked `MenuFlow.cs:629` delta no longer steps the level mixer on
+  top of the scene's own per-frame pass (a doubled update decayed a 276-priority one-shot to 222
+  instead of 246 over six frames, see the mutation proof below).
+- `tests/FutureCop.Assets.Tests/SoundVoicePoolTests.cs:681-737`:
+  `TizenHostLevelFrameDecaysAOneShotByTheFrameTicksOnce` reads the Tizen host source through the
+  existing `HostVoiceUpdates` helper and replays that wiring on the production
+  `MenuFlow`/`LevelScene` path, driven by `TvLevelControl.Tick` (the NUI timer). Six 16 ms timer
+  frames decay a priority-276 one-shot by exactly the 30 frame ticks while the frames also carry 24
+  locomotion ticks, which a `LevelTicksAdvanced` step would have added.
+- Regression proof (filtered `FullyQualifiedName~SoundVoicePoolTests`, rebuilt per mutation): remove
+  the `SfxMixer` assignment -> `TizenHostLevelFrameDecaysAOneShotByTheFrameTicksOnce` fails
+  ("the Tizen host no longer hands LevelScene its mixer") and
+  `EveryHostRunsTheLevelVoiceUpdateExactlyOncePerFrame` fails ("scene update False, host StepTicks
+  False"); re-add the `LevelTicksAdvanced -> StepTicks` subscription -> the same two tests fail
+  ("Expected: 246 Actual: 222" and "scene update True, host StepTicks True"). Restored
+  byte-identically (`sha256 f09365d...`), rebuilt, 28/28 green.
+- The Tizen project does not build on this Linux machine (no Tizen.NUI reference: 18
+  `CS0246 'Window' ...` errors before and after the change, identical error set); the desktop
+  `tools/FcMainMenu/FcMainMenu.csproj` builds clean, and the changed wiring is covered by the
+  source-structure plus host-path test above.
