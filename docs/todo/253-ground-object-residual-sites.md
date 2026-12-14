@@ -82,3 +82,78 @@ so the knowledge survives the deletion of 123):
   list: `gInitObjectFromDef`, `gInitMoverObject`, `gInitRailMoverEntity`, `gInitElevator`,
   `gHandlePlacedPropMsg` (`gStepElevator.c:87` only declares the symbol). Type 16 never
   registers a ground object.
+
+## Status
+
+Delivered on `task/1216-253` (base `641a717`), except the Cact type-5/26/28 loaders and the damage
+arms of a record that does not carry the ignore-hits bit, which are scoped below.
+
+- **Rail mover, Csac path and types 20/26 — implemented.** `CsacUnitSpawner.TrySpawn` now registers
+  the unit for every dispatch type whose message-2 arm reaches `gInitRailMoverEntity`
+  (`gHandleType5Entity` `L80038318`): 5, 20 (`gSetupMountedTurretCarrier.c:73`), 26
+  (`gSetupType26Entity.c:68`) and 28 (`gInitType28Entity.c:53`), gated on `unit.Flags & 0x4000`
+  alone. The old extra predicate `pathNetwork is not null` had no C counterpart: the flag test at
+  `gInitRailMoverEntity.c:124-126` runs after `gInitRailSegment` (`:104`) but does not depend on it.
+  Regression `RailMoverGroundRegistrationTests` (synthetic, through the real spawner and
+  `EntityWorld.CullActive`; removing the registration call turns all four cases red).
+- **Rail mover, negative shipped census — recorded.**
+  `RailMoverGroundRegistrationTests.NoShippedClassFiveRecordCarriesFlag4000` walks every Cact and
+  Csac record of all 14 shipped CW and PA missions: types 5/20/26/28 are present in both containers,
+  and not one record carries `0x4000`.
+- **Type-12 draw — implemented.** A placed prop is an entity of D_800A8F90, so `LevelScene.Render`
+  now admits it through the per-view entity gather (`gBuildSingleViewObjectGrid.c:128-190`, view-0
+  half of `gBuildDualViewObjectListsAndGrid.c:129-193`): the point of its disc
+  (`PlacedProp.ViewDisc`, `obj+0x5C/+0x64` centre, `obj+0x68` radius) nearest `D_800A3190[0]` is
+  clamped into the 5x5 block and its own sub-cell bit must be set; message 3 then submits the model
+  unless `obj+0x24` carries `0x20` (`80062EB8.c:66-74` -> `8002AD58.c:83-87`). `PlacedProp` no
+  longer rides `ObjectRegistry.SceneRenderProps` (the type-0x60 path of `gDrawCellWindowModels`),
+  and `LevelScene` exposes `VisiblePlacedProps`, `DrawnPlacedProps`, `PlacedPropPrimitives` and
+  `PlacedPropPasses`. On M2C the stand-in drew props whose own sub-cell the view cone does not cover
+  (53 of the 429 placements scanned), which is the divergence the two `PlacedPropEntityDrawTests`
+  pin on shipped records.
+- **Type-12 base damage arms — negative on shipped data.** `gEntityBaseHandler` routes messages 11
+  and 14 to `gApplyEntityBaseDamage` (`8002AD58.c:98-100`), whose first test is
+  `if (object->flags & 0x80) return 0;` (`8002AA1C.c:87-89`) - before any write. Every shipped
+  type-12 record carries bit `0x80` (22 records: M2C 13, OV 3, M1A1 2, M3B 2, LAX1 1, M3A 1; pinned
+  by `PlacedPropEntityDrawTests.ShippedType12Records_CarryTheIgnoreHitsBit`), so `PlacedProp`'s
+  answer of 0 for those messages is exactly the C's result and no shipped prop can be damaged in
+  retail either.
+
+## Implementation
+
+- `src/FutureCop.Game/CsacUnitSpawner.cs`: the rail-mover arm covers types 5/20/26/28 on the
+  `0x4000` flag word (`gInitRailMoverEntity.c:124-126`); `SpawnedCsacUnit.Type26EntityType` names the
+  dispatch type of `gSetupType26Entity`.
+- `src/FutureCop.Game/MapObjectRegistry.cs`: `PlacedProp.ViewDisc` (obj+0x68 = `frameBounds[0][6]
+  << 4`, distinct from the `+0x6E` width the ground query reads), `PlacedProp` out of
+  `SceneRenderProps`, and the damage-arm comment replaced by the census above.
+- `src/FutureCop.View/LevelScene.cs`: the placed-prop entity pass (gather plus message-3 gate) and
+  its counters/pass list; `src/FutureCop.View/SceneNodeState.cs`: `PlacedPropPass`.
+- Tests: `tests/FutureCop.Assets.Tests/PlacedPropEntityDrawTests.cs` (new),
+  `tests/FutureCop.Assets.Tests/RailMoverGroundRegistrationTests.cs` (new), and the changed
+  expectations of
+  `PlacedPropGroundObjectTests.ShippedM2CPlacedProps_ReachTheScenePropRenderPathAndCullOutsideTheCellWindow`
+  (renamed to `..._ReachTheRegionEntityPassAndCullOutsideItsWindow`; it used to assert membership in
+  `SceneRenderProps` and to read `VisibleSceneProps`, both of which belonged to the stand-in; the
+  pixel assertion is unchanged).
+
+## Open
+
+Still outside this delivery:
+
+- **Cact type-5/26/28 records have no loader.** `MapObjectRegistry.CreateMissionObject` handles
+  types 10, 12, 20 and 25 only, so a shipped Cact type-5/26/28 record (`M2C.MIS` alone carries 20
+  Cact type-5, 6 type-20, 6 type-26 and 1 type-28 records) is still dropped and never reaches the
+  message-2 arm. Loading them means porting the class-5 body (`gHandleType5Entity` beyond the
+  registration tail: rail segment, attack scheduler, animation track, draw) and the type-26/28
+  setups - a cross-cutting change, scoped separately from this todo. The registration itself is
+  wired and proven above, so the loader is the only missing half.
+- **Cact type-20 cannot register yet.** The class has a loader (`MountedTurretCarrier`) but no bound
+  model instance, no `obj+0x2C` matrix (the class-5 host handler owns it) and no
+  `IGroundSurface`/`GroundObjectPose`, so a ground entry would carry no box and never hit. Wiring
+  that means porting `gOrientEntityBasis`/`gInitEntityBase` for the carrier first. No shipped
+  mission places type 20 as a Cact record with `0x4000`.
+- **Base damage arms for a record without `0x80`.** A placed prop of such a record would need
+  messages 11/14 routed to `gApplyEntityBaseDamage` and, like every other damaged entity, membership
+  of D_800A8F90 (`EntityWorld`): the port keeps registered map objects outside the active list, so
+  no ported damage source reaches them. No shipped type-12 record is in that situation.

@@ -751,12 +751,14 @@ public sealed class SceneProp : ISceneRenderProp
 /// <c>gRegisterGroundObject(obj, obj-&gt;vA0)</c> (:86), unconditional on that arm. Shipped
 /// records open this path: M2C 13, OV 3, M1A1 2, M3B 2, LAX1 1, M3A 1 (22 props).
 /// <para>
-/// DRAW PATH IS A PORT STAND-IN, not the retail rule: retail draws a placed prop as an entity --
-/// <c>gRunRegionObjectPass</c> sends message 3, that arm calls <c>gSubmitModelWithUvOffset</c>, the
-/// base handler skips the draw when <c>flags &amp; 0x20</c> is set, and the grid comes from the
-/// entity position (<c>gBuildSingleViewObjectGrid</c>, <c>x &gt;&gt; 15</c>/<c>&gt;&gt; 17</c>). The port
-/// instead feeds the prop to the scene-node cell-window pass (<see cref="ISceneRenderProp"/>),
-/// using the entity position <c>&gt;&gt; 17</c> and honoring <c>flags &amp; 0x20</c>.
+/// Draw path: the prop is an entity of D_800A8F90, so the per-view gather of
+/// <c>gBuildSingleViewObjectGrid</c> (<c>:136-190</c>) / <c>gBuildDualViewObjectListsAndGrid</c>
+/// (<c>:129-193</c>) decides whether the region pass draws it at all, and <c>gRunRegionObjectPass</c>
+/// then sends message 3 (<c>80062EB8.c:66-74</c>) whose base-handler arm skips the model submit when
+/// <c>obj+0x24</c> carries <c>0x20</c> (<c>8002AD58.c:83-87</c> -&gt; <c>func_8002ACB4</c>). The gather
+/// clamps the point of the prop's disc (<see cref="ViewDisc"/>, <c>obj+0x5C/+0x64/+0x68</c>) nearest
+/// the view anchor into the 5x5 block and requires that point's own sub-cell bit in the cell word;
+/// <c>LevelScene.Render</c> runs that admission for this class (todo 253).
 /// </para>
 /// </summary>
 public sealed class PlacedProp : IRegisteredMapObject, IGroundSurface, ISceneRenderProp
@@ -767,6 +769,7 @@ public sealed class PlacedProp : IRegisteredMapObject, IGroundSurface, ISceneRen
     private readonly int[] _basis = new int[9];
     private readonly Vec3 _probeCenter;
     private readonly short _probeRadius;
+    private readonly int _viewRadius;
 
     internal PlacedProp(EntityRecord record, int groundHeight, Model? model, int runtimeId)
     {
@@ -797,6 +800,9 @@ public sealed class PlacedProp : IRegisteredMapObject, IGroundSurface, ISceneRen
                 bounds[0], bounds[1], bounds[2]);
             _probeCenter = new Vec3(cx, cy, cz);
             _probeRadius = bounds[7];
+            // obj+0x68: func_80013AF0 stores frame-table word 6 as the coarse radius, shifted left by
+            // four (asm 0x80013B08-0x80013B44); word 7 is the +0x6E width above.
+            _viewRadius = bounds[6] << 4;
         }
     }
 
@@ -808,6 +814,17 @@ public sealed class PlacedProp : IRegisteredMapObject, IGroundSurface, ISceneRen
     /// </summary>
     internal GroundObjectPose GroundPose() =>
         new(ObjectFlags, _basis, X, Y, Z, _probeCenter, _probeRadius, 0);
+
+    /// <summary>
+    /// The disc the per-view entity gather tests: centre <c>obj+0x5C/+0x64</c> (the transformed
+    /// frame-zero centre message 2 wrote with <c>func_80010234</c>) and coarse radius
+    /// <c>obj+0x68</c> (<c>frameBounds[0][6] &lt;&lt; 4</c>), which is not the <c>+0x6E</c> width the
+    /// ground query reads. <c>gBuildDualViewObjectListsAndGrid.c:129-145</c> clamps this point one
+    /// radius towards the anchor per axis before the coverage test. A prop without a bound instance
+    /// keeps the record position and radius 0, the null-model branch of <c>func_80013AF0</c>.
+    /// </summary>
+    public (Vec3 Center, int Radius) ViewDisc =>
+        Model is { FrameBounds.Count: > 0 } ? (_probeCenter, _viewRadius) : (new Vec3(X, Y, Z), 0);
 
     /// <summary>The original mission record (the tACT spawn request).</summary>
     public EntityRecord Record { get; }
@@ -843,9 +860,13 @@ public sealed class PlacedProp : IRegisteredMapObject, IGroundSurface, ISceneRen
     /// messages forward to gEntityBaseHandler (:96-105), which the port answers with 0 for these
     /// static props (no damage, script or draw state reaches them).
     /// </summary>
-    // Only the arms this port needs. Retail additionally routes messages 11 and 14 to
-    // gApplyEntityBaseDamage; answering 0 here means "no damage reaches a placed prop", which is a
-    // port assumption (no shipped record was checked against a damage source), not a retail fact.
+    // Retail routes messages 11 and 14 to gApplyEntityBaseDamage (8002AD58.c:98-100), which answers
+    // 0 without touching health, flags, the source word or the damage script when obj+0x24 carries
+    // 0x80 (8002AA1C.c:87-89). Every shipped type-12 record carries that bit (census: 22 records
+    // across CW - M2C 13, OV 3, M1A1 2, M3B 2, LAX1 1, M3A 1, pinned by
+    // PlacedPropEntityDrawTests.ShippedType12Records_CarryTheIgnoreHitsBit), so answering 0 is exactly
+    // what the C does for them. A placed prop of a record without the bit still needs the damage arms
+    // and its membership in D_800A8F90 (docs/todo/253 ground-object residual sites, `## Open`).
     public int OnMessage(int message, int arg2, int arg3) => message switch
     {
         1 => 0xA4,
@@ -1036,8 +1057,10 @@ public sealed class MapObjectRegistry
 
     /// <summary>
     /// The static world renderables of the scene-prop pass: deferred scene nodes followed by
-    /// placed props. Rebuilt on every placement so the two paths cannot duplicate or drop
-    /// entries regardless of call order.
+    /// movers. Rebuilt on every placement so the two paths cannot duplicate or drop entries
+    /// regardless of call order. Type-12 placed props are not here: they are drawn by the entity
+    /// gather of <c>LevelScene.Render</c> (<see cref="PlacedProp.ViewDisc"/>), not by the
+    /// scene-node cell-window pass.
     /// </summary>
     public IReadOnlyList<ISceneRenderProp> SceneRenderProps => _sceneRenderProps;
 
@@ -1045,7 +1068,6 @@ public sealed class MapObjectRegistry
     {
         _sceneRenderProps.Clear();
         _sceneRenderProps.AddRange(_deferredSceneProps);
-        _sceneRenderProps.AddRange(_placedProps);
         _sceneRenderProps.AddRange(_movers);
     }
 

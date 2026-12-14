@@ -133,6 +133,15 @@ public sealed class SpawnedCsacUnit : LiveEntity, IRegisteredMapObject, ICsacNod
     /// </summary>
     public const int Type11EntityType = 11;
 
+    /// <summary>
+    /// Dispatch type 26 (<c>gActorHandlerForType26</c>, 8002AE54.c:53-105). Its message-2 arm is
+    /// <c>gSetupType26Entity</c>, which starts with <c>gHandleType5Entity</c>
+    /// (<c>gSetupType26Entity.c:68</c>) and therefore reaches the class-5 setup
+    /// <c>gInitRailMoverEntity</c> and its <c>flags &amp; 0x4000</c> ground registration
+    /// (<c>gInitRailMoverEntity.c:124-126</c>).
+    /// </summary>
+    public const int Type26EntityType = 26;
+
     public SpawnedCsacUnit(
         int id,
         CsacSpawnerSlot sourceSlot,
@@ -1348,11 +1357,19 @@ public sealed class CsacUnitSpawner
                 _registry?.RegisterGroundObject(GroundObjectEntry.ForEntity(unit, prop.Model,
                     0, unit.GroundObjectPose));
         }
-        // gInitRailMoverEntity.c:124-126: a type-5/28 mover whose entity flags carry 0x4000 registers
-        // itself as a ground object; the gate follows the rail-segment init, which is why it sits
-        // after the RailPathMover block. None of the 51 shipped type-5 records carries 0x4000.
-        if ((unit.EntityType == BuildOrderSpawner.TankEntityType || unit.EntityType == BuildOrderSpawner.HeavyTankEntityType)
-            && pathNetwork is not null && (unit.Flags & 0x4000) != 0)
+        // gInitRailMoverEntity.c:124-126 (func_800378BC): the class-5 message-2 setup ends with
+        // `if (self->flags & 0x4000) gRegisterGroundObject(self, 0)` on the +0x24 flag word alone -
+        // the test sits after gInitRailSegment (:104) but does not depend on it. That setup is the
+        // message-2 arm of gHandleType5Entity (800382B4.c `L80038318`), which dispatch types 5, 20
+        // (gSetupMountedTurretCarrier.c:73), 26 (gSetupType26Entity.c:68) and 28
+        // (gInitType28Entity.c:53) all reach. No shipped record of any of the four types carries
+        // 0x4000 (todo 253 census: every Cact and Csac record of every CW and PA mission), so the arm
+        // is latent on shipped data and only the synthetic test below opens it.
+        if ((unit.EntityType == BuildOrderSpawner.TankEntityType
+                || unit.EntityType == MountedTurretCarrier.EntityType
+                || unit.EntityType == SpawnedCsacUnit.Type26EntityType
+                || unit.EntityType == BuildOrderSpawner.HeavyTankEntityType)
+            && (unit.Flags & 0x4000) != 0)
             _registry?.RegisterGroundObject(GroundObjectEntry.ForEntity(unit, unit.Model,
                 0, unit.GroundObjectPose));
         unit.SlotIndex = (byte)slot.Record.U8(0x20); // 8002A5F4.c:127

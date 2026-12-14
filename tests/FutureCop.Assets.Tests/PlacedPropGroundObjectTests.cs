@@ -94,8 +94,18 @@ public sealed class PlacedPropGroundObjectTests
     }
 
     [RetailFact]
-    public void ShippedM2CPlacedProps_ReachTheScenePropRenderPathAndCullOutsideTheCellWindow()
+    public void ShippedM2CPlacedProps_ReachTheRegionEntityPassAndCullOutsideItsWindow()
     {
+        // Changed expectation (todo 253): the four assertions below used to read
+        // LevelScene.VisibleSceneProps and assert that the prop is a member of
+        // ObjectRegistry.SceneRenderProps, i.e. that it is drawn by the type-0x60 cell-window pass.
+        // That pass was a stand-in: a placed prop is an entity of D_800A8F90
+        // (gLoadActorChunk.c:105-146 default spawn -> gSpawnQueuedEntityAndGetId), and retail draws it
+        // from the per-view entity gather (gBuildSingleViewObjectGrid.c:136-190) through the message-3
+        // arm (gRunRegionObjectPass, 80062EB8.c:66-74 -> 8002AD58.c:83-87). The counters and the
+        // membership now name that pass (LevelScene.VisiblePlacedProps / PlacedPropPasses) and the
+        // pixel-level assertion is unchanged.
+        //
         // Shipped data: M2C carries 13 type-12 records (CW total 22: OV 3, M1A1 2, M3B 2, LAX1 1,
         // M3A 1), so the render path below is live gameplay, not parity-only wiring.
         string? disc = LevelTerrainTests.FindDisc();
@@ -116,42 +126,45 @@ public sealed class PlacedPropGroundObjectTests
         var matrix = new int[12];
         prop.FillMatrix(matrix);
         Assert.Equal(new[] { prop.X, prop.Y, prop.Z }, matrix[9..12]);
-        Assert.Contains(prop, scene.ObjectRegistry.SceneRenderProps);
+        Assert.DoesNotContain(prop, scene.ObjectRegistry.SceneRenderProps);
 
-        // Walker on the prop's cell: the prop's bucket falls inside the 5x5 window with a non-zero
-        // cell mask, so the scene-prop pass draws it - removing it (message 5,
-        // gHandlePlacedPropMsg.c:91-94) drops the visible count by exactly one.
+        // Walker on the prop: the point of the prop's disc nearest the view anchor falls in a covered
+        // cell and carries its own sub-cell bit, so the entity gather lists it and the message-3 arm
+        // draws it - removing it (message 5, gHandlePlacedPropMsg.c:91-94) drops the count by one.
         int ground = LevelGround.Height(scene.Map, prop.X, 0x100000, prop.Z, out _);
         scene.AttachWalker(new MechBody { X = prop.X, Y = ground, Z = prop.Z, Form = 0 });
         scene.Render(new LevelCamera(0.0, 20.0, 0x1200));
-        int visibleWithProp = scene.VisibleSceneProps;
-        Assert.True(visibleWithProp > 0, "no scene prop entered the 5x5 cell window at the prop's cell");
+        int visibleWithProp = scene.VisiblePlacedProps;
+        Assert.True(visibleWithProp > 0, "no placed prop entered the entity gather at the prop's cell");
+        Assert.True(Assert.Single(scene.PlacedPropPasses, p => p.Id == prop.Id).Drawn);
         var withProp = (byte[])scene.Rgb.Clone();
         prop.ObjectFlags |= 0x20;
         scene.Render(new LevelCamera(0.0, 20.0, 0x1200));
-        Assert.Equal(visibleWithProp - 1, scene.VisibleSceneProps);
+        Assert.Equal(visibleWithProp - 1, scene.VisiblePlacedProps);
         Assert.False(withProp.AsSpan().SequenceEqual(scene.Rgb), "the retail prop did not change any pixels");
         prop.ObjectFlags &= ~0x20u;
         Assert.Equal(0, prop.OnMessage(5, 0, 0));
         Assert.Equal(12, scene.ObjectRegistry.PlacedProps.Count);
         Assert.DoesNotContain(prop, scene.ObjectRegistry.PlacedProps);
         scene.Render(new LevelCamera(0.0, 20.0, 0x1200));
-        Assert.Equal(visibleWithProp - 1, scene.VisibleSceneProps);
+        Assert.Equal(visibleWithProp - 1, scene.VisiblePlacedProps);
 
-        // Four cells along +row the same prop is outside the window and culled, while the window
-        // still draws other scene props - so the zero delta is the cell-window cull, not an empty
-        // mask. Re-placing goes through the same loader entry (the record is the shipped one).
+        // Four cells along +row the same prop is outside the gather's 5x5 block, so the gather reports
+        // it out of window and the count does not move when it is removed - the cull is positional,
+        // not an empty cell word. Re-placing goes through the same loader entry (the shipped record).
         Assert.Equal(1, scene.ObjectRegistry.PlaceMissionObjects(new[] { prop.Record }));
         Assert.Equal(13, scene.ObjectRegistry.PlacedProps.Count);
         var current = Assert.Single(scene.ObjectRegistry.PlacedProps, item => item.Id == prop.Id);
         int farX = (prop.Row + 4) << 17, farZ = prop.Column << 17;
         scene.AttachWalker(new MechBody { X = farX, Y = ground, Z = farZ, Form = 0 });
         scene.Render(new LevelCamera(0.0, 20.0, 0x1200));
-        int visibleFar = scene.VisibleSceneProps;
-        Assert.True(visibleFar > 0, "the far cell window drew nothing, so the cull delta proves nothing");
+        int visibleFar = scene.VisiblePlacedProps;
+        var farPass = Assert.Single(scene.PlacedPropPasses, p => p.Id == current.Id);
+        Assert.False(farPass.InWindow); // :152-158: the clamped point left the 5x5 block
+        Assert.False(farPass.Drawn);
         current.OnMessage(5, 0, 0);
         scene.Render(new LevelCamera(0.0, 20.0, 0x1200));
-        Assert.Equal(visibleFar, scene.VisibleSceneProps);
+        Assert.Equal(visibleFar, scene.VisiblePlacedProps);
     }
 
     [Fact]

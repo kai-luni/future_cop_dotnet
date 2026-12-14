@@ -2406,6 +2406,35 @@ public sealed partial class LevelScene
 
     private readonly List<SceneNodePass> _sceneNodePasses = new();
 
+    /// <summary>
+    /// Faces the last <see cref="Render"/> queued for the type-12 placed props of
+    /// <see cref="MapObjectRegistry.PlacedProps"/> through the region-pass entity draw
+    /// (<c>gRunRegionObjectPass</c> message 3, <c>80062EB8.c:66-74</c> -> <c>8002AD58.c:83-87</c>).
+    /// </summary>
+    public int PlacedPropPrimitives { get; private set; }
+
+    /// <summary>
+    /// Placed props the last <see cref="Render"/> admitted through the per-view entity gather
+    /// (<c>gBuildSingleViewObjectGrid.c:136-190</c>): the point of the prop's disc nearest the view
+    /// anchor lands in a covered cell of the 5x5 block and its own sub-cell bit is set.
+    /// </summary>
+    public int VisiblePlacedProps { get; private set; }
+
+    /// <summary>
+    /// Placed props whose model the last <see cref="Render"/> actually queued: the admitted props
+    /// minus those without a bound model or with an empty frame-0 vertex chunk.
+    /// </summary>
+    public int DrawnPlacedProps { get; private set; }
+
+    /// <summary>
+    /// Every placed prop the last <see cref="Render"/> tested, with the gather's own numbers, so a
+    /// test can tell an out-of-window prop from one whose sub-cell the view cone does not cover.
+    /// Diagnostics; the production paths do not read it.
+    /// </summary>
+    public IReadOnlyList<PlacedPropPass> PlacedPropPasses => _placedPropPasses;
+
+    private readonly List<PlacedPropPass> _placedPropPasses = new();
+
     /// <summary>Mutable node words of the Cact type-0x60 nodes, keyed by their registry prop.</summary>
     private readonly Dictionary<SceneProp, SceneNodeState> _sceneNodeStates = new();
 
@@ -4172,8 +4201,6 @@ public sealed partial class LevelScene
             var propBasis = new int[9];
             foreach (var prop in ObjectRegistry.SceneRenderProps)
             {
-                // Type 12 uses this pass as a stand-in for the retail entity message-3 draw.
-                if (prop is PlacedProp placed && (placed.ObjectFlags & 0x20) != 0) continue;
                 // Type 25 draws through gEntityBaseHandler message 3 as well (gHandleMoverEntityMsg.c:51-52).
                 if (prop is MoverObject mover && (mover.ObjectFlags & 0x20) != 0) continue;
                 int row = prop.Row - originX, column = prop.Column - originZ;
@@ -4231,6 +4258,75 @@ public sealed partial class LevelScene
         ScenePropPrimitives = scenePropPrims;
         VisibleSceneProps = visibleProps;
         DrawnSceneProps = drawnProps;
+
+        // Type-12 placed props are entities, not scene nodes: gLoadActorChunk's default path spawns
+        // them through gSpawnQueuedEntityAndGetId (gLoadActorChunk.c:105-146) and the per-view gather
+        // decides whether the region pass sees them at all. gBuildSingleViewObjectGrid.c:136-190
+        // (and the view-0 half of gBuildDualViewObjectListsAndGrid.c:129-193) clamps the point of the
+        // prop's disc nearest the view anchor (D_800A3190, `px`/`pz` of :131-145) into the 5x5 block
+        // (`(pz >> 17) - originZ`, `(px >> 17) - originX`) and admits it only when that point's own
+        // sub-cell bit `15 - (((pz >> 15) & 3) * 4 + ((px >> 15) & 3))` is set in the cell word; view 1
+        // of the dual-view gather appends as soon as the cell word is non-zero (item 5 of its doc).
+        // gRunRegionObjectPass then sends message 3 to every listed entity (80062EB8.c:66-74) and the
+        // base handler submits the model unless obj+0x24 carries 0x20 (8002AD58.c:83-87 ->
+        // gSubmitModelWithUvOffset, func_8002ACB4). The scene-node pass above is the type-0x60 path of
+        // gDrawCellWindowModels and no longer stands in for this class.
+        int placedPropPrims = 0;
+        int visiblePlacedProps = 0;
+        int drawnPlacedProps = 0;
+        _placedPropPasses.Clear();
+        if (ObjectRegistry.PlacedProps.Count > 0)
+        {
+            var viewAnchors = ViewGroundAnchors();
+            var anchor = viewAnchors.Count > pass.Player ? viewAnchors[pass.Player] : viewAnchors[0];
+            bool subcellRule = pass.PlayerCount == 1 || pass.Player == 0;
+            var placedBasis = new int[9];
+            foreach (var placed in ObjectRegistry.PlacedProps)
+            {
+                // :128-129: the gather skips an entity whose id word is not positive.
+                if (placed.Id <= 0) continue;
+                // 8002AD58.c:83-87: the message-3 arm answers 0 without a model submit.
+                if ((placed.ObjectFlags & 0x20) != 0) continue;
+                var (centre, radius) = placed.ViewDisc;
+                // :131-145: when the axis distance to the anchor exceeds the radius the point moves one
+                // radius towards the anchor, otherwise the coordinate becomes the anchor itself.
+                int dx = centre.X - anchor.X;
+                int dz = centre.Z - anchor.Z;
+                int px = dx > radius ? centre.X - radius : dx < -radius ? centre.X + radius : anchor.X;
+                int pz = dz > radius ? centre.Z - radius : dz < -radius ? centre.Z + radius : anchor.Z;
+                int row = (px >> 17) - originX;
+                int column = (pz >> 17) - originZ;
+                bool inWindow = (uint)row < 5 && (uint)column < 5;
+                ushort cellMask = inWindow ? (ushort)window[row * 5 + column].Mask : (ushort)0;
+                ushort subcell = (ushort)(0x8000 >> ((((pz >> 15) & 3) << 2) + ((px >> 15) & 3)));
+                bool subcellHit = (cellMask & subcell) != 0;
+                bool admitted = subcellRule ? subcellHit : cellMask != 0;
+                if (!admitted)
+                {
+                    _placedPropPasses.Add(new PlacedPropPass(placed.Id, inWindow, subcellHit, cellMask, false));
+                    continue;
+                }
+                visiblePlacedProps++;
+                bool queued = false;
+                if (_modelsById.TryGetValue(placed.ModelId, out var placedModel)
+                    && placedModel.Vertices.TryGetValue(1, out var placedVerts) && placedVerts.Count > 0)
+                {
+                    placed.Basis(placedBasis);
+                    var local = new Gte.Mat(placedBasis,
+                        ((placed.X - origin.X) >> 4) << 4,
+                        ((placed.Y - origin.Y) >> 4) << 4,
+                        ((placed.Z - origin.Z) >> 4) << 4);
+                    var matrix = ScriptRender.Compose(local, view);
+                    placedPropPrims += QueueModel(placedModel, placedVerts, 0, matrix, 0xFF, ref drawOrder);
+                    queued = true;
+                }
+                if (queued) drawnPlacedProps++;
+                _placedPropPasses.Add(new PlacedPropPass(placed.Id, inWindow, subcellHit, cellMask, queued));
+            }
+        }
+        PlacedPropPrimitives = placedPropPrims;
+        VisiblePlacedProps = visiblePlacedProps;
+        DrawnPlacedProps = drawnPlacedProps;
 
         // The walker: mech-local parts composed with the view, the same path as WireframeScene.
         int mechFaces = 0;
