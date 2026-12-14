@@ -127,12 +127,22 @@ public sealed class RpnsVmState
     /// <summary>Feedback value written to pointer-bank slot 3 on a rejected purchase.</summary>
     public const int SfxPurchaseDenied = 73;
 
+    /// <summary>
+    /// Session index of pointer-bank slot 0. The bank's 32-bit address words are the session words
+    /// <c>gGameSession[a + 0x39]</c> (<c>80069D68.c:246-248,258-260,270-272,282-284</c>), so ops
+    /// 16/29 (session load/store) read and write them directly. The word a slot points at lives in
+    /// <see cref="SessionPointerBank"/>; the address itself stays an opaque 32-bit session word
+    /// instead of a native pointer.
+    /// </summary>
+    public const int PointerBankBase = 0x39;
+
     /// <summary>gGameSession (D_8009FA94) integer bank.</summary>
     public int[] GameSession { get; }
 
     /// <summary>
     /// Dereferenced targets of the pointer bank <c>*(s32 *)(gGameSession[a + 0x39])</c>
-    /// (<c>80069D68.c:222-224,234-236</c>).
+    /// (<c>80069D68.c:222-224,234-236</c>), indexed by slot. The address words themselves are the
+    /// session words at <see cref="PointerBankBase"/> + slot.
     /// </summary>
     public int[] SessionPointerBank { get; }
 
@@ -211,7 +221,8 @@ public sealed class RpnsVmState
 
     public RpnsVmState(int sessionSize = 64, int pointerBankSize = 16, int varsSize = 64, int countdownsSize = 32)
     {
-        GameSession = new int[sessionSize];
+        // The session window also has to hold the pointer bank's address words at +0x39 + slot.
+        GameSession = new int[Math.Max(sessionSize, PointerBankBase + pointerBankSize)];
         SessionPointerBank = new int[pointerBankSize];
         ScriptVars = new int[varsSize];
         Countdowns = new int[countdownsSize];
@@ -383,14 +394,21 @@ public static class RpnsScriptVm
 
                 // Variable inc/dec — note 80069D68.c:243-266 pushes index `a` back on stack
                 case 21: state.GameSession[a]++; push = true; break;
+                // 22/26 move the slot's session address word, never the word it points at.
+                case 22: state.GameSession[RpnsVmState.PointerBankBase + a]++; push = true; break;
                 case 24: state.ScriptVars[a]++; push = true; break;
                 case 25: state.GameSession[a]--; push = true; break;
+                case 26: state.GameSession[RpnsVmState.PointerBankBase + a]--; push = true; break;
                 case 28: state.ScriptVars[a]--; push = true; break;
 
                 // Variable add/sub assign — note 80069D68.c:267-290 pushes index `a` back on stack
                 case 48: state.GameSession[a] += b; push = true; break;
+                case 49: state.GameSession[RpnsVmState.PointerBankBase + a] =
+                    unchecked(state.GameSession[RpnsVmState.PointerBankBase + a] + b); push = true; break;
                 case 51: state.ScriptVars[a] += b; push = true; break;
                 case 52: state.GameSession[a] -= b; push = true; break;
+                case 53: state.GameSession[RpnsVmState.PointerBankBase + a] =
+                    unchecked(state.GameSession[RpnsVmState.PointerBankBase + a] - b); push = true; break;
                 case 55: state.ScriptVars[a] -= b; push = true; break;
 
                 // Comparisons, arithmetic, boolean (80069D68.c:328-366)
@@ -426,7 +444,7 @@ public static class RpnsScriptVm
                 case 62: state.OnSceneNodeCommandById?.Invoke(c, b, a); break; // 80069D68.c:401-403: gSendSceneNodeCommandById
 
                 // Remaining unimplemented opcodes (not wired to a managed subsystem yet):
-                // 10 (gRandomTable), 22/23/26/27/49/50/53/54 (ptr/cd arithmetic),
+                // 10 (gRandomTable), 23/27/50/54 (countdown arithmetic),
                 // 47 (entity/tag query msg 0xC), 59 (path block).
                 default:
                     break;

@@ -95,6 +95,57 @@ static s32 s_optab[32];
 static char s_inbuf[65536];
 static u8 s_script[256];
 
+/* Controlled pointer-bank probe: unchanged func_80069D68 arithmetic on the session address words
+ * gGameSession[a + 0x39]. Address deltas are compared through session loads (op 16), never through
+ * absolute host addresses, and the pointed-to word is observed separately. The same scripts run in
+ * tests/FutureCop.Assets.Tests/RpnsSessionAddressWordTests.cs. */
+static void check_pointer_arithmetic(void)
+{
+    static u8 inc1[] = { 0x83, 0x16, 0x00 };
+    static u8 dec1[] = { 0x83, 0x1a, 0x00 };
+    static u8 add2[] = { 0x82, 0x83, 0x31, 0x00 };
+    static u8 sub2[] = { 0x82, 0x83, 0x35, 0x00 };
+    static u8 load[] = { 0x04, 0x00, 0x00, 0x00, 0x3c, 0x10, 0x00 };
+    static u8 deref[] = { 0x83, 0x11, 0x00 };
+    static u8 store30[] = { 0x85, 0x83, 0x1e, 0x00 };
+    s32 i, before;
+
+    gScriptVmDisabled = 0;
+    gGameSession = s_session;
+    for (i = 0; i < 0x50; i++) s_session[i] = 0;
+    for (i = 0; i < 16; i++) {
+        s_ptr_targets[i] = 0;
+        s_session[0x39 + i] = (s32)&s_ptr_targets[i];
+    }
+    s_ptr_targets[3] = 1234;
+
+    before = gInterpretEntityScript(load, 0, -1, 0);
+    if (gInterpretEntityScript(inc1, 0, -1, 0) != 3) sys_exit(20);
+    if (gInterpretEntityScript(load, 0, -1, 0) - before != 1) sys_exit(21);
+    if (s_ptr_targets[3] != 1234) sys_exit(22);
+    if (gInterpretEntityScript(dec1, 0, -1, 0) != 3) sys_exit(23);
+    if (gInterpretEntityScript(load, 0, -1, 0) != before) sys_exit(24);
+    if (gInterpretEntityScript(deref, 0, -1, 0) != 1234) sys_exit(25);
+    if (gInterpretEntityScript(add2, 0, -1, 0) != 3) sys_exit(26);
+    if (gInterpretEntityScript(load, 0, -1, 0) - before != 2) sys_exit(27);
+    if (s_ptr_targets[3] != 1234) sys_exit(28);
+    if (gInterpretEntityScript(sub2, 0, -1, 0) != 3) sys_exit(29);
+    if (gInterpretEntityScript(load, 0, -1, 0) != before) sys_exit(30);
+    if (gInterpretEntityScript(deref, 0, -1, 0) != 1234) sys_exit(31);
+    /* Op 30 is the only slot writer that changes the pointed-to word. */
+    if (gInterpretEntityScript(store30, 0, -1, 0) != 1) sys_exit(32);
+    if (s_ptr_targets[3] != 5) sys_exit(33);
+    if (gInterpretEntityScript(load, 0, -1, 0) != before) sys_exit(34);
+    /* 32-bit session word arithmetic wraps like the MIPS addiu/subu. */
+    s_session[0x3c] = 0x7fffffff;
+    if (gInterpretEntityScript(inc1, 0, -1, 0) != 3) sys_exit(35);
+    if (gInterpretEntityScript(load, 0, -1, 0) != (s32)0x80000000) sys_exit(36);
+    if (gInterpretEntityScript(dec1, 0, -1, 0) != 3) sys_exit(37);
+    if (gInterpretEntityScript(load, 0, -1, 0) != 0x7fffffff) sys_exit(38);
+    put_str("rpns bp-arithmetic: index 3, deltas 1/-1/+2/-2, target intact, "
+            "op30 target 5, wrap 0x80000000/0x7fffffff\n");
+}
+
 static s32 hex_val(char c)
 {
     if (c >= '0' && c <= '9') return c - '0';
@@ -121,6 +172,8 @@ void main(void)
     s32 n = 0, r;
     const char *p;
     s32 cases = 0;
+
+    check_pointer_arithmetic();
 
     while (n < (s32)sizeof(s_inbuf) - 1) {
         r = sys_read(0, s_inbuf + n, (s32)sizeof(s_inbuf) - 1 - n);
