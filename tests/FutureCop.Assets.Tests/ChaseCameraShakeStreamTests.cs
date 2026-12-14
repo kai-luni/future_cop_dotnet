@@ -88,6 +88,8 @@ public sealed class ChaseCameraShakeStreamTests
     public void RenderingTheShakenViewReusesTheJitterOfTheCameraUpdate()
     {
         var scene = SettledScene();
+        var reference = SettledScene();
+        Frame(reference);
         scene.PlayerUnit!.ApplyHit(Hit, 0x8001);
         Frame(scene);
         var offsets = scene.ChaseCamera.ShakeOffsets;
@@ -96,6 +98,17 @@ public sealed class ChaseCameraShakeStreamTests
         var camera = new LevelCamera(30.0, 35.0, 0x1C00);
         scene.Render(camera);
         var first = scene.LastView!.Value;
+        // gUpdateChaseCamera.c:512-533: even during a hit the right axis keeps the record yaw.
+        Assert.NotEqual(0, offsets.Axis58);
+        Assert.NotEqual(0, offsets.Axis64);
+        // Todo 239 deviation: the viewer still approximates +0x64 translation by elevation.
+        double pitch = -(camera.Elevation + offsets.Axis64 * 360.0 / 4096 * 8 / 16) * Math.PI / 180;
+        Assert.Equal((int)Math.Round(Math.Sin(pitch) * 65536), first.W[5]);
+        reference.Render(camera);
+        Assert.Equal(reference.ChaseCamera.CameraYaw, scene.ChaseCamera.CameraYaw);
+        Assert.Equal(reference.LastView!.Value.Tx - (offsets.Axis58 << 3), first.Tx);
+        Assert.Equal(scene.ActiveSoundListener.Angle,
+            (int)Math.Round(Math.Atan2(-first.W[6], first.W[0]) * 4096 / Math.Tau) & 0xFFF);
         scene.Render(camera);
         var second = scene.LastView!.Value;
 

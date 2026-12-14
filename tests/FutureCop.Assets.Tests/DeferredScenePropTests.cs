@@ -421,8 +421,10 @@ public sealed class DeferredScenePropTests
         scene.DrawMech = false;
         scene.Render(new LevelCamera(0.0, 0.0, 0));
         var view0 = scene.LastView!.Value;
+        scene.ChaseCamera.PlaceAtSpawn(p196.X, p196.Y, p196.Z, -1024);
         scene.Render(new LevelCamera(90.0, 0.0, 0));
         var view90 = scene.LastView!.Value;
+        scene.ChaseCamera.PlaceAtSpawn(p196.X, p196.Y, p196.Z, 0);
 
         // Cobj 62 corners: v[16] = (380, -642, 1046), v[19] = (-381, -393, 1300),
         // FrameBounds[0] max = (380, 205, 1300) — compared against the QEMU C oracle.

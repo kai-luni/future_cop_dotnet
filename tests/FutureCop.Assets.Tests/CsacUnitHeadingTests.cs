@@ -50,6 +50,8 @@ public sealed class CsacUnitHeadingTests
         scene.Walker!.X = unit.X;
         scene.Walker.Y = unit.Y;
         scene.Walker.Z = unit.Z;
+        // Preserve the front view used below through the spawn writer, not the orbit argument.
+        scene.Walker.Angle = 0x800;
         scene.AttachWalker(scene.Walker);
         return (scene, unit);
     }

@@ -98,6 +98,7 @@ public sealed class MenuFlowCameraPresetTests
         var state0Camera = flow.Camera;
         var state0Eye = level.Eye;
         var state0View = level.LastView!.Value;
+        int initialYaw = level.ChaseCamera.CameraYaw;
         var state0Rgb = (byte[])level.Rgb.Clone();
 
         // Cycle 0 -> 1 -> 2 -> 3 -> 4 -> 5 via five Select button leading edges.
@@ -137,6 +138,20 @@ public sealed class MenuFlowCameraPresetTests
         flow.RenderScene(frame, 2);
 
         Assert.Equal(state0Camera, flow.Camera);
+        // The preset switches immediately, but the live yaw still eases back from the
+        // flags & 2 states (gUpdateChaseCamera.c:353,438,478-490).
+        Assert.NotEqual(initialYaw, level.ChaseCamera.CameraYaw);
+        var right = level.LastView!.Value.W;
+        int drawnYaw = (int)Math.Round(Math.Atan2(-right[6], right[0]) * 4096 / Math.Tau) & 0xFFF;
+        Assert.Equal(level.ChaseCamera.CameraYaw & 0xFFF, drawnYaw);
+        Assert.Equal(drawnYaw, level.ActiveSoundListener.Angle);
+        Assert.NotEqual(state0Eye, level.Eye);
+        Assert.False(MatricesEqual(state0View, level.LastView!.Value));
+        for (int i = 0; i < 120 && level.ChaseCamera.CameraYaw != initialYaw; i++)
+            flow.Advance(0.033);
+        Assert.Equal(initialYaw, level.ChaseCamera.CameraYaw);
+        Assert.Equal(state0Camera, flow.Camera);
+        flow.RenderScene(frame, 2);
         Assert.Equal(state0Eye, level.Eye);
         Assert.True(MatricesEqual(state0View, level.LastView!.Value));
     }

@@ -719,21 +719,26 @@ public sealed class PeriodicParticleEmitterTests
     /// <summary>
     /// Primitive-by-primitive attribution of the CONFT frame-120 delta. With the whole simulation on
     /// (emitters spawned from the shipped table by the replay's beam impacts, stepped and queued) and
-    /// only the point-tile raster suppressed, the frame is the pre-todo-180 digest exactly. Every
+    /// only the point-tile raster suppressed, the orbit control matches pre-todo-180. Every
     /// queued tile is an opaque 1x1 0x60 tile (the shipped CONFT record has flags8D 0 and node size
     /// tier 1) in its node's +0x15..+0x17 colour, and every changed pixel is the colour of the last
     /// tile drawn on it; the remaining tile pixels are covered by nearer primitives later in the
     /// painter's pass or already had the tile colour.
     /// </summary>
-    [ConftFact]
-    public void ConftFrame120DeltaIsExactlyTheQueuedPointTiles()
+    [ConftTheory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void ConftFrame120DeltaIsExactlyTheQueuedPointTiles(bool orbit)
     {
         var (flow, level) = OpenLevel(0, "CONFT.MIS");
+        // Todo 239: repeat the same tile attribution with only the old yaw source restored.
+        level.UseOrbitYawForTests = orbit;
         Replay(flow);
 
         level.PointTileRasterSuppressed = true;
         level.Render(flow.Camera);
-        Assert.Equal(PreTodo180ConftFrame120, Sha256Hex(level.Rgb));
+        Assert.Equal(orbit ? PreTodo180ConftFrame120
+            : "8A03CBCC0B13AE6453CB3DE24085E04E5B2D00B93CE80384BDA30F531E5B09C8", Sha256Hex(level.Rgb));
         var before = (byte[])level.Rgb.Clone();
 
         level.PointTileRasterSuppressed = false;
@@ -788,9 +793,10 @@ public sealed class PeriodicParticleEmitterTests
                     else covered++;
                 }
             }
-        Assert.Equal(48, changed); // 43 before todo 246 put the particle draws on the one primary stream
+        Assert.Equal(orbit ? 48 : 43, changed);
         Assert.Equal(lastTile.Count, changed + covered + alreadyTileColour);
-        Assert.Equal(PostTodo180ConftFrame120, Sha256Hex(after));
+        Assert.Equal(orbit ? PostTodo180ConftFrame120
+            : "CEF139F566073E75999C57FB4F0B2AB763ECFEF6ECF9E4F601239CCCC3C59358", Sha256Hex(after));
     }
 
     /// <summary>
@@ -804,13 +810,15 @@ public sealed class PeriodicParticleEmitterTests
     /// sink, every semi-transparent flat triangle of a bare tile must carry the mode of the last
     /// texture-page or 0xE1 word before it in the stream, which is 1 after a 0x10 tile and 0 after
     /// the terrain, never a constant. Through the software raster, every pixel a tile changes must
-    /// be that mode's blend of the tile colour over the pixel the same frame has with the tile
-    /// raster suppressed.
+    /// match the ordered blends over the same frame with the tile raster suppressed.
     /// </summary>
-    [ConftFact]
-    public void BareFlags8D08TileBlendsWithTheModeOfThePrecedingPacket()
+    [ConftTheory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void BareFlags8D08TileBlendsWithTheModeOfThePrecedingPacket(bool orbit)
     {
         var (flow, level) = OpenLevel(0, "CONFT.MIS");
+        level.UseOrbitYawForTests = orbit;
         Replay(flow);
         Assert.NotEmpty(level.PeriodicEmitters);
         for (int i = 0; i < level.PeriodicEmitters.Count; i++)
@@ -878,21 +886,27 @@ public sealed class PeriodicParticleEmitterTests
         var after = level.Rgb;
         Assert.Equal(drawOrder.Select(t => (t.X, t.Y, t.Abr)).OrderBy(a => a), level.LastPointTiles.Select(t => (t.X, t.Y, t.Abr)).OrderBy(a => a));
 
-        // The last tile drawn on a pixel, in painter's order, decides it.
-        var lastTile = new Dictionary<(int X, int Y), (uint Colour, int Abr)>();
+        // Todo 239: unlike the old projection, multiple translucent particles can now
+        // contribute to one visible pixel. Blend each in submission order, starting at the
+        // tile-free frame, and keep the original last-tile check for the orbit control.
+        var blended = new Dictionary<(int X, int Y), uint>();
         foreach (var t in drawOrder)
             for (int y = t.Y; y < t.Y + t.Size; y++)
                 for (int x = t.X; x < t.X + t.Size; x++)
-                    lastTile[(x, y)] = (t.Colour, t.Abr);
+                {
+                    int o = (y * LevelScene.Width + x) * 3;
+                    uint back = (uint)((before[o] << 16) | (before[o + 1] << 8) | before[o + 2]);
+                    if (!orbit) back = blended.GetValueOrDefault((x, y), back);
+                    blended[(x, y)] = BlendChannels(back, t.Colour, t.Abr);
+                }
         int changed = 0, blendedAway = 0;
         for (int y = 0; y < LevelScene.Height; y++)
             for (int x = 0; x < LevelScene.Width; x++)
             {
-                if (!lastTile.TryGetValue((x, y), out var tile)) continue;
+                if (!blended.TryGetValue((x, y), out uint expected)) continue;
                 int o = (y * LevelScene.Width + x) * 3;
                 uint was = (uint)((before[o] << 16) | (before[o + 1] << 8) | before[o + 2]);
                 uint now = (uint)((after[o] << 16) | (after[o + 1] << 8) | after[o + 2]);
-                uint expected = BlendChannels(was, tile.Colour, tile.Abr);
                 if (was != now)
                 {
                     Assert.Equal(expected, now);
@@ -1074,19 +1088,27 @@ public sealed class PeriodicParticleEmitterTests
     /// exactly, for both frame 0 and frame 120. Whatever the default path changes in those frames
     /// is therefore the point-tile pass alone. The OVMP frame-120 digest was re-pinned for todo 241
     /// together with the rest of that file: it now includes the spawned Csac units' obj+0x92/+0x93
-    /// seed (<c>gInitEntityBase.c:116-117</c>), which no emitter switch touches.
+    /// seed (<c>gInitEntityBase.c:116-117</c>), which no emitter switch touches. The chase
+    /// projection exposes 11 OVMP tile pixels, so its tile-free hash differs from the live one.
     /// </summary>
     [ConftTheory]
-    [InlineData(0, "CONFT.MIS",
+    [InlineData(true, 0, "CONFT.MIS",
         "F4739454351EBE74C559CECC88884C15B689243261B0D94A915BC4B0B8CCE44A",
         "0BC2A5EA1767957DB7E4528ED23B4E3FEB645CF26F76A2F8BD53B56CA8820D18")]
-    [InlineData(3, "OVMP.MIS",
+    [InlineData(false, 0, "CONFT.MIS",
+        "DCA443D1795D3F2DE3DA2CE735BCB3B6390614BD4ACFDFE99B57D17AEB869254",
+        "8A03CBCC0B13AE6453CB3DE24085E04E5B2D00B93CE80384BDA30F531E5B09C8")]
+    [InlineData(true, 3, "OVMP.MIS",
         "3BEA86CE03C1647E58FE0D5CA9758527D1A39342BDD33584548B97A62FA7B067",
         "8056B35931923B7AB631F1B11DE45367726D314EF74E3E860B1D986E71B1E19B")]
-    public void WholeFeatureDisableReproducesThePreTodo180RasterDigests(int zone, string mission,
+    [InlineData(false, 3, "OVMP.MIS",
+        "C17A83F992435C9CF0B1CE8A504B40448FFFD81586E7BD7BF245E3451CA61CB0",
+        "AAE2CE36BEEFE63A4047C2793F5C708198FE0E38A89B2A701D4C2C7D98973638")]
+    public void WholeFeatureDisableReproducesThePreTodo180RasterDigests(bool orbit, int zone, string mission,
         string expectedFrame0Hash, string expectedFrameNHash)
     {
         var (flow, level) = OpenLevel(zone, mission);
+        level.UseOrbitYawForTests = orbit;
         level.PeriodicParticlesDisabled = true;
 
         level.Render(flow.Camera);

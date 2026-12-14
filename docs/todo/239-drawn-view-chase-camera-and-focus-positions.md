@@ -116,12 +116,59 @@ Port, `src/FutureCop.View/LevelScene.cs:227-234` - the two public listener overr
 
 ## Status
 
-Partial: task 2, 3 and 4 are ported and proven, task 1 (the drawn-view yaw source) is **not**
-delivered - it re-frames every pinned render and the board forbids mass re-pinning. The measured
-fallout and the shape of the patch are in `Open`; the change itself is one yaw source in
-`RenderPassBody`.
+Open. Task 1 has a tested candidate, not a verified delivery commit. Tasks 2–4 remain as in
+`9be8b91`; their message entry point still has no live take producer (see Open). The Problem
+and port excerpts above describe the pre-change state.
 
 ## Implementation
+
+### Task 1: one yaw per live view
+
+- `gDrawViewLayers.c:63-69` selects the player's record and loads its matrix at +0x28.
+  `gSetCameraRotation.c:49-53` builds that matrix and stores the same yaw A at +0x20,
+  read for the listener at `gRunGameFrameLoop.c:156/162`. Spawn sets heading plus offset
+  (`gResetActorAndPlaceView.c:276-284`). On normal updates `gUpdateChaseCamera.c:353,433-438`
+  substitutes -1024 for heading when flags & 2 and eases toward heading plus preset yaw;
+  :459-490 wraps, chooses the short arc and limits the change before :512 sets rotation.
+  `RenderPassBody` therefore uses the pass's own recorded yaw once. The caller still supplies
+  preset-adjusted elevation and distance, and resolved orbit yaw **only before** a record exists.
+- **Sign:** for zero roll, even with pitch, the right axis of `gBuildRotationMatrix.c:72-77`
+  is (cos A, 0, -sin A). `gBuildViewMatrix.c:56` transposes; `gGteLoadRotation.c:34-51`
+  takes offsets 0, 12, 24 as the first GTE row. `ViewTransform.Turn` has right row
+  (cos θ, 0, sin θ), hence **θ = -A**, converting steps to degrees. The listener keeps A
+  modulo 4096. The draft's pitch-free forward/eye argument was wrong: in
+  `gComputeCameraEye.c:126-168,169-181`, scale depends on pitch and height, and X/Z are
+  base + (rz, rx) minus the rounded scale products with (sin A, cos A). The heading-rotated
+  offset cannot generally be omitted.
+- **Shake:** `gUpdateChaseCamera.c:512-533` sets rotation before applying zoom and then
+  the two eye displacements. Reuse the stored pair, never draw during rendering. The
+  +0x58 right-axis displacement subtracts `Axis58 << 3` from Tx (world units, 16 per model
+  unit); it does not change A. **Deviation (239):** +0x64 still uses a viewer elevation
+  approximation rather than translating the eye as C does. This proves yaw, not full
+  retail pitch, eye or fixed-point matrix parity.
+
+### Task 1: projection attribution
+
+Reproduce the chase pins independently on `9be8b91`: use the same menu sessions, replay and
+feature masks, changing only the caller's yaw immediately before drawing to
+`-(CameraYaw & 4095) * 360.0 / 4096` (preset 0, no shake). These are port RGB/BGRX
+regression digests, not retail screenshots. Conversely, `UseOrbitYawForTests` is the
+**orbit-yaw control**: internal to View and visible to Assets.Tests, default false. Only the
+tests set it. It restores the old drawn yaw source without resetting the camera, simulation,
+listener or RNG. There is no gameplay switch. The complete historical pins remain beside
+the new ones (`orbit=true` or the explicit second draw).
+
+| Test group | C fact and changed observation | Control |
+|---|---|---|
+| LevelSceneRasterGolden | +0x28 follows +0x20. A at spawn/frame 120: CONFT 0/117, OVMP 1024/1178, not caller 30°. This reprojects every layer; the OVMP UV-seed union covers 2721 pixels. | Repeat each feature mask at orbit yaw, including the 5850-pixel UV union. Spawn the pad-sign camera at the original inspection angle; keep bounds. |
+| PeriodicParticleEmitter | Same matrix moves projected tiles, not their generator. CONFT: 66 queued, 43 pixels change; translucent overlaps require ordered blends. OVMP exposes 11 tile pixels. | Orbit reproduces old enabled/disabled hashes, 48 changed CONFT pixels and last-tile checks. |
+| SplitScreenView | Per-ID selection at :63 matters: P2's A is -2040, not P1's 0. Solo frame 30 uses 0 instead of 30°, changing RGB/BGRX and (packets, faces, cells) to (259,187,4). | Orbit restores both hashes and (265,162,4); independent solo references use each record's -A. Retain half isolation and clipping. |
+| MenuFlowCameraPreset | :353,438,459-490 mean preset fallback does not snap A. Drawn row and listener follow the intermediate yaw. | Original eye and matrix equality still required after easing settles. |
+| CsacUnitHeading | Spawn :283 supplies yaw, so the front tank inspection uses heading 0x800. | Same front view and distinct cyclic frames; no digest replaced. |
+| DeferredSceneProp | Spawn :283 sets A=-1024 for Turn(90°), then 0. | Original model-62 QEMU corner words and projected vertices unchanged. |
+| ChaseCameraShakeStream | :512-533 changes eye after rotation. A hit cannot rotate yaw. | Compare with an unhit frame, assert lateral Tx, viewer pitch, listener and repeat draw; no digest replaced. |
+
+### Tasks 2–4 (unchanged)
 
 - **Task 2, the focus state and its transitions.** `LevelScene.CameraOverrideFocus` is `D_8009F9A0`
   (`gFocusPositions[0]`); `LevelScene.SetCameraOverrideFocus(message, self, animFlags)` is the
@@ -152,19 +199,47 @@ fallout and the shape of the patch are in `Open`; the change itself is one yaw s
   `dotnet test`): M1 player position source only -> 2 red; M2 eye base only -> 1 red; M3 override
   ignored -> 1 red; M4 message 2 without the `0x40` gate -> 1 red.
 
+### Task 1 verification
+
+Read-only checkout at `e1d383d`: ran the worktree projects with candidate Compile inputs
+and outputs redirected via MSBuild, not an installed commit. All counts below are
+passed/failed/skipped, Retail required. The same six original groups pass on `9be8b91`
+(0 · 125/0/0); the draft (1 · 96/29/0) goes green restoring
+**only** the orbit yaw expression (0 · 125/0/0). Restoring draft SHA-256
+`394110ae52c20be499a82cacb2655b2d8b6977ee3f986b4adb0686ad6a20d544` and rebuilding
+reproduces 1 · 96/29/0. The parent replay independently reproduced all
+25 distinct new SHA-256 pins. No old digest was dropped.
+
+Four tests isolate solo/split sign and slot, pre-record fallback, preset easing and hit
+shake. Before and after each mutation, LevelScene.cs SHA-256 was
+`7a54d4c8f980c826dfeb40ac69078bb51b37908a858a311fa8e19dd857f7bcc7`.
+Each arm and each restoration rebuilt via dotnet test.
+
+| Mutation | Mutant SHA-256 prefix | Exit · P/F/S | Restore exit · P/F/S |
+|---|---|---|---|
+| Orbit yaw instead of A | `035fee3cf44c` | 1 · 1/3/0 | 0 · 4/0/0 |
+| +A instead of -A | `9d2a2027af7b` | 1 · 2/2/0 | 0 · 4/0/0 |
+| P1 record for both passes | `4d6c2d590599` | 1 · 3/1/0 | 0 · 4/0/0 |
+| Omit +0x58 Tx shift | `6bbca36329c3` | 1 · 3/1/0 | 0 · 4/0/0 |
+| Restore draft +0x64 yaw kick | `b6b9abf22b41` | 1 · 3/1/0 | 0 · 4/0/0 |
+| Use +0x58 for viewer elevation | `94a80d3a8afa` | 1 · 3/1/0 | 0 · 4/0/0 |
+| Ignore missing record | `8391fd26bbfc` | 1 · 3/1/0 | 0 · 4/0/0 |
+
+Candidate: six groups 0 · 147/0/0; including shake, focus and hit feedback
+0 · 156/0/0. Full Assets 0 · 4972/0/0; Gpu 0 · 144/0/0; FcMainMenu
+build 0. The first redirected Assets run (1 · 4941/31/0) lacked the expected
+relative build/tools/tests paths. Re-ran with the actual worktree fixtures at the
+expected output depth, without changing tests or candidate code.
+
+At PS1 reference `76bbd148`, sandbox SIGSYS blocked GCC. The existing QEMU binaries
+(not freshly rebuilt) passed leaf_math, leaf_scene, leaf_hud_r4 and env (58 reference
+vectors; 59 using the port file). EnvironmentVectorTests ran 50/0/0; the
+TRANSPOSE, MULMV, VIEW and XF1D4 rows are not in that .NET class. No hardware claim.
+
 ## Open
 
-- **Task 1, the drawn-view yaw source.** Applying it (drawn yaw = `ChaseCamera.CameraYaw` in degrees
-  while `ChaseCameraState.HasCamera` is set, the caller's orbit yaw only as the pre-record fallback,
-  and `_lastCameraAngle` from the same value) turns 29 of 4947 assets tests red: the pinned render
-  digests and tuples of `LevelSceneRasterGoldenTests` (17), `PeriodicParticleEmitterTests` (4),
-  `SplitScreenViewTests` (5), `DeferredScenePropTests` (1), `CsacUnitHeadingTests` (1) and
-  `MenuFlowCameraPresetTests` (1). The cause is the whole-frame re-projection: at the CONFT spawn the
-  live record carries `CameraYaw = 0` while the caller's orbit yaw is 30 degrees, so every drawn cell
-  of every pass moves and no per-pixel attribution is possible. The measured run was
-  `Failed 29, Passed 4918, Skipped 0`, exit 1. Deliberately not re-pinned: a follow-up task must
-  decide between the re-pin (with the restore-the-yaw-source proof the raster golden docs use for
-  earlier re-pins) and a different composition of the orbit and the recorded yaw.
+- **Task 1:** installation and a clean delivery-head run remain outstanding. The vertical
+  +0x64 viewer approximation above remains a deviation from the retail eye translation.
 - **The take path has no ported producer.** `EntityTypeDispatch.ResolveHandler` maps type 80 to
   `EntityHandlerKind.CameraOverride`, but no port class runs func_80039C58: a type-80 Cact/Csac
   record is spawned as a generic `SpawnedCsacUnit`, so no shipped mission sets the global.

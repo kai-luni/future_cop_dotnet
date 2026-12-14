@@ -8,7 +8,7 @@ namespace FutureCop.View;
 /// Camera of the level view: orbit around the mech pivot layered with the retail chase-camera
 /// preset state (<c>D_8009AEC4[0..6]</c> / <c>D_8009AD08</c>, <c>src/game/800569EC.c:232-246,305-513</c>).
 /// </summary>
-/// <param name="Yaw">Base orbit yaw in degrees about the world y axis.</param>
+/// <param name="Yaw">Orbit yaw in degrees, used only before this view has a chase record.</param>
 /// <param name="Elevation">Base elevation in degrees above the horizon.</param>
 /// <param name="Distance">Base eye distance from the pivot in model units (world units / 16).</param>
 /// <param name="PresetState">Retail chase-camera preset state <c>0..6</c> (<c>info-&gt;state</c>).</param>
@@ -3689,45 +3689,42 @@ public sealed partial class LevelScene
     public readonly record struct PlacedPickup(Model? Model, int X, int Y, int Z);
 
     /// <summary>
-    /// Viewer mapping of the axis jitter of <c>gUpdateChaseCamera</c> (<c>gUpdateChaseCamera.c:516-533</c>,
-    /// <c>random &lt;&lt; 3</c> along the 4096-fixed camera axes +0x64/+0x58) onto the orbit camera:
-    /// yaw and elevation offsets in degrees, so a hit visibly kicks the rendered view while the
-    /// shake charge decays. A zero charge leaves the camera unchanged.
+    /// Test-only orbit-yaw control for the pre-239 digests and split geometry reference.
+    /// Restore only the drawn yaw source, never the listener, chase state or RNG. There is
+    /// no retail toggle; only FutureCop.Assets.Tests sets this internal property.
     /// </summary>
-    private const double ShakeDegreesPerJitter = 360.0 / 4096.0 * 8.0 / 16.0;
+    internal bool UseOrbitYawForTests { get; set; }
 
     /// <summary>
-    /// Yaw of the drawn view of a pass in the degrees of <see cref="ViewTransform.Turn(double, double, int, int, int, int)"/>.
-    /// Retail draws each pass from its own view record: <c>gDrawViewLayers.c:63-64</c> selects the
-    /// record and loads its matrix <c>+0x28</c>, which <c>gSetCameraRotation.c:49-53</c> builds from
-    /// the same yaw it stores at <c>+0x20</c> (the listener yaw of <c>gRunGameFrameLoop.c:156/162</c>).
-    /// That yaw is <c>heading + D_8009AD08[i].yaw</c> eased (<c>gUpdateChaseCamera.c:438</c>, with
-    /// <c>heading = -1024</c> under preset flag 2, <c>:353</c>), so no orbit yaw or preset yaw offset
-    /// is added to it. The sign: the record's forward axis <c>+0x70</c> is
-    /// <c>(sin A, 0, cos A)</c> (<c>gBuildRotationMatrix</c>, and the eye sits at
-    /// <c>base - scale (sin A, cos A)</c>, <c>gComputeCameraEye.c:177-181</c>), while
-    /// <c>Turn(θ)</c> looks along <c>(-sin θ, 0, cos θ)</c>, so θ = -A. The caller's orbit yaw is only
-    /// the fallback before the record exists (<see cref="ChaseCameraState.HasCamera"/>).
+    /// gDrawViewLayers.c:63-69 loads the selected record's +0x28 matrix. gSetCameraRotation.c:49-53
+    /// builds it from the yaw stored at +0x20 (gRunGameFrameLoop.c:156/162). The normal chase path
+    /// already eases and rate-limits heading + preset yaw, with heading = -1024 for flags &amp; 2
+    /// (gUpdateChaseCamera.c:353,433-438,459-490,512). Do not add the orbit or another preset yaw.
+    /// The right axis is (cos A, 0, -sin A) even at nonzero pitch (gBuildRotationMatrix.c:72-77;
+    /// gBuildViewMatrix.c:56 transposes, gGteLoadRotation.c:34-51 reads columns). Turn's right
+    /// axis is (cos θ, 0, sin θ), so θ = -A, consistent with gComputeCameraEye.c:169-181.
     /// </summary>
-    internal static double DrawnViewYawDegrees(LevelCamera resolved, ChaseCameraState chase) =>
-        chase.HasCamera ? -(chase.CameraYaw & 0xFFF) * 360.0 / 4096.0 : resolved.Yaw;
+    private double DrawnViewYawDegrees(LevelCamera resolved, ChaseCameraState chase) =>
+        chase.HasCamera && !UseOrbitYawForTests ? -(chase.CameraYaw & 0xFFF) * 360.0 / 4096.0 : resolved.Yaw;
 
     /// <summary>
-    /// Maps the jitter pair the last camera update drew (<see cref="ChaseCameraState.ShakeOffsets"/>)
-    /// onto the orbit camera, while the charge is live: <c>gUpdateChaseCamera.c:516-533</c> enters its
-    /// jitter block only when <c>info-&gt;shake != 0</c>. Retail draws both <c>func_80019668</c> values
-    /// inside the update, once per camera update (<c>gUpdatePlayerEntity.c:292</c>), so this
-    /// render-time mapping must not draw: it would add a pair per rendered view and shift the primary
-    /// stream (todo 247).
+    /// gUpdateChaseCamera.c:512-533 kicks the eye, not the yaw. Reuse the update's pair without
+    /// drawing again. The +0x58 (right) eye displacement subtracts from camera-space X. For the
+    /// vertical +0x64 kick retain a viewer elevation approximation (deviation, todo 239): retail
+    /// translates the eye on this axis too. Neither kick may rotate the view away from its yaw.
     /// </summary>
-    private static LevelCamera ApplyCameraShake(LevelCamera camera, ChaseCameraState chase)
+    private Gte.Mat DrawnView(LevelCamera resolved, ChaseCameraState chase)
     {
-        if (chase.Shake == 0) return camera;
-        var (axis64, axis58) = chase.ShakeOffsets;
-        if (axis64 == 0 && axis58 == 0) return camera;
-        double yaw = ((camera.Yaw + axis64 * ShakeDegreesPerJitter) % 360.0 + 360.0) % 360.0;
-        double elevation = Math.Clamp(camera.Elevation + axis58 * ShakeDegreesPerJitter, 5.0, 85.0);
-        return camera with { Yaw = yaw, Elevation = elevation };
+        double elevation = resolved.Elevation;
+        var (vertical, horizontal) = chase.Shake == 0 ? default : chase.ShakeOffsets;
+        if (vertical != 0)
+        {
+            const double degreesPerJitter = 360.0 / 4096.0 * 8.0 / 16.0;
+            elevation = Math.Clamp(elevation + vertical * degreesPerJitter, 5.0, 85.0);
+        }
+        var view = ViewTransform.Turn(DrawnViewYawDegrees(resolved, chase), elevation,
+            _mechCx, _mechCy, _mechCz, resolved.Distance);
+        return view with { Tx = view.Tx - (horizontal << 3) };
     }
 
     /// <summary>Renders one frame. Returns the number of drawn primitives.</summary>
@@ -3927,21 +3924,17 @@ public sealed partial class LevelScene
             ? null
             : new PickupItems(pickupField, new PlayerResupplyState(new WeaponSlots()));
         var origin = pass.Origin;
-        // View of the mech-local frame (model units, pivot = walker centre). The yaw is this view's
-        // own record (DrawnViewYawDegrees); the caller's orbit LevelCamera still supplies the
-        // elevation and the distance with the preset offsets of ResolvePreset (D_8009AEC4[PresetState]
-        // / D_8009AD08, 800569EC.c:305-513), and the shake jitter of the current hit
-        // (gUpdateChaseCamera.c:516-533) is applied on top.
+        // The caller still supplies elevation and distance with their preset offsets. Its
+        // resolved orbit yaw is only a fallback until the pass has a camera record.
         var resolved = camera.ResolvePreset();
-        var effective = ApplyCameraShake(resolved with { Yaw = DrawnViewYawDegrees(resolved, chase) }, chase);
-        var view = ViewTransform.Turn(effective.Yaw, effective.Elevation, _mechCx, _mechCy, _mechCz, effective.Distance);
+        var view = DrawnView(resolved, chase);
         LastView = view;
         // The listener yaw of this view in 4096-step units (gSetPositionAngleEntry.c:39 stores
         // (angle + 0x1000) % 0x1000): the view record's own yaw (gRunGameFrameLoop.c:160-163), the
         // one angle the drawn matrix above is built from; the orbit yaw only before the record exists.
         _lastCameraAngle = chase.HasCamera
             ? NormalizeListenerAngle(chase.CameraYaw)
-            : unchecked((int)Math.Round(effective.Yaw * 4096.0 / 360.0)) & 0xFFF;
+            : unchecked((int)Math.Round(resolved.Yaw * 4096.0 / 360.0)) & 0xFFF;
 
         // Eye in mech-local model units: camera = A p + T/16 vanishes at the eye -> e = -A^T T / 16.
         double[] t = { view.Tx / 16.0, view.Ty / 16.0, view.Tz / 16.0 };
