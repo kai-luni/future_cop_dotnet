@@ -145,6 +145,15 @@ public sealed class Beam
     /// </summary>
     public (int X, int Y, int Z)[]? Rings { get; set; }
 
+    /// <summary>
+    /// The gSpawnChainBeamArcs (func_8006A524) arcs of a second-half 0x0B beam, built by the same
+    /// shot's gBeamPartUpdate call (gBeamPartUpdate.c:403-404) right after the strip. Retail creates
+    /// each arc as a pair of attached effect nodes of the firing cycle, so the set never grows while
+    /// the beam lives; the port re-emits these primitives every frame
+    /// (<see cref="LevelWeapons.AdvanceBeams"/>) instead of drawing the primary Prng again.
+    /// </summary>
+    public IReadOnlyList<ChainArcBeam>? ChainArcs { get; set; }
+
     /// <summary>Frames this beam has been on screen.</summary>
     public int Age { get; private set; }
 

@@ -75,7 +75,12 @@ regressions, every changed golden is attributed by the per-draw probe and a sepa
 the turret pair case was re-run in QEMU on the shared-stream trajectory, where it confirms frames 99/100.
 The lift-249 order, the message-6 storage split and the split-frame P1/P2 order need no code change; each
 `## Open`: the `gGlobalTick` seed source, the legacy driver pair that 37 test files still call, and the
-per-frame strip rebuild of the todo-84 model.
+per-frame geometry rebuild of the todo-84 model.
+
+The review of the first delivery found the chain arcs still drawing on every frame; the rework below moves
+them to the shot the way the ribbon rings already were, and the per-frame draw count of a locked
+second-half 0x0B beam is now 0 after the fire (`BeamRibbonTracerTests.ALockedSecondHalf0x0BBeamDrawsThe
+ArcsOnceAtTheShotAndNeverAgain`).
 
 ## Implementation
 
@@ -88,6 +93,39 @@ per-frame strip rebuild of the todo-84 model.
     fires record 0x03 and asserts the fire took exactly `3 * (segments - 1)` = 42 values, that the rings
     are the ones an identical scene's cursor produces, and that `AdvanceBeams` adds no draw. Red with the
     private generator restored at the shot (`new RetailRandom(seed)` again): `Expected: 42, Actual: 1`.
+- Chain arcs, `src/FutureCop.View/LevelWeapons.cs` + `Beam.cs` (rework of the review finding): the
+  gSpawnChainBeamArcs (func_8006A524) set is part of the shot's own gBeamPartUpdate call, so it is now
+  built in `FireBeam` right after the strip and stored on the new `Beam.ChainArcs`; `UpdateBeamFrame`
+  re-emits the stored `ChainArcBeam` primitives and calls no generator. `FindArcTargets` takes the arc
+  source `current` explicitly instead of reading `Beam.LastHitEntity`, whose per-frame write
+  (`DeliverLockedBeamHit`) is unchanged.
+  - C call-site trace: `gBeamPartUpdate.c:403-405` runs the arc arm as
+    `gSpawnChainBeamArcs(self, (s5 & 0xFF) ? 0 : c, &v38, (u8 *)s3 + 0x0C, s1)` inside `if (flag)`,
+    where `flag = b->unk8A[index] > 0` (:240-241) is the second-half selector, `s5 & 0xFF` the map-trace
+    result of :346-350 and `c = b->unk6C` the lock of :236. `gWeaponSlotUpdate` is its only caller
+    (gBeamPartUpdate.c `@par Callers`), at `gWeaponSlotUpdate.c:192` inside the type 10..12/14 arm, and
+    that function returns at `:178` while the `+0x78` reload timer is positive
+    (gUpdatePlayerTargetLock.c:56-72 ticks it down), so the arm runs once per firing cycle - the same
+    once-per-cycle call whose gBuildRibbonBeamStrip the strip draw already used. `func_8006A524:152`
+    draws the start index and each arc's `gCreateRibbonBeam` tessellates at three draws per interior
+    point, so the old placement took 1 + 3 * (7 - 1) = 19 shared values on every one of the beam's four
+    frames (the reviewer's probe: 19,19,19,19) where retail takes them once. With `current == 0` (map
+    hit, or no lock) func_8006A524 returns before its index draw, which the port now mirrors by gating
+    the shot-time build on `!ClippedToGround` and a locked target.
+  - Regressions: `BeamRibbonTracerTests.ALockedSecondHalf0x0BBeamDrawsTheArcsOnceAtTheShotAndNeverAgain`
+    fires slot 0 (id 0x03) second half against a locked target with one accepted candidate and pins the
+    whole shot cost - 2 scatter angles of func_8006B23C:294-317 + 42 strip values + 1 arc index + 18 arc
+    values = 63 - then asserts that each of the `Beam.LifeFrames` frames adds no draw and that every
+    frame re-emits the stored arc and ring sets. The old
+    `TheSecondHalf0x0BHitSpawnsChainArcsButTheFirstHalfDoesNot` moved from a hand-built beam to the same
+    production path (`TryFireSlot`) and keeps its half-1/half-0 assertions; its fixture clears
+    `BeamGroundMap` because the arc arm needs the clear trace of :346-350.
+  - Mutation proof, each site independently: (1) the per-frame `BeamGeometry.Arcs` call restored in
+    `UpdateBeamFrame` reddens the new test with `Expected: 63, Actual: 82` (19 draws on the first frame);
+    (2) the shot-time build removed reddens it with `Expected: 63, Actual: 44` and the half-1 test with
+    `Assert.Single() Failure: The collection was empty`. `LevelWeapons.cs` restored byte-identically
+    (`sha256sum` `67f17026635cbe52a19c8bc14ed9d6b5c48e01dd985ded177e4690a7760957e2` before and after), then
+    rebuilt: `BeamRibbonTracerTests` 10/10 green.
 - Negative type-0x60 angles, `src/FutureCop.Game/MapObjectRegistry.cs`: `MapObjectRegistry.Random`
   (`Func<uint>`, bound by `LevelScene` to the level's primary stream next to `PlacementHeight`) feeds the
   `SceneProp` constructor, which resolves `Yaw`/`Pitch`/`Roll` in C order
@@ -147,6 +185,11 @@ per-frame strip rebuild of the todo-84 model.
   phases and the player outside `:183`; 37 test files drive them. Their draw order stays legacy and no
   test value depends on the ribbon-strip or scene-node draws of that path (the whole suite is green with
   both moves in place), so no test was migrated. Retiring the pair is a follow-up of its own size.
-- The port rebuilds a 0x0B beam's geometry every frame while retail transforms the strip node it created
-  at the shot; that per-frame rebuild is the todo-84 model and only the strip's draws were re-attributed
-  here (the 0x0C tracer still draws one value per frame, `LevelWeapons.cs` `UpdateBeamFrame`).
+- The port rebuilds a 0x0B beam's geometry every frame while retail transforms the strip and arc nodes it
+  created at the shot; that per-frame rebuild is the todo-84 model and only the draws were re-attributed
+  here - the strip's, and after the review rework the chain arcs' too (both are now stored on the `Beam`
+  and re-emitted). The 0x0C tracer still draws one value per frame in that rebuild
+  (`LevelWeapons.cs` `UpdateBeamFrame`), the same residual on the gSpawnTracerBeam arm of
+  `gBeamPartUpdate.c:409-416`; the arcs of a locked beam also keep the shot's geometry while retail
+  attaches their nodes to the two objects, so a target that moves mid-beam moves retail's arc and not
+  the port's.

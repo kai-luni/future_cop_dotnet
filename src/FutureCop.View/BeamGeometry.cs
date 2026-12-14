@@ -309,7 +309,8 @@ public static class BeamGeometry
     /// gSpawnChainBeamArcs (func_8006A524) with params: one arc ribbon per candidate, from the hit
     /// object's position to the candidate's, with the segment count halved. Without params the
     /// fixed set is 6 segments, 1 strip, 0x7F/0x7F/0xFF, divisor 0x4B0, 0x7FFF, -0x1800 and both
-    /// widths 0x30.
+    /// widths 0x30. Called once by the shot's own gBeamPartUpdate call
+    /// (gBeamPartUpdate.c:403-404); the caller stores the result on <see cref="Beam.ChainArcs"/>.
     /// </summary>
     public static List<ChainArcBeam> Arcs(RibbonParams? s1, (int X, int Y, int Z) from,
         IReadOnlyList<(int X, int Y, int Z)> targets, Func<uint> draw)
