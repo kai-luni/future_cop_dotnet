@@ -52,19 +52,22 @@ todo instead of changing art.
 
 ## Status
 
-Code acceptance met (commit `451f043`; `CornerTurretActivationTests` 2/2, `ConftPlayerCaptureTests`
-10/10 and `EntityUvOffsetTests` 4/4, all green on `1873c7a` with `FC_REQUIRE_RETAIL=1`); only Kai's
-personal playtest remains.
+Code acceptance met (commit `451f043`) and re-verified on `a5971b4`: `CornerTurretActivationTests`
+2/2, `ConftPlayerCaptureTests` 10/10, `EntityUvOffsetTests` 11/11 and `AnimatedType11ActorTests` 5/5
+green with `FC_REQUIRE_RETAIL=1`, with `FutureCop.Assets.Tests` 4948/0/0 and `FutureCop.Gpu.Tests`
+144/0/0; only Kai's personal playtest remains.
 
 - **Bullet 1 — met.** `451f043` and `## Implementation`: the paused half of the type-8 `Csac` family,
   `tSAC` +0x10 bit 0 (`80060E74.c:124-136`, `800616A0.c:62-73`), records 45, 85, 157, 158, 162, 176,
   180, 182, 184, 198, 199, 202, 203, 217, 220, 224 at the four corner compounds, two slots per cell.
 - **Bullet 2 — met.** No gun of that half stands at level load, in retail and in the port
   (`CornerGunIsBoughtAtTheCompoundPadAndThenStands`: nothing spawned in 120 frames, all 16 slots
-  flagged). The animated type-11 emplacements of the same compounds, which
-  `LevelSceneTerrainSigns.cs:25` still leaves to the actor path, are loaded, ticked and drawn as
-  `CactType11Entity` since `2fcc018` (`AnimatedType11ActorTests`, incl. CONFT record 245's faces and
-  pixels) and their team UV offset is applied since `af25f89` (Todo 230).
+  flagged). The animated type-11 emplacements of the same compounds are loaded, ticked and drawn as
+  `CactType11Entity` since `2fcc018` and their team UV offset is applied since `af25f89` (Todo 230);
+  the `LevelSceneTerrainSigns.cs:25` split that leaves them to the actor path is retail-faithful,
+  not a port gap, and is pinned by
+  `AnimatedType11ActorTests.ConftCornerCompoundType11Emplacements_DrawThroughTheAnimatedActorPassOnly`
+  (see the type-11 verdict in `## Implementation`).
 - **Bullet 3 — met.** `CornerGunIsBoughtAtTheCompoundPadAndThenStands`: pad 152 → command 0x7A →
   pad 150 → script `SPAWNERCMD(157/158, 0x46, 1)` → the spawner emits both as
   `LinkedTurretPlacement` (Cobj 20/21, attack key 3), all through `AdvanceSoloFrame`.
@@ -96,6 +99,14 @@ personal playtest remains.
 ## Open
 
 - Family and positions are resolved (see `## Status`); the only item left is Kai's playtest above.
+- Code acceptance is re-proven on `a5971b4`, not only recorded: full retail `Assets` 4948/0/0 and
+  `Gpu` 144/0/0 green, and the three delivered proofs still bite under one targeted mutation each.
+  A no-op `ApplyPadCommand7A` and the inverted status clear in `CsacUnitSpawner.ApplyCommand` each
+  turn `CornerGunIsBoughtAtTheCompoundPadAndThenStands` RED (2 → 1 passed); a no-op
+  `ModelRender.ApplyUvOffset` turns 9 of 11 `EntityUvOffsetTests` RED, including the outpost-capture
+  and group-11 `0x44` shift. Each mutation was restored byte-identically (sha256 verified).
+- The type-11 emplacement half is closed as retail-faithful (see `## Implementation`); no shipped
+  record falls out of the sign/actor split.
 - The captured-tower look and the inert captured tower of the 2026-12-13 playtest are tracked
   separately in Todo 250, not here.
 
@@ -129,8 +140,28 @@ already runs the whole chain end to end; the two tests of
   on their pads in the same frame set. The other team's twins (85, 162) stay paused and emit nothing.
   A player who never holds 30 credits at the compound sees exactly the reported "odd and unusable"
   state; that is the original gate, not a missing path.
-- **Not this todo.** The same compounds also carry 16 Cact type-11 records (models 28/29) that
-  `LevelSceneTerrainSigns.cs:25` skips because their model carries animation clips; that missing
-  emplacement art is the parallel type-11 analysis, not an activation gap.
+- **Type-11 emplacement verdict — retail-faithful, not a port gap.** The four neutral corner
+  compounds carry 8 `Cact` type-11 records on model 28 — 248, 250, 251, 253, 254, 256, 260, 261 at
+  cells (18,16)/(19,16), (10,9)/(11,9), (18,9)/(19,9), (10,16)/(11,16) — and model 28 owns one `AnmD`
+  clip (frames 0..5, duration 20), which is why `LevelSceneTerrainSigns.cs:25` leaves them to the
+  actor path. Retail has no static sign path for this type at all: `gLoadActorChunk.c:157,163` hands
+  every `Cact` actor to `gGetEntityHandlerForType` / `gSpawnQueuedEntityAndGetId`, message 6 advances
+  the clip only while `model->unk10 != 0` (`gHandleType11EntityMessages.c:91-96`, track started by
+  `gInitType11Entity.c:182-184`), and message 3 draws that tracked frame through
+  `gSubmitModelWithUvOffset` unless flag 0x20 is set (`gEntityBaseHandler.c:83-87`,
+  `gSubmitModelWithUvOffset.c:54-72`). The split loses no record: no shipped `Cact` type-11 record
+  sets `+0x25` bit 0 (slope), every clip-less one is a different model (CONFT 29 on the home pads,
+  40/41 at cells (8,13)/(21,12)), and the type-8 half of the compounds is the separate paused family
+  above.
+- **Type-11 proof.**
+  `AnimatedType11ActorTests.ConftCornerCompoundType11Emplacements_DrawThroughTheAnimatedActorPassOnly`
+  renders corner record 253 (cell (11,16)) out of the production scene: faces are emitted at frame 0
+  and at frame 2 after nine `AdvanceSoloFrame` ticks of 5, retiring it removes exactly the
+  `QueueModel` count of the tracked frame with every changed pixel inside its footprint, and
+  suppressing the static signs leaves that footprint untouched both with the actor alive and after
+  its retirement — so the emplacement is drawn once, by the actor pass, and never statically. The
+  test is RED under two scratch mutations: skipping the `CactType11Entity` draw loop
+  (`LevelScene.cs:4271`) and admitting animated models into `LoadTerrainSigns`
+  (`LevelSceneTerrainSigns.cs:25`).
 - **Proof.** `CornerTurretActivationTests` (2 tests, both RED under a scratch mutation: a no-op
   `ApplyPadCommand7A` and an inverted status clear in `CsacUnitSpawner.ApplyCommand`).
