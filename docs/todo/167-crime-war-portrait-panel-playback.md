@@ -1,3 +1,12 @@
+## Status
+
+PARTIAL (`task/1215-167`) - the panel delivery of `2929731` is unchanged; the two remaining portrait
+items of this branch are covered. The `0x10` voice latch clears on the guarded stop through both
+production stop sites (`gQueueScriptEvent.c:66-69` and `gQueueEntityStreamRequest.c:79`), and the
+one-frame drain-phase difference is settled against the C instead of being papered over. Still open:
+the Crime War playtest, the `gStreamPreemptFlag` writer and the SPU/VAGM stream - see "Assumptions and
+open items".
+
 ## Problem
 
 Crime War portrait panels never play in game. The decode, the VRAM upload and the panel compositor
@@ -101,6 +110,22 @@ decode and the compositor of todo 165 are unchanged.
 - Mutations of the PR 60 review, one at a time and restored byte-identically: the bank-end voice
   release removed -> `TwoSuccessivePortraitsBothPlay` red; the whole `StartStream` reset removed ->
   same test red; only the `FrameTotal` write removed -> same test red (that one survived before).
+- `task/1215-167`, commit `366441b`: the last open portrait-playback item of the delivery, the
+  preemption latch, is covered at both production stop sites instead of only the script-event one,
+  and the drain phase is settled in the remarks instead of left as a "one frame early" note. The
+  clear itself was already in place (`2c61b0f`): the stop runs `MarkPortraitVoiceStopped` between the
+  release hook and the flag read (`ScriptEventRing.cs:284-295`, the order of
+  `gStopPortraitStreamAndVoice.c:41-45` -> `gStopTrackedSoundVoice.c:68` ->
+  `gMarkPortraitVoiceStopped.c:35-37`), so a preempted portrait leaves `0x0E` and the `0x70` gate of
+  `gServiceStreamRequestQueue.c:81` reopens. New test
+  `PortraitStopLatchTests.EntityRequestPreemption_ClearsTheLatch_AndIsServed` drives
+  `gQueueEntityStreamRequest.c:74-79` on CW/M2C. Mutation of this branch, restored
+  byte-identically (`sha256sum` `0d0bd966ab578f2d18fdcf1a0aed8f74789b36ac
+  7d7c63217a1aa1d4bcce543c` before and after): `MarkPortraitVoiceStopped();` removed
+  from the stop body -> `PortraitStopLatchTests` `3 failed, 1 passed` (exit 1) on the rebuilt run,
+  full class `4/4` green after the restore. Full retail runs after the change: Assets
+  `4948 passed, 0 failed, 0 skipped` (exit 0), Gpu `144 passed, 0 failed, 0 skipped` (exit 0),
+  `dotnet build tools/FcMainMenu/FcMainMenu.csproj` exit 0.
 
 ### Assumptions and open items
 
@@ -109,25 +134,44 @@ decode and the compositor of todo 165 are unchanged.
   after the request while the `0x40` load bit is set (`PortraitPlayback.ServiceChunks`). The retail
   attribution of a chunk to one stream id is therefore not modelled, and the test's stream value only
   reaches `gOutStreamId`.
-- **Audio.** No SPU upload exists, so the block completion of `gParseStreamedModuleChunks.c:164-169` is
-  applied with the chunk delivery instead of when `gUploadCvkSpuDataAndWait` returns; `StartVoice`
-  (`gAcquireTrackedSoundVoice`/`gStartTrackedSoundVoice`) and the VAGM stream stay unbound.
-- **Drain phase.** Retail drains the ring in the next frame's sub-screen submission; the port drains it
-  in `PaintPortraitPanel` of the same frame, so a frame is visible one frame earlier. The order inside
-  the frame (submission before the HUD) is retail's.
-- **`gStreamPreemptFlag` (`D_8009F9B0`) has no writer**: `func_80041DC4` needs a kind-`0x22` entity
-  handler and `func_8004228C` its message path, neither of which is ported. The paint honours the flag
-  and the test raises it directly.
+- **Audio (not attempted on `task/1215-167`).** No SPU upload exists, so the block completion of
+  `gParseStreamedModuleChunks.c:164-169` is applied with the chunk delivery instead of when
+  `gUploadCvkSpuDataAndWait` returns; `StartVoice`
+  (`gAcquireTrackedSoundVoice`/`gStartTrackedSoundVoice`, `gStepSynchronizedPortrait.c:57-58`) and the
+  VAGM stream stay unbound, including the restart of `gUpdatePortraitStream.c:51-56`
+  (`gStartVagmAudioStream`, `func_8002A16C`).
+- **Drain phase.** Retail drains the ring at the end of the session frame
+  (`gRunSoloSessionFrame.c:206` `gEndSubScreenFrame` -> `func_8001B4A8(0)`, whose MDEC arm is
+  `gSubmitRenderFrame.c:331-357` and which the `gPlayerCount == 1` test of `:331` always lets
+  through) and reaches the frame-close hook that steps the portrait and emits the panel only
+  afterwards (`gRunGameFrameLoop.c:179` `func_80027D70` -> `gUpdateFrameCloseHud.c:47,50`, drawn by
+  the ordering-table submit of `:362` on the next frame). The frame retail displays therefore carries
+  the switch and the drained frame of the *previous* close. The port paints after this frame's close,
+  so it shows the pair the same close just produced: switch and frame stay matched, but the panel
+  appears one frame earlier than retail. The phase stays: a deferral is not a move of the drain but a
+  new state pair (the previous close's switch plus its drained frame kept across the frame boundary),
+  and the per-pixel assertions of `PortraitPlaybackTests` pin the current same-frame phase. Retail's
+  split frame is asymmetric on top of that - sub-screen 0 is emitted before the `:308` step and ended
+  at `:275`, so its half lags sub-screen 1's by one frame - while the port drains once, at the first
+  face it paints, and both halves show that drain.
+- **`gStreamPreemptFlag` (`D_8009F9B0`) has no writer** (not attempted here): `func_80041DC4`
+  (`gSetType34StreamState.c:41`) needs a kind-`0x22` entity handler and `func_8004228C` its message
+  path, neither of which is ported. The paint honours the flag and the test raises it directly.
 - The port draws P1's view only, so `MenuFlow` paints sub-screen 0; P2's half is reachable through
   `PaintPortraitPanel(rgb, 1)` for the host that ever renders it.
 - Two out-of-contract reads of `func_80029748` are guarded instead of reproduced: a negative index
   (frame clock reset during playback) and an index past a shorter first chunk of an unequal pair.
 - The playtest check ("the panel animates at the bottom right when a radio message plays") is not
   executed here.
-- A preemption *during* a portrait still cannot clear the `0x10` latch: the guarded stop
-  (`gStopPortraitStreamAndVoice.c:40-45`) rewrites only `0x20`/`0x08`, and the `0x10` clear lives in
-  the `ReleaseTrackedVoice` hook (`gStopPortraitStreamAndVoice.c:41` -> `func_80023E84` ->
-  `gMarkPortraitVoiceStopped`), which the port leaves unbound. The stop therefore leaves `0x1E`, and
-  the request queue is only reopened when the `0xBB8` deadline ends the stream. Not part of the
-  reported wedge (a portrait that ends normally now releases its own latch) and left open rather
-  than invented.
+- **Closed on `task/1215-167` - preemption latch.** The guarded stop does clear `0x10`:
+  `ScriptEventRing.StopPortraitStreamAndVoice` (`ScriptEventRing.cs:284-296`) runs
+  `MarkPortraitVoiceStopped` between the release hook and the flag read, which is the C order of
+  `gStopPortraitStreamAndVoice.c:41-45` (`func_80023E84` -> `gStopTrackedSoundVoice.c:68` ->
+  `gMarkPortraitVoiceStopped.c:35-37`), so the stop leaves `0x0E` on a playing portrait, never
+  `0x1E`. The latch of the delivery commit was `2c61b0f` (todo 205). Production-path coverage, both
+  stop sites: `PortraitStopLatchTests.InterruptedPortrait_ClearsTheLatch_AndTheQueuedMessageIsServed`
+  (`gQueueScriptEvent.c:66-69`, todo 205) and
+  `PortraitStopLatchTests.EntityRequestPreemption_ClearsTheLatch_AndIsServed`
+  (`gQueueEntityStreamRequest.c:74-79`, this branch). Removing the `MarkPortraitVoiceStopped` call
+  turns three of the four latch tests red (exit 1), so the clear is load-bearing.
+
