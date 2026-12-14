@@ -770,6 +770,8 @@ public sealed partial class LevelScene
         ObjectRegistry.ScreenState = MapObjectRegistry.ScreenStateLoading;
         ObjectRegistry.GroundHeight = pos => LevelGround.Height(Map, pos.X, pos.Y, pos.Z, out _);
         ObjectRegistry.PlacementHeight = (x, z, rank) => LevelGround.PlacementHeight(Map, x, z, rank) ?? 0;
+        // gSpawnSceneNode.c:301-323 draws a negative type-0x60 angle from the level's primary stream.
+        ObjectRegistry.Random = () => unchecked((uint)_primaryRandom.Next());
         ObjectRegistry.ResolveModel = id => _modelsById.TryGetValue(id, out var m) ? m : null;
         ObjectRegistry.ReadElevatorRider = ReadPlayerElevatorRider;
         BindMoverSounds();

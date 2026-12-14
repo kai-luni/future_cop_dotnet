@@ -48,13 +48,17 @@ public sealed class PrimaryRandomStreamTests
     /// (<see cref="LevelWeapons.Random"/>) from the shared stream, so the next value the Csac spawner
     /// receives after that frame is the one an identical frame without fire hands out <c>k</c> draws
     /// later, where <c>k</c> counts exactly the weapon delegate's draws. With one generator per
-    /// consumer the spawner's next value would not move at all.
+    /// consumer the spawner's next value would not move at all. The trigger holds the 0x0B beam
+    /// (record 0x03), whose strip of gBuildRibbonBeamStrip.c:354-356 is the draw the firing frame
+    /// makes: 3 * (segments - 1) values per accepted shot (gBeamPartUpdate.c:389-402).
     /// </summary>
     [ConftFact]
     public void AWeaponDrawShiftsTheValueTheCsacSpawnerReceivesNext()
     {
         var quiet = CreateScene();
         var firing = CreateScene();
+        firing.Weapons!.Equip(new byte[] { 0x03, 0x03, 0x03 });
+        quiet.Weapons!.Equip(new byte[] { 0x03, 0x03, 0x03 });
         for (int i = 0; i < 3; i++)
         {
             Frame(quiet);
@@ -70,6 +74,8 @@ public sealed class PrimaryRandomStreamTests
         Frame(firing);
         Frame(quiet);
         Assert.True(fireDraws > 0, "the held trigger drew nothing from the weapon delegate");
+        int perShot = 3 * ((weapons.RibbonParameters(weapons.RecordOf(0)!.HalfA) ?? RibbonParams.Default).Segments - 1);
+        Assert.Equal(0, fireDraws % perShot);
 
         int next = firing.CsacSpawner.Random.Next();
         var quietSequence = Enumerable.Range(0, fireDraws + 1).Select(_ => quiet.CsacSpawner.Random.Next()).ToArray();

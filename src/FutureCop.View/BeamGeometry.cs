@@ -184,19 +184,17 @@ public static class BeamGeometry
 
     /// <summary>
     /// gBeamPartUpdate.c:389-402, the 0x0B branch: two position nodes (muzzle v58, far end v38)
-    /// and one ribbon with the s1 parameters, or the fixed default set without s1. The strip is
-    /// tessellated here (func_80070E48 → <see cref="TessellateStrip"/>) drawing from
-    /// <paramref name="random"/>, the caller's share of the Prng stream retail's builders all read
-    /// in sequence; the chain arcs of the same frame continue on it.
+    /// and one ribbon with the s1 parameters, or the fixed default set without s1. The strip of
+    /// <see cref="Beam.Rings"/> was tessellated (func_80070E48 → <see cref="TessellateStrip"/>) by the
+    /// shot's own gBeamPartUpdate call from the level's primary Prng; retail then draws that stored
+    /// strip every frame (<c>gDrawRibbonList</c>), so nothing here draws.
     /// </summary>
-    public static RibbonBeam Ribbon(Beam beam, RibbonParams? s1, RetailRandom random)
+    public static RibbonBeam Ribbon(Beam beam, RibbonParams? s1)
     {
         ArgumentNullException.ThrowIfNull(beam);
-        ArgumentNullException.ThrowIfNull(random);
         var p = s1 ?? RibbonParams.Default;
-        var start = (beam.X, beam.Y, beam.Z);
-        var end = (beam.End.X, beam.End.Y, beam.End.Z);
-        var rings = TessellateStrip(p.Segments, p.Arg9, p.Arg10, start, end, random);
+        var rings = beam.Rings
+            ?? throw new InvalidOperationException("a 0x0B beam carries the strip of its firing call");
         return new RibbonBeam(p, rings);
     }
 
@@ -213,9 +211,9 @@ public static class BeamGeometry
     /// uses it for the s16 side buffer (e-&gt;shorts), which the port does not draw, so it does not
     /// move the rings.</summary>
     public static (int X, int Y, int Z)[] TessellateStrip(int count, int width, short side,
-        (int X, int Y, int Z) start, (int X, int Y, int Z) end, RetailRandom random)
+        (int X, int Y, int Z) start, (int X, int Y, int Z) end, Func<uint> draw)
     {
-        ArgumentNullException.ThrowIfNull(random);
+        ArgumentNullException.ThrowIfNull(draw);
         if (count < 1) throw new ArgumentOutOfRangeException(nameof(count));
         var verts = new (int X, int Y, int Z)[count + 1];
         verts[0] = start;
@@ -273,9 +271,9 @@ public static class BeamGeometry
             {
                 // The pointer walk reads q[i0], w[i1] and arr[i2] (12-byte stride over the local
                 // frame v, arr[3], q[5], w[5]).
-                int i0 = (int)((uint)random.Next() % 5);
-                int i1 = (int)((uint)random.Next() % 5);
-                int i2 = (int)((uint)random.Next() % 3);
+                int i0 = (int)(draw() % 5);
+                int i1 = (int)(draw() % 5);
+                int i2 = (int)(draw() % 3);
                 acc1x += q[i0].X; acc1y += q[i0].Y; acc1z += q[i0].Z;
                 acc2x += w[i1].X; acc2y += w[i1].Y; acc2z += w[i1].Z;
                 int tx = (((acc1x + acc2x) >> 4) * rem) >> 8;
@@ -314,17 +312,17 @@ public static class BeamGeometry
     /// widths 0x30.
     /// </summary>
     public static List<ChainArcBeam> Arcs(RibbonParams? s1, (int X, int Y, int Z) from,
-        IReadOnlyList<(int X, int Y, int Z)> targets, RetailRandom random)
+        IReadOnlyList<(int X, int Y, int Z)> targets, Func<uint> draw)
     {
         ArgumentNullException.ThrowIfNull(targets);
-        ArgumentNullException.ThrowIfNull(random);
+        ArgumentNullException.ThrowIfNull(draw);
         var p = s1 is null ? RibbonParams.DefaultArc : s1.ChainArc();
-        // The caller's stream, advanced per arc like the global primary Prng the retail builders
-        // draw from.
+        // The level's primary Prng, advanced per arc: gSpawnChainBeamArcs runs after the strip of
+        // the same gBeamPartUpdate call and each gCreateRibbonBeam it makes draws again.
         var arcs = new List<ChainArcBeam>(targets.Count);
         foreach (var t in targets)
         {
-            var rings = TessellateStrip(p.Segments, p.Arg9, p.Arg10, from, t, random);
+            var rings = TessellateStrip(p.Segments, p.Arg9, p.Arg10, from, t, draw);
             arcs.Add(new ChainArcBeam(p, rings));
         }
         return arcs;

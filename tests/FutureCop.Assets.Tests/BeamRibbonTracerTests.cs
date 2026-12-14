@@ -213,7 +213,14 @@ public sealed class BeamRibbonTracerTests
             weapons.Beams.Clear();
             weapons.BeamPrimitives.Clear();
             weapons.EffectSpawns.Clear();
-            weapons.Beams.Add(new Beam(half, 0, 0x100, 0, (0x100, 0x100, 0), 0, hit, scattered: true));
+            // A hand-built beam skips the firing call, so it carries the strip that call would have
+            // tessellated (gBeamPartUpdate.c:389-402) instead of re-drawing it per frame.
+            var words = weapons.RibbonParameters(half) ?? RibbonParams.Default;
+            weapons.Beams.Add(new Beam(half, 0, 0x100, 0, (0x100, 0x100, 0), 0, hit, scattered: true)
+            {
+                Rings = BeamGeometry.TessellateStrip(words.Segments, words.Arg9, words.Arg10,
+                    (0, 0x100, 0), (0x100, 0x100, 0), () => 0u),
+            });
             weapons.AdvanceBeams();
 
             var beam = weapons.Beams[0];
@@ -268,11 +275,54 @@ public sealed class BeamRibbonTracerTests
     }
 
     /// <summary>
-    /// gCreateRibbonBeam tessellates its strip from the global primary Prng (func_80019668), so two
-    /// shots of one definition never share a ring set. The scene injects its mission generator into
-    /// <see cref="LevelWeapons.Random"/>; the 0x0B beam's wobble seed and the strip built from it
-    /// both come from that stream, so the second shot differs from the first while the two node
-    /// positions (muzzle and far end) stay the same.
+    /// gBuildRibbonBeamStrip.c:354-356 draws three primary values per interior strip point inside the
+    /// shot's own gBeamPartUpdate call (gBeamPartUpdate.c:389-402), which gWeaponSlotUpdate.c:178 runs
+    /// once per firing cycle while the +0x78 reload timer is positive (gUpdatePlayerTargetLock.c:56-72
+    /// ticks it down). One fire therefore takes exactly 3 * (segments - 1) values of the level's one
+    /// stream and the later frames of the beam take none; with a private generator the fire count is
+    /// 0 (RED).
+    /// </summary>
+    [ConftFact]
+    public void FiringA0x0BBeamDrawsThreeStripValuesPerInteriorPointFromTheLevelStream()
+    {
+        // Two identical scenes reach the same stream position: the second one supplies the expected
+        // values of the cursor the first one fires at.
+        var (scene, weapons, parts) = Level();
+        var (twinScene, _, _) = Level();
+        weapons.Equip(new byte[] { 0x03, 0x03, 0x03 });
+        weapons.Slots.Ammo[0] = 3;
+        var body = scene.Walker!;
+        body.AxisX = 0;
+        body.AxisY = -0x10000;
+        body.AxisZ = 0;
+
+        int draws = 0;
+        var primary = scene.PrimaryRandom;
+        weapons.Random = () => { draws++; return unchecked((uint)primary.Next()); };
+
+        Assert.Equal(1, weapons.TryFireSlot(body, parts, 0));
+        var beam = Assert.Single(weapons.Beams);
+        var words = weapons.RibbonParameters(beam.Definition) ?? RibbonParams.Default;
+        Assert.Equal(0xF, words.Segments);
+        Assert.Equal(3 * (words.Segments - 1), draws);
+
+        // The rings are the ones the level's own func_80019668 cursor produced, not the ones of a
+        // generator seeded per beam; the strip is then kept for the beam's life.
+        var twinStream = twinScene.PrimaryRandom;
+        var expected = BeamGeometry.TessellateStrip(words.Segments, words.Arg9, words.Arg10,
+            (beam.X, beam.Y, beam.Z), beam.End, () => unchecked((uint)twinStream.Next()));
+        Assert.Equal(expected, beam.Rings);
+
+        weapons.AdvanceBeams();
+        var ribbon = Assert.IsType<RibbonBeam>(Assert.Single(weapons.BeamPrimitives));
+        Assert.Equal(3 * (words.Segments - 1), draws);
+        Assert.Equal(beam.Rings, ribbon.Rings);
+    }
+
+    /// <summary>
+    /// Two shots of one 0x0B definition never share a ring set: the strip of the second advance
+    /// starts where the first one stopped, while the two node positions (muzzle and far end) stay
+    /// the same.
     /// </summary>
     [ConftFact]
     public void TwoShotsOfTheSame0x0BDefinitionDrawDifferentRingSets()
@@ -286,19 +336,16 @@ public sealed class BeamRibbonTracerTests
         body.AxisZ = 0;
 
         var rings = new List<IReadOnlyList<(int X, int Y, int Z)>>();
-        var seeds = new List<int>();
         for (int shot = 0; shot < 2; shot++)
         {
             weapons.Slots.Timers[0] = 0;
             weapons.Beams.Clear();
             weapons.BeamPrimitives.Clear();
             Assert.Equal(1, weapons.TryFireSlot(body, parts, 0));
-            seeds.Add(Assert.Single(weapons.Beams).WobbleSeed);
             weapons.AdvanceBeams();
             rings.Add(Assert.IsType<RibbonBeam>(Assert.Single(weapons.BeamPrimitives)).Rings);
         }
 
-        Assert.NotEqual(seeds[0], seeds[1]);
         Assert.Equal(rings[0][0], rings[1][0]);
         Assert.Equal(rings[0][^1], rings[1][^1]);
         Assert.NotEqual(rings[0], rings[1]);
