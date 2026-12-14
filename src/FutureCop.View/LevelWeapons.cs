@@ -1166,9 +1166,20 @@ public sealed class LevelWeapons
         if (half.Action == 0x0B)
         {
             if (BeamGroundMap is { } ground) beam.ClipToGround(ground);
-            var ribbon = RibbonParameters(half) ?? RibbonParams.Default;
+            var s1 = RibbonParameters(half);
+            var ribbon = s1 ?? RibbonParams.Default;
             beam.Rings = BeamGeometry.TessellateStrip(ribbon.Segments, ribbon.Arg9, ribbon.Arg10,
                 (beam.X, beam.Y, beam.Z), beam.End, Random);
+            // gBeamPartUpdate.c:403-404: gSpawnChainBeamArcs (func_8006A524) runs in the same call
+            // that just built the strip, for the second half only, and with 0 as its source when the
+            // trace of :346-350 hit the map - a map hit or no lock therefore draws nothing, since
+            // func_8006A524 returns before its index draw. Its index draw and the strip
+            // tessellation of every arc are part of this frame of the shared stream, and each arc is
+            // a pair of nodes of the firing cycle: the port stores the set the way it stores the
+            // rings and re-emits it for the rest of the beam's life.
+            if (half.Half == 1 && !beam.ClippedToGround && beam.LockedTarget is { Coord: { } from })
+                beam.ChainArcs = BeamGeometry.Arcs(s1, (from.X, from.Y, from.Z),
+                    FindArcTargets(beam, beam.LockedTarget, from), Random);
         }
         Beams.Add(beam);
 
@@ -1434,10 +1445,11 @@ public sealed class LevelWeapons
             BeamPrimitives.Add(BeamGeometry.Ribbon(beam, s1));
             // gSpawnChainBeamArcs at :404, only inside the second half's `if (flag)` (:403): arcs
             // from the hit entity (c) to nearby others, but only when the swept test missed the
-            // map - (s5 & 0xFF) ? 0 : c.
-            if (def.Half == 1 && !beam.ClippedToGround && beam.LastHitEntity is { Coord: { } from })
-                BeamPrimitives.AddRange(BeamGeometry.Arcs(s1, (from.X, from.Y, from.Z),
-                    FindArcTargets(beam, from), Random));
+            // map - (s5 & 0xFF) ? 0 : c. The `flag` gate and the source c are those of the shot's
+            // own gBeamPartUpdate call, so the set is the one the fire stored (Beam.ChainArcs) and
+            // func_8006A524's draws are never repeated here.
+            if (beam.ChainArcs is { Count: > 0 } arcs)
+                BeamPrimitives.AddRange(arcs);
         }
         else if (action == 0x0C)
         {
@@ -1590,7 +1602,10 @@ public sealed class LevelWeapons
     /// axis of the position delta within 0x7FFF - at most two accepted, starting the walk at a
     /// random index like the original's func_80019668() % count.
     /// </summary>
-    private List<(int X, int Y, int Z)> FindArcTargets(Beam beam, CollisionCoord from)
+    /// <param name="beam">The beam whose kind byte the candidates of the same class are rejected for.</param>
+    /// <param name="current">The arc source <c>current</c>, the lock <c>c</c> of the shot (skipped).</param>
+    /// <param name="from">The source position the per-axis delta is measured from.</param>
+    private List<(int X, int Y, int Z)> FindArcTargets(Beam beam, LiveEntity? current, CollisionCoord from)
     {
         var targets = new List<(int X, int Y, int Z)>();
         if (BeamHitWorld is not { } world) return targets;
@@ -1606,7 +1621,7 @@ public sealed class LevelWeapons
         {
             var entity = candidates[(index + i) % candidates.Count];
             if (entity.RuntimeId <= 0) continue;
-            if (ReferenceEquals(entity, beam.LastHitEntity)) continue;
+            if (ReferenceEquals(entity, current)) continue;
             if (entity.DispatchType == beamKind) continue;
             if ((entity.Flags & 1) != 0) continue;
             if (entity.Coord is not { } c) continue;
