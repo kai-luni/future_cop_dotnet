@@ -151,6 +151,9 @@ public sealed class RpnsVmState
     /// <summary>gScriptVmDisabled (D_8009F840): when true, scripts return 0 immediately (<c>80069D68.c:166</c>).</summary>
     public bool Disabled { get; set; }
 
+    /// <summary>Invoked by op 59 (<c>func_8004F0F0</c>, <c>80069D68.c:392-394</c>): (loadSlot, mode, entry).</summary>
+    public Action<int, int, int>? OnSetPathNodeBlocked { get; set; }
+
     /// <summary>Invoked by op 60 (<c>func_8006158C</c>, <c>80069D68.c:395-397</c>): (spawnerId, cmd, arg2).</summary>
     public Action<int, int, int>? OnSpawnerCommandById { get; set; }
 
@@ -421,13 +424,14 @@ public static class RpnsScriptVm
                     break;
                 case 57: state.OnCommandByGroup?.Invoke(c, b, a); break;
                 case 58: state.OnCommandByTeam?.Invoke(c, b, a); break; // 80069D68.c:386-388: gSendCommandByTeam(c, b, a)
+                case 59: state.OnSetPathNodeBlocked?.Invoke(c, b, a); break; // 80069D68.c:392-394
                 case 60: state.OnSpawnerCommandById?.Invoke(c, b, a); break;
                 case 61: state.OnSpawnerCommandByGroup?.Invoke(c, b, a); break; // 80069D68.c:398-400: gSendSpawnerCommandByGroup
                 case 62: state.OnSceneNodeCommandById?.Invoke(c, b, a); break; // 80069D68.c:401-403: gSendSceneNodeCommandById
 
                 // Remaining unimplemented opcodes (not wired to a managed subsystem yet):
                 // 10 (gRandomTable), 22/23/26/27/49/50/53/54 (ptr/cd arithmetic),
-                // 47 (entity/tag query msg 0xC), 59 (path block).
+                // 47 (entity/tag query msg 0xC).
                 default:
                     break;
             }

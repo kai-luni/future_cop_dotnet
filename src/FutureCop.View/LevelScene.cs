@@ -844,11 +844,15 @@ public sealed partial class LevelScene
             AnimationClips = id => _modelsById.TryGetValue(id, out var m) ? m.AnimationClips : null,
             ResolveModel = ModelById,
         };
+        // The ordered slots are a pre-scan of the mission archive, not the retail request
+        // queue: an inline load script can see networks that retail has not loaded yet.
         _csacSpawner.LoadPathNetworks(_file.Bytes,
             (x, z, mode) => LevelGround.PlacementHeight(Map, x, z, mode) ?? 0);
         // Seed gs[3] = 1 (1P mode, inferred from gInitModeDependentState.c:55 / gInitializeMissionModule.c:210)
         // before LoadFromMission runs any inline load scripts (e.g., CONFT.MIS Cact 287..297 gate on gs[3] == 1).
         var vmState = new RpnsVmState();
+        // Bind before the mission walk executes inline load scripts.
+        vmState.OnSetPathNodeBlocked = _csacSpawner.SetPathNodeBlocked;
         vmState.InitRetailRandomState(_csacSpawner.Random); // 80069B58.c:47-54
         // gInitializeMissionModule (func_80024A24, gInitializeMissionModule.c:192-193) calls
         // gInitReciprocalTable -> gSeedPrng(0x457) (then gSeedPrng(gGlobalTick) / demo seed, not modeled here).
