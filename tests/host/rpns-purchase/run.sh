@@ -23,7 +23,7 @@ to_s() {
     python3 "${MASPSX[0]}" "$OUT/tmp.s" | python3 "$DECOMP/tests/host/fix_align.py" > "$2"
 }
 
-to_s "$DECOMP/src/game/80069D68.c" "$OUT/original.mas.s"
+to_s "$DECOMP/src/game/gameplay-ai/gInterpretEntityScript.c" "$OUT/original.mas.s"
 mipsel-linux-gnu-as -o "$OUT/original.o" "$OUT/original.mas.s"
 # Verify zero KSEG0 0x800x literal upper halves exist in the compiled VM unit.
 left=$(mipsel-linux-gnu-objdump -d "$OUT/original.o" | grep -c 'lui.*0x800' || true)

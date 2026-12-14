@@ -748,6 +748,55 @@ public sealed class PurchasePathTests
     }
 
     [Fact]
+    public void CfunTimer_Opcode10OnClearedMissionTableClosesTriggerAcrossMissionLoads()
+    {
+        // The Cfun timer gate consumes the result of 83 0A 00; a nonzero result runs the action.
+        byte[] mission = BuildSyntheticCfunMission(
+            new[] { (count: -1, period: -1, rawRem: 0, trig: 0, act: 3) },
+            new byte[] { 0x83, 0x0A, 0x00, 0x81, 0x80, 0x20, 0x00 });
+
+        var first = PurchasePadSystem.LoadFromMission(mission)!;
+        Assert.Single(first.Timers);
+        Assert.Equal(0, first.TickTimers(6));
+        Assert.Equal(4, first.Timers[0].Remaining);
+        Assert.Equal(0, first.VmState.ScriptVars[0]);
+        Assert.Equal(0, RpnsScriptVm.Execute(new byte[] { 0x83, 0x0A, 0x00 }, first.VmState));
+
+        first.VmState.MissionTable[3] = -126; // Controlled state: a new mission must not inherit it.
+        var reloaded = PurchasePadSystem.LoadFromMission(mission, vmState: first.VmState)!;
+        Assert.Same(first.VmState, reloaded.VmState);
+        Assert.Equal(0, RpnsScriptVm.Execute(new byte[] { 0x83, 0x0A, 0x00 }, reloaded.VmState));
+        Assert.Equal(0, reloaded.TickTimers(6));
+        first.VmState.MissionTable[3] = -126;
+        var nextMission = PurchasePadSystem.LoadFromMission(mission)!;
+        Assert.NotSame(first.VmState, nextMission.VmState);
+        Assert.Equal(0, nextMission.VmState.MissionTable[3]);
+        Assert.Equal(0, RpnsScriptVm.Execute(new byte[] { 0x83, 0x0A, 0x00 }, nextMission.VmState));
+        Assert.Equal(0, nextMission.TickTimers(6));
+        Assert.Equal(4, nextMission.Timers[0].Remaining);
+        Assert.Equal(0, nextMission.VmState.ScriptVars[0]);
+    }
+
+    [Fact]
+    public void RpnsOpcode10_SignedReadAndFollowingExpressionMatchOriginalCWithoutAdvancingRandom()
+    {
+        // The controlled table byte and scripts are also run by tests/host/rpns-purchase/harness.c.
+        var rng = new RetailRandom(0x457);
+        var reference = new RetailRandom(0x457);
+        var state = new RpnsVmState();
+        state.InitRetailRandomState(rng);
+        var referenceState = new RpnsVmState();
+        referenceState.InitRetailRandomState(reference);
+        state.MissionTable[3] = -126;
+        state.OpcodeTable[3] = 456;
+
+        Assert.Equal(-126, RpnsScriptVm.Execute(new byte[] { 0x83, 0x0A, 0x00 }, state));
+        Assert.Equal(-119, RpnsScriptVm.Execute(new byte[] { 0x87, 0x83, 0x0A, 0x27, 0x00 }, state));
+        Assert.Equal(456, RpnsScriptVm.Execute(new byte[] { 0x83, 0x0B, 0x00 }, state));
+        Assert.Equal(reference.Next(), rng.Next());
+    }
+
+    [Fact]
     public void CfunTimer_LoadScalingStartPhaseAndStrictlyNegativeFireThreshold()
     {
         // Build a minimal mission with an empty RPNS block and a Cfun block with two timers:

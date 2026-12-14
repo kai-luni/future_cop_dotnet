@@ -72,8 +72,9 @@ static s32 s_spw_id;
 static s32 s_spw_cmd;
 static s32 s_spw_arg2;
 static s32 s_evt_id;
+static s32 s_random_calls;
 
-s32 func_80019668(void) { return 0; }
+s32 func_80019668(void) { s_random_calls++; return 0; }
 s32 func_80029A60(s32 a, void *e, s32 m) { return 0; }
 void func_800298EC(s32 a) { s_evt_id = a; }
 void func_80029974(s32 a) {}
@@ -94,6 +95,30 @@ static s32 s_countdowns[32];
 static s32 s_optab[32];
 static char s_inbuf[65536];
 static u8 s_script[256];
+
+/* Controlled D_800A8540 input: production interpreter, same bytecode as managed tests. */
+static void check_signed_table(void)
+{
+    static u8 zero[] = { 0x83, 0x0A, 0x00 };
+    static u8 expression[] = { 0x87, 0x83, 0x0A, 0x27, 0x00 };
+    static u8 lookup11[] = { 0x83, 0x0B, 0x00 };
+    s32 i;
+
+    for (i = 0; i < 128; i++) gRandomTable[i] = 0;
+    gScriptVmDisabled = 0;
+    gOpcodeTable = s_optab;
+    s_optab[3] = 456;
+    s_random_calls = 0;
+    if (gInterpretEntityScript(zero, 0, -1, 0) != 0) sys_exit(3);
+    gRandomTable[3] = -126;
+    if (gInterpretEntityScript(zero, 0, -1, 0) != -126) sys_exit(4);
+    if (gInterpretEntityScript(expression, 0, -1, 0) != -119) sys_exit(5);
+    if (gInterpretEntityScript(lookup11, 0, -1, 0) != 456) sys_exit(6);
+    if (s_random_calls != 0) sys_exit(7);
+    for (i = 0; i < 128; i++) gRandomTable[i] = 0;
+    if (gInterpretEntityScript(zero, 0, -1, 0) != 0) sys_exit(8);
+    put_str("rpns opcode10: 0, -126, -119, opcode11 456, random calls 0, reset 0\n");
+}
 
 static s32 hex_val(char c)
 {
@@ -121,6 +146,8 @@ void main(void)
     s32 n = 0, r;
     const char *p;
     s32 cases = 0;
+
+    check_signed_table();
 
     while (n < (s32)sizeof(s_inbuf) - 1) {
         r = sys_read(0, s_inbuf + n, (s32)sizeof(s_inbuf) - 1 - n);
