@@ -1,3 +1,5 @@
+using FutureCop.Assets;
+
 namespace FutureCop.Game;
 
 /// <summary>
@@ -200,6 +202,20 @@ public sealed class CaptureObjective : LiveEntity
     /// <summary>Script word 2 of the request (obj+0x9C), an RPNS offset.</summary>
     public int Script { get; }
 
+    /// <summary>
+    /// tACT +0x38: obj+0xEC and obj+0xF2, the authored heading. gInitObjectFromDef builds the outpost
+    /// matrix from it (8002C584.c:364-369), so the spawn yaw already equals the heading and the
+    /// message-6 steering has nothing to turn to.
+    /// </summary>
+    public int Heading { get; }
+
+    /// <summary>
+    /// tACT +0x46: the yaw angle of the type-11 child part's basis (8002DC94.c:139-148,170-180). The
+    /// child part is spawned with the outpost's own state block, so it takes the alternate mode-0x24
+    /// field set - +0x44 the slope flag, +0x3A the lift, +0x46 this angle.
+    /// </summary>
+    public int ChildAngle { get; }
+
     /// <summary>The ObjectiveField that books this outpost's captures and message 5, or null.</summary>
     public ObjectiveField? Field { get; internal set; }
 
@@ -208,15 +224,18 @@ public sealed class CaptureObjective : LiveEntity
 
     /// <param name="health">obj+0x1C and +0x1E of the outpost and its child part (8002A5F4.c:130,134).</param>
     /// <param name="childFlags">The child part's +0x24 (see <see cref="FromRecord"/>).</param>
+    /// <param name="heading">tACT +0x38, the outpost's heading and spawn yaw (8002C584.c:364-369).</param>
+    /// <param name="childAngle">tACT +0x46, the child part's yaw (8002DC94.c:139-148,170-180).</param>
     public CaptureObjective(int id, int x, int y, int z, int teamA, int teamB, int markA, int markB,
         int stepA, int stepB, int reachWord, int team = 0, int mark = 0, int value92 = 0, int value93 = 0,
         uint flags = 1, int modelId = 0, int childModelId = 0, int script = 0, short health = 0,
-        uint childFlags = ObjectiveChildPart.InitialFlags)
+        uint childFlags = ObjectiveChildPart.InitialFlags, int heading = 0, int childAngle = 0)
     {
         Id = id; X = x; Y = y; Z = z;
         TeamA = teamA; TeamB = teamB; MarkA = markA; MarkB = markB; StepA = stepA; StepB = stepB;
         ReachWord = reachWord; Team = team; Mark = mark; Value92 = value92; Value93 = value93;
         Flags = flags; ModelId = modelId; ChildModelId = childModelId; Script = script;
+        Heading = heading; ChildAngle = childAngle;
         Health = health; MaxHealth = health;
         if (childModelId != 0)
             ChildPart = new ObjectiveChildPart(childModelId, team, value92, value93, childFlags)
@@ -256,7 +275,10 @@ public sealed class CaptureObjective : LiveEntity
             team: record.Team, mark: record.U8(0x1E), value92: record.U8(0x22), value93: record.U8(0x23),
             // func_8002C584:301 adds 0x800000 and :335 sets bit 0.
             flags: baseFlags | PairGateFlag | 1, modelId: record.Model(0), childModelId: record.Model(1),
-            script: record.Scripts[2], health: unchecked((short)record.Health), childFlags: childFlags)
+            script: record.Scripts[2], health: unchecked((short)record.Health), childFlags: childFlags,
+            // 8002C584.c:364-369: gBuildRotationMatrix(st+0x38) into obj+0x2C, and the same word into
+            // obj+0xEC/+0xF2. The child part takes st+0x46 as its own angle (8002DC94.c:139-148).
+            heading: unchecked((short)record.U16(0x38)), childAngle: unchecked((short)record.U16(0x46)))
         {
             // 8002C584.c:276-278: state +0x40 bit 0x80 clears the outpost's slot before the base init.
             SlotIndex = (byte)((stateFlags & 0x80) != 0 ? 0 : slot),
@@ -275,6 +297,39 @@ public sealed class CaptureObjective : LiveEntity
             child.Word1A = objective.Word1A;
         }
         return objective;
+    }
+
+    /// <summary>
+    /// The two spawn poses of the pair, as gInitObjectFromDef and gInitType11Entity build them:
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// The child part (obj+0x104, the type-11 entity of <see cref="ChildModelId"/>) is placed at its
+    /// source position with the yaw-only basis of tACT +0x46 (8002DC94.c:139-148,170-180, the
+    /// <c>flag &amp; 1 == 0</c> branch; no shipped record sets the slope bit). <paramref name="childModel"/>
+    /// supplies its part-0 vertex: gTransformPartVertex (func_80017668) reads part 0 from the low byte
+    /// of 4DGI word 9 and transforms it with the child's own matrix.
+    /// </para>
+    /// <para>
+    /// The outpost itself is then moved onto that vertex under the child pose
+    /// (8002C584.c:385-386, <c>obj+0x50</c>) and keeps the heading matrix of tACT +0x38
+    /// (:364-369), which is also its spawn yaw (<c>obj+0xF2</c>): CONFT's type-0x24 pair is the
+    /// outpost platform on top of the shaft the child part draws. A missing or unplaceable child
+    /// model leaves the outpost at its own position, the only case where the two origins coincide.
+    /// </para>
+    /// </remarks>
+    public (Gte.Mat ChildPose, Gte.Mat ParentPose) SpawnPoses(Model? childModel)
+    {
+        var childPose = ScriptRender.Rotation(ChildAngle, 0, 0) with { Tx = X, Ty = Y, Tz = Z };
+        if (childModel is not null && childModel.Header.Length > 9
+            && childModel.Vertices.TryGetValue(1, out var vertices)
+            && (byte)childModel.Header[9] < vertices.Count)
+        {
+            var part0 = vertices[(byte)childModel.Header[9]];
+            var (px, py, pz) = Gte.TransformWorld(Gte.Load(childPose), part0.X, part0.Y, part0.Z);
+            return (childPose, ScriptRender.Rotation(Heading, 0, 0) with { Tx = px, Ty = py, Tz = pz });
+        }
+        return (childPose, ScriptRender.Rotation(Heading, 0, 0) with { Tx = X, Ty = Y, Tz = Z });
     }
 
     /// <summary>
