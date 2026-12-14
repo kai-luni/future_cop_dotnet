@@ -193,3 +193,12 @@ ArcsOnceAtTheShotAndNeverAgain`).
   `gBeamPartUpdate.c:409-416`; the arcs of a locked beam also keep the shot's geometry while retail
   attaches their nodes to the two objects, so a target that moves mid-beam moves retail's arc and not
   the port's.
+- Review round-2 notes, not fixed here (each already true at base): `gSpawnChainBeamArcs.c:200-205`
+  sends message 0x0E to every accepted arc candidate (`ctx+0x14`, the `def+0x0C` word, byte 8); the
+  port's `FindArcTargets` / `BeamGeometry.Arcs` build geometry only and send no message, so arc
+  candidates take no hit callback. `FireBeam` now builds the arcs at the shot while the lock damage
+  is still delivered on the next `AdvanceBeams` call; in the C (`gBeamPartUpdate.c:358`, `:385`) both
+  come before the strip and arcs (`:389-405`). The deferred delivery is the strip's existing model and
+  latent: it only matters if the damage synchronously retires a candidate or draws from the stream.
+  `Arcs`/`TessellateStrip` build one strip per beam/arc; `gCreateRibbonBeam.c:186-188` builds one per
+  entry (`s1->unk38`), which matters only if a shipped s1 record has `Strips > 1` (not checked).
