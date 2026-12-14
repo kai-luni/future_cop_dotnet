@@ -92,8 +92,11 @@ public sealed class HudFont
 
     /// <summary>
     /// <c>gLookupFontGlyph</c> (<c>func_800489C8</c>): the glyph record of <paramref name="character"/>.
-    /// The index map starts zeroed (the bank is registered into the freshly reset renderer state), so a
-    /// character the bank does not carry resolves to glyph 0, exactly like the retail table.
+    /// A character the bank carries resolves to its registered glyph index. Characters the bank does
+    /// not carry resolve to glyph 0 only as long as no earlier bank has registered into this slot:
+    /// gInitTextRendererState resets only gFontBankCount, and gRegisterFontBank never clears the
+    /// per-character entries of gGlyphEntryTable, so a stale index can survive from a previous
+    /// registration (for example a front-end font) in retail. This port starts with a zeroed map.
     /// </summary>
     public FontGlyph Lookup(byte character) => Glyphs[_index[character]];
 

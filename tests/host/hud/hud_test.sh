@@ -4,7 +4,8 @@
 #   hud_test.sh            compare the vectors against a fresh run of the retail routine
 #   hud_test.sh --emit     print the observed output (this is what regenerates the file)
 #
-# The C sources stay in the decomp repo and are only READ: 80047F30.c and 8001C214.c are copied
+# The C sources stay in the decomp repo and are only READ: gDrawInGameHud.c and
+# gEmitTranslucentTileRect.c (formerly 80047F30.c and 8001C214.c) are copied
 # into a temporary directory with their __asm__("...") register/address attributes stripped (the
 # host compiler cannot express them), then compiled against the recording stubs in hud_stubs.c.
 # Nothing is written into either repository; every artefact lands in $OUT.
@@ -24,9 +25,23 @@ FONT_MIS="${FONT_MIS:-$RETAIL_DISC/PA/CONFT.MIS}"
 [ -f "$FONT_MIS" ] || { echo "hud: missing font bank $FONT_MIS" >&2; exit 2; }
 
 GAME="$DECOMP/src/game"
-for src in 80047F30.c 8001C214.c; do
-    [ -f "$GAME/$src" ] || { echo "hud: missing $GAME/$src" >&2; exit 2; }
+# Decomp 392d566 renamed and regrouped the game units: 80047F30.c became
+# gpu-2d-hud/gDrawInGameHud.c and 8001C214.c became gpu-2d-hud/gEmitTranslucentTileRect.c
+# (content unchanged, R100). Accept either layout; the pre-rename paths are only a fallback
+# for an older decomp revision.
+HUD_SRCS=()
+for layout in gpu-2d-hud/gDrawInGameHud.c:gpu-2d-hud/gEmitTranslucentTileRect.c 80047F30.c:8001C214.c; do
+    IFS=: read -r a b <<< "$layout"
+    if [ -f "$GAME/$a" ] && [ -f "$GAME/$b" ]; then
+        HUD_SRCS=("$GAME/$a" "$GAME/$b")
+        HUD_NAMES=("$a" "$b")
+        break
+    fi
 done
+if [ "${#HUD_SRCS[@]}" -ne 2 ]; then
+    echo "hud: missing C sources under $GAME (tried gpu-2d-hud/gDrawInGameHud.c + gEmitTranslucentTileRect.c and the pre-392d566 names)" >&2
+    exit 2
+fi
 [ -f "$VECTORS" ] || { echo "hud: missing vectors $VECTORS" >&2; exit 2; }
 [ -f "$STATES" ] || { echo "hud: missing states $STATES" >&2; exit 2; }
 
@@ -35,13 +50,14 @@ done
 #   __asm__ volatile("" : "+r"(a), "+r"(b)); ->  /* register-allocation hint only, drop */
 #   __asm__ volatile("addu %0,%1,$zero" : "=r"(one) : "r"(arg), ...);
 #                                            ->  one = arg;      (the one real assignment)
-# The last form appears once, at 80047F30.c:276, and only copies arg into one. Anything else that
+# The last form appears once, at gDrawInGameHud.c:276, and only copies arg into one. Anything else that
 # cannot be translated is a hard error, so a changed retail source fails loudly instead of compiling
 # a silently different routine.
-python3 - "$GAME" "$OUT" <<'PY'
+python3 - "$GAME" "$OUT" "${HUD_NAMES[0]}" "${HUD_NAMES[1]}" <<'PY'
 import re, sys, pathlib
 
 game, out = pathlib.Path(sys.argv[1]), pathlib.Path(sys.argv[2])
+names = sys.argv[3:]
 
 # The only non-empty asm body in these two files, and what it does: copy arg into one.
 TRANSLATED = {"addu %0,%1,$zero": lambda m: f"{m.group('out')} = {m.group('first').strip()};"}
@@ -71,8 +87,9 @@ def translate(name, text):
         lines.append(line)
     return "\n".join(lines) + "\n"
 
-for name in ("80047F30.c", "8001C214.c"):
-    (out / name).write_text(translate(name, (game / name).read_text()))
+for rel in names:
+    name = pathlib.Path(rel).name
+    (out / name).write_text(translate(rel, (game / rel).read_text()))
 PY
 
 # The retail sources include "game/types.h"; the harness ships the same typedefs under game/.
@@ -135,7 +152,7 @@ with open(sys.argv[2], "w") as out:
 FONT
 
 "$CC" -std=gnu99 -w -O0 -I"$HERE" -I"$OUT" \
-    "$HERE/hud_stubs.c" "$OUT/80047F30.c" "$OUT/8001C214.c" \
+    "$HERE/hud_stubs.c" "$OUT/$(basename "${HUD_NAMES[0]}")" "$OUT/$(basename "${HUD_NAMES[1]}")" \
     -o "$OUT/hud_draw_gen"
 echo "hud: built $OUT/hud_draw_gen"
 
