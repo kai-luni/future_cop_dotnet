@@ -4444,18 +4444,27 @@ public sealed partial class LevelScene
         // Cact linked props (kinds 6/8/30/33/36, CactLinkedPropLoader) live in the same
         // D_8009FA40 list retail draws entity by entity: the prop's obj +0x28 model at its
         // +0x2C matrix with the tracked frame (gSetModelFrame, 800382B4.c:282-283), the type-11
-        // base at +0x104 for kinds 8/33/36 (gInitObjectFromDef.c:280-299), and the second type-6
-        // child entity spawned at +0x100 for kind 33 (:303-325). Counted apart from
-        // SpawnedUnitPrimitives, which stays the Csac units' count.
+        // base entity spawned at +0x104 for kinds 8/33/36 (gInitObjectFromDef.c:297, drawn through
+        // gHandleType11EntityMessages -> gEntityBaseHandler case 3, gEntityBaseHandler.c:83-87), and
+        // the second type-6 child entity spawned at +0x100 for kind 33 (:303-325). Counted apart
+        // from SpawnedUnitPrimitives, which stays the Csac units' count.
         int cactProps = 0;
         foreach (var entity in _entities?.Units ?? Enumerable.Empty<LiveEntity>())
         {
-            if (entity is not CactLinkedPropBase prop || prop.RuntimeId == 0) continue;
-            if (prop is CactLinkedPropEntity { BaseModel: { } baseModel, BasePose: { } basePose }
-                && baseModel.Vertices.TryGetValue(1, out var baseVerts) && baseVerts.Count > 0)
+            if (entity is LinkedPropBaseEntity baseEntity)
+            {
+                if (baseEntity.RuntimeId == 0 || (baseEntity.Flags & 0x20) != 0) continue;
                 // Same record as the prop (gInitObjectFromDef.c:285, def.state = st), hence the same
-                // +0x92/+0x93 seed (8002A5F4.c:116-117); the port keeps them on the owner.
-                cactProps += QueueModel(baseModel, baseVerts, 0, PlacedMatrix(basePose.Tx, basePose.Ty, basePose.Tz, view, basePose.W), 0xFF, ref drawOrder, prop.ModelUvOffset);
+                // +0x92/+0x93 seed (8002A5F4.c:116-117); drawn at its own gInitType11Entity
+                // placement (gInitType11Entity.c:171-180) with the frame gSetModelFrame commits
+                // (:186 -> obj +0x70), which the port's base never animates.
+                if (baseEntity.Model.Vertices.TryGetValue(1, out var baseVerts) && baseVerts.Count > 0)
+                    cactProps += QueueModel(baseEntity.Model, baseVerts, 0,
+                        PlacedMatrix(baseEntity.X, baseEntity.Y, baseEntity.Z, view, baseEntity.Basis),
+                        0xFF, ref drawOrder, baseEntity.ModelUvOffset);
+                continue;
+            }
+            if (entity is not CactLinkedPropBase prop || prop.RuntimeId == 0) continue;
             if (prop.Model is { } model)
             {
                 int frame = Math.Max(0, (int)(prop.Animation?.Frame ?? 0));

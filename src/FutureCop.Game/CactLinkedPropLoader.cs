@@ -119,6 +119,16 @@ public abstract class CactLinkedPropBase : LiveEntity, IEntityCommandTarget, ICs
     protected virtual LiveEntity? LinkedPartner => null;
 
     /// <summary>
+    /// The live type-11 base at <c>obj +0x104</c> (<c>gInitObjectFromDef.c:297</c>,
+    /// <see cref="LinkedPropBaseEntity"/>): the first child slot gHandleLinkedPropEntity keeps in
+    /// step on messages 9/11/14 (<c>gHandleLinkedPropEntity.c:154-161</c>) and marks active on
+    /// message 4 (<c>:172-174</c>). Null for kinds 6 and 30, whose init clears both slots
+    /// (<c>gInitObjectFromDef.c:337-339</c>); the kind-33 second child carries the same base at its
+    /// own <c>+0x104</c> (<c>:316</c>).
+    /// </summary>
+    public LinkedPropBaseEntity? LinkedBase { get; internal set; }
+
+    /// <summary>
     /// The live object fields <c>func_8006320C</c> reads for this prop (see
     /// <see cref="FutureCop.Game.GroundObjectPose"/>): the probe radius is the +0x6E halfword
     /// (<see cref="CollisionCoord.Width"/>, asm 0x80063284), not the +0x68 culling radius, and the
@@ -142,6 +152,17 @@ public abstract class CactLinkedPropBase : LiveEntity, IEntityCommandTarget, ICs
         _attackWorld = attackWorld;
         _attackOwner = LinkedPropPlacement.CreateAttackOwner(attackWorld, DispatchType, Team, RecordId);
         SyncAttackOwner();
+    }
+
+    /// <summary>
+    /// The child-slot sync of <c>gHandleLinkedPropEntity.c:155-160</c> and <c>:163-168</c>: bit
+    /// 0x2000000 of the prop's flag word and its unk1C (health) are copied onto the child slot.
+    /// </summary>
+    private void MirrorDamageState(LiveEntity child)
+    {
+        if ((Flags & DamagedFlag) != 0) child.Flags |= DamagedFlag;
+        else child.Flags &= ~DamagedFlag;
+        child.Health = Health;
     }
 
     internal void SetGroundRemover(Action<CactLinkedPropBase> removeGround) => _onRemoveGround = removeGround;
@@ -174,15 +195,15 @@ public abstract class CactLinkedPropBase : LiveEntity, IEntityCommandTarget, ICs
             case 11:
             case 14:
                 _ = BaseHandler(message, this, world, data);
-                if (LinkedPartner is { } damagePartner)
-                {
-                    // gHandleLinkedPropEntity.c:162-169: mirror DamagedFlag and Health onto +0x100.
-                    if ((Flags & DamagedFlag) != 0) damagePartner.Flags |= DamagedFlag;
-                    else damagePartner.Flags &= ~DamagedFlag;
-                    damagePartner.Health = Health;
-                }
+                // gHandleLinkedPropEntity.c:150-169: bit 0x2000000 and unk1C (health) are mirrored
+                // onto both child slots - +0x104 first (:154-161), then +0x100 (:162-169).
+                if (LinkedBase is { } damageBase) MirrorDamageState(damageBase);
+                if (LinkedPartner is { } damagePartner) MirrorDamageState(damagePartner);
                 return 0;
             case 4:
+                // gHandleLinkedPropEntity.c:171-177: bit 8 onto +0x104 then +0x100.
+                if (LinkedBase is { } retireBase)
+                    retireBase.Flags |= AlwaysActiveFlag;
                 if (LinkedPartner is { } retirePartner)
                     retirePartner.Flags |= AlwaysActiveFlag;                  // gHandleLinkedPropEntity.c:175-177
                 return BaseHandler(message, this, world, data);
@@ -191,6 +212,146 @@ public abstract class CactLinkedPropBase : LiveEntity, IEntityCommandTarget, ICs
                     _onRemoveGround?.Invoke(this);
                 if (_attackOwner is { } owner)
                     owner.Id = 0;
+                return BaseHandler(message, this, world, data);
+            default:
+                return BaseHandler(message, this, world, data);
+        }
+    }
+}
+
+/// <summary>
+/// The live type-11 base a kinds 8/33/36 linked prop spawns at <c>obj +0x104</c>
+/// (<c>gInitObjectFromDef.c:280-301</c>): <c>gSpawnQueuedEntity</c> with the
+/// <c>gHandleType11EntityMessages</c> handler (<c>8002DEA8.c</c>), placed by <c>gInitType11Entity</c>
+/// (<c>gInitType11Entity.c:119-189</c>, the pose <see cref="LinkedTurretPlacement.LinkedBasePoses"/>
+/// already builds), ticked on message 6 (<c>8002DEA8.c:91-96</c>), forwarding messages 11/14 to the
+/// parent prop over its <c>+0xB4</c> back-link (<c>:84-90</c>), answering message 9 with 0 while that
+/// link is set (<c>:79-83</c>) and message 10 with the identity test of <c>:70-78</c>.
+/// It is a member of <see cref="EntityWorld"/> (<c>D_8009FA40</c>) in its own right: own runtime id,
+/// own model instance (so its <c>+0x68</c> radius and pair collisions are its own, which is how a
+/// shot reaches the base of a turret), the <c>0x200000 | 0x800000</c> flag pair of
+/// <c>gInitObjectFromDef.c:299-300</c> and the <c>(flags | 0x11) &amp; 0xFFEFDEF7</c> write of
+/// <c>gInitType11Entity.c:141</c>.
+/// </summary>
+public sealed class LinkedPropBaseEntity : LiveEntity, ICsacNodeId
+{
+    internal LinkedPropBaseEntity(EntityRecord record, Model model, Gte.Mat pose)
+    {
+        Record = record;
+        Model = model;
+        Basis = pose.W;
+        X = pose.Tx;
+        Y = pose.Ty;
+        Z = pose.Tz;
+        Team = record.Team;
+        Group = record.U8(0x1D);
+
+        // gInitEntityBase (8002A5F4.c:108-138) reads the type-11 spawn's source record - the same
+        // st block as the parent prop (gInitObjectFromDef.c:285 def.state = st), except that the
+        // parent's message-2 arms set st+0x20 to 0 when tACT +0x40 bit 0x40 is set (:289-292) and
+        // clear st+0x21 (:294) around the spawn, so +0x20/+0x21 differ from the parent's.
+        DamageScript = record.Scripts.ElementAtOrDefault(0);
+        RetireScript = record.Scripts.ElementAtOrDefault(1);
+        Health = MaxHealth = unchecked((short)record.Health);
+        Word1A = unchecked((short)record.U16(0x1A));
+        Flags19 = (byte)Math.Max(15, record.U8(0x1F));
+        SlotIndex = (byte)((record.U8(0x40) & 0x40) != 0 ? 0 : record.U8(0x20));   // :289-292
+        Word21 = 0;                                                              // :294
+        Uv92 = (byte)record.U8(0x22);                                            // 8002A5F4.c:116-117
+        Uv93 = (byte)record.U8(0x23);
+        Flags = record.Flags & 0xFFBFFFFFu;                                       // 8002A5F4.c:133-135
+        if ((Flags & IgnoreHitsFlag) != 0) Flags |= RetiredFlag;
+        Flags = (Flags | 0x11) & 0xFFEFDEF7u;                                     // gInitType11Entity.c:141
+        Flags |= 0x200000u;                                                       // gInitObjectFromDef.c:299
+        Flags |= PairGateFlag;                                                    // gInitObjectFromDef.c:300 (:301 on the parent)
+
+        // gInitType11Entity.c:185-186: frame 0 of the base model under its own basis into obj +0x5C.
+        Coord = CollisionCoord.FromModel(X, Y, Z, model, 0, pose.W);
+    }
+
+    /// <summary>Original <c>Cact</c> mission record (the parent's tACT block).</summary>
+    public EntityRecord Record { get; }
+
+    /// <summary>obj +0x28: the type-11 base model, <c>record.Model(1)</c>.</summary>
+    public Model Model { get; }
+
+    /// <summary>obj +0x2C matrix: the placement basis <c>gInitType11Entity</c> built.</summary>
+    public int[] Basis { get; }
+
+    /// <summary>World X (<c>obj +0x50</c>).</summary>
+    public int X { get; }
+
+    /// <summary>World Y (<c>obj +0x54</c>).</summary>
+    public int Y { get; }
+
+    /// <summary>World Z (<c>obj +0x58</c>).</summary>
+    public int Z { get; }
+
+    /// <summary>Team byte (<c>obj +0x18</c>, from <c>tACT +0x1C</c>).</summary>
+    public int Team { get; }
+
+    /// <summary>Group byte (<c>obj +0x17</c>, from <c>tACT +0x1D</c>).</summary>
+    public int Group { get; }
+
+    /// <summary>The parent prop this base was spawned from (<c>obj +0xB4</c>, gInitObjectFromDef.c:298).</summary>
+    public CactLinkedPropEntity? Parent { get; internal set; }
+
+    /// <summary>Number of message-6 ticks delivered to this entity.</summary>
+    public int Message6Count { get; private set; }
+
+    /// <inheritdoc/>
+    public override int RecordId => Record.Id;
+
+    /// <summary>Dispatch type 11 (the byte <c>gGetEntityHandlerForType.c:72-73</c> routes here).</summary>
+    public override int DispatchType => 11;
+
+    /// <inheritdoc/>
+    public override (int X, int Z) GroundPosition => (X, Z);
+
+    /// <inheritdoc/>
+    public override CollisionCoord? PairCoord => Coord;
+
+    int ICsacNodeId.RecordId => RecordId;
+    short ICsacNodeId.NodeId => unchecked((short)RecordId);
+    int ICsacNodeId.DispatchType => DispatchType;
+    int ICsacNodeId.X => X;
+    int ICsacNodeId.Y => Y;
+    int ICsacNodeId.Z => Z;
+    int ICsacNodeId.Radius => 0;
+    int ICsacNodeId.Field17 => Group;
+    int ICsacNodeId.Field18 => Team;
+
+    /// <inheritdoc/>
+    public override int HandleMessage(int message, EntityWorld world, object? data)
+    {
+        ArgumentNullException.ThrowIfNull(world);
+        switch (message)
+        {
+            case LiveObjectRegistry.MessageFrameTick:
+                // 8002DEA8.c:91-96: while model->unk10 (the clip table) is set, gAdvanceAnimTrack and
+                // gSetModelFrame. LinkedPropPlacement.Create refuses a base model that carries clips,
+                // so no shipped or accepted base reaches the step; the count keeps the traffic visible.
+                Message6Count++;
+                return 0;
+            case 10:
+                // 8002DEA8.c:70-78: child = obj +0xB4; the answer is child != data, cleared when the
+                // child's own +0x100 - the parent's kind-33 second child - is the payload.
+                int flag = ReferenceEquals(Parent, data) ? 0 : 1;
+                if (Parent is { } parent && ReferenceEquals(parent.Child, data)) flag = 0;
+                return flag;
+            case 9:
+                // 8002DEA8.c:79-83: a base with a parent swallows the countdown message.
+                if (Parent is not null) return 0;
+                return BaseHandler(message, this, world, data);
+            case 11:
+            case 14:
+                // 8002DEA8.c:84-90: the damage goes to the parent's gHandleLinkedPropEntity, which
+                // applies it to the prop and mirrors flag/health onto both child slots.
+                if (Parent is { } damageParent)
+                {
+                    _ = damageParent.HandleMessage(message, world, data);
+                    return 0;
+                }
                 return BaseHandler(message, this, world, data);
             default:
                 return BaseHandler(message, this, world, data);
@@ -218,10 +379,12 @@ public sealed class CactLinkedPropEntity : CactLinkedPropBase
         EntityRecord record,
         LinkedPropPlacement placement,
         UnitAnimation? animation,
-        CactLinkedPropChildEntity? child)
+        CactLinkedPropChildEntity? child,
+        LinkedPropBaseEntity? baseEntity)
         : base(record, placement, animation, isSecondChild: false)
     {
         Child = child;
+        BaseEntity = baseEntity;
         if (child is not null)
             child.Parent = this;
     }
@@ -255,17 +418,38 @@ public sealed class CactLinkedPropEntity : CactLinkedPropBase
         if (placement.Child is { } childPlacement)
             child = new CactLinkedPropChildEntity(record, childPlacement, CreateAnimation(record.Model(2)));
 
-        return new CactLinkedPropEntity(record, placement, animation, child);
+        // gInitObjectFromDef.c:297-301: the type-11 base is a second entity, spawned before the
+        // kind-33 child (:312) and linked back to this prop through its +0xB4 (:298). The kind-33
+        // child carries the same base at its own +0x104 (:316).
+        LinkedPropBaseEntity? baseEntity = null;
+        if (placement is { BaseModel: { } baseModel, BasePose: { } basePose })
+            baseEntity = new LinkedPropBaseEntity(record, baseModel, basePose);
+
+        var entity = new CactLinkedPropEntity(record, placement, animation, child, baseEntity);
+        if (baseEntity is not null)
+        {
+            baseEntity.Parent = entity;                                       // :298 *(unk104 + 0xB4) = obj
+            entity.LinkedBase = baseEntity;
+            if (child is not null) child.LinkedBase = baseEntity;             // :316 child->unk104 = obj->unk104
+        }
+        return entity;
     }
 
     /// <summary>
     /// The type-11 base spawned at <c>obj +0x104</c> for kinds 8/33/36 (<c>gInitObjectFromDef.c:280-299</c>),
-    /// carried as a pose like the Csac type-8 twin; null for kinds 6 and 30.
+    /// as a live entity of its own (<see cref="LinkedPropBaseEntity"/>); null for kinds 6 and 30, whose
+    /// init clears the slot (<c>:337-339</c>).
     /// </summary>
     public Model? BaseModel => Placement.BaseModel;
 
     /// <summary>Instance matrix of <see cref="BaseModel"/> (<c>gInitType11Entity.c:160-180</c>).</summary>
     public Gte.Mat? BasePose => Placement.BasePose;
+
+    /// <summary>
+    /// The type-11 base at <c>obj +0x104</c> as the live entity of its own
+    /// (<see cref="LinkedPropBaseEntity"/>) for kinds 8/33/36; null for kinds 6 and 30.
+    /// </summary>
+    public LinkedPropBaseEntity? BaseEntity { get; }
 
     /// <summary>
     /// The second (type-6) child spawned at <c>obj +0x100</c> for kind 33 (<c>gInitObjectFromDef.c:303-325</c>),
@@ -415,25 +599,42 @@ public static class CactLinkedPropLoader
             animationClips, nextRandom, probeGround);
         if (entity is null) return null;
 
-        // gLoadActorChunk (8004D6D4.c:163) -> gSpawnQueuedEntityAndGetId (8004D4D4.c):
-        // sequential runtime id + D_8009FA40 append, without SpawnedUnitFlag (0x10000000).
-        RegisterLinkedEntity(entity, record, world, registry, attackWorld);
-        if (entity.Child is { } child)
-            RegisterLinkedEntity(child, record, world, registry, attackWorld);
+        // gLoadActorChunk (8004D6D4.c:163) -> gSpawnQueuedEntityAndGetId (8004D4D4.c) ->
+        // gSpawnQueuedEntity (8004D444.c:54-60): the parent takes its id first (:57), its message-2
+        // init gInitObjectFromDef spawns the type-11 base at obj +0x104 (:297) and the kind-33
+        // second child at obj +0x100 (:312) - each through its own gSpawnQueuedEntity, so each takes
+        // the next id and is linked in before the parent - and the parent is appended last (:59).
+        // D_8009FA40 therefore holds base, child, parent while the ids run parent N, base N+1,
+        // child N+2. No entity of the family carries SpawnedUnitFlag (0x10000000).
+        world.SpawnBeforeAppend(entity, () =>
+        {
+            // gInitEntityBase (8002A5F4.c:167 -> func_8003FA34) runs inside :279, before the children.
+            registry?.QueueOrApplyEntityOccupancy(entity);
+            if (entity.BaseEntity is { } baseEntity)
+            {
+                world.Spawn(baseEntity, targetable: false);
+                registry?.QueueOrApplyEntityOccupancy(baseEntity);            // gInitType11Entity.c:140 -> 8002A5F4.c:167
+            }
+            if (entity.Child is { } child)
+                RegisterLinkedEntity(child, record, world, registry, attackWorld);
+            // :393-402, after both children: the parent's attack slot and ground-object registration.
+            RegisterGroundAndAttack(entity, record, registry, attackWorld);
+        });
 
         return entity;
     }
 
-    private static void RegisterLinkedEntity(
+    /// <summary>
+    /// The tail of the parent's message-2 init that runs after both children: the unconditional
+    /// attack-slot init of <c>gInitObjectFromDef.c:393</c> and the ground-object registration of
+    /// <c>:399-402</c> (tACT +0x40 bit 0x10).
+    /// </summary>
+    private static void RegisterGroundAndAttack(
         CactLinkedPropBase entity,
         EntityRecord record,
-        EntityWorld world,
         MapObjectRegistry? registry,
         EnemyWorld? attackWorld)
     {
-        world.Spawn(entity, targetable: false);
-        registry?.QueueOrApplyEntityOccupancy(entity);
-
         if ((record.U8(0x40) & 0x10) != 0 && registry is not null)
         {
             registry.RegisterGroundObject(GroundObjectEntry.ForEntity(
@@ -443,5 +644,22 @@ public static class CactLinkedPropLoader
 
         if (attackWorld is not null)
             entity.ArmAttack(attackWorld);
+    }
+
+    /// <summary>
+    /// The kind-33 second child's own spawn (<c>gInitObjectFromDef.c:312</c> gSpawnQueuedEntity with
+    /// <c>st-&gt;unk04 = 6</c>): its id and append through <see cref="EntityWorld.Spawn"/>, its
+    /// gInitEntityBase occupancy and the same tail helpers. Only a kind-33 record carries a child.
+    /// </summary>
+    private static void RegisterLinkedEntity(
+        CactLinkedPropBase entity,
+        EntityRecord record,
+        EntityWorld world,
+        MapObjectRegistry? registry,
+        EnemyWorld? attackWorld)
+    {
+        world.Spawn(entity, targetable: false);
+        registry?.QueueOrApplyEntityOccupancy(entity);
+        RegisterGroundAndAttack(entity, record, registry, attackWorld);
     }
 }

@@ -238,4 +238,110 @@ public class LinkedPropTickResidualTests
         foreach (var kv in source.Normals) copy.Normals[kv.Key] = kv.Value;
         return copy;
     }
+
+    /// <summary>
+    /// Item 1: the type-11 base a kinds 8/33/36 prop spawns at <c>obj +0x104</c> is a live entity of
+    /// its own - <c>gSpawnQueuedEntity</c> with the <c>gHandleType11EntityMessages</c> handler
+    /// (<c>gInitObjectFromDef.c:297</c>), the <c>+0xB4</c> back-link (<c>:298</c>), the
+    /// <c>0x200000 | 0x800000</c> flag pair (<c>:299-300</c>) and the <c>gInitType11Entity.c:141</c>
+    /// write. Shipped CW/M1A1 <c>Cact</c> record 32 (kind 8, base Cobj 18, flags 0x40, health 150)
+    /// loads through the scene's own loader: the base answers the frame's message 6
+    /// (<c>8002DEA8.c:91-96</c>), takes a projectile contact of its own through the pair loop of
+    /// <see cref="LevelScene.DeliverShotContact"/> (800623FC.c) and forwards the hit to the parent
+    /// (<c>8002DEA8.c:84-90</c>), which applies it and mirrors flag/health back onto the child slot
+    /// (<c>gHandleLinkedPropEntity.c:150-169</c>). As a pose the base had no message traffic and no
+    /// collision at all, so every assertion below fails without the entity.
+    /// </summary>
+    [MissionFact(M1A1)]
+    public void ShippedM1A1Record32_Type11BaseIsItsOwnEntity_TakesMessageTrafficAndForwardsHits()
+    {
+        string mission = RetailMissions.Find(M1A1)!;
+        var scene = new LevelScene(mission) { EnableCsacSpawner = true };
+        scene.EnableFiring();
+        var parent = scene.Entities!.Units.OfType<CactLinkedPropEntity>().Single(e => e.RecordId == 32);
+        var baseEntity = Assert.IsType<LinkedPropBaseEntity>(parent.BaseEntity);
+
+        // gInitObjectFromDef.c:285 (def.state = st) and :295-300: the base is built from the same
+        // record, so it carries the second Cobj, the same +0x92/+0x93 seed and the +0xB4 link.
+        Assert.Null(parent.Child);                            // kind 8 spawns no second child
+        Assert.Same(scene.ModelById(18), baseEntity.Model);
+        Assert.Same(parent, baseEntity.Parent);
+        Assert.Equal(parent.ModelUvOffset, baseEntity.ModelUvOffset);
+        Assert.Equal(0x11u, baseEntity.Flags & 0x11u);         // gInitType11Entity.c:141
+        Assert.Equal(0x200000u, baseEntity.Flags & 0x200000u); // gInitObjectFromDef.c:299
+        Assert.Equal(0x800000u, baseEntity.Flags & 0x800000u); // :300
+        Assert.Equal(0x800000u, parent.Flags & 0x800000u);     // :301
+        Assert.Equal(0u, parent.Flags & LiveEntity.IgnoreHitsFlag);
+        Assert.Equal(150, baseEntity.Health);                 // 8002A5F4.c:130, same record
+        Assert.NotEqual(parent.RuntimeId, baseEntity.RuntimeId);
+        Assert.Equal(0, baseEntity.Message6Count);
+
+        scene.AttachWalker(new MechBody { X = parent.X + 3000, Y = parent.Y, Z = parent.Z, Form = 0 });
+        StepFrame(scene);
+        Assert.Equal(1, baseEntity.Message6Count);            // the frame broadcast reaches it
+        Assert.Equal(1, parent.Message6Count);
+
+        // A projectile contact of its own: the base answers message 10 with 1 (its +0xB4 is the
+        // parent, not the payload, gHandleType11EntityMessages.c:70-78), so the pair proceeds and
+        // message 11 forwards to the parent's gHandleLinkedPropEntity (:84-90).
+        Assert.Equal(1, baseEntity.HandleMessage(10, scene.Entities, new object()));
+        // The C compares the payload against the parent's own +0x100 (8002DEA8.c:75-77), which a
+        // kind-8 prop leaves at 0, so a null payload answers 0 like the parent's slot would.
+        Assert.Equal(0, baseEntity.HandleMessage(10, scene.Entities, null));
+        var coord = Assert.IsType<CollisionCoord>(baseEntity.PairCoord);
+        var shot = new ProjectileContact(0x1F, 25, 0, coord.X, coord.Z, coord.Y);
+        LevelScene.DeliverShotContact(scene.Entities, shot, coord);
+        Assert.True(shot.Health < 0, "the pair loop never reached the base");
+        Assert.Equal(125, parent.Health);                     // 8002AA1C.c:102-103 on the prop
+        Assert.Equal(parent.Health, baseEntity.Health);       // :160 obj->unk104->unk1C = obj->unk1C
+        Assert.Equal(LiveEntity.DamagedFlag, baseEntity.Flags & LiveEntity.DamagedFlag);
+
+        // Message 9 is swallowed while the +0xB4 link is set (8002DEA8.c:79-83): the base never runs
+        // its own countdown, and the parent's word is untouched.
+        Assert.Equal(0, baseEntity.HandleMessage(9, scene.Entities, new AreaHit(0, null, 10)));
+        Assert.Equal(125, parent.Health);
+
+        // Message 4 marks the child slot always-active before the base handler retires the prop
+        // (gHandleLinkedPropEntity.c:171-177 then gEntityBaseHandler case 4).
+        baseEntity.Flags &= ~LiveEntity.AlwaysActiveFlag;
+        Assert.Equal(1, parent.HandleMessage(4, scene.Entities, null));
+        Assert.Equal(LiveEntity.AlwaysActiveFlag, baseEntity.Flags & LiveEntity.AlwaysActiveFlag);
+    }
+
+    /// <summary>
+    /// Item 2: <c>gSpawnQueuedEntity</c> assigns the parent's id before it runs the message-2 init
+    /// and appends the parent only afterwards (<c>8004D444.c:57-59</c>), and that init spawns the
+    /// base (<c>gInitObjectFromDef.c:297</c>) and the kind-33 child (<c>:312</c>) in that order.
+    /// Shipped CW/M1A1 kind-33 record 128 therefore takes id N for the prop, N+1 for the base and
+    /// N+2 for the child while D_8009FA40 holds base, child, parent; the old loader registered the
+    /// parent first and the child second, so both the ids and the three list positions differ.
+    /// </summary>
+    [MissionFact(M1A1)]
+    public void ShippedM1A1Record128_Kind33Family_IdsAndListOrderFollowSpawnQueuedEntity()
+    {
+        string mission = RetailMissions.Find(M1A1)!;
+        var scene = new LevelScene(mission);
+        scene.EnableObjectives();
+        var units = scene.Entities!.Units;
+        var parent = units.OfType<CactLinkedPropEntity>().Single(e => e.RecordId == 128);
+        var baseEntity = Assert.IsType<LinkedPropBaseEntity>(parent.BaseEntity);
+        var child = Assert.IsType<CactLinkedPropChildEntity>(parent.Child);
+
+        // ids: the parent first (:57), then the two entities its init spawns (:58).
+        Assert.Equal(52, parent.RuntimeId);
+        Assert.Equal(53, baseEntity.RuntimeId);
+        Assert.Equal(54, child.RuntimeId);
+        Assert.Same(baseEntity, child.LinkedBase);            // gInitObjectFromDef.c:316
+
+        // D_8009FA40: the children are linked in first, the parent last (:59).
+        int parentIndex = units.ToList().IndexOf(parent);
+        Assert.True(parentIndex >= 2);
+        Assert.Same(baseEntity, units[parentIndex - 2]);
+        Assert.Same(child, units[parentIndex - 1]);
+        // Between records the walk keeps archive order: the kind-33 record 129 family follows 128.
+        var next = units.OfType<CactLinkedPropEntity>().Single(e => e.RecordId == 129);
+        Assert.Equal(parent.RuntimeId + 3, next.RuntimeId);
+        Assert.Equal(next.RuntimeId + 1, next.BaseEntity!.RuntimeId);
+        Assert.Same(next.BaseEntity, units[units.ToList().IndexOf(next) - 2]);
+    }
 }

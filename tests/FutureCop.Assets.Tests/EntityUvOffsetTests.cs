@@ -260,16 +260,31 @@ public sealed class EntityUvOffsetTests
         var withSeed = sink.Textured.ToList();
 
         // The shipped prop of the same record sits at the same pose, so its unshifted primitives
-        // coincide with this one's: zeroing the re-authored prop's bytes isolates its own faces.
+        // coincide with this one's: zeroing the re-authored record's family isolates its own faces.
+        // The base at obj +0x104 and the child at obj +0x100 own their own +0x92/+0x93 (each runs
+        // gInitEntityBase over the same source record, 8002A5F4.c:116-117), so all three carry the
+        // seed and the control zeroes all three.
         byte uv92 = prop.Uv92, uv93 = prop.Uv93;
+        var baseEntity = Assert.IsType<LinkedPropBaseEntity>(prop.BaseEntity);
+        var secondChild = Assert.IsType<CactLinkedPropChildEntity>(prop.Child);
+        byte baseUv92 = baseEntity.Uv92, baseUv93 = baseEntity.Uv93;
+        byte childUv92 = secondChild.Uv92, childUv93 = secondChild.Uv93;
         var zeroSink = new RecordingSink();
         scene.Sink = zeroSink;
         prop.Uv92 = 0;
         prop.Uv93 = 0;
+        baseEntity.Uv92 = 0;
+        baseEntity.Uv93 = 0;
+        secondChild.Uv92 = 0;
+        secondChild.Uv93 = 0;
         scene.Render(camera);
         scene.Sink = null;
         prop.Uv92 = uv92;
         prop.Uv93 = uv93;
+        baseEntity.Uv92 = baseUv92;
+        baseEntity.Uv93 = baseUv93;
+        secondChild.Uv92 = childUv92;
+        secondChild.Uv93 = childUv93;
         var zeroed = zeroSink.Textured.ToList();
         var added = Difference(withSeed, zeroed);
         var removed = Difference(zeroed, withSeed);
