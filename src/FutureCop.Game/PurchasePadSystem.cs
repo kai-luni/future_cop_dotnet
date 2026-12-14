@@ -575,6 +575,8 @@ public sealed class PurchasePadSystem
             vmState = new RpnsVmState();
             vmState.InitRetailRandomState(rng); // 80069B58.c:47-54
         }
+        // gInitializeMissionModule clears D_800A8540 even when the caller supplies VM state.
+        Array.Clear(vmState.MissionTable);
 
         // The node timers of 800319D4.c:142 draw from the loaders' shared generator, which is kept on
         // the constructed system so the scene uses the exact same RNG state without replaying draws.

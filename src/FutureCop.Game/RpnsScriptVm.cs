@@ -142,6 +142,12 @@ public sealed class RpnsVmState
     /// <summary>gVmCountdowns (D_8009F9A4) bank; stored pre-multiplied by 5 (<c>80069D68.c:226,238</c>).</summary>
     public int[] Countdowns { get; }
 
+    /// <summary>
+    /// gRandomTable (D_800A8540), cleared on mission module initialization (80024A24.c:152-159).
+    /// The 128-byte array models the cleared region; outside indices throw instead of reading PS1 RAM.
+    /// </summary>
+    public sbyte[] MissionTable { get; } = new sbyte[128];
+
     /// <summary>gOpcodeTable (D_8009F9F8) 32-entry table indexed by op 11 for non-negative operands (<c>80069D68.c:298-300</c>).</summary>
     public int[] OpcodeTable { get; }
 
@@ -330,7 +336,8 @@ public static class RpnsScriptVm
                 // Unary logic (80069D68.c:291-293)
                 case 9: a = a == 0 ? 1 : 0; push = true; break;
 
-                // Random / gOpcodeTable lookup (80069D68.c:297-307)
+                // Mission byte table and PRNG / gOpcodeTable (80069D68.c:294-307)
+                case 10: a = state.MissionTable[a]; push = true; break;
                 case 11:
                     if (a >= 0)
                     {
@@ -426,7 +433,7 @@ public static class RpnsScriptVm
                 case 62: state.OnSceneNodeCommandById?.Invoke(c, b, a); break; // 80069D68.c:401-403: gSendSceneNodeCommandById
 
                 // Remaining unimplemented opcodes (not wired to a managed subsystem yet):
-                // 10 (gRandomTable), 22/23/26/27/49/50/53/54 (ptr/cd arithmetic),
+                // 22/23/26/27/49/50/53/54 (ptr/cd arithmetic),
                 // 47 (entity/tag query msg 0xC), 59 (path block).
                 default:
                     break;
