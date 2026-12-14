@@ -264,6 +264,13 @@ two sides actually show:
   modes, especially mode 3, remain unverified on a naturally reached drone production path.
   The active weapon-ray binding uses body position where C uses the muzzle; fix and prove that
   shared API/caller issue in an authorized follow-up, not by substituting the pair centre.
+  Verified at this base: `gFireEntityWeapon.c:328` traces `gTraceMapRay(pos, s1 + 0x5C, ...)` where
+  `pos` was filled by the `gTransformPartVertex((u8 *)a1 + 0x28, a0->unk23, pos)` muzzle transform at
+  `:191`, while the port's `EnemyWorld.TraceMapRay` passes `actor.Vec5C` at both ends
+  (`LevelSceneArmy.cs:73-88`, callers `EnemyWeaponFire.cs:176,227`). So the C ray starts at the
+  barrel end and the port's at the body, which shifts both the clear-LOS test and the tracer hit
+  point. Narrow: the damage path of record 26 is unaffected (it resolves through the pair contact
+  pass measured above), so this needs its own todo rather than a change here.
 - A pure geometric miss could not be arranged through the production path; retail's miss (case C),
   owner gate (D), `+0x24` `0x80` guard (E), and part miss (F) are covered by the original-side
   probe only.
