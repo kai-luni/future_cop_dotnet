@@ -401,8 +401,9 @@ public sealed record LinkedTurretPlacement(Model BaseModel, Gte.Mat BasePose, Gt
     /// mode runs its own gFindTargetEntity search every 1500 ticks (gUpdatePropTick.c:192-233) over
     /// the entity's block in the attack world (<paramref name="ctx"/>/>, the port's entry of the
     /// D_800A8F90 table) and the candidate table (<paramref name="world"/>). Without an attack
-    /// world the search finds nothing and the prop falls back to the heading. The port carries no
-    /// obj +0x68 radius, so the range test of :206 compares the plain vector length.
+    /// world the search finds nothing and the prop falls back to the heading. The range test of
+    /// :206 subtracts both obj +0x68 radii (<see cref="EnemyEntity.Radius68"/>) from the vector
+    /// length, exactly like the C.
     /// </summary>
     internal void Tick(int dt, EnemyEntity? ctx, EnemyWorld? world, UnitAnimation? animation)
     {
@@ -465,10 +466,12 @@ public sealed record LinkedTurretPlacement(Model BaseModel, Gte.Mat BasePose, Gt
             }
             // :200-208: a stale found pair (the object was recycled) or a target outside
             // range << 4 falls back to the heading. gVectorLength3D(delta) - (target->radius +
-            // self->radius) < range << 4: the port carries no obj +0x68 radius for either entity.
+            // self->radius) < range << 4: both radii are the candidates' and the turret's own
+            // obj +0x68 (see <see cref="EnemyEntity.Radius68"/>).
             if (Found is { } found && found.Id == FoundId
                 && unchecked(Mech.MechMath.VectorLength3D(found.Vec5CX - ReferenceVertex.X,
-                    found.Vec5CY - ReferenceVertex.Y, found.Vec5CZ - ReferenceVertex.Z)) < (Range << 4))
+                    found.Vec5CY - ReferenceVertex.Y, found.Vec5CZ - ReferenceVertex.Z)
+                    - (found.Radius68 + (ctx?.Radius68 ?? 0))) < (Range << 4))
                 aim = found;
         }
         if (aim is not null)

@@ -200,30 +200,82 @@ negative). Items 1, 2 and 8 remain open; see below.
   linked-prop's four words, so `gUpdatePropTick` never observes them and the port leaves them
   uncarried. This is a negative result, not a missing port.
 
+### Second delivery (`9fb6533` and the item-8 commit)
+
+Delivered on `task/1216-251` on top of `5439bbd`, so items 1, 2 and 8 are closed.
+
+- **Item 1 — the type-11 base is a live entity.** `LinkedPropBaseEntity` (`CactLinkedPropLoader.cs`)
+  is the port of `obj +0x104`: `gSpawnQueuedEntity` with the `gHandleType11EntityMessages` handler
+  (`gInitObjectFromDef.c:297`), its own runtime id and list membership, its own model instance over
+  the placement's `BasePose` (so its own `+0x68` radius and pair collisions), the `+0xB4` back-link
+  (`:298`), `(flags | 0x11) & 0xFFEFDEF7` (`gInitType11Entity.c:141`) plus `0x200000 | 0x800000`
+  (`:299-300`, the parent keeps `0x800000` at `:301`), and `tACT +0x40` bit `0x40` zeroing the
+  `+0x20` slot the parent's message-2 arms set (`:289-292`) along with the cleared `+0x21` (`:294`).
+  Message traffic follows `8002DEA8`: message 6 counts the frame tick (`:91-96`, the animation step
+  stays latent, see below), message 10 answers `child != data` with the `child->unk100 == data`
+  override (`:70-78`, which also answers 0 for a null payload when the prop is not kind 33),
+  message 9 returns 0 while the back-link is set (`:79-83`), messages 11/14 run the parent's
+  `gHandleLinkedPropEntity` (`:84-90`) and every other message reaches `gEntityBaseHandler`. The
+  parent's own messages 9/11/14 mirror bit `0x2000000` and `unk1C` onto **both** child slots,
+  `+0x104` then `+0x100` (`gHandleLinkedPropEntity.c:150-169`), and message 4 sets bit 8 on both
+  (`:171-177`); `CactLinkedPropEntity.BaseEntity` and the kind-33 child's `LinkedBase`
+  (`:316`) expose the slot.
+  The base takes part in the projectile pair loop as its own entity, so a shot that reaches it
+  sends message 11 into its handler and the damage lands on the prop, exactly like retail's
+  `gSpawnQueuedEntity` member. The view draws it as an entity in the `CactLinkedPropPrimitives`
+  pass (`LevelScene.cs`, at its own placement and `ModelUvOffset`) instead of from the parent's
+  pose; `LevelSceneShotCollision.ShotHitsLinkedTurretBase` still stands for the **Csac** type-8
+  unit, whose base remains a pose (see the residuals).
+  Regression `ShippedM1A1Record32_Type11BaseIsItsOwnEntity_TakesMessageTrafficAndForwardsHits`
+  (shipped M1A1 record 32, kind 8, base Cobj 18, flags 0x40, health 150): the flag pair, the
+  back-link, the message-6 count, a real projectile contact through
+  `LevelScene.DeliverShotContact` that drops the prop to 125 and mirrors it onto the base, the
+  swallowed message 9 and message 4's bit 8. Mutations: dropping the base spawn red
+  (`Expected 1, Actual 0`), the `11/14` forward removed red (`Expected 125, Actual 150`), the
+  `+0x104` mirror removed red (`Expected 125, Actual 150`); all restored byte-identically
+  (`sha256sum -c`).
+- **Item 2 — the parent is appended after its children.** `EntityWorld.SpawnBeforeAppend`
+  (`EntityLifecycle.cs`) models `8004D444.c:57-59`: the parent takes `++gEntityIdCounter` first,
+  the callback runs the message-2 init, and the append happens last.
+  `CactLinkedPropLoader.SpawnRecord` now runs the parent's map occupancy, the base spawn
+  (`gInitObjectFromDef.c:297`), the kind-33 child (`:312`) and only then the parent's tail
+  (`:393-402`) inside that callback, so ids run parent N, base N+1, child N+2 and `D_8009FA40`
+  holds base, child, parent. Regressions: `ShippedM1A1Record128_Kind33Family_IdsAndListOrderFollowSpawnQueuedEntity`
+  pins ids 52/53/54 and the three list positions (record 129's family at 55/56/57), and the
+  rewritten `CactArchiveOrderTests` derive the ids of every family from the shipped record kinds
+  (`AssertFamilyIds`) instead of pinning a consecutive prop range; their baselines keep the record
+  ids, kinds and placements and only lose the old id column, and the M1A1 baseline now lists the
+  child before its parent. Mutation: registering the parent first (the former order) red in five
+  tests (`Expected 52, Actual 30` and the list mismatch), restored and green.
+- **Item 8 — the `obj +0x68` radii in the `:206` limit.** `EnemyEntity.Radius68` carries the
+  candidate's word; `LinkedPropPlacement.SyncAttackOwner` (props, both the Cact and the Csac
+  linked prop), `CsacUnitSpawner.SyncAttackOwner` (units), `LevelSceneArmy.SyncArmyPlayerTarget`
+  (`PlayerTarget.Radius`) and `SyncArmySkyCaptainCandidate` (`PairCoord.Radius`) publish it. Both
+  ticks now compare `gVectorLength3D(delta) - (target->radius + self->radius)` against
+  `range << 4`, `self->radius` being the same block's word (`ctx.Radius68`), as in the C where the
+  seeker and the actor are one entity block. Regressions
+  `ShippedM4A1Record162_SearchTargetJustPastRange_StaysAimedThroughBothRadiusWords` (Cact tick) and
+  `ConftType8Turret_SearchTargetJustPastRange_StaysAimedThroughBothRadiusWords` (Csac twin): the
+  target is acquired inside `range << 4`, then stands at `range << 4 + max(radius) + min(radius)/2`,
+  where only the sum of both words keeps the pair aimed; the 1500-tick search window is reloaded
+  first so no re-acquisition can fire. Mutations, each red in its own test and green after restore:
+  the Cact subtraction removed, the Csac subtraction removed, the player view's `Radius68` dropped
+  (both tests), the prop owner's `Radius68` zeroed (M4A1 test), the unit owner's zeroed (CONFT
+  test).
+
 ### Still open
 
-Unmet in code/tests on `task/1216-251`:
-
-- **Item 1 — the type-11 base as a live entity.** Still a pose (`BaseModel`/`BasePose`). Needs a
-  `LiveEntity` for `obj +0x104` (message 1 -> 0xB8, message 2 -> `gInitType11Entity`, message 6
-  -> the animation step, message 9 -> 0 while `+0xB4` is set, message 10 -> the `child->unk100`
-  identity test, messages 11/14 -> `gHandleLinkedPropEntity` on the back-link), the `+0xB4`
-  back-link into the parent, the parent's message-4/9/11/14 sync onto it as `unk104`, the
-  `0x200000 | 0x800000` child flags and `0x800000` parent flag (`gInitObjectFromDef.c:277-299`),
-  and targetability/collision as its own entity. Draw/collision paths change with it: the view's
-  `CactLinkedPropBase` pass and the Csac `ShotHitsLinkedTurretBase` shortcut
-  (`LevelSceneShotCollision.cs:10-21`) both assume the pose.
-- **Item 2 — spawn list order.** Retail assigns the parent id N, spawns base (N+1) and kind-33
-  child (N+2) inside the message-2 init, then appends the parent (`gSpawnQueuedEntity.c:57-59`),
-  so `D_8009FA40` holds base, child, parent. The port registers the parent first
-  (`CactLinkedPropLoader.RegisterLinkedEntity`, `:380-382`), so its ids and list order are
-  parent, child. Needs an id-first/append-last helper on `EntityWorld` (the pattern of
-  `SpawnObjective`, `EntityLifecycle.cs`) plus the base of item 1; the kind-33 child half alone
-  is provable today.
-- **Item 8 — the `obj +0x68` radius in the `:206` limit.** `gUpdatePropTick.c:206` compares
-  `gVectorLength3D(delta) - (target->radius + self->radius)` against `range << 4`; both ticks
-  compare the plain length. The prop's own radius is available (`CollisionCoord.Radius`, the
-  `frameBounds[0][6] << 4` of `+0x68`), but the candidates' is not: `EnemyEntity` carries no
-  radius and its producers include the player view (`LevelSceneArmy.cs`) and the drone view,
-  which are outside this todo's scope. Cross-cutting; needs `EnemyEntity.Radius68` populated by
-  every candidate producer before the limit can be faithful.
+- **The Csac type-8 unit's base is still a pose.** The same `gInitObjectFromDef.c:280-301` path
+  spawns `obj +0x104` for a *Csac* record too, but `CsacUnitSpawner` keeps it as
+  `LinkedTurret.BaseModel`/`BasePose` and `LevelSceneShotCollision.ShotHitsLinkedTurretBase`
+  tests that pose's model directly for the shot pair the base would answer itself
+  (`gHandleType11EntityMessages.c:70-78`, `:84-90`). Delivering the live base there needs the unit
+  and the base to be separate world members; the Cact path above is the reference.
+- **An animated base model is refused, not ticked.** `LinkedPropPlacement.Create` rejects a base
+  model that carries a clip table, so `LinkedPropBaseEntity` never advances a track on message 6
+  and retail's `gAdvanceAnimTrack`/`gSetModelFrame` step (`8002DEA8.c:91-96`, `:182-184`) is
+  latent. Every shipped Cact kind-8/33/36 record loads (`CactArchiveOrderTests` counts agree with
+  the record census of M1A1, M2C, M3B, OV and LAX1), so no shipped base model carries a clip table.
+- **The drone candidate's radius is published but untested.** `SyncArmySkyCaptainCandidate` fills
+  `Radius68` from `PairCoord.Radius`; no test drives a searching prop or turret against the drone
+  (the two item-8 regressions use the walker), so that producer is covered by construction only.

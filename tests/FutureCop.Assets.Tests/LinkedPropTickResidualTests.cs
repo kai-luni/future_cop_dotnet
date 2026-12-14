@@ -19,6 +19,7 @@ public class LinkedPropTickResidualTests
 {
     private const string M1A1 = "CW/M1A1.MIS";
     private const string M4A1 = "CW/M4A1.MIS";
+    private const string Conft = "PA/CONFT.MIS";
 
     private static string Mission => LevelSceneRetirementTests.FindMission()!;
 
@@ -343,5 +344,178 @@ public class LinkedPropTickResidualTests
         Assert.Equal(parent.RuntimeId + 3, next.RuntimeId);
         Assert.Equal(next.RuntimeId + 1, next.BaseEntity!.RuntimeId);
         Assert.Same(next.BaseEntity, units[units.ToList().IndexOf(next) - 2]);
+    }
+
+    /// <summary>
+    /// Item 8: <c>gUpdatePropTick.c:206</c> compares
+    /// <c>gVectorLength3D(delta) - (target-&gt;radius + self-&gt;radius) &lt; (self-&gt;range &lt;&lt; 4)</c>,
+    /// so both <c>obj +0x68</c> radii widen the limit. Shipped CW/M4A1 <c>Cact</c> record 162
+    /// (steering, gun Cobj 50) is re-authored to the search flags of the todo-77 vectors
+    /// (<c>+0x40 = 0x04</c>, <c>+0x35 = 1</c> the entity-type class, <c>+0x36 = 1</c> the walker) and
+    /// loaded through the production <see cref="CactLinkedPropLoader"/>. The walker - the
+    /// <see cref="PlayerTarget"/> view of LevelSceneArmy whose <c>obj +0x68</c> is
+    /// <see cref="LevelScene.PlayerCollisionRadius"/> - first stands inside <c>range &lt;&lt; 4</c> so
+    /// the 1500-tick search acquires it, then just past that range but inside
+    /// <c>range &lt;&lt; 4 + radii</c>: with both radii the cached pair stays aimed at the walker, while
+    /// the plain vector length of the old port falls back to the authored heading.
+    /// </summary>
+    [MissionFact(M4A1)]
+    public void ShippedM4A1Record162_SearchTargetJustPastRange_StaysAimedThroughBothRadiusWords()
+    {
+        string mission = RetailMissions.Find(M4A1)!;
+        var scene = new LevelScene(mission) { EnableCsacSpawner = true };
+        scene.EnableFiring();
+        var shipped = MissionEntities.Parse(File.ReadAllBytes(mission))
+            .Single(r => r.Id == 162 && r.Type == 8 && r.Container == EntityContainer.Cact);
+        byte[] src = (byte[])shipped.Source.Clone();
+        src[0x40] = 0x04;                                     // steering only
+        src[0x35] = 1;                                        // +0xDE mode: entity-type search
+        src[0x36] = 1;                                        // +0xDC kind: class value 1 = the walker
+        var loaded = Assert.Single(CactLinkedPropLoader.LoadFromRecords(
+            new[] { shipped with { Id = 0x1F41, Source = src } },
+            scene.Entities!, scene.ObjectRegistry, scene.ModelById,
+            (x, z, rank) => LevelGround.PlacementHeight(scene.Map, x, z, rank) ?? 0,
+            scene.ArmyAttackWorld?.Table, scene.ArmyAttackWorld,
+            scene.CsacSpawner!.AnimationClips, scene.CsacSpawner.Random.Next));
+        var prop = loaded.Placement;
+        var guns = scene.ModelById(shipped.Model())!;
+        Assert.Equal(1, prop.Mode);
+        Assert.Equal(1, prop.Kind);
+        Assert.Equal(1, prop.PropFlags & 1);
+
+        // The two obj +0x68 words of the C, from the model tables rather than from the port.
+        int ownRadius = guns.FrameBounds[0][6] << 4;
+        int range = prop.Range << 4;
+        int radiusSum = ownRadius + scene.PlayerCollisionRadius;
+        Assert.True(scene.PlayerCollisionRadius > 0, "the walker carries no obj +0x68 radius");
+        Assert.True(radiusSum > 8000, $"the two radii do not leave a window (sum={radiusSum})");
+        Assert.True(prop.Speed > 0);
+
+        // Aim straight along x; the authored heading must differ from that aim for the fallback to
+        // be visible.
+        int sign = (prop.Heading & 0xFFF) == 0x400 ? -1 : 1;
+        int aim = sign > 0 ? 0x400 : 0xC00;
+        void PlaceWalker(int distance) => scene.AttachWalker(new MechBody
+        {
+            X = prop.ReferenceVertex.X + sign * distance,
+            Y = prop.ReferenceVertex.Y,
+            Z = prop.ReferenceVertex.Z,
+            Form = 0,
+        });
+        static int Distance(int from, int to)
+        {
+            int diff = (from - to) & 0xFFF;
+            return diff > 0x800 ? 0xFFF - diff : diff;
+        }
+
+        // Phase 1: inside range << 4, so the search of :195 acquires the walker.
+        PlaceWalker(range - radiusSum);
+        for (int i = 0; i < 400; i++) StepFrame(scene);
+        var found = Assert.IsType<EnemyEntity>(prop.Found);
+        Assert.Equal(found.Id, prop.FoundId);
+        Assert.True(Distance(prop.Yaw, aim) <= 0x40, $"not aimed (yaw={prop.Yaw:X}, aim={aim:X})");
+        int foundId = found.Id;
+
+        // Let the running 1500-tick window reload (:196) so the frames below cannot re-acquire: the
+        // walker stands outside range << 4 from here on, and a fresh search would drop the pair.
+        for (int i = 0; i < 250 && prop.Timer < 1400; i++) StepFrame(scene);
+        Assert.True(prop.Timer >= 1400, $"the search timer is {prop.Timer}");
+
+        // Phase 2: past range << 4 but inside range << 4 + radii, and far enough out that only the
+        // sum of BOTH radii reaches it (the larger one alone does not). The C keeps the pair because
+        // length - (target->radius + self->radius) is still below the range.
+        int longest = Math.Max(ownRadius, scene.PlayerCollisionRadius);
+        int shortest = Math.Min(ownRadius, scene.PlayerCollisionRadius);
+        Assert.True(shortest > 0, "one of the two obj +0x68 radii is zero");
+        PlaceWalker(range + longest + shortest / 2);
+        for (int i = 0; i < 150; i++) StepFrame(scene);
+        Assert.Same(found, prop.Found);
+        Assert.Equal(foundId, prop.FoundId);
+        Assert.True(Distance(prop.Yaw, aim) <= 0x40,
+            $"the radius term is missing: yaw={prop.Yaw:X} left the aim {aim:X} for the heading {prop.Heading:X}");
+    }
+
+    /// <summary>
+    /// Item 8, type-8 twin: the Csac turret runs the same <c>gUpdatePropTick.c:206</c> limit through
+    /// <see cref="LinkedTurretPlacement.Tick"/>, with the unit's own <c>obj +0x68</c> as
+    /// <c>self-&gt;radius</c> (<see cref="SpawnedCsacUnit.CollisionCoordOf"/>) and the candidate's as
+    /// <c>target-&gt;radius</c>. Shipped CONFT record 18 (attack key 3, gun Cobj 20) is re-authored to
+    /// the search flags (<c>+0x40 = 0x04</c>, <c>+0x35 = 1</c>, <c>+0x36 = 1</c>, <c>+0x3E = 0x2000</c>)
+    /// and spawned through the production <see cref="CsacUnitSpawner"/>. The walker is acquired
+    /// inside <c>range &lt;&lt; 4</c> and then stands just past it, inside
+    /// <c>range &lt;&lt; 4 + radii</c>.
+    /// </summary>
+    [ConftFact]
+    public void ConftType8Turret_SearchTargetJustPastRange_StaysAimedThroughBothRadiusWords()
+    {
+        var scene = new LevelScene(Mission) { EnableCsacSpawner = true };
+        scene.EnableMechMovement();
+        scene.EnableObjectives();
+        scene.EnableFiring();
+        var spawner = scene.CsacSpawner!;
+        var records = MissionEntities.Parse(File.ReadAllBytes(RetailMissions.Find("PA/CONFT.MIS")!));
+        var shipped = records.Single(r => r.Container == EntityContainer.Csac && r.Id == 18 && r.Type == 8);
+        byte[] src = (byte[])shipped.Source.Clone();
+        src[0x40] = 0x04;                                     // steering only
+        src[0x35] = 1;                                        // +0xDE mode: entity-type search
+        src[0x36] = 1;                                        // +0xDC kind: class value 1 = the walker
+        src[0x3E] = 0x00;                                     // +0xEA range 0x2000 -> 0x20000
+        src[0x3F] = 0x20;
+        var record = shipped with
+        {
+            Id = 0x1F42,
+            Source = src,
+            Resources = shipped.Resources.Select(r => r.Type == "Cobj" ? r : r).ToArray(),
+        };
+        var unit = Assert.IsType<SpawnedCsacUnit>(spawner.TrySpawn(spawner.Register(record)!, 1));
+        var linked = Assert.IsType<LinkedTurretPlacement>(unit.LinkedTurret);
+        Assert.Equal(1, linked.Mode);
+        Assert.Equal(1, linked.Kind);
+        Assert.Equal(1, linked.PropFlags & 1);
+        Assert.Equal(0x2000, linked.Range);
+        var model = Assert.IsType<Model>(unit.Model);
+
+        // The two obj +0x68 words of the C, from the model tables rather than from the port.
+        int ownRadius = CollisionCoord.FromFrameBounds(0, 0, 0, model.FrameBounds).Radius;
+        int range = linked.Range << 4;
+        int radiusSum = ownRadius + scene.PlayerCollisionRadius;
+        Assert.True(scene.PlayerCollisionRadius > 0, "the walker carries no obj +0x68 radius");
+        Assert.True(radiusSum > 8000, $"the two radii do not leave a window (sum={radiusSum})");
+        Assert.True(linked.Speed > 0);
+
+        int sign = (linked.Heading & 0xFFF) == 0x400 ? -1 : 1;
+        int aim = sign > 0 ? 0x400 : 0xC00;
+        void PlaceWalker(int distance) => scene.AttachWalker(new MechBody
+        {
+            X = linked.ReferenceVertex.X + sign * distance,
+            Y = linked.ReferenceVertex.Y,
+            Z = linked.ReferenceVertex.Z,
+            Form = 0,
+        });
+        static int Distance(int from, int to)
+        {
+            int diff = (from - to) & 0xFFF;
+            return diff > 0x800 ? 0xFFF - diff : diff;
+        }
+
+        PlaceWalker(range - radiusSum);
+        for (int i = 0; i < 400; i++) StepFrame(scene);
+        var found = Assert.IsType<EnemyEntity>(linked.Found);
+        Assert.Equal(found.Id, linked.FoundId);
+        Assert.True(Distance(linked.Yaw, aim) <= 0x40, $"not aimed (yaw={linked.Yaw:X}, aim={aim:X})");
+
+        for (int i = 0; i < 250 && linked.Timer < 1400; i++) StepFrame(scene);
+        Assert.True(linked.Timer >= 1400, $"the search timer is {linked.Timer}");
+
+        // Past range << 4 but inside range << 4 + radii, and far enough out that only the sum of
+        // BOTH radii reaches it.
+        int longest = Math.Max(ownRadius, scene.PlayerCollisionRadius);
+        int shortest = Math.Min(ownRadius, scene.PlayerCollisionRadius);
+        Assert.True(shortest > 0, "one of the two obj +0x68 radii is zero");
+        PlaceWalker(range + longest + shortest / 2);
+        for (int i = 0; i < 150; i++) StepFrame(scene);
+        Assert.Same(found, linked.Found);
+        Assert.True(Distance(linked.Yaw, aim) <= 0x40,
+            $"the radius term is missing: yaw={linked.Yaw:X} left the aim {aim:X} for the heading {linked.Heading:X}");
     }
 }

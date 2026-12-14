@@ -315,6 +315,12 @@ public sealed class LinkedPropPlacement
         owner.Team14 = unchecked((ushort)team);
         owner.FlagWord24 = flags;
         owner.State1C = (flags & LiveEntity.RetiredFlag) != 0 ? unchecked((short)-1) : (short)0;
+        // obj +0x68 of the same block: the model-instance radius gInitModelInstance
+        // (func_80013AF0) writes from frame 0 of obj +0x28, which the target search of
+        // gUpdatePropTick.c:206 subtracts as self->radius.
+        owner.Radius68 = Model is { } model
+            ? CollisionCoord.FromFrameBounds(0, 0, 0, model.FrameBounds).Radius
+            : 0;
     }
 
     /// <summary>
@@ -369,7 +375,8 @@ public sealed class LinkedPropPlacement
             }
             if (Found is { } found && found.Id == FoundId
                 && unchecked(Mech.MechMath.VectorLength3D(found.Vec5CX - ReferenceVertex.X,
-                    found.Vec5CY - ReferenceVertex.Y, found.Vec5CZ - ReferenceVertex.Z)) < (Range << 4))
+                    found.Vec5CY - ReferenceVertex.Y, found.Vec5CZ - ReferenceVertex.Z)
+                    - (found.Radius68 + (ctx?.Radius68 ?? 0))) < (Range << 4))
                 aim = found;
         }
         if (aim is not null)

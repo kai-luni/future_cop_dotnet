@@ -571,6 +571,10 @@ public sealed class SpawnedCsacUnit : LiveEntity, IRegisteredMapObject, ICsacNod
         _attackOwner.PositionX = X;
         _attackOwner.PositionY = Y;
         _attackOwner.PositionZ = Z;
+        // obj +0x68 of the same block: the model-instance radius gInitModelInstance
+        // (func_80013AF0) writes from frame 0 of the unit's own model, which the linked tick's
+        // target search subtracts as self->radius (gUpdatePropTick.c:206).
+        _attackOwner.Radius68 = CollisionCoordOf().Radius;
         if (LinkedTurret is { } linked)
         {
             // obj +0x5C of a linked prop is the transformed frame vertex the tick keeps current
