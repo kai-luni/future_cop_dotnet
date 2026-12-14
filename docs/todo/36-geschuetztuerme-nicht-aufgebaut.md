@@ -30,10 +30,10 @@ Compare the initial state and the build/rebuild logic of the turrets in the port
 
 ## Parity audit
 
-- **.NET vs PS1 — destroyed-state deviation; startup families identified below.** `gHandleLinkedPropEntity.c:171-177` (message 4) keeps the separate type-11 base and sets its bit 8, so retail leaves a bare base standing after the gun dies. `gRecordSpawnedUnitRetirement.c:120-126` releases the slot; `gUpdateRegisteredSpawners.c:70-76` evaluates the next spawn. The port also decrements the spawn count (`CsacUnitSpawner.cs:1404-1409`) and gates the timer the same way (`CsacUnitSpawner.cs:1250`), so “no rebuild machinery” is too broad. It stops drawing the base with the gun (`LevelScene.cs:4319-4337`), i.e. the port never leaves the retail bare base behind. The startup state itself is enumerated in *Startup family census* below: no loaded family can draw a base without its gun, so this difference does not explain the report either.
-- **Resolution.** Map each reported location to a retail record and compare the first spawn tick, base variant/flags and slot timer through death and replacement. Model the base lifecycle separately from the gun where retail does, and reuse the real slot/script timing rather than adding an unconditional rebuild timer. Share the destroyed-state work with Todo 68; leave activation diagnosis to Todo 120.
+- **.NET vs PS1 — no destroyed-state deviation; startup families identified below.** The message cases 9/11/14 of `gHandleLinkedPropEntity.c:150-169` run the linked prop's own handler first — for the damage messages 11/14 that subtracts the hit from `unk1C` (`gEntityBaseHandler.c:98-100`, `gApplyEntityBaseDamage.c:100-114`) — and then copy that life onto the linked parts (`gHandleLinkedPropEntity.c:160`, `:168`), so a lethal hit on the gun hands the base a negative life too. Message 4 only sets bit 8 on those parts (`gHandleLinkedPropEntity.c:171-177`); bit 8 is the distance-cull bypass marker of the active-list build, which keeps a flagged node in the list regardless of distance (`gCullActiveEntitiesSolo.c:142`, `gCullActiveEntitiesSplit.c:140`), not a draw permission, and it leaves the life untouched. The deferred pass sends message 4 to every active entity with negative life (`gProcessDeferredEntityUpdates.c:54-60`); the type-11 base forwards it to the shared base handler (`gHandleType11EntityMessages.c:97-98`) and that handler retires (`gEntityBaseHandler.c:88-89`, `gRetireEntity.c:59`). Gun and base therefore leave in the same pass, and retail keeps no bare base after a lethal kill. `gRecordSpawnedUnitRetirement.c:120-126` releases the slot; `gUpdateRegisteredSpawners.c:70-76` evaluates the next spawn. The port keeps gun and base in one unit, draws both from it (`LevelScene.cs:4319-4337`) and retires the unit on message 4 (`EntityLifecycle.cs:235`, `:353-382`), so it matches retail. It also decrements the spawn count (`CsacUnitSpawner.cs:1404-1409`) and gates the timer the same way (`CsacUnitSpawner.cs:1250`), so “no rebuild machinery” is too broad. The startup state itself is enumerated in *Startup family census* below: no loaded family can draw a base without its gun, so the destroyed state does not explain the report either.
+- **Resolution.** Map each reported location to a retail record and compare the first spawn tick, base variant/flags and slot timer through death and replacement. Model the base lifecycle separately from the gun only where retail does (the type-0x24 outpost, which carries no gun), and reuse the real slot/script timing rather than adding an unconditional rebuild timer. Share any remaining destroyed-state question with Todo 68; leave activation diagnosis to Todo 120.
 - **Reuse.** `leaf_scene_harness.c` (`80061020`) for retirement counters, `spawner_path_harness.c` and `csac-spawner.vectors` for slot timing, and `TurretDamageTests.PlayerProjectileHittingStandingTurretBaseDamagesTheTurret` as the entry point.
-- **New tests.** Start a real CONFT frame sequence, damage the gun below zero, then assert deferred death, retained flagged base, released slot, no early spawn and exactly one replacement on the retail tick. Compare rendered frames of the same location in the standing and destroyed states; a draw counter alone cannot explain the reported grey geometry.
+- **New tests.** Start a real CONFT frame sequence, damage the gun below zero, then assert deferred death of gun and base in one pass (`gProcessDeferredEntityUpdates.c:54-60`), released slot, no early spawn and exactly one replacement on the retail tick. Compare rendered frames of the same location in the standing and destroyed states; a draw counter alone cannot explain the reported grey geometry.
 
 ## Startup family census
 
@@ -53,7 +53,7 @@ record (`gHandleType11EntityMessages.c:60-100`, draw in `gEntityBaseHandler.c:83
 | Type-0x24 `Csac` outposts | 32: 13, 40, 41, 42, 44, 46, 61, 112, 113, 118, 119, 148, 165, 181, 209, 216, 265-280 | parent Cobj 31 plus child Cobj 32 (`LevelScene.cs:4219-4240`) | yes: an outpost carries no gun by design; `gInitObjectFromDef.c:280-301` gives it the type-11 part, `:326-336` the capture latch |
 | `Cact` type-11 emplacement, animated (model 28) | 16: 245-248, 250-261 | `CactType11Entity` through the animated actor pass (`LevelScene.cs:4365-4376`) | yes: the handler spawns no child, the emplacement art is one model (`gEntityBaseHandler.c:83-87`) |
 | `Cact` type-11 emplacement, clip-less sign (models 40/41 and 29) | 8: 10, 11, 17, 32, 147, 168, 190, 212 | static terrain signs (`LevelSceneTerrainSigns.cs:15-40`) | yes, the same single-model art |
-| Destroyed-state base | none at level load | not drawn separately | retail only: the base survives a lethal hit with bit 8 (`gHandleLinkedPropEntity.c:171-177`); the port retires base and gun in one pass, so the state is not reachable at startup |
+| Destroyed-state base | none at level load | not drawn separately | no separate state: the lethal case copies the gun's negative life onto the base (`gHandleLinkedPropEntity.c:150-169`), so gun and base retire in the same deferred pass (`gProcessDeferredEntityUpdates.c:54-60`, `gEntityBaseHandler.c:88-89`) |
 
 Measured on the production path at this base:
 
@@ -74,8 +74,9 @@ Measured on the production path at this base:
 port state at all and this todo's report is not reproducible from the loadout at this base. The
 turret-shaped objects of the corner compounds are the type-11 emplacement art (retail-correct,
 inert by design, Todo 120) and the capturable outposts; the paused type-8 slots contribute no
-geometry in retail and in the port. The only retail state that shows a bare base is the post-kill
-one, which the port currently does not reproduce.
+geometry in retail and in the port. The post-kill state does not show a bare base either: the gun's
+negative life reaches the base (`gHandleLinkedPropEntity.c:150-169`) and both retire in one deferred
+pass (`gProcessDeferredEntityUpdates.c:54-60`, `gEntityBaseHandler.c:88-89`).
 
 ## Acceptance
 
@@ -102,13 +103,13 @@ fails the purchase test (4 passed, 1 failed). After each restore all five `Turre
 pass. The report's grey objects are covered by the *Startup family census* above: no family drawn at
 level load can show a base without its gun, so the visible turret-like objects are retail-correct
 emplacement art (Todo 120) and outposts, and the paused type-8 slots draw nothing by design. What
-stays open is Kai's playtest and the destroyed-base draw deviation named under *Open*.
+stays open is Kai's playtest.
 
 In the running game (`tools/FcMainMenu`, Precinct Assault, 1 player, Sky Captain):
 
 - At mission start, drive past every turret emplacement of the base: each turret that stands in the
-  PS1 original must stand here, base plus gun. A bare grey base is the destroyed state and must not
-  be the initial state.
+  PS1 original must stand here, base plus gun. A bare grey base is not a retail state at all, at
+  startup or after a kill (*Open*); note it if one appears.
 - Check `(605680, 761904)` and `(605680, 721456)` (CSAC records 14 and 23): both must carry a gun,
   not a base alone.
 - Shoot one turret until base and gun disappear, then wait its authored respawn delay: it must come
@@ -122,12 +123,21 @@ In the running game (`tools/FcMainMenu`, Precinct Assault, 1 player, Sky Captain
 - `TurretLifecycleTests` covers CONFT record 21 from the real load actions and player fire to
   removal of the gun and base, release of the slot, and replacement at the authored pose. The
   record 85 test checks the paused slot and timer after explicit enable, not the purchase input.
-- After a lethal hit the original synchronizes health to the linked base and then sets bit 8 on it in
-  `gHandleLinkedPropEntity.c:171-177`, so retail leaves a bare base standing after the gun is gone.
-  The port draws base and gun from one unit (`LevelScene.cs:4319-4337`) and retires both, so it never
-  shows that state. This is a real draw deviation from the original, but it is a destroyed-state only
-  path and not a startup cause; implementing it needs a matched original frame for how long the base
-  survives, which does not exist yet. Do not add a persistent base on inference alone.
+- The post-kill bare base is not a retail state and not a port deviation. Message 4 does not carry a
+  draw permission: `gHandleLinkedPropEntity.c:171-177` sets only bit 8 on the linked parts, the
+  distance-cull bypass marker the active-list build honours together with its distance test
+  (`gCullActiveEntitiesSolo.c:142`, `gCullActiveEntitiesSplit.c:140`), and leaves their life alone.
+  The lethal hit reaches the base through the life copy of `gHandleLinkedPropEntity.c:150-169`, so
+  both parts are negative and take message 4 in the same deferred pass
+  (`gProcessDeferredEntityUpdates.c:54-60` -> `gHandleType11EntityMessages.c:97-98` ->
+  `gEntityBaseHandler.c:88-89` -> `gRetireEntity.c:59`). The port draws base and gun from one unit
+  (`LevelScene.cs:4319-4337`) and retires that unit (`EntityLifecycle.cs:235`, `:353-382`), which is
+  the same outcome. A base left standing would need a retire of the gun alone, and neither non-lethal
+  path reaches this family in CONFT: the map-zone trigger retires a live non-player target only with
+  node flag 1 (`gTestMapZoneTrigger.c:110-113`) and no loaded CONFT pad carries it, and command 0x3D
+  retires a single entity (`gDispatchQueuedEntityCommands.c:106-110`) only from the scripts of the
+  type-11 emplacements 245 and 253-255. Nothing to implement here; do not add a persistent base on
+  inference.
 - A replay from the original CONFT loadout shows 16 standing guns at the first sampled live tick
   (8371), matching records 14, 18–23, 25–31, 36 and 38 in the port's first scene frame with guns.
   The original frame 8623 also contains all 16; the earlier count of 14 omitted retail gun IDs 81
