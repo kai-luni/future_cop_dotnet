@@ -13,9 +13,10 @@
  *   (table from 80019828/80018818/800187C8), pad path 8001E588/8001E620/8001EF8C/80057864/800576A8.
  *
  * NOT executed (recorders or fail-stubs, see the stub section): sound/stream events func_80047088,
- * the script message dispatcher func_8005908C, the model-frame setter func_800175F8, actor/2P
- * collision func_80052098, 2P camera distance func_8001A074, platform rotation func_8001A578 and
- * the dynamic-object surface helpers of func_8006320C (the object queue is empty).
+ * the script message dispatcher func_8005908C, the model-frame setter func_800175F8, 2P camera
+ * distance func_8001A074, platform rotation func_8001A578 and the dynamic-object surface helpers of
+ * func_8006320C (the object queue is empty). The player contact chain of func_8005220C /
+ * func_80052098 is linked as real retail code and exercised by the CONTACT kind.
  *
  * GTE: qemu has no COP2. Every cop2 word raises SIGILL and the handler runs that one instruction
  * against a software register file (MVMVA/RTPS/NCLIP model of level_harness.c plus OP and the
@@ -55,6 +56,11 @@ extern void func_80057864(void);
 extern void func_800576A8(u32 *out, s32 index);
 extern void func_80063DC8(void *res);
 extern void func_800639D4(u8 *data, u32 size, s32 id);
+/* player contact chain (func_8005220C and callees) */
+extern void func_800516A0(void *owner);
+extern s32 func_8005220C(void *self);
+extern u32 __real_func_80061CAC(void *a, void *b);
+extern void __real_func_80058378(void *object, s32 amount, s32 source);
 
 /* retail globals, linked at (retail address - 0x70000000) */
 extern u8 D_RAM[];                 /* 0x10010000 == retail 0x80010000 */
@@ -67,6 +73,7 @@ extern u8 D_800A78F0[];            /* gPadBuffers, 0x24 bytes each */
 extern u32 D_8009F7C0[];           /* gPadWords */
 extern s32 D_800A2950[];           /* gWorldClipRect */
 extern u8 D_800A8DC0[];            /* gPlayerCollisionCandidates */
+extern u8 *D_8009FA58[];           /* gPlayerEntities, two slots */
 
 void __main(void) {}
 
@@ -306,12 +313,30 @@ static s32 rec_frame; static int rec_framen;
 void func_800175F8(void *inst, s32 frame) { (void)inst; rec_frame = frame; rec_framen++; }
 /* Fail stubs: paths the vectors must not reach (2P / actor collision / moving platforms /
  * dynamic-object surfaces with a non-empty queue). Reaching one aborts the run. */
-s32 func_80052098(void) { die("func_80052098 (actor collision) reached"); return 0; }
 s32 func_8001A074(void) { die("func_8001A074 (2P distance) reached"); return 0; }
 void func_8001A578(void) { die("func_8001A578 (platform rotation) reached"); }
 s32 func_8001A750(void) { die("func_8001A750 (object queue) reached"); return 0; }
-void func_80018860(void) { die("func_80018860 (object queue) reached"); }
-void func_8001A970(void) { die("func_8001A970 (object queue) reached"); }
+/* Recorders of the player contact chain: the hit test (func_80061CAC) and the damage entry
+ * (func_80058378) are wrapped so a CONTACT vector carries their arguments and result, the camera
+ * shake (func_80057358) is summed, and the quartile flag (func_8003BA50) has no port. */
+static s32 contact_mask, contact_hd, contact_hs, contact_shake, contact_tests;
+u32 __wrap_func_80061CAC(void *a, void *b)
+{
+    u32 mask = __real_func_80061CAC(a, b);
+    contact_mask = (s32)mask;
+    contact_tests++;
+    return mask;
+}
+void __wrap_func_80058378(void *object, s32 amount, s32 source)
+{
+    contact_hd = amount; contact_hs = source;
+    __real_func_80058378(object, amount, source);
+}
+void func_80057358(void *object, s32 amount) { (void)object; contact_shake += amount; }
+void func_8003BA50(void *object, s32 value) { (void)object; (void)value; }
+void *func_8004D664(s32 id) { (void)id; return 0; }
+void func_80069D68(void) { die("func_80069D68 (hit script) reached"); }
+extern u32 D_8009F9FC;
 /* Allocation / loader side calls (as in level_harness.c). */
 static u8 alloc_arena[0x4000];
 static int alloc_used;
@@ -560,11 +585,120 @@ static char gotname[MAXV][12];
 static int ngot;
 static const char *kinds[] = { "SQRT", "NORM", "NLEN", "LEN2", "SINCOS", "STICK", "PAD", "RAY",
                                "GROUND", "DELTA", "IMPULSE", "SURF", "FOOT", "ANIM", "WALK",
-                               "JUMP_INIT", "JUMP_STEP", "JUMP_RANDOM", 0 };
+                               "CONTACT", "JUMP_INIT", "JUMP_STEP", "JUMP_RANDOM", 0 };
 static int per_kind[sizeof(kinds) / sizeof(kinds[0])];
 static int jump_active;
 
 static void put(s32 x) { gotname[ngot][0] = 0; got[ngot++] = x; }
+static void putn(const char *name, s32 x)
+{
+    int j = 0;
+    while (name[j] && j < 11) { gotname[ngot][j] = name[j]; j++; }
+    gotname[ngot][j] = 0;
+    got[ngot++] = x;
+}
+
+/* ------------------------------------------------- player contact images (func_8005220C) */
+/* Two player entities with their own state block, model record and proxy entry. The layout is the
+ * retail one: entity +0x28 model pointer, +0x2C the 15-word transform, +0x70 the displayed frame,
+ * +0xAC the state block; the state +0x25C info coord is bound to the proxy entry func_800516A0
+ * builds at +0x2A8. func_80051AF8 never writes the part record of that entry, so a CONTACT vector
+ * chooses between the zero a fresh block holds ('box' 0) and a non-zero record ('box' 1). */
+static u32 pc_ent[2][0x140 / 4], pc_sub[2][0x340 / 4];
+static u32 pc_model[2][0x40 / 4], pc_shape[2][0x40 / 4];
+static u32 pc_elem[2][8], pc_child[2][0x80 / 4];
+#define PC_E(k) ((u8 *)pc_ent[k])
+#define PC_S(k) ((u8 *)pc_sub[k])
+
+static s32 pc_in(const char *name, s32 dflt)
+{
+    int i;
+    for (i = 0; i < nin; i++) if (streq(names[i], name)) return v[i];
+    return dflt;
+}
+
+static void pc_zero(void)
+{
+    int k, i;
+    for (k = 0; k < 2; k++) {
+        for (i = 0; i < (int)(sizeof(pc_ent[k]) / 4); i++) pc_ent[k][i] = 0;
+        for (i = 0; i < (int)(sizeof(pc_sub[k]) / 4); i++) pc_sub[k][i] = 0;
+        for (i = 0; i < (int)(sizeof(pc_model[k]) / 4); i++) pc_model[k][i] = 0;
+        for (i = 0; i < (int)(sizeof(pc_shape[k]) / 4); i++) pc_shape[k][i] = 0;
+        for (i = 0; i < 8; i++) pc_elem[k][i] = 0;
+        for (i = 0; i < (int)(sizeof(pc_child[k]) / 4); i++) pc_child[k][i] = 0;
+        /* the model record of the instance: flag 0x08010001 (part test, one part of stride 0x10) */
+        *(u32 *)((u8 *)pc_model[k] + 0x0C) = 0x08010001u;
+        *(u32 *)((u8 *)pc_model[k] + 0x34) = (u32)pc_shape[k];
+        *(s32 *)((u8 *)pc_shape[k] + 0x00) = 1;
+        *(s32 *)((u8 *)pc_shape[k] + 0x04) = 0x10;
+        *(u32 *)(PC_E(k) + 0x28) = (u32)pc_model[k];
+        *(u32 *)(PC_E(k) + 0xAC) = (u32)pc_sub[k];
+        *(u32 *)(PC_E(k) + 0xDC) = (u32)pc_child[k];
+        *(u32 *)(PC_S(k) + 0x2DC) = (u32)pc_elem[k];
+    }
+}
+
+static void pc_setup(int k, s32 px, s32 py, s32 pz, s32 r, s32 h, s32 w, s32 box, s32 rot,
+    s32 id, s32 word1a, s32 flags, s32 health)
+{
+    static const s32 identity[9] = { 65536, 0, 0, 0, 65536, 0, 0, 0, 65536 };
+    static const s32 quarter[9] = { 0, 0, -65536, 0, 65536, 0, 65536, 0, 0 };
+    u8 *e = PC_E(k), *st = PC_S(k);
+    s32 *tr = (s32 *)(e + 0x2C);
+    u8 *entry = st + 0x2A8;
+    s16 *rec = (s16 *)(entry + 0x44);
+    int i;
+    for (i = 0; i < 9; i++) tr[i] = rot ? quarter[i] : identity[i];
+    tr[9] = px; tr[10] = py; tr[11] = pz;      /* entity +0x50..+0x58 */
+    tr[12] = px; tr[13] = py; tr[14] = pz;     /* entity +0x5C..+0x64 contact centre */
+    *(s16 *)(e + 0x70) = 0;
+    func_800516A0(e);                          /* proxy entry, bind, transform copy */
+    for (i = 0; i < 8; i++) rec[i] = 0;
+    if (box) { rec[3] = 32; rec[4] = 32; rec[5] = 32; rec[6] = 32; rec[7] = 32; }
+    *(s32 *)(st + 0x29C) = r;
+    *(s16 *)(st + 0x2A0) = (s16)h;
+    *(s16 *)(st + 0x2A2) = (s16)w;
+    *(s32 *)(e + 0x08) = id;
+    *(s16 *)(e + 0x1A) = (s16)word1a;
+    *(s16 *)(e + 0x1C) = (s16)health;
+    *(s16 *)(e + 0x1E) = (s16)health;
+    *(u32 *)(e + 0x24) = (u32)flags;
+    *(s16 *)((u8 *)pc_child[k] + 0x1C) = (s16)health;
+}
+
+static void contact_case(void)
+{
+    s32 sx = pc_in("sx", 0), sy = pc_in("sy", 0), sz = pc_in("sz", 0);
+    s32 dx = pc_in("dx", 0), dy = pc_in("dy", 0), dz = pc_in("dz", 0);
+    s32 r = pc_in("r", 0), h = pc_in("h", 0), w = pc_in("w", 0);
+    s32 box = pc_in("box", 0), rot = pc_in("rot", 0);
+    s32 fl = pc_in("fl", 0), inv = pc_in("inv", 0);
+    if (named == 0) die("CONTACT needs named inputs");
+    pc_zero();
+    pc_setup(0, sx, sy, sz, r, h, w, box, rot, 1, 0, 0, 100);
+    pc_setup(1, sx + dx, sy + dy, sz + dz, r, h, w, box, rot, 2, 7, fl, 100);
+    PC_S(0)[0xC1] = 0;
+    PC_S(1)[0xC1] = 1;
+    /* func_80058210 halves the shake when gGameSession->unk5C != 0 and func_80058378 mirrors the
+     * damage to the other player only then; the session block is the harness one, unk5C = 0. */
+    session_w[0x5C / 4] = 0;
+    D_8009FA94 = (u8 *)session_w;
+    D_8009FA58[0] = PC_E(0);
+    D_8009FA58[1] = PC_E(1);
+    D_8009FA0C = 2;
+    D_8009FA8C[0] = (u8)inv; D_8009FA8C[1] = 0;
+    D_8009F9FC = 1;
+    contact_mask = contact_hd = contact_hs = contact_shake = contact_tests = 0;
+    special[11] = func_8005220C(pc_ent[0]);
+    putn("ret", special[11]);
+    putn("mask", contact_mask);
+    putn("tests", contact_tests);
+    putn("hd", contact_hd);
+    putn("hs", contact_hs);
+    putn("ix", *(s32 *)(PC_S(0) + 0x150));
+    putn("iz", *(s32 *)(PC_S(0) + 0x158));
+}
 static void put_all_fields(void)
 {
     int i, j;
@@ -667,6 +801,8 @@ static void run_case(const char *kind)
         special[11] = func_80052550(SELF, vec);
         special[30] = vec[0]; special[31] = vec[1]; special[32] = vec[2];
         put_all_fields();
+    } else if (named && streq(kind, "CONTACT")) {
+        contact_case();
     } else if (named && streq(kind, "SURF")) {
         apply_named_inputs();
         func_80053188(SELF, (u32)special[26]);

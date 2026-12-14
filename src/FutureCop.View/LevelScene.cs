@@ -2680,6 +2680,13 @@ public sealed partial class LevelScene
             Sound = (emitter, id) => PlayPlayerOneShot(id, PlayerEntityOf(emitter)),
             // func_80046E88 is called at (0, 0): the solo player uses full SE volume, centered.
             LoopingSound = (stream, track) => SfxMixer?.SetEntityLoop(stream, (byte)track),
+            // func_8005220C: the rival branch of a two-player session (D_8009FA58[1 - slot], both
+            // entities at their own coord record) and the damage word entry gApplyPlayerHitDamage.
+            // The bodies and units exist only after EnableSecondPlayer, so the hooks resolve late.
+            Rival = self => ReferenceEquals(self, _walker) ? _secondPlayer : _walker,
+            EntityWords = EntityWordsOf,
+            PlayerHit = (target, amount, source) =>
+                PlayerEntityOf(target)?.ApplyHit(amount, unchecked((uint)source)),
         };
         MechWorld = (body.X, body.Y, body.Z);
         // func_8005908C: one player unit per session; its checkpoint (+0xC4) is the full position
@@ -3013,6 +3020,16 @@ public sealed partial class LevelScene
         ReferenceEquals(body, _secondPlayer) ? _secondPlayerUnit
         : ReferenceEquals(body, _walker) ? _playerUnit
         : null;
+
+    /// <summary>
+    /// The three entity header words the rival contact of func_8005220C reads: obj + 0x08 runtime
+    /// id (the damage source func_80052098:98 hands on), obj + 0x1A contact damage (:96) and
+    /// obj + 0x24 flags, whose bit 4 skips a rival (:138).
+    /// </summary>
+    private FutureCop.Game.Mech.MechEntityWords EntityWordsOf(MechBody body) =>
+        PlayerEntityOf(body) is { } unit
+            ? new FutureCop.Game.Mech.MechEntityWords(unit.RuntimeId, unit.Word1A, unchecked((int)unit.Flags))
+            : default;
 
     // The three-state fill machine of func_8005A190 over the player's HUD gauge: gInitHudGauge
     // (func_8005A0C4) starts a full gauge in state 2 with limit = maxHealth / 3.
