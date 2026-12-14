@@ -206,7 +206,7 @@ public class MechContactTests
     /// func_8005220C:1-3: with one player and the empty candidate list of the port the function
     /// returns before it copies the record, so a solo session keeps the fallback state untouched.
     /// </summary>
-    [Fact]
+    [MechContactRetail]
     public void SoloSessionReturnsBeforeTheRecordCopy()
     {
         var self = Body(0, 0, 0, 1760, WalkerHeight, 25, box: true, quarter: false, port: 0);
@@ -222,7 +222,7 @@ public class MechContactTests
     /// <summary>
     /// func_8005220C:138 skips a rival whose obj +0x24 carries bit 2, before func_80052098 runs.
     /// </summary>
-    [Fact]
+    [MechContactRetail]
     public void FlaggedRivalIsSkipped()
     {
         foreach (int flags in new[] { 4, 5, 0x14 })

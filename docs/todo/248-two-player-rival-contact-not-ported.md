@@ -70,6 +70,11 @@ solo path unchanged.
   `tests/FutureCop.Assets.Tests/MechContactTests.cs` replays them and adds the two production
   regressions (`SplitSessionWritesBothInfoCoords`, `OverlappingPlayersTakeNoDamageInEitherForm`)
   through `AdvanceSplitFrame`.
+- **Asset-free CI.** Every fact of `MechContactTests` that reaches the retail `LevelMap` (the vector
+  theories and the two contact facts `SoloSessionReturnsBeforeTheRecordCopy` and
+  `FlaggedRivalIsSkipped`) carries `[MechContactVector]` / `[MechContactRetail]`, so a checkout
+  without the disc skips them instead of throwing in `LevelMap.FromMisFile(null)`;
+  `VectorFileCoversBothFormsAndBothPartRecords` reads only the golden file and runs either way.
 - **Not ported.** The actor candidate list D_800A8DC0 stays empty (no actor contact path feeds it
   in the port), so only the rival branch can report a contact; func_80051EB8's 2D branch
   (mask bit 0) is unreachable because both info coords take mode 3 of func_80061CAC; the renderer
