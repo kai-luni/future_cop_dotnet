@@ -3697,6 +3697,22 @@ public sealed partial class LevelScene
     private const double ShakeDegreesPerJitter = 360.0 / 4096.0 * 8.0 / 16.0;
 
     /// <summary>
+    /// Yaw of the drawn view of a pass in the degrees of <see cref="ViewTransform.Turn(double, double, int, int, int, int)"/>.
+    /// Retail draws each pass from its own view record: <c>gDrawViewLayers.c:63-64</c> selects the
+    /// record and loads its matrix <c>+0x28</c>, which <c>gSetCameraRotation.c:49-53</c> builds from
+    /// the same yaw it stores at <c>+0x20</c> (the listener yaw of <c>gRunGameFrameLoop.c:156/162</c>).
+    /// That yaw is <c>heading + D_8009AD08[i].yaw</c> eased (<c>gUpdateChaseCamera.c:438</c>, with
+    /// <c>heading = -1024</c> under preset flag 2, <c>:353</c>), so no orbit yaw or preset yaw offset
+    /// is added to it. The sign: the record's forward axis <c>+0x70</c> is
+    /// <c>(sin A, 0, cos A)</c> (<c>gBuildRotationMatrix</c>, and the eye sits at
+    /// <c>base - scale (sin A, cos A)</c>, <c>gComputeCameraEye.c:177-181</c>), while
+    /// <c>Turn(θ)</c> looks along <c>(-sin θ, 0, cos θ)</c>, so θ = -A. The caller's orbit yaw is only
+    /// the fallback before the record exists (<see cref="ChaseCameraState.HasCamera"/>).
+    /// </summary>
+    internal static double DrawnViewYawDegrees(LevelCamera resolved, ChaseCameraState chase) =>
+        chase.HasCamera ? -(chase.CameraYaw & 0xFFF) * 360.0 / 4096.0 : resolved.Yaw;
+
+    /// <summary>
     /// Maps the jitter pair the last camera update drew (<see cref="ChaseCameraState.ShakeOffsets"/>)
     /// onto the orbit camera, while the charge is live: <c>gUpdateChaseCamera.c:516-533</c> enters its
     /// jitter block only when <c>info-&gt;shake != 0</c>. Retail draws both <c>func_80019668</c> values
@@ -3911,17 +3927,21 @@ public sealed partial class LevelScene
             ? null
             : new PickupItems(pickupField, new PlayerResupplyState(new WeaponSlots()));
         var origin = pass.Origin;
-        // View of the mech-local frame (model units, pivot = walker centre), applying the active
-        // retail chase-camera preset offset (D_8009AEC4[PresetState] / D_8009AD08, 800569EC.c:305-513)
-        // and the shake jitter of the current hit (gUpdateChaseCamera.c:516-533) of this view's
-        // chase camera.
-        var effective = ApplyCameraShake(camera.ResolvePreset(), chase);
+        // View of the mech-local frame (model units, pivot = walker centre). The yaw is this view's
+        // own record (DrawnViewYawDegrees); the caller's orbit LevelCamera still supplies the
+        // elevation and the distance with the preset offsets of ResolvePreset (D_8009AEC4[PresetState]
+        // / D_8009AD08, 800569EC.c:305-513), and the shake jitter of the current hit
+        // (gUpdateChaseCamera.c:516-533) is applied on top.
+        var resolved = camera.ResolvePreset();
+        var effective = ApplyCameraShake(resolved with { Yaw = DrawnViewYawDegrees(resolved, chase) }, chase);
         var view = ViewTransform.Turn(effective.Yaw, effective.Elevation, _mechCx, _mechCy, _mechCz, effective.Distance);
         LastView = view;
-        // The yaw of the drawn view in 4096-step units (gSetPositionAngleEntry.c:39 stores
-        // (angle + 0x1000) % 0x1000). It reaches the listener record only as the pre-chase-camera
-        // fallback: D_800A1920[0].angle is the view record's own yaw (gRunGameFrameLoop.c:160-163).
-        _lastCameraAngle = unchecked((int)Math.Round(effective.Yaw * 4096.0 / 360.0)) & 0xFFF;
+        // The listener yaw of this view in 4096-step units (gSetPositionAngleEntry.c:39 stores
+        // (angle + 0x1000) % 0x1000): the view record's own yaw (gRunGameFrameLoop.c:160-163), the
+        // one angle the drawn matrix above is built from; the orbit yaw only before the record exists.
+        _lastCameraAngle = chase.HasCamera
+            ? NormalizeListenerAngle(chase.CameraYaw)
+            : unchecked((int)Math.Round(effective.Yaw * 4096.0 / 360.0)) & 0xFFF;
 
         // Eye in mech-local model units: camera = A p + T/16 vanishes at the eye -> e = -A^T T / 16.
         double[] t = { view.Tx / 16.0, view.Ty / 16.0, view.Tz / 16.0 };
