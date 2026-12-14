@@ -63,6 +63,15 @@ namespace FutureCop.Assets.Tests;
 /// +0x23. The attribution test below zeroes those 11 seeds, reproduces the previous OVMP frame-120
 /// digest 7665BA1D... byte for byte, and splits the whole 5850-pixel delta onto the units; frame 0
 /// draws none of them, so its hash is untouched.
+///
+/// The three OVMP orbit frame-0 hashes were re-pinned for todo 250: the type-0x24 outpost pair now
+/// draws the platform on the child part's vertex 0 under the tACT +0x38 heading instead of both
+/// models unrotated at the record origin (<c>gInitObjectFromDef.c:364-369,385-386</c>). Frame 0 of
+/// this replay sees exactly one outpost - OVMP record 270 at the left edge, old platform footprint
+/// x -27..2, y 2..20, new one x -35..-3, y -16..20 - and 23 pixels change inside that old
+/// footprint; the other 31 outposts project outside the frame. The 120-frame hashes are unchanged
+/// because the moved platform leaves no pixel of the replay frame, and so is the 5850-pixel
+/// UV-seed delta. The chase projection (orbit=false) never saw record 270 and keeps its pins.
 /// </summary>
 public class LevelSceneRasterGoldenTests
 {
@@ -170,7 +179,7 @@ public class LevelSceneRasterGoldenTests
         "DCA443D1795D3F2DE3DA2CE735BCB3B6390614BD4ACFDFE99B57D17AEB869254",
         "CEF139F566073E75999C57FB4F0B2AB763ECFEF6ECF9E4F601239CCCC3C59358")]
     [InlineData(true, 3, "OVMP.MIS",
-        "3BEA86CE03C1647E58FE0D5CA9758527D1A39342BDD33584548B97A62FA7B067",
+        "DE8B52036A532A0243514ACCD3768E681E0BFC88D3161AD0617C9B5D1189D329",
         "8056B35931923B7AB631F1B11DE45367726D314EF74E3E860B1D986E71B1E19B")]
     [InlineData(false, 3, "OVMP.MIS",
         "C17A83F992435C9CF0B1CE8A504B40448FFFD81586E7BD7BF245E3451CA61CB0",
@@ -204,7 +213,7 @@ public class LevelSceneRasterGoldenTests
         "DCA443D1795D3F2DE3DA2CE735BCB3B6390614BD4ACFDFE99B57D17AEB869254",
         "7137BE7516C2841269505B29B7CCFC0E16266D45DB70FE4B3A256A217129A06A")]
     [InlineData(true, 3, "OVMP.MIS",
-        "3BEA86CE03C1647E58FE0D5CA9758527D1A39342BDD33584548B97A62FA7B067",
+        "DE8B52036A532A0243514ACCD3768E681E0BFC88D3161AD0617C9B5D1189D329",
         "151F030EEF3071ACE504ADBD42286CAD33A79391EC3D3B18109F2F8816751EBA")]
     [InlineData(false, 3, "OVMP.MIS",
         "C17A83F992435C9CF0B1CE8A504B40448FFFD81586E7BD7BF245E3451CA61CB0",
@@ -236,7 +245,7 @@ public class LevelSceneRasterGoldenTests
         "B178063AD528825B2740DCCFFCB9351BB92521CE8937EF9B0DA667848B2F2143",
         "53586F6134CA28F6EC23674195C2B9D195F6EC1F3A5C22E210FDC68DCD1E8788")]
     [InlineData(true, 3, "OVMP.MIS",
-        "0F27FE1D8D70AE6BAC3E48BFB7DC2837495F8E9F6EFD90AFDE25F8656EFF36E6",
+        "2810450C6AD4157EE50A7634D0FC5468DD5024B1A98B4290C797D98EFB622B1B",
         "7BF2F5AD20A16271EF11A63865902F9454BB7571E6B7E119C8E03ABDED69215F")]
     [InlineData(false, 3, "OVMP.MIS",
         "37802197787FFDF16FC4EA1543FCAE158181E3642D4BE63B8D66CFFF8742FE01",
@@ -275,7 +284,7 @@ public class LevelSceneRasterGoldenTests
         var (flow, level) = OpenLevel(3, "OVMP.MIS");
         level.UseOrbitYawForTests = orbit;
         level.Render(flow.Camera);
-        Assert.Equal(orbit ? "3BEA86CE03C1647E58FE0D5CA9758527D1A39342BDD33584548B97A62FA7B067"
+        Assert.Equal(orbit ? "DE8B52036A532A0243514ACCD3768E681E0BFC88D3161AD0617C9B5D1189D329"
             : "C17A83F992435C9CF0B1CE8A504B40448FFFD81586E7BD7BF245E3451CA61CB0",
             Sha256Hex(level.Rgb));
 

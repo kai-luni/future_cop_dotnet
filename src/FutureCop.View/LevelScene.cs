@@ -4356,24 +4356,30 @@ public sealed partial class LevelScene
         QueueTerrainSigns(view, ref drawOrder);
 
         // Outposts (type 0x24): the record's own model and the child gInitObjectFromDef spawns from the
-        // second aRSL model (8002C584.c:286-295), both at the outpost position, unrotated like pickups.
-        // Parent (gHandleLinkedPropEntity -> gEntityBaseHandler) and child (gHandleType11EntityMessages
-        // -> gEntityBaseHandler) both draw through gSubmitModelWithUvOffset (func_8002ACB4).
+        // second aRSL model (8002C584.c:286-295). The child draws at its own position with the tACT
+        // +0x46 yaw (gInitType11Entity.c:170-180); the outpost itself sits on that child's part-0
+        // vertex with the heading matrix of tACT +0x38 (gInitObjectFromDef.c:385-386, :364-369).
+        // Parent (gHandleLinkedPropEntity -> gEntityBaseHandler) and child
+        // (gHandleType11EntityMessages -> gEntityBaseHandler) both draw through
+        // gSubmitModelWithUvOffset (func_8002ACB4).
         if (_objectives is { } objectives)
         {
             foreach (var objective in objectives.Objectives)
             {
-                for (int slot = 0; slot < 2; slot++)
-                {
-                    int modelId = slot == 0 ? objective.ModelId : objective.ChildModelId;
-                    if (!_modelsById.TryGetValue(modelId, out var model)
-                        || !model.Vertices.TryGetValue(1, out var verts) || verts.Count == 0) continue;
-                    var matrix = PlacedMatrix(objective.X, objective.Y, objective.Z, view);
-                    ushort uvOffset = slot == 0
-                        ? objective.ModelUvOffset
-                        : objective.ChildPart?.ModelUvOffset ?? objective.ModelUvOffset;
-                    QueueModel(model, verts, 0, matrix, 0xFF, ref drawOrder, uvOffset);
-                }
+                _modelsById.TryGetValue(objective.ChildModelId, out var childModel);
+                if (childModel is not null
+                    && (!childModel.Vertices.TryGetValue(1, out var childFrame) || childFrame.Count == 0))
+                    childModel = null;
+                var (childPose, parentPose) = objective.SpawnPoses(childModel);
+                if (_modelsById.TryGetValue(objective.ModelId, out var model)
+                    && model.Vertices.TryGetValue(1, out var verts) && verts.Count > 0)
+                    QueueModel(model, verts, 0,
+                        PlacedMatrix(parentPose.Tx, parentPose.Ty, parentPose.Tz, view, parentPose.W),
+                        0xFF, ref drawOrder, objective.ModelUvOffset);
+                if (childModel is not null && childModel.Vertices.TryGetValue(1, out var childVerts))
+                    QueueModel(childModel, childVerts, 0,
+                        PlacedMatrix(childPose.Tx, childPose.Ty, childPose.Tz, view, childPose.W),
+                        0xFF, ref drawOrder, objective.ChildPart?.ModelUvOffset ?? objective.ModelUvOffset);
             }
         }
 

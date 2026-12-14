@@ -1090,6 +1090,10 @@ public sealed class PeriodicParticleEmitterTests
     /// together with the rest of that file: it now includes the spawned Csac units' obj+0x92/+0x93
     /// seed (<c>gInitEntityBase.c:116-117</c>), which no emitter switch touches. The chase
     /// projection exposes 11 OVMP tile pixels, so its tile-free hash differs from the live one.
+    /// The OVMP orbit frame-0 digest was re-pinned for todo 250 with that file too: the type-0x24
+    /// outpost pair now draws the platform on the child part's vertex 0 instead of both models
+    /// unrotated at the record origin, and record 270 is the one outpost in that frame. No emitter
+    /// switch touches it, so the control still isolates the point-tile pass.
     /// </summary>
     [ConftTheory]
     [InlineData(true, 0, "CONFT.MIS",
@@ -1099,7 +1103,7 @@ public sealed class PeriodicParticleEmitterTests
         "DCA443D1795D3F2DE3DA2CE735BCB3B6390614BD4ACFDFE99B57D17AEB869254",
         "8A03CBCC0B13AE6453CB3DE24085E04E5B2D00B93CE80384BDA30F531E5B09C8")]
     [InlineData(true, 3, "OVMP.MIS",
-        "3BEA86CE03C1647E58FE0D5CA9758527D1A39342BDD33584548B97A62FA7B067",
+        "DE8B52036A532A0243514ACCD3768E681E0BFC88D3161AD0617C9B5D1189D329",
         "8056B35931923B7AB631F1B11DE45367726D314EF74E3E860B1D986E71B1E19B")]
     [InlineData(false, 3, "OVMP.MIS",
         "C17A83F992435C9CF0B1CE8A504B40448FFFD81586E7BD7BF245E3451CA61CB0",
