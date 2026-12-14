@@ -476,6 +476,8 @@ public sealed partial class LevelScene
     private readonly DomeEffectPool _domePool = new();
     private WeaponSlots? _secondSlots;
     private IReadOnlyList<byte> _secondLoadout = WeaponSlots.DefaultSlotIds;
+    // gGameSession->unk5C != 0 (session.Split != 0): blocks shared co-op resupply gauges and halves
+    // player-damage camera shake (gApplyPlayerHealthDamage.c:126-128).
     private bool _sharedResupplyGaugesBlocked;
     private readonly Dictionary<WeaponPickup, LiveEntity> _pickupEntities = new();
     private bool _pickupsBoundToCsac;
@@ -2668,9 +2670,9 @@ public sealed partial class LevelScene
             Retired = OnPlayerRetired,
             FirstTeamRetirement = OnFirstTeamRetirement,
             SpawnTypeAtOwner = RecordPlayerSpawnTypeAtOwner,
-            // gApplyPlayerHealthDamage:130 -> gAddCameraShake (func_80057358): the clamped shake
-            // word feeds the chase camera charge, which gUpdateChaseCamera decays and jitters by.
-            Shake = (_, amount) => ChaseCamera.AddShake(amount),
+            // gApplyPlayerHealthDamage:126-130 -> gAddCameraShake (func_80057358): halve when unk5C != 0
+            // and feed the damaged entity's own chase camera charge.
+            Shake = ApplyPlayerShake,
             // func_8005A190: the gauge fill machine's edges play gPlayGaugeEdgeSound (func_8005A154).
             Gauge = OnPlayerGauge,
             // gRetirePlayerUnit:100 sound 0x41; retail gates it on gGameSession->active == 1
@@ -2722,6 +2724,8 @@ public sealed partial class LevelScene
             Retired = OnPlayerRetired,
             FirstTeamRetirement = OnFirstTeamRetirement,
             SpawnTypeAtOwner = RecordPlayerSpawnTypeAtOwner,
+            // gApplyPlayerHealthDamage:126-130 -> gAddCameraShake (func_80057358) on P2's own camera.
+            Shake = ApplyPlayerShake,
             // func_8005A190: the gauge fill machine's edges play gPlayGaugeEdgeSound (func_8005A154).
             Gauge = OnPlayerGauge,
             // gRetirePlayerUnit:100 sound 0x41, gated on gGameSession->active == 1 like P1's and
@@ -2740,6 +2744,18 @@ public sealed partial class LevelScene
         AttachSecondPlayer(body, actor.Id);
         _walkerWorld.Players = 2;
         UpdateCameraGroundAnchors();
+    }
+
+    /// <summary>
+    /// <c>gApplyPlayerHealthDamage</c> (<c>gApplyPlayerHealthDamage.c:126-130</c>): halves the
+    /// post-clamp shake amount when <c>gGameSession-&gt;unk5C != 0</c> and routes
+    /// <c>gAddCameraShake(object, max)</c> to the damaged player's own chase camera record
+    /// (<c>info-&gt;camera</c>, <c>gUpdateChaseCamera.c:292-294,516-541</c>).
+    /// </summary>
+    private void ApplyPlayerShake(PlayerUnit unit, int amount)
+    {
+        if (_sharedResupplyGaugesBlocked) amount /= 2;
+        (ReferenceEquals(unit, _secondPlayerUnit) ? SecondChaseCamera : ChaseCamera).AddShake(amount);
     }
 
     private void RecordPlayerSpawnTypeAtOwner(PlayerUnit unit, int column)
