@@ -1,3 +1,5 @@
+using FutureCop.Assets;
+
 namespace FutureCop.View;
 
 /// <summary>
@@ -157,6 +159,13 @@ public sealed record HudGlobals
     /// the stage line and that block's gauge.
     /// </summary>
     public HudGameBlock? SecondGame { get; init; }
+
+    /// <summary>
+    /// The text font the HUD draws with: the bank <c>D_8009F35C</c> points at, which only exists while
+    /// <c>D_8009F768</c> (<c>gLoadedFont</c>) is non-zero. Null is retail's "no font loaded" state, in
+    /// which <c>func_80049100</c> draws nothing and <c>func_80049340</c> measures zero.
+    /// </summary>
+    public HudFont? Font { get; init; }
 
     /// <summary>Bit 0x80 of the frame stamp, the blink phase the retail HUD keys on.</summary>
     public bool Blink => (FrameTime & 0x80) != 0;

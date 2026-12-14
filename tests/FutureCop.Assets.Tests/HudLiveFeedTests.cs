@@ -68,7 +68,7 @@ public sealed class HudLiveFeedTests
         byte[] Paint()
         {
             var rgb = new byte[LevelScene.Width * LevelScene.Height * 3];
-            InGameHud.Paint(rgb, flow.BuildHud(), new HudSession(), level.HudGlobals(flow.Globals));
+            InGameHud.Paint(rgb, flow.BuildHud(), new HudSession(), level.HudGlobals(flow.Globals), level.Vram);
             return rgb.Skip(74 * 320 * 3).Take(5 * 320 * 3).ToArray();
         }
 
@@ -110,7 +110,7 @@ public sealed class HudLiveFeedTests
             var hud = flow.BuildHud();
             if (!label) hud = hud with { Player = hud.Player with { ValueAe = 0 } };
             var rgb = new byte[LevelScene.Width * LevelScene.Height * 3];
-            InGameHud.Paint(rgb, hud, new HudSession(), level.HudGlobals(flow.Globals));
+            InGameHud.Paint(rgb, hud, new HudSession(), level.HudGlobals(flow.Globals), level.Vram);
             return rgb.Skip(74 * LevelScene.Width * 3).Take(8 * LevelScene.Width * 3).ToArray();
         }
         var armed = Rows();
@@ -173,7 +173,7 @@ public sealed class HudLiveFeedTests
         if (!partner) hud = hud with { Partner = null };
         if (!label) hud = hud with { Player = hud.Player with { ValueAe = 0 } };
         var rgb = new byte[LevelScene.Width * LevelScene.Height * 3];
-        InGameHud.Paint(rgb, hud, session, level.HudGlobals(flow.Globals));
+        InGameHud.Paint(rgb, hud, session, level.HudGlobals(flow.Globals), level.Vram);
         return rgb;
     }
 
@@ -311,9 +311,14 @@ public sealed class HudLiveFeedTests
         Assert.Equal(Label(1), Label(1, label: false));
 
         // The label of side 0 starts at x 12; the one of side 1 is centred on x 148
-        // (148 - TextWidth / 2 with the doubled width func_80049340 returns).
-        Assert.Equal(12, ChangedColumns(up0, up0Cleared).Min());
-        Assert.Equal(148 - HudDraw.DefaultLabels[3].Length * InGameHud.Advance, ChangedColumns(up1, up1Cleared).Min());
+        // (148 - TextWidth / 2 with the doubled width func_80049340 returns over the mission's Cfnt
+        // bank). Both strings start with the same glyph, so the shift of the leftmost inked column is
+        // the shift of the pen.
+        var font = level.HudFont;
+        int centred = 148 - InGameHud.MeasureTextWidth(font, HudDraw.DefaultLabels[3]) / 2;
+        Assert.Equal(centred - 12, ChangedColumns(up1, up1Cleared).Min() - ChangedColumns(up0, up0Cleared).Min());
+        Assert.InRange(ChangedColumns(up0, up0Cleared).Min(), 12, 12 + 2);
+        Assert.InRange(ChangedColumns(up1, up1Cleared).Min(), centred, centred + 2);
     }
 
     /// <summary>

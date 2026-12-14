@@ -391,6 +391,14 @@ public sealed class SplitScreenViewTests
     /// draws every func_80019668 value from one primary stream, so the Sky Captain's patrol draws
     /// follow the load and map-zone draws. A per-draw probe of these 30 frames puts every draw in its
     /// retail phase; one generator per consumer gives back A12B49C4.../06730FB5....
+    ///
+    /// Re-pinned for todo 245: the HUD text is now the mission's font bank (gDrawAlignedString
+    /// func_80049100 -> gEmitFontGlyphSprite func_80048F98) instead of the port's 3x5 table with its
+    /// 4-pixel advance, so the label and the score/counter rows change. The HUD's contribution is
+    /// confined to those bands: painting the same 3D frame with and without the bank differs in 342
+    /// pixels, all inside y 18..66 (score and counter rows), y 73..84 (objective label) and
+    /// y 0xD6..0xE2 (slot counts); the tile/face/cell counters and the 3D hashes of
+    /// LevelSceneRasterGoldenTests are unchanged.
     /// </summary>
     [ConftFact]
     public void SoloFrameIsByteIdenticalToTheRecordedBase()
@@ -402,16 +410,16 @@ public sealed class SplitScreenViewTests
         flow.RenderScene(bgrx, 1);
         // 9be8b91 with the caller set to the settled record yaw (0), then the same frame
         // with only the source restored to the old caller yaw (30 degrees).
-        Assert.Equal("092611B7F7F74AF9CDBA1F9B97386A8995AE901DD5EA4418C1FA8D52C4D0A1F1",
+        Assert.Equal("1584B417DECDEA0F565F0D2021946A2C4929C8DF315FDDC0C06E7059AC49EF9C",
             Convert.ToHexString(SHA256.HashData(flow.Level.Rgb)));
-        Assert.Equal("3CD0AA759B060EBDD61145CB02AB0E8DB8AEF4A6A27C84EBCD90A7A21D493AFC",
+        Assert.Equal("B5B7C2262FD2DAEB47C4BABB485AFFC32B89D5388FA1DE60FD96E2500D54CEA8",
             Convert.ToHexString(SHA256.HashData(bgrx)));
         Assert.Equal((259, 187, 4), (flow.Level.TilePackets, flow.Level.MechFaces, flow.Level.VisibleCells));
         flow.Level.UseOrbitYawForTests = true;
         flow.RenderScene(bgrx, 1);
-        Assert.Equal("C547679F5715B49FC47AA604BAE3985A123B29A34AC7C1924ECAFDFAA16A9994",
+        Assert.Equal("370426D37B8D0FDDF359E1B2D3F80594C162646ED44A4E82D5A60DFE4C940B06",
             Convert.ToHexString(SHA256.HashData(flow.Level.Rgb)));
-        Assert.Equal("1BB6BE2053FFD7836F4CE2061C52830DAC6C19D8E5E378DA2B5989C708F11DB3",
+        Assert.Equal("D4730D49757468638FEAEBD5EDE5C37336337460E2F0B2CB63337093F6FC5952",
             Convert.ToHexString(SHA256.HashData(bgrx)));
         Assert.Equal((265, 162, 4), (flow.Level.TilePackets, flow.Level.MechFaces, flow.Level.VisibleCells));
         Assert.All(flow.Level.LastSplitPasses, Assert.Null);
