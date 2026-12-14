@@ -157,4 +157,39 @@ public sealed class MechBody
     /// <summary>state + 0x2DC record + 0xA / + 0x10: the two s16 written by func_80051AC8.</summary>
     public short BoundsHigh { get; set; }
     public short BoundsLow { get; set; }
+
+    // ---- player contact (func_8005220C / func_80052098) ---------------------------------
+    /// <summary>
+    /// entity +0x5C..+0x64: the world centre of the displayed 3DBB record, refreshed by
+    /// func_800588D4:286 (gGteLoadMatrix of +0x2C and a single-vertex transform) after the
+    /// locomotion tick. It is the coarse position of the player's contact record.
+    /// </summary>
+    public int ContactX { get; set; }
+    public int ContactY { get; set; }
+    public int ContactZ { get; set; }
+
+    /// <summary>state +0x29C: contact radius written by func_800518A8 (gSqrt12 of the squared extents).</summary>
+    public int ContactRadius { get; set; }
+    /// <summary>state +0x2A0: s16 contact height centre written by func_800518A8.</summary>
+    public short ContactHeight { get; set; }
+    /// <summary>state +0x2A2: s16 contact width written by func_800518A8.</summary>
+    public short ContactWidth { get; set; }
+
+    /// <summary>
+    /// state +0x260..+0x298, i.e. info + 0x25C: the coord record func_8005220C copies out of the
+    /// model instance and the rival branch of func_8005220C tests against. Null until the first
+    /// two-player substep writes it (func_8005220C returns before the copy with one player).
+    /// </summary>
+    public CollisionCoord? ContactCoord { get; set; }
+
+    /// <summary>
+    /// state +0x2EC..+0x2FA: part record 0 of the proxy model func_800516A0 builds at state + 0x2A8
+    /// ({count 1, stride 0x10}). func_80051AF8 never writes it, so a fresh gAllocMemory block leaves
+    /// it zero and the part test of the rival pair finds nothing; tests/golden/mech-contact.vectors
+    /// carries both the zero record and a non-zero one.
+    /// </summary>
+    public short[] ContactPart { get; } = new short[8];
+
+    /// <summary>Cached one-part proxy model over <see cref="ContactPart"/> (<see cref="MechContact"/>).</summary>
+    internal Model? ContactProxy { get; set; }
 }
