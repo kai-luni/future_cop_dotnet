@@ -46,13 +46,15 @@ mixer has no way to play a sound at a world position.
 
 ## Status
 
-Code acceptance met (`SpatialSound` ports func_8001A074/func_8001A578/func_800458E8/
-func_800460D4 and `SoundMixer.PlayPositionalEffect` ports func_80047284; every `OnPlaySound`
-producer is bound to `LevelScene.PlayWorldSound`, which `FcMainMenu` feeds the live
-`LevelAudio.Mixer`; proven by `PositionalWorldSoundTests` (16 passed),
-`ArmyFireSoundTests`/`SpawnCreationSoundTests`/`PlayerFireCreationSoundTests`/
-`MoverEndSoundTests`/`RetirementHornTests`/`EnemyWeaponFireTests`/`ElevatorTests` (68 passed),
-all with `FC_REQUIRE_RETAIL=1`); only Kai's personal playtest remains.
+Code acceptance met and re-verified at `a5971b4` (`task/1215-85`, 2026-12-14): `SpatialSound`
+ports func_8001A074/func_8001A578/func_800458E8/func_800460D4 and
+`SoundMixer.PlayPositionalEffect` ports func_80047284; every `OnPlaySound` producer is bound to
+`LevelScene.PlayWorldSound`, which `FcMainMenu` feeds the live `LevelAudio.Mixer`; the four producer
+mutation proofs still bite (§ Mutation re-verification). Full retail suite at this base with
+`FC_REQUIRE_RETAIL=1`: `FutureCop.Assets.Tests` 4947 passed / 0 failed / 0 skipped, exit 0;
+`FutureCop.Gpu.Tests` 144 / 0 / 0, exit 0; `dotnet build tools/FcMainMenu/FcMainMenu.csproj`
+0 warnings, 0 errors. Only Kai's personal playtest remains - the entry stays open until it is done -
+plus the haptics facts below.
 
 In-game checklist (Kai, `tools/FcMainMenu`; needs X11 plus PipeWire `pw-play` - without an audio
 device the host prints `Level SFX unavailable: ...` and nothing can be judged):
@@ -76,9 +78,9 @@ suite and one RED mutation per producer (2026-12-08):
 
 - `gSpawnObjectFromTable.c:424-478` creation sound: `SpawnCreationSound.Emit`
   (`src/FutureCop.Game/SpawnCreationSound.cs:66`), wired at `LevelScene.PlaySpawnCreationSound`
-  (`LevelScene.cs:287`, bound as `OnSpawnCreated` at :167/:414, drained by
-  `LevelSceneDeferredSpawns.cs:29-30`). `SpawnCreationSoundTests` and
-  `PlayerFireCreationSoundTests` assert the shipped ids, positions and counts from retail scenes
+  (`LevelScene.cs:287`, bound as `OnSpawnCreated` at :167/:434 and by the player fire path at
+  `LevelWeapons.cs:1482`, drained by `LevelSceneDeferredSpawns.cs:29-30`). `SpawnCreationSoundTests`
+  and `PlayerFireCreationSoundTests` assert the shipped ids, positions and counts from retail scenes
   without a coincident fire event for the debris cases; mutating the `Emit` call in
   `LevelScene.cs` turns 4 of their tests RED.
 - `gStepMoverObject.c:217-224` type-25 mover end sound: `MoverObject.cs:394`
@@ -88,7 +90,7 @@ suite and one RED mutation per producer (2026-12-08):
   (mode 4, loop 0x5E, end 0x5F), exercised by `MoverEndSoundTests` on that retail scene.
   Mutating `MoverObject.cs:394` turns it RED.
 - `gSignalFirstTeamRetirement.c:45` horn `0x18`: `LevelScene.OnFirstTeamRetirement`
-  (`LevelScene.cs:2527-2540`, `PlayWorldSound(RetirementHorn, 0, 0, -1)` at :2539), gated on the
+  (`LevelScene.cs:2717-2730`, `PlayWorldSound(RetirementHorn, 0, 0, -1)` at :2729), gated on the
   non-session retire path and `info+0xDE` (`MechBody.Grab`, written by `MechWalker.cs:208` for
   surface attribute 1, `gApplyPlayerSurfaceEffect.c:178`). `RetirementHornTests` asserts id `0x18`
   at (0, 0), played once, plus both suppression arms; mutating the `PlayWorldSound` call turns it
@@ -98,9 +100,50 @@ Full suite at `1873c7a` with `FC_REQUIRE_RETAIL=1`: 4885 passed, 0 failed, 0 ski
 (re-verified 2026-12-13 on `task/1213-85`); the producers' mutation proofs above are from the
 `f18bc58` run.
 
+### Mutation re-verification at `a5971b4` (2026-12-14)
+
+One mutation per producer, applied alone, rebuilt, the named suite run, the file restored with
+`git checkout`, `sha256sum` compared, rebuilt and run again. All four still bite; no assertion
+needed strengthening.
+
+| Producer | mutation | sha256 before = after | sha256 with the mutation | RED | GREEN |
+| --- | --- | --- | --- | --- | --- |
+| creation sound `gSpawnObjectFromTable.c:424-478` | `LevelScene.cs:287` returns before `SpawnCreationSound.Emit` | `c18dbe6a7f080b4e2cc7fe4856fd7b8cf686633e14ff5952bccbd72a28f540dd` | `65cf305fbe5405c96777fb67b6d2615b5cf26be0ab654f543c4aefceed330580` | `SpawnCreationSoundTests`+`PlayerFireCreationSoundTests` 4 failed / 12 passed / 16 | 0 / 16 / 16 |
+| mover end sound `gStepMoverObject.c:222` | `MoverObject.cs:394` invoke gated off | `387aa9a38e23abb58bf51c52cdccd7c336ce49c56e2f32604082a124d66bc72b` | `42281c8a9c18fd66b87aec1e362bb245170adb0d1016b6ac29d4380309fea6cd` | `MoverEndSoundTests` 1 / 0 / 1 | 0 / 1 / 1 |
+| retirement horn `gSignalFirstTeamRetirement.c:45` | `LevelScene.cs:2729` returns before the `PlayWorldSound` call | `c18dbe6a7f080b4e2cc7fe4856fd7b8cf686633e14ff5952bccbd72a28f540dd` | `ff91923bb1baba649c9bb5423317c0ceaf7d9c02463aef042731eb601113808e` | `RetirementHornTests` 2 / 2 / 4 (both horn arms; the two suppression arms stay green by design) | 0 / 4 / 4 |
+| `OnPlaySound` binding `gFireEntityWeapon.c:451-452` | `LevelSceneArmy.cs:97` bound to a no-op | `1e4411072e1f7d4b8556977c1fbec68c31e8204e87541bdfa7c2dfd033ce0815` | `b3e95d5c1d561018219f5ef609cde347ad1e59063cc69f1dc76b206d2484e595` | `ArmyFireSoundTests`+`PositionalWorldSoundTests` 7 / 17 / 24 | 0 / 24 / 24 |
+
 ## Open
 
 - The audible check in `tools/FcMainMenu` (Acceptance 1): the scene tests assert mixer state and
-  started voices only, never speaker output. Checklist above.
-- Haptics (`world.Rumble`, `PlayerUnitHooks.Shake`) are unwired as well but the host has
-  no rumble device; shake is covered by entry `89`.
+  started voices only, never speaker output. Checklist above. Never performed, so this entry stays
+  open.
+- Haptics, settled at this base without touching the sound path - no retail haptics producer drops
+  audio or gameplay state, and there is no device in the port to bind to:
+  - `PlayerUnitHooks.Shake` is **wired** in production: `LevelScene.cs:2545`
+    (`Shake = (_, amount) => ChaseCamera.AddShake(amount)`), reached from
+    `gApplyPlayerHealthDamage.c:130` through `PlayerUnit.cs:199`; `ChaseCameraShakeUnitTests` and
+    `ChaseCameraShakeStreamTests` cover the func_80057358 clamp, the decay and the jitter. The
+    earlier "unwired" note was wrong.
+  - `world.Rumble` (`MechWorld.cs:130`) is unbound: `git grep -n Rumble -- src tools` returns exactly
+    `MechWorld.cs:130` and `MechPlayer.cs:107/109`, and the only assignment in the tree is the
+    Game-layer test `MechHoverFormPlatformTests.cs:315` (`git grep -n Rumble -- tests` has no other
+    hit). Its producer is real - `func_8001E930` (gSetEntitySmallRumble) from
+    `gUpdatePlayerFormAndMotion.c:242/244`, ported as `MechPlayer.cs:107/109`.
+  - Negative result: retail's haptics sinks end in the pad actuators, not in audio or gameplay
+    state. `func_8001E930` forwards the entity's `+0xC1` port byte to `func_8001E9AC`
+    (`gSetEntitySmallRumble.c:47-51`); the large `func_8001EA20` does the same for `func_8001EA5C`
+    (`gSetEntityLargeRumble.c:33-37`, called from `gUpdateChaseCamera.c:558/560`), and both configure
+    `D_800A6FF8[port]` (`gSetSmallMotor.c`, `gSetLargeMotor.c`). The port models no actuator:
+    `tools/FcMainMenu` is an X11 keyboard host, and `tools/FcMainMenu.Tizen/LinuxEvdevInterop.cs:86-100`
+    declares read requests only (`EVIOCG` version/id/name/key/bit/abs - no `EVIOCSFF`, no effect
+    upload, no write ioctl). Binding `Rumble` would therefore have no consumer; a device layer is a
+    separate entry, not this one.
+  - Residuals found while settling it, both in other entries and unchanged here: P2's
+    `PlayerUnitHooks` (`LevelScene.cs:2592-2604`) has no `Shake` binding, so a second player's damage
+    shakes no camera (2P view, todo 156); and `gApplyPlayerHealthDamage.c:126-128` halves the charge
+    when `gGameSession+0x5C != 0` (`CsacSpawner.SessionActive`, `LevelScene.cs:760`) - unported, so a
+    P1 damage shake in Precinct Assault charges twice retail's value (camera shake, todo 89; no
+    `docs/todo/89-*.md` exists at this base). `ChaseCameraShakeStreamTests` (todo 247) pins the
+    unhalved `0x40` charge in a firing-enabled scene today, so that residual belongs to a change that
+    fixes both together.
