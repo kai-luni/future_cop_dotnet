@@ -38,11 +38,25 @@ the hover state; the port computes the loop id and calls a hook nobody listens t
 
 ## Status
 
-Code acceptance met (delivered in `95c12ae`, ancestor of base `1873c7a`;
-`HoverEngineAudioTests.SceneMixesIdleDriveAndLiftUntilTheWalkerMorphFinishes` plus the five
-`MechLoopingSoundParityTests` pass 6/6 with `FC_REQUIRE_RETAIL=1` on task/1213-91, exit 0;
-full retail suite green at this base: Assets 4885 passed / 0 failed / 0 skipped, Gpu 144/0/0);
-only Kai's personal playtest remains.
+**Open; only the audible window check is outstanding.** The code half is re-verified at base
+`a5971b4` (task/1215-91), not merely inherited: the delivery is `95c12ae`, an ancestor of this
+base, and nothing in it was rewritten. `HoverEngineAudioTests` plus the five
+`MechLoopingSoundParityTests` pass 6/6 with `FC_REQUIRE_RETAIL=1` (exit 0). Full retail suite at
+this base: Assets 4947 passed / 0 failed / 0 skipped (exit 0), Gpu 144 passed / 0 / 0 (exit 0).
+
+The four mutations below were re-applied one at a time at this base, each rebuilt and run against
+the six tests: every one is RED (`Failed: 1, Passed: 5, Total: 6`, exit 1) and the restored file
+is byte-identical to the pre-mutation file (sha256 before -> mutated -> after, prefixes):
+
+| Mutation | sha256 before -> mutated -> after | RED |
+| --- | --- | --- |
+| drop `LoopingSound = (stream, track) => SfxMixer?.SetEntityLoop(...)` in `AttachWalker` | LevelScene `c18dbe6a7f080b4e` -> `92e00d5b1cbdd1eb` -> `c18dbe6a7f080b4e` | `ActiveVoiceCount` expected 1, actual 0 |
+| drop the voice start of `SoundMixer.SetEntityLoop` | SoundMixer `b68767b00ef707d3` -> `c8ffda7de7e73c15` -> `b68767b00ef707d3` | `ActiveVoiceCount` expected 1, actual 0 |
+| keep the voice on `0xFF` instead of releasing it | SoundMixer `b68767b00ef707d3` -> `b5ac9510d5e3fe4e` -> `b68767b00ef707d3` | `ActiveVoiceCount` expected 0, actual 1 |
+| time the entity voice like a weapon loop (`TicksRemaining = 30`) | SoundMixer `b68767b00ef707d3` -> `f66bc7da08581a08` -> `b68767b00ef707d3` | `ActiveVoiceCount` expected 1, actual 0 |
+
+Each restore was followed by a rebuild and a green 6/6 run (exit 0). The worktree carries no
+mutation residue.
 
 In-game checklist (`tools/FcMainMenu` with the retail disc):
 
@@ -71,6 +85,45 @@ In-game checklist (`tools/FcMainMenu` with the retail disc):
   `LevelScene.SfxMixer` on scene entry, steps the mixer with the level ticks and writes its
   output to `pw-play`.
 
+### Transition semantics, re-checked against the C
+
+Reference paths are in `/home/kai-luni/git/future-cop-lapd-ps1` at `76bbd14`.
+
+- **Same track is not a restart.** `gSetEntityLoopingSound` returns before any stop or start
+  when `track == stream->track` (`src/game/platform/gSetEntityLoopingSound.c:52-54`). The port
+  suppresses that call one layer earlier, in `MechWorld.SetLoopingSound`
+  (`src/FutureCop.Game/Mech/MechWorld.cs:122-126`: the same compare against
+  `LoopingTracks[stream]`, the port's `D_800A1810[stream].track`), and the mixer would not
+  restart either: its equal-track branch reuses the live `Sample` and returns with `Position`
+  and `Step` untouched (`SoundMixer.cs:902-906`). Stronger than the C, which leaves the voice
+  completely alone, the port re-derives the gain from the current `D_8009F330` word; the value
+  is identical unless the front end moved the volume between two calls.
+- **A track change replaces.** Retail stops the bound handle, records the track, then starts
+  the new loop on the stream's voice (`gSetEntityLoopingSound.c:55-64`). The port releases the
+  stream's voice, then allocates and starts a fresh one from position 0
+  (`SoundMixer.cs:907-931`); the stop-before-start order matches.
+- **`0xFF` stops.** Retail stops the bound handle and records `0xFF` without starting anything
+  (`gSetEntityLoopingSound.c:56-62`); the port releases the voice and returns
+  (`SoundMixer.cs:909`); the record stays in `MechWorld.LoopingTracks`, so a repeated
+  `0xFF` is silent, exactly as the C's unchanged-track early return makes it.
+- **The untimed lifetime matches retail's reserved stream voice.** Retail's `stream->handle` is
+  one dedicated class-2 voice allocated once at pool init (`gInitSoundPools.c:98-101` ->
+  `gAllocReservedStreamVoice.c`, `gAllocPrioritySoundVoice(0x7F, 0xA, 2, 0xFF)`), so it is in
+  neither the bank list nor the priority list, and `gPlaySoundIdOnVoice` reuses it instead of
+  allocating (`gPlaySoundIdOnVoice.c:69-74`). The port's loop voice is class 0 with no owner
+  channel and `TicksRemaining = -1`, a voice the weapon-loop expiry
+  (`SoundMixer.cs:1066-1077`) and both steal paths skip (`SoundVoicePoolTests`,
+  `ClassZeroBankHeadWithoutAnOwnerChannelIsNotStolen`). Two bookkeeping differences remain,
+  both inert here and not changed: the port links the voice into the entry's bank (retail's
+  reserved voice is in no bank), and it releases/re-allocates the voice per change instead of
+  reserving it. Measured on `PA/CONFT.MIS`, the hover tracks own their banks outright -
+  `0x28` -> bank `0x13`, `0x29` -> `0x14`, `0x2A` -> `0x15`, cap 2 each, and no effect,
+  high-table or other weapon-state entry shares them - so the bank occupancy can neither
+  block nor evict the loop. The 2P split pan of
+  `gComputeSpatialSoundAttenuation.c:53-70` (entity `+0xC1` mode) stays out of scope because
+  `AttachWalker` rejects a non-zero port (`LevelScene.cs:2510`) and passes the centered `0x40`
+  of the solo path.
+
 ## Open
 
 Proven by `HoverEngineAudioTests.SceneMixesIdleDriveAndLiftUntilTheWalkerMorphFinishes`
@@ -84,15 +137,21 @@ Proven by `HoverEngineAudioTests.SceneMixesIdleDriveAndLiftUntilTheWalkerMorphFi
   are not weapon loops. A repeated frame with the same track does not restart the sample.
 - The morph back to walker form (`MechPlayer` sends `0xFF` when the reverse morph finishes)
   removes the voice; the mixer output is silent afterwards.
-- Reverting the `LoopingSound` assignment, the voice start, the `0xFF` stop or the untimed
-  lifetime each fails this test (5 mutations run on `task/1205b-91`; only the same-track
-  gain update survives, because `MechWorld.SetLoopingSound` suppresses equal tracks first, as
+- Reverting the `LoopingSound` assignment, removing the voice start, keeping the voice on
+  `0xFF` or timing the voice like a weapon loop each turns these tests RED at base `a5971b4`
+  (table in `## Status`; the fifth mutation of `task/1205b-91`, the same-track gain update, is
+  the one that survives, because `MechWorld.SetLoopingSound` suppresses equal tracks first, as
   `func_800471C4` does).
-- Retail suite with the disc: 4234 passed / 0 failed / 0 skipped. Without the disc link:
-  1576 passed / 0 failed / 382 skipped (this test among the skipped).
+- Retail suite with the disc at base `a5971b4`: Assets 4947 passed / 0 failed / 0 skipped
+  (exit 0), Gpu 144 passed / 0 failed / 0 skipped (exit 0). Without the disc link this test is
+  among the skipped.
+- Same-track, replacement and `0xFF` behave as the C does, and the voice is as untimed as
+  retail's reserved stream voice; the two bookkeeping differences listed under
+  `## Implementation` are inert on the retail bank layout and are not changed.
 
 Still needs the window playtest (Kai):
 
-- Audible idle, drive and lift loops and the stop on the form change in the running
-  `tools/FcMainMenu` window. The mixer PCM is proven, not the speaker output: `LevelAudio`
-  depends on `pw-play` being installed, and this sandbox has no X11 or PipeWire.
+- Audible idle (`0x28`), drive (`0x29`) and lift (`0x2A`) loops and the stop on the reverse
+  morph, in the running `tools/FcMainMenu` window. The mixer PCM is proven, not the speaker
+  output: `LevelAudio` depends on `pw-play` being installed, and this sandbox has no X11 or
+  PipeWire.
