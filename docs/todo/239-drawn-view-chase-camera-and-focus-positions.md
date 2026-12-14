@@ -116,9 +116,18 @@ Port, `src/FutureCop.View/LevelScene.cs:227-234` - the two public listener overr
 
 ## Status
 
-Open. Task 1 has a tested candidate, not a verified delivery commit. Tasks 2–4 remain as in
-`9be8b91`; their message entry point still has no live take producer (see Open). The Problem
-and port excerpts above describe the pre-change state.
+PARTIAL, task 1 delivered. Task 1 (one yaw per live view) is committed as `dcb3729` and verified on
+that worktree: Assets 4972 passed / 0 failed / 0 skipped exit 0, Gpu 144/0/0 exit 0, `FcMainMenu`
+build exit 0. The mutation proof is the drawn yaw source itself: reverting `DrawnViewYawDegrees` to
+`resolved.Yaw` turns 25 of the 147 tests of the six affected groups red (exit 1), and restoring the
+file byte-identically (sha256 `7a54d4c8f980c826dfeb40ac69078bb51b37908a858a311fa8e19dd857f7bcc7`)
+with a rebuild returns all 147 green. Tasks 2-4 are as delivered in `9be8b91`; their message entry
+point still has no live take producer (see Open). The Problem and port excerpts above describe the
+pre-change state.
+
+Still open and therefore not a DONE: the `+0x64` vertical shake word keeps a viewer elevation
+approximation instead of retail's eye translation (named deviation below), and the take path has no
+ported producer. Kai's window playtest has not happened.
 
 ## Implementation
 
@@ -238,8 +247,9 @@ TRANSPOSE, MULMV, VIEW and XF1D4 rows are not in that .NET class. No hardware cl
 
 ## Open
 
-- **Task 1:** installation and a clean delivery-head run remain outstanding. The vertical
-  +0x64 viewer approximation above remains a deviation from the retail eye translation.
+- **Task 1 delivered** (`dcb3729`), with the one named deviation above: the `+0x64` vertical shake
+  word uses a viewer elevation approximation instead of retail's eye translation
+  (`gUpdateChaseCamera.c:512-533`), so pitch/eye parity for a shaken view is not proven.
 - **The take path has no ported producer.** `EntityTypeDispatch.ResolveHandler` maps type 80 to
   `EntityHandlerKind.CameraOverride`, but no port class runs func_80039C58: a type-80 Cact/Csac
   record is spawned as a generic `SpawnedCsacUnit`, so no shipped mission sets the global.
