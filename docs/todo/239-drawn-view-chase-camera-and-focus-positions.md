@@ -125,9 +125,12 @@ with a rebuild returns all 147 green. Tasks 2-4 are as delivered in `9be8b91`; t
 point still has no live take producer (see Open). The Problem and port excerpts above describe the
 pre-change state.
 
-Still open and therefore not a DONE: the `+0x64` vertical shake word keeps a viewer elevation
-approximation instead of retail's eye translation (named deviation below), and the take path has no
-ported producer. Kai's window playtest has not happened.
+Still open and therefore not a DONE: the take path has no ported producer, and Kai's window
+playtest has not happened. The `+0x64` elevation approximation named below was replaced in
+`661b58f` (drawn eye translated on the recorded pitched axis) and this rework closes the two
+remaining shake divergences (review finding): the charge now decays by the frame delta the
+camera update receives, and the `+0x58` term is the second `gVectorMulAdd` world vector instead
+of a raw `<< 3` Tx subtraction.
 
 ## Implementation
 
@@ -150,11 +153,16 @@ ported producer. Kai's window playtest has not happened.
   base + (rz, rx) minus the rounded scale products with (sin A, cos A). The heading-rotated
   offset cannot generally be omitted.
 - **Shake:** `gUpdateChaseCamera.c:512-533` sets rotation before applying zoom and then
-  the two eye displacements. Reuse the stored pair, never draw during rendering. The
-  +0x58 right-axis displacement subtracts `Axis58 << 3` from Tx (world units, 16 per model
-  unit); it does not change A. **Deviation (239):** +0x64 still uses a viewer elevation
-  approximation rather than translating the eye as C does. This proves yaw, not full
-  retail pitch, eye or fixed-point matrix parity.
+  the two eye displacements: `gVectorMulAdd(&local.out, &axis64, random1 << 3, ...)` and
+  `gVectorMulAdd(&local.out, &axis58, random2 << 3, ...)`, both 16.16 world direction vectors
+  with the signed middle-product rounding of `gVectorMulAdd.c:47-75`. The port keeps the
+  recorded pair (`ShakeOffsets`), projects the summed displacement into the viewer rows and
+  subtracts it from Tx/Ty/Tz; it does not change A. The charge decays by the same `elapsed`
+  the update received (`gUpdateChaseCamera.c:535-540`), which `gUpdatePlayerEntity.c:292`
+  forwards from the frame's message-6 payload (`gRunSoloSessionFrame.c:180`,
+  `gRunSessionFrame.c:228`, `gHandlePlayerEntityMsg.c:94-95`): the frame delta, not the
+  locomotion substeps. This proves yaw, pitch and the fixed-point eye displacement; a retail
+  screen capture of a shaken view is still not part of the evidence.
 
 ### Task 1: projection attribution
 
@@ -247,9 +255,18 @@ TRANSPOSE, MULMV, VIEW and XF1D4 rows are not in that .NET class. No hardware cl
 
 ## Open
 
-- **Task 1 delivered** (`dcb3729`), with the one named deviation above: the `+0x64` vertical shake
-  word uses a viewer elevation approximation instead of retail's eye translation
-  (`gUpdateChaseCamera.c:512-533`), so pitch/eye parity for a shaken view is not proven.
+- **Task 1 delivered** (`dcb3729`), the `+0x64` elevation approximation replaced in `661b58f`
+  and the two remaining shake divergences closed in the review rework: decay uses the frame
+  delta the camera update receives (`gUpdateChaseCamera.c:535-540` via
+  `gUpdatePlayerEntity.c:292`) and the `+0x58` term is the second `gVectorMulAdd` world vector
+  (`ShakeAxis58Displacement`) projected like the `+0x64` one. Regression:
+  `IrregularFrameDecaysTheShakeByTheFrameDeltaNotByTheLocomotionSubsteps` and the drawn-shift
+  assertions of `ChaseCameraShakeRoutingTests`/`ChaseCameraShakeStreamTests` (both use the
+  projected pair, not the raw `<< 3` word). Mutations: decay back to the substep ticks -> 4
+  failed (the new test among them); lateral term back to the `Axis58 << 3` Tx shortcut -> 1
+  failed (63 vs 64, the fixed-point rounding difference); both restored byte-identically,
+  `LevelScene.cs` sha256 `6a4b78c1f36e05edb1b8fa82b634e1ed4b7ce8c0f98e922c6ab54a172f0a4b01`,
+  full Assets suite 4991/0/0 exit 0.
 - **The take path has no ported producer.** `EntityTypeDispatch.ResolveHandler` maps type 80 to
   `EntityHandlerKind.CameraOverride`, but no port class runs func_80039C58: a type-80 Cact/Csac
   record is spawned as a generic `SpawnedCsacUnit`, so no shipped mission sets the global.

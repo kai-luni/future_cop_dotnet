@@ -81,9 +81,10 @@ public class PlayerHitFeedbackSceneTests
 
         // gApplyPlayerHealthDamage:116-130 hands min(value, 0x200) to the Shake hook; the wiring's
         // gAddCameraShake (func_80057358) divides it by four, and the same frame's chase-camera step
-        // (800569EC.c:535-540) already decayed it by the substep ticks.
+        // (800569EC.c:535-540) already decayed it by the frame delta the player update got
+        // (gUpdatePlayerEntity.c:292), which is this frame's TicksPerFrame, not the substep ticks.
         int value = ((damage * 5) << 10) / Math.Max(1, (int)player.MaxHealth);
-        int expected = Math.Min(value, 0x200) / 4 - RetailClock.LocomotionTicks;
+        int expected = Math.Min(value, 0x200) / 4 - RetailClock.TicksPerFrame;
         Assert.Equal(expected, scene.ChaseCamera.Shake);
         Assert.True(scene.ChaseCamera.Shake > 0);
 

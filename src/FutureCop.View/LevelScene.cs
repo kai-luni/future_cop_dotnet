@@ -3255,7 +3255,10 @@ public sealed partial class LevelScene
             ChaseCamera.StepTransform(_walker.X, _walker.Y, _walker.Z, p1AimPoint, _walker.Angle, frameDelta, Map);
             // gUpdateChaseCamera decays the shake charge by the same elapsed the player update got
             // (800569EC.c:535-540); gApplyPlayerHealthDamage raised it earlier in this frame (:130).
-            ChaseCamera.DecayShake(ticks);
+            // That elapsed is the frame delta (gRunSoloSessionFrame.c:180/gRunSessionFrame.c:228
+            // broadcast it, gHandlePlayerEntityMsg.c:94-95 hands it on, gUpdatePlayerEntity.c:292
+            // forwards it), not the locomotion substeps the walker counts.
+            ChaseCamera.DecayShake(frameDelta);
         }
         if (secondFlags is { } secondPadWord && _secondPlayer is { } secondPlayer && (_walkerWorld?.Players ?? 1) >= 2
             && _secondPlayerUnit?.Dead != true)
@@ -3265,7 +3268,7 @@ public sealed partial class LevelScene
                 frozen: secondPlayer.Frozen != 0);
             SecondChaseCamera.StepTransform(secondPlayer.X, secondPlayer.Y, secondPlayer.Z,
                 (secondPlayer.X, secondPlayer.Y, secondPlayer.Z), secondPlayer.Angle, frameDelta, Map);
-            SecondChaseCamera.DecayShake(ticks);
+            SecondChaseCamera.DecayShake(frameDelta);
         }
         // gUpdateViewAnchorsOnScratchpad (func_80026E5C -> func_80066C9C): update per-view ground
         // anchors after each view's camera transform is final and before deferred spawns read them.
@@ -3777,10 +3780,14 @@ public sealed partial class LevelScene
         chase.HasCamera && !UseOrbitYawForTests ? -(chase.CameraYaw & 0xFFF) * 360.0 / 4096.0 : resolved.Yaw;
 
     /// <summary>
-    /// gUpdateChaseCamera.c:512-533 moves the eye, not the orientation. The +0x64
-    /// displacement is a world-space vector along the recorded camera's pitched up axis,
-    /// not world Y or the viewer's up axis. Project it into the viewer matrix before
-    /// subtracting it from translation. +0x58 retains the existing lateral mapping.
+    /// gUpdateChaseCamera.c:512-533 moves the eye, not the orientation. Both shake terms are
+    /// world-space vectors along the recorded camera axes: +0x64 along the pitched up axis
+    /// (<c>_rotation[3..5]</c>) and +0x58 along the right axis (<c>_rotation[0..2]</c>), each
+    /// applied with the signed middle-product rounding of gVectorMulAdd (gUpdateChaseCamera.c:525-533).
+    /// Project the summed displacement into the viewer matrix instead of subtracting a raw
+    /// <c>&lt;&lt; 3</c> word from Tx: the two fixed-point products quantize per component, so the
+    /// shortcut differs once the world vector is rotated into the view (a lateral random of 1 at
+    /// yaw 0x200 gives retail (5,0,-6), which projects to 7, while the shortcut uses 8).
     /// Reuse the pair from the update even if its charge decayed to zero afterwards.
     /// </summary>
     private Gte.Mat DrawnView(LevelCamera resolved, ChaseCameraState chase)
@@ -3788,12 +3795,16 @@ public sealed partial class LevelScene
         var view = ViewTransform.Turn(DrawnViewYawDegrees(resolved, chase), resolved.Elevation,
             _mechCx, _mechCy, _mechCz, resolved.Distance);
         if (SuppressDrawnShakeForTests) return view;
-        var delta = chase.ShakeAxis64Displacement;
-        int Project(int row) => unchecked((int)(((long)view.W[row] * delta.X +
-            (long)view.W[row + 3] * delta.Y + (long)view.W[row + 6] * delta.Z) >> 16));
+        var axis64 = chase.ShakeAxis64Displacement;
+        var axis58 = chase.ShakeAxis58Displacement;
+        int dx = unchecked(axis64.X + axis58.X);
+        int dy = unchecked(axis64.Y + axis58.Y);
+        int dz = unchecked(axis64.Z + axis58.Z);
+        int Project(int row) => unchecked((int)(((long)view.W[row] * dx +
+            (long)view.W[row + 3] * dy + (long)view.W[row + 6] * dz) >> 16));
         return view with
         {
-            Tx = unchecked(view.Tx - (chase.ShakeOffsets.Axis58 << 3) - Project(0)),
+            Tx = unchecked(view.Tx - Project(0)),
             Ty = unchecked(view.Ty - Project(1)),
             Tz = unchecked(view.Tz - Project(2)),
         };

@@ -41,6 +41,27 @@ public sealed class ChaseCameraShakeStreamTests
     private static void Frame(LevelScene scene) =>
         scene.AdvanceSoloFrame(RetailClock.TicksPerFrame, 1, 0, AnalogPad.Digital);
 
+    /// <summary>A frame whose delta equals the locomotion substep ticks (8).</summary>
+    private static void Frame8(LevelScene scene) =>
+        scene.AdvanceSoloFrame(RetailClock.LocomotionTicks, 1, 0, AnalogPad.Digital);
+
+    /// <summary>
+    /// The translation shift the drawn view gets from the recorded shake pair: both axes scaled
+    /// with the signed middle-product rounding of <c>gVectorMulAdd</c>
+    /// (<c>gUpdateChaseCamera.c:525-533</c>), summed and projected into the viewer rows.
+    /// </summary>
+    private static (int Tx, int Ty, int Tz) DrawnShift(ChaseCameraState chase, Gte.Mat view)
+    {
+        var a64 = chase.ShakeAxis64Displacement;
+        var a58 = chase.ShakeAxis58Displacement;
+        int dx = unchecked(a64.X + a58.X);
+        int dy = unchecked(a64.Y + a58.Y);
+        int dz = unchecked(a64.Z + a58.Z);
+        int Row(int r) => unchecked((int)(((long)view.W[r] * dx + (long)view.W[r + 3] * dy
+            + (long)view.W[r + 6] * dz) >> 16));
+        return (Row(0), Row(1), Row(2));
+    }
+
     /// <summary>A live level stepped to a settled camera, with no damage taken yet.</summary>
     private static LevelScene SettledScene()
     {
@@ -119,14 +140,10 @@ public sealed class ChaseCameraShakeStreamTests
                 Assert.InRange(shaken.Eye.X - unshaken.Eye.X, expectedX - 2, expectedX + 2);
                 Assert.InRange(shaken.Eye.Y - unshaken.Eye.Y, expectedY - 2, expectedY + 2);
                 Assert.InRange(shaken.Eye.Z - unshaken.Eye.Z, expectedZ - 2, expectedZ + 2);
-                double verticalTy = ((long)unshaken.LastView.Value.W[1] *
-                    MechMath.Fmul(rotation[3], jitter.Axis64 << 3) +
-                    (long)unshaken.LastView.Value.W[4] * expectedY +
-                    (long)unshaken.LastView.Value.W[7] *
-                    MechMath.Fmul(rotation[5], jitter.Axis64 << 3)) / 65536.0;
-                Assert.InRange(unshaken.LastView.Value.Ty - shaken.LastView.Value.Ty,
-                    Math.Floor(verticalTy), Math.Ceiling(verticalTy));
-                Assert.Equal(unshaken.LastView.Value.Tx - (jitter.Axis58 << 3), shaken.LastView.Value.Tx);
+                var shift = DrawnShift(shaken.ChaseCamera, unshaken.LastView.Value);
+                Assert.Equal(unshaken.LastView.Value.Tx - shift.Tx, shaken.LastView.Value.Tx);
+                Assert.Equal(unshaken.LastView.Value.Ty - shift.Ty, shaken.LastView.Value.Ty);
+                Assert.Equal(unshaken.LastView.Value.Tz - shift.Tz, shaken.LastView.Value.Tz);
             }
         }
         Assert.Equal(3, observed);
@@ -149,10 +166,13 @@ public sealed class ChaseCameraShakeStreamTests
         var shaken = SettledScene();
         var unshaken = SettledScene();
         shaken.PlayerUnit!.ApplyHit(Hit, 0x8001); // real damage -> gAddCameraShake
-        for (int i = 0; i < 7; i++) { Frame(shaken); Frame(unshaken); }
+        // Charge 0x40 decays by the frame delta (gUpdateChaseCamera.c:535-540). Frames of 8 ticks
+        // leave 8 after seven frames and clear the charge on the eighth, whose update still drew
+        // the pair with mask 8 (gUpdateChaseCamera.c:518-533).
+        for (int i = 0; i < 7; i++) { Frame8(shaken); Frame8(unshaken); }
         Assert.Equal(8, shaken.ChaseCamera.Shake);
-        Frame(shaken);
-        Frame(unshaken);
+        Frame8(shaken);
+        Frame8(unshaken);
         Assert.Equal(0, shaken.ChaseCamera.Shake);
         var jitter = shaken.ChaseCamera.ShakeOffsets;
         Assert.NotEqual((0, 0), jitter);
@@ -193,7 +213,8 @@ public sealed class ChaseCameraShakeStreamTests
         reference.Render(camera);
         Assert.Equal(reference.ChaseCamera.CameraYaw, scene.ChaseCamera.CameraYaw);
         Assert.Equal(reference.LastView!.Value.W, first.W);
-        Assert.Equal(reference.LastView!.Value.Tx - (offsets.Axis58 << 3), first.Tx);
+        var shift = DrawnShift(scene.ChaseCamera, reference.LastView!.Value);
+        Assert.Equal(reference.LastView!.Value.Tx - shift.Tx, first.Tx);
         Assert.Equal(scene.ActiveSoundListener.Angle,
             (int)Math.Round(Math.Atan2(-first.W[6], first.W[0]) * 4096 / Math.Tau) & 0xFFF);
         scene.Render(camera);
