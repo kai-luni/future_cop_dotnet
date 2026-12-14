@@ -1,3 +1,10 @@
+## Status
+
+Open: the bank and mission of the reported failed purchase remain unknown. On base
+`22742456c615856ac4774b1d7b65c1c1b26839d2`, the required retail Assets suite passed
+4972/0/0 and Gpu passed 144/0/0, both exit 0; the menu build also exited 0. No gameplay
+implementation change was needed for this verification.
+
 ## Problem
 
 In Precinct Assault, the purchase controls for the heavy tank and large aircraft are missing in the running game. The player cannot find how to buy either unit.
@@ -62,11 +69,12 @@ P2 is Csac 57 (type `0x1C`, `Cobj` 37) and Csac 6 (type `0x09`, `Cobj` 42).
 
 ### Port comparison (measured, not assumed)
 
-`PurchasePadSystem.LoadFromMission` reads both words from the record (`+0x28`/`+0x29`/`+0x2A`), the
-`Cfun` table and the `tEXT` payload, and `AdvancePurchasePads` ticks the timers before the type-14
-walk of the frame (`LevelScene.cs:1511`), so the timer's op-56 send reaches
-`OnCommandByTag` → `ApplyPadCommand7A`, which reproduces `gProcessTriggerEntityCommands.c:65-79`
-instruction for instruction. Measured on all five maps with retail data and no test hooks: with the
+`PurchasePadSystem.LoadFromMission` reads the record words (`+0x28`/`+0x29`/`+0x2A`), the
+`Cfun` table and the `tEXT` payload. On this base `AdvanceSoloFrame` processes pad message 6 before
+the type-14 walk and ticks Cfun later, after registered spawners. Its timer op-56 sends reach
+`OnCommandByTag`, which queues them on the pad; the next active message 6 calls
+`ApplyPadCommand7A`, reproducing `gProcessTriggerEntityCommands.c:65-79`. Earlier probes measured
+all five maps: with the
 bank pinned at 49 the pads stay closed past more than one timer period; at 50 the same bytecode opens
 all four heavy pads within one period (`T30` count 1 → 0), the generator props `Csac 50`/`52` of the
 same action spawn, and a later L1 press edge on the pad debits exactly 50 and launches the unit.
