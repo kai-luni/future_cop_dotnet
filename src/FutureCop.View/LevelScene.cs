@@ -1114,13 +1114,17 @@ public sealed partial class LevelScene
     }
 
     /// <summary>
-    /// The objective label words of one player's control block (+0xA4 index, +0xAE frames left).
+    /// The objective-label and camera words command 0x61 arms in one player's control block
+    /// (+0xA4 index, +0xAE frames left, +0xA6/+0xA7 preset slots, +0xAA blocked-view timer).
     /// <see cref="Owner"/> is the unit whose queue armed them; a replaced unit starts without a label.
     /// </summary>
     private struct HudLabelState
     {
         public int Index;
         public int Ticks;
+        public int Current;
+        public int Next;
+        public int Timer;
         public PlayerUnit? Owner;
     }
 
@@ -1140,6 +1144,25 @@ public sealed partial class LevelScene
             _ => (default(HudLabelState), null),
         };
         return unit is not null && state.Owner == unit ? (state.Index, state.Ticks) : default;
+    }
+
+    /// <summary>
+    /// The chase-camera words command 0x61 arms in the same control block: +0xA6 current preset
+    /// slot, +0xA7 next slot, +0xAA blocked-view timer (gDispatchQueuedPlayerCommands.c:91-93).
+    /// gUpdateChaseCamera.c:365-433 reads them as current/next/timer of the Info569EC view of the
+    /// same +0xAC block. The port's camera step (ChaseCameraState.StepTransform) keeps its own
+    /// spawn-initialized slot state, so these words record the command's writes; wiring them into
+    /// that camera state is a separate change outside this todo's file scope.
+    /// </summary>
+    public (int Current, int Next, int Timer) HudCameraWords(int side)
+    {
+        var (state, unit) = side switch
+        {
+            0 => (_hudLabel, _playerUnit),
+            1 => (_secondHudLabel, _secondPlayerUnit),
+            _ => (default(HudLabelState), null),
+        };
+        return unit is not null && state.Owner == unit ? (state.Current, state.Next, state.Timer) : default;
     }
 
     // gDispatchQueuedPlayerCommands (800585B8) runs inside each player entity's func_800588D4
@@ -1163,6 +1186,7 @@ public sealed partial class LevelScene
         {
             label.Owner = player;
             label.Index = label.Ticks = 0;
+            label.Current = label.Next = label.Timer = 0;
         }
         if (pads.QueuedCommandCount(player) != 0)
         {
@@ -1187,6 +1211,11 @@ public sealed partial class LevelScene
                     case 0x61:
                         label.Index = value;
                         label.Ticks = 900;
+                        // :91-93 also arms the chase-camera words of the same control block:
+                        // +0xA6 current slot = 1, +0xA7 next slot = 1, +0xAA blocked-view timer = 0.
+                        label.Current = 1;
+                        label.Next = 1;
+                        label.Timer = 0;
                         queue.RemoveAt(i);
                         break;
                     default:
@@ -1195,7 +1224,11 @@ public sealed partial class LevelScene
                 }
             }
         }
-        if (label.Ticks > 0) label.Ticks -= elapsed;
+        // gUpdateChaseCamera.c:341-350: the gate reads the stored s16 word (+0xAE is s16,
+        // gDrawInGameHud.c:12), the decrement subtracts the frame delta from (u16)cooldown,
+        // and the store writes only the low 16 bits back. An overshooting delta therefore
+        // stores the wrapped word, not the full negative int; the HUD reads it as s16.
+        if (label.Ticks > 0) label.Ticks = unchecked((short)((ushort)label.Ticks - elapsed));
     }
 
     public RadarReference? HudPartner(int side)
