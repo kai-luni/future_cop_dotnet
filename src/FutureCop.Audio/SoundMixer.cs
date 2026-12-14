@@ -954,10 +954,26 @@ public sealed class SoundMixer
     /// <see cref="MaxActivePositionalChannels"/> (8) audible channels active with class-0 voices,
     /// and releases excess or zero-priority channel voices via gReleaseSoundVoice.
     /// </summary>
+    /// <remarks>
+    /// Every channel is measured by gComputeSpatialSoundAttenuation (func_800458E8), whose case 2
+    /// reads both D_800A1920 listener records, and panned by gComputeSpatialSoundPan
+    /// (func_800460D4), which rotates each listener's own delta by that listener's view yaw. A split
+    /// frame therefore passes the second listener's X/Z and yaw, exactly like
+    /// <see cref="PlayPositionalEffect(byte, int, int, int, int, int, int, int, int, int?)"/>.
+    /// </remarks>
     public void UpdateVoiceAssignments(int deltaTicks, int listenerX, int listenerZ, int listenerAngle,
-        int? masterVolume = null)
+        int? masterVolume = null, int? secondListenerX = null, int? secondListenerZ = null,
+        int? secondListenerAngle = null)
     {
         int bound = masterVolume ?? MusicVolume;
+        // The C switch reaches case 2 only for a two-listener frame (D_8009F734 == 2), and the pan
+        // branch (gComputeSpatialSoundPan.c:44-48) then needs the second record's yaw as well.
+        bool splitListeners = SoundSpatialMode == 2
+            && secondListenerX is not null && secondListenerZ is not null
+            && secondListenerAngle is not null;
+        int secondX = secondListenerX ?? 0;
+        int secondZ = secondListenerZ ?? 0;
+        int secondAngle = secondListenerAngle ?? 0;
         lock (_gate)
         {
             if (!SoundProcessingEnabled) return;
@@ -972,7 +988,9 @@ public sealed class SoundMixer
                 ref var ch = ref _positionalChannels[chIdx];
                 if (ch.OwnerKey == -1) continue;
                 snapshot.Add(chIdx);
-                var mix = SpatialSound.ComputeAttenuation(ch.X, ch.Z, listenerX, listenerZ, bound);
+                var mix = splitListeners
+                    ? SpatialSound.ComputeAttenuation(ch.X, ch.Z, listenerX, listenerZ, secondX, secondZ, bound)
+                    : SpatialSound.ComputeAttenuation(ch.X, ch.Z, listenerX, listenerZ, bound);
                 if (mix.Audible && mix.Volume > 0)
                 {
                     ch.AttenuatedVolume = mix.Volume;
@@ -1002,10 +1020,14 @@ public sealed class SoundMixer
                     continue;
                 }
 
-                var mix = SpatialSound.ComputeAttenuation(ch.X, ch.Z, listenerX, listenerZ, bound);
-                int pan = mix.PanFromListener
-                    ? SpatialSound.ComputePan(mix.Dx, mix.Dz, listenerAngle)
-                    : mix.Pan;
+                var mix = splitListeners
+                    ? SpatialSound.ComputeAttenuation(ch.X, ch.Z, listenerX, listenerZ, secondX, secondZ, bound)
+                    : SpatialSound.ComputeAttenuation(ch.X, ch.Z, listenerX, listenerZ, bound);
+                // gUpdateSoundVoiceAssignments.c:300,328: gComputeSpatialSoundPan(&channel->unk14)
+                // fills the pan from the mix deltas when the stereo pan flag cleared the mix flag.
+                mix = SpatialSound.ComputePan(mix, listenerAngle,
+                    splitListeners ? secondAngle : (int?)null, splitListeners ? 2 : 1);
+                int pan = mix.Pan;
 
                 if (ch.Voice is { } existing)
                 {
@@ -1125,14 +1147,15 @@ public sealed class SoundMixer
                     // (func_8004772C starts the sample after the allocation), so it is silent.
                     if (v.Sample is not { } sample) continue;
                     var pcm = sample.Pcm;
-                    // Deviation: the port frees a voice whose sample ended. Retail has no voice-end
-                    // release (no ENDX/key-status read; func_80046698 is only reached by explicit
-                    // stops, steals and func_800462D0), so a finished voice stays allocated until a
-                    // decayed-priority steal. Kept while the menu hosts run no per-frame update (todo 240).
+                    // Retail has no voice-end release: nothing reads SPU ENDX (0x19C) and the only
+                    // jal func_80046698 sites are func_800457B8, func_800462D0 x2, func_80046A34,
+                    // func_80046B04, func_80046E88, func_80046F9C and func_80047554 x2
+                    // (asm/us/main.s), so a finished voice keeps its pool slot, silent, until a
+                    // decayed-priority steal (gAllocPrioritySoundVoice.c:70-86).
                     int idx0 = (int)v.Position;
                     if (idx0 >= pcm.Length)
                     {
-                        ReleaseVoiceLocked(v);
+                        v.Position = pcm.Length;
                         continue;
                     }
 
@@ -1160,7 +1183,8 @@ public sealed class SoundMixer
                         }
                         else
                         {
-                            ReleaseVoiceLocked(v);
+                            // The sample played out: the voice stays allocated and silent.
+                            v.Position = pcm.Length;
                         }
                     }
                 }

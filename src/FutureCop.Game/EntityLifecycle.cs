@@ -116,6 +116,17 @@ public abstract class LiveEntity
     /// <summary>obj+0x1A (s16): the contact damage another entity takes from this one (8002AA1C.c:95).</summary>
     public short Word1A { get; set; }
 
+    /// <summary>obj+0x78 (s32): the projectile flight axis x. gInitKind15Projectile.c:147-152 copies
+    /// the spawn direction to unk78 and normalizes it (16.16); only a type-2 entity carries it.
+    /// gRetireEntityBase (8002A810.c:119,124) lends it to the retire record's +0x04.</summary>
+    public int Word78 { get; set; }
+
+    /// <summary>obj+0x7C (s32): the projectile flight axis y; the retire record's +0x08 (8002A810.c:118,120).</summary>
+    public int Word7C { get; set; }
+
+    /// <summary>obj+0x80 (s32): the projectile flight axis z; the retire record's +0x0C (8002A810.c:121).</summary>
+    public int Word80 { get; set; }
+
     /// <summary>obj+0x1C (s16): health; below 0 the frame sweep sends message 4 (8004CE04.c:59-60).</summary>
     public virtual short Health { get; set; }
 
@@ -348,8 +359,9 @@ public abstract class LiveEntity
             : null;
         if (entity.SlotIndex != 0)                                                // :112
         {
-            // :113-127: only a type-2 owner (a projectile) lends its +0x78..+0x80 and +0x1A words.
-            var record = owner is { DispatchType: 2 } ? owner : null;
+            // :113-127: only a type-2 owner (a projectile) lends its +0x78..+0x80 and +0x1A words;
+            // a2 stays null otherwise (:113). Build the stack record the C forwards as arg2.
+            var record = owner is { DispatchType: 2 } ? RetireOwnerRecord.FromOwner(owner) : null;
             if (footprint)                                                        // :128
                 world.OnRetireFootprint?.Invoke(entity, record, (entity.Flags19 >> 3) & 0x1E); // :131-132, mode 2
         }
@@ -409,6 +421,50 @@ public readonly record struct ProjectileBlast(short RadiusWord, short ScaleRadiu
 }
 
 /// <summary>
+/// The type-2 owner record gRetireEntityBase builds on its stack (Unk8002A810Local,
+/// 8002A810.c:19-29) and forwards as arg2 of gSpawnEntitySlotTypes (func_8003B898, 8002A810.c:131).
+/// Filled at 8002A810.c:117-125 only for a type-2 owner: <c>+0x49</c> = the owner type (2),
+/// <c>+0x04/+0x08/+0x0C</c> = owner <c>+0x78/+0x7C/+0x80</c> (the projectile flight axis) and
+/// <c>+0x40</c> = owner <c>+0x1A</c> (contact damage). A non-type-2 or missing owner passes null
+/// (8002A810.c:113 <c>a2 = 0</c>). gSpawnTypeAtOwner (func_800402DC) hands it to gCreateModelNode as
+/// parent and to gSpawnObjectFromTable (func_8003E984) as arg3, reaching the object's func24 init.
+/// </summary>
+public sealed class RetireOwnerRecord
+{
+    /// <summary>+0x49 (u8): the owner dispatch type, 2 for the projectile that lends the record.</summary>
+    public byte Word49 { get; init; }
+
+    /// <summary>+0x04 (s32): owner +0x78, the flight axis x.</summary>
+    public int Word04 { get; init; }
+
+    /// <summary>+0x08 (s32): owner +0x7C, the flight axis y.</summary>
+    public int Word08 { get; init; }
+
+    /// <summary>+0x0C (s32): owner +0x80, the flight axis z.</summary>
+    public int Word0C { get; init; }
+
+    /// <summary>+0x40 (s16): owner +0x1A, the contact damage.</summary>
+    public short Word40 { get; init; }
+
+    /// <summary>
+    /// Builds the record from a type-2 owner exactly as 8002A810.c:117-125: the type byte, the three
+    /// flight-axis words and the contact damage. The caller gates on <c>DispatchType == 2</c>.
+    /// </summary>
+    public static RetireOwnerRecord FromOwner(LiveEntity owner)
+    {
+        ArgumentNullException.ThrowIfNull(owner);
+        return new RetireOwnerRecord
+        {
+            Word49 = (byte)owner.DispatchType,                  // :117 local.unk49 = type
+            Word08 = owner.Word7C,                              // :118,120
+            Word0C = owner.Word80,                              // :121
+            Word40 = owner.Word1A,                              // :122,125
+            Word04 = owner.Word78,                              // :119,124
+        };
+    }
+}
+
+/// <summary>
 /// The player projectile as the collision pass sees it: a type-2 entity (gSpawnDirectShot,
 /// 8005E47C.c) whose handler func_80036624 answers messages 4, 5 and 11. The port's shots live in
 /// <c>LevelWeapons</c>; a shot becomes this entity when it touches an entity of the
@@ -427,8 +483,11 @@ public sealed class ProjectileContact : LiveEntity
     /// <param name="z">Projectile position z (obj+0x58), the ground position the cull and the blast use.</param>
     /// <param name="y">Projectile position y (obj+0x54); only the message-4 blast centre reads it.</param>
     /// <param name="blast">The message-4 blast words; <see cref="ProjectileBlast.None"/> for a shot without one.</param>
+    /// <param name="flightAxis">The normalized 16.16 flight direction (obj+0x78/+0x7C/+0x80) the shot
+    /// flies along; gInitKind15Projectile.c:147-152 stores it to unk78. The retire record lends these
+    /// words (8002A810.c:118-124). Null leaves them zero.</param>
     public ProjectileContact(int shooterRecordId, short damage, byte slotIndex, int x, int z,
-        int y = 0, ProjectileBlast blast = default)
+        int y = 0, ProjectileBlast blast = default, int[]? flightAxis = null)
     {
         _recordId = (shooterRecordId | 0x8000) & 0xFFFF;
         Word1A = damage;
@@ -436,6 +495,12 @@ public sealed class ProjectileContact : LiveEntity
         _y = y;
         Blast = blast;
         _position = (x, z);
+        if (flightAxis is { Length: >= 3 })
+        {
+            Word78 = flightAxis[0];
+            Word7C = flightAxis[1];
+            Word80 = flightAxis[2];
+        }
         // args.unk14 = flags | 8 (8005E47C.c:85) and 80035904.c:239 adds 0x800002.
         Flags = 0x800002 | AlwaysActiveFlag;
     }
@@ -561,10 +626,11 @@ public sealed class EntityWorld
 
     /// <summary>
     /// gSpawnEntitySlotTypes(entity-&gt;unk20, entity, record, mask, 2) (func_8003B898, 8002A810.c:128-133):
-    /// the retire footprint. The second argument is the type-2 owner whose words form the local record,
-    /// or null; the third is <c>(+0x19 &gt;&gt; 3) &amp; 0x1E</c>.
+    /// the retire footprint. The second argument is the <see cref="RetireOwnerRecord"/> the type-2 owner
+    /// lends (8002A810.c:117-125), or null for a non-type-2/missing owner; the third is
+    /// <c>(+0x19 &gt;&gt; 3) &amp; 0x1E</c>.
     /// </summary>
-    public Action<LiveEntity, LiveEntity?, int>? OnRetireFootprint { get; set; }
+    public Action<LiveEntity, RetireOwnerRecord?, int>? OnRetireFootprint { get; set; }
 
     /// <summary>gRefreshEntitySlotSpawns(entity, (+0x19 &gt;&gt; 3) &amp; 0x1E) (func_8003BAE4, 8004CE04.c:61-63).</summary>
     public Action<LiveEntity, int>? OnRefreshSlotSpawns { get; set; }

@@ -124,20 +124,34 @@ public class PlayerResultsStatsTests
         Assert.Equal("Victory", panel.Heading);
         // The panel is the eight rows of the middle stat stream D_8009AC2C: the three session rows and
         // the player-block rows of gGetPlayerResultsStat (ids 19, 15, 16, 17, 18 = Total Time, First
-        // Death, First Outpost, Time as Walker, Time as Hovercraft of the D_8009F2C0 table). No ported
-        // code writes the block words yet (the writer audit of todo 223), so they render the zero of a
-        // fresh block as the 300-tick time (gDrawResultsTextBlock.c:96-98); the no-player column reads
-        // the empty defaults table of gGetPlayerResultsStat.c:86 for 15/16 and answers 0 for 17/18
-        // (:70-71).
+        // Death, First Outpost, Time as Walker, Time as Hovercraft of the D_8009F2C0 table). The block
+        // of the player column is the live state block of the player entity (MechBody.Stats), which
+        // func_800588D4:249-253 fed during this match: the ticks of the walker form at +0x28 (id 17)
+        // and none of the hover form at +0x2C (id 18), so id 19 draws their a + b sum (:88-90). This
+        // match never raised the player's claim word +0x84 + 4 * 0, so +0x24 (id 16) was not stamped
+        // (:251-252) and +0x20 (id 15) has no writer. The no-player column answers 0 for 17/18
+        // (:70-71), reads the empty defaults table of :86 for 15/16 and substitutes the active player's
+        // block for 19 (:89), which is why its total repeats the player's.
+        // The store of gUpdatePlayerEntity.c:250 adds arg1, this frame's gFrameDelta (the message 6
+        // payload of gRunSoloSessionFrame.c:180), so the walker word counts the fifty frames of this
+        // match with their own clock deltas and not their locomotion substeps: nineteen 0.017 s frames
+        // of 5 ticks each with a sixth where the carried fraction fills (96, the host carries the
+        // fraction of MenuFlow.Advance), twenty-nine countdown frames at the 0x3C cap of
+        // gStepGameplayFrameTime.c:102-104 (29 x 60 = 1740) and the last two frames at 4 and 2 ticks.
+        // 96 + 1740 + 4 + 2 = 1842, which the 300-tick conversion of gDrawResultsTextBlock.c:96-98
+        // still renders as the 00:06 of the rows below.
+        Assert.Equal(1842, walker.Stats.A);
+        Assert.Equal(0, walker.Stats.B);
+        Assert.Equal(0, walker.Stats.Word32(0x12));
         Assert.Equal(new[]
         {
             $"Outposts Claimed: {written[0x21]} - {written[0x22]}",
             $"Current Points: {written[0x19]} - {written[0x1A]}",
             $"Points Scored: {written[0x1F]} - {written[0x20]}",
-            "Total Time: 00:00 - 00:00",
+            "Total Time: 00:06 - 00:06",
             "First Death: 00:00 - 00:00",
             "First Outpost: 00:00 - 00:00",
-            "Time as Walker: 00:00 - 00:00",
+            "Time as Walker: 00:06 - 00:00",
             "Time as Hovercraft: 00:00 - 00:00",
         }, panel.Entries);
         Assert.Equal(new ResultStatColumn(written[0x21], written[0x19], written[0x1F]), level.ResultStats.Player);

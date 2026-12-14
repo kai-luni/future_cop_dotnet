@@ -43,6 +43,11 @@ public sealed class CactType11Entity : LiveEntity, ICsacNodeId, IEntityCommandTa
         SlotIndex = (byte)record.U8(0x20);
         Flags = record.Flags & 0xFFBFFFFFu;
         if ((Flags & IgnoreHitsFlag) != 0) Flags |= RetiredFlag;
+        // gInitEntityBase seeds the model UV offset bytes from the spawn record
+        // (8002A5F4.c:116-117); the type-11 handler draws with them through
+        // gEntityBaseHandler (gEntityBaseHandler.c:83-87 -> gSubmitModelWithUvOffset.c:62-67).
+        Uv92 = (byte)record.U8(0x22);
+        Uv93 = (byte)record.U8(0x23);
 
         // gInitType11Entity.c:185-186: transform frame-0 3DBB bound centre into obj +0x5C.
         Coord = CollisionCoord.FromModel(X, Y, Z, model, animation.Frame, basis);
@@ -194,20 +199,48 @@ public static class CactType11Loader
         var loaded = new List<CactType11Entity>();
         foreach (var record in records)
         {
-            if (record.Container != EntityContainer.Cact || record.Type != CactType11Entity.EntityType)
-                continue;
-            if (shouldLoad is not null && !shouldLoad(record))
-                continue;
-
-            var entity = CactType11Entity.Create(record, resolveModel, querySurfaceHeight, nextRandom);
-            if (entity is null) continue;
-
-            // gLoadActorChunk (8004D6D4.c:163) -> gSpawnQueuedEntityAndGetId (8004D4D4.c):
-            // sequential runtime id + D_8009FA40 append, without SpawnedUnitFlag (0x10000000).
-            world.Spawn(entity, targetable: false);
-            registry?.QueueOrApplyEntityOccupancy(entity);
-            loaded.Add(entity);
+            var entity = SpawnRecord(record, world, registry, resolveModel, querySurfaceHeight,
+                nextRandom, shouldLoad);
+            if (entity is not null) loaded.Add(entity);
         }
         return loaded;
+    }
+
+    /// <summary>
+    /// Spawns one animated <c>Cact</c> type-11 record into <paramref name="world"/> as the
+    /// archive-order walk of <c>gLoadActorChunk</c> (<c>func_8004D6D4</c>, <c>8004D6D4.c:145-164</c>)
+    /// reaches it: the inline-load-script filter, the per-record create, the sequential runtime id +
+    /// D_8009FA40 append and the map-occupancy queueing. Returns null when the record is not a
+    /// type-11 <c>Cact</c> record, the filter suppresses it, or the create fails (clip-less static
+    /// signs stay on <c>LevelSceneTerrainSigns</c>).
+    /// </summary>
+    public static CactType11Entity? SpawnRecord(
+        EntityRecord record,
+        EntityWorld world,
+        MapObjectRegistry? registry,
+        Func<int, Model?> resolveModel,
+        Func<int, int, int, int> querySurfaceHeight,
+        Func<int> nextRandom,
+        Func<EntityRecord, bool>? shouldLoad = null)
+    {
+        ArgumentNullException.ThrowIfNull(record);
+        ArgumentNullException.ThrowIfNull(world);
+        ArgumentNullException.ThrowIfNull(resolveModel);
+        ArgumentNullException.ThrowIfNull(querySurfaceHeight);
+        ArgumentNullException.ThrowIfNull(nextRandom);
+
+        if (record.Container != EntityContainer.Cact || record.Type != CactType11Entity.EntityType)
+            return null;
+        if (shouldLoad is not null && !shouldLoad(record))
+            return null;
+
+        var entity = CactType11Entity.Create(record, resolveModel, querySurfaceHeight, nextRandom);
+        if (entity is null) return null;
+
+        // gLoadActorChunk (8004D6D4.c:163) -> gSpawnQueuedEntityAndGetId (8004D4D4.c):
+        // sequential runtime id + D_8009FA40 append, without SpawnedUnitFlag (0x10000000).
+        world.Spawn(entity, targetable: false);
+        registry?.QueueOrApplyEntityOccupancy(entity);
+        return entity;
     }
 }

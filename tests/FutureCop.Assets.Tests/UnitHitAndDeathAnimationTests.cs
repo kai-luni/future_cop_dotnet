@@ -48,11 +48,28 @@ public sealed class UnitHitAndDeathAnimationTests
         return scene.CsacSpawner.SpawnedUnits.Single(u => u.SourceSlot.Record.Id == AnimatedFlyerRecord);
     }
 
+    /// <summary>
+    /// Frames the flyer lives on the frame driver before the hit. gHandleTumblingFlyer message 4 only
+    /// tumbles a non-0x25 flyer when <c>(func_80019668() &amp; 0xF) &lt; 0xA</c> (80032F3C.c:84) and
+    /// retires it at once otherwise, so the hit frame decides the branch. Chosen for todo 246 on the
+    /// level's one primary stream: hits 0, 1 and 7-10 frames after the spawn draw the retire branch,
+    /// 2-6 the tumble.
+    /// </summary>
+    private const int FramesBeforeTheHit = 2;
+
     [ConftFact]
     public void ADestroyedFlyerTumblesPlaysItsClipAndIsSweptAfterwards()
     {
         var scene = LoadScene();
-        var unit = SpawnFlyer(scene);
+        // Spawn and dive on the production frame driver (todo 246): the legacy AdvanceSkyCaptain pair
+        // runs the spawners before the map-zone and timer phases, so its draws are not in retail order.
+        scene.EnableCsacSpawner = true;
+        Assert.True(scene.CsacSpawner!.ApplyCommandById(AnimatedFlyerRecord, CsacUnitSpawner.CommandQueueBurst, 0));
+        for (int i = 0; i < 6 && !scene.CsacSpawner.SpawnedUnits.Any(u => u.SourceSlot.Record.Id == AnimatedFlyerRecord); i++)
+            scene.AdvanceSoloFrame(RetailClock.LocomotionTicks, 0, 0, default);
+        var unit = scene.CsacSpawner.SpawnedUnits.Single(u => u.SourceSlot.Record.Id == AnimatedFlyerRecord);
+        for (int i = 0; i < FramesBeforeTheHit; i++)
+            scene.AdvanceSoloFrame(RetailClock.LocomotionTicks, 0, 0, default);
         var world = scene.Entities!;
 
         // Model 22 is the only army model with a clip table: three frames, one type-1 clip 0-2/10.
@@ -83,7 +100,7 @@ public sealed class UnitHitAndDeathAnimationTests
 
         // The clip keeps advancing during the dive: one frame per 10 ticks of the frame clock.
         int start = unit.Animation!.Frame;
-        for (int i = 0; i < 3; i++) scene.AdvanceSkyCaptain(RetailClock.TicksPerFrame);
+        for (int i = 0; i < 3; i++) scene.AdvanceSoloFrame(RetailClock.TicksPerFrame, 0, 0, default);
         Assert.NotEqual(start, unit.Animation.Frame);
 
         // The impact finishes the sequence: state 5, the body retires through the base handler of

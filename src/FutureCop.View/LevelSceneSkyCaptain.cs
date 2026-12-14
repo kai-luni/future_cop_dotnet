@@ -246,11 +246,12 @@ public sealed class SkyCaptainSystem
     /// <summary>
     /// gSpawnEntitySlotTypes(entity-&gt;unk20, entity, arg2, (+0x19 &gt;&gt; 3) &amp; 0x1E, mode)
     /// (func_8003B898) for the drone body - the ground-impact call 800324E0.c:261. LevelScene
-    /// wires this to <see cref="MapObjectRegistry.SpawnEntitySlotTypes(byte, MapOccupancySubject, int, int, int)"/>
+    /// wires this to <see cref="MapObjectRegistry.SpawnEntitySlotTypes(byte, MapOccupancySubject, RetireOwnerRecord?, int, int)"/>
     /// with the Captain's occupancy subject, the same registry the retire footprints use
-    /// (8002A810.c:128-133); null leaves the call a no-op in headless tests.
+    /// (8002A810.c:128-133); null leaves the call a no-op in headless tests. arg2 is the retire
+    /// record; the hover-impact call passes null (800324E0.c:261).
     /// </summary>
-    public Func<int, HoverEnemy, int, int, int, int>? OnSpawnEntitySlotTypes { get; set; }
+    public Func<int, HoverEnemy, RetireOwnerRecord?, int, int, int>? OnSpawnEntitySlotTypes { get; set; }
 
     /// <summary>
     /// Spawns the Sky Captain from the first type-0x25 record, a Cact before a Csac (the Cact is
@@ -263,9 +264,25 @@ public sealed class SkyCaptainSystem
         Func<int[], int>? groundHeight = null, int? playerId = null,
         IReadOnlyList<CaptureObjective>? objectives = null)
     {
+        PrepareFromRecords(records, playerPos, groundHeight, playerId, objectives);
+        CompleteSpawn();
+    }
+
+    /// <summary>
+    /// The draw-free half of <see cref="SpawnFromRecords"/>: selects the record and sets
+    /// <see cref="Record"/>, <see cref="Team"/>, <see cref="ModelId"/> and the strategy candidates.
+    /// <see cref="CompleteSpawn"/> builds the drone later, at the position of the record's request
+    /// in the load walk, because its four func_80019668 draws belong there in the primary stream
+    /// (todo 246).
+    /// </summary>
+    public void PrepareFromRecords(IReadOnlyList<EntityRecord> records, (int x, int y, int z) playerPos,
+        Func<int[], int>? groundHeight = null, int? playerId = null,
+        IReadOnlyList<CaptureObjective>? objectives = null)
+    {
         ArgumentNullException.ThrowIfNull(records);
         Drone = null;
         Record = null;
+        _pendingSpawn = null;
         Type16Units.Clear();
         foreach (var r in records)
             if (r.Type == Type16)
@@ -286,12 +303,28 @@ public sealed class SkyCaptainSystem
         Team = record.Team;
         LocalPlayerId = playerId;
         BuildStrategyUnits(records, playerId, playerPos, objectives);
+        _pendingSpawn = (records, playerPos, groundHeight);
+    }
+
+    /// <summary>
+    /// Message 2 of func_800357C0 for the prepared record: the base init, func_80032180 and
+    /// func_800331CC with their four func_80019668 draws (gInitHoverEnemy.c:263,
+    /// gInitStrategicDrone.c:198,207,217), then the target block. No-op without a prepared record.
+    /// </summary>
+    public void CompleteSpawn()
+    {
+        if (Record is not { } record || _pendingSpawn is not { } pending) return;
+        _pendingSpawn = null;
+        var (records, playerPos, groundHeight) = pending;
         Drone = Create(record, playerPos, groundHeight);
         Target = new SkyCaptainTarget(this, record);
         Spawner.ConfigureFromRecords(records, Team,
             (Drone.Body.Pos[0], Drone.Body.Pos[1], Drone.Body.Pos[2]), playerPos);
         Spawner.Reset(Economy);
     }
+
+    private (IReadOnlyList<EntityRecord> Records, (int x, int y, int z) PlayerPos, Func<int[], int>? GroundHeight)?
+        _pendingSpawn;
 
     private void BuildStrategyUnits(IReadOnlyList<EntityRecord> records, int? playerId,
         (int x, int y, int z) playerPos, IReadOnlyList<CaptureObjective>? objectives)
@@ -1038,7 +1071,7 @@ public sealed class SkyCaptainSystem
         /// func_8003B898 on the body block, e.g. the ground-impact call 800324E0.c:261:
         /// gSpawnEntitySlotTypes(o-&gt;f20, o, 0, (o-&gt;f19 &gt;&gt; 3) &amp; 0x1E, 2).
         /// </summary>
-        public void SpawnEntitySlotTypes(int tableIndex, HoverEnemy o, int a2, int a3, int a4) =>
+        public void SpawnEntitySlotTypes(int tableIndex, HoverEnemy o, RetireOwnerRecord? a2, int a3, int a4) =>
             _ = _sys.OnSpawnEntitySlotTypes?.Invoke(tableIndex, o, a2, a3, a4);
         public void FlagQuartileChange(HoverEnemy o, int previousHealth)
         {
@@ -1095,6 +1128,11 @@ public sealed class SkyCaptainTarget : LiveEntity
         RetireScript = record.Scripts.ElementAtOrDefault(1);
         Health = MaxHealth = unchecked((short)record.Health);
         SlotIndex = (byte)record.U8(0x20);
+        // gInitEntityBase seeds the model UV offset bytes from the spawn record
+        // (8002A5F4.c:116-117); the type-0x25 handler draws message 3 through the base
+        // handler (gEntityBaseHandler.c:83-87).
+        Uv92 = (byte)record.U8(0x22);
+        Uv93 = (byte)record.U8(0x23);
         if (system.Drone is { } drone)
         {
             Health = MaxHealth = unchecked((short)drone.Body.F1E);

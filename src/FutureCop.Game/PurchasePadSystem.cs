@@ -562,7 +562,8 @@ public sealed class PurchasePadSystem
         RetailRandom? random = null,
         EntityWorld? world = null,
         Func<int, int, int, int>? groundHeight = null,
-        Action<int>? registerSpawner = null)
+        Action<int>? registerSpawner = null,
+        Action<int>? loadActor = null)
     {
         var pool = RpnsPool.Extract(missionBytes);
         if (pool is null)
@@ -626,6 +627,11 @@ public sealed class PurchasePadSystem
                 if ((uint)second < (uint)loadRegion.Length)
                     RpnsScriptVm.Execute(loadRegion[second..], vmState, arg1: 0, arg2: -1);
             }
+
+            // gLoadActorChunk: a Cact request whose load scripts passed spawns its actor here, in
+            // archive order (gCreateModuleAssetFromHeader.c:74-83). The caller places the actors it
+            // owns (the Sky Captain) by the request's SHOC offset.
+            if (tag == TagCact) loadActor?.Invoke(off);
 
             int pkt = off + headerLen;
             if (pkt + 4 <= missionBytes.Length &&
@@ -947,7 +953,7 @@ public sealed class PurchasePadSystem
     // pairs queued for a later frame. The phase sits after the pad phase's score sync and before the
     // pad scripts, so an enable still lands on the frame after the command was sent and a slot-2
     // capture script that debits gGameSession[25] is not overwritten by the sync.
-    internal void StepPadCommandSlots()
+    public void StepPadCommandSlots()
     {
         // D_800A8F90 is this frame's membership; a snapshot keeps the walk stable when a slot-2
         // capture script spawns or retires an entity.
@@ -1707,16 +1713,32 @@ public sealed class PurchasePadSystem
     }
 
     /// <summary>
-    /// Steps the <c>Cfun</c> script timers (<c>func_80049564</c>, <c>80049564.c:49-82</c>) by
-    /// <paramref name="elapsedTicks"/>. When a timer's trigger script returns non-zero, runs its
-    /// action script (draining queued tank purchases into <see cref="CsacUnitSpawner"/> and
-    /// enabling dreadnought pads once score &gt;= 50).
+    /// The pad command-slot walk (<see cref="StepPadCommandSlots"/>) followed by the <c>Cfun</c>
+    /// timer walk (<see cref="TickScriptTimers"/>) in one call, for callers that drive the pad system
+    /// without a frame driver. The level frame runs the two in their own phases (todo 257).
     /// </summary>
     public int TickTimers(int elapsedTicks)
     {
         // The pad phase opens with the slots the previous frame's scripts left (message 6); the Cfun
         // timers and the pad scripts of this frame follow.
         StepPadCommandSlots();
+        return TickScriptTimers(elapsedTicks);
+    }
+
+    /// <summary>Test observation: invoked at the start of every <see cref="TickScriptTimers"/> walk.</summary>
+    internal Action? TimerWalkTrace { get; set; }
+
+    /// <summary>
+    /// Steps the <c>Cfun</c> script timers (<c>func_80049564</c>, <c>80049564.c:49-82</c>) by
+    /// <paramref name="elapsedTicks"/>. When a timer's trigger script returns non-zero, runs its
+    /// action script (draining queued tank purchases into <see cref="CsacUnitSpawner"/> and
+    /// enabling dreadnought pads once score &gt;= 50). Its only caller in retail is
+    /// <c>func_80026D9C</c> (<c>gTickScriptTimersOnScratchpad.c</c>), which the frame runs after the
+    /// registered spawners (<c>gRunSoloSessionFrame.c:211</c>, <c>gRunSessionFrame.c:319</c>).
+    /// </summary>
+    public int TickScriptTimers(int elapsedTicks)
+    {
+        TimerWalkTrace?.Invoke();
         if (_timerBytecode.Length == 0 || _timers.Count == 0)
             return 0;
         int fired = 0;

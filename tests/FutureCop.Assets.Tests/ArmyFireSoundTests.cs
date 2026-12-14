@@ -226,17 +226,26 @@ public sealed class ArmyFireSoundTests
         return scene;
     }
 
+    /// <summary>Ground-plane reach of the pinned drone: |(28000, 19000)| = 33838 = 0x842E.</summary>
+    private const int DroneReach = 0x842E;
+
     private static SoundMixer.SoundPlay RunUntilOwnFireSound(LevelScene scene, SpawnedCsacUnit unit,
         int soundId, SoundMixer mixer)
     {
         // Pin the Sky Captain drone (class 2) within the unit's engagement box, as the linked-turret
-        // fixture does; a team-1 unit acquires it through its class-4 filter.
+        // fixture does; a team-1 unit acquires it through its class-4 filter. The drone sits on the
+        // unit's forward row (basis row 2, the fixed-yaw basis of gOrientEntityBasis.c:75-90) at the
+        // 0x842E reach of the former fixed (28000, 19000) offset: a fixed world offset only enters
+        // the forward attack angle when the unit's path happens to point there, and that path
+        // follows the spawner stream's draws (todo 257 moved the Cfun timer draws behind the units).
         var drone = scene.SkyCaptain!.Drone!;
+        var basis = new int[9];
         for (int tick = 0; tick < 900; tick++)
         {
-            drone.Body.Pos[0] = drone.Body.DC[0] = drone.Drone.Pos[0] = unit.X + 28000;
+            unit.FillBasis(basis);
+            drone.Body.Pos[0] = drone.Body.DC[0] = drone.Drone.Pos[0] = unit.X + (basis[6] * DroneReach >> 16);
             drone.Body.Pos[1] = drone.Body.DC[1] = drone.Drone.Pos[1] = unit.Y + 3000;
-            drone.Body.Pos[2] = drone.Body.DC[2] = drone.Drone.Pos[2] = unit.Z + 19000;
+            drone.Body.Pos[2] = drone.Body.DC[2] = drone.Drone.Pos[2] = unit.Z + (basis[8] * DroneReach >> 16);
             scene.AdvanceSoloFrame(RetailClock.LocomotionTicks, 1, 0, AnalogPad.Digital);
             SoundMixer.SoundPlay? own = mixer.RecentPlays
                 .Where(p => p.Kind == SoundMixer.SoundPlayKind.Positional && p.Id == soundId

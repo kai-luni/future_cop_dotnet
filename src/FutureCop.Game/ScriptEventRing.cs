@@ -62,15 +62,16 @@ public sealed class ScriptEventRing
     /// Portrait stream deadline <c>D_8009F6C4</c> (<c>gPortraitStreamDeadline</c>): the consumer sets
     /// it to the frame tick counter plus <c>0xBB8</c> when it starts a stream
     /// (<c>gServiceStreamRequestQueue.c:122</c>) and <c>gUpdatePortraitStream</c> ends that stream
-    /// once the deadline is nonzero and below the counter: the deadline is cleared and, while the
-    /// <c>0x40</c> bit is set, so is <see cref="Flags"/> (<c>gUpdatePortraitStream.c:44-50</c>).
+    /// once the deadline is nonzero and below the counter: the deadline is cleared, the guarded stop
+    /// <see cref="StopPortraitStreamAndVoice"/> runs and, while the <c>0x40</c> bit is set,
+    /// <see cref="Flags"/> is zeroed and the stream id takes <c>-1</c>
+    /// (<c>gUpdatePortraitStream.c:44-49</c>, the scene's frame close).
     /// Zero means no stream is running. The <c>0xBB8</c> expiry is retail's load-timeout fallback,
     /// standing in for the unported audio start, not the normal end of a stream: on a normal load
     /// <c>gParseStreamedModuleChunks.c:164-165</c> clears the deadline and the <c>0x40</c> bit when
     /// the last chunk arrives, and the <c>0x10</c>/<c>0x20</c> bits (<c>gStepSynchronizedPortrait.c:56-70</c>,
-    /// <c>gMarkPortraitVoiceStopped.c:35-37</c>) hold the gate only until the voice ends.
-    /// The guarded stream stop and the <c>gOutStreamId = -1</c> reset of
-    /// <c>gUpdatePortraitStream.c:44-50</c> are not ported and are tracked as todo 215.
+    /// <c>gMarkPortraitVoiceStopped.c:35-37</c>) hold the gate only until the voice ends. The VAGM
+    /// restart that follows the expiry in the C (<c>gUpdatePortraitStream.c:51-56</c>) is not ported.
     /// </summary>
     public int StreamDeadline { get; set; }
 

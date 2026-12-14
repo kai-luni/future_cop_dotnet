@@ -185,11 +185,15 @@ public sealed class PlayerResupplyState
 
     /// <summary>Binds +0x1C and +0x1E to the current entity (gApplyPlayerResupply.c:145-163).</summary>
     public static PlayerResupplyState ForWalker(WeaponSlots slots, Func<int> gauge, Action<int> setGauge,
-        Func<int> gaugeMax)
+        Func<int> gaugeMax, Func<int>? readTimerA = null, Action<int>? setTimerA = null)
     {
         ArgumentNullException.ThrowIfNull(gaugeMax);
         var state = ForWalker(slots, gauge, setGauge, 0);
         state._readGaugeMax = gaugeMax;
+        // func_8002FC90:179 writes obj->unkAC->unk324, the same info block the gauge bits reach
+        // through +0x1C: bind the timer word to the live unit the split gate reads, not a local copy.
+        state._readTimerA = readTimerA;
+        state.OnTimerAChanged = setTimerA;
         return state;
     }
 
@@ -228,8 +232,30 @@ public sealed class PlayerResupplyState
     private int _gaugeMax;
     private Func<int>? _readGaugeMax;
 
-    /// <summary>+0x324: first timer, set to 0x34BC by payload bit 0x40000.</summary>
-    public int TimerA { get; set; }
+    /// <summary>
+    /// +0x324: first timer, set to 0x34BC by payload bit 0x40000 (func_8002FC90:179). Bound to the
+    /// live unit's info word the way <see cref="Gauge"/> is bound: the write lands where
+    /// gUpdatePlayerEntity.c:294-296 steps it and gRunSessionFrame.c:239 tests it. Unbound states
+    /// keep the word locally.
+    /// </summary>
+    public int TimerA
+    {
+        get => _readTimerA?.Invoke() ?? _timerA;
+        set
+        {
+            _timerA = value;
+            OnTimerAChanged?.Invoke(value);
+        }
+    }
+
+    private int _timerA;
+    private Func<int>? _readTimerA;
+
+    /// <summary>
+    /// Called whenever the 0x40000 bit writes +0x324, so a host can mirror the word into the live
+    /// player unit (the info block of func_8002FC90:179).
+    /// </summary>
+    public Action<int>? OnTimerAChanged { get; set; }
 
     /// <summary>+0x326: second timer, set to 0x1770 by payload bit 0x80000.</summary>
     public int TimerB { get; set; }

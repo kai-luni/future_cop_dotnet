@@ -49,12 +49,24 @@ public sealed class SkyCaptainUnitCountTests
         // into word 29 are covered by DroneStrategyTests.Mode2_Purchases_RaiseTheBoundSessionWords.
         scene.Objectives!.Score.Score[1] = 20;
 
+        // Mode 2 only buys aircraft while f78 < (s4C >> 2) + 4 = 5 (gUpdateDroneStrategy, DroneStrategy
+        // RunMode2Economy). Since todo 246 the Captain's spawn draws come from the level's one primary
+        // stream, and gInitStrategicDrone.c:217-226 then stocks f74 = f78 = 5, so the first team-2 flyer
+        // is destroyed through the production damage path; its retire script takes word 30 to 4.
+        bool flyerDestroyed = false;
+
         // Any build-order purchase (gUpdateDroneStrategy: +0xB0/C[i][0] with f74 += n for tanks,
         // +0xB4/C[i][1] with f78 += n for aircraft) must raise session word 29/30 by the same n.
         SpawnedCsacUnit? tank = null;
         int aircraftPurchases = 0;
         for (int f = 0; f < 2000 && (tank is null || aircraftPurchases == 0); f++)
         {
+            if (!flyerDestroyed && scene.Entities!.Units.OfType<SpawnedCsacUnit>()
+                    .FirstOrDefault(u => u.Team == 2 && u.EntityType == 9) is { } flyer)
+            {
+                flyer.HandleMessage(14, scene.Entities, new DirectHit(0, short.MaxValue, 0, null));
+                flyerDestroyed = true;
+            }
             int tanks = Bought(economy, 0), aircraft = Bought(economy, 1);
             int w29 = session[RpnsVmState.SessionTanksP2], w30 = session[RpnsVmState.SessionHelisP2];
             Frame(scene);
@@ -70,6 +82,7 @@ public sealed class SkyCaptainUnitCountTests
             tank ??= scene.Entities!.Units.OfType<SpawnedCsacUnit>()
                 .FirstOrDefault(u => u.Team == 2 && u.EntityType == 5);
         }
+        Assert.True(flyerDestroyed, "no team-2 flyer was on the map");
         Assert.True(aircraftPurchases > 0, "the build order bought no aircraft");
         Assert.NotNull(tank);
 

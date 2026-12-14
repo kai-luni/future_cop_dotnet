@@ -26,13 +26,14 @@ public sealed class LockedBeamBranchTests
     private const byte RibbonRegistryId = 0x03;   // tACT 0x42: 0x0B, s1 column 0x32
     private const byte RibbonS1Column = 0x32;
 
-    private static (LevelScene Scene, LevelWeapons Weapons, SkyCaptainTarget Captain) Load(string path)
+    private static (LevelScene Scene, LevelWeapons Weapons, SkyCaptainTarget Captain) Load(string path,
+        int warmupFrames = WarmupFrames)
     {
         var scene = new LevelScene(path);
         scene.EnableMechMovement();
         scene.EnableFiring();
         var captain = Assert.IsType<SkyCaptainTarget>(scene.SkyCaptain!.Target);
-        for (int frame = 0; frame < WarmupFrames; frame++)
+        for (int frame = 0; frame < warmupFrames; frame++)
             scene.AdvanceSoloFrame(RetailClock.TicksPerFrame, 1, 0, AnalogPad.Digital);
         return (scene, scene.Weapons!, captain);
     }
@@ -194,10 +195,18 @@ public sealed class LockedBeamBranchTests
     /// just behind the origin - inside the 512 &lt;&lt; 4 radius of the origin, outside it of the
     /// beam end - receives message 9 only from the origin-centred blast.
     /// </summary>
+    /// <summary>
+    /// Warm-up of the radial-half scenario: the patrol frame at which the Captain's lock origin and
+    /// +0x5C centre lie more than 0xC00 apart on the ground. Re-measured for todo 246 (the Captain's
+    /// patrol draws now come from the level's one primary stream): after the shared 166 frames they are
+    /// 2989 apart, from 184 frames on about 3400 to 3700.
+    /// </summary>
+    private const int RadialHalfWarmupFrames = 186;
+
     [ConftFact]
     public void LockedRadialHalfCentresItsBlastOnTheLockOrigin()
     {
-        var (scene, weapons, captain) = Load(LevelSceneRetirementTests.FindMission()!);
+        var (scene, weapons, captain) = Load(LevelSceneRetirementTests.FindMission()!, RadialHalfWarmupFrames);
         Park(scene, captain);
         var half = weapons.RecordOf(WeaponSlots.PrimarySlot)!.HalfB!;
         Assert.Equal(0x0A, half.Action);

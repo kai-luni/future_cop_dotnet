@@ -216,24 +216,44 @@ public sealed class PortraitPreemptionTests
         Assert.Equal("0:40:1:" + (1 + 0xBB8) + ":3:6", State(ring));
 
         // Let the retail streams run out (0xBB8 ticks each) until the ring is empty and idle. Each
-        // frame close takes at most one entry, and CONFT's own scripts may append behind ours.
+        // frame close takes at most one entry, and CONFT's own scripts may append behind ours. Every
+        // one of these streams is chunkless, so each ends through the deadline expiry of
+        // gUpdatePortraitStream.c:44-46 and its guarded stop releases the voice once.
         int frames;
         for (frames = 0; frames < 60000 && (ring.Count != 0 || ring.Flags != 0); frames++)
             scene.AdvanceSoloFrame(1, 0, 0, default);
         Assert.True(frames < 60000, $"ring did not drain: {State(ring)} after {seen.Count} streams");
-        Assert.Equal(1, releases);
-        // The first start ran while the stop's guard was latched, then cleared it; no stop happened
-        // before the later starts.
-        Assert.Equal((byte)1, guardAtStart[0]);
-        Assert.All(guardAtStart.Skip(1), g => Assert.Equal((byte)0, g));
+        Assert.True(seen.Count >= 3, $"the drain started only {seen.Count} streams");
+        // The pre-loop preemption released once, and every stream started after it ended through the
+        // expiry stop, which the start of the following stream cleared again (:121).
+        Assert.Equal(seen.Count + 1, releases);
+        // The first start ran while the stop's guard was latched and cleared it at :121; each later
+        // start follows the expiry stop of the stream before it, which latched the guard again.
+        Assert.All(guardAtStart, g => Assert.Equal((byte)1, g));
 
-        // The re-armed stop fires on the next non-loading preemption. The consumer has moved the
-        // head, so the drained head is the base of the insert at head - 1.
+        // The drain ends with the guard of the last expiry stop latched, so a preemption right after
+        // it is a no-op (gStopPortraitStreamAndVoice.c:39) until a stream start re-arms the stop
+        // (:121). The consumer has moved the head, so the drained head is the base of head - 1.
         int head = ring.Head;
+        int drained = releases;
         Op12(0x55);
         Op13(0x66);
-        Assert.Equal(2, releases);
-        Assert.Equal(new[] { "1:00:0:0:1:0", $"1:00:0:0:1:{head}" }, stateAtRelease);
-        Assert.Equal($"1:08:0:0:2:{(head + 7) & 7}", State(ring));
+        Assert.Equal(drained, releases);
+        // The expiry zeroed the whole bit field (:48), so the suppressed stop leaves 0x00.
+        Assert.Equal($"1:00:0:0:2:{(head + 7) & 7}", State(ring));
+
+        // The frame close starts the head entry (0x66) and clears the guard again.
+        scene.AdvanceSoloFrame(1, 0, 0, default);
+        Assert.Equal((byte)0, ring.RegisterGuard);
+        Assert.Equal((byte)0x40, ring.Flags);
+
+        // Its chunkless stream then runs out its deadline like every stream before it: the expiry
+        // stop releases the voice once and sees the loading flags with the deadline already cleared.
+        int released = 0;
+        for (; released < 60000 && releases == drained; released++)
+            scene.AdvanceSoloFrame(1, 0, 0, default);
+        Assert.Equal(drained + 1, releases);
+        Assert.Equal(0xBB8 + 1, released); // the same hold as the streams above
+        Assert.StartsWith("1:40:0:0:", stateAtRelease[^1]); // guard, load bit, latch, deadline
     }
 }
