@@ -4805,9 +4805,10 @@ public sealed partial class LevelScene
     }
 
     /// <summary>
-    /// View matrix of a projectile: the retail basis of func_800193F8 built from the flight vector,
-    /// placed where the shot is. Retail rebuilds the same basis every tick (func_80035B7C:554-568), so
-    /// the model nose (model +Z) points along the velocity.
+    /// View matrix of a projectile: the instance basis of <see cref="ShotDrawBasis"/> (the flight
+    /// basis of func_800193F8 built from the flight vector, or the spin matrix the mover rebuilt at
+    /// +0x2C), placed where the shot is. Retail rebuilds the flight basis every tick
+    /// (func_80035B7C:554-568), so the model nose (model +Z) points along the velocity.
     /// </summary>
     /// <remarks>
     /// The shot lives in world position units, but <paramref name="view"/> is the mech-local frame the
@@ -4819,7 +4820,7 @@ public sealed partial class LevelScene
     /// </remarks>
     private Gte.Mat ShotMatrix(Shot shot, Gte.Mat view)
     {
-        var basis = ShotMotion.FlightBasis(shot.Direction);
+        var basis = ShotDrawBasis(shot);
         var origin = Pass.Origin;
         int lx = (shot.X - origin.X) >> 4;
         int ly = (shot.Y - origin.Y) >> 4;
@@ -4832,6 +4833,15 @@ public sealed partial class LevelScene
         }, lx << 4, ly << 4, lz << 4);
         return ScriptRender.Compose(local, view);
     }
+
+    /// <summary>
+    /// The 3x3 basis the projectile draw composes: the instance matrix <c>+0x2C</c> the mover rebuilt
+    /// from the spin angle once the shot took a proximity contact (gStepProjectileMotion.c:215-217,
+    /// loaded for the draw by gHandleProjectileMessage.c:72-73), else the flight basis of the spawn
+    /// vector (func_800193F8, gInitKind15Projectile.c:155).
+    /// </summary>
+    internal int[] ShotDrawBasis(Shot shot) =>
+        _weapons?.ShotBasis(shot) ?? ShotMotion.FlightBasis(shot.Direction);
 
     /// <summary>
     /// Model matrix of a pickup: the item's map position relative to the mech origin, in model units,

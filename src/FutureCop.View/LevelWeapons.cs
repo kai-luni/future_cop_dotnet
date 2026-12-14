@@ -619,9 +619,17 @@ public sealed class LevelWeapons
     /// set, the gate of the dot test (gWeaponEffectUpdate.c:82-88).
     /// </para>
     /// <para>
-    /// Not ported, all of it visual: the 3x4 matrix copy, the twelve lobe arcs of :238-244
-    /// (gSpawnLobeArc) and the armed-lobe sprite of :370-376 (gTakeArmedLobePoint,
-    /// gCreateRibbonBeam).
+    /// Matrix copy, :209-237: the owner's 3x4 block lands at <c>+0x18..+0x44</c> and its only
+    /// reachable readers are the two the contact pass already uses - the centre
+    /// <c>+0x3C/+0x40/+0x44</c> of :315-317, which is <c>centreX/Y/Z</c> here (the player's y lifted by
+    /// 0x1000 at :222), and the facing row <c>+0x30..+0x38</c> of the dot test at :328, which is
+    /// <see cref="MechBody.AxisX"/>, <c>AxisY</c> and <see cref="MechBody.AxisZ"/>. The copy is
+    /// therefore folded into this method instead of being stored.
+    /// </para>
+    /// <para>
+    /// Not ported, all of it visual: the twelve lobe arcs of :238-244 (gSpawnLobeArc) and the
+    /// armed-lobe sprite of :370-376 (gTakeArmedLobePoint, gCreateRibbonBeam). Both drive the live
+    /// position/ribbon node graph this port does not have.
     /// </para>
     /// </remarks>
     private void UpdateDomeContact(DomeEffectBlock block, int delta)
@@ -849,6 +857,12 @@ public sealed class LevelWeapons
         internal bool Spinning;
         /// <summary><c>+0xD1</c>: the spin angle <c>unkD1 += step</c> advances (:216) and the contact clears (:202).</summary>
         internal int Spin;
+        /// <summary>
+        /// The instance matrix <c>+0x2C</c> once the spin pass of :215-217 has rebuilt it, else null.
+        /// Until the first rebuild the entity keeps the basis func_800193F8 built at spawn
+        /// (gInitKind15Projectile.c:155), which the viewer draws as <see cref="ShotMotion.FlightBasis"/>.
+        /// </summary>
+        internal int[]? SpinBasis;
 
         internal Kind15Motion(int[] velocity, int gravity, int remaining, int[]? leashHome, int radius)
         {
@@ -861,6 +875,15 @@ public sealed class LevelWeapons
     }
 
     internal bool IsKind15(Shot shot) => _kind15.ContainsKey(shot);
+    /// <summary>
+    /// The instance matrix the projectile draw has to load for <paramref name="shot"/> - the
+    /// <c>+0x2C</c> matrix gHandleProjectileMessage.c:72 hands to gGteLoadMatrix right after the
+    /// mover tick - or null while the shot still holds the basis its spawner wrote
+    /// (gInitKind15Projectile.c:155). Only the spin pass of gStepProjectileMotion.c:215-217 rebuilds
+    /// it, and that pass runs only while control bit 1 is set, i.e. after a proximity contact.
+    /// </summary>
+    internal int[]? ShotBasis(Shot shot) => _kind15.TryGetValue(shot, out var motion) ? motion.SpinBasis : null;
+
     internal void RetireKind15(Shot shot)
     {
         if (_kind15.TryGetValue(shot, out var motion)) motion.Stop = true;
@@ -924,9 +947,15 @@ public sealed class LevelWeapons
             // the gravity and the ray keep running after a hit.
             if (!motion.MotionDisabled)
             {
-                // :215-217: while control bit 1 is set the spin angle advances by the step and the
-                // matrix at +0x2C is rebuilt from it; the port keeps the angle and draws no matrix.
-                if (motion.Spinning) motion.Spin += delta;
+                // :215-217: while control bit 1 is set the spin angle advances by the step and
+                // gBuildRotationMatrix builds the instance matrix at +0x2C from it as a pure
+                // x-rotation (the z == 0 / y == 0 branch of gBuildRotationMatrix.c:39-52, so
+                // m[0] = m[8] = cos, m[6] = -m[2] = sin, m[4] = 0x10000, m[1] = m[3] = m[5] = m[7] = 0).
+                if (motion.Spinning)
+                {
+                    motion.Spin += delta;
+                    MechWalker.RotationMatrix(motion.Spin << 4, 0, 0, motion.SpinBasis ??= new int[9]);
+                }
                 if (!lobShot)
                 {
                     int ground = BeamGroundMap is { } map
@@ -1034,9 +1063,20 @@ public sealed class LevelWeapons
     /// Retail keeps sweeping after a hit: <c>s4</c> and <c>s5</c> are cached before the loop
     /// (:172-173), so the cleared radius word does not change the comparison and a later candidate of
     /// the same sweep can match too. The port keeps that sweep; each match repeats the writes above,
-    /// which are idempotent, and calls <c>gSpawnEntityPrimaryType(self)</c>, whose map-occupancy spawn
-    /// <c>func_8003BC0C</c> (gSpawnEntityPrimaryType.c:50-59) is not ported, so the port has no node to
-    /// add for it.
+    /// which are idempotent.
+    /// </para>
+    /// <para>
+    /// The contact closes with <c>gSpawnEntityPrimaryType(self)</c> (:204). That call is a no-op for
+    /// this entity, so the port has no node to add for it: the +0x20 slot index of the shot is the
+    /// spawner's <c>args.unk48</c>, i.e. <c>obj + 0x0E</c> (gSpawnStaticProjectile.c:137 with
+    /// <c>obj = def + 0x0C</c>, gWeaponFireDispatch.c:256-259) copied to <c>+0x20</c> by
+    /// gInitKind15Projectile.c:122 - <c>def + 0x1A</c>, the shipped <see cref="ShotDefinition.ObjWord0E"/>
+    /// 0xA2 / 0xA7 of id 0x22 - but the same init stamps the +0x24 flag word
+    /// <c>(flags | 0x840002) &amp; 0xFFFFDFFF</c> (gInitKind15Projectile.c:144), and bit 0x40000 of
+    /// that word is the self-positioned guard of gGetSpawnDescColumn.c:59-61: the column of the
+    /// D_800A0C70 slot is never resolved, so gSpawnEntityPrimaryType.c:54-59 does not reach
+    /// gSpawnTypeAtOwner. No shipped or edited weapon record can clear the bit, because the init
+    /// writes it unconditionally for every kind-0xF projectile.
     /// </para>
     /// </remarks>
     private void DetonateOnProximity(Shot shot, Kind15Motion motion)
