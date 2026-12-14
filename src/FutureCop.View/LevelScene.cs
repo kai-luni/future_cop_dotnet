@@ -2580,12 +2580,29 @@ public sealed partial class LevelScene
     /// <see cref="InGameHud.PaintPanelSprite"/>) into <paramref name="rgb"/>.
     /// </summary>
     /// <remarks>
-    /// The drain of the upload ring comes first: retail submits the ring in the sub-screen frame
-    /// (<c>func_8001B4A8</c>, <c>gSubmitRenderFrame.c:317-330</c>) before the HUD of that frame is
-    /// rasterised. One player goes through the frame-close gate of
-    /// <c>gUpdateFrameCloseHud.c:49-51</c> (mode 2, enable, one player); the split frame emits both
-    /// sub-screens unconditionally (<c>gRunSessionFrame.c:274,307</c>) and only
-    /// <see cref="InGameHud.PaintPanelSprite"/>'s own gates decide.
+    /// <para>
+    /// The drain of the upload ring comes first, then the panel. Retail drains it at the end of the
+    /// session frame - <c>gRunSoloSessionFrame.c:206</c> <c>gEndSubScreenFrame</c> calls
+    /// <c>func_8001B4A8(0)</c>, whose MDEC arm (<c>gSubmitRenderFrame.c:331-357</c>) runs for
+    /// <c>gPlayerCount == 1</c> - and only then reaches the frame-close hook that steps the portrait
+    /// and emits the panel (<c>gRunGameFrameLoop.c:179</c> <c>func_80027D70</c> ->
+    /// <c>gUpdateFrameCloseHud.c:47</c> and <c>:50</c>, drawn by the ordering-table submit of
+    /// <c>:362</c> on the next frame). The frame retail displays therefore carries the frame switch
+    /// and the drained frame of the <em>previous</em> close, while this paint runs after this
+    /// frame's close and shows the pair that close just produced: switch and frame stay matched, but
+    /// the panel appears one frame earlier. Moving the drain does not change that - it would have to
+    /// carry the previous close's switch and drained frame across the frame boundary, which the port
+    /// does not keep - so the phase stays and the per-pixel tests pin it.
+    /// </para>
+    /// <para>
+    /// One player goes through the frame-close gate of <c>gUpdateFrameCloseHud.c:49-51</c> (mode 2,
+    /// enable, one player); the split frame emits both sub-screens unconditionally
+    /// (<c>gRunSessionFrame.c:274,307</c>) and only
+    /// <see cref="InGameHud.PaintPanelSprite"/>'s own gates decide. Retail's split sub-screen 0 is
+    /// emitted before the <c>:308</c> step of the same frame and ended at <c>:275</c>, so its half
+    /// lags one frame behind sub-screen 1's; the port drains once, at the first face it paints, and
+    /// both halves show that drain.
+    /// </para>
     /// </remarks>
     /// <param name="rgb">Frame buffer, 320x240, 3 bytes per pixel.</param>
     /// <param name="subScreen">

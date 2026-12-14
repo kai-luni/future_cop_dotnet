@@ -26,6 +26,9 @@ public class PortraitStopLatchTests
     /// <summary>The radio message requested while <see cref="PortraitStreamId"/> still plays.</summary>
     private const short RadioMessage = 0x2B;
 
+    /// <summary>The entity-tagged request of <c>gQueueEntityStreamRequest</c> (<c>func_80029A60</c>).</summary>
+    private const short PriorityMessage = 0x2C;
+
     /// <summary>
     /// One tick per frame through the solo frame path (<c>gRunSoloSessionFrame</c>) at a neutral pad,
     /// as <see cref="PortraitPlaybackTests"/> advances the portrait clock.
@@ -96,6 +99,56 @@ public class PortraitStopLatchTests
         var afterStop = SentinelFrame();
         Assert.False(scene.PaintPortraitPanel(afterStop, 0));
         Assert.All(afterStop, b => Assert.Equal(Sentinel, b));
+    }
+
+    /// <summary>
+    /// The same latch through the other production stop site: a priority entity request on a
+    /// non-empty ring runs the guarded stop before it prepends
+    /// (<c>gQueueEntityStreamRequest.c:74-79</c>, <c>func_80029A60</c>), so the voice latch
+    /// <c>0x10</c> of the playing portrait has to clear there too and the next frame close serves the
+    /// request instead of meeting a shut <c>0x70</c> gate (<c>gServiceStreamRequestQueue.c:81</c>).
+    /// The stop leaves <c>0x0E</c> - never the <c>0x1E</c> of a stop that only rewrites
+    /// <c>0x20</c>/<c>0x08</c> (<c>gStopPortraitStreamAndVoice.c:45</c>) - and it is the
+    /// <c>gMarkPortraitVoiceStopped</c> tail of the release (<c>gStopTrackedSoundVoice.c:68</c>,
+    /// <c>gMarkPortraitVoiceStopped.c:35-37</c>) that clears it.
+    /// </summary>
+    [MissionFact(M2C)]
+    public void EntityRequestPreemption_ClearsTheLatch_AndIsServed()
+    {
+        var scene = new LevelScene(RetailMissions.Find(M2C)!);
+        scene.EnableObjectives();
+        var portrait = scene.Portrait!;
+        var ring = scene.PurchasePads!.VmState.EventRing;
+        var served = new List<short>();
+        scene.OnScriptEvent = served.Add;
+
+        ring.Append(PortraitStreamId);
+        AdvanceFrame(scene);
+        AdvanceFrame(scene);
+        Assert.True(scene.FrameSwitch);
+        Assert.Equal((byte)0x36, ring.Flags); // 0x30 voice latch, 0x04 stream, 0x02 animation
+
+        // A plain append has no flag gate (gAppendScriptEvent.c:50), so it only makes the ring
+        // non-empty: that is what the priority request of :74 needs to reach the stop.
+        ring.Append(RadioMessage);
+        Assert.Equal((byte)0x36, ring.Flags);
+
+        Assert.Equal(1, ring.QueueEntityStreamRequest(PriorityMessage, entity: null, priority: true));
+
+        // gStopPortraitStreamAndVoice.c:41-45 again: the release ends with the 0x10 clear, then the
+        // deadline and the latch clear and the rewrite (0x26 & 0xDF) | 0x08 runs.
+        Assert.Equal((byte)0x0E, ring.Flags);
+        Assert.Equal((byte)0, ring.Latch);
+        Assert.Equal(0, ring.StreamDeadline);
+        Assert.Equal((byte)1, ring.RegisterGuard);
+        Assert.Equal((short)PriorityMessage, ring.GetValue(ring.Head));
+
+        // The next frame close passes the reopened gate and serves the priority request, which is
+        // the refusal the shut gate would produce instead.
+        AdvanceFrame(scene);
+        Assert.Equal(new short[] { PortraitStreamId, PriorityMessage }, served);
+        Assert.Equal(PriorityMessage, portrait.OutStreamId);
+        Assert.Equal((byte)0x40, ring.Flags);
     }
 
     /// <summary>
