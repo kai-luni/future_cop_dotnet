@@ -52,7 +52,11 @@ public sealed record HudPlayerBlock
     /// in +0xAE (800585B8.c:87-92), so both are a "show this label" pair.
     /// </summary>
     public int ValueA4 { get; init; }
-    /// <summary>Player +0xAE: frame timer of the label; the label is drawn while it is positive.</summary>
+    /// <summary>
+    /// Player +0xAE: the label's s16 frame timer (<c>gDrawInGameHud.c:12</c>); the label is drawn
+    /// while it is positive. The countdown stores the retail 16-bit word
+    /// (<c>gUpdateChaseCamera.c:341-350</c>), so an overshooting frame delta wraps.
+    /// </summary>
     public int ValueAe { get; init; }
     /// <summary>Player +0xC1: the player slot, 0 for the first player and 1 for the second.</summary>
     public int ValueC1 { get; init; }

@@ -82,6 +82,53 @@ public sealed class HudLiveFeedTests
         Assert.NotEqual(armed, Paint());
     }
 
+    /// <summary>
+    /// One frame delta larger than the remaining label ticks: retail subtracts it from
+    /// (u16)cooldown and stores only the low 16 bits (gUpdateChaseCamera.c:341-350), and the HUD
+    /// reads that word as s16 (gDrawInGameHud.c:12,204). With 900 ticks left and a 70000-tick
+    /// delta the stored word is (u16)(900 - 70000) = 0xF214, i.e. -3564 as s16: the label hides
+    /// and the wrapped word stays while the s16 gate is closed. A plain int countdown would keep
+    /// -69100 instead. Command 0x61 also arms the control block's camera words +0xA6/+0xA7/+0xAA
+    /// (gDispatchQueuedPlayerCommands.c:91-93), read by gUpdateChaseCamera.c:365-433 through the
+    /// Info569EC view of the same +0xAC block.
+    /// </summary>
+    [ConftFact]
+    public void OvershootingFrameDeltaStoresTheRetailLabelWordAndHidesTheLabel()
+    {
+        var flow = StartMission();
+        var level = Assert.IsType<LevelScene>(flow.Level);
+        var player = Assert.IsType<PlayerUnit>(level.PlayerUnit);
+        var pads = Assert.IsType<PurchasePadSystem>(level.PurchasePads);
+        pads.VmState.OnCommandByTag!(player.RecordId, 0x61, 3);
+        level.AdvanceSoloFrame(0, 0, 0, AnalogPad.Digital);
+        Assert.Equal(0, pads.QueuedCommandCount(player));
+        Assert.Equal(900, flow.BuildHud().Player.ValueAe);
+        Assert.Equal((1, 1, 0), level.HudCameraWords(0));
+
+        byte[] Rows(bool label = true)
+        {
+            var hud = flow.BuildHud();
+            if (!label) hud = hud with { Player = hud.Player with { ValueAe = 0 } };
+            var rgb = new byte[LevelScene.Width * LevelScene.Height * 3];
+            InGameHud.Paint(rgb, hud, new HudSession(), level.HudGlobals(flow.Globals));
+            return rgb.Skip(74 * LevelScene.Width * 3).Take(8 * LevelScene.Width * 3).ToArray();
+        }
+        var armed = Rows();
+        Assert.NotEqual(armed, Rows(label: false));
+
+        level.AdvanceSoloFrame(70000, 0, 0, AnalogPad.Digital);
+        var after = flow.BuildHud().Player;
+        Assert.Equal(3, after.ValueA4);
+        Assert.Equal(-3564, after.ValueAe);
+        Assert.Equal(0xF214, unchecked((ushort)after.ValueAe));
+        Assert.Equal(Rows(label: false), Rows());
+
+        // The s16 gate stays closed: another frame keeps the wrapped word and the hidden label.
+        level.AdvanceSoloFrame(1, 0, 0, AnalogPad.Digital);
+        Assert.Equal(-3564, flow.BuildHud().Player.ValueAe);
+        Assert.Equal(Rows(label: false), Rows());
+    }
+
     [ConftFact]
     public void AttachedPartnerReachesMenuHudAndHonoursDeadZone()
     {
