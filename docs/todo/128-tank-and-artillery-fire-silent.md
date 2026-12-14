@@ -7,9 +7,11 @@ audible in the same level, so the positional sound path itself works.
 ## Evidence
 
 - The producers are wired: `src/FutureCop.View/LevelSceneArmy.cs:97` assigns
-  `world.OnPlaySound = PlayWorldSound`, and `LevelScene.cs:262-275` plays the request
-  through `SfxMixer` with the active view as listener. The menu host assigns the mixer
-  on scene entry (`tools/FcMainMenu/Program.cs:28`).
+  `world.OnPlaySound = PlayWorldSound`, and `LevelScene.cs:338-352` plays the request
+  through `SfxMixer` on the active listener record. That record is the focus or player
+  entity's own position and view yaw (`LevelScene.cs:296-306`,
+  `gRunGameFrameLoop.c:152-165`), not the camera eye. The menu host assigns the mixer on
+  scene entry (`tools/FcMainMenu/Program.cs:28`) and never overrides the listener.
 - The gate is unconditional in the port: `src/FutureCop.Game/EnemyWeaponFire.cs:270`
   and `:274` play `s2.W1C` at `actor.PositionX/PositionZ` on both the `SoundTail` and
   `SoundTailOnly` paths, so a firing unit always emits one request.
@@ -55,15 +57,25 @@ audible in the same level, so the positional sound path itself works.
 
 ## Status
 
-Code acceptance met (implementation commits `9ce9a9f` and `e2eb855` are ancestors of
-base `1873c7a`; `ArmyFireSoundTests` 8/8 green at that base, and both named mutations
-turn it red — removing `world.OnPlaySound = PlayWorldSound` at `LevelSceneArmy.cs:97`
-gives 6 failed / 2 passed with `NotImplementedException` at `EnemyEntities.cs:364`,
-playing id 0 instead of `s2.W1C` at `EnemyWeaponFire.cs:270/274` gives 6 failed /
-2 passed with "unit N never played its fire sound"; both files restored
-byte-identically, rebuilt, 8/8 green again; full retail suite at this exact base:
-4885 passed / 0 failed / 0 skipped, exit 0, package 1213 baseline, no production code
-changed by this status update); only Kai's personal playtest remains.
+Code acceptance met; only Kai's personal playtest remains (checklist below). Re-verified
+at base `2274245` on `task/1215-128`: the `OnPlaySound` binding of `e11f8d4` (todo 85/86),
+the regression test of `9ce9a9f`, the type-9 hover gate fix of `e2eb855` (`task/1209-128`)
+and the retail 24-voice pool of todo 234 (`c69d211`/`d701346`) are all ancestors,
+`ArmyFireSoundTests` is 8/8 green, and the three mutations below each turn it red. Every
+mutation was restored byte-identically (`sha256sum` identical before and after), rebuilt and
+re-run green in between (`dotnet test ... --filter
+"FullyQualifiedName~ArmyFireSoundTests"`):
+
+| mutation | file (sha256 normal -> mutant) | result |
+| --- | --- | --- |
+| (a) drop `world.OnPlaySound = PlayWorldSound` (`LevelSceneArmy.cs:97`) | `LevelSceneArmy.cs` `1e4411072e1f7d4b8556977c1fbec68c31e8204e87541bdfa7c2dfd033ce0815` -> `add3f6c738d018addc2e5ecf9accbfe98a5f2050615763aad9af287a88e47fc3` | 6 failed / 2 passed / 0 skipped: `NotImplementedException` "func_80047284 positional sound (8005F6E8.c:452) is not part of this headless port" at `EnemyEntities.cs:364` |
+| (b) play id 0 instead of `s2.W1C` (`EnemyWeaponFire.cs:270` and `:274`) | `EnemyWeaponFire.cs` `8fa8d6f9d214a7705805b018368d1b1aab8a1936e07f0b0e0a9ef1efda22248f` -> `dd247c3b72e096a8ebd53b2c2b8fa740973a05aa4394016ea2e9e1720a91dcf5` | 6 failed / 2 passed / 0 skipped: "unit 6/7/8/77 never played its fire sound 0x51/0x50/0x4E" |
+| (c) stub `CsacHoverWorld.FindTargetEntity` back to `null` (`CsacUnitSpawner.cs:650`) | `CsacUnitSpawner.cs` `a99d2d260d51b98d2f0b6a6201483ebb31b62fd294a355ed1ed762cced93834b` -> `f156c2f4156ed02b2bd4224a241e33c2e2db24992ac8b72db9194dc94cab75de` | 2 failed / 6 passed / 0 skipped: both type-9 lob rows (records 6 and 8) "never played its fire sound 0x51" |
+
+Restored files re-run 8/8 green after each rebuild. Full suites at base `2274245` with
+`FC_REQUIRE_RETAIL=1`: `FutureCop.Assets.Tests` 4972 passed / 0 failed / 0 skipped,
+exit 0; `FutureCop.Gpu.Tests` 144 passed / 0 failed / 0 skipped, exit 0. No production
+code changed by this verification pass.
 
 Retail silence for the `0x00` ids is verified from the C, no playtest needed:
 `gResolveSoundRecordIndex.c:55,67` returns `0xFF` for id 0 (`if (id > 0)` gate) and
@@ -76,13 +88,14 @@ In-game checklist (Kai, `tools/FcMainMenu`):
 1. Launch with the retail disc fixture, enter Precinct Assault 1P, pick the **conft**
    map (CONFT.MIS) from the map list, any loadout, start the match.
 2. Buy a Csac tank (type 5) and a lob artillery flyer (type 9, records 6/8) and let
-   them engage enemies near the walker, within the camera's audible range.
+   them engage enemies near the walker.
 3. Every shot must be **audible and panned toward the firing unit's position** (tank
    fire id `0x4E`, heavy tank `0x50`, lob `0x51`), and must stay audible while the
    player weapon trigger is held (weapon loops active).
-4. Muzzle flash and bolt already draw; the sound is the part to confirm. A unit firing
-   from beyond `0x1FFFF` world units of the camera eye may be silent — that is the
-   retail distance rule, not a defect.
+4. Muzzle flash and bolt already draw; the sound is the part to confirm. The gate is
+   measured from the player entity's own position, not from the camera eye
+   (`gRunGameFrameLoop.c:152-163`), and every in-range shot is inside it, so a silent
+   in-range shot is a defect, not the distance rule.
 
 ## Implementation
 
@@ -96,13 +109,47 @@ In-game checklist (Kai, `tools/FcMainMenu`):
   77/154/172/204/185) → `+0x1C` = `0x4E`; type-28 (7/57) key 3 → `0x50`; type-9 flyers key 1/6
   → `0x4E`, the lob units (6/8) key 4 → `0x51`. Every id resolves in the mission bank. Only
   key 2 carries `0x00`; no type 5/9/0x1C record uses it.
-- Distance gate refuted for engagement range: the slot's acquisition box is `Field0C << 4`
-  (6144 → 98304 world units for every mobile record) against `MaxAudibleDistance` 0x1FFFF
-  measured from the listener. The listener is the camera eye (retail gCamera via
-  gSetPositionAngleEntry func_80045884; port `LevelScene.DefaultSoundListener`). With the
-  default `LevelCamera` distance 0x1C00 model units the eye sits ~0x1C000 world units from the
-  mech, so a unit firing at the player from the far side of the camera can exceed the gate.
-  That is the retail rule, not a port gap; no change made.
+- Distance gate re-checked against the C at `task/1215-128`: the gate matches retail and is
+  refuted for engagement range. The rule is a hard cut at `0x1FFFF`, not a rolloff:
+  `gComputeSpatialSoundAttenuation` (func_800458E8) returns 0 when `d0 > 0x1FFFF`
+  (`gComputeSpatialSoundAttenuation.c:102`, case 1 = the solo frame) and when
+  `d0 > 0x1FFFF && d1 > 0x1FFFF` (`:146`, case 2 = both live listener records).
+  `0x1FFFF` is a literal in both arms - `lui`/`ori 0x1FFFF` at `0x800459EC` compared with
+  `slt` at `0x800459F4` for case 1, and at `0x80045AA4` for case 2, whose `slt` at
+  `0x80045AB0`/`0x80045AB8` tests `d0` and then `d1` against the same register - and is
+  distinct from the `0x20000` attenuation span of the RAW macro (`:11`). The port gates the
+  same value with the same strict `>`: `SpatialSound.cs:14` (`MaxAudibleDistance = 0x1FFFF`),
+  `:88` (case 1) and `:133` (case 2).
+- Reference point: the listener is the player/focus entity, not the camera eye.
+  `gRunGameFrameLoop.c:152-165` calls `gSetPositionAngleEntry(position, gCamera + 0x7C,
+  angle, slot)` with `position` = `gFocusPositions[0] + 0x50` (`:152-158`) or the player
+  entity `+0x50` (`:160-163`), and `angle` = that slot's view-record word `gCamera + 0x20`.
+  `gSetPositionAngleEntry` (`gSetPositionAngleEntry.c:36-40`) ignores its second argument,
+  and the asm agrees: `0x80045884-0x80045898` zeroes `$a1`, and the copy loop reads only
+  `$a0`'s three words. So `func_800458E8` measures against `D_800A1920[slot].position`, the
+  player/focus ground position. The port already matches (`LevelScene.cs:296-306`
+  `DefaultSoundListener` -> `FocusOrPlayerPosition`, `:319` `ActiveSoundListener`; the host
+  never overrides it), and the suite pins it: `SplitWorldSoundTests`
+  `RenderedSplitFrameTakesPlayerOnesListenerPositionFromThePlayerEntity` contrasts the
+  player-entity leg with the drawn eye's, `CameraOverrideFocusTests`
+  `FocusEntityTakesBothListenerRecordsAndTheDrawnEyeAndClearingRestoresThePlayers` pins the
+  focus record of `gRunGameFrameLoop.c:152`, and `ArmyFireSoundTests`
+  `FreeStandingUnitFireReachesTheMixerButIsGatedBeyondTheAudibleDistance` cuts the voice past
+  the gate. The earlier text of this todo called the listener the camera eye and derived
+  that "a unit firing at the player from the far side of the camera can exceed the gate";
+  that was wrong and is corrected here. It cannot: re-parsing the disc image gives 24
+  type-5/9/0x1C records in CONFT.MIS, every one `Field0C` = 6144 with the keys listed above,
+  so the slot acquires within `0x1800 << 4 = 0x18000 = 98304` world units of its target and
+  a shot fired at the player stands at most 98304 from the listener - inside the gate, at
+  volume 32 of `0x7F` there (`(98304 * 0x7F) >> 17` = 95, `0x7F - 95`). Quiet but audible,
+  and the boundary itself still starts a voice with its residual volume 1
+  (`(0x1FFFF * 0x7F) >> 17` = 126, `0x7F - 126`;
+  `SplitWorldSoundTests.NearListenerAtTheLastAudibleStepKeepsItsResidualVolume`). No
+  production change; the divergence was in this document only.
+- The only retail listener that is not the player is the type-80 camera-override focus
+  (`gRunGameFrameLoop.c:152`), which moves the focus entity itself rather than a distant eye;
+  no shipped record drives it (`LevelScene.SetCameraOverrideFocus` remarks), so it cannot
+  silence a tank or lob shot today.
 - Voice-pool starvation refuted for the production host: the mixer holds at most
   `MaxPlayerWeaponSlots` (3) weapon loops plus the single walker entity loop; the other voices
   are one-shots the pool evicts (`SoundMixer.PlayOneShotEntry`). Retail likewise steals only the
@@ -139,8 +186,13 @@ In-game checklist (Kai, `tools/FcMainMenu`):
     null clear in `HoverEnemyTick.TickTargetBlock` turned
     `HoverEnemyTickClearsTrackedTargetWhenRetargetSearchReturnsNull` red (1 failed, 7 passed,
     0 skipped); both files were restored byte-identically.
-  - Full `FutureCop.Assets.Tests` suite with `FC_REQUIRE_RETAIL=1`: 4651 passed, 0 failed, 0 skipped.
+  - Full `FutureCop.Assets.Tests` suite with `FC_REQUIRE_RETAIL=1` at base `2274245`:
+    4972 passed, 0 failed, 0 skipped, exit 0 (Gpu 144 passed, 0 failed, 0 skipped, exit 0).
 
 ## Open
 
 - Personal audible playtest in `tools/FcMainMenu` has not occurred (checklist in Status).
+  Everything above is static evidence (C lines, disc data, headless tests through
+  `SfxMixer`); the one unverified link is the real audio output of the host - that a tank or
+  lob shot is actually heard and panned. The fire ids, the listener record, the `0x1FFFF`
+  gate and the retail 24-voice pool are settled.
