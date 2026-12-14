@@ -679,6 +679,64 @@ public sealed class SoundVoicePoolTests
         Assert.Equal(played.Priority - frameTicks, after.Priority);
     }
 
+    [RetailFact]
+    public void TizenHostLevelFrameDecaysAOneShotByTheFrameTicksOnce()
+    {
+        // The Tizen host wiring (tools/FcMainMenu.Tizen/Program.cs) on the production
+        // MenuFlow/LevelScene path, driven by its own TvLevelControl tick: StartLevelAudio hands the
+        // scene the level mixer and no LevelTicksAdvanced step subscribes it a second time. The scene
+        // then runs func_800462D0 itself (gRunGameFrameLoop.c:172), which subtracts the frame's
+        // clamped tick delta once from every positive D_8009F744 priority
+        // (gUpdateSoundVoiceAssignments.c:153-173, :216-225).
+        string disc = LevelTerrainTests.FindDisc()!;
+        var (sceneOwnsUpdate, hostSteps) = HostVoiceUpdates(RepoFile("tools", "FcMainMenu.Tizen", "Program.cs"));
+        Assert.True(sceneOwnsUpdate, "the Tizen host no longer hands LevelScene its mixer");
+
+        var flow = FcMainMenu.TvLevelControl.CreateFlow(Path.Combine(disc, "CW", "FE.MIS"),
+            Path.Combine(disc, "PA"), TextWriter.Null, TextWriter.Null);
+        SoundMixer? mixer = null;
+        flow.SceneEntered += () =>
+        {
+            mixer = new SoundMixer(SoundBank.FromMisFile(flow.Level!.MissionPath));
+            flow.Level.SfxMixer = mixer;                       // Program.cs: flow.Level.SfxMixer = ...
+        };
+        if (hostSteps) flow.LevelTicksAdvanced += ticks => mixer?.StepTicks(ticks);
+        long now = 0;
+        var control = new FcMainMenu.TvLevelControl(flow, () => now, 1_000_000);
+        int frameTicks = 0, locomotionTicks = 0, frames = 0;
+        flow.LevelTicksAdvanced += ticks =>
+        {
+            frameTicks += flow.Level!.LastSoloFrame.Ticks;
+            locomotionTicks += ticks;
+            frames++;
+        };
+
+        const uint Down = 116, Right = 114, Enter = 36, Left = 113;
+        foreach (uint key in new[] { Down, Down, Enter, Enter, Enter, Right, Left, Enter, Down, Right,
+                                     Down, Down, Down, Enter })
+            flow.HandleKey(key);
+        Assert.Equal(FcMainMenu.MenuScreen.Scene, flow.Screen);
+        flow.HandleKeyRelease(Enter);
+        Assert.NotNull(mixer);
+
+        Assert.True(mixer!.PlayEffect(0x2F));
+        var played = mixer.ActiveVoices[^1];
+        Assert.Equal(1, played.Class);
+        // The first tick after the scene appears only arms TvLevelControl; the next six are level
+        // frames of one 16 ms NUI timer period each.
+        now += 16_667;
+        Assert.True(control.Tick());
+        Assert.Equal(0, frames);
+        for (int i = 0; i < 6; i++) { now += 16_667; Assert.True(control.Tick()); }
+        Assert.Equal(6, frames);
+        Assert.Equal(6 * RetailClock.TicksPerFrame, frameTicks);
+        // Those frames also carry locomotion substeps (8 ticks each), so a LevelTicksAdvanced
+        // subscriber would reach the mixer with a nonzero tick count on top of the frame delta.
+        Assert.True(locomotionTicks > 0);
+        var after = mixer.ActiveVoices.Single(v => v.Generation == played.Generation);
+        Assert.Equal(played.Priority - frameTicks, after.Priority);
+    }
+
     // ------------------------------------------------ front-end frames: one func_800462D0 per menu frame
 
     /// <summary>Front-end mixer wiring of a host's program source: the front-end frame event
