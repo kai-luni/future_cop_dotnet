@@ -797,7 +797,7 @@ public sealed partial class LevelScene
         _entities = new EntityWorld
         {
             // 8002AA1C.c:128-130 and 8004D958.c:53-55 run the entity's damage and retire scripts.
-            OnScript = (_, script, arg1, arg2) => RunEntityScript(script, arg1, arg2),
+            OnScript = (entity, script, arg1, arg2) => RunEntityScript(script, arg1, arg2, entity),
             HasSlotDescriptor = slot => ObjectRegistry.GetSlotDescriptor(slot) is not null,
             OnRetireFootprint = (entity, record, mask) => ObjectRegistry.SpawnEntitySlotTypes(entity, record, mask, mode: 2),
             OnRefreshSlotSpawns = (entity, mask) => ObjectRegistry.RefreshEntitySlotSpawns(entity, mask),
@@ -813,7 +813,9 @@ public sealed partial class LevelScene
         if (_skyCaptain is not null)
         {
             _skyCaptain.SourceWorld = _entities;
-            _skyCaptain.RunScript = RunEntityScript;
+            // The delegate carries no entity, so the drone's own scripts run without a script owner
+            // (op 47's zero-tag query then answers 0, ops 14/15 tag the request with no entity).
+            _skyCaptain.RunScript = (script, arg1, arg2) => RunEntityScript(script, arg1, arg2);
         }
 
         // Place supported Cact mission actors: type-10 elevators (CONFT: 4 [15, 24, 37, 39],
@@ -986,6 +988,15 @@ public sealed partial class LevelScene
             // the type-6 props command the Cact type-0x60 nodes by id. OV zone 532 shows its ten hidden
             // nodes with ten op-62 commands, and twelve OV type-6 objects hide one node each.
             _purchasePads.VmState.OnSceneNodeCommandById = SendSceneNodeCommandById;
+            // RPNS op 47 (80069D68.c:372-378): a zero tag asks the script-owning entity itself
+            // (ent->update(0xC, ent, a, 0)), any other tag the first D_8009FA40 entry whose +0x14
+            // matches (gSendMessageByTag, func_8004DE80). The entity answers message 12 through its own
+            // handler (func_8002AD58 case 12 -> gQueryBaseEntityField, func_8002AB8C), and the VM
+            // pushes that signed answer so a script can branch on it.
+            _purchasePads.VmState.OnSelfMessageQuery = (owner, arg) =>
+                owner is null || _entities is null ? 0 : owner.HandleMessage(12, _entities, arg);
+            _purchasePads.VmState.OnQueryMessageByTag = (tag, arg) =>
+                _entities?.SendMessageByTag(tag, arg) ?? 0;
         }
         _entities.OnSpawnedUnitRetired = _csacSpawner.RecordSpawnedUnitRetirement;
 
@@ -1451,7 +1462,12 @@ public sealed partial class LevelScene
         _onPostCaptureScript?.Invoke(objective, claimantId);
     }
 
-    private void RunEntityScript(int offset, int arg1, int arg2)
+    /// <param name="entity">
+    /// The script-owning entity <c>ent</c> (80069D68.c:159): <see cref="EntityWorld.OnScript"/>
+    /// supplies the entity whose +0x94/+0x98 script runs, so op 47's zero-tag message-12 query asks
+    /// that entity. Null where the caller has no entity (the Sky Captain's runner delegate).
+    /// </param>
+    private void RunEntityScript(int offset, int arg1, int arg2, LiveEntity? entity = null)
     {
         if (_purchasePads is not { } pads || _objectives is not { } objectives) return;
         var script = pads.Pool.Slice(offset);
@@ -1459,7 +1475,7 @@ public sealed partial class LevelScene
 
         if (_skyCaptain is { } sky) pads.SyncFromEconomy(sky.Economy);
         pads.SyncFromMatchScore(objectives.Score);
-        RpnsScriptVm.Execute(script, pads.VmState, arg1, arg2);
+        RpnsScriptVm.Execute(script, pads.VmState, arg1, arg2, entity);
         pads.SyncToMatchScore(objectives.Score);
         if (_skyCaptain is { } skyAfter) pads.SyncToEconomy(skyAfter.Economy);
         // The script's op-30 write to session word 60 is consumed at frame close, exactly where
