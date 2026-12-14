@@ -112,6 +112,89 @@ public sealed class RadarHeadingIndicatorTests
     }
 
     /// <summary>
+    /// The same tick on the other side of a split frame, which the solo frames above cannot see: a
+    /// solo HUD has draw offset 0, so dropping the viewport offset in
+    /// <see cref="InGameHud"/> leaves the reported pose untouched. 2 PLAYER COMPETITIVE CONFT
+    /// paints player 2's HUD into sub-screen 1 with the draw offset <c>0xA0</c> and the draw area
+    /// <c>[0xA0, 0x140)</c> (gSubmitRenderFrame.c:251-289) through the same
+    /// <see cref="MenuFlow.BuildHud"/> and <see cref="InGameHud"/> pair
+    /// (<c>MenuFlow.PaintLevelHud</c>), so the assertion below pins every pixel of that shift: the
+    /// local raster (offset 0) and the same raster moved by 0xA0. Slot 1 also moves the radar origin
+    /// from <c>0x280000</c> to <c>0x780000</c> (gDrawRadarMarkers.c:109), and a slot-0 origin or a
+    /// player-1 side selector puts the tick 80 px to the left and fails.
+    /// </summary>
+    [ConftFact]
+    public void SecondPlayersHeadingTickPaintsIntoTheRightSubScreenAtNonCardinalHeadings()
+    {
+        var flow = SplitScreenFrameDriverTests.StartConftLevel(menuDowns: 3);
+        var level = flow.Level!;
+        for (int i = 0; i < 30; i++) flow.Advance(0.033);
+        var second = level.SecondPlayer!;
+        Assert.Equal(1, second.Port);
+        var session = level.ScoreSession(flow.Session);
+        var globals = level.HudGlobals(flow.Globals);
+        Assert.Equal(2, globals.PlayerCount);
+        Assert.Equal(1, session.Mode);                     // 2P session +0x5C hides the partner line
+
+        /// <summary>The grey pixels the production marker pass (func_8004EDC8) leaves in <paramref name="viewport"/>.</summary>
+        List<(int X, int Y)> MarkersRaster(HudGameBlock game, HudViewport viewport)
+        {
+            var rgb = new byte[LevelScene.Width * LevelScene.Height * 3];
+            new InGameHud(rgb, globals.FrameTime, null, level.Vram, viewport).Markers(game, session, globals);
+            return GreyLinePixels(rgb);
+        }
+
+        /// <summary>The grey pixels of the whole HUD paint of <paramref name="game"/> in <paramref name="viewport"/>.</summary>
+        List<(int X, int Y)> FullRaster(HudGameBlock game, HudViewport viewport)
+        {
+            var rgb = new byte[LevelScene.Width * LevelScene.Height * 3];
+            InGameHud.Paint(rgb, game, session, globals, level.Vram, viewport);
+            return GreyLinePixels(rgb);
+        }
+
+        // Local (offset 0) rasters: the heading-64 and heading-341 runs of the solo test moved by
+        // 0x50 px = 0x780000 - 0x280000, because only the origin changes (gEmitAngledLine.c:55-57
+        // with the same retail table). At heading 64 the point-marker triangle 0x200000f8 of
+        // player 2's live target has its vertex exactly on the line's (95,46) and fills that pixel
+        // with its own red, so the grey run there is the six remaining pixels.
+        var frames = new (int Heading, short X0, short Y0, short X1, short Y1, (int X, int Y)[] Local)[]
+        {
+            (64, 96, 46, 90, 46,
+                new[] { (90, 46), (91, 46), (92, 46), (93, 46), (94, 46), (96, 46) }),
+            (341, 99, 55, 94, 58,
+                new[] { (99, 55), (97, 56), (98, 56), (95, 57), (96, 57), (94, 58) }),
+        };
+
+        foreach (var frame in frames)
+        {
+            second.Angle = (ushort)frame.Heading;
+            var hud = flow.BuildHud(1);
+
+            // Wiring: player 2's heading and slot 1 (object->unkAC->unkC1) reach the HUD block.
+            Assert.Equal((short)frame.Heading, hud.Radar!.Value.Heading);
+            Assert.Equal(1, hud.Player.ValueC1);
+
+            // Stages 1 and 2 for slot 1: the right-hand radar origin and the heading line packet.
+            var result = RadarMarkers.DrawRadarMarkers(hud.Radar.Value, hud.Player.ValueC1,
+                globals.FrameTime, hud.Player.RadarMarkers, globals.PlayerCount, session.Mode, hud.Partner);
+            Assert.Equal(RadarMarkers.RightSideOriginX, result.OriginX);                 // gDrawRadarMarkers.c:109
+            Assert.Equal(unchecked(-frame.Heading - 0x800), result.HeadingLineAngle);    // gDrawRadarMarkers.c:111
+            var line = Assert.IsType<RadarLinePacket>(result.HeadingLine);
+            Assert.Equal(0x40808080u, line.CodeWord);                                    // gEmitAngledLine.c:52-53
+            Assert.Equal((frame.X0, frame.Y0, frame.X1, frame.Y1),
+                (line.X0, line.Y0, line.X1, line.Y1));                                   // gEmitAngledLine.c:54-57
+            Assert.Null(result.OtherPlayerBearingLine);                                  // session +0x5C == 1
+
+            // Stage 3 and 4: the marker pass and the whole HUD paint put each of those pixels at
+            // the local x plus the 0xA0 draw offset, and nowhere else in the frame.
+            Assert.Equal(frame.Local, MarkersRaster(hud, HudViewport.For(0)));
+            var shifted = frame.Local.Select(p => (p.X + 0xA0, p.Y)).ToList();
+            Assert.Equal(shifted, MarkersRaster(hud, HudViewport.For(1)));
+            Assert.Equal(shifted, FullRaster(hud, HudViewport.For(1)));
+        }
+    }
+
+    /// <summary>
     /// Every pixel painted with the exact grey of the retail heading line
     /// (<c>0x808080</c>, gEmitAngledLine.c:53), sorted by (Y, X).
     /// </summary>
