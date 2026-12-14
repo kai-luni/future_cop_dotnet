@@ -83,7 +83,7 @@ public sealed class ArmyTypeHandlerTests
         var world = new EnemyWorld(0, 0x100) { Table = AttackDefinitionLoader.LoadFromMission(bytes) };
         world.Random = () => 0x1234u;
         world.TransformPartVertex = (_, actor) => (actor.PositionX, actor.PositionY, actor.PositionZ);
-        world.OnTraceMapRay = (_, _) => 0;
+        world.OnTraceMapRay = (_, _, _) => 0;
         world.DefaultLineOfSightProbe = (_, _) => true;  // no terrain bound in this headless harness
         world.OnSpawnDirectShot = _ => 0;
         world.OnPlaySound = (_, _, _, _) => { };

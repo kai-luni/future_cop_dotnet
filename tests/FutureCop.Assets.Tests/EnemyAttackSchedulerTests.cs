@@ -26,7 +26,7 @@ public class EnemyAttackSchedulerTests
         env.TransformPartVertex = (_, _) => (0, 0, 0);
         env.OnPlaySound = (_, _, _, _) => { };
         env.OnSpawnDirectShot = shot ?? (_ => 1);
-        env.OnTraceMapRay = (_, _) => 0;
+        env.OnTraceMapRay = (_, _, _) => 0;
     }
 
     // func_80060238:156-158 (budget gate), 8004E80C.c:21-25.

@@ -70,10 +70,13 @@ public sealed partial class LevelScene
             var vertex = ArmySlotPartVertex(slot);
             return vertex ?? (actor.PositionX, actor.PositionY, actor.PositionZ);
         };
-        world.OnTraceMapRay = (actor, target) =>
+        // func_800684AC map ray of the fire path (8005F6E8.c:328, 398): retail traces from the
+        // muzzle pos that :191 just transformed to the target's +0x5C word, so the binding takes
+        // the start from the caller and only owns the far end.
+        world.OnTraceMapRay = (actor, target, from) =>
             MechCollision.Ray(
                 Map,
-                new Vec3(actor.Vec5CX, actor.Vec5CY, actor.Vec5CZ),
+                new Vec3(from.X, from.Y, from.Z),
                 new Vec3(target.Vec5CX, target.Vec5CY, target.Vec5CZ),
                 floors: true,
                 callerS1: unchecked((int)0x80000000)).Result;
