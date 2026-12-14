@@ -1522,8 +1522,8 @@ public sealed class PeriodicParticleEmitterTests
     /// submission-order ties, retail buckets the same 16-bit depth field
     /// (<c>0x03000000 | ((SZ3 - 0x100) &amp; 0xFFFF)</c>, <c>gDrawObjectPointTiles.c:228-232</c>) into
     /// <c>((depth - min) &gt;&gt; shift) + 1</c> and links each new packet in front of the bucket head,
-    /// so equal depths draw in reverse submission order. In this frame 63 of the 66 keys are distinct
-    /// and the three equal-key pairs lie on distinct 1x1 pixels, so neither tie-break moves a pixel.
+    /// so equal depths draw in reverse submission order. In this frame 65 of the 66 keys are distinct
+    /// and the one equal-key pair lies on distinct 1x1 pixels, so neither tie-break moves a pixel.
     /// </para>
     /// </summary>
     [ConftFact]
@@ -1541,9 +1541,9 @@ public sealed class PeriodicParticleEmitterTests
         Assert.All(tiles, t => Assert.Equal(LevelScene.PointTileOrderKey(t.Sz3), t.Key));
         Assert.All(tiles, t => Assert.Equal(1, t.Size));
 
-        Assert.Equal(63, tiles.Select(t => t.Key).Distinct().Count());
+        Assert.Equal(65, tiles.Select(t => t.Key).Distinct().Count());
         var ties = tiles.GroupBy(t => t.Key).Where(g => g.Count() > 1).ToList();
-        Assert.Equal(3, ties.Count);
+        Assert.Equal(1, ties.Count);
         foreach (var tie in ties)
         {
             Assert.Equal(2, tie.Count());
