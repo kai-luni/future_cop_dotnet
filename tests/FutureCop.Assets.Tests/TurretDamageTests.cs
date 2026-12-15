@@ -26,11 +26,11 @@ public sealed class TurretDamageTests
         short health = turret.Health;
         Assert.True(health > 0);
 
-        // The base's hit volume is the coordinate ShotHitsLinkedTurretBase builds from the type-11
-        // pose and model (LevelSceneShotCollision). Stand the walker behind that volume's centre on
-        // the firing axis so the trigger frame sees the projectile outside the volume and the flight
-        // of the following frames carries it onto the centre. The trigger frame runs no locomotion
-        // substeps, so the aim survives it; the projectile then flies normally.
+        // The base's hit volume is the coordinate the live type-11 base entity (CsacLinkedBaseEntity,
+        // gInitObjectFromDef.c:280-301) builds from this pose and model. Stand the walker behind that
+        // volume's centre on the firing axis so the trigger frame sees the projectile outside the
+        // volume and the flight of the following frames carries it onto the centre. The trigger frame
+        // runs no locomotion substeps, so the aim survives it; the projectile then flies normally.
         var baseCoord = CollisionCoord.FromModel(linked.BasePose.Tx, linked.BasePose.Ty, linked.BasePose.Tz,
             linked.BaseModel, basis: linked.BasePose.W);
         var (muzzleOffset, step) = SlotOneFrame();

@@ -190,6 +190,135 @@ public class LinkedPropTickResidualTests
     }
 
     /// <summary>
+    /// Item 1, Csac twin: <c>gInitObjectFromDef.c:280-301</c> spawns the type-11 base at
+    /// <c>obj +0x104</c> for a <c>Csac</c> type-8 record too, so the base is a second
+    /// <c>gSpawnQueuedEntity</c> member with its own id, list slot, model instance and message
+    /// traffic - not the pose <see cref="LinkedTurretPlacement.BasePose"/> the port drew. Shipped
+    /// CONFT record 21 (the team-2 start turret, gun Cobj 20 over base Cobj 21) spawns through the
+    /// production spawner; the base is linked in before its unit while the ids run unit N, base N+1
+    /// (<c>8004D4F8.c:54-59</c>), answers the frame's message 6 (<c>8002DEA8.c:91-96</c>), takes a
+    /// projectile contact of its own through the pair loop of
+    /// <see cref="LevelScene.DeliverShotContact"/> (<c>800623FC.c</c>), forwards the hit to the unit
+    /// (<c>8002DEA8.c:84-90</c>) and follows the unit's damage state
+    /// (<c>gHandleLinkedPropEntity.c:150-177</c>). As a pose it had none of that, so every assertion
+    /// below fails without the entity.
+    /// </summary>
+    [ConftFact]
+    public void ConftType8Turret_Type11BaseIsItsOwnWorldMember_TakesMessageTrafficAndForwardsHits()
+    {
+        var scene = new LevelScene(Mission) { EnableCsacSpawner = true };
+        scene.EnableMechMovement();
+        scene.EnableObjectives();
+        var spawner = scene.CsacSpawner!;
+        Assert.True(spawner.ApplyCommandById(21, CsacUnitSpawner.CommandQueueBurst, 1));
+        scene.AdvanceSoloFrame(RetailClock.LocomotionTicks, 1, 0, AnalogPad.Digital);
+        var unit = Assert.Single(spawner.SpawnedUnits, u => u.RecordId == 21);
+        var linked = Assert.IsType<LinkedTurretPlacement>(unit.LinkedTurret);
+        var baseEntity = Assert.IsType<CsacLinkedBaseEntity>(unit.LinkedBase);
+
+        // gInitObjectFromDef.c:285 (def.state = st) and :295-300: the base is built from the same
+        // record, so it carries the second Cobj, the same +0x92/+0x93 seed and the +0xB4 link.
+        Assert.Same(scene.ModelById(21), baseEntity.Model);
+        Assert.Same(unit, baseEntity.Parent);
+        Assert.Equal(unit.ModelUvOffset, baseEntity.ModelUvOffset);
+        Assert.Equal(0x11u, baseEntity.Flags & 0x11u);         // gInitType11Entity.c:141
+        Assert.Equal(0x200000u, baseEntity.Flags & 0x200000u); // gInitObjectFromDef.c:299
+        Assert.Equal(0x800000u, baseEntity.Flags & 0x800000u); // :300
+        Assert.Equal(0x800000u, unit.Flags & 0x800000u);       // :301
+        Assert.Equal(500, baseEntity.Health);                  // 8002A5F4.c:130, same record
+        Assert.Equal(0, baseEntity.RetireScript);               // def.zero: gInitEntityBase.c:108-114
+        Assert.Equal(0, baseEntity.DamageScript);
+        Assert.Equal(0, baseEntity.Message6Count);
+
+        // The base sits on the placement's own instance matrix (gInitType11Entity.c:160-186).
+        Assert.Equal((linked.BasePose.Tx, linked.BasePose.Ty, linked.BasePose.Tz),
+            (baseEntity.X, baseEntity.Y, baseEntity.Z));
+        Assert.Equal(linked.BasePose.W, baseEntity.Basis);
+
+        // gSpawnTargetableEntityId (8004D4F8.c:54-59): the unit takes its id first, the base follows
+        // with the next one and D_8009FA40 holds the base before its unit.
+        Assert.Equal(unit.RuntimeId + 1, baseEntity.RuntimeId);
+        int unitIndex = scene.Entities!.Units.ToList().IndexOf(unit);
+        Assert.True(unitIndex > 0);
+        Assert.Same(baseEntity, scene.Entities.Units[unitIndex - 1]);
+        Assert.NotEqual(0u, unit.Flags & LiveEntity.SpawnedUnitFlag);        // :59
+        Assert.Equal(0u, baseEntity.Flags & LiveEntity.SpawnedUnitFlag);
+
+        // The frame broadcast reaches the base: gBroadcastEntityMessage(6, dt, 0) over D_800A8F90.
+        var walker = scene.Walker!;
+        (walker.X, walker.Y, walker.Z) = (unit.X + 3000, unit.Y, unit.Z);
+        StepFrame(scene);
+        Assert.Equal(1, baseEntity.Message6Count);
+        Assert.Equal(1, unit.Message6Count);
+
+        // A projectile contact of its own: the base answers message 10 with 1 (its +0xB4 is the
+        // unit, not the payload, 8002DEA8.c:70-78), so the pair proceeds and message 11 forwards to
+        // the unit's gHandleLinkedPropEntity (:84-90).
+        Assert.Equal(1, baseEntity.HandleMessage(10, scene.Entities, new object()));
+        var coord = Assert.IsType<CollisionCoord>(baseEntity.PairCoord);
+        short health = unit.Health;
+        var shot = new ProjectileContact(0x1F, 25, 0, coord.X, coord.Z, coord.Y);
+        LevelScene.DeliverShotContact(scene.Entities, shot, coord);
+        Assert.True(shot.Health < 0, "the pair loop never reached the type-11 base");
+        Assert.Equal(health - 25, unit.Health);                // 8002AA1C.c:102-103 on the unit
+        Assert.Equal(unit.Health, baseEntity.Health);          // :160 obj->unk104->unk1C = obj->unk1C
+        Assert.Equal(LiveEntity.DamagedFlag, baseEntity.Flags & LiveEntity.DamagedFlag);
+
+        // Message 9 is swallowed while the +0xB4 link is set (8002DEA8.c:79-83).
+        Assert.Equal(0, baseEntity.HandleMessage(9, scene.Entities, new AreaHit(0, null, 10)));
+        Assert.Equal(health - 25, unit.Health);
+
+        // Message 4 marks the child slot always-active (gHandleLinkedPropEntity.c:171-177) before the
+        // unit's own base handler retires it; the sweep then frees the base through its mirrored
+        // negative health (8004CE04.c:59-60 -> 8004D598.c:54).
+        baseEntity.Flags &= ~LiveEntity.AlwaysActiveFlag;
+        Assert.Equal(1, unit.HandleMessage(4, scene.Entities, null));
+        Assert.Equal(LiveEntity.AlwaysActiveFlag, baseEntity.Flags & LiveEntity.AlwaysActiveFlag);
+    }
+
+    /// <summary>
+    /// Item 2: <c>gInitType11Entity.c:181-183</c> starts the base's own track from its model's clip
+    /// table and message 6 runs <c>gAdvanceAnimTrack</c> + <c>gSetModelFrame</c> on it
+    /// (<c>8002DEA8.c:91-96</c>). A base model that carries clips used to be refused outright, so
+    /// the step could never run. No shipped base model animates (every CONFT type-8 base is Cobj 21,
+    /// static), so shipped record 21 is re-authored with the animated Cobj 49 as its second model and
+    /// spawned through the production Csac spawner. Removing the step leaves <c>Elapsed</c> at 0.
+    /// </summary>
+    [ConftFact]
+    public void ConftType8Turret_AnimatedBaseModel_RunsItsOwnAnimationStepOnMessage6()
+    {
+        var scene = new LevelScene(Mission) { EnableCsacSpawner = true };
+        scene.EnableMechMovement();
+        scene.EnableObjectives();
+        var spawner = scene.CsacSpawner!;
+        var shipped = MissionEntities.Parse(File.ReadAllBytes(Mission)).Single(r => r.Id == 21 && r.Type == 8);
+        Assert.Equal(20, shipped.Model());                     // the gun
+        Assert.Equal(21, shipped.Model(1));                    // the type-11 base
+        Assert.Empty(scene.ModelById(21)!.AnimationClips);     // the shipped base is static
+        Assert.NotEmpty(scene.ModelById(49)!.AnimationClips);  // eleven frames, one clip
+
+        var record = shipped with
+        {
+            Id = 0x1F24,
+            Resources = new[] { new ResourceReference("Cobj", 20), new ResourceReference("Cobj", 49) },
+        };
+        var unit = Assert.IsType<SpawnedCsacUnit>(spawner.TrySpawn(spawner.Register(record)!, 1));
+        Assert.IsType<LinkedTurretPlacement>(unit.LinkedTurret);
+        var baseEntity = Assert.IsType<CsacLinkedBaseEntity>(unit.LinkedBase);
+        Assert.Same(scene.ModelById(49), baseEntity.Model);
+        var anim = Assert.IsType<UnitAnimation>(baseEntity.Animation);
+        Assert.True(anim.IsAnimated);
+
+        var walker = scene.Walker!;
+        (walker.X, walker.Y, walker.Z) = (unit.X, unit.Y, unit.Z);
+        int elapsed = anim.Track.Elapsed;
+        int frames = baseEntity.Message6Count;
+        StepFrame(scene);
+        Assert.Equal(frames + 1, baseEntity.Message6Count);
+        Assert.Equal(elapsed + RetailClock.LocomotionTicks, anim.Track.Elapsed);   // 8002DEA8.c:91-96
+    }
+
+    /// <summary>
     /// Item 3: <c>gTransformPartVertex.c:86</c> indexes <c>model-&gt;parts[part]</c> - byte
     /// <c>part</c> of the 4DGI word at model +0x30 - with no bounds check, so an out-of-range part-1
     /// index makes retail transform an undefined vertex out of adjacent memory. The port used to
