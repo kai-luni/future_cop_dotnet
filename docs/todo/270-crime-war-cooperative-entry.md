@@ -25,8 +25,9 @@ starts the selected Crime War mission through the module loader (the "CW" direct
 func_800833A8, not the Precinct Assault "PA" one), the hub list body draws the state markers, the level
 badge and the progress bar of func_8007B460, and the progress window growth of func_800782EC is
 reachable from a started Crime War mission. `task/1220-270` adds the two-player *frame*: a started
-cooperative mission now presents the one shared view of its `+0x5C == 0` session instead of the
-Precinct Assault split sub-screens. Still open: the front-end movie player (so `cwrules.wve` is
+cooperative mission renders both split sub-screens by the player-count rule of
+`gRunScreenModule.c:80`, and its `+0x5C == 0` mode word only drops the Precinct Assault score block
+(`gDrawInGameHud.c:213`). Still open: the front-end movie player (so `cwrules.wve` is
 requested and reported, never played), four Crime War levels whose first walker actor `LevelScene`
 rejects, and Kai's playtest bullet (see `## Open`).
 
@@ -159,53 +160,68 @@ time without `--no-build`):
 Full suites at this head: Assets 5250 / 0 / 0 exit 0, Gpu 144 / 0 / 0 exit 0, `FcMainMenu` builds with
 0 warnings / 0 errors. No golden vector was re-pinned.
 
-### `task/1220-270`: the single-view two-player frame
+### `task/1220-270`: the two-player Crime War frame
 
-- `tools/FcMainMenu/MenuFlow.cs` (`SplitView`, new): the view layout of a two-player frame follows
-  `gGameSession->unk5C` (`D_8009FA94` + 0x5C), not the joined player count. It is 1 in Precinct Assault
-  (`gSelectPrecinctAssault1P.c:57`, `gSelectPrecinctAssault2P.c:52`) and 0 in Crime War
-  (`gSelectCrimeWar2P.c:54`), which is the same word the hub uses to pick the no-split two-player
-  descriptor `D_800A3868` instead of `D_800A3898` (`gSetupFrontEndMenus.c:180-188`). `RenderLevelViews`
-  therefore runs `Level.RenderSplit(Camera, SecondCamera)` only for `+0x5C == 1` and the one shared
-  full-width view (`LevelScene.Render`, OFX 0xA0, 0x140 columns) for `+0x5C == 0`; the split
-  sub-screens are the two draw areas of `gSubmitRenderFrame.c:251-289` that the split frame opens with
-  its two `gEndSubScreenFrame` calls (`gRunSessionFrame.c:275,313`).
-- `tools/FcMainMenu/MenuFlow.cs` (`Advance`): every two-player session still drives
+- `tools/FcMainMenu/MenuFlow.cs` (`SplitView`): the view layout follows the player count and nothing
+  else. `gPlayerCount == 2` dispatches `gRunSessionFrame` instead of `gRunSoloSessionFrame`
+  (`gRunGameFrameLoop.c:130-134`), that frame runs both sub-screens unconditionally (`:236-313`), each
+  sub-screen opens a 0xA0-wide draw area over the two-player geometry of
+  `gSetGeomOffsetAndH((gPlayerCount == 1) ? 0xA0 : 0x50, 0x78, 0x200)` (`gRunScreenModule.c:80`,
+  `gSubmitRenderFrame.c:251-290`), and `gDrawInGameHud.c:210-211` draws the centre divider for
+  `gPlayerCount >= 2`. `RenderLevelViews` therefore runs `Level.RenderSplit(Camera, SecondCamera)` for
+  every two-player session, Crime War included; the joined-one-player frame keeps
+  `LevelScene.Render` (OFX 0xA0, 0x140 columns).
+- The `+0x5C` word (`D_8009FA94` + 0x5C, `gGameSession->unk5C`) is the game-mode word, not a layout
+  flag: 0 in Crime War (`gSelectCrimeWar2P.c:54`), 1 in Precinct Assault
+  (`gSelectPrecinctAssault1P.c:57`, `gSelectPrecinctAssault2P.c:52`). The frame's own reads are the
+  pause/map gate `gRunSessionFrame.c:207,211` (a Crime War map freezes both players together,
+  `flags |= 0x20`) and the pause sound's owner `:327`; `MenuFlow.Advance` keeps
+  `FrontEnd.Session.Split` for exactly those two gates (`:208`, `gApplyPlayerResupply.c:138`), never
+  for the layout. `gDrawInGameHud.c:213` is the third reader - `mode != 1` returns before the score
+  plates, which `HudDraw` ports as its `session.Mode != 1` gate.
+- `tools/FcMainMenu/MenuFlow.cs` (`Advance`): every two-player session drives
   `Level.AdvanceSplitFrame`, i.e. both game records are stepped and both pad words decoded
-  (`gRunSessionFrame.c:184-187`); the simulation block `:216-231` carries no `+0x5C` term, only the
-  pause/map gate `:207,211` and the pause sound `:327` read the session word. The old code named that
-  variable `split` although it only meant "a second player joined".
+  (`gRunSessionFrame.c:184-187`); the simulation block `:216-231` carries no `+0x5C` term. The old
+  code named that variable `split` although it only meant "a second player joined".
 - `tools/FcMainMenu/MenuFlow.cs` (`PaintLevelHud`, unchanged): `gDrawInGameHud` has no `+0x5C` layout
   branch - its only read of the session word is the score-block return at `:213`, already modelled -
   so both game records keep drawing their own slot's HUD (`gDrawInGameHud.c:207,210,229`), and the
   port keeps `HudViewport.For(side)` for both passes.
-- `tests/FutureCop.Assets.Tests/CrimeWarSingleViewFrameTests.cs` (new, 2 `[RetailFact]`s): the
+- `tests/FutureCop.Assets.Tests/CrimeWarSingleViewFrameTests.cs` (`CrimeWarSplitFrameTests`, 2
+  `[RetailFact]`s; the file name is the one this todo created, the class now names what it proves): the
   production path main menu Down -> cooperative setup -> non-split hub -> row 0 -> loadout ->
-  `CW/M2C.MIS` -> three `Advance` frames -> `RenderScene`. `StartedCooperativeMission…` asserts
-  players 2 / split 0 / second player joined, then that both `RenderSplit` pass records stay null
-  (no sub-screen pass) while the shared view drew (`VisibleCells > 0`, `TilePackets > 0`, a non-black
-  frame). `SplitSessionWordKeepsTheTwoSubScreenPasses` renders the identical frame with the session
-  word set to 1 and gets both pass records back, so the gate reads `+0x5C` and not the player count.
+  `CW/M2C.MIS` -> three `Advance` frames -> `RenderScene`. `StartedCooperativeMission…` asserts players
+  2 / mode word 0 / second player joined, then both `RenderSplit` pass records with the two-player
+  geometry (pass 0 at OFX 0x50 over columns [0, 0xA0), pass 1 with draw offset 0xA0 over [0xA0, 0x140)),
+  lit pixels in both halves of the presented frame, and the HUD gate: `ScoreSession` gives `Mode` 0 and
+  `HudDraw.Draw` emits no score plate while the same block with `Mode` 1 emits plate and number
+  (`gDrawInGameHud.c:213`). `ModeWordDoesNotChangeTheSubScreenPasses` flips `Session.Split` to 1 on the
+  started Crime War mission and gets the identical two passes back, so the layout reads the player
+  count and not the word.
 
-Full suites at this head: Assets 5302 / 0 / 0 exit 0 (the two new tests included), Gpu 144 / 0 / 0 exit
-0; no golden vector was re-pinned.
+Full suites at this head (measured in the rework worktree `task/1220-270fix`, base `986e2a9`): Assets
+5308 / 0 / 0 exit 0 (the two new tests included), Gpu 144 / 0 / 0 exit 0; no golden vector was
+re-pinned.
 
-Measured mutation (old player-count gate `Level!.SecondPlayer is not null` as the render condition;
-`sha256sum` of `MenuFlow.cs` `bcdde39e…e491c57b` before and after, rebuilt without `--no-build` each
-time): filter `FullyQualifiedName~CrimeWarSingleViewFrameTests` gives 2 passed / 0 failed before, **1
-failed / 1 passed** with the mutation (`Assert.Null() Failure: Value is not null` on
-`LastSplitPasses[0]`), and 2 passed / 0 failed after the byte-identical restore. Precinct Assault
-split-screen tests (`SplitScreenViewTests`, `SplitScreenFrameDriverTests`, `SplitSinkTests`,
+Measured mutation (the reverted gate `Level?.SecondPlayer is not null && FrontEnd.Session.Split != 0`
+as the render condition; `sha256sum` of `MenuFlow.cs` `20507861…874389` before and after, rebuilt
+without `--no-build` each time): filter `FullyQualifiedName~CrimeWarSplitFrameTests` gives 2 passed / 0
+failed before, **2 failed / 0 passed** with the mutation (`Assert.NotNull() Failure: Value is null` on
+`LastSplitPasses[0]` in both tests), and 2 passed / 0 failed after the byte-identical restore. Precinct
+Assault split-screen tests (`SplitScreenViewTests`, `SplitScreenFrameDriverTests`, `SplitSinkTests`,
 `HudLiveFeedTests`' two-player cases) stay green unchanged; no golden vector was re-pinned.
 
 ## Open
 
-- The two-player Crime War *frame* is now single-view (`task/1220-270`, see `## Implementation`), but
-  nothing of the campaign beyond that frame is claimed: objectives, mission flow,
-  `gPlayCrimeWarMissionMovies` and the radar's other-side record of `gDrawRadarMarkers.c:114` (ported in
-  todo 96) stay outside this entry. The frame's own pause/map path
-  (`gRunSessionFrame.c:207,211,327`) and the per-view text banner (`:249-260,286-297`) are not part of
-  the port's scene path.
+- The two-player Crime War frame is split, like Precinct Assault (`task/1220-270`, see
+  `## Implementation`): the layout is chosen by the player count (`gRunScreenModule.c:80`,
+  `gRunGameFrameLoop.c:130-134`), so both sub-screens of `gRunSessionFrame.c:236-313` run, while the
+  `+0x5C == 0` mode word keeps only its three frame reads (the both-players pause of `:207,211`, the
+  pause sound of `:327` and the score-block return of `gDrawInGameHud.c:213`). Nothing of the campaign
+  beyond that frame is claimed: objectives, mission flow, `gPlayCrimeWarMissionMovies` and the radar's
+  other-side record of `gDrawRadarMarkers.c:114` (ported in todo 96) stay outside this entry. The
+  frame's per-view text banner (`gRunSessionFrame.c:249-260,286-297`) is not part of the port's scene
+  path.
 - Four of the eight Crime War levels (`m3a`, `ov`, `m1a1`, `m4a1`; measured with `LevelScene` +
   `EnableMechMovement`) stop on `InvalidDataException: Actor N has no supported WALK spawn record`;
   `m2c`, `m3b`, `un` and `lax1` start. That is a spawn-table gap of the level loader, not of this

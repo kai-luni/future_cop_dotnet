@@ -5,15 +5,17 @@ using Xunit;
 namespace FutureCop.Assets.Tests;
 
 /// <summary>
-/// The two-player frame of a Crime War session through the live menu: <c>gSelectCrimeWar2P.c:53-54</c>
-/// leaves <c>gGameSession-&gt;unk5C</c> (<c>D_8009FA94</c> + 0x5C) at 0, and the front end registers the
-/// no-split two-player descriptor <c>D_800A3868</c> for it (<c>gSetupFrontEndMenus.c:180-188</c>), so
-/// the started mission must present one shared view instead of the two sub-screens of
-/// <c>gRunSessionFrame.c:236-313</c> that a +0x5C == 1 session draws (<c>gSubmitRenderFrame.c:251-289</c>).
-/// The session frame still steps both game records: <c>:216-231</c> carries no +0x5C term, only the
-/// pause/map gate <c>:207,211</c> and the pause sound <c>:327</c> read the session word.
+/// The two-player frame of a Crime War session through the live menu. <c>gSelectCrimeWar2P.c:53-54</c>
+/// leaves <c>gGameSession-&gt;unk5C</c> (<c>D_8009FA94</c> + 0x5C) at 0, but that word is the game-mode
+/// word, not a view-layout flag: 0 is Crime War and 1 is Precinct Assault, which is the value
+/// <c>gDrawInGameHud.c:213</c> tests for the score block. The view layout follows the player count -
+/// <c>gRunGameFrameLoop.c:130-134</c> dispatches <c>gRunSessionFrame</c> on <c>gPlayerCount</c> 2, that
+/// frame runs both sub-screens (<c>:236-313</c>), each opens a 0xA0-wide draw area on the two-player
+/// geometry of <c>gSetGeomOffsetAndH(0x50, 0x78, 0x200)</c> (<c>gRunScreenModule.c:80</c>,
+/// <c>gSubmitRenderFrame.c:251-290</c>) and <c>gDrawInGameHud.c:210-211</c> draws the centre divider -
+/// so a started cooperative mission must render both sub-screens exactly like Precinct Assault.
 /// </summary>
-public class CrimeWarSingleViewFrameTests
+public class CrimeWarSplitFrameTests
 {
     private const uint Down = 116, Enter = 36, P2Ready = 43;
     private const double FrameSeconds = 1.0 / 60.0;
@@ -55,59 +57,148 @@ public class CrimeWarSingleViewFrameTests
         return flow;
     }
 
+    private static byte[] RenderFrame(MenuFlow flow)
+    {
+        var bgrx = new byte[LevelScene.Width * LevelScene.Height * 4];
+        flow.RenderScene(bgrx, 1);
+        return bgrx;
+    }
+
+    /// <summary>Lit pixels of the BGRX frame in the column range [<paramref name="x0"/>, <paramref name="x1"/>).</summary>
+    private static int NonBlankPixels(byte[] bgrx, int x0, int x1)
+    {
+        int n = 0;
+        for (int y = 0; y < LevelScene.Height; y++)
+            for (int x = x0; x < x1; x++)
+            {
+                int o = (y * LevelScene.Width + x) * 4;
+                if ((bgrx[o] | bgrx[o + 1] | bgrx[o + 2]) != 0) n++;
+            }
+        return n;
+    }
+
     /// <summary>
-    /// Production path: a real two-player Crime War mission renders the one shared view of its
-    /// +0x5C == 0 session. <see cref="LevelScene.RenderSplit"/> records one pass per sub-screen, so
-    /// both records stay empty while the shared view still draws the level across the full frame.
+    /// Production path: a served two-player Crime War mission draws both sub-screens of
+    /// <c>gRunSessionFrame.c:236-313</c>, like the two-player Precinct Assault frame, and its
+    /// <c>+0x5C == 0</c> mode word only removes the Precinct Assault score block
+    /// (<c>gDrawInGameHud.c:213</c>) - it must not change the view layout.
     /// </summary>
     [RetailFact]
-    public void StartedCooperativeMissionRendersOneSharedViewInsteadOfTheSplitSubScreens()
+    public void StartedCooperativeMissionRendersBothSplitSubScreens()
     {
         string frontEnd = FrontEndPath()!;
         var flow = StartedCooperativeMission(frontEnd);
         var level = Assert.IsType<LevelScene>(flow.Level);
 
-        // gSelectCrimeWar2P.c:53-54: players = 2, split = 0, and the mission really joined P2.
+        // gSelectCrimeWar2P.c:53-54: players = 2, mode word 0, and the mission really joined P2.
         Assert.Equal(2, flow.FrontEnd.Session.Players);
         Assert.Equal(0, flow.FrontEnd.Session.Split);
         Assert.NotNull(level.SecondPlayer);
 
         for (int i = 0; i < 3; i++) flow.Advance(FrameSeconds);
-        Assert.NotNull(level.SecondPlayer);           // the frame still steps both game records
+        var bgrx = RenderFrame(flow);
 
-        var bgrx = new byte[LevelScene.Width * LevelScene.Height * 4];
-        flow.RenderScene(bgrx, 1);
+        // gRunGameFrameLoop.c:130-134 -> gRunSessionFrame.c:236-313: both sub-screens run.
+        var first = level.LastSplitPasses[0];
+        var second = level.LastSplitPasses[1];
+        Assert.NotNull(first);
+        Assert.NotNull(second);
+        Assert.Equal(0, first!.Pass.Player);
+        Assert.Equal(1, second!.Pass.Player);
+        foreach (var pass in new[] { first, second })
+        {
+            // gSetGeomOffsetAndH(0x50, 0x78, 0x200) and the 0xA0-wide sub-screen column range.
+            Assert.Equal(2, pass.Pass.PlayerCount);
+            Assert.Equal(LevelScene.SplitOfx, pass.Pass.Ofx);
+            Assert.True(pass.VisibleCells > 0, $"sub-screen {pass.Pass.Player} culled every cell");
+            Assert.True(pass.TilePackets > 0, $"sub-screen {pass.Pass.Player} emitted no tile packet");
+        }
+        // gSubmitRenderFrame.c:251-290: sub-screen 1 is drawn with the +0xA0 offset into [0xA0, 0x140).
+        Assert.Equal(0, first.Pass.OffsetX);
+        Assert.Equal(0, first.Pass.ClipX0);
+        Assert.Equal(0xA0, first.Pass.ClipX1);
+        Assert.Equal(0xA0, second.Pass.OffsetX);
+        Assert.Equal(0xA0, second.Pass.ClipX0);
+        Assert.Equal(0x140, second.Pass.ClipX1);
 
-        // No sub-screen pass ran: RenderSplit fills both records (gRunSessionFrame.c:236-313).
-        Assert.Null(level.LastSplitPasses[0]);
-        Assert.Null(level.LastSplitPasses[1]);
-        // The single shared view did draw the level, over the full 0x140-wide frame (OFX 0xA0 pass).
-        Assert.True(level.VisibleCells > 0);
-        Assert.True(level.TilePackets > 0);
-        Assert.Contains(bgrx, b => b != 0);
+        // Both halves of the presented frame carry the level, not just the left one.
+        Assert.True(NonBlankPixels(bgrx, 0, 0xA0) > 1000, "left sub-screen is empty");
+        Assert.True(NonBlankPixels(bgrx, 0xA0, 0x140) > 1000, "right sub-screen is empty");
 
-        // The second player stayed a live entity of the shared view.
-        Assert.Equal(2, level.HudGlobals(flow.Globals).PlayerCount);
+        // The mode word 0 keeps the C's HUD behaviour: no Precinct Assault score block
+        // (gDrawInGameHud.c:213 returns before the score plates), and the same block with mode 1
+        // does draw it. Nothing about it is a layout switch.
+        var live = level.ScoreSession(flow.Session);
+        Assert.Equal(0, live.Mode);
+        var cw = HudCalls(flow, level, live);
+        Assert.DoesNotContain(cw, c => IsScoreBox(c));
+        var pa = HudCalls(flow, level, live with { Mode = 1 });
+        Assert.Contains(pa, c => IsScoreBox(c) && c.Kind == "TEXT");
+        Assert.Contains(pa, c => IsScoreBox(c) && c.Kind == "RECT");
     }
 
     /// <summary>
-    /// The counterpart on the same frame driver: with the session word at 1 (<c>+0x5C == 1</c>, the
-    /// Precinct Assault value of <c>gSelectPrecinctAssault2P.c:52</c>) the identical two-player frame
-    /// runs both sub-screen passes again. It pins that the layout follows the session word and not the
-    /// joined player, the reading the old player-count gate got wrong.
+    /// The counterpart on the same started mission: flipping the session word to 1
+    /// (<c>gSelectPrecinctAssault2P.c:52</c>, the Precinct Assault value) leaves the same two
+    /// sub-screen passes with the same geometry, so the layout reads the player count and not the
+    /// word. gRunSessionFrame.c:216-231 has no +0x5C term; only the pause/map gate <c>:207,211</c>
+    /// and the pause sound <c>:327</c> read it.
     /// </summary>
     [RetailFact]
-    public void SplitSessionWordKeepsTheTwoSubScreenPasses()
+    public void ModeWordDoesNotChangeTheSubScreenPasses()
     {
         string frontEnd = FrontEndPath()!;
         var flow = StartedCooperativeMission(frontEnd);
         var level = Assert.IsType<LevelScene>(flow.Level);
         for (int i = 0; i < 3; i++) flow.Advance(FrameSeconds);
 
+        RenderFrame(flow);
+        var crimeWarPass = level.LastSplitPasses[0];
+        Assert.NotNull(crimeWarPass);
+
         flow.FrontEnd.Session.Split = 1;              // gSelectPrecinctAssault2P.c:52
-        flow.RenderScene(new byte[LevelScene.Width * LevelScene.Height * 4], 1);
+        RenderFrame(flow);
 
         Assert.NotNull(level.LastSplitPasses[0]);
         Assert.NotNull(level.LastSplitPasses[1]);
+        Assert.Equal(crimeWarPass!.Pass, level.LastSplitPasses[0]!.Pass);
+    }
+
+    private readonly record struct Call(string Kind, int X, int Y, int Width, int Height, string Text);
+
+    private static List<Call> HudCalls(MenuFlow flow, LevelScene level, HudSession session)
+    {
+        var device = new HudCallLog();
+        HudDraw.Draw(device, flow.BuildHud(0), session, level.HudGlobals(flow.Globals));
+        return device.Calls;
+    }
+
+    /// <summary>
+    /// The score plate and its number of <c>gDrawInGameHud.c:216-243</c>: the first player's plates
+    /// sit at doubled y 0x28 and y 0x40, so the score box is the one at screen row 20.
+    /// </summary>
+    private static bool IsScoreBox(Call call) => call.Y == 20;
+
+    /// <summary>
+    /// An <see cref="IHudDevice"/> that keeps each call's screen position. Only the presence of the
+    /// gated score calls matters here, so the glyph metrics are a fixed advance.
+    /// </summary>
+    private sealed class HudCallLog : IHudDevice
+    {
+        public List<Call> Calls { get; } = new();
+
+        public void Marker() { }
+        public void SlotsBar(HudPlayerBlock player, HudGlobals globals) { }
+        public void Bar(int x, int y, int intensity, int p3, int p4, int p5, int flag) { }
+        public void TargetPass() { }
+        public void Markers() { }
+
+        public void Rect(uint colour, int x, int y, int w, int h, int blend) =>
+            Calls.Add(new Call("RECT", x >> 1, y >> 1, w >> 1, h >> 1, string.Empty));
+
+        public void Text(string text, int x, int y, int colour) =>
+            Calls.Add(new Call("TEXT", x, y, 0, 0, text));
+
+        public int TextWidth(string text) => text.Length * 8;
     }
 }
