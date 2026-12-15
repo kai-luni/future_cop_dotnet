@@ -64,7 +64,7 @@ public sealed class MuzzleEffectGeometryTests
 
         void Draw(string name, int dt)
         {
-            if (dt != 0) Assert.True(ring.Advance(dt));
+            if (dt != 0) Assert.True(ring.Advance(dt, 0, NoGroundMarker));
             var queue = DrawQueue(scene);
             queue.Clear();
             InvokeScene(scene, "QueueFlatRing", ring, matrix, 0);
@@ -154,6 +154,12 @@ public sealed class MuzzleEffectGeometryTests
 
     private const BindingFlags SceneMembers = BindingFlags.Instance | BindingFlags.NonPublic;
 
+    /// <summary>
+    /// A func_8006D520 stand-in for the effect-geometry cases: those compare the node's own state and
+    /// packets, not the contact field the marker applies.
+    /// </summary>
+    private static void NoGroundMarker(DomeMuzzleEffect effect) { }
+
     private static IList DrawQueue(LevelScene scene) =>
         (IList)typeof(LevelScene).GetField("_drawQueue", SceneMembers)!.GetValue(scene)!;
 
@@ -186,7 +192,7 @@ public sealed class MuzzleEffectGeometryTests
         Assert.True(amount > 0);
         for (int frames = 1; frames <= fadeSource[0x42] / amount; frames++)
         {
-            Assert.True(effect.Advance(dt));
+            Assert.True(effect.Advance(dt, 0, NoGroundMarker));
             int RgbAt(int offset) =>
                 Math.Max(0, fadeSource[offset] - frames * amount)
                 | (Math.Max(0, fadeSource[offset + 1] - frames * amount) << 8)
@@ -195,7 +201,60 @@ public sealed class MuzzleEffectGeometryTests
             Assert.Equal((uint)RgbAt(0x45), effect.OuterColour);
         }
         Assert.Equal(0u, effect.InnerColour | effect.OuterColour);
-        Assert.False(effect.Advance(dt));
+        Assert.False(effect.Advance(dt, 0, NoGroundMarker));
+    }
+
+    /// <summary>
+    /// Todo 252 item 6: the three func_8006D520 calls of gTickEffectNodes and their <c>+0x2E</c> gate,
+    /// pinned on the shipped row-1 cell-event record. :116 calls the marker on the tick the colour
+    /// drain retires the node, :144 every fourth frame of D_8009FA50 and :146 once more when the
+    /// width reaches the record's limit after moving (<c>+0x9A != +0x12</c>).
+    /// </summary>
+    [ConftFact]
+    public void TheEffectNodeGatesAndCallsTheGroundMarkerOnEachOfItsThreeSites()
+    {
+        var shipped = EnemySpawnTable.ResolveRecord(File.ReadAllBytes(Mission()), 1, 0xAA)!;
+        int hits = 0;
+        void Marker(DomeMuzzleEffect effect) => hits++;
+        short S16(SpawnTableRecord source, int offset) =>
+            BinaryPrimitives.ReadInt16LittleEndian(source.Payload.AsSpan(offset));
+        int dt = RetailClock.TicksPerFrame;
+
+        // :144 - the fourth frame of D_8009FA50 only, and not at all while +0x2E is 0.
+        var cadence = new DomeMuzzleEffect(shipped, null, 0, 0, 0) { Strength = 0x12C };
+        foreach (int counter in new[] { 0, 1, 2 })
+            Assert.True(cadence.Advance(dt, counter, Marker));
+        Assert.Equal(0, hits);
+        Assert.True(cadence.Advance(dt, 3, Marker));
+        Assert.Equal(1, hits);
+        cadence.Strength = 0;
+        Assert.True(cadence.Advance(dt, 3, Marker));
+        Assert.Equal(1, hits);
+
+        // :115-118 - the drain of all six colour bytes retires the node and applies the field once.
+        byte[] quick = (byte[])shipped.Payload.Clone();
+        BinaryPrimitives.WriteInt16LittleEndian(quick.AsSpan(0x48), 0x10);
+        BinaryPrimitives.WriteInt16LittleEndian(quick.AsSpan(0x38), short.MaxValue);
+        var fast = shipped with { Payload = quick };
+        var drained = new DomeMuzzleEffect(fast, null, 0, 0, 0) { Strength = 0x12C };
+        hits = 0;
+        Assert.False(drained.Advance(0x100, 0, Marker));
+        Assert.Equal(1, hits);
+        var spent = new DomeMuzzleEffect(fast, null, 0, 0, 0) { Strength = 0 };
+        hits = 0;
+        Assert.False(spent.Advance(0x100, 0, Marker));
+        Assert.Equal(0, hits);
+
+        // :145-148 - the width reaches the limit on its first growth step, which differs from the
+        // width +0x9A still holds, so the retiring tick calls the marker a second time.
+        int width = S16(shipped, 0x4C);
+        byte[] capped = (byte[])shipped.Payload.Clone();
+        BinaryPrimitives.WriteInt16LittleEndian(capped.AsSpan(0x38), (short)(width + ((S16(shipped, 0x34) * dt) >> 8)));
+        var grown = new DomeMuzzleEffect(shipped with { Payload = capped }, null, 0, 0, 0) { Strength = 0x12C };
+        hits = 0;
+        Assert.False(grown.Advance(dt, 0, Marker));
+        Assert.Equal(1, hits);
+        Assert.Equal(grown.Size, grown.PreviousWidth);
     }
 
     private static void AdvanceOneSoloFrame(LevelScene scene) =>

@@ -144,9 +144,24 @@ public sealed partial class LevelScene
     }
 
     private readonly Dictionary<int, Dictionary<byte, SpawnTableRecord>> _effectBanks = new();
-    private readonly Dictionary<byte, DomePatchMesh?> _domeMeshCache = new();
+    private readonly Dictionary<(int Row, byte Column), DomePatchMesh?> _domeMeshCache = new();
     private readonly List<DomeMuzzleEffect> _domeMuzzleEffects = new();
     private const ushort GreyAdditivePage = 0x13E; // gFinishLevelLoad.c:91-103
+
+    /// <summary>
+    /// One func_8006D520 call of the last tick: the node and the words of the flat branch it asked
+    /// for (gDrawGroundMarker.c:131-134).
+    /// </summary>
+    internal readonly record struct GroundMarkerCall(int Row, byte Column, int Strength, int Radius,
+        int DeadZone);
+
+    /// <summary>
+    /// The func_8006D520 calls of the last <see cref="AdvanceEnemyMuzzleEffects"/>, in tick order
+    /// (gTickEffectNodes.c:116, :144 and :146). Diagnostic surface for the tests: the shipped
+    /// weapon cell event carries a negative field radius, so its marker calls reach no candidate
+    /// and only the call itself is observable.
+    /// </summary>
+    internal List<GroundMarkerCall> LastGroundMarkerCalls { get; } = new();
 
     /// <summary>
     /// Resolves D_800A7040[<paramref name="row"/>][<paramref name="column"/>] with the raw payload,
@@ -169,22 +184,97 @@ public sealed partial class LevelScene
     // The enemy-fire tick both appends them and increments their age by fireTicks.
     private void AdvanceEnemyMuzzleEffects(int dt, int fireTicks)
     {
-        if (dt > 0) _domeMuzzleEffects.RemoveAll(effect => !effect.Advance(dt));
-        if (fireTicks <= 0 || _enemyFire is not { MuzzleEffectCount: > 0 } fire) return;
-        foreach (var effect in fire.MuzzleEffects)
+        if (dt > 0)
         {
-            if (effect.Age != fireTicks) continue;
-            byte column = (byte)effect.Column;
-            var record = ResolveEffectRecord(0, column);
-            if (record is not { Kind: SpawnTableEntry.KindDomeMeshEffect, Payload.Length: >= 0x54 })
-                continue;
-            if (!_domeMeshCache.TryGetValue(column, out var mesh))
+            // gTickEffectNodes.c:116/:144/:146 read the node's sub-block word +0x2E through the live
+            // source record the spawn installed at +0x20 (gSpawnObjectFromTable.c:347), so a stored
+            // cell-event value changes the gate of a node that is already alive.
+            if (_spawnFactory is { } factory)
+                foreach (var effect in _domeMuzzleEffects)
+                    effect.Strength = factory.GetCell(effect.Row, effect.Column) is { } cell
+                        ? cell.Unk2E
+                        : effect.Strength;
+            LastGroundMarkerCalls.Clear();
+            // D_8009FA50: the port increments its one counter in the particle pass, which runs after
+            // this tick in the same frame, so the value is the previous round's count; the cadence
+            // of :144 stays every fourth frame with that single-frame phase offset.
+            if (_domeMuzzleEffects.Count > 0)
             {
-                mesh = DomePatchMesh.FromEffectRecord(record);
-                _domeMeshCache.Add(column, mesh);
+                int frame = unchecked((int)SpawnFactory.ParticlePoolState.FrameCounter);
+                _domeMuzzleEffects.RemoveAll(effect => !effect.Advance(dt, frame, DrawGroundMarker));
             }
-            _domeMuzzleEffects.Add(new DomeMuzzleEffect(record, mesh, effect.X, effect.Y, effect.Z));
         }
+        if (fireTicks > 0 && _enemyFire is { MuzzleEffectCount: > 0 } fire)
+        {
+            foreach (var effect in fire.MuzzleEffects)
+            {
+                if (effect.Age != fireTicks) continue;
+                byte column = (byte)effect.Column;
+                var record = ResolveEffectRecord(0, column);
+                if (record is not { Kind: SpawnTableEntry.KindDomeMeshEffect, Payload.Length: >= 0x54 })
+                    continue;
+                _domeMuzzleEffects.Add(new DomeMuzzleEffect(record, DomeMeshOf(record), effect.X,
+                    effect.Y, effect.Z));
+            }
+        }
+    }
+
+    /// <summary>
+    /// The player half of the bucket-2 node list: a weapon's kind-0x5C spawn goes through
+    /// gSpawnTypeAtOwner into gSpawnDomeMeshEffect (gSpawnObjectFromTable.c:322-324), so it is a node
+    /// of <c>D_800A1070[2]</c> (gPrependSpawnNodeByKind.c:41-49) that gRunSceneListPasses ticks with
+    /// gTickEffectNodes, and nothing in retail keeps it out of that tick because a player fired it.
+    /// The node's position is the spawn position, the words 9..11 of the placement
+    /// gSpawnObjectFromTable.c:386-388 copies into the object. The tick of the frame runs before the
+    /// fire, so the node is first stepped in the next frame.
+    /// </summary>
+    private void AddCellEventNode(byte column, int x, int y, int z)
+    {
+        var record = ResolveEffectRecord(1, column);
+        if (record is not { Kind: SpawnTableEntry.KindDomeMeshEffect, Payload.Length: >= 0x54 }) return;
+        _domeMuzzleEffects.Add(new DomeMuzzleEffect(record, DomeMeshOf(record), x, y, z));
+    }
+
+    private DomePatchMesh? DomeMeshOf(SpawnTableRecord record)
+    {
+        if (_domeMeshCache.TryGetValue((record.Row, record.Column), out var cached)) return cached;
+        var mesh = DomePatchMesh.FromEffectRecord(record);
+        _domeMeshCache.Add((record.Row, record.Column), mesh);
+        return mesh;
+    }
+
+    /// <summary>
+    /// func_8006D520 gDrawGroundMarker (gDrawGroundMarker.c:88-138): the node's contact field, the
+    /// reader the cell-event word of gWriteCellEventValue finally reaches. The centre is the node's
+    /// own translation (<c>base + 0x24</c>; gResolveNodeTransform.c:57,79,100 answers the caller's
+    /// own block while the record's +0x32 has no 0x100 bit, and gSpawnObjectFromTable.c:386-388
+    /// writes that block's words 9..11 from the placement), the strength is <c>+0x2E</c> (:103,
+    /// :131), the radius <c>(+0x12 + +0x70) &lt;&lt; 4</c> - doubled under flags bit 0x10 - and the
+    /// flat branch's inner dead zone <c>+0x9A &lt;&lt; 4</c> (:131-134), banded mode 2 under bit 0x40.
+    /// Colour: the object's +0x10 flags byte selects D_8009FA58 / D_8009FA5C for bits 8 / 0x10 and
+    /// the link's +0x04 otherwise (:115-129). An installed row-1 cell never carries those bits
+    /// (gInstallSpawnRecord clears the cell's low byte, 8003C404.c:57, and row 1 only adds bit 1),
+    /// and the port's node keeps no link, so the source word both branches publish is 0.
+    /// The tilted cone branch (:95-107) is not ported; see the todo's <c>## Open</c>.
+    /// </summary>
+    private void DrawGroundMarker(DomeMuzzleEffect effect)
+    {
+        int radius = ((effect.Flags & 0x10) != 0
+            ? effect.Size + effect.Thickness * 2
+            : effect.Size + effect.Thickness) << 4;
+        // :133: the dead zone is +0x9A, the width the previous marker call left, not the live one.
+        int deadZone = effect.PreviousWidth << 4;
+        LastGroundMarkerCalls.Add(new GroundMarkerCall(effect.Row, effect.Column, effect.Strength,
+            radius, deadZone));
+        // :95: bit 0x400 selects the tilted gApplyConeContactDamage branch, which needs the node
+        // basis the port does not keep; gDrawGroundMarker.c:108-135 is the branch of every
+        // weapon-spawned cell (their +0x52 bit 0x400 is clear).
+        if ((effect.Flags & 0x400) != 0) return;
+        if (Entities is not { } world) return;
+        int mode = (effect.Flags & 0x40) != 0 ? 2 : 0;
+        RadialContactDamage.ApplyBandedRadialDamage(world,
+            new[] { effect.X, effect.Y, effect.Z }, effect.Strength, radius, 0, null, deadZone,
+            (byte)mode);
     }
 
     private int DrawEnemyMuzzleMarkers(Gte.Mat view)
