@@ -1,4 +1,5 @@
 using FutureCop.Assets;
+using FutureCop.Game.Mech;
 
 namespace FutureCop.Game;
 
@@ -129,7 +130,7 @@ public sealed class ObjectiveChildPart : LiveEntity
 /// obj+0xF6..+0xFB, the u16 st+0x4E to obj+0xFC, clears obj+0xFE and sets bit 0 of obj+0x24
 /// (8002C584.c:326-336; st is u16 at +0x4E, 8002C584.c:65).
 /// </remarks>
-public sealed class CaptureObjective : LiveEntity
+public sealed class CaptureObjective : LiveEntity, IEntityCommandTarget
 {
     /// <summary>Entity type of an outpost (func_8002D664:132).</summary>
     public const int EntityType = 0x24;
@@ -184,6 +185,71 @@ public sealed class CaptureObjective : LiveEntity
     /// <summary>obj+0xDE: set to 4 on capture (8002D1A0.c:203).</summary>
     public byte StateDE { get; private set; }
 
+    /// <summary>obj+0x17: group byte copied from tACT +0x1D (8002A5F4.c:120).</summary>
+    public int Group { get; }
+
+    /// <summary>Four { kind, value } command slots at obj+0x0C (gSendEntityCommand, 8004DA84.c:57-63).</summary>
+    public EntityCommandQueue? CommandQueue { get; set; }
+
+    int IEntityCommandTarget.CommandGroup => Group;
+
+    /// <summary>obj+0xDF: prop flags derived from tACT +0x40 (8002C584.c:357-405).</summary>
+    public int PropFlags { get; private set; }
+
+    /// <summary>obj+0xE8: angular turn/spin speed (8002C584.c:372, 381).</summary>
+    public int Speed { get; private set; }
+
+    /// <summary>obj+0xEA: range word from tACT +0x3E (8002C584.c:373).</summary>
+    public int Range { get; private set; }
+
+    /// <summary>obj+0xDE: prop steering search mode (8002C584.c:377, 8002D1A0.c:203).</summary>
+    public int Mode { get; private set; }
+
+    /// <summary>obj+0xDC: prop steering search class value (8002C584.c:378, 8002D1A0.c:206).</summary>
+    public int Kind { get; private set; }
+
+    /// <summary>obj+0xF0: 1500-tick search timer or spin x-angle (8002C584.c:375, 382).</summary>
+    public int Timer { get; private set; }
+
+    /// <summary>obj+0xE0: entity found by the prop's own search (8002CC30.c:195).</summary>
+    public EnemyEntity? Found { get; private set; }
+
+    /// <summary>obj+0xE4: cached entity id of <see cref="Found"/> (8002CC30.c:197).</summary>
+    public int FoundId { get; private set; }
+
+    /// <summary>obj+0xF2: live yaw stepped toward the desired aim each tick (8002C584.c:369, 8002CC30.c:271).</summary>
+    public int Yaw { get; private set; }
+
+    /// <summary>obj+0xF4: live pitch stepped toward the desired aim each tick (8002C584.c:367, 8002CC30.c:284).</summary>
+    public int Pitch { get; private set; }
+
+    /// <summary>obj+0xA0: the 0x28-byte attack scheduler slot initialized from tACT +0x24 (8002C584.c:393 -> 80060668.c:77-107).</summary>
+    public AttackSlot Slot { get; } = new();
+
+    /// <summary>obj+0x28: the outpost's own Cobj model, or null when not bound.</summary>
+    public Model? Model { get; private set; }
+
+    /// <summary>entity+0x120 / obj+0xC8: optional animation track when the model carries clips (8002C584.c:394-396).</summary>
+    public UnitAnimation? Animation { get; private set; }
+
+    /// <summary>obj+0x2C matrix and +0x50 position: the outpost's live world pose (8002C584.c:364, 385-386).</summary>
+    public Gte.Mat Pose { get; private set; }
+
+    /// <summary>obj+0x5C: transformed current frame vertex under <see cref="Pose"/> (8002C584.c:397-398, 8002CC30.c:288).</summary>
+    public (int X, int Y, int Z) ReferenceVertex { get; private set; }
+
+    /// <summary>Number of message-6 ticks delivered to this outpost.</summary>
+    public int Message6Count { get; private set; }
+
+    /// <summary>True once <see cref="ArmAttack"/> has bound the attack world and slot.</summary>
+    public bool IsAttackArmed => _attackWorld is not null;
+
+    internal EnemyEntity? AttackOwner => _attackOwner;
+
+    private readonly AttackDescriptorConfig? _attackDescriptor;
+    private EnemyWorld? _attackWorld;
+    private EnemyEntity? _attackOwner;
+
     /// <summary>obj+0x92 / +0x93.</summary>
     public int Value92 { get => Uv92; private set => Uv92 = (byte)value; }
     public int Value93 { get => Uv93; private set => Uv93 = (byte)value; }
@@ -230,12 +296,34 @@ public sealed class CaptureObjective : LiveEntity
         int stepA, int stepB, int reachWord, int team = 0, int mark = 0, int value92 = 0, int value93 = 0,
         uint flags = 1, int modelId = 0, int childModelId = 0, int script = 0, short health = 0,
         uint childFlags = ObjectiveChildPart.InitialFlags, int heading = 0, int childAngle = 0)
+        : this(id, x, y, z, teamA, teamB, markA, markB, stepA, stepB, reachWord, team, mark, value92, value93,
+            flags, modelId, childModelId, script, health, childFlags, heading, childAngle, group: 0,
+            propFlags: 0, speed: 0, range: 0, mode: 0, kind: 0, timer: 0, attackDescriptor: null)
+    {
+    }
+
+    private CaptureObjective(int id, int x, int y, int z, int teamA, int teamB, int markA, int markB,
+        int stepA, int stepB, int reachWord, int team, int mark, int value92, int value93,
+        uint flags, int modelId, int childModelId, int script, short health,
+        uint childFlags, int heading, int childAngle, int group,
+        int propFlags, int speed, int range, int mode, int kind, int timer, AttackDescriptorConfig? attackDescriptor)
     {
         Id = id; X = x; Y = y; Z = z;
         TeamA = teamA; TeamB = teamB; MarkA = markA; MarkB = markB; StepA = stepA; StepB = stepB;
         ReachWord = reachWord; Team = team; Mark = mark; Value92 = value92; Value93 = value93;
         Flags = flags; ModelId = modelId; ChildModelId = childModelId; Script = script;
         Heading = heading; ChildAngle = childAngle;
+        Group = group;
+        PropFlags = propFlags;
+        Speed = speed;
+        Range = range;
+        Mode = mode;
+        Kind = kind;
+        Timer = timer;
+        Yaw = heading;
+        Pitch = 0;
+        Pose = ScriptRender.Rotation(heading, 0, 0) with { Tx = x, Ty = y, Tz = z };
+        _attackDescriptor = attackDescriptor;
         Health = health; MaxHealth = health;
         if (childModelId != 0)
             ChildPart = new ObjectiveChildPart(childModelId, team, value92, value93, childFlags)
@@ -269,6 +357,30 @@ public sealed class CaptureObjective : LiveEntity
         uint childFlags = ((baseFlags | 0x11) & 0xFFEFDEF7u) | ObjectiveChildPart.InitialFlags;
         int slot = record.U8(0x20);
         int stateFlags = record.U8(0x40);
+        int heading = unchecked((short)record.U16(0x38));
+        // gInitObjectFromDef (8002C584.c:357-405): prop flags, steering/spin state and attack descriptor.
+        int propFlags = 0, speed = 0, mode = 0, kind = 0, range = 0, timer = 0;
+        if ((stateFlags & 1) != 0) propFlags = 0x10;                                   // :358-360 fixed target +0xB8
+        if ((stateFlags & 2) != 0) propFlags |= 8;                                      // :361-363 pitch aim
+        if ((stateFlags & 4) != 0 || (stateFlags & 1) != 0)                             // :371-379 steering
+        {
+            speed = (unchecked((short)record.U16(0x3C)) * 16 / 218) >> 4;
+            range = record.U16(0x3E);
+            propFlags |= 1;
+            mode = record.U8(0x35);
+            kind = unchecked((short)record.U16(0x36));
+        }
+        if ((stateFlags & 8) != 0)                                                      // :380-384 spin
+        {
+            speed = (unchecked((short)record.U16(0x3C)) * 16 / 300) >> 4;
+            timer = heading;
+            propFlags |= 2;
+        }
+        if ((stateFlags & 0x10) != 0) propFlags |= 0x20;                                // :399-402 ground object
+        if ((stateFlags & 0x20) != 0) propFlags |= 0x40;                                // :403-405 heading +-0x300
+        AttackDescriptorConfig? descriptor = record.Source.Length >= 0x34
+            ? LinkedTurretPlacement.ReadDescriptor(record)                              // :393
+            : null;
         var objective = new CaptureObjective(record.Id, record.X, y, record.Z,
             teamA: record.U8(0x48), teamB: record.U8(0x49), markA: record.U8(0x4A), markB: record.U8(0x4B),
             stepA: record.U8(0x4C), stepB: record.U8(0x4D), reachWord: record.U16(0x4E),
@@ -278,7 +390,9 @@ public sealed class CaptureObjective : LiveEntity
             script: record.Scripts[2], health: unchecked((short)record.Health), childFlags: childFlags,
             // 8002C584.c:364-369: gBuildRotationMatrix(st+0x38) into obj+0x2C, and the same word into
             // obj+0xEC/+0xF2. The child part takes st+0x46 as its own angle (8002DC94.c:139-148).
-            heading: unchecked((short)record.U16(0x38)), childAngle: unchecked((short)record.U16(0x46)))
+            heading: heading, childAngle: unchecked((short)record.U16(0x46)),
+            group: record.U8(0x1D), propFlags: propFlags, speed: speed, range: range,
+            mode: mode, kind: kind, timer: timer, attackDescriptor: descriptor)
         {
             // 8002C584.c:276-278: state +0x40 bit 0x80 clears the outpost's slot before the base init.
             SlotIndex = (byte)((stateFlags & 0x80) != 0 ? 0 : slot),
@@ -327,9 +441,70 @@ public sealed class CaptureObjective : LiveEntity
         {
             var part0 = vertices[(byte)childModel.Header[9]];
             var (px, py, pz) = Gte.TransformWorld(Gte.Load(childPose), part0.X, part0.Y, part0.Z);
-            return (childPose, ScriptRender.Rotation(Heading, 0, 0) with { Tx = px, Ty = py, Tz = pz });
+            return (childPose, ScriptRender.Rotation(Yaw, Pitch, 0) with { Tx = px, Ty = py, Tz = pz });
         }
-        return (childPose, ScriptRender.Rotation(Heading, 0, 0) with { Tx = X, Ty = Y, Tz = Z });
+        return (childPose, ScriptRender.Rotation(Yaw, Pitch, 0) with { Tx = X, Ty = Y, Tz = Z });
+    }
+
+    /// <summary>
+    /// Completes the <c>gInitObjectFromDef</c> (<c>8002C584.c:385-398</c>) attack slot install and
+    /// model/pose binding once the mission's <see cref="EnemyWorld"/> and models are available:
+    /// installs <see cref="Slot"/> at <c>obj+0xA0</c> via <c>func_80060668</c> (<c>:393</c>), places
+    /// <see cref="Pose"/> on the child's part-0 vertex (<c>:385-386</c>), transforms frame 0 into
+    /// <see cref="ReferenceVertex"/> (<c>:397-398</c>), and creates the <see cref="EnemyEntity"/> block
+    /// in <paramref name="attackWorld"/>.
+    /// </summary>
+    public void ArmAttack(EnemyWorld attackWorld, Model? model = null, Model? childModel = null,
+        UnitAnimation? animation = null, AttackDescriptorConfig? attackDescriptor = null)
+    {
+        ArgumentNullException.ThrowIfNull(attackWorld);
+        Model = model;
+        Animation = animation;
+        (_, Pose) = SpawnPoses(childModel);
+        var (frameX, frameY, frameZ) = LinkedPropPlacement.FrameVertex(Model, Animation?.Frame ?? 0);
+        ReferenceVertex = Gte.TransformWorld(Gte.Load(Pose), frameX, frameY, frameZ);
+
+        var descriptor = attackDescriptor ?? _attackDescriptor;
+        if (descriptor is not null)
+        {
+            EnemyAttackScheduler.InitSlot(Slot, descriptor, attackWorld.Table); // 8002C584.c:393 -> 80060668.c
+            if (CaptureMode != 0)
+            {
+                // Preserve a pre-arm capture's obj+0xA6 / +0xA8 filter writes (8002D1A0.c:202-206).
+                Slot.TargetClass06 = 4;
+                Slot.Value08 = unchecked((ushort)OpposingTeam);
+            }
+        }
+        _attackWorld = attackWorld;
+        if (Slot.Definition is not null && _attackOwner is null)
+            _attackOwner = LinkedPropPlacement.CreateAttackOwner(attackWorld, DispatchType, Team, Id);
+        SyncAttackOwner();
+    }
+
+    private void SyncAttackOwner()
+    {
+        if (_attackOwner is null) return;
+        if (CommandQueue is { } commands)
+            _attackOwner.BindCommandQueue(commands);
+        _attackOwner.PositionX = Pose.Tx;
+        _attackOwner.PositionY = Pose.Ty;
+        _attackOwner.PositionZ = Pose.Tz;
+        _attackOwner.Vec5CX = ReferenceVertex.X;
+        _attackOwner.Vec5CY = ReferenceVertex.Y;
+        _attackOwner.Vec5CZ = ReferenceVertex.Z;
+        _attackOwner.FacingX = Pose.W[6];
+        _attackOwner.FacingY = Pose.W[7];
+        _attackOwner.FacingZ = Pose.W[8];
+        _attackOwner.HeadingX = Pose.W[6];
+        _attackOwner.HeadingY = Pose.W[7];
+        _attackOwner.HeadingZ = Pose.W[8];
+        _attackOwner.Type18 = unchecked((byte)Team);
+        _attackOwner.Team14 = unchecked((ushort)Team);
+        _attackOwner.FlagWord24 = Flags;
+        _attackOwner.State1C = (Flags & RetiredFlag) != 0 ? unchecked((short)-1) : (short)0;
+        _attackOwner.Radius68 = Model is { } model
+            ? CollisionCoord.FromFrameBounds(0, 0, 0, model.FrameBounds).Radius
+            : 0;
     }
 
     /// <summary>
@@ -398,6 +573,12 @@ public sealed class CaptureObjective : LiveEntity
         StateA6 = 4;                                                             // 8002D1A0.c:202
         StateDE = 4;                                                             // 8002D1A0.c:203
         OpposingTeam = mode == 1 ? TeamB : TeamA;                                // 8002D1A0.c:204-206
+        // 8002D1A0.c:202-206 (asm 0x8002D40C..0x8002D440): self+0xA6/+0xA8 are slot+0x06/+0x08
+        // inside the obj+0xA0 AttackSlot, and self+0xDE/+0xDC are the prop's own mode/kind.
+        Slot.TargetClass06 = 4;                                                  // 8002D1A0.c:202
+        Slot.Value08 = unchecked((ushort)OpposingTeam);                          // 8002D1A0.c:204-206
+        Mode = 4;                                                                // 8002D1A0.c:203
+        Kind = OpposingTeam;                                                     // 8002D1A0.c:206
         Mark = mode == 1 ? MarkA : MarkB;                                        // 8002D1A0.c:207
         Value92 = (byte)(Value92 + StepA * mode);                                // 8002D1A0.c:208
         Value93 = (byte)(Value93 + StepB * mode);                                // 8002D1A0.c:210
@@ -409,6 +590,7 @@ public sealed class CaptureObjective : LiveEntity
             ChildPart.Value92 = Value92;
             ChildPart.Value93 = Value93;
         }
+        SyncAttackOwner();
         claimant = other;
         return mode;
     }
@@ -452,7 +634,10 @@ public sealed class CaptureObjective : LiveEntity
     /// <item>5: the scoring of :179-225 through <see cref="MatchScore.RecordOutpostMessage5"/>, then the
     /// base handler. The ground-key removal of :180-182 has no counterpart: the port registers no
     /// ground keys.</item>
-    /// <item>6: gUpdatePropTick (:139-140) is not ported; returns 0.</item>
+    /// <item>6: runs <c>gUpdatePropTick</c> (<c>func_8002CC30</c>, 8002D664.c:139-140 ->
+    /// 8002CC30.c:162-299): dispatches <c>+0x0C</c> variant commands, checks the <c>+0x28</c> model,
+    /// steps the <c>+0xA0</c> attack scheduler (<c>func_80060238</c>), steers/spins and rebuilds
+    /// <c>+0x2C</c>/<c>+0x5C</c>, and advances the animation track; returns 0.</item>
     /// </list>
     /// </summary>
     public override int HandleMessage(int message, EntityWorld world, object? data)
@@ -480,11 +665,140 @@ public sealed class CaptureObjective : LiveEntity
                 if (Field is { } field)                                           // :183-224
                     field.Score.RecordOutpostMessage5(this, SourceUnitWord,
                         key => world.FindUnitById(key)?.RecordId);
+                if (_attackOwner is { } owner)
+                    owner.Id = 0;
                 break;
-            case 6:
+            case LiveObjectRegistry.MessageFrameTick:
+                Message6Count++;
+                StepPropTick(data is int dt ? dt : 0);                            // 8002D664.c:139-140 -> 8002CC30.c
                 return 0;
         }
         return BaseHandler(message, this, world, data);                           // :205, :229
+    }
+
+    /// <summary>
+    /// gUpdatePropTick (func_8002CC30, 8002CC30.c:162-299) for a type-0x24 outpost.
+    /// </summary>
+    private void StepPropTick(int dt)
+    {
+        if (CommandQueue is { } commands)
+        {
+            _attackOwner?.BindCommandQueue(commands);
+            if (commands[0].Kind != 0)
+                DispatchModelVariantCommands(commands);                          // 8002CC30.c:170
+        }
+        if (Model is null) return;                                               // 8002CC30.c:171
+        if (_attackOwner is not null && _attackWorld is not null && Slot.Definition is not null)
+        {
+            SyncAttackOwner();
+            EnemyAttackScheduler.Step(Slot, dt, _attackOwner, null, 1, _attackWorld); // 8002CC30.c:172
+        }
+        if ((PropFlags & 4) == 0)                                                // 8002CC30.c:173
+        {
+            if ((PropFlags & 2) != 0)                                            // 8002CC30.c:174-180
+            {
+                Yaw = (Yaw + dt * Speed) & 0xFFF;                                // 8002CC30.c:175
+                MechWalker.RotationMatrix(Timer, 0, Yaw, Pose.W);                // 8002CC30.c:176
+                var (frameX, frameY, frameZ) = LinkedPropPlacement.FrameVertex(Model, Animation?.Frame ?? 0);
+                ReferenceVertex = Gte.TransformWorld(Gte.Load(Pose), frameX, frameY, frameZ); // 8002CC30.c:177-178
+                SyncAttackOwner();
+            }
+            else if ((PropFlags & 1) != 0)                                       // 8002CC30.c:181
+            {
+                StepSteering(dt);                                                // 8002CC30.c:182-292
+            }
+        }
+        if (Animation is { IsAnimated: true } anim)                              // 8002CC30.c:293-297
+            anim.Advance(dt, 0);
+    }
+
+    private void StepSteering(int dt)
+    {
+        int desiredYaw = Heading, desiredPitch = 0;                              // 8002CC30.c:251-253
+        EnemyEntity? aim = null;
+        if ((PropFlags & 0x10) != 0)                                             // 8002CC30.c:182-187
+        {
+            if (Slot.Target18 is { } target && Slot.Target18Value == target.Id)
+                aim = target;
+        }
+        else if (Mode == 0)                                                      // 8002CC30.c:188-192
+        {
+            desiredYaw = (Yaw + 0x800) & 0xFFF;
+        }
+        else                                                                     // 8002CC30.c:193-209
+        {
+            Timer = unchecked((short)(Timer - dt));
+            if (Timer <= 0)
+            {
+                Found = _attackOwner is not null && _attackWorld is not null
+                    ? EnemyAttackScheduler.FindTargetEntity(_attackOwner, _attackWorld.Entities.ToArray(),
+                        Mode, Kind, 1, Range << 4, unchecked((int)0xFFFF0000), 0, () => (int)_attackWorld.Random())
+                    : null;                                                      // 8002CC30.c:195
+                Timer = 1500;                                                    // 8002CC30.c:196
+                if (Found is not null) FoundId = Found.Id;                       // 8002CC30.c:197
+            }
+            if (Found is { } found && found.Id == FoundId
+                && unchecked(MechMath.VectorLength3D(found.Vec5CX - ReferenceVertex.X,
+                    found.Vec5CY - ReferenceVertex.Y, found.Vec5CZ - ReferenceVertex.Z)
+                    - (found.Radius68 + (_attackOwner?.Radius68 ?? 0))) < (Range << 4)) // 8002CC30.c:200-208
+                aim = found;
+        }
+        if (aim is not null)                                                     // 8002CC30.c:210-250
+        {
+            int dx = aim.Vec5CX - ReferenceVertex.X;
+            int dy = aim.Vec5CY - ReferenceVertex.Y;
+            int dz = aim.Vec5CZ - ReferenceVertex.Z;
+            desiredYaw = LobMotion.Atan2(dx, dz) & 0xFFF;                        // 8002CC30.c:210
+            desiredPitch = (PropFlags & 8) != 0 ? LinkedTurretPlacement.PitchTowards(dx, dy, dz) : 0; // 8002CC30.c:211-249
+        }
+        if (Yaw != desiredYaw && (PropFlags & 0x40) != 0)                        // 8002CC30.c:255-262
+        {
+            int limit = (desiredYaw - Heading) & 0xFFF;
+            if (limit > 0x800) limit -= 0x1000;
+            if (limit < -0x300) desiredYaw = (Heading - 0x300) & 0xFFF;
+            else if (limit > 0x300) desiredYaw = (Heading + 0x300) & 0xFFF;
+        }
+        if (Yaw != desiredYaw || Pitch != desiredPitch)                          // 8002CC30.c:263-292
+        {
+            if (Yaw != desiredYaw)
+                Yaw = (Yaw + LinkedTurretPlacement.StepAngle(dt, Speed, desiredYaw - Yaw)) & 0xFFF; // 8002CC30.c:264-272
+            if (Pitch != desiredPitch)
+                Pitch = (Pitch + LinkedTurretPlacement.StepAngle(dt, Speed, desiredPitch - Pitch)) & 0xFFF; // 8002CC30.c:273-285
+            ScriptRender.Rotation(Yaw, Pitch, 0).W.CopyTo(Pose.W, 0);            // 8002CC30.c:286
+            var (frameX, frameY, frameZ) = LinkedPropPlacement.FrameVertex(Model, Animation?.Frame ?? 0);
+            ReferenceVertex = Gte.TransformWorld(Gte.Load(Pose), frameX, frameY, frameZ); // 8002CC30.c:287-288
+            SyncAttackOwner();                                                   // 8002CC30.c:289-291
+        }
+    }
+
+    /// <summary>gDispatchModelVariantCommands (8002CB20, gDispatchModelVariantCommands.c:59-97).</summary>
+    private void DispatchModelVariantCommands(EntityCommandQueue commands)
+    {
+        for (int i = 0; i < EntityCommandQueue.SlotCount;)
+        {
+            var (op, arg) = commands[i];
+            if (op == 0) break;
+            switch (op)
+            {
+                case 0x29:
+                case 0x2A:
+                case 0x2B:
+                case 0x2C:
+                    Mode = op - 0x28;
+                    Kind = arg;
+                    break;
+                case 0x2D:
+                    if (arg != 0) PropFlags &= ~4;
+                    else PropFlags |= 4;
+                    break;
+                case 0x2E:
+                    break;
+                default:
+                    i++;
+                    continue;
+            }
+            commands.RemoveAt(i);
+        }
     }
 
     /// <summary>Drops the freed outpost from <see cref="Field"/>: retail frees the block (8004D598.c:66).</summary>

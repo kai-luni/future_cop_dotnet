@@ -101,8 +101,29 @@ public sealed partial class LevelScene
         _armyWorld = world;
         spawner.AttackTable = world.Table;
         spawner.AttackWorld = world;
+        SyncArmyObjectives(world);
         foreach (int id in _playerTargets.Keys.ToList())
             SyncArmyPlayerTarget(id, _playerTargets[id]);
+    }
+
+    /// <summary>
+    /// Installs the <c>obj +0xA0</c> attack slot (<c>gInitObjectFromDef.c:393 -> func_80060668</c>)
+    /// and binds the <see cref="EnemyWorld"/> owner block for every type-0x24 outpost in
+    /// <see cref="_objectives"/> that has not yet been armed (initial load and Csac respawns).
+    /// </summary>
+    private void SyncArmyObjectives(EnemyWorld world)
+    {
+        if (_objectives is null) return;
+        foreach (var objective in _objectives.Objectives)
+        {
+            if (objective.IsAttackArmed) continue;
+            _modelsById.TryGetValue(objective.ModelId, out var model);
+            _modelsById.TryGetValue(objective.ChildModelId, out var childModel);
+            UnitAnimation? animation = model is { AnimationClips.Count: > 0 } && _csacSpawner is not null
+                ? new UnitAnimation(model.AnimationClips, _csacSpawner.Random.Next)
+                : null;
+            objective.ArmAttack(world, model, childModel, animation);
+        }
     }
 
     /// <summary>
@@ -131,6 +152,17 @@ public sealed partial class LevelScene
                 if (entity is CactLinkedPropEntity cact && cact.RuntimeId != 0
                     && ReferenceEquals(cact.Placement.Slot, slot))
                     return UnitPartVertex(cact, slot.Part23);
+                if (entity is CaptureObjective objective && objective.RuntimeId != 0
+                    && ReferenceEquals(objective.Slot, slot))
+                {
+                    if (objective.Model is { } model)
+                    {
+                        int frame = Math.Max(0, (int)(objective.Animation?.Frame ?? 0));
+                        return PointVertex(model, frame, slot.Part23, objective.Pose,
+                            (objective.Pose.Tx, objective.Pose.Ty, objective.Pose.Tz));
+                    }
+                    return (objective.Pose.Tx, objective.Pose.Ty, objective.Pose.Tz);
+                }
             }
         }
         return null;
@@ -146,6 +178,7 @@ public sealed partial class LevelScene
     private void SyncArmyPlayerTarget(int id, PlayerTarget target)
     {
         if (_armyWorld is not { } world) return;
+        SyncArmyObjectives(world);
         SyncArmySkyCaptainCandidate(world);
         InvalidateStaleArmyCandidates();
         if (!_armyPlayerViews.TryGetValue(id, out var view))
@@ -182,6 +215,7 @@ public sealed partial class LevelScene
     /// </summary>
     private void SyncArmySkyCaptainCandidate(EnemyWorld world)
     {
+        SyncArmyObjectives(world);
         if (_skyCaptain is not { Record: { } record, Drone: { } drone } || !_skyCaptain.Visible)
         {
             if (_armySkyCaptainView is { } stale) stale.Id = 0;
