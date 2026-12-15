@@ -1435,9 +1435,12 @@ public sealed class LevelWeapons
     /// <c>op + 0x84</c> and :248 the heading to <c>op + 0x78</c>.</item>
     /// <item>A hover unit writes the speed word once at spawn, <c>obj-&gt;unk84 = obj-&gt;unkF4 &gt;&gt; 8</c>
     /// after <c>obj-&gt;unkF4 = (src-&gt;unk46 &lt;&lt; 12) / 300</c> (gInitHoverEnemy.c:232-233), and
-    /// gUpdateHoverEnemy.c:344-350 keeps the <c>+0x78</c> accumulator normalised, so the pair is
-    /// <see cref="HoverEnemy.Dir"/> and <see cref="HoverEnemy.F4"/> <c>&gt;&gt; 8</c>. Nothing rewrites
-    /// <c>+0xF4</c> after the spawn, so reading it live is that stored word.</item>
+    /// gUpdateHoverEnemy.c:346-356 keeps the <c>+0x78</c> accumulator normalised, so the pair is
+    /// <see cref="HoverEnemy.Dir"/> and the stored <see cref="HoverEnemy.F84"/>. Only <c>+0xF4</c> is
+    /// written again after the spawn - by the difficulty rescale of func_800331CC
+    /// (800331CC.c:167-176) and by the rearm and approach restores (gRearmDroneWander.c:132,
+    /// gResetDroneApproach.c:73) - so <c>+0x84</c> keeps the spawn word: a locked Sky Captain
+    /// answers that stale scale, not its live <c>F4 &gt;&gt; 8</c>, exactly like the C block.</item>
     /// </list>
     /// Every other block answers zeros like an unwritten retail block (gInitEntityBase.c:164 stores
     /// <c>+0x84 = 0</c>): the solver's step is then zero and its result is the plain
@@ -1448,7 +1451,9 @@ public sealed class LevelWeapons
         SpawnedCsacUnit { RailMover: { IsInitialized: true } rail } =>
             (rail.Dir[0], rail.Dir[1], rail.Dir[2], rail.CurrentSpeed),
         SpawnedCsacUnit { HoverMover: { } hover } =>
-            (hover.Dir[0], hover.Dir[1], hover.Dir[2], hover.F4 >> 8),
+            (hover.Dir[0], hover.Dir[1], hover.Dir[2], hover.F84),
+        SkyCaptainTarget { DroneBody: { } captain } =>
+            (captain.Dir[0], captain.Dir[1], captain.Dir[2], captain.F84),
         _ => (0, 0, 0, 0),
     };
 

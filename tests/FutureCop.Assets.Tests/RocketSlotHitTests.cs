@@ -269,9 +269,11 @@ public sealed class RocketSlotHitTests
     /// <c>SpawnedCsacUnit</c> with its team word to gAcquirePlayerLockOnTarget), and its pair is
     /// written at spawn: <c>obj-&gt;unk84 = obj-&gt;unkF4 &gt;&gt; 8</c> after
     /// <c>obj-&gt;unkF4 = (src-&gt;unk46 &lt;&lt; 12) / 300</c> (gInitHoverEnemy.c:232-233), with
-    /// gUpdateHoverEnemy.c:344-350 advancing the <c>+0x78</c> accumulator and normalising it. The
+    /// gUpdateHoverEnemy.c:346-356 advancing the <c>+0x78</c> accumulator and normalising it. The
     /// action-2 shot at a locked type-9 aircraft therefore marches the solver along
-    /// <see cref="HoverEnemy.Dir"/> by <c>F4 &gt;&gt; 8</c>, not along the plain lock line.
+    /// <see cref="HoverEnemy.Dir"/> by the stored <see cref="HoverEnemy.F84"/>, not along the plain
+    /// lock line. A CSAC flyer never has its <c>+0xF4</c> rescaled, so that word is its live
+    /// <c>F4 &gt;&gt; 8</c> too.
     /// </summary>
     [ConftFact]
     public void LockedActionTwoLeadsAHoveringUnit()
@@ -283,7 +285,8 @@ public sealed class RocketSlotHitTests
         EquipLeadShot(weapons);
 
         var (flyer, hover) = LockHover(scene);
-        Assert.NotEqual(0, hover.F4 >> 8);
+        Assert.NotEqual(0, hover.F84);
+        Assert.Equal(hover.F4 >> 8, hover.F84);
 
         var shot = Fire(weapons, scene, reserveHalf: false);
         Assert.Equal(2, shot.Definition.Action);
@@ -296,7 +299,7 @@ public sealed class RocketSlotHitTests
             new[] { shot.Muzzle.X, shot.Muzzle.Y, shot.Muzzle.Z }, expected,
             shot.Definition.SpeedWord, shot.Definition.ArcWord << 4,
             new[] { lockPoint.X, lockPoint.Y, lockPoint.Z },
-            new[] { hover.Dir[0], hover.Dir[1], hover.Dir[2] }, hover.F4 >> 8);
+            new[] { hover.Dir[0], hover.Dir[1], hover.Dir[2] }, hover.F84);
         Assert.Equal(expected, shot.Direction);
 
         // Not the plain lock line of :170-176 (the answer of a block whose +0x84 is the zero of
@@ -307,6 +310,128 @@ public sealed class RocketSlotHitTests
         var facing = new[] { 0, 0, 0x10000 };
         MechMath.Normalize(facing);
         Assert.NotEqual(facing, shot.Direction);
+    }
+
+    /// <summary>
+    /// The Sky Captain is a lock candidate on the production path (LevelScene offers
+    /// <see cref="SkyCaptainTarget"/> with the drone team to gAcquirePlayerLockOnTarget), and its
+    /// +0x78/+0x84 pair is the hover pair of the body: func_800331CC inits it through
+    /// gInitHoverEnemy (800331CC.c:148), whose 80032180.c:232-233 stores
+    /// <c>obj-&gt;unk84 = obj-&gt;unkF4 &gt;&gt; 8</c>, and 800331CC.c:167-176 then rescales +0xF4 by
+    /// the difficulty without touching +0x84. The action-2 march of gWeaponFireDispatch.c:198-205
+    /// reads +0x84, so the aim leads along the Captain's live Dir by that spawn word - not by the
+    /// live <c>+0xF4 &gt;&gt; 8</c>, and not by the zeros of an unwritten block
+    /// (gInitEntityBase.c:164).
+    /// </summary>
+    [ConftFact]
+    public void LockedActionTwoLeadsTheSkyCaptainByItsStoredScaleWord()
+    {
+        var scene = new LevelScene(LevelSceneRetirementTests.FindMission()!);
+        scene.EnableMechMovement();
+        scene.EnableFiring();
+        var weapons = scene.Weapons!;
+        EquipLeadShot(weapons);
+        var captain = Assert.IsType<SkyCaptainTarget>(scene.SkyCaptain!.Target);
+        var record = scene.SkyCaptain!.Record!;
+        var body = scene.SkyCaptain!.Drone!.Body;
+        unchecked
+        {
+            // 80032180.c:232 then :233, before the difficulty rescale of 800331CC.c:167-176.
+            int spawnF4 = ((short)record.U16(0x46) << 12) / 300;
+            Assert.Equal(spawnF4 >> 8, body.F84);
+        }
+        // The boot difficulty of the level is 4 (D_8009FA94 +0x4C, DroneStrategy.Glob.S4C), so
+        // :174 added (4 - 3) * 1056 to +0xF4 and the stored word stays behind it.
+        Assert.NotEqual(body.F84, body.F4 >> 8);
+
+        ParkOnCaptainLane(scene, captain);
+        Assert.Same(captain, weapons.LockedEntity!.Invoke());
+
+        // The drone's message-6 tick is phase :180 of the frame and the player update that fires is
+        // :183 (800271A4.c), so the Captain has already stepped when the dispatch reads its words and
+        // nothing moves it afterwards: the pair and the aim point read here are the ones the call saw.
+        var shot = Fire(weapons, scene, reserveHalf: false);
+        Assert.Equal(2, shot.Definition.Action);
+        Assert.Same(captain, weapons.LockedEntity!.Invoke());
+        var dir = body.Dir;
+        int scale = body.F84;
+        var lockPoint = scene.HudLockedTarget!.Value;
+        var expected = new int[3];
+        LeadDirectionSolver.Solve(
+            new[] { shot.Muzzle.X, shot.Muzzle.Y, shot.Muzzle.Z }, expected,
+            shot.Definition.SpeedWord, shot.Definition.ArcWord << 4,
+            new[] { lockPoint.X, lockPoint.Y, lockPoint.Z },
+            dir, scale);
+        Assert.Equal(expected, shot.Direction);
+
+        // Not the plain lock line of :170-176, which is what a zero +0x84 answers.
+        var lockLine = new[] { lockPoint.X - shot.Muzzle.X, lockPoint.Y - shot.Muzzle.Y, lockPoint.Z - shot.Muzzle.Z };
+        MechMath.Normalize(lockLine);
+        Assert.NotEqual(lockLine, shot.Direction);
+        var facing = new[] { 0, 0, 0x10000 };
+        MechMath.Normalize(facing);
+        Assert.NotEqual(facing, shot.Direction);
+    }
+
+    /// <summary>
+    /// Parks the walker on the Captain's lane, 0x6000 to -X of it and facing +X, inside the 0x18000
+    /// lock box and the 0xF9EE acquire cone (gCheckTargetRangeAndCone, which measures the horizontal
+    /// offset only), so the drone block is the lock.
+    /// </summary>
+    private static void ParkOnCaptainLane(LevelScene scene, SkyCaptainTarget captain)
+    {
+        var (gx, gz) = captain.GroundPosition;
+        var walker = scene.Walker!;
+        walker.X = gx - 0x6000;
+        walker.Z = gz;
+        walker.Angle = 0x400;
+        walker.AxisX = 0x10000;
+        walker.AxisY = walker.AxisZ = walker.VelocityY = 0;
+        Frame(scene);
+        Assert.NotNull(scene.HudLockedTarget);
+    }
+
+    /// <summary>
+    /// The identification "slot 2 = the rocket" from the retail loadout data, not from the action
+    /// family. gGameMain boots the heavy column of both players to 0x10 (gGameMain.c:195 holds the
+    /// local and :199 writes the session word +0x2C from it), which is the id
+    /// <see cref="WeaponSlots.DefaultSlotIds"/> puts in slot 2. The loadout screen draws the heavy
+    /// column from D_8009C050 (gDrawLoadoutScreen.c:76): a row's byte +0 is the value
+    /// gFindListEntryByValue matches the session word against (gInitSelectionIndices.c:66) and
+    /// gFinalizeMissionLoadout stores back (gFinalizeMissionLoadout.c:84), bytes +1/+2 are the two
+    /// icon sprites gDrawLoadoutListRow draws (:142-144) and the half-word at +4 is the name text id
+    /// it hands to func_800788F0 (:212). The row holding 0x10 is the second one, and the text table
+    /// of the same disc names it.
+    /// </summary>
+    [ConftFact]
+    public void SlotTwoIsTheHeavyRowNamedHellfire2000Missile()
+    {
+        string mission = LevelSceneRetirementTests.FindMission()!;
+        string disc = Path.GetDirectoryName(Path.GetDirectoryName(mission))!;
+        var text = FrontEndText.FromMisFile(Path.Combine(disc, "CW", "FE.MIS"));
+
+        // A slot id is a registry byte, so the loadout value of slot 2 is the byte the row carries.
+        byte slotTwoId = WeaponSlots.DefaultSlotIds[WeaponSlots.SecondarySlot];
+        Assert.Equal(0x10, slotTwoId);
+
+        var rows = new List<byte[]>();
+        for (int i = 0; i < 5; i++)
+        {
+            int offset = (int)(PrecinctAssaultData.LoadoutList1Address - PrecinctAssaultData.LoadoutRowsAddress) + i * 6;
+            rows.Add(PrecinctAssaultData.LoadoutRows.AsSpan(offset, 6).ToArray());
+        }
+        Assert.Equal(new byte[] { 0x15, 0x10, 0x12, 0x13, 0x14 }, rows.Select(row => row[0]));
+
+        int selected = rows.FindIndex(row => row[0] == slotTwoId);
+        Assert.Equal(1, selected);
+        var record = rows[selected];
+        // The two icon sprites of the row (func_8007D7CC:142-144 draws +1 unless sel == 0).
+        Assert.Equal(17, record[1]);
+        Assert.Equal(16, record[2]);
+        // +4 is the name text id of the row.
+        ushort nameId = System.Buffers.Binary.BinaryPrimitives.ReadUInt16LittleEndian(record.AsSpan(4));
+        Assert.Equal(0x277E, nameId);
+        Assert.Equal("Hellfire2000 Missile", text.Lookup(nameId)?.Replace('\n', ' '));
     }
 
     /// <summary>
