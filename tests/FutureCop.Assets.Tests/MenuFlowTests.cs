@@ -91,6 +91,148 @@ public class MenuFlowTests
         Assert.Equal(PrecinctAssaultMenus.Hub1P, flow.FrontEnd.ActiveMenu);
     }
 
+    // gSelectCrimeWar2P.c:44-65, tests/host/leaf_hw_free_a_harness.c:965-1008 (@leaf 8007A450).
+    [Fact]
+    public void NonConfirmSelectorLeavesCrimeWarStateUnchanged()
+    {
+        var fe = new PrecinctAssaultFrontEnd
+        {
+            SavedCrimeWarProgress = 9, CrimeWarProgress = 8, DeferredTransition = 99, PendingMovie = "keep.wve",
+        };
+        fe.Session.Players = 1;
+        fe.Session.Split = 1;
+        fe.SetMenuByte(0x800A377D, 7);   // gAudioOptionsMenuMode
+        fe.SetMenuByte(0x800A386D, 6);   // gCrimeWarHubMenuInputMode
+
+        foreach (int selector in new[] { 0, 1, 2, 4 }) fe.SelectCrimeWar2P(selector);
+
+        Assert.Equal(1, fe.Session.Players);
+        Assert.Equal(1, fe.Session.Split);
+        Assert.Equal(99, fe.DeferredTransition);
+        Assert.Equal("keep.wve", fe.PendingMovie);
+        Assert.Equal(9, fe.SavedCrimeWarProgress);
+        Assert.Equal(8, fe.CrimeWarProgress);
+        Assert.Equal(0, fe.CrimeWarRulesShown);
+        Assert.Equal(7, fe.GetMenuByte(0x800A377D));
+        Assert.Equal(6, fe.GetMenuByte(0x800A386D));
+        Assert.Equal(0u, fe.ListTable);   // func_800776B8 did not run
+    }
+
+    // gSelectCrimeWar2P.c:57-65: players/split and the mode bytes are set, progress is cleared
+    // before func_800776B8 runs, then transition 4 and the one-shot rules movie follow.
+    [Fact]
+    public void ConfirmSelectorDispatchesTransitionFourAndRequestsTheRulesMovieOnce()
+    {
+        var fe = new PrecinctAssaultFrontEnd { SavedCrimeWarProgress = 9, CrimeWarProgress = 8 };
+
+        fe.SelectCrimeWar2P(3);
+
+        Assert.Equal(2, fe.Session.Players);
+        Assert.Equal(0, fe.Session.Split);
+        Assert.Equal(0, fe.GetMenuByte(0x800A377D));
+        Assert.Equal(0, fe.GetMenuByte(0x800A386D));
+        Assert.Equal(0, fe.SavedCrimeWarProgress);
+        Assert.Equal(0, fe.CrimeWarProgress);
+        Assert.Equal(PrecinctAssaultData.CrimeWarMissionListAddress, fe.ListTable);
+        Assert.Equal(8, fe.ListCount);
+        Assert.Equal(0, fe.ListMode);
+        Assert.Equal(0, fe.SelectedMission);
+        Assert.Equal(0, fe.ListMin);
+        Assert.Equal(0, fe.ListMax);
+        Assert.Equal(4, fe.DeferredTransition);
+        Assert.Equal(1, fe.CrimeWarRulesShown);
+        Assert.Equal("cwrules.wve", fe.PendingMovie);
+
+        // Re-entry: the latch is already set, so the pending movie is cleared, not requested again.
+        fe.DeferredTransition = 11;
+        fe.SelectCrimeWar2P(3);
+        Assert.Equal(4, fe.DeferredTransition);
+        Assert.Equal(1, fe.CrimeWarRulesShown);
+        Assert.Null(fe.PendingMovie);
+    }
+
+    // D_8009F3E7 (gLayoutPointerFlagB) is a latch of its own, not D_8009F3E6 (gLayoutPointerFlagA).
+    [Fact]
+    public void CrimeWarRulesLatchIsSeparateFromThePrecinctAssaultBriefingLatch()
+    {
+        var fe = new PrecinctAssaultFrontEnd();
+        fe.SelectPrecinctAssault2P(3);
+        Assert.Equal(PrecinctAssaultData.MultiBrfMovieName, fe.PendingMovie);
+        Assert.Equal(1, fe.BriefingShown);
+        Assert.Equal(0, fe.CrimeWarRulesShown);
+
+        fe.SelectCrimeWar2P(3);
+        Assert.Equal("cwrules.wve", fe.PendingMovie);
+        Assert.Equal(1, fe.CrimeWarRulesShown);
+        Assert.Equal(1, fe.BriefingShown);
+    }
+
+    // gSetupCrimeWarMissionList.c:44-52 keeps the unlock-all override of the progress fields.
+    [Fact]
+    public void UnlockAllFlagOutranksTheCrimeWarProgressReset()
+    {
+        var fe = new PrecinctAssaultFrontEnd { FrontEndListFlag = 1, SavedCrimeWarProgress = 9, CrimeWarProgress = 8 };
+        fe.SelectCrimeWar2P(3);
+        Assert.Equal(7, fe.ListMax);
+        Assert.Equal(8, fe.CrimeWarProgress);
+        Assert.Equal(8, fe.SavedCrimeWarProgress);
+        Assert.Equal(8, fe.ListCount);
+        Assert.Equal(PrecinctAssaultData.CrimeWarMissionListAddress, fe.ListTable);
+        Assert.Equal("cwrules.wve", fe.PendingMovie);
+    }
+
+    /// <summary>
+    /// The enabled "2 PLAYER COOPERATIVE" row reaches the retail cooperative handoff: down once and
+    /// accept in the live menu runs gSelectCrimeWar2P and gUpdateAndDrawFrontEndMenu.c:401-404.
+    /// </summary>
+    [RetailFact]
+    public void CooperativeEntryReachesTwoPlayerCrimeWarSetupFromTheLiveMenu()
+    {
+        using var output = new StringWriter();
+        var flow = new MenuFlow(FrontEndPath()!, SceneKind.Level, output, TextWriter.Null, enableLevelMovement: true);
+        Assert.Equal("2 PLAYER COOPERATIVE", flow.Menu.Entries[1].Text);
+
+        flow.HandleKey(Down);
+        Assert.Equal(1, flow.Menu.SelectedIndex);
+        flow.HandleKey(Enter);
+
+        Assert.Equal(MenuScreen.Setup, flow.Screen);
+        Assert.Equal(2, flow.FrontEnd.Session.Players);
+        Assert.Equal(0, flow.FrontEnd.Session.Split);
+        Assert.Equal(0, flow.FrontEnd.GetMenuByte(0x800A377D));
+        Assert.Equal(0, flow.FrontEnd.GetMenuByte(0x800A386D));
+        Assert.Equal(0, flow.FrontEnd.SavedCrimeWarProgress);
+        Assert.Equal(0, flow.FrontEnd.CrimeWarProgress);
+        Assert.Equal(PrecinctAssaultData.CrimeWarMissionListAddress, flow.FrontEnd.ListTable);
+        Assert.Equal(8, flow.FrontEnd.ListCount);
+        Assert.Equal(0, flow.FrontEnd.ListMode);
+        Assert.Equal(0, flow.FrontEnd.ListMax);
+        Assert.Equal(PrecinctAssaultMenus.PlayerSetup2P, flow.FrontEnd.ActiveMenu);
+        Assert.Equal(2, flow.FrontEnd.GetMenuByte(PrecinctAssaultMenus.PlayerSetup2P + 5));
+        Assert.Equal(0, flow.FrontEnd.DeferredTransition);
+        Assert.Contains("cwrules.wve", output.ToString());
+    }
+
+    [RetailFact]
+    public void CooperativeReEntryDoesNotRequestTheRulesMovieAgain()
+    {
+        using var output = new StringWriter();
+        var flow = new MenuFlow(FrontEndPath()!, SceneKind.Level, output, TextWriter.Null, enableLevelMovement: true);
+        flow.HandleKey(Down); flow.HandleKey(Enter);
+        Assert.Equal(MenuScreen.Setup, flow.Screen);
+        flow.HandleKey(Escape);
+        Assert.Equal(MenuScreen.Main, flow.Screen);
+
+        flow.HandleKey(Enter);
+
+        Assert.Equal(MenuScreen.Setup, flow.Screen);
+        Assert.Equal(1, flow.FrontEnd.CrimeWarRulesShown);
+        Assert.Null(flow.FrontEnd.PendingMovie);
+        Assert.Equal(2, flow.FrontEnd.Session.Players);
+        Assert.Equal(PrecinctAssaultData.CrimeWarMissionListAddress, flow.FrontEnd.ListTable);
+        Assert.Equal(1, output.ToString().Split("cwrules.wve").Length - 1);
+    }
+
     // gFinalizeMissionLoadout.c:60-90,92-110; gHandleProfileListItem.c:184-188.
     [ConftFact]
     public void CompetitiveLoadoutWaitsForBothPlayersAndCommitsOnce()
