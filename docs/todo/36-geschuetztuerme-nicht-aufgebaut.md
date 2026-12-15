@@ -89,7 +89,7 @@ pass (`gProcessDeferredEntityUpdates.c:54-60`, `gEntityBaseHandler.c:88-89`).
 Code acceptance met (`InitialSceneSpawnsTheSixteenRetailGunRecords`, `860bd6f`, pins the sixteen
 retail gun records and the two positions the earlier count of 14 omitted;
 `LethalPlayerFireRetiresGunAndShellAndRebuildsAfterThePausedTimer` and
-`PurchaseTurretStaysGoneUntilTheRetailEnableCommandThenRebuilds` pin the retirement, the slot
+`PurchaseInputOnTheConftSignEnablesTheRecord85TurretAndItRebuilds` pin the retirement, the slot
 release and the replacement on the timer wrap of `gUpdateRegisteredSpawners.c:70-75`; the first goes
 red when record 14 is suppressed in the production `TrySpawn`, the latter two when the retirement
 decrement of `gRecordSpawnedUnitRetirement` is removed); only Kai's personal playtest remains.
@@ -100,7 +100,31 @@ sha256 `a99d2d26…93834b` before and after every run): suppressing record 14 in
 failed); removing the retirement decrement (`03fc19ff…122e3bcf`) fails the lethal-fire and the
 purchase test (3 passed, 2 failed); making the command-0x46 enable path a no-op (`602d1a22…fbbd76a`)
 fails the purchase test (4 passed, 1 failed). After each restore all five `TurretLifecycleTests`
-pass. The report's grey objects are covered by the *Startup family census* above: no family drawn at
+pass.
+
+Purchase input of record 85 (this round, base `ca2aa8d`): the paused slot holds flags `0x0001` and
+timer 7500 for 2000 frames, and only P2's L1 press on the CONFT sign Cact 152 makes the record-85
+turret appear. The chain is measured, not inferred: the sign's pool block 0x147 (pad 152 slot 0)
+sends `gSendCommandByTag(149, 0x7A, 1)` (`gInterpretEntityScript.c:379-384`), message 6 of pad 149
+consumes the pair (`gProcessTriggerEntityCommands.c:65-78`), clears its `tACT +0x28` bit 0x10 and
+runs its slot-2 block 0x172, which hands 0x7A to pad 153, whose slot-2 block 0x1B2 - the shared tail
+of pad 149's slot-0 block 0x197 - runs `gApplySpawnerCommandById(85, 0x46, 1)`
+(`gInterpretEntityScript.c:395-397`, `gApplyRegisteredSpawnerCommand.c:47-56`). The pause bit and
+the timer are cleared, the next drain of `gUpdateRegisteredSpawners.c:70-76` spawns the unit in mode
+1 at the authored pose, and the test then pins the deferred death of gun and shell, the draw drop of
+exactly this unit's two `QueueModel` submissions, and the replacement on the timer wrap at the same
+pose. The earlier note that "script 1450" carries this command was wrong: 1450 (0x5AA) is pad 215's
+slot-2 block, which enables records 220 and 224; record 85's enable is the 0x1B2/0x197 block above.
+
+Mutations of this round, one at a time, each restored byte-identically and re-run green afterwards:
+making the command-0x46 enable path a no-op in `CsacUnitSpawner.ApplyCommand`
+(`CsacUnitSpawner.cs` sha256 `c1f82042…7dfb017b` before and after) fails the purchase-input test
+(4 passed, 1 failed, 696 ms); making the enable arm of `ApplyPadCommand7A` a no-op
+(`PurchasePadSystem.cs` sha256 `1292e9d6…5df902` before and after) fails it (4 passed, 1 failed);
+dropping the `case 0x7A` consumer of `ProcessPadCommands` (`PurchasePadSystem.cs` mutated
+`c2ea4546…b381b5a1`) fails it (4 passed, 1 failed).
+
+The report's grey objects are covered by the *Startup family census* above: no family drawn at
 level load can show a base without its gun, so the visible turret-like objects are retail-correct
 emplacement art (Todo 120) and outposts, and the paused type-8 slots draw nothing by design. What
 stays open is Kai's playtest.
@@ -121,8 +145,10 @@ In the running game (`tools/FcMainMenu`, Precinct Assault, 1 player, Sky Captain
 ## Open
 
 - `TurretLifecycleTests` covers CONFT record 21 from the real load actions and player fire to
-  removal of the gun and base, release of the slot, and replacement at the authored pose. The
-  record 85 test checks the paused slot and timer after explicit enable, not the purchase input.
+  removal of the gun and base, release of the slot, and replacement at the authored pose, and its
+  record 85 test enters through the purchase input of the running frame (P2's press on the sign Cact
+  152 -> 0x7A chain -> `gApplySpawnerCommandById(85, 0x46, 1)`), not through an explicit spawner
+  call.
 - The post-kill bare base is not a retail state and not a port deviation. Message 4 does not carry a
   draw permission: `gHandleLinkedPropEntity.c:171-177` sets only bit 8 on the linked parts, the
   distance-cull bypass marker the active-list build honours together with its distance test
