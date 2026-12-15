@@ -80,6 +80,7 @@ public sealed class MenuFlow
     public MenuScreen Screen { get; private set; } = MenuScreen.Main;
     /// <summary>Highlighted row of the setup and loadout panels.</summary>
     public int Selected { get; private set; }
+    private int _secondSelected;
     public string PlayerName { get; private set; } = "PLAYER";
     /// <summary>The running mech preview when <see cref="SceneKind.Wireframe"/> was chosen.</summary>
     public WireframeScene? Preview { get; private set; }
@@ -191,15 +192,20 @@ public sealed class MenuFlow
                     else pa.SelectPrecinctAssault2P(3);
                     if (pa.DeferredTransition == 5)
                     {
-                        pa.ActiveMenu = PrecinctAssaultMenus.PlayerSetup; pa.DeferredTransition = 0;
+                        // gUpdateAndDrawFrontEndMenu.c:405-413 and gSetupFrontEndMenus.c:171-179.
+                        pa.ActiveMenu = pa.Session.Players == 2 ? PrecinctAssaultMenus.PlayerSetup2P : PrecinctAssaultMenus.PlayerSetup;
+                        if (pa.Session.Players == 2) pa.SetMenuByte(pa.ActiveMenu + 5, 2);
+                        pa.DeferredTransition = 0;
                         if (pa.PendingMovie != null) _out.WriteLine($"Briefing not yet played: {pa.PendingMovie}");
-                        pa.InitMissionSelectState(); Screen = MenuScreen.Setup; Selected = 0;
+                        pa.InitMissionSelectState(); Screen = MenuScreen.Setup; Selected = _secondSelected = 0;
+                        if (pa.Session.Players == 2) ResetSetupFocus();
                     }
                 }
                 else if (accept) _out.WriteLine($"Not implemented: {Menu.Entries[Menu.SelectedIndex].Text}");
                 else if (back) { MenuSoundTriggered?.Invoke(MenuSoundBack); Screen = MenuScreen.Quit; }
                 break;
             case MenuScreen.Setup:
+                if (pa.Session.Players == 2 && HandleCompetitiveSetupKey(key)) break;
                 if (back) { MenuSoundTriggered?.Invoke(MenuSoundBack); Screen = MenuScreen.Main; Selected = 0; }
                 else if (vertical != 0) { Selected = (Selected + vertical + 3) % 3; MenuSoundTriggered?.Invoke(MenuSoundMove); }
                 else if (Selected == 2 && horizontal != 0) { pa.PlayerSelection = (pa.PlayerSelection + (horizontal > 0 ? -1 : 1) + 3) % 3; MenuSoundTriggered?.Invoke(MenuSoundChange); }
@@ -221,7 +227,13 @@ public sealed class MenuFlow
                 {
                     MenuSoundTriggered?.Invoke(MenuSoundBack);
                     if (pa.MenuDepth[0] > 0) pa.MenuDepth[0]--;
-                    else { Screen = MenuScreen.Setup; Selected = 0; }
+                    else
+                    {
+                        Screen = MenuScreen.Setup; Selected = _secondSelected = 0;
+                        pa.ActiveMenu = pa.Session.Players == 2 ? PrecinctAssaultMenus.PlayerSetup2P : PrecinctAssaultMenus.PlayerSetup;
+                        pa.InitMissionSelectState();
+                        if (pa.Session.Players == 2) ResetSetupFocus();
+                    }
                 }
                 else if (vertical != 0 || horizontal != 0)
                 {
@@ -291,6 +303,63 @@ public sealed class MenuFlow
                 }
                 break;
         }
+    }
+
+    private void ResetSetupFocus()
+    {
+        // The retail table has P1 Ready at item 1 and P2 Ready at item 4
+        // (asm/us/main.s:162737-162795); gSelectEnabledMenuItem chooses each group.
+        FrontEnd.SetMenuByte(FrontEnd.ActiveMenu, 1);
+        FrontEnd.SetMenuByte(FrontEnd.ActiveMenu + 1, 4);
+    }
+
+    private bool HandleCompetitiveSetupKey(uint key)
+    {
+        var pa = FrontEnd;
+        int player = key is KeyW or KeyA or KeyS or KeyD or KeyH ? 1 : 0;
+        int vertical = player == 1 ? (key == KeyW ? -1 : key == KeyS ? 1 : 0)
+                                   : (key == KeyUp ? -1 : key == KeyDown ? 1 : 0);
+        int horizontal = player == 1 ? (key == KeyA ? -1 : key == KeyD ? 1 : 0)
+                                     : (key == KeyLeft ? -1 : key == KeyRight ? 1 : 0);
+        bool accept = player == 1 ? key == KeyH : key is KeyEnter or KeyKpEnter or KeySpace;
+        if (key == KeyEscape) return false;
+        int row = player == 0 ? Selected : _secondSelected;
+        pa.ActivePlayer = player;
+        int readyItem = player == 0 ? 1 : 4;
+        if (vertical != 0)
+        {
+            row = (row + vertical + 3) % 3;
+            if (player == 0) Selected = row; else _secondSelected = row;
+            pa.SetMenuByte(pa.ActiveMenu + (uint)player, (byte)(readyItem + row));
+            // gUpdateAndDrawFrontEndMenu.c:308-365 invokes the Ready item's draw callback.
+            pa.HandlePlayerJoinSelection(0, readyItem);
+            MenuSoundTriggered?.Invoke(MenuSoundMove);
+        }
+        else if (horizontal != 0 && row == 2)
+        {
+            if (player == 0) pa.PlayerSelection = (pa.PlayerSelection + (horizontal > 0 ? -1 : 1) + 3) % 3;
+            else pa.PlayerSelection2 = (pa.PlayerSelection2 + (horizontal > 0 ? -1 : 1) + 3) % 3;
+            MenuSoundTriggered?.Invoke(MenuSoundChange);
+        }
+        else if (accept && row == 0)
+        {
+            MenuSoundTriggered?.Invoke(MenuSoundConfirm);
+            int before = pa.PushedMenus.Count;
+            pa.HandlePlayerJoinSelection(3, readyItem);
+            if (pa.PushedMenus.Count > before)
+            {
+                pa.ActiveMenu = pa.PushedMenus[^1];
+                pa.MenuDepth[0] = 0; pa.ActivePlayer = 0; Screen = MenuScreen.Hub; Selected = 0;
+            }
+            else pa.HandlePlayerJoinSelection(0, readyItem);
+        }
+        else if (player == 0 && row == 1 && key == KeyBackspace && PlayerName.Length > 0) PlayerName = PlayerName[..^1];
+        else if (player == 0 && row == 1 && key is >= 10 and <= 61)
+        {
+            char ch = KeyName(key);
+            if (ch != '\0' && PlayerName.Length < 12) PlayerName += ch;
+        }
+        return true;
     }
 
     internal void LeaveScene()

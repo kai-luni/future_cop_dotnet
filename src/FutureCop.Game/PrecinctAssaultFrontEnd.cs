@@ -5,6 +5,7 @@ public static class PrecinctAssaultMenus
 {
     public const uint MainMenu = 0x800A3808;          // D_800A3808 gMenuDescriptor
     public const uint PlayerSetup = 0x800A37A8;       // D_800A37A8
+    public const uint PlayerSetup2P = 0x800A37D8;     // D_800A37D8
     public const uint BriefingSkip = 0x800A3688;      // D_800A3688, bypassed by func_8007B004
     public const uint Hub1P = 0x800A38C8;             // D_800A38C8, pushed by func_8007A5F0 (1P split)
     public const uint Hub2PSplit = 0x800A3898;        // D_800A3898, pushed by func_8007A5F0 (2P menu)

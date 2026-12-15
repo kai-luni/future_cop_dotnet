@@ -46,6 +46,50 @@ public class MenuFlowTests
     private static MenuFlow NewFlow(string fe, SceneKind kind = SceneKind.Level) =>
         new MenuFlow(fe, kind, TextWriter.Null, TextWriter.Null, enableLevelMovement: true);
 
+    // gHandlePlayerJoinSelection.c:69-99,105-121; ready items are 1 and 4 in
+    // the retail two-player setup table (asm/us/main.s D_8009BB34).
+    [RetailFact]
+    public void CompetitiveSetupRequiresDistinctReadyInputs()
+    {
+        foreach (var (first, second, down, up, player) in new[]
+        {
+            (36u, 43u, 116u, 111u, 0), (43u, 36u, 39u, 25u, 1)
+        })
+        {
+            var flow = NewFlow(FrontEndPath()!);
+            flow.HandleKey(Down); flow.HandleKey(Down); flow.HandleKey(Down);
+            Assert.Equal(4, flow.Menu.SelectedIndex);
+            flow.HandleKey(Enter);
+            Assert.Equal(MenuScreen.Setup, flow.Screen);
+            Assert.Equal(0x800A37D8u, flow.FrontEnd.ActiveMenu);
+            int pushes = flow.FrontEnd.PushedMenus.Count;
+            flow.HandleKey(first); flow.HandleKey(first);
+            Assert.Equal(MenuScreen.Setup, flow.Screen);
+            Assert.Equal(1, flow.FrontEnd.Ready[player]);
+            Assert.Equal(0, flow.FrontEnd.Ready[1 - player]);
+            Assert.Equal(110, player == 0 ? flow.FrontEnd.ScaleP1 : flow.FrontEnd.ScaleP2);
+            flow.HandleKey(down);
+            Assert.Equal(0, flow.FrontEnd.Ready[player]);
+            Assert.Equal(100, player == 0 ? flow.FrontEnd.ScaleP1 : flow.FrontEnd.ScaleP2);
+            flow.HandleKey(up); flow.HandleKey(first); flow.HandleKey(second);
+            Assert.Equal(MenuScreen.Hub, flow.Screen);
+            Assert.Equal(PrecinctAssaultMenus.Hub2PSplit, flow.FrontEnd.ActiveMenu);
+            Assert.Equal(pushes + 1, flow.FrontEnd.PushedMenus.Count);
+            Assert.Equal(new[] { 0, 0 }, flow.FrontEnd.Ready);
+            Assert.Equal(100, flow.FrontEnd.ScaleP1);
+            Assert.Equal(100, flow.FrontEnd.ScaleP2);
+        }
+    }
+
+    [RetailFact]
+    public void SoloSetupStillReachesSoloHubOnOneConfirmation()
+    {
+        var flow = NewFlow(FrontEndPath()!);
+        flow.HandleKey(Down); flow.HandleKey(Down); flow.HandleKey(Enter); flow.HandleKey(Enter);
+        Assert.Equal(MenuScreen.Hub, flow.Screen);
+        Assert.Equal(PrecinctAssaultMenus.Hub1P, flow.FrontEnd.ActiveMenu);
+    }
+
     /// <summary>
     /// docs/todo/12-menue-standardpfad.md: <c>Program.cs:8-9</c> handed the working-directory-relative
     /// default <c>build/disc/files/CW/FE.MIS</c> to <c>MenuFlow</c> and <c>MenuAudio</c>, while the
