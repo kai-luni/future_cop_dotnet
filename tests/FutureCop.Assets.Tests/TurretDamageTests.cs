@@ -36,9 +36,10 @@ public sealed class TurretDamageTests
         var (muzzleOffset, step) = SlotOneFrame();
         var walker = scene.Walker!;
         // One frame of the scaled pair (def + 0x12 = 27, << 1 for the alternate word: 72 position
-        // units per tick, 360 per frame, docs/todo/254) is far inside the base volume's 5296-unit
-        // radius, so the walker stands 0x8000 behind the centre: the trigger frame sees the projectile
-        // outside the volume and the flight of the following frames carries it onto the centre.
+        // units per tick, 360 per frame, gScaleDefinitionSubrecordFields.c:33-36) is far inside the
+        // base volume's 5296-unit radius, so the walker stands 0x8000 behind the centre: the trigger
+        // frame sees the projectile outside the volume and the flight of the following frames carries
+        // it onto the centre.
         (walker.X, walker.Y, walker.Z) = (baseCoord.X - muzzleOffset.X, baseCoord.Y - muzzleOffset.Y,
             baseCoord.Z - muzzleOffset.Z - 0x8000 - step);
         walker.Angle = 0;

@@ -250,8 +250,9 @@ public sealed class MovingCollisionCenterTests
 
         Shot? coarseOnly = null;
         // The leg to the flyer is 0x14000 and the load-scaled mover of slot 1 steps 208 position units
-        // per retail tick (def + 0x12 = 13, << 1 for the alternate word, docs/todo/254), so the shot
-        // needs about 123 ticks of this one-tick-per-frame driver to cross the coarse band.
+        // per retail tick (def + 0x12 = 13, << 1 for the alternate word,
+        // gScaleDefinitionSubrecordFields.c:33-36), so the shot needs about 123 ticks of this
+        // one-tick-per-frame driver to cross the coarse band.
         for (int frame = 0; frame < 300 && coarseOnly is null; frame++)
         {
             scene.HeldPadWord = frame is >= 2 and < 12 ? 0x00400000u : 0;

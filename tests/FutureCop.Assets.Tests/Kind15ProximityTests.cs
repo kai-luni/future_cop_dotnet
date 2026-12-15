@@ -171,10 +171,11 @@ public sealed class Kind15ProximityTests
 
         // 0xE000 below: 3136, outside it - the shot keeps the probe flight. The fixture sits at
         // 0xE000 rather than the 0x9C40 of the raw-word flight: the load-scaled lifetime of
-        // def + 0x18 (1503 ticks, docs/todo/254) lets the lob fall 10635 units before the ground
-        // takes it, and the count of :190-195 is d * d / 0x100000, so a 0x9C40 fixture (1525 at the
-        // launch point) drops under the 1024 threshold once the shot is 7915 units down. At 0xE000
-        // the closest approach counts 2080 and the whole flight stays the probe flight.
+        // def + 0x18 (1503 ticks, gScaleDefinitionSubrecordFields.c:37) lets the lob fall 10635
+        // units before the ground takes it, and the count of :190-195 is d * d / 0x100000, so a
+        // 0x9C40 fixture (1525 at the launch point) drops under the 1024 threshold once the shot is
+        // 7915 units down. At 0xE000 the closest approach counts 2080 and the whole flight stays the
+        // probe flight.
         var outside = NewScene(out var outsideWeapons, out _);
         var far = new ProximityTarget(9208, (spawn.X, spawn.Y - 0xE000, spawn.Z));
         outside.Entities!.Spawn(far);
