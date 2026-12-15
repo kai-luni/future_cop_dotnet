@@ -306,6 +306,27 @@ public static class BeamGeometry
     }
 
     /// <summary>
+    /// The ribbon of one dome lobe arc, gSpawnLobeArc.c:92:
+    /// <c>gCreateRibbonBeam(node, gAllocPositionNode(&amp;v, 0, 16, 0), 8, 1, 0x30, 0x30, 0x40, 0x200,
+    /// 0x3000, 0, 0, 0, 0, 1)</c> - eight segments, one strip, colour 0x30/0x30/0x40, gradient divisor
+    /// 0x200, strip width 0x3000, no s16 side buffer, no damage word and node flag bit 0. Both end
+    /// nodes carry 16 at +0x1C, the half width gDrawBeamNode interpolates per ring from
+    /// <c>a-&gt;f1C</c>/<c>b-&gt;f1C</c>, and the strip is tessellated once at creation from the same
+    /// primary stream (gCreateRibbonBeam.c:132-135 -> gBuildRibbonBeamStrip.c).
+    /// </summary>
+    public static RibbonBeam LobeArc((int X, int Y, int Z) start, (int X, int Y, int Z) end, Func<uint> draw)
+    {
+        ArgumentNullException.ThrowIfNull(draw);
+        var p = LobeArcParams;
+        return new RibbonBeam(p, TessellateStrip(p.Segments, p.Arg9, p.Arg10, start, end, draw));
+    }
+
+    /// <summary>The fixed parameter set of the lobe arc gCreateRibbonBeam call in gSpawnLobeArc.c:92.</summary>
+    public static RibbonParams LobeArcParams { get; } = new(
+        Segments: 8, Strips: 1, R: 0x30, G: 0x30, B: 0x40, Divisor: 0x200,
+        Arg9: 0x3000, Arg10: 0, Arg11: 0, StartWidth: 0x10, EndWidth: 0x10, EffectColumn: 0);
+
+    /// <summary>
     /// gSpawnChainBeamArcs (func_8006A524) with params: one arc ribbon per candidate, from the hit
     /// object's position to the candidate's, with the segment count halved. Without params the
     /// fixed set is 6 segments, 1 strip, 0x7F/0x7F/0xFF, divisor 0x4B0, 0x7FFF, -0x1800 and both
@@ -327,6 +348,149 @@ public static class BeamGeometry
             arcs.Add(new ChainArcBeam(p, rings));
         }
         return arcs;
+    }
+}
+
+/// <summary>
+/// The twelve lobe emitters of one dome field block (block +0x58, stride 0x1C) and the step of
+/// gSpawnLobeArc (func_8005D060): the per-lobe schedule word of <c>D_8009FAA4</c>, the two wandering
+/// angles that rebuild the lobe direction and the ribbon between the old and the new tip.
+/// </summary>
+/// <remarks>
+/// <para>
+/// State, gAllocDomeEffectBlock.c:158-160 through gResetMotionState (func_8005CEA8):
+/// <c>state-&gt;x = state-&gt;y = 0</c>, <c>state-&gt;scale = 0x10000</c>, <c>angle = 0</c>,
+/// <c>velocity = 0</c>, <c>timer = 0</c>, <c>enabled = 1</c> and <c>state = 0</c>. The three words
+/// at +0x58 are gSpawnLobeArc's direction vector (<see cref="Lobe.DirX"/>..<see cref="Lobe.DirZ"/>
+/// holding that x, y and scale), +0x64/+0x68 the two angle pairs, +0x6C the next step time, +0x70
+/// the slot index and +0x71 the flags byte whose bit 0 is the armed bit of gTakeArmedLobePoint. The
+/// <c>enabled</c> byte at +0x18 lands on the index, so a fresh lobe starts at index 1 and its first
+/// step writes slot 1 from slot 0. The padding halves a[1] and b[1] (+0x66/+0x6A) stay
+/// uninitialised in retail; they are written before they are read, and the port keeps them at zero.
+/// </para>
+/// <para>
+/// The step is the original's order (gSpawnLobeArc.c:55-95): the schedule gate of :55, the interval
+/// <c>(rand &amp; 0x7F) + 0x3F</c> of :57-58, the current tip of :63-70, one primary draw per angle
+/// at :66-67, the two optional clamps of :68-81, the direction rebuilt from the third row of
+/// gBuildRotationMatrix(a, b, 0) at :82-83, the new tip of :84-91, the ribbon of :92, the slot swap
+/// of :93 and the 1-in-8 armed bit of :94. The arm draw is the last one, after the strip's own
+/// <c>3 * (segments - 1)</c> tessellation draws.
+/// </para>
+/// </remarks>
+internal sealed class DomeLobeField
+{
+    /// <summary>Number of lobes a block carries (gAllocDomeEffectBlock.c:158).</summary>
+    internal const int LobeCount = 12;
+
+    private readonly Lobe[] _lobes = new Lobe[LobeCount];
+    private readonly int[] _rotation = new int[9];
+
+    /// <summary>All twelve lobes at their gResetMotionState values.</summary>
+    internal DomeLobeField()
+    {
+        for (int i = 0; i < LobeCount; i++) _lobes[i] = new Lobe();
+    }
+
+    /// <summary>
+    /// One step of gSpawnLobeArc for every lobe of the block, in index order.
+    /// </summary>
+    /// <param name="frameTime">D_8009FAA4, the frame clock the schedule compares against (:55).</param>
+    /// <param name="radius">The field radius at block +0x48 (:63-65 read it as the object's scale, and
+    /// the copy of :202-206 has already advanced it).</param>
+    /// <param name="basis">The dome matrix at block +0x18 - the owner's 3x3 block at +0x2C, copied at
+    /// :209-237; its translation is not used (func_80010820 zeroes it).</param>
+    /// <param name="centreX">Block +0x3C, the centre of the copy.</param>
+    /// <param name="centreY">Block +0x40.</param>
+    /// <param name="centreZ">Block +0x44.</param>
+    /// <param name="meshFlags">The +0x18 byte of the block's dome mesh, read as
+    /// <c>obj-&gt;flags-&gt;flags</c> by :68 and :75.</param>
+    /// <param name="random">func_80019668, the level's primary generator.</param>
+    /// <param name="arcs">Receives one ribbon per lobe that was due this frame, in lobe order.</param>
+    internal void Step(int frameTime, int radius, int[] basis, int centreX, int centreY, int centreZ,
+        int meshFlags, Func<uint> random, List<RibbonBeam> arcs)
+    {
+        ArgumentNullException.ThrowIfNull(basis);
+        ArgumentNullException.ThrowIfNull(random);
+        ArgumentNullException.ThrowIfNull(arcs);
+        unchecked
+        {
+            foreach (var st in _lobes)
+            {
+                if (frameTime <= st.Time) continue;                        // :55
+                int other = st.Index ^ 1;                                  // :56
+                st.Time = frameTime + (int)(random() & 0x7F) + 0x3F;       // :57-58
+                var start = Tip(st.DirX, st.DirY, st.DirZ, radius, basis, centreX, centreY, centreZ);
+                // :66-67: one draw per angle, (s32) >> 22 added to the other slot and stored as s16.
+                st.A[st.Index] = (short)(st.A[other] + ((int)random() >> 22));
+                st.B[st.Index] = (short)(st.B[other] + ((int)random() >> 22));
+                if ((meshFlags & 4) != 0) st.A[st.Index] = WrapAngle(st.A[st.Index], 0x400);  // :68-74
+                if ((meshFlags & 1) != 0) st.B[st.Index] = WrapAngle(st.B[st.Index], 0x200);  // :75-81
+                // :82-83: gBuildRotationMatrix(a, b, 0) and the direction is its third row (m.t).
+                MechWalker.RotationMatrix(st.A[st.Index], st.B[st.Index], 0, _rotation);
+                st.DirX = _rotation[6];
+                st.DirY = _rotation[7];
+                st.DirZ = _rotation[8];
+                var end = Tip(st.DirX, st.DirY, st.DirZ, radius, basis, centreX, centreY, centreZ);
+                arcs.Add(BeamGeometry.LobeArc(start, end, random));        // :92
+                st.Index = (sbyte)other;                                   // :93
+                if ((random() & 7) == 7) st.Flags |= 1;                    // :94
+            }
+        }
+    }
+
+    /// <summary>
+    /// gSpawnLobeArc.c:63-70 and :84-91: the lobe tip in world units. The direction is scaled by the
+    /// field radius as <c>((dir &gt;&gt; 4) * scale) &gt;&gt; 8</c>, transformed by the dome matrix
+    /// (func_80010820 loads it with a zero translation, func_8001006C batch-transforms: VX0 keeps
+    /// bits 4..19 of the word, VY0/VZ0 are the words shifted right by four, the result is
+    /// <c>(IR1 &lt;&lt; 4, -IR2 &lt;&lt; 4, IR3 &lt;&lt; 4)</c>) and added to the centre.
+    /// </summary>
+    private static (int X, int Y, int Z) Tip(int dirX, int dirY, int dirZ, int radius, int[] basis,
+        int centreX, int centreY, int centreZ)
+    {
+        unchecked
+        {
+            int vx = (dirX >> 4) * radius >> 8;
+            int vy = (dirY >> 4) * radius >> 8;
+            int vz = (dirZ >> 4) * radius >> 8;
+            var rotation = Gte.Load(new Gte.Mat(basis, 0, 0, 0));
+            var (x, y, z, _) = Gte.Mvmva(rotation, (short)((vx >> 4) & 0xFFFF), (short)(vy >> 4),
+                (short)(vz >> 4));
+            return (centreX + (x << 4), centreY + (y << 4), centreZ + (z << 4));
+        }
+    }
+
+    /// <summary>
+    /// gSpawnLobeArc.c:68-81: the angle wrapped into <c>[-limit, limit)</c> by the original's two
+    /// branches (<c>t = limit - value; if (t &lt; 0) value = t + limit; else { t = value + limit;
+    /// if (t &lt; 0) value = -limit - t; }</c>) with its s16 stores.
+    /// </summary>
+    private static short WrapAngle(short value, short limit)
+    {
+        unchecked
+        {
+            short t = (short)(limit - value);
+            if (t < 0) return (short)(t + limit);
+            t = (short)(value + limit);
+            return t < 0 ? (short)(-limit - t) : value;
+        }
+    }
+
+    /// <summary>
+    /// One 0x1C-byte lobe of the block: the direction triple (+0x58..+0x60, gResetMotionState's
+    /// x/y/scale), the two angle pairs (+0x64 and +0x68), the next step time (+0x6C), the slot index
+    /// (+0x70) and the flags byte (+0x71, bit 0 armed).
+    /// </summary>
+    internal sealed class Lobe
+    {
+        internal int DirX;          // +0x58
+        internal int DirY;          // +0x5C
+        internal int DirZ = 0x10000; // +0x60, gResetMotionState's scale
+        internal readonly short[] A = new short[2];   // +0x64/+0x66
+        internal readonly short[] B = new short[2];   // +0x68/+0x6A
+        internal int Time;          // +0x6C
+        internal sbyte Index = 1;   // +0x70, gResetMotionState's enabled byte
+        internal byte Flags;        // +0x71
     }
 }
 
