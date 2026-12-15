@@ -73,6 +73,19 @@ the timed WVE/MDEC player (including its audio stream) behind it. Reuse `WveMovi
   (sha256 14399ea1532aa38a21755befdf8593a53d193f1dfd413be85e396498c8ffac5d before and after),
   rebuilt, 2 passed / 0 failed / 0 skipped.
 
+- Rework (review finding, launcher disc root): `Program.cs` derived the boot disc root by ascending
+  two directories from the archive directory, which turned `<disc>/files/CW/FE.MIS` into
+  `<disc>` (`build/disc`) instead of `<disc>/files`, so `BootMovieSequence.Resolve` returned
+  `null` for both `EA_LOGO.FSV` and `MOVIES/INTRO.WVE` and the launcher played 0 frames on every
+  start; it also ignored `labels.UnavailablePath` unlike the backdrop line above it. The rule now
+  lives in `BootMovieSequence.DiscFilesDirectory` (one `..` from the archive's directory) and is
+  covered by `BootIntroMovieTests.ArchiveDirectoryParentIsTheDiscRootBothBootMoviesResolveFrom`:
+  `.../files/CW/FE.MIS` -> `.../files`, from where both boot resources resolve (771 144 /
+  11 954 388 bytes), while the old two-level path resolves neither. Mutation: `DiscFilesDirectory`
+  restored to two `..` -> 1 failed / 2 passed (3 total); byte-identical restore
+  (sha256 `306720bcb5d4a793f7eb67b78acd274b93b5a85d3a53dc6e5e9cd1b1ebcabcf4` before and after) and
+  rebuild -> 3 passed / 0 failed / 0 skipped.
+
 ## Status
 
 Video path and boot order delivered and tested on the production boot path; audio stream and Kai's

@@ -88,6 +88,19 @@ public static class BootMovieSequence
         return new BootMovieReport(requests, playbacks);
     }
 
+    /// <summary>
+    /// The extracted disc root <see cref="Run"/> reads (<c>build/disc/files</c>) as derived from a
+    /// front-end archive: the archive sits in the <c>CW</c> subdirectory of that root
+    /// (<c>build/disc/files/CW/FE.MIS</c>, tools/FcMainMenu/MenuArchive.cs DefaultPath), so exactly one
+    /// directory is ascended from the archive's directory. <c>null</c> when there is no archive path.
+    /// </summary>
+    public static string? DiscFilesDirectory(string? archivePath)
+    {
+        if (string.IsNullOrEmpty(archivePath)) return null;
+        string? archiveDirectory = Path.GetDirectoryName(Path.GetFullPath(archivePath));
+        return archiveDirectory == null ? null : Path.GetFullPath(Path.Combine(archiveDirectory, ".."));
+    }
+
     /// <summary>Resolves a retail (mixed-case, backslash) resource name under the extracted disc, case-insensitively.</summary>
     public static string? Resolve(string filesDirectory, string name)
     {

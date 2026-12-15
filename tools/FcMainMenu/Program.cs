@@ -19,7 +19,9 @@ using var window = MenuWindow.Open(width, height);
 if (window == null) { Console.Error.WriteLine("Cannot open X11 display."); return; }
 // gGameMain.c:237-240: after the profile transfer the boot shows the EA logo and then
 // Movies\Intro.wve (mode 4, y 0 and y 0x18) before the front-end loop starts (gGameMain.c:248).
-string? discFiles = launch.Labels.ArchivePath == null ? null : Path.GetFullPath(Path.Combine(Path.GetDirectoryName(launch.Labels.ArchivePath)!, "..", ".."));
+// The boot reads the same validated FE.MIS as the backdrop above; its disc root is one directory
+// above the archive's CW directory (BootMovieSequence.DiscFilesDirectory).
+string? discFiles = labels.UnavailablePath == null ? BootMovieSequence.DiscFilesDirectory(labels.ArchivePath) : null;
 if (discFiles != null && Directory.Exists(discFiles))
     BootMovieSequence.Run(discFiles, new WindowMovieSink(window), new StopwatchMovieClock());
 MenuAudio? audio = launch.AudioArchivePath != null ? MenuAudio.TryStart(launch.AudioArchivePath) : null;

@@ -55,6 +55,29 @@ public class BootIntroMovieTests
     }
 
     [RetailFact]
+    public void ArchiveDirectoryParentIsTheDiscRootBothBootMoviesResolveFrom()
+    {
+        string disc = LevelTerrainTests.FindDisc()!;
+        // The launcher hands the validated front-end archive to the boot path (MenuArchive.DefaultPath).
+        string archive = Path.Combine(disc, "CW", "FE.MIS");
+        Assert.True(File.Exists(archive));
+
+        // One directory above the archive's CW directory is the extracted disc root Run() reads.
+        string? files = BootMovieSequence.DiscFilesDirectory(archive);
+        Assert.Equal(Path.GetFullPath(disc), files);
+        Assert.Null(BootMovieSequence.DiscFilesDirectory(null));
+
+        // Both retail boot resources (D_80011E3C, D_8009F3D0 + D_80011E48) live in that directory.
+        Assert.Equal(771144, new FileInfo(BootMovieSequence.Resolve(files!, BootMovieSequence.EaLogoName)!).Length);
+        Assert.Equal(11954388, new FileInfo(BootMovieSequence.Resolve(files!, BootMovieSequence.IntroPath)!).Length);
+
+        // Ascending two directories (the launcher's previous derivation) resolves neither resource.
+        string twoAbove = Path.GetFullPath(Path.Combine(Path.GetDirectoryName(archive)!, "..", ".."));
+        Assert.Null(BootMovieSequence.Resolve(twoAbove, BootMovieSequence.EaLogoName));
+        Assert.Null(BootMovieSequence.Resolve(twoAbove, BootMovieSequence.IntroPath));
+    }
+
+    [RetailFact]
     public void BootPlaysEaLogoThenIntroWithRetailFramingAndDeadlines()
     {
         string disc = LevelTerrainTests.FindDisc()!;
