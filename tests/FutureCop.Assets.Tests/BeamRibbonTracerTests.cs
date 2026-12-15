@@ -152,6 +152,58 @@ public sealed class BeamRibbonTracerTests
     }
 
     /// <summary>
+    /// gBeamPartUpdate.c:409-416: the 0x0C arm draws func_80019668 once for the flags word and calls
+    /// gSpawnTracerBeam once per gBeamPartUpdate call. gWeaponSlotUpdate.c:178 only reaches
+    /// gBeamPartUpdate while the +0x78 reload timer is not positive, so a live 0x0C slot is updated
+    /// once per firing cycle, not once per frame; gSpawnTracerBeam.c:46-51 hands the created node to
+    /// the effect pool D_800A3538 and the node lives in its own effect list. The shot therefore
+    /// spends exactly one random value and one tracer primitive, and every frame of the beam's life
+    /// re-emits that same primitive with no additional draw.
+    /// </summary>
+    [ConftFact]
+    public void A0x0CTracerDrawsItsFlagsOnceAtTheShotAndTheFramesAddNone()
+    {
+        var (scene, weapons, parts) = Level();
+        weapons.Equip(new byte[] { 0x01, 0x01, 0x01 });
+        var half = weapons.RecordOf(0)!.HalfA;
+        Assert.Equal(0x0C, half.Action);
+        weapons.Slots.Timers[0] = 0;
+
+        int draws = 0;
+        uint drawn = 0;
+        var primary = scene.PrimaryRandom;
+        weapons.Random = () =>
+        {
+            draws++;
+            drawn = unchecked((uint)primary.Next());
+            return drawn;
+        };
+
+        Assert.Equal(1, weapons.TryFireSlot(scene.Walker!, parts, 0));
+        var beam = Assert.Single(weapons.Beams);
+        // One func_80019668 draw in the shot's own gBeamPartUpdate call (gBeamPartUpdate.c:414).
+        Assert.Equal(1, draws);
+
+        // The stored tracer carries the flags of that one draw, and the later frames add neither
+        // a draw nor a new primitive: every frame re-emits the same single tracer.
+        int atShot = draws;
+        TracerBeam? expected = null;
+        for (int frame = 0; frame < Beam.LifeFrames; frame++)
+        {
+            weapons.AdvanceBeams();
+            Assert.Equal(atShot, draws);
+            var tracer = Assert.IsType<TracerBeam>(Assert.Single(weapons.BeamPrimitives));
+            Assert.Equal(0x200, tracer.Scale);
+            Assert.Equal(0x30000 + (int)(drawn & 0x1F000), tracer.FlagsWord);
+            Assert.Equal(BeamGeometry.TracerGreenCoreColourWord, tracer.CoreColourWord);
+            if (expected is null) expected = tracer;
+            else Assert.Equal(expected, tracer);
+        }
+        Assert.Empty(weapons.Beams);
+        Assert.Equal(1, draws);
+    }
+
+    /// <summary>
     /// gBeamPartUpdate.c:418-421 + gAttachNearPlayerEffect (func_8005BDE4): a 0x0E beam emits no
     /// geometry, clears id and fp (no muzzle/impact spawn), and spawns the source->unk0F
     /// (def + 0x1B = 0x28) column at the player's spawn row 1, attached to the arm instance, with

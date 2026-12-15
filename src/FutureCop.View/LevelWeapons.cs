@@ -205,6 +205,14 @@ public sealed class LevelWeapons
     public List<BeamPrimitive> BeamPrimitives { get; } = new();
 
     /// <summary>
+    /// The gSpawnTracerBeam node (func_8006F0E8) each 0x0C beam's own gBeamPartUpdate call created
+    /// (gBeamPartUpdate.c:409-416). The node goes to the tracer pool D_800A3538 and lives in its own
+    /// effect list, so it is created once at the shot with one func_80019668 flags draw and later
+    /// frames of the beam re-emit it unchanged instead of drawing again.
+    /// </summary>
+    private readonly Dictionary<Beam, TracerBeam> _beamTracers = new();
+
+    /// <summary>
     /// The mission PRNG the retail calls func_80019668 for (the ribbon wobble seed of
     /// gCreateRibbonBeam, the tracer flags word of gBeamPartUpdate.c:411/:414 and the chain-arc start
     /// index of func_8006A524). A bare instance stays deterministic on zero; the scene injects its
@@ -1357,6 +1365,15 @@ public sealed class LevelWeapons
                 beam.ChainArcs = BeamGeometry.Arcs(s1, (from.X, from.Y, from.Z),
                     FindArcTargets(beam, beam.LockedTarget, from), Random);
         }
+        else if (half.Action == 0x0C)
+        {
+            // gBeamPartUpdate.c:409-416: the 0x0C arm calls gSpawnTracerBeam once in the shot's own
+            // gBeamPartUpdate call (gWeaponSlotUpdate.c:178 reaches it once per firing cycle while
+            // the +0x78 reload timer is positive) with one func_80019668 draw for the flags word.
+            // Its trace of :346-350 already clipped v38, so the tracer uses the clipped far end.
+            if (BeamGroundMap is { } ground) beam.ClipToGround(ground);
+            _beamTracers[beam] = BeamGeometry.Tracer(beam, Random());
+        }
         Beams.Add(beam);
 
         Slots.Cycles[slot] = state.Cycle;
@@ -1604,6 +1621,7 @@ public sealed class LevelWeapons
             AdvanceRibbonEmitters(RetailClock.TicksPerFrame, BeamGroundMap);
             SyncPeriodicEmitters(RetailClock.TicksPerFrame, advanceStandalone: true, BeamGroundMap);
         }
+        foreach (var expired in Beams.Where(b => b.Expired)) _beamTracers.Remove(expired);
         Beams.RemoveAll(b => b.Expired);
     }
 
@@ -1638,7 +1656,12 @@ public sealed class LevelWeapons
         }
         else if (action == 0x0C)
         {
-            BeamPrimitives.Add(BeamGeometry.Tracer(beam, Random()));
+            // The gSpawnTracerBeam node was created once by the shot's gBeamPartUpdate call
+            // (gBeamPartUpdate.c:411-415) and handed to the tracer pool D_800A3538
+            // (gSpawnTracerBeam.c:46-51); its func_80019668 flags draw belongs to that call only,
+            // so the per-frame path re-emits the stored primitive without drawing again.
+            if (_beamTracers.TryGetValue(beam, out var tracer))
+                BeamPrimitives.Add(tracer);
         }
         // 0x0A only stores s7 at b->unk2FC (:408) and 0x0E only attaches its arm sprite below:
         // neither emits beam geometry, so no line and no primitive is produced for them.
