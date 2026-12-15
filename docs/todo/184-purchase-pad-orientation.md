@@ -81,29 +81,38 @@ orientation the original gives them.
 
 ## Status (2026-12-15)
 
-Still open, now for the two visual items only. This round closed the last code bullet of `## Open` -
-the unported slope-aligned arm of `gInitType11Entity` - by measuring the shipped record bytes instead
-of assuming them: no record on the disc takes that arm, so the port already takes the branch retail
-takes on every record the disc ships and no production file changed (`## Findings (settled
-2026-12-15)` carries the census and the mutation proofs). The blocks below keep the history of the
-second attempt and of the 2026-12-14 spawn finding.
+Still open, for the two visual items only; no production file changed in either round of this date.
+Two things closed on the code side. The unported slope-aligned arm of `gInitType11Entity` is settled by
+measuring the shipped record bytes instead of assuming them: no record on the disc takes that arm, so
+the port already takes the branch retail takes on every record the disc ships (`## Findings (settled
+2026-12-15)` carries the census and the mutation proofs). And the code-side half of bullet 1 is now
+pinned where it was missing: the faces `LevelScene.Render` submits for all six signs are the projection
+of each sign's own model through the C's yaw matrix, and no other quarter turn of that model explains a
+single submitted face (`## Implementation (facing evidence, 2026-12-15)`). The blocks below keep the
+history of the second attempt and of the 2026-12-14 spawn finding.
 
-- **Bullet 1 - partially met, unchanged in kind.** The CONFT main-base signs `50`/`52` (P1) and
-  `54`/`56` (P2) reach the drawn basis and the frame `LevelScene.Render` submits with the orientation
-  the C gives them - pinned through `LevelScene.AdvanceSoloFrame` and the renderer's own sink output by
-  `ConftHomeBaseSigns_SpawnThroughTheCfunGateWithTheirAuthoredYaw`, and the outpost pair `146`/`49` by
+- **Bullet 1 - code side met, retail capture still missing.** The CONFT main-base signs `50`/`52` (P1)
+  and `54`/`56` (P2) and the outpost pair `146`/`49` reach the drawn basis and the frame
+  `LevelScene.Render` submits with the orientation the C gives them - pinned through
+  `LevelScene.AdvanceSoloFrame` and the renderer's own sink output by
+  `ConftHomeBaseSigns_SpawnThroughTheCfunGateWithTheirAuthoredYaw` and
   `ConftOutpostSigns_FaceTheirAuthoredYawOnceTheOutpostIsCaptured` (re-run green this round, 18 passed
-  in `DeferredScenePropTests`). No pixel comparison against a captured retail frame exists; that is the
-  remaining half of this bullet and it needs the playtest.
+  in `DeferredScenePropTests`). This round adds the missing link between the C and those pixels:
+  `PurchasePadSignFacingTests` transcribes `gInitType11Entity.c:171-180` over `RetailAngles.SinCos` of
+  tACT `+0x26`, composes it against the view matrix the frame publishes and projects the sign's own
+  model vertices, then requires every submitted corner to be one of those projections and no other
+  quarter turn to explain a single submitted face. No pixel comparison against a captured retail frame
+  exists; that is the remaining half of this bullet and it needs the playtest.
 - **Bullet 2 - met.** The fix restores `gInitType11Entity.c:171-180` on the spawn path
   (`CsacUnitSpawner.cs:210-237, 795-802`), and the substituted value that was wrong for the earlier
   passing case is the `ModelPartPose.Identity` fallback the pad signs used before the arm existed.
   The 2026-12-15 census shows that arm is the only one any shipped type-11 record can take.
-- **Bullet 3 - met.** Three mutations, each with `sha256sum` before/after and a rebuild between mutant
+- **Bullet 3 - met.** Five mutations, each with `sha256sum` before/after and a rebuild between mutant
   and restore: `_type11Basis` arm removed from `FillBasis`, the `op 60` arm removed from
-  `RpnsScriptVm`, and this round's two reader mutations on `MissionEntities.cs`; every file was
-  restored byte-identically (`a99d2d26…`, `43bd19c5…`, `d9e42e7a…`) and the suites re-run green.
-- **Bullet 4 - met.** Full Assets suite at `FC_REQUIRE_RETAIL=1` -> `Passed: 5201, Failed: 0,
+  `RpnsScriptVm`, the two reader mutations on `MissionEntities.cs` (`a99d2d26…`, `43bd19c5…`,
+  `d9e42e7a…`), and this round's two facing mutations on `CsacUnitSpawner.cs` / `LevelScene.cs`
+  (`c1f82042…`, `2956828c…`); every file was restored byte-identically and the suites re-run green.
+- **Bullet 4 - met.** Full Assets suite at `FC_REQUIRE_RETAIL=1` -> `Passed: 5280, Failed: 0,
   Skipped: 0`, exit 0; the GPU suite -> `Passed: 144, Failed: 0, Skipped: 0`, exit 0. No skips added.
 - **Bullet 5 - met.** `ConftModel62Nodes_MatchRetailComposedCameraSpaceAndProjectedRender` and
   `HkNonPadType96Nodes_*` stay green; no production file of the type-0x60 or type-12 path was
@@ -397,6 +406,74 @@ takes the branch the retail C takes for every record the disc ships.
   instead - the four home-base yaw words land on four distinct submitted pixel sets
   (`HomeSignCorners`), and the rank `-1` surface snap is pinned on OVMP.
 
+## Implementation (facing evidence, 2026-12-15)
+
+The code-side half of bullet 1 was "the basis reaches the drawn frame". This round pins the frame
+itself: the pixels `LevelScene.Render` submits for the signs are the C's yaw. No production file
+changed - the port already submits the C's facing for all six signs - and the two existing sign tests
+were re-run green at this base before anything was touched.
+
+- **The C, re-verified at this base.** `gInitType11Entity.c:146-152` is the default field set every
+  type-11 record takes (`mode = w->unk24`, `base = w->unk28`, `flag = w->unk25`, `angle = w->unk26`),
+  `:153-161` maps the selector to the surface rank, `:162` snaps `pos.y` with `gQuerySurfaceHeight`,
+  and `:171-180` writes the yaw matrix `rows[0] = (cos, 0, -sin)`, `rows[1] = (0, 0x10000, 0)`,
+  `rows[2] = (sin, 0, cos)` from `gSinCos` (`func_8001846C`) of `+0x26`; `:185-186` loads it and
+  transforms one frame vertex into `+0x5C`. The only branch that reads a surface normal is the
+  slope-aligned arm of `:163-169`: `:164` calls `gGetGroundHeight(&pos, &out, 0, 0)`, i.e.
+  `func_80066F78` (`gGetGroundHeight.c:105`), whose second argument is the reported normal
+  (`gGetGroundHeight.c:99-101` builds it from `gTileCornerIndices` and normalises it with
+  `func_8001A180`), and `:169` feeds it to `gBuildBasisFromPair` (`func_800192AC`). That arm's gate
+  byte `+0x25` is `0` on all 1170 shipped type-11 records (`## Findings (settled 2026-12-15)`), so the
+  `:171-180` matrix is the one retail draws for every sign the disc ships.
+- **What was missing.** Both sign tests pinned the *basis* (`LevelScene.UnitBasisOf` against a
+  hand-written matrix) and a *recorded* pixel set (`HomeSignCorners` / `OutpostSignCorners`). Nothing
+  tied the submitted pixels to the C, so only the missing retail capture could have caught a facing
+  divergence.
+- **The new pin.** `tests/FutureCop.Assets.Tests/PurchasePadSignFacingTests.cs`
+  (`ConftHomeBaseSigns_SubmitTheProjectionOfTheirAuthoredYawBasis`,
+  `ConftOutpostSigns_SubmitTheProjectionOfTheirAuthoredYawBasis`) spawns the signs on the production
+  paths (the `Cfun` timer walk for the home pair, the outpost capture script for `146`/`49`), isolates
+  each unit's triangles from the renderer's own sink output, and then projects that sign's own model
+  vertices through the C basis transcribed from `:171-180` over `RetailAngles.SinCos` of the record's
+  `+0x26`, at the unit's own placement, against the view matrix the frame publishes
+  (`LevelScene.LastView`), with the frame's `Focal`/OFX/OFY. Every corner of every submitted face has
+  to be one of those projections, and the projections of the three other quarter turns of the same
+  model may not reproduce a single submitted face. Measured on `PA/CONFT.MIS` (10 model vertices each,
+  10 distinct projected screen points; the columns count how many of a sign's submitted corners a
+  yaw reproduces):
+
+  | sign | model | `+0x26` | submitted faces / corners | own yaw | 0x000 | 0x400 | 0x800 | 0xC00 |
+  | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+  | 50 (P1 tank) | 35 | 0x800 | 8 / 9 | 9 | 0 | 1 | own | 1 |
+  | 52 (P1 heli) | 36 | 0x400 | 9 / 9 | 9 | 1 | own | 1 | 0 |
+  | 54 (P2 tank) | 35 | 0x000 | 2 / 4 | 4 | own | 1 | 0 | 1 |
+  | 56 (P2 heli) | 36 | 0xC00 | 9 / 9 | 9 | 1 | 0 | 1 | own |
+  | 146 (outpost) | 27 | 0x400 | 12 / 11 | 11 | no face | own | no face | no face |
+  | 49 (outpost) | 33 | 0x400 | 12 / 11 | 11 | no face | own | no face | no face |
+
+  The single-corner coincidences are shared model vertices (for example `(142, 100)` at both 0x000 and
+  0x400 on model 36); no face survives under a foreign yaw. The two signs that share a model make the
+  heading the only free variable: model 35 submits 8 faces at 0x800 and 2 at 0x000, model 36 9 faces at
+  0x400 and 9 other pixels at 0xC00. The pin is a projection of the C's arithmetic, not a re-recorded
+  golden, so an identity basis, a mirrored heading or a suppressed type-11 draw all fail it.
+- **What it does not prove.** The matrix composition (`ScriptRender.Compose` -> `Gte.Load`) is shared
+  by both sides of the assertion, so this test cannot catch a composition defect by itself; that path
+  is anchored by the qemu C oracle on the scene nodes that carry the same `±0x10000` yaw matrices
+  (`ConftModel62Nodes_MatchRetailComposedCameraSpaceAndProjectedRender`, `352`/`353`). A per-pixel
+  comparison against a captured retail frame is still missing and stays open below.
+- **RED proofs**, each restored byte-identically (`sha256sum` before/after) with a rebuild between
+  mutant and restore, filter `PurchasePadSignFacingTests|ConftHomeBaseSigns|ConftOutpostSigns`:
+  `CsacUnitSpawner.cs` with the `_type11Basis` arm copying `ModelPartPose.Identity`
+  (`c1f82042…` -> mutant -> `c1f82042…`) -> 0 passed / 4 failed, both new tests at
+  `Assert.Contains` (`Item not found in collection`); `LevelScene.cs` with
+  `if (unit.EntityType == 11) continue;` before `UnitMatrix` in the Csac unit loop
+  (`2956828c…` -> `ed20eebb…` -> `2956828c…`) -> 0 passed / 4 failed, new tests at `Assert.NotEmpty`
+  (`Collection was empty`); `CsacUnitSpawner.cs` with the type-11 arm mirrored
+  (`basis[2]`/`basis[6]` sign-flipped, i.e. the heading turning the other way)
+  (`c1f82042…` -> `239caf22…` -> `c1f82042…`) -> 0 passed / 4 failed at `Assert.Contains`, so the
+  assertion discriminates the heading direction and not only "some basis". After the restore
+  `PurchasePadSignFacingTests|DeferredScenePropTests` -> 20 passed / 0 failed.
+
 ## Open
 
 - **Stale, corrected 2026-12-14.** This bullet used to read: "The home-base signs `50`/`52` (P1) and
@@ -412,8 +489,17 @@ takes the branch the retail C takes for every record the disc ships.
   can take that arm; the alternate field set's own slope bit at `+0x44` does ship and is already
   ported for the linked-base path (todo 231). Porting the default-set arm would need the
   `func_80066F78` surface normal on the `Csac` spawn path, which `SpawnedCsacUnit` does not carry, and
-  no record could exercise it.
-- No retail frame was captured for the signs themselves, and this environment has no capture harness
-  for one: the orientation evidence is the C, the shipped record bytes and the screen pixels the
-  port's `LevelScene.Render` submits, not a pixel comparison against a real PS1 frame. Unverified.
+  no record could exercise it. The C lines of that gate were re-read at this base:
+  `gInitType11Entity.c:150` (`flag = w->unk25`), `:163` (`if (flag & 1)`), `:164`
+  (`gGetGroundHeight(&pos, &out, 0, 0)`, i.e. `func_80066F78` and its normal output,
+  `gGetGroundHeight.c:99-105`), `:169` (`gBuildBasisFromPair(&out, &vec, &basis)`).
+- **Retail frame capture, the last half of bullet 1.** No retail frame was captured for the signs
+  themselves, and this environment has no capture harness for one. What the port can show is now
+  larger than a recorded golden: the C basis (`gInitType11Entity.c:171-180`), the shipped record bytes
+  (tACT `+0x25`/`+0x26`) and the screen pixels `LevelScene.Render` submits - the submitted faces of all
+  six signs are the projection of their own model through the C's yaw matrix, and no other quarter
+  turn of that model explains one of them (`## Implementation (facing evidence, 2026-12-15)`,
+  mutation-proven). What a real PS1 frame would add is a per-pixel check of that facing (texture and
+  silhouette) and an anchor for the matrix composition that the test shares with the renderer.
+  Unverified.
 - Kai's playtest in `tools/FcMainMenu` remains open until the `Csac` type-11 fix is played.
