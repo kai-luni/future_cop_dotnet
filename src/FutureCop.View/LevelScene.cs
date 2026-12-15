@@ -2901,6 +2901,10 @@ public sealed partial class LevelScene
                 // clip 0 and the motion/state words go back to the spawn values.
                 ResetWalkerForRespawn(body);
             },
+            // func_80058378:99-109 mirrors the damage to the other D_8009FA58 entry while
+            // gPlayerCount >= 2 and gGameSession->unk5C == 0; both words are the session's own.
+            PlayerEntities = _playerEntitySlots,
+            Sharing = () => new CoOpSharing(_walkerWorld?.Players ?? 1, _sharedResupplyGaugesBlocked),
         })
         {
             Checkpoint = (body.X, body.Y, body.Z),
@@ -2946,6 +2950,10 @@ public sealed partial class LevelScene
             Sound = (unit, id) => { if (_csacSpawner is { SessionActive: 1 }) PlayPlayerOneShot(id, unit); },
             // gRespawnPlayerEntity:176 gResetCompoundEntityAnimation on P2's own body.
             Respawned = _ => ResetWalkerForRespawn(body),
+            // func_80058378:99-109: the same D_8009FA58 slots and session words as P1's unit, so a
+            // hit on P2 mirrors to P1 by the same index rule.
+            PlayerEntities = _playerEntitySlots,
+            Sharing = () => new CoOpSharing(_walkerWorld?.Players ?? 1, _sharedResupplyGaugesBlocked),
         })
         {
             SlotC1 = 1,

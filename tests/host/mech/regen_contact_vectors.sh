@@ -1,7 +1,8 @@
 #!/bin/bash
 # Regenerate tests/golden/mech-contact.vectors from the case inputs in mech-contact.cases by
 # running the UNCHANGED decomp units (mech_test.sh --emit): func_8005220C with two players,
-# func_80052098, func_80061CAC and func_80058378/func_80051EB8/func_80051CC4 below them.
+# func_80052098, func_80061CAC and func_80058378/func_80051EB8/func_80051CC4 below them, and the
+# func_80058378 mirror of the damage to the other player on its own (the HITMIRROR kind).
 # Expectations therefore come from the original C, never from the .NET port. Writes to stdout;
 # review the diff before replacing the golden file:
 #   bash tests/host/mech/regen_contact_vectors.sh > tests/golden/mech-contact.vectors
@@ -29,5 +30,14 @@ cat <<'EOF'
 # Outputs: ret = func_8005220C; mask = the func_80061CAC result (0 when it was not reached);
 # tests = how often func_80061CAC ran; hd/hs = the func_80058378 amount and source; ix/iz = the
 # pending impulse of state + 0x150/+0x158 after func_80051EB8.
+#
+# The HITMIRROR lines call the unchanged func_80058378 once on player 0 of the same two entities
+# (health/max 100) with gPlayerCount and gGameSession->unk5C from the case: amt = the amount,
+# src = the source word, pc = gPlayerCount (D_8009FA0C), sp = gGameSession->unk5C,
+# inv1 = gPlayerInvulnerable[1] (D_8009FA8C, the table func_80058210:89-95 indexes with info+0xC1),
+# t1 = info+0x326 of player 1. Outputs: h0/h1 the two obj+0x1C health words, g0/g1 info+0xA2 gauge
+# charge, f0/f1 obj+0x24 flags, s0/s1 obj+0x8C source word. They pin the C's own mirror of the
+# amount to the other player (gApplyPlayerHitDamage.c:99-109), including that only func_80058210
+# runs on the partner: f1 stays 0 and s1 stays 0.
 EOF
 printf '%s\n' "$emitted"

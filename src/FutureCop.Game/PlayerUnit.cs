@@ -29,6 +29,18 @@ public sealed class PlayerUnitHooks
 
     /// <summary>D_8009FA8C[slot] != 0: the player is invulnerable this frame (gApplyPlayerHealthDamage:89-95).</summary>
     public Func<PlayerUnit, bool>? Invulnerable { get; init; }
+
+    /// <summary>
+    /// D_8009FA58: the two player entity slots func_80058378:99-109 mirrors the damage to, in slot
+    /// order. A null entry is the empty slot the C skips.
+    /// </summary>
+    public IReadOnlyList<PlayerUnit?>? PlayerEntities { get; init; }
+
+    /// <summary>
+    /// gPlayerCount (D_8009FA0C) and gGameSession-&gt;unk5C of the func_80058378:99 gate, the same
+    /// pair func_8002FC90 reads for the shared resupply gauge (<see cref="CoOpSharing"/>).
+    /// </summary>
+    public Func<CoOpSharing>? Sharing { get; init; }
 }
 
 /// <summary>
@@ -181,6 +193,16 @@ public sealed class PlayerUnit : LiveEntity
         if (Health < 0) SourceUnitWord = source;                                                // :84-86
         Flags |= DamagedFlag;                                                                   // :89
         if (DamageScript != 0) { /* func_80058378:93-97 runs the damage script; no RPNS here */ }
+        // :99-109: with gPlayerCount >= 2 and gGameSession->unk5C == 0 the same amount also runs
+        // through func_80058210 on the other D_8009FA58 entry - skipping the index that equals this
+        // unit's info+0xC1 and a null slot - with the amount unscaled. The C calls the health
+        // function, not this one, so the partner takes no damaged bit, no source word and no script.
+        if ((_hooks.Sharing?.Invoke() ?? CoOpSharing.Solo) is { PlayerCount: >= 2, SharedGaugesBlocked: false }
+            && _hooks.PlayerEntities is { } players)
+        {
+            for (int i = 0; i < 2 && i < players.Count; i++)
+                if (SlotC1 != i && players[i] is { } other) other.ApplyHealthDamage(amount);
+        }
     }
 
     /// <summary>
