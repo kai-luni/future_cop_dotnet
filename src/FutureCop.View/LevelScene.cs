@@ -1079,6 +1079,30 @@ public sealed partial class LevelScene
                     _csacSpawner.Random.Next,
                     passesLoadScript);
             }
+            else if (CactClassFiveEntity.EntityTypes.Contains(record.Type))
+            {
+                // Class-5 actors (types 5, 26, 28): the same default spawn of gLoadActorChunk
+                // (8004D6D4.c:163) reaches the message-2 arm of gHandleType5Entity (800382B4.c
+                // L80038318) -> gInitRailMoverEntity (800378BC), which types 26 (gSetupType26Entity.c:68)
+                // and 28 (gInitType28Entity.c:53) share. The rail segment needs the Cnet table the
+                // record's aRSL list names, so the resolver reads the mission's loaded networks.
+                CactClassFiveLoader.SpawnRecord(
+                    record,
+                    _entities,
+                    ObjectRegistry,
+                    ModelById,
+                    r => CactClassFiveLoader.ResolvePathNetwork(r, _csacSpawner.PathNetworks),
+                    _armyWorld?.Table,
+                    _armyWorld,
+                    id => _modelsById.TryGetValue(id, out var classFiveModel) ? classFiveModel.AnimationClips : null,
+                    _csacSpawner.Random.Next,
+                    passesLoadScript,
+                    probeGround: p => MechGround.Probe(Map, p),
+                    // gGetGroundHeight(&pos, 0, 0, 0) of the 0x300 branch of gOrientEntityBasis.c:76-79
+                    // and the fall-motion limit of gUpdateFallMotion (8003802C.c:96).
+                    groundHeight: (x, z) => LevelGround.Height(Map, x, 0x100000, z, out _),
+                    querySurfaceHeight: placementHeight);
+            }
         }
         ObjectRegistry.FinishLevelLoad();
         ObjectRegistry.ScreenState = MapObjectRegistry.ScreenStateImmediatePlay;
