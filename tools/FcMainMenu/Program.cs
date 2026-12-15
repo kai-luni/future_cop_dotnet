@@ -12,6 +12,9 @@ var launch = MenuArchive.PrepareLaunch(args.FirstOrDefault(), Environment.GetEnv
 var labels = launch.Labels;
 var flow = launch.Flow;
 var menu = flow.Menu;
+// Retail main-menu backdrop: descriptor 1 of FE.MIS (gSetupFrontEndMenus.c:161, gComposeScreenSlices
+// func_800826AC blocks 3 and 4). Null keeps the flat-fill failure path in RenderMenuFrame.
+var backdrop = FrontEndBackdrop.TryLoad(labels.UnavailablePath == null ? labels.ArchivePath : null);
 using var window = MenuWindow.Open(width, height);
 if (window == null) { Console.Error.WriteLine("Cannot open X11 display."); return; }
 MenuAudio? audio = launch.AudioArchivePath != null ? MenuAudio.TryStart(launch.AudioArchivePath) : null;
@@ -77,7 +80,7 @@ while (true) {
     var screen = flow.Screen;
     if (screen == MenuScreen.Quit) break;
     double drawMs = 0;
-    if (screen == MenuScreen.Main) window.Draw(menu, labels.UnavailablePath);
+    if (screen == MenuScreen.Main) window.Draw(menu, labels.UnavailablePath, backdrop);
     else if (screen == MenuScreen.Scene) {
         long drawStart = Stopwatch.GetTimestamp();
         window.DrawScene(flow);
@@ -353,6 +356,26 @@ sealed class MenuWindow : IDisposable
     private byte[]? scenePixels;
     private GCHandle scenePin;
     private IntPtr sceneImage;
+    private byte[]? menuRgb;
+    private byte[]? menuPixels;
+    private GCHandle menuPin;
+    private IntPtr menuImage;
+    /// <summary>Renders the production main-menu frame raster and uploads it to the target.</summary>
+    private void DrawMenuBackground(FrontEndBackdrop? backdrop)
+    {
+        menuRgb ??= new byte[width * height * 3];
+        menuPixels ??= new byte[width * height * 4];
+        if (menuImage == IntPtr.Zero)
+        {
+            menuPin = GCHandle.Alloc(menuPixels, GCHandleType.Pinned);
+            menuImage = XCreateImage(display, XDefaultVisual(display, XDefaultScreen(display)), 24, 2, 0,
+                menuPin.AddrOfPinnedObject(), (uint)width, (uint)height, 32, 0);
+            if (menuImage == IntPtr.Zero) { menuPin.Free(); throw new InvalidOperationException("Could not create X11 image."); }
+        }
+        FrontEndBackdrop.RenderMenuFrame(menuRgb, backdrop);
+        FrameBlit.RgbToBgrx(menuRgb, width, height, menuPixels, 1);
+        XPutImage(display, Target, DrawGc, menuImage, 0, 0, 0, 0, (uint)width, (uint)height);
+    }
     private MenuWindow(IntPtr d, IntPtr w, IntPtr g, IntPtr f, int width, int height, bool detectableRepeat) { display=d; window=w; gc=g; font=f; this.width=width; this.height=height; this.detectableRepeat=detectableRepeat; }
     public static MenuWindow? Open(int width, int height) {
         var d = XOpenDisplay(null); if (d == IntPtr.Zero) return null;
@@ -506,8 +529,10 @@ sealed class MenuWindow : IDisposable
         }
     }
 
-    public void Draw(MainMenu menu, string? unavailableArchive) {
-        XSetForeground(display, DrawGc, 0x10182e); XFillRectangle(display, Target, DrawGc, 0, 0, (uint)width, (uint)height);
+    public void Draw(MainMenu menu, string? unavailableArchive, FrontEndBackdrop? backdrop = null) {
+        // Retail front-end picture (gComposeScreenSlices func_800826AC, backdrop descriptor 1);
+        // RenderMenuFrame keeps the flat-fill base for the no-archive case.
+        DrawMenuBackground(backdrop);
         Text("CRIME WAR", 56, 0x73c5ff); Text("PRECINCT ASSAULT", 108, 0x73c5ff); Text("MEMORY CARD", 160, 0x73c5ff);
         int[] pulse = { 0x14, 0x18, 0x1c, 0x1f, 0x1c, 0x18, 0x14, 0x10 };
         int v = pulse[(int)(clock.ElapsedMilliseconds / 64 % pulse.Length)];
@@ -553,6 +578,8 @@ sealed class MenuWindow : IDisposable
         if (pixmap != IntPtr.Zero) XFreePixmap(display, pixmap);
         if (sceneImage != IntPtr.Zero) XFree(sceneImage);
         if (scenePin.IsAllocated) scenePin.Free();
+        if (menuImage != IntPtr.Zero) XFree(menuImage);
+        if (menuPin.IsAllocated) menuPin.Free();
         if (font != IntPtr.Zero) XFreeFont(display, font);
         XDestroyWindow(display, window); XCloseDisplay(display);
     }
