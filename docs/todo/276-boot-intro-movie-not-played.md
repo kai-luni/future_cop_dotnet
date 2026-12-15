@@ -42,3 +42,54 @@ the timed WVE/MDEC player (including its audio stream) behind it. Reuse `WveMovi
   pins) and the player's timing is covered by a test on the production boot path, not a mock.
 - A mutation proof for the new play path (movie call disabled) fails the test; restored
   byte-identically and rebuilt green. Kai's visual check of the boot sequence agrees with retail.
+
+## Implementation
+
+- `src/FutureCop.Assets/WveMoviePlayer.cs` — timed player over the ported demux loop (`WveDemux`,
+  func_800879DC) with a bounded reader stream (gMovieStreamReserve func_80089404), the existing
+  `WveVlcTable` / `WveBlockDecoder` / `MdecFrameDecoder` (no second decoder), `FrameDeadline`
+  matching gMovieFrameDeadline (func_80086F58): `index << 10` when the audio-state mode word
+  (`gMovieDestStrideB`, 0x800 for the wide layer) is not 1, else `index * 0x271000 / 0xBB5`.
+  Frames are decoded, held until `ClockRead() >= Deadline(index)` and then presented
+  (gMovieStreamDemux.c:172-189). One instance plays one file, so `gPlayMovieClip` can drive it.
+- `src/FutureCop.Assets/BootMovieSequence.cs` — gGameMain.c:237-240 order: `Ea_logo.fsv` (D_80011E3C,
+  mode 4, x 0, y 0, width/height args 0x140/0xF0) then `Movies\` + `Intro.wve` (D_8009F3D0 +
+  D_80011E48, mode 4, x 0, y 0x18, args 0x140/0xC0), resolved case-insensitively under the extracted
+  disc. Each draw is a full gDrawImageResource cycle (open layer for mode 4, play, close;
+  gDrawImageResource.c:51-59). Both disc files are the same .WVE chunk container (EA_LOGO.FSV: 75
+  MDEC frames 320x224, INTRO.WVE: 838 MDEC frames 320x192).
+- `tools/FcMainMenu/Program.cs` — the launcher runs `BootMovieSequence.Run` on the disc root derived
+  from the validated FE.MIS (disc/CW/FE.MIS -> disc) before the menu loop and before menu audio
+  starts; `MenuWindow.DrawMovieFrame` presents each 320-wide frame at 2x in the 640x480 window at the
+  retail y coordinate (0 / 0x18). The clock is `StopwatchMovieClock` at 25600 ticks/s.
+- `tests/FutureCop.Assets.Tests/BootIntroMovieTests.cs` — `[RetailFact]` drives the production
+  `BootMovieSequence.Run` with the real disc files and a deterministic clock: asserts the two draw
+  requests (order, mode 4, y 0 / 0x18, caller width/height args), 75 + 838 presented frames at
+  320x224 / 320x192, presented clock == `index << 10` for every frame of both movies, and the stored
+  jpsxdec pins (golden/mdec-frame.vectors REF rows) for INTRO chunks 0 / 100 / 400. A plain `[Fact]`
+  checks `FrameDeadline` against func_80086F58 (both branches).
+- Mutation proof: removed the intro draw from `BootMovieSequence.Requests()` ->
+  `BootIntroMovieTests` 1 failed / 1 passed (2 total); restored byte-identically
+  (sha256 14399ea1532aa38a21755befdf8593a53d193f1dfd413be85e396498c8ffac5d before and after),
+  rebuilt, 2 passed / 0 failed / 0 skipped.
+
+## Status
+
+Video path and boot order delivered and tested on the production boot path; audio stream and Kai's
+visual check remain open (not marked done).
+
+## Open
+
+- Movie audio: the demux counts the audio chunks (`au00` / `au01`: 19 for EA_LOGO.FSV, 210 for
+  INTRO.WVE) but does not deliver them to the SPU ring buffer. The retail audio path is
+  gMovieStreamDemux.c:158-170 -> gMovieAudioChunkPush (func_80086FE4) /
+  gMovieAudioChunkPushSplit (func_80087430) -> gMovieAudioStart (func_80086DB4), gInitMovieAudio
+  (func_80087824, gPlayVideoFile.c:231) setting up the SPU buffers and voice attributes
+  (`gMovieAudioSetVoiceAttrs` func_80086C74) and the SPU IRQ callback (func_80086D74) advancing the
+  audio clock (gMovieAudioClockRead func_80086F44) that frames are paced against. The player
+  currently paces with the same 25600 Hz tick rate from a host clock; wiring the SPU ring/voice
+  mixer of src/FutureCop.Audio to those chunks is the remaining audio piece. No audio is faked.
+- `gPlayVideoFile.c:156-227` (gMovieDisplayMode 0x24 RGB555<->RGB888 conversion + central clear
+  mask) and `:245-309` (convert back) are the mode 0x26/0x27 variants (gPlayMovieClip); not needed
+  for mode 4 boot, not ported.
+- Kai's visual check of the boot sequence (EA logo then Intro.wve, then the menu) is still required.
