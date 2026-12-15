@@ -1,11 +1,21 @@
 ## Status
 
-Open — the mission and bank at the reported failure are unknown. The supplied
-`94a8cfe` copy already queues pad enables. No production change was needed.
-With required retail data the unmodified copy passed Assets 4974/0/0 and Gpu
-144/0/0 (passed/failed/skipped), both exit 0. With the expanded tests and
-restored production code, Assets passed 4977/0/0 and Gpu 144/0/0, both exit 0.
-The FcMainMenu build exited 0 before and after.
+KEEP OPEN — the port already matches retail for all 20 shipped heavy-unit records. The
+only Acceptance bullet that stays unproven is the retail-data playtest, which no test can
+supply, and the report's mission and bank are still unknown.
+
+This round verified the earlier `94a8cfe` WIP (an unverified, rate-limited copy), extended
+the coverage to every shipped mission, and changed no production code: `src/` is
+byte-identical to the base (`PurchasePadSystem.cs` 1292e9d6…, `CsacUnitSpawner.cs`
+c1f82042…).
+
+- `HeavyUnitRecordCensusTests` (new, data coverage) pins the pads, slot-0 scripts, unit
+  templates and both `Cfun` timers of CONFT, OVMP, HK, SLIM and JOKE from the disc.
+- `HeavyUnitPurchaseEnableTests` now buys the heavy tank and the aircraft through the real
+  frame on every shipped mission — solo frames on CONFT/OVMP/HK, split frames on
+  SLIM/JOKE — instead of CONFT only.
+- Measured with required retail data: Assets 5215 passed / 0 failed / 0 skipped, exit 0;
+  Gpu 144 / 0 / 0, exit 0; `--filter FullyQualifiedName~Heavy` 14 / 0 / 0, exit 0.
 
 ## Problem
 
@@ -52,6 +62,10 @@ hexadecimal trigger → action offsets into the separate Cfun tEXT payload.
   (bit `0x10`) before checking the player id and control phase (bit `0x04`):
   `gDispatchTriggerAttachmentEntity.c:104-120`, `gTestEntityFieldMatch.c:76-81,110-126`.
   Stand in the matching pad and press L1; standing alone does not buy.
+- The Cact header does carry a slot-2 script word (CONFT pad 47: `+0x2C` = 1807,
+  `0x70F`), but bit `0x20` is clear on all 20 pads, so
+  `gProcessTriggerEntityCommands.c:70-79` never runs it for an enable and the enable
+  only clears bit `0x10`.
 - Both timers have count 1. Their raw periods are 300/305 on CONFT, OVMP
   and HK, 150/153 on SLIM and JOKE. `gLoadScriptTimers.c:83-94` multiplies
   by five and randomizes the initial phase. The trigger bytes
@@ -63,6 +77,22 @@ hexadecimal trigger → action offsets into the separate Cfun tEXT payload.
   the unit burst, subtracts 50 and sets the latch. CONFT P1 uses variables
   18/20, P2 19/21. See `gInterpretEntityScript.c:219-241,279-281,334-342,379-397`
   and `gApplyRegisteredSpawnerCommand.c:57-86`. Unlocking is not a debit.
+
+### Census of the 20 shipped records
+
+`HeavyUnitRecordCensusTests.EveryShippedMissionCarriesTheSameFourHeavyPurchaseRecords`
+loads each `PA/*.MIS` through `PurchasePadSystem.LoadFromMission` (the loader
+`LevelScene.cs:898` uses) and checks, for the four heavy pads of each mission: kind, id,
+flags `0x16`, closed (bit `0x10`), walker-only (bit `0x04`), selector 2, matched entity
+`12`/`16`, the three 6544-unit extents (`409 << 4`,
+`gInitTriggerAttachmentEntity.c:111-115`), the slot-0 script offset, and that bit `0x20`
+is clear. It then reads the `Cact` record behind each pad (`MissionEntities`; header word
+`+0x24` equals the pad's slot-0 script) and the `Csac` unit template whose id the script
+spends credits on — type 28 tank and type 9 flyer, with the mission's own P1 models — and
+the trigger/action offsets and `count` 1 of T30/T31. That is the table above, asserted
+from the disc instead of from this prose. The unit ids and models are also observed
+live: the purchase tests below read them from the record of the unit that actually
+launches.
 
 ### Frame ordering — no early enable or purchase
 
@@ -104,6 +134,16 @@ hexadecimal trigger → action offsets into the separate Cfun tEXT payload.
   a separate press with a replenished bank buys Csac 8 (type 9, model 42).
   Each spends 50 → 0 once, sets its latch and launches one unit. A repeat
   aircraft press is denied (sound 73) with 50 unspent and no extra unit.
+- The same file now buys P1's pair on the other shipped missions, with no
+  forcing of any kind: `…SoloFrameOnEachSoloMission` on OVMP and HK (pads
+  47/51, Csac 7 model 36 and Csac 8 model 41, their own T30 offsets) and
+  `…SplitFrameOnEachSplitMission` on SLIM and JOKE (pads 8/10, Csac 17 model
+  36/35, Csac 24 model 42/41) through the split frame, with P2 parked on its
+  own heavy pad and its bank at 0 so T31 never opens the other pair. Each buy
+  reports one accepted fire, `(50, 0)` for the bank, `gGameSession[25]` and
+  `MatchScore` back at 0, and exactly one launched unit of the expected type
+  and model. The aircraft's own latch is what denies a second press on CONFT;
+  on the other maps the test buys each unit once and checks the single launch.
 - The trigger handler and `gDrawInGameHud.c:176-313` provide no pad prompt.
   CONFT's type-11 generators 50/52/54/56 are absent at 49 and appear once
   after the respective unlocks, with authored yaws 800/400/000/C00 (hex).
@@ -113,16 +153,27 @@ hexadecimal trigger → action offsets into the separate Cfun tEXT payload.
 
 ### Mutation proof
 
-With the two heavy-unit test classes selected, removing the bit clear from
-`ApplyPadCommand7A` failed all eight tests (still closed on T+1). Replacing
-the queued send with inline application failed six and passed two (already
-open on T). Both runs exited 1, with no skips. After each byte-identical
-restore and rebuild, all eight passed with no skips, exit 0.
+Each mutation was applied to the production code, rebuilt without `--no-build`, run,
+then restored byte-identically (`sha256sum` unchanged) and re-run green.
+
+- `ApplyPadCommand7A` no longer clearing bit `0x10` (the enable does nothing): the
+  `~Heavy` selection failed 13 of 14 and passed 1 — the data-only census — exit 1, no
+  skips. After the restore all 14 passed, exit 0.
+- `CsacUnitSpawner.ApplyCommand` dropping the `CommandQueueBurst` arm (the purchase
+  launches nothing): all five `HeavyTankAndAircraft*` cases failed, exit 1, no skips.
+  After the restore they pass.
+- Earlier rounds of this todo recorded the ordering arms: removing the bit clear failed
+  all eight then-existing heavy tests (still closed on T+1), and replacing the queued
+  send with inline application failed six and passed two (already open on T).
 
 ### Open
 
-Kai's original report still needs the mission and bank at the refused press.
-For a replay, also record the player, whether the generators had appeared,
-and whether a fresh L1 edge was used. Reaching 50 does not open a pad
-immediately. The scene tests do not establish what was visible during the
-reported playtest. Do not invent a prompt.
+- Kai's original report still needs the mission and bank at the refused press. For a
+  replay, also record the player, whether the generators had appeared, and whether a
+  fresh L1 edge was used. Reaching 50 does not open a pad immediately: the Cfun timer
+  must evaluate first and message 6 of the next active frame applies the pair.
+- No test replays a playthrough, so the scene tests do not establish what was visible
+  during the reported playtest. Do not invent a prompt.
+- The new per-mission purchases buy P1's pair. P2's pair is covered only as far as its
+  closed state, its enable gate and its script offsets; a P2 purchase would need a
+  second-player input path and is not claimed here.
