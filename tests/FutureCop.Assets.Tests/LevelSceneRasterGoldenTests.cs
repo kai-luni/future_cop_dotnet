@@ -270,11 +270,15 @@ public class LevelSceneRasterGoldenTests
     /// <summary>
     /// Todo 241 re-pinned the OVMP frame-120 digests: obj+0x92/+0x93 now hold the spawn record's
     /// tACT+0x22/+0x23 on every base spawn (<c>gInitEntityBase.c:116-117</c>), and the spawned-unit
-    /// pass applies them through func_8002ACB4. The 120-frame replay has 11 live Csac units of
+    /// pass applies them through func_8002ACB4. The 120-frame replay has 19 live entities of
     /// OVMP whose records carry a non-zero +0x23: eight type-8 at 0x1800, the type-5 id 77 and two
-    /// type-9s at 0x4C00. Frame 0 draws none of them, so its digest is unchanged. Zeroing those 11
-    /// seeds reproduces the unseeded digest (pre-todo-241 for orbit). The unit deltas are disjoint
-    /// and cover the whole delta (5850 orbit, 2721 chase), so nothing else moved.
+    /// type-9s at 0x4C00, plus the eight type-11 bases each type-8 record spawns (todo 251,
+    /// <c>gInitObjectFromDef.c:280-301</c>) - the base comes from the same tACT block
+    /// (<c>:285</c> <c>def.state = st</c>), so <c>:116-117</c> seeds it with its unit's 0x1800.
+    /// Frame 0 draws none of them, so its digest is unchanged. Zeroing those 19 seeds reproduces
+    /// the unseeded digest (pre-todo-241 for orbit). The entity deltas cover the whole delta
+    /// (5850 orbit, 2721 chase) and only a base and its own unit share three pixels, so nothing
+    /// else moved.
     /// </summary>
     [ConftTheory]
     [InlineData(true)]
@@ -297,8 +301,15 @@ public class LevelSceneRasterGoldenTests
 
         var units = level.Entities!.Units.Where(u => u.ModelUvOffset != 0)
             .Select(u => (Unit: u, Uv: u.ModelUvOffset)).ToList();
-        Assert.Equal(11, units.Count);
+        // Census per family. gInitObjectFromDef.c:280-301 spawns one type-11 base per type-8 record
+        // on the unit's own tACT block (:285 def.state = st, :297 gSpawnQueuedEntity), and
+        // gInitEntityBase.c:116-117 copies +0x22/+0x23 into obj+0x92/+0x93 for both, so each base
+        // repeats its unit's 0x1800 seed as its own entity; gGetEntityHandlerForType.c:72-73 routes
+        // dispatch type 11 to gHandleType11EntityMessages. The type-5 id 77 and the two type-9s keep
+        // the 0x4C00 seed of their records.
+        Assert.Equal(19, units.Count);
         Assert.Equal(8, units.Count(u => u.Unit.DispatchType == 8 && u.Uv == 0x1800));
+        Assert.Equal(8, units.Count(u => u.Unit.DispatchType == 11 && u.Uv == 0x1800));
         Assert.Single(units, u => u.Unit.DispatchType == 5 && u.Uv == 0x4C00);
         Assert.Equal(2, units.Count(u => u.Unit.DispatchType == 9 && u.Uv == 0x4C00));
         Assert.All(units, u => Assert.Equal(0, u.Unit.Uv92));
@@ -318,14 +329,33 @@ public class LevelSceneRasterGoldenTests
         Assert.Equal(orbit ? 5850 : 2721, whole.Count);
 
         var union = new HashSet<int>();
-        foreach (var (unit, uv) in units)
+        var owner = new Dictionary<int, int>();
+        for (int index = 0; index < units.Count; index++)
         {
+            var (unit, uv) = units[index];
             unit.Uv92 = (byte)uv;
             unit.Uv93 = (byte)(uv >> 8);
             level.Render(flow.Camera);
             var mine = ChangedPixels(level.Rgb, zeroed);
             Assert.Subset(whole, mine);
-            Assert.Empty(union.Intersect(mine));
+            foreach (var pixel in mine)
+            {
+                if (!owner.TryGetValue(pixel, out int first))
+                {
+                    owner[pixel] = index;
+                    continue;
+                }
+                // A type-11 base and its own type-8 unit stand at the same spot (gInitObjectFromDef.c:295-296
+                // copies the record's +0x14 into the base's spawn word), so a seeded texel that samples
+                // an empty one uncovers the surface underneath: three pixels of the orbit projection
+                // flip under either seed. Every other pixel belongs to one entity.
+                var other = units[first].Unit;
+                Assert.True(
+                    ((unit.DispatchType == 8 && other.DispatchType == 11)
+                        || (unit.DispatchType == 11 && other.DispatchType == 8))
+                    && unit.RecordId == other.RecordId,
+                    $"pixel {pixel} is shared by type{other.DispatchType} id{other.RecordId} and type{unit.DispatchType} id{unit.RecordId}");
+            }
             union.UnionWith(mine);
             unit.Uv92 = 0;
             unit.Uv93 = 0;

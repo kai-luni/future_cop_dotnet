@@ -81,7 +81,20 @@ public sealed class SoundMixer
         if (_recentPlays.Count > RecentPlayCapacity) _recentPlays.RemoveAt(0);
     }
 
-    private sealed class Voice
+    /// <summary>
+    /// A voice handle a caller holds across frames: what gAllocVoiceForSoundId (func_80046A58) returns,
+    /// gPlaySoundIdOnVoice (func_80046E88) starts, gUpdateSoundVoiceMix (func_80047800) remixes and
+    /// gStopSoundVoiceHandle (func_80046A34) releases. Retail stores that handle in the s32 words the
+    /// callers own - the front-end music preview keeps it in D_8009F91C
+    /// (gHandleMusicPreviewMenu.c:118-158).
+    /// </summary>
+    public sealed class SoundVoiceHandle
+    {
+        internal readonly Voice Voice;
+        internal SoundVoiceHandle(Voice voice) => Voice = voice;
+    }
+
+    internal sealed class Voice
     {
         public DecodedSoundSample? Sample;
         /// <summary>Bank slot +0x00 of the voice; <see cref="AnyBankSlot"/> for a voice no bank
@@ -369,6 +382,90 @@ public sealed class SoundMixer
         bool started = PlayOneShotEntry(entry, level, pan);
         RecordPlay(new SoundPlay(SoundPlayKind.High, highId, level, pan, 0, 0, started));
         return started;
+    }
+
+    /// <summary>
+    /// func_80046A58 gAllocVoiceForSoundId (gAllocVoiceForSoundId.c:36-47): resolves <paramref name="id"/>
+    /// through the id table (func_80045494 against D_800A1830 with limit 0x47, so ids &gt;= 0x46 come from
+    /// D_800A18D0) and allocates a voice for (volume, priorityShift, voiceClass) without starting a
+    /// sample. The caller starts the sample with <see cref="PlaySoundIdOnVoice"/> and owns the handle
+    /// until it calls <see cref="StopVoiceHandle"/>.
+    /// </summary>
+    /// <param name="volume">Initial volume forwarded to gAllocPrioritySoundVoice (voice +0x04 and the
+    /// priority base).</param>
+    /// <param name="priorityShift">arg1 of gAllocPrioritySoundVoice: the priority gains
+    /// <c>priorityShift &lt;&lt; 4</c>.</param>
+    /// <param name="voiceClass">arg2 of gAllocPrioritySoundVoice: 0 and 2 keep their own active list,
+    /// 1 uses the priority list (+0x64).</param>
+    /// <param name="id">Sound effect or track id, resolved like func_80045494.</param>
+    /// <returns>The handle, or null when the id does not resolve or the pool refuses the allocation.</returns>
+    public SoundVoiceHandle? AllocVoiceForSoundId(int volume, int priorityShift, int voiceClass, byte id)
+    {
+        var entry = _bank.LookupWeaponState(id);
+        if (entry == null || entry.Samples.Count == 0) return null;
+        lock (_gate)
+        {
+            var voice = AllocPriorityVoiceLocked(volume, priorityShift, entry.Flags5, (byte)voiceClass,
+                entry.BankIndex, ownerChannel: null);
+            return voice is null ? null : new SoundVoiceHandle(voice);
+        }
+    }
+
+    /// <summary>
+    /// func_80046E88 gPlaySoundIdOnVoice (gPlaySoundIdOnVoice.c:52-88) for a caller-held handle: starts
+    /// the bank sample of <paramref name="track"/> on the voice already allocated for it. The call site
+    /// passes the (0, 0) source, so the volume is the D_8009F330 word of func_800458E8 and the pan the
+    /// centre byte of func_800460D4.
+    /// </summary>
+    /// <param name="handle">Handle from <see cref="AllocVoiceForSoundId"/>.</param>
+    /// <param name="track">Track id whose bank sample is started.</param>
+    /// <returns>True when the sample started.</returns>
+    public bool PlaySoundIdOnVoice(SoundVoiceHandle handle, byte track)
+    {
+        ArgumentNullException.ThrowIfNull(handle);
+        var entry = _bank.LookupWeaponState(track);
+        if (entry == null || entry.Samples.Count == 0) return false;
+        lock (_gate)
+        {
+            var voice = handle.Voice;
+            if (!_voices.Contains(voice)) return false;
+            int level = MusicVolume;
+            var sample = SelectNextSampleLocked(entry);
+            voice.Sample = sample;
+            voice.Position = 0.0;
+            voice.Step = sample.SampleRateHz / OutputSampleRate;
+            (voice.LeftGain, voice.RightGain) = ComputeGains(level, 0x40, sample);
+            RecordPlay(new SoundPlay(SoundPlayKind.High, track, level, 0x40, 0, 0, true));
+            return true;
+        }
+    }
+
+    /// <summary>
+    /// func_80047800 gUpdateSoundVoiceMix (gUpdateSoundVoiceMix.c:38-42) through func_800477D8: rewrites
+    /// the volume of a live voice and recomputes its gains without reallocating it. The pan stays the
+    /// voice's own, because the C passes <c>voice-&gt;pan</c> back in; the priority word is untouched.
+    /// </summary>
+    /// <param name="handle">Handle whose voice is remixed.</param>
+    /// <param name="volume">New volume word.</param>
+    public void UpdateVoiceMix(SoundVoiceHandle handle, int volume)
+    {
+        ArgumentNullException.ThrowIfNull(handle);
+        lock (_gate)
+        {
+            var voice = handle.Voice;
+            if (!_voices.Contains(voice) || voice.Sample is null) return;
+            voice.Volume = volume;
+            (voice.LeftGain, voice.RightGain) = ComputeGains(volume, 0x40, voice.Sample);
+        }
+    }
+
+    /// <summary>func_80046A34 gStopSoundVoiceHandle: releases the voice of a handle through
+    /// gReleaseSoundVoice (gReleaseSoundVoice.c:72-124). A handle of a voice an allocator already stole
+    /// is a no-op.</summary>
+    public void StopVoiceHandle(SoundVoiceHandle handle)
+    {
+        ArgumentNullException.ThrowIfNull(handle);
+        lock (_gate) ReleaseVoiceLocked(handle.Voice);
     }
 
     /// <summary>

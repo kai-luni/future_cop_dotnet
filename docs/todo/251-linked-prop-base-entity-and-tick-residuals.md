@@ -1,3 +1,12 @@
+## Status
+
+Items 1 and 2 of the carry below are delivered on `task/1217-251` on top of `dd437d7` (see
+"Third delivery" and "Fourth delivery" under Implementation): the Csac type-8 unit's type-11 base
+is a live world entity, an animated base model is ticked instead of refused, the
+`LevelSceneRasterGoldenTests` UV-seed census derives its 19 entries per family from the C, and the
+dead `ShotHitsLinkedTurretBase` helper is gone. What stays open is outside the Csac path and named
+in `## Still open`: the two Cact-side refusals and the untested drone radius producer.
+
 ## Problem
 
 The linked-prop family (kinds 6/8/30/33/36, `gHandleLinkedPropEntity`) runs the command
@@ -263,19 +272,95 @@ Delivered on `task/1216-251` on top of `5439bbd`, so items 1, 2 and 8 are closed
   (both tests), the prop owner's `Radius68` zeroed (M4A1 test), the unit owner's zeroed (CONFT
   test).
 
+### Third delivery (this commit, `task/1217-251`)
+
+Closes items 1 and 2 of the carry for the **Csac** type-8 path. The Cact path keeps its own
+refusals (see "Still open").
+
+- **Item 1 — the Csac type-8 unit's base is a live entity.** `CsacLinkedBaseEntity`
+  (`LinkedTurretPlacement.cs`) is the Csac twin of `LinkedPropBaseEntity`: the
+  <code>gSpawnQueuedEntity</code> member retail spawns at <code>obj +0x104</code>
+  (<code>gInitObjectFromDef.c:280-301</code>) with the <code>gHandleType11EntityMessages</code>
+  handler. <code>CsacUnitSpawner.TrySpawn</code> builds it from the placement's base model and pose
+  and spawns it through <code>EntityWorld.SpawnBeforeAppend</code>, so the unit takes id N, the base
+  N+1 and <code>D_8009FA40</code> holds the base before its unit
+  (<code>8004D4F8.c:54-59</code>, the Csac twin of <code>8004D444.c:57-59</code>); the base carries
+  the <code>0x200000 | 0x800000</code> pair and <code>(flags | 0x11) &amp; 0xFFEFDEF7</code>
+  (<code>gInitObjectFromDef.c:299-300</code>, <code>gInitType11Entity.c:141</code>), the unit the
+  parent write of <code>:301</code>. Its <code>+0x94..+0x9C</code> stay zero because the spawn's def
+  passes a zero offset word (<code>:286</code>, asm <code>0x8002C620</code>), so the base runs no
+  script of its own (<code>gInitEntityBase.c:108-114</code>) - the assertion
+  <code>TurretLifecycleTests.LethalProjectileHitRunsTheGunRetireScriptOnceAndNoScriptForTheShell</code>
+  depends on. Messages: 6 counts and ticks (<code>8002DEA8.c:91-96</code>), 10 answers the
+  <code>:70-78</code> identity test, 9 is swallowed while the <code>+0xB4</code> link is set
+  (<code>:79-83</code>), 11/14 forward to the unit (<code>:84-90</code>). The unit mirrors its
+  damaged bit and health onto the base on 9/11/14 and sets bit 8 on it on message 4
+  (<code>gHandleLinkedPropEntity.c:150-177</code>), which is how a base whose mirrored health went
+  negative is retired by the frame sweep. The view draws it from its own entity and matrix at its
+  own frame (<code>LevelScene.cs</code>, <code>CactLinkedPropPrimitives</code> pass unchanged), and
+  <code>LevelSceneShotCollision.ShotHitsLinkedTurretBase</code> is no longer consulted: the base
+  answers the projectile pair itself.
+  Regression <code>ConftType8Turret_Type11BaseIsItsOwnWorldMember_TakesMessageTrafficAndForwardsHits</code>
+  (shipped CONFT record 21, gun Cobj 20 over base Cobj 21, health 500): the flag words, the
+  back-link, the <code>+0xB4</code>-less script slots, ids N/N+1 and the list order, the message-6
+  count, a real projectile contact through <code>LevelScene.DeliverShotContact</code> that drops the
+  unit to 475 and mirrors it onto the base, the swallowed message 9 and message 4's bit 8.
+  Mutations, each red and restored byte-identically (<code>sha256sum -c</code>): the base spawn
+  dropped (<code>Assert.IsType</code> null in both new tests), the 11/14 forward removed
+  (<code>Expected 475, Actual 500</code>), the 9/11/14 mirror removed
+  (<code>Expected 475, Actual 500</code>), the parent appended first instead of last (the list
+  position assertion failed on <code>CactType11Entity</code> vs <code>CsacLinkedBaseEntity</code>).
+- **Item 2 — an animated base model is ticked, not refused (Csac path).**
+  <code>gInitType11Entity.c:181-183</code> starts the base's own track from its model's clip table
+  and message 6 advances it, so <code>LinkedTurretPlacement.Create</code> no longer rejects a base
+  model that carries clips and <code>CsacLinkedBaseEntity.StepAnimation</code> runs
+  <code>gAdvanceAnimTrack</code> + <code>gSetModelFrame</code> on the tick's delta
+  (<code>8002DEA8.c:91-96</code>). No shipped Csac type-8 record has an animated base
+  (<code>record.Model(1)</code> is Cobj 21 in every CONFT type-8 record and carries no clips).
+  Regression <code>ConftType8Turret_AnimatedBaseModel_RunsItsOwnAnimationStepOnMessage6</code>:
+  shipped record 21 re-authored with base Cobj 49 (eleven frames, one clip) and spawned through
+  <code>CsacSpawner.TrySpawn</code>; the base's own <code>Elapsed</code> advances by the frame's
+  delta. Mutations: the step removed (<code>Expected 8, Actual 0</code>), the create refusal
+  restored (<code>LinkedTurret</code> null), both restored and green.
+
+### Fourth delivery (this commit, `task/1217-251`)
+
+Closes the census item and the dead helper the third delivery left for the coordinator.
+
+- **The UV-seed census derives 19 entities per family.**
+  `LevelSceneRasterGoldenTests.TheOvpmpFrame120DigestDeltaIsTheUvOffsetSpawnSeedOfTheLiveCsacUnitsAlone`
+  now asserts 19 non-zero `ModelUvOffset` entities: eight type-8 units at `0x1800`, eight type-11
+  bases at `0x1800` (`gInitObjectFromDef.c:280-301`, one base per type-8 record at `:297`, seeded
+  from the same tACT block at `:285` through `gInitEntityBase.c:116-117`), one type-5 at `0x4C00`
+  (id 77) and two type-9s at `0x4C00`; `gGetEntityHandlerForType.c:72-73` routes the base's
+  dispatch type 11. Measured entity list: type11/type8 pairs for ids 18, 19, 20, 21, 22, 25, 36
+  and 38, type 5 id 77 and two type-9 members of id 33. All five digests are unchanged (frame 0
+  and frame 120 in both projections, plus the unseeded frame) and the zeroing delta is still 5850
+  orbit / 2721 chase. The per-entity loop attributes each pixel to one entity and asserts that the
+  only two that ever share one are a type-8 unit and the type-11 base of the same record: `:295-296`
+  copies the record's `+0x14` offset into the base's spawn word, so the pair stands at one spot and
+  a seeded texel that samples an empty one uncovers the surface underneath - three pixels in the
+  orbit projection, none in the chase projection. Mutations, each restored byte-identically
+  (`sha256sum -c`): the census expectation back to 11 red in both theory cases
+  (`Expected: 11, Actual: 19`) and the type-11 family line at 7 red in both
+  (`Expected: 7, Actual: 8`); green afterwards with `LevelSceneRasterGoldenTests` 39/39, the full
+  retail Assets suite 5165 passed / 0 failed / 0 skipped and the Gpu suite 144 / 0 / 0, all exit 0.
+- **`ShotHitsLinkedTurretBase` deleted.** `git grep` over `src/`, `tests/` and `docs/` left only its
+  definition and one comment in `TurretDamageTests`; the Csac base answers the projectile pair as
+  its own `D_8009FA40` member since the third delivery, so the pose stand-in in
+  `LevelSceneShotCollision.cs` is gone (the `FutureCop.Assets` using stays, `Gte.Mat` is in that
+  namespace). `TurretDamageTests` keeps its geometry and its comment now names the live base
+  entity.
+
 ### Still open
 
-- **The Csac type-8 unit's base is still a pose.** The same `gInitObjectFromDef.c:280-301` path
-  spawns `obj +0x104` for a *Csac* record too, but `CsacUnitSpawner` keeps it as
-  `LinkedTurret.BaseModel`/`BasePose` and `LevelSceneShotCollision.ShotHitsLinkedTurretBase`
-  tests that pose's model directly for the shot pair the base would answer itself
-  (`gHandleType11EntityMessages.c:70-78`, `:84-90`). Delivering the live base there needs the unit
-  and the base to be separate world members; the Cact path above is the reference.
-- **An animated base model is refused, not ticked.** `LinkedPropPlacement.Create` rejects a base
-  model that carries a clip table, so `LinkedPropBaseEntity` never advances a track on message 6
-  and retail's `gAdvanceAnimTrack`/`gSetModelFrame` step (`8002DEA8.c:91-96`, `:182-184`) is
-  latent. Every shipped Cact kind-8/33/36 record loads (`CactArchiveOrderTests` counts agree with
-  the record census of M1A1, M2C, M3B, OV and LAX1), so no shipped base model carries a clip table.
+- **The Cact path keeps both refusals.** `LinkedPropPlacement.Create` still rejects a kinds
+  8/33/36 base model that carries a clip table and `LinkedPropBaseEntity`
+  (`CactLinkedPropLoader.cs`) still has no message-6 animation step, so retail's
+  `gAdvanceAnimTrack`/`gSetModelFrame` (`8002DEA8.c:91-96`) stays latent on that path. Both files
+  sit outside this task's allowed paths; the Csac twin above is the reference. Latent either way:
+  no shipped Cact kind-8/33/36 base model carries a clip table (the `CactArchiveOrderTests` counts
+  agree with the record census of M1A1, M2C, M3B, OV and LAX1).
 - **The drone candidate's radius is published but untested.** `SyncArmySkyCaptainCandidate` fills
   `Radius68` from `PairCoord.Radius`; no test drives a searching prop or turret against the drone
   (the two item-8 regressions use the walker), so that producer is covered by construction only.

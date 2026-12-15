@@ -1079,6 +1079,30 @@ public sealed partial class LevelScene
                     _csacSpawner.Random.Next,
                     passesLoadScript);
             }
+            else if (CactClassFiveEntity.EntityTypes.Contains(record.Type))
+            {
+                // Class-5 actors (types 5, 26, 28): the same default spawn of gLoadActorChunk
+                // (8004D6D4.c:163) reaches the message-2 arm of gHandleType5Entity (800382B4.c
+                // L80038318) -> gInitRailMoverEntity (800378BC), which types 26 (gSetupType26Entity.c:68)
+                // and 28 (gInitType28Entity.c:53) share. The rail segment needs the Cnet table the
+                // record's aRSL list names, so the resolver reads the mission's loaded networks.
+                CactClassFiveLoader.SpawnRecord(
+                    record,
+                    _entities,
+                    ObjectRegistry,
+                    ModelById,
+                    r => CactClassFiveLoader.ResolvePathNetwork(r, _csacSpawner.PathNetworks),
+                    _armyWorld?.Table,
+                    _armyWorld,
+                    id => _modelsById.TryGetValue(id, out var classFiveModel) ? classFiveModel.AnimationClips : null,
+                    _csacSpawner.Random.Next,
+                    passesLoadScript,
+                    probeGround: p => MechGround.Probe(Map, p),
+                    // gGetGroundHeight(&pos, 0, 0, 0) of the 0x300 branch of gOrientEntityBasis.c:76-79
+                    // and the fall-motion limit of gUpdateFallMotion (8003802C.c:96).
+                    groundHeight: (x, z) => LevelGround.Height(Map, x, 0x100000, z, out _),
+                    querySurfaceHeight: placementHeight);
+            }
         }
         ObjectRegistry.FinishLevelLoad();
         ObjectRegistry.ScreenState = MapObjectRegistry.ScreenStateImmediatePlay;
@@ -3592,10 +3616,13 @@ public sealed partial class LevelScene
             if ((entity.Flags & 4) != 0 || entity.PairCoord is not { } coord) continue;
             if ((entity.Flags & LiveEntity.PairGateFlag) != 0 && entity.HandleMessage(10, world, projectile) == 0)
                 continue;
-            // The current damage handlers consume the other entity, not the mask's halfwords.
+            // The current damage handlers consume the other entity, not the mask's halfwords. The
+            // type-11 base of a Csac type-8 unit is a live member of this list (CsacLinkedBaseEntity,
+            // gInitObjectFromDef.c:280-301), so a shot reaches it through its own coordinate and its
+            // message 11 forwards to the unit (8002DEA8.c:84-90): the pair needs no pose stand-in.
             bool hitsBody = EntityPairCollision.ReachesPartTest(coord, shotCoord)
                 && EntityPairCollision.PartHitMask(bindTargetPose?.Invoke(entity, coord) ?? coord, shotCoord) != 0;
-            if (!hitsBody && !ShotHitsLinkedTurretBase(entity, shotCoord)) continue;
+            if (!hitsBody) continue;
             if (!spawned && projectile.RuntimeId == 0)
             {
                 world.Spawn(projectile);
@@ -4655,14 +4682,24 @@ public sealed partial class LevelScene
                 // Type-0x10 pickups are drawn through the _pickups pass above (ground-snapped by
                 // func_8002FA20), never a second time as a generic Csac unit.
                 if (unit.EntityType == WeaponPickups.PlacementPayloadType) continue;
-                if (unit.LinkedTurret is { } linked && linked.BaseModel.Vertices.TryGetValue(1, out var baseVerts))
+                if (unit.LinkedBase is { } baseEntity && baseEntity.RuntimeId > 0 && (baseEntity.Flags & 0x20) == 0)
                 {
-                    var pose = linked.BasePose;
-                    var baseMatrix = PlacedMatrix(pose.Tx, pose.Ty, pose.Tz, view, pose.W);
-                    // The base entity is spawned from the same tACT record (gInitObjectFromDef.c:285,
-                    // def.state = st), so gInitEntityBase seeds its +0x92/+0x93 with the same
-                    // +0x22/+0x23 bytes (8002A5F4.c:116-117); the port keeps them on the owner.
-                    spawnedUnits += QueueModel(linked.BaseModel, baseVerts, 0, baseMatrix, 0xFF, ref drawOrder, unit.ModelUvOffset);
+                    // The type-11 base is the unit's own D_8009FA40 neighbour, spawned at obj +0x104
+                    // (gInitObjectFromDef.c:280-301) and drawn through gHandleType11EntityMessages ->
+                    // gEntityBaseHandler case 3 (gEntityBaseHandler.c:83-87) at its own
+                    // gInitType11Entity placement with the frame gSetModelFrame commits on message 6
+                    // (gInitType11Entity.c:171-186); the base of a static model stays on frame 0.
+                    int baseFrame = Math.Max(0, (int)(baseEntity.Animation?.Frame ?? 0));
+                    if (baseEntity.Model.Vertices.TryGetValue(baseEntity.Model.IsScripted ? 1 : baseFrame + 1,
+                            out var baseVerts) && baseVerts.Count > 0)
+                    {
+                        var baseMatrix = PlacedMatrix(baseEntity.X, baseEntity.Y, baseEntity.Z, view, baseEntity.Basis);
+                        // The base is spawned from the same tACT record (gInitObjectFromDef.c:285,
+                        // def.state = st), so gInitEntityBase seeds its +0x92/+0x93 with the same
+                        // +0x22/+0x23 bytes (8002A5F4.c:116-117) the unit carries.
+                        spawnedUnits += QueueModel(baseEntity.Model, baseVerts, baseFrame, baseMatrix, 0xFF,
+                            ref drawOrder, baseEntity.ModelUvOffset);
+                    }
                 }
                 // gSetModelFrame(instance, o->unk12C) picks the tracked frame (800382B4.c:282-283);
                 // frame n is vertex mega-block n + 1 of the 3DBB record.

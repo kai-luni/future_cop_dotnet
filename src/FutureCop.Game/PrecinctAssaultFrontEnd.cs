@@ -5,6 +5,7 @@ public static class PrecinctAssaultMenus
 {
     public const uint MainMenu = 0x800A3808;          // D_800A3808 gMenuDescriptor
     public const uint PlayerSetup = 0x800A37A8;       // D_800A37A8
+    public const uint PlayerSetup2P = 0x800A37D8;     // D_800A37D8
     public const uint BriefingSkip = 0x800A3688;      // D_800A3688, bypassed by func_8007B004
     public const uint Hub1P = 0x800A38C8;             // D_800A38C8, pushed by func_8007A5F0 (1P split)
     public const uint Hub2PSplit = 0x800A3898;        // D_800A3898, pushed by func_8007A5F0 (2P menu)
@@ -64,6 +65,7 @@ public sealed class PrecinctAssaultFrontEnd
     public byte PrecinctProgress;        // D_8009F459
     public int SelectLock;               // D_800A35CC
     public byte BriefingShown;           // D_8009F3E6 gLayoutPointerFlagA
+    public byte CrimeWarRulesShown;      // D_8009F3E7 gLayoutPointerFlagB
     public int DeferredTransition;       // D_8009F8C8
     public string? PendingMovie;         // D_8009F8C4
     public int PlayerSelection;          // D_8009F8F0
@@ -167,6 +169,25 @@ public sealed class PrecinctAssaultFrontEnd
         SetupPrecinctAssaultMissionList();
         QueueBriefing();
         SetMenuByte(0x800A368B, 5);
+    }
+
+    /// <summary>D_80012088 (gCwRulesMovieName), queued once by <see cref="SelectCrimeWar2P"/>.</summary>
+    public const string CrimeWarRulesMovieName = "cwrules.wve";
+
+    /// <summary>func_8007A450 gSelectCrimeWar2P (main-menu entry 1): two players, non-split Crime
+    /// War, transition 4 and the one-shot rules movie. Leaves state unchanged for other selectors.</summary>
+    public void SelectCrimeWar2P(int action)
+    {
+        if (action != 3) return;
+        SavedCrimeWarProgress = 0;
+        Session.Players = 2; Session.Split = 0;
+        SetMenuByte(0x800A377D, 0);   // gAudioOptionsMenuMode
+        SetMenuByte(0x800A386D, 0);   // gCrimeWarHubMenuInputMode
+        CrimeWarProgress = 0;
+        SetupCrimeWarMissionList();
+        DeferredTransition = 4;
+        PendingMovie = null;
+        if (CrimeWarRulesShown == 0) { CrimeWarRulesShown = 1; PendingMovie = CrimeWarRulesMovieName; }
     }
 
     private void QueueBriefing()

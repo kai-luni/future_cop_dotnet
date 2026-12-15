@@ -16,9 +16,13 @@ using var window = MenuWindow.Open(width, height);
 if (window == null) { Console.Error.WriteLine("Cannot open X11 display."); return; }
 MenuAudio? audio = launch.AudioArchivePath != null ? MenuAudio.TryStart(launch.AudioArchivePath) : null;
 SoundMixer? frontEndMixer = audio?.Mixer;
+// The one-player hub's options row drives the three volume words and the preview voice of this
+// mixer (gHandleMusicPreviewMenu.c:95-152); gExitOptionsRestoreSound stops the preview on the way out.
+flow.FrontEndMixer = frontEndMixer;
 LevelAudio? levelAudio = null;
 flow.SceneEntered += () => {
     audio?.Dispose(); audio = null;
+    flow.FrontEndMixer = null;
     levelAudio?.Dispose(); levelAudio = null;
     if (flow.Level != null)
     {
@@ -33,6 +37,7 @@ flow.SceneLeft += () => {
     levelAudio?.Dispose(); levelAudio = null;
     audio = launch.AudioArchivePath != null ? MenuAudio.TryStart(launch.AudioArchivePath) : null;
     frontEndMixer = audio?.Mixer ?? frontEndMixer;
+    flow.FrontEndMixer = frontEndMixer;
 };
 flow.MenuSoundTriggered += id => audio?.PlayMenuSound(id);
 // gRunInteractiveScreenLoop.c:57-59: every front-end frame runs func_800462D0 on the front-end

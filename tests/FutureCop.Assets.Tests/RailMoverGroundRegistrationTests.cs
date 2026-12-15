@@ -1,6 +1,7 @@
 using FutureCop.Assets;
 using FutureCop.Game;
 using FutureCop.Game.Mech;
+using FutureCop.View;
 using Xunit;
 
 namespace FutureCop.Assets.Tests;
@@ -120,6 +121,141 @@ public sealed class RailMoverGroundRegistrationTests
         // is the +0x24 flag word, not the dispatch type (gInitRailMoverEntity.c:124-126).
         Assert.Null(SpawnAndProbe(type, 0, out var plain));
         Assert.NotNull(plain);
+    }
+
+    /// <summary>
+    /// Todo 253 open item 1: the shipped <c>Cact</c> class-5 records (types 5/26/28) have a loader
+    /// again. The production archive walk of <see cref="LevelScene"/> dispatches every one of them to
+    /// <see cref="CactClassFiveLoader"/>, whose message-2 arm is
+    /// <c>gHandleType5Entity</c> -&gt; <c>gInitRailMoverEntity</c> (<c>800382B4.c</c>
+    /// <c>L80038318</c>, <c>gInitRailMoverEntity.c:96-127</c>): the rail segment of <c>:104</c>
+    /// initializes (all 27 <c>M2C.MIS</c> records hit a node of their <c>Cnet</c> table), the basis of
+    /// <c>:105</c> is built, the sub-state of <c>:106</c> is cleared, the type-5 clip bytes of
+    /// <c>:107-114</c> come from the descriptor, and the type-28 <c>+0xA0</c> clear of
+    /// <c>gInitType28Entity.c:88</c> runs. The ids follow the archive (<c>8004D444.c:57-59</c>).
+    /// </summary>
+    [RetailFact]
+    public void ShippedCactClassFiveRecords_LoadThroughTheArchiveWalkAndReachTheRailMoverSetup()
+    {
+        string path = RetailMissions.Find("CW/M2C.MIS")!;
+        var scene = new LevelScene(path);
+        scene.EnableObjectives();
+        var records = MissionEntities.Load(new MisFile(path));
+        var expected = records
+            .Where(r => r.Container == EntityContainer.Cact && CactClassFiveEntity.EntityTypes.Contains(r.Type))
+            .ToList();
+        var loaded = scene.Entities!.Units.OfType<CactClassFiveEntity>().ToList();
+
+        // The walk is the producer: one live entity per shipped record, none dropped, none invented.
+        Assert.Equal(27, expected.Count);
+        Assert.Equal(expected.Count, loaded.Count);
+        Assert.Equal(expected.Select(r => r.Id), loaded.OrderBy(e => e.RuntimeId).Select(e => e.RecordId));
+
+        foreach (var record in expected)
+        {
+            var entity = loaded.Single(e => e.RecordId == record.Id);
+            Assert.Equal(record.Type, entity.DispatchType);
+            Assert.NotNull(entity.Model);
+
+            // :104 gInitRailSegment: the record's Cnet node becomes the obj +0x50 start.
+            Assert.NotNull(entity.RailMover);
+            Assert.True(entity.RailMover!.IsInitialized, $"record {record.Id} has no rail node");
+            Assert.Equal(entity.RailMover.X, entity.X);
+            Assert.Equal(entity.RailMover.Y, entity.Y);
+            Assert.Equal(entity.RailMover.Z, entity.Z);
+
+            // :105 gOrientEntityBasis: the up row of the fresh basis, and :106 the cleared sub-state.
+            Assert.Equal(0x10000, entity.Basis[4]);
+            Assert.Equal(0, entity.SubState15A);
+
+            if (record.Type == CactClassFiveEntity.Type5EntityType)
+            {
+                // :102 gInitAttackSchedulerSlot on the +0x24 descriptor.
+                Assert.NotNull(entity.ArmyHandler);
+                // :107-114 run only while the model instance carries a clip table; the +0x158/+0x159
+                // pair then comes from tACT +0x4A/+0x49 and the track starts at tACT +0x48.
+                if (entity.Animation is not null)
+                {
+                    Assert.Equal(record.U8(0x4A), entity.Clip158);
+                    Assert.Equal(record.U8(0x49) | 1, entity.Clip159);
+                }
+            }
+
+            if (record.Type == CactClassFiveEntity.Type28EntityType)
+                Assert.Null(entity.ArmyHandler);                 // gInitType28Entity.c:88
+        }
+    }
+
+    /// <summary>
+    /// Todo 253: a class-5 entity is live, not a static prop - the frame tick runs the class-5 body
+    /// (<c>800382B4.c:255-296</c> animation and <c>:295</c> gUpdateFallMotion, delivered on the port's
+    /// frame tick like <c>SpawnedCsacUnit.StepRetailMover</c>). Record 422 of <c>M2C.MIS</c> moves off
+    /// its start node and keeps the frame of its track.
+    /// </summary>
+    [RetailFact]
+    public void ShippedCactClassFiveRecord_StepsAlongItsRailOnTheFrameTick()
+    {
+        string path = RetailMissions.Find("CW/M2C.MIS")!;
+        var scene = new LevelScene(path);
+        scene.EnableObjectives();
+        var entity = scene.Entities!.Units.OfType<CactClassFiveEntity>().Single(e => e.RecordId == 422);
+        int startX = entity.X, startZ = entity.Z;
+        Assert.True(entity.RailMover!.IsInitialized);
+
+        for (int i = 0; i < 8; i++) Assert.Equal(0, entity.HandleMessage(6, scene.Entities, 8));
+
+        Assert.Equal(8, entity.Message6Count);
+        Assert.NotEqual((startX, startZ), (entity.X, entity.Z));
+        Assert.Equal(entity.RailMover.X, entity.X);
+        Assert.Equal(entity.RailMover.Z, entity.Z);
+        Assert.NotEqual(0, entity.RailMover.CurrentSpeed);
+    }
+
+    /// <summary>
+    /// Todo 253, synthetic: the <c>flags &amp; 0x4000</c> arm of the Cact loader
+    /// (<c>gInitRailMoverEntity.c:124-126</c>) registers the entity as ground object 0 and the
+    /// message-13 arm removes it again (<c>800382B4.c:325-328</c>, <c>gRemoveGroundKeyEntry</c>).
+    /// No shipped record carries the flag (census test below), so the flag is written into a copy of
+    /// shipped <c>M2C.MIS</c> record 219 - the shipped model, network and record stay the ones the
+    /// mission ships (record 422's model carries a zero probe radius, so its entry cannot be hit).
+    /// </summary>
+    [RetailFact]
+    public void SyntheticCactClassFiveRecordWithFlag4000_RegistersAndRemovesTheGroundObject()
+    {
+        string path = RetailMissions.Find("CW/M2C.MIS")!;
+        var file = new MisFile(path);
+        var shipped = MissionEntities.Load(file)
+            .Single(r => r.Id == 219 && r.Type == CactClassFiveEntity.Type5EntityType &&
+                r.Container == EntityContainer.Cact);
+        byte[] source = (byte[])shipped.Source.Clone();
+        System.Buffers.Binary.BinaryPrimitives.WriteUInt32LittleEndian(source.AsSpan(0x14), RailFlag);
+        var record = shipped with { Flags = RailFlag, Source = source };
+
+        var map = new LevelScene(path);
+        var networks = PathNetwork.LoadFromMission(file.Bytes, (x, z, rank) => LevelGround.PlacementHeight(map.Map, x, z, rank) ?? 0);
+        var registry = new MapObjectRegistry();
+        registry.InitMissionSpawnState();
+        registry.LiveObjects.Allocate();
+        registry.ResolveModel = map.ModelById;
+        var world = new EntityWorld();
+        var entity = CactClassFiveLoader.SpawnRecord(record, world, registry, map.ModelById,
+            r => CactClassFiveLoader.ResolvePathNetwork(r, networks), map.ArmyAttackWorld?.Table,
+            map.ArmyAttackWorld, id => map.ModelById(id)?.AnimationClips, new RetailRandom(0x1234).Next,
+            probeGround: p => MechGround.Probe(map.Map, p),
+            querySurfaceHeight: (x, z, rank) => LevelGround.PlacementHeight(map.Map, x, z, rank) ?? 0);
+
+        Assert.NotNull(entity);
+        Assert.Equal(RailFlag, entity!.Flags & RailFlag);
+        world.CullActive(entity.X, entity.Z);                       // 8004DF28.c:141-143
+        Assert.Equal(0x20000000u, entity.Flags & 0x20000000u);
+        var hit = registry.ProbeGroundObjects(BoxTopProbe(entity.Model!, entity.GroundObjectPose()));
+        Assert.NotNull(hit);
+        Assert.Same(entity, hit!.Value.Surface);
+        Assert.Equal(0, hit.Value.Id);                              // gRegisterGroundObject(self, 0)
+
+        // :325-328 removes the entry once the flag is set on message 13.
+        Assert.Equal(0, entity.HandleMessage(13, world, null));
+        Assert.Null(registry.ProbeGroundObjects(BoxTopProbe(entity.Model!, entity.GroundObjectPose())));
     }
 
     /// <summary>

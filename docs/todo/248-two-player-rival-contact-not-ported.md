@@ -75,9 +75,75 @@ solo path unchanged.
   `FlaggedRivalIsSkipped`) carries `[MechContactVector]` / `[MechContactRetail]`, so a checkout
   without the disc skips them instead of throwing in `LevelMap.FromMisFile(null)`;
   `VectorFileCoversBothFormsAndBothPartRecords` reads only the golden file and runs either way.
-- **Not ported.** The actor candidate list D_800A8DC0 stays empty (no actor contact path feeds it
-  in the port), so only the rival branch can report a contact; func_80051EB8's 2D branch
-  (mask bit 0) is unreachable because both info coords take mode 3 of func_80061CAC; the renderer
-  mark `entity + 0xB8 |= 0x10` has no port counterpart. func_80058378's own mirror of the damage to
-  the other player (`gPlayerCount >= 2 && session->unk5C == 0`) is not in `PlayerUnit.ApplyHit` and
-  stays open outside this todo.
+- **Verified negatives.** Three items of the port stay out of scope and are now settled:
+  - The actor candidate list D_800A8DC0 has no producer in the port. Retail fills the two 0x44-byte
+    buckets from the grid pair sweep only: gTestEntityPairCollision.c:79-87 appends
+    `gPlayerCollisionCandidates[owner->info->index]` when func_800620D8 records a nearby pair, with
+    the sweep above it (gSweepCollisionGridPairs, func_80062614, and the cell passes) walking the
+    screen-grid cells. The port's counterpart of func_800620D8 is
+    `EntityPairCollision.ReachesPartTest`/`PartHitMask` (EntityLifecycle.cs:866-888), which keeps no
+    bucket, and no ported pass calls func_8005220C but the mech integrators. The list is therefore
+    empty in the port, which is the state func_8005220C:103-105 returns on in a solo session.
+  - func_80051EB8's 2D branch (mask bit 0) cannot be reached from the player contact.
+    gApplyPlayerModelCollisionPush.c:113 takes it only for bit 0 of arg2, and bit 0 is a marker of
+    func_80061CAC modes 1 and 2 (gTestPartPairHit.c:118 `| 1`). Both player info coords bind the
+    proxy model with flag word 0x08010001, so bit 27 is set on both sides (gTestPartPairHit.c:99-100)
+    and f == 3 always; mode 3 builds its result only from bits `31 - i` and `1 << (15 - j)`
+    (gTestPartPairHit.c:155-157), so bit 0 stays clear - the port's vectors carry 0x80008000 for the
+    one-part pair. `MechContact.ApplyPlayerModelCollisionPush` keeps the C's early-out at bit 0 and
+    ports no branch behind it.
+  - The renderer mark `owner + 0xB8 |= 0x10` (gApplyPlayerModelCollisionPush.c:169, after both paths)
+    has no port counterpart: the port's viewer rebuilds the instance transform every frame from
+    `MechBody` (the +0xB8 byte it keeps is the func_80052708 wall-side word, MechBody.cs:57), so no
+    consumer of the retail "instance moved" bit exists.
+- **Mirror settled, not ported.** func_80058378's own mirror of the damage to the other player
+  (gApplyPlayerHitDamage.c:99-109: the do-while over D_8009FA58 that skips index
+  `object->unkAC->unkC1` and runs func_80058210 on the other entry) is gated on
+  `gPlayerCount >= 2 && gGameSession->unk5C == 0`. Retail writes that pair of words in exactly one
+  two-player entry each: gSelectPrecinctAssault2P.c:51-52 stores players 2 / split 1 and
+  gSelectCrimeWar2P.c:50-51 stores players 2 / split 0. The port represents +0x5C as
+  `LevelScene._sharedResupplyGaugesBlocked` (LevelScene.cs:479-481, assigned at :551 from
+  `PrecinctAssaultSession.Split`, the +0x5C word of PrecinctAssaultFrontEnd.cs:29), and the only
+  two-player session its host can enter is Precinct Assault: MenuFlow.cs:323-326 calls
+  `EnableFiring(FrontEnd.Session)` and then `EnableSecondPlayer()` for `Session.Players == 2`, whose
+  `Split` is 1 (PrecinctAssaultFrontEnd.cs:164), while the co-operative selector that stores 0 is not
+  ported - MenuFlow.cs:199 falls through to "Not implemented" and `HandlePlayerJoinSelection`
+  (PrecinctAssaultFrontEnd.cs:199) is driven from the one-player setup path only
+  (MenuFlow.cs:210). With two players the port therefore always runs unk5C == 1, where retail mirrors
+  nothing either, so no shipped session loses a hit. See `## Open` for the remaining work.
+
+## Status
+
+OPEN - one item remains unported: the func_80058378 mirror of the damage to the other player
+(gApplyPlayerHitDamage.c:99-109). It cannot fire in any session the port can enter (proof in
+`## Resolution` and `## Implementation`), so no ported behaviour is wrong today, but the code is
+absent and becomes live as soon as the Crime War co-operative entry (docs/todo/270) stores players 2
+/ split 0. Everything else the todo asked for is delivered (package 1216) and re-proven here.
+
+## Implementation
+
+- Package 1217: decided from the C and the port wiring that the mirror stays out of
+  `PlayerUnit.ApplyHit` for now. The gate word is 1 in the only two-player session the host reaches
+  (menu -> `LevelScene.EnableFiring(session)` -> `EnableSecondPlayer`, Precinct Assault 2P, split 1),
+  and retail mirrors nothing there either; a mirror implemented without that gate would damage
+  player 2 in Precinct Assault, which retail does not do. No production code changed.
+- The settlement is pinned by `MechContactTests.ShippedTwoPlayerSessionDoesNotMirrorDamage`: it takes
+  the production selector (`PrecinctAssaultFrontEnd.SelectPrecinctAssault2P`, real session), runs
+  `EnableFiring(session)` + `EnableSecondPlayer()` in the MenuFlow order, lands a hit on player 1
+  through `PlayerUnit.ApplyHit` and asserts player 2's health is unchanged. Asserting players 2 /
+  split 1 from the selector keeps the gate value itself under test; an unconditional mirror turns the
+  fact red. Measured: with a temporary unconditional mirror appended to `PlayerUnit.ApplyHit` (a
+  static sibling list, restored byte-identically) the filtered run is 1 failed / 59 passed; at head
+  it is 60 passed / 0 failed / 0 skipped.
+
+## Open
+
+- func_80058378:99-109: with `gPlayerCount >= 2` and `gGameSession->unk5C == 0`, an amount applied by
+  `PlayerUnit.ApplyHit` must also run func_80058210 on the other D_8009FA58 entry - skipping the
+  index that equals the damaged unit's info +0xC1 and a null slot, with the amount unscaled.
+- Precondition: the two-player co-operative entry of docs/todo/270 must exist first; until then the
+  port has no session with split 0 and no production path can reach the mirror.
+- The carrier does not exist yet either: `PlayerUnit` keeps no reference to its sibling, so the
+  sibling list (D_8009FA58 = `LevelScene._playerEntitySlots`) and the gate word (+0x5C =
+  `LevelScene._sharedResupplyGaugesBlocked`) have to be handed in from `LevelScene`. That file is
+  outside the paths of this task and was not edited.

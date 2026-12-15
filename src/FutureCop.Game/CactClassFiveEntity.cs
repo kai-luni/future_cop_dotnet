@@ -1,0 +1,604 @@
+using FutureCop.Assets;
+using FutureCop.Game.Mech;
+
+namespace FutureCop.Game;
+
+/// <summary>
+/// A live class-5 actor spawned from a <c>Cact</c> mission record at load time: the default entity
+/// spawn of <c>gLoadActorChunk</c> (<c>8004D6D4.c:163</c> -&gt; <c>gSpawnQueuedEntityAndGetId</c>,
+/// <c>8004D4F8.c</c>) dispatches the record type through <c>gGetEntityHandlerForType</c>
+/// (<c>gGetEntityHandlerForType.c:62-63</c>) to <c>gHandleType5Entity</c> (<c>func_800382B4</c>),
+/// whose message-2 arm (<c>800382B4.c</c> <c>L80038318</c>) is <c>gInitRailMoverEntity</c>
+/// (<c>gInitRailMoverEntity.c:96-127</c>, <c>func_800378BC</c>).
+/// </summary>
+/// <remarks>
+/// <para>
+/// Types 26 and 28 reach the same message-2 arm: <c>gSetupType26Entity</c> starts with
+/// <c>gHandleType5Entity</c> (<c>gSetupType26Entity.c:68</c>) and <c>gInitType28Entity</c> with
+/// <c>gHandleType5Entity(2)</c> (<c>gInitType28Entity.c:53</c>). This entity is the common class-5
+/// setup of all three: the record fields of <c>gInitEntityBase</c> (<c>8002A5F4.c:108-138</c>), the
+/// <c>+0xA0</c> attack slot init (<c>gInitRailMoverEntity.c:102</c>), the rail segment
+/// (<c>:104</c> -&gt; <c>gInitRailSegment</c> <c>80050E0C.c</c>, ported as
+/// <see cref="RailPathMover"/>), the basis orientation (<c>:105</c> -&gt; <c>gOrientEntityBasis</c>
+/// <c>80037EB4.c</c>), the animation track start (<c>:106-114</c>) and the ground-object
+/// registration of the <c>0x4000</c> flag (<c>:124-126</c>).
+/// </para>
+/// <para>
+/// Not part of this slice (recorded in <c>docs/todo/253-ground-object-residual-sites.md</c>): the
+/// type-26 field copies and lock-range randomization of <c>gSetupType26Entity.c:70-100</c>, the four
+/// mounted parts of <c>gInitType28Entity.c:56-84</c> (<c>gSpawnMountedPartChild</c>
+/// <c>80039418.c</c>), the class-5 message-7 activation, message-8 chase speed, the
+/// <c>gResolveRailMoverContact</c> contact scan, the <c>gStepIdleActorTurn</c> tail, the
+/// message-13 hit-point table and the message-3 draw.
+/// </para>
+/// </remarks>
+public sealed class CactClassFiveEntity : LiveEntity, ICsacNodeId, IGroundSurface, IEntityCommandTarget
+{
+    /// <summary><c>gHandleType5Entity</c> directly (<c>gGetEntityHandlerForType.c:62-63</c>).</summary>
+    public const int Type5EntityType = 5;
+
+    /// <summary><c>gActorHandlerForType26</c>, message 2 = <c>gSetupType26Entity</c> (<c>gSetupType26Entity.c:68</c>).</summary>
+    public const int Type26EntityType = 26;
+
+    /// <summary><c>gActorHandlerForType28</c>, message 2 = <c>gInitType28Entity</c> (<c>gInitType28Entity.c:53</c>).</summary>
+    public const int Type28EntityType = 28;
+
+    /// <summary>
+    /// Every dispatch type whose message-2 arm starts with the class-5 setup
+    /// <c>gHandleType5Entity</c> -&gt; <c>gInitRailMoverEntity</c>.
+    /// </summary>
+    public static readonly int[] EntityTypes = { Type5EntityType, Type26EntityType, Type28EntityType };
+
+    private Action<CactClassFiveEntity>? _onRemoveGround;
+    private EnemyWorld? _attackWorld;
+    private EnemyEntity? _attackOwner;
+    private readonly Func<int>? _nextRandom;
+    private readonly Func<int, int, int>? _groundHeight;
+    private readonly Func<int, int, int, int>? _querySurfaceHeight;
+
+    private CactClassFiveEntity(
+        EntityRecord record,
+        Model? model,
+        int[] basis,
+        Func<int>? nextRandom,
+        Func<int, int, int>? groundHeight,
+        Func<int, int, int, int>? querySurfaceHeight)
+    {
+        Record = record;
+        Model = model;
+        Basis = basis;
+        _nextRandom = nextRandom;
+        _groundHeight = groundHeight;
+        _querySurfaceHeight = querySurfaceHeight;
+        X = record.X;
+        Y = record.Y;
+        Z = record.Z;
+        Team = record.Team;
+        Group = record.U8(0x1D);
+
+        // gInitEntityBase (8002A5F4.c:108-138)
+        DamageScript = record.Scripts.ElementAtOrDefault(0);
+        RetireScript = record.Scripts.ElementAtOrDefault(1);
+        Health = MaxHealth = unchecked((short)record.Health);
+        Word1A = unchecked((short)record.U16(0x1A));
+        Flags19 = (byte)Math.Max(15, record.U8(0x1F));
+        SlotIndex = (byte)record.U8(0x20);
+        Flags = record.Flags & 0xFFBFFFFFu;
+        if ((Flags & IgnoreHitsFlag) != 0) Flags |= RetiredFlag;
+        // gInitEntityBase seeds the model UV offset bytes from the spawn record (8002A5F4.c:116-117).
+        Uv92 = (byte)record.U8(0x22);
+        Uv93 = (byte)record.U8(0x23);
+
+        Coord = model is null
+            ? CollisionCoord.FromFrameBounds(X, Y, Z, Array.Empty<short[]>())
+            : CollisionCoord.FromModel(X, Y, Z, model, 0, basis);
+    }
+
+    internal static CactClassFiveEntity? Create(
+        EntityRecord record,
+        Func<int, Model?> resolveModel,
+        PathNetwork? network,
+        AttackDefinitionTable? attackTable,
+        Func<int, IReadOnlyList<AnimationClip>?>? animationClips,
+        Func<int>? nextRandom,
+        Func<Vec3, GroundProbe>? probeGround,
+        Func<int, int, int>? groundHeight,
+        Func<int, int, int, int>? querySurfaceHeight)
+    {
+        ArgumentNullException.ThrowIfNull(record);
+        ArgumentNullException.ThrowIfNull(resolveModel);
+
+        if (record.Container != EntityContainer.Cact || !EntityTypes.Contains(record.Type)) return null;
+
+        var model = resolveModel(record.Model());
+        var entity = new CactClassFiveEntity(record, model, new int[9], nextRandom, groundHeight,
+            querySurfaceHeight);
+
+        // ---- message 2: gInitRailMoverEntity (func_800378BC, gInitRailMoverEntity.c:96-127) ----
+
+        // :102: gInitAttackSchedulerSlot(part->animIn, self->unkA0) - the +0x24 descriptor of the
+        // record. ArmyTypeHandler owns the three mobile army types; a type-26 record resolves to
+        // EntityHandlerKind.Type26, which that switch does not map (an out-of-scope file), so its
+        // +0xA0 slot stays uninstalled - recorded as open in the todo.
+        entity.ArmyHandler = ArmyTypeHandler.Create(record, attackTable);
+
+        // :104: gInitRailSegment(part->output, self->unkDC, other->info->value, self, self->unk50).
+        // The port's RailPathMover.Initialize reads source + 0x34.. and writes the start cell into
+        // obj +0x50 (gInitRailSegment.c, 80050E0C.c:198-328).
+        if (network is not null && nextRandom is not null)
+        {
+            var rail = new RailPathMover();
+            rail.Initialize(record, network, nextRandom);
+            entity.RailMover = rail;
+            if (rail.IsInitialized)
+            {
+                entity.X = rail.X;
+                entity.Y = rail.Y;
+                entity.Z = rail.Z;
+                entity.DirX = rail.Dir[0];
+                entity.DirZ = rail.Dir[2];
+            }
+        }
+
+        // :105: gOrientEntityBasis(self) (func_80037EB4, gOrientEntityBasis.c:74-104).
+        entity.OrientBasis(probeGround);
+
+        // :106: self->unk15A = 0.
+        entity.SubState15A = 0;
+
+        // :107-114: while the model instance carries a clip table (model +0x10), the class-5 arm
+        // seeds +0x158/+0x159 from the descriptor bytes +0x4A/+0x49 and starts the track at the
+        // descriptor's clip index +0x48; every other type starts it at clip 0.
+        if (model is { AnimationClips.Count: > 0 } && nextRandom is not null && animationClips is not null)
+        {
+            var animation = new UnitAnimation(model.AnimationClips, nextRandom);
+            int index = 0;
+            if (record.Type == Type5EntityType)
+            {
+                entity.Clip158 = (byte)record.U8(0x4A);
+                entity.Clip159 = (byte)(record.U8(0x49) | 1);
+                index = record.U8(0x48);
+            }
+            if (index != 0 && index < model.AnimationClips.Count)
+                MechAnimation.Play(animation.Track, index, 1, 0);
+            entity.Animation = animation;
+        }
+
+        // :116-122: gGteLoadMatrix(self->matrix) and one gGteTransformVerticesWide of the frame
+        // vertex into obj +0x5C, which the coordinate built above already holds.
+        // :123-126 (the gRegisterGroundObject of the flag word) runs in
+        // CactClassFiveLoader.SpawnRecord once the record has its runtime id and its list entry.
+
+        if (record.Type == Type28EntityType)
+        {
+            // gInitType28Entity.c:88: the type-28 setup clears the +0xA0 slot it inherited from the
+            // class-5 arm (*(u32 *)(arg1 + 0xA0) = 0), so the carrier never fires itself.
+            entity.ArmyHandler = null;
+        }
+
+        return entity;
+    }
+
+    /// <summary>Original <c>Cact</c> mission record.</summary>
+    public EntityRecord Record { get; }
+
+    /// <summary>Primary Cobj model (<c>obj +0x28</c>), or null when the record carries none.</summary>
+    public Model? Model { get; }
+
+    /// <summary>Animation track (<c>obj +0xC8</c>) started by the message-2 arm, or null.</summary>
+    public UnitAnimation? Animation { get; private set; }
+
+    /// <summary>Rail segment and path step of the class-5 body (<c>obj +0xDC</c>).</summary>
+    public RailPathMover? RailMover { get; private set; }
+
+    /// <summary>
+    /// The <c>obj +0xA0</c> attack scheduler slot of the message-2 arm (<c>gInitRailMoverEntity.c:102</c>),
+    /// or null when the dispatch type has no army handler.
+    /// </summary>
+    public ArmyTypeHandler? ArmyHandler { get; private set; }
+
+    /// <summary>Rotation basis at <c>obj +0x2C</c> (<c>gOrientEntityBasis.c:74-104</c>).</summary>
+    public int[] Basis { get; }
+
+    /// <summary>World X (<c>obj +0x50</c>), the rail segment start after message 2.</summary>
+    public int X { get; private set; }
+
+    /// <summary>World Y (<c>obj +0x54</c>), the rail start height with the head offset.</summary>
+    public int Y { get; private set; }
+
+    /// <summary>World Z (<c>obj +0x58</c>).</summary>
+    public int Z { get; private set; }
+
+    /// <summary>Heading vector X (<c>obj +0x140</c>) of the pair direction.</summary>
+    public int DirX { get; private set; }
+
+    /// <summary>Heading vector Z (<c>obj +0x140</c>) of the pair direction.</summary>
+    public int DirZ { get; private set; }
+
+    /// <summary>Team byte (<c>obj +0x18</c>, from <c>tACT +0x1C</c>).</summary>
+    public int Team { get; }
+
+    /// <summary>Group byte (<c>obj +0x17</c>, from <c>tACT +0x1D</c>).</summary>
+    public int Group { get; }
+
+    /// <summary>Clip index byte <c>obj +0x158</c> of a type-5 record (<c>tACT +0x4A</c>).</summary>
+    public byte Clip158 { get; private set; }
+
+    /// <summary>Clip byte <c>obj +0x159</c> of a type-5 record (<c>tACT +0x49 | 1</c>).</summary>
+    public byte Clip159 { get; private set; }
+
+    /// <summary>Activation sub-state at <c>obj +0x15A</c> (0 after the message-2 arm).</summary>
+    public byte SubState15A { get; private set; }
+
+    /// <summary>Four <c>{ kind, value }</c> command slots at <c>obj +0x0C</c>.</summary>
+    public EntityCommandQueue? CommandQueue { get; set; }
+
+    int IEntityCommandTarget.CommandGroup => Group;
+
+    /// <summary>Number of frame ticks delivered to this entity.</summary>
+    public int Message6Count { get; private set; }
+
+    /// <inheritdoc/>
+    public override int RecordId => Record.Id;
+
+    /// <inheritdoc/>
+    public override int DispatchType => Record.Type;
+
+    /// <inheritdoc/>
+    public override (int X, int Z) GroundPosition => (X, Z);
+
+    /// <inheritdoc/>
+    public override CollisionCoord? PairCoord => Coord;
+
+    /// <summary>
+    /// <see cref="IGroundSurface.Yaw"/>: the answer of message 15, the signed word at
+    /// <c>obj +0x12A</c> (<c>800382B4.c</c> <c>L8003870C</c>). That halfword sits at
+    /// <c>obj +0xDC + 0x4E</c>, the path mover's old yaw (<see cref="RailPathMover.OldYaw"/>).
+    /// </summary>
+    int IGroundSurface.Yaw() => RailMover?.OldYaw ?? 0;
+
+    int ICsacNodeId.RecordId => RecordId;
+    short ICsacNodeId.NodeId => unchecked((short)RecordId);
+    int ICsacNodeId.DispatchType => DispatchType;
+    int ICsacNodeId.X => X;
+    int ICsacNodeId.Y => Y;
+    int ICsacNodeId.Z => Z;
+    int ICsacNodeId.Radius => 0;
+    int ICsacNodeId.Field17 => Group;
+    int ICsacNodeId.Field18 => Team;
+
+    internal void SetGroundRemover(Action<CactClassFiveEntity> removeGround) => _onRemoveGround = removeGround;
+
+    /// <summary>
+    /// The live fields <c>func_8006320C</c> reads through the entry's <c>obj</c> pointer: the flag
+    /// word at +0x24, the matrix at +0x2C, the frame centre at +0x5C with the probe radius halfword
+    /// at +0x6E and the frame index at +0x70 (the same shape a spawned Csac rail mover answers).
+    /// </summary>
+    internal GroundObjectPose GroundObjectPose()
+    {
+        short frame = Animation?.Frame ?? 0;
+        var coord = Coord ?? CollisionCoord.FromFrameBounds(X, Y, Z, Array.Empty<short[]>());
+        return new GroundObjectPose(Flags, Basis, X, Y, Z,
+            new Vec3(coord.X, coord.Y, coord.Z), (short)coord.Width, frame);
+    }
+
+    /// <summary>Binds the attack world so the frame tick can step the <c>+0xA0</c> slot.</summary>
+    internal void ArmAttack(EnemyWorld attackWorld)
+    {
+        ArgumentNullException.ThrowIfNull(attackWorld);
+        if (ArmyHandler is not { HasAttack: true }) return;
+        _attackWorld = attackWorld;
+        _attackOwner = attackWorld.NewOwner();
+        _attackOwner.Id = RuntimeId;
+        _attackOwner.Mode16 = (byte)DispatchType;
+        _attackOwner.Type18 = (byte)Team;
+        _attackOwner.Word14 = (ushort)RecordId;
+        _attackOwner.LineOfSightProbe = attackWorld.DefaultLineOfSightProbe;
+        SyncAttackOwner();
+    }
+
+    private void SyncAttackOwner()
+    {
+        if (_attackOwner is null) return;
+        if (CommandQueue is { } commands) _attackOwner.BindCommandQueue(commands);
+        _attackOwner.PositionX = X;
+        _attackOwner.PositionY = Y;
+        _attackOwner.PositionZ = Z;
+        _attackOwner.Radius68 = Coord?.Radius ?? 0;
+    }
+
+    /// <summary>
+    /// Port of <c>gOrientEntityBasis</c> (<c>func_80037EB4</c>, <c>gOrientEntityBasis.c:74-104</c>)
+    /// for the three branches the port models. The gate is the entity's <c>+0x118</c> flag word, the
+    /// rail mover's flags:
+    /// <list type="bullet">
+    /// <item><c>0x300</c> (both): <c>pos.y = gGetGroundHeight(&amp;pos, 0, 0, 0)</c> then the fixed
+    /// yaw basis from the pair direction at <c>+0x140</c>.</item>
+    /// <item><c>0x200</c> only: the surface normal of <c>func_80066F78</c> is blended 1:3 into the
+    /// up row and <c>gBuildBasisFromPair</c> (<c>func_800192AC</c>, <c>gBuildBasisFromPair.c:49-55</c>)
+    /// rebuilds the basis from it and the pair direction.</item>
+    /// <item><c>0x100</c> only: the fixed yaw basis.</item>
+    /// <item>neither: <c>gBuildRotationMatrix</c> (<c>func_800188D0</c>,
+    /// <see cref="MechWalker.RotationMatrix"/>) from <c>+0x12A</c> and the angle words at
+    /// <c>+0x130</c>/<c>+0x136</c>, which no ported writer touches, so they read 0.</item>
+    /// </list>
+    /// </summary>
+    private void OrientBasis(Func<Vec3, GroundProbe>? probeGround)
+    {
+        uint flags = RailMover?.Flags ?? 0;
+
+        if ((flags & 0x200) != 0)
+        {
+            var probe = probeGround?.Invoke(new Vec3(X, Y, Z));
+            if (probe is { } surface) Y = surface.Height;
+            if ((flags & 0x100) != 0)
+            {
+                FixedYawBasis();
+                return;
+            }
+            if (probe is { Normal: { } normal })
+            {
+                // tmp = (normal + basis[1] * 3) >> 2, basis[1] = rows 3..5 of the +0x2C matrix; the
+                // fresh entity block holds a zero basis.
+                int[] up = { (normal.X + Basis[3] * 3) >> 2, (normal.Y + Basis[4] * 3) >> 2,
+                    (normal.Z + Basis[5] * 3) >> 2 };
+                var row0 = new int[3];
+                MechMath.GteCross(up, new[] { DirX, 0, DirZ }, row0);
+                MechMath.Normalize(row0);
+                var row2 = new int[3];
+                MechMath.GteCross(row0, up, row2);
+                Array.Copy(new[] { row0[0], row0[1], row0[2], up[0], up[1], up[2], row2[0], row2[1], row2[2] },
+                    Basis, 9);
+                return;
+            }
+            MechWalker.RotationMatrix(RailMover?.OldYaw ?? 0, 0, 0, Basis);
+            return;
+        }
+
+        if ((flags & 0x100) != 0)
+        {
+            FixedYawBasis();
+            return;
+        }
+
+        MechWalker.RotationMatrix(RailMover?.OldYaw ?? 0, 0, 0, Basis);
+    }
+
+    /// <summary>
+    /// The <c>fixed</c> label of <c>gOrientEntityBasis.c:84-93</c>: rows 1/2 and 0 from
+    /// <c>a = +0x140.z</c> and <c>b = +0x140.x</c>, i.e. the pair direction:
+    /// <c>{a, 0, -b}, {0, 0x10000, 0}, {b, 0, a}</c>.
+    /// </summary>
+    private void FixedYawBasis()
+    {
+        Basis[0] = DirZ; Basis[1] = 0; Basis[2] = -DirX;
+        Basis[3] = 0; Basis[4] = 0x10000; Basis[5] = 0;
+        Basis[6] = DirX; Basis[7] = 0; Basis[8] = DirZ;
+    }
+
+    /// <inheritdoc/>
+    public override int HandleMessage(int message, EntityWorld world, object? data)
+    {
+        ArgumentNullException.ThrowIfNull(world);
+        bool activatedClassFive = Record.Type == Type5EntityType && SubState15A == 1;
+        switch (message)
+        {
+            case 1:
+                return 0x15C;                                                // :129-130
+            case 2:
+                // The message-2 arm runs once, at load time (Create); the port never re-sends it.
+                return 0;
+            case 3:
+                return 0;                                                    // :132-133
+            case 4:
+                if (activatedClassFive) return 0;                            // :135-139
+                return BaseHandler(message, this, world, data);               // :141, then the tail
+            case 5:
+                if (activatedClassFive) return 0;                            // :137-141
+                // gResolveRailMoverContact (func_800379D4) is not ported; the base answer stands.
+                return BaseHandler(message, this, world, data);
+            case 6:
+                Message6Count++;
+                if (data is int dt && dt > 0) StepFrame(dt);
+                // The shared tail of :186-195 needs gStepIdleActorTurn (func_800381D4), unported.
+                return 0;
+            case 7:
+            case 8:
+            case 15:
+                // 7 (activation, :197-247: gSelectAnimationClip + gSpawnEntitySlotTypes), 8
+                // (gUpdateChaseApproachSpeed, :249-250) and 15 (+0x12A, :331-332) are not ported.
+                // Message 15 is the heading answer of the entity, which the mover keeps.
+                return message == 15 ? (RailMover?.OldYaw ?? 0) : BaseHandler(message, this, world, data);
+            case 9:
+                // The class-5 physics step of :255-296 runs on the frame tick (<see cref="StepFrame"/>);
+                // in this port message 9 is the AreaHit damage path (RadialContactDamage).
+                return BaseHandler(message, this, world, data);
+            case 10:
+                // :298-301: gStepAttackScheduler on +0xA0 then gUpdateFallMotion, both on the frame
+                // tick here; the pair gate never reaches a class-5 record (no shipped one carries
+                // 0x800000), so answering 0 is the retail return of that arm.
+                return 0;
+            case 11:
+                // :303-307: the +0x42 word (obj +0xDC + 0x42 = the mover's target argument), only
+                // for the selector 6.
+                return data is int selector && selector == 6 ? (RailMover?.TargetArg ?? 0)
+                    : BaseHandler(message, this, world, data);
+            case 12:
+                // :310-315: gSubmitModelWithUvOffset(self, +0x159) with obj +0x159 = 1 is the draw
+                // arm, which this slice does not deliver; the base answer stands.
+                return BaseHandler(message, this, world, data);
+            case 13:
+                // :317-329: the hit-point nibble of the model record table is not modelled; the
+                // flag-gated gRemoveGroundKeyEntry half is (80063194).
+                if ((Flags & 0x4000) != 0) _onRemoveGround?.Invoke(this);
+                return BaseHandler(message, this, world, data);
+            case 14:
+                // :326-330: 1 while the entity is not an activated type-5 piece with a model.
+                if (Record.Type != Type5EntityType || Model is null) return 1;
+                return Clip159;
+            default:
+                return BaseHandler(message, this, world, data);
+        }
+    }
+
+    /// <summary>
+    /// The class-5 frame body: retail's message-9 animation step (<c>800382B4.c:255-296</c>) and the
+    /// message-10 attack/fall step (<c>:298-301</c>), which the port delivers on the frame tick like
+    /// every other ported mover (<c>SpawnedCsacUnit.StepRetailMover</c>, 800382B4.c:295 -&gt;
+    /// 8003802C.c:92).
+    /// </summary>
+    private void StepFrame(int dt)
+    {
+        if (_nextRandom is null) return;
+
+        if (Animation is { } animation && Model is { AnimationClips.Count: > 0 })
+        {
+            // :275: gAdvanceAnimTrack(self, self->unkC8, scale, 0) then :282-283
+            // gSetModelFrame(&self->model, self->unkD4). The scale is the frame delta; the
+            // (+0xCC)->+0x01 flag and the +0x84 multiplier of :258-264 are not modelled.
+            uint events = animation.Advance(dt);
+            if (RailMover is { } moving) moving.ModelFrame = animation.Frame;
+            // :284-289: a halved event word of 3 ends an activated type-5 piece.
+            if (Record.Type == Type5EntityType && (events >> 1) == 3 && SubState15A == 1)
+            {
+                Health = -1;
+                SubState15A = 2;
+                return;
+            }
+        }
+
+        if (ArmyHandler is { } handler && _attackOwner is not null && _attackWorld is not null)
+        {
+            // :292-293: step the +0xA0 slot with the entity block as both actor and context.
+            SyncAttackOwner();
+            handler.Step(dt, _attackOwner, _attackWorld);
+        }
+
+        if (RailMover is not { IsInitialized: true } rail) return;
+
+        // :295: gUpdateFallMotion(self, dt) (func_8003802C) writes obj +0x50/+0x54/+0x58 and the
+        // pair direction at +0x140.
+        rail.Step(dt, _nextRandom, _groundHeight, _querySurfaceHeight);
+        X = rail.X;
+        Y = rail.Y;
+        Z = rail.Z;
+        DirX = rail.Dir[0];
+        DirZ = rail.Dir[2];
+        if (Coord is { } coord) Coord = coord with { X = X, Y = Y, Z = Z };
+        SyncAttackOwner();
+    }
+}
+
+/// <summary>
+/// Port of the default entity spawn of <c>gLoadActorChunk</c> (<c>func_8004D6D4</c>,
+/// <c>8004D6D4.c:163</c>) for the class-5 <c>Cact</c> records (<see cref="CactClassFiveEntity.EntityTypes"/>):
+/// spawns the shipped records into <see cref="EntityWorld"/> at scene load, in archive order, with
+/// the message-2 arm of <c>gHandleType5Entity</c> and the <c>flags &amp; 0x4000</c> ground-object
+/// registration of <c>gInitRailMoverEntity.c:124-126</c>.
+/// </summary>
+public static class CactClassFiveLoader
+{
+    /// <summary>
+    /// The <c>Cnet</c> network a class-5 record names in its <c>aRSL</c> list, resolved against the
+    /// mission's loaded <c>Cnet</c> tables (<see cref="CsacUnitSpawner.PathNetworks"/>,
+    /// <c>800511E4.c</c>), or null when the record names none.
+    /// </summary>
+    public static PathNetwork? ResolvePathNetwork(EntityRecord record,
+        IDictionary<int, PathNetwork>? networks)
+    {
+        ArgumentNullException.ThrowIfNull(record);
+        if (networks is null) return null;
+        foreach (var resource in record.Resources)
+        {
+            if (resource.Type == "Cnet" && networks.TryGetValue(resource.Id, out var network))
+                return network;
+        }
+        return null;
+    }
+
+    /// <summary>
+    /// Spawns every qualifying class-5 <c>Cact</c> record from <paramref name="records"/> into
+    /// <paramref name="world"/> in archive order and queues/applies its map occupancy in
+    /// <paramref name="registry"/>.
+    /// </summary>
+    public static IReadOnlyList<CactClassFiveEntity> LoadFromRecords(
+        IReadOnlyList<EntityRecord> records,
+        EntityWorld world,
+        MapObjectRegistry? registry,
+        Func<int, Model?> resolveModel,
+        Func<EntityRecord, PathNetwork?>? resolvePathNetwork = null,
+        AttackDefinitionTable? attackTable = null,
+        EnemyWorld? attackWorld = null,
+        Func<int, IReadOnlyList<AnimationClip>?>? animationClips = null,
+        Func<int>? nextRandom = null,
+        Func<EntityRecord, bool>? shouldLoad = null,
+        Func<Vec3, GroundProbe>? probeGround = null,
+        Func<int, int, int>? groundHeight = null,
+        Func<int, int, int, int>? querySurfaceHeight = null)
+    {
+        ArgumentNullException.ThrowIfNull(records);
+        ArgumentNullException.ThrowIfNull(world);
+        ArgumentNullException.ThrowIfNull(resolveModel);
+
+        var loaded = new List<CactClassFiveEntity>();
+        foreach (var record in records)
+        {
+            var entity = SpawnRecord(record, world, registry, resolveModel, resolvePathNetwork,
+                attackTable, attackWorld, animationClips, nextRandom, shouldLoad, probeGround,
+                groundHeight, querySurfaceHeight);
+            if (entity is not null) loaded.Add(entity);
+        }
+        return loaded;
+    }
+
+    /// <summary>
+    /// Spawns one class-5 <c>Cact</c> record into <paramref name="world"/> as the archive-order walk
+    /// of <c>gLoadActorChunk</c> reaches it: the inline-load-script filter, the message-2 arm, the
+    /// sequential runtime id + D_8009FA40 append and the map-occupancy queueing. Returns null when
+    /// the record is not a class-5 <c>Cact</c> record or the filter suppresses it.
+    /// </summary>
+    public static CactClassFiveEntity? SpawnRecord(
+        EntityRecord record,
+        EntityWorld world,
+        MapObjectRegistry? registry,
+        Func<int, Model?> resolveModel,
+        Func<EntityRecord, PathNetwork?>? resolvePathNetwork = null,
+        AttackDefinitionTable? attackTable = null,
+        EnemyWorld? attackWorld = null,
+        Func<int, IReadOnlyList<AnimationClip>?>? animationClips = null,
+        Func<int>? nextRandom = null,
+        Func<EntityRecord, bool>? shouldLoad = null,
+        Func<Vec3, GroundProbe>? probeGround = null,
+        Func<int, int, int>? groundHeight = null,
+        Func<int, int, int, int>? querySurfaceHeight = null)
+    {
+        ArgumentNullException.ThrowIfNull(record);
+        ArgumentNullException.ThrowIfNull(world);
+        ArgumentNullException.ThrowIfNull(resolveModel);
+
+        if (record.Container != EntityContainer.Cact || !CactClassFiveEntity.EntityTypes.Contains(record.Type))
+            return null;
+        if (shouldLoad is not null && !shouldLoad(record)) return null;
+
+        var entity = CactClassFiveEntity.Create(record, resolveModel,
+            resolvePathNetwork?.Invoke(record), attackTable, animationClips, nextRandom, probeGround,
+            groundHeight, querySurfaceHeight);
+        if (entity is null) return null;
+
+        // gLoadActorChunk (8004D6D4.c:163) -> gSpawnQueuedEntityAndGetId (8004D4F8.c): the runtime
+        // id first, the handler(2) init - which for a class-5 record registers its ground object at
+        // gInitRailMoverEntity.c:124-126 - and the D_8009FA40 append last.
+        world.Spawn(entity, targetable: false);
+        registry?.QueueOrApplyEntityOccupancy(entity);
+
+        if (attackWorld is not null) entity.ArmAttack(attackWorld);
+
+        if ((entity.Flags & 0x4000) != 0 && registry is not null &&
+            registry.RegisterGroundObject(GroundObjectEntry.ForEntity(entity, entity.Model, 0,
+                entity.GroundObjectPose)))
+        {
+            entity.SetGroundRemover(e => registry.RemoveGroundObject(e));
+        }
+        return entity;
+    }
+}

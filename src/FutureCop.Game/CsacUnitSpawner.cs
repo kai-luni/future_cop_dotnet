@@ -100,11 +100,15 @@ public sealed class CsacSpawnerSlot
 /// without the per-frame targeting, motion and terrain-dependent impact.
 /// </para>
 /// <para>
-/// Type 8: the linked type-11 base is visual only. It does not forward messages 11 and 14
-/// as the retail linked entity does (8002C584.c:280-301, 8002DEA8.c:84-90). Only direct hits reach the parent, so hit counts and damage-script
-/// runs can differ; 16 of 32 CONFT records have nonempty damage scripts. Direct damage and
-/// the parent's scoring retire script remain wired; child health/flag sync and deferred death
-/// (8002D664.c:150-177) are not ported.
+/// Type 8: the linked type-11 base is a live entity of its own (<see cref="CsacLinkedBaseEntity"/>,
+/// <see cref="LinkedBase"/>): it takes its own runtime id, is linked into D_8009FA40 before its
+/// unit (8004D4F8.c:54-59, gInitObjectFromDef.c:297), collides with projectiles as its own model
+/// instance and forwards messages 11 and 14 to this unit (8002DEA8.c:84-90). Messages 9/11/14
+/// mirror this unit's damage flag and health onto it and message 4 sets bit 8 on it
+/// (gHandleLinkedPropEntity.c:150-177); a base whose mirrored health went negative is retired by
+/// the frame sweep through its own message 4. Only the base of a linked turret exists: a
+/// <c>+0x100</c> second child is a kind-33 <c>Cact</c> path (gInitObjectFromDef.c:303-325), which
+/// no <c>Csac</c> record takes.
 /// </para>
 /// <para>
 /// Type 5: no rail-mover contact or animation-driven death sequence (800382B4.c:176-201,205-247).
@@ -350,11 +354,38 @@ public sealed class SpawnedCsacUnit : LiveEntity, IRegisteredMapObject, ICsacNod
     int ICsacNodeId.Field18 => Team;
 
     /// <inheritdoc/>
-    public override int HandleMessage(int message, EntityWorld world, object? data) =>
-        message == 4 && HoverMover is { } hover && _nextRandom is not null
-            && HoverEnemyTick.EnterDeathTumble(hover, _nextRandom)
-            ? 0                                   // gHandleTumblingFlyer.c:74-99
-            : BaseHandler(message, this, world, data);
+    public override int HandleMessage(int message, EntityWorld world, object? data)
+    {
+        if (message == 4 && HoverMover is { } hover && _nextRandom is not null
+            && HoverEnemyTick.EnterDeathTumble(hover, _nextRandom))
+            return 0;                             // gHandleTumblingFlyer.c:74-99
+        int result = BaseHandler(message, this, world, data);
+        SyncLinkedBase(message);
+        return result;
+    }
+
+    /// <summary>
+    /// The child-slot half of <c>gHandleLinkedPropEntity</c> for the <c>obj +0x104</c> slot:
+    /// messages 9/11/14 copy bit <see cref="DamagedFlag"/> 0x2000000 and <c>unk1C</c> (health) onto
+    /// the base (<c>gHandleLinkedPropEntity.c:150-169</c>), message 4 sets
+    /// <see cref="AlwaysActiveFlag"/> 8 on it (<c>:171-177</c>) so the frame sweep retires a base
+    /// whose mirrored health went negative. A type-8 unit has no <c>+0x100</c> slot to keep in step
+    /// (<c>gInitObjectFromDef.c:337-339</c> clears it), and every other message leaves the base
+    /// untouched.
+    /// </summary>
+    private void SyncLinkedBase(int message)
+    {
+        if (LinkedBase is not { } linkedBase) return;
+        if (message == 4)
+        {
+            linkedBase.Flags |= AlwaysActiveFlag;                             // :171-174
+            return;
+        }
+        if (message is not (9 or 11 or 14)) return;
+        if ((Flags & DamagedFlag) != 0) linkedBase.Flags |= DamagedFlag;      // :154-160
+        else linkedBase.Flags &= ~DamagedFlag;
+        linkedBase.Health = Health;
+    }
 
     public int Id { get; }
     public CsacSpawnerSlot SourceSlot { get; }
@@ -371,8 +402,20 @@ public sealed class SpawnedCsacUnit : LiveEntity, IRegisteredMapObject, ICsacNod
     public int X { get; set; }
     public int Y { get; set; }
     public int Z { get; set; }
-    /// <summary>Visual base and initial turret pose for a supported linked type-8 spawn.</summary>
+    /// <summary>
+    /// The gun pose of a supported linked type-8 spawn: the type-11 base's instance matrix
+    /// (<see cref="BaseModel"/>/<see cref="BasePose"/>, drawn through <see cref="LinkedBase"/>) and
+    /// the unit's own turret matrix.
+    /// </summary>
     public LinkedTurretPlacement? LinkedTurret { get; internal set; }
+    /// <summary>
+    /// The type-11 base at <c>obj +0x104</c> of a linked type-8 spawn as the live entity it is in
+    /// retail (<c>gInitObjectFromDef.c:280-301</c>, <see cref="CsacLinkedBaseEntity"/>), or null
+    /// when this unit is not a linked turret. It is a member of the world in its own right: it takes
+    /// the runtime id after the unit's and is linked into <c>D_8009FA40</c> before it
+    /// (<c>8004D444.c:57-59</c>).
+    /// </summary>
+    public CsacLinkedBaseEntity? LinkedBase { get; internal set; }
     /// <summary>
     /// The type-6 linked prop of a spawn whose record is dispatch type 6 (gHandleLinkedPropEntity
     /// for kind 6): its init is the message-2 branch of gInitObjectFromDef without a child and its
@@ -1361,6 +1404,18 @@ public sealed class CsacUnitSpawner
             unit.LinkedTurret = placement;
             var pose = placement.TurretPose;
             (unit.X, unit.Y, unit.Z) = (pose.Tx, pose.Ty, pose.Tz);
+            // gInitObjectFromDef.c:280-301: the type-11 base is a second entity at obj +0x104,
+            // spawned from the same st block as the unit, with its own model instance (so its own
+            // +0x68 radius and its own pair collisions) and the unit as its +0xB4 back-link (:298).
+            // gInitType11Entity.c:181-183 starts its track when the base model carries a clip table;
+            // no shipped Csac type-8 record has one (todo 251 census), so that path is latent.
+            unit.LinkedBase = new CsacLinkedBaseEntity(slot.Record, placement.BaseModel, placement.BasePose,
+                unit, AnimationClips?.Invoke(placement.BaseModel.Id) is { Count: > 0 } baseClips
+                    ? new UnitAnimation(baseClips, Random.Next)
+                    : null);
+            // :301: with a base spawned, the parent sets 0x800000 on its own flag word too, which
+            // is what makes the pair loop ask its message 10 (800623FC.c).
+            unit.Flags |= LiveEntity.PairGateFlag;
             // asm 0x8002CA44-0x8002CA4C armed the obj +0xA0 slot above; the entity block it searches
             // and fires from is the spawned unit's own entry in D_800A8F90 (8004D4F8.c:56-59).
             if (AttackWorld is { } attackWorld)
@@ -1418,8 +1473,27 @@ public sealed class CsacUnitSpawner
         // Outposts already have a specialized entity that the scene spawns instead.
         if (unit.DispatchType != CaptureObjective.EntityType)
         {
-            _world?.Spawn(unit, targetable: true);
-            _registry?.QueueOrApplyEntityOccupancy(unit);
+            if (_world is { } world && unit.LinkedBase is { } linkedBase)
+            {
+                // gSpawnTargetableEntityId (8004D4F8.c:54-59): the unit takes its id first, its
+                // message-2 init runs gInitObjectFromDef (8002C584.c:279-301) - the map occupancy of
+                // gInitEntityBase (8002A5F4.c:167) and then the type-11 base spawn of :297, each in
+                // that order - and the unit is appended last. The base therefore takes the next
+                // runtime id while D_8009FA40 holds it before its unit. Unlike the unit it carries
+                // no spawned-unit flag: it is a gSpawnQueuedEntity member, not a targetable spawn.
+                world.SpawnBeforeAppend(unit, () =>
+                {
+                    _registry?.QueueOrApplyEntityOccupancy(unit);
+                    world.Spawn(linkedBase);
+                    _registry?.QueueOrApplyEntityOccupancy(linkedBase);   // gInitType11Entity.c:140
+                });
+                unit.Flags |= LiveEntity.SpawnedUnitFlag;                 // 8004D4F8.c:59
+            }
+            else
+            {
+                _world?.Spawn(unit, targetable: true);
+                _registry?.QueueOrApplyEntityOccupancy(unit);
+            }
         }
 
         OnPostSpawnScript?.Invoke(slot, unit);

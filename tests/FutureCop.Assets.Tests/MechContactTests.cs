@@ -362,4 +362,36 @@ public class MechContactTests
             Assert.True(second.ContactCoord.HasValue);
         }
     }
+
+    /// <summary>
+    /// func_80058378:99-109 mirrors an amount to the other D_8009FA58 entry only while
+    /// <c>gPlayerCount &gt;= 2</c> and <c>gGameSession-&gt;unk5C == 0</c>. The port's only two-player
+    /// session is Precinct Assault: its selector stores players 2 / split 1
+    /// (gSelectPrecinctAssault2P.c:51-52), which is the session word
+    /// <c>LevelScene.EnableFiring</c> reads (LevelScene.cs:551), so the gate stays closed and a hit
+    /// on player 1 leaves player 2 whole - as retail resolves it in that mode. The co-operative
+    /// selector that stores split 0 (gSelectCrimeWar2P.c:50-51) is not ported (docs/todo/270).
+    /// </summary>
+    [MechContactRetail]
+    public void ShippedTwoPlayerSessionDoesNotMirrorDamage()
+    {
+        var frontEnd = new PrecinctAssaultFrontEnd();
+        frontEnd.SelectPrecinctAssault2P(3);
+        Assert.Equal(2, frontEnd.Session.Players);
+        Assert.Equal(1, frontEnd.Session.Split);
+
+        // The call order of MenuFlow.StartScene: EnableFiring(session), then EnableSecondPlayer.
+        var scene = new LevelScene(FindMission()!);
+        scene.EnableMechMovement();
+        scene.EnableFiring(frontEnd.Session);
+        scene.EnableSecondPlayer();
+        Assert.Equal(2, scene.WalkerWorld!.Players);
+
+        int healthOne = scene.PlayerUnit!.Health;
+        int healthTwo = scene.SecondPlayerUnit!.Health;
+        scene.PlayerUnit.ApplyHit(5, 0x8001);
+
+        Assert.Equal(healthOne - 5, scene.PlayerUnit.Health);
+        Assert.Equal(healthTwo, scene.SecondPlayerUnit.Health);
+    }
 }
