@@ -66,10 +66,9 @@ feeds (`812a204`), both-slot production-entry proofs (`6040d5a`), split viewport
 on `task/1220-96` the `+0xAE` timer alias to `ChaseCameraState.Cooldown` (spawn/Select/0x61 ->
 countdown -> HUD label gate, see Implementation). Proving tests on `task/1220-96`:
 `HudLiveFeedTests` 11 passed / 0 failed / 0 skipped with `FC_REQUIRE_RETAIL=1`; Gpu 144 / 0 / 0.
-Assets full suite: 5292 passed / 1 failed / 0 skipped — the one failure is the recorded solo-frame
-golden `SplitScreenViewTests.SoloFrameIsByteIdenticalToTheRecordedBase`
-(`tests/FutureCop.Assets.Tests/SplitScreenViewTests.cs:413,415`, outside this task's allowed paths),
-which was hashed before `+0xAE` armed the label at spawn; its two hashes need re-recording.
+Assets full suite (after re-pinning `SplitScreenViewTests.SoloFrameIsByteIdenticalToTheRecordedBase`
+in `tests/FutureCop.Assets.Tests/SplitScreenViewTests.cs` for the spawn `+0xAE` label):
+5293 passed / 0 failed / 0 skipped (`FC_REQUIRE_RETAIL=1`, exit 0).
 Still open: Kai's two-player window playtest below.
 
 In-game checklist (`tools/FcMainMenu`):
@@ -251,6 +250,8 @@ production two-player entry (todo 100, db4f2b1):
   `019af7a9d57d10706199d3b041fe0b378d622fa9341e6b9aa32e4a2006b8d1bc`, restored byte-identically,
   rebuilt each time): dropping `camera.Cooldown = 900;` -> HudLiveFeedTests 4 failed / 7 passed;
   `HudLabel` returning ticks `0` -> 7 failed / 4 passed. Restored: 11 passed / 0 failed / 0 skipped.
-  Full run: Assets 5292 passed / 1 failed / 0 skipped (recorded golden
-  `SplitScreenViewTests.SoloFrameIsByteIdenticalToTheRecordedBase`, file outside allowed paths);
-  Gpu 144 passed / 0 failed / 0 skipped.
+  Full run after re-pinning `SplitScreenViewTests.SoloFrameIsByteIdenticalToTheRecordedBase`
+  (`gResetActorAndPlaceView.c:243,247` -> `gUpdateChaseCamera.c:339-351` ->
+  `gDrawInGameHud.c:204-208`; 161 differing pixels in `x 13..83, y 76..82`, inside `y 73..84`,
+  mutation with `Cooldown = 0` fails 1 / passes 19 with old digest `1584B417...`):
+  Assets 5293 passed / 0 failed / 0 skipped (exit 0); Gpu 144 passed / 0 failed / 0 skipped (exit 0).
