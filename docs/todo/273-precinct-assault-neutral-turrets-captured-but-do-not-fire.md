@@ -4,11 +4,10 @@ In Precinct Assault neutral turrets can now be taken over, but they do not shoot
 package 1216 (PR #72), 2026-12-15: "neutral turrets can now be taken over in precint assault, but
 they dont shoot".
 
-This is the object family of todo 250 (captured type-0x24 outposts): its look fix is in package
-1216 and the towers now stand right. The report is about the firing half: 250 concluded that
-firing is retail-inert for this family, and this playtest is the evidence that the question is
-still open - the earlier conclusion may have missed the trigger, the target class or the family
-Kai captured.
+This is the object family of todo 250 (captured type-0x24 outposts), whose look fix is in package
+1216. The report is about the firing half: 250 concluded that firing is retail-inert for this
+family, and this playtest is the evidence that the question is still open - the earlier conclusion
+may have missed the trigger, the target class or the family Kai captured.
 
 ## Evidence
 
@@ -24,7 +23,7 @@ Kai captured.
   and that filter value; the filter value, the slot fields and the search modes of a claimed tower
   were not re-checked after capture.
 - Capture path: only type 0x24 calls `gTryCaptureObjective` (message 10 of func_8002D664,
-  `gTryCaptureObjective.c:112`); the type-8 Csac turrets and the linked-prop families are not
+  `gTryCaptureObjective.c:112`); the type-8 Csac turrets and the other linked-prop types are not
   capturable in the C. Port entry points: `CaptureObjective.TryCapture`
   (`CaptureObjective.cs:363-395`), `LevelScenePlayerCapture.AdvancePlayerCapture`
   (`LevelScenePlayerCapture.cs:22-44`), the attack slot install in `EntityLifecycle` /
