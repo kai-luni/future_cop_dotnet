@@ -235,7 +235,7 @@ public abstract class CactLinkedPropBase : LiveEntity, IEntityCommandTarget, ICs
 /// </summary>
 public sealed class LinkedPropBaseEntity : LiveEntity, ICsacNodeId
 {
-    internal LinkedPropBaseEntity(EntityRecord record, Model model, Gte.Mat pose)
+    internal LinkedPropBaseEntity(EntityRecord record, Model model, Gte.Mat pose, UnitAnimation? animation)
     {
         Record = record;
         Model = model;
@@ -245,6 +245,7 @@ public sealed class LinkedPropBaseEntity : LiveEntity, ICsacNodeId
         Z = pose.Tz;
         Team = record.Team;
         Group = record.U8(0x1D);
+        Animation = animation;
 
         // gInitEntityBase (8002A5F4.c:108-138) reads the type-11 spawn's source record - the same
         // st block as the parent prop (gInitObjectFromDef.c:285 def.state = st), except that the
@@ -296,6 +297,14 @@ public sealed class LinkedPropBaseEntity : LiveEntity, ICsacNodeId
     /// <summary>The parent prop this base was spawned from (<c>obj +0xB4</c>, gInitObjectFromDef.c:298).</summary>
     public CactLinkedPropEntity? Parent { get; internal set; }
 
+    /// <summary>
+    /// The base's animation track (<c>gInitType11Entity.c:181-183</c> <c>gSetAnimClipTable</c>,
+    /// stored at entity +0x120), or null when its model carries no clip table. No shipped Cact
+    /// kind-8/33/36 base model carries one (todo 251 census), so the step stays latent in shipped
+    /// data.
+    /// </summary>
+    public UnitAnimation? Animation { get; }
+
     /// <summary>Number of message-6 ticks delivered to this entity.</summary>
     public int Message6Count { get; private set; }
 
@@ -328,10 +337,11 @@ public sealed class LinkedPropBaseEntity : LiveEntity, ICsacNodeId
         switch (message)
         {
             case LiveObjectRegistry.MessageFrameTick:
-                // 8002DEA8.c:91-96: while model->unk10 (the clip table) is set, gAdvanceAnimTrack and
-                // gSetModelFrame. LinkedPropPlacement.Create refuses a base model that carries clips,
-                // so no shipped or accepted base reaches the step; the count keeps the traffic visible.
+                // 8002DEA8.c:91-96: while model->unk10 (the clip table) is set, gAdvanceAnimTrack
+                // and gSetModelFrame run on the tick's delta. gInitType11Entity.c:181-183 gave the
+                // base its own track, so this is the base's animation, not the prop's.
                 Message6Count++;
+                StepAnimation(data is int dt ? dt : 0);
                 return 0;
             case 10:
                 // 8002DEA8.c:70-78: child = obj +0xB4; the answer is child != data, cleared when the
@@ -356,6 +366,18 @@ public sealed class LinkedPropBaseEntity : LiveEntity, ICsacNodeId
             default:
                 return BaseHandler(message, this, world, data);
         }
+    }
+
+    /// <summary>
+    /// 8002DEA8.c:91-96: <c>gAdvanceAnimTrack(self, self-&gt;unkA0, data, 0)</c> followed by
+    /// <c>gSetModelFrame(&amp;self-&gt;model, self-&gt;unkAC)</c> - the same step
+    /// <see cref="CsacLinkedBaseEntity.StepAnimation"/> runs for the type-8 unit's base. Latent in
+    /// shipped data: no shipped Cact kind-8/33/36 base model animates.
+    /// </summary>
+    private void StepAnimation(int dt)
+    {
+        if (Animation is { IsAnimated: true } anim)
+            anim.Advance(dt, 0);
     }
 }
 
@@ -413,18 +435,21 @@ public sealed class CactLinkedPropEntity : CactLinkedPropBase
                 ? new UnitAnimation(clips, nextRandom)
                 : null;
 
-        var animation = CreateAnimation(record.Model());
+        // gInitObjectFromDef.c:297-301: the type-11 base is a second entity, spawned before the
+        // kind-33 child (:312) and linked back to this prop through its +0xB4 (:298). The kind-33
+        // child carries the same base at its own +0x104 (:316). Each of the three spawns starts its
+        // own track from its model's clip table in the order the C runs them: the base inside its
+        // gInitType11Entity spawn init (gInitType11Entity.c:181-183), then the child and the prop
+        // itself in gInitObjectFromDef.c:396-398.
+        LinkedPropBaseEntity? baseEntity = null;
+        if (placement is { BaseModel: { } baseModel, BasePose: { } basePose })
+            baseEntity = new LinkedPropBaseEntity(record, baseModel, basePose, CreateAnimation(baseModel.Id));
+
         CactLinkedPropChildEntity? child = null;
         if (placement.Child is { } childPlacement)
             child = new CactLinkedPropChildEntity(record, childPlacement, CreateAnimation(record.Model(2)));
 
-        // gInitObjectFromDef.c:297-301: the type-11 base is a second entity, spawned before the
-        // kind-33 child (:312) and linked back to this prop through its +0xB4 (:298). The kind-33
-        // child carries the same base at its own +0x104 (:316).
-        LinkedPropBaseEntity? baseEntity = null;
-        if (placement is { BaseModel: { } baseModel, BasePose: { } basePose })
-            baseEntity = new LinkedPropBaseEntity(record, baseModel, basePose);
-
+        var animation = CreateAnimation(record.Model());
         var entity = new CactLinkedPropEntity(record, placement, animation, child, baseEntity);
         if (baseEntity is not null)
         {
