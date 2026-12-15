@@ -55,10 +55,27 @@ public sealed class RailMoverGroundRegistrationTests
         }
     }
 
-    /// <summary>CLI tACT record of a Csac spawner template; <paramref name="flags"/> is source +0x14.</summary>
-    private static EntityRecord Record(int type, uint flags) =>
+    /// <summary>CLI tACT record of a Csac spawner template; <paramref name="flags"/> is source +0x14
+    /// and <paramref name="railFlags"/> the tACT +0x34 rail flag word (<c>+0x118</c> via
+    /// <c>gInitRailSegment.c:234</c>). The Cnet reference 1 resolves to the node grid below.</summary>
+    private static EntityRecord Record(int type, uint flags, ushort railFlags = 0) =>
         new(0x31, type, 0x100000, 0x10000, 0x200000, flags, 0x100, 2, EntityContainer.Csac, 0, 0,
-            new byte[0x54], Array.Empty<int>(), new[] { new ResourceReference("Cobj", 30) });
+            RailSource(railFlags), Array.Empty<int>(),
+            new[] { new ResourceReference("Cobj", 30), new ResourceReference("Cnet", 1) });
+
+    private static byte[] RailSource(ushort railFlags)
+    {
+        var source = new byte[0x54];
+        System.Buffers.Binary.BinaryPrimitives.WriteUInt16LittleEndian(source.AsSpan(0x34), railFlags);
+        return source;
+    }
+
+    /// <summary>The Cnet 1 network: the record sits on cell (0x1000, 0x2000) and has a second node.</summary>
+    private static PathNetwork RailNetwork() => new(1, new[]
+    {
+        new PathNode { X = 0x1000, Y = 16, Z = 0x2000, Neighbor0 = 1 },
+        new PathNode { X = 0x1001, Y = 16, Z = 0x2000 },
+    });
 
     /// <summary>A world point 0x100 below the top face of the model's first box, mapped through the pose.</summary>
     private static Vec3 BoxTopProbe(Model model, GroundObjectPose pose)
@@ -75,7 +92,7 @@ public sealed class RailMoverGroundRegistrationTests
     /// spawner and the real active-set cull, returns the hit <c>func_8006320C</c> reports for the
     /// ground entry its message-2 arm registered - or null when the arm registered nothing.
     /// </summary>
-    private static GroundObjectHit? SpawnAndProbe(int type, uint flags, out SpawnedCsacUnit unit)
+    private static GroundObjectHit? SpawnAndProbe(int type, uint flags, ushort railFlags, out SpawnedCsacUnit unit)
     {
         var model = SingleBoxModel();
         var registry = new MapObjectRegistry();
@@ -85,7 +102,8 @@ public sealed class RailMoverGroundRegistrationTests
         registry.GroundHeight = _ => 0;
         var world = new EntityWorld();
         var spawner = new CsacUnitSpawner(registry, new RetailRandom(0x1234), world) { ResolveModel = _ => model };
-        Assert.NotNull(spawner.Register(Record(type, flags), CsacSpawnerParameters.Default));
+        spawner.PathNetworks[1] = RailNetwork();
+        Assert.NotNull(spawner.Register(Record(type, flags, railFlags), CsacSpawnerParameters.Default));
         unit = Assert.IsType<SpawnedCsacUnit>(spawner.TrySpawn(Assert.Single(spawner.Slots), 0));
 
         // gCullActiveEntitiesSolo (8004DF28.c:141-143): the only writer of 0x20000000.
@@ -103,14 +121,16 @@ public sealed class RailMoverGroundRegistrationTests
     {
         // Synthetic: no shipped record of these types carries 0x4000 (census test below), so the flag is
         // manufactured here and the case is identified as synthetic in its name.
-        var hit = SpawnAndProbe(type, RailFlag, out var gated);
+        var hit = SpawnAndProbe(type, RailFlag, (ushort)RailFlag, out var gated);
+        Assert.Equal(RailFlag, gated.RailMover!.Flags & RailFlag);
         Assert.NotNull(hit);
         Assert.Same(gated, hit!.Value.Surface);
         Assert.Equal(0, hit.Value.Id); // gRegisterGroundObject(self, 0)
 
-        // The same record without the flag keeps its live slot but registers no ground object: the arm
-        // is the +0x24 flag word, not the dispatch type (gInitRailMoverEntity.c:124-126).
-        Assert.Null(SpawnAndProbe(type, 0, out var plain));
+        // The same record without the rail flag keeps its live slot but registers no ground object:
+        // the arm is the +0x34/+0x118 rail flag word, not the dispatch type
+        // (gInitRailMoverEntity.c:124-126, asm/us/main.s:46711-46717).
+        Assert.Null(SpawnAndProbe(type, 0, 0, out var plain));
         Assert.NotNull(plain);
     }
 
@@ -317,6 +337,8 @@ public sealed class RailMoverGroundRegistrationTests
         var missions = 0;
         var gatedPlus24 = new List<string>();
         var gatedPlus118 = new List<string>();
+        var csacPlus24 = new List<string>();
+        var csacPlus118 = new List<string>();
         foreach (string dir in new[] { "CW", "PA" })
         {
             foreach (string path in Directory.GetFiles(Path.Combine(disc, dir), "*.MIS").OrderBy(p => p))
@@ -328,14 +350,24 @@ public sealed class RailMoverGroundRegistrationTests
                     var key = (record.Container, record.Type);
                     counted[key] = counted.GetValueOrDefault(key) + 1;
                     if ((record.Flags & RailFlag) != 0)
+                    {
                         gatedPlus24.Add($"{Path.GetFileName(path)} {record.Container} type {record.Type} id {record.Id}");
+                        if (record.Container == EntityContainer.Csac)
+                            csacPlus24.Add($"{Path.GetFileName(path)} Csac type {record.Type} id {record.Id}");
+                    }
                     if ((record.U16(0x34) & RailFlag) != 0)
+                    {
                         gatedPlus118.Add($"{Path.GetFileName(path)} {record.Container} type {record.Type} id {record.Id}");
+                        if (record.Container == EntityContainer.Csac)
+                            csacPlus118.Add($"{Path.GetFileName(path)} Csac type {record.Type} id {record.Id}");
+                    }
                 }
             }
         }
 
         Assert.Empty(gatedPlus24);
+        Assert.Empty(csacPlus24);
+        Assert.Equal(new[] { "OV.MIS Csac type 28 id 455" }, csacPlus118);
         Assert.Equal(10, gatedPlus118.Count);
         Assert.Equal(6, gatedPlus118.Count(s => s.StartsWith("UN.MIS Cact type 5 ")));
         Assert.Single(gatedPlus118, s => s == "OV.MIS Csac type 28 id 455");
