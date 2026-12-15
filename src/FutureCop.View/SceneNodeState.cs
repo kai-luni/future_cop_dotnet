@@ -19,6 +19,18 @@ public readonly record struct SceneNodePass(
     int Id, int ModelId, bool Drawn, int Sin, int Cos, int Frame, ushort Band, uint CellMask);
 
 /// <summary>
+/// One type-12 placed prop the last <see cref="LevelScene.Render"/> entity gather considered
+/// (<c>gBuildSingleViewObjectGrid.c:136-190</c>), exposed so a regression test can read the
+/// admission without pixels.
+/// </summary>
+/// <param name="Id">Entity id of the prop (<c>obj +0x14</c>, the record's id).</param>
+/// <param name="InWindow">True when the disc point nearest the view anchor fell in the 5x5 block.</param>
+/// <param name="SubcellHit">True when that point's own sub-cell bit is set in the cell word.</param>
+/// <param name="CellMask">The 16-bit cell word of that block cell, 0 outside the block.</param>
+/// <param name="Drawn">True when the region pass queued the prop's model into the frame.</param>
+public readonly record struct PlacedPropPass(int Id, bool InWindow, bool SubcellHit, ushort CellMask, bool Drawn);
+
+/// <summary>
 /// Mutable state of one Cact type-0x60 scene node: the node words the retail drawer reads and writes
 /// every frame (<c>gDrawCellWindowModels.c:9-26</c>, <c>node +0x48..+0x57</c>), which script op 62
 /// rewrites through <c>gSendSceneNodeCommandById</c> (<c>func_800841C4</c>).

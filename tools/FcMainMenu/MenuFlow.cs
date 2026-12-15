@@ -626,6 +626,12 @@ public sealed class MenuFlow
             // object as the cue's owner; the split origin mix pans it by that entity's +0xC1 byte
             // (gComputeSpatialSoundAttenuation.c:69-87).
             WeaponSoundTriggered?.Invoke(new WeaponSoundEvent(WeaponSoundKind.OneShot, TransformSoundId, -1, Level.PlayerUnit));
+        if (Level.SecondFormChanged)
+            // The same cue for the second player entity: gRunEntityWorldTick steps every entry of
+            // D_8009FA58 in list order, so its own func_800588D4 calls func_80046C84(0x15, object)
+            // with P2's object (gUpdatePlayerEntity.c:264). P2's +0xC1 byte is 1, which pans the
+            // split origin mix hard right (gComputeSpatialSoundAttenuation.c:69-87).
+            WeaponSoundTriggered?.Invoke(new WeaponSoundEvent(WeaponSoundKind.OneShot, TransformSoundId, -1, Level.SecondPlayerUnit));
         LevelTicksAdvanced?.Invoke(steps * RetailClock.LocomotionTicks);
         if (Level.MatchResult.HasValue)
         {

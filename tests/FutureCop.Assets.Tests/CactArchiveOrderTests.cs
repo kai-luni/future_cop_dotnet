@@ -67,37 +67,101 @@ public sealed class CactArchiveOrderTests
         cact.Select(e => (e.RecordId, e is CactLinkedPropChildEntity ? CactLinkedPropEntity.EntityType : e.DispatchType)).ToArray();
 
     /// <summary>
-    /// Asserts the production scene load spawns the Cact records in archive order with the
-    /// consecutive runtime-id range gSpawnQueuedEntity hands out (8004D444.c:57).
+    /// Asserts the production scene load spawns the Cact records in archive order, with the runtime
+    /// ids and D_8009FA40 positions gSpawnQueuedEntity assigns (<c>8004D444.c:54-60</c>).
     /// </summary>
-    private static void AssertArchiveOrder(IReadOnlyList<EntityRecord> records, List<LiveEntity> cact,
-        int expectedProps, int expectedType11, int expectedChildren, int firstCactId)
+    private static void AssertArchiveOrder(IReadOnlyList<EntityRecord> records, LevelScene scene,
+        List<LiveEntity> cact, int expectedProps, int expectedType11, int expectedChildren, int firstCactId)
     {
         Assert.Equal(expectedProps, cact.OfType<CactLinkedPropEntity>().Count());
         Assert.Equal(expectedType11, cact.OfType<CactType11Entity>().Count());
         Assert.Equal(expectedChildren, cact.OfType<CactLinkedPropChildEntity>().Count());
         var spawnedIds = new HashSet<int>(cact.Select(e => e.RecordId));
-        Assert.Equal(ArchiveSequence(records, spawnedIds), SpawnSequence(cact));
-        Assert.Equal(Enumerable.Range(firstCactId, cact.Count), cact.Select(e => e.RuntimeId));
+        // Between records the walk is archive order; within a family the list holds the children
+        // before the parent, so the archive sequence is the sequence of the members ordered by id.
+        Assert.Equal(ArchiveSequence(records, spawnedIds),
+            SpawnSequence(cact.OrderBy(e => e.RuntimeId).ToList()));
+        AssertFamilyIds(records, scene, cact, firstCactId);
+    }
+
+    /// <summary>
+    /// The id and append rules of one record's entity family, derived from the C instead of from
+    /// the port: <c>gSpawnQueuedEntity</c> assigns <c>entity-&gt;id = ++gEntityIdCounter</c> first
+    /// (<c>8004D444.c:57</c>), then runs the handler(2) init (<c>:58</c>), which for kinds 8, 0x21
+    /// and 0x24 spawns the type-11 base at <c>obj +0x104</c> (<c>gInitObjectFromDef.c:297</c>, taking
+    /// the next id) and for kind 0x21 the second type-6 child at <c>obj +0x100</c> (<c>:312</c>, the
+    /// id after that), and appends the parent only afterwards (<c>:59</c> gAppendEntityToList,
+    /// <c>func_8004D3D4</c>). D_8009FA40 therefore holds base, child, parent while the ids run
+    /// parent N, base N+1, child N+2, and the blocks of consecutive records follow archive order.
+    /// </summary>
+    private static void AssertFamilyIds(IReadOnlyList<EntityRecord> records, LevelScene scene,
+        List<LiveEntity> cact, int firstCactId)
+    {
+        var units = scene.Entities!.Units;
+        var spawned = new HashSet<int>(cact.Select(e => e.RecordId));
+        int next = firstCactId;
+        var seen = new List<LiveEntity>();
+        foreach (var record in records)
+        {
+            if (record.Container != EntityContainer.Cact) continue;
+            if (!LinkedKinds.Contains(record.Type) && record.Type != CactType11Entity.EntityType) continue;
+            if (!spawned.Contains(record.Id)) continue;
+
+            LiveEntity entity = record.Type == CactType11Entity.EntityType
+                ? cact.OfType<CactType11Entity>().Single(e => e.RecordId == record.Id)
+                : cact.OfType<CactLinkedPropEntity>().Single(e => e.RecordId == record.Id);
+            Assert.Equal(next++, entity.RuntimeId);                           // :57
+            seen.Add(entity);
+            if (entity is not CactLinkedPropEntity prop) continue;
+
+            int parentIndex = units.ToList().IndexOf(prop);
+            LinkedPropBaseEntity? baseEntity = null;
+            if (record.Type is 8 or 33 or 36)
+            {
+                baseEntity = Assert.IsType<LinkedPropBaseEntity>(prop.BaseEntity);
+                Assert.Equal(next++, baseEntity.RuntimeId);                   // gInitObjectFromDef.c:297
+            }
+            else
+            {
+                Assert.Null(prop.BaseEntity);                                 // gInitObjectFromDef.c:337-339
+            }
+            var child = prop.Child;
+            if (record.Type == 33)
+            {
+                child = Assert.IsType<CactLinkedPropChildEntity>(child);
+                Assert.Equal(next++, child.RuntimeId);                        // gInitObjectFromDef.c:312
+                seen.Add(child);
+            }
+            else
+            {
+                Assert.Null(child);
+            }
+            // :59 appends the parent after both children, so they sit directly before it.
+            if (child is not null) Assert.Same(child, units[parentIndex - 1]);
+            if (baseEntity is not null)
+                Assert.Same(baseEntity, units[parentIndex - (child is null ? 1 : 2)]);
+        }
+        Assert.Equal(cact.Count, seen.Count);
     }
 
     [MissionFact(M2C)]
     public void M2C_SpawnOrderAndIds_FollowArchiveOrder_Type11Record115NotLast()
     {
-        var (_, records, cact) = LoadProduction(M2C);
-        AssertArchiveOrder(records, cact, expectedProps: 43, expectedType11: 1, expectedChildren: 0, firstCactId: 2);
-        // Archive position 5 (right after prop 218). The two-pass load appended it last with id 45.
+        var (scene, records, cact) = LoadProduction(M2C);
+        AssertArchiveOrder(records, scene, cact, expectedProps: 43, expectedType11: 1, expectedChildren: 0, firstCactId: 2);
+        // Archive position 5 (right after prop 218). The two-pass load appended it last with id 45;
+        // the single walk gives it id 8, one past the base (id 3) of the kind-8 prop at position 0.
         var actor = cact.OfType<CactType11Entity>().Single();
         Assert.Equal(115, actor.RecordId);
-        Assert.Equal(7, actor.RuntimeId);
+        Assert.Equal(8, actor.RuntimeId);
         Assert.Same(actor, cact[5]);
     }
 
     [MissionFact(M3B)]
     public void M3B_SpawnOrderAndIds_FollowArchiveOrder_PropRecord27Last()
     {
-        var (_, records, cact) = LoadProduction(M3B);
-        AssertArchiveOrder(records, cact, expectedProps: 23, expectedType11: 9, expectedChildren: 0, firstCactId: 2);
+        var (scene, records, cact) = LoadProduction(M3B);
+        AssertArchiveOrder(records, scene, cact, expectedProps: 23, expectedType11: 9, expectedChildren: 0, firstCactId: 2);
         // Archive position 31 (after the nine type-11 actors). The two-pass load spawned it before
         // them with id 24.
         var prop = cact.OfType<CactLinkedPropEntity>().Single(e => e.RecordId == 27);
@@ -108,8 +172,8 @@ public sealed class CactArchiveOrderTests
     [MissionFact(OV)]
     public void OV_SpawnOrderAndIds_FollowArchiveOrder_InterleavedRecords()
     {
-        var (_, records, cact) = LoadProduction(OV);
-        AssertArchiveOrder(records, cact, expectedProps: 95, expectedType11: 73, expectedChildren: 0, firstCactId: 2);
+        var (scene, records, cact) = LoadProduction(OV);
+        AssertArchiveOrder(records, scene, cact, expectedProps: 95, expectedType11: 73, expectedChildren: 0, firstCactId: 2);
         // First animated type-11 record 155 sits at archive position 6 (id 8); the two-pass load
         // gave it id 97. The first prop after the type-11 block, 235, is at position 14 (id 16);
         // the two-pass load gave it id 8.
@@ -124,30 +188,37 @@ public sealed class CactArchiveOrderTests
     [MissionFact(LAX1)]
     public void LAX1_NoType11BeforeLinkedProp_KeepsBaselineIdsOrderAndPlacements()
     {
-        var (_, records, cact) = LoadProduction(LAX1);
+        var (scene, records, cact) = LoadProduction(LAX1);
         // Order-preserving control: 94 linked props then 4 animated type-11 actors, no inversion.
-        // The single walk must keep every baseline id, order and placement exactly (ids 2..99).
+        // The single walk must keep every baseline record, order and placement exactly; the runtime
+        // ids follow the family rule of AssertFamilyIds rather than a consecutive prop range.
         Assert.Equal(Lax1Baseline,
-            cact.Select(e => (e.RecordId, KindOf(e), e.RuntimeId, XOf(e), YOf(e), ZOf(e))).ToArray());
+            cact.Select(e => (e.RecordId, KindOf(e), XOf(e), YOf(e), ZOf(e))).ToArray());
         var spawnedIds = new HashSet<int>(cact.Select(e => e.RecordId));
-        Assert.Equal(ArchiveSequence(records, spawnedIds), SpawnSequence(cact));
+        Assert.Equal(ArchiveSequence(records, spawnedIds), SpawnSequence(cact.OrderBy(e => e.RuntimeId).ToList()));
+        AssertArchiveOrder(records, scene, cact, expectedProps: 94, expectedType11: 4, expectedChildren: 0, firstCactId: 2);
     }
 
     [MissionFact(M1A1)]
     public void M1A1_Kind33ChildrenStayWithParent_KeepsBaselineIdsOrderAndPlacements()
     {
-        var (_, records, cact) = LoadProduction(M1A1);
-        // Order-preserving control with eight kind-33 second children: baseline ids 8..67 unchanged.
+        var (scene, records, cact) = LoadProduction(M1A1);
+        // Order-preserving control with eight kind-33 second children: the records, their order and
+        // their placements are the 79cb223 baseline; the ids follow the family rule.
         Assert.Equal(M1A1Baseline,
-            cact.Select(e => (e.RecordId, KindOf(e), e.RuntimeId, XOf(e), YOf(e), ZOf(e))).ToArray());
+            cact.Select(e => (e.RecordId, KindOf(e), XOf(e), YOf(e), ZOf(e))).ToArray());
         var spawnedIds = new HashSet<int>(cact.Select(e => e.RecordId));
-        Assert.Equal(ArchiveSequence(records, spawnedIds), SpawnSequence(cact));
-        for (int i = 0; i < cact.Count; i++)
+        Assert.Equal(ArchiveSequence(records, spawnedIds), SpawnSequence(cact.OrderBy(e => e.RuntimeId).ToList()));
+        AssertArchiveOrder(records, scene, cact, expectedProps: 52, expectedType11: 0, expectedChildren: 8, firstCactId: 8);
+        // gSpawnQueuedEntity appends the parent after the children (8004D444.c:59), so a kind-33
+        // child now precedes its parent in D_8009FA40 with the next id after the base's.
+        foreach (var child in cact.OfType<CactLinkedPropChildEntity>())
         {
-            if (cact[i] is not CactLinkedPropChildEntity child) continue;
-            Assert.True(i > 0);
-            Assert.Same(child.Parent, cact[i - 1]);
-            Assert.Equal(cact[i - 1].RuntimeId + 1, child.RuntimeId);
+            var parent = Assert.IsType<CactLinkedPropEntity>(child.Parent);
+            var units = scene.Entities!.Units;
+            Assert.Same(child, units[units.ToList().IndexOf(parent) - 1]);
+            Assert.Equal(parent.BaseEntity!.RuntimeId + 1, child.RuntimeId);
+            Assert.Equal(parent.RuntimeId + 2, child.RuntimeId);
         }
     }
 
@@ -167,66 +238,68 @@ public sealed class CactArchiveOrderTests
         }
     }
 
-    // Baseline (record id, kind p/c/t, runtime id, X, Y, Z) captured at 79cb223, in list order.
-    private static readonly (int Rec, char Kind, int Id, int X, int Y, int Z)[] Lax1Baseline =
+    // Baseline (record id, kind p/c/t, X, Y, Z) captured at 79cb223, in list order. Runtime ids are
+    // not pinned here: they follow the family rule of AssertFamilyIds (8004D444.c:57-59), which
+    // derives them from the shipped record kinds instead of repeating them.
+    private static readonly (int Rec, char Kind, int X, int Y, int Z)[] Lax1Baseline =
     {
-        (33,'p',2,1473536,3264,1300470), (41,'p',3,1071600,4832,785376), (99,'p',4,1030944,4832,919104),
-        (133,'p',5,882160,4832,1025008), (308,'p',6,861440,0,888576), (311,'p',7,937472,0,929798),
-        (312,'p',8,924416,0,833788), (314,'p',9,1030656,0,800772), (315,'p',10,814080,0,931580),
-        (316,'p',11,799232,0,867068), (317,'p',12,843776,0,993802), (318,'p',13,1006592,0,1002754),
-        (319,'p',14,1033472,0,932616), (320,'p',15,955904,0,977410), (321,'p',16,989440,0,870402),
-        (322,'p',17,945408,0,937722), (323,'p',18,1033728,0,882944), (324,'p',19,863744,0,1030150),
-        (326,'p',20,843264,0,903680), (327,'p',21,881664,0,1003264), (52,'p',22,961536,0,844542),
-        (181,'p',23,858880,0,877828), (214,'p',24,1032704,0,875268), (218,'p',25,1024256,0,774908),
-        (333,'p',26,923648,0,1007108), (334,'p',27,852480,0,933376), (335,'p',28,808448,0,901376),
-        (336,'p',29,901120,0,933884), (337,'p',30,885248,0,980994), (39,'p',31,958208,0,1014520),
-        (338,'p',32,1070592,0,1033734), (339,'p',33,1032448,0,1071620), (347,'p',34,1024000,0,1000708),
-        (179,'p',35,1386496,0,828926), (223,'p',36,1386496,0,862978), (234,'p',37,1362432,0,911868),
-        (345,'p',38,1345280,0,879100), (368,'p',39,1480448,0,918534), (366,'p',40,1622272,12288,948474),
-        (367,'p',41,1404416,8192,1182978), (203,'p',42,1420288,8832,1199100), (204,'p',43,1643008,640,936956),
-        (228,'p',44,1175552,8832,1014520), (306,'p',45,1175296,9088,1118458), (213,'p',46,1174528,12928,1068282),
-        (246,'p',47,1175296,9088,1094908), (209,'p',48,1390592,640,910850), (210,'p',49,1494528,640,864006),
-        (62,'p',50,1391104,640,842754), (221,'p',51,995328,18684,970496), (225,'p',52,815360,12928,986112),
-        (226,'p',53,962048,17024,1028102), (245,'p',54,995584,18539,839168), (343,'p',55,1036288,640,1100288),
-        (348,'p',56,847360,12928,939006), (136,'p',57,1093376,640,1061638), (191,'p',58,1024768,12928,1076740),
-        (120,'p',59,1126656,18539,839168), (194,'p',60,1068544,16384,871942), (199,'p',61,936960,16384,1000244),
-        (188,'p',62,1485568,3264,1265658), (375,'p',63,832256,16384,1026970), (376,'p',64,898048,19200,938492),
-        (377,'p',65,946176,19968,888826), (378,'p',66,1012480,21248,937986), (380,'p',67,897536,17949,1070338),
-        (381,'p',68,888576,12288,855296), (382,'p',69,1028864,19200,806912), (383,'p',70,987136,12928,1131008),
-        (34,'p',71,987392,12928,1207552), (74,'p',72,1075456,12928,1026560), (53,'p',73,1331456,12928,1007360),
-        (127,'p',74,1110016,12736,1172224), (132,'p',75,1109504,12928,1047296), (79,'p',76,986880,12928,1177088),
-        (46,'p',77,771328,0,867072), (54,'p',78,814076,0,902916), (60,'p',79,861696,0,932354),
-        (68,'p',80,1030656,0,772608), (83,'p',81,951808,0,833028), (86,'p',82,937728,0,903168),
-        (89,'p',83,967936,0,892416), (25,'p',84,1062912,0,883456), (93,'p',85,1063424,0,902916),
-        (94,'p',86,974080,0,937728), (96,'p',87,909312,0,1004288), (98,'p',88,862976,0,976896),
-        (104,'p',89,844032,0,1030144), (106,'p',90,940032,0,994816), (108,'p',91,977408,0,1031680),
-        (32,'p',92,1371904,12928,1007872), (35,'p',93,1507584,12928,1125632), (37,'p',94,1445376,12928,1143040),
-        (26,'p',95,1245440,35136,1245408), (238,'t',96,1022208,0,1193476), (255,'t',97,1011968,0,1209466),
-        (258,'t',98,1022592,0,1225222), (259,'t',99,1033088,0,1209086),
+        (33,'p',1473536,3264,1300470), (41,'p',1071600,4832,785376), (99,'p',1030944,4832,919104),
+        (133,'p',882160,4832,1025008), (308,'p',861440,0,888576), (311,'p',937472,0,929798),
+        (312,'p',924416,0,833788), (314,'p',1030656,0,800772), (315,'p',814080,0,931580),
+        (316,'p',799232,0,867068), (317,'p',843776,0,993802), (318,'p',1006592,0,1002754),
+        (319,'p',1033472,0,932616), (320,'p',955904,0,977410), (321,'p',989440,0,870402),
+        (322,'p',945408,0,937722), (323,'p',1033728,0,882944), (324,'p',863744,0,1030150),
+        (326,'p',843264,0,903680), (327,'p',881664,0,1003264), (52,'p',961536,0,844542),
+        (181,'p',858880,0,877828), (214,'p',1032704,0,875268), (218,'p',1024256,0,774908),
+        (333,'p',923648,0,1007108), (334,'p',852480,0,933376), (335,'p',808448,0,901376),
+        (336,'p',901120,0,933884), (337,'p',885248,0,980994), (39,'p',958208,0,1014520),
+        (338,'p',1070592,0,1033734), (339,'p',1032448,0,1071620), (347,'p',1024000,0,1000708),
+        (179,'p',1386496,0,828926), (223,'p',1386496,0,862978), (234,'p',1362432,0,911868),
+        (345,'p',1345280,0,879100), (368,'p',1480448,0,918534), (366,'p',1622272,12288,948474),
+        (367,'p',1404416,8192,1182978), (203,'p',1420288,8832,1199100), (204,'p',1643008,640,936956),
+        (228,'p',1175552,8832,1014520), (306,'p',1175296,9088,1118458), (213,'p',1174528,12928,1068282),
+        (246,'p',1175296,9088,1094908), (209,'p',1390592,640,910850), (210,'p',1494528,640,864006),
+        (62,'p',1391104,640,842754), (221,'p',995328,18684,970496), (225,'p',815360,12928,986112),
+        (226,'p',962048,17024,1028102), (245,'p',995584,18539,839168), (343,'p',1036288,640,1100288),
+        (348,'p',847360,12928,939006), (136,'p',1093376,640,1061638), (191,'p',1024768,12928,1076740),
+        (120,'p',1126656,18539,839168), (194,'p',1068544,16384,871942), (199,'p',936960,16384,1000244),
+        (188,'p',1485568,3264,1265658), (375,'p',832256,16384,1026970), (376,'p',898048,19200,938492),
+        (377,'p',946176,19968,888826), (378,'p',1012480,21248,937986), (380,'p',897536,17949,1070338),
+        (381,'p',888576,12288,855296), (382,'p',1028864,19200,806912), (383,'p',987136,12928,1131008),
+        (34,'p',987392,12928,1207552), (74,'p',1075456,12928,1026560), (53,'p',1331456,12928,1007360),
+        (127,'p',1110016,12736,1172224), (132,'p',1109504,12928,1047296), (79,'p',986880,12928,1177088),
+        (46,'p',771328,0,867072), (54,'p',814076,0,902916), (60,'p',861696,0,932354),
+        (68,'p',1030656,0,772608), (83,'p',951808,0,833028), (86,'p',937728,0,903168),
+        (89,'p',967936,0,892416), (25,'p',1062912,0,883456), (93,'p',1063424,0,902916),
+        (94,'p',974080,0,937728), (96,'p',909312,0,1004288), (98,'p',862976,0,976896),
+        (104,'p',844032,0,1030144), (106,'p',940032,0,994816), (108,'p',977408,0,1031680),
+        (32,'p',1371904,12928,1007872), (35,'p',1507584,12928,1125632), (37,'p',1445376,12928,1143040),
+        (26,'p',1245440,35136,1245408), (238,'t',1022208,0,1193476), (255,'t',1011968,0,1209466),
+        (258,'t',1022592,0,1225222), (259,'t',1033088,0,1209086),
     };
 
-    private static readonly (int Rec, char Kind, int Id, int X, int Y, int Z)[] M1A1Baseline =
+    private static readonly (int Rec, char Kind, int X, int Y, int Z)[] M1A1Baseline =
     {
-        (32,'p',8,1218032,-2304,1077248), (33,'p',9,1218032,-2304,1110016), (34,'p',10,1218032,-2304,1142784),
-        (11,'p',11,1364480,-1792,1061872), (13,'p',12,1397248,-1792,1061872), (14,'p',13,1331712,-1856,1061872),
-        (15,'p',14,1142288,-5376,995328), (16,'p',15,1142288,-5376,962560), (17,'p',16,1142288,-5376,929792),
-        (29,'p',17,1142288,-5376,1028096), (30,'p',18,1142288,-2304,1077248), (31,'p',19,1142288,-2304,1110016),
-        (40,'p',20,1297936,-5376,946176), (262,'p',21,1218032,-5376,995328), (272,'p',22,1218032,-5376,962560),
-        (273,'p',23,1218032,-5376,928768), (154,'p',24,827584,-6288,877072), (157,'p',25,917952,-6288,877072),
-        (158,'p',26,917696,-6288,926224), (159,'p',27,975296,-6288,958992), (41,'p',28,1264368,-10608,914800),
-        (115,'p',29,1256128,-10608,914480), (128,'p',30,988272,39424,703136), (128,'c',31,984832,39424,703136),
-        (129,'p',32,905072,39424,703648), (129,'c',33,901632,39424,703648), (156,'p',34,804672,5760,800400),
-        (160,'p',35,820432,5520,814272), (161,'p',36,1014192,5520,813232), (162,'p',37,1013760,5776,780944),
-        (163,'p',38,772160,15504,1005376), (164,'p',39,771840,19600,967536), (165,'p',40,748432,5776,1010944),
-        (48,'p',41,1217648,-10608,857328), (49,'p',42,1229728,-10608,857200), (110,'p',43,1241488,-10608,858000),
-        (149,'p',44,840192,-10608,749200), (207,'p',45,839568,39424,1305952), (207,'c',46,843008,39424,1305952),
-        (210,'p',47,904848,39344,1305696), (210,'c',48,908288,39344,1305696), (238,'p',49,1019536,39424,1289312),
-        (238,'c',50,1022976,39424,1289312), (111,'p',51,1290752,18176,725510), (229,'p',52,1274112,18176,725248),
-        (300,'p',53,1077504,14848,725504), (310,'p',54,724992,4096,749574), (315,'p',55,724992,4096,757754),
-        (317,'p',56,725248,4096,766208), (323,'p',57,725248,4096,807168), (325,'p',58,724992,4096,815870),
-        (327,'p',59,724992,4096,824324), (400,'p',60,954000,39168,1289568), (400,'c',61,957440,39168,1289568),
-        (281,'p',62,1077504,14848,716806), (309,'p',63,1077504,14848,708090), (378,'p',64,1083232,21248,1052528),
-        (378,'c',65,1083232,21248,1049088), (472,'p',66,1082464,21248,1002608), (472,'c',67,1082464,21248,999168),
+        (32,'p',1218032,-2304,1077248), (33,'p',1218032,-2304,1110016), (34,'p',1218032,-2304,1142784),
+        (11,'p',1364480,-1792,1061872), (13,'p',1397248,-1792,1061872), (14,'p',1331712,-1856,1061872),
+        (15,'p',1142288,-5376,995328), (16,'p',1142288,-5376,962560), (17,'p',1142288,-5376,929792),
+        (29,'p',1142288,-5376,1028096), (30,'p',1142288,-2304,1077248), (31,'p',1142288,-2304,1110016),
+        (40,'p',1297936,-5376,946176), (262,'p',1218032,-5376,995328), (272,'p',1218032,-5376,962560),
+        (273,'p',1218032,-5376,928768), (154,'p',827584,-6288,877072), (157,'p',917952,-6288,877072),
+        (158,'p',917696,-6288,926224), (159,'p',975296,-6288,958992), (41,'p',1264368,-10608,914800),
+        (115,'p',1256128,-10608,914480), (128,'c',984832,39424,703136), (128,'p',988272,39424,703136),
+        (129,'c',901632,39424,703648), (129,'p',905072,39424,703648), (156,'p',804672,5760,800400),
+        (160,'p',820432,5520,814272), (161,'p',1014192,5520,813232), (162,'p',1013760,5776,780944),
+        (163,'p',772160,15504,1005376), (164,'p',771840,19600,967536), (165,'p',748432,5776,1010944),
+        (48,'p',1217648,-10608,857328), (49,'p',1229728,-10608,857200), (110,'p',1241488,-10608,858000),
+        (149,'p',840192,-10608,749200), (207,'c',843008,39424,1305952), (207,'p',839568,39424,1305952),
+        (210,'c',908288,39344,1305696), (210,'p',904848,39344,1305696), (238,'c',1022976,39424,1289312),
+        (238,'p',1019536,39424,1289312), (111,'p',1290752,18176,725510), (229,'p',1274112,18176,725248),
+        (300,'p',1077504,14848,725504), (310,'p',724992,4096,749574), (315,'p',724992,4096,757754),
+        (317,'p',725248,4096,766208), (323,'p',725248,4096,807168), (325,'p',724992,4096,815870),
+        (327,'p',724992,4096,824324), (400,'c',957440,39168,1289568), (400,'p',954000,39168,1289568),
+        (281,'p',1077504,14848,716806), (309,'p',1077504,14848,708090), (378,'c',1083232,21248,1049088),
+        (378,'p',1083232,21248,1052528), (472,'c',1082464,21248,999168), (472,'p',1082464,21248,1002608),
     };
 
     // Baseline (record id, kind p/c/t, X, Y, Z) captured at 79cb223 (multiset; order covered above).

@@ -53,6 +53,9 @@ public static class MechSpawn
         new short[] { left, height, front, right, height, front, right, height, back, left, height, back }
             .CopyTo(body.Footprint, 0);
         MechWalker.SetBounds(body, compact: false);
+        // func_80051AF8 also runs func_800518A8 at t = 0, which is the only writer of the contact
+        // radius words (info + 0x29C/+0x2A0/+0x2A2) until the next form change.
+        MechPlayer.SetContactBounds(body, b[3], b[5], 294);
         return body;
     }
 }

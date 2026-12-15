@@ -2,73 +2,125 @@
 
 Todo 97 settled the dispatch, ammo and sound of all five shipped player weapons and ported the
 kind-15 proximity, dome contact and cell-event store families. Several downstream passes were
-recorded as "not ported" and would be lost by the deletion of 97. They are carried here. Items
-marked **Latent** have no shipped record that reaches them; the rest are visual or reachable
-gaps.
+recorded as "not ported" and would be lost by the deletion of 97; they are carried here. Items 1
+and 2 are closed on this branch, item 3 is settled for the reachable half of the matrix copy, and
+4-6 are recorded with the C lines and the shipped-data condition that decides whether a record ever
+reaches them.
 
-1. **Kind-15 spin rotation matrix (visual).** The shot keeps its spin angle but the
-   `gBuildRotationMatrix` output that orients its draw is not ported.
-2. **Proximity-contact map-occupancy spawn.** On a kind-15 proximity hit retail calls
-   `gSpawnEntityPrimaryType(self)`; the port's contact record never calls it, so no occupancy
-   node is spawned at the contact. The function itself *is* ported (`ApplyPrimaryOccupancy`) —
-   the call site is unwired, not the function.
-3. **Dome visual passes.** The 3x4 matrix copy, the twelve lobe arcs and the armed-lobe sprite
-   are not ported; only the spring/contact loop is.
-4. **Latent — the action-0x11 attach sweep family.** The segment sweep, target-lifetime tick,
-   payload words `+0x1E/+0x2B` and the `D_800A22B0` sprite pass are not ported. Every shipped
-   action-0x11 column installs kind `0x59`, never the `0x57` emitter the gate requires.
-5. **Latent — the action-0x0F message-9 effect chain.** The `func24` chain from the dome-mesh
-   message 9 to the player handler is not ported; inert for the shipped weapon.
-6. **Latent — the action-0x0F ground-marker readers.** The `gTickEffectNodes` /
-   `gDrawGroundMarker` consumers of the cell-event word are not ported; the shipped column
-   retires before any candidate is reached.
+1. **Kind-15 spin rotation matrix (visual)** — implemented: `gStepProjectileMotion.c:215-218` now
+   builds the `+0x2C` instance matrix and the shot draw composes it
+   (`LevelWeapons.ShotBasis`, `LevelScene.ShotDrawBasis`).
+2. **Proximity-contact map-occupancy spawn** — settled as a no-op for the shipped shot: the spawn
+   desc decodes to slot `0xA2` (first trigger half of id `0x22`), but the `+0x24` word the spawn
+   init stamps carries bit `0x40000`, so `gGetSpawnDescColumn` answers no column and
+   `gSpawnEntityPrimaryType` never spawns.
+3. **Dome visual passes** — settled for the 3x4 matrix copy: its only reachable readers are the
+   centre and the facing row of the contact pass, which are ported inline. The twelve lobe arcs and
+   the armed-lobe sprite stay open with the missing node graph named in `## Open`.
+4. **Action-0x11 attach sweep family** — still latent: no shipped action-0x11 column installs the
+   kind-0x57 emitter the sweep gate requires.
+5. **Action-0x0F message-9 circuit** — not latent by data but dead by class: the spawned kind-0x5C
+   handler swallows message 9 (`gHandleDomeMeshEffect.c:88-90`), so the `gHandleObjectEventMessages`
+   message-9 arm is never reached from a map spawn.
+6. **Action-0x0F ground-marker readers** — reached but without effect for the shipped weapon record:
+   row-1 column `0xAA` carries `+0x2E = 300`, so the node's sub-block gate is open and
+   `gTickEffectNodes.c:144`/:116 do call `func_8006D520`. Its width `+0x4C = 0xE666` is stored as a
+   `u16` but read back as `s16` (`-6554`), so the limit test of `:145` never fires and the node is
+   retired by the colour drain of `:106-118` instead; the field it asks for then has the negative
+   radius `(-6554 + 1228) << 4`, which no candidate distance satisfies. Neither `gTickEffectNodes`
+   nor `gDrawGroundMarker` is ported; this item stays open (see `## Open`).
 
 ## Evidence
 
-- **Kind-15 spin matrix.** C: `gStepProjectileMotion.c:215-217` — `self->unkD1 += step;
-  gBuildRotationMatrix(self->unkD1 << 4, 0, 0, &self->unk2C)` while control bit 1 is set. Port:
-  `LevelWeapons.cs` `Kind15Motion` (`:800+`) keeps `Spin`/`Spinning` (set at the contact record
-  `:1047-1048`) but builds no rotation matrix and draws no oriented shot. Reachable: shipped ids
-  `0x22`/`0x24` fly and spin (`Kind15ProximityTests`).
+- **Kind-15 spin matrix.** C: `gStepProjectileMotion.c:215-218` — inside the `!(self->unkD0 & 1)`
+  block, `if (self->unkD0 & 2) { self->unkD1 += step; gBuildRotationMatrix(self->unkD1 << 4, 0, 0,
+  &self->unk2C); }`. With `y == 0` and `z == 0` the factory takes the fast path of
+  `gBuildRotationMatrix.c:39-52`: `m[0] = m[8] = cos`, `m[6] = -m[2] = sin`, `m[4] = 0x10000`,
+  `m[1] = m[3] = m[5] = m[7] = 0`. The +0x2C matrix is what the mover's caller consumes:
+  `gHandleProjectileMessage.c:70-73` runs `gStepProjectileMotion`, then `gGteLoadMatrix(obj + 0x2c)`
+  and transforms the frame vertex with it. Port: `LevelWeapons` rebuilds `Kind15Motion.SpinBasis`
+  inside the `!MotionDisabled` block with `MechWalker.RotationMatrix` (the existing port of
+  `func_800188D0`), `LevelScene.ShotDrawBasis` prefers it over `ShotMotion.FlightBasis`, and
+  `ShotMatrix` composes it. Reachable: shipped ids `0x22`/`0x24` fly and spin
+  (`Kind15ProximityTests`); `Kind15SpinAndOccupancyTests` pins the first six contact frames against
+  `MechMath.SinCos`.
 - **Contact occupancy spawn.** C: `gStepProjectileMotion.c:204` calls
-  `gSpawnEntityPrimaryType(self)` (`func_8003BC0C`, `gSpawnEntityPrimaryType.c:50-59`):
+  `gSpawnEntityPrimaryType(self)` (`func_8003BC0C`, `gSpawnEntityPrimaryType.c:54-59`):
   `tableIndex != 0` → `gGetSpawnDescColumn` → `gSpawnTypeAtOwner(object, kind, 0,
-  gGetEntitySpawnBank(object), 0)`. Port: `func_8003BC0C` is ported as
-  `MapObjectRegistry.ApplyPrimaryOccupancy` (`MapObjectRegistry.cs:1955`, callers `:1938`/`:2317`
-  on the map-object/deferred paths), but `LevelWeapons.DetonateOnProximity` (`:1015+`, contact
-  record `:1039-1049`) writes only the motion fields and never calls it — the shot carries no
-  `MapOccupancySubject`. The comment `LevelWeapons.cs:1010-1012` ("func_8003BC0C ... is not
-  ported") is stale. The contact is reachable (id `0x22`, `Kind15ProximityTests`
-  `StaticLobContactKeepsTheShotFallingAndBlastsAtRetirement`); whether the spawned node is
-  observable depends on the shot's spawn-desc `tableIndex`/column, which is not decoded.
-- **Dome visual.** C: `gUpdateDomeFieldEffect.c:238-244` — twelve `gSpawnLobeArc` calls;
-  `:370-376` — `gTakeArmedLobePoint` → `gCreateRibbonBeam` armed-lobe sprite; plus the 3x4
-  matrix copy. Port: `LevelWeapons.cs:604-606` records them as "Not ported, all of it visual";
-  `UpdateDomeContact` (`:610+`) ports only the damped spring and the contact walk. Reachable:
-  shipped id `0x05` dome (`DomeFieldContactTests`).
-- **Action-0x11 sweep (Latent).** C: `gHandleBeamSweepEffect.c:99`/`:105` gate
-  `obj->unk20->type == 0x57`; `:106-121` the target-lifetime tick and `gSweepBeamSegments`
-  (`func_8005C344`); contact spawn `gSweepBeamSegments.c:167-168` →
-  `gSpawnBeamContactImpact.c:44-46`. Port: no sweep; `LevelWeapons` keeps only `ParamWord`
-  (`+0x1C`, `:27`/`:33`). Shipped enumeration (97): every action-0x11 half spawns row-1 column
-  `0x64`, whose installed record is kind `0x59` (the bank's kind-0x57 record is replaced by
-  `gInstallSpawnRecord`); `NoShippedAttachmentColumnSpawnsTheEmitterKind` pins this across the
-  five PA missions. `D_8005CA04` has no caller in the decompiled corpus (only its address is
-  taken, `gAttachPartEffect.c:244`). A future `0x57` attach column must port
-  `gHandleBeamSweepEffect` first.
-- **Action-0x0F message-9 chain (Latent).** C: `gHandleDomeMeshEffect.c:92` → message 9 →
-  `gHandleObjectEventMessages.c:99-113` → the anchor's link → the player's handler;
-  `gHandlePlayerHitMessage.c:82-88` reads `+0x1A`/`+0x24` past the end of the 12-byte
-  `struct Unk3C980Event`. Port keeps no such chain. Inert for shipped id `0x23`: column `0xAA`
-  is kind `0x5C` with `+0x30 = 0`, so `gSpawnObjectFromTable.c:412-415` takes the message-9
-  branch, but the firing half's `def + 0x0C` is `0x12C` — exactly the word the level already
-  holds, so the store is a no-op (`CellEventConsumptionTests`).
-- **Action-0x0F ground-marker readers (Latent).** C: `gTickEffectNodes.c:116`/`:144`/`:146`
-  gate `func_8006D520` on the `+0x2E` word; `gDrawGroundMarker.c:103`/`:131` pass it as the
-  strength argument. Port: not ported. For column `0xAA` the gate opens (`300 != 0`) but the
-  width `+0x4C` (`58982`) exceeds the limit `+0x38` (`2048`), so the object retires on its first
-  tick, and the banded wrapper's inner dead zone (`58982 << 4`) is far above the culled entity
-  range, so `func_800410BC`'s `d >= D_8009F324` test rejects every object (97 record).
+  gGetEntitySpawnBank(object), 0)`. The shot's slot is decoded: `args.unk48 = obj->unk0E`
+  (`gSpawnStaticProjectile.c:137`, `obj = def + 0x0C` from `gWeaponFireDispatch.c:256-259`) is laid
+  at `+0x20` by `gInitKind15Projectile.c:122`, so the slot is the half's `def + 0x1A` — measured on
+  `PA/CONFT.MIS` id `0x22`: `0xA2` for the first trigger half (`Half(false)`) and `0xA7` for the
+  second. The same init writes `dest->unk24 = (dest->unk24 | 0x840002) & 0xFFFFDFFF`
+  (`gInitKind15Projectile.c:144`), and bit `0x40000` of that word is the second guard of
+  `gGetSpawnDescColumn.c:59-61`: no column is answered, so `gSpawnEntityPrimaryType.c:57-58` never
+  reaches `gSpawnTypeAtOwner`. The bit is written unconditionally for every kind-0xF projectile, so
+  no shipped or edited weapon record can reach the spawn, and the port needs no occupancy node here.
+  `ApplyPrimaryOccupancy` (`MapObjectRegistry.cs:2011`) already ports `func_8003BC0C`; it stays
+  unwired on purpose.
+- **Dome visual.** C: `gUpdateDomeFieldEffect.c:209-237` copies the owner's 3x4 block into
+  `self+0x18..+0x44` (the player-owner arm lifts the y translation by 0x1000 at :222), `:238-244`
+  runs twelve `gSpawnLobeArc(self, self+0x58 + i*0x1C)`, `:370-376` reaches `gTakeArmedLobePoint`
+  → `gCreateRibbonBeam`. The copy is consumed by the *update*, not by a draw: `self+0x3C` (the
+  translation) is the contact centre of :315-317 and `self+0x30..+0x38` (the third row) is the facing
+  vector of the dot test at :328, and both are ported (`LevelWeapons.UpdateDomeContact`). The lobe
+  arcs are its only other consumer (`gSpawnLobeArc.c:59-111`: the matrix at `+0x18`, the centre at
+  `+0x3C`, the radius word at `+0x48`), so nothing else reads the copy. `LevelWeapons.cs` records the
+  arcs and the sprite as not ported; see `## Open` for what they would need.
+- **Action-0x11 sweep (latent).** C: `gHandleBeamSweepEffect.c:99`/`:105` gate the whole body on
+  `obj->unk20->type == 0x57`; `:106-121` is the target-lifetime tick and `gSweepBeamSegments`
+  (`func_8005C344`); the contact spawn is `gSweepBeamSegments.c:167-168` →
+  `gSpawnBeamContactImpact.c:44-46`. The attach path reaches it through `gAttachPartEffect`
+  (`gWeaponFireDispatch.c:271-274`, action 0x11), whose column is `arg5->unk0F` = `def + 0x1B`
+  (`gAttachPartEffect.c:236-246` with `arg5 = def + 0x0C`). Shipped enumeration (measured on
+  `PA/CONFT.MIS`, id 0x12): half 0 spawns row-1 column 0x64 — the bank holds a raw kind-0x57 record
+  and a kind-0x59 record, and the `gInstallSpawnRecord` order leaves 0x59 installed; half 1 spawns
+  column 0x69 — raw 0x57 and 0x5A in the bank, 0x5A installed. Both installed records fail the
+  `0x57` gate, so `gHandleBeamSweepEffect` never runs for the shipped loadout.
+  `NoShippedAttachmentColumnSpawnsTheEmitterKind` (`CellEventConsumptionTests.cs:146`) pins the same
+  conclusion across the five PA missions. A future bank whose installed record for an action-0x11
+  column is the kind-0x57 emitter wakes the family and must port `gHandleBeamSweepEffect` (and
+  `gSweepBeamSegments`) first. `D_8005CA04` still has no caller in the decompiled corpus (only its
+  address is taken, `gAttachPartEffect.c:246`).
+- **Action-0x0F message 9 (dead by class, not by data).** C:
+  `gSpawnObjectFromTable.c:412-417` sends the spawned object message 9 when its record's `+0x2E` is
+  non-zero and `+0x30` is not positive — row-1 column 0xAA carries `+0x2E = 300`, `+0x30 = 0`
+  (measured on `PA/CONFT.MIS`, pinned by `CellEventConsumptionTests`), so it takes that branch. A
+  kind-0x5C record spawns through `gSpawnDomeMeshEffect` (`gSpawnObjectFromTable.c:322-324`), which
+  installs `D_8006E814` as the object handler (`gSpawnDomeMeshEffect.c:70`, `:150`). That handler
+  routes message 9 to `ret0` (`gHandleDomeMeshEffect.c:88-90`, `case 1: case 9: goto ret0;`), so the
+  message never reaches the `gHandleObjectEventMessages` arm (`gHandleObjectEventMessages.c:99-113`)
+  that would read the anchor's link, and never the player handler
+  (`gHandlePlayerHitMessage.c:82-88`). The chain is therefore unreachable for every kind-0x5C
+  record, shipped or edited; waking it needs a spawn class whose handler forwards message 9, which
+  no shipped record has. The write itself is also invisible for id 0x23: it stores `def + 0x0C` =
+  300 (`gWriteCellEventValue.c:58-60`) into a record whose `+0x2E` already holds 300.
+- **Action-0x0F ground-marker readers (reached, no effect on the shipped weapon record).** C:
+  `gTickEffectNodes.c:144` calls `func_8006D520` (`gDrawGroundMarker`) every fourth frame while the
+  record's `+0x2E` is non-zero, and `:116` calls it once more when the colour drain of `:106-118`
+  retires the node. The node fields come from `gSpawnDomeMeshEffect.c`: `dest->unk6E = src->unk38`
+  at `:129` (the limit), `dest->unk12 = src->unk4C` at `:155` (the width, a `u16`), `dest->unk86 =
+  src->unk48` at `:137` (the tint rate) and the six colour bytes at `:131-136`; the handler copies
+  `field12` into `field9a` at `gHandleDomeMeshEffect.c:73`. `gTickEffectNodes` reads `+0x12` as
+  **`s16`**, so the shipped `0xE666` width is `-6554` there, below the `2048` limit: the limit test
+  of `:145-148` never fires and the node is instead retired by the drain - the colours are
+  `0x7F/0x60/0/0/0/0` with `amount = (+0x48 * dt) >> 8 = (0x1000 * dt) >> 8`, so the four zero bytes
+  mask at once and the node ends on the first tick whose amount passes `0x7F` (eight ticks at
+  `dt = 1`). The marker pass therefore does run, and what it asks for is the flat branch of
+  `gDrawGroundMarker.c:108-135` (flags `+0x52 = 0x1C2`, bit 0x400 clear, bit 0x10 clear):
+  `gApplyBandedRadialDamage(a0, unk2E, (unk12 + unk70) << 4, unk9A << 4, colour, mode)` with
+  `unk12 = -6554` and `unk70 = +0x3A = 1228`, i.e. the **negative** radius `-85216` and dead zone
+  `-104864`. `func_800410BC` keeps a candidate only when `d < gFalloffRadius` and
+  `d >= D_8009F324` (`gApplyRadialContactDamage.c:199-202`), and every candidate distance is
+  non-negative, so nothing is ever kept: the shipped weapon record produces the call and no effect.
+  Census of the 15 shipped mission banks: 590 kind-0x5C records, 43 of them with a non-zero `+0x2E`,
+  being four records repeated per bank - row-1 `0x6B` (`+0x2E = 50`, `+0x30 = 20291 > 0`, so spawn
+  blast rather than message 9, width `2048`, limit `0`), `0xAA` (`300` / `0`, width `-6554`, limit
+  `2048`), `0xAF` (`200` / `0`, width `-6554`, limit `2866`) and `UN.MIS` row-1 `0xE8` (`300` / `0`,
+  width `204`, limit `2048`). Only `0x6B` and `0xE8` carry a positive width, i.e. only they would
+  ask for a field that reaches candidates; no player weapon spawns either column (id `0x23` spawns
+  `0xAA`) and no map-trigger spawn of them was established here. The earlier "retires on its first
+  tick" reading came from the `u16` store; the tick reads the same word as `s16`.
 
 ## Task
 
@@ -98,11 +150,57 @@ decrement alone:
   weakened assertion, no hidden skip.
 - The full retail Assets suite (and Gpu if rendering is touched) stays green with no skips.
 
+## Implementation
+
+Branch `task/1216-252` (base `641a717`).
+
+- `src/FutureCop.View/LevelWeapons.cs`: `Kind15Motion.SpinBasis` plus the `:215-218` rebuild inside
+  the `!MotionDisabled` block (`MechWalker.RotationMatrix`, the port of `func_800188D0`), the
+  `ShotBasis` accessor the draw reads, the corrected contact-occupancy comment (the old "not
+  ported" claim is replaced by the decode and the two C guards) and the corrected dome remark (the
+  3x4 copy is folded into `UpdateDomeContact`, the arcs and the sprite stay out with their reason).
+- `src/FutureCop.View/LevelScene.cs`: `ShotDrawBasis` — the `+0x2C` matrix when the mover rebuilt
+  one, the flight basis otherwise — composed by `ShotMatrix`, so a shot that took a proximity
+  contact tumbles about its own x axis for the rest of its flight and keeps falling exactly as
+  `:203-218` leaves it.
+- `tests/FutureCop.Assets.Tests/Kind15SpinAndOccupancyTests.cs`:
+  `ContactRebuildsTheShotBasisAsAnXSpin` (production frame, first six contact frames against
+  `MechMath.SinCos`, `Assert.Same` on the drawn basis) and
+  `ContactOccupancySpawnIsMaskedByTheSpawnFlag` (decoded `def + 0x1A` = 0xA2 of the fired half,
+  `GetSpawnDescColumn`/`ApplyPrimaryOccupancy` returning 0 with the `0x840002` word and answering
+  the column once the 0x40000 bit is cleared).
+- Red/green: forcing `ShotDrawBasis` back to the flight basis fails
+  `ContactRebuildsTheShotBasisAsAnXSpin` (`Assert.Same()`: expected `[65044, 0, -8022, …]`, actual
+  the flight basis); removing the `MechWalker.RotationMatrix` line fails both tests
+  (`Assert.NotNull()`: value is null). Restored byte-identically (`sha256sum`), rebuilt, green.
+
 ## Open
 
-Verified delivered on base `1873c7a` (dropped from the carry): the five-action dispatch, ammo
-and sound rules (`task/t97`; `PlayerLockAndWeaponActionTests.ShippedActionConsumesAmmoAndDispatches`
-guards the entry point); the loadout reachability of all five ids (closed 2026-12-09); the
-kind-15 proximity family (`Kind15ProximityTests`), the dome contact family
-(`DomeFieldContactTests`) and the cell-event store (`CellEventConsumptionTests`). These are
-ported and pinned, not residuals.
+- **Dome lobe arcs and armed-lobe sprite (item 3, visual).** Still not ported. `gSpawnLobeArc`
+  (`func_8005D060`) is a live two-slot emitter per lobe: it needs the position-node pool
+  `gAllocPositionNode` (`func_80073500`), the ribbon-node link `gCreateRibbonBeam`
+  (`func_8007377C`) — the port has its parameter set and strip tessellation
+  (`BeamGeometry.RibbonStrip`) but only for the beam spawners, not for a live node graph —, the GTE
+  rotation/transform pair `gGteLoadRotation`/`gGteTransformWords` over the dome's `+0x18` matrix,
+  the per-lobe state block at `+0x58` (`stride 0x1C`, the `+0x71` armed bit that
+  `gTakeArmedLobePoint` (`func_8005CED4`) reads, and the two angle words the emitter wanders), the
+  field radius at `+0x48` and centre at `+0x3C`, and a frame clock with the scheduling of
+  `D_8009FAA4`. Porting them means porting that node graph first. The 3x4 matrix copy they consume is
+  already folded into `LevelWeapons.UpdateDomeContact`.
+- **Action-0x0F ground-marker readers (item 6).** Reached, no effect for the shipped weapon record
+  (Evidence above). Not ported: the port has no kind-0x5C effect-node list tick (`gTickEffectNodes`,
+  `func_8003F4A0` bucket 2, which also owns the colour drain of `:106-120` and the sprite-sheet and
+  spin-matrix animation of `:120-143`), no `func_8006D520` and none of its callees
+  (`gResolveNodeTransform`, `gApplyConeContactDamage`, `gApplyBandedRadialDamage`/
+  `func_800410BC`). Waking it needs a kind-0x5C record with a non-zero `+0x2E` and a positive
+  `+0x4C`, so that the field's radius reaches candidates: `UN.MIS` row-1 column `0xE8` (`204`
+  against a `2048` limit) and row-1 column `0x6B` (`2048` against a `0` limit, spawn-blast record)
+  are the only shipped records of that shape, and neither is spawned by a weapon. Left open with
+  the C lines above rather than guessed.
+- **Action-0x11 sweep (item 4) and action-0x0F message 9 (item 5).** Recorded only; port
+  `gHandleBeamSweepEffect`/`gSweepBeamSegments` when a bank installs a kind-0x57 record for an
+  action-0x11 column, and the message-9 arm only if a spawn class that forwards message 9 appears.
+- Verified delivered before this branch and not reopened here: the five-action dispatch, ammo and
+  sound rules (`task/t97`), the loadout reachability of all five ids, the kind-15 proximity family
+  (`Kind15ProximityTests`), the dome contact family (`DomeFieldContactTests`) and the cell-event
+  store (`CellEventConsumptionTests`).

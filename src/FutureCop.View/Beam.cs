@@ -137,11 +137,22 @@ public sealed class Beam
     public LiveEntity? LastHitEntity { get; internal set; }
 
     /// <summary>
-    /// Seed of the func_80070E48 strip tessellation (the primary-Prng draws of
-    /// gBuildRibbonBeamStrip), drawn once when the beam is fired so the wobble stays
-    /// stable for the beam's life like the retail strip built once per shot.
+    /// The func_80070E48 ring positions of a 0x0B beam's ribbon, tessellated by the shot's own
+    /// gBeamPartUpdate call (gBeamPartUpdate.c:389-402). Retail stores that strip on the created node
+    /// and transforms it while the node lives, so the rings of a shot never change: the port reuses
+    /// them for every frame of the beam (<see cref="LevelWeapons.AdvanceBeams"/>) instead of drawing
+    /// the primary Prng again.
     /// </summary>
-    public int WobbleSeed { get; set; } = 0x457;
+    public (int X, int Y, int Z)[]? Rings { get; set; }
+
+    /// <summary>
+    /// The gSpawnChainBeamArcs (func_8006A524) arcs of a second-half 0x0B beam, built by the same
+    /// shot's gBeamPartUpdate call (gBeamPartUpdate.c:403-404) right after the strip. Retail creates
+    /// each arc as a pair of attached effect nodes of the firing cycle, so the set never grows while
+    /// the beam lives; the port re-emits these primitives every frame
+    /// (<see cref="LevelWeapons.AdvanceBeams"/>) instead of drawing the primary Prng again.
+    /// </summary>
+    public IReadOnlyList<ChainArcBeam>? ChainArcs { get; set; }
 
     /// <summary>Frames this beam has been on screen.</summary>
     public int Age { get; private set; }

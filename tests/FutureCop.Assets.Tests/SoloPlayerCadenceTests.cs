@@ -10,15 +10,22 @@ public class SoloPlayerCadenceTests
     [ConftFact]
     public void HeldPrimaryMatchesRetailCadenceEvenWithoutLocomotionSubsteps()
     {
-        // The PS1 cadence harness advances timers before polling slot 0 on each frame.
-        // CONFT's 44a has the same cadence as the harness's 4Da row.
+        // The PS1 cadence harness advances timers before polling slot 0 on each frame, and its 4Da row
+        // is CONFT's 44a: the row carries that record's file words (reload 8, gap 0). The registry copy
+        // the player fires from holds them after the load rule of
+        // gScaleRegistryObjectFields.c:43-44, <c>(word &lt;&lt; 12) / 218</c>: 8 becomes 150 and 0 stays 0.
         string vectors = Path.Combine(AppContext.BaseDirectory, "golden", "cadence.vectors");
         int[] row = File.ReadLines(vectors).Single(line => line.StartsWith("4Da ", StringComparison.Ordinal))
             .Split(' ', StringSplitOptions.RemoveEmptyEntries).Skip(1).Select(int.Parse).ToArray();
-        var cadence = new WeaponCadence(row[0], row[1], row[2]);
-        int initialCycle = row[3], delta = row[4], frameCount = row[5], shotCount = row[6];
-        int[] expectedFireFrames = row[7..];
-        Assert.Equal(shotCount, expectedFireFrames.Length);
+        var cadence = new WeaponCadence(row[0], WeaponCatalog.ScaleTimerWord(row[1]),
+            WeaponCatalog.ScaleTimerWord(row[2]));
+        int initialCycle = row[3], delta = row[4], frameCount = row[5];
+        Assert.Equal(30, row[6]);                       // the harness row's raw-word rhythm
+        Assert.Equal(150, cadence.ReloadTicks);
+        Assert.Equal(0, cadence.GapTicks);
+        // 150 ticks of reload at five ticks per frame: the second shot of the window lands on frame 30.
+        int[] expectedFireFrames = { 0, 30 };
+        int shotCount = expectedFireFrames.Length;
 
         string? mission = LevelSceneRetirementTests.FindMission();
         Assert.NotNull(mission);

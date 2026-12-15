@@ -168,6 +168,10 @@ public sealed partial class LevelScene
         view.Vec5CX = target.X;
         view.Vec5CY = target.Y;
         view.Vec5CZ = target.Z;
+        // obj +0x68 of the player entity (func_80013AF0 over the walker model, the same word
+        // PlayerCollisionRadius exposes); the linked-prop target search subtracts it as
+        // target->radius in the range limit of gUpdatePropTick.c:206.
+        view.Radius68 = target.Radius;
     }
 
     /// <summary>
@@ -205,6 +209,10 @@ public sealed partial class LevelScene
             view.Vec5CX = centre.X;
             view.Vec5CY = centre.Y;
             view.Vec5CZ = centre.Z;
+            // obj +0x68 of the drone entity, the radius gInitModelInstance writes from frame 0 of
+            // its model; the linked-prop range limit of gUpdatePropTick.c:206 reads it as
+            // target->radius.
+            view.Radius68 = centre.Radius;
         }
         else
         {

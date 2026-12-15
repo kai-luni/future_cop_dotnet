@@ -302,6 +302,68 @@ public sealed class DeferredScenePropTests
     }
 
     /// <summary>
+    /// The negative-angle branch of <c>gSpawnSceneNode.c:301-323</c> draws from func_80019668: HK
+    /// carries 44 type-0x60 records with <c>+0x14 &lt; 0</c> and none with a negative <c>+0x16</c> or
+    /// <c>+0x18</c>, so one placement takes exactly 44 values in archive order and every one of them
+    /// becomes that node's yaw. With the record value kept instead the count is 0 (RED).
+    /// </summary>
+    [RetailFact]
+    public void HkNegativeYawNodesDrawTheirYawFromThePlacementStream()
+    {
+        var file = new MisFile(HkMission());
+        var records = MissionEntities.Load(file);
+        var stream = new RetailRandom();
+        var draws = new List<uint>();
+        var registry = new MapObjectRegistry
+        {
+            Random = () => { uint value = unchecked((uint)stream.Next()); draws.Add(value); return value; },
+        };
+        registry.InitMissionSpawnState();
+
+        Assert.Equal(151, registry.PlaceDeferredSceneAssets(records));
+        var drawn = registry.SceneProps
+            .Where(p => unchecked((short)p.Record.U16(0x14)) < 0).ToList();
+        Assert.Equal(44, drawn.Count);
+        Assert.Equal(44, draws.Count);
+        for (int i = 0; i < drawn.Count; i++)
+        {
+            Assert.Equal((int)(draws[i] & 0xFFF), drawn[i].Yaw);
+            Assert.NotEqual(unchecked((short)drawn[i].Record.U16(0x14)), drawn[i].Yaw);
+        }
+
+        // The rest of HK keeps its record angles: no other node consumes a draw of this branch.
+        Assert.All(registry.SceneProps, p =>
+        {
+            if (unchecked((short)p.Record.U16(0x14)) >= 0) Assert.Equal(unchecked((short)p.Record.U16(0x14)), p.Yaw);
+            Assert.Equal(unchecked((short)p.Record.U16(0x18)), p.Pitch);
+            Assert.Equal((p.Flags & 0x40) != 0 ? 0 : unchecked((short)p.Record.U16(0x16)), p.Roll);
+        });
+    }
+
+    /// <summary>
+    /// The level hands that branch its own generator (<see cref="MapObjectRegistry.Random"/> is bound
+    /// to the level stream at load): placing twice continues the sequence, so the second pass gets
+    /// other angles instead of the same record values again (which is what RED looks like).
+    /// </summary>
+    [RetailFact]
+    public void TheSceneNodeAngleBranchDrawsFromTheLevelPrimaryStream()
+    {
+        var scene = new LevelScene(HkMission());
+        scene.EnableObjectives();
+        static int[] Yaws(MapObjectRegistry registry) => registry.SceneProps
+            .Where(p => unchecked((short)p.Record.U16(0x14)) < 0).Select(p => p.Yaw).ToArray();
+
+        var first = Yaws(scene.ObjectRegistry);
+        Assert.Equal(44, first.Length);
+        Assert.All(first, yaw => Assert.InRange(yaw, 0, 0xFFF));
+
+        Assert.Equal(151, scene.ObjectRegistry.PlaceDeferredSceneAssets(
+            MissionEntities.Load(new MisFile(HkMission()))));
+        var second = Yaws(scene.ObjectRegistry);
+        Assert.NotEqual(first, second);
+    }
+
+    /// <summary>
     /// The viewer places the props through the scene pass: at pad 47 only the buckets inside the 5x5
     /// cell window are drawn, which is strictly fewer than all 89 nodes.
     /// </summary>
@@ -471,8 +533,11 @@ public sealed class DeferredScenePropTests
 
     /// <summary>
     /// Non-pad type-0x60 orientation regression: HK 131 (non-uniform Q6 scale 0x40/0x33/0x40, sound
-    /// form flags 0x42) and HK 163 (yaw -1, pitch 0x18, scale 0x17) match the QEMU C oracle
+    /// form flags 0x42) and HK 187 (record yaw 0x384, uniform scale) match the QEMU C oracle
     /// (<c>gSpawnSceneNode.c:301-357</c> + <c>func_800178DC</c>) through <see cref="LevelScene.Render"/>.
+    /// HK 163 carries record yaw -1, which retail replaces with <c>func_80019668() &amp; 0xFFF</c>
+    /// (<c>gSpawnSceneNode.c:301-307</c>), so only the derivation of its basis from the drawn angle
+    /// can be pinned, not one absolute matrix.
     /// </summary>
     [RetailFact]
     public void HkNonPadType96Nodes_MatchRetailBasisAndComposedCameraSpace()
@@ -482,6 +547,7 @@ public sealed class DeferredScenePropTests
         var props = scene.ObjectRegistry.SceneProps;
 
         var p131 = props.Single(p => p.Id == 131);
+        var p187 = props.Single(p => p.Id == 187);
         var p163 = props.Single(p => p.Id == 163);
         scene.AttachWalker(new MechBody { X = p131.X, Y = p131.Y, Z = p131.Z, Form = 0 });
         scene.DrawMech = false;
@@ -493,10 +559,26 @@ public sealed class DeferredScenePropTests
         Assert.Equal(new[] { 65536, 0, 0, 0, 52224, 0, 0, 0, 65536 }, b131);
         Assert.Equal((1600, 2560, 4800), ComposeCornerOffset(p131, view0, 100, 200, 300));
 
+        // HK 187 keeps its record angles (+0x14 = 0x384, +0x16 and +0x18 zero, uniform Q6 scales),
+        // so gSpawnSceneNode builds a pure yaw basis from data, not from a draw.
+        Assert.Equal(0x384, p187.Yaw);
+        Assert.Equal((0, 0), (p187.Pitch, p187.Roll));
+        var b187 = new int[9];
+        p187.Basis(b187);
+        Assert.Equal(new[] { 12390, 0, -64354, 0, 65536, 0, 64354, 0, 12390 }, b187);
+        Assert.Equal((5008, 3200, -672), ComposeCornerOffset(p187, view0, 100, 200, 300));
+
+        // HK 163: yaw -1 is drawn, pitch 0x18 is kept and the Q6 rows are 0x17 (0x17/0x40 = 0.359),
+        // applied to every row of the matrix gBuildRotationMatrix returned.
+        Assert.Equal(-1, unchecked((short)p163.Record.U16(0x14)));
+        Assert.InRange(p163.Yaw, 0, 0xFFF);
+        Assert.Equal((24, 0), (p163.Pitch, p163.Roll));
         var b163 = new int[9];
         p163.Basis(b163);
-        Assert.Equal(new[] { 23552, 0, 35, -2, 23536, 866, -36, -867, 23536 }, b163);
-        Assert.Equal((560, 1088, 1760), ComposeCornerOffset(p163, view0, 100, 200, 300));
+        var expected163 = new int[9];
+        MechWalker.RotationMatrix(p163.Yaw, p163.Pitch, 0, expected163);
+        for (int i = 0; i < 9; i++) expected163[i] = (expected163[i] * 0x17) >> 6;
+        Assert.Equal(expected163, b163);
     }
 
     /// <summary>

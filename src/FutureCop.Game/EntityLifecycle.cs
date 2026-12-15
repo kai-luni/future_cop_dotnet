@@ -681,12 +681,48 @@ public sealed class EntityWorld
         return objective;
     }
 
+    /// <summary>
+    /// Spawns a parent whose message-2 init spawns children, in the order gSpawnQueuedEntity uses
+    /// (<c>8004D444.c:54-60</c>): the parent takes its id first (<c>:57</c> <c>entity-&gt;id =
+    /// ++gEntityIdCounter</c>), <paramref name="spawnChildren"/> runs the handler(2) spawn case
+    /// (<c>:58</c>) so every child it creates takes the next id and is linked in by its own
+    /// gSpawnQueuedEntity, and the parent is appended last (<c>:59</c> gAppendEntityToList). The
+    /// list therefore holds the children before the parent while the ids run parent N, child N+1.
+    /// </summary>
+    public T SpawnBeforeAppend<T>(T entity, Action spawnChildren) where T : LiveEntity
+    {
+        ArgumentNullException.ThrowIfNull(entity);
+        ArgumentNullException.ThrowIfNull(spawnChildren);
+        entity.RuntimeId = ++IdCounter;
+        spawnChildren();
+        _units.Add(entity);
+        return entity;
+    }
+
     /// <summary>gFindUnitById (8004D664.c:36-46): the first entity whose runtime id is <paramref name="id"/>.</summary>
     public LiveEntity? FindUnitById(int id)
     {
         foreach (var entity in _units)
             if (entity.RuntimeId == id) return entity;
         return null;
+    }
+
+    /// <summary>
+    /// gSendMessageByTag (func_8004DE80, <c>gSendMessageByTag.c:40-49</c>): walks D_8009FA40 in list
+    /// order, sends message 12 (<c>entity-&gt;update(0xC, entity, arg, 0)</c>, the field query of
+    /// gEntityBaseHandler case 12) to the first entity whose +0x14 tag equals
+    /// <paramref name="tag"/> and returns its answer. The u16 tag matches only an argument in
+    /// 0..0xFFFF; a list without a match answers 0. Like the C the walk keeps an entry whose runtime
+    /// id is already 0 - only <see cref="SweepRetired"/> unlinks an entity.
+    /// </summary>
+    public int SendMessageByTag(int tag, int arg)
+    {
+        foreach (var entity in _units)
+        {
+            if ((entity.RecordId & 0xFFFF) != tag) continue;                      // :44
+            return entity.HandleMessage(12, this, arg);                           // :45
+        }
+        return 0;                                                                 // :48
     }
 
     /// <summary>

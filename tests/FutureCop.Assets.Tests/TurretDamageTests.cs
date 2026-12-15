@@ -27,17 +27,20 @@ public sealed class TurretDamageTests
         Assert.True(health > 0);
 
         // The base's hit volume is the coordinate ShotHitsLinkedTurretBase builds from the type-11
-        // pose and model (LevelSceneShotCollision). Stand the walker so the slot-1 muzzle sits one
-        // mover step behind that volume's centre along the firing axis: the trigger frame sees the
-        // projectile outside the volume, and its first mover step on the next frame puts it on the
-        // centre. The trigger frame runs no locomotion substeps, so the aim survives it; the
-        // projectile then flies normally.
+        // pose and model (LevelSceneShotCollision). Stand the walker behind that volume's centre on
+        // the firing axis so the trigger frame sees the projectile outside the volume and the flight
+        // of the following frames carries it onto the centre. The trigger frame runs no locomotion
+        // substeps, so the aim survives it; the projectile then flies normally.
         var baseCoord = CollisionCoord.FromModel(linked.BasePose.Tx, linked.BasePose.Ty, linked.BasePose.Tz,
             linked.BaseModel, basis: linked.BasePose.W);
         var (muzzleOffset, step) = SlotOneFrame();
         var walker = scene.Walker!;
+        // One frame of the scaled pair (def + 0x12 = 27, << 1 for the alternate word: 72 position
+        // units per tick, 360 per frame, docs/todo/254) is far inside the base volume's 5296-unit
+        // radius, so the walker stands 0x8000 behind the centre: the trigger frame sees the projectile
+        // outside the volume and the flight of the following frames carries it onto the centre.
         (walker.X, walker.Y, walker.Z) = (baseCoord.X - muzzleOffset.X, baseCoord.Y - muzzleOffset.Y,
-            baseCoord.Z - muzzleOffset.Z - step);
+            baseCoord.Z - muzzleOffset.Z - 0x8000 - step);
         walker.Angle = 0;
         scene.HeldPadWord = FirePad;
         scene.AdvanceSoloFrame(RetailClock.LocomotionTicks, 0, 0, AnalogPad.Digital);

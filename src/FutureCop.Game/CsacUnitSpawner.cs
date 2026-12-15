@@ -133,6 +133,15 @@ public sealed class SpawnedCsacUnit : LiveEntity, IRegisteredMapObject, ICsacNod
     /// </summary>
     public const int Type11EntityType = 11;
 
+    /// <summary>
+    /// Dispatch type 26 (<c>gActorHandlerForType26</c>, 8002AE54.c:53-105). Its message-2 arm is
+    /// <c>gSetupType26Entity</c>, which starts with <c>gHandleType5Entity</c>
+    /// (<c>gSetupType26Entity.c:68</c>) and therefore reaches the class-5 setup
+    /// <c>gInitRailMoverEntity</c> and its <c>flags &amp; 0x4000</c> ground registration
+    /// (<c>gInitRailMoverEntity.c:124-126</c>).
+    /// </summary>
+    public const int Type26EntityType = 26;
+
     public SpawnedCsacUnit(
         int id,
         CsacSpawnerSlot sourceSlot,
@@ -453,7 +462,9 @@ public sealed class SpawnedCsacUnit : LiveEntity, IRegisteredMapObject, ICsacNod
                 StepArmyAttack(dt);
                 // gUpdatePropTick.c:195: the prop's own search runs over the unit's entity block
                 // (its D_800A8F90 entry) and the candidate table; StepArmyAttack synced the block.
-                linked.Tick(dt, _attackOwner, _attackWorld);
+                // :293-296 (done:) still advances the gun's own track after the flag-0x04 exit and
+                // after the spin, so the track rides along with the tick that owns it.
+                linked.Tick(dt, _attackOwner, _attackWorld, Animation);
             }
             return;
         }
@@ -547,10 +558,20 @@ public sealed class SpawnedCsacUnit : LiveEntity, IRegisteredMapObject, ICsacNod
         SyncAttackOwner();
     }
 
-    /// <summary>Publishes the unit's live position, facing and team into its actor block.</summary>
+    /// <summary>
+    /// Publishes the unit's live position, facing and team into its actor block, and binds the
+    /// block's +0x0C view to the entity's own command slots.
+    /// </summary>
     private void SyncAttackOwner()
     {
         if (_attackOwner is null) return;
+        // func_80060238 (gStepAttackScheduler.c:162-167) applies the commands of its arg2, the
+        // entity block itself, whose +0x0C slots are gSendEntityCommand's store (8004DA84.c:57-63):
+        // the attack opcodes 0x1E..0x26 sent to this unit must reach func_8005FFB8 through THIS
+        // entity's queue. The turret, hover and rail paths all step through here
+        // (StepArmyAttack), exactly like the C, which passes the entity block on every caller.
+        if (CommandQueue is { } commands)
+            _attackOwner.BindCommandQueue(commands);
         if (LinkedProp is { } prop)
         {
             prop.SyncAttackOwner(_attackOwner, X, Y, Z, Team, Flags);
@@ -559,6 +580,10 @@ public sealed class SpawnedCsacUnit : LiveEntity, IRegisteredMapObject, ICsacNod
         _attackOwner.PositionX = X;
         _attackOwner.PositionY = Y;
         _attackOwner.PositionZ = Z;
+        // obj +0x68 of the same block: the model-instance radius gInitModelInstance
+        // (func_80013AF0) writes from frame 0 of the unit's own model, which the linked tick's
+        // target search subtracts as self->radius (gUpdatePropTick.c:206).
+        _attackOwner.Radius68 = CollisionCoordOf().Radius;
         if (LinkedTurret is { } linked)
         {
             // obj +0x5C of a linked prop is the transformed frame vertex the tick keeps current
@@ -939,6 +964,7 @@ public sealed class CsacUnitSpawner
     private readonly CsacSpawnerSlot?[] _slots = new CsacSpawnerSlot?[Capacity];
     private readonly List<SpawnedCsacUnit> _spawnedUnits = new();
     private readonly Dictionary<int, PathNetwork> _pathNetworks = new();
+    private readonly List<PathNetwork> _pathNetworkSlots = new();
     private readonly MapObjectRegistry? _registry;
     private readonly EntityWorld? _world;
     private int _count;
@@ -1048,10 +1074,26 @@ public sealed class CsacUnitSpawner
     {
         if (querySurfaceHeight is not null)
             QuerySurfaceHeight = querySurfaceHeight;
-        var loaded = PathNetwork.LoadFromMission(missionBytes, querySurfaceHeight ?? QuerySurfaceHeight);
+        var loaded = PathNetwork.LoadFromMission(missionBytes, querySurfaceHeight ?? QuerySurfaceHeight,
+            _pathNetworks);
+        int fresh = 0;
         foreach (var (id, net) in loaded)
-            _pathNetworks[id] = net;
-        return loaded.Count;
+        {
+            if (_pathNetworks.ContainsKey(id)) continue;
+            _pathNetworks.Add(id, net);
+            _pathNetworkSlots.Add(net); // func_800511E4:97-99, in stream order
+            fresh++;
+        }
+        return fresh;
+    }
+
+    /// <summary>func_8004F0F0: select a loaded table by slot and change bit 1 for modes 0 or 1.</summary>
+    public void SetPathNodeBlocked(int slot, int mode, int entry)
+    {
+        if ((uint)slot >= (uint)_pathNetworkSlots.Count || (mode != 0 && mode != 1)) return;
+        // The original does not bounds-check the entry; managed indexing throws for invalid entries.
+        var node = _pathNetworkSlots[slot].Nodes[entry];
+        node.NodeFlags = mode == 1 ? (byte)(node.NodeFlags | 2) : (byte)(node.NodeFlags & ~2);
     }
 
     private int? SampleGround(int x, int z)
@@ -1348,11 +1390,19 @@ public sealed class CsacUnitSpawner
                 _registry?.RegisterGroundObject(GroundObjectEntry.ForEntity(unit, prop.Model,
                     0, unit.GroundObjectPose));
         }
-        // gInitRailMoverEntity.c:124-126: a type-5/28 mover whose entity flags carry 0x4000 registers
-        // itself as a ground object; the gate follows the rail-segment init, which is why it sits
-        // after the RailPathMover block. None of the 51 shipped type-5 records carries 0x4000.
-        if ((unit.EntityType == BuildOrderSpawner.TankEntityType || unit.EntityType == BuildOrderSpawner.HeavyTankEntityType)
-            && pathNetwork is not null && (unit.Flags & 0x4000) != 0)
+        // gInitRailMoverEntity.c:124-126 (func_800378BC): the class-5 message-2 setup ends with
+        // `if (self->flags & 0x4000) gRegisterGroundObject(self, 0)` on the +0x24 flag word alone -
+        // the test sits after gInitRailSegment (:104) but does not depend on it. That setup is the
+        // message-2 arm of gHandleType5Entity (800382B4.c `L80038318`), which dispatch types 5, 20
+        // (gSetupMountedTurretCarrier.c:73), 26 (gSetupType26Entity.c:68) and 28
+        // (gInitType28Entity.c:53) all reach. No shipped record of any of the four types carries
+        // 0x4000 (todo 253 census: every Cact and Csac record of every CW and PA mission), so the arm
+        // is latent on shipped data and only the synthetic test below opens it.
+        if ((unit.EntityType == BuildOrderSpawner.TankEntityType
+                || unit.EntityType == MountedTurretCarrier.EntityType
+                || unit.EntityType == SpawnedCsacUnit.Type26EntityType
+                || unit.EntityType == BuildOrderSpawner.HeavyTankEntityType)
+            && (unit.Flags & 0x4000) != 0)
             _registry?.RegisterGroundObject(GroundObjectEntry.ForEntity(unit, unit.Model,
                 0, unit.GroundObjectPose));
         unit.SlotIndex = (byte)slot.Record.U8(0x20); // 8002A5F4.c:127

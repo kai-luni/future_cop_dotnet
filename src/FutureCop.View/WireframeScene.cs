@@ -13,10 +13,11 @@ namespace FutureCop.View;
 /// about 6.8 s for the whole transform), 4 = about 1.7 s.
 /// </param>
 /// <param name="ShotSlowMotion">
-/// Slow motion of the projectile flight. The mover is retail-exact in <see cref="Shot.Tick"/>, and at
-/// retail speed a 4Da shot (speed word 0x2000 &lt;&lt; 4) covers its whole leash within a single frame,
-/// so the viewer divides the step: 300 stretches that flight to about a second, 1 is retail. The
-/// ratio between fast and slow weapons stays the retail one.
+/// Slow motion of the projectile flight. The mover is retail-exact in <see cref="Shot.Tick"/>, and
+/// with the load-scaled words of the registry a 4Da shot (def + 0x12 = 27 &lt;&lt; 4) covers its
+/// 131072-unit leash in 331 ticks, about one second: 1 runs the shot at retail speed and the viewer
+/// needs no divisor. Larger values divide the step for a closer look; the ratio between fast and slow
+/// weapons stays the retail one.
 /// </param>
 /// <param name="ShotAimDegrees">
 /// Divergence of a fired shot from straight ahead, in degrees: 0 fires along the mech's facing, 90
@@ -31,7 +32,7 @@ namespace FutureCop.View;
 /// </param>
 public sealed record ViewerOptions(int ModelId = 30, bool Assembly = false, int BoneFrame = 0,
     bool ForceStatic = false, bool Textured = false, double TransformSpeed = 4.0,
-    double ShotSlowMotion = 300.0, double ShotAimDegrees = 15.0, double ShotScale = 1.5,
+    double ShotSlowMotion = 1.0, double ShotAimDegrees = 15.0, double ShotScale = 1.5,
     double CameraElevation = 45.0, double CameraDistanceMetres = 45.0,
     bool AutoFire = true, double FireRateScale = 0.1);
 
@@ -122,8 +123,9 @@ public sealed class WireframeScene
 
         _assemblyMode = options.Assembly;
         _transformSpeed = options.TransformSpeed > 0 ? options.TransformSpeed : 4.0;
-        // Retail crosses the leash of a 4Da shot within one frame; the viewer stretches that
-        // flight by ShotSlowMotion so the rocket stays readable (300 -> about one second).
+        // The load-scaled registry words give a 4Da shot a 331-tick flight, about one second at
+        // retail time, so the default runs the mover at factor 1 and ShotSlowMotion only divides the
+        // step for a closer look (see ViewerOptions.ShotSlowMotion).
         _shotSpeed = 1.0 / Math.Max(1.0, options.ShotSlowMotion);
         _shotAim = options.ShotAimDegrees;
         _shotScale = options.ShotScale > 0 ? options.ShotScale : 1.0;

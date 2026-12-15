@@ -6,6 +6,13 @@ namespace FutureCop.Game.Mech;
 public readonly record struct MechMessage(int Code, int Id, int Value, int Kind);
 
 /// <summary>
+/// The entity header words the rival contact reads: obj + 0x08 id (the damage source of
+/// func_80052098:98), obj + 0x1A contact damage and obj + 0x24 flags (the <c>flags &amp; 4</c> skip
+/// of func_8005220C:138).
+/// </summary>
+public readonly record struct MechEntityWords(int Id, int Word1A, int Flags);
+
+/// <summary>
 /// Retail PRNG: func_800197A8 gSeedPrng (LCG func_80019720 fills D_800A0480) and the additive
 /// lagged-Fibonacci draw func_80019668.
 /// </summary>
@@ -64,10 +71,23 @@ public sealed class MechWorld
     public LevelMap Map { get; }
     /// <summary>
     /// D_8009FA0C. 1 selects the solo frame, 2 the split frame of gRunSessionFrame. With 2 the
-    /// ticks run a port-only fallback that skips the rival-player contact test of func_8005220C
-    /// (see <see cref="MechWalker.Tick"/>); the actor candidate list D_800A8DC0 is not ported.
+    /// ticks run the rival branch of func_8005220C (see <see cref="MechContact"/>); the actor
+    /// candidate list D_800A8DC0 stays empty, so only the rival pair can report a contact.
     /// </summary>
     public int Players { get; set; } = 1;
+
+    /// <summary>
+    /// D_8009FA58[1 - playerIndex]: the other player's body, or null outside a two-player session.
+    /// Bound by the viewer once both players exist; the rival test of func_8005220C uses the
+    /// coord record that body wrote on its own last tick.
+    /// </summary>
+    public Func<MechBody, MechBody?>? Rival { get; set; }
+
+    /// <summary>obj + 0x08/+0x1A/+0x24 of a player entity (<see cref="MechEntityWords"/>).</summary>
+    public Func<MechBody, MechEntityWords>? EntityWords { get; set; }
+
+    /// <summary>func_80058378 gApplyPlayerHitDamage(target, amount, source) of the rival contact.</summary>
+    public Action<MechBody, int, int>? PlayerHit { get; set; }
     /// <summary>gGameSession + 0x08 / + 0x98 per player side (fall-damage divisor, attribute-1 rescue).</summary>
     public int[] SessionMode { get; } = new int[2];
     /// <summary>D_8009FA8C per player side.</summary>

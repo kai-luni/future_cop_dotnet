@@ -38,8 +38,11 @@ public readonly record struct HudViewport(int OffsetX, int ClipX0, int ClipX1)
 /// the two 4-pixel gouraud columns and the five ticks.
 /// </para>
 /// <para>
-/// Text uses the port's 3x5 digit font, not the retail 8x8 glyph atlas: the atlas lives in VRAM and
-/// is not decoded yet, so glyph shapes and advances are an approximation.
+/// <see cref="Text"/> mirrors <c>func_80049100</c>: each character is one glyph sprite of the loaded
+/// font bank (<see cref="HudFont"/>), sampled from the bank's bitmap through its texpage and CLUT and
+/// modulated by the text palette word of the colour index. <see cref="TextWidth"/> mirrors
+/// <c>func_80049340</c>. Without a bank, both do what retail does with <c>D_8009F768 == 0</c>: the
+/// string draws nothing and measures zero.
 /// </para>
 /// <para>
 /// <see cref="SlotsBar"/> runs <c>func_8006C080</c>, <c>func_8006BF44</c> and <c>func_800491F8</c>:
@@ -62,6 +65,7 @@ public sealed class InGameHud : IHudDevice
     private readonly SlotRasterSink _slotSink;
     private readonly Vram? _vram;
     private readonly HudViewport _viewport;
+    private readonly HudFont? _font;
     private ushort _radarPage;
 
     /// <summary>Creates a device that paints into <paramref name="rgb"/> (320x240, 3 bytes per pixel).</summary>
@@ -98,6 +102,20 @@ public sealed class InGameHud : IHudDevice
     /// draw area.
     /// </summary>
     public InGameHud(byte[] rgb, int frameTime, ISlotRegistry? registry, Vram? vram, HudViewport viewport)
+        : this(rgb, frameTime, registry, vram, viewport, null) { }
+
+    /// <summary>
+    /// Creates a device that paints into the sub-screen <paramref name="viewport"/> of
+    /// <paramref name="rgb"/> and draws its text with the loaded font bank
+    /// <paramref name="font"/>.
+    /// </summary>
+    /// <param name="font">
+    /// The bank the mission registered (<see cref="HudFont"/>, <c>D_8009F35C</c> with
+    /// <c>D_8009F768</c> non-zero). Null is the state retail calls "no font loaded", where
+    /// <c>func_80049100</c> returns before drawing and <c>func_80049340</c> reports zero width.
+    /// </param>
+    public InGameHud(byte[] rgb, int frameTime, ISlotRegistry? registry, Vram? vram, HudViewport viewport,
+        HudFont? font)
     {
         ArgumentNullException.ThrowIfNull(rgb);
         if (rgb.Length < LevelScene.Width * LevelScene.Height * 3)
@@ -108,6 +126,7 @@ public sealed class InGameHud : IHudDevice
         _slotSink = new SlotRasterSink(this, vram);
         _vram = vram;
         _viewport = viewport;
+        _font = font;
     }
 
     /// <summary>Draws the HUD of <paramref name="game"/> over the finished frame.</summary>
@@ -115,11 +134,13 @@ public sealed class InGameHud : IHudDevice
         Paint(rgb, game, session, globals, null);
 
     /// <summary>
-    /// Draws the HUD of <paramref name="game"/> over the finished frame, texturing the slot sprites
-    /// from <paramref name="vram"/> when one is supplied.
+    /// Draws the HUD of <paramref name="game"/> over the finished frame, texturing the slot sprites and
+    /// the font glyphs of <see cref="HudGlobals.Font"/> from <paramref name="vram"/> when one is
+    /// supplied.
     /// </summary>
     public static void Paint(byte[] rgb, HudGameBlock game, HudSession session, HudGlobals globals, Vram? vram) =>
-        HudDraw.Draw(new InGameHud(rgb, globals.FrameTime, null, vram), game, session, globals);
+        HudDraw.Draw(new InGameHud(rgb, globals.FrameTime, null, vram, HudViewport.Solo, globals.Font),
+            game, session, globals);
 
     /// <summary>
     /// Draws the HUD of <paramref name="game"/> into the sub-screen <paramref name="viewport"/>
@@ -127,7 +148,8 @@ public sealed class InGameHud : IHudDevice
     /// </summary>
     public static void Paint(byte[] rgb, HudGameBlock game, HudSession session, HudGlobals globals, Vram? vram,
         HudViewport viewport) =>
-        HudDraw.Draw(new InGameHud(rgb, globals.FrameTime, null, vram, viewport), game, session, globals);
+        HudDraw.Draw(new InGameHud(rgb, globals.FrameTime, null, vram, viewport, globals.Font),
+            game, session, globals);
 
     /// <summary>Texture page of the portrait panel: 15-bit at VRAM (0x3C0, 0x100) (func_800485AC TPAGE <c>0xE100011F</c>).</summary>
     public const ushort PanelTpage = 0x11F;
@@ -262,10 +284,13 @@ public sealed class InGameHud : IHudDevice
             }
             return written > 0;
         }
-
-        /// <summary>The SPRT colour modulation of one channel: 0x80 is unity, result clamped to 8 bits.</summary>
-        private static int Modulate(int texel, int tint) => Math.Min(0xFF, (texel * tint) / 0x80);
     }
+
+    /// <summary>
+    /// The SPRT colour modulation of one channel the GPU applies to a textured primitive: the 8-bit
+    /// texel times the 8-bit tint, with 0x80 as unity and the result clamped to 8 bits.
+    /// </summary>
+    private static int Modulate(int texel, int tint) => Math.Min(0xFF, (texel * tint) / 0x80);
 
     /// <inheritdoc/>
     public void TargetPass() { }
@@ -440,34 +465,70 @@ public sealed class InGameHud : IHudDevice
     /// <inheritdoc/>
     public void Text(string text, int x, int y, int colour)
     {
-        if (string.IsNullOrEmpty(text)) return;
-        var (r, g, b) = TextColour(colour);
+        // func_80049100 (gDrawAlignedString.c:46-49): a string is dropped entirely when no font bank
+        // is loaded, and the texpage packet it emits only latches the page the glyph sprites sample.
+        if (_font is null || _vram is null || string.IsNullOrEmpty(text)) return;
         int pen = x;
-        foreach (char c in text)
+        foreach (char character in text)
         {
-            // Every character advances, whether or not this font can draw it - otherwise the pen and
-            // TextWidth would disagree about where a string ends.
-            if (Glyphs.TryGetValue(char.ToUpperInvariant(c), out var glyph))
+            int code = (byte)character;
+            if (code == 0) break;                                       // NUL terminates
+            // The C compares the u32 `character - 10` against 0x16, so bytes 1..9 wrap and fall through
+            // to the glyph emitter instead of switching the colour.
+            if ((uint)(code - 10) < 0x16)
             {
-                for (int row = 0; row < 5; row++)
-                {
-                    int bits = glyph[row];
-                    for (int col = 0; col < 3; col++)
-                        if ((bits & (1 << (2 - col))) != 0)
-                            Put(pen + col, y + row, r, g, b, opaque: true);
-                }
+                colour = code - 10;                                     // :56-58: bytes 10..0x1F set the colour
+                continue;
             }
-            pen += Advance;
+            pen += EmitGlyph(code, pen, y, colour);
         }
     }
 
     /// <inheritdoc/>
-    public int TextWidth(string text)
+    public int TextWidth(string text) => MeasureTextWidth(_font, text);
+
+    /// <summary>
+    /// <c>func_80049340</c> (gMeasureTextWidthPx.c:38-55) over <paramref name="font"/>: bytes below 0x20
+    /// are skipped, the per-glyph advances are summed with their sign and the total is returned
+    /// doubled. Zero without a bank (<c>D_8009F35C == 0</c>), which is also what a HUD whose mission
+    /// carries no font reports.
+    /// </summary>
+    public static int MeasureTextWidth(HudFont? font, string text)
     {
-        if (string.IsNullOrEmpty(text)) return 0;
-        // func_80049340 sums the glyph advances and returns twice that sum (80049340.c:51); the HUD
-        // then halves it again when it centres a label.
-        return text.Length * Advance * 2;
+        if (font is null || string.IsNullOrEmpty(text)) return 0;
+        int total = 0;
+        foreach (char character in text)
+        {
+            int code = (byte)character;
+            if (code == 0) break;
+            if (code >= 0x20) total += font.Lookup((byte)code).Advance;
+        }
+        return total * 2;
+    }
+
+    /// <summary>
+    /// <c>gEmitFontGlyphSprite</c> (<c>func_80048F98</c>): looks the character up in the loaded bank,
+    /// draws its textured rectangle at <c>(x + offsetX, y + offsetY)</c> and returns the signed advance
+    /// the string loop adds to the pen.
+    /// </summary>
+    private int EmitGlyph(int character, int x, int y, int colour)
+    {
+        var glyph = _font!.Lookup((byte)character);                      // func_800489C8 via 80048F98.c:133
+        var (r, g, b) = TextColour(colour);                              // D_8009AAE0[colour], :137-146
+        int left = x + glyph.OffsetX;                                    // :156-159 (signed bytes)
+        int top = y + glyph.OffsetY;
+        for (int row = 0; row < glyph.Height; row++)
+        {
+            for (int col = 0; col < glyph.Width; col++)
+            {
+                // SPRT 0x64 through the bank's page and CLUT; texel 0x0000 leaves the frame untouched.
+                var (tr, tg, tb, transparent) = _vram!.SampleRgb(_font.Texpage, HudFont.Clut,
+                    glyph.U + col, glyph.V + HudFont.BankVramY + row);
+                if (transparent) continue;
+                Put(left + col, top + row, Modulate(tr, r), Modulate(tg, g), Modulate(tb, b), opaque: true);
+            }
+        }
+        return glyph.Advance;
     }
 
     /// <summary>Gouraud quad with bilinear corner colours, clipped to the frame.</summary>
@@ -528,60 +589,29 @@ public sealed class InGameHud : IHudDevice
     }
 
     /// <summary>
-    /// Approximation of the retail font colour indices: 1 white, 3 light blue, 8 amber, 9 red. The
-    /// real palette is the CLUT of the glyph atlas and is not decoded yet.
+    /// The retail text palette <c>D_8009AAE0</c>: 20 words of 15-bit colour, read out of
+    /// <c>SLUS_007.39</c> at file offset <c>0x8B2E0</c> (<c>0x8009AAE0 - 0x80010000 + 0x800</c>).
+    /// <c>gSetTextPaletteEntry</c> (<c>func_800493C0</c>) writes one entry as
+    /// <c>(blue &lt;&lt; 10) | (green &lt;&lt; 5) | red</c>, and <c>gEmitFontGlyphSprite</c>
+    /// (<c>func_80048F98</c>, 80048F98.c:137-146) turns the selected word into the sprite colour:
+    /// <c>R = (w &gt;&gt; 8) &amp; 0x7C</c>, <c>G = (w &gt;&gt; 3) &amp; 0x7C</c>,
+    /// <c>B = (w &amp; 0x1F) &lt;&lt; 2</c>.
     /// </summary>
-    public static (int R, int G, int B) TextColour(int index) => index switch
+    private static readonly ushort[] TextPalette =
     {
-        3 => (0x60, 0xB0, 0xFF),
-        8 => (0xFF, 0xD0, 0x40),
-        9 => (0xFF, 0x40, 0x30),
-        _ => (0xFF, 0xFF, 0xFF),
+        0x0000, 0x7E10, 0x2BEA, 0x421F, 0x4210, 0x7C00, 0x03E0, 0x211F, 0x7FFF, 0x7FE0,
+        0x7C1F, 0x03FF, 0x6200, 0x5014, 0x0294, 0x3638, 0x331F, 0x7FFF, 0x7FFF, 0x7FFF,
     };
 
-    /// <summary>Horizontal advance of one glyph in pixels (the retail value lives in the atlas).</summary>
-    public const int Advance = 4;
-
-    // 3x5 glyphs, bit 2 is the left column.
-    private static readonly Dictionary<char, int[]> Glyphs = new()
+    /// <summary>
+    /// The sprite colour of text colour <paramref name="index"/>, i.e. the
+    /// <c>D_8009AAE0[index]</c> word split the way <c>gEmitFontGlyphSprite</c> splits it. The HUD only
+    /// passes indices 0..0x15 (<c>gDrawAlignedString.c:57</c>: <c>character - 10</c>), and the words past
+    /// the 20-entry table are zero, so an index above 0x13 is black.
+    /// </summary>
+    public static (int R, int G, int B) TextColour(int index)
     {
-        ['0'] = new[] { 0b111, 0b101, 0b101, 0b101, 0b111 },
-        ['1'] = new[] { 0b010, 0b110, 0b010, 0b010, 0b111 },
-        ['2'] = new[] { 0b111, 0b001, 0b111, 0b100, 0b111 },
-        ['3'] = new[] { 0b111, 0b001, 0b111, 0b001, 0b111 },
-        ['4'] = new[] { 0b101, 0b101, 0b111, 0b001, 0b001 },
-        ['5'] = new[] { 0b111, 0b100, 0b111, 0b001, 0b111 },
-        ['6'] = new[] { 0b111, 0b100, 0b111, 0b101, 0b111 },
-        ['7'] = new[] { 0b111, 0b001, 0b010, 0b010, 0b010 },
-        ['8'] = new[] { 0b111, 0b101, 0b111, 0b101, 0b111 },
-        ['9'] = new[] { 0b111, 0b101, 0b111, 0b001, 0b111 },
-        ['/'] = new[] { 0b001, 0b001, 0b010, 0b100, 0b100 },
-        ['-'] = new[] { 0b000, 0b000, 0b111, 0b000, 0b000 },
-        ['L'] = new[] { 0b100, 0b100, 0b100, 0b100, 0b111 },
-        ['A'] = new[] { 0b010, 0b101, 0b111, 0b101, 0b101 },
-        ['B'] = new[] { 0b110, 0b101, 0b110, 0b101, 0b110 },
-        ['C'] = new[] { 0b011, 0b100, 0b100, 0b100, 0b011 },
-        ['D'] = new[] { 0b110, 0b101, 0b101, 0b101, 0b110 },
-        ['E'] = new[] { 0b111, 0b100, 0b110, 0b100, 0b111 },
-        ['F'] = new[] { 0b111, 0b100, 0b110, 0b100, 0b100 },
-        ['G'] = new[] { 0b011, 0b100, 0b101, 0b101, 0b011 },
-        ['H'] = new[] { 0b101, 0b101, 0b111, 0b101, 0b101 },
-        ['I'] = new[] { 0b111, 0b010, 0b010, 0b010, 0b111 },
-        ['J'] = new[] { 0b001, 0b001, 0b001, 0b101, 0b010 },
-        ['K'] = new[] { 0b101, 0b101, 0b110, 0b101, 0b101 },
-        ['M'] = new[] { 0b101, 0b111, 0b111, 0b101, 0b101 },
-        ['N'] = new[] { 0b101, 0b111, 0b111, 0b111, 0b101 },
-        ['O'] = new[] { 0b010, 0b101, 0b101, 0b101, 0b010 },
-        ['P'] = new[] { 0b110, 0b101, 0b110, 0b100, 0b100 },
-        ['Q'] = new[] { 0b010, 0b101, 0b101, 0b111, 0b011 },
-        ['R'] = new[] { 0b110, 0b101, 0b110, 0b101, 0b101 },
-        ['S'] = new[] { 0b011, 0b100, 0b010, 0b001, 0b110 },
-        ['T'] = new[] { 0b111, 0b010, 0b010, 0b010, 0b010 },
-        ['U'] = new[] { 0b101, 0b101, 0b101, 0b101, 0b111 },
-        ['V'] = new[] { 0b101, 0b101, 0b101, 0b101, 0b010 },
-        ['W'] = new[] { 0b101, 0b101, 0b111, 0b111, 0b101 },
-        ['X'] = new[] { 0b101, 0b101, 0b010, 0b101, 0b101 },
-        ['Y'] = new[] { 0b101, 0b101, 0b010, 0b010, 0b010 },
-        ['Z'] = new[] { 0b111, 0b001, 0b010, 0b100, 0b111 },
-    };
+        int word = (uint)index < TextPalette.Length ? TextPalette[index] : 0;
+        return ((word >> 8) & 0x7C, (word >> 3) & 0x7C, (word & 0x1F) << 2);
+    }
 }

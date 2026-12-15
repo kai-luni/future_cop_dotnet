@@ -1,0 +1,32 @@
+# Player contact cases for the CONTACT kind of mech_harness.c: the unchanged func_8005220C with
+# D_8009FA0C == 2 and two player entities, the untouched func_80052098/func_80061CAC/
+# func_80058378/func_80051EB8/func_80051CC4 below it.
+# Inputs: sx sy sz self position (+0x50 = +0x5C), dx dy dz rival offset, r h w the three radius
+# words func_800518A8 writes (info +0x29C/+0x2A0/+0x2A2: walker 294, hover 115, width 25),
+# box 0 = the zero part record a fresh state block holds, 1 = a non-zero record,
+# rot 0 = identity basis, 1 = quarter turn, fl the rival's +0x24 flags, inv gPlayerInvulnerable[0].
+MIS CW/M1A1.MIS
+# walker bounds, the record as func_80051AF8 leaves it (zeros): no pair, no damage, no push
+CONTACT sx=1000000 sy=0 sz=1000000 dx=0 dy=0 dz=0 r=1760 h=294 w=25 box=0 rot=0 fl=0 inv=0 ->
+CONTACT sx=1000000 sy=0 sz=1000000 dx=512 dy=0 dz=0 r=1760 h=294 w=25 box=0 rot=0 fl=0 inv=0 ->
+CONTACT sx=1000000 sy=0 sz=1000000 dx=4096 dy=0 dz=0 r=1760 h=294 w=25 box=0 rot=0 fl=0 inv=0 ->
+CONTACT sx=1000000 sy=0 sz=1000000 dx=0 dy=0 dz=4096 r=1760 h=294 w=25 box=0 rot=0 fl=0 inv=0 ->
+CONTACT sx=1000000 sy=0 sz=1000000 dx=512 dy=0 dz=512 r=1760 h=294 w=25 box=0 rot=1 fl=0 inv=0 ->
+CONTACT sx=1000000 sy=0 sz=1000000 dx=0 dy=4096 dz=0 r=1760 h=294 w=25 box=0 rot=0 fl=0 inv=0 ->
+# walker bounds, non-zero part record: the pair resolves, damage and push follow
+CONTACT sx=1000000 sy=0 sz=1000000 dx=0 dy=0 dz=0 r=1760 h=294 w=25 box=1 rot=0 fl=0 inv=0 ->
+CONTACT sx=1000000 sy=0 sz=1000000 dx=512 dy=0 dz=0 r=1760 h=294 w=25 box=1 rot=0 fl=0 inv=0 ->
+CONTACT sx=1000000 sy=0 sz=1000000 dx=512 dy=0 dz=512 r=1760 h=294 w=25 box=1 rot=1 fl=0 inv=0 ->
+CONTACT sx=1000000 sy=0 sz=1000000 dx=0 dy=2048 dz=0 r=1760 h=294 w=25 box=1 rot=0 fl=0 inv=0 ->
+# out of reach: the coarse cylinder misses
+CONTACT sx=1000000 sy=0 sz=1000000 dx=8192 dy=0 dz=0 r=1760 h=294 w=25 box=1 rot=0 fl=0 inv=0 ->
+CONTACT sx=1000000 sy=0 sz=1000000 dx=0 dy=12288 dz=0 r=1760 h=294 w=25 box=1 rot=0 fl=0 inv=0 ->
+# a flagged rival (obj+0x24 bit 2) is skipped before the resolve
+CONTACT sx=1000000 sy=0 sz=1000000 dx=0 dy=0 dz=0 r=1760 h=294 w=25 box=1 rot=0 fl=4 inv=0 ->
+# an invulnerable owner still resolves; the health gate is func_80058210's
+CONTACT sx=1000000 sy=0 sz=1000000 dx=0 dy=0 dz=0 r=1760 h=294 w=25 box=1 rot=0 fl=0 inv=1 ->
+# hover bounds (height 115 from the morph end): the tighter slab and reach
+CONTACT sx=1000000 sy=0 sz=1000000 dx=0 dy=0 dz=0 r=0 h=115 w=25 box=0 rot=0 fl=0 inv=0 ->
+CONTACT sx=1000000 sy=0 sz=1000000 dx=512 dy=0 dz=0 r=0 h=115 w=25 box=1 rot=0 fl=0 inv=0 ->
+CONTACT sx=1000000 sy=0 sz=1000000 dx=1024 dy=0 dz=0 r=0 h=115 w=25 box=1 rot=0 fl=0 inv=0 ->
+CONTACT sx=1000000 sy=0 sz=1000000 dx=0 dy=2048 dz=0 r=0 h=115 w=25 box=1 rot=0 fl=0 inv=0 ->

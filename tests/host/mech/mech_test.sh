@@ -45,7 +45,9 @@ UNITS="800549F0 800538C8 8001E7B8 8001846C 80054590 80053730 8001A7AC 8001A030 8
 8001A314 8005220C 80052708 80052410 80051C50 80010974 800188D0 80010750 80010234 80052F54 80052E28
 80051AC8 800448D8 80044B34 800449F8 8002A5B4 80044AE8
 8001E588 8001E620 8001EF8C 800576A8 80057864
-80063DC8 800639D4"
+80063DC8 800639D4
+800516A0 80013BD8 80013AF0 80052098 80058378 80058210 80051EB8 80051CC4 80061CAC 800618CC 800619C0
+80018860 80019470 8001A970 8001A81C 80010820 8001006C 8001010C"
 # Every unit is built by the decomp's own matching gate (build_units.py) and must reproduce the
 # retail bytes before its gate assembly is linked here; the harness runs that exact code.
 # shellcheck disable=SC2086
@@ -73,5 +75,6 @@ for s in $(mipsel-linux-gnu-nm -u $OBJS "$OUT/harness.o" | awk '{print $2}' | gr
     DEFS="$DEFS --defsym=$s=$(printf '0x%X' $((0x${s#D_} - 0x70000000)))"
 done
 mipsel-linux-gnu-ld -static -T "$HERE/mech.ld" $DEFS \
+    --wrap=func_80061CAC --wrap=func_80058378 \
     -o "$OUT/mech_harness" "$OUT/crt0.o" "$OUT/harness.o" $OBJS "$OUT/ram.o" "$OUT/scratch.o"
 "$QEMU" "$OUT/mech_harness" "$VECTORS" "$OUT/level.blob" "$SLUS" "$@"
