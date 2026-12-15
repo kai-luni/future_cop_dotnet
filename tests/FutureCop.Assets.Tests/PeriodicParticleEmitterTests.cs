@@ -1679,4 +1679,181 @@ public sealed class PeriodicParticleEmitterTests
         _output.WriteLine($"CONFT frame 120 pool words untouched: prim {level.PeriodicParticlePool.PrimPoolFreeSlots}, " +
             $"packet {level.PeriodicParticlePool.PacketPoolFreeSlots}, live emitters {level.PeriodicEmitters.Count}");
     }
+
+    /// <summary>
+    /// Todo 277 census over the shipped Crime War and Precinct Assault weapon tables: which
+    /// <c>SecondaryColumn</c> / <c>ObjWord0E</c> of a registry weapon half (payload <c>0x63</c>,
+    /// <see cref="WeaponCatalog.LoadRegistry"/>) resolves to a kind-<c>0x5E</c> record of the same
+    /// mission's player spawn bank (row 1, <see cref="LevelWeapons"/> reads only that row for a
+    /// player spawn, <c>PlayerSpawnBank</c>). The second player's block equips the same registry ids
+    /// (<see cref="LevelScene.SecondWeapons"/>, <c>gResetActorAndPlaceView.c:224-234</c>), so every
+    /// one of these columns is P2-reachable.
+    /// <para>
+    /// Measured: 15 missions (<c>files/CW/*.MIS</c> and <c>files/PA/*.MIS</c>), 420 registry halves
+    /// (28 with action <c>0x0E</c>), 95 row-1 kind-<c>0x5E</c> columns, <b>no</b> half whose
+    /// <c>SecondaryColumn</c> is one of them, and <b>84</b> halves whose <c>ObjWord0E</c> is one -
+    /// the beam impact column that <c>gBeamPartUpdate.c:424-429</c> spawns at the far end. The fired
+    /// shot parse (<see cref="WeaponCatalog.Load"/>, 224 halves) names none either.
+    /// </para>
+    /// <para>
+    /// Named column: <c>0x15</c>, the impact effect of weapon id <c>0x00</c> (action <c>0x0A</c>) in
+    /// every CW mission, e.g. <c>CW/LAX1.MIS</c> - <c>0x15</c> is that mission's own kind-<c>0x5E</c>
+    /// record, so the second player's beam spawns a periodic emitter through
+    /// <see cref="LevelWeapons.EffectSpawns"/> and <c>SyncPeriodicEmitters</c>. No shipped half
+    /// spawns a shot-anchored one - a kind-<c>0x5E</c> <c>SecondaryColumn</c> exists nowhere in the
+    /// shipped tables - so the owner-anchored test below installs a kind-<c>0x5E</c> definition at
+    /// weapon <c>0x13</c>'s secondary column, the way the first player's owner tests do.
+    /// </para>
+    /// </summary>
+    [RetailFact]
+    public void ShippedCwPaWeaponHalvesNameTheKind5EColumnsOfTheirOwnMission()
+    {
+        string disc = LevelTerrainTests.FindDisc()!;
+        int missions = 0, row1Columns = 0, halves = 0, action0E = 0, secondarySeams = 0, impactSeams = 0,
+            firedShots = 0, firedSeams = 0;
+        var impact = new List<string>();
+        foreach (var dir in new[] { "CW", "PA" })
+            foreach (var path in Directory.GetFiles(Path.Combine(disc, dir), "*.MIS").OrderBy(p => p))
+            {
+                missions++;
+                var bytes = File.ReadAllBytes(path);
+                string name = dir + "/" + Path.GetFileName(path);
+                var columns = new HashSet<byte>();
+                foreach (var record in EnemySpawnTable.ScanBankRecords(bytes, 1))
+                    if (record.Kind == PeriodicParticleEmitter.KindByte) columns.Add(record.Column);
+                row1Columns += columns.Count;
+                var file = new MisFile(path);
+                foreach (var entry in WeaponCatalog.LoadRegistry(file).OrderBy(r => r.Key))
+                    foreach (var half in new[] { entry.Value.HalfA, entry.Value.HalfB })
+                    {
+                        if (half is null) continue;
+                        halves++;
+                        if (half.Action == 0x0E) action0E++;
+                        if (half.SecondaryColumn != 0 && columns.Contains((byte)half.SecondaryColumn))
+                            secondarySeams++;
+                        if (half.ObjWord0E != 0 && columns.Contains((byte)half.ObjWord0E))
+                        {
+                            impactSeams++;
+                            impact.Add($"{name} weapon 0x{entry.Key:X2} action 0x{half.Action:X2} " +
+                                $"impact 0x{half.ObjWord0E:X2}");
+                        }
+                    }
+                foreach (var shot in WeaponCatalog.Load(file))
+                {
+                    firedShots++;
+                    if (shot.SecondaryColumn != 0 && columns.Contains((byte)shot.SecondaryColumn))
+                        firedSeams++;
+                }
+            }
+        _output.WriteLine($"CW/PA weapon-table census: missions {missions}, registry halves {halves} " +
+            $"(action 0x0E {action0E}), row-1 0x5E columns {row1Columns}, secondary seams {secondarySeams}, " +
+            $"impact seams {impactSeams}, fired-shot halves {firedShots}, fired-shot seams {firedSeams}");
+        foreach (var line in impact) _output.WriteLine("  " + line);
+        Assert.Equal(15, missions);
+        Assert.Equal(420, halves);
+        Assert.Equal(28, action0E);
+        Assert.Equal(95, row1Columns);
+        // A kind-0x5E secondary column - the shot-anchored seam - is named by no shipped half.
+        Assert.Equal(0, secondarySeams);
+        Assert.Equal(0, firedSeams);
+        Assert.Equal(224, firedShots);
+        // The beam impact seam exists and names the same column in every CW mission.
+        Assert.Equal(84, impactSeams);
+        Assert.Contains("CW/LAX1.MIS weapon 0x00 action 0x0A impact 0x15", impact);
+    }
+
+    /// <summary>
+    /// Todo 277: the second player's weapon block is stepped by the scene's one periodic-emitter
+    /// pass. Retail keeps a single effect node list and one owner-agnostic tick:
+    /// <c>gRunSceneListPasses.c:45</c> calls <c>gTickEffectNodes(gListHeads[2], arg)</c> once per
+    /// frame, <c>gTickEffectNodes.c:92-102</c> receives only the list head and <c>dt</c> and walks
+    /// every node, its only skip is the flag byte (<c>:103</c>) and the node record
+    /// (<c>gTickEffectNodes.c:6-25</c>) carries no player slot - so the step lines
+    /// <c>:134</c> (age), <c>:144</c> (the every-fourth-frame re-emission of the periodic node) and
+    /// <c>:145-147</c> (retirement at the lifetime limit) run for a node whichever block spawned it.
+    /// The port's per-block half of that step is <see cref="LevelWeapons.SyncPeriodicEmitters"/>: it
+    /// moves the emitter's owner block onto the live shot and retires the owner when the shot dies, so
+    /// it has to run for <see cref="LevelScene.SecondWeapons"/> in the same pass as for
+    /// <see cref="LevelScene.Weapons"/>. This drives both blocks through the real split frame
+    /// (<see cref="LevelScene.AdvanceSplitFrame"/>); the second player's half fails without its sync.
+    /// </summary>
+    [ConftFact]
+    public void SecondPlayerShotAnchoredEmitterFollowsItsShotAndRetiresLikeTheFirstPlayers()
+    {
+        var scene = new LevelScene(LevelSceneRetirementTests.FindMission()!) { EnableCsacSpawner = true };
+        scene.EnableMechMovement();
+        scene.EnableFiring();
+        scene.EnableSecondPlayer();
+        var p1 = Assert.IsType<LevelWeapons>(scene.Weapons);
+        var p2 = Assert.IsType<LevelWeapons>(scene.SecondWeapons);
+        Assert.NotSame(p1, p2);
+
+        // One box per frame, the two blocks share nothing but the scene's spawn factory.
+        var factory = new SpawnTableFactory(new[]
+        {
+            new SpawnTableRecord(PeriodicParticleEmitter.KindByte, 0x6E, 0, 1, AnchoredEmitterPayload()),
+        });
+        factory.Random = () => 0x12345678u;
+        p1.SpawnFactory = factory;
+        p2.SpawnFactory = factory;
+        p1.Equip(new byte[] { 0x13, 1, 0 });
+        p2.Equip(new byte[] { 0x13, 1, 0 });
+        Assert.Equal(0x6E, p1.RecordOf(0)!.HalfA.SecondaryColumn);
+        Assert.Equal(0x6E, p2.RecordOf(0)!.HalfA.SecondaryColumn);
+
+        // Both players' primary trigger in one split frame: each block polls its own control word
+        // (gWeaponSlotInput of its own entity) and its shot carries its own secondary spawn
+        // (gWeaponFireDispatch.c:279-297).
+        scene.AdvanceSplitFrame(RetailClock.TicksPerFrame, 1, WeaponInput.PrimaryMask, AnalogPad.Digital,
+            WeaponInput.PrimaryMask, AnalogPad.Digital);
+
+        var p1Shot = Assert.Single(p1.Shots);
+        var p2Shot = Assert.Single(p2.Shots);
+        Assert.NotSame(p1Shot, p2Shot);
+        // The shot objects mutate in place, so the spawn point is captured here for the move check.
+        var p1At = (p1Shot.X, p1Shot.Y, p1Shot.Z);
+        var p2At = (p2Shot.X, p2Shot.Y, p2Shot.Z);
+        var p1Emitter = Assert.IsType<PeriodicParticleEmitter>(Assert.Single(p1.EffectSpawns).PeriodicEmitter);
+        var p2Emitter = Assert.IsType<PeriodicParticleEmitter>(Assert.Single(p2.EffectSpawns).PeriodicEmitter);
+        Assert.NotSame(p1Emitter, p2Emitter);
+        // Both carry the shot as their anchor, at the muzzle each block fired from.
+        Assert.Equal((0x6E, p1Shot), (Assert.Single(p1.EffectSpawns).Column, Assert.Single(p1.EffectSpawns).AnchorShot));
+        Assert.Equal((0x6E, p2Shot), (Assert.Single(p2.EffectSpawns).Column, Assert.Single(p2.EffectSpawns).AnchorShot));
+        Assert.True(p1Emitter.HasOwner);
+        Assert.True(p2Emitter.HasOwner);
+
+        // Four frames of flight: each owner block sits on its own block's live shot.
+        for (int f = 0; f < 4; f++)
+            scene.AdvanceSplitFrame(RetailClock.TicksPerFrame, 1, 0, AnalogPad.Digital, 0, AnalogPad.Digital);
+        var p1Moved = Assert.Single(p1.Shots);
+        var p2Moved = Assert.Single(p2.Shots);
+        Assert.NotEqual(p1At, (p1Moved.X, p1Moved.Y, p1Moved.Z));
+        Assert.NotEqual(p2At, (p2Moved.X, p2Moved.Y, p2Moved.Z));
+        Assert.Equal(new[] { p1Moved.X, p1Moved.Y, p1Moved.Z }, p1Emitter.OwnerBlock[9..12]);
+        Assert.Equal(new[] { p2Moved.X, p2Moved.Y, p2Moved.Z }, p2Emitter.OwnerBlock[9..12]);
+        Assert.Equal(ShotMotion.FlightBasis(p2Moved.Direction), p2Emitter.OwnerBlock[..9]);
+
+        // Run the shot leash out: the second player's owner retires like the first player's, through
+        // gRetireSpawnSlot (func_8003CA80) on the frame that sees the shot gone.
+        int frames = 0;
+        while ((p1.Shots.Count > 0 || p2.Shots.Count > 0) && frames++ < 600)
+            scene.AdvanceSplitFrame(RetailClock.TicksPerFrame, 1, 0, AnalogPad.Digital, 0, AnalogPad.Digital);
+        Assert.Empty(p1.Shots);
+        Assert.Empty(p2.Shots);
+        Assert.True(p1Emitter.OwnerRetired);
+        Assert.True(p2Emitter.OwnerRetired);
+        foreach (var emitter in new[] { p1Emitter, p2Emitter })
+        {
+            Assert.Equal(-1, emitter.Unk04);
+            Assert.Equal(0, emitter.Unk06);
+            Assert.Equal(-1, emitter.Unk07);
+            Assert.Equal((short)0, emitter.IntervalTicks);
+        }
+        // Drain-branch entries (gStepSpawnNodeTimers.c:131-141) stay registered until their live
+        // particles are gone, for both blocks alike.
+        Assert.Same(p1Emitter, Assert.Single(p1.EffectSpawns).PeriodicEmitter);
+        Assert.Same(p2Emitter, Assert.Single(p2.EffectSpawns).PeriodicEmitter);
+        _output.WriteLine($"split frame: P1 retired after {frames} frames, P2 owner block " +
+            $"({p2Emitter.OwnerBlock[9]},{p2Emitter.OwnerBlock[10]},{p2Emitter.OwnerBlock[11]})");
+    }
 }
