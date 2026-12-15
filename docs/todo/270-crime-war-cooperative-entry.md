@@ -19,8 +19,12 @@ Port the guarded cooperative selector and consume its transition in MenuFlow. Re
 
 ## Status
 
-Delivered up to the setup handoff; every Acceptance bullet is proven by a test that runs the
-production code path. Downstream Crime War support stays open (see `## Open`).
+PARTIAL (`task/1218-270`) - every Acceptance bullet is proven by a test that runs the production code
+path, and both `## Open` items of the setup handoff are now settled where the C reaches: the hub panel
+draws the list body of the *active* list table over the retail window (the Crime War names for a Crime
+War session) and the Crime War hub keeps its own six command rows. The rules movie stays open - the
+whole front-end movie path is unported, so `cwrules.wve` is still requested and reported, never
+played - and no Crime War campaign is launched (see `## Open`).
 
 ## Implementation
 
@@ -46,6 +50,29 @@ production code path. Downstream Crime War support stays open (see `## Open`).
   `CooperativeEntryReachesTwoPlayerCrimeWarSetupFromTheLiveMenu`,
   `CooperativeReEntryDoesNotRequestTheRulesMovieAgain`. The two live tests drive `MenuFlow` with
   the real X11 keycodes against `build/disc/files/CW/FE.MIS`.
+- `tools/FcMainMenu/MenuFlow.cs` (`MenuScreen.Hub` body of `Panel`): the list body is read from the
+  active list table instead of `PrecinctAssaultMissionList`. func_8007B460 draws rows
+  `i = D_8009F881 .. (sbyte)(D_8009F882 - D_8009F881 + 1) - 1` over `D_8009F884`, each row the record
+  `D_8009B4E4[D_8009F884[i]]` whose name text id is the half-word at +0x10
+  (`gDrawProfileSlotList.c:131-138,154,217`; `gDrawGameHubMenu.c:95-96` draws that list beside the
+  board). `gSelectCrimeWar2P` bound `D_8009B724` through func_800776B8, so a Crime War session lists
+  m2c/m3a/m3b/ov/m1a1/un/lax1/m4a1 in table order - one open row while `D_8009F3C0` is 0, all eight
+  with it (`gSetupCrimeWarMissionList.c:41-52`). A window index outside the bound table is skipped
+  rather than naming a record the list never held.
+- `tools/FcMainMenu/MenuFlow.cs` (`HubRows`): the command rows follow the open descriptor instead of
+  the session's player count. `D_800A3898` is the only hub registered with four rows
+  (`D_8009BDB8`, `gSetupFrontEndMenus.c:188`); `D_800A3868` (six, `D_8009BD10`, `:180`) and
+  `D_800A38C8` (six, `D_8009BE28`, `:195`) both carry six, and the text ids of `D_8009BD10` are the
+  six of `D_8009BE28`, so a two-player Crime War session no longer drops Save and Password and its
+  item 1 still opens the audio panel (`D_800A3778` at +0x08, `D_8009BD34`).
+- `tests/FutureCop.Assets.Tests/MenuFlowTests.cs` (panel round):
+  `CooperativeHubBodyIsTheCrimeWarListOverItsProgressWindow`,
+  `UnlockAllOverrideListsEveryCrimeWarEntryInTableOrder`,
+  `CooperativeHubKeepsTheSixCrimeWarCommandRows`,
+  `SplitPrecinctAssaultHubKeepsTheFourCommandRows`. The helper `CooperativeHub()` drives the live menu
+  (Down, Enter -> `gSelectCrimeWar2P`, P1 Enter + P2 H -> `D_800A3868`) with the real X11 keycodes and
+  needs no disc: the archive path is a nonexistent one and the label resolver falls back to the
+  record names, so these four are plain `[Fact]`s.
 
 Measured mutations (each restored byte-identically, sha256 checked, rebuilt and re-run green:
 `--filter "…~Cooperative|~CrimeWar|~NonConfirmSelector|~ConfirmSelector|~UnlockAllFlag"` gives
@@ -60,14 +87,26 @@ Measured mutations (each restored byte-identically, sha256 checked, rebuilt and 
 | `if (action != 3) return;` removed from the selector | 1 failed / 6 passed |
 | `CrimeWarProgress = 0;` removed before `SetupCrimeWarMissionList()` | 1 failed / 6 passed |
 
-Full suites at this head: Assets 5184 / 0 / 0 exit 0, Gpu 144 / 0 / 0 exit 0, `FcMainMenu` builds
+Measured mutations of the panel round (filter on the four tests above, 4 passed / 0 failed before and
+after each restore, sha256 of `MenuFlow.cs` `1570e23c…401912` unchanged):
+
+| mutation | result |
+| --- | --- |
+| `MissionList(pa.ListTable)` → `PrecinctAssaultMissionList` (old table) | 2 failed / 2 passed |
+| window bound `pa.ListMax - pa.ListMin + 1` → `pa.ListCount` (old bound) | 1 failed / 3 passed |
+| `HubRows` keyed on `Session.Players == 2` (old keying) | 1 failed / 3 passed |
+
+Full suites at this head: Assets 5204 / 0 / 0 exit 0, Gpu 144 / 0 / 0 exit 0, `FcMainMenu` builds
 with 0 warnings / 0 errors.
 
 ## Open
 
 - No playable Crime War campaign: after the handoff the viewer reuses the Precinct Assault level
-  start, and `MenuFlow.Panel` (MenuScreen.Hub) still lists the Precinct Assault mission names for a
-  Crime War session even though the front end selects the 8-entry Crime War list — the list is
-  selected, not drawn.
+  start, so nothing runs a Crime War mission; the list body draws the row names and the selection
+  marker only, not the state markers, the level badge or the progress bar of func_8007B460
+  (`gDrawProfileSlotList.c:163-215`), and the progress window only grows through
+  `gResumeFrontEndForReturnMode.c:70-75`, which needs that campaign.
 - `cwrules.wve` is requested (reported on stdout) but never decoded/played; movie playback is
-  unported for every front-end movie, not just this one.
+  unported for every front-end movie, not just this one. Only the `WVE` demuxer and the `MDEC` frame
+  decoder exist (`src/FutureCop.Assets/WveMovieReader.cs`, `MdecFrameDecoder.cs`); the timed player,
+  its audio stream and the front-end movie screen of `gPlayCrimeWarMissionMovies` are not ported.
