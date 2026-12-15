@@ -253,12 +253,16 @@ public sealed class MenuFlow
                             or PrecinctAssaultMenus.Loadout2P)
                     {
                         pa.ActiveMenu = pa.PushedMenus[^1]; pa.MenuDepth[0] = 0;
-                        pa.DeferredTransition = 0; pa.InitSelectionIndices(); Screen = MenuScreen.Loadout; Selected = 0;
+                        // gSetupFrontEndMenus.c:225-231 registers the 2P loadout descriptor.
+                        if (pa.ActiveMenu == PrecinctAssaultMenus.Loadout2P) pa.SetMenuByte(pa.ActiveMenu + 5, 2);
+                        pa.DeferredTransition = 0; pa.InitSelectionIndices(); Screen = MenuScreen.Loadout; Selected = _secondSelected = 0;
+                        if (pa.ActiveMenu == PrecinctAssaultMenus.Loadout2P) ResetLoadoutFocus();
                     }
                 }
                 break;
             case MenuScreen.Loadout:
-                if (back) { MenuSoundTriggered?.Invoke(MenuSoundBack); LastLoadErrorPath = null; Screen = MenuScreen.Hub; pa.ActiveMenu = PrecinctAssaultMenus.Hub1P; pa.MenuDepth[0] = 1; Selected = 0; }
+                if (pa.Session.Players == 2 && HandleCompetitiveLoadoutKey(key)) break;
+                if (back) { MenuSoundTriggered?.Invoke(MenuSoundBack); LastLoadErrorPath = null; Screen = MenuScreen.Hub; pa.ActiveMenu = pa.Session.Players == 2 ? PrecinctAssaultMenus.Hub2PSplit : PrecinctAssaultMenus.Hub1P; pa.ActivePlayer = 0; pa.MenuDepth[0] = 1; Selected = 0; }
                 else if (vertical != 0) { LastLoadErrorPath = null; Selected = (Selected + vertical + 4) % 4; MenuSoundTriggered?.Invoke(MenuSoundMove); }
                 else if (horizontal != 0 && Selected > 0)
                 {
@@ -362,6 +366,57 @@ public sealed class MenuFlow
         return true;
     }
 
+    private void ResetLoadoutFocus()
+    {
+        // asm/us/main.s:162465-162535: P1 Ready is item 0, P2 Ready item 4.
+        FrontEnd.SetMenuByte(FrontEnd.ActiveMenu, 0);
+        FrontEnd.SetMenuByte(FrontEnd.ActiveMenu + 1, 4);
+    }
+
+    private bool HandleCompetitiveLoadoutKey(uint key)
+    {
+        if (key == KeyEscape) return false;
+        var pa = FrontEnd;
+        int player = key is KeyW or KeyA or KeyS or KeyD or KeyH ? 1 : 0;
+        int vertical = player == 1 ? (key == KeyW ? -1 : key == KeyS ? 1 : 0)
+                                   : (key == KeyUp ? -1 : key == KeyDown ? 1 : 0);
+        int horizontal = player == 1 ? (key == KeyA ? -1 : key == KeyD ? 1 : 0)
+                                     : (key == KeyLeft ? -1 : key == KeyRight ? 1 : 0);
+        bool accept = player == 1 ? key == KeyH : key is KeyEnter or KeyKpEnter or KeySpace;
+        int row = player == 0 ? Selected : _secondSelected;
+        int readyItem = player * 4;
+        pa.ActivePlayer = player;
+        if (vertical != 0)
+        {
+            LastLoadErrorPath = null;
+            row = (row + vertical + 4) % 4;
+            if (player == 0) Selected = row; else _secondSelected = row;
+            pa.SetMenuByte(pa.ActiveMenu + (uint)player, (byte)(readyItem + row));
+            // gFinalizeMissionLoadout.c:92-110 runs on the Ready item's draw callback.
+            pa.FinalizeMissionLoadout(0, readyItem);
+            MenuSoundTriggered?.Invoke(MenuSoundMove);
+        }
+        else if (horizontal != 0 && row > 0)
+        {
+            LastLoadErrorPath = null;
+            int col = row - 1; var c = pa.LoadoutTable[col];
+            int value = pa.LoadoutSelection[col, player] + horizontal;
+            if (value < c.Min) value = c.Count - 1; else if (value >= c.Count) value = c.Min;
+            pa.LoadoutSelection[col, player] = (sbyte)value;
+            MenuSoundTriggered?.Invoke(MenuSoundMove);
+        }
+        else if (accept && row == 0)
+        {
+            // gFinalizeMissionLoadout.c:56-90 commits and transitions only when both are ready.
+            pa.FinalizeMissionLoadout(3, readyItem);
+            if (pa.ScreenState == 5) StartScene(key);
+            else pa.FinalizeMissionLoadout(0, readyItem);
+            if (Screen == MenuScreen.Scene) SceneStartSoundTriggered?.Invoke(MenuSoundConfirm);
+            else MenuSoundTriggered?.Invoke(MenuSoundConfirm);
+        }
+        return true;
+    }
+
     internal void LeaveScene()
     {
         if (Screen is not (MenuScreen.Scene or MenuScreen.Results)) return;
@@ -370,6 +425,12 @@ public sealed class MenuFlow
         LastLoadErrorPath = null;
         Screen = MenuScreen.Loadout;
         FrontEnd.ScreenState = 0;
+        if (FrontEnd.Session.Players == 2)
+        {
+            Selected = _secondSelected = 0;
+            FrontEnd.InitSelectionIndices();
+            ResetLoadoutFocus();
+        }
         Preview = null;
         Level = null;
         Camera = Camera with { PresetState = 0 };
@@ -433,6 +494,25 @@ public sealed class MenuFlow
         {
             case MenuScreen.Setup:
             {
+                if (pa.Session.Players == 2)
+                {
+                    string[] rows = { label(0x10c, "Ready"), label(0x5dc, "Name"), label(0x5e6, "Skill") };
+                    var entries = new List<string>();
+                    for (int p = 0; p < 2; p++)
+                    {
+                        int selected = p == 0 ? Selected : _secondSelected;
+                        int skillValue = p == 0 ? pa.PlayerSelection : pa.PlayerSelection2;
+                        ushort skillId = skillValue == 2 ? (ushort)0x640 : skillValue == 1 ? (ushort)0x64a : (ushort)0x654;
+                        for (int i = 0; i < rows.Length; i++)
+                        {
+                            string value = i == 0 ? (pa.Ready[p] != 0 ? " *" : "")
+                                : i == 1 ? (p == 0 ? $": {PlayerName}" : "") : $": {label(skillId, "Normal")}";
+                            entries.Add($"P{p + 1} {(selected == i ? "> " : "")}{rows[i]}{value}");
+                        }
+                    }
+                    return new MenuPanel(label(0x438, "Precinct Assault"), entries, -1,
+                        "P1: ARROWS/ENTER   P2: WASD/H   ESC: BACK");
+                }
                 ushort skill = pa.PlayerSelection == 2 ? (ushort)0x640 : pa.PlayerSelection == 1 ? (ushort)0x64a : (ushort)0x654;
                 return new MenuPanel(label(0x438, "Precinct Assault"),
                     new[] { label(0x10c, "Ready"), $"{label(0x5dc, "Name")}: {PlayerName}", $"{label(0x5e6, "Skill")}: {label(skill, "Normal")}" },
@@ -451,32 +531,42 @@ public sealed class MenuFlow
             }
             case MenuScreen.Loadout:
             {
-                var entries = new List<string> { label(0x64, "Ready") };
+                var entries = new List<string>();
+                int players = pa.Session.Players == 2 ? 2 : 1;
                 ushort[] captions = { 0x271a, 0x2724, 0x272e };
-                for (int col = 0; col < 3; col++)
+                for (int player = 0; player < players; player++)
                 {
-                    var c = pa.LoadoutTable[col];
-                    int offset = (int)(c.Items - PrecinctAssaultData.LoadoutRowsAddress) + pa.LoadoutSelection[col, 0] * 6;
-                    // The 6-byte row record of func_8007D7CC: +2 is the weapon definition id the slot
-                    // fires (func_8006AAEC looks it up) and +4 is the text id func_8007D7CC:225 hands
-                    // to func_800788F0, the routine that draws the entry's name. The name therefore
-                    // comes from +4, never from the definition id.
-                    bool valid = offset >= 0 && offset + 6 <= PrecinctAssaultData.LoadoutRows.Length;
-                    var row = valid ? PrecinctAssaultData.LoadoutRows.AsSpan(offset, 6) : default;
-                    ushort nameId = valid
-                        ? System.Buffers.Binary.BinaryPrimitives.ReadUInt16LittleEndian(row.Slice(4))
-                        : (ushort)0;
-                    ushort weaponId = valid
-                        ? System.Buffers.Binary.BinaryPrimitives.ReadUInt16LittleEndian(row.Slice(2))
-                        : (ushort)0;
-                    // A row outside the retail table is corrupt menu state; it must still print
-                    // something honest rather than a name that was never in the archive.
-                    string name = valid
-                        ? label(nameId, $"id 0x{weaponId:X2}")
-                        : $"id 0x{weaponId:X2}";
-                    entries.Add($"{label(captions[col], "Weapon")}: {name}");
+                    int selected = player == 0 ? Selected : _secondSelected;
+                    string prefix = players == 2 ? $"P{player + 1} " : "";
+                    string marker = players == 2 && selected == 0 ? "> " : "";
+                    entries.Add($"{prefix}{marker}{label(0x64, "Ready")}{(players == 2 && pa.Ready[player] != 0 ? " *" : "")}");
+                    for (int col = 0; col < 3; col++)
+                    {
+                        var c = pa.LoadoutTable[col];
+                        int offset = (int)(c.Items - PrecinctAssaultData.LoadoutRowsAddress) + pa.LoadoutSelection[col, player] * 6;
+                        // The 6-byte row record of func_8007D7CC: +2 is the weapon definition id the slot
+                        // fires (func_8006AAEC looks it up) and +4 is the text id func_8007D7CC:225 hands
+                        // to func_800788F0, the routine that draws the entry's name. The name therefore
+                        // comes from +4, never from the definition id.
+                        bool valid = offset >= 0 && offset + 6 <= PrecinctAssaultData.LoadoutRows.Length;
+                        var row = valid ? PrecinctAssaultData.LoadoutRows.AsSpan(offset, 6) : default;
+                        ushort nameId = valid
+                            ? System.Buffers.Binary.BinaryPrimitives.ReadUInt16LittleEndian(row.Slice(4))
+                            : (ushort)0;
+                        ushort weaponId = valid
+                            ? System.Buffers.Binary.BinaryPrimitives.ReadUInt16LittleEndian(row.Slice(2))
+                            : (ushort)0;
+                        // A row outside the retail table is corrupt menu state; it must still print
+                        // something honest rather than a name that was never in the archive.
+                        string name = valid
+                            ? label(nameId, $"id 0x{weaponId:X2}")
+                            : $"id 0x{weaponId:X2}";
+                        marker = players == 2 && selected == col + 1 ? "> " : "";
+                        entries.Add($"{prefix}{marker}{label(captions[col], "Weapon")}: {name}");
+                    }
                 }
-                return new MenuPanel(label(0x2710, "Weapons"), entries, Selected, "ARROWS: SELECT / CHANGE   ENTER: START   ESC: BACK");
+                return new MenuPanel(label(0x2710, "Weapons"), entries, players == 2 ? -1 : Selected,
+                    players == 2 ? "P1: ARROWS/ENTER   P2: WASD/H   ESC: BACK" : "ARROWS: SELECT / CHANGE   ENTER: START   ESC: BACK");
             }
             case MenuScreen.Results when Level?.MatchResult is MatchOutcome outcome:
             {

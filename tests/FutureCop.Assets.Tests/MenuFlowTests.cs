@@ -62,6 +62,7 @@ public class MenuFlowTests
             flow.HandleKey(Enter);
             Assert.Equal(MenuScreen.Setup, flow.Screen);
             Assert.Equal(0x800A37D8u, flow.FrontEnd.ActiveMenu);
+            Assert.Contains("P2: WASD/H", flow.Panel((_, fallback) => fallback)!.Hint);
             int pushes = flow.FrontEnd.PushedMenus.Count;
             flow.HandleKey(first); flow.HandleKey(first);
             Assert.Equal(MenuScreen.Setup, flow.Screen);
@@ -88,6 +89,80 @@ public class MenuFlowTests
         flow.HandleKey(Down); flow.HandleKey(Down); flow.HandleKey(Enter); flow.HandleKey(Enter);
         Assert.Equal(MenuScreen.Hub, flow.Screen);
         Assert.Equal(PrecinctAssaultMenus.Hub1P, flow.FrontEnd.ActiveMenu);
+    }
+
+    // gFinalizeMissionLoadout.c:60-90,92-110; gHandleProfileListItem.c:184-188.
+    [ConftFact]
+    public void CompetitiveLoadoutWaitsForBothPlayersAndCommitsOnce()
+    {
+        foreach (var (first, second, down, up, player) in new[]
+        {
+            (36u, 43u, 116u, 111u, 0), (43u, 36u, 39u, 25u, 1)
+        })
+        {
+            var flow = NewFlow(FrontEndPath()!);
+            flow.HandleKey(Down); flow.HandleKey(Down); flow.HandleKey(Down); flow.HandleKey(Enter);
+            flow.HandleKey(Enter); flow.HandleKey(43);
+            Assert.Equal(MenuScreen.Hub, flow.Screen);
+            Assert.Equal(PrecinctAssaultMenus.Hub2PSplit, flow.FrontEnd.ActiveMenu);
+            flow.HandleKey(Enter); flow.HandleKey(Enter);
+            Assert.Equal(MenuScreen.Loadout, flow.Screen);
+            Assert.Equal("conft", flow.FrontEnd.ModuleName);
+            Assert.Equal(PrecinctAssaultMenus.Loadout2P, flow.FrontEnd.ActiveMenu);
+            int starts = 0;
+            flow.SceneEntered += () => starts++;
+            // Distinct selections are made through each player's real menu controls.
+            for (int p = 0; p < 2; p++)
+            {
+                for (int col = 0; col < 3; col++)
+                {
+                    uint downKey = p == 0 ? 116u : 39u;
+                    uint rightKey = p == 0 ? 114u : 40u;
+                    int shifts = p == 0 ? 1 : 3;
+                    flow.HandleKey(downKey);
+                    for (int n = 0; n < shifts; n++) flow.HandleKey(rightKey);
+                }
+                uint upKey = p == 0 ? 111u : 25u;
+                flow.HandleKey(upKey); flow.HandleKey(upKey); flow.HandleKey(upKey);
+            }
+            var before = flow.FrontEnd.Session.Loadout.ToArray();
+            var expected = new int[6];
+            for (int p = 0; p < 2; p++)
+                for (int col = 0; col < 3; col++)
+                {
+                    var table = flow.FrontEnd.LoadoutTable[col];
+                    int selection = flow.FrontEnd.LoadoutSelection[col, p];
+                    int clamped = (byte)selection > table.Max ? table.Min : selection;
+                    expected[p * 3 + col] = PrecinctAssaultData.LoadoutRowValue(table.Items, clamped);
+                }
+            Assert.NotEqual(before, expected);
+            Assert.Contains("P2: WASD/H", flow.Panel((_, fallback) => fallback)!.Hint);
+            flow.HandleKey(first);
+            Assert.Equal(MenuScreen.Loadout, flow.Screen);
+            flow.HandleKey(first);
+            Assert.Equal(MenuScreen.Loadout, flow.Screen);
+            Assert.Null(flow.Level);
+            Assert.Equal(before, flow.FrontEnd.Session.Loadout);
+            Assert.Equal(0, flow.FrontEnd.ReturnMode);
+            Assert.Equal(1, flow.FrontEnd.Ready[player]);
+            Assert.Equal(110, player == 0 ? flow.FrontEnd.LoadoutScaleP1 : flow.FrontEnd.LoadoutScaleP2);
+            // An unready opponent moving away must not cancel the first player's approval.
+            flow.HandleKey(player == 0 ? 39u : 116u);
+            Assert.Equal(1, flow.FrontEnd.Ready[player]);
+            Assert.Equal(0, flow.FrontEnd.Ready[1 - player]);
+            Assert.Equal(110, player == 0 ? flow.FrontEnd.LoadoutScaleP1 : flow.FrontEnd.LoadoutScaleP2);
+            flow.HandleKey(player == 0 ? 25u : 111u);
+            flow.HandleKey(down);
+            Assert.Equal(0, flow.FrontEnd.Ready[player]);
+            Assert.Equal(0, flow.FrontEnd.Ready[1 - player]);
+            Assert.Equal(100, player == 0 ? flow.FrontEnd.LoadoutScaleP1 : flow.FrontEnd.LoadoutScaleP2);
+            flow.HandleKey(up); flow.HandleKey(first); flow.HandleKey(second);
+            Assert.Equal(MenuScreen.Scene, flow.Screen);
+            Assert.NotNull(flow.Level);
+            Assert.Equal(1, starts);
+            Assert.Equal(2, flow.FrontEnd.ReturnMode);
+            Assert.Equal(expected, flow.FrontEnd.Session.Loadout);
+        }
     }
 
     /// <summary>

@@ -51,6 +51,7 @@ public sealed class SplitScreenFrameDriverTests
             beforeStart(flow.FrontEnd);
         }
         flow.HandleKey(Enter);
+        if (flow.FrontEnd.Session.Players == 2) flow.HandleKey(43); // second player's Ready
         Assert.Equal(MenuScreen.Scene, flow.Screen);
         Assert.NotNull(flow.Level);
         return flow;
