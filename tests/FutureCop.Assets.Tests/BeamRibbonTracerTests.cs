@@ -303,6 +303,65 @@ public sealed class BeamRibbonTracerTests
     }
 
     /// <summary>
+    /// gSpawnChainBeamArcs.c:200-205: every accepted arc candidate takes message 0x0E in the same
+    /// gBeamPartUpdate call that created its arc - after that arc's gCreateRibbonBeam (:190-198) and
+    /// before the next candidate's - with <c>call.unk00 = ctx-&gt;unk14</c> (:201, the beam's source
+    /// word), <c>call.unk04 = *arg3</c> (:203, the u16 at s3 + 0x0C, the same damage word the direct
+    /// callback of :383-385 sends), <c>call.unk06 = 8</c> (:202) and the beam object in the attacker
+    /// slot (:204). The gate is the second half's <c>if (flag)</c> (:403), so a first-half beam sends
+    /// nothing, and the lock itself (the arc source <c>current</c>, skipped by :166-168) is not a
+    /// candidate.
+    /// </summary>
+    [ConftFact]
+    public void EveryArcCandidateTakesTheChainBeamHitMessageAtTheShot()
+    {
+        var (scene, weapons, parts) = Level();
+        weapons.Equip(new byte[] { 0x03, 0x03, 0x03 });
+        weapons.Random = () => 0u;
+        var world = new EntityWorld();
+        var hit = new BlastProbe(3, 0x100, 0, y: 0x100);
+        var candidate = new BlastProbe(4, 0x100, 0x2000, y: 0x100);
+        world.Spawn(hit);
+        world.Spawn(candidate);
+        world.CullActive(0x800, 0);
+        weapons.BeamHitWorld = world;
+        weapons.BeamGroundMap = null;
+        weapons.LockedEntity = () => hit;
+        weapons.LockedTarget = () => hit.Coord;
+        weapons.BeamSourceWord = 0x1234;
+        var record = weapons.Registry[0x03];
+
+        foreach (var half in new[] { record.HalfA, record.HalfB! })
+        {
+            Assert.Equal(0x0B, half.Action);
+            weapons.Beams.Clear();
+            weapons.BeamPrimitives.Clear();
+            hit.DirectHits.Clear();
+            candidate.DirectHits.Clear();
+            weapons.Slots.Reserve[0] = half.Half == 1 ? 7 : 0;
+            weapons.Slots.Ammo[0] = 3;
+            weapons.Slots.Timers[0] = 0;
+            Assert.Equal(1, weapons.TryFireSlot(scene.Walker!, parts, 0));
+
+            if (half.Half == 0)
+            {
+                Assert.Empty(candidate.DirectHits);
+                continue;
+            }
+
+            var direct = Assert.Single(candidate.DirectHits);
+            Assert.Equal(0x1234u, direct.SourceWord);
+            Assert.Equal(unchecked((short)half.ObjWord00), direct.Damage);
+            Assert.Equal(8, direct.Kind);
+            Assert.Same(weapons.BeamAttacker, direct.Attacker);
+            // The beam reaches the candidate at the shot that builds its arc, not on a later frame.
+            Assert.Single(Assert.IsAssignableFrom<IReadOnlyList<ChainArcBeam>>(
+                Assert.Single(weapons.Beams).ChainArcs));
+            Assert.Empty(hit.DirectHits);
+        }
+    }
+
+    /// <summary>
     /// The shared stream of a locked second-half 0x0B beam is spent at the shot and never again:
     /// gSpawnChainBeamArcs (func_8006A524) belongs to the shot's own gBeamPartUpdate call
     /// (gBeamPartUpdate.c:403-404), which gWeaponSlotUpdate.c:178 reaches once per firing cycle, so
@@ -528,5 +587,69 @@ public sealed class BeamRibbonTracerTests
     {
         Assert.Equal(0xFF0808u, BeamGeometry.CoreRgb(BeamGeometry.TracerRedCoreColourWord));
         Assert.Equal(0x0CFF0Cu, BeamGeometry.CoreRgb(BeamGeometry.TracerGreenCoreColourWord));
+    }
+
+    /// <summary>
+    /// Census of the strip count of the shipped ribbon records. gCreateRibbonBeam.c:186-188 builds
+    /// one strip per entry of the node (<c>node-&gt;count</c>, the <c>params-&gt;unk38</c> word at
+    /// record +0x38) and gBuildRibbonBeamStrip runs once for each, while the port's
+    /// <see cref="BeamGeometry.Ribbon"/> and <see cref="BeamGeometry.Arcs"/> build exactly one strip
+    /// per beam/arc. The row-1 kind-0x58 bank holds more than one such record, so the census is
+    /// taken on the records a shipped weapon definition actually resolves: every 0x0B half whose
+    /// <c>def + 0x1B</c> names a column is looked up in the same row 1 the beam update reads
+    /// (gBeamPartUpdate.c:252-257), and each resolved record must ask for the single strip the port
+    /// builds. The unreachable records with a higher count are counted first so the negative of the
+    /// reachable set cannot pass vacuously.
+    /// </summary>
+    [RetailFact]
+    public void ShippedRibbonBeamsResolveToSingleStripRecords()
+    {
+        string disc = LevelTerrainTests.FindDisc()
+            ?? throw new InvalidOperationException("Retail disc tree is absent");
+        string[] files = Directory.EnumerateFiles(disc, "*", SearchOption.AllDirectories)
+            .Where(path => string.Equals(Path.GetExtension(path), ".MIS", StringComparison.OrdinalIgnoreCase))
+            .Select(path => Path.GetRelativePath(disc, path).Replace('\\', '/'))
+            .OrderBy(path => path, StringComparer.Ordinal).ToArray();
+        Assert.Equal(15, files.Length);
+
+        int row1Records = 0, ribbonRecords = 0, multiStripRecords = 0, reachable = 0;
+        var reachableMulti = new List<string>();
+        foreach (string path in files)
+        {
+            byte[] data = File.ReadAllBytes(Path.Combine(disc, path));
+            var row1 = new Dictionary<int, SpawnTableRecord>();
+            foreach (var record in EnemySpawnTable.ScanBankRecords(data, 1))
+            {
+                row1Records++;
+                row1.TryAdd(record.Column, record);
+                if (record.Kind != 0x58 || record.Payload.Length < 0x4C) continue;
+                ribbonRecords++;
+                if (BinaryPrimitives.ReadInt16LittleEndian(record.Payload.AsSpan(0x38)) > 1)
+                    multiStripRecords++;
+            }
+
+            var mis = new MisFile(Path.Combine(disc, path));
+            foreach (var definition in WeaponCatalog.LoadRegistry(mis).Values)
+            {
+                foreach (var half in new[] { definition.HalfA, definition.HalfB })
+                {
+                    if (half is null || half.Action != 0x0B || half.SecondaryColumn == 0) continue;
+                    if (!row1.TryGetValue(half.SecondaryColumn, out var s1)) continue;
+                    if (s1.Kind != 0x58 || s1.Payload.Length < 0x4C) continue;
+                    reachable++;
+                    if (BinaryPrimitives.ReadInt16LittleEndian(s1.Payload.AsSpan(0x38)) > 1)
+                        reachableMulti.Add($"{path} column 0x{half.SecondaryColumn:X2}");
+                }
+            }
+        }
+
+        // Measured at this head over the 15 CW/PA missions: 2329 row-1 records, 183 of them
+        // kind 0x58, and 152 of those ask for more than one strip - no shipped 0x0B half names one of
+        // them: the 28 halves that resolve a kind-0x58 record all resolve a single-strip record.
+        Assert.Equal(2329, row1Records);
+        Assert.Equal(183, ribbonRecords);
+        Assert.Equal(152, multiStripRecords);
+        Assert.Equal(28, reachable);
+        Assert.Empty(reachableMulti);
     }
 }
