@@ -1553,4 +1553,130 @@ public sealed class PeriodicParticleEmitterTests
             $"{tiles.Select(t => t.Key).Distinct().Count()}, tie pairs " +
             $"{string.Join(", ", ties.Select(g => $"0x{g.Key:X4}"))}");
     }
+
+    /// <summary>
+    /// Todo 255 item 5: the retail free count of <c>gGuardEffectPoolMessage</c> is live pool cursor
+    /// headroom, not an accounting word. <c>gGuardEffectPoolMessage.c:43-45</c> divides the cursors
+    /// themselves: <c>(gPrimPoolEnd - gPrimPoolNext) / 52 - 50</c> against <c>+0x0A</c> and
+    /// <c>(gPacketLimit - gPacketCursor) / 4 / 7 - 50</c> against <c>+0x08</c>. The window is the one
+    /// <c>gAllocateRenderBuffers</c> installs for the mission (<c>gInitializeMissionModule.c:198</c>
+    /// calls <c>func_8001B2C8(0x898, 0x400)</c>): <c>gFrameBlockCount = 0x898</c> 0x34-byte prim
+    /// blocks (<c>gAllocateRenderBuffers.c:73</c>, bounds at <c>:100-106</c>) and
+    /// <c>gNodeCapacity = 0x400</c> 0x1C-byte packet blocks (<c>:75</c>, bounds at <c>:108-112</c>),
+    /// each bound one block short of the end.
+    /// <para>
+    /// Only a draw command moves either cursor (<c>gEmitFlatQuad.c:49</c>,
+    /// <c>gEmitTexturedQuadPacket.c:62</c>, <c>gDrawObjectPointTiles.c:184-201</c>,
+    /// <c>gEmitFontGlyphSprite.c:91</c>, ...), and <c>gSubmitRenderFrame.c:383-398</c> resets both
+    /// bases and cursors at the end of every submitted frame, so a guard call - the first statement
+    /// of every <c>func_80044610</c> message, which runs in the entity world tick and not in a draw
+    /// pass (<c>gHandlePeriodicEffect.c:64</c>) - sees the full frame-start window. The 50-slot
+    /// margin subtraction only wraps once fewer than 50 slots are free, which needs 2150 allocated
+    /// prim blocks or 974 allocated packet blocks before the guard runs.
+    /// </para>
+    /// </summary>
+    [Fact]
+    public void MissionFrameStartHeadroomIs2199PrimAnd1023PacketSlots()
+    {
+        // 0x898 0x34-byte blocks starting at gPrimPoolNext, the last usable one at gPrimPoolEnd.
+        Assert.Equal(2199, (0x898 - 1) * 0x34 / 52);
+        // 0x400 0x1C-byte blocks from gPacketCursor to gPacketLimit.
+        Assert.Equal(1023, (0x400 - 1) * 0x1C / 4 / 7);
+        // What one message-0 burst may still request at that window (gGuardEffectPoolMessage.c:44-45
+        // subtracts 50 from each division result).
+        Assert.Equal(50, PeriodicParticlePoolState.GuardMargin);
+        Assert.Equal(2149, (0x898 - 1) * 0x34 / 52 - 50);
+        Assert.Equal(973, (0x400 - 1) * 0x1C / 4 / 7 - 50);
+    }
+
+    /// <summary>
+    /// The shipped census of the item-5 question: every kind-<c>0x5E</c> record of the disc through
+    /// the production <see cref="PeriodicParticleEmitter.Allocate"/> and
+    /// <see cref="PeriodicParticleEmitter.OnMessage"/>, against the frame-start headroom of the two
+    /// mission pools (<see cref="MissionFrameStartHeadroomIs2199PrimAnd1023PacketSlots"/>).
+    /// <para>
+    /// The request of a message-0 burst is <c>+0x0A</c> / <c>+0x08</c> of the effect object, i.e.
+    /// <see cref="PeriodicParticleEmitter.Phase"/> and <see cref="PeriodicParticleEmitter.Period"/>
+    /// (<c>gGuardEffectPoolMessage.c:44-45</c>). The period is the clamped pool capacity
+    /// (<c>gSetupParticleEmitter.c:123-145</c>, capped at 0x2BC) doubled when <c>flags8D &amp; 0x30</c>
+    /// (<c>gAllocPeriodicParticleEmitter.c:57-62</c>); the phase is 0 from the allocation and after
+    /// every admitted burst (<c>gHandlePeriodicEffect.c:80-81</c>). The largest shipped request must
+    /// stay under both margins, so no shipped guard call can tell the retail headroom from the
+    /// port's unwritten placeholder and none can reach the wrap.
+    /// </para>
+    /// </summary>
+    [RetailFact]
+    public void EveryShippedKind5ERequestIsAdmittedAtTheRetailFrameStartHeadroom()
+    {
+        string disc = LevelTerrainTests.FindDisc()!;
+        var headroom = new PeriodicParticlePoolState { PrimPoolFreeSlots = 2199, PacketPoolFreeSlots = 1023 };
+        var placeholder = new PeriodicParticlePoolState();
+        int records = 0, doubled = 0, refused = 0, differing = 0;
+        int maxBasePeriod = 0, maxPeriod = 0;
+        string maxRecord = "";
+        foreach (var path in Directory.GetFiles(disc, "*.MIS", SearchOption.AllDirectories).OrderBy(p => p))
+        {
+            string name = Path.GetFileName(path);
+            var bytes = File.ReadAllBytes(path);
+            for (int row = 0; row < 2; row++)
+                foreach (var record in EnemySpawnTable.ScanBankRecords(bytes, row))
+                {
+                    if (record.Kind != PeriodicParticleEmitter.KindByte) continue;
+                    records++;
+                    var def = PeriodicEmitterDefinition.FromPayload(record.Payload)!;
+                    var emitter = PeriodicParticleEmitter.Allocate(def);
+                    Assert.NotNull(emitter);
+                    if ((emitter.Flags8D & 0x30) != 0) doubled++;
+                    if (emitter.BasePeriod > maxBasePeriod) maxBasePeriod = emitter.BasePeriod;
+                    if (emitter.Period > maxPeriod)
+                    {
+                        maxPeriod = emitter.Period;
+                        maxRecord = $"{name} bank {row} column 0x{record.Column:X2}";
+                    }
+                    Assert.Equal(0, emitter.Phase);
+                    // 1 = admitted, 0 = refused, exactly the C's `return 1` early exit inverted.
+                    int atHeadroom = emitter.OnMessage(0, headroom);
+                    int atPlaceholder = emitter.OnMessage(0, placeholder);
+                    if (atHeadroom != 1) refused++;
+                    if (atHeadroom != atPlaceholder) differing++;
+                }
+        }
+        _output.WriteLine($"shipped kind-0x5E census: records {records}, flags8D-0x30 doubled {doubled}, " +
+            $"max basePeriod {maxBasePeriod}, max period {maxPeriod} ({maxRecord}), " +
+            $"refused at the 2199/1023 headroom {refused}, verdicts differing from the placeholder {differing}");
+        Assert.Equal(431, records);
+        Assert.Equal(90, doubled);
+        Assert.Equal(310, maxBasePeriod);
+        // 0x2BC is the clamp (gSetupParticleEmitter.c:123-130), so the doubled period can reach 1400
+        // in principle; the shipped maximum stays under the 973-slot packet margin, and the phase is
+        // 0 against the 2149-slot prim margin.
+        Assert.Equal(620, maxPeriod);
+        Assert.Equal(0, refused);
+        Assert.Equal(0, differing);
+    }
+
+    /// <summary>
+    /// The production frame does not write either pool free count: after the shipped CONFT replay has
+    /// registered, stepped and drawn its kind-<c>0x5E</c> emitters, both words still equal the value a
+    /// fresh <see cref="PeriodicParticlePoolState"/> carries. That is the measured reason item 6 of
+    /// todo 255 is not taken: a faithful accounting would have to carry the two 0x34 / 0x1C pools of
+    /// <c>gAllocateRenderBuffers.c:78-112</c> and every draw command of the frame that moves their
+    /// cursors, and the port keeps no packet stream. The assertion is deliberately written against a
+    /// fresh state, not against the literal placeholder, so wiring the accounting forces this test and
+    /// the todo entry to be revisited together.
+    /// </summary>
+    [ConftFact]
+    public void ConftReplayNeverWritesTheFramePoolFreeSlots()
+    {
+        var fresh = new PeriodicParticlePoolState();
+        var (flow, level) = OpenLevel(0, "CONFT.MIS");
+        Replay(flow);
+        level.Render(flow.Camera);
+
+        Assert.True(level.PeriodicEmitters.Count > 0, "the replay's weapon fire creates 0x5E emitters");
+        Assert.Equal(fresh.PrimPoolFreeSlots, level.PeriodicParticlePool.PrimPoolFreeSlots);
+        Assert.Equal(fresh.PacketPoolFreeSlots, level.PeriodicParticlePool.PacketPoolFreeSlots);
+        _output.WriteLine($"CONFT frame 120 pool words untouched: prim {level.PeriodicParticlePool.PrimPoolFreeSlots}, " +
+            $"packet {level.PeriodicParticlePool.PacketPoolFreeSlots}, live emitters {level.PeriodicEmitters.Count}");
+    }
 }
