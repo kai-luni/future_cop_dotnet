@@ -1181,6 +1181,14 @@ public sealed class SkyCaptainTarget : LiveEntity
         _system.Drone is { } d ? (d.Body.Pos[0], d.Body.Pos[2]) : (0, 0);
 
     /// <summary>
+    /// The drone body behind this block, for a reader that needs its <c>+0x78</c>/<c>+0x84</c>
+    /// pair: the action-2 aim marches along the locked target's own direction and speed
+    /// (gWeaponFireDispatch.c:198-205), and for the Captain those are the hover body words
+    /// gUpdateHoverEnemy.c:346-356 advance and gInitHoverEnemy.c:233 stored.
+    /// </summary>
+    internal HoverEnemy? DroneBody => _system.Drone?.Body;
+
+    /// <summary>
     /// obj+0x28 coordinate: position +0x50 with the radius, height and width of the model's first
     /// frame (func_80013AF0 reads them from the 3DBB record, see <see cref="CollisionCoord"/>).
     /// </summary>
