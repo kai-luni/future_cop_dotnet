@@ -11,7 +11,7 @@ using FutureCop.View;
 namespace FcMainMenu;
 
 /// <summary>Screens of the Linux menu prototype.</summary>
-public enum MenuScreen { Main, Setup, Hub, Loadout, Scene, Quit, Results }
+public enum MenuScreen { Main, Setup, Hub, Audio, Loadout, Scene, Quit, Results }
 
 /// <summary>Text panel of a sub-menu screen: heading, rows, highlighted row and key hint.</summary>
 public sealed record MenuPanel(string Heading, IReadOnlyList<string> Entries, int Selected, string Hint)
@@ -95,6 +95,107 @@ public sealed class MenuFlow
 
     /// <summary>Full path for the desktop extraction notice.</summary>
     public string? LastLoadErrorPath { get; private set; }
+
+    /// <summary>
+    /// Selected command row of the hub screen (<c>*D_8009F468</c>, the active descriptor's +0x00 item
+    /// index). The one-player hub D_800A38C8 lists six rows in D_8009BE28 and the two-player hub
+    /// D_800A3898 four in D_8009BDB8 (gSetupFrontEndMenus.c:195-217); row 0 hands over to the level
+    /// list (func_8007B854) and row 1 carries the audio descriptor pointer D_800A3778 at +0x08
+    /// (D_8009BE4C). The briefing, save, password and end rows are not ported.
+    /// </summary>
+    public int HubRow { get; private set; }
+
+    /// <summary>One-player hub rows (D_8009BE28) in table order with the label text id their record
+    /// carries at +0x14 and the English text the archive holds for that id.</summary>
+    private static readonly (ushort Id, string Name)[] HubRows1P =
+    {
+        (0x0bb8, "Select Zone"), (0x0bc2, "Options"), (0x0d66, "How To"), (0x0bcc, "Save"),
+        (0x0bd1, "Password"), (0x0bd6, "End"),
+    };
+    /// <summary>Two-player hub rows (D_8009BDB8): the one-player table without the save and password
+    /// rows.</summary>
+    private static readonly (ushort Id, string Name)[] HubRows2P =
+    {
+        (0x0bb8, "Select Zone"), (0x0bc2, "Options"), (0x0d66, "How To"), (0x0bd6, "End"),
+    };
+    /// <summary>Item index of the options row in every hub table (D_8009BE4C, D_8009BDDC).</summary>
+    private const int HubOptionsRow = 1;
+
+    private (ushort Id, string Name)[] HubRows => FrontEnd.Session.Players == 2 ? HubRows2P : HubRows1P;
+
+    /// <summary>
+    /// The front-end sound system of the menu path: the three volume words D_8009F330/D_8009F334/
+    /// D_8009F338 and the preview voice D_8009F91C that gHandleMusicPreviewMenu drives
+    /// (gHandleMusicPreviewMenu.c:95-152). The host attaches its live front-end mixer; without one the
+    /// panel keeps the boot words of gInitSoundState (0x40, 80044F8C.c:57-60) and starts no preview.
+    /// </summary>
+    public SoundMixer? FrontEndMixer { get; set; }
+
+    /// <summary>D_8009F468 +0x00 of the audio panel D_800A3778: the selected item index the volume
+    /// switches of gHandleMusicPreviewMenu read (gHandleMusicPreviewMenu.c:87-115). Items 0 (accept),
+    /// 4 (sound mode) and 5 (controller options) are not ported, so the panel starts on row 1 and stays
+    /// within the three volume rows.</summary>
+    public int AudioRow { get; private set; } = 1;
+
+    /// <summary>D_8009F468 +0x05 of the audio panel: gInitMenuDescriptor clears it
+    /// (gInitMenuDescriptor.c:61) and gSetupFrontEndMenus.c:210-217 never writes it for D_800A3778, so
+    /// the state gate of gHandleMusicPreviewMenu.c:86 is open. Hosts raise it to exercise the gate.</summary>
+    public int AudioMenuState { get; set; }
+
+    /// <summary>D_8009F920: the track id the preview voice was started for; gInitOptionsScreen.c:64
+    /// primes it with 0x47. The stop branch leaves it untouched, like the C.</summary>
+    public int PreviewTrack { get; private set; } = 0x47;
+
+    /// <summary>D_8009F904: the value the store bit of <see cref="HandleAudioPanelInput"/> writes.</summary>
+    public int AudioStoredValue { get; private set; }
+
+    /// <summary>D_8009F908/D_8009F90C/D_8009F910: the three volume words gInitOptionsScreen snapshots
+    /// when the panel opens (gInitOptionsScreen.c:58-60).</summary>
+    public (int Sfx, int Vagm, int Voice) AudioEntryVolumes { get; private set; } = (0x40, 0x40, 0x40);
+
+    /// <summary>Input command bits gHandleMusicPreviewMenu receives (gHandleMusicPreviewMenu.c:47-49).</summary>
+    public const int AudioCommandStore = 0x40000000, AudioCommandVolumeDown = 0x800000, AudioCommandVolumeUp = 0x200000;
+
+    /// <summary>arg1 of func_80046A58 for the preview voice (:125,143): priority shift 10, voice class 0.</summary>
+    private const int PreviewPriorityShift = 10;
+
+    /// <summary>D_8009F91C: the preview voice handle, null while no voice is allocated.</summary>
+    private SoundMixer.SoundVoiceHandle? _previewVoice;
+
+    // Boot words of gInitSoundState (80044F8C.c:57-60), used while no mixer is attached.
+    private int _sfxVolumeWord = 0x40, _vagmVolumeWord = 0x40, _voiceVolumeWord = 0x40;
+
+    /// <summary>
+    /// One volume word: row 1 is D_8009F330 (gGetMusicVolume/gSetSfxVolume), row 2 D_8009F334
+    /// (gGetVagmVolumeSetting/gSetVagmVolumeSetting), row 3 D_8009F338 (gGetVoiceVolume/gSetVoiceVolume)
+    /// - the getter/setter pairs gHandleMusicPreviewMenu.c:92-116 switches on and the three gauges of
+    /// gDrawOptionsScreen.c:46-48 read.
+    /// </summary>
+    public int VolumeWord(int row) => row switch
+    {
+        2 => FrontEndMixer?.VagmVolumeSetting ?? _vagmVolumeWord,
+        3 => FrontEndMixer?.VoiceVolumeBase ?? _voiceVolumeWord,
+        _ => FrontEndMixer?.MusicVolume ?? _sfxVolumeWord,
+    };
+
+    private void SetVolumeWord(int row, int volume)
+    {
+        // func_800451F8/func_80045238/func_80045294 clamp to 0..0x7F; a host without a mixer keeps the
+        // same clamp in its own three words.
+        int clamped = volume < 0 ? 0 : volume > 0x7f ? 0x7f : volume;
+        switch (row)
+        {
+            case 2:
+                if (FrontEndMixer is null) _vagmVolumeWord = clamped; else FrontEndMixer.SetVagmVolumeSetting(clamped);
+                break;
+            case 3:
+                if (FrontEndMixer is null) _voiceVolumeWord = clamped; else FrontEndMixer.SetVoiceVolume(clamped);
+                break;
+            default:
+                if (FrontEndMixer is null) _sfxVolumeWord = clamped; else FrontEndMixer.SetSfxVolume(clamped);
+                break;
+        }
+    }
 
     /// <summary>Retail front-end menu SE ids (80078DD0.c:238-294, 8007C80C.c:59-74, FE.MIS D_800A18D0).</summary>
     public const byte MenuSoundMove = 0x46;
@@ -230,7 +331,7 @@ public sealed class MenuFlow
                 {
                     MenuSoundTriggered?.Invoke(MenuSoundConfirm);
                     pa.HandlePlayerJoinSelection(3, 0); pa.ActiveMenu = PrecinctAssaultMenus.Hub1P;
-                    pa.MenuDepth[0] = 0; Screen = MenuScreen.Hub; Selected = 0;
+                    pa.MenuDepth[0] = 0; Screen = MenuScreen.Hub; Selected = 0; HubRow = 0;
                 }
                 else if (Selected == 1 && key is >= 10 and <= 61)
                 {
@@ -253,15 +354,37 @@ public sealed class MenuFlow
                 }
                 else if (vertical != 0 || horizontal != 0)
                 {
+                    int step = (vertical != 0 ? vertical : horizontal) > 0 ? 1 : -1;
                     if (pa.MenuDepth[0] > 0)
                     {
-                        pa.HandleProfileListItem((vertical != 0 ? vertical : horizontal) > 0 ? 5 : 4);
+                        pa.HandleProfileListItem(step > 0 ? 5 : 4);
+                        MenuSoundTriggered?.Invoke(MenuSoundMove);
+                    }
+                    else
+                    {
+                        // The hub's command rows: func_800787D8 (gSelectEnabledMenuItem) steps the item
+                        // index of the active hub descriptor and wraps at both ends.
+                        int rows = HubRows.Length;
+                        HubRow = ((HubRow + step) % rows + rows) % rows;
                         MenuSoundTriggered?.Invoke(MenuSoundMove);
                     }
                 }
                 else if (accept)
                 {
                     MenuSoundTriggered?.Invoke(MenuSoundConfirm);
+                    if (pa.MenuDepth[0] == 0 && HubRow == HubOptionsRow)
+                    {
+                        // Row 1 of every hub table carries the audio descriptor D_800A3778 (+0x08 of the
+                        // row record, D_8009BE4C); gActivateMenuPanel (func_80078650) pushes it and runs
+                        // gInitOptionsScreen (func_8007D18C) as the new screen's init callback.
+                        EnterAudioPanel(); Screen = MenuScreen.Audio;
+                        break;
+                    }
+                    if (pa.MenuDepth[0] == 0 && HubRow != 0)
+                    {
+                        _out.WriteLine($"Not implemented: {HubRows[HubRow].Name}");
+                        break;
+                    }
                     int before = pa.PushedMenus.Count;
                     pa.HandleProfileListItem(3);
                     // A two-player session pushes Loadout2P (ConfirmLevel reads gGameSession +0x0C).
@@ -276,9 +399,29 @@ public sealed class MenuFlow
                     }
                 }
                 break;
+            case MenuScreen.Audio:
+                if (back)
+                {
+                    // gExitOptionsRestoreSound (gExitOptionsRestoreSound.c:53-56) stops the preview voice;
+                    // the snapshot restore at :47-52 is the cancel path, which this host does not port.
+                    MenuSoundTriggered?.Invoke(MenuSoundBack);
+                    LeaveAudioPanel();
+                    Screen = MenuScreen.Hub; AudioRow = 1;
+                }
+                else if (vertical != 0)
+                {
+                    AudioRow = (AudioRow - 1 + vertical + 3) % 3 + 1;
+                    MenuSoundTriggered?.Invoke(MenuSoundMove);
+                }
+                else if (horizontal != 0)
+                {
+                    // Left steps the selected word down and right steps it up (gHandleMusicPreviewMenu.c:92-116).
+                    HandleAudioPanelInput(horizontal < 0 ? AudioCommandVolumeDown : AudioCommandVolumeUp, 0);
+                }
+                break;
             case MenuScreen.Loadout:
                 if (pa.Session.Players == 2 && HandleCompetitiveLoadoutKey(key)) break;
-                if (back) { MenuSoundTriggered?.Invoke(MenuSoundBack); LastLoadErrorPath = null; Screen = MenuScreen.Hub; pa.ActiveMenu = pa.Session.Players == 2 ? PrecinctAssaultMenus.Hub2PSplit : PrecinctAssaultMenus.Hub1P; pa.ActivePlayer = 0; pa.MenuDepth[0] = 1; Selected = 0; }
+                if (back) { MenuSoundTriggered?.Invoke(MenuSoundBack); LastLoadErrorPath = null; Screen = MenuScreen.Hub; pa.ActiveMenu = pa.Session.Players == 2 ? PrecinctAssaultMenus.Hub2PSplit : PrecinctAssaultMenus.Hub1P; pa.ActivePlayer = 0; pa.MenuDepth[0] = 1; Selected = 0; HubRow = 0; }
                 else if (vertical != 0) { LastLoadErrorPath = null; Selected = (Selected + vertical + 4) % 4; MenuSoundTriggered?.Invoke(MenuSoundMove); }
                 else if (horizontal != 0 && Selected > 0)
                 {
@@ -370,7 +513,7 @@ public sealed class MenuFlow
             if (pa.PushedMenus.Count > before)
             {
                 pa.ActiveMenu = pa.PushedMenus[^1];
-                pa.MenuDepth[0] = 0; pa.ActivePlayer = 0; Screen = MenuScreen.Hub; Selected = 0;
+                pa.MenuDepth[0] = 0; pa.ActivePlayer = 0; Screen = MenuScreen.Hub; Selected = 0; HubRow = 0;
             }
             else pa.HandlePlayerJoinSelection(0, readyItem);
         }
@@ -469,6 +612,105 @@ public sealed class MenuFlow
             else MenuSoundTriggered?.Invoke(MenuSoundConfirm);
         }
         return true;
+    }
+
+    /// <summary>
+    /// gInitOptionsScreen (func_8007D18C, gInitOptionsScreen.c:52-82): snapshots the three volume words,
+    /// clears the preview handle and primes the track id with 0x47. The sound-mode snapshot, the toggle
+    /// label and the menu flag byte belong to the rows this host does not port.
+    /// </summary>
+    private void EnterAudioPanel()
+    {
+        AudioEntryVolumes = (VolumeWord(1), VolumeWord(2), VolumeWord(3));
+        _previewVoice = null;      // :63 - the C clears the word without stopping the voice
+        PreviewTrack = 0x47;       // :64
+        AudioStoredValue = 0;      // :66
+        AudioMenuState = 0;        // gInitMenuDescriptor.c:61
+        AudioRow = 1;
+    }
+
+    /// <summary>
+    /// The accepted exit of the audio panel: gExitOptionsRestoreSound stops the preview voice
+    /// (gExitOptionsRestoreSound.c:53-56) and leaves the three words as the player set them. The restore
+    /// branch at :47-52 belongs to the cancel path, which this host does not port.
+    /// </summary>
+    private void LeaveAudioPanel()
+    {
+        if (_previewVoice is null) return;
+        FrontEndMixer?.StopVoiceHandle(_previewVoice);
+        _previewVoice = null;
+    }
+
+    /// <summary>
+    /// gHandleMusicPreviewMenu (func_8007CACC, gHandleMusicPreviewMenu.c:77-160): the audio panel's
+    /// update callback. The body runs only in state 0, or state 1 with a zero arg1 (:86). The left bit
+    /// is tested first, so a frame with both bits steps the selected word down only (:92-116); the mode
+    /// switch then maps row 1 to preview track 0x4A, row 3 to 0x4B and every other row to a stop
+    /// (:117-158). The volume step happens before the preview branch, so a start or remix uses the new
+    /// word.
+    /// </summary>
+    /// <param name="flags">Command bits: <see cref="AudioCommandStore"/>,
+    /// <see cref="AudioCommandVolumeDown"/>, <see cref="AudioCommandVolumeUp"/>.</param>
+    /// <param name="arg1">Value stored under the store bit; also the state-1 gate operand.</param>
+    /// <returns>The flags argument, unmodified.</returns>
+    public int HandleAudioPanelInput(int flags, int arg1)
+    {
+        if ((flags & AudioCommandStore) != 0) AudioStoredValue = arg1;   // :83-85
+        if (AudioMenuState != 0 && !(AudioMenuState == 1 && arg1 == 0)) return flags;
+        int mode = AudioRow == 1 ? 1 : AudioRow == 3 ? 2 : 0;            // :87-91
+        if ((flags & AudioCommandVolumeDown) != 0) StepSelectedWord(-1);
+        else if ((flags & AudioCommandVolumeUp) != 0) StepSelectedWord(+1);
+        if (mode == 1) UpdatePreviewVoice(1, 0x4a);
+        else if (mode == 2) UpdatePreviewVoice(3, 0x4b);
+        else StopPreviewVoice();
+        return flags;
+    }
+
+    /// <summary>The three-way volume switch of gHandleMusicPreviewMenu.c:93-103 (down) and :105-115
+    /// (up): only the selected row's word moves, and its setter clamps it to 0..0x7F.</summary>
+    private void StepSelectedWord(int step)
+    {
+        switch (AudioRow)
+        {
+            case 1: SetVolumeWord(1, VolumeWord(1) + step); break;
+            case 2: SetVolumeWord(2, VolumeWord(2) + step); break;
+            case 3: SetVolumeWord(3, VolumeWord(3) + step); break;
+        }
+    }
+
+    /// <summary>
+    /// The preview branch of one volume row. A voice started for the other track is stopped first
+    /// (gHandleMusicPreviewMenu.c:118-122,136-140); a missing voice is allocated with
+    /// func_80046A58(volume, 10, 0, track) and started with func_80046E88, which records the track
+    /// (:124-132,142-150). A refused allocation returns with no handle and no track change. An existing
+    /// voice of this track is remixed in place with func_80047800 (:134,152).
+    /// </summary>
+    private void UpdatePreviewVoice(int row, byte track)
+    {
+        var mixer = FrontEndMixer;
+        if (mixer is null) return;
+        if (_previewVoice is not null && PreviewTrack != track)
+        {
+            mixer.StopVoiceHandle(_previewVoice);
+            _previewVoice = null;
+        }
+        if (_previewVoice is null)
+        {
+            _previewVoice = mixer.AllocVoiceForSoundId(VolumeWord(row), PreviewPriorityShift, 0, track);
+            if (_previewVoice is null) return;
+            mixer.PlaySoundIdOnVoice(_previewVoice, track);
+            PreviewTrack = track;
+            return;
+        }
+        mixer.UpdateVoiceMix(_previewVoice, VolumeWord(row));
+    }
+
+    /// <summary>gHandleMusicPreviewMenu.c:153-158: any other row stops the preview voice.</summary>
+    private void StopPreviewVoice()
+    {
+        if (_previewVoice is null) return;
+        FrontEndMixer?.StopVoiceHandle(_previewVoice);
+        _previewVoice = null;
     }
 
     internal void LeaveScene()
@@ -574,14 +816,36 @@ public sealed class MenuFlow
             }
             case MenuScreen.Hub:
             {
+                var rows = HubRows;
+                if (pa.MenuDepth[0] == 0)
+                {
+                    // The hub's command rows (D_8009BE28 / D_8009BDB8). Retail draws the level list
+                    // beside them, so the zone list stays the body of the panel below.
+                    var commands = rows.Select((row, i) => $"{(i == HubRow ? "> " : "")}{label(row.Id, row.Name)}").ToArray();
+                    return new MenuPanel(label(rows[HubRow].Id, rows[HubRow].Name), commands, HubRow,
+                        HubRow == 0 ? "ENTER: ACTIVATE MAP   ESC: BACK"
+                            : HubRow == HubOptionsRow ? "ENTER: OPEN OPTIONS   ESC: BACK"
+                            : "NOT IMPLEMENTED   ESC: BACK");
+                }
                 var entries = PrecinctAssaultData.PrecinctAssaultMissionList.Take(pa.ListCount).Select((r, i) =>
                 {
                     var rec = PrecinctAssaultData.MissionRecords[r];
                     ushort id = System.Buffers.Binary.BinaryPrimitives.ReadUInt16LittleEndian(rec.Raw.AsSpan(0x10));
-                    return $"{(i == pa.SelectedMission && pa.MenuDepth[0] > 0 ? "> " : "")}{label(id, rec.Name)}";
+                    return $"{(i == pa.SelectedMission ? "> " : "")}{label(id, rec.Name)}";
                 }).ToArray();
-                return new MenuPanel(label(0xbb8, "Select Zone"), entries, pa.SelectedMission,
-                    pa.MenuDepth[0] == 0 ? "ENTER: ACTIVATE MAP   ESC: BACK" : "ARROWS: CHANGE ZONE   ENTER: ACCEPT   ESC: BACK");
+                return new MenuPanel(label(rows[0].Id, rows[0].Name), entries, pa.SelectedMission,
+                    "ARROWS: CHANGE ZONE   ENTER: ACCEPT   ESC: BACK");
+            }
+            case MenuScreen.Audio:
+            {
+                // gDrawOptionsScreen (func_8007CFA0, gDrawOptionsScreen.c:40-58): the 0xFA0 heading over
+                // three gauges that read the live getters with the 0x7F limit. Retail draws the gauges
+                // unlabelled; the port numbers them by their item index and marks the selected row.
+                var entries = new List<string>();
+                for (int row = 1; row <= 3; row++)
+                    entries.Add($"{(row == AudioRow ? "> " : "")}{row}: {VolumeWord(row)}/127");
+                return new MenuPanel(label(0xfa0, "Volumes"), entries, AudioRow - 1,
+                    "ARROWS: SELECT / CHANGE   ESC: BACK");
             }
             case MenuScreen.Loadout:
             {
@@ -864,10 +1128,14 @@ public sealed class MenuFlow
     /// frame delta (gUpdateSoundVoiceAssignments.c:153-173, :216-225). The delta is carried like
     /// <see cref="Advance"/>'s frame clock and clamped by the mixer (0..0x12C); the scene's own frame
     /// loop runs that update on the level mixer, so a frame of the scene is not a front-end frame.
+    /// The audio panel's own update callback (the +0x0C slot gSetupFrontEndMenus.c:213 installs,
+    /// gHandleMusicPreviewMenu) runs once per front-end frame as well, with no command bits: a row
+    /// change ends or restarts the preview voice on the next frame even without input.
     /// </summary>
     public void AdvanceFrontEnd(double seconds)
     {
         if (Screen == MenuScreen.Scene || !double.IsFinite(seconds) || seconds <= 0) return;
+        if (Screen == MenuScreen.Audio) HandleAudioPanelInput(0, 0);
         _frontEndTickRemainder += seconds * RetailClock.TicksPerSecond;
         int frameTicks = (int)_frontEndTickRemainder;
         _frontEndTickRemainder -= frameTicks;
