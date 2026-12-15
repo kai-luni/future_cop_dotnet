@@ -1287,34 +1287,24 @@ public sealed partial class LevelScene
     }
 
     /// <summary>
-    /// The objective-label words command 0x61 arms in one player's control block (+0xA4 index,
-    /// +0xAE frames left). The other words of that command (+0xA6/+0xA7/+0xAA) belong to the chase
-    /// camera of the same <c>+0xAC</c> block and live in its <see cref="ChaseCameraState"/>.
-    /// <see cref="Owner"/> is the unit whose queue armed them; a replaced unit starts without a label.
-    /// </summary>
-    private struct HudLabelState
-    {
-        public int Index;
-        public int Ticks;
-        public PlayerUnit? Owner;
-    }
-
-    private HudLabelState _hudLabel;
-    private HudLabelState _secondHudLabel;
-
-    /// <summary>
     /// Player +0xA4/+0xAE of slot <paramref name="side"/> (<c>D_8009FA58[side]</c>'s control block):
-    /// the label index command 0x61 armed and the frames it stays up.
+    /// the label index and the timer the HUD gate reads (<c>gDrawInGameHud.c:204-208</c>). Both
+    /// words of the <c>+0xAC</c> control block live in the slot's chase-camera record:
+    /// <c>+0xA4</c> is its preset byte (<c>gUpdateChaseCamera.c:249</c>) and <c>+0xAE</c> its
+    /// cooldown word: spawn stores <c>900</c> (<c>gResetActorAndPlaceView.c:243,247</c>), Select
+    /// cycling restores <c>900</c> (<c>gUpdateChaseCamera.c:232-238</c>), command <c>0x61</c>
+    /// sets <c>900</c> and the camera step counts it down (<c>gDispatchQueuedPlayerCommands.c:94</c>,
+    /// <c>gUpdateChaseCamera.c:339-351</c>).
     /// </summary>
     public (int Index, int Ticks) HudLabel(int side)
     {
-        var (state, unit, camera) = side switch
+        var (unit, camera) = side switch
         {
-            0 => (_hudLabel, _playerUnit, ChaseCamera),
-            1 => (_secondHudLabel, _secondPlayerUnit, SecondChaseCamera),
-            _ => (default(HudLabelState), null, null),
+            0 => (_playerUnit, ChaseCamera),
+            1 => (_secondPlayerUnit, SecondChaseCamera),
+            _ => (null, null),
         };
-        return unit is not null && state.Owner == unit ? (camera!.State, state.Ticks) : default;
+        return unit is not null && camera is not null ? (camera.State, camera.Cooldown) : default;
     }
 
     /// <summary>
@@ -1339,24 +1329,19 @@ public sealed partial class LevelScene
     // gDispatchQueuedPlayerCommands (800585B8) runs inside each player entity's func_800588D4
     // (gUpdatePlayerEntity.c:213), followed by the +0xAE countdown of gUpdateChaseCamera (800569EC)
     // with the frame's elapsed retail ticks. Both players of D_8009FA58 carry their own words.
-    private void UpdateHudLabel(int elapsed)
+    private void UpdateHudLabel()
     {
         if (_purchasePads is not { } pads) return;
-        UpdateHudLabel(ref _hudLabel, _playerUnit, pads, _playerAim, elapsed, ChaseCamera);
+        UpdateHudLabel(_playerUnit, pads, _playerAim, ChaseCamera);
         // Each entity carries its own control block, so a queued 0x5F clears that player's own target
         // pointer (+0x6C) - P2's aim state, not P1's.
-        UpdateHudLabel(ref _secondHudLabel, _secondPlayerUnit, pads, _secondPlayerAim, elapsed, SecondChaseCamera);
+        UpdateHudLabel(_secondPlayerUnit, pads, _secondPlayerAim, SecondChaseCamera);
     }
 
-    private static void UpdateHudLabel(ref HudLabelState label, PlayerUnit? player, PurchasePadSystem pads,
-        PlayerAim? aim, int elapsed, ChaseCameraState camera)
+    private static void UpdateHudLabel(PlayerUnit? player, PurchasePadSystem pads,
+        PlayerAim? aim, ChaseCameraState camera)
     {
         if (player is null) return;
-        if (label.Owner != player)
-        {
-            label.Owner = player;
-            label.Index = label.Ticks = 0;
-        }
         if (pads.QueuedCommandCount(player) != 0)
         {
             var queue = pads.CommandQueueOf(player);
@@ -1378,14 +1363,16 @@ public sealed partial class LevelScene
                         queue.RemoveAt(i);
                         break;
                     case 0x61:
-                        label.Index = value;
-                        label.Ticks = 900;
-                        // :90-93 also writes +0xA4 (info->state, gUpdateChaseCamera.c:249) and the
+                        // :90-94 writes +0xA4 (info->state, gUpdateChaseCamera.c:249), the
                         // chase-camera words (+0xA6 current slot = 1, +0xA7 next slot = 1, +0xAA
-                        // blocked-view timer = 0). The camera step that runs later in this same
-                        // frame (gUpdatePlayerEntity.c:213 dispatch before :292 camera) reads them.
+                        // blocked-view timer = 0) and the +0xAE timer = 900, which is the camera
+                        // cooldown word the HUD label gates on (gDrawInGameHud.c:204-208). The
+                        // camera step that runs later in this same frame (gUpdatePlayerEntity.c:213
+                        // dispatch before :292 camera) reads all of them and counts +0xAE down
+                        // (gUpdateChaseCamera.c:339-351).
                         camera.State = value;
                         camera.ArmCommandWords();
+                        camera.Cooldown = 900;
                         queue.RemoveAt(i);
                         break;
                     default:
@@ -1394,11 +1381,8 @@ public sealed partial class LevelScene
                 }
             }
         }
-        // gUpdateChaseCamera.c:341-350: the gate reads the stored s16 word (+0xAE is s16,
-        // gDrawInGameHud.c:12), the decrement subtracts the frame delta from (u16)cooldown,
-        // and the store writes only the low 16 bits back. An overshooting delta therefore
-        // stores the wrapped word, not the full negative int; the HUD reads it as s16.
-        if (label.Ticks > 0) label.Ticks = unchecked((short)((ushort)label.Ticks - elapsed));
+        // The +0xAE countdown itself belongs to the camera (gUpdateChaseCamera.c:339-351, see
+        // ChaseCameraState.StepTransform), which runs later in this frame after the command pass.
     }
 
     public RadarReference? HudPartner(int side)
@@ -3443,7 +3427,7 @@ public sealed partial class LevelScene
         try
         {
         _walkerWorld.Pads[0] = pad;
-        UpdateHudLabel(soloFrameDelta ?? steps * RetailClock.LocomotionTicks);
+        UpdateHudLabel();
         // func_800588D4:259 runs the player unit update, not the bare walker: func_80055988 applies the
         // position shift, the L1+R1 form change, the control masks, and then dispatches to the walker
         // or the hover integrator by the form. The trigger below reads the pad word it masks in place.
