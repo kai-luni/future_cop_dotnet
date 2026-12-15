@@ -479,6 +479,10 @@ public sealed partial class LevelScene
     // gGameSession->unk5C != 0 (session.Split != 0): blocks shared co-op resupply gauges and halves
     // player-damage camera shake (gApplyPlayerHealthDamage.c:126-128).
     private bool _sharedResupplyGaugesBlocked;
+    // gGameSession->unk5C (session.Split): 1 in Precinct Assault (gSelectPrecinctAssault1P.c:57,
+    // gSelectPrecinctAssault2P.c:52), 0 in Crime War (gSelectCrimeWar2P.c:54). Defaults to 1 so
+    // direct EnableObjectives() / EnableFiring() callers without a session keep the PA score block.
+    private int _sessionMode = 1;
     private readonly Dictionary<WeaponPickup, LiveEntity> _pickupEntities = new();
     private bool _pickupsBoundToCsac;
 
@@ -589,6 +593,9 @@ public sealed partial class LevelScene
                 weapons.Equip(session.Loadout.Take(WeaponSlots.Count).Select(id => (byte)id).ToArray(), difficulty);
                 _secondLoadout = session.Loadout.Skip(WeaponSlots.Count).Select(id => (byte)id).ToArray();
                 _sharedResupplyGaugesBlocked = session.Split != 0;
+                // gGameSession->unk5C: 0 in Crime War (gSelectCrimeWar2P.c:54) shows the 2P partner
+                // radar line (gDrawRadarMarkers.c:114) and hides the PA score block (gDrawInGameHud.c:213).
+                _sessionMode = session.Split;
             }
             _pickups = new PickupItems(_pickupField,
                 PlayerResupplyState.ForWalker(weapons.Slots, () => PlayerUnit?.Health ?? 0,
@@ -1300,13 +1307,13 @@ public sealed partial class LevelScene
     /// </summary>
     public (int Index, int Ticks) HudLabel(int side)
     {
-        var (state, unit) = side switch
+        var (state, unit, camera) = side switch
         {
-            0 => (_hudLabel, _playerUnit),
-            1 => (_secondHudLabel, _secondPlayerUnit),
-            _ => (default(HudLabelState), null),
+            0 => (_hudLabel, _playerUnit, ChaseCamera),
+            1 => (_secondHudLabel, _secondPlayerUnit, SecondChaseCamera),
+            _ => (default(HudLabelState), null, null),
         };
-        return unit is not null && state.Owner == unit ? (state.Index, state.Ticks) : default;
+        return unit is not null && state.Owner == unit ? (camera!.State, state.Ticks) : default;
     }
 
     /// <summary>
@@ -1372,10 +1379,11 @@ public sealed partial class LevelScene
                     case 0x61:
                         label.Index = value;
                         label.Ticks = 900;
-                        // :91-93 also arms the chase-camera words of the same control block
-                        // (+0xA6 current slot = 1, +0xA7 next slot = 1, +0xAA blocked-view timer = 0).
-                        // The camera step that runs later in this same frame
-                        // (gUpdatePlayerEntity.c:213 dispatch before :292 camera) reads them.
+                        // :90-93 also writes +0xA4 (info->state, gUpdateChaseCamera.c:249) and the
+                        // chase-camera words (+0xA6 current slot = 1, +0xA7 next slot = 1, +0xAA
+                        // blocked-view timer = 0). The camera step that runs later in this same
+                        // frame (gUpdatePlayerEntity.c:213 dispatch before :292 camera) reads them.
+                        camera.State = value;
                         camera.ArmCommandWords();
                         queue.RemoveAt(i);
                         break;
@@ -2816,7 +2824,7 @@ public sealed partial class LevelScene
     public HudSession ScoreSession(HudSession session)
     {
         if (_objectives is not { } field) return session;
-        session = session with { Mode = 1, Score0 = field.Score.Score[0], Score1 = field.Score.Score[1] };
+        session = session with { Mode = _sessionMode, Score0 = field.Score.Score[0], Score1 = field.Score.Score[1] };
         if (_purchasePads?.VmState.GameSession is not { Length: > 34 } words) return session;
         return session with
         {
