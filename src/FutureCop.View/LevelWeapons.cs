@@ -233,7 +233,7 @@ public sealed class LevelWeapons
     /// <remarks>
     /// Derivation (tACT 0x44a, slot 1 of the boot loadout; all values position units, and the words
     /// are the registry copy the load rule of gScaleDefinitionSubrecordFields.c:33-36 leaves behind,
-    /// see docs/todo/254):
+    /// run on both halves by gRegistryLoad.c:85-86):
     /// <list type="bullet">
     /// <item>start speed unk84 = def + 0x12 &lt;&lt; 1 = 27 &lt;&lt; 1 = 54, because the scaled alternate
     /// word def + 0x14 = (122 &lt;&lt; 8) / 300 = 104 is set (func_8005E47C: args.unk2C,

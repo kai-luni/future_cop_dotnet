@@ -328,9 +328,10 @@ public sealed class TurretLifecycleTests
             // Every locomotion step snaps the placed walker to the ground and turns it, so the
             // stance is restored before each trigger frame. The walker also stands in the gun's own
             // fire for the whole engagement: with the load-scaled speed pair (def + 0x12 = 27, see
-            // docs/todo/254) one 19456-unit flight takes eleven frames instead of the two of the raw
-            // file word, so the 21 hits of this loop outlast the player's health bar. This helper
-            // covers the turret's retirement, not player survival, so the health bar is refilled.
+            // gScaleDefinitionSubrecordFields.c:33) one 19456-unit flight takes eleven frames
+            // instead of the two of the raw file word, so the 21 hits of this loop outlast the
+            // player's health bar. This helper covers the turret's retirement, not player survival,
+            // so the health bar is refilled.
             RestoreStance(scene.Walker!, turret, linked);
             if (scene.PlayerUnit is { } player) player.Health = player.MaxHealth;
             scene.HeldPadWord = Fire;
