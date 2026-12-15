@@ -82,6 +82,10 @@ public sealed class MenuFlow
     public int Selected { get; private set; }
     private int _secondSelected;
     public string PlayerName { get; private set; } = "PLAYER";
+    /// <summary>Retail name cells (D_800A3928 + player * 8): eight glyph indices into
+    /// <see cref="NameEntryGlyphs.Alphabet"/>, padded with the space glyph
+    /// (gHandleNameEntryGrid.c:94-105, gEncodeNameToGlyphs.c:34-52).</summary>
+    private readonly byte[] _nameCells = new byte[NameEntryGlyphs.CellCount];
     /// <summary>The running mech preview when <see cref="SceneKind.Wireframe"/> was chosen.</summary>
     public WireframeScene? Preview { get; private set; }
     /// <summary>The running level when <see cref="SceneKind.Level"/> was chosen.</summary>
@@ -134,6 +138,7 @@ public sealed class MenuFlow
                                                     ?? Directory.GetCurrentDirectory())
                             ?? Directory.GetCurrentDirectory(), "PA");
         FrontEnd.Session.PlayerOption = FrontEnd.Session.PlayerOption2 = 1;
+        BeginNameEdit();
         for (int p = 0; p < 2; p++)
         {
             FrontEnd.Session.Loadout[p * 3] = 0;
@@ -213,9 +218,14 @@ public sealed class MenuFlow
             case MenuScreen.Setup:
                 if (pa.Session.Players == 2 && HandleCompetitiveSetupKey(key)) break;
                 if (back) { MenuSoundTriggered?.Invoke(MenuSoundBack); Screen = MenuScreen.Main; Selected = 0; }
-                else if (vertical != 0) { Selected = (Selected + vertical + 3) % 3; MenuSoundTriggered?.Invoke(MenuSoundMove); }
+                else if (vertical != 0)
+                {
+                    Selected = (Selected + vertical + 3) % 3;
+                    if (Selected == 1) BeginNameEdit();
+                    MenuSoundTriggered?.Invoke(MenuSoundMove);
+                }
                 else if (Selected == 2 && horizontal != 0) { pa.PlayerSelection = (pa.PlayerSelection + (horizontal > 0 ? -1 : 1) + 3) % 3; MenuSoundTriggered?.Invoke(MenuSoundChange); }
-                else if (Selected == 1 && key == KeyBackspace && PlayerName.Length > 0) PlayerName = PlayerName[..^1];
+                else if (Selected == 1 && key == KeyBackspace) DeleteNameCharacter();
                 else if (accept && Selected == 0)
                 {
                     MenuSoundTriggered?.Invoke(MenuSoundConfirm);
@@ -225,7 +235,7 @@ public sealed class MenuFlow
                 else if (Selected == 1 && key is >= 10 and <= 61)
                 {
                     char ch = KeyName(key);
-                    if (ch != '\0' && PlayerName.Length < 12) PlayerName += ch;
+                    if (ch != '\0') TypeNameCharacter(ch);
                 }
                 break;
             case MenuScreen.Hub:
@@ -340,6 +350,7 @@ public sealed class MenuFlow
         {
             row = (row + vertical + 3) % 3;
             if (player == 0) Selected = row; else _secondSelected = row;
+            if (player == 0 && row == 1) BeginNameEdit();
             pa.SetMenuByte(pa.ActiveMenu + (uint)player, (byte)(readyItem + row));
             // gUpdateAndDrawFrontEndMenu.c:308-365 invokes the Ready item's draw callback.
             pa.HandlePlayerJoinSelection(0, readyItem);
@@ -363,13 +374,50 @@ public sealed class MenuFlow
             }
             else pa.HandlePlayerJoinSelection(0, readyItem);
         }
-        else if (player == 0 && row == 1 && key == KeyBackspace && PlayerName.Length > 0) PlayerName = PlayerName[..^1];
+        else if (player == 0 && row == 1 && key == KeyBackspace) DeleteNameCharacter();
         else if (player == 0 && row == 1 && key is >= 10 and <= 61)
         {
             char ch = KeyName(key);
-            if (ch != '\0' && PlayerName.Length < 12) PlayerName += ch;
+            if (ch != '\0') TypeNameCharacter(ch);
         }
         return true;
+    }
+
+    /// <summary>
+    /// gHandleNameEntryGrid.c:99-105: entering the name edit session encodes the stored name into
+    /// the eight cells (gEncodeNameToGlyphs, 8007A9D0), padding with the space glyph.
+    /// </summary>
+    private void BeginNameEdit() => NameEntryGlyphs.Encode(PlayerName, _nameCells, NameEntryGlyphs.Alphabet);
+
+    /// <summary>
+    /// The stored name is the decode of the cells (gDecodeGlyphsToName, 8007AA9C): trailing space
+    /// glyphs drop out and an all-blank name becomes one space (gDecodeGlyphsToName.c:34-46).
+    /// The prototype has no glyph cursor, so every edit re-derives the name retail decodes when the
+    /// edit session closes.
+    /// </summary>
+    private void CommitNameEdit() => PlayerName = NameEntryGlyphs.Decode(_nameCells, NameEntryGlyphs.Alphabet);
+
+    /// <summary>
+    /// Keyboard entry of the name row: retail edits eight glyph cells
+    /// (gHandleNameEntryGrid.c:97,104), so a ninth character has no cell and characters outside the
+    /// 64-entry table (gInitNameEntryAlphabet.c:34-35) are not stored.
+    /// </summary>
+    private void TypeNameCharacter(char ch)
+    {
+        int cell = NameEntryGlyphs.UsedCells(_nameCells, NameEntryGlyphs.Alphabet);
+        int glyph = NameEntryGlyphs.IndexOfGlyph((byte)ch, NameEntryGlyphs.Alphabet);
+        if (cell >= _nameCells.Length || glyph < 0) return;
+        _nameCells[cell] = (byte)glyph;
+        CommitNameEdit();
+    }
+
+    /// <summary>Backspace clears the last written cell; the decode then drops its padding.</summary>
+    private void DeleteNameCharacter()
+    {
+        int cell = NameEntryGlyphs.UsedCells(_nameCells, NameEntryGlyphs.Alphabet);
+        if (cell == 0) return;
+        _nameCells[cell - 1] = (byte)NameEntryGlyphs.IndexOfGlyph(0x20, NameEntryGlyphs.Alphabet);
+        CommitNameEdit();
     }
 
     private void ResetLoadoutFocus()

@@ -14,7 +14,8 @@ namespace FutureCop.Assets.Tests;
 /// </summary>
 public class MenuFlowTests
 {
-    private const uint Up = 111, Down = 116, Left = 113, Right = 114, Enter = 36, Escape = 9, Q = 24;
+    private const uint Up = 111, Down = 116, Left = 113, Right = 114, Enter = 36, Escape = 9, Q = 24,
+        Backspace = 22, W = 25, E = 26, R = 27, T = 28, Y = 29, U = 30, I = 31, O = 32;
 
     private static string? FrontEndPath()
     {
@@ -1004,6 +1005,41 @@ public class MenuFlowTests
         flow.HandleKey(Q);
         Assert.Equal(MenuScreen.Setup, flow.Screen);
         Assert.Equal("PLAYERQ", flow.PlayerName);
+    }
+
+    // gHandleNameEntryGrid.c:94-105 (8007ABBC) encodes into and decodes from eight glyph cells
+    // (gEncodeNameToGlyphs.c:34-52, gDecodeGlyphsToName.c:34-46) with the 64-entry table of
+    // gInitNameEntryAlphabet.c:34-35, so a ninth name character has no cell.
+    [Fact]
+    public void SetupNameRowHoldsEightRetailGlyphs()
+    {
+        var flow = new MenuFlow("/nonexistent/CW/FE.MIS", SceneKind.Level, TextWriter.Null, TextWriter.Null);
+        flow.HandleKey(Down); flow.HandleKey(Down); flow.HandleKey(Enter);
+        Assert.Equal(MenuScreen.Setup, flow.Screen);
+        flow.HandleKey(Down);                                  // name row
+        for (int i = 0; i < "PLAYER".Length; i++) flow.HandleKey(Backspace);
+        Assert.Equal(" ", flow.PlayerName);   // gDecodeGlyphsToName.c:43-45: a blank name is one space
+
+        foreach (uint key in new[] { Q, W, E, R, T, Y, U, I, O }) flow.HandleKey(key);
+        Assert.Equal("QWERTYUI", flow.PlayerName);
+        Assert.Contains("Name: QWERTYUI", flow.Panel((_, fallback) => fallback)!.Entries);
+
+        flow.HandleKey(Backspace);
+        Assert.Equal("QWERTYU", flow.PlayerName);
+        flow.HandleKey(O);
+        Assert.Equal("QWERTYUO", flow.PlayerName);
+
+        flow.HandleKey(Up);                                    // Ready row, then reopen the name row
+        flow.HandleKey(Down);
+        Assert.Equal("QWERTYUO", flow.PlayerName);
+        Assert.Contains("Name: QWERTYUO", flow.Panel((_, fallback) => fallback)!.Entries);
+
+        flow.HandleKey(Up); flow.HandleKey(Enter);             // zone list
+        Assert.Equal(MenuScreen.Hub, flow.Screen);
+        flow.HandleKey(Escape);
+        Assert.Equal(MenuScreen.Setup, flow.Screen);
+        flow.HandleKey(Down);
+        Assert.Equal("QWERTYUO", flow.PlayerName);
     }
 
     [Fact]
