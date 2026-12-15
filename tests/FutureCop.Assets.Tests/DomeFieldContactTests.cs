@@ -1,3 +1,4 @@
+using FutureCop.Assets;
 using FutureCop.Game;
 using FutureCop.Game.Mech;
 using FutureCop.View;
@@ -427,6 +428,77 @@ public sealed class DomeFieldContactTests
     }
 
     /// <summary>
+    /// The facing test of gTakeArmedLobePoint.c:64-66 measures the candidate's instance origin
+    /// <c>+0x50/+0x54/+0x58</c>, not the <c>+0x5C</c> collision centre the narrow phase of
+    /// gUpdateDomeFieldEffect.c:315-317 reads. The candidates here carry the pose a model instance
+    /// with a non-zero frame centre binds (<see cref="CollisionCoord.FromModel"/>), so origin and
+    /// centre sit apart and the two readings disagree: the one whose origin is behind the owner is
+    /// rejected although its centre is in front, and the one whose origin is in front is accepted
+    /// although its centre is behind. Both sit at 0x4600 from the field centre, outside the narrow
+    /// phase of the first field update, so each reaches the check block through the
+    /// <c>goto check</c> of :348.
+    /// </summary>
+    [ConftFact]
+    public void ArmedLobeFacingTestMeasuresTheOriginNotTheCollisionCentre()
+    {
+        var model = new MisFile(LevelSceneRetirementTests.FindMission()!).Models
+            .First(m => m.FrameBounds.Count > 0);
+
+        // Walker faces +x (NewScene), the lobe offset a fresh lobe of :58-62 points along it.
+        var rejected = RunArmedField(model, originOffset: -0x2000, centreOffset: 0x4600);
+        Assert.Empty(ArmedSprites(rejected.Weapons));        // :64-69 rejects the point
+        Assert.Empty(rejected.Candidate.Hits);                // and :377 keeps the message back
+
+        var accepted = RunArmedField(model, originOffset: 0x2000, centreOffset: -0x4600);
+        var sprites = ArmedSprites(accepted.Weapons);
+        Assert.Equal(12, sprites.Length);                     // one per armed lobe, as in :370-376
+        Assert.NotEmpty(accepted.Candidate.Hits);             // :375 goto send
+        // The far end stays the candidate's attached +0x5C centre (gAllocAttachedEffectNode,
+        // :373), which is the record the facing test no longer measures.
+        var centre = (accepted.Candidate.Coord!.Value.X, accepted.Candidate.Coord.Value.Y,
+            accepted.Candidate.Coord.Value.Z);
+        Assert.All(sprites, arc => Assert.Equal(centre, arc.End));
+    }
+
+    /// <summary>
+    /// One armed field update against a candidate whose origin is displaced from its +0x5C centre.
+    /// Returns the weapons block after the field update so the caller can read the ribbons.
+    /// </summary>
+    private static (LevelWeapons Weapons, DomeCandidate Candidate) RunArmedField(Model model,
+        int originOffset, int centreOffset)
+    {
+        var scene = NewScene(out var weapons, out var walker);
+        weapons.Equip(new byte[] { 0x05, 1, 0 });
+        weapons.Random = () => 7u;                     // arms every lobe that steps (:94)
+        weapons.Slots.Reserve[0] = 9999;                // gWeaponEffectUpdate.c:82-84
+        var candidate = new DomeCandidate(9415, walker.X + centreOffset, walker.Y, walker.Z, kind: 2,
+            origin: (walker.X + originOffset, walker.Y, walker.Z, model));
+        scene.Entities!.Spawn(candidate);
+
+        scene.AdvanceSoloFrame(RetailClock.TicksPerFrame, 1, WeaponInput.PrimaryMask, AnalogPad.Digital);
+        var block = weapons.DomePool.Find(weapons.Slots)!;
+        Assert.True(block.Armed);
+        Assert.Equal(0, block.Radius);                 // :385-388, the unarmed field of the press
+
+        // :314 keeps the centre inside the broad phase and :332-340 rejects it on this frame, so the
+        // candidate is one the narrow phase misses and the check block of :369 is still reached.
+        long dx = unchecked(candidate.Coord!.Value.X - walker.X);
+        long dy = unchecked(candidate.Coord.Value.Y - (walker.Y + 0x1000));
+        long dz = unchecked(candidate.Coord.Value.Z - walker.Z);
+        Assert.True(Math.Abs(dx) < block.ContactLimit * 16);
+        int dist = (int)(((dx >> 4) * (dx >> 4)) >> 12) + (int)(((dy >> 4) * (dy >> 4)) >> 12)
+            + (int)(((dz >> 4) * (dz >> 4)) >> 12);
+        int threshold = (0x400 * 0x400) >> 12;         // (candidate radius + 0) * candidate radius
+        Assert.True(dist >= threshold, $"distance {dist} of {threshold} did not miss the narrow phase");
+
+        scene.AdvanceSoloFrame(RetailClock.TicksPerFrame, 1, 0, AnalogPad.Digital);
+        return (weapons, candidate);
+    }
+
+    private static RibbonBeam[] ArmedSprites(LevelWeapons weapons) => weapons.BeamPrimitives
+        .OfType<RibbonBeam>().Where(arc => arc.Params == BeamGeometry.ArmedLobeParams).ToArray();
+
+    /// <summary>
     /// The reachability search of the armed state: gWeaponEffectUpdate.c:78-88 reads the dome slot's
     /// <c>+0x8A</c> reserve word, which gResetPlayerWeaponLoadout copies from the record's second
     /// ammunition half (<c>AmmoB</c>). No kind-13 record of the five shipped Precinct Assault missions
@@ -456,7 +528,10 @@ public sealed class DomeFieldContactTests
     /// <summary>
     /// A candidate of the entity list with the words the contact walk reads: a positive runtime id,
     /// the kind byte +0x16 (5 by default, i.e. outside the 2/7/0xF random-damage branch of :352-365)
-    /// and the +0x5C centre with its +0x6E radius.
+    /// and the +0x5C centre with its +0x6E radius. <paramref name="origin"/> binds the instance pose
+    /// the way <see cref="CollisionCoord.FromModel"/> does: its translation is obj+0x50/+0x54/+0x58,
+    /// so the origin and the +0x5C centre can sit apart, as they do for a candidate whose frame
+    /// centre is not zero.
     /// </summary>
     private sealed class DomeCandidate : LiveEntity
     {
@@ -466,7 +541,8 @@ public sealed class DomeFieldContactTests
 
         internal List<DirectHit> Hits { get; } = new();
 
-        internal DomeCandidate(int recordId, int x, int y, int z, int kind = 5)
+        internal DomeCandidate(int recordId, int x, int y, int z, int kind = 5,
+            (int X, int Y, int Z, Model Model)? origin = null)
         {
             _recordId = recordId;
             _x = x;
@@ -476,6 +552,18 @@ public sealed class DomeFieldContactTests
             Health = 1000;
             MaxHealth = 1000;
             Coord = new CollisionCoord(x, y, z, 0x400, 0, 0);
+            if (origin is { } pose)
+            {
+                // obj+0x50 is the origin the pose carries; the record keeps the +0x5C centre.
+                _x = pose.X;
+                _y = pose.Y;
+                _z = pose.Z;
+                Coord = Coord.Value with
+                {
+                    PartPose = new ModelPartPose(pose.Model, 0,
+                        new Gte.Mat(ModelPartPose.Identity, pose.X, pose.Y, pose.Z)),
+                };
+            }
         }
 
         public override int RecordId => _recordId;

@@ -8,7 +8,8 @@ shipped data (4) or dead by class (5), and item 6's readers are reached but ask 
 negative radius. The reachability conditions are now assertions rather than prose
 (`NoShippedKind13RecordOpensTheArmedLobeSpriteGate`,
 `NoShippedAttachmentColumnSpawnsTheEmitterKind`,
-`NoShippedWeaponCellEventReachesTheGroundMarkerField`).
+`NoShippedWeaponCellEventReachesTheGroundMarkerField`). Round 4 (`task/1218-252-fix`) corrected the
+armed-lobe facing test of that sprite to the candidate's instance origin, the PR #74 review finding.
 
 ## Problem
 
@@ -94,7 +95,12 @@ condition that decides whether a record ever reaches them.
   the field matrix and added to the centre, with the facing test of `:63-70` skipped while bit 2 of
   the dome mesh's `+0x18` is set) and draws a `gCreateRibbonBeam(node, gAllocAttachedEffectNode
   (cand, 0, -1, 0, 0x18, 0), 0x20, 1, 0x7F, 0x7F, 0xFF, 0x2AA, 0x4000, -0x3000, 0, 0, 0, 1)` from
-  that point to the candidate's `+0x5C` centre, then falls through to `send`. `notified` is *not*
+  that point to the candidate's `+0x5C` centre, then falls through to `send`. The vector of the
+  facing test is the candidate's instance position `+0x50/+0x54/+0x58` (`gTakeArmedLobePoint.c:64-66`;
+  `gInitObjectFromDef.c:208` names `+0x50` the object position and `+0x5C` its transform
+  destination), i.e. two different records are involved: the origin decides the facing test, the
+  `+0x5C` centre is the ribbon's far end, since `gAllocAttachedEffectNode.c:62-66` takes
+  `owner->coord` (obj `+0x28`, whose position word is `+0x5C`). `notified` is *not*
   cleared on that path, so the branch repeats until no lobe is armed or the facing test rejects; the
   first candidate clearing the check block without a sprite sets it to 0 for the rest of the walk,
   and `:379-384` clears all twelve armed bits when no candidate reaches the block at all. The flag
@@ -304,6 +310,30 @@ Branch `task/1218-252` (base `dd4354b`), item 3's armed-lobe sprite and the bloc
   check` of `:348` back to `continue` (1 failed / 8 passed,
   `ArmedLobeSpriteFiresForACandidateTheNarrowPhaseRejects`). Green at the restored head: Assets
   5208 / 0 / 0, exit 0; Gpu 144 / 0 / 0, exit 0.
+
+Branch `task/1218-252-fix` (base `4fc87e1`), the PR #74 review of that sprite: the facing test must
+measure the candidate's instance origin, not its collision centre.
+
+- `src/FutureCop.View/BeamGeometry.cs`: `DomeLobeField.TakeArmedLobePoint` takes the candidate's
+  instance origin as `originX/originY/originZ` for the dot test of `:64-66` (the `target*` triple
+  that carried the `+0x5C` centre is gone) and states origin-for-facing / `+0x5C`-for-endpoint in its
+  summary and parameter docs.
+- `src/FutureCop.View/LevelWeapons.cs`: `InstanceOrigin` - the origin the coord record carries beside
+  its `+0x5C` centre, i.e. the translation of the instance pose `CollisionCoord.FromModel` binds
+  (`ModelPartPose` is "instance frame and origin, not the coarse box centre"); a record without a
+  pose answers the `GroundPosition` x/z of obj `+0x50/+0x58` and its own y. It feeds the facing test
+  of the check block, while the ribbon keeps ending on `coord.X/Y/Z` (`:373`).
+- `tests/FutureCop.Assets.Tests/DomeFieldContactTests.cs`:
+  `ArmedLobeFacingTestMeasuresTheOriginNotTheCollisionCentre` - two production-frame candidates whose
+  pose origin and `+0x5C` centre sit on opposite sides of the owner at the same 0x4600 distance
+  (outside the narrow phase of the first field update, so both take the `goto check` of `:348`): the
+  one whose origin is behind gets no ribbon of `ArmedLobeParams` and no message, the one whose origin
+  is in front gets twelve ribbons ending on its centre and the `goto send` of `:375`. `DomeCandidate`
+  gained the optional `(X, Y, Z, Model)` origin that binds the pose.
+- Red/green: the pre-fix argument (`coord.X/Y/Z` for the facing test) fails the new test
+  (`Assert.Empty()`: twelve `ArmedLobeParams` ribbons for the origin-behind candidate) - 1 failed /
+  9 passed of the class; restored byte-identically (`sha256sum`), rebuilt, green. Full Assets
+  5244 / 0 / 0, exit 0; Gpu 144 / 0 / 0, exit 0.
 
 ## Open
 

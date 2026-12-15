@@ -645,7 +645,10 @@ public sealed class LevelWeapons
     /// the narrow phase accepts and, through the <c>goto check</c> of :348, the first one it rejects -
     /// and while bit 2 of the block's flags is set it takes the first armed lobe with
     /// gTakeArmedLobePoint (func_8005CED4) and draws a gCreateRibbonBeam from that lobe point to the
-    /// candidate's +0x5C centre, then falls through to the message of :350-368 (<c>goto send</c>).
+    /// candidate's +0x5C centre, then falls through to the message of :350-368 (<c>goto send</c>). The
+    /// facing test of :64-69 inside that call measures the candidate's instance origin
+    /// <c>+0x50/+0x54/+0x58</c> (see <see cref="InstanceOrigin"/>), while the ribbon's far end stays
+    /// the attached <c>+0x5C</c> centre of :373.
     /// The successful path does not clear <c>notified</c>, so the branch repeats over the armed lobes
     /// of the frame and only a check block that finds no lobe to take sets the flag to 0 for the rest
     /// of the walk; when no candidate reaches the block at all, :379-384 disarms every lobe. The gate
@@ -684,6 +687,7 @@ public sealed class LevelWeapons
             if (EntityCommandDispatch.TeamOf(candidate) == OwnerTeam) continue;              // :308
             if ((candidate.Flags & 0x01000084) != 0) continue;                                // :311
             if (candidate.PairCoord is not { } coord) continue;
+            var origin = InstanceOrigin(candidate, coord);                                   // :64-66
             int dx = unchecked(coord.X - centreX), dy = unchecked(coord.Y - centreY),
                 dz = unchecked(coord.Z - centreZ);
             if (Math.Abs(dx) >= limit || Math.Abs(dy) >= limit || Math.Abs(dz) >= limit) continue;
@@ -723,9 +727,11 @@ public sealed class LevelWeapons
             // block itself is allocated per owner, so this holds whenever one is armed).
             if (block.Armed && notified && body is { } owner && _domeLobes is { } lobes
                 && lobes.TakeArmedLobePoint(block.Radius, owner.Basis, centreX, centreY,
-                    centreZ, meshFlags, coord.X, coord.Y, coord.Z, out var lobePoint))
+                    centreZ, meshFlags, origin.X, origin.Y, origin.Z, out var lobePoint))
             {
-                // :372-374: the ribbon from the lobe point to the candidate's attached centre.
+                // :372-374: the ribbon from the lobe point to the candidate's attached centre, which
+                // gAllocAttachedEffectNode takes from the +0x28 coord block, i.e. +0x5C - not the
+                // instance origin the facing test just measured.
                 _domeArcs.Add(new LiveDomeArc(
                     BeamGeometry.ArmedLobeBeam(lobePoint, (coord.X, coord.Y, coord.Z), Random), 0));
                 damage = candidate.DispatchType is 2 or 7 or 0x0F
@@ -737,6 +743,25 @@ public sealed class LevelWeapons
         }
         // :379-384: no candidate of the frame reached the check block, so no lobe is armed.
         if (notified) _domeLobes?.ClearArmedLobes();
+    }
+
+    /// <summary>
+    /// The candidate's instance position <c>+0x50/+0x54/+0x58</c> that the facing test of
+    /// gTakeArmedLobePoint.c:64-66 measures - not the <c>+0x5C/+0x60/+0x64</c> collision centre the
+    /// narrow phase of gUpdateDomeFieldEffect.c:315-317 uses. Retail keeps the origin at +0x50
+    /// (gInitObjectFromDef.c:208) and writes the transformed frame centre to +0x5C. The port binds the
+    /// origin as the translation of the instance pose beside the centre
+    /// (<see cref="CollisionCoord.FromModel"/>, <see cref="ModelPartPose"/>); a record without a pose
+    /// has no separate centre, so its x/z are the position <see cref="LiveEntity.GroundPosition"/>
+    /// reports of +0x50/+0x58 and its y the one the record was built from.
+    /// </summary>
+    /// <param name="candidate">The candidate whose origin the test needs.</param>
+    /// <param name="coord">The +0x5C record the narrow phase measured, which carries the origin.</param>
+    private static (int X, int Y, int Z) InstanceOrigin(LiveEntity candidate, CollisionCoord coord)
+    {
+        if (coord.PartPose is { } pose) return (pose.Matrix.Tx, pose.Matrix.Ty, pose.Matrix.Tz);
+        var (x, z) = candidate.GroundPosition;
+        return (x, coord.Y, z);
     }
 
     /// <summary>
