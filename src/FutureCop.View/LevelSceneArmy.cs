@@ -1,3 +1,4 @@
+using FutureCop.Assets;
 using FutureCop.Game;
 using FutureCop.Game.Mech;
 
@@ -152,6 +153,17 @@ public sealed partial class LevelScene
                 if (entity is CactLinkedPropEntity cact && cact.RuntimeId != 0
                     && ReferenceEquals(cact.Placement.Slot, slot))
                     return UnitPartVertex(cact, slot.Part23);
+                if (entity is CactClassFiveEntity c5 && c5.RuntimeId != 0
+                    && c5.ArmyHandler is { } handler && ReferenceEquals(handler.Slot, slot))
+                {
+                    if (c5.Model is { } model)
+                    {
+                        int frame = Math.Max(0, (int)(c5.Animation?.Frame ?? 0));
+                        return PointVertex(model, frame, slot.Part23,
+                            new Gte.Mat(c5.Basis, c5.X, c5.Y, c5.Z), (c5.X, c5.Y, c5.Z));
+                    }
+                    return (c5.X, c5.Y, c5.Z);
+                }
                 if (entity is CaptureObjective objective && objective.RuntimeId != 0
                     && ReferenceEquals(objective.Slot, slot))
                 {

@@ -7,20 +7,16 @@ using Xunit;
 namespace FutureCop.Assets.Tests;
 
 /// <summary>
-/// Todo 253, residual class-5 sites: the two tails the type-26 and type-28 spawn handlers run after the
-/// shared class-5 setup, and the message-3 draw of a class-5 entity.
+/// Todo 253, residual class-5 sites: the type-26 and type-28 spawn tails and message consumers, plus
+/// the message-3 draw of a class-5 entity.
 /// <para>
-/// C: <c>gSetupType26Entity.c:68-83</c> copies the descriptor bytes <c>tACT +0x48..+0x4F</c> into
-/// <c>obj +0x15F..+0x167</c> after <c>gHandleType5Entity</c>; <c>gInitType28Entity.c:60-76</c> leaves
-/// the four-slot counter at <c>obj +0x73</c> behind. Both handlers are reached from the default entity
-/// spawn of <c>gLoadActorChunk</c> (<c>8004D6D4.c:157-163</c>), i.e. the port's archive walk.
-/// </para>
-/// <para>
-/// The statements of those tails that read <c>+0xAA</c>, <c>+0x10C</c> and <c>+0x10E</c> are not
-/// modelled: no writer of the C initialises those block words before the setup (the block comes from
-/// <c>gAllocMemory</c>, <c>80017EBC</c>, which does not clear - every caller memsets the block itself,
-/// <c>gInitMapTables.c:64-67</c>), and their only readers are the unported type-26 actor machine. They
-/// are recorded in <c>docs/todo/253-ground-object-residual-sites.md</c>.
+/// C: <c>gSetupType26Entity.c:68-103</c> runs after <c>gHandleType5Entity</c> (<c>gInitRailMoverEntity</c>,
+/// <c>gInitAttackSchedulerSlot.c:83-94</c> writing <c>+0xAA</c>, <c>gInitRailSegment.c:314-316</c>
+/// writing <c>+0x10C/+0x10E</c>): it copies <c>tACT +0x48..+0x4F</c> into <c>+0x15F..+0x167</c>,
+/// copies <c>+0x10C</c> to <c>+0x158</c>, randomises <c>+0x15A = aa - r % (aa &gt;&gt; 1)</c> and clamps
+/// <c>+0x10C/+0x10E</c> on <c>jtbl_80010FAC</c> modes 0/3 (<c>asm/us/main.s:1227-1235</c>);
+/// <c>gUpdateType26Actor.c:124-165</c> ticks the entity. <c>gInitType28Entity.c:60-77</c> leaves the
+/// four-slot counter at <c>obj +0x73</c> and clears <c>+0xA0</c>.
 /// </para>
 /// </summary>
 public sealed class CactClassFiveResidualTests
@@ -70,10 +66,35 @@ public sealed class CactClassFiveResidualTests
             Assert.Equal(record.U8(0x4B), entity.StateByte165);            // :78
             Assert.Equal(record.U8(0x4C), entity.StateByte166);            // :79
             Assert.Equal(record.U8(0x4E), entity.StateByte167);            // :83
-            // :85-89 overwrites +0x15A from the uninitialised +0xAA range word, so the +0x15A the
-            // class-5 arm wrote at :106 is what a port can reproduce.
+
+            // +0xA0 slot from gInitRailMoverEntity.c:103 -> gInitAttackSchedulerSlot.c:94 (+0xAA).
+            Assert.NotNull(entity.ArmyHandler);
+            Assert.Equal(ArmyTypeHandlerKind.Type26Actor, entity.ArmyHandler!.Kind);
+            Assert.True(entity.ArmyHandler.HasAttack);
+            short expectedAa = unchecked((short)record.U16(0x30));
+            Assert.Equal(expectedAa, entity.ArmyHandler.Slot.Range0A);
+
+            // :80-82 +0x158 = +0x10C (BaseSpeed before the mode clamp, gInitRailSegment.c:314-316).
+            short rawBaseSpeed = unchecked((short)(((unchecked((short)record.U16(0x36)) << 8) / 300) >> 4));
+            Assert.Equal(rawBaseSpeed, entity.StateWord158);
+
+            // :85-89 +0x15A = aa - (PRNG % ((s16)aa >> 1)).
+            int divisor = expectedAa >> 1;
+            Assert.InRange(entity.LockRange15A, (ushort)(expectedAa - (divisor - 1)), (ushort)expectedAa);
+
+            // :90-103 via jtbl_80010FAC (asm/us/main.s:1227-1235): modes 0 and 3 halve +0x10C twice
+            // when !(StateByte160 & 1) and clamp +0x10E <= +0x10C; mode 1 leaves both at rawBaseSpeed.
+            short clampedBase = (entity.StateByte15F is 0 or 3) && (entity.StateByte160 & 1) == 0
+                ? unchecked((short)(rawBaseSpeed >> 2))
+                : rawBaseSpeed;
+            Assert.Equal(clampedBase, entity.RailMover!.BaseSpeed);
+            Assert.Equal(clampedBase, entity.RailMover.TargetSpeed);
             Assert.Equal(0, entity.SubState15A);
         }
+
+        // Verify the mode split isn't vacuous on M2C: records 80/430/96/835 clamp 39 -> 9, 182/618 stay 39.
+        Assert.Equal(9, loaded.Single(e => e.RecordId == 80).RailMover!.BaseSpeed);
+        Assert.Equal(39, loaded.Single(e => e.RecordId == 182).RailMover!.BaseSpeed);
 
         // The copied bytes are not vacuous: the shipped records differ in every field the tail writes.
         Assert.Contains(loaded, e => e.StateByte15F != 0);
@@ -81,6 +102,54 @@ public sealed class CactClassFiveResidualTests
         Assert.Contains(loaded, e => e.StateByte163 != 1);
         Assert.Contains(loaded, e => e.StateByte164 != 0);
         Assert.Contains(loaded, e => e.StateByte166 != 0);
+    }
+
+    /// <summary>
+    /// Production-path regression for the type-26 consumer (<c>gHandleType26Entity.c:85,127-141</c>
+    /// and <c>gUpdateType26Actor.c:124-165</c>): type-26 answers size <c>0x168</c> on message 1 and
+    /// <c>+0x163</c> on message 16, advances along its rail and fires through the type-26 scheduler
+    /// path in the live <see cref="LevelScene"/> solo frame loop, while <see cref="SpawnedCsacUnit"/>
+    /// of type 26 initializes both <see cref="ArmyTypeHandler"/> (<c>+0xAA</c>) and
+    /// <see cref="RailPathMover"/> (<c>+0x10C/+0x10E</c>) with the <c>jtbl_80010FAC</c> clamp.
+    /// </summary>
+    [RetailFact]
+    public void ShippedType26Actors_UseType26MessageDispatchSchedulerAndCsacRailClamp()
+    {
+        string path = RetailMissions.Find(M2C)!;
+        var scene = new LevelScene(path) { EnableCsacSpawner = true };
+        scene.EnableMechMovement();
+        scene.EnableObjectives();
+
+        var cact80 = scene.Entities!.Units.OfType<CactClassFiveEntity>().Single(e => e.RecordId == 80);
+        Assert.Equal(0x168, cact80.HandleMessage(1, scene.Entities, null));
+        Assert.Equal(cact80.StateByte163, cact80.HandleMessage(16, scene.Entities, null));
+
+        // Park the player (Mode16 == 1, targeted by Cact 80's TargetClass06=1/Value08=1) inside Cact 80's
+        // forward 22.5-degree cone (Flags == 6 requires Dot(Facing, aim) > 0xEC82 in gFireEntityWeapon.c:309-319;
+        // 16000 units ahead keeps |dy/dist| small despite part-0 muzzle Y offset).
+        static (int X, int Y, int Z) TargetInFrontOf(CactClassFiveEntity e) =>
+            (e.X + (int)((long)e.DirX * 16000 >> 16), e.Y, e.Z + (int)((long)e.DirZ * 16000 >> 16));
+        (scene.Walker!.X, scene.Walker.Y, scene.Walker.Z) = TargetInFrontOf(cact80);
+        scene.AttachWalker(scene.Walker);
+        for (int i = 0; i < 60 && !scene.ArmyShots.Any(s => s.ShooterRecordId == 80); i++)
+        {
+            (scene.Walker.X, scene.Walker.Y, scene.Walker.Z) = TargetInFrontOf(cact80);
+            scene.AdvanceSoloFrame(RetailClock.TicksPerFrame, 0, 0, AnalogPad.Digital);
+        }
+
+        Assert.Contains(scene.ArmyShots, s => s.ShooterRecordId == 80);
+        Assert.Contains(scene.ArmyShots, s => s.ShooterRecordId == 80);
+
+        // Spawn a shipped Csac type-26 unit (M2C record 483, mode 0 -> clamped 39 -> 9) through CsacUnitSpawner.
+        var spawner = scene.CsacSpawner!;
+        Assert.True(spawner.ApplyCommandById(483, CsacUnitSpawner.CommandQueueBurst, 1));
+        scene.AdvanceSoloFrame(RetailClock.TicksPerFrame, 0, 0, AnalogPad.Digital);
+        var csac483 = Assert.Single(spawner.SpawnedUnits, u => u.RecordId == 483);
+        Assert.Equal(ArmyTypeHandlerKind.Type26Actor, csac483.ArmyHandler!.Kind);
+        Assert.Equal(4096, csac483.ArmyHandler.Slot.Range0A);
+        Assert.NotNull(csac483.RailMover);
+        Assert.Equal(9, csac483.RailMover!.BaseSpeed);
+        Assert.Equal(9, csac483.RailMover.TargetSpeed);
     }
 
     /// <summary>

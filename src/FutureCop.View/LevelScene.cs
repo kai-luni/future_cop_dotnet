@@ -869,6 +869,7 @@ public sealed partial class LevelScene
             HasSlotDescriptor = slot => ObjectRegistry.GetSlotDescriptor(slot) is not null,
             OnRetireFootprint = (entity, record, mask) => ObjectRegistry.SpawnEntitySlotTypes(entity, record, mask, mode: 2),
             OnRefreshSlotSpawns = (entity, mask) => ObjectRegistry.RefreshEntitySlotSpawns(entity, mask),
+            OnActivateSlotTypes = (entity, mask) => ObjectRegistry.SpawnEntitySlotTypes(entity, record: null, mask, mode: 0),
         };
         for (int i = 0; i < objectives.Count; i++)
         {

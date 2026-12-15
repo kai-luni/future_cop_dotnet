@@ -17,27 +17,32 @@ namespace FutureCop.Game;
 /// <c>gHandleType5Entity</c> (<c>gSetupType26Entity.c:68</c>) and <c>gInitType28Entity</c> with
 /// <c>gHandleType5Entity(2)</c> (<c>gInitType28Entity.c:53</c>). This entity is the common class-5
 /// setup of all three: the record fields of <c>gInitEntityBase</c> (<c>8002A5F4.c:108-138</c>), the
-/// <c>+0xA0</c> attack slot init (<c>gInitRailMoverEntity.c:102</c>), the rail segment
-/// (<c>:104</c> -&gt; <c>gInitRailSegment</c> <c>80050E0C.c</c>, ported as
+/// <c>+0xA0</c> attack slot init (<c>gInitRailMoverEntity.c:102</c>, <c>gInitAttackSchedulerSlot.c:83-94</c>,
+/// including <c>+0xAA</c> for nonnegative keys), the rail segment (<c>:104</c> -&gt;
+/// <c>gInitRailSegment</c> <c>80050E0C.c:314-316</c> writing <c>+0x10C/+0x10E</c>, ported as
 /// <see cref="RailPathMover"/>), the basis orientation (<c>:105</c> -&gt; <c>gOrientEntityBasis</c>
 /// <c>80037EB4.c</c>), the animation track start (<c>:106-114</c>) and the ground-object
-/// registration of the <c>0x4000</c> flag (<c>:124-126</c>).
+/// registration of <c>obj +0x118 &amp; 0x4000</c> (<c>:124-126</c>, <c>asm/us/main.s:46711-46717</c>).
 /// </para>
 /// <para>
-/// The tails retail runs after that shared setup are here too: the descriptor byte copies of
-/// <c>gSetupType26Entity.c:69-83</c> (<see cref="StateByte15F"/>..<see cref="StateByte167"/>) and the
-/// slot count of <c>gInitType28Entity.c:76</c> (<see cref="ChildSlotCount"/>). The remaining
-/// statements of the same two tails read block words no writer of the C initialises and are recorded
-/// as unportable in <c>docs/todo/253-ground-object-residual-sites.md</c>: the lock range
-/// <c>gSetupType26Entity.c:85-89</c> reads <c>+0xAA</c>, the <c>+0x158 = +0x10C</c> copy of
-/// <c>:80-82</c> and the mode clamp of <c>:96-102</c> read <c>+0x10C</c>/<c>+0x10E</c>, and the four
-/// mounted parts of <c>gInitType28Entity.c:56-75</c> need <c>gSpawnMountedPartChild</c>
-/// (<c>80039418.c</c>) and its kind-0x15 child.
+/// The tails retail runs after that shared setup are here too: for type 26,
+/// <c>gSetupType26Entity.c:69-103</c> copies <see cref="StateByte15F"/>..<see cref="StateByte167"/>,
+/// <see cref="StateWord158"/> (<c>+0x158 = +0x10C</c>), <see cref="LockRange15A"/> (<c>+0x15A = aa -
+/// rng % (aa &gt;&gt; 1)</c>) and runs the <c>jtbl_80010FAC</c> (<c>asm/us/main.s:1227-1235</c>)
+/// mode <c>0/3</c> speed clamp on <c>+0x10C/+0x10E</c>; on message 6 it ticks through
+/// <c>gUpdateType26Actor.c:124-165</c>. For type 28, <c>gInitType28Entity.c:76-77</c> writes
+/// <see cref="ChildSlotCount"/> and clears <c>+0xA0</c>; spawning the four kind-0x15 mounted-part
+/// children (<c>gInitType28Entity.c:60-75</c>) remains blocked and recorded in
+/// <c>docs/todo/253-ground-object-residual-sites.md</c>.
 /// </para>
 /// <para>
-/// Still open for the same reason (recorded in the todo file): the class-5 message-7 activation,
-/// message-8 chase speed, the <c>gResolveRailMoverContact</c> contact scan, the
-/// <c>gStepIdleActorTurn</c> tail and the message-13 hit-point table.
+/// Message dispatch follows <c>jtbl_800113DC</c> (<c>asm/us/main.s:1579-1595</c>): message 4 is the
+/// class-5 activation arm (<c>gHandleType5Entity.c:205-248</c>), message 5 removes the ground entry
+/// (<c>:337</c>, <c>asm/us/main.s:47644</c>), message 12 answers <c>+0x11E</c>, message 16 answers
+/// <c>+0x159</c> (or <c>+0x163</c> for type 26), and messages 7/8/10 fall through to the base handler.
+/// Still open (recorded in the todo file): <c>gResolveRailMoverContact</c> (message 11),
+/// <c>gUpdateChaseApproachSpeed</c> (message 13), <c>gStepIdleActorTurn</c>, the message-5 hit-point
+/// table and the type-26 AI state machine beyond <c>gUpdateType26Actor.c:124-165</c>.
 /// </para>
 /// </remarks>
 public sealed class CactClassFiveEntity : LiveEntity, ICsacNodeId, IGroundSurface, IEntityCommandTarget
@@ -125,9 +130,7 @@ public sealed class CactClassFiveEntity : LiveEntity, ICsacNodeId, IGroundSurfac
         // ---- message 2: gInitRailMoverEntity (func_800378BC, gInitRailMoverEntity.c:96-127) ----
 
         // :102: gInitAttackSchedulerSlot(part->animIn, self->unkA0) - the +0x24 descriptor of the
-        // record. ArmyTypeHandler owns the three mobile army types; a type-26 record resolves to
-        // EntityHandlerKind.Type26, which that switch does not map (an out-of-scope file), so its
-        // +0xA0 slot stays uninstalled - recorded as open in the todo.
+        // record (gInitAttackSchedulerSlot.c:83-94 writes +0xAA for any nonnegative key).
         entity.ArmyHandler = ArmyTypeHandler.Create(record, attackTable);
 
         // :104: gInitRailSegment(part->output, self->unkDC, other->info->value, self, self->unk50).
@@ -173,28 +176,52 @@ public sealed class CactClassFiveEntity : LiveEntity, ICsacNodeId, IGroundSurfac
         }
 
         // :116-122: gGteLoadMatrix(self->matrix) and one gGteTransformVerticesWide of the frame
-        // vertex into obj +0x5C, which the coordinate built above already holds.
+        // vertex into obj +0x5C after gInitRailSegment and gOrientEntityBasis settle pos and basis.
+        entity.Coord = model is null
+            ? CollisionCoord.FromFrameBounds(entity.X, entity.Y, entity.Z, Array.Empty<short[]>())
+            : CollisionCoord.FromModel(entity.X, entity.Y, entity.Z, model, 0, entity.Basis);
         // :123-126 (the gRegisterGroundObject of the flag word) runs in
         // CactClassFiveLoader.SpawnRecord once the record has its runtime id and its list entry.
 
         if (record.Type == Type26EntityType)
         {
-            // gSetupType26Entity.c:69-83, the tail the type-26 setup runs after gHandleType5Entity
+            // gSetupType26Entity.c:69-103, the tail the type-26 setup runs after gHandleType5Entity
             // (:68): the class-26 descriptor bytes of the spawn record (s0->def = tACT +0x00) land in
-            // the +0x15F..+0x167 state bytes. :69 (+0x15E = 0) and :75 (+0x162 = 0) write zero into a
-            // block that a fresh allocation holds, so the port has no field for them.
+            // the +0x15F..+0x167 state bytes.
+            entity.StateByte15E = 0;                                     // :69
             entity.StateByte15F = (byte)record.U8(0x48);                 // :74 def->f48
             entity.StateByte160 = (byte)record.U8(0x4F);                 // :73 def->f4F
+            entity.AttackState162 = 0;                                   // :75
             entity.StateByte163 = (byte)(record.U8(0x49) | 1);           // :76 def->f49 | 1
             entity.StateByte164 = (byte)record.U8(0x4A);                 // :77 def->f4A
             entity.StateByte165 = (byte)record.U8(0x4B);                 // :78 def->f4B
             entity.StateByte166 = (byte)record.U8(0x4C);                 // :79 def->f4C
             entity.StateByte167 = (byte)record.U8(0x4E);                 // :83 def->f4E
             // :70 gSelectAnimationClip(+0xC8, 0, 1, 0) selects clip 0 of the track the class-5 arm
-            // already bound and selected for a non-type-5 record (gSetAnimClipTable with index 0,
-            // gInitRailMoverEntity.c:107-114), so it is the same call with the same arguments.
-            // :80-82 (+0x158 = +0x10C), :85-89 (the +0x15A lock range) and :96-102 (the +0x10C/+0x10E
-            // clamp) read block words this record never writes (see the class remarks and the todo).
+            // already bound and selected for a non-type-5 record (UnitAnimation constructor).
+            // :80-82: +0x158 = *(u16 *)(s1 + 0x10C), the rail mover's BaseSpeed written by
+            // gInitRailSegment.c:314-316 when a path exists.
+            entity.StateWord158 = entity.RailMover is { IsInitialized: true } initializedRail
+                ? initializedRail.BaseSpeed
+                : (short)0;
+            // :85-89: +0x15A = aa - (PRNG % ((s16)aa >> 1)), reading +0xAA written by
+            // gInitAttackSchedulerSlot.c:94 for a nonnegative key.
+            ushort aa = unchecked((ushort)(entity.ArmyHandler?.Slot.Range0A ?? 0));
+            int divisor = unchecked((short)aa) >> 1;
+            if (divisor > 0 && nextRandom is not null)
+            {
+                uint r = unchecked((uint)nextRandom());
+                entity.LockRange15A = unchecked((ushort)(aa - (r % (uint)divisor)));
+            }
+            // :90-103 via jtbl_80010FAC (asm/us/main.s:1227-1235): modes 0 and 3 halve +0x10C twice
+            // (>> 2) if !(StateByte160 & 1) and clamp +0x10E <= +0x10C.
+            if (entity.RailMover is { IsInitialized: true } railMover && (entity.StateByte15F == 0 || entity.StateByte15F == 3))
+            {
+                if ((entity.StateByte160 & 1) == 0)
+                    railMover.BaseSpeed = unchecked((short)(railMover.BaseSpeed >> 2));
+                if (railMover.TargetSpeed > railMover.BaseSpeed)
+                    railMover.TargetSpeed = railMover.BaseSpeed;
+            }
         }
         else if (record.Type == Type28EntityType)
         {
@@ -258,8 +285,17 @@ public sealed class CactClassFiveEntity : LiveEntity, ICsacNodeId, IGroundSurfac
     /// <summary>Clip byte <c>obj +0x159</c> of a type-5 record (<c>tACT +0x49 | 1</c>).</summary>
     public byte Clip159 { get; private set; }
 
-    /// <summary>Activation sub-state at <c>obj +0x15A</c> (0 after the message-2 arm).</summary>
+    /// <summary>Activation sub-state at <c>obj +0x15A</c> for type 5 (0 after message 2, 1 while activated, 2 after end event).</summary>
     public byte SubState15A { get; private set; }
+
+    /// <summary><c>obj +0x158</c> (s16) of a type-26 record: speed limit copied from <c>+0x10C</c> (<c>gSetupType26Entity.c:80-82</c>).</summary>
+    public short StateWord158 { get; private set; }
+
+    /// <summary><c>obj +0x15A</c> (u16) of a type-26 record: randomized lock range from <c>+0xAA</c> (<c>gSetupType26Entity.c:85-89</c>).</summary>
+    public ushort LockRange15A { get; private set; }
+
+    /// <summary><c>obj +0x15E</c> of a type-26 record: active animation clip id (<c>gSetupType26Entity.c:69</c>, <c>gUpdateType26Actor.c:125</c>).</summary>
+    public byte StateByte15E { get; private set; }
 
     /// <summary>
     /// <c>obj +0x15F</c> of a type-26 record: the mode byte the setup copies from <c>tACT +0x48</c>
@@ -273,6 +309,9 @@ public sealed class CactClassFiveEntity : LiveEntity, ICsacNodeId, IGroundSurfac
     /// byte whose bit 0 gates the <c>+0x10C</c> halving of the mode arm (<c>:97-99</c>).
     /// </summary>
     public byte StateByte160 { get; private set; }
+
+    /// <summary><c>obj +0x162</c> of a type-26 record: attack animation sub-state (<c>gSetupType26Entity.c:75</c>, <c>gUpdateType26Actor.c:124-157</c>).</summary>
+    public byte AttackState162 { get; private set; }
 
     /// <summary>
     /// <c>obj +0x163</c> of a type-26 record: <c>tACT +0x49 | 1</c> (<c>gSetupType26Entity.c:76</c>).
@@ -374,7 +413,19 @@ public sealed class CactClassFiveEntity : LiveEntity, ICsacNodeId, IGroundSurfac
         _attackOwner.PositionX = X;
         _attackOwner.PositionY = Y;
         _attackOwner.PositionZ = Z;
+        _attackOwner.Vec5CX = Coord?.X ?? X;
+        _attackOwner.Vec5CY = Coord?.Y ?? Y;
+        _attackOwner.Vec5CZ = Coord?.Z ?? Z;
+        _attackOwner.FacingX = DirX;
+        _attackOwner.FacingY = 0;
+        _attackOwner.FacingZ = DirZ;
+        _attackOwner.HeadingX = DirX;
+        _attackOwner.HeadingY = 0;
+        _attackOwner.HeadingZ = DirZ;
         _attackOwner.Radius68 = Coord?.Radius ?? 0;
+        _attackOwner.Team14 = unchecked((ushort)Team);
+        _attackOwner.FlagWord24 = Flags;
+        _attackOwner.State1C = (Flags & RetiredFlag) != 0 ? unchecked((short)-1) : (short)0;
     }
 
     /// <summary>
@@ -454,56 +505,91 @@ public sealed class CactClassFiveEntity : LiveEntity, ICsacNodeId, IGroundSurfac
         switch (message)
         {
             case 1:
-                return 0x15C;                                                // :129-130
+                // jtbl_800113DC[0] = 0x80038310 (0x15C); jtbl_8001104C[0] = 0x8002C438 (0x168).
+                return Record.Type == Type26EntityType ? 0x168 : 0x15C;
             case 2:
                 // The message-2 arm runs once, at load time (Create); the port never re-sends it.
                 return 0;
             case 3:
-                return 0;                                                    // :132-133
+                // jtbl_800113DC[2] = 0x80038614 (gSubmitModelWithUvOffset in LevelScene.Render);
+                // jtbl_8001104C[2] = 0x8002C524 (gSubmitModelWithUvOffset(s0, +0x163) in LevelScene.Render).
+                return 0;
             case 4:
-                if (activatedClassFive) return 0;                            // :135-139
-                return BaseHandler(message, this, world, data);               // :141, then the tail
+                // jtbl_800113DC[3] = 0x800383E0 (asm/us/main.s:1583,47452-47498; gHandleType5Entity.c:205-248):
+                // class-5 activation arm (requires +0x16 == 5, model+0x10 != 0, +0x158 != 0xFF).
+                if (Record.Type == Type5EntityType && Model is { AnimationClips.Count: > 0 } model && Clip158 != 0xFF)
+                {
+                    if (SubState15A == 0)
+                    {
+                        Health = 1;
+                        SubState15A = 1;
+                        if (RailMover is { } rail) rail.Flags |= 0x40u;          // +0x118 |= 0x40
+                        Flags |= 1u;                                              // +0x24 |= 1
+                        if (Animation is { } anim && Clip158 < model.AnimationClips.Count)
+                            MechAnimation.Play(anim.Track, Clip158, 1, 1);        // :239
+                        world.OnActivateSlotTypes?.Invoke(this, (Flags19 >> 3) & 0x1E); // :240 gSpawnEntitySlotTypes
+                        return 0;
+                    }
+                    if (SubState15A == 1)
+                    {
+                        Health = 1;                                               // :246
+                        return 0;
+                    }
+                }
+                // jtbl_8001104C[3] = 0x8002C4EC (gHandleType26Destruction, unported) falls through to base.
+                return BaseHandler(message, this, world, data);
             case 5:
-                if (activatedClassFive) return 0;                            // :137-141
-                // gResolveRailMoverContact (func_800379D4) is not ported; the base answer stands.
+                // jtbl_800113DC[4] = 0x80038650 (asm/us/main.s:1584,47618-47652; gHandleType5Entity.c:313-340):
+                // hit-point nibble decrement (unported) and +0x118 & 0x4000 gRemoveGroundKeyEntry (:337,
+                // asm/us/main.s:47644), then base handler.
+                if (((RailMover?.Flags ?? 0) & 0x4000) != 0) _onRemoveGround?.Invoke(this);
                 return BaseHandler(message, this, world, data);
             case 6:
                 Message6Count++;
-                if (data is int dt && dt > 0) StepFrame(dt);
-                // The shared tail of :186-195 needs gStepIdleActorTurn (func_800381D4), unported.
+                if (data is int dt && dt > 0) StepFrame(dt, world);
+                // The shared tail of :196-202 needs gStepIdleActorTurn (func_800381D4), unported.
                 return 0;
             case 7:
             case 8:
-            case 15:
-                // 7 (activation, :197-247: gSelectAnimationClip + gSpawnEntitySlotTypes), 8
-                // (gUpdateChaseApproachSpeed, :249-250) and 15 (+0x12A, :331-332) are not ported.
-                // Message 15 is the heading answer of the entity, which the mover keeps.
-                return message == 15 ? (RailMover?.OldYaw ?? 0) : BaseHandler(message, this, world, data);
+                // jtbl_800113DC[6..7] = 0x80038718 (asm/us/main.s:1586-1587): both fall through to base.
+                return BaseHandler(message, this, world, data);
             case 9:
-                // The class-5 physics step of :255-296 runs on the frame tick (<see cref="StepFrame"/>);
-                // in this port message 9 is the AreaHit damage path (RadialContactDamage).
+                // jtbl_800113DC[8] = 0x80038334 (asm/us/main.s:1588,47406-47420): activated class-5 guard,
+                // then gEntityBaseHandler (in this port, AreaHit radial contact damage).
+                if (activatedClassFive) return 0;
                 return BaseHandler(message, this, world, data);
             case 10:
-                // :298-301: gStepAttackScheduler on +0xA0 then gUpdateFallMotion, both on the frame
-                // tick here; the pair gate never reaches a class-5 record (no shipped one carries
-                // 0x800000), so answering 0 is the retail return of that arm.
-                return 0;
+                // jtbl_800113DC[9] = 0x80038718 (asm/us/main.s:1589) -> gEntityBaseHandler (returns 1).
+                return BaseHandler(message, this, world, data);
             case 11:
-                // :303-307: the +0x42 word (obj +0xDC + 0x42 = the mover's target argument), only
-                // for the selector 6.
+                // jtbl_800113DC[10] = 0x8003836C (asm/us/main.s:1590,47421-47433): activated class-5 guard;
+                // gResolveRailMoverContact (func_800379D4) is unported, so the base answer stands.
+                if (activatedClassFive) return 0;
+                return BaseHandler(message, this, world, data);
+            case 12:
+                // jtbl_800113DC[11] = 0x800385FC (asm/us/main.s:1591,47597-47601) and jtbl_8001104C[11] =
+                // 0x8002C538: returns +0x11E (the mover's TargetArg) when selector == 6, else base.
                 return data is int selector && selector == 6 ? (RailMover?.TargetArg ?? 0)
                     : BaseHandler(message, this, world, data);
-            case 12:
-                // :310-315: gSubmitModelWithUvOffset(self, +0x159) with obj +0x159 = 1 is the draw
-                // arm, which this slice does not deliver; the base answer stands.
-                return BaseHandler(message, this, world, data);
             case 13:
-                // :317-329: the hit-point nibble of the model record table is not modelled; the
-                // flag-gated gRemoveGroundKeyEntry half is (80063194).
-                if ((Flags & 0x4000) != 0) _onRemoveGround?.Invoke(this);
-                return BaseHandler(message, this, world, data);
+                // jtbl_800113DC[12] = 0x80038498 (asm/us/main.s:1592,47499-47503) and jtbl_8001104C[12] =
+                // 0x8002C454: gUpdateChaseApproachSpeed (func_80037B28), unported, returns 0.
+                return 0;
             case 14:
-                // :326-330: 1 while the entity is not an activated type-5 piece with a model.
+                // jtbl_800113DC[13] = 0x80038334 (asm/us/main.s:1593): activated class-5 guard, then base.
+                if (activatedClassFive) return 0;
+                return BaseHandler(message, this, world, data);
+            case 15:
+                // jtbl_800113DC[14] = 0x8003870C (asm/us/main.s:1594,47666): +0x12A (OldYaw);
+                // jtbl_8001104C[14] = 0x8002C55C -> gEntityBaseHandler.
+                return Record.Type == Type26EntityType
+                    ? BaseHandler(message, this, world, data)
+                    : (RailMover?.OldYaw ?? 0);
+            case 16:
+                // jtbl_8001104C[15] = 0x8002C550 (gHandleType26Entity.c:141): +0x163.
+                if (Record.Type == Type26EntityType) return StateByte163;
+                // jtbl_800113DC[15] = 0x800386D8 (asm/us/main.s:1595,47653-47664; gHandleType5Entity.c:342-349):
+                // 1 while +0x16 != 5 or (+0x28)->+0x10 == 0, else +0x159.
                 if (Record.Type != Type5EntityType || Model is null) return 1;
                 return Clip159;
             default:
@@ -512,18 +598,23 @@ public sealed class CactClassFiveEntity : LiveEntity, ICsacNodeId, IGroundSurfac
     }
 
     /// <summary>
-    /// The class-5 frame body: retail's message-9 animation step (<c>800382B4.c:255-296</c>) and the
-    /// message-10 attack/fall step (<c>:298-301</c>), which the port delivers on the frame tick like
-    /// every other ported mover (<c>SpawnedCsacUnit.StepRetailMover</c>, 800382B4.c:295 -&gt;
-    /// 8003802C.c:92).
+    /// Per-frame body on message 6: type 26 runs <c>gUpdateType26Actor</c>
+    /// (<c>gUpdateType26Actor.c:124-165</c>), while types 5/28 run the class-5 animation, attack
+    /// scheduler and fall-motion body (<c>gHandleType5Entity.c:255-296</c>).
     /// </summary>
-    private void StepFrame(int dt)
+    private void StepFrame(int dt, EntityWorld world)
     {
         if (_nextRandom is null) return;
 
+        if (Record.Type == Type26EntityType)
+        {
+            StepType26Frame(dt, world);
+            return;
+        }
+
         if (Animation is { } animation && Model is { AnimationClips.Count: > 0 })
         {
-            // :275: gAdvanceAnimTrack(self, self->unkC8, scale, 0) then :282-283
+            // :282-283: gAdvanceAnimTrack(self, self->unkC8, scale, 0) then
             // gSetModelFrame(&self->model, self->unkD4). The scale is the frame delta; the
             // (+0xCC)->+0x01 flag and the +0x84 multiplier of :258-264 are not modelled.
             uint events = animation.Advance(dt);
@@ -544,7 +635,80 @@ public sealed class CactClassFiveEntity : LiveEntity, ICsacNodeId, IGroundSurfac
             handler.Step(dt, _attackOwner, _attackWorld);
         }
 
-        if (RailMover is not { IsInitialized: true } rail) return;
+        StepRailMotion(dt);
+    }
+
+    /// <summary>
+    /// Type-26 frame step (<c>gHandleType26Entity.c:127-129</c> -> <c>gUpdateType26Actor.c:124-165</c>):
+    /// drives the track with <c>+0x162/+0x15E/+0x167/+0x84</c> speed selection, dispatches packed
+    /// animation events 1/2/3 (<c>fireFlag: 0</c> vs <c>gFireEntityWeapon</c> vs retire), gates
+    /// the idle scheduler step (<c>fireFlag: 1</c>) on <c>!+0x162 &amp;&amp; +0x15F not in {7, 8}</c>,
+    /// and skips rail motion in state 7.
+    /// </summary>
+    private void StepType26Frame(int dt, EntityWorld world)
+    {
+        if (AttackState162 != 0 && StateByte15E != StateByte164 && StateByte15E != unchecked((byte)(StateByte164 + 1)))
+            AttackState162 = 0;                                           // :124-129
+
+        int speed;
+        if (StateByte15E == StateByte167)
+            speed = unchecked(dt * 21);                                   // :130-131
+        else if (AttackState162 != 0 || StateByte15F is 7 or 8)
+            speed = dt;                                                   // :132-133
+        else
+            speed = unchecked((RailMover?.CurrentSpeed ?? 0) * dt);       // :134-135
+
+        if (Animation is { } animation && Model is { AnimationClips.Count: > 0 } model)
+        {
+            uint ev = animation.Advance(speed) >> 1;                      // :137
+            while (ev != 0)                                               // :138-155
+            {
+                switch (ev)
+                {
+                    case 1:
+                        if (ArmyHandler is { } h1 && _attackOwner is not null && _attackWorld is not null)
+                        {
+                            SyncAttackOwner();
+                            if (h1.Step(dt, _attackOwner, _attackWorld, fireFlag: 0) != 0) // :141
+                            {
+                                AttackState162 = 2;                       // :142
+                                int clip = StateByte164 + 1;
+                                if ((uint)clip < (uint)model.AnimationClips.Count)
+                                    MechAnimation.Play(animation.Track, clip, 1, 1); // :143
+                            }
+                        }
+                        break;
+                    case 2:
+                        AttackState162 = 1;                               // :147
+                        if (ArmyHandler is { } h2 && _attackOwner is not null && _attackWorld is not null)
+                        {
+                            SyncAttackOwner();
+                            EnemyWeaponFire.FireUnchecked(h2.Slot, _attackOwner, _attackOwner, 1, _attackWorld); // :148
+                        }
+                        break;
+                    case 3:
+                        LiveEntity.RetireBase(this, world, retire: true, footprint: true); // :151
+                        return;
+                }
+                ev >>= 6;                                                 // :154
+            }
+            if (RailMover is { } moving) moving.ModelFrame = animation.Frame; // :156
+        }
+
+        if (AttackState162 == 0 && StateByte15F is not (7 or 8)
+            && ArmyHandler is { } idleHandler && _attackOwner is not null && _attackWorld is not null)
+        {
+            SyncAttackOwner();
+            idleHandler.Step(dt, _attackOwner, _attackWorld, fireFlag: 1); // :157-159
+        }
+
+        if (StateByte15F == 7) return;                                    // :160-163
+        StepRailMotion(dt);                                               // :165
+    }
+
+    private void StepRailMotion(int dt)
+    {
+        if (_nextRandom is null || RailMover is not { IsInitialized: true } rail) return;
 
         // :295: gUpdateFallMotion(self, dt) (func_8003802C) writes obj +0x50/+0x54/+0x58 and the
         // pair direction at +0x140.
@@ -663,7 +827,9 @@ public static class CactClassFiveLoader
 
         if (attackWorld is not null) entity.ArmAttack(attackWorld);
 
-        if ((entity.Flags & 0x4000) != 0 && registry is not null &&
+        // gInitRailMoverEntity.c:124-126 (asm/us/main.s:46711-46717: lw $v0, 0x118($s1); andi 0x4000)
+        // checks obj +0x118 (RailMover.Flags), not obj +0x24 (Entity.Flags).
+        if (((entity.RailMover?.Flags ?? 0) & 0x4000) != 0 && registry is not null &&
             registry.RegisterGroundObject(GroundObjectEntry.ForEntity(entity, entity.Model, 0,
                 entity.GroundObjectPose)))
         {

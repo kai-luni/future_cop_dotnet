@@ -1684,7 +1684,12 @@ public sealed class MapObjectRegistry
 
             if (tag == TagCsfx)
             {
-                if (ParseCsfxChunks(missionBytes.Slice(pkt + 20, pktEnd - (pkt + 20))))
+                // Retail streams Csfx across multiple 0x1000 SHOC/SDAT packets (with FILL block skips)
+                // whose boundary can split individual tACT chunks; reassemble when a continuation follows.
+                ReadOnlySpan<byte> csfxPayload = IsStreamedSdatContinuation(missionBytes, pktEnd)
+                    ? AssembleStreamedSdatPayload(missionBytes, pkt)
+                    : missionBytes.Slice(pkt + 20, pktEnd - (pkt + 20));
+                if (ParseCsfxChunks(csfxPayload))
                     loaded++;
                 continue;
             }
@@ -1708,6 +1713,45 @@ public sealed class MapObjectRegistry
             }
         }
         return loaded;
+    }
+
+    private static bool IsStreamedSdatContinuation(ReadOnlySpan<byte> missionBytes, int nextOffset)
+    {
+        if (nextOffset + 4 <= missionBytes.Length &&
+            BinaryPrimitives.ReadUInt32LittleEndian(missionBytes[nextOffset..]) == TagFill)
+        {
+            nextOffset = (nextOffset / SectorStride + 1) * SectorStride;
+        }
+        return nextOffset + 20 <= missionBytes.Length
+            && BinaryPrimitives.ReadUInt32LittleEndian(missionBytes[nextOffset..]) == TagShoc
+            && BinaryPrimitives.ReadUInt32LittleEndian(missionBytes[(nextOffset + 0x10)..]) == TagSdat;
+    }
+
+    private static byte[] AssembleStreamedSdatPayload(ReadOnlySpan<byte> missionBytes, int firstPacket)
+    {
+        var buffer = new List<byte>();
+        int p = firstPacket;
+        while (p + 4 <= missionBytes.Length)
+        {
+            uint tag = BinaryPrimitives.ReadUInt32LittleEndian(missionBytes[p..]);
+            if (tag == TagFill)
+            {
+                p = (p / SectorStride + 1) * SectorStride;
+                continue;
+            }
+            if (p + 20 > missionBytes.Length ||
+                tag != TagShoc ||
+                BinaryPrimitives.ReadUInt32LittleEndian(missionBytes[(p + 0x10)..]) != TagSdat)
+            {
+                break;
+            }
+            int len = (int)BinaryPrimitives.ReadUInt32LittleEndian(missionBytes[(p + 4)..]);
+            int end = Math.Min(missionBytes.Length, p + len);
+            if (end <= p + 20) break;
+            buffer.AddRange(missionBytes.Slice(p + 20, end - (p + 20)));
+            p = end;
+        }
+        return buffer.ToArray();
     }
 
     /// <summary>
@@ -1903,6 +1947,7 @@ public sealed class MapObjectRegistry
         PlayerUnit p => (p.WorldX, p.WorldY, p.WorldZ),
         SpawnedCsacUnit u => (u.X, u.Y, u.Z),
         CactLinkedPropEntity c => (c.X, c.Y, c.Z),
+        CactClassFiveEntity c5 => (c5.X, c5.Y, c5.Z),
         CaptureObjective o => (o.X, o.Y, o.Z),
         ObjectiveChildPart { Parent: { } p } => (p.X, p.Y, p.Z),
         _ => (entity.GroundPosition.X, entity.Coord?.Y ?? 0, entity.GroundPosition.Z),
