@@ -121,7 +121,15 @@ public sealed class MenuFlow
     /// <summary>Item index of the options row in every hub table (D_8009BE4C, D_8009BDDC).</summary>
     private const int HubOptionsRow = 1;
 
-    private (ushort Id, string Name)[] HubRows => FrontEnd.Session.Players == 2 ? HubRows2P : HubRows1P;
+    /// <summary>
+    /// The command rows of the open hub descriptor, not of the session's player count: only the
+    /// split two-player hub D_800A3898 is registered with the four rows of D_8009BDB8
+    /// (gSetupFrontEndMenus.c:188), while the non-split hub D_800A3868 and the one-player hub
+    /// D_800A38C8 both carry six (gSetupFrontEndMenus.c:180,195). The Crime War table D_8009BD10
+    /// names the same six text ids as D_8009BE28, so a two-player Crime War session keeps six rows.
+    /// </summary>
+    private (ushort Id, string Name)[] HubRows =>
+        FrontEnd.ActiveMenu == PrecinctAssaultMenus.Hub2PSplit ? HubRows2P : HubRows1P;
 
     /// <summary>
     /// The front-end sound system of the menu path: the three volume words D_8009F330/D_8009F334/
@@ -819,20 +827,33 @@ public sealed class MenuFlow
                 var rows = HubRows;
                 if (pa.MenuDepth[0] == 0)
                 {
-                    // The hub's command rows (D_8009BE28 / D_8009BDB8). Retail draws the level list
-                    // beside them, so the zone list stays the body of the panel below.
+                    // The hub's command rows (D_8009BE28 / D_8009BDB8 / D_8009BD10). Retail draws the
+                    // level list beside them, so the zone list stays the body of the panel below.
                     var commands = rows.Select((row, i) => $"{(i == HubRow ? "> " : "")}{label(row.Id, row.Name)}").ToArray();
                     return new MenuPanel(label(rows[HubRow].Id, rows[HubRow].Name), commands, HubRow,
                         HubRow == 0 ? "ENTER: ACTIVATE MAP   ESC: BACK"
                             : HubRow == HubOptionsRow ? "ENTER: OPEN OPTIONS   ESC: BACK"
                             : "NOT IMPLEMENTED   ESC: BACK");
                 }
-                var entries = PrecinctAssaultData.PrecinctAssaultMissionList.Take(pa.ListCount).Select((r, i) =>
+                // func_8007B460 draws the list body beside the board (gDrawGameHubMenu.c:95-96): the
+                // row window is i = D_8009F881 .. (s8)(D_8009F882 - D_8009F881 + 1) - 1
+                // (gDrawProfileSlotList.c:131-133,217) and each row is the record
+                // D_8009B4E4[D_8009F884[i]] of the *active* list table (:138) whose name text id is
+                // the half-word at +0x10 (:154). gSelectCrimeWar2P binds D_8009B724 through
+                // func_800776B8, so a Crime War hub lists its own mission names over its progress
+                // window instead of the Precinct Assault table D_8009B72C.
+                var list = PrecinctAssaultData.MissionList(pa.ListTable);
+                int end = pa.ListMax - pa.ListMin + 1;
+                var entries = new List<string>();
+                for (int i = pa.ListMin; i < end; i++)
                 {
-                    var rec = PrecinctAssaultData.MissionRecords[r];
+                    // A window past the end of the bound list is corrupt front-end state; the port
+                    // skips that row instead of naming a record the list never held.
+                    if (i < 0 || i >= list.Length) continue;
+                    var rec = PrecinctAssaultData.MissionRecords[list[i]];
                     ushort id = System.Buffers.Binary.BinaryPrimitives.ReadUInt16LittleEndian(rec.Raw.AsSpan(0x10));
-                    return $"{(i == pa.SelectedMission ? "> " : "")}{label(id, rec.Name)}";
-                }).ToArray();
+                    entries.Add($"{(i == pa.SelectedMission ? "> " : "")}{label(id, rec.Name)}");
+                }
                 return new MenuPanel(label(rows[0].Id, rows[0].Name), entries, pa.SelectedMission,
                     "ARROWS: CHANGE ZONE   ENTER: ACCEPT   ESC: BACK");
             }

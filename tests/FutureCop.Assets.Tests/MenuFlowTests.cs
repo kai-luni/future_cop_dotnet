@@ -234,6 +234,120 @@ public class MenuFlowTests
         Assert.Equal(1, output.ToString().Split("cwrules.wve").Length - 1);
     }
 
+    /// <summary>
+    /// Main menu -> 2 PLAYER COOPERATIVE -> both players ready -> the Crime War hub D_800A3868
+    /// (gHandlePlayerJoinSelection.c:89-94): a non-split session pushes D_800A3868 itself, not the
+    /// Precinct Assault two-player hub D_800A3898. Needs no archive, so the panel checks below run in
+    /// an asset-free checkout as well.
+    /// </summary>
+    private static MenuFlow CooperativeHub(bool unlockAll = false)
+    {
+        var flow = new MenuFlow("/nonexistent/CW/FE.MIS", SceneKind.Level, TextWriter.Null, TextWriter.Null);
+        flow.HandleKey(Down);
+        Assert.Equal(1, flow.Menu.SelectedIndex);
+        // D_8009F3C0 is the unlock-all word the password and profile paths write before they call
+        // func_800776B8; the host raises it here because those two screens are not ported.
+        if (unlockAll) flow.FrontEnd.FrontEndListFlag = 1;
+        flow.HandleKey(Enter);                                 // gSelectCrimeWar2P(3)
+        Assert.Equal(MenuScreen.Setup, flow.Screen);
+        flow.HandleKey(Enter);                                 // P1 ready, item 1 of D_800A37D8
+        flow.HandleKey(43);                                    // P2 ready, item 4 of D_800A37D8
+        Assert.Equal(MenuScreen.Hub, flow.Screen);
+        Assert.Equal(PrecinctAssaultMenus.SetupNoSplit, flow.FrontEnd.ActiveMenu);
+        return flow;
+    }
+
+    /// <summary>
+    /// The list body beside the hub board is the active list table over the retail window, not the
+    /// Precinct Assault table: func_8007B460 walks i = D_8009F881 .. (D_8009F882 - D_8009F881 + 1) - 1
+    /// over D_8009F884 and reads D_8009B4E4[D_8009F884[i]] (gDrawProfileSlotList.c:131-138,217), which
+    /// gSelectCrimeWar2P bound to the eight-entry Crime War table D_8009B724 through func_800776B8
+    /// (gSetupCrimeWarMissionList.c:41-52). A fresh session has one open entry (D_8009F882 = 0), so the
+    /// window is row 0 of that table - record 9, "m2c" - and not the five Precinct Assault names.
+    /// </summary>
+    [Fact]
+    public void CooperativeHubBodyIsTheCrimeWarListOverItsProgressWindow()
+    {
+        var flow = CooperativeHub();
+        Assert.Equal(PrecinctAssaultData.CrimeWarMissionListAddress, flow.FrontEnd.ListTable);
+        Assert.Equal(0, flow.FrontEnd.ListMin);
+        Assert.Equal(0, flow.FrontEnd.ListMax);
+        flow.HandleKey(Enter);                                 // row 0 opens the list (func_8007B854)
+        Assert.Equal(1, flow.FrontEnd.MenuDepth[0]);
+
+        var hub = flow.Panel(Fallback)!;
+        Assert.Equal(new[] { "> m2c" }, hub.Entries);
+        Assert.Equal(0, hub.Selected);
+    }
+
+    /// <summary>
+    /// The same window with the unlock-all override of func_800776B8 (gSetupCrimeWarMissionList.c:44-45):
+    /// D_8009F882 = 7 opens all eight rows of D_8009B724 in table order, and the cursor of
+    /// func_8007B854 (gHandleProfileListItem.c:234-235) moves the highlight inside that window.
+    /// </summary>
+    [Fact]
+    public void UnlockAllOverrideListsEveryCrimeWarEntryInTableOrder()
+    {
+        var flow = CooperativeHub(unlockAll: true);
+        Assert.Equal(7, flow.FrontEnd.ListMax);
+        flow.HandleKey(Enter);
+
+        var hub = flow.Panel(Fallback)!;
+        Assert.Equal(new[] { "> m2c", "m3a", "m3b", "ov", "m1a1", "un", "lax1", "m4a1" }, hub.Entries);
+
+        flow.HandleKey(Right);
+        Assert.Equal(1, flow.FrontEnd.SelectedMission);
+        hub = flow.Panel(Fallback)!;
+        Assert.Equal(new[] { "m2c", "> m3a", "m3b", "ov", "m1a1", "un", "lax1", "m4a1" }, hub.Entries);
+        Assert.Equal(1, hub.Selected);
+    }
+
+    /// <summary>
+    /// The Crime War hub keeps the six command rows of its own table D_8009BD10
+    /// (gSetupFrontEndMenus.c:180), whose text ids are the six of the one-player table D_8009BE28; the
+    /// four-row table D_8009BDB8 belongs to the split hub D_800A3898 alone (gSetupFrontEndMenus.c:188).
+    /// Row 1 still carries the audio descriptor D_800A3778 at +0x08 (D_8009BD34).
+    /// </summary>
+    [Fact]
+    public void CooperativeHubKeepsTheSixCrimeWarCommandRows()
+    {
+        var flow = CooperativeHub();
+
+        var hub = flow.Panel(Fallback)!;
+        Assert.Equal("Select Zone", hub.Heading);
+        Assert.Equal(new[] { "> Select Zone", "Options", "How To", "Save", "Password", "End" }, hub.Entries);
+        Assert.Equal(0, hub.Selected);
+        Assert.Equal("ENTER: ACTIVATE MAP   ESC: BACK", hub.Hint);
+
+        flow.HandleKey(Down);
+        Assert.Equal(1, flow.HubRow);
+        Assert.Equal("Options", flow.Panel(Fallback)!.Heading);
+        flow.HandleKey(Enter);
+        Assert.Equal(MenuScreen.Audio, flow.Screen);
+    }
+
+    /// <summary>
+    /// The other side of the same keying: the split two-player Precinct Assault hub D_800A3898 is the
+    /// only descriptor registered with four rows (gSetupFrontEndMenus.c:188, table D_8009BDB8), so it
+    /// keeps dropping the save and password rows.
+    /// </summary>
+    [Fact]
+    public void SplitPrecinctAssaultHubKeepsTheFourCommandRows()
+    {
+        var flow = new MenuFlow("/nonexistent/CW/FE.MIS", SceneKind.Level, TextWriter.Null, TextWriter.Null);
+        flow.HandleKey(Down); flow.HandleKey(Down); flow.HandleKey(Down);
+        Assert.Equal(4, flow.Menu.SelectedIndex);
+        flow.HandleKey(Enter);                                 // gSelectPrecinctAssault2P(3)
+        flow.HandleKey(Enter);                                 // P1 ready
+        flow.HandleKey(43);                                    // P2 ready
+        Assert.Equal(MenuScreen.Hub, flow.Screen);
+        Assert.Equal(2, flow.FrontEnd.Session.Players);
+        Assert.Equal(1, flow.FrontEnd.Session.Split);
+        Assert.Equal(PrecinctAssaultMenus.Hub2PSplit, flow.FrontEnd.ActiveMenu);
+
+        Assert.Equal(new[] { "> Select Zone", "Options", "How To", "End" }, flow.Panel(Fallback)!.Entries);
+    }
+
     // gFinalizeMissionLoadout.c:60-90,92-110; gHandleProfileListItem.c:184-188.
     [ConftFact]
     public void CompetitiveLoadoutWaitsForBothPlayersAndCommitsOnce()
