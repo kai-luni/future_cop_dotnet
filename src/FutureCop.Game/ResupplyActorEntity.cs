@@ -25,6 +25,33 @@ public sealed record ResupplyContact(
 public readonly record struct ResupplyWrite(WeaponPickups Field, ResupplyContext Context);
 
 /// <summary>
+/// The companion instance block a paid player entity carries at <c>obj +0xDC</c>: the model instance
+/// at <c>+0x28</c>, whose <c>+0x04</c> holds the 3x3 basis func_80057E40:186-190 builds from yaw +
+/// yawOffset, pitch and roll and whose <c>+0x28</c> holds the world position func_80057E40:191
+/// writes from point 0 of the player's main instance.
+/// </summary>
+/// <param name="Point">
+/// The world point the request's parent block resolves to: the companion instance's basis applied to
+/// the definition's effect point plus the instance position (func_8003D0F0 then func_8003D9F8, the
+/// rotation and the translation store of gBuildNodePlacement.c:283-290).
+/// </param>
+/// <param name="Basis">The nine 16.16 words of the instance, the block +0x34 of the anchor node.</param>
+public readonly record struct ResupplyCompanion((int X, int Y, int Z) Point, int[] Basis);
+
+/// <summary>
+/// Everything the <c>+0xDC</c> spawn cell of gUpdateResupplyEntity.c:175-179 needs from the running
+/// level: the paid player's companion instance, the mission's D_800A7040 table and the frame's
+/// gGetViewGroundAnchor points.
+/// </summary>
+/// <param name="Companion">The <c>obj-&gt;unkDC + 0x28</c> instance the request's <c>+0x44</c> word names.</param>
+/// <param name="Table">D_800A7040 with its D_800A6578 flag grid (func_800402DC, gSpawnTypeAtOwner.c:79-95).</param>
+/// <param name="ViewAnchors">gGetViewGroundAnchor(i) for i &lt; gPlayerCount of this frame.</param>
+public sealed record ResupplyCell(
+    ResupplyCompanion Companion,
+    SpawnTableFactory Table,
+    IReadOnlyList<(int X, int Z)> ViewAnchors);
+
+/// <summary>
 /// The type-32 resupply pad (actor script <c>gHandleResupplyEntity</c> func_80030960, tick
 /// <c>gUpdateResupplyEntity</c> func_800306A0, init <c>gInitTerrainEntity</c> func_800302E8 and
 /// pad proximity <c>gCheckResupplyPadProximity</c> func_80030498): the second retail producer of a
@@ -43,16 +70,16 @@ public readonly record struct ResupplyWrite(WeaponPickups Field, ResupplyContext
 /// </para>
 /// <para>
 /// <b>Modelled beside the payload.</b> The second model instance at +0xD4 with its own track at
-/// +0x120 (func_800302E8:151-158, gUpdateResupplyEntity.c:194-199) and the +0xD8 spin matrix
-/// (func_800188D0, :205), both driven from the same states 2 and 5 as the payload.
+/// +0x120 (func_800302E8:151-158, gUpdateResupplyEntity.c:194-199), the +0xD8 spin matrix
+/// (func_800188D0, :205), both driven from the same states 2 and 5 as the payload, and the
+/// <c>+0xDC</c> spawn cell of :173-179 (<see cref="CellSink"/>, <see cref="CellOutcome"/>).
 /// </para>
 /// <para>
 /// <b>Not modelled.</b> The draw half of the actor: message 3 (the model submission of
-/// gHandleResupplyEntity.c:87-96). Of the two writes that follow a payout on a type-1 owner
-/// (:173-180), the +0xA0 word of the owner's control block has no reader anywhere in the
-/// decompilation and the +0xDC spawn cell needs the player's +0xDC companion block and a
-/// gSpawnTypeAtOwner request the port's player states do not carry (todo 259, Open). Neither of
-/// them feeds the payload write; the port's pickups carry no renderer either.
+/// gHandleResupplyEntity.c:87-96). The other write that follows a payout on a type-1 owner is the
+/// +0xA0 word of the owner's control block (:174), which has no reader anywhere in the
+/// decompilation, so the port does not write it (todo 259, Open). Neither feeds the payload write;
+/// the port's pickups carry no renderer either.
 /// </para>
 /// </remarks>
 public sealed class ResupplyActorEntity : LiveEntity, ICsacNodeId
@@ -72,11 +99,18 @@ public sealed class ResupplyActorEntity : LiveEntity, ICsacNodeId
     /// <summary>Ticks of the state-4 delay unit (func_800306A0:230, <c>unkBE * 300</c>).</summary>
     public const int DelayTicks = 300;
 
+    /// <summary>Column of the <c>+0xDC</c> spawn cell (gUpdateResupplyEntity.c:178, <c>0xC8</c>).</summary>
+    public const byte CellColumn = 0xC8;
+
+    /// <summary>Bank of the <c>+0xDC</c> spawn cell (gUpdateResupplyEntity.c:178, row <c>1</c>).</summary>
+    public const int CellBank = 1;
+
     /// <summary>Payload bit func_800302E8:139 raises so the instant path never touches the null accumulator.</summary>
     public const uint InstantFlag = WeaponPickups.Instant;
 
     private Func<int>? _nextRandom;
     private bool _animationSeeded;
+    private readonly List<SpawnedTableObject> _cellObjects = new();
 
     private ResupplyActorEntity(EntityRecord record, Model model, Model? secondModel, int y)
     {
@@ -251,6 +285,32 @@ public sealed class ResupplyActorEntity : LiveEntity, ICsacNodeId
     /// </summary>
     public Func<ResupplyWrite?>? Sink { get; set; }
 
+    /// <summary>
+    /// The <c>+0xDC</c> spawn cell of gUpdateResupplyEntity.c:175-179 for one paid player: the level
+    /// answers with that player's companion instance, its D_800A7040 table and the frame's view
+    /// anchors, or null when the player carries no companion block - the C's <c>obj-&gt;unkDC == 0</c>,
+    /// which skips the cell.
+    /// </summary>
+    public Func<PlayerResupplyState, ResupplyCell?>? CellSink { get; set; }
+
+    /// <summary>
+    /// Outcome of the last <c>gSpawnTypeAtOwner(obj, 0xC8, block, 1, 0)</c> request of :178, or null
+    /// when the cell was skipped (no companion instance of the paid player).
+    /// </summary>
+    public SpawnAtOwnerOutcome? CellOutcome { get; private set; }
+
+    /// <summary>
+    /// The world point the last cell request was made at: the <c>+0x44</c> parent block's instance
+    /// (<c>obj-&gt;unkDC + 0x28</c>) as gBuildNodePlacement resolves it.
+    /// </summary>
+    public (int X, int Y, int Z)? CellPoint { get; private set; }
+
+    /// <summary>Objects the cell requests created, requested object first, then its child chain.</summary>
+    public IReadOnlyList<SpawnedTableObject> CellObjects => _cellObjects;
+
+    /// <summary>Number of <c>:178</c> cell requests this pad made.</summary>
+    public int CellRequests { get; private set; }
+
     /// <summary>Payloads handed to func_8002FC90 by this pad.</summary>
     public int Payouts { get; private set; }
 
@@ -398,8 +458,20 @@ public sealed class ResupplyActorEntity : LiveEntity, ICsacNodeId
         if (State == 5)
         {
             if (Countdown == LatchedCountdown) ApplyPayload();               // :167-169
-            // :173-180 are the +0xA0 word of the owner's control block and the +0xDC spawn cell of a
-            // type-1 owner; both stay unmodelled (todo 259, Open) and neither feeds the payload.
+            // :173-179: a type-1 owner takes the +0xA0 word of its control block, which no reader of
+            // the decompilation touches (Open), and then, when its +0xDC companion block is non-zero,
+            // requests cell 0xC8 of bank 1 with a parent block that holds byte 0x40 at +0x49 and the
+            // companion instance +0x28 at +0x44. gCreateModelNode.c:215-217 makes that instance the
+            // new object's transform block, so gBuildNodePlacement.c:253-290 resolves the placement
+            // from it.
+            if (Target is { EntityType: 1 } paid && CellSink?.Invoke(paid) is { } cell)   // :174-178
+            {
+                _cellObjects.Clear();
+                CellPoint = cell.Companion.Point;
+                CellOutcome = cell.Table.SpawnTypeAtOwner(CellColumn, CellBank, cell.Companion.Point,
+                    cell.ViewAnchors, _cellObjects, cell.Companion.Point, cell.Companion.Basis);
+                CellRequests++;
+            }
             Countdown = unchecked((short)(Countdown - delta));               // :182
             if (Countdown <= 0 && Target is { EntityType: 1 })               // :183-191
             {
@@ -484,15 +556,21 @@ public static class ResupplyActorLoader
     /// <param name="querySurfaceHeight">func_80067684, the ground height under the pad.</param>
     /// <param name="nextRandom">The mission generator the clip flags consume.</param>
     /// <param name="sink">func_800306A0:169's func_8002FC90 writer of the running level.</param>
+    /// <param name="cellSink">
+    /// func_800306A0:175-178's companion instance and spawn table of the running level, or null when
+    /// the level has no D_800A7040 table for the cell.
+    /// </param>
     public static ResupplyActorEntity? SpawnRecord(EntityRecord record, EntityWorld world,
         Func<int, Model?> resolveModel, Func<int, int, int, int> querySurfaceHeight,
-        Func<int> nextRandom, Func<ResupplyWrite?>? sink)
+        Func<int> nextRandom, Func<ResupplyWrite?>? sink,
+        Func<PlayerResupplyState, ResupplyCell?>? cellSink = null)
     {
         ArgumentNullException.ThrowIfNull(world);
         var pad = ResupplyActorEntity.Create(record, resolveModel, querySurfaceHeight, nextRandom);
         if (pad is null) return null;
         world.Spawn(pad);
         pad.Sink = sink;
+        pad.CellSink = cellSink;
         return pad;
     }
 }

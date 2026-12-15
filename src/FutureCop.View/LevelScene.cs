@@ -2179,6 +2179,55 @@ public sealed partial class LevelScene
     }
 
     /// <summary>
+    /// gUpdateResupplyEntity.c:175-179's <c>+0xDC</c> spawn cell for one paid pad contact: the
+    /// player's companion instance (<c>obj-&gt;unkDC + 0x28</c>), the mission's D_800A7040 table and
+    /// this frame's gGetViewGroundAnchor points. Null when that player carries no companion instance,
+    /// i.e. the C's <c>obj-&gt;unkDC == 0</c> that skips the cell.
+    /// </summary>
+    /// <remarks>
+    /// The instance is the assembled companion part (LSRa slot 2, <see cref="PlayerAssembly"/>'s
+    /// <c>parts[1]</c>): func_80057E40:186-190 builds its basis from yaw + yawOffset, pitch and roll,
+    /// and :191 writes its position from point 0 of the player's main instance, which is the part's
+    /// own translation once shifted by the player's position. The effect point the parent block
+    /// resolves (<c>gBuildNodePlacement.c:283-290</c>: func_8003D0F0 then func_8003D9F8) is
+    /// attachment point 0 - the definition's <c>+0x1E</c> id byte, 0 in every shipped
+    /// <c>D_800A7040[1][0xC8]</c> record - rotated by that basis and translated by that position.
+    /// </remarks>
+    /// <param name="player">The paid contact's func_8002FC90 block, one of <see cref="PickupItems.Players"/>.</param>
+    public ResupplyCell? ResupplyCellFor(PlayerResupplyState player)
+    {
+        ArgumentNullException.ThrowIfNull(player);
+        if (SpawnFactory is not { } table) return null;
+        var players = _pickups?.Players;
+        if (players is null) return null;
+
+        MechBody? body;
+        IReadOnlyList<PlayerPart> parts;
+        if (players.Count > 0 && ReferenceEquals(players[0], player))
+        {
+            body = _walker;
+            parts = _parts;
+        }
+        else if (players.Count > 1 && ReferenceEquals(players[1], player) && _secondPlayer is { } second)
+        {
+            body = second;
+            parts = SecondPlayerParts(second);
+        }
+        else return null;
+        if (body is null || parts.Count < 2) return null;
+
+        var companion = parts[1];
+        var instance = companion.Matrix with
+        {
+            Tx = body.X + companion.Matrix.Tx,
+            Ty = body.Y + companion.Matrix.Ty,
+            Tz = body.Z + companion.Matrix.Tz,
+        };
+        var point = PlayerAssembly.Point(companion.Model, companion.Frame, 0, instance);
+        return new ResupplyCell(new ResupplyCompanion(point, instance.W), table, ViewGroundAnchors());
+    }
+
+    /// <summary>
     /// Refreshes the D_8009FA58 entities of this frame: the P1 body and, once attached, the second
     /// player. <c>unkAC-&gt;unk40</c> is the player control block's L1 action phase, not the mech
     /// form: 0 is the frame L1 is newly pressed and every other value blocks the pad (80031C74.c:102,
