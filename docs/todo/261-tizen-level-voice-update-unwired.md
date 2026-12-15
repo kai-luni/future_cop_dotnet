@@ -60,7 +60,9 @@ Code acceptance met: the Tizen host hands the level mixer to `flow.Level.SfxMixe
 `LevelTicksAdvanced` (`:78-80`), proven by
 `SoundVoicePoolTests.TizenHostLevelFrameDecaysAOneShotByTheFrameTicksOnce` (red under both mutations)
 and by `SoundVoicePoolTests.EveryHostRunsTheLevelVoiceUpdateExactlyOncePerFrame` staying green for
-both hosts. Only Kai's personal playtest remains.
+both hosts. The desktop level already runs the update through `LevelScene`; its unused
+`LevelAudio.StepTicks` wrapper has been removed, with desktop host-wiring and frame-path mutation
+proof below. Only Kai's personal playtest remains.
 
 In-game checklist: TV device, Precinct Assault, any map; enter the level and fire until enemy fire
 and the elevator/lift stop sounds play - the world SFX must be panned by the player's view and must
@@ -73,12 +75,28 @@ timing must not lag the frame clock the way locomotion-clocked decay did.
 
 - Device playtest needed: Tizen level audio (world SFX, voice decay and steal timing) is audible
   only on the TV device; no host test stands in for it.
-- `LevelAudio.StepTicks` (`tools/FcMainMenu/Program.cs:245`) is still dead (no caller since todo 234).
-  It stays: deleting it needs an edit of the desktop host, which this wiring fix does not otherwise
-  touch; the Tizen `MenuAudio.StepTicks` callers that remain are the front-end frames
-  (`tools/FcMainMenu.Tizen/Program.cs:75`).
 
 ## Implementation
+
+- Desktop: `tools/FcMainMenu/Program.cs:23-32` attaches the level mixer to the scene. The host
+  frame calls `MenuFlow.Advance` (`Program.cs:63-72`), which reaches `Level.AdvanceSoloFrame` or
+  `AdvanceSplitFrame` (`MenuFlow.cs:1190-1202`); `LevelScene.cs:1820-1823` calls its full voice
+  update after the scene sound-slot pass. `gRunGameFrameLoop.c:126-172` invokes
+  `gUpdateSoundVoiceAssignments` once per game frame, and `gUpdateSoundVoiceAssignments.c:153-173,
+  216-225` applies the clamped elapsed tick delta to positive priorities. Since there was no caller
+  for the separate `LevelAudio.StepTicks` wrapper and calling it would add only the timer/decay
+  portion a second time, it was removed, without changing mixer semantics or the front-end update.
+- `SoundVoicePoolTests.DesktopHostLevelFrameDecaysAOneShotByTheFrameTicksOnce` reads the desktop
+  host's wiring and replays it on the real `MenuFlow`/`LevelScene` level frame with a retail mission
+  bank. This is a source-wiring plus frame-path test, not execution of the desktop X11/pw-play host.
+  Six 60 Hz frames carry 30 frame ticks and nonzero locomotion ticks; the voice decays by exactly
+  those frame ticks. The test now asserts both facts rather than allowing a vacuous second step.
+  Filtered `FullyQualifiedName~SoundVoicePoolTests`: removal of the desktop scene mixer assignment
+  failed 2/passed 26/skipped 0 (wiring and desktop frame tests); adding
+  `LevelTicksAdvanced -> levelAudio.Mixer.StepTicks` failed 2/passed 26/skipped 0 (desktop voice
+  priority expected 246, actual 222). After each mutation the desktop source was restored
+  byte-identically (SHA-256 `ca360083c84bbb3ce4258c266a48d47202babb9091d41a627fc08327c4e607c6`),
+  rebuilt and the same filter passed 28/failed 0/skipped 0.
 
 - `tools/FcMainMenu.Tizen/Program.cs:130` (func_800462D0 wiring, `gRunGameFrameLoop.c:172`):
   `StartLevelAudio` assigns `flow.Level.SfxMixer = audio?.Mixer` right after creating the level

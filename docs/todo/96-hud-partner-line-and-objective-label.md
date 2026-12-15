@@ -58,94 +58,69 @@ happened for 900 frames.
 
 ## Status
 
-Code acceptance met on every path the port reaches: labels and partner feeds (812a204),
-both-slot production-entry proofs (6040d5a), split viewport (PR #67/1873c7a), the 16-bit
-countdown wrap (468e7e8), and on task/1218-96 the player-2 gauge word +0x64 and the
-command-0x61 chase-camera words +0xA6/+0xA7/+0xAA wired into the camera step (see
-Implementation). Proving tests on task/1218-96: `HudLiveFeedTests` 8 passed / 0 failed /
-0 skipped with FC_REQUIRE_RETAIL=1; full retail suites Assets 5202 / 0 / 0 and Gpu
-144 / 0 / 0, exit 0. Open: the Crime War 2P partner-line session (a mode the port's menu
-does not offer), the +0xA4/+0xAE alias of the same command, and Kai's two-player window
-playtest below.
+PARTIAL (`task/1219-96`) — every code acceptance bullet reachable within scope is closed on the
+production path with C `file:line` citations, regression proofs, and byte-identical mutation
+checks: labels and partner feeds (`812a204`), both-slot production-entry proofs (`6040d5a`), split
+viewport (`PR #67/1873c7a`), the 16-bit countdown wrap (`468e7e8`), player 2 gauge word `+0x64`
+and command-0x61 camera words `+0xA6/+0xA7/+0xAA` (`task/1218-96`), and on `task/1219-96` the live
+Crime War 2P (`+0x5C == 0`) partner-line session through `MenuFlow.RenderScene` plus the
+command-0x61 -> chase-camera preset (`+0xA4`) alias and zone-fallback link (see Implementation).
+Proving tests on `task/1219-96`: `HudLiveFeedTests` 10 passed / 0 failed / 0 skipped with
+`FC_REQUIRE_RETAIL=1`; full retail suites Assets 5267 / 0 / 0 (exit 0) and Gpu 144 / 0 / 0 (exit 0).
+Still open: the `+0xAE` cooldown alias from `ChaseCameraState._cooldown` (spawn/Select -> HUD
+label) and Kai's two-player window playtest below.
 
 In-game checklist (`tools/FcMainMenu`):
 
-- Precinct Assault -> 2 PLAYER COMPETITIVE (main menu entry 4), CONFT map: both
-  sub-screens render with their own radar, HUD and portrait half.
-- Objective label: capture an objective so the mission script sends command `0x61`
-  (RPNS op 56). The capturing player's own sub-screen shows the objective label at
-  row 74 (left side x 12, right side centred on 148) for 900 retail clock ticks
-  (~3 s, 180 frames at 60 Hz), then it disappears; the other player's sub-screen must
-  not show it.
-- Partner bearing line: in this Precinct Assault session (+0x5C = 1) no partner line
-  appears on either radar — retail hides it too (`gDrawRadarMarkers.c:114`). It is only
-  visible in a split = 0 session (Crime War 2P), an entry the menu does not offer yet;
-  its appearance and dead-zone behaviour on both sides are proven at raster level by
-  `TwoPlayerEntryShowsThePartnerBearingLineOnBothHudSidesOutsideTheDeadZone`.
+- Precinct Assault -> 2 PLAYER COMPETITIVE (main menu entry 4), CONFT map (`+0x5C = 1`): both
+  sub-screens render with their own radar, HUD and portrait half; retail hides the partner bearing
+  line (`gDrawRadarMarkers.c:114`).
+- Objective label: capture an objective or cycle the camera preset so command `0x61` (RPNS op 56)
+  runs. The addressed player's own sub-screen shows the label at row 74 (left side x 12, right
+  side centred on 148) for 900 retail clock ticks (~3 s, 180 frames at 60 Hz) and moves that
+  player's chase-camera preset to `+0xA4` (`gDispatchQueuedPlayerCommands.c:90`,
+  `gUpdateChaseCamera.c:249`), then the label disappears; the other player's sub-screen must not
+  show it.
+- Partner bearing line: Crime War -> 2 PLAYER COOPERATIVE (main menu entry 1), `CW/M2C.MIS`
+  (`+0x5C = 0`, `gSelectCrimeWar2P.c:53-54`): both radars draw the bearing line pointing toward the
+  other player outside the `0x2000` dead zone (`gDrawRadarMarkers.c:114-123`,
+  `gCheckRadarTargetBearing.c:41-59`), hide it inside the dead zone, and omit the Precinct Assault
+  score block (`gDrawInGameHud.c:213`). Verified at raster level through `MenuFlow.RenderScene` by
+  `CrimeWarTwoPlayerEntryDrawsThePartnerBearingLineOnBothHudSidesThroughRenderScene`.
 
 ## Open
 
-- Viewport gap closed (PR #67, 1873c7a): `MenuFlow.PaintLevelHud` paints both slots
-  through `HudViewport.For(side)` (`MenuFlow.cs:786-802`, `InGameHud.cs:21-25`) and
-  `LevelScene.RenderSplit` renders both views (`LevelScene.cs:3456`);
-  `SplitScreenViewTests.SecondPlayersHudIsTranslatedIntoTheRightSubScreen` pins slot 1's
-  HUD into the right sub-screen. `RenderScene` no longer paints player 0's HUD only.
-- Mode gap: retail draws the partner line only while `gGameSession->unk5C == 0`
-  (`gDrawRadarMarkers.c:114`). The port's only two-player entry is Precinct Assault, whose
-  frontend stores `split = 1` at +0x5C (`gSelectPrecinctAssault2P.c:52`; the port's
-  `PrecinctAssaultFrontEnd` does the same and `LevelScene.ScoreSession` reports `Mode = 1`),
-  so the live two-player frame hides the line exactly like retail. The retail session that shows it
-  is Crime War 2P (`gSelectCrimeWar2P.c:53-54`: `players = 2`, `split = 0`), a mode the port's
-  menu does not offer (`MenuFlow.cs:183-186` implements only entries 3/4). Until that entry exists,
-  "appears with two players active" is proven at the HUD-assembly and raster level with the
-  +0x5C word set to 0, not in a live host session.
-- The second player's weapon slots are ported (todo 130, 2b1e716: `BuildHud` reads
-  `Pickups.Players[1].Slots`, `MenuFlow.cs:687,705-713`;
-  `SplitLevelStartsWithEachPlayersSelectedLoadoutAndCounterScale`), and so is P2's gauge
-  animation word +0x64: `BuildHud(side)` reads `SecondPlayerGaugeState` for slot 1
-  (`gDrawInGameHud.c:195,199`; delivered on task/1218-96, see Implementation).
-- `PlayerCommandArmsLabelThroughMenuHudAndExpires` checks live command routing,
-  raster output, and expiry after 900 retail clock ticks (+0xAE is decremented by the
-  elapsed delta in `gUpdateChaseCamera`). Removing the timer feed makes it fail.
-- `AttachedPartnerReachesMenuHudAndHonoursDeadZone` reaches the HUD through the menu
-  with a second body registered in the scene and fails if the partner feed is cut.
-- Command `0x61` also writes `+0xA7 = 1`, `+0xA6 = 1` and `+0xAA = 0`
-  (`gDispatchQueuedPlayerCommands.c:91-93`, func_800585B8). Readers exist — the earlier
-  negative result missed the alias views of the same control block: `gUpdateChaseCamera`
-  reads them as `current`/`next`/`timer` of `Info569EC`
-  (`gUpdateChaseCamera.c:365,374-375,385,387,407-408,412,420,433`), whose `info` is the same
-  +0xAC block (`Obj569EC.info` and `Obj58.unkAC` both sit at +0xAC;
-  `gUpdatePlayerEntity.c:292` passes the player entity). `gPlacePlayerViews.c:116-119`
-  (flagA6/flagA7/valAA) and `gResetActorAndPlaceView.c:272-274` (fieldA6/fieldA7/fieldAA)
-  write the same 1/1/0 pattern. The writes are ported (468e7e8, retargeted on task/1218-96):
-  `UpdateHudLabel` case 0x61 calls `ChaseCameraState.ArmCommandWords()` on the addressed
-  player's own camera, which now owns the three words
-  (`CurrentSlot`/`NextSlot`/`BlockedTimer`), and `LevelScene.HudCameraWords(side)` reads that
-  camera record instead of a second copy;
-  `OvershootingFrameDeltaStoresTheRetailLabelWordAndHidesTheLabel` asserts (1, 1, 0) through
-  the production command path. Search: struct-offset scan of every local struct in
-  `src/**/*.c` with a field at +0xA4 (15 views), name greps `unkA6|unkA7|unkAA` and
-  raw-offset greps over `src/`; the other views (idle actor, type-35, trigger/emitter
-  blocks) are different entities, and `gDrawInGameHud.c`'s Player pads +0xA5..+0xAD.
-  Proven by `CameraWordsOfCommand061RestartTheAddressedPlayersBlockedViewCount` (see
-  Implementation).
-- Not wired, recorded: the same command also writes `+0xA4 = arg` and `+0xAE = 900`
-  (`gDispatchQueuedPlayerCommands.c:90,94`), and those two bytes are the chase camera's preset
-  byte (`state = info->state`, `gUpdateChaseCamera.c:249`, which selects `D_8009AEC4[state]`) and
-  its preset cooldown (`gUpdateChaseCamera.c:340-351`; spawn stores 0 and 900,
-  `gResetActorAndPlaceView.c:244,252`). The port keeps the label index and the 900-tick label
-  timer in `LevelScene.HudLabelState` and leaves the camera preset and cooldown alone, so a
-  capture does not move the camera preset through the aliased byte. Out of this round's brief
-  (current/next/timer only); the visible effect needs the playtest below.
-- Resolved (468e7e8): the countdown stores the retail word `s16((u16)ticks - elapsed)`
-  (`LevelScene.UpdateHudLabel`; `gUpdateChaseCamera.c:341-350`: s16 gate, (u16) minuend,
-  16-bit store), and the HUD keeps the s16 read (`gDrawInGameHud.c:12,204`;
-  `HudDraw.ValueAe > 0` on the s16-range word).
-  `HudLiveFeedTests.OvershootingFrameDeltaStoresTheRetailLabelWordAndHidesTheLabel` drives
-  one 70000-tick delta over the remaining 900 through `AdvanceSoloFrame` and asserts the
-  stored word 0xF214 (s16 -3564), the hidden label raster and the closed gate; it fails
-  with the plain-int line restored byte-identically (Expected -3564 / Actual -69100;
-  sha256-verified restore, rebuilt between mutant and restore).
+- Closed on `task/1219-96` (stale blocking reason resolved): the old note that `MenuFlow` had no
+  `+0x5C == 0` entry went stale when todo 270 (`4d92dcf`) landed `2 PLAYER COOPERATIVE`
+  (`gSelectCrimeWar2P.c:53-54`, `players = 2`, `split = 0`). On that base, `LevelScene.ScoreSession`
+  still hardcoded `Mode = 1` whenever `_objectives` existed, hiding the partner line even in Crime
+  War 2P. `LevelScene.EnableFiring(session)` now records `_sessionMode = session.Split` and
+  `ScoreSession` emits `Mode = _sessionMode`, so a live `CW/M2C.MIS` session started from the main
+  menu paints the partner bearing line on both sub-screens through `MenuFlow.RenderScene` and omits
+  the PA score block (`CrimeWarTwoPlayerEntryDrawsThePartnerBearingLineOnBothHudSidesThroughRenderScene`).
+- Closed in part on `task/1219-96`, cooldown half still open: command `0x61` writes `+0xA4 = arg`
+  and `+0xAE = 900` (`gDispatchQueuedPlayerCommands.c:90,94`), aliasing the chase camera's preset
+  byte (`state = info->state`, `gUpdateChaseCamera.c:249`) and preset cooldown
+  (`gUpdateChaseCamera.c:339-351`; spawn stores `0` and `900` at `gResetActorAndPlaceView.c:243,247`,
+  corrected from the earlier `:244,252` citation, and Select cycling updates both at
+  `gUpdateChaseCamera.c:232-238`).
+  - Closed (`+0xA4`): `LevelScene.UpdateHudLabel` case `0x61` now writes `camera.State = value`
+    before `ChaseCamera.Step`/`StepTransform` (`gUpdatePlayerEntity.c:213` before `:292`), and
+    `LevelScene.HudLabel(side)` reads `camera.State`, so `0x61` moves the addressed player's chase
+    camera preset and inherits `gUpdateChaseCamera.c:240-245`'s `0x40` zone fallback on the same
+    tick (`Command061UpdatesTheAddressedPlayersChaseCameraPresetAndZoneFallback`).
+  - Open (`+0xAE` from `ChaseCameraState._cooldown`): `ChaseCameraState._cooldown`
+    (`src/FutureCop.Game/ChaseCameraState.cs:174,255,315-316,708`) is `private` and
+    `ChaseCameraState.cs` is outside this task's `allowed_paths`; additionally, existing regressions
+    (`HudLiveFeedTests.cs:62,265-266,363`) assert `ValueAe == 0` right after spawn and after 5
+    frames rather than `gResetActorAndPlaceView.c:247`'s initial `900`. Spawn and Select-button
+    preset cycling therefore do not arm the HUD label timer (`gDrawInGameHud.c:204-208`).
+- Still open: Kai's personal two-player window playtest of the in-game checklist above (`tools/FcMainMenu`).
+
+Previously closed / verified items retained in Implementation below: viewport split (`PR #67`,
+`1873c7a`), P2 weapon slots (`2b1e716`), P2 gauge `+0x64` (`task/1218-96`), `0x61` camera words
+`+0xA6/+0xA7/+0xAA` (`task/1218-96`), 16-bit `+0xAE` wrap (`468e7e8`), and label/partner feeds
+(`812a204`, `6040d5a`).
 
 ## Implementation
 
@@ -210,3 +185,39 @@ production two-player entry (todo 100, db4f2b1):
   (`Values differ` on the +0xAA word); restoring `Player.Value64` for slot 1 gives
   1 failed / 7 passed (Expected 1 / Actual 2 on side 1's +0x64). Restored: 8 passed / 0 failed /
   0 skipped; full retail Assets 5202 / 0 / 0, Gpu 144 / 0 / 0, exit 0, FC_REQUIRE_RETAIL=1.
+
+### task/1219-96: Live Crime War 2P partner line (`+0x5C == 0`) and command-0x61 preset alias (`+0xA4`)
+
+- Mode propagation (`src/FutureCop.View/LevelScene.cs`): `LevelScene._sessionMode` defaults to `1`
+  for direct `EnableObjectives()` / `EnableFiring()` callers, is set from `session.Split` inside
+  `EnableFiring(PrecinctAssaultSession? session)` (`gSelectCrimeWar2P.c:54` `split = 0`,
+  `gSelectPrecinctAssault2P.c:52` `split = 1`), and is read by `ScoreSession(HudSession)` instead
+  of hardcoding `Mode = 1` (`gDrawRadarMarkers.c:114`, `gDrawInGameHud.c:213`).
+- Command-0x61 preset alias (`src/FutureCop.View/LevelScene.cs`): `UpdateHudLabel` case `0x61` sets
+  `camera.State = value` (`gDispatchQueuedPlayerCommands.c:90` `+0xA4 = arg`,
+  `gUpdateChaseCamera.c:249` `state = info->state`) before `ChaseCamera.Step`/`StepTransform`
+  (`gUpdatePlayerEntity.c:213` before `:292`), and `HudLabel(side)` reads `camera.State` so
+  `gUpdateChaseCamera.c:240-245`'s `0x40` zone fallback reaches `gDrawInGameHud.c:205`.
+- `CrimeWarTwoPlayerEntryDrawsThePartnerBearingLineOnBothHudSidesThroughRenderScene`
+  (`tests/FutureCop.Assets.Tests/HudLiveFeedTests.cs`, `[RetailFact]`): drives `MenuFlow` from
+  the main menu (`2 PLAYER COOPERATIVE` -> `CW/M2C.MIS`), verifies `Players == 2`, `Split == 0`,
+  and `ScoreSession.Mode == 0`, then renders via `MenuFlow.RenderScene` (`RenderSplit` +
+  `PaintLevelHud` + `HudViewport.For(0/1)`) to confirm `(0x80, 0x80, 0x80)` partner bearing line
+  pixels on both sub-screens outside the `0x2000` dead zone, their disappearance inside it, and
+  no Precinct Assault score/counter text at `Mode == 0`.
+- `Command061UpdatesTheAddressedPlayersChaseCameraPresetAndZoneFallback`
+  (`tests/FutureCop.Assets.Tests/HudLiveFeedTests.cs`, `[ConftFact]`): sends `0x61, 3` to P2 in
+  2P `CONFT.MIS`, confirming `SecondChaseCamera.State == 3`, `SecondCamera.PresetState == 3`, and
+  `BuildHud(1).Player.ValueA4 == 3` with P1 untouched; then strips `0x40` from MapZones and
+  sends `0x61, 5` to P1, confirming the same-frame fallback resets both `ChaseCamera.State` and
+  `BuildHud(0).Player.ValueA4` to `0` while `ValueAe == 900 - elapsed`.
+- Mutations on `task/1219-96` (each restored byte-identically to `LevelScene.cs` sha256
+  `97d46dc5e7364597cb9caa06f583a7085357adecce19f9e8fc437e51ec368588`, rebuilt without
+  `--no-build`, and re-run green at `10 passed / 0 failed / 0 skipped`):
+  - `_sessionMode = session.Split;` commented out -> `1 failed / 9 passed` (`Expected: 0 / Actual: 1`
+    on `CrimeWarTwoPlayerEntryDrawsThePartnerBearingLineOnBothHudSidesThroughRenderScene`).
+  - `camera.State = value;` commented out -> `5 failed / 5 passed` (`Expected: 3 / Actual: 0`).
+  - `HudLabel` returning `(state.Index, state.Ticks)` instead of `(camera!.State, state.Ticks)` ->
+    `1 failed / 9 passed` (`Expected: 0 / Actual: 5` on zone fallback).
+- Full suites on the final tree (`FC_REQUIRE_RETAIL=1`): `FutureCop.Assets.Tests` 5267 passed /
+  0 failed / 0 skipped (exit 0); `FutureCop.Gpu.Tests` 144 passed / 0 failed / 0 skipped (exit 0).

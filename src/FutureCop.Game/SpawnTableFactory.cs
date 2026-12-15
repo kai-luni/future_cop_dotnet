@@ -16,7 +16,10 @@ public enum SpawnAtOwnerOutcome
     /// <summary>
     /// A deferred request of an owner with an id, instantiated by the same frame's
     /// gStreamDeferredSpawns pass because the owner lies within range (see remarks of
-    /// <see cref="SpawnTableFactory"/>).
+    /// <see cref="SpawnTableFactory"/>). This is the object, not the value the C's caller sees:
+    /// <c>gSpawnTypeAtOwner.c:84-91</c> returns 0 on the arm that parks the request, so a caller that
+    /// reads the result - <c>gWriteCellEventValue.c:58-60</c> is the only one - must treat this like
+    /// <see cref="Deferred"/>. Only <see cref="Created"/> is the returned object of :93-95.
     /// </summary>
     Streamed,
 }
@@ -55,16 +58,16 @@ public readonly record struct SpawnedTableObject(byte Type, int Row, SpawnTableR
 /// </para>
 /// <para>
 /// A deferred cell with an owner whose id is set is parked by gQueueDeferredSpawnRequest
-/// (<c>gSpawnTypeAtOwner.c:88-90</c>). The fire paths that request it run in the entity message 6
-/// (<c>gRunSoloSessionFrame.c:180</c>), and the same frame's gRunEntityWorldTick (<c>:183</c>) runs
-/// gStreamDeferredSpawns (<c>func_8003FF7C</c>), which instantiates the request through
-/// gSpawnDeferredNode when the owner's <c>+0x50</c> position lies within gVectorLength3D 0x1FFFF
-/// of a view anchor (<c>gStreamDeferredSpawns.c:179-207</c>); gSpawnObjectFromTable then skips its
-/// own distance gate because the cell carries bit 2. The port runs that first stream pass at the
-/// request (<see cref="SpawnAtOwnerOutcome.Streamed"/>); the later despawn and respawn of a live
-/// node whose owner leaves and re-enters range are handled by the registry's
-/// <see cref="DeferredSpawnStreaming"/> pass rather than this sound-only table). Without an owner
-/// the request is dropped (<c>:85-87</c>).
+/// (<c>gSpawnTypeAtOwner.c:88-90</c>) and the call answers 0. The fire paths that request it run in
+/// the entity message 6 (<c>gRunSoloSessionFrame.c:180</c>), and the same frame's
+/// gRunEntityWorldTick (<c>:183</c>) runs gStreamDeferredSpawns (<c>func_8003FF7C</c>), which
+/// instantiates the request through gSpawnDeferredNode when the owner's <c>+0x50</c> position lies
+/// within gVectorLength3D 0x1FFFF of a view anchor (<c>gStreamDeferredSpawns.c:179-207</c>);
+/// gSpawnObjectFromTable then skips its own distance gate because the cell carries bit 2. The port
+/// runs that first stream pass at the request (<see cref="SpawnAtOwnerOutcome.Streamed"/>); the later
+/// despawn and respawn of a live node whose owner leaves and re-enters range are handled by the
+/// registry's <see cref="DeferredSpawnStreaming"/> pass rather than this sound-only table. Without an
+/// owner the request is dropped (<c>:85-87</c>).
 /// </para>
 /// </remarks>
 public sealed class SpawnTableFactory
@@ -192,8 +195,10 @@ public sealed class SpawnTableFactory
         if (Resolve(row, column) is null) return SpawnAtOwnerOutcome.NoRecord; // :81-83
         if ((GetCellFlags(row, column) & 5) == 4)
         {
-            // :84-92: no owner returns 0; an owner with an id parks the request, which the frame's
-            // stream pass instantiates at the owner when it is in range (see remarks).
+            // :84-92: no owner returns 0 (:85-87); an owner with an id parks the request (:88-90) and
+            // the call returns 0 as well, so the result of this arm is null in the C. The frame's
+            // stream pass instantiates the parked request at the owner when it is in range (see
+            // remarks), which is what Streamed reports.
             if (owner is not { } at || !InRange(at, viewAnchors)) return SpawnAtOwnerOutcome.Deferred;
             return SpawnObjectFromTable(column, row, at, viewAnchors, null, 0, created, hasOwner: true,
                     ownerBlock)
@@ -204,7 +209,11 @@ public sealed class SpawnTableFactory
             ? SpawnAtOwnerOutcome.Created : SpawnAtOwnerOutcome.Rejected;
     }
 
-    /// <summary>True for <see cref="SpawnAtOwnerOutcome.Created"/> and <see cref="SpawnAtOwnerOutcome.Streamed"/>.</summary>
+    /// <summary>
+    /// True for <see cref="SpawnAtOwnerOutcome.Created"/> and <see cref="SpawnAtOwnerOutcome.Streamed"/>,
+    /// i.e. "an object of this request exists in the frame". A caller that consumes the value
+    /// gSpawnTypeAtOwner returns compares against <see cref="SpawnAtOwnerOutcome.Created"/> instead.
+    /// </summary>
     public static bool IsCreated(SpawnAtOwnerOutcome outcome) =>
         outcome is SpawnAtOwnerOutcome.Created or SpawnAtOwnerOutcome.Streamed;
 

@@ -82,6 +82,12 @@ public sealed class PrecinctAssaultFrontEnd
     public byte ReturnMode;              // D_8009F45A (1 Crime War, 2 Precinct Assault)
     public byte RowClear;                // D_8009FA10
     public int ScreenState;              // D_8009FA00 (5 = leave the front end, start the level)
+    /// <summary>
+    /// D_8009F9A8: the mirror of the state block's unk10 that gGameMain refreshes every frame
+    /// (gGameMain.c:150). It is 0 once the front end is interactive again, which is the value
+    /// gResumeFrontEndForReturnMode.c:67 requires before it grows the progress window.
+    /// </summary>
+    public int PendingScreenState;
     /// <summary>D_8009F924/926/928: loadout row index [column, player].</summary>
     public sbyte[,] LoadoutSelection = new sbyte[3, 2];
     public PrecinctAssaultLoadoutColumn[] LoadoutTable = PrecinctAssaultData.InitialLoadoutTable
@@ -114,6 +120,17 @@ public sealed class PrecinctAssaultFrontEnd
         PrecinctAssaultData.MissionRecords[PrecinctAssaultData.MissionList(ListTable)[SelectedMission]];
     private int SelectedRecordIndex => SelectedRecord.Index;
 
+    /// <summary>
+    /// gCrimeWarProgress[gMissionListMode]: D_8009F458 is an array the list draw
+    /// (gDrawProfileSlotList.c:157,190) and func_800782EC (:70-75) index with D_8009F889, so mode 0
+    /// (Crime War) uses D_8009F458 and mode 1 (Precinct Assault) its neighbour D_8009F459.
+    /// </summary>
+    public byte ListProgress
+    {
+        get => ListMode == 0 ? CrimeWarProgress : PrecinctProgress;
+        set { if (ListMode == 0) CrimeWarProgress = value; else PrecinctProgress = value; }
+    }
+
     /// <summary>func_800776B8 gSetupCrimeWarMissionList.</summary>
     public void SetupCrimeWarMissionList()
     {
@@ -144,6 +161,34 @@ public sealed class PrecinctAssaultFrontEnd
         var l = PrecinctAssaultData.PrecinctAssaultMissionList;
         UnlockFlag = (byte)(RecordState[l[0]] == 10 && RecordState[l[1]] == RecordState[l[0]]
             && RecordState[l[2]] == RecordState[l[1]] && RecordState[l[3]] == RecordState[l[2]] ? 1 : 0);
+    }
+
+    /// <summary>
+    /// func_800782EC gResumeFrontEndForReturnMode, Crime War branch (gResumeFrontEndForReturnMode.c:65-83).
+    /// Retail runs it from gSetupFrontEndMenus.c:276 when the front end is set up again, i.e. after a
+    /// mission was left: D_8009F45A == 1 is the Crime War return mode gFinalizeMissionLoadout writes for
+    /// +0x5C == 0 (gFinalizeMissionLoadout.c:70-75). While D_8009F9A8 is 0 (:67) and the cursor stands on
+    /// the row the progress counter has reached (:70), the counter of the active list mode advances and
+    /// the window grows by one row unless that exhausts the list (:71-75). A moved counter raises
+    /// D_8009FA10 (:78-81), the flag that makes the hub clear the row. Return modes 2 and 3 (:84-109)
+    /// activate menu panels the host drives itself, so they are not ported here.
+    /// </summary>
+    public void ResumeFrontEndForReturnMode()
+    {
+        if (ReturnMode != 1) return;
+        if (PendingScreenState == 0)
+        {
+            if (SelectedMission == (sbyte)ListProgress && SelectedMission < (sbyte)ListCount)
+            {
+                ListProgress = (byte)(ListProgress + 1);
+                if ((sbyte)ListProgress < (sbyte)ListCount)
+                {
+                    SelectedMission++;
+                    ListMax++;
+                }
+            }
+        }
+        if (SavedCrimeWarProgress != CrimeWarProgress) RowClear = 1;
     }
 
     /// <summary>func_8007A4CC gSelectPrecinctAssault1P (main-menu entry 3).</summary>

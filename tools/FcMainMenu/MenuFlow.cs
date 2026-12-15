@@ -63,6 +63,7 @@ public sealed class MenuFlow
 
     private readonly string _frontEndPath;
     private readonly string _missionDir;
+    private readonly string _crimeWarDir;
     private readonly SceneKind _kind;
     private readonly TextWriter _out, _err;
     private readonly bool _enableLevelMovement;
@@ -246,6 +247,9 @@ public sealed class MenuFlow
             ?? Path.Combine(Path.GetDirectoryName(Path.GetDirectoryName(Path.GetFullPath(frontEndPath))
                                                     ?? Directory.GetCurrentDirectory())
                             ?? Directory.GetCurrentDirectory(), "PA");
+        // The front-end archive lives in the disc's "CW" directory, the one func_800833A8 returns for
+        // every module name outside D_8009C1CC (gResolveModulePrefix.c:49-63).
+        _crimeWarDir = Path.GetDirectoryName(Path.GetFullPath(frontEndPath)) ?? Directory.GetCurrentDirectory();
         FrontEnd.Session.PlayerOption = FrontEnd.Session.PlayerOption2 = 1;
         BeginNameEdit();
         for (int p = 0; p < 2; p++)
@@ -399,11 +403,17 @@ public sealed class MenuFlow
                     if (pa.PushedMenus.Count > before && pa.PushedMenus[^1] is PrecinctAssaultMenus.Loadout1P
                             or PrecinctAssaultMenus.Loadout2P)
                     {
-                        pa.ActiveMenu = pa.PushedMenus[^1]; pa.MenuDepth[0] = 0;
-                        // gSetupFrontEndMenus.c:225-231 registers the 2P loadout descriptor.
-                        if (pa.ActiveMenu == PrecinctAssaultMenus.Loadout2P) pa.SetMenuByte(pa.ActiveMenu + 5, 2);
-                        pa.DeferredTransition = 0; pa.InitSelectionIndices(); Screen = MenuScreen.Loadout; Selected = _secondSelected = 0;
-                        if (pa.ActiveMenu == PrecinctAssaultMenus.Loadout2P) ResetLoadoutFocus();
+                        EnterLoadout(pa.PushedMenus[^1]);
+                    }
+                    else if (pa.DeferredTransition == 1)
+                    {
+                        // gHandleProfileListItem.c:192-195 defers transition 1 with the row's briefing movie
+                        // instead of pushing, which is the non-split (Crime War) confirm; the driver then
+                        // activates the loadout descriptor of the session's player count
+                        // (gUpdateAndDrawFrontEndMenu.c:384-400). +0x5C (stage) is 0 here, so :393-399 takes
+                        // the direct branch and the row captures its movie at :376-382 like any other.
+                        if (pa.PendingMovie != null) _out.WriteLine($"Movie not yet played: {pa.PendingMovie}");
+                        EnterLoadout(pa.Session.Players == 2 ? PrecinctAssaultMenus.Loadout2P : PrecinctAssaultMenus.Loadout1P);
                     }
                 }
                 break;
@@ -578,6 +588,21 @@ public sealed class MenuFlow
         FrontEnd.SetMenuByte(FrontEnd.ActiveMenu + 1, 4);
     }
 
+    /// <summary>
+    /// gActivateMenuPanel(loadout descriptor, 1) of gHandleProfileListItem.c:184-188 and of
+    /// gUpdateAndDrawFrontEndMenu.c:384-400, followed by the screen init gInitSelectionIndices
+    /// (func_8007D408) gSetupFrontEndMenus installs on that descriptor.
+    /// </summary>
+    private void EnterLoadout(uint menu)
+    {
+        var pa = FrontEnd;
+        pa.ActiveMenu = menu; pa.MenuDepth[0] = 0;
+        // gSetupFrontEndMenus.c:225-231 registers the 2P loadout descriptor with item mode 2.
+        if (menu == PrecinctAssaultMenus.Loadout2P) pa.SetMenuByte(menu + 5, 2);
+        pa.DeferredTransition = 0; pa.InitSelectionIndices(); Screen = MenuScreen.Loadout; Selected = _secondSelected = 0;
+        if (menu == PrecinctAssaultMenus.Loadout2P) ResetLoadoutFocus();
+    }
+
     private bool HandleCompetitiveLoadoutKey(uint key)
     {
         if (key == KeyEscape) return false;
@@ -729,6 +754,10 @@ public sealed class MenuFlow
         LastLoadErrorPath = null;
         Screen = MenuScreen.Loadout;
         FrontEnd.ScreenState = 0;
+        // The front end is set up again after a module, and gSetupFrontEndMenus ends with
+        // gResumeFrontEndForReturnMode (gSetupFrontEndMenus.c:276): a Crime War session advances its
+        // progress window there (gResumeFrontEndForReturnMode.c:65-83).
+        FrontEnd.ResumeFrontEndForReturnMode();
         if (FrontEnd.Session.Players == 2)
         {
             Selected = _secondSelected = 0;
@@ -742,10 +771,25 @@ public sealed class MenuFlow
         SceneLeft?.Invoke();
     }
 
+    /// <summary>
+    /// Path of the selected module: func_800833A8 (gResolveModulePrefix) compares the name against the
+    /// five D_8009C1CC entries and picks the "PA\" prefix for them and "CW\" for every other module, and
+    /// func_80024E3C builds the load path as "%s%s" (gStartModuleByName.c:59-66) after gGameMain appended
+    /// ".mis" to the name buffer (gGameMain.c:150-152). So a Crime War mission - the eight names of
+    /// D_8009B724 - loads from the front-end archive's own "CW" directory, not from the "PA" one the
+    /// Precinct Assault maps live in.
+    /// </summary>
+    private string MissionPath()
+    {
+        string module = FrontEnd.ModuleName;
+        string dir = ModulePath.Prefix(module + ".mis") == ModulePath.PrecinctAssaultPrefix ? _missionDir : _crimeWarDir;
+        return Path.Combine(dir, module.ToUpperInvariant() + ".MIS");
+    }
+
     private void StartScene(uint? confirmKey = null)
     {
         LastLoadErrorPath = null;
-        string mission = Path.Combine(_missionDir, FrontEnd.ModuleName.ToUpperInvariant() + ".MIS");
+        string mission = MissionPath();
         try
         {
             if (_kind == SceneKind.Wireframe)
@@ -850,9 +894,7 @@ public sealed class MenuFlow
                     // A window past the end of the bound list is corrupt front-end state; the port
                     // skips that row instead of naming a record the list never held.
                     if (i < 0 || i >= list.Length) continue;
-                    var rec = PrecinctAssaultData.MissionRecords[list[i]];
-                    ushort id = System.Buffers.Binary.BinaryPrimitives.ReadUInt16LittleEndian(rec.Raw.AsSpan(0x10));
-                    entries.Add($"{(i == pa.SelectedMission ? "> " : "")}{label(id, rec.Name)}");
+                    entries.Add(SlotListRow(pa, i, PrecinctAssaultData.MissionRecords[list[i]], label));
                 }
                 return new MenuPanel(label(rows[0].Id, rows[0].Name), entries, pa.SelectedMission,
                     "ARROWS: CHANGE ZONE   ENTER: ACCEPT   ESC: BACK");
@@ -929,6 +971,53 @@ public sealed class MenuFlow
                 return null;
         }
     }
+
+    /// <summary>
+    /// One row of func_8007B460 (gDrawProfileSlotList.c:112-218) as the text panel prints it. Retail
+    /// draws, at the same place, the state marker at (0x97,0xA9), the row name at (0x97,0xB1), the
+    /// "%d" level badge at (e->unk1C, e->unk1E) and the bar sprite at (e->unk16, e->unk18). The two
+    /// markers and the badge are split-mode fields - :164-166 needs D_8009FA94 +0x5C == 1, :169-181
+    /// and :196-213 need +0x5C == 1 and +0x0C == 1 - while the bar of :215 is drawn for every row of
+    /// the window. Only the cursor row reaches the marker code: every other row leaves through
+    /// :184-187 with colour 0x80. A text row has no sprite position, so the port names the bar's
+    /// sprite id and spells the badge out; the free text roles come from the archive like every other
+    /// id here, with the draw's own id as the fallback.
+    /// </summary>
+    private static string SlotListRow(PrecinctAssaultFrontEnd pa, int i, MissionRecord rec,
+        Func<ushort, string, string> label)
+    {
+        byte state = pa.RecordState[rec.Index];
+        byte progress = pa.ListProgress;
+        ushort nameId = System.Buffers.Binary.BinaryPrimitives.ReadUInt16LittleEndian(rec.Raw.AsSpan(0x10));
+        // :140-148: the cursor row needs a zero descriptor byte of the drawing player and a non-zero
+        // edit depth; any other row is drawn from the plain path.
+        bool cursor = pa.GetMenuByte(pa.ActiveMenu + (uint)pa.ActivePlayer) == 0
+            && pa.MenuDepth[pa.ActivePlayer] != 0 && i == pa.SelectedMission;
+        bool twoPlayerLayout = pa.Session.Split == 1 && pa.Session.Players == 1;   // :169,196
+        string row = (i == pa.SelectedMission ? "> " : "") + label(nameId, rec.Name);
+        bool cleared = false;
+        if (cursor)
+        {
+            if (i < progress) cleared = true;                                      // :157-160
+            else if (i == 0 && pa.Session.Split == 1 && state != 0xA)              // :161-166
+                row += " " + label(0x5226, "id 0x5226");
+            if (twoPlayerLayout && state == 0xA) cleared = true;                   // :169-177
+            if (cleared) row += " " + label(0xc8a, "id 0xc8a");                    // :179-181
+        }
+        int bar = RecordHalfWord(rec, i < progress ? 0x12 : 0x14);                 // :190-194
+        if (twoPlayerLayout)
+        {
+            // :196-209: clamp(state + 1, 1, 0xA) rendered through the "%d" format D_8009F484.
+            int n = state + 1;
+            int level = n >= 1 ? (n < 0xB ? n : 0xA) : 1;
+            row += $" level {level}";
+            if (state == 0xA) bar = RecordHalfWord(rec, 0x12);                     // :210-212
+        }
+        return row + $" bar 0x{bar:x2}";                                           // :215
+    }
+
+    private static int RecordHalfWord(MissionRecord rec, int offset) =>
+        System.Buffers.Binary.BinaryPrimitives.ReadUInt16LittleEndian(rec.Raw.AsSpan(offset));
 
     public void HandleKeyRelease(uint key)
     {
@@ -1117,6 +1206,16 @@ public sealed class MenuFlow
         if (Level.Weapons != null)
         {
             foreach (var ev in Level.Weapons.DrainSoundEvents())
+                WeaponSoundTriggered?.Invoke(ev);
+        }
+        // One weapon state block per player entity (gWeaponSlotInput.c:60-64,
+        // gWeaponSlotUpdate.c:145): gRunEntityWorldTick steps D_8009FA58 in list order and each
+        // entity's own gWeaponSlotInput plays its cues inside that step (gWeaponSlotUpdate.c:181/:186,
+        // gWeaponFireDispatch.c:163), so player 1's cues of the frame come first and player 2's
+        // second - each already carrying its firing entity as the owner.
+        if (Level.SecondWeapons != null)
+        {
+            foreach (var ev in Level.SecondWeapons.DrainSoundEvents())
                 WeaponSoundTriggered?.Invoke(ev);
         }
         if (Level.FormChanged)

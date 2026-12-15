@@ -114,14 +114,16 @@ solo path unchanged.
   Package 1218 correction: the co-operative selector of docs/todo/270 is ported now
   (`PrecinctAssaultFrontEnd.SelectCrimeWar2P` stores players 2 / split 0 and MenuFlow dispatches it),
   so a production session with unk5C == 0 exists in the front end; the mirror itself is ported in
-  `## Implementation` and no level start consumes that session yet (`## Open`).
+  `## Implementation` and no level start consumed that session then - package 1219 closed exactly
+  that with the co-operative Crime War level start (the last entry of `## Implementation`).
 
 ## Status
 
-OPEN - the func_80058378 mirror of the damage to the other player is ported and proven against the
-C (package 1218); the single item left is reachability from a locally played session (`## Open`),
-which waits on the Crime War level start of docs/todo/270. Everything else the todo asked for is
-delivered (package 1216) and unchanged here.
+Code acceptance met (package 1219, `task/1219-248`). The func_80058378 mirror is ported and proven
+against the C (package 1218) and the last open item - reachability from a locally played session - is
+closed by a regression that starts the co-operative Crime War level through the real main menu and
+measures the open gate on that level (see `## Implementation`). Every code and evidence bullet is
+settled; only Kai's in-game playtest of that level remains (`## Open`).
 
 ## Implementation
 
@@ -181,11 +183,56 @@ HITMIRROR) with 74 units built retail-identical by the matching gate, exit 0.
 Suites at this head (retail disc): Assets `5235 passed / 0 failed / 0 skipped`, exit 0; Gpu
 `144 / 0 / 0`, exit 0.
 
+Package 1219, reachability (the item `## Open` used to carry). The co-operative Crime War level start
+of docs/todo/270 is in this base (`4d92dcf`), so the production regression that was missing could be
+written:
+
+- `tests/FutureCop.Assets.Tests/RivalContactCrimeWarReachabilityTests.cs` plays the front end through
+  `MenuFlow.HandleKey` only: main-menu entry 1 (func_8007A450 `gSelectCrimeWar2P`, which stores
+  players 2 / split 0, gSelectCrimeWar2P.c:53-54), both Ready keys, the non-split hub D_800A3868, the
+  selected Crime War row, the loadout D_800A3658 and `MenuScreen.Scene`. No scene is built by hand.
+- `MenuFlow.StartScene` then runs the C's own order on `CW/M2C.MIS` (func_800833A8,
+  gResolveModulePrefix.c:49-63): `EnableFiring(FrontEnd.Session)` and `EnableSecondPlayer()`
+  (MenuFlow.cs:801-804). That is what carries `gGameSession->unk5C == 0` into the level
+  (`LevelScene.cs:588`); the test never writes the word.
+- `CrimeWarTwoPlayerLevelFromTheMenuOpensTheHitMirror` drives 30 production frames
+  (`MenuFlow.Advance`, the split frame of gRunSessionFrame.c:184-187) and measures on the started
+  level: both bodies carry the func_8005220C info coord (gCheckPlayerContactHits.c:120-140),
+  `MechWorld.Rival` binds each body to the other, neither obj + 0x24 has the :138 skip bit, and the
+  damage entry func_80052098:79 hands (`MechWorld.PlayerHit` -> `PlayerUnit.ApplyHit`,
+  LevelScene.cs:2971-2972) reaches the other D_8009FA58 slot in both directions - the index rule of
+  gApplyPlayerHitDamage.c:103 skips the damaged slot.
+- `RivalContactOfTheMenuStartedLevelResolvesNoPair` drives the same level's player 1 into player 2:
+  func_8005220C:135-140 and func_80052098 run on the real bodies and func_80061CAC keeps no pair (the
+  zero part record of state + 0x2EC), so neither side takes damage or an impulse while both records
+  keep tracking their bodies - the C's own outcome for the player pair.
+- Measured, not changed: the contact hands the rival's `obj + 0x1A` as the amount
+  (gCheckPlayerContactHits.c:96), and that word is 0 for the port's player entity (`PlayerUnit` never
+  loads the record word). It is unobservable in a session because the pair resolves no part test, so
+  the mirror fact hands the entry the amount 5 the package-1218 vectors measure with.
+- `LevelScene.EnableSecondPlayer`'s summary no longer calls the rival contact a "port-only fallback
+  documented in `MechWalker.Tick`" - the fallback is gone since package 1216 - and names
+  `MechContact` and the func_80052708 substep site instead. No behaviour changed; the whole
+  reachability work is test-only.
+
+Mutations, filter `--filter "FullyQualifiedName~MechContactTests|FullyQualifiedName~RivalContactCrimeWarReachabilityTests|FullyQualifiedName~CrimeWarEntryTests"`,
+78 passed / 0 failed / 0 skipped at this head; after each mutation the file was restored
+byte-identically (`sha256sum src/FutureCop.View/LevelScene.cs` = `918da9ab3c14fdf6e60f6281657a7882bdf6f6b34629d313d4e8fc62c034751b`,
+`src/FutureCop.Game/PlayerUnit.cs` = `76adfa23866dca48519f9eb33b5c72b099a9e7be3bddc73f01d94437d43169bf`
+before and after), rebuilt without `--no-build` and re-run green (78 / 0 / 0):
+
+| mutation | result |
+| --- | --- |
+| `_sharedResupplyGaugesBlocked = session.Split != 0` -> `= true` (the gate closed in every session) | 2 failed / 76 passed |
+| mirror block of `ApplyHit` deleted (package 1216 behaviour) | 5 failed / 73 passed |
+
+Suites of this head (retail disc): Assets `5267 passed / 0 failed / 0 skipped`, exit 0; Gpu
+`144 / 0 / 0`, exit 0.
+
 ## Open
 
-- Reachability: no session `MenuFlow` starts stores split 0 yet - the co-operative handoff of
-  docs/todo/270 ends at the player setup and no Crime War level start exists (that todo keeps it
-  open) - so a locally played level never opens the gate. `LevelScene` carries the word now, so the
-  mirror goes live as soon as such a scene starts; the proof here uses the real front-end session and
-  the real `EnableFiring`/`EnableSecondPlayer` wiring, which is the closest production seam at this
-  base.
+- Kai's in-game playtest of the co-operative level (main menu -> "2 PLAYER COOPERATIVE" ->
+  `CW/M2C.MIS` -> both mechs walk): every code and evidence bullet of this todo is settled, but only a
+  played session shows the level and the two mechs on screen. The contact itself resolves no pair in
+  retail, so nothing is expected to be felt when the mechs overlap - this bullet is about the level
+  starting, not about a change in behaviour.

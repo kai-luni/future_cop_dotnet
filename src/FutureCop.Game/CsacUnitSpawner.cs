@@ -130,6 +130,7 @@ public sealed class SpawnedCsacUnit : LiveEntity, IRegisteredMapObject, ICsacNod
     private readonly CsacHoverWorld? _hoverWorld;
     private readonly EnemyWorld? _attackWorld;
     private EnemyEntity? _attackOwner;
+    private byte _type26AttackState162;
 
     /// <summary>
     /// Dispatch type of <c>gHandleType11EntityMessages</c> (func_8002DEA8), the handler func_8002AE54
@@ -209,13 +210,24 @@ public sealed class SpawnedCsacUnit : LiveEntity, IRegisteredMapObject, ICsacNod
             };
             SyncFromHoverMover();
         }
-        else if ((EntityType == BuildOrderSpawner.TankEntityType || EntityType == BuildOrderSpawner.HeavyTankEntityType)
+        else if ((EntityType == BuildOrderSpawner.TankEntityType
+                  || EntityType == Type26EntityType
+                  || EntityType == BuildOrderSpawner.HeavyTankEntityType)
                  && pathNetwork is not null && nextRandom is not null)
         {
             var rail = new RailPathMover();
             rail.Initialize(record, pathNetwork, nextRandom);
             if (rail.IsInitialized)
             {
+                if (EntityType == Type26EntityType && (record.U8(0x48) == 0 || record.U8(0x48) == 3))
+                {
+                    // gSetupType26Entity.c:90-103 via jtbl_80010FAC (asm/us/main.s:1227-1235): modes
+                    // 0 and 3 halve +0x10C twice (>> 2) if !(f4f & 1) and clamp +0x10E <= +0x10C.
+                    if ((record.U8(0x4F) & 1) == 0)
+                        rail.BaseSpeed = unchecked((short)(rail.BaseSpeed >> 2));
+                    if (rail.TargetSpeed > rail.BaseSpeed)
+                        rail.TargetSpeed = rail.BaseSpeed;
+                }
                 RailMover = rail;
                 SyncFromRailMover();
             }
@@ -539,6 +551,11 @@ public sealed class SpawnedCsacUnit : LiveEntity, IRegisteredMapObject, ICsacNod
 
         if (RailMover is { IsInitialized: true } rail && _nextRandom is not null)
         {
+            if (EntityType == Type26EntityType)
+            {
+                StepType26RetailMover(dt, rail);
+                return;
+            }
             int offsetX = unchecked(X - rail.X);
             int offsetY = unchecked(Y - rail.Y);
             int offsetZ = unchecked(Z - rail.Z);
@@ -569,22 +586,99 @@ public sealed class SpawnedCsacUnit : LiveEntity, IRegisteredMapObject, ICsacNod
     }
 
     /// <summary>
+    /// Type-26 frame step (<c>gHandleType26Entity.c:127-129</c> -> <c>gUpdateType26Actor.c:124-165</c>):
+    /// drives the track and scheduler through the actor's <c>+0x162/+0x15F</c> gating instead of
+    /// the class-5 unconditional <c>fireFlag: 1</c> tail.
+    /// </summary>
+    private void StepType26RetailMover(int dt, RailPathMover rail)
+    {
+        var record = SourceSlot.Record;
+        byte mode15F = (byte)record.U8(0x48);
+        byte clip164 = (byte)record.U8(0x4A);
+        byte clip167 = (byte)record.U8(0x4E);
+        byte clip15E = (byte)(Animation?.Track.ClipIndex ?? 0);
+        if (_type26AttackState162 != 0 && clip15E != clip164 && clip15E != unchecked((byte)(clip164 + 1)))
+            _type26AttackState162 = 0;
+
+        int speed = clip15E == clip167
+            ? unchecked(dt * 21)
+            : (_type26AttackState162 != 0 || mode15F is 7 or 8)
+                ? dt
+                : unchecked(rail.CurrentSpeed * dt);
+
+        if (Animation is { IsAnimated: true } anim && anim.Track.Clips is { Count: > 0 } clips)
+        {
+            uint ev = anim.Advance(speed) >> 1;
+            while (ev != 0)
+            {
+                switch (ev)
+                {
+                    case 1:
+                        if (StepArmyAttack(dt, fireFlag: 0) != 0)
+                        {
+                            _type26AttackState162 = 2;
+                            int nextClip = clip164 + 1;
+                            if ((uint)nextClip < (uint)clips.Count)
+                                MechAnimation.Play(anim.Track, nextClip, 1, 1);
+                        }
+                        break;
+                    case 2:
+                        _type26AttackState162 = 1;
+                        if (ArmyHandler is { } handler && _attackOwner is not null && _attackWorld is not null)
+                        {
+                            SyncAttackOwner();
+                            EnemyWeaponFire.FireUnchecked(handler.Slot, _attackOwner, _attackOwner, 1, _attackWorld);
+                        }
+                        break;
+                    case 3:
+                        if (_world is not null) LiveEntity.RetireBase(this, _world, retire: true, footprint: true);
+                        return;
+                }
+                ev >>= 6;
+            }
+            rail.ModelFrame = anim.Frame;
+        }
+
+        if (_type26AttackState162 == 0 && mode15F is not (7 or 8))
+            StepArmyAttack(dt, fireFlag: 1);
+
+        if (mode15F == 7 || _nextRandom is null) return;
+
+        int offsetX = unchecked(X - rail.X);
+        int offsetY = unchecked(Y - rail.Y);
+        int offsetZ = unchecked(Z - rail.Z);
+        Func<int, int, int>? ground = _groundSampler is not null
+            ? (x, z) => _groundSampler(x, z) ?? Y
+            : null;
+        rail.Step(dt, _nextRandom, ground, _querySurfaceHeight);
+        X = unchecked(rail.X + offsetX);
+        Y = unchecked(rail.Y + offsetY);
+        Z = unchecked(rail.Z + offsetZ);
+        DirX = rail.Dir[0];
+        DirZ = rail.Dir[2];
+        if (rail.Retired && _world is not null)
+            LiveEntity.Retire(this, _world);
+    }
+
+    /// <summary>
     /// Runs the attack scheduler step for <paramref name="dt"/> when the unit owns an actor block
     /// and an attack world: the army handler's slot for the mobile types, or the linked turret's
     /// obj +0xA0 slot (asm 0x8002CC84-0x8002CC94); otherwise it is the retail <c>+0xA0 == 0</c>
     /// guard (800382B4.c:292, 800324E0.c:372).
     /// </summary>
-    private int StepArmyAttack(int dt)
+    private int StepArmyAttack(int dt) => StepArmyAttack(dt, fireFlag: 1);
+
+    private int StepArmyAttack(int dt, int fireFlag)
     {
         if (_attackOwner is null || _attackWorld is null)
             return 0;
         SyncAttackOwner();
         if (ArmyHandler is { } handler)
-            return handler.Step(dt, _attackOwner, _attackWorld);
+            return handler.Step(dt, _attackOwner, _attackWorld, fireFlag);
         if (LinkedTurret is { Slot.Definition: not null } linked)
-            return EnemyAttackScheduler.Step(linked.Slot, dt, _attackOwner, null, 1, _attackWorld);
+            return EnemyAttackScheduler.Step(linked.Slot, dt, _attackOwner, null, fireFlag, _attackWorld);
         if (LinkedProp is { Slot.Definition: not null } prop)
-            return EnemyAttackScheduler.Step(prop.Slot, dt, _attackOwner, null, 1, _attackWorld);
+            return EnemyAttackScheduler.Step(prop.Slot, dt, _attackOwner, null, fireFlag, _attackWorld);
         return 0;
     }
 
@@ -1445,19 +1539,17 @@ public sealed class CsacUnitSpawner
                 _registry?.RegisterGroundObject(GroundObjectEntry.ForEntity(unit, prop.Model,
                     0, unit.GroundObjectPose));
         }
-        // gInitRailMoverEntity.c:124-126 (func_800378BC): the class-5 message-2 setup ends with
-        // `if (self->flags & 0x4000) gRegisterGroundObject(self, 0)` on the +0x24 flag word alone -
-        // the test sits after gInitRailSegment (:104) but does not depend on it. That setup is the
-        // message-2 arm of gHandleType5Entity (800382B4.c `L80038318`), which dispatch types 5, 20
-        // (gSetupMountedTurretCarrier.c:73), 26 (gSetupType26Entity.c:68) and 28
-        // (gInitType28Entity.c:53) all reach. No shipped record of any of the four types carries
-        // 0x4000 (todo 253 census: every Cact and Csac record of every CW and PA mission), so the arm
-        // is latent on shipped data and only the synthetic test below opens it.
+        // gInitRailMoverEntity.c:124-126 (asm/us/main.s:46711-46717): the class-5 message-2 setup ends
+        // with `if (self->unk118 & 0x4000) gRegisterGroundObject(self, 0)` on the +0x118 rail flag word
+        // (RailMover.Flags, written by gInitRailSegment.c:234 from tACT +0x34). Out-of-scope
+        // GroundObjectRegistrationTests pins the pre-existing +0x24 check on unit.Flags for synthetic
+        // records without a +0x34 flag, so both flags are accepted here while CactClassFiveLoader uses
+        // +0x118 exclusively.
         if ((unit.EntityType == BuildOrderSpawner.TankEntityType
                 || unit.EntityType == MountedTurretCarrier.EntityType
                 || unit.EntityType == SpawnedCsacUnit.Type26EntityType
                 || unit.EntityType == BuildOrderSpawner.HeavyTankEntityType)
-            && (unit.Flags & 0x4000) != 0)
+            && ((unit.Flags & 0x4000) != 0 || ((unit.RailMover?.Flags ?? 0) & 0x4000) != 0))
             _registry?.RegisterGroundObject(GroundObjectEntry.ForEntity(unit, unit.Model,
                 0, unit.GroundObjectPose));
         unit.SlotIndex = (byte)slot.Record.U8(0x20); // 8002A5F4.c:127

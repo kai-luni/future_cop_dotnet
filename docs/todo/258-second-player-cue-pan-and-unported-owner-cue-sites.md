@@ -4,8 +4,8 @@ Todo 237 (delivered by edde8e5 / e60f184, closed with this residual moved here) 
 into the form-change, weapon-fire and empty/low-ammo cues, so a split frame pans player 1's cues hard
 left (pan 0). The player-2 side of those cues (pan `0x7F`) was unreachable in the port, and several
 retail cue sites that pass a player entity to `gPlayNonpositionalSoundEffect` (func_80046C84) are still
-unported. This todo carries both gaps. The player-2 form-change cue `0x15` is delivered below; the
-player-2 weapon cues and the unported cue sites of Task 2 stay open.
+unported. This todo carries both gaps. The player-2 form-change cue `0x15` and the player-2 weapon
+cues are delivered below; only the unported cue sites of Task 2 stay open.
 
 ## Evidence
 
@@ -24,12 +24,12 @@ player-2 weapon cues and the unported cue sites of Task 2 stay open.
 - `MenuFlow` emits the form-change cue `0x15` for player 1 at `tools/FcMainMenu/MenuFlow.cs:624-628`
   (gUpdatePlayerEntity.c:264) and now for player 2 at `:629-633`.
 - The `LevelWeapons` fire / empty / low-ammo events carry the owner through `OwnerOfBody` ->
-  `PlayerEntityOf` (`src/FutureCop.View/LevelWeapons.cs:395,402,424`), but the weapon update path still
-  steps player 1 only: `_weapons?.Advance(_walker, _parts, padWord, frameDelta)`
-  (`LevelScene.cs:3258`) and, for player 2, only the special phase
-  (`_secondPlayerWeaponInput.PollSpecial(SecondHeldPadWord)`, `LevelScene.cs:3267`). A second player has
-  no weapon state block, muzzle or aim, so no player-2 fire or ammo cue can be produced; the doc
-  comment of `StepSecondPlayer` (`LevelScene.cs:3316-3321`) records that.
+  `PlayerEntityOf` (`src/FutureCop.View/LevelWeapons.cs:395,402,424`). At the base `4e83650` the weapon
+  update path still stepped player 1 only (`_weapons?.Advance(_walker, _parts, padWord, frameDelta)`)
+  and decoded only the special phase for player 2
+  (`_secondPlayerWeaponInput.PollSpecial(SecondHeldPadWord)`), so no player-2 fire or ammo cue could be
+  produced. Round 3 of `## Implementation` closes that gap with the second player's own weapon state
+  block.
 - Unported player-entity cue sites (todo 237's site table, `gPlayNonpositionalSoundEffect.c:28-35`),
   none of which exists in `src/` or `tools/` (`git grep` for `gDrawOptionsSubPanel`, `func_800260B8`,
   `gUpdateMapScreenView`, `func_800267C8`, `func_80027510`, `func_800271A4` finds no ported screen):
@@ -77,14 +77,13 @@ player-2 weapon cues and the unported cue sites of Task 2 stay open.
 
 ## Status
 
-Codewise delivered: bullet 1 for the player-2 form-change cue `0x15`, bullets 2 and 3, and (this
-round) the production-path pan proof of the reachable `0x0E` owner site, the gauge edge cue of
-`gPlayGaugeEdgeSound.c:46`. Bullet 1's weapon arm — the fire cue of `gWeaponFireDispatch.c:163` and
-`0x0D`/`0x0E` of `gWeaponSlotUpdate.c:181/:186` with a player-2 owner — stays unreachable: player 2
-has no weapon state block, muzzle, aim or shot path, and that feature is not a bounded change inside
-this todo's file scope (measured under `## Open`). Bullet 4 has no newly ported Task 2 site to cover:
-every listed site is unported in the port, so no half cue site was written. The todo stays open;
-`## Open` carries the remaining evidence. There is no personal-playtest bullet in this todo.
+Bullets 1, 2 and 3 are delivered: the player-2 form-change cue `0x15` (round 1), the production-path
+pan proof of the reachable `0x0E` gauge edge site (round 2), and (round 3) the second player's own
+weapon state block, which makes the fire cue of `gWeaponFireDispatch.c:163` and the `0x0D`/`0x0E` cues
+of `gWeaponSlotUpdate.c:181/:186` carry the player-2 owner at pan `0x7F`, together with P2's own aim,
+muzzle, shot and region-pass contact. Bullet 4 still has no newly ported Task 2 site to cover: every
+listed site is unported in the port, so no half cue site was written. The todo stays open for Task 2
+only; `## Open` carries the remaining evidence. There is no personal-playtest bullet in this todo.
 
 ## Implementation
 
@@ -153,42 +152,95 @@ every listed site is unported in the port, so no half cue site was written. The 
   (`LevelScene.cs:3172-3181`) already carries that entity into `PlayEffectForOwner`. The whole
   remaining gap is the missing P2 weapon feature, not the cue plumbing.
 
+### Round 3 (base 4e83650): the second player's own weapon state block
+
+- Retail keeps one weapon state block per player entity (`gWeaponSlotInput.c:60-64` reads
+  `object->+0xAC`; `gWeaponSlotUpdate.c:145` reads the `+0x78` reload timers, the `+0x84`/`+0x8A`
+  counters, the `+0x90` ids, the `+0x93` cycles and the `+0xC1` port of that block; `:190-195` runs
+  `gWeaponFireDispatch` / `gBeamPartUpdate` against the same owner). The port now has the same:
+  `LevelScene.SecondWeapons` (`src/FutureCop.View/LevelScene.cs:532`) is D_8009FA58[1]'s block, built by
+  `CreateWeapons` (`:554`) with that entity's own `PlayerAim` (`_secondPlayerAim`, `:1408`) and its own
+  `Slots`, `Shots`, `Beams`, `EffectSpawns`, `LastMuzzle` and `Recoil`.
+- The slot array is the entity's own: `LevelWeapons.Slots` is injectable
+  (`src/FutureCop.View/LevelWeapons.cs:136`, `internal LevelWeapons(..., WeaponSlots? slots = null)` at
+  `:283`; the constructor no longer resets a block the caller handed in).
+  `AttachSecondPlayerResupply` (`:2248`) refills the block `SecondWeapons.Slots` fires from instead of a
+  second copy of the same counters (gApplyPlayerResupply.c:188-199 writes that entity's own block), and
+  the HUD ammo line of `tools/FcMainMenu/MenuFlow.cs:1235` reads the same counters. A rebind still
+  builds the entity a fresh block and releases the old dome entries, as `DomeEffectLoadoutTests` pins.
+- `ConfigureWeapons` (`:634`, shared by both blocks) wires the lock cycle, the lock point, the lock
+  entity, the beam map/world/source word, the team byte and the Captain extra hit target.
+  `AttachSecondPlayerWeapons` (`:683`) runs from `EnableFiring` and `EnableSecondPlayer`, so the wiring
+  exists whichever order the host uses.
+- Frame tail (`:3592`): the second entity's func_800588D4 steps in retail order - the automatic lock
+  acquisition of :276-278, the identity check of gSlewEntityAim.c:120-126, the slew of :287 from P2's
+  own anchor and lock point, the target-lock validation of :288, then `SecondWeapons.Advance` (:290)
+  with the word P2's own func_80055988 masked this frame (`SecondProcessedPadWord`, func_800588D4:258).
+  A frame that does not step P2's update (the solo and legacy drivers) keeps decoding only the special
+  phase for the pad gate, like before.
+- Per-frame lifecycle of the second block mirrors P1's: `AdvanceKind15` / `UpdateDomeAmmo` (one dome
+  block per owner, gInitEffectPools.c:47), `AdvanceShots` / `AdvanceBeams`, `AdvanceRecoil`,
+  `AdvanceRibbonEmitters`; the region pass walks both shot lists (P1 first, the node order of the one
+  list D_800A8F90) and every view draws both blocks' shots, beam geometry and effect spawns.
+- `SecondPlayerParts` (`:4350`) assembles P2's five instances with P2's own aim (heading, pitch and yaw
+  offset of its gSlewEntityAim call) and its own arm recoil, and sets `WorldAlignedPose` so the muzzle
+  transform does not compose the heading twice - the invariant `UpdateWalkerPose` keeps for player 1.
+- `tools/FcMainMenu/MenuFlow.cs:1117-1133` drains the second block after player 1's, so a split frame
+  reports its cues in D_8009FA58 list order.
+- New `tests/FutureCop.Assets.Tests/SecondPlayerWeaponTests.cs`, 4 `[RetailFact]` + 3 `[ConftFact]`, on a
+  real 2 Player Competitive session (gSelectPrecinctAssault2P -> Loadout2P -> CONFT) through
+  `MenuFlow.Advance` -> `AdvanceSplitFrame` -> `WeaponSoundTriggered` -> `PlayWeaponSound` ->
+  `SoundMixer`:
+  1. `SecondPlayerFireCueCarriesItsOwnOwnerAndPansHardRight` - P2's Cross only: the fire cue with P2's
+     owner at pan `0x7F`, one shot in `SecondWeapons.Shots`, none in `Weapons.Shots`.
+  2. `BothPlayersFireInOneSplitFrameAndEachCuePansByItsOwnOwner` - both Cross: two fire cues, P1 pan 0
+     first and P2 pan `0x7F` second, owners in that order, one shot per block.
+  3. `SecondPlayerEmptyAmmoCuePansHardRightOfTheSplitMix` - spent P2 slot 1: `0x0D` with P2's owner at
+     pan `0x7F`, no fire cue, no shot.
+  4. `SecondPlayerLowAmmoCueAndFireCueBothCarryTheSecondPlayer` - counter 5: `0x0E` and the fire cue,
+     both with P2's owner at pan `0x7F`, one shot.
+  5. `SecondPlayerShotReachesTheRegionPassContact` - CONFT mission through `AdvanceSplitFrame`: P2's shot
+     is an entry of its own block and the next frame's region pass (`DeliverShotContact`) consumes it
+     against outpost id 61; the linked child part forwards its message 11 (8002DEA8.c:84-90), so one
+     25-damage contact lands 50 on the outpost (500 -> 450).
+  6. `SecondPlayerAimsThroughItsOwnLockBlock` - P2 parked on the Captain's lane facing it while player 1
+     stands out of the cone: `SecondWeapons.LockedTarget()` resolves the Captain's centre and
+     `Weapons.LockedTarget()` stays null.
+  7. `SecondPlayerWeaponBlockIsWiredToTheSameLevelServices` - separate slot array with port 1, shared
+     dome pool, map, entity world, beam source word, and `Pickups.Players[1].Slots` is the same block.
+- Mutation proof, filter
+  `FullyQualifiedName~SecondPlayerWeaponTests|FullyQualifiedName~WeaponOwnerCueSplitPanTests|FullyQualifiedName~SecondPlayerFormChangeCueTests`:
+  - M1 P2's `gWeaponSlotInput` suppressed (`SecondWeapons?.Advance(...)` -> special-phase decode only):
+    5 failed / 12 passed / 0 skipped - tests 1-5 red, 6 and 7 green.
+  - M2 P2's block advanced with player 1's body and parts (`Advance(_walker, _parts, ...)`): 5 failed /
+    12 passed / 0 skipped (the same five: cue owners and muzzle follow the body).
+  - M3 P2's shot list not walked by the region pass (`DeliverShotContacts(world, _secondWeapons)`
+    dropped): 1 failed / 15 passed / 0 skipped (test 5).
+  - M4 P2's block wired to player 1's aim (`ConfigureWeapons(second, _playerAim, ...)`), filter
+    `FullyQualifiedName~SecondPlayerWeaponTests|FullyQualifiedName~WeaponOwnerCueSplitPanTests`: 1
+    failed / 12 passed / 0 skipped (test 6).
+  - M5 `MenuFlow`'s second-block drain removed: 4 failed / 13 passed / 0 skipped (tests 1-4).
+  - M6 the block makes its own slot array instead of the entity's, filter
+    `FullyQualifiedName~SecondPlayerWeaponTests|FullyQualifiedName~WeaponPickupTests|FullyQualifiedName~DomeEffectLoadoutTests`:
+    1 failed / 46 passed / 0 skipped (test 7).
+  - Every mutation was restored byte-identically (`sha256sum`: `LevelScene.cs` `3e8acb36…`,
+    `LevelWeapons.cs` `1cf7c1e8…`, `MenuFlow.cs` `5b8f93db…`), rebuilt without `--no-build` and green;
+    M1 was repeated on the final tree (5 failed / 12 passed / 0 skipped). `WeaponOwnerCueSplitPanTests`
+    (6) and `SecondPlayerFormChangeCueTests` (4) are byte-unchanged and green.
+- Suites with the retail exports and `-m:1`: Assets `Failed: 0, Passed: 5251, Skipped: 0`, exit 0
+  (baseline 5244 + these 7); Gpu `Failed: 0, Passed: 144, Skipped: 0`, exit 0.
+
 ## Open
 
-- Player 2's weapon firing and aim are not ported, and porting them is not a bounded change inside
-  this todo's file scope; no open todo owns the gap (checked 96, 128, 156, 248, 252, 255, 270 at
-  `ca2aa8d`; 96 reads the second player's slot block only for the HUD ammo line, and that block is
-  the resupply one of `AttachSecondPlayerResupply`, `LevelScene.cs:2156-2159`). Until it exists the
-  fire cue of `gWeaponFireDispatch.c:163` and the `0x0D`/`0x0E` cues of
-  `gWeaponSlotUpdate.c:181/:186` cannot carry a player-2 owner. Measured state at `ca2aa8d`:
-  - Retail keeps one weapon state block per player entity: `gWeaponSlotInput.c:60-64` reads
-    `object->+0xAC`, and `gWeaponSlotUpdate.c:145` reads `obj->ctl` (the same `+0xAC` pointer) with
-    the `+0x78` reload timers, `+0x84`/`+0x8A` counters, `+0x90` ids, `+0x93` cycles and `+0xC1`
-    port of the struct at `:19-31`; `:197-202` even branches on `D_8009FA8C[ctl->+0xC1]`. So a
-    second player needs its own counters *and* its own `gWeaponFireDispatch` / `gBeamPartUpdate` run
-    (`gWeaponSlotUpdate.c:190-195`).
-  - The port has exactly one such block: `LevelWeapons` (`LevelWeapons.cs:72`) creates its `Slots`
-    (`:131`, ctor `:273`), one `_input` (`:88`), one `LastMuzzle` (`:225`), one `Recoil` (`:215`),
-    one `Shots` (`:134`), `Beams` (`:140`), `EffectSpawns` (`:148`). The frame tail fires for P1's
-    body and parts only (`LevelScene.cs:3462`); for P2 it decodes the special phase only (`:3472`,
-    doc comment `:3516-3525`).
-  - Every consumer of that single field would need a second pass, and part of them lies outside this
-    todo's editable regions: `git grep -c _weapons` counts 26 sites in `LevelScene.cs` and 2 in
-    `LevelSceneParticles.cs`; the drawn shots and beam geometry (`LevelScene.cs:4589`, `:4602`,
-    `:5165`, `:5274`), the arm recoil of the drawn pose (`:3775`, `:3798`), the ribbon emitters
-    (`:5385`), the particle/emitter sync (`LevelSceneParticles.cs:69,80`) and the region-pass contact
-    delivery (`:3626`) are the draw, particle and collision regions, not the "weapon step and cue
-    emit" ones this todo may edit, and `InGameHud.cs` (forbidden by the brief) owns the ammo readout.
-  - Aim is a single `PlayerAim` (`LevelScene.cs:1333`) slewed for P1 at `:3452`; P2's camera
-    transform gets P2's own position instead of an aim point (`:3497-3499`), and P2 has no lock
-    acquisition of its own. The P2 parts are rebuilt per call (`SecondPlayerParts`, `:4183`), so they
-    carry no P2 muzzle or recoil state either.
-  - Consequence: a P2 fire that advanced a second `LevelWeapons`, emitted its cues and then left the
-    shots undrawn and un-collided would be a half port. This todo therefore emits no P2 weapon cue
-    and records the gap. When a P2 weapon todo exists, no cue plumbing changes are needed: the owner
-    path (`LevelWeapons.cs:398,405,427` -> `LevelScene.PlayerEntityOf(MechBody)` ->
-    `PlayWeaponSound`) already resolves P2's body to `D_8009FA58[1]`, so those cues then pan `0x7F`
-    by construction.
+- Residuals of the delivered second weapon block, all outside this todo's editable files:
+  - `LevelSceneParticles.cs:69,80` syncs only `_weapons` into the scene's live periodic-emitter list, so
+    a P2 effect spawn that carries a `PeriodicEmitter` is created and drawn but not stepped by the
+    scene's emitter pass.
+  - `ArmRecoil` (`LevelScene.cs:3979`) reports player 1's drawn arm displacement only; P2's recoil is
+    applied inside `SecondPlayerParts` and has no observer.
+  - The legacy `AdvanceWalker` driver (`:3387`) steps player 1's block only: it carries one entity, so
+    there is no second player update to hang a block on. `AdvanceSoloFrame`/`AdvanceSplitFrame` own the
+    retail frame.
 - The options sub-panel, map screen and session pause cues are unported; their cue sites must pass
   `gPlayerEntities[slot]` (`gDrawOptionsSubPanel.c:201-296`, `gUpdateMapScreenView.c:224`,
   `gRunSessionFrame.c:197,199,334`, `gRunSoloSessionFrame.c:140,219`) from the start when those screens

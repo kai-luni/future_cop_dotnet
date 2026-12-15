@@ -121,6 +121,143 @@ public sealed class CellEventConsumptionTests
     }
 
     /// <summary>
+    /// Item 6 of todo 252 on the production frame: the kind-0x5C object a player's action-0x0F half
+    /// spawns is a node of the effect list gTickEffectNodes walks, and while its sub-block's
+    /// <c>+0x2E</c> word is non-zero (:116, :144, :146) the tick applies the node's contact field
+    /// through func_8006D520 every fourth frame (:144). The shipped record's field radius is
+    /// <c>(+0x12 + +0x70) &lt;&lt; 4 = (-6554 + 1228) &lt;&lt; 4</c> (gDrawGroundMarker.c:131-134), which
+    /// keeps every non-negative candidate distance out (gApplyRadialContactDamage.c:201), so the
+    /// calls and their words are what the frame shows.
+    /// </summary>
+    [ConftFact]
+    public void ThePlayerCellNodeFiresTheGroundMarkerEveryFourthFrame()
+    {
+        var scene = new LevelScene(LevelSceneRetirementTests.FindMission()!);
+        scene.EnableMechMovement();
+        scene.EnableFiring();
+        var weapons = scene.Weapons!;
+        var walker = scene.Walker!;
+        weapons.Equip(new byte[] { 0x23, 1, 0 });
+        var factory = weapons.SpawnFactory!;
+        var cell = factory.GetCell(1, 0xAA)!;
+        Assert.Equal(SpawnTableEntry.KindDomeMeshEffect, cell.Type);
+        Assert.Equal(0x12C, cell.Unk2E);
+        var record = factory.Resolve(1, 0xAA)!;
+        short S16(int offset) => BinaryPrimitives.ReadInt16LittleEndian(record.Payload.AsSpan(offset));
+        int width = S16(0x4C), bonus = S16(0x3A), limit = S16(0x38), growth = S16(0x34);
+
+        var candidate = new BlastProbe(0x55, walker.X, walker.Z);
+        scene.Entities!.Spawn(candidate);
+
+        var calls = new List<(int Frame, LevelScene.GroundMarkerCall Call)>();
+        for (int frame = 0; frame < 12; frame++)
+        {
+            scene.AdvanceSoloFrame(RetailClock.TicksPerFrame, 1,
+                frame == 0 ? WeaponInput.PrimaryMask : 0u, AnalogPad.Digital);
+            foreach (var call in scene.LastGroundMarkerCalls) calls.Add((frame, call));
+        }
+
+        Assert.True(calls.Count >= 2, $"the node made {calls.Count} marker calls");
+        Assert.All(calls, entry =>
+        {
+            Assert.Equal(1, entry.Call.Row);
+            Assert.Equal((byte)0xAA, entry.Call.Column);
+            Assert.Equal(0x12C, entry.Call.Strength);
+        });
+        // :144 runs on the fourth frame of D_8009FA50 only, and the port's copy is one round behind
+        // the fire of the frame (see LevelSceneEnemyVisuals), so consecutive calls are four apart.
+        for (int i = 1; i < calls.Count; i++)
+            Assert.Equal(4, calls[i].Frame - calls[i - 1].Frame);
+        // :131-134: the radius is (+0x12 + +0x70) << 4 with the width the growth at +0x34 stepped,
+        // and :133 asks for the previous call's width (+0x9A) as the inner dead zone.
+        int step = (growth * RetailClock.TicksPerFrame) >> 8;
+        Assert.Equal(width, calls[0].Call.DeadZone >> 4);
+        Assert.Equal((calls[0].Call.Radius >> 4) - bonus - width, 3 * step);
+        for (int i = 1; i < calls.Count; i++)
+        {
+            Assert.Equal((calls[i].Call.Radius >> 4) - bonus, (calls[i].Call.DeadZone >> 4) + 4 * step);
+            Assert.True(calls[i].Call.Radius < 0 && calls[i].Call.Radius < limit,
+                "the shipped field radius must stay below the record's limit");
+        }
+        // No candidate distance satisfies d < radius (gApplyRadialContactDamage.c:201).
+        Assert.Empty(candidate.AreaHits);
+
+        // :116/:144/:146 gate the calls on the sub-block word, and the node reads it from the
+        // installed record on every tick (gSpawnObjectFromTable.c:347), so a later store closes the
+        // gate of the live node.
+        Assert.True(factory.SetCellEventValue(0xAA, 1, 0));
+        int before = calls.Count;
+        for (int frame = 0; frame < 8; frame++)
+        {
+            scene.AdvanceSoloFrame(RetailClock.TicksPerFrame, 1, 0, AnalogPad.Digital);
+            foreach (var call in scene.LastGroundMarkerCalls) calls.Add((frame, call));
+        }
+        Assert.Equal(before, calls.Count);
+        Assert.True(factory.SetCellEventValue(0xAA, 1, 0x12C));
+        for (int frame = 0; frame < 8 && calls.Count == before; frame++)
+        {
+            scene.AdvanceSoloFrame(RetailClock.TicksPerFrame, 1, 0, AnalogPad.Digital);
+            foreach (var call in scene.LastGroundMarkerCalls) calls.Add((frame, call));
+        }
+        Assert.True(calls.Count > before, "the reopened gate made no marker call");
+    }
+
+    /// <summary>
+    /// The draw half of the same node: gSpawnDomeMeshEffect builds a dome patch mesh for a record
+    /// whose flags98 carries 0x40 (gHandleDomeMeshEffect.c:74-80) and the attached-model pass of
+    /// func_8006E988 draws it, so the object the cell event spawns is in the frame's draw queue and
+    /// no longer needs the port's viewer marker.
+    /// </summary>
+    [ConftFact]
+    public void ThePlayerCellNodeIsDrawnAsItsDomePatch()
+    {
+        var scene = new LevelScene(LevelSceneRetirementTests.FindMission()!);
+        scene.EnableMechMovement();
+        scene.EnableFiring();
+        var weapons = scene.Weapons!;
+        weapons.Equip(new byte[] { 0x23, 1, 0 });
+        var record = weapons.SpawnFactory!.Resolve(1, 0xAA)!;
+        Assert.NotEqual(0, BinaryPrimitives.ReadUInt16LittleEndian(record.Payload.AsSpan(0x52)) & 0x40);
+
+        int patches = 0, markers = 0;
+        for (int frame = 0; frame < 4; frame++)
+        {
+            scene.AdvanceSoloFrame(RetailClock.TicksPerFrame, 1,
+                frame == 0 ? WeaponInput.PrimaryMask : 0u, AnalogPad.Digital);
+            for (int yaw = 0; yaw < 360; yaw += 30)
+            {
+                scene.Render(new LevelCamera(yaw, 25.0, 0x900));
+                patches = Math.Max(patches, scene.EnemyMuzzleEffectLines);
+                markers = Math.Max(markers, scene.WeaponEffectLines);
+            }
+        }
+        Assert.True(patches > 0, "the cell node's dome patch never reached the draw queue");
+        Assert.Equal(0, markers);
+    }
+
+    [ConftFact]
+    public void DeferredPlayerCellEventDoesNotWriteTheSharedWord()
+    {
+        var scene = new LevelScene(LevelSceneRetirementTests.FindMission()!);
+        scene.EnableMechMovement();
+        scene.EnableFiring();
+        var weapons = scene.Weapons!;
+        weapons.Equip(new byte[] { 0x23, 1, 0 });
+        var factory = weapons.SpawnFactory!;
+        Assert.True(factory.SetCellEventValue(0xAA, 1, 17));
+        factory.SetCellFlags(1, 0xAA, 4);
+
+        scene.AdvanceSoloFrame(RetailClock.TicksPerFrame, 1, WeaponInput.PrimaryMask, AnalogPad.Digital);
+
+        // gSpawnTypeAtOwner.c:84-91 parks the request and returns 0 for it, so the store of
+        // gWriteCellEventValue.c:58-60 is not executed; the parked request is instantiated by the
+        // later gStreamDeferredSpawns pass (gStreamDeferredSpawns.c:179-207), which is the port's
+        // SpawnAtOwnerOutcome.Streamed and does not carry the generated value.
+        Assert.Equal(17, factory.GetCell(1, 0xAA)!.Unk2E);
+        Assert.Single(weapons.EffectSpawns, effect => effect.Column == 0xAA);
+    }
+
+    /// <summary>
     /// The store is guarded by the kind byte (gWriteCellEventValue.c:59): only a 0x5C record takes it,
     /// so the attachment column 0x64 (kind 0x59) keeps its word.
     /// </summary>
@@ -187,11 +324,14 @@ public sealed class CellEventConsumptionTests
     /// reaches nothing.
     /// </summary>
     /// <remarks>
-    /// Data coverage, not executed behaviour: the port has no effect-node list tick for the cells a
-    /// weapon spawns, so this pins the shipped words that make the retail call a no-op. Every
-    /// action-0x0F half of every shipped mission bank resolves to a kind-0x5C record with a non-zero
-    /// +0x2E (the call happens) and a negative radius sum (nothing is kept); the only records of the
-    /// waking shape sit in columns no weapon spawns.
+    /// The tick itself is exercised by <see cref="ThePlayerCellNodeFiresTheGroundMarkerEveryFourthFrame"/>;
+    /// this is the data census behind it. Every action-0x0F half of every shipped mission bank
+    /// resolves to a kind-0x5C record with a non-zero +0x2E (the call happens) and a non-positive
+    /// radius sum (nothing is kept on the raw record word); the only records of the waking shape sit
+    /// in columns no weapon spawns. Open question, recorded in the todo: gBuildNodePlacement.c:196-198
+    /// takes the node's width from the record's +0x4C, and its negative arm rescales that word by the
+    /// anchor's scale (gBuildNodePlacement.c:254-262, gCreateModelNode.c:228-236) - the port's node
+    /// keeps the raw word, so whether retail's field is really dead for these cells is unresolved.
     /// </remarks>
     [RetailFact]
     public void NoShippedWeaponCellEventReachesTheGroundMarkerField()

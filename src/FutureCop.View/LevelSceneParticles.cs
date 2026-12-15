@@ -211,9 +211,16 @@ public sealed partial class LevelScene
     /// unsigned key at <c>gDrawObjectPointTiles.c:228-230</c>).</item>
     /// </list>
     /// Not modelled: the C reads the owner block through live pointers (<c>gGetObjectTransform</c>);
-    /// the port keeps a copy on the emitter, refreshed by the spawning wiring. The block's own
-    /// composition of the two rotations in <c>func_8003D9F8</c> at spawn time is not modelled
-    /// either (that function is not decompiled in the reference; see todo 180).
+    /// the port keeps a copy on the emitter, refreshed by the spawning wiring. The spawn-time
+    /// resolution of the emitter's own block is not modelled either: <c>gSpawnEmitterParticles.c:130-131</c>
+    /// calls <c>func_8003D9F8</c> (<c>gResolveNodeTransform.c:51-101</c>) with <c>&amp;self-&gt;mat34</c>,
+    /// which with <c>flags1A &amp; 0x100</c> and a parent rewrites that block to the parent's rotation
+    /// and to <c>parentRot * mat34.translation + parent.translation</c> (<c>:57-78</c>); otherwise it
+    /// hands the block back unchanged (<c>:100</c>). The port composes the owner block here instead
+    /// and keeps the emitter block's words 9..11 at zero (<see cref="PeriodicParticleEmitter.Matrix"/>,
+    /// <c>PeriodicParticleEmitter.cs:508</c>), so the resolved translation term reduces to the owner
+    /// translation used below; a writer of the emitter block's words 9..11 would break that
+    /// equivalence, and none is modelled.
     /// </remarks>
     private int QueuePeriodicParticles(Gte.Mat view, ref int drawOrder)
     {

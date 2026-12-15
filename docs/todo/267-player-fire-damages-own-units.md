@@ -115,35 +115,74 @@ enemy one. Pinned by `tests/FutureCop.Assets.Tests/PlayerFireOwnTeamTests.cs`
 
 ## Status
 
-Open by decision, not by omission. Step 1 is delivered (path pinned, C cited, reproduction
-measured); step 2 is **not** delivered because the rule it would port does not exist: retail
-damages the player's own Csac tanks, turrets and captured emplacements with the player's own fire,
-and the port already reproduces that path and amount. Adding a team filter would invent a mechanic
-and would silently change `ApplyBaseDamage`/`DeliverShotContact` beyond the C. Acceptance bullet 1
-is therefore unattainable as written; bullets 2 and 3 are moot.
+Open by decision, not by omission, but **fully measured** as of package 1219. Step 1 is delivered
+(path pinned, C cited, reproduction measured), and the two evidence gaps that `## Open` used to
+carry are now closed by tests: the player's own **captured emplacement** and the player's own
+**rocket blast** both take the player's own fire, on the production frame path, by the same C the
+port already follows. Step 2 stays **not** delivered because the rule it would port does not exist:
+retail damages the player's own Csac tanks, turrets, captured emplacements and anything inside a
+projectile blast with the player's own fire, and the port reproduces that path and amount. Adding a
+team filter would invent a mechanic and would silently change `ApplyBaseDamage`,
+`DeliverShotContact` and `RadialContactDamage` beyond the C, so Acceptance bullet 1 remains
+unattainable as written and bullets 2 and 3 remain moot. The only thing left is the product
+decision in `## Open`.
 
-Mutation proof (inverse, because there is no filter to remove): a hypothetical
-`EntityCommandDispatch.TeamOf(entity) == 1` skip inserted in `LevelScene.DeliverShotContact`
-(`src/FutureCop.View/LevelScene.cs`) turns the new test red (`Assert.NotEqual() Failure: Expected
-Not 500 / Actual 500`, 1 failed / 0 passed); the file was restored byte-identically
-(sha256 `13bc87cb239cc5ffacf7ca69cf19a58925374370ef5ad0252e832aad92a96ea6` before and after),
-rebuilt, and the suites are green again: full retail Assets 5190 passed / 0 failed / 0 skipped
-(5189 without the new file, i.e. the coordinator's declared 5163 is stale for this base), Gpu
-144 / 0 / 0, exit 0 both. That mutation also proves the test reaches the production delivery, not a
-stand-in.
+## Implementation
+
+Measured on branch `task/1219-267` (package 1219 base `96702df`), verification only - no production
+file changed.
+
+- **Own captured emplacement, bullet.** `tests/FutureCop.Assets.Tests/PlayerFireOwnEmplacementTests.cs`
+  (`OwnCapturedEmplacementTakesThePlayersBulletDamage`). CONFT outpost 113 is captured on the
+  production path (walker on the outpost, one `L1` press edge through `AdvanceSoloFrame`) so
+  `outpost.Team == weapons.OwnerTeam == 1`, then the slot-1 shot is fired from 0xC000 south of it.
+  Measured: 25 per message-11 delivery, and **50 hit points in one bullet** for the outpost (25 from
+  its own pair plus 25 forwarded by its type-11 child part), the child's health mirroring 450. C:
+  pair delivery `gTestEntityPairCollision.c:91-100`, type-0x24 message-11 arm
+  `gHandleLinkedPropEntity.c:150-153`, damage `gApplyEntityBaseDamage.c:95-103` (no team read,
+  `+0x18` is never compared), child forward `gHandleType11EntityMessages.c:84-90`, child health
+  mirror `gHandleLinkedPropEntity.c:154-161`, projectile `+0x1A` from def + 0x0C
+  (`gSpawnDirectShot.c:101`).
+- **Own unit, rocket blast.** `tests/FutureCop.Assets.Tests/PlayerFireOwnTeamTests.cs`
+  (`OwnUnitTakesThePlayersRocketBlastDamage`). CONFT registry id `0x14` is the mission's only
+  blasting *direct* shot (action 3 on both halves); half b carries def + 0x0E 1024
+  (`+0xD0` 64, radius 0x4000) and def + 0x0C 150 (`+0x1A`). Equipped in slot 1 with
+  `Reserve[1] = 7` so `func_8006BA50:172-185` picks half b, fired at one own Csac unit while the
+  second own unit stands 0x2000 to the side. Measured: the pair pass delivers 150 to the target only
+  (the victim is outside the reach of `gTestEntityPairCollision.c:73`, `:91` and keeps 500 on the
+  impact frame), then message 4 blasts and the victim loses **39** - the message-4 amount
+  (150 - 22 = 128 after the distance scaling of `gHandleDirectShotProjectile.c:166-172`) less the
+  linear falloff at planar distance 11303 of `gApplyRadialContactDamage.c:227-233`, i.e.
+  `(0x4000 - 11303) * 128 >> 16`. The walk's only gates are the id and the flag word
+  `0x200080` (`:191-196`); no team byte is read.
+- **Mutation proof (inverse, there is no filter to remove).** Each mutation was restored
+  byte-identically, rebuilt without `--no-build`, and re-run green.
+  1. `EntityCommandDispatch.TeamOf(entity) == 1` skip at the top of the candidate loop in
+     `LevelScene.DeliverShotContact` (`src/FutureCop.View/LevelScene.cs`, in-scope mutation):
+     `Failed: 3, Passed: 0` for the three `PlayerFireOwn*` tests - `NotEqual() Failure: Expected
+     Not 500 / Actual 500` (unit case), `Equal() Failure: Expected 50 / Actual 0` (emplacement case),
+     `NotNull() Failure: Value is null` (no projection into a projectile, so no blast: the blast
+     test fails on its producer side). sha256 of the file `2956828c268dc4ed2a22f2ef058d668d5bf0ee6617fad49ce22c435bb7c51d4f`
+     before and after.
+  2. `EntityCommandDispatch.TeamOf(entity) == 1` skip at the top of the recipient loop in
+     `RadialContactDamage.Walk` (`src/FutureCop.Game/RadialContactDamage.cs`, **mutation only** -
+     outside this todo's allowed edit paths, restored and not committed): `Failed: 1, Passed: 2` -
+     only the blast test red, `Equal() Failure: Expected 461 / Actual 500` (the own unit kept its
+     health). sha256 of that file `d482d74be5aeba175bbf513e6e7a86ceb34e2bae5819c94bc1c84b5071b83af0`
+     before and after.
+- **Suites on the final tree.** Full retail Assets 5280 passed / 0 failed / 0 skipped, exit 0
+  (5278 at this base plus the two new tests); Gpu 144 / 0 / 0, exit 0.
+- **Census re-check (brief item 3).** `gHandleType26Entity.c:170-171` stays out of scope and its
+  note stays: parsing every `PA/*.MIS` Csac record of the disc gives dispatch types
+  `05, 08, 09, 0B, 10, 1C, 24` only (CONFT 05x10, 08x32, 09x12, 0Bx12, 10x11, 1Cx2, 24x32; HK, JOKE,
+  OVMP and SLIM in the same shape), so no shipped PA record is type 0x26. The census holds.
 
 ## Open
 
 - The decision on record: keep retail fidelity (current state) or deviate on purpose and make own
-  units immune. A deviation would need a product decision, a `DeliverShotContact` team skip and a
-  re-baselined `PlayerFireOwnTeamTests`; it is not a parity fix.
-- Own captured emplacements have the same shape but were not pinned by a test: the objective
-  (`CaptureObjective`, type 0x24) reaches `gEntityBaseHandler` through
-  `gHandleLinkedPropEntity.c:150-153` like the unit, so the answer is the same by the same lines;
-  only the unit case is measured.
+  units immune. A deviation would need a product decision, a `DeliverShotContact` team skip plus a
+  radial-walk skip, and re-baselined `PlayerFireOwnTeamTests` / `PlayerFireOwnEmplacementTests`; it
+  is not a parity fix. This is the only open item and it needs Kai.
 - `gHandleType26Entity.c:170-171` (message 11 answers `unk163`, no damage) is a real port gap for
-  hypothetical type-26 units, but no shipped PA record uses it, and it is class-wide rather than
-  team-based - out of this todo's scope.
-- The rocket blast was traced by reading (`gApplyRadialContactDamage.c:191-196` plus the message-4
-  arm of `gHandleDirectShotProjectile.c:163-174`) but not measured; the bullet case above is the
-  measured one.
+  hypothetical type-26 units, but no shipped PA record uses it (census above), and it is class-wide
+  rather than team-based - out of this todo's scope.

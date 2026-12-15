@@ -725,7 +725,10 @@ public sealed record DomePatchMesh(
     }
 }
 
-/// <summary>Live kind-0x5C state initialized by gSpawnDomeMeshEffect and stepped by gTickEffectNodes.</summary>
+/// <summary>
+/// Live kind-0x5C state initialized by gSpawnDomeMeshEffect and stepped by gTickEffectNodes
+/// (<c>func_8006D770</c>, the second list pass of gRunSceneListPasses over <c>D_800A1070[2]</c>).
+/// </summary>
 internal sealed class DomeMuzzleEffect
 {
     private readonly byte[] _colours;
@@ -734,11 +737,15 @@ internal sealed class DomeMuzzleEffect
     private short _growth, _damping, _yaw, _pitch;
     private readonly short _yawRate, _pitchRate;
     private int _animationFrame, _animationTimer = 20;
+    // +0x9A: the width the last func_8006D520 call saw (gDrawGroundMarker.c:137).
+    private short _previousWidth;
 
     internal DomeMuzzleEffect(SpawnTableRecord record, DomePatchMesh? mesh, int x, int y, int z)
     {
         Mesh = mesh;
         (X, Y, Z) = (x, y, z);
+        Row = record.Row;
+        Column = record.Column;
         var p = record.Payload;
         short S16(int offset) => BinaryPrimitives.ReadInt16LittleEndian(p.AsSpan(offset));
         _growth = S16(0x34);
@@ -757,6 +764,10 @@ internal sealed class DomeMuzzleEffect
         _yawRate = S16(0x4E);
         _pitchRate = S16(0x50);
         Flags = (ushort)S16(0x52);
+        Strength = BinaryPrimitives.ReadUInt16LittleEndian(p.AsSpan(0x2E));
+        // gHandleDomeMeshEffect.c:73: the object's +0x9A copies the width at initialization, so the
+        // terminal marker call of gTickEffectNodes.c:146 needs a width change first.
+        _previousWidth = Size;
     }
 
     internal int X { get; }
@@ -764,9 +775,32 @@ internal sealed class DomeMuzzleEffect
     internal int Z { get; }
     internal DomePatchMesh? Mesh { get; }
     internal int Flags { get; }
+
+    /// <summary>Spawn-table bank of the source record, the row the installed cell word is read from.</summary>
+    internal int Row { get; }
+
+    /// <summary>Spawn-table column of the source record.</summary>
+    internal byte Column { get; }
+
+    /// <summary>
+    /// The node's <c>+0x2E</c> strength word, i.e. <c>node-&gt;sub-&gt;field2e</c> of
+    /// gTickEffectNodes.c:116, :144 and :146. The spawn stores the source record at the node's
+    /// <c>+0x20</c> (gSpawnObjectFromTable.c:347, <c>object-&gt;source20 = source</c>), so the word is
+    /// the live installed record halfword that gWriteCellEventValue writes
+    /// (gWriteCellEventValue.c:58-60); the level refreshes it from the installed cell every frame.
+    /// </summary>
+    internal int Strength { get; set; }
     internal int Sectors { get; }
     internal short Thickness { get; }
     internal short Size { get; private set; }
+
+    /// <summary>
+    /// <c>+0x9A</c>: the width the last func_8006D520 call left, initialized to the width at the
+    /// handler's message 0 (gHandleDomeMeshEffect.c:73). gDrawGroundMarker reads it as the flat
+    /// branch's inner dead zone (<c>+0x9A &lt;&lt; 4</c>, gDrawGroundMarker.c:133) and
+    /// gTickEffectNodes.c:146 compares the live width against it.
+    /// </summary>
+    internal short PreviousWidth => _previousWidth;
     internal Gte.Mat? Rotation { get; private set; }
     internal int TextureU => _animationFrame * 0x20;
     internal uint InnerColour => (uint)(_colours[0] | (_colours[1] << 8) | (_colours[2] << 16));
@@ -774,17 +808,34 @@ internal sealed class DomeMuzzleEffect
 
     // gTickEffectNodes.c:106-148. Equality with the fade amount reaches zero without
     // setting the underflow mask; the next positive fade step sets the retirement bit.
-    internal bool Advance(int dt)
+    /// <summary>
+    /// One tick of gTickEffectNodes (<c>func_8006D770</c>, gTickEffectNodes.c:102-149).
+    /// </summary>
+    /// <param name="dt">Frame delta in 1/256 units.</param>
+    /// <param name="sceneFrameCounter"><c>D_8009FA50</c>, read by the fourth-frame arm of :144.</param>
+    /// <param name="drawGroundMarker">func_8006D520 (<c>gDrawGroundMarker.c:88-138</c>), called by
+    /// :116 while the colour drain retires the node, by :144 every fourth frame and by :146 once more
+    /// when the width reaches the record's limit. It applies the node's contact field, so it needs
+    /// the level's entity world.</param>
+    internal bool Advance(int dt, int sceneFrameCounter, Action<DomeMuzzleEffect> drawGroundMarker)
     {
-        bool fadedOut = false;
+        ArgumentNullException.ThrowIfNull(drawGroundMarker);
+        bool retired = false;
         if ((Flags & 1) == 0 && _fade != 0)
         {
             int amount = (_fade * dt) >> 8;
-            fadedOut = true;
+            bool drained = true;
             for (int i = 0; i < _colours.Length; i++)
             {
-                fadedOut &= _colours[i] < amount;
+                drained &= _colours[i] < amount;
                 _colours[i] = (byte)Math.Max(0, _colours[i] - amount);
+            }
+            if (drained)
+            {
+                // :115-118: the mask of all six colour bytes retires the node, and the sub-block's
+                // +0x2E gate decides whether the last field is applied first.
+                if (Strength != 0) ApplyGroundMarker(drawGroundMarker);
+                retired = true;
             }
         }
         _animationTimer = (short)(_animationTimer - dt);
@@ -810,7 +861,26 @@ internal sealed class DomeMuzzleEffect
                 _damping = 0;
             }
         }
-        return !fadedOut && Size < _limit;
+        // :144: the trail. gSceneFrameCounter is D_8009FA50, the round counter of
+        // gRunGameFrameLoop.c:51.
+        if (Strength != 0 && (sceneFrameCounter & 3) == 3) ApplyGroundMarker(drawGroundMarker);
+        // :145-148: the terminal marker, only when the width moved since the previous marker call.
+        if (Size >= _limit)
+        {
+            if (Strength != 0 && _previousWidth != Size) ApplyGroundMarker(drawGroundMarker);
+            retired = true;
+        }
+        return !retired;
+    }
+
+    /// <summary>
+    /// The <c>e-&gt;unk9A = e-&gt;unk12</c> store that closes func_8006D520
+    /// (<c>gDrawGroundMarker.c:137</c>): the width the terminal call of :146 compares against.
+    /// </summary>
+    private void ApplyGroundMarker(Action<DomeMuzzleEffect> drawGroundMarker)
+    {
+        drawGroundMarker(this);
+        _previousWidth = Size;
     }
 
     // D_8009B214: swap X/Z in bit 2; negate X/Z in bits 0/1.

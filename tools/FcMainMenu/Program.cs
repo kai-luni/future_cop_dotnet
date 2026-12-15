@@ -247,8 +247,6 @@ sealed class LevelAudio : IDisposable
 
     public void HandleWeaponSound(WeaponSoundEvent ev) => LevelScene.PlayWeaponSound(mixer, ev);
 
-    public void StepTicks(int ticks) => mixer.StepTicks(ticks);
-
     private void WriteLoop()
     {
         var pcm = new short[ChunkFrames * 2];
