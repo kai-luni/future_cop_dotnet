@@ -656,8 +656,13 @@ public sealed class SoundVoicePoolTests
             flow.Level.SfxMixer = mixer;                       // Program.cs: flow.Level.SfxMixer = ...
         };
         if (hostSteps) flow.LevelTicksAdvanced += ticks => mixer?.StepTicks(ticks);
-        int frameTicks = 0, frames = 0;
-        flow.LevelTicksAdvanced += _ => { frameTicks += flow.Level!.LastSoloFrame.Ticks; frames++; };
+        int frameTicks = 0, locomotionTicks = 0, frames = 0;
+        flow.LevelTicksAdvanced += ticks =>
+        {
+            frameTicks += flow.Level!.LastSoloFrame.Ticks;
+            locomotionTicks += ticks;
+            frames++;
+        };
 
         const uint Down = 116, Right = 114, Enter = 36, Left = 113;
         foreach (uint key in new[] { Down, Down, Enter, Enter, Enter, Right, Left, Enter, Down, Right,
@@ -675,6 +680,8 @@ public sealed class SoundVoicePoolTests
         for (int i = 0; i < 6; i++) flow.Advance(1.0 / 60);
         Assert.Equal(6, frames);
         Assert.InRange(frameTicks, 1, played.Priority - 1);
+        Assert.Equal(6 * RetailClock.TicksPerFrame, frameTicks);
+        Assert.True(locomotionTicks > 0);
         var after = mixer.ActiveVoices.Single(v => v.Generation == played.Generation);
         Assert.Equal(played.Priority - frameTicks, after.Priority);
     }
