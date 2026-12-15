@@ -132,6 +132,40 @@ public sealed class ChaseCameraState
     /// <summary>Zoom accumulator (<c>info-&gt;zoom</c> at <c>+0xA8</c>, <c>gUpdateChaseCamera.c:310-337</c>).</summary>
     public int Zoom { get; private set; }
 
+    /// <summary>
+    /// Current view slot <c>info-&gt;current</c> at <c>+0xA6</c>: the index this camera reads
+    /// <c>D_8009AEC4[state].indices[+0xA6]</c> with (<c>gUpdateChaseCamera.c:365,374,387,402,420,433</c>).
+    /// </summary>
+    public int CurrentSlot => _currentSlot;
+
+    /// <summary>
+    /// Next view slot <c>info-&gt;next</c> at <c>+0xA7</c>: the candidate index the blocked-view walk
+    /// steps and wraps to <c>2</c> on a negative entry (<c>gUpdateChaseCamera.c:235,403,407-408,420</c>).
+    /// </summary>
+    public int NextSlot => _nextSlot;
+
+    /// <summary>
+    /// Blocked-view timer <c>info-&gt;timer</c> at <c>+0xAA</c>: accumulates while the sight-line probe
+    /// fails and restarts the walk past <c>120</c> (<c>gUpdateChaseCamera.c:237,375,382,385-386,422,427</c>).
+    /// </summary>
+    public int BlockedTimer => _blockedTimer;
+
+    /// <summary>
+    /// The chase-camera words player command <c>0x61</c> stores in the same <c>+0xAC</c> control
+    /// block as the objective label: current <c>+0xA6</c> = 1, next <c>+0xA7</c> = 1, blocked-view
+    /// timer <c>+0xAA</c> = 0 (<c>gDispatchQueuedPlayerCommands.c:91-93</c>). Those are the words
+    /// <c>gUpdateChaseCamera</c> reads and writes (<c>gUpdateChaseCamera.c:365-433</c>); the same
+    /// 1/1/0 pattern is what actor placement stores at spawn
+    /// (<c>gResetActorAndPlaceView.c:272-274</c>) and what <c>gPlacePlayerViews</c> re-stores after
+    /// forcing a view (<c>gPlacePlayerViews.c:116-119</c>).
+    /// </summary>
+    public void ArmCommandWords()
+    {
+        _currentSlot = 1;
+        _nextSlot = 1;
+        _blockedTimer = 0;
+    }
+
     private int _followAccum;
     private int _offsetX, _offsetY, _offsetZ;
     private int _currentSlot = 1;

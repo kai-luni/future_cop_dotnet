@@ -1206,17 +1206,15 @@ public sealed partial class LevelScene
     }
 
     /// <summary>
-    /// The objective-label and camera words command 0x61 arms in one player's control block
-    /// (+0xA4 index, +0xAE frames left, +0xA6/+0xA7 preset slots, +0xAA blocked-view timer).
+    /// The objective-label words command 0x61 arms in one player's control block (+0xA4 index,
+    /// +0xAE frames left). The other words of that command (+0xA6/+0xA7/+0xAA) belong to the chase
+    /// camera of the same <c>+0xAC</c> block and live in its <see cref="ChaseCameraState"/>.
     /// <see cref="Owner"/> is the unit whose queue armed them; a replaced unit starts without a label.
     /// </summary>
     private struct HudLabelState
     {
         public int Index;
         public int Ticks;
-        public int Current;
-        public int Next;
-        public int Timer;
         public PlayerUnit? Owner;
     }
 
@@ -1239,22 +1237,22 @@ public sealed partial class LevelScene
     }
 
     /// <summary>
-    /// The chase-camera words command 0x61 arms in the same control block: +0xA6 current preset
+    /// The chase-camera words command 0x61 arms in the same control block: +0xA6 current view
     /// slot, +0xA7 next slot, +0xAA blocked-view timer (gDispatchQueuedPlayerCommands.c:91-93).
-    /// gUpdateChaseCamera.c:365-433 reads them as current/next/timer of the Info569EC view of the
-    /// same +0xAC block. The port's camera step (ChaseCameraState.StepTransform) keeps its own
-    /// spawn-initialized slot state, so these words record the command's writes; wiring them into
-    /// that camera state is a separate change outside this todo's file scope.
+    /// <c>gUpdateChaseCamera</c> reads and writes them as current/next/timer of the
+    /// <c>Info569EC</c> view of the same <c>+0xAC</c> block
+    /// (<c>gUpdateChaseCamera.c:365,374-375,385,387,407-408,412,420,433</c>), so the camera state
+    /// of the player's own slot owns them.
     /// </summary>
     public (int Current, int Next, int Timer) HudCameraWords(int side)
     {
-        var (state, unit) = side switch
+        var camera = side switch
         {
-            0 => (_hudLabel, _playerUnit),
-            1 => (_secondHudLabel, _secondPlayerUnit),
-            _ => (default(HudLabelState), null),
+            0 => ChaseCamera,
+            1 => SecondChaseCamera,
+            _ => null,
         };
-        return unit is not null && state.Owner == unit ? (state.Current, state.Next, state.Timer) : default;
+        return camera is null ? default : (camera.CurrentSlot, camera.NextSlot, camera.BlockedTimer);
     }
 
     // gDispatchQueuedPlayerCommands (800585B8) runs inside each player entity's func_800588D4
@@ -1263,22 +1261,21 @@ public sealed partial class LevelScene
     private void UpdateHudLabel(int elapsed)
     {
         if (_purchasePads is not { } pads) return;
-        UpdateHudLabel(ref _hudLabel, _playerUnit, pads, _playerAim, elapsed);
+        UpdateHudLabel(ref _hudLabel, _playerUnit, pads, _playerAim, elapsed, ChaseCamera);
         // The second player's control block carries no ported lock state (its firing path is
         // still unported, see the RunEntityWorldTick note), so a 0x5F there has no +0x6C
         // pointer to clear; the entry is still consumed like retail's.
-        UpdateHudLabel(ref _secondHudLabel, _secondPlayerUnit, pads, null, elapsed);
+        UpdateHudLabel(ref _secondHudLabel, _secondPlayerUnit, pads, null, elapsed, SecondChaseCamera);
     }
 
     private static void UpdateHudLabel(ref HudLabelState label, PlayerUnit? player, PurchasePadSystem pads,
-        PlayerAim? aim, int elapsed)
+        PlayerAim? aim, int elapsed, ChaseCameraState camera)
     {
         if (player is null) return;
         if (label.Owner != player)
         {
             label.Owner = player;
             label.Index = label.Ticks = 0;
-            label.Current = label.Next = label.Timer = 0;
         }
         if (pads.QueuedCommandCount(player) != 0)
         {
@@ -1303,11 +1300,11 @@ public sealed partial class LevelScene
                     case 0x61:
                         label.Index = value;
                         label.Ticks = 900;
-                        // :91-93 also arms the chase-camera words of the same control block:
-                        // +0xA6 current slot = 1, +0xA7 next slot = 1, +0xAA blocked-view timer = 0.
-                        label.Current = 1;
-                        label.Next = 1;
-                        label.Timer = 0;
+                        // :91-93 also arms the chase-camera words of the same control block
+                        // (+0xA6 current slot = 1, +0xA7 next slot = 1, +0xAA blocked-view timer = 0).
+                        // The camera step that runs later in this same frame
+                        // (gUpdatePlayerEntity.c:213 dispatch before :292 camera) reads them.
+                        camera.ArmCommandWords();
                         queue.RemoveAt(i);
                         break;
                     default:

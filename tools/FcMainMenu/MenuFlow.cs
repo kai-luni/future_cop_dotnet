@@ -1163,8 +1163,10 @@ public sealed class MenuFlow
     /// <summary>
     /// The HUD game block of player slot <paramref name="side"/> (+0xC1). Retail runs
     /// <c>gDrawInGameHud</c> once per view (<c>gRunSessionFrame.c:250-251,288-289</c>);
-    /// <see cref="RenderScene"/> paints slot 1 into the right sub-screen of a split frame. P2's
-    /// gauge animation state is still unported, so that word stays at the base block's value.
+    /// <see cref="RenderScene"/> paints slot 1 into the right sub-screen of a split frame.
+    /// The gauge animation word +0x64 is the state byte of that player's own gauge record, which
+    /// sits at <c>+0x54</c> of its control block with the state at <c>+0x10</c>
+    /// (<c>gDrawInGameHud.c:195,199</c> reads <c>player-&gt;value64</c> as the "low on health" flag).
     /// </summary>
     internal HudGameBlock BuildHud(int side = 0)
     {
@@ -1208,7 +1210,9 @@ public sealed class MenuFlow
         {
             Value58 = health,
             Value5C = reciprocal,
-            Value64 = side == 0 ? Level?.PlayerGaugeState ?? Player.Value64 : Player.Value64,
+            Value64 = side == 0
+                ? Level?.PlayerGaugeState ?? Player.Value64
+                : Level?.SecondPlayerGaugeState ?? Player.Value64,
             ValueC1 = slot,
             RadarMarkers = radarMarkers,
         };

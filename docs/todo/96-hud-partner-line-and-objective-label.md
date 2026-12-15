@@ -58,12 +58,15 @@ happened for 900 frames.
 
 ## Status
 
-Code acceptance met (feeds 812a204, both-slot production-entry proofs 6040d5a, split
-viewport PR #67/1873c7a; proving tests 7 passed / 0 failed / 0 skipped at base 1873c7a
-with FC_REQUIRE_RETAIL=1); only Kai's personal playtest remains. The 16-bit countdown
-wrap and the 0x61 camera-word writes landed with 468e7e8 (see Open; full retail suite at
-that SHA: Assets 4948 / 0 / 0, Gpu 144 / 0 / 0, exit 0, FC_REQUIRE_RETAIL=1); the
-two-player window playtest below is still unperformed.
+Code acceptance met on every path the port reaches: labels and partner feeds (812a204),
+both-slot production-entry proofs (6040d5a), split viewport (PR #67/1873c7a), the 16-bit
+countdown wrap (468e7e8), and on task/1218-96 the player-2 gauge word +0x64 and the
+command-0x61 chase-camera words +0xA6/+0xA7/+0xAA wired into the camera step (see
+Implementation). Proving tests on task/1218-96: `HudLiveFeedTests` 8 passed / 0 failed /
+0 skipped with FC_REQUIRE_RETAIL=1; full retail suites Assets 5202 / 0 / 0 and Gpu
+144 / 0 / 0, exit 0. Open: the Crime War 2P partner-line session (a mode the port's menu
+does not offer), the +0xA4/+0xAE alias of the same command, and Kai's two-player window
+playtest below.
 
 In-game checklist (`tools/FcMainMenu`):
 
@@ -98,9 +101,9 @@ In-game checklist (`tools/FcMainMenu`):
   +0x5C word set to 0, not in a live host session.
 - The second player's weapon slots are ported (todo 130, 2b1e716: `BuildHud` reads
   `Pickups.Players[1].Slots`, `MenuFlow.cs:687,705-713`;
-  `SplitLevelStartsWithEachPlayersSelectedLoadoutAndCounterScale`). P2's gauge animation
-  state (+0x64) is still unported: that word keeps the base block's value
-  (`MenuFlow.cs:696`).
+  `SplitLevelStartsWithEachPlayersSelectedLoadoutAndCounterScale`), and so is P2's gauge
+  animation word +0x64: `BuildHud(side)` reads `SecondPlayerGaugeState` for slot 1
+  (`gDrawInGameHud.c:195,199`; delivered on task/1218-96, see Implementation).
 - `PlayerCommandArmsLabelThroughMenuHudAndExpires` checks live command routing,
   raster output, and expiry after 900 retail clock ticks (+0xAE is decremented by the
   elapsed delta in `gUpdateChaseCamera`). Removing the timer feed makes it fail.
@@ -114,16 +117,26 @@ In-game checklist (`tools/FcMainMenu`):
   +0xAC block (`Obj569EC.info` and `Obj58.unkAC` both sit at +0xAC;
   `gUpdatePlayerEntity.c:292` passes the player entity). `gPlacePlayerViews.c:116-119`
   (flagA6/flagA7/valAA) and `gResetActorAndPlaceView.c:272-274` (fieldA6/fieldA7/fieldAA)
-  write the same 1/1/0 pattern. The writes are ported (468e7e8): `UpdateHudLabel` case 0x61
-  stores Current/Next/Timer in `HudLabelState`, exposed by `LevelScene.HudCameraWords(side)`;
+  write the same 1/1/0 pattern. The writes are ported (468e7e8, retargeted on task/1218-96):
+  `UpdateHudLabel` case 0x61 calls `ChaseCameraState.ArmCommandWords()` on the addressed
+  player's own camera, which now owns the three words
+  (`CurrentSlot`/`NextSlot`/`BlockedTimer`), and `LevelScene.HudCameraWords(side)` reads that
+  camera record instead of a second copy;
   `OvershootingFrameDeltaStoresTheRetailLabelWordAndHidesTheLabel` asserts (1, 1, 0) through
   the production command path. Search: struct-offset scan of every local struct in
   `src/**/*.c` with a field at +0xA4 (15 views), name greps `unkA6|unkA7|unkAA` and
   raw-offset greps over `src/`; the other views (idle actor, type-35, trigger/emitter
   blocks) are different entities, and `gDrawInGameHud.c`'s Player pads +0xA5..+0xAD.
-  Still open: the ported camera reader `ChaseCameraState.StepTransform` keeps its own
-  spawn-initialized slot state; wiring the command words into it touches
-  `src/FutureCop.Game/ChaseCameraState.cs`, outside this todo's file scope.
+  Proven by `CameraWordsOfCommand061RestartTheAddressedPlayersBlockedViewCount` (see
+  Implementation).
+- Not wired, recorded: the same command also writes `+0xA4 = arg` and `+0xAE = 900`
+  (`gDispatchQueuedPlayerCommands.c:90,94`), and those two bytes are the chase camera's preset
+  byte (`state = info->state`, `gUpdateChaseCamera.c:249`, which selects `D_8009AEC4[state]`) and
+  its preset cooldown (`gUpdateChaseCamera.c:340-351`; spawn stores 0 and 900,
+  `gResetActorAndPlaceView.c:244,252`). The port keeps the label index and the 900-tick label
+  timer in `LevelScene.HudLabelState` and leaves the camera preset and cooldown alone, so a
+  capture does not move the camera preset through the aliased byte. Out of this round's brief
+  (current/next/timer only); the visible effect needs the playtest below.
 - Resolved (468e7e8): the countdown stores the retail word `s16((u16)ticks - elapsed)`
   (`LevelScene.UpdateHudLabel`; `gUpdateChaseCamera.c:341-350`: s16 gate, (u16) minuend,
   16-bit store), and the HUD keeps the s16 read (`gDrawInGameHud.c:12,204`;
@@ -166,3 +179,34 @@ production two-player entry (todo 100, db4f2b1):
   (package brief): retail Assets 4885 / 0 / 0, Gpu 144 / 0 / 0, exit 0. This board-only update
   ran the named proving tests (7 passed / 0 failed / 0 skipped, FC_REQUIRE_RETAIL=1), not the
   full suite.
+
+### task/1218-96: P2 gauge word and the command-0x61 camera words
+
+- Gauge word: `MenuFlow.BuildHud(side)` now reads `SecondPlayerGaugeState` for slot 1 instead of
+  the base block's value (`MenuFlow.cs`, `LevelScene.PlayerGaugeState`/`SecondPlayerGaugeState`
+  are the +0x10 state byte of the per-slot gauge record at control block +0x54, i.e. +0x64;
+  `gDrawInGameHud.c:195,199`, `gSetEntityGaugeValue.c`).
+- Camera words: command 0x61 writes `+0xA6 = 1`, `+0xA7 = 1`, `+0xAA = 0`
+  (`gDispatchQueuedPlayerCommands.c:91-93`). `ChaseCameraState` exposes those words
+  (`CurrentSlot`/`NextSlot`/`BlockedTimer`, read at `gUpdateChaseCamera.c:365,374-375,385-387,
+  402-408,412,420,422,427,433`) and `ArmCommandWords()` stores the retail 1/1/0
+  (`gResetActorAndPlaceView.c:272-274`, `gPlacePlayerViews.c:116-119`). `LevelScene`'s 0x61 case
+  applies it to the addressed player's own camera before the camera step of the same frame
+  (`gUpdatePlayerEntity.c:213` dispatch, `:292` camera), and `HudCameraWords(side)` reads that
+  camera record instead of a second copy.
+- `CameraWordsOfCommand061RestartTheAddressedPlayersBlockedViewCount`: production 2 PLAYER
+  COMPETITIVE entry, five host frames; player 1's words are the spawn 1/1/0 while player 2's
+  chase camera sits in the blocked-view branch (`+0xAA` > 0, its sight line fails in the live
+  CONFT session). 0x61 addressed to player 2's record id then leaves exactly the frame's own
+  ticks in +0xAA (the command zeroed it before the camera step re-counted one frame) and keeps
+  player 1's words and label untouched.
+- `TwoPlayerEntryFeedsEachSubScreensGaugeWordFromItsOwnGaugeRecord`: both records start full
+  (+0x64 = 2) after `gInitHudGauge`; hurting only player 2 across its `maxHealth / 3` limit
+  through the live split frame puts its word at 1 while player 1's stays 2, and on a frame-stamp
+  blink bit the painted bar of side 1 differs from the same block carrying the full-gauge word
+  (`80047BE8.c:18,78-79` halves the colours).
+- Mutations on task/1218-96 (sha256-verified restore, rebuilt between runs):
+  dropping the `camera.ArmCommandWords()` call gives HudLiveFeedTests 1 failed / 7 passed
+  (`Values differ` on the +0xAA word); restoring `Player.Value64` for slot 1 gives
+  1 failed / 7 passed (Expected 1 / Actual 2 on side 1's +0x64). Restored: 8 passed / 0 failed /
+  0 skipped; full retail Assets 5202 / 0 / 0, Gpu 144 / 0 / 0, exit 0, FC_REQUIRE_RETAIL=1.
