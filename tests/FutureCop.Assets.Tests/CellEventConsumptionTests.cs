@@ -121,13 +121,13 @@ public sealed class CellEventConsumptionTests
     }
 
     /// <summary>
-    /// Item 6 of todo 252 on the production frame: the kind-0x5C object a player's action-0x0F half
-    /// spawns is a node of the effect list gTickEffectNodes walks, and while its sub-block's
-    /// <c>+0x2E</c> word is non-zero (:116, :144, :146) the tick applies the node's contact field
-    /// through func_8006D520 every fourth frame (:144). The shipped record's field radius is
-    /// <c>(+0x12 + +0x70) &lt;&lt; 4 = (-6554 + 1228) &lt;&lt; 4</c> (gDrawGroundMarker.c:131-134), which
-    /// keeps every non-negative candidate distance out (gApplyRadialContactDamage.c:201), so the
-    /// calls and their words are what the frame shows.
+    /// Item 6(b) and (c) of todo 252 on the production frame: the kind-0x5C object a player's
+    /// action-0x0F half spawns runs <c>gBuildNodePlacement.c:254-262</c> against the owner's model
+    /// scale (<c>gCreateModelNode.c:235</c>: <c>FrameBounds[InstanceFrame][6]</c>), turning raw
+    /// <c>+0x4C = -6554</c> into a positive width (<c>452</c> on CONFT), and <c>D_8009FA50</c>
+    /// increments at round start (<c>gRunGameFrameLoop.c:128</c>), so the fourth-frame arm of
+    /// <c>gTickEffectNodes.c:144</c> fires on retail frame index <c>2</c> (<c>D_8009FA50 == 3</c>)
+    /// and reaches a candidate in the expanding band.
     /// </summary>
     [ConftFact]
     public void ThePlayerCellNodeFiresTheGroundMarkerEveryFourthFrame()
@@ -144,43 +144,62 @@ public sealed class CellEventConsumptionTests
         Assert.Equal(0x12C, cell.Unk2E);
         var record = factory.Resolve(1, 0xAA)!;
         short S16(int offset) => BinaryPrimitives.ReadInt16LittleEndian(record.Payload.AsSpan(offset));
-        int width = S16(0x4C), bonus = S16(0x3A), limit = S16(0x38), growth = S16(0x34);
+        short rawWidth = S16(0x4C);
+        int bonus = S16(0x3A), limit = S16(0x38), growth = S16(0x34);
+        Assert.Equal(-6554, rawWidth);
+        Assert.Equal(1228, bonus);
 
-        var candidate = new BlastProbe(0x55, walker.X, walker.Z);
-        scene.Entities!.Spawn(candidate);
+        // gCreateModelNode.c:235: the anchor's +0x3C scale is ModelInstance.radius >> 4.
+        short anchorScale = walker.FrameBounds![walker.InstanceFrame][6];
+        short builtWidth = SpawnTableFactory.BuildNodeWidth(rawWidth, anchorScale);
+        Assert.Equal((short)((anchorScale * -rawWidth) >> 12), builtWidth);
+        Assert.True(builtWidth > 0);
+        Assert.Equal(0u, scene.PeriodicParticlePool.FrameCounter);
+
+        int step = (growth * RetailClock.TicksPerFrame) >> 8;
+        int firstBandOnly = (builtWidth << 4) + 0x100;
+        var insideDeadZone = new BlastProbe(0x55, walker.X, walker.Z, y: walker.Y);
+        var insideBand = new BlastProbe(0x56, walker.X + firstBandOnly, walker.Z, y: walker.Y);
+        scene.Entities!.Spawn(insideDeadZone);
+        scene.Entities!.Spawn(insideBand);
 
         var calls = new List<(int Frame, LevelScene.GroundMarkerCall Call)>();
         for (int frame = 0; frame < 12; frame++)
         {
             scene.AdvanceSoloFrame(RetailClock.TicksPerFrame, 1,
                 frame == 0 ? WeaponInput.PrimaryMask : 0u, AnalogPad.Digital);
+            if (frame == 0)
+                Assert.Equal(1u, scene.PeriodicParticlePool.FrameCounter);
             foreach (var call in scene.LastGroundMarkerCalls) calls.Add((frame, call));
         }
 
-        Assert.True(calls.Count >= 2, $"the node made {calls.Count} marker calls");
+        Assert.Equal(new[] { 2, 6, 10 }, calls.Select(c => c.Frame).ToArray());
         Assert.All(calls, entry =>
         {
             Assert.Equal(1, entry.Call.Row);
             Assert.Equal((byte)0xAA, entry.Call.Column);
             Assert.Equal(0x12C, entry.Call.Strength);
         });
-        // :144 runs on the fourth frame of D_8009FA50 only, and the port's copy is one round behind
-        // the fire of the frame (see LevelSceneEnemyVisuals), so consecutive calls are four apart.
+        // :144 runs on (D_8009FA50 & 3) == 3, with D_8009FA50 incremented at round start
+        // (gRunGameFrameLoop.c:128): frame 0 fires at counter 1, frame 1 ticks at 2, frame 2 ticks at 3.
         for (int i = 1; i < calls.Count; i++)
             Assert.Equal(4, calls[i].Frame - calls[i - 1].Frame);
-        // :131-134: the radius is (+0x12 + +0x70) << 4 with the width the growth at +0x34 stepped,
-        // and :133 asks for the previous call's width (+0x9A) as the inner dead zone.
-        int step = (growth * RetailClock.TicksPerFrame) >> 8;
-        Assert.Equal(width, calls[0].Call.DeadZone >> 4);
-        Assert.Equal((calls[0].Call.Radius >> 4) - bonus - width, 3 * step);
+        // :131-134: the radius is (+0x12 + +0x70) << 4 with +0x12 initialized to gBuildNodePlacement's
+        // built width and stepped by +0x34 twice before frame 2; :133 asks for +0x9A as dead zone.
+        Assert.Equal(builtWidth, calls[0].Call.DeadZone >> 4);
+        Assert.Equal(builtWidth + 2 * step + bonus, calls[0].Call.Radius >> 4);
+        Assert.True(calls[0].Call.Radius > 0);
         for (int i = 1; i < calls.Count; i++)
         {
             Assert.Equal((calls[i].Call.Radius >> 4) - bonus, (calls[i].Call.DeadZone >> 4) + 4 * step);
-            Assert.True(calls[i].Call.Radius < 0 && calls[i].Call.Radius < limit,
-                "the shipped field radius must stay below the record's limit");
+            Assert.True((calls[i].Call.Radius >> 4) - bonus < limit,
+                "the shipped node stays below the record's limit across the first 12 frames");
         }
-        // No candidate distance satisfies d < radius (gApplyRadialContactDamage.c:201).
-        Assert.Empty(candidate.AreaHits);
+        // The candidate inside the inner dead zone (d < builtWidth << 4) stays untouched; the
+        // candidate inside the first expanding band receives message-9 damage on frame 2.
+        Assert.Empty(insideDeadZone.AreaHits);
+        var hit = Assert.Single(insideBand.AreaHits);
+        Assert.True(hit.Amount > 0);
 
         // :116/:144/:146 gate the calls on the sub-block word, and the node reads it from the
         // installed record on every tick (gSpawnObjectFromTable.c:347), so a later store closes the
@@ -314,27 +333,18 @@ public sealed class CellEventConsumptionTests
     }
 
     /// <summary>
-    /// Todo 97, family 0x0F, the ground-marker readers of the cell-event node: gTickEffectNodes.c:144
-    /// calls func_8006D520 (gDrawGroundMarker) every fourth frame while the record's +0x2E is non-zero
-    /// and :146 once more when the colour drain of :106-118 retires the node. The marker's flat branch
-    /// (flags +0x52 without 0x400) then asks for
-    /// <c>gApplyBandedRadialDamage(a0, +0x2E, (unk12 + unk70) &lt;&lt; 4, unk9A &lt;&lt; 4, colour, mode)</c>
-    /// at gDrawGroundMarker.c:131-134, and func_800410BC keeps a candidate only while
-    /// <c>d &lt; gFalloffRadius</c> (gApplyRadialContactDamage.c:201): a non-positive radius therefore
-    /// reaches nothing.
+    /// Todo 97 / 252(b), family 0x0F, the ground-marker readers of the cell-event node:
+    /// <c>gBuildNodePlacement.c:196-198</c> reads raw <c>+0x4C</c> (<c>-6554</c> in every shipped
+    /// action-0x0F record), and <c>:254-262</c> rescales a negative word by the anchor's scale
+    /// (<c>gCreateModelNode.c:235</c>: the player's <c>ModelInstance.radius &gt;&gt; 4</c>,
+    /// <c>FrameBounds[restFrame][6]</c>) before <c>gSpawnObjectFromTable.c:380</c> stores it into
+    /// <c>object-&gt;unk12</c>. Every action-0x0F half of every shipped mission bank therefore builds
+    /// a positive node width and a positive <c>(unk12 + unk70) &lt;&lt; 4</c> marker radius; the
+    /// earlier <c>NoShippedWeaponCellEventReachesTheGroundMarkerField</c> pin checked the raw
+    /// <c>-6554</c> word without <c>gBuildNodePlacement</c>.
     /// </summary>
-    /// <remarks>
-    /// The tick itself is exercised by <see cref="ThePlayerCellNodeFiresTheGroundMarkerEveryFourthFrame"/>;
-    /// this is the data census behind it. Every action-0x0F half of every shipped mission bank
-    /// resolves to a kind-0x5C record with a non-zero +0x2E (the call happens) and a non-positive
-    /// radius sum (nothing is kept on the raw record word); the only records of the waking shape sit
-    /// in columns no weapon spawns. Open question, recorded in the todo: gBuildNodePlacement.c:196-198
-    /// takes the node's width from the record's +0x4C, and its negative arm rescales that word by the
-    /// anchor's scale (gBuildNodePlacement.c:254-262, gCreateModelNode.c:228-236) - the port's node
-    /// keeps the raw word, so whether retail's field is really dead for these cells is unresolved.
-    /// </remarks>
     [RetailFact]
-    public void NoShippedWeaponCellEventReachesTheGroundMarkerField()
+    public void EveryShippedWeaponCellEventReachesTheGroundMarkerField()
     {
         string disc = Disc();
         var missions = new[] { "PA", "CW" }
@@ -345,10 +355,19 @@ public sealed class CellEventConsumptionTests
             .ToArray();
         Assert.NotEmpty(missions);
         int cells = 0;
+        var builtWidths = new SortedSet<(byte Column, short RawWidth, short AnchorScale, short BuiltWidth, short Bonus)>();
         var waking = new SortedSet<(string Mission, byte Column)>();
         foreach (string path in missions)
         {
             var file = new MisFile(path);
+            short? anchorScale = null;
+            if (file.PlayerActors.Count > 0)
+            {
+                var playerModel = PlayerForm.ModelOf(file.PlayerActors[0], file.Models, 0);
+                int restFrame = playerModel.AnimationClips[0].Start;
+                anchorScale = playerModel.FrameBounds[restFrame][6];
+            }
+
             var installed = new Dictionary<byte, SpawnTableRecord>();
             foreach (var record in EnemySpawnTable.ScanBankRecords(file.Bytes, 1))
                 installed[record.Column] = record;      // gInstallSpawnRecord: the last record wins
@@ -369,14 +388,22 @@ public sealed class CellEventConsumptionTests
                 Assert.Equal(SpawnTableEntry.KindDomeMeshEffect, cell!.Kind);
                 Assert.NotEqual(0, U16(cell, 0x2E));    // the gate of :144/:146 is open
                 Assert.Equal(0, S16(cell, 0x30));       // and the spawn takes the message-9 branch
-                // :145/:146: the field is (unk12 + unk70) << 4 with unk12 = +0x4C read as s16 and
-                // unk70 = +0x3A, so a non-positive sum keeps every candidate out.
-                Assert.True(S16(cell, 0x4C) + S16(cell, 0x3A) <= 0,
-                    $"{Path.GetFileName(path)} column 0x{column:X2} asks for a reachable field");
+                short rawWidth = S16(cell, 0x4C);
+                short bonus = S16(cell, 0x3A);
+                Assert.Equal(-6554, rawWidth);
+                Assert.True(anchorScale is > 0, $"{Path.GetFileName(path)} has no player anchor scale");
+                // gBuildNodePlacement.c:256-258: negative raw width is scaled by anchorScale >> 12.
+                short builtWidth = SpawnTableFactory.BuildNodeWidth(cell, anchorScale);
+                Assert.Equal((short)((anchorScale!.Value * -rawWidth) >> 12), builtWidth);
+                Assert.True(builtWidth > 0);
+                // gDrawGroundMarker.c:131-134: (unk12 + unk70) << 4 is strictly positive.
+                Assert.True(((builtWidth + bonus) << 4) > 0,
+                    $"{Path.GetFileName(path)} column 0x{column:X2} asks for a non-positive built radius");
+                builtWidths.Add((column, rawWidth, anchorScale.Value, builtWidth, bonus));
                 cells++;
             }
 
-            // The records of the waking shape (a gate and a positive radius sum) of this bank.
+            // Non-weapon row-1 records that carry a positive raw width and open +0x2E gate.
             foreach (var cell in installed.Values)
             {
                 if (cell.Kind != SpawnTableEntry.KindDomeMeshEffect) continue;
@@ -386,6 +413,13 @@ public sealed class CellEventConsumptionTests
             }
         }
         Assert.Equal(28, cells);                        // id 0x23 of the fourteen armed banks
+        // Every mission's player model carries frame-0 radius 283 -> (283 * 6554) >> 12 = 452,
+        // giving built field radii (452 + 1228) << 4 = 26880 (0xAA) and (452 + 407) << 4 = 13744 (0xAF).
+        Assert.Equal(new[]
+        {
+            ((byte)0xAA, (short)-6554, (short)283, (short)452, (short)1228),
+            ((byte)0xAF, (short)-6554, (short)283, (short)452, (short)407),
+        }, builtWidths.ToArray());
         // UN.MIS column 0xE8 (300 / 204 / 1228) plus the 0x6B spawn-blast record (50 / 2048 / 0) of
         // the four armies that carry it: CW M1A1, M3B, M4A1 and UN.
         Assert.Equal(new[]
@@ -393,5 +427,28 @@ public sealed class CellEventConsumptionTests
             ("M1A1.MIS", (byte)0x6B), ("M3B.MIS", (byte)0x6B), ("M4A1.MIS", (byte)0x6B),
             ("UN.MIS", (byte)0x6B), ("UN.MIS", (byte)0xE8),
         }, waking.ToArray());
+    }
+
+    /// <summary>
+    /// Exact branch coverage of <c>gBuildNodePlacement.c:254-262</c>: positive keeps raw, zero
+    /// takes <c>((s16 *)p)[0x1E]</c>, negative with anchor computes <c>(scale * -raw) &gt;&gt; 12</c>,
+    /// negative without anchor returns <c>0x100</c>, and <c>flags32 &amp; 8</c> inherits the parent
+    /// link's width (<c>:176-191</c>).
+    /// </summary>
+    [Fact]
+    public void BuildNodeWidthMatchesGBuildNodePlacementArms()
+    {
+        Assert.Equal((short)204, SpawnTableFactory.BuildNodeWidth(204, 283));
+        Assert.Equal((short)283, SpawnTableFactory.BuildNodeWidth(0, 283));
+        Assert.Equal((short)452, SpawnTableFactory.BuildNodeWidth(-6554, 283));
+        Assert.Equal((short)0x100, SpawnTableFactory.BuildNodeWidth(-6554, null));
+
+        var payload = new byte[0x54];
+        payload[0x04] = SpawnTableEntry.KindDomeMeshEffect;
+        BinaryPrimitives.WriteUInt16LittleEndian(payload.AsSpan(0x32), 0x0008);
+        BinaryPrimitives.WriteInt16LittleEndian(payload.AsSpan(0x4C), -6554);
+        var record = new SpawnTableRecord(SpawnTableEntry.KindDomeMeshEffect, 0xAA, 0, 1, payload);
+        Assert.Equal((short)777, SpawnTableFactory.BuildNodeWidth(record, anchorScale: 283, linkWidth: 777));
+        Assert.Equal((short)452, SpawnTableFactory.BuildNodeWidth(record, anchorScale: 283, linkWidth: null));
     }
 }

@@ -64,7 +64,6 @@ public sealed partial class LevelScene
         if (PeriodicParticlesDisabled) return;
         if (_spawnFactory is null && _periodicEmitters.Count == 0) return;
         var pool = SpawnFactory.ParticlePoolState;
-        pool.FrameCounter = unchecked(pool.FrameCounter + 1);
 
         _weapons?.SyncPeriodicEmitters(dt, advanceStandalone: false, Map);
         if (_periodicEmitters.Count == 0) return;

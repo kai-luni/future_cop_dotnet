@@ -1,21 +1,27 @@
 ## Status
 
-Partly delivered, kept open for items 4-6. Round 3 (`task/1218-252`, base `dd4354b`) closed item 3:
-the armed-lobe sprite and the block-flag armed model behind it are ported and pinned on the
-production frame, so the whole dome family of `gUpdateDomeFieldEffect` is now implemented and the
-shipped dome is shown to run its spent branch. Items 4, 5 and 6 stay as recorded: they are latent by
-shipped data (4) or dead by class (5), and item 6's readers are reached but ask for a field with a
-negative radius. The reachability conditions are now assertions rather than prose
+Partly delivered, kept open for items 4-5, item 6(a) (cone branch, todo 278), and in-game playtest.
+Round 3 (`task/1218-252`, base `dd4354b`) closed item 3: the armed-lobe sprite and the block-flag
+armed model behind it are ported and pinned on the production frame, so the whole dome family of
+`gUpdateDomeFieldEffect` is now implemented and the shipped dome is shown to run its spent branch.
+Items 4 and 5 stay as recorded: they are latent by shipped data (4) or dead by class (5). The
+reachability conditions are assertions rather than prose
 (`NoShippedKind13RecordOpensTheArmedLobeSpriteGate`,
 `NoShippedAttachmentColumnSpawnsTheEmitterKind`,
-`NoShippedWeaponCellEventReachesTheGroundMarkerField`). Round 4 (`task/1218-252-fix`) corrected the
+`EveryShippedWeaponCellEventReachesTheGroundMarkerField`). Round 4 (`task/1218-252-fix`) corrected the
 armed-lobe facing test of that sprite to the candidate's instance origin, the PR #74 review finding.
 Round 5 (`task/1219-252`, base `4e83650`) delivered the tick half of item 6: `gTickEffectNodes`'s
 `+0x2E` gate and all three `func_8006D520` calls (`:116`, `:144`, `:146`), the flat branch of
 `gDrawGroundMarker` and the player's own kind-0x5C node now run on the production frame, and the
 deferred-spawn divergence the first attempt found is fixed at the store
-(`gWriteCellEventValue.c:58-60`). Item 6 stays open for the cone branch of `gDrawGroundMarker` and
-for the node width, which the placement replaces before the tick (see `## Open`).
+(`gWriteCellEventValue.c:58-60`).
+Round 6 (`task/1220-252`, base `9e6e3fd`) closes item 6(b) and 6(c): `SpawnTableFactory.BuildNodeWidth`
+now ports `gBuildNodePlacement.c:254-262` with the owner's `gCreateModelNode.c:235` model radius
+scale (`283` on the shipped player walker, turning raw `+0x4C = -6554` into built width `452` so all
+28 shipped action-0x0F records across the 14 armed PA/CW banks reach a positive marker radius and
+deliver message-9 hits on the production frame), and `D_8009FA50` (`PeriodicParticlePoolState.FrameCounter`)
+now increments at round start (`gRunGameFrameLoop.c:51, :128`), so `:144` fires on retail frame index 2
+(`D_8009FA50 == 3`). Item 6 stays open only for the cone branch `gDrawGroundMarker.c:95-107` (todo 278).
 
 ## Problem
 
@@ -47,17 +53,17 @@ condition that decides whether a record ever reaches them.
 5. **Action-0x0F message-9 circuit** — not latent by data but dead by class: the spawned kind-0x5C
    handler swallows message 9 (`gHandleDomeMeshEffect.c:88-90`), so the `gHandleObjectEventMessages`
    message-9 arm is never reached from a map spawn.
-6. **Action-0x0F ground-marker readers** — reachable, and now ported: row-1 column `0xAA` carries
-   `+0x2E = 300`, so the node's sub-block gate is open and `gTickEffectNodes.c:144`/:116 call
-   `func_8006D520`; the port runs that gate, all three call sites and the flat branch of
-   `gDrawGroundMarker` on the production frame, from the player's own kind-0x5C node (`## Implementation`).
-   What the shipped record asks for is a field with the radius `(+0x12 + +0x70) << 4`: on the raw
-   record word `+0x4C = 0xE666` stored as `u16` and read back as `s16` (`-6554`) that is
-   `(-6554 + 1228) << 4`, which no candidate distance satisfies. Retail does not read the raw word
-   however - `gBuildNodePlacement.c:196-198` takes the width from `+0x4C` and its negative arm
-   rescales it by the anchor's scale (`:254-262`, `gCreateModelNode.c:228-236`) - so whether the
-   shipped field really reaches nothing is still unsettled, and the cone branch `:95-107` stays
-   unported; this item stays open (see `## Open`).
+6. **Action-0x0F ground-marker readers** — reachable, and flat branch + placement + phase now ported:
+   row-1 column `0xAA` carries `+0x2E = 300`, so the node's sub-block gate is open and
+   `gTickEffectNodes.c:144`/:116 call `func_8006D520`; the port runs that gate, all three call sites,
+   the `gBuildNodePlacement.c:254-262` width rescale, the `gRunGameFrameLoop.c:128` round-start
+   `D_8009FA50` phase, and the flat branch of `gDrawGroundMarker` on the production frame, from the
+   player's own kind-0x5C node (`## Implementation`). On the raw record word `+0x4C = 0xE666` read as
+   `s16` (`-6554`), `gBuildNodePlacement.c:256-258` rescales it by the player anchor's `gCreateModelNode.c:235`
+   scale word (`283` at rest frame 0) into `(283 * 6554) >> 12 = 452` before `gSpawnObjectFromTable.c:380`
+   stores `object->unk12`, so the shipped field asks for a positive radius `(452 + 2*47 + 1228) << 4 = 28384`
+   on its first fourth-frame tick (`D_8009FA50 == 3`, frame index `2`) and hits candidates inside the
+   expanding ring; the cone branch `:95-107` belongs to todo 278 and stays unported (see `## Open`).
 
 ## Evidence
 
@@ -169,43 +175,44 @@ condition that decides whether a record ever reaches them.
   record, shipped or edited; waking it needs a spawn class whose handler forwards message 9, which
   no shipped record has. The write itself is also invisible for id 0x23: it stores `def + 0x0C` =
   300 (`gWriteCellEventValue.c:58-60`) into a record whose `+0x2E` already holds 300.
-- **Action-0x0F ground-marker readers (ported; the shipped field's reachability stays open).** C:
+- **Action-0x0F ground-marker readers (flat branch, node width and frame phase ported; cone branch is todo 278).** C:
   `gTickEffectNodes.c:144` calls `func_8006D520` (`gDrawGroundMarker`) every fourth frame of
-  `D_8009FA50` while the record's `+0x2E` is non-zero, `:116` calls it once more when the colour
-  drain of `:106-118` retires the node, and `:146` a third time when the width reaches the limit
-  `+0x6E` after moving (`+0x9A != +0x12`). The node fields come from `gSpawnDomeMeshEffect.c`:
-  `dest->unk86 = src->unk48` at `:137` (the tint rate) and the six colour bytes at `:131-136`; the
-  handler copies `field12` into `field9a` at `gHandleDomeMeshEffect.c:73`, and the sub-block
-  `+0x2E` is the source record's word that `gSpawnObjectFromTable.c:347` installs on the node at
-  `+0x20`. What the shipped row-1 `0xAA` asks for is the flat branch of `gDrawGroundMarker.c:108-135`
+  `D_8009FA50` (`gRunGameFrameLoop.c:128` increments `D_8009FA50` from `0` at round start before
+  any session pass, so round 1 is `1`, round 2 is `2`, round 3 is `3` where `(D_8009FA50 & 3) == 3`)
+  while the record's `+0x2E` is non-zero, `:116` calls it once more when the colour drain of
+  `:106-118` retires the node, and `:146` a third time when the width reaches the limit `+0x6E`
+  after moving (`+0x9A != +0x12`). The node fields come from `gSpawnDomeMeshEffect.c`:
+  `dest->unk86 = src->unk48` at `:137` (the tint rate) and the six colour bytes at `:131-136`;
+  `gSpawnObjectFromTable.c:296` runs `gBuildNodePlacement`, whose `*o16` takes `+0x4C` (`:196-198` /
+  `:233-235`) and whose `:254-262` replaces zero with `((s16 *)p)[0x1E]` and negative `*o16` with
+  `(((s16 *)p)[0x1E] * -*o16) >> 12` (or `0x100` when `p == 0`), where `p->unk3C` comes from
+  `gCreateModelNode.c:228-236` (`*(s32 *)(object->unk34 + 0x40) >> 4`, i.e. the owner's
+  `ModelInstance.radius >> 4 = FrameBounds[InstanceFrame][6]` per `gInitModelInstance.c:83` /
+  `gSetModelFrame.c:74`). `gSpawnObjectFromTable.c:380` stores that built width into `object->unk12`
+  before `gHandleDomeMeshEffect.c:73` copies `field12` into `field9a`, and the sub-block `+0x2E` is
+  the source record's word that `gSpawnObjectFromTable.c:347` installs on the node at `+0x20`.
+  What the shipped row-1 `0xAA` asks for is the flat branch of `gDrawGroundMarker.c:108-135`
   (flags `+0x52 = 0x1C2`: bit 0x400 and bit 0x10 clear):
   `gApplyBandedRadialDamage(a0, unk2E, (unk12 + unk70) << 4, unk9A << 4, colour, mode)` with
   `unk2E = 300`, `unk70 = +0x3A = 1228`, `unk9A` the width the previous call left and colour 0 (the
   `+0x10` team bits are clear for an installed row-1 cell, `8003C404.c:57`, and the link is absent).
-  On the raw record word `unk12 = +0x4C = 0xE666` read as `s16` = `-6554`, so the first call of the
-  production frame asks for radius `(-6554 + 3 * 47 + 1228) << 4 = -82960` and dead zone
-  `-6554 << 4 = -104864` (measured). `func_800410BC` keeps a candidate only while `d < gFalloffRadius`
-  and `d >= D_8009F324` (`gApplyRadialContactDamage.c:199-202`), and every candidate distance is
-  non-negative, so on that reading nothing is ever kept. The node is retired by the drain, not by
-  the limit test: its colours are `0x7F, 0x60, 0x00, 0x00, 0x00, 0x7F`, so only two bytes underflow at
+  On the shipped player walker (`FrameBounds[0][6] = 283` across all 14 armed PA/CW banks,
+  measured), raw `+0x4C = 0xE666` (`-6554`) builds to `(283 * 6554) >> 12 = 452`, so on the first
+  fourth-frame tick (round 3, frame index `2`, `D_8009FA50 == 3`, after two `+0x34` growth steps of
+  `(2454 * 5) >> 8 = 47`) the call asks for radius `(452 + 2 * 47 + 1228) << 4 = 28384` and dead zone
+  `452 << 4 = 7232` (measured). `func_800410BC` keeps candidates in `[7232, 28384)` and delivers
+  positive message-9 `AreaHit` damage on the production frame (measured `111`, `129`, `144` across
+  frames `2, 6, 10` at midpoint `walker.X + 17808`). The node is retired by the drain, not by the
+  limit test: its colours are `0x7F, 0x60, 0x00, 0x00, 0x00, 0x7F`, so only two bytes underflow at
   once, and `gInitDomeEffectFadeRate` turns `+0x48 = 0x1000` into a rate of 103, i.e.
   `amount = (103 * dt) >> 8 = 2` per frame - the node lives well past forty frames of the production
   frame, and the fourth-frame calls keep coming.
-  The earlier "retires on its first tick" reading came from the `u16` store and from counting the
-  last colour byte as zero; both are corrected here.
-  **Width open question.** Retail does not read the raw `+0x4C` into the node: `gSpawnObjectFromTable.c:296`
-  runs `gBuildNodePlacement` first, whose `*o16` is the record's `+0x4C` (`:196-198`) and whose
-  negative arm rescales it by the anchor's scale word - `*o16 = (p[0x3C] * -*o16) >> 12`
-  (`:254-262`), with `p[0x3C]` from `gCreateModelNode.c:228-236` - and only then `:380` writes it
-  into the freshly built object, at which point `gHandleDomeMeshEffect.c:73` copies it into `+0x9A`.
-  A positive scale therefore turns the `-6554` word into a positive width and the field into a live
-  one; the port's node keeps the raw word (`DomeMuzzleEffect.Size`), so the shipped field's real
-  reach is unsettled rather than proven dead.
   Census of the 15 shipped mission banks (measured): 590 kind-0x5C records, 43 with a non-zero
   `+0x2E` - four records repeated per bank, row-1 `0x6B` (`50` / `20291`, width `2048`, limit `0`,
-  flags `0x0400`), `0xAA` (`300` / `0`, width `-6554`, limit `2048`), `0xAF` (`200` / `0`, width
-  `-6554`, limit `2866`) and `UN.MIS` row-1 `0xE8` (`300` / `0`, width `204`, limit `2048`) - and 28
-  records whose `+0x52` carries `0x400`, i.e. the unported cone branch. No player weapon spawns the
+  flags `0x0400`), `0xAA` (`300` / `0`, raw `-6554` -> built `452`, bonus `1228`, built radius `26880`,
+  limit `2048`), `0xAF` (`200` / `0`, raw `-6554` -> built `452`, bonus `407`, built radius `13744`,
+  limit `2866`) and `UN.MIS` row-1 `0xE8` (`300` / `0`, width `204`, limit `2048`) - and 28
+  records whose `+0x52` carries `0x400`, i.e. the cone branch (todo 278). No player weapon spawns the
   `0x6B` or the `0xE8` column, and no map-trigger spawn of either was established.
 
 ## Task
@@ -405,6 +412,37 @@ first attempt.
   `dotnet test tests/FutureCop.Assets.Tests/... -m:1` Assets 5248 / 0 / 0, exit 0;
   `tests/FutureCop.Gpu.Tests/...` Gpu 144 / 0 / 0, exit 0.
 
+Branch `task/1220-252` (base `9e6e3fd`), closing item 6(b) (node width) and item 6(c) (`D_8009FA50` phase).
+
+- `src/FutureCop.Game/SpawnTableFactory.cs`: `RawNodeWidth` (`gBuildNodePlacement.c:196-214`,
+  `:232-250`), `BuildNodeWidth` (`gBuildNodePlacement.c:176-191`, `:254-262`), `SpawnTypeAtOwner` /
+  `SpawnObjectFromTable` accepting `anchorScale` (`gCreateModelNode.c:228-236`) and recording
+  `NodeWidth` on `SpawnedTableObject` (`gSpawnObjectFromTable.c:380`).
+- `src/FutureCop.View/LevelWeapons.cs`: `AnchorScaleOf(MechBody)` reads `body.FrameBounds[InstanceFrame][6]`
+  (`ModelInstance.radius >> 4`, `gInitModelInstance.c:83`, `gSetModelFrame.c:74`) for `SpawnCellEvent`,
+  passing `_created[0].NodeWidth` through `OnCellEventNode`.
+- `src/FutureCop.View/BeamGeometry.cs` & `src/FutureCop.View/LevelSceneEnemyVisuals.cs`: `DomeMuzzleEffect`
+  accepts optional `nodeWidth` (`gSpawnObjectFromTable.c:380` before `gHandleDomeMeshEffect.c:73`),
+  supplied by `AddCellEventNode` (direct `DomeMuzzleEffect` unit/golden callers keep `+0x4C`).
+- `src/FutureCop.View/LevelScene.cs` & `src/FutureCop.View/LevelSceneParticles.cs`: moved the
+  `D_8009FA50` (`PeriodicParticlePoolState.FrameCounter`) increment from `AdvancePeriodicEmitters` to
+  `IncrementSceneFrameCounter()` at the start of `AdvanceFrame` (`gRunGameFrameLoop.c:51, :128`) and
+  `AdvanceWalker`, keeping the lazy `_spawnFactory` initialization synced to `_sceneFrameCounter`.
+- `tests/FutureCop.Assets.Tests/CellEventConsumptionTests.cs`: updated
+  `ThePlayerCellNodeFiresTheGroundMarkerEveryFourthFrame` (asserts frame sequence `[2, 6, 10]`,
+  `FrameCounter == 1` after round 1, built width `452`, positive radius `28384` on frame 2, empty
+  `AreaHits` inside dead zone vs positive `AreaHit` in the first expanding band), replaced
+  `NoShippedWeaponCellEventReachesTheGroundMarkerField` with
+  `EveryShippedWeaponCellEventReachesTheGroundMarkerField` (all 28 action-0x0F halves across 14 armed
+  PA/CW banks: `raw -6554`, `anchorScale 283`, `builtWidth 452`, positive radius `26880`/`13744`),
+  and added `BuildNodeWidthMatchesGBuildNodePlacementArms`.
+- Red/green on `CellEventConsumptionTests`, each mutation restored byte-identically (`sha256sum`) and
+  rebuilt: `BuildNodeWidth` returning `rawWidth` fails 3 / passes 6 of 9 (`BuildNodeWidthMatchesGBuildNodePlacementArms`,
+  `ThePlayerCellNodeFiresTheGroundMarkerEveryFourthFrame`, `EveryShippedWeaponCellEventReachesTheGroundMarkerField`);
+  restoring the old `FrameCounter` increment position in `AdvancePeriodicEmitters` fails 1 / passes 8 of 9
+  (`ThePlayerCellNodeFiresTheGroundMarkerEveryFourthFrame`: expected `[2, 6, 10]`, actual `[3, 7, 11]`).
+  Full retail suites green at the restored head: Assets 5301 / 0 / 0, exit 0; Gpu 144 / 0 / 0, exit 0.
+
 ## Open
 
 - **The armed state stays latent for shipped data (item 3).** The sprite, the 1000 damage word, the
@@ -415,27 +453,24 @@ first attempt.
   (`NoShippedKind13RecordOpensTheArmedLobeSpriteGate`), so the shipped dome always runs the spent
   branch. `ArmedLobeSpriteDrawsFromTheFieldToTheContact` reaches the armed branch with a reserve
   word the loadout reset would produce for such a record; nothing else has to change when one ships.
-- **Action-0x0F ground-marker readers (item 6): the tick half is delivered, two pieces stay open.**
-  `DomeMuzzleEffect.Advance` now carries the sub-block gate `+0x2E` and all three `func_8006D520`
-  calls (`gTickEffectNodes.c:116`, `:144`, `:146`), the level's `DrawGroundMarker` is the flat branch
-  of `gDrawGroundMarker.c:108-137`, and the player's own kind-0x5C spawn enters the same node list
-  (`LevelWeapons.OnCellEventNode` -> `LevelSceneEnemyVisuals.AddCellEventNode`), so the cell's dome
-  patch mesh of `gHandleDomeMeshEffect.c:74-80` is what the frame draws. What stays open:
-  (a) the **cone branch** `gDrawGroundMarker.c:95-107` - 28 of the 590 shipped kind-0x5C records set
-  `+0x52` bit `0x400`, e.g. row-1 `0x6B` (`+0x2E = 50`), and the branch needs the node's placement
-  basis (the third row at `base+0x18`) as a cone axis, which the port's node does not keep: retail
-  builds it from `rot_b` of the record's `+0x3C`/`+0x3E` rotated by the owner block
-  (`gBuildNodePlacement.c:283-302`). No weapon-reachable column takes that branch, so the port skips
-  it instead of guessing an axis; (b) the **node width**, i.e. whether the shipped field reaches any
-  candidate (Evidence above) - `gBuildNodePlacement.c:254-262` replaces the raw `+0x4C` before the
-  tick, and the port keeps the raw word, so `NoShippedWeaponCellEventReachesTheGroundMarkerField`
-  pins the record words (`-6554 + 1228`) rather than retail's radius. Also unverified: retail's
-  `D_8009FA50` is incremented at the round start (`gRunGameFrameLoop.c:51`), while the port's single
-  copy (`PeriodicParticlePoolState.FrameCounter`) is stepped by the particle pass later in the same
-  frame, so the fourth-frame arm is one frame late; the cadence is right, the phase is not.
+- **Action-0x0F ground-marker cone branch (item 6(a), todo 278).** `DomeMuzzleEffect.Advance` carries
+  the sub-block gate `+0x2E` and all three `func_8006D520` calls (`gTickEffectNodes.c:116`, `:144`,
+  `:146`), `SpawnTableFactory.BuildNodeWidth` ports `gBuildNodePlacement.c:254-262`, `D_8009FA50`
+  increments at round start (`gRunGameFrameLoop.c:51, :128`), the level's `DrawGroundMarker` is the
+  flat branch of `gDrawGroundMarker.c:108-137`, and the player's own kind-0x5C spawn enters the same
+  node list (`LevelWeapons.OnCellEventNode` -> `LevelSceneEnemyVisuals.AddCellEventNode`), so the
+  cell's dome patch mesh of `gHandleDomeMeshEffect.c:74-80` is what the frame draws. What stays open:
+  (a) the **cone branch** `gDrawGroundMarker.c:95-107` (tracked under todo 278) - 28 of the 590
+  shipped kind-0x5C records set `+0x52` bit `0x400`, e.g. row-1 `0x6B` (`+0x2E = 50`), and the branch
+  needs the node's placement basis (the third row at `base+0x18`) as a cone axis, which the port's
+  node does not keep: retail builds it from `rot_b` of the record's `+0x3C`/`+0x3E` rotated by the
+  owner block (`gBuildNodePlacement.c:283-302`). No weapon-reachable column takes that branch, so the
+  port skips it here. Items 6(b) (node width) and 6(c) (`D_8009FA50` phase) are closed.
 - **Action-0x11 sweep (item 4) and action-0x0F message 9 (item 5).** Recorded only; port
   `gHandleBeamSweepEffect`/`gSweepBeamSegments` when a bank installs a kind-0x57 record for an
   action-0x11 column, and the message-9 arm only if a spawn class that forwards message 9 appears.
+- **In-game playtest (Kai).** Live interactive playtest verification of the weapon visual and ground-marker
+  passes remains open until Kai's playtest.
 - Verified delivered before this branch and not reopened here: the five-action dispatch, ammo and
   sound rules (`task/t97`), the loadout reachability of all five ids, the kind-15 proximity family
   (`Kind15ProximityTests`), the dome contact family (`DomeFieldContactTests`) and the cell-event
