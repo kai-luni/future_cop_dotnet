@@ -1,14 +1,11 @@
 ## Status
 
-PARTIAL (`task/1218-167`) - the panel delivery of `2929731` is unchanged. The `0x10` voice latch
-clears on the guarded stop through both production stop sites (`gQueueScriptEvent.c:66-69` and
-`gQueueEntityStreamRequest.c:79`), the one-frame drain-phase difference is settled against the C
-instead of being papered over, and the out parameter of `func_80029748` (`D_8009F9B4`,
-`gStepSynchronizedPortrait.c:52`), which had no port at all, is in place with a production-path test.
-The `gStreamPreemptFlag` writer of `D_8009F9B0` is settled as unreachable in the shipped data and the
-port's paint gate is shown to match retail for every mission; what a port would have to add first is
-the type-34 object itself. Still open: the Crime War playtest and the SPU/VAGM stream - see
-"Assumptions and open items".
+PARTIAL (`task/1219-167`) - the panel delivery of `2929731` is unchanged. Both `0x10` guarded stop
+sites, the portrait stream-id out parameter and the shipped-data type-34 preemption question retain
+the earlier evidence below. A real CW/M2C zone request now pins the port's file-order chunk choice
+and the next-frame completion; this measures the port, not retail stream attribution or upload
+timing. Still open: stream-id-to-module selection, VAGB/SPU and VAGM audio, split-screen drain
+asymmetry and Kai's Crime War playtest. See "Assumptions and open items".
 
 ## Problem
 
@@ -147,30 +144,52 @@ decode and the compositor of todo 165 are unchanged.
   both): the `:52` write removed -> the new test red (`1 failed, 6 passed`, exit 1); the write moved
   behind both gates -> same test red; the class back to `7/7` green after the restore.
 
+### Package 1219 measurement (`task/1219-167`)
+
+- `PortraitPlaybackResidualTests.ShippedZoneRequest_PinsChunkSourceAndCompletionClose` starts a real
+  CW/M2C scene and places its real player in shipped map zone 377. The zone's RPNS bytes at `0x2CE`
+  are `A7 0C 00`; the box test executes the script (`gTestMapZoneTrigger.c:84-108`) and op 12 appends
+  the request (`gInterpretEntityScript.c:317-319`). No stream state or event is injected. After the
+  first 5-tick solo frame the port services id 39, flags are `0x40`, deadline 3005 and chunk count 0;
+  after the second 5-tick frame it queues offsets 2064420 and 2088960, clears the deadline, ends with
+  flags `0x36`, frame 0 and frame switch on. `LevelScene.cs:1798-1802,1829,1934-1941` explains this
+  ordering; the flag bits after stepping also reflect `gStepSynchronizedPortrait.c:52-62`. The voice
+  callback remains unbound and `AudioByteCount` remains 0 in this port path. These are measured port
+  values, not a claim of retail chunk attribution or matching upload latency.
+- Two targeted mutations of `PortraitPlayback.ServiceChunks`, each restored byte-identically (SHA-256
+  `269e5ee99f4730d5bc3c7433e8f205b217b6294f4f8c19960d8f1eec7f4028c3`): disabling delivery produced
+  `1 failed, 0 passed` (expected two chunks, got zero); disabling only completion produced
+  `1 failed, 0 passed` (expected deadline 0, got 3005). The rebuilt filtered test passed `1/1` after
+  each restore. No production change or SPU port was made.
+
 ### Assumptions and open items
 
-- **Chunk source.** The port loads a mission image whole and has no module streamer, so the chunks of a
-  requested stream are the mission's next `CANM` chunks in file order, delivered at the frame close
-  after the request while the `0x40` load bit is set (`PortraitPlayback.ServiceChunks`). The retail
-  attribution of a chunk to one stream id is therefore not modelled, and the test's stream value only
-  reaches `gOutStreamId`.
-- **Audio (still not attempted).** No SPU upload exists, so the block completion of
-  `gParseStreamedModuleChunks.c:163-176` is applied with the chunk delivery instead of when
-  `gUploadCvkSpuDataAndWait` (`func_80023CA4`, the `VAGB` arm of `:158-162`) returns. What the
-  companion voice would need beyond that: the tracked-voice handle of `gAcquireTrackedSoundVoice`
-  (`func_80024064`: `gAllocPrioritySoundVoice`, `gBindSoundVoiceHandle`, `gIsTrackedSoundPlaying`,
-  `gStopTrackedSoundVoice`), the start of `gStartTrackedSoundVoice` (`func_80023F08`:
-  `gValidateSoundVoiceHandle`, `gComputeTrackedVoiceVolume`, `gComputeTrackedSoundMix`,
-  `gAllocateSoundChannelVoice`, `gQueueSoundChannelStarts`, `gUpdateSoundVoiceMix`), and for the VAGM
-  stream the buffer list `D_800A0B70` of `gStartVagmAudioStream` (`func_8002A16C`), which only
-  `gInitializeVagmAudioStream` (`func_800244A4`) arms from the parser's VAGM arm
-  (`gParseStreamedModuleChunks.c:134-157`, ring `D_800A0C50`) plus the CD/XA read rings. None of it
-  exists in the port: `FutureCop.Audio` carries the 24-voice software mixer of
-  `func_80046B04`/`func_80046E88` over decoded `Cvkb` samples, not an SPU or a streamed buffer list.
-  So `PortraitPlayback.StartVoice`, the byte count `D_800A0C44` (`AudioByteCount`, written by the
-  `other->size` accounting of `:159-162`) and the restart of `gUpdatePortraitStream.c:51-56` stay
-  unbound, and the port keeps releasing the `0x10` latch itself at the bank end
-  (`PortraitPlayback.Step`).
+- **Chunk source (open).** The port loads a mission image whole; `CanmPortraitBank.FindAll` scans it
+  in file order and `PortraitPlayback.ServiceChunks` consumes the next two banks irrespective of id.
+  Retail instead selects a position using the requested id and `gResourceSubChunkPtr` at
+  `gServiceStreamRequestQueue.c:125-130`, then queues CANM chunks in the completed module buffers
+  (`gParseStreamedModuleChunks.c:177-186,199-202`). Without that module read/selection the port cannot
+  establish which retail chunks belong to id 39, let alone every shipped request. The CW/M2C result
+  above pins only the port's first request in one reachable scripted scenario; it does not establish
+  retail attribution or generalize to all request orders.
+- **Audio and completion (open; no SPU port).** Only a successful upload permits retail's VAGB
+  accounting (`gParseStreamedModuleChunks.c:158-162`): index 1 resets the count and every successful
+  block adds `((size + 0x27) >> 6) << 6`. The final block then clears the deadline, changes flags and,
+  unless suspended, starts VAGM (`:163-173`). Upload itself requires an SPU base and a callback before
+  timeout (`gUploadCvkSpuDataAndWait.c:37-58`); a failed upload does not perform these writes. In the
+  port `ServiceChunks` instead completes immediately with the CANM pair on the next close, and the
+  production path has no writer to `AudioByteCount`; the test observes zero, not retail accounting.
+  `StartVoice` is unbound; the zero cannot be used as a fabricated VAGB count. Retail passes that count
+  to `gAcquireTrackedSoundVoice` (`gStepSynchronizedPortrait.c:55-58`), whose CVK-enabled handle and
+  allocation path also uses it as a divided delay (`gAcquireTrackedSoundVoice.c:61-80`); startup
+  validates the handle, allocates an SPU-backed channel and queues it (`gStartTrackedSoundVoice.c:52-75`).
+  Retail's VAGM ring, prime and initialization are in `gParseStreamedModuleChunks.c:134-155` and
+  `gInitializeVagmAudioStream.c:55-84`; restart is gated at `gUpdatePortraitStream.c:44-55` and
+  `gStartVagmAudioStream.c:56-69`. `SoundMixer.cs:4-10,84-95,97-100` models decoded sample voices
+  and sound-id handles, not this SPU-upload completion or
+  streamed buffer/handle path. Reproducing those semantics needs the missing producer and machinery,
+  not just a count formula; the port releases the `0x10` latch itself at bank end while the voice
+  callback is unbound (`PortraitPlayback.cs:228-238`).
 - **Drain phase.** Retail drains the ring at the end of the session frame
   (`gRunSoloSessionFrame.c:206` `gEndSubScreenFrame` -> `func_8001B4A8(0)`, whose MDEC arm is
   `gSubmitRenderFrame.c:331-357` and which the `gPlayerCount == 1` test of `:331` always lets
