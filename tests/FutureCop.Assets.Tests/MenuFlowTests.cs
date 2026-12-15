@@ -1120,9 +1120,14 @@ public class MenuFlowTests
         flow.HandleKey(Enter);
         var hub = flow.Panel(Fallback)!;
         Assert.Equal("Select Zone", hub.Heading);
-        Assert.Equal(flow.FrontEnd.ListCount, hub.Entries.Count);
+        // The hub's command rows (D_8009BE28); Enter on row 0 activates the zone list below.
+        Assert.Equal(new[] { "> Select Zone", "Options", "How To", "Save", "Password", "End" }, hub.Entries);
         Assert.Equal("ENTER: ACTIVATE MAP   ESC: BACK", hub.Hint);
-        flow.HandleKey(Enter); flow.HandleKey(Right);
+        flow.HandleKey(Enter);
+        hub = flow.Panel(Fallback)!;
+        Assert.Equal(flow.FrontEnd.ListCount, hub.Entries.Count);
+        Assert.Equal("ARROWS: CHANGE ZONE   ENTER: ACCEPT   ESC: BACK", hub.Hint);
+        flow.HandleKey(Right);
         hub = flow.Panel(Fallback)!;
         Assert.StartsWith("> ", hub.Entries[1]);
         Assert.Equal(1, hub.Selected);
