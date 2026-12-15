@@ -4736,9 +4736,12 @@ public sealed partial class LevelScene
                 // Same record as the prop (gInitObjectFromDef.c:285, def.state = st), hence the same
                 // +0x92/+0x93 seed (8002A5F4.c:116-117); drawn at its own gInitType11Entity
                 // placement (gInitType11Entity.c:171-180) with the frame gSetModelFrame commits
-                // (:186 -> obj +0x70), which the port's base never animates.
-                if (baseEntity.Model.Vertices.TryGetValue(1, out var baseVerts) && baseVerts.Count > 0)
-                    cactProps += QueueModel(baseEntity.Model, baseVerts, 0,
+                // (:186 -> obj +0x70), which the message-6 step of gHandleType11EntityMessages
+                // advances from the base's own track (8002DEA8.c:91-96).
+                int baseFrame = Math.Max(0, (int)(baseEntity.Animation?.Frame ?? 0));
+                if (baseEntity.Model.Vertices.TryGetValue(baseFrame + 1, out var baseVerts)
+                    && baseVerts.Count > 0)
+                    cactProps += QueueModel(baseEntity.Model, baseVerts, baseFrame,
                         PlacedMatrix(baseEntity.X, baseEntity.Y, baseEntity.Z, view, baseEntity.Basis),
                         0xFF, ref drawOrder, baseEntity.ModelUvOffset);
                 continue;

@@ -319,6 +319,55 @@ public class LinkedPropTickResidualTests
     }
 
     /// <summary>
+    /// Item 2, Cact path: the same <c>gInitType11Entity.c:181-183</c> track start and the
+    /// <c>8002DEA8.c:91-96</c> message-6 step on the <c>Cact</c> type-11 base
+    /// (<see cref="LinkedPropBaseEntity"/>), which used to be refused by
+    /// <see cref="LinkedPropPlacement.Create"/> and had no step at all. No shipped <c>Cact</c>
+    /// kind-8/33/36 base model animates (every M1A1/M4A1/M3B/OV/LAX1 base Cobj is static), so
+    /// shipped CW/M4A1 record 162 (kind 8, base Cobj 51) is re-authored with the animated Cobj 49 as
+    /// its second model and loaded through the production <see cref="CactLinkedPropLoader"/>, which
+    /// also spawns the base into <see cref="EntityWorld"/>. Removing the step leaves
+    /// <c>Elapsed</c> at 0, restoring the refusal leaves no entity at all.
+    /// </summary>
+    [MissionFact(M4A1)]
+    public void ShippedM4A1Record162_AnimatedBaseModel_RunsItsOwnAnimationStepOnMessage6()
+    {
+        string mission = RetailMissions.Find(M4A1)!;
+        var scene = new LevelScene(mission) { EnableCsacSpawner = true };
+        scene.EnableFiring();
+        var shipped = MissionEntities.Parse(File.ReadAllBytes(mission))
+            .Single(r => r.Id == 162 && r.Type == 8 && r.Container == EntityContainer.Cact);
+        int baseId = shipped.Model(1);
+        Assert.Equal(51, baseId);                              // the type-11 base
+        Assert.Empty(scene.ModelById(baseId)!.AnimationClips);  // the shipped base is static
+        Assert.NotEmpty(scene.ModelById(49)!.AnimationClips);   // twelve frames, one clip
+
+        var record = shipped with
+        {
+            Id = 0x1F42,
+            Resources = shipped.Resources
+                .Select(r => r.Type == "Cobj" && r.Id == baseId ? new ResourceReference("Cobj", 49) : r)
+                .ToArray(),
+        };
+        var loaded = Assert.Single(CactLinkedPropLoader.LoadFromRecords(
+            new[] { record }, scene.Entities!, scene.ObjectRegistry, scene.ModelById,
+            (x, z, rank) => LevelGround.PlacementHeight(scene.Map, x, z, rank) ?? 0,
+            scene.ArmyAttackWorld?.Table, scene.ArmyAttackWorld,
+            scene.CsacSpawner!.AnimationClips, scene.CsacSpawner.Random.Next));
+        var baseEntity = Assert.IsType<LinkedPropBaseEntity>(loaded.BaseEntity);
+        Assert.Same(scene.ModelById(49), baseEntity.Model);
+        var anim = Assert.IsType<UnitAnimation>(baseEntity.Animation);
+        Assert.True(anim.IsAnimated);
+
+        scene.AttachWalker(new MechBody { X = loaded.X + 3000, Y = loaded.Y, Z = loaded.Z, Form = 0 });
+        int elapsed = anim.Track.Elapsed;
+        int frames = baseEntity.Message6Count;
+        StepFrame(scene);
+        Assert.Equal(frames + 1, baseEntity.Message6Count);
+        Assert.Equal(elapsed + RetailClock.LocomotionTicks, anim.Track.Elapsed);   // 8002DEA8.c:91-96
+    }
+
+    /// <summary>
     /// Item 3: <c>gTransformPartVertex.c:86</c> indexes <c>model-&gt;parts[part]</c> - byte
     /// <c>part</c> of the 4DGI word at model +0x30 - with no bounds check, so an out-of-range part-1
     /// index makes retail transform an undefined vertex out of adjacent memory. The port used to
@@ -648,5 +697,126 @@ public class LinkedPropTickResidualTests
         Assert.Same(found, linked.Found);
         Assert.True(Distance(linked.Yaw, aim) <= 0x40,
             $"the radius term is missing: yaw={linked.Yaw:X} left the aim {aim:X} for the heading {linked.Heading:X}");
+    }
+
+    /// <summary>
+    /// Item 8 residual, drone producer: <c>SyncArmySkyCaptainCandidate</c>
+    /// (<c>LevelSceneArmy.cs</c>) publishes the type-0x25 point at <c>obj +0x5C</c> as the
+    /// candidate's <c>Vec5C</c> and its model-instance <c>obj +0x68</c> as <c>Radius68</c>, the
+    /// <c>target-&gt;radius</c> of the <c>gUpdatePropTick.c:206</c> limit. Both item-8 regressions
+    /// used the walker view, so that producer was covered by construction only. Shipped CONFT
+    /// record 18 is re-authored to a filter-1 search for the drone's dispatch type (<c>+0x35 = 1</c>,
+    /// <c>+0x36 = 0x25</c>) with range 0x2000 and spawned through the production
+    /// <see cref="CsacUnitSpawner"/>; the drone is pinned so that its published <c>+0x5C</c> centre
+    /// first stands inside <c>range &lt;&lt; 4</c> (acquired), then just past it but inside
+    /// <c>range &lt;&lt; 4 + (self-&gt;radius + target-&gt;radius)</c>. With the drone's word the
+    /// turret keeps aiming at it; zeroing the producer drops the aim back to the authored heading.
+    /// </summary>
+    [ConftFact]
+    public void ConftType8Turret_SearchTargetJustPastRange_StaysAimedThroughTheDroneRadius()
+    {
+        var scene = new LevelScene(Mission) { EnableCsacSpawner = true };
+        scene.EnableMechMovement();
+        scene.EnableObjectives();
+        scene.EnableFiring();
+        var spawner = scene.CsacSpawner!;
+        var records = MissionEntities.Parse(File.ReadAllBytes(RetailMissions.Find("PA/CONFT.MIS")!));
+        var shipped = records.Single(r => r.Container == EntityContainer.Csac && r.Id == 18 && r.Type == 8);
+        byte[] src = (byte[])shipped.Source.Clone();
+        src[0x40] = 0x04;                                     // steering only
+        src[0x35] = 1;                                        // +0xDE filter 1: the candidate's +0x16
+        src[0x36] = 0x25;                                     // +0xDC value: the type-0x25 Captain
+        src[0x37] = 0x00;
+        src[0x3E] = 0x00;                                     // +0xEA range 0x2000 -> 0x20000
+        src[0x3F] = 0x20;
+        var unit = Assert.IsType<SpawnedCsacUnit>(
+            spawner.TrySpawn(spawner.Register(shipped with { Id = 0x1F43, Source = src })!, 1));
+        var linked = Assert.IsType<LinkedTurretPlacement>(unit.LinkedTurret);
+        Assert.Equal(1, linked.Mode);
+        Assert.Equal(0x25, linked.Kind);
+        Assert.Equal(0x2000, linked.Range);
+        var gun = Assert.IsType<Model>(unit.Model);
+        int ownRadius = CollisionCoord.FromFrameBounds(0, 0, 0, gun.FrameBounds).Radius;
+        Assert.True(ownRadius > 0, "the turret carries no obj +0x68 radius");
+
+        var captain = scene.SkyCaptain!;
+        var drone = captain.Drone!;
+        var captainTarget = Assert.IsType<SkyCaptainTarget>(captain.Target);
+        Assert.True(captain.Visible);
+        Assert.Equal(SkyCaptainSystem.SkyCaptainType, captain.Record!.Type);
+        int droneId = captain.Record.Id;
+        // The candidate survives the seeker's exclusion words of 8004E80C.c:115-121.
+        Assert.Equal(0u, drone.Body.Flags24 & 1u);
+        int range = linked.Range << 4;
+
+        // The player walker drives the per-frame candidate publish (SyncArmyPlayerTarget); it stands
+        // far outside the search box, so the filter-1 class test never sees it.
+        scene.AttachWalker(new MechBody
+        {
+            X = linked.ReferenceVertex.X + 8 * range, Y = linked.ReferenceVertex.Y,
+            Z = linked.ReferenceVertex.Z, Form = 0,
+        });
+
+        // Body +0x50 -> published +0x5C offset of the drone (its basis and tracked frame rotate the
+        // 3DBB centre), measured on the frame that just ran so the next frame's publish lands the
+        // centre where this test wants it.
+        (int X, int Y, int Z) offset = (0, 0, 0);
+        void PinDrone(int distance)
+        {
+            var from = linked.ReferenceVertex;
+            drone.Body.Pos[0] = drone.Body.DC[0] = drone.Drone.Pos[0] = from.X + distance - offset.X;
+            drone.Body.Pos[1] = drone.Body.DC[1] = drone.Drone.Pos[1] = from.Y - offset.Y;
+            drone.Body.Pos[2] = drone.Body.DC[2] = drone.Drone.Pos[2] = from.Z - offset.Z;
+        }
+        void Measure()
+        {
+            var centre = Assert.IsType<CollisionCoord>(captainTarget.PairCoord);
+            offset = (centre.X - drone.Body.Pos[0], centre.Y - drone.Body.Pos[1],
+                centre.Z - drone.Body.Pos[2]);
+        }
+        static int Distance(int from, int to)
+        {
+            int diff = (from - to) & 0xFFF;
+            return diff > 0x800 ? 0xFFF - diff : diff;
+        }
+
+        // Phase 1: the published centre stands inside range << 4, so :195 acquires the drone. The
+        // authored heading is half a turn from that aim, so the rate-limited rotation of :235-291
+        // carries the yaw the long way round before it settles (dt * speed = 88 per frame).
+        for (int i = 0; i < 30; i++)
+        {
+            PinDrone(range / 2);
+            StepFrame(scene);
+            Measure();
+        }
+        var found = Assert.IsType<EnemyEntity>(linked.Found);
+        Assert.Equal(droneId, found.Id);
+        Assert.Equal(droneId, linked.FoundId);
+        int droneRadius = found.Radius68;
+        Assert.Equal(SkyCaptainSystem.SkyCaptainType, found.Mode16);   // the filter-1 class value
+        int aim = 0x400;                                              // the drone stands along +x
+        Assert.True(Distance(linked.Yaw, aim) <= 0x40,
+            $"not aimed (yaw={linked.Yaw:X}, aim={aim:X})");
+
+        // Past range << 4 but inside range << 4 + both radii, out far enough that only their sum
+        // reaches it; the window it stands in is far shorter than the 1500-tick reload, so no fresh
+        // search can replace the pair.
+        int longest = Math.Max(ownRadius, droneRadius);
+        int shortest = Math.Min(ownRadius, droneRadius);
+        Assert.True(longest < range / 4, $"the radii do not leave a window (longest={longest})");
+        for (int i = 0; i < 20; i++)
+        {
+            PinDrone(range + longest + shortest / 2);
+            StepFrame(scene);
+            Measure();
+        }
+        Assert.True(linked.Timer > 0, $"the search re-armed (timer={linked.Timer})");
+        Assert.Same(found, linked.Found);
+        Assert.Equal(droneId, linked.FoundId);
+        Assert.True(Distance(linked.Yaw, aim) <= 0x40,
+            $"the drone radius term is missing: yaw={linked.Yaw:X} left the aim {aim:X} " +
+            $"for the heading {linked.Heading:X} (drone radius={droneRadius}, own radius={ownRadius})");
+        // The word the limit above consumed is the drone's own obj +0x68, not a zero.
+        Assert.True(droneRadius > 0, "the drone candidate carries no obj +0x68 radius");
     }
 }
