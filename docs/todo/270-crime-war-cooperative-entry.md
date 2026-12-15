@@ -19,12 +19,14 @@ Port the guarded cooperative selector and consume its transition in MenuFlow. Re
 
 ## Status
 
-PARTIAL (`task/1218-270`) - every Acceptance bullet is proven by a test that runs the production code
-path, and both `## Open` items of the setup handoff are now settled where the C reaches: the hub panel
-draws the list body of the *active* list table over the retail window (the Crime War names for a Crime
-War session) and the Crime War hub keeps its own six command rows. The rules movie stays open - the
-whole front-end movie path is unported, so `cwrules.wve` is still requested and reported, never
-played - and no Crime War campaign is launched (see `## Open`).
+PARTIAL (`task/1219-270`) - every Acceptance bullet of the handoff is proven by a test on the
+production path, and the two `## Open` items are settled where the C reaches: the hub list selection
+starts the selected Crime War mission through the module loader (the "CW" directory of
+func_800833A8, not the Precinct Assault "PA" one), the hub list body draws the state markers, the level
+badge and the progress bar of func_8007B460, and the progress window growth of func_800782EC is
+reachable from a started Crime War mission. Still open: the front-end movie player (so `cwrules.wve` is
+requested and reported, never played), the non-split two-player frame of `gRunSessionFrame`, four Crime
+War levels whose first walker actor `LevelScene` rejects, and Kai's playtest bullet (see `## Open`).
 
 ## Implementation
 
@@ -96,16 +98,79 @@ after each restore, sha256 of `MenuFlow.cs` `1570e23c…401912` unchanged):
 | window bound `pa.ListMax - pa.ListMin + 1` → `pa.ListCount` (old bound) | 1 failed / 3 passed |
 | `HubRows` keyed on `Session.Players == 2` (old keying) | 1 failed / 3 passed |
 
-Full suites at this head: Assets 5204 / 0 / 0 exit 0, Gpu 144 / 0 / 0 exit 0, `FcMainMenu` builds
+Full suites at that head: Assets 5204 / 0 / 0 exit 0, Gpu 144 / 0 / 0 exit 0, `FcMainMenu` builds
 with 0 warnings / 0 errors.
+
+### `task/1219-270`: the Crime War mission start and the list body
+
+- `tools/FcMainMenu/MenuFlow.cs` (`Hub` accept): a non-split confirm of the level list leaves
+  `gDeferredTransition = 1` with the row's briefing movie instead of pushing a loadout panel
+  (`gHandleProfileListItem.c:192-195`), so the accept now runs the driver's transition 1
+  (`gUpdateAndDrawFrontEndMenu.c:384-400`): `+0x5C` (stage) is 0, so :393-399 activates the loadout
+  descriptor of the session's player count (D_800A3658 for two players) and :376-382 plays/reports the
+  row's movie. The panel switch itself is the new `EnterLoadout`, shared with the push branch
+  (`gHandleProfileListItem.c:184-188`).
+- `tools/FcMainMenu/MenuFlow.cs` (`MissionPath`, `_crimeWarDir`): the module name decides the directory
+  exactly as func_800833A8 does - the five D_8009C1CC names get "PA", every other module "CW"
+  (`gResolveModulePrefix.c:49-63`, `ModulePath.Prefix` of `name + ".mis"` after `gGameMain.c:150-152`)
+  - and func_80024E3C concatenates prefix and name (`gStartModuleByName.c:59-66`). The "CW" directory
+  is the front-end archive's own directory, so the eight D_8009B724 missions start from `CW/<name>.MIS`
+  instead of loading the Precinct Assault "PA" path of the same name.
+- `tools/FcMainMenu/MenuFlow.cs` (`SlotListRow`, new): the list body of func_8007B460 for one row -
+  the name text id at +0x10 (:154), the state marker 0x5226 on the cursor row of row 0 while +0x5C == 1
+  and the state is not 0xA (:161-166), the cleared marker 0xC8A when the row is below the progress
+  counter or the state is 0xA in the one-player split layout (:157-160,169-181), the `%d` level badge
+  clamp(state + 1, 1, 0xA) of D_8009F484 (:196-209) and the bar sprite of +0x12/+0x14 at +0x16/+0x18
+  (:190-194,210-212,215). Only the cursor row reaches the marker code (:140-148,184-187). The text panel
+  names the bar's sprite id and spells the badge out because a text row has no sprite position; a Crime
+  War session (+0x5C == 0) draws names and bars only, like retail.
+- `src/FutureCop.Game/PrecinctAssaultFrontEnd.cs`: `ListProgress` is `gCrimeWarProgress[gMissionListMode]`
+  (D_8009F458/D_8009F459 indexed by D_8009F889, `gDrawProfileSlotList.c:157,190`), `PendingScreenState`
+  is D_8009F9A8, and `ResumeFrontEndForReturnMode` ports func_800782EC's Crime War branch
+  (`gResumeFrontEndForReturnMode.c:65-83`); `MenuFlow.LeaveScene` runs it where gSetupFrontEndMenus does
+  (`gSetupFrontEndMenus.c:276`). Modes 2/3 of that function are not ported.
+- `tests/FutureCop.Assets.Tests/CrimeWarEntryTests.cs` (new, 6 tests): the handoff through the live menu
+  down to the level start (asset-free path assertion + the retail start of `CW/M2C.MIS` and of the
+  second row `CW/M3B.MIS`), the two split-layout list bodies (marker 0x5226 with badge 1 and bar
+  +0x14; unlock-all marker 0xC8A with badge 10 and bar +0x12), the progress window growth after leaving
+  the started mission (counter 1, cursor 1, window 1, D_8009FA10 = 1, and the body's completed row 0 bar
+  +0x12 against the new cursor row) and the guard that a Precinct Assault return mode 2 leaves the split
+  window alone. `tests/FutureCop.Assets.Tests/MenuFlowTests.cs`: the two existing Crime War body tests
+  now expect the bar field.
+
+Measured mutations of this round (filter `~CrimeWarEntryTests|~Cooperative|~UnlockAllOverride|~HubBody`:
+11 passed / 0 failed before and after each restore; `sha256sum` of `MenuFlow.cs`
+`c3243eb3...c18072` and of `PrecinctAssaultFrontEnd.cs` `729c264c...7519b6f` unchanged, rebuilt each
+time without `--no-build`):
+
+| mutation | result |
+| --- | --- |
+| `MissionPath` directory always `_missionDir` (old level start) | 3 failed / 8 passed |
+| `else if (pa.DeferredTransition == 1)` → `== 99` (old hub accept) | 3 failed / 8 passed |
+| `FrontEnd.ResumeFrontEndForReturnMode();` commented out in `LeaveScene` | 1 failed / 10 passed |
+| bar/marker progress source `pa.ListProgress` → `0` | 2 failed / 9 passed |
+| `row += $" level {level}";` removed (badge arm) | 2 failed / 9 passed |
+| `row += " " + label(0x5226, ...)` removed (marker arm) | 1 failed / 10 passed |
+| `twoPlayerLayout && state == 0xA` → `state == 0x9` | 1 failed / 10 passed |
+| `if (ReturnMode != 1) return;` removed (mode guard) | 1 failed / 10 passed |
+
+Full suites at this head: Assets 5250 / 0 / 0 exit 0, Gpu 144 / 0 / 0 exit 0, `FcMainMenu` builds with
+0 warnings / 0 errors. No golden vector was re-pinned.
 
 ## Open
 
-- No playable Crime War campaign: after the handoff the viewer reuses the Precinct Assault level
-  start, so nothing runs a Crime War mission; the list body draws the row names and the selection
-  marker only, not the state markers, the level badge or the progress bar of func_8007B460
-  (`gDrawProfileSlotList.c:163-215`), and the progress window only grows through
-  `gResumeFrontEndForReturnMode.c:70-75`, which needs that campaign.
+- The two-player Crime War *frame* is not ported: retail runs `gRunSessionFrame` with its single-view
+  flag (bit 0x20 set while +0x5C == 0, `gRunSessionFrame.c:207,211`), i.e. both players in one view,
+  while the port's `MenuFlow.Advance` drives `LevelScene.AdvanceSplitFrame`/`RenderSplit` as soon as the
+  mission's second player joined. A started Crime War mission therefore simulates both players but
+  draws the Precinct Assault split sub-screens. Nothing of the campaign - objectives, mission flow,
+  `gPlayCrimeWarMissionMovies`, the radar's other-side record of `gDrawRadarMarkers.c:114` - is claimed.
+- Four of the eight Crime War levels (`m3a`, `ov`, `m1a1`, `m4a1`; measured with `LevelScene` +
+  `EnableMechMovement`) stop on `InvalidDataException: Actor N has no supported WALK spawn record`;
+  `m2c`, `m3b`, `un` and `lax1` start. That is a spawn-table gap of the level loader, not of this
+  entry path (the resolved file is `CW/<name>.MIS` in every case).
+- Kai's playtest bullet of the original Acceptance (a human confirming 2 PLAYER COOPERATIVE in-game)
+  is not a code deliverable and stays unproven here.
 - `cwrules.wve` is requested (reported on stdout) but never decoded/played; movie playback is
   unported for every front-end movie, not just this one. Only the `WVE` demuxer and the `MDEC` frame
   decoder exist (`src/FutureCop.Assets/WveMovieReader.cs`, `MdecFrameDecoder.cs`); the timed player,

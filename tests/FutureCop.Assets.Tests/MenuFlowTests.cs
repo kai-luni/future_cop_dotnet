@@ -276,7 +276,10 @@ public class MenuFlowTests
         Assert.Equal(1, flow.FrontEnd.MenuDepth[0]);
 
         var hub = flow.Panel(Fallback)!;
-        Assert.Equal(new[] { "> m2c" }, hub.Entries);
+        // Row 0 is the cursor row, and a Crime War session draws no state marker and no badge
+        // (gDrawProfileSlotList.c:164,169,196 need D_8009FA94 +0x5C == 1); its bar uses the record's
+        // +0x14 sprite while the row is above the progress counter (:190-194).
+        Assert.Equal(new[] { "> m2c bar 0x24" }, hub.Entries);
         Assert.Equal(0, hub.Selected);
     }
 
@@ -293,12 +296,14 @@ public class MenuFlowTests
         flow.HandleKey(Enter);
 
         var hub = flow.Panel(Fallback)!;
-        Assert.Equal(new[] { "> m2c", "m3a", "m3b", "ov", "m1a1", "un", "lax1", "m4a1" }, hub.Entries);
+        Assert.Equal(new[] { "> m2c id 0xc8a bar 0x23", "m3a bar 0x27", "m3b bar 0x39", "ov bar 0x31",
+            "m1a1 bar 0x2b", "un bar 0x37", "lax1 bar 0x33", "m4a1 bar 0x2f" }, hub.Entries);
 
         flow.HandleKey(Right);
         Assert.Equal(1, flow.FrontEnd.SelectedMission);
         hub = flow.Panel(Fallback)!;
-        Assert.Equal(new[] { "m2c", "> m3a", "m3b", "ov", "m1a1", "un", "lax1", "m4a1" }, hub.Entries);
+        Assert.Equal(new[] { "m2c bar 0x23", "> m3a id 0xc8a bar 0x27", "m3b bar 0x39", "ov bar 0x31",
+            "m1a1 bar 0x2b", "un bar 0x37", "lax1 bar 0x33", "m4a1 bar 0x2f" }, hub.Entries);
         Assert.Equal(1, hub.Selected);
     }
 
