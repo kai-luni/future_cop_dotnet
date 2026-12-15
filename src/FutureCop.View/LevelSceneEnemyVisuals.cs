@@ -157,9 +157,7 @@ public sealed partial class LevelScene
 
     /// <summary>
     /// The func_8006D520 calls of the last <see cref="AdvanceEnemyMuzzleEffects"/>, in tick order
-    /// (gTickEffectNodes.c:116, :144 and :146). Diagnostic surface for the tests: the shipped
-    /// weapon cell event carries a negative field radius, so its marker calls reach no candidate
-    /// and only the call itself is observable.
+    /// (gTickEffectNodes.c:116, :144 and :146). Diagnostic surface for the tests.
     /// </summary>
     internal List<GroundMarkerCall> LastGroundMarkerCalls { get; } = new();
 
@@ -195,9 +193,8 @@ public sealed partial class LevelScene
                         ? cell.Unk2E
                         : effect.Strength;
             LastGroundMarkerCalls.Clear();
-            // D_8009FA50: the port increments its one counter in the particle pass, which runs after
-            // this tick in the same frame, so the value is the previous round's count; the cadence
-            // of :144 stays every fourth frame with that single-frame phase offset.
+            // D_8009FA50: incremented at the round start (gRunGameFrameLoop.c:128) before any pass
+            // in the frame runs, so :144 fires on the exact retail frame phase.
             if (_domeMuzzleEffects.Count > 0)
             {
                 int frame = unchecked((int)SpawnFactory.ParticlePoolState.FrameCounter);
@@ -228,11 +225,11 @@ public sealed partial class LevelScene
     /// gSpawnObjectFromTable.c:386-388 copies into the object. The tick of the frame runs before the
     /// fire, so the node is first stepped in the next frame.
     /// </summary>
-    private void AddCellEventNode(byte column, int x, int y, int z)
+    private void AddCellEventNode(byte column, int x, int y, int z, short nodeWidth)
     {
         var record = ResolveEffectRecord(1, column);
         if (record is not { Kind: SpawnTableEntry.KindDomeMeshEffect, Payload.Length: >= 0x54 }) return;
-        _domeMuzzleEffects.Add(new DomeMuzzleEffect(record, DomeMeshOf(record), x, y, z));
+        _domeMuzzleEffects.Add(new DomeMuzzleEffect(record, DomeMeshOf(record), x, y, z, nodeWidth));
     }
 
     private DomePatchMesh? DomeMeshOf(SpawnTableRecord record)

@@ -168,7 +168,11 @@ public sealed class LevelWeapons
     /// gPrependSpawnNodeByKind.c:41-49), which the scene ticks with gTickEffectNodes; the scene's
     /// handler builds the node from the installed record.
     /// </summary>
-    public Action<byte, int, int, int>? OnCellEventNode { get; set; }
+    /// <summary>
+    /// Kind-<c>0x5C</c> effect node spawned by <c>gWriteCellEventValue</c>: column, spawn position and
+    /// the <c>gBuildNodePlacement</c> width (<c>object-&gt;unk12</c>, <c>gSpawnObjectFromTable.c:380</c>).
+    /// </summary>
+    public Action<byte, int, int, int, short>? OnCellEventNode { get; set; }
 
     /// <summary>
     /// The creation-sound tail of gSpawnObjectFromTable (<c>:424-478</c>) for every object a player
@@ -861,9 +865,10 @@ public sealed class LevelWeapons
         byte column = (byte)half.SecondaryColumn;
         if (!_weaponActionRow1.TryGetValue(column, out var record)) return;
         // gWriteCellEventValue.c:58: gSpawnTypeAtOwner(object, column, 0, bank, 0) with the player as
-        // owner, so its +0x50 position is the holder target.
+        // owner, so its +0x50 position is the holder target and its +0x28 model instance supplies the
+        // anchor scale ((*(s32 *)(owner + 0x28 + 0x40)) >> 4) for gBuildNodePlacement.c:254-262.
         var outcome = CreateFromTable(column, (body.X, body.Y, body.Z), (body.X, body.Y, body.Z),
-            (body.X, body.Y, body.Z));
+            (body.X, body.Y, body.Z), anchorScale: AnchorScaleOf(body));
         if (!SpawnTableFactory.IsCreated(outcome)) return;
         int value = 0;
         // gWriteCellEventValue.c:58-60 guards the store with the result of the call, and
@@ -883,9 +888,10 @@ public sealed class LevelWeapons
         }
         // The spawned object itself: a kind-0x5C record becomes a gSpawnDomeMeshEffect node of the
         // effect list the tick walks. It exists on both arms - the deferred request is instantiated
-        // by the same frame's stream pass - so the node is announced whichever one created it.
+        // by the same frame's stream pass - so the node is announced whichever one created it, with
+        // the object->unk12 width resolved by gBuildNodePlacement.c:254-262 (:380).
         if (record.Kind == SpawnTableEntry.KindDomeMeshEffect)
-            OnCellEventNode?.Invoke(column, body.X, body.Y, body.Z);
+            OnCellEventNode?.Invoke(column, body.X, body.Y, body.Z, _created[0].NodeWidth);
         // The fire path's own record of the spawn: its lifetime and param word. A kind-0x5C entry is
         // no longer drawn from here - the scene's node list draws it (LevelSceneEnemyVisuals).
         EffectSpawns.Add(new WeaponEffectSpawn(column, record.Kind, 1, value, ArmSecondaryLifetime,
@@ -1766,15 +1772,27 @@ public sealed class LevelWeapons
     /// returns 0 and whose object a later gStreamDeferredSpawns pass creates. A reader of the
     /// returned value - gWriteCellEventValue.c:58-60 is the only one - must not act on the latter.
     /// </remarks>
+    /// <summary>
+    /// The owner's <c>gCreateModelNode</c> scale halfword <c>unk3C</c> (<c>gCreateModelNode.c:235</c>):
+    /// <c>*(s32 *)(owner + 0x28 + 0x40) &gt;&gt; 4</c>, i.e. <c>ModelInstance.radius &gt;&gt; 4</c>
+    /// (<c>gInitModelInstance.c:83</c>, <c>gSetModelFrame.c:74</c>).
+    /// </summary>
+    private static short AnchorScaleOf(MechBody body) =>
+        body.FrameBounds is { } bounds && (uint)body.InstanceFrame < (uint)bounds.Count
+            && bounds[body.InstanceFrame].Length >= 7
+            ? bounds[body.InstanceFrame][6]
+            : (short)0;
+
     private SpawnAtOwnerOutcome CreateFromTable(byte column, (int X, int Y, int Z) position,
-        (int X, int Y, int Z) soundAnchor, (int X, int Y, int Z)? owner = null, int[]? ownerBlock = null)
+        (int X, int Y, int Z) soundAnchor, (int X, int Y, int Z)? owner = null, int[]? ownerBlock = null,
+        short? anchorScale = null)
     {
         if (SpawnFactory is not { } factory) return SpawnAtOwnerOutcome.Rejected;
         _created.Clear();
         var anchors = ViewGroundAnchors?.Invoke()
             ?? (_lastBody is { } body ? new[] { (body.X, body.Z) } : Array.Empty<(int X, int Z)>());
         var outcome = factory.SpawnTypeAtOwner(column, PlayerSpawnBank, position, anchors, _created,
-            owner, ownerBlock);
+            owner, ownerBlock, anchorScale);
         if (!SpawnTableFactory.IsCreated(outcome)) return outcome;
         foreach (var created in _created)
             OnSpawnCreated?.Invoke(created.Type, created.SoundId, soundAnchor.X, soundAnchor.Y, soundAnchor.Z);

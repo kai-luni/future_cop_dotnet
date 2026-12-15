@@ -740,7 +740,8 @@ internal sealed class DomeMuzzleEffect
     // +0x9A: the width the last func_8006D520 call saw (gDrawGroundMarker.c:137).
     private short _previousWidth;
 
-    internal DomeMuzzleEffect(SpawnTableRecord record, DomePatchMesh? mesh, int x, int y, int z)
+    internal DomeMuzzleEffect(SpawnTableRecord record, DomePatchMesh? mesh, int x, int y, int z,
+        short? nodeWidth = null)
     {
         Mesh = mesh;
         (X, Y, Z) = (x, y, z);
@@ -760,13 +761,15 @@ internal sealed class DomeMuzzleEffect
         // gInitDomeEffectFadeRate.c:55-74; +0x48 is not a countdown.
         _fade = rawFade < 0x10 ? (short)0 :
             (short)(((0x80000000u / (uint)(rawFade * 80 * 30) >> 4) * _colours.Max()) >> 4);
-        Size = S16(0x4C);
+        // gSpawnObjectFromTable.c:380 overwrites object->unk12 with gBuildNodePlacement's *o16
+        // before message 0 runs; direct unit/golden callers without a placement pass keep +0x4C.
+        Size = nodeWidth ?? S16(0x4C);
         _yawRate = S16(0x4E);
         _pitchRate = S16(0x50);
         Flags = (ushort)S16(0x52);
         Strength = BinaryPrimitives.ReadUInt16LittleEndian(p.AsSpan(0x2E));
-        // gHandleDomeMeshEffect.c:73: the object's +0x9A copies the width at initialization, so the
-        // terminal marker call of gTickEffectNodes.c:146 needs a width change first.
+        // gHandleDomeMeshEffect.c:73: the object's +0x9A copies the built width at initialization,
+        // so the terminal marker call of gTickEffectNodes.c:146 needs a width change first.
         _previousWidth = Size;
     }
 

@@ -188,6 +188,7 @@ public sealed partial class LevelScene
             if (_spawnFactory is null)
             {
                 _spawnFactory = SpawnTableFactory.FromMission(_file.Bytes);
+                _spawnFactory.ParticlePoolState.FrameCounter = _sceneFrameCounter;
                 _spawnFactory.Random = () => unchecked((uint)_primaryRandom.Next());
                 _spawnFactory.OnPeriodicEmitterSpawned = RegisterPeriodicEmitter;
                 // gSpawnObjectFromTable.c:411-413: the record's +0x2E strength and +0x30 radius start
@@ -1720,6 +1721,10 @@ public sealed partial class LevelScene
         if (steps > 0 && (_walker is null || _walkerWorld is null))
             throw new InvalidOperationException("Attach a walker first");
 
+        // gRunGameFrameLoop.c:128 (@par Confirmed flow :51): D_8009FA50 increments once at round
+        // start, before func_8002703C (tile/texture animations) and the session frame.
+        IncrementSceneFrameCounter();
+
         // gStepGameplayFrameTime.c:112, before the session frame (todo 246).
         StepMapTileAnimations(dt);
         // 8002703C.c:110-114: gStepAnimations(gFrameDelta) runs in the frame-time step, before the
@@ -2029,6 +2034,18 @@ public sealed partial class LevelScene
     }
 
     private long _frameIndex;
+    private uint _sceneFrameCounter;
+
+    /// <summary>
+    /// Advances <c>D_8009FA50</c> (<c>gSceneFrameCounter</c>) at the start of a game-loop round
+    /// (<c>gRunGameFrameLoop.c:128</c>), before any pass in the frame reads it.
+    /// </summary>
+    private void IncrementSceneFrameCounter()
+    {
+        _sceneFrameCounter = unchecked(_sceneFrameCounter + 1);
+        if (_spawnFactory is { } factory)
+            factory.ParticlePoolState.FrameCounter = unchecked(factory.ParticlePoolState.FrameCounter + 1);
+    }
     private long _lastCommandPassFrame = -1;
     /// <summary>
     /// Stand-in for the retail frame tick counter <c>gFrameTickCounter</c> (<c>D_8009FA2C</c>) as the
@@ -3433,6 +3450,7 @@ public sealed partial class LevelScene
         // One legacy frame: the walker's retirement stage owns the queued-command pass of this frame,
         // and a following AdvanceSkyCaptain continues the same frame (see CommandPassCount).
         _frameIndex++;
+        IncrementSceneFrameCounter();
         _walkerFrameOpen = true;
         // D_800A8F90 membership for the map-zone scan of this frame (80031DE8.c:119-144).
         CullActiveSolo();
