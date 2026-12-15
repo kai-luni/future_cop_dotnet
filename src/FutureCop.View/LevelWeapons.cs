@@ -185,8 +185,9 @@ public sealed class LevelWeapons
     /// <summary>
     /// The beam geometry of the live beams, rebuilt by every <see cref="AdvanceBeams"/> call from
     /// the per-type dispatch of gBeamPartUpdate.c:389-422: ribbons (0x0B, with chain arcs), tracers
-    /// (0x0C). Types 0x0A and 0x0E emit no beam geometry in retail and none here. The scene feeds
-    /// these into the draw queue.
+    /// (0x0C). Types 0x0A and 0x0E emit no beam geometry in retail and none here. The live dome lobe
+    /// ribbons are nodes of the same beam list D_8009F38C, so their strips are appended here too
+    /// (<see cref="AppendDomeArcs"/>). The scene feeds these into the draw queue.
     /// </summary>
     public List<BeamPrimitive> BeamPrimitives { get; } = new();
 
@@ -629,9 +630,18 @@ public sealed class LevelWeapons
     /// therefore folded into this method instead of being stored.
     /// </para>
     /// <para>
-    /// Not ported, all of it visual: the twelve lobe arcs of :238-244 (gSpawnLobeArc) and the
-    /// armed-lobe sprite of :370-376 (gTakeArmedLobePoint, gCreateRibbonBeam). Both drive the live
-    /// position/ribbon node graph this port does not have.
+    /// Lobe arcs, :238-244: the twelve lobes of <c>+0x58</c> are stepped with gSpawnLobeArc in index
+    /// order right after the matrix copy and before the damage window and the contact walk, so a
+    /// lobe arc rides the same expanded radius the contact pass measures. See
+    /// <see cref="DomeLobeField"/> for the per-lobe arithmetic and <see cref="AppendDomeArcs"/> for
+    /// the three-frame life of the ribbon node.
+    /// </para>
+    /// <para>
+    /// Not ported, latent: the armed-lobe sprite of :370-376 (gTakeArmedLobePoint, then a
+    /// gCreateRibbonBeam from the lobe point to the candidate). Its gate is bit 4 of the block's
+    /// flags, which gWeaponEffectUpdate.c:82-88 only sets while the dome slot's <c>+0x8A</c> reserve
+    /// word is positive; the shipped kind-13 id 0x05 carries an empty reserve half, so the gate stays
+    /// closed and the port records the condition instead of drawing a path retail never reaches.
     /// </para>
     /// </remarks>
     private void UpdateDomeContact(DomeEffectBlock block, int delta)
@@ -642,9 +652,10 @@ public sealed class LevelWeapons
         block.Radius += block.RadiusVelocity;
         int twice = v48 * 2;                                                // :207
         int scale = (v48 * v48) >> 12;                                       // :208
-        if (BeamHitWorld is not { } world) return;
         var body = _lastBody;
         int centreX = body?.X ?? 0, centreY = (body?.Y ?? 0) + 0x1000, centreZ = body?.Z ?? 0;   // :222
+        if (body is not null) StepDomeLobes(block, body, centreX, centreY, centreZ);             // :238-244
+        if (BeamHitWorld is not { } world) return;
         int limit = block.ContactLimit * 16;                                 // :314
         var candidates = new List<LiveEntity>(world.Active.Count + ExtraHitTargets.Count);
         candidates.AddRange(world.Active);
@@ -682,6 +693,71 @@ public sealed class LevelWeapons
             candidate.HandleMessage(14, world, new DirectHit(BeamSourceWord, damage, 8, BeamAttacker));
         }
     }
+
+    /// <summary>
+    /// gUpdateDomeFieldEffect.c:238-244: <c>for (i = 0; i &lt; 12; i++) gSpawnLobeArc(self, self + 0x58 +
+    /// i * 0x1C)</c>. The lobe offsets and angles are state of the block, so a new block starts at the
+    /// gResetMotionState values of gAllocDomeEffectBlock.c:158-160.
+    /// </summary>
+    /// <param name="block">The dome block whose twelve lobes step.</param>
+    /// <param name="body">The owner the matrix copy of :209-237 came from.</param>
+    /// <param name="centreX">Block +0x3C of the copy.</param>
+    /// <param name="centreY">Block +0x40.</param>
+    /// <param name="centreZ">Block +0x44.</param>
+    private void StepDomeLobes(DomeEffectBlock block, MechBody body, int centreX, int centreY, int centreZ)
+    {
+        if (!ReferenceEquals(_domeLobeBlock, block))
+        {
+            // gAllocDomeEffectBlock.c:158-160: a fresh block resets all twelve lobes before the
+            // first update; the port keeps them beside the block instead of inside it.
+            _domeLobeBlock = block;
+            _domeLobes = new DomeLobeField();
+        }
+        _createdArcs.Clear();
+        // The matrix at +0x18 is the owner's 3x3 block at +0x2C (:209-237) with its translation
+        // zeroed by func_80010820; +0x48 is the radius the spring of :202-206 just advanced.
+        _domeLobes!.Step(_fireClock, block.Radius, body.Basis, centreX, centreY, centreZ,
+            DomeMeshFlags, Random, _createdArcs);
+        foreach (var arc in _createdArcs) _domeArcs.Add(new LiveDomeArc(arc, 0));
+    }
+
+    /// <summary>
+    /// The per-frame life of the dome lobe ribbons, i.e. the beam node list D_8009F38C the lobes push
+    /// their gCreateRibbonBeam node onto. gTickBeamNodeList (func_8007364C) draws the node on the frame
+    /// it was created, sets its 0x800 "active" bit on the next pass, steps it on the pass after that
+    /// (gStepBeamNode raises 0x1000 once no entry reports activity, gStepBeamNode.c:133-137) and
+    /// unlinks it on the following one - three draws. The entry timers the step drains (+0x0C..+0x0F)
+    /// are never initialised by gCreateRibbonBeam, so the minimum life is the one the port keeps, and
+    /// the strip itself is fixed at creation (gCreateRibbonBeam.c:132-135).
+    /// </summary>
+    private void AppendDomeArcs()
+    {
+        for (int i = 0; i < _domeArcs.Count; i++)
+            _domeArcs[i] = _domeArcs[i] with { Age = _domeArcs[i].Age + 1 };
+        _domeArcs.RemoveAll(arc => arc.Age > DomeArcFrames);
+        foreach (var arc in _domeArcs) BeamPrimitives.Add(arc.Arc);
+    }
+
+    /// <summary>Draws of one dome lobe ribbon node: its creation frame and two list passes (see <see cref="AppendDomeArcs"/>).</summary>
+    public const int DomeArcFrames = 3;
+
+    /// <summary>
+    /// The +0x18 flag byte of the player's dome patch mesh, the byte gSpawnLobeArc reads as
+    /// <c>obj-&gt;flags-&gt;flags</c> for its two angle clamps (gSpawnLobeArc.c:68-81).
+    /// gAllocDomeEffectBlock.c:141-149 builds the player mesh with flags 9 and
+    /// gWeaponEffectUpdate.c:82-88 sets bit 2 while the dome slot's +0x8A reserve word is spent - the
+    /// state the shipped kind-13 id 0x05 is always in, since its reserve half is empty. Both clamps
+    /// therefore apply, like the facing test of :327-331 the contact pass already runs.
+    /// </summary>
+    private const int DomeMeshFlags = 0x09 | 0x04;
+
+    /// <summary>One live dome lobe ribbon: the strip of its gCreateRibbonBeam call and its draw age.</summary>
+    private readonly record struct LiveDomeArc(RibbonBeam Arc, int Age);
+
+    private DomeLobeField? _domeLobes;
+    private DomeEffectBlock? _domeLobeBlock;
+    private readonly List<LiveDomeArc> _domeArcs = new();
+    private readonly List<RibbonBeam> _createdArcs = new();
 
     private static ushort SpawnFlags(SpawnTableRecord record) => record.Payload.Length >= 0x34
         ? BinaryPrimitives.ReadUInt16LittleEndian(record.Payload.AsSpan(0x32)) : (ushort)0;
@@ -1402,6 +1478,10 @@ public sealed class LevelWeapons
         // damage once (gWeaponSlotUpdate.c:173-192, gBeamPartUpdate.c:352-385). The scene advances
         // queued beams before polling the next trigger. Older segments are only a visual tail.
         BeamPrimitives.Clear();
+        // The dome lobe arcs are nodes of the same beam list D_8009F38C (gCreateRibbonBeam pushes
+        // them there) and gDrawBeamNodeList draws the whole list per view (func_80073700), so their
+        // live strips join this frame's geometry - and are retired on the list pass of the frame.
+        AppendDomeArcs();
         foreach (var beam in Beams)
         {
             beam.HitEntityThisFrame = false;
