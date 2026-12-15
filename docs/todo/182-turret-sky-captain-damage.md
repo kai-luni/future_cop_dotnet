@@ -4,10 +4,11 @@ During the Precinct Assault playtest, turret fire appeared not to damage Sky Cap
 
 ## Status
 
-PARTIAL (`task/1215-182`) — the membership divergence is fixed and #183 (d38c232 aim,
-7726333 contact, b239997 player pair) matched the original on its sampled CONFT record-26 trajectory.
-Later primary-random changes moved the port's tested contact to frame 100; that newer trajectory has
-not been replayed through QEMU. The playtest occurrence is unidentified.
+PARTIAL (`task/1215-182`, `task/1218-182`) — the membership divergence is fixed and #183 (d38c232
+aim, 7726333 contact, b239997 player pair) matched the original on its sampled CONFT record-26
+trajectory. The later primary-random trajectory that moved the tested contact to frame 100 was
+replayed against unchanged PS1 units by todo 260 (`ALL_CASES_PASS`: frame 99 coarse with part mask 0,
+frame 100 mask `0x80004000`, 750 → 650). The playtest occurrence is unidentified.
 
 - Delivered slice (candidate membership, `b2f46ec`): retail offers the Sky Captain drone (a normal
   D_800A8F90 member) to every projectile pair, but the port's enemy-shot contact pass never saw it,
@@ -19,6 +20,10 @@ not been replayed through QEMU. The playtest occurrence is unidentified.
   the unadjusted trajectory the port's first contact (frame 176) now equals the first frame the
   original pair code accepts; the original rejects frame 175 (coarse pass, part mask 0) as the
   port now does.
+- Delivered by `task/1218-182`: `CollisionCoord.FromModel` binds radius, height and width from the
+  committed frame record instead of always the first one (gSetModelFrame.c:70-76), the drone
+  frame-record and attack-world bullets are settled as measured data negatives, and a new open gap
+  (JOKE.MIS drone animation) was found and recorded.
 
 ## Evidence
 
@@ -186,7 +191,9 @@ two sides actually show:
   (source only); on the port's trajectory contact rejected, health 750; on a −2912 Y-adjusted
   replay, accepted, 750 → 650. Met on the historical #183 replay: port contact frame 176,
   750 → 650; original on that unadjusted trajectory rejects 175 and accepts 176–184, 750 → 650.
-  The later frame-100 port trajectory has not been run through the original pair code (see below).
+  The later frame-100 port trajectory was replayed by todo 260 (`obj/todo260-qemu`, unchanged PS1
+  units at 76bbd148, `ALL_CASES_PASS`): frame 99 coarse with part mask 0 and no message 11 (750),
+  frame 100 mask `0x80004000`, message 11, 750 → 650.
 - If the port diverges, cover the corrected behavior with a regression test that fires through the
   production turret update and asserts the resulting health; do not inject the hit directly. Include
   a miss or rejection control. — Met: `TurretSkyCaptainDamageTests` (positive 750 → 650 RED without
@@ -199,9 +206,10 @@ two sides actually show:
 
 - **Frame bounds.** `gUpdateHoverEnemy.c:162–165` advances and commits the animation and
   `gSetModelFrame.c:68–76` replaces the model-instance radius, height and width on a frame
-  change. CONFT drone model 56 frame 0 is `10736/181/646` (radius/height/width); frame 1 is
-  `7840/103/479`. Thus current-frame bounds are required in general, but a frame-1 drone contact
-  has not been demonstrated. Do not generalize frame-0 behavior to it.
+  change. CONFT drone model 56 frame 0 is `10736/181/646` (radius/height/width); the value
+  `7840/103/479` recorded here as "frame 1" is the second 3DBB part's only record, not a frame (see
+  the part-major layout of the next section). Thus current-frame bounds are required in general,
+  but a frame-1 drone contact has not been demonstrated. Do not generalize frame-0 behavior to it.
 - Repeated the record-26 production-frame test on this base (only record 26 spawned; drone pinned
   `0x8000` ahead of its muzzle each frame). Its shot flew from frame 10; for every observed shot
   sample through frame 99 the drone animation frame was 0, so old and current-record boxes were
@@ -256,6 +264,59 @@ two sides actually show:
   only the type-12 start to the body makes the target-message assertion fail (1 failed, 2 passed);
   reverting only the direct-shot start fails the other two tests (2 failed, 1 passed).
 
+## Frame records and the drone view at `ca2aa8d` (todo 182)
+
+Measurements of this round, all on the shipped disc (`build/disc/files`, read-only).
+
+- **3DBB records are part-major, not frame-major.** The 16-byte windows the port parses are grouped
+  by collision part first: `Model.CollisionPartCount` parts of `Model.CollisionPartStride / 16`
+  frames each. The frame record of an instance is `frames[frame]` *within part 0* for the three
+  coarse bound words (asm func_80013AF0 `lh 0x14` / `lhu 0x10` / `lhu 0x16` off the table pointer at
+  model+0x34, which points 8 bytes before the window the port keeps). CONFT's drone model 56 is 2
+  parts × 1 frame, so 7840/103/479 is part 1's only record, **not a frame 1**; the earlier entry in
+  this file that called it "frame 1" was reading the second part.
+- **Current-frame bounds delivered.** `CollisionCoord.FromModel` now takes radius/height/width from
+  the record of the committed frame (`FromFrameBounds(..., record)`, gSetModelFrame.c:70-76); the
+  first record stays the init value of func_80013AF0 and remains the default of `FromFrameBounds`.
+  The port already encoded the same rule for the player's pair coordinate at the call site
+  (`LevelScene.cs:3396-3408`); the fix generalises it to every producer that passes a live frame
+  (`CsacUnitSpawner.cs:911`, `CactLinkedPropLoader.cs:54,103`, `CactType11Entity.cs:53,141`,
+  `ResupplyActorEntity.cs:330`). Full Assets suite green with the change (5230 passed, 0 failed, 0
+  skipped) and Gpu green (144/0/0), so no existing fixture encoded the first record for a live frame.
+- **Census of the animated models (all 15 missions, 867 models reached by a record).** 111 models
+  carry an AnmD clip table with more than one frame per part; 98 of them have differing part-0
+  bound triples over the frames their clips reach, so a stale first-record coordinate is a real
+  divergence wherever such a model is instanced (CONFT model 15 = the player, 287 distinct triples
+  over its 371 frames). Per map the only varying-bounds records are the player (type 0x01), the
+  type-0x63 prop, and on JOKE the Csac army units of types 0x05/0x09/0x1C.
+- **CONFT's turret/drone pair path is a negative for the frame record.** The animated Cact type-11
+  actors (records 245-261 on model 28, spawned by `CactType11Loader`) hold 6 frames per part ×2
+  parts and *all six* part-0 records are 6704/380/175, so the clip (AnmD type 1, 0..5, duration 20)
+  never changes the coarse bounds; the second part's 6096/380/16 is not a frame of the instance.
+  Csac units of CONFT reach no varying-bounds model either. `TurretSkyCaptainFrameRecordTests`
+  pins both facts through `AdvanceSoloFrame` (mutation: forcing `record = 0` in `FromModel` leaves
+  the type-11 and drone tests green — they are negatives — and turns
+  `ModelCoordTakesTheBoundsOfTheCommittedFrame` red, 1 failed / 4 passed; mutating the drone's
+  pair frame to `F12C + 1` turns `DronePairBoundsStayAtTheFirstRecordThroughTheProductionContact`
+  red, 1 failed / 4 passed; both files restored byte-identically, sha256 checked).
+- **Drone committed frame.** 18 type-0x25 records ship (CONFT 287/295/296/297, HK 64/31/46/66, JOKE
+  164/292, OVMP 98/116/117/120, SLIM 164/347/348/349). Seventeen of their models have no AnmD clip
+  table and exactly one frame per part, so gInitHoverEnemy.c:279-281 installs no `+0x120` track,
+  gAdvanceAnimTrack.c:110-112 returns before the frame moves and gSetModelFrame.c:70-72 returns on
+  the unchanged frame: their committed frame can only be 0. On the production record-26 contact the
+  drone's `F12C` is 0 on every sampled frame and the pair coordinate stays 10736/181/646.
+- **New open gap, JOKE.MIS record 164.** Its model 63 carries an AnmD clip table and 7 frames per
+  part (6 distinct triples), so retail's flyer tick does commit frames there, while the port's
+  `HoverEnemy.Animation` is only assigned by `CsacUnitSpawner.cs:288-292` and never for the Sky
+  Captain: `SkyCaptainSystem.AdvanceAnimation` (LevelSceneSkyCaptain.cs:1100-1106) returns early and
+  `F12C` stays 0. Retail gate for that track is gInitHoverEnemy.c:279-281 (`model+0x10 != 0`).
+- **Drone attack-world view.** All 18 records carry the same three descriptors (offsets 0x24, 0x58,
+  0x68) with search byte 1, class 4 and filter value 1 - 54 slots, one distinct mode. Mode 3 is the
+  only strategy that traces the seeker's `+0x5C` (gFindTargetEntity.c:156-158), so no shipped drone
+  can run that ray; the port publishes the pair centre as the candidate's `+0x5C` regardless
+  (`OwnTurretAimsItsDirectShotAtTheSkyCaptainPairCentre`), and the drone's own slots run mode 1,
+  which reads only the `+0x50` pair in `gCheckTargetRangeAndCone.c:76-83`.
+
 ## Open
 
 - Carried from #183 (closed in package 1214): the player pair of the enemy-shot contact pass is
@@ -264,20 +325,25 @@ two sides actually show:
   directly at `func_800623FC` (the grid sweep `gSweepCollisionGridPairs` and the player's own
   message-11 handler are outside the probe), and the six spawn-frame fixtures have no in-flight
   sample.
-- **Frame-record radius/height/width of other model instances:** the sampled drone contact and
-  model-22 Csac are negative as measured above. Current-frame bounds are required by the source
-  when a frame changes, but other frame-1 drone encounters and other models have not been checked;
-  `CollisionCoord.FromModel` still uses frame 0. No global correction is claimed.
-- **Drone attack-world view:** CONFT's mode-1 search does not use the seeker's `+0x5C`; other
-  modes, especially mode 3, remain unverified on a naturally reached drone production path.
-  The independent fire-ray start-point divergence at `gFireEntityWeapon.c:328,398` was corrected
-  through the shared muzzle API, with separate type-12 and direct-shot mutation coverage above.
-  Record 26's damage path resolves through the pair contact pass measured above; the controlled
-  fire-ray fixtures do not identify the reported playtest encounter.
+- **Frame-record radius/height/width of other model instances:** the port now takes the three words
+  from the committed frame, and the sampled CONFT pair-path instances (drone model 56, type-11 model
+  28, Csac units) are measured negatives. What stays unverified is the part-major indexing itself:
+  `CollisionCoord` reads part 0 only, matches retail while the committed frame is inside part 0's
+  range (every shipped clip satisfies that, 0 clip frames past the part stride in the census), and
+  the part test's per-part boxes are covered by `ModelPartCollision`, not by this todo.
+- **JOKE.MIS drone animation (new):** the Sky Captain's `+0x120` track is never installed, so its
+  model frame and bounds stay at 0 where retail advances them for model 63. A fix belongs in
+  `LevelSceneSkyCaptain.Create`/`AdvanceAnimation` (assign `HoverEnemy.Animation` from
+  `model.AnimationClips` behind the gInitHoverEnemy.c:279-281 gate), which is outside this task's
+  allowed paths; no port code for it was touched here.
 - A pure geometric miss could not be arranged through the production path; retail's miss (case C),
   owner gate (D), `+0x24` `0x80` guard (E), and part miss (F) are covered by the original-side
   probe only.
+- The QEMU probe artifacts (`obj/todo182-qemu*`, `obj/todo260-qemu`) are git-ignored and are not
+  preserved in this worktree; the QEMU toolchain is present (`qemu-mipsel`, `.toolchain/gcc-2.7.2-cdk`,
+  `maspsx.py`, `fix_align.py`), but no new original-side run was made this round. The frame-99/100
+  agreement rests on the merged todo-260 run quoted in `TurretSkyCaptainDamageTests.cs:88-98`.
 - The exact playtest occurrence (map, turret, moment) remains unidentified; record 26 on CONFT is
-  the candidate named in this todo, not Kai's unrecorded live playtest. The historical QEMU replay
-  matched its sampled CONFT trajectory, but the newer frame-100 trajectory has not been replayed
-  against original C. Close this todo only with Kai's decision on the playtest.
+  the candidate named in this todo, not Kai's unrecorded live playtest. Close this todo only with
+  Kai's decision on the playtest.
+
