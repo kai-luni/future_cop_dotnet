@@ -1178,19 +1178,22 @@ public sealed class MenuFlow
         // single-player translate OR-es in. The confirmed preset of each port (func_8007BFCC) is
         // what the host polls with; boot preset 0 is PadMapping.Default.
         var pad2 = externalPad2 ?? AnalogPad.Digital;
-        bool split = Level.SecondPlayer is not null;
+        bool twoPlayers = Level.SecondPlayer is not null;
         MechInput.RefreshPadWords(_padWords, buttons, _controllerMapping[0],
-            split ? HeldPadButtons2() | externalButtons2 : PadButtons.None, _controllerMapping[1]);
-        int players = split ? 2 : 1;
+            twoPlayers ? HeldPadButtons2() | externalButtons2 : PadButtons.None, _controllerMapping[1]);
+        int players = twoPlayers ? 2 : 1;
         uint flags = MechInput.TranslatePadButtons(_padWords[0], players, _padWords[1]);
         // gWeaponSlotInput reads the translated word, not the raw buttons: pass the same one the
         // walker just received from func_800576A8.
         Level.HeldButtons = buttons;
         Level.HeldPadWord = flags;
-        if (split)
+        if (twoPlayers)
         {
             // gRunSessionFrame.c:184-187 decodes both controller words: P2's is the translated word
-            // of its own pad (port 1), which the split frame hands to the second player entity.
+            // of its own pad (port 1), which the split frame hands to the second player entity. The
+            // session frame steps both game records whichever view layout the session word selects
+            // (:216-231 has no +0x5C term, only the pause/map gate :207,211 and the pause sound
+            // :327 read it), so every two-player session drives this entry.
             uint secondFlags = MechInput.TranslatePadButtons(_padWords[1], players, 0);
             Level.AdvanceSplitFrame(frameTicks, steps, flags, externalPad, secondFlags, pad2);
         }
@@ -1408,13 +1411,25 @@ public sealed class MenuFlow
     }
 
     /// <summary>
+    /// The view layout of the frame: <c>gGameSession-&gt;unk5C</c> (<c>D_8009FA94</c> + 0x5C) is 1 in
+    /// Precinct Assault (<c>gSelectPrecinctAssault1P.c:57</c>, <c>gSelectPrecinctAssault2P.c:52</c>)
+    /// and 0 in Crime War (<c>gSelectCrimeWar2P.c:54</c>), where the two players share one view. The
+    /// front end registers the matching two-player descriptors - <c>D_800A3898</c> for split, the
+    /// no-split <c>D_800A3868</c> for +0x5C == 0 (<c>gSetupFrontEndMenus.c:180-188</c>) - and only
+    /// the split session draws the two sub-screens of <c>gRunSessionFrame.c:236-313</c>
+    /// (<c>gSubmitRenderFrame.c:251-289</c>). A joined second player alone does not select them.
+    /// </summary>
+    private bool SplitView => Level?.SecondPlayer is not null && FrontEnd.Session.Split != 0;
+
+    /// <summary>
     /// The region passes of the frame: one view solo, both sub-screens of the split frame
-    /// (gRunSessionFrame.c:236-313) from the same simulation frame.
+    /// (gRunSessionFrame.c:236-313) from the same simulation frame, or the one shared view of a
+    /// two-player non-split session (Crime War).
     /// </summary>
     private void RenderLevelViews()
     {
-        if (Level!.SecondPlayer is not null) Level.RenderSplit(Camera, SecondCamera);
-        else Level.Render(Camera);
+        if (SplitView) Level!.RenderSplit(Camera, SecondCamera);
+        else Level!.Render(Camera);
     }
 
     /// <summary>
