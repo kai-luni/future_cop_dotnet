@@ -1362,8 +1362,17 @@ public sealed class LevelWeapons
             // a pair of nodes of the firing cycle: the port stores the set the way it stores the
             // rings and re-emits it for the rest of the beam's life.
             if (half.Half == 1 && !beam.ClippedToGround && beam.LockedTarget is { Coord: { } from })
-                beam.ChainArcs = BeamGeometry.Arcs(s1, (from.X, from.Y, from.Z),
-                    FindArcTargets(beam, beam.LockedTarget, from), Random);
+            {
+                var candidates = FindArcTargets(beam, beam.LockedTarget, from);
+                var points = new List<(int X, int Y, int Z)>(candidates.Count);
+                foreach (var candidate in candidates)
+                {
+                    var c = candidate.Coord!.Value;
+                    points.Add((c.X, c.Y, c.Z));
+                }
+                beam.ChainArcs = BeamGeometry.Arcs(s1, (from.X, from.Y, from.Z), points, Random,
+                    index => DeliverArcHit(candidates[index], half));
+            }
         }
         else if (half.Action == 0x0C)
         {
@@ -1821,9 +1830,11 @@ public sealed class LevelWeapons
     /// <param name="beam">The beam whose kind byte the candidates of the same class are rejected for.</param>
     /// <param name="current">The arc source <c>current</c>, the lock <c>c</c> of the shot (skipped).</param>
     /// <param name="from">The source position the per-axis delta is measured from.</param>
-    private List<(int X, int Y, int Z)> FindArcTargets(Beam beam, LiveEntity? current, CollisionCoord from)
+    /// <returns>The accepted candidates, in the walk order of :153-196: each one takes its arc
+    /// (:190-198) and its message 0x0E (:200-205) in that order.</returns>
+    private List<LiveEntity> FindArcTargets(Beam beam, LiveEntity? current, CollisionCoord from)
     {
-        var targets = new List<(int X, int Y, int Z)>();
+        var targets = new List<LiveEntity>();
         if (BeamHitWorld is not { } world) return targets;
         // The beam object's kind byte ctx->unk18 is not ported; the firing half's action stands in.
         int beamKind = beam.Definition.Action;
@@ -1846,9 +1857,26 @@ public sealed class LevelWeapons
                 || Math.Abs((long)c.Z - from.Z) > BeamGeometry.ArcDeltaLimit) continue;
             attempts--;
             if (attempts < 0) break;
-            targets.Add((c.X, c.Y, c.Z));
+            targets.Add(entity);
         }
         return targets;
+    }
+
+    /// <summary>
+    /// gSpawnChainBeamArcs.c:200-205, the L_join block of the accepted candidate: after its
+    /// gCreateRibbonBeam the original sends message 0x0E to the candidate (<c>item-&gt;func4(0xE,
+    /// item, &amp;call, 0)</c>, :205) with <c>call.unk00 = ctx-&gt;unk14</c> (:201, the beam's source
+    /// word), <c>call.unk04 = *arg3</c> (:203, the u16 at <c>s3 + 0x0C</c>, the same damage word the
+    /// direct callback of :383-385 sends), <c>call.unk06 = 8</c> (:202, the kind byte) and
+    /// <c>call.ctx = ctx</c> (:204, the beam object in the attacker slot of the hit record). This is
+    /// the hit callback of an arc: the port's handler is the shared base handler,
+    /// <see cref="EntityLifecycle.ApplyBaseDamage"/> (8002AA1C.c:91-134).
+    /// </summary>
+    private void DeliverArcHit(LiveEntity candidate, ShotDefinition half)
+    {
+        if (BeamHitWorld is not { } world) return;
+        candidate.HandleMessage(14, world, new DirectHit(
+            BeamSourceWord, unchecked((short)half.ObjWord00), 8, BeamAttacker));
     }
 
     /// <summary>

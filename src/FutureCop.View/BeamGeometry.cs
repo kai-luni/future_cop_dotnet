@@ -355,8 +355,12 @@ public static class BeamGeometry
     /// widths 0x30. Called once by the shot's own gBeamPartUpdate call
     /// (gBeamPartUpdate.c:403-404); the caller stores the result on <see cref="Beam.ChainArcs"/>.
     /// </summary>
+    /// <param name="arcCreated">Called with the index of each arc right after its ribbon is built,
+    /// which is where gSpawnChainBeamArcs.c:200-205 sends the candidate's message 0x0E - before the
+    /// next candidate's gCreateRibbonBeam, so a handler that draws or retires a candidate interleaves
+    /// with the remaining arcs exactly as in the original.</param>
     public static List<ChainArcBeam> Arcs(RibbonParams? s1, (int X, int Y, int Z) from,
-        IReadOnlyList<(int X, int Y, int Z)> targets, Func<uint> draw)
+        IReadOnlyList<(int X, int Y, int Z)> targets, Func<uint> draw, Action<int>? arcCreated = null)
     {
         ArgumentNullException.ThrowIfNull(targets);
         ArgumentNullException.ThrowIfNull(draw);
@@ -368,6 +372,7 @@ public static class BeamGeometry
         {
             var rings = TessellateStrip(p.Segments, p.Arg9, p.Arg10, from, t, draw);
             arcs.Add(new ChainArcBeam(p, rings));
+            arcCreated?.Invoke(arcs.Count - 1);
         }
         return arcs;
     }
