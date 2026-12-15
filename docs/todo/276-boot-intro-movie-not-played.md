@@ -17,8 +17,10 @@ first. Reported by Kai, 2026-12-15: "intro video on game start".
   callers are `func_80076A2C` (EA logo and intro during boot) and `gPlayMovieClip` (`func_80082DDC`).
 - Disc: `MOVIES/INTRO.WVE`, 11 954 388 bytes.
 - Port: the decoders exist and are tested — `src/FutureCop.Assets/WveMovieReader.cs:90`,
-  `src/FutureCop.Assets/MdecFrameDecoder.cs:111`, `tests/FutureCop.Assets.Tests/MdecFrameTests.cs`
-  decodes all 837 frames of `INTRO.WVE` against the jpsxdec reference. There is no player: no timed
+  `src/FutureCop.Assets/MdecFrameDecoder.cs:111`; `tests/FutureCop.Assets.Tests/MdecFrameTests.cs:346`
+  asserts `INTRO.WVE` has 838 frames and compares stored hashes for the fixture frames, and the
+  jpsxdec reference PNGs are matched for chunks 0 / 100 / 400 (`MdecFrameTests.cs:24`). There is no
+  player: no timed
   playback, no movie audio stream, no boot screen. `grep -rn "EA_LOGO\|Intro\.wve\|EaLogo" src tools`
   returns nothing. `docs/todo/270` `## Open` already records that `.wve` playback is unported for
   every front-end movie (boot intro, attract clips, `cwrules.wve`, mission briefings).
