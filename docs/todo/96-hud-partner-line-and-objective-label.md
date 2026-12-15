@@ -58,17 +58,19 @@ happened for 900 frames.
 
 ## Status
 
-PARTIAL (`task/1219-96`) — every code acceptance bullet reachable within scope is closed on the
-production path with C `file:line` citations, regression proofs, and byte-identical mutation
-checks: labels and partner feeds (`812a204`), both-slot production-entry proofs (`6040d5a`), split
-viewport (`PR #67/1873c7a`), the 16-bit countdown wrap (`468e7e8`), player 2 gauge word `+0x64`
-and command-0x61 camera words `+0xA6/+0xA7/+0xAA` (`task/1218-96`), and on `task/1219-96` the live
-Crime War 2P (`+0x5C == 0`) partner-line session through `MenuFlow.RenderScene` plus the
-command-0x61 -> chase-camera preset (`+0xA4`) alias and zone-fallback link (see Implementation).
-Proving tests on `task/1219-96`: `HudLiveFeedTests` 10 passed / 0 failed / 0 skipped with
-`FC_REQUIRE_RETAIL=1`; full retail suites Assets 5267 / 0 / 0 (exit 0) and Gpu 144 / 0 / 0 (exit 0).
-Still open: the `+0xAE` cooldown alias from `ChaseCameraState._cooldown` (spawn/Select -> HUD
-label) and Kai's two-player window playtest below.
+PARTIAL (`task/1220-96`) — every code acceptance bullet is closed on the production path with C
+`file:line` citations, regression proofs and byte-identical mutation checks: labels and partner
+feeds (`812a204`), both-slot production-entry proofs (`6040d5a`), split viewport (`PR #67/1873c7a`),
+16-bit countdown wrap (`468e7e8`), P2 gauge `+0x64` and command-0x61 camera words `+0xA6/+0xA7/+0xAA`
+(`task/1218-96`), live Crime War 2P partner session and `+0xA4` preset alias (`task/1219-96`), and
+on `task/1220-96` the `+0xAE` timer alias to `ChaseCameraState.Cooldown` (spawn/Select/0x61 ->
+countdown -> HUD label gate, see Implementation). Proving tests on `task/1220-96`:
+`HudLiveFeedTests` 11 passed / 0 failed / 0 skipped with `FC_REQUIRE_RETAIL=1`; Gpu 144 / 0 / 0.
+Assets full suite: 5292 passed / 1 failed / 0 skipped — the one failure is the recorded solo-frame
+golden `SplitScreenViewTests.SoloFrameIsByteIdenticalToTheRecordedBase`
+(`tests/FutureCop.Assets.Tests/SplitScreenViewTests.cs:413,415`, outside this task's allowed paths),
+which was hashed before `+0xAE` armed the label at spawn; its two hashes need re-recording.
+Still open: Kai's two-player window playtest below.
 
 In-game checklist (`tools/FcMainMenu`):
 
@@ -109,12 +111,16 @@ In-game checklist (`tools/FcMainMenu`):
     `LevelScene.HudLabel(side)` reads `camera.State`, so `0x61` moves the addressed player's chase
     camera preset and inherits `gUpdateChaseCamera.c:240-245`'s `0x40` zone fallback on the same
     tick (`Command061UpdatesTheAddressedPlayersChaseCameraPresetAndZoneFallback`).
-  - Open (`+0xAE` from `ChaseCameraState._cooldown`): `ChaseCameraState._cooldown`
-    (`src/FutureCop.Game/ChaseCameraState.cs:174,255,315-316,708`) is `private` and
-    `ChaseCameraState.cs` is outside this task's `allowed_paths`; additionally, existing regressions
-    (`HudLiveFeedTests.cs:62,265-266,363`) assert `ValueAe == 0` right after spawn and after 5
-    frames rather than `gResetActorAndPlaceView.c:247`'s initial `900`. Spawn and Select-button
-    preset cycling therefore do not arm the HUD label timer (`gDrawInGameHud.c:204-208`).
+  - Closed on `task/1220-96` (`+0xAE` from `ChaseCameraState._cooldown`): `ChaseCameraState`
+    now exposes the `+0xAE` s16 word as `Cooldown` (spawn `Reset`/`PlaceAtSpawn` 900,
+    `gResetActorAndPlaceView.c:243,247`; Select `Step` preset cycling 900,
+    `gUpdateChaseCamera.c:232-238`; countdown in `StepTransform` `gUpdateChaseCamera.c:339-351`).
+    `LevelScene.HudLabel(side)` returns `(camera.State, camera.Cooldown)` (the old duplicate
+    `HudLabelState.Ticks` copy is removed), the 0x61 case writes `camera.Cooldown = 900`
+    (`gDispatchQueuedPlayerCommands.c:94`) before the same frame's camera step, and
+    `HudDraw.Draw` gates on it (`gDrawInGameHud.c:204-208`). `HudLiveFeedTests` assertions that
+    asserted `ValueAe == 0` were corrected to the retail spawn `900` minus elapsed ticks
+    (`gResetActorAndPlaceView.c:247`, `gUpdateChaseCamera.c:339-351`).
 - Still open: Kai's personal two-player window playtest of the in-game checklist above (`tools/FcMainMenu`).
 
 Previously closed / verified items retained in Implementation below: viewport split (`PR #67`,
@@ -221,3 +227,30 @@ production two-player entry (todo 100, db4f2b1):
     `1 failed / 9 passed` (`Expected: 0 / Actual: 5` on zone fallback).
 - Full suites on the final tree (`FC_REQUIRE_RETAIL=1`): `FutureCop.Assets.Tests` 5267 passed /
   0 failed / 0 skipped (exit 0); `FutureCop.Gpu.Tests` 144 passed / 0 failed / 0 skipped (exit 0).
+
+### task/1220-96: `+0xAE` label timer is the chase camera's cooldown word
+
+- `src/FutureCop.Game/ChaseCameraState.cs`: the private `_cooldown` is exposed as
+  `public int Cooldown` (get/set through the stored s16 word). Its values are the retail +0xAE
+  ones: `Reset`/`PlaceAtSpawn` store 900 (`gResetActorAndPlaceView.c:243,247`), `Step`'s Select
+  preset cycle stores 900 (`gUpdateChaseCamera.c:232-238`), `StepTransform` counts it down
+  (`gUpdateChaseCamera.c:339-351`).
+- `src/FutureCop.View/LevelScene.cs`: `HudLabel(side)` now returns `(camera.State, camera.Cooldown)`
+  (the duplicate `HudLabelState` tick copy is removed) and the 0x61 handler writes
+  `camera.Cooldown = 900` (`gDispatchQueuedPlayerCommands.c:94`) before the same frame's camera
+  step. `HudDraw.Draw` gates the painted label on `ValueAe > 0` (`gDrawInGameHud.c:204-208`), so
+  spawn and Select now arm the label as retail does.
+- `tests/FutureCop.Assets.Tests/HudLiveFeedTests.cs`: new
+  `SpawnSelectAndCommandDriveTheSharedHudLabelTimerWord` follows spawn 900 -> countdown to 0 ->
+  Select reset to 900 -> countdown to 0 -> 0x61 reset to 900 minus the frame's ticks, checking the
+  painted label rows at each step. Stale `ValueAe == 0` assertions corrected to retail:
+  spawn = 900 / `900 - elapsed` (`gResetActorAndPlaceView.c:247`, `gUpdateChaseCamera.c:339-351`);
+  the Crime War 2P packet check now expects the one spawn label text at row 74 and no score text
+  (`gDrawInGameHud.c:204-208` before the `:213` mode gate).
+- Mutations on `task/1220-96` (LevelScene.cs sha256
+  `019af7a9d57d10706199d3b041fe0b378d622fa9341e6b9aa32e4a2006b8d1bc`, restored byte-identically,
+  rebuilt each time): dropping `camera.Cooldown = 900;` -> HudLiveFeedTests 4 failed / 7 passed;
+  `HudLabel` returning ticks `0` -> 7 failed / 4 passed. Restored: 11 passed / 0 failed / 0 skipped.
+  Full run: Assets 5292 passed / 1 failed / 0 skipped (recorded golden
+  `SplitScreenViewTests.SoloFrameIsByteIdenticalToTheRecordedBase`, file outside allowed paths);
+  Gpu 144 passed / 0 failed / 0 skipped.

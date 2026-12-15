@@ -151,6 +151,21 @@ public sealed class ChaseCameraState
     public int BlockedTimer => _blockedTimer;
 
     /// <summary>
+    /// The <c>+0xAE</c> s16 word of the player's <c>+0xAC</c> control block: the HUD objective-label
+    /// timer <c>gDrawInGameHud</c> gates on (<c>gDrawInGameHud.c:204-208</c>) and the same word
+    /// <c>gUpdateChaseCamera</c> counts down (<c>gUpdateChaseCamera.c:339-351</c>). Spawn stores
+    /// <c>900</c> (<c>gResetActorAndPlaceView.c:247</c> <c>fieldAE = 0x384</c>), Select-button preset
+    /// cycling restores <c>900</c> (<c>gUpdateChaseCamera.c:232-238</c>), and player command
+    /// <c>0x61</c> restarts it (<c>gDispatchQueuedPlayerCommands.c:94</c>). The setter writes the
+    /// stored s16 word, like the command's halfword store.
+    /// </summary>
+    public int Cooldown
+    {
+        get => unchecked((short)_cooldown);
+        set => _cooldown = unchecked((short)value);
+    }
+
+    /// <summary>
     /// The chase-camera words player command <c>0x61</c> stores in the same <c>+0xAC</c> control
     /// block as the objective label: current <c>+0xA6</c> = 1, next <c>+0xA7</c> = 1, blocked-view
     /// timer <c>+0xAA</c> = 0 (<c>gDispatchQueuedPlayerCommands.c:91-93</c>). Those are the words
@@ -312,6 +327,7 @@ public sealed class ChaseCameraState
             if (Zoom < 0) Zoom = 0;
         }
 
+        // gUpdateChaseCamera.c:339-351: the s16 +0xAE gate, the (u16) decrement and the low-16-bit store.
         if (_cooldown > 0)
             _cooldown = unchecked((short)(_cooldown - elapsed));
 
