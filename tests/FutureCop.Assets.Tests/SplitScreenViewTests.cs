@@ -399,6 +399,15 @@ public sealed class SplitScreenViewTests
     /// pixels, all inside y 18..66 (score and counter rows), y 73..84 (objective label) and
     /// y 0xD6..0xE2 (slot counts); the tile/face/cell counters and the 3D hashes of
     /// LevelSceneRasterGoldenTests are unchanged.
+    /// Re-pinned for todo 96: spawn sets <c>+0xA4 = 0</c> and <c>+0xAE = 900</c>
+    /// (<c>gResetActorAndPlaceView.c:243,247</c>), which <c>gUpdateChaseCamera.c:339-351</c> counts
+    /// down each tick (at 30 frames / 0.99 s, <c>+0xAE = 603 &gt; 0</c>), so
+    /// <c>gDrawInGameHud.c:204-208</c> paints <c>"Standard Camera"</c> at <c>(12, 74)</c>. Comparing
+    /// this exact 30-frame CONFT render with the label gate on vs. forced off (<c>Cooldown = 0</c>)
+    /// differs in 161 pixels for both yaws, all inside <c>x 13..83, y 76..82</c> (inside the
+    /// <c>y 73..84</c> objective-label band, nowhere else); forcing the gate off restores all four
+    /// previous digests byte-for-byte, and <c>TilePackets</c>/<c>MechFaces</c>/<c>VisibleCells</c>
+    /// are unchanged.
     /// </summary>
     [ConftFact]
     public void SoloFrameIsByteIdenticalToTheRecordedBase()
@@ -410,16 +419,16 @@ public sealed class SplitScreenViewTests
         flow.RenderScene(bgrx, 1);
         // 9be8b91 with the caller set to the settled record yaw (0), then the same frame
         // with only the source restored to the old caller yaw (30 degrees).
-        Assert.Equal("1584B417DECDEA0F565F0D2021946A2C4929C8DF315FDDC0C06E7059AC49EF9C",
+        Assert.Equal("A0DB0E949BAB2CE21F2D09ECF17F822A21A5E3F7C3B033858F18C3F8C344FB82",
             Convert.ToHexString(SHA256.HashData(flow.Level.Rgb)));
-        Assert.Equal("B5B7C2262FD2DAEB47C4BABB485AFFC32B89D5388FA1DE60FD96E2500D54CEA8",
+        Assert.Equal("511D01CDDB638244EEE681785DA3861706CBE162CEFACC33BD330351CFBD9BDE",
             Convert.ToHexString(SHA256.HashData(bgrx)));
         Assert.Equal((259, 187, 4), (flow.Level.TilePackets, flow.Level.MechFaces, flow.Level.VisibleCells));
         flow.Level.UseOrbitYawForTests = true;
         flow.RenderScene(bgrx, 1);
-        Assert.Equal("370426D37B8D0FDDF359E1B2D3F80594C162646ED44A4E82D5A60DFE4C940B06",
+        Assert.Equal("6FCD3D6D3EB451708C64CA20BDD7EF180CD7C9AC036D6CD7BB1B8EC3D25D49A2",
             Convert.ToHexString(SHA256.HashData(flow.Level.Rgb)));
-        Assert.Equal("D4730D49757468638FEAEBD5EDE5C37336337460E2F0B2CB63337093F6FC5952",
+        Assert.Equal("54A220EFCEDAEDAAAB9654D720FB53E50324600FF9B3FB07277F30B572D317D5",
             Convert.ToHexString(SHA256.HashData(bgrx)));
         Assert.Equal((265, 162, 4), (flow.Level.TilePackets, flow.Level.MechFaces, flow.Level.VisibleCells));
         Assert.All(flow.Level.LastSplitPasses, Assert.Null);
