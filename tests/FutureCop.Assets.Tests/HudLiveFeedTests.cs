@@ -411,6 +411,146 @@ public sealed class HudLiveFeedTests
     }
 
     /// <summary>
+    /// Mode gap closed: the live 2 PLAYER COOPERATIVE entry (<c>gSelectCrimeWar2P.c:53-54</c>:
+    /// <c>players = 2</c>, <c>split = 0</c>) starts <c>CW/M2C.MIS</c> through <see cref="MenuFlow"/>
+    /// with <c>LevelScene.ScoreSession</c> preserving <c>Mode = 0</c> (<c>gGameSession-&gt;unk5C == 0</c>).
+    /// Through <see cref="MenuFlow.RenderScene"/> (<c>PaintLevelHud</c> -&gt; <c>InGameHud.Paint</c>
+    /// with <see cref="HudViewport.For"/>), both sub-screens draw the partner bearing line outside
+    /// the <c>0x2000</c> dead zone (<c>gDrawRadarMarkers.c:114-123</c>), hide it inside the dead
+    /// zone (<c>gCheckRadarTargetBearing.c:41-59</c>), and omit the Precinct Assault score block
+    /// (<c>gDrawInGameHud.c:213</c>).
+    /// </summary>
+    [RetailFact]
+    public void CrimeWarTwoPlayerEntryDrawsThePartnerBearingLineOnBothHudSidesThroughRenderScene()
+    {
+        string? disc = LevelTerrainTests.FindDisc();
+        string? frontEnd = disc == null ? null : Path.Combine(disc, "CW", "FE.MIS");
+        if (frontEnd == null || !File.Exists(frontEnd))
+        {
+            Assert.NotEqual("1", Environment.GetEnvironmentVariable("FC_REQUIRE_RETAIL"));
+            return;
+        }
+
+        // Main menu Down -> "2 PLAYER COOPERATIVE" (entry 1, gSelectCrimeWar2P) -> P1/P2 Ready ->
+        // Select Zone -> m2c -> P1/P2 Ready -> CW/M2C.MIS in MenuScreen.Scene.
+        var flow = new MenuFlow(frontEnd, SceneKind.Level, TextWriter.Null, TextWriter.Null,
+            enableLevelMovement: true);
+        foreach (uint key in new uint[] { 116, 36, 36, 43, 36, 36, 36, 43 })
+            flow.HandleKey(key);
+        Assert.Equal(MenuScreen.Scene, flow.Screen);
+
+        var level = Assert.IsType<LevelScene>(flow.Level);
+        var p1 = Assert.IsType<MechBody>(level.Walker);
+        var p2 = Assert.IsType<MechBody>(level.SecondPlayer);
+        for (int i = 0; i < 5; i++) flow.Advance(FrameSeconds);
+
+        Assert.Equal(2, flow.FrontEnd.Session.Players);
+        Assert.Equal(0, flow.FrontEnd.Session.Split);
+        Assert.Equal(2, level.HudGlobals(flow.Globals).PlayerCount);
+        var live = level.ScoreSession(flow.Session);
+        Assert.Equal(0, live.Mode);
+
+        p2.X = p1.X;
+        p2.Z = p1.Z + 0x30000;
+        var line0 = Assert.IsType<RadarLinePacket>(ExpectedPartnerLine(flow.BuildHud(0), live));
+        var line1 = Assert.IsType<RadarLinePacket>(ExpectedPartnerLine(flow.BuildHud(1), live));
+        Assert.NotEqual(line0.X0, line1.X0);
+
+        var farBgrx = new byte[LevelScene.Width * LevelScene.Height * 4];
+        flow.RenderScene(farBgrx, 1);
+
+        p2.X = p1.X;
+        p2.Z = p1.Z + DeadZone;
+        Assert.Null(ExpectedPartnerLine(flow.BuildHud(0), live));
+        Assert.Null(ExpectedPartnerLine(flow.BuildHud(1), live));
+
+        var nearBgrx = new byte[LevelScene.Width * LevelScene.Height * 4];
+        flow.RenderScene(nearBgrx, 1);
+
+        int bgrx0 = BgrxLinePixel(farBgrx, nearBgrx, line0, xOffset: 0);
+        int bgrx1 = BgrxLinePixel(farBgrx, nearBgrx, line1, xOffset: HudViewport.For(1).OffsetX);
+        Assert.Equal((0x80, 0x80, 0x80), (farBgrx[bgrx0], farBgrx[bgrx0 + 1], farBgrx[bgrx0 + 2]));
+        Assert.Equal((0x80, 0x80, 0x80), (farBgrx[bgrx1], farBgrx[bgrx1 + 1], farBgrx[bgrx1 + 2]));
+
+        // gDrawInGameHud.c:213 returns before the score/counter text when +0x5C != 1.
+        var recorder = new HudDrawVectorTests.Recorder();
+        HudDraw.Draw(recorder, flow.BuildHud(0), live, level.HudGlobals(flow.Globals));
+        Assert.DoesNotContain(recorder.Calls, c => c.StartsWith("TEXT ", StringComparison.Ordinal));
+    }
+
+    /// <summary>
+    /// Command 0x61 writes <c>+0xA4 = arg</c> (<c>gDispatchQueuedPlayerCommands.c:90</c>), which is
+    /// the chase-camera preset byte <c>info-&gt;state</c> (<c>gUpdateChaseCamera.c:249</c>). In the same
+    /// frame (<c>gUpdatePlayerEntity.c:213</c> before <c>:292</c>), the addressed player's camera
+    /// moves to that preset, and if preset 5/6 has no <c>0x40</c> MapZone overlap the camera step
+    /// resets <c>+0xA4</c> to 0 (<c>gUpdateChaseCamera.c:240-245</c>) before the HUD reads it
+    /// (<c>gDrawInGameHud.c:205</c>).
+    /// </summary>
+    [ConftFact]
+    public void Command061UpdatesTheAddressedPlayersChaseCameraPresetAndZoneFallback()
+    {
+        var flow = SplitScreenFrameDriverTests.StartConftLevel(menuDowns: 3);
+        var level = flow.Level!;
+        var p1 = level.PlayerUnit!;
+        var p2 = level.SecondPlayerUnit!;
+        var pads = level.PurchasePads!;
+        for (int i = 0; i < 5; i++) flow.Advance(FrameSeconds);
+
+        Assert.Equal(0, level.ChaseCamera.State);
+        Assert.Equal(0, level.SecondChaseCamera.State);
+        Assert.Equal(0, flow.Camera.PresetState);
+        Assert.Equal(0, flow.SecondCamera.PresetState);
+
+        pads.VmState.OnCommandByTag!(p2.RecordId, 0x61, 3);
+        flow.Advance(FrameSeconds);
+
+        Assert.Equal(3, level.SecondChaseCamera.State);
+        Assert.Equal(3, flow.SecondCamera.PresetState);
+        Assert.Equal(3, flow.BuildHud(1).Player.ValueA4);
+        Assert.True(flow.BuildHud(1).Player.ValueAe > 0);
+        // Player 1's own camera and label stay untouched.
+        Assert.Equal(0, level.ChaseCamera.State);
+        Assert.Equal(0, flow.Camera.PresetState);
+        Assert.Equal(0, flow.BuildHud(0).Player.ValueA4);
+        Assert.Equal(0, flow.BuildHud(0).Player.ValueAe);
+
+        // Outside any 0x40-flagged camera zone, gUpdateChaseCamera.c:240-245 resets preset 5 to 0
+        // in the same tick; because +0xA4 is shared with the HUD label, BuildHud sees 0 too.
+        foreach (var pad in pads.Pads)
+            if (pad.Kind == PurchasePadKind.MapZone) pad.Flags &= unchecked((byte)~ChaseCameraState.CameraZoneFlag);
+        int frameTime = flow.Globals.FrameTime;
+        pads.VmState.OnCommandByTag!(p1.RecordId, 0x61, 5);
+        flow.Advance(FrameSeconds);
+        int elapsed = flow.Globals.FrameTime - frameTime;
+
+        Assert.Equal(0, level.ChaseCamera.State);
+        Assert.Equal(0, flow.Camera.PresetState);
+        Assert.Equal(0, flow.BuildHud(0).Player.ValueA4);
+        Assert.Equal(900 - elapsed, flow.BuildHud(0).Player.ValueAe);
+    }
+
+    private static int BgrxLinePixel(byte[] with, byte[] without, RadarLinePacket line, int xOffset)
+    {
+        int x = line.X0, y = line.Y0;
+        int dx = Math.Abs(line.X1 - x), dy = -Math.Abs(line.Y1 - y);
+        int sx = x < line.X1 ? 1 : -1, sy = y < line.Y1 ? 1 : -1, err = dx + dy;
+        while (true)
+        {
+            int pixel = (y * LevelScene.Width + x + xOffset) * 4;
+            if (with[pixel] != without[pixel] || with[pixel + 1] != without[pixel + 1]
+                || with[pixel + 2] != without[pixel + 2])
+            {
+                return pixel;
+            }
+            if (x == line.X1 && y == line.Y1) break;
+            int e2 = err * 2;
+            if (e2 >= dy) { err += dy; x += sx; }
+            if (e2 <= dx) { err += dx; y += sy; }
+        }
+        throw new Xunit.Sdk.XunitException($"no pixel of the partner line {line} at xOffset {xOffset} is visible");
+    }
+
+    /// <summary>
     /// The first pixel of the Bresenham run of <paramref name="line"/> (<see cref="InGameHud.DrawRadarLine"/>)
     /// that differs between <paramref name="with"/> and <paramref name="without"/>.
     /// </summary>
