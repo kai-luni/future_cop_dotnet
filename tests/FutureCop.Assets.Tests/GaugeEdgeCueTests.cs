@@ -17,9 +17,19 @@ public sealed class GaugeEdgeCueTests
     private static LevelScene CreateSplitScene(out SoundMixer mixer)
     {
         string mission = LevelSceneRetirementTests.FindMission()!;
+        // The shipped two-player session stores players 2 / split 1 (gSelectPrecinctAssault2P.c:51-52);
+        // that +0x5C word is the one LevelScene.EnableFiring reads, and with it func_80058378:99-109
+        // mirrors no hit onto the other player (docs/todo/248). The options keep the boot defaults.
+        var session = new PrecinctAssaultSession
+        {
+            Players = 2,
+            Split = 1,
+            PlayerOption = WeaponSlots.DefaultDifficulty,
+            PlayerOption2 = WeaponSlots.DefaultDifficulty,
+        };
         var scene = new LevelScene(mission) { EnableCsacSpawner = true };
         scene.EnableMechMovement();
-        scene.EnableFiring();
+        scene.EnableFiring(session);
         scene.EnableSecondPlayer();
         mixer = new SoundMixer(SoundBank.FromMisFile(mission));
         scene.SfxMixer = mixer;

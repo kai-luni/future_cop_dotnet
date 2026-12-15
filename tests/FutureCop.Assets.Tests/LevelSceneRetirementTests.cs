@@ -114,7 +114,8 @@ public class LevelSceneRetirementTests
         walker.Angle = 0;
         // Ten 44a hits of 25 (doubled to 50 by the type-11 child, RocketSlotHitTests) retire the 500
         // health, and each cycle costs the cached reload of 150 ticks plus the ~200-tick flight of the
-        // load-scaled speed pair (def + 0x08 and def + 0x12, docs/todo/254). At one tick per frame of
+        // load-scaled speed pair (def + 0x08 = (8 << 12) / 218 = 150, gScaleRegistryObjectFields.c:44;
+        // def + 0x12 = 27, gScaleDefinitionSubrecordFields.c:33). At one tick per frame of
         // this legacy driver the budget has to cover about 3500 frames.
         for (int frame = 0; frame < 6000 && !outpost.Freed; frame++)
         {

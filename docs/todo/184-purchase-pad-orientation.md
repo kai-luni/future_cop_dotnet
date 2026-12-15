@@ -79,6 +79,36 @@ orientation the original gives them.
   assertion weakened, no golden re-pinned without per-pixel attribution, no skip added.
 - No unrelated scene prop changes orientation: the non-pad node regression stays green.
 
+## Status (2026-12-15)
+
+Still open, now for the two visual items only. This round closed the last code bullet of `## Open` -
+the unported slope-aligned arm of `gInitType11Entity` - by measuring the shipped record bytes instead
+of assuming them: no record on the disc takes that arm, so the port already takes the branch retail
+takes on every record the disc ships and no production file changed (`## Findings (settled
+2026-12-15)` carries the census and the mutation proofs). The blocks below keep the history of the
+second attempt and of the 2026-12-14 spawn finding.
+
+- **Bullet 1 - partially met, unchanged in kind.** The CONFT main-base signs `50`/`52` (P1) and
+  `54`/`56` (P2) reach the drawn basis and the frame `LevelScene.Render` submits with the orientation
+  the C gives them - pinned through `LevelScene.AdvanceSoloFrame` and the renderer's own sink output by
+  `ConftHomeBaseSigns_SpawnThroughTheCfunGateWithTheirAuthoredYaw`, and the outpost pair `146`/`49` by
+  `ConftOutpostSigns_FaceTheirAuthoredYawOnceTheOutpostIsCaptured` (re-run green this round, 18 passed
+  in `DeferredScenePropTests`). No pixel comparison against a captured retail frame exists; that is the
+  remaining half of this bullet and it needs the playtest.
+- **Bullet 2 - met.** The fix restores `gInitType11Entity.c:171-180` on the spawn path
+  (`CsacUnitSpawner.cs:210-237, 795-802`), and the substituted value that was wrong for the earlier
+  passing case is the `ModelPartPose.Identity` fallback the pad signs used before the arm existed.
+  The 2026-12-15 census shows that arm is the only one any shipped type-11 record can take.
+- **Bullet 3 - met.** Three mutations, each with `sha256sum` before/after and a rebuild between mutant
+  and restore: `_type11Basis` arm removed from `FillBasis`, the `op 60` arm removed from
+  `RpnsScriptVm`, and this round's two reader mutations on `MissionEntities.cs`; every file was
+  restored byte-identically (`a99d2d26…`, `43bd19c5…`, `d9e42e7a…`) and the suites re-run green.
+- **Bullet 4 - met.** Full Assets suite at `FC_REQUIRE_RETAIL=1` -> `Passed: 5201, Failed: 0,
+  Skipped: 0`, exit 0; the GPU suite -> `Passed: 144, Failed: 0, Skipped: 0`, exit 0. No skips added.
+- **Bullet 5 - met.** `ConftModel62Nodes_MatchRetailComposedCameraSpaceAndProjectedRender` and
+  `HkNonPadType96Nodes_*` stay green; no production file of the type-0x60 or type-12 path was
+  touched.
+
 ## Status (2026-12-14)
 
 Open, and it stays open: every code bullet below is met, but the todo's own visual acceptance needs
@@ -319,6 +349,54 @@ the regression that pins it.
   `PlacedMatrix`/`ComposedUnitCorner` corners stayed green under it, the submitted pixels do not.
   Rebuilt and green after each restore (`DeferredScenePropTests` 15 passed / 0 failed).
 
+## Findings (settled 2026-12-15): the slope-aligned arm is unreachable on the disc
+
+`## Open` carried "the slope-aligned branch (`+0x25 & 1`) stays unported and unexercised: no shipped
+`Csac` type-11 record takes it" as a claim without a measurement, and only for the `Csac` container.
+This round measured both containers on every archive. No production file changed: the port already
+takes the branch the retail C takes for every record the disc ships.
+
+- **The C.** The default field set a type-11 record uses is `gInitType11Entity.c:146-152`:
+  `mode = w->unk24` (`s8`), `base = w->unk28` (`s32`), `flag = w->unk25` (`u8`), `angle = w->unk26`
+  (`s16`; types from the struct at `gInitType11Entity.c:51-61`). `:163` gates on `flag & 1`. Set:
+  `:164` re-derives `pos.y = gGetGroundHeight(&pos, &out, 0, 0) + base` (`func_80066F78`,
+  `gGetGroundHeight.c:105`, the surface normal lands in `out`), `:165-169` builds
+  `vec = (cos, 0, sin)` from `gSinCos(angle)` (`func_8001846C`) and the basis from the pair with
+  `gBuildBasisFromPair(&out, &vec, &basis)` (`func_800192AC`, `gBuildBasisFromPair.c:49-55`:
+  `rows[0] = normalize(first x second)`, `rows[2] = rows[0] x first`, `rows[1] = first`). Clear:
+  `:171-180` writes the explicit yaw matrix `[cos, 0, -sin; 0, 0x10000, 0; sin, 0, cos]`, which is what
+  `SpawnedCsacUnit`'s `_type11Basis` arm and `CactType11Entity` build.
+- **The census.** All 15 shipped mission archives (5 `PA`, 10 `CW`) walked through
+  `MissionEntities.Load(new MisFile(path))` hold 1170 type-11 records: 85 `Csac` templates - 12 each in
+  CONFT/HK/JOKE/OVMP/SLIM and 25 across CW (`LAX1` 9, `LAX2` 1, `M3B` 8, `M4A1` 5, `UN` 2; none in
+  `FE`, `M1A1`, `M2C`, `M3A`, `OV`) - and 1085 `Cact` actors. Every one of the 1170 carries `0x00` at
+  tACT `+0x25`, so `flag & 1` is clear on every record the disc ships and every type-11 spawn init
+  takes the `:171-180` yaw branch.
+  For the 85 templates: the selector at `+0x24` is `0x00` on all of them (rank `-1`), and the `s32`
+  lift at `+0x28` is 0 on 84 and `0x0CCD` on one (`CW`/`LAX1` id 21) - the arm adds it to the queried
+  surface height (`:162`), which `SpawnedCsacUnit` does with the same little-endian `int32` read.
+- **Nothing to fix, and no dead code added.** The unported arm cannot change a shipped frame, and
+  porting it would need the `func_80066F78` normal on the `Csac` spawn path (`SpawnedCsacUnit` carries
+  only `querySurfaceHeight`), with no record able to exercise it. The alternate field set of `:139-145`
+  reads its own flag byte at `+0x44`; that slope bit does ship - 27 `Cact` records of types 8/33/36 -
+  and it is ported and pinned through `LinkedTurretPlacement.LinkedBasePoses` and
+  `LinkedPropPlacementTests` (todo 231).
+- **Regression** `DeferredScenePropTests.NoShippedType11RecordTakesTheSlopeAlignedBranch` pins the
+  census (15 archives, 85 templates, 1085 actors, `+0x25 == 0` per record, PA selector 0 and lift 0)
+  through the production reader. Data coverage, not executed behaviour: the assertion is about the
+  shipped bytes.
+- **RED proofs**, each restored byte-identically (`sha256sum`) with a rebuild between mutant and
+  restore: `MissionEntities.cs` `if (tag != Cact && tag != Csac) continue;` ->
+  `if (tag != Cact) continue;` (`d9e42e7a…` -> `28b4b15f…` -> `d9e42e7a…`) fails at
+  `Expected: 85, Actual: 0`; `Type: source[4]` -> `Type: source[5]` (`d9e42e7a…` -> `c5f25f7c…` ->
+  `d9e42e7a…`) fails at the same assertion. `DeferredScenePropTests` after the restore: 18 passed /
+  0 failed. Full Assets suite afterwards: `Passed: 5201, Failed: 0, Skipped: 0`, exit 0.
+- **What the census does not settle.** Every shipped yaw word at `+0x26` is a multiple of `0x200`, so
+  the byte after `+0x25` is `0x00` on all 1170 records too: the census proves the *value* at `+0x25` is
+  clear, it cannot discriminate the offset by itself. The offsets are pinned on the behaviour side
+  instead - the four home-base yaw words land on four distinct submitted pixel sets
+  (`HomeSignCorners`), and the rank `-1` surface snap is pinned on OVMP.
+
 ## Open
 
 - **Stale, corrected 2026-12-14.** This bullet used to read: "The home-base signs `50`/`52` (P1) and
@@ -328,11 +406,14 @@ the regression that pins it.
   production-frame observation in `## Findings (settled 2026-12-14)`: `T30`/`T31` burst exactly
   those four spawners through `op 60` once the score word exceeds 49, and they are not capture
   driven at all. What remain are only the visual items below.
-- The slope-aligned branch (`+0x25 & 1`) stays unported and unexercised: no shipped `Csac` type-11
-  record takes it.
-- No retail frame was captured for the signs themselves; the orientation evidence is the C, the
-  shipped record bytes and the screen pixels the port's `LevelScene.Render` submits, not a pixel
-  comparison against a real PS1 frame.
+- The slope-aligned branch (`+0x25 & 1`) stays unported, and the reason is now measured instead of
+  asserted: see `## Findings (settled 2026-12-15)`. All 1170 type-11 records the disc ships (85 `Csac`
+  templates, 1085 `Cact` actors across 15 archives) carry `0x00` at tACT `+0x25`, so no shipped frame
+  can take that arm; the alternate field set's own slope bit at `+0x44` does ship and is already
+  ported for the linked-base path (todo 231). Porting the default-set arm would need the
+  `func_80066F78` surface normal on the `Csac` spawn path, which `SpawnedCsacUnit` does not carry, and
+  no record could exercise it.
+- No retail frame was captured for the signs themselves, and this environment has no capture harness
+  for one: the orientation evidence is the C, the shipped record bytes and the screen pixels the
+  port's `LevelScene.Render` submits, not a pixel comparison against a real PS1 frame. Unverified.
 - Kai's playtest in `tools/FcMainMenu` remains open until the `Csac` type-11 fix is played.
-
-

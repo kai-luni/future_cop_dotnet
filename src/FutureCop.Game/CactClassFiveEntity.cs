@@ -24,12 +24,20 @@ namespace FutureCop.Game;
 /// registration of the <c>0x4000</c> flag (<c>:124-126</c>).
 /// </para>
 /// <para>
-/// Not part of this slice (recorded in <c>docs/todo/253-ground-object-residual-sites.md</c>): the
-/// type-26 field copies and lock-range randomization of <c>gSetupType26Entity.c:70-100</c>, the four
-/// mounted parts of <c>gInitType28Entity.c:56-84</c> (<c>gSpawnMountedPartChild</c>
-/// <c>80039418.c</c>), the class-5 message-7 activation, message-8 chase speed, the
-/// <c>gResolveRailMoverContact</c> contact scan, the <c>gStepIdleActorTurn</c> tail, the
-/// message-13 hit-point table and the message-3 draw.
+/// The tails retail runs after that shared setup are here too: the descriptor byte copies of
+/// <c>gSetupType26Entity.c:69-83</c> (<see cref="StateByte15F"/>..<see cref="StateByte167"/>) and the
+/// slot count of <c>gInitType28Entity.c:76</c> (<see cref="ChildSlotCount"/>). The remaining
+/// statements of the same two tails read block words no writer of the C initialises and are recorded
+/// as unportable in <c>docs/todo/253-ground-object-residual-sites.md</c>: the lock range
+/// <c>gSetupType26Entity.c:85-89</c> reads <c>+0xAA</c>, the <c>+0x158 = +0x10C</c> copy of
+/// <c>:80-82</c> and the mode clamp of <c>:96-102</c> read <c>+0x10C</c>/<c>+0x10E</c>, and the four
+/// mounted parts of <c>gInitType28Entity.c:56-75</c> need <c>gSpawnMountedPartChild</c>
+/// (<c>80039418.c</c>) and its kind-0x15 child.
+/// </para>
+/// <para>
+/// Still open for the same reason (recorded in the todo file): the class-5 message-7 activation,
+/// message-8 chase speed, the <c>gResolveRailMoverContact</c> contact scan, the
+/// <c>gStepIdleActorTurn</c> tail and the message-13 hit-point table.
 /// </para>
 /// </remarks>
 public sealed class CactClassFiveEntity : LiveEntity, ICsacNodeId, IGroundSurface, IEntityCommandTarget
@@ -169,10 +177,33 @@ public sealed class CactClassFiveEntity : LiveEntity, ICsacNodeId, IGroundSurfac
         // :123-126 (the gRegisterGroundObject of the flag word) runs in
         // CactClassFiveLoader.SpawnRecord once the record has its runtime id and its list entry.
 
-        if (record.Type == Type28EntityType)
+        if (record.Type == Type26EntityType)
         {
-            // gInitType28Entity.c:88: the type-28 setup clears the +0xA0 slot it inherited from the
-            // class-5 arm (*(u32 *)(arg1 + 0xA0) = 0), so the carrier never fires itself.
+            // gSetupType26Entity.c:69-83, the tail the type-26 setup runs after gHandleType5Entity
+            // (:68): the class-26 descriptor bytes of the spawn record (s0->def = tACT +0x00) land in
+            // the +0x15F..+0x167 state bytes. :69 (+0x15E = 0) and :75 (+0x162 = 0) write zero into a
+            // block that a fresh allocation holds, so the port has no field for them.
+            entity.StateByte15F = (byte)record.U8(0x48);                 // :74 def->f48
+            entity.StateByte160 = (byte)record.U8(0x4F);                 // :73 def->f4F
+            entity.StateByte163 = (byte)(record.U8(0x49) | 1);           // :76 def->f49 | 1
+            entity.StateByte164 = (byte)record.U8(0x4A);                 // :77 def->f4A
+            entity.StateByte165 = (byte)record.U8(0x4B);                 // :78 def->f4B
+            entity.StateByte166 = (byte)record.U8(0x4C);                 // :79 def->f4C
+            entity.StateByte167 = (byte)record.U8(0x4E);                 // :83 def->f4E
+            // :70 gSelectAnimationClip(+0xC8, 0, 1, 0) selects clip 0 of the track the class-5 arm
+            // already bound and selected for a non-type-5 record (gSetAnimClipTable with index 0,
+            // gInitRailMoverEntity.c:107-114), so it is the same call with the same arguments.
+            // :80-82 (+0x158 = +0x10C), :85-89 (the +0x15A lock range) and :96-102 (the +0x10C/+0x10E
+            // clamp) read block words this record never writes (see the class remarks and the todo).
+        }
+        else if (record.Type == Type28EntityType)
+        {
+            // gInitType28Entity.c:56-75 spawns one kind-0x15 child per present slot of the record's
+            // LSRa list (entries 3..6, gSpawnMountedPartChild, 80039418.c) - not ported. The tail
+            // itself only counts the four slots (:76 arg1[0x73] = i after the loop) and clears the
+            // +0xA0 slot it inherited from the class-5 arm (:88 *(u32 *)(arg1 + 0xA0) = 0), so the
+            // carrier never fires itself.
+            entity.ChildSlotCount = 4;
             entity.ArmyHandler = null;
         }
 
@@ -229,6 +260,45 @@ public sealed class CactClassFiveEntity : LiveEntity, ICsacNodeId, IGroundSurfac
 
     /// <summary>Activation sub-state at <c>obj +0x15A</c> (0 after the message-2 arm).</summary>
     public byte SubState15A { get; private set; }
+
+    /// <summary>
+    /// <c>obj +0x15F</c> of a type-26 record: the mode byte the setup copies from <c>tACT +0x48</c>
+    /// (<c>gSetupType26Entity.c:74</c>), the <c>def-&gt;f48</c> value the <c>jtbl_80010FAC</c> mode
+    /// switch of <c>:93</c> dispatches on.
+    /// </summary>
+    public byte StateByte15F { get; private set; }
+
+    /// <summary>
+    /// <c>obj +0x160</c> of a type-26 record: <c>tACT +0x4F</c> (<c>gSetupType26Entity.c:73</c>), the
+    /// byte whose bit 0 gates the <c>+0x10C</c> halving of the mode arm (<c>:97-99</c>).
+    /// </summary>
+    public byte StateByte160 { get; private set; }
+
+    /// <summary>
+    /// <c>obj +0x163</c> of a type-26 record: <c>tACT +0x49 | 1</c> (<c>gSetupType26Entity.c:76</c>).
+    /// The type-26 draw arm submits it as the frame value of <c>gSubmitModelWithUvOffset</c>
+    /// (<c>gHandleType26Entity.c:132</c>).
+    /// </summary>
+    public byte StateByte163 { get; private set; }
+
+    /// <summary><c>obj +0x164</c> of a type-26 record: <c>tACT +0x4A</c> (<c>gSetupType26Entity.c:77</c>).</summary>
+    public byte StateByte164 { get; private set; }
+
+    /// <summary><c>obj +0x165</c> of a type-26 record: <c>tACT +0x4B</c> (<c>gSetupType26Entity.c:78</c>).</summary>
+    public byte StateByte165 { get; private set; }
+
+    /// <summary><c>obj +0x166</c> of a type-26 record: <c>tACT +0x4C</c> (<c>gSetupType26Entity.c:79</c>).</summary>
+    public byte StateByte166 { get; private set; }
+
+    /// <summary><c>obj +0x167</c> of a type-26 record: <c>tACT +0x4E</c> (<c>gSetupType26Entity.c:83</c>).</summary>
+    public byte StateByte167 { get; private set; }
+
+    /// <summary>
+    /// <c>obj +0x73</c> of a type-28 record: the slot counter the mounted-part loop leaves behind,
+    /// i.e. the four slots it walked (<c>gInitType28Entity.c:60,76</c>). 0 for a type that never runs
+    /// that loop, whose block word no writer of the C sets.
+    /// </summary>
+    public byte ChildSlotCount { get; private set; }
 
     /// <summary>Four <c>{ kind, value }</c> command slots at <c>obj +0x0C</c>.</summary>
     public EntityCommandQueue? CommandQueue { get; set; }

@@ -23,6 +23,15 @@ public sealed class HoverEnemy
     public int F68;                     // +0x68 body height
     public short F6C;                   // +0x6C ground clearance << 4
     public int[] Dir = new int[3];      // +0x78 flight direction accumulator
+    /// <summary>
+    /// +0x84: speed word of the flight direction, the half of the gSolveLeadDirection pair that
+    /// goes with <see cref="Dir"/>. gInitHoverEnemy stores it once at spawn
+    /// (<c>obj-&gt;unk84 = obj-&gt;unkF4 &gt;&gt; 8</c>, 80032180.c:233) and nothing rewrites it
+    /// afterwards - not the hover tick and not the difficulty rescale of func_800331CC
+    /// (800331CC.c:167-176 scales <see cref="F4"/> only), which is why the word can differ from
+    /// the live <c>F4 &gt;&gt; 8</c> of a Sky Captain.
+    /// </summary>
+    public int F84;
     public int F8C;                     // +0x8C last hit block id (kill credit)
     public int F98;                     // +0x98 death script pointer
     public uint FA0;                    // +0xA0 attack scheduler word
@@ -150,6 +159,7 @@ public static class HoverEnemyInit
             o.F112 = (short)record.U16(0x42);
             o.F8 = (short)record.U16(0x44);
             o.F4 = ((short)record.U16(0x46) << 12) / 300;
+            o.F84 = o.F4 >> 8;                          // 80032180.c:233 obj->unk84 = obj->unkF4 >> 8
 
             // Placement (80032180.c:235-257)
             if ((fb & 8) != 0)

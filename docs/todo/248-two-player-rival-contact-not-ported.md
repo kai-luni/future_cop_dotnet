@@ -111,39 +111,81 @@ solo path unchanged.
   (PrecinctAssaultFrontEnd.cs:199) is driven from the one-player setup path only
   (MenuFlow.cs:210). With two players the port therefore always runs unk5C == 1, where retail mirrors
   nothing either, so no shipped session loses a hit. See `## Open` for the remaining work.
+  Package 1218 correction: the co-operative selector of docs/todo/270 is ported now
+  (`PrecinctAssaultFrontEnd.SelectCrimeWar2P` stores players 2 / split 0 and MenuFlow dispatches it),
+  so a production session with unk5C == 0 exists in the front end; the mirror itself is ported in
+  `## Implementation` and no level start consumes that session yet (`## Open`).
 
 ## Status
 
-OPEN - one item remains unported: the func_80058378 mirror of the damage to the other player
-(gApplyPlayerHitDamage.c:99-109). It cannot fire in any session the port can enter (proof in
-`## Resolution` and `## Implementation`), so no ported behaviour is wrong today, but the code is
-absent and becomes live as soon as the Crime War co-operative entry (docs/todo/270) stores players 2
-/ split 0. Everything else the todo asked for is delivered (package 1216) and re-proven here.
+OPEN - the func_80058378 mirror of the damage to the other player is ported and proven against the
+C (package 1218); the single item left is reachability from a locally played session (`## Open`),
+which waits on the Crime War level start of docs/todo/270. Everything else the todo asked for is
+delivered (package 1216) and unchanged here.
 
 ## Implementation
 
-- Package 1217: decided from the C and the port wiring that the mirror stays out of
-  `PlayerUnit.ApplyHit` for now. The gate word is 1 in the only two-player session the host reaches
-  (menu -> `LevelScene.EnableFiring(session)` -> `EnableSecondPlayer`, Precinct Assault 2P, split 1),
-  and retail mirrors nothing there either; a mirror implemented without that gate would damage
-  player 2 in Precinct Assault, which retail does not do. No production code changed.
-- The settlement is pinned by `MechContactTests.ShippedTwoPlayerSessionDoesNotMirrorDamage`: it takes
-  the production selector (`PrecinctAssaultFrontEnd.SelectPrecinctAssault2P`, real session), runs
-  `EnableFiring(session)` + `EnableSecondPlayer()` in the MenuFlow order, lands a hit on player 1
-  through `PlayerUnit.ApplyHit` and asserts player 2's health is unchanged. Asserting players 2 /
-  split 1 from the selector keeps the gate value itself under test; an unconditional mirror turns the
-  fact red. Measured: with a temporary unconditional mirror appended to `PlayerUnit.ApplyHit` (a
-  static sibling list, restored byte-identically) the filtered run is 1 failed / 59 passed; at head
-  it is 60 passed / 0 failed / 0 skipped.
+- Package 1217 (superseded by the package 1218 entry below): decided from the C and the port wiring
+  that the mirror stays out of `PlayerUnit.ApplyHit`. The gate word is 1 in the only two-player
+  session the host reached then (menu -> `LevelScene.EnableFiring(session)` -> `EnableSecondPlayer`,
+  Precinct Assault 2P, split 1), and retail mirrors nothing there either. No production code changed.
+- The gate value itself stays under test in `MechContactTests.ShippedTwoPlayerSessionDoesNotMirrorDamage`:
+  the production selector (`PrecinctAssaultFrontEnd.SelectPrecinctAssault2P`, real session), then
+  `EnableFiring(session)` + `EnableSecondPlayer()` in the MenuFlow order, a hit on player 1 through
+  `PlayerUnit.ApplyHit` and player 2's health unchanged.
+- Package 1218, the mirror. `src/FutureCop.Game/PlayerUnit.cs` `ApplyHit` ends with func_80058378:99-109:
+  with `gPlayerCount >= 2` and `gGameSession->unk5C == 0` it runs the func_80058210 health path on the
+  other D_8009FA58 entry (skipping the index equal to the damaged unit's info +0xC1 and a null slot,
+  the amount unscaled). The C calls func_80058210 rather than :78, so the partner takes no damaged bit,
+  no source word and no damage script - the golden carries f1 == 0 and s1 == 0 for exactly that.
+  `CoOpSharing` (the func_8002FC90:135-140 gate that already holds the same two words) is the gate and
+  `PlayerUnitHooks.PlayerEntities` is D_8009FA58; a unit without either keeps the old behaviour.
+- Carrier and wiring: `LevelScene.AttachWalker` and `LevelScene.EnableSecondPlayer` hand both units
+  `_playerEntitySlots` and `() => new CoOpSharing(_walkerWorld.Players, _sharedResupplyGaugesBlocked)`,
+  i.e. D_8009FA0C and the +0x5C word that already halves player-damage shake (LevelScene.cs:479-481,
+  :551). Both hooks resolve late, so P1's unit sees the second slot as soon as it exists.
+- C vectors: `tests/host/mech/mech_harness.c` gains the `HITMIRROR` kind, which calls the unchanged
+  func_80058378 once on player 0 of two func_800516A0/func_80013BD8 entities (health/max 100) with
+  gPlayerCount, gGameSession->unk5C, gPlayerInvulnerable[1] and info +0x326 from the case.
+  `tests/host/mech/mech-contact.cases` holds the nine rows and
+  `tests/host/mech/regen_contact_vectors.sh` prints them into `tests/golden/mech-contact.vectors`
+  (48-56): the mirror on, off for split 1 and for one player, an overkill where only the owner keeps
+  the source word, amount 0 and a negative amount, the partner's two health gates, and the 0x1C2
+  gauge clamp with both sides at 450.
+- Tests: `MechContactTests.HitDamageMirrorsToTheOtherPlayer` replays the nine rows through
+  `PlayerUnit.ApplyHit`; `CoOpSessionMirrorsTheDamageToThePartner` starts the production co-operative
+  session (players 2 / split 0 from `SelectCrimeWar2P`), runs `EnableFiring(session)` +
+  `EnableSecondPlayer` in the MenuFlow order and shows a hit on either slot reaching the other with no
+  damaged bit and no source word on the partner. `VectorFileCoversBothFormsAndBothPartRecords` also
+  asserts the mirror rows cover the open gate, both closed gates, an overkill and both partner gates.
+- `tests/FutureCop.Assets.Tests/GaugeEdgeCueTests.cs` `CreateSplitScene` now hands `EnableFiring` the
+  shipped two-player session (players 2 / split 1, gSelectPrecinctAssault2P.c:51-52) instead of no
+  session, which is the mode its two P2-hit facts model. With no session the scene word was 0 and the
+  new mirror moved P1's gauge (measured 2 failed before the change, 0 after).
+
+Mutations, filter `--filter "FullyQualifiedName~MechContactTests|FullyQualifiedName~GaugeEdgeCueTests"`,
+75 passed / 0 failed / 0 skipped at head; after each mutation the file was restored byte-identically
+(`sha256sum src/FutureCop.Game/PlayerUnit.cs` = `76adfa23...d43169bf` before and after), rebuilt without
+`--no-build` and re-run green (75 / 0 / 0):
+
+| mutation | result |
+| --- | --- |
+| mirror block of `ApplyHit` deleted (package 1216 behaviour) | 4 failed / 71 passed |
+| `SlotC1 != i` dropped from the mirror loop (both slots damaged) | 6 failed / 69 passed |
+| `SharedGaugesBlocked: false` -> `true` (gate inverted) | 8 failed / 67 passed |
+
+C harness at this head: `MECH_VECTORS=tests/golden/mech-contact.vectors bash
+tests/host/mech/mech_test.sh` (compare mode) prints `mech: all 27 vectors PASS` (18 CONTACT, 9
+HITMIRROR) with 74 units built retail-identical by the matching gate, exit 0.
+
+Suites at this head (retail disc): Assets `5235 passed / 0 failed / 0 skipped`, exit 0; Gpu
+`144 / 0 / 0`, exit 0.
 
 ## Open
 
-- func_80058378:99-109: with `gPlayerCount >= 2` and `gGameSession->unk5C == 0`, an amount applied by
-  `PlayerUnit.ApplyHit` must also run func_80058210 on the other D_8009FA58 entry - skipping the
-  index that equals the damaged unit's info +0xC1 and a null slot, with the amount unscaled.
-- Precondition: the two-player co-operative entry of docs/todo/270 must exist first; until then the
-  port has no session with split 0 and no production path can reach the mirror.
-- The carrier does not exist yet either: `PlayerUnit` keeps no reference to its sibling, so the
-  sibling list (D_8009FA58 = `LevelScene._playerEntitySlots`) and the gate word (+0x5C =
-  `LevelScene._sharedResupplyGaugesBlocked`) have to be handed in from `LevelScene`. That file is
-  outside the paths of this task and was not edited.
+- Reachability: no session `MenuFlow` starts stores split 0 yet - the co-operative handoff of
+  docs/todo/270 ends at the player setup and no Crime War level start exists (that todo keeps it
+  open) - so a locally played level never opens the gate. `LevelScene` carries the word now, so the
+  mirror goes live as soon as such a scene starts; the proof here uses the real front-end session and
+  the real `EnableFiring`/`EnableSecondPlayer` wiring, which is the closest production seam at this
+  base.

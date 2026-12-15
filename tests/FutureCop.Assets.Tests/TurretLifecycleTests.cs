@@ -92,8 +92,21 @@ public sealed class TurretLifecycleTests
         Assert.True(RenderAt(scene, turret, linked, camera) > gone);
     }
 
+    /// <summary>
+    /// Todo 36: the record-85 enable arrives through the purchase input of the running frame, not
+    /// through a direct spawner call. CONFT sign 152 (a type-14 pad with selector 1 value 1 that
+    /// starts enabled) carries the pool's 0x147 block: a contacting entity other than player 12 gets
+    /// entity command 0x7A arg 1 to tag 149 (gInterpretEntityScript.c:379-384, gSendCommandByTag).
+    /// Message 6 of that pad consumes the pair in a later frame
+    /// (gProcessTriggerEntityCommands.c:65-78), clears its tACT +0x28 bit 0x10 and runs its slot-2
+    /// script, which hands 0x7A to pad 153. Pad 153's slot-2 script runs the pool's 0x1B2 block - the
+    /// tail of pad 149's slot-0 block - and sends spawner command 0x46 arg 1 to record 85
+    /// (gInterpretEntityScript.c:395-397 -> gApplySpawnerCommandById -> case 0x46 of
+    /// gApplyRegisteredSpawnerCommand.c:47-56), which clears the pause bit and the timer, so the next
+    /// drain of gUpdateRegisteredSpawners.c:70-76 spawns the turret through the timer branch (mode 1).
+    /// </summary>
     [ConftFact]
-    public void PurchaseTurretStaysGoneUntilTheRetailEnableCommandThenRebuilds()
+    public void PurchaseInputOnTheConftSignEnablesTheRecord85TurretAndItRebuilds()
     {
         var scene = FreshScene(out var spawner);
         var slot = Slot(spawner, PurchaseTurret);
@@ -107,53 +120,111 @@ public sealed class TurretLifecycleTests
         Assert.Empty(spawner.SpawnedUnits.Where(u => u.RecordId == PurchaseTurret));
         Assert.Equal(7500, slot.Timer);
 
-        // CONFT script 1450: spawner command 0x46 (set enabled) with arg 1 on record 85 clears the
-        // pause bit and zeroes the timer (gApplyRegisteredSpawnerCommand.c case 0x46), so the
-        // next drain spawns through the timer branch (mode 1).
-        Assert.True(spawner.ApplyCommandById(PurchaseTurret, CsacUnitSpawner.CommandSetEnabled, 1));
+        // The sign that carries the enable and the two compound pads it hands the 0x7A to (149 and
+        // 153, both authored on player entity 16). Only the sign starts open (tACT +0x28 bit 0x10).
+        var pads = scene.PurchasePads!;
+        var sign = pads.FindPad(152)!;
+        var compound = pads.FindPad(149)!;
+        var inner = pads.FindPad(153)!;
+        Assert.Equal(PurchasePadKind.TriggerAttachment, sign.Kind);
+        Assert.True(sign.IsEnabled);
+        Assert.False(compound.IsEnabled);
+        Assert.False(inner.IsEnabled);
+
+        // P1 stands clear of every pad box but close enough that the cull keeps the pads in
+        // D_800A8F90, the table whose message 6 consumes the queued 0x7A
+        // (gDispatchTriggerAttachmentEntity.c:123-126). P2 is registered in D_8009FA58[1] on the sign
+        // and presses L1 with his own pad word (gWeaponSlotInput.c:61-65).
+        scene.EnableObjectives();
+        scene.SkyCaptain!.Drone!.Ai.TickTimer = 600;
+        var p1Body = scene.Walker!;
+        (p1Body.X, p1Body.Y, p1Body.Z) = (sign.WorldX - 0x8000, 0, sign.WorldZ);
+        scene.AttachWalker(p1Body);
+        scene.AttachSecondPlayer(new MechBody { X = sign.WorldX, Y = sign.WorldY, Z = sign.WorldZ, Form = 0 }, 16);
+        var score = scene.Objectives!.Score.Score;
+        scene.SecondHeldPadWord = TranslatedPadWord(PadButtons.L1);
+        for (int frame = 0; frame < 16 && spawner.SpawnedUnits.All(u => u.RecordId != PurchaseTurret); frame++)
+        {
+            score[0] = 500;                                                       // the sign's score gates
+            score[1] = 500;
+            scene.AdvanceSoloFrame(FrameTicks, 0, 0, AnalogPad.Digital);
+        }
+
+        // The sign consumed P2's press edge; both hops of the chain then ran through the frame, and
+        // the spawner command of the last one unpaused 85.
+        Assert.True(sign.LastFire is { Triggered: true });
+        Assert.True(compound.IsEnabled);
+        Assert.True(inner.IsEnabled);
         Assert.Equal(0, slot.Flags & 1);
-        Assert.Equal(0, slot.Timer);
-        scene.AdvanceSoloFrame(FrameTicks, 0, 0, AnalogPad.Digital);
         var turret = spawner.SpawnedUnits.Single(u => u.RecordId == PurchaseTurret);
         Assert.Equal(1, turret.SpawnMode);
+        Assert.Equal(500, turret.Health);
+
+        // While the unit is alive the drain gate (sub->unk16 < sub->unk0E) holds the timer, which the
+        // 0x46 command zeroed: one drain has passed since it spawned.
         int pausedTimer = slot.Timer;
         Assert.Equal(slot.RespawnDelay - FrameTicks, pausedTimer);
+        for (int i = 0; i < 100; i++) scene.AdvanceSoloFrame(FrameTicks, 0, 0, AnalogPad.Digital);
+        Assert.Equal(pausedTimer, slot.Timer);
+        scene.SecondHeldPadWord = 0;
 
+        // Retail: the type-11 shell's health is the gun's (gHandleLinkedPropEntity.c case 14 syncs
+        // +0x1C into +0x104), so both retire in one deferred pass and the sweep frees both.
         var linked = turret.LinkedTurret!;
-        var (walker, camera, alive) = AimAndRender(scene, turret, linked);
+        var world = scene.Entities!;
+        var camera = new LevelCamera(0.0, 20.0, 0x1200);
+        RestoreStance(scene.Walker!, turret, linked);
+        scene.Walker!.Angle = 0;
         FireUntilDead(scene, turret, linked);
         Assert.True(turret.Health < 0);
-        scene.AdvanceSoloFrame(FrameTicks, 0, 0, AnalogPad.Digital);
-        Assert.Equal(0, turret.RuntimeId);
-        Assert.Equal(0, slot.TotalSpawned);
+        Assert.True(turret.RuntimeId > 0);                                        // message 4 is deferred
+
+        // Standing and destroyed frames of the same location, one deferred pass apart: the drop is
+        // exactly the two QueueModel submissions of this unit under this view (PlacedMatrix,
+        // LevelScene.cs), so shell and gun both leave the draw list.
+        scene.Render(camera);
+        int alive = scene.SpawnedCsacUnitPrimitives;
+        world.ProcessDeferredUpdates();                                           // gProcessDeferredEntityUpdates.c:54-60
+        world.SweepRetired();
+        Assert.Equal(0, turret.RuntimeId);                                        // gRetireEntity :59
+        Assert.DoesNotContain(turret, scene.Entities!.Units);                     // gSweepRetiredEntities
+        Assert.False(scene.ObjectRegistry.LiveObjects.Entries.Any(e => e.Id == turret.Id));
+        Assert.Equal(0, slot.TotalSpawned);                                       // gRecordSpawnedUnitRetirement
         Assert.Equal(0, slot.Flags & 1);                                          // stays enabled
+        scene.Render(camera);
+        Assert.Equal(TurretPrimitives(scene, linked), alive - scene.SpawnedCsacUnitPrimitives);
 
-        // Shell and gun are both gone from the draw list: the drop equals the two QueueModel
-        // submissions of this unit under the same view (PlacedMatrix, LevelScene.cs).
-        int dead = RenderAt(scene, turret, linked, camera);
-        Assert.Equal(TurretPrimitives(scene, linked), alive - dead);
-        Assert.True(dead < alive);
-
-        // The slot stays enabled after the kill, so the replacement comes from the timer
-        // (timer / dt + 1 drains, see the start-turret test).
-        Assert.Equal(pausedTimer - FrameTicks, slot.Timer);   // one drain since the sweep
-        int expectedFrames = slot.Timer / FrameTicks + 1;
-        for (int i = 2; i < expectedFrames; i++)
+        // The slot stays enabled after the kill, so the replacement comes from the timer: the drain
+        // that takes tSAC +0x14 below 0 spawns (gUpdateRegisteredSpawners.c:70-76).
+        int drainsToSpawn = slot.Timer / FrameTicks + 1;
+        for (int i = 0; i < drainsToSpawn - 1; i++)
         {
             scene.AdvanceSoloFrame(FrameTicks, 0, 0, AnalogPad.Digital);
             Assert.Equal(0, slot.TotalSpawned);
         }
-        // Still gone on the eve of the replacement, rendered from the same stance.
-        int gone = RenderAt(scene, turret, linked, camera);
-        Assert.Equal(0, slot.TotalSpawned);
         scene.AdvanceSoloFrame(FrameTicks, 0, 0, AnalogPad.Digital);
         Assert.Equal(1, slot.TotalSpawned);
         var replacement = spawner.SpawnedUnits.Single(u => u.RecordId == PurchaseTurret && u.RuntimeId > 0);
         Assert.Equal(500, replacement.Health);
+        Assert.Equal((linked.BasePose.Tx, linked.BasePose.Ty, linked.BasePose.Tz),
+            (replacement.LinkedTurret!.BasePose.Tx, replacement.LinkedTurret.BasePose.Ty, replacement.LinkedTurret.BasePose.Tz));
 
-        // Rebuilt: shell and gun are submitted again.
-        int rebuilt = RenderAt(scene, turret, linked, camera);
-        Assert.Equal(TurretPrimitives(scene, replacement.LinkedTurret!), rebuilt - gone);
+        // Rebuilt: shell and gun are submitted again, and removing this unit drops exactly that pair
+        // from the same frame's draw pass. One frame first: message 6 of gHandleType11EntityMessages
+        // is what commits the new base's frame (gInitType11Entity.c:171-186), so the spawn frame
+        // itself does not draw it yet.
+        scene.AdvanceSoloFrame(FrameTicks, 0, 0, AnalogPad.Digital);
+        RestoreStance(scene.Walker!, turret, linked);
+        scene.Walker!.Angle = 0;
+        scene.Render(camera);
+        int rebuilt = scene.SpawnedCsacUnitPrimitives;
+        // Its own placement, not the retired turret's: the gun tracks the walker (gTickLinkedProp), so
+        // the faces the view keeps are a function of the pose this instance carries.
+        int rebuiltPrims = TurretPrimitives(scene, replacement.LinkedTurret!);
+        LiveEntity.Retire(replacement, world);                                    // the call message 4 ends in
+        world.SweepRetired();
+        scene.Render(camera);
+        Assert.Equal(rebuiltPrims, rebuilt - scene.SpawnedCsacUnitPrimitives);
     }
 
     /// <summary>
@@ -267,6 +338,18 @@ public sealed class TurretLifecycleTests
     private static CsacSpawnerSlot Slot(CsacUnitSpawner spawner, int recordId) =>
         spawner.Slots.Single(s => s.Record.Id == recordId);
 
+    /// <summary>
+    /// The translated pad word the live host feeds <see cref="LevelScene"/>: RefreshPadWords maps the
+    /// raw button set through the CONFT.MIS mapping and TranslatePadButtons (func_800576A8) produces
+    /// the word gWeaponSlotInput decodes; PadButtons.L1 lands on <see cref="WeaponInput.SpecialMask"/>.
+    /// </summary>
+    private static uint TranslatedPadWord(PadButtons buttons)
+    {
+        var words = new uint[2];
+        MechInput.RefreshPadWords(words, buttons, PadMapping.Default);
+        return MechInput.TranslatePadButtons(words[0], players: 1, words[1]);
+    }
+
     private static SpawnedCsacUnit WaitForUnit(LevelScene scene, int recordId)
     {
         var spawner = scene.CsacSpawner!;
@@ -328,9 +411,10 @@ public sealed class TurretLifecycleTests
             // Every locomotion step snaps the placed walker to the ground and turns it, so the
             // stance is restored before each trigger frame. The walker also stands in the gun's own
             // fire for the whole engagement: with the load-scaled speed pair (def + 0x12 = 27, see
-            // docs/todo/254) one 19456-unit flight takes eleven frames instead of the two of the raw
-            // file word, so the 21 hits of this loop outlast the player's health bar. This helper
-            // covers the turret's retirement, not player survival, so the health bar is refilled.
+            // gScaleDefinitionSubrecordFields.c:33) one 19456-unit flight takes eleven frames
+            // instead of the two of the raw file word, so the 21 hits of this loop outlast the
+            // player's health bar. This helper covers the turret's retirement, not player survival,
+            // so the health bar is refilled.
             RestoreStance(scene.Walker!, turret, linked);
             if (scene.PlayerUnit is { } player) player.Health = player.MaxHealth;
             scene.HeldPadWord = Fire;

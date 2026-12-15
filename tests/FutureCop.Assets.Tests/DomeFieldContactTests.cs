@@ -1,3 +1,4 @@
+using FutureCop.Assets;
 using FutureCop.Game;
 using FutureCop.Game.Mech;
 using FutureCop.View;
@@ -265,13 +266,243 @@ public sealed class DomeFieldContactTests
 
     /// <summary>
     /// :370-376 - the armed-lobe sprite of gTakeArmedLobePoint (func_8005CED4) and its
-    /// gCreateRibbonBeam. The branch is gated on bit 4 of the block's flags, and
+    /// gCreateRibbonBeam. The branch is gated on bit 2 of the block's flags, and
     /// gWeaponEffectUpdate.c:82-88 only sets that bit while the dome slot's <c>+0x8A</c> reserve word
     /// is positive - the word gResetPlayerWeaponLoadout.c fills from the record's second ammunition
-    /// half. Every kind-13 record of the five retail Precinct Assault missions carries an empty one,
-    /// so the gate of the shipped dome never opens: the port records the condition instead of drawing
-    /// a path retail never reaches. A record with a firing second half would wake the sprite, the
-    /// 1000-damage branch of :353-355 and the mesh's cleared +0x18 bit 2 in one step.
+    /// half. Every kind-13 record of the five retail Precinct Assault missions carries an empty one
+    /// (<see cref="NoShippedKind13RecordOpensTheArmedLobeSpriteGate"/>), so the shipped dome runs the
+    /// spent state: no sprite, the 1-in-8 0x12C draw of :356-361 instead of the fixed 1000 of :353-354
+    /// and the -0x10 kick of :345. The generators are pinned so both branches are distinguishable.
+    /// </summary>
+    [ConftFact]
+    public void ArmedLobeSpriteGateStaysShutForTheShippedDome()
+    {
+        var scene = NewScene(out var weapons, out var walker);
+        weapons.Equip(new byte[] { 0x05, 1, 0 });
+        // (rand & 7) == 7 arms every lobe that steps (:94) and gives the 0x12C branch of :358 its draw.
+        weapons.Random = () => 7u;
+        Assert.Equal(0, weapons.Slots.Reserve[0]);      // the shipped second half
+        // A kind-2 candidate: :352 selects the 1000/0x12C split for it, a kind-5 one would take the
+        // block's base word in both states and prove nothing.
+        var target = new DomeCandidate(9410, walker.X + 0x1000, walker.Y, walker.Z, kind: 2);
+        scene.Entities!.Spawn(target);
+
+        scene.AdvanceSoloFrame(RetailClock.TicksPerFrame, 1, WeaponInput.PrimaryMask, AnalogPad.Digital);
+        var block = weapons.DomePool.Find(weapons.Slots)!;
+        Assert.True(block.Active);
+        Assert.False(block.Armed);                     // :85-88 with a spent reserve
+
+        int hitFrame = -1;
+        for (int f = 0; f < 40 && hitFrame < 0; f++)
+        {
+            scene.AdvanceSoloFrame(RetailClock.TicksPerFrame, 1, 0, AnalogPad.Digital);
+            Assert.DoesNotContain(weapons.BeamPrimitives.OfType<RibbonBeam>(),
+                arc => arc.Params == BeamGeometry.ArmedLobeParams);
+            Assert.False(block.Armed);
+            if (target.Hits.Count > 0) hitFrame = f;
+        }
+        Assert.True(hitFrame >= 0, "the shipped dome never contacted its candidate");
+        Assert.Equal(-0x10, block.RadiusVelocity);     // :345, the spent kick
+        Assert.All(target.Hits, hit => Assert.Equal(0x12C, hit.Damage));   // :356-361, never 1000
+    }
+
+    /// <summary>
+    /// The armed state of gWeaponEffectUpdate.c:82-88 and the four branches it selects
+    /// (gUpdateDomeFieldEffect.c:327-331, :341-346, :350-376). No shipped record reaches it - the test
+    /// supplies the reserve word the loadout reset would copy from a record with a firing second half -
+    /// so the sprite, the 1000 damage word, the -0x50 kick and the cleared mesh bit are pinned here.
+    /// The generators are pinned: every lobe that steps is armed (:94) and each step is 70 ticks
+    /// (<c>(rand &amp; 0x7F) + 0x3F</c> of :57-58).
+    /// </summary>
+    [ConftFact]
+    public void ArmedLobeSpriteDrawsFromTheFieldToTheContact()
+    {
+        var scene = NewScene(out var weapons, out var walker);
+        weapons.Equip(new byte[] { 0x05, 1, 0 });
+        weapons.Random = () => 7u;
+        // gWeaponEffectUpdate.c:78-88: *(s16 *)((u8 *)obj->data + slot * 2 + 0x8A) - the reserve
+        // counter of the dome slot, i.e. the record's second ammunition half. A positive word arms
+        // the block on the next press and clears bit 2 of the dome mesh.
+        weapons.Slots.Reserve[0] = 9999;
+        var front = new DomeCandidate(9411, walker.X + 0x1000, walker.Y, walker.Z, kind: 2);
+        var second = new DomeCandidate(9412, walker.X + 0x1100, walker.Y, walker.Z, kind: 2);
+        // Behind the owner: the facing test of :327-331 is skipped while the mesh bit is clear, so
+        // the armed field contacts it where the spent one does not.
+        var behind = new DomeCandidate(9413, walker.X - 0x1000, walker.Y, walker.Z, kind: 2);
+        foreach (var candidate in new[] { front, second, behind }) scene.Entities!.Spawn(candidate);
+
+        scene.AdvanceSoloFrame(RetailClock.TicksPerFrame, 1, WeaponInput.PrimaryMask, AnalogPad.Digital);
+        var block = weapons.DomePool.Find(weapons.Slots)!;
+        Assert.True(block.Active);
+        Assert.True(block.Armed);                      // :82-84 with a positive reserve word
+
+        // The first field update after the press steps all twelve lobes and the pinned draw arms every
+        // one of them (:94). The check block then hands the first candidate that reaches it one ribbon
+        // per armed lobe: :375 `goto send` skips the <c>notified = 0</c> of :377, so the branch runs
+        // again until no lobe is left or the facing test rejects it. The twelve fresh lobes share the
+        // gResetMotionState direction, so their points coincide.
+        scene.AdvanceSoloFrame(RetailClock.TicksPerFrame, 1, 0, AnalogPad.Digital);
+        var sprites = weapons.BeamPrimitives.OfType<RibbonBeam>()
+            .Where(arc => arc.Params == BeamGeometry.ArmedLobeParams).ToArray();
+        Assert.Equal(12, sprites.Length);
+        var frontCentre = (front.Coord!.Value.X, front.Coord.Value.Y, front.Coord.Value.Z);
+        // The same frame stepped the twelve lobe arcs, whose last tips are the fresh lobe directions of
+        // the step (:82-91). The sprite takes the stored direction of an armed lobe, so its point is
+        // the tip of that lobe's arc (gTakeArmedLobePoint.c:58-73 with :58's scale and :71-73's centre
+        // are the same arithmetic).
+        var lobeTips = weapons.BeamPrimitives.OfType<RibbonBeam>()
+            .Where(arc => arc.Params == BeamGeometry.LobeArcParams).Select(arc => arc.End).Distinct().ToArray();
+        var lobeTip = Assert.Single(lobeTips);
+        foreach (var sprite in sprites)
+        {
+            // :372-374: 0x20 segments, colour 0x7F/0x7F/0xFF, divisor 0x2AA, 0x4000/-0x3000 and both
+            // node half widths 0x18.
+            Assert.Equal(0x20, sprite.Params.Segments);
+            Assert.Equal((0x7F, 0x7F, 0xFF), (sprite.Params.R, sprite.Params.G, sprite.Params.B));
+            Assert.Equal(0x2AA, sprite.Params.Divisor);
+            Assert.Equal((0x4000, -0x3000), (sprite.Params.Arg9, sprite.Params.Arg10));
+            Assert.Equal((0x18, 0x18), (sprite.Params.StartWidth, sprite.Params.EndWidth));
+            Assert.Equal(0x21, sprite.Rings.Count);    // 0x20 segments + 1
+            Assert.Equal(frontCentre, sprite.End);
+            Assert.Equal(lobeTip, sprite.Start);
+        }
+        Assert.True(block.Radius > 0);
+        // The later candidates of the frame get none: the twelve armed bits are spent.
+        Assert.DoesNotContain(sprites, arc =>
+            arc.End == (second.Coord!.Value.X, second.Coord.Value.Y, second.Coord.Value.Z)
+            || arc.End == (behind.Coord!.Value.X, behind.Coord.Value.Y, behind.Coord.Value.Z));
+
+        // The armed branches of the damage word and the spring, and the cleared facing gate.
+        int perFrame = 0, hitFrame = -1;
+        for (int f = 0; f < 40; f++)
+        {
+            scene.AdvanceSoloFrame(RetailClock.TicksPerFrame, 1, 0, AnalogPad.Digital);
+            perFrame = Math.Max(perFrame, weapons.BeamPrimitives.OfType<RibbonBeam>()
+                .Count(arc => arc.Params == BeamGeometry.ArmedLobeParams));
+            if (hitFrame < 0 && front.Hits.Count > 0) hitFrame = f;
+        }
+        Assert.True(perFrame <= 12, $"{perFrame} armed-lobe sprites in one frame");   // twelve lobes
+        Assert.True(hitFrame >= 0, "the armed dome never contacted its front candidate");
+        Assert.All(front.Hits.Concat(second.Hits).Concat(behind.Hits),
+            hit => Assert.Equal(1000, hit.Damage));    // :353-354, the armed branch
+        Assert.NotEmpty(behind.Hits);                  // :327-331 skipped while the mesh bit is clear
+    }
+
+    /// <summary>
+    /// The <c>goto check</c> of gUpdateDomeFieldEffect.c:348: a candidate the narrow phase of
+    /// :332-340 rejects still reaches the check block of :369-377, so the armed-lobe sprite fires for
+    /// it as well and :375 <c>goto send</c> then delivers the message. The candidate sits inside the
+    /// broad phase (<c>unk4E * 16</c> of :314) but outside the narrow one of the launch frame, where
+    /// the field radius v48 is still zero.
+    /// </summary>
+    [ConftFact]
+    public void ArmedLobeSpriteFiresForACandidateTheNarrowPhaseRejects()
+    {
+        var scene = NewScene(out var weapons, out var walker);
+        weapons.Equip(new byte[] { 0x05, 1, 0 });
+        weapons.Random = () => 7u;
+        weapons.Slots.Reserve[0] = 9999;
+        var outside = new DomeCandidate(9414, walker.X + 0x4600, walker.Y, walker.Z, kind: 2);
+        scene.Entities!.Spawn(outside);
+
+        scene.AdvanceSoloFrame(RetailClock.TicksPerFrame, 1, WeaponInput.PrimaryMask, AnalogPad.Digital);
+        var block = weapons.DomePool.Find(weapons.Slots)!;
+        Assert.True(block.Armed);
+        Assert.Equal(0, block.Radius);                 // :385-388, the unarmed field of the press
+
+        // :314 vs :332-340 with v48 = 0 (scale 0, twice 0): the broad phase keeps the candidate and
+        // the narrow phase rejects it.
+        long dx = unchecked(outside.Coord!.Value.X - walker.X);
+        long dy = unchecked(outside.Coord.Value.Y - (walker.Y + 0x1000));
+        long dz = unchecked(outside.Coord.Value.Z - walker.Z);
+        Assert.True(Math.Abs(dx) < block.ContactLimit * 16);
+        int dist = (int)(((dx >> 4) * (dx >> 4)) >> 12) + (int)(((dy >> 4) * (dy >> 4)) >> 12)
+            + (int)(((dz >> 4) * (dz >> 4)) >> 12);
+        int threshold = (0x400 * 0x400) >> 12;         // (candidate radius + 0) * candidate radius
+        Assert.True(dist >= threshold, $"distance {dist} of {threshold} did not miss the narrow phase");
+
+        scene.AdvanceSoloFrame(RetailClock.TicksPerFrame, 1, 0, AnalogPad.Digital);
+        Assert.NotEmpty(weapons.BeamPrimitives.OfType<RibbonBeam>()
+            .Where(arc => arc.Params == BeamGeometry.ArmedLobeParams));
+        Assert.NotEmpty(outside.Hits);                 // :375 goto send
+    }
+
+    /// <summary>
+    /// The facing test of gTakeArmedLobePoint.c:64-66 measures the candidate's instance origin
+    /// <c>+0x50/+0x54/+0x58</c>, not the <c>+0x5C</c> collision centre the narrow phase of
+    /// gUpdateDomeFieldEffect.c:315-317 reads. The candidates here carry the pose a model instance
+    /// with a non-zero frame centre binds (<see cref="CollisionCoord.FromModel"/>), so origin and
+    /// centre sit apart and the two readings disagree: the one whose origin is behind the owner is
+    /// rejected although its centre is in front, and the one whose origin is in front is accepted
+    /// although its centre is behind. Both sit at 0x4600 from the field centre, outside the narrow
+    /// phase of the first field update, so each reaches the check block through the
+    /// <c>goto check</c> of :348.
+    /// </summary>
+    [ConftFact]
+    public void ArmedLobeFacingTestMeasuresTheOriginNotTheCollisionCentre()
+    {
+        var model = new MisFile(LevelSceneRetirementTests.FindMission()!).Models
+            .First(m => m.FrameBounds.Count > 0);
+
+        // Walker faces +x (NewScene), the lobe offset a fresh lobe of :58-62 points along it.
+        var rejected = RunArmedField(model, originOffset: -0x2000, centreOffset: 0x4600);
+        Assert.Empty(ArmedSprites(rejected.Weapons));        // :64-69 rejects the point
+        Assert.Empty(rejected.Candidate.Hits);                // and :377 keeps the message back
+
+        var accepted = RunArmedField(model, originOffset: 0x2000, centreOffset: -0x4600);
+        var sprites = ArmedSprites(accepted.Weapons);
+        Assert.Equal(12, sprites.Length);                     // one per armed lobe, as in :370-376
+        Assert.NotEmpty(accepted.Candidate.Hits);             // :375 goto send
+        // The far end stays the candidate's attached +0x5C centre (gAllocAttachedEffectNode,
+        // :373), which is the record the facing test no longer measures.
+        var centre = (accepted.Candidate.Coord!.Value.X, accepted.Candidate.Coord.Value.Y,
+            accepted.Candidate.Coord.Value.Z);
+        Assert.All(sprites, arc => Assert.Equal(centre, arc.End));
+    }
+
+    /// <summary>
+    /// One armed field update against a candidate whose origin is displaced from its +0x5C centre.
+    /// Returns the weapons block after the field update so the caller can read the ribbons.
+    /// </summary>
+    private static (LevelWeapons Weapons, DomeCandidate Candidate) RunArmedField(Model model,
+        int originOffset, int centreOffset)
+    {
+        var scene = NewScene(out var weapons, out var walker);
+        weapons.Equip(new byte[] { 0x05, 1, 0 });
+        weapons.Random = () => 7u;                     // arms every lobe that steps (:94)
+        weapons.Slots.Reserve[0] = 9999;                // gWeaponEffectUpdate.c:82-84
+        var candidate = new DomeCandidate(9415, walker.X + centreOffset, walker.Y, walker.Z, kind: 2,
+            origin: (walker.X + originOffset, walker.Y, walker.Z, model));
+        scene.Entities!.Spawn(candidate);
+
+        scene.AdvanceSoloFrame(RetailClock.TicksPerFrame, 1, WeaponInput.PrimaryMask, AnalogPad.Digital);
+        var block = weapons.DomePool.Find(weapons.Slots)!;
+        Assert.True(block.Armed);
+        Assert.Equal(0, block.Radius);                 // :385-388, the unarmed field of the press
+
+        // :314 keeps the centre inside the broad phase and :332-340 rejects it on this frame, so the
+        // candidate is one the narrow phase misses and the check block of :369 is still reached.
+        long dx = unchecked(candidate.Coord!.Value.X - walker.X);
+        long dy = unchecked(candidate.Coord.Value.Y - (walker.Y + 0x1000));
+        long dz = unchecked(candidate.Coord.Value.Z - walker.Z);
+        Assert.True(Math.Abs(dx) < block.ContactLimit * 16);
+        int dist = (int)(((dx >> 4) * (dx >> 4)) >> 12) + (int)(((dy >> 4) * (dy >> 4)) >> 12)
+            + (int)(((dz >> 4) * (dz >> 4)) >> 12);
+        int threshold = (0x400 * 0x400) >> 12;         // (candidate radius + 0) * candidate radius
+        Assert.True(dist >= threshold, $"distance {dist} of {threshold} did not miss the narrow phase");
+
+        scene.AdvanceSoloFrame(RetailClock.TicksPerFrame, 1, 0, AnalogPad.Digital);
+        return (weapons, candidate);
+    }
+
+    private static RibbonBeam[] ArmedSprites(LevelWeapons weapons) => weapons.BeamPrimitives
+        .OfType<RibbonBeam>().Where(arc => arc.Params == BeamGeometry.ArmedLobeParams).ToArray();
+
+    /// <summary>
+    /// The reachability search of the armed state: gWeaponEffectUpdate.c:78-88 reads the dome slot's
+    /// <c>+0x8A</c> reserve word, which gResetPlayerWeaponLoadout copies from the record's second
+    /// ammunition half (<c>AmmoB</c>). No kind-13 record of the five shipped Precinct Assault missions
+    /// carries a positive one, so the armed branches of this class stay closed for retail data.
     /// </summary>
     [RetailFact]
     public void NoShippedKind13RecordOpensTheArmedLobeSpriteGate()
@@ -296,29 +527,47 @@ public sealed class DomeFieldContactTests
 
     /// <summary>
     /// A candidate of the entity list with the words the contact walk reads: a positive runtime id,
-    /// the kind byte +0x16 (5, i.e. outside the 2/7/0xF random-damage branch of :352-365) and the
-    /// +0x5C centre with its +0x6E radius.
+    /// the kind byte +0x16 (5 by default, i.e. outside the 2/7/0xF random-damage branch of :352-365)
+    /// and the +0x5C centre with its +0x6E radius. <paramref name="origin"/> binds the instance pose
+    /// the way <see cref="CollisionCoord.FromModel"/> does: its translation is obj+0x50/+0x54/+0x58,
+    /// so the origin and the +0x5C centre can sit apart, as they do for a candidate whose frame
+    /// centre is not zero.
     /// </summary>
     private sealed class DomeCandidate : LiveEntity
     {
         private readonly int _recordId;
         private readonly int _x, _y, _z;
+        private readonly int _kind;
 
         internal List<DirectHit> Hits { get; } = new();
 
-        internal DomeCandidate(int recordId, int x, int y, int z)
+        internal DomeCandidate(int recordId, int x, int y, int z, int kind = 5,
+            (int X, int Y, int Z, Model Model)? origin = null)
         {
             _recordId = recordId;
             _x = x;
             _y = y;
             _z = z;
+            _kind = kind;
             Health = 1000;
             MaxHealth = 1000;
             Coord = new CollisionCoord(x, y, z, 0x400, 0, 0);
+            if (origin is { } pose)
+            {
+                // obj+0x50 is the origin the pose carries; the record keeps the +0x5C centre.
+                _x = pose.X;
+                _y = pose.Y;
+                _z = pose.Z;
+                Coord = Coord.Value with
+                {
+                    PartPose = new ModelPartPose(pose.Model, 0,
+                        new Gte.Mat(ModelPartPose.Identity, pose.X, pose.Y, pose.Z)),
+                };
+            }
         }
 
         public override int RecordId => _recordId;
-        public override int DispatchType => 5;
+        public override int DispatchType => _kind;
         public override (int X, int Z) GroundPosition => (_x, _z);
 
         public override int HandleMessage(int message, EntityWorld world, object? data)

@@ -1,3 +1,4 @@
+using System.Buffers.Binary;
 using FutureCop.Assets;
 using FutureCop.Game;
 using FutureCop.Game.Mech;
@@ -173,5 +174,84 @@ public sealed class CellEventConsumptionTests
             .Where(r => r.Column == 0x64).Select(r => r.Kind).ToArray();
         Assert.Equal(new byte[] { SpawnTableEntry.KindEmitter, 0x59 }, bank);
         Assert.Equal(0x59, conft.GetCell(1, 0x64)!.Type);
+    }
+
+    /// <summary>
+    /// Todo 97, family 0x0F, the ground-marker readers of the cell-event node: gTickEffectNodes.c:144
+    /// calls func_8006D520 (gDrawGroundMarker) every fourth frame while the record's +0x2E is non-zero
+    /// and :146 once more when the colour drain of :106-118 retires the node. The marker's flat branch
+    /// (flags +0x52 without 0x400) then asks for
+    /// <c>gApplyBandedRadialDamage(a0, +0x2E, (unk12 + unk70) &lt;&lt; 4, unk9A &lt;&lt; 4, colour, mode)</c>
+    /// at gDrawGroundMarker.c:131-134, and func_800410BC keeps a candidate only while
+    /// <c>d &lt; gFalloffRadius</c> (gApplyRadialContactDamage.c:201): a non-positive radius therefore
+    /// reaches nothing.
+    /// </summary>
+    /// <remarks>
+    /// Data coverage, not executed behaviour: the port has no effect-node list tick for the cells a
+    /// weapon spawns, so this pins the shipped words that make the retail call a no-op. Every
+    /// action-0x0F half of every shipped mission bank resolves to a kind-0x5C record with a non-zero
+    /// +0x2E (the call happens) and a negative radius sum (nothing is kept); the only records of the
+    /// waking shape sit in columns no weapon spawns.
+    /// </remarks>
+    [RetailFact]
+    public void NoShippedWeaponCellEventReachesTheGroundMarkerField()
+    {
+        string disc = Disc();
+        var missions = new[] { "PA", "CW" }
+            .Select(dir => Path.Combine(disc, dir))
+            .Where(Directory.Exists)
+            .SelectMany(dir => Directory.GetFiles(dir, "*.MIS"))
+            .OrderBy(path => path)
+            .ToArray();
+        Assert.NotEmpty(missions);
+        int cells = 0;
+        var waking = new SortedSet<(string Mission, byte Column)>();
+        foreach (string path in missions)
+        {
+            var file = new MisFile(path);
+            var installed = new Dictionary<byte, SpawnTableRecord>();
+            foreach (var record in EnemySpawnTable.ScanBankRecords(file.Bytes, 1))
+                installed[record.Column] = record;      // gInstallSpawnRecord: the last record wins
+            short S16(SpawnTableRecord r, int offset) =>
+                BinaryPrimitives.ReadInt16LittleEndian(r.Payload.AsSpan(offset));
+            ushort U16(SpawnTableRecord r, int offset) =>
+                BinaryPrimitives.ReadUInt16LittleEndian(r.Payload.AsSpan(offset));
+
+            var spawned = new HashSet<byte>();
+            foreach (var record in WeaponCatalog.LoadRegistry(file).Values)
+            foreach (var half in new[] { record.HalfA, record.HalfB })
+            {
+                if (half is null || half.Action != 0x0F) continue;
+                byte column = (byte)half.SecondaryColumn;
+                spawned.Add(column);
+                var cell = installed.GetValueOrDefault(column);
+                Assert.NotNull(cell);
+                Assert.Equal(SpawnTableEntry.KindDomeMeshEffect, cell!.Kind);
+                Assert.NotEqual(0, U16(cell, 0x2E));    // the gate of :144/:146 is open
+                Assert.Equal(0, S16(cell, 0x30));       // and the spawn takes the message-9 branch
+                // :145/:146: the field is (unk12 + unk70) << 4 with unk12 = +0x4C read as s16 and
+                // unk70 = +0x3A, so a non-positive sum keeps every candidate out.
+                Assert.True(S16(cell, 0x4C) + S16(cell, 0x3A) <= 0,
+                    $"{Path.GetFileName(path)} column 0x{column:X2} asks for a reachable field");
+                cells++;
+            }
+
+            // The records of the waking shape (a gate and a positive radius sum) of this bank.
+            foreach (var cell in installed.Values)
+            {
+                if (cell.Kind != SpawnTableEntry.KindDomeMeshEffect) continue;
+                if (U16(cell, 0x2E) == 0 || S16(cell, 0x4C) + S16(cell, 0x3A) <= 0) continue;
+                waking.Add((Path.GetFileName(path), cell.Column));
+                Assert.DoesNotContain(cell.Column, spawned);
+            }
+        }
+        Assert.Equal(28, cells);                        // id 0x23 of the fourteen armed banks
+        // UN.MIS column 0xE8 (300 / 204 / 1228) plus the 0x6B spawn-blast record (50 / 2048 / 0) of
+        // the four armies that carry it: CW M1A1, M3B, M4A1 and UN.
+        Assert.Equal(new[]
+        {
+            ("M1A1.MIS", (byte)0x6B), ("M3B.MIS", (byte)0x6B), ("M4A1.MIS", (byte)0x6B),
+            ("UN.MIS", (byte)0x6B), ("UN.MIS", (byte)0xE8),
+        }, waking.ToArray());
     }
 }

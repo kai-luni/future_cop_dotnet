@@ -77,11 +77,14 @@ player-2 weapon cues and the unported cue sites of Task 2 stay open.
 
 ## Status
 
-Codewise delivered for the player-2 form-change cue: bullet 1 is met for `0x15` (bullets are answered
-one by one in `## Implementation`) and the player-2 weapon cues of the same bullet stay unreachable
-until player 2's weapon path exists. Bullets 2 and 3 are met. Bullet 4 has no newly ported Task 2 site
-to cover: every listed site is unported in the port, so no half cue site was written. The todo stays
-open; `## Open` carries the remaining evidence. There is no personal-playtest bullet in this todo.
+Codewise delivered: bullet 1 for the player-2 form-change cue `0x15`, bullets 2 and 3, and (this
+round) the production-path pan proof of the reachable `0x0E` owner site, the gauge edge cue of
+`gPlayGaugeEdgeSound.c:46`. Bullet 1's weapon arm — the fire cue of `gWeaponFireDispatch.c:163` and
+`0x0D`/`0x0E` of `gWeaponSlotUpdate.c:181/:186` with a player-2 owner — stays unreachable: player 2
+has no weapon state block, muzzle, aim or shot path, and that feature is not a bounded change inside
+this todo's file scope (measured under `## Open`). Bullet 4 has no newly ported Task 2 site to cover:
+every listed site is unported in the port, so no half cue site was written. The todo stays open;
+`## Open` carries the remaining evidence. There is no personal-playtest bullet in this todo.
 
 ## Implementation
 
@@ -119,19 +122,82 @@ open; `## Open` carries the remaining evidence. There is no personal-playtest bu
 - `WeaponOwnerCueSplitPanTests` is byte-unchanged and green (its 6 `[RetailFact]` ran in the filter
   above).
 
+### Round 2 (base ca2aa8d): the reachable player-2 `0x0E` owner site and the P2-weapon decision
+
+- `tests/FutureCop.Assets.Tests/OwnerCueSplitPanTests.cs` — new
+  `SecondPlayerGaugeEdgeCuePansHardRightOfTheSplitMix` (`[ConftFact]`): one split frame
+  (`LevelScene.AdvanceSplitFrame`) in which both players' health crosses the limit of their gauge
+  (`func_8005A190` state 2 -> 1), so `PlayerUnit.Tick` republishes the gauge of both entities
+  (`gUpdatePlayerEntity.c:294-296`), each falls over its edge and `gPlayGaugeEdgeSound`
+  (`func_8005A154`, `gPlayGaugeEdgeSound.c:46`) forwards the record's `+0x13` byte with
+  `gPlayerEntities[object->side]`. The test records two `0x0E` plays through `SoundMixer`: P1 pan 0
+  first, P2 pan `0x7F` second (the entity order of `gRunEntityWorldTick:183`), both origin mix (0,0),
+  full `D_8009F330` volume, owners `PlayerUnit` / `SecondPlayerUnit`. This is the reachable `0x0E`
+  owner site; the weapon-slot `0x0E` stays with the P2 weapon path (below).
+- Mutation (drop the owner) at `LevelScene.OnPlayerGauge`, `LevelScene.cs:3253`:
+  `(sound, owner) => PlayPlayerOneShot(sound, owner)` -> `(sound, _) => PlayPlayerOneShot(sound)`,
+  filter `FullyQualifiedName~OwnerCueSplitPanTests|FullyQualifiedName~GaugeEdgeCueTests`: RED exit 1,
+  3 failed / 14 passed / 0 skipped — the new test (`Assert.Equal() Failure: Values differ,
+  Expected: 0 Actual: 64`, i.e. the centre pan of the ownerless path) plus the two split tests of
+  `GaugeEdgeCueTests`, whose recorded owners also leave with the dropped argument. Restored
+  byte-identically (`sha256sum src/FutureCop.View/LevelScene.cs` =
+  `a4fb1b5085bd7756849a70e3ea1ed48f4b4204d2619c8c521fc94fec75be8aff` before and after, `git diff`
+  empty), rebuilt, green 17 / 0 / 0, exit 0.
+- Doc comments corrected where they had gone stale: `WeaponOwnerCueSplitPanTests` no longer claims
+  player 2 has no ported form change (it points at `SecondPlayerFormChangeCueTests` and keeps only
+  the weapon gap), and `OwnerCueSplitPanTests` lists the gauge edge cue as the third owner-carrying
+  site. No assertion of either class changed.
+- The cue path needed no production change for a hypothetical second player: `OwnerOfBody`
+  (`LevelWeapons.cs:398,405,427`) resolves a body to `D_8009FA58[port]`
+  (`LevelScene.PlayerEntityOf(MechBody)`, `LevelScene.cs:3202-3206`) and `PlayWeaponSound`
+  (`LevelScene.cs:3172-3181`) already carries that entity into `PlayEffectForOwner`. The whole
+  remaining gap is the missing P2 weapon feature, not the cue plumbing.
+
 ## Open
 
-- Player 2's weapon firing and aim are not ported (`LevelScene.cs:3258` steps `LevelWeapons` for P1's
-  body only, `:3267` decodes P2's special phase only, doc comment `:3316-3321`), and no open todo owns
-  that gap (checked 96, 128, 156, 248 at the move). Until it exists, the fire / `0x0D` / `0x0E` cues
-  cannot carry a player-2 owner and the `0x7F` side of those cues stays unreachable by a
-  production-path test. The form cue `0x15` no longer belongs to this gap (delivered above).
+- Player 2's weapon firing and aim are not ported, and porting them is not a bounded change inside
+  this todo's file scope; no open todo owns the gap (checked 96, 128, 156, 248, 252, 255, 270 at
+  `ca2aa8d`; 96 reads the second player's slot block only for the HUD ammo line, and that block is
+  the resupply one of `AttachSecondPlayerResupply`, `LevelScene.cs:2156-2159`). Until it exists the
+  fire cue of `gWeaponFireDispatch.c:163` and the `0x0D`/`0x0E` cues of
+  `gWeaponSlotUpdate.c:181/:186` cannot carry a player-2 owner. Measured state at `ca2aa8d`:
+  - Retail keeps one weapon state block per player entity: `gWeaponSlotInput.c:60-64` reads
+    `object->+0xAC`, and `gWeaponSlotUpdate.c:145` reads `obj->ctl` (the same `+0xAC` pointer) with
+    the `+0x78` reload timers, `+0x84`/`+0x8A` counters, `+0x90` ids, `+0x93` cycles and `+0xC1`
+    port of the struct at `:19-31`; `:197-202` even branches on `D_8009FA8C[ctl->+0xC1]`. So a
+    second player needs its own counters *and* its own `gWeaponFireDispatch` / `gBeamPartUpdate` run
+    (`gWeaponSlotUpdate.c:190-195`).
+  - The port has exactly one such block: `LevelWeapons` (`LevelWeapons.cs:72`) creates its `Slots`
+    (`:131`, ctor `:273`), one `_input` (`:88`), one `LastMuzzle` (`:225`), one `Recoil` (`:215`),
+    one `Shots` (`:134`), `Beams` (`:140`), `EffectSpawns` (`:148`). The frame tail fires for P1's
+    body and parts only (`LevelScene.cs:3462`); for P2 it decodes the special phase only (`:3472`,
+    doc comment `:3516-3525`).
+  - Every consumer of that single field would need a second pass, and part of them lies outside this
+    todo's editable regions: `git grep -c _weapons` counts 26 sites in `LevelScene.cs` and 2 in
+    `LevelSceneParticles.cs`; the drawn shots and beam geometry (`LevelScene.cs:4589`, `:4602`,
+    `:5165`, `:5274`), the arm recoil of the drawn pose (`:3775`, `:3798`), the ribbon emitters
+    (`:5385`), the particle/emitter sync (`LevelSceneParticles.cs:69,80`) and the region-pass contact
+    delivery (`:3626`) are the draw, particle and collision regions, not the "weapon step and cue
+    emit" ones this todo may edit, and `InGameHud.cs` (forbidden by the brief) owns the ammo readout.
+  - Aim is a single `PlayerAim` (`LevelScene.cs:1333`) slewed for P1 at `:3452`; P2's camera
+    transform gets P2's own position instead of an aim point (`:3497-3499`), and P2 has no lock
+    acquisition of its own. The P2 parts are rebuilt per call (`SecondPlayerParts`, `:4183`), so they
+    carry no P2 muzzle or recoil state either.
+  - Consequence: a P2 fire that advanced a second `LevelWeapons`, emitted its cues and then left the
+    shots undrawn and un-collided would be a half port. This todo therefore emits no P2 weapon cue
+    and records the gap. When a P2 weapon todo exists, no cue plumbing changes are needed: the owner
+    path (`LevelWeapons.cs:398,405,427` -> `LevelScene.PlayerEntityOf(MechBody)` ->
+    `PlayWeaponSound`) already resolves P2's body to `D_8009FA58[1]`, so those cues then pan `0x7F`
+    by construction.
 - The options sub-panel, map screen and session pause cues are unported; their cue sites must pass
   `gPlayerEntities[slot]` (`gDrawOptionsSubPanel.c:201-296`, `gUpdateMapScreenView.c:224`,
   `gRunSessionFrame.c:197,199,334`, `gRunSoloSessionFrame.c:140,219`) from the start when those screens
-  are written. No ported screen emits them today, so nothing was half-ported here.
+  are written. No ported screen emits them today (`git grep -l` for `gDrawOptionsSubPanel`,
+  `func_800260B8`, `gUpdateMapScreenView`, `func_800267C8`, `func_80027510`, `func_800271A4` finds no
+  `src/` or `tools/` screen) and the port's pause lock `MechBody.Frozen` (`+0x310`) has no writer
+  outside the tests, so nothing was half-ported here.
 - `MechWorld.SoundEvent` has no production binding, and binding it is not a bounded change:
-  its `Action<int>` shape (`MechWorld.cs:84-85`, raised at `MechWalker.cs:800,810` from
+  its `Action<int>` shape (`MechWorld.cs:109`, raised at `MechWalker.cs:797,807` from
   gTickOnFootPhysics.c:886-892/:903) cannot carry the entity that func_80047088 receives as arg1, and
   func_80047088 itself needs the unported stream table `D_800A1810` (playing/track/handle,
   gApplyAnimationSoundEvent.c:27-33, :63-95) plus `func_80046E88` and the `voice[2] -= 0x64` volume

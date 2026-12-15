@@ -322,6 +322,95 @@ public sealed class HudLiveFeedTests
     }
 
     /// <summary>
+    /// Command 0x61 also writes the chase-camera words of the same +0xAC control block: +0xA6
+    /// current view slot = 1, +0xA7 next slot = 1, +0xAA blocked-view timer = 0
+    /// (gDispatchQueuedPlayerCommands.c:91-93). gUpdateChaseCamera reads and writes them
+    /// (gUpdateChaseCamera.c:365-433) and runs after the command pass of the same frame
+    /// (gUpdatePlayerEntity.c:213 before :292), so the addressed player's camera restarts its
+    /// blocked-view count from the command's zero. Player 2's chase camera sits in that branch in the
+    /// live CONFT session while player 1's sight line stays clear, which separates the two slots.
+    /// </summary>
+    [ConftFact]
+    public void CameraWordsOfCommand061RestartTheAddressedPlayersBlockedViewCount()
+    {
+        var flow = SplitScreenFrameDriverTests.StartConftLevel(menuDowns: 3);
+        var level = flow.Level!;
+        var p2 = level.SecondPlayerUnit!;
+        var pads = level.PurchasePads!;
+        for (int i = 0; i < 5; i++) flow.Advance(FrameSeconds);
+
+        // The spawn pattern of gResetActorAndPlaceView.c:272-274: current 1, next 1, timer 0.
+        Assert.Equal((1, 1, 0), level.HudCameraWords(0));
+        var before = level.HudCameraWords(1);
+        Assert.Equal((1, 1), (before.Current, before.Next));
+        Assert.True(before.Timer > 0, $"player 2 blocked-view timer {before.Timer}");
+        // The accessor reports the camera record of that slot, which owns the words.
+        Assert.Equal((level.SecondChaseCamera.CurrentSlot, level.SecondChaseCamera.NextSlot,
+            level.SecondChaseCamera.BlockedTimer), before);
+
+        int frameTime = flow.Globals.FrameTime;
+        pads.VmState.OnCommandByTag!(p2.RecordId, 0x61, 3);
+        flow.Advance(FrameSeconds);
+        int elapsed = flow.Globals.FrameTime - frameTime;
+        Assert.Equal(0, pads.QueuedCommandCount(p2));
+
+        // The command zeroed +0xAA before the camera step, which then stored only this frame's
+        // ticks; without the write the count would carry the previous frames plus elapsed.
+        Assert.True(before.Timer + elapsed > elapsed);
+        Assert.Equal((1, 1, elapsed), level.HudCameraWords(1));
+        // Only the addressed player's block is written: player 1's camera words and label stay clear.
+        Assert.Equal((1, 1, 0), level.HudCameraWords(0));
+        Assert.Equal(0, flow.BuildHud(0).Player.ValueAe);
+        Assert.Equal(3, flow.BuildHud(1).Player.ValueA4);
+    }
+
+    /// <summary>
+    /// The gauge animation word +0x64 of each sub-screen is the state byte of that player's own gauge
+    /// record (record at control block +0x54, state at record +0x10), which gDrawInGameHud reads as
+    /// the "gauge full" flag of the bar (gDrawInGameHud.c:195,199). BuildHud fed the first player's
+    /// word to both sub-screens before; hurting only player 2 in the live split session separates them.
+    /// </summary>
+    [ConftFact]
+    public void TwoPlayerEntryFeedsEachSubScreensGaugeWordFromItsOwnGaugeRecord()
+    {
+        var flow = SplitScreenFrameDriverTests.StartConftLevel(menuDowns: 3);
+        var level = flow.Level!;
+        var p2 = level.SecondPlayerUnit!;
+        for (int i = 0; i < 5; i++) flow.Advance(FrameSeconds);
+
+        // gInitHudGauge (func_8005A0C4) leaves both records full: +0x64 = 2.
+        Assert.Equal(2, level.PlayerGaugeState);
+        Assert.Equal(2, level.SecondPlayerGaugeState);
+        Assert.Equal(2, flow.BuildHud(0).Player.Value64);
+        Assert.Equal(2, flow.BuildHud(1).Player.Value64);
+
+        // Only player 2 crosses its gauge limit (maxHealth / 3 at record +0x0C): its record falls to
+        // state 1 (gSetEntityGaugeValue.c) while player 1's own record keeps state 2.
+        int limit = (int)p2.MaxHealth / 3;
+        p2.Invulnerability326 = 0;
+        p2.ApplyHit(p2.Health - (limit - 1), 0);
+        flow.Advance(FrameSeconds);
+        Assert.Equal(1, level.SecondPlayerGaugeState);
+        Assert.Equal(2, level.PlayerGaugeState);
+        Assert.Equal(2, flow.BuildHud(0).Player.Value64);
+        Assert.Equal(1, flow.BuildHud(1).Player.Value64);
+
+        // The word reaches the bar: with the frame-stamp blink bit set func_80047BE8 halves the
+        // colours of the full gauge (gDrawInGameHud.c:195,199; 80047BE8.c:18,78-79), so side 1's
+        // raster differs from the same block carrying the full-gauge word.
+        var blink = level.HudGlobals(flow.Globals with { FrameTime = flow.Globals.FrameTime | 0x80 });
+        byte[] GaugeBand(int? word64)
+        {
+            var hud = flow.BuildHud(1);
+            if (word64 is int word) hud = hud with { Player = hud.Player with { Value64 = word } };
+            var rgb = new byte[LevelScene.Width * LevelScene.Height * 3];
+            InGameHud.Paint(rgb, hud, new HudSession(), blink, level.Vram);
+            return rgb.Skip(200 * LevelScene.Width * 3).Take(40 * LevelScene.Width * 3).ToArray();
+        }
+        Assert.NotEqual(GaugeBand(word64: null), GaugeBand(2));
+    }
+
+    /// <summary>
     /// The first pixel of the Bresenham run of <paramref name="line"/> (<see cref="InGameHud.DrawRadarLine"/>)
     /// that differs between <paramref name="with"/> and <paramref name="without"/>.
     /// </summary>

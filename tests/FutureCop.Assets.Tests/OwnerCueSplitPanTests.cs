@@ -7,9 +7,9 @@ using Xunit;
 namespace FutureCop.Assets.Tests;
 
 /// <summary>
-/// Todo 225: the two non-positional cues that carry a player entity as their owner reach the origin
-/// mix of gComputeSpatialSoundAttenuation (func_800458E8) with that entity, so a split frame pans
-/// them by the owner's <c>+0xC1</c> byte: mode 0 hard left, mode 1 hard right, anything else centre
+/// Todo 225: the non-positional cues that carry a player entity as their owner reach the origin mix
+/// of gComputeSpatialSoundAttenuation (func_800458E8) with that entity, so a split frame pans them
+/// by the owner's <c>+0xC1</c> byte: mode 0 hard left, mode 1 hard right, anything else centre
 /// (<c>gComputeSpatialSoundAttenuation.c:69-87</c>).
 /// </summary>
 /// <remarks>
@@ -24,6 +24,12 @@ namespace FutureCop.Assets.Tests;
 /// <para>
 /// 2. The refused-transform cue 0x2A of gUpdatePlayerFormAndMotion.c:182, which forwards the
 /// transforming player object (<c>obj</c>, the entity func_80055988 drives) as the owner.
+/// </para>
+/// <para>
+/// 3. The gauge edge cue of gPlayGaugeEdgeSound.c:46, which forwards the record's <c>+0x13</c> byte
+/// with <c>gPlayerEntities[object-&gt;side]</c> as the owner (the default template's byte is 0x0E);
+/// this is the reachable 0x0E owner site, the weapon-slot one of gWeaponSlotUpdate.c:186 needs the
+/// unported second-player weapon path (docs/todo/258).
 /// </para>
 /// <para>
 /// Retail's two-listener origin mix only reads the owner in D_8009F734 == 2 frames with D_8009F730
@@ -202,11 +208,58 @@ public sealed class OwnerCueSplitPanTests
             p.Kind == SoundMixer.SoundPlayKind.Effect && p.Id == 0x10);
     }
 
+    // ------------------------------------------------ gPlayGaugeEdgeSound.c:46 (0x0E of a damage edge)
+
+    /// <summary>
+    /// func_8005A154 (:46) forwards the gauge record's cue byte with
+    /// <c>gPlayerEntities[object-&gt;side]</c> as the owner, so a damage edge of the second player
+    /// reaches the origin mix with entity 1 of D_8009FA58 and pans hard right. Both players cross
+    /// the limit of their gauge in the same split frame; the entity-step order of
+    /// gRunEntityWorldTick (:183) runs player 1's func_800588D4 before the second one's, so the P1
+    /// cue of the frame comes first.
+    /// </summary>
+    [ConftFact]
+    public void SecondPlayerGaugeEdgeCuePansHardRightOfTheSplitMix()
+    {
+        var scene = StartSplitScene(out var mixer);
+        var p1 = Assert.IsType<PlayerUnit>(scene.PlayerUnit);
+        var p2 = Assert.IsType<PlayerUnit>(scene.SecondPlayerUnit);
+        Assert.Equal((byte)0, p1.SlotC1);             // info +0xC1 of D_8009FA58[0]
+        Assert.Equal((byte)1, p2.SlotC1);             // info +0xC1 of D_8009FA58[1]
+        var cues = new List<(byte Id, PlayerUnit? Owner)>();
+        scene.OnPlayerOneShot = (id, owner) => cues.Add((id, owner));
+        // The record's +0x13 cue byte of the default template is 0x0E (gPlayGaugeEdgeSound.c:46).
+        Assert.Equal(GaugeEdgeState.DefaultSound, GaugeEdgeState.FromDefaultTemplate().Sound);
+        int limit1 = p1.MaxHealth / 3;
+        int limit2 = p2.MaxHealth / 3;
+        p1.ApplyHit(p1.Health - limit1 + 1, 0);       // state 2 -> 1 of func_8005A190
+        p2.Invulnerability326 = 0;
+        p2.ApplyHit(p2.Health - limit2 + 1, 0);
+        int before = mixer.RecentPlays.Count;
+
+        StepSplit(scene, flags: 0, secondFlags: 0);
+
+        Assert.Equal(1, scene.PlayerGaugeState);
+        Assert.Equal(1, scene.SecondPlayerGaugeState);
+        var plays = mixer.RecentPlays.Skip(before).Where(p =>
+            p.Kind == SoundMixer.SoundPlayKind.Effect && p.Id == GaugeEdgeState.DefaultSound).ToArray();
+        Assert.Equal(2, plays.Length);                // one damage edge per player entity
+        Assert.All(plays, play => Assert.True(play.Started, "the gauge cue did not reach a mixer voice"));
+        Assert.Equal(0, plays[0].Pan);                // player 1, +0xC1 == 0: hard left
+        Assert.Equal(127, plays[1].Pan);              // player 2, +0xC1 == 1: hard right
+        Assert.All(plays, play => Assert.Equal((0, 0), (play.SourceX, play.SourceZ)));
+        Assert.All(plays, play => Assert.Equal(mixer.MusicVolume, play.Volume));
+        var gaugeCues = cues.Where(c => c.Id == GaugeEdgeState.DefaultSound).ToArray();
+        Assert.Equal(2, gaugeCues.Length);
+        Assert.Same(p1, gaugeCues[0].Owner);
+        Assert.Same(p2, gaugeCues[1].Owner);
+    }
+
     // ------------------------------------------------ ownerless and positional cues
 
     /// <summary>
     /// The cues that carry no owner keep the centre mix (func_800458E8.c:96-101 falls back to 64),
-    /// and a positional creation sound still reaches func_80047284's listener pan: only the two
+    /// and a positional creation sound still reaches func_80047284's listener pan: only the
     /// owner-carrying non-positional paths changed.
     /// </summary>
     [ConftFact]

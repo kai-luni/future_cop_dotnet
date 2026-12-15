@@ -59,15 +59,29 @@ weapon of the default loadout, not an exotic pick.
 
 ## Status
 
-Code acceptance met. The rocket-hit delivery (aim/lead/pursuit/damage-word chain) is unchanged and
-green. This round settled the remaining non-playtest Open items against the C: the two unported
-pursuit arms are documented unreachable for the shipped direct-shot family (negative verdict in
-Open); `CycleTarget` is covered through the production R1 input path
-(`FireButtonCycleMovesTheLockAndTheShotFollows`); and the outpost double damage is confirmed
-retail-faithful and pinned at 50 (the parent's `0x100` flag admits it to the collision grid). The
-delivery damage-word mutation was re-proven at this base (sha256 triple in Open). `RocketSlotHitTests`
-now ten rows green; full retail Assets 4948 passed / 0 failed / 0 skipped and Gpu 144/0/0, exit 0
-(`FcMainMenu` builds with 0 errors). Only Kai's personal playtest remains.
+Code acceptance met; every non-playtest item is settled. The rocket-hit delivery
+(aim/lead/pursuit/damage-word chain) is unchanged and green. This round (base `ca2aa8d`) closed the
+last two non-playtest Open items:
+
+- The identification "slot 2 = the rocket" now comes from the retail loadout data and its name text,
+  not from the action family: the heavy column boots to id `0x10` (`gGameMain.c:195,199`) and that
+  column's row of `0x10` is drawn with icon sprites 17/16 and the name id `0x277E`, which the FE.MIS
+  text table resolves to "Hellfire2000 Missile" (`gDrawLoadoutScreen.c:100,111`,
+  `gDrawLoadoutListRow.c:142-144,212`, `gFinalizeMissionLoadout.c:84`). Pinned by
+  `RocketSlotHitTests.SlotTwoIsTheHeavyRowNamedHellfire2000Missile`.
+- The hover-lock lead gap is fixed rather than recorded: a locked Sky Captain answered the zeros of
+  an unwritten `+0x84`, while retail's word there is the spawn-time `+0xF4 >> 8` that
+  `gInitHoverEnemy.c:233` stored before `gInitStrategicDrone.c:167-176` rescaled `+0xF4`. The port
+  now carries that word (`HoverEnemy.F84`) and the action-2 march reads it for the Captain too.
+  Pinned by `RocketSlotHitTests.LockedActionTwoLeadsTheSkyCaptainByItsStoredScaleWord`.
+
+Earlier rounds settled the rest of the non-playtest work: the two unported pursuit arms are
+documented unreachable for the shipped direct-shot family (negative verdict in Open); `CycleTarget`
+is covered through the production R1 input path (`FireButtonCycleMovesTheLockAndTheShotFollows`); and
+the outpost double damage is confirmed retail-faithful and pinned at 50 (the parent's `0x100` flag
+admits it to the collision grid). `RocketSlotHitTests` is now twelve rows green; full retail Assets
+5227 passed / 0 failed / 0 skipped and Gpu 144/0/0, exit 0 (`FcMainMenu` builds with 0 errors). Only
+Kai's personal playtest remains.
 
 In-game checklist - `tools/FcMainMenu`, Precinct Assault (`PA/CONFT.MIS`), solo, default loadout
 (`WeaponSlots.DefaultSlotIds` = `0x00, 0x10, 0x20`, so slot 2 is the second weapon):
@@ -119,7 +133,7 @@ In-game checklist - `tools/FcMainMenu`, Precinct Assault (`PA/CONFT.MIS`), solo,
   publish it in retail: the rail mover, where `gStepPathMover.c:183` writes the current speed to
   `op + 0x84` and `:248` the heading to `op + 0x78`; and a hover unit, where `gInitHoverEnemy.c:232-233`
   stores `obj->unk84 = obj->unkF4 >> 8` after `obj->unkF4 = (src->unk46 << 12) / 300` while
-  `gUpdateHoverEnemy.c:344-350` keeps the `f78` accumulator normalised. `HoverEnemy` carries both words
+  `gUpdateHoverEnemy.c:346-356` keeps the `f78` accumulator normalised. `HoverEnemy` carries both words
   (`Dir` = `+0x78`, `F4` = `+0xF4`), nothing rewrites `+0xF4` after the spawn, so a locked flyer answers
   `(Dir, F4 >> 8)`. Every other block answers zeros like an unwritten retail block
   (`gInitEntityBase.c:164` stores `+0x84 = 0`), where the solver's step is zero and its result is the
@@ -163,20 +177,66 @@ In-game checklist - `tools/FcMainMenu`, Precinct Assault (`PA/CONFT.MIS`), solo,
   ~13° off-axis is rejected while a nearer-looking but wider one is not — on-axis placement makes the
   nearer turret the deterministic first lock. `LevelScene.cs` is byte-identical to the base after the
   reverted outpost-gate experiment (see Open).
+- This round (base `ca2aa8d`), the identification of the slot: the retail loadout data names it.
+  `gGameMain.c:195` loads the local `0x10`, `:196-201` write the three column words per player, so
+  the heavy column `+0x2C`/`+0x38` boots to `0x10` while primary is `0` and special `0x20` — the same
+  triple `WeaponSlots.DefaultSlotIds` holds. The loadout screen draws that column from D_8009C050
+  (`gDrawLoadoutScreen.c:100` for the split layout, `:111` for solo, both through
+  `gLoadoutHeavyWeaponIndices`); `gInitSelectionIndices.c:66` maps the session word back to a row with
+  `gFindListEntryByValue` (`func_8007D39C`, first match), and `gFinalizeMissionLoadout.c:84` stores
+  row byte `+0` back into the session, so that byte is the
+  weapon id. The heavy list is `{0x15, 0x10, 0x12, 0x13, 0x14}` (`PrecinctAssaultData.LoadoutRows`,
+  byte-identical to the EXE at file offset `0x8C850`), so `0x10` is row 1; that row is
+  `10 11 10 00 7e 27`, i.e. icon sprites 17/16 (bytes `+1`/`+2` are the two variants
+  `gDrawLoadoutListRow.c:142-144` picks by `sel`) and name text id `0x277E` (half-word `+4`, handed
+  to `func_800788F0` at `:212`). The FE.MIS text table of the same disc resolves `0x277E` to
+  "Hellfire2000 Missile". Pinned by `RocketSlotHitTests.SlotTwoIsTheHeavyRowNamedHellfire2000Missile`
+  through `PrecinctAssaultData.LoadoutRows` and `FrontEndText` — data coverage (the table and the text
+  decoder are production), no rendered art is decoded.
+- The Sky Captain's lead word, fixed this round. `HoverEnemy.F84` is the port's `obj+0x84`, written
+  where `gInitHoverEnemy.c:232-233` writes it (`+0xF4 >> 8`) in `HoverEnemyInit.Create`, and captured
+  in `StrategicDroneInit.Apply` for the drone, whose init calls `gInitHoverEnemy` at
+  `gInitStrategicDrone.c:148` and then rescales `+0xF4` only at `:167-176` — so `+0x84` keeps the
+  spawn word there while `+0xF4` moves (and moves again on rearm, `gRearmDroneWander.c:132`).
+  `LevelWeapons.TargetMotion` answers `(Dir, F84)` for a `SkyCaptainTarget` (through the new
+  `SkyCaptainTarget.DroneBody` accessor) and for a `SpawnedCsacUnit` hover mover, so the action-2
+  march of `gWeaponFireDispatch.c:198-205` leads every lock the production candidate list offers
+  instead of answering the zeros an unwritten block has (`gInitEntityBase.c:164`).
+  `RocketSlotHitTests.LockedActionTwoLeadsTheSkyCaptainByItsStoredScaleWord` parks the walker on the
+  Captain's lane (`Angle` `0x400`, `AxisX` `0x10000`, 0x6000 to `-X`), asserts the lock is the
+  `SkyCaptainTarget`, asserts `F84 == (((s16)rec[0x46] << 12) / 300) >> 8` and
+  `F84 != F4 >> 8` (the level's difficulty word is 4, so `:174` added 1056), fires registry id
+  `0x13` out of slot 2 and pins the launch vector against `LeadDirectionSolver.Solve` with the
+  body's `Dir`/`F84`, against the lock line and against the facing axis. The words are read after the
+  fire frame because the drone's message-6 tick is phase `:180` of the frame and the player update
+  that fires is `:183` (`800271A4.c`), so nothing moves the body between the dispatch and the read.
+- Mutation proof of the Captain arm at this base (`ca2aa8d`), each with a fresh build and the file
+  restored byte-identically (`sha256sum -c` clean, `LevelWeapons.cs`
+  `d2ca403e5ba699fc0a95dbb38dc4cd348b38198b78d17f68cf12e309cc710e88`, `StrategicDrone.cs`
+  `739f5b7fa92fda1b5ee340d22d0a9664ea996a9dd3eab71fae5774ff4acb47ad`, `HoverEnemy.cs`
+  `091c48e80c7a308d86ba81da4098307c3eb6e8ec76d3a3732f4ef9745dd42dc6`), all filtered to
+  `RocketSlotHitTests` (12 rows):
+  - deleting the `SkyCaptainTarget` arm of `TargetMotion` fails
+    `LockedActionTwoLeadsTheSkyCaptainByItsStoredScaleWord` alone (11 passed / 1 failed, exit 1:
+    expected the lead `[-34155, 1290, 55981]`, got the lock line `[64586, 1957, 10804]`);
+  - moving the `o.F84 = o.F4 >> 8` capture in `StrategicDroneInit.Apply` behind the difficulty
+    scaling fails the same row alone (11/1, exit 1: expected the spawn word 98, got the scaled 102);
+  - reading `captain.F4 >> 8` in that arm instead of `captain.F84` fails the same row alone (11/1,
+    exit 1: expected `[-34155, 1290, 55981]`, got `[-35470, 1227, 55158]`).
+  The Csac hover row keeps passing under all three because a CSAC flyer's `+0xF4` is never rescaled,
+  so its stored word and its live word agree.
+- Full retail suite at this round's head: Assets 5227 passed / 0 failed / 0 skipped, exit 0 (the two
+  new rows), Gpu 144/0/0, exit 0, `FcMainMenu` builds with 0 errors.
 
 ## Open
 
-- The identification "slot 2 = the rocket" still comes from the action family, not a name; confirm
-  against the loadout art before closing.
 - Personal playtest through `tools/FcMainMenu` (Csac tank, outpost, Sky Captain) is still
   required for the acceptance; it has not been done.
-- The lead of a locked hover unit rides on its live `+0x78`/`+0xF4` words, so the port matches retail
-  for a type-9 Csac aircraft (`gInitHoverEnemy.c:233`, `gUpdateHoverEnemy.c:344-350`). A lock on the Sky
-  Captain's own block still answers zeros: retail's `+0x84` there is the word `func_80032180` writes
-  inside `gInitStrategicDrone` before `:172-174` scales `+0xF4` by the difficulty, and the port's
-  `StrategicDrone` rewrites the body's `F4`, so that stale scale word is not carried.
 - Whether a player loadout actually reaches a locked hover unit in play is still Kai's playtest
-  question; the fire path itself now leads it, but no report covers a flying lock.
+  question. The fire path leads it on the production lock: `LevelScene.LockCandidates` offers the
+  `SkyCaptainTarget` block with the drone team, `RangeAndCone` (gCheckTargetRangeAndCone) measures the
+  horizontal offset only, and `LockedActionTwoLeadsTheSkyCaptainByItsStoredScaleWord` locks the
+  airborne Captain and fires slot 2 at it. No play report covers a flying lock yet.
 - The two unported pursuit arms of `gGuidedProjectileUpdate.c` are unreachable for the shipped
   direct-shot family, so they stay unported (negative verdict; no production-path test can reach them):
   - Target-velocity lead (`:474-475`, `if (p1->unk08 > self->unk08) gVectorAddScaled(...)`): the

@@ -53,8 +53,9 @@ public sealed class EmitterParticleLightTests
         // expires, AdvanceRibbonEmitters sees ownerRetired = true with 0x4F's 0x4000 flag,
         // retires the emitter (gInitEmitterParticle.c:383-387), and releases all particle lights.
         // The anchor shot is the 44a half of slot 1, whose load-scaled speed pair gives it a 332-tick
-        // flight (docs/todo/254, ShotFlightTests pins the same number), i.e. 67 frames of the retail
-        // clock. The budget keeps the loop bounded well above that and the count pins it.
+        // flight (def + 0x12 = 27 and def + 0x14 = 104, gScaleDefinitionSubrecordFields.c:33-36;
+        // ShotFlightTests pins the same number), i.e. 67 frames of the retail clock. The budget keeps
+        // the loop bounded well above that and the count pins it.
         int frames = 1;
         while (weapons.Shots.Count > 0)
         {

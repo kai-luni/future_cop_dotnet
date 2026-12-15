@@ -1206,17 +1206,15 @@ public sealed partial class LevelScene
     }
 
     /// <summary>
-    /// The objective-label and camera words command 0x61 arms in one player's control block
-    /// (+0xA4 index, +0xAE frames left, +0xA6/+0xA7 preset slots, +0xAA blocked-view timer).
+    /// The objective-label words command 0x61 arms in one player's control block (+0xA4 index,
+    /// +0xAE frames left). The other words of that command (+0xA6/+0xA7/+0xAA) belong to the chase
+    /// camera of the same <c>+0xAC</c> block and live in its <see cref="ChaseCameraState"/>.
     /// <see cref="Owner"/> is the unit whose queue armed them; a replaced unit starts without a label.
     /// </summary>
     private struct HudLabelState
     {
         public int Index;
         public int Ticks;
-        public int Current;
-        public int Next;
-        public int Timer;
         public PlayerUnit? Owner;
     }
 
@@ -1239,22 +1237,22 @@ public sealed partial class LevelScene
     }
 
     /// <summary>
-    /// The chase-camera words command 0x61 arms in the same control block: +0xA6 current preset
+    /// The chase-camera words command 0x61 arms in the same control block: +0xA6 current view
     /// slot, +0xA7 next slot, +0xAA blocked-view timer (gDispatchQueuedPlayerCommands.c:91-93).
-    /// gUpdateChaseCamera.c:365-433 reads them as current/next/timer of the Info569EC view of the
-    /// same +0xAC block. The port's camera step (ChaseCameraState.StepTransform) keeps its own
-    /// spawn-initialized slot state, so these words record the command's writes; wiring them into
-    /// that camera state is a separate change outside this todo's file scope.
+    /// <c>gUpdateChaseCamera</c> reads and writes them as current/next/timer of the
+    /// <c>Info569EC</c> view of the same <c>+0xAC</c> block
+    /// (<c>gUpdateChaseCamera.c:365,374-375,385,387,407-408,412,420,433</c>), so the camera state
+    /// of the player's own slot owns them.
     /// </summary>
     public (int Current, int Next, int Timer) HudCameraWords(int side)
     {
-        var (state, unit) = side switch
+        var camera = side switch
         {
-            0 => (_hudLabel, _playerUnit),
-            1 => (_secondHudLabel, _secondPlayerUnit),
-            _ => (default(HudLabelState), null),
+            0 => ChaseCamera,
+            1 => SecondChaseCamera,
+            _ => null,
         };
-        return unit is not null && state.Owner == unit ? (state.Current, state.Next, state.Timer) : default;
+        return camera is null ? default : (camera.CurrentSlot, camera.NextSlot, camera.BlockedTimer);
     }
 
     // gDispatchQueuedPlayerCommands (800585B8) runs inside each player entity's func_800588D4
@@ -1263,22 +1261,21 @@ public sealed partial class LevelScene
     private void UpdateHudLabel(int elapsed)
     {
         if (_purchasePads is not { } pads) return;
-        UpdateHudLabel(ref _hudLabel, _playerUnit, pads, _playerAim, elapsed);
+        UpdateHudLabel(ref _hudLabel, _playerUnit, pads, _playerAim, elapsed, ChaseCamera);
         // The second player's control block carries no ported lock state (its firing path is
         // still unported, see the RunEntityWorldTick note), so a 0x5F there has no +0x6C
         // pointer to clear; the entry is still consumed like retail's.
-        UpdateHudLabel(ref _secondHudLabel, _secondPlayerUnit, pads, null, elapsed);
+        UpdateHudLabel(ref _secondHudLabel, _secondPlayerUnit, pads, null, elapsed, SecondChaseCamera);
     }
 
     private static void UpdateHudLabel(ref HudLabelState label, PlayerUnit? player, PurchasePadSystem pads,
-        PlayerAim? aim, int elapsed)
+        PlayerAim? aim, int elapsed, ChaseCameraState camera)
     {
         if (player is null) return;
         if (label.Owner != player)
         {
             label.Owner = player;
             label.Index = label.Ticks = 0;
-            label.Current = label.Next = label.Timer = 0;
         }
         if (pads.QueuedCommandCount(player) != 0)
         {
@@ -1303,11 +1300,11 @@ public sealed partial class LevelScene
                     case 0x61:
                         label.Index = value;
                         label.Ticks = 900;
-                        // :91-93 also arms the chase-camera words of the same control block:
-                        // +0xA6 current slot = 1, +0xA7 next slot = 1, +0xAA blocked-view timer = 0.
-                        label.Current = 1;
-                        label.Next = 1;
-                        label.Timer = 0;
+                        // :91-93 also arms the chase-camera words of the same control block
+                        // (+0xA6 current slot = 1, +0xA7 next slot = 1, +0xAA blocked-view timer = 0).
+                        // The camera step that runs later in this same frame
+                        // (gUpdatePlayerEntity.c:213 dispatch before :292 camera) reads them.
+                        camera.ArmCommandWords();
                         queue.RemoveAt(i);
                         break;
                     default:
@@ -2182,6 +2179,55 @@ public sealed partial class LevelScene
     }
 
     /// <summary>
+    /// gUpdateResupplyEntity.c:175-179's <c>+0xDC</c> spawn cell for one paid pad contact: the
+    /// player's companion instance (<c>obj-&gt;unkDC + 0x28</c>), the mission's D_800A7040 table and
+    /// this frame's gGetViewGroundAnchor points. Null when that player carries no companion instance,
+    /// i.e. the C's <c>obj-&gt;unkDC == 0</c> that skips the cell.
+    /// </summary>
+    /// <remarks>
+    /// The instance is the assembled companion part (LSRa slot 2, <see cref="PlayerAssembly"/>'s
+    /// <c>parts[1]</c>): func_80057E40:186-190 builds its basis from yaw + yawOffset, pitch and roll,
+    /// and :191 writes its position from point 0 of the player's main instance, which is the part's
+    /// own translation once shifted by the player's position. The effect point the parent block
+    /// resolves (<c>gBuildNodePlacement.c:283-290</c>: func_8003D0F0 then func_8003D9F8) is
+    /// attachment point 0 - the definition's <c>+0x1E</c> id byte, 0 in every shipped
+    /// <c>D_800A7040[1][0xC8]</c> record - rotated by that basis and translated by that position.
+    /// </remarks>
+    /// <param name="player">The paid contact's func_8002FC90 block, one of <see cref="PickupItems.Players"/>.</param>
+    public ResupplyCell? ResupplyCellFor(PlayerResupplyState player)
+    {
+        ArgumentNullException.ThrowIfNull(player);
+        if (SpawnFactory is not { } table) return null;
+        var players = _pickups?.Players;
+        if (players is null) return null;
+
+        MechBody? body;
+        IReadOnlyList<PlayerPart> parts;
+        if (players.Count > 0 && ReferenceEquals(players[0], player))
+        {
+            body = _walker;
+            parts = _parts;
+        }
+        else if (players.Count > 1 && ReferenceEquals(players[1], player) && _secondPlayer is { } second)
+        {
+            body = second;
+            parts = SecondPlayerParts(second);
+        }
+        else return null;
+        if (body is null || parts.Count < 2) return null;
+
+        var companion = parts[1];
+        var instance = companion.Matrix with
+        {
+            Tx = body.X + companion.Matrix.Tx,
+            Ty = body.Y + companion.Matrix.Ty,
+            Tz = body.Z + companion.Matrix.Tz,
+        };
+        var point = PlayerAssembly.Point(companion.Model, companion.Frame, 0, instance);
+        return new ResupplyCell(new ResupplyCompanion(point, instance.W), table, ViewGroundAnchors());
+    }
+
+    /// <summary>
     /// Refreshes the D_8009FA58 entities of this frame: the P1 body and, once attached, the second
     /// player. <c>unkAC-&gt;unk40</c> is the player control block's L1 action phase, not the mech
     /// form: 0 is the frame L1 is newly pressed and every other value blocks the pad (80031C74.c:102,
@@ -2420,6 +2466,14 @@ public sealed partial class LevelScene
     /// <see cref="Entities"/> (<see cref="CactType11Loader"/>).
     /// </summary>
     public int CactType11Primitives { get; private set; }
+
+    /// <summary>
+    /// Faces the last <see cref="Render"/> drew for the class-5 Cact actors in
+    /// <see cref="Entities"/> (types 5/26/28, <see cref="CactClassFiveLoader"/>): the obj+0x28 model at
+    /// the obj+0x2C basis with the frame of the tracked track, submitted by message 3
+    /// (<c>gEntityBaseHandler.c:83-87</c>) unless obj+0x24 carries <c>0x20</c>.
+    /// </summary>
+    public int CactClassFivePrimitives { get; private set; }
 
     /// <summary>
     /// Faces the last <see cref="Render"/> drew for the enemy direct shots in flight
@@ -2847,6 +2901,10 @@ public sealed partial class LevelScene
                 // clip 0 and the motion/state words go back to the spawn values.
                 ResetWalkerForRespawn(body);
             },
+            // func_80058378:99-109 mirrors the damage to the other D_8009FA58 entry while
+            // gPlayerCount >= 2 and gGameSession->unk5C == 0; both words are the session's own.
+            PlayerEntities = _playerEntitySlots,
+            Sharing = () => new CoOpSharing(_walkerWorld?.Players ?? 1, _sharedResupplyGaugesBlocked),
         })
         {
             Checkpoint = (body.X, body.Y, body.Z),
@@ -2892,6 +2950,10 @@ public sealed partial class LevelScene
             Sound = (unit, id) => { if (_csacSpawner is { SessionActive: 1 }) PlayPlayerOneShot(id, unit); },
             // gRespawnPlayerEntity:176 gResetCompoundEntityAnimation on P2's own body.
             Respawned = _ => ResetWalkerForRespawn(body),
+            // func_80058378:99-109: the same D_8009FA58 slots and session words as P1's unit, so a
+            // hit on P2 mirrors to P1 by the same index rule.
+            PlayerEntities = _playerEntitySlots,
+            Sharing = () => new CoOpSharing(_walkerWorld?.Players ?? 1, _sharedResupplyGaugesBlocked),
         })
         {
             SlotC1 = 1,
@@ -4141,14 +4203,16 @@ public sealed partial class LevelScene
         int VisibleCells, IReadOnlyList<int> DrawnSections, int TilePackets, int MechFaces,
         int ScenePropPrimitives, int VisibleSceneProps, int BeamQuadPrimitives, int EnemyShotPrimitives,
         int PickupPrimitives, int ElevatorPrimitives, int BuiltUnitPrimitives, int SpawnedUnitPrimitives,
-        int CactLinkedPropPrimitives, int CactType11Primitives, int PeriodicParticleTiles, int WeaponEffectLines, int DeathEffectLines,
+        int CactLinkedPropPrimitives, int CactType11Primitives, int CactClassFivePrimitives,
+        int PeriodicParticleTiles, int WeaponEffectLines, int DeathEffectLines,
         int EnemyShotLines, int EnemyMuzzleEffectLines, int SkyCaptainPrimitives, int PadMarkerLines,
         int DrawnSceneProps, SceneNodePass[] SceneNodePasses);
 
     private ViewState CaptureViewState() => new(Eye, LastView, _lastCameraAngle, VisibleCells, DrawnSections,
         TilePackets, MechFaces, ScenePropPrimitives, VisibleSceneProps, BeamQuadPrimitives, EnemyShotPrimitives,
         PickupPrimitives, ElevatorPrimitives, BuiltUnitPrimitives, SpawnedUnitPrimitives, CactLinkedPropPrimitives,
-        CactType11Primitives, PeriodicParticleTiles, WeaponEffectLines, DeathEffectLines, EnemyShotLines, EnemyMuzzleEffectLines,
+        CactType11Primitives, CactClassFivePrimitives, PeriodicParticleTiles, WeaponEffectLines,
+        DeathEffectLines, EnemyShotLines, EnemyMuzzleEffectLines,
         SkyCaptainPrimitives, PadMarkerLines, DrawnSceneProps, _sceneNodePasses.ToArray());
 
     private void RestoreViewState(ViewState v)
@@ -4170,6 +4234,7 @@ public sealed partial class LevelScene
         SpawnedUnitPrimitives = v.SpawnedUnitPrimitives;
         CactLinkedPropPrimitives = v.CactLinkedPropPrimitives;
         CactType11Primitives = v.CactType11Primitives;
+        CactClassFivePrimitives = v.CactClassFivePrimitives;
         PeriodicParticleTiles = v.PeriodicParticleTiles;
         WeaponEffectLines = v.WeaponEffectLines;
         DeathEffectLines = v.DeathEffectLines;
@@ -4728,9 +4793,12 @@ public sealed partial class LevelScene
                 // Same record as the prop (gInitObjectFromDef.c:285, def.state = st), hence the same
                 // +0x92/+0x93 seed (8002A5F4.c:116-117); drawn at its own gInitType11Entity
                 // placement (gInitType11Entity.c:171-180) with the frame gSetModelFrame commits
-                // (:186 -> obj +0x70), which the port's base never animates.
-                if (baseEntity.Model.Vertices.TryGetValue(1, out var baseVerts) && baseVerts.Count > 0)
-                    cactProps += QueueModel(baseEntity.Model, baseVerts, 0,
+                // (:186 -> obj +0x70), which the message-6 step of gHandleType11EntityMessages
+                // advances from the base's own track (8002DEA8.c:91-96).
+                int baseFrame = Math.Max(0, (int)(baseEntity.Animation?.Frame ?? 0));
+                if (baseEntity.Model.Vertices.TryGetValue(baseFrame + 1, out var baseVerts)
+                    && baseVerts.Count > 0)
+                    cactProps += QueueModel(baseEntity.Model, baseVerts, baseFrame,
                         PlacedMatrix(baseEntity.X, baseEntity.Y, baseEntity.Z, view, baseEntity.Basis),
                         0xFF, ref drawOrder, baseEntity.ModelUvOffset);
                 continue;
@@ -4757,6 +4825,27 @@ public sealed partial class LevelScene
                 cactType11 += QueueModel(actor.Model, verts, frame, PlacedMatrix(actor.X, actor.Y, actor.Z, view, actor.Basis), 0xFF, ref drawOrder, actor.ModelUvOffset);
         }
         CactType11Primitives = cactType11;
+
+        // Class-5 Cact actors (types 5/26/28, CactClassFiveLoader) are entities of D_800A8F90 like the
+        // arms above: the region pass sends message 3 (80062EB8.c:66-74), gEntityBaseHandler answers it
+        // with gSubmitModelWithUvOffset(object, 1) unless obj+0x24 carries 0x20 (8002AD58.c:83-87,
+        // gSubmitModelWithUvOffset.c:58-69: the instance at obj+0x28, the +0x92/+0x93 range bytes and
+        // the frame gSetModelFrame committed on the tick, 800382B4.c:282-283). The model sits at the
+        // obj+0x2C matrix the message-2 arm oriented (gOrientEntityBasis, 80037EB4.c:74-104), i.e. the
+        // entity's own basis at obj+0x50. The gather admission is not modelled here, exactly like the
+        // Csac, linked-prop and type-11 arms beside it.
+        int cactClassFive = 0;
+        foreach (var entity in _entities?.Units ?? Enumerable.Empty<LiveEntity>())
+        {
+            if (entity is not CactClassFiveEntity actor || actor.RuntimeId == 0 || (actor.Flags & 0x20) != 0)
+                continue;
+            if (actor.Model is not { } model) continue;
+            int frame = Math.Max(0, (int)(actor.Animation?.Frame ?? 0));
+            if (model.Vertices.TryGetValue(model.IsScripted ? 1 : frame + 1, out var verts) && verts.Count > 0)
+                cactClassFive += QueueModel(model, verts, frame, PlacedMatrix(actor.X, actor.Y, actor.Z, view, actor.Basis),
+                    0xFF, ref drawOrder, actor.ModelUvOffset);
+        }
+        CactClassFivePrimitives = cactClassFive;
 
         // Painter's order, far first, stable for equal keys (submission order). Viewer convention:
         // retail sorts into an ordering table whose bucket mapping is not ported; both keys are SZ3

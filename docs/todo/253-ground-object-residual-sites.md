@@ -86,10 +86,40 @@ so the knowledge survives the deletion of 123):
 ## Status
 
 Delivered on `task/1216-253` (base `641a717`); the Cact class-5 loader (open item 1) followed on
-`task/1217-253` (base `0e53a8b`) as the bounded slice below. Still open: the type-26/type-28 tails
-and the class-5 arms beyond the frame tick, the type-20 ground registration (item 2) and the base
-damage arms of a record that does not carry the ignore-hits bit - all scoped under `## Open`.
+`task/1217-253` (base `0e53a8b`); the class-5 message-3 draw and the deterministic halves of the two
+tails followed on `task/1218-253` (base `cf73510`). Still open: the type-26 lock range and mode clamp,
+the type-28 mounted parts, five class-5 message arms, the type-20 ground registration (item 2) and the
+base damage arms of a record without the ignore-hits bit - each with the reason it cannot be closed
+here, under the last `## Open`.
 
+- **Class-5 message-3 draw — implemented.** `LevelScene.Render` submits the `obj+0x28` model of every
+  live `CactClassFiveEntity` at its `obj+0x2C` basis and `obj+0x50` position, with the frame
+  `gSetModelFrame` commits on the tick (`800382B4.c:282-283`) and the `+0x92/+0x93` range bytes, and
+  skips an entity whose `obj+0x24` carries `0x20` (`gEntityBaseHandler.c:83-87` ->
+  `gSubmitModelWithUvOffset.c:58-69`). Counter `LevelScene.CactClassFivePrimitives`. Measured: 27 live
+  class-5 records of `M2C.MIS` queue 117 faces, 0 once `0x20` is set on each of them.
+  Regression `CactClassFiveResidualTests.ShippedCactClassFiveActors_AreDrawnAndRespectTheMessageThreeGate`.
+- **Type-26 setup tail, descriptor bytes — implemented (data coverage).** `gSetupType26Entity.c:69-83`:
+  `+0x15F = def->f48`, `+0x160 = def->f4F`, `+0x162 = 0`, `+0x163 = def->f49 | 1`, `+0x164 = def->f4A`,
+  `+0x165 = def->f4B`, `+0x166 = def->f4C`, `+0x167 = def->f4E`, with `def` the spawn record at
+  `s0 + 0x08` (`gLoadActorChunk.c:103,157-163`). Fields `CactClassFiveEntity.StateByte15F..167`; `:69`
+  (`+0x15E = 0`) and `:75` (`+0x162 = 0`) write zero into a fresh block and have no field. The `:70`
+  clip select is the call the class-5 arm already made with index 0 (`gInitRailMoverEntity.c:107-114`),
+  so it is the same state. No ported reader consumes the bytes yet: this is data coverage of the tail,
+  not executed behaviour, measured on the six shipped `M2C.MIS` type-26 records
+  (`...ShippedCactType26Records_CopyTheDescriptorBytesOfTheSetupTail`).
+- **Type-28 slot count — implemented (data coverage).** `gInitType28Entity.c:60,76`: the mounted-part
+  loop walks four slots and leaves `arg1[0x73] = 4`; field `CactClassFiveEntity.ChildSlotCount`.
+  Regression `...ShippedCactType28Records_LeaveTheFourSlotCount`.
+- **Mutation proofs (task/1218-253).** `CactClassFiveResidualTests` is 3/3 green. Zeroing the six
+  descriptor copies in `CactClassFiveEntity.Create` turns 1/3 red (the type-26 case, e.g. `+0x163`
+  expected 33, read 0); dropping `entity.ChildSlotCount = 4` turns 1/3 red (expected 4, read 0); not
+  accumulating the draw counter turns 1/3 red (expected 117 faces, read 0). Each file was restored
+  byte-identically (`sha256 12c86f016f55b1330aea14703a8eace92e659a224c7193d5616cc15078840359` for
+  `CactClassFiveEntity.cs`, `sha256 00f50cfeac9297d5a598af28fb02af9ec5b7e50f594591015ebf440972a12a1c`
+  for `LevelScene.cs`
+  before and after), rebuilt and green again. Full suites after the delivery: Assets 5203 passed / 0
+  failed / 0 skipped, Gpu 144 / 0 / 0.
 - **Rail mover, Csac path and types 20/26 — implemented.** `CsacUnitSpawner.TrySpawn` now registers
   the unit for every dispatch type whose message-2 arm reaches `gInitRailMoverEntity`
   (`gHandleType5Entity` `L80038318`): 5, 20 (`gSetupMountedTurretCarrier.c:73`), 26
@@ -163,7 +193,13 @@ damage arms of a record that does not carry the ignore-hits bit - all scoped und
   14, 15) and the frame body of `:255-301`.
 - `src/FutureCop.View/LevelScene.cs`: the class-5 arm of the Cact archive walk, reading the
   `Cnet` table the record's `aRSL` list names from `CsacUnitSpawner.PathNetworks`.
-- Tests: `tests/FutureCop.Assets.Tests/PlacedPropEntityDrawTests.cs` (new),
+- `src/FutureCop.Game/CactClassFiveEntity.cs`: `StateByte15F`..`StateByte167` (the type-26 descriptor
+  copy of `gSetupType26Entity.c:73-83`) and `ChildSlotCount` (the type-28 slot counter of
+  `gInitType28Entity.c:76`).
+- `src/FutureCop.View/LevelScene.cs`: `CactClassFivePrimitives` and the class-5 arm of the render pass
+  (message 3 of `gEntityBaseHandler.c:83-87`).
+- Tests: `tests/FutureCop.Assets.Tests/CactClassFiveResidualTests.cs` (new: the two tails and the draw),
+  `tests/FutureCop.Assets.Tests/PlacedPropEntityDrawTests.cs` (new),
   `tests/FutureCop.Assets.Tests/RailMoverGroundRegistrationTests.cs` (new), and the changed
   expectations of
   `PlacedPropGroundObjectTests.ShippedM2CPlacedProps_ReachTheScenePropRenderPathAndCullOutsideTheCellWindow`
@@ -175,48 +211,73 @@ damage arms of a record that does not carry the ignore-hits bit - all scoped und
 
 Still outside this delivery:
 
-- **Cact class-5: the type-26 and type-28 tails, and the class-5 arms beyond the frame tick.**
-  Delivered is the shared message-2 setup and the frame body (see `## Status`). Still open, each with
-  the reason it needs more than this slice:
-  - **Type-26 setup (`gSetupType26Entity.c:70-100`).** `+0x15E = 0`, clip 0 on the `+0xC8` track
-    (`:69`), the `+0x48..+0x4F` descriptor copies into `+0x15F..+0x167` (`:71-83`), `+0x158 =
-    +0x10C`, the randomized lock range `+0x15A = aa - rng % (aa >> 1)` (`:85-89`) and the
-    `+0x10C`/`+0x10E` clamp of the mode switch (`:91-100`) need the class-26 range words `+0xAA`,
-    `+0x10C` and `+0x10E`, which no ported class owns; a type-26 entity keeps the class-5 clip
-    fields instead. Its tick `gHandleType26Entity`/`gUpdateType26Actor` is not ported either.
-  - **Type-28 mounted parts (`gInitType28Entity.c:56-84`).** The four children come from
-    `gSpawnMountedPartChild` (`func_80039418`), which is ported only as the type-20
-    `MountedTurret` shell with a host-driven pose; a type-28 parent has no `obj +0x73` slot count,
-    no `+0x158..+0x164` child words and no child tick (`80038A00.c`). The parent's `+0xA0` clear
-    (`:88`) is delivered, so the parent does not fire.
-  - **`+0xA0` slot of a type-26 record.** `gInitRailMoverEntity.c:102` installs it for every
-    class-5 type, but `ArmyTypeHandler.Create` maps only 5/28 (`EntityTypeDispatch.ResolveHandler`
-    returns `EntityHandlerKind.Type26` for 26 and that file is outside this change); a type-26 entity
-    therefore has no attack slot. The same gap already applies to a type-26 `Csac` unit.
-  - **Message 7 activation (`800382B4.c:197-247`).** `gSelectAnimationClip` (`func_800448D8`) and
-    `gSpawnEntitySlotTypes` (`func_8003B898`, the cell-part spawn) are not ported; the arm falls
-    through to the base handler like every other unported arm. The `unk158 == 0xFF` guard of `:187`
-    holds for most shipped type-5 records, so the arm is only reachable for a record whose `tACT
-    +0x4A` is not `0xFF` (M2C 325/111 `0xFF`, OV 208/350/476/531 `0x44`/`0x41`).
-  - **Message 8 `gUpdateChaseApproachSpeed` (`func_80037B28`, `:249-250`).**
-  - **Message 5 `gResolveRailMoverContact` (`func_800379D4`, `:141-145`) and the shared tail
-    `gStepIdleActorTurn` (`func_800381D4`, `:186-195`)**, both unported; message 4/5 keep the base
-    answer, message 6 runs the frame body.
-  - **Message 13 hit-point table (`:317-329`).** The record table `unkDC`/`unk120` of the
-    piece-count decrement is not modelled; only the flag-gated `gRemoveGroundKeyEntry` half runs.
-    No shipped record carries `0x4000`, so both halves are latent.
-  - **Message 9/10 delivery and the draw.** The class-5 motion body runs on the port's message-6
-    frame tick (like `SpawnedCsacUnit.StepRetailMover`); retail's message 9 stays the `AreaHit`
-    damage path and message 10 the pair gate. The animation scale of `:258-264` (`(+0xCC)->+0x01`,
-    `+0x84 * dt`) is not modelled, and the draw (message 3 `gEntityBaseHandler` / message 12
-    `gSubmitModelWithUvOffset(self, +0x159)`) has no `LevelScene` pass yet, so a class-5 entity is
-    not rendered.
-- **Cact type-20 cannot register yet.** The class has a loader (`MountedTurretCarrier`) but no bound
-  model instance, no `obj+0x2C` matrix (the class-5 host handler owns it) and no
-  `IGroundSurface`/`GroundObjectPose`, so a ground entry would carry no box and never hit. Wiring
-  that means porting `gOrientEntityBasis`/`gInitEntityBase` for the carrier first. No shipped
-  mission places type 20 as a Cact record with `0x4000`.
-- **Base damage arms for a record without `0x80`.** A placed prop of such a record would need
-  messages 11/14 routed to `gApplyEntityBaseDamage` and, like every other damaged entity, membership
-  of D_800A8F90 (`EntityWorld`): the port keeps registered map objects outside the active list, so
-  no ported damage source reaches them. No shipped type-12 record is in that situation.
+What this round delivered is in `## Status`. What stays open, each with the evidence that it needs
+more than this slice:
+
+- **Type-26 lock range and mode clamp (`gSetupType26Entity.c:80-102`) — not portable on the current
+  evidence.** The three remaining statements read block words no writer initialises: `+0x158 =
+  +0x10C` (`:80-82`), the lock range `+0x15A = aa - rng % (aa >> 1)` with `aa = +0xAA` (`:85-89`) and
+  the `+0x10C`/`+0x10E` clamp of the mode arm (`:96-102`). The block comes from `gAllocMemory`
+  (`func_80017EBC`, `gSpawnQueuedEntity.c:54`), which does not clear memory - every caller memsets its
+  block itself (`gInitMapTables.c:64-67`) - and neither `gInitEntityBase` (`8002A5F4.c:102-167`) nor
+  `gInitRailMoverEntity` (`gInitRailMoverEntity.c:101-123`) writes `+0xAA`, `+0x10C` or `+0x10E`.
+  A zero `aa` also makes `r % d` divide by zero. The only readers are the unported type-26 actor
+  machine (`gUpdateType26Actor.c:190-287`, `gConsiderType26Target.c:50-53`). A type-26 entity keeps the
+  class-5 clip fields and the `+0x15A` the class-5 arm wrote at `:106`; its tick
+  (`gHandleType26Entity`, `gUpdateType26Actor`) is not ported either.
+- **Type-28 mounted parts (`gInitType28Entity.c:56-75`) — reachable, blocked on the child host.** The
+  presence word of slot i is `*(u32 *)(list + 0x20 + 8i)`, i.e. the `name` word (resolved resource
+  pointer) of LSRa entries 3..6 (`gLoadActorChunk.c:146-156`; `Unk4D6D4List` has the count at +0 and
+  8-byte `{group, name}` entries, so +0x20/+0x28/+0x30/+0x38 are those four name words). This is not
+  latent: all six shipped Cact type-28 records carry 7 `aRSL` entries and up to three present slots
+  (LAX1 102, LAX2 102/134/82/255, M2C 27 - M2C 27 lists Cobj 32/33/34 and a null fourth). Closing it
+  needs `gSpawnMountedPartChild` (`80039418.c`) with its kind-0x15 child handler
+  (`gHandleMountedPartMsg`, `80039298.c`) driven by a class-5 parent. The port's kind-0x15 child
+  (`MountedTurret`) is built on the type-20 `MountedTurretCarrier` host in `MountedTurretCarrier.cs`,
+  which this todo does not own, so the child stays unspawned rather than half-wired. Also missing: the
+  `+0x158..+0x164` child words and the child tick (`80038A00.c`). The parent's `+0x73` counter and
+  `+0xA0` clear are delivered.
+- **`+0xA0` slot of a type-26 record.** `gInitRailMoverEntity.c:102` installs it for every class-5
+  type, but `ArmyTypeHandler.Create` maps only 5/28 (`EntityTypeDispatch.ResolveHandler` returns
+  `EntityHandlerKind.Type26` for 26 and that file is outside this change); a type-26 entity therefore
+  has no attack slot. The same gap already applies to a type-26 `Csac` unit.
+- **Message 7 activation (`800382B4.c:197-247`).** `gSpawnEntitySlotTypes` (`func_8003B898`, the
+  cell-part spawn) is not ported, so the arm falls through to the base handler. `gSelectAnimationClip`
+  itself is `MechAnimation.Play`. The `unk158 == 0xFF` guard of `:187` holds for most shipped type-5
+  records, so the arm is only reachable for a record whose `tACT +0x4A` is not `0xFF` (M2C 325/111
+  `0xFF`, OV 208/350/476/531 `0x44`/`0x41`).
+- **Message 8 `gUpdateChaseApproachSpeed` (`func_80037B28`, `:249-250`).**
+- **Message 5 `gResolveRailMoverContact` (`func_800379D4`, `:141-145`).** Unported; message 4/5 keep
+  the base answer, message 6 runs the frame body.
+- **The shared tail `gStepIdleActorTurn` (`func_800381D4`, `:186-195`) is dormant for class 5.** Its
+  gate is `(+0x118 & 0x2000) != 0 && +0x1C < 0 && +0x102 > 0`, and `+0x102` is written only by the
+  type-9 flyer (`gInitHoverEnemy.c:151`, `gUpdateHoverEnemy.c:74` reload); no class-5 arm writes it, so
+  the call is unreachable for these records on any deterministic block state.
+- **Message 13 hit-point table (`:317-329`).** The record table `unkDC`/`unk120` of the piece-count
+  decrement is not modelled; only the flag-gated `gRemoveGroundKeyEntry` half runs. No shipped record
+  carries `0x4000`, so both halves are latent.
+- **Message 9/10 delivery, the `+0x84` scale and the message-12 arm.** The class-5 motion body runs on
+  the port's message-6 frame tick (like `SpawnedCsacUnit.StepRetailMover`); retail's message 9 stays the
+  `AreaHit` damage path and message 10 the pair gate. The animation scale of `:258-264`
+  (`(+0xCC)->+0x01`, `+0x84 * dt`) is not modelled, and message 12
+  (`gSubmitModelWithUvOffset(self, +0x159)`, `:310-315`) keeps the base answer: the draw itself is the
+  message-3 pass delivered this round.
+- **Cact type-20 ground registration — settled, blocked on the carrier's class-5 setup.** The 64
+  shipped Cact type-20 records are placed by `PlaceMissionObjects` -> `CreateMissionObject` ->
+  `MountedTurretCarrier`, and production never sets `ConfigureCarrier`, so `Class5Handler` is null and
+  `OnMessage(2)` runs no part of `gHandleType5Entity(2)` -> `gInitRailMoverEntity`: no model instance at
+  `+0x28` (`:101`), no rail segment writing `+0x50` (`:104`), no `gOrientEntityBasis` writing `+0x2C`
+  (`:105`). The carrier's `Basis` therefore stays the identity and its `Position` stays the record
+  position. A `0x4000` entry registered from that state would carry no model and no matrix, so
+  `func_8006320C` could never hit it - registering it would invent a pose. Closing it means porting the
+  class-5 message-2 chain onto the carrier (bound model, live pose, `IGroundSurface`) inside
+  `MountedTurretCarrier.cs`/`MapObjectRegistry.cs`, which is outside this todo's changed files. No
+  shipped record of the type carries `0x4000`
+  (`RailMoverGroundRegistrationTests.NoShippedClassFiveRecordCarriesFlag4000`).
+- **Base damage arms for a record without `0x80` — settled, unreachable in this port.** A placed prop
+  of such a record would need messages 11/14 routed to `gApplyEntityBaseDamage`, with the attacker
+  payload retail passes (the pair pass of `800620D8.c:99-100` hands the colliding entity block as
+  `data`), and membership of D_800A8F90 (`EntityWorld`): `IRegisteredMapObject.OnMessage(int,int,int)`
+  carries no payload, and the port keeps registered map objects outside the active list, so no ported
+  damage source reaches them. No shipped type-12 record is in that situation (22 records, all with
+  `0x80`, pinned in `PlacedPropEntityDrawTests`).
