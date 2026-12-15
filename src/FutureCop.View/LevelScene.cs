@@ -2422,6 +2422,14 @@ public sealed partial class LevelScene
     public int CactType11Primitives { get; private set; }
 
     /// <summary>
+    /// Faces the last <see cref="Render"/> drew for the class-5 Cact actors in
+    /// <see cref="Entities"/> (types 5/26/28, <see cref="CactClassFiveLoader"/>): the obj+0x28 model at
+    /// the obj+0x2C basis with the frame of the tracked track, submitted by message 3
+    /// (<c>gEntityBaseHandler.c:83-87</c>) unless obj+0x24 carries <c>0x20</c>.
+    /// </summary>
+    public int CactClassFivePrimitives { get; private set; }
+
+    /// <summary>
     /// Faces the last <see cref="Render"/> drew for the enemy direct shots in flight
     /// (<see cref="LevelEnemyFire.ShotViews"/>): the bolt model of each attack definition's +0x20
     /// aRSL entry, drawn with the player shots' flight-basis matrix (func_8005E47C, 8005F6E8.c:414).
@@ -4141,14 +4149,16 @@ public sealed partial class LevelScene
         int VisibleCells, IReadOnlyList<int> DrawnSections, int TilePackets, int MechFaces,
         int ScenePropPrimitives, int VisibleSceneProps, int BeamQuadPrimitives, int EnemyShotPrimitives,
         int PickupPrimitives, int ElevatorPrimitives, int BuiltUnitPrimitives, int SpawnedUnitPrimitives,
-        int CactLinkedPropPrimitives, int CactType11Primitives, int PeriodicParticleTiles, int WeaponEffectLines, int DeathEffectLines,
+        int CactLinkedPropPrimitives, int CactType11Primitives, int CactClassFivePrimitives,
+        int PeriodicParticleTiles, int WeaponEffectLines, int DeathEffectLines,
         int EnemyShotLines, int EnemyMuzzleEffectLines, int SkyCaptainPrimitives, int PadMarkerLines,
         int DrawnSceneProps, SceneNodePass[] SceneNodePasses);
 
     private ViewState CaptureViewState() => new(Eye, LastView, _lastCameraAngle, VisibleCells, DrawnSections,
         TilePackets, MechFaces, ScenePropPrimitives, VisibleSceneProps, BeamQuadPrimitives, EnemyShotPrimitives,
         PickupPrimitives, ElevatorPrimitives, BuiltUnitPrimitives, SpawnedUnitPrimitives, CactLinkedPropPrimitives,
-        CactType11Primitives, PeriodicParticleTiles, WeaponEffectLines, DeathEffectLines, EnemyShotLines, EnemyMuzzleEffectLines,
+        CactType11Primitives, CactClassFivePrimitives, PeriodicParticleTiles, WeaponEffectLines,
+        DeathEffectLines, EnemyShotLines, EnemyMuzzleEffectLines,
         SkyCaptainPrimitives, PadMarkerLines, DrawnSceneProps, _sceneNodePasses.ToArray());
 
     private void RestoreViewState(ViewState v)
@@ -4170,6 +4180,7 @@ public sealed partial class LevelScene
         SpawnedUnitPrimitives = v.SpawnedUnitPrimitives;
         CactLinkedPropPrimitives = v.CactLinkedPropPrimitives;
         CactType11Primitives = v.CactType11Primitives;
+        CactClassFivePrimitives = v.CactClassFivePrimitives;
         PeriodicParticleTiles = v.PeriodicParticleTiles;
         WeaponEffectLines = v.WeaponEffectLines;
         DeathEffectLines = v.DeathEffectLines;
@@ -4757,6 +4768,27 @@ public sealed partial class LevelScene
                 cactType11 += QueueModel(actor.Model, verts, frame, PlacedMatrix(actor.X, actor.Y, actor.Z, view, actor.Basis), 0xFF, ref drawOrder, actor.ModelUvOffset);
         }
         CactType11Primitives = cactType11;
+
+        // Class-5 Cact actors (types 5/26/28, CactClassFiveLoader) are entities of D_800A8F90 like the
+        // arms above: the region pass sends message 3 (80062EB8.c:66-74), gEntityBaseHandler answers it
+        // with gSubmitModelWithUvOffset(object, 1) unless obj+0x24 carries 0x20 (8002AD58.c:83-87,
+        // gSubmitModelWithUvOffset.c:58-69: the instance at obj+0x28, the +0x92/+0x93 range bytes and
+        // the frame gSetModelFrame committed on the tick, 800382B4.c:282-283). The model sits at the
+        // obj+0x2C matrix the message-2 arm oriented (gOrientEntityBasis, 80037EB4.c:74-104), i.e. the
+        // entity's own basis at obj+0x50. The gather admission is not modelled here, exactly like the
+        // Csac, linked-prop and type-11 arms beside it.
+        int cactClassFive = 0;
+        foreach (var entity in _entities?.Units ?? Enumerable.Empty<LiveEntity>())
+        {
+            if (entity is not CactClassFiveEntity actor || actor.RuntimeId == 0 || (actor.Flags & 0x20) != 0)
+                continue;
+            if (actor.Model is not { } model) continue;
+            int frame = Math.Max(0, (int)(actor.Animation?.Frame ?? 0));
+            if (model.Vertices.TryGetValue(model.IsScripted ? 1 : frame + 1, out var verts) && verts.Count > 0)
+                cactClassFive += QueueModel(model, verts, frame, PlacedMatrix(actor.X, actor.Y, actor.Z, view, actor.Basis),
+                    0xFF, ref drawOrder, actor.ModelUvOffset);
+        }
+        CactClassFivePrimitives = cactClassFive;
 
         // Painter's order, far first, stable for equal keys (submission order). Viewer convention:
         // retail sorts into an ordering table whose bucket mapping is not ported; both keys are SZ3
