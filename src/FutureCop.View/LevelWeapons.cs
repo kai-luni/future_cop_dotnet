@@ -158,6 +158,14 @@ public sealed class LevelWeapons
     public Func<IReadOnlyList<(int X, int Z)>>? ViewGroundAnchors { get; set; }
 
     /// <summary>
+    /// A kind-<c>0x5C</c> object a player spawn created: (column, X, Y, Z). The object is a node of
+    /// the effect list <c>D_800A1070[2]</c> (gSpawnObjectFromTable.c:322-324,
+    /// gPrependSpawnNodeByKind.c:41-49), which the scene ticks with gTickEffectNodes; the scene's
+    /// handler builds the node from the installed record.
+    /// </summary>
+    public Action<byte, int, int, int>? OnCellEventNode { get; set; }
+
+    /// <summary>
     /// The creation-sound tail of gSpawnObjectFromTable (<c>:424-478</c>) for every object a player
     /// spawn created: (type, soundId11, anchor X, Y, Z). The anchor is what the C measures from: the
     /// parent's <c>holder34</c> target when the spawn block has one (the shot for an owner spawn, the
@@ -837,10 +845,18 @@ public sealed class LevelWeapons
         byte column = (byte)half.SecondaryColumn;
         if (!_weaponActionRow1.TryGetValue(column, out var record)) return;
         // gWriteCellEventValue.c:58: gSpawnTypeAtOwner(object, column, 0, bank, 0) with the player as
-        // owner, so its +0x50 position is the holder target; the +0x2E write needs a result (:59-60).
-        if (!CreateFromTable(column, (body.X, body.Y, body.Z), (body.X, body.Y, body.Z), (body.X, body.Y, body.Z))) return;
+        // owner, so its +0x50 position is the holder target.
+        var outcome = CreateFromTable(column, (body.X, body.Y, body.Z), (body.X, body.Y, body.Z),
+            (body.X, body.Y, body.Z));
+        if (!SpawnTableFactory.IsCreated(outcome)) return;
         int value = 0;
-        if (record.Kind == SpawnTableEntry.KindDomeMeshEffect && record.Payload.Length >= 0x30)
+        // gWriteCellEventValue.c:58-60 guards the store with the result of the call, and
+        // gSpawnTypeAtOwner.c:84-91 answers 0 for a deferred cell even when it parks the request
+        // (:88-90); only the direct arm of :93-95 hands the object back. The parked request is
+        // instantiated by a later gStreamDeferredSpawns pass (gStreamDeferredSpawns.c:179-207), which
+        // is SpawnAtOwnerOutcome.Streamed here, so that arm creates the object without the store.
+        if (outcome == SpawnAtOwnerOutcome.Created
+            && record.Kind == SpawnTableEntry.KindDomeMeshEffect && record.Payload.Length >= 0x30)
         {
             value = half.ObjWord00;
             // gSpawnObjectFromTable.c:347-349 installs the source descriptor pointer on the
@@ -849,7 +865,13 @@ public sealed class LevelWeapons
             BinaryPrimitives.WriteUInt16LittleEndian(record.Payload.AsSpan(0x2E), (ushort)value);
             SpawnFactory?.SetCellEventValue(column, 1, (ushort)value);
         }
-        // The procedural object is still represented by the existing viewer marker.
+        // The spawned object itself: a kind-0x5C record becomes a gSpawnDomeMeshEffect node of the
+        // effect list the tick walks. It exists on both arms - the deferred request is instantiated
+        // by the same frame's stream pass - so the node is announced whichever one created it.
+        if (record.Kind == SpawnTableEntry.KindDomeMeshEffect)
+            OnCellEventNode?.Invoke(column, body.X, body.Y, body.Z);
+        // The fire path's own record of the spawn: its lifetime and param word. A kind-0x5C entry is
+        // no longer drawn from here - the scene's node list draws it (LevelSceneEnemyVisuals).
         EffectSpawns.Add(new WeaponEffectSpawn(column, record.Kind, 1, value, ArmSecondaryLifetime,
             body.X, body.Y, body.Z, null, MuzzleSide, false));
     }
@@ -873,7 +895,7 @@ public sealed class LevelWeapons
         // cell flags, so neither the deferral nor the distance gate applies; the 0xC block has no
         // 0x40 bit and no owner, so the object (and its sound) sits at the part vertex (:205-206).
         ClearCellFlags(column, 0x04, 0x01);
-        if (!CreateFromTable(column, muzzle, muzzle)) return;
+        if (!SpawnTableFactory.IsCreated(CreateFromTable(column, muzzle, muzzle))) return;
         _attachedEffect = new WeaponEffectSpawn(column, record.Kind, 1, half.ObjWord00, 0x96,
             muzzle.X, muzzle.Y, muzzle.Z, null, MuzzleSide, false);
         EffectSpawns.Add(_attachedEffect);
@@ -1688,8 +1710,8 @@ public sealed class LevelWeapons
         }
         // An owner spawn (gWeaponFireDispatch.c:289) hands the shot entity - id from
         // gSpawnQueuedEntity - to gSpawnTypeAtOwner; every other player spawn passes owner 0.
-        if (!CreateFromTable(column, (x, y, z), soundAnchor,
-                anchorShot is not null ? (anchorShot.X, anchorShot.Y, anchorShot.Z) : null, basis.W)) return;
+        if (!SpawnTableFactory.IsCreated(CreateFromTable(column, (x, y, z), soundAnchor,
+                anchorShot is not null ? (anchorShot.X, anchorShot.Y, anchorShot.Z) : null, basis.W))) return;
         WeaponRibbonEmitter? emitter = null;
         if (EmitterEffectParams.FromRecord(record) is { } parameters && (parameters.Flags & 4) == 0)
             emitter = new WeaponRibbonEmitter(parameters, (x, y, z), basis, Random, ParticleLights);
@@ -1701,23 +1723,31 @@ public sealed class LevelWeapons
     }
 
     /// <summary>
-    /// gSpawnTypeAtOwner(owner, column, block, 1, ...) through <see cref="SpawnFactory"/>: true when the
-    /// object was created (false without a factory). Every created object - the requested one and
-    /// its child chain - reports its creation sound at <paramref name="soundAnchor"/>.
+    /// gSpawnTypeAtOwner(owner, column, block, 1, ...) through <see cref="SpawnFactory"/>, with the
+    /// outcome the C's caller sees: <see cref="SpawnAtOwnerOutcome.Rejected"/> without a factory.
+    /// Every created object - the requested one and its child chain - reports its creation sound at
+    /// <paramref name="soundAnchor"/>.
     /// </summary>
-    private bool CreateFromTable(byte column, (int X, int Y, int Z) position, (int X, int Y, int Z) soundAnchor,
-        (int X, int Y, int Z)? owner = null, int[]? ownerBlock = null)
+    /// <remarks>
+    /// The outcome keeps the two arms of gSpawnTypeAtOwner apart: <see cref="SpawnAtOwnerOutcome.Created"/>
+    /// is <c>gSpawnObjectFromTable</c>'s object (<c>gSpawnTypeAtOwner.c:93-95</c>), while
+    /// <see cref="SpawnAtOwnerOutcome.Streamed"/> is the deferred request of :84-91, whose call
+    /// returns 0 and whose object a later gStreamDeferredSpawns pass creates. A reader of the
+    /// returned value - gWriteCellEventValue.c:58-60 is the only one - must not act on the latter.
+    /// </remarks>
+    private SpawnAtOwnerOutcome CreateFromTable(byte column, (int X, int Y, int Z) position,
+        (int X, int Y, int Z) soundAnchor, (int X, int Y, int Z)? owner = null, int[]? ownerBlock = null)
     {
-        if (SpawnFactory is not { } factory) return false;
+        if (SpawnFactory is not { } factory) return SpawnAtOwnerOutcome.Rejected;
         _created.Clear();
         var anchors = ViewGroundAnchors?.Invoke()
             ?? (_lastBody is { } body ? new[] { (body.X, body.Z) } : Array.Empty<(int X, int Z)>());
-        if (!SpawnTableFactory.IsCreated(factory.SpawnTypeAtOwner(column, PlayerSpawnBank, position, anchors,
-                _created, owner, ownerBlock)))
-            return false;
+        var outcome = factory.SpawnTypeAtOwner(column, PlayerSpawnBank, position, anchors, _created,
+            owner, ownerBlock);
+        if (!SpawnTableFactory.IsCreated(outcome)) return outcome;
         foreach (var created in _created)
             OnSpawnCreated?.Invoke(created.Type, created.SoundId, soundAnchor.X, soundAnchor.Y, soundAnchor.Z);
-        return true;
+        return outcome;
     }
 
     /// <summary>gGetEntitySpawnBank (func_8003BF50) answers 1 for the player entity.</summary>

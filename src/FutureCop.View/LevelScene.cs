@@ -518,6 +518,9 @@ public sealed partial class LevelScene
                     SpawnFactory = SpawnFactory,
                     ViewGroundAnchors = ViewGroundAnchors,
                     OnSpawnCreated = PlaySpawnCreationSound,
+                    // gSpawnObjectFromTable.c:322-324: a kind-0x5C spawn is a node of the effect list
+                    // D_800A1070[2], which this scene ticks with gTickEffectNodes.
+                    OnCellEventNode = AddCellEventNode,
                     // gWeaponSlotUpdate.c:181/:186 and gWeaponFireDispatch.c:163 forward the firing
                     // player entity as the cue's owner; the body resolves to D_8009FA58[slot].
                     OwnerOfBody = PlayerEntityOf,
@@ -5472,7 +5475,11 @@ public sealed partial class LevelScene
         return ((short)((dx * scale) >> 10), (short)((dy * scale) >> 10));
     }
 
-    /// <summary>Viewer markers for secondary effects whose retail renderer is not yet ported.</summary>
+    /// <summary>
+    /// Viewer markers for secondary effects whose retail renderer is not yet ported. A kind-0x5C
+    /// spawn is no longer one of them: it is the dome patch node of <see cref="AddCellEventNode"/>,
+    /// which the gDrawAttachedModelList pass of <see cref="QueueEnemyMuzzleEffects"/> draws.
+    /// </summary>
     private int DrawWeaponEffectMarkers(Gte.Mat view)
     {
         if (_weapons is null) return 0;
@@ -5480,6 +5487,7 @@ public sealed partial class LevelScene
         foreach (var effect in _weapons.EffectSpawns)
         {
             if (effect.RibbonEmitter is not null || effect.PeriodicEmitter is not null || effect.NearPlayer) continue;
+            if (effect.Kind == SpawnTableEntry.KindDomeMeshEffect) continue;
             var centre = ProjectWorld(effect.X, effect.Y, effect.Z, view);
             if (centre is null) continue;
             int cx = centre.Value.X, cy = centre.Value.Y;
