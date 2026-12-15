@@ -84,13 +84,17 @@ public sealed class GroundObjectRegistrationTests
     }
 
     /// <summary>
-    /// Spawns one synthetic type-5 Csac record with entity flags <paramref name="flags"/> through
+    /// Spawns one synthetic type-5 Csac record with record flags <paramref name="flags"/> through
     /// <c>TrySpawn</c> (<c>gTrySpawnRegisteredUnit</c>), which runs the message-2 arms.
+    /// <paramref name="railFlag"/> sets <c>0x4000</c> in the tACT <c>+0x34</c> word, the source of
+    /// the <c>+0x118</c> rail flag word <c>gInitRailSegment.c:234</c> writes (<c>800378BC.c:13-14,
+    /// 104</c> -> <c>80050E0C.c:28-39</c>).
     /// </summary>
-    private static SpawnedCsacUnit SpawnRail(CsacUnitSpawner spawner, Model model, uint flags)
+    private static SpawnedCsacUnit SpawnRail(CsacUnitSpawner spawner, Model model, uint flags, bool railFlag = true)
     {
         var source = new byte[0x54];
         source[0x34] = 0x40;
+        if (railFlag) source[0x35] = 0x40;    // tACT +0x34 ushort = 0x4040 (& 0x4000 != 0)
         source[0x38] = 0x10;
         // Node (1, 16, 1) is cell (1, 1): FindCell compares x >> 8 / z >> 8, so the record sits on it.
         var record = new EntityRecord(77, BuildOrderSpawner.TankEntityType, 0x100, 0x10000, 0x100,
@@ -102,9 +106,10 @@ public sealed class GroundObjectRegistrationTests
     }
 
     /// <summary>
-    /// gInitRailMoverEntity.c:124-126 registers a type-5 mover whose entity flags carry 0x4000 as a
-    /// ground object. Retail data does not exercise this path: none of the 51 shipped type-5 records
-    /// carries 0x4000, so the record here is synthetic and goes through the real spawner.
+    /// gInitRailMoverEntity.c:124-126 registers a type-5 mover whose +0x118 rail flag word
+    /// (<c>RailMover.Flags</c>, from tACT +0x34) carries 0x4000 as a ground object. Retail data does
+    /// not exercise this path: none of the 51 shipped type-5 Csac records carries 0x4000, so the
+    /// record here is synthetic and goes through the real spawner.
     /// </summary>
     [Fact]
     public void RailMoverWithFlag4000_RegistersItselfAsAGroundObject()
@@ -157,7 +162,28 @@ public sealed class GroundObjectRegistrationTests
     {
         var model = PlatformModel();
         var (spawner, registry, world) = RailSpawner(model);
-        var unit = SpawnRail(spawner, model, 0);
+        var unit = SpawnRail(spawner, model, 0, railFlag: false);
+        world.Spawn(unit);
+        world.CullActive(unit.X, unit.Z);
+
+        Assert.Null(registry.ProbeGroundObjects(new Vec3(unit.X, unit.Y, unit.Z)));
+    }
+
+    /// <summary>
+    /// The gate reads only the +0x118 rail flag word (gInitRailMoverEntity.c:124-126,
+    /// asm/us/main.s:46711-46717: <c>lw 0x118($s1)</c>, <c>andi 0x4000</c>). A type-5 record whose
+    /// record flag word (tACT +0x14, obj +0x24) carries 0x4000 while tACT +0x34 does not spawns but
+    /// does not register. No shipped Csac record of types 5/20/26/28 sets 0x4000 at +0x14 (todo 280
+    /// census over CW/PA .MIS).
+    /// </summary>
+    [Fact]
+    public void RailMoverRecordFlag4000WithoutRailFlag_DoesNotRegister()
+    {
+        var model = PlatformModel();
+        var (spawner, registry, world) = RailSpawner(model);
+        var unit = SpawnRail(spawner, model, flags: 0x4000, railFlag: false);
+        Assert.Equal(0x4000u, unit.Flags & 0x4000u);
+        Assert.Equal(0u, unit.RailMover!.Flags & 0x4000u);
         world.Spawn(unit);
         world.CullActive(unit.X, unit.Z);
 
