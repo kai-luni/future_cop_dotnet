@@ -127,8 +127,13 @@ public sealed class LevelWeapons
     /// <summary>The retail registry the slot ids resolve against (gRegistryFind / D_800A3340).</summary>
     public IReadOnlyDictionary<byte, WeaponRecord> Registry { get; }
 
-    /// <summary>The equipped slot block (ids, ammo, reserve, timers, cycles).</summary>
-    public WeaponSlots Slots { get; } = new();
+    /// <summary>
+    /// The equipped slot block (ids, ammo, reserve, timers, cycles): the <c>+0x78..+0x93</c> arrays of
+    /// one player entity's control block (gWeaponSlotUpdate.c:19-31,145). Retail keeps one per entity
+    /// of D_8009FA58, so a caller that already owns that entity's block - the scene's second player,
+    /// whose resupply state refills the same arrays - hands it in through the constructor.
+    /// </summary>
+    public WeaponSlots Slots { get; }
 
     /// <summary>Live projectiles, newest last. Positions are world units.</summary>
     public List<Shot> Shots { get; } = new();
@@ -276,12 +281,13 @@ public sealed class LevelWeapons
     }
 
     internal LevelWeapons(MisFile file, WeaponInput input, double shotSlowMotion = ShotSlowMotionDefault,
-        DomeEffectPool? domePool = null)
+        DomeEffectPool? domePool = null, WeaponSlots? slots = null)
     {
         ArgumentNullException.ThrowIfNull(file);
         _file = file;
         _input = input;
         _shotSlowMotion = shotSlowMotion > 0 ? shotSlowMotion : 1.0;
+        Slots = slots ?? new WeaponSlots();
         if (domePool is not null) Slots.DomePool = domePool;
         Registry = WeaponCatalog.LoadRegistry(file);
         foreach (var record in EnemySpawnTable.ScanBankRecords(file.Bytes, 1))
@@ -303,8 +309,10 @@ public sealed class LevelWeapons
             }
         }
         // gResetPlayerWeaponLoadout at level start, with the boot loadout
-        // (func_80076A2C:194-203): the level must be able to fire without the menu.
-        Slots.Reset(WeaponSlots.DefaultSlotIds, Registry);
+        // (func_80076A2C:194-203): the level must be able to fire without the menu. A caller that
+        // hands its own block in has already loaded it (gResetActorAndPlaceView.c:224-234 copies the
+        // session ids per port), so that block is not reset to the boot loadout here.
+        if (slots is null) Slots.Reset(WeaponSlots.DefaultSlotIds, Registry);
     }
 
     /// <summary>Re-equips the slots from a loadout, like the menu's confirm handler does.</summary>

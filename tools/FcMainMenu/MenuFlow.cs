@@ -1119,6 +1119,16 @@ public sealed class MenuFlow
             foreach (var ev in Level.Weapons.DrainSoundEvents())
                 WeaponSoundTriggered?.Invoke(ev);
         }
+        // One weapon state block per player entity (gWeaponSlotInput.c:60-64,
+        // gWeaponSlotUpdate.c:145): gRunEntityWorldTick steps D_8009FA58 in list order and each
+        // entity's own gWeaponSlotInput plays its cues inside that step (gWeaponSlotUpdate.c:181/:186,
+        // gWeaponFireDispatch.c:163), so player 1's cues of the frame come first and player 2's
+        // second - each already carrying its firing entity as the owner.
+        if (Level.SecondWeapons != null)
+        {
+            foreach (var ev in Level.SecondWeapons.DrainSoundEvents())
+                WeaponSoundTriggered?.Invoke(ev);
+        }
         if (Level.FormChanged)
             // func_800588D4 (gUpdatePlayerEntity.c:264) plays 0x15 with the transforming player
             // object as the cue's owner; the split origin mix pans it by that entity's +0xC1 byte
