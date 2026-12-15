@@ -3054,8 +3054,9 @@ public sealed partial class LevelScene
     /// player entity of <c>D_8009FA58[1]</c> the way gInitPlayerUnit (800579D4.c:176-191) fills the
     /// first free slot, with its own body on port 1 (the info +0xC1 side, 800579D4.c:191) and its
     /// own player unit. The world then counts two players. P2's loadout can receive pickups, but its
-    /// weapon firing, chase camera and view are not ported. Rival-player contact is the port-only
-    /// fallback documented in <see cref="FutureCop.Game.Mech.MechWalker.Tick"/>.
+    /// weapon firing, chase camera and view are not ported. Rival-player contact is the ported
+    /// <see cref="FutureCop.Game.Mech.MechContact"/>, which both integrators call at the
+    /// func_80052708 site of every substep.
     /// </summary>
     public void EnableSecondPlayer()
     {
