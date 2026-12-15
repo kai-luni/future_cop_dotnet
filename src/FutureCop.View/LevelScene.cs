@@ -974,7 +974,7 @@ public sealed partial class LevelScene
         // D_800A0C30's animation half and func_80029748 live with the request ring: the CANM chunks
         // are the mission's own (retail queues them as the requested module's chunks arrive, see
         // PortraitPlayback.StartStream).
-        _portrait = new PortraitPlayback(vmState.EventRing, CanmPortraitBank.FindAll(_file.Bytes));
+        _portrait = new PortraitPlayback(vmState.EventRing, _file.Bytes);
         var spawnerRecords = records.Where(r => r.Container == EntityContainer.Csac).ToDictionary(r => r.HeaderOffset);
         _purchasePads = PurchasePadSystem.LoadFromMission(_file.Bytes, _csacSpawner, vmState: vmState,
             random: _csacSpawner.Random, world: _entities,
@@ -1795,25 +1795,37 @@ public sealed partial class LevelScene
             // enqueue another frame. Paint drains at frame end, after this hook in the port.
             _displayPortraitSwitch = FrameSwitch;
             _displayPortraitPanel = _panelShown;
-            if (_displayPortraitSwitch)
+            if (secondFlags.HasValue)
             {
-                _displayPortraitVram ??= new Vram();
-                _displayPortraitCells ??= new byte[64 * 48 * 2];
-                var cells = Vram.Cells;
-                for (int y = 0; y < 48; y++)
-                    for (int x = 0; x < 64; x++)
-                    {
-                        ushort cell = cells[(CanmPortraitBank.VramY + y) * Vram.Width + CanmPortraitBank.VramX + x];
-                        int offset = (y * 64 + x) * 2;
-                        _displayPortraitCells[offset] = (byte)cell;
-                        _displayPortraitCells[offset + 1] = (byte)(cell >> 8);
-                    }
-                _displayPortraitVram.LoadRect(CanmPortraitBank.VramX, CanmPortraitBank.VramY,
-                    64, 48, _displayPortraitCells);
+                // gRunSessionFrame.c:274 emit 0, :275 end 0, :307 emit 1, :308 close-step, :313 end 1.
+                // Each gEndSubScreenFrame (gEndSubScreenFrame.c:47-53) calls func_8001B4A8(0), whose
+                // MDEC arm drains the upload ring only when gSubScreenActive == 0 or gPlayerCount == 1
+                // (gSubmitRenderFrame.c:331-357), then toggles gSubScreenActive. In a two-player frame
+                // exactly one of the two ends drains, and which one depends on the parity entering the
+                // frame: parity 0 drains at :275 before the step, parity 1 at :313 after it. The
+                // sub-screen's own draw follows its end's drain inside func_8001B4A8 (:346-362), so
+                // sub-screen 0 sees the pre-step drain and sub-screen 1 the post-step one.
+                if (_subScreenActive == 0) portrait.Submit(Vram);      // :275, gSubmitRenderFrame.c:331
+                if (_displayPortraitSwitch) CapturePortraitVram(ref _displayPortraitVram0, ref _displayPortraitCells0);
+                _subScreenActive = (_subScreenActive + 1) & 1;          // gEndSubScreenFrame.c:50-52
+                _frameSwitch = portrait.Step(_purchaseFrameTime);       // :308 gUpdateFrameCloseHud
+                _hudLayout.Update(0, _frameSwitch, ObjectRegistry.ScreenState);
+                _panelShown = _hudLayout.Mode == 2 && _secondPlayer is null;
+                if (_subScreenActive == 0) portrait.Submit(Vram);      // :313, gSubmitRenderFrame.c:331
+                if (_displayPortraitSwitch) CapturePortraitVram(ref _displayPortraitVram1, ref _displayPortraitCells1);
+                _subScreenActive = (_subScreenActive + 1) & 1;          // gEndSubScreenFrame.c:50-52
             }
-            _frameSwitch = portrait.Step(_purchaseFrameTime);
-            _hudLayout.Update(0, _frameSwitch, ObjectRegistry.ScreenState);
-            _panelShown = _hudLayout.Mode == 2 && _secondPlayer is null;
+            else
+            {
+                // Solo: gRunSoloSessionFrame.c:206 gEndSubScreenFrame also advances the parity (the
+                // drain itself is unconditional for gPlayerCount == 1; the port keeps its frame-end
+                // paint drain for the solo path).
+                _subScreenActive = (_subScreenActive + 1) & 1;
+                if (_displayPortraitSwitch) CapturePortraitVram(ref _displayPortraitVram, ref _displayPortraitCells);
+                _frameSwitch = portrait.Step(_purchaseFrameTime);
+                _hudLayout.Update(0, _frameSwitch, ObjectRegistry.ScreenState);
+                _panelShown = _hudLayout.Mode == 2 && _secondPlayer is null;
+            }
         }
         // gRunGameFrameLoop.c:140: gUpdateSoundSlotTimers(gFrameDelta) ticks the 32-slot scene voice table.
         UpdateSceneSoundSlotTimers(dt);
@@ -2900,6 +2912,27 @@ public sealed partial class LevelScene
     private bool _displayPortraitPanel;
     private Vram? _displayPortraitVram;
     private byte[]? _displayPortraitCells;
+    private Vram? _displayPortraitVram0;
+    private byte[]? _displayPortraitCells0;
+    private Vram? _displayPortraitVram1;
+    private byte[]? _displayPortraitCells1;
+    private int _subScreenActive;
+
+    private void CapturePortraitVram(ref Vram? target, ref byte[]? cellsBuffer)
+    {
+        target ??= new Vram();
+        cellsBuffer ??= new byte[64 * 48 * 2];
+        var cells = Vram.Cells;
+        for (int y = 0; y < 48; y++)
+            for (int x = 0; x < 64; x++)
+            {
+                ushort cell = cells[(CanmPortraitBank.VramY + y) * Vram.Width + CanmPortraitBank.VramX + x];
+                int offset = (y * 64 + x) * 2;
+                cellsBuffer[offset] = (byte)cell;
+                cellsBuffer[offset + 1] = (byte)(cell >> 8);
+            }
+        target.LoadRect(CanmPortraitBank.VramX, CanmPortraitBank.VramY, 64, 48, cellsBuffer);
+    }
 
     /// <summary>
     /// Paints the portrait panel of one sub-screen face (<c>gEmitHudPanelSprite</c>,
@@ -2921,10 +2954,14 @@ public sealed partial class LevelScene
     /// One player goes through the frame-close gate of <c>gUpdateFrameCloseHud.c:49-51</c> (mode 2,
     /// enable, one player); the split frame emits both sub-screens unconditionally
     /// (<c>gRunSessionFrame.c:274,307</c>) and only
-    /// <see cref="InGameHud.PaintPanelSprite"/>'s own gates decide. Retail's split sub-screen 0 is
-    /// emitted before the <c>:308</c> step of the same frame and ended at <c>:275</c>, so its half
-    /// lags one frame behind sub-screen 1's; the port drains once, at the first face it paints, and
-    /// both halves use the retained pair.
+    /// <see cref="InGameHud.PaintPanelSprite"/>'s own gates decide. Retail's split frame drains the
+    /// upload ring in exactly one of its two <c>gEndSubScreenFrame</c> calls
+    /// (<c>gRunSessionFrame.c:275</c> before the <c>:308</c> step or <c>:313</c> after it), depending on
+    /// <c>gSubScreenActive</c> (<c>gEndSubScreenFrame.c:47-53</c>, <c>gSubmitRenderFrame.c:331-357</c>):
+    /// parity 0 drains at sub-screen 0's end, parity 1 at sub-screen 1's end. The port advances that
+    /// parity once per solo frame and at both ends of a split frame, drains where the C drains and
+    /// keeps the two sub-screens' text at the point their own end precedes the draw, so a split frame
+    /// entered with parity 1 shows sub-screen 0 one decoded frame behind sub-screen 1.
     /// </para>
     /// </remarks>
     /// <param name="rgb">Frame buffer, 320x240, 3 bytes per pixel.</param>
@@ -2937,13 +2974,14 @@ public sealed partial class LevelScene
     public bool PaintPortraitPanel(byte[] rgb, int subScreen)
     {
         ArgumentNullException.ThrowIfNull(rgb);
-        _portrait?.Submit(Vram);
         if (_secondPlayer is not null)
         {
-            InGameHud.PaintPanelSprite(rgb, _displayPortraitVram ?? Vram, subScreen, playerCount: 2,
+            var vram = subScreen == 1 ? (_displayPortraitVram1 ?? Vram) : (_displayPortraitVram0 ?? Vram);
+            InGameHud.PaintPanelSprite(rgb, vram, subScreen, playerCount: 2,
                 _displayPortraitSwitch, StreamPreemptFlag != 0, HudViewport.For(subScreen));
             return true;
         }
+        _portrait?.Submit(Vram);
         if (!_displayPortraitPanel) return false;
         InGameHud.PaintPanelSprite(rgb, _displayPortraitVram ?? Vram, subScreen: 0, playerCount: 1,
             _displayPortraitSwitch, StreamPreemptFlag != 0);

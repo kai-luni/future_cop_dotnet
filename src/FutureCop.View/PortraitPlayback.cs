@@ -45,25 +45,24 @@ public sealed class PortraitPlayback
     public const int NoFrame = 0xFF;
 
     private readonly ScriptEventRing _ring;
-    private readonly IReadOnlyList<CanmPortraitBank> _chunks;
+    private readonly byte[] _mission;
     private readonly CanmPortraitBank?[] _frames = new CanmPortraitBank?[ChunkSlots];
-    private int _chunkCursor;
     private WveVlcTable? _table;
 
     /// <param name="ring">
     /// The request ring whose <see cref="ScriptEventRing.Flags"/> is <c>D_8009F6B8</c> and whose
     /// <see cref="ScriptEventRing.StreamDeadline"/> is <c>D_8009F6C4</c>.
     /// </param>
-    /// <param name="chunks">
-    /// The mission's <c>CANM</c> chunks in file order: the port loads a mission image whole, so it
-    /// delivers them here instead of through a streamed module read (see <see cref="StartStream"/>).
+    /// <param name="mission">
+    /// The whole mission image: the port loads it whole, so <see cref="ServiceChunks"/> resolves
+    /// the requested module stream in the image instead of through a streamed module read.
     /// </param>
-    public PortraitPlayback(ScriptEventRing ring, IReadOnlyList<CanmPortraitBank> chunks)
+    public PortraitPlayback(ScriptEventRing ring, byte[] mission)
     {
         ArgumentNullException.ThrowIfNull(ring);
-        ArgumentNullException.ThrowIfNull(chunks);
+        ArgumentNullException.ThrowIfNull(mission);
         _ring = ring;
-        _chunks = chunks;
+        _mission = mission;
     }
 
     /// <summary>Active stream id <c>D_8009F6BC</c> (<c>gOutStreamId</c>); the step writes it out.</summary>
@@ -163,19 +162,28 @@ public sealed class PortraitPlayback
     /// <remarks>
     /// Retail reads the module over the frames that follow the request and parses each of its chunks as
     /// it lands, so the port delivers them at the frame close after the request, while the <c>0x40</c>
-    /// load bit of gServiceStreamRequestQueue.c:115 is still set. It has neither a module streamer nor
-    /// an SPU upload, so the chunks are the mission's next <c>CANM</c> ones in file order - at most two,
-    /// the retail portrait's own limit - and the block completion of <c>:164</c> follows the delivery
-    /// instead of the return of gUploadCvkSpuDataAndWait. A mission with no <c>CANM</c> chunk (every
+    /// load bit of gServiceStreamRequestQueue.c:115 is still set. The read start is the request's
+    /// stream id through the mission's <c>tTOS</c> table (<c>gServiceStreamRequestQueue.c:125-130</c>:
+    /// <c>state-&gt;unk4C + table[value].unk04</c>, where <c>unk4C</c> is the mission header's <c>CTRL</c>
+    /// base, <c>gParseStreamedModuleChunks.c:126-131</c>, rate 0xFFFF from <c>gInitModuleStream.c:172</c>): <see cref="CanmPortraitBank.SelectStream"/>
+    /// walks the 0x6000-byte blocks from that offset and keeps at most the two <c>CANM</c> chunks the
+    /// <c>:177-186</c> arm accepts, stopping a block at <c>FILL</c> (<c>:188-195</c>). It has neither a
+    /// module streamer nor an SPU upload, so the block completion of <c>:163-173</c> follows the
+    /// delivery instead of the return of gUploadCvkSpuDataAndWait. A mission with no stream table (every
     /// Precinct Assault mission) delivers nothing and leaves the ring state as it is.
     /// </remarks>
     /// <returns>True when a portrait chunk was queued.</returns>
     public bool ServiceChunks()
     {
         if ((_ring.Flags & 0x40) == 0) return false;
-        if (_chunkCursor >= _chunks.Count) return false;
-        for (int i = 0; i < ChunkSlots && _chunkCursor < _chunks.Count; i++)
-            EnqueueChunk(_chunks[_chunkCursor++]);
+        if (CanmPortraitBank.FindStreamTable(_mission) < 0) return false;
+        var chunks = CanmPortraitBank.SelectStream(_mission, OutStreamId);
+        if (chunks.Count == 0) return false;
+        foreach (var chunk in chunks)
+        {
+            if (ChunkCount >= ChunkSlots) break;
+            EnqueueChunk(chunk);                                     // :177
+        }
         // gParseStreamedModuleChunks.c:164-169: the last block clears the load deadline, sets bit
         // 0x04, and turns a latched preemption into bit 0x08.
         _ring.StreamDeadline = 0;
@@ -185,7 +193,7 @@ public sealed class PortraitPlayback
             _ring.Flags |= 8;
             _ring.Latch = 0;
         }
-        return true;
+        return chunks.Count > 0;
     }
 
     /// <summary>
