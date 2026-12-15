@@ -464,9 +464,11 @@ internal sealed class DomeLobeField
     /// gTakeArmedLobePoint (func_8005CED4) for the check block of gUpdateDomeFieldEffect.c:370-376: the
     /// first lobe whose +0x71 bit 0 is set gives the sprite's far-end point. Its stored direction is
     /// scaled by the field radius and rotated by the dome matrix exactly like the arc tips (:58-62),
-    /// the facing test of :63-70 compares that offset with the candidate's +0x50 centre minus the block
-    /// centre - and is skipped entirely while the dome mesh keeps bit 2 of +0x18 - and the block centre
-    /// is added at :71-73. The lobe's armed bit is cleared at :74.
+    /// the facing test of :63-70 compares that offset with the candidate's instance origin
+    /// <c>+0x50/+0x54/+0x58</c> minus the block centre - and is skipped entirely while the dome mesh
+    /// keeps bit 2 of +0x18 - and the block centre is added at :71-73. The lobe's armed bit is cleared
+    /// at :74. Only the facing test reads the origin: the far end of the ribbon the caller draws is
+    /// the candidate's attached <c>+0x5C</c> centre (gAllocAttachedEffectNode, gUpdateDomeFieldEffect.c:373).
     /// </summary>
     /// <param name="radius">Block +0x48, the radius the spring left behind.</param>
     /// <param name="basis">The dome matrix at block +0x18.</param>
@@ -474,13 +476,13 @@ internal sealed class DomeLobeField
     /// <param name="centreY">Block +0x40.</param>
     /// <param name="centreZ">Block +0x44.</param>
     /// <param name="meshFlags">The dome mesh's +0x18 byte: bit 2 skips the facing test.</param>
-    /// <param name="targetX">The candidate's +0x5C centre.</param>
-    /// <param name="targetY">The candidate's +0x60.</param>
-    /// <param name="targetZ">The candidate's +0x64.</param>
+    /// <param name="originX">The candidate's instance position +0x50 (:64).</param>
+    /// <param name="originY">The candidate's +0x54 (:65).</param>
+    /// <param name="originZ">The candidate's +0x58 (:66).</param>
     /// <param name="point">The world point the sprite starts from.</param>
     /// <returns>True when a lobe was taken, false when none is armed or the facing test rejects it.</returns>
     internal bool TakeArmedLobePoint(int radius, int[] basis, int centreX, int centreY, int centreZ,
-        int meshFlags, int targetX, int targetY, int targetZ, out (int X, int Y, int Z) point)
+        int meshFlags, int originX, int originY, int originZ, out (int X, int Y, int Z) point)
     {
         ArgumentNullException.ThrowIfNull(basis);
         unchecked
@@ -491,10 +493,13 @@ internal sealed class DomeLobeField
                 var offset = Tip(st.DirX, st.DirY, st.DirZ, radius, basis, 0, 0, 0);   // :58-62
                 if ((meshFlags & 4) == 0)                                   // :63
                 {
-                    // :64-69: gVectorDot(offset, candidate - centre) < 0 rejects the point.
+                    // :64-69: gVectorDot(offset, candidate origin - centre) < 0 rejects the point.
+                    // The vector is the candidate's instance origin +0x50/+0x54/+0x58, not its
+                    // collision centre +0x5C/+0x60/+0x64 (the one the narrow phase of
+                    // gUpdateDomeFieldEffect.c:315-317 measures).
                     if (MechMath.Dot(offset.X, offset.Y, offset.Z,
-                            unchecked(targetX - centreX), unchecked(targetY - centreY),
-                            unchecked(targetZ - centreZ)) < 0)
+                            unchecked(originX - centreX), unchecked(originY - centreY),
+                            unchecked(originZ - centreZ)) < 0)
                     {
                         point = default;
                         return false;
