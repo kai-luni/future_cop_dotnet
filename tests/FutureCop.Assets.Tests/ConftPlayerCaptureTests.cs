@@ -249,33 +249,21 @@ public sealed class ConftPlayerCaptureTests
     }
 
     /// <summary>
-    /// Todo 273: a claimed type-0x24 outpost never fires, because the attack descriptor every
-    /// shipped record carries searches class 4 for value 0x0A and no entity of the mission has
-    /// team 10. The playtest report ("neutral turrets can be taken over but do not shoot") is
-    /// that shipped filter, not a missing port path.
+    /// Todo 273 (neutral half): an uncaptured type-0x24 outpost stays inert on the production
+    /// message-6 path, because the shipped tACT +0x24 descriptor searches class 4 for value 0x0A
+    /// (team 10) and no entity of the mission has team 10 (CONFT holds teams 0, 1 and 2 only).
     /// </summary>
     /// <remarks>
     /// <para>
     /// Retail installs the obj+0xA0 slot from the 16-byte tACT block at +0x24 unconditionally
     /// (8002C584.c:393 -&gt; func_80060668) and steps it with fire flag 1 from the message-6 prop
-    /// tick (gUpdatePropTick.c:172 -&gt; func_80060238). The claim of gTryCaptureObjective
-    /// (8002D1A0.c:197-212) writes the team words <c>self-&gt;unk18</c> and
-    /// <c>self-&gt;unk104-&gt;unk18</c>, <c>+0xA6</c>, <c>+0xA8</c>, <c>+0xDC</c>, <c>+0xDE</c>,
-    /// <c>+0x23</c>, <c>+0x92/+0x93</c>, <c>+0xFE</c> and clears bit 0 of <c>+0x24</c> - it never
-    /// touches the slot or its filter, so a claimed outpost keeps the authored
-    /// <c>class 4 / value 10</c> pair. Class 4 compares the candidate team byte
-    /// (8004E80C.c:130-132), and the whole file holds teams 0, 1 and 2 only.
-    /// </para>
-    /// <para>
-    /// This test pins the shipped census, the production scheduler path with that descriptor
-    /// (installed through func_80060668, stepped through func_80060238: armed on the first tick by
-    /// definition 4's single burst, then no acquisition and no shot), the discriminator (the same
-    /// slot acquires the team-2 candidate once the field carries the 1/2 that the firing families
-    /// ship), and the running scene, where the claimed outpost is the only possible shooter left.
+    /// tick (gUpdatePropTick.c:172 -&gt; func_80060238). While uncaptured, class 4 compares the
+    /// candidate team byte against 10 (8004E80C.c:130-132), so the search returns null and the
+    /// neutral outpost never turns or shoots.
     /// </para>
     /// </remarks>
     [ConftFact]
-    public void CapturedOutpostStaysInert_ItsShippedClassFourFilterNamesTeamTen()
+    public void NeutralOutpostStaysInert_ItsShippedClassFourFilterNamesTeamTen()
     {
         byte[] data = File.ReadAllBytes(LevelSceneRetirementTests.FindMission()!);
         var records = MissionEntities.Parse(data);
@@ -315,12 +303,12 @@ public sealed class ConftPlayerCaptureTests
         env.OnPlaySound = (_, _, _, _) => { };
         env.OnTraceMapRay = (_, _, _) => 0;
         var owner = env.NewOwner();
-        owner.Team14 = 1;                                    // the claimed outpost's team
+        owner.Team14 = 1;
         owner.Type18 = 1;
         (owner.PositionX, owner.PositionY, owner.PositionZ) = (outpostRecord.X, outpostRecord.Y, outpostRecord.Z);
         (owner.Vec5CX, owner.Vec5CY, owner.Vec5CZ) = (outpostRecord.X, outpostRecord.Y, outpostRecord.Z);
-        owner.LineOfSightProbe = (_, _) => true;             // func_800684AC returns 0: unobstructed
-        var enemy = env.NewOwner();                          // the Sky Captain drone's team
+        owner.LineOfSightProbe = (_, _) => true;
+        var enemy = env.NewOwner();
         enemy.Team14 = 2;
         enemy.Type18 = 2;
         (enemy.PositionX, enemy.PositionY, enemy.PositionZ) =
@@ -336,52 +324,117 @@ public sealed class ConftPlayerCaptureTests
         Assert.Equal(10, slot.Value08);
         Assert.Equal(0x1800, slot.Range0A);
         Assert.Equal(601, (int)slot.RetryReload14);
-        Assert.Equal(0x4E20, (ushort)slot.AmmoGate20);        // definition 4's +0x02
+        Assert.Equal(0x4E20, (ushort)slot.AmmoGate20);
 
         for (int tick = 0; tick < 800; tick++)
             Assert.Equal(0, EnemyAttackScheduler.Step(slot, 1, owner, null, 1, env));
         Assert.Equal(0, shots);
         Assert.Null(slot.Target18);
-        // Definition 4 ships one burst and a zero +0x0A duration, so the timeline arms +0x22 on
-        // the first tick - the slot wants to fire and has nothing to fire at.
         Assert.Equal(1, slot.Playing22);
 
-        // C. The value is the discriminator, not the search: with the 2 that the type-8 family
-        // ships in the same field, the identical production call acquires the team-2 candidate.
+        // C. The value is the discriminator, not the search: with the 2 that the firing families
+        // ship (or that gTryCaptureObjective writes to obj+0xA8 on mode-1 capture), the identical
+        // production call acquires the team-2 candidate.
         slot.Value08 = 2;
         slot.Retry16 = 0;
         Assert.Equal(1, EnemyAttackScheduler.Acquire(slot, 1, owner, env));
         Assert.Same(enemy, slot.Target18);
 
-        // D. The running scene: claim outpost 113 through the real frame path and leave the
-        // Sky Captain's drone (type 0x25, team 2) inside the shipped acquisition box. With the
-        // Csac spawner gated off the claimed outpost is the only structure that could shoot.
+        // D. Running scene with uncaptured outpost 113: message-6 prop tick steps the obj+0xA0 slot
+        // past the 601-tick retry reload while team 1 (player) and team 2 (drone) stand in range,
+        // yet the uncaptured outpost stays inert (Value08 == 10, no target, no yaw turn, no shot).
         var scene = StartScene();
         scene.CsacSpawner!.GatePredicate = (_, _) => false;
         var outpost = scene.Objectives!.Objectives.Single(o => o.Id == 113);
+        Assert.True(outpost.IsAttackArmed);
+        Assert.Equal(3, outpost.Slot.Definition!.Key);
+        Assert.Equal(10, outpost.Slot.Value08);
+        // Keep the player out of the drone's range so the drone itself does not fire; outpost 113
+        // carries AlwaysActiveFlag (0x08 in 0x110148) so it still ticks every frame.
+        PlacePlayer(scene, outpost, -0x40000);
+
+        var sky = Assert.IsType<SkyCaptainSystem>(scene.SkyCaptain);
+        var drone = Assert.IsType<StrategicDrone>(sky.Drone);
+        var captain = Assert.IsType<SkyCaptainTarget>(sky.Target);
+        Assert.Equal(750, captain.Health);
+        for (int frame = 0; frame < 150; frame++)
+        {
+            // Inside attack range (0x1800 << 4 = 0x18000) but outside capture reach (0x8000 + radius).
+            drone.Body.Pos[0] = drone.Body.DC[0] = drone.Drone.Pos[0] = outpost.X + 0x12000;
+            drone.Body.Pos[1] = drone.Body.DC[1] = drone.Drone.Pos[1] = outpost.Y;
+            drone.Body.Pos[2] = drone.Body.DC[2] = drone.Drone.Pos[2] = outpost.Z;
+            drone.Ai.Limit = short.MaxValue;
+            drone.Ai.TickTimer = 500;
+            Frame(scene, PadButtons.None);
+        }
+        Assert.Equal(0, outpost.CaptureMode);
+        Assert.Equal(150, outpost.Message6Count);
+        Assert.Equal(1, outpost.Slot.Playing22);
+        Assert.Equal(10, outpost.Slot.Value08);
+        Assert.Null(outpost.Slot.Target18);
+        Assert.Equal(outpost.Heading, outpost.Yaw);
+        Assert.Equal(0, scene.EnemyFire!.ShotCount);
+        Assert.Equal(750, captain.Health);
+    }
+
+    /// <summary>
+    /// Todo 273 (captured half): <c>gTryCaptureObjective</c> (<c>8002D1A0.c:202-206</c>,
+    /// <c>asm 0x8002D40C..0x8002D440</c>) writes <c>self-&gt;unkA6 = 4</c> (<c>Slot.TargetClass06</c>)
+    /// and <c>self-&gt;unkA8 = opposingTeam</c> (<c>Slot.Value08</c>) inside the <c>obj+0xA0</c>
+    /// attack slot, plus <c>self-&gt;unkDE = 4</c> and <c>self-&gt;unkDC = opposingTeam</c>. On the
+    /// subsequent message-6 <c>gUpdatePropTick</c> (<c>8002CC30.c:172-292</c>), the captured
+    /// CONFT outpost acquires an opposing-team target in range once the 601-tick retry reloads,
+    /// turns toward it at <c>dt * 11</c>, and fires key-3 direct bolts that damage the target.
+    /// </summary>
+    [ConftFact]
+    public void CapturedOutpost_OverwritesSlotFilterToOpposingTeam_SteersAndFiresThroughMessage6()
+    {
+        var scene = StartScene();
+        scene.CsacSpawner!.GatePredicate = (_, _) => false;
+        var outpost = scene.Objectives!.Objectives.Single(o => o.Id == 113);
+        int initialHeading = outpost.Heading;
+        Assert.Equal(0x0800, initialHeading);
+        Assert.Equal(10, outpost.Slot.Value08);
+
         PlacePlayer(scene, outpost);
         Frame(scene, PadButtons.None);
         Frame(scene, PadButtons.L1, steps: 0);
         Assert.Equal(1, outpost.CaptureMode);
         Assert.Equal(1, outpost.Team);
+        Assert.Equal(2, outpost.OpposingTeam);
+        // 8002D1A0.c:202-206: capture wrote obj+0xA6 (slot+0x06) and obj+0xA8 (slot+0x08).
+        Assert.Equal(4, outpost.Slot.TargetClass06);
+        Assert.Equal(2, outpost.Slot.Value08);
+        Assert.Equal(4, outpost.Mode);
+        Assert.Equal(2, outpost.Kind);
         PlacePlayer(scene, outpost, 0x40000);
 
         var sky = Assert.IsType<SkyCaptainSystem>(scene.SkyCaptain);
         var drone = Assert.IsType<StrategicDrone>(sky.Drone);
         var captain = Assert.IsType<SkyCaptainTarget>(sky.Target);
         Assert.Equal(750, captain.Health);
-        for (int frame = 0; frame < 60; frame++)
+
+        bool acquired = false;
+        bool turned = false;
+        bool fired = false;
+        for (int frame = 0; frame < 220; frame++)
         {
             drone.Body.Pos[0] = drone.Body.DC[0] = drone.Drone.Pos[0] = outpost.X + 0x8000;
             drone.Body.Pos[1] = drone.Body.DC[1] = drone.Drone.Pos[1] = outpost.Y;
             drone.Body.Pos[2] = drone.Body.DC[2] = drone.Drone.Pos[2] = outpost.Z;
-            drone.Ai.Limit = short.MaxValue;                  // no strategy spend on this tick
+            drone.Ai.Limit = short.MaxValue;
             drone.Ai.TickTimer = 500;
             Frame(scene, PadButtons.None);
+            if (outpost.Slot.Target18 is not null) acquired = true;
+            if (outpost.Yaw != initialHeading) turned = true;
+            if (scene.EnemyFire!.ShotCount > 0) fired = true;
+            if (captain.Health < 750) break;
         }
-        Assert.Equal(1, outpost.Team);
-        Assert.Equal(0, scene.EnemyFire!.ShotCount);
-        Assert.Equal(750, captain.Health);
+
+        Assert.True(acquired, "Captured outpost should acquire the team-2 drone after Retry16 expires");
+        Assert.True(turned, "gUpdatePropTick steering should rotate the captured outpost toward +X");
+        Assert.True(fired, "gStepAttackScheduler + EnemyWeaponFire should spawn a key-3 shot once aimed");
+        Assert.True(captain.Health < 750, $"Fired bolt should damage the team-2 drone (health={captain.Health})");
     }
 
     private static LevelScene StartScene(bool enableFiring = true)
