@@ -183,20 +183,26 @@ public sealed class MenuFlow
                     Menu.Move(vertical);
                     if (Menu.SelectedIndex != before) MenuSoundTriggered?.Invoke(MenuSoundMove);
                 }
-                else if (accept && Menu.SelectedIndex is 3 or 4)
+                else if (accept && Menu.SelectedIndex is 1 or 3 or 4)
                 {
                     MenuSoundTriggered?.Invoke(MenuSoundConfirm);
-                    // Entry 3 is gSelectPrecinctAssault1P, entry 4 gSelectPrecinctAssault2P: the
-                    // session's player count (+0x0C) is what makes the level start the split frame.
-                    if (Menu.SelectedIndex == 3) pa.SelectPrecinctAssault1P(3);
+                    // Entry 1 is gSelectCrimeWar2P (8007A450), entry 3 gSelectPrecinctAssault1P and
+                    // entry 4 gSelectPrecinctAssault2P: the session's player count (+0x0C) is what
+                    // makes the level start the split frame.
+                    if (Menu.SelectedIndex == 1) pa.SelectCrimeWar2P(3);
+                    else if (Menu.SelectedIndex == 3) pa.SelectPrecinctAssault1P(3);
                     else pa.SelectPrecinctAssault2P(3);
-                    if (pa.DeferredTransition == 5)
+                    // gUpdateAndDrawFrontEndMenu.c:366-379 plays the pending movie before the
+                    // transition switch; the decoder is not ported, so the request is recorded.
+                    if (pa.PendingMovie != null) _out.WriteLine($"Movie not yet played: {pa.PendingMovie}");
+                    if (pa.DeferredTransition is 4 or 5)
                     {
-                        // gUpdateAndDrawFrontEndMenu.c:405-413 and gSetupFrontEndMenus.c:171-179.
+                        // gUpdateAndDrawFrontEndMenu.c:401-404 (transition 4) and :405-413 (transition
+                        // 5) both activate the player-setup descriptor of the session's player count;
+                        // gSetupFrontEndMenus.c:171-179 registers it with item mode 2 for two players.
                         pa.ActiveMenu = pa.Session.Players == 2 ? PrecinctAssaultMenus.PlayerSetup2P : PrecinctAssaultMenus.PlayerSetup;
                         if (pa.Session.Players == 2) pa.SetMenuByte(pa.ActiveMenu + 5, 2);
                         pa.DeferredTransition = 0;
-                        if (pa.PendingMovie != null) _out.WriteLine($"Briefing not yet played: {pa.PendingMovie}");
                         pa.InitMissionSelectState(); Screen = MenuScreen.Setup; Selected = _secondSelected = 0;
                         if (pa.Session.Players == 2) ResetSetupFocus();
                     }
