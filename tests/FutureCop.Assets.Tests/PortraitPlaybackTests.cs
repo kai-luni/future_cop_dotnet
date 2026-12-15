@@ -21,10 +21,14 @@ public class PortraitPlaybackTests
 
     /// <summary>
     /// The value the script pushes into the request ring: it is the stream id <c>gOutStreamId</c>
-    /// (<c>D_8009F6BC</c>), never a chunk selector in the port - see
-    /// <see cref="PortraitPlayback.StartStream"/>.
+    /// (<c>D_8009F6BC</c>) and selects this mission's first <c>tTOS</c> entry (entry 0 is 0, entry 1
+    /// is 0x6000 after the <c>CTRL</c> base 0x1E6000; see <see cref="CanmPortraitBank.SelectStream"/>),
+    /// which is the mission's first pair of <c>CANM</c> chunks.
     /// </summary>
-    private const short RequestedStreamId = 0x2A;
+    private const short RequestedStreamId = 0x01;
+
+    /// <summary>The first id of the mission's second portrait pair (<c>tTOS</c> entry 4).</summary>
+    private const short SecondStreamId = 0x04;
 
     private static LevelScene CrimeWarScene()
     {
@@ -104,6 +108,31 @@ public class PortraitPlaybackTests
     {
         int c5 = c8 >> 3;
         return (byte)(((c5 << 3) | (c5 >> 2)) & 0xFF);
+    }
+
+    /// <summary>Checks one split sub-screen's half of the panel against decoded retail data.</summary>
+    private static void AssertPanelFace(LevelScene scene, CanmPortraitBank bank, int local, int sub)
+    {
+        var decoded = bank.DecodeFrame(local, WveVlcTable.BuildDefault());
+        Assert.Equal(MdecDecodeStatus.Complete, decoded.Status);
+        int x0 = sub == 0 ? 0x80 : 0xA0;
+        int u0 = sub == 0 ? 0 : 0x20;
+        var rgb = SentinelFrame();
+        Assert.True(scene.PaintPortraitPanel(rgb, sub));
+        for (int y = 0; y < LevelScene.Height; y++)
+            for (int x = 0; x < LevelScene.Width; x++)
+            {
+                int o = (y * LevelScene.Width + x) * 3;
+                bool inside = x >= x0 && x < x0 + 0x20 && y >= 0xB2 && y < 0xB2 + 0x30;
+                if (!inside)
+                {
+                    Assert.Equal(Sentinel, rgb[o]);
+                    continue;
+                }
+                int argb = decoded.Argb[(y - 0xB2) * 64 + u0 + x - x0];
+                Assert.Equal((Expand5((argb >> 16) & 0xFF), Expand5((argb >> 8) & 0xFF),
+                    Expand5(argb & 0xFF)), (rgb[o], rgb[o + 1], rgb[o + 2]));
+            }
     }
 
     [MissionFact(M2C)]
@@ -272,8 +301,9 @@ public class PortraitPlaybackTests
 
         Play(RequestedStreamId, 0);
         // The queue flush of the second start drops the first portrait's queue before its own chunks
-        // land, so the slots hold the next two chunks in file order and the frame index restarts.
-        Play(RequestedStreamId + 1, 2);
+        // land, so the slots hold the second stream's pair (tTOS entry 4 -> banks[2], banks[3]) and
+        // the frame index restarts.
+        Play(SecondStreamId, 2);
 
         void Play(int streamId, int firstChunk)
         {
@@ -314,7 +344,7 @@ public class PortraitPlaybackTests
         var banks = CanmPortraitBank.FindAll(File.ReadAllBytes(mission));
         Assert.True(banks.Count >= 2, "M2C carries fewer than two CANM chunks");
         var ring = new ScriptEventRing(() => 0u, () => 1);
-        var portrait = new PortraitPlayback(ring, banks);
+        var portrait = new PortraitPlayback(ring, File.ReadAllBytes(mission));
         portrait.StartStream(RequestedStreamId);
         portrait.EnqueueChunk(banks[0]);
         portrait.EnqueueChunk(banks[1]);
@@ -427,10 +457,11 @@ public class PortraitPlaybackTests
             scene.PaintPortraitPanel(SentinelFrame(), 1);
         }
         Assert.Equal(1, scene.Portrait!.Current);
-        CheckBothFaces(0); // the live VRAM now holds frame 1, but both faces show frame 0
-        AssertVramHoldsFrame(scene, bank, 1);
-        AdvanceFrame(scene, 1);
+        CheckBothFaces(0); // both faces use the pre-step drain at :275, so both still show frame 0
+        AssertVramHoldsFrame(scene, bank, 0); // frame 1 was queued at :308 and waits for the next :275
+        AdvanceFrame(scene, 1); // this frame's sub-screen-0 end drains it into VRAM before :308
         CheckBothFaces(1);
+        AssertVramHoldsFrame(scene, bank, 1);
 
         void CheckBothFaces(int local)
         {
@@ -457,5 +488,45 @@ public class PortraitPlaybackTests
                     }
             }
         }
+    }
+
+    /// <summary>
+    /// Split-screen drain asymmetry: gRunSessionFrame.c:274 emits sub-screen 0 and :275 ends it,
+    /// :307 emits sub-screen 1 and :313 ends it after the :308 close step. Both ends call
+    /// gEndSubScreenFrame (gEndSubScreenFrame.c:47-53), whose func_8001B4A8(0) drains the upload ring
+    /// only while gSubScreenActive == 0 (gSubmitRenderFrame.c:331-357) and then toggles it. Entering
+    /// a split frame with parity 1 (one odd solo frame before enabling the second player, since a
+    /// solo frame ends once and toggles parity at gRunSoloSessionFrame.c:206) makes the sub-screen-0
+    /// end skip the drain and the sub-screen-1 end drain after the step. Sub-screen 0 therefore draws
+    /// the previous decoded frame while sub-screen 1 draws the frame this frame's step queued.
+    /// </summary>
+    [MissionFact(M2C)]
+    public void SplitScreenParityOne_DrainsAtSubScreenOneEndSoTheHalvesDiffer()
+    {
+        var mission = File.ReadAllBytes(RetailMissions.Find(M2C)!);
+        var bank = CanmPortraitBank.FindAll(mission)[0];
+        var scene = CrimeWarScene();
+        scene.AttachWalker(new MechBody { X = 0x200000, Y = 0, Z = 0x200000, Form = 0 });
+        var ring = scene.PurchasePads!.VmState.EventRing;
+        ring.Append(RequestedStreamId);
+
+        AdvanceFrame(scene, 1);   // solo request frame: parity 0 -> 1
+        AdvanceFrame(scene, 1);   // solo chunks and step 0: parity 1 -> 0
+        Assert.True(scene.FrameSwitch);
+        scene.PaintPortraitPanel(SentinelFrame(), 0); // solo paint drains frame 0 into VRAM
+        AdvanceFrame(scene, 1);   // third solo frame: parity 0 -> 1
+        Assert.Equal(0, scene.Portrait!.Current);
+        AssertVramHoldsFrame(scene, bank, 0); // VRAM still frame 0, parity is now 1
+        scene.EnableSecondPlayer();
+
+        while (scene.Portrait.Current == 0)
+            AdvanceFrame(scene, 1); // each split frame toggles parity twice: stays 1
+        Assert.Equal(1, scene.Portrait.Current);
+
+        // This frame's sub-screen-0 end (:275) did not drain (parity 1); its :308 step queued frame 1;
+        // its sub-screen-1 end (:313) drained it before the draw of that face.
+        AssertVramHoldsFrame(scene, bank, 1);
+        AssertPanelFace(scene, bank, 0, sub: 0);
+        AssertPanelFace(scene, bank, 1, sub: 1);
     }
 }

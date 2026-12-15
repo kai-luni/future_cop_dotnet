@@ -12,10 +12,12 @@ public sealed class PortraitPlaybackResidualTests
     /// <summary>
     /// A shipped Cact map zone actually produces this request: its RPNS script is A7 0C 00
     /// (push 39, gAppendScriptEvent, return). gTestMapZoneTrigger.c:84-108 runs that script
-    /// on contact; gServiceStreamRequestQueue.c:114-118 latches its id and load deadline.
-    /// The port's next-file-order pair and next-close completion are measurements, NOT retail
-    /// stream attribution or SPU timing: retail selects the module at :125-130 and only
-    /// completes after a successful last VAGB upload (gParseStreamedModuleChunks.c:158-176).
+    /// on contact; gServiceStreamRequestQueue.c:114-118 latches its id and load deadline, and
+    /// :125-130 starts the module read at state->unk4C + table[39].unk04. The CTRL header at file
+    /// offset 0 stores 0x1E6000 (gParseStreamedModuleChunks.c:103-107) and tTOS entry 39 stores
+    /// 0x15C000, so the read starts at 0x342000; walking the 0x6000 blocks from there, the first two
+    /// CANM chunks are at 0x3C0024 and 0x3C6000. The completion close is still the port's frame-close
+    /// delivery, NOT retail's SPU/VAGB timing (the port has no SPU upload, todo 167).
     /// </summary>
     [RetailFact]
     public void ShippedZoneRequest_PinsChunkSourceAndCompletionClose()
@@ -55,13 +57,16 @@ public sealed class PortraitPlaybackResidualTests
         Assert.Equal(0, portrait.ChunkCount);
         Assert.False(scene.FrameSwitch);
 
-        // The port services chunks before the next frame's ring and portrait step. These file
-        // offsets identify the two banks actually queued, not a purported id-to-module mapping.
+        // The read start of gServiceStreamRequestQueue.c:125-130: CTRL base 0x1E6000 + tTOS entry 39
+        // (0x15C000) = 0x342000. The first two CANM chunks the parser meets in the blocks from there
+        // (gParseStreamedModuleChunks.c:177-186) are the mission's last portrait pair.
         scene.AdvanceSoloFrame(5, 0, 0, AnalogPad.Digital);
         Assert.Equal(new short[] { 39 }, starts);
         Assert.Equal(2, portrait.ChunkCount); // gParseStreamedModuleChunks.c:177-185
-        Assert.Equal(2064420, portrait.QueuedChunk(0)!.Offset);
-        Assert.Equal(2088960, portrait.QueuedChunk(1)!.Offset);
+        Assert.Equal(3932196, portrait.QueuedChunk(0)!.Offset); // 0x3C0024
+        Assert.Equal(3956736, portrait.QueuedChunk(1)!.Offset); // 0x3C6000
+        Assert.Equal(2064420, CanmPortraitBank.FindAll(File.ReadAllBytes(RetailMissions.Find(Mission)!))[0].Offset);
+        Assert.Equal(0x1E6000, CanmPortraitBank.ModuleStreamBase(File.ReadAllBytes(RetailMissions.Find(Mission)!)));
         Assert.Equal(portrait.QueuedChunk(0)!.FrameCount + portrait.QueuedChunk(1)!.FrameCount, portrait.FrameTotal);
         Assert.Equal(0, ring.StreamDeadline);
         Assert.Equal(0x36, ring.Flags);

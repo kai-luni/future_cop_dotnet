@@ -16,11 +16,11 @@ namespace FutureCop.Assets.Tests;
 /// </summary>
 public sealed class RepeatedPortraitRequestTests
 {
-    /// <summary>The radio message id the board entry measures.</summary>
-    private const short Message = 0x2A;
+    /// <summary>The radio message id the board entry measures (tTOS entry 1 -> the first CANM pair).</summary>
+    private const short Message = 0x01;
 
-    /// <summary>A second id, so a request that is not the current stream still starts its own.</summary>
-    private const short OtherMessage = 0x2B;
+    /// <summary>A second id (tTOS entry 4 -> the second CANM pair), so a request that is not the current stream still starts its own.</summary>
+    private const short OtherMessage = 0x04;
 
     /// <summary>First <c>CANM</c> chunk of CW/M2C.MIS, the portrait of the first message.</summary>
     private const int FirstChunk = 2064420;
