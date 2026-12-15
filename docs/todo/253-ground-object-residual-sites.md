@@ -85,6 +85,12 @@ so the knowledge survives the deletion of 123):
 
 ## Status
 
+Task `1220-253` (base `9e6e3fd9c3b3f5817be43193a43b14e70cdd38f5`) adds a
+reproducible **record-level census only**; it does not establish runtime message counts or deliver
+any of the handler arms below. Those arms and Kai's playtest remain open. In particular the
+record scan cannot prove an arm unreachable or count actual callbacks. No mutation proof applies
+because this round changes no production behavior.
+
 Delivered across `task/1216-253` (base `641a717`), `task/1217-253` (base `0e53a8b`),
 `task/1218-253` (base `cf73510`), and now `task/1219-253` (base `851de50`).
 
@@ -168,6 +174,48 @@ Delivered on `task/1219-253` (base `851de50`):
 
 ## Implementation
 
+### Task 1220-253 partial census (record data, not observed callbacks)
+
+`tests/FutureCop.Assets.Tests/CactClassFiveCensusTests.cs` enumerates direct `*.MIS` files
+under the retail disc `CW` and `PA` directories, loads `MissionEntities` and the mission-local
+model table, and groups record container/type, type-26 descriptor byte `+0x48`, and initial
+class-5 clip type. It is a candidate census, not a count of records that were actually spawned,
+updated, hit or retired. Reproduce from this worktree (the fixture is read-only):
+
+```sh
+export HOME=/home/kai-luni PATH=/home/kai-luni/.dotnet:$PATH NUGET_PACKAGES=/home/kai-luni/.nuget/packages
+FC_REQUIRE_RETAIL=1 FC_RETAIL_DISC="$PWD/build/disc/files" FUTURECOP_SLUS="$PWD/build/disc/files/SLUS_007.39" dotnet test tests/FutureCop.Assets.Tests/FutureCop.Assets.Tests.csproj -m:1 --filter FullyQualifiedName~CactClassFiveCensusTests --logger 'console;verbosity=detailed'
+```
+
+Observed: 10 CW and 5 PA mission files. CW Cact counts type 5/20/26/28 = 95/64/94/6;
+CW Csac = 83/83/176/20; PA Cact = 1/0/0/0 and PA Csac = 50/0/0/10. Initial type-26
+modes: CW Cact 0=37, 1=57; CW Csac 0=61, 1=99, 3=8, 4=4, 5=4; no PA type-26
+records. Class-5 type-5 initial clips: CW Cact 31 type-2, 3 type-1, 61 without clips;
+CW Csac 41 type-2, 1 type-1, 2 type-0, 39 without; PA Cact one without; PA Csac 10
+type-2 and 40 without. Type-28 clips: CW Cact six without; CW Csac three type-2, one
+type-0, 16 without; PA Csac two type-2, eight without. `*.MIS` matching is case-sensitive.
+All these counts refer to descriptor/model data only, and clip transitions are not scanned.
+
+Trace boundaries for the next round:
+
+- Message 11 can be produced by retail's cell pair pass (`gProcessCellCollisionPairs.c:48-52`,
+  `gTestEntityPairCollision.c:91-104`); this port's `LevelScene.cs:3868-3899` and
+  `LevelEnemyFire.cs:551-578` cover projectile pairs, not the full rail-actor pair walk.
+  Shipped record flags alone do not establish a collision. Do not treat zero observed callbacks
+  as an unreachability proof.
+- The retail pair test stores the closest entity in `+0x88` on a nearby non-hit
+  (`gTestEntityPairCollision.c:101-104`); `gDispatchEntityMsg0D.c:47-53` later sends
+  message 13 to marked active entities. No port production `HandleMessage(13,...)` call was
+  found under `src`; model that producer and its state before testing the chase arm.
+- Message 5 is sent on retirement (`EntityLifecycle.cs:838-855`); the decrement itself reads
+  a live node index and occupancy (`gHandleType5Entity.c:321-333`), which static records do not
+  establish. The modelled `PathNode.Occupancy` handoff is in `RailPathMover.cs:549-552`.
+- Retail broadcasts message 6 each active frame (`gRunSoloSessionFrame.c:178-180`), but each
+  animation's current clip and speed are runtime state. `gHandleType5Entity.c:258-264` chooses
+  the multiplier before the animation call; a type-2 descriptor is a candidate, not proof of
+  a frame-level divergence. `gUpdateType26Actor.c:166-320` is entered after the earlier frame
+  body for modes other than the early state-7 return; no per-arm runtime census was obtained.
+
 - `src/FutureCop.Game/CsacUnitSpawner.cs`: the rail-mover arm covers types 5/20/26/28 on the
   `0x4000` flag word (`gInitRailMoverEntity.c:124-126`); `SpawnedCsacUnit.Type26EntityType` names the
   dispatch type of `gSetupType26Entity`. On `task/1219-253`: wired `Type26EntityType` `RailMover`
@@ -225,7 +273,9 @@ Still outside this delivery (re-verified against `asm/us/main.s`, C sources, and
   `RailPathMover`, `Coord`, or `IGroundSurface`, and moving Cact type-20 into `EntityWorld` would
   shift IDs ahead of subsequent `Cact` records in `CactArchiveOrderTests.AssertFamilyIds`. (Csac
   type-20 registration remains covered in `CsacUnitSpawner.cs:1548`.)
-- **Remaining unported class-5 & type-26 handler sub-arms:**
+- **Remaining unported class-5 & type-26 handler sub-arms:** record census above identifies
+  candidates, but no shipped-record runtime/message census or production-path regression was
+  completed in `task/1220-253`. No arm is settled by this partial census.
   - Class-5 `gResolveRailMoverContact` (`func_800379D4`) on message `11`
     (`jtbl_800113DC[10] = 0x8003836C`, `gHandleType5Entity.c:189-193`), message `13`
     `gUpdateChaseApproachSpeed` (`func_80037B28`, `jtbl_800113DC[12] = 0x80038498`, `:250-252`),
