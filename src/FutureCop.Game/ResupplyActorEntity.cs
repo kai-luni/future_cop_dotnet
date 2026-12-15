@@ -42,11 +42,17 @@ public readonly record struct ResupplyWrite(WeaponPickups Field, ResupplyContext
 /// state 2 latching state 5 - receives its bitmask through func_8002FC90 exactly like a pickup.
 /// </para>
 /// <para>
+/// <b>Modelled beside the payload.</b> The second model instance at +0xD4 with its own track at
+/// +0x120 (func_800302E8:151-158, gUpdateResupplyEntity.c:194-199) and the +0xD8 spin matrix
+/// (func_800188D0, :205), both driven from the same states 2 and 5 as the payload.
+/// </para>
+/// <para>
 /// <b>Not modelled.</b> The draw half of the actor: message 3 (the model submission of
-/// gHandleResupplyEntity.c:87-96), the second model instance at +0xD4 with its track at +0x120
-/// (gUpdateResupplyEntity.c:194-199), the rotation matrix at +0xD8 (func_800188D0, :205) and the
-/// +0xA0 control-block word and +0xDC spawn-cell call that follow a payout on a type-1 owner
-/// (:173-180). None of them feeds the payload write; the port's pickups carry no renderer either.
+/// gHandleResupplyEntity.c:87-96). Of the two writes that follow a payout on a type-1 owner
+/// (:173-180), the +0xA0 word of the owner's control block has no reader anywhere in the
+/// decompilation and the +0xDC spawn cell needs the player's +0xDC companion block and a
+/// gSpawnTypeAtOwner request the port's player states do not carry (todo 259, Open). Neither of
+/// them feeds the payload write; the port's pickups carry no renderer either.
 /// </para>
 /// </remarks>
 public sealed class ResupplyActorEntity : LiveEntity, ICsacNodeId
@@ -72,10 +78,11 @@ public sealed class ResupplyActorEntity : LiveEntity, ICsacNodeId
     private Func<int>? _nextRandom;
     private bool _animationSeeded;
 
-    private ResupplyActorEntity(EntityRecord record, Model model, int y)
+    private ResupplyActorEntity(EntityRecord record, Model model, Model? secondModel, int y)
     {
         Record = record;
         Model = model;
+        SecondModel = secondModel;
         X = record.X;
         Y = y;
         Z = record.Z;
@@ -136,7 +143,15 @@ public sealed class ResupplyActorEntity : LiveEntity, ICsacNodeId
         int rank = kind == 0 ? -1 : kind == 1 ? -2 : kind - 2;
         int lift = unchecked((short)record.U16(0x28)) << 4;
         int y = unchecked(querySurfaceHeight(record.X, record.Z, rank) + lift);
-        var pad = new ResupplyActorEntity(record, model, y) { _nextRandom = nextRandom };
+        // func_800302E8:151-158: data->unk04 is the request's aRSL list (EntityDef +0x04,
+        // gLoadActorChunk.c:145-152), so data->unk04->unk18 is the name slot of its third entry and
+        // the instance binds that resource when the slot is non-zero. The 128 shipped type-32
+        // records all carry three entries - a Cobj, an empty slot and a Cobj - so their instance is
+        // the pad's second Cobj; an entry that names no Cobj is no model in the port's registry.
+        Model? second = record.Resources.Count > 2 && record.Resources[2].Type == "Cobj"
+            ? resolveModel(record.Resources[2].Id)
+            : null;
+        var pad = new ResupplyActorEntity(record, model, second, y) { _nextRandom = nextRandom };
         // func_800302E8:125: gSetAnimClipTable(model->unk10, track, 1, 0) - clip 0, forward.
         pad.SeedAnimation();
         return pad;
@@ -150,6 +165,32 @@ public sealed class ResupplyActorEntity : LiveEntity, ICsacNodeId
 
     /// <summary>The main animation track at <c>obj +0xA0</c> and its frame at <c>+0x70</c>.</summary>
     public UnitAnimation Animation { get; private set; } = null!;
+
+    /// <summary>
+    /// <c>obj +0xD4</c> (<c>instanceD4.model</c>): the model func_800302E8:151-158 binds, the aRSL
+    /// list's third entry. Null when the record carries no third entry or it is not a Cobj.
+    /// </summary>
+    public Model? SecondModel { get; }
+
+    /// <summary>
+    /// <c>obj +0x120</c>: the second instance's own animation track, started on clip 0 only when
+    /// <see cref="SecondModel"/> carries a clip table (func_800302E8:157-159) and advanced in
+    /// states 2 and 5 (func_800306A0:194-199). Null when there is no such model.
+    /// </summary>
+    public UnitAnimation? SecondAnimation { get; private set; }
+
+    /// <summary>
+    /// Frame of the second instance: what gSetModelFrame (<c>func_800175F8</c>, func_800306A0:198)
+    /// writes from <c>obj +0x12C</c>, the frame word of the track at +0x120.
+    /// </summary>
+    public short SecondFrame { get; private set; }
+
+    /// <summary>
+    /// <c>obj +0xD8</c>: the yaw matrix func_800188D0 builds from the spin angle in states 2 and 5
+    /// (func_800306A0:205), row-major 16.16. Zero until the first state-2/5 tick writes it, like
+    /// the fresh pool block of the C: func_800302E8 never initialises it.
+    /// </summary>
+    public int[] Matrix { get; } = new int[9];
 
     /// <summary>World x (<c>obj +0x50</c>).</summary>
     public int X { get; }
@@ -264,6 +305,10 @@ public sealed class ResupplyActorEntity : LiveEntity, ICsacNodeId
     private void SeedAnimation()
     {
         Animation = new UnitAnimation(Model.AnimationClips, () => _nextRandom?.Invoke() ?? 0);
+        // func_800302E8:157-159: the second track starts on clip 0 only when its model's clip table
+        // word (model +0x10) is non-zero; without one func_80044B34 returns at its first test.
+        if (SecondModel is { AnimationClips.Count: > 0 } second)
+            SecondAnimation = new UnitAnimation(second.AnimationClips, () => _nextRandom?.Invoke() ?? 0);
         _animationSeeded = true;
     }
 
@@ -353,21 +398,29 @@ public sealed class ResupplyActorEntity : LiveEntity, ICsacNodeId
         if (State == 5)
         {
             if (Countdown == LatchedCountdown) ApplyPayload();               // :167-169
+            // :173-180 are the +0xA0 word of the owner's control block and the +0xDC spawn cell of a
+            // type-1 owner; both stay unmodelled (todo 259, Open) and neither feeds the payload.
             Countdown = unchecked((short)(Countdown - delta));               // :182
-            if (Countdown <= 0 && Target is not null)                        // :183-191
+            if (Countdown <= 0 && Target is { EntityType: 1 })               // :183-191
             {
                 MechAnimation.Play(Animation.Track, 3, 1, 1);                // :188
                 State = 3;                                                   // :189
             }
         }
 
-        // :194-206: the spin direction follows the payload nibble; the second instance at +0xD4 and
-        // the rotation matrix at +0xD8 it also feeds are draw-only and not modelled.
+        // :194-205: states 2 and 5 step the second instance's track with a null script
+        // (gAdvanceAnimTrack(0, +0x120, delta, 0)) and submit its frame, then turn the spin.
         if (State == 2 || State == 5)
         {
+            if (SecondAnimation is { IsAnimated: true } second)
+            {
+                second.Advance(delta);                                       // :197
+                SecondFrame = second.Frame;                                  // :198
+            }
             Spin = (Payload & 0xF0) != 0
                 ? unchecked((Spin - (delta << 4))) & 0xFFF
                 : unchecked((Spin + (delta << 2))) & 0xFFF;
+            MechWalker.RotationMatrix(Spin, 0, 0, Matrix);                    // :205
         }
 
         if (!_animationSeeded) return 0;
