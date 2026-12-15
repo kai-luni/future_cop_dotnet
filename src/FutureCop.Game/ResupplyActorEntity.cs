@@ -76,11 +76,18 @@ public sealed record ResupplyCell(
 /// <see cref="CellOutcome"/>).
 /// </para>
 /// <para>
-/// <b>Not modelled.</b> The draw half of the actor: message 3 (the model submission of
-/// gHandleResupplyEntity.c:87-96). The other write that follows a payout on a type-1 owner is the
-/// +0xA0 word of the owner's control block (:174), which has no reader anywhere in the
-/// decompilation, so the port does not write it (todo 259, Open). Neither feeds the payload write;
-/// the port's pickups carry no renderer either.
+/// <b>Drawn through the Cact pass.</b> Message 3 (gHandleResupplyEntity.c:87-96) submits the
+/// obj+0x28 model of the fallback of :100 through <c>gSubmitModelWithUvOffset(object, 1)</c> at the
+/// obj+0x2C basis func_800302E8:167 builds, and in states 2 and 5 (:88) also the second instance of
+/// obj+0xD4, at the spin matrix of :205 and the frame of :198 (see
+/// <see cref="DrawsSecondInstance"/>). The flag word of :91-95 - bit 0x2000000, the darkened part
+/// mode of gDrawModelInstanceParts.c:73-81 - is not carried by the port's face walk, which has no
+/// colour-mode input (todo 259, Open).
+/// </para>
+/// <para>
+/// <b>Not modelled.</b> The +0xA0 word of the owner's control block (:174, :187): written after a
+/// payout on a type-1 owner and never read anywhere in the decompilation, so the port does not
+/// write it (todo 259, Open).
 /// </para>
 /// </remarks>
 public sealed class ResupplyActorEntity : LiveEntity, ICsacNodeId
@@ -187,9 +194,30 @@ public sealed class ResupplyActorEntity : LiveEntity, ICsacNodeId
             ? resolveModel(record.Resources[2].Id)
             : null;
         var pad = new ResupplyActorEntity(record, model, second, y) { _nextRandom = nextRandom };
+        // func_800302E8:167: gBuildRotationMatrix(sub->unk30, 0, 0, self->coord) - the sub-block's
+        // signed yaw word (tACT + 0x38) is the rotation of the main instance at obj+0x2C.
+        MechWalker.RotationMatrix(unchecked((short)record.U16(0x30)), 0, 0, pad.Basis);
+        // gInitTerrainEntity.c:178: gTransformPartVertex(&self->model, 0, self->unkFC) stores part 0
+        // of the main instance at +0xFC, which is the position word of the second instance's
+        // coordinate block (obj+0xD4 + 0x28, gProjectModelInstance.c:9-14). It is written once at
+        // spawn, so the second model does not follow the main track.
+        pad.SecondPosition = PartZero(model, pad);
         // func_800302E8:125: gSetAnimClipTable(model->unk10, track, 1, 0) - clip 0, forward.
         pad.SeedAnimation();
         return pad;
+    }
+
+    /// <summary>
+    /// Point 0 of <paramref name="model"/> at the main instance's coordinate block, the
+    /// <c>gTransformPartVertex</c> read of gInitTerrainEntity.c:178 (func_80017668 at spawn frame 0):
+    /// null when the model carries no part-0 point data. Every shipped pad model carries it.
+    /// </summary>
+    private static (int X, int Y, int Z)? PartZero(Model model, ResupplyActorEntity pad)
+    {
+        bool hasPoint = model.IsScripted
+            ? model.AttachmentPointCount > 0 && model.AttachmentPoints.Count > 0
+            : model.Header.Length > 9 && model.Vertices.TryGetValue(1, out var frame) && frame.Count > 0;
+        return hasPoint ? PlayerAssembly.Point(model, 0, 0, new Gte.Mat(pad.Basis, pad.X, pad.Y, pad.Z)) : null;
     }
 
     /// <summary>Original <c>Cact</c> mission record.</summary>
@@ -226,6 +254,21 @@ public sealed class ResupplyActorEntity : LiveEntity, ICsacNodeId
     /// the fresh pool block of the C: func_800302E8 never initialises it.
     /// </summary>
     public int[] Matrix { get; } = new int[9];
+
+    /// <summary>
+    /// <c>obj +0x2C</c>: the main instance's rotation, <c>gBuildRotationMatrix(sub-&gt;unk30, 0, 0,
+    /// self-&gt;coord)</c> of func_800302E8:167 - the spawn sub-block's signed yaw word
+    /// (<c>tACT + 0x38</c>), row-major 16.16.
+    /// </summary>
+    public int[] Basis { get; } = new int[9];
+
+    /// <summary>
+    /// <c>obj +0xFC</c>: part 0 of the main instance as <c>gTransformPartVertex(&amp;self-&gt;model,
+    /// 0, self-&gt;unkFC)</c> stores it once at spawn (gInitTerrainEntity.c:178). It is the position
+    /// word of the second instance's coordinate block (obj+0xD4 + 0x28), so it places the model
+    /// message 3 submits. Null only when the record's model carries no part-0 point data.
+    /// </summary>
+    public (int X, int Y, int Z)? SecondPosition { get; private set; }
 
     /// <summary>World x (<c>obj +0x50</c>).</summary>
     public int X { get; }
@@ -278,6 +321,14 @@ public sealed class ResupplyActorEntity : LiveEntity, ICsacNodeId
 
     /// <summary><c>obj +0xD0</c>: the player the pad latched in state 2 (func_80030498:148-155).</summary>
     public PlayerResupplyState? Target { get; private set; }
+
+    /// <summary>
+    /// gHandleResupplyEntity.c:87-96, message 3: the second instance at obj+0xD4 is submitted only
+    /// in states 2 and 5 (:88), and obj+0x24 bit 0x20 answers the message without any submission
+    /// (:89). Every other state falls through to the base handler of :100, which submits the
+    /// obj+0x28 model alone.
+    /// </summary>
+    public bool DrawsSecondInstance => (State == 2 || State == 5) && (Flags & 0x20) == 0;
 
     /// <summary>
     /// The production writer of the level: the live <see cref="WeaponPickups"/> field and its frame

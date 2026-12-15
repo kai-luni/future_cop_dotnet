@@ -893,11 +893,13 @@ public sealed partial class LevelScene
         // JOKE: 2 [262, 249], SLIM: 2 [262, 249], HK: 0, OVMP: 0).
         //
         // Type 32 (resupply pad, func_80030960 / func_800306A0) is modelled by
-        // ResupplyActorEntity and spawned by ResupplyActorLoader, but not wired into this walk:
-        // every shipped type-32 record sits in a campaign map (CW: LAX1 11, LAX2 12, M1A1 11,
-        // M2C 15, M3A 16, M3B 16, M4A1 15, OV 16, UN 16 = 128), and none of the five Precinct Assault
-        // maps carries one, exactly like type 20 below. Spawning them here would also insert 128
-        // runtime ids into the archive-order sequences CactArchiveOrderTests pins for todo 244.
+        // ResupplyActorEntity and spawned by ResupplyActorLoader, but not wired into this walk: no
+        // Precinct Assault map carries one, exactly like type 20 below. All 128 type-32 records the
+        // 15 disc MIS files carry sit in the campaign maps (LAX1 11, LAX2 12, M1A1 11, M2C 15,
+        // M3A 16, M3B 16, M4A1 15, OV 16, UN 16), and only 119 of them are Cact records - the walk
+        // would spawn those 119 and never the nine Csac ones, which retail places through
+        // gSpawnTargetableEntityId (8004D4F8.c:59) instead. Spawning the 119 here would also insert
+        // their runtime ids into the archive-order sequences CactArchiveOrderTests pins for todo 244.
         //
         // Type 20 (mounted turret carrier, func_80039504 / func_800395A8 with child 0x15
         // func_80039298): deliberately NOT wired into LevelScene. Census of all five shipped
@@ -2579,6 +2581,23 @@ public sealed partial class LevelScene
     public int CactClassFivePrimitives { get; private set; }
 
     /// <summary>
+    /// Faces the last <see cref="Render"/> drew for the type-32 resupply pads in
+    /// <see cref="Entities"/> (<see cref="ResupplyActorEntity"/>, message 3 of
+    /// <c>gHandleResupplyEntity.c:87-96</c>): the obj+0x28 model at the obj+0x2C basis in every
+    /// state, plus the second instance at obj+0xD4 in states 2 and 5 only, both part group 0 like
+    /// the base handler's part mask.
+    /// </summary>
+    public int ResupplyPadPrimitives { get; private set; }
+
+    /// <summary>
+    /// The part mask of the two message-3 submissions: value 1 of
+    /// <c>gSubmitModelWithUvOffset(object, 1)</c> (<c>asm/us/main.s:32267-32272</c>) reaches
+    /// <c>gDrawModelInstanceParts</c> as arg2, where bit 0 of the mask is the only group drawn
+    /// (<c>gDrawModelInstanceParts.c:124-137</c>).
+    /// </summary>
+    private const int ResupplyPadPartMask = 1;
+
+    /// <summary>
     /// Faces the last <see cref="Render"/> drew for the enemy direct shots in flight
     /// (<see cref="LevelEnemyFire.ShotViews"/>): the bolt model of each attack definition's +0x20
     /// aRSL entry, drawn with the player shots' flight-basis matrix (func_8005E47C, 8005F6E8.c:414).
@@ -4190,6 +4209,29 @@ public sealed partial class LevelScene
     public readonly record struct PlacedPickup(Model? Model, int X, int Y, int Z);
 
     /// <summary>
+    /// The model submissions of the last <see cref="Render"/> for the type-32 resupply pads
+    /// (message 3 of <c>gHandleResupplyEntity.c:87-96</c>): the <c>obj+0x28</c> model of every live
+    /// pad, then - in states 2 and 5 only - its second instance at <c>obj+0xD4</c>. The list is what
+    /// the draw pass consumes, so a test can read the placement, frame and rotation of each
+    /// submission without a rasterizer.
+    /// </summary>
+    public IReadOnlyList<PlacedResupplyModel> DrawnResupplyModels => _drawnResupplyModels;
+
+    private readonly List<PlacedResupplyModel> _drawnResupplyModels = new();
+
+    /// <summary>One model a type-32 pad submitted in the last frame.</summary>
+    /// <param name="RecordId">Record id of the pad.</param>
+    /// <param name="Model">The submitted model.</param>
+    /// <param name="Frame">Frame the submission committed (<c>obj+0x70</c>, or <c>obj+0x12C</c> for the instance).</param>
+    /// <param name="Matrix">
+    /// The matrix the submission was queued with: the view-composed placement at <c>obj+0x50</c> with the
+    /// <c>obj+0x2C</c> basis, or the <c>obj+0xFC</c> point with the <c>obj+0xD8</c> spin matrix.
+    /// </param>
+    /// <param name="Second">True for the second instance at <c>obj+0xD4</c>, false for <c>obj+0x28</c>.</param>
+    public readonly record struct PlacedResupplyModel(int RecordId, Model Model, int Frame, Gte.Mat Matrix,
+        bool Second);
+
+    /// <summary>
     /// Test-only orbit-yaw control for the pre-239 digests and split geometry reference.
     /// Restore only the drawn yaw source, never the listener, chase state or RNG. There is
     /// no retail toggle; only FutureCop.Assets.Tests sets this internal property.
@@ -4382,14 +4424,14 @@ public sealed partial class LevelScene
         int ScenePropPrimitives, int VisibleSceneProps, int BeamQuadPrimitives, int EnemyShotPrimitives,
         int PickupPrimitives, int ElevatorPrimitives, int BuiltUnitPrimitives, int SpawnedUnitPrimitives,
         int CactLinkedPropPrimitives, int CactType11Primitives, int CactClassFivePrimitives,
-        int PeriodicParticleTiles, int WeaponEffectLines, int DeathEffectLines,
+        int ResupplyPadPrimitives, int PeriodicParticleTiles, int WeaponEffectLines, int DeathEffectLines,
         int EnemyShotLines, int EnemyMuzzleEffectLines, int SkyCaptainPrimitives, int PadMarkerLines,
         int DrawnSceneProps, SceneNodePass[] SceneNodePasses);
 
     private ViewState CaptureViewState() => new(Eye, LastView, _lastCameraAngle, VisibleCells, DrawnSections,
         TilePackets, MechFaces, ScenePropPrimitives, VisibleSceneProps, BeamQuadPrimitives, EnemyShotPrimitives,
         PickupPrimitives, ElevatorPrimitives, BuiltUnitPrimitives, SpawnedUnitPrimitives, CactLinkedPropPrimitives,
-        CactType11Primitives, CactClassFivePrimitives, PeriodicParticleTiles, WeaponEffectLines,
+        CactType11Primitives, CactClassFivePrimitives, ResupplyPadPrimitives, PeriodicParticleTiles, WeaponEffectLines,
         DeathEffectLines, EnemyShotLines, EnemyMuzzleEffectLines,
         SkyCaptainPrimitives, PadMarkerLines, DrawnSceneProps, _sceneNodePasses.ToArray());
 
@@ -4413,6 +4455,7 @@ public sealed partial class LevelScene
         CactLinkedPropPrimitives = v.CactLinkedPropPrimitives;
         CactType11Primitives = v.CactType11Primitives;
         CactClassFivePrimitives = v.CactClassFivePrimitives;
+        ResupplyPadPrimitives = v.ResupplyPadPrimitives;
         PeriodicParticleTiles = v.PeriodicParticleTiles;
         WeaponEffectLines = v.WeaponEffectLines;
         DeathEffectLines = v.DeathEffectLines;
@@ -5019,6 +5062,51 @@ public sealed partial class LevelScene
                     0xFF, ref drawOrder, actor.ModelUvOffset);
         }
         CactClassFivePrimitives = cactClassFive;
+
+        // Type-32 resupply pads (handler func_80030960, ResupplyActorEntity): message 3 of
+        // gHandleResupplyEntity.c:87-96. The fallback of :100 submits the pad's own obj+0x28 model
+        // through gSubmitModelWithUvOffset(object, 1) (asm/us/main.s:32267-32272 -> gSubmitModelWithUvOffset.c:69),
+        // i.e. at the obj+0x2C basis func_800302E8:167 built, with the frame the main track commits
+        // and the +0x92/+0x93 range bytes. In states 2 and 5 only, the arm also submits the second
+        // instance at obj+0xD4 (:88): the model func_800302E8:151-158 bound, at the spin matrix of
+        // :205 (obj+0xD8) and the frame gSetModelFrame wrote from obj+0x12C (:198), placed on the
+        // part-0 point of gInitTerrainEntity.c:178 (obj+0xFC = the instance's position word). The
+        // value 1 the base handler passes is the part mask of gDrawModelInstanceParts.c:124-137, so
+        // both submissions draw part group 0 only. Bit 0x20 of obj+0x24 answers the message without
+        // either submission (:89, 8002AD58.c:83-87). The flag word of :91-95 - bit 0x2000000, the
+        // darkened part mode of gDrawModelInstanceParts.c:73-81 - has no input in the port's face
+        // walk (todo 259, Open).
+        int resupplyPads = 0;
+        _drawnResupplyModels.Clear();
+        foreach (var entity in _entities?.Units ?? Enumerable.Empty<LiveEntity>())
+        {
+            if (entity is not ResupplyActorEntity pad || pad.RuntimeId == 0 || (pad.Flags & 0x20) != 0)
+                continue;
+            int padFrame = Math.Max(0, (int)pad.Animation.Frame);
+            if (pad.Model.Vertices.TryGetValue(pad.Model.IsScripted ? 1 : padFrame + 1, out var padVerts)
+                && padVerts.Count > 0)
+            {
+                var padMatrix = PlacedMatrix(pad.X, pad.Y, pad.Z, view, pad.Basis);
+                resupplyPads += QueueModel(pad.Model, padVerts, padFrame, padMatrix,
+                    ResupplyPadPartMask, ref drawOrder, pad.ModelUvOffset);
+                _drawnResupplyModels.Add(new PlacedResupplyModel(pad.RecordId, pad.Model, padFrame, padMatrix,
+                    false));
+            }
+            if (!pad.DrawsSecondInstance || pad.SecondModel is not { } second
+                || pad.SecondPosition is not { } point)
+                continue;
+            int secondFrame = Math.Max(0, (int)pad.SecondFrame);
+            if (second.Vertices.TryGetValue(second.IsScripted ? 1 : secondFrame + 1, out var secondVerts)
+                && secondVerts.Count > 0)
+            {
+                var instanceMatrix = PlacedMatrix(point.X, point.Y, point.Z, view, pad.Matrix);
+                resupplyPads += QueueModel(second, secondVerts, secondFrame, instanceMatrix,
+                    ResupplyPadPartMask, ref drawOrder);
+                _drawnResupplyModels.Add(new PlacedResupplyModel(pad.RecordId, second, secondFrame,
+                    instanceMatrix, true));
+            }
+        }
+        ResupplyPadPrimitives = resupplyPads;
 
         // Painter's order, far first, stable for equal keys (submission order). Viewer convention:
         // retail sorts into an ordering table whose bucket mapping is not ported; both keys are SZ3
