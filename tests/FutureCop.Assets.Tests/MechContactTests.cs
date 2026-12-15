@@ -44,7 +44,8 @@ public class MechContactTests
 
     private static readonly Lazy<LevelMap> Map = new(() => LevelMap.FromMisFile(FindMission()!));
 
-    public sealed record ContactCase(int Line, Dictionary<string, int> Inputs, Dictionary<string, int> Out)
+    public sealed record ContactCase(int Line, string Kind, Dictionary<string, int> Inputs,
+        Dictionary<string, int> Out)
     {
         public int In(string name) => Inputs[name];
     }
@@ -63,7 +64,7 @@ public class MechContactTests
             var text = raw.Split('#')[0].Trim();
             if (text.Length == 0 || text.StartsWith("MIS ", StringComparison.Ordinal)) continue;
             var tokens = text.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries);
-            Assert.Equal("CONTACT", tokens[0]);
+            Assert.Contains(tokens[0], new[] { "CONTACT", "HITMIRROR" });
             int sep = Array.IndexOf(tokens, "->");
             Assert.True(sep > 0, $"line {n}: missing '->'");
             var input = new Dictionary<string, int>();
@@ -80,14 +81,14 @@ public class MechContactTests
                 Assert.True(eq > 0, $"line {n}: token {token} is not name=value");
                 output[token[..eq]] = Number(token[(eq + 1)..]);
             }
-            cases.Add(new ContactCase(n, input, output));
+            cases.Add(new ContactCase(n, tokens[0], input, output));
         }
         Assert.NotEmpty(cases);
         return cases;
     }
 
     private static ContactCase Case(params (string Name, int Value)[] inputs) =>
-        new(0, inputs.ToDictionary(x => x.Name, x => x.Value), new Dictionary<string, int>());
+        new(0, "CONTACT", inputs.ToDictionary(x => x.Name, x => x.Value), new Dictionary<string, int>());
 
     private static int Number(string t)
     {
@@ -97,7 +98,12 @@ public class MechContactTests
         return unchecked((int)(neg ? -v : v));
     }
 
-    public static IEnumerable<object[]> Cases() => Vectors.Value.Select(c => new object[] { c.Line });
+    public static IEnumerable<object[]> Cases() =>
+        Vectors.Value.Where(c => c.Kind == "CONTACT").Select(c => new object[] { c.Line });
+
+    /// <summary>The func_80058378 mirror cases of the same file (the HITMIRROR kind).</summary>
+    public static IEnumerable<object[]> MirrorCases() =>
+        Vectors.Value.Where(c => c.Kind == "HITMIRROR").Select(c => new object[] { c.Line });
 
     private static ContactCase At(int line) => Vectors.Value.Single(c => c.Line == line);
 
@@ -266,6 +272,61 @@ public class MechContactTests
         Assert.Contains(Vectors.Value, c => (c.In("fl") & 4) != 0);
         Assert.Contains(Vectors.Value, c => c.Out["ret"] == 1);
         Assert.Contains(Vectors.Value, c => c.Out["mask"] == unchecked((int)0x80008000));
+        // The func_80058378 mirror covers the gate open and closed, one player, an overkill, an
+        // amount the health function drops, and both of the partner's own health gates.
+        Assert.Contains(Vectors.Value, c => c.Kind == "HITMIRROR" && c.In("pc") >= 2 && c.In("sp") == 0
+            && c.In("amt") > 0 && c.Out["h1"] < 100);
+        Assert.Contains(Vectors.Value, c => c.Kind == "HITMIRROR" && c.In("sp") != 0 && c.Out["h1"] == 100);
+        Assert.Contains(Vectors.Value, c => c.Kind == "HITMIRROR" && c.In("pc") < 2 && c.Out["h1"] == 100);
+        Assert.Contains(Vectors.Value, c => c.Kind == "HITMIRROR" && c.In("amt") <= 0 && c.Out["h0"] == 100);
+        Assert.Contains(Vectors.Value, c => c.Kind == "HITMIRROR" && c.Out["h0"] < 0 && c.Out["s0"] != 0);
+        Assert.Contains(Vectors.Value, c => c.Kind == "HITMIRROR" && c.In("inv1") != 0 && c.Out["h1"] == 100);
+        Assert.Contains(Vectors.Value, c => c.Kind == "HITMIRROR" && c.In("t1") != 0 && c.Out["h1"] == 100);
+    }
+
+    /// <summary>
+    /// func_80058378 (gApplyPlayerHitDamage.c) through the production damage entry
+    /// <see cref="PlayerUnit.ApplyHit"/>: the func_80058210 health word, gauge charge and damaged
+    /// bit of the hit unit, and its own mirror of the same amount to the other D_8009FA58 entry
+    /// while <c>gPlayerCount &gt;= 2</c> and <c>gGameSession-&gt;unk5C == 0</c> (:99-109). The C
+    /// calls func_80058210 on the partner, not :78, so the partner gains no damaged bit (f1) and no
+    /// source word (s1), and the partner's own health gates decide its share. The replay needs no
+    /// archive: the two units and their hooks are the whole input.
+    /// </summary>
+    [Theory, MemberData(nameof(MirrorCases))]
+    public void HitDamageMirrorsToTheOtherPlayer(int line)
+    {
+        var v = At(line);
+        var slots = new PlayerUnit?[2];
+        var sharing = new CoOpSharing(v.In("pc"), v.In("sp") != 0);
+        for (int slot = 0; slot < 2; slot++)
+        {
+            int index = slot;
+            slots[slot] = new PlayerUnit(index + 1, 0, 0, index * 1024, 100, new PlayerUnitHooks
+            {
+                PlayerEntities = slots,
+                Sharing = () => sharing,
+                // D_8009FA8C[(info + 0xC1) of the damaged unit]: only the partner's flag is a case input.
+                Invulnerable = unit => ReferenceEquals(unit, slots[1]) && v.In("inv1") != 0,
+            })
+            {
+                SlotC1 = (byte)index,
+            };
+        }
+        slots[1]!.Invulnerability326 = (short)v.In("t1");
+
+        slots[0]!.ApplyHit(v.In("amt"), unchecked((uint)v.In("src")));
+
+        Assert.Equal(v.Out["h0"], (int)slots[0]!.Health);
+        Assert.Equal(v.Out["h1"], (int)slots[1]!.Health);
+        Assert.Equal(v.Out["g0"], slots[0]!.GaugeCharge);
+        Assert.Equal(v.Out["g1"], slots[1]!.GaugeCharge);
+        Assert.Equal(unchecked((uint)v.Out["f0"]) & LiveEntity.DamagedFlag,
+            slots[0]!.Flags & LiveEntity.DamagedFlag);
+        Assert.Equal(unchecked((uint)v.Out["f1"]) & LiveEntity.DamagedFlag,
+            slots[1]!.Flags & LiveEntity.DamagedFlag);
+        Assert.Equal(unchecked((uint)v.Out["s0"]), slots[0]!.SourceUnitWord);
+        Assert.Equal(unchecked((uint)v.Out["s1"]), slots[1]!.SourceUnitWord);
     }
 
     private static LevelScene SplitScene()
@@ -365,12 +426,13 @@ public class MechContactTests
 
     /// <summary>
     /// func_80058378:99-109 mirrors an amount to the other D_8009FA58 entry only while
-    /// <c>gPlayerCount &gt;= 2</c> and <c>gGameSession-&gt;unk5C == 0</c>. The port's only two-player
-    /// session is Precinct Assault: its selector stores players 2 / split 1
+    /// <c>gPlayerCount &gt;= 2</c> and <c>gGameSession-&gt;unk5C == 0</c>. The shipped two-player
+    /// session of the package is Precinct Assault: its selector stores players 2 / split 1
     /// (gSelectPrecinctAssault2P.c:51-52), which is the session word
     /// <c>LevelScene.EnableFiring</c> reads (LevelScene.cs:551), so the gate stays closed and a hit
     /// on player 1 leaves player 2 whole - as retail resolves it in that mode. The co-operative
-    /// selector that stores split 0 (gSelectCrimeWar2P.c:50-51) is not ported (docs/todo/270).
+    /// selector that stores split 0 (gSelectCrimeWar2P.c:50-51) is ported by todo 270 and pinned by
+    /// <see cref="CoOpSessionMirrorsTheDamageToThePartner"/>.
     /// </summary>
     [MechContactRetail]
     public void ShippedTwoPlayerSessionDoesNotMirrorDamage()
@@ -393,5 +455,57 @@ public class MechContactTests
 
         Assert.Equal(healthOne - 5, scene.PlayerUnit.Health);
         Assert.Equal(healthTwo, scene.SecondPlayerUnit.Health);
+    }
+
+    /// <summary>
+    /// The co-operative entry of the front end (func_8007A450 gSelectCrimeWar2P, gSelectCrimeWar2P.c:50-51:
+    /// players 2, split 0) is the session word func_80058378:99 reads as
+    /// <c>gGameSession-&gt;unk5C == 0</c>: a hit on player 1 also runs func_80058210 on player 2,
+    /// and a hit on player 2 on player 1 (the index rule skips the damaged slot), while the partner
+    /// gains neither the damaged bit nor the source word. The scene is started in the MenuFlow order
+    /// (EnableFiring(session), then EnableSecondPlayer); MenuFlow has no Crime War level start yet
+    /// (docs/todo/270), so the package's two-player level is the host of that session.
+    /// </summary>
+    [MechContactRetail]
+    public void CoOpSessionMirrorsTheDamageToThePartner()
+    {
+        var frontEnd = new PrecinctAssaultFrontEnd();
+        frontEnd.SelectCrimeWar2P(3);
+        Assert.Equal(2, frontEnd.Session.Players);
+        Assert.Equal(0, frontEnd.Session.Split);
+
+        var scene = new LevelScene(FindMission()!);
+        scene.EnableMechMovement();
+        scene.EnableFiring(frontEnd.Session);
+        scene.EnableSecondPlayer();
+        Assert.Equal(2, scene.WalkerWorld!.Players);
+
+        var first = scene.PlayerUnit!;
+        var second = scene.SecondPlayerUnit!;
+        int healthOne = first.Health;
+        int healthTwo = second.Health;
+        int chargeOne = first.GaugeCharge;
+        int chargeTwo = second.GaugeCharge;
+
+        // gApplyPlayerHitDamage.c:78 then :99-109: the amount reaches both players. This is the entry
+        // LevelScene binds to the rival contact (MechWorld.PlayerHit).
+        first.ApplyHit(5, 0x8001);
+
+        Assert.Equal(healthOne - 5, first.Health);
+        Assert.Equal(healthTwo - 5, second.Health);
+        Assert.True(second.GaugeCharge > chargeTwo, "the partner must run the func_80058210 charge");
+        Assert.True(first.GaugeCharge > chargeOne);
+        Assert.Equal(0u, second.SourceUnitWord);
+        Assert.Equal(0u, second.Flags & LiveEntity.DamagedFlag);
+        Assert.NotEqual(0u, first.Flags & LiveEntity.DamagedFlag);
+
+        // The same mirror from the other slot: info+0xC1 == 1 skips index 1, so player 1 takes it.
+        int oneAfterFirst = first.Health;
+        int twoAfterFirst = second.Health;
+        second.ApplyHit(7, 0x8002);
+
+        Assert.Equal(twoAfterFirst - 7, second.Health);
+        Assert.Equal(oneAfterFirst - 7, first.Health);
+        Assert.Equal(0u, first.SourceUnitWord);
     }
 }

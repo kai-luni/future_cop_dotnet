@@ -16,7 +16,9 @@
  * the script message dispatcher func_8005908C, the model-frame setter func_800175F8, 2P camera
  * distance func_8001A074, platform rotation func_8001A578 and the dynamic-object surface helpers of
  * func_8006320C (the object queue is empty). The player contact chain of func_8005220C /
- * func_80052098 is linked as real retail code and exercised by the CONTACT kind.
+ * func_80052098 is linked as real retail code and exercised by the CONTACT kind, and func_80058378's
+ * own mirror of the amount to the other player (gApplyPlayerHitDamage.c:99-109) by the HITMIRROR
+ * kind.
  *
  * GTE: qemu has no COP2. Every cop2 word raises SIGILL and the handler runs that one instruction
  * against a software register file (MVMVA/RTPS/NCLIP model of level_harness.c plus OP and the
@@ -585,7 +587,7 @@ static char gotname[MAXV][12];
 static int ngot;
 static const char *kinds[] = { "SQRT", "NORM", "NLEN", "LEN2", "SINCOS", "STICK", "PAD", "RAY",
                                "GROUND", "DELTA", "IMPULSE", "SURF", "FOOT", "ANIM", "WALK",
-                               "CONTACT", "JUMP_INIT", "JUMP_STEP", "JUMP_RANDOM", 0 };
+                               "CONTACT", "HITMIRROR", "JUMP_INIT", "JUMP_STEP", "JUMP_RANDOM", 0 };
 static int per_kind[sizeof(kinds) / sizeof(kinds[0])];
 static int jump_active;
 
@@ -699,6 +701,40 @@ static void contact_case(void)
     putn("ix", *(s32 *)(PC_S(0) + 0x150));
     putn("iz", *(s32 *)(PC_S(0) + 0x158));
 }
+/* func_80058378 with two players: its own mirror of the amount to the other D_8009FA58 entry
+ * (gApplyPlayerHitDamage.c:99-109). The case gives gPlayerCount (D_8009FA0C) and the session word
+ * gGameSession->unk5C, and chooses the partner's own gates: gPlayerInvulnerable[1] (D_8009FA8C, the
+ * table func_80058210:89-95 indexes with info+0xC1) and info+0x326. One call on player 0; the two
+ * entities carry their own child block (+0xDC) as retail does. */
+static void hitmirror_case(void)
+{
+    s32 amt = pc_in("amt", 0), src = pc_in("src", 0);
+    s32 count = pc_in("pc", 2), split = pc_in("sp", 0);
+    s32 inv1 = pc_in("inv1", 0), t1 = pc_in("t1", 0);
+    if (named == 0) die("HITMIRROR needs named inputs");
+    pc_zero();
+    pc_setup(0, 0, 0, 0, 1760, 294, 25, 0, 0, 1, 0, 0, 100);
+    pc_setup(1, 1024, 0, 0, 1760, 294, 25, 0, 0, 2, 0, 0, 100);
+    PC_S(0)[0xC1] = 0;
+    PC_S(1)[0xC1] = 1;
+    *(s16 *)(PC_S(1) + 0x326) = (s16)t1;
+    session_w[0x5C / 4] = (u32)split;
+    D_8009FA94 = (u8 *)session_w;
+    D_8009FA58[0] = PC_E(0);
+    D_8009FA58[1] = PC_E(1);
+    D_8009FA0C = count;
+    D_8009FA8C[0] = 0; D_8009FA8C[1] = (u8)inv1;
+    D_8009F9FC = 1;
+    __real_func_80058378(PC_E(0), amt, src);
+    putn("h0", *(s16 *)(PC_E(0) + 0x1C));
+    putn("h1", *(s16 *)(PC_E(1) + 0x1C));
+    putn("g0", *(u16 *)(PC_S(0) + 0xA2));
+    putn("g1", *(u16 *)(PC_S(1) + 0xA2));
+    putn("f0", (s32)*(u32 *)(PC_E(0) + 0x24));
+    putn("f1", (s32)*(u32 *)(PC_E(1) + 0x24));
+    putn("s0", *(s32 *)(PC_E(0) + 0x8C));
+    putn("s1", *(s32 *)(PC_E(1) + 0x8C));
+}
 static void put_all_fields(void)
 {
     int i, j;
@@ -803,6 +839,8 @@ static void run_case(const char *kind)
         put_all_fields();
     } else if (named && streq(kind, "CONTACT")) {
         contact_case();
+    } else if (named && streq(kind, "HITMIRROR")) {
+        hitmirror_case();
     } else if (named && streq(kind, "SURF")) {
         apply_named_inputs();
         func_80053188(SELF, (u32)special[26]);
