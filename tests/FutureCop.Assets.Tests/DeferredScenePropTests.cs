@@ -989,4 +989,68 @@ public sealed class DeferredScenePropTests
         Assert.Equal(LevelGround.PlacementHeight(scene.Map, sign.X, sign.Z, -1), sign.Y);
         Assert.Equal(Type11YawBasis(0x800), LevelScene.UnitBasisOf(sign));
     }
+
+    /// <summary>
+    /// The slope-aligned arm of the type-11 spawn init - <c>gInitType11Entity.c:163-169</c>, the
+    /// <c>flag &amp; 1</c> branch that re-derives <c>pos.y</c> with <c>gGetGroundHeight</c>
+    /// (<c>func_80066F78</c>, <c>gGetGroundHeight.c:105</c>) and builds the basis with
+    /// <c>gBuildBasisFromPair</c> (<c>func_800192AC</c>, <c>gBuildBasisFromPair.c:49-55</c>) instead of
+    /// the explicit yaw matrix of <c>:171-180</c> - is gated on the <c>flag</c> byte the default field
+    /// set reads at tACT <c>+0x25</c> (<c>gInitType11Entity.c:151</c>, gate at <c>:163</c>). This is the
+    /// reachability census behind leaving that arm out of <see cref="SpawnedCsacUnit"/>: every shipped
+    /// mission archive is walked through the production reader, and all 1170 type-11 records of the disc
+    /// (85 <c>Csac</c> templates, 1085 <c>Cact</c> actors) carry 0x00 at tACT +0x25, so every record that
+    /// reaches the type-11 spawn init takes the yaw branch the port implements.
+    /// <para>
+    /// Read as data coverage, not as executed behaviour: the assertion pins the shipped record bytes and
+    /// the archive counts. The alternate field set of <c>:139-145</c> takes its flag byte from
+    /// <c>+0x44</c> instead, and that slope bit does ship on the linked-base path
+    /// (<see cref="LinkedPropPlacementTests"/>, todo 231); this census covers the default set only.
+    /// </para>
+    /// </summary>
+    [RetailFact]
+    public void NoShippedType11RecordTakesTheSlopeAlignedBranch()
+    {
+        string disc = Path.GetDirectoryName(Path.GetDirectoryName(Mission())!)!;
+        var archives = Directory.GetFiles(disc, "*.MIS", SearchOption.AllDirectories).OrderBy(p => p).ToArray();
+        Assert.Equal(15, archives.Length);
+
+        int templates = 0, actors = 0;
+        var perMission = new Dictionary<string, int>();
+        foreach (string path in archives)
+        {
+            var records = MissionEntities.Load(new MisFile(path));
+            var type11 = records.Where(r => r.Type == 11).ToArray();
+
+            // tACT +0x25, the flag byte of the default field set (gInitType11Entity.c:151): bit 0 is the
+            // slope gate of :163. No shipped record of either container sets any bit of it.
+            Assert.All(type11, r => Assert.Equal(0, r.U8(0x25)));
+            Assert.All(type11, r => Assert.True(r.Source.Length >= 0x2C, "the +0x25 flag byte is inside the record"));
+
+            var csac = type11.Where(r => r.Container == EntityContainer.Csac).ToArray();
+            templates += csac.Length;
+            perMission[Path.GetFileName(path)] = csac.Length;
+            actors += type11.Count(r => r.Container == EntityContainer.Cact);
+
+            // In the five PA archives every template also sits on selector 0 with a zero lift - the field
+            // set the spawn arm reads (gInitType11Entity.c:146-161) and the one
+            // ConftHomeBaseSigns_SpawnThroughTheCfunGateWithTheirAuthoredYaw pins the yaw of. Some CW
+            // archives do carry a lift (s32 tACT +0x28, gInitType11Entity.c:52), which the spawn arm adds
+            // to the queried surface height at :162.
+            if (Path.GetFileName(Path.GetDirectoryName(path)) == "PA")
+            {
+                Assert.All(csac, r => Assert.Equal(0, (sbyte)r.U8(0x24)));
+                Assert.All(csac, r => Assert.Equal(0, r.U16(0x28)));
+            }
+        }
+
+        // The shipped census: the five PA missions carry twelve Csac type-11 templates each, the CW
+        // missions 25 more, and 1085 Cact type-11 actors ride along in both containers' archives.
+        Assert.Equal(85, templates);
+        Assert.Equal(1085, actors);
+        var paArchives = new[] { "CONFT.MIS", "HK.MIS", "JOKE.MIS", "OVMP.MIS", "SLIM.MIS" };
+        foreach (string pa in paArchives)
+            Assert.Equal(12, perMission[pa]);
+        Assert.Equal(25, perMission.Where(kv => !paArchives.Contains(kv.Key)).Sum(kv => kv.Value));
+    }
 }
