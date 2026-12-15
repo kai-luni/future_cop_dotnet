@@ -327,6 +327,28 @@ public static class BeamGeometry
         Arg9: 0x3000, Arg10: 0, Arg11: 0, StartWidth: 0x10, EndWidth: 0x10, EffectColumn: 0);
 
     /// <summary>
+    /// The ribbon the armed-lobe sprite of gUpdateDomeFieldEffect.c:372-374 creates:
+    /// <c>gCreateRibbonBeam(gAllocPositionNode(delta, 0, 0x18, 0),
+    /// gAllocAttachedEffectNode(cand, 0, -1, 0, 0x18, 0), 0x20, 1, 0x7F, 0x7F, 0xFF, 0x2AA, 0x4000,
+    /// -0x3000, 0, 0, 0, 1)</c> - 0x20 segments, one strip, colour 0x7F/0x7F/0xFF, divisor 0x2AA,
+    /// strip width 0x4000 with the -0x3000 gradient step and node flag bit 0. Both ends carry 0x18 at
+    /// +0x1C: 0x18 is arg2 of gAllocPositionNode (the lobe point, its half width) and arg4 of
+    /// gAllocAttachedEffectNode (the candidate's +0x5C centre, kind 0xFF and range 0).
+    /// </summary>
+    public static RibbonBeam ArmedLobeBeam((int X, int Y, int Z) start, (int X, int Y, int Z) end,
+        Func<uint> draw)
+    {
+        ArgumentNullException.ThrowIfNull(draw);
+        var p = ArmedLobeParams;
+        return new RibbonBeam(p, TessellateStrip(p.Segments, p.Arg9, p.Arg10, start, end, draw));
+    }
+
+    /// <summary>The fixed parameter set of the armed-lobe gCreateRibbonBeam call (gUpdateDomeFieldEffect.c:372-374).</summary>
+    public static RibbonParams ArmedLobeParams { get; } = new(
+        Segments: 0x20, Strips: 1, R: 0x7F, G: 0x7F, B: 0xFF, Divisor: 0x2AA,
+        Arg9: 0x4000, Arg10: -0x3000, Arg11: 0, StartWidth: 0x18, EndWidth: 0x18, EffectColumn: 0);
+
+    /// <summary>
     /// gSpawnChainBeamArcs (func_8006A524) with params: one arc ribbon per candidate, from the hit
     /// object's position to the candidate's, with the segment count halved. Without params the
     /// fixed set is 6 segments, 1 strip, 0x7F/0x7F/0xFF, divisor 0x4B0, 0x7FFF, -0x1800 and both
@@ -436,6 +458,65 @@ internal sealed class DomeLobeField
                 if ((random() & 7) == 7) st.Flags |= 1;                    // :94
             }
         }
+    }
+
+    /// <summary>
+    /// gTakeArmedLobePoint (func_8005CED4) for the check block of gUpdateDomeFieldEffect.c:370-376: the
+    /// first lobe whose +0x71 bit 0 is set gives the sprite's far-end point. Its stored direction is
+    /// scaled by the field radius and rotated by the dome matrix exactly like the arc tips (:58-62),
+    /// the facing test of :63-70 compares that offset with the candidate's +0x50 centre minus the block
+    /// centre - and is skipped entirely while the dome mesh keeps bit 2 of +0x18 - and the block centre
+    /// is added at :71-73. The lobe's armed bit is cleared at :74.
+    /// </summary>
+    /// <param name="radius">Block +0x48, the radius the spring left behind.</param>
+    /// <param name="basis">The dome matrix at block +0x18.</param>
+    /// <param name="centreX">Block +0x3C, the centre the offset is added to.</param>
+    /// <param name="centreY">Block +0x40.</param>
+    /// <param name="centreZ">Block +0x44.</param>
+    /// <param name="meshFlags">The dome mesh's +0x18 byte: bit 2 skips the facing test.</param>
+    /// <param name="targetX">The candidate's +0x5C centre.</param>
+    /// <param name="targetY">The candidate's +0x60.</param>
+    /// <param name="targetZ">The candidate's +0x64.</param>
+    /// <param name="point">The world point the sprite starts from.</param>
+    /// <returns>True when a lobe was taken, false when none is armed or the facing test rejects it.</returns>
+    internal bool TakeArmedLobePoint(int radius, int[] basis, int centreX, int centreY, int centreZ,
+        int meshFlags, int targetX, int targetY, int targetZ, out (int X, int Y, int Z) point)
+    {
+        ArgumentNullException.ThrowIfNull(basis);
+        unchecked
+        {
+            foreach (var st in _lobes)
+            {
+                if ((st.Flags & 1) == 0) continue;                          // :57
+                var offset = Tip(st.DirX, st.DirY, st.DirZ, radius, basis, 0, 0, 0);   // :58-62
+                if ((meshFlags & 4) == 0)                                   // :63
+                {
+                    // :64-69: gVectorDot(offset, candidate - centre) < 0 rejects the point.
+                    if (MechMath.Dot(offset.X, offset.Y, offset.Z,
+                            unchecked(targetX - centreX), unchecked(targetY - centreY),
+                            unchecked(targetZ - centreZ)) < 0)
+                    {
+                        point = default;
+                        return false;
+                    }
+                }
+                st.Flags &= 0xFE;                                           // :74
+                point = (unchecked(centreX + offset.X), unchecked(centreY + offset.Y),
+                    unchecked(centreZ + offset.Z));                          // :71-73
+                return true;
+            }
+        }
+        point = default;
+        return false;
+    }
+
+    /// <summary>
+    /// gUpdateDomeFieldEffect.c:379-384: when no candidate of the frame reached the check block, every
+    /// lobe's armed bit is cleared (<c>byte[0x71] &amp;= 0xFE</c> over the twelve records).
+    /// </summary>
+    internal void ClearArmedLobes()
+    {
+        foreach (var st in _lobes) st.Flags &= 0xFE;
     }
 
     /// <summary>
