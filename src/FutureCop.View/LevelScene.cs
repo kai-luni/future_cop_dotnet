@@ -511,20 +511,57 @@ public sealed partial class LevelScene
     {
         get
         {
-            if (_weapons is null && _fireEnabled)
-                _weapons = new LevelWeapons(_file, _playerWeaponInput, domePool: _domePool)
-                {
-                    Random = () => unchecked((uint)_primaryRandom.Next()),
-                    SpawnFactory = SpawnFactory,
-                    ViewGroundAnchors = ViewGroundAnchors,
-                    OnSpawnCreated = PlaySpawnCreationSound,
-                    // gWeaponSlotUpdate.c:181/:186 and gWeaponFireDispatch.c:163 forward the firing
-                    // player entity as the cue's owner; the body resolves to D_8009FA58[slot].
-                    OwnerOfBody = PlayerEntityOf,
-                };
+            if (_weapons is null && _fireEnabled) _weapons = CreateWeapons(_playerWeaponInput);
             return _weapons;
         }
     }
+
+    private LevelWeapons? _secondWeapons;
+
+    /// <summary>
+    /// The second player's own weapon state block, the P2 counterpart of <see cref="Weapons"/>. Retail
+    /// keeps one weapon state block per player entity of D_8009FA58 and drives it from that entity's
+    /// own control block: <c>gWeaponSlotInput</c> (80055E10.c:55-80) reads the slot ids, reload
+    /// timers, counters and cycles at <c>object-&gt;+0xAC</c>
+    /// (gWeaponSlotInput.c:60-64, gWeaponSlotUpdate.c:145) and runs the fire dispatch and the beam
+    /// update against that same owner (gWeaponSlotUpdate.c:190-195), so a second
+    /// <see cref="LevelWeapons"/> - its own <see cref="LevelWeapons.Slots"/>,
+    /// <see cref="LevelWeapons.Shots"/>, <see cref="LevelWeapons.Beams"/>,
+    /// <see cref="LevelWeapons.EffectSpawns"/>, muzzle and recoil - is one entity's block.
+    /// </summary>
+    public LevelWeapons? SecondWeapons
+    {
+        get
+        {
+            if (_secondWeapons is null && _fireEnabled && _secondPlayer is not null)
+            {
+                // One slot block per player entity: the resupply state of this player refills the
+                // same +0x78..+0x93 arrays its gWeaponSlotInput fires from.
+                _secondSlots ??= new WeaponSlots { Port = _secondPlayer.Port, DomePool = _domePool };
+                _secondWeapons = CreateWeapons(_secondPlayerWeaponInput, _secondSlots);
+            }
+            return _secondWeapons;
+        }
+    }
+
+    /// <summary>
+    /// One player entity's weapon state block (gWeaponSlotUpdate.c:145-202). Both blocks share the
+    /// mission tables, the primary stream, the spawn factory and the dome table D_800A22F0 of
+    /// gInitEffectPools.c:47 - retail keys the dome blocks by the owner block itself - and each
+    /// resolves its own firing body to the player entity the cues carry
+    /// (gWeaponSlotUpdate.c:181/:186, gWeaponFireDispatch.c:163).
+    /// </summary>
+    private LevelWeapons CreateWeapons(WeaponInput input, WeaponSlots? slots = null) =>
+        new(_file, input, domePool: _domePool, slots: slots)
+        {
+            Random = () => unchecked((uint)_primaryRandom.Next()),
+            SpawnFactory = SpawnFactory,
+            ViewGroundAnchors = ViewGroundAnchors,
+            OnSpawnCreated = PlaySpawnCreationSound,
+            // gWeaponSlotUpdate.c:181/:186 and gWeaponFireDispatch.c:163 forward the firing
+            // player entity as the cue's owner; the body resolves to D_8009FA58[slot].
+            OwnerOfBody = PlayerEntityOf,
+        };
 
     private bool _fireEnabled;
 
@@ -578,45 +615,76 @@ public sealed partial class LevelScene
             AttachSecondPlayerResupply();
         }
         EnableObjectives();
+        ConfigureWeapons(weapons, _playerAim, () => AcquirePlayerLock(automatic: false));
+        AttachSecondPlayerWeapons();
+        BindInitialPickupsToCsacSpawner();
+    }
+
+    /// <summary>
+    /// The scene side of one player entity's weapon state block. The lock hooks are that entity's own
+    /// control block: gAcquirePlayerLockOnTarget writes the target pointer at
+    /// <c>control + 0x6C</c> (gAcquirePlayerLockOnTarget.c:62), which gWeaponFireDispatch reads as the
+    /// aim point of the shot (gWeaponFireDispatch.c:143-151) and gWeaponSlotUpdate tests for the
+    /// lead solution (gWeaponSlotUpdate.c:197-202) - so the aim of a shot follows the firing player's
+    /// own block, never the other player's.
+    /// </summary>
+    /// <param name="weapons">The block to wire.</param>
+    /// <param name="aim">That player's lock/aim state (<see cref="PlayerAim"/>).</param>
+    /// <param name="cycleTarget">The lock cycle of a fire press edge (gWeaponSlotInput.c:68-70).</param>
+    private void ConfigureWeapons(LevelWeapons weapons, PlayerAim aim, Action cycleTarget)
+    {
         // gBeamPartUpdate (func_8006B23C) traces the segment against the level map every frame
         // (:346) and delivers its callback into the entity table (:196-201). Both wirings are the
         // level's: without them a live beam would only be drawn and never clipped or delivered.
-        Weapons!.CycleTarget = () => AcquirePlayerLock(automatic: false);
-        Weapons!.LockedTarget = ReadPlayerLockPoint;
-        Weapons!.LockedEntity = () =>
-            _playerAim.Target is { } locked && LockIdentity(locked) > 0 ? locked : null;
-        Weapons!.EntityAimPoint = EntityAimPoint;
+        weapons.CycleTarget = cycleTarget;
+        weapons.LockedTarget = () => aim.Target is { } target ? EntityAimPoint(target) : null;
+        weapons.LockedEntity = () => aim.Target is { } locked && LockIdentity(locked) > 0 ? locked : null;
+        weapons.EntityAimPoint = EntityAimPoint;
         // The part-vertex aim of a locked 0x0B beam (gBeamPartUpdate.c:273-275): func_80017668 on
         // the lock's own instance (c + 0x28), the same transform the enemy fire paths use for
         // their muzzles. A lock without a model transform answers null and the beam keeps its
         // stand-in.
-        Weapons!.LockedPartVertex = (entity, part) =>
-        {
-            if (entity is SpawnedCsacUnit unit)
-                return UnitPartVertex(unit, part, id => _modelsById.TryGetValue(id, out var m) ? m : null);
-            if (entity is not SkyCaptainTarget || _skyCaptain?.Drone?.Body is not { } body
-                || _skyCaptain.ModelSource?.Invoke(_skyCaptain.ModelId) is not { } model)
-                return null;
-            var basis = new int[9];
-            for (int r = 0; r < 3; r++)
-                for (int c = 0; c < 3; c++)
-                    basis[r * 3 + c] = body.BasisRows[r][c];
-            int x = body.Pos[0], y = body.Pos[1], z = body.Pos[2];
-            return PointVertex(model, Math.Max(0, (int)body.F12C), part, new Gte.Mat(basis, x, y, z), (x, y, z));
-        };
-        Weapons!.BeamGroundMap = Map;
-        Weapons!.BeamHitWorld = _entities;
+        weapons.LockedPartVertex = LockedPartVertexOf;
+        weapons.BeamGroundMap = Map;
+        weapons.BeamHitWorld = _entities;
         // cb.unk00 = self->unk14: the scene passes the player actor id ORed with 0x8000, the same
         // source word the projectile contacts carry (ApplyBaseDamage strips it with 0x7FFF).
-        Weapons!.BeamSourceWord = unchecked((uint)Actor.Id) | 0x8000;
+        weapons.BeamSourceWord = unchecked((uint)Actor.Id) | 0x8000;
         // The cached owner's team byte the kind-15 proximity test skips
         // (gStepProjectileMotion.c:170-176,182). The player's own record carries it (obj+0x18).
-        Weapons!.OwnerTeam = _playerTeam;
+        weapons.OwnerTeam = _playerTeam;
         // The Captain lives outside the port's entity list, but retail finds it in the collision grid
         // and delivers projectile pairs through message 11 (gTestEntityPairCollision.c:96-99).
-        if (_skyCaptain?.Target is { } captain && !Weapons!.ExtraHitTargets.Contains(captain))
-            Weapons.ExtraHitTargets.Add(captain);
-        BindInitialPickupsToCsacSpawner();
+        if (_skyCaptain?.Target is { } captain && !weapons.ExtraHitTargets.Contains(captain))
+            weapons.ExtraHitTargets.Add(captain);
+    }
+
+    /// <summary>func_80017668 on the lock's instance for the part-vertex aim of a locked 0x0B beam.</summary>
+    private (int X, int Y, int Z)? LockedPartVertexOf(LiveEntity entity, int part)
+    {
+        if (entity is SpawnedCsacUnit unit)
+            return UnitPartVertex(unit, part, id => _modelsById.TryGetValue(id, out var m) ? m : null);
+        if (entity is not SkyCaptainTarget || _skyCaptain?.Drone?.Body is not { } body
+            || _skyCaptain.ModelSource?.Invoke(_skyCaptain.ModelId) is not { } model)
+            return null;
+        var basis = new int[9];
+        for (int r = 0; r < 3; r++)
+            for (int c = 0; c < 3; c++)
+                basis[r * 3 + c] = body.BasisRows[r][c];
+        int x = body.Pos[0], y = body.Pos[1], z = body.Pos[2];
+        return PointVertex(model, Math.Max(0, (int)body.F12C), part, new Gte.Mat(basis, x, y, z), (x, y, z));
+    }
+
+    /// <summary>
+    /// Gives the attached second player its own weapon state block and wires it like player 1's. The
+    /// call is idempotent and runs from <see cref="EnableFiring"/> and <see cref="EnableSecondPlayer"/>,
+    /// whichever order the host uses.
+    /// </summary>
+    private void AttachSecondPlayerWeapons()
+    {
+        if (!_fireEnabled || _secondPlayer is null) return;
+        if (SecondWeapons is not { } second) return;
+        ConfigureWeapons(second, _secondPlayerAim, () => AcquireSecondPlayerLock(automatic: false));
     }
 
     private ObjectiveField? _objectives;
@@ -1262,10 +1330,9 @@ public sealed partial class LevelScene
     {
         if (_purchasePads is not { } pads) return;
         UpdateHudLabel(ref _hudLabel, _playerUnit, pads, _playerAim, elapsed, ChaseCamera);
-        // The second player's control block carries no ported lock state (its firing path is
-        // still unported, see the RunEntityWorldTick note), so a 0x5F there has no +0x6C
-        // pointer to clear; the entry is still consumed like retail's.
-        UpdateHudLabel(ref _secondHudLabel, _secondPlayerUnit, pads, null, elapsed, SecondChaseCamera);
+        // Each entity carries its own control block, so a queued 0x5F clears that player's own target
+        // pointer (+0x6C) - P2's aim state, not P1's.
+        UpdateHudLabel(ref _secondHudLabel, _secondPlayerUnit, pads, _secondPlayerAim, elapsed, SecondChaseCamera);
     }
 
     private static void UpdateHudLabel(ref HudLabelState label, PlayerUnit? player, PurchasePadSystem pads,
@@ -1332,6 +1399,14 @@ public sealed partial class LevelScene
 
     private PlayerAim _playerAim = new();
 
+    /// <summary>
+    /// The second player's lock and aim, the P2 counterpart of <see cref="_playerAim"/>: every entry of
+    /// D_8009FA58 owns the target pointer and the slew words of its own control block
+    /// (gUpdatePlayerEntity.c:276-278 runs gAcquirePlayerLockOnTarget per entity, :287 gSlewEntityAim,
+    /// :288 gUpdatePlayerTargetLock), so P2's shot aims at P2's lock, not P1's.
+    /// </summary>
+    private PlayerAim _secondPlayerAim = new();
+
     private int LockIdentity(LiveEntity entity) => entity is SkyCaptainTarget
         // The Captain is simulated outside EntityWorld.Units. Its collision binding is
         // removed for the grounded corpse and restored by the existing rearm path.
@@ -1340,8 +1415,21 @@ public sealed partial class LevelScene
 
     private void AcquirePlayerLock(bool automatic)
     {
-        if (_walker is not { } body || _entities is not { } world) return;
-        _playerAim.Acquire(body, _playerTeam, LockCandidates(), automatic);
+        if (_walker is not { } body) return;
+        AcquireLock(body, _playerAim, automatic);
+    }
+
+    private void AcquireSecondPlayerLock(bool automatic)
+    {
+        if (_secondPlayer is not { } body) return;
+        AcquireLock(body, _secondPlayerAim, automatic);
+    }
+
+    /// <summary>gAcquirePlayerLockOnTarget (func_8006C34C) for one player entity and its control block.</summary>
+    private void AcquireLock(MechBody body, PlayerAim aim, bool automatic)
+    {
+        if (_entities is not { } world) return;
+        aim.Acquire(body, _playerTeam, LockCandidates(), automatic);
 
         IEnumerable<(LiveEntity Entity, int Team, int Id)> LockCandidates()
         {
@@ -1670,6 +1758,10 @@ public sealed partial class LevelScene
         RunMapZoneTriggers(dt);
         _weapons?.AdvanceKind15(dt);
         _weapons?.UpdateDomeAmmo(dt);
+        // One dome block per owner (gInitEffectPools.c:47 keys D_800A22F0 by the weapon state block),
+        // so the second player's field mechanism steps on the same frame clock.
+        _secondWeapons?.AdvanceKind15(dt);
+        _secondWeapons?.UpdateDomeAmmo(dt);
         // :182 gProcessDeferredEntityUpdates: message 4 for entities whose health went below 0.
         RunDeferredUpdates();
         // :183 gRunEntityWorldTick: the player frame tail runs even when locomotion has no substeps.
@@ -2143,6 +2235,9 @@ public sealed partial class LevelScene
         body.Port = 1; // gInitPlayerUnit.c:188-190 stores the registration index in control +0xC1.
         _secondPlayer = body;
         _secondPlayerId = actorId;
+        // A fresh entity starts with a clear target pointer and the zeroed slew words of its own
+        // control block (gInitPlayerUnit), so its aim state starts over with the body.
+        _secondPlayerAim = new PlayerAim();
         SecondChaseCamera.PlaceAtSpawn(body.X, body.Y, body.Z, body.Angle);
         AttachSecondPlayerResupply();
         UpdatePlayerTarget(actorId, body, _secondPlayerWeaponInput);
@@ -2152,11 +2247,16 @@ public sealed partial class LevelScene
 
     private void AttachSecondPlayerResupply()
     {
-        if (_secondPlayer is not { } body || _pickups is null || _pickupField is null) return;
+        if (_secondPlayer is null || _pickups is null || _pickupField is null) return;
+        // The entity's own weapon state block (gWeaponSlotInput.c:60-64, gWeaponSlotUpdate.c:145): the
+        // +0x78..+0x93 slot arrays gApplyPlayerResupply.c:188-199 refills are the ones its
+        // gWeaponSlotInput fires from, so SecondWeapons holds this block instead of a second copy of
+        // the same counters. A rebind hands the entity a fresh block, like gInitPlayerUnit does.
         if (_secondSlots is not null) _domePool.Release(_secondSlots);
-        var slots = new WeaponSlots { Port = body.Port, DomePool = _domePool };
+        var slots = new WeaponSlots { Port = _secondPlayer.Port, DomePool = _domePool };
         slots.Reset(_secondLoadout, _pickupField.Registry, _pickupField.Difficulty, _pickupField.SecondaryDifficulty);
         _secondSlots = slots;
+        if (_secondWeapons is not null) _secondWeapons = CreateWeapons(_secondPlayerWeaponInput, slots);
         _pickups.AttachSecondPlayer(PlayerResupplyState.ForWalker(slots,
             () => SecondPlayerUnit?.Health ?? 0,
             v =>
@@ -2965,6 +3065,9 @@ public sealed partial class LevelScene
         AttachSecondPlayer(body, actor.Id);
         _walkerWorld.Players = 2;
         UpdateCameraGroundAnchors();
+        // func_800588D4 runs gWeaponSlotInput for every entity of D_8009FA58, so the second player
+        // needs its own weapon state block as soon as the entity exists (see SecondWeapons).
+        AttachSecondPlayerWeapons();
     }
 
     /// <summary>
@@ -3417,6 +3520,11 @@ public sealed partial class LevelScene
             }
             _weapons?.AdvanceShots(frames);
             for (int f = 0; f < frames; f++) _weapons?.AdvanceBeams(stepEmitters: false);
+            // One gBeamPartUpdate / projectile step per weapon state block: the shots and beams of
+            // both players live in the one entity list D_800A8F90 retail walks, so the second
+            // player's block advances on the same frame clock as the first one's.
+            _secondWeapons?.AdvanceShots(frames);
+            for (int f = 0; f < frames; f++) _secondWeapons?.AdvanceBeams(stepEmitters: false);
         }
 
         AdvanceEnemyMuzzleEffects(frameDelta, fireTicks);
@@ -3434,6 +3542,7 @@ public sealed partial class LevelScene
         // every live pad each D_8009FA58 entry (gHandleResupplyEntity.c:80-86).
         OfferResupplyContacts();
         _weapons?.AdvanceRecoil(frameDelta);
+        _secondWeapons?.AdvanceRecoil(frameDelta);
 
         // The retirement effects age on the same clock as the fire tail's muzzle effects
         // (LevelEnemyFire.Tick ages them with ticks).
@@ -3463,6 +3572,7 @@ public sealed partial class LevelScene
         if (!zeroSubstepSoloFrame || canPollPlayer) UpdateWalkerPose();
         // gRunEntityWorldTick.c:103-112 steps the active list before admitting the pending spawns.
         _weapons?.AdvanceRibbonEmitters(frameDelta, Map);
+        _secondWeapons?.AdvanceRibbonEmitters(frameDelta, Map);
         AdvancePeriodicEmitters(frameDelta);
         if (canPollPlayer)
         {
@@ -3470,13 +3580,40 @@ public sealed partial class LevelScene
             _weapons?.Advance(_walker, _parts, padWord, frameDelta);
             AdvancePlayerCapture(_walker, padWord, pollSpecial: _weapons is null);
         }
-        // gUpdatePlayerEntity (func_800588D4:290) runs gWeaponSlotInput once per player entity, so the
-        // second player's control block decodes from its own word in this same tick (80055E10.c:55-80;
-        // a locked control +0x310 returns before any phase advances, mirrored by the Frozen gate). The
-        // next frame's pad scan (800271A4.c:181) then reads P2's own edge from P2's target word
-        // (80031C74.c:102, 8002F8B8.c:110-125), never P1's. P2's firing path is still unported,
-        // so only the special phase is decoded here.
-        if (_secondPlayer is { } secondInput && secondInput.Frozen == 0)
+        // gUpdatePlayerEntity (func_800588D4:276-290) runs the same five steps for every entry of
+        // D_8009FA58, in list order: the automatic lock acquisition of :276-278 while the control
+        // block's +0x6C is clear, the aim slew of :287, the target-lock validation of :288 and then
+        // gWeaponSlotInput (:290) with that entity's own control block (80055E10.c:55-80 reads its
+        // own +0x30 word, a locked control +0x310 returns before any phase advances - mirrored by the
+        // Frozen gate inside LevelWeapons.Advance). The second player's word is the one its own
+        // func_80055988 masked this frame, so its slots fire from its own pad, not P1's. The next
+        // frame's pad scan (800271A4.c:181) then reads P2's own edge from P2's target word
+        // (80031C74.c:102, 8002F8B8.c:110-125).
+        if (secondFlags.HasValue && _secondPlayer is { } secondBody && _secondPlayerUnit?.Dead != true)
+        {
+            var secondParts = SecondPlayerParts(secondBody);
+            var secondAimPoint = (X: secondBody.X, Y: secondBody.Y, Z: secondBody.Z);
+            if (secondParts.Count > 0)
+            {
+                var main = secondParts[0];
+                var basis = ScriptRender.Rotation(secondBody.Angle, 0, secondBody.Lift);
+                var anchor = PlayerAssembly.Point(main.Model, main.Frame, 0, basis);
+                secondAimPoint = (secondBody.X + anchor.X, secondBody.Y + anchor.Y, secondBody.Z + anchor.Z);
+            }
+            if (_secondPlayerAim.Target is null) AcquireSecondPlayerLock(automatic: true);
+            if (_secondPlayerAim.Target is { } secondTarget)
+                _secondPlayerAim.CheckIdentity(LockIdentity(secondTarget));
+            _secondPlayerAim.Slew(secondBody.Angle, secondAimPoint,
+                _secondPlayerAim.Target is { } aimTarget ? EntityAimPoint(aimTarget) is { } aimPoint
+                    ? (aimPoint.X, aimPoint.Y, aimPoint.Z) : null : null);
+            _secondPlayerAim.Validate(secondBody);
+            SecondWeapons?.Advance(secondBody, secondParts, SecondProcessedPadWord, frameDelta);
+        }
+        // A frame that does not step the second player's func_800588D4 - the solo and the legacy
+        // drivers, whose entity world tick carries one entry - still decodes P2's own control word for
+        // the pad gate, which is the only reader of its special phase (+0x40) there
+        // (gTestMapZoneTrigger.c:102, gTestEntityFieldMatch.c:110-125).
+        else if (_secondPlayer is { } secondInput && secondInput.Frozen == 0)
             _secondPlayerWeaponInput.PollSpecial(SecondHeldPadWord);
         // The region-pass pair sweep (:191) offers the spawned units after the player update.
         AdvanceUnitCapture();
@@ -3526,10 +3663,11 @@ public sealed partial class LevelScene
     /// hit-flash step, the masked control word into the walker or hover integrator
     /// (<see cref="FutureCop.Game.Mech.MechPlayer.Update"/> on the shared world, the body on port 1),
     /// then the unit's damage timer and respawn countdown with the checkpoint copy of
-    /// func_80058714:138. Player 2's pickup scan follows both body updates; weapon firing, aim and
-    /// chase camera are still P1-only in the port. The form-change out word of its func_80055988
-    /// call is latched in <see cref="SecondFormChanged"/>, so the 0x15 cue of :264 carries P2's own
-    /// entity as owner; the weapon cues stay P1-only with the weapon path.
+    /// func_80058714:138. Player 2's pickup scan follows both body updates; its weapon slots, aim and
+    /// chase camera run from its own state in the frame tail of <see cref="RunEntityWorldTick"/>. The
+    /// form-change out word of its func_80055988 call is latched in <see cref="SecondFormChanged"/>,
+    /// so the 0x15 cue of :264 carries P2's own entity as owner, and the masked control word is kept
+    /// in <see cref="SecondProcessedPadWord"/> for the gWeaponSlotInput call of :290.
     /// </summary>
     /// <param name="ticks">Locomotion ticks of the port's driver, for the timers and the body update below.</param>
     /// <param name="frameDelta">This frame's gFrameDelta, the arg1 of the stat store of :250.</param>
@@ -3558,6 +3696,9 @@ public sealed partial class LevelScene
             _ = FutureCop.Game.Mech.MechPlayer.Update(body, _walkerWorld, ticks, steps, ref padWord,
                 out bool formChanged);
             SecondFormChanged = formChanged;
+            // func_800588D4:258 stores the masked word back at the control block's +0x30, and the
+            // gWeaponSlotInput call of :290 reads that same word for the slots of this entity.
+            SecondProcessedPadWord = padWord;
         }
         unit.Tick(ticks);
         if (wasDead && !unit.Dead)
@@ -3631,7 +3772,16 @@ public sealed partial class LevelScene
     /// </remarks>
     private void DeliverShotContacts(EntityWorld world)
     {
-        if (_weapons is not { Shots.Count: > 0 } weapons) return;
+        // Both players' projectiles are entries of the one list D_800A8F90 retail walks, player 1's
+        // blocks first because they were spawned earlier in the frame (gRunEntityWorldTick steps
+        // D_8009FA58 in list order).
+        DeliverShotContacts(world, _weapons);
+        DeliverShotContacts(world, _secondWeapons);
+    }
+
+    private void DeliverShotContacts(EntityWorld world, LevelWeapons? weapons)
+    {
+        if (weapons is not { Shots.Count: > 0 }) return;
         foreach (var shot in weapons.Shots.ToArray())
         {
             var shotCoord = CollisionCoord.FromModel(shot.X, shot.Y, shot.Z, shot.Model, basis: ShotMotion.FlightBasis(shot.Direction));
@@ -3717,6 +3867,13 @@ public sealed partial class LevelScene
 
     /// <summary>Translated pad word after the player control masks.</summary>
     public uint ProcessedPadWord { get; private set; }
+
+    /// <summary>
+    /// The second player's translated word after the masks of its own func_80055988 call, i.e. the
+    /// word func_800588D4:258 stores at P2's control block <c>+0x30</c> and gWeaponSlotInput (:290)
+    /// then reads for P2's slots.
+    /// </summary>
+    public uint SecondProcessedPadWord { get; private set; }
 
     private uint _padWord;
 
@@ -4185,8 +4342,10 @@ public sealed partial class LevelScene
     /// The five instances of player 2's mech for this frame: func_800597C0 submits them for the
     /// second player entity from that entity's own tracks (body frame +0xD4 of its walker track, the
     /// companion frame +0xAC of the track at its +0xDC instance) and the polygon-group masks of its
-    /// form progress (+0xBC). Player 2's aim is not ported, so no pitch or yaw offset reaches the
-    /// assembly, and its heading is applied by the pass exactly like player 1's.
+    /// form progress (+0xBC). The heading, pitch and yaw offset are the ones P2's own gSlewEntityAim
+    /// call (:287) left in its control block, and the two arm instances carry P2's own recoil timers
+    /// (func_80057E40:202-215) - so the muzzle gWeaponFireDispatch reads is P2's drawn barrel, exactly
+    /// like player 1's. The pass applies the heading again, like player 1's.
     /// </summary>
     private IReadOnlyList<PlayerPart> SecondPlayerParts(MechBody body)
     {
@@ -4195,7 +4354,23 @@ public sealed partial class LevelScene
         int mainFrame = body.Track.Frame;
         int companionFrame = body.CompanionTrack.Clips is null ? -1 : body.CompanionTrack.Frame;
         var (mainMask, companionMask) = PlayerForm.Masks(body.Progress);
-        return PlayerAssembly.Build(actor, _file.Models, mainFrame, companionFrame, mainMask, companionMask);
+        int? heading = _secondPlayerAim.Pitch != 0 || _secondPlayerAim.YawOffset != 0 ? body.Angle : null;
+        var parts = PlayerAssembly.Build(actor, _file.Models, mainFrame, companionFrame, mainMask,
+            companionMask, heading: heading, pitch: _secondPlayerAim.Pitch,
+            yawOffset: _secondPlayerAim.YawOffset, roll: heading.HasValue ? body.Lift : 0);
+        if (_secondWeapons is not { } weapons) return parts;
+        // The arms of an assembly built with a heading are already world oriented, so the muzzle
+        // transform of this player's block must not compose the heading again (LevelWeapons.ArmMatrix);
+        // UpdateWalkerPose sets the same flag for player 1's assembly.
+        weapons.WorldAlignedPose = heading.HasValue;
+        var posed = parts.ToArray();
+        for (int side = 0; side < WeaponRecoil.Count; side++)
+        {
+            int index = 2 + side;
+            if (index >= posed.Length) break;
+            posed[index] = posed[index] with { Matrix = weapons.Recoil.Apply(posed[index].Matrix, side) };
+        }
+        return posed;
     }
 
     /// <summary>The per-frame view outputs a later pass overwrites; see <see cref="RenderSplit"/>.</summary>
@@ -4593,21 +4768,16 @@ public sealed partial class LevelScene
         _passOtherMechFaces = otherMechFaces;
 
         // Live projectiles, after the walker so they sort into the same painter's-order list and end
-        // up behind or in front of the terrain and the mech by their own depth.
-        if (_weapons is { Shots.Count: > 0 } weapons)
-        {
-            foreach (var shot in weapons.Shots)
-            {
-                if (!shot.Model.Vertices.TryGetValue(1, out var shotVerts) || shotVerts.Count == 0) continue;
-                var shotMatrix = ShotMatrix(shot, view);
-                QueueModel(shot.Model, shotVerts, 0, shotMatrix, 0xFF, ref drawOrder);
-            }
-        }
+        // up behind or in front of the terrain and the mech by their own depth. Both players' shots
+        // are entries of the one list D_800A8F90, so every view draws both.
+        QueueShotModels(_weapons, view, ref drawOrder);
+        QueueShotModels(_secondWeapons, view, ref drawOrder);
 
         // Live beam geometry (gBeamPartUpdate.c:389-422): ribbons, tracers and chain arcs queued as
         // flat quads into the same painter's-order list, so they sort with the scene instead of the
         // old post-sort 1px line pass.
-        BeamQuadPrimitives = _weapons is null ? 0 : QueueBeamGeometry(view, ref drawOrder);
+        BeamQuadPrimitives = QueueBeamGeometry(_weapons, view, ref drawOrder)
+            + QueueBeamGeometry(_secondWeapons, view, ref drawOrder);
 
         // Enemy direct shots in flight (func_8005E47C, 8005F6E8.c:414): the bolt model the attack
         // definition's +0x20 aRSL entry resolves to, flown by LevelEnemyFire.Tick, drawn with the
@@ -5170,7 +5340,29 @@ public sealed partial class LevelScene
     /// vector (func_800193F8, gInitKind15Projectile.c:155).
     /// </summary>
     internal int[] ShotDrawBasis(Shot shot) =>
-        _weapons?.ShotBasis(shot) ?? ShotMotion.FlightBasis(shot.Direction);
+        (_weapons?.ShotBasis(shot) ?? _secondWeapons?.ShotBasis(shot)) ?? ShotMotion.FlightBasis(shot.Direction);
+
+    /// <summary>
+    /// One weapon state block per player entity of D_8009FA58, player 1 first: the effect spawns of
+    /// both blocks hang off the same renderer, like the entries of D_800A8F90 they were created from.
+    /// </summary>
+    private IEnumerable<LevelWeapons> WeaponBlocks()
+    {
+        if (_weapons is { } first) yield return first;
+        if (_secondWeapons is { } second) yield return second;
+    }
+
+    /// <summary>The live projectiles of one player's weapon state block, queued into the draw list.</summary>
+    private void QueueShotModels(LevelWeapons? weapons, Gte.Mat view, ref int drawOrder)
+    {
+        if (weapons is not { Shots.Count: > 0 }) return;
+        foreach (var shot in weapons.Shots)
+        {
+            if (!shot.Model.Vertices.TryGetValue(1, out var shotVerts) || shotVerts.Count == 0) continue;
+            var shotMatrix = ShotMatrix(shot, view);
+            QueueModel(shot.Model, shotVerts, 0, shotMatrix, 0xFF, ref drawOrder);
+        }
+    }
 
     /// <summary>
     /// Model matrix of a pickup: the item's map position relative to the mech origin, in model units,
@@ -5277,9 +5469,9 @@ public sealed partial class LevelScene
     /// the ribbon/tracer segments sort with the scene instead of the old post-sort 1px line pass.
     /// Returns the number of quads queued.
     /// </summary>
-    private int QueueBeamGeometry(Gte.Mat view, ref int drawOrder)
+    private int QueueBeamGeometry(LevelWeapons? weapons, Gte.Mat view, ref int drawOrder)
     {
-        if (_weapons is not { BeamPrimitives.Count: > 0 } weapons) return 0;
+        if (weapons is not { BeamPrimitives.Count: > 0 }) return 0;
         int quads = 0;
         foreach (var prim in weapons.BeamPrimitives)
         {
@@ -5388,9 +5580,9 @@ public sealed partial class LevelScene
     // particle chain, with a projected normal per point and one POLY_GT4 per segment.
     private int QueueWeaponRibbonEmitters(Gte.Mat view, ref int drawOrder)
     {
-        if (_weapons is null) return 0;
         int quads = 0;
-        foreach (var effect in _weapons.EffectSpawns)
+        foreach (var weapons in WeaponBlocks())
+        foreach (var effect in weapons.EffectSpawns)
         {
             if (effect.RibbonEmitter is not { } emitter) continue;
             var p = emitter.Parameters;
@@ -5475,9 +5667,9 @@ public sealed partial class LevelScene
     /// <summary>Viewer markers for secondary effects whose retail renderer is not yet ported.</summary>
     private int DrawWeaponEffectMarkers(Gte.Mat view)
     {
-        if (_weapons is null) return 0;
         int prims = 0;
-        foreach (var effect in _weapons.EffectSpawns)
+        foreach (var weapons in WeaponBlocks())
+        foreach (var effect in weapons.EffectSpawns)
         {
             if (effect.RibbonEmitter is not null || effect.PeriodicEmitter is not null || effect.NearPlayer) continue;
             var centre = ProjectWorld(effect.X, effect.Y, effect.Z, view);
