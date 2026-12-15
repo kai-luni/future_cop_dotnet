@@ -72,7 +72,8 @@ public sealed record ResupplyCell(
 /// <b>Modelled beside the payload.</b> The second model instance at +0xD4 with its own track at
 /// +0x120 (func_800302E8:151-158, gUpdateResupplyEntity.c:194-199), the +0xD8 spin matrix
 /// (func_800188D0, :205), both driven from the same states 2 and 5 as the payload, and the
-/// <c>+0xDC</c> spawn cell of :173-179 (<see cref="CellSink"/>, <see cref="CellOutcome"/>).
+/// <c>+0xDC</c> spawn cell of :173-180, requested on the same payout tick (<see cref="CellSink"/>,
+/// <see cref="CellOutcome"/>).
 /// </para>
 /// <para>
 /// <b>Not modelled.</b> The draw half of the actor: message 3 (the model submission of
@@ -457,20 +458,26 @@ public sealed class ResupplyActorEntity : LiveEntity, ICsacNodeId
     {
         if (State == 5)
         {
-            if (Countdown == LatchedCountdown) ApplyPayload();               // :167-169
-            // :173-179: a type-1 owner takes the +0xA0 word of its control block, which no reader of
-            // the decompilation touches (Open), and then, when its +0xDC companion block is non-zero,
-            // requests cell 0xC8 of bank 1 with a parent block that holds byte 0x40 at +0x49 and the
-            // companion instance +0x28 at +0x44. gCreateModelNode.c:215-217 makes that instance the
-            // new object's transform block, so gBuildNodePlacement.c:253-290 resolves the placement
-            // from it.
-            if (Target is { EntityType: 1 } paid && CellSink?.Invoke(paid) is { } cell)   // :174-178
+            // :167-181: the whole payout block runs on the first tick of state 5 only, in the C's own
+            // order - func_8002FC90, then the owner's block. The countdown of :182 drains after it on
+            // every tick.
+            if (Countdown == LatchedCountdown)
             {
-                _cellObjects.Clear();
-                CellPoint = cell.Companion.Point;
-                CellOutcome = cell.Table.SpawnTypeAtOwner(CellColumn, CellBank, cell.Companion.Point,
-                    cell.ViewAnchors, _cellObjects, cell.Companion.Point, cell.Companion.Basis);
-                CellRequests++;
+                ApplyPayload();                                              // :167-169
+                // :173-180: a type-1 owner takes the +0xA0 word of its control block, which no reader
+                // of the decompilation touches (Open), and then, when its +0xDC companion block is
+                // non-zero, requests cell 0xC8 of bank 1 with a parent block that holds byte 0x40 at
+                // +0x49 and the companion instance +0x28 at +0x44. gCreateModelNode.c:215-217 makes
+                // that instance the new object's transform block, so gBuildNodePlacement.c:253-290
+                // resolves the placement from it.
+                if (Target is { EntityType: 1 } paid && CellSink?.Invoke(paid) is { } cell)   // :173-180
+                {
+                    _cellObjects.Clear();
+                    CellPoint = cell.Companion.Point;
+                    CellOutcome = cell.Table.SpawnTypeAtOwner(CellColumn, CellBank, cell.Companion.Point,
+                        cell.ViewAnchors, _cellObjects, cell.Companion.Point, cell.Companion.Basis);
+                    CellRequests++;
+                }
             }
             Countdown = unchecked((short)(Countdown - delta));               // :182
             if (Countdown <= 0 && Target is { EntityType: 1 })               // :183-191
