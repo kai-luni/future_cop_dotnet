@@ -457,10 +457,12 @@ public class LinkedPropTickResidualTests
         var baseEntity = Assert.IsType<LinkedPropBaseEntity>(parent.BaseEntity);
         var child = Assert.IsType<CactLinkedPropChildEntity>(parent.Child);
 
-        // ids: the parent first (:57), then the two entities its init spawns (:58).
-        Assert.Equal(52, parent.RuntimeId);
-        Assert.Equal(53, baseEntity.RuntimeId);
-        Assert.Equal(54, child.RuntimeId);
+        // ids: the parent first (:57), then the two entities its init spawns (:58). The three M1A1
+        // class-5 records (types 26, CactClassFiveLoader) precede 128 in the archive and take the
+        // ids 52..54, so the family moves to 55..57 (todo 253).
+        Assert.Equal(55, parent.RuntimeId);
+        Assert.Equal(56, baseEntity.RuntimeId);
+        Assert.Equal(57, child.RuntimeId);
         Assert.Same(baseEntity, child.LinkedBase);            // gInitObjectFromDef.c:316
 
         // D_8009FA40: the children are linked in first, the parent last (:59).

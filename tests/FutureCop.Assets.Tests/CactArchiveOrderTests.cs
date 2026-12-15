@@ -104,6 +104,17 @@ public sealed class CactArchiveOrderTests
         foreach (var record in records)
         {
             if (record.Container != EntityContainer.Cact) continue;
+            // Todo 253: the class-5 records (types 5/26/28, CactClassFiveLoader) take one id each in
+            // the same archive order - gSpawnQueuedEntity assigns ++gEntityIdCounter (:57) and appends
+            // the record (:59) - and spawn no child of their own in the port's slice, so they shift
+            // every later family id by one. A record its inline load script suppresses takes none.
+            if (CactClassFiveEntity.EntityTypes.Contains(record.Type))
+            {
+                if (units.OfType<CactClassFiveEntity>().FirstOrDefault(e => e.RecordId == record.Id) is not { } classFive)
+                    continue;
+                Assert.Equal(next++, classFive.RuntimeId);                     // :57
+                continue;
+            }
             if (!LinkedKinds.Contains(record.Type) && record.Type != CactType11Entity.EntityType) continue;
             if (!spawned.Contains(record.Id)) continue;
 
@@ -150,10 +161,12 @@ public sealed class CactArchiveOrderTests
         var (scene, records, cact) = LoadProduction(M2C);
         AssertArchiveOrder(records, scene, cact, expectedProps: 43, expectedType11: 1, expectedChildren: 0, firstCactId: 2);
         // Archive position 5 (right after prop 218). The two-pass load appended it last with id 45;
-        // the single walk gives it id 8, one past the base (id 3) of the kind-8 prop at position 0.
+        // the single walk gives it id 26: the base (id 3) of the kind-8 prop at position 0, then the
+        // 18 class-5 records (types 5/26/28) the walk now spawns ahead of it, then the four family
+        // entities between them (todo 253).
         var actor = cact.OfType<CactType11Entity>().Single();
         Assert.Equal(115, actor.RecordId);
-        Assert.Equal(8, actor.RuntimeId);
+        Assert.Equal(26, actor.RuntimeId);
         Assert.Same(actor, cact[5]);
     }
 
@@ -163,9 +176,10 @@ public sealed class CactArchiveOrderTests
         var (scene, records, cact) = LoadProduction(M3B);
         AssertArchiveOrder(records, scene, cact, expectedProps: 23, expectedType11: 9, expectedChildren: 0, firstCactId: 2);
         // Archive position 31 (after the nine type-11 actors). The two-pass load spawned it before
-        // them with id 24.
+        // them with id 24; id 33 was the single-walk baseline and the 77 class-5 records (types
+        // 5/26/28) the walk now spawns ahead of it take the ids between (todo 253).
         var prop = cact.OfType<CactLinkedPropEntity>().Single(e => e.RecordId == 27);
-        Assert.Equal(33, prop.RuntimeId);
+        Assert.Equal(110, prop.RuntimeId);
         Assert.Same(prop, cact[31]);
     }
 
@@ -176,12 +190,13 @@ public sealed class CactArchiveOrderTests
         AssertArchiveOrder(records, scene, cact, expectedProps: 95, expectedType11: 73, expectedChildren: 0, firstCactId: 2);
         // First animated type-11 record 155 sits at archive position 6 (id 8); the two-pass load
         // gave it id 97. The first prop after the type-11 block, 235, is at position 14 (id 16);
-        // the two-pass load gave it id 8.
+        // the two-pass load gave it id 8. One class-5 record precedes both in the archive, so both
+        // ids move by one (todo 253).
         var actor155 = cact.OfType<CactType11Entity>().Single(e => e.RecordId == 155);
-        Assert.Equal(8, actor155.RuntimeId);
+        Assert.Equal(9, actor155.RuntimeId);
         Assert.Same(actor155, cact[6]);
         var prop235 = cact.OfType<CactLinkedPropEntity>().Single(e => e.RecordId == 235);
-        Assert.Equal(16, prop235.RuntimeId);
+        Assert.Equal(17, prop235.RuntimeId);
         Assert.Same(prop235, cact[14]);
     }
 
