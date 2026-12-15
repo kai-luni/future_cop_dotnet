@@ -8,23 +8,14 @@ namespace FutureCop.Assets.Tests;
 
 /// <summary>
 /// Todo 253: the rail-mover ground registration of <c>gInitRailMoverEntity</c>
-/// (<c>gInitRailMoverEntity.c:124-126</c>, <c>func_800378BC</c>).
+/// (<c>gInitRailMoverEntity.c:124-126</c>, <c>asm/us/main.s:46711-46717</c>) and message-5 ground
+/// removal (<c>gHandleType5Entity.c:337</c>, <c>asm/us/main.s:47644-47651</c>).
 /// <para>
-/// The C test is the entity flag word alone: <c>if (self-&gt;flags &amp; 0x4000) gRegisterGroundObject(self, 0)</c>.
-/// It sits after <c>gInitRailSegment</c> (<c>:104</c>) but does not depend on it, and it runs for every
-/// dispatch type whose message-2 arm starts with <c>gHandleType5Entity</c>
-/// (<c>800382B4.c</c> <c>L80038318</c>): type 5 directly, type 20
-/// (<c>gSetupMountedTurretCarrier.c:73</c>), type 26 (<c>gSetupType26Entity.c:68</c>) and type 28
-/// (<c>gInitType28Entity.c:53</c>).
-/// </para>
-/// <para>
-/// NO shipped record reaches it: the census test below walks every Cact and Csac record of every CW
-/// and PA mission and finds no type-5/20/26/28 record carrying <c>0x4000</c>. The registration cases
-/// here are therefore clearly marked synthetic: they spawn a manufactured Csac record through the real
-/// <see cref="CsacUnitSpawner.TrySpawn"/> and read the ground table through
-/// <see cref="MapObjectRegistry.ProbeGroundObjects"/> (<c>func_8006320C</c>), after the production
-/// active-set cull (<see cref="EntityWorld.CullActive"/>) set <c>0x20000000</c> - no test writes a flag.
-/// Removing the registration call turns every <c>WithFlag</c> case red.
+/// The retail test is <c>obj +0x118 &amp; 0x4000</c> (<c>RailMover.Flags</c>, loaded from
+/// <c>tACT +0x34</c> by <c>gInitRailSegment.c:234</c>), NOT <c>obj +0x24</c> (<c>Entity.Flags</c>).
+/// Across the 14 shipped missions, zero records carry <c>0x4000</c> at <c>+0x24</c>, while ten
+/// shipped records carry it at <c>+0x118</c> (<c>CW/UN.MIS</c>: 6 Cact type-5 platforms;
+/// <c>CW/OV.MIS</c>: 1 Csac type-28 carrier; <c>CW/M1A1.MIS</c>: 3 Cact type-20 carriers).
 /// </para>
 /// </summary>
 public sealed class RailMoverGroundRegistrationTests
@@ -212,12 +203,53 @@ public sealed class RailMoverGroundRegistrationTests
     }
 
     /// <summary>
-    /// Todo 253, synthetic: the <c>flags &amp; 0x4000</c> arm of the Cact loader
-    /// (<c>gInitRailMoverEntity.c:124-126</c>) registers the entity as ground object 0 and the
-    /// message-13 arm removes it again (<c>800382B4.c:325-328</c>, <c>gRemoveGroundKeyEntry</c>).
-    /// No shipped record carries the flag (census test below), so the flag is written into a copy of
-    /// shipped <c>M2C.MIS</c> record 219 - the shipped model, network and record stay the ones the
-    /// mission ships (record 422's model carries a zero probe radius, so its entry cannot be hit).
+    /// Shipped <c>CW/UN.MIS</c> carries six Cact type-5 records (200, 201, 203, 204, 270, 271) with
+    /// <c>tACT +0x34 = 0x5401</c> (<c>+0x118 &amp; 0x4000</c>, <c>asm/us/main.s:46711-46717</c>).
+    /// Loading <c>UN.MIS</c> through <see cref="LevelScene"/> registers all six as ground objects,
+    /// <see cref="MapObjectRegistry.ProbeGroundObjects"/> hits each one when active, message 13 does not
+    /// remove them, and message 5 (<c>jtbl_800113DC[4]</c>, <c>asm/us/main.s:47644-47651</c>) removes
+    /// each ground entry.
+    /// </summary>
+    [RetailFact]
+    public void ShippedUNCactClassFiveRecords_RegisterAndRemoveGroundObjectsFromRailFlags118()
+    {
+        string path = RetailMissions.Find("CW/UN.MIS")!;
+        var scene = new LevelScene(path);
+        scene.EnableObjectives();
+
+        int[] expectedIds = { 200, 201, 203, 204, 270, 271 };
+        var entities = scene.Entities!.Units.OfType<CactClassFiveEntity>()
+            .Where(e => expectedIds.Contains(e.RecordId))
+            .OrderBy(e => e.RecordId)
+            .ToList();
+        Assert.Equal(expectedIds, entities.Select(e => e.RecordId));
+
+        foreach (var entity in entities)
+        {
+            Assert.Equal(0u, entity.Flags & RailFlag);
+            Assert.Equal(RailFlag, entity.RailMover!.Flags & RailFlag);
+            scene.Entities.CullActive(entity.X, entity.Z);
+            var probe = BoxTopProbe(entity.Model!, entity.GroundObjectPose());
+            var hit = scene.ObjectRegistry.ProbeGroundObjects(probe);
+            Assert.NotNull(hit);
+            Assert.Same(entity, hit!.Value.Surface);
+            Assert.Equal(0, hit.Value.Id);
+
+            // Message 13 is gUpdateChaseApproachSpeed (asm/us/main.s:1592), not removal.
+            Assert.Equal(0, entity.HandleMessage(13, scene.Entities, null));
+            Assert.NotNull(scene.ObjectRegistry.ProbeGroundObjects(probe));
+
+            // Message 5 runs gRemoveGroundKeyEntry on +0x118 & 0x4000 (asm/us/main.s:1584,47644).
+            Assert.Equal(0, entity.HandleMessage(5, scene.Entities, null));
+            Assert.Null(scene.ObjectRegistry.ProbeGroundObjects(probe));
+        }
+    }
+
+    /// <summary>
+    /// Todo 253, synthetic: the <c>+0x118 &amp; 0x4000</c> arm of the Cact loader
+    /// (<c>gInitRailMoverEntity.c:124-126</c>, <c>asm/us/main.s:46711</c>) registers the entity as
+    /// ground object 0 and message 5 removes it (<c>asm/us/main.s:47644</c>, <c>gRemoveGroundKeyEntry</c>).
+    /// Setting <c>0x4000</c> only at <c>+0x24</c> does not register.
     /// </summary>
     [RetailFact]
     public void SyntheticCactClassFiveRecordWithFlag4000_RegistersAndRemovesTheGroundObject()
@@ -227,9 +259,14 @@ public sealed class RailMoverGroundRegistrationTests
         var shipped = MissionEntities.Load(file)
             .Single(r => r.Id == 219 && r.Type == CactClassFiveEntity.Type5EntityType &&
                 r.Container == EntityContainer.Cact);
-        byte[] source = (byte[])shipped.Source.Clone();
-        System.Buffers.Binary.BinaryPrimitives.WriteUInt32LittleEndian(source.AsSpan(0x14), RailFlag);
-        var record = shipped with { Flags = RailFlag, Source = source };
+        byte[] source118 = (byte[])shipped.Source.Clone();
+        ushort u34 = System.Buffers.Binary.BinaryPrimitives.ReadUInt16LittleEndian(source118.AsSpan(0x34));
+        System.Buffers.Binary.BinaryPrimitives.WriteUInt16LittleEndian(source118.AsSpan(0x34), (ushort)(u34 | RailFlag));
+        var record = shipped with { Source = source118 };
+
+        byte[] source24 = (byte[])shipped.Source.Clone();
+        System.Buffers.Binary.BinaryPrimitives.WriteUInt32LittleEndian(source24.AsSpan(0x14), RailFlag);
+        var plus24Only = shipped with { Flags = RailFlag, Source = source24 };
 
         var map = new LevelScene(path);
         var networks = PathNetwork.LoadFromMission(file.Bytes, (x, z, rank) => LevelGround.PlacementHeight(map.Map, x, z, rank) ?? 0);
@@ -238,6 +275,14 @@ public sealed class RailMoverGroundRegistrationTests
         registry.LiveObjects.Allocate();
         registry.ResolveModel = map.ModelById;
         var world = new EntityWorld();
+        var unregistered = CactClassFiveLoader.SpawnRecord(plus24Only, world, registry, map.ModelById,
+            r => CactClassFiveLoader.ResolvePathNetwork(r, networks), map.ArmyAttackWorld?.Table,
+            map.ArmyAttackWorld, id => map.ModelById(id)?.AnimationClips, new RetailRandom(0x1234).Next,
+            probeGround: p => MechGround.Probe(map.Map, p),
+            querySurfaceHeight: (x, z, rank) => LevelGround.PlacementHeight(map.Map, x, z, rank) ?? 0)!;
+        world.CullActive(unregistered.X, unregistered.Z);
+        Assert.Null(registry.ProbeGroundObjects(BoxTopProbe(unregistered.Model!, unregistered.GroundObjectPose())));
+
         var entity = CactClassFiveLoader.SpawnRecord(record, world, registry, map.ModelById,
             r => CactClassFiveLoader.ResolvePathNetwork(r, networks), map.ArmyAttackWorld?.Table,
             map.ArmyAttackWorld, id => map.ModelById(id)?.AnimationClips, new RetailRandom(0x1234).Next,
@@ -245,7 +290,7 @@ public sealed class RailMoverGroundRegistrationTests
             querySurfaceHeight: (x, z, rank) => LevelGround.PlacementHeight(map.Map, x, z, rank) ?? 0);
 
         Assert.NotNull(entity);
-        Assert.Equal(RailFlag, entity!.Flags & RailFlag);
+        Assert.Equal(RailFlag, entity!.RailMover!.Flags & RailFlag);
         world.CullActive(entity.X, entity.Z);                       // 8004DF28.c:141-143
         Assert.Equal(0x20000000u, entity.Flags & 0x20000000u);
         var hit = registry.ProbeGroundObjects(BoxTopProbe(entity.Model!, entity.GroundObjectPose()));
@@ -253,16 +298,16 @@ public sealed class RailMoverGroundRegistrationTests
         Assert.Same(entity, hit!.Value.Surface);
         Assert.Equal(0, hit.Value.Id);                              // gRegisterGroundObject(self, 0)
 
-        // :325-328 removes the entry once the flag is set on message 13.
-        Assert.Equal(0, entity.HandleMessage(13, world, null));
+        // Message 5 removes the entry when +0x118 carries 0x4000 (asm/us/main.s:1584,47644).
+        Assert.Equal(0, entity.HandleMessage(5, world, null));
         Assert.Null(registry.ProbeGroundObjects(BoxTopProbe(entity.Model!, entity.GroundObjectPose())));
     }
 
     /// <summary>
-    /// The census behind "synthetic": every Cact and Csac record of every shipped CX and PA mission,
-    /// counted per container and type. Types 5/20/26/28 exist in the shipped data, so the negative
-    /// below is not vacuous - but not one of them carries <c>0x4000</c>, which is why the registration
-    /// above has no shipped regression.
+    /// Census of <c>0x4000</c> across all 14 CW and PA missions at both <c>+0x24</c> (<c>tACT +0x14</c>)
+    /// and <c>+0x118</c> (<c>tACT +0x34</c>): zero records carry it at <c>+0x24</c>, while ten records
+    /// carry it at <c>+0x118</c> (6 Cact type-5 in <c>UN.MIS</c>, 1 Csac type-28 in <c>OV.MIS</c>,
+    /// 3 Cact type-20 in <c>M1A1.MIS</c>).
     /// </summary>
     [RetailFact]
     public void NoShippedClassFiveRecordCarriesFlag4000()
@@ -270,7 +315,8 @@ public sealed class RailMoverGroundRegistrationTests
         string disc = LevelTerrainTests.FindDisc()!;
         var counted = new Dictionary<(EntityContainer Container, int Type), int>();
         var missions = 0;
-        var gated = new List<string>();
+        var gatedPlus24 = new List<string>();
+        var gatedPlus118 = new List<string>();
         foreach (string dir in new[] { "CW", "PA" })
         {
             foreach (string path in Directory.GetFiles(Path.Combine(disc, dir), "*.MIS").OrderBy(p => p))
@@ -282,12 +328,18 @@ public sealed class RailMoverGroundRegistrationTests
                     var key = (record.Container, record.Type);
                     counted[key] = counted.GetValueOrDefault(key) + 1;
                     if ((record.Flags & RailFlag) != 0)
-                        gated.Add($"{Path.GetFileName(path)} {record.Container} type {record.Type} id {record.Id}");
+                        gatedPlus24.Add($"{Path.GetFileName(path)} {record.Container} type {record.Type} id {record.Id}");
+                    if ((record.U16(0x34) & RailFlag) != 0)
+                        gatedPlus118.Add($"{Path.GetFileName(path)} {record.Container} type {record.Type} id {record.Id}");
                 }
             }
         }
 
-        Assert.Empty(gated);
+        Assert.Empty(gatedPlus24);
+        Assert.Equal(10, gatedPlus118.Count);
+        Assert.Equal(6, gatedPlus118.Count(s => s.StartsWith("UN.MIS Cact type 5 ")));
+        Assert.Single(gatedPlus118, s => s == "OV.MIS Csac type 28 id 455");
+        Assert.Equal(3, gatedPlus118.Count(s => s.StartsWith("M1A1.MIS Cact type 20 ")));
         Assert.True(missions >= 14, $"only {missions} missions were read");
         // Both containers and all four dispatch types are present in the shipped data.
         Assert.All(new[] { 5, 20, 26, 28 }, type => Assert.True(

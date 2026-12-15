@@ -643,6 +643,13 @@ public sealed class EntityWorld
     /// <summary>gRefreshEntitySlotSpawns(entity, (+0x19 &gt;&gt; 3) &amp; 0x1E) (func_8003BAE4, 8004CE04.c:61-63).</summary>
     public Action<LiveEntity, int>? OnRefreshSlotSpawns { get; set; }
 
+    /// <summary>
+    /// gSpawnEntitySlotTypes(entity-&gt;unk20, entity, 0, (+0x19 &gt;&gt; 3) &amp; 0x1E, 0) (func_8003B898, mode 0):
+    /// invoked by the class-5 message-4 activation arm (<c>gHandleType5Entity.c:240</c>,
+    /// <c>asm/us/main.s:47490</c>).
+    /// </summary>
+    public Action<LiveEntity, int>? OnActivateSlotTypes { get; set; }
+
     /// <summary>gRecordSpawnedUnitRetirement (func_80061020), run before message 5 for 0x10000000 entities (8004D598.c:51-53).</summary>
     public Action<LiveEntity>? OnSpawnedUnitRetired { get; set; }
 
