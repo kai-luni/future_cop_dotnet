@@ -14,6 +14,11 @@ var flow = launch.Flow;
 var menu = flow.Menu;
 using var window = MenuWindow.Open(width, height);
 if (window == null) { Console.Error.WriteLine("Cannot open X11 display."); return; }
+// gGameMain.c:237-240: after the profile transfer the boot shows the EA logo and then
+// Movies\Intro.wve (mode 4, y 0 and y 0x18) before the front-end loop starts (gGameMain.c:248).
+string? discFiles = launch.Labels.ArchivePath == null ? null : Path.GetFullPath(Path.Combine(Path.GetDirectoryName(launch.Labels.ArchivePath)!, "..", ".."));
+if (discFiles != null && Directory.Exists(discFiles))
+    BootMovieSequence.Run(discFiles, new WindowMovieSink(window), new StopwatchMovieClock());
 MenuAudio? audio = launch.AudioArchivePath != null ? MenuAudio.TryStart(launch.AudioArchivePath) : null;
 SoundMixer? frontEndMixer = audio?.Mixer;
 // The one-player hub's options row drives the three volume words and the preview voice of this
@@ -353,6 +358,9 @@ sealed class MenuWindow : IDisposable
     private byte[]? scenePixels;
     private GCHandle scenePin;
     private IntPtr sceneImage;
+    private byte[]? moviePixels;
+    private GCHandle moviePin;
+    private IntPtr movieImage;
     private MenuWindow(IntPtr d, IntPtr w, IntPtr g, IntPtr f, int width, int height, bool detectableRepeat) { display=d; window=w; gc=g; font=f; this.width=width; this.height=height; this.detectableRepeat=detectableRepeat; }
     public static MenuWindow? Open(int width, int height) {
         var d = XOpenDisplay(null); if (d == IntPtr.Zero) return null;
@@ -546,7 +554,41 @@ sealed class MenuWindow : IDisposable
         Present();
         LastScenePresentMs = Stopwatch.GetElapsedTime(presentStart).TotalMilliseconds;
     }
+    /// <summary>
+    /// Presents one decoded movie frame (320x192) scaled 2x into the 640x480 window at the retail
+    /// draw coordinate (gGameMain.c:237 y 0 for the logo, :240 y 0x18 for Intro.wve), the rest black.
+    /// </summary>
+    public void DrawMovieFrame(MdecFrame frame, int x, int y) {
+        if (movieImage == IntPtr.Zero) {
+            moviePixels = new byte[width * height * 4];
+            moviePin = GCHandle.Alloc(moviePixels, GCHandleType.Pinned);
+            movieImage = XCreateImage(display, XDefaultVisual(display, XDefaultScreen(display)), 24, 2, 0,
+                moviePin.AddrOfPinnedObject(), (uint)width, (uint)height, 32, 0);
+            if (movieImage == IntPtr.Zero) { moviePin.Free(); throw new InvalidOperationException("Could not create X11 image."); }
+        }
+        Array.Clear(moviePixels!);
+        int dx0 = x * 2, dy0 = y * 2;
+        for (int sy = 0; sy < frame.Height; sy++) {
+            int py = dy0 + sy * 2;
+            if (py < 0 || py + 1 >= height) continue;
+            for (int sx = 0; sx < frame.Width; sx++) {
+                int px = dx0 + sx * 2;
+                if (px < 0 || px + 1 >= width) continue;
+                int argb = frame.Argb[sy * frame.Width + sx];
+                byte r = (byte)(argb >> 16), g = (byte)(argb >> 8), b = (byte)argb;
+                int d0 = (py * width + px) * 4, d1 = d0 + width * 4;
+                moviePixels![d0] = b; moviePixels[d0 + 1] = g; moviePixels[d0 + 2] = r;
+                moviePixels[d0 + 4] = b; moviePixels[d0 + 5] = g; moviePixels[d0 + 6] = r;
+                moviePixels[d1] = b; moviePixels[d1 + 1] = g; moviePixels[d1 + 2] = r;
+                moviePixels[d1 + 4] = b; moviePixels[d1 + 5] = g; moviePixels[d1 + 6] = r;
+            }
+        }
+        XPutImage(display, Target, DrawGc, movieImage, 0, 0, 0, 0, (uint)width, (uint)height);
+        Present();
+    }
     public void Dispose() {
+        if (movieImage != IntPtr.Zero) XFree(movieImage);
+        if (moviePin.IsAllocated) moviePin.Free();
         if (pixmapPicture != IntPtr.Zero) XRenderFreePicture(display, pixmapPicture);
         if (windowPicture != IntPtr.Zero) XRenderFreePicture(display, windowPicture);
         if (windowGc != IntPtr.Zero) XFreeGC(display, windowGc);
@@ -556,4 +598,15 @@ sealed class MenuWindow : IDisposable
         if (font != IntPtr.Zero) XFreeFont(display, font);
         XDestroyWindow(display, window); XCloseDisplay(display);
     }
+}
+
+/// <summary>Routes the boot movie draws of <see cref="BootMovieSequence"/> into the X11 window.</summary>
+sealed class WindowMovieSink : IMovieFrameSink
+{
+    private readonly MenuWindow window;
+    private MovieDrawRequest current;
+    public WindowMovieSink(MenuWindow window) => this.window = window;
+    public void Begin(MovieDrawRequest draw) => current = draw;
+    public void Present(MdecFrame frame) => window.DrawMovieFrame(frame, current.X, current.Y);
+    public void End(MovieDrawRequest draw) { }
 }
