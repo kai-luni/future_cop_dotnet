@@ -1,11 +1,11 @@
 ## Status
 
 Items 1 and 2 of the carry below are delivered on `task/1217-251` on top of `dd437d7` (see
-"Third delivery" under Implementation): the Csac type-8 unit's type-11 base is a live world entity
-and an animated base model is ticked instead of refused. One coordinator-owned census assertion is
-still open and named at the end of this file: `LevelSceneRasterGoldenTests` counts the world's
-UV-seeded entities as 11 and must count 19 now that the eight OVMP type-8 bases are members of
-their own. Everything else recorded here was already settled on earlier bases (see `## Open`).
+"Third delivery" and "Fourth delivery" under Implementation): the Csac type-8 unit's type-11 base
+is a live world entity, an animated base model is ticked instead of refused, the
+`LevelSceneRasterGoldenTests` UV-seed census derives its 19 entries per family from the C, and the
+dead `ShotHitsLinkedTurretBase` helper is gone. What stays open is outside the Csac path and named
+in `## Still open`: the two Cact-side refusals and the untested drone radius producer.
 
 ## Problem
 
@@ -323,6 +323,35 @@ refusals (see "Still open").
   delta. Mutations: the step removed (<code>Expected 8, Actual 0</code>), the create refusal
   restored (<code>LinkedTurret</code> null), both restored and green.
 
+### Fourth delivery (this commit, `task/1217-251`)
+
+Closes the census item and the dead helper the third delivery left for the coordinator.
+
+- **The UV-seed census derives 19 entities per family.**
+  `LevelSceneRasterGoldenTests.TheOvpmpFrame120DigestDeltaIsTheUvOffsetSpawnSeedOfTheLiveCsacUnitsAlone`
+  now asserts 19 non-zero `ModelUvOffset` entities: eight type-8 units at `0x1800`, eight type-11
+  bases at `0x1800` (`gInitObjectFromDef.c:280-301`, one base per type-8 record at `:297`, seeded
+  from the same tACT block at `:285` through `gInitEntityBase.c:116-117`), one type-5 at `0x4C00`
+  (id 77) and two type-9s at `0x4C00`; `gGetEntityHandlerForType.c:72-73` routes the base's
+  dispatch type 11. Measured entity list: type11/type8 pairs for ids 18, 19, 20, 21, 22, 25, 36
+  and 38, type 5 id 77 and two type-9 members of id 33. All five digests are unchanged (frame 0
+  and frame 120 in both projections, plus the unseeded frame) and the zeroing delta is still 5850
+  orbit / 2721 chase. The per-entity loop attributes each pixel to one entity and asserts that the
+  only two that ever share one are a type-8 unit and the type-11 base of the same record: `:295-296`
+  copies the record's `+0x14` offset into the base's spawn word, so the pair stands at one spot and
+  a seeded texel that samples an empty one uncovers the surface underneath - three pixels in the
+  orbit projection, none in the chase projection. Mutations, each restored byte-identically
+  (`sha256sum -c`): the census expectation back to 11 red in both theory cases
+  (`Expected: 11, Actual: 19`) and the type-11 family line at 7 red in both
+  (`Expected: 7, Actual: 8`); green afterwards with `LevelSceneRasterGoldenTests` 39/39, the full
+  retail Assets suite 5165 passed / 0 failed / 0 skipped and the Gpu suite 144 / 0 / 0, all exit 0.
+- **`ShotHitsLinkedTurretBase` deleted.** `git grep` over `src/`, `tests/` and `docs/` left only its
+  definition and one comment in `TurretDamageTests`; the Csac base answers the projectile pair as
+  its own `D_8009FA40` member since the third delivery, so the pose stand-in in
+  `LevelSceneShotCollision.cs` is gone (the `FutureCop.Assets` using stays, `Gte.Mat` is in that
+  namespace). `TurretDamageTests` keeps its geometry and its comment now names the live base
+  entity.
+
 ### Still open
 
 - **The Cact path keeps both refusals.** `LinkedPropPlacement.Create` still rejects a kinds
@@ -332,15 +361,6 @@ refusals (see "Still open").
   sit outside this task's allowed paths; the Csac twin above is the reference. Latent either way:
   no shipped Cact kind-8/33/36 base model carries a clip table (the `CactArchiveOrderTests` counts
   agree with the record census of M1A1, M2C, M3B, OV and LAX1).
-- **One census assertion is coordinator-owned.** `tests/FutureCop.Assets.Tests/LevelSceneRasterGoldenTests.cs`
-  (`TheOvpmpFrame120DigestDeltaIsTheUvOffsetSpawnSeedOfTheLiveCsacUnitsAlone`, both theory cases)
-  asserts `Assert.Equal(11, units.Count)` over `level.Entities.Units.Where(u => u.ModelUvOffset != 0)`.
-  The eight OVMP type-8 bases now carry the record's own `+0x92/+0x93` seed
-  (`gInitEntityBase.c:116-117`), so the count is 19 and the type-8 line needs its type-11 twin:
-  `Assert.Equal(19, units.Count);` plus
-  `Assert.Equal(8, units.Count(u => u.Unit.DispatchType == 11 && u.Uv == 0x1800));`. No pixel digest
-  moves (both pinned hashes still pass; the base was drawn with the same `0x1800` seed before), so
-  this is a census update, not a re-pin. The file is outside this task's allowed test paths.
 - **The drone candidate's radius is published but untested.** `SyncArmySkyCaptainCandidate` fills
   `Radius68` from `PairCoord.Radius`; no test drives a searching prop or turret against the drone
   (the two item-8 regressions use the walker), so that producer is covered by construction only.
