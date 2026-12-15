@@ -88,7 +88,23 @@ cursor headroom, and no shipped effect load reaches the margin.
   `ConftReplaySpawnsShippedKind5EEmittersQueuesPointTilesAndRetiresThem`,
   `EveryShippedKind5ERecordSpawnsStepsAndRetiresThroughTheFactory`. Added by this todo:
   `ConftFrame120PointTilesAreAllOpaqueSoTheRetailBucketOrderCannotChangeThem`,
-  `ShippedFlags1A0x100EmitterRecordIsTheM4A1Column61AndNoWeaponHalfNamesIt`.
+  `ShippedFlags1A0x100EmitterRecordIsTheM4A1Column61AndNoWeaponHalfNamesIt`. Added by package 1219:
+  `MissionFrameStartHeadroomIs2199PrimAnd1023PacketSlots`,
+  `EveryShippedKind5ERequestIsAdmittedAtTheRetailFrameStartHeadroom`,
+  `ConftReplayNeverWritesTheFramePoolFreeSlots`.
+- Guard window (package 1219): `gHandlePeriodicEffect.c:64` (the guard is the update-side first
+  statement of every message), the cursor writers `gEmitFlatQuad.c:49`, `gEmitFlatQuadRect.c:57`,
+  `gEmitTexturedQuadPacket.c:62`, `gEmitShadedPart.c:71`, `gEmitCellPolygon.c:212`,
+  `gEmitScreenFadeBar.c:53`, `gEmitFontGlyphSprite.c:91`, `gEmitSolidTileRect.c:45`,
+  `gEmitSplitScreenBlit.c:76`, `gDrawTargetMarker.c:133`, `gDrawOtherPlayerArrow.c:186`,
+  `gDrawRadarBackgroundAndMarkers.c:150`, `gDrawObjectPointTiles.c:184-201, 240-245`, the
+  allocator at `gAllocateRenderBuffers.c:93-95, 100-112` and the per-frame reset at
+  `gSubmitRenderFrame.c:383-398`; the request of a burst from `gSetupParticleEmitter.c:123-145` and
+  `gAllocPeriodicParticleEmitter.c:57-62`.
+- Shipped census of the requests (package 1219, production `Allocate` + `OnMessage`): 431 kind-`0x5E`
+  records, 90 `flags8D & 0x30`, max base period 310, max doubled period 620 (`M2C.MIS` bank 1 column
+  `0xFF`), phase 0 everywhere, 0 of 431 refused at the 2199/1023 frame-start window and 0 verdicts
+  differing from a fresh `PeriodicParticlePoolState`.
 - Shipped census (todo 180's Done plus this todo): 431 kind-`0x5E` records, `flags8D`
   0x00/0x02/0x08/0x10/0x16/0x18/0x19/0x1A, none 0x20; one `flags1A & 0x100` record (M4A1 bank 1
   column `0x61`). Every shipped CONFT point tile is opaque (`flags8D` 0) with `SZ3 >= 0x100`,
@@ -158,6 +174,15 @@ review found no defect. No divergence was demonstrated, so no ordering-table, pr
 accounting code was ported (item 6 not taken). Open: Kai's playtest of the emitter visuals
 (`tools/FcMainMenu`, map "Conft" — the muzzle and impact emitters must show as small square
 particles that fade out), and the retail-capture comparison of item 2.
+
+Item 5 re-verified in package 1219 with the retail pool geometry and a shipped census (three
+measurement pins added, `src/` unchanged apart from one corrected port comment): the guard always
+sees the frame-start window of both pools (2199 prim / 1023 packet slots), so a message-0 burst may
+request at most 2149 / 973 slots and the wrap needs fewer than 50 free slots — a state no shipped
+frame reaches and no update-side code can leave behind, because only draw commands move the cursors
+and the submitter resets them after every frame. The largest shipped request is 620, so the port's
+unwritten placeholder is indistinguishable from the retail headroom for every shipped record, and no
+production path needs the accounting (item 6 retaken and again not implemented).
 
 ## Implementation
 
@@ -250,6 +275,66 @@ PrimPoolFreeSlots/PacketPoolFreeSlots -- src` still finds only the declarations
 (`PeriodicParticleEmitter.cs:68`, `:71`) and the two guard reads (`:675`, `:677`), so the wrapped admission
 stays a test-only path and `EffectPoolGuardTests` is unchanged.
 
+Package 1219 (base `851de50`, branch `task/1219-255`). `src/` unchanged except the corrected
+`LevelSceneParticles.cs:213-221` comment; three measurement pins added to
+`tests/FutureCop.Assets.Tests/PeriodicParticleEmitterTests.cs`.
+
+**Item 5 re-verified — the guard window is the frame-start pool, and shipped data cannot reach the
+margin.** The guard is the first statement of every `func_80044610` message
+(`gHandlePeriodicEffect.c:64`) and that handler is an update handler, run from the entity tick (port:
+`AdvancePeriodicEmitters` at `LevelScene.cs:3576`), not from a draw pass. Every writer of the two
+cursors is a draw-side command — `gPrimPoolNext`: `gEmitFlatQuad.c:49`, `gEmitFlatQuadRect.c:57`,
+`gEmitTexturedQuadPacket.c:62`, `gEmitShadedPart.c:71`, `gEmitCellPolygon.c:212`; `gPacketCursor`:
+`gEmitScreenFadeBar.c:53`, `gEmitFontGlyphSprite.c:91`, `gEmitSolidTileRect.c:45`,
+`gEmitSplitScreenBlit.c:76`, `gDrawTargetMarker.c:133`, `gDrawOtherPlayerArrow.c:186`,
+`gDrawRadarBackgroundAndMarkers.c:150`, `gDrawObjectPointTiles.c:184-201` (two `+0x1C` per tile, the
+`0x1C`/`0x38` rollbacks at `:240-245`) — beside the allocator (`gAllocateRenderBuffers.c:93-95`) and
+the per-frame reset (`gSubmitRenderFrame.c:383-398`). At the moment the guard divides, both cursors
+therefore stand at the window `gAllocateRenderBuffers` installed: mission `func_8001B2C8(0x898, 0x400)`
+(`gInitializeMissionModule.c:198`) gives `(0x898 - 1) * 0x34 / 52 = 2199` prim and
+`(0x400 - 1) * 0x1C / 4 / 7 = 1023` packet slots, so one message-0 burst may request at most 2149 /
+973 and the 50-slot subtraction wraps only when fewer than 50 slots are free, i.e. after 2150 / 974
+live allocations in the same frame before the guard. Pinned by
+`MissionFrameStartHeadroomIs2199PrimAnd1023PacketSlots`.
+
+Shipped census through the production path (`PeriodicParticleEmitter.Allocate` +
+`OnMessage(0, …)`, `EveryShippedKind5ERequestIsAdmittedAtTheRetailFrameStartHeadroom`): 431
+kind-`0x5E` records, 90 of them `flags8D & 0x30` (period doubled, `gAllocPeriodicParticleEmitter.c:57-62`),
+largest clamped base period 310 and largest doubled period 620 (`M2C.MIS` bank 1 column `0xFF`), phase
+0 on every record (`gHandlePeriodicEffect.c:80-81`). Against the retail window 0 of 431 bursts are
+refused and 0 verdicts differ from a fresh `PeriodicParticlePoolState` (the unwritten
+`int.MaxValue / 2` placeholder), so the placeholder is observationally equivalent for shipped data and
+no shipped call can reach the margin. `ConftReplayNeverWritesTheFramePoolFreeSlots` pins the other
+half on the shipped CONFT frame 120: after 28 live emitters have been registered, stepped and drawn,
+both words still equal a fresh state's, i.e. nothing in production writes them.
+
+**Item 6 retaken and again not taken — the wrap is test-only in retail too.** Carrying the headroom on
+the production path would mean modelling the two packet pools of `gAllocateRenderBuffers.c:78-112` and
+every draw command of the frame that moves their cursors for every primitive kind; the port keeps no
+packet stream at all (`git grep PacketCursor|PrimPoolNext|PacketLimit|PrimPoolEnd|FrameBlockCount|
+NodeCapacity -- src` finds only a documentation mention, `RadarMarkers.cs:350`). A count wired without
+that stream would be invented, and Task item 6 forbids wiring one just to reach the wrap: with the
+frame-start window of a 2199/1023-slot pool the wrap is unreachable for shipped data in retail as well,
+not merely in the port. The port comment that called `func_8003D9F8` "not decompiled in the reference"
+was wrong — the function is registered as `gResolveNodeTransform.c:51-101` — and now names the C and
+the one term that keeps the port's draw-time composition equivalent (see `## Open`).
+
+**Items 1, 2, 4 re-checked at this base, reasons unchanged.** The ordering-table deviation still needs
+"the whole packet stream of a frame", now backed by the same grep above; the item-2 pixel comparison
+still has no emulator or capture harness in this checkout; the item-4 review found no new defect in
+`OnPeriodicEmitterSpawned` / `AdvancePeriodicEmitters` / `QueuePeriodicParticles` /
+`SyncPeriodicEmitters`. `EffectPoolGuardTests` (37 cases) is unchanged and green.
+
+Mutation proof of the three pins, each restored byte-identically and rebuilt before the green re-run
+(filtered run `PeriodicParticleEmitterTests|EffectPoolGuardTests`, 106 cases green at the restored
+tree): `GuardMargin` 50 → 51 reddens 13 (`MissionFrameStartHeadroomIs2199PrimAnd1023PacketSlots`
+among them, plus 12 `EffectPoolGuardTests` cases; `sha256sum` back to `59f0be8…`); the guard's packet
+test `- GuardMargin` → `- 700` reddens 9 (`EveryShippedKind5ERequestIsAdmittedAtTheRetailFrameStartHeadroom`
+among them, 8 of them guard cases) and is restored to the same sha; a
+`pool.PrimPoolFreeSlots = 2199;` writer added to `AdvancePeriodicEmitters` reddens exactly 1
+(`ConftReplayNeverWritesTheFramePoolFreeSlots`), and `LevelSceneParticles.cs` returns to
+`20aa73e…`.
+
 ## Open
 
 - Latent for the shipped goldens today: all seven CONFT frame-120 configurations stay outside the
@@ -259,13 +344,21 @@ stays a test-only path and `EffectPoolGuardTests` is unchanged.
 - The bucket grouping and the in-bucket reverse link order stay a labelled deviation; modelling them
   needs the whole packet stream of a frame (both pools, all primitive kinds), which the port does not
   keep.
-- The composed block `func_8003D9F8` writes at spawn time is not modelled (no verified
-  decompilation in the reference); the port keeps `Matrix[0..8]` identity and composes the owner
-  rotation once, in the draw. Revisit only with a verified decompilation or retail capture.
-- The pool wrap is reachable only through tests until an accounting path exists; the guard
-  comparison itself is already faithful (d0c2cdd), independently of the accounting question. The
-  retail free count is cursor headroom (item 5), so a port of it would have to port the two packet
-  pools, not a counter.
+- The composed block `func_8003D9F8` writes at spawn time is not modelled: the function is
+  decompiled (`gResolveNodeTransform.c:51-101`) and `gSpawnEmitterParticles.c:130-131` calls it with
+  `&self->mat34`, so with `flags1A & 0x100` and a parent the emitter's own block becomes the parent
+  rotation and `parentRot * mat34.translation + parent.translation` (`:57-78`); the port keeps
+  `Matrix[0..8]` identity, words 9..11 at zero and composes the owner block in the draw, which is the
+  same transform while no writer sets the emitter block's words 9..11 (corrected in
+  `LevelSceneParticles.cs:213-221`). Revisit only if such a writer is found, or with a retail capture.
+- The pool wrap is reachable only through tests, and in retail data it is unreachable too: the guard
+  divides the frame-start window of the two pools (`gSubmitRenderFrame.c:383-398` resets them after
+  every frame, and only draw commands move the cursors), so the wrap needs fewer than 50 free slots
+  at an update-time guard call, i.e. 2150 prim / 974 packet live allocations before it. The guard
+  comparison itself is already faithful (d0c2cdd), and the largest shipped request (620) leaves 973
+  and 2149 slots untouched, so a port of item 5 would have to port the two packet pools of
+  `gAllocateRenderBuffers.c:78-112` and the whole per-frame packet stream — not a counter — and would
+  change no shipped behaviour.
 - Unverified: the item 2 pixel comparison against a captured retail frame (no emulator or capture
   harness in this checkout).
 - Kai's playtest of the emitter visuals in `tools/FcMainMenu` remains.
