@@ -72,6 +72,20 @@ public sealed class PortraitPlayback
     /// <summary>Tick the animation started at, <c>D_8009F6C8</c> (<c>gPortraitStartTick</c>).</summary>
     public int StartTick { get; private set; }
 
+    /// <summary>
+    /// The out parameter of <c>func_80029748</c>, <c>D_8009F9B4</c> (<c>gPortraitStreamId</c>):
+    /// every <see cref="Step"/> call latches <see cref="OutStreamId"/> into it before the <c>0x04</c>
+    /// and <c>0x08</c> gates (<c>gStepSynchronizedPortrait.c:52</c>, ahead of <c>:53-54</c>), so it
+    /// follows the stream id even while the animation is inactive. <c>gUpdateFrameCloseHud.c:47</c>
+    /// passes that global as the argument and keeps the return value as gFrameSwitch
+    /// (<c>D_8009FAC8</c>); the word itself is BSS and outside the reset list of
+    /// gInitModuleStream.c:135-147, so it starts at 0. Retail reads it back in
+    /// <c>gStepPortraitScreen.c:43</c>, which compares it with the requesting kind-<c>0x22</c>
+    /// entity's <c>+0xA4</c>; that handler is not ported (see todo 167), so the value is only
+    /// observable here.
+    /// </summary>
+    public int PortraitStreamId { get; private set; }
+
     /// <summary>Queued chunks, <c>D_800A0C30 + 0x11</c> (<c>count</c>).</summary>
     public int ChunkCount { get; private set; }
 
@@ -197,6 +211,7 @@ public sealed class PortraitPlayback
     /// <returns>The frame switch <c>D_8009FAC8</c>: 1 while a frame plays, 0 when the bank is spent.</returns>
     public int Step(int frameTime)
     {
+        PortraitStreamId = OutStreamId;                              // :52
         if ((_ring.Flags & 4) == 0) return 0;                        // :53
         if ((_ring.Flags & 8) != 0) return 0;                        // :54
         if ((_ring.Flags & 0x30) == 0)                               // :55-61

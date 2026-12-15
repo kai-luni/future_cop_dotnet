@@ -24,7 +24,7 @@ public class PortraitPlaybackTests
     /// (<c>D_8009F6BC</c>), never a chunk selector in the port - see
     /// <see cref="PortraitPlayback.StartStream"/>.
     /// </summary>
-    private const short PortraitStreamId = 0x2A;
+    private const short RequestedStreamId = 0x2A;
 
     private static LevelScene CrimeWarScene()
     {
@@ -111,7 +111,7 @@ public class PortraitPlaybackTests
     {
         var banks = CanmPortraitBank.FindAll(File.ReadAllBytes(RetailMissions.Find(M2C)!));
         var scene = CrimeWarScene();
-        scene.PurchasePads!.VmState.EventRing.Append(PortraitStreamId);
+        scene.PurchasePads!.VmState.EventRing.Append(RequestedStreamId);
 
         AdvanceFrame(scene, 1);
         Assert.False(scene.PaintPortraitPanel(SentinelFrame(), 0));
@@ -155,12 +155,12 @@ public class PortraitPlaybackTests
         var ring = scene.PurchasePads!.VmState.EventRing;
 
         // A script request: gAppendScriptEvent (RPNS op 12) of the portrait's stream id.
-        ring.Append(PortraitStreamId);
+        ring.Append(RequestedStreamId);
 
         // Frame 1 services the request: gServiceStreamRequestQueue.c:121-124 latches the stream id and
         // the 0x40 load bit. The module's blocks land on the frames that follow, so nothing plays yet.
         AdvanceFrame(scene, 1);
-        Assert.Equal(PortraitStreamId, portrait.OutStreamId);
+        Assert.Equal(RequestedStreamId, portrait.OutStreamId);
         Assert.Equal(0, portrait.ChunkCount);
         Assert.False(scene.FrameSwitch);
 
@@ -270,10 +270,10 @@ public class PortraitPlaybackTests
         var portrait = scene.Portrait!;
         var ring = scene.PurchasePads!.VmState.EventRing;
 
-        Play(PortraitStreamId, 0);
+        Play(RequestedStreamId, 0);
         // The queue flush of the second start drops the first portrait's queue before its own chunks
         // land, so the slots hold the next two chunks in file order and the frame index restarts.
-        Play(PortraitStreamId + 1, 2);
+        Play(RequestedStreamId + 1, 2);
 
         void Play(int streamId, int firstChunk)
         {
@@ -315,7 +315,7 @@ public class PortraitPlaybackTests
         Assert.True(banks.Count >= 2, "M2C carries fewer than two CANM chunks");
         var ring = new ScriptEventRing(() => 0u, () => 1);
         var portrait = new PortraitPlayback(ring, banks);
-        portrait.StartStream(PortraitStreamId);
+        portrait.StartStream(RequestedStreamId);
         portrait.EnqueueChunk(banks[0]);
         portrait.EnqueueChunk(banks[1]);
 
@@ -338,7 +338,7 @@ public class PortraitPlaybackTests
     {
         var scene = CrimeWarScene();
         var ring = scene.PurchasePads!.VmState.EventRing;
-        ring.Append(PortraitStreamId);
+        ring.Append(RequestedStreamId);
         AdvanceFrame(scene, 1);   // the request
         AdvanceFrame(scene, 1);   // the module's chunks, then the frame-close step
         Assert.True(scene.FrameSwitch);
@@ -358,6 +358,48 @@ public class PortraitPlaybackTests
         Assert.NotEqual(Sentinel, rgbOn[(0xB2 * LevelScene.Width + 0xF4) * 3]);
     }
 
+    /// <summary>
+    /// The out parameter of <c>func_80029748</c>: <c>gUpdateFrameCloseHud.c:47</c> hands the global
+    /// <c>D_8009F9B4</c> (<c>gPortraitStreamId</c>) to the step, which writes
+    /// <c>gOutStreamId</c> through it (<c>gStepSynchronizedPortrait.c:52</c>) before the
+    /// <c>0x04</c> and <c>0x08</c> gates of <c>:53-54</c>. The word is BSS and outside the reset
+    /// list of <c>gInitModuleStream.c:135-147</c>, so a fresh scene reports 0, and the latch follows
+    /// the id on every frame close - including the closes whose step returns 0. It is the value
+    /// <c>gStepPortraitScreen.c:43</c> compares with a kind-<c>0x22</c> entity's <c>+0xA4</c>.
+    /// </summary>
+    [MissionFact(M2C)]
+    public void PortraitStreamId_IsLatchedOnEveryFrameClose_BeforeTheStepGates()
+    {
+        var scene = CrimeWarScene();
+        var portrait = scene.Portrait!;
+        var ring = scene.PurchasePads!.VmState.EventRing;
+        Assert.Equal(0, portrait.PortraitStreamId);          // BSS default, :52 has not run yet
+
+        ring.Append(RequestedStreamId);
+        // The request frame: gServiceStreamRequestQueue.c:114 latches the id and no chunk has landed,
+        // so :53 returns 0 without a frame. :52 has already latched the id.
+        AdvanceFrame(scene, 1);
+        Assert.Equal(RequestedStreamId, portrait.OutStreamId);
+        Assert.Equal(0, ring.Flags & 0x04);                  // the gate of :53 closed the step
+        Assert.False(scene.FrameSwitch);
+        Assert.Equal(RequestedStreamId, portrait.PortraitStreamId);
+
+        // The chunk frame: the animation bit is set and the step runs through both gates.
+        AdvanceFrame(scene, 1);
+        Assert.True(scene.FrameSwitch);
+        Assert.Equal(RequestedStreamId, portrait.PortraitStreamId);
+
+        // gStepSynchronizedPortrait.c:68-71 ends the bank with bit 0x08 set; :54 then returns before
+        // any frame work, and :52 still follows the id.
+        for (int tick = 0; tick < 4000 && scene.FrameSwitch; tick++)
+            AdvanceFrame(scene, 1);
+        Assert.False(scene.FrameSwitch);
+        Assert.NotEqual(0, ring.Flags & 0x08);
+        Assert.Equal(RequestedStreamId, portrait.OutStreamId);
+        AdvanceFrame(scene, 1);
+        Assert.Equal(RequestedStreamId, portrait.PortraitStreamId);
+    }
+
     [MissionFact(M2C)]
     public void SplitScreenFrame_PaintsHalfThePortraitPerSubScreen()
     {
@@ -366,7 +408,7 @@ public class PortraitPlaybackTests
         scene.AttachWalker(new MechBody { X = 0x200000, Y = 0, Z = 0x200000, Form = 0 });
         scene.EnableSecondPlayer();
         var ring = scene.PurchasePads!.VmState.EventRing;
-        ring.Append(PortraitStreamId);
+        ring.Append(RequestedStreamId);
         AdvanceFrame(scene, 1);   // the request
         AdvanceFrame(scene, 1);   // the module's chunks, then the frame-close step
         Assert.True(scene.FrameSwitch);

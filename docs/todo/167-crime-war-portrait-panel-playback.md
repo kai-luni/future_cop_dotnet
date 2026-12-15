@@ -1,11 +1,14 @@
 ## Status
 
-PARTIAL (`task/1215-167`) - the panel delivery of `2929731` is unchanged; the two remaining portrait
-items of this branch are covered. The `0x10` voice latch clears on the guarded stop through both
-production stop sites (`gQueueScriptEvent.c:66-69` and `gQueueEntityStreamRequest.c:79`), and the
-one-frame drain-phase difference is settled against the C instead of being papered over. Still open:
-the Crime War playtest, the `gStreamPreemptFlag` writer and the SPU/VAGM stream - see "Assumptions and
-open items".
+PARTIAL (`task/1218-167`) - the panel delivery of `2929731` is unchanged. The `0x10` voice latch
+clears on the guarded stop through both production stop sites (`gQueueScriptEvent.c:66-69` and
+`gQueueEntityStreamRequest.c:79`), the one-frame drain-phase difference is settled against the C
+instead of being papered over, and the out parameter of `func_80029748` (`D_8009F9B4`,
+`gStepSynchronizedPortrait.c:52`), which had no port at all, is in place with a production-path test.
+The `gStreamPreemptFlag` writer of `D_8009F9B0` is settled as unreachable in the shipped data and the
+port's paint gate is shown to match retail for every mission; what a port would have to add first is
+the type-34 object itself. Still open: the Crime War playtest and the SPU/VAGM stream - see
+"Assumptions and open items".
 
 ## Problem
 
@@ -127,6 +130,22 @@ decode and the compositor of todo 165 are unchanged.
   full class `4/4` green after the restore. Full retail runs after the change: Assets
   `4948 passed, 0 failed, 0 skipped` (exit 0), Gpu `144 passed, 0 failed, 0 skipped` (exit 0),
   `dotnet build tools/FcMainMenu/FcMainMenu.csproj` exit 0.
+- `task/1218-167`: the out parameter of `func_80029748`. `gUpdateFrameCloseHud.c:6` declares
+  `D_8009F9B4` as the buffer the step writes its stream id into, and `:47` passes exactly that global
+  as the argument of `func_80029748`, so `*out = gOutStreamId` (`gStepSynchronizedPortrait.c:52`,
+  ahead of the `0x04`/`0x08` gates of `:53-54`) latches the id on every frame close - also on the
+  closes whose step returns early. The port had no counterpart for the word at all.
+  `PortraitPlayback.PortraitStreamId` now carries it; the frame close of `LevelScene.AdvanceFrame`
+  already calls the step (`LevelScene.cs:1724`), so nothing else had to be wired, and the value is
+  observable to the future kind-`0x22` step, which compares it at `gStepPortraitScreen.c:43`. The word
+  is BSS and outside the reset list of `gInitModuleStream.c:135-147`, which is why the property starts
+  at 0 while `gOutStreamId` starts at `-1` (`:141`). New test
+  `PortraitPlaybackTests.PortraitStreamId_IsLatchedOnEveryFrameClose_BeforeTheStepGates` runs the real
+  CW/M2C frame path: the request frame with the `:53` gate closed, the animation frame, and the bank
+  end that leaves `0x08` set so `:54` returns. Mutations, one at a time and restored byte-identically
+  (`sha256sum` `269e5ee99f4730d5bc3c7433e8f205b217b6294f4f8c19960d8f1eec7f4028c3` before and after
+  both): the `:52` write removed -> the new test red (`1 failed, 6 passed`, exit 1); the write moved
+  behind both gates -> same test red; the class back to `7/7` green after the restore.
 
 ### Assumptions and open items
 
@@ -135,12 +154,23 @@ decode and the compositor of todo 165 are unchanged.
   after the request while the `0x40` load bit is set (`PortraitPlayback.ServiceChunks`). The retail
   attribution of a chunk to one stream id is therefore not modelled, and the test's stream value only
   reaches `gOutStreamId`.
-- **Audio (not attempted on `task/1215-167`).** No SPU upload exists, so the block completion of
-  `gParseStreamedModuleChunks.c:164-169` is applied with the chunk delivery instead of when
-  `gUploadCvkSpuDataAndWait` returns; `StartVoice`
-  (`gAcquireTrackedSoundVoice`/`gStartTrackedSoundVoice`, `gStepSynchronizedPortrait.c:57-58`) and the
-  VAGM stream stay unbound, including the restart of `gUpdatePortraitStream.c:51-56`
-  (`gStartVagmAudioStream`, `func_8002A16C`).
+- **Audio (still not attempted).** No SPU upload exists, so the block completion of
+  `gParseStreamedModuleChunks.c:163-176` is applied with the chunk delivery instead of when
+  `gUploadCvkSpuDataAndWait` (`func_80023CA4`, the `VAGB` arm of `:158-162`) returns. What the
+  companion voice would need beyond that: the tracked-voice handle of `gAcquireTrackedSoundVoice`
+  (`func_80024064`: `gAllocPrioritySoundVoice`, `gBindSoundVoiceHandle`, `gIsTrackedSoundPlaying`,
+  `gStopTrackedSoundVoice`), the start of `gStartTrackedSoundVoice` (`func_80023F08`:
+  `gValidateSoundVoiceHandle`, `gComputeTrackedVoiceVolume`, `gComputeTrackedSoundMix`,
+  `gAllocateSoundChannelVoice`, `gQueueSoundChannelStarts`, `gUpdateSoundVoiceMix`), and for the VAGM
+  stream the buffer list `D_800A0B70` of `gStartVagmAudioStream` (`func_8002A16C`), which only
+  `gInitializeVagmAudioStream` (`func_800244A4`) arms from the parser's VAGM arm
+  (`gParseStreamedModuleChunks.c:134-157`, ring `D_800A0C50`) plus the CD/XA read rings. None of it
+  exists in the port: `FutureCop.Audio` carries the 24-voice software mixer of
+  `func_80046B04`/`func_80046E88` over decoded `Cvkb` samples, not an SPU or a streamed buffer list.
+  So `PortraitPlayback.StartVoice`, the byte count `D_800A0C44` (`AudioByteCount`, written by the
+  `other->size` accounting of `:159-162`) and the restart of `gUpdatePortraitStream.c:51-56` stay
+  unbound, and the port keeps releasing the `0x10` latch itself at the bank end
+  (`PortraitPlayback.Step`).
 - **Drain phase.** Retail drains the ring at the end of the session frame
   (`gRunSoloSessionFrame.c:206` `gEndSubScreenFrame` -> `func_8001B4A8(0)`, whose MDEC arm is
   `gSubmitRenderFrame.c:331-357` and which the `gPlayerCount == 1` test of `:331` always lets
@@ -153,9 +183,35 @@ decode and the compositor of todo 165 are unchanged.
   chunk transitions and the stop. Retail's split frame is asymmetric on top of that: sub-screen 0 is
   emitted before the `gRunSessionFrame.c:308` step and ended at `:275`; the port retains one pair for
   both halves, so the retail split timing difference remains open.
-- **`gStreamPreemptFlag` (`D_8009F9B0`) has no writer** (not attempted here): `func_80041DC4`
-  (`gSetType34StreamState.c:41`) needs a kind-`0x22` entity handler and `func_8004228C` its message
-  path, neither of which is ported. The paint honours the flag and the test raises it directly.
+- **`gStreamPreemptFlag` (`D_8009F9B0`) stays without a writer on the production path - and the
+  shipped data cannot reach the C writer either.** Settled on `task/1218-167` from the C and from a
+  census of the disc:
+  - The only raise is `gSetType34StreamState` (`func_80041DC4`, `gSetType34StreamState.c:39-43`), and
+    it acts only when the passed object's kind (`obj + 0x16`, the record type) is `0x22`. Its only
+    caller is `gQueueEntityStreamRequest` (`gQueueEntityStreamRequest.c:71` and `:80`), whose only
+    caller is the RPNS interpreter's ops 14/15, which pass the script-owning entity `ent`
+    (`gInterpretEntityScript.c:308-313`).
+  - A kind-`0x22` object runs exactly two scripts in retail: the damage and retire scripts at
+    `obj + 0x94`/`+0x98` (`8002AA1C.c:128-130`, `8004D958.c:53-55`). Its type-34 handler
+    (`gHandlePortraitScreenMsg`, `func_80042330`) runs none, and the `+0x9C` script these records do
+    carry is executed only for trigger/attachment owners (`gProcessTriggerEntityCommands.c:70-72`,
+    kinds 14/38) and for the capture objective (`gTryCaptureObjective.c:238-239`, kind `0x24`).
+  - The disc carries fifteen type-`0x22` records - OV 3 and UN 4 (all Cact) plus M4A1 8 (seven Cact
+    and the Csac unit template id 443, header 0x1E7070); no other mission carries one, including every
+    Precinct Assault map. Every one of them has an empty `+0x94`/`+0x98` script (`00` at the RPNS
+    offsets the records name), so no kind-`0x22` owner ever queues a stream request: the flag is never
+    raised in the shipped data.
+  - The lower `gStepPortraitScreen` (`func_8004228C`, `gStepPortraitScreen.c:41-51`) runs from
+    message 6 only while `unkA0 & 1`, a bit only the raise sets, and it clears `0x02`/`0x01`, `flags`
+    bit 3 and the flag again once `gFrameSwitch` falls or `gPortraitStreamId` (the `D_8009F9B4` of
+    `PortraitPlayback.PortraitStreamId`) differs from the object's `+0xA4` (`:43-47`). With no raise,
+    `gInitModuleStream.c:139` is the only writer that ever runs, i.e. the flag stays 0.
+  - The port therefore matches retail for every mission: the paint gate of
+    `gEmitHudPanelSprite.c:69-74` (`InGameHud.PaintPanelSprite`) honours the flag, and the tests raise
+    `LevelScene.StreamPreemptFlag` directly. Closing this item needs the type-34 object itself
+    (`func_80042330`/`func_80041E0C`/`func_80042128`/`func_8004228C` and its spawn in the level walk,
+    which would also change the runtime-id order other todos pin) - an entity workstream, not a
+    portrait-stream change, and one that no shipped script would exercise.
 - The port draws P1's view only, so `MenuFlow` paints sub-screen 0; P2's half is reachable through
   `PaintPortraitPanel(rgb, 1)` for the host that ever renders it.
 - Two out-of-contract reads of `func_80029748` are guarded instead of reproduced: a negative index
