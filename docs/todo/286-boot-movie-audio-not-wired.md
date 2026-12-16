@@ -30,8 +30,11 @@ in PR #76: "video has no sound".
 - Retail setup: `gInitMovieAudio` (`func_80087824`; cited at `WveMoviePlayer.cs:19` and
   `gInitMovieAudio.c:75` at `WveMoviePlayer.cs:8-9`, and `gInitMovieAudio.c:84` at
   `WveMoviePlayer.cs:94`) is declared at `gInitMovieAudio.c:60`, zeroes the state block at `:75`,
-  stores the buffer/mode arguments at `:80-84`, calls `gMovieAudioSetVoiceAttrs` twice at `:85-86`
-  and installs the SPU IRQ callback with `gSpuInstallIrqCallback(0)` at `:88`.
+  stores the buffer/mode arguments at `:80-84`, calls `gMovieAudioSetVoiceAttrs` twice at `:85-86`,
+  removes the SPU IRQ hook with `gSpuInstallIrqCallback(0)` at `:88` (0 removes the hook,
+  `gSpuInstallIrqCallback.c:14`; the call returns the previous handler, `:40-44`, kept in
+  `state->irq` and restored by `gShutdownMovieAudio.c:63`) and sets the SPU DMA transfer
+  callback `gMovieAudioDmaCompleteCallback` with `gSpuSetTransferCallback` at `:89`.
 - Disc: `EA_LOGO.FSV` (771 144 bytes, 19 audio chunks), `MOVIES/INTRO.WVE` (11 954 388 bytes,
   210 audio chunks).
 - Not yet pinned: the SPU ring-buffer layout and voice attributes the movie chunks use
