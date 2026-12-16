@@ -149,4 +149,191 @@ public class MovieAudioTests
             }
         }
     }
+
+    private sealed class MixerBootSink : IMovieFrameSink
+    {
+        private readonly SoundMixer mixer;
+        public readonly List<SoundMixer.MovieVoiceStatus> StatusAtEnd = new();
+        public readonly List<List<(uint Clock, long MixedFrames)>> PresentedPerMovie = new();
+        public readonly List<int> NonzeroLeft = new();
+        public readonly List<int> NonzeroRight = new();
+
+        public MixerBootSink(SoundMixer mixer) => this.mixer = mixer;
+
+        public void Begin(MovieDrawRequest draw)
+        {
+            PresentedPerMovie.Add(new List<(uint Clock, long MixedFrames)>());
+            NonzeroLeft.Add(0);
+            NonzeroRight.Add(0);
+        }
+
+        public void Present(MdecFrame frame)
+        {
+            var status = mixer.MovieStatus;
+            PresentedPerMovie[^1].Add((status.AudioClock, status.MixedOutputFrames));
+        }
+
+        public void End(MovieDrawRequest draw) => StatusAtEnd.Add(mixer.MovieStatus);
+
+        public void ObserveMixed(ReadOnlySpan<short> stereo)
+        {
+            if (NonzeroLeft.Count == 0) return;
+            int leftNz = 0, rightNz = 0;
+            for (int i = 0; i < stereo.Length; i += 2)
+            {
+                if (stereo[i] != 0) leftNz++;
+                if (stereo[i + 1] != 0) rightNz++;
+            }
+            NonzeroLeft[^1] += leftNz;
+            NonzeroRight[^1] += rightNz;
+        }
+    }
+
+    [RetailFact]
+    public void BootProductionPathDeliversRetailChunksToSoundMixerAndPacesDeadlinesFromAudioClock()
+    {
+        var mixer = new SoundMixer(SoundMixer.DefaultOutputSampleRate);
+        var sink = new MixerBootSink(mixer);
+        var pcm = new short[441 * 2]; // 20 ms at 22050 Hz, same chunk size as BootMovieAudio
+        var clock = mixer.CreateMovieAudioClock(onWait: () =>
+        {
+            mixer.MixInto(pcm);
+            sink.ObserveMixed(pcm);
+        });
+
+        var report = BootMovieSequence.Run(LevelTerrainTests.FindDisc()!, sink, clock);
+
+        Assert.Equal(2, report.Playbacks.Count);
+        Assert.Equal(new[] { WveDemuxResult.Complete, WveDemuxResult.Complete }, report.Playbacks.Select(p => p.Result));
+        Assert.Equal(new[] { 75, 838 }, report.Playbacks.Select(p => p.FramesPresented));
+        Assert.Equal(new[] { 19, 210 }, report.Playbacks.Select(p => p.AudioChunks));
+
+        // Production SoundMixer received every retail boot audio chunk (19 EA_LOGO.FSV, 210 INTRO.WVE).
+        Assert.Equal(new[] { 19, 210 }, sink.StatusAtEnd.Select(s => s.ChunksReceived));
+        Assert.Equal(new[] { 19, 210 }, sink.StatusAtEnd.Select(s => s.SplitChunksReceived));
+        Assert.Equal(new[] { 0, 0 }, sink.StatusAtEnd.Select(s => s.OrdinaryChunksReceived));
+        Assert.Equal(229, mixer.TotalMovieChunksReceived);
+
+        // Retail SPU voice 22/23 masks, mode-4 pitch 0x800, voice volume 0x40 * 127, clean key-off on End.
+        foreach (var status in sink.StatusAtEnd)
+        {
+            Assert.Equal(SoundMixer.MovieLeftVoiceMask, status.LeftVoiceMask);
+            Assert.Equal(SoundMixer.MovieRightVoiceMask, status.RightVoiceMask);
+            Assert.Equal(SoundMixer.MovieMode4Pitch, status.Pitch);
+            Assert.Equal(0, status.AudioMode);
+            Assert.Equal(0x40 * 127, status.ChannelVolume);
+            Assert.False(status.KeyedOn);
+            Assert.False(status.ClockEnabled);
+            Assert.True(status.MixedOutputFrames > 0);
+        }
+
+        // Audible stereo PCM mixed out of SoundMixer on both channels for both boot movies.
+        Assert.All(sink.NonzeroLeft, count => Assert.True(count > 0));
+        Assert.All(sink.NonzeroRight, count => Assert.True(count > 0));
+
+        // Every frame deadline follows SoundMixer's audio clock (derived strictly from mixed audio frames),
+        // not a host Stopwatch. One 441-frame quantum at 22050 Hz advances the clock by ~306 ticks.
+        for (int m = 0; m < 2; m++)
+        {
+            var frames = sink.PresentedPerMovie[m];
+            Assert.Equal(m == 0 ? 75 : 838, frames.Count);
+            Assert.Equal((0u, 0L), frames[0]);
+            for (int i = 1; i < frames.Count; i++)
+            {
+                uint deadline = WveMoviePlayer.FrameDeadline((uint)i, WveMoviePlayer.WideLayerStrideWord);
+                (uint presentedClock, long mixedFrames) = frames[i];
+                uint expectedFromAudio = SoundMixer.ScaleMovieAudioClock((ulong)mixedFrames * 16UL / 28UL, 0, SoundMixer.MovieMode4Pitch);
+                Assert.Equal(expectedFromAudio, presentedClock);
+                Assert.True(presentedClock >= deadline, $"Movie {m} frame {i} presented early: {presentedClock} < {deadline}");
+                Assert.True(presentedClock < deadline + 320u, $"Movie {m} frame {i} overshot by >1 mix quantum: {presentedClock} vs {deadline}");
+            }
+        }
+    }
+
+    [Fact]
+    public void SoundMixerAudioClockTracksMixedAudioFramesNotHostStopwatch()
+    {
+        var mixer = new SoundMixer(SoundMixer.DefaultOutputSampleRate);
+        var clock = mixer.CreateMovieAudioClock();
+        clock.Reset();
+        clock.StartAudio();
+        clock.EnableClock();
+
+        // Wall-clock time passing without SoundMixer.MixInto must not advance the audio clock.
+        Thread.Sleep(30);
+        Assert.Equal(0u, clock.Read());
+
+        // 1472 stereo frames at 22050 Hz = 841 ADPCM bytes -> ScaleMovieAudioClock(841, 0, 0x800) = 1024 = FrameDeadline(1, 0x800).
+        mixer.MixInto(new short[1472 * 2]);
+        Assert.Equal(1024u, clock.Read());
+        Assert.Equal(WveMoviePlayer.FrameDeadline(1, WveMoviePlayer.WideLayerStrideWord), clock.Read());
+
+        // Retail gScaleMovieAudioClock (func_800867B0, gScaleMovieAudioClock.c:47-75) branches.
+        Assert.Equal((uint)((0x300UL * 0x14D0UL) / 0x1117UL), SoundMixer.ScaleMovieAudioClock(0x300, 0, 0x800));
+        Assert.Equal((uint)((0x300UL * 0x6D440UL) / 0x82BA3UL), SoundMixer.ScaleMovieAudioClock(0x300, 0, 0x1000));
+        Assert.Equal((uint)((0x300UL * 0x40UL) / 0x3FUL), SoundMixer.ScaleMovieAudioClock(0x300, 1, 0x800));
+        Assert.Equal(0u, SoundMixer.ScaleMovieAudioClock(0x300, 2, 0x800));
+    }
+
+    [Fact]
+    public void SoundMixerWrapsBoundedRingPreservesPredictorsAndSeparatesStereoVoices()
+    {
+        var mixer = new SoundMixer(SoundMixer.DefaultOutputSampleRate);
+        mixer.SetVoiceVolume(0x7F);
+        var mixed = new List<short>();
+        var pcm = new short[441 * 2];
+        int ringBackpressurePumps = 0;
+        var clock = mixer.CreateMovieAudioClock(onWait: () =>
+        {
+            ringBackpressurePumps++;
+            mixer.MixInto(pcm);
+            mixed.AddRange(pcm);
+        });
+
+        // Build 6 ad20 chunks of 3200 bytes/channel (19200 bytes > 0x3C00 = 15360 ring capacity):
+        // left channel has nonzero ADPCM signal, right channel is silent, proving voices 22/23 stay separated.
+        byte[] leftOne = new byte[3200];
+        for (int p = 0; p < leftOne.Length; p += 16)
+        {
+            leftOne[p] = 0x14; // filter 1, shift 4
+            for (int b = 2; b < 16; b++) leftOne[p + b] = (byte)(0x31 + ((p / 16 + b) & 7));
+        }
+        byte[] rightOne = new byte[3200]; // all zeros -> silent ADPCM
+        byte[] payload = leftOne.Concat(rightOne).ToArray();
+        byte[] chunk = Chunk("ad20", 16, payload);
+
+        clock.Reset();
+        clock.StartAudio();
+        for (int i = 0; i < 6; i++)
+            clock.PushAudio(chunk);
+
+        Assert.True(ringBackpressurePumps > 0, "Expected bounded 0x3C00 ring to trigger consumer drain.");
+        Assert.Equal(6, mixer.MovieStatus.ChunksReceived);
+        Assert.Equal(6, mixer.MovieStatus.OrdinaryChunksReceived);
+
+        // Drain the rest of the 6 * 3200 = 19200 ADPCM bytes (33600 PCM samples).
+        int totalSamples = 6 * (3200 / 16) * 28;
+        while (mixed.Count / 2 < totalSamples)
+        {
+            mixer.MixInto(pcm);
+            mixed.AddRange(pcm);
+        }
+
+        // Compare mixer stereo output against continuous PsAdpcm.Decode scaled by ChannelVolume / 0x3FFF.
+        byte[] allLeft = Enumerable.Repeat(leftOne, 6).SelectMany(x => x).ToArray();
+        short[] expectedLeft = PsAdpcm.Decode(allLeft);
+        float gain = (0x7F * 127) / (float)SoundMixer.MovieSpuCommonVolume;
+        int nonzeroLeft = 0;
+        for (int i = 0; i < expectedLeft.Length; i++)
+        {
+            short expected = (short)Math.Clamp((int)MathF.Round(expectedLeft[i] * gain), short.MinValue, short.MaxValue);
+            Assert.Equal(expected, mixed[i * 2]);
+            Assert.Equal(0, mixed[i * 2 + 1]); // right voice 23 remained silent
+            if (expected != 0) nonzeroLeft++;
+        }
+        Assert.True(nonzeroLeft > 0);
+
+        clock.StopAudio();
+        Assert.False(mixer.MovieStatus.KeyedOn);
+    }
 }

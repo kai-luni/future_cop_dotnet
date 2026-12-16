@@ -31,6 +31,9 @@ public interface IMovieAudioClock : IMovieClock
     void PushSplitAudio(ReadOnlyMemory<byte> chunk);
     void StartAudio();
     void EnableClock();
+
+    /// <summary>gShutdownMovieAudio / gHaltMovieAudioStream (func_80087750 / func_800876EC): keys off movie voices when playback ends or aborts.</summary>
+    void StopAudio() { }
 }
 
 /// <summary>Wall-clock implementation of <see cref="IMovieClock"/> at the retail 25600 Hz tick rate.</summary>
@@ -134,7 +137,16 @@ public sealed class WveMoviePlayer
         var state = new WveDemuxState();
         // gPlayVideoFile.c:233: arg2 = gLayerModeBits * gMovieStreamReserveUnitBytes.
         uint initialReservation = unchecked((uint)(WideLayerModeBits * StreamReserveUnitBytes));
-        WveDemuxResult result = WveDemux.Run(new MemoryWveStream(_data), initialReservation, unchecked((uint)displayMode), state, sink);
+        WveDemuxResult result;
+        try
+        {
+            result = WveDemux.Run(new MemoryWveStream(_data), initialReservation, unchecked((uint)displayMode), state, sink);
+        }
+        finally
+        {
+            // gPlayVideoFile.c:239: gShutdownMovieAudio -> gHaltMovieAudioStream keys off the movie voices.
+            (clock as IMovieAudioClock)?.StopAudio();
+        }
         return new MoviePlaybackResult(sink.FramesPresented, sink.VideoChunks, sink.AudioChunks, sink.VlcChunks, result);
     }
 

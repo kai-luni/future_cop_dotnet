@@ -14,10 +14,14 @@ public static class MovieAudioChunk
     public static Channels Unpack(byte[] chunk)
     {
         ArgumentNullException.ThrowIfNull(chunk);
-        if (chunk.Length < 8 || BinaryPrimitives.ReadUInt32BigEndian(chunk.AsSpan(4, 4)) != chunk.Length)
+        return Unpack(chunk.AsSpan());
+    }
+
+    public static Channels Unpack(ReadOnlySpan<byte> data)
+    {
+        if (data.Length < 8 || BinaryPrimitives.ReadUInt32BigEndian(data.Slice(4, 4)) != data.Length)
             throw new InvalidDataException("Invalid movie audio chunk length.");
 
-        ReadOnlySpan<byte> data = chunk;
         uint tag = BinaryPrimitives.ReadUInt32BigEndian(data);
         if (tag is 0x61753030 or 0x61753031) // au00, au01
         {
