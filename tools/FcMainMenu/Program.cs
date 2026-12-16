@@ -379,6 +379,27 @@ sealed class MenuWindow : IDisposable
     }
 
     /// <summary>
+    /// Drains the resize and expose events of the blocking boot playback, so the next presented movie
+    /// frame is composited at the window's current size (the menu loop's Pump has not run yet). Only
+    /// ConfigureNotify (22) and Expose (12) are consumed: any other event stays queued for
+    /// <see cref="TakeSkipKeyPress"/> and Pump, which keeps the skip-key path untouched.
+    /// </summary>
+    private void PumpResize()
+    {
+        while (XPending(display) > 0)
+        {
+            XPeekEvent(display, nextEvent);
+            switch (BitConverter.ToInt32(nextEvent))
+            {
+                case 12: _needsRedraw = true; break;
+                case 22: _needsRedraw = true; _sizeDirty = true; break;
+                default: return;
+            }
+            XNextEvent(display, nextEvent);
+        }
+    }
+
+    /// <summary>
     /// True once after a resize or expose, so the caller knows it must repaint at the new size.
     /// Reading it clears the flag.
     /// </summary>
@@ -513,7 +534,7 @@ sealed class MenuWindow : IDisposable
             XFlush(display);
             return;
         }
-        if (_sizeDirty || outWidth <= 0 || outHeight <= 0)
+        if (FrameScale.NeedsRefresh(_sizeDirty, outWidth, outHeight))
         {
             if (XGetGeometry(display, window, out _, out _, out _, out uint w, out uint h, out _, out _) == 0)
             {
@@ -528,14 +549,11 @@ sealed class MenuWindow : IDisposable
             {
                 outWidth = targetW;
                 outHeight = targetH;
-                // XRender applies a picture transform to the *source* sampling coordinates, so the matrix
-                // on the pixmap picture maps destination pixels back to the 640x480 source: scale by
-                // source/target. 16.16 fixed point.
-                int sx = (int)(((long)width << 16) / targetW);
-                int sy = (int)(((long)height << 16) / targetH);
-                XRenderSetPictureTransform(display, pixmapPicture, new[] { sx, 0, 0, 0, sy, 0, 0, 0, 0x10000 });
-                XRenderSetPictureFilter(display, pixmapPicture,
-                    targetW == width && targetH == height ? "nearest" : "bilinear", IntPtr.Zero, 0);
+                // The transform maps destination pixels back to the 640x480 source (scale by
+                // source/target, 16.16 fixed point); the filter choice rides along with it.
+                FrameScale scale = FrameScale.Compute(width, height, targetW, targetH);
+                XRenderSetPictureTransform(display, pixmapPicture, scale.Transform);
+                XRenderSetPictureFilter(display, pixmapPicture, scale.Filter, IntPtr.Zero, 0);
             }
         }
         // Composite the whole window area; the source transform stretches the 640x480 frame over it.
@@ -645,6 +663,9 @@ sealed class MenuWindow : IDisposable
             }
         }
         XPutImage(display, Target, DrawGc, movieImage, 0, 0, 0, 0, (uint)width, (uint)height);
+        // A resize seen during playback must reach this frame, not the first menu frame: the size
+        // refresh below recomposites at the current window size with the menu's XRender scale.
+        PumpResize();
         Present();
     }
     public void Dispose() {
