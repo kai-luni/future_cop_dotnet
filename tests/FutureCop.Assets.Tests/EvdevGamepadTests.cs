@@ -1183,7 +1183,7 @@ public class EvdevGamepadTests
     [InlineData("XF86Back", 0)]
     [InlineData("Escape", 0)]
     [InlineData("", 166)]
-    public void TranslatedControllerBackLeavesSceneWhileNativeInputIsActive(string name, int code)
+    public void TranslatedControllerBackDoesNotLeaveSceneWhileNativeInputIsActive(string name, int code)
     {
         string? fe = FrontEndPath();
         if (fe == null) return;
@@ -1198,9 +1198,13 @@ public class EvdevGamepadTests
         RunTicks(tv, tvClock, 2);
         Assert.True(adapter.HasDeliveredInput);
 
-        Assert.Equal(TvKeyAction.Present, tv.Key(TvKeyState.Down, name, code, "gamepad-service"));
-        Assert.Equal(MenuScreen.Loadout, tv.Flow.Screen);
+        Assert.Equal(TvKeyAction.None, tv.Key(TvKeyState.Down, name, code, "gamepad-service"));
+        Assert.Equal(MenuScreen.Scene, tv.Flow.Screen);
         tv.Key(TvKeyState.Up, name, code, "gamepad-service");
+        Assert.Equal(MenuScreen.Scene, tv.Flow.Screen);
+
+        // The TV remote still leaves the mission.
+        Assert.Equal(TvKeyAction.Present, tv.Key(TvKeyState.Down, name, code));
         Assert.Equal(MenuScreen.Loadout, tv.Flow.Screen);
     }
 
@@ -1321,5 +1325,68 @@ public class EvdevGamepadTests
         Assert.True(WalkerMoves(tv, tvClock));
         tv.Key(TvKeyState.Up, "Up", 0, "gamepad-service");
         Assert.True(WalkerSettles(tv, tvClock));
+    }
+
+    /// <summary>
+    /// Builds the TV-internal key device seen on the GU43U7099F (event5, id 0000:0000): BTN_TRIGGER..0x13E and
+    /// BTN_DPAD_* keys, no EV_ABS, no gamepad-like name. It scores as a weak candidate only.
+    /// </summary>
+    private static FakeEvdevDevice CreateTvDetentKeyDevice(string path = "/dev/input/event5")
+    {
+        var dev = new FakeEvdevDevice { Path = path, Id = new EvdevInputId(0, 0, 0, 0), Name = "detent_key_device" };
+        SetBit(dev.EvBits, EvdevCodes.EvSyn);
+        SetBit(dev.EvBits, EvdevCodes.EvKey);
+        for (int code = 0x120; code <= 0x13E; code++) SetBit(dev.KeyBits, code);
+        for (int code = 0x220; code <= 0x223; code++) SetBit(dev.KeyBits, code);
+        return dev;
+    }
+
+    [Fact]
+    public void LateControllerReplacesWeakTvKeyDevice()
+    {
+        var sys = new FakeEvdevSystem();
+        var detent = CreateTvDetentKeyDevice();
+        sys.Devices.Add(detent);
+        var clock = new FakeClock();
+        var logs = new List<string>();
+        using var adapter = new EvdevGamepadAdapter(sys, () => clock.Now, FakeClock.Frequency, logs.Add, eventSize: 16);
+
+        Assert.Equal("/dev/input/event5", adapter.Poll().Snapshot.DevicePath);
+
+        // The USB controller appears after start (plugged in or woken up).
+        var gamepad = CreateSwitchUsbGamepad("/dev/input/event17");
+        sys.Devices.Add(gamepad);
+        clock.Ms(1100);
+        var result = adapter.Poll();
+
+        Assert.True(result.Snapshot.Connected);
+        Assert.Equal("/dev/input/event17", result.Snapshot.DevicePath);
+        Assert.False(detent.IsOpen);
+        Assert.True(gamepad.IsOpen);
+        Assert.Contains(logs, l => l.Contains("replaced by better candidate /dev/input/event17"));
+
+        // A strong controller is kept; later polls do not probe other devices again.
+        int detentOpens = detent.OpenCount;
+        clock.Ms(5000);
+        adapter.Poll();
+        Assert.Equal(detentOpens, detent.OpenCount);
+    }
+
+    [Fact]
+    public void TranslatedGamepadBackOnMainMenuDoesNotQuitButRemoteBackDoes()
+    {
+        string? fe = FrontEndPath();
+        if (fe == null) return;
+        var sys = new FakeEvdevSystem();
+        var clock = new FakeClock();
+        using var adapter = new EvdevGamepadAdapter(sys, () => clock.Now, FakeClock.Frequency, eventSize: 16);
+        var (tv, _) = NewTvWithGamepad(fe, adapter);
+
+        Assert.Equal(MenuScreen.Main, tv.Flow.Screen);
+        Assert.Equal(TvKeyAction.None, tv.Key(TvKeyState.Down, "XF86Back", 9, "gamepad-service"));
+        tv.Key(TvKeyState.Up, "XF86Back", 9, "gamepad-service");
+        Assert.Equal(MenuScreen.Main, tv.Flow.Screen);
+
+        Assert.Equal(TvKeyAction.Quit, tv.Key(TvKeyState.Down, "XF86Back", 9, "wt61p807 rc device"));
     }
 }

@@ -1082,6 +1082,9 @@ public sealed class MenuFlow
     internal static bool IsScenePadKey(uint key) =>
         SceneButton(key) != PadButtons.None || SceneButton2(key) != PadButtons.None;
 
+    /// <summary>True for keys that step back or quit (Escape/Back, Q) on menus and leave the level scene.</summary>
+    internal static bool IsLeaveKey(uint key) => key == KeyEscape || key == KeyQ;
+
     /// <summary>The second player's pad buttons of a held key (see the P2 key constants).</summary>
     private static PadButtons SceneButton2(uint key) => key switch
     {

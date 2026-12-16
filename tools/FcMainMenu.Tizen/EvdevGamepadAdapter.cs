@@ -36,6 +36,10 @@ public sealed class EvdevGamepadAdapter : IDisposable
     private const PadButtons DpadMask = PadButtons.Up | PadButtons.Down | PadButtons.Left | PadButtons.Right;
     private const int MaxReadsPerPoll = 64;
     private const int MaxEintrRetries = 8;
+    // Candidates below this score match neither a gamepad-like name nor a known controller ID (for example
+    // the TV's internal "detent_key_device"). While such a weak device is open, discovery keeps running so a
+    // controller plugged in or woken after start replaces it.
+    private const int StrongCandidateScore = 100;
 
     private readonly IEvdevSystem _system;
     private readonly Func<long> _clock;
@@ -66,6 +70,7 @@ public sealed class EvdevGamepadAdapter : IDisposable
     private bool _hasAttemptedDiscovery;
     private bool _loggedNoDevice;
     private long _lastDiscoveryTicks;
+    private int _currentScore;
 
     public EvdevGamepadAdapter(
         IEvdevSystem system,
@@ -109,6 +114,17 @@ public sealed class EvdevGamepadAdapter : IDisposable
             }
             if (_fd < 0)
                 return new GamepadPollResult(Current, PadButtons.None);
+        }
+        else if (_currentScore < StrongCandidateScore)
+        {
+            long now = _clock();
+            if (now - _lastDiscoveryTicks >= _retryIntervalTicks)
+            {
+                _lastDiscoveryTicks = now;
+                PadButtons released = PadButtons.None;
+                if (TryUpgradeWeakDevice(ref released))
+                    return new GamepadPollResult(Current, released);
+            }
         }
 
         PadButtons releasedDirections = PadButtons.None;
@@ -155,6 +171,40 @@ public sealed class EvdevGamepadAdapter : IDisposable
         Disconnect(ref ignored, null);
     }
 
+    /// <summary>
+    /// Replaces the open weak candidate when another device now scores higher. Returns true when the weak
+    /// device was closed (its held directions are reported as released); the best device is then opened.
+    /// </summary>
+    private bool TryUpgradeWeakDevice(ref PadButtons releasedDirections)
+    {
+        string? currentPath = _profile?.Capabilities.DevicePath;
+        string? betterPath = null;
+        foreach (string path in _system.EnumerateEventDevices())
+        {
+            if (string.Equals(path, currentPath, StringComparison.Ordinal)) continue;
+            int fd = _system.OpenNonBlocking(path, out _);
+            if (fd < 0) continue;
+            try
+            {
+                EvdevDeviceCapabilities? caps = ProbeCapabilities(fd, path);
+                if (caps != null && EvdevGamepadProfile.ScoreCandidate(caps) > _currentScore)
+                {
+                    betterPath = path;
+                    break;
+                }
+            }
+            finally
+            {
+                _system.Close(fd);
+            }
+        }
+        if (betterPath == null) return false;
+
+        Disconnect(ref releasedDirections, "replaced by better candidate " + betterPath);
+        TryDiscoverAndOpen();
+        return true;
+    }
+
     private void TryDiscoverAndOpen()
     {
         IReadOnlyList<string> paths = _system.EnumerateEventDevices();
@@ -198,6 +248,7 @@ public sealed class EvdevGamepadAdapter : IDisposable
             _fd = bestFd;
             bestFd = -1;
             _profile = profile;
+            _currentScore = bestScore;
             _bufferedBytes = 0;
             _droppingUntilSync = false;
             _discardBufferedAfterResync = false;
@@ -504,6 +555,7 @@ public sealed class EvdevGamepadAdapter : IDisposable
         _fd = -1;
         string? path = _profile?.Capabilities.DevicePath;
         _profile = null;
+        _currentScore = 0;
         _bufferedBytes = 0;
         _droppingUntilSync = false;
         _discardBufferedAfterResync = false;

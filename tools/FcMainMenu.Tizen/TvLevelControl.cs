@@ -89,7 +89,9 @@ public sealed class TvLevelControl
     /// Forwards a NUI key. Samsung's gamepad-service also translates controller input into NUI keys
     /// (DeviceName "gamepad-service"). Only in the level scene, and only after the native evdev adapter has
     /// delivered a genuine control event on its current fd, translated Downs of scene pad keys (arrows,
-    /// confirm) are dropped because evdev supplies the same controls. Back/Escape and other keys always pass.
+    /// confirm) are dropped because evdev supplies the same controls. Translated Back/Escape/Q Downs are
+    /// dropped on every screen so no controller button backs out of menus, quits the application or leaves
+    /// a mission; the TV remote stays the only source of those keys. Other keys always pass.
     /// Releases are always forwarded unless the other source still holds the key, so a Down forwarded
     /// before filtering started can never stay stuck.
     /// </summary>
@@ -108,6 +110,8 @@ public sealed class TvLevelControl
             return TvKeyAction.None;
         }
 
+        if (translatedGamepad && MenuFlow.IsLeaveKey(key))
+            return TvKeyAction.None;
         if (translatedGamepad && _nativeActive && Flow.Screen == MenuScreen.Scene && MenuFlow.IsScenePadKey(key))
             return TvKeyAction.None;
 
