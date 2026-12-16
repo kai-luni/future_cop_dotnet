@@ -42,3 +42,50 @@ audio (todo 286) and skipping (todo 288) are separate entries.
   mutation proof (size refresh disabled -> RED, restored byte-identically, rebuilt green); the X11
   event wiring is checked by Kai's visual check.
 - Kai's check: resize during the EA logo and during the intro, window still filled.
+
+## Status
+
+Code acceptance implemented on `task/1221-287` (base `4fd6bf6`); the entry stays open for Kai's visual
+check, which is the only part a headless run cannot cover. The launcher now drains the resize and
+expose events of the blocking boot playback before every presented movie frame
+(`tools/FcMainMenu/Program.cs:387` `PumpResize`, called at `:668` in `DrawMovieFrame`), so
+`MenuWindow.Present` (`:530`) recomposites at the window's current size with the same XRender scale the
+menu uses; the menu keeps that size afterwards because it presents through the same state.
+
+Verified: `dotnet build tools/FcMainMenu/FcMainMenu.csproj -m:1` 0 warnings / 0 errors;
+`dotnet build tests/FutureCop.Assets.Tests/FutureCop.Assets.Tests.csproj -m:1` 0 errors;
+`dotnet test --no-build --filter FullyQualifiedName~BootMovieRescaleTests` passed 5 / failed 0 /
+skipped 0; `--filter FullyQualifiedName~BootIntroMovieTests` passed 5 / failed 0 / skipped 0
+(retail fixture via `FC_REQUIRE_RETAIL=1`). Mutation: `FrameScale.NeedsRefresh` with the `sizeDirty`
+term dropped (the resize signal no longer drives the refresh) turned
+`SizeRefreshFollowsTheResizeSignalNotTheFirstFrame` RED (1 failed / 4 passed); restoring the file
+byte-identically (`sha256 53cf6567…7ad847` before and after) and rebuilding is green again.
+
+Open: Kai's visual check ("resize during the EA logo and during the intro, window still filled"). The
+X11 event wiring itself is not covered by an automated test; only the scale calculation and the
+refresh decision are.
+
+## Implementation
+
+- `src/FutureCop.Assets/FrameScale.cs` (new, pure): `FrameScale.Compute(sourceWidth, sourceHeight,
+  targetWidth, targetHeight)` returns the 16.16 fixed point source/target matrix
+  (`XRenderSetPictureTransform`) plus the filter choice (`nearest` only for a 1:1 window, `bilinear`
+  otherwise), and `FrameScale.NeedsRefresh(sizeDirty, targetWidth, targetHeight)` is the re-read
+  decision: dirty resize signal or no measured size yet.
+- `tools/FcMainMenu/Program.cs:530-559` `MenuWindow.Present` now asks `FrameScale` for both instead of
+  carrying the matrix and filter inline, so the menu and the movie composite through one calculation.
+  The stale `outWidth`/`outHeight` strip of the report came from the missing event pump, not from the
+  transform: `Present` already re-reads the geometry when `_sizeDirty` is set, but nothing set it
+  during playback.
+- `tools/FcMainMenu/Program.cs:387-404` `PumpResize` drains only `ConfigureNotify` (22) and
+  `Expose` (12) with `XPeekEvent`/`XNextEvent` and stops at any other event, so keys stay queued for
+  `TakeSkipKeyPress` (todo 288's skip path, unchanged) and for `Pump`. `DrawMovieFrame` calls it
+  right before `Present` (`:668`), which makes the frame being presented the first one at the new
+  size instead of waiting for the first menu frame.
+- No change to the decoded frames, the frame deadlines, `WveMoviePlayer`/`WveDemux` (todo 286) or the
+  skip-key handling.
+- `tests/FutureCop.Assets.Tests/BootMovieRescaleTests.cs` (new, 5 tests): 640x480 1:1 -> `nearest`
+  with the identity matrix; 1280-wide-and-960-high window -> `bilinear` with `0x8000` on both axes
+  and one axis independent on a 1280x480 window; 320x240 shrink -> `bilinear` with `0x20000`, plus
+  the truncating 641x481 ratio; the refresh driven by the resize signal rather than the first frame;
+  and the movie-time scale equalling the menu scale for the same window size.
