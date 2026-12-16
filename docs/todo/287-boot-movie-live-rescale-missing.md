@@ -46,10 +46,10 @@ audio (todo 286) and skipping (todo 288) are separate entries.
 ## Status
 
 Code acceptance implemented on `task/1221-287` (base `4fd6bf6`); the entry stays open for Kai's visual
-check, which is the only part a headless run cannot cover. The launcher now drains the resize and
+check, which is the only part a headless run cannot cover. (Line numbers below are at package head `0dabd3d0`.) The launcher now drains the resize and
 expose events of the blocking boot playback before every presented movie frame
-(`tools/FcMainMenu/Program.cs:387` `PumpResize`, called at `:668` in `DrawMovieFrame`), so
-`MenuWindow.Present` (`:530`) recomposites at the window's current size with the same XRender scale the
+(`tools/FcMainMenu/Program.cs:480` `PumpResize`, called at `:761` in `DrawMovieFrame`), so
+`MenuWindow.Present` (`:623`) recomposites at the window's current size with the same XRender scale the
 menu uses; the menu keeps that size afterwards because it presents through the same state.
 
 Verified: `dotnet build tools/FcMainMenu/FcMainMenu.csproj -m:1` 0 warnings / 0 errors;
@@ -72,15 +72,15 @@ refresh decision are.
   (`XRenderSetPictureTransform`) plus the filter choice (`nearest` only for a 1:1 window, `bilinear`
   otherwise), and `FrameScale.NeedsRefresh(sizeDirty, targetWidth, targetHeight)` is the re-read
   decision: dirty resize signal or no measured size yet.
-- `tools/FcMainMenu/Program.cs:530-559` `MenuWindow.Present` now asks `FrameScale` for both instead of
+- `tools/FcMainMenu/Program.cs:623-656` `MenuWindow.Present` now asks `FrameScale` for both instead of
   carrying the matrix and filter inline, so the menu and the movie composite through one calculation.
   The stale `outWidth`/`outHeight` strip of the report came from the missing event pump, not from the
   transform: `Present` already re-reads the geometry when `_sizeDirty` is set, but nothing set it
   during playback.
-- `tools/FcMainMenu/Program.cs:387-404` `PumpResize` drains only `ConfigureNotify` (22) and
+- `tools/FcMainMenu/Program.cs:480-497` `PumpResize` drains only `ConfigureNotify` (22) and
   `Expose` (12) with `XPeekEvent`/`XNextEvent` and stops at any other event, so keys stay queued for
   `TakeSkipKeyPress` (todo 288's skip path, unchanged) and for `Pump`. `DrawMovieFrame` calls it
-  right before `Present` (`:668`), which makes the frame being presented the first one at the new
+  right before `Present` (`:761`), which makes the frame being presented the first one at the new
   size instead of waiting for the first menu frame.
 - No change to the decoded frames, the frame deadlines, `WveMoviePlayer`/`WveDemux` (todo 286) or the
   skip-key handling.

@@ -114,7 +114,8 @@ marked done).
 - Movie audio: moved to `docs/todo/286-boot-movie-audio-not-wired.md` (the 19 / 210 pushed chunks of
   `EA_LOGO.FSV` / `INTRO.WVE`, the retail pushes, the SPU ring/voice wiring and the audio clock).
 - Conversion/mask arithmetic and the player bridge for the 0x26/0x27 variants are implemented as
-  described above. The port still has no `gPlayMovieClip` caller or host `IMovieVideoSurface`
-  implementation: actual narrow-movie page selection, duplication and on-screen presentation remain
-  unverified and require that future caller and host bridge (outside this task's allowed files).
+  described above. A `gPlayMovieClip` caller now exists in `src/FutureCop.Assets/FrontEndMovie.cs`
+  (todo 270). What is still missing is a host `IMovieVideoSurface` implementation: actual
+  narrow-movie page selection, duplication and on-screen presentation remain unverified until that
+  host bridge exists.
 - Kai's visual check of the boot sequence (EA logo then Intro.wve, then the menu) is still required.

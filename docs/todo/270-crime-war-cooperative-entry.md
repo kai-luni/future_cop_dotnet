@@ -275,3 +275,7 @@ Assault split-screen tests (`SplitScreenViewTests`, `SplitScreenFrameDriverTests
   `gPlayPrecinctMissionMovies.c:44,52`) and the movie *screens* those functions set up are still
   unported. Movie audio is not routed on the front-end path yet: the launcher's clock is the host
   stopwatch, so the clip's audio chunks are counted (`MoviePlaybackResult.AudioChunks`) and not mixed.
+- `gPlayMovieClip`'s audio and timing guard is not ported: `gSetAudioPlaybackEnabled(0/1)`
+  (`gPlayMovieClip.c:45,58`) and the `gIdleDeadline += gFrameTickCounter - start` correction
+  (`:60`, with `gOverlayDelay = -1` at `:59`). Menu music can therefore continue over the clip, and
+  the clip's playback time is not subtracted from any idle deadline (the port has no idle deadline).
