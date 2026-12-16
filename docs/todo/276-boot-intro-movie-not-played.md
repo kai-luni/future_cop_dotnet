@@ -28,15 +28,16 @@ first. Reported by Kai, 2026-12-15: "intro video on game start".
 ## Task
 
 Port the boot image/movie path: `gDrawImageResource` for the EA logo then `Movies\\Intro.wve`, with
-the timed WVE/MDEC player (including its audio stream) behind it. Reuse `WveMovieReader` /
-`MdecFrameDecoder`; do not add a second decoder. Attract movies and the mission-briefing movies that
+the timed WVE/MDEC player behind it. Reuse `WveMovieReader` / `MdecFrameDecoder`; do not add a
+second decoder. Movie audio delivery is tracked separately in
+`docs/todo/286-boot-movie-audio-not-wired.md`. Attract movies and the mission-briefing movies that
 `gPlayMovieClip` reaches are not part of this entry, so the transport the boot path needs must be one
 `gPlayMovieClip` can call later without rework.
 
 ## Acceptance
 
 - At game start the port shows `EA_LOGO.FSV` then plays `Movies\\Intro.wve`, with the retail framing
-  (`gGameMain.c:237-240`: mode 4, logo at y 0, intro at y 0x18) and the retail frame timing and audio;
+  (`gGameMain.c:237-240`: mode 4, logo at y 0, intro at y 0x18) and the retail frame timing;
   the menu appears after the movie ends.
 - Decoder output for the played frames matches the jpsxdec reference (existing `MdecFrameTests`
   pins) and the player's timing is covered by a test on the production boot path, not a mock.
@@ -88,20 +89,14 @@ the timed WVE/MDEC player (including its audio stream) behind it. Reuse `WveMovi
 
 ## Status
 
-Video path and boot order delivered and tested on the production boot path; audio stream and Kai's
-visual check remain open (not marked done).
+Video path and boot order delivered and tested on the production boot path; the audio stream is
+tracked in `docs/todo/286-boot-movie-audio-not-wired.md` and Kai's visual check remains open (not
+marked done).
 
 ## Open
 
-- Movie audio: the demux counts the audio chunks (`au00` / `au01`: 19 for EA_LOGO.FSV, 210 for
-  INTRO.WVE) but does not deliver them to the SPU ring buffer. The retail audio path is
-  gMovieStreamDemux.c:158-170 -> gMovieAudioChunkPush (func_80086FE4) /
-  gMovieAudioChunkPushSplit (func_80087430) -> gMovieAudioStart (func_80086DB4), gInitMovieAudio
-  (func_80087824, gPlayVideoFile.c:231) setting up the SPU buffers and voice attributes
-  (`gMovieAudioSetVoiceAttrs` func_80086C74) and the SPU IRQ callback (func_80086D74) advancing the
-  audio clock (gMovieAudioClockRead func_80086F44) that frames are paced against. The player
-  currently paces with the same 25600 Hz tick rate from a host clock; wiring the SPU ring/voice
-  mixer of src/FutureCop.Audio to those chunks is the remaining audio piece. No audio is faked.
+- Movie audio: moved to `docs/todo/286-boot-movie-audio-not-wired.md` (the 19 / 210 pushed chunks of
+  `EA_LOGO.FSV` / `INTRO.WVE`, the retail pushes, the SPU ring/voice wiring and the audio clock).
 - `gPlayVideoFile.c:156-227` (gMovieDisplayMode 0x24 RGB555<->RGB888 conversion + central clear
   mask) and `:245-309` (convert back) are the mode 0x26/0x27 variants (gPlayMovieClip); not needed
   for mode 4 boot, not ported.
