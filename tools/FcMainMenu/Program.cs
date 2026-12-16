@@ -25,9 +25,13 @@ string? discFiles = labels.UnavailablePath == null ? BootMovieSequence.DiscFiles
 if (discFiles != null && Directory.Exists(discFiles))
 {
     Console.WriteLine("Boot movie: Escape, Enter, Space or X skips the running movie.");
+    // Stream movie audio through SoundMixer voices 22/23 (0x400000 / 0x800000, mode-4 pitch 0x800 = 22050 Hz)
+    // to pw-play and pace video frame deadlines off that audio clock instead of the host stopwatch.
+    using var bootAudio = BootMovieAudio.TryStart();
+    IMovieClock bootClock = (IMovieClock?)bootAudio?.Clock ?? new StopwatchMovieClock();
     // A key press reports the watched Cross bit (gMovieStreamDemux.c:102-113), so the demux aborts
     // the running movie the way retail does; the next movie of the sequence starts fresh.
-    BootMovieSequence.Run(discFiles, new WindowMovieSink(window), new StopwatchMovieClock(),
+    BootMovieSequence.Run(discFiles, new WindowMovieSink(window), bootClock,
         BootMovieSequence.SkipPadPoll(window.TakeSkipKeyPress));
 }
 MenuAudio? audio = launch.AudioArchivePath != null ? MenuAudio.TryStart(launch.AudioArchivePath) : null;
@@ -113,6 +117,86 @@ while (true) {
 frameLog?.Flush();
 levelAudio?.Dispose();
 audio?.Dispose();
+
+sealed class BootMovieAudio : IDisposable
+{
+    private const int ChunkFrames = 441; // 20 ms at 22050 Hz (mode-4 pitch 0x800)
+    private readonly Process process;
+    private readonly SoundMixer mixer;
+    private readonly SoundMixerMovieClock clock;
+    private readonly CancellationTokenSource cts = new();
+    private readonly Task writer;
+
+    private BootMovieAudio(Process process, SoundMixer mixer)
+    {
+        this.process = process;
+        this.mixer = mixer;
+        this.clock = mixer.CreateMovieAudioClock();
+        this.writer = Task.Run(WriteLoop);
+    }
+
+    public IMovieAudioClock Clock => clock;
+
+    public static BootMovieAudio? TryStart()
+    {
+        try
+        {
+            var mixer = new SoundMixer(SoundMixer.DefaultOutputSampleRate);
+            var start = new ProcessStartInfo("pw-play") { RedirectStandardInput = true, UseShellExecute = false };
+            foreach (var arg in new[] { "--raw", "--rate", SoundMixer.DefaultOutputSampleRate.ToString(), "--channels", "2", "--format", "s16", "--latency", "40ms", "-" })
+                start.ArgumentList.Add(arg);
+            var proc = Process.Start(start) ?? throw new InvalidOperationException("Could not start pw-play.");
+            if (!LinuxAudioPipe.TryLimit(proc.StandardInput.BaseStream))
+                Console.Error.WriteLine("Audio pipe size could not be limited; boot movie audio may be delayed.");
+            return new BootMovieAudio(proc, mixer);
+        }
+        catch (Exception ex) when (ex is IOException || ex is System.ComponentModel.Win32Exception || ex is InvalidOperationException)
+        {
+            Console.Error.WriteLine($"Boot movie audio unavailable: {ex.Message}");
+            return null;
+        }
+    }
+
+    private void WriteLoop()
+    {
+        var pcm = new short[ChunkFrames * 2];
+        var bytes = new byte[pcm.Length * 2];
+        bool pipeAlive = true;
+        try
+        {
+            while (!cts.IsCancellationRequested)
+            {
+                mixer.MixInto(pcm);
+                if (pipeAlive && !process.HasExited)
+                {
+                    try
+                    {
+                        Buffer.BlockCopy(pcm, 0, bytes, 0, bytes.Length);
+                        process.StandardInput.BaseStream.Write(bytes);
+                        process.StandardInput.BaseStream.Flush();
+                        continue;
+                    }
+                    catch (IOException) { pipeAlive = false; }
+                    catch (ObjectDisposedException) { pipeAlive = false; }
+                    catch (InvalidOperationException) { pipeAlive = false; }
+                }
+                Thread.Sleep(20);
+            }
+        }
+        catch (ObjectDisposedException) { }
+    }
+
+    public void Dispose()
+    {
+        cts.Cancel();
+        mixer.StopMovieAudio();
+        mixer.StopAll();
+        try { if (!process.HasExited) process.Kill(); } catch (InvalidOperationException) { }
+        try { writer.Wait(TimeSpan.FromSeconds(2)); } catch (AggregateException) { }
+        process.Dispose();
+        cts.Dispose();
+    }
+}
 
 sealed class MenuAudio : IDisposable
 {
