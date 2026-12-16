@@ -6,6 +6,10 @@
     <Nullable>disable</Nullable>
     <ImplicitUsings>disable</ImplicitUsings>
     <LangVersion>10</LangVersion>
+    <!-- Arm32 CoreCLR on the TV stayed on slow tier-0 code for most of a mission (emit 23 ms vs
+         9 ms fully optimized, FcLevelBench-style probe); compile optimized code up front instead.
+         Arm32ManualMapper passes this runtimeconfig property to coreclr_initialize. -->
+    <TieredCompilation>false</TieredCompilation>
     <TizenFrameworkDir Condition="'$(TizenFrameworkDir)' == ''">$(MSBuildThisFileDirectory)../../tizen/framework</TizenFrameworkDir>
   </PropertyGroup>
   <ItemGroup>

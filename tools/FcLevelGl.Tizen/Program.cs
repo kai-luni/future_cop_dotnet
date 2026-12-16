@@ -274,8 +274,8 @@ internal sealed class LevelGlApp : NUIApplication
         gl.BindAttribLocation(prog, 0, "aPosition");
         gl.LinkProgram(prog);
         Log($"selfcheck link={gl.GetProgramParameter(prog, GlEnums.LinkStatus)} err=0x{gl.GetError():X4}");
-        Log($"selfcheck uScreen={gl.GetUniformLocation(prog, "uScreen")} uAlphaMode={gl.GetUniformLocation(prog, "uAlphaMode")} " +
-            $"uColorScale={gl.GetUniformLocation(prog, "uColorScale")} uTexture={gl.GetUniformLocation(prog, "uTexture")} " +
+        Log($"selfcheck uScreen={gl.GetUniformLocation(prog, "uScreen")} uTexScale={gl.GetUniformLocation(prog, "uTexScale")} " +
+            $"uTexture={gl.GetUniformLocation(prog, "uTexture")} " +
             $"uBackdrop={gl.GetUniformLocation(prog, "uBackdrop")}");
         int buffer = gl.GenBuffer();
         gl.BindBuffer(GlEnums.ArrayBuffer, buffer);

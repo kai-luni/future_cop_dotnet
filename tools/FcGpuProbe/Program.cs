@@ -112,6 +112,13 @@ internal static class Program
                     return 0;
                 }
 
+                case "present":
+                {
+                    using HeadlessGlContext ctx = HeadlessGlContext.Create(Width, Height);
+                    PrintContext(ctx);
+                    return CheckPresent(ctx, outDir);
+                }
+
                 case "all":
                     return RunAll(outDir);
 
@@ -317,12 +324,30 @@ internal static class Program
         return ctx.ReadRgb();
     }
 
+    /// <summary>
+    /// The scene drawn through the PS1-resolution offscreen target and copied onto the pbuffer
+    /// (<see cref="GlEs2Renderer.SetPresentScale"/>) must equal the direct render pixel for pixel:
+    /// at scale 1 the copy is one texel per pixel, upright.
+    /// </summary>
+    private static int CheckPresent(HeadlessGlContext ctx, string outDir)
+    {
+        byte[] direct = RenderScene(ctx, 0f);
+        byte[] presented = RenderScene(ctx, 0f, presentScale: 1);
+        Ppm.Write(Path.Combine(outDir, "ps1-present.ppm"), Width, Height, presented);
+        ImageDiff diff = ImageDiff.Compare(Width, Height, presented, direct);
+        Console.Write(diff.Describe("offscreen + present vs direct"));
+        bool identical = presented.AsSpan().SequenceEqual(direct);
+        Console.WriteLine(identical ? "present: identical -> OK" : "present: DIFFERS");
+        return identical ? 0 : 1;
+    }
+
     /// <summary>The fixed primitive list through <see cref="GlEs2Renderer"/>.</summary>
-    private static byte[] RenderScene(HeadlessGlContext ctx, float offset)
+    private static byte[] RenderScene(HeadlessGlContext ctx, float offset, int presentScale = 0)
     {
         GlApi gl = ctx.Gl;
         using var renderer = new GlEs2Renderer(gl);
         renderer.SetViewport(Width, Height);
+        renderer.SetPresentScale(presentScale);
 
         Vram vram = SyntheticScene.BuildVram();
         SyntheticScene.UploadTextures(renderer, vram);
@@ -336,7 +361,8 @@ internal static class Program
         CheckGl(gl, "after scene render");
 
         Console.WriteLine($"scene offset {offset}: draws: {renderer.LastDrawCalls}, " +
-                          $"triangles: {renderer.LastTriangleCount}, textures: {renderer.TextureCount}");
+                          $"triangles: {renderer.LastTriangleCount}, textures: {renderer.TextureCount}" +
+                          (presentScale > 0 ? $", present scale {renderer.PresentScale} {renderer.OffscreenError}" : ""));
         return ctx.ReadRgb();
     }
 
@@ -449,6 +475,7 @@ internal static class Program
         "  FcGpuProbe ref     [--out DIR]                  same list through the LevelScene.Tri rules\n" +
         "  FcGpuProbe diff    A.ppm B.ppm                  pixel metrics between two images\n" +
         "  FcGpuProbe abr3    [--software] [--gles2]      saturated ABR3 pixel regression\n" +
+        "  FcGpuProbe present [--out DIR] [--software]     offscreen frame + copy equals the direct render\n" +
         "  FcGpuProbe all     [--out DIR] [--software]     everything above plus the comparison\n\n" +
         "Runs without X/Wayland: surfaceless EGL, pbuffer or FBO.\n" +
         "--software renders on llvmpipe, --gles2 caps Mesa at GL ES 2.0 (GLSL ES 1.00).");

@@ -39,7 +39,10 @@ public sealed class GpuLevelSessionTests
         for (int i = 0; i < 240; i++) game.Tick(session);
         Assert.True(session.Draw());
         var stopped = level.MechWorld;
-        Assert.False(game.Tick(session));
+        // The player stands still, but the world keeps running: every advanced tick needs a frame.
+        Assert.True(game.Tick(session));
+        Assert.True(session.Draw());
+        Assert.True(game.Tick(session));
         for (int i = 0; i < 20; i++) game.Tick(session);
         Assert.Equal(stopped, level.MechWorld);
 
@@ -50,7 +53,7 @@ public sealed class GpuLevelSessionTests
         for (int i = 0; i < 240; i++) game.Tick(session);
         var focusStopped = level.MechWorld;
         Assert.True(session.Draw());
-        Assert.False(game.Tick(session));
+        Assert.True(game.Tick(session));
         for (int i = 0; i < 20; i++) game.Tick(session);
         Assert.Equal(focusStopped, level.MechWorld);
 
@@ -69,15 +72,21 @@ public sealed class GpuLevelSessionTests
         Assert.True(session.Initialize(() => first));
         Assert.True(game.Tick(session));
         Assert.True(session.Draw());
-        int uploads = first.CountCalls("TexImage2D(");
-        Assert.True(uploads > 1);
+        // Pages go into the atlas (glTexSubImage2D); glTexImage2D only allocates the white page,
+        // the atlas and the 320x240 offscreen frame the session draws into.
+        int uploads = first.CountCalls("TexSubImage2D(");
+        Assert.True(uploads > 0);
+        Assert.Equal(3, first.CountCalls("TexImage2D("));
+        Assert.Equal(1, first.CountCalls("TexImage2D(3553,0,6408,320,240,"));
+        Assert.Equal((float)Ps1AlphaMode.Present, first.Draws[^1].AlphaMode);
         Assert.True(session.Draw());
-        Assert.Equal(uploads, first.CountCalls("TexImage2D("));
+        Assert.Equal(uploads, first.CountCalls("TexSubImage2D("));
 
         level.Vram.LoadRect(0, 0, 1, 1, new byte[] { 0x1f, 0 });
         Assert.True(game.Tick(session));
         Assert.True(session.Draw());
-        Assert.Equal(uploads * 2 - 1, first.CountCalls("TexImage2D("));
+        Assert.Equal(uploads * 2, first.CountCalls("TexSubImage2D("));
+        Assert.Equal(3, first.CountCalls("TexImage2D("));
         Assert.Equal(1, first.ProgramLinks);
 
         // Init can arrive for a replacement context after the previous context was lost.
@@ -85,12 +94,12 @@ public sealed class GpuLevelSessionTests
         Assert.True(session.Initialize(() => replacement));
         Assert.True(game.Tick(session));
         Assert.True(session.Draw());
-        Assert.Equal(uploads, replacement.CountCalls("TexImage2D("));
+        Assert.Equal(uploads, replacement.CountCalls("TexSubImage2D("));
         Assert.Empty(first.DeletedBuffers);
         Assert.True(session.Draw());
         session.Terminate();
         Assert.Single(replacement.DeletedBuffers);
-        Assert.Equal(uploads, replacement.DeletedTextures.Count);
+        Assert.Equal(replacement.GeneratedTextures, replacement.DeletedTextures.Count);
         Assert.False(session.Draw());
 
         var recreated = new FakeGpuApi();
@@ -99,7 +108,7 @@ public sealed class GpuLevelSessionTests
         Assert.True(game.Tick(session));
         Assert.True(session.Draw());
         Assert.Contains((0, 0, 800, 600), recreated.Viewports);
-        Assert.Equal(uploads, recreated.CountCalls("TexImage2D("));
+        Assert.Equal(uploads, recreated.CountCalls("TexSubImage2D("));
         session.Stop();
         Assert.Empty(recreated.DeletedBuffers); // UI shutdown cannot delete GL objects.
         Assert.False(session.Draw());
@@ -312,8 +321,8 @@ public sealed class GpuLevelSessionTests
                     gl.BeforeBufferUpload = () => gl.PendingError = 0x0502;
                     break;
                 case FrameFailure.DrawError:
-                    // Let the backdrop succeed and report a GL error for a scene draw.
-                    gl.BeforeDraw = () => { if (gl.Draws.Count == 1) gl.PendingError = 0x0502; };
+                    // The first draw of the frame (backdrop and scene share it) reports a GL error.
+                    gl.BeforeDraw = () => { if (gl.Draws.Count == 0) gl.PendingError = 0x0502; };
                     break;
             }
 

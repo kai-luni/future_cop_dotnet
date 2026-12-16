@@ -90,7 +90,9 @@ public class VramTextureCacheTests
         cache.Upload(renderer, key);
 
         Assert.True(renderer.HasTexture(key));
-        Assert.Contains(gl.Calls, c => c.StartsWith("TexImage2D(3553,0,6408,256,256,", StringComparison.Ordinal));
+        // The page lands in the first slot of the page atlas, whose texture is 2048x2048.
+        Assert.Contains(gl.Calls, c => c.StartsWith("TexImage2D(3553,0,6408,2048,2048,", StringComparison.Ordinal));
+        Assert.Contains(gl.Calls, c => c.StartsWith("TexSubImage2D(3553,0,0,0,256,256,", StringComparison.Ordinal));
         Assert.Contains("TexParameteri(3553,10241,9728)", gl.Calls);  // MIN_FILTER = NEAREST
         Assert.Contains("TexParameteri(3553,10240,9728)", gl.Calls);  // MAG_FILTER = NEAREST
         Assert.Contains("TexParameteri(3553,10242,33071)", gl.Calls); // WRAP_S = CLAMP_TO_EDGE

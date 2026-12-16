@@ -7,50 +7,78 @@ namespace FutureCop.Gpu;
 /// <remarks>
 /// <para>
 /// One frame becomes one dynamic VBO: primitives are expanded to triangles in stream order and
-/// consecutive triangles with identical state (texture, blend mode, alpha mode) are merged into
+/// consecutive triangles with identical GL state (texture, blend state, draw area) are merged into
 /// one glDrawArrays. No sorting happens here; painter's order comes from the caller.
 /// </para>
 /// <para>
-/// Semi-transparent primitives are submitted twice, in place: first the STP texels with blending
-/// (ABR from tpage bits 5..6), then the non-STP texels with blending off. Everything else is one
-/// pass with blending off.
+/// The per-primitive PS1 rules (discard, semi-transparency, flat colour) travel in a per-vertex
+/// mode (<see cref="Ps1AlphaMode"/>) instead of uniforms, and the texture pages share one atlas
+/// texture, so a frame usually needs only a handful of draw calls. That matters on the TV, where
+/// every GL call crosses the softfp/hardfp trampoline. Only a semi-transparent ABR 2 primitive
+/// (reverse subtract) still costs a blend state change and two passes.
 /// </para>
 /// <para>
-/// Every frame additionally starts with a two-triangle backdrop quad covering the whole viewport.
-/// GLView clears its own framebuffer and leaves areas without geometry to the window background,
-/// and glClearColor is not available (float parameters do not survive the device's softfp/hardfp
+/// Every frame starts with a two-triangle backdrop quad covering the whole viewport. GLView clears
+/// its own framebuffer and leaves areas without geometry to the window background, and
+/// glClearColor is not available (float parameters do not survive the device's softfp/hardfp
 /// boundary), so the fill colour has to arrive as a vec4 uniform on real geometry.
+/// </para>
+/// <para>
+/// With <see cref="SetPresentScale"/> the frame is drawn into an offscreen target of the PS1's own
+/// 320x240 pixels (times the scale) and then copied onto the window nearest-neighbour: the picture
+/// keeps the original resolution and the GPU fills a fraction of the window's pixels.
 /// </para>
 /// </remarks>
 public sealed class GlEs2Renderer : IDisposable
 {
     public const int ScreenWidth = 320;
     public const int ScreenHeight = 240;
-    /// <summary>Run key for "blending disabled".</summary>
-    public const int NoBlend = -1;
     /// <summary>Vertices of the two triangles that cover the whole frame.</summary>
     private const int BackdropVertices = 6;
 
-    private const int FloatsPerVertex = 7;
+    /// <summary>x, y, u, v, r, g, b, mode.</summary>
+    public const int FloatsPerVertex = 8;
     private const int StrideBytes = FloatsPerVertex * sizeof(float);
     private const int AttribPosition = 0;
     private const int AttribTexCoord = 1;
     private const int AttribColor = 2;
+    private const int AttribMode = 3;
     private const int InitialVertices = 3 * 256;
+
+    /// <summary>Edge of the page atlas in texels; it holds <see cref="AtlasSlots"/> 256x256 pages.</summary>
+    public const int AtlasSize = 2048;
+    private const int AtlasPagesPerRow = AtlasSize / VramTextureCache.TextureSize;
+    public const int AtlasSlots = AtlasPagesPerRow * AtlasPagesPerRow;
+
+    /// <summary>Blend state of every mode except the subtractive ones (see <see cref="Ps1AlphaMode"/>).</summary>
+    public const int PremultipliedBlend = 0;
+    /// <summary>GL_FUNC_REVERSE_SUBTRACT, ONE, ONE: background minus foreground (ABR 2).</summary>
+    public const int SubtractBlend = 1;
+
+    /// <summary>
+    /// Texture of a run whose triangles sample nothing (backdrop, flat polygons): it joins the
+    /// neighbouring textured run instead of forcing a texture switch.
+    /// </summary>
+    private const int AnyTexture = -1;
 
     private readonly IGpuApi _gl;
     private readonly int _program;
     private readonly int _buffer;
     private readonly int _uScreen;
-    private readonly int _uAlphaMode;
-    private readonly int _uColorScale;
+    private readonly int _uTexScale;
     private readonly int _uTexture;
     private readonly int _uBackdrop;
 
+    /// <summary>Page identity -> atlas slot.</summary>
+    private readonly Dictionary<TextureKey, int> _slots = new();
+    private readonly Stack<int> _freeSlots = new();
+    private int _nextSlot;
+    private int _atlas;
+    /// <summary>Pages that no longer fit into the atlas, one 256x256 texture each.</summary>
     private readonly Dictionary<TextureKey, int> _textures = new();
     private readonly List<DrawRun> _runs = new();
     private readonly float[] _screenUniform = { ScreenWidth, ScreenHeight, 0f, 0f };
-    private readonly float[] _scalarUniform = new float[1];
+    private readonly float[] _texScaleUniform = new float[4];
     private readonly float[] _backdropUniform = { 0f, 0f, 0f, 1f };
 
     private float[] _vertices = new float[InitialVertices * FloatsPerVertex];
@@ -59,11 +87,19 @@ public sealed class GlEs2Renderer : IDisposable
 
     private int _defaultTexture;
     private int _boundTexture = -1;
-    private int _blendState = -2;
-    private float _alphaModeUniform = -1f;
-    private float _colorScaleUniform = -1f;
+    private int _blendState = -1;
+    private int _texScaleTexture = -1;
     private int _viewportWidth = ScreenWidth;
     private int _viewportHeight = ScreenHeight;
+    /// <summary>Size of the framebuffer the scene is drawn into (the window or the offscreen target).</summary>
+    private int _targetWidth = ScreenWidth;
+    private int _targetHeight = ScreenHeight;
+
+    private int _presentScale;
+    private int _offscreenTexture;
+    private int _offscreenFramebuffer;
+    private int _offscreenWidth, _offscreenHeight;
+
     /// <summary>Draw area in effect while the current frame is being expanded (null = whole screen).</summary>
     private Ps1DrawArea? _frameArea;
     /// <summary>Draw area currently set in GL; <see cref="_appliedAreaKnown"/> is false after a resize.</summary>
@@ -86,14 +122,14 @@ public sealed class GlEs2Renderer : IDisposable
             gl.BindAttribLocation(_program, AttribPosition, "aPosition");
             gl.BindAttribLocation(_program, AttribTexCoord, "aTexCoord");
             gl.BindAttribLocation(_program, AttribColor, "aColor");
+            gl.BindAttribLocation(_program, AttribMode, "aMode");
             gl.LinkProgram(_program);
             if (gl.GetProgramParameter(_program, GlEnums.LinkStatus) == 0)
                 throw new InvalidOperationException(
                     $"PS1 shader program failed to link: {gl.GetProgramInfoLog(_program)}{GlErrorSuffix(gl, "link")}");
 
             _uScreen = RequireUniform(gl, _program, "uScreen");
-            _uAlphaMode = RequireUniform(gl, _program, "uAlphaMode");
-            _uColorScale = RequireUniform(gl, _program, "uColorScale");
+            _uTexScale = RequireUniform(gl, _program, "uTexScale");
             _uTexture = RequireUniform(gl, _program, "uTexture");
             _uBackdrop = RequireUniform(gl, _program, "uBackdrop");
 
@@ -161,11 +197,17 @@ public sealed class GlEs2Renderer : IDisposable
     /// </summary>
     public int LastTriangleCount { get; private set; }
 
-    /// <summary>Number of uploaded textures; the built-in white fallback is not counted.</summary>
-    public int TextureCount => _textures.Count;
+    /// <summary>Number of uploaded texture pages; the built-in white fallback is not counted.</summary>
+    public int TextureCount => _slots.Count + _textures.Count;
 
     /// <summary>Number of vertices the dynamic VBO can hold without growing.</summary>
     public int VertexCapacity => _capacityVertices;
+
+    /// <summary>Offscreen scale in use: 0 draws straight into the window.</summary>
+    public int PresentScale => _offscreenFramebuffer != 0 ? _presentScale : 0;
+
+    /// <summary>Why the offscreen target could not be created, or null.</summary>
+    public string? OffscreenError { get; private set; }
 
     /// <summary>
     /// Colour the backdrop quad paints behind every frame, components in 0..1. Default is opaque
@@ -188,7 +230,7 @@ public sealed class GlEs2Renderer : IDisposable
         _backdropUniform[3] = 1f;
     }
 
-    /// <summary>Target size in pixels; primitives still use the fixed 320x240 screen space.</summary>
+    /// <summary>Window size in pixels; primitives still use the fixed 320x240 screen space.</summary>
     public void SetViewport(int width, int height)
     {
         ThrowIfDisposed();
@@ -202,9 +244,25 @@ public sealed class GlEs2Renderer : IDisposable
     }
 
     /// <summary>
-    /// Uploads a decoded 256x256 RGBA8 texture. Calling it again for the same key replaces the
-    /// pixels of the existing texture object. If the upload fails, the page is removed so callers
-    /// can retry and no longer sample pixels from a page whose contents may be stale.
+    /// Draws the scene at <paramref name="scale"/> times the PS1's 320x240 pixels into an offscreen
+    /// target and copies it onto the window (nearest-neighbour). 0 draws straight into the window
+    /// at its full size. If the driver cannot create the target, the renderer stays direct and
+    /// reports why in <see cref="OffscreenError"/>.
+    /// </summary>
+    public void SetPresentScale(int scale)
+    {
+        ThrowIfDisposed();
+        if (scale < 0) throw new ArgumentOutOfRangeException(nameof(scale));
+        if (scale == _presentScale) return;
+        DeleteOffscreen();
+        _presentScale = scale;
+        OffscreenError = null;
+    }
+
+    /// <summary>
+    /// Uploads a decoded 256x256 RGBA8 texture page. Calling it again for the same key replaces the
+    /// page's pixels in place. If the upload fails, the page is removed so callers can retry and
+    /// no longer sample pixels from a page whose contents may be stale.
     /// </summary>
     public void UploadTexture(TextureKey key, ReadOnlySpan<byte> rgba256x256)
     {
@@ -215,11 +273,84 @@ public sealed class GlEs2Renderer : IDisposable
                 nameof(rgba256x256));
 
         TextureKey identity = TextureIdentity(key);
+        if (_textures.ContainsKey(identity))
+        {
+            UploadSeparate(identity, key, rgba256x256);
+            return;
+        }
+        bool existing = _slots.TryGetValue(identity, out int slot);
+        if (!existing)
+        {
+            if (_freeSlots.Count > 0) slot = _freeSlots.Pop();
+            else if (_nextSlot < AtlasSlots) slot = _nextSlot++;
+            else
+            {
+                UploadSeparate(identity, key, rgba256x256);
+                return;
+            }
+        }
+        try
+        {
+            EnsureAtlas(key);
+            UploadAtlasPage(slot, rgba256x256);
+            int error = _gl.GetError();
+            if (error != GlEnums.NoError)
+                throw new InvalidOperationException(
+                    $"GL error 0x{error:X4} while uploading texture {key.Tpage:X4}/{key.Clut:X4}.");
+            if (!existing) _slots.Add(identity, slot);
+        }
+        catch
+        {
+            _slots.Remove(identity);
+            _freeSlots.Push(slot);
+            throw;
+        }
+    }
+
+    private void EnsureAtlas(TextureKey key)
+    {
+        if (_atlas != 0) return;
+        int atlas = _gl.GenTexture();
+        _gl.BindTexture(GlEnums.Texture2D, atlas);
+        _boundTexture = atlas;
+        SetNearestClamp();
+        _gl.TexImage2D(GlEnums.Texture2D, 0, GlEnums.Rgba, AtlasSize, AtlasSize, 0, GlEnums.Rgba,
+            GlEnums.UnsignedByte, IntPtr.Zero);
+        int error = _gl.GetError();
+        if (error != GlEnums.NoError)
+        {
+            _boundTexture = -1;
+            _gl.DeleteTexture(atlas);
+            throw new InvalidOperationException(
+                $"GL error 0x{error:X4} while uploading texture {key.Tpage:X4}/{key.Clut:X4} (creating the page atlas).");
+        }
+        _atlas = atlas;
+    }
+
+    private unsafe void UploadAtlasPage(int slot, ReadOnlySpan<byte> rgba)
+    {
+        _gl.BindTexture(GlEnums.Texture2D, _atlas);
+        _boundTexture = _atlas;
+        var (x, y) = SlotOrigin(slot);
+        fixed (byte* pixels = rgba)
+        {
+            _gl.TexSubImage2D(GlEnums.Texture2D, 0, x, y, VramTextureCache.TextureSize, VramTextureCache.TextureSize,
+                GlEnums.Rgba, GlEnums.UnsignedByte, (IntPtr)pixels);
+        }
+    }
+
+    /// <summary>Top-left texel of an atlas slot.</summary>
+    public static (int X, int Y) SlotOrigin(int slot) =>
+        (slot % AtlasPagesPerRow * VramTextureCache.TextureSize, slot / AtlasPagesPerRow * VramTextureCache.TextureSize);
+
+    /// <summary>Overflow path once the atlas is full: one GL texture per page.</summary>
+    private void UploadSeparate(TextureKey identity, TextureKey key, ReadOnlySpan<byte> rgba)
+    {
         bool existing = _textures.TryGetValue(identity, out int texture);
         if (!existing) texture = _gl.GenTexture();
         try
         {
-            UploadPixels(texture, VramTextureCache.TextureSize, rgba256x256);
+            UploadPixels(texture, VramTextureCache.TextureSize, rgba);
             int error = _gl.GetError();
             if (error != GlEnums.NoError)
                 throw new InvalidOperationException(
@@ -239,10 +370,7 @@ public sealed class GlEs2Renderer : IDisposable
     {
         _gl.BindTexture(GlEnums.Texture2D, texture);
         _boundTexture = texture;
-        _gl.TexParameteri(GlEnums.Texture2D, GlEnums.TextureMinFilter, GlEnums.Nearest);
-        _gl.TexParameteri(GlEnums.Texture2D, GlEnums.TextureMagFilter, GlEnums.Nearest);
-        _gl.TexParameteri(GlEnums.Texture2D, GlEnums.TextureWrapS, GlEnums.ClampToEdge);
-        _gl.TexParameteri(GlEnums.Texture2D, GlEnums.TextureWrapT, GlEnums.ClampToEdge);
+        SetNearestClamp();
         fixed (byte* pixels = rgba)
         {
             _gl.TexImage2D(GlEnums.Texture2D, 0, GlEnums.Rgba, size, size, 0, GlEnums.Rgba,
@@ -250,21 +378,40 @@ public sealed class GlEs2Renderer : IDisposable
         }
     }
 
-    public bool HasTexture(TextureKey key) => _textures.ContainsKey(TextureIdentity(key));
+    private void SetNearestClamp()
+    {
+        _gl.TexParameteri(GlEnums.Texture2D, GlEnums.TextureMinFilter, GlEnums.Nearest);
+        _gl.TexParameteri(GlEnums.Texture2D, GlEnums.TextureMagFilter, GlEnums.Nearest);
+        _gl.TexParameteri(GlEnums.Texture2D, GlEnums.TextureWrapS, GlEnums.ClampToEdge);
+        _gl.TexParameteri(GlEnums.Texture2D, GlEnums.TextureWrapT, GlEnums.ClampToEdge);
+    }
 
-    /// <summary>Discards the decoded VRAM pages while retaining the shader and vertex buffer.</summary>
+    public bool HasTexture(TextureKey key)
+    {
+        TextureKey identity = TextureIdentity(key);
+        return _slots.ContainsKey(identity) || _textures.ContainsKey(identity);
+    }
+
+    /// <summary>
+    /// Discards the decoded VRAM pages while retaining the shader and vertex buffer. The atlas
+    /// texture itself stays allocated: its slots are simply rewritten by the next uploads.
+    /// </summary>
     public void ClearTextures()
     {
         ThrowIfDisposed();
+        _slots.Clear();
+        _freeSlots.Clear();
+        _nextSlot = 0;
         foreach (int texture in _textures.Values) _gl.DeleteTexture(texture);
         _textures.Clear();
         _boundTexture = -1;
+        _texScaleTexture = -1;
     }
 
     /// <summary>
     /// Texture identity without the blend mode. tpage bits 5..6 (ABR) select how a texel is blended
     /// into the framebuffer, not what the texel is, so the same page in four ABR variants still needs
-    /// one 256x256 RGBA8 texture (256 KiB each) instead of four.
+    /// one 256x256 page instead of four.
     /// </summary>
     private static TextureKey TextureIdentity(TextureKey key) => key with { Tpage = (ushort)(key.Tpage & ~0x0060) };
 
@@ -290,8 +437,8 @@ public sealed class GlEs2Renderer : IDisposable
         _frameArea = null;
         // GLView owns and clears its own framebuffer, and fragments without geometry keep showing
         // the window background. Every frame therefore starts with a full-screen quad that paints
-        // the backdrop colour; it is an ordinary run in the same VBO, so it costs one more
-        // glDrawArrays and never merges with scene geometry (different alpha mode).
+        // the backdrop colour; it is an ordinary triangle pair in the same VBO and usually in the
+        // same draw call as the first scene triangles.
         AppendBackdrop();
         int triangleCount = 0;
         int nextArea = 0;
@@ -303,59 +450,174 @@ public sealed class GlEs2Renderer : IDisposable
             while (drawAreas is not null && nextArea < drawAreas.Count && drawAreas[nextArea].First <= i)
                 _frameArea = drawAreas[nextArea++].Area;
             ref readonly Ps1Primitive prim = ref primitives[i];
+            int abr = prim.Key.Abr;
             if (prim.Key.IsFlat)
             {
-                // Untextured polygon: vertex colour only, no texture. A semi-transparent one (a 0x62
-                // TILE) blends by the ABR its key carries; an opaque one (a model face) does not blend.
-                if (prim.SemiTransparent)
-                    AppendTriangle(in prim, _defaultTexture, prim.Key.Abr, Ps1AlphaMode.SemiFlat);
+                // Untextured polygon: vertex colour only. A semi-transparent one (a 0x62 TILE)
+                // blends by the ABR its key carries; an opaque one (a model face) replaces.
+                // Neither samples a texel, so either one joins the run of its textured neighbours.
+                if (!prim.SemiTransparent)
+                    AppendTriangle(in prim, AnyTexture, 0, 0, PremultipliedBlend, Ps1AlphaMode.Flat);
                 else
-                    AppendTriangle(in prim, _defaultTexture, NoBlend, Ps1AlphaMode.Flat);
+                    AppendTriangle(in prim, AnyTexture, 0, 0, abr == 2 ? SubtractBlend : PremultipliedBlend,
+                        Ps1AlphaMode.SemiFlatAverage + abr);
                 triangleCount++;
                 continue;
             }
-            int texture = ResolveTexture(prim.Key);
-            if (prim.SemiTransparent)
+            ResolveTexture(prim.Key, out int texture, out int uOffset, out int vOffset);
+            if (!prim.SemiTransparent)
+                AppendTriangle(in prim, texture, uOffset, vOffset, PremultipliedBlend, Ps1AlphaMode.Single);
+            else if (abr == 2)
             {
-                AppendTriangle(in prim, texture, prim.Key.Abr, Ps1AlphaMode.Semi);
-                AppendTriangle(in prim, texture, NoBlend, Ps1AlphaMode.Opaque);
+                // Subtraction cannot share the premultiplied state: STP texels first, then the rest.
+                AppendTriangle(in prim, texture, uOffset, vOffset, SubtractBlend, Ps1AlphaMode.SemiSubtract);
+                AppendTriangle(in prim, texture, uOffset, vOffset, PremultipliedBlend, Ps1AlphaMode.OpaqueTexels);
             }
             else
             {
-                AppendTriangle(in prim, texture, NoBlend, Ps1AlphaMode.Single);
+                AppendTriangle(in prim, texture, uOffset, vOffset, PremultipliedBlend, Ps1AlphaMode.SemiAverage + abr);
             }
             triangleCount++;
         }
 
-        UploadVertices();
-        int drawCalls = DrawRuns();
+        int drawCalls = DrawFrame();
         // Check the whole batch once, before publishing the frame's counters.
         ThrowOnGlError("frame draw (glDrawArrays)");
         LastDrawCalls = drawCalls;
         LastTriangleCount = triangleCount;
     }
 
-    /// <summary>PS1 semi-transparency mapping of tpage bits 5..6 to blend equation and factors.</summary>
-    public static (int Equation, int SourceFactor, int DestinationFactor) BlendForAbr(int abr)
+    /// <summary>Scene draw calls, plus the copy onto the window when an offscreen target is active.</summary>
+    private int DrawFrame()
     {
-        switch (abr & 3)
+        bool offscreen = _presentScale > 0 && EnsureOffscreen();
+        int window = 0;
+        if (offscreen)
         {
-            case 0: // (back + fg) / 2, with texel alpha 0.5 supplying the half
-                return (GlEnums.FuncAdd, GlEnums.SrcAlpha, GlEnums.OneMinusSrcAlpha);
-            case 2: // max(0, back - fg)
-                return (GlEnums.FuncReverseSubtract, GlEnums.One, GlEnums.One);
-            default: // 1: min(255, back + fg), 3: min(255, back + fg / 4) via uColorScale
-                return (GlEnums.FuncAdd, GlEnums.One, GlEnums.One);
+            // GLView may render through its own framebuffer object: return to whatever was bound.
+            window = _gl.GetInteger(GlEnums.FramebufferBinding);
+            _gl.BindFramebuffer(GlEnums.Framebuffer, _offscreenFramebuffer);
+            SetTarget(_offscreenWidth, _offscreenHeight);
         }
+        else
+        {
+            SetTarget(_viewportWidth, _viewportHeight);
+        }
+
+        int sceneRuns = _runs.Count;
+        if (offscreen) AppendPresentQuad();
+        UploadVertices();
+
+        _gl.UseProgram(_program);
+        _gl.BindBuffer(GlEnums.ArrayBuffer, _buffer);
+        _gl.ActiveTexture(GlEnums.Texture0);
+        // One upload per frame rather than per vertex: the float4 pointer must stay valid only
+        // during the call, and glUniform4fv is the only way to get a colour to the device.
+        SetBackdropUniform();
+
+        int draws = DrawRuns(0, sceneRuns);
+        if (offscreen)
+        {
+            _gl.BindFramebuffer(GlEnums.Framebuffer, window);
+            SetTarget(_viewportWidth, _viewportHeight);
+            draws += DrawRuns(sceneRuns, _runs.Count);
+        }
+        return draws;
     }
 
-    /// <summary>RGB factor the fragment shader applies before blending; 0.25 for ABR3.</summary>
-    public static float ColorScaleForAbr(int abr) => (abr & 3) == 3 ? 0.25f : 1f;
+    private void SetTarget(int width, int height)
+    {
+        if (width != _targetWidth || height != _targetHeight) _appliedAreaKnown = false;
+        _targetWidth = width;
+        _targetHeight = height;
+        _gl.Viewport(0, 0, width, height);
+    }
+
+    private bool EnsureOffscreen()
+    {
+        if (_offscreenFramebuffer != 0) return true;
+        if (OffscreenError is not null) return false;
+        int width = ScreenWidth * _presentScale, height = ScreenHeight * _presentScale;
+        int window = _gl.GetInteger(GlEnums.FramebufferBinding);
+        int texture = _gl.GenTexture();
+        _gl.BindTexture(GlEnums.Texture2D, texture);
+        _boundTexture = texture;
+        SetNearestClamp();
+        _gl.TexImage2D(GlEnums.Texture2D, 0, GlEnums.Rgba, width, height, 0, GlEnums.Rgba, GlEnums.UnsignedByte,
+            IntPtr.Zero);
+        int framebuffer = _gl.GenFramebuffer();
+        _gl.BindFramebuffer(GlEnums.Framebuffer, framebuffer);
+        _gl.FramebufferTexture2D(GlEnums.Framebuffer, GlEnums.ColorAttachment0, GlEnums.Texture2D, texture, 0);
+        int status = _gl.CheckFramebufferStatus(GlEnums.Framebuffer);
+        _gl.BindFramebuffer(GlEnums.Framebuffer, window);
+        int error = _gl.GetError();
+        if (status != GlEnums.FramebufferComplete || error != GlEnums.NoError)
+        {
+            _gl.DeleteFramebuffer(framebuffer);
+            _gl.DeleteTexture(texture);
+            _boundTexture = -1;
+            OffscreenError = $"offscreen {width}x{height} unavailable (status 0x{status:X4}, GL error 0x{error:X4})";
+            return false;
+        }
+        _offscreenTexture = texture;
+        _offscreenFramebuffer = framebuffer;
+        _offscreenWidth = width;
+        _offscreenHeight = height;
+        return true;
+    }
+
+    private void DeleteOffscreen()
+    {
+        if (_offscreenFramebuffer != 0) _gl.DeleteFramebuffer(_offscreenFramebuffer);
+        if (_offscreenTexture != 0) _gl.DeleteTexture(_offscreenTexture);
+        if (_offscreenTexture != 0 && _boundTexture == _offscreenTexture) _boundTexture = -1;
+        _texScaleTexture = -1;
+        _offscreenFramebuffer = 0;
+        _offscreenTexture = 0;
+    }
+
+    /// <summary>
+    /// Two triangles that copy the offscreen frame onto the whole window. The vertex shader adds half
+    /// a pixel to every position, so the corners sit half a pixel outside to land on the NDC edge;
+    /// the texture coordinate counts rows from the bottom, where GL stored the bottom row.
+    /// </summary>
+    private void AppendPresentQuad()
+    {
+        EnsureVertexCapacity(_vertexCount + 6);
+        int first = _vertexCount;
+        const float l = -0.5f, t = -0.5f, r = ScreenWidth - 0.5f, b = ScreenHeight - 0.5f;
+        int o = first * FloatsPerVertex;
+        WritePlainVertex(_vertices, o, l, t, 0f, ScreenHeight, Ps1AlphaMode.Present);
+        WritePlainVertex(_vertices, o + FloatsPerVertex, r, t, ScreenWidth, ScreenHeight, Ps1AlphaMode.Present);
+        WritePlainVertex(_vertices, o + 2 * FloatsPerVertex, l, b, 0f, 0f, Ps1AlphaMode.Present);
+        WritePlainVertex(_vertices, o + 3 * FloatsPerVertex, r, t, ScreenWidth, ScreenHeight, Ps1AlphaMode.Present);
+        WritePlainVertex(_vertices, o + 4 * FloatsPerVertex, r, b, ScreenWidth, 0f, Ps1AlphaMode.Present);
+        WritePlainVertex(_vertices, o + 5 * FloatsPerVertex, l, b, 0f, 0f, Ps1AlphaMode.Present);
+        _vertexCount = first + 6;
+        _runs.Add(new DrawRun(first, 6, _offscreenTexture, PremultipliedBlend));
+    }
+
+    private void ResolveTexture(TextureKey key, out int texture, out int uOffset, out int vOffset)
+    {
+        TextureKey identity = TextureIdentity(key);
+        if (_slots.TryGetValue(identity, out int slot))
+        {
+            texture = _atlas;
+            (uOffset, vOffset) = SlotOrigin(slot);
+            return;
+        }
+        uOffset = vOffset = 0;
+        texture = _textures.TryGetValue(identity, out int separate) ? separate : _defaultTexture;
+    }
 
     public void Dispose()
     {
         if (_disposed) return;
         ClearTextures();
+        if (_atlas != 0) _gl.DeleteTexture(_atlas);
+        if (_boundTexture == _atlas) _boundTexture = -1;
+        _atlas = 0;
+        DeleteOffscreen();
         _disposed = true;
         if (_defaultTexture != 0) _gl.DeleteTexture(_defaultTexture);
         _defaultTexture = 0;
@@ -396,15 +658,14 @@ public sealed class GlEs2Renderer : IDisposable
         _gl.VertexAttribPointer(AttribTexCoord, 2, GlEnums.Float, false, StrideBytes, 2 * sizeof(float));
         _gl.EnableVertexAttribArray(AttribColor);
         _gl.VertexAttribPointer(AttribColor, 3, GlEnums.Float, false, StrideBytes, 4 * sizeof(float));
+        _gl.EnableVertexAttribArray(AttribMode);
+        _gl.VertexAttribPointer(AttribMode, 1, GlEnums.Float, false, StrideBytes, 7 * sizeof(float));
     }
 
     private unsafe void SetScreenUniform()
     {
         fixed (float* values = _screenUniform) _gl.Uniform4fv(_uScreen, 1, (IntPtr)values);
     }
-
-    private int ResolveTexture(TextureKey key) =>
-        _textures.TryGetValue(TextureIdentity(key), out int texture) ? texture : _defaultTexture;
 
     // ----------------------------------------------------------------- backdrop
 
@@ -417,29 +678,30 @@ public sealed class GlEs2Renderer : IDisposable
     {
         EnsureVertexCapacity(BackdropVertices);
         float[] target = _vertices;
-        int o = 0;
-        WriteBackdropVertex(target, o, 0f, 0f);
-        WriteBackdropVertex(target, o + FloatsPerVertex, ScreenWidth, 0f);
-        WriteBackdropVertex(target, o + 2 * FloatsPerVertex, 0f, ScreenHeight);
-        WriteBackdropVertex(target, o + 3 * FloatsPerVertex, ScreenWidth, 0f);
-        WriteBackdropVertex(target, o + 4 * FloatsPerVertex, ScreenWidth, ScreenHeight);
-        WriteBackdropVertex(target, o + 5 * FloatsPerVertex, 0f, ScreenHeight);
+        WritePlainVertex(target, 0, 0f, 0f, 0f, 0f, Ps1AlphaMode.Backdrop);
+        WritePlainVertex(target, FloatsPerVertex, ScreenWidth, 0f, 0f, 0f, Ps1AlphaMode.Backdrop);
+        WritePlainVertex(target, 2 * FloatsPerVertex, 0f, ScreenHeight, 0f, 0f, Ps1AlphaMode.Backdrop);
+        WritePlainVertex(target, 3 * FloatsPerVertex, ScreenWidth, 0f, 0f, 0f, Ps1AlphaMode.Backdrop);
+        WritePlainVertex(target, 4 * FloatsPerVertex, ScreenWidth, ScreenHeight, 0f, 0f, Ps1AlphaMode.Backdrop);
+        WritePlainVertex(target, 5 * FloatsPerVertex, 0f, ScreenHeight, 0f, 0f, Ps1AlphaMode.Backdrop);
         _vertexCount = BackdropVertices;
 
-        // The shader ignores texture and colour in backdrop mode, but a bound texture keeps the
-        // sampler state valid on drivers that validate it even on an early-out path.
-        _runs.Add(new DrawRun(0, BackdropVertices, _defaultTexture, NoBlend, (int)Ps1AlphaMode.Backdrop));
+        // The shader samples nothing in backdrop mode, so the quad joins the first scene run. A
+        // run that never meets a textured triangle still binds the white page (see DrawRuns):
+        // a bound texture keeps the sampler state valid on drivers that validate it anyway.
+        _runs.Add(new DrawRun(0, BackdropVertices, AnyTexture, PremultipliedBlend));
     }
 
-    private static void WriteBackdropVertex(float[] target, int offset, float x, float y)
+    private static void WritePlainVertex(float[] target, int offset, float x, float y, float u, float v, Ps1AlphaMode mode)
     {
         target[offset] = x;
         target[offset + 1] = y;
-        target[offset + 2] = 0f;
-        target[offset + 3] = 0f;
+        target[offset + 2] = u;
+        target[offset + 3] = v;
         target[offset + 4] = 255f;
         target[offset + 5] = 255f;
         target[offset + 6] = 255f;
+        target[offset + 7] = (float)mode;
     }
 
     private unsafe void SetBackdropUniform()
@@ -449,42 +711,45 @@ public sealed class GlEs2Renderer : IDisposable
 
     // ----------------------------------------------------------------- batches
 
-    private void AppendTriangle(in Ps1Primitive prim, int texture, int blend, Ps1AlphaMode alphaMode)
+    private void AppendTriangle(in Ps1Primitive prim, int texture, int uOffset, int vOffset, int blend, Ps1AlphaMode mode)
     {
         EnsureVertexCapacity(_vertexCount + 3);
         int first = _vertexCount;
         int o = first * FloatsPerVertex;
-        WriteVertex(_vertices, o, in prim.V0);
-        WriteVertex(_vertices, o + FloatsPerVertex, in prim.V1);
-        WriteVertex(_vertices, o + 2 * FloatsPerVertex, in prim.V2);
+        float m = (float)mode;
+        WriteVertex(_vertices, o, in prim.V0, uOffset, vOffset, m);
+        WriteVertex(_vertices, o + FloatsPerVertex, in prim.V1, uOffset, vOffset, m);
+        WriteVertex(_vertices, o + 2 * FloatsPerVertex, in prim.V2, uOffset, vOffset, m);
         _vertexCount = first + 3;
 
-        int mode = (int)alphaMode;
         int last = _runs.Count - 1;
         if (last >= 0)
         {
             DrawRun run = _runs[last];
             // A different draw area starts a new run: one glDrawArrays must never cover two passes.
-            if (run.First + run.Count == first && run.Texture == texture && run.Blend == blend
-                && run.AlphaMode == mode && Nullable.Equals(run.Area, _frameArea))
+            bool sameTexture = run.Texture == texture || texture == AnyTexture || run.Texture == AnyTexture;
+            if (run.First + run.Count == first && sameTexture && run.Blend == blend
+                && Nullable.Equals(run.Area, _frameArea))
             {
+                if (run.Texture == AnyTexture) run.Texture = texture;
                 run.Count += 3;
                 _runs[last] = run;
                 return;
             }
         }
-        _runs.Add(new DrawRun(first, 3, texture, blend, mode, _frameArea));
+        _runs.Add(new DrawRun(first, 3, texture, blend, _frameArea));
     }
 
-    private static void WriteVertex(float[] target, int offset, in Ps1Vertex v)
+    private static void WriteVertex(float[] target, int offset, in Ps1Vertex v, int uOffset, int vOffset, float mode)
     {
         target[offset] = v.X;
         target[offset + 1] = v.Y;
-        target[offset + 2] = v.U;
-        target[offset + 3] = v.V;
+        target[offset + 2] = v.U + uOffset;
+        target[offset + 3] = v.V + vOffset;
         target[offset + 4] = v.R;
         target[offset + 5] = v.G;
         target[offset + 6] = v.B;
+        target[offset + 7] = mode;
     }
 
     private void EnsureVertexCapacity(int vertices)
@@ -514,29 +779,21 @@ public sealed class GlEs2Renderer : IDisposable
         ThrowOnGlError("glBufferSubData (vertex upload)");
     }
 
-    private int DrawRuns()
+    private int DrawRuns(int from, int to)
     {
-        if (_runs.Count == 0) return 0;
-
-        _gl.UseProgram(_program);
-        _gl.BindBuffer(GlEnums.ArrayBuffer, _buffer);
-        _gl.ActiveTexture(GlEnums.Texture0);
-        // One upload per frame rather than per vertex: the float4 pointer must stay valid only
-        // during the call, and glUniform4fv is the only way to get a colour to the device.
-        SetBackdropUniform();
-
         int draws = 0;
-        for (int i = 0; i < _runs.Count; i++)
+        for (int i = from; i < to; i++)
         {
             DrawRun run = _runs[i];
             ApplyDrawArea(run.Area);
             ApplyBlend(run.Blend);
-            ApplyAlphaMode(run.AlphaMode);
-            if (_boundTexture != run.Texture)
+            int texture = run.Texture == AnyTexture ? TextureForUntexturedRun() : run.Texture;
+            if (_boundTexture != texture)
             {
-                _gl.BindTexture(GlEnums.Texture2D, run.Texture);
-                _boundTexture = run.Texture;
+                _gl.BindTexture(GlEnums.Texture2D, texture);
+                _boundTexture = texture;
             }
+            ApplyTexScale(texture);
             _gl.DrawArrays(GlEnums.Triangles, run.First, run.Count);
             draws++;
         }
@@ -544,22 +801,29 @@ public sealed class GlEs2Renderer : IDisposable
     }
 
     /// <summary>
+    /// A run that samples nothing keeps whatever page is bound (no rebind); only the offscreen frame
+    /// is avoided, because it may be the framebuffer the run draws into.
+    /// </summary>
+    private int TextureForUntexturedRun() =>
+        _boundTexture > 0 && _boundTexture != _offscreenTexture ? _boundTexture : _defaultTexture;
+
+    /// <summary>
     /// Clips the following draws to the run's draw area: glScissorTest plus glScissor, in framebuffer
-    /// pixels. A PS1 pixel maps onto the target by the viewport size, and GL's origin is the bottom
-    /// left while the primitives are top left, so the rectangle is flipped vertically. Without a
-    /// draw area the scissor test is off, which is the solo frame.
+    /// pixels. A PS1 pixel maps onto the target by its size, and GL's origin is the bottom left
+    /// while the primitives are top left, so the rectangle is flipped vertically. Without a draw
+    /// area the scissor test is off, which is the solo frame.
     /// </summary>
     private void ApplyDrawArea(Ps1DrawArea? area)
     {
         if (_appliedAreaKnown && Nullable.Equals(area, _appliedArea)) return;
         if (area is { } a)
         {
-            int left = a.X0 * _viewportWidth / ScreenWidth;
-            int right = a.X1 * _viewportWidth / ScreenWidth;
-            int top = a.Y0 * _viewportHeight / ScreenHeight;
-            int bottom = a.Y1 * _viewportHeight / ScreenHeight;
+            int left = a.X0 * _targetWidth / ScreenWidth;
+            int right = a.X1 * _targetWidth / ScreenWidth;
+            int top = a.Y0 * _targetHeight / ScreenHeight;
+            int bottom = a.Y1 * _targetHeight / ScreenHeight;
             _gl.Enable(GlEnums.ScissorTest);
-            _gl.Scissor(left, _viewportHeight - bottom, Math.Max(0, right - left), Math.Max(0, bottom - top));
+            _gl.Scissor(left, _targetHeight - bottom, Math.Max(0, right - left), Math.Max(0, bottom - top));
         }
         else
         {
@@ -571,62 +835,56 @@ public sealed class GlEs2Renderer : IDisposable
 
     private void ApplyBlend(int blend)
     {
-        // ABR3 adds a quarter of the modulated texel, so the shader pre-multiplies by 0.25 and the
-        // blend stays ONE/ONE. Every other mode (and the opaque passes) uses factor 1.0.
-        SetColorScale(blend == NoBlend ? 1f : ColorScaleForAbr(blend));
-
         if (blend == _blendState) return;
-        if (blend == NoBlend)
+        _gl.Enable(GlEnums.Blend);
+        if (blend == SubtractBlend)
         {
-            _gl.Disable(GlEnums.Blend);
+            _gl.BlendEquation(GlEnums.FuncReverseSubtract);
+            _gl.BlendFunc(GlEnums.One, GlEnums.One);
         }
         else
         {
-            var (equation, source, destination) = BlendForAbr(blend);
-            _gl.Enable(GlEnums.Blend);
-            _gl.BlendEquation(equation);
-            _gl.BlendFunc(source, destination);
+            _gl.BlendEquation(GlEnums.FuncAdd);
+            _gl.BlendFunc(GlEnums.One, GlEnums.OneMinusSrcAlpha);
         }
         _blendState = blend;
     }
 
-    private void ApplyAlphaMode(int alphaMode)
+    /// <summary>Texel-to-normalized scale of the bound texture: atlas, single page or offscreen frame.</summary>
+    private unsafe void ApplyTexScale(int texture)
     {
-        float mode = alphaMode;
-        if (mode == _alphaModeUniform) return;
-        SetUniform1f(_uAlphaMode, mode);
-        _alphaModeUniform = mode;
-    }
-
-    private unsafe void SetUniform1f(int location, float value)
-    {
-        _scalarUniform[0] = value;
-        fixed (float* values = _scalarUniform) _gl.Uniform1fv(location, 1, (IntPtr)values);
-    }
-
-    private void SetColorScale(float scale)
-    {
-        if (scale == _colorScaleUniform) return;
-        SetUniform1f(_uColorScale, scale);
-        _colorScaleUniform = scale;
+        if (texture == _texScaleTexture) return;
+        if (texture == _atlas && _atlas != 0)
+        {
+            _texScaleUniform[0] = _texScaleUniform[1] = 1f / AtlasSize;
+        }
+        else if (texture == _offscreenTexture && _offscreenTexture != 0)
+        {
+            _texScaleUniform[0] = 1f / ScreenWidth;
+            _texScaleUniform[1] = 1f / ScreenHeight;
+        }
+        else
+        {
+            _texScaleUniform[0] = _texScaleUniform[1] = 1f / VramTextureCache.TextureSize;
+        }
+        fixed (float* values = _texScaleUniform) _gl.Uniform4fv(_uTexScale, 1, (IntPtr)values);
+        _texScaleTexture = texture;
     }
 
     private struct DrawRun
     {
         public readonly int First;
-        public readonly int Texture;
+        public int Texture;
         public readonly int Blend;
-        public readonly int AlphaMode;
         public readonly Ps1DrawArea? Area;
         public int Count;
 
-        public DrawRun(int first, int count, int texture, int blend, int alphaMode, Ps1DrawArea? area = null)
+        public DrawRun(int first, int count, int texture, int blend, Ps1DrawArea? area = null)
         {
             First = first;
             Count = count;
             Texture = texture;
             Blend = blend;
-            AlphaMode = alphaMode;
             Area = area;
         }
     }

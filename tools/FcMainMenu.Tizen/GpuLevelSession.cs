@@ -29,9 +29,12 @@ internal sealed class GpuLevelSession
     private long? uploadedVramRevision;
     private VisualState? emitted;
     private int viewportWidth, viewportHeight;
+    /// <summary>Offscreen resolution as a multiple of 320x240 (see GlEs2Renderer.SetPresentScale).</summary>
+    private const int PresentScale = 1;
 
     private readonly record struct VisualState(
-        LevelCamera Camera, (int X, int Y, int Z) Position, int Angle, int Frame, bool DrawMech, long VramRevision);
+        LevelCamera Camera, (int X, int Y, int Z) Position, int Angle, int Frame, bool DrawMech, long VramRevision,
+        int FrameTime);
     private readonly record struct FrameState(VisualState Visual, int Width, int Height, long Refresh);
 
     internal GpuLevelMetrics Metrics { get; } = new(Stopwatch.GetTimestamp());
@@ -143,8 +146,12 @@ internal sealed class GpuLevelSession
     private FrameState GetFrameState(LevelScene level)
     {
         var (position, angle, frame) = level.WalkerRenderPose;
+        // The retail frame clock (gFrameTime) is part of the visual state: enemies, effects and
+        // animated textures change with every advanced tick even while the player's camera and
+        // pose stay put, so a still player must not freeze the picture.
         return new FrameState(
-            new VisualState(control.Flow.Camera, position, angle, frame, level.DrawMech, level.Vram.Revision),
+            new VisualState(control.Flow.Camera, position, angle, frame, level.DrawMech, level.Vram.Revision,
+                control.Flow.Globals.FrameTime),
             width, height, refresh);
     }
 
@@ -164,8 +171,11 @@ internal sealed class GpuLevelSession
         GlEs2Renderer candidate;
         try
         {
-            // The renderer defaults to opaque black, matching the software scene's clear.
+            // The renderer defaults to opaque black, matching the software scene's clear. The scene
+            // is drawn at the PS1's own 320x240 and scaled onto the window: the original picture,
+            // and the TV's GPU fills about 77k pixels per layer instead of a full-HD window.
             candidate = new GlEs2Renderer(getApi());
+            candidate.SetPresentScale(PresentScale);
         }
         catch (Exception ex)
         {

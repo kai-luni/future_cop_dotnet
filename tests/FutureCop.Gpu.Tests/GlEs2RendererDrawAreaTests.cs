@@ -113,7 +113,7 @@ public class GlEs2RendererDrawAreaTests
             Assert.DoesNotContain(gl.Calls, call => call.Contains("ScissorTest", StringComparison.Ordinal));
             Assert.Single(gl.SceneDraws);
             Assert.False(gl.SceneDraws[0].ScissorEnabled);
-            Assert.Equal(2, renderer.LastDrawCalls);
+            Assert.Equal(1, renderer.LastDrawCalls); // the backdrop shares the scene run
         }
     }
 

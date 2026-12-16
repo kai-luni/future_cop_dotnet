@@ -7,8 +7,9 @@ public class GlEs2RendererTests
     private static readonly TextureKey KeyA = new(0x0000, 0x0000);
     private static readonly TextureKey KeyB = new(0x0040, 0x0010);
 
-    /// <summary>Six backdrop vertices at seven floats each, always in front of the scene.</summary>
-    private const int BackdropFloats = 6 * 7;
+    private const int Stride = GlEs2Renderer.FloatsPerVertex;
+    /// <summary>Six backdrop vertices, always in front of the scene.</summary>
+    private const int BackdropFloats = 6 * Stride;
 
     private static (GlEs2Renderer Renderer, FakeGpuApi Gl) Create()
     {
@@ -33,7 +34,28 @@ public class GlEs2RendererTests
     }
 
     private static (float X, float Y) Position(float[] vertices, int vertex) =>
-        (vertices[vertex * 7], vertices[vertex * 7 + 1]);
+        (vertices[vertex * Stride], vertices[vertex * Stride + 1]);
+
+    private static (float U, float V) TexCoord(float[] vertices, int vertex) =>
+        (vertices[vertex * Stride + 2], vertices[vertex * Stride + 3]);
+
+    private static float Mode(float[] vertices, int vertex) => vertices[vertex * Stride + 7];
+
+    private static void AssertPremultipliedBlend(DrawRecord draw)
+    {
+        Assert.True(draw.BlendEnabled);
+        Assert.Equal(GlEnums.FuncAdd, draw.BlendEquation);
+        Assert.Equal(GlEnums.One, draw.BlendSource);
+        Assert.Equal(GlEnums.OneMinusSrcAlpha, draw.BlendDestination);
+    }
+
+    private static void AssertSubtractBlend(DrawRecord draw)
+    {
+        Assert.True(draw.BlendEnabled);
+        Assert.Equal(GlEnums.FuncReverseSubtract, draw.BlendEquation);
+        Assert.Equal(GlEnums.One, draw.BlendSource);
+        Assert.Equal(GlEnums.One, draw.BlendDestination);
+    }
 
     // ------------------------------------------------------------------ backdrop
 
@@ -47,13 +69,12 @@ public class GlEs2RendererTests
         {
             renderer.Render(new[] { Tri(KeyA) });
 
-            DrawRecord backdrop = gl.Draws[0];
-            Assert.Equal((float)Ps1AlphaMode.Backdrop, backdrop.AlphaMode);
-            Assert.Equal(GlEnums.Triangles, backdrop.Mode);
-            Assert.Equal(0, backdrop.First);
-            Assert.Equal(6, backdrop.Count);
-            Assert.False(backdrop.BlendEnabled);
-            Assert.Equal(1f, backdrop.ColorScale);
+            DrawRecord first = gl.Draws[0];
+            Assert.Equal(GlEnums.Triangles, first.Mode);
+            Assert.Equal(0, first.First);
+            Assert.All(first.Modes[..6], m => Assert.Equal((float)Ps1AlphaMode.Backdrop, m));
+            // The backdrop leaves with alpha 1, so the premultiplied state replaces the pixel.
+            AssertPremultipliedBlend(first);
 
             float[] v = gl.Vertices;
             Assert.Equal((0f, 0f), Position(v, 0));
@@ -107,22 +128,23 @@ public class GlEs2RendererTests
     }
 
     [Fact]
-    public void BackdropRunDoesNotMergeWithTheFirstSceneTriangle()
+    public void BackdropJoinsTheFirstSceneRunAndStaysInFrontOfIt()
     {
-        // Same texture, same blend state: only the alpha mode differs, and that must be enough to
-        // keep the backdrop a separate draw (otherwise the fill would overwrite the scene).
+        // The backdrop samples nothing, so it shares the first textured run (one draw call); its
+        // six vertices still come first, so the fill never covers the scene.
         var (renderer, gl) = Create();
         using (renderer)
         {
             Upload(renderer, KeyA);
             renderer.Render(new[] { Tri(KeyA) });
 
-            Assert.Equal(2, gl.Draws.Count);
-            Assert.Equal(6, gl.Draws[0].Count);
-            Assert.Equal(6, gl.Draws[1].First);
-            Assert.Equal(3, gl.Draws[1].Count);
-            Assert.Equal((float)Ps1AlphaMode.Single, gl.Draws[1].AlphaMode);
-            Assert.Equal(2, renderer.LastDrawCalls);
+            DrawRecord draw = Assert.Single(gl.Draws);
+            Assert.Equal(0, draw.First);
+            Assert.Equal(9, draw.Count);
+            Assert.Equal(Enumerable.Repeat((float)Ps1AlphaMode.Backdrop, 6)
+                .Concat(Enumerable.Repeat((float)Ps1AlphaMode.Single, 3)), draw.Modes);
+            Assert.NotEqual(gl.FirstTextureId, draw.Texture); // the page atlas, not the white page
+            Assert.Equal(1, renderer.LastDrawCalls);
             Assert.Equal(1, renderer.LastTriangleCount);
         }
     }
@@ -138,20 +160,17 @@ public class GlEs2RendererTests
             Ps1Primitive[] prims = { Tri(KeyA), Tri(KeyA, dx: 10), Tri(KeyA, dx: 20) };
             renderer.Render(prims);
 
-            DrawRecord draw = Assert.Single(gl.SceneDraws);
+            DrawRecord draw = Assert.Single(gl.Draws);
             Assert.Equal(GlEnums.Triangles, draw.Mode);
-            Assert.Equal(6, draw.First);
-            Assert.Equal(9, draw.Count);
-            Assert.False(draw.BlendEnabled);
-            Assert.Equal((float)Ps1AlphaMode.Single, draw.AlphaMode);
-            Assert.Equal(1f, draw.ColorScale);
-            Assert.Equal(2, renderer.LastDrawCalls);
+            Assert.Equal(15, draw.Count);
+            Assert.All(gl.SceneTriangles, t => Assert.Equal((float)Ps1AlphaMode.Single, t.Mode));
+            Assert.Equal(1, renderer.LastDrawCalls);
             Assert.Equal(3, renderer.LastTriangleCount);
         }
     }
 
     [Fact]
-    public void TextureChange_SplitsTheBatch()
+    public void TexturePagesShareTheAtlasAndKeepTheirOwnSlotOffset()
     {
         var (renderer, gl) = Create();
         using (renderer)
@@ -159,87 +178,100 @@ public class GlEs2RendererTests
             Upload(renderer, KeyA);
             Upload(renderer, KeyB);
 
-            Ps1Primitive[] prims = { Tri(KeyA), Tri(KeyA, dx: 10), Tri(KeyB, dx: 20), Tri(KeyA, dx: 30) };
+            Ps1Primitive[] prims = { Tri(KeyA), Tri(KeyB, dx: 10), Tri(KeyA, dx: 20) };
             renderer.Render(prims);
 
-            var draws = gl.SceneDraws;
-            Assert.Equal(3, draws.Count);
-            Assert.Equal(6, draws[0].Count);
-            Assert.Equal(3, draws[1].Count);
-            Assert.Equal(3, draws[2].Count);
-            Assert.Equal(draws[0].Texture, draws[2].Texture);
-            Assert.NotEqual(draws[0].Texture, draws[1].Texture);
-            Assert.Equal(4, renderer.LastDrawCalls); // backdrop + three batches
+            // One texture for every page: no split, no rebind.
+            Assert.Single(gl.Draws);
+            Assert.Equal(1, renderer.LastDrawCalls);
+            Assert.Equal(1f / GlEs2Renderer.AtlasSize, gl.Draws[0].TexScale);
+
+            // The page-local texel coordinates move by the page's atlas slot.
+            var (bx, by) = GlEs2Renderer.SlotOrigin(1);
+            float[] v = gl.Vertices;
+            Assert.Equal((10f, 20f), TexCoord(v, 6));
+            Assert.Equal((10f + bx, 20f + by), TexCoord(v, 9));
+            Assert.Equal((18f + bx, 20f + by), TexCoord(v, 10));
+            Assert.Equal((10f, 20f), TexCoord(v, 12));
+            Assert.Equal(new[] { (gl.Draws[0].Texture, 0, 0, 256, 256), (gl.Draws[0].Texture, bx, by, 256, 256) },
+                gl.SubImages.ToArray());
         }
     }
 
     [Fact]
-    public void SemiTransparentPrimitive_EmitsSemiPassThenOpaquePass()
+    public void PagesBeyondTheAtlasGetTheirOwnTextureAndSplitTheBatch()
     {
         var (renderer, gl) = Create();
         using (renderer)
         {
-            TextureKey key = new((ushort)(3 << 5), 0); // ABR3
-            renderer.Render(new[] { Tri(key, semi: true) });
+            for (int i = 0; i < GlEs2Renderer.AtlasSlots; i++) Upload(renderer, new TextureKey(0, (ushort)(i + 1)));
+            var overflow = new TextureKey(0, 0x7FFF);
+            Upload(renderer, overflow);
+            Assert.Equal(GlEs2Renderer.AtlasSlots + 1, renderer.TextureCount);
 
-            var draws = gl.SceneDraws;
-            Assert.Equal(2, draws.Count);
+            renderer.Render(new[] { Tri(new TextureKey(0, 1)), Tri(overflow, dx: 10), Tri(new TextureKey(0, 1), dx: 20) });
 
-            DrawRecord semi = draws[0];
-            Assert.Equal(6, semi.First);
-            Assert.Equal(3, semi.Count);
-            Assert.True(semi.BlendEnabled);
-            Assert.Equal(GlEnums.FuncAdd, semi.BlendEquation);
-            Assert.Equal(GlEnums.One, semi.BlendSource);
-            Assert.Equal(GlEnums.One, semi.BlendDestination);
-            Assert.Equal((float)Ps1AlphaMode.Semi, semi.AlphaMode);
-            Assert.Equal(0.25f, semi.ColorScale);
-
-            DrawRecord opaque = draws[1];
-            Assert.Equal(9, opaque.First);
-            Assert.Equal(3, opaque.Count);
-            Assert.False(opaque.BlendEnabled);
-            Assert.Equal((float)Ps1AlphaMode.Opaque, opaque.AlphaMode);
-            Assert.Equal(1f, opaque.ColorScale);
-
-            Assert.Equal(1, renderer.LastTriangleCount);
+            Assert.Equal(3, gl.Draws.Count);
+            Assert.Equal(gl.Draws[0].Texture, gl.Draws[2].Texture);
+            Assert.NotEqual(gl.Draws[0].Texture, gl.Draws[1].Texture);
+            Assert.Equal(1f / VramTextureCache.TextureSize, gl.Draws[1].TexScale);
+            Assert.Equal(1f / GlEs2Renderer.AtlasSize, gl.Draws[2].TexScale);
+            // The separate page keeps page-local texel coordinates.
+            Assert.Equal((10f, 20f), TexCoord(gl.Vertices, 9));
         }
     }
 
     [Theory]
-    [InlineData(0, GlEnums.FuncAdd, GlEnums.SrcAlpha, GlEnums.OneMinusSrcAlpha, 1f)]
-    [InlineData(1, GlEnums.FuncAdd, GlEnums.One, GlEnums.One, 1f)]
-    [InlineData(2, GlEnums.FuncReverseSubtract, GlEnums.One, GlEnums.One, 1f)]
-    [InlineData(3, GlEnums.FuncAdd, GlEnums.One, GlEnums.One, 0.25f)]
-    public void AbrMapsToBlendEquationAndFactors(int abr, int equation, int source, int destination, float scale)
+    // ABR 0, 1 and 3 share the premultiplied state: one triangle, its mode names the ABR.
+    [InlineData(0, Ps1AlphaMode.SemiAverage)]
+    [InlineData(1, Ps1AlphaMode.SemiAdd)]
+    [InlineData(3, Ps1AlphaMode.SemiQuarter)]
+    public void SemiTransparentPrimitive_IsOneTriangleUnderThePremultipliedState(int abr, Ps1AlphaMode mode)
     {
-        var expected = (equation, source, destination);
-        Assert.Equal(expected, GlEs2Renderer.BlendForAbr(abr));
-        Assert.Equal(scale, GlEs2Renderer.ColorScaleForAbr(abr));
-
         var (renderer, gl) = Create();
         using (renderer)
         {
             TextureKey key = new((ushort)(abr << 5), 0);
             Assert.Equal(abr, key.Abr);
-            renderer.Render(new[] { Tri(key, semi: true) });
+            renderer.Render(new[] { Tri(key, semi: true), Tri(KeyA, dx: 10) });
 
-            DrawRecord semi = gl.SceneDraws[0];
-            Assert.True(semi.BlendEnabled);
-            Assert.Equal(equation, semi.BlendEquation);
-            Assert.Equal(source, semi.BlendSource);
-            Assert.Equal(destination, semi.BlendDestination);
-            Assert.Equal(scale, semi.ColorScale);
+            Assert.Equal(new[] { (float)mode, (float)Ps1AlphaMode.Single }, gl.SceneTriangles.Select(t => t.Mode));
+            DrawRecord draw = Assert.Single(gl.Draws);
+            AssertPremultipliedBlend(draw);
+            Assert.Equal(2, renderer.LastTriangleCount);
+        }
+    }
+
+    [Fact]
+    public void SubtractiveSemiPrimitive_DrawsStpTexelsSubtractedThenTheRestOpaque()
+    {
+        var (renderer, gl) = Create();
+        using (renderer)
+        {
+            TextureKey key = new((ushort)(2 << 5), 0); // ABR2
+            renderer.Render(new[] { Tri(key, semi: true), Tri(KeyA, dx: 10) });
+
+            var triangles = gl.SceneTriangles;
+            Assert.Equal(new[] { (float)Ps1AlphaMode.SemiSubtract, (float)Ps1AlphaMode.OpaqueTexels,
+                (float)Ps1AlphaMode.Single }, triangles.Select(t => t.Mode));
+            AssertSubtractBlend(triangles[0].Draw);
+            AssertPremultipliedBlend(triangles[1].Draw);
+            // Both passes of the primitive sit in front of the following primitive.
+            Assert.Equal(0f, Position(gl.Vertices, 6).X);
+            Assert.Equal(0f, Position(gl.Vertices, 9).X);
+            Assert.Equal(10f, Position(gl.Vertices, 12).X);
+            // backdrop | subtract pass | opaque pass + next primitive
+            Assert.Equal(3, renderer.LastDrawCalls);
+            Assert.Equal(2, renderer.LastTriangleCount);
         }
     }
 
     [Theory]
-    [InlineData(0, GlEnums.FuncAdd, GlEnums.SrcAlpha, GlEnums.OneMinusSrcAlpha, 1f)]
-    [InlineData(1, GlEnums.FuncAdd, GlEnums.One, GlEnums.One, 1f)]
-    [InlineData(2, GlEnums.FuncReverseSubtract, GlEnums.One, GlEnums.One, 1f)]
-    [InlineData(3, GlEnums.FuncAdd, GlEnums.One, GlEnums.One, 0.25f)]
-    public void SemiTransparentFlatPrimitive_BlendsByTheAbrItsKeyCarries(int abr, int equation, int source,
-        int destination, float scale)
+    [InlineData(0, Ps1AlphaMode.SemiFlatAverage)]
+    [InlineData(1, Ps1AlphaMode.SemiFlatAdd)]
+    [InlineData(2, Ps1AlphaMode.SemiFlatSubtract)]
+    [InlineData(3, Ps1AlphaMode.SemiFlatQuarter)]
+    public void SemiTransparentFlatPrimitive_BlendsByTheAbrItsKeyCarries(int abr, Ps1AlphaMode mode)
     {
         var (renderer, gl) = Create();
         using (renderer)
@@ -247,51 +279,26 @@ public class GlEs2RendererTests
             var key = TextureKey.FlatSemi(abr);
             Assert.True(key.IsFlat);
             Assert.Equal(abr, key.Abr);
-            // An opaque model face, a 0x62 TILE drawn under this ABR (a point tile without a
-            // texture page, LevelScene.DrawPointTile) and another opaque face: only the TILE blends,
-            // with the equation and factors of its mode, and no texture is resolved for any of them.
-            Ps1Primitive[] prims = { Tri(TextureKey.Flat), Tri(key, semi: true, dx: 10), Tri(TextureKey.Flat, dx: 20) };
-            renderer.Render(prims);
-
-            var draws = gl.SceneDraws;
-            Assert.Equal(3, draws.Count);
-            Assert.False(draws[0].BlendEnabled);
-            Assert.Equal((float)Ps1AlphaMode.Flat, draws[0].AlphaMode);
-            DrawRecord tile = draws[1];
-            Assert.True(tile.BlendEnabled);
-            Assert.Equal(equation, tile.BlendEquation);
-            Assert.Equal(source, tile.BlendSource);
-            Assert.Equal(destination, tile.BlendDestination);
-            Assert.Equal((float)Ps1AlphaMode.SemiFlat, tile.AlphaMode);
-            Assert.Equal(scale, tile.ColorScale);
-            Assert.False(draws[2].BlendEnabled);
-            Assert.Equal((float)Ps1AlphaMode.Flat, draws[2].AlphaMode);
-            Assert.Equal(draws[0].Texture, tile.Texture);
-            Assert.Equal(draws[0].Texture, draws[2].Texture);
-            Assert.Equal(3, renderer.LastTriangleCount);
-        }
-    }
-
-    [Fact]
-    public void SemiTransparentNeighbour_DoesNotReorderedTheStream()
-    {
-        var (renderer, gl) = Create();
-        using (renderer)
-        {
             Upload(renderer, KeyA);
-            // semi(ABR0), then an opaque primitive on the same texture: the semi primitive's two
-            // passes must stay in front, so the opaque pass and the following single pass cannot merge.
-            Ps1Primitive[] prims = { Tri(KeyA, semi: true), Tri(KeyA, dx: 10) };
+            // An opaque model face, a 0x62 TILE drawn under this ABR (a point tile without a
+            // texture page, LevelScene.DrawPointTile) and another opaque face, between textured
+            // triangles: the flat ones sample nothing, so they never force a texture switch.
+            Ps1Primitive[] prims =
+            {
+                Tri(KeyA), Tri(TextureKey.Flat, dx: 10), Tri(key, semi: true, dx: 20), Tri(TextureKey.Flat, dx: 30),
+                Tri(KeyA, dx: 40),
+            };
             renderer.Render(prims);
 
-            var draws = gl.SceneDraws;
-            Assert.Equal(3, draws.Count);
-            Assert.Equal((float)Ps1AlphaMode.Semi, draws[0].AlphaMode);
-            Assert.Equal((float)Ps1AlphaMode.Opaque, draws[1].AlphaMode);
-            Assert.Equal((float)Ps1AlphaMode.Single, draws[2].AlphaMode);
-            Assert.Equal(6, draws[0].First);
-            Assert.Equal(9, draws[1].First);
-            Assert.Equal(12, draws[2].First);
+            var triangles = gl.SceneTriangles;
+            Assert.Equal(new[] { (float)Ps1AlphaMode.Single, (float)Ps1AlphaMode.Flat, (float)mode,
+                (float)Ps1AlphaMode.Flat, (float)Ps1AlphaMode.Single }, triangles.Select(t => t.Mode));
+            if (abr == 2) AssertSubtractBlend(triangles[2].Draw);
+            else AssertPremultipliedBlend(triangles[2].Draw);
+            // Even a run of its own (the subtractive TILE) keeps the bound page: no rebind.
+            Assert.All(triangles, t => Assert.Equal(triangles[0].Draw.Texture, t.Draw.Texture));
+            Assert.Equal(abr == 2 ? 3 : 1, renderer.LastDrawCalls);
+            Assert.Equal(5, renderer.LastTriangleCount);
         }
     }
 
@@ -305,15 +312,15 @@ public class GlEs2RendererTests
             renderer.Render(prims);
 
             float[] v = gl.Vertices;
-            Assert.Equal(BackdropFloats + 63, v.Length); // backdrop, then three triangles of seven floats per vertex
-            Assert.Equal(0f, v[BackdropFloats + 0 * 7]);
-            Assert.Equal(10f, v[BackdropFloats + 3 * 7]);
-            Assert.Equal(20f, v[BackdropFloats + 6 * 7]);
+            Assert.Equal(BackdropFloats + 9 * Stride, v.Length);
+            Assert.Equal(0f, v[BackdropFloats + 0 * Stride]);
+            Assert.Equal(10f, v[BackdropFloats + 3 * Stride]);
+            Assert.Equal(20f, v[BackdropFloats + 6 * Stride]);
         }
     }
 
     [Fact]
-    public void VertexLayoutIsPositionUvColour()
+    public void VertexLayoutIsPositionUvColourMode()
     {
         var (renderer, gl) = Create();
         using (renderer)
@@ -321,10 +328,13 @@ public class GlEs2RendererTests
             renderer.Render(new[] { Tri(KeyA) });
 
             float[] v = gl.Vertices;
-            Assert.Equal(BackdropFloats + 21, v.Length);
-            Assert.Equal(new[] { 0f, 0f, 10f, 20f, 128f, 64f, 32f }, v[BackdropFloats..(BackdropFloats + 7)]);
-            Assert.Equal(new[] { 4f, 0f, 18f, 20f, 128f, 64f, 32f }, v[(BackdropFloats + 7)..(BackdropFloats + 14)]);
-            Assert.Equal(new[] { 0f, 4f, 10f, 28f, 128f, 64f, 32f }, v[(BackdropFloats + 14)..(BackdropFloats + 21)]);
+            float single = (float)Ps1AlphaMode.Single;
+            Assert.Equal(BackdropFloats + 3 * Stride, v.Length);
+            Assert.Equal(new[] { 0f, 0f, 10f, 20f, 128f, 64f, 32f, single }, v[BackdropFloats..(BackdropFloats + Stride)]);
+            Assert.Equal(new[] { 4f, 0f, 18f, 20f, 128f, 64f, 32f, single },
+                v[(BackdropFloats + Stride)..(BackdropFloats + 2 * Stride)]);
+            Assert.Equal(new[] { 0f, 4f, 10f, 28f, 128f, 64f, 32f, single },
+                v[(BackdropFloats + 2 * Stride)..(BackdropFloats + 3 * Stride)]);
         }
     }
 
@@ -340,6 +350,8 @@ public class GlEs2RendererTests
             Assert.Equal((float)Ps1AlphaMode.Backdrop, draw.AlphaMode);
             Assert.Equal(0, draw.First);
             Assert.Equal(6, draw.Count);
+            // Nothing textured joined the run, so the white page is bound for the sampler.
+            Assert.Equal(gl.FirstTextureId, draw.Texture);
             Assert.Equal(1, renderer.LastDrawCalls);
             Assert.Equal(0, renderer.LastTriangleCount);
         }
@@ -354,6 +366,7 @@ public class GlEs2RendererTests
             renderer.Render(new[] { Tri(KeyA) });
 
             Assert.Equal(gl.FirstTextureId, Assert.Single(gl.SceneDraws).Texture);
+            Assert.Equal(1f / VramTextureCache.TextureSize, gl.Draws[0].TexScale);
             Assert.False(renderer.HasTexture(KeyA));
         }
     }
@@ -373,11 +386,36 @@ public class GlEs2RendererTests
             int texture = Assert.Single(gl.SceneDraws).Texture;
             Assert.NotEqual(gl.FirstTextureId, texture);
 
-            // Re-uploading keeps the same GL texture object (used after a VRAM invalidation).
+            // Re-uploading rewrites the same atlas slot (used after a VRAM invalidation).
             Upload(renderer, KeyB, 0);
             renderer.Render(new[] { Tri(KeyB) });
             Assert.Equal(texture, gl.SceneDraws[1].Texture);
             Assert.Equal(2, renderer.TextureCount);
+            Assert.Equal(gl.SubImages[1], gl.SubImages[2]);
+            Assert.Equal(2, gl.GeneratedTextures); // white page + atlas
+        }
+    }
+
+    [Fact]
+    public void ClearTexturesKeepsTheAtlasAllocatedAndRefillsItFromTheFirstSlot()
+    {
+        // A VRAM revision clears every page; re-allocating 2048x2048 RGBA each time would cost
+        // 16 MiB of driver work, so only the slot table is reset.
+        var (renderer, gl) = Create();
+        using (renderer)
+        {
+            Upload(renderer, KeyA);
+            Upload(renderer, KeyB);
+            renderer.ClearTextures();
+            Assert.False(renderer.HasTexture(KeyA));
+            Assert.Equal(0, renderer.TextureCount);
+            Assert.Empty(gl.DeletedTextures);
+
+            Upload(renderer, KeyB);
+            Assert.Equal(1, gl.CountCalls("TexImage2D(3553,0,6408,2048,2048,"));
+            Assert.Equal((0, 0), (gl.SubImages[^1].X, gl.SubImages[^1].Y));
+            renderer.Render(new[] { Tri(KeyB) });
+            Assert.Equal(gl.SubImages[^1].Texture, Assert.Single(gl.SceneDraws).Texture);
         }
     }
 
@@ -392,10 +430,10 @@ public class GlEs2RendererTests
 
             renderer.Render(prims);
 
-            DrawRecord draw = Assert.Single(gl.SceneDraws);
-            Assert.Equal(6, draw.First);
-            Assert.Equal(1800, draw.Count);
-            Assert.Equal((1800 + 6) * 7, gl.VertexFloatCount);
+            DrawRecord draw = Assert.Single(gl.Draws);
+            Assert.Equal(0, draw.First);
+            Assert.Equal(1806, draw.Count);
+            Assert.Equal(1806 * Stride, gl.VertexFloatCount);
             Assert.True(renderer.VertexCapacity >= 1806);
         }
     }
@@ -430,6 +468,86 @@ public class GlEs2RendererTests
         {
             renderer.SetViewport(640, 480);
             Assert.Equal((0, 0, 640, 480), gl.Viewports[^1]);
+            renderer.Render(new[] { Tri(KeyA) });
+            Assert.Equal((0, 0, 640, 480), gl.Viewports[^1]);
+        }
+    }
+
+    // ----------------------------------------------------------- offscreen frame
+
+    [Fact]
+    public void PresentScaleDrawsTheSceneAtPs1ResolutionAndCopiesItOntoTheWindow()
+    {
+        var (renderer, gl) = Create();
+        using (renderer)
+        {
+            gl.WindowFramebuffer = 7; // GLView's own framebuffer object
+            renderer.SetViewport(1920, 1080);
+            renderer.SetPresentScale(1);
+            Upload(renderer, KeyA);
+            renderer.Render(new[] { Tri(KeyA) });
+
+            Assert.Null(renderer.OffscreenError);
+            Assert.Equal(1, renderer.PresentScale);
+            Assert.Equal(2, gl.Draws.Count);
+            DrawRecord scene = gl.Draws[0];
+            DrawRecord present = gl.Draws[1];
+            Assert.NotEqual(7, scene.Framebuffer);
+            Assert.Equal(9, scene.Count);
+            Assert.Equal(7, present.Framebuffer);
+            Assert.Equal((float)Ps1AlphaMode.Present, present.AlphaMode);
+            Assert.Equal(6, present.Count);
+            Assert.Equal(1f / GlEs2Renderer.ScreenWidth, present.TexScale);
+            Assert.Equal(new[] { (0, 0, 320, 240), (0, 0, 1920, 1080) }, gl.Viewports.TakeLast(2));
+            Assert.Contains(gl.Calls, c => c.StartsWith("TexImage2D(3553,0,6408,320,240,", StringComparison.Ordinal));
+            Assert.Equal(2, renderer.LastDrawCalls);
+
+            // The copy samples the offscreen texture that the scene was drawn into.
+            string attach = Assert.Single(gl.Calls, c => c.StartsWith("FramebufferTexture2D(", StringComparison.Ordinal));
+            Assert.EndsWith($",{present.Texture},0)", attach);
+        }
+    }
+
+    [Fact]
+    public void PresentQuadMapsTheOffscreenFrameUprightOntoTheWholeWindow()
+    {
+        var (renderer, gl) = Create();
+        using (renderer)
+        {
+            renderer.SetPresentScale(1);
+            renderer.Render(ReadOnlySpan<Ps1Primitive>.Empty);
+
+            float[] v = gl.Vertices;
+            int first = gl.Draws[^1].First;
+            // Top-left window corner (vertex shader adds half a pixel -> NDC -1, +1) samples the
+            // top row of the offscreen frame, which GL stores last (v = 240).
+            Assert.Equal((-0.5f, -0.5f), Position(v, first));
+            Assert.Equal((0f, 240f), TexCoord(v, first));
+            Assert.Equal((319.5f, 239.5f), Position(v, first + 4));
+            Assert.Equal((320f, 0f), TexCoord(v, first + 4));
+        }
+    }
+
+    [Fact]
+    public void IncompleteOffscreenTargetFallsBackToDrawingIntoTheWindow()
+    {
+        var (renderer, gl) = Create();
+        using (renderer)
+        {
+            gl.FramebufferStatus = 0x8CDD; // GL_FRAMEBUFFER_UNSUPPORTED
+            renderer.SetPresentScale(1);
+            renderer.Render(new[] { Tri(KeyA) });
+
+            Assert.Equal(0, renderer.PresentScale);
+            Assert.Contains("0x8CDD", renderer.OffscreenError);
+            Assert.Single(gl.DeletedFramebuffers);
+            DrawRecord draw = Assert.Single(gl.Draws);
+            Assert.Equal(0, draw.Framebuffer);
+            Assert.DoesNotContain((float)Ps1AlphaMode.Present, draw.Modes);
+
+            // It does not retry the broken target every frame.
+            renderer.Render(new[] { Tri(KeyA) });
+            Assert.Equal(1, gl.CountCalls("GenFramebuffer("));
         }
     }
 
@@ -438,12 +556,15 @@ public class GlEs2RendererTests
     {
         var (renderer, gl) = Create();
         Upload(renderer, KeyA);
+        renderer.SetPresentScale(1);
+        renderer.Render(new[] { Tri(KeyA) });
         int textures = gl.GeneratedTextures;
 
         renderer.Dispose();
         renderer.Dispose();
 
         Assert.Equal(textures, gl.DeletedTextures.Count);
+        Assert.Single(gl.DeletedFramebuffers);
         Assert.Single(gl.DeletedBuffers);
         Assert.Equal(1, gl.CountCalls("DeleteProgram"));
         Assert.Throws<ObjectDisposedException>(() => renderer.Render(ReadOnlySpan<Ps1Primitive>.Empty));
@@ -459,9 +580,11 @@ public class GlEs2RendererTests
             Assert.Contains("BindAttribLocation(0,aPosition)", gl.Calls);
             Assert.Contains("BindAttribLocation(1,aTexCoord)", gl.Calls);
             Assert.Contains("BindAttribLocation(2,aColor)", gl.Calls);
+            Assert.Contains("BindAttribLocation(3,aMode)", gl.Calls);
             Assert.Contains(gl.Calls, c => c.StartsWith("VertexAttribPointer(0,2,", StringComparison.Ordinal));
             Assert.Contains(gl.Calls, c => c.StartsWith("VertexAttribPointer(1,2,", StringComparison.Ordinal));
             Assert.Contains(gl.Calls, c => c.StartsWith("VertexAttribPointer(2,3,", StringComparison.Ordinal));
+            Assert.Contains(gl.Calls, c => c.StartsWith("VertexAttribPointer(3,1,", StringComparison.Ordinal));
             Assert.Equal(2, gl.ShaderSources.Count);
         }
     }
@@ -484,7 +607,7 @@ public class GlEs2RendererTests
     public void TexturePageIsSharedAcrossBlendModes()
     {
         // tpage bits 5..6 are ABR, not part of the texel data: four ABR variants of one page must
-        // not cost four 256x256 textures (256 KiB each on the TV).
+        // not cost four atlas slots.
         var (renderer, gl) = Create();
         using (renderer)
         {
@@ -495,14 +618,14 @@ public class GlEs2RendererTests
             Upload(renderer, new TextureKey(0x0160, 0x0000));
 
             Assert.Equal(1, renderer.TextureCount);
-            // One white fallback from the constructor plus exactly one page texture.
-            Assert.Equal(2, gl.Calls.Count(c => c.StartsWith("GenTexture(", StringComparison.Ordinal)));
+            Assert.All(gl.SubImages, s => Assert.Equal((0, 0), (s.X, s.Y)));
             // The depth code (bits 7..8) is part of the identity, not part of the ABR mask.
             Assert.False(renderer.HasTexture(new TextureKey(0x0180, 0x0000)));
 
             // The blend state still follows the primitive's own tpage.
             renderer.Render(new[] { Tri(new TextureKey(0x0140, 0x0000), semi: true) });
-            Assert.Equal(GlEnums.FuncReverseSubtract, gl.CurrentBlendEquation);
+            Assert.Equal((float)Ps1AlphaMode.SemiSubtract, gl.SceneTriangles[0].Mode);
+            AssertSubtractBlend(gl.SceneTriangles[0].Draw);
         }
     }
 
@@ -524,9 +647,9 @@ public class GlEs2RendererTests
     [Fact]
     public void MissingUniform_FailsLoudlyInsteadOfDrawingBlack()
     {
-        var gl = new FakeGpuApi { UniformLocationOverride = name => name == "uColorScale" ? -1 : 7 };
+        var gl = new FakeGpuApi { UniformLocationOverride = name => name == "uTexScale" ? -1 : 7 };
         var exception = Assert.Throws<InvalidOperationException>(() => new GlEs2Renderer(gl));
-        Assert.Contains("uColorScale", exception.Message);
+        Assert.Contains("uTexScale", exception.Message);
     }
 
     [Fact]
@@ -538,27 +661,45 @@ public class GlEs2RendererTests
     }
 
     [Fact]
-    public void FailedTextureUpload_DeletesUnpublishedTextureAndCanRetry()
+    public void FailedTextureUpload_LeavesThePageUnpublishedAndCanRetry()
     {
         var (renderer, gl) = Create();
         using (renderer)
         {
+            Upload(renderer, KeyB);
             gl.NextTextureUploadError = 0x0502; // GL_INVALID_OPERATION
             var exception = Assert.Throws<InvalidOperationException>(() => Upload(renderer, KeyA));
             Assert.Contains("0x0502", exception.Message);
             Assert.False(renderer.HasTexture(KeyA));
-            Assert.Equal(0, renderer.TextureCount);
-            int failed = Assert.Single(gl.DeletedTextures);
-            Assert.NotEqual(gl.FirstTextureId, failed);
+            Assert.Equal(1, renderer.TextureCount);
             renderer.Render(new[] { Tri(KeyA) });
             Assert.Equal(gl.FirstTextureId, Assert.Single(gl.SceneDraws).Texture);
 
+            // The retry reuses the slot the failed upload gave back.
             Upload(renderer, KeyA);
             Assert.True(renderer.HasTexture(KeyA));
-            Assert.Equal(1, renderer.TextureCount);
-            Assert.Equal(3, gl.GeneratedTextures);
+            Assert.Equal(2, renderer.TextureCount);
+            Assert.Equal(gl.SubImages[1], gl.SubImages[2]);
+            Assert.Empty(gl.DeletedTextures);
+        }
+    }
+
+    [Fact]
+    public void FailedAtlasCreation_DeletesItAndCanRetry()
+    {
+        var (renderer, gl) = Create();
+        using (renderer)
+        {
+            gl.NextTextureUploadError = 0x0505; // GL_OUT_OF_MEMORY on the 2048x2048 allocation
+            Assert.Throws<InvalidOperationException>(() => Upload(renderer, KeyA));
+            Assert.False(renderer.HasTexture(KeyA));
+            int failed = Assert.Single(gl.DeletedTextures);
+            Assert.NotEqual(gl.FirstTextureId, failed);
+            Assert.Empty(gl.SubImages);
+
+            Upload(renderer, KeyA);
+            Assert.True(renderer.HasTexture(KeyA));
             Assert.NotEqual(failed, gl.BoundTexture);
-            Assert.Equal(3, gl.CountCalls("TexImage2D("));
         }
     }
 
@@ -570,22 +711,17 @@ public class GlEs2RendererTests
         {
             var alias = KeyA with { Tpage = 0x0060 };
             Upload(renderer, KeyA);
-            int original = gl.BoundTexture;
             Upload(renderer, alias, 128);
-            Assert.Equal(original, gl.BoundTexture);
-            Assert.Equal(2, gl.GeneratedTextures);
-            Assert.Equal(3, gl.CountCalls("TexImage2D("));
+            Assert.Equal(gl.SubImages[0], gl.SubImages[1]);
 
             gl.NextTextureUploadError = 0x0505; // GL_OUT_OF_MEMORY
             Assert.Throws<InvalidOperationException>(() => Upload(renderer, alias, 64));
-            Assert.Equal(original, Assert.Single(gl.DeletedTextures));
             Assert.False(renderer.HasTexture(KeyA));
             Assert.False(renderer.HasTexture(alias));
 
             Upload(renderer, alias, 64);
             Assert.True(renderer.HasTexture(KeyA));
             Assert.True(renderer.HasTexture(alias));
-            Assert.NotEqual(original, gl.BoundTexture);
             Assert.Equal(1, renderer.TextureCount);
         }
     }
@@ -605,7 +741,7 @@ public class GlEs2RendererTests
             renderer.Render(stream);
 
             Assert.Equal(20f, gl.Vertices[BackdropFloats]);
-            Assert.Equal(3, Assert.Single(gl.SceneDraws).Count);
+            Assert.Single(gl.SceneTriangles);
         }
     }
 }
