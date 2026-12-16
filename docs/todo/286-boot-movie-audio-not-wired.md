@@ -42,6 +42,41 @@ in PR #76: "video has no sound".
   samples inside `gMovieAudioChunkPush` / `gMovieAudioChunkPushSplit`, and which voice/channel slot
   of `src/FutureCop.Audio` a movie stream would feed.
 
+## Status
+
+Open. A partial transport and chunk unpacker are implemented, but the boot launcher still supplies
+`StopwatchMovieClock` and remains silent. No mixer or audio device consumes the chunks yet; the
+production mixer-delivery count is therefore not established. Kai's listening check remains open.
+
+## Implementation
+
+- `WveMoviePlayer` now forwards both chunk families plus audio-start and clock-enable events to an
+  optional `IMovieAudioClock`; existing clock-only callers retain their previous behaviour. A boot
+  sequence test uses a **test transport**, not the production mixer, to unpack and decode all chunks:
+  19 (18 au00, 1 au01) for EA_LOGO.FSV and 210 (209 au00, 1 au01) for INTRO.WVE, with nonzero PCM
+  in both; the mixer receives none on the current launcher path.
+- `MovieAudioChunk` ports the contiguous chunk input transformations of `gMovieAudioChunkPush.c:51-68`
+  and `gMovieAudioChunkPushSplit.c:45-51,59-61`: uppercase Ad chunks have a 12-byte header, lowercase
+  ad chunks have a 16-byte header, ad2 splits left/right and other ad tags duplicate mono; au chunks
+  round each half down to 15-byte groups before locating the second channel. `gExpand15To16Padded.c:29-45`
+  inserts the SPU flags byte. This does **not** implement ring capacity, wrapped writes or DMA.
+  `PsAdpcmState` retains predictor history across the resulting chunk boundaries.
+- `gMovieAudioSetVoiceAttrs.c:80-98`, checked against `tests/host/leaf_render_harness.c:1529-1604`,
+  selects the left and right voices separately, sets common volume 0x3fff, each selected channel's
+  volume to `gGetVoiceVolume() * 127`, and forwards pitch and SPU address. `gPlayVideoFile.c:231`
+  supplies voice masks 0x400000 and 0x800000 and mode-4 pitch 0x800; these are separate SPU voices
+  22 and 23, not currently assigned to streaming voices in `SoundMixer`.
+- `gMovieAudioStart.c:57-83` primes three 0x300-byte transfers and keys the two voices;
+  `gServiceMovieAudioIrq.c:79-110` services transfers and updates the clock. Ring consumer advancement
+  is at `gStepMovieAudioSecondChannelTransfer.c:37-44`; the VSync clock also depends on
+  `gMovieAudioClockEnable.c:35-37` and `gAdvanceMovieAudioCounters.c:32-34`. Unpacking alone is not
+  sufficient to reproduce clock/IRQ underrun, start, shutdown or voice behaviour.
+- The boot transport regression observes a test consumer and is sensitive to disabling split delivery;
+  this is **not** the required mixer delivery regression. A real bounded streaming mixer implementation,
+  predictor-continuous PCM output and audio-clock/device pacing, launcher wiring, regression proof
+  against that mixer, and Kai's listening check remain to be done. The ordinary `Ad*` delivery arm is
+  exercised with an audio-only synthetic movie, not a retail production boot path.
+
 ## Task
 
 Deliver the movie audio stream for the boot path: decode the pushed chunks and play them through the
