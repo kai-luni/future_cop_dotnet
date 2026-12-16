@@ -57,6 +57,17 @@ Code acceptance met (commit `451f043`) and re-verified on `a5971b4`: `CornerTurr
 green with `FC_REQUIRE_RETAIL=1`, with `FutureCop.Assets.Tests` 4948/0/0 and `FutureCop.Gpu.Tests`
 144/0/0; only Kai's personal playtest remains.
 
+Re-verified 2026-12-16 on base `4fd6bf67` (`task/1221-120`): the four delivering classes are green
+with exit 0 — `CornerTurretActivationTests` 2/2, `ConftPlayerCaptureTests` 12/12 (the `a5971b4`
+count of 10 grew by `bedadc2` and `814c723`), `EntityUvOffsetTests` 11/11 and
+`AnimatedType11ActorTests` 5/5, 30 passed / 0 failed / 0 skipped in one filtered run. A no-op
+`ApplyPadCommand7A` (`PurchasePadSystem.cs`) turns `CornerGunIsBoughtAtTheCompoundPadAndThenStands`
+RED (2 → 1 passed, exit 1); a no-op `ModelRender.ApplyUvOffset` turns 9 of 11 `EntityUvOffsetTests`
+RED (2 passed, exit 1), including the outpost-capture and group-11 `0x44` shift. Both source files
+were restored byte-identically (`PurchasePadSystem.cs` sha256 `1292e9d6…`, `ModelRender.cs` sha256
+`6bb0a9f2…` before and after), rebuilt, and the suite is green again. Code acceptance still holds;
+only Kai's playtest above remains.
+
 - **Bullet 1 — met.** `451f043` and `## Implementation`: the paused half of the type-8 `Csac` family,
   `tSAC` +0x10 bit 0 (`80060E74.c:124-136`, `800616A0.c:62-73`), records 45, 85, 157, 158, 162, 176,
   180, 182, 184, 198, 199, 202, 203, 217, 220, 224 at the four corner compounds, two slots per cell.

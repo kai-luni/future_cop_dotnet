@@ -87,6 +87,22 @@ second decoder. Movie audio delivery is tracked separately in
   (sha256 `306720bcb5d4a793f7eb67b78acd274b93b5a85d3a53dc6e5e9cd1b1ebcabcf4` before and after) and
   rebuild -> 3 passed / 0 failed / 0 skipped.
 
+- `src/FutureCop.Assets/MovieVideoModes.cs` and `WveMoviePlayer.Play` — the conversion branches of
+  `gPlayVideoFile.c:156-227,245-309`: expand the selected 320x256 RGB555 page to RGB888, clear
+  x 0x20..0x11F / y 0x31..0xC0 when bit 0x2 is set, then convert the active RGB888 page back to
+  RGB555 after demux. `IMovieVideoSurface` defines the host page capture, presentation/copy and
+  restore/copy bridge. Mode 4 does not touch the bridge. `gOpenVideoLayer.c:113-117` selects the
+  narrow reservation for a display mode with bit 0 set; `gOpenVideoLayer(0x27)` derives 0x37.
+- `tests/FutureCop.Assets.Tests/MovieVideoModeTests.cs` — asset-free conversion, channel, mask
+  boundaries, complete 65536-value RGB555 sweep, and decoded-frame/demux ordering using the existing
+  WVE vectors. A host C harness linked the actual `gPlayVideoFile.c` and exercised both modes and
+  both selected/active page indices (8 cases, all passed); the fixture bridge substitutes the GPU
+  operations in both C and port tests, so this is not a frontend rendering or device check.
+- Mutations of `MovieVideoModes.cs`: disabled the clear -> 2 failed / 12 passed; swapped red and blue
+  on convert-back -> 8 failed / 6 passed (14 tests each). Restored byte-identically (SHA256
+  `fe25fa37e26cd78ed4dd133585f957699d017cf9e684d6cc3add2337737c5b63` before and after), rebuilt,
+  14 passed / 0 failed / 0 skipped.
+
 ## Status
 
 Video path and boot order delivered and tested on the production boot path; the audio stream is
@@ -97,7 +113,9 @@ marked done).
 
 - Movie audio: moved to `docs/todo/286-boot-movie-audio-not-wired.md` (the 19 / 210 pushed chunks of
   `EA_LOGO.FSV` / `INTRO.WVE`, the retail pushes, the SPU ring/voice wiring and the audio clock).
-- `gPlayVideoFile.c:156-227` (gMovieDisplayMode 0x24 RGB555<->RGB888 conversion + central clear
-  mask) and `:245-309` (convert back) are the mode 0x26/0x27 variants (gPlayMovieClip); not needed
-  for mode 4 boot, not ported.
+- Conversion/mask arithmetic and the player bridge for the 0x26/0x27 variants are implemented as
+  described above. A `gPlayMovieClip` caller now exists in `src/FutureCop.Assets/FrontEndMovie.cs`
+  (todo 270). What is still missing is a host `IMovieVideoSurface` implementation: actual
+  narrow-movie page selection, duplication and on-screen presentation remain unverified until that
+  host bridge exists.
 - Kai's visual check of the boot sequence (EA logo then Intro.wve, then the menu) is still required.

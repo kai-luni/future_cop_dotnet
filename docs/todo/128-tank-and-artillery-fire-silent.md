@@ -97,6 +97,23 @@ In-game checklist (Kai, `tools/FcMainMenu`):
    (`gRunGameFrameLoop.c:152-163`), and every in-range shot is inside it, so a silent
    in-range shot is a defect, not the distance rule.
 
+Re-verified 2026-12-16 at base `9508d38` (`task/1221-128`), re-verification worker, no
+production change: the rerun reproduces the earlier evidence. `e11f8d4`, `9ce9a9f`,
+`e2eb855`, `c69d211` and `d701346` are all still ancestors. `ArmyFireSoundTests` 8 passed
+/ 0 failed / 0 skipped, exit 0; `SplitWorldSoundTests` + `CameraOverrideFocusTests` 17
+passed / 0 failed / 0 skipped, exit 0. Mutations re-run and restored byte-identically
+(`sha256sum` equal before and after, rebuild + filtered rerun green in between):
+(a) drop `world.OnPlaySound = PlayWorldSound` (`LevelSceneArmy.cs`) `c15a6925c60a1f4e
+f45c35cf41d5a47f5b5cec1b089bc78959eff282e0af4218` -> `c503d51057f62f4e12ddf69b7c82cc3
+a5ed4246b3c5fd4e849bb0677a8bf0cff`, 6 failed / 2 passed / 0 skipped (same
+`NotImplementedException` func_80047284, now at `EnemyEntities.cs:381`);
+(c) stub `CsacHoverWorld.FindTargetEntity` to `null` (`CsacUnitSpawner.cs`)
+`e84662bd7263e7719ddd6cf26ebed614aef5616f8ffd1e2004ed03f14574da76` ->
+`1ce98cbc0adcd9aee33730caf71999492141e09a22e44739e326f9f789401414`, 2 failed / 6
+passed / 0 skipped (records 6 and 8, "never played its fire sound 0x51"). Full
+`FutureCop.Assets.Tests` suite with `FC_REQUIRE_RETAIL=1`: 5325 passed / 0 failed / 0
+skipped, exit 0. Code acceptance still holds; only Kai's personal playtest remains.
+
 ## Implementation
 
 - `tests/FutureCop.Assets.Tests/ArmyFireSoundTests.cs` (todo 128) drives free-standing

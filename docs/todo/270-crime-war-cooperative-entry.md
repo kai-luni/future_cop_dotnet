@@ -27,9 +27,12 @@ badge and the progress bar of func_8007B460, and the progress window growth of f
 reachable from a started Crime War mission. `task/1220-270` adds the two-player *frame*: a started
 cooperative mission renders both split sub-screens by the player-count rule of
 `gRunScreenModule.c:80`, and its `+0x5C == 0` mode word only drops the Precinct Assault score block
-(`gDrawInGameHud.c:213`). Still open: the front-end movie player (so `cwrules.wve` is
-requested and reported, never played), four Crime War levels whose first walker actor `LevelScene`
-rejects, and Kai's playtest bullet (see `## Open`).
+(`gDrawInGameHud.c:213`). `task/1221-270` closes the front-end movie item: the pending clip
+(`cwrules.wve` of gSelectCrimeWar2P, the `brf*.wve` of a Crime War row) is now played through the
+ported player with gPlayMovieClip's small layout before the transition continues
+(`gUpdateAndDrawFrontEndMenu.c:376-382`), and a clip the disc does not carry fails soft. Still open:
+four Crime War levels whose first walker actor `LevelScene` rejects, and Kai's playtest bullet (see
+`## Open`).
 
 ## Implementation
 
@@ -103,6 +106,19 @@ after each restore, sha256 of `MenuFlow.cs` `1570e23c…401912` unchanged):
 
 Full suites at that head: Assets 5204 / 0 / 0 exit 0, Gpu 144 / 0 / 0 exit 0, `FcMainMenu` builds
 with 0 warnings / 0 errors.
+
+### `task/1221-270`: the pending front-end movie
+
+`--filter FullyQualifiedName~FrontEndMovieTests` gives 5 passed / 0 failed / 0 skipped before and after;
+the `PendingMovie`-path mutation below fails 2 of them.
+
+| mutation | result |
+| --- | --- |
+| `FrontEndMovies.Play(name, FrontEndMovie.SmallLayout)` → a bare `new FrontEndMoviePlay(..., null, null)` (playback arm disabled) | 2 failed / 3 passed |
+
+`MenuFlow.cs` sha256 `db14fc3d1baf198f733504563084d44d2b1d930da2730ac9af91c4a93d54f5d0` before and
+after the mutation, rebuilt without `--no-build` each time. `MenuFlowTests`, `CrimeWarEntryTests` and
+`BootIntroMovieTests` stay green (83 / 0 / 0).
 
 ### `task/1219-270`: the Crime War mission start and the list body
 
@@ -187,6 +203,31 @@ Full suites at this head: Assets 5250 / 0 / 0 exit 0, Gpu 144 / 0 / 0 exit 0, `F
   branch - its only read of the session word is the score-block return at `:213`, already modelled -
   so both game records keep drawing their own slot's HUD (`gDrawInGameHud.c:207,210,229`), and the
   port keeps `HudViewport.For(side)` for both passes.
+- `src/FutureCop.Assets/FrontEndMovie.cs`: gPlayMovieClip (func_80082DDC, `gPlayMovieClip.c:39-62`) —
+  `Request(name, layout)` builds the "%s%s" draw of D_8009F4AC over the D_8009F3D0 prefix (layout 1:
+  mode 0x26 at (0x20, 0x31) 0x100 x 0x90, `:52-55`; layouts 0/2: mode 4 at (0, 0x18) 0x140 x 0xC0,
+  `:56-60`, the boot geometry) and `Play` resolves the resource in the extracted disc root
+  case-insensitively, opens a `WveMoviePlayer` and presents every decoded frame through the
+  `IMovieFrameSink` at the layout origin. A name the disc does not carry opens and closes the draw and
+  decodes nothing (`gPlayVideoFile.c:149-153` returns 0). `FrontEndMoviePlayer` is the per-session
+  instance the host wires with its window sink and movie clock; it records every request in `Plays`.
+  The `IMovieVideoSurface` page bridge of `gPlayVideoFile.c:156-227,245-309` is optional: without it
+  only the 0x04 page bit is dropped, because the sink paints the same rectangle the conversion masks
+  out (x 0x20..0x120, y 0x31..0xC1).
+- `tools/FcMainMenu/MenuFlow.cs` (`PlayPendingMovie`): both deferred-transition sites (main-menu accept
+  of entry 1/3/4 and the Crime War hub confirm, `gUpdateAndDrawFrontEndMenu.c:376-382`) now play
+  `FrontEnd.PendingMovie` with layout 1 through `FrontEndMovies` before the transition switch. The
+  `PendingMovie`/`CrimeWarRulesShown` latch is untouched — the capture is still set once per latch, so
+  re-entry plays nothing — and a host without a movie player keeps the old "Movie not yet played"
+  report (which is what the asset-free hosts and `CrimeWarEntryTests` see).
+- `tools/FcMainMenu/Program.cs`: the launcher attaches `FrontEndMovies` to the window's
+  `WindowMovieSink` and a `StopwatchMovieClock`, with the boot sequence's Cross skip poll. The boot
+  audio transport is disposed with its block, so the demux only counts the clip's audio chunks.
+- `tests/FutureCop.Assets.Tests/FrontEndMovieTests.cs` (`FrontEndMovieTests`): the live menu path
+  (Down, Enter against a nonexistent archive) plays `cwrules.wve` once with the small-layout draw and
+  fails soft without a disc, re-entry plays nothing, the hub row confirm plays `brfm2c.wve` after it,
+  the wide layouts map to the boot geometry, and a `[RetailFact]` plays the shipped `MOVIES/CWRULES.WVE`
+  through the player (frames presented, one clock reset, written at (0x20, 0x31)).
 - `tests/FutureCop.Assets.Tests/CrimeWarSingleViewFrameTests.cs` (`CrimeWarSplitFrameTests`, 2
   `[RetailFact]`s; the file name is the one this todo created, the class now names what it proves): the
   production path main menu Down -> cooperative setup -> non-split hub -> row 0 -> loadout ->
@@ -228,7 +269,13 @@ Assault split-screen tests (`SplitScreenViewTests`, `SplitScreenFrameDriverTests
   entry path (the resolved file is `CW/<name>.MIS` in every case).
 - Kai's playtest bullet of the original Acceptance (a human confirming 2 PLAYER COOPERATIVE in-game)
   is not a code deliverable and stays unproven here.
-- `cwrules.wve` is requested (reported on stdout) but never decoded/played; movie playback is
-  unported for every front-end movie, not just this one. Only the `WVE` demuxer and the `MDEC` frame
-  decoder exist (`src/FutureCop.Assets/WveMovieReader.cs`, `MdecFrameDecoder.cs`); the timed player,
-  its audio stream and the front-end movie screen of `gPlayCrimeWarMissionMovies` are not ported.
+- Front-end movie playback is wired for the two pending-movie sites of
+  `gUpdateAndDrawFrontEndMenu.c:376-382` only. `gPlayMovieClip`'s remaining callers (the attract loop
+  `:173`, the credits of `gResetProfileListState.c:58`, `gPlayCrimeWarMissionMovies.c:47,55`,
+  `gPlayPrecinctMissionMovies.c:44,52`) and the movie *screens* those functions set up are still
+  unported. Movie audio is not routed on the front-end path yet: the launcher's clock is the host
+  stopwatch, so the clip's audio chunks are counted (`MoviePlaybackResult.AudioChunks`) and not mixed.
+- `gPlayMovieClip`'s audio and timing guard is not ported: `gSetAudioPlaybackEnabled(0/1)`
+  (`gPlayMovieClip.c:45,58`) and the `gIdleDeadline += gFrameTickCounter - start` correction
+  (`:60`, with `gOverlayDelay = -1` at `:59`). Menu music can therefore continue over the clip, and
+  the clip's playback time is not subtracted from any idle deadline (the port has no idle deadline).

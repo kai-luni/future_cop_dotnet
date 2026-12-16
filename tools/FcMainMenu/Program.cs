@@ -25,11 +25,24 @@ string? discFiles = labels.UnavailablePath == null ? BootMovieSequence.DiscFiles
 if (discFiles != null && Directory.Exists(discFiles))
 {
     Console.WriteLine("Boot movie: Escape, Enter, Space or X skips the running movie.");
+    // Stream movie audio through SoundMixer voices 22/23 (0x400000 / 0x800000, mode-4 pitch 0x800 = 22050 Hz)
+    // to pw-play and pace video frame deadlines off that audio clock instead of the host stopwatch.
+    using var bootAudio = BootMovieAudio.TryStart();
+    IMovieClock bootClock = (IMovieClock?)bootAudio?.Clock ?? new StopwatchMovieClock();
     // A key press reports the watched Cross bit (gMovieStreamDemux.c:102-113), so the demux aborts
     // the running movie the way retail does; the next movie of the sequence starts fresh.
-    BootMovieSequence.Run(discFiles, new WindowMovieSink(window), new StopwatchMovieClock(),
+    BootMovieSequence.Run(discFiles, new WindowMovieSink(window), bootClock,
         BootMovieSequence.SkipPadPoll(window.TakeSkipKeyPress));
 }
+// gUpdateAndDrawFrontEndMenu.c:376-382: the movie a deferred transition captured (cwrules.wve of
+// gSelectCrimeWar2P, brf*.wve of a Crime War row) is played by gPlayMovieClip (func_80082DDC) with
+// layout 1 before the transition switch. Same window sink as the boot sequence; the audio transport
+// above is disposed with its block, so the clock is the host stopwatch and the demux only counts the
+// audio chunks.
+flow.FrontEndMovies = discFiles != null && Directory.Exists(discFiles)
+    ? new FrontEndMoviePlayer(discFiles, new WindowMovieSink(window), new StopwatchMovieClock())
+    { PollPad = BootMovieSequence.SkipPadPoll(window.TakeSkipKeyPress) }
+    : null;
 MenuAudio? audio = launch.AudioArchivePath != null ? MenuAudio.TryStart(launch.AudioArchivePath) : null;
 SoundMixer? frontEndMixer = audio?.Mixer;
 // The one-player hub's options row drives the three volume words and the preview voice of this
@@ -113,6 +126,86 @@ while (true) {
 frameLog?.Flush();
 levelAudio?.Dispose();
 audio?.Dispose();
+
+sealed class BootMovieAudio : IDisposable
+{
+    private const int ChunkFrames = 441; // 20 ms at 22050 Hz (mode-4 pitch 0x800)
+    private readonly Process process;
+    private readonly SoundMixer mixer;
+    private readonly SoundMixerMovieClock clock;
+    private readonly CancellationTokenSource cts = new();
+    private readonly Task writer;
+
+    private BootMovieAudio(Process process, SoundMixer mixer)
+    {
+        this.process = process;
+        this.mixer = mixer;
+        this.clock = mixer.CreateMovieAudioClock();
+        this.writer = Task.Run(WriteLoop);
+    }
+
+    public IMovieAudioClock Clock => clock;
+
+    public static BootMovieAudio? TryStart()
+    {
+        try
+        {
+            var mixer = new SoundMixer(SoundMixer.DefaultOutputSampleRate);
+            var start = new ProcessStartInfo("pw-play") { RedirectStandardInput = true, UseShellExecute = false };
+            foreach (var arg in new[] { "--raw", "--rate", SoundMixer.DefaultOutputSampleRate.ToString(), "--channels", "2", "--format", "s16", "--latency", "40ms", "-" })
+                start.ArgumentList.Add(arg);
+            var proc = Process.Start(start) ?? throw new InvalidOperationException("Could not start pw-play.");
+            if (!LinuxAudioPipe.TryLimit(proc.StandardInput.BaseStream))
+                Console.Error.WriteLine("Audio pipe size could not be limited; boot movie audio may be delayed.");
+            return new BootMovieAudio(proc, mixer);
+        }
+        catch (Exception ex) when (ex is IOException || ex is System.ComponentModel.Win32Exception || ex is InvalidOperationException)
+        {
+            Console.Error.WriteLine($"Boot movie audio unavailable: {ex.Message}");
+            return null;
+        }
+    }
+
+    private void WriteLoop()
+    {
+        var pcm = new short[ChunkFrames * 2];
+        var bytes = new byte[pcm.Length * 2];
+        bool pipeAlive = true;
+        try
+        {
+            while (!cts.IsCancellationRequested)
+            {
+                mixer.MixInto(pcm);
+                if (pipeAlive && !process.HasExited)
+                {
+                    try
+                    {
+                        Buffer.BlockCopy(pcm, 0, bytes, 0, bytes.Length);
+                        process.StandardInput.BaseStream.Write(bytes);
+                        process.StandardInput.BaseStream.Flush();
+                        continue;
+                    }
+                    catch (IOException) { pipeAlive = false; }
+                    catch (ObjectDisposedException) { pipeAlive = false; }
+                    catch (InvalidOperationException) { pipeAlive = false; }
+                }
+                Thread.Sleep(20);
+            }
+        }
+        catch (ObjectDisposedException) { }
+    }
+
+    public void Dispose()
+    {
+        cts.Cancel();
+        mixer.StopMovieAudio();
+        mixer.StopAll();
+        try { if (!process.HasExited) process.Kill(); } catch (InvalidOperationException) { }
+        try { writer.Wait(TimeSpan.FromSeconds(2)); } catch (AggregateException) { }
+        process.Dispose();
+        cts.Dispose();
+    }
+}
 
 sealed class MenuAudio : IDisposable
 {
@@ -379,6 +472,27 @@ sealed class MenuWindow : IDisposable
     }
 
     /// <summary>
+    /// Drains the resize and expose events of the blocking boot playback, so the next presented movie
+    /// frame is composited at the window's current size (the menu loop's Pump has not run yet). Only
+    /// ConfigureNotify (22) and Expose (12) are consumed: any other event stays queued for
+    /// <see cref="TakeSkipKeyPress"/> and Pump, which keeps the skip-key path untouched.
+    /// </summary>
+    private void PumpResize()
+    {
+        while (XPending(display) > 0)
+        {
+            XPeekEvent(display, nextEvent);
+            switch (BitConverter.ToInt32(nextEvent))
+            {
+                case 12: _needsRedraw = true; break;
+                case 22: _needsRedraw = true; _sizeDirty = true; break;
+                default: return;
+            }
+            XNextEvent(display, nextEvent);
+        }
+    }
+
+    /// <summary>
     /// True once after a resize or expose, so the caller knows it must repaint at the new size.
     /// Reading it clears the flag.
     /// </summary>
@@ -513,7 +627,7 @@ sealed class MenuWindow : IDisposable
             XFlush(display);
             return;
         }
-        if (_sizeDirty || outWidth <= 0 || outHeight <= 0)
+        if (FrameScale.NeedsRefresh(_sizeDirty, outWidth, outHeight))
         {
             if (XGetGeometry(display, window, out _, out _, out _, out uint w, out uint h, out _, out _) == 0)
             {
@@ -528,14 +642,11 @@ sealed class MenuWindow : IDisposable
             {
                 outWidth = targetW;
                 outHeight = targetH;
-                // XRender applies a picture transform to the *source* sampling coordinates, so the matrix
-                // on the pixmap picture maps destination pixels back to the 640x480 source: scale by
-                // source/target. 16.16 fixed point.
-                int sx = (int)(((long)width << 16) / targetW);
-                int sy = (int)(((long)height << 16) / targetH);
-                XRenderSetPictureTransform(display, pixmapPicture, new[] { sx, 0, 0, 0, sy, 0, 0, 0, 0x10000 });
-                XRenderSetPictureFilter(display, pixmapPicture,
-                    targetW == width && targetH == height ? "nearest" : "bilinear", IntPtr.Zero, 0);
+                // The transform maps destination pixels back to the 640x480 source (scale by
+                // source/target, 16.16 fixed point); the filter choice rides along with it.
+                FrameScale scale = FrameScale.Compute(width, height, targetW, targetH);
+                XRenderSetPictureTransform(display, pixmapPicture, scale.Transform);
+                XRenderSetPictureFilter(display, pixmapPicture, scale.Filter, IntPtr.Zero, 0);
             }
         }
         // Composite the whole window area; the source transform stretches the 640x480 frame over it.
@@ -645,6 +756,9 @@ sealed class MenuWindow : IDisposable
             }
         }
         XPutImage(display, Target, DrawGc, movieImage, 0, 0, 0, 0, (uint)width, (uint)height);
+        // A resize seen during playback must reach this frame, not the first menu frame: the size
+        // refresh below recomposites at the current window size with the menu's XRender scale.
+        PumpResize();
         Present();
     }
     public void Dispose() {

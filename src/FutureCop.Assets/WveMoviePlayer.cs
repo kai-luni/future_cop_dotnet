@@ -20,6 +20,22 @@ public interface IMovieClock
     void Reset();
 }
 
+/// <summary>
+/// Optional movie-audio transport sharing the player's clock. Chunks retain their original headers;
+/// callbacks correspond to the two retail push routines. An implementation must provide clock
+/// progress independently of the player (including while it waits for a frame deadline).
+/// </summary>
+public interface IMovieAudioClock : IMovieClock
+{
+    void PushAudio(ReadOnlyMemory<byte> chunk);
+    void PushSplitAudio(ReadOnlyMemory<byte> chunk);
+    void StartAudio();
+    void EnableClock();
+
+    /// <summary>gShutdownMovieAudio / gHaltMovieAudioStream (func_80087750 / func_800876EC): keys off movie voices when playback ends or aborts.</summary>
+    void StopAudio() { }
+}
+
 /// <summary>Wall-clock implementation of <see cref="IMovieClock"/> at the retail 25600 Hz tick rate.</summary>
 public sealed class StopwatchMovieClock : IMovieClock
 {
@@ -102,26 +118,46 @@ public sealed class WveMoviePlayer
     }
 
     /// <summary>
-    /// Plays the movie through the demux loop: VLC0 rebuilds the tables, audio chunks are counted
-    /// (SPU delivery is not ported, see docs/todo/276), MDEC/MDC2 chunks are decoded, held until the
-    /// audio clock reaches the frame deadline and then presented (gMovieStreamDemux.c:172-189).
+    /// Plays the movie through the demux loop: VLC0 rebuilds the tables, audio chunks are passed to
+    /// an <see cref="IMovieAudioClock"/> when supplied (otherwise only counted), and MDEC/MDC2 chunks
+    /// are decoded, held until the clock reaches the frame deadline and then presented.
     /// </summary>
     /// <param name="clock">Audio clock / vsync wait pair; reset at the start like gInitMovieAudio.</param>
     /// <param name="present">Present callback for each decoded frame (gMoviePresentFrame func_80085914).</param>
     /// <param name="strideWord">gMovieDestStrideB (D_8009F964): 0x800 for the wide layer.</param>
     /// <param name="pollPad">Pad poll (gPollPadButtons func_8001EF8C) per port; null means no pad is pressed.</param>
     /// <param name="displayMode">gMovieDisplayMode (D_8009F4DC): 4 for mode 4; bit 0 picks the 0x424C chunk limit.</param>
+    /// <param name="videoSurface">Real host framebuffer bridge, required when mode bits 0x24 are set.</param>
     public MoviePlaybackResult Play(IMovieClock clock, Action<MdecFrame> present, int strideWord = WideLayerStrideWord,
-        Func<int, uint>? pollPad = null, int displayMode = Mode4DisplayMode)
+        Func<int, uint>? pollPad = null, int displayMode = Mode4DisplayMode, IMovieVideoSurface? videoSurface = null)
     {
         ArgumentNullException.ThrowIfNull(clock);
         ArgumentNullException.ThrowIfNull(present);
+        bool convert = (displayMode & 0x24) == 0x24;
+        if (convert)
+        {
+            ArgumentNullException.ThrowIfNull(videoSurface);
+            // gPlayVideoFile.c:156-227: capture the selected 555 page, expand, mask, present and duplicate.
+            videoSurface.PresentPreparedRgb888(MovieVideoModes.Prepare(videoSurface.CaptureSelectedRgb555(), displayMode));
+        }
         clock.Reset(); // gInitMovieAudio zeroes the audio state (and its clock) per gPlayVideoFile call.
         var sink = new PlaybackSink(this, clock, present, strideWord, pollPad);
         var state = new WveDemuxState();
-        // gPlayVideoFile.c:233: arg2 = gLayerModeBits * gMovieStreamReserveUnitBytes.
-        uint initialReservation = unchecked((uint)(WideLayerModeBits * StreamReserveUnitBytes));
-        WveDemuxResult result = WveDemux.Run(new MemoryWveStream(_data), initialReservation, unchecked((uint)displayMode), state, sink);
+        // gOpenVideoLayer.c:113-117 and gPlayVideoFile.c:233: narrow/wide reservation.
+        int layerModeBits = (displayMode & 1) != 0 ? 0x27 : WideLayerModeBits;
+        uint initialReservation = unchecked((uint)(layerModeBits * StreamReserveUnitBytes));
+        WveDemuxResult result;
+        try
+        {
+            result = WveDemux.Run(new MemoryWveStream(_data), initialReservation, unchecked((uint)displayMode), state, sink);
+        }
+        finally
+        {
+            // gPlayVideoFile.c:239: gShutdownMovieAudio -> gHaltMovieAudioStream keys off the movie voices.
+            (clock as IMovieAudioClock)?.StopAudio();
+        }
+        // gPlayVideoFile.c:245-309: convert the active movie page back and display/duplicate it.
+        if (convert) videoSurface!.RestoreRgb555(MovieVideoModes.ConvertBack(videoSurface.CaptureActiveRgb888()));
         return new MoviePlaybackResult(sink.FramesPresented, sink.VideoChunks, sink.AudioChunks, sink.VlcChunks, result);
     }
 
@@ -173,16 +209,23 @@ public sealed class WveMoviePlayer
             VlcChunks++;
         }
 
-        // gMovieAudioChunkPush (func_80086FE4) / gMovieAudioChunkPushSplit (func_80087430) push the
-        // compressed SPU audio stream; the SPU mixer of src/FutureCop.Audio does not take movie
-        // streams yet, so the chunks are counted and not decoded (docs/todo/276 ## Open).
-        public void Audio(ReadOnlyMemory<byte> data, int offset) => AudioChunks++;
+        // gMovieStreamDemux.c:164,169,179-183: hand the complete chunk to its matching push
+        // routine and key the stream at frame index 1. The clock and transport are the same object.
+        public void Audio(ReadOnlyMemory<byte> data, int offset)
+        {
+            (_clock as IMovieAudioClock)?.PushAudio(data);
+            AudioChunks++;
+        }
 
-        public void SplitAudio(ReadOnlyMemory<byte> data, int offset) => AudioChunks++;
+        public void SplitAudio(ReadOnlyMemory<byte> data, int offset)
+        {
+            (_clock as IMovieAudioClock)?.PushSplitAudio(data);
+            AudioChunks++;
+        }
 
-        public void AudioStart() { } // gMovieAudioStart (func_80086DB4): triple-buffer reset at chunk 1.
+        public void AudioStart() => (_clock as IMovieAudioClock)?.StartAudio();
 
-        public void ClockEnable() { } // gMovieAudioClockEnable (func_80086F1C).
+        public void ClockEnable() => (_clock as IMovieAudioClock)?.EnableClock();
 
         public uint Deadline(uint index) => WveMoviePlayer.FrameDeadline(index, _strideWord);
 

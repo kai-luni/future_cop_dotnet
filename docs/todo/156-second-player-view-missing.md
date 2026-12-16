@@ -78,6 +78,22 @@ Playtest checklist:
 - Damage one player (walk into fire) and check that only that player's half shows the shorter armour gauge.
 - Leave the scene (Escape), enter 1 PLAYER (entry 3): the solo frame must be one full-width view with one HUD, unchanged.
 
+Re-verified at base `9508d38` (2026-12-16), no production change: code acceptance still holds, only
+Kai's personal playtest remains. The seven classes are green here - `SplitScreenViewTests` 20,
+`SplitSinkTests` 3, `SplitScreenFrameDriverTests` 4, `SplitWorldSoundTests` 14, `OwnerCueSplitPanTests`
+6, `TrackedChannelSplitMixTests` 3, `WeaponOwnerCueSplitPanTests` 6, each exit 0, 0 failed, 0 skipped.
+The row table above reads `OwnerCueSplitPanTests` 11, which does not reproduce: the class holds 6 cases
+at this base, so the six-class row is 50/0/0, not 55/0/0 (the seven-class sum is 56). Two arms were
+re-mutated on `tools/FcMainMenu/MenuFlow.cs` (base sha256
+`205078618ea40ed3210dd2dd630523858d29c274b69a16a078853b390f874389`, restored to that same hash and
+rebuilt green after each arm; `RenderLevelViews` now at `:1433`, `PaintLevelHud` at `:1444`):
+`RenderSplit(Camera, Camera)` (mutant `18e886dc5c470ba1945bb1aa1141ce91ba677cd88864ba49d99bd0ad92b2f2bd`)
+and `BuildHud(0)` for both halves (mutant `e00f5a885b8fde6cc12f7ee23a2103b8b0f3d8e399c771e7e64216ff5c0d05ee`)
+each give exit 1 at 49/1/0 over the six classes, failing exactly `HostFrameDrawsEachPlayersOwnViewAndHud`
+(`SplitScreenViewTests` 19/1/0), and both restore to 50/0/0, exit 0. The mutant hashes differ from the
+table above only because `MenuFlow.cs` has moved on between the two bases. The full Assets and Gpu
+suites were not re-run in this pass.
+
 ## Open
 
 - **What of the split camera is retail and what is still the port's approximation.** Retail, per view: the

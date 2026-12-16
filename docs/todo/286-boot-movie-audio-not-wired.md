@@ -42,6 +42,58 @@ in PR #76: "video has no sound".
   samples inside `gMovieAudioChunkPush` / `gMovieAudioChunkPushSplit`, and which voice/channel slot
   of `src/FutureCop.Audio` a movie stream would feed.
 
+## Status
+
+Open — awaiting Kai's live listening check of the boot sequence (`EA_LOGO.FSV` then
+`MOVIES/INTRO.WVE`) in `FcMainMenu`. Mixer streaming (bounded `0x3C00`-byte SPU voice 22/23 rings,
+continuous ADPCM decode, retail `gScaleMovieAudioClock` pacing), launcher `pw-play` device output
+(`BootMovieAudio`), production boot-path mixer delivery regression (19 / 210 chunks), and mutation
+proof are implemented and green.
+
+## Implementation
+
+- `SoundMixer` (`src/FutureCop.Audio/SoundMixer.cs`) now owns the dedicated movie SPU voice pair
+  (voices 22 and 23, masks `0x400000` / `0x800000`, mode-4 pitch `0x800` = 22050 Hz, common volume
+  `0x3FFF`, per-channel volume `VoiceVolumeBase * 127` matching `gPlayVideoFile.c:231-239`,
+  `gInitMovieAudio.c:62-95`, `gMovieAudioSetVoiceAttrs.c:80-98`, `gMovieSetAudioMode.c:30-33`).
+  - Dual bounded `0x3C00`-byte ADPCM ring buffers with backpressure and wraparound copy
+    (`gMovieAudioChunkPush.c:39-108`, `gMovieAudioChunkPushSplit.c:35-69`) feed `0x300`-byte
+    transfer blocks (`gMovieAudioStart.c:51-84`, `gUploadMovieAudioBlock.c:47-73`,
+    `gStepMovieAudioSecondChannelTransfer.c:35-47`, `gServiceMovieAudioIrq.c:79-112`) into persistent
+    per-channel `PsAdpcmState` predictors, mixed directly in `SoundMixer.MixAdditive` / `MixInto`
+    with silent fallback on underrun and key-off teardown (`gHaltMovieAudioStream.c:38-44`,
+    `gShutdownMovieAudio.c:57-78`) via `IMovieAudioClock.StopAudio()` in `WveMoviePlayer.Play`.
+  - `SoundMixer.ScaleMovieAudioClock` ports `gScaleMovieAudioClock.c:47-75` (mode 0 pitch `0x800`:
+    `bytes * 0x14D0 / 0x1117` = `5328 / 4375`, mode 0 other pitch `0x6D440 / 0x82BA3`, mode 1
+    `0x40 / 0x3F`). `SoundMixerMovieClock` (`SoundMixer.CreateMovieAudioClock`) implements
+    `IMovieAudioClock` on the reusable `WveMoviePlayer` seam so mission/attract `.wve` clips reuse
+    it directly; `Read()` advances strictly from audio frames consumed by `SoundMixer.MixAdditive`
+    (`gMovieAudioClockRead.c:36-39`, `gMovieAudioClockEnable.c:35-45`), never from a host timer.
+- `MovieAudioChunk` (`src/FutureCop.Audio/MovieAudioChunk.cs`) adds a `ReadOnlySpan<byte>` unpack
+  overload for zero-copy chunk ingestion; `WveMoviePlayer` (`src/FutureCop.Assets/WveMoviePlayer.cs`)
+  calls `IMovieAudioClock.StopAudio()` in `finally` on completion or skip abort.
+- `tools/FcMainMenu/Program.cs` replaces the boot `StopwatchMovieClock` with `BootMovieAudio` (using
+  `SoundMixer(22050)` + `pw-play --raw --rate 22050 --channels 2 --format s16 --latency 40ms -` +
+  `LinuxAudioPipe.TryLimit`, the same output path as `MenuAudio` and `LevelAudio`, with
+  `StopwatchMovieClock` retained only as a fallback when `pw-play` cannot start) and passes
+  `bootAudio.Clock` to `BootMovieSequence.Run`.
+- Measured retail boot counts (`tests/FutureCop.Assets.Tests/MovieAudioTests.cs`,
+  `BootProductionPathDeliversRetailChunksToSoundMixerAndPacesDeadlinesFromAudioClock`):
+  - `EA_LOGO.FSV`: 19 chunks (18 `au00`, 1 `au01`, 63,072 ADPCM bytes/ch = 110,376 PCM samples/ch,
+    5.006 s at 22050 Hz, 76,810 scaled ticks vs 75,776 last-frame deadline across 75 frames) delivered
+    to `SoundMixer` with nonzero stereo PCM on both channels.
+  - `MOVIES/INTRO.WVE`: 210 chunks (209 `au00`, 1 `au01`, 704,640 ADPCM bytes/ch = 1,233,120 PCM
+    samples/ch, 55.924 s at 22050 Hz, 858,130 scaled ticks vs 857,088 last-frame deadline across 838
+    frames) delivered to `SoundMixer` with nonzero stereo PCM on both channels (229 chunks total).
+  - Additional regressions pin audio-clock independence from wall time (`SoundMixerAudioClockTracksMixedAudioFramesNotHostStopwatch`)
+    and `0x3C00` ring wraparound + continuous predictor + left/right voice separation on ordinary
+    `ad20` chunks (`SoundMixerWrapsBoundedRingPreservesPredictorsAndSeparatesStereoVoices`).
+  - Mutation proof: disabling `SoundMixer.PushMovieSplitAudioChunk` turned
+    `BootProductionPathDeliversRetailChunksToSoundMixerAndPacesDeadlinesFromAudioClock` RED
+    (`Expected: [19, 210], Actual: [0, 0]`, Failed: 1 / Passed: 8 / Skipped: 0); byte-identical
+    restore (`sha256` `511fbe9152ee0dab550388cbd3553b118ace07f263bfe8a9dddfe2350df4ccc4`) and rebuild
+    restored GREEN (`MovieAudioTests` 9/9, `BootIntroMovieTests` 5/5, `FcMainMenu` 0 warnings / 0 errors).
+
 ## Task
 
 Deliver the movie audio stream for the boot path: decode the pushed chunks and play them through the

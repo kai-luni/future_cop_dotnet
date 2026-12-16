@@ -125,6 +125,16 @@ closed by a regression that starts the co-operative Crime War level through the 
 measures the open gate on that level (see `## Implementation`). Every code and evidence bullet is
 settled; only Kai's in-game playtest of that level remains (`## Open`).
 
+Re-verified 2026-12-16 at base `9508d38`: filter
+`--filter "FullyQualifiedName~MechContactTests|FullyQualifiedName~RivalContactCrimeWarReachabilityTests|FullyQualifiedName~CrimeWarEntryTests"`
+gives 78 passed / 0 failed / 0 skipped, exit 0 (the mirror-only filter with `GaugeEdgeCueTests`: 75 / 0 /
+0). Mutations: `LevelScene.cs:596` `session.Split != 0` -> `true` 2 failed / 76 passed; the mirror block
+of `PlayerUnit.ApplyHit` deleted 5 failed / 73 passed; `SharedGaugesBlocked: false` -> `true` 8 failed /
+67 passed on the 75-test filter (7 / 71 on the 78-test one). Each file was restored under git
+(`sha256sum` `src/FutureCop.View/LevelScene.cs` = `6b822bb2...25c8bc8`, `src/FutureCop.Game/PlayerUnit.cs`
+= `76adfa23...d43169bf` before and after), rebuilt and re-run green (78 / 0 / 0). Code acceptance holds;
+only Kai's in-game playtest remains.
+
 ## Implementation
 
 - Package 1217 (superseded by the package 1218 entry below): decided from the C and the port wiring

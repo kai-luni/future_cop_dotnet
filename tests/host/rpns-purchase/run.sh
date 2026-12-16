@@ -1,12 +1,15 @@
 #!/bin/bash
 # Run unchanged PS1 C func_80069D68 (80069D68.c) with gcc 2.7.2 and qemu-mipsel
-# against the shared CONFT.MIS purchase script golden vectors.
+# against the shared CONFT.MIS purchase script golden vectors, followed by every per-todo
+# synthetic corpus tests/golden/rpns-extra-*.vectors in name order. Todos add their own
+# rpns-extra-NN.vectors file instead of editing this script or the purchase corpus.
 #
 # qemu-mipsel cannot map guest addresses >= 0x80000000. 80069D68.c references all
 # globals via extern __asm__("D_800...") symbols, so --defsym relocates the entire
 # PS1 RAM window by -0x70000000 into .retailram at 0x10010000 with zero literal
 # rewrites needed (verified by objdump check below).
 set -euo pipefail
+export LC_ALL=C
 HERE="$(cd "$(dirname "$0")" && pwd)"
 DOTNET="$(cd "$HERE/../../.." && pwd)"
 DECOMP="${DECOMP:-$HOME/git/future-cop-lapd-ps1}"
@@ -41,5 +44,13 @@ for s in $(mipsel-linux-gnu-nm -u "$OUT/original.o" "$OUT/harness.o" | awk '{pri
 done
 mipsel-linux-gnu-ld -static -e __start --section-start=.retailram=0x10010000 $DEFS \
     -o "$OUT/rpns_purchase" "$OUT/crt0.o" "$OUT/harness.o" "$OUT/original.o" "$OUT/ram.o"
-"$QEMU" "$OUT/rpns_purchase" < "$DOTNET/tests/golden/rpns-purchase.vectors"
+# stdin corpus: the disc purchase rows first, then each per-todo synthetic rows file in name order
+# (same line format, LC_ALL=C glob order).
+VECTORS=("$DOTNET/tests/golden/rpns-purchase.vectors")
+for f in "$DOTNET"/tests/golden/rpns-extra-*.vectors; do
+    [ -e "$f" ] || continue
+    VECTORS+=("$f")
+done
+cat "${VECTORS[@]}" > "$OUT/stdin.vectors"
+"$QEMU" "$OUT/rpns_purchase" < "$OUT/stdin.vectors"
 printf 'rpns-purchase: shared vectors PASS (unchanged C, qemu-mipsel)\n'
