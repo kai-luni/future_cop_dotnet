@@ -23,7 +23,13 @@ if (window == null) { Console.Error.WriteLine("Cannot open X11 display."); retur
 // above the archive's CW directory (BootMovieSequence.DiscFilesDirectory).
 string? discFiles = labels.UnavailablePath == null ? BootMovieSequence.DiscFilesDirectory(labels.ArchivePath) : null;
 if (discFiles != null && Directory.Exists(discFiles))
-    BootMovieSequence.Run(discFiles, new WindowMovieSink(window), new StopwatchMovieClock());
+{
+    Console.WriteLine("Boot movie: Escape, Enter, Space or X skips the running movie.");
+    // A key press reports the watched Cross bit (gMovieStreamDemux.c:102-113), so the demux aborts
+    // the running movie the way retail does; the next movie of the sequence starts fresh.
+    BootMovieSequence.Run(discFiles, new WindowMovieSink(window), new StopwatchMovieClock(),
+        BootMovieSequence.SkipPadPoll(window.TakeSkipKeyPress));
+}
 MenuAudio? audio = launch.AudioArchivePath != null ? MenuAudio.TryStart(launch.AudioArchivePath) : null;
 SoundMixer? frontEndMixer = audio?.Mixer;
 // The one-player hub's options row drives the three volume words and the preview voice of this
@@ -343,6 +349,34 @@ sealed class MenuWindow : IDisposable
     private int outWidth, outHeight;
     private bool _needsRedraw;
     private bool _sizeDirty = true;
+    private static readonly int KeyCodeOffset = IntPtr.Size == 8 ? 84 : 48;
+
+    /// <summary>
+    /// Drains the pending X events once during the blocking boot playback and reports whether a skip
+    /// key was pressed: Escape (9), Return (36), KpEnter (104), Space (65) or X (53, the port's Cross
+    /// key, MenuFlow.cs:1078). The menu loop (Pump) does not run until the movie ends, so these events
+    /// would otherwise stay queued; a resize or expose seen here is remembered for the first menu
+    /// frame.
+    /// </summary>
+    public bool TakeSkipKeyPress()
+    {
+        const uint KeyEscape = 9, KeyEnter = 36, KeyX = 53, KeySpace = 65, KeyKpEnter = 104;
+        bool skip = false;
+        while (XPending(display) > 0)
+        {
+            XNextEvent(display, ev);
+            switch (BitConverter.ToInt32(ev))
+            {
+                case 2:
+                    uint key = BitConverter.ToUInt32(ev, KeyCodeOffset);
+                    if (key is KeyEscape or KeyEnter or KeyKpEnter or KeySpace or KeyX) skip = true;
+                    break;
+                case 12: _needsRedraw = true; break;
+                case 22: _needsRedraw = true; _sizeDirty = true; break;
+            }
+        }
+        return skip;
+    }
 
     /// <summary>
     /// True once after a resize or expose, so the caller knows it must repaint at the new size.
@@ -405,7 +439,7 @@ sealed class MenuWindow : IDisposable
         return window;
     }
     public bool Pump(MenuFlow flow) {
-        int keyOffset = IntPtr.Size == 8 ? 84 : 48;
+        int keyOffset = KeyCodeOffset;
         int timeOffset = IntPtr.Size == 8 ? 56 : 28;
         while (XPending(display) > 0) {
             XNextEvent(display, ev);

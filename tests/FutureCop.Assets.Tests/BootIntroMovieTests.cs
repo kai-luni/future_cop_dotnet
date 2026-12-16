@@ -146,6 +146,46 @@ public class BootIntroMovieTests
         }
     }
 
+    [Fact]
+    public void SkipPadPollReportsTheCrossBitOnPortZeroOnly()
+    {
+        // gMovieStreamDemux.c:102-103 polls both ports; the Cross bit 0x80000 (inside the 0x40080000
+        // mask) ends the stream at :107-112. Only port 0 carries the launcher's skip key, and the
+        // key state is read once per poll, not once per port.
+        int asked = 0;
+        Func<int, uint> held = BootMovieSequence.SkipPadPoll(() => { asked++; return true; });
+        Assert.Equal(0x80000u, held(0));
+        Assert.Equal(0u, held(1));
+        Assert.Equal(1, asked);
+        Func<int, uint> released = BootMovieSequence.SkipPadPoll(() => false);
+        Assert.Equal(0u, released(0));
+        Assert.Equal(0u, released(1));
+        Assert.Equal(0x80000u, BootMovieSequence.SkipPadWord);
+    }
+
+    [RetailFact]
+    public void SkipPressAbortsTheCurrentBootMovieAndLeavesTheNextOneIntact()
+    {
+        string disc = LevelTerrainTests.FindDisc()!;
+        var clock = new VirtualClock();
+        var sink = new RecordingSink(clock);
+        // A single Cross press at the 20th poll: the demux ends EA_LOGO.FSV (gMovieStreamDemux.c:106-112)
+        // because the chunk count is already past four, and gOpenVideoLayer.c:100 clears the flag for
+        // the intro's own layer open, so only the running movie is skipped.
+        int polled = 0;
+        BootMovieReport report = BootMovieSequence.Run(disc, sink, clock,
+            BootMovieSequence.SkipPadPoll(() => ++polled == 20));
+
+        Assert.Equal(2, report.Playbacks.Count);
+        Assert.Equal(WveDemuxResult.Aborted, report.Playbacks[0].Result);
+        Assert.Equal(13, report.Playbacks[0].FramesPresented);
+        Assert.Equal(WveDemuxResult.Complete, report.Playbacks[1].Result);
+        Assert.Equal(838, report.Playbacks[1].FramesPresented);
+        Assert.Equal(13 + 838, sink.Frames.Count);
+        // The presented logo frames keep the retail deadline (func_80086F58: index << 10).
+        for (int i = 0; i < 13; i++) Assert.Equal(unchecked((uint)i << 10), sink.Frames[i].Clock);
+    }
+
     private static string Sha(int[] values)
     {
         var bytes = new byte[values.Length * 4];
