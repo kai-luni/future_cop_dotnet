@@ -1,0 +1,45 @@
+## Problem
+
+The boot intro movie plays silently. Reported by Kai, 2026-12-16, after the boot movie was delivered
+in PR #76: "video has no sound".
+
+## Evidence
+
+- Port: the demux routes the movie audio chunks (`Ad10`/`Ad11`/`ad10`/`ad11`/`ad20`/`ad21` ->
+  `Audio`, `au00`/`au01` -> `SplitAudio`, `src/FutureCop.Assets/WveDemux.cs:83-89`) into
+  `PlaybackSink.Audio` / `SplitAudio`, which only count them
+  (`src/FutureCop.Assets/WveMoviePlayer.cs:179,181`; comment at `:176-178`), and
+  `AudioStart` / `ClockEnable` are no-ops (`:183,185`). `git grep -n "Wve\|MovieAudioChunk"`
+  in `src/FutureCop.Audio` returns nothing: no mixer path takes a movie stream.
+- Port count already pinned: `tests/FutureCop.Assets.Tests/BootIntroMovieTests.cs:104-105` asserts
+  19 audio chunks for `EA_LOGO.FSV` and 210 for `MOVIES/INTRO.WVE`.
+- Retail: `gMovieStreamDemux.c:164` `gMovieAudioChunkPush(data)` (`func_80086FE4`,
+  `src/game/video-mdec-movies/gMovieAudioChunkPush.c:37`), `:169` `gMovieAudioChunkPushSplit(data)`
+  (`func_80087430`, `src/game/platform/gMovieAudioChunkPushSplit.c:33`), `:179` `gMovieAudioStart()`
+  (`func_80086DB4`, `src/game/platform/gMovieAudioStart.c:49`) at frame chunk index 1, and the frame
+  pacing `:185-187` spins on `gMovieAudioClockRead()` (`func_80086F44`,
+  `src/game/video-mdec-movies/gMovieAudioClockRead.c:34`). The SPU IRQ callback
+  `func_80086D74` (`gAdvanceMovieAudioCounters`, `src/game/boot-frontend/gAdvanceMovieAudioCounters.c:10`)
+  advances the movie audio state; `gInitMovieAudio` (`func_80087824`, referenced in
+  `WveMoviePlayer.cs:8-9` from `gInitMovieAudio.c:75,84`) sets the SPU buffers and voice attributes.
+- Disc: `EA_LOGO.FSV` (771 144 bytes, 19 audio chunks), `MOVIES/INTRO.WVE` (11 954 388 bytes,
+  210 audio chunks).
+- Not yet pinned: the SPU ring-buffer layout and voice attributes the movie chunks use
+  (`gMovieAudioSetVoiceAttrs`, `func_80086C74`), what `gAdvanceMovieAudioCounters` does to the clock
+  word, and which voice/channel slot of `src/FutureCop.Audio` a movie stream would feed.
+
+## Task
+
+Deliver the movie audio stream for the boot path: decode the pushed chunks and play them through the
+existing SPU mixer (`src/FutureCop.Audio`), and pace the frames off that same audio clock instead of
+the host `StopwatchMovieClock` (`tools/FcMainMenu/Program.cs:26`). The transport must be the one
+`WveMoviePlayer` exposes so mission/attract `.wve` clips can reuse it without rework. Boot movie
+skipping (todo 288) and live rescaling (todo 287) are separate entries.
+
+## Acceptance
+
+- The boot movie is audible with the retail chunk timing; the mixer receives the same chunk counts
+  the player already reports (19 / 210) and the frame deadlines follow the audio clock.
+- A regression test on the production boot path covering the audio delivery (chunk -> mixer) with a
+  mutation proof (delivery arm disabled -> RED, restored byte-identically, rebuilt green).
+- Kai's listening check of the boot sequence.
