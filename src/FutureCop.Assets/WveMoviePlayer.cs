@@ -20,6 +20,19 @@ public interface IMovieClock
     void Reset();
 }
 
+/// <summary>
+/// Optional movie-audio transport sharing the player's clock. Chunks retain their original headers;
+/// callbacks correspond to the two retail push routines. An implementation must provide clock
+/// progress independently of the player (including while it waits for a frame deadline).
+/// </summary>
+public interface IMovieAudioClock : IMovieClock
+{
+    void PushAudio(ReadOnlyMemory<byte> chunk);
+    void PushSplitAudio(ReadOnlyMemory<byte> chunk);
+    void StartAudio();
+    void EnableClock();
+}
+
 /// <summary>Wall-clock implementation of <see cref="IMovieClock"/> at the retail 25600 Hz tick rate.</summary>
 public sealed class StopwatchMovieClock : IMovieClock
 {
@@ -102,9 +115,9 @@ public sealed class WveMoviePlayer
     }
 
     /// <summary>
-    /// Plays the movie through the demux loop: VLC0 rebuilds the tables, audio chunks are counted
-    /// (SPU delivery is not ported, see docs/todo/276), MDEC/MDC2 chunks are decoded, held until the
-    /// audio clock reaches the frame deadline and then presented (gMovieStreamDemux.c:172-189).
+    /// Plays the movie through the demux loop: VLC0 rebuilds the tables, audio chunks are passed to
+    /// an <see cref="IMovieAudioClock"/> when supplied (otherwise only counted), and MDEC/MDC2 chunks
+    /// are decoded, held until the clock reaches the frame deadline and then presented.
     /// </summary>
     /// <param name="clock">Audio clock / vsync wait pair; reset at the start like gInitMovieAudio.</param>
     /// <param name="present">Present callback for each decoded frame (gMoviePresentFrame func_80085914).</param>
@@ -173,16 +186,23 @@ public sealed class WveMoviePlayer
             VlcChunks++;
         }
 
-        // gMovieAudioChunkPush (func_80086FE4) / gMovieAudioChunkPushSplit (func_80087430) push the
-        // compressed SPU audio stream; the SPU mixer of src/FutureCop.Audio does not take movie
-        // streams yet, so the chunks are counted and not decoded (docs/todo/276 ## Open).
-        public void Audio(ReadOnlyMemory<byte> data, int offset) => AudioChunks++;
+        // gMovieStreamDemux.c:164,169,179-183: hand the complete chunk to its matching push
+        // routine and key the stream at frame index 1. The clock and transport are the same object.
+        public void Audio(ReadOnlyMemory<byte> data, int offset)
+        {
+            (_clock as IMovieAudioClock)?.PushAudio(data);
+            AudioChunks++;
+        }
 
-        public void SplitAudio(ReadOnlyMemory<byte> data, int offset) => AudioChunks++;
+        public void SplitAudio(ReadOnlyMemory<byte> data, int offset)
+        {
+            (_clock as IMovieAudioClock)?.PushSplitAudio(data);
+            AudioChunks++;
+        }
 
-        public void AudioStart() { } // gMovieAudioStart (func_80086DB4): triple-buffer reset at chunk 1.
+        public void AudioStart() => (_clock as IMovieAudioClock)?.StartAudio();
 
-        public void ClockEnable() { } // gMovieAudioClockEnable (func_80086F1C).
+        public void ClockEnable() => (_clock as IMovieAudioClock)?.EnableClock();
 
         public uint Deadline(uint index) => WveMoviePlayer.FrameDeadline(index, _strideWord);
 
