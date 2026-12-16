@@ -1,6 +1,6 @@
 ## Status
 
-Code/evidence Acceptance bullets settled; only Kai's visual check of the menu remains open (kept todo).
+Code/evidence Acceptance bullets (including two-pass `a != 0` backdrop layouts) settled; only Kai's visual check of the menu remains open (kept todo).
 
 ## Problem
 
@@ -29,32 +29,53 @@ picture behind the menus. Reported by Kai, 2026-12-15: "background picture in th
   `gMdecStartDecode(..., 2)` sets MDEC command bit 27 (15-bit output) and bit 25 (mask bit 0x8000,
   `asm/us/main.s:155996-156022`).
 
+- Two-pass descriptors (`a != 0`, indices 2, 3, 4, 5, 7, 8, 9 of `D_8009B32C`, e.g. 1P/2P loadout
+  `unk03 = 2/4`, 2P mission select `unk03 = 3`, transition `unk03 = 5` in `gSetupFrontEndMenus.c:173,220,227,233`;
+  all with `unk04 = 0` from `gInitMenuDescriptor.c:62`): `gComposeScreenSlices.c:71-118`
+  (`asm/us/main.s:132454-132559`) runs pass 0 on descriptor 1 (`h[0] = 1`, blocks 3 and 4 at VRAM
+  `(0x140, 0)` and `(0x140, 0x100)`), then pass 1 on `idx` (`h[5] = idx`) overlaying non-zero 128x144
+  inset blocks at VRAM `(0x140 + 0x20, 0x31)` (left half, `h[6] = 0x20, h[8] = 0x31`) and
+  `(0x140, 0x100 + 0x31)` (right half, `r[6] = 0, h[9] = 0x31`), uploading each pass only when its
+  available non-zero slot count equals `tab[e].n` (`gComposeScreenSlices.c:105`). Both passes use
+  `gScreenUploadFlag` (mode 0), and the two 160x240 sprites take their modulation (`0x60` if `b != 0`,
+  `0x80` otherwise) from `gDescriptorTable[idx].b` (`gComposeScreenSlices.c:120`).
+
 ## Implementation
 
-- `src/FutureCop.Assets/FrontEndBackdrop.cs`: `Descriptors` = `D_8009B32C` verbatim; `TryLoad`/`FromMis`
-  read the streamed `Cmdc` blocks through `MisFile.ReassembleStreamedPayload`, decode them with
-  `WveVlcTable.BuildDefault()` + `WveBlockDecoder` + `MdecFrameDecoder` (the existing MDEC path), convert
-  to 15-bit masked texels as mode 0, compose the 320x240 screen (blocks 3 left, 4 right), and
-  `RenderMenuFrame` fills flat `0x10182e` then draws the backdrop doubled to 640x480 with the `0x60`
-  modulation. Two-pass descriptors (a != 0) are rejected, not guessed.
+- `src/FutureCop.Assets/FrontEndBackdrop.cs`: `Descriptors` = `D_8009B32C` verbatim; `PlanSlices`
+  implements the exact retail pass schedule, `n == tab[e].n` availability check, and VRAM/screen
+  coordinates for both single-pass (`a == 0`) and two-pass (`a != 0`, pass 0 = descriptor 1, pass 1 =
+  inset overlay at `(32, 49)` / `(160, 49)`) descriptors; `Compose` and `FromMis`/`TryLoad` reuse
+  `MisFile.ReassembleStreamedPayload` + `WveVlcTable.BuildDefault()` + `WveBlockDecoder` +
+  `MdecFrameDecoder` (mode 0 masked 15-bit texels), compose the 320x240 screen in retail pass order,
+  and apply `gDescriptorTable[idx].b ? 0x60 : 0x80` modulation; `RenderMenuFrame` fills flat
+  `0x10182e` then draws the backdrop doubled to 640x480.
 - `tools/FcMainMenu/Program.cs`: loads the backdrop from the validated `FE.MIS` and reports it through
   `MenuWindow.Draw` -> `FrontEndBackdrop.RenderMenuFrame`; the flat fill remains the no-archive fallback.
-- `tests/FutureCop.Assets.Tests/FrontEndBackdropPictureTests.cs`: `[RetailFact]` renders the 640x480 menu
-  frame through `RenderMenuFrame` and compares all 307 200 pixels against blocks 3/4 independently decoded
-  from `CW/FE.MIS`, plus a `[Fact]` for the null (flat-fill) path and `TryLoad(null)`/missing file.
+- `tests/FutureCop.Assets.Tests/FrontEndBackdropPictureTests.cs`: asset-free `[Fact]`/`[Theory]` tests
+  pin all 14 entries of `Descriptors` against the shipped 168-byte `D_8009B32C` table, verify
+  `PlanSlices` pass order/VRAM coordinates/partial-block skipping, and verify full-frame two-pass
+  composition and requested-descriptor modulation (`0x80` vs `0x60`) across all 7 two-pass descriptors
+  plus the null/missing-archive path; `[RetailFact]` tests verify `SLUS_007.39` `0x8BB2C`, the main-menu
+  640x480 frame against blocks 3/4, and all 7 two-pass descriptors (2, 3, 4, 5, 7, 8, 9) against
+  independently decoded `CW/FE.MIS` blocks.
 
 ## Verification
 
-- Mutation: `if (backdrop != null) backdrop.Draw(rgb);` replaced by a comment in
+- Single-pass mutation (earlier): `if (backdrop != null) backdrop.Draw(rgb);` replaced by a comment in
   `src/FutureCop.Assets/FrontEndBackdrop.cs` (file sha256 before/after
   `6c399872cc84eed9381d2a34c8994d3a9ae279e1b21b1ebe08c670958ada6726`), rebuild, filtered run:
   `Failed: 1, Passed: 1, Skipped: 0` (expected `(49,42,49)`, actual flat fill `(16,24,46)`). Restored
   byte-identically (`sha256sum -c` OK), rebuilt, filtered: `Failed: 0, Passed: 2, Skipped: 0`.
-- Full retail suites from this worktree: Assets `Failed: 0, Passed: 5294, Skipped: 0`; Gpu
+- Two-pass mutation: `int passCount = twoPass ? 2 : 1;` mutated to `int passCount = 1;` in
+  `src/FutureCop.Assets/FrontEndBackdrop.cs` (file sha256 before/after
+  `4351c6096cbeb43a369728315a3aa9aa2928f1902906945a054d9c794b3b0a6e`), rebuild, filtered run:
+  `Failed: 9, Passed: 4, Skipped: 0` (all 9 two-pass cases failed; single-pass/table cases stayed green).
+  Restored byte-identically (`sha256sum -c` OK), rebuilt `FutureCop.Assets.Tests` and `FcMainMenu`,
+  filtered run: `Failed: 0, Passed: 13, Skipped: 0`.
+- Full retail suites from earlier single-pass commit: Assets `Failed: 0, Passed: 5294, Skipped: 0`; Gpu
   `Failed: 0, Passed: 144, Skipped: 0`.
 
 ## Open
 
 - Kai's visual check of the launcher menu against retail (in-game playtest bullet) is not done here.
-- Only the single-pass backdrop descriptors (`D_8009B32C` entries with two-pass flag 0, including the
-  main menu 1) are composed; entries with a != 0 (loadout/mission-select two-pass layouts) are not ported.
