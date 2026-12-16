@@ -88,6 +88,12 @@ public sealed class Vram
     /// Samples a raw 16-bit ABGR1555 texel from VRAM using packed <paramref name="tpage"/> and
     /// <paramref name="clut"/> words at page-local coordinates (<paramref name="u"/>, <paramref name="v"/>).
     /// </summary>
+    /// <remarks>
+    /// Texel and CLUT fetches wrap at the VRAM edges (x modulo 1024, y modulo 512) like the PS1 GPU's
+    /// VRAM addressing, so a page in the last columns (for example tpage x = 960) samples column 0
+    /// past x = 1023 instead of faulting. Retail-drawn texels never reach the edge; the GPU texture
+    /// cache decodes whole 256x256 pages and therefore does.
+    /// </remarks>
     public ushort SampleRaw(ushort tpage, ushort clut, int u, int v)
     {
         var (pageX, pageY, depthBits) = DecodeTpage(tpage);
@@ -99,21 +105,23 @@ public sealed class Vram
             case 0: // 4-bit CLUT
             {
                 var (clutX, clutY) = DecodeClut(clut);
-                ushort cell = ReadCell(pageX + (tx >> 2), pageY + ty);
+                ushort cell = ReadWrapped(pageX + (tx >> 2), pageY + ty);
                 int index = (cell >> ((tx & 3) * 4)) & 0x0F;
-                return ReadCell(clutX + index, clutY);
+                return ReadWrapped(clutX + index, clutY);
             }
             case 1: // 8-bit CLUT
             {
                 var (clutX, clutY) = DecodeClut(clut);
-                ushort cell = ReadCell(pageX + (tx >> 1), pageY + ty);
+                ushort cell = ReadWrapped(pageX + (tx >> 1), pageY + ty);
                 int index = (cell >> ((tx & 1) * 8)) & 0xFF;
-                return ReadCell(clutX + index, clutY);
+                return ReadWrapped(clutX + index, clutY);
             }
             default: // 15-bit direct (2 or 3)
-                return ReadCell(pageX + tx, pageY + ty);
+                return ReadWrapped(pageX + tx, pageY + ty);
         }
     }
+
+    private ushort ReadWrapped(int x, int y) => _cells[(y & (Height - 1)) * Width + (x & (Width - 1))];
 
     /// <summary>Expands a 16-bit PS1 ABGR1555 colour to 8-bit RGB plus transparency flag (0x0000 = transparent).</summary>
     public static (byte R, byte G, byte B, bool Transparent) Abgr1555ToRgb(ushort raw)

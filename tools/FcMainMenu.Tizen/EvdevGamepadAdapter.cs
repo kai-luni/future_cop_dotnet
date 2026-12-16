@@ -71,6 +71,8 @@ public sealed class EvdevGamepadAdapter : IDisposable
     private bool _loggedNoDevice;
     private long _lastDiscoveryTicks;
     private int _currentScore;
+    private bool _grabbed;
+    private bool _loggedGrabFailure;
 
     public EvdevGamepadAdapter(
         IEvdevSystem system,
@@ -91,6 +93,14 @@ public sealed class EvdevGamepadAdapter : IDisposable
 
     public GamepadSnapshot Current { get; private set; }
     public bool HasFocus => _hasFocus;
+
+    /// <summary>
+    /// True while the open controller is grabbed (EVIOCGRAB). The adapter grabs a strong candidate
+    /// while the window has focus so Samsung's gamepad-service cannot turn controller buttons into TV
+    /// functions, and releases it on focus loss so the controller works in the TV's own UI again.
+    /// Weak candidates such as the TV's internal key devices are never grabbed.
+    /// </summary>
+    public bool IsGrabbed => _grabbed;
 
     /// <summary>
     /// True once the currently open fd has delivered at least one committed (SYN_REPORT) EV_KEY event for
@@ -139,6 +149,7 @@ public sealed class EvdevGamepadAdapter : IDisposable
 
         if (!gained)
         {
+            SetGrab(false);
             NeutralizeState(keepConnectionMetadata: _fd >= 0);
             return;
         }
@@ -160,7 +171,28 @@ public sealed class EvdevGamepadAdapter : IDisposable
         _discardBytes = 0;
         _stagedGenuineControl = false;
         if (!ResyncFromKernel(publish: true, ref ignored))
+        {
             Disconnect(ref ignored, "focus-regain kernel resync failed");
+            return;
+        }
+        SetGrab(true);
+    }
+
+    private void SetGrab(bool grab)
+    {
+        if (_fd < 0) return;
+        if (_currentScore < StrongCandidateScore) grab = false;
+        if (grab == _grabbed) return;
+        if (_system.TrySetGrab(_fd, grab, out int errno))
+        {
+            _grabbed = grab;
+            _log?.Invoke(grab ? "evdev grabbed (TV gamepad-service bypassed)" : "evdev grab released");
+        }
+        else if (!_loggedGrabFailure)
+        {
+            _loggedGrabFailure = true;
+            _log?.Invoke($"evdev grab {(grab ? "request" : "release")} failed errno={errno}");
+        }
     }
 
     public void Dispose()
@@ -267,6 +299,7 @@ public sealed class EvdevGamepadAdapter : IDisposable
                 NeutralizeState(keepConnectionMetadata: true);
 
             LogDiscoveredDevice(profile);
+            if (_hasFocus) SetGrab(true);
         }
         finally
         {
@@ -556,6 +589,7 @@ public sealed class EvdevGamepadAdapter : IDisposable
         string? path = _profile?.Capabilities.DevicePath;
         _profile = null;
         _currentScore = 0;
+        _grabbed = false; // closing the fd drops the kernel grab
         _bufferedBytes = 0;
         _droppingUntilSync = false;
         _discardBufferedAfterResync = false;

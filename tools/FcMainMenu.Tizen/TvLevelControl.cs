@@ -49,6 +49,12 @@ public sealed class TvLevelControl
     // still hold the same key.
     private readonly HashSet<uint> _remoteDown = new();
     private readonly HashSet<uint> _translatedDown = new();
+    // Native menu navigation while the controller is grabbed (gamepad-service then sends no keys).
+    private const PadButtons MenuConfirmMask = PadButtons.Cross | PadButtons.Triangle | PadButtons.Start;
+    private const double MenuRepeatDelaySeconds = 0.4, MenuRepeatIntervalSeconds = 0.12;
+    private PadButtons _menuHeld;
+    private long _menuRepeatAt;
+    private TvKeyAction _pendingMenuAction;
 
     /// <param name="clock">Monotonic timestamp source; default <see cref="Stopwatch.GetTimestamp"/>.</param>
     /// <param name="frequency">Timestamp units per second; default <see cref="Stopwatch.Frequency"/>.</param>
@@ -174,6 +180,8 @@ public sealed class TvLevelControl
         {
             _tickedScene = null;
             _suppressedNativeButtons = PadButtons.None;
+            NavigateMenuNatively(gamepadPoll.Snapshot.Buttons, now);
+            if (Flow.Screen == MenuScreen.Scene) return true;
             // One front-end frame of the interactive screen loop (func_80027EE4,
             // gRunInteractiveScreenLoop.c:57-59): the host steps the front-end mixer with the delta
             // MenuFlow raises here, so menu voices decay like retail's func_800462D0.
@@ -193,6 +201,68 @@ public sealed class TvLevelControl
         }
         return true;
     }
+
+    /// <summary>
+    /// Returns and clears what the window has to do after native menu navigation in the last ticks
+    /// (<see cref="TvKeyAction.Present"/> when a menu changed, like a remote key press).
+    /// </summary>
+    public TvKeyAction TakeMenuAction()
+    {
+        var action = _pendingMenuAction;
+        _pendingMenuAction = TvKeyAction.None;
+        return action;
+    }
+
+    /// <summary>
+    /// While the controller is grabbed, Samsung's gamepad-service delivers no keys, so the menus read
+    /// the controller directly: D-pad = arrows (repeating while held), Cross/Triangle/Start = OK.
+    /// There is deliberately no controller Back; the TV remote steps back and quits.
+    /// </summary>
+    private void NavigateMenuNatively(PadButtons buttons, long now)
+    {
+        if (_gamepad is not { IsGrabbed: true })
+        {
+            _menuHeld = PadButtons.None;
+            return;
+        }
+        // Every confirm button acts as OK (Return); held state is tracked on the normalized buttons.
+        PadButtons held = (buttons & DpadMask) | ((buttons & MenuConfirmMask) != 0 ? PadButtons.Cross : PadButtons.None);
+        PadButtons pressed = held & ~_menuHeld;
+        PadButtons released = _menuHeld & ~held;
+        _menuHeld = held;
+
+        foreach (var (button, name) in MenuKeys)
+            if ((released & button) != 0) Flow.HandleKeyRelease(MenuFlow.KeyFromTizen(name, 0));
+
+        if ((pressed & DpadMask) != 0)
+            _menuRepeatAt = now + (long)(MenuRepeatDelaySeconds * _frequency);
+        else if ((held & DpadMask) != 0 && now >= _menuRepeatAt)
+        {
+            pressed |= held & DpadMask;
+            _menuRepeatAt = now + (long)(MenuRepeatIntervalSeconds * _frequency);
+        }
+
+        foreach (var (button, name) in MenuKeys)
+        {
+            if ((pressed & button) == 0 || Flow.Screen == MenuScreen.Scene) continue;
+            Flow.HandleKey(MenuFlow.KeyFromTizen(name, 0));
+            _pendingMenuAction = TvKeyAction.Present;
+            if (Flow.Screen != MenuScreen.Loadout || Flow.LastLoadError is not null)
+                _hasGraphicsFault = false;
+        }
+        if (Flow.Screen == MenuScreen.Scene)
+        {
+            // The confirm that started the mission is still held: it must not fire or jump.
+            _suppressedNativeButtons = buttons & ~DpadMask;
+            _menuHeld = PadButtons.None;
+        }
+    }
+
+    private static readonly (PadButtons Button, string Name)[] MenuKeys =
+    {
+        (PadButtons.Up, "Up"), (PadButtons.Down, "Down"), (PadButtons.Left, "Left"), (PadButtons.Right, "Right"),
+        (PadButtons.Cross, "Return"),
+    };
 
     private GamepadPollResult PollGamepad()
     {
