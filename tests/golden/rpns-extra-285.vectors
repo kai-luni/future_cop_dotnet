@@ -1,0 +1,24 @@
+# Per-todo synthetic corpora for func_80069D68 (gInterpretEntityScript). run.sh replays this file
+# after the shared CONFT.MIS purchase corpus and after every earlier tests/golden/rpns-extra-*.vectors
+# file. These rows are hand-written bytecode probes, not disc data: the operands below are synthetic
+# and no claim is made that they occur in CONFT.MIS or any other shipped script.
+#
+# Format (same stdin format as rpns-purchase.vectors):
+# name script_hex s25 s26 s27 s28 s29 s30 varIdx varVal s3 -> ret s25 s26 s27 s28 s29 s30 varVal sfx spwCnt spwId spwCmd spwArg2 evtId
+
+# Todo 285: ops 35 through 38 (0x23-0x26) are signed `b > a`, `b >= a`, `b < a`, `b <= a`
+# (gInterpretEntityScript.c:334-345). `01 00` pushes ~0x00 (-1) and the 7-bit literal `0x81` pushes 1,
+# so b = -1 and a = 1: only the two strict/lax below rows answer 1, while an unsigned compare of the
+# same words would answer 1 on the > and >= rows instead. Each script is the two-operand prefix, one
+# opcode byte and the trailing 0x00.
+mixed_285_gt      0100812300 0 0 0 0 0 0 0 0 0 -> 0 0 0 0 0 0 0 0 0 0 -1 -1 -1 -1
+mixed_285_ge      0100812400 0 0 0 0 0 0 0 0 0 -> 0 0 0 0 0 0 0 0 0 0 -1 -1 -1 -1
+mixed_285_lt      0100812500 0 0 0 0 0 0 0 0 0 -> 1 0 0 0 0 0 0 0 0 0 -1 -1 -1 -1
+mixed_285_le      0100812600 0 0 0 0 0 0 0 0 0 -> 1 0 0 0 0 0 0 0 0 0 -1 -1 -1 -1
+
+# Todo 285: two equal negative operands (`01 00` twice, b = a = -1). Only the >= and <= rows answer 1,
+# so a comparison that drops equality under its own operand order fails on this tied set.
+tied_285_gt       010001002300 0 0 0 0 0 0 0 0 0 -> 0 0 0 0 0 0 0 0 0 0 -1 -1 -1 -1
+tied_285_ge       010001002400 0 0 0 0 0 0 0 0 0 -> 1 0 0 0 0 0 0 0 0 0 -1 -1 -1 -1
+tied_285_lt       010001002500 0 0 0 0 0 0 0 0 0 -> 0 0 0 0 0 0 0 0 0 0 -1 -1 -1 -1
+tied_285_le       010001002600 0 0 0 0 0 0 0 0 0 -> 1 0 0 0 0 0 0 0 0 0 -1 -1 -1 -1
