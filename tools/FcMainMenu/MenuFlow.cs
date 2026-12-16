@@ -162,6 +162,14 @@ public sealed class MenuFlow
     /// when the panel opens (gInitOptionsScreen.c:58-60).</summary>
     public (int Sfx, int Vagm, int Voice) AudioEntryVolumes { get; private set; } = (0x40, 0x40, 0x40);
 
+    /// <summary>
+    /// gPlayMovieClip (func_80082DDC) of this menu path: the window's movie sink and the extracted disc
+    /// root the pending movie name is read from. While it is null the host has no window to present
+    /// into, so a pending movie is only reported; gUpdateAndDrawFrontEndMenu.c:376-382 plays it with
+    /// layout 1 before the deferred-transition switch.
+    /// </summary>
+    public FrontEndMoviePlayer? FrontEndMovies { get; set; }
+
     /// <summary>Input command bits gHandleMusicPreviewMenu receives (gHandleMusicPreviewMenu.c:47-49).</summary>
     public const int AudioCommandStore = 0x40000000, AudioCommandVolumeDown = 0x800000, AudioCommandVolumeUp = 0x200000;
 
@@ -310,9 +318,9 @@ public sealed class MenuFlow
                     if (Menu.SelectedIndex == 1) pa.SelectCrimeWar2P(3);
                     else if (Menu.SelectedIndex == 3) pa.SelectPrecinctAssault1P(3);
                     else pa.SelectPrecinctAssault2P(3);
-                    // gUpdateAndDrawFrontEndMenu.c:366-379 plays the pending movie before the
-                    // transition switch; the decoder is not ported, so the request is recorded.
-                    if (pa.PendingMovie != null) _out.WriteLine($"Movie not yet played: {pa.PendingMovie}");
+                    // gUpdateAndDrawFrontEndMenu.c:376-382 plays the captured movie (gPlayMovieClip,
+                    // layout 1) before the deferred-transition switch below.
+                    PlayPendingMovie(pa);
                     if (pa.DeferredTransition is 4 or 5)
                     {
                         // gUpdateAndDrawFrontEndMenu.c:401-404 (transition 4) and :405-413 (transition
@@ -412,7 +420,7 @@ public sealed class MenuFlow
                         // activates the loadout descriptor of the session's player count
                         // (gUpdateAndDrawFrontEndMenu.c:384-400). +0x5C (stage) is 0 here, so :393-399 takes
                         // the direct branch and the row captures its movie at :376-382 like any other.
-                        if (pa.PendingMovie != null) _out.WriteLine($"Movie not yet played: {pa.PendingMovie}");
+                        PlayPendingMovie(pa);
                         EnterLoadout(pa.Session.Players == 2 ? PrecinctAssaultMenus.Loadout2P : PrecinctAssaultMenus.Loadout1P);
                     }
                 }
@@ -601,6 +609,27 @@ public sealed class MenuFlow
         if (menu == PrecinctAssaultMenus.Loadout2P) pa.SetMenuByte(menu + 5, 2);
         pa.DeferredTransition = 0; pa.InitSelectionIndices(); Screen = MenuScreen.Loadout; Selected = _secondSelected = 0;
         if (menu == PrecinctAssaultMenus.Loadout2P) ResetLoadoutFocus();
+    }
+
+    /// <summary>
+    /// gUpdateAndDrawFrontEndMenu.c:376-382: while a deferred transition is pending, the captured movie
+    /// is played through gPlayMovieClip(gPendingRowCapture, 1) before the transition switch. The capture
+    /// itself is only ever set once per latch (gSelectCrimeWar2P.c:61-65, gHandleProfileListItem.c:189-194),
+    /// so re-entry into the same screen plays nothing. A name the disc does not carry is skipped the way
+    /// gPlayVideoFile.c:149-153 returns 0 for it.
+    /// </summary>
+    private void PlayPendingMovie(PrecinctAssaultFrontEnd pa)
+    {
+        if (pa.PendingMovie is not { } name) return;
+        if (FrontEndMovies == null)
+        {
+            _out.WriteLine($"Movie not yet played: {name}");
+            return;
+        }
+
+        FrontEndMoviePlay play = FrontEndMovies.Play(name, FrontEndMovie.SmallLayout);
+        if (play.Path == null) _out.WriteLine($"Movie missing from the disc: {name}");
+        else _out.WriteLine($"Movie {name}: {play.Result!.FramesPresented} frames");
     }
 
     private bool HandleCompetitiveLoadoutKey(uint key)

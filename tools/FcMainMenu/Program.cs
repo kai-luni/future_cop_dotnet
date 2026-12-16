@@ -34,6 +34,15 @@ if (discFiles != null && Directory.Exists(discFiles))
     BootMovieSequence.Run(discFiles, new WindowMovieSink(window), bootClock,
         BootMovieSequence.SkipPadPoll(window.TakeSkipKeyPress));
 }
+// gUpdateAndDrawFrontEndMenu.c:376-382: the movie a deferred transition captured (cwrules.wve of
+// gSelectCrimeWar2P, brf*.wve of a Crime War row) is played by gPlayMovieClip (func_80082DDC) with
+// layout 1 before the transition switch. Same window sink as the boot sequence; the audio transport
+// above is disposed with its block, so the clock is the host stopwatch and the demux only counts the
+// audio chunks.
+flow.FrontEndMovies = discFiles != null && Directory.Exists(discFiles)
+    ? new FrontEndMoviePlayer(discFiles, new WindowMovieSink(window), new StopwatchMovieClock())
+    { PollPad = BootMovieSequence.SkipPadPoll(window.TakeSkipKeyPress) }
+    : null;
 MenuAudio? audio = launch.AudioArchivePath != null ? MenuAudio.TryStart(launch.AudioArchivePath) : null;
 SoundMixer? frontEndMixer = audio?.Mixer;
 // The one-player hub's options row drives the three volume words and the preview voice of this
