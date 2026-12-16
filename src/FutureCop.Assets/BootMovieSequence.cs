@@ -59,6 +59,24 @@ public static class BootMovieSequence
         new MovieDrawRequest(IntroPath, BootMode, 0, IntroY, IntroWidthArg, IntroHeightArg),
     };
 
+    /// <summary>Pad status bit the movie demux watches for Cross: the 0x80000 arm of the
+    /// 0x40080000 mask at gMovieStreamDemux.c:102-113, which ends the stream and sets
+    /// gMovieAbortFlag (gOpenVideoLayer.c:100 clears it again per layer open).</summary>
+    public const uint SkipPadWord = 0x80000u;
+
+    /// <summary>
+    /// Pad poll (gPollPadButtons func_8001EF8C) for <see cref="Run"/>: port 0 reports
+    /// <see cref="SkipPadWord"/> while <paramref name="skipPressed"/> returns true, every other poll
+    /// reports 0. The demux only looks at the poll while a frame chunk has not yet been counted four
+    /// times (gMovieStreamDemux.c:106-113); a press before that is recorded in the pad mask and lost,
+    /// exactly like retail.
+    /// </summary>
+    public static Func<int, uint> SkipPadPoll(Func<bool> skipPressed)
+    {
+        ArgumentNullException.ThrowIfNull(skipPressed);
+        return port => port == 0 && skipPressed() ? SkipPadWord : 0u;
+    }
+
     /// <summary>
     /// Runs the boot sequence from <paramref name="filesDirectory"/> (the extracted disc root, case-insensitive
     /// like <see cref="ModulePath.Resolve"/> because ISO names are upper case). Each draw opens the
