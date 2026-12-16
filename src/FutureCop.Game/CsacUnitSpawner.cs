@@ -195,8 +195,10 @@ public sealed class SpawnedCsacUnit : LiveEntity, IRegisteredMapObject, ICsacNod
 
         // Per-type retail locomotion setup:
         // - Type 9 flyer: gHandleTumblingFlyer msg 2 -> gInitHoverEnemy (80032F3C.c:70-71 -> 80032180.c:195-278).
-        // - Type 5 / 28 rail mover: gHandleType5Entity msg 2 -> gInitRailMoverEntity -> gInitRailSegment
-        //   (800382B4.c:176-177 -> 800378BC.c:104 -> 80050E0C.c:198-328; type 28 delegates via 800397AC.c:53).
+        // - Type 5 / 20 / 26 / 28 rail mover: gHandleType5Entity msg 2 -> gInitRailMoverEntity ->
+        //   gInitRailSegment (800382B4.c:176-177 -> 800378BC.c:104 -> 80050E0C.c:198-328; type 28
+        //   delegates via 800397AC.c:53 and type 20 via gSetupMountedTurretCarrier.c:73, which
+        //   forwards message 2 to gHandleType5Entity).
         if (EntityType == BuildOrderSpawner.AircraftEntityType && nextRandom is not null)
         {
             Func<int[], int>? probe = groundSampler is not null
@@ -211,6 +213,7 @@ public sealed class SpawnedCsacUnit : LiveEntity, IRegisteredMapObject, ICsacNod
             SyncFromHoverMover();
         }
         else if ((EntityType == BuildOrderSpawner.TankEntityType
+                  || EntityType == MountedTurretCarrier.EntityType
                   || EntityType == Type26EntityType
                   || EntityType == BuildOrderSpawner.HeavyTankEntityType)
                  && pathNetwork is not null && nextRandom is not null)
@@ -1540,16 +1543,14 @@ public sealed class CsacUnitSpawner
                     0, unit.GroundObjectPose));
         }
         // gInitRailMoverEntity.c:124-126 (asm/us/main.s:46711-46717): the class-5 message-2 setup ends
-        // with `if (self->unk118 & 0x4000) gRegisterGroundObject(self, 0)` on the +0x118 rail flag word
-        // (RailMover.Flags, written by gInitRailSegment.c:234 from tACT +0x34). Out-of-scope
-        // GroundObjectRegistrationTests pins the pre-existing +0x24 check on unit.Flags for synthetic
-        // records without a +0x34 flag, so both flags are accepted here while CactClassFiveLoader uses
-        // +0x118 exclusively.
+        // with `if (self->flags & 0x4000) gRegisterGroundObject(self, 0)` on the +0x118 rail flag word
+        // (RailMover.Flags, written by gInitRailSegment.c:234 from tACT +0x34). The record flag word
+        // at obj +0x24 is not tested there.
         if ((unit.EntityType == BuildOrderSpawner.TankEntityType
                 || unit.EntityType == MountedTurretCarrier.EntityType
                 || unit.EntityType == SpawnedCsacUnit.Type26EntityType
                 || unit.EntityType == BuildOrderSpawner.HeavyTankEntityType)
-            && ((unit.Flags & 0x4000) != 0 || ((unit.RailMover?.Flags ?? 0) & 0x4000) != 0))
+            && ((unit.RailMover?.Flags ?? 0) & 0x4000) != 0)
             _registry?.RegisterGroundObject(GroundObjectEntry.ForEntity(unit, unit.Model,
                 0, unit.GroundObjectPose));
         unit.SlotIndex = (byte)slot.Record.U8(0x20); // 8002A5F4.c:127

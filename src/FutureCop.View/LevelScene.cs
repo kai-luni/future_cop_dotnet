@@ -188,6 +188,7 @@ public sealed partial class LevelScene
             if (_spawnFactory is null)
             {
                 _spawnFactory = SpawnTableFactory.FromMission(_file.Bytes);
+                _spawnFactory.ParticlePoolState.FrameCounter = _sceneFrameCounter;
                 _spawnFactory.Random = () => unchecked((uint)_primaryRandom.Next());
                 _spawnFactory.OnPeriodicEmitterSpawned = RegisterPeriodicEmitter;
                 // gSpawnObjectFromTable.c:411-413: the record's +0x2E strength and +0x30 radius start
@@ -974,7 +975,7 @@ public sealed partial class LevelScene
         // D_800A0C30's animation half and func_80029748 live with the request ring: the CANM chunks
         // are the mission's own (retail queues them as the requested module's chunks arrive, see
         // PortraitPlayback.StartStream).
-        _portrait = new PortraitPlayback(vmState.EventRing, CanmPortraitBank.FindAll(_file.Bytes));
+        _portrait = new PortraitPlayback(vmState.EventRing, _file.Bytes);
         var spawnerRecords = records.Where(r => r.Container == EntityContainer.Csac).ToDictionary(r => r.HeaderOffset);
         _purchasePads = PurchasePadSystem.LoadFromMission(_file.Bytes, _csacSpawner, vmState: vmState,
             random: _csacSpawner.Random, world: _entities,
@@ -1287,34 +1288,24 @@ public sealed partial class LevelScene
     }
 
     /// <summary>
-    /// The objective-label words command 0x61 arms in one player's control block (+0xA4 index,
-    /// +0xAE frames left). The other words of that command (+0xA6/+0xA7/+0xAA) belong to the chase
-    /// camera of the same <c>+0xAC</c> block and live in its <see cref="ChaseCameraState"/>.
-    /// <see cref="Owner"/> is the unit whose queue armed them; a replaced unit starts without a label.
-    /// </summary>
-    private struct HudLabelState
-    {
-        public int Index;
-        public int Ticks;
-        public PlayerUnit? Owner;
-    }
-
-    private HudLabelState _hudLabel;
-    private HudLabelState _secondHudLabel;
-
-    /// <summary>
     /// Player +0xA4/+0xAE of slot <paramref name="side"/> (<c>D_8009FA58[side]</c>'s control block):
-    /// the label index command 0x61 armed and the frames it stays up.
+    /// the label index and the timer the HUD gate reads (<c>gDrawInGameHud.c:204-208</c>). Both
+    /// words of the <c>+0xAC</c> control block live in the slot's chase-camera record:
+    /// <c>+0xA4</c> is its preset byte (<c>gUpdateChaseCamera.c:249</c>) and <c>+0xAE</c> its
+    /// cooldown word: spawn stores <c>900</c> (<c>gResetActorAndPlaceView.c:243,247</c>), Select
+    /// cycling restores <c>900</c> (<c>gUpdateChaseCamera.c:232-238</c>), command <c>0x61</c>
+    /// sets <c>900</c> and the camera step counts it down (<c>gDispatchQueuedPlayerCommands.c:94</c>,
+    /// <c>gUpdateChaseCamera.c:339-351</c>).
     /// </summary>
     public (int Index, int Ticks) HudLabel(int side)
     {
-        var (state, unit, camera) = side switch
+        var (unit, camera) = side switch
         {
-            0 => (_hudLabel, _playerUnit, ChaseCamera),
-            1 => (_secondHudLabel, _secondPlayerUnit, SecondChaseCamera),
-            _ => (default(HudLabelState), null, null),
+            0 => (_playerUnit, ChaseCamera),
+            1 => (_secondPlayerUnit, SecondChaseCamera),
+            _ => (null, null),
         };
-        return unit is not null && state.Owner == unit ? (camera!.State, state.Ticks) : default;
+        return unit is not null && camera is not null ? (camera.State, camera.Cooldown) : default;
     }
 
     /// <summary>
@@ -1339,24 +1330,19 @@ public sealed partial class LevelScene
     // gDispatchQueuedPlayerCommands (800585B8) runs inside each player entity's func_800588D4
     // (gUpdatePlayerEntity.c:213), followed by the +0xAE countdown of gUpdateChaseCamera (800569EC)
     // with the frame's elapsed retail ticks. Both players of D_8009FA58 carry their own words.
-    private void UpdateHudLabel(int elapsed)
+    private void UpdateHudLabel()
     {
         if (_purchasePads is not { } pads) return;
-        UpdateHudLabel(ref _hudLabel, _playerUnit, pads, _playerAim, elapsed, ChaseCamera);
+        UpdateHudLabel(_playerUnit, pads, _playerAim, ChaseCamera);
         // Each entity carries its own control block, so a queued 0x5F clears that player's own target
         // pointer (+0x6C) - P2's aim state, not P1's.
-        UpdateHudLabel(ref _secondHudLabel, _secondPlayerUnit, pads, _secondPlayerAim, elapsed, SecondChaseCamera);
+        UpdateHudLabel(_secondPlayerUnit, pads, _secondPlayerAim, SecondChaseCamera);
     }
 
-    private static void UpdateHudLabel(ref HudLabelState label, PlayerUnit? player, PurchasePadSystem pads,
-        PlayerAim? aim, int elapsed, ChaseCameraState camera)
+    private static void UpdateHudLabel(PlayerUnit? player, PurchasePadSystem pads,
+        PlayerAim? aim, ChaseCameraState camera)
     {
         if (player is null) return;
-        if (label.Owner != player)
-        {
-            label.Owner = player;
-            label.Index = label.Ticks = 0;
-        }
         if (pads.QueuedCommandCount(player) != 0)
         {
             var queue = pads.CommandQueueOf(player);
@@ -1378,14 +1364,16 @@ public sealed partial class LevelScene
                         queue.RemoveAt(i);
                         break;
                     case 0x61:
-                        label.Index = value;
-                        label.Ticks = 900;
-                        // :90-93 also writes +0xA4 (info->state, gUpdateChaseCamera.c:249) and the
+                        // :90-94 writes +0xA4 (info->state, gUpdateChaseCamera.c:249), the
                         // chase-camera words (+0xA6 current slot = 1, +0xA7 next slot = 1, +0xAA
-                        // blocked-view timer = 0). The camera step that runs later in this same
-                        // frame (gUpdatePlayerEntity.c:213 dispatch before :292 camera) reads them.
+                        // blocked-view timer = 0) and the +0xAE timer = 900, which is the camera
+                        // cooldown word the HUD label gates on (gDrawInGameHud.c:204-208). The
+                        // camera step that runs later in this same frame (gUpdatePlayerEntity.c:213
+                        // dispatch before :292 camera) reads all of them and counts +0xAE down
+                        // (gUpdateChaseCamera.c:339-351).
                         camera.State = value;
                         camera.ArmCommandWords();
+                        camera.Cooldown = 900;
                         queue.RemoveAt(i);
                         break;
                     default:
@@ -1394,11 +1382,8 @@ public sealed partial class LevelScene
                 }
             }
         }
-        // gUpdateChaseCamera.c:341-350: the gate reads the stored s16 word (+0xAE is s16,
-        // gDrawInGameHud.c:12), the decrement subtracts the frame delta from (u16)cooldown,
-        // and the store writes only the low 16 bits back. An overshooting delta therefore
-        // stores the wrapped word, not the full negative int; the HUD reads it as s16.
-        if (label.Ticks > 0) label.Ticks = unchecked((short)((ushort)label.Ticks - elapsed));
+        // The +0xAE countdown itself belongs to the camera (gUpdateChaseCamera.c:339-351, see
+        // ChaseCameraState.StepTransform), which runs later in this frame after the command pass.
     }
 
     public RadarReference? HudPartner(int side)
@@ -1736,6 +1721,10 @@ public sealed partial class LevelScene
         if (steps > 0 && (_walker is null || _walkerWorld is null))
             throw new InvalidOperationException("Attach a walker first");
 
+        // gRunGameFrameLoop.c:128 (@par Confirmed flow :51): D_8009FA50 increments once at round
+        // start, before func_8002703C (tile/texture animations) and the session frame.
+        IncrementSceneFrameCounter();
+
         // gStepGameplayFrameTime.c:112, before the session frame (todo 246).
         StepMapTileAnimations(dt);
         // 8002703C.c:110-114: gStepAnimations(gFrameDelta) runs in the frame-time step, before the
@@ -1811,25 +1800,37 @@ public sealed partial class LevelScene
             // enqueue another frame. Paint drains at frame end, after this hook in the port.
             _displayPortraitSwitch = FrameSwitch;
             _displayPortraitPanel = _panelShown;
-            if (_displayPortraitSwitch)
+            if (secondFlags.HasValue)
             {
-                _displayPortraitVram ??= new Vram();
-                _displayPortraitCells ??= new byte[64 * 48 * 2];
-                var cells = Vram.Cells;
-                for (int y = 0; y < 48; y++)
-                    for (int x = 0; x < 64; x++)
-                    {
-                        ushort cell = cells[(CanmPortraitBank.VramY + y) * Vram.Width + CanmPortraitBank.VramX + x];
-                        int offset = (y * 64 + x) * 2;
-                        _displayPortraitCells[offset] = (byte)cell;
-                        _displayPortraitCells[offset + 1] = (byte)(cell >> 8);
-                    }
-                _displayPortraitVram.LoadRect(CanmPortraitBank.VramX, CanmPortraitBank.VramY,
-                    64, 48, _displayPortraitCells);
+                // gRunSessionFrame.c:274 emit 0, :275 end 0, :307 emit 1, :308 close-step, :313 end 1.
+                // Each gEndSubScreenFrame (gEndSubScreenFrame.c:47-53) calls func_8001B4A8(0), whose
+                // MDEC arm drains the upload ring only when gSubScreenActive == 0 or gPlayerCount == 1
+                // (gSubmitRenderFrame.c:331-357), then toggles gSubScreenActive. In a two-player frame
+                // exactly one of the two ends drains, and which one depends on the parity entering the
+                // frame: parity 0 drains at :275 before the step, parity 1 at :313 after it. The
+                // sub-screen's own draw follows its end's drain inside func_8001B4A8 (:346-362), so
+                // sub-screen 0 sees the pre-step drain and sub-screen 1 the post-step one.
+                if (_subScreenActive == 0) portrait.Submit(Vram);      // :275, gSubmitRenderFrame.c:331
+                if (_displayPortraitSwitch) CapturePortraitVram(ref _displayPortraitVram0, ref _displayPortraitCells0);
+                _subScreenActive = (_subScreenActive + 1) & 1;          // gEndSubScreenFrame.c:50-52
+                _frameSwitch = portrait.Step(_purchaseFrameTime);       // :308 gUpdateFrameCloseHud
+                _hudLayout.Update(0, _frameSwitch, ObjectRegistry.ScreenState);
+                _panelShown = _hudLayout.Mode == 2 && _secondPlayer is null;
+                if (_subScreenActive == 0) portrait.Submit(Vram);      // :313, gSubmitRenderFrame.c:331
+                if (_displayPortraitSwitch) CapturePortraitVram(ref _displayPortraitVram1, ref _displayPortraitCells1);
+                _subScreenActive = (_subScreenActive + 1) & 1;          // gEndSubScreenFrame.c:50-52
             }
-            _frameSwitch = portrait.Step(_purchaseFrameTime);
-            _hudLayout.Update(0, _frameSwitch, ObjectRegistry.ScreenState);
-            _panelShown = _hudLayout.Mode == 2 && _secondPlayer is null;
+            else
+            {
+                // Solo: gRunSoloSessionFrame.c:206 gEndSubScreenFrame also advances the parity (the
+                // drain itself is unconditional for gPlayerCount == 1; the port keeps its frame-end
+                // paint drain for the solo path).
+                _subScreenActive = (_subScreenActive + 1) & 1;
+                if (_displayPortraitSwitch) CapturePortraitVram(ref _displayPortraitVram, ref _displayPortraitCells);
+                _frameSwitch = portrait.Step(_purchaseFrameTime);
+                _hudLayout.Update(0, _frameSwitch, ObjectRegistry.ScreenState);
+                _panelShown = _hudLayout.Mode == 2 && _secondPlayer is null;
+            }
         }
         // gRunGameFrameLoop.c:140: gUpdateSoundSlotTimers(gFrameDelta) ticks the 32-slot scene voice table.
         UpdateSceneSoundSlotTimers(dt);
@@ -2033,6 +2034,18 @@ public sealed partial class LevelScene
     }
 
     private long _frameIndex;
+    private uint _sceneFrameCounter;
+
+    /// <summary>
+    /// Advances <c>D_8009FA50</c> (<c>gSceneFrameCounter</c>) at the start of a game-loop round
+    /// (<c>gRunGameFrameLoop.c:128</c>), before any pass in the frame reads it.
+    /// </summary>
+    private void IncrementSceneFrameCounter()
+    {
+        _sceneFrameCounter = unchecked(_sceneFrameCounter + 1);
+        if (_spawnFactory is { } factory)
+            factory.ParticlePoolState.FrameCounter = unchecked(factory.ParticlePoolState.FrameCounter + 1);
+    }
     private long _lastCommandPassFrame = -1;
     /// <summary>
     /// Stand-in for the retail frame tick counter <c>gFrameTickCounter</c> (<c>D_8009FA2C</c>) as the
@@ -2916,6 +2929,27 @@ public sealed partial class LevelScene
     private bool _displayPortraitPanel;
     private Vram? _displayPortraitVram;
     private byte[]? _displayPortraitCells;
+    private Vram? _displayPortraitVram0;
+    private byte[]? _displayPortraitCells0;
+    private Vram? _displayPortraitVram1;
+    private byte[]? _displayPortraitCells1;
+    private int _subScreenActive;
+
+    private void CapturePortraitVram(ref Vram? target, ref byte[]? cellsBuffer)
+    {
+        target ??= new Vram();
+        cellsBuffer ??= new byte[64 * 48 * 2];
+        var cells = Vram.Cells;
+        for (int y = 0; y < 48; y++)
+            for (int x = 0; x < 64; x++)
+            {
+                ushort cell = cells[(CanmPortraitBank.VramY + y) * Vram.Width + CanmPortraitBank.VramX + x];
+                int offset = (y * 64 + x) * 2;
+                cellsBuffer[offset] = (byte)cell;
+                cellsBuffer[offset + 1] = (byte)(cell >> 8);
+            }
+        target.LoadRect(CanmPortraitBank.VramX, CanmPortraitBank.VramY, 64, 48, cellsBuffer);
+    }
 
     /// <summary>
     /// Paints the portrait panel of one sub-screen face (<c>gEmitHudPanelSprite</c>,
@@ -2937,10 +2971,14 @@ public sealed partial class LevelScene
     /// One player goes through the frame-close gate of <c>gUpdateFrameCloseHud.c:49-51</c> (mode 2,
     /// enable, one player); the split frame emits both sub-screens unconditionally
     /// (<c>gRunSessionFrame.c:274,307</c>) and only
-    /// <see cref="InGameHud.PaintPanelSprite"/>'s own gates decide. Retail's split sub-screen 0 is
-    /// emitted before the <c>:308</c> step of the same frame and ended at <c>:275</c>, so its half
-    /// lags one frame behind sub-screen 1's; the port drains once, at the first face it paints, and
-    /// both halves use the retained pair.
+    /// <see cref="InGameHud.PaintPanelSprite"/>'s own gates decide. Retail's split frame drains the
+    /// upload ring in exactly one of its two <c>gEndSubScreenFrame</c> calls
+    /// (<c>gRunSessionFrame.c:275</c> before the <c>:308</c> step or <c>:313</c> after it), depending on
+    /// <c>gSubScreenActive</c> (<c>gEndSubScreenFrame.c:47-53</c>, <c>gSubmitRenderFrame.c:331-357</c>):
+    /// parity 0 drains at sub-screen 0's end, parity 1 at sub-screen 1's end. The port advances that
+    /// parity once per solo frame and at both ends of a split frame, drains where the C drains and
+    /// keeps the two sub-screens' text at the point their own end precedes the draw, so a split frame
+    /// entered with parity 1 shows sub-screen 0 one decoded frame behind sub-screen 1.
     /// </para>
     /// </remarks>
     /// <param name="rgb">Frame buffer, 320x240, 3 bytes per pixel.</param>
@@ -2953,13 +2991,14 @@ public sealed partial class LevelScene
     public bool PaintPortraitPanel(byte[] rgb, int subScreen)
     {
         ArgumentNullException.ThrowIfNull(rgb);
-        _portrait?.Submit(Vram);
         if (_secondPlayer is not null)
         {
-            InGameHud.PaintPanelSprite(rgb, _displayPortraitVram ?? Vram, subScreen, playerCount: 2,
+            var vram = subScreen == 1 ? (_displayPortraitVram1 ?? Vram) : (_displayPortraitVram0 ?? Vram);
+            InGameHud.PaintPanelSprite(rgb, vram, subScreen, playerCount: 2,
                 _displayPortraitSwitch, StreamPreemptFlag != 0, HudViewport.For(subScreen));
             return true;
         }
+        _portrait?.Submit(Vram);
         if (!_displayPortraitPanel) return false;
         InGameHud.PaintPanelSprite(rgb, _displayPortraitVram ?? Vram, subScreen: 0, playerCount: 1,
             _displayPortraitSwitch, StreamPreemptFlag != 0);
@@ -3411,6 +3450,7 @@ public sealed partial class LevelScene
         // One legacy frame: the walker's retirement stage owns the queued-command pass of this frame,
         // and a following AdvanceSkyCaptain continues the same frame (see CommandPassCount).
         _frameIndex++;
+        IncrementSceneFrameCounter();
         _walkerFrameOpen = true;
         // D_800A8F90 membership for the map-zone scan of this frame (80031DE8.c:119-144).
         CullActiveSolo();
@@ -3443,7 +3483,7 @@ public sealed partial class LevelScene
         try
         {
         _walkerWorld.Pads[0] = pad;
-        UpdateHudLabel(soloFrameDelta ?? steps * RetailClock.LocomotionTicks);
+        UpdateHudLabel();
         // func_800588D4:259 runs the player unit update, not the bare walker: func_80055988 applies the
         // position shift, the L1+R1 form change, the control masks, and then dispatches to the walker
         // or the hover integrator by the form. The trigger below reads the pad word it masks in place.

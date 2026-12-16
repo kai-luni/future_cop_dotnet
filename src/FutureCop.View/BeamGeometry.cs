@@ -355,8 +355,12 @@ public static class BeamGeometry
     /// widths 0x30. Called once by the shot's own gBeamPartUpdate call
     /// (gBeamPartUpdate.c:403-404); the caller stores the result on <see cref="Beam.ChainArcs"/>.
     /// </summary>
+    /// <param name="arcCreated">Called with the index of each arc right after its ribbon is built,
+    /// which is where gSpawnChainBeamArcs.c:200-205 sends the candidate's message 0x0E - before the
+    /// next candidate's gCreateRibbonBeam, so a handler that draws or retires a candidate interleaves
+    /// with the remaining arcs exactly as in the original.</param>
     public static List<ChainArcBeam> Arcs(RibbonParams? s1, (int X, int Y, int Z) from,
-        IReadOnlyList<(int X, int Y, int Z)> targets, Func<uint> draw)
+        IReadOnlyList<(int X, int Y, int Z)> targets, Func<uint> draw, Action<int>? arcCreated = null)
     {
         ArgumentNullException.ThrowIfNull(targets);
         ArgumentNullException.ThrowIfNull(draw);
@@ -368,6 +372,7 @@ public static class BeamGeometry
         {
             var rings = TessellateStrip(p.Segments, p.Arg9, p.Arg10, from, t, draw);
             arcs.Add(new ChainArcBeam(p, rings));
+            arcCreated?.Invoke(arcs.Count - 1);
         }
         return arcs;
     }
@@ -740,7 +745,8 @@ internal sealed class DomeMuzzleEffect
     // +0x9A: the width the last func_8006D520 call saw (gDrawGroundMarker.c:137).
     private short _previousWidth;
 
-    internal DomeMuzzleEffect(SpawnTableRecord record, DomePatchMesh? mesh, int x, int y, int z)
+    internal DomeMuzzleEffect(SpawnTableRecord record, DomePatchMesh? mesh, int x, int y, int z,
+        short? nodeWidth = null)
     {
         Mesh = mesh;
         (X, Y, Z) = (x, y, z);
@@ -760,13 +766,15 @@ internal sealed class DomeMuzzleEffect
         // gInitDomeEffectFadeRate.c:55-74; +0x48 is not a countdown.
         _fade = rawFade < 0x10 ? (short)0 :
             (short)(((0x80000000u / (uint)(rawFade * 80 * 30) >> 4) * _colours.Max()) >> 4);
-        Size = S16(0x4C);
+        // gSpawnObjectFromTable.c:380 overwrites object->unk12 with gBuildNodePlacement's *o16
+        // before message 0 runs; direct unit/golden callers without a placement pass keep +0x4C.
+        Size = nodeWidth ?? S16(0x4C);
         _yawRate = S16(0x4E);
         _pitchRate = S16(0x50);
         Flags = (ushort)S16(0x52);
         Strength = BinaryPrimitives.ReadUInt16LittleEndian(p.AsSpan(0x2E));
-        // gHandleDomeMeshEffect.c:73: the object's +0x9A copies the width at initialization, so the
-        // terminal marker call of gTickEffectNodes.c:146 needs a width change first.
+        // gHandleDomeMeshEffect.c:73: the object's +0x9A copies the built width at initialization,
+        // so the terminal marker call of gTickEffectNodes.c:146 needs a width change first.
         _previousWidth = Size;
     }
 

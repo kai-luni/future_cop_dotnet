@@ -64,9 +64,14 @@ public sealed partial class LevelScene
         if (PeriodicParticlesDisabled) return;
         if (_spawnFactory is null && _periodicEmitters.Count == 0) return;
         var pool = SpawnFactory.ParticlePoolState;
-        pool.FrameCounter = unchecked(pool.FrameCounter + 1);
 
         _weapons?.SyncPeriodicEmitters(dt, advanceStandalone: false, Map);
+        // gTickEffectNodes walks one scene-wide node list per frame (gRunSceneListPasses.c:45 passes
+        // gListHeads[2]) and reads no owner, so the node a spawn created for either player's weapon
+        // block is stepped by the same pass (gTickEffectNodes.c:102-149). The second block's emitters
+        // sync in the same pass, after the first player's, the order the two blocks fire in this
+        // frame (LevelScene.AdvanceFrame runs P1's Advance before P2's).
+        _secondWeapons?.SyncPeriodicEmitters(dt, advanceStandalone: false, Map);
         if (_periodicEmitters.Count == 0) return;
 
         Func<int, int, int, int> groundHeight = (wx, wy, wz) => LevelGround.Height(Map, wx, wy, wz, out _);
@@ -78,6 +83,7 @@ public sealed partial class LevelScene
                 _periodicEmitters.RemoveAt(i);
         }
         _weapons?.SyncPeriodicEmitters(0, advanceStandalone: false, Map);
+        _secondWeapons?.SyncPeriodicEmitters(0, advanceStandalone: false, Map);
     }
 
     private void FlushPendingPeriodicEmitters()

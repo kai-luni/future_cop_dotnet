@@ -168,7 +168,11 @@ public sealed class LevelWeapons
     /// gPrependSpawnNodeByKind.c:41-49), which the scene ticks with gTickEffectNodes; the scene's
     /// handler builds the node from the installed record.
     /// </summary>
-    public Action<byte, int, int, int>? OnCellEventNode { get; set; }
+    /// <summary>
+    /// Kind-<c>0x5C</c> effect node spawned by <c>gWriteCellEventValue</c>: column, spawn position and
+    /// the <c>gBuildNodePlacement</c> width (<c>object-&gt;unk12</c>, <c>gSpawnObjectFromTable.c:380</c>).
+    /// </summary>
+    public Action<byte, int, int, int, short>? OnCellEventNode { get; set; }
 
     /// <summary>
     /// The creation-sound tail of gSpawnObjectFromTable (<c>:424-478</c>) for every object a player
@@ -203,6 +207,14 @@ public sealed class LevelWeapons
     /// (<see cref="AppendDomeArcs"/>). The scene feeds these into the draw queue.
     /// </summary>
     public List<BeamPrimitive> BeamPrimitives { get; } = new();
+
+    /// <summary>
+    /// The gSpawnTracerBeam node (func_8006F0E8) each 0x0C beam's own gBeamPartUpdate call created
+    /// (gBeamPartUpdate.c:409-416). The node goes to the tracer pool D_800A3538 and lives in its own
+    /// effect list, so it is created once at the shot with one func_80019668 flags draw and later
+    /// frames of the beam re-emit it unchanged instead of drawing again.
+    /// </summary>
+    private readonly Dictionary<Beam, TracerBeam> _beamTracers = new();
 
     /// <summary>
     /// The mission PRNG the retail calls func_80019668 for (the ribbon wobble seed of
@@ -853,9 +865,10 @@ public sealed class LevelWeapons
         byte column = (byte)half.SecondaryColumn;
         if (!_weaponActionRow1.TryGetValue(column, out var record)) return;
         // gWriteCellEventValue.c:58: gSpawnTypeAtOwner(object, column, 0, bank, 0) with the player as
-        // owner, so its +0x50 position is the holder target.
+        // owner, so its +0x50 position is the holder target and its +0x28 model instance supplies the
+        // anchor scale ((*(s32 *)(owner + 0x28 + 0x40)) >> 4) for gBuildNodePlacement.c:254-262.
         var outcome = CreateFromTable(column, (body.X, body.Y, body.Z), (body.X, body.Y, body.Z),
-            (body.X, body.Y, body.Z));
+            (body.X, body.Y, body.Z), anchorScale: AnchorScaleOf(body));
         if (!SpawnTableFactory.IsCreated(outcome)) return;
         int value = 0;
         // gWriteCellEventValue.c:58-60 guards the store with the result of the call, and
@@ -875,9 +888,10 @@ public sealed class LevelWeapons
         }
         // The spawned object itself: a kind-0x5C record becomes a gSpawnDomeMeshEffect node of the
         // effect list the tick walks. It exists on both arms - the deferred request is instantiated
-        // by the same frame's stream pass - so the node is announced whichever one created it.
+        // by the same frame's stream pass - so the node is announced whichever one created it, with
+        // the object->unk12 width resolved by gBuildNodePlacement.c:254-262 (:380).
         if (record.Kind == SpawnTableEntry.KindDomeMeshEffect)
-            OnCellEventNode?.Invoke(column, body.X, body.Y, body.Z);
+            OnCellEventNode?.Invoke(column, body.X, body.Y, body.Z, _created[0].NodeWidth);
         // The fire path's own record of the spawn: its lifetime and param word. A kind-0x5C entry is
         // no longer drawn from here - the scene's node list draws it (LevelSceneEnemyVisuals).
         EffectSpawns.Add(new WeaponEffectSpawn(column, record.Kind, 1, value, ArmSecondaryLifetime,
@@ -1354,8 +1368,26 @@ public sealed class LevelWeapons
             // a pair of nodes of the firing cycle: the port stores the set the way it stores the
             // rings and re-emits it for the rest of the beam's life.
             if (half.Half == 1 && !beam.ClippedToGround && beam.LockedTarget is { Coord: { } from })
-                beam.ChainArcs = BeamGeometry.Arcs(s1, (from.X, from.Y, from.Z),
-                    FindArcTargets(beam, beam.LockedTarget, from), Random);
+            {
+                var candidates = FindArcTargets(beam, beam.LockedTarget, from);
+                var points = new List<(int X, int Y, int Z)>(candidates.Count);
+                foreach (var candidate in candidates)
+                {
+                    var c = candidate.Coord!.Value;
+                    points.Add((c.X, c.Y, c.Z));
+                }
+                beam.ChainArcs = BeamGeometry.Arcs(s1, (from.X, from.Y, from.Z), points, Random,
+                    index => DeliverArcHit(candidates[index], half));
+            }
+        }
+        else if (half.Action == 0x0C)
+        {
+            // gBeamPartUpdate.c:409-416: the 0x0C arm calls gSpawnTracerBeam once in the shot's own
+            // gBeamPartUpdate call (gWeaponSlotUpdate.c:178 reaches it once per firing cycle while
+            // the +0x78 reload timer is positive) with one func_80019668 draw for the flags word.
+            // Its trace of :346-350 already clipped v38, so the tracer uses the clipped far end.
+            if (BeamGroundMap is { } ground) beam.ClipToGround(ground);
+            _beamTracers[beam] = BeamGeometry.Tracer(beam, Random());
         }
         Beams.Add(beam);
 
@@ -1604,6 +1636,7 @@ public sealed class LevelWeapons
             AdvanceRibbonEmitters(RetailClock.TicksPerFrame, BeamGroundMap);
             SyncPeriodicEmitters(RetailClock.TicksPerFrame, advanceStandalone: true, BeamGroundMap);
         }
+        foreach (var expired in Beams.Where(b => b.Expired)) _beamTracers.Remove(expired);
         Beams.RemoveAll(b => b.Expired);
     }
 
@@ -1638,7 +1671,12 @@ public sealed class LevelWeapons
         }
         else if (action == 0x0C)
         {
-            BeamPrimitives.Add(BeamGeometry.Tracer(beam, Random()));
+            // The gSpawnTracerBeam node was created once by the shot's gBeamPartUpdate call
+            // (gBeamPartUpdate.c:411-415) and handed to the tracer pool D_800A3538
+            // (gSpawnTracerBeam.c:46-51); its func_80019668 flags draw belongs to that call only,
+            // so the per-frame path re-emits the stored primitive without drawing again.
+            if (_beamTracers.TryGetValue(beam, out var tracer))
+                BeamPrimitives.Add(tracer);
         }
         // 0x0A only stores s7 at b->unk2FC (:408) and 0x0E only attaches its arm sprite below:
         // neither emits beam geometry, so no line and no primitive is produced for them.
@@ -1743,15 +1781,27 @@ public sealed class LevelWeapons
     /// returns 0 and whose object a later gStreamDeferredSpawns pass creates. A reader of the
     /// returned value - gWriteCellEventValue.c:58-60 is the only one - must not act on the latter.
     /// </remarks>
+    /// <summary>
+    /// The owner's <c>gCreateModelNode</c> scale halfword <c>unk3C</c> (<c>gCreateModelNode.c:235</c>):
+    /// <c>*(s32 *)(owner + 0x28 + 0x40) &gt;&gt; 4</c>, i.e. <c>ModelInstance.radius &gt;&gt; 4</c>
+    /// (<c>gInitModelInstance.c:83</c>, <c>gSetModelFrame.c:74</c>).
+    /// </summary>
+    private static short AnchorScaleOf(MechBody body) =>
+        body.FrameBounds is { } bounds && (uint)body.InstanceFrame < (uint)bounds.Count
+            && bounds[body.InstanceFrame].Length >= 7
+            ? bounds[body.InstanceFrame][6]
+            : (short)0;
+
     private SpawnAtOwnerOutcome CreateFromTable(byte column, (int X, int Y, int Z) position,
-        (int X, int Y, int Z) soundAnchor, (int X, int Y, int Z)? owner = null, int[]? ownerBlock = null)
+        (int X, int Y, int Z) soundAnchor, (int X, int Y, int Z)? owner = null, int[]? ownerBlock = null,
+        short? anchorScale = null)
     {
         if (SpawnFactory is not { } factory) return SpawnAtOwnerOutcome.Rejected;
         _created.Clear();
         var anchors = ViewGroundAnchors?.Invoke()
             ?? (_lastBody is { } body ? new[] { (body.X, body.Z) } : Array.Empty<(int X, int Z)>());
         var outcome = factory.SpawnTypeAtOwner(column, PlayerSpawnBank, position, anchors, _created,
-            owner, ownerBlock);
+            owner, ownerBlock, anchorScale);
         if (!SpawnTableFactory.IsCreated(outcome)) return outcome;
         foreach (var created in _created)
             OnSpawnCreated?.Invoke(created.Type, created.SoundId, soundAnchor.X, soundAnchor.Y, soundAnchor.Z);
@@ -1798,9 +1848,11 @@ public sealed class LevelWeapons
     /// <param name="beam">The beam whose kind byte the candidates of the same class are rejected for.</param>
     /// <param name="current">The arc source <c>current</c>, the lock <c>c</c> of the shot (skipped).</param>
     /// <param name="from">The source position the per-axis delta is measured from.</param>
-    private List<(int X, int Y, int Z)> FindArcTargets(Beam beam, LiveEntity? current, CollisionCoord from)
+    /// <returns>The accepted candidates, in the walk order of :153-196: each one takes its arc
+    /// (:190-198) and its message 0x0E (:200-205) in that order.</returns>
+    private List<LiveEntity> FindArcTargets(Beam beam, LiveEntity? current, CollisionCoord from)
     {
-        var targets = new List<(int X, int Y, int Z)>();
+        var targets = new List<LiveEntity>();
         if (BeamHitWorld is not { } world) return targets;
         // The beam object's kind byte ctx->unk18 is not ported; the firing half's action stands in.
         int beamKind = beam.Definition.Action;
@@ -1823,9 +1875,26 @@ public sealed class LevelWeapons
                 || Math.Abs((long)c.Z - from.Z) > BeamGeometry.ArcDeltaLimit) continue;
             attempts--;
             if (attempts < 0) break;
-            targets.Add((c.X, c.Y, c.Z));
+            targets.Add(entity);
         }
         return targets;
+    }
+
+    /// <summary>
+    /// gSpawnChainBeamArcs.c:200-205, the L_join block of the accepted candidate: after its
+    /// gCreateRibbonBeam the original sends message 0x0E to the candidate (<c>item-&gt;func4(0xE,
+    /// item, &amp;call, 0)</c>, :205) with <c>call.unk00 = ctx-&gt;unk14</c> (:201, the beam's source
+    /// word), <c>call.unk04 = *arg3</c> (:203, the u16 at <c>s3 + 0x0C</c>, the same damage word the
+    /// direct callback of :383-385 sends), <c>call.unk06 = 8</c> (:202, the kind byte) and
+    /// <c>call.ctx = ctx</c> (:204, the beam object in the attacker slot of the hit record). This is
+    /// the hit callback of an arc: the port's handler is the shared base handler,
+    /// <see cref="EntityLifecycle.ApplyBaseDamage"/> (8002AA1C.c:91-134).
+    /// </summary>
+    private void DeliverArcHit(LiveEntity candidate, ShotDefinition half)
+    {
+        if (BeamHitWorld is not { } world) return;
+        candidate.HandleMessage(14, world, new DirectHit(
+            BeamSourceWord, unchecked((short)half.ObjWord00), 8, BeamAttacker));
     }
 
     /// <summary>

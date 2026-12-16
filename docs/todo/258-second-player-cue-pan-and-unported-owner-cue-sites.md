@@ -30,9 +30,9 @@ cues are delivered below; only the unported cue sites of Task 2 stay open.
   (`_secondPlayerWeaponInput.PollSpecial(SecondHeldPadWord)`), so no player-2 fire or ammo cue could be
   produced. Round 3 of `## Implementation` closes that gap with the second player's own weapon state
   block.
-- Unported player-entity cue sites (todo 237's site table, `gPlayNonpositionalSoundEffect.c:28-35`),
-  none of which exists in `src/` or `tools/` (`git grep` for `gDrawOptionsSubPanel`, `func_800260B8`,
-  `gUpdateMapScreenView`, `func_800267C8`, `func_80027510`, `func_800271A4` finds no ported screen):
+- Unported player-entity cue sites (todo 237's site table, `gPlayNonpositionalSoundEffect.c:28-35`):
+  the current tree has no matching screen implementation; see the re-run searches and the single
+  comment-only symbol hit in `## Open`.
   - `gDrawOptionsSubPanel` (func_800260B8), 11 sites: `:201`,`:207` `0x3F`; `:214`,`:221`,`:226`,
     `:236`,`:246` `0x3E`; `:282`,`:287`,`:291`,`:296` `0x3F`, each owner `gPlayerEntities[slot]`.
   - `gUpdateMapScreenView` (func_800267C8) `:224` `0x3E`, owner `gPlayerEntities[slot]`.
@@ -77,13 +77,12 @@ cues are delivered below; only the unported cue sites of Task 2 stay open.
 
 ## Status
 
-Bullets 1, 2 and 3 are delivered: the player-2 form-change cue `0x15` (round 1), the production-path
-pan proof of the reachable `0x0E` gauge edge site (round 2), and (round 3) the second player's own
-weapon state block, which makes the fire cue of `gWeaponFireDispatch.c:163` and the `0x0D`/`0x0E` cues
-of `gWeaponSlotUpdate.c:181/:186` carry the player-2 owner at pan `0x7F`, together with P2's own aim,
-muzzle, shot and region-pass contact. Bullet 4 still has no newly ported Task 2 site to cover: every
-listed site is unported in the port, so no half cue site was written. The todo stays open for Task 2
-only; `## Open` carries the remaining evidence. There is no personal-playtest bullet in this todo.
+Player-2 form-change, weapon-fire and empty/low-ammo owner cues were delivered in rounds 1-3 below;
+Task 2 remains open because the relevant screens and animation-stream execution are not ported. At
+base `736bd3c1f3f0ac1b48f9fce0d3e62c9c0f9ef6dc`, the P2 periodic-emitter residual is settled by
+todo 277, and the P2 arm-recoil observer residual needs no new production API for any current consumer
+or harness. The single-entity legacy `AdvanceWalker` driver remains a follow-up. `## Open` records the
+rechecked commands, C lines and remaining work. There is no personal-playtest bullet in this todo.
 
 ## Implementation
 
@@ -232,25 +231,59 @@ only; `## Open` carries the remaining evidence. There is no personal-playtest bu
 
 ## Open
 
-- Residuals of the delivered second weapon block, all outside this todo's editable files:
-  - `LevelSceneParticles.cs:69,80` syncs only `_weapons` into the scene's live periodic-emitter list, so
-    a P2 effect spawn that carries a `PeriodicEmitter` is created and drawn but not stepped by the
-    scene's emitter pass.
-  - `ArmRecoil` (`LevelScene.cs:3979`) reports player 1's drawn arm displacement only; P2's recoil is
-    applied inside `SecondPlayerParts` and has no observer.
-  - The legacy `AdvanceWalker` driver (`:3387`) steps player 1's block only: it carries one entity, so
-    there is no second player update to hang a block on. `AdvanceSoloFrame`/`AdvanceSplitFrame` own the
-    retail frame.
-- The options sub-panel, map screen and session pause cues are unported; their cue sites must pass
-  `gPlayerEntities[slot]` (`gDrawOptionsSubPanel.c:201-296`, `gUpdateMapScreenView.c:224`,
-  `gRunSessionFrame.c:197,199,334`, `gRunSoloSessionFrame.c:140,219`) from the start when those screens
-  are written. No ported screen emits them today (`git grep -l` for `gDrawOptionsSubPanel`,
-  `func_800260B8`, `gUpdateMapScreenView`, `func_800267C8`, `func_80027510`, `func_800271A4` finds no
-  `src/` or `tools/` screen) and the port's pause lock `MechBody.Frozen` (`+0x310`) has no writer
-  outside the tests, so nothing was half-ported here.
-- `MechWorld.SoundEvent` has no production binding, and binding it is not a bounded change:
-  its `Action<int>` shape (`MechWorld.cs:109`, raised at `MechWalker.cs:797,807` from
-  gTickOnFootPhysics.c:886-892/:903) cannot carry the entity that func_80047088 receives as arg1, and
-  func_80047088 itself needs the unported stream table `D_800A1810` (playing/track/handle,
-  gApplyAnimationSoundEvent.c:27-33, :63-95) plus `func_80046E88` and the `voice[2] -= 0x64` volume
-  trim. Retargeting the delegate would also edit `MechWalker.cs`, outside this todo's file scope.
+Rechecked at base `736bd3c1f3f0ac1b48f9fce0d3e62c9c0f9ef6dc`; the following two residuals are
+settled without a new implementation:
+
+- P2 periodic emitters: `src/FutureCop.View/LevelSceneParticles.cs:62-87` synchronizes both weapon
+  blocks before and after advancing the scene's live emitter list. Original
+  `src/game/renderer-scene/gRunSceneListPasses.c:45` calls the owner-agnostic
+  `gTickEffectNodes` once for the scene list; `gTickEffectNodes.c:102-149` walks the nodes.
+  `PeriodicParticleEmitterTests.SecondPlayerShotAnchoredEmitterFollowsItsShotAndRetiresLikeTheFirstPlayers`
+  drives both blocks through split frames (todo 277).
+- P2 arm-recoil observer: `git grep -n ArmRecoil -- src tests tools` returned only the property at
+  `src/FutureCop.View/LevelScene.cs:4033` and six reads in
+  `tests/FutureCop.Assets.Tests/WeaponRecoilTests.cs:80,87,96,99,115,119`; no production or P2 test
+  consumes it. `git grep -n 'SecondPlayerParts(' -- src tests tools` finds the definition at
+  `LevelScene.cs:4427` and production callers at :2324 (resupply companion), :3648 (weapon aim/fire),
+  and :4821 (render). P2's own `SecondWeapons.Recoil` is applied at :4438-4450; its actual parts feed
+  fire and rendering, independently of the P1-only diagnostic. Retail
+  `src/game/gameplay-ai/gWeaponFireDispatch.c:121-138` selects the owner's state and arm and stamps
+  the timer; `src/game/gameplay-ai/gSlewEntityAim.c:191-215` recomposes the rig and displaces each
+  owner's arm from its own timer. The observer is port-only, not retail behavior; no current consumer
+  or harness requires a P2 version. Do not invent one merely for symmetry. This is a consumer audit,
+  not a claim that a P2 rendered-recoil regression already exists.
+
+Remaining follow-ups:
+
+- Legacy `AdvanceWalker`: `git grep -l 'AdvanceWalker' -- tests | wc -l` returned **30** files;
+  `git grep -l -E '\.AdvanceWalker[[:space:]]*\(' -- tests | wc -l` returned **29** files, and
+  `git grep -n -E '\.AdvanceWalker[[:space:]]*\(' -- tests | wc -l` returned **83** direct calls.
+  The thirtieth file (`EntityScriptScoringTests.cs`) mentions the driver without calling it directly.
+  The previous estimate of 37 test files does not match this base. `LevelScene.cs:3424-3452` uses
+  `CullActiveSolo`, passes no P2 flags to `RunEntityWorldTick`, and advances only P1's weapon block;
+  :3646-3664 gates P2 update on those flags. The retail split driver is `AdvanceSplitFrame`, not
+  `AdvanceWalker`. Converting the legacy driver or its test callers is a separate compatibility
+  follow-up; this settlement does not alter those out-of-scope tests.
+- Options sub-panel, map screen and session pause: in the worktree run individually
+  `git grep -n gDrawOptionsSubPanel -- src tools`, `git grep -n func_800260B8 -- src tools`,
+  `git grep -n gUpdateMapScreenView -- src tools`, `git grep -n func_800267C8 -- src tools`,
+  `git grep -n func_80027510 -- src tools`, and `git grep -n func_800271A4 -- src tools`.
+  The first five produced no output (exit 1); the last produced one XML comment at
+  `src/FutureCop.Game/CameraGroundAnchor.cs:139` (exit 0), not a screen implementation. The narrower
+  `git grep -n -P '(?:gDrawOptionsSubPanel|func_800260B8|gUpdateMapScreenView|func_800267C8|func_80027510|func_800271A4)\s*\(' -- src tools`
+  returned no output (exit 1). `git grep -n -P '\bFrozen\s*(?:=(?!=)|[+*/%\-]=|\+\+|--)' -- src tools`
+  returned no output (exit 1); `git grep -n -E '\bFrozen\b' -- src tools` found the property declaration
+  and reads, not a production assignment. When the screens are implemented, preserve the actual owner:
+  original `src/game/boot-frontend/gDrawOptionsSubPanel.c:201-296` and
+  `gUpdateMapScreenView.c:224` use the relevant player entity; `gRunSessionFrame.c:197,199,334`
+  uses the toggled `struct Game *` (`game` / `endbase[index]`); and
+  `src/game/gameplay-ai/gRunSoloSessionFrame.c:140,219` uses `gPlayerEntities`.
+- `MechWorld.SoundEvent`: `git grep -n '\bSoundEvent\b' -- src tools` returned only
+  `src/FutureCop.Game/Mech/MechWorld.cs:109` (`Action<int>?`, documented as recorded, not executed)
+  and the two invokes in `MechWalker.cs:797,807`. `git grep -n -P '\bSoundEvent\s*(?:=(?!=)|\+=|-=)' -- src tools`
+  returned no output (exit 1), so there is no production binding. Original
+  `src/game/gameplay-ai/gTickOnFootPhysics.c:886-892,901-903` passes `self` with the event;
+  `src/game/platform/gApplyAnimationSoundEvent.c:14-25,61-95` uses that object's stream selector,
+  the `D_800A1810` playing/track/handle table, `func_80046E88`, owner-carrying cues and the
+  `voice[2] -= 0x64` trim. The present delegate cannot carry the entity; implementing the complete
+  stream path and retargeting `MechWalker.cs` is a separate, out-of-scope follow-up.

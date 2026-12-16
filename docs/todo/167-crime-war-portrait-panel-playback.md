@@ -1,11 +1,13 @@
 ## Status
 
-PARTIAL (`task/1219-167`) - the panel delivery of `2929731` is unchanged. Both `0x10` guarded stop
-sites, the portrait stream-id out parameter and the shipped-data type-34 preemption question retain
-the earlier evidence below. A real CW/M2C zone request now pins the port's file-order chunk choice
-and the next-frame completion; this measures the port, not retail stream attribution or upload
-timing. Still open: stream-id-to-module selection, VAGB/SPU and VAGM audio, split-screen drain
-asymmetry and Kai's Crime War playtest. See "Assumptions and open items".
+PARTIAL (`task/1220-167`, base `568ccca04e5004369908daafcdbec322a77b421b`) - the panel delivery of
+`2929731` and the earlier latch/out-parameter/type-34 evidence are unchanged. This package closes
+the open chunk-source and split-screen drain items of the list below: the port now selects `CANM`
+chunks by the requested stream id from the mission's `CTRL` base and `tTOS` table, walks the
+0x6000-byte blocks with the `FILL` stop, and models the split frame's `gSubScreenActive` parity and
+its two `gEndSubScreenFrame` drains around the frame-close step. Both have production-path
+regressions with measured mutation failures. Still open: VAGB/SPU completion accounting and VAGM
+audio (no SPU port) and Kai's Crime War playtest. See "Assumptions and open items".
 
 ## Problem
 
@@ -162,16 +164,69 @@ decode and the compositor of todo 165 are unchanged.
   `1 failed, 0 passed` (expected deadline 0, got 3005). The rebuilt filtered test passed `1/1` after
   each restore. No production change or SPU port was made.
 
+### Package 1220 measurement (`task/1220-167`)
+
+- **Chunk source from the requested stream id.** `CanmPortraitBank.ModuleStreamBase` reads the
+  mission header's `CTRL` value at file offset `+0x14` (the C `gParseStreamedModuleChunks.c:126-131`
+  arm writes `state->c = *(s32 *)(chunk + 0x14)` when the initial rate is `0xFFFF`,
+  `gInitModuleStream.c:172`); `FindStreamTable` locates the mission's `tTOS` record through the
+  `func_80019C38` tag/id contract (`p + 0xC` payload); `SelectStream` computes
+  `base + entry[id].unk04` (`gServiceStreamRequestQueue.c:125-130`) and walks 0x6000-byte blocks,
+  advancing by chunk size (`gParseStreamedModuleChunks.c:193`), stopping a block at `FILL`
+  (`:188-190`) and accepting at most two `CANM` chunks (`:177-186`). `PortraitPlayback.ServiceChunks`
+  now uses that selection instead of a file-order cursor, and still leaves a mission with no
+  selected `CANM` chunk on the deadline path (PA missions carry a `tTOS` table but no `CANM`).
+- **Retail attribution established from the source and disc:** On CW/M2C the `CTRL` header value is
+  `0x1E6000`; the single `tTOS` record has id 1, size `0x2BC` (57 entries), entry 39 is `0x15C000`
+  so the read starts at `0x342000`; the first two `CANM` chunks met from there are at `0x3C0024` and
+  `0x3C6000`. The shipped map-zone 377 script (`A7 0C 00`, push 39) therefore selects that pair in
+  the port instead of file-order chunks `2064420`/`2088960`. A census of the nine Crime War missions
+  found one id-1 `tTOS` record each (entries 37..134, sizes `0x1CC..0x658`) and all 166 `CANM`
+  chunks partition into the table's start offsets; the allocation is data-derived, not a runtime
+  trace. **Not established:** the real per-frame arrival order of the module blocks (the port still
+  loads the image whole and completes on the next close), VAGB/SPU timing, and which ids the
+  remaining shipped scripts emit beyond the tested zone/id pairs; no runtime trace on the retail
+  console or emulator was taken.
+- `PortraitPlaybackResidualTests.ShippedZoneRequest_PinsChunkSourceAndCompletionClose` (real map
+  zone 377) now expects offsets `3932196`/`3956736` (`0x3C0024`/`0x3C6000`), and
+  `PortraitPlaybackTests.TwoSuccessivePortraitsBothPlay` uses tTOS id 1 then id 4 (first pair then
+  second pair). `PortraitPlaybackTests` request constant is id 1 for the first pair.
+- **Split-screen drain asymmetry.** `LevelScene.AdvanceFrame` keeps the `gSubScreenActive` parity
+  (`gEndSubScreenFrame.c:47-53`): a solo frame toggles it once; a split frame mirrors
+  `gRunSessionFrame.c:274-275,307-313` - sub-screen 0's end runs before the `:308` close-step and
+  sub-screen 1's end after it. At each end, `func_8001B4A8(0)` drains the upload ring only when
+  `gSubScreenActive == 0` or `gPlayerCount == 1` (`gSubmitRenderFrame.c:331-357`), then toggles the
+  parity. The two sub-screens capture their VRAM snapshot after their own end's drain (the draw is
+  inside `func_8001B4A8` at `gSubmitRenderFrame.c:346-362`), so parity 0 drains both faces before the
+  step (same previous frame) and parity 1 leaves sub-screen 0 on the previous decoded frame while
+  sub-screen 1 drains the frame the same close step queued. `PaintPortraitPanel` no longer drains
+  at paint for split frames; solo keeps the documented frame-end paint drain.
+- New regression `PortraitPlaybackTests.SplitScreenParityOne_DrainsAtSubScreenOneEndSoTheHalvesDiffer`
+  enters a split frame with parity 1 (odd solo frame count before `EnableSecondPlayer`) and asserts
+  VRAM holds frame 1 while sub-screen 0 shows frame 0 and sub-screen 1 shows frame 1.
+- **Mutation proofs**, one at a time, files restored byte-identically by SHA-256 and rebuilt without
+  `--no-build`:
+  - `CanmPortraitBank.cs` `int start = ...` -> `int start = 0;` (before/after SHA
+    `50c0f8705a91659bfbbecfb26abe2d8ee9ee8165dccf86c87da24184aa590bea`): filtered
+    `PortraitPlaybackResidualTests|PortraitPlaybackTests` `2 failed, 7 passed, 0 skipped` (exit 1);
+    restored `0 failed, 9 passed, 0 skipped` (exit 0).
+  - `LevelScene.cs` second drain condition `== 0` -> `== 2` (before/after SHA
+    `948544df56f4b30fb0c1b20199a628db5053d76348744b7a4238acb51cce5799`): filtered
+    `PortraitPlaybackTests` `1 failed, 7 passed, 0 skipped` (exit 1); restored `0 failed, 8 passed,
+    0 skipped` (exit 0).
+  - Full retail suites on the final worktree: Assets `Passed: 5293, Failed: 0, Skipped: 0` (exit 0);
+    Gpu `Passed: 144, Failed: 0, Skipped: 0` (exit 0).
+
 ### Assumptions and open items
 
-- **Chunk source (open).** The port loads a mission image whole; `CanmPortraitBank.FindAll` scans it
-  in file order and `PortraitPlayback.ServiceChunks` consumes the next two banks irrespective of id.
-  Retail instead selects a position using the requested id and `gResourceSubChunkPtr` at
-  `gServiceStreamRequestQueue.c:125-130`, then queues CANM chunks in the completed module buffers
-  (`gParseStreamedModuleChunks.c:177-186,199-202`). Without that module read/selection the port cannot
-  establish which retail chunks belong to id 39, let alone every shipped request. The CW/M2C result
-  above pins only the port's first request in one reachable scripted scenario; it does not establish
-  retail attribution or generalize to all request orders.
+- **Chunk source (closed on `task/1220-167`).** The requested stream id now selects the read start
+  through the `CTRL` base and `tTOS` entry (`gServiceStreamRequestQueue.c:125-130`) and walks the
+  module blocks for the first two `CANM` chunks (`gParseStreamedModuleChunks.c:177-186,188-195`).
+  What is still not reproduced is the asynchronous block read itself: the port loads the mission
+  image whole, so block completion still happens on the next close (`gParseStreamedModuleChunks.c:163-173`
+  depends on the VAGB/SPU upload below). The disc/source derivation attributes the selected offsets
+  for the tested ids and the nine CW tables, but not the retail runtime arrival frames or every
+  script's emitted id.
 - **Audio and completion (open; no SPU port).** Only a successful upload permits retail's VAGB
   accounting (`gParseStreamedModuleChunks.c:158-162`): index 1 resets the count and every successful
   block adds `((size + 0x27) >> 6) << 6`. The final block then clears the deadline, changes flags and,
@@ -190,18 +245,19 @@ decode and the compositor of todo 165 are unchanged.
   streamed buffer/handle path. Reproducing those semantics needs the missing producer and machinery,
   not just a count formula; the port releases the `0x10` latch itself at bank end while the voice
   callback is unbound (`PortraitPlayback.cs:228-238`).
-- **Drain phase.** Retail drains the ring at the end of the session frame
-  (`gRunSoloSessionFrame.c:206` `gEndSubScreenFrame` -> `func_8001B4A8(0)`, whose MDEC arm is
-  `gSubmitRenderFrame.c:331-357` and which the `gPlayerCount == 1` test of `:331` always lets
+- **Drain phase (split half closed on `task/1220-167`).** Retail drains the ring at the end of the
+  session frame (`gRunSoloSessionFrame.c:206` `gEndSubScreenFrame` -> `func_8001B4A8(0)`, whose MDEC
+  arm is `gSubmitRenderFrame.c:331-357` and which the `gPlayerCount == 1` test of `:331` always lets
   through) and reaches the frame-close hook that steps the portrait and emits the panel only
   afterwards (`gRunGameFrameLoop.c:179` `func_80027D70` -> `gUpdateFrameCloseHud.c:47,50`, drawn by
-  the ordering-table submit of `gSubmitRenderFrame.c:362` on the next frame). The port now retains the
-  previous close's switch, solo layout gate and drained portrait texels together and paints that pair
-  one frame later. The upload-ring drain remains in the frame-end paint, while the portrait step stays
-  at frame close. `PortraitPlaybackTests` use decoded per-pixel expectations for the start, frame and
-  chunk transitions and the stop. Retail's split frame is asymmetric on top of that: sub-screen 0 is
-  emitted before the `gRunSessionFrame.c:308` step and ended at `:275`; the port retains one pair for
-  both halves, so the retail split timing difference remains open.
+  the ordering-table submit of `gSubmitRenderFrame.c:362`). The port retains the previous close's
+  switch, solo layout gate and drained portrait texels together and paints that pair one frame later;
+  its solo upload-ring drain remains at frame-end paint, while the portrait step stays at frame
+  close. The split asymmetry is now ported exactly as recorded under "Package 1220 measurement":
+  the parity-driven drain at `gRunSessionFrame.c:275` or `:313` and per-sub-screen snapshots make
+  sub-screen 0 lag sub-screen 1 by one decoded frame when the parity entering a split frame is 1.
+  `PortraitPlaybackTests` use decoded per-pixel expectations for the start, frame, chunk, stop and
+  parity-1 split transitions.
 - **`gStreamPreemptFlag` (`D_8009F9B0`) stays without a writer on the production path - and the
   shipped data cannot reach the C writer either.** Settled on `task/1218-167` from the C and from a
   census of the disc:

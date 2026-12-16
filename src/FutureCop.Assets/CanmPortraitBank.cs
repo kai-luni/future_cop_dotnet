@@ -43,6 +43,88 @@ public sealed class CanmPortraitBank
     /// <summary>Bytes from one frame to the next (chunk <c>+0x1A</c>).</summary>
     public int Stride { get; }
 
+    /// <summary>The module-stream block size (<c>gParseStreamedModuleChunks.c:71</c> 0x6000-byte frames).</summary>
+    public const int ModuleBlockSize = 0x6000;
+
+    /// <summary><c>CTRL</c> top-level stream header (0x4354524C).</summary>
+    public static readonly uint CtrlTag = ChunkReader.TagValue("CTRL");
+
+    /// <summary><c>FILL</c> block padding record (0x46494C4C).</summary>
+    public static readonly uint FillTag = ChunkReader.TagValue("FILL");
+
+    /// <summary><c>tTOS</c> stream-offset table record (0x74544F53).</summary>
+    public static readonly uint StreamTableTag = ChunkReader.TagValue("tTOS");
+
+    /// <summary>
+    /// Base offset of the mission's module stream, <c>gParseStreamedModuleChunks</c> state byte
+    /// <c>+0x4C</c> (<c>:126-131</c>): the <c>CTRL</c> chunk at file offset 0 writes
+    /// <c>*(u32 *)(chunk + 0x14)</c> into it when the initial rate is <c>0xFFFF</c>
+    /// (<c>gInitModuleStream.c:172</c>). <c>gServiceStreamRequestQueue.c:125-130</c> then adds a
+    /// table entry to that value.
+    /// </summary>
+    public static int ModuleStreamBase(byte[] mission)
+    {
+        ArgumentNullException.ThrowIfNull(mission);
+        if (mission.Length < 0x18 || BinaryPrimitives.ReadUInt32LittleEndian(mission) != CtrlTag)
+            return 0;
+        return BinaryPrimitives.ReadInt32LittleEndian(mission.AsSpan(0x14));
+    }
+
+    /// <summary>Payload offset of the portrait stream table, or -1 when the mission has none.</summary>
+    public static int FindStreamTable(byte[] mission)
+    {
+        ArgumentNullException.ThrowIfNull(mission);
+        for (int p = 0; p + 12 <= mission.Length; p += 4)
+        {
+            if (BinaryPrimitives.ReadUInt32LittleEndian(mission.AsSpan(p)) != StreamTableTag) continue;
+            int size = BinaryPrimitives.ReadInt32LittleEndian(mission.AsSpan(p + 4));
+            int id = BinaryPrimitives.ReadInt32LittleEndian(mission.AsSpan(p + 8));
+            if (id == 0 || size < 24 || p + size > mission.Length) continue;
+            return p + 12;                                              // func_80019C38: p + 0xC
+        }
+        return -1;
+    }
+
+    /// <summary>
+    /// Selects the <c>CANM</c> chunks of the requested module stream id: the read start of
+    /// <c>gServiceStreamRequestQueue.c:125-130</c> (<c>state-&gt;unk4C + table[id].unk04</c>) followed by
+    /// the block/chunk walk of <c>gParseStreamedModuleChunks.c</c> that queues at most two <c>CANM</c>
+    /// chunks (<c>:177-186</c>) and stops a block at <c>FILL</c> (<c>:188-190</c>).
+    /// </summary>
+    public static IReadOnlyList<CanmPortraitBank> SelectStream(byte[] mission, int streamId)
+    {
+        ArgumentNullException.ThrowIfNull(mission);
+        int table = FindStreamTable(mission);
+        if (table < 0 || streamId < 0) return Array.Empty<CanmPortraitBank>();
+        int entry = table + streamId * 12;
+        if (entry + 12 > mission.Length) return Array.Empty<CanmPortraitBank>();
+        int start = ModuleStreamBase(mission) + BinaryPrimitives.ReadInt32LittleEndian(mission.AsSpan(entry + 4));
+        if (start < 0 || start >= mission.Length) return Array.Empty<CanmPortraitBank>();
+        var banks = new List<CanmPortraitBank>(2);
+        for (int block = start; block < mission.Length && banks.Count < 2; block += ModuleBlockSize)
+        {
+            int blockEnd = Math.Min(block + ModuleBlockSize, mission.Length);
+            for (int pos = 0; block + pos + 0x14 <= blockEnd && banks.Count < 2;)
+            {
+                int p = block + pos;
+                uint tag = BinaryPrimitives.ReadUInt32LittleEndian(mission.AsSpan(p));
+                int size = BinaryPrimitives.ReadInt32LittleEndian(mission.AsSpan(p + 4));
+                if (size < 0x14 || p + size > blockEnd) break;
+                if (tag == FillTag) break;                          // :188-190 state->limit
+                if (tag == Tag)
+                {
+                    int count = mission[p + 0x16];
+                    int stride = BinaryPrimitives.ReadUInt16LittleEndian(mission.AsSpan(p + 0x1A));
+                    if (count != 0 && stride >= 4 && size == FrameDataOffset + count * stride
+                        && size <= mission.Length - p)
+                        banks.Add(new CanmPortraitBank(mission, p, count, stride));
+                }
+                pos += size;                                        // :193 file->pos += size
+            }
+        }
+        return banks;
+    }
+
     /// <summary>Finds every CANM chunk of a mission image, in file order.</summary>
     public static IReadOnlyList<CanmPortraitBank> FindAll(byte[] mission)
     {

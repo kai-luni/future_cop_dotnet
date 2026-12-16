@@ -1178,19 +1178,22 @@ public sealed class MenuFlow
         // single-player translate OR-es in. The confirmed preset of each port (func_8007BFCC) is
         // what the host polls with; boot preset 0 is PadMapping.Default.
         var pad2 = externalPad2 ?? AnalogPad.Digital;
-        bool split = Level.SecondPlayer is not null;
+        bool twoPlayers = Level.SecondPlayer is not null;
         MechInput.RefreshPadWords(_padWords, buttons, _controllerMapping[0],
-            split ? HeldPadButtons2() | externalButtons2 : PadButtons.None, _controllerMapping[1]);
-        int players = split ? 2 : 1;
+            twoPlayers ? HeldPadButtons2() | externalButtons2 : PadButtons.None, _controllerMapping[1]);
+        int players = twoPlayers ? 2 : 1;
         uint flags = MechInput.TranslatePadButtons(_padWords[0], players, _padWords[1]);
         // gWeaponSlotInput reads the translated word, not the raw buttons: pass the same one the
         // walker just received from func_800576A8.
         Level.HeldButtons = buttons;
         Level.HeldPadWord = flags;
-        if (split)
+        if (twoPlayers)
         {
             // gRunSessionFrame.c:184-187 decodes both controller words: P2's is the translated word
-            // of its own pad (port 1), which the split frame hands to the second player entity.
+            // of its own pad (port 1), which the split frame hands to the second player entity. The
+            // session frame steps both game records and draws both sub-screens (:216-231 has no
+            // +0x5C term, only the pause/map gate :207,211 and the pause sound :327 read it), so
+            // every two-player session drives this entry.
             uint secondFlags = MechInput.TranslatePadButtons(_padWords[1], players, 0);
             Level.AdvanceSplitFrame(frameTicks, steps, flags, externalPad, secondFlags, pad2);
         }
@@ -1408,13 +1411,29 @@ public sealed class MenuFlow
     }
 
     /// <summary>
-    /// The region passes of the frame: one view solo, both sub-screens of the split frame
+    /// The view layout of the frame follows the player count, not the session word: gPlayerCount 2
+    /// runs <c>gRunSessionFrame</c> instead of <c>gRunSoloSessionFrame</c>
+    /// (<c>gRunGameFrameLoop.c:130-134</c>), and that frame runs both sub-screens unconditionally
+    /// (<c>gRunSessionFrame.c:236-313</c>): each one opens a 0xA0-wide draw area on the two-player
+    /// geometry of <c>gSetGeomOffsetAndH((gPlayerCount == 1) ? 0xA0 : 0x50, 0x78, 0x200)</c>
+    /// (<c>gRunScreenModule.c:80</c>, <c>gSubmitRenderFrame.c:251-290</c>) and
+    /// <c>gDrawInGameHud.c:210-211</c> draws the centre divider. <c>gGameSession-&gt;unk5C</c>
+    /// (<c>D_8009FA94</c> + 0x5C) is the game-mode word - 0 Crime War (<c>gSelectCrimeWar2P.c:54</c>),
+    /// 1 Precinct Assault (<c>gSelectPrecinctAssault1P.c:57</c>, <c>gSelectPrecinctAssault2P.c:52</c>)
+    /// and the value <c>gDrawInGameHud.c:213</c> tests for the score block - not a layout flag: the
+    /// session frame reads it only to freeze both players together while a map or a panel is open
+    /// (<c>gRunSessionFrame.c:207,211</c>) and to pick the pause sound's owner (<c>:327</c>).
+    /// </summary>
+    private bool SplitView => Level?.SecondPlayer is not null;
+
+    /// <summary>
+    /// The region passes of the frame: one view solo, or both sub-screens of the split frame
     /// (gRunSessionFrame.c:236-313) from the same simulation frame.
     /// </summary>
     private void RenderLevelViews()
     {
-        if (Level!.SecondPlayer is not null) Level.RenderSplit(Camera, SecondCamera);
-        else Level.Render(Camera);
+        if (SplitView) Level!.RenderSplit(Camera, SecondCamera);
+        else Level!.Render(Camera);
     }
 
     /// <summary>

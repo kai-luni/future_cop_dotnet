@@ -59,7 +59,10 @@ public sealed class HudLiveFeedTests
         var pads = Assert.IsType<PurchasePadSystem>(level.PurchasePads);
         pads.VmState.OnCommandByTag!(player.RecordId, 0x61, 3);
 
-        Assert.Equal(0, flow.BuildHud().Player.ValueAe);
+        // Spawn stores +0xA4 = 0 and +0xAE = 900 (gResetActorAndPlaceView.c:243,247), so the HUD
+        // label gate (gDrawInGameHud.c:204-208) is already open before any command.
+        Assert.Equal(0, flow.BuildHud().Player.ValueA4);
+        Assert.Equal(900, flow.BuildHud().Player.ValueAe);
         level.AdvanceSoloFrame(0, 0, 0, AnalogPad.Digital);
         Assert.Equal(0, pads.QueuedCommandCount(player));
         Assert.Equal(3, flow.BuildHud().Player.ValueA4);
@@ -127,6 +130,68 @@ public sealed class HudLiveFeedTests
         level.AdvanceSoloFrame(1, 0, 0, AnalogPad.Digital);
         Assert.Equal(-3564, flow.BuildHud().Player.ValueAe);
         Assert.Equal(Rows(label: false), Rows());
+    }
+
+    /// <summary>
+    /// The HUD label timer is the chase camera's +0xAE cooldown word of the player's +0xAC control
+    /// block: spawn stores +0xA4 = 0 and +0xAE = 900 (gResetActorAndPlaceView.c:243,247), Select
+    /// preset cycling restores +0xAE = 900 (gUpdateChaseCamera.c:232-238), player command 0x61
+    /// restarts it (gDispatchQueuedPlayerCommands.c:94) and the camera step counts it down by the
+    /// frame's elapsed ticks (gUpdateChaseCamera.c:339-351). gDrawInGameHud.c:204-208 gates the
+    /// painted label on that same s16 word (+0xAE), so the spawn value and the Select reset arm the
+    /// label without any 0x61 command.
+    /// </summary>
+    [ConftFact]
+    public void SpawnSelectAndCommandDriveTheSharedHudLabelTimerWord()
+    {
+        var flow = StartMission();
+        var level = Assert.IsType<LevelScene>(flow.Level);
+        var player = Assert.IsType<PlayerUnit>(level.PlayerUnit);
+        var pads = Assert.IsType<PurchasePadSystem>(level.PurchasePads);
+        byte[] Rows(bool label = true)
+        {
+            var hud = flow.BuildHud();
+            if (!label) hud = hud with { Player = hud.Player with { ValueAe = 0 } };
+            var rgb = new byte[LevelScene.Width * LevelScene.Height * 3];
+            InGameHud.Paint(rgb, hud, new HudSession(), level.HudGlobals(flow.Globals), level.Vram);
+            return rgb.Skip(74 * LevelScene.Width * 3).Take(8 * LevelScene.Width * 3).ToArray();
+        }
+
+        // Spawn: +0xA4 = 0, +0xAE = 900, so label 0 is painted before any command.
+        Assert.Equal(0, flow.BuildHud().Player.ValueA4);
+        Assert.Equal(900, flow.BuildHud().Player.ValueAe);
+        Assert.NotEqual(Rows(), Rows(label: false));
+
+        // Countdown: the camera step subtracts the frame delta from the same word.
+        level.AdvanceSoloFrame(10, 0, 0, AnalogPad.Digital);
+        Assert.Equal(890, flow.BuildHud().Player.ValueAe);
+        for (int tick = 0; tick < 89; tick++)
+            level.AdvanceSoloFrame(10, 0, 0, AnalogPad.Digital);
+        Assert.Equal(0, flow.BuildHud().Player.ValueAe);
+        Assert.Equal(Rows(label: false), Rows());
+
+        // Select press: gUpdateChaseCamera.c:232-238 cycles the preset and stores +0xAE = 900 again.
+        level.AdvanceSoloFrame(0, 0, ChaseCameraState.CameraButtonMask, AnalogPad.Digital);
+        Assert.Equal(1, level.ChaseCamera.State);
+        Assert.Equal(1, flow.BuildHud().Player.ValueA4);
+        Assert.Equal(900, flow.BuildHud().Player.ValueAe);
+        Assert.Equal(flow.BuildHud().Player.ValueAe, level.ChaseCamera.Cooldown);
+        Assert.NotEqual(Rows(), Rows(label: false));
+
+        // Release the button and let the Select timer run out, then command 0x61 restarts the word
+        // at 900 before the same frame's camera step subtracts its delta.
+        level.AdvanceSoloFrame(0, 0, 0, AnalogPad.Digital);
+        for (int tick = 0; tick < 90; tick++)
+            level.AdvanceSoloFrame(10, 0, 0, AnalogPad.Digital);
+        Assert.Equal(0, flow.BuildHud().Player.ValueAe);
+        Assert.Equal(Rows(label: false), Rows());
+        pads.VmState.OnCommandByTag!(player.RecordId, 0x61, 3);
+        level.AdvanceSoloFrame(10, 0, 0, AnalogPad.Digital);
+        Assert.Equal(0, pads.QueuedCommandCount(player));
+        Assert.Equal(3, flow.BuildHud().Player.ValueA4);
+        Assert.Equal(890, flow.BuildHud().Player.ValueAe);
+        Assert.Equal(flow.BuildHud().Player.ValueAe, level.ChaseCamera.Cooldown);
+        Assert.NotEqual(Rows(), Rows(label: false));
     }
 
     [ConftFact]
@@ -261,14 +326,18 @@ public sealed class HudLiveFeedTests
         var p1 = level.PlayerUnit!;
         var p2 = level.SecondPlayerUnit!;
         var pads = level.PurchasePads!;
+        int frameTime = flow.Globals.FrameTime;
         for (int i = 0; i < 5; i++) flow.Advance(FrameSeconds);
-        Assert.Equal(0, flow.BuildHud(0).Player.ValueAe);
-        Assert.Equal(0, flow.BuildHud(1).Player.ValueAe);
+        // Spawn stores 900 in +0xAE (gResetActorAndPlaceView.c:247) and the camera step counts the
+        // shared word down by each frame's retail ticks (gUpdateChaseCamera.c:339-351).
+        int spawnElapsed = flow.Globals.FrameTime - frameTime;
+        Assert.Equal(900 - spawnElapsed, flow.BuildHud(0).Player.ValueAe);
+        Assert.Equal(900 - spawnElapsed, flow.BuildHud(1).Player.ValueAe);
 
         var onCommandByTag = pads.VmState.OnCommandByTag!;
         onCommandByTag(p2.RecordId, 0x61, 3);
         onCommandByTag(p1.RecordId, 0x61, 0);
-        int frameTime = flow.Globals.FrameTime;
+        frameTime = flow.Globals.FrameTime;
         flow.Advance(FrameSeconds);
         int elapsed = flow.Globals.FrameTime - frameTime;
         Assert.Equal(0, pads.QueuedCommandCount(p2));
@@ -337,7 +406,9 @@ public sealed class HudLiveFeedTests
         var level = flow.Level!;
         var p2 = level.SecondPlayerUnit!;
         var pads = level.PurchasePads!;
+        int spawnTime = flow.Globals.FrameTime;
         for (int i = 0; i < 5; i++) flow.Advance(FrameSeconds);
+        int spawnElapsed = flow.Globals.FrameTime - spawnTime;
 
         // The spawn pattern of gResetActorAndPlaceView.c:272-274: current 1, next 1, timer 0.
         Assert.Equal((1, 1, 0), level.HudCameraWords(0));
@@ -358,10 +429,14 @@ public sealed class HudLiveFeedTests
         // ticks; without the write the count would carry the previous frames plus elapsed.
         Assert.True(before.Timer + elapsed > elapsed);
         Assert.Equal((1, 1, elapsed), level.HudCameraWords(1));
-        // Only the addressed player's block is written: player 1's camera words and label stay clear.
+        // Only the addressed player's block is written: player 1's camera words stay clear and its
+        // own +0xAE only carries the spawn timer (gResetActorAndPlaceView.c:247) minus the frames
+        // the camera step counted down (gUpdateChaseCamera.c:339-351).
         Assert.Equal((1, 1, 0), level.HudCameraWords(0));
-        Assert.Equal(0, flow.BuildHud(0).Player.ValueAe);
+        Assert.Equal(0, flow.BuildHud(0).Player.ValueA4);
+        Assert.Equal(900 - (flow.Globals.FrameTime - spawnTime), flow.BuildHud(0).Player.ValueAe);
         Assert.Equal(3, flow.BuildHud(1).Player.ValueA4);
+        Assert.Equal(900 - elapsed, flow.BuildHud(1).Player.ValueAe);
     }
 
     /// <summary>
@@ -472,10 +547,13 @@ public sealed class HudLiveFeedTests
         Assert.Equal((0x80, 0x80, 0x80), (farBgrx[bgrx0], farBgrx[bgrx0 + 1], farBgrx[bgrx0 + 2]));
         Assert.Equal((0x80, 0x80, 0x80), (farBgrx[bgrx1], farBgrx[bgrx1 + 1], farBgrx[bgrx1 + 2]));
 
-        // gDrawInGameHud.c:213 returns before the score/counter text when +0x5C != 1.
+        // gDrawInGameHud.c:213 returns before the score/counter text when +0x5C != 1. The label
+        // gate at :204-208 precedes it and the spawn timer +0xAE = 900 (gResetActorAndPlaceView.c:247,
+        // counted down by gUpdateChaseCamera.c:339-351) keeps the +0xA4 = 0 label painted at row 74.
         var recorder = new HudDrawVectorTests.Recorder();
         HudDraw.Draw(recorder, flow.BuildHud(0), live, level.HudGlobals(flow.Globals));
-        Assert.DoesNotContain(recorder.Calls, c => c.StartsWith("TEXT ", StringComparison.Ordinal));
+        var texts = recorder.Calls.Where(c => c.StartsWith("TEXT ", StringComparison.Ordinal)).ToArray();
+        Assert.Equal(new[] { $"TEXT \"{HudDraw.DefaultLabels[0]}\" 12 74 8" }, texts);
     }
 
     /// <summary>
@@ -494,6 +572,7 @@ public sealed class HudLiveFeedTests
         var p1 = level.PlayerUnit!;
         var p2 = level.SecondPlayerUnit!;
         var pads = level.PurchasePads!;
+        int spawnTime = flow.Globals.FrameTime;
         for (int i = 0; i < 5; i++) flow.Advance(FrameSeconds);
 
         Assert.Equal(0, level.ChaseCamera.State);
@@ -512,7 +591,9 @@ public sealed class HudLiveFeedTests
         Assert.Equal(0, level.ChaseCamera.State);
         Assert.Equal(0, flow.Camera.PresetState);
         Assert.Equal(0, flow.BuildHud(0).Player.ValueA4);
-        Assert.Equal(0, flow.BuildHud(0).Player.ValueAe);
+        // Player 1 keeps its spawn timer (gResetActorAndPlaceView.c:247) counted down by the camera
+        // step (gUpdateChaseCamera.c:339-351) over the five spawn frames plus this frame.
+        Assert.Equal(900 - (flow.Globals.FrameTime - spawnTime), flow.BuildHud(0).Player.ValueAe);
 
         // Outside any 0x40-flagged camera zone, gUpdateChaseCamera.c:240-245 resets preset 5 to 0
         // in the same tick; because +0xA4 is shared with the HUD label, BuildHud sees 0 too.
