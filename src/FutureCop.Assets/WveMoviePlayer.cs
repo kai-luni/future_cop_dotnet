@@ -127,16 +127,25 @@ public sealed class WveMoviePlayer
     /// <param name="strideWord">gMovieDestStrideB (D_8009F964): 0x800 for the wide layer.</param>
     /// <param name="pollPad">Pad poll (gPollPadButtons func_8001EF8C) per port; null means no pad is pressed.</param>
     /// <param name="displayMode">gMovieDisplayMode (D_8009F4DC): 4 for mode 4; bit 0 picks the 0x424C chunk limit.</param>
+    /// <param name="videoSurface">Real host framebuffer bridge, required when mode bits 0x24 are set.</param>
     public MoviePlaybackResult Play(IMovieClock clock, Action<MdecFrame> present, int strideWord = WideLayerStrideWord,
-        Func<int, uint>? pollPad = null, int displayMode = Mode4DisplayMode)
+        Func<int, uint>? pollPad = null, int displayMode = Mode4DisplayMode, IMovieVideoSurface? videoSurface = null)
     {
         ArgumentNullException.ThrowIfNull(clock);
         ArgumentNullException.ThrowIfNull(present);
+        bool convert = (displayMode & 0x24) == 0x24;
+        if (convert)
+        {
+            ArgumentNullException.ThrowIfNull(videoSurface);
+            // gPlayVideoFile.c:156-227: capture the selected 555 page, expand, mask, present and duplicate.
+            videoSurface.PresentPreparedRgb888(MovieVideoModes.Prepare(videoSurface.CaptureSelectedRgb555(), displayMode));
+        }
         clock.Reset(); // gInitMovieAudio zeroes the audio state (and its clock) per gPlayVideoFile call.
         var sink = new PlaybackSink(this, clock, present, strideWord, pollPad);
         var state = new WveDemuxState();
-        // gPlayVideoFile.c:233: arg2 = gLayerModeBits * gMovieStreamReserveUnitBytes.
-        uint initialReservation = unchecked((uint)(WideLayerModeBits * StreamReserveUnitBytes));
+        // gOpenVideoLayer.c:113-117 and gPlayVideoFile.c:233: narrow/wide reservation.
+        int layerModeBits = (displayMode & 1) != 0 ? 0x27 : WideLayerModeBits;
+        uint initialReservation = unchecked((uint)(layerModeBits * StreamReserveUnitBytes));
         WveDemuxResult result;
         try
         {
@@ -147,6 +156,8 @@ public sealed class WveMoviePlayer
             // gPlayVideoFile.c:239: gShutdownMovieAudio -> gHaltMovieAudioStream keys off the movie voices.
             (clock as IMovieAudioClock)?.StopAudio();
         }
+        // gPlayVideoFile.c:245-309: convert the active movie page back and display/duplicate it.
+        if (convert) videoSurface!.RestoreRgb555(MovieVideoModes.ConvertBack(videoSurface.CaptureActiveRgb888()));
         return new MoviePlaybackResult(sink.FramesPresented, sink.VideoChunks, sink.AudioChunks, sink.VlcChunks, result);
     }
 
