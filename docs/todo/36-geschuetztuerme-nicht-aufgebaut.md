@@ -142,6 +142,19 @@ In the running game (`tools/FcMainMenu`, Precinct Assault, 1 player, Sky Captain
   fire: the two objects inspected near spawn so far are type-`0x24` outposts with their linked
   parts, not this todo's type-8 guns.
 
+Re-verified at base `4fd6bf67` on 2026-12-16 (independent evidence run, no production change):
+`TurretLifecycleTests` 5 passed, 0 failed, 0 skipped (exit 0), and the three delivering tests of the
+paragraph above - `InitialSceneSpawnsTheSixteenRetailGunRecords`,
+`LethalPlayerFireRetiresGunAndShellAndRebuildsAfterThePausedTimer` and
+`PurchaseInputOnTheConftSignEnablesTheRecord85TurretAndItRebuilds` - 3 passed, 0 failed, 0 skipped
+(exit 0). Two recorded mutations were re-run one at a time on
+`src/FutureCop.Game/CsacUnitSpawner.cs` (sha256 `e84662bd…74da76` before and after both, byte-identical
+restore, rebuild, 5 passed again): suppressing record 14 in the production `TrySpawn` fails
+`InitialSceneSpawnsTheSixteenRetailGunRecords` (1 failed, 4 passed); removing the retirement decrement
+of `RecordSpawnedUnitRetirement` (`gRecordSpawnedUnitRetirement`) fails the lethal-fire and the
+purchase test (2 failed, 3 passed). Code acceptance still holds at this base; only Kai's personal
+playtest remains.
+
 ## Open
 
 - `TurretLifecycleTests` covers CONFT record 21 from the real load actions and player fire to
