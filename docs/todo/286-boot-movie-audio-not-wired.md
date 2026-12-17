@@ -7,10 +7,10 @@ in PR #76: "video has no sound".
 
 - Port: the demux routes the movie audio chunks (`Ad10`/`Ad11`/`ad10`/`ad11`/`ad20`/`ad21` ->
   `Audio`, `au00`/`au01` -> `SplitAudio`, `src/FutureCop.Assets/WveDemux.cs:86-87`) into
-  `PlaybackSink.Audio` / `SplitAudio`, which only count them
-  (`src/FutureCop.Assets/WveMoviePlayer.cs:179,181`; comment at `:176-178`), and
-  `AudioStart` / `ClockEnable` are no-ops (`:183,185`). `git grep -n "Wve\|MovieAudioChunk"`
-  in `src/FutureCop.Audio` returns nothing: no mixer path takes a movie stream.
+  `PlaybackSink.Audio` / `SplitAudio` (`src/FutureCop.Assets/WveMoviePlayer.cs:214-223`). These
+  now forward chunks to an `IMovieAudioClock` when supplied, otherwise only count them;
+  `AudioStart` / `ClockEnable` also forward to that transport (`:226-228`). Before the delivery,
+  these callbacks only counted chunks or did nothing, and no mixer path took a movie stream.
 - Port count already pinned: `tests/FutureCop.Assets.Tests/BootIntroMovieTests.cs:104-105` asserts
   19 audio chunks for `EA_LOGO.FSV` and 210 for `MOVIES/INTRO.WVE`.
 - Retail: `gMovieStreamDemux.c:164` `gMovieAudioChunkPush(data)` (`func_80086FE4`,
@@ -29,7 +29,7 @@ in PR #76: "video has no sound".
   `gServiceMovieAudioIrq.c:105`.
 - Retail setup: `gInitMovieAudio` (`func_80087824`; cited at `WveMoviePlayer.cs:19` and
   `gInitMovieAudio.c:75` at `WveMoviePlayer.cs:8-9`, and `gInitMovieAudio.c:84` at
-  `WveMoviePlayer.cs:94`) is declared at `gInitMovieAudio.c:60`, zeroes the state block at `:75`,
+  `WveMoviePlayer.cs:110`) is declared at `gInitMovieAudio.c:60`, zeroes the state block at `:75`,
   stores the buffer/mode arguments at `:80-84`, calls `gMovieAudioSetVoiceAttrs` twice at `:85-86`,
   removes the SPU IRQ hook with `gSpuInstallIrqCallback(0)` at `:88` (0 removes the hook,
   `gSpuInstallIrqCallback.c:14`; the call returns the previous handler, `:40-44`, kept in
@@ -37,18 +37,30 @@ in PR #76: "video has no sound".
   callback `gMovieAudioDmaCompleteCallback` with `gSpuSetTransferCallback` at `:89`.
 - Disc: `EA_LOGO.FSV` (771 144 bytes, 19 audio chunks), `MOVIES/INTRO.WVE` (11 954 388 bytes,
   210 audio chunks).
-- Not yet pinned: the SPU ring-buffer layout and voice attributes the movie chunks use
+- Originally not yet pinned: the SPU ring-buffer layout and voice attributes the movie chunks use
   (`gMovieAudioSetVoiceAttrs`, `func_80086C74`), how the pushed chunks are unpacked into SPU
   samples inside `gMovieAudioChunkPush` / `gMovieAudioChunkPushSplit`, and which voice/channel slot
-  of `src/FutureCop.Audio` a movie stream would feed.
+  of `src/FutureCop.Audio` a movie stream would feed. The implementation below records these pins.
 
 ## Status
 
-Open — awaiting Kai's live listening check of the boot sequence (`EA_LOGO.FSV` then
-`MOVIES/INTRO.WVE`) in `FcMainMenu`. Mixer streaming (bounded `0x3C00`-byte SPU voice 22/23 rings,
-continuous ADPCM decode, retail `gScaleMovieAudioClock` pacing), launcher `pw-play` device output
-(`BootMovieAudio`), production boot-path mixer delivery regression (19 / 210 chunks), and mutation
-proof are implemented and green.
+Open — only Kai's live listening check of the boot sequence (`EA_LOGO.FSV` then
+`MOVIES/INTRO.WVE`) in `FcMainMenu` remains; no listening result is claimed.
+
+At base `4288017201550d4a61e2808069977284fcbe415a`, the test-project build exited 0 (27 warnings,
+0 errors). With `FC_REQUIRE_RETAIL=1`, `FC_RETAIL_DISC=$PWD/build/disc/files`, and
+`FUTURECOP_SLUS=$PWD/build/disc/files/SLUS_007.39`, filtered runs exited 0: `MovieAudioTests`
+Failed 0 / Passed 9 / Skipped 0, `BootIntroMovieTests` 0 / 5 / 0, and `FrontEndMovieTests` 0 / 5 / 0.
+The production boot-path regression asserts 19 / 210 mixer chunks, nonzero stereo samples and
+mixer-clock deadlines; these filtered tests do not exercise the live output device.
+
+Mutation witness at this base: making `SoundMixer.PushMovieSplitAudioChunk` a no-op and rebuilding
+made `BootProductionPathDeliversRetailChunksToSoundMixerAndPacesDeadlinesFromAudioClock` fail with
+expected `[19, 210]`, actual `[0, 0]`; the `MovieAudioTests` filter exited 1 (Failed 1 / Passed 8 /
+Skipped 0). Source restored byte-identically (SHA-256 before and after:
+`511fbe9152ee0dab550388cbd3553b118ace07f263bfe8a9dddfe2350df4ccc4`). The initial incremental
+rebuild retained the mutant binary and still failed; a non-incremental rebuild exited 0 and the
+filter returned Failed 0 / Passed 9 / Skipped 0, exit 0.
 
 ## Implementation
 
@@ -98,9 +110,9 @@ proof are implemented and green.
 
 Deliver the movie audio stream for the boot path: decode the pushed chunks and play them through the
 existing SPU mixer (`src/FutureCop.Audio`), and pace the frames off that same audio clock instead of
-the host `StopwatchMovieClock` (`tools/FcMainMenu/Program.cs:26`). The transport must be the one
-`WveMoviePlayer` exposes so mission/attract `.wve` clips can reuse it without rework. Boot movie
-skipping (todo 288) and live rescaling (todo 287) are separate entries.
+relying on the host `StopwatchMovieClock` (`tools/FcMainMenu/Program.cs:30-31`, retained as fallback).
+The transport must be the one `WveMoviePlayer` exposes so mission/attract `.wve` clips can reuse it
+without rework. Boot movie skipping (todo 288) and live rescaling (todo 287) are separate entries.
 
 ## Acceptance
 
