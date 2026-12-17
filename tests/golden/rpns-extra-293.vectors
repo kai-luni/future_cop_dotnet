@@ -1,0 +1,13 @@
+# Per-todo synthetic corpus for func_80069D68 (gInterpretEntityScript). run.sh replays this file
+# after the shared CONFT.MIS purchase corpus alongside the other per-todo synthetic corpora.
+# These rows are hand-written bytecode probes, not disc data: the constants below are synthetic and
+# no claim is made that they occur in CONFT.MIS or any other shipped script.
+#
+# Format (same stdin format as rpns-purchase.vectors):
+# name script_hex s25 s26 s27 s28 s29 s30 varIdx varVal s3 -> ret s25 s26 s27 s28 s29 s30 varVal sfx spwCnt spwId spwCmd spwArg2 evtId
+
+# Todo 293: op 40 pushes b - a and op 41 pushes a * b, after a is popped before b
+# (gInterpretEntityScript.c:184-189,349-354). The product wraps to its signed low 32-bit word;
+# the difference uses 1 as b and ~3 (-4) as a.
+stack_product_293_wrap       0440000001832900 0 0 0 0 0 0 0 0 0 -> -1073741821 0 0 0 0 0 0 0 0 0 -1 -1 -1 -1
+stack_difference_293_order   8101032800 0 0 0 0 0 0 0 0 0 -> 5 0 0 0 0 0 0 0 0 0 -1 -1 -1 -1
