@@ -1,15 +1,26 @@
 using System.Diagnostics;
+using System.Runtime.InteropServices;
 using Xunit;
 
 namespace FutureCop.Gpu.Tests;
 
+/// <summary>Marks tests requiring the Linux x64 ELF audit interface.</summary>
+public sealed class LinuxX64FactAttribute : FactAttribute
+{
+    /// <summary>Reports unsupported platforms as skipped rather than a successful test.</summary>
+    public LinuxX64FactAttribute()
+    {
+        if (!OperatingSystem.IsLinux() || RuntimeInformation.ProcessArchitecture != Architecture.X64)
+            Skip = "The framebuffer fault injection requires Linux x64 ELF auditing.";
+    }
+}
+
 /// <summary>Exercises the real probe with an ELF audit module that makes its offscreen FBO incomplete.</summary>
 public sealed class PresentProbeTests
 {
-    [Fact]
+    [LinuxX64Fact]
     public async Task PresentProbeRejectsDirectFallbackEvenWhenImagesMatch()
     {
-        if (!OperatingSystem.IsLinux()) return; // ELF audit and the host EGL probe are Linux-only.
         string root = Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "../../../../.."));
         string scratch = Path.Combine(Environment.GetEnvironmentVariable("TMPDIR") ?? Path.GetTempPath(),
             "fc-present-test-" + Guid.NewGuid().ToString("N"));
