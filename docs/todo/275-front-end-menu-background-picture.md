@@ -1,6 +1,13 @@
 ## Status
 
-Code/evidence Acceptance bullets (including two-pass `a != 0` backdrop layouts) settled; only Kai's visual check of the menu remains open (kept todo).
+Re-verified at base `4288017201550d4a61e2808069977284fcbe415a`: retail-required backdrop filter
+exited 0 (Failed 0, Passed 13, Skipped 0); the incremental launcher build exited 0 (0 warnings,
+0 errors). Suppressing the backdrop draw and forcing one pass each produced Failed 9, Passed 4,
+Skipped 0; after each byte-identical restore and rebuild, the retail filter returned 0/13/0.
+The same-worktree filter without fixture environment variables failed 3/10/0 on fixture paths;
+a separate asset-free copy returned 0/10/3. The launcher wires the backdrop only for its main menu;
+other menu panels remain flat. Full retail and asset-free suites were not rerun at this base.
+Kai's visual check of the launcher main menu against retail remains open.
 
 ## Problem
 
@@ -14,18 +21,19 @@ picture behind the menus. Reported by Kai, 2026-12-15: "background picture in th
   `asm/us/main.s:122589` address `0x80079CA8`). `func_800826A0` (`asm/us/main.s:132416-132424`, 3 loads
   of `D_8009F874`/`D_8009F875`) falls through into `gComposeScreenSlices` (`func_800826AC`,
   `asm/us/main.s:132425`, `src/game/gpu-2d-hud/gComposeScreenSlices.c`).
-- Backdrop index: `gActivateMenuPanel.c:83` copies descriptor +3 into `D_8009F875` (gMenuBackdropIndex)
-  and +4 into `D_8009F876` (upload flag); `gSetupFrontEndMenus.c:159-162` sets the main descriptor
-  `D_800A3808` (`gMenuDescriptor`) unk03 = 1, and `gInitMenuDescriptor.c:58` leaves unk04 = 0. So the
+- Backdrop index: `gActivateMenuPanel.c:82-85` copies descriptor +3 into `D_8009F875` (gMenuBackdropIndex)
+  and +4 into `D_8009F876` (upload flag); `gSetupFrontEndMenus.c:156-159` sets the main descriptor
+  `D_800A3808` (`gMenuDescriptor`) unk03 = 1, and `gInitMenuDescriptor.c:62` sets unk04 = 0. So the
   main menu composes descriptor 1 with upload mode 0.
 - Descriptor 1 of `D_8009B32C` (`asm/us/main.s:162122-162140`, retail `0x8009B338`): word 0 =
   `0x01000002` (count 2, two-pass 0, dim flag 1), block ids 3 and 4 (`+4` = 3, `+8` = 4).
-- `gComposeScreenSlices.c:91-108` uploads block 3 through `func_800861E4` at VRAM `(0x140, 0)` and block 4
-  at `(0x140, 0x100)`; `gComposeScreenSlices.c:120-167` emits two 160x240 textured sprites at `(0,0)` and
+- `gComposeScreenSlices.c:91-114` uploads block 3 through `func_800861E4` at VRAM `(0x140, 0)` and block 4
+  at `(0x140, 0x100)`; `gComposeScreenSlices.c:120-157` emits two 160x240 textured sprites at `(0,0)` and
   `(0xA0,0)` with tpages `0x105`/`0x115`, modulation `0x60` (dim flag 1; `0x80` otherwise).
 - Blocks: `CW/FE.MIS` streamed `Cmdc` records (record tag offsets: block 3 at `0xFCE8` = 64744, block 4 at
   `0x13A9C` = 80540); each payload is `func_800861E4`'s input (u16 width 160, u16 height 256, then the
-  `func_80089BBC` block stream). Mode 0 selects `gMovieSetScaleMode(0)` (`gMovieSetScaleMode.c:52-58`) and
+  `func_80089BBC` block stream). Mode 0 selects `gMovieSetScaleMode(0)`
+  (`gDecodeMdecFrameToVram.c:142-147`, `gMovieSetScaleMode.c:27-37`) and
   `gMdecStartDecode(..., 2)` sets MDEC command bit 27 (15-bit output) and bit 25 (mask bit 0x8000,
   `asm/us/main.s:155996-156022`).
 
@@ -42,17 +50,22 @@ picture behind the menus. Reported by Kai, 2026-12-15: "background picture in th
 
 ## Implementation
 
-- `src/FutureCop.Assets/FrontEndBackdrop.cs`: `Descriptors` = `D_8009B32C` verbatim; `PlanSlices`
+- `src/FutureCop.Assets/FrontEndBackdrop.cs:110-126`: `Descriptors` = `D_8009B32C` verbatim;
+  `PlanSlices` (`:152-217`)
   implements the exact retail pass schedule, `n == tab[e].n` availability check, and VRAM/screen
   coordinates for both single-pass (`a == 0`) and two-pass (`a != 0`, pass 0 = descriptor 1, pass 1 =
-  inset overlay at `(32, 49)` / `(160, 49)`) descriptors; `Compose` and `FromMis`/`TryLoad` reuse
+  inset overlay at `(32, 49)` / `(160, 49)`) descriptors; `Compose` (`:252-288`) and
+  `FromMis`/`TryLoad` (`:224-246`) reuse
   `MisFile.ReassembleStreamedPayload` + `WveVlcTable.BuildDefault()` + `WveBlockDecoder` +
   `MdecFrameDecoder` (mode 0 masked 15-bit texels), compose the 320x240 screen in retail pass order,
-  and apply `gDescriptorTable[idx].b ? 0x60 : 0x80` modulation; `RenderMenuFrame` fills flat
+  and apply `gDescriptorTable[idx].b ? 0x60 : 0x80` modulation; `RenderMenuFrame` (`:359-371`) fills flat
   `0x10182e` then draws the backdrop doubled to 640x480.
-- `tools/FcMainMenu/Program.cs`: loads the backdrop from the validated `FE.MIS` and reports it through
-  `MenuWindow.Draw` -> `FrontEndBackdrop.RenderMenuFrame`; the flat fill remains the no-archive fallback.
-- `tests/FutureCop.Assets.Tests/FrontEndBackdropPictureTests.cs`: asset-free `[Fact]`/`[Theory]` tests
+- `tools/FcMainMenu/Program.cs:10-17,109,518-532,687-690`: loads the backdrop from the validated `FE.MIS`
+  and draws it through `MenuWindow.Draw` -> `DrawMenuBackground` -> `FrontEndBackdrop.RenderMenuFrame`;
+  the flat fill remains the no-archive fallback. This wiring is for `MenuScreen.Main` only;
+  `DrawPanel` (`:702-703`) still uses a flat fill, including for the other retail two-pass screens.
+- `tests/FutureCop.Assets.Tests/FrontEndBackdropPictureTests.cs:51-100,157-176,179-240,242-335,338-424`:
+  asset-free `[Fact]`/`[Theory]` tests
   pin all 14 entries of `Descriptors` against the shipped 168-byte `D_8009B32C` table, verify
   `PlanSlices` pass order/VRAM coordinates/partial-block skipping, and verify full-frame two-pass
   composition and requested-descriptor modulation (`0x80` vs `0x60`) across all 7 two-pass descriptors
@@ -62,7 +75,30 @@ picture behind the menus. Reported by Kai, 2026-12-15: "background picture in th
 
 ## Verification
 
-- Single-pass mutation (earlier): `if (backdrop != null) backdrop.Draw(rgb);` replaced by a comment in
+- Re-verification at base `4288017201550d4a61e2808069977284fcbe415a` used
+  `dotnet build tests/FutureCop.Assets.Tests/FutureCop.Assets.Tests.csproj -m:1` (exit 0,
+  27 warnings, 0 errors), followed by the filter
+  `dotnet test tests/FutureCop.Assets.Tests/FutureCop.Assets.Tests.csproj --no-build -m:1 --filter "FullyQualifiedName~FrontEndBackdropPictureTests"`.
+  With `FC_REQUIRE_RETAIL=1`, `FC_RETAIL_DISC="$PWD/build/disc/files"` and
+  `FUTURECOP_SLUS="$PWD/build/disc/files/SLUS_007.39"`, exit 0: Failed 0, Passed 13, Skipped 0.
+  Without those variables in this worktree, exit 1: Failed 3, Passed 10, Skipped 0; the retail
+  attribute found a disc, but the three tests resolved their relative paths under the test-output
+  directory instead of the worktree. An asset-free scratch copy with variables unset returned exit 0:
+  Failed 0, Passed 10, Skipped 3. These are filtered runs, not full-suite results.
+- `dotnet build tools/FcMainMenu/FcMainMenu.csproj -m:1` after the test build and again after
+  restoring mutations: exit 0, 0 warnings, 0 errors (incremental).
+- At this base, replacing `if (backdrop != null) backdrop.Draw(rgb);` by a comment, rebuilding,
+  and running the same retail-required filter produced exit 1: Failed 9, Passed 4, Skipped 0;
+  the main-menu test expected `(49,42,49)` and saw flat fill `(16,24,46)`. Restoring the file
+  byte-identically, rebuilding and rerunning returned exit 0: Failed 0, Passed 13, Skipped 0.
+- At this base, forcing `int passCount = twoPass ? 2 : 1;` to `int passCount = 1;`, rebuilding,
+  and running the same retail-required filter produced exit 1: Failed 9, Passed 4, Skipped 0.
+  Restoring the file byte-identically, rebuilding and rerunning returned exit 0: Failed 0,
+  Passed 13, Skipped 0. For both mutations the original and restored `FrontEndBackdrop.cs`
+  SHA-256 were `4351c6096cbeb43a369728315a3aa9aa2928f1902906945a054d9c794b3b0a6e`.
+
+- Single-pass mutation (earlier, at commit `e0b932e1fb63a648c25a68b047311a91adcd73e9`):
+  `if (backdrop != null) backdrop.Draw(rgb);` replaced by a comment in
   `src/FutureCop.Assets/FrontEndBackdrop.cs` (file sha256 before/after
   `6c399872cc84eed9381d2a34c8994d3a9ae279e1b21b1ebe08c670958ada6726`), rebuild, filtered run:
   `Failed: 1, Passed: 1, Skipped: 0` (expected `(49,42,49)`, actual flat fill `(16,24,46)`). Restored
@@ -78,4 +114,8 @@ picture behind the menus. Reported by Kai, 2026-12-15: "background picture in th
 
 ## Open
 
-- Kai's visual check of the launcher menu against retail (in-game playtest bullet) is not done here.
+- Kai's visual check of the launcher main menu against retail remains open; it was not performed here.
+- Two-pass composition is tested directly, but the launcher does not wire it into the other menu
+  panels (`tools/FcMainMenu/Program.cs:115,702-703`); their retail backdrop remains unverified and
+  unimplemented in that path. The full retail and asset-free suites must be verified on the delivery
+  head by the integration owner.
