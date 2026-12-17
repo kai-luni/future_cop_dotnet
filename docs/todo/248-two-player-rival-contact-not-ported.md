@@ -11,12 +11,12 @@ player every frame and resolves a hit with damage and a collision push; the port
   `src/game/gameplay-ai/gResolvePlayerContactHit.c` (`func_80052098`) calls `gTestPartPairHit`
   (`func_80061CAC`, `:93`), `gApplyPlayerHitDamage` (`func_80058378`, `:98`) and
   `gApplyPlayerModelCollisionPush`.
-- C host: `tests/host/mech/mech_test.sh:45` lists `8005220C`, but `tests/host/mech/mech_harness.c:309` stubs
-  `func_80052098` with `die(...)`, so only the path without contact is exercised.
-- Port: `src/FutureCop.Game/Mech/MechWalker.cs:460-467` and `src/FutureCop.Game/Mech/MechHover.cs:24-27`
-  state that the rival test of `func_8005220C` is not ported and that the players pass through each other
-  ("Not retail parity"). `git grep -nE "8005220C|80052098|gCheckPlayerContactHits|gResolvePlayerContactHit"
-  -- tests` finds only the host stub above.
+- Initial delivery gap: the earlier host harness stubbed `func_80052098` and the port skipped the rival
+  test. At base `cc9e925`, `tests/host/mech/mech_test.sh:45-49` links both `8005220C` and `80052098`;
+  `tests/host/mech/mech_harness.c:321-335` wraps the real part test and damage entry for contact vectors.
+- Current port: `src/FutureCop.Game/Mech/MechWalker.cs:752` and
+  `src/FutureCop.Game/Mech/MechHover.cs:252` call `MechContact.CheckPlayerContactHits`; the contact and
+  mirror vector replays and production-path regressions are in `tests/FutureCop.Assets.Tests/MechContactTests.cs`.
 - Board: todo 100 recorded this as Open in an earlier revision and was closed in `244195d` without it; no
   open todo on `todo/integration` or in PR #67 names it (`docs/pa-playable-roadmap.md:601` mentions
   `func_80052098` only as a roadmap item).
@@ -81,7 +81,7 @@ solo path unchanged.
     `gPlayerCollisionCandidates[owner->info->index]` when func_800620D8 records a nearby pair, with
     the sweep above it (gSweepCollisionGridPairs, func_80062614, and the cell passes) walking the
     screen-grid cells. The port's counterpart of func_800620D8 is
-    `EntityPairCollision.ReachesPartTest`/`PartHitMask` (EntityLifecycle.cs:866-888), which keeps no
+    `EntityPairCollision.ReachesPartTest`/`PartHitMask` (EntityLifecycle.cs:888-902), which keeps no
     bucket, and no ported pass calls func_8005220C but the mech integrators. The list is therefore
     empty in the port, which is the state func_8005220C:103-105 returns on in a solo session.
   - func_80051EB8's 2D branch (mask bit 0) cannot be reached from the player contact.
@@ -96,44 +96,34 @@ solo path unchanged.
     has no port counterpart: the port's viewer rebuilds the instance transform every frame from
     `MechBody` (the +0xB8 byte it keeps is the func_80052708 wall-side word, MechBody.cs:57), so no
     consumer of the retail "instance moved" bit exists.
-- **Mirror settled, not ported.** func_80058378's own mirror of the damage to the other player
-  (gApplyPlayerHitDamage.c:99-109: the do-while over D_8009FA58 that skips index
-  `object->unkAC->unkC1` and runs func_80058210 on the other entry) is gated on
-  `gPlayerCount >= 2 && gGameSession->unk5C == 0`. Retail writes that pair of words in exactly one
-  two-player entry each: gSelectPrecinctAssault2P.c:51-52 stores players 2 / split 1 and
-  gSelectCrimeWar2P.c:50-51 stores players 2 / split 0. The port represents +0x5C as
-  `LevelScene._sharedResupplyGaugesBlocked` (LevelScene.cs:479-481, assigned at :551 from
-  `PrecinctAssaultSession.Split`, the +0x5C word of PrecinctAssaultFrontEnd.cs:29), and the only
-  two-player session its host can enter is Precinct Assault: MenuFlow.cs:323-326 calls
-  `EnableFiring(FrontEnd.Session)` and then `EnableSecondPlayer()` for `Session.Players == 2`, whose
-  `Split` is 1 (PrecinctAssaultFrontEnd.cs:164), while the co-operative selector that stores 0 is not
-  ported - MenuFlow.cs:199 falls through to "Not implemented" and `HandlePlayerJoinSelection`
-  (PrecinctAssaultFrontEnd.cs:199) is driven from the one-player setup path only
-  (MenuFlow.cs:210). With two players the port therefore always runs unk5C == 1, where retail mirrors
-  nothing either, so no shipped session loses a hit. See `## Open` for the remaining work.
-  Package 1218 correction: the co-operative selector of docs/todo/270 is ported now
-  (`PrecinctAssaultFrontEnd.SelectCrimeWar2P` stores players 2 / split 0 and MenuFlow dispatches it),
-  so a production session with unk5C == 0 exists in the front end; the mirror itself is ported in
-  `## Implementation` and no level start consumed that session then - package 1219 closed exactly
-  that with the co-operative Crime War level start (the last entry of `## Implementation`).
+- **Mirror history.** Package 1217 left the func_80058378 mirror out because only Precinct Assault 2P
+  was then reachable (players 2 / split 1). The C mirror (gApplyPlayerHitDamage.c:99-109) runs only
+  for `gPlayerCount >= 2 && gGameSession->unk5C == 0`; gSelectPrecinctAssault2P.c:51-52 stores
+  players 2 / split 1, while gSelectCrimeWar2P.c:53-54 stores players 2 / split 0. Package 1218
+  ported the co-operative selector and mirror, and package 1219 added the Crime War level start and
+  the menu-started reachability regression. At base `cc9e925`, `PrecinctAssaultFrontEnd.cs:29-30,224-228`,
+  `MenuFlow.cs:318,830-833`, and `LevelScene.cs:480-482,596` carry the open gate into the level;
+  see `## Implementation`.
 
 ## Status
 
-Code acceptance met (package 1219, `task/1219-248`). The func_80058378 mirror is ported and proven
-against the C (package 1218) and the last open item - reachability from a locally played session - is
-closed by a regression that starts the co-operative Crime War level through the real main menu and
-measures the open gate on that level (see `## Implementation`). Every code and evidence bullet is
-settled; only Kai's in-game playtest of that level remains (`## Open`).
+At base `cc9e925d357e36d07237e97454bd7be632620585`, the rival branch and func_80058378 mirror are
+present; the regressions pin the flagged-rival skip, the contact result and the menu-started co-operative
+mirror gate. With `FC_REQUIRE_RETAIL=1`, `FC_RETAIL_DISC="$PWD/build/disc/files"` and
+`FUTURECOP_SLUS="$PWD/build/disc/files/SLUS_007.39"`, the `MechContactTests`,
+`RivalContactCrimeWarReachabilityTests` and `CrimeWarEntryTests` filter passed 78 / failed 0 / skipped 0
+(exit 0). This filtered run is not a full-suite or device playtest result.
 
-Re-verified 2026-12-16 at base `9508d38`: filter
-`--filter "FullyQualifiedName~MechContactTests|FullyQualifiedName~RivalContactCrimeWarReachabilityTests|FullyQualifiedName~CrimeWarEntryTests"`
-gives 78 passed / 0 failed / 0 skipped, exit 0 (the mirror-only filter with `GaugeEdgeCueTests`: 75 / 0 /
-0). Mutations: `LevelScene.cs:596` `session.Split != 0` -> `true` 2 failed / 76 passed; the mirror block
-of `PlayerUnit.ApplyHit` deleted 5 failed / 73 passed; `SharedGaugesBlocked: false` -> `true` 8 failed /
-67 passed on the 75-test filter (7 / 71 on the 78-test one). Each file was restored under git
-(`sha256sum` `src/FutureCop.View/LevelScene.cs` = `6b822bb2...25c8bc8`, `src/FutureCop.Game/PlayerUnit.cs`
-= `76adfa23...d43169bf` before and after), rebuilt and re-run green (78 / 0 / 0). Code acceptance holds;
-only Kai's in-game playtest remains.
+Mutation witness: changing `LevelScene.cs:596` from `session.Split != 0` to `true` and rebuilding gave
+76 passed / 2 failed / 0 skipped (exit 1); the failures were
+`MechContactTests.CoOpSessionMirrorsTheDamageToThePartner` and
+`RivalContactCrimeWarReachabilityTests.CrimeWarTwoPlayerLevelFromTheMenuOpensTheHitMirror`. The source
+was restored byte-identically (SHA-256 before and after:
+`77d4e4dcbf9359d675cb56e167135ca29829083fbeef27294af618213197c1a6`), rebuilt, and the same filter
+returned 78 passed / 0 failed / 0 skipped (exit 0).
+
+The remaining item is Kai's in-game playtest of co-operative `CW/M2C.MIS`, confirming that the level
+starts and both mechs walk (`## Open`). No playtest is claimed here.
 
 ## Implementation
 
