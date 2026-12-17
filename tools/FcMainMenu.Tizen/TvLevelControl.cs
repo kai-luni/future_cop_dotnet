@@ -160,6 +160,11 @@ public sealed class TvLevelControl
         catch (Exception ex) { DisableGamepad(ex); return; }
         if (gained && Flow.Screen == MenuScreen.Scene)
             _suppressedNativeButtons |= gamepad.Current.Buttons & ~DpadMask;
+        else if (gained && gamepad.IsGrabbed)
+        {
+            _menuHeld = NormalizeMenuButtons(gamepad.Current.Buttons);
+            _menuRepeatAt = _clock() + (long)(MenuRepeatDelaySeconds * _frequency);
+        }
     }
 
     /// <summary>
@@ -213,6 +218,9 @@ public sealed class TvLevelControl
         return action;
     }
 
+    private static PadButtons NormalizeMenuButtons(PadButtons buttons) =>
+        (buttons & DpadMask) | ((buttons & MenuConfirmMask) != 0 ? PadButtons.Cross : PadButtons.None);
+
     /// <summary>
     /// While the controller is grabbed, Samsung's gamepad-service delivers no keys, so the menus read
     /// the controller directly: D-pad = arrows (repeating while held), Cross/Triangle/Start = OK.
@@ -226,7 +234,7 @@ public sealed class TvLevelControl
             return;
         }
         // Every confirm button acts as OK (Return); held state is tracked on the normalized buttons.
-        PadButtons held = (buttons & DpadMask) | ((buttons & MenuConfirmMask) != 0 ? PadButtons.Cross : PadButtons.None);
+        PadButtons held = NormalizeMenuButtons(buttons);
         PadButtons pressed = held & ~_menuHeld;
         PadButtons released = _menuHeld & ~held;
         _menuHeld = held;

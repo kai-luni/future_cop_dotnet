@@ -1,0 +1,98 @@
+using System.Buffers.Binary;
+using FcMainMenu;
+using FutureCop.Game.Mech;
+using Xunit;
+
+namespace FutureCop.Gpu.Tests;
+
+public sealed class TvMenuFocusTests
+{
+    [Fact]
+    public void RegainedHeldConfirmAndDirectionWaitForReleaseBeforeNewPress()
+    {
+        string? disc = RetailGpuAssets.FindDisc();
+        if (disc is null) return;
+        long now = 0;
+        var device = new Pad();
+        using var adapter = new EvdevGamepadAdapter(device, () => now, frequency: 1000, eventSize: 16);
+        var flow = TvLevelControl.CreateFlow(Path.Combine(disc, "CW", "FE.MIS"), Path.Combine(disc, "PA"),
+            TextWriter.Null, TextWriter.Null);
+        var tv = new TvLevelControl(flow, () => now, frequency: 1000, gamepad: adapter);
+        tv.Key(TvKeyState.Down, "Down", 0); tv.Key(TvKeyState.Up, "Down", 0);
+        tv.Key(TvKeyState.Down, "Down", 0); tv.Key(TvKeyState.Up, "Down", 0);
+        tv.Tick();
+        Assert.True(adapter.IsGrabbed);
+        tv.FocusChanged(false);
+        tv.Tick(); // clears menu-held state while the grab is released
+        device.Held = true;
+        device.X = 0;
+        tv.FocusChanged(true);
+        Assert.Equal(PadButtons.Cross | PadButtons.Left, adapter.Current.Buttons);
+        var screen = flow.Screen;
+        int selected = flow.Menu.SelectedIndex;
+        now += 16;
+        tv.Tick();
+        Assert.Equal(screen, flow.Screen);
+        Assert.Equal(selected, flow.Menu.SelectedIndex);
+        Assert.Equal(TvKeyAction.None, tv.TakeMenuAction());
+
+        device.Held = false;
+        device.X = 128;
+        device.Enqueue(EvdevCodes.EvKey, EvdevCodes.BtnThumb2, 0);
+        device.Enqueue(EvdevCodes.EvAbs, EvdevCodes.AbsX, 128);
+        device.Enqueue(EvdevCodes.EvSyn, EvdevCodes.SynReport, 0);
+        now += 16;
+        tv.Tick();
+        Assert.Equal(PadButtons.None, adapter.Current.Buttons);
+        Assert.Equal(TvKeyAction.None, tv.TakeMenuAction());
+        device.Held = true;
+        device.Enqueue(EvdevCodes.EvKey, EvdevCodes.BtnThumb2, 1);
+        device.Enqueue(EvdevCodes.EvSyn, EvdevCodes.SynReport, 0);
+        now += 16;
+        tv.Tick();
+        Assert.Equal(TvKeyAction.Present, tv.TakeMenuAction());
+        Assert.NotEqual(screen, flow.Screen);
+    }
+
+    // Real adapter lifecycle and decoding, with only the kernel device boundary replaced.
+    private sealed class Pad : IEvdevSystem
+    {
+        private readonly Queue<byte[]> events = new();
+        internal bool Held;
+        internal int X = 128;
+        internal void Enqueue(ushort type, int code, int value)
+        {
+            var bytes = new byte[16];
+            BinaryPrimitives.WriteUInt16LittleEndian(bytes.AsSpan(8), type);
+            BinaryPrimitives.WriteUInt16LittleEndian(bytes.AsSpan(10), (ushort)code);
+            BinaryPrimitives.WriteInt32LittleEndian(bytes.AsSpan(12), value);
+            events.Enqueue(bytes);
+        }
+        public IReadOnlyList<string> EnumerateEventDevices() => new[] { "/dev/input/event23" };
+        public int OpenNonBlocking(string path, out int errno) { errno = 0; return 1; }
+        public void Close(int fd) { }
+        public int Read(int fd, Span<byte> destination, out int errno)
+        {
+            if (events.Count == 0) { errno = EvdevCodes.ErrAgain; return -1; }
+            var data = events.Dequeue(); data.CopyTo(destination); errno = 0; return data.Length;
+        }
+        public bool TryGetId(int fd, out EvdevInputId id, out int errno)
+        { id = new(3, 0x79, 0x11, 0x110); errno = 0; return true; }
+        public bool TryGetName(int fd, out string name, out int errno)
+        { name = "SWITCH CO.,LTD. USB Gamepad"; errno = 0; return true; }
+        private static void Bit(Span<byte> destination, int code) => destination[code >> 3] |= (byte)(1 << (code & 7));
+        public bool TryGetBitmask(int fd, int eventType, Span<byte> destination, out int errno)
+        {
+            destination.Clear();
+            if (eventType == 0) { Bit(destination, EvdevCodes.EvKey); Bit(destination, EvdevCodes.EvAbs); }
+            else if (eventType == EvdevCodes.EvKey) for (int i = 0; i < 12; i++) Bit(destination, EvdevCodes.BtnTrigger + i);
+            else if (eventType == EvdevCodes.EvAbs) { Bit(destination, EvdevCodes.AbsX); Bit(destination, EvdevCodes.AbsY); }
+            errno = 0; return true;
+        }
+        public bool TryGetKeyStates(int fd, Span<byte> destination, out int errno)
+        { destination.Clear(); if (Held) destination[EvdevCodes.BtnThumb2 >> 3] |= (byte)(1 << (EvdevCodes.BtnThumb2 & 7)); errno = 0; return true; }
+        public bool TryGetAbsInfo(int fd, int axis, out EvdevAbsInfo info, out int errno)
+        { info = new(axis == EvdevCodes.AbsX ? X : 128, 0, 255, 0, 15, 0); errno = 0; return true; }
+        public bool TrySetGrab(int fd, bool grab, out int errno) { errno = 0; return true; }
+    }
+}
