@@ -13,7 +13,7 @@ orientation the original gives them.
   scene nodes: `gLoadActorChunk.c:109-110` (`case 0x60: gLoadDeferredSceneAsset`) →
   `gSpawnSceneNode` (`func_80083A10`). The port reaches them through
   `MapObjectRegistry.PlaceDeferredSceneAssets` and draws them in the `SceneProps` pass of
-  `LevelScene.Render` (`src/FutureCop.View/LevelScene.cs:3078-3106`).
+  `LevelScene.Render` (`src/FutureCop.View/LevelScene.cs:4667-4714`).
 - Census over the five shipped Precinct Assault missions (fresh probe, `PA/*.MIS`, `FC_RETAIL_DISC`):
   model 62 is the pad tile. Type-0x60 node counts and the model-62 tiles per map, with their authored
   yaws: CONFT 89 nodes / 47 tiles (yaw 0×8, 0x400×14, 0x600×3, 0x800×8, 0xC00×11, 0xE00×3), HK 151 /
@@ -25,7 +25,7 @@ orientation the original gives them.
   pad `107`. The P2 pair `108`/`109` sits against yaw-`0xC00` tiles (`352`/`353`). So the pad's facing
   is carried entirely by the tile record's `+0x14` yaw.
 - The port's orientation for such a node is `SceneProp.Basis`
-  (`src/FutureCop.Game/MapObjectRegistry.cs:589-608`): `MechWalker.RotationMatrix(Yaw, Pitch, Roll)`
+  (`src/FutureCop.Game/MapObjectRegistry.cs:665-684`): `MechWalker.RotationMatrix(Yaw, Pitch, Roll)`
   with `Yaw = +0x14`, `Pitch = +0x18`, `Roll = +0x16` (gated to 0 when flags bit `0x40` is set),
   then the three Q6 row scales from `+0x1F..+0x21`, then the upright correction when `+0x22` is
   non-zero.
@@ -43,7 +43,7 @@ orientation the original gives them.
   (`src/FutureCop.Render/ScriptRender.cs:74-99`). `MechWalker.RotationMatrix` fills a row-major 3×3;
   whether that array is the layout `Gte.Load` expects for a *local* matrix is not asserted anywhere
   by a pad-specific test — only indirectly through other model draws.
-- `ShowPadMarkers`/`PadMarkers` (`LevelScene.cs:3373-3405`) are viewer-only wireframe outlines, not
+- `ShowPadMarkers`/`PadMarkers` (`LevelScene.cs:5205,5230-5256`) are viewer-only wireframe outlines, not
   the pad graphics, and are off in normal play. They cannot be used as evidence either way.
 - A type-12 `PlacedProp` builds its basis from `+0x24`/`+0x26` (`gHandlePlacedPropMsg.c:80`) and a
   type-0x60 `SceneProp` from `+0x14`/`+0x18` (`gSpawnSceneNode.c:326`); pad tiles are the latter, so
@@ -79,7 +79,31 @@ orientation the original gives them.
   assertion weakened, no golden re-pinned without per-pixel attribution, no skip added.
 - No unrelated scene prop changes orientation: the non-pad node regression stays green.
 
-## Status (2026-12-15)
+## Status (2026-12-17)
+
+Still open for two visual items: Kai's visual check of the CONFT main-base signs `50`/`52`/`54`/`56`
+and outpost pair `146`/`49`, and a captured retail frame for comparison. Neither has been performed
+in this verification. At base `cc9e925d357e36d07237e97454bd7be632620585`, the Assets test project
+built (exit 0; 27 warnings, 0 errors). With `FC_REQUIRE_RETAIL=1` and the retail disc and executable,
+`PurchasePadSignFacingTests|DeferredScenePropTests` passed 20, failed 0, skipped 0 (exit 0), both
+before and after the mutation. Those tests reach `LevelScene.Render` and pin the six signs' submitted
+faces against the C-derived yaw projection; the slope-branch census below is present and passes.
+
+As a witness, replacing the type-11 `FillBasis` copy with `ModelPartPose.Identity` produced 4 failed,
+0 passed, 0 skipped (exit 1) for `PurchasePadSignFacingTests|ConftHomeBaseSigns|ConftOutpostSigns`;
+after byte-identical restoration and a forced rebuild the same filter produced 0 failed, 4 passed,
+0 skipped (exit 0). `CsacUnitSpawner.cs` SHA-256 before and after was
+`e84662bd7263e7719ddd6cf26ebed614aef5616f8ffd1e2004ed03f14574da76`; the mutant was
+`508946c86fcc977ec82d27d2aad755ecaa1a9fc7988a027566285b26711796b0`. The first ordinary rebuild
+following restoration retained the mutant assembly because the restored file kept its old timestamp;
+the forced `--no-incremental` rebuild eliminated it before the green runs.
+
+The full retail Assets suite was not run in this verification (filtered classes only); its acceptance
+on the delivery SHA remains to be checked. Earlier full-suite and other mutation results below are
+historical, not re-measured here. The sign test shares composition with the renderer and does not
+replace the retail capture.
+
+## Status (2026-12-15, historical)
 
 Still open, for the two visual items only; no production file changed in either round of this date.
 Two things closed on the code side. The unported slope-aligned arm of `gInitType11Entity` is settled by
