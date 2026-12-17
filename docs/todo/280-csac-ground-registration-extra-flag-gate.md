@@ -11,11 +11,13 @@ the `+0x118` rail flag word. Reviewer note carried from package 1219.
 - C: `src/game/gameplay-ai/gSetupMountedTurretCarrier.c:68-73` forwards message 2 to
   `gHandleType5Entity` (`func_800382B4`, `800382B4.c:176-177`) -> `gInitRailMoverEntity` ->
   `gInitRailSegment` (`800378BC.c:104`), so type 20 also owns the `+0x118` rail flag word.
-- Port: `src/FutureCop.Game/CsacUnitSpawner.cs:1546-1556` registered types tank/20/26/heavy-tank when
-  `(unit.Flags & 0x4000) != 0 || (unit.RailMover?.Flags & 0x4000) != 0`; `unit.Flags` is the record
-  flag word (`:189`, `record.Flags & 0xFFBFFFFF`), not `+0x118`. The comment at `:1543-1545` said the
-  extra arm existed only because `GroundObjectRegistrationTests` (`:105-152`,
-  `SpawnRail(spawner, model, 0x4000)`) builds synthetic records without a `+0x34` flag.
+- Port before the fix (base `0619b557a9e6458ebab1eed8c2591d396d355185`):
+  `src/FutureCop.Game/CsacUnitSpawner.cs:1542-1554` registered types tank/20/26/heavy-tank when
+  `(unit.Flags & 0x4000) != 0 || (unit.RailMover?.Flags & 0x4000) != 0`. Its comment at `:1542-1547`
+  attributed the extra arm to synthetic `GroundObjectRegistrationTests.cs:90-114` records without a
+  `+0x34` flag. At `74b83c25489dd894cfe812e7fabea21aa140a147`, `unit.Flags` is still the record flag
+  word (`CsacUnitSpawner.cs:189`), not `+0x118`, and the rail-only gate is at `:1545-1555`;
+  `GroundObjectRegistrationTests.cs:93-105` now writes the rail flag into the source.
 - Census (CW/PA `.MIS`, Csac records of types 5/20/26/28; script parsing
   `MissionEntities.Parse`: SHOC/SHDR `Csac` request -> tACT source, `+0x14` record flag word and
   `U16(+0x34)`): zero records set `0x4000` at `+0x14`; one Csac record sets it at `+0x34`:
@@ -66,11 +68,22 @@ loader), without weakening its assertions.
 
 ## Status
 
-Implemented and verified; committed locally. Full Assets suite has one pre-existing unrelated baseline
-failure (`SplitScreenViewTests.SoloFrameIsByteIdenticalToTheRecordedBase`), so the "full suite green /
-0 failed" bullet is not literally met on this base.
+Re-verified at `74b83c25489dd894cfe812e7fabea21aa140a147` with the retail disc. The Assets build
+exited 0. The `FullyQualifiedName~` filters `GroundObjectRegistrationTests`,
+`RailMoverGroundRegistrationTests`, and `GroundObjectQueryTests` exited 0 with Failed/Passed/Skipped
+0/12/0, 0/9/0, and 0/8/0 respectively (29 executions; the first filter includes five shipped tests).
+The formerly failing `SplitScreenViewTests.SoloFrameIsByteIdenticalToTheRecordedBase` is green at
+this head (exit 0, 0/1/0); the older full-suite failure above is historical, not a current open issue.
+The full Assets retail suite at this head exited 0 with Failed/Passed/Skipped 0/5400/0.
+
+The retail-required census command above exited 0 with Failed/Passed/Skipped 0/1/0: no class-5
+record has `0x4000` at record flags `+0x14`; the single Csac rail-flag hit at `+0x34` is
+`CW/OV.MIS` type 28 id 455. Restoring the record-flag arm as a mutation and rebuilding made the
+`GroundObjectRegistrationTests` filter fail (exit 1, 1/11/0), specifically the record-flag-only
+regression. The original source was restored byte-identically (SHA-256
+`e84662bd7263e7719ddd6cf26ebed614aef5616f8ffd1e2004ed03f14574da76` before and after); after
+rebuilding, the filter was green again (exit 0, 0/12/0).
 
 ## Open
 
-- `SplitScreenViewTests.SoloFrameIsByteIdenticalToTheRecordedBase` re-pin/divergence is a separate
-  pre-existing baseline issue (reproduced with base `CsacUnitSpawner.cs`).
+- Kai's personal playtest remains outstanding; no playtest verdict is claimed.
