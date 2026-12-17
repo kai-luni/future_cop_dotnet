@@ -1,0 +1,15 @@
+# Per-todo synthetic corpus for func_80069D68 (gInterpretEntityScript). run.sh replays this file
+# after the shared CONFT.MIS purchase corpus, along with other per-todo synthetic corpora.
+# These rows are hand-written bytecode probes, not disc data: the constants below are synthetic and
+# no claim is made that they occur in CONFT.MIS or any other shipped script.
+#
+# Format (same stdin format as rpns-purchase.vectors):
+# name script_hex s25 s26 s27 s28 s29 s30 varIdx varVal s3 -> ret s25 s26 s27 s28 s29 s30 varVal sfx spwCnt spwId spwCmd spwArg2 evtId
+
+# Todo 291: op 44 is logical `b && a` and op 45 is logical `b || a`; both push 0 or 1
+# (gInterpretEntityScript.c:184-189,361-366,408-415). `01 00` pushes -1, `82` pushes 2,
+# and `80` pushes 0. The second operand is popped as a before the first is popped as b.
+logical_and_291_neg1_2    0100822c00 0 0 0 0 0 0 0 0 0 -> 1 0 0 0 0 0 0 0 0 0 -1 -1 -1 -1
+logical_and_291_neg1_0    0100802c00 0 0 0 0 0 0 0 0 0 -> 0 0 0 0 0 0 0 0 0 0 -1 -1 -1 -1
+logical_or_291_neg1_0     0100802d00 0 0 0 0 0 0 0 0 0 -> 1 0 0 0 0 0 0 0 0 0 -1 -1 -1 -1
+logical_or_291_0_0        80802d00   0 0 0 0 0 0 0 0 0 -> 0 0 0 0 0 0 0 0 0 0 -1 -1 -1 -1
