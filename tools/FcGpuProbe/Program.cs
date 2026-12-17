@@ -31,6 +31,13 @@ internal static class Program
         {
             switch (mode)
             {
+                case "context":
+                {
+                    using HeadlessGlContext ctx = HeadlessGlContext.Create(Width, Height);
+                    PrintContext(ctx);
+                    return 0;
+                }
+
                 case "shaders":
                 {
                     using HeadlessGlContext ctx = HeadlessGlContext.Create(Width, Height);
@@ -341,6 +348,9 @@ internal static class Program
         return identical ? 0 : 1;
     }
 
+    internal static bool AcceptPresentComparison(bool requirePresent, int requestedScale, int effectivePresentScale) =>
+        !requirePresent || requestedScale == effectivePresentScale;
+
     /// <summary>The fixed primitive list through <see cref="GlEs2Renderer"/>.</summary>
     private static byte[] RenderScene(HeadlessGlContext ctx, float offset, int presentScale = 0, bool requirePresent = false)
     {
@@ -359,7 +369,7 @@ internal static class Program
 
         renderer.Render(primitives);
         CheckGl(gl, "after scene render");
-        if (requirePresent && renderer.PresentScale != presentScale)
+        if (!AcceptPresentComparison(requirePresent, presentScale, renderer.PresentScale))
             throw new InvalidOperationException("present: offscreen target was not used: " +
                 (renderer.OffscreenError ?? $"requested scale {presentScale}, actual {renderer.PresentScale}"));
 
@@ -472,6 +482,7 @@ internal static class Program
 
     private static void PrintUsage() => Console.WriteLine(
         "FcGpuProbe - headless GL ES 2.0 probe for FutureCop.Gpu\n\n" +
+        "  FcGpuProbe context [--software]                  test headless EGL/GLES2 availability\n" +
         "  FcGpuProbe shaders [--out DIR] [--software] [--gles2]   triangle + textured quad\n" +
         "  FcGpuProbe ps1     [--offset dx[,dy]] [--out DIR] [--software]\n" +
         "                                                  fixed Ps1Primitive list through the renderer\n" +
