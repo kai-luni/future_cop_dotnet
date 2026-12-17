@@ -146,20 +146,19 @@ public sealed class TvMenuFocusTests
     }
 
     [RetailGpuFact]
-    public void RemoteReleaseDoesNotReleaseNativeConfirmation()
+    public void RemoteReturnReleaseDoesNotLeaveJumpHeldWithNativeCrossInScene()
     {
         using var game = new NativeGame();
-        game.SetCross(true);
-        game.Tick();
-        game.Key(TvKeyState.Down, "Return");
-        game.Key(TvKeyState.Up, "Return");
-        var level = Assert.IsType<FutureCop.View.LevelScene>(game.Flow.Level);
-        level.PurchasePads!.VmState.SessionPointerBank[2] = 1;
-        game.Tick();
-        Assert.Equal(MenuScreen.Results, game.Flow.Screen);
+        game.SetCross(true); // start the scene
         game.SetCross(false);
-        game.SetCross(true);
-        Assert.Equal(MenuScreen.Loadout, game.Flow.Screen);
+        game.SetCross(true); // a fresh gameplay Cross, not the suppressed start press
+        var level = Assert.IsType<FutureCop.View.LevelScene>(game.Flow.Level);
+        game.Tick();
+        Assert.Equal(PadButtons.Cross, level.HeldButtons);
+        game.Key(TvKeyState.Down, "Return");
+        game.Key(TvKeyState.Up, "Return"); // both events occur between ticks
+        game.Tick();
+        Assert.Equal(PadButtons.Cross, level.HeldButtons);
     }
 
     private sealed class NativeGame : IDisposable
