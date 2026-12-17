@@ -121,9 +121,19 @@ internal sealed class GpuLevelSession
         // context thread has not taken yet is replaced: it always draws the newest.
         if (changed is { } visual)
         {
-            lock (emitLock)
+            try
             {
-                if (scene is { } level && visual != emitted) EmitFrame(level, visual);
+                lock (emitLock)
+                {
+                    if (scene is { } level && visual != emitted) EmitFrame(level, visual);
+                }
+            }
+            catch (Exception ex)
+            {
+                // Record after releasing emitLock: RecordGraphicsFault takes sceneLock.
+                RecordGraphicsFault(ex);
+                Metrics.RecordTick(wait, simulation, steps);
+                return false;
             }
         }
         Metrics.RecordTick(wait, simulation, steps);

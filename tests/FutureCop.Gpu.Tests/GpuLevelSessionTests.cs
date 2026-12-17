@@ -441,6 +441,31 @@ public sealed class GpuLevelSessionTests
         Assert.Null(session.ReturnToLoadoutAfterGraphicsFault());
     }
 
+    [Fact]
+    public void TickEmissionFailureReturnsToLoadoutOnUiRecovery()
+    {
+        var game = new Game();
+        if (game.Control is not { } tv) return;
+        var level = tv.Flow.Level!;
+        var session = new GpuLevelSession(tv);
+        var gl = new FakeGpuApi();
+        Assert.True(session.Initialize(() => gl));
+        // A missing camera causes a real LevelScene.Render failure during emission.
+        var camera = tv.Flow.Camera;
+        tv.Flow.Camera = null!;
+        Assert.False(game.Tick(session, milliseconds: 0));
+        Assert.False(session.Draw());
+        Assert.Equal(MenuScreen.Scene, tv.Flow.Screen);
+        tv.Flow.Camera = camera; // repair the invalid input before normal scene teardown
+        Assert.IsType<NullReferenceException>(session.ReturnToLoadoutAfterGraphicsFault());
+        Assert.Equal(MenuScreen.Loadout, tv.Flow.Screen);
+        Assert.Null(tv.Flow.Level);
+        Assert.Null(level.Sink);
+        Assert.Null(session.ReturnToLoadoutAfterGraphicsFault());
+        Assert.False(session.Tick());
+        session.Terminate();
+    }
+
     public enum FrameFailure { TextureUpload, ManagedDraw, BufferUpload, DrawError }
 
     [Theory]
