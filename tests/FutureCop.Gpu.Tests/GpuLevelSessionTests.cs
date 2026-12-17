@@ -102,6 +102,44 @@ public sealed class GpuLevelSessionTests
         session.Terminate();
     }
 
+    [Fact]
+    public void SplitSessionEmitsSeparatePlayerViewsAndTracksSecondCamera()
+    {
+        string? disc = RetailGpuAssets.FindDisc();
+        if (disc is null) return;
+        var flow = TvLevelControl.CreateFlow(Path.Combine(disc, "CW", "FE.MIS"), Path.Combine(disc, "PA"),
+            TextWriter.Null, TextWriter.Null);
+        for (int i = 0; i < 3; i++) flow.HandleKey(116);
+        flow.HandleKey(36);
+        Assert.Equal(2, flow.FrontEnd.Session.Players);
+        flow.HandleKey(36); flow.HandleKey(43);
+        for (int i = 0; i < 6 && flow.Screen != MenuScreen.Loadout; i++) flow.HandleKey(36);
+        Assert.Equal(MenuScreen.Loadout, flow.Screen);
+        flow.HandleKey(36); flow.HandleKey(43);
+        Assert.Equal(MenuScreen.Scene, flow.Screen);
+        var level = flow.Level!;
+        Assert.NotNull(level.SecondPlayer);
+        var session = new GpuLevelSession(new TvLevelControl(flow, () => 0, frequency: 1000));
+        var gl = new FakeGpuApi();
+        Assert.True(session.Initialize(() => gl));
+        Assert.True(session.Tick());
+        var stream = Assert.IsType<SceneCommandEmitter>(level.Sink).Stream;
+        Assert.Equal(2, stream.DrawAreas.Count);
+        Assert.Equal(new FutureCop.Gpu.Ps1DrawArea(0, 0, 0xA0, 0xF0), stream.DrawAreas[0].Area);
+        Assert.Equal(new FutureCop.Gpu.Ps1DrawArea(0xA0, 0, 0x140, 0xF0), stream.DrawAreas[1].Area);
+        Assert.Equal(0, stream.DrawAreas[0].First);
+        Assert.InRange(stream.DrawAreas[1].First, 1, stream.Count - 1);
+        Assert.True(session.Draw());
+        Assert.Contains(gl.SceneDraws, d => d.ScissorEnabled && d.Scissor == (0, 0, 0xA0, 0xF0));
+        Assert.Contains(gl.SceneDraws, d => d.ScissorEnabled && d.Scissor == (0xA0, 0, 0xA0, 0xF0));
+
+        flow.SecondCamera = flow.SecondCamera with { Elevation = flow.SecondCamera.Elevation + 15 };
+        Assert.True(session.Tick());
+        Assert.NotSame(stream, Assert.IsType<SceneCommandEmitter>(level.Sink).Stream);
+        session.Stop();
+        session.Terminate();
+    }
+
     /// <summary>Texture page uploads into the atlas (the HUD layer is a 320x240 sub-image).</summary>
     private static int PageUploads(FakeGpuApi gl) =>
         gl.Calls.Count(c => c.StartsWith("TexSubImage2D(", StringComparison.Ordinal) && c.Contains(",256,256,"));

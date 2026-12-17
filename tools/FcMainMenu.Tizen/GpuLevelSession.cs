@@ -58,7 +58,7 @@ internal sealed class GpuLevelSession
     private const int PresentScale = 1;
 
     private readonly record struct VisualState(
-        LevelCamera Camera, (int X, int Y, int Z) Position, int Angle, int Frame, bool DrawMech, long VramRevision,
+        LevelCamera Camera, LevelCamera? SecondCamera, (int X, int Y, int Z) Position, int Angle, int Frame, bool DrawMech, long VramRevision,
         int FrameTime);
     private readonly record struct FrameState(VisualState Visual, int Width, int Height, long Refresh);
 
@@ -191,8 +191,8 @@ internal sealed class GpuLevelSession
         // animated textures change with every advanced tick even while the player's camera and
         // pose stay put, so a still player must not freeze the picture.
         return new FrameState(
-            new VisualState(control.Flow.Camera, position, angle, frame, level.DrawMech, level.Vram.Revision,
-                control.Flow.Globals.FrameTime),
+            new VisualState(control.Flow.Camera, level.SecondPlayer is null ? null : control.Flow.SecondCamera,
+                position, angle, frame, level.DrawMech, level.Vram.Revision, control.Flow.Globals.FrameTime),
             width, height, refresh);
     }
 
@@ -344,7 +344,7 @@ internal sealed class GpuLevelSession
         long start = Stopwatch.GetTimestamp();
         slot.Emitter.BeginFrame();
         level.Sink = slot.Emitter;
-        level.Render(visual.Camera);
+        MenuFlow.RenderLevelViews(level, visual.Camera, visual.SecondCamera);
         long scene = Stopwatch.GetTimestamp();
         Array.Clear(slot.Hud);
         control.Flow.PaintLevelHud(slot.Hud);

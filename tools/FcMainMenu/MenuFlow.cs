@@ -1462,10 +1462,13 @@ public sealed class MenuFlow
     /// The region passes of the frame: one view solo, or both sub-screens of the split frame
     /// (gRunSessionFrame.c:236-313) from the same simulation frame.
     /// </summary>
-    private void RenderLevelViews()
+    private void RenderLevelViews() => RenderLevelViews(Level!, Camera, SplitView ? SecondCamera : null);
+
+    /// <summary>Draws the captured views of one level, including both region passes when split.</summary>
+    internal static void RenderLevelViews(LevelScene level, LevelCamera first, LevelCamera? second)
     {
-        if (SplitView) Level!.RenderSplit(Camera, SecondCamera);
-        else Level!.Render(Camera);
+        if (second is not null) level.RenderSplit(first, second);
+        else level.Render(first);
     }
 
     /// <summary>
