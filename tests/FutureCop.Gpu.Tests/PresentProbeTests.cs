@@ -21,7 +21,6 @@ public sealed class PresentProbeTests
     [LinuxX64Fact]
     public async Task PresentProbeRejectsDirectFallbackEvenWhenImagesMatch()
     {
-        string root = Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "../../../../.."));
         string scratch = Path.Combine(Environment.GetEnvironmentVariable("TMPDIR") ?? Path.GetTempPath(),
             "fc-present-test-" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(scratch);
@@ -42,12 +41,15 @@ uintptr_t la_symbind64(Elf64_Sym *s, unsigned int i, uintptr_t *r, uintptr_t *d,
             var compiled = await Run(compile);
             Assert.True(compiled.ExitCode == 0, compiled.Output);
 
-            string project = Path.Combine(root, "tools/FcGpuProbe/FcGpuProbe.csproj");
+            string probe = Path.Combine(AppContext.BaseDirectory, "FcGpuProbe.dll");
             var run = new ProcessStartInfo(Environment.GetEnvironmentVariable("DOTNET_HOST_PATH") ?? "dotnet")
-            { RedirectStandardOutput = true, RedirectStandardError = true, WorkingDirectory = root };
-            foreach (string arg in new[] { "run", "--project", project, "--", "present", "--software", "--out", scratch })
+            { RedirectStandardOutput = true, RedirectStandardError = true };
+            foreach (string arg in new[] { probe, "present", "--software", "--out", scratch })
                 run.ArgumentList.Add(arg);
             run.Environment["LD_AUDIT"] = audit;
+            run.Environment["LIBGL_ALWAYS_SOFTWARE"] = "1";
+            run.Environment["MESA_LOADER_DRIVER_OVERRIDE"] = "llvmpipe";
+            run.Environment["GALLIUM_DRIVER"] = "llvmpipe";
             var result = await Run(run);
             Assert.Equal(1, result.ExitCode);
             Assert.Contains("offscreen", result.Output, StringComparison.OrdinalIgnoreCase);
@@ -62,9 +64,21 @@ uintptr_t la_symbind64(Elf64_Sym *s, unsigned int i, uintptr_t *r, uintptr_t *d,
         using var child = Process.Start(start)!;
         var stdout = child.StandardOutput.ReadToEndAsync();
         var stderr = child.StandardError.ReadToEndAsync();
-        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(90));
-        try { await child.WaitForExitAsync(timeout.Token); }
-        catch (OperationCanceledException) { child.Kill(true); throw new TimeoutException("Present probe timed out"); }
-        return (child.ExitCode, await stdout + await stderr);
+        var exit = child.WaitForExitAsync();
+        try
+        {
+            await Task.WhenAll(exit, stdout, stderr).WaitAsync(TimeSpan.FromSeconds(20));
+            return (child.ExitCode, await stdout + await stderr);
+        }
+        catch (TimeoutException)
+        {
+            if (!child.HasExited)
+            {
+                try { child.Kill(entireProcessTree: true); }
+                catch (InvalidOperationException) when (child.HasExited) { }
+                await exit.WaitAsync(TimeSpan.FromSeconds(3));
+            }
+            throw new TimeoutException($"{start.FileName} timed out waiting for exit or output");
+        }
     }
 }
