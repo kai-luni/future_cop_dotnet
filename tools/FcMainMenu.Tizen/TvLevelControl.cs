@@ -170,7 +170,9 @@ public sealed class TvLevelControl
             _suppressedNativeButtons |= gamepad.Current.Buttons & ~DpadMask;
         else if (gained && gamepad.IsGrabbed)
         {
-            _menuHeld = NormalizeMenuButtons(gamepad.Current.Buttons);
+            PadButtons held = NormalizeMenuButtons(gamepad.Current.Buttons);
+            ReleaseNativeMenuKeys(_menuHeld & ~held);
+            _menuHeld = held;
             _menuRepeatBlocked = _menuHeld & DpadMask;
             _menuRepeatAt = _clock() + (long)(MenuRepeatDelaySeconds * _frequency);
         }

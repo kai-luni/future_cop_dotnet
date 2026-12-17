@@ -161,6 +161,30 @@ public sealed class TvMenuFocusTests
         Assert.Equal(PadButtons.Cross, level.HeldButtons);
     }
 
+    [RetailGpuFact]
+    public void ReleasedWhileUnfocusedResultsConfirmIsReconciledOnRegain()
+    {
+        using var game = new NativeGame();
+        game.SetCross(true); // the native confirm starts the scene and is suppressed until release
+        var level = Assert.IsType<FutureCop.View.LevelScene>(game.Flow.Level);
+        game.Tick(); // establish the scene before advancing its result
+        level.PurchasePads!.VmState.SessionPointerBank[2] = 1;
+        game.Tick();
+        Assert.Equal(MenuScreen.Results, game.Flow.Screen);
+        game.Tick(); // last menu snapshot still has Cross held
+        var suppressed = Assert.IsType<HashSet<uint>>(typeof(MenuFlow).GetField("_suppressedUntilRelease",
+            System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!.GetValue(game.Flow));
+        uint confirm = MenuFlow.KeyFromTizen("Return", 0);
+        Assert.Contains(confirm, suppressed);
+
+        game.FocusChanged(false);
+        game.ReleaseCrossWhileUnfocused();
+        game.FocusChanged(true); // no tick between focus loss and regain
+        Assert.DoesNotContain(confirm, suppressed); // release reached MenuFlow
+        game.SetCross(true);
+        Assert.Equal(MenuScreen.Loadout, game.Flow.Screen);
+    }
+
     private sealed class NativeGame : IDisposable
     {
         private long now;
@@ -186,6 +210,8 @@ public sealed class TvMenuFocusTests
         public void Dispose() => adapter.Dispose();
         internal void Click(string name) { tv.Key(TvKeyState.Down, name, 0); tv.Key(TvKeyState.Up, name, 0); }
         internal void Key(TvKeyState state, string name) => tv.Key(state, name, 0);
+        internal void FocusChanged(bool gained) => tv.FocusChanged(gained);
+        internal void ReleaseCrossWhileUnfocused() => device.Held = false;
         internal void Tick(int milliseconds = 16) { now += milliseconds; tv.Tick(); }
         internal void SetDirection(int x)
         {
