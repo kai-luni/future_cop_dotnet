@@ -81,6 +81,13 @@ void main()
 {
     float mode = floor(vMode + 0.5);
 
+    if (mode > 12.5)
+    {
+        // Overlay layer: premultiplied colour and coverage, one texel per PS1 pixel, top row first.
+        gl_FragColor = texture2D(uTexture, vTexCoord * uTexScale.xy);
+        return;
+    }
+
     if (mode > 11.5)
     {
         // Present: the offscreen PS1-resolution frame, one source pixel per block of window pixels.

@@ -28,6 +28,10 @@ namespace FutureCop.Gpu;
 /// 320x240 pixels (times the scale) and then copied onto the window nearest-neighbour: the picture
 /// keeps the original resolution and the GPU fills a fraction of the window's pixels.
 /// </para>
+/// <para>
+/// <see cref="SetOverlay"/> adds a 320x240 premultiplied RGBA layer that is drawn over the last
+/// primitive of every frame, outside any draw area (the front end's software-painted HUD).
+/// </para>
 /// </remarks>
 public sealed class GlEs2Renderer : IDisposable
 {
@@ -44,6 +48,9 @@ public sealed class GlEs2Renderer : IDisposable
     private const int AttribColor = 2;
     private const int AttribMode = 3;
     private const int InitialVertices = 3 * 256;
+
+    /// <summary>Bytes of one <see cref="SetOverlay"/> layer: 320x240 RGBA8.</summary>
+    public const int OverlayBytes = ScreenWidth * ScreenHeight * 4;
 
     /// <summary>Edge of the page atlas in texels; it holds <see cref="AtlasSlots"/> 256x256 pages.</summary>
     public const int AtlasSize = 2048;
@@ -99,6 +106,9 @@ public sealed class GlEs2Renderer : IDisposable
     private int _offscreenTexture;
     private int _offscreenFramebuffer;
     private int _offscreenWidth, _offscreenHeight;
+
+    private int _overlayTexture;
+    private bool _overlayActive;
 
     /// <summary>Draw area in effect while the current frame is being expanded (null = whole screen).</summary>
     private Ps1DrawArea? _frameArea;
@@ -257,6 +267,67 @@ public sealed class GlEs2Renderer : IDisposable
         DeleteOffscreen();
         _presentScale = scale;
         OffscreenError = null;
+    }
+
+    /// <summary>True while a <see cref="SetOverlay"/> layer is drawn over every frame.</summary>
+    public bool HasOverlay => _overlayActive;
+
+    /// <summary>
+    /// Sets the overlay layer drawn over every following frame: 320x240 RGBA8, top row first,
+    /// premultiplied (rgb is the colour already scaled by its coverage, alpha the coverage), so the
+    /// frame becomes <c>overlay.rgb + scene * (1 - overlay.a)</c>. Pixels with rgba 0 leave the
+    /// scene untouched. The layer is kept until it is replaced or <see cref="ClearOverlay"/> runs.
+    /// </summary>
+    public unsafe void SetOverlay(ReadOnlySpan<byte> rgba320x240)
+    {
+        ThrowIfDisposed();
+        if (rgba320x240.Length != OverlayBytes)
+            throw new ArgumentException($"Expected {OverlayBytes} bytes of RGBA8, got {rgba320x240.Length}.",
+                nameof(rgba320x240));
+        bool created = _overlayTexture == 0;
+        if (created) _overlayTexture = _gl.GenTexture();
+        _gl.BindTexture(GlEnums.Texture2D, _overlayTexture);
+        _boundTexture = _overlayTexture;
+        fixed (byte* pixels = rgba320x240)
+        {
+            if (created)
+            {
+                SetNearestClamp();
+                _gl.TexImage2D(GlEnums.Texture2D, 0, GlEnums.Rgba, ScreenWidth, ScreenHeight, 0, GlEnums.Rgba,
+                    GlEnums.UnsignedByte, (IntPtr)pixels);
+            }
+            else
+            {
+                _gl.TexSubImage2D(GlEnums.Texture2D, 0, 0, 0, ScreenWidth, ScreenHeight, GlEnums.Rgba,
+                    GlEnums.UnsignedByte, (IntPtr)pixels);
+            }
+        }
+        int error = _gl.GetError();
+        if (error != GlEnums.NoError)
+        {
+            DeleteOverlay();
+            throw new InvalidOperationException($"GL error 0x{error:X4} while uploading the overlay layer.");
+        }
+        _overlayActive = true;
+    }
+
+    /// <summary>Stops drawing the overlay layer; the texture is kept for the next one.</summary>
+    public void ClearOverlay()
+    {
+        ThrowIfDisposed();
+        _overlayActive = false;
+    }
+
+    private void DeleteOverlay()
+    {
+        if (_overlayTexture != 0)
+        {
+            _gl.DeleteTexture(_overlayTexture);
+            if (_boundTexture == _overlayTexture) _boundTexture = -1;
+            if (_texScaleTexture == _overlayTexture) _texScaleTexture = -1;
+        }
+        _overlayTexture = 0;
+        _overlayActive = false;
     }
 
     /// <summary>
@@ -480,6 +551,7 @@ public sealed class GlEs2Renderer : IDisposable
             triangleCount++;
         }
 
+        if (_overlayActive) AppendOverlayQuad();
         int drawCalls = DrawFrame();
         // Check the whole batch once, before publishing the frame's counters.
         ThrowOnGlError("frame draw (glDrawArrays)");
@@ -597,6 +669,27 @@ public sealed class GlEs2Renderer : IDisposable
         _runs.Add(new DrawRun(first, 6, _offscreenTexture, PremultipliedBlend));
     }
 
+    /// <summary>
+    /// Two triangles that lay the overlay layer over the whole frame, outside any draw area. The
+    /// corners sit half a pixel outside like the present quad, so each PS1 pixel samples its own
+    /// texel centre; the layer's first row is the top of the screen.
+    /// </summary>
+    private void AppendOverlayQuad()
+    {
+        EnsureVertexCapacity(_vertexCount + 6);
+        int first = _vertexCount;
+        const float l = -0.5f, t = -0.5f, r = ScreenWidth - 0.5f, b = ScreenHeight - 0.5f;
+        int o = first * FloatsPerVertex;
+        WritePlainVertex(_vertices, o, l, t, 0f, 0f, Ps1AlphaMode.Overlay);
+        WritePlainVertex(_vertices, o + FloatsPerVertex, r, t, ScreenWidth, 0f, Ps1AlphaMode.Overlay);
+        WritePlainVertex(_vertices, o + 2 * FloatsPerVertex, l, b, 0f, ScreenHeight, Ps1AlphaMode.Overlay);
+        WritePlainVertex(_vertices, o + 3 * FloatsPerVertex, r, t, ScreenWidth, 0f, Ps1AlphaMode.Overlay);
+        WritePlainVertex(_vertices, o + 4 * FloatsPerVertex, r, b, ScreenWidth, ScreenHeight, Ps1AlphaMode.Overlay);
+        WritePlainVertex(_vertices, o + 5 * FloatsPerVertex, l, b, 0f, ScreenHeight, Ps1AlphaMode.Overlay);
+        _vertexCount = first + 6;
+        _runs.Add(new DrawRun(first, 6, _overlayTexture, PremultipliedBlend));
+    }
+
     private void ResolveTexture(TextureKey key, out int texture, out int uOffset, out int vOffset)
     {
         TextureKey identity = TextureIdentity(key);
@@ -618,6 +711,7 @@ public sealed class GlEs2Renderer : IDisposable
         if (_boundTexture == _atlas) _boundTexture = -1;
         _atlas = 0;
         DeleteOffscreen();
+        DeleteOverlay();
         _disposed = true;
         if (_defaultTexture != 0) _gl.DeleteTexture(_defaultTexture);
         _defaultTexture = 0;
@@ -850,7 +944,7 @@ public sealed class GlEs2Renderer : IDisposable
         _blendState = blend;
     }
 
-    /// <summary>Texel-to-normalized scale of the bound texture: atlas, single page or offscreen frame.</summary>
+    /// <summary>Texel-to-normalized scale of the bound texture: atlas, single page, offscreen frame or overlay.</summary>
     private unsafe void ApplyTexScale(int texture)
     {
         if (texture == _texScaleTexture) return;
@@ -858,7 +952,8 @@ public sealed class GlEs2Renderer : IDisposable
         {
             _texScaleUniform[0] = _texScaleUniform[1] = 1f / AtlasSize;
         }
-        else if (texture == _offscreenTexture && _offscreenTexture != 0)
+        else if ((texture == _offscreenTexture && _offscreenTexture != 0)
+                 || (texture == _overlayTexture && _overlayTexture != 0))
         {
             _texScaleUniform[0] = 1f / ScreenWidth;
             _texScaleUniform[1] = 1f / ScreenHeight;

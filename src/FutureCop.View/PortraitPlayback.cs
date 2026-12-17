@@ -46,6 +46,7 @@ public sealed class PortraitPlayback
 
     private readonly ScriptEventRing _ring;
     private readonly byte[] _mission;
+    private int? _streamTable;
     private readonly CanmPortraitBank?[] _frames = new CanmPortraitBank?[ChunkSlots];
     private WveVlcTable? _table;
 
@@ -176,7 +177,10 @@ public sealed class PortraitPlayback
     public bool ServiceChunks()
     {
         if ((_ring.Flags & 0x40) == 0) return false;
-        if (CanmPortraitBank.FindStreamTable(_mission) < 0) return false;
+        // The mission bytes never change, so the table search (a scan of the whole mission when it
+        // has no table, as in every Precinct Assault mission) runs once.
+        _streamTable ??= CanmPortraitBank.FindStreamTable(_mission);
+        if (_streamTable < 0) return false;
         var chunks = CanmPortraitBank.SelectStream(_mission, OutStreamId);
         if (chunks.Count == 0) return false;
         foreach (var chunk in chunks)

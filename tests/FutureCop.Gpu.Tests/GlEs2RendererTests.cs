@@ -473,6 +473,104 @@ public class GlEs2RendererTests
         }
     }
 
+    // ----------------------------------------------------------- overlay layer
+
+    private static byte[] OverlayLayer(byte value = 0x40)
+    {
+        var layer = new byte[GlEs2Renderer.OverlayBytes];
+        Array.Fill(layer, value);
+        return layer;
+    }
+
+    [Fact]
+    public void OverlayIsDrawnOverTheWholeFrameAfterTheLastPrimitive()
+    {
+        var (renderer, gl) = Create();
+        using (renderer)
+        {
+            Upload(renderer, KeyA);
+            renderer.SetOverlay(OverlayLayer());
+            Assert.True(renderer.HasOverlay);
+            renderer.Render(new[] { Tri(KeyA) });
+
+            DrawRecord overlay = Assert.Single(gl.OverlayDraws);
+            Assert.Same(gl.Draws[^1], overlay);
+            Assert.Equal(6, overlay.Count);
+            Assert.All(overlay.Modes, m => Assert.Equal((float)Ps1AlphaMode.Overlay, m));
+            Assert.NotEqual(gl.SceneDraws[0].Texture, overlay.Texture);
+            Assert.Equal(1f / GlEs2Renderer.ScreenWidth, overlay.TexScale);
+            AssertPremultipliedBlend(overlay);
+            Assert.Equal(OverlayLayer(), gl.TexturePixels[overlay.Texture]);
+
+            // One texel per PS1 pixel, the layer's first row at the top of the screen.
+            float[] v = gl.Vertices;
+            Assert.Equal((-0.5f, -0.5f), Position(v, overlay.First));
+            Assert.Equal((0f, 0f), TexCoord(v, overlay.First));
+            Assert.Equal((319.5f, 239.5f), Position(v, overlay.First + 4));
+            Assert.Equal((320f, 240f), TexCoord(v, overlay.First + 4));
+            Assert.Equal(1, renderer.LastTriangleCount);
+        }
+    }
+
+    [Fact]
+    public void OverlayIgnoresTheDrawAreaOfTheLastPass()
+    {
+        var emitter = new FutureCop.Gpu.SceneBridge.SceneCommandEmitter();
+        emitter.SetDrawArea(0, 0, 0xA0, 0xF0);
+        emitter.TexturedTriangle(8, 0, 0, 0, 128, 128, 128, 16, 0, 8, 0, 128, 128, 128, 8, 8, 0, 8, 128, 128, 128,
+            KeyA.Tpage, KeyA.Clut, false);
+        var (renderer, gl) = Create();
+        using (renderer)
+        {
+            renderer.SetOverlay(OverlayLayer());
+            renderer.Render(emitter.Stream);
+            Assert.True(gl.SceneDraws[^1].ScissorEnabled);
+            Assert.False(Assert.Single(gl.OverlayDraws).ScissorEnabled);
+        }
+    }
+
+    [Fact]
+    public void OverlayIsReplacedInPlaceAndClearedOnRequest()
+    {
+        var (renderer, gl) = Create();
+        using (renderer)
+        {
+            renderer.SetOverlay(OverlayLayer(1));
+            renderer.SetOverlay(OverlayLayer(2));
+            Assert.Equal(1, gl.CountCalls("TexImage2D(3553,0,6408,320,240,"));
+            Assert.Equal((0, 0, 320, 240), (gl.SubImages[^1].X, gl.SubImages[^1].Y, gl.SubImages[^1].Width,
+                gl.SubImages[^1].Height));
+            renderer.Render(new[] { Tri(KeyA) });
+            Assert.Equal(OverlayLayer(2), gl.TexturePixels[Assert.Single(gl.OverlayDraws).Texture]);
+
+            renderer.ClearOverlay();
+            Assert.False(renderer.HasOverlay);
+            gl.Draws.Clear();
+            renderer.Render(new[] { Tri(KeyA) });
+            Assert.Empty(gl.OverlayDraws);
+            Assert.Throws<ArgumentException>(() => renderer.SetOverlay(new byte[320 * 240 * 3]));
+        }
+    }
+
+    [Fact]
+    public void OverlayIsPartOfTheOffscreenFrameBeforeTheCopy()
+    {
+        var (renderer, gl) = Create();
+        using (renderer)
+        {
+            gl.WindowFramebuffer = 7;
+            renderer.SetPresentScale(1);
+            renderer.SetOverlay(OverlayLayer());
+            renderer.Render(new[] { Tri(KeyA) });
+
+            DrawRecord overlay = Assert.Single(gl.OverlayDraws);
+            Assert.NotEqual(7, overlay.Framebuffer);
+            Assert.Same(gl.Draws[^2], overlay);
+            Assert.Equal((float)Ps1AlphaMode.Present, gl.Draws[^1].AlphaMode);
+            Assert.NotEqual(gl.Draws[^1].Texture, overlay.Texture);
+        }
+    }
+
     // ----------------------------------------------------------- offscreen frame
 
     [Fact]

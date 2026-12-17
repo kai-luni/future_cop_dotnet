@@ -63,4 +63,10 @@ public enum Ps1AlphaMode
 
     /// <summary>Copies the PS1-resolution offscreen frame onto the window, nearest-neighbour.</summary>
     Present = 12,
+
+    /// <summary>
+    /// The 320x240 overlay layer (<see cref="GlEs2Renderer.SetOverlay"/>): a premultiplied RGBA
+    /// texel written as is, so the blend state gives <c>overlay.rgb + scene * (1 - overlay.a)</c>.
+    /// </summary>
+    Overlay = 13,
 }

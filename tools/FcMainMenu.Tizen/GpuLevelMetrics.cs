@@ -10,12 +10,15 @@ internal sealed class GpuLevelMetrics
     private readonly object gate = new();
     private long since;
     private int gen0 = GC.CollectionCount(0), gen1 = GC.CollectionCount(1), gen2 = GC.CollectionCount(2);
+    private TimeSpan pause = GC.GetTotalPauseDuration();
     private Sample sample;
 
     private struct Sample
     {
         public long SimTicks, EmitTicks, SubmitTicks, UploadTicks, WalkerSteps;
         public long TickLockWait, MaxTickLockWait, GlSceneLockWait, GlPublishLockWait, VramSnapshotResetTicks;
+        public long EmitSceneTicks, EmitHudTicks, EmitHudCompareTicks;
+        public int EmitPhases;
         public int UiTicks, Simulations, Submissions, Emissions, VramSnapshots, WindowPresentations;
         public int Triangles, DrawCalls, Uploads;
     }
@@ -58,6 +61,18 @@ internal sealed class GpuLevelMetrics
         }
     }
 
+    /// <summary>Split of one emission: LevelScene.Render, the HUD layer paint and its change test.</summary>
+    internal void RecordEmitPhases(long scene, long hud, long hudCompare)
+    {
+        lock (gate)
+        {
+            sample.EmitPhases++;
+            sample.EmitSceneTicks += scene;
+            sample.EmitHudTicks += hud;
+            sample.EmitHudCompareTicks += hudCompare;
+        }
+    }
+
     internal void RecordWindowPresentation()
     {
         lock (gate) sample.WindowPresentations++;
@@ -92,11 +107,14 @@ internal sealed class GpuLevelMetrics
             $"glPublishLockWaitMsPerFrame={AverageMs(window.GlPublishLockWait, window.Submissions)} " +
             $"vramSnapshots={window.VramSnapshots} vramSnapshotResetMsPerSnapshot={AverageMs(window.VramSnapshotResetTicks, window.VramSnapshots)} " +
             $"emittedFrames={window.Emissions} emitMsPerEmission={AverageMs(window.EmitTicks, window.Emissions)} " +
+            $"emitSceneMs={AverageMs(window.EmitSceneTicks, window.EmitPhases)} emitHudMs={AverageMs(window.EmitHudTicks, window.EmitPhases)} " +
+            $"emitHudCompareMs={AverageMs(window.EmitHudCompareTicks, window.EmitPhases)} emitsPerSecond={window.EmitPhases / seconds:0.0} " +
             $"glSubmitMsPerFrame={AverageMs(window.SubmitTicks, window.Submissions)} uploadMsPerFrame={AverageMs(window.UploadTicks, window.Submissions)} " +
             $"sceneTris={window.Triangles} drawCalls={window.DrawCalls} uploads={window.Uploads} " +
-            $"gc0={next0 - gen0} gc1={next1 - gen1} gc2={next2 - gen2} " +
+            $"gc0={next0 - gen0} gc1={next1 - gen1} gc2={next2 - gen2} gcPauseMs={(GC.GetTotalPauseDuration() - pause).TotalMilliseconds:0.0} " +
             $"managedBytes={GC.GetTotalMemory(false)} workingSetBytes={Environment.WorkingSet}");
         (gen0, gen1, gen2) = (next0, next1, next2);
+        pause = GC.GetTotalPauseDuration();
         return result;
     }
 

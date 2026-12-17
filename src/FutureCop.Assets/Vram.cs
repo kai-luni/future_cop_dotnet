@@ -94,34 +94,53 @@ public sealed class Vram
     /// past x = 1023 instead of faulting. Retail-drawn texels never reach the edge; the GPU texture
     /// cache decodes whole 256x256 pages and therefore does.
     /// </remarks>
-    public ushort SampleRaw(ushort tpage, ushort clut, int u, int v)
-    {
-        var (pageX, pageY, depthBits) = DecodeTpage(tpage);
-        int tx = u & 0xFF;
-        int ty = v & 0xFF;
+    public ushort SampleRaw(ushort tpage, ushort clut, int u, int v) => Sampler(tpage, clut).Sample(u, v);
 
-        switch (depthBits)
+    /// <summary>
+    /// <see cref="SampleRaw"/> with the tpage and CLUT words decoded once, for callers that read many
+    /// texels of one sprite.
+    /// </summary>
+    public TexelSampler Sampler(ushort tpage, ushort clut) => new(this, tpage, clut);
+
+    /// <summary>The texel lookup of <see cref="SampleRaw"/> for one fixed tpage/CLUT pair.</summary>
+    public readonly struct TexelSampler
+    {
+        private readonly Vram _vram;
+        private readonly int _pageX, _pageY, _depthBits, _clutX, _clutY;
+
+        internal TexelSampler(Vram vram, ushort tpage, ushort clut)
         {
-            case 0: // 4-bit CLUT
+            _vram = vram;
+            (_pageX, _pageY, _depthBits) = DecodeTpage(tpage);
+            (_clutX, _clutY) = DecodeClut(clut);
+        }
+
+        public ushort Sample(int u, int v)
+        {
+            int tx = u & 0xFF;
+            int ty = v & 0xFF;
+
+            switch (_depthBits)
             {
-                var (clutX, clutY) = DecodeClut(clut);
-                ushort cell = ReadWrapped(pageX + (tx >> 2), pageY + ty);
-                int index = (cell >> ((tx & 3) * 4)) & 0x0F;
-                return ReadWrapped(clutX + index, clutY);
+                case 0: // 4-bit CLUT
+                {
+                    ushort cell = _vram.ReadWrapped(_pageX + (tx >> 2), _pageY + ty);
+                    int index = (cell >> ((tx & 3) * 4)) & 0x0F;
+                    return _vram.ReadWrapped(_clutX + index, _clutY);
+                }
+                case 1: // 8-bit CLUT
+                {
+                    ushort cell = _vram.ReadWrapped(_pageX + (tx >> 1), _pageY + ty);
+                    int index = (cell >> ((tx & 1) * 8)) & 0xFF;
+                    return _vram.ReadWrapped(_clutX + index, _clutY);
+                }
+                default: // 15-bit direct (2 or 3)
+                    return _vram.ReadWrapped(_pageX + tx, _pageY + ty);
             }
-            case 1: // 8-bit CLUT
-            {
-                var (clutX, clutY) = DecodeClut(clut);
-                ushort cell = ReadWrapped(pageX + (tx >> 1), pageY + ty);
-                int index = (cell >> ((tx & 1) * 8)) & 0xFF;
-                return ReadWrapped(clutX + index, clutY);
-            }
-            default: // 15-bit direct (2 or 3)
-                return ReadWrapped(pageX + tx, pageY + ty);
         }
     }
 
-    private ushort ReadWrapped(int x, int y) => _cells[(y & (Height - 1)) * Width + (x & (Width - 1))];
+    internal ushort ReadWrapped(int x, int y) => _cells[(y & (Height - 1)) * Width + (x & (Width - 1))];
 
     /// <summary>Expands a 16-bit PS1 ABGR1555 colour to 8-bit RGB plus transparency flag (0x0000 = transparent).</summary>
     public static (byte R, byte G, byte B, bool Transparent) Abgr1555ToRgb(ushort raw)

@@ -1,4 +1,5 @@
 using FcMainMenu;
+using FutureCop.Gpu.SceneBridge;
 using Xunit;
 
 namespace FutureCop.Gpu.Tests;
@@ -62,6 +63,117 @@ public sealed class GpuLevelSessionTests
     }
 
     [Fact]
+    public void EmitsOnTheTickIntoTheSlotTheContextIsNotDrawing()
+    {
+        var game = new Game();
+        if (game.Control is not { } tv) return;
+        var level = tv.Flow.Level!;
+        var session = new GpuLevelSession(tv);
+        var gl = new FakeGpuApi();
+        Assert.True(session.Initialize(() => gl));
+
+        // The tick emits the frame it changed; the context only takes it.
+        Assert.True(game.Tick(session));
+        var first = Assert.IsType<SceneCommandEmitter>(level.Sink);
+        Assert.True(first.Stream.Count > 0);
+        Assert.True(session.Draw());
+        Assert.Same(first, level.Sink);
+
+        // While the context draws the first slot, ticks emit into another one. A frame the context
+        // has not taken yet stays untouched: the next emission uses the third slot and replaces it
+        // as the ready frame, so the context draws the newest.
+        Assert.True(game.Tick(session));
+        var second = Assert.IsType<SceneCommandEmitter>(level.Sink);
+        Assert.NotSame(first, second);
+        Assert.True(game.Tick(session));
+        var third = Assert.IsType<SceneCommandEmitter>(level.Sink);
+        Assert.NotSame(first, third);
+        Assert.NotSame(second, third);
+        Assert.True(session.Draw());
+        Assert.Same(third, level.Sink);
+        // A redraw without a new tick (resize, new context) draws the same slot and emits nothing.
+        Assert.True(session.Draw());
+        Assert.Same(third, level.Sink);
+
+        // The context draws the third slot and none is ready, so the next tick writes the first.
+        Assert.True(game.Tick(session));
+        Assert.Same(first, level.Sink);
+        session.Stop();
+        session.Terminate();
+    }
+
+    /// <summary>Texture page uploads into the atlas (the HUD layer is a 320x240 sub-image).</summary>
+    private static int PageUploads(FakeGpuApi gl) =>
+        gl.Calls.Count(c => c.StartsWith("TexSubImage2D(", StringComparison.Ordinal) && c.Contains(",256,256,"));
+
+    [Fact]
+    public void DrawsTheMissionHudAsOverlayLayerOverTheScene()
+    {
+        var game = new Game();
+        if (game.Control is not { } tv) return;
+        var session = new GpuLevelSession(tv);
+        var gl = new FakeGpuApi();
+        Assert.True(session.Initialize(() => gl));
+        Assert.True(game.Tick(session));
+        Assert.True(session.Draw());
+
+        DrawRecord overlay = Assert.Single(gl.OverlayDraws);
+        byte[] layer = gl.TexturePixels[overlay.Texture];
+        int covered = 0, opaque = 0;
+        for (int i = 3; i < layer.Length; i += 4)
+        {
+            if (layer[i] != 0) covered++;
+            if (layer[i] == 0xFF) opaque++;
+        }
+        // The HUD (gauges, radar, slot bar) covers part of the screen, not all of it.
+        Assert.InRange(covered, 500, layer.Length / 4 / 2);
+        Assert.True(opaque > 0);
+
+        // A replacement context gets the current layer even when no new frame is emitted.
+        var replacement = new FakeGpuApi();
+        Assert.True(session.Initialize(() => replacement));
+        Assert.True(session.Draw());
+        Assert.Equal(layer, replacement.TexturePixels[Assert.Single(replacement.OverlayDraws).Texture]);
+        session.Stop();
+        session.Terminate();
+    }
+
+    [Fact]
+    public void HudLayerOverAnySceneEqualsTheSoftwareHudPaintedOntoIt()
+    {
+        // The layer (InGameHud.LayerBytes) stands in for InGameHud painting straight into the frame
+        // (MenuFlow.RenderScene):
+        // overlay.rgb + scene * (1 - overlay.a) must reproduce that pixel for every scene colour,
+        // up to the rounding of retail blend mode 1's halving.
+        var game = new Game();
+        if (game.Control is not { } tv) return;
+        tv.Flow.Advance(0.1);
+        const int pixels = FutureCop.View.LevelScene.Width * FutureCop.View.LevelScene.Height;
+        var layer = new byte[FutureCop.View.InGameHud.LayerBytes];
+        tv.Flow.PaintLevelHud(layer);
+
+        var random = new Random(1234);
+        var scene = new byte[pixels * 3];
+        random.NextBytes(scene);
+        var software = (byte[])scene.Clone();
+        tv.Flow.PaintLevelHud(software);
+
+        int maxDelta = 0, changed = 0;
+        for (int p = 0; p < pixels; p++)
+        {
+            int keep = 0xFF - layer[p * 4 + 3];
+            for (int c = 0; c < 3; c++)
+            {
+                int gpu = Math.Min(0xFF, layer[p * 4 + c] + (scene[p * 3 + c] * keep + 127) / 0xFF);
+                maxDelta = Math.Max(maxDelta, Math.Abs(gpu - software[p * 3 + c]));
+            }
+            if (software[p * 3] != scene[p * 3] || software[p * 3 + 1] != scene[p * 3 + 1]) changed++;
+        }
+        Assert.True(changed > 500);
+        Assert.InRange(maxDelta, 0, 1);
+    }
+
+    [Fact]
     public void ReloadsTexturesAndRecreatesResourcesWithTheCurrentScene()
     {
         var game = new Game();
@@ -73,20 +185,21 @@ public sealed class GpuLevelSessionTests
         Assert.True(game.Tick(session));
         Assert.True(session.Draw());
         // Pages go into the atlas (glTexSubImage2D); glTexImage2D only allocates the white page,
-        // the atlas and the 320x240 offscreen frame the session draws into.
-        int uploads = first.CountCalls("TexSubImage2D(");
+        // the atlas, the 320x240 offscreen frame the session draws into and the HUD layer.
+        int uploads = PageUploads(first);
         Assert.True(uploads > 0);
-        Assert.Equal(3, first.CountCalls("TexImage2D("));
-        Assert.Equal(1, first.CountCalls("TexImage2D(3553,0,6408,320,240,"));
+        Assert.Equal(4, first.CountCalls("TexImage2D("));
+        Assert.Equal(2, first.CountCalls("TexImage2D(3553,0,6408,320,240,"));
         Assert.Equal((float)Ps1AlphaMode.Present, first.Draws[^1].AlphaMode);
+        Assert.Equal((float)Ps1AlphaMode.Overlay, first.Draws[^2].AlphaMode);
         Assert.True(session.Draw());
-        Assert.Equal(uploads, first.CountCalls("TexSubImage2D("));
+        Assert.Equal(uploads, PageUploads(first));
 
         level.Vram.LoadRect(0, 0, 1, 1, new byte[] { 0x1f, 0 });
         Assert.True(game.Tick(session));
         Assert.True(session.Draw());
-        Assert.Equal(uploads * 2, first.CountCalls("TexSubImage2D("));
-        Assert.Equal(3, first.CountCalls("TexImage2D("));
+        Assert.Equal(uploads * 2, PageUploads(first));
+        Assert.Equal(4, first.CountCalls("TexImage2D("));
         Assert.Equal(1, first.ProgramLinks);
 
         // Init can arrive for a replacement context after the previous context was lost.
@@ -94,7 +207,8 @@ public sealed class GpuLevelSessionTests
         Assert.True(session.Initialize(() => replacement));
         Assert.True(game.Tick(session));
         Assert.True(session.Draw());
-        Assert.Equal(uploads, replacement.CountCalls("TexSubImage2D("));
+        Assert.Equal(uploads, PageUploads(replacement));
+        Assert.Single(replacement.OverlayDraws);
         Assert.Empty(first.DeletedBuffers);
         Assert.True(session.Draw());
         session.Terminate();
@@ -108,7 +222,8 @@ public sealed class GpuLevelSessionTests
         Assert.True(game.Tick(session));
         Assert.True(session.Draw());
         Assert.Contains((0, 0, 800, 600), recreated.Viewports);
-        Assert.Equal(uploads, recreated.CountCalls("TexSubImage2D("));
+        Assert.Equal(uploads, PageUploads(recreated));
+        Assert.Single(recreated.OverlayDraws);
         session.Stop();
         Assert.Empty(recreated.DeletedBuffers); // UI shutdown cannot delete GL objects.
         Assert.False(session.Draw());

@@ -1489,11 +1489,13 @@ public sealed partial class LevelScene
         // gInitEntityBase copies obj+0x23 from tACT source +0x1E (8002A5F4.c:132) and the 0x3E arm of
         // the entry pass overwrites it (8004CECC.c:111-113); Capture changes it to MarkA/MarkB
         // (gTryCaptureObjective). Read that live byte rather than the original record again.
-        var entities = new List<RadarEntityBlip>();
+        var entities = new List<RadarEntityBlip>(_entities?.Active.Count ?? 0);
         if (_entities is { } world)
         {
-            foreach (var entity in world.Active)
+            var active = world.Active;
+            for (int i = 0; i < active.Count; i++)
             {
+                var entity = active[i];
                 if (entity.RuntimeId <= 0) continue;
                 int type = entity switch
                 {
@@ -4387,6 +4389,7 @@ public sealed partial class LevelScene
 
     private readonly SplitPassStats?[] _splitPasses = new SplitPassStats?[2];
     private List<uint[]>? _passTerrainPackets;
+    private readonly TerrainRender.PacketPool _packetPool = new();
     private (int CellZ, int CellX) _passCellOrigin;
     private CellWindowEntry[]? _passWindow;
     private IReadOnlyList<PlayerPart> _passOtherMechParts = Array.Empty<PlayerPart>();
@@ -4597,7 +4600,11 @@ public sealed partial class LevelScene
         _drawQueue.Clear();
         int drawOrder = 0;
         int lastTileSet = -1;
-        var ctx = new TerrainRender.EmitContext(_texpages, Ramp, 0);
+        // A solo pass reuses last frame's packet arrays: its draw queue is rebuilt below. Split
+        // passes keep their packets in the pass statistics, so they get fresh arrays.
+        bool solo = pass.PlayerCount == 1;
+        if (solo) _packetPool.Reset();
+        var ctx = new TerrainRender.EmitContext(_texpages, Ramp, 0) { Pool = solo ? _packetPool : null };
         var drawn = new List<int>();
         int packetsTotal = 0;
         VisibleCells = window.Count(e => e.Visible);
@@ -5164,7 +5171,7 @@ public sealed partial class LevelScene
         int emitterQuads = QueueWeaponRibbonEmitters(view, ref drawOrder);
         PeriodicParticleTiles = QueuePeriodicParticles(view, ref drawOrder);
         int enemyMuzzlePrimitives = QueueEnemyMuzzleEffects(view, ref drawOrder);
-        _drawQueue.Sort(DrawOrder);
+        SortDrawQueue();
         foreach (var item in _drawQueue)
         {
             if (item.Packet is { } packet) DrawPacket(packet);
@@ -5269,6 +5276,40 @@ public sealed partial class LevelScene
     {
         int byKey = b.Key.CompareTo(a.Key);
         return byKey != 0 ? byKey : a.Order.CompareTo(b.Order);
+    }
+
+    private long[] _sortKeys = Array.Empty<long>();
+    private int[] _sortIndices = Array.Empty<int>();
+    private DrawItem[] _sortItems = Array.Empty<DrawItem>();
+
+    /// <summary>
+    /// Sorts <see cref="_drawQueue"/> into <see cref="DrawOrder"/>. The order is packed into one
+    /// 64-bit key per item - the complement of <see cref="DrawItem.Key"/> above the unique
+    /// <see cref="DrawItem.Order"/> - so the sort compares integers instead of moving the large
+    /// items, which are then permuted once. Same total order, same result.
+    /// </summary>
+    private void SortDrawQueue()
+    {
+        int count = _drawQueue.Count;
+        if (_sortKeys.Length < count)
+        {
+            int size = Math.Max(count, _sortKeys.Length * 2);
+            _sortKeys = new long[size];
+            _sortIndices = new int[size];
+            _sortItems = new DrawItem[size];
+        }
+        Span<DrawItem> items = System.Runtime.InteropServices.CollectionsMarshal.AsSpan(_drawQueue);
+        for (int i = 0; i < count; i++)
+        {
+            // ~Key ascends as Key descends; Order is non-negative and unique.
+            _sortKeys[i] = ((long)~items[i].Key << 32) | (uint)items[i].Order;
+            _sortIndices[i] = i;
+        }
+        Array.Sort(_sortKeys, _sortIndices, 0, count);
+        for (int i = 0; i < count; i++) _sortItems[i] = items[_sortIndices[i]];
+        _sortItems.AsSpan(0, count).CopyTo(items);
+        // Drop the references the scratch copies hold (packets, models).
+        Array.Clear(_sortItems, 0, count);
     }
 
     private static int Sx(uint xy) => (short)(xy & 0xFFFF);
@@ -5531,6 +5572,8 @@ public sealed partial class LevelScene
         return count;
     }
 
+    private static readonly Vertex[] OriginVertex = { new(0, 0, 0) };
+
     private static readonly int[] IdentityRotation =
     {
         0x10000, 0, 0,
@@ -5559,6 +5602,26 @@ public sealed partial class LevelScene
     /// (<see cref="SpawnedCsacUnit.FillBasis"/>) because the mover update and the draw both need it.
     /// </summary>
     private static void FillUnitBasis(SpawnedCsacUnit unit, int[] basis) => unit.FillBasis(basis);
+
+    private readonly int[] _identityViewW = new int[9];
+    private short[]? _identityRotation;
+
+    /// <summary>
+    /// <c>Gte.Load(ScriptRender.Compose(new Gte.Mat(IdentityRotation, lx, ly, lz), view))</c> for a
+    /// point placement, without composing the rotation again for every point: the composed rotation
+    /// depends on the view alone, so it is built once per view and only the translation is composed
+    /// per call (<see cref="ScriptRender.ComposeTranslation"/>). The result is word for word the same.
+    /// </summary>
+    internal Gte.Loaded PlacedPointMatrix(int lx, int ly, int lz, Gte.Mat view)
+    {
+        if (_identityRotation is null || !view.W.AsSpan().SequenceEqual(_identityViewW))
+        {
+            view.W.AsSpan().CopyTo(_identityViewW);
+            _identityRotation = Gte.Load(ScriptRender.Compose(new Gte.Mat(IdentityRotation, 0, 0, 0), view)).R;
+        }
+        var (tx, ty, tz) = ScriptRender.ComposeTranslation(lx, ly, lz, view);
+        return new Gte.Loaded(_identityRotation, tx >> 4, (-ty) >> 4, tz >> 4);
+    }
 
     /// <summary>Placement of a model at a world position, relative to the mech origin.</summary>
     internal Gte.Mat PlacedMatrix(int x, int y, int z, Gte.Mat view, int[]? basis = null)
@@ -5872,10 +5935,10 @@ public sealed partial class LevelScene
         int lx = (x - pass.Origin.X) >> 4;
         int ly = (y - pass.Origin.Y) >> 4;
         int lz = (z - pass.Origin.Z) >> 4;
-        var local = new Gte.Mat(IdentityRotation, lx << 4, ly << 4, lz << 4);
-        var point = ModelRender.Project(Gte.Load(ScriptRender.Compose(local, view)),
-            new[] { new Vertex(0, 0, 0) }, Focal, pass.Ofx, Ofy, pass.PlayerCount);
-        if (point.Length == 0 || (point[0].Clip & 1) != 0) return null;
+        Span<ScreenVertex> point = stackalloc ScreenVertex[1];
+        ModelRender.Project(PlacedPointMatrix(lx << 4, ly << 4, lz << 4, view), OriginVertex, Focal, pass.Ofx, Ofy,
+            pass.PlayerCount, point);
+        if ((point[0].Clip & 1) != 0) return null;
         return point[0];
     }
 

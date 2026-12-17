@@ -1473,21 +1473,29 @@ public sealed class MenuFlow
     /// the HUD of that player's slot and its half of the face through the sub-screen's draw offset
     /// and area (gRunSessionFrame.c:251,274 for sub-screen 0, :289,307 for sub-screen 1).
     /// </summary>
-    private void PaintLevelHud()
+    private void PaintLevelHud() => PaintLevelHud(Level!.Rgb);
+
+    /// <summary>
+    /// <see cref="PaintLevelHud()"/> into <paramref name="rgb"/> (320x240, 3 bytes per pixel) instead
+    /// of the level's own frame: the GPU front end draws the scene on the GL side and paints the
+    /// HUD into separate layers it lays over that frame.
+    /// </summary>
+    public void PaintLevelHud(byte[] rgb)
     {
-        var level = Level!;
+        ArgumentNullException.ThrowIfNull(rgb);
+        var level = Level ?? throw new InvalidOperationException("No mission is running.");
         if (level.SecondPlayer is null)
         {
-            InGameHud.Paint(level.Rgb, BuildHud(), level.ScoreSession(Session),
+            InGameHud.Paint(rgb, BuildHud(), level.ScoreSession(Session),
                 level.HudGlobals(Globals), level.Vram);
-            level.PaintPortraitPanel(level.Rgb, 0);
+            level.PaintPortraitPanel(rgb, 0);
             return;
         }
         for (int side = 0; side < 2; side++)
         {
-            InGameHud.Paint(level.Rgb, BuildHud(side), level.ScoreSession(Session),
+            InGameHud.Paint(rgb, BuildHud(side), level.ScoreSession(Session),
                 level.HudGlobals(Globals), level.Vram, HudViewport.For(side));
-            level.PaintPortraitPanel(level.Rgb, side);
+            level.PaintPortraitPanel(rgb, side);
         }
     }
 
