@@ -276,8 +276,7 @@ public sealed partial class LevelScene
                     int wy = unchecked(emitter.PosY + (node.Y6 << 4));
                     int wz = unchecked(emitter.PosZ + (node.Z8 << 4));
                     int lx = (wx - origin.X) >> 4, ly = (wy - origin.Y) >> 4, lz = (wz - origin.Z) >> 4;
-                    tile = ProjectPointTile(Gte.Load(ScriptRender.Compose(
-                        new Gte.Mat(IdentityRotation, lx << 4, ly << 4, lz << 4), view)),
+                    tile = ProjectPointTile(PlacedPointMatrix(lx << 4, ly << 4, lz << 4, view),
                         ofx: pass.Ofx, width: passWidth);
                 }
                 if (tile is not { } projected) continue;

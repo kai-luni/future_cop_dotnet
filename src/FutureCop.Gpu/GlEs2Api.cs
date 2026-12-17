@@ -60,6 +60,8 @@ public sealed class GlEs2Api : IGpuApi, IDisposable
         "glGenTextures", "glBindTexture", "glDeleteTextures", "glActiveTexture", "glTexImage2D",
         "glTexParameteri", "glViewport", "glScissor", "glClear", "glEnable", "glDisable", "glBlendFunc",
         "glBlendEquation", "glDrawArrays", "glGetError", "glGetString",
+        "glTexSubImage2D", "glGenFramebuffers", "glBindFramebuffer", "glFramebufferTexture2D",
+        "glCheckFramebufferStatus", "glDeleteFramebuffers", "glGetIntegerv",
     };
 
     // ------------------------------------------------------------ delegates
@@ -195,6 +197,29 @@ public sealed class GlEs2Api : IGpuApi, IDisposable
     [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
     private delegate IntPtr GetStringFn(uint name);
 
+    [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+    private delegate void TexSubImage2DFn(uint target, int level, int xOffset, int yOffset, int width, int height,
+        uint format, uint type, IntPtr pixels);
+
+    [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+    private delegate void GenFramebuffersFn(int count, IntPtr framebuffers);
+
+    [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+    private delegate void BindFramebufferFn(uint target, uint framebuffer);
+
+    [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+    private delegate void FramebufferTexture2DFn(uint target, uint attachment, uint textureTarget, uint texture,
+        int level);
+
+    [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+    private delegate uint CheckFramebufferStatusFn(uint target);
+
+    [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+    private delegate void DeleteFramebuffersFn(int count, IntPtr framebuffers);
+
+    [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+    private delegate void GetIntegervFn(uint pname, IntPtr data);
+
     private readonly CreateShaderFn _createShader;
     private readonly ShaderSourceFn _shaderSource;
     private readonly CompileShaderFn _compileShader;
@@ -238,6 +263,13 @@ public sealed class GlEs2Api : IGpuApi, IDisposable
     private readonly DrawArraysFn _drawArrays;
     private readonly GetErrorFn _getError;
     private readonly GetStringFn _getString;
+    private readonly TexSubImage2DFn _texSubImage2D;
+    private readonly GenFramebuffersFn _genFramebuffers;
+    private readonly BindFramebufferFn _bindFramebuffer;
+    private readonly FramebufferTexture2DFn _framebufferTexture2D;
+    private readonly CheckFramebufferStatusFn _checkFramebufferStatus;
+    private readonly DeleteFramebuffersFn _deleteFramebuffers;
+    private readonly GetIntegervFn _getIntegerv;
 
     private bool _disposed;
 
@@ -371,6 +403,13 @@ public sealed class GlEs2Api : IGpuApi, IDisposable
         _drawArrays = Bind<DrawArraysFn>(symbols, "glDrawArrays");
         _getError = Bind<GetErrorFn>(symbols, "glGetError");
         _getString = Bind<GetStringFn>(symbols, "glGetString");
+        _texSubImage2D = Bind<TexSubImage2DFn>(symbols, "glTexSubImage2D");
+        _genFramebuffers = Bind<GenFramebuffersFn>(symbols, "glGenFramebuffers");
+        _bindFramebuffer = Bind<BindFramebufferFn>(symbols, "glBindFramebuffer");
+        _framebufferTexture2D = Bind<FramebufferTexture2DFn>(symbols, "glFramebufferTexture2D");
+        _checkFramebufferStatus = Bind<CheckFramebufferStatusFn>(symbols, "glCheckFramebufferStatus");
+        _deleteFramebuffers = Bind<DeleteFramebuffersFn>(symbols, "glDeleteFramebuffers");
+        _getIntegerv = Bind<GetIntegervFn>(symbols, "glGetIntegerv");
     }
 
     private static T Bind<T>(Dictionary<string, IntPtr> symbols, string name) where T : Delegate =>
@@ -624,6 +663,81 @@ public sealed class GlEs2Api : IGpuApi, IDisposable
     {
         ThrowIfDisposed();
         _texParameteri((uint)target, (uint)pname, param);
+    }
+
+    public void TexSubImage2D(int target, int level, int xOffset, int yOffset, int width, int height,
+        int format, int type, IntPtr pixels)
+    {
+        ThrowIfDisposed();
+        _texSubImage2D((uint)target, level, xOffset, yOffset, width, height, (uint)format, (uint)type, pixels);
+    }
+
+    // ------------------------------------------------------------ framebuffers
+
+    public int GenFramebuffer()
+    {
+        ThrowIfDisposed();
+        IntPtr id = Marshal.AllocHGlobal(sizeof(int));
+        try
+        {
+            Marshal.WriteInt32(id, 0);
+            _genFramebuffers(1, id);
+            return Marshal.ReadInt32(id);
+        }
+        finally
+        {
+            Marshal.FreeHGlobal(id);
+        }
+    }
+
+    public void BindFramebuffer(int target, int framebuffer)
+    {
+        ThrowIfDisposed();
+        _bindFramebuffer((uint)target, (uint)framebuffer);
+    }
+
+    public void FramebufferTexture2D(int target, int attachment, int textureTarget, int texture, int level)
+    {
+        ThrowIfDisposed();
+        _framebufferTexture2D((uint)target, (uint)attachment, (uint)textureTarget, (uint)texture, level);
+    }
+
+    public int CheckFramebufferStatus(int target)
+    {
+        ThrowIfDisposed();
+        return (int)_checkFramebufferStatus((uint)target);
+    }
+
+    public void DeleteFramebuffer(int framebuffer)
+    {
+        ThrowIfDisposed();
+        IntPtr id = Marshal.AllocHGlobal(sizeof(int));
+        try
+        {
+            Marshal.WriteInt32(id, framebuffer);
+            _deleteFramebuffers(1, id);
+        }
+        finally
+        {
+            Marshal.FreeHGlobal(id);
+        }
+    }
+
+    public int GetInteger(int pname)
+    {
+        ThrowIfDisposed();
+        // glGetIntegerv writes up to four values for some names; reserve room for all of them.
+        IntPtr data = Marshal.AllocHGlobal(4 * sizeof(int));
+        try
+        {
+            for (int i = 0; i < 4; i++) Marshal.WriteInt32(data, i * sizeof(int), 0);
+            _getIntegerv((uint)pname, data);
+            return Marshal.ReadInt32(data);
+        }
+        finally
+        {
+            Marshal.FreeHGlobal(data);
+        }
     }
 
     // ------------------------------------------------------- state and drawing

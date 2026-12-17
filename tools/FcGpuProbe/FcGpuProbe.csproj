@@ -11,6 +11,9 @@
     <!-- Host-only diagnostic tool (Linux x86-64). Not part of the Tizen deployment. -->
   </PropertyGroup>
   <ItemGroup>
+    <InternalsVisibleTo Include="FutureCop.Gpu.Tests" />
+  </ItemGroup>
+  <ItemGroup>
     <ProjectReference Include="../../src/FutureCop.Gpu/FutureCop.Gpu.csproj" />
     <ProjectReference Include="../../src/FutureCop.Assets/FutureCop.Assets.csproj" />
   </ItemGroup>

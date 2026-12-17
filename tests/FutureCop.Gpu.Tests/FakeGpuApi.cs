@@ -14,15 +14,20 @@ public sealed class DrawRecord
     public int BlendEquation;
     public int BlendSource;
     public int BlendDestination;
+    /// <summary>The per-vertex mode if every vertex of the draw shares it, otherwise NaN.</summary>
     public float AlphaMode;
-    public float ColorScale;
+    /// <summary>Per-vertex <see cref="Ps1AlphaMode"/> of every vertex in the draw, in order.</summary>
+    public float[] Modes = Array.Empty<float>();
+    /// <summary>uTexScale.x at the moment of the draw (1 / texture width in texels).</summary>
+    public float TexScale;
+    public int Framebuffer;
     public float[] Backdrop = Array.Empty<float>();
     public bool ScissorEnabled;
     public (int X, int Y, int Width, int Height) Scissor;
 
     public override string ToString() =>
         $"draw(mode={Mode}, first={First}, count={Count}, tex={Texture}, blend={BlendEnabled}, " +
-        $"eq={BlendEquation}, src={BlendSource}, dst={BlendDestination}, alpha={AlphaMode}, scale={ColorScale}, " +
+        $"eq={BlendEquation}, src={BlendSource}, dst={BlendDestination}, modes=[{string.Join(",", Modes.Distinct())}], " +
         $"backdrop=[{string.Join(",", Backdrop)}], scissor={(ScissorEnabled ? Scissor.ToString() : "off")})";
 }
 
@@ -247,12 +252,88 @@ public sealed class FakeGpuApi : IGpuApi
     {
         BeforeTextureUpload?.Invoke();
         Calls.Add($"TexImage2D({target},{level},{internalFormat},{width},{height},{border},{format},{type},{pixels == IntPtr.Zero})");
+        CapturePixels(width, height, pixels);
         if (NextTextureUploadError == 0) return;
         PendingError = NextTextureUploadError;
         NextTextureUploadError = 0;
     }
 
     public void TexParameteri(int target, int pname, int param) => Calls.Add($"TexParameteri({target},{pname},{param})");
+
+    /// <summary>
+    /// RGBA bytes of the last upload that started at texel (0, 0), per bound texture: a whole
+    /// glTexImage2D image or a sub-image at the origin.
+    /// </summary>
+    public Dictionary<int, byte[]> TexturePixels { get; } = new();
+
+    private void CapturePixels(int width, int height, IntPtr pixels)
+    {
+        if (pixels == IntPtr.Zero) return;
+        var copy = new byte[width * height * 4];
+        System.Runtime.InteropServices.Marshal.Copy(pixels, copy, 0, copy.Length);
+        TexturePixels[BoundTexture] = copy;
+    }
+
+    /// <summary>Sub-image uploads in call order: texture, x, y, width, height.</summary>
+    public List<(int Texture, int X, int Y, int Width, int Height)> SubImages { get; } = new();
+
+    public void TexSubImage2D(int target, int level, int xOffset, int yOffset, int width, int height,
+        int format, int type, IntPtr pixels)
+    {
+        BeforeTextureUpload?.Invoke();
+        Calls.Add($"TexSubImage2D({target},{level},{xOffset},{yOffset},{width},{height},{format},{type})");
+        SubImages.Add((BoundTexture, xOffset, yOffset, width, height));
+        if (xOffset == 0 && yOffset == 0) CapturePixels(width, height, pixels);
+        if (NextTextureUploadError == 0) return;
+        PendingError = NextTextureUploadError;
+        NextTextureUploadError = 0;
+    }
+
+    // ----------------------------------------------------------- framebuffers
+
+    /// <summary>Framebuffer bound when the renderer starts (GLView may draw through its own FBO).</summary>
+    public int WindowFramebuffer { get; set; }
+    public int BoundFramebuffer { get; private set; }
+    public int FramebufferStatus { get; set; } = GlEnums.FramebufferComplete;
+    public List<int> DeletedFramebuffers { get; } = new();
+    private bool _framebufferBindingKnown;
+
+    public int GenFramebuffer()
+    {
+        int id = _nextId++;
+        Calls.Add($"GenFramebuffer({id})");
+        return id;
+    }
+
+    public void BindFramebuffer(int target, int framebuffer)
+    {
+        Calls.Add($"BindFramebuffer({target},{framebuffer})");
+        BoundFramebuffer = framebuffer;
+        _framebufferBindingKnown = true;
+    }
+
+    public void FramebufferTexture2D(int target, int attachment, int textureTarget, int texture, int level) =>
+        Calls.Add($"FramebufferTexture2D({target},{attachment},{textureTarget},{texture},{level})");
+
+    public int CheckFramebufferStatus(int target)
+    {
+        Calls.Add($"CheckFramebufferStatus({target})");
+        return FramebufferStatus;
+    }
+
+    public void DeleteFramebuffer(int framebuffer)
+    {
+        Calls.Add($"DeleteFramebuffer({framebuffer})");
+        DeletedFramebuffers.Add(framebuffer);
+    }
+
+    public int GetInteger(int pname)
+    {
+        Calls.Add($"GetInteger({pname})");
+        if (pname == GlEnums.FramebufferBinding)
+            return _framebufferBindingKnown ? BoundFramebuffer : WindowFramebuffer;
+        return 0;
+    }
 
     // ------------------------------------------------------- state and drawing
 
@@ -316,6 +397,12 @@ public sealed class FakeGpuApi : IGpuApi
     {
         BeforeDraw?.Invoke();
         Calls.Add($"DrawArrays({mode},{first},{count})");
+        float[] modes = new float[count];
+        for (int i = 0; i < count; i++)
+        {
+            int at = (first + i) * GlEs2Renderer.FloatsPerVertex + 7;
+            modes[i] = at < VertexFloatCount ? _vertexData[at] : float.NaN;
+        }
         Draws.Add(new DrawRecord
         {
             Mode = mode,
@@ -326,19 +413,34 @@ public sealed class FakeGpuApi : IGpuApi
             BlendEquation = CurrentBlendEquation,
             BlendSource = CurrentBlendSource,
             BlendDestination = CurrentBlendDestination,
-            AlphaMode = Uniform("uAlphaMode").Length > 0 ? Uniform("uAlphaMode")[0] : float.NaN,
-            ColorScale = Uniform("uColorScale").Length > 0 ? Uniform("uColorScale")[0] : float.NaN,
+            Modes = modes,
+            AlphaMode = modes.Length > 0 && modes.All(m => m == modes[0]) ? modes[0] : float.NaN,
+            TexScale = Uniform("uTexScale").Length > 0 ? Uniform("uTexScale")[0] : float.NaN,
+            Framebuffer = _framebufferBindingKnown ? BoundFramebuffer : WindowFramebuffer,
             Backdrop = Uniform("uBackdrop"),
             ScissorEnabled = CurrentScissorEnabled,
             Scissor = CurrentScissor,
         });
     }
 
-    /// <summary>Draw calls of the frame backdrop (the full-screen quad every Render starts with).</summary>
+    /// <summary>Draw calls containing the frame backdrop (the full-screen quad every Render starts with).</summary>
     public List<DrawRecord> BackdropDraws =>
-        Draws.Where(d => d.AlphaMode == (float)Ps1AlphaMode.Backdrop).ToList();
+        Draws.Where(d => d.Modes.Contains((float)Ps1AlphaMode.Backdrop)).ToList();
 
-    /// <summary>Draw calls of actual scene geometry, in submission order.</summary>
+    /// <summary>Draw calls containing scene geometry, in submission order (they may include the backdrop).</summary>
     public List<DrawRecord> SceneDraws =>
-        Draws.Where(d => d.AlphaMode != (float)Ps1AlphaMode.Backdrop).ToList();
+        Draws.Where(d => d.Modes.Any(IsSceneMode)).ToList();
+
+    /// <summary>Draw calls of the overlay layer.</summary>
+    public List<DrawRecord> OverlayDraws =>
+        Draws.Where(d => d.Modes.Contains((float)Ps1AlphaMode.Overlay)).ToList();
+
+    private static bool IsSceneMode(float mode) =>
+        mode != (float)Ps1AlphaMode.Backdrop && mode != (float)Ps1AlphaMode.Present && mode != (float)Ps1AlphaMode.Overlay;
+
+    /// <summary>One entry per drawn scene triangle: its mode and the GL state it was drawn with.</summary>
+    public List<(float Mode, DrawRecord Draw)> SceneTriangles =>
+        Draws.SelectMany(d => Enumerable.Range(0, d.Count / 3).Select(t => (d.Modes[t * 3], d)))
+            .Where(t => IsSceneMode(t.Item1))
+            .ToList();
 }

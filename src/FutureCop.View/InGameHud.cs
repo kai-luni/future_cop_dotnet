@@ -59,7 +59,17 @@ public sealed class InGameHud : IHudDevice
     /// <summary>Colour of the gauge ticks (<c>0x7FFF</c> widened by the rectangle routine).</summary>
     public static readonly (int R, int G, int B) TickColour = HudMath.Expand15(0x7FFF);
 
+    /// <summary>
+    /// Size of an overlay layer: 320x240, 4 bytes per pixel. A target of exactly this size is not an
+    /// RGB frame but a premultiplied layer for a GPU front end that draws the scene itself: rgb is
+    /// the HUD colour already scaled by its coverage and alpha the coverage, so laying the layer
+    /// over any frame as <c>rgb + frame * (1 - alpha)</c> gives what painting straight into that
+    /// frame gives (up to the rounding of the halving). Clear it to zero before painting.
+    /// </summary>
+    public const int LayerBytes = LevelScene.Width * LevelScene.Height * 4;
+
     private readonly byte[] _rgb;
+    private readonly bool _layer;
     private readonly int _frameTime;
     private readonly ISlotRegistry _registry;
     private readonly SlotRasterSink _slotSink;
@@ -121,6 +131,7 @@ public sealed class InGameHud : IHudDevice
         if (rgb.Length < LevelScene.Width * LevelScene.Height * 3)
             throw new ArgumentException("frame buffer is smaller than 320x240x3", nameof(rgb));
         _rgb = rgb;
+        _layer = rgb.Length == LayerBytes;
         _frameTime = frameTime;
         _registry = registry ?? NullSlotRegistry.Instance;
         _slotSink = new SlotRasterSink(this, vram);
@@ -349,11 +360,11 @@ public sealed class InGameHud : IHudDevice
                 Fill(x, y, x1, y1, r, g, b, opaque: code == 0x60);
                 break;
             case 0x66 when _vram is { } vram:
+                var sampler = vram.Sampler(_radarPage, (ushort)y1);
                 for (int dy = 0; dy < y2; dy++)
                 for (int dx = 0; dx < x2; dx++)
                 {
-                    ushort texel = vram.SampleRaw(_radarPage, (ushort)y1,
-                        (byte)x1 + dx, (byte)(x1 >> 8) + dy);
+                    ushort texel = sampler.Sample((byte)x1 + dx, (byte)(x1 >> 8) + dy);
                     if (texel == 0) continue;
                     var (tr, tg, tb, _) = Vram.Abgr1555ToRgb(texel);
                     Put(x + dx, y + dy, Math.Min(255, tr * r / 128), Math.Min(255, tg * g / 128),
@@ -574,6 +585,11 @@ public sealed class InGameHud : IHudDevice
         // Sub-screen draw offset and draw area; the solo viewport is offset 0 over [0, 0x140).
         x += _viewport.OffsetX;
         if (x < _viewport.ClipX0 || x >= _viewport.ClipX1 || (uint)y >= LevelScene.Height) return;
+        if (_layer)
+        {
+            PutLayer((y * LevelScene.Width + x) * 4, r, g, b, opaque);
+            return;
+        }
         int offset = (y * LevelScene.Width + x) * 3;
         if (opaque)
         {
@@ -586,6 +602,27 @@ public sealed class InGameHud : IHudDevice
         _rgb[offset] = (byte)((_rgb[offset] + r) / 2);
         _rgb[offset + 1] = (byte)((_rgb[offset + 1] + g) / 2);
         _rgb[offset + 2] = (byte)((_rgb[offset + 2] + b) / 2);
+    }
+
+    /// <summary>
+    /// <see cref="Put"/> into an overlay layer (<see cref="LayerBytes"/>). The frame below shows
+    /// through by <c>(255 - alpha) / 255</c>: an opaque write hides it, and blend mode 1's half/half
+    /// average halves both the layer colour and that share, exactly as it halves the frame pixel.
+    /// </summary>
+    private void PutLayer(int offset, int r, int g, int b, bool opaque)
+    {
+        if (opaque)
+        {
+            _rgb[offset] = (byte)r;
+            _rgb[offset + 1] = (byte)g;
+            _rgb[offset + 2] = (byte)b;
+            _rgb[offset + 3] = 0xFF;
+            return;
+        }
+        _rgb[offset] = (byte)((_rgb[offset] + r) / 2);
+        _rgb[offset + 1] = (byte)((_rgb[offset + 1] + g) / 2);
+        _rgb[offset + 2] = (byte)((_rgb[offset + 2] + b) / 2);
+        _rgb[offset + 3] = (byte)(0xFF - (0xFF - _rgb[offset + 3]) / 2);
     }
 
     /// <summary>

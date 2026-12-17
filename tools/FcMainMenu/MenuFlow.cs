@@ -1082,6 +1082,9 @@ public sealed class MenuFlow
     internal static bool IsScenePadKey(uint key) =>
         SceneButton(key) != PadButtons.None || SceneButton2(key) != PadButtons.None;
 
+    /// <summary>True for keys that step back or quit (Escape/Back, Q) on menus and leave the level scene.</summary>
+    internal static bool IsLeaveKey(uint key) => key == KeyEscape || key == KeyQ;
+
     /// <summary>The second player's pad buttons of a held key (see the P2 key constants).</summary>
     private static PadButtons SceneButton2(uint key) => key switch
     {
@@ -1459,10 +1462,13 @@ public sealed class MenuFlow
     /// The region passes of the frame: one view solo, or both sub-screens of the split frame
     /// (gRunSessionFrame.c:236-313) from the same simulation frame.
     /// </summary>
-    private void RenderLevelViews()
+    private void RenderLevelViews() => RenderLevelViews(Level!, Camera, SplitView ? SecondCamera : null);
+
+    /// <summary>Draws the captured views of one level, including both region passes when split.</summary>
+    internal static void RenderLevelViews(LevelScene level, LevelCamera first, LevelCamera? second)
     {
-        if (SplitView) Level!.RenderSplit(Camera, SecondCamera);
-        else Level!.Render(Camera);
+        if (second is not null) level.RenderSplit(first, second);
+        else level.Render(first);
     }
 
     /// <summary>
@@ -1470,21 +1476,29 @@ public sealed class MenuFlow
     /// the HUD of that player's slot and its half of the face through the sub-screen's draw offset
     /// and area (gRunSessionFrame.c:251,274 for sub-screen 0, :289,307 for sub-screen 1).
     /// </summary>
-    private void PaintLevelHud()
+    private void PaintLevelHud() => PaintLevelHud(Level!.Rgb);
+
+    /// <summary>
+    /// <see cref="PaintLevelHud()"/> into <paramref name="rgb"/> (320x240, 3 bytes per pixel) instead
+    /// of the level's own frame: the GPU front end draws the scene on the GL side and paints the
+    /// HUD into separate layers it lays over that frame.
+    /// </summary>
+    public void PaintLevelHud(byte[] rgb)
     {
-        var level = Level!;
+        ArgumentNullException.ThrowIfNull(rgb);
+        var level = Level ?? throw new InvalidOperationException("No mission is running.");
         if (level.SecondPlayer is null)
         {
-            InGameHud.Paint(level.Rgb, BuildHud(), level.ScoreSession(Session),
+            InGameHud.Paint(rgb, BuildHud(), level.ScoreSession(Session),
                 level.HudGlobals(Globals), level.Vram);
-            level.PaintPortraitPanel(level.Rgb, 0);
+            level.PaintPortraitPanel(rgb, 0);
             return;
         }
         for (int side = 0; side < 2; side++)
         {
-            InGameHud.Paint(level.Rgb, BuildHud(side), level.ScoreSession(Session),
+            InGameHud.Paint(rgb, BuildHud(side), level.ScoreSession(Session),
                 level.HudGlobals(Globals), level.Vram, HudViewport.For(side));
-            level.PaintPortraitPanel(level.Rgb, side);
+            level.PaintPortraitPanel(rgb, side);
         }
     }
 

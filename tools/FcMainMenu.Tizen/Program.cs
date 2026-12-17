@@ -188,6 +188,8 @@ internal sealed class MenuApp : NUIApplication
             if (activeGame == null)
             {
                 control.Tick();
+                // Controller menu navigation (grabbed pad) changes menus outside OnKey.
+                if (control.TakeMenuAction() == TvKeyAction.Present) Present();
                 return;
             }
             if (activeGame.Session.ReturnToLoadoutAfterGraphicsFault() is Exception fault)

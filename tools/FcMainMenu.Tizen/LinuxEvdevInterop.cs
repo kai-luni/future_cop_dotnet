@@ -98,6 +98,9 @@ public static class EvdevIoctl
     public static uint EviocgKey(int length) => Ior(0x18u, length);
     public static uint EviocgBit(int eventType, int length) => Ior((uint)(0x20 + eventType), length);
     public static uint EviocgAbs(int axis) => Ior((uint)(0x40 + axis), 24);
+
+    /// <summary>EVIOCGRAB = _IOW('E', 0x90, int); the argument is passed by value (1 grab, 0 release).</summary>
+    public const uint EviocGrab = 0x40044590u;
 }
 
 /// <summary>Decoded &lt;linux/input.h&gt; struct input_id (8 bytes).</summary>
@@ -150,9 +153,16 @@ public interface IEvdevSystem
     bool TryGetBitmask(int fd, int eventType, Span<byte> destination, out int errno);
     bool TryGetKeyStates(int fd, Span<byte> destination, out int errno);
     bool TryGetAbsInfo(int fd, int axis, out EvdevAbsInfo info, out int errno);
+
+    /// <summary>
+    /// EVIOCGRAB: while grabbed, the device's events reach only this fd, so the TV's gamepad-service
+    /// cannot translate controller buttons into system keys (Mute, More, ...). The kernel drops the
+    /// grab when the fd is closed, including on process exit.
+    /// </summary>
+    bool TrySetGrab(int fd, bool grab, out int errno);
 }
 
-/// <summary>Real Linux libc non-blocking evdev implementation (never calls EVIOCGRAB).</summary>
+/// <summary>Real Linux libc non-blocking evdev implementation.</summary>
 public sealed class LinuxEvdevSystem : IEvdevSystem
 {
     private const int ORdOnly = 0;
@@ -173,6 +183,16 @@ public sealed class LinuxEvdevSystem : IEvdevSystem
 
     [DllImport("libc", EntryPoint = "ioctl", CallingConvention = CallingConvention.Cdecl, SetLastError = true)]
     private static extern int SysIoctlBuffer(int fd, nuint request, [Out] byte[] buffer);
+
+    [DllImport("libc", EntryPoint = "ioctl", CallingConvention = CallingConvention.Cdecl, SetLastError = true)]
+    private static extern int SysIoctlValue(int fd, nuint request, nint value);
+
+    public bool TrySetGrab(int fd, bool grab, out int errno)
+    {
+        int rc = SysIoctlValue(fd, EvdevIoctl.EviocGrab, grab ? 1 : 0);
+        errno = rc < 0 ? Marshal.GetLastPInvokeError() : 0;
+        return rc >= 0;
+    }
 
     public IReadOnlyList<string> EnumerateEventDevices()
     {
