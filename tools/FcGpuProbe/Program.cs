@@ -332,7 +332,7 @@ internal static class Program
     private static int CheckPresent(HeadlessGlContext ctx, string outDir)
     {
         byte[] direct = RenderScene(ctx, 0f);
-        byte[] presented = RenderScene(ctx, 0f, presentScale: 1);
+        byte[] presented = RenderScene(ctx, 0f, presentScale: 1, requirePresent: true);
         Ppm.Write(Path.Combine(outDir, "ps1-present.ppm"), Width, Height, presented);
         ImageDiff diff = ImageDiff.Compare(Width, Height, presented, direct);
         Console.Write(diff.Describe("offscreen + present vs direct"));
@@ -342,7 +342,7 @@ internal static class Program
     }
 
     /// <summary>The fixed primitive list through <see cref="GlEs2Renderer"/>.</summary>
-    private static byte[] RenderScene(HeadlessGlContext ctx, float offset, int presentScale = 0)
+    private static byte[] RenderScene(HeadlessGlContext ctx, float offset, int presentScale = 0, bool requirePresent = false)
     {
         GlApi gl = ctx.Gl;
         using var renderer = new GlEs2Renderer(gl);
@@ -359,6 +359,9 @@ internal static class Program
 
         renderer.Render(primitives);
         CheckGl(gl, "after scene render");
+        if (requirePresent && renderer.PresentScale != presentScale)
+            throw new InvalidOperationException("present: offscreen target was not used: " +
+                (renderer.OffscreenError ?? $"requested scale {presentScale}, actual {renderer.PresentScale}"));
 
         Console.WriteLine($"scene offset {offset}: draws: {renderer.LastDrawCalls}, " +
                           $"triangles: {renderer.LastTriangleCount}, textures: {renderer.TextureCount}" +
