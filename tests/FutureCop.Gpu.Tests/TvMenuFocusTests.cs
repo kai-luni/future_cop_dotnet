@@ -51,7 +51,38 @@ public sealed class TvMenuFocusTests
         now += 16;
         tv.Tick();
         Assert.Equal(TvKeyAction.Present, tv.TakeMenuAction());
-        Assert.NotEqual(screen, flow.Screen);
+        Assert.Equal(MenuScreen.Setup, flow.Screen);
+
+        // Enter a real level with Return held, leaving the scene-start key suppressed until release.
+        for (int i = 0; i < 3; i++)
+        {
+            tv.Key(TvKeyState.Down, "Return", 0);
+            tv.Key(TvKeyState.Up, "Return", 0);
+        }
+        tv.Key(TvKeyState.Down, "Return", 0);
+        Assert.Equal(MenuScreen.Scene, flow.Screen);
+        var level = Assert.IsType<FutureCop.View.LevelScene>(flow.Level);
+        level.PurchasePads!.VmState.SessionPointerBank[2] = 1;
+        flow.Advance(0.017);
+        Assert.Equal(MenuScreen.Results, flow.Screen);
+
+        tv.FocusChanged(false);
+        tv.Tick();
+        tv.FocusChanged(true); // Cross is already held in the resynchronized device snapshot.
+        now += 16;
+        tv.Tick();
+        Assert.Equal(MenuScreen.Results, flow.Screen);
+        device.Held = false;
+        device.Enqueue(EvdevCodes.EvKey, EvdevCodes.BtnThumb2, 0);
+        device.Enqueue(EvdevCodes.EvSyn, EvdevCodes.SynReport, 0);
+        now += 16;
+        tv.Tick(); // must deliver the release to clear MenuFlow's scene-start suppression
+        device.Held = true;
+        device.Enqueue(EvdevCodes.EvKey, EvdevCodes.BtnThumb2, 1);
+        device.Enqueue(EvdevCodes.EvSyn, EvdevCodes.SynReport, 0);
+        now += 16;
+        tv.Tick();
+        Assert.Equal(MenuScreen.Loadout, flow.Screen);
     }
 
     // Real adapter lifecycle and decoding, with only the kernel device boundary replaced.
