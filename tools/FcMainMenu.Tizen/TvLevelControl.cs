@@ -233,6 +233,9 @@ public sealed class TvLevelControl
 
     private bool NativeMenuKeyHeld(uint key)
     {
+        // Scene buttons are merged as pad input, not as normalized menu keys. In particular,
+        // native Cross must not own Return, which maps to Triangle during gameplay.
+        if (Flow.Screen == MenuScreen.Scene) return false;
         foreach (var (button, name) in MenuKeys)
             if ((_menuHeld & button) != 0 && MenuFlow.KeyFromTizen(name, 0) == key) return true;
         return false;
