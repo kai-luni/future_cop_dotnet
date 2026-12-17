@@ -449,14 +449,17 @@ public sealed class GpuLevelSessionTests
         var session = new GpuLevelSession(tv);
         var gl = new FakeGpuApi();
         Assert.True(session.Initialize(() => gl));
-        // A missing camera causes a real LevelScene.Render failure during emission.
-        var camera = tv.Flow.Camera;
-        tv.Flow.Camera = null!;
+        // Simulate a sink storage failure during primitive emission without changing MenuFlow state.
+        var stream = Assert.IsType<SceneCommandEmitter>(level.Sink).Stream;
+        var storage = typeof(FutureCop.Gpu.Ps1CommandStream).GetField("_items",
+            System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic);
+        Assert.NotNull(storage);
+        storage.SetValue(stream, null);
         Assert.False(game.Tick(session, milliseconds: 0));
         Assert.False(session.Draw());
         Assert.Equal(MenuScreen.Scene, tv.Flow.Screen);
-        tv.Flow.Camera = camera; // repair the invalid input before normal scene teardown
-        Assert.IsType<NullReferenceException>(session.ReturnToLoadoutAfterGraphicsFault());
+        var fault = Assert.IsType<NullReferenceException>(session.ReturnToLoadoutAfterGraphicsFault());
+        Assert.Contains("Ps1CommandStream.Add", fault.StackTrace);
         Assert.Equal(MenuScreen.Loadout, tv.Flow.Screen);
         Assert.Null(tv.Flow.Level);
         Assert.Null(level.Sink);
