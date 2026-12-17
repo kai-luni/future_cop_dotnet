@@ -53,6 +53,7 @@ public sealed class TvLevelControl
     private const PadButtons MenuConfirmMask = PadButtons.Cross | PadButtons.Triangle | PadButtons.Start;
     private const double MenuRepeatDelaySeconds = 0.4, MenuRepeatIntervalSeconds = 0.12;
     private PadButtons _menuHeld;
+    private PadButtons _menuRepeatBlocked;
     private long _menuRepeatAt;
     private TvKeyAction _pendingMenuAction;
 
@@ -112,7 +113,7 @@ public sealed class TvLevelControl
         if (state == TvKeyState.Up)
         {
             own.Remove(key);
-            if (!other.Contains(key)) Flow.HandleKeyRelease(key);
+            if (!other.Contains(key) && !NativeMenuKeyHeld(key)) Flow.HandleKeyRelease(key);
             return TvKeyAction.None;
         }
 
@@ -123,6 +124,13 @@ public sealed class TvLevelControl
 
         own.Add(key);
         var before = Flow.Screen;
+        // Back can arrive between timer polls; sample the scene hold before returning to a menu.
+        if (before == MenuScreen.Scene && MenuFlow.IsLeaveKey(key))
+        {
+            var poll = PollGamepad();
+            UpdateNativeActive();
+            TrackSceneMenuButtons(poll.Snapshot.Buttons);
+        }
         Flow.HandleKey(key);
         if (before != MenuScreen.Scene && Flow.Screen == MenuScreen.Scene && _gamepad != null)
         {
@@ -163,6 +171,7 @@ public sealed class TvLevelControl
         else if (gained && gamepad.IsGrabbed)
         {
             _menuHeld = NormalizeMenuButtons(gamepad.Current.Buttons);
+            _menuRepeatBlocked = _menuHeld & DpadMask;
             _menuRepeatAt = _clock() + (long)(MenuRepeatDelaySeconds * _frequency);
         }
     }
@@ -194,6 +203,7 @@ public sealed class TvLevelControl
             return false;
         }
 
+        TrackSceneMenuButtons(gamepadPoll.Snapshot.Buttons);
         _suppressedNativeButtons &= gamepadPoll.Snapshot.Buttons;
         PadButtons nativeButtons = gamepadPoll.Snapshot.Buttons & ~_suppressedNativeButtons;
 
@@ -221,6 +231,32 @@ public sealed class TvLevelControl
     private static PadButtons NormalizeMenuButtons(PadButtons buttons) =>
         (buttons & DpadMask) | ((buttons & MenuConfirmMask) != 0 ? PadButtons.Cross : PadButtons.None);
 
+    private bool NativeMenuKeyHeld(uint key)
+    {
+        foreach (var (button, name) in MenuKeys)
+            if ((_menuHeld & button) != 0 && MenuFlow.KeyFromTizen(name, 0) == key) return true;
+        return false;
+    }
+
+    private void ReleaseNativeMenuKeys(PadButtons released)
+    {
+        foreach (var (button, name) in MenuKeys)
+        {
+            uint key = MenuFlow.KeyFromTizen(name, 0);
+            if ((released & button) != 0 && !_remoteDown.Contains(key) && !_translatedDown.Contains(key))
+                Flow.HandleKeyRelease(key);
+        }
+    }
+
+    private void TrackSceneMenuButtons(PadButtons buttons)
+    {
+        PadButtons held = _gamepad is { IsGrabbed: true } ? NormalizeMenuButtons(buttons) : PadButtons.None;
+        ReleaseNativeMenuKeys(_menuHeld & ~held);
+        _menuHeld = held;
+        // A direction first observed in gameplay must be released before menu repeats can start.
+        _menuRepeatBlocked = held & DpadMask;
+    }
+
     /// <summary>
     /// While the controller is grabbed, Samsung's gamepad-service delivers no keys, so the menus read
     /// the controller directly: D-pad = arrows (repeating while held), Cross/Triangle/Start = OK.
@@ -230,7 +266,9 @@ public sealed class TvLevelControl
     {
         if (_gamepad is not { IsGrabbed: true })
         {
+            ReleaseNativeMenuKeys(_menuHeld);
             _menuHeld = PadButtons.None;
+            _menuRepeatBlocked = PadButtons.None;
             return;
         }
         // Every confirm button acts as OK (Return); held state is tracked on the normalized buttons.
@@ -238,15 +276,15 @@ public sealed class TvLevelControl
         PadButtons pressed = held & ~_menuHeld;
         PadButtons released = _menuHeld & ~held;
         _menuHeld = held;
+        _menuRepeatBlocked &= held;
+        ReleaseNativeMenuKeys(released);
 
-        foreach (var (button, name) in MenuKeys)
-            if ((released & button) != 0) Flow.HandleKeyRelease(MenuFlow.KeyFromTizen(name, 0));
-
+        PadButtons repeating = held & DpadMask & ~_menuRepeatBlocked;
         if ((pressed & DpadMask) != 0)
             _menuRepeatAt = now + (long)(MenuRepeatDelaySeconds * _frequency);
-        else if ((held & DpadMask) != 0 && now >= _menuRepeatAt)
+        else if (repeating != 0 && now >= _menuRepeatAt)
         {
-            pressed |= held & DpadMask;
+            pressed |= repeating;
             _menuRepeatAt = now + (long)(MenuRepeatIntervalSeconds * _frequency);
         }
 
@@ -262,7 +300,7 @@ public sealed class TvLevelControl
         {
             // The confirm that started the mission is still held: it must not fire or jump.
             _suppressedNativeButtons = buttons & ~DpadMask;
-            _menuHeld = PadButtons.None;
+            _menuRepeatBlocked = held & DpadMask;
         }
     }
 
@@ -298,7 +336,7 @@ public sealed class TvLevelControl
             foreach (uint key in held)
             {
                 _translatedDown.Remove(key);
-                if (!_remoteDown.Contains(key)) Flow.HandleKeyRelease(key);
+                if (!_remoteDown.Contains(key) && !NativeMenuKeyHeld(key)) Flow.HandleKeyRelease(key);
             }
         }
         _nativeActive = active;

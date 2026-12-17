@@ -95,6 +95,115 @@ public sealed class TvMenuFocusTests
         Assert.Equal(MenuScreen.Loadout, flow.Screen);
     }
 
+    [RetailGpuFact]
+    public void HeldCrossAfterRemoteBackDoesNotRestartUntilReleasedAndPressed()
+    {
+        using var game = new NativeGame();
+        game.SetCross(true);
+        Assert.Equal(MenuScreen.Scene, game.Flow.Screen);
+        game.Click("XF86Back");
+        Assert.Equal(MenuScreen.Loadout, game.Flow.Screen);
+        game.Tick();
+        Assert.Equal(MenuScreen.Loadout, game.Flow.Screen);
+        game.SetCross(false);
+        Assert.Equal(MenuScreen.Loadout, game.Flow.Screen);
+        game.SetCross(true);
+        Assert.Equal(MenuScreen.Scene, game.Flow.Screen);
+    }
+
+    [RetailGpuFact]
+    public void CrossReleasedDuringSceneActsOnFirstFreshResultsPress()
+    {
+        using var game = new NativeGame();
+        game.SetCross(true);
+        Assert.Equal(MenuScreen.Scene, game.Flow.Screen);
+        game.SetCross(false);
+        var level = Assert.IsType<FutureCop.View.LevelScene>(game.Flow.Level);
+        level.PurchasePads!.VmState.SessionPointerBank[2] = 1;
+        game.Tick();
+        Assert.Equal(MenuScreen.Results, game.Flow.Screen);
+        game.Tick();
+        game.SetCross(true);
+        Assert.Equal(MenuScreen.Loadout, game.Flow.Screen);
+    }
+
+    [RetailGpuFact]
+    public void DirectionHeldOnReturnWaitsForReleaseWithoutRepeating()
+    {
+        using var game = new NativeGame();
+        game.SetCross(true);
+        game.SetCross(false);
+        game.SetDirection(0);
+        game.Click("XF86Back");
+        Assert.Equal(MenuScreen.Loadout, game.Flow.Screen);
+        game.Click("Down");
+        int selected = game.Flow.FrontEnd.LoadoutSelection[0, 0];
+        game.Tick(1000);
+        Assert.Equal(selected, game.Flow.FrontEnd.LoadoutSelection[0, 0]);
+        game.SetDirection(128);
+        game.SetDirection(0);
+        Assert.NotEqual(selected, game.Flow.FrontEnd.LoadoutSelection[0, 0]);
+    }
+
+    [RetailGpuFact]
+    public void RemoteReleaseDoesNotReleaseNativeConfirmation()
+    {
+        using var game = new NativeGame();
+        game.SetCross(true);
+        game.Tick();
+        game.Key(TvKeyState.Down, "Return");
+        game.Key(TvKeyState.Up, "Return");
+        var level = Assert.IsType<FutureCop.View.LevelScene>(game.Flow.Level);
+        level.PurchasePads!.VmState.SessionPointerBank[2] = 1;
+        game.Tick();
+        Assert.Equal(MenuScreen.Results, game.Flow.Screen);
+        game.SetCross(false);
+        game.SetCross(true);
+        Assert.Equal(MenuScreen.Loadout, game.Flow.Screen);
+    }
+
+    private sealed class NativeGame : IDisposable
+    {
+        private long now;
+        private readonly Pad device = new();
+        private readonly EvdevGamepadAdapter adapter;
+        private readonly TvLevelControl tv;
+        internal MenuFlow Flow => tv.Flow;
+
+        internal NativeGame()
+        {
+            string disc = Assert.IsType<string>(RetailGpuAssets.FindDisc());
+            adapter = new EvdevGamepadAdapter(device, () => now, frequency: 1000, eventSize: 16);
+            var flow = TvLevelControl.CreateFlow(Path.Combine(disc, "CW", "FE.MIS"), Path.Combine(disc, "PA"),
+                TextWriter.Null, TextWriter.Null);
+            tv = new TvLevelControl(flow, () => now, frequency: 1000, gamepad: adapter);
+            Click("Down"); Click("Down");
+            for (int i = 0; i < 4; i++) Click("Return");
+            Assert.Equal(MenuScreen.Loadout, flow.Screen);
+            Tick();
+            Assert.True(adapter.IsGrabbed);
+        }
+
+        public void Dispose() => adapter.Dispose();
+        internal void Click(string name) { tv.Key(TvKeyState.Down, name, 0); tv.Key(TvKeyState.Up, name, 0); }
+        internal void Key(TvKeyState state, string name) => tv.Key(state, name, 0);
+        internal void Tick(int milliseconds = 16) { now += milliseconds; tv.Tick(); }
+        internal void SetDirection(int x)
+        {
+            device.X = x;
+            device.Enqueue(EvdevCodes.EvAbs, EvdevCodes.AbsX, x);
+            device.Enqueue(EvdevCodes.EvSyn, EvdevCodes.SynReport, 0);
+            Tick();
+        }
+        internal void SetCross(bool held)
+        {
+            device.Held = held;
+            device.Enqueue(EvdevCodes.EvKey, EvdevCodes.BtnThumb2, held ? 1 : 0);
+            device.Enqueue(EvdevCodes.EvSyn, EvdevCodes.SynReport, 0);
+            Tick();
+        }
+    }
+
     // Real adapter lifecycle and decoding, with only the kernel device boundary replaced.
     private sealed class Pad : IEvdevSystem
     {
