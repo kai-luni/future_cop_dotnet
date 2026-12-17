@@ -5,13 +5,23 @@ using Xunit;
 
 namespace FutureCop.Gpu.Tests;
 
+/// <summary>Reports retail-dependent GPU tests as skipped when the disc is absent.</summary>
+public sealed class RetailGpuFactAttribute : FactAttribute
+{
+    /// <summary>Retail-required runs fail on missing assets; asset-free runs report a skip.</summary>
+    public RetailGpuFactAttribute()
+    {
+        if (Environment.GetEnvironmentVariable("FC_REQUIRE_RETAIL") != "1" && RetailGpuAssets.FindDisc() is null)
+            Skip = "Retail disc copy (build/disc/files/CW/FE.MIS) is absent.";
+    }
+}
+
 public sealed class TvMenuFocusTests
 {
-    [Fact]
+    [RetailGpuFact]
     public void RegainedHeldConfirmAndDirectionWaitForReleaseBeforeNewPress()
     {
-        string? disc = RetailGpuAssets.FindDisc();
-        if (disc is null) return;
+        string disc = Assert.IsType<string>(RetailGpuAssets.FindDisc());
         long now = 0;
         var device = new Pad();
         using var adapter = new EvdevGamepadAdapter(device, () => now, frequency: 1000, eventSize: 16);

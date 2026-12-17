@@ -102,11 +102,10 @@ public sealed class GpuLevelSessionTests
         session.Terminate();
     }
 
-    [Fact]
+    [RetailGpuFact]
     public void SplitSessionEmitsSeparatePlayerViewsAndTracksSecondCamera()
     {
-        string? disc = RetailGpuAssets.FindDisc();
-        if (disc is null) return;
+        string disc = Assert.IsType<string>(RetailGpuAssets.FindDisc());
         var flow = TvLevelControl.CreateFlow(Path.Combine(disc, "CW", "FE.MIS"), Path.Combine(disc, "PA"),
             TextWriter.Null, TextWriter.Null);
         for (int i = 0; i < 3; i++) flow.HandleKey(116);
@@ -441,11 +440,11 @@ public sealed class GpuLevelSessionTests
         Assert.Null(session.ReturnToLoadoutAfterGraphicsFault());
     }
 
-    [Fact]
+    [RetailGpuFact]
     public void TickEmissionFailureReturnsToLoadoutOnUiRecovery()
     {
         var game = new Game();
-        if (game.Control is not { } tv) return;
+        var tv = Assert.IsType<TvLevelControl>(game.Control);
         var level = tv.Flow.Level!;
         var session = new GpuLevelSession(tv);
         var gl = new FakeGpuApi();
