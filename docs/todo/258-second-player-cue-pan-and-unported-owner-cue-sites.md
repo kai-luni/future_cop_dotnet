@@ -77,12 +77,30 @@ cues are delivered below; only the unported cue sites of Task 2 stay open.
 
 ## Status
 
-Player-2 form-change, weapon-fire and empty/low-ammo owner cues were delivered in rounds 1-3 below;
-Task 2 remains open because the relevant screens and animation-stream execution are not ported. At
-base `736bd3c1f3f0ac1b48f9fce0d3e62c9c0f9ef6dc`, the P2 periodic-emitter residual is settled by
-todo 277, and the P2 arm-recoil observer residual needs no new production API for any current consumer
-or harness. The single-entity legacy `AdvanceWalker` driver remains a follow-up. `## Open` records the
-rechecked commands, C lines and remaining work. There is no personal-playtest bullet in this todo.
+Re-verified at base `57aec567601781c6632155bc98def38c4e918e5c` (superseding the `736bd3c1f3f0ac1b48f9fce0d3e62c9c0f9ef6dc` check). Player-2 form-change (`0x15`), gauge-edge (`0x0E`), weapon-fire, and empty/low-ammo (`0x0D`/`0x0E`) owner cues remain delivered; Task 2 remains open because the options/map/session-pause screens and animation-stream execution (`MechWorld.SoundEvent`) are still unported. At `57aec567601781c6632155bc98def38c4e918e5c`, the P2 periodic-emitter residual remains settled by todo 277 and the port-only P2 `ArmRecoil` observer residual still has no consumer; legacy `AdvanceWalker` conversion remains a separate follow-up.
+
+- Filtered runs in `tests/FutureCop.Assets.Tests/FutureCop.Assets.Tests.csproj` (`FC_REQUIRE_RETAIL=1`, `FC_RETAIL_DISC="$PWD/build/disc/files"`, `FUTURECOP_SLUS="$PWD/build/disc/files/SLUS_007.39"`, `--no-build -m:1 --filter "FullyQualifiedName~<Class>"`):
+  - `WeaponOwnerCueSplitPanTests`: exit 0, `Failed: 0, Passed: 6, Skipped: 0`
+  - `SecondPlayerFormChangeCueTests`: exit 0, `Failed: 0, Passed: 4, Skipped: 0`
+  - `LevelFormWiringTests`: exit 0, `Failed: 0, Passed: 6, Skipped: 0`
+  - `OwnerCueSplitPanTests`: exit 0, `Failed: 0, Passed: 12, Skipped: 0`
+  - `GaugeEdgeCueTests`: exit 0, `Failed: 0, Passed: 5, Skipped: 0`
+  - `SecondPlayerWeaponTests`: exit 0, `Failed: 0, Passed: 7, Skipped: 0`
+  - `WeaponPickupTests`: exit 0, `Failed: 0, Passed: 30, Skipped: 0`
+  - `DomeEffectLoadoutTests`: exit 0, `Failed: 0, Passed: 10, Skipped: 0`
+  - `PeriodicParticleEmitterTests`: exit 0, `Failed: 0, Passed: 71, Skipped: 0`
+  - `WeaponRecoilTests`: exit 0, `Failed: 0, Passed: 3, Skipped: 0`
+  - `EntityScriptScoringTests`: exit 0, `Failed: 0, Passed: 1, Skipped: 0`
+- Witness mutation (Round 3 M1 at `src/FutureCop.View/LevelScene.cs:3684`, suppressing `SecondWeapons?.Advance(secondBody, secondParts, SecondProcessedPadWord, frameDelta);` with `if (secondBody.Frozen == 0) _secondPlayerWeaponInput.PollSpecial(SecondHeldPadWord);`, rebuilt with `--no-restore -m:1 --no-incremental`):
+  - Red run (`FullyQualifiedName~SecondPlayerWeaponTests`): exit 1, `Failed: 5, Passed: 2, Skipped: 0` (tests 1–5 red, 6–7 green).
+  - Red run (`FullyQualifiedName~SecondPlayerWeaponTests|FullyQualifiedName~WeaponOwnerCueSplitPanTests|FullyQualifiedName~SecondPlayerFormChangeCueTests`): exit 1, `Failed: 5, Passed: 12, Skipped: 0`.
+  - Restored `src/FutureCop.View/LevelScene.cs` byte-identically (`sha256sum`: `77d4e4dcbf9359d675cb56e167135ca29829083fbeef27294af618213197c1a6` before and after), touched, rebuilt with `--no-restore -m:1 --no-incremental`: green rerun `SecondPlayerWeaponTests` exit 0 (`Failed: 0, Passed: 7, Skipped: 0`) and combined filter exit 0 (`Failed: 0, Passed: 17, Skipped: 0`).
+- Re-pinned citations at `57aec567601781c6632155bc98def38c4e918e5c` (line numbers in `## Evidence` and `## Implementation` from earlier bases are stale where shifted):
+  - `src/FutureCop.View/LevelScene.cs`: `SecondWeapons` `:537`, `CreateWeapons` `:559`, `ConfigureWeapons` `:645`, `AttachSecondPlayerWeapons` `:694`, `AttachSecondPlayerResupply` `:2277`, `PlayerEntityOf` `:3374`/`:3386`, `OnPlayerGauge` `:3432` (lambda `:3437`), `AdvanceWalker` `:3449`, `FormChanged` set/clear `:3529`/`:3534` & property `:3926`, `SecondFormChanged` clear `:3561`, P2 weapon step `:3684`, `StepSecondPlayer` `:3748` (`SecondFormChanged` set `:3772`), `SecondFormChanged` property `:3935`, `ArmRecoil` `:4053`, `SecondPlayerParts` `:4448`.
+  - `src/FutureCop.View/LevelWeapons.cs`: `WeaponSoundEvent` `:23`, `DrainSoundEvents` `:287`, `EmptyAmmoSoundId` `:426`, `LowAmmoSoundId` `:433`, fire one-shot `:455`.
+  - `tools/FcMainMenu/MenuFlow.cs`: P1/P2 weapon drains `:1243`/`:1253`, P1 `TransformSoundId` `:1260`, P2 `TransformSoundId` `:1266`.
+  - `src/FutureCop.Game/Mech/MechWorld.cs:109`, `MechWalker.cs:797,807`.
+- Unverified in this check: the full `FutureCop.Assets.Tests` suite (reported as 5251 in Round 3) and `FutureCop.Gpu.Tests` (reported as 144 in Round 3) were not run here, and no interactive playtest or audible stereo-pan verification was performed.
 
 ## Implementation
 
@@ -231,59 +249,61 @@ rechecked commands, C lines and remaining work. There is no personal-playtest bu
 
 ## Open
 
-Rechecked at base `736bd3c1f3f0ac1b48f9fce0d3e62c9c0f9ef6dc`; the following two residuals are
+Re-verified at base `57aec567601781c6632155bc98def38c4e918e5c`; the following two residuals remain
 settled without a new implementation:
 
 - P2 periodic emitters: `src/FutureCop.View/LevelSceneParticles.cs:62-87` synchronizes both weapon
-  blocks before and after advancing the scene's live emitter list. Original
-  `src/game/renderer-scene/gRunSceneListPasses.c:45` calls the owner-agnostic
-  `gTickEffectNodes` once for the scene list; `gTickEffectNodes.c:102-149` walks the nodes.
-  `PeriodicParticleEmitterTests.SecondPlayerShotAnchoredEmitterFollowsItsShotAndRetiresLikeTheFirstPlayers`
-  drives both blocks through split frames (todo 277).
-- P2 arm-recoil observer: `git grep -n ArmRecoil -- src tests tools` returned only the property at
-  `src/FutureCop.View/LevelScene.cs:4033` and six reads in
-  `tests/FutureCop.Assets.Tests/WeaponRecoilTests.cs:80,87,96,99,115,119`; no production or P2 test
-  consumes it. `git grep -n 'SecondPlayerParts(' -- src tests tools` finds the definition at
-  `LevelScene.cs:4427` and production callers at :2324 (resupply companion), :3648 (weapon aim/fire),
-  and :4821 (render). P2's own `SecondWeapons.Recoil` is applied at :4438-4450; its actual parts feed
-  fire and rendering, independently of the P1-only diagnostic. Retail
-  `src/game/gameplay-ai/gWeaponFireDispatch.c:121-138` selects the owner's state and arm and stamps
-  the timer; `src/game/gameplay-ai/gSlewEntityAim.c:191-215` recomposes the rig and displaces each
-  owner's arm from its own timer. The observer is port-only, not retail behavior; no current consumer
-  or harness requires a P2 version. Do not invent one merely for symmetry. This is a consumer audit,
-  not a claim that a P2 rendered-recoil regression already exists.
+  blocks (`_weapons` at `:68,:85`, `_secondWeapons` at `:74,:86`) before and after advancing the
+  scene's live emitter list. Retail `src/game/renderer-scene/gRunSceneListPasses.c:45` calls the
+  owner-agnostic `gTickEffectNodes` once for the scene list; `gTickEffectNodes.c:102-149` walks
+  the nodes. `PeriodicParticleEmitterTests.SecondPlayerShotAnchoredEmitterFollowsItsShotAndRetiresLikeTheFirstPlayers`
+  at `tests/FutureCop.Assets.Tests/PeriodicParticleEmitterTests.cs:1781` drives both blocks through
+  split frames (todo 277; `PeriodicParticleEmitterTests` passed 71 / 0 / 0).
+- P2 arm-recoil observer: `git grep -n -E '\bArmRecoil\b' -- src tests tools` returned only the
+  property at `src/FutureCop.View/LevelScene.cs:4053` (re-pinned from `:4033`) and six reads in
+  `tests/FutureCop.Assets.Tests/WeaponRecoilTests.cs:80,87,96,99,115,119` (`WeaponRecoilTests`
+  passed 3 / 0 / 0); no production or P2 test consumes it. `git grep -n 'SecondPlayerParts(' -- src tests tools`
+  finds the definition at `LevelScene.cs:4448` (re-pinned from `:4427`) and production callers at
+  `:2343` (resupply companion), `:3668` (weapon aim/fire), and `:4846` (render; re-pinned from
+  `:2324`, `:3648`, `:4821`). P2's own `SecondWeapons.Recoil` is applied at `:4465-4470` (re-pinned
+  from `:4438-4450`); its actual parts feed fire and rendering, independently of the P1-only
+  diagnostic. Retail `src/game/gameplay-ai/gWeaponFireDispatch.c:121-138` selects the owner's state
+  and arm and stamps the timer; `src/game/gameplay-ai/gSlewEntityAim.c:191-215` recomposes the rig
+  and displaces each owner's arm from its own timer. The observer is port-only, not retail behavior;
+  no current consumer or harness requires a P2 version.
 
-Remaining follow-ups:
+Remaining open items:
 
-- Legacy `AdvanceWalker`: `git grep -l 'AdvanceWalker' -- tests | wc -l` returned **30** files;
-  `git grep -l -E '\.AdvanceWalker[[:space:]]*\(' -- tests | wc -l` returned **29** files, and
-  `git grep -n -E '\.AdvanceWalker[[:space:]]*\(' -- tests | wc -l` returned **83** direct calls.
-  The thirtieth file (`EntityScriptScoringTests.cs`) mentions the driver without calling it directly.
-  The previous estimate of 37 test files does not match this base. `LevelScene.cs:3424-3452` uses
-  `CullActiveSolo`, passes no P2 flags to `RunEntityWorldTick`, and advances only P1's weapon block;
-  :3646-3664 gates P2 update on those flags. The retail split driver is `AdvanceSplitFrame`, not
-  `AdvanceWalker`. Converting the legacy driver or its test callers is a separate compatibility
-  follow-up; this settlement does not alter those out-of-scope tests.
-- Options sub-panel, map screen and session pause: in the worktree run individually
-  `git grep -n gDrawOptionsSubPanel -- src tools`, `git grep -n func_800260B8 -- src tools`,
-  `git grep -n gUpdateMapScreenView -- src tools`, `git grep -n func_800267C8 -- src tools`,
-  `git grep -n func_80027510 -- src tools`, and `git grep -n func_800271A4 -- src tools`.
-  The first five produced no output (exit 1); the last produced one XML comment at
-  `src/FutureCop.Game/CameraGroundAnchor.cs:139` (exit 0), not a screen implementation. The narrower
+- Options sub-panel, map screen and session pause (Task 2): re-run individually at `57aec567`,
+  `git grep -n` for `gDrawOptionsSubPanel`, `func_800260B8`, `gUpdateMapScreenView`, `func_800267C8`,
+  and `func_80027510` across `src tools` returned no hits (exit 1); `func_800271A4` returned only
+  the XML comment at `src/FutureCop.Game/CameraGroundAnchor.cs:139` (exit 0).
   `git grep -n -P '(?:gDrawOptionsSubPanel|func_800260B8|gUpdateMapScreenView|func_800267C8|func_80027510|func_800271A4)\s*\(' -- src tools`
-  returned no output (exit 1). `git grep -n -P '\bFrozen\s*(?:=(?!=)|[+*/%\-]=|\+\+|--)' -- src tools`
-  returned no output (exit 1); `git grep -n -E '\bFrozen\b' -- src tools` found the property declaration
-  and reads, not a production assignment. When the screens are implemented, preserve the actual owner:
-  original `src/game/boot-frontend/gDrawOptionsSubPanel.c:201-296` and
-  `gUpdateMapScreenView.c:224` use the relevant player entity; `gRunSessionFrame.c:197,199,334`
+  returned no hits (exit 1). `git grep -n -P '\bFrozen\s*(?:=(?!=)|[+*/%\-]=|\+\+|--)' -- src tools`
+  returned no hits (exit 1); `git grep -n -E '\bFrozen\b' -- src tools` found only the property
+  declaration (`MechBody.cs:147`) and reads, not a production assignment. When the screens are
+  implemented, preserve the retail owner: `src/game/boot-frontend/gDrawOptionsSubPanel.c:201-296`
+  and `gUpdateMapScreenView.c:224` use the relevant player entity; `gRunSessionFrame.c:197,199,334`
   uses the toggled `struct Game *` (`game` / `endbase[index]`); and
   `src/game/gameplay-ai/gRunSoloSessionFrame.c:140,219` uses `gPlayerEntities`.
-- `MechWorld.SoundEvent`: `git grep -n '\bSoundEvent\b' -- src tools` returned only
+- `MechWorld.SoundEvent` (Task 2): `git grep -n -E '\bSoundEvent\b' -- src tools` returned only
   `src/FutureCop.Game/Mech/MechWorld.cs:109` (`Action<int>?`, documented as recorded, not executed)
-  and the two invokes in `MechWalker.cs:797,807`. `git grep -n -P '\bSoundEvent\s*(?:=(?!=)|\+=|-=)' -- src tools`
-  returned no output (exit 1), so there is no production binding. Original
-  `src/game/gameplay-ai/gTickOnFootPhysics.c:886-892,901-903` passes `self` with the event;
-  `src/game/platform/gApplyAnimationSoundEvent.c:14-25,61-95` uses that object's stream selector,
-  the `D_800A1810` playing/track/handle table, `func_80046E88`, owner-carrying cues and the
-  `voice[2] -= 0x64` trim. The present delegate cannot carry the entity; implementing the complete
-  stream path and retargeting `MechWalker.cs` is a separate, out-of-scope follow-up.
+  and the two invokes in `src/FutureCop.Game/Mech/MechWalker.cs:797,807`.
+  `git grep -n -P '\bSoundEvent\s*(?:=(?!=)|\+=|-=)' -- src tools` returned no hits (exit 1), so there
+  is no production binding. Retail `src/game/gameplay-ai/gTickOnFootPhysics.c:886-892,901-903`
+  passes `self` with the event; `src/game/platform/gApplyAnimationSoundEvent.c:14-25,61-95` uses that
+  object's stream selector, the `D_800A1810` playing/track/handle table, `func_80046E88`,
+  owner-carrying cues and the `voice[2] -= 0x64` trim. The present delegate cannot carry the entity;
+  implementing the complete stream path and retargeting `MechWalker.cs` remains open as a separate
+  follow-up.
+- Legacy `AdvanceWalker`: `git grep -l 'AdvanceWalker' -- tests | wc -l` = **30** files;
+  `git grep -l -E '\.AdvanceWalker[[:space:]]*\(' -- tests | wc -l` = **29** files;
+  `git grep -n -E '\.AdvanceWalker[[:space:]]*\(' -- tests | wc -l` = **83** direct calls
+  (`EntityScriptScoringTests` passed 1 / 0 / 0). `LevelScene.cs:3449-3473` (re-pinned from
+  `:3424-3452`) uses `CullActiveSolo`, passes no P2 flags to `RunEntityWorldTick`, and advances only
+  P1's weapon block; `:3666-3685` (re-pinned from `:3646-3664`) gates P2 weapon update on `secondFlags`.
+  The retail split driver is `AdvanceSplitFrame`, not `AdvanceWalker`; converting the legacy driver
+  or its test callers remains a separate follow-up.
+- Unverified at `57aec567601781c6632155bc98def38c4e918e5c`: full `FutureCop.Assets.Tests` suite run,
+  `FutureCop.Gpu.Tests` / device rendering checks, and Kai's audible stereo split-pan playtest
+  (not executed in this docs-only re-verification).
