@@ -1,3 +1,42 @@
+## Status (2026-12-18)
+
+Re-verified at base `57aec567601781c6632155bc98def38c4e918e5c`; this is a docs-only
+re-verification, not a new fix or playtest. The earlier settlement and trace below are historical;
+this run does not independently repeat the scratch trace or all original C comparisons.
+
+- With `FC_REQUIRE_RETAIL=1`, `FC_RETAIL_DISC=$PWD/build/disc/files` and
+  `FUTURECOP_SLUS=$PWD/build/disc/files/SLUS_007.39`, the Assets test project build exited 0
+  (27 warnings). For `dotnet test tests/FutureCop.Assets.Tests/FutureCop.Assets.Tests.csproj
+  --no-build -m:1 --filter "FullyQualifiedName~<class>"`, all four classes are in that project:
+  `SkyCaptainRearmSceneTests` 0 failed / 2 passed / 0 skipped; `UnitHitAndDeathAnimationTests`
+  0 / 3 / 0; `SkyCaptainDroneTests` 0 / 29 / 0; `SkyCaptainSpawnCensusTests` 0 / 3 / 0.
+  Each exited 0. The census exercises the five archives, ten round values and 2P load gate;
+  the ten-round walk is not a playtest of the port's round progression.
+- Reproduced the quoted `StepDeadDrone` mutation: remove `RearmDrone()` from
+  `src/FutureCop.View/LevelSceneSkyCaptain.cs:725-730`. After a successful forced
+  `--no-incremental` build, `SkyCaptainRearmSceneTests` exited 1 with 2 failed / 0 passed /
+  0 skipped; after restoring, touching the source and forcing another successful rebuild, it
+  exited 0 with 0 failed / 2 passed / 0 skipped. SHA-256 before and after restoration, respectively:
+  `52ea6e762a6823731390a8a931d065a7edba4424aa0f7e613946e0ba1cc02d0c` and
+  `52ea6e762a6823731390a8a931d065a7edba4424aa0f7e613946e0ba1cc02d0c`.
+  The old `d966066c…` source hash is stale for this base, not the hash of the restored file.
+- The older port line references moved: `AdvanceCore` is `LevelSceneSkyCaptain.cs:622-645`
+  (health sync `:627,634`, deferred delivery `:640-643`); message 4 and countdown are
+  `:671-683` and `:725-730`; `RearmDroneWander` is `StrategicDrone.cs:185-207`.
+  `Visible` remains `LevelSceneSkyCaptain.cs:227`, death state remains `HoverEnemyTick.cs:184`,
+  and selection remains `LevelSceneSkyCaptain.cs:279-294`; session seeding and load hook are now
+  `LevelScene.cs:958-967,980-996`, and the first-script gate is `PurchasePadSystem.cs:625-626`.
+  The older test name `LethalHit_RetailCountdown_RearmsAtHome_And_TheDroneFliesAgain` is stale:
+  the actual method is `SkyCaptainRearmSceneTests.cs:79`,
+  `LethalHit_RetailCountdown_RearmsAtHome_AndTheDroneFliesAgain`; the beam test is
+  `UnitHitAndDeathAnimationTests.cs:149`, and census methods are `SkyCaptainSpawnCensusTests.cs:97,128,145`.
+  The C references `gHandleStrategicDroneMessage.c:141-161`, `gRearmDroneWander.c:128-161`,
+  and `gCreateModuleAssetFromHeader.c:77-81` still match the cited arms. The other historical
+  mutations and the original scratch measurements were not repeated.
+- The full Assets and Gpu counts in the historical Acceptance section were not re-run at this
+  base or this docs delivery; full retail and asset-free CI remain lead-owned checks. Kai's report,
+  playtest and the deviations and limits in `## Open` remain open.
+
 ## Status
 
 Settled against the C, now including `## Open` items 2 and 3 (round 2 on `task/1219-274`, base
@@ -223,34 +262,23 @@ uses and through a real `LevelScene`:
 
 ## Open
 
-- The report itself: which weapon killed the Captain, how long Kai waited for its return and where
-  he stood. On the delivered head the Captain is invisible for the dive plus
-  `ceil(((10 - difficulty) * 150 + 600) / gFrameDelta)` frames (300 frames = 5 s at difficulty 4)
-  and re-arms at its spawn cell (`gRearmDroneWander.c:154`). If his "doesn't come back" means it
-  never reappeared at all, the run needs a flight recorder of `+0xFA`, `+0x100`,
-  `Target.Health` and `MatchResult` (`AdvanceFrame` stops the level once the match result is set) to
-  pin it.
-- The port spawns exactly one type-0x25 body while every shipped PA map carries two to four records.
-  - **Settled (`task/1219-274`)**: retail also spawns exactly one. The records are the round ladder
-    of that Captain (`GameSession[3] == 1` plus a band on the round word `+0x4C`), a record whose
-    first load script returns 0 is dropped before any entity exists
-    (`gCreateModuleAssetFromHeader.c:77-81`, `gLoadQueuedAssets.c:191-192`), and the bands partition
-    0..9 - see the `## Implementation` subsection with the per-map census, the ten-round walk and
-    the two mutation proofs. No production change was needed; the port already builds the round-0
-    record through the production walk.
-- The port has no Precinct Assault round progression: `D_8009FA94 + 0x4C` stays at the value
-  `GameSession[19]` has at load (0, `gGameMain.c:207`) for the load-time selection while
-  `SkyCaptainSystem.Difficulty` keeps the fixed strategy level 4, and
-  `SkyCaptainSystem.PrepareFromRecords` picks the first type-0x25 `Cact` record instead of the record
-  the walk built. Round 0 is the only reachable round, and there the two agree on all five archives,
-  so this is not a reachable divergence today; a round-progression todo has to route the offset the
-  `loadActor` hook receives to the matching prepared record. The same word also scales the Captain
-  itself (`gInitStrategicDrone.c:134-139`, `:169-203`): retail's round 0 is 0, the port keeps its
-  fixed level 4 (the value every drone test pins, e.g. the 750 spawn health of the trace above), so
-  that round-dependent scaling is a second thing such a todo would have to settle. The second load
-  script of each ladder record also writes round-specific countdowns/script vars, which the port
-  stores at load but that no round progression consumes yet.
-- HK's own mission cannot be stepped in the port (`EnableMechMovement` throws
-  `Actor 12 has no supported WALK spawn record`), so HK's Captain could not be exercised end to end.
-  Its load-time census and its round ladder are covered by `SkyCaptainSpawnCensusTests` (record 64
-  at round 0, and the four bands), but nothing steps its body.
+- **Kai's report and playtest:** the weapon, waiting time and player location were not recorded.
+  No window/device playtest was performed in this re-verification; do not infer that Kai's reported
+  symptom is resolved. If it recurs, record `+0xFA`, `+0x100`, `Target.Health` and `MatchResult`
+  throughout the real run, including the wait and location. The earlier frame trace is historical,
+  not a reproduction of Kai's particular run.
+- **Round progression and labelled deviations:** the earlier analysis reports no PA round
+  progression, a fixed Captain strategy level 4 instead of retail's round-dependent scaling, and
+  selection of the first type-0x25 Cact record rather than the walk-built record. The current
+  `PrepareFromRecords` selector is `LevelSceneSkyCaptain.cs:292-294`; the load hook and explicitly
+  labelled non-retail fallback are `LevelScene.cs:988-1004`. The filtered census proves the
+  round-0 scene selection and the load-script gate, not playable later rounds or scaling parity.
+  Route the selected record and settle the scaling and second-script round values when implementing
+  round progression; reachability and the earlier broader no-divergence claim were not independently
+  re-established here.
+- **HK end-to-end:** the earlier report says `EnableMechMovement` throws `Actor 12 has no supported
+  WALK spawn record` on HK. This was not re-tested here; the passing census covers its load-time
+  selection, not a kill-and-rearm frame run. Recheck it when that spawn blocker is addressed.
+- **Delivery gates:** the lead must run the full retail Assets and Gpu suites on the exact delivery
+  SHA and asset-free CI separately. The historical Acceptance counts above are not results for this SHA.
+  Applicable device-only checks and Kai's actual playtest remain unverified.
