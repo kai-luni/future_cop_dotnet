@@ -57,31 +57,73 @@ reaches it); the second is reachable.
 
 ## Open
 
-Verified delivered, resolved or unreachable on base `1873c7a` (dropped from the carry, recorded
-so the knowledge survives the deletion of 123):
+Earlier settlement notes, retained for context (base `1873c7a`):
 
-- **Csac linked-prop kinds 30/33/36 `unk40 & 0x10` gate — delivered.** The 123 claim "wired on
-  the type-8 and type-6 arms only" is stale. `CsacUnitSpawner.cs:1333-1344` calls
-  `LinkedPropPlacement.Create` with no kind filter; `Create` accepts kinds 6/8/30/33/36
-  (`LinkedPropPlacement.cs:99-100`) and the arm registers on `unk40 & 0x10` at `:1342`. The
-  arm's own comment (`:1331-1332`) names kinds 33/36. The C gate
-  (`gInitObjectFromDef.c:399-401`) is kind-agnostic, so the port matches for every linked-prop
-  kind. (The stale "Dispatch type 6" comment at `:1336` describes only one kind.)
-- **Types 89/99 — resolved, never reach registration.** `gLoadActorChunk.c:136` dispatches
-  resource type `0x59` → `gLoadActorDef59` (`func_800706C4`, `gLoadActorDef59.c:14`) and `:118`
-  dispatches `0x63` → `gRegistryLoad` (`func_8006A918`, `gRegistryLoad.c:68`). Neither calls
-  `gSpawnQueuedEntityAndGetId` / `gInitObjectFromDef` (the default entity spawn is at `:163`),
-  and `gGetEntityHandlerForType.c:103-104` returns 0 for both types (`default:`). They carry
-  `unk40 & 0x10` in their def blocks but never become registered ground objects.
-- **Type 16 — unreachable, now provable.** The 123 claim "`gRotatingPropEntityHandler` is not
-  decompiled" is stale: `gHandleRotatingPropMsg.c` and `gInitRotatingProp.c` exist. Message 2 →
-  `gInitRotatingProp` (`func_8002FA20`) → `gEntityBaseHandler` (`gInitEntityBase`,
-  `func_8002AD58`, `gInitRotatingProp.c:83`); other messages delegate to `gEntityBaseHandler`
-  (`gHandleRotatingPropMsg.c:115`). None of the rotating-prop files calls
-  `gRegisterGroundObject`, and `gInitEntityBase` is not one of its callers. Verified caller
-  list: `gInitObjectFromDef`, `gInitMoverObject`, `gInitRailMoverEntity`, `gInitElevator`,
-  `gHandlePlacedPropMsg` (`gStepElevator.c:87` only declares the symbol). Type 16 never
-  registers a ground object.
+- **Csac linked-prop kinds 30/33/36:** the old claim that only kinds 6/8 have the gate is stale.
+  At `57aec567`, `CsacUnitSpawner.cs:1529-1543` calls `LinkedPropPlacement.Create` without a
+  caller kind filter and tests `unk40 & 0x10`; `LinkedPropPlacement.cs:98-103` accepts kinds
+  6/8/30/33/36. The earlier `CsacUnitSpawner.cs:1333-1344` citation is stale. This is a code
+  inspection, not a new per-kind mutation proof; the kind-33 invalid part index refusal is an
+  explicit deviation in `LinkedPropPlacement.cs:157-165`.
+- **Types 89/99:** rechecked direct C dispatch: `gLoadActorChunk.c:118-119,136-137,145-163`
+  routes these to `gRegistryLoad` / `gLoadActorDef59` instead of the default entity-spawn arm;
+  neither loader directly calls ground registration or the entity-spawn function
+  (`gRegistryLoad.c:70-105`, `gLoadActorDef59.c:51-55`), and
+  `gGetEntityHandlerForType.c:51-104` has neither type. Transitive helper paths were not fully
+  re-audited; this is direct-path inspection, not a fresh runtime test.
+- **Type 16:** rechecked `gHandleRotatingPropMsg.c:81-115` and `gInitRotatingProp.c:78-122`:
+  message 2 initializes through the base handler; neither file directly calls ground registration.
+  The current original source's named registration callers are `gInitObjectFromDef`,
+  `gInitMoverObject`, `gInitRailMoverEntity`, `gInitElevator` and `gHandlePlacedPropMsg`;
+  `gStepElevator.c:87` only declares the symbol. Indirect helper paths were not fully re-audited;
+  this is direct-path inspection, not a fresh runtime test.
+
+## Status (2026-12-18)
+
+Re-verified at base `57aec567601781c6632155bc98def38c4e918e5c`; this is docs-only,
+not a gameplay delivery. Historical Status and Implementation below describe their own bases,
+not current proof. The original Problem/Evidence contain stale premises: retail's ground gate is
+`+0x118 & 0x4000`, not `+0x24` (`asm/us/main.s:46711-46717`); the shipped census below found
+10, not zero, rail-flagged class-5 records. The old type-12 scene-node stand-in is no longer the
+current draw path. The older Status's assertion that Csac also accepts `unit.Flags & 0x4000` is
+stale: the current gate is `RailMover?.Flags` only (`CsacUnitSpawner.cs:1545-1555`).
+
+- Code re-pins: `CactClassFiveEntity.cs:63,545,611,648,794,832` (Cact types 5/26/28,
+  removal, type-26 frame and load/registration); `CsacUnitSpawner.cs:215-234,1549-1555`
+  (types 5/20/26/28 rail initialization and registration); `ArmyTypeHandler.cs:63-69`
+  (type-26 handler); `MapObjectRegistry.cs:788-841,884-889` and `LevelScene.cs:4746-4792`
+  (type-12 setup, message stub and per-view admission/message-3 flag gate). The original
+  `MapObjectRegistry.cs:725` and `CsacUnitSpawner.cs:1349-1351` references are stale.
+- Retail-required Assets build (`dotnet build tests/FutureCop.Assets.Tests/FutureCop.Assets.Tests.csproj -m:1`)
+  exited 0 (27 warnings). With `FC_REQUIRE_RETAIL=1`, disc tree `build/disc/files` and its
+  `SLUS_007.39`, each following Assets-project filter used `dotnet test ... --no-build -m:1
+  --filter "FullyQualifiedName~<class>"`. All exited 0, Failed 0, Skipped 0; Passed:
+  `GroundObjectQueryTests` 8, `ElevatorTests` 14, `PlacedPropEntityDrawTests` 3,
+  `CactArchiveOrderTests` 6, `CactClassFiveResidualTests` 4,
+  `CactClassFiveMessageActivationTests` 2, `RailMoverGroundRegistrationTests` 9,
+  `GroundObjectRegistrationTests` 12 (includes the five `ShippedGroundObjectRegistrationTests`
+  matching the substring), `CactClassFiveCensusTests` 1. Test-class declarations in
+  `tests/FutureCop.Assets.Tests/`: `GroundObjectQueryTests.cs:8`, `ElevatorTests.cs:11`,
+  `PlacedPropEntityDrawTests.cs:29`, `CactArchiveOrderTests.cs:21`,
+  `CactClassFiveResidualTests.cs:22`, `CactClassFiveMessageActivationTests.cs:19`,
+  `RailMoverGroundRegistrationTests.cs:21`, `GroundObjectRegistrationTests.cs:17` and
+  `CactClassFiveCensusTests.cs:8`.
+- The passing record-census tests check 22 type-12 records with `0x80` and zero without
+  (`PlacedPropEntityDrawTests.cs:127-160`); this supports the shipped-data settlement, not the
+  unimplemented damage path for records lacking that flag. The rail-flag test asserts zero
+  `+0x24` and ten `+0x118` records: six UN Cact type-5, one OV Csac type-28, three M1A1 Cact
+  type-20 (`RailMoverGroundRegistrationTests.cs:326-375`). `CactClassFiveCensusTests` printed
+  10 CW and 5 PA mission files; the older claim of 14 missions as an exact count is stale.
+  These are record counts, not runtime callback counts.
+- Reproduced historical mutation A only: removed `EntityHandlerKind.Type26 =>
+  ArmyTypeHandlerKind.Type26Actor` in `ArmyTypeHandler.cs:67`. A forced `--no-incremental` build
+  exited 0; `CactClassFiveResidualTests` went RED: exit 1, Failed 2, Passed 2, Skipped 0.
+  After restore, pre/post SHA-256 for that file both equal
+  `5ffc15699f7a638cc892379f8d8d55aacd5b04f21b31a6dcbb934b9643ef5640`; after touch and forced
+  `--no-incremental` rebuild (exit 0), the same filter was GREEN: exit 0, Failed 0, Passed 4,
+  Skipped 0. This proves only that arm's witness, not the other historical mutations.
+- No full Assets or Gpu suite, asset-free CI, device test or personal playtest was run here;
+  previous full-suite results below are historical and are not verification of this base.
 
 ## Status
 
@@ -248,32 +290,34 @@ Trace boundaries for the next round:
 
 ## Open
 
-Still outside this delivery (re-verified against `asm/us/main.s`, C sources, and repo `851de50`):
+Remaining at `57aec567601781c6632155bc98def38c4e918e5c` (historical assertions below have not
+all been independently re-proven in this docs-only pass):
 
-- **Type-28 mounted parts (`gInitType28Entity.c:60-75`, `gSpawnMountedPartChild.c:91-121`, `gHandleMountedPartMsg.c:66-139`, `gHandleType28Entity.c:60-144`, `gUpdateMountedTurret.c:174-366`) — blocked on archive-order IDs and multi-child class-5 host.**
+- **Deviation: type-28 mounted parts (`gInitType28Entity.c:60-75`, `gSpawnMountedPartChild.c:91-121`, `gHandleMountedPartMsg.c:66-139`, `gHandleType28Entity.c:60-144`, `gUpdateMountedTurret.c:174-366`) — blocked on archive-order IDs and multi-child class-5 host.**
   `gInitType28Entity` spawns up to four kind-`0x15` children via `gSpawnMountedPartChild` ->
   `gSpawnQueuedEntity` (`func_8004D444`), consuming sequential `RuntimeId` slots in `EntityWorld`.
   Out-of-scope `tests/FutureCop.Assets.Tests/CactArchiveOrderTests.cs:111-117` asserts that every
   `Cact` class-5 record consumes strictly one `RuntimeId` (`Assert.Equal(next++, classFive.RuntimeId)`),
-  including `LAX1.MIS` id `102` (pos `125`, type `28` with 3 present `aRSL` child `Cobj`s `21/22/23`),
-  so spawning those children would shift archive-order IDs and break `CactArchiveOrderTests`.
-  Furthermore, `MountedTurret` (`src/FutureCop.Game/MountedTurretCarrier.cs:147`) is an
+  including `LAX1.MIS` id `102` (pos `125`, type `28` with 3 present `aRSL` child `Cobj`s `21/22/23`).
+  `AssertFamilyIds` assumes one class-5 ID in this port; whether the correct retail child ordering
+  needs a revised assertion and broader host implementation remains unresolved. `MountedTurret`
+  (`src/FutureCop.Game/MountedTurretCarrier.cs:147`) is an
   `IRegisteredMapObject` coupled strictly to `MountedTurretCarrier` (type `20`), not a `LiveEntity`
   child, lacks type-28 handling (`MountedTurretCarrier.cs:227`), lacks `AttackSlot` cloning from
   `gInitType28Entity.c:62-64` (`gInitActorFromSpawn.c:225-230`), `CactClassFiveEntity` lacks
   `gTransformPartVertex` / `gFlagQuartileChange` / `+0x158..+0x164`, `LevelScene.Render` has no
   kind-`0x15` child pass, and `SpawnedCsacUnit` (`CsacUnitSpawner.cs:119-122`) has no mounted
   children for the 30 shipped Csac type-28 records.
-- **Cact type-20 ground registration (`gHandleMountedTurretCarrierMessages.c:63-65` -> `gSetupMountedTurretCarrier.c:73` -> `gHandleType5Entity(2)` -> `gInitRailMoverEntity.c:124-126`) — blocked on carrier class-5 host/load order and archive-order IDs.**
+- **Deviation: Cact type-20 ground registration (`gHandleMountedTurretCarrierMessages.c:63-65` -> `gSetupMountedTurretCarrier.c:73` -> `gHandleType5Entity(2)` -> `gInitRailMoverEntity.c:124-126`) — blocked on carrier class-5 host/load order and archive-order IDs.**
   3 shipped `CW/M1A1.MIS` Cact type-20 records (`144, 145, 147`, `Cobj 31`, `Cnet 10`) carry `0x4000`
-  at `tACT +0x34` (`+0x118`). At this base, `LevelScene.cs:907` places `MountedTurretCarrier` via
-  `ObjectRegistry.PlaceMissionObjects(records)` before `_csacSpawner.LoadPathNetworks` (`:943`) and
-  `EnableArmyAttackWorld` (`:993`), never wiring `ConfigureCarrier` (`Class5Handler`,
+  at `tACT +0x34` (`+0x118`). At this base, `LevelScene.cs:920` places `MountedTurretCarrier` via
+  `ObjectRegistry.PlaceMissionObjects(records)` before `_csacSpawner.LoadPathNetworks` (`:956`) and
+  `EnableArmyAttackWorld` (`:1006`), without a source caller wiring `ConfigureCarrier` (`Class5Handler`,
   `OnSpawnChild`, `RenderHandler` stay null); `MountedTurretCarrier` owns no `Model`,
   `RailPathMover`, `Coord`, or `IGroundSurface`, and moving Cact type-20 into `EntityWorld` would
   shift IDs ahead of subsequent `Cact` records in `CactArchiveOrderTests.AssertFamilyIds`. (Csac
-  type-20 registration remains covered in `CsacUnitSpawner.cs:1548`.)
-- **Remaining unported class-5 & type-26 handler sub-arms:** record census above identifies
+  type-20 registration remains covered in `CsacUnitSpawner.cs:1549-1555`.)
+- **Deviations: remaining unported class-5 & type-26 handler sub-arms:** record census above identifies
   candidates, but no shipped-record runtime/message census or production-path regression was
   completed in `task/1220-253`. No arm is settled by this partial census.
   - Class-5 `gResolveRailMoverContact` (`func_800379D4`) on message `11`
@@ -286,7 +330,15 @@ Still outside this delivery (re-verified against `asm/us/main.s`, C sources, and
   - Full type-26 AI state machine beyond `gUpdateType26Actor.c:124-165` (`gUpdateType26Actor.c:166-320`,
     `gProcessType26StateCommands`, `gConsiderType26Target` on msgs `9/11/14`,
     `gHandleType26Destruction` on msg `4`, `gHandleType26Contact` on msg `11`).
-- **Base damage arms for a type-12 record without `0x80` — settled, unreachable in this port.**
-  Every shipped type-12 record (22 records) carries `0x80`, and `IRegisteredMapObject` sits outside
-  `EntityWorld`.
-- **Kai's personal in-game playtest verification** (open; keeps todo 253 open).
+- **Deviation: base damage for a type-12 record without `0x80` remains unported.** The passing
+  census pins all 22 shipped type-12 records with the flag and none without; `PlacedProp.OnMessage`
+  returns 0 for the damage messages (`MapObjectRegistry.cs:877-889`), and the prop is not an
+  `EntityWorld` member. This supports the shipped-record early return, not parity for a flag-clear
+  record or proof that a future source cannot produce one.
+- **Verification still open:** the lead owns the full retail Assets suite and, for the prior
+  rendering delivery, Gpu suite on the exact combined delivery SHA; asset-free CI is also pending.
+  Previously quoted mutations B–G, per-kind linked-prop mutations, full dispatch-chain settlements
+  for types 16/89/99, and a fresh draw-path mutation were not rerun here. Do not infer their current
+  result from mutation A. Test output is not an in-game visual observation.
+- **Kai's personal in-game playtest verification** remains open; no device/window playtest or
+  device-only check was performed in this round.
