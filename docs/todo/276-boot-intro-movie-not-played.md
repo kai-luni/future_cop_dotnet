@@ -18,12 +18,10 @@ first. Reported by Kai, 2026-12-15: "intro video on game start".
 - Disc: `MOVIES/INTRO.WVE`, 11 954 388 bytes.
 - Port: the decoders exist and are tested — `src/FutureCop.Assets/WveMovieReader.cs:90`,
   `src/FutureCop.Assets/MdecFrameDecoder.cs:111`; `tests/FutureCop.Assets.Tests/MdecFrameTests.cs:346`
-  asserts `INTRO.WVE` has 838 frames and compares stored hashes for the fixture frames, and the
-  jpsxdec reference PNGs are matched for chunks 0 / 100 / 400 (`MdecFrameTests.cs:24`). There is no
-  player: no timed
-  playback, no movie audio stream, no boot screen. `grep -rn "EA_LOGO\|Intro\.wve\|EaLogo" src tools`
-  returns nothing. `docs/todo/270` `## Open` already records that `.wve` playback is unported for
-  every front-end movie (boot intro, attract clips, `cwrules.wve`, mission briefings).
+  asserts `INTRO.WVE` has 838 frames and compares stored hashes for the fixture frames. The optional
+  jpsxdec reference PNG comparison for chunks 0 / 100 / 400 is at `MdecFrameTests.cs:373-399`.
+  Before this delivery there was no timed player, movie audio stream or boot screen; this is historical
+  problem evidence, not a description of the current port.
 
 ## Task
 
@@ -46,14 +44,14 @@ second decoder. Movie audio delivery is tracked separately in
 
 ## Implementation
 
-- `src/FutureCop.Assets/WveMoviePlayer.cs` — timed player over the ported demux loop (`WveDemux`,
+- `src/FutureCop.Assets/WveMoviePlayer.cs:94-98,114-117,131-152,232-250` — timed player over the ported demux loop (`WveDemux`,
   func_800879DC) with a bounded reader stream (gMovieStreamReserve func_80089404), the existing
   `WveVlcTable` / `WveBlockDecoder` / `MdecFrameDecoder` (no second decoder), `FrameDeadline`
   matching gMovieFrameDeadline (func_80086F58): `index << 10` when the audio-state mode word
   (`gMovieDestStrideB`, 0x800 for the wide layer) is not 1, else `index * 0x271000 / 0xBB5`.
   Frames are decoded, held until `ClockRead() >= Deadline(index)` and then presented
   (gMovieStreamDemux.c:172-189). One instance plays one file, so `gPlayMovieClip` can drive it.
-- `src/FutureCop.Assets/BootMovieSequence.cs` — gGameMain.c:237-240 order: `Ea_logo.fsv` (D_80011E3C,
+- `src/FutureCop.Assets/BootMovieSequence.cs:34-59,87-106,123-135` — gGameMain.c:237-240 order: `Ea_logo.fsv` (D_80011E3C,
   mode 4, x 0, y 0, width/height args 0x140/0xF0) then `Movies\` + `Intro.wve` (D_8009F3D0 +
   D_80011E48, mode 4, x 0, y 0x18, args 0x140/0xC0), resolved case-insensitively under the extracted
   disc. Each draw is a full gDrawImageResource cycle (open layer for mode 4, play, close;
@@ -62,14 +60,15 @@ second decoder. Movie audio delivery is tracked separately in
 - `tools/FcMainMenu/Program.cs` — the launcher runs `BootMovieSequence.Run` on the disc root derived
   from the validated FE.MIS (disc/CW/FE.MIS -> disc) before the menu loop and before menu audio
   starts; `MenuWindow.DrawMovieFrame` presents each 320-wide frame at 2x in the 640x480 window at the
-  retail y coordinate (0 / 0x18). The clock is `StopwatchMovieClock` at 25600 ticks/s.
+  retail y coordinate (0 / 0x18). The launcher uses the movie-audio clock when `BootMovieAudio`
+  starts and otherwise falls back to `StopwatchMovieClock` at 25600 ticks/s.
 - `tests/FutureCop.Assets.Tests/BootIntroMovieTests.cs` — `[RetailFact]` drives the production
   `BootMovieSequence.Run` with the real disc files and a deterministic clock: asserts the two draw
   requests (order, mode 4, y 0 / 0x18, caller width/height args), 75 + 838 presented frames at
   320x224 / 320x192, presented clock == `index << 10` for every frame of both movies, and the stored
   jpsxdec pins (golden/mdec-frame.vectors REF rows) for INTRO chunks 0 / 100 / 400. A plain `[Fact]`
   checks `FrameDeadline` against func_80086F58 (both branches).
-- Mutation proof: removed the intro draw from `BootMovieSequence.Requests()` ->
+- Original delivery mutation proof: removed the intro draw from `BootMovieSequence.Requests()` ->
   `BootIntroMovieTests` 1 failed / 1 passed (2 total); restored byte-identically
   (sha256 14399ea1532aa38a21755befdf8593a53d193f1dfd413be85e396498c8ffac5d before and after),
   rebuilt, 2 passed / 0 failed / 0 skipped.
@@ -105,14 +104,29 @@ second decoder. Movie audio delivery is tracked separately in
 
 ## Status
 
-Video path and boot order delivered and tested on the production boot path; the audio stream is
-tracked in `docs/todo/286-boot-movie-audio-not-wired.md` and Kai's visual check remains open (not
-marked done).
+Re-verified at base `4288017201550d4a61e2808069977284fcbe415a`: the boot sequence resolves the two
+retail files case-insensitively, plays the logo then intro via the existing reader and MDEC decoder,
+and uses the mode-4 framing and player deadlines. The test-project build exited 0 (27 warnings,
+0 errors). With `FC_REQUIRE_RETAIL=1`, `FC_RETAIL_DISC=$PWD/build/disc/files` and
+`FUTURECOP_SLUS=$PWD/build/disc/files/SLUS_007.39`, the `BootIntroMovieTests` filter exited 0
+(Failed 0 / Passed 5 / Skipped 0) and `MdecFrameTests` exited 0 (Failed 0 / Passed 10 / Skipped 0).
+The latter's stored-hash retail comparison ran, but its optional PNG-comparison `[Fact]` returned
+without assertions: the jpsxdec PNG directory was absent, so the reported zero skips does not mean
+that comparison ran.
+
+Mutation witness: suppressing `player.Play` in `BootMovieSequence.Run` left both movies without
+presented frames; the rebuilt `BootIntroMovieTests` filter exited 1 (Failed 2 / Passed 3 / Skipped 0).
+`BootPlaysEaLogoThenIntroWithRetailFramingAndDeadlines` and
+`SkipPressAbortsTheCurrentBootMovieAndLeavesTheNextOneIntact` failed, both expecting two playbacks
+and observing zero. After byte-identical restore (SHA256 before and after:
+`30317ee4c18d303272a2ccb635ca5af3bbb8aef96157c8cf106df7ffd8089fa7`), rebuild exited 0 and the
+same filter exited 0 (Failed 0 / Passed 5 / Skipped 0). These filtered checks do not replace a full
+retail suite or Kai's visual check.
 
 ## Open
 
-- Movie audio: moved to `docs/todo/286-boot-movie-audio-not-wired.md` (the 19 / 210 pushed chunks of
-  `EA_LOGO.FSV` / `INTRO.WVE`, the retail pushes, the SPU ring/voice wiring and the audio clock).
+- Movie audio: tracked separately in `docs/todo/286-boot-movie-audio-not-wired.md`; its status records
+  the implemented mixer and launcher path and the remaining live listening check.
 - Conversion/mask arithmetic and the player bridge for the 0x26/0x27 variants are implemented as
   described above. A `gPlayMovieClip` caller now exists in `src/FutureCop.Assets/FrontEndMovie.cs`
   (todo 270). What is still missing is a host `IMovieVideoSurface` implementation: actual
