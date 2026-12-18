@@ -29,10 +29,16 @@ the existing contact-damage path. If none exists, record the negative census wit
 
 ## Status
 
-Re-verified at base `4288017201550d4a61e2808069977284fcbe415a`: **settled — no shipped producer
-reaches a `0x400` node, and the cone branch stays unported (dead code). No code change made.**
+Re-verified at base `57aec567601781c6632155bc98def38c4e918e5c` (2026-12-18): **settled — no shipped
+producer reaches a `0x400` node, and the cone branch stays unported (dead code). No code change
+made.**
 
-### Census (re-measured at base `4288017`, rows 0 and 1 of every shipped mission archive)
+Because this is a settlement-only entry (no code change claimed needed), no witness mutation was
+applied (`src/` and `tests/` are unchanged from `57aec567601781c6632155bc98def38c4e918e5c`); the
+strongest quoted evidence (census, code-side citations, reachability, and covering asset tests) was
+re-measured at this base.
+
+### Census (re-measured at base `57aec567`, rows 0 and 1 of every shipped mission archive)
 
 Command (python3 over the retail disc fixture `build/disc/files`, the same `tACT` scan as
 `EnemySpawnTable.ScanBankRecords`, `0x56` chunks switching the row, record kind at payload `+0x04`,
@@ -66,32 +72,52 @@ for f in sorted(glob.glob(root+'/*/*.MIS')):
 print(raw5c,raw400,len(inst400),inst400)
 ```
 
-Measured: 15 mission archives (`CW/FE.MIS` has 0 spawn records; 14 archives contain flagged records),
-**590 kind-0x5C chunk records, 28 of them with `+0x52 & 0x400`** (row 0: 182 records, 0 flagged; row 1:
-408 records, 28 flagged). All 28 are row 1, columns `0x6B` (`+0x2E = 50`, `+0x4C = 2048`,
-`+0x3A = 0`, `+0x52 = 0x0400`) and `0x43` (`+0x2E = 0`, `+0x4C = 1228`, `+0x3A = 0`,
-`+0x52 = 0x0400`). Under the per-archive `gInstallSpawnRecord` last-record-wins rule
-(`gInstallSpawnRecord.c:57-68`), the installed bank keeps **6** flagged records:
-`('CW/M1A1.MIS', 1, '0x6b')`, `('CW/M3B.MIS', 1, '0x6b')`, `('CW/M4A1.MIS', 1, '0x43')`,
-`('CW/M4A1.MIS', 1, '0x6b')`, `('CW/UN.MIS', 1, '0x43')`, `('CW/UN.MIS', 1, '0x6b')` (the prior
-script kept `inst={}` across archives instead of per mission load, so `PA/SLIM.MIS` overwrote them
-and printed `590 28 []`).
+Measured output:
+`590 28 6 [('CW/M1A1.MIS', 1, '0x6b'), ('CW/M3B.MIS', 1, '0x6b'), ('CW/M4A1.MIS', 1, '0x43'), ('CW/M4A1.MIS', 1, '0x6b'), ('CW/UN.MIS', 1, '0x43'), ('CW/UN.MIS', 1, '0x6b')]`
 
-### Code-side confirmation (base `4288017`)
+Breakdown: 15 mission archives (`CW/FE.MIS` has 0 spawn records; 14 archives contain spawn records,
+and all 14 contain flagged raw records), **590 kind-0x5C chunk records, 28 of them with
+`+0x52 & 0x400`** (row 0: 182 records, 0 flagged; row 1: 408 records, 28 flagged). All 28 are row 1,
+columns `0x6B` (`+0x2E = 50`, `+0x4C = 2048`, `+0x3A = 0`, `+0x52 = 0x0400`) and `0x43` (`+0x2E = 0`,
+`+0x4C = 1228`, `+0x3A = 0`, `+0x52 = 0x0400`). Under the per-archive `gInstallSpawnRecord`
+last-record-wins rule (`gInstallSpawnRecord.c:57-68`), the installed bank keeps **6** flagged
+records: `('CW/M1A1.MIS', 1, '0x6b')`, `('CW/M3B.MIS', 1, '0x6b')`, `('CW/M4A1.MIS', 1, '0x43')`,
+`('CW/M4A1.MIS', 1, '0x6b')`, `('CW/UN.MIS', 1, '0x43')`, `('CW/UN.MIS', 1, '0x6b')`. Installed
+player weapon cell-event columns `0xAA` and `0xAF` both carry `+0x52 = 0x01C2`, and `CW/M3A.MIS`
+row-1 `0x64` is kind `0x5B` with child `0x43`.
+
+### Code-side confirmation (base `57aec567`)
 
 - `src/FutureCop.View/LevelSceneEnemyVisuals.cs:257-275` (`DrawGroundMarker`): returns early at
   `:269` (`if ((effect.Flags & 0x400) != 0) return;`), and only calls
   `RadialContactDamage.ApplyBandedRadialDamage` (`:272-274`). No other `0x400` branch exists in
   `LevelSceneEnemyVisuals.cs`.
 - `RadialContactDamage.ApplyConeContactDamage` (`src/FutureCop.Game/RadialContactDamage.cs:212`,
-  `:223`) has no callers in `src/` (only test references in `tests/`).
-- `DomeMuzzleEffect` (`src/FutureCop.View/BeamGeometry.cs:737-815`) and `LevelSceneEnemyVisuals.cs`
-  (`AddCellEventNode` `:228-233`, `AdvanceEnemyMuzzleEffects` `:213-214`) do not keep placement row
-  `base+0x18`. `OnCellEventNode` (`src/FutureCop.View/LevelWeapons.cs:894`) only receives player
-  weapon `SpawnCellEvent` columns (`0xAA` and `0xAF`, both `+0x52 = 0x01C2`); no port path spawns
-  row 1 with column `0x6B` or `0x43`.
+  `:223`) has 0 callers in `src/` (only test references in
+  `tests/FutureCop.Assets.Tests/RadialContactDamageTests.cs:132`, `:390` and
+  `tests/host/radial-blast/`).
+- `DomeMuzzleEffect` (`src/FutureCop.View/BeamGeometry.cs:737-815`, full class `:737-930`) and
+  `LevelSceneEnemyVisuals.cs` (`AddCellEventNode` `:228-233`, `AdvanceEnemyMuzzleEffects` `:213-214`)
+  do not keep placement row `base+0x18`. `OnCellEventNode`
+  (`src/FutureCop.View/LevelWeapons.cs:894`) only receives player weapon `SpawnCellEvent` columns
+  (`0xAA` and `0xAF`, both `+0x52 = 0x01C2`); no port path spawns row 1 with column `0x6B` or `0x43`.
+- `EnemySpawnTable.ScanBankRecords` (`src/FutureCop.Game/EnemySpawnTable.cs:72-93`) matches the
+  `tACT` scan used by the census above.
 
-### Reachability: negative, per row-1 spawn site
+### Covering tests (base `57aec567`)
+
+The todo text does not name test classes directly. Filtered runs in `tests/FutureCop.Assets.Tests`
+covering the ground-marker, cell-event, dome-muzzle, and radial-contact-damage paths at base
+`57aec567` (with `FC_REQUIRE_RETAIL=1`, `FC_RETAIL_DISC="$PWD/build/disc/files"`,
+`FUTURECOP_SLUS="$PWD/build/disc/files/SLUS_007.39"`):
+
+- `CellEventConsumptionTests`: exit `0` — Failed `0`, Passed `9`, Skipped `0` (Total `9`)
+- `RadialContactDamageTests`: exit `0` — Failed `0`, Passed `11`, Skipped `0` (Total `11`)
+- `RadialContactDamageGoldenTests`: exit `0` — Failed `0`, Passed `58`, Skipped `0` (Total `58`)
+- `MuzzleEffectGeometryTests`: exit `0` — Failed `0`, Passed `8`, Skipped `0` (Total `8`)
+- `DomePatchShadedDrawTests`: exit `0` — Failed `0`, Passed `1`, Skipped `0` (Total `1`)
+
+### Reachability: negative, per row-1 spawn site (verified against evidence repo at `57aec567`)
 
 The flagged records live only in bank 1, so a producer must spawn **row 1** with column `0x6B` or
 `0x43`. Every `gSpawnTypeAtOwner` call site with a row-1 argument, and its measured column source:
@@ -126,12 +152,14 @@ needed.
 
 ## Open
 
-- At base `4288017`, the cone branch (`gDrawGroundMarker.c:95-107`) and the
-  `gBuildNodePlacement.c:283-303` placement-row `base+0x18` stay unported: no shipped producer
-  reaches them, so a ported branch would be dead code with no production-path test. No code change is
-  made. If a later mode (e.g. a debug or in-game playtest shortcut that spawns column `0x6B` of bank
-  1) is exposed, the branch and the axis row become testable.
+- At base `57aec567601781c6632155bc98def38c4e918e5c`, the cone branch (`gDrawGroundMarker.c:95-107`)
+  and the `gBuildNodePlacement.c:283-303` placement-row `base+0x18` stay unported: no shipped
+  producer reaches them, so a ported branch would be dead code with no production-path test. No code
+  change is made. If a later mode (e.g. a debug or in-game playtest shortcut that spawns column
+  `0x6B` of bank 1) is exposed, the branch and the axis row become testable.
 - Not pinned: `gRemoveExpiredDebrisNodes.c:119` spawns a row-1 node from `owner->unk64` (a generic
   owner effect column) when `(owner->unk10 >> 1) & 1` is set. The port has no debris-field path, and
   no shipped owner record exposes `0x6B`/`0x43` through that byte, but this lane is data-driven and
   would need its own census if the debris path is ever ported.
+- Kai playtest / audible-visual verification: not applicable while settled as dead code (no shipped
+  trigger and no code change made).
