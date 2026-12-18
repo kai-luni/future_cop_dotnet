@@ -1,21 +1,41 @@
 ## Status
 
-KEEP OPEN — the port already matches retail for all 20 shipped heavy-unit records. The
-only Acceptance bullet that stays unproven is the retail-data playtest, which no test can
-supply, and the report's mission and bank are still unknown.
+KEEP OPEN — re-verification at base `b4207f1a9496e15ad40f157aca92b670111e00ef`
+confirms the delivered data and exercised P1 purchase paths, not a visual playtest or
+all possible behavior. The original report's mission and bank remain unknown.
 
-This round verified the earlier `94a8cfe` WIP (an unverified, rate-limited copy), extended
-the coverage to every shipped mission, and changed no production code: `src/` is
-byte-identical to the base (`PurchasePadSystem.cs` 1292e9d6…, `CsacUnitSpawner.cs`
-c1f82042…).
-
-- `HeavyUnitRecordCensusTests` (new, data coverage) pins the pads, slot-0 scripts, unit
-  templates and both `Cfun` timers of CONFT, OVMP, HK, SLIM and JOKE from the disc.
-- `HeavyUnitPurchaseEnableTests` now buys the heavy tank and the aircraft through the real
-  frame on every shipped mission — solo frames on CONFT/OVMP/HK, split frames on
-  SLIM/JOKE — instead of CONFT only.
-- Measured with required retail data: Assets 5215 passed / 0 failed / 0 skipped, exit 0;
-  Gpu 144 / 0 / 0, exit 0; `--filter FullyQualifiedName~Heavy` 14 / 0 / 0, exit 0.
+- Required-retail, filtered tests after building the Assets test project (each exit 0;
+  failed / passed / skipped): `HeavyUnitRecordCensusTests` 0 / 1 / 0;
+  `HeavyUnitPurchaseEnableTests` 0 / 7 / 0; `PurchasePathTests` 0 / 44 / 0;
+  `HeavyUnitOtherMapsTests` 0 / 5 / 0. The census covers four records in each of five
+  missions; purchase tests exercise P1 through solo or split frames. These are not a
+  retail-data playtest. Historical full-suite counts were not re-run this round.
+- Witness: replaced the `CommandQueueBurst` arm of `CsacUnitSpawner.ApplyCommand`
+  with `break`, then forced a non-incremental test-project build. The matching
+  `HeavyTankAndAircraft` filter had 5 failed / 0 passed / 0 skipped, exit 1, matching
+  the historical five failures; the whole `HeavyUnitPurchaseEnableTests` class had
+  6 / 1 / 0, exit 1. After restore, touch and forced rebuild, the same filters had
+  0 / 5 / 0 and 0 / 7 / 0 respectively, both exit 0. The five purchase failures
+  reported missing launched units. `CsacUnitSpawner.cs` SHA-256 before / after:
+  `e84662bd7263e7719ddd6cf26ebed614aef5616f8ffd1e2004ed03f14574da76` /
+  `e84662bd7263e7719ddd6cf26ebed614aef5616f8ffd1e2004ed03f14574da76`.
+  The older `c1f82042…` hash claim is stale at this base; the current
+  `PurchasePadSystem.cs` hash is `1292e9d6b17e6c620a6518f54c10396a40712805162ea07b074b093c1a5df902`.
+- Re-pinned port citations: `LevelScene.cs:980` loads the pads (the older `:898`
+  citation is stale); `LevelScene.cs:1763-1781,2133-2152,2187-2227` contains the
+  frame ordering and pad scan (the older `:1540-1557,1931-1961` citation is stale).
+  `PurchasePadSystem.cs:901-917,929-975` consumes pad commands;
+  `CsacUnitSpawner.cs:1367-1403` contains the burst arm. The cited tests exist at
+  `HeavyUnitRecordCensusTests.cs:31,64`, `HeavyUnitPurchaseEnableTests.cs:32,149,301,361`,
+  `PurchasePathTests.cs:18,107` and `HeavyUnitOtherMapsTests.cs:8,18` under
+  `tests/FutureCop.Assets.Tests/`.
+- C citation correction: `gProcessTriggerEntityCommands.c:65-73` includes the bit
+  clear and conditional slot-2 script; the older `:70-79` does not include the clear
+  or its condition. `gInitTriggerAttachmentEntity.c:111-115` shifts only `unk68`;
+  `unk6C` and `unk6E` receive the raw value. The older claim below that all three
+  fields are shifted is inaccurate; `gTestEntityOverlap.c:104-128` scales the
+  latter half-extents by 16 in its broad phase. The port census asserts its three
+  6544-unit extents, not identical C field representations.
 
 ## Problem
 
@@ -168,12 +188,16 @@ then restored byte-identically (`sha256sum` unchanged) and re-run green.
 
 ### Open
 
-- Kai's original report still needs the mission and bank at the refused press. For a
-  replay, also record the player, whether the generators had appeared, and whether a
-  fresh L1 edge was used. Reaching 50 does not open a pad immediately: the Cfun timer
-  must evaluate first and message 6 of the next active frame applies the pair.
-- No test replays a playthrough, so the scene tests do not establish what was visible
-  during the reported playtest. Do not invent a prompt.
-- The new per-mission purchases buy P1's pair. P2's pair is covered only as far as its
-  closed state, its enable gate and its script offsets; a P2 purchase would need a
-  second-player input path and is not claimed here.
+- The retail-data playtest acceptance remains unproven: no captured retail frame or
+  window playtest was observed in this re-verification. The original report still
+  needs the mission and bank at the refused press; a replay should also record the
+  player, whether the generators appeared, and whether a fresh L1 edge was used.
+  Reaching 50 does not immediately open a pad: the Cfun timer must evaluate and the
+  next active message 6 must apply its command.
+- P2's pair is covered only through its closed state, enable gate and script offsets;
+  the tests do not buy the pair through a second-player input path. P1 purchases in
+  scene tests do not establish what was visible or usable during the reported playtest.
+  Do not invent a prompt.
+- The older extent description in Implementation conflates C fields with scaled
+  world-space values; see the Status correction. Exact overlap-boundary parity and
+  any effect on the reported symptom were not established in this docs-only round.

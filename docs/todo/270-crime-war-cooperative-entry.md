@@ -19,20 +19,62 @@ Port the guarded cooperative selector and consume its transition in MenuFlow. Re
 
 ## Status
 
-PARTIAL (`task/1219-270`, extended by `task/1220-270`) - every Acceptance bullet of the handoff is proven by a test on the
-production path, and the two `## Open` items are settled where the C reaches: the hub list selection
-starts the selected Crime War mission through the module loader (the "CW" directory of
-func_800833A8, not the Precinct Assault "PA" one), the hub list body draws the state markers, the level
-badge and the progress bar of func_8007B460, and the progress window growth of func_800782EC is
-reachable from a started Crime War mission. `task/1220-270` adds the two-player *frame*: a started
-cooperative mission renders both split sub-screens by the player-count rule of
-`gRunScreenModule.c:80`, and its `+0x5C == 0` mode word only drops the Precinct Assault score block
-(`gDrawInGameHud.c:213`). `task/1221-270` closes the front-end movie item: the pending clip
-(`cwrules.wve` of gSelectCrimeWar2P, the `brf*.wve` of a Crime War row) is now played through the
-ported player with gPlayMovieClip's small layout before the transition continues
-(`gUpdateAndDrawFrontEndMenu.c:376-382`), and a clip the disc does not carry fails soft. Still open:
-four Crime War levels whose first walker actor `LevelScene` rejects, and Kai's playtest bullet (see
-`## Open`).
+PARTIAL — re-verified at package base `b4207f1a9496e15ad40f157aca92b670111e00ef` (not a full
+suite or playtest). `SelectCrimeWar2P` resets state and sets transition 4 and the one-shot movie
+(`src/FutureCop.Game/PrecinctAssaultFrontEnd.cs:224-235`; C `gSelectCrimeWar2P.c:44-65`); the live
+menu dispatches it (`tools/FcMainMenu/MenuFlow.cs:312-332`). The tests exercise the selector directly
+and the live handoff, but do not establish every handoff assertion on the live path: transition 4 is
+asserted before dispatch only on a direct selector call, and the confirm tests assert zero menu bytes
+without first making them nonzero. The order of reset before list setup is visible in code, not
+independently observed at the callback by these tests. See `## Open` for these proof gaps.
+
+The selected `m2c` and `m3b` mission paths and progress-window return are exercised through the
+menu (`CrimeWarEntryTests.cs:63-136,192-212`; `MenuFlow.cs:416-424,811-833`). The split-frame tests
+start `m2c` and assert both rendered passes and the HUD score gate
+(`CrimeWarSingleViewFrameTests.cs:86-164`). The pending movie sites call the player before transition
+(`MenuFlow.cs:323,423,621-630`); `FrontEndMovieTests` covers both menu requests and separately decodes
+the shipped rules clip, not a visual playtest. The panel describes sprite IDs in text, not the retail
+sprite layout. In particular the state-marker and level-badge tests are *solo Precinct Assault*
+(`CrimeWarEntryTests.cs:138-182`), not a Crime War visual result.
+
+Filtered Retail-required results at this base (test-project build exit 0, 27 warnings; counts are
+Failed/Passed/Skipped; all test exits 0):
+
+| `FullyQualifiedName~` filter | F / P / S |
+| --- | --- |
+| `HudLiveFeedTests` | 0 / 11 / 0 |
+| `MenuFlowTests` | 0 / 72 / 0 |
+| `PortraitPlaybackTests` | 0 / 8 / 0 |
+| `FrontEndMovieTests` | 0 / 5 / 0 |
+| `CrimeWarEntryTests` | 0 / 6 / 0 |
+| `BootIntroMovieTests` | 0 / 5 / 0 |
+| `CrimeWarSplitFrameTests` | 0 / 2 / 0 |
+
+`CrimeWarSingleViewFrameTests` is a file name, not a class: that exact filter exits 0 with **no
+matching tests**, not a pass. Its class is `CrimeWarSplitFrameTests` at line 18. Each filter used
+`dotnet test tests/FutureCop.Assets.Tests/FutureCop.Assets.Tests.csproj --no-build -m:1 --filter`
+with `FC_REQUIRE_RETAIL=1`, `FC_RETAIL_DISC=$PWD/build/disc/files` and
+`FUTURECOP_SLUS=$PWD/build/disc/files/SLUS_007.39`.
+
+Reproduced the `task/1220-270` split-view witness quoted below: at `MenuFlow.cs:1459`, add
+`&& FrontEnd.Session.Split != 0` to `Level?.SecondPlayer is not null`. After a forced
+`dotnet build tests/FutureCop.Assets.Tests/FutureCop.Assets.Tests.csproj --no-incremental -m:1`
+(exit 0), `FullyQualifiedName~CrimeWarSplitFrameTests` went red, exit 1, 2 failed / 0 passed /
+0 skipped, both on null split-pass assertions. After byte-identical restore, touch and the same forced
+build (exit 0), the filter returned exit 0, 0 failed / 2 passed / 0 skipped. `MenuFlow.cs` SHA-256
+before and after restore: `6e5a87baf76d693aba36572ac30850d8badb0d7f3dffd51ed414144857b4a0eb` /
+`6e5a87baf76d693aba36572ac30850d8badb0d7f3dffd51ed414144857b4a0eb`. The earlier abbreviated
+`20507861…874389` is from the older rework head, not the hash at this base; its red count agrees.
+Other historical mutation and full-suite counts below were not re-run here.
+
+Citation corrections: the old Evidence is a baseline, not this head — `MenuFlow.cs:178-199` no
+longer describes the accept filter (now `:312-318`), `HudLiveFeedTests.cs:194` no longer cites the
+mode (see `:489-509`), and the old no-test-matches grep is stale (`MenuFlowTests.cs:95-190`). The
+Implementation's early “no decoder ported” describes an earlier round; playback now exists. Current C
+`gPlayMovieClip.c` ends at line 60: small geometry is `:47-50`, wide geometry `:51-55`, audio enable
+and overlay/deadline are `:45,57-59`; the older `:52-55`, `:56-60` and `:58-60` citations are stale.
+The old claim that the frame word has only the listed reads omits `gRunSessionFrame.c:198,247,286`;
+see `## Open`.
 
 ## Implementation
 
@@ -254,28 +296,34 @@ Assault split-screen tests (`SplitScreenViewTests`, `SplitScreenFrameDriverTests
 
 ## Open
 
-- The two-player Crime War frame is split, like Precinct Assault (`task/1220-270`, see
-  `## Implementation`): the layout is chosen by the player count (`gRunScreenModule.c:80`,
-  `gRunGameFrameLoop.c:130-134`), so both sub-screens of `gRunSessionFrame.c:236-313` run, while the
-  `+0x5C == 0` mode word keeps only its three frame reads (the both-players pause of `:207,211`, the
-  pause sound of `:327` and the score-block return of `gDrawInGameHud.c:213`). Nothing of the campaign
-  beyond that frame is claimed: objectives, mission flow, `gPlayCrimeWarMissionMovies` and the radar's
-  other-side record of `gDrawRadarMarkers.c:114` (ported in todo 96) stay outside this entry. The
-  frame's per-view text banner (`gRunSessionFrame.c:249-260,286-297`) is not part of the port's scene
-  path.
-- Four of the eight Crime War levels (`m3a`, `ov`, `m1a1`, `m4a1`; measured with `LevelScene` +
-  `EnableMechMovement`) stop on `InvalidDataException: Actor N has no supported WALK spawn record`;
-  `m2c`, `m3b`, `un` and `lax1` start. That is a spawn-table gap of the level loader, not of this
-  entry path (the resolved file is `CW/<name>.MIS` in every case).
-- Kai's playtest bullet of the original Acceptance (a human confirming 2 PLAYER COOPERATIVE in-game)
-  is not a code deliverable and stays unproven here.
+- Handoff proof remains incomplete: exercise transition 4 at live dispatch, the two mode-byte resets
+  from nonzero values, and reset-before-list ordering on the actual path. The existing direct and live
+  assertions described in `## Status` do not independently prove all of those observations.
+- The C's layout evidence remains `gRunScreenModule.c:80` and `gRunGameFrameLoop.c:130-134`;
+  `gRunSessionFrame.c:236-313` has player-pointer guards for the sub-screens, not unconditional region
+  passes. Its `+0x5C` reads are not limited to the previously listed pause and sound gates: `:198`
+  conditions the map-toggle sound, `:207,211` freeze both players, `:247,286` pass the mode comparison
+  to the respective map screens, and `:327` picks the pause-sound owner. Separately,
+  `gDrawInGameHud.c:213` returns before the score block. Whether all these mode-dependent map and
+  sound behaviors match on the live Crime War path is untested by the two split-frame tests; their
+  render-pass result must not be generalized to every frame reader. The demo text banners are at
+  `gRunSessionFrame.c:256-260,293-297` and are not part of the port's scene path.
+- The list-marker and badge checks use solo Precinct Assault, not the cooperative Crime War mode.
+  C `gDrawProfileSlotList.c:164-165,169-180,196-215` and `MenuFlow.cs:1025-1045` distinguish those
+  modes: a cleared marker can appear when the cursor is below progress, while the level badge is
+  gated to mode 1 / one player. The earlier broad claim that the Crime War hub draws all markers and
+  the badge is stale. The text-panel assertions are not a visual sprite-layout test.
+- The prior report says four of eight levels (`m3a`, `ov`, `m1a1`, `m4a1`) fail to start with an
+  unsupported WALK spawn record and `m2c`, `m3b`, `un`, `lax1` start. This re-verification tested
+  `m2c` and `m3b` only; the other six outcomes remain unverified at this base. Objectives, full mission
+  flow, `gPlayCrimeWarMissionMovies` and radar behavior beyond the filtered assertions are not claimed.
+- Kai's human playtest of 2 PLAYER COOPERATIVE remains unproven; no device, window or visual playtest
+  was performed here. No full Retail suite or asset-free CI was run under this filtered-only assignment.
 - Front-end movie playback is wired for the two pending-movie sites of
-  `gUpdateAndDrawFrontEndMenu.c:376-382` only. `gPlayMovieClip`'s remaining callers (the attract loop
-  `:173`, the credits of `gResetProfileListState.c:58`, `gPlayCrimeWarMissionMovies.c:47,55`,
-  `gPlayPrecinctMissionMovies.c:44,52`) and the movie *screens* those functions set up are still
-  unported. Movie audio is not routed on the front-end path yet: the launcher's clock is the host
-  stopwatch, so the clip's audio chunks are counted (`MoviePlaybackResult.AudioChunks`) and not mixed.
-- `gPlayMovieClip`'s audio and timing guard is not ported: `gSetAudioPlaybackEnabled(0/1)`
-  (`gPlayMovieClip.c:45,58`) and the `gIdleDeadline += gFrameTickCounter - start` correction
-  (`:60`, with `gOverlayDelay = -1` at `:59`). Menu music can therefore continue over the clip, and
-  the clip's playback time is not subtracted from any idle deadline (the port has no idle deadline).
+  `gUpdateAndDrawFrontEndMenu.c:376-382` only. Other callers (attract loop `:173`, credits of
+  `gResetProfileListState.c:58`, `gPlayCrimeWarMissionMovies.c:47,55`,
+  `gPlayPrecinctMissionMovies.c:44,52`) and their movie screens remain unported. The launcher counts
+  the front-end clip's audio chunks but does not mix them; it uses the host stopwatch.
+- `gPlayMovieClip` audio and timing guards remain unported: audio disable/enable is at
+  `gPlayMovieClip.c:45,57`, overlay delay at `:58`, idle-deadline correction at `:59`. Menu music can
+  continue over the clip and the port has no idle deadline from which to subtract playback time.

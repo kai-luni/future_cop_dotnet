@@ -54,17 +54,34 @@ HUD transformation up to the drawn arrow position and compare with retail.
 
 ## Status
 
-Code acceptance met and re-proven at base `2274245` (reproduction documented in Open via
-`c5f4fd3`: retail PCSX-ReARMed CONFT frames 8386/8623 with walker angle, player slot and
-line pixels; chain walk delivered by `090ec57`, the split-frame viewport-offset arm added by
-this task): `RadarHeadingIndicatorTests.ReportedFramesPinTheHeadingLineThroughMenuHudAndPainter`
-pins both reported frames plus heading 341 through `MenuFlow.BuildHud` and the real painter,
-and `RadarHeadingIndicatorTests.SecondPlayersHeadingTickPaintsIntoTheRightSubScreenAtNonCardinalHeadings`
-pins the offset stage through `MenuFlow.BuildHud(1)` and the same painter. Counts at this base:
-`RadarHeadingIndicatorTests` 2/2, `RadarMarkerTests` 27/27 (including
-`RadarMarkerTests.DrawRadarMarkers_SelectsOriginHeadingAndTwoPlayerPartnerBearing`), full
-Assets 4973/0/0, Gpu 144/0/0, all exit 0. Only Kai's personal playtest remains; the retail
-capture of the same frame is the one part of the resolution this workspace cannot produce.
+Code acceptance met and re-proven at base `b4207f1a9496e15ad40f157aca92b670111e00ef`
+(branch `task/1218-34v`; the previous Status cited base `2274245`). The delivered tests
+`RadarHeadingIndicatorTests.ReportedFramesPinTheHeadingLineThroughMenuHudAndPainter` and
+`RadarHeadingIndicatorTests.SecondPlayersHeadingTickPaintsIntoTheRightSubScreenAtNonCardinalHeadings`
+still exist at `tests/FutureCop.Assets.Tests/RadarHeadingIndicatorTests.cs:54,127` and pass at this
+base. Filtered runs re-measured at this base (`dotnet build
+tests/FutureCop.Assets.Tests/FutureCop.Assets.Tests.csproj -m:1`, 0 errors, then
+`dotnet test ... --no-build -m:1 --filter FullyQualifiedName~<class>` with
+`FC_REQUIRE_RETAIL=1`, `FC_RETAIL_DISC=build/disc/files`,
+`FUTURECOP_SLUS=build/disc/files/SLUS_007.39`): `RadarHeadingIndicatorTests` 2 passed / 0 failed /
+0 skipped (exit 0), `RadarMarkerTests` 27/0/0 (exit 0, including
+`RadarMarkerTests.DrawRadarMarkers_SelectsOriginHeadingAndTwoPlayerPartnerBearing`),
+`SplitScreenFrameDriverTests` 4/0/0 (exit 0). The full Assets 4973/0/0 and Gpu 144/0/0 counts
+quoted from base `2274245` were NOT re-run at this base (full-suite runs are out of scope for this
+re-verification) and remain unverified here. Mutation witness re-produced at this base: dropping
+the `-(heading)` sign flip in `RadarMarkers.HeadingLineAngle`
+(`src/FutureCop.View/RadarMarkers.cs:550`) and rebuilding with `--no-incremental` turns
+`RadarHeadingIndicatorTests` RED 0 passed / 2 failed (exit 1), both tests failing with
+`Expected: -2112, Actual: -1984` at heading 64 — exactly the arm and red count the Implementation
+section quotes. The file was restored byte-identically (sha256
+`314bf46e4c88cf56f0d408cc62396dba07536724706768f337e011d8bd55e3e6` before and after the mutation),
+then touched, rebuilt `--no-incremental` and re-run GREEN (2/2, 27/27, 4/4, all exit 0).
+Citation re-pin at this base: `MenuFlow.BuildHud` lives at `tools/FcMainMenu/MenuFlow.cs:1326` and
+the `InGameHud.Markers(HudGameBlock, ...)` overload at `src/FutureCop.View/InGameHud.cs:319-333`;
+the Parity-audit cites `MenuFlow.cs:672-697` and `InGameHud.cs:283-297` are stale at this base
+(those lines now hold unrelated code) — the older line numbers were stale, the symbols survive at
+the re-pinned locations. Only Kai's personal playtest remains; the retail capture of the same
+frame is the one part of the resolution this workspace cannot produce.
 
 In-game checklist (`tools/FcMainMenu`, retail disc, 1 PLAYER CONFT):
 
@@ -141,16 +158,27 @@ In-game checklist (`tools/FcMainMenu`, retail disc, 1 PLAYER CONFT):
   occupies `x=10..16, y=44`; the port's production radar drawer emits `(16,44) -> (10,44)` with
   those inputs. At frame 8623, heading 64 and X/Z `(586964, 793399)`, both move to `y=46`.
   These checks match the radar origin, distance from the centre, and rotation for both poses.
+  **Untested at this base:** these PCSX-ReARMed captures date from the earlier verification
+  (base `2274245`, via `c5f4fd3`); no emulator run was made in this re-verification session, so
+  they are carried over, not re-measured at `b4207f1a`.
 - Original `gRunSoloSessionFrame.c:183,198,206` ticks the player before emitting the HUD and
-  submitting the frame. The port also advances simulation before rendering (`FcMainMenu/Program.cs:63,534`).
-  The original flips its display on VBlank after GPU completion (`gFrameCallback.c:61-68`);
-  this can pair a displayed earlier heading with newer RAM. Turn samples match nearby headings,
-  but do not pin the exact scanout frame. They do not establish a rotation, distance, or update-order bug.
+  submitting the frame. The port also advances simulation before rendering
+  (`tools/FcMainMenu/Program.cs:101` `flow.Advance(...)` before `window.DrawScene(flow)` at :112;
+  the older cite `FcMainMenu/Program.cs:63,534` is stale at this base — those lines now hold
+  unrelated code). The original flips its display on VBlank after GPU completion
+  (`gFrameCallback.c:61-68`); this can pair a displayed earlier heading with newer RAM. Turn
+  samples match nearby headings, but do not pin the exact scanout frame. They do not establish a
+  rotation, distance, or update-order bug.
 - The separate red centre marker differs from the white/grey line. The original playtest did not
   specify a reproducible position or indicate which marker was mistaken for the white arrow.
-- **What this workspace can and cannot prove.** Satisfiable here, and proven: origin, endpoints,
-  viewport offset and final pixels of the heading line for the reported poses (solo) and for the
-  split-frame offset (side 1), plus that the regressions catch a wrong rotation, a wrong offset
-  and a wrong side. Not satisfiable here: the live retail capture of the same frame (emulator
-  window, RAM read and screenshot pipeline) and the identification of the white mark in the live
-  picture. Those two stay Kai's window comparison, which is why this todo stays open.
+- **What this workspace can and cannot prove.** Satisfiable here, and re-proven at base
+  `b4207f1a9496e15ad40f157aca92b670111e00ef`: origin, endpoints, viewport offset and final pixels
+  of the heading line for the reported poses (solo) and for the split-frame offset (side 1), plus
+  that the regressions catch a wrong rotation (mutation witness in Status: sign-flip drop RED 0/2
+  with `Expected: -2112, Actual: -1984`, restored byte-identically, sha256
+  `314bf46e4c88cf56f0d408cc62396dba07536724706768f337e011d8bd55e3e6` before/after, re-run green).
+  The wrong-offset and wrong-side mutation arms quoted in Implementation were proven at base
+  `2274245` and were NOT re-run at this base. Not satisfiable here: the live retail capture of
+  the same frame (emulator window, RAM read and screenshot pipeline), the identification of the
+  white mark in the live picture, and Kai's live-window confirmation. Those stay Kai's window
+  comparison, which is why this todo stays open.

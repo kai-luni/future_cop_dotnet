@@ -116,18 +116,32 @@ Port, `src/FutureCop.View/LevelScene.cs:227-234` - the two public listener overr
 
 ## Status
 
-PARTIAL (awaiting human playtest). Task 1 (one yaw per live view) is committed as `dcb3729`,
-followed by the pitched elevation fix (`661b58f`) and shake rework (`68a4869`); Tasks 2–4 are
-delivered in `9be8b91`; and the shipped-retail unreachability of the type-80 camera-override
-producer (`func_80039C58`) and every `gFocusPositions` (`D_8009F9A0`) reader arm is now proven
-against the C/assembly and all 15 shipped `.MIS` archives (see Implementation). The Problem and
-port excerpts above describe the pre-change state.
+PARTIAL (awaiting human playtest). Re-verified production and filtered tests at base
+`b4207f1a9496e15ad40f157aca92b670111e00ef`. `dcb3729`, `661b58f`, `68a4869` and `9be8b91`
+are ancestors. The drawn yaw, shake and focus helper paths remain present; the focus tests set
+focus directly, not through a shipped type-80 producer. The Problem and port excerpts above are
+historical, not current code. Current pins and the outstanding limits are in Open.
 
-Still open and therefore not retired: Kai's window playtest has not happened. On shipped retail
-data, no mission contains a type-80 `tACT` record and no other code path in `SLUS_007.39` writes a
-non-null pointer to `D_8009F9A0`, so no production divergence exists to fix for the type-80 handler
-or the remaining `D_8009F9A0` reader arms (`gCullActiveEntitiesSplit.c:86-88`,
-`gUpdateChaseCamera.c:275-281`, `gRunViewScenePasses.c:80-84`).
+Retail-required (`FC_REQUIRE_RETAIL=1`, `FC_RETAIL_DISC=$PWD/build/disc/files`,
+`FUTURECOP_SLUS=$PWD/build/disc/files/SLUS_007.39`, SDK on PATH):
+`dotnet build tests/FutureCop.Assets.Tests/FutureCop.Assets.Tests.csproj -m:1` exited 0.
+Each row below used `dotnet test tests/FutureCop.Assets.Tests/FutureCop.Assets.Tests.csproj
+--no-build -m:1 --filter FullyQualifiedName~<name>`; counts are Failed/Passed/Skipped.
+
+| Filter | Exit | F/P/S |
+|---|---:|---:|
+| PositionalWorldSoundTests | 0 | 0/16/0 |
+| SplitScreenViewTests | 0 | 0/20/0 |
+| CameraOverrideFocusTests | 0 | 0/3/0 |
+| EnvironmentVectorTests | 0 | 0/50/0 |
+| ChaseCameraShakeRoutingTests | 0 | 0/4/0 |
+| ChaseCameraShakeStreamTests | 0 | 0/4/0 |
+| CameraOverrideRetailCensusTests | 0 | 0/2/0 |
+| UseOrbitYawForTests | 0 | no tests matched |
+
+`UseOrbitYawForTests` is an internal control property, not a test class; its zero-match exit is
+not a pass. `SplitScreenViewTests` exercises it, including the production solo/split yaw test.
+These filtered runs do not replace full Assets/Gpu suites or a visual playtest.
 
 ## Implementation
 
@@ -252,64 +266,61 @@ TRANSPOSE, MULMV, VIEW and XF1D4 rows are not in that .NET class. No hardware cl
 
 ## Open
 
-- **Task 1 delivered** (`dcb3729`), the `+0x64` elevation approximation replaced in `661b58f`
-  and the two remaining shake divergences closed in `68a4869`: decay uses the frame
-  delta the camera update receives (`gUpdateChaseCamera.c:535-540` via
-  `gUpdatePlayerEntity.c:292`) and the `+0x58` term is the second `gVectorMulAdd` world vector
-  (`ShakeAxis58Displacement`) projected like the `+0x64` one. Regression:
-  `IrregularFrameDecaysTheShakeByTheFrameDeltaNotByTheLocomotionSubsteps` and the drawn-shift
-  assertions of `ChaseCameraShakeRoutingTests`/`ChaseCameraShakeStreamTests` (both use the
-  projected pair, not the raw `<< 3` word). Mutations: decay back to the substep ticks -> 4
-  failed (the new test among them); lateral term back to the `Axis58 << 3` Tx shortcut -> 1
-  failed (63 vs 64, the fixed-point rounding difference); both restored byte-identically,
-  `LevelScene.cs` sha256 `6a4b78c1f36e05edb1b8fa82b634e1ed4b7ce8c0f98e922c6ab54a172f0a4b01`,
-  full Assets suite 4991/0/0 exit 0.
-- **Type-80 producer and `D_8009F9A0` readers settled as unreachable on shipped retail (no port
-  change).**
-  - **C / assembly proof (`SLUS_007.39`):**
-    - `gFocusPositions` (`D_8009F9A0`, at `$gp + 0x78C`) is cleared to zero on mission init
-      (`gInitializeMissionModule.c:140`, `asm/us/main.s:25067-25068`) and is written non-null
-      **only** inside `gHandleCameraOverrideMsg` (`func_80039C58`, `gHandleCameraOverrideMsg.c:104`,
-      `asm/us/main.s:49257`; cleared at `:126`/`:130`, `asm/us/main.s:49307,49314`). No other
-      instruction in `asm/us/main.s` writes to `0x78C($gp)` or `D_8009F9A0`.
-    - `func_80039C58` (`D_80039C58`) has **one** address reference in `asm/us/main.s`
-      (`32320-32322`): `gGetEntityHandlerForType` (`func_8002AE54`, `gGetEntityHandlerForType.c:54-55`)
-      under `case 80` (`0x50`).
-    - `gGetEntityHandlerForType` (`func_8002AE54`) has **two** callers in `asm/us/main.s`
-      (`72325` and `94509`): `gLoadActorChunk` (`func_8004D6D4`, `gLoadActorChunk.c:103-105,157`,
-      for `Cact` requests whose `tACT` type is not `0x57..0x63`) and `gRegisterUnitSpawner`
-      (`func_80060E74`, `gRegisterUnitSpawner.c:142-144,157`, for `Csac` requests), both invoked
-      only from `gLoadQueuedAssets.c:191-193,197-199` (`func_80024EC8`) and both taking the dispatch
-      type from the request's `tACT` chunk (`+0x0C` of chunk header). Neither
-      `gSpawnObjectFromTable.c:315-341` (`func_8003E984`), `gParseCsfxChunks.c:68-105`
-      (`func_8003BFD0`), `gSpawnQueuedEntityAndGetId` callers (`func_80031690`, `func_8003A8C0`),
-      nor RPNS scripts can instantiate `func_80039C58` or write a non-null pointer to `D_8009F9A0`.
-  - **Shipped retail disc census (`tests/FutureCop.Assets.Tests/CameraOverrideRetailCensusTests.cs`):**
-    - All 15 `.MIS` files on the retail disc (`CW/FE.MIS`, 9 `CW/*.MIS`, 5 `PA/*.MIS`) carry
-      6,016 `Cact` headers, 1,043 `Csac` headers (paired 1-to-1 with `MissionEntities.Parse`), and
-      10,977 aligned `tACT` (`0x74414354`) chunks total. **Zero** `Cact`, `Csac`, or `tACT` chunks
-      anywhere on the disc have type `80` (shipped `tACT` types are `{1, 5, 6, 8..14, 16, 20,
-      25..38, 67, 86..99}`).
-    - `AllShippedGameplayMissionsLoadWithoutType80SpawnersOrFocusOverride` boots all 14 gameplay
-      `LevelScene` instances with `EnableCsacSpawner = true` and `EnableObjectives()`, confirming
-      all 1,043 registered `Csac` slots resolve without `EntityHandlerKind.CameraOverride` and
-      `CameraOverrideFocus` remains `null`. `EntityTypeDispatch.ResolveHandler(80)` still returns
-      `EntityHandlerKind.CameraOverride` (`gGetEntityHandlerForType.c:54-55`).
-    - Because `D_8009F9A0` is unconditionally `NULL` in every shipped retail mission, the
-      non-null override arms in `gCullActiveEntitiesSplit.c:86-88`, `gUpdateChaseCamera.c:275-281`,
-      and `gRunViewScenePasses.c:80-84` (as well as `gCullActiveEntitiesSolo.c:96-99`,
-      `gStepGameplayFrameTime.c:84-91`, `gRunSoloSessionFrame.c:196-199`,
-      `gPlacePlayerViews.c:95-108`, and `gUpdatePlayerFormAndMotion.c:179,253-261`) are unreachable
-      on shipped retail. No dead type-80 handler or speculative override reader code was added.
-  - **Mutations on `src/FutureCop.Game/MapObjectRegistry.cs` (baseline sha256
-    `050371701b9e47276f3f0d18e9156a3ff3caf34d5348046bf716f4a7e568a06d`, filtered
-    `CameraOverride` 5/0/0 exit 0):**
-    1. `80 => EntityHandlerKind.None`: 1 failed / 4 passed / 0 skipped (exit 1,
-       `AllRetailMissionEntityRequestsResolveWithoutType80`).
-    2. `5 => EntityHandlerKind.CameraOverride`: 2 failed / 3 passed / 0 skipped (exit 1, both
-       `CameraOverrideRetailCensusTests` facts).
-    Restored byte-identically (`050371701b9e47276f3f0d18e9156a3ff3caf34d5348046bf716f4a7e568a06d`),
-    rebuilt 5/0/0 exit 0. Full retail suites: `FutureCop.Assets.Tests` 5179/0/0 exit 0,
-    `FutureCop.Gpu.Tests` 144/0/0 exit 0.
-- **Human playtest:** Kai's interactive window playtest remains open (and custom/non-retail `.MIS`
-  data carrying a type-80 `tACT` is outside the shipped-retail scope).
+- **Delivery at this base.** Current port pins (old Problem/Evidence line numbers describe the
+  pre-change implementation): `src/FutureCop.View/LevelScene.cs:230,237` are the public listener
+  overrides; `:250-286` is the focus helper; `:297-329` resolve the two listeners;
+  `:4291,4305-4306,4319-4336` select drawn yaw and project both shake vectors;
+  `:4346-4349,4421,4553-4569,4583-4587` are solo/split render, per-pass yaw and eye base.
+  `src/FutureCop.Game/ChaseCameraState.cs:121,230-240,438-461,670-672` carries yaw,
+  shake displacement and decay; its yaw assignment is now `:461`, not the historical `:374`.
+  `LevelScene.cs:3709,3719` forwards `frameDelta` to each camera's decay.
+  `src/FutureCop.Game/MapObjectRegistry.cs:197-225` dispatches type 80. The old
+  `LevelScene.cs:3438,3452,3455,3556-3562,1554` citations no longer identify the described
+  pre-change code. `PositionalWorldSoundTests.cs:352` still sets the override.
+- **Tests and limits.** `tests/FutureCop.Assets.Tests/SplitScreenViewTests.cs:42-77` checks
+  fallback and per-record solo/split yaw; `:183-192` uses the orbit control.
+  `CameraOverrideFocusTests.cs:41-53,66-129,137-162,171-201` uses a real spawned unit but
+  calls `SetCameraOverrideFocus` directly, then checks both listeners, eye, mixer, override and
+  transitions. It is not a production type-80 take/drop test. `ChaseCameraShakeRoutingTests.cs:181`
+  checks irregular frame decay; routing and stream tests check drawn displacement. The census
+  (`CameraOverrideRetailCensusTests.cs:14-31,33-96,99-117`) asserts 15 archives, 6,016 Cact,
+  1,043 Csac, 10,977 aligned tACT chunks and no type 80, and checks 14 scenes at initial load.
+  The seven named classes exist and passed as in Status. `UseOrbitYawForTests` is a property, not
+  a class. The older multi-group, Assets and Gpu counts in Implementation are historical runs,
+  not re-measurements at this base.
+- **Witness M4.** Temporarily removed only the message-2 `0x40` guard at
+  `src/FutureCop.View/LevelScene.cs:273`, changing `if (!release) CameraOverrideFocus = self;`
+  to `CameraOverrideFocus = self;`. After `dotnet build tests/FutureCop.Assets.Tests/FutureCop.Assets.Tests.csproj
+  --no-incremental -m:1 --verbosity quiet` (exit 0), the Status command filtered to
+  `CameraOverrideFocusTests` exited 1, Failed/Passed/Skipped **1/2/0**: the expected
+  `FocusTakesAndDropsFollowTheCameraOverrideMessages` null assertion failed. This reproduces
+  Implementation's one-red M4, not the other mutation claims. After restore, `touch` and the
+  same forced build (exit 0), the same filter exited 0, **0/3/0**. `LevelScene.cs` SHA-256
+  before mutation and after restore, respectively:
+  `77d4e4dcbf9359d675cb56e167135ca29829083fbeef27294af618213197c1a6` /
+  `77d4e4dcbf9359d675cb56e167135ca29829083fbeef27294af618213197c1a6`.
+  The Implementation hashes `180f0852...` and `7a54d4c8...` were for earlier versions,
+  not this base; the former Open hash `6a4b78c1...` is likewise stale at this base.
+  `MapObjectRegistry.cs` now hashes
+  `488a4d9bcd9af2ab28133ba7b9abb237bc869ed7c8d685b8ae7c0eb7604a7bd6`, not the former
+  Open's historical `05037170...`. Those historical hashes are not restore evidence here.
+- **Retail reachability evidence and caveat.** At PS1 source `76bbd148d7ffcbe195079bd9cd1d5aed738f094f`,
+  `gRunGameFrameLoop.c:151-164` selects the focus/player position and per-view yaw;
+  the player-arm call is at `:164`, not `:163`. `gHandleCameraOverrideMsg.c:104,122-130`
+  retains the take/drop branches; `asm/us/main.s:49252-49257,49302-49314` confirms their
+  flag check and stores. The flag is read from **obj+0xDC** in assembly (`:49252`), not
+  obj+0xE0 as the historical Implementation text says. Mission init clears the pointer
+  (`gInitializeMissionModule.c:140`, `asm/us/main.s:25067-25068`); the named assembly stores
+  and type-80 dispatch/call sites survive (`asm/us/main.s:32320-32322,72325,94509`,
+  `gGetEntityHandlerForType.c:54-55`). The filtered census above re-measures the shipped
+  data negative; the historical broader claim that every possible non-null pointer writer and
+  every reader arm is unreachable was not independently exhaustively re-proven in this pass.
+  `gPrepareAndSubmitFrame.c:161-162` is another focus reader not listed in the old Open.
+  The census checks initial scene loads, not all gameplay frames. The port has no type-80
+  message producer and other focus readers remain unwired (`LevelScene.cs:245-264`); custom
+  type-80 data is outside the shipped-retail scope. Do not infer full production-path coverage
+  from the direct-helper test or a visual result from the port-only digests.
+- **Still open:** Kai's interactive window playtest and a retail shaken-view screen comparison
+  were not performed. Full Retail Assets and Gpu verification on the delivery SHA, plus asset-free
+  CI, remain lead-owned; the assignment prohibited the full asset suite here. Other historical
+  mutation arms were not re-run. No claim of an observed visual result is made.
