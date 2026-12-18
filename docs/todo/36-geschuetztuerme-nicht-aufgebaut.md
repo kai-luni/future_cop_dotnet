@@ -86,113 +86,45 @@ pass (`gProcessDeferredEntityUpdates.c:54-60`, `gEntityBaseHandler.c:88-89`).
 
 ## Status
 
-Code acceptance met (`InitialSceneSpawnsTheSixteenRetailGunRecords`, `860bd6f`, pins the sixteen
-retail gun records and the two positions the earlier count of 14 omitted;
-`LethalPlayerFireRetiresGunAndShellAndRebuildsAfterThePausedTimer` and
-`PurchaseInputOnTheConftSignEnablesTheRecord85TurretAndItRebuilds` pin the retirement, the slot
-release and the replacement on the timer wrap of `gUpdateRegisteredSpawners.c:70-75`; the first goes
-red when record 14 is suppressed in the production `TrySpawn`, the latter two when the retirement
-decrement of `gRecordSpawnedUnitRetirement` is removed); only Kai's personal playtest remains.
+Re-verified at package base `b4207f1a9496e15ad40f157aca92b670111e00ef` (2026-12-18, docs-only verification, no `src/` or `tests/` changes): code acceptance still holds (`InitialSceneSpawnsTheSixteenRetailGunRecords`, commit `860bd6f`, pins the 16 retail gun records and the two positions at `(605680, 761904)` and `(605680, 721456)` omitted by the earlier count of 14; `LethalPlayerFireRetiresGunAndShellAndRebuildsAfterThePausedTimer` and `PurchaseInputOnTheConftSignEnablesTheRecord85TurretAndItRebuilds` pin retirement, slot release, and replacement on the timer wrap of `gUpdateRegisteredSpawners.c:70-76`). Only Kai's personal playtest in the running game remains open.
 
-Re-proved one mutation at a time on base `2274245` (`src/FutureCop.Game/CsacUnitSpawner.cs`,
-sha256 `a99d2d26…93834b` before and after every run): suppressing record 14 in the production
-`TrySpawn` (`e2938aae…b37a74c`) fails `InitialSceneSpawnsTheSixteenRetailGunRecords` (0 passed, 1
-failed); removing the retirement decrement (`03fc19ff…122e3bcf`) fails the lethal-fire and the
-purchase test (3 passed, 2 failed); making the command-0x46 enable path a no-op (`602d1a22…fbbd76a`)
-fails the purchase test (4 passed, 1 failed). After each restore all five `TurretLifecycleTests`
-pass.
+Filtered test runs at base `b4207f1a9496e15ad40f157aca92b670111e00ef` (`FC_REQUIRE_RETAIL=1`, `tests/FutureCop.Assets.Tests/FutureCop.Assets.Tests.csproj` built with `-m:1`, then `dotnet test --no-build -m:1 --filter FullyQualifiedName~<ClassName>`):
 
-Purchase input of record 85 (this round, base `ca2aa8d`): the paused slot holds flags `0x0001` and
-timer 7500 for 2000 frames, and only P2's L1 press on the CONFT sign Cact 152 makes the record-85
-turret appear. The chain is measured, not inferred: the sign's pool block 0x147 (pad 152 slot 0)
-sends `gSendCommandByTag(149, 0x7A, 1)` (`gInterpretEntityScript.c:379-384`), message 6 of pad 149
-consumes the pair (`gProcessTriggerEntityCommands.c:65-78`), clears its `tACT +0x28` bit 0x10 and
-runs its slot-2 block 0x172, which hands 0x7A to pad 153, whose slot-2 block 0x1B2 - the shared tail
-of pad 149's slot-0 block 0x197 - runs `gApplySpawnerCommandById(85, 0x46, 1)`
-(`gInterpretEntityScript.c:395-397`, `gApplyRegisteredSpawnerCommand.c:47-56`). The pause bit and
-the timer are cleared, the next drain of `gUpdateRegisteredSpawners.c:70-76` spawns the unit in mode
-1 at the authored pose, and the test then pins the deferred death of gun and shell, the draw drop of
-exactly this unit's two `QueueModel` submissions, and the replacement on the timer wrap at the same
-pose. The earlier note that "script 1450" carries this command was wrong: 1450 (0x5AA) is pad 215's
-slot-2 block, which enables records 220 and 224; record 85's enable is the 0x1B2/0x197 block above.
+- `TurretDamageTests`: exit 0 — Failed: 0, Passed: 1, Skipped: 0, Total: 1 (`455 ms`)
+- `TurretLifecycleTests`: exit 0 — Failed: 0, Passed: 5, Skipped: 0, Total: 5 (`59 s`)
+- `EntityCommandEntryPassTests`: exit 0 — Failed: 0, Passed: 16, Skipped: 0, Total: 16 (`1 s`)
 
-Mutations of this round, one at a time, each restored byte-identically and re-run green afterwards:
-making the command-0x46 enable path a no-op in `CsacUnitSpawner.ApplyCommand`
-(`CsacUnitSpawner.cs` sha256 `c1f82042…7dfb017b` before and after) fails the purchase-input test
-(4 passed, 1 failed, 696 ms); making the enable arm of `ApplyPadCommand7A` a no-op
-(`PurchasePadSystem.cs` sha256 `1292e9d6…5df902` before and after) fails it (4 passed, 1 failed);
-dropping the `case 0x7A` consumer of `ProcessPadCommands` (`PurchasePadSystem.cs` mutated
-`c2ea4546…b381b5a1`) fails it (4 passed, 1 failed).
+Mutation witness reproduced at base `b4207f1a9496e15ad40f157aca92b670111e00ef` on `src/FutureCop.Game/CsacUnitSpawner.cs`:
 
-The report's grey objects are covered by the *Startup family census* above: no family drawn at
-level load can show a base without its gun, so the visible turret-like objects are retail-correct
-emplacement art (Todo 120) and outposts, and the paused type-8 slots draw nothing by design. What
-stays open is Kai's playtest.
+- Pre-mutation `src/FutureCop.Game/CsacUnitSpawner.cs` sha256: `e84662bd7263e7719ddd6cf26ebed614aef5616f8ffd1e2004ed03f14574da76`. Earlier `Status` hashes for this file (`a99d2d26…93834b` at `2274245` and `c1f82042…7dfb017b` at `ca2aa8d`) are stale at `b4207f1a` (already superseded by `e84662bd…74da76` at `4fd6bf67`). `src/FutureCop.Game/PurchasePadSystem.cs` sha256 is `1292e9d6b17e6c620a6518f54c10396a40712805162ea07b074b093c1a5df902`, matching the `ca2aa8d` hash, though its mutations were not re-run in this pass.
+- Temporary mutation: removing the `TotalSpawned--` decrement loop from `CsacUnitSpawner.RecordSpawnedUnitRetirement` (`src/FutureCop.Game/CsacUnitSpawner.cs:1611-1627`, mutated sha256 `5bf3195228f6c1f7ab7df9168dc4c0b25a9bbb3d8354f2acb50d65f4af54ed53`), rebuilt with `--no-incremental -m:1`, and re-tested on `TurretLifecycleTests`: exit 1 — Failed: 2, Passed: 3, Skipped: 0, Total: 5 (`13 s`). Both `LethalPlayerFireRetiresGunAndShellAndRebuildsAfterThePausedTimer` (`TurretLifecycleTests.cs:67`) and `PurchaseInputOnTheConftSignEnablesTheRecord85TurretAndItRebuilds` (`TurretLifecycleTests.cs:192`) failed with `Assert.Equal` `Expected: 0, Actual: 1` on `slot.TotalSpawned`.
+- Restore and green re-run: restored `src/FutureCop.Game/CsacUnitSpawner.cs` via `git checkout --`, `touch`ed it, rebuilt with `--no-incremental -m:1`, and re-ran `TurretLifecycleTests`: exit 0 — Failed: 0, Passed: 5, Skipped: 0, Total: 5 (`39 s`). Post-restore sha256: `e84662bd7263e7719ddd6cf26ebed614aef5616f8ffd1e2004ed03f14574da76` (byte-identical to pre-mutation).
+- Earlier mutations quoted at prior bases (`2274245` / `ca2aa8d` / `4fd6bf67` — suppressing record 14 in `TrySpawn`, no-op `0x46` in `CsacUnitSpawner.ApplyCommand`, no-op enable arm in `PurchasePadSystem.ApplyPadCommand7A`, dropping `case 0x7A` in `PurchasePadSystem.ProcessPadCommands`) were not re-run at `b4207f1a`.
 
-In the running game (`tools/FcMainMenu`, Precinct Assault, 1 player, Sky Captain):
+Re-pinned citations at `b4207f1a` (replacing stale line numbers in *Parity audit* and *Startup family census* above, whose bodies remain unchanged):
 
-- At mission start, drive past every turret emplacement of the base: each turret that stands in the
-  PS1 original must stand here, base plus gun. A bare grey base is not a retail state at all, at
-  startup or after a kill (*Open*); note it if one appears.
-- Check `(605680, 761904)` and `(605680, 721456)` (CSAC records 14 and 23): both must carry a gun,
-  not a base alone.
-- Shoot one turret until base and gun disappear, then wait its authored respawn delay: it must come
-  back standing at the same pose.
-- For every grey or odd-looking object that stays inert, note map, position and whether it accepts
-  fire: the two objects inspected near spawn so far are type-`0x24` outposts with their linked
-  parts, not this todo's type-8 guns.
+- `src/FutureCop.Game/CsacUnitSpawner.cs`: `ApplyCommand` `:1367-1404` (`CommandSetEnabled` / `0x46` at `:1372-1385`), `Drain` `:1412-1443` (timer gate `:1432`), `TrySpawn` `:1451-1594`, `RecordSpawnedUnitRetirement` `:1611-1627` (re-pins stale `:1404-1409` and `:1250`).
+- `src/FutureCop.Game/PurchasePadSystem.cs`: `ApplyPadCommand7A` `:901-918`, `ProcessPadCommands` `:929-954`.
+- `src/FutureCop.Game/EntityLifecycle.cs`: `BaseHandler` case 4 `:243`, `RetireBase`/`Retire` `:361-391` (re-pins stale `:235` and `:353-382`).
+- `src/FutureCop.View/LevelScene.cs`: `SpawnedCsacUnit` base+gun draw `:5023-5049`, outpost parent+child draw `:4924-4943`, `CactType11Entity` draw `:5092-5100` (re-pins stale `:4319-4337`, `:4219-4240`, `:4365-4376`; `src/FutureCop.View/LevelSceneTerrainSigns.cs:15-39` survives).
+- PS1 C citations in `/home/kai-luni/git/future-cop-lapd-ps1` verified unchanged: `gUpdateRegisteredSpawners.c:70-76`, `gRecordSpawnedUnitRetirement.c:120-126`, `gInterpretEntityScript.c:379-384` and `:395-397`, `gProcessTriggerEntityCommands.c:65-78`, `gApplyRegisteredSpawnerCommand.c:47-56`, `gHandleLinkedPropEntity.c:150-169` and `:171-177`, `gCullActiveEntitiesSolo.c:142`, `gCullActiveEntitiesSplit.c:140`, `gProcessDeferredEntityUpdates.c:54-60`, `gHandleType11EntityMessages.c:97-98`, `gEntityBaseHandler.c:88-89`, `gRetireEntity.c:59`, `gTestMapZoneTrigger.c:110-113`, `gDispatchQueuedEntityCommands.c:106-110`.
 
-Re-verified at base `4fd6bf67` on 2026-12-16 (independent evidence run, no production change):
-`TurretLifecycleTests` 5 passed, 0 failed, 0 skipped (exit 0), and the three delivering tests of the
-paragraph above - `InitialSceneSpawnsTheSixteenRetailGunRecords`,
-`LethalPlayerFireRetiresGunAndShellAndRebuildsAfterThePausedTimer` and
-`PurchaseInputOnTheConftSignEnablesTheRecord85TurretAndItRebuilds` - 3 passed, 0 failed, 0 skipped
-(exit 0). Two recorded mutations were re-run one at a time on
-`src/FutureCop.Game/CsacUnitSpawner.cs` (sha256 `e84662bd…74da76` before and after both, byte-identical
-restore, rebuild, 5 passed again): suppressing record 14 in the production `TrySpawn` fails
-`InitialSceneSpawnsTheSixteenRetailGunRecords` (1 failed, 4 passed); removing the retirement decrement
-of `RecordSpawnedUnitRetirement` (`gRecordSpawnedUnitRetirement`) fails the lethal-fire and the
-purchase test (2 failed, 3 passed). Code acceptance still holds at this base; only Kai's personal
-playtest remains.
+Purchase input of record 85 (established at `ca2aa8d`, still pinned by `PurchaseInputOnTheConftSignEnablesTheRecord85TurretAndItRebuilds` at `b4207f1a`): the paused slot holds flags `0x0001` and timer 7500 while inactive, and P2's L1 press on the CONFT sign Cact 152 triggers pool block `0x147`, sending `gSendCommandByTag(149, 0x7A, 1)` (`gInterpretEntityScript.c:379-384`), which pad 149 consumes via message 6 (`gProcessTriggerEntityCommands.c:65-78`) to run its slot-2 block `0x172` -> `0x7A` on pad 153 -> slot-2 block `0x1B2` (shared tail of pad 149's `0x197`) -> `gApplySpawnerCommandById(85, 0x46, 1)` (`gInterpretEntityScript.c:395-397`, `gApplyRegisteredSpawnerCommand.c:47-56`). That clears the pause bit and timer so the next drain spawns the unit at the authored pose; lethal fire retires both gun and shell in one deferred pass and rebuilds on the timer wrap at the same pose. (Earlier note attributing this command to script 1450 was stale: `1450`/`0x5AA` is pad 215's slot-2 block for records 220 and 224.)
+
+Manual playtest items still open for Kai in the running game (`tools/FcMainMenu`, Precinct Assault, 1 player, Sky Captain):
+
+- At mission start, drive past every turret emplacement of the base: each turret that stands in the PS1 original must stand here, base plus gun. A bare grey base is not a retail state at all, at startup or after a kill (*Open*); note it if one appears.
+- Check `(605680, 761904)` and `(605680, 721456)` (CSAC records 14 and 23): both must carry a gun, not a base alone.
+- Shoot one turret until base and gun disappear, then wait its authored respawn delay: it must come back standing at the same pose.
+- For every grey or odd-looking object that stays inert, note map, position and whether it accepts fire: the two objects inspected near spawn so far are type-`0x24` outposts with their linked parts, not this todo's type-8 guns.
 
 ## Open
 
-- `TurretLifecycleTests` covers CONFT record 21 from the real load actions and player fire to
-  removal of the gun and base, release of the slot, and replacement at the authored pose, and its
-  record 85 test enters through the purchase input of the running frame (P2's press on the sign Cact
-  152 -> 0x7A chain -> `gApplySpawnerCommandById(85, 0x46, 1)`), not through an explicit spawner
-  call.
-- The post-kill bare base is not a retail state and not a port deviation. Message 4 does not carry a
-  draw permission: `gHandleLinkedPropEntity.c:171-177` sets only bit 8 on the linked parts, the
-  distance-cull bypass marker the active-list build honours together with its distance test
-  (`gCullActiveEntitiesSolo.c:142`, `gCullActiveEntitiesSplit.c:140`), and leaves their life alone.
-  The lethal hit reaches the base through the life copy of `gHandleLinkedPropEntity.c:150-169`, so
-  both parts are negative and take message 4 in the same deferred pass
-  (`gProcessDeferredEntityUpdates.c:54-60` -> `gHandleType11EntityMessages.c:97-98` ->
-  `gEntityBaseHandler.c:88-89` -> `gRetireEntity.c:59`). The port draws base and gun from one unit
-  (`LevelScene.cs:4319-4337`) and retires that unit (`EntityLifecycle.cs:235`, `:353-382`), which is
-  the same outcome. A base left standing would need a retire of the gun alone, and neither non-lethal
-  path reaches this family in CONFT: the map-zone trigger retires a live non-player target only with
-  node flag 1 (`gTestMapZoneTrigger.c:110-113`) and no loaded CONFT pad carries it, and command 0x3D
-  retires a single entity (`gDispatchQueuedEntityCommands.c:106-110`) only from the slot-2 scripts of
-  sixteen compound trigger attachments (149, 150, 151, 153, 166, 167, 170, 171, 188, 189, 192, 193,
-  210, 211, 214, 215): 36 tagged sends over 18 distinct targets (113, 119, 152, 156, 159, 169, 191,
-  194, 195, 213, 219, 223, 265, 267, 271, 274, 277, 279), sent as `gSendCommandByTag` with the
-  target record as tag (`gInterpretEntityScript.c:379-384`, op 0x38). Records 149 and 150 send to
-  152, records 151 and 153 to 156, 113, 159 and 119 (record 151's four tagged 0x3D commands are
-  exercised in `EntityCommandEntryPassTests`). No target is one of the sixteen standing or sixteen
-  paused type-8 guns of the census above, and pad 152's own slot-2 offset 1807 is the pool's last
-  byte and zero, so it sends nothing; the type-11 emplacement records 245 and 253-255 are not
-  purchase pads and carry no 0x3D script.
-  Nothing to implement here; do not add a persistent base on inference.
-- A replay from the original CONFT loadout shows 16 standing guns at the first sampled live tick
-  (8371), matching records 14, 18–23, 25–31, 36 and 38 in the port's first scene frame with guns.
-  The original frame 8623 also contains all 16; the earlier count of 14 omitted retail gun IDs 81
-  and 83 at `(605680, 761904)` and `(605680, 721456)` respectively (records 14 and 23).
-  `InitialSceneSpawnsTheSixteenRetailGunRecords` pins the set and the two positions; suppressing
-  record 14 in the production `TrySpawn` path in a scratch export fails the record-set assertion.
-- The two inspected objects near spawn are Type `0x24` outposts and their linked parts, not Type 8
-  turrets. No playtest recorded map positions or a matching original frame, so the exact objects of
-  the report still cannot be named; the census above bounds them to the families it lists and shows
-  that none of them can draw a bare base at startup. Rebuild timing is currently evidenced by the C
-  lifecycle comparison and the port test, not by an emulator replay.
+- **Personal playtest / live visual check (untested):** No interactive `tools/FcMainMenu` playtest or visual comparison has been run at `b4207f1a`. Neither the PR #22 nor the PR #45 playtest recorded map positions or a matching PS1 original frame, so the exact reported objects still cannot be named; the two inspected objects near spawn are `Type 0x24` outposts and their linked parts, not `Type 8` turrets, and the *Startup family census* above (from `2274245`) bounds loaded objects to families that cannot draw a bare base at startup.
+- **Emulator replay of rebuild timing (untested):** Rebuild delay and replacement timing are evidenced by the PS1 C lifecycle comparison (`gUpdateRegisteredSpawners.c:70-76`, `gRecordSpawnedUnitRetirement.c:120-126`) and the port's `TurretLifecycleTests`, not by a direct PS1 emulator replay of the death-to-rebuild interval.
+- **Scope covered by automated tests at `b4207f1a`:**
+  - `TurretLifecycleTests` (`TurretLifecycleTests.cs:25-323`) covers the 16 standing retail gun records at startup, CONFT record 21 from real load actions and player fire to removal of gun and base, slot release, and replacement at the authored pose, plus CONFT record 85 via P2's purchase input on sign Cact 152 (`0x7A` chain -> `gApplySpawnerCommandById(85, 0x46, 1)`) through lethal fire, primitive draw drop, and timer-wrap rebuild.
+  - `TurretDamageTests` (`TurretDamageTests.cs:14-58`) covers slot-1 player projectile damage against record 21's standing base hit volume.
+  - `EntityCommandEntryPassTests` (`EntityCommandEntryPassTests.cs:371-418`) covers `gDispatchQueuedEntityCommands` including CONFT Cact 151's slot-2 script and its four tagged `0x3D` retires.
+- **Post-kill bare base (not a deviation; no code work open):** Message 4 does not carry a draw permission (`gHandleLinkedPropEntity.c:171-177` sets only bit 8, the distance-cull bypass marker of `gCullActiveEntitiesSolo.c:142` and `gCullActiveEntitiesSplit.c:140`). A lethal hit copies the gun's negative life onto the base (`gHandleLinkedPropEntity.c:150-169`), so both take message 4 in the same deferred pass (`gProcessDeferredEntityUpdates.c:54-60` -> `gHandleType11EntityMessages.c:97-98` -> `gEntityBaseHandler.c:88-89` -> `gRetireEntity.c:59`). The port draws base and gun from one unit (`src/FutureCop.View/LevelScene.cs:5023-5049`) and retires that unit (`src/FutureCop.Game/EntityLifecycle.cs:243`, `:361-391`). Neither non-lethal retire path (`gTestMapZoneTrigger.c:110-113` node flag 1; command `0x3D` in `gDispatchQueuedEntityCommands.c:106-110` from the 16 compound trigger attachments) targets any standing or paused type-8 gun in CONFT, and pad 152's slot-2 offset 1807 is the pool's final zero byte. Do not add a persistent base on inference.
+- **Startup gun count context:** An earlier replay from the original CONFT loadout at the first sampled live tick (8371) and frame 8623 showed all 16 standing guns (records 14, 18–23, 25–31, 36, 38), correcting the earlier count of 14 that omitted retail gun IDs 81 and 83 at `(605680, 761904)` and `(605680, 721456)` (records 14 and 23); `InitialSceneSpawnsTheSixteenRetailGunRecords` pins this set and both positions in the port.
