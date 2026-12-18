@@ -113,6 +113,53 @@ the enemy unit alike, on the same frame, and the type-11 base mirrors 475
 enemy one. Pinned by `tests/FutureCop.Assets.Tests/PlayerFireOwnTeamTests.cs`
 (`OwnAndEnemyCsacUnitsTakeTheSameDamageFromThePlayersPrimarySlot`).
 
+## Status (2026-12-18)
+
+Re-verified at base `57aec567601781c6632155bc98def38c4e918e5c` (branch `task/1222-267v`,
+package 1222), docs-only: no production or test file changed in the delivery commit. The
+delivery cited below still stands at this base; the conclusion is unchanged - retail has no
+own-team gate on the direct-hit path, so step 2 stays not delivered and only the product
+decision in `## Open` remains.
+
+- **Delivery confirmed.** Both test classes exist in `tests/FutureCop.Assets.Tests`:
+  `PlayerFireOwnTeamTests.cs:27` (`OwnAndEnemyCsacUnitsTakeTheSameDamageFromThePlayersPrimarySlot`
+  at `:36`, `OwnUnitTakesThePlayersRocketBlastDamage` at `:92`) and
+  `PlayerFireOwnEmplacementTests.cs:26` (`OwnCapturedEmplacementTakesThePlayersBulletDamage` at
+  `:35`). The cited production code is present (re-pinned lines below).
+- **Filtered runs, real numbers** (`FC_REQUIRE_RETAIL=1`, disc at `build/disc/files`,
+  `dotnet build ... -m:1` exit 0, then `--no-build -m:1` per class, project
+  `tests/FutureCop.Assets.Tests/FutureCop.Assets.Tests.csproj`):
+  `FullyQualifiedName~PlayerFireOwnTeamTests` exit 0, Failed 0 / Passed 2 / Skipped 0;
+  `FullyQualifiedName~PlayerFireOwnEmplacementTests` exit 0, Failed 0 / Passed 1 / Skipped 0.
+  Both classes live in the Assets test project; no other project was involved. The full suite
+  was not run (orchestrator's job).
+- **Mutation witnessed (the one quoted for `DeliverShotContact`).** `EntityCommandDispatch.TeamOf(entity) == 1`
+  skip inserted at the top of the candidate loop in `LevelScene.DeliverShotContact`
+  (`src/FutureCop.View/LevelScene.cs:3901`, loop at `:3899`), forced `dotnet build ... -m:1 --no-incremental`
+  (exit 0), then the filtered classes: `PlayerFireOwnTeamTests` exit 1, Failed 2 / Passed 0;
+  `PlayerFireOwnEmplacementTests` exit 1, Failed 1 / Passed 0 - 3 failed / 0 passed in total,
+  the red count the todo claims. Failure messages match the quoted shapes: `Expected: Not 500 /
+  Actual: 500` (unit case), `Expected: 50 / Actual: 0` (emplacement case), and the blast test
+  red on its producer side. Restored with `git checkout --`: sha256
+  `77d4e4dcbf9359d675cb56e167135ca29829083fbeef27294af618213197c1a6` before and after (equal),
+  file touched, forced `--no-incremental` rebuild (exit 0), green rerun: TeamTests exit 0,
+  0/2/0; EmplacementTests exit 0, 0/1/0. **Contradicting evidence:** the sha256 quoted at
+  package 1219 (`2956828c...`) is stale - `LevelScene.cs` changed since; the pair above is the
+  measured one at this base. The second quoted mutation (the `RadialContactDamage.Walk` skip)
+  was not re-witnessed at this base; that claim rests on the package-1219 measurement.
+- **Re-pinned citations (Evidence line numbers gone stale at this base).** Message-11 pair
+  delivery is `LevelScene.cs:3917-3918` (was `:3468-3469`); the player source word ORed with
+  `0x8000` is `LevelScene.cs:661-663` (was `:596-598`); the base handler routes 11/14 at
+  `EntityLifecycle.cs:246` with `ApplyBaseDamage` at `:257` (was `:238`, `:249-280`); the
+  proximity team skips are `LevelWeapons.cs:715` (dome loop, C comment `:308`) and
+  `LevelWeapons.cs:1287`/`:1295` (projectile loop, C comments `:170-176`/`:182`) (was `:645`,
+  `:1048`), and `LevelWeapons.cs` now lives in `src/FutureCop.View/`. `RadialContactDamage.Walk`
+  is `src/FutureCop.Game/RadialContactDamage.cs:130`. The C-side citations were not re-read
+  against the evidence repo this pass.
+- **Not re-measured at this base:** the PA `Csac` dispatch-type census (rests on package 1219),
+  the full retail Assets/Gpu suite counts, and Kai's window playtest - no playtest, audible or
+  visual claim is made here.
+
 ## Status
 
 Open by decision, not by omission, but **fully measured** as of package 1219. Step 1 is delivered
@@ -179,10 +226,13 @@ file changed.
 
 ## Open
 
-- The decision on record: keep retail fidelity (current state) or deviate on purpose and make own
-  units immune. A deviation would need a product decision, a `DeliverShotContact` team skip plus a
-  radial-walk skip, and re-baselined `PlayerFireOwnTeamTests` / `PlayerFireOwnEmplacementTests`; it
-  is not a parity fix. This is the only open item and it needs Kai.
-- `gHandleType26Entity.c:170-171` (message 11 answers `unk163`, no damage) is a real port gap for
-  hypothetical type-26 units, but no shipped PA record uses it (census above), and it is class-wide
-  rather than team-based - out of this todo's scope.
+- The decision on record, still open at base `57aec567` (re-verified 2026-12-18, filtered tests
+  green, mutation red/green reproduced): keep retail fidelity (current state) or deviate on
+  purpose and make own units immune. A deviation would need a product decision, a
+  `DeliverShotContact` team skip plus a radial-walk skip, and re-baselined
+  `PlayerFireOwnTeamTests` / `PlayerFireOwnEmplacementTests`; it is not a parity fix. This is
+  the only open item and it needs Kai; no playtest was run at this base.
+- `gHandleType26Entity.c:170-171` (message 11 answers `unk163`, no damage) is a real port gap
+  for hypothetical type-26 units, but no shipped PA record uses it (census measured at package
+  1219, not re-measured at this base), and it is class-wide rather than team-based - out of
+  this todo's scope.
