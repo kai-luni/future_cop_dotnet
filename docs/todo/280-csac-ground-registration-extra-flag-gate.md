@@ -68,22 +68,55 @@ loader), without weakening its assertions.
 
 ## Status
 
-Re-verified at `74b83c25489dd894cfe812e7fabea21aa140a147` with the retail disc. The Assets build
-exited 0. The `FullyQualifiedName~` filters `GroundObjectRegistrationTests`,
-`RailMoverGroundRegistrationTests`, and `GroundObjectQueryTests` exited 0 with Failed/Passed/Skipped
-0/12/0, 0/9/0, and 0/8/0 respectively (29 executions; the first filter includes five shipped tests).
-The formerly failing `SplitScreenViewTests.SoloFrameIsByteIdenticalToTheRecordedBase` is green at
-this head (exit 0, 0/1/0); the older full-suite failure above is historical, not a current open issue.
-The full Assets retail suite at this head exited 0 with Failed/Passed/Skipped 0/5400/0.
+Re-verified at base `57aec567601781c6632155bc98def38c4e918e5c` with the retail disc
+(`FC_REQUIRE_RETAIL=1 FC_RETAIL_DISC="$PWD/build/disc/files" FUTURECOP_SLUS="$PWD/build/disc/files/SLUS_007.39"`).
+`dotnet build tests/FutureCop.Assets.Tests/FutureCop.Assets.Tests.csproj -m:1` exited 0.
+Filtered `--no-build -m:1` runs against `FutureCop.Assets.Tests.csproj`:
+- `FullyQualifiedName~GroundObjectRegistrationTests`: exit 0, Failed/Passed/Skipped `0/12/0` (Total 12).
+- `FullyQualifiedName~RailMoverGroundRegistrationTests`: exit 0, Failed/Passed/Skipped `0/9/0` (Total 9).
+- `FullyQualifiedName~RailMoverGroundRegistrationTests.NoShippedClassFiveRecordCarriesFlag4000`:
+  exit 0, Failed/Passed/Skipped `0/1/0` (Total 1).
+- `FullyQualifiedName~GroundObjectQueryTests`: exit 0, Failed/Passed/Skipped `0/8/0` (Total 8).
+- `FullyQualifiedName~SplitScreenViewTests`: exit 0, Failed/Passed/Skipped `0/20/0` (Total 20), and
+  `FullyQualifiedName~SplitScreenViewTests.SoloFrameIsByteIdenticalToTheRecordedBase`: exit 0,
+  Failed/Passed/Skipped `0/1/0` (Total 1).
 
-The retail-required census command above exited 0 with Failed/Passed/Skipped 0/1/0: no class-5
-record has `0x4000` at record flags `+0x14`; the single Csac rail-flag hit at `+0x34` is
-`CW/OV.MIS` type 28 id 455. Restoring the record-flag arm as a mutation and rebuilding made the
-`GroundObjectRegistrationTests` filter fail (exit 1, 1/11/0), specifically the record-flag-only
-regression. The original source was restored byte-identically (SHA-256
-`e84662bd7263e7719ddd6cf26ebed614aef5616f8ffd1e2004ed03f14574da76` before and after); after
-rebuilding, the filter was green again (exit 0, 0/12/0).
+Citations at `57aec567601781c6632155bc98def38c4e918e5c`:
+- `src/FutureCop.Game/CsacUnitSpawner.cs:189` (`Flags = record.Flags & 0xFFBFFFFFu;`),
+  `:215-222` (type-20 rail mover initialization), and `:1545-1555` (rail-only `0x4000` gate at `:1553`)
+  survive at the cited lines.
+- `tests/FutureCop.Assets.Tests/GroundObjectRegistrationTests.cs`: `SpawnRail` is at `:93-106`
+  (re-pinned from `:93-105`), `RailMoverRecordFlag4000WithoutRailFlag_DoesNotRegister` is at `:180-191`.
+- `tests/FutureCop.Assets.Tests/RailMoverGroundRegistrationTests.cs`: class at `:21`,
+  `NoShippedClassFiveRecordCarriesFlag4000` at `:333-383`.
+- `tests/FutureCop.Assets.Tests/GroundObjectQueryTests.cs:8` and
+  `tests/FutureCop.Assets.Tests/SplitScreenViewTests.cs:413` survive.
+- In `/home/kai-luni/git/future-cop-lapd-ps1`: `gInitRailMoverEntity.c:124-126`,
+  `asm/us/main.s:46711-46717`, and `gSetupMountedTurretCarrier.c:68-73` match; the earlier filenames
+  `800378BC.c:104` and `80050E0C.c:234` are re-pinned to `gInitRailMoverEntity.c:104` and
+  `gInitRailSegment.c:234`.
+
+Witness mutation: restoring `(unit.Flags & 0x4000) != 0 ||` at
+`src/FutureCop.Game/CsacUnitSpawner.cs:1553` and forcing
+`dotnet build tests/FutureCop.Assets.Tests/FutureCop.Assets.Tests.csproj -m:1 --no-incremental --no-restore`
+turned `GroundObjectRegistrationTests` red (exit 1, Failed/Passed/Skipped `1/11/0`;
+`RailMoverRecordFlag4000WithoutRailFlag_DoesNotRegister` failed at line 190). Restoring
+`src/FutureCop.Game/CsacUnitSpawner.cs` byte-identically (SHA-256 pre/post pair
+`e84662bd7263e7719ddd6cf26ebed614aef5616f8ffd1e2004ed03f14574da76` /
+`e84662bd7263e7719ddd6cf26ebed614aef5616f8ffd1e2004ed03f14574da76`), touching the file, and
+rebuilding with `--no-incremental --no-restore` returned `GroundObjectRegistrationTests` to green
+(exit 0, Failed/Passed/Skipped `0/12/0`).
+
+Unverified at `57aec567601781c6632155bc98def38c4e918e5c`: the full `FutureCop.Assets.Tests` suite
+(previously `0/5400/0` at `74b83c25489dd894cfe812e7fabea21aa140a147`) and `FutureCop.Gpu.Tests`
+(previously `0/144/0` in the `0619b557` run) were not re-run here.
 
 ## Open
 
-- Kai's personal playtest remains outstanding; no playtest verdict is claimed.
+- Kai's personal playtest remains outstanding; no playtest, audible, or visual verdict is claimed.
+- Full `FutureCop.Assets.Tests` and `FutureCop.Gpu.Tests` suites were not re-run at base
+  `57aec567601781c6632155bc98def38c4e918e5c` (delegated to orchestrator).
+- Synthetic coverage note: on shipped retail data only `CW/OV.MIS` Csac type 28 id 455 carries
+  `0x4000` at `+0x34` (zero Csac records carry `0x4000` at `+0x14`), so type 5/20/26 Csac `+0x34`
+  ground registration is verified only against synthetic records in `GroundObjectRegistrationTests`
+  and `RailMoverGroundRegistrationTests`.
