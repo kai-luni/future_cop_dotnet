@@ -116,6 +116,45 @@ Ported the missing `gInitObjectFromDef` (`8002C584.c:357-405`), `gTryCaptureObje
        `e85f856b54d2370a5e735c16aaf26675865456c936cc85d446055b0520b7cbf3`), rebuilt without
        `--no-build`: **0 failed / 58 passed / 0 skipped** (exit 0).
 
+## Status (2026-12-18)
+
+Docs-only re-verification at base `57aec567601781c6632155bc98def38c4e918e5c` (branch
+`task/1222-273v`). Delivery confirmed at this base (`git grep`): all cited symbols exist.
+
+- `CaptureObjective.TryCapture` (`src/FutureCop.Game/CaptureObjective.cs:538`/`:546`, slot-filter
+  writes at `:578-579`), `ArmAttack` (`:457`), `HandleMessage` case 6 -> `StepPropTick` (`:673`,
+  `:682`); `LevelScenePlayerCapture.AdvancePlayerCapture`
+  (`src/FutureCop.View/LevelScenePlayerCapture.cs:22`); `LevelSceneArmy.EnableArmyAttackWorld`
+  (`:55`), `SyncArmyObjectives` (`:115`), `ArmySlotPartVertex` (`:140`) in
+  `src/FutureCop.View/LevelSceneArmy.cs`.
+- Test classes `ConftPlayerCaptureTests` (`tests/FutureCop.Assets.Tests/ConftPlayerCaptureTests.cs:9`)
+  and `CaptureObjectiveTests` (`tests/FutureCop.Assets.Tests/CaptureObjectiveTests.cs:13`), with all
+  five cited test methods present.
+- Re-pinned stale citation: Evidence cites `CaptureObjective.TryCapture` at
+  `CaptureObjective.cs:363-395`; at this base it lives at `:538-579` (writes `:578-579`) and
+  `ArmAttack` at `:457`. `LevelScenePlayerCapture.cs:22-44` is still accurate.
+
+Measured filtered runs (retail env `FC_REQUIRE_RETAIL=1`, disc at `build/disc/files`):
+
+- `dotnet build tests/FutureCop.Assets.Tests/FutureCop.Assets.Tests.csproj -m:1`: exit 0, 0 errors.
+- `--filter "FullyQualifiedName~ConftPlayerCaptureTests"`: exit 0, Failed 0 / Passed 12 / Skipped 0.
+- `--filter "FullyQualifiedName~CaptureObjectiveTests"`: exit 0, Failed 0 / Passed 46 / Skipped 0.
+
+Witness mutation (the one quoted in Implementation: disabling the `Slot.TargetClass06 = 4` /
+`Slot.Value08 = OpposingTeam` writes in `TryCapture`, `CaptureObjective.cs:578-579`):
+
+- Forced `dotnet build ... -m:1 --no-incremental`: exit 0; combined filter
+  `ConftPlayerCaptureTests|CaptureObjectiveTests`: **Failed 4 / Passed 54 / Skipped 0, exit 1** -
+  reproduces the claimed red count exactly.
+- Restored via `git checkout --`; sha256 before/after both
+  `e85f856b54d2370a5e735c16aaf26675865456c936cc85d446055b0520b7cbf3` (equal); `touch` plus forced
+  `--no-incremental` rebuild exit 0; combined filtered rerun: **Failed 0 / Passed 58 / Skipped 0,
+  exit 0**. `src/` and `tests/` byte-identical to base at commit time.
+
+No contradicting evidence: every count measured here matches the older claims. The older Status
+line "targeted outpost/capture filter: 98 passed" was not re-measured in this pass (only the
+filtered classes the todo names were run).
+
 ## Status
 
 Code and production-path regressions implemented on branch `task/1219-273`; kept open for Kai's
@@ -129,5 +168,10 @@ in-game playtest verification.
 
 ## Open
 
-- Kai's in-game playtest re-test: verify in Precinct Assault that taking over a neutral turret now
-  causes it to turn and shoot at opposing-team units (while uncaptured neutral turrets remain inert).
+- Kai's in-game playtest re-test (not observed in this re-verification): verify in Precinct
+  Assault that taking over a neutral turret now causes it to turn and shoot at opposing-team
+  units (while uncaptured neutral turrets remain inert).
+- Acceptance item "the full retail Assets and Gpu suites pass" remains unverified here: this pass
+  ran the filtered classes the todo names only, per the orchestrator's split; the full suites
+  were not run.
+- No audible or visual in-game claim is made; none was observed.
