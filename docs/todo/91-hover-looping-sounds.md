@@ -38,25 +38,66 @@ the hover state; the port computes the loop id and calls a hook nobody listens t
 
 ## Status
 
-**Open; only the audible window check is outstanding.** The code half is re-verified at base
-`a5971b4` (task/1215-91), not merely inherited: the delivery is `95c12ae`, an ancestor of this
-base, and nothing in it was rewritten. `HoverEngineAudioTests` plus the five
-`MechLoopingSoundParityTests` pass 6/6 with `FC_REQUIRE_RETAIL=1` (exit 0). Full retail suite at
-this base: Assets 4947 passed / 0 failed / 0 skipped (exit 0), Gpu 144 passed / 0 / 0 (exit 0).
+**Open; only the audible window check is outstanding.** Re-verified at base
+`b4207f1a9496e15ad40f157aca92b670111e00ef` (branch task/1218-91v): the delivery commit `95c12ae`
+is an ancestor of this base (`git merge-base --is-ancestor 95c12ae HEAD`, exit 0) and every
+production symbol and test class this file names exists. Line citations drifted as the sources
+grew; re-pinned at this base:
 
-The four mutations below were re-applied one at a time at this base, each rebuilt and run against
-the six tests: every one is RED (`Failed: 1, Passed: 5, Total: 6`, exit 1) and the restored file
-is byte-identical to the pre-mutation file (sha256 before -> mutated -> after, prefixes):
+- `MechHover.cs:61` and `MechPlayer.cs:83` call `world.SetLoopingSound` (the older citation
+  `MechHover.cs:62` is stale by one line).
+- `MechWorld.SetLoopingSound` is `src/FutureCop.Game/Mech/MechWorld.cs:142-147`, equal-track
+  compare at `:144` (older `108-123` / `122-126` stale).
+- `LevelScene.EnableMechMovement` (`src/FutureCop.View/LevelScene.cs:447`) calls `AttachWalker`
+  (`:450`); `AttachWalker` is at `:3015`, rejects a non-zero port at `:3018` (older `:2510`
+  stale), stops a replaced walker with `0xFF` at `:3020`, and assigns
+  `LoopingSound = (stream, track) => SfxMixer?.SetEntityLoop(stream, (byte)track)` at `:3037`
+  (older `:2339` stale).
+- `SoundMixer.SetEntityLoop` is `src/FutureCop.Audio/SoundMixer.cs:1058-1098`: equal-track gain
+  update `:1067-1071`, release on track change `:1072`, `0xFF` return `:1074`, voice
+  alloc/start `:1081-1096` (older `902-906` / `907-931` / `909` stale); the weapon-loop expiry
+  is now `:1227-1242` (older `1066-1077` stale).
 
-| Mutation | sha256 before -> mutated -> after | RED |
-| --- | --- | --- |
-| drop `LoopingSound = (stream, track) => SfxMixer?.SetEntityLoop(...)` in `AttachWalker` | LevelScene `c18dbe6a7f080b4e` -> `92e00d5b1cbdd1eb` -> `c18dbe6a7f080b4e` | `ActiveVoiceCount` expected 1, actual 0 |
-| drop the voice start of `SoundMixer.SetEntityLoop` | SoundMixer `b68767b00ef707d3` -> `c8ffda7de7e73c15` -> `b68767b00ef707d3` | `ActiveVoiceCount` expected 1, actual 0 |
-| keep the voice on `0xFF` instead of releasing it | SoundMixer `b68767b00ef707d3` -> `b5ac9510d5e3fe4e` -> `b68767b00ef707d3` | `ActiveVoiceCount` expected 0, actual 1 |
-| time the entity voice like a weapon loop (`TicksRemaining = 30`) | SoundMixer `b68767b00ef707d3` -> `f66bc7da08581a08` -> `b68767b00ef707d3` | `ActiveVoiceCount` expected 1, actual 0 |
+Filtered evidence re-measured at this base with `FC_REQUIRE_RETAIL=1`,
+`FC_RETAIL_DISC=$PWD/build/disc/files` and `FUTURECOP_SLUS=$PWD/build/disc/files/SLUS_007.39`:
+`dotnet build tests/FutureCop.Assets.Tests/FutureCop.Assets.Tests.csproj -m:1` (0 errors,
+exit 0), then per class `dotnet test <csproj> --no-build -m:1 --filter
+FullyQualifiedName~<Class>`:
 
-Each restore was followed by a rebuild and a green 6/6 run (exit 0). The worktree carries no
-mutation residue.
+| Class | Failed | Passed | Skipped | Exit |
+| --- | --- | --- | --- | --- |
+| `HoverEngineAudioTests` | 0 | 1 | 0 | 0 |
+| `MechLoopingSoundParityTests` | 0 | 5 | 0 | 0 |
+| `SoundVoicePoolTests` | 0 | 28 | 0 | 0 |
+
+The hover six (`HoverEngineAudioTests` plus the five `MechLoopingSoundParityTests`) pass 6/6, as
+claimed at `a5971b4`. The full retail suite was NOT run at this base (filtered classes only);
+the `a5971b4` full-suite counts (Assets 4947/0/0, Gpu 144/0/0) are prior-base history, not
+re-measured here.
+
+Mutation witness re-applied at this base (the first of the four mutations quoted at `a5971b4`):
+dropping the `LoopingSound = ...` assignment in `AttachWalker` (`LevelScene.cs:3037`). sha256 of
+`src/FutureCop.View/LevelScene.cs`, before -> mutated -> after restore:
+
+`77d4e4dcbf9359d675cb56e167135ca29829083fbeef27294af618213197c1a6` ->
+`397d39b32e91a0054b3a387448ae30aa893b806e7550d7104e9469c610f64149` ->
+`77d4e4dcbf9359d675cb56e167135ca29829083fbeef27294af618213197c1a6`
+
+(byte-identical restore, proven by the pair above). RED: after a `--no-incremental` rebuild,
+`HoverEngineAudioTests` measured Failed 1 / Passed 0 / Total 1, exit 1 —
+`SceneMixesIdleDriveAndLiftUntilTheWalkerMorphFinishes` fails with
+`Assert.Equal() Failure: Expected: 1, Actual: 0` (the active-voice count), matching the older
+claim. `MechLoopingSoundParityTests` stays green 5/5 under this mutation because it attaches its
+own recorder to `MechWorld.LoopingSound` rather than the scene wiring, so the six tests together
+still measure Failed 1 / Passed 5, as the old table claimed. GREEN after restore: file touched,
+`--no-incremental` rebuild, then `HoverEngineAudioTests` 1/1, `MechLoopingSoundParityTests` 5/5
+and `SoundVoicePoolTests` 28/28, all exit 0. The worktree carries no mutation residue.
+
+The other three mutations quoted at `a5971b4` (voice start dropped, voice kept on `0xFF`,
+weapon-loop timing) were NOT re-applied at this base, and the sha256 prefixes of the old
+`a5971b4` table (LevelScene `c18dbe6a...`, SoundMixer `b68767b0...`) are stale here — the
+sources have changed since (see the re-pinned citations above); the current `LevelScene.cs`
+hash is `77d4e4dc...` as measured above.
 
 In-game checklist (`tools/FcMainMenu` with the retail disc):
 
@@ -127,31 +168,37 @@ Reference paths are in `/home/kai-luni/git/future-cop-lapd-ps1` at `76bbd14`.
 ## Open
 
 Proven by `HoverEngineAudioTests.SceneMixesIdleDriveAndLiftUntilTheWalkerMorphFinishes`
-(CONFT retail mission; skipped without the disc):
+(CONFT retail mission; skipped without the disc), re-run green at base `b4207f1a`
+(1 passed / 0 failed / 0 skipped, exit 0):
 
-- The path is the production one: `LevelScene.EnableMechMovement` -> `AttachWalker` wiring ->
-  `MechHover`/`MechPlayer` -> `MechWorld.SetLoopingSound` -> `SoundMixer.SetEntityLoop`. The
-  test sets `scene.SfxMixer` only, as FcMainMenu does.
+- The path is the production one: `LevelScene.EnableMechMovement` (`LevelScene.cs:447`) ->
+  `AttachWalker` (`:3015`, wiring at `:3037`) -> `MechHover` (`MechHover.cs:61`) / `MechPlayer`
+  (`MechPlayer.cs:83`) -> `MechWorld.SetLoopingSound` (`MechWorld.cs:142-147`) ->
+  `SoundMixer.SetEntityLoop` (`SoundMixer.cs:1058`). The test sets `scene.SfxMixer` only, as
+  FcMainMenu does.
 - Idle (`0x28`), drive (`0x29`) and lift (`0x2A`) each start exactly one looping voice whose
   PCM equals a reference playback of the same sample, keep playing after 31 mixer ticks and
   are not weapon loops. A repeated frame with the same track does not restart the sample.
 - The morph back to walker form (`MechPlayer` sends `0xFF` when the reverse morph finishes)
   removes the voice; the mixer output is silent afterwards.
-- Reverting the `LoopingSound` assignment, removing the voice start, keeping the voice on
-  `0xFF` or timing the voice like a weapon loop each turns these tests RED at base `a5971b4`
-  (table in `## Status`; the fifth mutation of `task/1205b-91`, the same-track gain update, is
-  the one that survives, because `MechWorld.SetLoopingSound` suppresses equal tracks first, as
-  `func_800471C4` does).
-- Retail suite with the disc at base `a5971b4`: Assets 4947 passed / 0 failed / 0 skipped
-  (exit 0), Gpu 144 passed / 0 failed / 0 skipped (exit 0). Without the disc link this test is
-  among the skipped.
+- Mutation witness at this base: dropping the `AttachWalker` `LoopingSound` assignment turns
+  `HoverEngineAudioTests` RED (Failed 1 / Passed 0, exit 1, `Expected: 1, Actual: 0`); the file
+  was restored byte-identically (sha256 pair in `## Status`) and the class is green again after
+  a `--no-incremental` rebuild. The other three mutations quoted at `a5971b4` and the surviving
+  fifth mutation of `task/1205b-91` (the same-track gain update) were NOT re-tested at this
+  base.
+- The full retail suite was not run at this base (filtered classes only); the `a5971b4`
+  full-suite counts are prior-base history. Without the disc link this test is among the
+  skipped.
 - Same-track, replacement and `0xFF` behave as the C does, and the voice is as untimed as
   retail's reserved stream voice; the two bookkeeping differences listed under
-  `## Implementation` are inert on the retail bank layout and are not changed.
+  `## Implementation` are inert on the retail bank layout and are not changed. The line numbers
+  inside `## Evidence` and `## Implementation` still carry the older citations; the re-pinned
+  ones are in `## Status`.
 
 Still needs the window playtest (Kai):
 
 - Audible idle (`0x28`), drive (`0x29`) and lift (`0x2A`) loops and the stop on the reverse
   morph, in the running `tools/FcMainMenu` window. The mixer PCM is proven, not the speaker
   output: `LevelAudio` depends on `pw-play` being installed, and this sandbox has no X11 or
-  PipeWire.
+  PipeWire. No playtest or audible result was observed in this re-verification.
