@@ -6,6 +6,13 @@ namespace FutureCop.Game.Mech;
 public readonly record struct MechMessage(int Code, int Id, int Value, int Kind);
 
 /// <summary>
+/// The entity header words the rival contact reads: obj + 0x08 id (the damage source of
+/// func_80052098:98), obj + 0x1A contact damage and obj + 0x24 flags (the <c>flags &amp; 4</c> skip
+/// of func_8005220C:138).
+/// </summary>
+public readonly record struct MechEntityWords(int Id, int Word1A, int Flags);
+
+/// <summary>
 /// Retail PRNG: func_800197A8 gSeedPrng (LCG func_80019720 fills D_800A0480) and the additive
 /// lagged-Fibonacci draw func_80019668.
 /// </summary>
@@ -62,15 +69,36 @@ public sealed class MechWorld
     public MechWorld(LevelMap map) => Map = map;
 
     public LevelMap Map { get; }
-    /// <summary>D_8009FA0C. Only 1 is supported (2P collision/camera paths are not ported).</summary>
+    /// <summary>
+    /// D_8009FA0C. 1 selects the solo frame, 2 the split frame of gRunSessionFrame. With 2 the
+    /// ticks run the rival branch of func_8005220C (see <see cref="MechContact"/>); the actor
+    /// candidate list D_800A8DC0 stays empty, so only the rival pair can report a contact.
+    /// </summary>
     public int Players { get; set; } = 1;
+
+    /// <summary>
+    /// D_8009FA58[1 - playerIndex]: the other player's body, or null outside a two-player session.
+    /// Bound by the viewer once both players exist; the rival test of func_8005220C uses the
+    /// coord record that body wrote on its own last tick.
+    /// </summary>
+    public Func<MechBody, MechBody?>? Rival { get; set; }
+
+    /// <summary>obj + 0x08/+0x1A/+0x24 of a player entity (<see cref="MechEntityWords"/>).</summary>
+    public Func<MechBody, MechEntityWords>? EntityWords { get; set; }
+
+    /// <summary>func_80058378 gApplyPlayerHitDamage(target, amount, source) of the rival contact.</summary>
+    public Action<MechBody, int, int>? PlayerHit { get; set; }
     /// <summary>gGameSession + 0x08 / + 0x98 per player side (fall-damage divisor, attribute-1 rescue).</summary>
     public int[] SessionMode { get; } = new int[2];
     /// <summary>D_8009FA8C per player side.</summary>
     public bool[] Invulnerable { get; } = new bool[2];
     /// <summary>Pads by port (func_8001E7B8 input).</summary>
     public AnalogPad[] Pads { get; } = { AnalogPad.Centred, AnalogPad.Centred };
-    public RetailRandom Random { get; } = new();
+    /// <summary>
+    /// The mission's primary stream func_80019668. A level hands its one per-level generator here
+    /// (todo 246); a standalone world keeps its own default-seeded instance.
+    /// </summary>
+    public RetailRandom Random { get; set; } = new();
     /// <summary>
     /// The value func_800549F0 holds in $s1 (its entity pointer). func_80067914 reads it as an
     /// uninitialised best distance when the ceiling ray crosses several straight walls in one
@@ -92,8 +120,14 @@ public sealed class MechWorld
     /// </summary>
     public Func<Vec3, GroundObjectHit?>? GroundObjects { get; set; }
 
-    /// <summary>func_80046C84(id, unit): non-positional sound effect (0x2A = transformation refused).</summary>
-    public Action<int>? Sound { get; set; }
+    /// <summary>
+    /// func_80046C84(id, unit): non-positional sound effect (0x2A = transformation refused). The
+    /// emitting body is the effect's owner (gUpdatePlayerFormAndMotion.c:182 passes <c>obj</c>), and
+    /// this world is shared by both players of a split session, so the hook carries it instead of
+    /// letting the sink assume the first one; the owner's +0xC1 byte decides the origin pan
+    /// (func_800458E8, gComputeSpatialSoundAttenuation.c:69-87).
+    /// </summary>
+    public Action<MechBody, int>? Sound { get; set; }
 
     /// <summary>D_800A1810[stream].track, the looping sound bound to each stream (func_800471C4).</summary>
     public int[] LoopingTracks { get; } = new int[2];

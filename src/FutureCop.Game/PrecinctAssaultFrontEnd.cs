@@ -5,6 +5,7 @@ public static class PrecinctAssaultMenus
 {
     public const uint MainMenu = 0x800A3808;          // D_800A3808 gMenuDescriptor
     public const uint PlayerSetup = 0x800A37A8;       // D_800A37A8
+    public const uint PlayerSetup2P = 0x800A37D8;     // D_800A37D8
     public const uint BriefingSkip = 0x800A3688;      // D_800A3688, bypassed by func_8007B004
     public const uint Hub1P = 0x800A38C8;             // D_800A38C8, pushed by func_8007A5F0 (1P split)
     public const uint Hub2PSplit = 0x800A3898;        // D_800A3898, pushed by func_8007A5F0 (2P menu)
@@ -64,6 +65,7 @@ public sealed class PrecinctAssaultFrontEnd
     public byte PrecinctProgress;        // D_8009F459
     public int SelectLock;               // D_800A35CC
     public byte BriefingShown;           // D_8009F3E6 gLayoutPointerFlagA
+    public byte CrimeWarRulesShown;      // D_8009F3E7 gLayoutPointerFlagB
     public int DeferredTransition;       // D_8009F8C8
     public string? PendingMovie;         // D_8009F8C4
     public int PlayerSelection;          // D_8009F8F0
@@ -80,6 +82,12 @@ public sealed class PrecinctAssaultFrontEnd
     public byte ReturnMode;              // D_8009F45A (1 Crime War, 2 Precinct Assault)
     public byte RowClear;                // D_8009FA10
     public int ScreenState;              // D_8009FA00 (5 = leave the front end, start the level)
+    /// <summary>
+    /// D_8009F9A8: the mirror of the state block's unk10 that gGameMain refreshes every frame
+    /// (gGameMain.c:150). It is 0 once the front end is interactive again, which is the value
+    /// gResumeFrontEndForReturnMode.c:67 requires before it grows the progress window.
+    /// </summary>
+    public int PendingScreenState;
     /// <summary>D_8009F924/926/928: loadout row index [column, player].</summary>
     public sbyte[,] LoadoutSelection = new sbyte[3, 2];
     public PrecinctAssaultLoadoutColumn[] LoadoutTable = PrecinctAssaultData.InitialLoadoutTable
@@ -111,6 +119,17 @@ public sealed class PrecinctAssaultFrontEnd
     public MissionRecord SelectedRecord =>
         PrecinctAssaultData.MissionRecords[PrecinctAssaultData.MissionList(ListTable)[SelectedMission]];
     private int SelectedRecordIndex => SelectedRecord.Index;
+
+    /// <summary>
+    /// gCrimeWarProgress[gMissionListMode]: D_8009F458 is an array the list draw
+    /// (gDrawProfileSlotList.c:157,190) and func_800782EC (:70-75) index with D_8009F889, so mode 0
+    /// (Crime War) uses D_8009F458 and mode 1 (Precinct Assault) its neighbour D_8009F459.
+    /// </summary>
+    public byte ListProgress
+    {
+        get => ListMode == 0 ? CrimeWarProgress : PrecinctProgress;
+        set { if (ListMode == 0) CrimeWarProgress = value; else PrecinctProgress = value; }
+    }
 
     /// <summary>func_800776B8 gSetupCrimeWarMissionList.</summary>
     public void SetupCrimeWarMissionList()
@@ -144,6 +163,34 @@ public sealed class PrecinctAssaultFrontEnd
             && RecordState[l[2]] == RecordState[l[1]] && RecordState[l[3]] == RecordState[l[2]] ? 1 : 0);
     }
 
+    /// <summary>
+    /// func_800782EC gResumeFrontEndForReturnMode, Crime War branch (gResumeFrontEndForReturnMode.c:65-83).
+    /// Retail runs it from gSetupFrontEndMenus.c:276 when the front end is set up again, i.e. after a
+    /// mission was left: D_8009F45A == 1 is the Crime War return mode gFinalizeMissionLoadout writes for
+    /// +0x5C == 0 (gFinalizeMissionLoadout.c:70-75). While D_8009F9A8 is 0 (:67) and the cursor stands on
+    /// the row the progress counter has reached (:70), the counter of the active list mode advances and
+    /// the window grows by one row unless that exhausts the list (:71-75). A moved counter raises
+    /// D_8009FA10 (:78-81), the flag that makes the hub clear the row. Return modes 2 and 3 (:84-109)
+    /// activate menu panels the host drives itself, so they are not ported here.
+    /// </summary>
+    public void ResumeFrontEndForReturnMode()
+    {
+        if (ReturnMode != 1) return;
+        if (PendingScreenState == 0)
+        {
+            if (SelectedMission == (sbyte)ListProgress && SelectedMission < (sbyte)ListCount)
+            {
+                ListProgress = (byte)(ListProgress + 1);
+                if ((sbyte)ListProgress < (sbyte)ListCount)
+                {
+                    SelectedMission++;
+                    ListMax++;
+                }
+            }
+        }
+        if (SavedCrimeWarProgress != CrimeWarProgress) RowClear = 1;
+    }
+
     /// <summary>func_8007A4CC gSelectPrecinctAssault1P (main-menu entry 3).</summary>
     public void SelectPrecinctAssault1P(int action)
     {
@@ -167,6 +214,25 @@ public sealed class PrecinctAssaultFrontEnd
         SetupPrecinctAssaultMissionList();
         QueueBriefing();
         SetMenuByte(0x800A368B, 5);
+    }
+
+    /// <summary>D_80012088 (gCwRulesMovieName), queued once by <see cref="SelectCrimeWar2P"/>.</summary>
+    public const string CrimeWarRulesMovieName = "cwrules.wve";
+
+    /// <summary>func_8007A450 gSelectCrimeWar2P (main-menu entry 1): two players, non-split Crime
+    /// War, transition 4 and the one-shot rules movie. Leaves state unchanged for other selectors.</summary>
+    public void SelectCrimeWar2P(int action)
+    {
+        if (action != 3) return;
+        SavedCrimeWarProgress = 0;
+        Session.Players = 2; Session.Split = 0;
+        SetMenuByte(0x800A377D, 0);   // gAudioOptionsMenuMode
+        SetMenuByte(0x800A386D, 0);   // gCrimeWarHubMenuInputMode
+        CrimeWarProgress = 0;
+        SetupCrimeWarMissionList();
+        DeferredTransition = 4;
+        PendingMovie = null;
+        if (CrimeWarRulesShown == 0) { CrimeWarRulesShown = 1; PendingMovie = CrimeWarRulesMovieName; }
     }
 
     private void QueueBriefing()

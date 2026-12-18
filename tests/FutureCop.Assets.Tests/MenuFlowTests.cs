@@ -14,7 +14,8 @@ namespace FutureCop.Assets.Tests;
 /// </summary>
 public class MenuFlowTests
 {
-    private const uint Up = 111, Down = 116, Left = 113, Right = 114, Enter = 36, Escape = 9, Q = 24;
+    private const uint Up = 111, Down = 116, Left = 113, Right = 114, Enter = 36, Escape = 9, Q = 24,
+        Backspace = 22, W = 25, E = 26, R = 27, T = 28, Y = 29, U = 30, I = 31, O = 32;
 
     private static string? FrontEndPath()
     {
@@ -46,11 +47,453 @@ public class MenuFlowTests
     private static MenuFlow NewFlow(string fe, SceneKind kind = SceneKind.Level) =>
         new MenuFlow(fe, kind, TextWriter.Null, TextWriter.Null, enableLevelMovement: true);
 
+    // gHandlePlayerJoinSelection.c:69-99,105-121; ready items are 1 and 4 in
+    // the retail two-player setup table (asm/us/main.s D_8009BB34).
+    [RetailFact]
+    public void CompetitiveSetupRequiresDistinctReadyInputs()
+    {
+        foreach (var (first, second, down, up, player) in new[]
+        {
+            (36u, 43u, 116u, 111u, 0), (43u, 36u, 39u, 25u, 1)
+        })
+        {
+            var flow = NewFlow(FrontEndPath()!);
+            flow.HandleKey(Down); flow.HandleKey(Down); flow.HandleKey(Down);
+            Assert.Equal(4, flow.Menu.SelectedIndex);
+            flow.HandleKey(Enter);
+            Assert.Equal(MenuScreen.Setup, flow.Screen);
+            Assert.Equal(0x800A37D8u, flow.FrontEnd.ActiveMenu);
+            Assert.Contains("P2: WASD/H", flow.Panel((_, fallback) => fallback)!.Hint);
+            int pushes = flow.FrontEnd.PushedMenus.Count;
+            flow.HandleKey(first); flow.HandleKey(first);
+            Assert.Equal(MenuScreen.Setup, flow.Screen);
+            Assert.Equal(1, flow.FrontEnd.Ready[player]);
+            Assert.Equal(0, flow.FrontEnd.Ready[1 - player]);
+            Assert.Equal(110, player == 0 ? flow.FrontEnd.ScaleP1 : flow.FrontEnd.ScaleP2);
+            flow.HandleKey(down);
+            Assert.Equal(0, flow.FrontEnd.Ready[player]);
+            Assert.Equal(100, player == 0 ? flow.FrontEnd.ScaleP1 : flow.FrontEnd.ScaleP2);
+            flow.HandleKey(up); flow.HandleKey(first); flow.HandleKey(second);
+            Assert.Equal(MenuScreen.Hub, flow.Screen);
+            Assert.Equal(PrecinctAssaultMenus.Hub2PSplit, flow.FrontEnd.ActiveMenu);
+            Assert.Equal(pushes + 1, flow.FrontEnd.PushedMenus.Count);
+            Assert.Equal(new[] { 0, 0 }, flow.FrontEnd.Ready);
+            Assert.Equal(100, flow.FrontEnd.ScaleP1);
+            Assert.Equal(100, flow.FrontEnd.ScaleP2);
+        }
+    }
+
+    [RetailFact]
+    public void SoloSetupStillReachesSoloHubOnOneConfirmation()
+    {
+        var flow = NewFlow(FrontEndPath()!);
+        flow.HandleKey(Down); flow.HandleKey(Down); flow.HandleKey(Enter); flow.HandleKey(Enter);
+        Assert.Equal(MenuScreen.Hub, flow.Screen);
+        Assert.Equal(PrecinctAssaultMenus.Hub1P, flow.FrontEnd.ActiveMenu);
+    }
+
+    // gSelectCrimeWar2P.c:44-65, tests/host/leaf_hw_free_a_harness.c:965-1008 (@leaf 8007A450).
+    [Fact]
+    public void NonConfirmSelectorLeavesCrimeWarStateUnchanged()
+    {
+        var fe = new PrecinctAssaultFrontEnd
+        {
+            SavedCrimeWarProgress = 9, CrimeWarProgress = 8, DeferredTransition = 99, PendingMovie = "keep.wve",
+        };
+        fe.Session.Players = 1;
+        fe.Session.Split = 1;
+        fe.SetMenuByte(0x800A377D, 7);   // gAudioOptionsMenuMode
+        fe.SetMenuByte(0x800A386D, 6);   // gCrimeWarHubMenuInputMode
+
+        foreach (int selector in new[] { 0, 1, 2, 4 }) fe.SelectCrimeWar2P(selector);
+
+        Assert.Equal(1, fe.Session.Players);
+        Assert.Equal(1, fe.Session.Split);
+        Assert.Equal(99, fe.DeferredTransition);
+        Assert.Equal("keep.wve", fe.PendingMovie);
+        Assert.Equal(9, fe.SavedCrimeWarProgress);
+        Assert.Equal(8, fe.CrimeWarProgress);
+        Assert.Equal(0, fe.CrimeWarRulesShown);
+        Assert.Equal(7, fe.GetMenuByte(0x800A377D));
+        Assert.Equal(6, fe.GetMenuByte(0x800A386D));
+        Assert.Equal(0u, fe.ListTable);   // func_800776B8 did not run
+    }
+
+    // gSelectCrimeWar2P.c:57-65: players/split and the mode bytes are set, progress is cleared
+    // before func_800776B8 runs, then transition 4 and the one-shot rules movie follow.
+    [Fact]
+    public void ConfirmSelectorDispatchesTransitionFourAndRequestsTheRulesMovieOnce()
+    {
+        var fe = new PrecinctAssaultFrontEnd { SavedCrimeWarProgress = 9, CrimeWarProgress = 8 };
+
+        fe.SelectCrimeWar2P(3);
+
+        Assert.Equal(2, fe.Session.Players);
+        Assert.Equal(0, fe.Session.Split);
+        Assert.Equal(0, fe.GetMenuByte(0x800A377D));
+        Assert.Equal(0, fe.GetMenuByte(0x800A386D));
+        Assert.Equal(0, fe.SavedCrimeWarProgress);
+        Assert.Equal(0, fe.CrimeWarProgress);
+        Assert.Equal(PrecinctAssaultData.CrimeWarMissionListAddress, fe.ListTable);
+        Assert.Equal(8, fe.ListCount);
+        Assert.Equal(0, fe.ListMode);
+        Assert.Equal(0, fe.SelectedMission);
+        Assert.Equal(0, fe.ListMin);
+        Assert.Equal(0, fe.ListMax);
+        Assert.Equal(4, fe.DeferredTransition);
+        Assert.Equal(1, fe.CrimeWarRulesShown);
+        Assert.Equal("cwrules.wve", fe.PendingMovie);
+
+        // Re-entry: the latch is already set, so the pending movie is cleared, not requested again.
+        fe.DeferredTransition = 11;
+        fe.SelectCrimeWar2P(3);
+        Assert.Equal(4, fe.DeferredTransition);
+        Assert.Equal(1, fe.CrimeWarRulesShown);
+        Assert.Null(fe.PendingMovie);
+    }
+
+    // D_8009F3E7 (gLayoutPointerFlagB) is a latch of its own, not D_8009F3E6 (gLayoutPointerFlagA).
+    [Fact]
+    public void CrimeWarRulesLatchIsSeparateFromThePrecinctAssaultBriefingLatch()
+    {
+        var fe = new PrecinctAssaultFrontEnd();
+        fe.SelectPrecinctAssault2P(3);
+        Assert.Equal(PrecinctAssaultData.MultiBrfMovieName, fe.PendingMovie);
+        Assert.Equal(1, fe.BriefingShown);
+        Assert.Equal(0, fe.CrimeWarRulesShown);
+
+        fe.SelectCrimeWar2P(3);
+        Assert.Equal("cwrules.wve", fe.PendingMovie);
+        Assert.Equal(1, fe.CrimeWarRulesShown);
+        Assert.Equal(1, fe.BriefingShown);
+    }
+
+    // gSetupCrimeWarMissionList.c:44-52 keeps the unlock-all override of the progress fields.
+    [Fact]
+    public void UnlockAllFlagOutranksTheCrimeWarProgressReset()
+    {
+        var fe = new PrecinctAssaultFrontEnd { FrontEndListFlag = 1, SavedCrimeWarProgress = 9, CrimeWarProgress = 8 };
+        fe.SelectCrimeWar2P(3);
+        Assert.Equal(7, fe.ListMax);
+        Assert.Equal(8, fe.CrimeWarProgress);
+        Assert.Equal(8, fe.SavedCrimeWarProgress);
+        Assert.Equal(8, fe.ListCount);
+        Assert.Equal(PrecinctAssaultData.CrimeWarMissionListAddress, fe.ListTable);
+        Assert.Equal("cwrules.wve", fe.PendingMovie);
+    }
+
+    /// <summary>
+    /// The enabled "2 PLAYER COOPERATIVE" row reaches the retail cooperative handoff: down once and
+    /// accept in the live menu runs gSelectCrimeWar2P and gUpdateAndDrawFrontEndMenu.c:401-404.
+    /// </summary>
+    [RetailFact]
+    public void CooperativeEntryReachesTwoPlayerCrimeWarSetupFromTheLiveMenu()
+    {
+        using var output = new StringWriter();
+        var flow = new MenuFlow(FrontEndPath()!, SceneKind.Level, output, TextWriter.Null, enableLevelMovement: true);
+        Assert.Equal("2 PLAYER COOPERATIVE", flow.Menu.Entries[1].Text);
+
+        flow.HandleKey(Down);
+        Assert.Equal(1, flow.Menu.SelectedIndex);
+        flow.HandleKey(Enter);
+
+        Assert.Equal(MenuScreen.Setup, flow.Screen);
+        Assert.Equal(2, flow.FrontEnd.Session.Players);
+        Assert.Equal(0, flow.FrontEnd.Session.Split);
+        Assert.Equal(0, flow.FrontEnd.GetMenuByte(0x800A377D));
+        Assert.Equal(0, flow.FrontEnd.GetMenuByte(0x800A386D));
+        Assert.Equal(0, flow.FrontEnd.SavedCrimeWarProgress);
+        Assert.Equal(0, flow.FrontEnd.CrimeWarProgress);
+        Assert.Equal(PrecinctAssaultData.CrimeWarMissionListAddress, flow.FrontEnd.ListTable);
+        Assert.Equal(8, flow.FrontEnd.ListCount);
+        Assert.Equal(0, flow.FrontEnd.ListMode);
+        Assert.Equal(0, flow.FrontEnd.ListMax);
+        Assert.Equal(PrecinctAssaultMenus.PlayerSetup2P, flow.FrontEnd.ActiveMenu);
+        Assert.Equal(2, flow.FrontEnd.GetMenuByte(PrecinctAssaultMenus.PlayerSetup2P + 5));
+        Assert.Equal(0, flow.FrontEnd.DeferredTransition);
+        Assert.Contains("cwrules.wve", output.ToString());
+    }
+
+    [RetailFact]
+    public void CooperativeReEntryDoesNotRequestTheRulesMovieAgain()
+    {
+        using var output = new StringWriter();
+        var flow = new MenuFlow(FrontEndPath()!, SceneKind.Level, output, TextWriter.Null, enableLevelMovement: true);
+        flow.HandleKey(Down); flow.HandleKey(Enter);
+        Assert.Equal(MenuScreen.Setup, flow.Screen);
+        flow.HandleKey(Escape);
+        Assert.Equal(MenuScreen.Main, flow.Screen);
+
+        flow.HandleKey(Enter);
+
+        Assert.Equal(MenuScreen.Setup, flow.Screen);
+        Assert.Equal(1, flow.FrontEnd.CrimeWarRulesShown);
+        Assert.Null(flow.FrontEnd.PendingMovie);
+        Assert.Equal(2, flow.FrontEnd.Session.Players);
+        Assert.Equal(PrecinctAssaultData.CrimeWarMissionListAddress, flow.FrontEnd.ListTable);
+        Assert.Equal(1, output.ToString().Split("cwrules.wve").Length - 1);
+    }
+
+    /// <summary>
+    /// Main menu -> 2 PLAYER COOPERATIVE -> both players ready -> the Crime War hub D_800A3868
+    /// (gHandlePlayerJoinSelection.c:89-94): a non-split session pushes D_800A3868 itself, not the
+    /// Precinct Assault two-player hub D_800A3898. Needs no archive, so the panel checks below run in
+    /// an asset-free checkout as well.
+    /// </summary>
+    private static MenuFlow CooperativeHub(bool unlockAll = false)
+    {
+        var flow = new MenuFlow("/nonexistent/CW/FE.MIS", SceneKind.Level, TextWriter.Null, TextWriter.Null);
+        flow.HandleKey(Down);
+        Assert.Equal(1, flow.Menu.SelectedIndex);
+        // D_8009F3C0 is the unlock-all word the password and profile paths write before they call
+        // func_800776B8; the host raises it here because those two screens are not ported.
+        if (unlockAll) flow.FrontEnd.FrontEndListFlag = 1;
+        flow.HandleKey(Enter);                                 // gSelectCrimeWar2P(3)
+        Assert.Equal(MenuScreen.Setup, flow.Screen);
+        flow.HandleKey(Enter);                                 // P1 ready, item 1 of D_800A37D8
+        flow.HandleKey(43);                                    // P2 ready, item 4 of D_800A37D8
+        Assert.Equal(MenuScreen.Hub, flow.Screen);
+        Assert.Equal(PrecinctAssaultMenus.SetupNoSplit, flow.FrontEnd.ActiveMenu);
+        return flow;
+    }
+
+    /// <summary>
+    /// The list body beside the hub board is the active list table over the retail window, not the
+    /// Precinct Assault table: func_8007B460 walks i = D_8009F881 .. (D_8009F882 - D_8009F881 + 1) - 1
+    /// over D_8009F884 and reads D_8009B4E4[D_8009F884[i]] (gDrawProfileSlotList.c:131-138,217), which
+    /// gSelectCrimeWar2P bound to the eight-entry Crime War table D_8009B724 through func_800776B8
+    /// (gSetupCrimeWarMissionList.c:41-52). A fresh session has one open entry (D_8009F882 = 0), so the
+    /// window is row 0 of that table - record 9, "m2c" - and not the five Precinct Assault names.
+    /// </summary>
+    [Fact]
+    public void CooperativeHubBodyIsTheCrimeWarListOverItsProgressWindow()
+    {
+        var flow = CooperativeHub();
+        Assert.Equal(PrecinctAssaultData.CrimeWarMissionListAddress, flow.FrontEnd.ListTable);
+        Assert.Equal(0, flow.FrontEnd.ListMin);
+        Assert.Equal(0, flow.FrontEnd.ListMax);
+        flow.HandleKey(Enter);                                 // row 0 opens the list (func_8007B854)
+        Assert.Equal(1, flow.FrontEnd.MenuDepth[0]);
+
+        var hub = flow.Panel(Fallback)!;
+        // Row 0 is the cursor row, and a Crime War session draws no state marker and no badge
+        // (gDrawProfileSlotList.c:164,169,196 need D_8009FA94 +0x5C == 1); its bar uses the record's
+        // +0x14 sprite while the row is above the progress counter (:190-194).
+        Assert.Equal(new[] { "> m2c bar 0x24" }, hub.Entries);
+        Assert.Equal(0, hub.Selected);
+    }
+
+    /// <summary>
+    /// The same window with the unlock-all override of func_800776B8 (gSetupCrimeWarMissionList.c:44-45):
+    /// D_8009F882 = 7 opens all eight rows of D_8009B724 in table order, and the cursor of
+    /// func_8007B854 (gHandleProfileListItem.c:234-235) moves the highlight inside that window.
+    /// </summary>
+    [Fact]
+    public void UnlockAllOverrideListsEveryCrimeWarEntryInTableOrder()
+    {
+        var flow = CooperativeHub(unlockAll: true);
+        Assert.Equal(7, flow.FrontEnd.ListMax);
+        flow.HandleKey(Enter);
+
+        var hub = flow.Panel(Fallback)!;
+        Assert.Equal(new[] { "> m2c id 0xc8a bar 0x23", "m3a bar 0x27", "m3b bar 0x39", "ov bar 0x31",
+            "m1a1 bar 0x2b", "un bar 0x37", "lax1 bar 0x33", "m4a1 bar 0x2f" }, hub.Entries);
+
+        flow.HandleKey(Right);
+        Assert.Equal(1, flow.FrontEnd.SelectedMission);
+        hub = flow.Panel(Fallback)!;
+        Assert.Equal(new[] { "m2c bar 0x23", "> m3a id 0xc8a bar 0x27", "m3b bar 0x39", "ov bar 0x31",
+            "m1a1 bar 0x2b", "un bar 0x37", "lax1 bar 0x33", "m4a1 bar 0x2f" }, hub.Entries);
+        Assert.Equal(1, hub.Selected);
+    }
+
+    /// <summary>
+    /// The Crime War hub keeps the six command rows of its own table D_8009BD10
+    /// (gSetupFrontEndMenus.c:180), whose text ids are the six of the one-player table D_8009BE28; the
+    /// four-row table D_8009BDB8 belongs to the split hub D_800A3898 alone (gSetupFrontEndMenus.c:188).
+    /// Row 1 still carries the audio descriptor D_800A3778 at +0x08 (D_8009BD34).
+    /// </summary>
+    [Fact]
+    public void CooperativeHubKeepsTheSixCrimeWarCommandRows()
+    {
+        var flow = CooperativeHub();
+
+        var hub = flow.Panel(Fallback)!;
+        Assert.Equal("Select Zone", hub.Heading);
+        Assert.Equal(new[] { "> Select Zone", "Options", "How To", "Save", "Password", "End" }, hub.Entries);
+        Assert.Equal(0, hub.Selected);
+        Assert.Equal("ENTER: ACTIVATE MAP   ESC: BACK", hub.Hint);
+
+        flow.HandleKey(Down);
+        Assert.Equal(1, flow.HubRow);
+        Assert.Equal("Options", flow.Panel(Fallback)!.Heading);
+        flow.HandleKey(Enter);
+        Assert.Equal(MenuScreen.Audio, flow.Screen);
+    }
+
+    /// <summary>
+    /// The other side of the same keying: the split two-player Precinct Assault hub D_800A3898 is the
+    /// only descriptor registered with four rows (gSetupFrontEndMenus.c:188, table D_8009BDB8), so it
+    /// keeps dropping the save and password rows.
+    /// </summary>
+    [Fact]
+    public void SplitPrecinctAssaultHubKeepsTheFourCommandRows()
+    {
+        var flow = new MenuFlow("/nonexistent/CW/FE.MIS", SceneKind.Level, TextWriter.Null, TextWriter.Null);
+        flow.HandleKey(Down); flow.HandleKey(Down); flow.HandleKey(Down);
+        Assert.Equal(4, flow.Menu.SelectedIndex);
+        flow.HandleKey(Enter);                                 // gSelectPrecinctAssault2P(3)
+        flow.HandleKey(Enter);                                 // P1 ready
+        flow.HandleKey(43);                                    // P2 ready
+        Assert.Equal(MenuScreen.Hub, flow.Screen);
+        Assert.Equal(2, flow.FrontEnd.Session.Players);
+        Assert.Equal(1, flow.FrontEnd.Session.Split);
+        Assert.Equal(PrecinctAssaultMenus.Hub2PSplit, flow.FrontEnd.ActiveMenu);
+
+        Assert.Equal(new[] { "> Select Zone", "Options", "How To", "End" }, flow.Panel(Fallback)!.Entries);
+    }
+
+    // gFinalizeMissionLoadout.c:60-90,92-110; gHandleProfileListItem.c:184-188.
+    [ConftFact]
+    public void CompetitiveLoadoutWaitsForBothPlayersAndCommitsOnce()
+    {
+        foreach (var (first, second, down, up, player) in new[]
+        {
+            (36u, 43u, 116u, 111u, 0), (43u, 36u, 39u, 25u, 1)
+        })
+        {
+            var flow = NewFlow(FrontEndPath()!);
+            flow.HandleKey(Down); flow.HandleKey(Down); flow.HandleKey(Down); flow.HandleKey(Enter);
+            flow.HandleKey(Enter); flow.HandleKey(43);
+            Assert.Equal(MenuScreen.Hub, flow.Screen);
+            Assert.Equal(PrecinctAssaultMenus.Hub2PSplit, flow.FrontEnd.ActiveMenu);
+            flow.HandleKey(Enter); flow.HandleKey(Enter);
+            Assert.Equal(MenuScreen.Loadout, flow.Screen);
+            Assert.Equal("conft", flow.FrontEnd.ModuleName);
+            Assert.Equal(PrecinctAssaultMenus.Loadout2P, flow.FrontEnd.ActiveMenu);
+            int starts = 0;
+            flow.SceneEntered += () => starts++;
+            // Distinct selections are made through each player's real menu controls.
+            for (int p = 0; p < 2; p++)
+            {
+                for (int col = 0; col < 3; col++)
+                {
+                    uint downKey = p == 0 ? 116u : 39u;
+                    uint rightKey = p == 0 ? 114u : 40u;
+                    int shifts = p == 0 ? 1 : 3;
+                    flow.HandleKey(downKey);
+                    for (int n = 0; n < shifts; n++) flow.HandleKey(rightKey);
+                }
+                uint upKey = p == 0 ? 111u : 25u;
+                flow.HandleKey(upKey); flow.HandleKey(upKey); flow.HandleKey(upKey);
+            }
+            var before = flow.FrontEnd.Session.Loadout.ToArray();
+            var expected = new int[6];
+            for (int p = 0; p < 2; p++)
+                for (int col = 0; col < 3; col++)
+                {
+                    var table = flow.FrontEnd.LoadoutTable[col];
+                    int selection = flow.FrontEnd.LoadoutSelection[col, p];
+                    int clamped = (byte)selection > table.Max ? table.Min : selection;
+                    expected[p * 3 + col] = PrecinctAssaultData.LoadoutRowValue(table.Items, clamped);
+                }
+            Assert.NotEqual(before, expected);
+            Assert.Contains("P2: WASD/H", flow.Panel((_, fallback) => fallback)!.Hint);
+            flow.HandleKey(first);
+            Assert.Equal(MenuScreen.Loadout, flow.Screen);
+            flow.HandleKey(first);
+            Assert.Equal(MenuScreen.Loadout, flow.Screen);
+            Assert.Null(flow.Level);
+            Assert.Equal(before, flow.FrontEnd.Session.Loadout);
+            Assert.Equal(0, flow.FrontEnd.ReturnMode);
+            Assert.Equal(1, flow.FrontEnd.Ready[player]);
+            Assert.Equal(110, player == 0 ? flow.FrontEnd.LoadoutScaleP1 : flow.FrontEnd.LoadoutScaleP2);
+            // An unready opponent moving away must not cancel the first player's approval.
+            flow.HandleKey(player == 0 ? 39u : 116u);
+            Assert.Equal(1, flow.FrontEnd.Ready[player]);
+            Assert.Equal(0, flow.FrontEnd.Ready[1 - player]);
+            Assert.Equal(110, player == 0 ? flow.FrontEnd.LoadoutScaleP1 : flow.FrontEnd.LoadoutScaleP2);
+            flow.HandleKey(player == 0 ? 25u : 111u);
+            flow.HandleKey(down);
+            Assert.Equal(0, flow.FrontEnd.Ready[player]);
+            Assert.Equal(0, flow.FrontEnd.Ready[1 - player]);
+            Assert.Equal(100, player == 0 ? flow.FrontEnd.LoadoutScaleP1 : flow.FrontEnd.LoadoutScaleP2);
+            flow.HandleKey(up); flow.HandleKey(first); flow.HandleKey(second);
+            Assert.Equal(MenuScreen.Scene, flow.Screen);
+            Assert.NotNull(flow.Level);
+            Assert.Equal(1, starts);
+            Assert.Equal(2, flow.FrontEnd.ReturnMode);
+            Assert.Equal(expected, flow.FrontEnd.Session.Loadout);
+        }
+    }
+
+    /// <summary>
+    /// docs/todo/12-menue-standardpfad.md: <c>Program.cs:8-9</c> handed the working-directory-relative
+    /// default <c>build/disc/files/CW/FE.MIS</c> to <c>MenuFlow</c> and <c>MenuAudio</c>, while the
+    /// labels already walked up from the program directory. The launcher now asks MenuArchive for the
+    /// path (Program.cs:11). Start from a directory without an archive and pass the program directory
+    /// below it on the same layout as the retail disc: the resolved path must be the disc archive.
+    /// Open gap: with no archive anywhere the launcher still only writes "Menu text unavailable" to
+    /// stderr (MenuLabels.Load) and starts; there is no warning screen yet, that is
+    /// docs/todo/15-fehlende-dateien-melden.md.
+    /// </summary>
+    [RetailFact]
+    public void SceneAndAudioResolveTheArchiveFromTheProgramDirectoryNotTheWorkingDirectory()
+    {
+        string sourceArchive = FrontEndPath()!;
+        string root = Path.Combine(Path.GetTempPath(), "fc-menu-default-" + Guid.NewGuid().ToString("N"));
+        try
+        {
+            // Layout only. The disc is created whether this is green or red, so that a failure comes
+            // from the resolution and not from a missing file.
+            string project = Path.Combine(root, "project");
+            string program = Path.Combine(project, "tools", "FcMainMenu", "bin", "Debug", "net10.0");
+            string launch = Path.Combine(root, "elsewhere");
+            string disc = Path.Combine(project, "build", "disc", "files");
+            Directory.CreateDirectory(program);
+            Directory.CreateDirectory(launch);
+            Directory.CreateDirectory(Path.Combine(disc, "CW"));
+            string archive = Path.Combine(disc, "CW", "FE.MIS");
+            File.Copy(sourceArchive, archive);
+
+            // The working directory the launcher may start in. It resolves to
+            // <launch>/build/disc/files/CW/FE.MIS when the archive path stays relative to it, which
+            // without the program-directory search is exactly what scene and audio used to read.
+            string oldDefault = Path.GetFullPath(MenuArchive.DefaultPath, launch);
+            Assert.False(File.Exists(oldDefault));
+            Assert.NotEqual(archive, oldDefault);
+
+            string resolved = MenuArchive.Resolve(null, program, workingDirectory: launch)!;
+
+            Assert.Equal(archive, resolved);
+
+            // The level itself is not copied: this covers the archive handover, not the mission load.
+            // Same path MenuLabels returns, so scene, labels and audio read one archive.
+            var labels = MenuLabels.Load(null, program, TextWriter.Null, workingDirectory: launch);
+            Assert.Equal(archive, labels.ArchivePath);
+            Assert.Equal(labels.ArchivePath, resolved);
+            // Available for the scene's consumers: the menu sounds and music both decode from it.
+            Assert.Contains((byte)0x48, SoundBank.FromMisFile(resolved).HighTable.Keys);
+            Assert.NotEmpty(MenuMusic.Decode(File.ReadAllBytes(resolved)));
+            // And MenuFlow's mission directory comes from that archive's PA sibling, not the cwd.
+            // (The mission itself is not copied, so the load fails; the path is what this asserts.)
+            var flow = NewFlow(resolved);
+            ToLoadout(flow);
+            flow.HandleKey(Enter);
+            Assert.Equal(Path.Combine(disc, "PA", "CONFT.MIS"), flow.LastLoadErrorPath ?? flow.Level?.MissionPath);
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
     /// <summary>
     /// Note on coverage limits: this case would also pass without passing <c>workingDirectory</c>,
-    /// because <c>MenuLabels.FindInstalledArchive</c> walks up from <c>programDirectory</c> and
-    /// resolves the same archive via that fallback. In addition, the actual startup wiring in
-    /// <c>tools/FcMainMenu/Program.cs:8-9</c> is not covered by this test.
+    /// because <c>MenuArchive.FindInstalled</c> walks up from <c>programDirectory</c> and resolves
+    /// the same archive via that fallback. The launcher wiring itself (<c>Program.cs:8-13</c>) needs
+    /// a display and is not covered by tests; <see cref="SceneAndAudioResolveTheArchiveFromTheProgramDirectoryNotTheWorkingDirectory"/>
+    /// covers the resolution it calls.
     /// </summary>
     [RetailFact]
     public void DefaultArchiveFromForeignDirectoryDrivesLabelsAudioAndScene()
@@ -89,6 +532,132 @@ public class MenuFlowTests
             flow.HandleKey(Enter);
             Assert.Equal(MenuScreen.Scene, flow.Screen);
             Assert.Equal(mission, flow.Level?.MissionPath);
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
+    /// <summary>
+    /// Finding 5 regression: passing an explicit mission path such as <c>PA/CONFT.MIS</c> must not
+    /// make scene/audio select <c>PA/CONFT.MIS</c> on mere file existence while labels validate and
+    /// fall through to <c>CW/FE.MIS</c>. Tests both <see cref="MenuArchive.Resolve"/> and the actual
+    /// launcher handoff (<see cref="MenuArchive.PrepareLaunch"/>) used by <c>tools/FcMainMenu/Program.cs</c>.
+    /// </summary>
+    [RetailFact]
+    public void LauncherHandoffWithExplicitMissionPathSharesValidatedFrontEndArchive()
+    {
+        string sourceArchive = FrontEndPath()!;
+        string sourceMission = Path.Combine(LevelTerrainTests.FindDisc()!, "PA", "CONFT.MIS");
+        string root = Path.Combine(Path.GetTempPath(), "fc-menu-explicit-mission-" + Guid.NewGuid().ToString("N"));
+        try
+        {
+            string program = Path.Combine(root, "tools", "FcMainMenu", "bin", "Debug", "net10.0");
+            string launchDir = Path.Combine(root, "elsewhere");
+            string disc = Path.Combine(root, "build", "disc", "files");
+            Directory.CreateDirectory(program);
+            Directory.CreateDirectory(launchDir);
+            Directory.CreateDirectory(Path.Combine(disc, "CW"));
+            Directory.CreateDirectory(Path.Combine(disc, "PA"));
+            string archive = Path.Combine(disc, "CW", "FE.MIS");
+            string mission = Path.Combine(disc, "PA", "CONFT.MIS");
+            File.Copy(sourceArchive, archive);
+            File.Copy(sourceMission, mission);
+
+            // Explicit PA/CONFT.MIS exists on disk, so existence-only Resolve used to pick it.
+            Assert.Equal(archive, MenuArchive.Resolve(mission, program, workingDirectory: launchDir));
+
+            using var output = new StringWriter();
+            using var errors = new StringWriter();
+            var launch = MenuArchive.PrepareLaunch(mission, sceneKindEnv: null, program, output, errors, workingDirectory: launchDir);
+
+            Assert.Equal(archive, launch.Labels.ArchivePath);
+            Assert.Equal(archive, launch.AudioArchivePath);
+            Assert.Null(launch.Labels.UnavailablePath);
+            Assert.Equal("", errors.ToString());
+            Assert.NotEqual("fallback", launch.Labels.Lookup(0x2710, "fallback"));
+            Assert.Contains((byte)0x48, SoundBank.FromMisFile(launch.AudioArchivePath!).HighTable.Keys);
+            Assert.NotEmpty(MenuMusic.Decode(File.ReadAllBytes(launch.AudioArchivePath!)));
+
+            ToLoadout(launch.Flow);
+            launch.Flow.HandleKey(Enter);
+            Assert.Equal(MenuScreen.Scene, launch.Flow.Screen);
+            Assert.Equal(mission, launch.Flow.Level?.MissionPath);
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
+    /// <summary>
+    /// Finding 5 regression: launcher handoff skips an explicit mission in a foreign directory or a
+    /// corrupt local <c>FE.MIS</c> in favour of the validated installed <c>CW/FE.MIS</c> for labels,
+    /// scene, and audio alike; when no valid archive exists anywhere, warnings and the unavailable
+    /// notice are preserved and audio is disabled.
+    /// </summary>
+    [RetailFact]
+    public void LauncherHandoffSkipsCorruptAndForeignArchivesAndPreservesMissingWarnings()
+    {
+        string sourceArchive = FrontEndPath()!;
+        string sourceMission = Path.Combine(LevelTerrainTests.FindDisc()!, "PA", "CONFT.MIS");
+        string root = Path.Combine(Path.GetTempPath(), "fc-menu-handoff-fallbacks-" + Guid.NewGuid().ToString("N"));
+        try
+        {
+            string program = Path.Combine(root, "project", "tools", "FcMainMenu", "bin");
+            string launchDir = Path.Combine(root, "elsewhere");
+            string disc = Path.Combine(root, "project", "build", "disc", "files");
+            Directory.CreateDirectory(program);
+            Directory.CreateDirectory(launchDir);
+            Directory.CreateDirectory(Path.Combine(disc, "CW"));
+            Directory.CreateDirectory(Path.Combine(disc, "PA"));
+            string installedArchive = Path.Combine(disc, "CW", "FE.MIS");
+            string installedMission = Path.Combine(disc, "PA", "CONFT.MIS");
+            File.Copy(sourceArchive, installedArchive);
+            File.Copy(sourceMission, installedMission);
+
+            // 1) Explicit CONFT.MIS in a foreign directory with no sibling CW/FE.MIS -> falls through to installed FE.MIS.
+            string foreignMission = Path.Combine(launchDir, "CONFT.MIS");
+            File.Copy(sourceMission, foreignMission);
+            using (var errors = new StringWriter())
+            {
+                var launch = MenuArchive.PrepareLaunch(foreignMission, null, program, TextWriter.Null, errors, workingDirectory: launchDir);
+                Assert.Equal(installedArchive, launch.Labels.ArchivePath);
+                Assert.Equal(installedArchive, launch.AudioArchivePath);
+                Assert.Null(launch.Labels.UnavailablePath);
+                Assert.Equal("", errors.ToString());
+                ToLoadout(launch.Flow);
+                launch.Flow.HandleKey(Enter);
+                Assert.Equal(MenuScreen.Scene, launch.Flow.Screen);
+                Assert.Equal(installedMission, launch.Flow.Level?.MissionPath);
+            }
+
+            // 2) Corrupt local FE.MIS at cwd default -> skipped in favour of installed FE.MIS.
+            string corruptLocal = Path.Combine(launchDir, "build", "disc", "files", "CW", "FE.MIS");
+            Directory.CreateDirectory(Path.GetDirectoryName(corruptLocal)!);
+            File.WriteAllText(corruptLocal, "corrupt archive");
+            Assert.Equal(installedArchive, MenuArchive.Resolve(null, program, workingDirectory: launchDir));
+            using (var errors = new StringWriter())
+            {
+                var launch = MenuArchive.PrepareLaunch(null, null, program, TextWriter.Null, errors, workingDirectory: launchDir);
+                Assert.Equal(installedArchive, launch.Labels.ArchivePath);
+                Assert.Equal(installedArchive, launch.AudioArchivePath);
+                Assert.Null(launch.Labels.UnavailablePath);
+                Assert.Equal("", errors.ToString());
+            }
+
+            // 3) No valid archive anywhere -> preserves stderr warning and UnavailablePath notice, disables audio.
+            string emptyProgram = Directory.CreateDirectory(Path.Combine(root, "isolated", "bin")).FullName;
+            string emptyLaunch = Directory.CreateDirectory(Path.Combine(root, "isolated", "cwd")).FullName;
+            Assert.Null(MenuArchive.Resolve(null, emptyProgram, workingDirectory: emptyLaunch));
+            using (var errors = new StringWriter())
+            {
+                var launch = MenuArchive.PrepareLaunch(null, null, emptyProgram, TextWriter.Null, errors, workingDirectory: emptyLaunch);
+                Assert.StartsWith("Menu text unavailable: ", errors.ToString());
+                Assert.NotNull(launch.Labels.UnavailablePath);
+                Assert.Null(launch.AudioArchivePath);
+            }
         }
         finally
         {
@@ -392,6 +961,41 @@ public class MenuFlowTests
             $"radar blink mask after the clock passed the byte range: {mask:X3}");
     }
 
+    [ConftFact]
+    public void RadarMapStaysOpenWithoutFreezingASplitSession()
+    {
+        VerifyRadarMapPause(split: 1, pauses: false);
+    }
+
+    [ConftFact]
+    public void RadarMapFreezesAnUnsplitSessionUntilTheNextButtonEdge()
+    {
+        VerifyRadarMapPause(split: 0, pauses: true);
+    }
+
+    private static void VerifyRadarMapPause(int split, bool pauses)
+    {
+        var flow = NewFlow(FrontEndPath()!);
+        ToLoadout(flow);
+        flow.HandleKey(Enter);
+        flow.FrontEnd.Session.Split = split;
+        int clock = flow.Globals.FrameTime;
+
+        flow.Advance(1.0 / 60, PadButtons.Start, AnalogPad.Digital);
+        Assert.True(flow.BuildHud().RadarFrame!.ShowMap);
+        if (pauses) Assert.Equal(clock, flow.Globals.FrameTime);
+        else Assert.True(flow.Globals.FrameTime > clock);
+
+        flow.Advance(1.0 / 60, PadButtons.Start, AnalogPad.Digital);
+        Assert.True(flow.BuildHud().RadarFrame!.ShowMap);
+        flow.Advance(1.0 / 60);
+        Assert.True(flow.BuildHud().RadarFrame!.ShowMap);
+        clock = flow.Globals.FrameTime;
+        flow.Advance(1.0 / 60, PadButtons.Start, AnalogPad.Digital);
+        Assert.False(flow.BuildHud().RadarFrame!.ShowMap);
+        Assert.True(flow.Globals.FrameTime > clock);
+    }
+
     [Fact]
     public void WalkerStartsAtTheFirstRetailPlayerActor()
     {
@@ -522,6 +1126,41 @@ public class MenuFlowTests
         Assert.Equal("PLAYERQ", flow.PlayerName);
     }
 
+    // gHandleNameEntryGrid.c:94-105 (8007ABBC) encodes into and decodes from eight glyph cells
+    // (gEncodeNameToGlyphs.c:34-52, gDecodeGlyphsToName.c:34-46) with the 64-entry table of
+    // gInitNameEntryAlphabet.c:34-35, so a ninth name character has no cell.
+    [Fact]
+    public void SetupNameRowHoldsEightRetailGlyphs()
+    {
+        var flow = new MenuFlow("/nonexistent/CW/FE.MIS", SceneKind.Level, TextWriter.Null, TextWriter.Null);
+        flow.HandleKey(Down); flow.HandleKey(Down); flow.HandleKey(Enter);
+        Assert.Equal(MenuScreen.Setup, flow.Screen);
+        flow.HandleKey(Down);                                  // name row
+        for (int i = 0; i < "PLAYER".Length; i++) flow.HandleKey(Backspace);
+        Assert.Equal(" ", flow.PlayerName);   // gDecodeGlyphsToName.c:43-45: a blank name is one space
+
+        foreach (uint key in new[] { Q, W, E, R, T, Y, U, I, O }) flow.HandleKey(key);
+        Assert.Equal("QWERTYUI", flow.PlayerName);
+        Assert.Contains("Name: QWERTYUI", flow.Panel((_, fallback) => fallback)!.Entries);
+
+        flow.HandleKey(Backspace);
+        Assert.Equal("QWERTYU", flow.PlayerName);
+        flow.HandleKey(O);
+        Assert.Equal("QWERTYUO", flow.PlayerName);
+
+        flow.HandleKey(Up);                                    // Ready row, then reopen the name row
+        flow.HandleKey(Down);
+        Assert.Equal("QWERTYUO", flow.PlayerName);
+        Assert.Contains("Name: QWERTYUO", flow.Panel((_, fallback) => fallback)!.Entries);
+
+        flow.HandleKey(Up); flow.HandleKey(Enter);             // zone list
+        Assert.Equal(MenuScreen.Hub, flow.Screen);
+        flow.HandleKey(Escape);
+        Assert.Equal(MenuScreen.Setup, flow.Screen);
+        flow.HandleKey(Down);
+        Assert.Equal("QWERTYUO", flow.PlayerName);
+    }
+
     [Fact]
     public void LevelFrameIsScaledIntoTheWindowAsBgrx()
     {
@@ -600,9 +1239,14 @@ public class MenuFlowTests
         flow.HandleKey(Enter);
         var hub = flow.Panel(Fallback)!;
         Assert.Equal("Select Zone", hub.Heading);
-        Assert.Equal(flow.FrontEnd.ListCount, hub.Entries.Count);
+        // The hub's command rows (D_8009BE28); Enter on row 0 activates the zone list below.
+        Assert.Equal(new[] { "> Select Zone", "Options", "How To", "Save", "Password", "End" }, hub.Entries);
         Assert.Equal("ENTER: ACTIVATE MAP   ESC: BACK", hub.Hint);
-        flow.HandleKey(Enter); flow.HandleKey(Right);
+        flow.HandleKey(Enter);
+        hub = flow.Panel(Fallback)!;
+        Assert.Equal(flow.FrontEnd.ListCount, hub.Entries.Count);
+        Assert.Equal("ARROWS: CHANGE ZONE   ENTER: ACCEPT   ESC: BACK", hub.Hint);
+        flow.HandleKey(Right);
         hub = flow.Panel(Fallback)!;
         Assert.StartsWith("> ", hub.Entries[1]);
         Assert.Equal(1, hub.Selected);
@@ -784,5 +1428,278 @@ public class MenuFlowTests
         int lit = 0;
         for (int i = 0; i < frame.Length; i += 4) if (frame[i] != 0 || frame[i + 1] != 0 || frame[i + 2] != 0) lit++;
         Assert.True(lit > 640 * 480 * 9 / 10, $"only {lit} lit pixels in the SLIM window frame");
+    }
+
+    private static RadarLinePacket ReadGoldenRadarLine(string directive, string name)
+    {
+        var path = Path.Combine(AppContext.BaseDirectory, "golden", "radar-markers.vectors");
+        foreach (var raw in File.ReadLines(path))
+        {
+            var line = raw.Trim();
+            if (line.Length == 0 || line.StartsWith('#')) continue;
+            var words = line.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries);
+            if (words.Length < 4 || words[0] != directive || words[1] != name) continue;
+            int arrow = Array.IndexOf(words, "->");
+            Assert.True(arrow >= 2, $"Malformed vector row: {line}");
+
+            int offset = directive switch
+            {
+                "LINE" => arrow + 1,
+                "DRAW" => arrow + 3, // skip packet count and leading "L" kind token
+                _ => throw new ArgumentOutOfRangeException(nameof(directive), directive, null),
+            };
+            if (directive == "DRAW") Assert.Equal("L", words[arrow + 2]);
+
+            return new RadarLinePacket(
+                Tag: uint.Parse(words[offset], System.Globalization.NumberStyles.AllowHexSpecifier, System.Globalization.CultureInfo.InvariantCulture),
+                CodeWord: uint.Parse(words[offset + 1], System.Globalization.NumberStyles.AllowHexSpecifier, System.Globalization.CultureInfo.InvariantCulture),
+                X0: short.Parse(words[offset + 2], System.Globalization.CultureInfo.InvariantCulture),
+                Y0: short.Parse(words[offset + 3], System.Globalization.CultureInfo.InvariantCulture),
+                X1: short.Parse(words[offset + 4], System.Globalization.CultureInfo.InvariantCulture),
+                Y1: short.Parse(words[offset + 5], System.Globalization.CultureInfo.InvariantCulture));
+        }
+        throw new InvalidOperationException($"Vector '{directive} {name}' not found in radar-markers.vectors");
+    }
+
+    private static (byte R, byte G, byte B) HudPixel(byte[] rgb, int x, int y)
+    {
+        int o = (y * LevelScene.Width + x) * 3;
+        return (rgb[o], rgb[o + 1], rgb[o + 2]);
+    }
+
+    [RetailFact]
+    public void BuildHud_LiveGaugeFollowsHealthAcrossLimit()
+    {
+        var flow = NewFlow(FrontEndPath()!);
+        ToLoadout(flow);
+        flow.HandleKey(Enter);
+        var scene = flow.Level!;
+        var player = scene.PlayerUnit!;
+        int limit = (int)player.MaxHealth / 3;
+        int Flag()
+        {
+            var recorder = new HudDrawVectorTests.Recorder();
+            HudDraw.Draw(recorder, flow.BuildHud(), new HudSession { Mode = 0 }, new HudGlobals());
+            return int.Parse(recorder.Calls.Single(c => c.StartsWith("BAR ")).Split(' ')[^1]);
+        }
+        // A hit through gApplyPlayerHealthDamage; func_800588D4:209-210 republishes the gauge on the tick.
+        void Hit(int health)
+        {
+            player.Invulnerability326 = 0;
+            player.ApplyHit(player.Health - health, 0);
+            scene.AdvanceSoloFrame(RetailClock.TicksPerFrame, 1, 0, default);
+            Assert.Equal(health, (int)player.Health);
+        }
+        // A written health word (no ported pickup heals the player), published by the same tick.
+        void Update(int health)
+        {
+            player.Health = (short)health;
+            scene.AdvanceSoloFrame(RetailClock.TicksPerFrame, 1, 0, default);
+        }
+        // gInitPlayerUnit:247-249 starts health == maxHealth, so the live gauge opens in state 2.
+        Assert.Equal((int)player.MaxHealth, (int)player.Health);
+        Assert.Equal(0, Flag());
+        // gInitHudGauge uses > at the limit, whereas gSetEntityGaugeValue uses >=. No retail caller
+        // hands the player gauge health != maxHealth (gInitPlayerUnit.c:247-249, the refill cheat
+        // gApplyPlayerCheatCode.c:102-105), so the init equality has no live route: check the init
+        // path itself, and the update boundary through the scene.
+        Assert.Equal(1, LevelScene.InitialPlayerGaugeState(limit, (int)player.MaxHealth));
+        Assert.Equal(2, LevelScene.InitialPlayerGaugeState(limit + 1, (int)player.MaxHealth));
+        // The hit stops exactly at the limit: still state 2, the bar flag has not flipped.
+        Hit(limit);
+        Assert.Equal(0, Flag());
+        // The next hit crosses the limit: state 1, the below-threshold colour.
+        Hit(limit - 1);
+        Assert.Equal(1, Flag());
+        // Recovery to the limit itself is state 2 again on the update path.
+        Update(limit);
+        Assert.Equal(0, Flag());
+        Update(limit - 1);
+        Assert.Equal(1, Flag());
+        // The full refill of gRespawnPlayerEntity:166-167 returns the flag as well.
+        player.Respawn();
+        Assert.Equal((int)player.MaxHealth, (int)player.Health);
+        Assert.Equal(0, Flag());
+    }
+
+    /// <summary>
+    /// Binds <see cref="MechBody.Angle"/> (+0xB0) and <see cref="MechBody.Port"/> (+0xC1) through
+    /// <see cref="MenuFlow.BuildHud"/>, <see cref="RadarMarkers.DrawRadarMarkers"/>, and
+    /// <see cref="InGameHud.Paint"/> against C-harness-generated golden vectors from the unchanged
+    /// <c>8005A740.c</c> and <c>8005A9C4.c</c> units for four cardinal headings and both sides.
+    /// </summary>
+    [RetailFact]
+    public void BuildHud_BindsWalkerAngleAndSideToCHarnessHeadingLineCoordinates()
+    {
+        var flow = NewFlow(FrontEndPath()!);
+        ToLoadout(flow);
+        flow.HandleKey(Enter);
+        var walker = flow.Level!.Walker!;
+
+        var cases = new (sbyte Side, ushort Angle, string LineVector, string DrawVector)[]
+        {
+            (0, 0x000, "heading_left_0x000", "walker_side0_h000"),
+            (0, 0x400, "heading_left_0x400", "walker_side0_h400"),
+            (0, 0x800, "heading_left_0x800", "walker_side0_h800"),
+            (0, 0xC00, "heading_left_0xC00", "walker_side0_hC00"),
+            (1, 0x000, "heading_right_0x000", "walker_side1_h000"),
+            (1, 0x400, "heading_right_0x400", "walker_side1_h400"),
+            (1, 0x800, "heading_right_0x800", "walker_side1_h800"),
+            (1, 0xC00, "heading_right_0xC00", "walker_side1_hC00"),
+        };
+
+        var seenCoords = new HashSet<(short X0, short Y0, short X1, short Y1)>();
+        foreach (var (side, angle, lineVector, drawVector) in cases)
+        {
+            var expectedLine = ReadGoldenRadarLine("LINE", lineVector);
+            var expectedDraw = ReadGoldenRadarLine("DRAW", drawVector);
+            Assert.Equal(expectedLine, expectedDraw);
+
+            walker.Port = side;
+            walker.Angle = angle;
+
+            var hud = flow.BuildHud();
+            Assert.NotNull(hud.Radar);
+            Assert.Equal(unchecked((short)angle), hud.Radar!.Value.Heading);
+            Assert.Equal(side, hud.Player.ValueC1);
+
+            var result = RadarMarkers.DrawRadarMarkers(hud.Radar.Value, hud.Player.ValueC1, frameTime: 0, node: null);
+            Assert.Equal(side == 1 ? RadarMarkers.RightSideOriginX : RadarMarkers.LeftSideOriginX, result.OriginX);
+            Assert.Equal(expectedLine, result.HeadingLine);
+            seenCoords.Add((result.HeadingLine.X0, result.HeadingLine.Y0, result.HeadingLine.X1, result.HeadingLine.Y1));
+
+            var rgb = new byte[LevelScene.Width * LevelScene.Height * 3];
+            InGameHud.Paint(rgb, hud, new HudSession { Mode = 0 }, new HudGlobals { FrameTime = 0 });
+            Assert.Equal((0x80, 0x80, 0x80), HudPixel(rgb, expectedLine.X0, expectedLine.Y0));
+            Assert.Equal((0x80, 0x80, 0x80), HudPixel(rgb, expectedLine.X1, expectedLine.Y1));
+        }
+
+        Assert.Equal(8, seenCoords.Count);
+    }
+
+    /// <summary>
+    /// Verifies that player 2 (<see cref="MechBody.Port"/> == 1, retail <c>unkAC-&gt;unkC1 == 1</c> at
+    /// <c>8005A9C4.c:109</c>) places the radar heading line on the right-side origin (<c>0x780000</c> = 120 px,
+    /// +80 px from player 1), and that any other <c>Port</c> value falls back to the left origin (<c>0x280000</c>).
+    /// </summary>
+    [RetailFact]
+    public void BuildHud_PlayerTwoPortSelectsRightRadarOriginAndNonOnePortFallsBackLeft()
+    {
+        var flow = NewFlow(FrontEndPath()!);
+        ToLoadout(flow);
+        flow.HandleKey(Enter);
+        var walker = flow.Level!.Walker!;
+        walker.Angle = 0x400;
+
+        var expectedP1 = ReadGoldenRadarLine("DRAW", "walker_side0_h400");
+        var expectedP2 = ReadGoldenRadarLine("DRAW", "walker_side1_h400");
+        var expectedFallback = ReadGoldenRadarLine("DRAW", "side2_fallback_h400");
+
+        walker.Port = 0;
+        var p1Hud = flow.BuildHud();
+        var p1Result = RadarMarkers.DrawRadarMarkers(p1Hud.Radar!.Value, p1Hud.Player.ValueC1, frameTime: 0, node: null);
+        Assert.Equal(0, p1Hud.Player.ValueC1);
+        Assert.Equal(RadarMarkers.LeftSideOriginX, p1Result.OriginX);
+        Assert.Equal(expectedP1, p1Result.HeadingLine);
+
+        walker.Port = 1;
+        var p2Hud = flow.BuildHud();
+        var p2Result = RadarMarkers.DrawRadarMarkers(p2Hud.Radar!.Value, p2Hud.Player.ValueC1, frameTime: 0, node: null);
+        Assert.Equal(1, p2Hud.Player.ValueC1);
+        Assert.Equal(RadarMarkers.RightSideOriginX, p2Result.OriginX);
+        Assert.Equal(expectedP2, p2Result.HeadingLine);
+        Assert.Equal(80, p2Result.HeadingLine.X0 - p1Result.HeadingLine.X0);
+        Assert.Equal(80, p2Result.HeadingLine.X1 - p1Result.HeadingLine.X1);
+
+        var p2Rgb = new byte[LevelScene.Width * LevelScene.Height * 3];
+        InGameHud.Paint(p2Rgb, p2Hud, new HudSession { Mode = 0 }, new HudGlobals { FrameTime = 0 });
+        Assert.Equal((0x80, 0x80, 0x80), HudPixel(p2Rgb, expectedP2.X0, expectedP2.Y0));
+        Assert.Equal((0x80, 0x80, 0x80), HudPixel(p2Rgb, expectedP2.X1, expectedP2.Y1));
+        Assert.Equal((0x00, 0x00, 0x00), HudPixel(p2Rgb, expectedP1.X0, expectedP1.Y0));
+        Assert.Equal((0x00, 0x00, 0x00), HudPixel(p2Rgb, expectedP1.X1, expectedP1.Y1));
+
+        walker.Port = 2;
+        var fallbackHud = flow.BuildHud();
+        var fallbackResult = RadarMarkers.DrawRadarMarkers(fallbackHud.Radar!.Value, fallbackHud.Player.ValueC1, frameTime: 0, node: null);
+        Assert.Equal(2, fallbackHud.Player.ValueC1);
+        Assert.Equal(RadarMarkers.LeftSideOriginX, fallbackResult.OriginX);
+        Assert.Equal(expectedFallback, fallbackResult.HeadingLine);
+    }
+
+    /// <summary>
+    /// Turning the mech through live locomotion input rotates the heading line produced by
+    /// <see cref="MenuFlow.BuildHud"/>; replacing the handed-over angle with a constant turns this red.
+    /// </summary>
+    [RetailFact]
+    public void TurningTheWalkerRotatesTheHudHeadingLine()
+    {
+        var flow = NewFlow(FrontEndPath()!);
+        ToLoadout(flow);
+        flow.HandleKey(Enter);
+        var walker = flow.Level!.Walker!;
+
+        for (int i = 0; i < 10; i++) flow.Advance(0.033);
+        ushort beforeAngle = walker.Angle;
+        var beforeHud = flow.BuildHud();
+        var beforeLine = RadarMarkers.DrawRadarMarkers(beforeHud.Radar!.Value, beforeHud.Player.ValueC1, frameTime: 0, node: null).HeadingLine;
+
+        flow.HandleKey(Right);
+        for (int i = 0; i < 30; i++) flow.Advance(0.033);
+        flow.HandleKeyRelease(Right);
+
+        ushort afterAngle = walker.Angle;
+        var afterHud = flow.BuildHud();
+        var afterLine = RadarMarkers.DrawRadarMarkers(afterHud.Radar!.Value, afterHud.Player.ValueC1, frameTime: 0, node: null).HeadingLine;
+
+        Assert.NotEqual(beforeAngle, afterAngle);
+        Assert.Equal(unchecked((short)afterAngle), afterHud.Radar!.Value.Heading);
+        Assert.NotEqual(
+            (beforeLine.X0, beforeLine.Y0, beforeLine.X1, beforeLine.Y1),
+            (afterLine.X0, afterLine.Y0, afterLine.X1, afterLine.Y1));
+        Assert.Equal(
+            RadarMarkers.EmitAngledLine(RadarMarkers.OriginXForSide(afterHud.Player.ValueC1), RadarMarkers.HeadingLineAngle(unchecked((short)afterAngle))),
+            afterLine);
+    }
+
+    /// <summary>
+    /// Todo 138: the host used to truncate <c>seconds * 300</c> to whole ticks every frame, so the
+    /// gameplay clock ran slow at high refresh rates and stopped completely above 300 Hz
+    /// (<c>gStepGameplayFrameTime.c:67-72</c> waits for a five-tick difference, but it never drops
+    /// the fractional part of a normal frame). Ten seconds of simulated time must therefore advance
+    /// <c>Globals.FrameTime</c> by 3000 ticks at 144 Hz, where truncation yields about 2880, and a
+    /// 300 Hz run must still advance at all instead of freezing at zero.
+    /// </summary>
+    [RetailFact]
+    public void HighRefreshRatesCarryTheFractionalTickRemainder()
+    {
+        static int AdvanceTenSeconds(MenuFlow flow, double hz)
+        {
+            int start = flow.Globals.FrameTime;
+            int frames = (int)Math.Round(10 * hz);
+            for (int i = 0; i < frames; i++) flow.Advance(1.0 / hz);
+            return flow.Globals.FrameTime - start;
+        }
+
+        var flow = NewFlow(FrontEndPath()!);
+        ToLoadout(flow);
+        flow.HandleKey(Enter);
+        int at144 = AdvanceTenSeconds(flow, 144);
+        Assert.InRange(at144, 2999, 3001);
+
+        // Fresh scene for the second rate so the two measurements do not share the remainder.
+        var fast = NewFlow(FrontEndPath()!);
+        ToLoadout(fast);
+        fast.HandleKey(Enter);
+        int at300 = AdvanceTenSeconds(fast, 300);
+        Assert.InRange(at300, 2999, 3001);
+
+        // Above 300 Hz a single frame is worth less than one tick; the carry must still hand out
+        // whole ticks so the clock does not stand still.
+        var ultra = NewFlow(FrontEndPath()!);
+        ToLoadout(ultra);
+        ultra.HandleKey(Enter);
+        int start = ultra.Globals.FrameTime;
+        for (int i = 0; i < 600; i++) ultra.Advance(1.0 / 600); // one simulated second
+        Assert.InRange(ultra.Globals.FrameTime - start, 299, 301);
     }
 }

@@ -18,25 +18,35 @@ namespace FutureCop.Assets;
 /// <param name="ObjWord00">def + 0x0C: obj + 0x00, stored at args + 0x1A - an identifier of the
 /// shot, not the model.</param>
 /// <param name="DamageWord">def + 0x0E: obj + 0x02, stored shifted left by four.</param>
-/// <param name="SpeedWord">def + 0x12: obj + 0x06, the speed word of the projectile.</param>
-/// <param name="AltSpeed">def + 0x14: obj + 0x08, non-zero selects the doubled speed scale.</param>
-/// <param name="ArcWord">def + 0x16: obj + 0x0A, stored shifted left by four as the range word.</param>
+/// <param name="SpeedWord">def + 0x12: obj + 0x06, the speed word of the projectile as the registry
+/// copy holds it - <c>(s16)word / 300</c>, see <see cref="WeaponCatalog.ScaleSpeedWord"/>.</param>
+/// <param name="AltSpeed">def + 0x14: obj + 0x08, non-zero selects the doubled speed scale; the
+/// registry copy holds <c>(word &lt;&lt; 8) / 300</c>, see
+/// <see cref="WeaponCatalog.ScaleAltSpeedWord"/>.</param>
+/// <param name="ArcWord">def + 0x16: obj + 0x0A, stored shifted left by four as the range word. Not
+/// rescaled at load.</param>
 /// <param name="ObjWord0E">def + 0x1A: obj + 0x0E, stored at args + 0x4C.</param>
 /// <param name="ObjWord12">def + 0x1E: obj + 0x12, stored at args + 0x40.</param>
 /// <param name="SoundId">def + 0x1C: sound id played by func_80046C84.</param>
 /// <param name="SecondaryColumn">def + 0x1B: column of the secondary object of func_800402DC.</param>
-/// <param name="CadencePeriod">def + 0x06: shots per reload cycle (func_8006BA50).</param>
-/// <param name="CadenceReload">def + 0x08: reload timer added after a cycle.</param>
-/// <param name="CadenceRate">def + 0x0A: reload timer added on every other shot.</param>
+/// <param name="CadencePeriod">def + 0x06: shots per reload cycle (func_8006BA50). Not rescaled at
+/// load.</param>
+/// <param name="CadenceReload">def + 0x08: reload timer added after a cycle, as the registry copy
+/// holds it - <c>(word &lt;&lt; 12) / 218</c>, see <see cref="WeaponCatalog.ScaleTimerWord"/>.</param>
+/// <param name="CadenceRate">def + 0x0A: reload timer added on every other shot, scaled by the same
+/// rule.</param>
 /// <param name="RecordOffset">File offset of the 0x44-byte definition record.</param>
 /// <param name="Resources">The up to four (type, id) references of the aRSL list.</param>
 /// <param name="AmmoWord">def + 0x02: starting ammunition of this half; gResetPlayerWeaponLoadout
 /// (func_8006AB38:77-112) copies it into +0x84 and scales it by the difficulty.</param>
+/// <param name="Lifetime">def + 0x18: the kind-0xF lifetime word of the descriptor subrecord, as the
+/// registry copy holds it - <c>(word &lt;&lt; 12) / 218</c>, see
+/// <see cref="WeaponCatalog.ScaleTimerWord"/>.</param>
 public sealed record ShotDefinition(
     int SectionId, int Half, int Action, int Flags, int ModelId, int ObjWord00, int DamageWord,
     int SpeedWord, int AltSpeed, int ArcWord, int ObjWord0E, int ObjWord12, int SoundId,
     int SecondaryColumn, int Burst, int ReloadTicks, int GapTicks, int RecordOffset,
-    IReadOnlyList<ResourceReference> Resources, int AmmoWord = 0)
+    IReadOnlyList<ResourceReference> Resources, int AmmoWord = 0, int Lifetime = 0)
 {
     /// <summary>
     /// Leash radius of the shot in retail position units: func_80035904:234 stores the range word
@@ -55,7 +65,8 @@ public sealed record ShotDefinition(
     public WeaponCadence Cadence => WeaponCadence.From(this);
 
     /// <summary>Per-tick step target of the mover: speed &lt;&lt; 4, or speed &lt;&lt; 1 when the
-    /// alternate-speed selector is set (func_8005E47C:87-93).</summary>
+    /// alternate-speed selector is set (func_8005E47C:87-93, gSpawnDirectShot.c:92-99). Both words are
+    /// already the load-scaled registry copy.</summary>
     public int StepWord => AltSpeed != 0 ? SpeedWord << 1 : SpeedWord << 4;
 }
 
@@ -72,6 +83,9 @@ public sealed record ShotDefinition(
 public sealed record WeaponRecord(byte Id, int SectionId, ShotDefinition HalfA, ShotDefinition? HalfB,
     int RecordOffset)
 {
+    /// <summary>Registry record +0x04, the kind used by gResetPlayerWeaponLoadout.</summary>
+    public int Kind => HalfA.Action;
+
     /// <summary>Ammunition word of the first half (record + 0x06), which seeds the slot counter.</summary>
     public int AmmoA => HalfA.AmmoWord;
 
@@ -113,8 +127,8 @@ public static class WeaponCatalog
 
     /// <summary>
     /// Every definition half in the archive that looks like a fired shot: a spawner action, a
-    /// positive speed and range, and a projectile model the mission carries. One entry per section
-    /// id and half, so the first matching chunk wins like the retail registry.
+    /// positive file speed word and range, and a projectile model the mission carries. One entry per
+    /// section id and half, so the first matching chunk wins like the retail registry.
     /// </summary>
     public static IReadOnlyList<ShotDefinition> Load(MisFile file)
     {
@@ -149,11 +163,16 @@ public static class WeaponCatalog
             {
                 // func_8006ACB0 reads the halves at config + 0x04 and config + 0x24, where config is
                 // the copied record; the descriptor inside a half therefore sits at half + 0x0C.
-                var shot = ReadHalf(data, record + 0x04 + half * 0x20, section, half, record,
-                    modelId, resources);
+                int halfOffset = record + 0x04 + half * 0x20;
+                var shot = ReadHalf(data, halfOffset, section, half, record, modelId, resources);
                 if (shot is null) continue;
                 if (!SpawnerActions.Contains(shot.Action)) continue;
-                if (shot.SpeedWord <= 0 || shot.ArcWord <= 0) continue;
+                // The eligibility filter is a port convenience - retail caches every 0x63 record
+                // unconditionally (func_8004D6D4:118-119) - so it tests the file words of the record,
+                // not the registry copy: the load rule of def + 0x12 rounds small speeds down to zero
+                // and would otherwise drop a shot the scanner listed before this port change.
+                if (BinaryPrimitives.ReadInt16LittleEndian(data.AsSpan(halfOffset + 0x12)) <= 0) continue;
+                if (shot.ArcWord <= 0) continue;
                 if (!seen.Add((section, half))) continue;
                 shots.Add(shot);
             }
@@ -179,6 +198,30 @@ public static class WeaponCatalog
 
     /// <summary>Payload type byte that marks a definition the retail registry caches.</summary>
     public const byte RegistryPayloadType = 0x63;
+
+    /// <summary>
+    /// The load rule of def + 0x12: gScaleDefinitionSubrecordFields (func_800607B8:33, asm
+    /// 0x800607BC-0x800607E8) stores <c>(s16)word / 300</c> back into the copied descriptor, a C
+    /// division that truncates toward zero. gRegistryLoad.c:85-86 runs it on both halves of every
+    /// cached record (asm 0x8006AA44-0x8006AA5C). The result is the value of the s16 field, so an
+    /// oversized quotient is truncated by the store like the C's.
+    /// </summary>
+    public static int ScaleSpeedWord(int fileWord) => (short)(fileWord / 300);
+
+    /// <summary>
+    /// The load rule of def + 0x14: gScaleDefinitionSubrecordFields:34-36 (asm
+    /// 0x800607EC-0x80060804, the <c>beqz</c> skip at 0x800607E4) stores
+    /// <c>word != 0 ? (word &lt;&lt; 8) / 300 : 0</c> into the s16 field.
+    /// </summary>
+    public static int ScaleAltSpeedWord(int fileWord) => (short)(fileWord != 0 ? (fileWord << 8) / 300 : 0);
+
+    /// <summary>
+    /// The load rule shared by def + 0x18 (gScaleDefinitionSubrecordFields:37, asm
+    /// 0x80060808-0x80060834) and the cadence pair def + 0x08/+0x0A (gScaleRegistryObjectFields:43-44,
+    /// asm 0x8006A8E8/0x8006A900): <c>(word &lt;&lt; 12) / 218</c> on the sign-extended s16, truncated
+    /// toward zero and stored back into the s16 field.
+    /// </summary>
+    public static int ScaleTimerWord(int fileWord) => (short)((fileWord << 12) / 218);
 
     /// <summary>Scanner behind <see cref="LoadRegistry"/>, testable without a full archive.</summary>
     public static IReadOnlyDictionary<byte, WeaponRecord> BuildRegistry(byte[] data,
@@ -233,6 +276,13 @@ public static class WeaponCatalog
     {
         if (half + 0x20 > data.Length) return null;
         var s = data.AsSpan(half);
+        // gRegistryLoad.c:83-86 copies the 0x44-byte record and runs gScaleRegistryObjectFields
+        // (func_8006A898) on both halves, so the words below are the registry copy, not the file words.
+        // The C runs the descriptor subrecord first (gScaleDefinitionSubrecordFields: def + 0x12,
+        // + 0x14, + 0x18) and the cadence pair after it (+ 0x0A, then + 0x08).
+        int lifetime = ScaleTimerWord(BinaryPrimitives.ReadInt16LittleEndian(s.Slice(0x18)));
+        int gap = ScaleTimerWord(BinaryPrimitives.ReadInt16LittleEndian(s.Slice(0x0A)));
+        int reload = ScaleTimerWord(BinaryPrimitives.ReadInt16LittleEndian(s.Slice(0x08)));
         return new ShotDefinition(
             SectionId: section,
             Half: index,
@@ -242,17 +292,18 @@ public static class WeaponCatalog
             ModelId: modelId,
             ObjWord00: BinaryPrimitives.ReadUInt16LittleEndian(s.Slice(0x0C)),
             DamageWord: BinaryPrimitives.ReadInt16LittleEndian(s.Slice(0x0E)),
-            SpeedWord: BinaryPrimitives.ReadInt16LittleEndian(s.Slice(0x12)),
-            AltSpeed: BinaryPrimitives.ReadInt16LittleEndian(s.Slice(0x14)),
+            SpeedWord: ScaleSpeedWord(BinaryPrimitives.ReadInt16LittleEndian(s.Slice(0x12))),
+            AltSpeed: ScaleAltSpeedWord(BinaryPrimitives.ReadInt16LittleEndian(s.Slice(0x14))),
             ArcWord: BinaryPrimitives.ReadInt16LittleEndian(s.Slice(0x16)),
             ObjWord0E: s[0x1A],
             ObjWord12: s[0x1E],
             SoundId: s[0x1C],
             SecondaryColumn: s[0x1B],
             Burst: s[0x06],
-            ReloadTicks: BinaryPrimitives.ReadInt16LittleEndian(s.Slice(0x08)),
-            GapTicks: BinaryPrimitives.ReadInt16LittleEndian(s.Slice(0x0A)),
+            ReloadTicks: reload,
+            GapTicks: gap,
             RecordOffset: record,
-            Resources: resources);
+            Resources: resources,
+            Lifetime: lifetime);
     }
 }

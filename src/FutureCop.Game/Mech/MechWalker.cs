@@ -457,8 +457,11 @@ public static partial class MechWalker
     {
         unchecked
         {
-            if (world.Players != 1)
-                throw new NotSupportedException("2P walker collision (func_8005220C/func_80052098) and camera (func_80053730) are not ported");
+            // Two players (D_8009FA0C == 2, the split frame of gRunSessionFrame): func_80053730
+            // (gUpdateTwoPlayerSeparation) only writes D_8009FA64 when gGameSession->unk5C == 0, so
+            // it has no effect in a Precinct Assault split screen and needs no port here. The rival
+            // test of func_8005220C runs at the func_80052708 call of every substep (see
+            // <see cref="MechContact"/>), where its hit count doubles the wall impulse.
             // w.surface (sp + 0x60) is one stack slot for the whole call: the jump probe (:314) and every
             // sub-step probe (:705) write it, and an early-returning probe leaves the previous value.
             // Never written at all it is stack garbage in retail; the port uses null.
@@ -744,7 +747,9 @@ public static partial class MechWalker
                     if (snap) self.Y = lane;
 
                     if (self.State == 0x0E && (self.Bits & 2) == 0) self.Bits |= 1;
-                    PushOffWalls(self, world, 0); // func_8005220C: no actor candidates with one player -> 0
+                    // func_80052708(self, func_8005220C(self)): the rival contact of a two-player
+                    // session, whose hit count doubles the wall impulse.
+                    PushOffWalls(self, world, MechContact.CheckPlayerContactHits(self, world));
 
                     if (anim != self.Clip || (self.Track.Index == 0 && anim != 0))
                     {

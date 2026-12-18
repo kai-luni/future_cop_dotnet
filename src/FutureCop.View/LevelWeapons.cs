@@ -1,3 +1,4 @@
+using System.Buffers.Binary;
 using FutureCop.Assets;
 using FutureCop.Game;
 using FutureCop.Game.Mech;
@@ -12,7 +13,36 @@ public enum WeaponSoundKind
     WeaponLoopRefresh
 }
 
-public readonly record struct WeaponSoundEvent(WeaponSoundKind Kind, byte SoundId, int Slot);
+/// <summary>
+/// One sound trigger of the fire path. <paramref name="Owner"/> is the player entity retail forwards
+/// as the second argument of gPlayNonpositionalSoundEffect (func_80046C84): <c>obj</c> of
+/// gWeaponSlotUpdate.c:181/:186 and <c>owner</c> of gWeaponFireDispatch.c:163. The split-frame origin
+/// mix pans the cue by that entity's +0xC1 byte (gComputeSpatialSoundAttenuation.c:69-87); a null
+/// owner keeps the centre mix.
+/// </summary>
+public readonly record struct WeaponSoundEvent(WeaponSoundKind Kind, byte SoundId, int Slot, PlayerUnit? Owner = null);
+
+/// <summary>
+/// One live secondary/muzzle/impact effect object spawned through gSpawnTypeAtOwner
+/// (func_800402DC) by the player fire paths: the projectile secondary of gWeaponFireDispatch.c:287-297
+/// and the beam muzzle/impact/near-player effects of gBeamPartUpdate.c:424-437. Textured kind-0x57
+/// spawns own the emitter's particle chain; other effect kinds are still shown as viewer markers.
+/// </summary>
+/// <param name="Column">The spawn column (def + 0x1B or + 0x1A of the firing half, or s1-&gt;unk15).</param>
+/// <param name="Kind">The D_800A7040 row-1 kind byte of the resolved record (0x57..0x5E).</param>
+/// <param name="Row">The spawn bank; both fire paths use row 1.</param>
+/// <param name="ParamWord">local.unk00 of the spawn block: 0x800 for impact effects (gBeamPartUpdate.c:427), else 0.</param>
+/// <param name="LifetimeTicks">How long the marker stays: unk49 of the spawn block (0x60 muzzle, 5 impact), the 0x64 of the arm-anchored t60 block, or the 0x32 node lifetime of the near-player effect.</param>
+/// <param name="AnchorShot">The projectile that owns the effect (gSpawnTypeAtOwner's result), or null.</param>
+/// <param name="ArmSide">The firing arm record index (state + 0x178 + side * 76): the muzzle anchor; the near-player spawn is fixed to record 0.</param>
+/// <param name="NearPlayer">True for the 0x0E gAttachNearPlayerEffect spawn attached to the arm instance.</param>
+public sealed record WeaponEffectSpawn(
+    byte Column, byte Kind, int Row, int ParamWord, int LifetimeTicks,
+    int X, int Y, int Z, Shot? AnchorShot, int ArmSide, bool NearPlayer, int Age = 0)
+{
+    internal WeaponRibbonEmitter? RibbonEmitter { get; init; }
+    internal PeriodicParticleEmitter? PeriodicEmitter { get; init; }
+}
 
 /// <summary>
 /// The player's fire path inside a level: which button fires which slot, where the shot starts and
@@ -45,18 +75,65 @@ public sealed class LevelWeapons
     public const byte EmptyAmmoSoundId = 0x0D;
     /// <summary>gWeaponSlotUpdate (8006BA50.c:186): low-ammo warning SE id when counter == 5.</summary>
     public const byte LowAmmoSoundId = 0x0E;
+    /// <summary>gWeaponFireDispatch.c:296 t60.b: the arm-anchored secondary spawn's parameter word.</summary>
+    public const int ArmSecondaryLifetime = 0x64;
 
     private readonly MisFile _file;
     private readonly Dictionary<int, Model> _models = new();
+    // D_800A7040 row 1: the bank both player fire tails spawn from (gSpawnTypeAtOwner calls of
+    // gWeaponFireDispatch.c:290/:296 and gBeamPartUpdate.c:428/:437 all pass row 1).
+    private readonly Dictionary<byte, SpawnTableRecord> _spawnRow1 = new();
+    private readonly Dictionary<byte, SpawnTableRecord> _weaponActionRow1 = new();
     private readonly double _shotSlowMotion;
-    private readonly WeaponInput _input = new();
+    private readonly WeaponInput _input;
     private readonly List<WeaponSoundEvent> _soundEvents = new();
+    private MechBody? _lastBody;
+    private IReadOnlyList<PlayerPart>? _lastParts;
+    private readonly Dictionary<Shot, Kind15Motion> _kind15 = new();
+    private int _fireClock;
+
+    /// <summary>
+    /// D_800A22F0 of this mission: the dome blocks the loadout reset allocated, one per kind-13
+    /// slot (gResetPlayerWeaponLoadout.c:106-107). Shared with <see cref="Slots"/>.
+    /// </summary>
+    public DomeEffectPool DomePool => Slots.DomePool;
+
+    private WeaponEffectSpawn? _attachedEffect;
+
+    internal Action? CycleTarget { get; set; }
+    internal Func<CollisionCoord?>? LockedTarget { get; set; }
+    /// <summary>
+    /// The entity behind <see cref="LockedTarget"/>: the player control's <c>+0x6C</c> handle that
+    /// gBeamPartUpdate reads as <c>c</c> (func_8006B23C:236) and sends its callback to (:380-385).
+    /// </summary>
+    internal Func<LiveEntity?>? LockedEntity { get; set; }
+    /// <summary>
+    /// func_80017668 gTransformPartVertex on the lock's model instance (<c>c + 0x28</c>) for the
+    /// part-vertex aim of a locked 0x0B beam (gBeamPartUpdate.c:273-275): the world position of
+    /// part <c>ang</c> of the locked entity, or null when the scene has no part transform for it
+    /// (the beam then falls back to its stand-in of that branch).
+    /// </summary>
+    internal Func<LiveEntity, int, (int X, int Y, int Z)?>? LockedPartVertex { get; set; }
+    /// <summary>
+    /// The +0x5C centre of a live entity, or null once it is retired: the aim point a shot's
+    /// spawn target unkC4 keeps supplying to func_80035B7C:473 while its serial matches.
+    /// </summary>
+    internal Func<LiveEntity, CollisionCoord?>? EntityAimPoint { get; set; }
+    internal bool WorldAlignedPose { get; set; }
+
+    /// <summary>Flag bit 0 of the player-owned dome block of D_800A22F0 (gWeaponEffectUpdate.c).</summary>
+    public bool DomeActive => DomePool.Find(Slots)?.Active == true;
 
     /// <summary>The retail registry the slot ids resolve against (gRegistryFind / D_800A3340).</summary>
     public IReadOnlyDictionary<byte, WeaponRecord> Registry { get; }
 
-    /// <summary>The equipped slot block (ids, ammo, reserve, timers, cycles).</summary>
-    public WeaponSlots Slots { get; } = new();
+    /// <summary>
+    /// The equipped slot block (ids, ammo, reserve, timers, cycles): the <c>+0x78..+0x93</c> arrays of
+    /// one player entity's control block (gWeaponSlotUpdate.c:19-31,145). Retail keeps one per entity
+    /// of D_8009FA58, so a caller that already owns that entity's block - the scene's second player,
+    /// whose resupply state refills the same arrays - hands it in through the constructor.
+    /// </summary>
+    public WeaponSlots Slots { get; }
 
     /// <summary>Live projectiles, newest last. Positions are world units.</summary>
     public List<Shot> Shots { get; } = new();
@@ -66,6 +143,94 @@ public sealed class LevelWeapons
     /// projectiles: each one is a muzzle-to-end segment that lives <see cref="Beam.LifeFrames"/> frames.
     /// </summary>
     public List<Beam> Beams { get; } = new();
+
+    /// <summary>
+    /// Live secondary/muzzle/impact effect spawns (gSpawnTypeAtOwner of gWeaponFireDispatch.c:287-297
+    /// and gBeamPartUpdate.c:424-437), newest last. Shot-anchored entries follow their
+    /// <see cref="WeaponEffectSpawn.AnchorShot"/> and die with it; the others age by
+    /// <see cref="WeaponEffectSpawn.LifetimeTicks"/> in <see cref="AdvanceBeams"/>.
+    /// </summary>
+    public List<WeaponEffectSpawn> EffectSpawns { get; } = new();
+
+    /// <summary>
+    /// The D_800A7040 creation decisions the player's row-1 gSpawnTypeAtOwner calls go through
+    /// (deferral, player-distance gate, child chain). The level scene shares its table here; when
+    /// null, <see cref="CreateFromTable"/> spawns nothing.
+    /// </summary>
+    public SpawnTableFactory? SpawnFactory { get; set; }
+
+    /// <summary>gGetViewGroundAnchor(i) for i &lt; gPlayerCount; null uses the walker position.</summary>
+    public Func<IReadOnlyList<(int X, int Z)>>? ViewGroundAnchors { get; set; }
+
+    /// <summary>
+    /// A kind-<c>0x5C</c> object a player spawn created: (column, X, Y, Z). The object is a node of
+    /// the effect list <c>D_800A1070[2]</c> (gSpawnObjectFromTable.c:322-324,
+    /// gPrependSpawnNodeByKind.c:41-49), which the scene ticks with gTickEffectNodes; the scene's
+    /// handler builds the node from the installed record.
+    /// </summary>
+    /// <summary>
+    /// Kind-<c>0x5C</c> effect node spawned by <c>gWriteCellEventValue</c>: column, spawn position and
+    /// the <c>gBuildNodePlacement</c> width (<c>object-&gt;unk12</c>, <c>gSpawnObjectFromTable.c:380</c>).
+    /// </summary>
+    public Action<byte, int, int, int, short>? OnCellEventNode { get; set; }
+
+    /// <summary>
+    /// The creation-sound tail of gSpawnObjectFromTable (<c>:424-478</c>) for every object a player
+    /// spawn created: (type, soundId11, anchor X, Y, Z). The anchor is what the C measures from: the
+    /// parent's <c>holder34</c> target when the spawn block has one (the shot for an owner spawn, the
+    /// arm instance translation for the <c>0x40</c> blocks, the player for gWriteCellEventValue),
+    /// else the spawn position.
+    /// </summary>
+    public Action<int, byte, int, int, int>? OnSpawnCreated { get; set; }
+
+    /// <summary>
+    /// The player entity of the firing body (<c>D_8009FA58[slot]</c>): the owner the empty/low-ammo
+    /// and fire cues carry to gPlayNonpositionalSoundEffect (gWeaponSlotUpdate.c:181/:186,
+    /// gWeaponFireDispatch.c:163). The scene resolves the body through its PlayerEntityOf; null
+    /// leaves the cue ownerless.
+    /// </summary>
+    internal Func<MechBody, PlayerUnit?>? OwnerOfBody { get; set; }
+
+    private readonly List<SpawnedTableObject> _created = new();
+
+    /// <summary>
+    /// Live dynamic particle lights spawned by emitters with flag bit 1 (value 2) set
+    /// (gInitEmitterParticle.c:270-272, gSpawnParticleLight.c:85-107).
+    /// </summary>
+    public List<ParticleLight> ParticleLights { get; } = new();
+
+    /// <summary>
+    /// The beam geometry of the live beams, rebuilt by every <see cref="AdvanceBeams"/> call from
+    /// the per-type dispatch of gBeamPartUpdate.c:389-422: ribbons (0x0B, with chain arcs), tracers
+    /// (0x0C). Types 0x0A and 0x0E emit no beam geometry in retail and none here. The live dome lobe
+    /// ribbons are nodes of the same beam list D_8009F38C, so their strips are appended here too
+    /// (<see cref="AppendDomeArcs"/>). The scene feeds these into the draw queue.
+    /// </summary>
+    public List<BeamPrimitive> BeamPrimitives { get; } = new();
+
+    /// <summary>
+    /// The gSpawnTracerBeam node (func_8006F0E8) each 0x0C beam's own gBeamPartUpdate call created
+    /// (gBeamPartUpdate.c:409-416). The node goes to the tracer pool D_800A3538 and lives in its own
+    /// effect list, so it is created once at the shot with one func_80019668 flags draw and later
+    /// frames of the beam re-emit it unchanged instead of drawing again.
+    /// </summary>
+    private readonly Dictionary<Beam, TracerBeam> _beamTracers = new();
+
+    /// <summary>
+    /// The mission PRNG the retail calls func_80019668 for (the ribbon wobble seed of
+    /// gCreateRibbonBeam, the tracer flags word of gBeamPartUpdate.c:411/:414 and the chain-arc start
+    /// index of func_8006A524). A bare instance stays deterministic on zero; the scene injects its
+    /// live generator (<see cref="LevelScene"/>), so successive shots draw different values.
+    /// </summary>
+    public Func<uint> Random { get; set; } = () => 0u;
+
+    /// <summary>
+    /// obj+0x18 of the entity the player's projectiles carry as their cached owner (the shot's
+    /// +0xC8/+0xCC pair): the team the proximity test of gStepProjectileMotion.c:170-176,182 skips.
+    /// 0xFF is the C's value for a shot whose owner pointer was dropped (:170 sets s1 = 0xFF), and
+    /// no port entity reports that team, so nothing is skipped until the scene wires its player.
+    /// </summary>
+    public int OwnerTeam { get; set; } = 0xFF;
 
     /// <summary>
     /// The two arm recoil timers (state + 0x174 / + 0x176) and their displacement. Retail's only body
@@ -78,30 +243,39 @@ public sealed class LevelWeapons
     public int MuzzleSide { get; private set; }
 
     /// <summary>
+    /// Arm muzzle of the last shot, before the kind-7 launch lift of gSpawnLobShot.c:110. The shot's
+    /// own start position is this point with <see cref="LaunchLift"/> added to Y for the lob
+    /// actions 4 and 0x14.
+    /// </summary>
+    public (int X, int Y, int Z) LastMuzzle { get; private set; }
+
+    /// <summary>
     /// Slow-motion divisor of the projectile clock: a shot advances <c>TicksPerFrame / factor</c>
     /// retail ticks per 60 Hz frame (<see cref="Shot.AdvanceRetailTime"/>). Path, speed and leash stay
     /// retail; only the wall-clock time of the flight is stretched. This is a viewer value, not a
     /// retail one - retail runs at factor 1.
     /// </summary>
     /// <remarks>
-    /// Derivation (tACT 0x44a, slot 1 of the boot loadout; all values position units):
+    /// Derivation (tACT 0x44a, slot 1 of the boot loadout; all values position units, and the words
+    /// are the registry copy the load rule of gScaleDefinitionSubrecordFields.c:33-36 leaves behind,
+    /// run on both halves by gRegistryLoad.c:85-86):
     /// <list type="bullet">
-    /// <item>start speed unk84 = speed &lt;&lt; 1 = 8192 &lt;&lt; 1 = 16384, because the alternate word
-    /// obj+0x08 = 122 is set (func_8005E47C: args.unk2C, func_80035904:198);</item>
-    /// <item>acceleration (122 * delta) / 16 = +7 per tick up to unkD4 &lt;&lt; 4 = 131072
+    /// <item>start speed unk84 = def + 0x12 &lt;&lt; 1 = 27 &lt;&lt; 1 = 54, because the scaled alternate
+    /// word def + 0x14 = (122 &lt;&lt; 8) / 300 = 104 is set (func_8005E47C: args.unk2C,
+    /// func_80035904:198);</item>
+    /// <item>acceleration (104 * delta) / 16 = +6 per tick up to unkD4 &lt;&lt; 4 = 27 &lt;&lt; 4 = 432
     /// (func_80035B7C:441-447); step s3 = delta * unk84 (:450), added along the unit flight vector
     /// (:522, func_8001ACA4);</item>
-    /// <item>leash (unkA6 &lt;&lt; 8) = ((8192 &lt;&lt; 4) &gt;&gt; 8) &lt;&lt; 8 = 131072 (func_80035904:234, :434).</item>
+    /// <item>leash (unkA6 &lt;&lt; 8) = ((8192 &lt;&lt; 4) &gt;&gt; 8) &lt;&lt; 8 = 131072, the arc word is not
+    /// rescaled at load (func_80035904:234, :434).</item>
     /// </list>
-    /// Per tick the position runs 16391, 32789, 49194, 65606, 82025, 98451, 114884, 131324: eight
-    /// ticks, the ninth finds s4 &gt; 131072 and stops the shot. At 60 Hz retail passes delta = 5:
-    /// frame 1 ends at 82110, frame 2 at 164410, frame 3 stops it - two frames, 8 ticks = 27 ms.
-    /// Target flight time 0.3 .. 0.8 s = 90 .. 240 ticks, so factor = 90/8 .. 240/8 = 11.25 .. 30.
-    /// 20 sits in that band: 8 * 20 = 160 ticks = 0.53 s = 32 frames for the full range, and the
-    /// slowest-to-see shot of the loadout (tACT 0x49a: step 65536 against a 49152 leash, one tick)
-    /// still stays on screen for 20 / 5 = 4 frames.
+    /// The 63-tick ramp covers 15498 units, the 115574 that are left need 268 steps of 432: 331
+    /// ticks for the whole leash, i.e. 1.1 s of the retail clock - the mission data already lands in
+    /// the 0.3 .. 0.8 s band this viewer aims at (0x3F 227 ticks, 0x20 236, 0x22 236).
+    /// The factor is therefore 1, retail time: the 20 the port used before package 1216 belonged to
+    /// the raw file words, which were 300x too large and made the same flight 8 ticks long.
     /// </remarks>
-    public const double ShotSlowMotionDefault = 20.0;
+    public const double ShotSlowMotionDefault = 1.0;
 
     /// <summary>Slow-motion divisor this instance flies its shots with.</summary>
     public double ShotSlowMotion => _shotSlowMotion;
@@ -122,11 +296,29 @@ public sealed class LevelWeapons
     private static readonly HashSet<int> DirectFireActions = new() { 1, 2, 3, 0x12, 0x13, 0x15 };
 
     public LevelWeapons(MisFile file, double shotSlowMotion = ShotSlowMotionDefault)
+        : this(file, new WeaponInput(), shotSlowMotion)
+    {
+    }
+
+    internal LevelWeapons(MisFile file, WeaponInput input, double shotSlowMotion = ShotSlowMotionDefault,
+        DomeEffectPool? domePool = null, WeaponSlots? slots = null)
     {
         ArgumentNullException.ThrowIfNull(file);
         _file = file;
+        _input = input;
         _shotSlowMotion = shotSlowMotion > 0 ? shotSlowMotion : 1.0;
+        Slots = slots ?? new WeaponSlots();
+        if (domePool is not null) Slots.DomePool = domePool;
         Registry = WeaponCatalog.LoadRegistry(file);
+        foreach (var record in EnemySpawnTable.ScanBankRecords(file.Bytes, 1))
+        {
+            _spawnRow1.TryAdd(record.Column, record);
+            // gInstallSpawnRecord.c:55-68 replaces the bank slot. Keep the existing
+            // beam/secondary lookup separate; their table reader predates these actions.
+            if (!_weaponActionRow1.TryGetValue(record.Column, out var previous) ||
+                ((SpawnFlags(record) & SpawnFlags(previous)) & 1) == 0)
+                _weaponActionRow1[record.Column] = record;
+        }
         foreach (var record in Registry.Values)
         {
             foreach (var half in new[] { record.HalfA, record.HalfB })
@@ -137,8 +329,10 @@ public sealed class LevelWeapons
             }
         }
         // gResetPlayerWeaponLoadout at level start, with the boot loadout
-        // (func_80076A2C:194-203): the level must be able to fire without the menu.
-        Slots.Reset(WeaponSlots.DefaultSlotIds, Registry);
+        // (func_80076A2C:194-203): the level must be able to fire without the menu. A caller that
+        // hands its own block in has already loaded it (gResetActorAndPlaceView.c:224-234 copies the
+        // session ids per port), so that block is not reset to the boot loadout here.
+        if (slots is null) Slots.Reset(WeaponSlots.DefaultSlotIds, Registry);
     }
 
     /// <summary>Re-equips the slots from a loadout, like the menu's confirm handler does.</summary>
@@ -155,6 +349,22 @@ public sealed class LevelWeapons
     }
 
     /// <summary>
+    /// The projectile model of a shot: gWeaponFireDispatch passes <c>config + 0x44</c> (the live
+    /// aRSL slot-0 word) to its spawners (func_8006ACB0:225-265), so the model follows the shared
+    /// record's resource swap (func_8006BA50:219-221, func_8006BDFC:72-75) instead of the static
+    /// first Cobj reference <see cref="ShotDefinition.ModelId"/>. The swapped slot-3 model is
+    /// resolved lazily from the archive and cached like the preloaded slot-0 ones.
+    /// </summary>
+    private Model? ProjectileModel(WeaponRecord record)
+    {
+        int resourceId = WeaponSlots.ProjectileResourceWords(record).Word44;
+        if (_models.TryGetValue(resourceId, out var model)) return model;
+        model = _file.Models.FirstOrDefault(m => m.Id == resourceId);
+        if (model is not null) _models[resourceId] = model;
+        return model;
+    }
+
+    /// <summary>
     /// One frame of the weapon input: func_8006C3E0 subtracts the delta from the reload timers, then
     /// gWeaponSlotInput drives the three slot updates. Returns the number of shots that left a muzzle.
     /// </summary>
@@ -167,6 +377,8 @@ public sealed class LevelWeapons
     {
         ArgumentNullException.ThrowIfNull(body);
         ArgumentNullException.ThrowIfNull(parts);
+        _lastBody = body;
+        _lastParts = parts;
         Slots.AdvanceTimers(delta);
 
         // func_80055E10:61: a locked control block returns before any slot is read, so a paused or
@@ -174,7 +386,7 @@ public sealed class LevelWeapons
         if (body.Frozen != 0) return 0;
 
         int fired = 0;
-        _input.Poll(translated, Slots.WeaponState, slot => fired += TryFireSlot(body, parts, slot));
+        _input.Poll(translated, Slots.WeaponState, slot => fired += TryFireSlot(body, parts, slot), CycleTarget);
         return fired;
     }
 
@@ -186,7 +398,7 @@ public sealed class LevelWeapons
     /// <param name="delta">Retail ticks of the frame (<see cref="RetailClock.TicksPerFrame"/> at 60 Hz).</param>
     public void AdvanceRecoil(int delta = RetailClock.TicksPerFrame) => Recoil.Advance(delta);
 
-    /// <summary>func_8006BA50:169-217 for one slot. Returns 1 when a shot left the muzzle.</summary>
+    /// <summary>gWeaponSlotUpdate (0x8006BA50, lines 169-217). Returns 1 when a shot left the muzzle.</summary>
     /// <param name="body">The walker.</param>
     /// <param name="parts">The player instances (parts 2 and 3 are the two arm records).</param>
     /// <param name="slot">Slot index.</param>
@@ -209,19 +421,24 @@ public sealed class LevelWeapons
         if (counter <= 0)
         {
             LastShot = $"slot {slot} ({record.Name}) is empty";
-            // func_8006BA50:180-182: empty slot plays SE 0x0D and returns.
-            _soundEvents.Add(new WeaponSoundEvent(WeaponSoundKind.OneShot, EmptyAmmoSoundId, slot));
+            // func_8006BA50:180-182: empty slot plays SE 0x0D with the player entity (obj) as the
+            // cue's owner and returns.
+            _soundEvents.Add(new WeaponSoundEvent(WeaponSoundKind.OneShot, EmptyAmmoSoundId, slot, OwnerOfBody?.Invoke(body)));
             return 0;
         }
         if (counter == 5)
         {
-            // func_8006BA50:185-187: low-ammo warning plays SE 0x0E.
-            _soundEvents.Add(new WeaponSoundEvent(WeaponSoundKind.OneShot, LowAmmoSoundId, slot));
+            // func_8006BA50:185-187: low-ammo warning plays SE 0x0E with the player entity (obj) as
+            // the cue's owner.
+            _soundEvents.Add(new WeaponSoundEvent(WeaponSoundKind.OneShot, LowAmmoSoundId, slot, OwnerOfBody?.Invoke(body)));
         }
 
-        // func_8006ACB0:157-158: action 2 becomes 1 when the owner has no target object.
+        // gWeaponFireDispatch.c:170-180: action 2 falls back to 1 only when the control holds no
+        // target block (state + 0x6C == 0); with a lock it keeps action 2 and solves the lead
+        // direction instead (gSolveLeadDirection, :198-205).
         int action = half.Action;
-        if (action == 2) action = 1;
+        var target = LockedTarget?.Invoke();
+        if (action == 2 && target is null) action = 1;
 
         // Beam weapons do not go through gWeaponFireDispatch at all: gWeaponSlotUpdate:188-190 routes
         // the types 10..12 and 14 to gBeamPartUpdate (func_8006B23C), which keeps a segment alive
@@ -232,25 +449,13 @@ public sealed class LevelWeapons
                 _soundEvents.Add(new WeaponSoundEvent(WeaponSoundKind.WeaponLoopRefresh, (byte)half.SoundId, slot));
             return FireBeam(body, parts, slot, half, record, ref counter);
         }
-        // gWeaponFireDispatch (8006ACB0.c:159-163) plays before action and model checks.
+        // gWeaponFireDispatch (8006ACB0.c:159-163) plays before action and model checks, with the
+        // player entity (owner) as the cue's owner.
         if (half.SoundId > 0)
-            _soundEvents.Add(new WeaponSoundEvent(WeaponSoundKind.OneShot, (byte)half.SoundId, slot));
+            _soundEvents.Add(new WeaponSoundEvent(WeaponSoundKind.OneShot, (byte)half.SoundId, slot, OwnerOfBody?.Invoke(body)));
 
-        // The actions the port can fly: the direct shots and the two lob actions. Beam weapons
-        // (types 10..12, 14) go to gBeamPartUpdate and the remaining spawners are not ported;
-        // retail spends the ammo either way, so the trigger below still runs for them.
-        bool flies = action is 1 or 2 or 3 or 0x12 or 0x13 or 0x15 or 4 or 0x14;
-        if (!flies)
-        {
-            LastShot = $"slot {slot}: action 0x{half.Action:X2} is not ported";
-            return 0;
-        }
-        if (!_models.TryGetValue(half.ModelId, out var model))
-        {
-            LastShot = $"slot {slot}: projectile model {half.ModelId} is not in the mission";
-            return 0;
-        }
-
+        // A non-dome dispatch returns success even if its spawner produces no object.
+        // gWeaponFireDispatch.c:267-276, 298-302; gWeaponSlotUpdate.c:194-214.
         var state = new CadenceState(Slots.Cycles[slot]) { Timer = Slots.Timers[slot] };
         // func_8006BA50:205-210: the cycle and timer arithmetic of the shot that fires.
         if (!WeaponTrigger.TryFire(ref state, half.Cadence)) return 0;
@@ -258,35 +463,856 @@ public sealed class LevelWeapons
         // func_8006ACB0:123-133: the arm record follows the parity of the counter, before the decrement.
         MuzzleSide = counter & 1;
         var muzzle = Muzzle(body, parts, MuzzleSide);
-        // func_8006ACB0:170-176: without a target the direction is normalize(owner->axis).
-        var direction = Facing(body);
-
-        // func_8006ACB0:245-250: actions 4 and 0x14 launch a lobbed shot. The aim point is the muzzle
-        // projected along the facing axis at the arc distance, and func_8005E624 shapes the parabola.
-        if (action is 4 or 0x14)
+        LastMuzzle = muzzle;
+        Recoil.Trigger(slot, MuzzleSide); // gWeaponFireDispatch.c:137-139, before dispatch.
+        Shot? shot = null;
+        switch (action)
         {
-            direction = LobDirection(half, muzzle);
+            case 5:
+            case 9:
+            case 4:
+            case 0x14:
+                if (ProjectileModel(record) is { } kind15Model)
+                    shot = SpawnKind15(body, half, kind15Model, muzzle, target);
+                break;
+            case 0x0D:
+                if (!ToggleDome(half))
+                {
+                    LastShot = $"slot {slot}: {record.Name} dome is off";
+                    return 0;
+                }
+                break;
+            case 0x0F:
+                // gWriteCellEventValue.c:54-62: spawn column at owner, then write the
+                // per-spawn +0x2E value only for kind 0x5C; do not mutate the bank template.
+                SpawnCellEvent(body, half);
+                break;
+            case 0x11:
+                // gAttachPartEffect.c:175-271: one attached node per owner, refreshed by
+                // subsequent shots rather than allocated once per trigger.
+                AttachPartEffect(half, muzzle);
+                break;
+            case 1:
+            case 2:
+            case 3:
+            case 0x12:
+            case 0x13:
+            case 0x15:
+                if (ProjectileModel(record) is { } model)
+                {
+                    // gWeaponFireDispatch.c:141-151, :170-176: posB is the locked target's +0x5C
+                    // centre (the lock point), else posA + the owner axis, and the launch vector
+                    // is normalize(posB - posA). The spawn passes that target to gSpawnDirectShot
+                    // for every action but 1 (t1 at :205-212), which stores unk30 = 1 -> unkE0 = 1
+                    // (gSpawnDirectShot.c:108-109, gProjectileInit.c:187); action 1 fires at the
+                    // lock point without the pursuit word.
+                    bool locked = target is not null;
+                    var direction = Facing(body);
+                    if (target is { } lockPoint)
+                    {
+                        direction = new[] { lockPoint.X - muzzle.X, lockPoint.Y - muzzle.Y, lockPoint.Z - muzzle.Z };
+                        MechMath.Normalize(direction);
+                        // :198-205: action 2 replaces that vector with the lead solution, and passes
+                        // the lock as t1 with t2 = 0 (no secondary column of its own).
+                        if (action == 2) direction = SolveLeadDirection(lockPoint, muzzle, half);
+                    }
+                    shot = new Shot(half, model, muzzle.X, muzzle.Y, muzzle.Z, 1.0, 0.0,
+                        direction: direction, positionDivisor: 1,
+                        pursuitState: locked && action != 1 ? 1 : 0);
+                    // unkC4 is the spawn-time target block; the mover keeps reading its +0x5C while
+                    // the stored serial matches (func_80035B7C:471-473), whichever entity the
+                    // player control's +0x6C handle points at later.
+                    if (locked && LockedEntity?.Invoke() is { } pursuitEntity && EntityAimPoint is { } aimPoint)
+                        shot.PursuitTarget = () => aimPoint(pursuitEntity) is { } point
+                            ? (point.X, point.Y, point.Z) : null;
+                    Shots.Add(shot);
+                }
+                break;
         }
 
-        // The muzzle is in world position units (LevelScene.ShotMatrix subtracts the walker's world
-        // position and divides by 16), which is the unit the mover's step and leash are in - so the
-        // shot takes divisor 1 and the retail step unchanged. Slow motion is applied to the clock in
-        // AdvanceShots, not to the step. No target exists, so unkE0 = 0 (func_8005E47C:108-109).
-        var shot = new Shot(half, model, muzzle.X, muzzle.Y, muzzle.Z, 1.0, 0.0,
-            direction: direction, positionDivisor: 1, pursuitState: 0);
-        Shots.Add(shot);
-
-        // func_8006ACB0:137-139: slot 1 stamps 0x84 into the recoil timer of the firing arm before the
-        // shot leaves; func_80057E40 turns it into the arm displacement on the following frames.
-        Recoil.Trigger(slot, MuzzleSide);
+        // gWeaponFireDispatch.c:279-297: these branches return before the secondary tail.
+        if (action is not (0x0D or 0x0F or 0x11) && half.SecondaryColumn != 0)
+            SpawnEffect((byte)half.SecondaryColumn, muzzle.X, muzzle.Y, muzzle.Z,
+                paramWord: 0, lifetimeTicks: ArmSecondaryLifetime, anchorShot: shot,
+                armSide: MuzzleSide, nearPlayer: false,
+                // gWeaponFireDispatch.c:287-297: an owner spawn on the shot makes its +0x50 (the
+                // muzzle it was just created at) the holder target; the t60 block (b = 0x64) puts
+                // the arm instance state + 0x178 + offset * 76 there.
+                soundAnchor: shot is not null ? (shot.X, shot.Y, shot.Z) : ArmInstance(MuzzleSide));
 
         Slots.Cycles[slot] = state.Cycle;
         Slots.Timers[slot] = state.Timer;
         Slots.SpendAmmo(slot, counter, record);
 
         LastShot = $"slot {slot} {record.Name}, action 0x{half.Action:X2} from side {MuzzleSide} " +
-                   $"at {muzzle.X},{muzzle.Y},{muzzle.Z}, range {shot.Range}, ammo {counter - 1}";
+                   $"at {muzzle.X},{muzzle.Y},{muzzle.Z}, ammo {counter - 1}";
         return 1;
+    }
+
+    private bool ToggleDome(ShotDefinition half)
+    {
+        // gWeaponEffectUpdate.c:53-60: the first block of the owner, whatever slot it was
+        // allocated for; an owner without one (a loadout without a kind-13 record) gets the lazy
+        // slot-0 block, and a full table fails the call.
+        var block = DomePool.FindOrAllocate(Slots);
+        if (block is null) return false;
+        block.Interval = half.GapTicks;
+        // gWeaponEffectUpdate.c:59-66: an untouched block initially has flags and time zero.
+        if (_fireClock > block.ToggleDeadline) block.Active = !block.Active;
+        block.ToggleDeadline = unchecked(_fireClock + 60);
+        // :89-92: an armed press copies the parameters of the firing half into the block, and a
+        // contact limit below the target radius follows it at 8/5. The C also mirrors the slot
+        // counter of the firing press (stat +0x8A, :82-88) into bit 2 of the block's flags and of
+        // the dome mesh's +0x18: while the counter is positive the block is armed, which selects the
+        // 1000-damage branch of :352-355, the -0x50 radius kick of :341-346 and the lobe sprite of
+        // :370-376; once it is spent the mesh keeps bit 2 instead, which gates the owner-facing dot
+        // test of :327-331. The shipped kind-13 id 0x05 carries an empty second half
+        // (NoShippedKind13RecordOpensTheArmedLobeSpriteGate), so the spent state is the one it runs.
+        if (block.Active)
+        {
+            block.TargetRadius = half.DamageWord;
+            block.ContactLimit = ReadHalfWord(half, 0x10);
+            block.Damage = unchecked((short)half.ObjWord00);
+            if (block.ContactLimit < block.TargetRadius)
+                block.ContactLimit = block.TargetRadius * 8 / 5;
+            // gWeaponEffectUpdate.c:78-88: idx = block +0x50 (the slot of the allocation) and the
+            // word read is *(s16 *)((u8 *)obj->data + idx * 2 + 0x8A), the reserve counter
+            // gResetPlayerWeaponLoadout.c fills from the record's second ammunition half.
+            block.Armed = block.Slot < WeaponSlots.Count && Slots.Reserve[block.Slot] > 0;
+        }
+        return block.Active;
+    }
+
+    /// <summary>
+    /// gUpdateWorldEffects (func_8005E0AC) for the owner's block, i.e. the per-frame
+    /// gUpdateDomeFieldEffect (func_8005D8F4) of one dome weapon: the spring and contact pass of the
+    /// armed block, then the ammo upkeep that spends from the counter of the slot the block was
+    /// allocated for (+0x54, reserve first, :244-291).
+    /// </summary>
+    internal void UpdateDomeAmmo(int delta)
+    {
+        _fireClock = unchecked(_fireClock + delta);
+        var block = DomePool.Find(Slots);
+        if (block is null) return;
+        // :385-388: an unarmed block carries neither a radius nor a radius velocity.
+        if (!block.Active)
+        {
+            block.Radius = 0;
+            block.RadiusVelocity = 0;
+            return;
+        }
+        if (_fireClock > block.ToggleDeadline && _fireClock > block.NextSpend)
+        {
+            int domeSlot = block.Slot;
+            int counter = Slots.CounterOf(domeSlot, out bool reserve);
+            if (counter > 0)
+            {
+                counter--;
+                if (reserve) Slots.Reserve[domeSlot] = counter;
+                else Slots.Ammo[domeSlot] = counter;
+            }
+            if (counter <= 0) block.Active = false;   // :270, disarmed by the empty counter
+            block.NextSpend = unchecked(_fireClock + block.Interval);
+        }
+        UpdateDomeContact(block, delta);
+    }
+
+    /// <summary>
+    /// The armed pass of gUpdateDomeFieldEffect.c:208-384: the damped spring that expands the field
+    /// toward its target radius, the owner-centred contact volume and the message 0xE the field sends
+    /// to every candidate inside it.
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// Spring, :202-206: <c>unk4C - v48</c> is the remaining distance, so
+    /// <c>velocity += ((target - radius) * 2 - velocity * 8) * dt &gt;&gt; 8</c> and
+    /// <c>radius += velocity</c>. The two radii of the contact comparison are taken from the radius
+    /// <em>before</em> that update (<c>v48</c> at :202, then <c>twice</c> and <c>scale</c> of
+    /// :207-208).
+    /// </para>
+    /// <para>
+    /// Centre, :209-237: a player owner (<c>+0x16 == 1</c>) copies its 3x4 matrix and lifts the y
+    /// translation by 0x1000 (:222); every other owner fetches part 0 through
+    /// gTransformPartVertex. The port's owner is the walker, whose +0x50 is <see cref="MechBody"/>
+    /// and whose y therefore gets the same 0x1000. The pose is the last one the fire path recorded:
+    /// the block update runs before this frame's gWeaponSlotInput, like gUpdateWorldEffects in the
+    /// entity world tick that precedes the player update.
+    /// </para>
+    /// <para>
+    /// Contact, :301-368: D_800A8F90 entries are skipped when their id +0x08 is not positive
+    /// (:305), when their team byte +0x18 equals the owner's (:308) or when their flag word +0x24
+    /// carries 0x01000084 (:311). The broad phase rejects on any axis offset of
+    /// <c>+0x4E * 16</c> (:314-326) and the narrow phase compares the sum of the squared offsets -
+    /// each shifted right by four, squared and shifted back by twelve - with
+    /// <c>(v48^2 &gt;&gt; 12) + ((r + 2 * v48) * r &gt;&gt; 12)</c> for the candidate radius
+    /// r = +0x6E (:332-340), after the owner-facing dot test of :327-331. A hit kicks the radius
+    /// velocity to -0x10 (:345) and sends message 0xE - kind byte 8, the owner's +0x14 as source,
+    /// the damage word as the payload - to the candidate (:350-368). The damage is the block's
+    /// +0x50 base word for every kind but 2, 7 and 0xF, which take a 1-in-8 random 0x12C draw
+    /// instead (:352-365): the C's 1000-damage branch there is gated on bit 4 of the block's flags,
+    /// which the port does not model - and that same split is what leaves `+0x18` bit 4 of the mesh
+    /// set, the gate of the dot test (gWeaponEffectUpdate.c:82-88).
+    /// </para>
+    /// <para>
+    /// Matrix copy, :209-237: the owner's 3x4 block lands at <c>+0x18..+0x44</c> and its only
+    /// reachable readers are the two the contact pass already uses - the centre
+    /// <c>+0x3C/+0x40/+0x44</c> of :315-317, which is <c>centreX/Y/Z</c> here (the player's y lifted by
+    /// 0x1000 at :222), and the facing row <c>+0x30..+0x38</c> of the dot test at :328, which is
+    /// <see cref="MechBody.AxisX"/>, <c>AxisY</c> and <see cref="MechBody.AxisZ"/>. The copy is
+    /// therefore folded into this method instead of being stored.
+    /// </para>
+    /// <para>
+    /// Lobe arcs, :238-244: the twelve lobes of <c>+0x58</c> are stepped with gSpawnLobeArc in index
+    /// order right after the matrix copy and before the damage window and the contact walk, so a
+    /// lobe arc rides the same expanded radius the contact pass measures. See
+    /// <see cref="DomeLobeField"/> for the per-lobe arithmetic and <see cref="AppendDomeArcs"/> for
+    /// the three-frame life of the ribbon node.
+    /// </para>
+    /// <para>
+    /// Armed-lobe sprite, :370-376: the check block runs for every candidate that reaches it - the one
+    /// the narrow phase accepts and, through the <c>goto check</c> of :348, the first one it rejects -
+    /// and while bit 2 of the block's flags is set it takes the first armed lobe with
+    /// gTakeArmedLobePoint (func_8005CED4) and draws a gCreateRibbonBeam from that lobe point to the
+    /// candidate's +0x5C centre, then falls through to the message of :350-368 (<c>goto send</c>). The
+    /// facing test of :64-69 inside that call measures the candidate's instance origin
+    /// <c>+0x50/+0x54/+0x58</c> (see <see cref="InstanceOrigin"/>), while the ribbon's far end stays
+    /// the attached <c>+0x5C</c> centre of :373.
+    /// The successful path does not clear <c>notified</c>, so the branch repeats over the armed lobes
+    /// of the frame and only a check block that finds no lobe to take sets the flag to 0 for the rest
+    /// of the walk; when no candidate reaches the block at all, :379-384 disarms every lobe. The gate
+    /// is bit 2 of the block's flags, which gWeaponEffectUpdate.c:82-88 keeps closed while the dome
+    /// slot's <c>+0x8A</c> reserve word is spent - the shipped state of id 0x05 (see
+    /// <see cref="ToggleDome"/>).
+    /// </para>
+    /// </remarks>
+    private void UpdateDomeContact(DomeEffectBlock block, int delta)
+    {
+        if (delta <= 0) return;
+        int v48 = block.Radius;                                             // :202
+        block.RadiusVelocity += ((block.TargetRadius - v48) * 2 - block.RadiusVelocity * 8) * delta >> 8;
+        block.Radius += block.RadiusVelocity;
+        int twice = v48 * 2;                                                // :207
+        int scale = (v48 * v48) >> 12;                                       // :208
+        var body = _lastBody;
+        int centreX = body?.X ?? 0, centreY = (body?.Y ?? 0) + 0x1000, centreZ = body?.Z ?? 0;   // :222
+        if (body is not null) StepDomeLobes(block, body, centreX, centreY, centreZ);             // :238-244
+        if (BeamHitWorld is not { } world)
+        {
+            // :302-384 with no candidate of the frame: the check block is never reached, so the armed
+            // bits of the twelve lobes are cleared and nothing is drawn.
+            if (body is not null) _domeLobes?.ClearArmedLobes();
+            return;
+        }
+        int limit = block.ContactLimit * 16;                                 // :314
+        int meshFlags = DomeMeshFlags(block);                                // dome mesh +0x18 byte
+        bool notified = true;                                                // :200
+        var candidates = new List<LiveEntity>(world.Active.Count + ExtraHitTargets.Count);
+        candidates.AddRange(world.Active);
+        candidates.AddRange(ExtraHitTargets);
+        foreach (var candidate in candidates)
+        {
+            if (candidate.RuntimeId <= 0 && !ExtraHitTargets.Contains(candidate)) continue;   // :305
+            if (EntityCommandDispatch.TeamOf(candidate) == OwnerTeam) continue;              // :308
+            if ((candidate.Flags & 0x01000084) != 0) continue;                                // :311
+            if (candidate.PairCoord is not { } coord) continue;
+            var origin = InstanceOrigin(candidate, coord);                                   // :64-66
+            int dx = unchecked(coord.X - centreX), dy = unchecked(coord.Y - centreY),
+                dz = unchecked(coord.Z - centreZ);
+            if (Math.Abs(dx) >= limit || Math.Abs(dy) >= limit || Math.Abs(dz) >= limit) continue;
+            // :327-331: while bit 2 of the dome mesh's +0x18 byte is set, a candidate behind the owner
+            // is skipped (gVectorDot(delta, &self->unk30) < 0, 16.16 middle-word products,
+            // gVectorDot.c:50-69). unk30..+8 is the owner's +0x44/+0x48/+0x4C row copied at :216-218,
+            // the facing axis the port keeps on MechBody. gWeaponEffectUpdate.c:82-88 sets that bit
+            // while the slot counter is spent and clears it while it is positive, i.e. it is the
+            // complement of the block's armed flag (see ToggleDome).
+            if ((meshFlags & 4) != 0)
+            {
+                int dot = (int)(((long)dx * (body?.AxisX ?? 0)) >> 16)
+                    + (int)(((long)dy * (body?.AxisY ?? 0)) >> 16)
+                    + (int)(((long)dz * (body?.AxisZ ?? 0)) >> 16);
+                if (dot < 0) continue;
+            }
+            int sx = dx >> 4, sy = dy >> 4, sz = dz >> 4;
+            int r2 = (coord.Radius + twice) * coord.Radius;                                    // :335-336
+            int dist = (sx * sx >> 12) + (sy * sy >> 12) + (sz * sz >> 12);                     // :332-339
+            short damage;
+            if (dist >= scale + (r2 >> 12)) goto check;                                        // :340, :348
+            // :341-346: a contact drives the spring back, harder while the block is armed.
+            block.RadiusVelocity = block.Armed ? -0x50 : -0x10;                                // :342-346
+            damage = candidate.DispatchType is 2 or 7 or 0x0F
+                ? (short)(block.Armed ? 1000                                                   // :353-354
+                    : ((int)(Random() & 7) == 7 ? 0x12C : 0))                                  // :356-361
+                : unchecked((short)block.Damage);                                              // :364
+        send:
+            // :350-368: msg.c = 8, msg.b = the damage word, msg.a = the owner's +0x14 and msg.d =
+            // the owner block. The port has no live entity for the player's weapon, so the attack
+            // stays null like the beam callbacks (LevelScene hands it out for both).
+            candidate.HandleMessage(14, world, new DirectHit(BeamSourceWord, damage, 8, BeamAttacker));
+        check:
+            // :370-377: the first candidate of the frame takes one sprite per armed lobe (the
+            // `goto send` of :375 returns here), and its message follows through that send. The lobe
+            // point needs the dome matrix of the copy above, which exists only with an owner (the
+            // block itself is allocated per owner, so this holds whenever one is armed).
+            if (block.Armed && notified && body is { } owner && _domeLobes is { } lobes
+                && lobes.TakeArmedLobePoint(block.Radius, owner.Basis, centreX, centreY,
+                    centreZ, meshFlags, origin.X, origin.Y, origin.Z, out var lobePoint))
+            {
+                // :372-374: the ribbon from the lobe point to the candidate's attached centre, which
+                // gAllocAttachedEffectNode takes from the +0x28 coord block, i.e. +0x5C - not the
+                // instance origin the facing test just measured.
+                _domeArcs.Add(new LiveDomeArc(
+                    BeamGeometry.ArmedLobeBeam(lobePoint, (coord.X, coord.Y, coord.Z), Random), 0));
+                damage = candidate.DispatchType is 2 or 7 or 0x0F
+                    ? (short)(block.Armed ? 1000 : ((int)(Random() & 7) == 7 ? 0x12C : 0))
+                    : unchecked((short)block.Damage);
+                goto send;
+            }
+            notified = false;                                                                  // :377
+        }
+        // :379-384: no candidate of the frame reached the check block, so no lobe is armed.
+        if (notified) _domeLobes?.ClearArmedLobes();
+    }
+
+    /// <summary>
+    /// The candidate's instance position <c>+0x50/+0x54/+0x58</c> that the facing test of
+    /// gTakeArmedLobePoint.c:64-66 measures - not the <c>+0x5C/+0x60/+0x64</c> collision centre the
+    /// narrow phase of gUpdateDomeFieldEffect.c:315-317 uses. Retail keeps the origin at +0x50
+    /// (gInitObjectFromDef.c:208) and writes the transformed frame centre to +0x5C. The port binds the
+    /// origin as the translation of the instance pose beside the centre
+    /// (<see cref="CollisionCoord.FromModel"/>, <see cref="ModelPartPose"/>); a record without a pose
+    /// has no separate centre, so its x/z are the position <see cref="LiveEntity.GroundPosition"/>
+    /// reports of +0x50/+0x58 and its y the one the record was built from.
+    /// </summary>
+    /// <param name="candidate">The candidate whose origin the test needs.</param>
+    /// <param name="coord">The +0x5C record the narrow phase measured, which carries the origin.</param>
+    private static (int X, int Y, int Z) InstanceOrigin(LiveEntity candidate, CollisionCoord coord)
+    {
+        if (coord.PartPose is { } pose) return (pose.Matrix.Tx, pose.Matrix.Ty, pose.Matrix.Tz);
+        var (x, z) = candidate.GroundPosition;
+        return (x, coord.Y, z);
+    }
+
+    /// <summary>
+    /// gUpdateDomeFieldEffect.c:238-244: <c>for (i = 0; i &lt; 12; i++) gSpawnLobeArc(self, self + 0x58 +
+    /// i * 0x1C)</c>. The lobe offsets and angles are state of the block, so a new block starts at the
+    /// gResetMotionState values of gAllocDomeEffectBlock.c:158-160.
+    /// </summary>
+    /// <param name="block">The dome block whose twelve lobes step.</param>
+    /// <param name="body">The owner the matrix copy of :209-237 came from.</param>
+    /// <param name="centreX">Block +0x3C of the copy.</param>
+    /// <param name="centreY">Block +0x40.</param>
+    /// <param name="centreZ">Block +0x44.</param>
+    private void StepDomeLobes(DomeEffectBlock block, MechBody body, int centreX, int centreY, int centreZ)
+    {
+        if (!ReferenceEquals(_domeLobeBlock, block))
+        {
+            // gAllocDomeEffectBlock.c:158-160: a fresh block resets all twelve lobes before the
+            // first update; the port keeps them beside the block instead of inside it.
+            _domeLobeBlock = block;
+            _domeLobes = new DomeLobeField();
+        }
+        _createdArcs.Clear();
+        // The matrix at +0x18 is the owner's 3x3 block at +0x2C (:209-237) with its translation
+        // zeroed by func_80010820; +0x48 is the radius the spring of :202-206 just advanced.
+        _domeLobes!.Step(_fireClock, block.Radius, body.Basis, centreX, centreY, centreZ,
+            DomeMeshFlags(block), Random, _createdArcs);
+        foreach (var arc in _createdArcs) _domeArcs.Add(new LiveDomeArc(arc, 0));
+    }
+
+    /// <summary>
+    /// The per-frame life of the dome lobe ribbons, i.e. the beam node list D_8009F38C the lobes push
+    /// their gCreateRibbonBeam node onto. gTickBeamNodeList (func_8007364C) draws the node on the frame
+    /// it was created, sets its 0x800 "active" bit on the next pass, steps it on the pass after that
+    /// (gStepBeamNode raises 0x1000 once no entry reports activity, gStepBeamNode.c:133-137) and
+    /// unlinks it on the following one - three draws. The entry timers the step drains (+0x0C..+0x0F)
+    /// are never initialised by gCreateRibbonBeam, so the minimum life is the one the port keeps, and
+    /// the strip itself is fixed at creation (gCreateRibbonBeam.c:132-135).
+    /// </summary>
+    private void AppendDomeArcs()
+    {
+        for (int i = 0; i < _domeArcs.Count; i++)
+            _domeArcs[i] = _domeArcs[i] with { Age = _domeArcs[i].Age + 1 };
+        _domeArcs.RemoveAll(arc => arc.Age > DomeArcFrames);
+        foreach (var arc in _domeArcs) BeamPrimitives.Add(arc.Arc);
+    }
+
+    /// <summary>Draws of one dome lobe ribbon node: its creation frame and two list passes (see <see cref="AppendDomeArcs"/>).</summary>
+    public const int DomeArcFrames = 3;
+
+    /// <summary>
+    /// The +0x18 flag byte of the player's dome patch mesh, the byte gSpawnLobeArc reads as
+    /// <c>obj-&gt;flags-&gt;flags</c> for its two angle clamps (gSpawnLobeArc.c:68-81) and the contact pass
+    /// as the gate of the facing test (:327). gAllocDomeEffectBlock.c:141-149 builds the player mesh
+    /// with flags 9, and gWeaponEffectUpdate.c:82-88 moves bit 2 of it against the block's armed flag:
+    /// spent reserve sets it (the shipped state of id 0x05, whose second half is empty), a positive one
+    /// clears it. Both clamps of gSpawnLobeArc stay on either way (bit 0 of the byte).
+    /// </summary>
+    private static int DomeMeshFlags(DomeEffectBlock block) => 0x09 | (block.Armed ? 0 : 0x04);
+
+    /// <summary>One live dome lobe ribbon: the strip of its gCreateRibbonBeam call and its draw age.</summary>
+    private readonly record struct LiveDomeArc(RibbonBeam Arc, int Age);
+
+    private DomeLobeField? _domeLobes;
+    private DomeEffectBlock? _domeLobeBlock;
+    private readonly List<LiveDomeArc> _domeArcs = new();
+    private readonly List<RibbonBeam> _createdArcs = new();
+
+    private static ushort SpawnFlags(SpawnTableRecord record) => record.Payload.Length >= 0x34
+        ? BinaryPrimitives.ReadUInt16LittleEndian(record.Payload.AsSpan(0x32)) : (ushort)0;
+
+    private void SpawnCellEvent(MechBody body, ShotDefinition half)
+    {
+        byte column = (byte)half.SecondaryColumn;
+        if (!_weaponActionRow1.TryGetValue(column, out var record)) return;
+        // gWriteCellEventValue.c:58: gSpawnTypeAtOwner(object, column, 0, bank, 0) with the player as
+        // owner, so its +0x50 position is the holder target and its +0x28 model instance supplies the
+        // anchor scale ((*(s32 *)(owner + 0x28 + 0x40)) >> 4) for gBuildNodePlacement.c:254-262.
+        var outcome = CreateFromTable(column, (body.X, body.Y, body.Z), (body.X, body.Y, body.Z),
+            (body.X, body.Y, body.Z), anchorScale: AnchorScaleOf(body));
+        if (!SpawnTableFactory.IsCreated(outcome)) return;
+        int value = 0;
+        // gWriteCellEventValue.c:58-60 guards the store with the result of the call, and
+        // gSpawnTypeAtOwner.c:84-91 answers 0 for a deferred cell even when it parks the request
+        // (:88-90); only the direct arm of :93-95 hands the object back. The parked request is
+        // instantiated by a later gStreamDeferredSpawns pass (gStreamDeferredSpawns.c:179-207), which
+        // is SpawnAtOwnerOutcome.Streamed here, so that arm creates the object without the store.
+        if (outcome == SpawnAtOwnerOutcome.Created
+            && record.Kind == SpawnTableEntry.KindDomeMeshEffect && record.Payload.Length >= 0x30)
+        {
+            value = half.ObjWord00;
+            // gSpawnObjectFromTable.c:347-349 installs the source descriptor pointer on the
+            // instance. +0x2E is therefore a live bank word, not a change to the MIS bytes: the
+            // installed D_800A7040 record is the copy gSpawnObjectFromTable.c:411-413 reads it from.
+            BinaryPrimitives.WriteUInt16LittleEndian(record.Payload.AsSpan(0x2E), (ushort)value);
+            SpawnFactory?.SetCellEventValue(column, 1, (ushort)value);
+        }
+        // The spawned object itself: a kind-0x5C record becomes a gSpawnDomeMeshEffect node of the
+        // effect list the tick walks. It exists on both arms - the deferred request is instantiated
+        // by the same frame's stream pass - so the node is announced whichever one created it, with
+        // the object->unk12 width resolved by gBuildNodePlacement.c:254-262 (:380).
+        if (record.Kind == SpawnTableEntry.KindDomeMeshEffect)
+            OnCellEventNode?.Invoke(column, body.X, body.Y, body.Z, _created[0].NodeWidth);
+        // The fire path's own record of the spawn: its lifetime and param word. A kind-0x5C entry is
+        // no longer drawn from here - the scene's node list draws it (LevelSceneEnemyVisuals).
+        EffectSpawns.Add(new WeaponEffectSpawn(column, record.Kind, 1, value, ArmSecondaryLifetime,
+            body.X, body.Y, body.Z, null, MuzzleSide, false));
+    }
+
+    private void AttachPartEffect(ShotDefinition half, (int X, int Y, int Z) muzzle)
+    {
+        if (_attachedEffect is { } attached)
+        {
+            int index = EffectSpawns.IndexOf(attached);
+            if (index >= 0)
+            {
+                _attachedEffect = attached with { Age = 0 };
+                EffectSpawns[index] = _attachedEffect;
+                return;
+            }
+        }
+
+        byte column = (byte)half.SecondaryColumn;
+        if (!_weaponActionRow1.TryGetValue(column, out var record)) return;
+        // gAttachPartEffect.c:233-241: the new-node path clears bit 2 and sets bit 0 of the column's
+        // cell flags, so neither the deferral nor the distance gate applies; the 0xC block has no
+        // 0x40 bit and no owner, so the object (and its sound) sits at the part vertex (:205-206).
+        ClearCellFlags(column, 0x04, 0x01);
+        if (!SpawnTableFactory.IsCreated(CreateFromTable(column, muzzle, muzzle))) return;
+        _attachedEffect = new WeaponEffectSpawn(column, record.Kind, 1, half.ObjWord00, 0x96,
+            muzzle.X, muzzle.Y, muzzle.Z, null, MuzzleSide, false);
+        EffectSpawns.Add(_attachedEffect);
+    }
+
+    /// <summary>The runtime cell-flag writes of the attach paths: clear <paramref name="clear"/>, set <paramref name="set"/>.</summary>
+    private void ClearCellFlags(byte column, ushort clear, ushort set)
+    {
+        if (SpawnFactory is not { } factory) return;
+        factory.SetCellFlags(PlayerSpawnBank, column,
+            (ushort)((factory.GetCellFlags(PlayerSpawnBank, column) & ~clear) | set));
+    }
+
+    private Shot SpawnKind15(MechBody body, ShotDefinition half, Model model,
+        (int X, int Y, int Z) muzzle, CollisionCoord? target)
+    {
+        // gWeaponFireDispatch.c:248-253 routes actions 4/0x14 to gSpawnLobShot (func_8005E9E4),
+        // which queues a kind-7 entity (handler D_80036E6C = func_80036E6C at gSpawnLobShot.c:69,
+        // args.kind = 7 at :91);
+        // actions 5/9 spawn kind-0xF entities (gWeaponFireDispatch.c:256-258 and :241-246 ->
+        // gSpawnStaticProjectile / gSpawnJitterProjectile, handler D_80037708). Both lob
+        // families solve the launch vector with gSolveLobVector(def + 0x12 << 4, out, pos,
+        // target, def + 0x16 << 4) - gSpawnLobShot.c:97-98,:113 and gWeaponFireDispatch.c:242-243 -
+        // and run the descent rate def + 0x16 << 4 (gSpawnLobShot.c:98 stamps sub.unk0C, which the
+        // spawn queue lays at template + 0x34 - gSpawnQueuedEntity.c:58 hands the request's args
+        // block to the handler as the template - read into unkAC at gInitLinkedProjectile.c:133 and
+        // applied at gStepBurstProjectileMotion.c:136-138; the kind-0xF jitter spawner sets the
+        // same word directly, gSpawnJitterProjectile.c:163 args.unk34). def + 0x18 is the kind-0xF
+        // lifetime word only (gSpawnStaticProjectile.c:139 and gSpawnJitterProjectile.c:174-175 ->
+        // args.unk40 -> gInitKind15Projectile.c:130 unkC4, counted down at
+        // gStepProjectileMotion.c:267-268); the kind-7 spawner never reads it - gSpawnLobShot.c:92
+        // stamps args.unk18 = 0x28 - and the shot stops on the map ray or past the 0x58000 leash
+        // from the firer (gHandleProjectileMsg.c:158-160).
+        bool lob = half.Action is 9 or 4 or 0x14;
+        bool lobShot = half.Action is 4 or 0x14;
+        var origin = new[] { muzzle.X, muzzle.Y, muzzle.Z };
+        // gSpawnLobShot.c:110: pos->y += (*p)->unk34->unk14 << 4, applied in place before the
+        // position is copied into the request (:111) and before the solver runs (:113). The dispatch
+        // hands the spawner the record's first resource slot (config + 0x44,
+        // gWeaponFireDispatch.c:250), *p is the object it points at - the shot's model, the same
+        // word chain the renderer walks - and model + 0x34 is the frame table
+        // (struct Model { ... struct ModelFrames *frames; }, gInitModelInstance.c:17-22) whose
+        // +0x14 is frames[0].radius (gInitModelInstance.c:4-15), read as the instance radius with
+        // `lh +0x14 << 4` by func_80013AF0 (gInitModelInstance.c:83). The lift is therefore the shot
+        // model's frame-0 collision radius in world units, the same word
+        // CollisionCoord.FromFrameBounds maps. Only this spawner lifts;
+        // gSpawnJitterProjectile.c:177 copies the position unchanged.
+        if (lobShot) origin[1] += LaunchLift(model);
+        // The solver's speed is the load-scaled registry word, not the file word: gRegistryLoad.c:85-86
+        // runs gScaleDefinitionSubrecordFields.c:33 (<c>(s16)def[0x12] / 300</c>) on both halves, so the
+        // shipped 0x20 record carries 4096 in the file and 13 in the registry copy. gSolveLobVector
+        // runs with 13 << 4 (gSpawnLobShot.c:113, gWeaponFireDispatch.c:242) and never reaches its
+        // guarded zero divisor for this weapon. The lifetime below is scaled by the same load, so
+        // actions 4/0x14 and 9 all solve with the registry word.
+        int speedWord = half.SpeedWord;
+        int[] velocity = lob ? LobMotion.Solve(speedWord << 4, origin,
+            target is { } point ? new[] { point.X, point.Y, point.Z }
+                : new[] { muzzle.X + body.AxisX, muzzle.Y + body.AxisY, muzzle.Z + body.AxisZ },
+            half.ArcWord << 4) : new int[3];
+        var direction = velocity.ToArray();
+        if (!lob) direction[2] = 0x10000; // gInitKind15Projectile.c:150-156.
+        else MechMath.Normalize(direction);
+
+        // Kind-0xF only: def + 0x18 is the lifetime word, load-scaled to (x << 12) / 218
+        // (gScaleDefinitionSubrecordFields.c:37, gSpawnStaticProjectile.c:139 / gSpawnJitterProjectile.c:174);
+        // the kind-7 lob shot carries no lifetime and lives until impact or the 0x58000 leash.
+        int lifetime = lobShot ? int.MaxValue : half.Lifetime;
+        // Only the jitter spawner randomises the word, and it does so after the load scaling
+        // (gSpawnJitterProjectile.c:174-175, args.unk40 = v + v * (rand & 0x1F) / 64).
+        if (half.Action == 9) lifetime += lifetime * (int)(Random() & 0x1F) / 64;
+        // The proximity radius +0xD2 of gStepProjectileMotion.c:168-207 is the spawner's args.unk4A
+        // (gInitKind15Projectile.c:133 dest->unkD2 = p->unk4A). Only gSpawnStaticProjectile writes
+        // it - args.unk4A = obj->unk04 at gSpawnStaticProjectile.c:142, i.e. def + 0x10 of the
+        // firing half - while gSpawnJitterProjectile.c:173 writes zero (action 9 never detonates on
+        // proximity) and the kind-7 lob spawner of actions 4/0x14 has no proximity stage at all
+        // because its mover gStepBurstProjectileMotion.c:121-178 never tests a radius.
+        int proximity = half.Action == 5 ? ReadHalfWord(half, 0x10) : 0;
+        var shot = new Shot(half, model, origin[0], origin[1], origin[2], direction: direction, positionDivisor: 1);
+        _kind15.Add(shot, new Kind15Motion(velocity, lob ? half.ArcWord << 4 : 0x10000, lifetime,
+            lobShot ? new[] { body.X, body.Y, body.Z } : null, proximity));
+        Shots.Add(shot);
+        return shot;
+    }
+
+    private short ReadHalfWord(ShotDefinition definition, int offset) =>
+        BinaryPrimitives.ReadInt16LittleEndian(_file.Bytes.AsSpan(definition.RecordOffset + 4 + definition.Half * 0x20 + offset));
+
+    /// <summary>
+    /// The launch-height word of gSpawnLobShot.c:110: the projectile model's frame-0 collision
+    /// radius in world units. <c>(*p)-&gt;unk34-&gt;unk14</c> is the model's frame table
+    /// (<c>struct Model { ... struct ModelFrames *frames; }</c>, gInitModelInstance.c:17-22) and the
+    /// s16 at +0x14 is <c>frames[0].radius</c> of <c>struct ModelFrame</c> (gInitModelInstance.c:4-15:
+    /// header 0x10 plus <c>u16 unk00, s16 unk02, s16 radius</c>). That is exactly the word
+    /// gInitModelInstance.c:83 shifts into the instance radius
+    /// (<c>instance-&gt;radius = model-&gt;frames-&gt;frames[0].radius &lt;&lt; 4</c>, the same
+    /// <c>lh +0x14 &lt;&lt; 4</c> of func_80013AF0), so the <c>&lt;&lt; 4</c> of
+    /// gSpawnLobShot.c:110 lands in the same world units. The port keeps the frame records from
+    /// frames + 8, which puts that word at <see cref="Model.FrameBounds"/>[0][6] - the same mapping
+    /// <see cref="CollisionCoord.FromFrameBounds"/> uses for every instance radius
+    /// (EntityLifecycle.cs:37-50, asm func_80013AF0 at 0x80013B08). A model without a 3DBB record
+    /// carries no radius and lifts by zero, like the null-model branch of func_80013AF0.
+    /// </summary>
+    internal static int LaunchLift(Model model) =>
+        model.FrameBounds is { Count: > 0 } bounds && bounds[0].Length >= 7 ? bounds[0][6] << 4 : 0;
+
+    private sealed class Kind15Motion
+    {
+        internal readonly int[] Velocity;
+        internal int Gravity;
+        internal int Remaining;
+        internal bool Stop;
+        /// <summary>Launch-side home of a kind-7 lob shot for the 0x58000 leash, else null.</summary>
+        internal readonly int[]? LeashHome;
+        /// <summary>
+        /// <c>+0xD2</c>: the proximity blast radius of gStepProjectileMotion.c:168-207, zero when the
+        /// spawner wrote none. Cleared by the contact itself (:198).
+        /// </summary>
+        internal int Radius;
+        /// <summary>
+        /// Bit 0 of the control word <c>+0xD0</c>: set on landing (:234), cleared by a proximity
+        /// contact (:203), and the gate of the whole motion block at :208.
+        /// </summary>
+        internal bool MotionDisabled;
+        /// <summary>
+        /// Bit 1 of the control word <c>+0xD0</c>: set by the contact write of :203 and the gate of the
+        /// spin step of :215-217. The spawners write the word zero, so it starts clear.
+        /// </summary>
+        internal bool Spinning;
+        /// <summary><c>+0xD1</c>: the spin angle <c>unkD1 += step</c> advances (:216) and the contact clears (:202).</summary>
+        internal int Spin;
+        /// <summary>
+        /// The instance matrix <c>+0x2C</c> once the spin pass of :215-217 has rebuilt it, else null.
+        /// Until the first rebuild the entity keeps the basis func_800193F8 built at spawn
+        /// (gInitKind15Projectile.c:155), which the viewer draws as <see cref="ShotMotion.FlightBasis"/>.
+        /// </summary>
+        internal int[]? SpinBasis;
+
+        internal Kind15Motion(int[] velocity, int gravity, int remaining, int[]? leashHome, int radius)
+        {
+            Velocity = velocity;
+            Gravity = gravity;
+            Remaining = remaining;
+            LeashHome = leashHome;
+            Radius = radius;
+        }
+    }
+
+    internal bool IsKind15(Shot shot) => _kind15.ContainsKey(shot);
+    /// <summary>
+    /// The instance matrix the projectile draw has to load for <paramref name="shot"/> - the
+    /// <c>+0x2C</c> matrix gHandleProjectileMessage.c:72 hands to gGteLoadMatrix right after the
+    /// mover tick - or null while the shot still holds the basis its spawner wrote
+    /// (gInitKind15Projectile.c:155). Only the spin pass of gStepProjectileMotion.c:215-217 rebuilds
+    /// it, and that pass runs only while control bit 1 is set, i.e. after a proximity contact.
+    /// </summary>
+    internal int[]? ShotBasis(Shot shot) => _kind15.TryGetValue(shot, out var motion) ? motion.SpinBasis : null;
+
+    /// <summary>
+    /// The kind-0xF lifetime countdown <c>+0xC4</c> of a live shot (gStepProjectileMotion.c:267-268):
+    /// the spawner word args.unk40 - def + 0x18 of the firing half, load-scaled and, for action 9,
+    /// randomised once at spawn.
+    /// </summary>
+    internal int Kind15Remaining(Shot shot) =>
+        _kind15.TryGetValue(shot, out var motion) ? motion.Remaining : 0;
+
+    internal void RetireKind15(Shot shot)
+    {
+        if (_kind15.TryGetValue(shot, out var motion)) motion.Stop = true;
+    }
+
+    /// <summary>
+    /// gStepProjectileMotion.c:208-268 and gHandleProjectileMessage.c:62-98 for the kind-0xF
+    /// halves (ground clamp/bounce :219-246, gravity with the zero clamp :242-245, swept ray
+    /// :247-261 that snaps to the hit point :259, lifetime countdown :267-268; message-4 blast
+    /// :89-93), and the kind-7 lob shot's mover gStepBurstProjectileMotion.c:121-178, which has
+    /// <em>no</em> ground clamp and no descent clamp (gravity :136-138), steps <c>arg1 * 218</c>
+    /// (:143) and stops on a ray that also tests floor tiles (:144, flag 1 where the kind-0xF
+    /// ray :257 passes 0) without snapping to the hit point (:144-149 keeps the position).
+    /// The kind-7 shot's blast is message 6 (gHandleProjectileMsg.c:185-187) running
+    /// gUpdateLinkedDamageSource (func_80036AB4), which with a positive radius word calls
+    /// gApplyRadialContactDamage(position, +0x1A, +0xB0, +0xC0) (gUpdateLinkedDamageSource.c:62-64)
+    /// - +0x1A = def + 0x0C (gSpawnLobShot.c:93 args.unk1A -> gInitLinkedProjectile.c:132) and
+    /// +0xB0 = def + 0x0E &lt;&lt; 4 (gSpawnLobShot.c:97 sub.unk10 at template + 0x38 ->
+    /// gInitLinkedProjectile.c:134). Retail
+    /// broadcasts message 6 to every active entity each frame (gBroadcastEntityMessage.c:41-54),
+    /// so the blast runs on every frame of the flight, at the position the shot still holds from the
+    /// previous step - the launch point included - and never at the position it is swept to; the port
+    /// applies the same words and falloff on every one of those frames. The kind-7 shot also retires
+    /// past the 0x58000 planar leash from the firer (gHandleProjectileMsg.c:158-160, func_8001A750).
+    /// </summary>
+    internal void AdvanceKind15(int delta)
+    {
+        if (delta <= 0 || _kind15.Count == 0) return;
+        foreach (var (shot, motion) in _kind15.ToArray())
+        {
+            if (!Shots.Contains(shot))
+            {
+                _kind15.Remove(shot);
+                continue;
+            }
+
+            var velocity = motion.Velocity;
+            var old = new Vec3(shot.X, shot.Y, shot.Z);
+            var position = shot.Position;
+            // LeashHome is set exactly for the kind-7 lob shot, whose mover is
+            // gStepBurstProjectileMotion.c; the kind-0xF halves run gStepProjectileMotion.c.
+            bool lobShot = motion.LeashHome is not null;
+            // gHandleProjectileMsg.c:185-187 sends every message 6 to gUpdateLinkedDamageSource,
+            // which with a positive radius word (+0xB0 = def + 0x0E << 4) runs the radial blast at
+            // the entity's *current* position and returns (gUpdateLinkedDamageSource.c:62-64).
+            // Retail broadcasts message 6 once per frame (gRunSoloSessionFrame.c:180) before the
+            // world tick that moves the entity (gRunSoloSessionFrame.c:183), so a kind-7 shot
+            // blasts on every frame of its flight, starting on the frame after the spawn, at the
+            // position it still holds from the previous step. gApplyRadialContactDamage
+            // (func_800410BC) itself has no contact/landing gate: the walk is over the live object
+            // list with the falloff radius only. There is no single blast at the retirement point.
+            if (lobShot && shot.Definition.DamageWord > 0 && BeamHitWorld is { } blastWorld)
+                RadialContactDamage.Apply(blastWorld, new[] { shot.X, shot.Y, shot.Z },
+                    shot.Definition.ObjWord00, shot.Definition.DamageWord << 4, BeamSourceWord,
+                    BeamAttacker);
+            // gStepProjectileMotion.c:168-207: the proximity blast, once per frame before the motion
+            // gate and only for a shot whose radius word +0xD2 is set.
+            if (motion.Radius != 0) DetonateOnProximity(shot, motion);
+            // :208 `if (!(self->unkD0 & 1))`: the landing branch (:234) and the retire marker are the
+            // only writers of control bit 0 - the proximity contact of :203 clears it, so the motion,
+            // the gravity and the ray keep running after a hit.
+            if (!motion.MotionDisabled)
+            {
+                // :215-217: while control bit 1 is set the spin angle advances by the step and
+                // gBuildRotationMatrix builds the instance matrix at +0x2C from it as a pure
+                // x-rotation (the z == 0 / y == 0 branch of gBuildRotationMatrix.c:39-52, so
+                // m[0] = m[8] = cos, m[6] = -m[2] = sin, m[4] = 0x10000, m[1] = m[3] = m[5] = m[7] = 0).
+                if (motion.Spinning)
+                {
+                    motion.Spin += delta;
+                    MechWalker.RotationMatrix(motion.Spin << 4, 0, 0, motion.SpinBasis ??= new int[9]);
+                }
+                if (!lobShot)
+                {
+                    int ground = BeamGroundMap is { } map
+                        ? LevelGround.Height(map, old.X, old.Y, old.Z, out _) : int.MinValue;
+                    if (ground >= old.Y)
+                    {
+                        position[1] = ground;
+                        if (Math.Abs(velocity[0]) < 0x1800 && Math.Abs(velocity[1]) < 0x1800 &&
+                            Math.Abs(velocity[2]) < 0x1800)
+                        {
+                            motion.Stop = true;
+                            motion.MotionDisabled = true;   // :234 self->unkD0 |= 1
+                        }
+                        else
+                        {
+                            velocity[0] = velocity[0] * 7 / 8;
+                            velocity[1] = -(velocity[1] * 5 / 8);
+                            velocity[2] = velocity[2] * 7 / 8;
+                        }
+                    }
+                    else
+                    {
+                        int bias = motion.Gravity * delta / 300;
+                        velocity[1] = velocity[1] > 0 && velocity[1] < bias ? 0 : velocity[1] - bias;
+                    }
+                }
+                else
+                {
+                    // gStepBurstProjectileMotion.c:136-138: unkA0.y = oldA4 - (unkAC * arg1) / 300,
+                    // with no zero clamp (the clamp of gStepProjectileMotion.c:244 is kind-0xF only).
+                    velocity[1] -= motion.Gravity * delta / 300;
+                }
+
+                if (!motion.Stop)
+                {
+                    var beforeStep = new Vec3(shot.X, shot.Y, shot.Z);
+                    for (int i = 0; i < 3; i++)
+                        position[i] += MechMath.Fmul(velocity[i], delta * 218);
+                    // The kind-7 ray tests floor tiles (gStepBurstProjectileMotion.c:144 passes 1
+                    // where gStepProjectileMotion.c:257 passes 0) and keeps the pre-step position on
+                    // a hit (:144-149); only the kind-0xF hit snaps to the hit point (:259).
+                    if (BeamGroundMap is { } groundMap &&
+                        MechCollision.Ray(groundMap, beforeStep, new Vec3(shot.X, shot.Y, shot.Z),
+                            floors: lobShot, callerS1: 0).Hit is { } hit)
+                    {
+                        if (!lobShot)
+                        {
+                            position[0] = hit.X;
+                            position[1] = hit.Y;
+                            position[2] = hit.Z;
+                        }
+                        else
+                        {
+                            // gStepBurstProjectileMotion.c:144-149: on a hit the position word is
+                            // never written, so the lob shot keeps its pre-step position.
+                            position[0] = beforeStep.X;
+                            position[1] = beforeStep.Y;
+                            position[2] = beforeStep.Z;
+                        }
+                        motion.Stop = true;
+                    }
+                    velocity.CopyTo(shot.Direction, 0);
+                    MechMath.Normalize(shot.Direction);
+                }
+            }
+            // gHandleProjectileMsg.c:158-160: retire the kind-7 shot once it is more than 0x58000
+            // (planar, func_8001A750) from the firer's position at spawn.
+            if (motion.LeashHome is { } home &&
+                EnemyMath.ApproxDistanceXz(new[] { shot.X, shot.Y, shot.Z }, home) > 0x58000)
+                motion.Stop = true;
+            motion.Remaining -= delta;
+            if (!motion.Stop && motion.Remaining > 0) continue;
+            // The kind-0xF message-4 blast of gHandleProjectileMessage.c:89-90 runs once when the
+            // shot retires. The kind-7 half has no message-4 blast: its blast is the message-6 one
+            // already applied for this frame above, and retail sweeps the entity in the frame that
+            // stops it, so the final blast lands on the pre-step position exactly once.
+            if (!lobShot && BeamHitWorld is { } world)
+                RadialContactDamage.Apply(world, position, shot.Definition.ObjWord00,
+                    shot.Definition.DamageWord << 4, BeamSourceWord, BeamAttacker);
+            Shots.Remove(shot);
+            _kind15.Remove(shot);
+        }
+    }
+
+    /// <summary>
+    /// gStepProjectileMotion.c:168-207, the proximity blast of a projectile that carries a radius
+    /// word. The entity list D_800A8F90 is walked in order and a candidate is skipped when its id
+    /// +0x08 is not positive (:180), when its kind byte +0x16 is 0x0B (:181), when its team byte
+    /// +0x18 equals the cached owner's (:182, 0xFF when there is no owner, :170-176) or when bit 0
+    /// of its flag word +0x24 is set (:183). A delta axis above 0xFFFF rejects the candidate
+    /// (:187-189), and the octagonal sum of the squared deltas - each shifted right by four,
+    /// squared and shifted back by twelve - is compared with <c>(h * h) &gt;&gt; 12</c> plus
+    /// <c>((r + 2h) * r) &gt;&gt; 12</c> for the candidate radius r = +0x6E (:190-195), i.e. the
+    /// two radii combined.
+    /// </summary>
+    /// <remarks>
+    /// The hit transition (:196-204) is kept whole: lifetime 0x12C, velocity (0, -0x8000, 0), the
+    /// radius word cleared, gravity 0x8000, the spin angle cleared, control bit 0 <em>cleared</em> and
+    /// bit 1 set (<c>unkD0 = (unkD0 &amp; 0xFE) | 2</c>, :203), then <c>gSpawnEntityPrimaryType(self)</c>.
+    /// The shot is therefore not stopped by the contact: the motion block of :208 sees bit 0 clear and
+    /// keeps falling under the 0x8000 gravity, spinning (:215-217) and living the 0x12C lifetime, until
+    /// it retires on the ray (:257), the landing (:233) or the lifetime (:268) - and the blast is the
+    /// ordinary message-4 one of that retirement, not a blast at the contact point.
+    /// <para>
+    /// Retail keeps sweeping after a hit: <c>s4</c> and <c>s5</c> are cached before the loop
+    /// (:172-173), so the cleared radius word does not change the comparison and a later candidate of
+    /// the same sweep can match too. The port keeps that sweep; each match repeats the writes above,
+    /// which are idempotent.
+    /// </para>
+    /// <para>
+    /// The contact closes with <c>gSpawnEntityPrimaryType(self)</c> (:204). That call is a no-op for
+    /// this entity, so the port has no node to add for it: the +0x20 slot index of the shot is the
+    /// spawner's <c>args.unk48</c>, i.e. <c>obj + 0x0E</c> (gSpawnStaticProjectile.c:137 with
+    /// <c>obj = def + 0x0C</c>, gWeaponFireDispatch.c:256-259) copied to <c>+0x20</c> by
+    /// gInitKind15Projectile.c:122 - <c>def + 0x1A</c>, the shipped <see cref="ShotDefinition.ObjWord0E"/>
+    /// 0xA2 / 0xA7 of id 0x22 - but the same init stamps the +0x24 flag word
+    /// <c>(flags | 0x840002) &amp; 0xFFFFDFFF</c> (gInitKind15Projectile.c:144), and bit 0x40000 of
+    /// that word is the self-positioned guard of gGetSpawnDescColumn.c:59-61: the column of the
+    /// D_800A0C70 slot is never resolved, so gSpawnEntityPrimaryType.c:54-59 does not reach
+    /// gSpawnTypeAtOwner. No shipped or edited weapon record can clear the bit, because the init
+    /// writes it unconditionally for every kind-0xF projectile.
+    /// </para>
+    /// </remarks>
+    private void DetonateOnProximity(Shot shot, Kind15Motion motion)
+    {
+        if (BeamHitWorld is not { } world) return;
+        int h = motion.Radius;
+        int twice = h * 2;
+        int scale = (h * h) >> 12;                                  // :173 s5
+        int ownTeam = OwnerTeam;                                    // :170-176 s1
+        var candidates = new List<LiveEntity>(world.Active.Count + ExtraHitTargets.Count);
+        candidates.AddRange(world.Active);
+        candidates.AddRange(ExtraHitTargets);
+        foreach (var candidate in candidates)
+        {
+            if (candidate.RuntimeId <= 0 && !ExtraHitTargets.Contains(candidate)) continue;   // :180
+            if (candidate.DispatchType == 0x0B) continue;                                     // :181
+            if (EntityCommandDispatch.TeamOf(candidate) == ownTeam) continue;                 // :182
+            if ((candidate.Flags & 1) != 0) continue;                                         // :183
+            if (candidate.PairCoord is not { } c) continue;
+            int dx = unchecked(c.X - shot.X), dy = unchecked(c.Y - shot.Y), dz = unchecked(c.Z - shot.Z);
+            if (Math.Abs(dx) > 0xFFFF || Math.Abs(dy) > 0xFFFF || Math.Abs(dz) > 0xFFFF) continue;
+            int sx = dx >> 4, sy = dy >> 4, sz = dz >> 4;
+            int r = c.Radius;                                                                 // :193 +0x6E
+            int dist = (sx * sx >> 12) + (sy * sy >> 12) + (sz * sz >> 12);                    // :190-194
+            if (dist >= scale + ((r + twice) * r >> 12)) continue;                             // :195
+            // :196-203: the whole contact record, not just the radius. The control word keeps the
+            // shot alive: bit 0 clears and bit 1 sets, so the motion block of :208 still runs.
+            motion.Remaining = 0x12C;
+            motion.Velocity[0] = 0;
+            motion.Velocity[1] = -0x8000;
+            motion.Velocity[2] = 0;
+            motion.Radius = 0;
+            motion.Gravity = 0x8000;
+            motion.Spin = 0;
+            motion.MotionDisabled = false;
+            motion.Spinning = true;         // (unkD0 & 0xFE) | 2
+        }
     }
 
     /// <summary>
@@ -310,11 +1336,59 @@ public sealed class LevelWeapons
         }
 
         MuzzleSide = counter & 1;
-        var muzzle = Muzzle(body, parts, MuzzleSide);
+        _lastBody = body;
+        _lastParts = parts;
+        // gBeamPartUpdate.c:259-264: a 0x0B beam always transforms the first arm record
+        // (b + 0x178, side 0); the other beam types pick by the s7 parity of the counter.
+        int beamSide = half.Action == 0x0B ? 0 : MuzzleSide;
+        var muzzle = Muzzle(body, parts, beamSide);
+        LastMuzzle = muzzle;
         var direction = new[] { body.AxisX, body.AxisY, body.AxisZ };
         // func_8006B23C:340-342 uses the raw owner axis and the signed s16 definition word.
         int reach = half.ArcWord;
-        var beam = new Beam(half, muzzle.X, muzzle.Y, muzzle.Z, direction, reach);
+        var beam = LockedBeam(half, muzzle, beamSide)
+            ?? new Beam(half, muzzle.X, muzzle.Y, muzzle.Z, direction, reach, beamSide);
+        // gBeamPartUpdate.c:389-402 runs once per firing cycle - gWeaponSlotUpdate.c:178 returns
+        // while the +0x78 reload timer is positive (gUpdatePlayerTargetLock.c:56-72 ticks it down) -
+        // and its own trace of :346-350 pulls v38 back before :389 builds the strip, so the rings of
+        // gBuildRibbonBeamStrip.c:354-356 come from the clipped far end. Their
+        // 3 * (segments - 1) primary-Prng draws belong to this frame of the shared stream.
+        if (half.Action == 0x0B)
+        {
+            if (BeamGroundMap is { } ground) beam.ClipToGround(ground);
+            var s1 = RibbonParameters(half);
+            var ribbon = s1 ?? RibbonParams.Default;
+            beam.Rings = BeamGeometry.TessellateStrip(ribbon.Segments, ribbon.Arg9, ribbon.Arg10,
+                (beam.X, beam.Y, beam.Z), beam.End, Random);
+            // gBeamPartUpdate.c:403-404: gSpawnChainBeamArcs (func_8006A524) runs in the same call
+            // that just built the strip, for the second half only, and with 0 as its source when the
+            // trace of :346-350 hit the map - a map hit or no lock therefore draws nothing, since
+            // func_8006A524 returns before its index draw. Its index draw and the strip
+            // tessellation of every arc are part of this frame of the shared stream, and each arc is
+            // a pair of nodes of the firing cycle: the port stores the set the way it stores the
+            // rings and re-emits it for the rest of the beam's life.
+            if (half.Half == 1 && !beam.ClippedToGround && beam.LockedTarget is { Coord: { } from })
+            {
+                var candidates = FindArcTargets(beam, beam.LockedTarget, from);
+                var points = new List<(int X, int Y, int Z)>(candidates.Count);
+                foreach (var candidate in candidates)
+                {
+                    var c = candidate.Coord!.Value;
+                    points.Add((c.X, c.Y, c.Z));
+                }
+                beam.ChainArcs = BeamGeometry.Arcs(s1, (from.X, from.Y, from.Z), points, Random,
+                    index => DeliverArcHit(candidates[index], half));
+            }
+        }
+        else if (half.Action == 0x0C)
+        {
+            // gBeamPartUpdate.c:409-416: the 0x0C arm calls gSpawnTracerBeam once in the shot's own
+            // gBeamPartUpdate call (gWeaponSlotUpdate.c:178 reaches it once per firing cycle while
+            // the +0x78 reload timer is positive) with one func_80019668 draw for the flags word.
+            // Its trace of :346-350 already clipped v38, so the tracer uses the clipped far end.
+            if (BeamGroundMap is { } ground) beam.ClipToGround(ground);
+            _beamTracers[beam] = BeamGeometry.Tracer(beam, Random());
+        }
         Beams.Add(beam);
 
         Slots.Cycles[slot] = state.Cycle;
@@ -327,19 +1401,75 @@ public sealed class LevelWeapons
     }
 
     /// <summary>
-    /// func_8006ACB0:245-250 with func_8005E624: actions 4 and 0x14 fire a lobbed shot. The aim point
-    /// is the muzzle pushed out along the facing axis by the arc distance, and the solved vector is
-    /// the launch velocity of the parabola.
+    /// gBeamPartUpdate.c:250-257 plus the fixed set of :398-401: the ribbon words of a 0x0B shot,
+    /// the s1 record of row 1 when the definition names a kind-0x58 record, the shipped constants
+    /// otherwise. Null for every other action.
     /// </summary>
-    /// <param name="half">The firing half of the weapon record.</param>
-    /// <param name="muzzle">Muzzle position in position units.</param>
-    private static int[] LobDirection(ShotDefinition half, (int X, int Y, int Z) muzzle)
+    internal RibbonParams? RibbonParameters(ShotDefinition def)
     {
-        // def + 0x16 is the arc word; the launch angle word def + 0x12 scales the magnitude.
-        int reach = half.ArcWord << 4;
-        var src = new[] { muzzle.X, muzzle.Y, muzzle.Z };
-        var dst = new[] { muzzle.X, muzzle.Y, muzzle.Z + reach };
-        return LobMotion.Solve(half.ObjWord12, src, dst, half.ArcWord << 4);
+        if (def.Action != 0x0B) return null;
+        return def.SecondaryColumn != 0
+            ? RibbonParams.FromSpawnRecord(_spawnRow1.GetValueOrDefault((byte)def.SecondaryColumn))
+            : null;
+    }
+
+    /// <summary>
+    /// The c != 0 branch of func_8006B23C:270-337: with a locked target the far end <c>v38</c> is
+    /// derived from the target's centre <c>c-&gt;vec</c> (+0x5C) instead of the owner axis. A 0x0C
+    /// beam ends exactly on the centre (:282-285, fp stays 0). Otherwise the radius
+    /// <c>s0 = s3-&gt;unk0E</c>, or <c>(s16)c-&gt;unk6E &gt;&gt; 1</c> when that word is zero (:286-290),
+    /// scales a random unit offset built from two func_80019668 angles (:294-317), and the sign of
+    /// <c>gVectorDot(v58 - c-&gt;vec, offset)</c> puts it on the muzzle's side of the centre (:318-335).
+    /// A 0x0B beam with an s1 record takes the s1 branch instead (:271-281): with
+    /// <c>s1-&gt;unk1E &lt; 4</c> the far end is part <c>(s8)unk1E</c> of the lock's instance and fp stays
+    /// clear (<c>goto after_movement</c>, :273-275); otherwise the scatter radius is
+    /// <c>s1-&gt;unk34 &lt;&lt; 4</c>, or <c>c-&gt;unk68 &gt;&gt; 1</c> when that word is negative (:276-281). Returns
+    /// null without a lock.
+    /// </summary>
+    private Beam? LockedBeam(ShotDefinition half, (int X, int Y, int Z) muzzle, int armSide)
+    {
+        if (LockedEntity?.Invoke() is not { } c || LockedTarget?.Invoke() is not { } centre) return null;
+        int s0;
+        if (half.Action == 0x0B && half.SecondaryColumn != 0
+            && RibbonParams.FromSpawnRecord(_spawnRow1.GetValueOrDefault((byte)half.SecondaryColumn)) is { } s1)
+        {
+            int ang = s1.AimPart;
+            if (ang < 4)
+            {
+                // gBeamPartUpdate.c:273-275: v38 = gTransformPartVertex(c + 0x28, (s8)ang) with no
+                // random offset and fp still 0. Stand-in when the scene supplies no part transform
+                // for this lock: the +0x5C centre, which is NOT the retail far end.
+                var vertex = LockedPartVertex?.Invoke(c, ang) ?? (centre.X, centre.Y, centre.Z);
+                return new Beam(half, muzzle.X, muzzle.Y, muzzle.Z, vertex, armSide, c, scattered: false);
+            }
+            // :276-281: the s1 radius word, not s3->unk0E / c->unk6E.
+            s0 = s1.RadiusWord < 0 ? centre.Radius >> 1 : s1.RadiusWord << 4;
+        }
+        else if (half.Action == 0x0C)
+        {
+            return new Beam(half, muzzle.X, muzzle.Y, muzzle.Z, (centre.X, centre.Y, centre.Z), armSide, c,
+                scattered: false);
+        }
+        else
+        {
+            s0 = half.DamageWord != 0 ? half.DamageWord : (short)centre.Width >> 1;
+        }
+
+        var (sin1, cos1) = RetailAngles.SinCos((int)(Random() & 0xFFF));
+        var (sin2, cos2) = RetailAngles.SinCos((int)(Random() & 0xFFF));
+        int ma = sin1 >> 2, mb = cos2 >> 2;
+        int p1 = unchecked(mb * ma) >> 12;
+        int p2 = unchecked(mb * (cos1 >> 2)) >> 12;
+        // MUL16: the 64-bit product shifted right by 16, low 32 bits kept.
+        int ox = unchecked((int)(((long)p1 * s0) >> 16));
+        int oy = unchecked((int)(((long)p2 * s0) >> 16));
+        int oz = unchecked((int)(((long)sin2 * s0) >> 16));
+        int dot = MechMath.Dot(unchecked(muzzle.X - centre.X), unchecked(muzzle.Y - centre.Y),
+            unchecked(muzzle.Z - centre.Z), ox, oy, oz);
+        var end = dot < 0
+            ? (unchecked(centre.X - ox), unchecked(centre.Y - oy), unchecked(centre.Z - oz))
+            : (unchecked(centre.X + ox), unchecked(centre.Y + oy), unchecked(centre.Z + oz));
+        return new Beam(half, muzzle.X, muzzle.Y, muzzle.Z, end, armSide, c, scattered: true);
     }
 
     /// <summary>
@@ -355,24 +1485,92 @@ public sealed class LevelWeapons
     }
 
     /// <summary>
+    /// gWeaponFireDispatch.c:198-205, the action-2 aim: <c>gSolveLeadDirection(&amp;posA, &amp;vec,
+    /// *(s16*)(def + 0x12), *(s16*)(def + 0x16) &lt;&lt; 4, &amp;posB, lock + 0x78,
+    /// *(s32*)(lock + 0x84))</c>. The marched start is the lock's own <c>+0x5C</c> (<c>posB</c>), the
+    /// march runs along the lock's <c>+0x78</c> direction by its <c>+0x84</c> scale, and the solver
+    /// resolves the residual back to the muzzle (<c>posA</c> = <paramref name="muzzle"/>).
+    /// The step is def + 0x12 of the registry copy, i.e. already divided by 300 by the load rule of
+    /// gScaleDefinitionSubrecordFields.c:33 (gRegistryLoad.c:85-86).
+    /// </summary>
+    /// <remarks>
+    /// <see cref="LeadDirectionSolver.Solve"/> is the same function with the same rounding, so the
+    /// action-2 aim is the dispatch's call shape of it, not a copy: the enemy path already reaches it
+    /// with its own step shift (func_8005F6E8, <see cref="EnemyWeaponFire"/>).
+    /// </remarks>
+    private int[] SolveLeadDirection(CollisionCoord lockPoint, (int X, int Y, int Z) muzzle,
+        ShotDefinition half)
+    {
+        var (dx, dy, dz, scale) = TargetMotion(LockedEntity?.Invoke());
+        var direction = new int[3];
+        LeadDirectionSolver.Solve(
+            target: new[] { muzzle.X, muzzle.Y, muzzle.Z },
+            output: direction,
+            step: half.SpeedWord,                 // def + 0x12 of the registry copy, not shifted
+            maxDistance: half.ArcWord << 4,       // def + 0x16 << 4
+            start: new[] { lockPoint.X, lockPoint.Y, lockPoint.Z },
+            direction: new[] { dx, dy, dz },
+            scale: scale);
+        return direction;
+    }
+
+    /// <summary>
+    /// The <c>+0x78</c> direction triple and the <c>+0x84</c> scale word of a locked block: the pair
+    /// gWeaponFireDispatch.c:198-205 reads for the action-2 march.
+    /// <list type="bullet">
+    /// <item>A rail mover publishes both words live: gStepPathMover.c:183 writes the current speed to
+    /// <c>op + 0x84</c> and :248 the heading to <c>op + 0x78</c>.</item>
+    /// <item>A hover unit writes the speed word once at spawn, <c>obj-&gt;unk84 = obj-&gt;unkF4 &gt;&gt; 8</c>
+    /// after <c>obj-&gt;unkF4 = (src-&gt;unk46 &lt;&lt; 12) / 300</c> (gInitHoverEnemy.c:232-233), and
+    /// gUpdateHoverEnemy.c:346-356 keeps the <c>+0x78</c> accumulator normalised, so the pair is
+    /// <see cref="HoverEnemy.Dir"/> and the stored <see cref="HoverEnemy.F84"/>. Only <c>+0xF4</c> is
+    /// written again after the spawn - by the difficulty rescale of func_800331CC
+    /// (800331CC.c:167-176) and by the rearm and approach restores (gRearmDroneWander.c:132,
+    /// gResetDroneApproach.c:73) - so <c>+0x84</c> keeps the spawn word: a locked Sky Captain
+    /// answers that stale scale, not its live <c>F4 &gt;&gt; 8</c>, exactly like the C block.</item>
+    /// </list>
+    /// Every other block answers zeros like an unwritten retail block (gInitEntityBase.c:164 stores
+    /// <c>+0x84 = 0</c>): the solver's step is then zero and its result is the plain
+    /// <c>normalize(posB - posA)</c> of the lock line.
+    /// </summary>
+    private static (int X, int Y, int Z, int Scale) TargetMotion(LiveEntity? target) => target switch
+    {
+        SpawnedCsacUnit { RailMover: { IsInitialized: true } rail } =>
+            (rail.Dir[0], rail.Dir[1], rail.Dir[2], rail.CurrentSpeed),
+        SpawnedCsacUnit { HoverMover: { } hover } =>
+            (hover.Dir[0], hover.Dir[1], hover.Dir[2], hover.F84),
+        SkyCaptainTarget { DroneBody: { } captain } =>
+            (captain.Dir[0], captain.Dir[1], captain.Dir[2], captain.F84),
+        _ => (0, 0, 0, 0),
+    };
+
+    /// <summary>
     /// func_8006ACB0:133: vertex 0 of the 76-byte arm record at state + 0x178 + side * 76, through
     /// func_80017668, which returns a world position. The two records are the fifth and third
     /// hierarchy entries (func_80052D7C:57-60), i.e. <c>parts[2]</c> and <c>parts[3]</c> of
     /// <see cref="PlayerAssembly"/>. They are composed with the walker's heading, exactly like the
     /// level draws the mech, so the muzzle is where the arm model actually sits.
     /// </summary>
+    private Gte.Mat ArmMatrix(MechBody body, IReadOnlyList<PlayerPart> parts, int side)
+    {
+        int index = 2 + side;
+        if (parts.Count <= index) return Gte.Mat.Identity(0, 0, 0);
+        var part = parts[index];
+        if (WorldAlignedPose) return part.Matrix;
+        var (sin, cos) = MechMath.SinCos(body.Angle);
+        var heading = new Gte.Mat(new[] { cos, 0, -sin, 0, 0x10000, 0, sin, 0, cos }, 0, 0, 0);
+        return ScriptRender.Compose(part.Matrix, heading);
+    }
+
     private (int X, int Y, int Z) Muzzle(MechBody body, IReadOnlyList<PlayerPart> parts, int side)
     {
         int index = 2 + side;
         if (parts.Count <= index) return (body.X, body.Y, body.Z);
         var part = parts[index];
-        var (sin, cos) = MechMath.SinCos(body.Angle);
-        var heading = new Gte.Mat(new[] { cos, 0, -sin, 0, 0x10000, 0, sin, 0, cos }, 0, 0, 0);
         // The caller hands over the pose of this frame, arms already displaced by the recoil
         // (LevelScene.ApplyRecoil = func_80057E40:202-215, which runs before gWeaponSlotInput), so the
         // muzzle sits where the drawn arm is.
-        var local = PlayerAssembly.Point(part.Model, part.Frame, 0,
-            ScriptRender.Compose(part.Matrix, heading));
+        var local = PlayerAssembly.Point(part.Model, part.Frame, 0, ArmMatrix(body, parts, side));
         // Point already returns engine translation units (func_80017668 applies the <<4 of
         // func_80010234), and the world frame is those units plus the walker position - no second
         // scaling: multiplying again put the muzzle 32k units beside the mech.
@@ -389,28 +1587,436 @@ public sealed class LevelWeapons
     {
         double ticksPerFrame = RetailClock.TicksPerFrame / _shotSlowMotion;
         for (int f = 0; f < frames; f++)
-            foreach (var shot in Shots) shot.AdvanceRetailTime(ticksPerFrame);
-        Shots.RemoveAll(s => s.Expired);
+            foreach (var shot in Shots)
+                if (!IsKind15(shot)) shot.AdvanceRetailTime(ticksPerFrame);
+        Shots.RemoveAll(s => !IsKind15(s) && s.Expired);
     }
 
     /// <summary>
-    /// Ages the live beams by one frame and drops the expired ones. Beams run on the 60 Hz frame, not
-    /// on the 5-tick retail clock, so four frames is a visible flash.
+    /// The mission height field the beam trace clips against. When set, <see cref="AdvanceBeams"/>
+    /// re-runs <see cref="Beam.ClipToGround"/> for every live beam each frame before the hit delivery,
+    /// like the per-frame <c>gTraceMapRay</c> at func_8006B23C:346. Null leaves the beams unclipped
+    /// (wireframe previews and tests that drive the clip by hand).
     /// </summary>
-    public void AdvanceBeams()
+    public LevelMap? BeamGroundMap { get; set; }
+
+    /// <summary>
+    /// One frame of the beam path (gBeamPartUpdate, func_8006B23C): re-traces the segment against the
+    /// level floor, delivers the direct hits of this frame and ages the beams by one frame. Beams run
+    /// on the 60 Hz frame, not on the 5-tick retail clock, so four frames is a visible flash. The
+    /// scene owns both wirings - the map through <see cref="BeamGroundMap"/>, the entity world
+    /// through <see cref="BeamHitWorld"/>.
+    /// </summary>
+    public void AdvanceBeams() => AdvanceBeams(stepEmitters: true);
+
+    internal void AdvanceBeams(bool stepEmitters)
     {
-        // gWeaponSlotUpdate sends the slot types 0x0A..0x0C and 0x0E to gBeamPartUpdate every frame
-        // the trigger is held, so a live beam delivers its direct hit once per frame.
+        // One gWeaponSlotUpdate call at an eligible firing tick creates one beam and delivers
+        // damage once (gWeaponSlotUpdate.c:173-192, gBeamPartUpdate.c:352-385). The scene advances
+        // queued beams before polling the next trigger. Older segments are only a visual tail.
+        BeamPrimitives.Clear();
+        // The dome lobe arcs are nodes of the same beam list D_8009F38C (gCreateRibbonBeam pushes
+        // them there) and gDrawBeamNodeList draws the whole list per view (func_80073700), so their
+        // live strips join this frame's geometry - and are retired on the list pass of the frame.
+        AppendDomeArcs();
+        foreach (var beam in Beams)
+        {
+            beam.HitEntityThisFrame = false;
+            beam.LastHitEntity = null;
+        }
+        if (BeamGroundMap is { } map)
+            foreach (var beam in Beams)
+                beam.ClipToGround(map);
         if (BeamHitWorld is { } world) DeliverBeamHits(world);
+        foreach (var beam in Beams) UpdateBeamFrame(beam);
         foreach (var beam in Beams) beam.Advance();
+        AgeEffectSpawns();
+        if (stepEmitters)
+        {
+            AdvanceRibbonEmitters(RetailClock.TicksPerFrame, BeamGroundMap);
+            SyncPeriodicEmitters(RetailClock.TicksPerFrame, advanceStandalone: true, BeamGroundMap);
+        }
+        foreach (var expired in Beams.Where(b => b.Expired)) _beamTracers.Remove(expired);
         Beams.RemoveAll(b => b.Expired);
     }
 
     /// <summary>
+    /// One frame of one beam's gBeamPartUpdate tail (func_8006B23C:389-437): the per-type geometry
+    /// of :389-422 into <see cref="BeamPrimitives"/>, then the impact effect (:424-429) and the
+    /// muzzle effect (:431-437) as gSpawnTypeAtOwner spawns at row 1, and for 0x0E the near-player
+    /// arm attachment (:418-421). fp is the trace-hit flag of :346-350 plus the port's stand-in for
+    /// a locked target (<see cref="Beam.HitEntityThisFrame"/>).
+    /// </summary>
+    private void UpdateBeamFrame(Beam beam)
+    {
+        var def = beam.Definition;
+        int action = def.Action;
+        // gBeamPartUpdate.c:252-257: a 0x0B beam resolves def + 0x1B as the s1 record of row 1,
+        // accepted only when its kind byte is 0x58.
+        RibbonParams? s1 = RibbonParameters(def);
+
+        if (action == 0x0B)
+        {
+            // The rings are the ones the shot's own gBeamPartUpdate call tessellated from the shared
+            // stream (gBuildRibbonBeamStrip.c:354-356, three values per interior point); retail draws
+            // the stored strip per frame through gDrawRibbonList, so this rebuild adds no draw.
+            BeamPrimitives.Add(BeamGeometry.Ribbon(beam, s1));
+            // gSpawnChainBeamArcs at :404, only inside the second half's `if (flag)` (:403): arcs
+            // from the hit entity (c) to nearby others, but only when the swept test missed the
+            // map - (s5 & 0xFF) ? 0 : c. The `flag` gate and the source c are those of the shot's
+            // own gBeamPartUpdate call, so the set is the one the fire stored (Beam.ChainArcs) and
+            // func_8006A524's draws are never repeated here.
+            if (beam.ChainArcs is { Count: > 0 } arcs)
+                BeamPrimitives.AddRange(arcs);
+        }
+        else if (action == 0x0C)
+        {
+            // The gSpawnTracerBeam node was created once by the shot's gBeamPartUpdate call
+            // (gBeamPartUpdate.c:411-415) and handed to the tracer pool D_800A3538
+            // (gSpawnTracerBeam.c:46-51); its func_80019668 flags draw belongs to that call only,
+            // so the per-frame path re-emits the stored primitive without drawing again.
+            if (_beamTracers.TryGetValue(beam, out var tracer))
+                BeamPrimitives.Add(tracer);
+        }
+        // 0x0A only stores s7 at b->unk2FC (:408) and 0x0E only attaches its arm sprite below:
+        // neither emits beam geometry, so no line and no primitive is produced for them.
+
+        bool fp = beam.ClippedToGround || beam.HitEntityThisFrame;
+        // Impact effect, gBeamPartUpdate.c:424-429: column s3->unk1A (def + 0x1A) at the far end
+        // v38, with local.unk49 = 5 and local.unk00 = 0x800.
+        if (fp && def.ObjWord0E != 0)
+            SpawnEffect((byte)def.ObjWord0E, beam.End.X, beam.End.Y, beam.End.Z,
+                BeamGeometry.ImpactEffectFlag, BeamGeometry.ImpactEffectParam, null, beam.ArmSide, false,
+                // unk49 = 5 has no 0x40 instance bit and no owner: the sound uses the object's own
+                // translation, the far end v38 the block positions it at.
+                (beam.End.X, beam.End.Y, beam.End.Z));
+        // Muzzle effect, gBeamPartUpdate.c:431-437: id = s1->unk15 or s3->unk1B (:266-268), with
+        // local.unk49 = 0x60 and local.unk44 = the firing arm instance. The 0x0E branch clears id
+        // and fp (:420-421), so it spawns neither.
+        byte muzzleId = action == 0x0E ? (byte)0 : BeamGeometry.MuzzleEffectColumn(def, s1);
+        if (muzzleId != 0)
+            SpawnEffect(muzzleId, beam.X, beam.Y, beam.Z, 0, BeamGeometry.MuzzleEffectParam,
+                // unk49 = 0x60 carries the 0x40 bit with unk44 = the firing arm instance (:433-435).
+                null, beam.ArmSide, false, ArmInstance(beam.ArmSide));
+        // 0x0E: gAttachNearPlayerEffect (:418-421, func_8005BDE4) attaches the sprite spawned from
+        // source->unk0F (def + 0x1B) at row 1 - gGetEntitySpawnBank returns 1 for the player - to
+        // the first arm record (b + 0x178, fixed: not the s7 parity instance of the muzzle
+        // transform at :258-264), gated on the arm being within 0x1FFFF of a player ground anchor.
+        if (action == 0x0E && def.SecondaryColumn != 0 && NearPlayerGatePasses(beam))
+            AttachNearPlayerEffect((byte)def.SecondaryColumn, beam);
+    }
+
+    /// <summary>
+    /// gAttachNearPlayerEffect.c:208-263: refreshes an active near-player node's 0x32-tick lifetime
+    /// (gFindActiveEffectByOwner) or spawns a new emitter attached to the arm instance. The lookup
+    /// key is the owner alone (node-&gt;second == owner, gFindActiveEffectByOwner.c:43-47): a hit keeps
+    /// the node's record and refreshes unk18 to 0x32, node-&gt;first to arg2 and, when arg2 is nonzero,
+    /// unk10 to arg2-&gt;unk08. The instance is always the first
+    /// arm record, b + 0x178 (gBeamPartUpdate.c:418), whichever arm's parity fired the beam.
+    /// </summary>
+    private void AttachNearPlayerEffect(byte column, Beam beam)
+    {
+        for (int i = 0; i < EffectSpawns.Count; i++)
+        {
+            var existing = EffectSpawns[i];
+            if (!existing.NearPlayer)
+                continue;
+            EffectSpawns[i] = existing with { Age = 0, X = beam.X, Y = beam.Y, Z = beam.Z };
+            return;
+        }
+        // gAttachNearPlayerEffect.c:238-240: the new-node path clears bit 2 of the column's cell
+        // flags (bit 0 untouched) before gSpawnTypeAtOwner, so the deferral cannot hit; the 0x40
+        // param block makes the arm instance b + 0x178 the parent's holder (:226-228, :247).
+        ClearCellFlags(column, 0x04, 0);
+        SpawnEffect(column, beam.X, beam.Y, beam.Z, 0, BeamGeometry.NearPlayerLifetime, null,
+            0, true, ArmInstance(0));
+    }
+
+    /// <summary>
+    /// The gSpawnTypeAtOwner fire tail (func_800402DC): resolves the column in D_800A7040 row 1 and
+    /// records the spawn. An unresolvable column returns 0 in retail (gSpawnTypeAtOwner.c:81-83)
+    /// and spawns nothing here.
+    /// </summary>
+    private void SpawnEffect(byte column, int x, int y, int z, int paramWord, int lifetimeTicks,
+        Shot? anchorShot, int armSide, bool nearPlayer, (int X, int Y, int Z) soundAnchor)
+    {
+        if (column == 0) return;
+        if (!_spawnRow1.TryGetValue(column, out var record)) return;
+        // The owner's transform block: the arm instance for a muzzle spawn, the shot's flight
+        // basis otherwise. It is the block gGetObjectTransform (func_8003D9C4) walks to from the
+        // spawned object (gCreateModelNode.c:175-181), so the periodic emitter's point tiles cull
+        // and rotate by it (gDrawObjectPointTiles.c:57-106), and the ribbon emitter's basis.
+        Gte.Mat basis;
+        if (nearPlayer && _lastBody is not null && _lastParts is not null)
+            basis = ArmMatrix(_lastBody, _lastParts, armSide);
+        else
+        {
+            int[] direction = anchorShot?.Direction ?? (_lastBody is { } body ? Facing(body) : new[] { 0, 0, 0x10000 });
+            basis = new Gte.Mat(ShotMotion.FlightBasis(direction), 0, 0, 0);
+        }
+        // An owner spawn (gWeaponFireDispatch.c:289) hands the shot entity - id from
+        // gSpawnQueuedEntity - to gSpawnTypeAtOwner; every other player spawn passes owner 0.
+        if (!SpawnTableFactory.IsCreated(CreateFromTable(column, (x, y, z), soundAnchor,
+                anchorShot is not null ? (anchorShot.X, anchorShot.Y, anchorShot.Z) : null, basis.W))) return;
+        WeaponRibbonEmitter? emitter = null;
+        if (EmitterEffectParams.FromRecord(record) is { } parameters && (parameters.Flags & 4) == 0)
+            emitter = new WeaponRibbonEmitter(parameters, (x, y, z), basis, Random, ParticleLights);
+        // gSpawnObjectFromTable.c:347-351 / gApplySpawnTypeFlags.c:38-44: periodic emitters are
+        // constructed solely through SpawnFactory so cell flags and row-1 bits apply in retail order.
+        PeriodicParticleEmitter? periodicEmitter = _created.Count > 0 ? _created[0].PeriodicEmitter : null;
+        EffectSpawns.Add(new WeaponEffectSpawn(column, record.Kind, 1, paramWord, lifetimeTicks,
+            x, y, z, anchorShot, armSide, nearPlayer) { RibbonEmitter = emitter, PeriodicEmitter = periodicEmitter });
+    }
+
+    /// <summary>
+    /// gSpawnTypeAtOwner(owner, column, block, 1, ...) through <see cref="SpawnFactory"/>, with the
+    /// outcome the C's caller sees: <see cref="SpawnAtOwnerOutcome.Rejected"/> without a factory.
+    /// Every created object - the requested one and its child chain - reports its creation sound at
+    /// <paramref name="soundAnchor"/>.
+    /// </summary>
+    /// <remarks>
+    /// The outcome keeps the two arms of gSpawnTypeAtOwner apart: <see cref="SpawnAtOwnerOutcome.Created"/>
+    /// is <c>gSpawnObjectFromTable</c>'s object (<c>gSpawnTypeAtOwner.c:93-95</c>), while
+    /// <see cref="SpawnAtOwnerOutcome.Streamed"/> is the deferred request of :84-91, whose call
+    /// returns 0 and whose object a later gStreamDeferredSpawns pass creates. A reader of the
+    /// returned value - gWriteCellEventValue.c:58-60 is the only one - must not act on the latter.
+    /// </remarks>
+    /// <summary>
+    /// The owner's <c>gCreateModelNode</c> scale halfword <c>unk3C</c> (<c>gCreateModelNode.c:235</c>):
+    /// <c>*(s32 *)(owner + 0x28 + 0x40) &gt;&gt; 4</c>, i.e. <c>ModelInstance.radius &gt;&gt; 4</c>
+    /// (<c>gInitModelInstance.c:83</c>, <c>gSetModelFrame.c:74</c>).
+    /// </summary>
+    private static short AnchorScaleOf(MechBody body) =>
+        body.FrameBounds is { } bounds && (uint)body.InstanceFrame < (uint)bounds.Count
+            && bounds[body.InstanceFrame].Length >= 7
+            ? bounds[body.InstanceFrame][6]
+            : (short)0;
+
+    private SpawnAtOwnerOutcome CreateFromTable(byte column, (int X, int Y, int Z) position,
+        (int X, int Y, int Z) soundAnchor, (int X, int Y, int Z)? owner = null, int[]? ownerBlock = null,
+        short? anchorScale = null)
+    {
+        if (SpawnFactory is not { } factory) return SpawnAtOwnerOutcome.Rejected;
+        _created.Clear();
+        var anchors = ViewGroundAnchors?.Invoke()
+            ?? (_lastBody is { } body ? new[] { (body.X, body.Z) } : Array.Empty<(int X, int Z)>());
+        var outcome = factory.SpawnTypeAtOwner(column, PlayerSpawnBank, position, anchors, _created,
+            owner, ownerBlock, anchorScale);
+        if (!SpawnTableFactory.IsCreated(outcome)) return outcome;
+        foreach (var created in _created)
+            OnSpawnCreated?.Invoke(created.Type, created.SoundId, soundAnchor.X, soundAnchor.Y, soundAnchor.Z);
+        return outcome;
+    }
+
+    /// <summary>gGetEntitySpawnBank (func_8003BF50) answers 1 for the player entity.</summary>
+    private const int PlayerSpawnBank = 1;
+
+    /// <summary>
+    /// The translation of the arm instance <c>state + 0x178 + side * 76</c> (instance <c>+0x28</c>:
+    /// the coord block at <c>+0x04</c> is the 3x3 matrix followed by the translation,
+    /// gTransformPartVertex.c:29-32), i.e. where that arm's model matrix puts its origin in the
+    /// world. It is the <c>holder34</c> target of the spawn blocks that carry the 0x40 instance bit
+    /// (gCreateModelNode: block +0x44 replaces +0x34).
+    /// </summary>
+    private (int X, int Y, int Z) ArmInstance(int side)
+    {
+        if (_lastBody is not { } body) return LastMuzzle;
+        if (_lastParts is not { } parts || parts.Count <= 2 + side) return (body.X, body.Y, body.Z);
+        var arm = ArmMatrix(body, parts, side);
+        return (body.X + arm.Tx, body.Y + arm.Ty, body.Z + arm.Tz);
+    }
+
+    /// <summary>
+    /// The proximity gate of gAttachNearPlayerEffect (func_8005BDE4 step 1-2): the arm instance
+    /// position within gVectorLength3D &lt;= 0x1FFFF of a player ground anchor. The port's anchor is
+    /// the walker's own position (the single player), squared comparison in long math.
+    /// </summary>
+    private bool NearPlayerGatePasses(Beam beam)
+    {
+        if (_lastBody is not { } anchor) return true;
+        long dx = beam.X - anchor.X, dy = beam.Y - anchor.Y, dz = beam.Z - anchor.Z;
+        long gate = BeamGeometry.NearPlayerGate;
+        return dx * dx + dy * dy + dz * dz <= gate * gate;
+    }
+
+    /// <summary>
+    /// The candidate scan of gSpawnChainBeamArcs (func_8006A524): entities of the world with a
+    /// positive runtime id, a different kind than the beam object, flag bit 0 clear, and every
+    /// axis of the position delta within 0x7FFF - at most two accepted, starting the walk at a
+    /// random index like the original's func_80019668() % count.
+    /// </summary>
+    /// <param name="beam">The beam whose kind byte the candidates of the same class are rejected for.</param>
+    /// <param name="current">The arc source <c>current</c>, the lock <c>c</c> of the shot (skipped).</param>
+    /// <param name="from">The source position the per-axis delta is measured from.</param>
+    /// <returns>The accepted candidates, in the walk order of :153-196: each one takes its arc
+    /// (:190-198) and its message 0x0E (:200-205) in that order.</returns>
+    private List<LiveEntity> FindArcTargets(Beam beam, LiveEntity? current, CollisionCoord from)
+    {
+        var targets = new List<LiveEntity>();
+        if (BeamHitWorld is not { } world) return targets;
+        // The beam object's kind byte ctx->unk18 is not ported; the firing half's action stands in.
+        int beamKind = beam.Definition.Action;
+        var candidates = new List<LiveEntity>(world.Active.Count + ExtraHitTargets.Count);
+        candidates.AddRange(world.Active);
+        candidates.AddRange(ExtraHitTargets);
+        if (candidates.Count == 0) return targets;
+        int index = (int)(Random() % (uint)candidates.Count);
+        int attempts = BeamGeometry.ArcAttempts;
+        for (int i = 0; i < candidates.Count; i++)
+        {
+            var entity = candidates[(index + i) % candidates.Count];
+            if (entity.RuntimeId <= 0) continue;
+            if (ReferenceEquals(entity, current)) continue;
+            if (entity.DispatchType == beamKind) continue;
+            if ((entity.Flags & 1) != 0) continue;
+            if (entity.Coord is not { } c) continue;
+            if (Math.Abs((long)c.X - from.X) > BeamGeometry.ArcDeltaLimit
+                || Math.Abs((long)c.Y - from.Y) > BeamGeometry.ArcDeltaLimit
+                || Math.Abs((long)c.Z - from.Z) > BeamGeometry.ArcDeltaLimit) continue;
+            attempts--;
+            if (attempts < 0) break;
+            targets.Add(entity);
+        }
+        return targets;
+    }
+
+    /// <summary>
+    /// gSpawnChainBeamArcs.c:200-205, the L_join block of the accepted candidate: after its
+    /// gCreateRibbonBeam the original sends message 0x0E to the candidate (<c>item-&gt;func4(0xE,
+    /// item, &amp;call, 0)</c>, :205) with <c>call.unk00 = ctx-&gt;unk14</c> (:201, the beam's source
+    /// word), <c>call.unk04 = *arg3</c> (:203, the u16 at <c>s3 + 0x0C</c>, the same damage word the
+    /// direct callback of :383-385 sends), <c>call.unk06 = 8</c> (:202, the kind byte) and
+    /// <c>call.ctx = ctx</c> (:204, the beam object in the attacker slot of the hit record). This is
+    /// the hit callback of an arc: the port's handler is the shared base handler,
+    /// <see cref="EntityLifecycle.ApplyBaseDamage"/> (8002AA1C.c:91-134).
+    /// </summary>
+    private void DeliverArcHit(LiveEntity candidate, ShotDefinition half)
+    {
+        if (BeamHitWorld is not { } world) return;
+        candidate.HandleMessage(14, world, new DirectHit(
+            BeamSourceWord, unchecked((short)half.ObjWord00), 8, BeamAttacker));
+    }
+
+    /// <summary>
+    /// Ages the effect spawns by one 60 Hz frame of retail ticks: shot-anchored entries follow their
+    /// projectile and die with it, the rest after their <see cref="WeaponEffectSpawn.LifetimeTicks"/>.
+    /// </summary>
+    private void AgeEffectSpawns()
+    {
+        for (int i = EffectSpawns.Count - 1; i >= 0; i--)
+        {
+            var e = EffectSpawns[i];
+            if (e.RibbonEmitter is not null || e.PeriodicEmitter is not null) continue;
+            if (e.AnchorShot is { } shot)
+            {
+                if (!Shots.Contains(shot))
+                    EffectSpawns.RemoveAt(i);
+                else
+                    EffectSpawns[i] = e with { X = shot.X, Y = shot.Y, Z = shot.Z };
+                continue;
+            }
+            var aged = e with { Age = e.Age + RetailClock.TicksPerFrame };
+            if (ReferenceEquals(e, _attachedEffect)) _attachedEffect = aged;
+            if (aged.Age > aged.LifetimeTicks)
+                EffectSpawns.RemoveAt(i);
+            else
+                EffectSpawns[i] = aged;
+        }
+    }
+
+    // gRunEntityWorldTick.c:103 calls the particle pass once with gFrameDelta, independently
+    // of locomotion substeps and of the viewer's projectile slow-motion clock.
+    internal void AdvanceRibbonEmitters(int step, LevelMap? ground)
+    {
+        if (step <= 0) return;
+        for (int i = EffectSpawns.Count - 1; i >= 0; i--)
+        {
+            var effect = EffectSpawns[i];
+            if (effect.RibbonEmitter is not { } emitter) continue;
+            var shot = effect.AnchorShot;
+            var position = shot is not null ? (shot.X, shot.Y, shot.Z)
+                : effect.NearPlayer && _lastBody is not null && _lastParts is not null
+                    ? Muzzle(_lastBody, _lastParts, effect.ArmSide)
+                    : (effect.X, effect.Y, effect.Z);
+            bool retired = shot is null ? effect.Age + step > effect.LifetimeTicks : !Shots.Contains(shot);
+            if (!emitter.Advance(step, position, retired, ground))
+                EffectSpawns.RemoveAt(i);
+            else
+                EffectSpawns[i] = effect with { Age = effect.Age + step, X = position.Item1,
+                    Y = position.Item2, Z = position.Item3 };
+        }
+    }
+
+    internal void SyncPeriodicEmitters(int step, bool advanceStandalone, LevelMap? ground)
+    {
+        var pool = SpawnFactory?.ParticlePoolState;
+        for (int i = EffectSpawns.Count - 1; i >= 0; i--)
+        {
+            var effect = EffectSpawns[i];
+            if (effect.PeriodicEmitter is not { } emitter) continue;
+
+            if (effect.AnchorShot is { } shot)
+            {
+                if (Shots.Contains(shot))
+                {
+                    // gGetObjectTransform reads the owner's block on every draw, so the block
+                    // follows the live shot: its position and its flight basis.
+                    emitter.UpdateOwnerPosition(shot.X, shot.Y, shot.Z);
+                    emitter.UpdateOwnerBlock(ShotMotion.FlightBasis(shot.Direction), shot.X, shot.Y, shot.Z);
+                    EffectSpawns[i] = effect with { X = shot.X, Y = shot.Y, Z = shot.Z };
+                }
+                else if (!emitter.OwnerRetired)
+                {
+                    emitter.RetireOwner(pool);
+                }
+            }
+            else if (effect.NearPlayer)
+            {
+                if (_lastBody is not null && _lastParts is not null)
+                {
+                    var pos = Muzzle(_lastBody, _lastParts, effect.ArmSide);
+                    emitter.UpdateOwnerPosition(pos.X, pos.Y, pos.Z);
+                    emitter.UpdateOwnerBlock(ArmMatrix(_lastBody, _lastParts, effect.ArmSide).W, pos.X, pos.Y,
+                        pos.Z);
+                    effect = effect with { X = pos.X, Y = pos.Y, Z = pos.Z };
+                }
+                int nextAge = effect.Age + step;
+                EffectSpawns[i] = effect with { Age = nextAge };
+                if (nextAge > effect.LifetimeTicks && !emitter.OwnerRetired)
+                    emitter.RetireOwner(pool);
+            }
+
+            if (advanceStandalone)
+            {
+                var standalonePool = pool ?? new PeriodicParticlePoolState();
+                Func<int, int, int, int>? groundHeight = ground is not null
+                    ? (wx, wy, wz) => LevelGround.Height(ground, wx, wy, wz, out _)
+                    : null;
+                if (!emitter.AdvanceFrame(step, standalonePool, groundHeight))
+                {
+                    EffectSpawns.RemoveAt(i);
+                    continue;
+                }
+            }
+
+            if (emitter.IsRetired || emitter.IsFreed)
+                EffectSpawns.RemoveAt(i);
+        }
+    }
+
+    /// <summary>
     /// The entity world the beam hits deliver message 14 into (func_8006B23C `do_cb`,
-    /// 8006B23C.c:196-201). Null keeps the beams decorative; the level owns this wiring.
+    /// 8006B23C.c:196-201). <see cref="LevelScene.EnableFiring"/> wires it to the live entity world;
+    /// null keeps the beams decorative (previews, tests that deliver by hand).
     /// </summary>
     public EntityWorld? BeamHitWorld { get; set; }
+
+    /// <summary>
+    /// Additional targets for beam (message 14) and projectile (message 11) contacts. Retail's
+    /// collision grid includes the type-0x25 Sky Captain; the port drives it from its own drone
+    /// system (800357C0.c) instead of <see cref="EntityWorld.Active"/>.
+    /// </summary>
+    public List<LiveEntity> ExtraHitTargets { get; } = new();
 
     /// <summary>
     /// The source word of a beam hit, <c>cb.unk00 = self-&gt;unk14</c> (func_8006B23C:198): the firing
@@ -428,22 +2034,31 @@ public sealed class LevelWeapons
     public LiveEntity? BeamAttacker { get; set; }
 
     /// <summary>
-    /// The direct-hit callback of gBeamPartUpdate (func_8006B23C:196-201, <c>do_cb</c>, the same
-    /// record 8005F018.c:407 builds): a beam whose segment reaches an entity delivers message 14
-    /// with the <see cref="DirectHit"/> payload - damage <c>s3-&gt;unk0C</c> (def + 0x0C), kind
-    /// <c>e-&gt;unk1F</c> (def + 0x1F, the byte gWeaponSlotUpdate passes as gBeamPartUpdate's arg2),
-    /// source <c>self-&gt;unk14</c> - to every entity the segment touches. Returns the number of hits
-    /// delivered this frame.
+    /// The direct-hit callback of gBeamPartUpdate (func_8006B23C:380-385, <c>do_cb</c>, the same
+    /// record 8005F018.c:407 builds) delivers message 14
+    /// with the <see cref="DirectHit"/> payload - damage <c>s3-&gt;unk0C</c> (def + 0x0C, the same
+    /// word the projectile stores at +0x1A), kind <c>e-&gt;unk1F</c> (def + 0x1F, the byte
+    /// gWeaponSlotUpdate passes as gBeamPartUpdate's arg2), source <c>self-&gt;unk14</c> - only to the
+    /// locked entity. Returns the number of direct callbacks delivered this frame.
     /// </summary>
     /// <remarks>
     /// <para>
-    /// The C fires the callback on its locked target handle only; the port has no lock-on, so the
-    /// segment test against the active entities takes that place - the same approximation the shot
-    /// pass makes with its projectile pairs. A map hit keeps the C from firing
-    /// (<c>s5 &amp; 0xFF</c>); the port's ground clip only shortens the segment (<see cref="Beam.ClipToGround"/>),
-    /// so a beam blocked by terrain stops short of the entities behind it as well.
+    /// With no lock (<c>c == 0</c>), gBeamPartUpdate.c:363-364,376-377 skips the callback;
+    /// the visual segment does not test entities. A map hit skips both the direct callback
+    /// and the radial spread (gBeamPartUpdate.c:356-378).
     /// </para>
-    /// <para>The radial spread of the second half (s3-&gt;unk0E, gApplyRadialContactDamage) is not ported.</para>
+    /// <para>
+    /// The radial spread of the second half runs before the callback: a half-1 beam whose
+    /// <c>s3-&gt;unk0E</c> is positive calls gApplyRadialContactDamage at the lock's instance origin
+    /// or, without a lock, at the beam end. The strength is <c>s3-&gt;unk0C</c> and the radius is
+    /// <c>unk0E &lt;&lt; 4</c> (gBeamPartUpdate.c:352-365).
+    /// </para>
+    /// <para>
+    /// Each eligible trigger update computes a fresh aim point and delivers at most one callback
+    /// in retail (gWeaponSlotUpdate.c:173-195, gBeamPartUpdate.c:237-385). The scene delivers the
+    /// queued beam on its first <see cref="AdvanceBeams"/> tick, after clipping it with the port's
+    /// height-field trace. Older beams keep their aim point only for the visual tail.
+    /// </para>
     /// </remarks>
     /// <param name="world">The entity world the beams deliver into (see <see cref="BeamHitWorld"/>).</param>
     public int DeliverBeamHits(EntityWorld world)
@@ -452,23 +2067,63 @@ public sealed class LevelWeapons
         int hits = 0;
         foreach (var beam in Beams)
         {
-            var definition = beam.Definition;
-            var hit = new DirectHit(
-                BeamSourceWord,
-                unchecked((short)definition.DamageWord),
-                KindOf(definition),
-                BeamAttacker);
-            foreach (var entity in world.Active)
+            if (beam.LockedTarget is not null)
             {
-                if (entity.RuntimeId <= 0 || (entity.Flags & 4) != 0 || entity.Coord is not { } coord) continue;
-                var (cx, cy, cz) = ClosestSegmentPoint(beam, coord);
-                if (!EntityPairCollision.ReachesPartTest(coord, new CollisionCoord(cx, cy, cz, 0, 0, 0)))
-                    continue;
-                entity.HandleMessage(14, world, hit);
-                hits++;
+                hits += DeliverLockedBeamHit(world, beam);
+                continue;
+            }
+            if (beam.Age != 0) continue;  // The visual tail does not deliver another radial hit.
+            var definition = beam.Definition;
+            // gBeamPartUpdate.c:352-377: without a lock, a positive second-half spread may still
+            // hit around v38 on a clear trace, but never falls through to the direct callback.
+            if (definition.Half == 1 && definition.Action != 0x0E && definition.DamageWord > 0
+                && !beam.ClippedToGround)
+            {
+                RadialContactDamage.Apply(world, new[] { beam.End.X, beam.End.Y, beam.End.Z },
+                    unchecked((short)definition.ObjWord00), definition.DamageWord << 4,
+                    BeamSourceWord, BeamAttacker);
             }
         }
         return hits;
+    }
+
+    /// <summary>
+    /// The c != 0 tail of func_8006B23C:352-385 for a beam aimed at a locked target. Retail runs no
+    /// segment test here: the callback goes to <c>c</c> itself. A first-half beam (and a second-half
+    /// beam whose <c>s3-&gt;unk0E</c> is not positive) delivers it unless the map trace hit
+    /// (<c>chk_s5</c>, :368-372). A second-half beam with a positive <c>unk0E</c> spreads
+    /// gApplyRadialContactDamage when the trace missed (:356-360) and then calls back only when
+    /// <c>(c-&gt;unk24 &amp; 0x200080) == 0x200000</c> (:361-363); a map hit skips both. The spread is
+    /// centred on <c>c + 0x50</c>, the lock's instance origin (:358). Type 0x0E never calls back
+    /// (:352).
+    /// The callback is sent to the beam's target only while it is still the current lock, since retail
+    /// re-reads <c>b-&gt;unk6C</c> on every frame (:236).
+    /// </summary>
+    private int DeliverLockedBeamHit(EntityWorld world, Beam beam)
+    {
+        var definition = beam.Definition;
+        var c = beam.LockedTarget!;
+        // fp of :294 plus the c of gSpawnChainBeamArcs (:404, read only when the trace missed).
+        beam.HitEntityThisFrame = beam.LockScatter;
+        beam.LastHitEntity = c;
+        if (beam.Age != 0 || definition.Action == 0x0E || !ReferenceEquals(LockedEntity?.Invoke(), c)) return 0;
+        if (beam.ClippedToGround) return 0;
+        if (definition.Half == 1 && definition.DamageWord > 0)
+        {
+            // :358: the blast centre is c + 0x50, the lock's instance origin (obj+0x50/+0x54/+0x58),
+            // not the beam end. The x/z words are the entity's ground position; the y word (+0x54) has
+            // no general record in the port and the +0x5C y stands in for it - func_800410BC never
+            // reads it on this call: the distance is planar (func_8001A750) and the band and cone
+            // tests are off for the unwrapped gBeamPartUpdate call.
+            var (originX, originZ) = c.GroundPosition;
+            RadialContactDamage.Apply(world, new[] { originX, c.Coord?.Y ?? 0, originZ },
+                unchecked((short)definition.ObjWord00), definition.DamageWord << 4,
+                BeamSourceWord, BeamAttacker);
+            if ((c.Flags & 0x200080) != 0x200000) return 0;
+        }
+        c.HandleMessage(14, world, new DirectHit(
+            BeamSourceWord, unchecked((short)definition.ObjWord00), KindOf(definition), BeamAttacker));
+        return 1;
     }
 
     /// <summary>def + 0x1F of a half: the byte gWeaponSlotUpdate passes into gBeamPartUpdate as its arg2.</summary>
@@ -477,18 +2132,5 @@ public sealed class LevelWeapons
         int offset = half.RecordOffset + 0x04 + half.Half * 0x20 + 0x1F;
         var bytes = _file.Bytes;
         return (uint)offset < bytes.Length ? bytes[offset] : (byte)0;
-    }
-
-    /// <summary>The point of the beam segment closest to the entity's collision center (long math).</summary>
-    private static (int X, int Y, int Z) ClosestSegmentPoint(Beam beam, CollisionCoord coord)
-    {
-        long dx = beam.End.X - beam.X, dy = beam.End.Y - beam.Y, dz = beam.End.Z - beam.Z;
-        long lengthSq = dx * dx + dy * dy + dz * dz;
-        if (lengthSq == 0) return (beam.X, beam.Y, beam.Z);
-        long dot = (coord.X - beam.X) * dx + (coord.Y - beam.Y) * dy + (coord.Z - beam.Z) * dz;
-        long t = Math.Clamp(dot, 0, lengthSq);
-        return ((int)(beam.X + t * dx / lengthSq),
-                (int)(beam.Y + t * dy / lengthSq),
-                (int)(beam.Z + t * dz / lengthSq));
     }
 }

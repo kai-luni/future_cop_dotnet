@@ -31,6 +31,28 @@ public class SceneCommandEmitterTests
     }
 
     [Fact]
+    public void SemiTransparentFlatTriangle_CarriesItsBlendModeInAFlatKey()
+    {
+        // A 0x62 TILE (LevelScene.DrawPointTile) has no texture page, so the mode it is drawn
+        // under travels in the flat key, where the renderer reads the ABR of every primitive.
+        var emitter = new SceneCommandEmitter();
+        emitter.SemiTransparentFlatTriangle(0, 0, 4, 0, 0, 4, 0x40, 0x80, 0xC0, 2);
+
+        Ps1Primitive prim = emitter.Stream[0];
+        Assert.Equal(1, emitter.Stream.Count);
+        Assert.True(prim.Key.IsFlat);
+        Assert.Equal(2, prim.Key.Abr);
+        Assert.True(prim.SemiTransparent);
+        Assert.Equal(1, emitter.SemiFlatCount);
+        Assert.Equal(0, emitter.FlatCount);
+        Assert.Empty(emitter.TextureKeys);
+
+        emitter.BeginFrame();
+        Assert.Equal(0, emitter.Stream.Count);
+        Assert.Equal(0, emitter.SemiFlatCount);
+    }
+
+    [Fact]
     public void UploadsNewTexturesOnlyAndReuploadsAfterRendererRecreation()
     {
         var emitter = new SceneCommandEmitter();

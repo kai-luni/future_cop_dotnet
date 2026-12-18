@@ -43,15 +43,18 @@ public class RetailSoundTests
     [RetailFact]
     public void MixerAppliesRetailChannelVolumeAndPan()
     {
-        // gComputeStereoVoiceLevels uses centered pan 64 and Cvkh channel gains (800223B0.c:40-48).
+        // gComputeStereoVoiceLevels uses centered pan 64 and Cvkh channel gains (800223B0.c:40-48)
+        // at the D_8009F330 word 0x40 of gInitSoundState (80044F8C.c:48).
         string path = Path.Combine(LevelTerrainTests.FindDisc()!, "CW", "FE.MIS");
         var bank = SoundBank.FromMisFile(path);
         var sample = Assert.Single(bank.LookupHigh(0x47)!.Samples);
         var mixer = new SoundMixer(bank, (int)sample.SampleRateHz);
+        Assert.Equal(0x40, mixer.MusicVolume);
         Assert.True(mixer.PlayHigh(0x47));
+        Assert.Equal(0x40, mixer.LastPlay!.Value.Volume);
         short[] actual = new short[64];
         mixer.MixInto(actual);
-        int gain = (127 * sample.LeftVolume) >> 7;
+        int gain = (0x40 * sample.LeftVolume) >> 7;
         for (int i = 0; i < actual.Length / 2; i++)
         {
             short expected = (short)Math.Clamp((int)MathF.Round(sample.Pcm[i] * (gain / 127f * 0.7f)), short.MinValue, short.MaxValue);

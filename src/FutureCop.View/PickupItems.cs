@@ -25,7 +25,9 @@ namespace FutureCop.View;
 /// Drawing is left to the caller: the descriptor names a Cobj through its aRSL list
 /// (<see cref="WeaponPickup.ModelId"/>, e.g. 23/24/25/57 in CONFT), so a scene that already walks
 /// <see cref="MisFile.Models"/> can place that model at <see cref="WeaponPickup.X"/>/<see
-/// cref="WeaponPickup.Y"/>/<see cref="WeaponPickup.Z"/> and skip the collected ones. This type
+/// cref="WeaponPickup.Y"/>/<see cref="WeaponPickup.Z"/> for each live item. A record whose
+/// aRSL list carries no Cobj entry has <see cref="WeaponPickups.NoModel"/> and draws no model at
+/// all, the null instance of func_8002ACB4:60-62; it must not fall back on another id. This type
 /// deliberately owns no renderer, so it stays usable from the software and the GPU path alike.
 /// </para>
 /// </remarks>
@@ -37,7 +39,13 @@ public sealed class PickupItems
     public PlayerResupplyState Player { get; }
 
     /// <summary>Both slots of gPlayerEntities; null entries are skipped by func_8002FC90:131.</summary>
-    public IReadOnlyList<PlayerResupplyState?> Players { get; }
+    public IReadOnlyList<PlayerResupplyState?> Players { get; private set; }
+
+    internal void AttachSecondPlayer(PlayerResupplyState player, bool sharedGaugesBlocked)
+    {
+        Players = new[] { Player, player };
+        Sharing = new CoOpSharing(2, sharedGaugesBlocked);
+    }
 
     /// <summary>gPlayerCount / gGameSession-&gt;unk5C.</summary>
     public CoOpSharing Sharing { get; set; } = CoOpSharing.Solo;
@@ -102,12 +110,19 @@ public sealed class PickupItems
     /// <param name="y">Player y, world units.</param>
     /// <param name="z">Player z, world units.</param>
     /// <returns>Number of pickups that paid out this frame.</returns>
-    public int Update(int x, int y, int z)
+    public int Update(int x, int y, int z) => Update(Player, x, y, z);
+
+    internal void UpdateSecondPlayer(int x, int y, int z)
     {
-        Player.X = x;
-        Player.Y = y;
-        Player.Z = z;
-        int paid = _field.Update(Context);
+        if (Players.Count > 1 && Players[1] is { } player) Update(player, x, y, z);
+    }
+
+    private int Update(PlayerResupplyState player, int x, int y, int z)
+    {
+        player.X = x;
+        player.Y = y;
+        player.Z = z;
+        int paid = _field.Update(new ResupplyContext(player, Players, Sharing, FrameDelta));
         Payouts += paid;
         return paid;
     }
@@ -117,5 +132,5 @@ public sealed class PickupItems
 
     /// <summary>World positions of the pickups still on the map, for a marker pass.</summary>
     public IEnumerable<(int X, int Y, int Z, int ModelId)> LivePlacements =>
-        Items.Where(i => !i.Collected).Select(i => (i.X, i.Y, i.Z, i.ModelId));
+        Items.Select(i => (i.X, i.Y, i.Z, i.ModelId));
 }

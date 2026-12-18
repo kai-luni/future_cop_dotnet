@@ -1,0 +1,19 @@
+# Per-todo synthetic corpora for func_80069D68 (gInterpretEntityScript). run.sh replays this file
+# after the shared CONFT.MIS purchase corpus and after tests/golden/rpns-extra-281.vectors and
+# tests/golden/rpns-extra-282.vectors.
+# These rows are hand-written bytecode probes, not disc data: the constants below are synthetic and
+# no claim is made that they occur in CONFT.MIS or any other shipped script.
+#
+# Format (same stdin format as rpns-purchase.vectors):
+# name script_hex s25 s26 s27 s28 s29 s30 varIdx varVal s3 -> ret s25 s26 s27 s28 s29 s30 varVal sfx spwCnt spwId spwCmd spwArg2 evtId
+
+# Todo 284: compound script-variable updates. `87` pushes 7 and `83` pushes slot 3, so op 51 (`33`)
+# adds 7 to gScriptVmVars[3] (5 -> 12) and op 55 (`37`) subtracts it (5 -> -2); both then push the
+# slot index, not the updated value (gInterpretEntityScript.c:228-230,276-278,288-290,408-415), so
+# the return is 3 either way. The `...13...` rows append op 19, which reads gScriptVmVars back
+# through the pushed index: 12 and -2 prove the index is on the stack. Neighbouring slots, the
+# session words, the pointer bank and the engine callbacks stay untouched.
+scriptvar_add_284_pushes_index   87833300   0 0 0 0 0 0 3 5 0 -> 3 0 0 0 0 0 0 12 0 0 -1 -1 -1 -1
+scriptvar_sub_284_pushes_index   87833700   0 0 0 0 0 0 3 5 0 -> 3 0 0 0 0 0 0 -2 0 0 -1 -1 -1 -1
+scriptvar_add_284_then_read      8783331300 0 0 0 0 0 0 3 5 0 -> 12 0 0 0 0 0 0 12 0 0 -1 -1 -1 -1
+scriptvar_sub_284_then_read      8783371300 0 0 0 0 0 0 3 5 0 -> -2 0 0 0 0 0 0 -2 0 0 -1 -1 -1 -1

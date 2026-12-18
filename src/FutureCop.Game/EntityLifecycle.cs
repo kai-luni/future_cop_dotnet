@@ -1,3 +1,6 @@
+using FutureCop.Assets;
+using FutureCop.Game.Mech;
+
 namespace FutureCop.Game;
 
 /// <summary>
@@ -13,19 +16,44 @@ namespace FutureCop.Game;
 /// <param name="Width">obj+0x6E (s16 in 800620D8.c:4).</param>
 public readonly record struct CollisionCoord(int X, int Y, int Z, int Radius, int Height, int Width)
 {
+    public ModelPartPose? PartPose { get; init; } = null;
+
+    /// <summary>Binds the live model pose and retail coarse box center (obj+0x5C) from the instance origin (obj+0x50).</summary>
+    public static CollisionCoord FromModel(int x, int y, int z, Model model, int frame = 0, int[]? basis = null)
+    {
+        ArgumentNullException.ThrowIfNull(model);
+        var matrix = new Gte.Mat(basis ?? ModelPartPose.Identity, x, y, z);
+        var pose = new ModelPartPose(model, frame, matrix);
+        int cx = x, cy = y, cz = z;
+        if ((uint)frame < (uint)model.FrameBounds.Count && model.FrameBounds[frame].Length >= 3)
+        {
+            var center = model.FrameBounds[frame];
+            (cx, cy, cz) = Gte.TransformWorld(Gte.Load(matrix), center[0], center[1], center[2]);
+        }
+        // The three bound words follow the instance's frame: gSetModelFrame.c:70-76 rewrites radius,
+        // unk44 and unk46 from frames[frame] on every frame change, so a frame past the table keeps
+        // the first record (retail would read outside it).
+        int record = (uint)frame < (uint)model.FrameBounds.Count ? frame : 0;
+        return FromFrameBounds(cx, cy, cz, model.FrameBounds, record) with { PartPose = pose };
+    }
+
     /// <summary>
     /// The coordinate of a model instance at a world position. func_80013AF0 reads the frame table
     /// pointer at model + 0x34 and takes <c>lh +0x14</c> &lt;&lt; 4 as the radius, <c>lhu +0x10</c> as the
     /// height and <c>lhu +0x16</c> as the width (asm func_80013AF0 at 0x80013B08-0x80013B44).
     /// func_800518A8:100-101 reads frame records at that pointer + 8, so those three are the s16
-    /// words 4, 6 and 7 of the first 3DBB record (<c>Model.FrameBounds[0]</c>). A model without a
-    /// record binds with radius, height and width 0, like the null-model branch of func_80013AF0.
+    /// words 4, 6 and 7 of the 3DBB record (<c>Model.FrameBounds[record]</c>); the instance starts on
+    /// record 0 and gSetModelFrame.c:74-76 moves all three to the record of the committed frame. A
+    /// model without a record binds with radius, height and width 0, like the null-model branch of
+    /// func_80013AF0.
     /// </summary>
-    public static CollisionCoord FromFrameBounds(int x, int y, int z, IReadOnlyList<short[]> frameBounds)
+    public static CollisionCoord FromFrameBounds(int x, int y, int z, IReadOnlyList<short[]> frameBounds,
+        int record = 0)
     {
         ArgumentNullException.ThrowIfNull(frameBounds);
-        if (frameBounds.Count == 0 || frameBounds[0].Length < 8) return new CollisionCoord(x, y, z, 0, 0, 0);
-        var b = frameBounds[0];
+        if ((uint)record >= (uint)frameBounds.Count || frameBounds[record].Length < 8)
+            return new CollisionCoord(x, y, z, 0, 0, 0);
+        var b = frameBounds[record];
         return new CollisionCoord(x, y, z, b[6] << 4, (short)(ushort)b[4], (short)(ushort)b[7]);
     }
 }
@@ -96,8 +124,19 @@ public abstract class LiveEntity
     /// <summary>obj+0x1A (s16): the contact damage another entity takes from this one (8002AA1C.c:95).</summary>
     public short Word1A { get; set; }
 
+    /// <summary>obj+0x78 (s32): the projectile flight axis x. gInitKind15Projectile.c:147-152 copies
+    /// the spawn direction to unk78 and normalizes it (16.16); only a type-2 entity carries it.
+    /// gRetireEntityBase (8002A810.c:119,124) lends it to the retire record's +0x04.</summary>
+    public int Word78 { get; set; }
+
+    /// <summary>obj+0x7C (s32): the projectile flight axis y; the retire record's +0x08 (8002A810.c:118,120).</summary>
+    public int Word7C { get; set; }
+
+    /// <summary>obj+0x80 (s32): the projectile flight axis z; the retire record's +0x0C (8002A810.c:121).</summary>
+    public int Word80 { get; set; }
+
     /// <summary>obj+0x1C (s16): health; below 0 the frame sweep sends message 4 (8004CE04.c:59-60).</summary>
-    public short Health { get; set; }
+    public virtual short Health { get; set; }
 
     /// <summary>obj+0x1E (s16): the spawn health (8002A5F4.c:134), the range of the quartile index.</summary>
     public short MaxHealth { get; set; }
@@ -105,11 +144,44 @@ public abstract class LiveEntity
     /// <summary>obj+0x20: the slot index into D_800A0C70 (8002A5F4.c:127).</summary>
     public byte SlotIndex { get; set; }
 
+    /// <summary>obj+0x17: the group byte gSendCommandByGroup matches (8004DD68.c:43); the 0x42 arm of the entry pass writes it (8004CECC.c:145-147).</summary>
+    public byte Group17 { get; set; }
+
+    /// <summary>obj+0x18: the team byte gSendCommandByTeam matches (8004DDF4.c:43); the 0x43 arm of the entry pass writes it (8004CECC.c:148-150).</summary>
+    public byte Team18 { get; set; }
+
+    /// <summary>obj+0x21: written by the 0x39 arm of the entry pass (8004CECC.c:83-89).</summary>
+    public byte Word21 { get; set; }
+
+    /// <summary>
+    /// obj+0x23: the radar blip kind gDrawMapRadarBlips reads (gDrawMapRadarBlips.c:44), seeded from
+    /// tACT +0x1E by gInitEntityBase (8002A5F4.c:132) and written by the 0x3E arm of the entry pass
+    /// (8004CECC.c:111-113).
+    /// </summary>
+    public byte Word23 { get; set; }
+
     /// <summary>obj+0x24: the flag word.</summary>
     public uint Flags { get; internal set; }
 
     /// <summary>obj+0x8C: who dealt the lethal hit (8002AA1C.c:114-121, 8002A940.c).</summary>
     public uint SourceUnitWord { get; set; }
+
+    /// <summary>
+    /// obj+0x92: the low byte of the model UV offset gSubmitModelWithUvOffset applies
+    /// (gInitEntityBase.c:116, gSubmitModelWithUvOffset.c:63-67). The 0x44 arm zeroes it and mirrors it
+    /// onto the children of kinds 1/20/28 (8004CECC.c:151-174).
+    /// </summary>
+    public byte Uv92 { get; set; }
+
+    /// <summary>obj+0x93: the high byte of the model UV offset; the 0x44 arm writes the argument (8004CECC.c:151-174).</summary>
+    public byte Uv93 { get; set; }
+
+    /// <summary>
+    /// Packed 16-bit model UV offset <c>(Uv93 &lt;&lt; 8) | Uv92</c> passed to
+    /// <c>gSetModelUvOffset(+0x92, +0x93)</c> when the high half of obj+0x90 is non-zero
+    /// (<c>gSubmitModelWithUvOffset.c:62-64</c>, <c>gSetModelUvOffset.c:39</c>).
+    /// </summary>
+    public ushort ModelUvOffset => (ushort)((Uv93 << 8) | Uv92);
 
     /// <summary>obj+0x94: the damage script, an RPNS offset (8002A5F4.c:108; 8002AA1C.c:128-130).</summary>
     public int DamageScript { get; set; }
@@ -117,8 +189,32 @@ public abstract class LiveEntity
     /// <summary>obj+0x98: the retire script, an RPNS offset (8002A5F4.c:109; 8004D958.c:53-55).</summary>
     public int RetireScript { get; set; }
 
+    /// <summary>
+    /// obj+0xDC: the linked child of a kind-1 entity, which the propagation arms of the entry pass
+    /// reach (8004CECC.c:154-174, :190-205). No class of this port links one yet: the player's child
+    /// part is not a <see cref="LiveEntity"/>.
+    /// </summary>
+    public LiveEntity? ChildDC { get; set; }
+
+    /// <summary>
+    /// obj+0x158..+0x167: the four child slots (obj+0xE0 + 0x78) of a kind-20 or kind-28 entity, which
+    /// the propagation arms of the entry pass walk one pointer at a time (8004CECC.c:129-140,
+    /// :159-170, :195-202). No class of this port links them yet.
+    /// </summary>
+    public LiveEntity?[] Children { get; } = new LiveEntity?[4];
+
     /// <summary>The collision coordinate, or null when the entity takes no part in pair collisions.</summary>
     public CollisionCoord? Coord { get; set; }
+
+    /// <summary>
+    /// obj+0x5C as its two consumers read it: the projectile pair pass (800620D8.c:45-94) and the
+    /// banded radial walk, whose band test takes the record's y and radius
+    /// (gApplyRadialContactDamage.c:203-205). Retail keeps one field: the mover writes the live matrix
+    /// applied to the selected 3DBB frame centre (gUpdateHoverEnemy.c:381-384). The port keeps
+    /// <see cref="Coord"/> on the origin-based record, so a moving target answers both consumers with
+    /// the transformed centre here; every other entity takes the same record for both.
+    /// </summary>
+    public virtual CollisionCoord? PairCoord => Coord;
 
     /// <summary>obj+0x50 / +0x58: the position the active-list cull measures (8004DF28.c:119-129).</summary>
     public abstract (int X, int Z) GroundPosition { get; }
@@ -271,8 +367,9 @@ public abstract class LiveEntity
             : null;
         if (entity.SlotIndex != 0)                                                // :112
         {
-            // :113-127: only a type-2 owner (a projectile) lends its +0x78..+0x80 and +0x1A words.
-            var record = owner is { DispatchType: 2 } ? owner : null;
+            // :113-127: only a type-2 owner (a projectile) lends its +0x78..+0x80 and +0x1A words;
+            // a2 stays null otherwise (:113). Build the stack record the C forwards as arg2.
+            var record = owner is { DispatchType: 2 } ? RetireOwnerRecord.FromOwner(owner) : null;
             if (footprint)                                                        // :128
                 world.OnRetireFootprint?.Invoke(entity, record, (entity.Flags19 >> 3) & 0x1E); // :131-132, mode 2
         }
@@ -295,6 +392,87 @@ public abstract class LiveEntity
 }
 
 /// <summary>
+/// The message-4 blast words of the direct-shot projectile (func_80036624:164-174), as func_80035904
+/// copies them from the spawn block of 8005E47C.c:99-108: the radius word <c>+0xD0</c>
+/// (args + 0x44 = def + 0x0E &lt;&lt; 4, then <c>&gt;&gt; 8</c>), the leash <c>+0xA6</c>
+/// (args + 0x3C = def + 0x16 &lt;&lt; 4, then <c>&gt;&gt; 8</c>), the spawn words
+/// <c>+0xA0/+0xA2/+0xA4</c> (the muzzle <c>&gt;&gt; 8</c>, s16) and bit 0 of <c>+0xE4</c>
+/// (args + 0x54 bit 0, set from bit 1 of the definition's flags byte).
+/// </summary>
+/// <param name="RadiusWord">+0xD0 (s16): the blast radius <c>&lt;&lt; 8</c>; a non-positive word means
+/// the projectile does not blast at all.</param>
+/// <param name="ScaleRadius">+0xA6 (s16): the leash radius the distance scaling divides by.</param>
+/// <param name="ScaleByDistance">+0xE4 bit 0: drop the amount by the distance from the spawn words.</param>
+/// <param name="HomeX">+0xA0 (s16): the spawn position x &gt;&gt; 8.</param>
+/// <param name="HomeY">+0xA2 (s16): the spawn position y &gt;&gt; 8.</param>
+/// <param name="HomeZ">+0xA4 (s16): the spawn position z &gt;&gt; 8.</param>
+public readonly record struct ProjectileBlast(short RadiusWord, short ScaleRadius, bool ScaleByDistance,
+    short HomeX, short HomeY, short HomeZ)
+{
+    /// <summary>A projectile without a blast: every word zero, which fails the +0xD0 gate.</summary>
+    public static ProjectileBlast None => default;
+
+    /// <summary>
+    /// The spawn words func_80035904 stores for a direct shot fired at <paramref name="x"/>,
+    /// <paramref name="y"/>, <paramref name="z"/> (the muzzle): the two shifted definition words and
+    /// the spawn position, as above.
+    /// </summary>
+    public static ProjectileBlast FromDefinition(ShotDefinition definition, int x, int y, int z)
+    {
+        ArgumentNullException.ThrowIfNull(definition);
+        return new ProjectileBlast(
+            unchecked((short)((definition.DamageWord << 4) >> 8)),
+            unchecked((short)((definition.ArcWord << 4) >> 8)),
+            (definition.Flags & 2) != 0,
+            unchecked((short)(x >> 8)), unchecked((short)(y >> 8)), unchecked((short)(z >> 8)));
+    }
+}
+
+/// <summary>
+/// The type-2 owner record gRetireEntityBase builds on its stack (Unk8002A810Local,
+/// 8002A810.c:19-29) and forwards as arg2 of gSpawnEntitySlotTypes (func_8003B898, 8002A810.c:131).
+/// Filled at 8002A810.c:117-125 only for a type-2 owner: <c>+0x49</c> = the owner type (2),
+/// <c>+0x04/+0x08/+0x0C</c> = owner <c>+0x78/+0x7C/+0x80</c> (the projectile flight axis) and
+/// <c>+0x40</c> = owner <c>+0x1A</c> (contact damage). A non-type-2 or missing owner passes null
+/// (8002A810.c:113 <c>a2 = 0</c>). gSpawnTypeAtOwner (func_800402DC) hands it to gCreateModelNode as
+/// parent and to gSpawnObjectFromTable (func_8003E984) as arg3, reaching the object's func24 init.
+/// </summary>
+public sealed class RetireOwnerRecord
+{
+    /// <summary>+0x49 (u8): the owner dispatch type, 2 for the projectile that lends the record.</summary>
+    public byte Word49 { get; init; }
+
+    /// <summary>+0x04 (s32): owner +0x78, the flight axis x.</summary>
+    public int Word04 { get; init; }
+
+    /// <summary>+0x08 (s32): owner +0x7C, the flight axis y.</summary>
+    public int Word08 { get; init; }
+
+    /// <summary>+0x0C (s32): owner +0x80, the flight axis z.</summary>
+    public int Word0C { get; init; }
+
+    /// <summary>+0x40 (s16): owner +0x1A, the contact damage.</summary>
+    public short Word40 { get; init; }
+
+    /// <summary>
+    /// Builds the record from a type-2 owner exactly as 8002A810.c:117-125: the type byte, the three
+    /// flight-axis words and the contact damage. The caller gates on <c>DispatchType == 2</c>.
+    /// </summary>
+    public static RetireOwnerRecord FromOwner(LiveEntity owner)
+    {
+        ArgumentNullException.ThrowIfNull(owner);
+        return new RetireOwnerRecord
+        {
+            Word49 = (byte)owner.DispatchType,                  // :117 local.unk49 = type
+            Word08 = owner.Word7C,                              // :118,120
+            Word0C = owner.Word80,                              // :121
+            Word40 = owner.Word1A,                              // :122,125
+            Word04 = owner.Word78,                              // :119,124
+        };
+    }
+}
+
+/// <summary>
 /// The player projectile as the collision pass sees it: a type-2 entity (gSpawnDirectShot,
 /// 8005E47C.c) whose handler func_80036624 answers messages 4, 5 and 11. The port's shots live in
 /// <c>LevelWeapons</c>; a shot becomes this entity when it touches an entity of the
@@ -303,19 +481,34 @@ public abstract class LiveEntity
 public sealed class ProjectileContact : LiveEntity
 {
     private readonly int _recordId;
+    private readonly int _y;
     private readonly (int X, int Z) _position;
 
     /// <param name="shooterRecordId">The firing entity's +0x14: args.flags = ent-&gt;unk14 | 0x8000 (8005E47C.c:73), stored to +0x14 by 8002A5F4.c:119.</param>
     /// <param name="damage">Weapon obj+0x00: args.unk1A (8005E47C.c:101), copied to +0x1A by 8002A5F4.c:131 and again by 80035904.c:209.</param>
     /// <param name="slotIndex">Weapon obj+0x0E: args.unk4C (8005E47C.c:106), copied to +0x20 by 80035904.c:180.</param>
-    /// <param name="x">Projectile position x.</param>
-    /// <param name="z">Projectile position z.</param>
-    public ProjectileContact(int shooterRecordId, short damage, byte slotIndex, int x, int z)
+    /// <param name="x">Projectile position x (obj+0x50).</param>
+    /// <param name="z">Projectile position z (obj+0x58), the ground position the cull and the blast use.</param>
+    /// <param name="y">Projectile position y (obj+0x54); only the message-4 blast centre reads it.</param>
+    /// <param name="blast">The message-4 blast words; <see cref="ProjectileBlast.None"/> for a shot without one.</param>
+    /// <param name="flightAxis">The normalized 16.16 flight direction (obj+0x78/+0x7C/+0x80) the shot
+    /// flies along; gInitKind15Projectile.c:147-152 stores it to unk78. The retire record lends these
+    /// words (8002A810.c:118-124). Null leaves them zero.</param>
+    public ProjectileContact(int shooterRecordId, short damage, byte slotIndex, int x, int z,
+        int y = 0, ProjectileBlast blast = default, int[]? flightAxis = null)
     {
         _recordId = (shooterRecordId | 0x8000) & 0xFFFF;
         Word1A = damage;
         SlotIndex = slotIndex;
+        _y = y;
+        Blast = blast;
         _position = (x, z);
+        if (flightAxis is { Length: >= 3 })
+        {
+            Word78 = flightAxis[0];
+            Word7C = flightAxis[1];
+            Word80 = flightAxis[2];
+        }
         // args.unk14 = flags | 8 (8005E47C.c:85) and 80035904.c:239 adds 0x800002.
         Flags = 0x800002 | AlwaysActiveFlag;
     }
@@ -326,14 +519,23 @@ public sealed class ProjectileContact : LiveEntity
     /// <summary>Entity type 2 (8005E47C.c: args.kind = 2).</summary>
     public override int DispatchType => 2;
 
+    /// <summary>obj+0x18: compared for type-2 pairs (gHandleDirectShotProjectile.c:141).</summary>
+    public byte Kind { get; init; }
+
+    /// <summary>obj+0x50/+0x54/+0x58: the position the message-4 blast is centred on.</summary>
+    public (int X, int Y, int Z) Position => (_position.X, _y, _position.Z);
+
+    /// <summary>The message-4 blast words of func_80036624:164-174 (see <see cref="ProjectileBlast"/>).</summary>
+    public ProjectileBlast Blast { get; }
+
     /// <inheritdoc/>
     public override (int X, int Z) GroundPosition => _position;
 
     /// <summary>
     /// func_80036624 for the chain's messages. Message 11 sets the health to -1 so the next frame
     /// sweep retires the projectile (80036624.c:155-156); the penetrating class 0x15 of :146-154 is
-    /// not modelled. Message 4 skips the radial blast of :164-174 (gApplyRadialContactDamage is not
-    /// ported) and retires through the base handler (:175, :179). Message 5 returns 0 (:176-177).
+    /// not modelled. Message 4 runs the radial blast of :164-174 and retires through the base handler
+    /// (:175, :179). Message 5 returns 0 (:176-177).
     /// </summary>
     public override int HandleMessage(int message, EntityWorld world, object? data)
     {
@@ -344,9 +546,47 @@ public sealed class ProjectileContact : LiveEntity
                 return 0;
             case 5:
                 return 0;
+            case 4:
+                FireBlast(world);
+                return BaseHandler(message, this, world, data);
             default:
                 return BaseHandler(message, this, world, data);
         }
+    }
+
+    /// <summary>
+    /// The radial blast of a projectile impact (func_80036624:164-174): with a positive <c>+0xD0</c>
+    /// radius word the amount starts at the <c>+0x1A</c> damage and, when bit 0 of <c>+0xE4</c> is set,
+    /// drops by <c>((len &lt;&lt; 2) &gt;&gt; 8) * damage / +0xA6</c>; len is the length of the vector from
+    /// the spawn words <c>+0xA0/+0xA2/+0xA4</c> back to the current position. A positive amount calls
+    /// gApplyRadialContactDamage at the projectile position with <c>+0xD0 &lt;&lt; 8</c> as the radius.
+    /// </summary>
+    /// <remarks>
+    /// arg3 (<c>+0xC8</c>) is the shooter entity in retail; the port has no live entity for the
+    /// player's weapon object, so the record is null and the message's source word is this projectile's
+    /// own <c>+0x14</c> - the word 8005E47C.c:73 formed from the shooter id, which message 9 strips
+    /// with 0x7FFF like every other area hit.
+    /// </remarks>
+    private void FireBlast(EntityWorld world)
+    {
+        if (Blast.RadiusWord <= 0) return;                                    // :164-165
+        int amount = Word1A;
+        if (Blast.ScaleByDistance)                                            // :166-169
+        {
+            if (Blast.ScaleRadius == 0)
+                throw new InvalidOperationException("func_80036624 divides by the zero leash word +0xA6");
+            var (x, y, z) = Position;
+            int vx = unchecked((Blast.HomeX << 8) - x);
+            int vy = unchecked((Blast.HomeY << 8) - y);
+            int vz = unchecked((Blast.HomeZ << 8) - z);
+            int length = MechMath.Sqrt12(MechMath.SumSquares3(vx, vy, vz));
+            int scaled = unchecked(((length << 2) >> 8) * Word1A) / Blast.ScaleRadius;
+            // :171-172: the multiply keeps the signed +0x1A, the subtraction reads it as u16.
+            amount = unchecked((short)((ushort)Word1A - scaled));
+        }
+        if (amount > 0)                                                       // :173-174
+            RadialContactDamage.Apply(world, new[] { Position.X, Position.Y, Position.Z }, amount,
+                unchecked(Blast.RadiusWord << 8), (uint)RecordId, null);
     }
 }
 
@@ -370,6 +610,15 @@ public sealed class EntityWorld
     /// <summary>D_800A8F90: the entities the last <see cref="CullActive"/> kept.</summary>
     public IReadOnlyList<LiveEntity> Active => _active;
 
+    /// <summary>
+    /// The D_800A8F98 members the port keeps outside <see cref="Units"/> - the Sky Captain's target
+    /// block: retail's cull admits the type-0x25 drone to the same list func_800410BC walks
+    /// (gCullActiveEntitiesSolo fills D_800A8F98 from D_8009FA40, the drone included), so the radial
+    /// pass reaches these through here. Unlike list members they carry no runtime id (the drone is
+    /// never spawned into the list), so the radial walk gates only their +0x24 flag word.
+    /// </summary>
+    public List<LiveEntity> ExtraRadialRecipients { get; } = new();
+
     /// <summary>D_8009F7A0: the last runtime id handed out.</summary>
     public int IdCounter { get; private set; }
 
@@ -385,16 +634,34 @@ public sealed class EntityWorld
 
     /// <summary>
     /// gSpawnEntitySlotTypes(entity-&gt;unk20, entity, record, mask, 2) (func_8003B898, 8002A810.c:128-133):
-    /// the retire footprint. The second argument is the type-2 owner whose words form the local record,
-    /// or null; the third is <c>(+0x19 &gt;&gt; 3) &amp; 0x1E</c>.
+    /// the retire footprint. The second argument is the <see cref="RetireOwnerRecord"/> the type-2 owner
+    /// lends (8002A810.c:117-125), or null for a non-type-2/missing owner; the third is
+    /// <c>(+0x19 &gt;&gt; 3) &amp; 0x1E</c>.
     /// </summary>
-    public Action<LiveEntity, LiveEntity?, int>? OnRetireFootprint { get; set; }
+    public Action<LiveEntity, RetireOwnerRecord?, int>? OnRetireFootprint { get; set; }
 
     /// <summary>gRefreshEntitySlotSpawns(entity, (+0x19 &gt;&gt; 3) &amp; 0x1E) (func_8003BAE4, 8004CE04.c:61-63).</summary>
     public Action<LiveEntity, int>? OnRefreshSlotSpawns { get; set; }
 
+    /// <summary>
+    /// gSpawnEntitySlotTypes(entity-&gt;unk20, entity, 0, (+0x19 &gt;&gt; 3) &amp; 0x1E, 0) (func_8003B898, mode 0):
+    /// invoked by the class-5 message-4 activation arm (<c>gHandleType5Entity.c:240</c>,
+    /// <c>asm/us/main.s:47490</c>).
+    /// </summary>
+    public Action<LiveEntity, int>? OnActivateSlotTypes { get; set; }
+
     /// <summary>gRecordSpawnedUnitRetirement (func_80061020), run before message 5 for 0x10000000 entities (8004D598.c:51-53).</summary>
     public Action<LiveEntity>? OnSpawnedUnitRetired { get; set; }
+
+    /// <summary>
+    /// gDispatchSpawnCommand (func_8003FD10, called by the 0x64/0x65 arms of the entry pass,
+    /// 8004CECC.c:176-179): <c>0x64</c> runs <c>gSpawnTypeAtOwner(object, kind, 0, 0, 0)</c>
+    /// (func_800402DC) and <c>0x65</c> runs <c>gRetireEntitiesByOwnerAndKind(object, kind)</c>
+    /// (func_8003FB90). Both work on the spawn cell table D_800A7040 and the deferred spawn list
+    /// D_8009F30C, which no ported subsystem owns yet, so the pass only reports the pair here; the
+    /// pair is consumed either way, as retail's gRemoveEntityCommand does.
+    /// </summary>
+    public Action<int, LiveEntity, int>? OnSpawnCommand { get; set; }
 
     /// <summary>
     /// Spawns <paramref name="entity"/> like gSpawnQueuedEntity (8004D444.c): the next runtime id, then
@@ -429,12 +696,48 @@ public sealed class EntityWorld
         return objective;
     }
 
+    /// <summary>
+    /// Spawns a parent whose message-2 init spawns children, in the order gSpawnQueuedEntity uses
+    /// (<c>8004D444.c:54-60</c>): the parent takes its id first (<c>:57</c> <c>entity-&gt;id =
+    /// ++gEntityIdCounter</c>), <paramref name="spawnChildren"/> runs the handler(2) spawn case
+    /// (<c>:58</c>) so every child it creates takes the next id and is linked in by its own
+    /// gSpawnQueuedEntity, and the parent is appended last (<c>:59</c> gAppendEntityToList). The
+    /// list therefore holds the children before the parent while the ids run parent N, child N+1.
+    /// </summary>
+    public T SpawnBeforeAppend<T>(T entity, Action spawnChildren) where T : LiveEntity
+    {
+        ArgumentNullException.ThrowIfNull(entity);
+        ArgumentNullException.ThrowIfNull(spawnChildren);
+        entity.RuntimeId = ++IdCounter;
+        spawnChildren();
+        _units.Add(entity);
+        return entity;
+    }
+
     /// <summary>gFindUnitById (8004D664.c:36-46): the first entity whose runtime id is <paramref name="id"/>.</summary>
     public LiveEntity? FindUnitById(int id)
     {
         foreach (var entity in _units)
             if (entity.RuntimeId == id) return entity;
         return null;
+    }
+
+    /// <summary>
+    /// gSendMessageByTag (func_8004DE80, <c>gSendMessageByTag.c:40-49</c>): walks D_8009FA40 in list
+    /// order, sends message 12 (<c>entity-&gt;update(0xC, entity, arg, 0)</c>, the field query of
+    /// gEntityBaseHandler case 12) to the first entity whose +0x14 tag equals
+    /// <paramref name="tag"/> and returns its answer. The u16 tag matches only an argument in
+    /// 0..0xFFFF; a list without a match answers 0. Like the C the walk keeps an entry whose runtime
+    /// id is already 0 - only <see cref="SweepRetired"/> unlinks an entity.
+    /// </summary>
+    public int SendMessageByTag(int tag, int arg)
+    {
+        foreach (var entity in _units)
+        {
+            if ((entity.RecordId & 0xFFFF) != tag) continue;                      // :44
+            return entity.HandleMessage(12, this, arg);                           // :45
+        }
+        return 0;                                                                 // :48
     }
 
     /// <summary>
@@ -445,7 +748,12 @@ public sealed class EntityWorld
     /// its shrinking threshold (:171-178), the positional sounds and the proximity script (:144-162,
     /// :201-203) are not modelled.
     /// </summary>
-    public void CullActive(int x, int z)
+    /// <param name="splitPlayer">
+    /// The second player of <c>gCullActiveEntitiesSplit</c> (<c>func_8004E248</c>): with it the
+    /// distance is the one to the first player, and only when that exceeds <c>0x21FFF</c> the
+    /// smaller of the two distances (<c>8004E248.c</c>, the <c>d &gt; 0x21FFF</c> branch).
+    /// </param>
+    public void CullActive(int x, int z, (int X, int Z)? splitPlayer = null)
     {
         _active.Clear();
         foreach (var node in _units)
@@ -454,6 +762,12 @@ public sealed class EntityWorld
             var (nx, nz) = node.GroundPosition;
             int adx = Math.Abs(nx - x), adz = Math.Abs(nz - z);
             int dist = adx + adz - Math.Min(adx, adz) / 2;
+            if (splitPlayer is { } second && dist > 0x21FFF)
+            {
+                int adx2 = Math.Abs(nx - second.X), adz2 = Math.Abs(nz - second.Z);
+                int dist2 = adx2 + adz2 - Math.Min(adx2, adz2) / 2;
+                if (dist2 < dist) dist = dist2;
+            }
             if ((node.Flags & LiveEntity.AlwaysActiveFlag) != 0 || dist < ActiveRange)
             {
                 node.Flags = (node.Flags | 0x20000000) & 0xFDFFFFFF;
@@ -476,16 +790,49 @@ public sealed class EntityWorld
         foreach (var entity in _active.ToArray())
         {
             if (entity.RuntimeId <= 0) continue;                                  // :56-58
-            if (entity.Health < 0)                                                // :59
-            {
-                entity.HandleMessage(4, this, null);                              // :60
-            }
-            else if ((entity.Flags & LiveEntity.QuartileFlag) != 0)               // :61
-            {
-                entity.Flags &= ~LiveEntity.QuartileFlag;                         // :62
-                OnRefreshSlotSpawns?.Invoke(entity, (entity.Flags19 >> 3) & 0x1E); // :63
-            }
+            ProcessDeferredUpdate(entity);
         }
+    }
+
+    /// <summary>
+    /// Single-entity arm of <c>gProcessDeferredEntityUpdates</c> (8004CE04.c:59-64): sends message 4
+    /// when <see cref="LiveEntity.Health"/> is negative, otherwise clears
+    /// <see cref="LiveEntity.QuartileFlag"/> and invokes <see cref="OnRefreshSlotSpawns"/>. Used both
+    /// by <see cref="ProcessDeferredUpdates"/> and by out-of-list entities such as the Sky Captain.
+    /// </summary>
+    public void ProcessDeferredUpdate(LiveEntity entity)
+    {
+        ArgumentNullException.ThrowIfNull(entity);
+        if (entity.Health < 0)                                                    // :59
+        {
+            entity.HandleMessage(4, this, null);                                  // :60
+        }
+        else if ((entity.Flags & LiveEntity.QuartileFlag) != 0)                   // :61
+        {
+            entity.Flags &= ~LiveEntity.QuartileFlag;                             // :62
+            OnRefreshSlotSpawns?.Invoke(entity, (entity.Flags19 >> 3) & 0x1E);     // :63
+        }
+    }
+
+    /// <summary>
+    /// gBroadcastEntityMessage (func_8004CD6C, <c>gBroadcastEntityMessage.c:41-54</c>): every entry of
+    /// the frame's active table D_800A8F90 with a positive runtime id receives
+    /// <paramref name="message"/> with <paramref name="arg2"/> as the payload. D_800A8F90 is the cull
+    /// snapshot, so an entity the frame's <see cref="CullActive"/> dropped is not reached. Returns the
+    /// number of deliveries.
+    /// </summary>
+    public int BroadcastMessage(int message, int arg2)
+    {
+        int delivered = 0;
+        // A snapshot keeps the walk stable when a handler retires or spawns; retail walks the same
+        // table with a fixed count (:47-49).
+        foreach (var entity in _active.ToArray())
+        {
+            if (entity.RuntimeId <= 0) continue;                              // :50
+            entity.HandleMessage(message, this, arg2);
+            delivered++;
+        }
+        return delivered;
     }
 
     /// <summary>
@@ -538,10 +885,6 @@ public static class EntityPairCollision
     /// 0x200: the octagonal ground distance minus both radii below 0x4000 (:45-59), the 3D distance
     /// minus both radii below 0 (:60-73, :91) and the width and height boxes overlapping (:92-94).
     /// </summary>
-    /// <remarks>
-    /// The per-part narrow phase func_80061CAC (every PA model carries bit 27, so its two-sided
-    /// element test runs) is not ported; the port takes the box overlap of :94 as the hit.
-    /// </remarks>
     public static bool ReachesPartTest(CollisionCoord a, CollisionCoord b)
     {
         int dist = CaptureObjective.OctagonalDistance(a.Z - b.Z, a.X - b.X);    // :45-57
@@ -554,4 +897,7 @@ public static class EntityPairCollision
         int absDy = ((dy >> 31) + dy) ^ (dy >> 31);                              // :94, |dy| as retail forms it
         return test < 0 && absDy - ((a.Height + b.Height) << 4) < 0;             // :94
     }
+
+    /// <summary>The model-part hit bits, or zero when the pair does not contact.</summary>
+    public static uint PartHitMask(CollisionCoord a, CollisionCoord b) => ModelPartCollision.HitMask(a, b);
 }

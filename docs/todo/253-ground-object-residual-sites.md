@@ -1,0 +1,292 @@
+## Problem
+
+Todo 123 wired the four non-elevator ground-object registration sites and fixed the probe
+radius, box base index and cull coupling. Two parity gaps outside that acceptance are still
+open and would be lost by the deletion of 123. The first is **Latent** (no shipped record
+reaches it); the second is reachable.
+
+1. **Latent — the rail-mover registration site covers only Csac types 5/28.** Retail reaches
+   `gInitRailMoverEntity` from Cact rail movers and from types 20/26 as well; the port registers
+   only the Csac type-5/28 arm. No shipped record of types 5/20/26/28 carries the `0x4000`
+   entity flag, and Cact type-5/20/26/28 records have no loader, so nothing exercises the gap.
+2. **Type-12 placed-prop draw and damage.** The draw uses the scene-node window as a stand-in
+   (no retail per-view entity grid or message-3 pass), and the base damage arms of these props
+   are not ported. Reachable: 22 shipped CW type-12 records.
+
+## Evidence
+
+- **Rail mover (Latent).** C: `gInitRailMoverEntity.c:124-126` (`func_800378BC`) —
+  `if (self->flags & 0x4000) gRegisterGroundObject(self, 0)`, gated on the `+0x24` entity flag
+  word. Its caller `gHandleType5Entity` message 2 (`gHandleType5Entity.c:177`) is reached by
+  type 5 directly, type 28 (`gInitType28Entity.c:53`), type 20
+  (`gSetupMountedTurretCarrier.c:73`) and type 26 (`gSetupType26Entity.c:68`); a Cact type-5
+  record reaches it through `gLoadActorChunk`'s default spawn →
+  `gGetEntityHandlerForType(5)` (`gGetEntityHandlerForType.c:62-63`). Port:
+  `CsacUnitSpawner.cs:1349-1351` registers only `TankEntityType` (`0x05`) /
+  `HeavyTankEntityType` (`0x1C`) with `Flags & 0x4000`; `CactLinkedPropLoader.EntityTypes:208`
+  is `{6,8,30,33,36}` and no Cact loader handles types 5/20/26/28. Shipped census (123): no
+  type-5/20/26/28 record carries `0x4000` across every Cact and Csac record of every mission.
+- **Type-12 draw and damage.** C: `gHandlePlacedPropMsg.c` — message 2 registers the ground
+  object (`:86`, ported); the draw and the base damage arms are separate passes. Port: the
+  placed prop is drawn through the scene-node window stand-in (`MapObjectRegistry.cs:725`
+  builds the basis from `+0x24`/`+0x26`, `gHandlePlacedPropMsg.c:80`), with no retail per-view
+  entity grid or message-3 pass, and the base damage arms are not ported (123 `## Open`).
+  Reachable: 22 CW type-12 records (M2C 13, OV 3, M1A1 2, M3B 2, LAX1 1, M3A 1; PA 0). Todo 184
+  covers purchase-pad orientation, not this draw/damage gap.
+
+## Task
+
+- Wire the rail-mover registration for the Cact path and types 20/26 behind the same
+  `flags & 0x4000` gate, mapping to `gInitRailMoverEntity.c:124-126`. Because no shipped record
+  reaches it, record the search and use a clearly identified synthetic case; do not invent a
+  shipped record. If Cact type-5/20/26/28 records need a loader first, scope that separately
+  and report the plan rather than a cross-cutting change.
+- Port the type-12 placed-prop draw against the retail per-view entity grid / message-3 pass
+  and the base damage arms, reading the actual C before asserting behaviour. A symptom retail
+  also shows is not a defect unless a distinct divergence is demonstrated.
+
+## Acceptance
+
+- The rail-mover change has a regression that fails when the registration call is removed,
+  through the real loader/spawner; the synthetic case is identified and the negative shipped
+  census is recorded.
+- The type-12 draw/damage change has a production-path regression using shipped CW records,
+  shown red without the fix and green after restore + rebuild; no existing assertion weakened.
+- `GroundObjectQueryTests`, `ElevatorTests` and the full retail Assets suite (and Gpu if
+  rendering is touched) stay green with no skips.
+
+## Open
+
+Verified delivered, resolved or unreachable on base `1873c7a` (dropped from the carry, recorded
+so the knowledge survives the deletion of 123):
+
+- **Csac linked-prop kinds 30/33/36 `unk40 & 0x10` gate — delivered.** The 123 claim "wired on
+  the type-8 and type-6 arms only" is stale. `CsacUnitSpawner.cs:1333-1344` calls
+  `LinkedPropPlacement.Create` with no kind filter; `Create` accepts kinds 6/8/30/33/36
+  (`LinkedPropPlacement.cs:99-100`) and the arm registers on `unk40 & 0x10` at `:1342`. The
+  arm's own comment (`:1331-1332`) names kinds 33/36. The C gate
+  (`gInitObjectFromDef.c:399-401`) is kind-agnostic, so the port matches for every linked-prop
+  kind. (The stale "Dispatch type 6" comment at `:1336` describes only one kind.)
+- **Types 89/99 — resolved, never reach registration.** `gLoadActorChunk.c:136` dispatches
+  resource type `0x59` → `gLoadActorDef59` (`func_800706C4`, `gLoadActorDef59.c:14`) and `:118`
+  dispatches `0x63` → `gRegistryLoad` (`func_8006A918`, `gRegistryLoad.c:68`). Neither calls
+  `gSpawnQueuedEntityAndGetId` / `gInitObjectFromDef` (the default entity spawn is at `:163`),
+  and `gGetEntityHandlerForType.c:103-104` returns 0 for both types (`default:`). They carry
+  `unk40 & 0x10` in their def blocks but never become registered ground objects.
+- **Type 16 — unreachable, now provable.** The 123 claim "`gRotatingPropEntityHandler` is not
+  decompiled" is stale: `gHandleRotatingPropMsg.c` and `gInitRotatingProp.c` exist. Message 2 →
+  `gInitRotatingProp` (`func_8002FA20`) → `gEntityBaseHandler` (`gInitEntityBase`,
+  `func_8002AD58`, `gInitRotatingProp.c:83`); other messages delegate to `gEntityBaseHandler`
+  (`gHandleRotatingPropMsg.c:115`). None of the rotating-prop files calls
+  `gRegisterGroundObject`, and `gInitEntityBase` is not one of its callers. Verified caller
+  list: `gInitObjectFromDef`, `gInitMoverObject`, `gInitRailMoverEntity`, `gInitElevator`,
+  `gHandlePlacedPropMsg` (`gStepElevator.c:87` only declares the symbol). Type 16 never
+  registers a ground object.
+
+## Status
+
+Task `1220-253` (base `9e6e3fd9c3b3f5817be43193a43b14e70cdd38f5`) adds a
+reproducible **record-level census only**; it does not establish runtime message counts or deliver
+any of the handler arms below. Those arms and Kai's playtest remain open. In particular the
+record scan cannot prove an arm unreachable or count actual callbacks. No mutation proof applies
+because this round changes no production behavior.
+
+Delivered across `task/1216-253` (base `641a717`), `task/1217-253` (base `0e53a8b`),
+`task/1218-253` (base `cf73510`), and now `task/1219-253` (base `851de50`).
+
+Summary of what `task/1216-253`..`task/1218-253` already landed:
+- Type-12 placed-prop entity draw (`LevelScene.Render` per-view grid gather + message-3 gate,
+  `PlacedPropEntityDrawTests`) and negative shipped type-12 damage census (all 22 shipped records
+  carry `0x80`, `8002AA1C.c:87-89`).
+- `CactClassFiveLoader` + `CactClassFiveEntity` message-2 setup and message-3 draw (195 CW Cact
+  class-5 records), plus archive-order ID pinning (`CactArchiveOrderTests`).
+- Synthetic Csac type-5/20/26/28 `flags & 0x4000` registration (`CsacUnitSpawner`), type-26
+  `+0x15F..+0x167` descriptor copy, and type-28 `ChildSlotCount = 4` (`+0xA0` cleared).
+
+Delivered on `task/1219-253` (base `851de50`):
+- **Corrections to stale premises (verified in `asm/us/main.s` and C sources):**
+  - *Message 7 vs Message 4 / 5 / 12 / 15 / 16 (`asm/us/main.s:1579-1595`, `jtbl_800113DC`;
+    `47370-47688`, `func_800382B4` / `gHandleType5Entity.c`):* retail maps class-5 activation to
+    **message 4** (`jtbl_800113DC[3] = 0x800383E0`, `gHandleType5Entity.c:205-248`), **not**
+    message 7 (messages 7, 8, and 10 at `[6,7,9] = 0x80038718` fall through to `gEntityBaseHandler`).
+    Ground removal `gRemoveGroundKeyEntry` + hit-point nibble decrement sit on **message 5**
+    (`jtbl_800113DC[4] = 0x80038650`, `asm/us/main.s:47618-47652`, `:313-340`), not message 13
+    (which is `gUpdateChaseApproachSpeed` at `[12] = 0x80038498`). Messages 9/11/14 (`[8,10,13]`)
+    check the activated-piece guard (`+0x16 == 5 && +0x15A == 1`), message 12 (`[11] = 0x800385FC`)
+    returns `+0x11E` when `selector == 6`, message 15 (`[14] = 0x8003870C`) returns `+0x12A` (`OldYaw`),
+    and message 16 (`[15] = 0x800386D8`) returns `+0x159` or `1` (or `+0x163` for type 26 at
+    `jtbl_8001104C[15] = 0x8002C550`, `gHandleType26Entity.c:141`).
+  - *Type-26 `+0xAA`/`+0x10C`/`+0x10E` initialization (`gSetupType26Entity.c:80-103`):* NOT
+    uninitialized. `gInitAttackSchedulerSlot.c:83-94` writes `+0xAA` (`Field0C`) for any
+    nonnegative key, and `gInitRailSegment.c:314-316` writes `+0x10C`/`+0x10E` whenever a `Cnet`
+    path exists. Disc census across all 14 CW+PA missions shows all 270 type-26 records (94 Cact,
+    176 Csac) carry `Key >= 0`, `Field0C` in `1228..6144`, and a `Cnet` resource.
+  - *`+0x118 & 0x4000` vs `+0x24 & 0x4000` (`asm/us/main.s:46711-46717`, `47644`):*
+    `gInitRailMoverEntity` (`func_800378BC`) and message 5 (`func_800382B4`) test `obj +0x118 & 0x4000`
+    (`RailMover.Flags`, loaded from `tACT +0x34` by `gInitRailSegment.c:234`), not `obj +0x24`
+    (`Entity.Flags`). Disc census across all 14 CW+PA missions: `0` class-5 records carry `0x4000`
+    at `+0x24`, whereas **10** shipped records carry `0x4000` at `+0x118`: **6** `CW/UN.MIS` Cact
+    type-5 (`200, 201, 203, 204, 270, 271`), **1** `CW/OV.MIS` Csac type-28 (`455`), and **3**
+    `CW/M1A1.MIS` Cact type-20 (`144, 145, 147`).
+- **Type-26 scheduler, lock range, mode `0/3` clamp, and consumer (`gSetupType26Entity`, `gHandleType26Entity`, `gUpdateType26Actor`) — implemented.**
+  `ArmyTypeHandler.Create` now maps `EntityHandlerKind.Type26 => ArmyTypeHandlerKind.Type26Actor`
+  (`func_8002C3F0` -> `gSetupType26Entity.c:68` -> `gInitRailMoverEntity.c:103`) and adds the
+  `Step(int, EnemyEntity, EnemyWorld, int fireFlag)` overload. `CactClassFiveEntity` and
+  `CsacUnitSpawner` initialize `+0x158` (`StateWord158`), randomized `+0x15A` lock range
+  (`LockRange15A`), and the `jtbl_80010FAC` (`asm/us/main.s:1227-1235`) mode `0/3` speed clamp
+  (`>> 2` when `(StateByte160 & 1) == 0`, clamp `TargetSpeed <= BaseSpeed`). `CactClassFiveEntity`
+  and `SpawnedCsacUnit` run the `gUpdateType26Actor.c:124-165` frame consumer (`StepType26Frame` /
+  `StepType26RetailMover`) and `CactClassFiveEntity` handles type-26 message 1 (`0x168`) and message
+  16 (`+0x163`), rebuilds `Coord` (`+0x5C`) after `RailMover.Initialize` + `OrientBasis`
+  (`gInitRailMoverEntity.c:116-122`), and syncs `Vec5CX/Y/Z`, facing, heading, `Team14`,
+  `FlagWord24`, and `State1C` in `SyncAttackOwner`. `MapObjectRegistry.LiveEntityPosition` and
+  `LevelSceneArmy.ArmySlotPartVertex` include `CactClassFiveEntity`.
+  Regression: `CactClassFiveResidualTests.ShippedCactType26Records_CopyTheDescriptorBytesOfTheSetupTail`
+  and `ShippedType26Actors_UseType26MessageDispatchSchedulerAndCsacRailClamp` (`CW/M2C.MIS` Cact 80
+  fires through live `LevelScene.AdvanceSoloFrame` into `ArmyShots`; Csac 483 clamps `BaseSpeed`
+  from 39 to 9).
+- **Class-5 message dispatch, message-4 activation, and shipped `+0x118 & 0x4000` ground registration — implemented.**
+  Fixed `CactClassFiveEntity.HandleMessage` per `jtbl_800113DC` (msg 4 activation -> `Health=1`,
+  `SubState15A=1`, `RailMover.Flags|=0x40`, `Flags|=1`, `Clip158`, `EntityWorld.OnActivateSlotTypes`
+  -> `ObjectRegistry.SpawnEntitySlotTypes(..., mode: 0)`; msg 5 -> `gRemoveGroundKeyEntry` on
+  `RailMover.Flags & 0x4000`; msg 7/8/10 -> base; msg 9/11/14 -> activated guard; msg 12 ->
+  `TargetArg` when `selector == 6`; msg 13 -> `0`; msg 15 -> `OldYaw`; msg 16 -> `Clip159` or `1`).
+  Fixed `MapObjectRegistry.LoadFromMission` (`IsStreamedSdatContinuation` /
+  `AssembleStreamedSdatPayload`) so multi-packet `Csfx` streams (`0x1000` `SHOC/SDAT` packets +
+  `FILL` skips) reassemble completely instead of truncating after packet 1 (unblocking `CW/M3B.MIS`
+  packet-3 column `97` for slot descriptor `110`). Switched `CactClassFiveLoader.SpawnRecord` to
+  `RailMover.Flags & 0x4000` (`asm/us/main.s:46711`), closing all 6 `CW/UN.MIS` Cact type-5
+  ground-surface records (`200, 201, 203, 204, 270, 271`), and accepted `RailMover?.Flags & 0x4000`
+  alongside `unit.Flags & 0x4000` in `CsacUnitSpawner` (`CW/OV.MIS` Csac 455; keeping out-of-scope
+  `GroundObjectRegistrationTests` green).
+  Regressions: `CactClassFiveMessageActivationTests` (2 tests on `CW/M3B.MIS` 189 and `CW/OV.MIS` 208)
+  and `RailMoverGroundRegistrationTests` (9 tests including `CW/UN.MIS` 6-record probe/remove and
+  updated 14-mission `+0x24`/`+0x118` census).
+- **Mutation proofs (task/1219-253, rebuild without `--no-build`, restored byte-identically with `sha256sum`):**
+  - *A (`src/FutureCop.Game/ArmyTypeHandler.cs`, `sha256 5ffc15699f7a638cc892379f8d8d55aacd5b04f21b31a6dcbb934b9643ef5640`):* dropping `EntityHandlerKind.Type26 => ArmyTypeHandlerKind.Type26Actor` -> `CactClassFiveResidualTests` RED (`Failed: 2, Passed: 2, Skipped: 0, Total: 4`, exit 1); restored + rebuilt -> GREEN (`Failed: 0, Passed: 4, Total: 4`, exit 0).
+  - *B (`src/FutureCop.Game/CactClassFiveEntity.cs`, `sha256 3f4a9c18e3152e89119d871401f69b6da6258f4b3f9f635e9cb46a26e9e9f1cc`):* disabling the `jtbl_80010FAC` mode `0/3` clamp -> `CactClassFiveResidualTests` RED (`Failed: 1, Passed: 3, Skipped: 0, Total: 4`, exit 1); restored + rebuilt -> GREEN (`Failed: 0, Passed: 4, Total: 4`, exit 0).
+  - *C / C2 (`src/FutureCop.Game/CactClassFiveEntity.cs`, same `sha256`):* disabling msg `1` `0x168` + `StepType26Frame` (`C`) -> RED (`Failed: 1, Passed: 3, Skipped: 0, Total: 4`, exit 1); removing the `StepType26Frame` call alone (`C2`) -> RED (`Failed: 1, Passed: 3, Skipped: 0, Total: 4`, exit 1); restored + rebuilt -> GREEN (`Failed: 0, Passed: 4, Total: 4`, exit 0).
+  - *D (`src/FutureCop.Game/CactClassFiveEntity.cs`, same `sha256`):* disabling message-4 activation -> `CactClassFiveMessageActivationTests` RED (`Failed: 2, Passed: 0, Skipped: 0, Total: 2`, exit 1); restored + rebuilt -> GREEN (`Failed: 0, Passed: 2, Total: 2`, exit 0).
+  - *E (`src/FutureCop.Game/CactClassFiveEntity.cs`, same `sha256`):* reverting `+0x118 & 0x4000` to `entity.Flags & 0x4000` in `SpawnRecord` and msg `5` -> `RailMoverGroundRegistrationTests` RED (`Failed: 2, Passed: 7, Skipped: 0, Total: 9`, exit 1); restored + rebuilt -> GREEN (`Failed: 0, Passed: 9, Total: 9`, exit 0).
+  - *F (`src/FutureCop.Game/CsacUnitSpawner.cs`, `sha256 88a05eb95446e5b3ff975104b67725de913176d93be5a1e0a4401d10a2dc33a9`):* dropping `Type26EntityType` from `RailMover` init -> `CactClassFiveResidualTests` RED (`Failed: 1, Passed: 3, Skipped: 0, Total: 4`, exit 1); restored + rebuilt -> GREEN (`Failed: 0, Passed: 4, Total: 4`, exit 0).
+  - *G (`src/FutureCop.Game/MapObjectRegistry.cs`, `sha256 488a4d9bcd9af2ab28133ba7b9abb237bc869ed7c8d685b8ae7c0eb7604a7bd6`):* disabling multi-packet `Csfx` `IsStreamedSdatContinuation` reassembly -> `CactClassFiveMessageActivationTests` RED (`Failed: 1, Passed: 1, Skipped: 0, Total: 2`, exit 1); restored + rebuilt -> GREEN (`Failed: 0, Passed: 2, Total: 2`, exit 0).
+  - Full suites after restoration (`FC_REQUIRE_RETAIL=1`): `FutureCop.Assets.Tests` `Passed: 5269, Failed: 0, Skipped: 0, Total: 5269` (exit 0); `FutureCop.Gpu.Tests` `Passed: 144, Failed: 0, Skipped: 0, Total: 144` (exit 0).
+
+## Implementation
+
+### Task 1220-253 partial census (record data, not observed callbacks)
+
+`tests/FutureCop.Assets.Tests/CactClassFiveCensusTests.cs` enumerates direct `*.MIS` files
+under the retail disc `CW` and `PA` directories, loads `MissionEntities` and the mission-local
+model table, and groups record container/type, type-26 descriptor byte `+0x48`, and initial
+class-5 clip type. It is a candidate census, not a count of records that were actually spawned,
+updated, hit or retired. Reproduce from this worktree (the fixture is read-only):
+
+```sh
+export HOME=/home/kai-luni PATH=/home/kai-luni/.dotnet:$PATH NUGET_PACKAGES=/home/kai-luni/.nuget/packages
+FC_REQUIRE_RETAIL=1 FC_RETAIL_DISC="$PWD/build/disc/files" FUTURECOP_SLUS="$PWD/build/disc/files/SLUS_007.39" dotnet test tests/FutureCop.Assets.Tests/FutureCop.Assets.Tests.csproj -m:1 --filter FullyQualifiedName~CactClassFiveCensusTests --logger 'console;verbosity=detailed'
+```
+
+Observed: 10 CW and 5 PA mission files. CW Cact counts type 5/20/26/28 = 95/64/94/6;
+CW Csac = 83/83/176/20; PA Cact = 1/0/0/0 and PA Csac = 50/0/0/10. Initial type-26
+modes: CW Cact 0=37, 1=57; CW Csac 0=61, 1=99, 3=8, 4=4, 5=4; no PA type-26
+records. Class-5 type-5 initial clips: CW Cact 31 type-2, 3 type-1, 61 without clips;
+CW Csac 41 type-2, 1 type-1, 2 type-0, 39 without; PA Cact one without; PA Csac 10
+type-2 and 40 without. Type-28 clips: CW Cact six without; CW Csac three type-2, one
+type-0, 16 without; PA Csac two type-2, eight without. `*.MIS` matching is case-sensitive.
+All these counts refer to descriptor/model data only, and clip transitions are not scanned.
+
+Trace boundaries for the next round:
+
+- Message 11 can be produced by retail's cell pair pass (`gProcessCellCollisionPairs.c:48-52`,
+  `gTestEntityPairCollision.c:91-104`); this port's `LevelScene.cs:3868-3899` and
+  `LevelEnemyFire.cs:551-578` cover projectile pairs, not the full rail-actor pair walk.
+  Shipped record flags alone do not establish a collision. Do not treat zero observed callbacks
+  as an unreachability proof.
+- The retail pair test stores the closest entity in `+0x88` on a nearby non-hit
+  (`gTestEntityPairCollision.c:101-104`); `gDispatchEntityMsg0D.c:47-53` later sends
+  message 13 to marked active entities. No port production `HandleMessage(13,...)` call was
+  found under `src`; model that producer and its state before testing the chase arm.
+- Message 5 is sent on retirement (`EntityLifecycle.cs:838-855`); the decrement itself reads
+  a live node index and occupancy (`gHandleType5Entity.c:321-333`), which static records do not
+  establish. The modelled `PathNode.Occupancy` handoff is in `RailPathMover.cs:549-552`.
+- Retail broadcasts message 6 each active frame (`gRunSoloSessionFrame.c:178-180`), but each
+  animation's current clip and speed are runtime state. `gHandleType5Entity.c:258-264` chooses
+  the multiplier before the animation call; a type-2 descriptor is a candidate, not proof of
+  a frame-level divergence. `gUpdateType26Actor.c:166-320` is entered after the earlier frame
+  body for modes other than the early state-7 return; no per-arm runtime census was obtained.
+
+- `src/FutureCop.Game/CsacUnitSpawner.cs`: the rail-mover arm covers types 5/20/26/28 on the
+  `0x4000` flag word (`gInitRailMoverEntity.c:124-126`); `SpawnedCsacUnit.Type26EntityType` names the
+  dispatch type of `gSetupType26Entity`. On `task/1219-253`: wired `Type26EntityType` `RailMover`
+  initialization with `jtbl_80010FAC` mode `0/3` speed clamp (`gSetupType26Entity.c:90-103`),
+  `StepType26RetailMover` (`gUpdateType26Actor.c:124-165`), `StepArmyAttack(..., fireFlag)`, and
+  `RailMover?.Flags & 0x4000` ground registration alongside `unit.Flags & 0x4000`.
+- `src/FutureCop.Game/ArmyTypeHandler.cs`: mapped `EntityHandlerKind.Type26 =>
+  ArmyTypeHandlerKind.Type26Actor` (`gHandleType26Entity` / `gInitRailMoverEntity.c:103`) and added
+  `Step(int, EnemyEntity, EnemyWorld, int fireFlag)`.
+- `src/FutureCop.Game/CactClassFiveEntity.cs`: added `StateWord158`, `LockRange15A`, `StateByte15E`,
+  `AttackState162`, `+0x158/+0x15A` + `jtbl_80010FAC` mode `0/3` clamp, `StepType26Frame`
+  (`gUpdateType26Actor.c:124-165`), corrected `jtbl_800113DC` / `jtbl_8001104C` message dispatch
+  (msg 1 `0x168`/`0x15C`, msg 4 activation, msg 5 `RailMover.Flags & 0x4000` ground removal, msg
+  7/8/10 base fallthrough, msg 9/11/14 activated-piece guard, msg 12 `TargetArg`, msg 13 `0`, msg 16
+  `+0x163` / `Clip159`), rebuilt `Coord` (`+0x5C`) after `RailMover.Initialize` + `OrientBasis`,
+  completed `SyncAttackOwner` (`Vec5CX/Y/Z`, facing/heading, `Team14`, `FlagWord24`, `State1C`),
+  and switched `CactClassFiveLoader.SpawnRecord` ground registration to `RailMover.Flags & 0x4000`
+  (`asm/us/main.s:46711-46717`).
+- `src/FutureCop.Game/EntityLifecycle.cs`: added `EntityWorld.OnActivateSlotTypes` (`mode 0`).
+- `src/FutureCop.Game/MapObjectRegistry.cs`: `PlacedProp.ViewDisc`, `PlacedProp` out of
+  `SceneRenderProps`, `LiveEntityPosition` case for `CactClassFiveEntity`, and multi-packet
+  `SHOC/SDAT` reassembly for `Csfx` in `LoadFromMission` (`IsStreamedSdatContinuation` /
+  `AssembleStreamedSdatPayload`).
+- `src/FutureCop.View/LevelScene.cs`, `LevelSceneArmy.cs`, `SceneNodeState.cs`: `PlacedProp`
+  entity draw/counters (`PlacedPropPass`), class-5 archive load + draw (`CactClassFivePrimitives`),
+  `_entities.OnActivateSlotTypes`, and `ArmySlotPartVertex` arm for `CactClassFiveEntity`.
+- Tests: `tests/FutureCop.Assets.Tests/CactClassFiveResidualTests.cs`,
+  `PlacedPropEntityDrawTests.cs`, `RailMoverGroundRegistrationTests.cs`, and
+  `CactClassFiveMessageActivationTests.cs` (new: msg 4 vs 7 activation and query arms).
+
+## Open
+
+Still outside this delivery (re-verified against `asm/us/main.s`, C sources, and repo `851de50`):
+
+- **Type-28 mounted parts (`gInitType28Entity.c:60-75`, `gSpawnMountedPartChild.c:91-121`, `gHandleMountedPartMsg.c:66-139`, `gHandleType28Entity.c:60-144`, `gUpdateMountedTurret.c:174-366`) — blocked on archive-order IDs and multi-child class-5 host.**
+  `gInitType28Entity` spawns up to four kind-`0x15` children via `gSpawnMountedPartChild` ->
+  `gSpawnQueuedEntity` (`func_8004D444`), consuming sequential `RuntimeId` slots in `EntityWorld`.
+  Out-of-scope `tests/FutureCop.Assets.Tests/CactArchiveOrderTests.cs:111-117` asserts that every
+  `Cact` class-5 record consumes strictly one `RuntimeId` (`Assert.Equal(next++, classFive.RuntimeId)`),
+  including `LAX1.MIS` id `102` (pos `125`, type `28` with 3 present `aRSL` child `Cobj`s `21/22/23`),
+  so spawning those children would shift archive-order IDs and break `CactArchiveOrderTests`.
+  Furthermore, `MountedTurret` (`src/FutureCop.Game/MountedTurretCarrier.cs:147`) is an
+  `IRegisteredMapObject` coupled strictly to `MountedTurretCarrier` (type `20`), not a `LiveEntity`
+  child, lacks type-28 handling (`MountedTurretCarrier.cs:227`), lacks `AttackSlot` cloning from
+  `gInitType28Entity.c:62-64` (`gInitActorFromSpawn.c:225-230`), `CactClassFiveEntity` lacks
+  `gTransformPartVertex` / `gFlagQuartileChange` / `+0x158..+0x164`, `LevelScene.Render` has no
+  kind-`0x15` child pass, and `SpawnedCsacUnit` (`CsacUnitSpawner.cs:119-122`) has no mounted
+  children for the 30 shipped Csac type-28 records.
+- **Cact type-20 ground registration (`gHandleMountedTurretCarrierMessages.c:63-65` -> `gSetupMountedTurretCarrier.c:73` -> `gHandleType5Entity(2)` -> `gInitRailMoverEntity.c:124-126`) — blocked on carrier class-5 host/load order and archive-order IDs.**
+  3 shipped `CW/M1A1.MIS` Cact type-20 records (`144, 145, 147`, `Cobj 31`, `Cnet 10`) carry `0x4000`
+  at `tACT +0x34` (`+0x118`). At this base, `LevelScene.cs:907` places `MountedTurretCarrier` via
+  `ObjectRegistry.PlaceMissionObjects(records)` before `_csacSpawner.LoadPathNetworks` (`:943`) and
+  `EnableArmyAttackWorld` (`:993`), never wiring `ConfigureCarrier` (`Class5Handler`,
+  `OnSpawnChild`, `RenderHandler` stay null); `MountedTurretCarrier` owns no `Model`,
+  `RailPathMover`, `Coord`, or `IGroundSurface`, and moving Cact type-20 into `EntityWorld` would
+  shift IDs ahead of subsequent `Cact` records in `CactArchiveOrderTests.AssertFamilyIds`. (Csac
+  type-20 registration remains covered in `CsacUnitSpawner.cs:1548`.)
+- **Remaining unported class-5 & type-26 handler sub-arms:** record census above identifies
+  candidates, but no shipped-record runtime/message census or production-path regression was
+  completed in `task/1220-253`. No arm is settled by this partial census.
+  - Class-5 `gResolveRailMoverContact` (`func_800379D4`) on message `11`
+    (`jtbl_800113DC[10] = 0x8003836C`, `gHandleType5Entity.c:189-193`), message `13`
+    `gUpdateChaseApproachSpeed` (`func_80037B28`, `jtbl_800113DC[12] = 0x80038498`, `:250-252`),
+    message-5 hit-point nibble decrement on `+0xDC`/`+0x120` (`:313-336`), `(+0xCC)->+0x01` /
+    `+0x84 * dt` animation speed scaling on message `6` (`:258-264`), and dormant
+    `gStepIdleActorTurn` (`func_800381D4`, `:196-202`, gated by `+0x102 > 0` written only by type-9
+    hover in `gInitHoverEnemy.c:151` / `gUpdateHoverEnemy.c:74`).
+  - Full type-26 AI state machine beyond `gUpdateType26Actor.c:124-165` (`gUpdateType26Actor.c:166-320`,
+    `gProcessType26StateCommands`, `gConsiderType26Target` on msgs `9/11/14`,
+    `gHandleType26Destruction` on msg `4`, `gHandleType26Contact` on msg `11`).
+- **Base damage arms for a type-12 record without `0x80` — settled, unreachable in this port.**
+  Every shipped type-12 record (22 records) carries `0x80`, and `IRegisteredMapObject` sits outside
+  `EntityWorld`.
+- **Kai's personal in-game playtest verification** (open; keeps todo 253 open).

@@ -1,3 +1,5 @@
+using FutureCop.Assets;
+
 namespace FutureCop.View;
 
 /// <summary>
@@ -21,6 +23,8 @@ public sealed record HudGameBlock
     /// has no live radar entity (e.g. unit tests exercising only the gauge or score layout).
     /// </summary>
     public RadarReference? Radar { get; init; }
+    public RadarReference? Partner { get; init; }
+    public RadarHudFrame? RadarFrame { get; init; }
 }
 
 /// <summary>
@@ -50,7 +54,11 @@ public sealed record HudPlayerBlock
     /// in +0xAE (800585B8.c:87-92), so both are a "show this label" pair.
     /// </summary>
     public int ValueA4 { get; init; }
-    /// <summary>Player +0xAE: frame timer of the label; the label is drawn while it is positive.</summary>
+    /// <summary>
+    /// Player +0xAE: the label's s16 frame timer (<c>gDrawInGameHud.c:12</c>); the label is drawn
+    /// while it is positive. The countdown stores the retail 16-bit word
+    /// (<c>gUpdateChaseCamera.c:341-350</c>), so an overshooting frame delta wraps.
+    /// </summary>
     public int ValueAe { get; init; }
     /// <summary>Player +0xC1: the player slot, 0 for the first player and 1 for the second.</summary>
     public int ValueC1 { get; init; }
@@ -145,11 +153,19 @@ public sealed record HudGlobals
     /// word read by <c>func_8006BF44</c>.
     /// </summary>
     public uint EnvMapTexpageWord { get; init; }
+    public uint TargetLockTexpageWord { get; init; }
     /// <summary>
     /// The second game block (<c>D_8009F9EC</c>). Null in most missions; when it is set the HUD draws
     /// the stage line and that block's gauge.
     /// </summary>
     public HudGameBlock? SecondGame { get; init; }
+
+    /// <summary>
+    /// The text font the HUD draws with: the bank <c>D_8009F35C</c> points at, which only exists while
+    /// <c>D_8009F768</c> (<c>gLoadedFont</c>) is non-zero. Null is retail's "no font loaded" state, in
+    /// which <c>func_80049100</c> draws nothing and <c>func_80049340</c> measures zero.
+    /// </summary>
+    public HudFont? Font { get; init; }
 
     /// <summary>Bit 0x80 of the frame stamp, the blink phase the retail HUD keys on.</summary>
     public bool Blink => (FrameTime & 0x80) != 0;
@@ -204,13 +220,24 @@ public static class HudDraw
         if (globals.ScreenState != 4) return;
 
         device.Marker();
+        if (game.RadarFrame?.TargetLock is { } target)
+            RadarMarkers.EmitTargetLock(device, target, globals.TargetLockTexpageWord);
 
         var player = game.Player;
         device.SlotsBar(player, globals);
         DrawPlayerGauge(device, player, game.Health, game.MaxHealth, globals);
 
         device.TargetPass();
-        device.Markers(game, session, globals);
+        if (game.RadarFrame is { } radar && game.Radar is { } origin)
+        {
+            var projection = RadarMarkers.DrawBackground(device, game, session, globals, radar, origin);
+            device.Markers(game, session, globals);
+            RadarMarkers.DrawBlips(device, game.Player, globals, radar, projection);
+        }
+        else
+        {
+            device.Markers(game, session, globals);
+        }
 
         if (player.ValueAe > 0) DrawLabel(device, player, globals);
         if (globals.PlayerCount >= 2 && player.ValueC1 == 0)

@@ -1,4 +1,5 @@
 using System.Globalization;
+using FutureCop.Assets;
 using FutureCop.View;
 using Xunit;
 
@@ -12,6 +13,13 @@ namespace FutureCop.Assets.Tests;
 /// </summary>
 public sealed class HudDrawVectorTests
 {
+    /// <summary>
+    /// The bank the mission registers first (<see cref="HudFont"/>): the vectors' label positions are
+    /// functions of its per-glyph advances, so the recorder measures with the same font the port loads.
+    /// </summary>
+    private static readonly Lazy<HudFont?> Font = new(() =>
+        LevelSceneRetirementTests.FindMission() is { } mission ? HudFont.FromMisFile(mission) : null);
+
     private static string VectorPath() =>
         Path.Combine(AppContext.BaseDirectory, "golden", "hud-draw.vectors");
 
@@ -101,7 +109,7 @@ public sealed class HudDrawVectorTests
         return (game, session, globals);
     }
 
-    [Fact]
+    [ConftFact]
     public void Matches_the_retail_call_sequence()
     {
         var cases = Load();
@@ -128,7 +136,7 @@ public sealed class HudDrawVectorTests
     }
 
     /// <summary>An <see cref="IHudDevice"/> that formats each call the way the harness records it.</summary>
-    private sealed class Recorder : IHudDevice
+    internal sealed class Recorder : IHudDevice
     {
         public List<string> Calls { get; } = new();
 
@@ -157,12 +165,9 @@ public sealed class HudDrawVectorTests
             Calls.Add($"TEXT \"{text}\" {x} {y} {colour}");
 
         /// <summary>
-        /// The harness and this recorder must assume the same glyph advance, since the retail advances
-        /// live in a glyph atlas that is not decoded: 4 pixels per character, the port's value. This is
-        /// the one number the vectors cannot prove - 8 is disproved, it puts the longest label at x -12.
-        /// Everything else about the label (that it is drawn at all, that it uses the doubled width and
-        /// is centred on 148) is pinned by the vectors.
+        /// The harness measures with the retail advances read out of the mission's Cfnt bank
+        /// (<c>func_80049340</c>), so this recorder does the same through the port's own bank.
         /// </summary>
-        public int TextWidth(string text) => text.Length * InGameHud.Advance * 2;
+        public int TextWidth(string text) => InGameHud.MeasureTextWidth(Font.Value, text);
     }
 }

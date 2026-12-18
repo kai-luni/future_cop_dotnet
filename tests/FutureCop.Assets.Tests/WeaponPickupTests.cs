@@ -1,6 +1,8 @@
 using System.Buffers.Binary;
 using FutureCop.Assets;
 using FutureCop.Game;
+using FutureCop.Game.Mech;
+using FutureCop.View;
 using Xunit;
 
 namespace FutureCop.Assets.Tests;
@@ -381,16 +383,60 @@ public class WeaponPickupTests
     public void ASelfRetiringPickupLeavesTheFieldAfterOnePayout()
     {
         var (field, player, slots) = Field(WeaponPickups.Instant | WeaponPickups.SelfRetire | 0x0001);
-        slots.Ammo[0] = 0;
-        Assert.Equal(1, field.Update(ResupplyContext.Solo(player, 5), 0, 0, 0));
-        Assert.True(field.Items[0].Collected);
-        Assert.Equal(0, field.RemainingCount);
-        Assert.Equal(1, field.CollectedCount);
+        var first = Assert.Single(field.Items);
+        first.Accumulator = 777;
+        var second = field.Add(new WeaponPickup
+        {
+            HalfX = 1, HalfY = 1, HalfZ = 1,
+            Payload = WeaponPickups.Instant | WeaponPickups.SelfRetire | 0x0002,
+        });
+        var untouched = field.Add(new WeaponPickup { X = 100000, HalfX = 1, HalfY = 1, HalfZ = 1 });
+        var ctx = ResupplyContext.Solo(player, 5);
+        Array.Clear(slots.Ammo);
 
-        // A second frame pays nothing: func_8002FF6C:77-79 retired the entity.
-        slots.Ammo[0] = 0;
-        Assert.Equal(0, field.Update(ResupplyContext.Solo(player, 5), 0, 0, 0));
-        Assert.Equal(0, slots.Ammo[0]);
+        Assert.Equal(2, field.Update(ctx, 0, 0, 0));
+        Assert.True(first.Collected);
+        Assert.True(second.Collected);
+        // Original C leaf gameplay test, instant case: *acc is left unchanged.
+        Assert.Equal(777, first.Accumulator);
+        Assert.Equal(untouched, Assert.Single(field.Items));
+        Assert.Equal(1, field.RemainingCount);
+        Assert.Equal(2, field.CollectedCount);
+
+        Array.Clear(slots.Ammo);
+        Assert.Equal(0, field.Update(ctx, 0, 0, 0));
+        Assert.All(slots.Ammo, ammo => Assert.Equal(0, ammo));
+        Assert.Equal(1, field.RemainingCount);
+    }
+
+    [ConftFact]
+    public void SceneCannotRefillFromTheSamePickupAfterFiringIsEnabledAgain()
+    {
+        var scene = new LevelScene(LevelSceneRetirementTests.FindMission()!);
+        scene.EnableMechMovement();
+        scene.EnableFiring();
+        var pickups = scene.Pickups!;
+        var slots = scene.Weapons!.Slots;
+        var item = pickups.Items.Single(p => p.SectionId == 100);
+        int remaining = pickups.RemainingCount;
+
+        var walker = scene.Walker!;
+        (walker.X, walker.Y, walker.Z) = (item.X, item.Y, item.Z);
+        slots.Ammo[0] = 1;
+        scene.AdvanceWalker(0, 0, AnalogPad.Digital);
+        Assert.Equal(7500, slots.Ammo[0]);
+        Assert.Equal(remaining - 1, pickups.RemainingCount);
+        Assert.Equal(1, pickups.Payouts);
+
+        walker.X = item.X - item.HalfX;
+        scene.AdvanceWalker(0, 0, AnalogPad.Digital);
+        scene.EnableFiring();
+        walker.X = item.X;
+        slots.Ammo[0] = 1;
+        scene.AdvanceWalker(0, 0, AnalogPad.Digital);
+        Assert.Equal(1, slots.Ammo[0]);
+        Assert.Equal(remaining - 1, scene.Pickups!.RemainingCount);
+        Assert.Equal(1, scene.Pickups.Payouts);
     }
 
     [Fact]
@@ -451,6 +497,31 @@ public class WeaponPickupTests
     }
 
     [Fact]
+    public void ARecordWithoutAnArslCobjEntryHasNoModel()
+    {
+        // func_8004D6D4:143-150 only resolves aRSL pairs that name a resource; with none resolved the
+        // spawn path attaches no model, and func_8002ACB4:60-62 then returns 0 without drawing.
+        var withModel = Placement(0x64, 4096, 8192, 0, 81, 819, 819, 2048, 6488064, 0x03000001, -1, 1228, 23);
+        var withoutList = withModel[..0x44].ToArray();               // the tACT chunk alone, no aRSL
+        var nullList = (byte[])withModel.Clone();                    // an aRSL whose only pair is NULL
+        BinaryPrimitives.WriteUInt32LittleEndian(nullList.AsSpan(0x44 + 12), ChunkReader.TagValue("NULL"));
+        BinaryPrimitives.WriteInt32LittleEndian(nullList.AsSpan(0x44 + 16), 23);
+
+        foreach (var data in new[] { withoutList, nullList })
+        {
+            var (archive, registry) = Archive(data);
+            var field = WeaponPickups.FromMission(archive, registry, map: null, difficulty: 0);
+            var item = Assert.Single(field.Items);
+            Assert.Equal(WeaponPickups.NoModel, item.ModelId);
+            // 0 is a valid resource name on a mission that has one, so it must not stand in for "none".
+            Assert.NotEqual(0, item.ModelId);
+            // The placement itself is intact: only the model is missing.
+            Assert.Equal(4096, item.X);
+            Assert.Equal(8192, item.Z);
+        }
+    }
+
+    [Fact]
     public void GroundRankFollowsTheTerrainSelectorOfFunc8002FA20()
     {
         // func_8002FA20:106-110: type 0 -> -1, 1 -> -2, otherwise type - 2.
@@ -480,6 +551,104 @@ public class WeaponPickupTests
         field.Apply(ResupplyContext.Solo(player, 5), player,
             WeaponPickups.Instant | 0x0001, -1, ref accumulator, 1);
         Assert.Equal(600, slots.Ammo[0]);
+    }
+
+    // ---- func_8006BD48 ----------------------------------------------------------------------
+
+    /// <summary>
+    /// A control block holding the host harness's target: record +0x08 = 11 and +0x28 = -13
+    /// (leaf_hundred_a_harness.c:473-475), on a zero +0xC1 byte.
+    /// </summary>
+    private static WeaponSlots HostTargetSlots(IReadOnlyDictionary<byte, WeaponRecord> registry)
+    {
+        var slots = new WeaponSlots();
+        slots.Reset(new byte[] { 0x10, 0x00, 0x00 }, registry, 0);
+        return slots;
+    }
+
+    [Fact]
+    public void ScaledLimitFollowsTheCHostVectors()
+    {
+        // leaf_hundred_a_harness.c:512-525: target 11 / -13, session +0x98 = 2, control[0xC1] = 0.
+        var (data, registry) = Archive(Definition(0x10, 0x44, 24, ammoMax: 11, reserveMax: -13, cycle: 9));
+        var unscaled = new WeaponPickups(registry, 0, data, 2);     // session +0x8 = 0
+        var quarter = new WeaponPickups(registry, 1, data, 2);      // session +0x8 = 1
+        var unlimited = new WeaponPickups(registry, 1, data, 3);    // session +0x98 = 3
+        var unknown = new WeaponPickups(registry, 1, data, 4);      // session +0x98 = 4
+        var slots = HostTargetSlots(registry);
+
+        Assert.Equal(11, unscaled.ScaledLimit(slots, 0, 0x100));     // :516 high flag bits ignored
+        Assert.Equal(13, quarter.ScaledLimit(slots, 0, 0));          // :518 quarter bonus rounds down
+        Assert.Equal(-17, quarter.ScaledLimit(slots, 0, 1));         // :519 signed alternative, floor quarter
+
+        slots.Port = unchecked((sbyte)0x80);
+        Assert.Equal(-20, quarter.ScaledLimit(slots, 0, 1));         // :521 non-zero byte chooses half bonus
+        Assert.Equal(9999, unlimited.ScaledLimit(slots, 0, 0));      // :523 unlimited ignores the base field
+        Assert.Equal(-13, unknown.ScaledLimit(slots, 0, 1));         // :525 unknown mode, unscaled
+
+        // The refills read the same limit through the two flag-less wrappers; with the 0x80 byte
+        // still set, the ammunition word 11 also takes the half bonus of session +0x98 = 2.
+        Assert.Equal(-20, quarter.ReserveLimit(slots, 0));
+        Assert.False(quarter.RefillAmmo(slots, 0, -1));
+        Assert.Equal(16, slots.Ammo[0]);
+        quarter.RefillReserve(slots, 0);
+        Assert.Equal(-20, slots.Reserve[0]);
+    }
+
+    [Fact]
+    public void ZeroPortByteKeepsTheFirstPlayersSessionLevel()
+    {
+        var (data, registry) = Archive(Definition(0x10, 0x44, 24, ammoMax: 145, reserveMax: 15, cycle: 9));
+        var field = new WeaponPickups(registry, 1, data, secondaryDifficulty: 3);
+        var slots = HostTargetSlots(registry);
+
+        // A zero +0xC1 byte reads +0x8 whatever +0x98 holds; only a non-zero byte switches.
+        Assert.Equal(181, field.AmmoLimit(slots, 0));
+        slots.Port = 1;
+        Assert.Equal(9999, field.AmmoLimit(slots, 0));
+        slots.Port = -1;
+        Assert.Equal(9999, field.ReserveLimit(slots, 0));
+    }
+
+    [ConftFact]
+    public void SecondPlayerCollectsAmmoAndReserveAtItsOwnLimits()
+    {
+        var flow = SplitScreenFrameDriverTests.StartConftLevel(menuDowns: 3, beforeStart: frontEnd =>
+        {
+            frontEnd.Session.PlayerOption = 1;
+            frontEnd.Session.PlayerOption2 = 2;
+            frontEnd.LoadoutSelection[0, 0] = frontEnd.LoadoutSelection[0, 1] = 1; // 0x00
+            frontEnd.LoadoutSelection[1, 0] = frontEnd.LoadoutSelection[1, 1] = 1; // 0x10
+        });
+        var scene = flow.Level!;
+        var pickups = scene.Pickups!;
+        var first = pickups.Player.Slots;
+        var second = pickups.Players[1]!.Slots;
+        var partner = scene.SecondPlayer!;
+        Assert.Equal(7500, first.Ammo[0]);
+        Assert.Equal(9000, second.Ammo[0]);
+        // The refill uses definition +0x28, not the starting reserve read by the loadout reset.
+        var definitions = WeaponPickups.FromMission(new MisFile(scene.MissionPath).Bytes, scene.Weapons!.Registry, map: null);
+        int reserveWord = definitions.LimitsOf(0x10).ReserveWord;
+        Assert.True(reserveWord >= 4);
+        int p2Reserve = reserveWord + (reserveWord >> 1);
+        first.Ammo[0] = first.Reserve[1] = 1;
+        second.Ammo[0] = second.Reserve[1] = 0;
+
+        // CONFT's pickups 100 and 284 grant full slot-0 ammo and slot-1 reserve, respectively.
+        foreach (int id in new[] { 100, 284 })
+        {
+            var item = pickups.Items.Single(p => p.SectionId == id);
+            var walker = scene.Walker!;
+            Assert.False(WeaponPickups.Overlaps(item, walker.X, walker.Y, walker.Z));
+            (partner.X, partner.Y, partner.Z) = (item.X, item.Y, item.Z);
+            flow.Advance(1.0 / 60);
+            Assert.True(item.Collected);
+        }
+        Assert.Equal(1, first.Ammo[0]);
+        Assert.Equal(1, first.Reserve[1]);
+        Assert.Equal(9000, second.Ammo[0]);
+        Assert.Equal(p2Reserve, second.Reserve[1]);
     }
 
     // ---- retail -----------------------------------------------------------------------------

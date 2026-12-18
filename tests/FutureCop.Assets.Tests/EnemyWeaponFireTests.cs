@@ -68,7 +68,7 @@ public class EnemyWeaponFireTests
         var target = env.NewOwner();
         target.Mode16 = 3;               // type 3 keeps the live target for the spawn
         target.Vec5CX = 0x40000;         // target aim position (8005F6E8.c:231-233 reads +0x5C)
-        env.OnTraceMapRay = (_, _) => 0; // clear line of sight (8005F6E8.c:397-401)
+        env.OnTraceMapRay = (_, _, _) => 0; // clear line of sight (8005F6E8.c:397-401)
         env.OnSpawnDirectShot = _ => 1;
         var slot = new AttackSlot
         {
@@ -154,7 +154,7 @@ public class EnemyWeaponFireTests
         var target = env.NewOwner();
         target.Mode16 = 3;
         target.Vec5CY = 0x40000;   // aim straight up: dot = 0 <= 0xF22F -> reject
-        env.OnTraceMapRay = (_, _) => 0;
+        env.OnTraceMapRay = (_, _, _) => 0;
         env.OnSpawnDirectShot = _ => 1;
         var slot = new AttackSlot
         {
@@ -192,7 +192,7 @@ public class EnemyWeaponFireTests
         target.Mode16 = 3;
         target.Vec5CX = targetX;
         target.Vec5CY = targetY;
-        env.OnTraceMapRay = (_, _) => 0;
+        env.OnTraceMapRay = (_, _, _) => 0;
         env.OnSpawnDirectShot = _ => 1;
         var slot = new AttackSlot
         {
@@ -277,7 +277,7 @@ public class EnemyWeaponFireTests
         self.FacingX = 0x10000; self.FacingY = 0; self.FacingZ = 0;
         var target = env.NewOwner();
         target.Vec5CX = 0x10000; target.Vec5CY = 0; target.Vec5CZ = 0;
-        env.OnTraceMapRay = (_, _) => 0;   // no obstruction -> message path taken
+        env.OnTraceMapRay = (_, _, _) => 0;   // no obstruction -> message path taken
         env.OnTargetMessage = _ => { };
         env.OnSpawnTracerBeam = (_, _, _, _) => 1;
         var def = Def(type: 12, w1A: 0x0A);

@@ -11,10 +11,17 @@ using FutureCop.View;
 namespace FcMainMenu;
 
 /// <summary>Screens of the Linux menu prototype.</summary>
-public enum MenuScreen { Main, Setup, Hub, Loadout, Scene, Quit }
+public enum MenuScreen { Main, Setup, Hub, Audio, Loadout, Scene, Quit, Results }
 
 /// <summary>Text panel of a sub-menu screen: heading, rows, highlighted row and key hint.</summary>
-public sealed record MenuPanel(string Heading, IReadOnlyList<string> Entries, int Selected, string Hint);
+public sealed record MenuPanel(string Heading, IReadOnlyList<string> Entries, int Selected, string Hint)
+{
+    /// <summary>
+    /// The solo round line the retail results screen prints on the centre header line
+    /// (gDrawPlayerResultsScreen 80028164:108-118); null on every other panel.
+    /// </summary>
+    public string? Round { get; init; }
+}
 
 /// <summary>What accepting the loadout opens.</summary>
 public enum SceneKind
@@ -33,16 +40,30 @@ public enum SceneKind
 public sealed class MenuFlow
 {
     // X11 keycodes (evdev + 8) as the window delivers them.
-    private const uint KeyEscape = 9, KeyBackspace = 22, KeyQ = 24, KeyEnter = 36, KeySpace = 65, KeyKpEnter = 104;
+    private const uint KeyEscape = 9, KeyBackspace = 22, KeyTab = 23, KeyQ = 24, KeyEnter = 36, KeySpace = 65, KeyKpEnter = 104;
+    /// <summary>X11 keycode (Tab = evdev 15 + 8) bound to <see cref="PadButtons.Select"/> for chase-camera preset cycling.</summary>
+    public const uint CameraPresetKey = KeyTab;
     private const uint KeyUp = 111, KeyLeft = 113, KeyRight = 114, KeyDown = 116;
     // Fire buttons, mapped to the two pad buttons gWeaponSlotInput reads: X11 keycode 52 is Z and 53 is
     // X on the evdev+8 mapping this window delivers (xmodmap -pk confirms both).
-    private const uint KeyZ = 52, KeyX = 53, KeyC = 54;
+    private const uint KeyZ = 52, KeyX = 53, KeyC = 54, KeyP = 33;
     // Keycodes 50/62 are the left and right Shift, 18 the E key; Q is already 24 above.
     private const uint KeyLeftShift = 50, KeyRightShift = 62, KeyEKey = 18;
+    // Second player of a two-player session on the same keyboard (host convention, like the keys
+    // above): W/A/S/D are the D-pad, G is L1 (the pad and capture button) and H is R1, so the G + H
+    // chord changes the form. P2 has no ported weapon slots, so there are no fire keys.
+    private const uint KeyW = 25, KeyA = 38, KeyS = 39, KeyD = 40, KeyG = 42, KeyH = 43;
+
+    /// <summary>Open in-game options panels (retail gOpenPanelCount).</summary>
+    public int OpenPanelCount { get; set; }
+    /// <summary>Local player's in-game panel selector (+0x312); -1 permits the map button.</summary>
+    public int PlayerPanelIndex { get; set; } = -1;
+    private bool _radarMapVisible;
+    private bool _startWasDown;
 
     private readonly string _frontEndPath;
     private readonly string _missionDir;
+    private readonly string _crimeWarDir;
     private readonly SceneKind _kind;
     private readonly TextWriter _out, _err;
     private readonly bool _enableLevelMovement;
@@ -50,14 +71,22 @@ public sealed class MenuFlow
     private readonly HashSet<uint> _suppressedUntilRelease = new();
     private readonly uint[] _padWords = new uint[2];
     private double _pendingWalkerTicks;
+    private double _tickRemainder;
+    private double _frontEndTickRemainder;
     private int _maxHealth;
+    private int _maxHealthSecond;
 
     public MainMenu Menu { get; } = new MainMenu();
     public PrecinctAssaultFrontEnd FrontEnd { get; } = new PrecinctAssaultFrontEnd();
     public MenuScreen Screen { get; private set; } = MenuScreen.Main;
     /// <summary>Highlighted row of the setup and loadout panels.</summary>
     public int Selected { get; private set; }
+    private int _secondSelected;
     public string PlayerName { get; private set; } = "PLAYER";
+    /// <summary>Retail name cells (D_800A3928 + player * 8): eight glyph indices into
+    /// <see cref="NameEntryGlyphs.Alphabet"/>, padded with the space glyph
+    /// (gHandleNameEntryGrid.c:94-105, gEncodeNameToGlyphs.c:34-52).</summary>
+    private readonly byte[] _nameCells = new byte[NameEntryGlyphs.CellCount];
     /// <summary>The running mech preview when <see cref="SceneKind.Wireframe"/> was chosen.</summary>
     public WireframeScene? Preview { get; private set; }
     /// <summary>The running level when <see cref="SceneKind.Level"/> was chosen.</summary>
@@ -67,6 +96,123 @@ public sealed class MenuFlow
 
     /// <summary>Full path for the desktop extraction notice.</summary>
     public string? LastLoadErrorPath { get; private set; }
+
+    /// <summary>
+    /// Selected command row of the hub screen (<c>*D_8009F468</c>, the active descriptor's +0x00 item
+    /// index). The one-player hub D_800A38C8 lists six rows in D_8009BE28 and the two-player hub
+    /// D_800A3898 four in D_8009BDB8 (gSetupFrontEndMenus.c:195-217); row 0 hands over to the level
+    /// list (func_8007B854) and row 1 carries the audio descriptor pointer D_800A3778 at +0x08
+    /// (D_8009BE4C). The briefing, save, password and end rows are not ported.
+    /// </summary>
+    public int HubRow { get; private set; }
+
+    /// <summary>One-player hub rows (D_8009BE28) in table order with the label text id their record
+    /// carries at +0x14 and the English text the archive holds for that id.</summary>
+    private static readonly (ushort Id, string Name)[] HubRows1P =
+    {
+        (0x0bb8, "Select Zone"), (0x0bc2, "Options"), (0x0d66, "How To"), (0x0bcc, "Save"),
+        (0x0bd1, "Password"), (0x0bd6, "End"),
+    };
+    /// <summary>Two-player hub rows (D_8009BDB8): the one-player table without the save and password
+    /// rows.</summary>
+    private static readonly (ushort Id, string Name)[] HubRows2P =
+    {
+        (0x0bb8, "Select Zone"), (0x0bc2, "Options"), (0x0d66, "How To"), (0x0bd6, "End"),
+    };
+    /// <summary>Item index of the options row in every hub table (D_8009BE4C, D_8009BDDC).</summary>
+    private const int HubOptionsRow = 1;
+
+    /// <summary>
+    /// The command rows of the open hub descriptor, not of the session's player count: only the
+    /// split two-player hub D_800A3898 is registered with the four rows of D_8009BDB8
+    /// (gSetupFrontEndMenus.c:188), while the non-split hub D_800A3868 and the one-player hub
+    /// D_800A38C8 both carry six (gSetupFrontEndMenus.c:180,195). The Crime War table D_8009BD10
+    /// names the same six text ids as D_8009BE28, so a two-player Crime War session keeps six rows.
+    /// </summary>
+    private (ushort Id, string Name)[] HubRows =>
+        FrontEnd.ActiveMenu == PrecinctAssaultMenus.Hub2PSplit ? HubRows2P : HubRows1P;
+
+    /// <summary>
+    /// The front-end sound system of the menu path: the three volume words D_8009F330/D_8009F334/
+    /// D_8009F338 and the preview voice D_8009F91C that gHandleMusicPreviewMenu drives
+    /// (gHandleMusicPreviewMenu.c:95-152). The host attaches its live front-end mixer; without one the
+    /// panel keeps the boot words of gInitSoundState (0x40, 80044F8C.c:57-60) and starts no preview.
+    /// </summary>
+    public SoundMixer? FrontEndMixer { get; set; }
+
+    /// <summary>D_8009F468 +0x00 of the audio panel D_800A3778: the selected item index the volume
+    /// switches of gHandleMusicPreviewMenu read (gHandleMusicPreviewMenu.c:87-115). Items 0 (accept),
+    /// 4 (sound mode) and 5 (controller options) are not ported, so the panel starts on row 1 and stays
+    /// within the three volume rows.</summary>
+    public int AudioRow { get; private set; } = 1;
+
+    /// <summary>D_8009F468 +0x05 of the audio panel: gInitMenuDescriptor clears it
+    /// (gInitMenuDescriptor.c:61) and gSetupFrontEndMenus.c:210-217 never writes it for D_800A3778, so
+    /// the state gate of gHandleMusicPreviewMenu.c:86 is open. Hosts raise it to exercise the gate.</summary>
+    public int AudioMenuState { get; set; }
+
+    /// <summary>D_8009F920: the track id the preview voice was started for; gInitOptionsScreen.c:64
+    /// primes it with 0x47. The stop branch leaves it untouched, like the C.</summary>
+    public int PreviewTrack { get; private set; } = 0x47;
+
+    /// <summary>D_8009F904: the value the store bit of <see cref="HandleAudioPanelInput"/> writes.</summary>
+    public int AudioStoredValue { get; private set; }
+
+    /// <summary>D_8009F908/D_8009F90C/D_8009F910: the three volume words gInitOptionsScreen snapshots
+    /// when the panel opens (gInitOptionsScreen.c:58-60).</summary>
+    public (int Sfx, int Vagm, int Voice) AudioEntryVolumes { get; private set; } = (0x40, 0x40, 0x40);
+
+    /// <summary>
+    /// gPlayMovieClip (func_80082DDC) of this menu path: the window's movie sink and the extracted disc
+    /// root the pending movie name is read from. While it is null the host has no window to present
+    /// into, so a pending movie is only reported; gUpdateAndDrawFrontEndMenu.c:376-382 plays it with
+    /// layout 1 before the deferred-transition switch.
+    /// </summary>
+    public FrontEndMoviePlayer? FrontEndMovies { get; set; }
+
+    /// <summary>Input command bits gHandleMusicPreviewMenu receives (gHandleMusicPreviewMenu.c:47-49).</summary>
+    public const int AudioCommandStore = 0x40000000, AudioCommandVolumeDown = 0x800000, AudioCommandVolumeUp = 0x200000;
+
+    /// <summary>arg1 of func_80046A58 for the preview voice (:125,143): priority shift 10, voice class 0.</summary>
+    private const int PreviewPriorityShift = 10;
+
+    /// <summary>D_8009F91C: the preview voice handle, null while no voice is allocated.</summary>
+    private SoundMixer.SoundVoiceHandle? _previewVoice;
+
+    // Boot words of gInitSoundState (80044F8C.c:57-60), used while no mixer is attached.
+    private int _sfxVolumeWord = 0x40, _vagmVolumeWord = 0x40, _voiceVolumeWord = 0x40;
+
+    /// <summary>
+    /// One volume word: row 1 is D_8009F330 (gGetMusicVolume/gSetSfxVolume), row 2 D_8009F334
+    /// (gGetVagmVolumeSetting/gSetVagmVolumeSetting), row 3 D_8009F338 (gGetVoiceVolume/gSetVoiceVolume)
+    /// - the getter/setter pairs gHandleMusicPreviewMenu.c:92-116 switches on and the three gauges of
+    /// gDrawOptionsScreen.c:46-48 read.
+    /// </summary>
+    public int VolumeWord(int row) => row switch
+    {
+        2 => FrontEndMixer?.VagmVolumeSetting ?? _vagmVolumeWord,
+        3 => FrontEndMixer?.VoiceVolumeBase ?? _voiceVolumeWord,
+        _ => FrontEndMixer?.MusicVolume ?? _sfxVolumeWord,
+    };
+
+    private void SetVolumeWord(int row, int volume)
+    {
+        // func_800451F8/func_80045238/func_80045294 clamp to 0..0x7F; a host without a mixer keeps the
+        // same clamp in its own three words.
+        int clamped = volume < 0 ? 0 : volume > 0x7f ? 0x7f : volume;
+        switch (row)
+        {
+            case 2:
+                if (FrontEndMixer is null) _vagmVolumeWord = clamped; else FrontEndMixer.SetVagmVolumeSetting(clamped);
+                break;
+            case 3:
+                if (FrontEndMixer is null) _voiceVolumeWord = clamped; else FrontEndMixer.SetVoiceVolume(clamped);
+                break;
+            default:
+                if (FrontEndMixer is null) _sfxVolumeWord = clamped; else FrontEndMixer.SetSfxVolume(clamped);
+                break;
+        }
+    }
 
     /// <summary>Retail front-end menu SE ids (80078DD0.c:238-294, 8007C80C.c:59-74, FE.MIS D_800A18D0).</summary>
     public const byte MenuSoundMove = 0x46;
@@ -78,7 +224,9 @@ public sealed class MenuFlow
 
     /// <summary>Raised after a scene replaced the menu (the window stops the menu music).</summary>
     public event Action? SceneEntered;
-    /// <summary>Raised after Escape returned from the scene to the loadout (music restarts).</summary>
+    /// <summary>Raised when gameplay freezes and the results panel opens.</summary>
+    public event Action? MatchEnded;
+    /// <summary>Raised after leaving the scene or results for loadout (music restarts).</summary>
     public event Action? SceneLeft;
     /// <summary>Raised when a front-end menu action triggers a retail SE id (0x46..0x49).</summary>
     public event Action<byte>? MenuSoundTriggered;
@@ -88,6 +236,10 @@ public sealed class MenuFlow
     public event Action<WeaponSoundEvent>? WeaponSoundTriggered;
     /// <summary>Raised after level locomotion/weapons advance by retail ticks (for 30-tick loop expiry).</summary>
     public event Action<int>? LevelTicksAdvanced;
+    /// <summary>Raised once per front-end frame with that frame's retail tick delta, so the host can
+    /// run func_800462D0 (gUpdateSoundVoiceAssignments) on the front-end mixer
+    /// (gRunInteractiveScreenLoop.c:57-59).</summary>
+    public event Action<int>? FrontEndTicksAdvanced;
 
     /// <param name="missionDirectory">Directory of the Precinct Assault maps; default is the disc
     /// layout, i.e. "PA" next to the "CW" directory that holds <paramref name="frontEndPath"/>.</param>
@@ -103,7 +255,11 @@ public sealed class MenuFlow
             ?? Path.Combine(Path.GetDirectoryName(Path.GetDirectoryName(Path.GetFullPath(frontEndPath))
                                                     ?? Directory.GetCurrentDirectory())
                             ?? Directory.GetCurrentDirectory(), "PA");
+        // The front-end archive lives in the disc's "CW" directory, the one func_800833A8 returns for
+        // every module name outside D_8009C1CC (gResolveModulePrefix.c:49-63).
+        _crimeWarDir = Path.GetDirectoryName(Path.GetFullPath(frontEndPath)) ?? Directory.GetCurrentDirectory();
         FrontEnd.Session.PlayerOption = FrontEnd.Session.PlayerOption2 = 1;
+        BeginNameEdit();
         for (int p = 0; p < 2; p++)
         {
             FrontEnd.Session.Loadout[p * 3] = 0;
@@ -129,6 +285,7 @@ public sealed class MenuFlow
         "Return" or "XF86Select" => KeyEnter,
         "space" or "Space" => KeySpace,
         "KP_Enter" => KeyKpEnter,
+        "Tab" => KeyTab,
         "Escape" or "XF86Back" => KeyEscape,
         _ => code == KeyTizenBack ? KeyEscape : (uint)code,
     };
@@ -137,6 +294,7 @@ public sealed class MenuFlow
 
     public void HandleKey(uint key)
     {
+        if (_suppressedUntilRelease.Contains(key)) return;
         var pa = FrontEnd;
         if (key == KeyQ && !(Screen == MenuScreen.Setup && Selected == 1)) { ClearHeldKeys(); _suppressedUntilRelease.Clear(); Screen = MenuScreen.Quit; return; }
         bool accept = key == KeyEnter || key == KeyKpEnter || key == KeySpace, back = key == KeyEscape;
@@ -151,35 +309,54 @@ public sealed class MenuFlow
                     Menu.Move(vertical);
                     if (Menu.SelectedIndex != before) MenuSoundTriggered?.Invoke(MenuSoundMove);
                 }
-                else if (accept && Menu.SelectedIndex == 3)
+                else if (accept && Menu.SelectedIndex is 1 or 3 or 4)
                 {
                     MenuSoundTriggered?.Invoke(MenuSoundConfirm);
-                    pa.SelectPrecinctAssault1P(3);
-                    if (pa.DeferredTransition == 5)
+                    // Entry 1 is gSelectCrimeWar2P (8007A450), entry 3 gSelectPrecinctAssault1P and
+                    // entry 4 gSelectPrecinctAssault2P: the session's player count (+0x0C) is what
+                    // makes the level start the split frame.
+                    if (Menu.SelectedIndex == 1) pa.SelectCrimeWar2P(3);
+                    else if (Menu.SelectedIndex == 3) pa.SelectPrecinctAssault1P(3);
+                    else pa.SelectPrecinctAssault2P(3);
+                    // gUpdateAndDrawFrontEndMenu.c:376-382 plays the captured movie (gPlayMovieClip,
+                    // layout 1) before the deferred-transition switch below.
+                    PlayPendingMovie(pa);
+                    if (pa.DeferredTransition is 4 or 5)
                     {
-                        pa.ActiveMenu = PrecinctAssaultMenus.PlayerSetup; pa.DeferredTransition = 0;
-                        if (pa.PendingMovie != null) _out.WriteLine($"Briefing not yet played: {pa.PendingMovie}");
-                        pa.InitMissionSelectState(); Screen = MenuScreen.Setup; Selected = 0;
+                        // gUpdateAndDrawFrontEndMenu.c:401-404 (transition 4) and :405-413 (transition
+                        // 5) both activate the player-setup descriptor of the session's player count;
+                        // gSetupFrontEndMenus.c:171-179 registers it with item mode 2 for two players.
+                        pa.ActiveMenu = pa.Session.Players == 2 ? PrecinctAssaultMenus.PlayerSetup2P : PrecinctAssaultMenus.PlayerSetup;
+                        if (pa.Session.Players == 2) pa.SetMenuByte(pa.ActiveMenu + 5, 2);
+                        pa.DeferredTransition = 0;
+                        pa.InitMissionSelectState(); Screen = MenuScreen.Setup; Selected = _secondSelected = 0;
+                        if (pa.Session.Players == 2) ResetSetupFocus();
                     }
                 }
                 else if (accept) _out.WriteLine($"Not implemented: {Menu.Entries[Menu.SelectedIndex].Text}");
                 else if (back) { MenuSoundTriggered?.Invoke(MenuSoundBack); Screen = MenuScreen.Quit; }
                 break;
             case MenuScreen.Setup:
+                if (pa.Session.Players == 2 && HandleCompetitiveSetupKey(key)) break;
                 if (back) { MenuSoundTriggered?.Invoke(MenuSoundBack); Screen = MenuScreen.Main; Selected = 0; }
-                else if (vertical != 0) { Selected = (Selected + vertical + 3) % 3; MenuSoundTriggered?.Invoke(MenuSoundMove); }
+                else if (vertical != 0)
+                {
+                    Selected = (Selected + vertical + 3) % 3;
+                    if (Selected == 1) BeginNameEdit();
+                    MenuSoundTriggered?.Invoke(MenuSoundMove);
+                }
                 else if (Selected == 2 && horizontal != 0) { pa.PlayerSelection = (pa.PlayerSelection + (horizontal > 0 ? -1 : 1) + 3) % 3; MenuSoundTriggered?.Invoke(MenuSoundChange); }
-                else if (Selected == 1 && key == KeyBackspace && PlayerName.Length > 0) PlayerName = PlayerName[..^1];
+                else if (Selected == 1 && key == KeyBackspace) DeleteNameCharacter();
                 else if (accept && Selected == 0)
                 {
                     MenuSoundTriggered?.Invoke(MenuSoundConfirm);
                     pa.HandlePlayerJoinSelection(3, 0); pa.ActiveMenu = PrecinctAssaultMenus.Hub1P;
-                    pa.MenuDepth[0] = 0; Screen = MenuScreen.Hub; Selected = 0;
+                    pa.MenuDepth[0] = 0; Screen = MenuScreen.Hub; Selected = 0; HubRow = 0;
                 }
                 else if (Selected == 1 && key is >= 10 and <= 61)
                 {
                     char ch = KeyName(key);
-                    if (ch != '\0' && PlayerName.Length < 12) PlayerName += ch;
+                    if (ch != '\0') TypeNameCharacter(ch);
                 }
                 break;
             case MenuScreen.Hub:
@@ -187,30 +364,90 @@ public sealed class MenuFlow
                 {
                     MenuSoundTriggered?.Invoke(MenuSoundBack);
                     if (pa.MenuDepth[0] > 0) pa.MenuDepth[0]--;
-                    else { Screen = MenuScreen.Setup; Selected = 0; }
+                    else
+                    {
+                        Screen = MenuScreen.Setup; Selected = _secondSelected = 0;
+                        pa.ActiveMenu = pa.Session.Players == 2 ? PrecinctAssaultMenus.PlayerSetup2P : PrecinctAssaultMenus.PlayerSetup;
+                        pa.InitMissionSelectState();
+                        if (pa.Session.Players == 2) ResetSetupFocus();
+                    }
                 }
                 else if (vertical != 0 || horizontal != 0)
                 {
+                    int step = (vertical != 0 ? vertical : horizontal) > 0 ? 1 : -1;
                     if (pa.MenuDepth[0] > 0)
                     {
-                        pa.HandleProfileListItem((vertical != 0 ? vertical : horizontal) > 0 ? 5 : 4);
+                        pa.HandleProfileListItem(step > 0 ? 5 : 4);
+                        MenuSoundTriggered?.Invoke(MenuSoundMove);
+                    }
+                    else
+                    {
+                        // The hub's command rows: func_800787D8 (gSelectEnabledMenuItem) steps the item
+                        // index of the active hub descriptor and wraps at both ends.
+                        int rows = HubRows.Length;
+                        HubRow = ((HubRow + step) % rows + rows) % rows;
                         MenuSoundTriggered?.Invoke(MenuSoundMove);
                     }
                 }
                 else if (accept)
                 {
                     MenuSoundTriggered?.Invoke(MenuSoundConfirm);
+                    if (pa.MenuDepth[0] == 0 && HubRow == HubOptionsRow)
+                    {
+                        // Row 1 of every hub table carries the audio descriptor D_800A3778 (+0x08 of the
+                        // row record, D_8009BE4C); gActivateMenuPanel (func_80078650) pushes it and runs
+                        // gInitOptionsScreen (func_8007D18C) as the new screen's init callback.
+                        EnterAudioPanel(); Screen = MenuScreen.Audio;
+                        break;
+                    }
+                    if (pa.MenuDepth[0] == 0 && HubRow != 0)
+                    {
+                        _out.WriteLine($"Not implemented: {HubRows[HubRow].Name}");
+                        break;
+                    }
                     int before = pa.PushedMenus.Count;
                     pa.HandleProfileListItem(3);
-                    if (pa.PushedMenus.Count > before && pa.PushedMenus[^1] == PrecinctAssaultMenus.Loadout1P)
+                    // A two-player session pushes Loadout2P (ConfirmLevel reads gGameSession +0x0C).
+                    if (pa.PushedMenus.Count > before && pa.PushedMenus[^1] is PrecinctAssaultMenus.Loadout1P
+                            or PrecinctAssaultMenus.Loadout2P)
                     {
-                        pa.ActiveMenu = PrecinctAssaultMenus.Loadout1P; pa.MenuDepth[0] = 0;
-                        pa.DeferredTransition = 0; pa.InitSelectionIndices(); Screen = MenuScreen.Loadout; Selected = 0;
+                        EnterLoadout(pa.PushedMenus[^1]);
+                    }
+                    else if (pa.DeferredTransition == 1)
+                    {
+                        // gHandleProfileListItem.c:192-195 defers transition 1 with the row's briefing movie
+                        // instead of pushing, which is the non-split (Crime War) confirm; the driver then
+                        // activates the loadout descriptor of the session's player count
+                        // (gUpdateAndDrawFrontEndMenu.c:384-400). +0x5C (stage) is 0 here, so :393-399 takes
+                        // the direct branch and the row captures its movie at :376-382 like any other.
+                        PlayPendingMovie(pa);
+                        EnterLoadout(pa.Session.Players == 2 ? PrecinctAssaultMenus.Loadout2P : PrecinctAssaultMenus.Loadout1P);
                     }
                 }
                 break;
+            case MenuScreen.Audio:
+                if (back)
+                {
+                    // gExitOptionsRestoreSound (gExitOptionsRestoreSound.c:53-56) stops the preview voice;
+                    // the snapshot restore at :47-52 is the cancel path, which this host does not port.
+                    MenuSoundTriggered?.Invoke(MenuSoundBack);
+                    LeaveAudioPanel();
+                    Screen = MenuScreen.Hub; AudioRow = 1;
+                }
+                else if (vertical != 0)
+                {
+                    AudioRow = (AudioRow - 1 + vertical + 3) % 3 + 1;
+                    MenuSoundTriggered?.Invoke(MenuSoundMove);
+                }
+                else if (horizontal != 0)
+                {
+                    // Left steps the selected word down and right steps it up (gHandleMusicPreviewMenu.c:92-116).
+                    HandleAudioPanelInput(horizontal < 0 ? AudioCommandVolumeDown : AudioCommandVolumeUp, 0);
+                }
+                break;
             case MenuScreen.Loadout:
-                if (back) { MenuSoundTriggered?.Invoke(MenuSoundBack); LastLoadErrorPath = null; Screen = MenuScreen.Hub; pa.ActiveMenu = PrecinctAssaultMenus.Hub1P; pa.MenuDepth[0] = 1; Selected = 0; }
+                if (pa.Session.Players == 2 && HandleCompetitiveLoadoutKey(key)) break;
+                if (back) { MenuSoundTriggered?.Invoke(MenuSoundBack); LastLoadErrorPath = null; Screen = MenuScreen.Hub; pa.ActiveMenu = pa.Session.Players == 2 ? PrecinctAssaultMenus.Hub2PSplit : PrecinctAssaultMenus.Hub1P; pa.ActivePlayer = 0; pa.MenuDepth[0] = 1; Selected = 0; HubRow = 0; }
                 else if (vertical != 0) { LastLoadErrorPath = null; Selected = (Selected + vertical + 4) % 4; MenuSoundTriggered?.Invoke(MenuSoundMove); }
                 else if (horizontal != 0 && Selected > 0)
                 {
@@ -243,30 +480,345 @@ public sealed class MenuFlow
                 }
                 else if (_enableLevelMovement && Level != null)
                 {
-                    if (_suppressedUntilRelease.Contains(key)) return;
-                    if (SceneButton(key) != PadButtons.None) _heldKeys.Add(key);
+                    if (SceneButton(key) != PadButtons.None || SceneButton2(key) != PadButtons.None) _heldKeys.Add(key);
+                }
+                break;
+            case MenuScreen.Results:
+                if (accept || back)
+                {
+                    LeaveScene();
+                    _suppressedUntilRelease.Add(key);
+                    MenuSoundTriggered?.Invoke(back ? MenuSoundBack : MenuSoundConfirm);
                 }
                 break;
         }
     }
 
+    private void ResetSetupFocus()
+    {
+        // The retail table has P1 Ready at item 1 and P2 Ready at item 4
+        // (asm/us/main.s:162737-162795); gSelectEnabledMenuItem chooses each group.
+        FrontEnd.SetMenuByte(FrontEnd.ActiveMenu, 1);
+        FrontEnd.SetMenuByte(FrontEnd.ActiveMenu + 1, 4);
+    }
+
+    private bool HandleCompetitiveSetupKey(uint key)
+    {
+        var pa = FrontEnd;
+        int player = key is KeyW or KeyA or KeyS or KeyD or KeyH ? 1 : 0;
+        int vertical = player == 1 ? (key == KeyW ? -1 : key == KeyS ? 1 : 0)
+                                   : (key == KeyUp ? -1 : key == KeyDown ? 1 : 0);
+        int horizontal = player == 1 ? (key == KeyA ? -1 : key == KeyD ? 1 : 0)
+                                     : (key == KeyLeft ? -1 : key == KeyRight ? 1 : 0);
+        bool accept = player == 1 ? key == KeyH : key is KeyEnter or KeyKpEnter or KeySpace;
+        if (key == KeyEscape) return false;
+        int row = player == 0 ? Selected : _secondSelected;
+        pa.ActivePlayer = player;
+        int readyItem = player == 0 ? 1 : 4;
+        if (vertical != 0)
+        {
+            row = (row + vertical + 3) % 3;
+            if (player == 0) Selected = row; else _secondSelected = row;
+            if (player == 0 && row == 1) BeginNameEdit();
+            pa.SetMenuByte(pa.ActiveMenu + (uint)player, (byte)(readyItem + row));
+            // gUpdateAndDrawFrontEndMenu.c:308-365 invokes the Ready item's draw callback.
+            pa.HandlePlayerJoinSelection(0, readyItem);
+            MenuSoundTriggered?.Invoke(MenuSoundMove);
+        }
+        else if (horizontal != 0 && row == 2)
+        {
+            if (player == 0) pa.PlayerSelection = (pa.PlayerSelection + (horizontal > 0 ? -1 : 1) + 3) % 3;
+            else pa.PlayerSelection2 = (pa.PlayerSelection2 + (horizontal > 0 ? -1 : 1) + 3) % 3;
+            MenuSoundTriggered?.Invoke(MenuSoundChange);
+        }
+        else if (accept && row == 0)
+        {
+            MenuSoundTriggered?.Invoke(MenuSoundConfirm);
+            int before = pa.PushedMenus.Count;
+            pa.HandlePlayerJoinSelection(3, readyItem);
+            if (pa.PushedMenus.Count > before)
+            {
+                pa.ActiveMenu = pa.PushedMenus[^1];
+                pa.MenuDepth[0] = 0; pa.ActivePlayer = 0; Screen = MenuScreen.Hub; Selected = 0; HubRow = 0;
+            }
+            else pa.HandlePlayerJoinSelection(0, readyItem);
+        }
+        else if (player == 0 && row == 1 && key == KeyBackspace) DeleteNameCharacter();
+        else if (player == 0 && row == 1 && key is >= 10 and <= 61)
+        {
+            char ch = KeyName(key);
+            if (ch != '\0') TypeNameCharacter(ch);
+        }
+        return true;
+    }
+
+    /// <summary>
+    /// gHandleNameEntryGrid.c:99-105: entering the name edit session encodes the stored name into
+    /// the eight cells (gEncodeNameToGlyphs, 8007A9D0), padding with the space glyph.
+    /// </summary>
+    private void BeginNameEdit() => NameEntryGlyphs.Encode(PlayerName, _nameCells, NameEntryGlyphs.Alphabet);
+
+    /// <summary>
+    /// The stored name is the decode of the cells (gDecodeGlyphsToName, 8007AA9C): trailing space
+    /// glyphs drop out and an all-blank name becomes one space (gDecodeGlyphsToName.c:34-46).
+    /// The prototype has no glyph cursor, so every edit re-derives the name retail decodes when the
+    /// edit session closes.
+    /// </summary>
+    private void CommitNameEdit() => PlayerName = NameEntryGlyphs.Decode(_nameCells, NameEntryGlyphs.Alphabet);
+
+    /// <summary>
+    /// Keyboard entry of the name row: retail edits eight glyph cells
+    /// (gHandleNameEntryGrid.c:97,104), so a ninth character has no cell and characters outside the
+    /// 64-entry table (gInitNameEntryAlphabet.c:34-35) are not stored.
+    /// </summary>
+    private void TypeNameCharacter(char ch)
+    {
+        int cell = NameEntryGlyphs.UsedCells(_nameCells, NameEntryGlyphs.Alphabet);
+        int glyph = NameEntryGlyphs.IndexOfGlyph((byte)ch, NameEntryGlyphs.Alphabet);
+        if (cell >= _nameCells.Length || glyph < 0) return;
+        _nameCells[cell] = (byte)glyph;
+        CommitNameEdit();
+    }
+
+    /// <summary>Backspace clears the last written cell; the decode then drops its padding.</summary>
+    private void DeleteNameCharacter()
+    {
+        int cell = NameEntryGlyphs.UsedCells(_nameCells, NameEntryGlyphs.Alphabet);
+        if (cell == 0) return;
+        _nameCells[cell - 1] = (byte)NameEntryGlyphs.IndexOfGlyph(0x20, NameEntryGlyphs.Alphabet);
+        CommitNameEdit();
+    }
+
+    private void ResetLoadoutFocus()
+    {
+        // asm/us/main.s:162465-162535: P1 Ready is item 0, P2 Ready item 4.
+        FrontEnd.SetMenuByte(FrontEnd.ActiveMenu, 0);
+        FrontEnd.SetMenuByte(FrontEnd.ActiveMenu + 1, 4);
+    }
+
+    /// <summary>
+    /// gActivateMenuPanel(loadout descriptor, 1) of gHandleProfileListItem.c:184-188 and of
+    /// gUpdateAndDrawFrontEndMenu.c:384-400, followed by the screen init gInitSelectionIndices
+    /// (func_8007D408) gSetupFrontEndMenus installs on that descriptor.
+    /// </summary>
+    private void EnterLoadout(uint menu)
+    {
+        var pa = FrontEnd;
+        pa.ActiveMenu = menu; pa.MenuDepth[0] = 0;
+        // gSetupFrontEndMenus.c:225-231 registers the 2P loadout descriptor with item mode 2.
+        if (menu == PrecinctAssaultMenus.Loadout2P) pa.SetMenuByte(menu + 5, 2);
+        pa.DeferredTransition = 0; pa.InitSelectionIndices(); Screen = MenuScreen.Loadout; Selected = _secondSelected = 0;
+        if (menu == PrecinctAssaultMenus.Loadout2P) ResetLoadoutFocus();
+    }
+
+    /// <summary>
+    /// gUpdateAndDrawFrontEndMenu.c:376-382: while a deferred transition is pending, the captured movie
+    /// is played through gPlayMovieClip(gPendingRowCapture, 1) before the transition switch. The capture
+    /// itself is only ever set once per latch (gSelectCrimeWar2P.c:61-65, gHandleProfileListItem.c:189-194),
+    /// so re-entry into the same screen plays nothing. A name the disc does not carry is skipped the way
+    /// gPlayVideoFile.c:149-153 returns 0 for it.
+    /// </summary>
+    private void PlayPendingMovie(PrecinctAssaultFrontEnd pa)
+    {
+        if (pa.PendingMovie is not { } name) return;
+        if (FrontEndMovies == null)
+        {
+            _out.WriteLine($"Movie not yet played: {name}");
+            return;
+        }
+
+        FrontEndMoviePlay play = FrontEndMovies.Play(name, FrontEndMovie.SmallLayout);
+        if (play.Path == null) _out.WriteLine($"Movie missing from the disc: {name}");
+        else _out.WriteLine($"Movie {name}: {play.Result!.FramesPresented} frames");
+    }
+
+    private bool HandleCompetitiveLoadoutKey(uint key)
+    {
+        if (key == KeyEscape) return false;
+        var pa = FrontEnd;
+        int player = key is KeyW or KeyA or KeyS or KeyD or KeyH ? 1 : 0;
+        int vertical = player == 1 ? (key == KeyW ? -1 : key == KeyS ? 1 : 0)
+                                   : (key == KeyUp ? -1 : key == KeyDown ? 1 : 0);
+        int horizontal = player == 1 ? (key == KeyA ? -1 : key == KeyD ? 1 : 0)
+                                     : (key == KeyLeft ? -1 : key == KeyRight ? 1 : 0);
+        bool accept = player == 1 ? key == KeyH : key is KeyEnter or KeyKpEnter or KeySpace;
+        int row = player == 0 ? Selected : _secondSelected;
+        int readyItem = player * 4;
+        pa.ActivePlayer = player;
+        if (vertical != 0)
+        {
+            LastLoadErrorPath = null;
+            row = (row + vertical + 4) % 4;
+            if (player == 0) Selected = row; else _secondSelected = row;
+            pa.SetMenuByte(pa.ActiveMenu + (uint)player, (byte)(readyItem + row));
+            // gFinalizeMissionLoadout.c:92-110 runs on the Ready item's draw callback.
+            pa.FinalizeMissionLoadout(0, readyItem);
+            MenuSoundTriggered?.Invoke(MenuSoundMove);
+        }
+        else if (horizontal != 0 && row > 0)
+        {
+            LastLoadErrorPath = null;
+            int col = row - 1; var c = pa.LoadoutTable[col];
+            int value = pa.LoadoutSelection[col, player] + horizontal;
+            if (value < c.Min) value = c.Count - 1; else if (value >= c.Count) value = c.Min;
+            pa.LoadoutSelection[col, player] = (sbyte)value;
+            MenuSoundTriggered?.Invoke(MenuSoundMove);
+        }
+        else if (accept && row == 0)
+        {
+            // gFinalizeMissionLoadout.c:56-90 commits and transitions only when both are ready.
+            pa.FinalizeMissionLoadout(3, readyItem);
+            if (pa.ScreenState == 5) StartScene(key);
+            else pa.FinalizeMissionLoadout(0, readyItem);
+            if (Screen == MenuScreen.Scene) SceneStartSoundTriggered?.Invoke(MenuSoundConfirm);
+            else MenuSoundTriggered?.Invoke(MenuSoundConfirm);
+        }
+        return true;
+    }
+
+    /// <summary>
+    /// gInitOptionsScreen (func_8007D18C, gInitOptionsScreen.c:52-82): snapshots the three volume words,
+    /// clears the preview handle and primes the track id with 0x47. The sound-mode snapshot, the toggle
+    /// label and the menu flag byte belong to the rows this host does not port.
+    /// </summary>
+    private void EnterAudioPanel()
+    {
+        AudioEntryVolumes = (VolumeWord(1), VolumeWord(2), VolumeWord(3));
+        _previewVoice = null;      // :63 - the C clears the word without stopping the voice
+        PreviewTrack = 0x47;       // :64
+        AudioStoredValue = 0;      // :66
+        AudioMenuState = 0;        // gInitMenuDescriptor.c:61
+        AudioRow = 1;
+    }
+
+    /// <summary>
+    /// The accepted exit of the audio panel: gExitOptionsRestoreSound stops the preview voice
+    /// (gExitOptionsRestoreSound.c:53-56) and leaves the three words as the player set them. The restore
+    /// branch at :47-52 belongs to the cancel path, which this host does not port.
+    /// </summary>
+    private void LeaveAudioPanel()
+    {
+        if (_previewVoice is null) return;
+        FrontEndMixer?.StopVoiceHandle(_previewVoice);
+        _previewVoice = null;
+    }
+
+    /// <summary>
+    /// gHandleMusicPreviewMenu (func_8007CACC, gHandleMusicPreviewMenu.c:77-160): the audio panel's
+    /// update callback. The body runs only in state 0, or state 1 with a zero arg1 (:86). The left bit
+    /// is tested first, so a frame with both bits steps the selected word down only (:92-116); the mode
+    /// switch then maps row 1 to preview track 0x4A, row 3 to 0x4B and every other row to a stop
+    /// (:117-158). The volume step happens before the preview branch, so a start or remix uses the new
+    /// word.
+    /// </summary>
+    /// <param name="flags">Command bits: <see cref="AudioCommandStore"/>,
+    /// <see cref="AudioCommandVolumeDown"/>, <see cref="AudioCommandVolumeUp"/>.</param>
+    /// <param name="arg1">Value stored under the store bit; also the state-1 gate operand.</param>
+    /// <returns>The flags argument, unmodified.</returns>
+    public int HandleAudioPanelInput(int flags, int arg1)
+    {
+        if ((flags & AudioCommandStore) != 0) AudioStoredValue = arg1;   // :83-85
+        if (AudioMenuState != 0 && !(AudioMenuState == 1 && arg1 == 0)) return flags;
+        int mode = AudioRow == 1 ? 1 : AudioRow == 3 ? 2 : 0;            // :87-91
+        if ((flags & AudioCommandVolumeDown) != 0) StepSelectedWord(-1);
+        else if ((flags & AudioCommandVolumeUp) != 0) StepSelectedWord(+1);
+        if (mode == 1) UpdatePreviewVoice(1, 0x4a);
+        else if (mode == 2) UpdatePreviewVoice(3, 0x4b);
+        else StopPreviewVoice();
+        return flags;
+    }
+
+    /// <summary>The three-way volume switch of gHandleMusicPreviewMenu.c:93-103 (down) and :105-115
+    /// (up): only the selected row's word moves, and its setter clamps it to 0..0x7F.</summary>
+    private void StepSelectedWord(int step)
+    {
+        switch (AudioRow)
+        {
+            case 1: SetVolumeWord(1, VolumeWord(1) + step); break;
+            case 2: SetVolumeWord(2, VolumeWord(2) + step); break;
+            case 3: SetVolumeWord(3, VolumeWord(3) + step); break;
+        }
+    }
+
+    /// <summary>
+    /// The preview branch of one volume row. A voice started for the other track is stopped first
+    /// (gHandleMusicPreviewMenu.c:118-122,136-140); a missing voice is allocated with
+    /// func_80046A58(volume, 10, 0, track) and started with func_80046E88, which records the track
+    /// (:124-132,142-150). A refused allocation returns with no handle and no track change. An existing
+    /// voice of this track is remixed in place with func_80047800 (:134,152).
+    /// </summary>
+    private void UpdatePreviewVoice(int row, byte track)
+    {
+        var mixer = FrontEndMixer;
+        if (mixer is null) return;
+        if (_previewVoice is not null && PreviewTrack != track)
+        {
+            mixer.StopVoiceHandle(_previewVoice);
+            _previewVoice = null;
+        }
+        if (_previewVoice is null)
+        {
+            _previewVoice = mixer.AllocVoiceForSoundId(VolumeWord(row), PreviewPriorityShift, 0, track);
+            if (_previewVoice is null) return;
+            mixer.PlaySoundIdOnVoice(_previewVoice, track);
+            PreviewTrack = track;
+            return;
+        }
+        mixer.UpdateVoiceMix(_previewVoice, VolumeWord(row));
+    }
+
+    /// <summary>gHandleMusicPreviewMenu.c:153-158: any other row stops the preview voice.</summary>
+    private void StopPreviewVoice()
+    {
+        if (_previewVoice is null) return;
+        FrontEndMixer?.StopVoiceHandle(_previewVoice);
+        _previewVoice = null;
+    }
+
     internal void LeaveScene()
     {
-        if (Screen != MenuScreen.Scene) return;
+        if (Screen is not (MenuScreen.Scene or MenuScreen.Results)) return;
         ClearHeldKeys();
         _suppressedUntilRelease.Clear();
         LastLoadErrorPath = null;
         Screen = MenuScreen.Loadout;
         FrontEnd.ScreenState = 0;
+        // The front end is set up again after a module, and gSetupFrontEndMenus ends with
+        // gResumeFrontEndForReturnMode (gSetupFrontEndMenus.c:276): a Crime War session advances its
+        // progress window there (gResumeFrontEndForReturnMode.c:65-83).
+        FrontEnd.ResumeFrontEndForReturnMode();
+        if (FrontEnd.Session.Players == 2)
+        {
+            Selected = _secondSelected = 0;
+            FrontEnd.InitSelectionIndices();
+            ResetLoadoutFocus();
+        }
         Preview = null;
         Level = null;
+        Camera = Camera with { PresetState = 0 };
+        SecondCamera = SecondCamera with { PresetState = 0 };
         SceneLeft?.Invoke();
+    }
+
+    /// <summary>
+    /// Path of the selected module: func_800833A8 (gResolveModulePrefix) compares the name against the
+    /// five D_8009C1CC entries and picks the "PA\" prefix for them and "CW\" for every other module, and
+    /// func_80024E3C builds the load path as "%s%s" (gStartModuleByName.c:59-66) after gGameMain appended
+    /// ".mis" to the name buffer (gGameMain.c:150-152). So a Crime War mission - the eight names of
+    /// D_8009B724 - loads from the front-end archive's own "CW" directory, not from the "PA" one the
+    /// Precinct Assault maps live in.
+    /// </summary>
+    private string MissionPath()
+    {
+        string module = FrontEnd.ModuleName;
+        string dir = ModulePath.Prefix(module + ".mis") == ModulePath.PrecinctAssaultPrefix ? _missionDir : _crimeWarDir;
+        return Path.Combine(dir, module.ToUpperInvariant() + ".MIS");
     }
 
     private void StartScene(uint? confirmKey = null)
     {
         LastLoadErrorPath = null;
-        string mission = Path.Combine(_missionDir, FrontEnd.ModuleName.ToUpperInvariant() + ".MIS");
+        string mission = MissionPath();
         try
         {
             if (_kind == SceneKind.Wireframe)
@@ -275,10 +827,20 @@ public sealed class MenuFlow
             {
                 var level = new LevelScene(mission) { EnableCsacSpawner = _enableLevelMovement };
                 if (_enableLevelMovement) level.EnableMechMovement();
-                if (_enableLevelMovement) level.EnableFiring();
+                if (_enableLevelMovement) level.EnableFiring(FrontEnd.Session);
+                // gGameSession +0x0C == 2 (gSelectPrecinctAssault2P): the mission's second player
+                // record joins as D_8009FA58[1] and the frames below run the split frame.
+                if (_enableLevelMovement && FrontEnd.Session.Players == 2) level.EnableSecondPlayer();
                 Level = level;
+                Camera = Camera with { PresetState = level.ChaseCamera.State };
+                SecondCamera = SecondCamera with { PresetState = level.SecondChaseCamera.State };
                 _maxHealth = level.Walker?.Health ?? 0;
+                _maxHealthSecond = level.SecondPlayer?.Health ?? 0;
                 _pendingWalkerTicks = 0;
+                _tickRemainder = 0;
+                _radarMapVisible = _startWasDown = false;
+                OpenPanelCount = 0;
+                PlayerPanelIndex = -1;
                 // D_800A8EA4 and the mission's VRAM: what makes the slot sprites real icons instead
                 // of solid blocks (func_8006BF44 reads the page word, the sprite samples VRAM).
                 Globals = Globals with { EnvMapTexpageWord = level.HudTexpageWord };
@@ -299,7 +861,7 @@ public sealed class MenuFlow
     }
 
     /// <summary>
-    /// Panel of the current setup, zone-list or loadout screen; null on the main menu and in the scene.
+    /// Panel of the current submenu or match results; null on the main menu and in the scene.
     /// <paramref name="label"/> resolves a front-end text id (FE.MIS Ctrs) with a fallback string.
     /// </summary>
     public MenuPanel? Panel(Func<ushort, string, string> label)
@@ -309,6 +871,25 @@ public sealed class MenuFlow
         {
             case MenuScreen.Setup:
             {
+                if (pa.Session.Players == 2)
+                {
+                    string[] rows = { label(0x10c, "Ready"), label(0x5dc, "Name"), label(0x5e6, "Skill") };
+                    var entries = new List<string>();
+                    for (int p = 0; p < 2; p++)
+                    {
+                        int selected = p == 0 ? Selected : _secondSelected;
+                        int skillValue = p == 0 ? pa.PlayerSelection : pa.PlayerSelection2;
+                        ushort skillId = skillValue == 2 ? (ushort)0x640 : skillValue == 1 ? (ushort)0x64a : (ushort)0x654;
+                        for (int i = 0; i < rows.Length; i++)
+                        {
+                            string value = i == 0 ? (pa.Ready[p] != 0 ? " *" : "")
+                                : i == 1 ? (p == 0 ? $": {PlayerName}" : "") : $": {label(skillId, "Normal")}";
+                            entries.Add($"P{p + 1} {(selected == i ? "> " : "")}{rows[i]}{value}");
+                        }
+                    }
+                    return new MenuPanel(label(0x438, "Precinct Assault"), entries, -1,
+                        "P1: ARROWS/ENTER   P2: WASD/H   ESC: BACK");
+                }
                 ushort skill = pa.PlayerSelection == 2 ? (ushort)0x640 : pa.PlayerSelection == 1 ? (ushort)0x64a : (ushort)0x654;
                 return new MenuPanel(label(0x438, "Precinct Assault"),
                     new[] { label(0x10c, "Ready"), $"{label(0x5dc, "Name")}: {PlayerName}", $"{label(0x5e6, "Skill")}: {label(skill, "Normal")}" },
@@ -316,48 +897,156 @@ public sealed class MenuFlow
             }
             case MenuScreen.Hub:
             {
-                var entries = PrecinctAssaultData.PrecinctAssaultMissionList.Take(pa.ListCount).Select((r, i) =>
+                var rows = HubRows;
+                if (pa.MenuDepth[0] == 0)
                 {
-                    var rec = PrecinctAssaultData.MissionRecords[r];
-                    ushort id = System.Buffers.Binary.BinaryPrimitives.ReadUInt16LittleEndian(rec.Raw.AsSpan(0x10));
-                    return $"{(i == pa.SelectedMission && pa.MenuDepth[0] > 0 ? "> " : "")}{label(id, rec.Name)}";
-                }).ToArray();
-                return new MenuPanel(label(0xbb8, "Select Zone"), entries, pa.SelectedMission,
-                    pa.MenuDepth[0] == 0 ? "ENTER: ACTIVATE MAP   ESC: BACK" : "ARROWS: CHANGE ZONE   ENTER: ACCEPT   ESC: BACK");
+                    // The hub's command rows (D_8009BE28 / D_8009BDB8 / D_8009BD10). Retail draws the
+                    // level list beside them, so the zone list stays the body of the panel below.
+                    var commands = rows.Select((row, i) => $"{(i == HubRow ? "> " : "")}{label(row.Id, row.Name)}").ToArray();
+                    return new MenuPanel(label(rows[HubRow].Id, rows[HubRow].Name), commands, HubRow,
+                        HubRow == 0 ? "ENTER: ACTIVATE MAP   ESC: BACK"
+                            : HubRow == HubOptionsRow ? "ENTER: OPEN OPTIONS   ESC: BACK"
+                            : "NOT IMPLEMENTED   ESC: BACK");
+                }
+                // func_8007B460 draws the list body beside the board (gDrawGameHubMenu.c:95-96): the
+                // row window is i = D_8009F881 .. (s8)(D_8009F882 - D_8009F881 + 1) - 1
+                // (gDrawProfileSlotList.c:131-133,217) and each row is the record
+                // D_8009B4E4[D_8009F884[i]] of the *active* list table (:138) whose name text id is
+                // the half-word at +0x10 (:154). gSelectCrimeWar2P binds D_8009B724 through
+                // func_800776B8, so a Crime War hub lists its own mission names over its progress
+                // window instead of the Precinct Assault table D_8009B72C.
+                var list = PrecinctAssaultData.MissionList(pa.ListTable);
+                int end = pa.ListMax - pa.ListMin + 1;
+                var entries = new List<string>();
+                for (int i = pa.ListMin; i < end; i++)
+                {
+                    // A window past the end of the bound list is corrupt front-end state; the port
+                    // skips that row instead of naming a record the list never held.
+                    if (i < 0 || i >= list.Length) continue;
+                    entries.Add(SlotListRow(pa, i, PrecinctAssaultData.MissionRecords[list[i]], label));
+                }
+                return new MenuPanel(label(rows[0].Id, rows[0].Name), entries, pa.SelectedMission,
+                    "ARROWS: CHANGE ZONE   ENTER: ACCEPT   ESC: BACK");
+            }
+            case MenuScreen.Audio:
+            {
+                // gDrawOptionsScreen (func_8007CFA0, gDrawOptionsScreen.c:40-58): the 0xFA0 heading over
+                // three gauges that read the live getters with the 0x7F limit. Retail draws the gauges
+                // unlabelled; the port numbers them by their item index and marks the selected row.
+                var entries = new List<string>();
+                for (int row = 1; row <= 3; row++)
+                    entries.Add($"{(row == AudioRow ? "> " : "")}{row}: {VolumeWord(row)}/127");
+                return new MenuPanel(label(0xfa0, "Volumes"), entries, AudioRow - 1,
+                    "ARROWS: SELECT / CHANGE   ESC: BACK");
             }
             case MenuScreen.Loadout:
             {
-                var entries = new List<string> { label(0x64, "Ready") };
+                var entries = new List<string>();
+                int players = pa.Session.Players == 2 ? 2 : 1;
                 ushort[] captions = { 0x271a, 0x2724, 0x272e };
-                for (int col = 0; col < 3; col++)
+                for (int player = 0; player < players; player++)
                 {
-                    var c = pa.LoadoutTable[col];
-                    int offset = (int)(c.Items - PrecinctAssaultData.LoadoutRowsAddress) + pa.LoadoutSelection[col, 0] * 6;
-                    // The 6-byte row record of func_8007D7CC: +2 is the weapon definition id the slot
-                    // fires (func_8006AAEC looks it up) and +4 is the text id func_8007D7CC:225 hands
-                    // to func_800788F0, the routine that draws the entry's name. The name therefore
-                    // comes from +4, never from the definition id.
-                    bool valid = offset >= 0 && offset + 6 <= PrecinctAssaultData.LoadoutRows.Length;
-                    var row = valid ? PrecinctAssaultData.LoadoutRows.AsSpan(offset, 6) : default;
-                    ushort nameId = valid
-                        ? System.Buffers.Binary.BinaryPrimitives.ReadUInt16LittleEndian(row.Slice(4))
-                        : (ushort)0;
-                    ushort weaponId = valid
-                        ? System.Buffers.Binary.BinaryPrimitives.ReadUInt16LittleEndian(row.Slice(2))
-                        : (ushort)0;
-                    // A row outside the retail table is corrupt menu state; it must still print
-                    // something honest rather than a name that was never in the archive.
-                    string name = valid
-                        ? label(nameId, $"id 0x{weaponId:X2}")
-                        : $"id 0x{weaponId:X2}";
-                    entries.Add($"{label(captions[col], "Weapon")}: {name}");
+                    int selected = player == 0 ? Selected : _secondSelected;
+                    string prefix = players == 2 ? $"P{player + 1} " : "";
+                    string marker = players == 2 && selected == 0 ? "> " : "";
+                    entries.Add($"{prefix}{marker}{label(0x64, "Ready")}{(players == 2 && pa.Ready[player] != 0 ? " *" : "")}");
+                    for (int col = 0; col < 3; col++)
+                    {
+                        var c = pa.LoadoutTable[col];
+                        int offset = (int)(c.Items - PrecinctAssaultData.LoadoutRowsAddress) + pa.LoadoutSelection[col, player] * 6;
+                        // The 6-byte row record of func_8007D7CC: +2 is the weapon definition id the slot
+                        // fires (func_8006AAEC looks it up) and +4 is the text id func_8007D7CC:225 hands
+                        // to func_800788F0, the routine that draws the entry's name. The name therefore
+                        // comes from +4, never from the definition id.
+                        bool valid = offset >= 0 && offset + 6 <= PrecinctAssaultData.LoadoutRows.Length;
+                        var row = valid ? PrecinctAssaultData.LoadoutRows.AsSpan(offset, 6) : default;
+                        ushort nameId = valid
+                            ? System.Buffers.Binary.BinaryPrimitives.ReadUInt16LittleEndian(row.Slice(4))
+                            : (ushort)0;
+                        ushort weaponId = valid
+                            ? System.Buffers.Binary.BinaryPrimitives.ReadUInt16LittleEndian(row.Slice(2))
+                            : (ushort)0;
+                        // A row outside the retail table is corrupt menu state; it must still print
+                        // something honest rather than a name that was never in the archive.
+                        string name = valid
+                            ? label(nameId, $"id 0x{weaponId:X2}")
+                            : $"id 0x{weaponId:X2}";
+                        marker = players == 2 && selected == col + 1 ? "> " : "";
+                        entries.Add($"{prefix}{marker}{label(captions[col], "Weapon")}: {name}");
+                    }
                 }
-                return new MenuPanel(label(0x2710, "Weapons"), entries, Selected, "ARROWS: SELECT / CHANGE   ENTER: START   ESC: BACK");
+                return new MenuPanel(label(0x2710, "Weapons"), entries, players == 2 ? -1 : Selected,
+                    players == 2 ? "P1: ARROWS/ENTER   P2: WASD/H   ESC: BACK" : "ARROWS: SELECT / CHANGE   ENTER: START   ESC: BACK");
+            }
+            case MenuScreen.Results when Level?.MatchResult is MatchOutcome outcome:
+            {
+                // The retail results table, decoded from the disc's label and stat streams by
+                // gDrawResultsTextBlock (func_80027F80) with the live session words: one line per row
+                // that has a value on either player side. gGetPlayerResultsStat's player-block ids
+                // (values[], the walker/hover time words) are not ported, so those rows are omitted.
+                string[] entries = Level.ResultRows
+                    .Select(row => $"{row.Label}: {row.Player} - {row.Opponent}")
+                    .ToArray();
+                return new MenuPanel(outcome == MatchOutcome.Victory ? "Victory" : "Defeat",
+                    entries, -1, "ENTER / ESC: RETURN TO MENU")
+                {
+                    // func_80028164:114 writes the round text through gResultsRoundFormat (%02d,
+                    // D_8009F300) into the six-byte prefix of the solo centre header; the snapshot is
+                    // taken on the first draw, so reading the panel again reports the same round.
+                    Round = Level.ResultRound is int round ? $"Round {round:00}" : null,
+                };
             }
             default:
                 return null;
         }
     }
+
+    /// <summary>
+    /// One row of func_8007B460 (gDrawProfileSlotList.c:112-218) as the text panel prints it. Retail
+    /// draws, at the same place, the state marker at (0x97,0xA9), the row name at (0x97,0xB1), the
+    /// "%d" level badge at (e->unk1C, e->unk1E) and the bar sprite at (e->unk16, e->unk18). The two
+    /// markers and the badge are split-mode fields - :164-166 needs D_8009FA94 +0x5C == 1, :169-181
+    /// and :196-213 need +0x5C == 1 and +0x0C == 1 - while the bar of :215 is drawn for every row of
+    /// the window. Only the cursor row reaches the marker code: every other row leaves through
+    /// :184-187 with colour 0x80. A text row has no sprite position, so the port names the bar's
+    /// sprite id and spells the badge out; the free text roles come from the archive like every other
+    /// id here, with the draw's own id as the fallback.
+    /// </summary>
+    private static string SlotListRow(PrecinctAssaultFrontEnd pa, int i, MissionRecord rec,
+        Func<ushort, string, string> label)
+    {
+        byte state = pa.RecordState[rec.Index];
+        byte progress = pa.ListProgress;
+        ushort nameId = System.Buffers.Binary.BinaryPrimitives.ReadUInt16LittleEndian(rec.Raw.AsSpan(0x10));
+        // :140-148: the cursor row needs a zero descriptor byte of the drawing player and a non-zero
+        // edit depth; any other row is drawn from the plain path.
+        bool cursor = pa.GetMenuByte(pa.ActiveMenu + (uint)pa.ActivePlayer) == 0
+            && pa.MenuDepth[pa.ActivePlayer] != 0 && i == pa.SelectedMission;
+        bool twoPlayerLayout = pa.Session.Split == 1 && pa.Session.Players == 1;   // :169,196
+        string row = (i == pa.SelectedMission ? "> " : "") + label(nameId, rec.Name);
+        bool cleared = false;
+        if (cursor)
+        {
+            if (i < progress) cleared = true;                                      // :157-160
+            else if (i == 0 && pa.Session.Split == 1 && state != 0xA)              // :161-166
+                row += " " + label(0x5226, "id 0x5226");
+            if (twoPlayerLayout && state == 0xA) cleared = true;                   // :169-177
+            if (cleared) row += " " + label(0xc8a, "id 0xc8a");                    // :179-181
+        }
+        int bar = RecordHalfWord(rec, i < progress ? 0x12 : 0x14);                 // :190-194
+        if (twoPlayerLayout)
+        {
+            // :196-209: clamp(state + 1, 1, 0xA) rendered through the "%d" format D_8009F484.
+            int n = state + 1;
+            int level = n >= 1 ? (n < 0xB ? n : 0xA) : 1;
+            row += $" level {level}";
+            if (state == 0xA) bar = RecordHalfWord(rec, 0x12);                     // :210-212
+        }
+        return row + $" bar 0x{bar:x2}";                                           // :215
+    }
+
+    private static int RecordHalfWord(MissionRecord rec, int offset) =>
+        System.Buffers.Binary.BinaryPrimitives.ReadUInt16LittleEndian(rec.Raw.AsSpan(offset));
 
     public void HandleKeyRelease(uint key)
     {
@@ -379,11 +1068,34 @@ public sealed class MenuFlow
         return buttons;
     }
 
+    private PadButtons HeldPadButtons2()
+    {
+        PadButtons buttons = PadButtons.None;
+        foreach (uint key in _heldKeys) buttons |= SceneButton2(key);
+        return buttons;
+    }
+
     /// <summary>
     /// True for keys the level scene holds as pad buttons (arrows, Enter/Space/KP_Enter). Escape/Back and
     /// all other keys are not pad buttons; Escape leaves the scene.
     /// </summary>
-    internal static bool IsScenePadKey(uint key) => SceneButton(key) != PadButtons.None;
+    internal static bool IsScenePadKey(uint key) =>
+        SceneButton(key) != PadButtons.None || SceneButton2(key) != PadButtons.None;
+
+    /// <summary>True for keys that step back or quit (Escape/Back, Q) on menus and leave the level scene.</summary>
+    internal static bool IsLeaveKey(uint key) => key == KeyEscape || key == KeyQ;
+
+    /// <summary>The second player's pad buttons of a held key (see the P2 key constants).</summary>
+    private static PadButtons SceneButton2(uint key) => key switch
+    {
+        KeyW => PadButtons.Up,
+        KeyS => PadButtons.Down,
+        KeyA => PadButtons.Left,
+        KeyD => PadButtons.Right,
+        KeyG => PadButtons.L1,
+        KeyH => PadButtons.R1,
+        _ => PadButtons.None,
+    };
 
     private static PadButtons SceneButton(uint key) => key switch
     {
@@ -406,8 +1118,43 @@ public sealed class MenuFlow
         // bits. Q and E are free next to the movement keys.
         KeyQ => PadButtons.L2,
         KeyEKey => PadButtons.R2,
+        // gResetActorAndPlaceView (800573A4.c:238) binds chase-camera preset cycling to translated
+        // bit 0x40000 (PadButtons.Select via MechInput.cs:44,97,124).
+        KeyTab => PadButtons.Select,
+        KeyP => PadButtons.Start,
         _ => PadButtons.None,
     };
+
+    // func_8007BFCC gApplyControllerPreset state: D_8009FA98 (the confirmed preset index per
+    // port) and D_800AAC50 (the 14 button masks per port that func_80057864 builds the pad
+    // words from). Boot applies preset 0 to both ports (func_80076A2C), which is
+    // PadMapping.Default; a confirmed controller-setup selection (gHandleControllerSetupAction.c:50-55)
+    // or the saved settings (gApplySavedAudioSettings.c:48-49) replace one port's masks only.
+    private readonly int[] _controllerPresetIndex = new int[2];
+    private readonly PadMapping[] _controllerMapping = { PadMapping.Default, PadMapping.Default };
+
+    /// <summary>
+    /// func_8007BFCC gApplyControllerPreset(port, value): applies one confirmed preset to one
+    /// port. The port clamps to 0..1 and the preset to 0..3 (the @leaf 8007BFCC check in
+    /// tests/host/leaf_fewmore_a_harness.c:371-390 probes both boundaries); the clamped index
+    /// lands in the per-port preset block and only that port's 14 button masks are rewritten
+    /// from the preset tables, so the other port keeps its mapping and its index. Preset 0 is
+    /// the boot default and equals <see cref="PadMapping.Default"/>; the controller screen that
+    /// stages the selection is not part of this host path.
+    /// </summary>
+    public void ApplyControllerPreset(int port, int preset)
+    {
+        int p = port < 0 ? 0 : port > 1 ? 1 : port;
+        int v = preset < 0 ? 0 : preset > 3 ? 3 : preset;
+        _controllerPresetIndex[p] = v;
+        _controllerMapping[p] = PadMapping.Preset(v);
+    }
+
+    /// <summary>D_8009FA98[port]: the confirmed controller preset index of one port.</summary>
+    public int ControllerPresetIndex(int port) => _controllerPresetIndex[port];
+
+    /// <summary>D_800AAC50 + port * 56: the button mapping one port's pad word is built with.</summary>
+    public PadMapping ControllerMapping(int port) => _controllerMapping[port];
 
     /// <summary>Advances the running scene by elapsed seconds.</summary>
     public void Advance(double seconds) => Advance(seconds, PadButtons.None, AnalogPad.Digital);
@@ -416,7 +1163,8 @@ public sealed class MenuFlow
     /// Advances the running scene by elapsed seconds, merging external hardware pad buttons with
     /// the key-driven pad state and passing <paramref name="externalPad"/> into the PS1 input path.
     /// </summary>
-    public void Advance(double seconds, PadButtons externalButtons, AnalogPad externalPad)
+    public void Advance(double seconds, PadButtons externalButtons, AnalogPad externalPad,
+        PadButtons externalButtons2 = PadButtons.None, AnalogPad? externalPad2 = null)
     {
         if (Screen != MenuScreen.Scene || !double.IsFinite(seconds) || seconds <= 0) return;
         Preview?.Advance(seconds);
@@ -424,34 +1172,130 @@ public sealed class MenuFlow
 
         // func_8002703C caps each frame at 0x3C clock ticks; func_800588D4 carries the
         // remainder and passes one locomotion substep per eight ticks to func_800549F0.
-        _pendingWalkerTicks += Math.Min(seconds * RetailClock.TicksPerSecond, 0x3C);
+        PadButtons buttons = HeldPadButtons() | externalButtons;
+        bool startDown = (buttons & PadButtons.Start) != 0;
+        // gRunSessionFrame.c:186-211: opening the map and suspending the world are separate.
+        if (startDown && !_startWasDown && Globals.ScreenState == 4 && PlayerPanelIndex == -1)
+            _radarMapVisible = !_radarMapVisible;
+        _startWasDown = startDown;
+        bool mapActive = _radarMapVisible && Level.PlayerUnit?.Dead != true;
+        if (mapActive && (FrontEnd.Session.Split == 0 || OpenPanelCount != 0)) return;
+        // gUpdatePlayerFormAndMotion.c:172-175: an open map consumes the player's controls.
+        if (mapActive)
+        {
+            buttons = PadButtons.None;
+            externalPad = AnalogPad.Digital;
+        }
+
+        // func_8002703C (gStepGameplayFrameTime.c:93-95) caps one step at 0x3C ticks and loses the
+        // excess on a hitch; it never truncates a normal frame, because retail's delta is already a
+        // whole-tick difference of gGameClock. The host's dt is a wall-clock duration, so the
+        // fractional part is carried into the next frame instead of being dropped: truncating it
+        // every frame made the clock run slow at 144 Hz and stop entirely above 300 Hz.
+        _tickRemainder += seconds * RetailClock.TicksPerSecond;
+        int frameTicks = (int)_tickRemainder;
+        _tickRemainder -= frameTicks;
+        if (frameTicks > 0x3C) frameTicks = 0x3C;
+        _pendingWalkerTicks += frameTicks;
         // D_8009FAA4 (gFrameTime) is a monotonically growing s32 clock in retail (8002703C.c:15,71).
         // HUD consumers test bit 0x40 (8006BF44.c:79, 8006C080.c:72), bit 0x80 (80047F30.c:194,217,256;
         // 80047BE8.c:18,78-79 via u8 load >= 0x80), and bits 0x180 (8005A9C4.c:125), so do not truncate
         // the clock to 8 bits.
-        int frameTime = unchecked(Globals.FrameTime + (int)Math.Min(seconds * RetailClock.TicksPerSecond, 0x3C));
+        int frameTime = unchecked(Globals.FrameTime + frameTicks);
         Globals = Globals with { FrameTime = frameTime };
         int steps = (int)(_pendingWalkerTicks / 8);
-        if (steps == 0) return;
         _pendingWalkerTicks -= steps * 8;
-        PadButtons buttons = HeldPadButtons() | externalButtons;
-        MechInput.RefreshPadWords(_padWords, buttons, PadMapping.Default);
-        uint flags = MechInput.TranslatePadButtons(_padWords[0], players: 1, _padWords[1]);
+        // func_80057864 builds both pad words from the per-port mapping blocks D_800AAC50: port
+        // zero drives the gameplay word, port one keeps its own mapping for the second word the
+        // single-player translate OR-es in. The confirmed preset of each port (func_8007BFCC) is
+        // what the host polls with; boot preset 0 is PadMapping.Default.
+        var pad2 = externalPad2 ?? AnalogPad.Digital;
+        bool twoPlayers = Level.SecondPlayer is not null;
+        MechInput.RefreshPadWords(_padWords, buttons, _controllerMapping[0],
+            twoPlayers ? HeldPadButtons2() | externalButtons2 : PadButtons.None, _controllerMapping[1]);
+        int players = twoPlayers ? 2 : 1;
+        uint flags = MechInput.TranslatePadButtons(_padWords[0], players, _padWords[1]);
         // gWeaponSlotInput reads the translated word, not the raw buttons: pass the same one the
         // walker just received from func_800576A8.
         Level.HeldButtons = buttons;
         Level.HeldPadWord = flags;
-        Level.AdvanceWalker(steps, flags, externalPad);
-        // Message 6 of the Sky Captain with the same tick count the walker ran (800271A4.c:180).
-        Level.AdvanceSkyCaptain(steps * RetailClock.LocomotionTicks);
+        if (twoPlayers)
+        {
+            // gRunSessionFrame.c:184-187 decodes both controller words: P2's is the translated word
+            // of its own pad (port 1), which the split frame hands to the second player entity. The
+            // session frame steps both game records and draws both sub-screens (:216-231 has no
+            // +0x5C term, only the pause/map gate :207,211 and the pause sound :327 read it), so
+            // every two-player session drives this entry.
+            uint secondFlags = MechInput.TranslatePadButtons(_padWords[1], players, 0);
+            Level.AdvanceSplitFrame(frameTicks, steps, flags, externalPad, secondFlags, pad2);
+        }
+        else
+        {
+            // One solo frame with the retail phase order (800271A4.c:177-217): gFrameDelta stays the
+            // frame's own clock delta, the substeps only say how much locomotion the frame carries.
+            // The scene owns cull, message 6, map zones, deferred updates, spawners and the sweep.
+            Level.AdvanceSoloFrame(frameTicks, steps, flags, externalPad);
+        }
+        Camera = Camera with { PresetState = Level.ChaseCamera.State };
+        SecondCamera = SecondCamera with { PresetState = Level.SecondChaseCamera.State };
         if (Level.Weapons != null)
         {
             foreach (var ev in Level.Weapons.DrainSoundEvents())
                 WeaponSoundTriggered?.Invoke(ev);
         }
+        // One weapon state block per player entity (gWeaponSlotInput.c:60-64,
+        // gWeaponSlotUpdate.c:145): gRunEntityWorldTick steps D_8009FA58 in list order and each
+        // entity's own gWeaponSlotInput plays its cues inside that step (gWeaponSlotUpdate.c:181/:186,
+        // gWeaponFireDispatch.c:163), so player 1's cues of the frame come first and player 2's
+        // second - each already carrying its firing entity as the owner.
+        if (Level.SecondWeapons != null)
+        {
+            foreach (var ev in Level.SecondWeapons.DrainSoundEvents())
+                WeaponSoundTriggered?.Invoke(ev);
+        }
         if (Level.FormChanged)
-            WeaponSoundTriggered?.Invoke(new WeaponSoundEvent(WeaponSoundKind.OneShot, TransformSoundId, -1));
+            // func_800588D4 (gUpdatePlayerEntity.c:264) plays 0x15 with the transforming player
+            // object as the cue's owner; the split origin mix pans it by that entity's +0xC1 byte
+            // (gComputeSpatialSoundAttenuation.c:69-87).
+            WeaponSoundTriggered?.Invoke(new WeaponSoundEvent(WeaponSoundKind.OneShot, TransformSoundId, -1, Level.PlayerUnit));
+        if (Level.SecondFormChanged)
+            // The same cue for the second player entity: gRunEntityWorldTick steps every entry of
+            // D_8009FA58 in list order, so its own func_800588D4 calls func_80046C84(0x15, object)
+            // with P2's object (gUpdatePlayerEntity.c:264). P2's +0xC1 byte is 1, which pans the
+            // split origin mix hard right (gComputeSpatialSoundAttenuation.c:69-87).
+            WeaponSoundTriggered?.Invoke(new WeaponSoundEvent(WeaponSoundKind.OneShot, TransformSoundId, -1, Level.SecondPlayerUnit));
         LevelTicksAdvanced?.Invoke(steps * RetailClock.LocomotionTicks);
+        if (Level.MatchResult.HasValue)
+        {
+            _suppressedUntilRelease.UnionWith(_heldKeys);
+            ClearHeldKeys();
+            Screen = MenuScreen.Results;
+            MatchEnded?.Invoke();
+        }
+    }
+
+    /// <summary>
+    /// Advances one front-end frame by the elapsed seconds and raises
+    /// <see cref="FrontEndTicksAdvanced"/> with the frame's retail tick delta. Retail's interactive
+    /// screen loop (gRunInteractiveScreenLoop, func_80027EE4, gRunInteractiveScreenLoop.c:49-60) runs
+    /// gUpdateSoundVoiceAssignments (func_800462D0) every front-end frame before
+    /// gUpdateAndDrawFrontEndMenu, so menu voices age and their D_8009F744 priorities decay by the
+    /// frame delta (gUpdateSoundVoiceAssignments.c:153-173, :216-225). The delta is carried like
+    /// <see cref="Advance"/>'s frame clock and clamped by the mixer (0..0x12C); the scene's own frame
+    /// loop runs that update on the level mixer, so a frame of the scene is not a front-end frame.
+    /// The audio panel's own update callback (the +0x0C slot gSetupFrontEndMenus.c:213 installs,
+    /// gHandleMusicPreviewMenu) runs once per front-end frame as well, with no command bits: a row
+    /// change ends or restarts the preview voice on the next frame even without input.
+    /// </summary>
+    public void AdvanceFrontEnd(double seconds)
+    {
+        if (Screen == MenuScreen.Scene || !double.IsFinite(seconds) || seconds <= 0) return;
+        if (Screen == MenuScreen.Audio) HandleAudioPanelInput(0, 0);
+        _frontEndTickRemainder += seconds * RetailClock.TicksPerSecond;
+        int frameTicks = (int)_frontEndTickRemainder;
+        _frontEndTickRemainder -= frameTicks;
+        if (frameTicks <= 0) return;
+        FrontEndTicksAdvanced?.Invoke(frameTicks);
     }
 
     /// <summary>
@@ -471,39 +1315,74 @@ public sealed class MenuFlow
     /// </summary>
     public HudPlayerBlock Player { get; set; } = new() { Value64 = 2 };
 
-    private HudGameBlock BuildHud()
+    /// <summary>
+    /// The HUD game block of player slot <paramref name="side"/> (+0xC1). Retail runs
+    /// <c>gDrawInGameHud</c> once per view (<c>gRunSessionFrame.c:250-251,288-289</c>);
+    /// <see cref="RenderScene"/> paints slot 1 into the right sub-screen of a split frame.
+    /// The gauge animation word +0x64 is the state byte of that player's own gauge record, which
+    /// sits at <c>+0x54</c> of its control block with the state at <c>+0x10</c>
+    /// (<c>gDrawInGameHud.c:195,199</c> reads <c>player-&gt;value64</c> as the "low on health" flag).
+    /// </summary>
+    internal HudGameBlock BuildHud(int side = 0)
     {
         var walker = Level?.Walker;
-        int health = walker?.Health ?? 0;
-        int max = _maxHealth > 0 ? _maxHealth : Math.Max(health, 1);
+        var second = Level?.SecondPlayer;
+        var unit = side == 0 ? Level?.PlayerUnit : Level?.SecondPlayerUnit;
+        // The armour gauge reads the entity's +0x1C health word, the one the damage path subtracts
+        // (80058210.c:101-102); +0x1E is the fixed fall-damage scale MechWalker:886 multiplies.
+        int health = unit?.Health ?? 0;
+        int startHealth = side == 0 ? _maxHealth : _maxHealthSecond;
+        int max = startHealth > 0 ? startHealth : Math.Max(health, 1);
         // The gauge record scales its value onto 0..0x60: value * (0x600000 / divisor) >> 16. Feeding the
         // health and the reciprocal of max health reproduces the retail height, so the port uses the
         // same two words instead of inventing a third quantity.
         int reciprocal = max > 0 ? 0x600000 / max : 0;
 
-        var radar = Level is not null
-            ? new RadarReference(Level.MechWorld.X, Level.MechWorld.Z, unchecked((short)(walker?.Angle ?? 0)))
-            : (RadarReference?)null;
+        // object->unkB0 (8005A9C4.c:24,111) is the same 12-bit 0..0xFFF heading updated by
+        // gTickOnFootPhysics (800549F0.c:437,460-462) and gTickHoverPhysics (80053A74.c:281,297-299).
+        // func_8005A9C4 reads the drawing player's own entity.
+        RadarReference? radar = Level is null
+            ? null
+            : side == 0
+                ? new RadarReference(Level.MechWorld.X, Level.MechWorld.Z, unchecked((short)(walker?.Angle ?? 0)))
+                : second is { } body ? new RadarReference(body.X, body.Z, unchecked((short)body.Angle)) : null;
+
+        // Retail object->unkAC->unkC1 is a single s8 player-slot field assigned once at spawn
+        // (gInitPlayerUnit, 800579D4.c:190) and shared by analog stick/port reads (800538C8.c:56),
+        // weapon sound voice slots (80046CF0.c:76), surface/invulnerability checks (80053188.c:160-195,223),
+        // HUD layout/scoring (80047F30.c:207,210,214,229), and radar side origin selection
+        // (8005A9C4.c:109: side 1 -> 0x780000, otherwise 0x280000). walker.Port models that +0xC1 field.
+        int slot = (side == 0 ? walker?.Port : second?.Port) ?? Player.ValueC1;
 
         // func_8006C080 reads the three slot ids at +0x90 and their counters at +0x84/+0x8A straight
         // out of the player control block, so the bar shows the live loadout of the fire path.
-        var slots = Level?.Weapons?.Slots;
+        var slots = side == 0 ? Level?.Weapons?.Slots : Level?.Pickups?.Players.ElementAtOrDefault(1)?.Slots;
+        // object->unkAC->unk300 (8005A9C4.c:18): the type-35 marker entity attached to this player's
+        // info target, as the marker node func_8005A9C4 walks. Null until the marker's first
+        // message 6 attached it (and after its message 5), which leaves the radar without blips.
+        var radarMarkers = Level?.RadarMarkerNodeFor(slot);
+        var player = Player with
+        {
+            Value58 = health,
+            Value5C = reciprocal,
+            Value64 = side == 0
+                ? Level?.PlayerGaugeState ?? Player.Value64
+                : Level?.SecondPlayerGaugeState ?? Player.Value64,
+            ValueC1 = slot,
+            RadarMarkers = radarMarkers,
+        };
+        if (unit is not null)
+        {
+            var (index, ticks) = Level!.HudLabel(side);
+            player = player with { ValueA4 = index, ValueAe = ticks };
+        }
         if (slots is not null)
         {
-            return new HudGameBlock
+            player = player with
             {
-                Health = health,
-                MaxHealth = max,
-                Radar = radar,
-                Player = Player with
-                {
-                    Value58 = health,
-                    Value5C = reciprocal,
-                    Value84 = slots.Ammo.ToArray(),
-                    Value8A = slots.Reserve.ToArray(),
-                    Value90 = slots.SlotIds.Select(id => (int)id).ToArray(),
-                    ValueC1 = walker?.Port ?? Player.ValueC1,
-                },
+                Value84 = slots.Ammo.ToArray(),
+                Value8A = slots.Reserve.ToArray(),
+                Value90 = slots.SlotIds.Select(id => (int)id).ToArray(),
             };
         }
 
@@ -512,12 +1391,9 @@ public sealed class MenuFlow
             Health = health,
             MaxHealth = max,
             Radar = radar,
-            Player = Player with
-            {
-                Value58 = health,
-                Value5C = reciprocal,
-                ValueC1 = walker?.Port ?? Player.ValueC1,
-            },
+            Partner = Level?.HudPartner(side),
+            RadarFrame = Level?.BuildRadarFrame(slot, _radarMapVisible && unit?.Dead != true),
+            Player = player,
         };
     }
 
@@ -541,21 +1417,21 @@ public sealed class MenuFlow
         {
             if (!Profile)
             {
-                Level.Render(Camera);
-                InGameHud.Paint(Level.Rgb, BuildHud(), Level.ScoreSession(Session), Globals, Level.Vram);
+                RenderLevelViews();
+                PaintLevelHud();
                 FrameBlit.RgbToBgrx(Level.Rgb, LevelScene.Width, LevelScene.Height, bgrx, scale);
                 return;
             }
             long t = Stopwatch.GetTimestamp();
             long a = GC.GetAllocatedBytesForCurrentThread();
-            Level.Render(Camera);
+            RenderLevelViews();
             BytesLevel = GC.GetAllocatedBytesForCurrentThread() - a;
             MsLevel = Stopwatch.GetElapsedTime(t).TotalMilliseconds;
             Packets = Level.TilePackets;
             Cells = Level.VisibleCells;
             t = Stopwatch.GetTimestamp();
             a = GC.GetAllocatedBytesForCurrentThread();
-            InGameHud.Paint(Level.Rgb, BuildHud(), Level.ScoreSession(Session), Globals, Level.Vram);
+            PaintLevelHud();
             BytesHud = GC.GetAllocatedBytesForCurrentThread() - a;
             MsHud = Stopwatch.GetElapsedTime(t).TotalMilliseconds;
             t = Stopwatch.GetTimestamp();
@@ -567,10 +1443,77 @@ public sealed class MenuFlow
     }
 
     /// <summary>
-    /// Camera of the level view: the fixed orbit default of <see cref="LevelCamera"/>. Viewer camera,
-    /// not the retail chase camera func_800569EC; the orbit translates with the walker.
+    /// The view layout of the frame follows the player count, not the session word: gPlayerCount 2
+    /// runs <c>gRunSessionFrame</c> instead of <c>gRunSoloSessionFrame</c>
+    /// (<c>gRunGameFrameLoop.c:130-134</c>), and that frame runs both sub-screens unconditionally
+    /// (<c>gRunSessionFrame.c:236-313</c>): each one opens a 0xA0-wide draw area on the two-player
+    /// geometry of <c>gSetGeomOffsetAndH((gPlayerCount == 1) ? 0xA0 : 0x50, 0x78, 0x200)</c>
+    /// (<c>gRunScreenModule.c:80</c>, <c>gSubmitRenderFrame.c:251-290</c>) and
+    /// <c>gDrawInGameHud.c:210-211</c> draws the centre divider. <c>gGameSession-&gt;unk5C</c>
+    /// (<c>D_8009FA94</c> + 0x5C) is the game-mode word - 0 Crime War (<c>gSelectCrimeWar2P.c:54</c>),
+    /// 1 Precinct Assault (<c>gSelectPrecinctAssault1P.c:57</c>, <c>gSelectPrecinctAssault2P.c:52</c>)
+    /// and the value <c>gDrawInGameHud.c:213</c> tests for the score block - not a layout flag: the
+    /// session frame reads it only to freeze both players together while a map or a panel is open
+    /// (<c>gRunSessionFrame.c:207,211</c>) and to pick the pause sound's owner (<c>:327</c>).
+    /// </summary>
+    private bool SplitView => Level?.SecondPlayer is not null;
+
+    /// <summary>
+    /// The region passes of the frame: one view solo, or both sub-screens of the split frame
+    /// (gRunSessionFrame.c:236-313) from the same simulation frame.
+    /// </summary>
+    private void RenderLevelViews() => RenderLevelViews(Level!, Camera, SplitView ? SecondCamera : null);
+
+    /// <summary>Draws the captured views of one level, including both region passes when split.</summary>
+    internal static void RenderLevelViews(LevelScene level, LevelCamera first, LevelCamera? second)
+    {
+        if (second is not null) level.RenderSplit(first, second);
+        else level.Render(first);
+    }
+
+    /// <summary>
+    /// gDrawInGameHud and gEmitHudPanelSprite of each view: the solo HUD and face, or per sub-screen
+    /// the HUD of that player's slot and its half of the face through the sub-screen's draw offset
+    /// and area (gRunSessionFrame.c:251,274 for sub-screen 0, :289,307 for sub-screen 1).
+    /// </summary>
+    private void PaintLevelHud() => PaintLevelHud(Level!.Rgb);
+
+    /// <summary>
+    /// <see cref="PaintLevelHud()"/> into <paramref name="rgb"/> (320x240, 3 bytes per pixel) instead
+    /// of the level's own frame: the GPU front end draws the scene on the GL side and paints the
+    /// HUD into separate layers it lays over that frame.
+    /// </summary>
+    public void PaintLevelHud(byte[] rgb)
+    {
+        ArgumentNullException.ThrowIfNull(rgb);
+        var level = Level ?? throw new InvalidOperationException("No mission is running.");
+        if (level.SecondPlayer is null)
+        {
+            InGameHud.Paint(rgb, BuildHud(), level.ScoreSession(Session),
+                level.HudGlobals(Globals), level.Vram);
+            level.PaintPortraitPanel(rgb, 0);
+            return;
+        }
+        for (int side = 0; side < 2; side++)
+        {
+            InGameHud.Paint(rgb, BuildHud(side), level.ScoreSession(Session),
+                level.HudGlobals(Globals), level.Vram, HudViewport.For(side));
+            level.PaintPortraitPanel(rgb, side);
+        }
+    }
+
+    /// <summary>
+    /// Camera of the level view: orbit around the walker layered with the retail chase-camera
+    /// preset state (<c>info-&gt;state</c> 0..6, <c>src/game/800569EC.c:228-246</c>), synced from
+    /// <see cref="LevelScene.ChaseCamera"/> on every <see cref="Advance"/> call.
     /// </summary>
     public LevelCamera Camera { get; set; } = new LevelCamera();
+
+    /// <summary>
+    /// Camera of player 2's view in a split frame: the same orbit, with the preset state of
+    /// <see cref="LevelScene.SecondChaseCamera"/> synced on every <see cref="Advance"/> call.
+    /// </summary>
+    public LevelCamera SecondCamera { get; set; } = new LevelCamera();
 
     private static char KeyName(uint code) => code switch
     {

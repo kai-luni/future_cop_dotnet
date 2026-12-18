@@ -94,6 +94,8 @@ public sealed class BuildOrderSpawnerTests
         world.G.F78 = 0x14;
         world.G.F88 = 0;
         world.G.A0 = new[] { 1, 1, 1, 1 };
+        var session = new int[0x40];
+        world.G.BindSessionBank(session);   // todo 159: f74 is gGameSession[29]
         spawner.Reset(world.G);
 
         var self = new DroneStrategy.Self
@@ -109,6 +111,7 @@ public sealed class BuildOrderSpawnerTests
         Assert.True(fb0Delta >= world.G.S4C + 6,
             $"expected Mode-0 FB0 delta >= {world.G.S4C + 6}, got {fb0Delta}");
         Assert.Equal(12, fb0Delta);
+        Assert.Equal(fb0Delta, session[29]);
 
         int spawned = spawner.SyncFromEconomy(world.G, team: 2, (_, _) => 0x10000);
         Assert.Equal(fb0Delta, spawned);

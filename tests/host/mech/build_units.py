@@ -39,9 +39,12 @@ def main():
     config = json.loads((root / 'config/us/matching_units.json').read_text())
     executable = (root / 'baseroms/us/SLUS_007.39').read_bytes()
     by_source = {u['source']: u for u in config['units']}
+    # The decomp renamed its sources from <address>.c to function names; address lookups fall back
+    # to the gate's own address field.
+    by_address = {u['address'].lower(): u for u in config['units'] if u.get('address')}
     out.mkdir(parents=True, exist_ok=True)
     for addr in sys.argv[3:]:
-        unit = by_source.get('src/game/%s.c' % addr.upper())
+        unit = by_source.get('src/game/%s.c' % addr.upper()) or by_address.get('0x' + addr.lower())
         if unit is None:
             raise SystemExit('build_units: %s is not a matching unit' % addr)
         work = out / ('work_' + addr)

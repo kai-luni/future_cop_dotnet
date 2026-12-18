@@ -283,12 +283,56 @@ internal sealed class GlApi : IGpuApi
 
     public void TexParameteri(int target, int pname, int param) => glTexParameteri((uint)target, (uint)pname, param);
 
+    [DllImport(Lib, EntryPoint = "glTexSubImage2D")]
+    private static extern void glTexSubImage2D(uint target, int level, int xOffset, int yOffset, int width, int height,
+        uint format, uint type, IntPtr pixels);
+
+    [DllImport(Lib, EntryPoint = "glGenFramebuffers")]
+    private static extern void glGenFramebuffers(int count, out uint framebuffer);
+
+    [DllImport(Lib, EntryPoint = "glBindFramebuffer")]
+    private static extern void glBindFramebuffer(uint target, uint framebuffer);
+
+    [DllImport(Lib, EntryPoint = "glFramebufferTexture2D")]
+    private static extern void glFramebufferTexture2D(uint target, uint attachment, uint textureTarget, uint texture,
+        int level);
+
+    [DllImport(Lib, EntryPoint = "glCheckFramebufferStatus")]
+    private static extern uint glCheckFramebufferStatus(uint target);
+
+    [DllImport(Lib, EntryPoint = "glDeleteFramebuffers")]
+    private static extern void glDeleteFramebuffers(int count, in uint framebuffer);
+
+    public void TexSubImage2D(int target, int level, int xOffset, int yOffset, int width, int height,
+        int format, int type, IntPtr pixels) =>
+        glTexSubImage2D((uint)target, level, xOffset, yOffset, width, height, (uint)format, (uint)type, pixels);
+
+    public int GenFramebuffer()
+    {
+        glGenFramebuffers(1, out uint framebuffer);
+        return (int)framebuffer;
+    }
+
+    public void BindFramebuffer(int target, int framebuffer) => glBindFramebuffer((uint)target, (uint)framebuffer);
+
+    public void FramebufferTexture2D(int target, int attachment, int textureTarget, int texture, int level) =>
+        glFramebufferTexture2D((uint)target, (uint)attachment, (uint)textureTarget, (uint)texture, level);
+
+    public int CheckFramebufferStatus(int target) => (int)glCheckFramebufferStatus((uint)target);
+
+    public void DeleteFramebuffer(int framebuffer) => glDeleteFramebuffers(1, (uint)framebuffer);
+
+    public int GetInteger(int pname) => GlInt((uint)pname);
+
     internal void PixelStoreUnpackAlignment(int alignment) => glPixelStorei(GlEnums.UnpackAlignment, alignment);
 
     // ------------------------------------------------------------------ state and drawing
 
     [DllImport(Lib, EntryPoint = "glViewport")]
     private static extern void glViewport(int x, int y, int width, int height);
+
+    [DllImport(Lib, EntryPoint = "glScissor")]
+    private static extern void glScissor(int x, int y, int width, int height);
 
     [DllImport(Lib, EntryPoint = "glClear")]
     private static extern void glClear(uint mask);
@@ -309,6 +353,8 @@ internal sealed class GlApi : IGpuApi
     private static extern void glDrawArrays(uint mode, int first, int count);
 
     public void Viewport(int x, int y, int width, int height) => glViewport(x, y, width, height);
+
+    public void Scissor(int x, int y, int width, int height) => glScissor(x, y, width, height);
 
     public void Clear(int mask) => glClear((uint)mask);
 

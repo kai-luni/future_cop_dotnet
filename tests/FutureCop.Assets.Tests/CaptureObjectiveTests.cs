@@ -513,4 +513,118 @@ public class CaptureObjectiveTests
         if (target.RunsScriptOnCapture)
             Assert.Equal(new[] { (target.Id, target.Script, 12) }, fired);
     }
+
+    // ---- message-6 gUpdatePropTick & obj+0xA0 slot install/capture writes ---------------------
+
+    [Theory]
+    [InlineData(1, 2)]
+    [InlineData(2, 1)]
+    public void TryCaptureWritesAttackSlotFilterAtA6AndA8(int claimantTeam, int expectedOpposing)
+    {
+        // 8002D1A0.c:202-206 (asm 0x8002D40C..0x8002D440): self+0xA6/+0xA8 are slot+0x06/+0x08
+        // inside obj+0xA0, and self+0xDE/+0xDC are Mode/Kind.
+        var outpost = Outpost();
+        outpost.Slot.TargetClass06 = 4;
+        outpost.Slot.Value08 = 10;
+
+        int mode = outpost.TryCapture(new CaptureCandidate(12, 5, claimantTeam, 0, 0, 0, 0));
+
+        Assert.Equal(claimantTeam, mode);
+        Assert.Equal(4, outpost.StateA6);
+        Assert.Equal(4, outpost.StateDE);
+        Assert.Equal(expectedOpposing, outpost.OpposingTeam);
+        Assert.Equal(4, outpost.Slot.TargetClass06);
+        Assert.Equal(expectedOpposing, outpost.Slot.Value08);
+        Assert.Equal(4, outpost.Mode);
+        Assert.Equal(expectedOpposing, outpost.Kind);
+    }
+
+    [Fact]
+    public void Message6DispatchesVariantCommandsBeforeNullModelGuard()
+    {
+        // 8002CC30.c:170-171: gDispatchModelVariantCommands runs even when obj+0x28 is null,
+        // and the missing model then returns 0 without stepping the scheduler.
+        var world = new EntityWorld();
+        var outpost = Outpost();
+        outpost.CommandQueue = new EntityCommandQueue();
+        Assert.True(outpost.CommandQueue.TryEnqueue(0x2B, 7));
+        Assert.True(outpost.CommandQueue.TryEnqueue(0x2D, 0));
+
+        Assert.Equal(0, outpost.HandleMessage(LiveObjectRegistry.MessageFrameTick, world, 5));
+
+        Assert.Equal(1, outpost.Message6Count);
+        Assert.Equal(0, outpost.CommandQueue.Count);
+        Assert.Equal(3, outpost.Mode);          // 0x2B - 0x28
+        Assert.Equal(7, outpost.Kind);
+        Assert.Equal(4, outpost.PropFlags & 4); // 0x2D with arg 0 sets flag 4
+    }
+
+    [ConftFact]
+    public void ConftOutpost_FromRecord_InstallsSlotAndExecutesMessage6PropTick()
+    {
+        string path = LevelSceneRetirementTests.FindMission()!;
+        byte[] bytes = File.ReadAllBytes(path);
+        var mis = new MisFile(path);
+        var records = MissionEntities.Load(mis);
+        var r113 = records.Single(r => r.Id == 113 && r.Type == CaptureObjective.EntityType);
+
+        var outpost = CaptureObjective.FromRecord(r113, y: 0);
+        // 8002C584.c:357-379 for tACT +0x40 = 0x07, speed 2457, range 0x1800, mode 4, kind 1.
+        Assert.Equal(0x19, outpost.PropFlags);
+        Assert.Equal(11, outpost.Speed);
+        Assert.Equal(0x1800, outpost.Range);
+        Assert.Equal(4, outpost.Mode);
+        Assert.Equal(1, outpost.Kind);
+        Assert.Equal(50, outpost.Group);
+        Assert.Equal(0x0800, outpost.Yaw);
+
+        var table = AttackDefinitionLoader.LoadFromMission(bytes);
+        var env = new EnemyWorld(0, 100) { Table = table, Random = () => 0u };
+        env.TransformPartVertex = (_, actor) => (actor.PositionX, actor.PositionY, actor.PositionZ);
+        env.OnTraceMapRay = (_, _, _) => 0;
+        env.OnPlaySound = (_, _, _, _) => { };
+        int shots = 0;
+        env.OnSpawnDirectShot = _ => { shots++; return 1; };
+
+        var scene = new LevelScene(path);
+        var model = scene.ModelById(r113.Model(0));
+        var childModel = scene.ModelById(r113.Model(1));
+        var entityWorld = new EntityWorld();
+        entityWorld.SpawnObjective(outpost, targetable: true);
+        outpost.ArmAttack(env, model, childModel);
+
+        // 8002C584.c:393 -> 80060668.c: neutral outpost keeps class 4 / value 10.
+        Assert.True(outpost.IsAttackArmed);
+        Assert.Equal(3, outpost.Slot.Definition!.Key);
+        Assert.Equal(4, outpost.Slot.TargetClass06);
+        Assert.Equal(10, outpost.Slot.Value08);
+        Assert.Equal(601, (int)outpost.Slot.RetryReload14);
+
+        var enemy = env.NewOwner();
+        enemy.Team14 = 2;
+        enemy.Type18 = 2;
+        (enemy.PositionX, enemy.PositionY, enemy.PositionZ) = (outpost.X + 0x8000, outpost.Y, outpost.Z);
+        (enemy.Vec5CX, enemy.Vec5CY, enemy.Vec5CZ) = (enemy.PositionX, enemy.PositionY, enemy.PositionZ);
+        env.DefaultLineOfSightProbe = (_, _) => true;
+        outpost.AttackOwner!.LineOfSightProbe = (_, _) => true;
+
+        // While neutral, message 6 runs gUpdatePropTick -> gStepAttackScheduler and stays inert.
+        for (int i = 0; i < 140; i++)
+            Assert.Equal(0, outpost.HandleMessage(LiveObjectRegistry.MessageFrameTick, entityWorld, 5));
+        Assert.Equal(0, shots);
+        Assert.Null(outpost.Slot.Target18);
+        Assert.Equal(0x0800, outpost.Yaw);
+
+        // Capture for team 1 writes obj+0xA6=4, obj+0xA8=2; message 6 then acquires, turns, and fires.
+        Assert.Equal(1, outpost.TryCapture(new CaptureCandidate(12, 1, 1, outpost.X, outpost.Y, outpost.Z, 0)));
+        Assert.Equal(2, outpost.Slot.Value08);
+        for (int i = 0; i < 200; i++)
+        {
+            outpost.HandleMessage(LiveObjectRegistry.MessageFrameTick, entityWorld, 5);
+            if (shots > 0) break;
+        }
+        Assert.Same(enemy, outpost.Slot.Target18);
+        Assert.NotEqual(0x0800, outpost.Yaw);
+        Assert.True(shots > 0);
+    }
 }

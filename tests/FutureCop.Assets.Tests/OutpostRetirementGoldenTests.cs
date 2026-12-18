@@ -71,10 +71,10 @@ public sealed class OutpostRetirementGoldenTests
         var world = new EntityWorld
         {
             HasSlotDescriptor = s => desc && s == slot,
-            OnRetireFootprint = (_, owner, mask) =>
+            OnRetireFootprint = (_, record, mask) =>
             {
                 footprints++;
-                if (owner is not null) owners++;
+                if (record is not null) owners++;
                 footMask = mask;
             },
             OnRefreshSlotSpawns = (_, _) => refreshes++,

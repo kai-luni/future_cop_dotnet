@@ -132,6 +132,7 @@ internal static class BitmapPanel
         }
 
         DrawCentered(rgb, panel.Heading, 50, 0x73, 0xc5, 0xff);
+        DrawCentered(rgb, panel.Round, 68, 0xff, 0xff, 0xff);
         for (int i = 0; i < panel.Entries.Count; i++)
         {
             bool selected = i == panel.Selected;
