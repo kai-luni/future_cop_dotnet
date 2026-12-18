@@ -4,30 +4,28 @@ During the Precinct Assault playtest, turret fire appeared not to damage Sky Cap
 
 ## Status
 
-PARTIAL (`task/1215-182`, `task/1218-182`, `task/1219-182`) — the membership divergence is fixed and #183 (d38c232
-aim, 7726333 contact, b239997 player pair) matched the original on its sampled CONFT record-26
-trajectory. The later primary-random trajectory that moved the tested contact to frame 100 was
-replayed against unchanged PS1 units by todo 260 (`ALL_CASES_PASS`: frame 99 coarse with part mask 0,
-frame 100 mask `0x80004000`, 750 → 650). The playtest occurrence is unidentified.
+PARTIAL (re-verified at base `b4207f1a9496e15ad40f157aca92b670111e00ef`; prior work on `task/1215-182`, `task/1218-182`, `task/1219-182`) — the candidate-membership fix, aim-centre fix, part-pair gate, committed-frame bounds, and Sky Captain `+0x120` animation track are all present and passing across the six named test classes at `b4207f1a`. The live PR #55 playtest occurrence remains unidentified, and no new QEMU original-side run or full-suite run was executed in this re-verification.
 
-- Delivered slice (candidate membership, `b2f46ec`): retail offers the Sky Captain drone (a normal
-  D_800A8F90 member) to every projectile pair, but the port's enemy-shot contact pass never saw it,
-  so no turret bolt could change its health. `LevelEnemyFire.DeliverContacts` now also walks
-  `EntityWorld.ExtraRadialRecipients`. Damage rules are unchanged.
-- Delivered by #183 (`task/eight-1208-183`; d38c232 aim, 7726333 contact, b239997 player pair;
-  todo file closed in package 1214): the turret aims at the drone's `obj+0x5C` pair centre and the
-  enemy-shot contact pass runs the part test with the bolt model's box after the coarse gate. On
-  the unadjusted trajectory the port's first contact (frame 176) now equals the first frame the
-  original pair code accepts; the original rejects frame 175 (coarse pass, part mask 0) as the
-  port now does.
-- Delivered by `task/1218-182`: `CollisionCoord.FromModel` binds radius, height and width from the
-  committed frame record instead of always the first one (gSetModelFrame.c:70-76), the drone
-  frame-record and attack-world bullets are settled as measured data negatives, and a new open gap
-  (JOKE.MIS drone animation) was found and recorded.
-- Delivered by `task/1219-182`: the Sky Captain's `+0x120` animation track is installed behind the
-  gInitHoverEnemy.c:279-281 gate and advanced by the ordinary flyer tick, and the drone's stored
-  `obj+0x28` bounds follow the committed frame; JOKE.MIS record 164 (model 63) is the only shipped
-  Captain that animates. See "Sky Captain animation track" below.
+- **Delivered at `b4207f1a`:**
+  - Candidate membership (`b2f46ec`): `LevelEnemyFire.DeliverContacts` (`src/FutureCop.View/LevelEnemyFire.cs:522-582`) iterates `active.Concat(world.ExtraRadialRecipients)` (`:551`).
+  - Aim centre and part-pair gate (#183: `d38c232` aim, `7726333` contact, `b239997` player pair): `SkyCaptainTarget.PairCoord` (`src/FutureCop.View/LevelSceneSkyCaptain.cs:1175-1191`) supplies the transformed `obj+0x5C` pair centre, and `DeliverContacts` runs `EntityPairCollision.ReachesPartTest` and `EntityPairCollision.PartHitMask` (`LevelEnemyFire.cs:536-538,563-564`). On the post-todo-246 primary-random trajectory, `TurretSkyCaptainDamageTests` pins coarse-gate-only frame `99` (part mask `0`) and first contact at frame `100` (`750 → 650`), matching the recorded todo-260 QEMU replay cited in `TurretSkyCaptainDamageTests.cs:85-98`.
+  - Committed-frame bounds (`task/1218-182`): `CollisionCoord.FromModel` (`src/FutureCop.Game/EntityLifecycle.cs:22-38`) binds radius, height, and width from the committed frame record via `FromFrameBounds` (`:50-58`, matching `gSetModelFrame.c:70-76`).
+  - Sky Captain `+0x120` animation track (`task/1219-182`): `SkyCaptainSystem.CompleteSpawn` (`src/FutureCop.View/LevelSceneSkyCaptain.cs:479-485`) installs `UnitAnimation` behind `ModelSource?.Invoke(ModelId)` having `AnimationClips.Count > 0` (`gInitHoverEnemy.c:273-275`), `AdvanceAnimation` (`:1115-1120`) updates `o.F12C`, and `SkyCaptainTarget.RefreshCoord` (`:1211-1221`) updates `Coord` from the committed frame record. Only `PA/JOKE.MIS` record 164 (model 63) carries an AnmD clip table among the five PA Captains.
+- **Re-measured filtered test runs at `b4207f1a`** (`dotnet build tests/FutureCop.Assets.Tests/FutureCop.Assets.Tests.csproj -m:1`, then `dotnet test --no-build -m:1 --filter FullyQualifiedName~<Class>` with `FC_REQUIRE_RETAIL=1`, `FC_RETAIL_DISC=$PWD/build/disc/files`, `FUTURECOP_SLUS=$PWD/build/disc/files/SLUS_007.39`):
+  - `TurretFireDeliveryTests`: exit `0` — Failed: `0`, Passed: `1`, Skipped: `0` (Total: `1`)
+  - `TurretTargetingTests`: exit `0` — Failed: `0`, Passed: `6`, Skipped: `0` (Total: `6`)
+  - `TurretSkyCaptainDamageTests`: exit `0` — Failed: `0`, Passed: `4`, Skipped: `0` (Total: `4`)
+  - `LevelSceneRetirementTests`: exit `0` — Failed: `0`, Passed: `5`, Skipped: `0` (Total: `5`)
+  - `TurretSkyCaptainFrameRecordTests`: exit `0` — Failed: `0`, Passed: `5`, Skipped: `0` (Total: `5`)
+  - `SkyCaptainAnimationTrackTests`: exit `0` — Failed: `0`, Passed: `3`, Skipped: `0` (Total: `3`)
+- **Mutation witness at `b4207f1a`** (quoted arm 1 on `src/FutureCop.View/LevelSceneSkyCaptain.cs:479`):
+  - Pre-mutation SHA-256: `52ea6e762a6823731390a8a931d065a7edba4424aa0f7e613946e0ba1cc02d0c`.
+  - Temporary mutation: changed `if (ModelSource?.Invoke(ModelId) is { } model && model.AnimationClips.Count > 0)` to `if (false && ModelSource?.Invoke(ModelId) is { } model && model.AnimationClips.Count > 0)` (mutated SHA-256: `180e93c077c28567c0e90123c1a2f6bd71768380dd2b0d0d77eebb14d059e60f`), rebuilt with `dotnet build ... -m:1 --no-incremental --no-restore`, ran `SkyCaptainAnimationTrackTests`: exit `1` — Failed: `2` (`JokeCaptainFrameAndBoundsFollowTheAdvancingTrack`, `CaptainInstallsTheClipTrackOnlyWhereTheModelCarriesOne`), Passed: `1` (`ConftCaptainInstallsNoTrackAndKeepsTheFirstRecord`), Skipped: `0`.
+  - Restored byte-identically with `git checkout -- src/FutureCop.View/LevelSceneSkyCaptain.cs` (post-restore SHA-256: `52ea6e762a6823731390a8a931d065a7edba4424aa0f7e613946e0ba1cc02d0c`), touched file, rebuilt with `--no-incremental --no-restore`, re-ran `SkyCaptainAnimationTrackTests`: exit `0` — Failed: `0`, Passed: `3`, Skipped: `0`.
+- **Surviving and re-pinned citations at `b4207f1a`** (earlier sections below preserve historical line numbers; current positions):
+  - Surviving C#: `LevelEnemyFire.cs:506-582` (`DeliverContacts` `:522-582`, `ExtraRadialRecipients` `:551`); `EntityLifecycle.cs:22-58`; `EnemyWeaponFire.cs:62,77,176,188,229` (tail `:252-269`, shifted from `:250-267`); `CactLinkedPropLoader.cs:54,103`; `CactType11Entity.cs:53,141`; `TurretTargetingTests.cs:85`; `TurretFireDeliveryTests.cs:40,94-120`; `TurretSkyCaptainDamageTests.cs:85-98,101-156` (grounded-corpse test assertions moved from `:145-148` to `:259-262`); `TurretSkyCaptainFrameRecordTests.cs:42-221`; `SkyCaptainAnimationTrackTests.cs:37-153`.
+  - Re-pinned C# (shifted in earlier sections): `LevelScene.cs:398,576` → `LevelScene.cs:669-670` (`ExtraHitTargets`) and `:772-773` (`ExtraRadialRecipients`); `LevelScene.cs:3396-3408` → `LevelScene.cs:3582-3589`; `LevelSceneSkyCaptain.cs:1103-1126` → `:479-485` (`CompleteSpawn` anim gate), `:1115-1120` (`AdvanceAnimation`), `:1175-1191` (`PairCoord`), `:1211-1221` (`RefreshCoord`); `CsacUnitSpawner.cs:288-292` → `:301-310`; `CsacUnitSpawner.cs:911` → `:1008`; `ResupplyActorEntity.cs:330` → `:382`.
+  - Re-pinned PS1 C: `gInitHoverEnemy.c:279-281` cited in older sections is stale (`gInitHoverEnemy.c` has 278 lines; the `obj->unk28->unk10 != 0` `gSetAnimClipTable` gate is at `gInitHoverEnemy.c:273-275`). `gUpdateHoverEnemy.c:381-384` is `:382-384`. `gSetModelFrame.c:70-76`, `gUpdateHoverEnemy.c:162-165`, `gAdvanceAnimTrack.c:110-112`, `gFindTargetEntity.c:156-158`, `gCheckTargetRangeAndCone.c:76-83`, `gProcessCellCollisionPairs.c:48-52`, `gTestEntityPairCollision.c:91-100`, `gHandleDirectShotProjectile.c:127-157`, and `gApplyEntityBaseDamage.c:87-103` match.
 
 ## Evidence
 
@@ -374,33 +372,11 @@ Closes the JOKE.MIS drone animation item of the previous round.
 
 ## Open
 
-- Carried from #183 (closed in package 1214): the player pair of the enemy-shot contact pass is
-  closed by b239997, with limits of its evidence: the walker's basis, position and frame fed to
-  the retail chain are the port's (no original run of the scenario exists), the pair is entered
-  directly at `func_800623FC` (the grid sweep `gSweepCollisionGridPairs` and the player's own
-  message-11 handler are outside the probe), and the six spawn-frame fixtures have no in-flight
-  sample.
-- **Frame-record radius/height/width of other model instances:** the port now takes the three words
-  from the committed frame, and the sampled CONFT pair-path instances (drone model 56, type-11 model
-  28, Csac units) are measured negatives. What stays unverified is the part-major indexing itself:
-  `CollisionCoord` reads part 0 only, matches retail while the committed frame is inside part 0's
-  range (every shipped clip satisfies that, 0 clip frames past the part stride in the census), and
-  the part test's per-part boxes are covered by `ModelPartCollision`, not by this todo.
-- A pure geometric miss could not be arranged through the production path; retail's miss (case C),
-  owner gate (D), `+0x24` `0x80` guard (E), and part miss (F) are covered by the original-side
-  probe only.
-- The QEMU probe artifacts (`obj/todo182-qemu*`, `obj/todo260-qemu`) are git-ignored and are not
-  preserved in this worktree; the QEMU toolchain is present (`qemu-mipsel`, `.toolchain/gcc-2.7.2-cdk`,
-  `maspsx.py`, `fix_align.py`), but no new original-side run was made this round. The frame-99/100
-  agreement rests on the merged todo-260 run quoted in `TurretSkyCaptainDamageTests.cs:88-98`.
-- The exact playtest occurrence (map, turret, moment) remains unidentified; record 26 on CONFT is
-  the candidate named in this todo, not Kai's unrecorded live playtest. Close this todo only with
-  Kai's decision on the playtest.
-- Classification of the bullets above: the #183 player-pair bullet and the QEMU-artifact bullet are
-  limits of the available evidence (no original-side run of the port's own trajectory exists, and this
-  round made no new original-side run), not port gaps; the part-major indexing bullet is the same kind
-  of limit - `CollisionCoord` reads part 0 and every shipped clip keeps `frames[frame]` inside part 0's
-  range (0 clip frames past the part stride in the census), so the port matches retail wherever it is
-  exercised; the geometric-miss/owner-gate/invulnerable-guard/part-miss bullet is a scope limit of the
-  production path (no shipped scene arranges those cases), covered on the original side only.
+- **Unidentified live playtest occurrence:** the PR #55 (`d980510f`) symptom's build, map, turret type/location, shot path, and before/after health were never recorded; CONFT record 26 is only the candidate studied here, and no playtest or visual check was run at `b4207f1a`. Close this todo only on Kai's decision about the playtest report.
+- **Unverified / not re-run at `b4207f1a`:**
+  - **Original-side QEMU replays:** `obj/todo182-qemu*` and `obj/todo260-qemu` are git-ignored and absent from this worktree. Although `qemu-mipsel` and `.toolchain/gcc-2.7.2-cdk` are present on disk, no new QEMU build or run was performed at `b4207f1a`; the frame-99/100 original-side match rests on the recorded todo-260 result cited in `TurretSkyCaptainDamageTests.cs:85-98`.
+  - **Full test suites and un-named test classes:** only the six filtered test classes listed in Status (`24` tests total) were run at `b4207f1a`. The full `FutureCop.Assets.Tests` suite, `FutureCop.Gpu.Tests`, and separate classes such as `EnemyWeaponRayMuzzleTests` (`CaptainType12_UsesMuzzleVerdictForTargetMessage`) were not run in this re-verification; older full-suite counts (`5230`, `5247`, `144`) in earlier sections are historical.
+  - **Player-pair evidence limits (carried from #183, closed in package 1214):** the player pair of `DeliverContacts` (`b239997`) has no original-side QEMU run of its trajectory (the walker's basis, position, and frame fed to the retail chain were port values), the probe entered directly at `func_800623FC` (leaving the grid sweep and the player's own message-11 handler outside the probe), and the six spawn-frame fixtures have no in-flight sample.
+  - **Production-path rejection cases:** a pure geometric miss (`case C`), owner gate (`case D`), and `+0x24` `0x80` ignore-hits guard (`case E`) are not arranged through the production turret-to-drone `AdvanceSoloFrame` path in `TurretSkyCaptainDamageTests` and rest on the historical original-side probe or unit-level coverage. (The between-parts coarse-pass rejection `case F` is covered in `.NET` by `OwnTurretShotThatPassesTheCoarseGateBetweenTheDronePartsDoesNotDamageIt` and the `CoarseOnlyFrame = 99` check.)
+  - **Part-major indexing in `CollisionCoord`:** `CollisionCoord.FromModel` / `FromFrameBounds` (`EntityLifecycle.cs:22-58`) reads part 0 only. The earlier census reported 0 shipped AnmD clip frames past part 0's stride (so part-0 indexing matches retail wherever clips are exercised), and per-part collision boxes are handled separately by `ModelPartCollision` (`src/FutureCop.Game/ModelPartCollision.cs`), not by this todo.
 
