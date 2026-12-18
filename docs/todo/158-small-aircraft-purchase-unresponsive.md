@@ -168,25 +168,48 @@ builds with 0 warnings and 0 errors.
 
 ## Status
 
-Open. The press path and the raw-offset-0 script are delivered and green; the two follow-ups the
-first delivery left in `## Open` are now closed as follows, and only the running-window playtest is
-still missing.
+Open. Re-verified at base `b4207f1a9496e15ad40f157aca92b670111e00ef` (branch `task/1218-158v`):
+the delivery is intact and green and the mutation witness reproduces; only the running-window
+playtest is still missing.
 
-- **Loader record loop — closed, no behaviour change needed.** The port's out-of-pool guard never
-  fires on the shipped data, so `break` and `continue` install the same pads; the census below and
-  the mutation arms prove it. The guard stays as the port's protection against a corrupt mission
-  (retail has none: it stores a wild `node->script` pointer). See `## Implementation`.
-- **`ResetMapZoneScript` — removed.** No production caller, no test caller, no C counterpart
-  (`gLoadMapZone` writes `node->script` once at load, `gLoadMapZone.c:115`, and nothing rewrites it).
-  `SetMapZoneScript` stays; it is the fixture seam `MapZoneReleaseTests` uses, and no test called
-  `ResetMapZoneScript`, so nothing had to be migrated.
+- **Delivery confirmed at this base.** `PurchasePad.NoScript = -1` sits at `PurchasePadSystem.cs:82`
+  (citation exact). Two citations drifted +2 because `c95b53c` (an unrelated RPNS commit) touched
+  the file after the delivery: the out-of-pool guard `(uint)s0 >= (uint)pool.Length` is now at
+  `PurchasePadSystem.cs:745` (Implementation cites `:743`) and the `FireMapZone` test
+  `pad.Script0Offset < 0` is now at `PurchasePadSystem.cs:1170` (cited `:1168`); both code sites
+  are otherwise unchanged. `ResetMapZoneScript` has no definition or caller anywhere in `src/` or
+  `tests/` (grep clean), `SetMapZoneScript` remains the `MapZoneReleaseTests` fixture seam, and all
+  five named test classes with every named test method exist at this head. The loader-loop closure
+  stands as recorded (guard present at `:745`); the 15-mission census was not re-run in this task.
+- **Filtered evidence re-measured at this base** (`PATH` with `$HOME/.dotnet`, `FC_REQUIRE_RETAIL=1`,
+  `FC_RETAIL_DISC` and `FUTURECOP_SLUS` pointed at `build/disc/files`; `dotnet build -m:1` then
+  `dotnet test --no-build -m:1 --filter FullyQualifiedName~<class>` on
+  `tests/FutureCop.Assets.Tests/FutureCop.Assets.Tests.csproj`): `PurchasePathTests` 44 passed /
+  0 failed / 0 skipped; `LevelSceneGapTests` 7 / 0 / 0; `LevelSceneMapZoneTargetTests` 28 / 0 / 0;
+  `MapZoneReleaseTests` 7 / 0 / 0; `PurchasePadInputEdgeTests` 3 / 0 / 0. Every run exited 0.
+- **Mutation witness reproduced.** The arm the Implementation quotes - the `FireMapZone` production
+  expression restored to `== 0` at `PurchasePadSystem.cs:1170`, everything else unchanged - was
+  applied, the test project rebuilt with `--no-incremental`, and all five filtered classes rerun:
+  `PurchasePathTests` 2 failed / 42 passed (the two tests the Implementation table names),
+  `LevelSceneGapTests` 2 / 5 (both `OneShotMapZoneFiresOnceAndStayZoneKeepsFiring` cases),
+  `LevelSceneMapZoneTargetTests` 1 / 27 (`ZoneRawOffsetZeroRunsTheHelipadScriptAndAnEmptyBankRefuses`,
+  sfx expected 73 actual 0, matching the quoted RED arm), `MapZoneReleaseTests` 3 / 4 (its fixtures
+  author scriptless pads through the `NoScript` sentinel, so the `== 0` arm breaks them too) and
+  `PurchasePadInputEdgeTests` 1 / 2 (`MapZoneHelipadDebitsAndLaunchesOnTheOwnPressEdgeOnly`,
+  `Accepted` expected True actual False). 9 failed in total, every run exited 1. The file was then
+  restored with `git checkout`: sha256 before
+  `1292e9d6b17e6c620a6518f54c10396a40712805162ea07b074b093c1a5df902`, after
+  `1292e9d6b17e6c620a6518f54c10396a40712805162ea07b074b093c1a5df902` (identical); after `touch`
+  and a `--no-incremental` rebuild all five classes returned to the green counts above, exit 0.
+  The `0fad3079...` sha256 quoted in the Implementation section is the file's hash at the delivery
+  commit `09374dd`; at this base the file hashes `1292e9d6...` because `c95b53c` changed it, so the
+  older quote predates that commit rather than being contradicted by it.
 - **Still unverified: the running-window playtest.** No visual confirmation of the launched small
-  aircraft in the normal game was performed in either delivery; the regressions cover input, debit,
-  `SessionHelisP1` and the drained Csac 34 unit only.
+  aircraft in the normal game was performed in the deliveries or in this re-verification; the
+  regressions cover input, debit, `SessionHelisP1` and the drained Csac 34 unit only.
 
 ## Open
 
-- No running-window playtest was performed in this task: the acceptance line that asks for a visual
-  confirmation of the launched aircraft in the normal game is **unverified** here (the regression
-  covers input, debit, `SessionHelisP1` and the drained Csac 34 unit).
-
+- No running-window playtest was performed in this task or this re-verification: the acceptance line
+  that asks for a visual confirmation of the launched aircraft in the normal game is **unverified**
+  here (the regression covers input, debit, `SessionHelisP1` and the drained Csac 34 unit).
