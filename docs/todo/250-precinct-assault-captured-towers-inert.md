@@ -93,37 +93,58 @@ them except the two angles, so one family and one symptom.
 
 ## Status
 
-Implemented and proven on branch `task/1216-250`.
+Re-verified at base `b4207f1a9496e15ad40f157aca92b670111e00ef` (branch `task/1218-250v`; docs-only
+re-verification, no src/ or tests/ change).
 
-- **Bullet 1 — met.** Family, record ids, models and C functions are named in `## Implementation`
-  (capture `8002D1A0`, spawn `8002C584` + `8002DC94`, draw `8002ACB4`, tick `8002CC30`, attack
-  `80060668`/`80060238`/`800600E8`/`8004E80C`).
-- **Bullet 2 — met.** The look deviation is fixed with
-  `OutpostPlacementTests.ConftOutpost_DrawsThePlatformOnTheChildPartVertex_UnderTheAuthoredYaws`,
-  which drives the production `LevelScene.Render` stream and compares against the independent C
-  transcription `LinkedTurretTrackingTests.Ps1` (gBuildRotationMatrix, func_80010750/80010234): the
-  platform is emitted at the shaft's part-0 vertex under the `+0x38` heading, the shaft at the record
-  position under `+0x46`, and the pre-250 flat placement is absent. Reverting the `LevelScene` hunk
-  turns it RED at the first platform-triangle assertion (and `EntityUvOffsetTests.ConftOutpostCapture_...`,
-  which now derives the same two matrices, from 11/11 to 10/11); restoring it returns both to green.
-  The turning and firing halves are the retail-inert outcome above, with the shipped census in
+- **Delivery present at this base.** `CaptureObjective.SpawnPoses`
+  (src/FutureCop.Game/CaptureObjective.cs:435) and the two-pose outpost draw block
+  (src/FutureCop.View/LevelScene.cs:4917-4943) are in the tree, and all seven test classes named
+  above exist in `tests/FutureCop.Assets.Tests/`.
+- **Bullet 1 — met, citations re-checked.** Family, record ids, models and C functions are named in
+  `## Implementation`. The C citations were spot-checked against the unchanged evidence repo and
+  survive: `8002D1A0` = gTryCaptureObjective.c:197-212, `8002C584` = gInitObjectFromDef.c:364-369,
+  385-386, 393, `8002DC94` = gInitType11Entity.c:139-148, 170-180, `8002D664` =
+  gHandleLinkedPropEntity.c:139-140, gUpdatePropTick.c:183-186, 192, `80060238` =
+  gStepAttackScheduler.c:169-176, gFindTargetEntity.c:130. Three port-side line citations went stale
+  as the sources grew and are re-pinned here (the sections above keep their original text):
+  `CaptureObjective.cs:316-358` (TryCapture) → now `CaptureObjective.cs:538-596`;
+  `CaptureObjective.cs:250-255` (ChildPart mode-0x24 branch) → now `FromRecord` at
+  `CaptureObjective.cs:348-357`, construction at :329; `LevelScene.cs:698` (capture-point
+  `LevelGround.Height`) → now `LevelScene.cs:791` in `EnableObjectives` (second call at :1113). The
+  historical citation "pre-250 draw block at `LevelScene.cs:4324-4345` of the base commit" was
+  checked against `88d8dd8^` and is accurate as history; the fixed block now lives at
+  `LevelScene.cs:4917-4943`.
+- **Bullet 2 — re-proven at this base by mutation witness.** Reverting the `LevelScene` outpost draw
+  hunk to the pre-250 flat placement (both halves at the record origin, unrotated) and rebuilding
+  with `--no-incremental`: `OutpostPlacementTests` exit 1, 1 failed / 1 passed —
+  `ConftOutpost_DrawsThePlatformOnTheChildPartVertex_UnderTheAuthoredYaws` red at its first
+  platform-triangle `Assert.Contains` (OutpostPlacementTests.cs:170); `EntityUvOffsetTests` exit 1,
+  1 failed / 10 passed — `ConftOutpostCapture_ThroughAdvanceSoloFrame_...` red, exactly the claimed
+  11/11 → 10/11. Restored via `git checkout`; the sha256 of `src/FutureCop.View/LevelScene.cs`
+  before the mutation and after the restore are byte-identical:
+  `77d4e4dcbf9359d675cb56e167135ca29829083fbeef27294af618213197c1a6` both times. After `touch` and
+  a `--no-incremental` rebuild both classes returned to green (counts below). The turning and firing
+  halves remain the retail-inert outcome, pinned as C evidence plus the shipped-data census in
   `OutpostPlacementTests.ConftOutpost_ShippedDataHasNothingToTurnToOrFireAt` (data coverage, not
   executed behaviour).
-- **Raster pins re-derived, not weakened.** The two files that contain a drawn type-0x24 outpost pin
-  the pixels the fix moves: the three OVMP orbit frame-0 hashes of `LevelSceneRasterGoldenTests` and
-  the same control digest in
-  `PeriodicParticleEmitterTests.WholeFeatureDisableReproducesThePreTodo180RasterDigests`. Frame 0 of
-  that replay draws exactly one outpost (record 270), and every other pin in both files — the
-  frame-120 digests, the 5850-pixel UV-seed delta and the chase projection — is unchanged, which is
-  what keeps the re-pin to that one object.
-- **Bullet 3 — met.** Full retail suites on this head with
-  `FC_REQUIRE_RETAIL=1 FC_RETAIL_DISC=<repo>/build/disc/files
-  FUTURECOP_MOVIES_DIR=<repo>/build/disc/files/MOVIES`: `FutureCop.Assets.Tests`
-  4995 passed / 0 failed / 0 skipped, `FutureCop.Gpu.Tests` 144 passed / 0 failed / 0 skipped.
+- **Filtered evidence re-measured at this head** (`FC_REQUIRE_RETAIL=1`
+  `FC_RETAIL_DISC=<repo>/build/disc/files` `FUTURECOP_SLUS=<repo>/build/disc/files/SLUS_007.39`;
+  csproj built with `-m:1`, then `dotnet test --no-build -m:1 --filter
+  FullyQualifiedName~<class>`), every class exit 0: Type11AttackKeyTests 0 failed / 2 passed / 0
+  skipped; TurretFireDeliveryTests 0/1/0; OutpostPlacementTests 0/2/0; LinkedTurretTrackingTests
+  0/14/0; EntityUvOffsetTests 0/11/0; LevelSceneRasterGoldenTests 0/39/0; PeriodicParticleEmitterTests
+  0/71/0. These filtered runs include the re-pinned raster pins (the OVMP orbit frame-0 hashes and
+  the `PeriodicParticleEmitterTests` control digest).
+- **Bullet 3 — not re-verified at this base.** The full retail Assets and Gpu suites were not run in
+  this re-verification (filtered classes only, per task); the 4995/144 counts in the previous Status
+  date from the old head `task/1216-250` and are unverified here.
 
 ## Open
 
-- Kai's playtest: the platform should now stand on top of the shaft instead of at ground level, and
-  a captured outpost should stay inert (no turning, no firing) like the original. A screenshot is no
-  longer needed to name the object.
-
+- Kai's playtest is still unrecorded at this base: no human has confirmed in-game at `b4207f1a` that
+  the platform now stands on top of the shaft instead of at ground level, or that a captured outpost
+  stays inert (no turning, no firing) like the original. The look fix is proven by the mutation
+  witness above; the inertness rests on the C evidence and the shipped-data census, not on an
+  observed playtest or screenshot.
+- Message 6 for type 0x24 (the `+0xC` command queue opcodes 0x29..0x2D and any later acquisition)
+  is still not ported; no shipped script sends to these record ids.
