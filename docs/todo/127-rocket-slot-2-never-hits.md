@@ -59,39 +59,48 @@ weapon of the default loadout, not an exotic pick.
 
 ## Status
 
-Code acceptance met; every non-playtest item is settled. The rocket-hit delivery
-(aim/lead/pursuit/damage-word chain) is unchanged and green. This round (base `ca2aa8d`) closed the
-last two non-playtest Open items:
+Re-verified delivery at base `b4207f1a9496e15ad40f157aca92b670111e00ef`;
+this is filtered code evidence, not a playtest or a full-suite result. The production path
+still has lock aim, action-2 lead, pursuit and the contact amount: `LevelWeapons.cs:436-441,495-527`,
+`:1501-1514,1536-1544`; `Shot.cs:149-187`; `LevelScene.cs:1459-1477,3847-3867`;
+`CsacUnitSpawner.cs:1003-1011`. Direct-shot blast words now pass through
+`LevelScene.cs:3864-3865` to `EntityLifecycle.cs:420-427`, rather than the historical radial
+citations. The named test classes exist in
+`tests/FutureCop.Assets.Tests/{RocketSlotHitTests,TurretDamageTests,TurretLifecycleTests}.cs`.
+The default heavy slot id and name are data-tested at `RocketSlotHitTests.cs:407-434`; the
+Captain's stored lead word and action-2 aim are tested at `:327-365`.
 
-- The identification "slot 2 = the rocket" now comes from the retail loadout data and its name text,
-  not from the action family: the heavy column boots to id `0x10` (`gGameMain.c:195,199`) and that
-  column's row of `0x10` is drawn with icon sprites 17/16 and the name id `0x277E`, which the FE.MIS
-  text table resolves to "Hellfire2000 Missile" (`gDrawLoadoutScreen.c:100,111`,
-  `gDrawLoadoutListRow.c:142-144,212`, `gFinalizeMissionLoadout.c:84`). Pinned by
-  `RocketSlotHitTests.SlotTwoIsTheHeavyRowNamedHellfire2000Missile`.
-- The hover-lock lead gap is fixed rather than recorded: a locked Sky Captain answered the zeros of
-  an unwritten `+0x84`, while retail's word there is the spawn-time `+0xF4 >> 8` that
-  `gInitHoverEnemy.c:233` stored before `gInitStrategicDrone.c:167-176` rescaled `+0xF4`. The port
-  now carries that word (`HoverEnemy.F84`) and the action-2 march reads it for the Captain too.
-  Pinned by `RocketSlotHitTests.LockedActionTwoLeadsTheSkyCaptainByItsStoredScaleWord`.
+With retail required and the disc installed, the test-project build exited 0 (27 warnings, 0 errors).
+Filtered `dotnet test --no-build -m:1` results (failed / passed / skipped):
+`RocketSlotHitTests` 0/12/0, `TurretDamageTests` 0/1/0, `TurretLifecycleTests` 0/5/0;
+each exited 0. The earlier Assets 5227/0/0 and Gpu 144/0/0 results in Implementation are
+historical results, not re-measured at this base; the full retail suite remains to be verified at
+an exact delivery head.
 
-Earlier rounds settled the rest of the non-playtest work: the two unported pursuit arms are
-documented unreachable for the shipped direct-shot family (negative verdict in Open); `CycleTarget`
-is covered through the production R1 input path (`FireButtonCycleMovesTheLockAndTheShotFollows`); and
-the outpost double damage is confirmed retail-faithful and pinned at 50 (the parent's `0x100` flag
-admits it to the collision grid). `RocketSlotHitTests` is now twelve rows green; full retail Assets
-5227 passed / 0 failed / 0 skipped and Gpu 144/0/0, exit 0 (`FcMainMenu` builds with 0 errors). Only
-Kai's personal playtest remains.
+Witness: deleting the `SkyCaptainTarget` arm of `LevelWeapons.TargetMotion`
+(`LevelWeapons.cs:1542-1543`) and forcing a non-incremental test-project build produced
+`RocketSlotHitTests` 1 failed / 11 passed / 0 skipped, exit 1: only
+`LockedActionTwoLeadsTheSkyCaptainByItsStoredScaleWord` failed at `RocketSlotHitTests.cs:365`,
+expected `[-34155, 1290, 55981]`, actual `[64586, 1957, 10804]`, matching the historical red
+count and vectors. After byte-identical restore, touch and forced rebuild, the same filter was
+0 failed / 12 passed / 0 skipped, exit 0. `LevelWeapons.cs` SHA-256 before and after was
+`d6e397ac821bff1a835ef11b2fd9b52d4af3f122d6bab26632bfd5eab3cf3780` in both cases;
+the mutant was `364e0b081153276396e2027863412a4229b5b7ab9239b23e06dc1781af465035`.
+The older `d2ca403e...` hash in Implementation is stale as a hash for this base, not a
+contradiction of its historical run.
 
-In-game checklist - `tools/FcMainMenu`, Precinct Assault (`PA/CONFT.MIS`), solo, default loadout
-(`WeaponSlots.DefaultSlotIds` = `0x00, 0x10, 0x20`, so slot 2 is the second weapon):
-
-1. Csac tank: let a record-21 tank spawn, lock it with the target cycle and fire slot 2. Must be seen: the
-   projectile leaves the muzzle towards the tank instead of along the walker axis, still turns onto the tank
-   when it drives off after the shot, and the tank takes 25 damage per hit (it dies once its health is spent).
-2. Outpost: face an enemy outpost without a lock and fire slot 2. Must be seen: the outpost's health drops
-   50 per hit (retail-faithful double: parent + child both take message 11, see the settled note in Open).
-3. Sky Captain: fire slot 2 at the drone. Must be seen: its health gauge shortens and the drone reacts.
+Citation check against the current C evidence checkout: `gGameMain.c:195-201`,
+`gDrawLoadoutScreen.c:100,111`, `gDrawLoadoutListRow.c:142-144,212`,
+`gFinalizeMissionLoadout.c:84`, `gInitHoverEnemy.c:232-233` and
+`gInitStrategicDrone.c:148,167-176` still identify the stated loadout and lead code.
+The old `gApplyEntityBaseDamage.c:87-88` citation in Implementation is stale: the message-11
+amount is read at `:91-96` (87-88 now guards invulnerability). The Evidence's post-change
+`LevelWeapons.cs:455-475,393,981,1709` and Implementation's old test line numbers are stale
+at this base; the current direct aim/remap and test citations are above. The old delivery
+contact citation `LevelScene.cs:3247` is now `:3862`, and the former `c18dbe6a...` hash is
+historical (`LevelScene.cs` at this base is `77d4e4dcbf9359d675cb56e167135ca29829083fbeef27294af618213197c1a6`).
+The older Implementation statement that no `+0xF4` rewrite occurs is superseded for the Sky
+Captain by its later stored-`F84` paragraph and the C rescale cited above.
 
 ## Implementation
 
@@ -230,13 +239,26 @@ In-game checklist - `tools/FcMainMenu`, Precinct Assault (`PA/CONFT.MIS`), solo,
 
 ## Open
 
-- Personal playtest through `tools/FcMainMenu` (Csac tank, outpost, Sky Captain) is still
-  required for the acceptance; it has not been done.
-- Whether a player loadout actually reaches a locked hover unit in play is still Kai's playtest
-  question. The fire path leads it on the production lock: `LevelScene.LockCandidates` offers the
-  `SkyCaptainTarget` block with the drone team, `RangeAndCone` (gCheckTargetRangeAndCone) measures the
-  horizontal offset only, and `LockedActionTwoLeadsTheSkyCaptainByItsStoredScaleWord` locks the
-  airborne Captain and fires slot 2 at it. No play report covers a flying lock yet.
+- Personal playtest through `tools/FcMainMenu` remains required: in Precinct Assault, solo,
+  default loadout, lock a record-21 Csac tank and fire slot 2; face an outpost without a lock
+  and fire; fire at the Sky Captain. The acceptance requires visible hit reactions for all three.
+  No playtest, visual reaction, or player-reached flying lock was observed in this re-verification.
+- Whether a player loadout actually reaches a locked hover unit in play is still Kai's question.
+  `LevelScene.cs:1431-1447` offers the Captain as a candidate, but the automated Captain test
+  deliberately equips id `0x13`, parks the walker and asserts a lock and action-2 launch direction;
+  it does not establish that a player acquires that lock or that a rocket hits in normal play.
+  Default slot id `0x10` has action `3`/`0x12`, not the action-2 test's id `0x13`.
+- Full retail suite green on the exact delivery head is still required. It was not run in this
+  filtered-only re-verification; the historical suite counts in Implementation are not current
+  evidence. The previous aim and damage-word mutations below are historical too; this round
+  re-ran only the Captain lead-arm witness in Status. Integration must run
+  `dotnet test tests/FutureCop.Assets.Tests/FutureCop.Assets.Tests.csproj -m:1` and
+  `dotnet test tests/FutureCop.Gpu.Tests/FutureCop.Gpu.Tests.csproj -m:1` with retail required
+  on its exact combined head; the visible result belongs to Kai's playtest.
+- Historical investigation below is retained; old file lines and hashes refer to their stated
+  bases unless re-pinned in Status. In particular, the second omitted pursuit arm is unreachable
+  for the port's offered locks, not a blanket claim that a retail 2P opposing-player lock cannot
+  reach it.
 - The two unported pursuit arms of `gGuidedProjectileUpdate.c` are unreachable for the shipped
   direct-shot family, so they stay unported (negative verdict; no production-path test can reach them):
   - Target-velocity lead (`:474-475`, `if (p1->unk08 > self->unk08) gVectorAddScaled(...)`): the
