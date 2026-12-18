@@ -47,26 +47,52 @@ audio (todo 286) and skipping (todo 288) are separate entries.
 
 ## Status
 
-Code acceptance was implemented on `task/1221-287` and re-verified at package head `74b83c2`.
-`DrawMovieFrame` calls `PumpResize` before `Present` (`tools/FcMainMenu/Program.cs:761-762`);
-`Present` uses the production `FrameScale` refresh decision and scale (`:630,647-654`). The tests
-exercise that calculation directly, not the X11 event wiring.
+Re-verified at base `57aec567601781c6632155bc98def38c4e918e5c` (initially implemented on
+`task/1221-287` and previously verified at `74b83c2`). All cited production and test locations
+survive at their pinned lines:
+- `src/FutureCop.Assets/FrameScale.cs`: `FrameScale.Compute` (`:21-26`) and
+  `FrameScale.NeedsRefresh` (`:45-46`).
+- `tools/FcMainMenu/Program.cs`: `BootMovieSequence.Run` (`:34`), interactive loop (`:92`),
+  `PumpResize` (`:480-493`), `Pump` `ConfigureNotify` (`:576`), 640x480 target pixmap
+  (`:7,583-591`), `MenuWindow.Present` (`:623-656`, calling `FrameScale.NeedsRefresh` at `:630`,
+  `FrameScale.Compute` at `:647`, `XRenderSetPictureTransform`/`XRenderSetPictureFilter` at
+  `:648-649`, and `XRenderComposite` at `:653-654`), `PollResize` (`:659-666`), and `DrawMovieFrame`
+  (`:733-763`, calling `PumpResize(); Present();` at `:761-762`).
+- `tests/FutureCop.Assets.Tests/BootMovieRescaleTests.cs` (`:11-95`, 5 `[Fact]` tests).
 
-At `74b83c2`, `dotnet build tests/FutureCop.Assets.Tests/FutureCop.Assets.Tests.csproj -m:1`
-exited 0 (27 warnings / 0 errors). The filtered run
-`dotnet test tests/FutureCop.Assets.Tests/FutureCop.Assets.Tests.csproj --no-build -m:1 --filter "FullyQualifiedName~BootMovieRescaleTests"`
-exited 0 (0 failed / 5 passed / 0 skipped). `dotnet build tools/FcMainMenu/FcMainMenu.csproj -m:1`
-exited 0 (0 warnings / 0 errors; incremental build).
+Measured builds and filtered tests at `57aec567`:
+- `dotnet build tools/FcMainMenu/FcMainMenu.csproj -m:1`: exit 0 (**3 warnings / 0 errors** on
+  clean build — `src/FutureCop.View/WireframeScene.cs` CS8618 at `:113`, CS8602 at `:329`, CS0649
+  at `:96`). The older `74b83c2` claim of `0 warnings / 0 errors; incremental build` is stale for a
+  clean build at `57aec567`.
+- `dotnet build tests/FutureCop.Assets.Tests/FutureCop.Assets.Tests.csproj -m:1`: exit 0 (24
+  warnings / 0 errors incrementally after `FcMainMenu` built `FutureCop.View`; `--no-incremental`
+  rebuilds emit **27 warnings / 0 errors**).
+- `dotnet test tests/FutureCop.Assets.Tests/FutureCop.Assets.Tests.csproj --no-build -m:1 --filter "FullyQualifiedName~BootMovieRescaleTests"`
+  (with `FC_REQUIRE_RETAIL=1`, `FC_RETAIL_DISC="$PWD/build/disc/files"`,
+  `FUTURECOP_SLUS="$PWD/build/disc/files/SLUS_007.39"`): exit 0 (**0 failed / 5 passed / 0 skipped**).
 
-Mutation: dropping `sizeDirty` from `FrameScale.NeedsRefresh` and rebuilding made
-`SizeRefreshFollowsTheResizeSignalNotTheFirstFrame` fail (exit 1; 1 failed / 4 passed / 0 skipped).
-The source was restored byte-identically (SHA-256
-`53cf656758e204aff0b677e9fbff6af6b1bf770c96eed92a9ba1232eaa7ad847` before and after), rebuilt,
-and the same filter returned green (exit 0; 0 failed / 5 passed / 0 skipped).
+Witness mutation at `57aec567`:
+- Dropped `sizeDirty ||` from `FrameScale.NeedsRefresh` (`src/FutureCop.Assets/FrameScale.cs:45-46`),
+  forced `--no-incremental` rebuild of `FutureCop.Assets.Tests.csproj` (exit 0, 27 warnings / 0
+  errors), and ran `--filter "FullyQualifiedName~BootMovieRescaleTests"`: **exit 1 (1 failed / 4
+  passed / 0 skipped)**; `SizeRefreshFollowsTheResizeSignalNotTheFirstFrame` failed at
+  `BootMovieRescaleTests.cs:78` (`Expected: True`, `Actual: False`).
+- Restored `src/FutureCop.Assets/FrameScale.cs` byte-identically (SHA-256
+  `53cf656758e204aff0b677e9fbff6af6b1bf770c96eed92a9ba1232eaa7ad847` before and after), touched the
+  file, forced `--no-incremental` rebuild (exit 0, 27 warnings / 0 errors), and re-ran
+  `--filter "FullyQualifiedName~BootMovieRescaleTests"`: **exit 0 (0 failed / 5 passed / 0 skipped)**.
 
-Only Kai's visual check remains: resize during the EA logo and during the intro, confirm the window
-stays filled and the menu is correct afterward. It has not been performed; the X11 event wiring is
-not covered by the automated tests.
+## Open
+
+- Kai's visual / interactive X11 check has **not** been performed: launch `FcMainMenu` on a live
+  display, enlarge and shrink the window during both the EA logo and `MOVIES/INTRO.WVE`, and
+  confirm the frame stays scaled to fill the window with no stale strip and the main menu
+  afterwards stays at that size.
+- Automated coverage (`BootMovieRescaleTests`) exercises only `FrameScale.Compute` and
+  `FrameScale.NeedsRefresh`; the X11 event pumping (`PumpResize` at `tools/FcMainMenu/Program.cs:480-493`),
+  window geometry query, and `XRender` composite path in `MenuWindow.Present` (`:623-656`) and
+  `DrawMovieFrame` (`:733-763`) remain unverified by automated tests.
 
 ## Implementation
 
