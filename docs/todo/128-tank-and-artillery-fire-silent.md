@@ -57,31 +57,65 @@ audible in the same level, so the positional sound path itself works.
 
 ## Status
 
-Code acceptance met; only Kai's personal playtest remains (checklist below). Re-verified
-at base `2274245` on `task/1215-128`: the `OnPlaySound` binding of `e11f8d4` (todo 85/86),
-the regression test of `9ce9a9f`, the type-9 hover gate fix of `e2eb855` (`task/1209-128`)
-and the retail 24-voice pool of todo 234 (`c69d211`/`d701346`) are all ancestors,
-`ArmyFireSoundTests` is 8/8 green, and the three mutations below each turn it red. Every
-mutation was restored byte-identically (`sha256sum` identical before and after), rebuilt and
-re-run green in between (`dotnet test ... --filter
-"FullyQualifiedName~ArmyFireSoundTests"`):
+Code acceptance met; only Kai's personal playtest remains (checklist below). Re-verified at
+base `b4207f1a9496e15ad40f157aca92b670111e00ef` (branch `task/1218-128v`) by a docs-only
+pass: no production code changed. `e11f8d4` (OnPlaySound binding), `9ce9a9f` (regression
+test), `e2eb855` (type-9 hover gate fix) and `c69d211`/`d701346` (retail 24-voice pool) are
+all ancestors (`git merge-base --is-ancestor`). The full asset suite was NOT run at this
+base (filtered classes only, per task); the full-suite counts in earlier revisions of this
+file (4972 passed at `2274245`, 5325 passed at `9508d38`) were measured at those bases and
+are not re-measured here.
 
-| mutation | file (sha256 normal -> mutant) | result |
-| --- | --- | --- |
-| (a) drop `world.OnPlaySound = PlayWorldSound` (`LevelSceneArmy.cs:97`) | `LevelSceneArmy.cs` `1e4411072e1f7d4b8556977c1fbec68c31e8204e87541bdfa7c2dfd033ce0815` -> `add3f6c738d018addc2e5ecf9accbfe98a5f2050615763aad9af287a88e47fc3` | 6 failed / 2 passed / 0 skipped: `NotImplementedException` "func_80047284 positional sound (8005F6E8.c:452) is not part of this headless port" at `EnemyEntities.cs:364` |
-| (b) play id 0 instead of `s2.W1C` (`EnemyWeaponFire.cs:270` and `:274`) | `EnemyWeaponFire.cs` `8fa8d6f9d214a7705805b018368d1b1aab8a1936e07f0b0e0a9ef1efda22248f` -> `dd247c3b72e096a8ebd53b2c2b8fa740973a05aa4394016ea2e9e1720a91dcf5` | 6 failed / 2 passed / 0 skipped: "unit 6/7/8/77 never played its fire sound 0x51/0x50/0x4E" |
-| (c) stub `CsacHoverWorld.FindTargetEntity` back to `null` (`CsacUnitSpawner.cs:650`) | `CsacUnitSpawner.cs` `a99d2d260d51b98d2f0b6a6201483ebb31b62fd294a355ed1ed762cced93834b` -> `f156c2f4156ed02b2bd4224a241e33c2e2db24992ac8b72db9194dc94cab75de` | 2 failed / 6 passed / 0 skipped: both type-9 lob rows (records 6 and 8) "never played its fire sound 0x51" |
+Filtered runs at this head (`FC_REQUIRE_RETAIL=1`, `FC_RETAIL_DISC=$PWD/build/disc/files`,
+`FUTURECOP_SLUS=$PWD/build/disc/files/SLUS_007.39`; `dotnet build
+tests/FutureCop.Assets.Tests/FutureCop.Assets.Tests.csproj -m:1` -> 0 errors, then
+`dotnet test ... --no-build -m:1 --filter "FullyQualifiedName~<class>"`):
 
-Restored files re-run 8/8 green after each rebuild. Full suites at base `2274245` with
-`FC_REQUIRE_RETAIL=1`: `FutureCop.Assets.Tests` 4972 passed / 0 failed / 0 skipped,
-exit 0; `FutureCop.Gpu.Tests` 144 passed / 0 failed / 0 skipped, exit 0. No production
-code changed by this verification pass.
+| class | exit | failed | passed | skipped |
+| --- | --- | --- | --- | --- |
+| `PositionalWorldSoundTests` | 0 | 0 | 16 | 0 |
+| `ArmyFireSoundTests` | 0 | 0 | 8 | 0 |
+| `SplitWorldSoundTests` | 0 | 0 | 14 | 0 |
+| `CameraOverrideFocusTests` | 0 | 0 | 3 | 0 |
+
+Mutation witness at this base - arm (a), drop `world.OnPlaySound = PlayWorldSound`
+(`src/FutureCop.View/LevelSceneArmy.cs:101` at this base): sha256
+`c15a6925c60a1f4ef45c35cf41d5a47f5b5cec1b089bc78959eff282e0af4218` (normal) ->
+`86b4bda5db0e1b0fd632234cb8eb9bedec39f1c5ae48ac333f094686c08c7d5a` (mutant). After
+`dotnet build ... --no-incremental -m:1`, `ArmyFireSoundTests` measured 6 failed / 2 passed
+/ 0 skipped, exit 1 - the same red count claimed at bases `2274245`/`9508d38` - every
+failure the `NotImplementedException` "func_80047284 positional sound (8005F6E8.c:452) is
+not part of this headless port", thrown at `src/FutureCop.Game/EnemyEntities.cs:382` at
+this base. The file was restored byte-identically (sha256 after restore
+`c15a6925c60a1f4ef45c35cf41d5a47f5b5cec1b089bc78959eff282e0af4218`, equal to the
+pre-mutation value), then touched, rebuilt `--no-incremental` and re-run green: 8 passed /
+0 failed / 0 skipped, exit 0. Arms (b) (play id 0 instead of `s2.W1C`) and (c) (stub
+`CsacHoverWorld.FindTargetEntity` to `null`) were NOT re-run at this base; their last
+measured results (6 failed / 2 passed and 2 failed / 6 passed in `ArmyFireSoundTests`)
+date from bases `2274245`/`9508d38`.
+
+Citations re-pinned at this base (line numbers in earlier revisions are stale):
+`LevelSceneArmy.cs:97` -> `:101`; `EnemyWeaponFire.cs:270`/`:274` -> `:272`/`:276`
+(`env.PlaySound(s2.W1C, ...)`); `SoundMixer.cs` `AllocPriorityVoice` `:678` -> `:840`;
+`tools/FcMainMenu/Program.cs:28` -> `:61` (mixer assigned on scene entry,
+`flow.Level.SfxMixer = levelAudio?.Mixer`); `LevelScene.cs:319` -> `:320-321`
+(`ActiveSoundListener`), `:338-352` -> `:339-352` (`PlayWorldSound`);
+`CsacUnitSpawner.cs:650` -> `:815` (`FindTargetEntity`); the mutation-(a) exception
+`EnemyEntities.cs:364`/`:381` -> `src/FutureCop.Game/EnemyEntities.cs:382` (the file also
+moved from `FutureCop.View` to `FutureCop.Game`); the 0xFF-slot skip
+`SoundMixer.cs:545-554` -> `:710-715` (`PlayPositionalCore`). Still accurate as cited:
+`SpatialSound.cs:14`/`:88`/`:133` (`MaxAudibleDistance = 0x1FFFF` gates),
+`SoundMixer.cs:21` (`MaxVoices = 0x18`), `SoundBank.cs:105` (id-0 gate),
+`AttackDefinitionLoader.cs:78` (`+0x1C` -> `W1C`),
+`PositionalWorldSoundTests.cs:346-376` (linked-turret test), `LevelScene.cs:296-306`
+(`DefaultSoundListener`).
 
 Retail silence for the `0x00` ids is verified from the C, no playtest needed:
-`gResolveSoundRecordIndex.c:55,67` returns `0xFF` for id 0 (`if (id > 0)` gate) and
-`gPlayPositionalSoundEffect.c:35-36` skips the play on slot `0xFF`; the port matches
-(`SoundBank.cs:105`, `SoundMixer.cs:545-554`). No mobile CONFT record uses key 2, the
-only definition carrying `0x00`.
+`gResolveSoundRecordIndex.c:55,67` returns `0xFF` for id 0 (`if (id > 0)` gate, re-checked
+at this base) and `gPlayPositionalSoundEffect.c:35-36` skips the play on slot `0xFF`
+(re-checked); the port matches (`SoundBank.cs:105`, `SoundMixer.cs:710-715`). No mobile
+CONFT record uses key 2, the only definition carrying `0x00` (disc-data trace in
+Implementation; not re-measured at this base).
 
 In-game checklist (Kai, `tools/FcMainMenu`):
 
@@ -96,23 +130,6 @@ In-game checklist (Kai, `tools/FcMainMenu`):
    measured from the player entity's own position, not from the camera eye
    (`gRunGameFrameLoop.c:152-163`), and every in-range shot is inside it, so a silent
    in-range shot is a defect, not the distance rule.
-
-Re-verified 2026-12-16 at base `9508d38` (`task/1221-128`), re-verification worker, no
-production change: the rerun reproduces the earlier evidence. `e11f8d4`, `9ce9a9f`,
-`e2eb855`, `c69d211` and `d701346` are all still ancestors. `ArmyFireSoundTests` 8 passed
-/ 0 failed / 0 skipped, exit 0; `SplitWorldSoundTests` + `CameraOverrideFocusTests` 17
-passed / 0 failed / 0 skipped, exit 0. Mutations re-run and restored byte-identically
-(`sha256sum` equal before and after, rebuild + filtered rerun green in between):
-(a) drop `world.OnPlaySound = PlayWorldSound` (`LevelSceneArmy.cs`) `c15a6925c60a1f4e
-f45c35cf41d5a47f5b5cec1b089bc78959eff282e0af4218` -> `c503d51057f62f4e12ddf69b7c82cc3
-a5ed4246b3c5fd4e849bb0677a8bf0cff`, 6 failed / 2 passed / 0 skipped (same
-`NotImplementedException` func_80047284, now at `EnemyEntities.cs:381`);
-(c) stub `CsacHoverWorld.FindTargetEntity` to `null` (`CsacUnitSpawner.cs`)
-`e84662bd7263e7719ddd6cf26ebed614aef5616f8ffd1e2004ed03f14574da76` ->
-`1ce98cbc0adcd9aee33730caf71999492141e09a22e44739e326f9f789401414`, 2 failed / 6
-passed / 0 skipped (records 6 and 8, "never played its fire sound 0x51"). Full
-`FutureCop.Assets.Tests` suite with `FC_REQUIRE_RETAIL=1`: 5325 passed / 0 failed / 0
-skipped, exit 0. Code acceptance still holds; only Kai's personal playtest remains.
 
 ## Implementation
 
@@ -211,5 +228,9 @@ skipped, exit 0. Code acceptance still holds; only Kai's personal playtest remai
 - Personal audible playtest in `tools/FcMainMenu` has not occurred (checklist in Status).
   Everything above is static evidence (C lines, disc data, headless tests through
   `SfxMixer`); the one unverified link is the real audio output of the host - that a tank or
-  lob shot is actually heard and panned. The fire ids, the listener record, the `0x1FFFF`
-  gate and the retail 24-voice pool are settled.
+  lob shot is actually heard and panned. At base
+  `b4207f1a9496e15ad40f157aca92b670111e00ef` the four filtered classes are green and
+  mutation arm (a) still bites and restores green (counts in Status), but this pass observed
+  no audible result, and arms (b)/(c) and the full suite were not re-run at this base. The
+  fire ids, the listener record, the `0x1FFFF` gate and the retail 24-voice pool are settled
+  as static evidence.
