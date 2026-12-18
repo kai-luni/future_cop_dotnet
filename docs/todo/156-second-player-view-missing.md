@@ -26,50 +26,74 @@ Render player 2's camera view and HUD alongside player 1's in the existing two-p
 
 ## Status
 
-Code acceptance met (`LevelScene.RenderSplit` / `MenuFlow.RenderLevelViews` + `PaintLevelHud`; `SplitScreenViewTests`
-including `HostFrameDrawsEachPlayersOwnViewAndHud`, `SplitSinkTests`); only Kai's personal playtest remains.
+PARTIAL (code acceptance met; Kai's personal window playtest remains open). Re-verified at base
+`b4207f1a9496e15ad40f157aca92b670111e00ef` (2026-12-18) with no production or test edits:
+`LevelScene.RenderSplit` / `MenuFlow.RenderLevelViews` + `PaintLevelHud` and `SplitScreenViewTests`
+(including `HostFrameDrawsEachPlayersOwnViewAndHud`) + `SplitSinkTests` remain green.
 
-Measured at base `2274245`, i.e. after todo 239 task 1 (`dcb3729`) moved the drawn yaw of each pass onto
-that pass's own chase-camera record. The delivery survives that change unchanged: no production file of
-this todo needed an edit, and nothing was re-pinned here — the re-pinning happened in `dcb3729` (see the
-row table below).
+### Re-measured filtered test classes (`b4207f1a`)
 
-| Check | Result |
-|---|---|
-| Six split/HUD classes: `SplitScreenViewTests` 20, `SplitSinkTests` 3, `SplitScreenFrameDriverTests` 4, `SplitWorldSoundTests` 14, `OwnerCueSplitPanTests` 11, `TrackedChannelSplitMixTests` 3 | 55 passed / 0 failed / 0 skipped, exit 0 |
-| Seventh split class `WeaponOwnerCueSplitPanTests` (sound pan, not this delivery) | 6 / 0 / 0, exit 0 |
-| Assets suite, `FC_REQUIRE_RETAIL=1` | 4972 / 0 / 0, exit 0 |
-| Gpu suite | 144 / 0 / 0, exit 0 |
+Built `tests/FutureCop.Assets.Tests/FutureCop.Assets.Tests.csproj` with `-m:1`, then ran each class
+named in this file with `--no-build -m:1 --filter FullyQualifiedName~ClassName` under
+`FC_REQUIRE_RETAIL=1`, `FC_RETAIL_DISC=$PWD/build/disc/files`, and
+`FUTURECOP_SLUS=$PWD/build/disc/files/SLUS_007.39`:
 
-The three invariants are still load-bearing at this base. Each mutation was applied to
-`tools/FcMainMenu/MenuFlow.cs` (sha256 `982527f9fdce367038408fb2ea8f8e584f1225ceb84ef62f1844670b0dda560a`
-before and after every arm), rebuilt, run against the six classes, restored byte-identically and rebuilt:
+| Class | Passed / Failed / Skipped | Total | Exit | Notes |
+|---|---|---|---|---|
+| `SplitScreenViewTests` | 20 / 0 / 0 | 20 | 0 | |
+| `SplitSinkTests` | 3 / 0 / 0 | 3 | 0 | |
+| `SplitScreenFrameDriverTests` | 4 / 0 / 0 | 4 | 0 | |
+| `SplitWorldSoundTests` | 14 / 0 / 0 | 14 | 0 | |
+| `OwnerCueSplitPanTests` | 12 / 0 / 0 | 12 | 0 | Stale claims of 11 (`2274245`) and 6 (`9508d38`) superseded |
+| `TrackedChannelSplitMixTests` | 3 / 0 / 0 | 3 | 0 | |
+| `WeaponOwnerCueSplitPanTests` | 6 / 0 / 0 | 6 | 0 | Sound pan, not this delivery |
 
-| Mutation | Mutant sha256 | RED exit · P/F/S | GREEN after restore |
+- Six split/HUD classes sum at `b4207f1a`: **56 passed / 0 failed / 0 skipped** (seven-class sum: **62 / 0 / 0**).
+- The full `FutureCop.Assets.Tests` suite (older `2274245` claim `4972 / 0 / 0`) and `FutureCop.Gpu.Tests`
+  suite (older `2274245` claim `144 / 0 / 0`) were not re-run in this pass and are stale for this base.
+
+### Mutation witness (`b4207f1a`)
+
+Reproduced the quoted `RenderSplit(Camera, Camera)` mutation in `tools/FcMainMenu/MenuFlow.cs:1465`
+(`RenderLevelViews` passing `SplitView ? Camera : null` instead of `SplitView ? SecondCamera : null`),
+forcing `--no-incremental` rebuilds of `tests/FutureCop.Assets.Tests/FutureCop.Assets.Tests.csproj`:
+
+| State | `tools/FcMainMenu/MenuFlow.cs` sha256 | `SplitScreenViewTests` P/F/S | Exit |
 |---|---|---|---|
-| `RenderSplit(Camera, Camera)` in `RenderLevelViews` | `267e92be7da2299388e0a1dbaf3e6c54bfb67d3397034053d18676f333479d08` | 1 · 54/1/0 | 0 · 55/0/0 |
-| `BuildHud(0)` for both halves in `PaintLevelHud` | `66e88a1585a7abaca7bc9147dcbd9e3384cba40d10d2ad9669bce79269ac88b2` | 1 · 54/1/0 | 0 · 55/0/0 |
-| `HudViewport.For(0)` for both passes | `e1981539c2bc0244608b43dde0227d06fa6d5727551352a3b54e9b5c8846b1d6` | 1 · 54/1/0 | 0 · 55/0/0 |
+| Pre-mutation (`b4207f1a`) | `6e5a87baf76d693aba36572ac30850d8badb0d7f3dffd51ed414144857b4a0eb` | 20 / 0 / 0 | 0 |
+| Mutant (`RenderSplit(Camera, Camera)`) | `e4459dbc995c8134821c06391986affee16818923b15cb2b77e463eb2b714315` | 19 / 1 / 0 (failed `HostFrameDrawsEachPlayersOwnViewAndHud`) | 1 |
+| Post-restore (`git checkout` + `touch`) | `6e5a87baf76d693aba36572ac30850d8badb0d7f3dffd51ed414144857b4a0eb` | 20 / 0 / 0 | 0 |
 
-All three RED arms fail exactly `HostFrameDrawsEachPlayersOwnViewAndHud` (`SplitScreenViewTests` 19/1/0,
-exit 1); no other test of the six classes notices. Since `dcb3729` the caller-camera mutation no longer
-changes the drawn yaw of a pass (that comes from the pass's own record), so it is caught through the
-elevation and distance the halves would then share. The yaw itself is held by
-`SoloAndSplitDrawTheListenerYawOfEachLiveRecord` (`:53`: both halves byte-identical when only the callers'
-yaw changes, each pass equal to its own record's A); its source mutation is recorded in todo 239.
+- Pre- and post-restore sha256 digests match byte-for-byte. Older `MenuFlow.cs` hashes (`982527f9…` at
+  `2274245`, `20507861…` at `9508d38`) are stale after subsequent commits (`f274d5f`).
+- The other two quoted `MenuFlow.cs` arms (`BuildHud(0)` and `HudViewport.For(0)` in `PaintLevelHud`)
+  were not re-run in this pass.
 
-`dcb3729` changed six existing rows of `SplitScreenViewTests` and added two tests
-(`OrbitPresetSuppliesYawBeforeTheFirstCameraRecord` `:43`, `SoloAndSplitDrawTheListenerYawOfEachLiveRecord`
-`:53`), so the class went 18 → 20 rows, all green here:
+### Surviving and re-pinned citations (`b4207f1a`)
 
-| Row | What the per-record yaw changed |
-|---|---|
-| `SoloFrameIsByteIdenticalToTheRecordedBase` (`:390`) | the only re-pinned digest pair: RGB `092611B7F7F74AF9…`, BGRX `3CD0AA759B060EBD…` and `(259, 187, 4)` packets/faces/cells replace the pre-239 `C547679F5715B49F…` / `1BB6BE2053FFD783…` / `(265, 162, 4)`, because the solo frame now draws record yaw 0 instead of the orbit 30°; the old values stay as the `UseOrbitYawForTests` control |
-| `SplitPassesProjectEachPlayersOwnViewWithTheTwoPlayerGte` (`:165`) | the independent geometry reference replays each record's `-A` through the solo orbit path instead of the caller's yaw |
-| `EachPassStaysInsideItsOwnSubScreen` (`:235`) | a pass is turned by `PlaceAtSpawn(yaw + 0x400)` on its own record; a caller-yaw turn would no longer move it |
-| `HostFrameDrawsEachPlayersOwnViewAndHud` (`:450`) | isolates the halves by tilting the caller's elevation (+15°) instead of its yaw |
-| `SceneNodeOfPlayerTwosWindowIsDrawnOnlyInTheRightSubScreen` (`:881`) | drops its yaw 180 turn; the live record already looks along -Z |
-| `SplitPassPointTilesMatchShiftedPassAndClipToDrawArea` (`:666`) | pins P2's record at yaw 0 so both clip probes share one basis |
+The `Evidence` and `Implementation` sections above retain earlier line numbers; at `b4207f1a` the symbols
+live at:
+- `src/FutureCop.View/LevelScene.cs`: `LevelCamera.ResolvePreset` `:21` (clamp `:27`), `AdvanceFrame`
+  `:1717` (frame-close portrait/HUD hook `:1795-1835`, earlier `:1571-1581`), `DrawnViewYawDegrees`
+  `:4305` (earlier `:3707`), `DrawnView` `:4319-4337`, `RenderSplit` `:4421` (earlier `:3811`),
+  `RenderPassBody` `:4553`.
+- `tools/FcMainMenu/MenuFlow.cs`: `RenderLevelViews` `:1465` / `:1468` (earlier `:803` / `:1433`),
+  `PaintLevelHud` `:1479` / `:1486` (earlier `:814` / `:1444`).
+- `tests/FutureCop.Assets.Tests/SplitScreenViewTests.cs`: `OrbitPresetSuppliesYawBeforeTheFirstCameraRecord`
+  `:43`, `SoloAndSplitDrawTheListenerYawOfEachLiveRecord` `:53`,
+  `SplitPassesProjectEachPlayersOwnViewWithTheTwoPlayerGte` `:165`,
+  `EachPassStaysInsideItsOwnSubScreen` `:235`,
+  `RightSubScreenIsTheSecondPassShiftedByTheDrawOffset` `:271`,
+  `SecondPlayersHudIsTranslatedIntoTheRightSubScreen` `:311`,
+  `SoloFrameIsByteIdenticalToTheRecordedBase` `:413` (earlier `:390`),
+  `HostFrameDrawsEachPlayersOwnViewAndHud` `:473` (earlier `:450`),
+  `SplitPassPointTilesMatchShiftedPassAndClipToDrawArea` `:689` (earlier `:666`),
+  `SceneNodeOfPlayerTwosWindowIsDrawnOnlyInTheRightSubScreen` `:904` (earlier `:881`),
+  `BothMechsAreQueuedInBothSplitPassesAtTheirOwnPose` `:994` (earlier `:971`),
+  `BothMechsReachBothSubScreens` `:1046` (earlier `:1023`),
+  `TheMechAPassDoesNotViewIsHiddenWhileItsInfo324IsPositive` `:1104` (earlier `:1081`),
+  `SecondPlayerResupplyTimerPickupHidesItsMechFromPlayerOnesPass` `:1229` and
+  `SplitRenderingNeedsTheSecondPlayerAndAcceptsASink` `:1260` (earlier `:1237`).
 
 Playtest checklist:
 - Start `tools/FcMainMenu` on the disc fixture, press Down three times and Enter (menu entry 4, 2 PLAYER COMPETITIVE), then Enter through the loadout screen.
@@ -78,52 +102,42 @@ Playtest checklist:
 - Damage one player (walk into fire) and check that only that player's half shows the shorter armour gauge.
 - Leave the scene (Escape), enter 1 PLAYER (entry 3): the solo frame must be one full-width view with one HUD, unchanged.
 
-Re-verified at base `9508d38` (2026-12-16), no production change: code acceptance still holds, only
-Kai's personal playtest remains. The seven classes are green here - `SplitScreenViewTests` 20,
-`SplitSinkTests` 3, `SplitScreenFrameDriverTests` 4, `SplitWorldSoundTests` 14, `OwnerCueSplitPanTests`
-6, `TrackedChannelSplitMixTests` 3, `WeaponOwnerCueSplitPanTests` 6, each exit 0, 0 failed, 0 skipped.
-The row table above reads `OwnerCueSplitPanTests` 11, which does not reproduce: the class holds 6 cases
-at this base, so the six-class row is 50/0/0, not 55/0/0 (the seven-class sum is 56). Two arms were
-re-mutated on `tools/FcMainMenu/MenuFlow.cs` (base sha256
-`205078618ea40ed3210dd2dd630523858d29c274b69a16a078853b390f874389`, restored to that same hash and
-rebuilt green after each arm; `RenderLevelViews` now at `:1433`, `PaintLevelHud` at `:1444`):
-`RenderSplit(Camera, Camera)` (mutant `18e886dc5c470ba1945bb1aa1141ce91ba677cd88864ba49d99bd0ad92b2f2bd`)
-and `BuildHud(0)` for both halves (mutant `e00f5a885b8fde6cc12f7ee23a2103b8b0f3d8e399c771e7e64216ff5c0d05ee`)
-each give exit 1 at 49/1/0 over the six classes, failing exactly `HostFrameDrawsEachPlayersOwnViewAndHud`
-(`SplitScreenViewTests` 19/1/0), and both restore to 50/0/0, exit 0. The mutant hashes differ from the
-table above only because `MenuFlow.cs` has moved on between the two bases. The full Assets and Gpu
-suites were not re-run in this pass.
-
 ## Open
 
-- **What of the split camera is retail and what is still the port's approximation.** Retail, per view: the
-  pass's own record is selected (`gRunSessionFrame.c:244` for sub-screen 0, `:283` for sub-screen 1, player 1
-  re-selected afterwards at `:315`), the drawn matrix is that record's `+0x28` (`gDrawViewLayers.c:63-64`)
-  built by `gSetCameraRotation.c:49-53` from its `+0x20` yaw, and the listener of the same slot reads the
-  same word (`gRunGameFrameLoop.c:156-158`/`:160-163`). The port takes the yaw of each pass from the pass's
-  own record (`LevelScene.cs:3707`, `DrawnViewYawDegrees`, theta = -A; todo 239 task 1), so the two halves
-  do not share the caller's orbit angle any more. One detail of that retail path is still missing here: the
-  `gFocusPositions[0]` position variant of `gRunGameFrameLoop.c:152-158` (todo 239 task 2 has the
-  `LevelScene` seam and `RenderPassBody` applies it to the eye, but no shipped mission sets the global
-  because the type-80 handler that would is not run in the port).
-- **Still the port's approximation, in the same view:** the **elevation and distance** are the caller's
-  `LevelCamera` values with the retail preset deltas applied (`LevelScene.cs:21`, `LevelCamera.ResolvePreset`,
-  tables `D_8009AEC4`/`D_8009AD08` via `ChaseCameraState.GetPreset`), not the record's own eased pitch
-  (`gUpdateChaseCamera.c:444` eases `gCamera+0x1C` toward `offset->pitch`) and its boom (`:491`
-  `gComputeBoomDistance(pitch)`, `:513` the zoom term along `axis70`); and the `+0x64` vertical shake word
-  raises the viewer elevation, clamped to 5..85°, instead of translating the eye along `gCamera->axis64`
-  (`gUpdateChaseCamera.c:527`, `LevelScene.cs:3716-3728`, clamp at `:3723`; the named deviation of todo 239,
-  which owns it). Retail parts of the same view: view selection, projection (OFX 0x50,
+- **Human window playtest has not been run (untested claim).** The visual/interactive acceptance criteria
+  (two visible sub-screens in the running desktop window, independent P1/P2 steering and HUD/damage updates,
+  and returning to an unchanged 1-player view) have not been observed in a live window; only Kai's personal
+  playtest can close this todo.
+- **What of the split camera is retail and what is still the port's approximation (`b4207f1a`).**
+  Retail, per view: the pass's own record is selected (`gRunSessionFrame.c:244` for sub-screen 0, `:283` for
+  sub-screen 1, player 1 re-selected afterwards at `:315`), the drawn matrix is that record's `+0x28`
+  (`gDrawViewLayers.c:63-64`) built by `gSetCameraRotation.c:49-53` from its `+0x20` yaw, and the listener
+  of the same slot reads the same word (`gRunGameFrameLoop.c:156-158`/`:160-163`). The port takes the yaw of
+  each pass from that pass's own record (`src/FutureCop.View/LevelScene.cs:4305-4306`,
+  `DrawnViewYawDegrees`, theta = -A; todo 239 task 1), and `DrawnView` (`:4319-4337`) projects
+  `ChaseCameraState.ShakeAxis64Displacement` and `ShakeAxis58Displacement` (`+0x64` / `+0x58` along
+  `_rotation[3..5]` and `_rotation[0..2]`, `src/FutureCop.Game/ChaseCameraState.cs:230-240`) into `Tx`/`Ty`/`Tz`
+  (superseding the earlier shake-elevation-clamp deviation cited at stale `:3716-3728`).
+  `LevelScene.CameraOverrideFocus` / `RenderPassBody` (`:4583-4587`) also models the `gFocusPositions[0]`
+  (`D_8009F9A0`) eye X/Z override from `gRunGameFrameLoop.c:152-158`, though todo 239 established no shipped
+  mission contains a type-80 `tACT` record that sets it.
+- **Still the port's approximation, in the same view:** the **elevation and distance** are still the caller's
+  `LevelCamera` values with the retail preset deltas applied (`src/FutureCop.View/LevelScene.cs:21-30`,
+  `LevelCamera.ResolvePreset`, clamp `5.0..85.0` at `:27`, tables `D_8009AEC4`/`D_8009AD08` via
+  `ChaseCameraState.GetPreset` at `:25`), not the record's own eased pitch (`gUpdateChaseCamera.c:444` eases
+  `gCamera+0x1C` toward `offset->pitch`) and its boom (`:491` `gComputeBoomDistance(pitch)`, `:513` the zoom
+  term along `axis70`). Retail parts of the same view: view selection, projection (OFX 0x50,
   `gRunScreenModule.c:80`), draw offset and draw area (`gSubmitRenderFrame.c:251-289`), the hide flag
   (`gRunSessionFrame.c:239-243,278-282`, `gEntityBaseHandler.c:83-87`), the per-half HUD
   (`gRunSessionFrame.c:251,289`, `gDrawInGameHud`), the portrait panel of each sub-screen
-  (`:274`, `:307`, `gEmitHudPanelSprite`) and the once-per-frame frame-close hook
+  (`:274`, `:307`, `gEmitHudPanelSprite`), and the once-per-frame frame-close hook
   (`gUpdateFrameCloseHud.c:42-51`, run by `gRefreshSoloFrameHud.c:33` for one player and
-  `gRunSessionFrame.c:308` for slot 1 of the split frame; the port runs it once per frame, `LevelScene.cs:1571-1581`).
+  `gRunSessionFrame.c:308` for slot 1 of the split frame; the port runs it once per frame in
+  `AdvanceFrame` at `src/FutureCop.View/LevelScene.cs:1795-1835`, suppressing the solo panel in split mode
+  via `_panelShown = _hudLayout.Mode == 2 && _secondPlayer is null` at `:1820`).
 - **No retail oracle for a split frame.** `tests/golden` holds no retail capture of a two-player frame and
   none of the pins of these classes is a retail screenshot; they are port RGB/BGRX regression digests. The
-  camera gap above therefore cannot be closed by per-pixel attribution from this worktree.
-- The split layout has not been verified in the running window (window playtest pending).
+  elevation/boom camera gap above therefore cannot be closed by per-pixel attribution from this worktree.
 
 ## Implementation
 
