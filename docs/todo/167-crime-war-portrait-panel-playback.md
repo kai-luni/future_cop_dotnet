@@ -1,3 +1,51 @@
+## Status (2026-12-18)
+
+PARTIAL - re-verified at base `57aec567601781c6632155bc98def38c4e918e5c` (branch `task/1222-167v`,
+docs-only; filtered runs only, no full suite and no playtest). The delivered code and tests cited
+below exist at this base: `PortraitPlayback` (`src/FutureCop.View/PortraitPlayback.cs`: `FrameTicks
+= 30` at `:39`, `ServiceChunks` at `:177`, `PortraitStreamId` at `:87`), `CanmPortraitBank`
+(`src/FutureCop.Assets/CanmPortraitBank.cs:101`), `VramUploadRing.cs` and `HudLayoutMode.cs`
+(`src/FutureCop.View/`), the frame close and panel paint (`LevelScene.cs:1793,1818,1832,2993-3007`,
+`StreamPreemptFlag` at `:2928`), the `MenuFlow` painter calls
+(`tools/FcMainMenu/MenuFlow.cs:1494,1501`) and the stop latch
+(`src/FutureCop.Game/ScriptEventRing.cs:284-296`). All three named test classes live in
+`tests/FutureCop.Assets.Tests/` (`PortraitPlaybackTests.cs:17`, `PortraitPlaybackResidualTests.cs:8`,
+`PortraitStopLatchTests.cs:18`).
+
+Retail-required filtered runs at this base (test-project build exit 0, 27 warnings, 0 errors;
+`FC_REQUIRE_RETAIL=1`, `FC_RETAIL_DISC=$PWD/build/disc/files`,
+`FUTURECOP_SLUS=$PWD/build/disc/files/SLUS_007.39`; each run
+`dotnet test tests/FutureCop.Assets.Tests/FutureCop.Assets.Tests.csproj --no-build -m:1 --filter`;
+counts are Failed/Passed/Skipped):
+
+| `FullyQualifiedName~` filter | exit | F / P / S |
+| --- | --- | --- |
+| `PortraitPlaybackTests` | 0 | 0 / 8 / 0 |
+| `PortraitPlaybackResidualTests` | 0 | 0 / 1 / 0 |
+| `PortraitStopLatchTests` | 0 | 0 / 4 / 0 |
+
+Witness mutation, the split-drain arm this todo quotes: `LevelScene.cs:1821` (the `:313` arm)
+`if (_subScreenActive == 0) portrait.Submit(Vram);` changed to `== 2`. After a forced
+`dotnet build tests/FutureCop.Assets.Tests/FutureCop.Assets.Tests.csproj -m:1 --no-incremental`
+(exit 0), `FullyQualifiedName~PortraitPlaybackTests` went red: exit 1, 1 failed / 7 passed /
+0 skipped, the failing test `SplitScreenParityOne_DrainsAtSubScreenOneEndSoTheHalvesDiffer` - the
+same red count the package-1220 record below claims. The file was restored byte-identically
+(`git checkout --`); SHA-256 before and after are both
+`77d4e4dcbf9359d675cb56e167135ca29829083fbeef27294af618213197c1a6`. After `touch` and the same
+forced rebuild (exit 0) the filter returned exit 0, 0 failed / 8 passed / 0 skipped. `src/` and
+`tests/` are byte-identical to the base (`git status` clean at commit time).
+
+Stale citations re-pinned at this base: the package-1220 mutation record cites `LevelScene.cs`
+SHA-256 `948544df56f4b30fb0c1b20199a628db5053d76348744b7a4238acb51cce5799` before/after; at this
+base the file hashes `77d4e4dcbf9359d675cb56e167135ca29829083fbeef27294af618213197c1a6` (it changed
+since that record), but the mutated line is still `:1821` and the same mutation reproduces the same
+1 failed / 7 passed red, so only the hash pair was stale, not the claim. `ScriptEventRing.cs` now
+lives at `src/FutureCop.Game/ScriptEventRing.cs` (the Evidence section cites it without a project;
+the flag byte `:52-56,268-271` and the stop body `:284-296` are unchanged there), and
+`CanmPortraitBank.cs` is `src/FutureCop.Assets/CanmPortraitBank.cs`. The `LevelScene.cs:1793-1834`,
+`:2993-3007` and `MenuFlow.cs:1486-1502` citations still hold. The full-suite and older mutation
+counts below are historical, not re-measured at this base. Remaining open items are in `## Open`.
+
 ## Status
 
 PARTIAL - re-verified at package head `c3a2d63b98be7ee4eeb3ccd6a13ad0f6f9066b5c`. The panel
@@ -308,4 +356,23 @@ decode and the compositor of todo 165 are unchanged.
   `PortraitStopLatchTests.EntityRequestPreemption_ClearsTheLatch_AndIsServed`
   (`gQueueEntityStreamRequest.c:74-79`, this branch). Removing the `MarkPortraitVoiceStopped` call
   turns three of the four latch tests red (exit 1), so the clear is load-bearing.
+
+## Open
+
+- Kai's Crime War playtest (Acceptance: "the portrait panel animates at the bottom right when a
+  radio message plays") is not executed in this verification; no visual or audible claim is made.
+- VAGB/SPU completion accounting and VAGM audio remain unported (no SPU port): the production path
+  has no writer to `AudioByteCount`, `StartVoice` is unbound, and the port releases the `0x10`
+  latch itself at bank end. Retail upload timing and voice startup are unverified.
+- The asynchronous retail block arrival frames and every shipped script's emitted stream id are not
+  established; the port loads the mission image whole and completes on the next close. No runtime
+  trace on retail hardware or an emulator was taken (device-only check, not performed here).
+- `gStreamPreemptFlag` (`D_8009F9B0`) still has no production-path writer; settled from the C and a
+  disc census that no shipped script raises it. Closing the item needs the kind-`0x22` type-34
+  entity workstream, not a portrait-stream change.
+- Two out-of-contract reads of `func_80029748` are guarded instead of reproduced (a negative index
+  and an index past a shorter first chunk of an unequal pair) - labelled deviations from retail.
+- The full retail Assets suite was not run in this verification (filtered classes only, per
+  assignment); its green state at this base is unverified here. Earlier full-suite counts in this
+  file are historical.
 
