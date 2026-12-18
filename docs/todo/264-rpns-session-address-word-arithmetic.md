@@ -21,31 +21,57 @@ Model the 32-bit session address word separately from its target. Apply +1, -1, 
 
 ## Status
 
-The code delivery from `task/1216-264` was re-verified at base `74b83c2`.
-`RpnsVmState.PointerBankBase` (0x39) names the session address-word bank. Ops 16/29 load/store
-those words; ops 22/26/49/53 apply +1/-1/+b/-b and push the slot index without changing the
-separate `SessionPointerBank` target. This is a latent interpreter difference; no shipped mission
-symptom is claimed.
+Open. Re-verified at base `57aec567601781c6632155bc98def38c4e918e5c` (branch `task/1222-264v`): the code
+delivery and all cited locations remain intact, the C host harness and managed filtered suites pass,
+and the fall-through witness mutation reproduces red and restores green.
 
-At `74b83c2`, `bash tests/host/rpns-purchase/run.sh` exited 0 with unchanged C under qemu-mipsel:
+- **Delivery and citations confirmed at this base.** Every citation in Evidence holds unchanged at
+  `57aec567601781c6632155bc98def38c4e918e5c`:
+  - PS1 `/home/kai-luni/git/future-cop-lapd-ps1/src/game/gameplay-ai/gInterpretEntityScript.c`
+    (`func_80069D68`): operand decode/pop at `:178-194`, op 17/30 dereference at `:222-224` and
+    `:234-236`, ops 22/26/49/53 address-word arithmetic on `gGameSession[a + 0x39]` at
+    `:246-248,258-260,270-272,282-284`, push/return at `:408-415`.
+  - `src/FutureCop.Game/RpnsScriptVm.cs`: `PointerBankBase = 0x39` and `SessionPointerBank` at
+    `:130-147`, `OnSessionPointerWrite` at `:243-244`, operand pop/dispatch at `:329-344`, loads/stores
+    (ops 16-19, 29-30) at `:406-417`, and ops 22/26/49/53 at `:421-440` (`:424`, `:428`, `:434-435`,
+    `:439-440`).
+  - `src/FutureCop.View/LevelScene.cs:1584-1593` (`RunEntityScript` calling `RpnsScriptVm.Execute` at
+    `:1592`).
+  - `tests/host/rpns-purchase/harness.c`: `check_pointer_arithmetic` at `:127-172`, real pointer word
+    setup at `:243-247`, target 3 observation at `:271`.
+  - `tests/FutureCop.Assets.Tests/PurchasePathTests.cs:32,84` and
+    `tests/FutureCop.Assets.Tests/RpnsSessionAddressWordTests.cs:6-132`.
+  - `git grep -niE '831600|831a00|82833100|82833500' -- tests/golden/rpns-purchase.vectors` still
+    returns no matches.
+- **C host harness at `57aec567601781c6632155bc98def38c4e918e5c`.** `bash tests/host/rpns-purchase/run.sh`
+  exited 0 under `qemu-mipsel` with unchanged C output:
+  - `rpns opcode10: 0, -126, -119, opcode11 456, random calls 0, reset 0`
+  - `rpns bp-arithmetic: index 3, deltas 1/-1/+2/-2, target intact, op30 target 5, wrap 0x80000000/0x7fffffff`
+  - `rpns-purchase: shared vectors PASS (unchanged C, qemu-mipsel)`
+- **Filtered managed tests at `57aec567601781c6632155bc98def38c4e918e5c`** (with `FC_REQUIRE_RETAIL=1`,
+  `FC_RETAIL_DISC="$PWD/build/disc/files"`, `FUTURECOP_SLUS="$PWD/build/disc/files/SLUS_007.39"`,
+  `dotnet build tests/FutureCop.Assets.Tests/FutureCop.Assets.Tests.csproj -m:1` exited 0):
+  - `dotnet test tests/FutureCop.Assets.Tests/FutureCop.Assets.Tests.csproj --no-build -m:1 --filter "FullyQualifiedName~RpnsSessionAddressWordTests"`
+    -> exit 0: Failed 0, Passed 13, Skipped 0.
+  - `dotnet test tests/FutureCop.Assets.Tests/FutureCop.Assets.Tests.csproj --no-build -m:1 --filter "FullyQualifiedName~PurchasePathTests"`
+    -> exit 0: Failed 0, Passed 44, Skipped 0.
+- **Mutation witness reproduced.** Removing all four opcode arms (`case 22`, `case 26`, `case 49`,
+  `case 53`) in `src/FutureCop.Game/RpnsScriptVm.cs` so they fall through to default, rebuilding
+  `FutureCop.Assets.Tests.csproj` with `-m:1 --no-incremental`, and re-running the
+  `RpnsSessionAddressWordTests` filter produced exit 1: Failed 13, Passed 0, Skipped 0. Restoring
+  `src/FutureCop.Game/RpnsScriptVm.cs` via `git checkout` gave identical sha256 hashes before and
+  after (`55a4519db15912bd1f83947cfe63bf0b7aefb2c96dff36273d9023139f5d3357` pre-mutation and
+  `55a4519db15912bd1f83947cfe63bf0b7aefb2c96dff36273d9023139f5d3357` post-restore); after `touch`
+  and a `-m:1 --no-incremental` rebuild, `RpnsSessionAddressWordTests` returned exit 0: Failed 0,
+  Passed 13, Skipped 0 (and `PurchasePathTests` returned exit 0: Failed 0, Passed 44, Skipped 0).
+- **Not re-run in this verification.** Full suites (`FutureCop.Assets.Tests`, `FutureCop.Gpu.Tests`) and
+  the single-opcode fall-through splits reported at `74b83c2` were not re-run at
+  `57aec567601781c6632155bc98def38c4e918e5c`; the older `FutureCop.Assets.Tests` 5006/0/0 and
+  `FutureCop.Gpu.Tests` 144/0/0 counts predate this base and are unverified here.
 
-`rpns bp-arithmetic: index 3, deltas 1/-1/+2/-2, target intact, op30 target 5, wrap 0x80000000/0x7fffffff`
+## Open
 
-`check_pointer_arithmetic` compares the session load of 0x3C before/after the four scripts, reverses
-updates before dereference, and checks op 30 and 32-bit wrap. The managed
-`RpnsSessionAddressWordTests` exercises the same scripts, callback and reversal checks, and a
-synthetic `PurchasePadSystem` Cfun timer through its `VmState`.
-
-At `74b83c2`, the test-project build exited 0 and the filtered `RpnsSessionAddressWordTests` run
-exited 0: Failed 0, Passed 13, Skipped 0. With all four opcodes restored to default fall-through,
-the rebuilt filter exited 1: Failed 13, Passed 0, Skipped 0. Independent fall-through mutations
-also failed: op 22 Failed 6/Passed 7, op 26 Failed 5/Passed 8, op 49 Failed 4/Passed 9 and op 53
-Failed 4/Passed 9 (all Skipped 0). The source was restored byte-identically, rebuilt, and the filter
-again exited 0: Failed 0, Passed 13, Skipped 0.
-
-The previously reported retail full-suite counts, `FutureCop.Assets.Tests` 5006/0/0 and
-`FutureCop.Gpu.Tests` 144/0/0 (Passed/Failed/Skipped), were measured at the older delivery base,
-not `74b83c2`; full suites were not rerun in this verification.
-
-The only remaining item for this todo is Kai's personal playtest; no playtest result is claimed.
-The board entry remains open pending that verdict.
+- Kai's personal playtest remains pending; no live playtest result or audible/visual verdict is
+  claimed, and the entry remains open pending that verdict.
+- This is a latent interpreter difference with no shipped mission symptom claimed; full-suite runs at
+  `57aec567601781c6632155bc98def38c4e918e5c` are left to the orchestrator.
