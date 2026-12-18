@@ -79,6 +79,60 @@ orientation the original gives them.
   assertion weakened, no golden re-pinned without per-pixel attribution, no skip added.
 - No unrelated scene prop changes orientation: the non-pad node regression stays green.
 
+## Status (2026-12-18)
+
+Still open. Re-verification base: `57aec567601781c6632155bc98def38c4e918e5c`.
+With `FC_REQUIRE_RETAIL=1`, `FC_RETAIL_DISC=$PWD/build/disc/files` and
+`FUTURECOP_SLUS=$PWD/build/disc/files/SLUS_007.39`, the Assets project build succeeded
+(exit 0, 27 warnings, 0 errors). Each class below was run separately using
+`dotnet test tests/FutureCop.Assets.Tests/FutureCop.Assets.Tests.csproj --no-build -m:1 --filter "FullyQualifiedName~<class>"`:
+
+| Class | Exit | Failed | Passed | Skipped |
+| --- | ---: | ---: | ---: | ---: |
+| `PurchasePadSignFacingTests` | 0 | 0 | 2 | 0 |
+| `DeferredScenePropTests` | 0 | 0 | 18 | 0 |
+| `LinkedPropPlacementTests` | 0 | 0 | 22 | 0 |
+
+The first two totals reproduce the earlier combined 20; the linked-prop class is the separately
+cited alternate-field-set coverage, not the sign regression. The census test passed as part of
+`DeferredScenePropTests`; it asserts 15 archives, 85 Csac templates and 1085 Cact actors with
+`+0x25 == 0` (`tests/FutureCop.Assets.Tests/DeferredScenePropTests.cs:1012-1054`). This is shipped
+**data** coverage, not execution of the omitted slope arm.
+
+Witness: replace the `_type11Basis` copy in `FillBasis` with `ModelPartPose.Identity`
+(`src/FutureCop.Game/CsacUnitSpawner.cs:960-966`), as quoted below. Forced
+`dotnet build tests/FutureCop.Assets.Tests/FutureCop.Assets.Tests.csproj -m:1 --no-incremental`
+succeeded (exit 0, 27 warnings, 0 errors). The `PurchasePadSignFacingTests` class filter then gave
+exit 1, failed 2, passed 0, skipped 0, with both tests failing their submitted-face projection
+assertions. The historical filter
+`FullyQualifiedName~PurchasePadSignFacingTests|FullyQualifiedName~ConftHomeBaseSigns|FullyQualifiedName~ConftOutpostSigns`
+gave exit 1, failed 4, passed 0, skipped 0, reproducing the quoted four failures. The SHA-256 of
+`CsacUnitSpawner.cs` before mutation and after restore was, respectively,
+`e84662bd7263e7719ddd6cf26ebed614aef5616f8ffd1e2004ed03f14574da76` and
+`e84662bd7263e7719ddd6cf26ebed614aef5616f8ffd1e2004ed03f14574da76`; the mutant was
+`508946c86fcc977ec82d27d2aad755ecaa1a9fc7988a027566285b26711796b0`. A byte comparison also
+succeeded. After restoration, touch and another forced non-incremental build (exit 0, 27 warnings,
+0 errors), the class filter gave exit 0, failed 0, passed 2, skipped 0; the historical filter gave
+exit 0, failed 0, passed 4, skipped 0. This proves this one witness, not every historical mutation.
+
+The type-11 init citation in older status (`CsacUnitSpawner.cs:210-237, 795-802`) is stale: the
+init is now `:238-266` and `FillBasis` is `:933-968`. C's default field set, height query, slope
+gate and yaw matrix remain `src/game/gameplay-ai/gInitType11Entity.c:146-180` in the evidence
+repo. The production sign tests remain at `PurchasePadSignFacingTests.cs:35,60,105` and
+`DeferredScenePropTests.cs:667,928`; the non-pad and model-62 regressions are at `:453,543,590`.
+`SceneProp.Basis` remains at `MapObjectRegistry.cs:665-684`, and its draw composition remains at
+`LevelScene.cs:4683-4714` / `ScriptRender.cs:74-83`. The older sign-loop citation
+`LevelScene.cs:4385-4406` is stale; the Csac unit draw loop is `:5008-5049`.
+
+The earlier Findings claim that negative-angle randomisation is absent is stale: at this base the
+port draws negative yaw, pitch and roll in `MapObjectRegistry.cs:500-510`, with the sound gate.
+The initial Evidence identification of model 62 as the purchase tile is superseded by the
+historical spotlight finding below, which was not independently re-measured here; the delivered fix
+concerns type-11 signs. Historical full-suite, QEMU and other mutation results below were not re-run
+here. The filtered projection tests share renderer composition and do not substitute for an original
+retail frame or Kai's playtest. The full retail and asset-free suites remain lead-owned checks on the
+delivery SHA.
+
 ## Status (2026-12-17)
 
 Still open for two visual items: Kai's visual check of the CONFT main-base signs `50`/`52`/`54`/`56`
@@ -500,30 +554,26 @@ were re-run green at this base before anything was touched.
 
 ## Open
 
-- **Stale, corrected 2026-12-14.** This bullet used to read: "The home-base signs `50`/`52` (P1) and
-  `54`/`56` (P2) are never burst by `CONFT`'s RPNS scripts and their base triggers `47`/`51`/`53`/`55`
-  do not capture in the port, so the port never spawns them. That is a spawn gate, not an
-  orientation defect." That claim is refuted on the shipped data by the byte decode and the
-  production-frame observation in `## Findings (settled 2026-12-14)`: `T30`/`T31` burst exactly
-  those four spawners through `op 60` once the score word exceeds 49, and they are not capture
-  driven at all. What remain are only the visual items below.
-- The slope-aligned branch (`+0x25 & 1`) stays unported, and the reason is now measured instead of
-  asserted: see `## Findings (settled 2026-12-15)`. All 1170 type-11 records the disc ships (85 `Csac`
-  templates, 1085 `Cact` actors across 15 archives) carry `0x00` at tACT `+0x25`, so no shipped frame
-  can take that arm; the alternate field set's own slope bit at `+0x44` does ship and is already
-  ported for the linked-base path (todo 231). Porting the default-set arm would need the
-  `func_80066F78` surface normal on the `Csac` spawn path, which `SpawnedCsacUnit` does not carry, and
-  no record could exercise it. The C lines of that gate were re-read at this base:
-  `gInitType11Entity.c:150` (`flag = w->unk25`), `:163` (`if (flag & 1)`), `:164`
-  (`gGetGroundHeight(&pos, &out, 0, 0)`, i.e. `func_80066F78` and its normal output,
-  `gGetGroundHeight.c:99-105`), `:169` (`gBuildBasisFromPair(&out, &vec, &basis)`).
-- **Retail frame capture, the last half of bullet 1.** No retail frame was captured for the signs
-  themselves, and this environment has no capture harness for one. What the port can show is now
-  larger than a recorded golden: the C basis (`gInitType11Entity.c:171-180`), the shipped record bytes
-  (tACT `+0x25`/`+0x26`) and the screen pixels `LevelScene.Render` submits - the submitted faces of all
-  six signs are the projection of their own model through the C's yaw matrix, and no other quarter
-  turn of that model explains one of them (`## Implementation (facing evidence, 2026-12-15)`,
-  mutation-proven). What a real PS1 frame would add is a per-pixel check of that facing (texture and
-  silhouette) and an anchor for the matrix composition that the test shares with the renderer.
-  Unverified.
-- Kai's playtest in `tools/FcMainMenu` remains open until the `Csac` type-11 fix is played.
+- **Visual acceptance:** Kai's `tools/FcMainMenu` playtest of the CONFT main-base signs
+  `50`/`52`/`54`/`56` and captured-outpost signs `146`/`49` remains open. No playtest or visual
+  verdict was observed in this re-verification.
+- **Original comparison:** obtain a captured retail frame of the signs and compare the actual pad
+  graphics, including facing, against the port. The projected submitted faces are not a retail
+  screenshot; the sign projection and renderer share matrix composition. Historical QEMU evidence
+  for scene nodes was not re-run here. The per-pixel comparison and acceptance bullet 1 remain
+  unverified.
+- **Labelled deviation:** the default-set slope-aligned type-11 branch in
+  `gInitType11Entity.c:163-169` is not implemented on the `SpawnedCsacUnit` path. The passing
+  shipped-record census constrains its reachability on this disc, not behavior on other records;
+  the unported normal-dependent branch and any non-shipped inputs remain unverified.
+- **Delivery checks:** the full `FutureCop.Assets.Tests` retail suite, asset-free CI, and other
+  historical mutation proofs were not re-run at this base. The lead must run the full retail suite
+  on the exact delivery SHA:
+
+  ```sh
+  export PATH="$HOME/.dotnet:$PATH"
+  FC_REQUIRE_RETAIL=1 FC_RETAIL_DISC="$PWD/build/disc/files" FUTURECOP_SLUS="$PWD/build/disc/files/SLUS_007.39" dotnet test tests/FutureCop.Assets.Tests/FutureCop.Assets.Tests.csproj -m:1
+  ```
+
+  Verify asset-free CI separately using `.github/workflows/dotnet-ci.yml`. The witness above is not
+  proof that every individual new assertion has been independently mutation-tested on this base.
