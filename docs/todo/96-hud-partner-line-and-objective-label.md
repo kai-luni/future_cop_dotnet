@@ -59,29 +59,48 @@ happened for 900 frames.
 
 ## Status
 
-PARTIAL — delivered code re-verified at base `cc9e925d357e36d07237e97454bd7be632620585`.
-The partner feed, addressed-player preset and shared cooldown reach the production HUD (see Evidence
-and Implementation). With `FC_REQUIRE_RETAIL=1`, `FC_RETAIL_DISC=$PWD/build/disc/files` and
-`FUTURECOP_SLUS=$PWD/build/disc/files/SLUS_007.39` (counts below are failed / passed / skipped):
+PARTIAL — delivered code re-verified at base `57aec567601781c6632155bc98def38c4e918e5c` (2026-12-18).
+At this base, the cited production symbols (`LevelScene.HudPartner` at `:1389-1393`,
+`LevelScene.UpdateHudLabel` at `:1333-1387` with `0x61` at `:1366-1378`, `LevelScene.HudLabel` at
+`:1300-1309`, `LevelScene.HudCameraWords` at `:1319-1328`, `LevelScene._sessionMode` at
+`:486,599,2843`, `LevelScene.PlayerGaugeState`/`SecondPlayerGaugeState` at `:3418,3421`,
+`tools/FcMainMenu/MenuFlow.cs` `BuildHud` at `:1326-1398` and `RenderScene` at `:1413`,
+`InGameHud.Markers` at `:319-340`, `RadarMarkers.DrawRadarMarkers` at `:818-852`, `HudDraw.Draw` /
+`DrawLabel` at `:242,274-280`, `ChaseCameraState.ArmCommandWords` at `:177` and `StepTransform` at
+`:301,331-332`, `RpnsScriptVm` op 56 at `:464-469`) and both named test classes
+(`tests/FutureCop.Assets.Tests/HudLiveFeedTests.cs:9` and
+`tests/FutureCop.Assets.Tests/SplitScreenViewTests.cs:18`, including
+`SoloFrameIsByteIdenticalToTheRecordedBase` at `:413`) are present at the cited locations
+(note that `MenuFlow.cs` cited in `## Evidence` resides at `tools/FcMainMenu/MenuFlow.cs`).
 
-- `HudLiveFeedTests`: 0 / 11 / 0 (exit 0), both before mutation and after byte-identical
-  restoration and forced rebuild.
-- `SplitScreenViewTests.SoloFrameIsByteIdenticalToTheRecordedBase`: 0 / 1 / 0 (exit 0). The
-  spawn-label golden re-pin `63f5e15` is an ancestor of this base.
-- Mutation witness: omit `camera.Cooldown = 900` at `LevelScene.cs:1376` in command `0x61`;
-  rebuilt `HudLiveFeedTests` reports 4 / 7 / 0 (exit 1), including
-  `SpawnSelectAndCommandDriveTheSharedHudLabelTimerWord` (expected 890, actual 0).
-  `LevelScene.cs` SHA-256 before and after restoration is
-  `77d4e4dcbf9359d675cb56e167135ca29829083fbeef27294af618213197c1a6`.
+With `FC_REQUIRE_RETAIL=1`, `FC_RETAIL_DISC="$PWD/build/disc/files"`, and
+`FUTURECOP_SLUS="$PWD/build/disc/files/SLUS_007.39"` against
+`tests/FutureCop.Assets.Tests/FutureCop.Assets.Tests.csproj` (counts are Failed / Passed / Skipped):
 
-This re-verification ran filtered tests only, not full Assets, Gpu or asset-free CI suites; the
-historical full-suite numbers below are not measurements at this base or the docs delivery SHA.
-The witness covers the command's cooldown reset, not all feed seams; earlier partner-feed mutation
-results below are historical and were not repeated at this base. The remaining gameplay item is
-Kai's two-player window playtest; full Retail and asset-free CI verification at the final delivery
-SHA remain lead-owned gates.
+- `FullyQualifiedName~HudLiveFeedTests`: exit 0 — 0 / 11 / 0 (both before mutation and after
+  byte-identical restoration and forced `--no-incremental` rebuild).
+- `FullyQualifiedName~SplitScreenViewTests`: exit 0 — 0 / 20 / 0.
+- `FullyQualifiedName~SplitScreenViewTests.SoloFrameIsByteIdenticalToTheRecordedBase`: exit 0 —
+  0 / 1 / 0.
+- Mutation witness: omit `camera.Cooldown = 900;` at `src/FutureCop.View/LevelScene.cs:1376` in
+  command `0x61`, force `dotnet build ... -m:1 --no-incremental`, and rerun
+  `FullyQualifiedName~HudLiveFeedTests`: exit 1 — 4 / 7 / 0 (`SpawnSelectAndCommandDriveTheSharedHudLabelTimerWord`
+  expected 890 actual 0; `TwoPlayerEntryArmsAndExpiresTheObjectiveLabelOfBothPlayers` expected 890
+  actual 841; `Command061UpdatesTheAddressedPlayersChaseCameraPresetAndZoneFallback` expected 890
+  actual 831; `CameraWordsOfCommand061RestartTheAddressedPlayersBlockedViewCount` expected 890
+  actual 841). Restored `src/FutureCop.View/LevelScene.cs` byte-identically (`touch` + forced
+  `--no-incremental` rebuild) and reran `FullyQualifiedName~HudLiveFeedTests`: exit 0 — 0 / 11 / 0.
+  `src/FutureCop.View/LevelScene.cs` SHA-256 pre-mutation and post-restoration:
+  `77d4e4dcbf9359d675cb56e167135ca29829083fbeef27294af618213197c1a6` (equal).
 
-In-game checklist (`tools/FcMainMenu`):
+Scope note: only these filtered classes in `FutureCop.Assets.Tests` were run at
+`57aec567601781c6632155bc98def38c4e918e5c`; full `FutureCop.Assets.Tests`, `FutureCop.Gpu.Tests`,
+and asset-free CI suites were not run here, so full-suite numbers in `## Implementation` below are
+historical. The witness tested the `0x61` cooldown reset (`camera.Cooldown = 900;`) only; earlier
+partner-feed, preset, and camera-word mutations in `## Implementation` were not repeated at this
+base. No `tools/FcMainMenu` window playtest or visual/audible inspection was performed here.
+
+In-game playtest checklist for Kai (`tools/FcMainMenu`, unverified on live window at this base):
 
 - Precinct Assault -> 2 PLAYER COMPETITIVE (main menu entry 4), CONFT map (`+0x5C = 1`): both
   sub-screens render with their own radar, HUD and portrait half; retail hides the partner bearing
@@ -96,15 +115,17 @@ In-game checklist (`tools/FcMainMenu`):
   (`+0x5C = 0`, `gSelectCrimeWar2P.c:53-54`): both radars draw the bearing line pointing toward the
   other player outside the `0x2000` dead zone (`gDrawRadarMarkers.c:114-123`,
   `gCheckRadarTargetBearing.c:41-59`), hide it inside the dead zone, and omit the Precinct Assault
-  score block (`gDrawInGameHud.c:213`). Verified at raster level through `MenuFlow.RenderScene` by
+  score block (`gDrawInGameHud.c:213`). Automated raster check in `HudLiveFeedTests`:
   `CrimeWarTwoPlayerEntryDrawsThePartnerBearingLineOnBothHudSidesThroughRenderScene`.
 
 ## Open
 
-- Kai's personal two-player window playtest of the in-game checklist above (`tools/FcMainMenu`).
-  No window playtest was performed in this re-verification.
-- Delivery gates: full Retail suite and asset-free CI at the exact final delivery SHA are pending;
-  this filtered re-verification does not replace them.
+- Kai's personal two-player window playtest of the in-game checklist above (`tools/FcMainMenu`);
+  not run in this re-verification.
+- Full-suite delivery gates at the final SHA: full retail `FutureCop.Assets.Tests`,
+  `FutureCop.Gpu.Tests`, and asset-free CI suites were not run in this filtered re-verification.
+- Earlier partner-feed, `+0xA4` preset, and camera-word mutation witnesses listed in
+  `## Implementation` remain historical (not re-run at `57aec567601781c6632155bc98def38c4e918e5c`).
 
 Previously closed / verified items retained in Implementation below: live Crime War 2P session
 and `+0xA4` preset alias (`task/1219-96`), `+0xAE` cooldown alias (`task/1220-96`), viewport
