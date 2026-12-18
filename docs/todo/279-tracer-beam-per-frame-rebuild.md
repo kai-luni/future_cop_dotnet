@@ -61,19 +61,42 @@ re-emit it, so the per-frame path consumes no extra RNG draws and no extra geome
   current per-frame rebuild (or a mutation restoring it), green after restore and rebuild.
 - `BeamRibbonTracerTests` and the full retail Assets and Gpu suites green, no skips.
 
-## Status
+## Status (2026-12-18)
 
-Delivered and re-verified at base `74b83c2` (`task/1217-279v`): the 0x0C shot-time tracer storage
-(`LevelWeapons.cs:1390`) and per-frame re-emission (`LevelWeapons.cs:1678-1679`) are present,
-`BeamRibbonTracerTests` passes (`Failed: 0, Passed: 13, Skipped: 0, Total: 13`, exit `0`), the
-previously-red `SplitScreenViewTests.SoloFrameIsByteIdenticalToTheRecordedBase` is now green
-(`Failed: 0, Passed: 1, Skipped: 0, Total: 1`, exit `0`), and the per-frame rebuild witness
-mutation fails `A0x0CTracerDrawsItsFlagsOnceAtTheShotAndTheFramesAddNone` (`Failed: 1, Passed: 0,
-Skipped: 0, Total: 1`; `Failed: 1, Passed: 12, Skipped: 0, Total: 13` across
-`BeamRibbonTracerTests`) and returns to green after byte-identical restore (sha256
-`d6e397ac821bff1a835ef11b2fd9b52d4af3f122d6bab26632bfd5eab3cf3780`). Full retail Assets/Gpu suites
-were not re-run at this head; only Kai's personal playtest remains before closing.
+Re-verified at base `57aec567601781c6632155bc98def38c4e918e5c` (`task/1222-279v`), with the
+retail environment specified in Implementation. The cited port storage and re-emission remain at
+`src/FutureCop.View/LevelWeapons.cs:1390,1678-1679`, removal at `:1639`, and the regression at
+`tests/FutureCop.Assets.Tests/BeamRibbonTracerTests.cs:164-203` (four frames: `Beam.cs:28`).
+The cited C lines also remain at `src/game/renderer-scene/gBeamPartUpdate.c:346-350,409-416`,
+`src/game/gameplay-ai/gWeaponSlotUpdate.c:173-175,191-192`,
+`src/game/renderer-scene/gSpawnTracerBeam.c:46-51`, and
+`src/game/gameplay-ai/gInitFlightSegmentNode.c:59-90` in the evidence repository.
+
+The Assets test project build exited `0` (27 warnings, 0 errors). With `--no-build -m:1` and
+`FullyQualifiedName~` filters in that project:
+
+- `BeamRibbonTracerTests`: exit `0`, Failed `0`, Passed `13`, Skipped `0`.
+- `SplitScreenViewTests`: exit `0`, Failed `0`, Passed `20`, Skipped `0`; its cited
+  `SoloFrameIsByteIdenticalToTheRecordedBase` at `SplitScreenViewTests.cs:413` separately exited
+  `0`, Failed `0`, Passed `1`, Skipped `0`.
+
+Witness mutation: replaced the `UpdateBeamFrame` 0x0C stored-tracer lookup with
+`BeamPrimitives.Add(BeamGeometry.Tracer(beam, Random()));` and rebuilt with `--no-incremental`
+(exit `0`). `BeamRibbonTracerTests` then exited `1`, Failed `1`, Passed `12`, Skipped `0`;
+its cited regression separately exited `1`, Failed `1`, Passed `0`, Skipped `0`, at
+`BeamRibbonTracerTests.cs:194` (expected `1`, actual `2` draws). After restoring the source, the
+SHA-256 pair was equal: before
+`d6e397ac821bff1a835ef11b2fd9b52d4af3f122d6bab26632bfd5eab3cf3780`, after
+`d6e397ac821bff1a835ef11b2fd9b52d4af3f122d6bab26632bfd5eab3cf3780`. After touch and a
+`--no-incremental` rebuild (exit `0`), the class exited `0`, Failed `0`, Passed `13`, Skipped `0`;
+the single regression exited `0`, Failed `0`, Passed `1`, Skipped `0`.
+
+The prior claim that only Kai's playtest remained is stale: the full retail Assets and Gpu suites
+were not run at this base, so their required green/no-skips result is not established here. No
+in-game, visual, audible, or device behavior was observed in this re-verification.
 
 ## Open
 
-- Kai's personal playtest of 0x0C tracer beams in-game (remains open until completed).
+- Run the full retail Assets and Gpu suites on the exact delivery head and verify green with no skips.
+- Kai's personal playtest of 0x0C tracer beams in-game remains open. Device behavior was not checked;
+  any required device-only checks remain unverified.
