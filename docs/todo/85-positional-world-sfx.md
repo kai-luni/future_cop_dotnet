@@ -46,6 +46,62 @@ mixer has no way to play a sound at a world position.
 
 ## Status
 
+Re-verified delivery at package base `7bcba6b137c1bcf2be8a763082ce01bca64359d2`, branch
+`task/1219-85` (pkg/1219, 2026-12-19); docs-only re-verification, no src/, tests/ or tools/
+change. Re-pinned port citations at this head: `SpatialSound`
+(`src/FutureCop.Audio/SpatialSound.cs:5-11`, func citations at :5-9) ports
+func_8001A074/func_8001A578/func_800458E8/func_800460D4; `SoundMixer.PlayPositionalEffect`
+drifted from the previously recorded :541-571 to :555-557 (single-listener overload) and
+:571-575 (two-listener overload) in `src/FutureCop.Audio/SoundMixer.cs`, porting func_80047284.
+`LevelScene.PlayWorldSound` (`src/FutureCop.View/LevelScene.cs:339-352`) uses the active
+listener(s); fallback, army and Sky Captain hooks bind at `LevelScene.cs:166,830` and
+`LevelSceneArmy.cs:101`, with the fallback forwarded at `LevelEnemyFire.cs:184`;
+`tools/FcMainMenu/Program.cs:61` assigns the level audio mixer. Spawn emission is
+`SpawnCreationSound.cs:66`, called at `LevelScene.cs:364-370`, bound at `LevelScene.cs:167,565`,
+raised by `src/FutureCop.View/LevelWeapons.cs:1807` and drained at
+`LevelSceneDeferredSpawns.cs:30-31`. Mover end is `MoverObject.cs:394`, bound by
+`LevelScene.BindMoverSounds` (`LevelScene.cs:380-396`); elevator end is `Elevator.cs:286`, bound
+by `LevelScene.BindElevatorSounds` (`LevelScene.cs:401-405`). Retirement horn is
+`LevelScene.cs:3270` under `OnFirstTeamRetirement` (:3258-3271), const `RetirementHorn` at :3172.
+Enemy fire is `EnemyWeaponFire.cs:272,276`, recorded and dispatched at `EnemyEntities.cs:378-384`
+(`SoundsPlayed` at :318); `ArmySounds` at `LevelSceneArmy.cs:48-49`. Shake: `ApplyPlayerShake`
+(`LevelScene.cs:3152-3156`, halving at :3154, set from `session.Split` at :596) bound at
+:3060,3118; `PlayerUnit.cs:221` invokes the hook. Residual haptics pins survive:
+`MechWorld.cs:150`, `MechPlayer.cs:107,109`, test-only assignment
+`MechHoverFormPlatformTests.cs:315`, `LinuxEvdevInterop.cs:222` (read-only open) and :102
+(EVIOCGRAB). Retail C citations spot-checked read-only and unchanged: `gFireEntityWeapon.c:451-452`,
+`gStepElevator.c:255`, `gStepMoverObject.c:222`, `gSignalFirstTeamRetirement.c:45`,
+`gSpawnObjectFromTable.c:451-475` (:451, :453, :468 non-positional; :473, :475 positional),
+`gApplyPlayerHealthDamage.c:126-130`, `gApplyPlayerSurfaceEffect.c:178`,
+`gUpdatePlayerFormAndMotion.c:242,244`, `leaf_runtime_harness.c:1902`, `leaf_flow_harness.c:684`.
+
+With `FC_REQUIRE_RETAIL=1`, the retail disc and SLUS paths set, the test-project build
+(`dotnet build tests/FutureCop.Assets.Tests/FutureCop.Assets.Tests.csproj -m:1`) exited 0
+(27 warnings, 0 errors). Individual `dotnet test` runs with `--no-build -m:1` and
+`FullyQualifiedName~<class>` filters all exited 0; failed / passed / skipped: `ElevatorTests`
+0 / 14 / 0; `PositionalWorldSoundTests` 0 / 16 / 0; `SpawnCreationSoundTests` 0 / 13 / 0;
+`PlayerFireCreationSoundTests` 0 / 3 / 0; `MoverEndSoundTests` 0 / 1 / 0; `RetirementHornTests`
+0 / 4 / 0; `ArmyFireSoundTests` 0 / 8 / 0; `ChaseCameraShakeUnitTests` 0 / 8 / 0;
+`ChaseCameraShakeRoutingTests` 0 / 4 / 0; `ChaseCameraShakeStreamTests` 0 / 4 / 0. No named class
+was missing. The unfiltered full suite was not run here (the orchestrator runs it at the
+integrated head); the full-suite numbers below are historical.
+
+Witness for the quoted mover mutation, reproduced at this head: at `MoverObject.cs:394`, gate the
+end-sound invoke off with `EndSound != 0 && EndSound == 0`. After a `--no-incremental` test-project
+rebuild (exit 0), `MoverEndSoundTests` returned 1 failed / 0 passed / 0 skipped, exit 1, failing
+`ScriptedMoverStartsItsLoopChannelAndPlaysTheEndSoundOnceWhenItStops`. Restored with
+`git checkout --`; SHA-256 before and after was
+`387aa9a38e23abb58bf51c52cdccd7c336ce49c56e2f32604082a124d66bc72b` in both cases, and the mutated
+SHA-256 was `7193a8e2531a69aef884333eef731bbc35fd5fe02a7507e57962be87d8cc5c3d` - both identical to
+the b4207f1a record below. After the forced rebuild (exit 0) the filtered run returned 0 / 1 / 0,
+exit 0. The other historical mutation arms were not re-run here.
+
+Still open at this base: the audible `tools/FcMainMenu` playtest (checklist below), the full
+retail suite at the integrated head, and the `MechWorld.Rumble` production-binding residual (Open).
+
+History - the blocks below are earlier re-verifications kept as recorded at their own bases;
+where their pins have drifted at 7bcba6b, the pins in the block above supersede them.
+
 Re-verified delivery at package base `b4207f1a9496e15ad40f157aca92b670111e00ef`: `SpatialSound`
 (`src/FutureCop.Audio/SpatialSound.cs:5-11`) ports func_8001A074/func_8001A578/func_800458E8/
 func_800460D4; `SoundMixer.PlayPositionalEffect` (`src/FutureCop.Audio/SoundMixer.cs:541-571`)
@@ -170,8 +226,9 @@ needed strengthening.
 - The earlier claims that P2 has no `Shake` binding and that session-mode halving is unported are
   stale at this base. P1 and P2 both bind `ApplyPlayerShake` (`LevelScene.cs:3060,3118`), which
   selects the damaged player's camera and halves when `_sharedResupplyGaugesBlocked` is set
-  (`LevelScene.cs:3152-3155`; set from `session.Split` at :596). Retail's corresponding half and
-  shake call remain at `gApplyPlayerHealthDamage.c:126-130`; `PlayerUnit.cs:221` invokes the hook.
-  `ChaseCameraShakeRoutingTests.cs:99-107,137-146` covers the split half and P2 routing in code,
-  but that class was not run in this re-verification. `ChaseCameraShakeStreamTests` still specifies
-  an unhalved solo charge (`:25-38`); it was not run here either.
+  (`LevelScene.cs:3152-3156`, halving at :3154; set from `session.Split` at :596). Retail's
+  corresponding half and shake call remain at `gApplyPlayerHealthDamage.c:126-130`; `PlayerUnit.cs:221`
+  invokes the hook. `ChaseCameraShakeRoutingTests.cs:99-135,137-171` covers the split half and P2
+  routing in code and was run at 7bcba6b: 0 failed / 4 passed / 0 skipped, exit 0.
+  `ChaseCameraShakeStreamTests` still specifies an unhalved solo charge (`Charge = 0x40` at :28,
+  asserted at :88) and was run at 7bcba6b: 0 / 4 / 0, exit 0.
