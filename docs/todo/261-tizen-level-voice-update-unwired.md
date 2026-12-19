@@ -53,6 +53,59 @@ delete the dead API (`LevelAudio.StepTicks`, and the Tizen step if unused).
   assertion is weakened.
 - Full retail suite green on the delivery SHA.
 
+## Status (2026-12-18)
+
+Re-verified at base `57aec567601781c6632155bc98def38c4e918e5c` (branch `task/1222-261v`, package
+pkg/1222). Docs-only re-verification: no production or test file was changed; the delivery below is
+confirmed present at this base.
+
+- Tizen wiring intact: `tools/FcMainMenu.Tizen/Program.cs:130` still assigns
+  `flow.Level.SfxMixer = audio?.Mixer;` in `StartLevelAudio`, and the file contains no
+  `LevelTicksAdvanced +=` subscription (the removal is documented in the comment at `:78-80`).
+- Desktop parity intact: `tools/FcMainMenu/Program.cs:61` assigns
+  `flow.Level.SfxMixer = levelAudio?.Mixer;` (the old `:40` citation is stale), with no
+  `LevelTicksAdvanced -> StepTicks` level subscription (comment at `:77-78`); the unused
+  `LevelAudio.StepTicks` wrapper is gone (only `StepMenuVoices` at `:265` steps the mixer).
+- Per-frame path, re-pinned: `LevelScene.SfxMixer` at `src/FutureCop.View/LevelScene.cs:220`;
+  `UpdateSoundVoiceAssignments` at `:428-443` (null-mixer return `:430`), called once per frame at
+  `:1840` (old `:427-443` / `:1832-1833` / `:429` citations stale). `SoundMixer.StepTicks` now at
+  `src/FutureCop.Audio/SoundMixer.cs:1106` and `UpdateVoiceAssignments` at `:1129` (old
+  `:1038-1044` / `:1061` stale). `tools/FcMainMenu/MenuFlow.cs` raises `LevelTicksAdvanced` at
+  `:1267` with `steps * RetailClock.LocomotionTicks` (old `:629` stale); `AdvanceSplitFrame` /
+  `AdvanceSoloFrame` at `:1230` / `:1237`.
+- Tests, re-pinned in `tests/FutureCop.Assets.Tests/SoundVoicePoolTests.cs`:
+  `EveryHostRunsTheLevelVoiceUpdateExactlyOncePerFrame` at `:625`,
+  `DesktopHostLevelFrameDecaysAOneShotByTheFrameTicksOnce` at `:640`,
+  `TizenHostLevelFrameDecaysAOneShotByTheFrameTicksOnce` at `:690` (old `:624-638` / `:689-745`
+  pointers about one line stale). All three live in this one class in this one test project.
+
+Measured at this base (`FC_REQUIRE_RETAIL=1`, `FC_RETAIL_DISC=$PWD/build/disc/files`,
+`FUTURECOP_SLUS=$PWD/build/disc/files/SLUS_007.39` exported; `dotnet build
+tests/FutureCop.Assets.Tests/FutureCop.Assets.Tests.csproj -m:1` exit 0, 0 errors; then `dotnet
+test ... --no-build -m:1 --filter "FullyQualifiedName~SoundVoicePoolTests"`): exit 0, Failed 0 /
+Passed 28 / Skipped 0 / Total 28.
+
+Witness mutation (Mutation A exactly as quoted in `## Implementation`): deleted
+`flow.Level.SfxMixer = audio?.Mixer;` (line 130) from `tools/FcMainMenu.Tizen/Program.cs`, forced
+`dotnet build tests/FutureCop.Assets.Tests/FutureCop.Assets.Tests.csproj -m:1 --no-incremental`
+(exit 0), reran the same filter: exit 1, Failed 2 / Passed 26 / Skipped 0 -
+`TizenHostLevelFrameDecaysAOneShotByTheFrameTicksOnce` ("the Tizen host no longer hands LevelScene
+its mixer", SoundVoicePoolTests.cs:700) and `EveryHostRunsTheLevelVoiceUpdateExactlyOncePerFrame`
+("tools/FcMainMenu.Tizen/Program.cs: scene update False, host StepTicks False", `:634`), matching
+the quoted red arm and count. Restored with `git checkout --`; SHA-256
+`08b74f298a283efd3cb87d0ae6e780e8a2a43daba71c1318a657a5c5ca5cb409` before and after (equal),
+touched the file, forced the same `--no-incremental` rebuild (exit 0), rerun exit 0, Failed 0 /
+Passed 28 / Skipped 0. Mutation B (re-adding the `LevelTicksAdvanced -> StepTicks` subscription)
+was not re-run here; its quoted red count is from the delivering round. The full retail suite was
+not run by this worker (filtered runs only; the orchestrator runs it); the full-suite counts quoted
+below are from base `736bd3c`, not this base. The delivering round's claim that the Tizen project
+does not build on this Linux machine was not re-checked here.
+
+Contradicting evidence: none. Every re-measured number agrees with the claims quoted below; only
+line pointers moved (re-pinned above). No audible or visual claim is made here: the host tests are
+source-wiring plus frame-path replays, not device execution, and Kai's TV playtest below remains
+unrun.
+
 ## Status
 
 Code acceptance met: the Tizen host hands the level mixer to `flow.Level.SfxMixer` on scene entry
@@ -76,8 +129,12 @@ timing must not lag the frame clock the way locomotion-clocked decay did.
 
 ## Open
 
-- Device playtest needed: Tizen level audio (world SFX, voice decay and steal timing) is audible
-  only on the TV device; no host test stands in for it.
+- Device playtest needed (still open at `57aec567`): Tizen level audio (world SFX panning, voice
+  decay and steal timing) is audible only on the TV device; no host test stands in for it. The
+  in-game checklist in `## Status` is Kai's to run; nothing in this re-verification observes audio
+  output.
+- Full retail suite green at this exact base was not re-run by this worker (filtered runs only);
+  the full-suite counts quoted in `## Status` are from base `736bd3c`.
 
 ## Implementation
 

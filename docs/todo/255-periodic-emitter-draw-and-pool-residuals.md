@@ -166,6 +166,41 @@ cursor headroom, and no shipped effect load reaches the margin.
   byte-identically.
 - Full retail Assets suite green on the delivery SHA (0 failed, 0 skipped); asset-free CI green.
 
+## Status (2026-12-18)
+
+Re-verified at base 57aec567601781c6632155bc98def38c4e918e5c (branch `task/1222-255v`, package 1222),
+docs-only; no `src/` or `tests/` change committed. Filtered runs in `tests/FutureCop.Assets.Tests`
+(`FC_REQUIRE_RETAIL=1` against `build/disc/files`), each exit 0:
+`PeriodicParticleEmitterTests` 71 passed / 0 failed / 0 skipped; `EffectPoolGuardTests` 37 / 0 / 0;
+`LevelSceneRasterGoldenTests` 39 / 0 / 0 (holds
+`ConftFrame120DigestsDifferFromThePreTodo180DigestsByThePointTilesAlone`); combined
+`PeriodicParticleEmitterTests|EffectPoolGuardTests` 108 passed. The older counts quoted below
+("67 cases" in `## Evidence`, "106 cases" in `## Implementation`) are stale — the classes grew in
+later packages; the measured counts at this base are the ones above.
+
+Witness mutation, the one `## Implementation` quotes: `GuardMargin` 50 → 51 at
+`src/FutureCop.Game/PeriodicParticleEmitter.cs:59`. sha256 before
+`59f0be86e107200f968b32cf976051304edb941b4e774f707aa4cc5ddf09f427`; forced `--no-incremental`
+rebuild, combined filtered run red: 13 failed / 95 passed / 0 skipped, exit 1 — the 12
+`EffectPoolGuardTests` cases plus `MissionFrameStartHeadroomIs2199PrimAnd1023PacketSlots`, exactly
+the claimed 13. Restored with `git checkout`; sha256 after identical
+(`59f0be86e107200f968b32cf976051304edb941b4e774f707aa4cc5ddf09f427`); `touch` + forced
+`--no-incremental` rebuild; green rerun 108 passed / 0 failed / 0 skipped, exit 0. Worktree clean at
+commit time.
+
+Citations re-pinned at this base (the files grew since package 1219; the code they name is
+unchanged in kind): `PeriodicParticleEmitter.cs:59` (`GuardMargin`), `:68`, `:71`, `:675`, `:677`
+are exact; the flat-list sort is now `LevelScene.cs:5286-5308` (was 4588-4592);
+`SyncPeriodicEmitters` `LevelWeapons.cs:1950` (was 1603-1666); `QueuePeriodicParticles`
+`LevelSceneParticles.cs:231` (was 218-296); `DrawPointTile` `:317` (was 305-320); `PointTileStyle`
+`:121` (was 118-126); `Tri` `LevelScene.cs:5376` (was 4657-4662); `FlatFace` `:6030` (was
+5250-5263); `ScriptRender.Compose` `ScriptRender.cs:74` (was 68-108); the camera eye
+`e = -A^T T/16` `LevelScene.cs:4571-4588` (was 4044-4061). Every cited test method still exists in
+the cited class. The delivery stands at this base: no order/projection divergence demonstrated, no
+ordering-table, projection or pool-accounting code ported; the settlements of items 1, 2, 3, 5 and
+the item-4 review are unchanged in substance. Unverified claims are unchanged: no retail-frame
+pixel comparison (no emulator or capture harness in this checkout) and no playtest was run here.
+
 ## Status
 
 Investigation resolution (package 1216, no production change): items 1, 2, 3, 5 are settled with the
@@ -337,28 +372,35 @@ among them, 8 of them guard cases) and is restored to the same sha; a
 
 ## Open
 
-- Latent for the shipped goldens today: all seven CONFT frame-120 configurations stay outside the
-  `[0x41, 0xFF]` inversion window and every shipped CONFT tile is opaque, so no current digest
-  depends on the OT bucketing or the inherited blend mode. Measured above: none of the frame-120
-  tiles is semi-transparent and the three equal-key pairs sit on distinct pixels.
-- The bucket grouping and the in-bucket reverse link order stay a labelled deviation; modelling them
-  needs the whole packet stream of a frame (both pools, all primitive kinds), which the port does not
-  keep.
+Open items at base 57aec567601781c6632155bc98def38c4e918e5c (re-verified 2026-12-18, see the top
+`## Status (2026-12-18)` block for the measured numbers):
+
+- Labelled deviation: the ordering-table bucket grouping and the in-bucket reverse link order stay
+  unported; modelling them needs the whole packet stream of a frame (both pools, all primitive
+  kinds), which the port does not keep. Latent for the shipped goldens today: every shipped CONFT
+  frame-120 tile is opaque and outside the `[0x41, 0xFF]` inversion window, and the three equal-key
+  pairs sit on distinct pixels, so no current digest depends on the bucketing or the inherited blend
+  mode — re-pinned green at this base by
+  `ConftFrame120PointTilesAreAllOpaqueSoTheRetailBucketOrderCannotChangeThem`.
 - The composed block `func_8003D9F8` writes at spawn time is not modelled: the function is
   decompiled (`gResolveNodeTransform.c:51-101`) and `gSpawnEmitterParticles.c:130-131` calls it with
-  `&self->mat34`, so with `flags1A & 0x100` and a parent the emitter's own block becomes the parent
-  rotation and `parentRot * mat34.translation + parent.translation` (`:57-78`); the port keeps
-  `Matrix[0..8]` identity, words 9..11 at zero and composes the owner block in the draw, which is the
-  same transform while no writer sets the emitter block's words 9..11 (corrected in
-  `LevelSceneParticles.cs:213-221`). Revisit only if such a writer is found, or with a retail capture.
+  `&self->mat34`; the port keeps `Matrix[0..8]` identity, words 9..11 at zero and composes the owner
+  block in the draw, which is the same transform while no writer sets the emitter block's words
+  9..11. Revisit only if such a writer is found, or with a retail capture.
 - The pool wrap is reachable only through tests, and in retail data it is unreachable too: the guard
-  divides the frame-start window of the two pools (`gSubmitRenderFrame.c:383-398` resets them after
-  every frame, and only draw commands move the cursors), so the wrap needs fewer than 50 free slots
-  at an update-time guard call, i.e. 2150 prim / 974 packet live allocations before it. The guard
-  comparison itself is already faithful (d0c2cdd), and the largest shipped request (620) leaves 973
-  and 2149 slots untouched, so a port of item 5 would have to port the two packet pools of
-  `gAllocateRenderBuffers.c:78-112` and the whole per-frame packet stream — not a counter — and would
-  change no shipped behaviour.
+  divides the frame-start window of the two pools (2199 prim / 1023 packet slots), so the wrap needs
+  fewer than 50 free slots at an update-time guard call, i.e. 2150 prim / 974 packet live allocations
+  before it; the largest shipped request is 620. Porting item 5 would mean porting the two packet
+  pools of `gAllocateRenderBuffers.c:78-112` and the whole per-frame packet stream, not a counter,
+  and would change no shipped behaviour. Re-pinned green at this base by
+  `MissionFrameStartHeadroomIs2199PrimAnd1023PacketSlots`,
+  `EveryShippedKind5ERequestIsAdmittedAtTheRetailFrameStartHeadroom` and
+  `ConftReplayNeverWritesTheFramePoolFreeSlots`.
 - Unverified: the item 2 pixel comparison against a captured retail frame (no emulator or capture
-  harness in this checkout).
-- Kai's playtest of the emitter visuals in `tools/FcMainMenu` remains.
+  harness in this checkout); no audible or visual claim was observed in this re-verification.
+- Kai's playtest of the emitter visuals in `tools/FcMainMenu` (map "Conft" — the muzzle and impact
+  emitters must show as small square particles that fade out) remains his bullet; not run here.
+- Citation hygiene: the file:line numbers quoted in `## Evidence` and `## Implementation` drifted as
+  the sources grew; the re-pinned locations at this base are listed in the top
+  `## Status (2026-12-18)` block. The older case counts ("67", "106") are stale; the measured counts
+  at this base are 71 / 37 / 39 per class and 108 combined.

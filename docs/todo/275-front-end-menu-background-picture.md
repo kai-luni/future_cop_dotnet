@@ -1,3 +1,32 @@
+## Status (2026-12-18)
+
+Re-verified at base `57aec567601781c6632155bc98def38c4e918e5c`. With
+`FC_REQUIRE_RETAIL=1`, `FC_RETAIL_DISC="$PWD/build/disc/files"` and
+`FUTURECOP_SLUS="$PWD/build/disc/files/SLUS_007.39"`, the Assets test project build exited 0
+(24 warnings, 0 errors), and the `FullyQualifiedName~FrontEndBackdropPictureTests` filter exited 0
+(Failed 0, Passed 13, Skipped 0). The launcher build exited 0 (3 warnings, 0 errors); the earlier
+incremental build's zero-warning count is not this build's count.
+
+The quoted two-pass mutation at `src/FutureCop.Assets/FrontEndBackdrop.cs:162`, changing
+`int passCount = twoPass ? 2 : 1;` to `int passCount = 1;`, was rebuilt with `--no-incremental`
+(exit 0, 27 warnings, 0 errors). The same retail-required filter exited 1 (Failed 9, Passed 4,
+Skipped 0): the planner, seven synthetic theory cases and one retail test failed. The older wording
+"all 9 two-pass cases" is stale as a case breakdown: the retail test loops over descriptors, rather
+than being seven separately reported cases. The source SHA-256 before and after restoration was
+`4351c6096cbeb43a369728315a3aa9aa2928f1902906945a054d9c794b3b0a6e` in both cases. After
+restoration, touch and forced rebuild (exit 0, 27 warnings, 0 errors), the same filter exited 0
+(Failed 0, Passed 13, Skipped 0). The separate draw-suppression mutation was not re-run here.
+
+The cited production symbols remain at `FrontEndBackdrop.cs:110,152,224,238,252,359,370`,
+launcher wiring at `tools/FcMainMenu/Program.cs:17,109,519-530,687-703`, and the test class and
+retail checks at `tests/FutureCop.Assets.Tests/FrontEndBackdropPictureTests.cs:16,51,338,347`.
+The retail menu call remains at `gUpdateAndDrawFrontEndMenu.c:371`; descriptor setup and activation
+remain at `gSetupFrontEndMenus.c:156-159` and `gActivateMenuPanel.c:82-85`, with pass logic at
+`gComposeScreenSlices.c:71-118`. The older `gDescriptorTable[idx].b` citation at
+`gComposeScreenSlices.c:120` is stale in spelling: the source now says
+`gDescriptorTable[gOverlayDelay].b`, with `gOverlayDelay = val` at line 66. No visual or device
+playtest, full retail suite, or asset-free suite was run in this re-verification.
+
 ## Status
 
 Re-verified at base `4288017201550d4a61e2808069977284fcbe415a`: retail-required backdrop filter
@@ -114,8 +143,10 @@ picture behind the menus. Reported by Kai, 2026-12-15: "background picture in th
 
 ## Open
 
-- Kai's visual check of the launcher main menu against retail remains open; it was not performed here.
-- Two-pass composition is tested directly, but the launcher does not wire it into the other menu
-  panels (`tools/FcMainMenu/Program.cs:115,702-703`); their retail backdrop remains unverified and
-  unimplemented in that path. The full retail and asset-free suites must be verified on the delivery
-  head by the integration owner.
+- Kai's visual check of the launcher main menu against retail remains open; no window or device
+  playtest was performed here. Actual device-only behavior is unverified.
+- Deviation: two-pass composition is tested directly, but the launcher does not wire retail
+  backdrops into other menu panels (`tools/FcMainMenu/Program.cs:115,702-703`); those panels remain
+  flat, and their visual behavior against retail is unverified.
+- The integration owner must verify the full retail and asset-free suites on the delivery head;
+  filtered tests do not establish either full-suite result.

@@ -102,6 +102,36 @@ second decoder. Movie audio delivery is tracked separately in
   `fe25fa37e26cd78ed4dd133585f957699d017cf9e684d6cc3add2337737c5b63` before and after), rebuilt,
   14 passed / 0 failed / 0 skipped.
 
+## Status (2026-12-18)
+
+Re-verified at base `57aec567601781c6632155bc98def38c4e918e5c`. The cited port paths still
+exist: `WveMovieReader.cs:90`, `MdecFrameDecoder.cs:111`, `WveMoviePlayer.cs:94-98,114-117,131-152,232-250`,
+`BootMovieSequence.cs:34-59,87-106,115-119,123-135`, and `tools/FcMainMenu/Program.cs:24-35,733-787`.
+The original boot draws are still at `gGameMain.c:237,239-240` and the player call is at
+`gDrawImageResource.c:57`. The launcher call is inspected, not exercised by the filtered tests.
+The test classes remain in `tests/FutureCop.Assets.Tests/BootIntroMovieTests.cs:16`,
+`MdecFrameTests.cs:15` and `MovieVideoModeTests.cs:8`; stored hash assertions remain at
+`MdecFrameTests.cs:338-361` and optional PNG assertions at `:373-399`.
+
+With `FC_REQUIRE_RETAIL=1`, `FC_RETAIL_DISC=$PWD/build/disc/files` and
+`FUTURECOP_SLUS=$PWD/build/disc/files/SLUS_007.39`, the Assets test-project build exited 0
+(27 warnings, 0 errors). Each `dotnet test ... --no-build -m:1 --filter
+"FullyQualifiedName~<class>"` run exited 0: `BootIntroMovieTests` Failed 0 / Passed 5 / Skipped 0;
+`MdecFrameTests` 0 / 10 / 0; `MovieVideoModeTests` 0 / 14 / 0. These are filtered runs, not a
+full retail suite. The older 2- and 3-test boot counts above are historical and stale for the
+current five-test class, not this base's results. The retail INTRO file was present, so the stored
+hash comparison ran; the optional PNG reference directory was absent and its `[Fact]` returned
+without assertions, despite the zero skipped count. The historical host C harness was not rerun.
+
+Mutation witness: suppressing the quoted `player.Play` call in `BootMovieSequence.cs:101`, then
+forcing a non-incremental build (exit 0), made `BootIntroMovieTests` exit 1: Failed 2 / Passed 3 /
+Skipped 0. Both boot-play and skip tests expected two playbacks and observed zero. The source
+SHA-256 before mutation and after restore was identical:
+`30317ee4c18d303272a2ccb635ca5af3bbb8aef96157c8cf106df7ffd8089fa7` /
+`30317ee4c18d303272a2ccb635ca5af3bbb8aef96157c8cf106df7ffd8089fa7`. After touching the restored
+file, a forced non-incremental build exited 0 and the same filter exited 0: Failed 0 / Passed 5 /
+Skipped 0. This replays the older Status mutation, not the other historical mutations above.
+
 ## Status
 
 Re-verified at base `4288017201550d4a61e2808069977284fcbe415a`: the boot sequence resolves the two
@@ -125,11 +155,15 @@ retail suite or Kai's visual check.
 
 ## Open
 
-- Movie audio: tracked separately in `docs/todo/286-boot-movie-audio-not-wired.md`; its status records
-  the implemented mixer and launcher path and the remaining live listening check.
-- Conversion/mask arithmetic and the player bridge for the 0x26/0x27 variants are implemented as
-  described above. A `gPlayMovieClip` caller now exists in `src/FutureCop.Assets/FrontEndMovie.cs`
-  (todo 270). What is still missing is a host `IMovieVideoSurface` implementation: actual
-  narrow-movie page selection, duplication and on-screen presentation remain unverified until that
-  host bridge exists.
-- Kai's visual check of the boot sequence (EA logo then Intro.wve, then the menu) is still required.
+- Kai's visual comparison of EA logo, intro and subsequent menu against retail remains required;
+  no live window or device playtest was performed in this re-verification.
+- Movie audio is tracked separately in `docs/todo/286-boot-movie-audio-not-wired.md`; Kai's live
+  listening check remains open. The launcher's `StopwatchMovieClock` fallback at `Program.cs:30-31`
+  is a host fallback when movie audio cannot start, not a verified retail audio-clock path.
+- Deviation outside the mode-4 boot path: `FrontEndMovie.cs:52-55,71-74` clears the page-conversion
+  bit when no host `IMovieVideoSurface` is supplied. Only a test surface exists; the actual narrow
+  movie page selection, duplication and on-screen presentation remain unverified on a host device.
+- Independent jpsxdec PNG comparisons were not exercised here because the reference directory was
+  absent. Stored hash pins were exercised; they do not establish a live visual match.
+- Full retail suite at the eventual delivery SHA and asset-free CI were not run in this filtered-only
+  task; they remain separate verification steps.
