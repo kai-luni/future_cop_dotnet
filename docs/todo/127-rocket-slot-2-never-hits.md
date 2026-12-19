@@ -59,6 +59,48 @@ weapon of the default loadout, not an exotic pick.
 
 ## Status
 
+Re-verified delivery at base `7bcba6b137c1bcf2be8a763082ce01bca64359d2`, branch
+`task/1219-127`; this is filtered code evidence, not a playtest or a full-suite result. The
+production path still has lock aim, action-2 lead, pursuit and the contact amount:
+`LevelWeapons.cs:436-441,495-527`, `:1501-1514,1536-1544`; `Shot.cs:149-187`;
+`LevelScene.cs:1459-1477,3847-3867`; `CsacUnitSpawner.cs:1003-1011` (`CsacUnitSpawner.cs` and
+`EntityLifecycle.cs` live in `src/FutureCop.Game/`). Direct-shot blast words pass through
+`LevelScene.cs:3864-3865` to `EntityLifecycle.cs:420-427`. The named test classes exist in
+`tests/FutureCop.Assets.Tests/{RocketSlotHitTests,TurretDamageTests,TurretLifecycleTests}.cs`.
+The default heavy slot id and name are data-tested at `RocketSlotHitTests.cs:407-434`; the
+Captain's stored lead word and action-2 aim are tested at `:327-365`.
+
+With retail required and the disc installed, the test-project build exited 0 (27 warnings,
+0 errors). Filtered `dotnet test --no-build -m:1` results (failed / passed / skipped):
+`RocketSlotHitTests` 0/12/0, `TurretDamageTests` 0/1/0, `TurretLifecycleTests` 0/5/0;
+each exited 0 — identical to the `b4207f1a` counts. The full retail suite was not run in this
+filtered-only re-verification and remains to be verified at an exact delivery head.
+
+Witness: deleting the `SkyCaptainTarget` arm of `LevelWeapons.TargetMotion`
+(`LevelWeapons.cs:1542-1543`) and forcing a non-incremental test-project build produced
+`RocketSlotHitTests` 1 failed / 11 passed / 0 skipped, exit 1: only
+`LockedActionTwoLeadsTheSkyCaptainByItsStoredScaleWord` failed at `RocketSlotHitTests.cs:365`,
+expected `[-34155, 1290, 55981]`, actual `[64586, 1957, 10804]` — the same failing row and
+vectors as at `b4207f1a`. After `git checkout --` restore, forced rebuild and re-run, the same
+filter was 0 failed / 12 passed / 0 skipped, exit 0. `LevelWeapons.cs` SHA-256 before and after
+was `d6e397ac821bff1a835ef11b2fd9b52d4af3f122d6bab26632bfd5eab3cf3780` in both cases; the
+mutant was `364e0b081153276396e2027863412a4229b5b7ab9239b23e06dc1781af465035` — both hashes
+identical to the `b4207f1a` record.
+
+Citation check at this head: every port citation above was re-pinned against the files at
+`7bcba6b` and none had drifted. The C evidence checkout still identifies the stated code at
+`gGameMain.c:195-201`, `gDrawLoadoutScreen.c:100,111`, `gDrawLoadoutListRow.c:142-144,212`,
+`gFinalizeMissionLoadout.c:84`, `gInitHoverEnemy.c:232-233`, `gInitStrategicDrone.c:148,167-176`
+and `gApplyEntityBaseDamage.c:91-96` (`:87-88` guards invulnerability). Of the historical Open
+citations (which refer to their stated bases per the Open preamble), the cycle-wiring line has
+moved from `LevelScene.cs:492` to `:650` at this head. What stays open: the `tools/FcMainMenu`
+playtest with visible hit reactions, whether a player loadout reaches a locked hover unit, and
+the full retail suite on the exact delivery head — all kept in Open.
+
+History — the previous re-verification at base `b4207f1a9496e15ad40f157aca92b670111e00ef` is
+retained below unchanged; its per-class counts, witness vectors and hashes were re-measured
+identical at `7bcba6b`.
+
 Re-verified delivery at base `b4207f1a9496e15ad40f157aca92b670111e00ef`;
 this is filtered code evidence, not a playtest or a full-suite result. The production path
 still has lock aim, action-2 lead, pursuit and the contact amount: `LevelWeapons.cs:436-441,495-527`,
