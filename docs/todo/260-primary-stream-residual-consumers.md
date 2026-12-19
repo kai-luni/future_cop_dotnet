@@ -39,14 +39,25 @@ every later consumer once a scenario reaches it.
   contact at 100 on the shared-stream trajectory. The todo-183 QEMU case covered the earlier trajectory
   (175/176); the new frames came from the ported pair code and had not been re-run in QEMU when this
   todo was written (re-run result in `## Implementation`).
-- Split-frame player order: `LevelScene.StepSecondPlayer` (`LevelScene.cs:3175-3176`, body at `:3321`)
-  runs P2's locomotion (`MechPlayer.Update`) before P1's weapon input (`_weapons?.Advance`, `:3257`) and
-  P1's chase-camera update and shake draws (`:3286-3299`). Retail runs P1's whole func_800588D4 before
-  P2's update: gRunEntityWorldTick walks the entity lists in order (`gRunEntityWorldTick.c:58-101`), and
-  func_800588D4 runs gWeaponSlotInput
-  (`gUpdatePlayerEntity.c:290`) and gUpdateChaseCamera (`:292`) before the next entity starts. The order
-  only shifts the shared sequence when P2's locomotion draws, which needs a clip with the 0x40/0x20 flag
-  bits (`MechAnimation.cs:79,85`).
+- Split-frame player order: `LevelScene.StepSecondPlayer` (`LevelScene.cs:3748`, called at `:3563`)
+  runs P2's locomotion (`MechPlayer.Update`, `:3770`) before P1's weapon input (`_weapons?.Advance`,
+  `:3654`) and P1's chase-camera update and shake draws (`ChaseCamera.Step`, `:3701`; `ShakeJitter`
+  draws two func_80019668 values, `ChaseCameraState.cs:682-690`, called at `:445`). Retail runs P1's
+  whole func_800588D4 before P2's update: the message-6 broadcast (`gRunSoloSessionFrame.c:180`,
+  `gRunSessionFrame.c:228`) walks the active entity table D_800A8F90 in order
+  (`gBroadcastEntityMessage.c:47-53`), the player handler dispatches message 6 to gUpdatePlayerEntity
+  (`gHandlePlayerEntityMsg.c:94-95`), and func_800588D4 runs gWeaponSlotInput
+  (`gUpdatePlayerEntity.c:290`) and gUpdateChaseCamera (`:292`) before the next entity starts. The
+  order only shifts the shared sequence when P2's locomotion draws, which needs a clip with the
+  0x40/0x20 flag bits (`MechAnimation.cs:79,85`).
+- Frame phase order: the port runs the player update at the `:183` equivalent - `RunEntityWorldTick`
+  called from `AdvanceFrame` (`LevelScene.cs:1717`, call at `:1774`) - after the message-6 broadcast
+  (`:1761`), the map-zone triggers (`:1763`) and the deferred entity updates (`:1771`);
+  `BroadcastMessage6` (body `:2079-2089`) walks only the EntityWorld and the registry, not the
+  player. Retail runs the player inside the `:180` message-6 broadcast, before both:
+  `gRunSoloSessionFrame.c:180-183` and `gRunSessionFrame.c:228-231` order broadcast, map-zone,
+  deferred, world tick. The port's note (`LevelScene.cs:1751-1752`) records `:183` after `:180`, so
+  message 6's army handlers see the previous frame's player positions.
 
 ## Task
 
@@ -125,8 +136,8 @@ order, message-6 storage split).
 - Seed source: retail seeds the level PRNG from `gGlobalTick`
   (`gInitializeMissionModule.c:180,193`); the port keeps `0x457` (`SecondaryPrng.DefaultSeed`,
   `MechWorld.RetailRandom`'s default). `git grep -c gGlobalTick` at this head: 2 hits in
-  `src/FutureCop.View/LevelScene.cs` (`:464`, `:964`, both comments naming the unported seed) and the
-  3 mentions in this file. The difference is playtest-visible only and the seed stays `0x457` for
+  `src/FutureCop.View/LevelScene.cs` (`:465`, `:965`, both comments naming the unported seed) and the
+  4 mentions in this file. The difference is playtest-visible only and the seed stays `0x457` for
   reproducible tests.
 - Legacy drivers: `LevelScene.AdvanceWalker` + `AdvanceSkyCaptain` still step the spawners before the
   map-zone and timer phases and the player outside `:183`; `git grep -l "AdvanceWalker\|AdvanceSkyCaptain"
@@ -155,3 +166,9 @@ order, message-6 storage split).
   inside the call (health below the `def + 0x0C` word) cannot be established statically: the port has
   no per-entity health table for the level's live entities at the shot, so the ordering stays as
   documented and its observable case stays latent.
+- Frame phase order: the port runs the player update at the `:183` equivalent (`RunEntityWorldTick` from
+  `AdvanceFrame`, `LevelScene.cs:1774`), after the `:180` message-6 broadcast (`:1761`), the map-zone
+  triggers (`:1763`) and the deferred entity updates (`:1771`), while retail runs it inside the `:180`
+  broadcast before all three (`gRunSoloSessionFrame.c:180-183`, `gRunSessionFrame.c:228-231`).
+  Pre-existing and unreached by the probed goldens as far as is known; it must be probed before any
+  claim of a golden shift or a fix.
