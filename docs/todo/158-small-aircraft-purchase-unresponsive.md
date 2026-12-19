@@ -33,7 +33,7 @@ before any `Cact` loads.
 `Cact 106` (the P1 base helipad, flags `0x06`, target id 12) is the only type-95 zone in `CONFT.MIS`
 whose `+0x24` is 0, and pool byte 0 is the P1 helipad purchase script (sfx 63, one point,
 `SPWID` of Csac 34). The port kept the *raw* offset in `PurchasePad.Script0Offset` and applied the
-retail non-zero test to it (`PurchasePadSystem.cs:1168`, `pad.Script0Offset < 0` today), so exactly this
+retail non-zero test to it (`PurchasePadSystem.cs:1170`, `pad.Script0Offset < 0` today), so exactly this
 pad fired without running its script: the reported unresponsive small-aircraft purchase.
 
 ### The sentinel change
@@ -42,7 +42,7 @@ pad fired without running its script: the reported unresponsive small-aircraft p
   the rebasing above cited in its docstring.
 - `FireMapZone` now tests `pad.Script0Offset < 0` instead of `== 0`, so raw offset 0 runs the pool's
   first script. A negative value cannot come from data: the loader rejects
-  `(uint)s0 >= (uint)pool.Length` (`PurchasePadSystem.cs:743`), so a present slot is always
+  `(uint)s0 >= (uint)pool.Length` (`PurchasePadSystem.cs:745`), so a present slot is always
   `0..pool.Length-1`. Only an authored `NoScript` is scriptless.
 - Comments corrected: the false "it is 0 for every zone of CONFT.MIS except 5, 234 and 240" claim is
   gone, and the rebasing is cited from `gLoadQueuedAssets.c:145`, `gRegisterResourceWithBias.c:29`
@@ -168,6 +168,61 @@ builds with 0 warnings and 0 errors.
 
 ## Status
 
+Open. Re-verified at base `7bcba6b137c1bcf2be8a763082ce01bca64359d2` (branch `task/1219-158`):
+the delivery is intact and green and the mutation witness reproduces; only the running-window
+playtest is still missing.
+
+- **Delivery and citations confirmed at this head.** `PurchasePad.NoScript = -1` sits at
+  `PurchasePadSystem.cs:82`, `SetMapZoneScript` at `PurchasePadSystem.cs:130`, the out-of-pool
+  guard `(uint)s0 >= (uint)pool.Length` at `PurchasePadSystem.cs:745`, `FireMapZone`'s
+  `pad.Script0Offset < 0` check at `PurchasePadSystem.cs:1170`, `TryTriggerPad` at
+  `PurchasePadSystem.cs:1319`, and `LevelScene.MapZoneBoxAccepts` at `LevelScene.cs:2483` (the
+  drifted `:743` and `:1168` citations in Implementation above are now corrected to `:745` and
+  `:1170`). `ResetMapZoneScript` remains absent across `src/` and `tests/`, and all five named
+  test classes with every named test method exist at this head (`PurchasePathTests.cs:107,281,333`,
+  `LevelSceneGapTests.cs:157`, `LevelSceneMapZoneTargetTests.cs:264`,
+  `MapZoneReleaseTests.cs:295`, `PurchasePadInputEdgeTests.cs:188`). C references spot-checked in
+  `future-cop-lapd-ps1` match (`gLoadQueuedAssets.c:145-147,191-193`,
+  `gRegisterResourceWithBias.c:29`, `gLoadMapZone.c:115,137,139,142`,
+  `gTestMapZoneTrigger.c:106`, `gLoadActorChunk.c:105-107,145-165`,
+  `gInitTriggerAttachmentEntity.c:100-158`). The loader-loop closure stands (`PurchasePadSystem.cs`
+  hash unchanged since `b4207f1a`); the 15-mission census was not re-run in this task.
+- **Filtered evidence re-measured at this head** (`PATH` with `/home/kai-luni/.dotnet`,
+  `FC_REQUIRE_RETAIL=1`, `FC_RETAIL_DISC="$PWD/build/disc/files"`,
+  `FUTURECOP_SLUS="$PWD/build/disc/files/SLUS_007.39"`; `dotnet build -m:1` then
+  `dotnet test --no-build -m:1 --filter "FullyQualifiedName~<Class>"` on
+  `tests/FutureCop.Assets.Tests/FutureCop.Assets.Tests.csproj`):
+  - `PurchasePathTests`: exit `0` — Failed `0`, Passed `44`, Skipped `0`
+  - `LevelSceneGapTests`: exit `0` — Failed `0`, Passed `7`, Skipped `0`
+  - `LevelSceneMapZoneTargetTests`: exit `0` — Failed `0`, Passed `28`, Skipped `0`
+  - `MapZoneReleaseTests`: exit `0` — Failed `0`, Passed `7`, Skipped `0`
+  - `PurchasePadInputEdgeTests`: exit `0` — Failed `0`, Passed `3`, Skipped `0`
+- **Mutation witness reproduced.** Changing `pad.Script0Offset < 0` back to
+  `pad.Script0Offset == 0` at `PurchasePadSystem.cs:1170`, rebuilding with `--no-incremental -m:1`,
+  and re-running all five filtered classes reproduced red in every class (9 failures total):
+  - `PurchasePathTests`: exit `1` — Failed `2`, Passed `42`, Skipped `0`
+    (`SceneKeepsPadDetectionAndScoreSessionWithoutDebugOutlines`,
+    `SceneWalkerPurchaseSpawnsHelicopterInTheSameTick`)
+  - `LevelSceneGapTests`: exit `1` — Failed `2`, Passed `5`, Skipped `0`
+    (`OneShotMapZoneFiresOnceAndStayZoneKeepsFiring(oneShot: False, scoreAfter: 2, helis: 3)` and
+    `(oneShot: True, scoreAfter: 4, helis: 1)`)
+  - `LevelSceneMapZoneTargetTests`: exit `1` — Failed `1`, Passed `27`, Skipped `0`
+    (`ZoneRawOffsetZeroRunsTheHelipadScriptAndAnEmptyBankRefuses`, expected `73` actual `0`)
+  - `MapZoneReleaseTests`: exit `1` — Failed `3`, Passed `4`, Skipped `0`
+    (`UnlinkingTheHeadDefersTheNextZoneUntilTheNextWalk` and both
+    `OneShotUnlinksWhileOverlappingStayZoneKeepsFiring` cases)
+  - `PurchasePadInputEdgeTests`: exit `1` — Failed `1`, Passed `2`, Skipped `0`
+    (`MapZoneHelipadDebitsAndLaunchesOnTheOwnPressEdgeOnly`)
+  `src/FutureCop.Game/PurchasePadSystem.cs` was restored via `git checkout --`, verified
+  byte-identical (`sha256sum` before and after
+  `1292e9d6b17e6c620a6518f54c10396a40712805162ea07b074b093c1a5df902`), rebuilt with
+  `--no-incremental -m:1`, and all five filtered classes returned green (`exit 0`: `44`, `7`, `28`,
+  `7`, `3` passed; `0` failed; `0` skipped).
+- **Still unverified: the running-window playtest.** No live-window visual or audible confirmation
+  of the launched small aircraft or sfx 63 in the normal game was performed in this re-verification.
+
+### Earlier status (b4207f1a)
+
 Open. Re-verified at base `b4207f1a9496e15ad40f157aca92b670111e00ef` (branch `task/1218-158v`):
 the delivery is intact and green and the mutation witness reproduces; only the running-window
 playtest is still missing.
@@ -210,6 +265,7 @@ playtest is still missing.
 
 ## Open
 
-- No running-window playtest was performed in this task or this re-verification: the acceptance line
-  that asks for a visual confirmation of the launched aircraft in the normal game is **unverified**
-  here (the regression covers input, debit, `SessionHelisP1` and the drained Csac 34 unit).
+- No running-window playtest was performed in the deliveries or in this re-verification: the
+  acceptance line that asks for a visual confirmation of the launched aircraft in the normal game
+  (and audible confirmation of sfx 63) is **unverified** here (automated regressions cover input
+  edge, debit, sfx id `63`, `SessionHelisP1`, and the drained Csac 34 unit).
