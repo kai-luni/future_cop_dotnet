@@ -1,5 +1,53 @@
 ## Status
 
+KEEP OPEN — re-verification at base `7bcba6b137c1bcf2be8a763082ce01bca64359d2`
+(branch `task/1219-157`) re-confirms the delivered data and the exercised P1 purchase
+paths at this head, not a visual playtest or all possible behavior. The original
+report's mission and bank remain unknown.
+
+- Required-retail, filtered tests after building the Assets test project (each exit 0;
+  failed / passed / skipped): `HeavyUnitRecordCensusTests` 0 / 1 / 0;
+  `HeavyUnitPurchaseEnableTests` 0 / 7 / 0; `PurchasePathTests` 0 / 44 / 0;
+  `HeavyUnitOtherMapsTests` 0 / 5 / 0 — identical to the b4207f1a round. The unfiltered
+  full suite was not run here; the orchestrator runs it at the integrated head.
+- Witness: turned the `CommandQueueBurst` arm of `CsacUnitSpawner.ApplyCommand`
+  (`CsacUnitSpawner.cs:1387-1402`) into a bare `break` and rebuilt the test project
+  with `--no-incremental`. The `HeavyTankAndAircraft` filter had 5 failed / 0 passed /
+  0 skipped, exit 1 — all five `HeavyTankAndAircraft*` cases, each reporting the missing
+  launched unit (`Assert.Single()` on an empty collection); the whole
+  `HeavyUnitPurchaseEnableTests` class had 6 failed / 1 passed / 0 skipped, exit 1.
+  Restored with `git checkout --`; `CsacUnitSpawner.cs` SHA-256 before / after:
+  `e84662bd7263e7719ddd6cf26ebed614aef5616f8ffd1e2004ed03f14574da76` /
+  `e84662bd7263e7719ddd6cf26ebed614aef5616f8ffd1e2004ed03f14574da76` (byte-identical,
+  git status clean at commit time). After a forced `--no-incremental` rebuild the same
+  filters were 0 / 5 / 0 and 0 / 7 / 0, both exit 0.
+- Re-pinned port citations at this head: `LevelScene.cs:980` loads the pads;
+  `LevelScene.cs:1763-1781` holds the frame ordering (map-zone triggers `:1763`
+  through script timers `:1781`), `LevelScene.cs:2133-2153` defines
+  `RunMapZoneTriggers` / `RunScriptTimers`, and `LevelScene.cs:2187-2227` is
+  `AdvancePurchasePads` with the pad scan (`IsInsidePad` at `:2222`).
+  `PurchasePadSystem.cs:901-917` (`ApplyPadCommand7A`), `:929-954`
+  (`ProcessPadCommands`) and `:964-976` (`StepPadCommandSlots`) consume pad commands;
+  `CsacUnitSpawner.cs:1367-1404` is `ApplyCommand`, burst arm `:1387-1402`. The cited
+  tests exist at `HeavyUnitRecordCensusTests.cs:31,64`,
+  `HeavyUnitPurchaseEnableTests.cs:32,149,301,361`, `PurchasePathTests.cs:18,107` and
+  `HeavyUnitOtherMapsTests.cs:8,18` under `tests/FutureCop.Assets.Tests/`. The stale
+  `:898` and `:1540-1557,1931-1961` citations in Implementation are corrected in place
+  below. `CsacUnitSpawner.cs` and `PurchasePadSystem.cs` are byte-identical to the
+  b4207f1a round (SHA-256 `e84662bd…` / `1292e9d6…`); `LevelScene.cs` changed since
+  (RPNS work), which is why its citations were re-pinned.
+- C citations spot-checked read-only against the PS1 reference at this head:
+  `gProcessTriggerEntityCommands.c:65-78` (0x7A arm: bit clear `:68`, slot-2 guard
+  `:69`, script call `:70-73`), `gInitTriggerAttachmentEntity.c:111-115`,
+  `gDispatchTriggerAttachmentEntity.c:104-120,123-126`, `gTickScriptTimers.c:46-59`,
+  `gLoadScriptTimers.c:83-94`, `gRunSoloSessionFrame.c:178-183,210-212` and
+  `gTestEntityOverlap.c:104-128` (broad phase scales the summed half-extents by 16 at
+  `:107,126`) all match the claims below.
+
+## Status history
+
+### Base `b4207f1a9496e15ad40f157aca92b670111e00ef`
+
 KEEP OPEN — re-verification at base `b4207f1a9496e15ad40f157aca92b670111e00ef`
 confirms the delivered data and exercised P1 purchase paths, not a visual playtest or
 all possible behavior. The original report's mission and bank remain unknown.
@@ -84,7 +132,7 @@ hexadecimal trigger → action offsets into the separate Cfun tEXT payload.
   Stand in the matching pad and press L1; standing alone does not buy.
 - The Cact header does carry a slot-2 script word (CONFT pad 47: `+0x2C` = 1807,
   `0x70F`), but bit `0x20` is clear on all 20 pads, so
-  `gProcessTriggerEntityCommands.c:70-79` never runs it for an enable and the enable
+  `gProcessTriggerEntityCommands.c:65-78` never runs it for an enable and the enable
   only clears bit `0x10`.
 - Both timers have count 1. Their raw periods are 300/305 on CONFT, OVMP
   and HK, 150/153 on SLIM and JOKE. `gLoadScriptTimers.c:83-94` multiplies
@@ -102,7 +150,7 @@ hexadecimal trigger → action offsets into the separate Cfun tEXT payload.
 
 `HeavyUnitRecordCensusTests.EveryShippedMissionCarriesTheSameFourHeavyPurchaseRecords`
 loads each `PA/*.MIS` through `PurchasePadSystem.LoadFromMission` (the loader
-`LevelScene.cs:898` uses) and checks, for the four heavy pads of each mission: kind, id,
+`LevelScene.cs:980` uses) and checks, for the four heavy pads of each mission: kind, id,
 flags `0x16`, closed (bit `0x10`), walker-only (bit `0x04`), selector 2, matched entity
 `12`/`16`, the three 6544-unit extents (`409 << 4`,
 `gInitTriggerAttachmentEntity.c:111-115`), the slot-0 script offset, and that bit `0x20`
@@ -131,7 +179,7 @@ launches.
    contains no timer command. A fresh edge decoded on T can buy on T+1;
    an edge already scanned on T cannot. Out of range, the command waits
    for active membership rather than unconditionally opening on T+1.
-3. **Port:** `LevelScene.cs:1540-1557,1931-1961` runs the pad-specific
+3. **Port:** `LevelScene.cs:1763-1781,2133-2153,2187-2227` runs the pad-specific
    message 6 after bank sync, before the attachment scan. Cfun runs after
    spawners. `PurchasePadSystem.OnCommandByTag` (VM callback) queues the
    command; `StepPadCommandSlots` → `ProcessPadCommands` → `ApplyPadCommand7A`
@@ -199,5 +247,8 @@ then restored byte-identically (`sha256sum` unchanged) and re-run green.
   scene tests do not establish what was visible or usable during the reported playtest.
   Do not invent a prompt.
 - The older extent description in Implementation conflates C fields with scaled
-  world-space values; see the Status correction. Exact overlap-boundary parity and
-  any effect on the reported symptom were not established in this docs-only round.
+  world-space values; see the Status history correction (base b4207f1a). The C side was
+  re-spot-checked at this head (`gTestEntityOverlap.c:104-128` scales the summed
+  half-extents by 16 at `:107,126`; `gInitTriggerAttachmentEntity.c:111-115` shifts
+  only `unk68`). Exact overlap-boundary parity and any effect on the reported symptom
+  were not established in this docs-only round.
