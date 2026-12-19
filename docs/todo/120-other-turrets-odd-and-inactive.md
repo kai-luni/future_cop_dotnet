@@ -35,7 +35,7 @@ todo instead of changing art.
 
 ## Parity audit
 
-- **.NET vs PS1 — affected instance not identified; not safe to assume a missing activation.** `Type11AttackKeyTests.cs:41-62` identifies 12 CONFT type-11 spawner records and 24 map records; the live-spawn case (`:66-102`) confirms no attack slot. `gHandleType11EntityMessages.c:60-100` also does not install one. This can explain inactivity **if** the reported object is type 11, but does not explain an odd-looking model or rule out a different type/state.
+- **.NET vs PS1 — affected instance not identified; not safe to assume a missing activation.** `tests/FutureCop.Assets.Tests/Type11AttackKeyTests.cs:41-62` identifies 12 CONFT type-11 spawner records and 24 map records; the live-spawn case (`:65-103`) confirms no attack slot. `gHandleType11EntityMessages.c:60-100` also does not install one. This can explain inactivity **if** the reported object is type 11, but does not explain an odd-looking model or rule out a different type/state.
 - **Resolution.** Locate one reported object in a matched PS1 and port scene (map, world cell, team and screenshot). Decode the record offset/type and separate base/child pose, variant, build state and scheduler or input event. Compare type 11 to `gHandleType11EntityMessages`, type 8 to `gUpdatePropTick.c:170-195` and destroyed bases to Todo 36. If the record is only a stand, do not add an activation action it never had. Carried out in `451f043` for the type-8 half (see `## Implementation`); the type-11 emplacement half of the same compounds is Todo 102 (no attack slot) plus Todo 228/229/230 (load, tick, draw, UV offset).
 - **Reuse.** `Type11AttackKeyTests` for non-firing props, `TurretFireDeliveryTests.ConftType8Turret26_FireRequestBecomesSceneShot_DirectionFollowsTurretPose` for the working linked family, and `csac-spawner.vectors` for slot timing only. None identifies the reported object.
 - **New tests.** Once identified, lock the exact record/model/pose in a real rendered frame and test its original activation input/script and expected follow-up state. Use a nearby different family as a control, or assert no activation if the matched retail object is inert. Until then keep both symptoms unconfirmed.
@@ -53,6 +53,67 @@ todo instead of changing art.
 ## Status
 
 Open (code acceptance met since `451f043`; Kai's personal playtest still unexecuted).
+
+Re-verified 2026-12-19 on base `7bcba6b137c1bcf2be8a763082ce01bca64359d2` (`task/1219-120`) with
+`FC_REQUIRE_RETAIL=1`, `FC_RETAIL_DISC=$PWD/build/disc/files`,
+`FUTURECOP_SLUS=$PWD/build/disc/files/SLUS_007.39`. All six test classes named in this todo pass
+when run filtered and separately with `--no-build -m:1`:
+- `Type11AttackKeyTests`: Failed: 0, Passed: 2, Skipped: 0, Total: 2 (exit 0)
+- `TurretFireDeliveryTests`: Failed: 0, Passed: 1, Skipped: 0, Total: 1 (exit 0)
+- `CornerTurretActivationTests`: Failed: 0, Passed: 2, Skipped: 0, Total: 2 (exit 0)
+- `ConftPlayerCaptureTests`: Failed: 0, Passed: 12, Skipped: 0, Total: 12 (exit 0)
+- `EntityUvOffsetTests`: Failed: 0, Passed: 11, Skipped: 0, Total: 11 (exit 0)
+- `AnimatedType11ActorTests`: Failed: 0, Passed: 5, Skipped: 0, Total: 5 (exit 0)
+Total across the six named classes: 33 passed, 0 failed, 0 skipped. The full
+`FutureCop.Assets.Tests` and `FutureCop.Gpu.Tests` suites were **not** run at `7bcba6b1`.
+
+Mutation witness at `7bcba6b1`: a temporary no-op `return;` in `PurchasePadSystem.ApplyPadCommand7A`
+(`src/FutureCop.Game/PurchasePadSystem.cs:901-918`), rebuilt with `--no-incremental -m:1`, turned
+`CornerTurretActivationTests` RED: `CornerGunIsBoughtAtTheCompoundPadAndThenStands` failed at
+`tests/FutureCop.Assets.Tests/CornerTurretActivationTests.cs:148` (`Failed: 1, Passed: 1, Skipped: 0, Total: 2`, exit 1).
+Restoring `src/FutureCop.Game/PurchasePadSystem.cs` via `git checkout --` (sha256
+`1292e9d6b17e6c620a6518f54c10396a40712805162ea07b074b093c1a5df902` before mutation and
+`1292e9d6b17e6c620a6518f54c10396a40712805162ea07b074b093c1a5df902` after restore), rebuilding
+`--no-incremental -m:1`, and re-running `CornerTurretActivationTests` restored GREEN
+(`Failed: 0, Passed: 2, Skipped: 0, Total: 2`, exit 0). Earlier `4fd6bf67` / `a5971b4` mutations on
+`ModelRender.ApplyUvOffset` (`src/FutureCop.Render/ModelRender.cs:184-185`) and the inverted status
+clear in `CsacUnitSpawner.ApplyCommand` (`src/FutureCop.Game/CsacUnitSpawner.cs:1367-1385`) were
+not re-executed at `7bcba6b1`.
+
+Re-pinned citations at `7bcba6b1` (`LevelScene*` files moved from `src/FutureCop.Game/` to
+`src/FutureCop.View/`):
+- **Bullet 1 — met.** `451f043` and `## Implementation`: the paused half of the type-8 `Csac` family,
+  `tSAC` +0x10 bit 0 (`gRegisterUnitSpawner.c`, `gUpdateRegisteredSpawners.c:68-73`,
+  `gApplyRegisteredSpawnerCommand.c:47-56`, formerly `80060E74.c` / `800616A0.c` / `800614BC.c`),
+  records 45, 85, 157, 158, 162, 176, 180, 182, 184, 198, 199, 202, 203, 217, 220, 224 at the four
+  corner compounds, two slots per cell.
+- **Bullet 2 — met.** No gun of that half stands at level load, in retail and in the port
+  (`CornerGunIsBoughtAtTheCompoundPadAndThenStands`: nothing spawned in 120 frames, all 16 slots
+  flagged). The animated type-11 emplacements of the same compounds are loaded, ticked and drawn as
+  `CactType11Entity` since `2fcc018` and their team UV offset is applied since `af25f89` (Todo 230);
+  the `src/FutureCop.View/LevelSceneTerrainSigns.cs:25` split that leaves them to the actor path is
+  retail-faithful, not a port gap, and is pinned by
+  `AnimatedType11ActorTests.ConftCornerCompoundType11Emplacements_DrawThroughTheAnimatedActorPassOnly`
+  (`tests/FutureCop.Assets.Tests/AnimatedType11ActorTests.cs:241`; `CactType11Entity` draw loop sits
+  at `src/FutureCop.View/LevelScene.cs:5093-5099`).
+- **Bullet 3 — met.** `CornerGunIsBoughtAtTheCompoundPadAndThenStands`: pad 152 → command 0x7A
+  (`src/FutureCop.Game/PurchasePadSystem.cs:901-918`) → pad 150 → script `SPAWNERCMD(157/158, 0x46, 1)` →
+  `CsacUnitSpawner.ApplyCommand` (`src/FutureCop.Game/CsacUnitSpawner.cs:1367-1385`) emits both as
+  `LinkedTurretPlacement` (Cobj 20/21, attack key 3), all through `AdvanceSoloFrame`.
+- **Bullet 4 — met.** The takeable neutral objects are the type-0x24 outposts (32 in `CONFT.MIS`,
+  `src/FutureCop.View/LevelScene.cs:777-792`), drawn with parent model and child part
+  (`src/FutureCop.View/LevelScene.cs:4924-4943`). The original takeover input is *not* a selection
+  UI: it is proximity plus a fresh L1 special press (`control +0x40 == 0`,
+  `gTryCaptureObjective.c:137-152` formerly `8002D1A0.c:137-152`;
+  `src/FutureCop.View/LevelScenePlayerCapture.cs:21-41`, special-phase gate and `objectives.Touch` at
+  `:31-36`). `ConftPlayerCaptureTests.OutpostRequiresFreshSpecialPressWhileInRange`
+  (`tests/FutureCop.Assets.Tests/ConftPlayerCaptureTests.cs:12`) claims CONFT outpost 113 through
+  the pad path (team 1, score 1, latch one-shot), and
+  `EntityUvOffsetTests.ConftOutpostCapture_ThroughAdvanceSoloFrame_ShiftsOutpostAndChildTexturedUvs_AndSoftwareRaster`
+  (`tests/FutureCop.Assets.Tests/EntityUvOffsetTests.cs:666`) asserts that outpost and its child in
+  the production `Render` stream before the press and the +0x92/+0x93 UV shift after it.
+
+### Earlier status history (2026-12-18 on `b4207f1a`, `task/1218-120v`)
 
 Re-verified 2026-12-18 on base `b4207f1a9496e15ad40f157aca92b670111e00ef` (`task/1218-120v`) with
 `FC_REQUIRE_RETAIL=1`, `FC_RETAIL_DISC=$PWD/build/disc/files`,
@@ -129,15 +190,15 @@ Re-pinned citations at `b4207f1a`:
 
 ## Open
 
-- **Kai's personal in-game playtest (checklist above) remains untested** — no interactive visual or
-  live controller playtest was run in this verification.
-- **Full-suite runs at `b4207f1a`:** only the six named filtered test classes in
+- **Kai's personal in-game playtest (checklist above) remains untested** — no interactive visual,
+  audible, or live controller playtest was run in this verification.
+- **Full-suite runs at `7bcba6b1`:** only the six named filtered test classes in
   `FutureCop.Assets.Tests` (33/33 passed) and one mutation witness (`PurchasePadSystem.ApplyPadCommand7A`,
-  1/2 failed red, 2/2 passed green after restore) were run on `b4207f1a`. Full `FutureCop.Assets.Tests`,
+  1/2 failed red, 2/2 passed green after restore) were run on `7bcba6b1`. Full `FutureCop.Assets.Tests`,
   `FutureCop.Gpu.Tests`, and re-execution of the `CsacUnitSpawner.ApplyCommand` /
   `ModelRender.ApplyUvOffset` mutations were not run on this base.
 - The type-11 emplacement half is closed as retail-faithful (see `## Implementation` and
-  `AnimatedType11ActorTests` 5/5 at `b4207f1a`); no shipped record falls out of the sign/actor split.
+  `AnimatedType11ActorTests` 5/5 at `7bcba6b1`); no shipped record falls out of the sign/actor split.
 - The captured-tower look and the inert captured tower of the 2026-12-13 playtest are tracked
   separately in Todo 250, not here.
 
@@ -174,8 +235,8 @@ already runs the whole chain end to end; the two tests of
 - **Type-11 emplacement verdict — retail-faithful, not a port gap.** The four neutral corner
   compounds carry 8 `Cact` type-11 records on model 28 — 248, 250, 251, 253, 254, 256, 260, 261 at
   cells (18,16)/(19,16), (10,9)/(11,9), (18,9)/(19,9), (10,16)/(11,16) — and model 28 owns one `AnmD`
-  clip (frames 0..5, duration 20), which is why `LevelSceneTerrainSigns.cs:25` leaves them to the
-  actor path. Retail has no static sign path for this type at all: `gLoadActorChunk.c:157,163` hands
+  clip (frames 0..5, duration 20), which is why `src/FutureCop.View/LevelSceneTerrainSigns.cs:25`
+  leaves them to the actor path. Retail has no static sign path for this type at all: `gLoadActorChunk.c:157,163` hands
   every `Cact` actor to `gGetEntityHandlerForType` / `gSpawnQueuedEntityAndGetId`, message 6 advances
   the clip only while `model->unk10 != 0` (`gHandleType11EntityMessages.c:91-96`, track started by
   `gInitType11Entity.c:182-184`), and message 3 draws that tracked frame through
@@ -192,7 +253,7 @@ already runs the whole chain end to end; the two tests of
   suppressing the static signs leaves that footprint untouched both with the actor alive and after
   its retirement — so the emplacement is drawn once, by the actor pass, and never statically. The
   test is RED under two scratch mutations: skipping the `CactType11Entity` draw loop
-  (`LevelScene.cs:4271`) and admitting animated models into `LoadTerrainSigns`
-  (`LevelSceneTerrainSigns.cs:25`).
+  (`src/FutureCop.View/LevelScene.cs:5093-5099`) and admitting animated models into `LoadTerrainSigns`
+  (`src/FutureCop.View/LevelSceneTerrainSigns.cs:25`).
 - **Proof.** `CornerTurretActivationTests` (2 tests, both RED under a scratch mutation: a no-op
   `ApplyPadCommand7A` and an inverted status clear in `CsacUnitSpawner.ApplyCommand`).
