@@ -75,7 +75,9 @@ internal sealed class MenuApp : NUIApplication
             flow.FrontEndTicksAdvanced += ticks => audio?.StepTicks(ticks);
             flow.SceneStartSoundTriggered += id => { if (frontEndMixer != null) audio?.PlayTransferredMenuSound(id, frontEndMixer); };
             flow.WeaponSoundTriggered += ev => audio?.HandleWeaponSound(ev);
-            flow.LevelTicksAdvanced += ticks => audio?.StepTicks(ticks);
+            // The level mixer gets no LevelTicksAdvanced step: LevelScene (SfxMixer in
+            // StartLevelAudio) runs func_800462D0 once per frame itself (gRunGameFrameLoop.c:172);
+            // a second step would double the timers and the priority decay.
             try { text = FrontEndText.FromMisFile(fe); }
             catch (Exception ex) when (ex is IOException || ex is InvalidDataException || ex is UnauthorizedAccessException) { Log("menu text unavailable " + ex.Message); }
             window = Window.Instance;
@@ -122,6 +124,10 @@ internal sealed class MenuApp : NUIApplication
         StopAudio();
         if (flow.Level == null) return;
         audio = MenuAudio.TryCreate(flow.Level.MissionPath, false);
+        // Todo 85/86: the scene's world-sound producers (enemy fire, elevator end sounds), the pad
+        // cues and the per-frame func_800462D0 (UpdateSoundVoiceAssignments, gRunGameFrameLoop.c:172)
+        // play through the level mixer, as the desktop host does (tools/FcMainMenu/Program.cs:28).
+        flow.Level.SfxMixer = audio?.Mixer;
         audio?.Start();
     }
 
@@ -182,6 +188,8 @@ internal sealed class MenuApp : NUIApplication
             if (activeGame == null)
             {
                 control.Tick();
+                // Controller menu navigation (grabbed pad) changes menus outside OnKey.
+                if (control.TakeMenuAction() == TvKeyAction.Present) Present();
                 return;
             }
             if (activeGame.Session.ReturnToLoadoutAfterGraphicsFault() is Exception fault)

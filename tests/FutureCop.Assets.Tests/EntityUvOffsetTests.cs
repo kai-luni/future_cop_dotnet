@@ -260,16 +260,31 @@ public sealed class EntityUvOffsetTests
         var withSeed = sink.Textured.ToList();
 
         // The shipped prop of the same record sits at the same pose, so its unshifted primitives
-        // coincide with this one's: zeroing the re-authored prop's bytes isolates its own faces.
+        // coincide with this one's: zeroing the re-authored record's family isolates its own faces.
+        // The base at obj +0x104 and the child at obj +0x100 own their own +0x92/+0x93 (each runs
+        // gInitEntityBase over the same source record, 8002A5F4.c:116-117), so all three carry the
+        // seed and the control zeroes all three.
         byte uv92 = prop.Uv92, uv93 = prop.Uv93;
+        var baseEntity = Assert.IsType<LinkedPropBaseEntity>(prop.BaseEntity);
+        var secondChild = Assert.IsType<CactLinkedPropChildEntity>(prop.Child);
+        byte baseUv92 = baseEntity.Uv92, baseUv93 = baseEntity.Uv93;
+        byte childUv92 = secondChild.Uv92, childUv93 = secondChild.Uv93;
         var zeroSink = new RecordingSink();
         scene.Sink = zeroSink;
         prop.Uv92 = 0;
         prop.Uv93 = 0;
+        baseEntity.Uv92 = 0;
+        baseEntity.Uv93 = 0;
+        secondChild.Uv92 = 0;
+        secondChild.Uv93 = 0;
         scene.Render(camera);
         scene.Sink = null;
         prop.Uv92 = uv92;
         prop.Uv93 = uv93;
+        baseEntity.Uv92 = baseUv92;
+        baseEntity.Uv93 = baseUv93;
+        secondChild.Uv92 = childUv92;
+        secondChild.Uv93 = childUv93;
         var zeroed = zeroSink.Textured.ToList();
         var added = Difference(withSeed, zeroed);
         var removed = Difference(zeroed, withSeed);
@@ -684,9 +699,15 @@ public sealed class EntityUvOffsetTests
         byte[] beforeRgb = (byte[])scene.Rgb.Clone();
 
         var beforeView = scene.LastView!.Value;
-        var beforeOutpostMatrix = scene.PlacedMatrix(outpost.X, outpost.Y, outpost.Z, beforeView);
-        var expectedParentBefore = ExpectedModelTriangles(scene, parentModel, beforeOutpostMatrix, 0);
-        var expectedChildBefore = ExpectedModelTriangles(scene, childModel, beforeOutpostMatrix, 0);
+        // The pair's two spawn poses (8002C584.c:365-369, 385-386): the child at the record position
+        // with the tACT +0x46 yaw, the outpost on the child's part-0 vertex under the +0x38 heading.
+        var (beforeChildPose, beforeParentPose) = outpost.SpawnPoses(childModel);
+        var beforeParentMatrix = scene.PlacedMatrix(beforeParentPose.Tx, beforeParentPose.Ty,
+            beforeParentPose.Tz, beforeView, beforeParentPose.W);
+        var beforeChildMatrix = scene.PlacedMatrix(beforeChildPose.Tx, beforeChildPose.Ty,
+            beforeChildPose.Tz, beforeView, beforeChildPose.W);
+        var expectedParentBefore = ExpectedModelTriangles(scene, parentModel, beforeParentMatrix, 0);
+        var expectedChildBefore = ExpectedModelTriangles(scene, childModel, beforeChildMatrix, 0);
         Assert.NotEmpty(expectedParentBefore);
 
         // Before capture, the production Render stream contains the unshifted outpost triangles.
@@ -710,10 +731,14 @@ public sealed class EntityUvOffsetTests
 
         // Expected retail-shifted triangles: u' = (u + 60) & 0xFF, v' = (v + ((u + 60) >> 8)) & 0xFF.
         var afterView = scene.LastView!.Value;
-        var afterOutpostMatrix = scene.PlacedMatrix(outpost.X, outpost.Y, outpost.Z, afterView);
-        var expectedParentAfterUnshifted = ExpectedModelTriangles(scene, parentModel, afterOutpostMatrix, 0);
-        var expectedParentAfter = ExpectedModelTriangles(scene, parentModel, afterOutpostMatrix, 60);
-        var expectedChildAfter = ExpectedModelTriangles(scene, childModel, afterOutpostMatrix, 60);
+        var (afterChildPose, afterParentPose) = outpost.SpawnPoses(childModel);
+        var afterParentMatrix = scene.PlacedMatrix(afterParentPose.Tx, afterParentPose.Ty,
+            afterParentPose.Tz, afterView, afterParentPose.W);
+        var afterChildMatrix = scene.PlacedMatrix(afterChildPose.Tx, afterChildPose.Ty,
+            afterChildPose.Tz, afterView, afterChildPose.W);
+        var expectedParentAfterUnshifted = ExpectedModelTriangles(scene, parentModel, afterParentMatrix, 0);
+        var expectedParentAfter = ExpectedModelTriangles(scene, parentModel, afterParentMatrix, 60);
+        var expectedChildAfter = ExpectedModelTriangles(scene, childModel, afterChildMatrix, 60);
         Assert.Equal(expectedParentAfterUnshifted.Count, expectedParentAfter.Count);
         for (int i = 0; i < expectedParentAfterUnshifted.Count; i++)
         {
@@ -736,7 +761,7 @@ public sealed class EntityUvOffsetTests
 
         // Software rasterizer: pixels inside the outpost's projected box change because of the
         // shifted texture coordinates.
-        var (minX, minY, maxX, maxY) = ProjectedBounds(parentModel, afterOutpostMatrix);
+        var (minX, minY, maxX, maxY) = ProjectedBounds(parentModel, afterParentMatrix);
         int changedInOutpost = 0;
         for (int y = minY; y <= maxY; y++)
             for (int x = minX; x <= maxX; x++)

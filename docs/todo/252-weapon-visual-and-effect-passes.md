@@ -1,74 +1,237 @@
+## Status
+
+Partly delivered, kept open for items 4-5, item 6(a) (cone branch, todo 278), the data-latent
+armed dome branch (item 3), full-suite / Gpu verification, and in-game playtest.
+Re-verified at base `b4207f1a9496e15ad40f157aca92b670111e00ef` (`b4207f1a`, branch `task/1218-252v`):
+all production code and tests from rounds 1-6 are present (`Kind15Motion.SpinBasis`, `ShotDrawBasis`,
+`DomeLobeField`, `ArmedLobeBeam`, `DomeEffectBlock.Armed` at `src/FutureCop.Game/DomeEffectPool.cs:40`,
+`DomeMuzzleEffect.Advance` at `src/FutureCop.View/BeamGeometry.cs:828`, `DrawGroundMarker` /
+`AddCellEventNode` at `src/FutureCop.View/LevelSceneEnemyVisuals.cs:228-257`,
+`SpawnTableFactory.BuildNodeWidth` at `src/FutureCop.Game/SpawnTableFactory.cs:302-324`, and
+`IncrementSceneFrameCounter` at `src/FutureCop.View/LevelScene.cs:1728,:2045,:3455`). C citations
+in `## Evidence` and `## Open` still match `/home/kai-luni/git/future-cop-lapd-ps1`; two port
+line citations in untouched `## Evidence` are stale at `b4207f1a` and are re-pinned here:
+`ApplyPrimaryOccupancy` is at `src/FutureCop.Game/MapObjectRegistry.cs:2101` (cited as `:2011`),
+and `NoShippedAttachmentColumnSpawnsTheEmitterKind` is at
+`tests/FutureCop.Assets.Tests/CellEventConsumptionTests.cs:303` (cited as `:146`). Also pinned:
+`NoShippedKind13RecordOpensTheArmedLobeSpriteGate` at
+`tests/FutureCop.Assets.Tests/DomeFieldContactTests.cs:508`,
+`EveryShippedWeaponCellEventReachesTheGroundMarkerField` at
+`tests/FutureCop.Assets.Tests/CellEventConsumptionTests.cs:347`.
+
+Re-measured retail filtered runs (`FC_REQUIRE_RETAIL=1`, `FC_RETAIL_DISC=$PWD/build/disc/files`,
+`FUTURECOP_SLUS=$PWD/build/disc/files/SLUS_007.39`, `dotnet test tests/FutureCop.Assets.Tests/FutureCop.Assets.Tests.csproj --no-build -m:1 --filter "FullyQualifiedName~<Class>"`):
+- `Kind15ProximityTests`: exit `0` — Failed `0`, Passed `5`, Skipped `0`, Total `5`
+- `Kind15SpinAndOccupancyTests`: exit `0` — Failed `0`, Passed `2`, Skipped `0`, Total `2`
+- `CellEventConsumptionTests`: exit `0` — Failed `0`, Passed `9`, Skipped `0`, Total `9`
+- `DomeFieldContactTests`: exit `0` — Failed `0`, Passed `10`, Skipped `0`, Total `10` (note: class total is `10` at `b4207f1a`, superseding the `8`/`9` totals noted in Round 3)
+- `MuzzleEffectGeometryTests`: exit `0` — Failed `0`, Passed `8`, Skipped `0`, Total `8`
+
+Mutation witness at `b4207f1a`: mutated `SpawnTableFactory.BuildNodeWidth(short rawWidth, short? anchorScale)`
+(`src/FutureCop.Game/SpawnTableFactory.cs:302-311`) to `return rawWidth;`, rebuilt with
+`--no-restore --no-incremental -m:1`, and ran `CellEventConsumptionTests`: exit `1` — Failed `3`,
+Passed `6`, Skipped `0`, Total `9` (`BuildNodeWidthMatchesGBuildNodePlacementArms`,
+`ThePlayerCellNodeFiresTheGroundMarkerEveryFourthFrame`,
+`EveryShippedWeaponCellEventReachesTheGroundMarkerField`). Restored via `git checkout --` + `touch`,
+verified byte-identical (`sha256sum` pre/post pair:
+`c612b84ecbdf83e0f60e8531ad2d6fd68802a7f12217fde745b1db091741e046` /
+`c612b84ecbdf83e0f60e8531ad2d6fd68802a7f12217fde745b1db091741e046`), rebuilt with
+`--no-restore --no-incremental -m:1`, and reran `CellEventConsumptionTests`: exit `0` — Failed `0`,
+Passed `9`, Skipped `0`, Total `9`. Full `FutureCop.Assets.Tests` and `FutureCop.Gpu.Tests` suites
+were not run at `b4207f1a` (historical full-suite counts in `## Implementation` are not re-verified
+here).
+
 ## Problem
 
 Todo 97 settled the dispatch, ammo and sound of all five shipped player weapons and ported the
 kind-15 proximity, dome contact and cell-event store families. Several downstream passes were
-recorded as "not ported" and would be lost by the deletion of 97. They are carried here. Items
-marked **Latent** have no shipped record that reaches them; the rest are visual or reachable
-gaps.
+recorded as "not ported" and would be lost by the deletion of 97; they are carried here. Items 1-3
+are closed (item 3 including the armed-lobe sprite and its block-flag model, which stays latent for
+every shipped record; see `## Open`), and 4-6 are recorded with the C lines and the shipped-data
+condition that decides whether a record ever reaches them.
 
-1. **Kind-15 spin rotation matrix (visual).** The shot keeps its spin angle but the
-   `gBuildRotationMatrix` output that orients its draw is not ported.
-2. **Proximity-contact map-occupancy spawn.** On a kind-15 proximity hit retail calls
-   `gSpawnEntityPrimaryType(self)`; the port's contact record never calls it, so no occupancy
-   node is spawned at the contact. The function itself *is* ported (`ApplyPrimaryOccupancy`) —
-   the call site is unwired, not the function.
-3. **Dome visual passes.** The 3x4 matrix copy, the twelve lobe arcs and the armed-lobe sprite
-   are not ported; only the spring/contact loop is.
-4. **Latent — the action-0x11 attach sweep family.** The segment sweep, target-lifetime tick,
-   payload words `+0x1E/+0x2B` and the `D_800A22B0` sprite pass are not ported. Every shipped
-   action-0x11 column installs kind `0x59`, never the `0x57` emitter the gate requires.
-5. **Latent — the action-0x0F message-9 effect chain.** The `func24` chain from the dome-mesh
-   message 9 to the player handler is not ported; inert for the shipped weapon.
-6. **Latent — the action-0x0F ground-marker readers.** The `gTickEffectNodes` /
-   `gDrawGroundMarker` consumers of the cell-event word are not ported; the shipped column
-   retires before any candidate is reached.
+1. **Kind-15 spin rotation matrix (visual)** — implemented: `gStepProjectileMotion.c:215-218` now
+   builds the `+0x2C` instance matrix and the shot draw composes it
+   (`LevelWeapons.ShotBasis`, `LevelScene.ShotDrawBasis`).
+2. **Proximity-contact map-occupancy spawn** — settled as a no-op for the shipped shot: the spawn
+   desc decodes to slot `0xA2` (first trigger half of id `0x22`), but the `+0x24` word the spawn
+   init stamps carries bit `0x40000`, so `gGetSpawnDescColumn` answers no column and
+   `gSpawnEntityPrimaryType` never spawns.
+3. **Dome visual passes** — implemented: the 3x4 matrix copy feeds the centre and the facing row of
+   the contact pass inline, the twelve lobe arcs of `:238-244` are emitted through
+   `DomeLobeField`/`BeamGeometry.LobeArc` on the production draw path, and the armed-lobe sprite of
+   `:370-376` runs from `DomeLobeField.TakeArmedLobePoint` through
+   `BeamGeometry.ArmedLobeBeam`, gated on the block's armed flag that
+   `gWeaponEffectUpdate.c:82-88` mirrors from the slot's `+0x8A` reserve word. That word is the
+   record's second ammunition half and is zero in every shipped kind-13 record, so the sprite path
+   is never taken by retail data; the same flag also selects the fixed 1000 damage of `:353-354`,
+   the `-0x50` radius kick of `:342-346` and the cleared bit 2 of the dome mesh.
+4. **Action-0x11 attach sweep family** — still latent: no shipped action-0x11 column installs the
+   kind-0x57 emitter the sweep gate requires.
+5. **Action-0x0F message-9 circuit** — not latent by data but dead by class: the spawned kind-0x5C
+   handler swallows message 9 (`gHandleDomeMeshEffect.c:88-90`), so the `gHandleObjectEventMessages`
+   message-9 arm is never reached from a map spawn.
+6. **Action-0x0F ground-marker readers** — reachable, and flat branch + placement + phase now ported:
+   row-1 column `0xAA` carries `+0x2E = 300`, so the node's sub-block gate is open and
+   `gTickEffectNodes.c:144`/:116 call `func_8006D520`; the port runs that gate, all three call sites,
+   the `gBuildNodePlacement.c:254-262` width rescale, the `gRunGameFrameLoop.c:128` round-start
+   `D_8009FA50` phase, and the flat branch of `gDrawGroundMarker` on the production frame, from the
+   player's own kind-0x5C node (`## Implementation`). On the raw record word `+0x4C = 0xE666` read as
+   `s16` (`-6554`), `gBuildNodePlacement.c:256-258` rescales it by the player anchor's `gCreateModelNode.c:235`
+   scale word (`283` at rest frame 0) into `(283 * 6554) >> 12 = 452` before `gSpawnObjectFromTable.c:380`
+   stores `object->unk12`, so the shipped field asks for a positive radius `(452 + 2*47 + 1228) << 4 = 28384`
+   on its first fourth-frame tick (`D_8009FA50 == 3`, frame index `2`) and hits candidates inside the
+   expanding ring; the cone branch `:95-107` belongs to todo 278 and stays unported (see `## Open`).
 
 ## Evidence
 
-- **Kind-15 spin matrix.** C: `gStepProjectileMotion.c:215-217` — `self->unkD1 += step;
-  gBuildRotationMatrix(self->unkD1 << 4, 0, 0, &self->unk2C)` while control bit 1 is set. Port:
-  `LevelWeapons.cs` `Kind15Motion` (`:800+`) keeps `Spin`/`Spinning` (set at the contact record
-  `:1047-1048`) but builds no rotation matrix and draws no oriented shot. Reachable: shipped ids
-  `0x22`/`0x24` fly and spin (`Kind15ProximityTests`).
+- **Kind-15 spin matrix.** C: `gStepProjectileMotion.c:215-218` — inside the `!(self->unkD0 & 1)`
+  block, `if (self->unkD0 & 2) { self->unkD1 += step; gBuildRotationMatrix(self->unkD1 << 4, 0, 0,
+  &self->unk2C); }`. With `y == 0` and `z == 0` the factory takes the fast path of
+  `gBuildRotationMatrix.c:39-52`: `m[0] = m[8] = cos`, `m[6] = -m[2] = sin`, `m[4] = 0x10000`,
+  `m[1] = m[3] = m[5] = m[7] = 0`. The +0x2C matrix is what the mover's caller consumes:
+  `gHandleProjectileMessage.c:70-73` runs `gStepProjectileMotion`, then `gGteLoadMatrix(obj + 0x2c)`
+  and transforms the frame vertex with it. Port: `LevelWeapons` rebuilds `Kind15Motion.SpinBasis`
+  inside the `!MotionDisabled` block with `MechWalker.RotationMatrix` (the existing port of
+  `func_800188D0`), `LevelScene.ShotDrawBasis` prefers it over `ShotMotion.FlightBasis`, and
+  `ShotMatrix` composes it. Reachable: shipped ids `0x22`/`0x24` fly and spin
+  (`Kind15ProximityTests`); `Kind15SpinAndOccupancyTests` pins the first six contact frames against
+  `MechMath.SinCos`.
 - **Contact occupancy spawn.** C: `gStepProjectileMotion.c:204` calls
-  `gSpawnEntityPrimaryType(self)` (`func_8003BC0C`, `gSpawnEntityPrimaryType.c:50-59`):
+  `gSpawnEntityPrimaryType(self)` (`func_8003BC0C`, `gSpawnEntityPrimaryType.c:54-59`):
   `tableIndex != 0` → `gGetSpawnDescColumn` → `gSpawnTypeAtOwner(object, kind, 0,
-  gGetEntitySpawnBank(object), 0)`. Port: `func_8003BC0C` is ported as
-  `MapObjectRegistry.ApplyPrimaryOccupancy` (`MapObjectRegistry.cs:1955`, callers `:1938`/`:2317`
-  on the map-object/deferred paths), but `LevelWeapons.DetonateOnProximity` (`:1015+`, contact
-  record `:1039-1049`) writes only the motion fields and never calls it — the shot carries no
-  `MapOccupancySubject`. The comment `LevelWeapons.cs:1010-1012` ("func_8003BC0C ... is not
-  ported") is stale. The contact is reachable (id `0x22`, `Kind15ProximityTests`
-  `StaticLobContactKeepsTheShotFallingAndBlastsAtRetirement`); whether the spawned node is
-  observable depends on the shot's spawn-desc `tableIndex`/column, which is not decoded.
-- **Dome visual.** C: `gUpdateDomeFieldEffect.c:238-244` — twelve `gSpawnLobeArc` calls;
-  `:370-376` — `gTakeArmedLobePoint` → `gCreateRibbonBeam` armed-lobe sprite; plus the 3x4
-  matrix copy. Port: `LevelWeapons.cs:604-606` records them as "Not ported, all of it visual";
-  `UpdateDomeContact` (`:610+`) ports only the damped spring and the contact walk. Reachable:
-  shipped id `0x05` dome (`DomeFieldContactTests`).
-- **Action-0x11 sweep (Latent).** C: `gHandleBeamSweepEffect.c:99`/`:105` gate
-  `obj->unk20->type == 0x57`; `:106-121` the target-lifetime tick and `gSweepBeamSegments`
-  (`func_8005C344`); contact spawn `gSweepBeamSegments.c:167-168` →
-  `gSpawnBeamContactImpact.c:44-46`. Port: no sweep; `LevelWeapons` keeps only `ParamWord`
-  (`+0x1C`, `:27`/`:33`). Shipped enumeration (97): every action-0x11 half spawns row-1 column
-  `0x64`, whose installed record is kind `0x59` (the bank's kind-0x57 record is replaced by
-  `gInstallSpawnRecord`); `NoShippedAttachmentColumnSpawnsTheEmitterKind` pins this across the
-  five PA missions. `D_8005CA04` has no caller in the decompiled corpus (only its address is
-  taken, `gAttachPartEffect.c:244`). A future `0x57` attach column must port
-  `gHandleBeamSweepEffect` first.
-- **Action-0x0F message-9 chain (Latent).** C: `gHandleDomeMeshEffect.c:92` → message 9 →
-  `gHandleObjectEventMessages.c:99-113` → the anchor's link → the player's handler;
-  `gHandlePlayerHitMessage.c:82-88` reads `+0x1A`/`+0x24` past the end of the 12-byte
-  `struct Unk3C980Event`. Port keeps no such chain. Inert for shipped id `0x23`: column `0xAA`
-  is kind `0x5C` with `+0x30 = 0`, so `gSpawnObjectFromTable.c:412-415` takes the message-9
-  branch, but the firing half's `def + 0x0C` is `0x12C` — exactly the word the level already
-  holds, so the store is a no-op (`CellEventConsumptionTests`).
-- **Action-0x0F ground-marker readers (Latent).** C: `gTickEffectNodes.c:116`/`:144`/`:146`
-  gate `func_8006D520` on the `+0x2E` word; `gDrawGroundMarker.c:103`/`:131` pass it as the
-  strength argument. Port: not ported. For column `0xAA` the gate opens (`300 != 0`) but the
-  width `+0x4C` (`58982`) exceeds the limit `+0x38` (`2048`), so the object retires on its first
-  tick, and the banded wrapper's inner dead zone (`58982 << 4`) is far above the culled entity
-  range, so `func_800410BC`'s `d >= D_8009F324` test rejects every object (97 record).
+  gGetEntitySpawnBank(object), 0)`. The shot's slot is decoded: `args.unk48 = obj->unk0E`
+  (`gSpawnStaticProjectile.c:137`, `obj = def + 0x0C` from `gWeaponFireDispatch.c:256-259`) is laid
+  at `+0x20` by `gInitKind15Projectile.c:122`, so the slot is the half's `def + 0x1A` — measured on
+  `PA/CONFT.MIS` id `0x22`: `0xA2` for the first trigger half (`Half(false)`) and `0xA7` for the
+  second. The same init writes `dest->unk24 = (dest->unk24 | 0x840002) & 0xFFFFDFFF`
+  (`gInitKind15Projectile.c:144`), and bit `0x40000` of that word is the second guard of
+  `gGetSpawnDescColumn.c:59-61`: no column is answered, so `gSpawnEntityPrimaryType.c:57-58` never
+  reaches `gSpawnTypeAtOwner`. The bit is written unconditionally for every kind-0xF projectile, so
+  no shipped or edited weapon record can reach the spawn, and the port needs no occupancy node here.
+  `ApplyPrimaryOccupancy` (`MapObjectRegistry.cs:2011`) already ports `func_8003BC0C`; it stays
+  unwired on purpose.
+- **Dome visual.** C: `gUpdateDomeFieldEffect.c:209-237` copies the owner's 3x4 block into
+  `self+0x18..+0x44` (the player-owner arm lifts the y translation by 0x1000 at :222), `:238-244`
+  runs twelve `gSpawnLobeArc(self, self+0x58 + i*0x1C)`, `:370-376` reaches `gTakeArmedLobePoint`
+  → `gCreateRibbonBeam`. The copy is consumed by the *update*, not by a draw: `self+0x3C` (the
+  translation) is the contact centre of :315-317 and `self+0x30..+0x38` (the third row) is the facing
+  vector of the dot test at :328, and both are ported (`LevelWeapons.UpdateDomeContact`). The lobe
+  arcs are its only other consumer (`gSpawnLobeArc.c:59-111`: the matrix at `+0x18`, the centre at
+  `+0x3C`, the radius word at `+0x48`), and they are ported now (see `## Implementation`); the
+  armed-lobe sprite went with them in round 3.
+- **Dome armed-lobe sprite and the block flag.** C: the `check` block of
+  `gUpdateDomeFieldEffect.c:369-377` runs for every candidate that reaches it - through `send` after
+  a narrow-phase hit and through the `goto check` of `:348` after a narrow-phase miss - and while
+  bit 2 of the block's flags (+0x52) is set it takes the first lobe whose `+0x71` bit 0 is set
+  (`gTakeArmedLobePoint.c:57-76`: the stored direction scaled by the radius at `+0x48`, rotated by
+  the field matrix and added to the centre, with the facing test of `:63-70` skipped while bit 2 of
+  the dome mesh's `+0x18` is set) and draws a `gCreateRibbonBeam(node, gAllocAttachedEffectNode
+  (cand, 0, -1, 0, 0x18, 0), 0x20, 1, 0x7F, 0x7F, 0xFF, 0x2AA, 0x4000, -0x3000, 0, 0, 0, 1)` from
+  that point to the candidate's `+0x5C` centre, then falls through to `send`. The vector of the
+  facing test is the candidate's instance position `+0x50/+0x54/+0x58` (`gTakeArmedLobePoint.c:64-66`;
+  `gInitObjectFromDef.c:208` names `+0x50` the object position and `+0x5C` its transform
+  destination), i.e. two different records are involved: the origin decides the facing test, the
+  `+0x5C` centre is the ribbon's far end, since `gAllocAttachedEffectNode.c:62-66` takes
+  `owner->coord` (obj `+0x28`, whose position word is `+0x5C`). `notified` is *not*
+  cleared on that path, so the branch repeats until no lobe is armed or the facing test rejects; the
+  first candidate clearing the check block without a sprite sets it to 0 for the rest of the walk,
+  and `:379-384` clears all twelve armed bits when no candidate reaches the block at all. The flag
+  comes from `gWeaponEffectUpdate.c:78-88`: `*(s16 *)((u8 *)obj->data + idx * 2 + 0x8A) > 0` sets
+  block bit 2 and clears mesh bit 2, the spent word does the opposite, so the flag is the complement
+  of the mesh byte the dot test of `:327` reads. The same flag selects `msg.b = 1000` for the kinds
+  2/7/0xF (`:353-354`) and the `-0x50` radius kick instead of `-0x10` (`:342-346`).
+- **Dome lobe arcs.** C: the state of one lobe is initialized by gResetMotionState
+  (`gAllocDomeEffectBlock.c:158-160`, func_8005CEA8): `x = y = 0`, `scale = 0x10000`, `angle = 0`,
+  `velocity = 0`, `timer = 0`, `enabled = 1`, `state = 0`. The state block of `gSpawnLobeArc.c` reads
+  `dir` from `+0x58` (that x, y and scale), the two angle pairs from `+0x64`/`+0x68`, the next time
+  from `+0x6C`, the slot index from `+0x70` (so the `enabled` byte makes a fresh lobe start at index
+  1 and its first step write slot 1 from slot 0) and the `+0x71` flags whose bit 0 is the armed bit.
+  The step is `:55` `if (gFrameTime > st->time)`, `:57-58` `st->time = gFrameTime + ((rand & 0x7F) +
+  0x3F)`, `:63-70` the tip `((dir >> 4) * scale) >> 8` rotated by `func_80010820`/`func_8001006C` over
+  the dome matrix (packing `VX0 = bits 4..19 of x`, `VY0 = y >> 4`, `VZ0 = z >> 4`; store
+  `(IR1 << 4, -IR2 << 4, IR3 << 4)`) plus the centre, `:66-67` one draw per angle
+  (`st->a[index] = st->a[other] + (rand >> 22)`, s16 stores), `:68-81` the two clamps gated by bits 2
+  and 0 of the dome mesh's `+0x18` byte, `:82-83` `gBuildRotationMatrix(a, b, 0)` with `dir` = its
+  third row, `:84-91` the second tip the same way and `:92` the ribbon. The mesh byte is 9 from
+  `gAllocDomeEffectBlock.c:141-149` plus bit 2 from `gWeaponEffectUpdate.c:82-88`, which sets it
+  while the slot's `+0x8A` reserve word is spent - the state of the shipped id 0x05 - so both clamps
+  apply. The ribbon of `:92` is `8` segments, `1` strip, colour `0x30/0x30/0x40`, divisor `0x200`,
+  width `0x3000`, node half width `16` at both ends (+0x1C, the word `gDrawBeamNode` interpolates as
+  `a->f1C`/`b->f1C`), no damage word and flags `1 | 0x2000`; `gCreateRibbonBeam.c:132-135`
+  tessellates it once at creation from the same primary stream (three draws per interior ring,
+  `3 * (segments - 1) = 21` per arc). Node life: `func_80073700` draws every node of `D_8009F38C`,
+  `func_8007364C` sets `0x800` on the next pass, `func_80071B40` steps the pass after that and raises
+  `0x1000` once no entry reports activity (`gStepBeamNode.c:133-137`), and the following pass frees
+  it - three draws. The entry timers the step drains (`+0x0C..+0x0F`) are never initialized by
+  `gCreateRibbonBeam`, so the port keeps the minimum life and says so.
+- **Action-0x11 sweep (latent).** C: `gHandleBeamSweepEffect.c:99`/`:105` gate the whole body on
+  `obj->unk20->type == 0x57`; `:106-121` is the target-lifetime tick and `gSweepBeamSegments`
+  (`func_8005C344`); the contact spawn is `gSweepBeamSegments.c:167-168` →
+  `gSpawnBeamContactImpact.c:44-46`. The attach path reaches it through `gAttachPartEffect`
+  (`gWeaponFireDispatch.c:271-274`, action 0x11), whose column is `arg5->unk0F` = `def + 0x1B`
+  (`gAttachPartEffect.c:236-246` with `arg5 = def + 0x0C`). Shipped enumeration (measured on
+  `PA/CONFT.MIS`, id 0x12): half 0 spawns row-1 column 0x64 — the bank holds a raw kind-0x57 record
+  and a kind-0x59 record, and the `gInstallSpawnRecord` order leaves 0x59 installed; half 1 spawns
+  column 0x69 — raw 0x57 and 0x5A in the bank, 0x5A installed. Both installed records fail the
+  `0x57` gate, so `gHandleBeamSweepEffect` never runs for the shipped loadout.
+  `NoShippedAttachmentColumnSpawnsTheEmitterKind` (`CellEventConsumptionTests.cs:146`) pins the same
+  conclusion across the five PA missions. A future bank whose installed record for an action-0x11
+  column is the kind-0x57 emitter wakes the family and must port `gHandleBeamSweepEffect` (and
+  `gSweepBeamSegments`) first. `D_8005CA04` still has no caller in the decompiled corpus (only its
+  address is taken, `gAttachPartEffect.c:246`).
+- **Action-0x0F message 9 (dead by class, not by data).** C:
+  `gSpawnObjectFromTable.c:412-417` sends the spawned object message 9 when its record's `+0x2E` is
+  non-zero and `+0x30` is not positive — row-1 column 0xAA carries `+0x2E = 300`, `+0x30 = 0`
+  (measured on `PA/CONFT.MIS`, pinned by `CellEventConsumptionTests`), so it takes that branch. A
+  kind-0x5C record spawns through `gSpawnDomeMeshEffect` (`gSpawnObjectFromTable.c:322-324`), which
+  installs `D_8006E814` as the object handler (`gSpawnDomeMeshEffect.c:70`, `:150`). That handler
+  routes message 9 to `ret0` (`gHandleDomeMeshEffect.c:88-90`, `case 1: case 9: goto ret0;`), so the
+  message never reaches the `gHandleObjectEventMessages` arm (`gHandleObjectEventMessages.c:99-113`)
+  that would read the anchor's link, and never the player handler
+  (`gHandlePlayerHitMessage.c:82-88`). The chain is therefore unreachable for every kind-0x5C
+  record, shipped or edited; waking it needs a spawn class whose handler forwards message 9, which
+  no shipped record has. The write itself is also invisible for id 0x23: it stores `def + 0x0C` =
+  300 (`gWriteCellEventValue.c:58-60`) into a record whose `+0x2E` already holds 300.
+- **Action-0x0F ground-marker readers (flat branch, node width and frame phase ported; cone branch is todo 278).** C:
+  `gTickEffectNodes.c:144` calls `func_8006D520` (`gDrawGroundMarker`) every fourth frame of
+  `D_8009FA50` (`gRunGameFrameLoop.c:128` increments `D_8009FA50` from `0` at round start before
+  any session pass, so round 1 is `1`, round 2 is `2`, round 3 is `3` where `(D_8009FA50 & 3) == 3`)
+  while the record's `+0x2E` is non-zero, `:116` calls it once more when the colour drain of
+  `:106-118` retires the node, and `:146` a third time when the width reaches the limit `+0x6E`
+  after moving (`+0x9A != +0x12`). The node fields come from `gSpawnDomeMeshEffect.c`:
+  `dest->unk86 = src->unk48` at `:137` (the tint rate) and the six colour bytes at `:131-136`;
+  `gSpawnObjectFromTable.c:296` runs `gBuildNodePlacement`, whose `*o16` takes `+0x4C` (`:196-198` /
+  `:233-235`) and whose `:254-262` replaces zero with `((s16 *)p)[0x1E]` and negative `*o16` with
+  `(((s16 *)p)[0x1E] * -*o16) >> 12` (or `0x100` when `p == 0`), where `p->unk3C` comes from
+  `gCreateModelNode.c:228-236` (`*(s32 *)(object->unk34 + 0x40) >> 4`, i.e. the owner's
+  `ModelInstance.radius >> 4 = FrameBounds[InstanceFrame][6]` per `gInitModelInstance.c:83` /
+  `gSetModelFrame.c:74`). `gSpawnObjectFromTable.c:380` stores that built width into `object->unk12`
+  before `gHandleDomeMeshEffect.c:73` copies `field12` into `field9a`, and the sub-block `+0x2E` is
+  the source record's word that `gSpawnObjectFromTable.c:347` installs on the node at `+0x20`.
+  What the shipped row-1 `0xAA` asks for is the flat branch of `gDrawGroundMarker.c:108-135`
+  (flags `+0x52 = 0x1C2`: bit 0x400 and bit 0x10 clear):
+  `gApplyBandedRadialDamage(a0, unk2E, (unk12 + unk70) << 4, unk9A << 4, colour, mode)` with
+  `unk2E = 300`, `unk70 = +0x3A = 1228`, `unk9A` the width the previous call left and colour 0 (the
+  `+0x10` team bits are clear for an installed row-1 cell, `8003C404.c:57`, and the link is absent).
+  On the shipped player walker (`FrameBounds[0][6] = 283` across all 14 armed PA/CW banks,
+  measured), raw `+0x4C = 0xE666` (`-6554`) builds to `(283 * 6554) >> 12 = 452`, so on the first
+  fourth-frame tick (round 3, frame index `2`, `D_8009FA50 == 3`, after two `+0x34` growth steps of
+  `(2454 * 5) >> 8 = 47`) the call asks for radius `(452 + 2 * 47 + 1228) << 4 = 28384` and dead zone
+  `452 << 4 = 7232` (measured). `func_800410BC` keeps candidates in `[7232, 28384)` and delivers
+  positive message-9 `AreaHit` damage on the production frame (measured `111`, `129`, `144` across
+  frames `2, 6, 10` at midpoint `walker.X + 17808`). The node is retired by the drain, not by the
+  limit test: its colours are `0x7F, 0x60, 0x00, 0x00, 0x00, 0x7F`, so only two bytes underflow at
+  once, and `gInitDomeEffectFadeRate` turns `+0x48 = 0x1000` into a rate of 103, i.e.
+  `amount = (103 * dt) >> 8 = 2` per frame - the node lives well past forty frames of the production
+  frame, and the fourth-frame calls keep coming.
+  Census of the 15 shipped mission banks (measured): 590 kind-0x5C records, 43 with a non-zero
+  `+0x2E` - four records repeated per bank, row-1 `0x6B` (`50` / `20291`, width `2048`, limit `0`,
+  flags `0x0400`), `0xAA` (`300` / `0`, raw `-6554` -> built `452`, bonus `1228`, built radius `26880`,
+  limit `2048`), `0xAF` (`200` / `0`, raw `-6554` -> built `452`, bonus `407`, built radius `13744`,
+  limit `2866`) and `UN.MIS` row-1 `0xE8` (`300` / `0`, width `204`, limit `2048`) - and 28
+  records whose `+0x52` carries `0x400`, i.e. the cone branch (todo 278). No player weapon spawns the
+  `0x6B` or the `0xE8` column, and no map-trigger spawn of either was established.
 
 ## Task
 
@@ -98,11 +261,242 @@ decrement alone:
   weakened assertion, no hidden skip.
 - The full retail Assets suite (and Gpu if rendering is touched) stays green with no skips.
 
+## Implementation
+
+Branch `task/1216-252` (base `641a717`).
+
+- `src/FutureCop.View/LevelWeapons.cs`: `Kind15Motion.SpinBasis` plus the `:215-218` rebuild inside
+  the `!MotionDisabled` block (`MechWalker.RotationMatrix`, the port of `func_800188D0`), the
+  `ShotBasis` accessor the draw reads, the corrected contact-occupancy comment (the old "not
+  ported" claim is replaced by the decode and the two C guards) and the corrected dome remark (the
+  3x4 copy is folded into `UpdateDomeContact`, the arcs and the sprite stay out with their reason).
+- `src/FutureCop.View/LevelScene.cs`: `ShotDrawBasis` — the `+0x2C` matrix when the mover rebuilt
+  one, the flight basis otherwise — composed by `ShotMatrix`, so a shot that took a proximity
+  contact tumbles about its own x axis for the rest of its flight and keeps falling exactly as
+  `:203-218` leaves it.
+- `tests/FutureCop.Assets.Tests/Kind15SpinAndOccupancyTests.cs`:
+  `ContactRebuildsTheShotBasisAsAnXSpin` (production frame, first six contact frames against
+  `MechMath.SinCos`, `Assert.Same` on the drawn basis) and
+  `ContactOccupancySpawnIsMaskedByTheSpawnFlag` (decoded `def + 0x1A` = 0xA2 of the fired half,
+  `GetSpawnDescColumn`/`ApplyPrimaryOccupancy` returning 0 with the `0x840002` word and answering
+  the column once the 0x40000 bit is cleared).
+- Red/green: forcing `ShotDrawBasis` back to the flight basis fails
+  `ContactRebuildsTheShotBasisAsAnXSpin` (`Assert.Same()`: expected `[65044, 0, -8022, …]`, actual
+  the flight basis); removing the `MechWalker.RotationMatrix` line fails both tests
+  (`Assert.NotNull()`: value is null). Restored byte-identically (`sha256sum`), rebuilt, green.
+
+Branch `task/1217-252` (base `dd437d7`), item 3's dome lobe arcs.
+
+- `src/FutureCop.View/BeamGeometry.cs`: `DomeLobeField` - the twelve 0x1C-byte lobes of a block at
+  their gResetMotionState values and `Step` as the port of `gSpawnLobeArc` (schedule, the one draw per
+  angle, the two mesh-flag clamps, `gBuildRotationMatrix`'s third row, both tips through
+  `Gte.Load`/`Gte.Mvmva`, the armed draw last) - plus `BeamGeometry.LobeArc`/`LobeArcParams`, the
+  `gCreateRibbonBeam` call of `gSpawnLobeArc.c:92` and its once-per-creation strip.
+- `src/FutureCop.View/LevelWeapons.cs`: `StepDomeLobes` at the `:238-244` position of
+  `UpdateDomeContact` (after the spring and the copied centre, before the damage window and the
+  contact walk, and independent of `BeamHitWorld`), the `DomeMeshFlags` byte (`0x09 | 0x04`, a
+  `DomeMeshFlags(block)` helper since round 3) and
+  `AppendDomeArcs`, which ages the node list in `AdvanceBeams` and appends the live strips to
+  `BeamPrimitives` so the existing `LevelScene.QueueBeamGeometry` draws them; `LevelScene.cs` is
+  untouched.
+- `tests/FutureCop.Assets.Tests/DomeFieldContactTests.cs`:
+  `DomeLobeArcsEmitTwelveRibbonsFromTheOwnerTip` (production frame: nothing while the block is
+  unarmed, twelve arcs on the first armed field update, the shipped parameters, nine rings, the tip
+  of the fresh direction against the owner basis, every end on 16 x radius, twelve distinct ends and
+  at least one full arc in `LevelScene.BeamQuadPrimitives`),
+  `DomeLobeArcsKeepTheirScheduleAndTheirThreeFrameLife` (no lobe re-steps inside the 63-tick floor,
+  each of the twelve steps again under the 190-tick ceiling, and no ribbon is drawn more than three
+  times) and `NoShippedKind13RecordOpensTheArmedLobeSpriteGate` (the `[RetailFact]` census of the
+  five PA mission registries: every kind-13 record carries `AmmoB == 0`).
+- Red/green on the full Assets project, three targeted mutations, each restored byte-identically by
+  `sha256sum` and rebuilt: `Tip`'s `>> 8` to `>> 7` fails
+  `DomeLobeArcsEmitTwelveRibbonsFromTheOwnerTip` (1 failed / 5 passed of the class);
+  `AppendDomeArcs`'s `> DomeArcFrames` to `> DomeArcFrames + 1` and `Step`'s interval floor `0x3F` to
+  `0x1F` each fail `DomeLobeArcsKeepTheirScheduleAndTheirThreeFrameLife` (1 failed / 5 passed).
+  Green at the restored head: Assets 5166 / 0 / 0, exit 0; Gpu 144 / 0 / 0, exit 0.
+
+Branch `task/1218-252` (base `dd4354b`), item 3's armed-lobe sprite and the block flag.
+
+- `src/FutureCop.Game/DomeEffectPool.cs`: `DomeEffectBlock.Armed` - bit 2 of the block word at
+  `+0x52`, the flag gWeaponEffectUpdate.c:82-88 mirrors from the slot's `+0x8A` reserve word.
+- `src/FutureCop.View/BeamGeometry.cs`: `DomeLobeField.TakeArmedLobePoint` (gTakeArmedLobePoint,
+  func_8005CED4: the first armed lobe's stored direction, the `:63-70` facing test gated on the mesh
+  byte, the centre and the cleared armed bit), `DomeLobeField.ClearArmedLobes` (`:379-384`),
+  `BeamGeometry.ArmedLobeBeam`/`ArmedLobeParams` (the `:372-374` call words: 0x20 segments, colour
+  0x7F/0x7F/0xFF, divisor 0x2AA, 0x4000/-0x3000, both node half widths 0x18, one strip tessellated at
+  creation from the shared primary stream).
+- `src/FutureCop.View/LevelWeapons.cs`: `ToggleDome` sets `block.Armed` from
+  `Slots.Reserve[block.Slot]`; `UpdateDomeContact` runs the `:350-378` structure with the `send` and
+  `check` labels of the original (the narrow-phase miss of `:348` reaches the check block, the sprite
+  branch repeats over the armed lobes, `:379-384` clears them when no candidate arrives), the armed
+  damage word of `:353-354`, the `-0x50` kick of `:342-346`, the facing test gated on
+  `DomeMeshFlags(block)` (now the mesh byte `0x09 | (armed ? 0 : 4)` of `gWeaponEffectUpdate.c:82-88`
+  instead of a constant) and the sprite ribbons in `_domeArcs`, i.e. the same three-frame node life
+  the lobe arcs have.
+- `tests/FutureCop.Assets.Tests/DomeFieldContactTests.cs`:
+  `ArmedLobeSpriteGateStaysShutForTheShippedDome` (production frame with the pinned generators: the
+  shipped dome never arms, no sprite ever reaches `BeamPrimitives`, the kind-2 candidate takes the
+  `0x12C` draw of `:356-361` instead of 1000 and the `-0x10` kick of `:345`),
+  `ArmedLobeSpriteDrawsFromTheFieldToTheContact` (reserve `9999` - the word the loadout reset would
+  copy from a record with a firing second half: the block arms, the first field update emits one
+  `gCreateRibbonBeam` per armed lobe with the `:372-374` words, 0x21 rings, the start on the lobe
+  arc's own tip and the end on the candidate's centre, later candidates of the frame get none, every
+  hit carries 1000 and the candidate behind the owner is contacted again) and
+  `ArmedLobeSpriteFiresForACandidateTheNarrowPhaseRejects` (broad phase inside, narrow phase outside
+  on the launch frame: the sprite and the `goto send` of `:375` still reach the candidate).
+- `tests/FutureCop.Assets.Tests/CellEventConsumptionTests.cs`:
+  `NoShippedWeaponCellEventReachesTheGroundMarkerField`, the data census behind item 6's open bullet.
+- Red/green on the Assets project, five targeted mutations of the new code, each restored
+  byte-identically by `sha256sum` and rebuilt: `block.Armed = false` (1 failed / 7 passed of the
+  class, `ArmedLobeSpriteDrawsFromTheFieldToTheContact`); `> 0` to `>= 0` (3 failed / 5 passed - the
+  shipped dome arms, so the behind-candidate test and both new gate assertions fail);
+  `DomeMeshFlags` pinned to `0x09` (1 failed / 7 passed, the pre-existing
+  `DomeFieldContactSkipsTheCandidatesBehindTheOwner`); `ArmedLobeParams.EndWidth` `0x18` to `0x10`
+  (1 failed / 7 passed, `ArmedLobeSpriteDrawsFromTheFieldToTheContact`); the narrow-phase `goto
+  check` of `:348` back to `continue` (1 failed / 8 passed,
+  `ArmedLobeSpriteFiresForACandidateTheNarrowPhaseRejects`). Green at the restored head: Assets
+  5208 / 0 / 0, exit 0; Gpu 144 / 0 / 0, exit 0.
+
+Branch `task/1218-252-fix` (base `4fc87e1`), the PR #74 review of that sprite: the facing test must
+measure the candidate's instance origin, not its collision centre.
+
+- `src/FutureCop.View/BeamGeometry.cs`: `DomeLobeField.TakeArmedLobePoint` takes the candidate's
+  instance origin as `originX/originY/originZ` for the dot test of `:64-66` (the `target*` triple
+  that carried the `+0x5C` centre is gone) and states origin-for-facing / `+0x5C`-for-endpoint in its
+  summary and parameter docs.
+- `src/FutureCop.View/LevelWeapons.cs`: `InstanceOrigin` - the origin the coord record carries beside
+  its `+0x5C` centre, i.e. the translation of the instance pose `CollisionCoord.FromModel` binds
+  (`ModelPartPose` is "instance frame and origin, not the coarse box centre"); a record without a
+  pose answers the `GroundPosition` x/z of obj `+0x50/+0x58` and its own y. It feeds the facing test
+  of the check block, while the ribbon keeps ending on `coord.X/Y/Z` (`:373`).
+- `tests/FutureCop.Assets.Tests/DomeFieldContactTests.cs`:
+  `ArmedLobeFacingTestMeasuresTheOriginNotTheCollisionCentre` - two production-frame candidates whose
+  pose origin and `+0x5C` centre sit on opposite sides of the owner at the same 0x4600 distance
+  (outside the narrow phase of the first field update, so both take the `goto check` of `:348`): the
+  one whose origin is behind gets no ribbon of `ArmedLobeParams` and no message, the one whose origin
+  is in front gets twelve ribbons ending on its centre and the `goto send` of `:375`. `DomeCandidate`
+  gained the optional `(X, Y, Z, Model)` origin that binds the pose.
+- Red/green: the pre-fix argument (`coord.X/Y/Z` for the facing test) fails the new test
+  (`Assert.Empty()`: twelve `ArmedLobeParams` ribbons for the origin-behind candidate) - 1 failed /
+  9 passed of the class; restored byte-identically (`sha256sum`), rebuilt, green. Full Assets
+  5244 / 0 / 0, exit 0; Gpu 144 / 0 / 0, exit 0.
+
+Branch `task/1219-252` (base `4e83650`), item 6's tick half plus the deferred-spawn reading of the
+first attempt.
+
+- `src/FutureCop.View/BeamGeometry.cs`: `DomeMuzzleEffect` gained the source record's bank/column,
+  the live `+0x2E` word (`Strength`, refreshed by the level every frame from the installed cell,
+  the node's `+0x20` source record of `gSpawnObjectFromTable.c:347`), the width `+0x9A`
+  (`PreviousWidth`, initialized like `gHandleDomeMeshEffect.c:73`) and `Advance(dt, sceneFrameCounter,
+  drawGroundMarker)` with the drain call of `:116`, the fourth-frame call of `:144`
+  (`(D_8009FA50 & 3) == 3`) and the terminal call of `:146` (`+0x9A != +0x12`), each behind the
+  sub-block gate.
+- `src/FutureCop.View/LevelSceneEnemyVisuals.cs`: `DrawGroundMarker` is the flat branch of
+  `gDrawGroundMarker.c:108-137` over `RadialContactDamage.ApplyBandedRadialDamage` (radius
+  `(Size + Thickness) << 4`, doubled under `+0x12` bit 0x10, dead zone `PreviousWidth << 4`, mode 2
+  under bit 0x40, source word 0), the cone branch is skipped with the reason above,
+  `LastGroundMarkerCalls` records every call, and `AddCellEventNode` feeds the player's kind-0x5C
+  spawn into the ticked node list with the dome patch mesh of `DomePatchMesh.FromEffectRecord`.
+- `src/FutureCop.View/LevelScene.cs`: the `Weapons` wiring installs `OnCellEventNode =
+  AddCellEventNode`; `DrawWeaponEffectMarkers` no longer stands in for a kind-0x5C spawn, whose
+  renderer is the attached-model pass now.
+- `src/FutureCop.View/LevelWeapons.cs`: `OnCellEventNode` (announced for both create arms),
+  `CreateFromTable` returns the `SpawnAtOwnerOutcome` instead of a bool, and `SpawnCellEvent` writes
+  the `+0x2E` store only for `SpawnAtOwnerOutcome.Created` - the deferred arm of
+  `gSpawnTypeAtOwner.c:84-91` returns 0, so `gWriteCellEventValue.c:58-60` skips the store.
+- `src/FutureCop.Game/SpawnTableFactory.cs`: documentation only - `Streamed` is the object the frame's
+  stream pass creates, not the value the C's caller sees, and `IsCreated` says so.
+- `tests/FutureCop.Assets.Tests/CellEventConsumptionTests.cs`:
+  `ThePlayerCellNodeFiresTheGroundMarkerEveryFourthFrame` (production frame: id `0x23`, calls four
+  frames apart with strength 300, radius `(width + step * n + 1228) << 4` and the previous width as
+  dead zone, no candidate hit, and the gate closing and reopening through a later
+  `SetCellEventValue`), `ThePlayerCellNodeIsDrawnAsItsDomePatch` (the patch reaches the draw queue and
+  no marker stands in for it) and the corrected `DeferredPlayerCellEventDoesNotWriteTheSharedWord`
+  (deferred request: the shared word keeps 17 and the object exists).
+- `tests/FutureCop.Assets.Tests/MuzzleEffectGeometryTests.cs`:
+  `TheEffectNodeGatesAndCallsTheGroundMarkerOnEachOfItsThreeSites` (one call on the fourth frame and
+  none at counters 0-2, one on the drain tick with the gate open and none with it spent, one on the
+  terminal tick of a node whose width reached the limit).
+- Red/green on the Assets project, six targeted mutations, each restored byte-identically by
+  `sha256sum` and rebuilt: removing the `:116` gate fails the effect-node test (1 failed / 0 passed
+  of that test); removing the `:144` caller fails the effect-node test and
+  `ThePlayerCellNodeFiresTheGroundMarkerEveryFourthFrame` (2 failed / 1 passed);
+  `if (Strength != 0 && (sceneFrameCounter & 3) == 3)` to `if ((sceneFrameCounter & 3) == 3)` fails
+  the same two; removing the `:146` caller fails the effect-node test (1 failed / 0 passed);
+  `SpawnCellEvent`'s `Created` back to a factory-level `IsCreated` fails
+  `DeferredPlayerCellEventDoesNotWriteTheSharedWord` (1 failed / 7 passed of the class); removing the
+  `OnCellEventNode = AddCellEventNode` wiring fails `ThePlayerCellNodeFiresTheGroundMarkerEveryFourthFrame`
+  and `ThePlayerCellNodeIsDrawnAsItsDomePatch` (2 failed / 0 passed). Green at the restored head:
+  `dotnet test tests/FutureCop.Assets.Tests/... -m:1` Assets 5248 / 0 / 0, exit 0;
+  `tests/FutureCop.Gpu.Tests/...` Gpu 144 / 0 / 0, exit 0.
+
+Branch `task/1220-252` (base `9e6e3fd`), closing item 6(b) (node width) and item 6(c) (`D_8009FA50` phase).
+
+- `src/FutureCop.Game/SpawnTableFactory.cs`: `RawNodeWidth` (`gBuildNodePlacement.c:196-214`,
+  `:232-250`), `BuildNodeWidth` (`gBuildNodePlacement.c:176-191`, `:254-262`), `SpawnTypeAtOwner` /
+  `SpawnObjectFromTable` accepting `anchorScale` (`gCreateModelNode.c:228-236`) and recording
+  `NodeWidth` on `SpawnedTableObject` (`gSpawnObjectFromTable.c:380`).
+- `src/FutureCop.View/LevelWeapons.cs`: `AnchorScaleOf(MechBody)` reads `body.FrameBounds[InstanceFrame][6]`
+  (`ModelInstance.radius >> 4`, `gInitModelInstance.c:83`, `gSetModelFrame.c:74`) for `SpawnCellEvent`,
+  passing `_created[0].NodeWidth` through `OnCellEventNode`.
+- `src/FutureCop.View/BeamGeometry.cs` & `src/FutureCop.View/LevelSceneEnemyVisuals.cs`: `DomeMuzzleEffect`
+  accepts optional `nodeWidth` (`gSpawnObjectFromTable.c:380` before `gHandleDomeMeshEffect.c:73`),
+  supplied by `AddCellEventNode` (direct `DomeMuzzleEffect` unit/golden callers keep `+0x4C`).
+- `src/FutureCop.View/LevelScene.cs` & `src/FutureCop.View/LevelSceneParticles.cs`: moved the
+  `D_8009FA50` (`PeriodicParticlePoolState.FrameCounter`) increment from `AdvancePeriodicEmitters` to
+  `IncrementSceneFrameCounter()` at the start of `AdvanceFrame` (`gRunGameFrameLoop.c:51, :128`) and
+  `AdvanceWalker`, keeping the lazy `_spawnFactory` initialization synced to `_sceneFrameCounter`.
+- `tests/FutureCop.Assets.Tests/CellEventConsumptionTests.cs`: updated
+  `ThePlayerCellNodeFiresTheGroundMarkerEveryFourthFrame` (asserts frame sequence `[2, 6, 10]`,
+  `FrameCounter == 1` after round 1, built width `452`, positive radius `28384` on frame 2, empty
+  `AreaHits` inside dead zone vs positive `AreaHit` in the first expanding band), replaced
+  `NoShippedWeaponCellEventReachesTheGroundMarkerField` with
+  `EveryShippedWeaponCellEventReachesTheGroundMarkerField` (all 28 action-0x0F halves across 14 armed
+  PA/CW banks: `raw -6554`, `anchorScale 283`, `builtWidth 452`, positive radius `26880`/`13744`),
+  and added `BuildNodeWidthMatchesGBuildNodePlacementArms`.
+- Red/green on `CellEventConsumptionTests`, each mutation restored byte-identically (`sha256sum`) and
+  rebuilt: `BuildNodeWidth` returning `rawWidth` fails 3 / passes 6 of 9 (`BuildNodeWidthMatchesGBuildNodePlacementArms`,
+  `ThePlayerCellNodeFiresTheGroundMarkerEveryFourthFrame`, `EveryShippedWeaponCellEventReachesTheGroundMarkerField`);
+  restoring the old `FrameCounter` increment position in `AdvancePeriodicEmitters` fails 1 / passes 8 of 9
+  (`ThePlayerCellNodeFiresTheGroundMarkerEveryFourthFrame`: expected `[2, 6, 10]`, actual `[3, 7, 11]`).
+  Full retail suites green at the restored head: Assets 5301 / 0 / 0, exit 0; Gpu 144 / 0 / 0, exit 0.
+
 ## Open
 
-Verified delivered on base `1873c7a` (dropped from the carry): the five-action dispatch, ammo
-and sound rules (`task/t97`; `PlayerLockAndWeaponActionTests.ShippedActionConsumesAmmoAndDispatches`
-guards the entry point); the loadout reachability of all five ids (closed 2026-12-09); the
-kind-15 proximity family (`Kind15ProximityTests`), the dome contact family
-(`DomeFieldContactTests`) and the cell-event store (`CellEventConsumptionTests`). These are
-ported and pinned, not residuals.
+- **The armed state stays latent for shipped data (item 3).** The sprite, the 1000 damage word, the
+  `-0x50` kick and the cleared mesh bit are ported, but no shipped record reaches them:
+  `gWeaponEffectUpdate.c:78-88` reads the dome slot's `+0x8A` reserve word, which
+  `gResetPlayerWeaponLoadout` copies from the record's second ammunition half (`AmmoB`, the port's
+  `WeaponSlots.Reserve` at `src/FutureCop.Game/WeaponSlots.cs:45`), and every kind-13 record of
+  the five PA missions carries `AmmoB == 0` (`NoShippedKind13RecordOpensTheArmedLobeSpriteGate` at
+  `tests/FutureCop.Assets.Tests/DomeFieldContactTests.cs:508`), so the shipped dome always runs
+  the spent branch. `ArmedLobeSpriteDrawsFromTheFieldToTheContact`
+  (`tests/FutureCop.Assets.Tests/DomeFieldContactTests.cs:318`) exercises the armed branch only by
+  injecting `Slots.Reserve[0] = 9999` rather than from shipped mission data.
+- **Action-0x0F ground-marker cone branch (item 6(a), todo 278).** `DomeMuzzleEffect.Advance`
+  (`src/FutureCop.View/BeamGeometry.cs:828`) carries the sub-block gate `+0x2E` and all three
+  `func_8006D520` calls (`gTickEffectNodes.c:116`, `:144`, `:146`), `SpawnTableFactory.BuildNodeWidth`
+  ports `gBuildNodePlacement.c:254-262`, `D_8009FA50` (`PeriodicParticlePoolState.FrameCounter`,
+  `src/FutureCop.Game/PeriodicParticleEmitter.cs:65`) increments at round start
+  (`gRunGameFrameLoop.c:51, :128`), `DrawGroundMarker` (`src/FutureCop.View/LevelSceneEnemyVisuals.cs:257`)
+  ports the flat branch of `gDrawGroundMarker.c:108-137`, and the player's own kind-0x5C spawn enters
+  the same node list (`LevelWeapons.OnCellEventNode` -> `LevelSceneEnemyVisuals.AddCellEventNode` at
+  `src/FutureCop.View/LevelScene.cs:568` / `src/FutureCop.View/LevelSceneEnemyVisuals.cs:228`),
+  drawing the dome patch mesh of `gHandleDomeMeshEffect.c:74-80`. What stays open: (a) the **cone
+  branch** `gDrawGroundMarker.c:95-107` (tracked under todo 278) is unported — recorded in
+  `## Evidence` as 28 of 590 shipped kind-0x5C records setting `+0x52` bit `0x400`, e.g. row-1 `0x6B`
+  (`+0x2E = 50`), and the branch
+  needs the node's placement basis (the third row at `base+0x18`) built from `rot_b` of `+0x3C`/`+0x3E`
+  (`gBuildNodePlacement.c:283-302`), which the port's node does not keep. No shipped player-weapon
+  column reaches that branch. Items 6(b) (node width) and 6(c) (`D_8009FA50` phase) are closed.
+- **Action-0x11 sweep (item 4) and action-0x0F message 9 (item 5).** Unported and recorded only;
+  port `gHandleBeamSweepEffect` / `gSweepBeamSegments` when a bank installs a kind-0x57 record for
+  an action-0x11 column, and the message-9 arm only if a spawn class that forwards message 9
+  (`gHandleDomeMeshEffect.c:88-90` swallows it for kind `0x5C`) appears.
+- **Full-suite and GPU verification (untested at `b4207f1a`).** Only the five named filtered classes
+  in `FutureCop.Assets.Tests` were run at `b4207f1a`; the full `FutureCop.Assets.Tests` suite and
+  `FutureCop.Gpu.Tests` were not executed here, so full-suite green status and GPU rendering remain
+  unverified at this base.
+- **In-game playtest (Kai).** Live interactive playtest and visual inspection of the weapon visual,
+  armed-lobe/arc rendering, and ground-marker passes were not performed and remain open until Kai's
+  playtest.

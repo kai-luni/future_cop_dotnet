@@ -422,7 +422,11 @@ public sealed class RetirementChainHookTests
         walker.X = outpost.X;
         walker.Z = outpost.Z - 0xE000;
         walker.Angle = 0;
-        for (int frame = 0; frame < 600 && !outpost.Freed; frame++)
+        // The retire needs ten 44a hits and each cycle costs the cached 150-tick reload plus the
+        // ~200-tick flight of the load-scaled speed pair (def + 0x12 = 27 and def + 0x14 = 104,
+        // gScaleDefinitionSubrecordFields.c:33-36); see
+        // LevelSceneRetirementTests.ShootingAnOpenOutpostRetiresItWithoutScoreAndItRespawns.
+        for (int frame = 0; frame < 6000 && !outpost.Freed; frame++)
         {
             scene.HeldPadWord = 0x00400000;
             scene.AdvanceWalker(1, 0, AnalogPad.Digital);

@@ -719,21 +719,26 @@ public sealed class PeriodicParticleEmitterTests
     /// <summary>
     /// Primitive-by-primitive attribution of the CONFT frame-120 delta. With the whole simulation on
     /// (emitters spawned from the shipped table by the replay's beam impacts, stepped and queued) and
-    /// only the point-tile raster suppressed, the frame is the pre-todo-180 digest exactly. Every
+    /// only the point-tile raster suppressed, the orbit control matches pre-todo-180. Every
     /// queued tile is an opaque 1x1 0x60 tile (the shipped CONFT record has flags8D 0 and node size
     /// tier 1) in its node's +0x15..+0x17 colour, and every changed pixel is the colour of the last
     /// tile drawn on it; the remaining tile pixels are covered by nearer primitives later in the
     /// painter's pass or already had the tile colour.
     /// </summary>
-    [ConftFact]
-    public void ConftFrame120DeltaIsExactlyTheQueuedPointTiles()
+    [ConftTheory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void ConftFrame120DeltaIsExactlyTheQueuedPointTiles(bool orbit)
     {
         var (flow, level) = OpenLevel(0, "CONFT.MIS");
+        // Todo 239: repeat the same tile attribution with only the old yaw source restored.
+        level.UseOrbitYawForTests = orbit;
         Replay(flow);
 
         level.PointTileRasterSuppressed = true;
         level.Render(flow.Camera);
-        Assert.Equal(PreTodo180ConftFrame120, Sha256Hex(level.Rgb));
+        Assert.Equal(orbit ? PreTodo180ConftFrame120
+            : "8A03CBCC0B13AE6453CB3DE24085E04E5B2D00B93CE80384BDA30F531E5B09C8", Sha256Hex(level.Rgb));
         var before = (byte[])level.Rgb.Clone();
 
         level.PointTileRasterSuppressed = false;
@@ -788,9 +793,10 @@ public sealed class PeriodicParticleEmitterTests
                     else covered++;
                 }
             }
-        Assert.Equal(48, changed); // 43 before todo 246 put the particle draws on the one primary stream
+        Assert.Equal(orbit ? 45 : 47, changed);
         Assert.Equal(lastTile.Count, changed + covered + alreadyTileColour);
-        Assert.Equal(PostTodo180ConftFrame120, Sha256Hex(after));
+        Assert.Equal(orbit ? PostTodo180ConftFrame120
+            : "B3DCD13DBEB3E099D97D9A129F7FFF3EDF1AC5F393F69A4D8061CF16CE1A0063", Sha256Hex(after));
     }
 
     /// <summary>
@@ -804,13 +810,15 @@ public sealed class PeriodicParticleEmitterTests
     /// sink, every semi-transparent flat triangle of a bare tile must carry the mode of the last
     /// texture-page or 0xE1 word before it in the stream, which is 1 after a 0x10 tile and 0 after
     /// the terrain, never a constant. Through the software raster, every pixel a tile changes must
-    /// be that mode's blend of the tile colour over the pixel the same frame has with the tile
-    /// raster suppressed.
+    /// match the ordered blends over the same frame with the tile raster suppressed.
     /// </summary>
-    [ConftFact]
-    public void BareFlags8D08TileBlendsWithTheModeOfThePrecedingPacket()
+    [ConftTheory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void BareFlags8D08TileBlendsWithTheModeOfThePrecedingPacket(bool orbit)
     {
         var (flow, level) = OpenLevel(0, "CONFT.MIS");
+        level.UseOrbitYawForTests = orbit;
         Replay(flow);
         Assert.NotEmpty(level.PeriodicEmitters);
         for (int i = 0; i < level.PeriodicEmitters.Count; i++)
@@ -878,21 +886,27 @@ public sealed class PeriodicParticleEmitterTests
         var after = level.Rgb;
         Assert.Equal(drawOrder.Select(t => (t.X, t.Y, t.Abr)).OrderBy(a => a), level.LastPointTiles.Select(t => (t.X, t.Y, t.Abr)).OrderBy(a => a));
 
-        // The last tile drawn on a pixel, in painter's order, decides it.
-        var lastTile = new Dictionary<(int X, int Y), (uint Colour, int Abr)>();
+        // Todo 239: unlike the old projection, multiple translucent particles can now
+        // contribute to one visible pixel. Blend each in submission order, starting at the
+        // tile-free frame, and keep the original last-tile check for the orbit control.
+        var blended = new Dictionary<(int X, int Y), uint>();
         foreach (var t in drawOrder)
             for (int y = t.Y; y < t.Y + t.Size; y++)
                 for (int x = t.X; x < t.X + t.Size; x++)
-                    lastTile[(x, y)] = (t.Colour, t.Abr);
+                {
+                    int o = (y * LevelScene.Width + x) * 3;
+                    uint back = (uint)((before[o] << 16) | (before[o + 1] << 8) | before[o + 2]);
+                    if (!orbit) back = blended.GetValueOrDefault((x, y), back);
+                    blended[(x, y)] = BlendChannels(back, t.Colour, t.Abr);
+                }
         int changed = 0, blendedAway = 0;
         for (int y = 0; y < LevelScene.Height; y++)
             for (int x = 0; x < LevelScene.Width; x++)
             {
-                if (!lastTile.TryGetValue((x, y), out var tile)) continue;
+                if (!blended.TryGetValue((x, y), out uint expected)) continue;
                 int o = (y * LevelScene.Width + x) * 3;
                 uint was = (uint)((before[o] << 16) | (before[o + 1] << 8) | before[o + 2]);
                 uint now = (uint)((after[o] << 16) | (after[o + 1] << 8) | after[o + 2]);
-                uint expected = BlendChannels(was, tile.Colour, tile.Abr);
                 if (was != now)
                 {
                     Assert.Equal(expected, now);
@@ -1056,11 +1070,12 @@ public sealed class PeriodicParticleEmitterTests
 
     private const string PreTodo180ConftFrame120 =
         "0BC2A5EA1767957DB7E4528ED23B4E3FEB645CF26F76A2F8BD53B56CA8820D18";
-    // Re-pinned for todo 246 (one primary stream): the particle draws now follow the load, Sky
-    // Captain, map-zone and Cfun-timer draws of the same stream; the tile-free digest above is
-    // unchanged, and one generator per consumer gives back 850628107DD460D6...
+    // Re-pinned for todo 246 (one primary stream) and again for todo 260 (the invented per-beam
+    // wobble-seed draw is gone): the particle draws follow the load, Sky Captain, map-zone and
+    // Cfun-timer draws of the same stream; the tile-free digest above is unchanged, and restoring
+    // the per-beam seed draw gives back the whole previous raster.
     private const string PostTodo180ConftFrame120 =
-        "C66D6E7DDF719A1E42F4D05305B215073F23FEDD34927586F7B72CC8896F5073";
+        "A88271B53FC794A91E35DC1E485B7C35758632C9B436A97E6D6187A4CA2602EB";
 
     private static List<SpawnTableRecord> SpawnRecords(string mission, int row)
     {
@@ -1074,19 +1089,31 @@ public sealed class PeriodicParticleEmitterTests
     /// exactly, for both frame 0 and frame 120. Whatever the default path changes in those frames
     /// is therefore the point-tile pass alone. The OVMP frame-120 digest was re-pinned for todo 241
     /// together with the rest of that file: it now includes the spawned Csac units' obj+0x92/+0x93
-    /// seed (<c>gInitEntityBase.c:116-117</c>), which no emitter switch touches.
+    /// seed (<c>gInitEntityBase.c:116-117</c>), which no emitter switch touches. The chase
+    /// projection exposes 11 OVMP tile pixels, so its tile-free hash differs from the live one.
+    /// The OVMP orbit frame-0 digest was re-pinned for todo 250 with that file too: the type-0x24
+    /// outpost pair now draws the platform on the child part's vertex 0 instead of both models
+    /// unrotated at the record origin, and record 270 is the one outpost in that frame. No emitter
+    /// switch touches it, so the control still isolates the point-tile pass.
     /// </summary>
     [ConftTheory]
-    [InlineData(0, "CONFT.MIS",
+    [InlineData(true, 0, "CONFT.MIS",
         "F4739454351EBE74C559CECC88884C15B689243261B0D94A915BC4B0B8CCE44A",
         "0BC2A5EA1767957DB7E4528ED23B4E3FEB645CF26F76A2F8BD53B56CA8820D18")]
-    [InlineData(3, "OVMP.MIS",
-        "3BEA86CE03C1647E58FE0D5CA9758527D1A39342BDD33584548B97A62FA7B067",
+    [InlineData(false, 0, "CONFT.MIS",
+        "DCA443D1795D3F2DE3DA2CE735BCB3B6390614BD4ACFDFE99B57D17AEB869254",
+        "8A03CBCC0B13AE6453CB3DE24085E04E5B2D00B93CE80384BDA30F531E5B09C8")]
+    [InlineData(true, 3, "OVMP.MIS",
+        "DE8B52036A532A0243514ACCD3768E681E0BFC88D3161AD0617C9B5D1189D329",
         "8056B35931923B7AB631F1B11DE45367726D314EF74E3E860B1D986E71B1E19B")]
-    public void WholeFeatureDisableReproducesThePreTodo180RasterDigests(int zone, string mission,
+    [InlineData(false, 3, "OVMP.MIS",
+        "C17A83F992435C9CF0B1CE8A504B40448FFFD81586E7BD7BF245E3451CA61CB0",
+        "AAE2CE36BEEFE63A4047C2793F5C708198FE0E38A89B2A701D4C2C7D98973638")]
+    public void WholeFeatureDisableReproducesThePreTodo180RasterDigests(bool orbit, int zone, string mission,
         string expectedFrame0Hash, string expectedFrameNHash)
     {
         var (flow, level) = OpenLevel(zone, mission);
+        level.UseOrbitYawForTests = orbit;
         level.PeriodicParticlesDisabled = true;
 
         level.Render(flow.Camera);
@@ -1420,5 +1447,413 @@ public sealed class PeriodicParticleEmitterTests
         Assert.Equal(0, emitter.Flags0F & 1);
         // The drain-branch entry stays registered until its live particles are gone.
         Assert.Same(emitter, Assert.Single(weapons.EffectSpawns).PeriodicEmitter);
+    }
+
+    /// <summary>
+    /// Census of the shipped weapon seam for the <c>flags1A &amp; 0x100</c> owner-block path (todo 255
+    /// item 3). Exactly one shipped kind-<c>0x5E</c> record carries the bit - M4A1 bank 1 column
+    /// <c>0x61</c> (<c>flags32 = 0x0100</c>) - and no shipped weapon half names that column, so the
+    /// branch stays covered by the installed shape of
+    /// <see cref="WeaponEffectSpawnCarriesTheShotBasisAndTheSyncFollowsTheLiveShot"/>: no shipped seam
+    /// spawns the <c>0x100</c> record with an owner.
+    /// </summary>
+    [ConftFact]
+    public void ShippedFlags1A0x100EmitterRecordIsTheM4A1Column61AndNoWeaponHalfNamesIt()
+    {
+        string disc = LevelTerrainTests.FindDisc()!;
+        int records = 0, halves = 0, seamHalves = 0;
+        var flagged = new List<string>();
+        var seamColumns = new SortedSet<int>();
+        bool anyHalfNames61 = false;
+        foreach (var path in Directory.GetFiles(disc, "*.MIS", SearchOption.AllDirectories).OrderBy(p => p))
+        {
+            string name = Path.GetFileName(path);
+            var bytes = File.ReadAllBytes(path);
+            var emitterColumns = new HashSet<byte>();
+            for (int row = 0; row < 2; row++)
+                foreach (var record in EnemySpawnTable.ScanBankRecords(bytes, row))
+                {
+                    if (record.Kind != PeriodicParticleEmitter.KindByte) continue;
+                    records++;
+                    emitterColumns.Add(record.Column);
+                    var def = PeriodicEmitterDefinition.FromPayload(record.Payload)!;
+                    if ((def.Flags32 & 0x100) != 0)
+                        flagged.Add($"{name} bank {row} column 0x{record.Column:X2}");
+                }
+            // The player's slots come from the registry (payload 0x63), the actor weapons from the
+            // fired-shot parse; union both, then test the two column bytes the fire path reads.
+            var file = new MisFile(path);
+            var defs = WeaponCatalog.LoadRegistry(file).Values.SelectMany(r =>
+                r.HalfB is null ? new[] { r.HalfA } : new[] { r.HalfA, r.HalfB }).ToList();
+            defs.AddRange(WeaponCatalog.Load(file));
+            foreach (var half in defs)
+            {
+                halves++;
+                if (half.SecondaryColumn == 0x61 || half.ObjWord0E == 0x61) anyHalfNames61 = true;
+                foreach (int column in new[] { half.SecondaryColumn, half.ObjWord0E })
+                    if (column != 0 && emitterColumns.Contains((byte)column))
+                    {
+                        seamHalves++;
+                        seamColumns.Add(column);
+                    }
+            }
+        }
+        _output.WriteLine($"census: 5E records {records}, halves {halves}, seam halves {seamHalves}, " +
+            $"seam columns {string.Join(",", seamColumns.Select(c => $"0x{c:X2}"))}, " +
+            $"flagged {string.Join("; ", flagged)}");
+        Assert.Equal(431, records);
+        Assert.Equal(new[] { "M4A1.MIS bank 1 column 0x61" }, flagged);
+        Assert.False(anyHalfNames61, "a shipped weapon half names the flags1A-0x100 record's column");
+        // Every column a shipped half names that resolves to a kind-0x5E record of the same mission.
+        Assert.Equal(new[] { 0x15, 0x1B, 0x20, 0x2D, 0x35, 0x8E, 0x9E }, seamColumns.ToArray());
+        Assert.DoesNotContain(0x61, seamColumns.ToArray());
+    }
+
+    /// <summary>
+    /// The shipped CONFT frame 120 through the production replay: every queued point tile is the
+    /// opaque <c>0x60</c> packet of <c>gDrawObjectPointTiles.c:173-177</c> (<c>flags8D</c> without
+    /// <c>0x08</c>, so the <c>lui $t2, 0x6000</c> of the branch's delay slot survives and no
+    /// <c>0xE1</c> draw-mode word is emitted). No tile of the frame is semi-transparent, so none
+    /// inherits a blend mode and the retail ordering-table bucketing
+    /// (<c>gSubmitRenderFrame.c:207-249</c>) cannot change one, whatever order it produces: the
+    /// measured order deviation below is invisible in this frame.
+    /// <para>
+    /// The order deviation itself: the port orders the 66 tiles by descending <c>Key</c> with
+    /// submission-order ties, retail buckets the same 16-bit depth field
+    /// (<c>0x03000000 | ((SZ3 - 0x100) &amp; 0xFFFF)</c>, <c>gDrawObjectPointTiles.c:228-232</c>) into
+    /// <c>((depth - min) &gt;&gt; shift) + 1</c> and links each new packet in front of the bucket head,
+    /// so equal depths draw in reverse submission order. In this frame 65 of the 66 keys are distinct
+    /// and the one equal-key pair lies on distinct 1x1 pixels, so neither tie-break moves a pixel.
+    /// </para>
+    /// </summary>
+    [ConftFact]
+    public void ConftFrame120PointTilesAreAllOpaqueSoTheRetailBucketOrderCannotChangeThem()
+    {
+        var (flow, level) = OpenLevel(0, "CONFT.MIS");
+        Replay(flow);
+        level.Render(flow.Camera);
+        var tiles = level.LastPointTiles.ToList();
+
+        Assert.Equal(66, tiles.Count);
+        Assert.All(tiles, t => Assert.Equal(0x00, t.Flags8D));
+        Assert.All(tiles, t => Assert.False(t.Semi));
+        Assert.All(tiles, t => Assert.Equal(0, t.Abr));
+        Assert.All(tiles, t => Assert.Equal(LevelScene.PointTileOrderKey(t.Sz3), t.Key));
+        Assert.All(tiles, t => Assert.Equal(1, t.Size));
+
+        Assert.Equal(65, tiles.Select(t => t.Key).Distinct().Count());
+        var ties = tiles.GroupBy(t => t.Key).Where(g => g.Count() > 1).ToList();
+        Assert.Equal(1, ties.Count);
+        foreach (var tie in ties)
+        {
+            Assert.Equal(2, tie.Count());
+            Assert.Equal(2, tie.Select(t => (t.X, t.Y)).Distinct().Count());
+        }
+        _output.WriteLine($"CONFT frame 120 point tiles: {tiles.Count}, distinct keys " +
+            $"{tiles.Select(t => t.Key).Distinct().Count()}, tie pairs " +
+            $"{string.Join(", ", ties.Select(g => $"0x{g.Key:X4}"))}");
+    }
+
+    /// <summary>
+    /// Todo 255 item 5: the retail free count of <c>gGuardEffectPoolMessage</c> is live pool cursor
+    /// headroom, not an accounting word. <c>gGuardEffectPoolMessage.c:43-45</c> divides the cursors
+    /// themselves: <c>(gPrimPoolEnd - gPrimPoolNext) / 52 - 50</c> against <c>+0x0A</c> and
+    /// <c>(gPacketLimit - gPacketCursor) / 4 / 7 - 50</c> against <c>+0x08</c>. The window is the one
+    /// <c>gAllocateRenderBuffers</c> installs for the mission (<c>gInitializeMissionModule.c:198</c>
+    /// calls <c>func_8001B2C8(0x898, 0x400)</c>): <c>gFrameBlockCount = 0x898</c> 0x34-byte prim
+    /// blocks (<c>gAllocateRenderBuffers.c:73</c>, bounds at <c>:100-106</c>) and
+    /// <c>gNodeCapacity = 0x400</c> 0x1C-byte packet blocks (<c>:75</c>, bounds at <c>:108-112</c>),
+    /// each bound one block short of the end.
+    /// <para>
+    /// Only a draw command moves either cursor (<c>gEmitFlatQuad.c:49</c>,
+    /// <c>gEmitTexturedQuadPacket.c:62</c>, <c>gDrawObjectPointTiles.c:184-201</c>,
+    /// <c>gEmitFontGlyphSprite.c:91</c>, ...), and <c>gSubmitRenderFrame.c:383-398</c> resets both
+    /// bases and cursors at the end of every submitted frame, so a guard call - the first statement
+    /// of every <c>func_80044610</c> message, which runs in the entity world tick and not in a draw
+    /// pass (<c>gHandlePeriodicEffect.c:64</c>) - sees the full frame-start window. The 50-slot
+    /// margin subtraction only wraps once fewer than 50 slots are free, which needs 2150 allocated
+    /// prim blocks or 974 allocated packet blocks before the guard runs.
+    /// </para>
+    /// </summary>
+    [Fact]
+    public void MissionFrameStartHeadroomIs2199PrimAnd1023PacketSlots()
+    {
+        // 0x898 0x34-byte blocks starting at gPrimPoolNext, the last usable one at gPrimPoolEnd.
+        Assert.Equal(2199, (0x898 - 1) * 0x34 / 52);
+        // 0x400 0x1C-byte blocks from gPacketCursor to gPacketLimit.
+        Assert.Equal(1023, (0x400 - 1) * 0x1C / 4 / 7);
+        // What one message-0 burst may still request at that window (gGuardEffectPoolMessage.c:44-45
+        // subtracts 50 from each division result).
+        Assert.Equal(50, PeriodicParticlePoolState.GuardMargin);
+        Assert.Equal(2149, (0x898 - 1) * 0x34 / 52 - 50);
+        Assert.Equal(973, (0x400 - 1) * 0x1C / 4 / 7 - 50);
+    }
+
+    /// <summary>
+    /// The shipped census of the item-5 question: every kind-<c>0x5E</c> record of the disc through
+    /// the production <see cref="PeriodicParticleEmitter.Allocate"/> and
+    /// <see cref="PeriodicParticleEmitter.OnMessage"/>, against the frame-start headroom of the two
+    /// mission pools (<see cref="MissionFrameStartHeadroomIs2199PrimAnd1023PacketSlots"/>).
+    /// <para>
+    /// The request of a message-0 burst is <c>+0x0A</c> / <c>+0x08</c> of the effect object, i.e.
+    /// <see cref="PeriodicParticleEmitter.Phase"/> and <see cref="PeriodicParticleEmitter.Period"/>
+    /// (<c>gGuardEffectPoolMessage.c:44-45</c>). The period is the clamped pool capacity
+    /// (<c>gSetupParticleEmitter.c:123-145</c>, capped at 0x2BC) doubled when <c>flags8D &amp; 0x30</c>
+    /// (<c>gAllocPeriodicParticleEmitter.c:57-62</c>); the phase is 0 from the allocation and after
+    /// every admitted burst (<c>gHandlePeriodicEffect.c:80-81</c>). The largest shipped request must
+    /// stay under both margins, so no shipped guard call can tell the retail headroom from the
+    /// port's unwritten placeholder and none can reach the wrap.
+    /// </para>
+    /// </summary>
+    [RetailFact]
+    public void EveryShippedKind5ERequestIsAdmittedAtTheRetailFrameStartHeadroom()
+    {
+        string disc = LevelTerrainTests.FindDisc()!;
+        var headroom = new PeriodicParticlePoolState { PrimPoolFreeSlots = 2199, PacketPoolFreeSlots = 1023 };
+        var placeholder = new PeriodicParticlePoolState();
+        int records = 0, doubled = 0, refused = 0, differing = 0;
+        int maxBasePeriod = 0, maxPeriod = 0;
+        string maxRecord = "";
+        foreach (var path in Directory.GetFiles(disc, "*.MIS", SearchOption.AllDirectories).OrderBy(p => p))
+        {
+            string name = Path.GetFileName(path);
+            var bytes = File.ReadAllBytes(path);
+            for (int row = 0; row < 2; row++)
+                foreach (var record in EnemySpawnTable.ScanBankRecords(bytes, row))
+                {
+                    if (record.Kind != PeriodicParticleEmitter.KindByte) continue;
+                    records++;
+                    var def = PeriodicEmitterDefinition.FromPayload(record.Payload)!;
+                    var emitter = PeriodicParticleEmitter.Allocate(def);
+                    Assert.NotNull(emitter);
+                    if ((emitter.Flags8D & 0x30) != 0) doubled++;
+                    if (emitter.BasePeriod > maxBasePeriod) maxBasePeriod = emitter.BasePeriod;
+                    if (emitter.Period > maxPeriod)
+                    {
+                        maxPeriod = emitter.Period;
+                        maxRecord = $"{name} bank {row} column 0x{record.Column:X2}";
+                    }
+                    Assert.Equal(0, emitter.Phase);
+                    // 1 = admitted, 0 = refused, exactly the C's `return 1` early exit inverted.
+                    int atHeadroom = emitter.OnMessage(0, headroom);
+                    int atPlaceholder = emitter.OnMessage(0, placeholder);
+                    if (atHeadroom != 1) refused++;
+                    if (atHeadroom != atPlaceholder) differing++;
+                }
+        }
+        _output.WriteLine($"shipped kind-0x5E census: records {records}, flags8D-0x30 doubled {doubled}, " +
+            $"max basePeriod {maxBasePeriod}, max period {maxPeriod} ({maxRecord}), " +
+            $"refused at the 2199/1023 headroom {refused}, verdicts differing from the placeholder {differing}");
+        Assert.Equal(431, records);
+        Assert.Equal(90, doubled);
+        Assert.Equal(310, maxBasePeriod);
+        // 0x2BC is the clamp (gSetupParticleEmitter.c:123-130), so the doubled period can reach 1400
+        // in principle; the shipped maximum stays under the 973-slot packet margin, and the phase is
+        // 0 against the 2149-slot prim margin.
+        Assert.Equal(620, maxPeriod);
+        Assert.Equal(0, refused);
+        Assert.Equal(0, differing);
+    }
+
+    /// <summary>
+    /// The production frame does not write either pool free count: after the shipped CONFT replay has
+    /// registered, stepped and drawn its kind-<c>0x5E</c> emitters, both words still equal the value a
+    /// fresh <see cref="PeriodicParticlePoolState"/> carries. That is the measured reason item 6 of
+    /// todo 255 is not taken: a faithful accounting would have to carry the two 0x34 / 0x1C pools of
+    /// <c>gAllocateRenderBuffers.c:78-112</c> and every draw command of the frame that moves their
+    /// cursors, and the port keeps no packet stream. The assertion is deliberately written against a
+    /// fresh state, not against the literal placeholder, so wiring the accounting forces this test and
+    /// the todo entry to be revisited together.
+    /// </summary>
+    [ConftFact]
+    public void ConftReplayNeverWritesTheFramePoolFreeSlots()
+    {
+        var fresh = new PeriodicParticlePoolState();
+        var (flow, level) = OpenLevel(0, "CONFT.MIS");
+        Replay(flow);
+        level.Render(flow.Camera);
+
+        Assert.True(level.PeriodicEmitters.Count > 0, "the replay's weapon fire creates 0x5E emitters");
+        Assert.Equal(fresh.PrimPoolFreeSlots, level.PeriodicParticlePool.PrimPoolFreeSlots);
+        Assert.Equal(fresh.PacketPoolFreeSlots, level.PeriodicParticlePool.PacketPoolFreeSlots);
+        _output.WriteLine($"CONFT frame 120 pool words untouched: prim {level.PeriodicParticlePool.PrimPoolFreeSlots}, " +
+            $"packet {level.PeriodicParticlePool.PacketPoolFreeSlots}, live emitters {level.PeriodicEmitters.Count}");
+    }
+
+    /// <summary>
+    /// Todo 277 census over the shipped Crime War and Precinct Assault weapon tables: which
+    /// <c>SecondaryColumn</c> / <c>ObjWord0E</c> of a registry weapon half (payload <c>0x63</c>,
+    /// <see cref="WeaponCatalog.LoadRegistry"/>) resolves to a kind-<c>0x5E</c> record of the same
+    /// mission's player spawn bank (row 1, <see cref="LevelWeapons"/> reads only that row for a
+    /// player spawn, <c>PlayerSpawnBank</c>). The second player's block equips the same registry ids
+    /// (<see cref="LevelScene.SecondWeapons"/>, <c>gResetActorAndPlaceView.c:224-234</c>), so every
+    /// one of these columns is P2-reachable.
+    /// <para>
+    /// Measured: 15 missions (<c>files/CW/*.MIS</c> and <c>files/PA/*.MIS</c>), 420 registry halves
+    /// (28 with action <c>0x0E</c>), 95 row-1 kind-<c>0x5E</c> columns, <b>no</b> half whose
+    /// <c>SecondaryColumn</c> is one of them, and <b>84</b> halves whose <c>ObjWord0E</c> is one -
+    /// the beam impact column that <c>gBeamPartUpdate.c:424-429</c> spawns at the far end. The fired
+    /// shot parse (<see cref="WeaponCatalog.Load"/>, 224 halves) names none either.
+    /// </para>
+    /// <para>
+    /// Named column: <c>0x15</c>, the impact effect of weapon id <c>0x00</c> (action <c>0x0A</c>) in
+    /// every CW mission, e.g. <c>CW/LAX1.MIS</c> - <c>0x15</c> is that mission's own kind-<c>0x5E</c>
+    /// record, so the second player's beam spawns a periodic emitter through
+    /// <see cref="LevelWeapons.EffectSpawns"/> and <c>SyncPeriodicEmitters</c>. No shipped half
+    /// spawns a shot-anchored one - a kind-<c>0x5E</c> <c>SecondaryColumn</c> exists nowhere in the
+    /// shipped tables - so the owner-anchored test below installs a kind-<c>0x5E</c> definition at
+    /// weapon <c>0x13</c>'s secondary column, the way the first player's owner tests do.
+    /// </para>
+    /// </summary>
+    [RetailFact]
+    public void ShippedCwPaWeaponHalvesNameTheKind5EColumnsOfTheirOwnMission()
+    {
+        string disc = LevelTerrainTests.FindDisc()!;
+        int missions = 0, row1Columns = 0, halves = 0, action0E = 0, secondarySeams = 0, impactSeams = 0,
+            firedShots = 0, firedSeams = 0;
+        var impact = new List<string>();
+        foreach (var dir in new[] { "CW", "PA" })
+            foreach (var path in Directory.GetFiles(Path.Combine(disc, dir), "*.MIS").OrderBy(p => p))
+            {
+                missions++;
+                var bytes = File.ReadAllBytes(path);
+                string name = dir + "/" + Path.GetFileName(path);
+                var columns = new HashSet<byte>();
+                foreach (var record in EnemySpawnTable.ScanBankRecords(bytes, 1))
+                    if (record.Kind == PeriodicParticleEmitter.KindByte) columns.Add(record.Column);
+                row1Columns += columns.Count;
+                var file = new MisFile(path);
+                foreach (var entry in WeaponCatalog.LoadRegistry(file).OrderBy(r => r.Key))
+                    foreach (var half in new[] { entry.Value.HalfA, entry.Value.HalfB })
+                    {
+                        if (half is null) continue;
+                        halves++;
+                        if (half.Action == 0x0E) action0E++;
+                        if (half.SecondaryColumn != 0 && columns.Contains((byte)half.SecondaryColumn))
+                            secondarySeams++;
+                        if (half.ObjWord0E != 0 && columns.Contains((byte)half.ObjWord0E))
+                        {
+                            impactSeams++;
+                            impact.Add($"{name} weapon 0x{entry.Key:X2} action 0x{half.Action:X2} " +
+                                $"impact 0x{half.ObjWord0E:X2}");
+                        }
+                    }
+                foreach (var shot in WeaponCatalog.Load(file))
+                {
+                    firedShots++;
+                    if (shot.SecondaryColumn != 0 && columns.Contains((byte)shot.SecondaryColumn))
+                        firedSeams++;
+                }
+            }
+        _output.WriteLine($"CW/PA weapon-table census: missions {missions}, registry halves {halves} " +
+            $"(action 0x0E {action0E}), row-1 0x5E columns {row1Columns}, secondary seams {secondarySeams}, " +
+            $"impact seams {impactSeams}, fired-shot halves {firedShots}, fired-shot seams {firedSeams}");
+        foreach (var line in impact) _output.WriteLine("  " + line);
+        Assert.Equal(15, missions);
+        Assert.Equal(420, halves);
+        Assert.Equal(28, action0E);
+        Assert.Equal(95, row1Columns);
+        // A kind-0x5E secondary column - the shot-anchored seam - is named by no shipped half.
+        Assert.Equal(0, secondarySeams);
+        Assert.Equal(0, firedSeams);
+        Assert.Equal(224, firedShots);
+        // The beam impact seam exists and names the same column in every CW mission.
+        Assert.Equal(84, impactSeams);
+        Assert.Contains("CW/LAX1.MIS weapon 0x00 action 0x0A impact 0x15", impact);
+    }
+
+    /// <summary>
+    /// Todo 277: the second player's weapon block is stepped by the scene's one periodic-emitter
+    /// pass. Retail keeps a single effect node list and one owner-agnostic tick:
+    /// <c>gRunSceneListPasses.c:45</c> calls <c>gTickEffectNodes(gListHeads[2], arg)</c> once per
+    /// frame, <c>gTickEffectNodes.c:92-102</c> receives only the list head and <c>dt</c> and walks
+    /// every node, its only skip is the flag byte (<c>:103</c>) and the node record
+    /// (<c>gTickEffectNodes.c:6-25</c>) carries no player slot - so the step lines
+    /// <c>:134</c> (age), <c>:144</c> (the every-fourth-frame re-emission of the periodic node) and
+    /// <c>:145-147</c> (retirement at the lifetime limit) run for a node whichever block spawned it.
+    /// The port's per-block half of that step is <see cref="LevelWeapons.SyncPeriodicEmitters"/>: it
+    /// moves the emitter's owner block onto the live shot and retires the owner when the shot dies, so
+    /// it has to run for <see cref="LevelScene.SecondWeapons"/> in the same pass as for
+    /// <see cref="LevelScene.Weapons"/>. This drives both blocks through the real split frame
+    /// (<see cref="LevelScene.AdvanceSplitFrame"/>); the second player's half fails without its sync.
+    /// </summary>
+    [ConftFact]
+    public void SecondPlayerShotAnchoredEmitterFollowsItsShotAndRetiresLikeTheFirstPlayers()
+    {
+        var scene = new LevelScene(LevelSceneRetirementTests.FindMission()!) { EnableCsacSpawner = true };
+        scene.EnableMechMovement();
+        scene.EnableFiring();
+        scene.EnableSecondPlayer();
+        var p1 = Assert.IsType<LevelWeapons>(scene.Weapons);
+        var p2 = Assert.IsType<LevelWeapons>(scene.SecondWeapons);
+        Assert.NotSame(p1, p2);
+
+        // One box per frame, the two blocks share nothing but the scene's spawn factory.
+        var factory = new SpawnTableFactory(new[]
+        {
+            new SpawnTableRecord(PeriodicParticleEmitter.KindByte, 0x6E, 0, 1, AnchoredEmitterPayload()),
+        });
+        factory.Random = () => 0x12345678u;
+        p1.SpawnFactory = factory;
+        p2.SpawnFactory = factory;
+        p1.Equip(new byte[] { 0x13, 1, 0 });
+        p2.Equip(new byte[] { 0x13, 1, 0 });
+        Assert.Equal(0x6E, p1.RecordOf(0)!.HalfA.SecondaryColumn);
+        Assert.Equal(0x6E, p2.RecordOf(0)!.HalfA.SecondaryColumn);
+
+        // Both players' primary trigger in one split frame: each block polls its own control word
+        // (gWeaponSlotInput of its own entity) and its shot carries its own secondary spawn
+        // (gWeaponFireDispatch.c:279-297).
+        scene.AdvanceSplitFrame(RetailClock.TicksPerFrame, 1, WeaponInput.PrimaryMask, AnalogPad.Digital,
+            WeaponInput.PrimaryMask, AnalogPad.Digital);
+
+        var p1Shot = Assert.Single(p1.Shots);
+        var p2Shot = Assert.Single(p2.Shots);
+        Assert.NotSame(p1Shot, p2Shot);
+        // The shot objects mutate in place, so the spawn point is captured here for the move check.
+        var p1At = (p1Shot.X, p1Shot.Y, p1Shot.Z);
+        var p2At = (p2Shot.X, p2Shot.Y, p2Shot.Z);
+        var p1Emitter = Assert.IsType<PeriodicParticleEmitter>(Assert.Single(p1.EffectSpawns).PeriodicEmitter);
+        var p2Emitter = Assert.IsType<PeriodicParticleEmitter>(Assert.Single(p2.EffectSpawns).PeriodicEmitter);
+        Assert.NotSame(p1Emitter, p2Emitter);
+        // Both carry the shot as their anchor, at the muzzle each block fired from.
+        Assert.Equal((0x6E, p1Shot), (Assert.Single(p1.EffectSpawns).Column, Assert.Single(p1.EffectSpawns).AnchorShot));
+        Assert.Equal((0x6E, p2Shot), (Assert.Single(p2.EffectSpawns).Column, Assert.Single(p2.EffectSpawns).AnchorShot));
+        Assert.True(p1Emitter.HasOwner);
+        Assert.True(p2Emitter.HasOwner);
+
+        // Four frames of flight: each owner block sits on its own block's live shot.
+        for (int f = 0; f < 4; f++)
+            scene.AdvanceSplitFrame(RetailClock.TicksPerFrame, 1, 0, AnalogPad.Digital, 0, AnalogPad.Digital);
+        var p1Moved = Assert.Single(p1.Shots);
+        var p2Moved = Assert.Single(p2.Shots);
+        Assert.NotEqual(p1At, (p1Moved.X, p1Moved.Y, p1Moved.Z));
+        Assert.NotEqual(p2At, (p2Moved.X, p2Moved.Y, p2Moved.Z));
+        Assert.Equal(new[] { p1Moved.X, p1Moved.Y, p1Moved.Z }, p1Emitter.OwnerBlock[9..12]);
+        Assert.Equal(new[] { p2Moved.X, p2Moved.Y, p2Moved.Z }, p2Emitter.OwnerBlock[9..12]);
+        Assert.Equal(ShotMotion.FlightBasis(p2Moved.Direction), p2Emitter.OwnerBlock[..9]);
+
+        // Run the shot leash out: the second player's owner retires like the first player's, through
+        // gRetireSpawnSlot (func_8003CA80) on the frame that sees the shot gone.
+        int frames = 0;
+        while ((p1.Shots.Count > 0 || p2.Shots.Count > 0) && frames++ < 600)
+            scene.AdvanceSplitFrame(RetailClock.TicksPerFrame, 1, 0, AnalogPad.Digital, 0, AnalogPad.Digital);
+        Assert.Empty(p1.Shots);
+        Assert.Empty(p2.Shots);
+        Assert.True(p1Emitter.OwnerRetired);
+        Assert.True(p2Emitter.OwnerRetired);
+        foreach (var emitter in new[] { p1Emitter, p2Emitter })
+        {
+            Assert.Equal(-1, emitter.Unk04);
+            Assert.Equal(0, emitter.Unk06);
+            Assert.Equal(-1, emitter.Unk07);
+            Assert.Equal((short)0, emitter.IntervalTicks);
+        }
+        // Drain-branch entries (gStepSpawnNodeTimers.c:131-141) stay registered until their live
+        // particles are gone, for both blocks alike.
+        Assert.Same(p1Emitter, Assert.Single(p1.EffectSpawns).PeriodicEmitter);
+        Assert.Same(p2Emitter, Assert.Single(p2.EffectSpawns).PeriodicEmitter);
+        _output.WriteLine($"split frame: P1 retired after {frames} frames, P2 owner block " +
+            $"({p2Emitter.OwnerBlock[9]},{p2Emitter.OwnerBlock[10]},{p2Emitter.OwnerBlock[11]})");
     }
 }

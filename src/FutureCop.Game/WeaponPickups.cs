@@ -185,7 +185,8 @@ public sealed class PlayerResupplyState
 
     /// <summary>Binds +0x1C and +0x1E to the current entity (gApplyPlayerResupply.c:145-163).</summary>
     public static PlayerResupplyState ForWalker(WeaponSlots slots, Func<int> gauge, Action<int> setGauge,
-        Func<int> gaugeMax, Func<int>? readTimerA = null, Action<int>? setTimerA = null)
+        Func<int> gaugeMax, Func<int>? readTimerA = null, Action<int>? setTimerA = null,
+        Func<int>? readTimerB = null, Action<int>? setTimerB = null)
     {
         ArgumentNullException.ThrowIfNull(gaugeMax);
         var state = ForWalker(slots, gauge, setGauge, 0);
@@ -194,6 +195,10 @@ public sealed class PlayerResupplyState
         // through +0x1C: bind the timer word to the live unit the split gate reads, not a local copy.
         state._readTimerA = readTimerA;
         state.OnTimerAChanged = setTimerA;
+        // func_8002FC90:182 writes the adjacent word obj->unkAC->unk326 of the same info block:
+        // bound the same way, into the unit's invulnerability countdown.
+        state._readTimerB = readTimerB;
+        state.OnTimerBChanged = setTimerB;
         return state;
     }
 
@@ -257,8 +262,30 @@ public sealed class PlayerResupplyState
     /// </summary>
     public Action<int>? OnTimerAChanged { get; set; }
 
-    /// <summary>+0x326: second timer, set to 0x1770 by payload bit 0x80000.</summary>
-    public int TimerB { get; set; }
+    /// <summary>
+    /// +0x326: second timer, set to 0x1770 by payload bit 0x80000 (func_8002FC90:182). Bound to the
+    /// live unit's info word the way <see cref="TimerA"/> is: the write lands where
+    /// gUpdatePlayerEntity.c:297-299 steps it and gApplyPlayerHealthDamage.c:97-99 drops every hit
+    /// while it is positive. Unbound states keep the word locally.
+    /// </summary>
+    public int TimerB
+    {
+        get => _readTimerB?.Invoke() ?? _timerB;
+        set
+        {
+            _timerB = value;
+            OnTimerBChanged?.Invoke(value);
+        }
+    }
+
+    private int _timerB;
+    private Func<int>? _readTimerB;
+
+    /// <summary>
+    /// Called whenever the 0x80000 bit writes +0x326, so a host can mirror the word into the live
+    /// player unit (the info block of func_8002FC90:182).
+    /// </summary>
+    public Action<int>? OnTimerBChanged { get; set; }
 
     /// <summary>+0x50 x, world units.</summary>
     public int X { get; set; }

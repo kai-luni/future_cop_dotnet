@@ -132,6 +132,55 @@ public sealed class ChaseCameraState
     /// <summary>Zoom accumulator (<c>info-&gt;zoom</c> at <c>+0xA8</c>, <c>gUpdateChaseCamera.c:310-337</c>).</summary>
     public int Zoom { get; private set; }
 
+    /// <summary>
+    /// Current view slot <c>info-&gt;current</c> at <c>+0xA6</c>: the index this camera reads
+    /// <c>D_8009AEC4[state].indices[+0xA6]</c> with (<c>gUpdateChaseCamera.c:365,374,387,402,420,433</c>).
+    /// </summary>
+    public int CurrentSlot => _currentSlot;
+
+    /// <summary>
+    /// Next view slot <c>info-&gt;next</c> at <c>+0xA7</c>: the candidate index the blocked-view walk
+    /// steps and wraps to <c>2</c> on a negative entry (<c>gUpdateChaseCamera.c:235,403,407-408,420</c>).
+    /// </summary>
+    public int NextSlot => _nextSlot;
+
+    /// <summary>
+    /// Blocked-view timer <c>info-&gt;timer</c> at <c>+0xAA</c>: accumulates while the sight-line probe
+    /// fails and restarts the walk past <c>120</c> (<c>gUpdateChaseCamera.c:237,375,382,385-386,422,427</c>).
+    /// </summary>
+    public int BlockedTimer => _blockedTimer;
+
+    /// <summary>
+    /// The <c>+0xAE</c> s16 word of the player's <c>+0xAC</c> control block: the HUD objective-label
+    /// timer <c>gDrawInGameHud</c> gates on (<c>gDrawInGameHud.c:204-208</c>) and the same word
+    /// <c>gUpdateChaseCamera</c> counts down (<c>gUpdateChaseCamera.c:339-351</c>). Spawn stores
+    /// <c>900</c> (<c>gResetActorAndPlaceView.c:247</c> <c>fieldAE = 0x384</c>), Select-button preset
+    /// cycling restores <c>900</c> (<c>gUpdateChaseCamera.c:232-238</c>), and player command
+    /// <c>0x61</c> restarts it (<c>gDispatchQueuedPlayerCommands.c:94</c>). The setter writes the
+    /// stored s16 word, like the command's halfword store.
+    /// </summary>
+    public int Cooldown
+    {
+        get => unchecked((short)_cooldown);
+        set => _cooldown = unchecked((short)value);
+    }
+
+    /// <summary>
+    /// The chase-camera words player command <c>0x61</c> stores in the same <c>+0xAC</c> control
+    /// block as the objective label: current <c>+0xA6</c> = 1, next <c>+0xA7</c> = 1, blocked-view
+    /// timer <c>+0xAA</c> = 0 (<c>gDispatchQueuedPlayerCommands.c:91-93</c>). Those are the words
+    /// <c>gUpdateChaseCamera</c> reads and writes (<c>gUpdateChaseCamera.c:365-433</c>); the same
+    /// 1/1/0 pattern is what actor placement stores at spawn
+    /// (<c>gResetActorAndPlaceView.c:272-274</c>) and what <c>gPlacePlayerViews</c> re-stores after
+    /// forcing a view (<c>gPlacePlayerViews.c:116-119</c>).
+    /// </summary>
+    public void ArmCommandWords()
+    {
+        _currentSlot = 1;
+        _nextSlot = 1;
+        _blockedTimer = 0;
+    }
+
     private int _followAccum;
     private int _offsetX, _offsetY, _offsetZ;
     private int _currentSlot = 1;
@@ -172,6 +221,23 @@ public sealed class ChaseCameraState
     /// offsets instead of drawing a fresh pair per view.
     /// </summary>
     public (int Axis64, int Axis58) ShakeOffsets { get; private set; }
+
+    /// <summary>
+    /// The last update's +0x64 displacement in world units, using its recorded 16.16
+    /// camera axis and the signed middle-product rounding of gVectorMulAdd.c:47-75.
+    /// It remains valid after the update decays the charge to zero.
+    /// </summary>
+    public (int X, int Y, int Z) ShakeAxis64Displacement =>
+        VectorMulAdd(default, _rotation[3], _rotation[4], _rotation[5], unchecked(ShakeOffsets.Axis64 << 3));
+
+    /// <summary>
+    /// The last update's +0x58 displacement in world units: the second <c>gVectorMulAdd</c> of the
+    /// shake block (<c>gUpdateChaseCamera.c:529-533</c>), axis58 scaled by the second random
+    /// <c>&lt;&lt; 3</c> with the same signed middle-product rounding. It remains valid after the
+    /// update decays the charge to zero.
+    /// </summary>
+    public (int X, int Y, int Z) ShakeAxis58Displacement =>
+        VectorMulAdd(default, _rotation[0], _rotation[1], _rotation[2], unchecked(ShakeOffsets.Axis58 << 3));
 
     /// <summary>Four-phase button edge state (<c>info+0x48</c>, <c>8005780C.c:43-56</c>); starts at <see cref="WeaponInput.PhaseIdle"/> (2).</summary>
     public int ButtonPhase { get; private set; } = WeaponInput.PhaseIdle;
@@ -261,6 +327,7 @@ public sealed class ChaseCameraState
             if (Zoom < 0) Zoom = 0;
         }
 
+        // gUpdateChaseCamera.c:339-351: the s16 +0xAE gate, the (u16) decrement and the low-16-bit store.
         if (_cooldown > 0)
             _cooldown = unchecked((short)(_cooldown - elapsed));
 

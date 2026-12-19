@@ -1,3 +1,4 @@
+using FutureCop.Assets;
 using FutureCop.Game;
 using FutureCop.Game.Mech;
 
@@ -70,10 +71,13 @@ public sealed partial class LevelScene
             var vertex = ArmySlotPartVertex(slot);
             return vertex ?? (actor.PositionX, actor.PositionY, actor.PositionZ);
         };
-        world.OnTraceMapRay = (actor, target) =>
+        // func_800684AC map ray of the fire path (8005F6E8.c:328, 398): retail traces from the
+        // muzzle pos that :191 just transformed to the target's +0x5C word, so the binding takes
+        // the start from the caller and only owns the far end.
+        world.OnTraceMapRay = (actor, target, from) =>
             MechCollision.Ray(
                 Map,
-                new Vec3(actor.Vec5CX, actor.Vec5CY, actor.Vec5CZ),
+                new Vec3(from.X, from.Y, from.Z),
                 new Vec3(target.Vec5CX, target.Vec5CY, target.Vec5CZ),
                 floors: true,
                 callerS1: unchecked((int)0x80000000)).Result;
@@ -98,8 +102,29 @@ public sealed partial class LevelScene
         _armyWorld = world;
         spawner.AttackTable = world.Table;
         spawner.AttackWorld = world;
+        SyncArmyObjectives(world);
         foreach (int id in _playerTargets.Keys.ToList())
             SyncArmyPlayerTarget(id, _playerTargets[id]);
+    }
+
+    /// <summary>
+    /// Installs the <c>obj +0xA0</c> attack slot (<c>gInitObjectFromDef.c:393 -> func_80060668</c>)
+    /// and binds the <see cref="EnemyWorld"/> owner block for every type-0x24 outpost in
+    /// <see cref="_objectives"/> that has not yet been armed (initial load and Csac respawns).
+    /// </summary>
+    private void SyncArmyObjectives(EnemyWorld world)
+    {
+        if (_objectives is null) return;
+        foreach (var objective in _objectives.Objectives)
+        {
+            if (objective.IsAttackArmed) continue;
+            _modelsById.TryGetValue(objective.ModelId, out var model);
+            _modelsById.TryGetValue(objective.ChildModelId, out var childModel);
+            UnitAnimation? animation = model is { AnimationClips.Count: > 0 } && _csacSpawner is not null
+                ? new UnitAnimation(model.AnimationClips, _csacSpawner.Random.Next)
+                : null;
+            objective.ArmAttack(world, model, childModel, animation);
+        }
     }
 
     /// <summary>
@@ -128,6 +153,28 @@ public sealed partial class LevelScene
                 if (entity is CactLinkedPropEntity cact && cact.RuntimeId != 0
                     && ReferenceEquals(cact.Placement.Slot, slot))
                     return UnitPartVertex(cact, slot.Part23);
+                if (entity is CactClassFiveEntity c5 && c5.RuntimeId != 0
+                    && c5.ArmyHandler is { } handler && ReferenceEquals(handler.Slot, slot))
+                {
+                    if (c5.Model is { } model)
+                    {
+                        int frame = Math.Max(0, (int)(c5.Animation?.Frame ?? 0));
+                        return PointVertex(model, frame, slot.Part23,
+                            new Gte.Mat(c5.Basis, c5.X, c5.Y, c5.Z), (c5.X, c5.Y, c5.Z));
+                    }
+                    return (c5.X, c5.Y, c5.Z);
+                }
+                if (entity is CaptureObjective objective && objective.RuntimeId != 0
+                    && ReferenceEquals(objective.Slot, slot))
+                {
+                    if (objective.Model is { } model)
+                    {
+                        int frame = Math.Max(0, (int)(objective.Animation?.Frame ?? 0));
+                        return PointVertex(model, frame, slot.Part23, objective.Pose,
+                            (objective.Pose.Tx, objective.Pose.Ty, objective.Pose.Tz));
+                    }
+                    return (objective.Pose.Tx, objective.Pose.Ty, objective.Pose.Tz);
+                }
             }
         }
         return null;
@@ -143,6 +190,7 @@ public sealed partial class LevelScene
     private void SyncArmyPlayerTarget(int id, PlayerTarget target)
     {
         if (_armyWorld is not { } world) return;
+        SyncArmyObjectives(world);
         SyncArmySkyCaptainCandidate(world);
         InvalidateStaleArmyCandidates();
         if (!_armyPlayerViews.TryGetValue(id, out var view))
@@ -165,6 +213,10 @@ public sealed partial class LevelScene
         view.Vec5CX = target.X;
         view.Vec5CY = target.Y;
         view.Vec5CZ = target.Z;
+        // obj +0x68 of the player entity (func_80013AF0 over the walker model, the same word
+        // PlayerCollisionRadius exposes); the linked-prop target search subtracts it as
+        // target->radius in the range limit of gUpdatePropTick.c:206.
+        view.Radius68 = target.Radius;
     }
 
     /// <summary>
@@ -175,6 +227,7 @@ public sealed partial class LevelScene
     /// </summary>
     private void SyncArmySkyCaptainCandidate(EnemyWorld world)
     {
+        SyncArmyObjectives(world);
         if (_skyCaptain is not { Record: { } record, Drone: { } drone } || !_skyCaptain.Visible)
         {
             if (_armySkyCaptainView is { } stale) stale.Id = 0;
@@ -202,6 +255,10 @@ public sealed partial class LevelScene
             view.Vec5CX = centre.X;
             view.Vec5CY = centre.Y;
             view.Vec5CZ = centre.Z;
+            // obj +0x68 of the drone entity, the radius gInitModelInstance writes from frame 0 of
+            // its model; the linked-prop range limit of gUpdatePropTick.c:206 reads it as
+            // target->radius.
+            view.Radius68 = centre.Radius;
         }
         else
         {

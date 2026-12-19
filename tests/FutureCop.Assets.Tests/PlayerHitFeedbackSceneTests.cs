@@ -72,10 +72,7 @@ public class PlayerHitFeedbackSceneTests
 
         var camera = new LevelCamera();
         scene.Render(camera);
-        // The view rotation depends only on the camera yaw/elevation (ViewTransform.Turn), not on
-        // the walker position, so it isolates the camera output from any locomotion drift.
-        int[] BaselineRotation() { scene.Render(camera); return scene.LastView!.Value.W.ToArray(); }
-        var baselineRotation = BaselineRotation();
+        var baselineRotation = scene.LastView!.Value.W.ToArray();
 
         int frames = 0;
         while (player.Health == start && frames++ < 400) Frame();
@@ -84,27 +81,43 @@ public class PlayerHitFeedbackSceneTests
 
         // gApplyPlayerHealthDamage:116-130 hands min(value, 0x200) to the Shake hook; the wiring's
         // gAddCameraShake (func_80057358) divides it by four, and the same frame's chase-camera step
-        // (800569EC.c:535-540) already decayed it by the substep ticks.
+        // (800569EC.c:535-540) already decayed it by the frame delta the player update got
+        // (gUpdatePlayerEntity.c:292), which is this frame's TicksPerFrame, not the substep ticks.
         int value = ((damage * 5) << 10) / Math.Max(1, (int)player.MaxHealth);
-        int expected = Math.Min(value, 0x200) / 4 - RetailClock.LocomotionTicks;
+        int expected = Math.Min(value, 0x200) / 4 - RetailClock.TicksPerFrame;
         Assert.Equal(expected, scene.ChaseCamera.Shake);
         Assert.True(scene.ChaseCamera.Shake > 0);
 
         // No further hits: the invulnerability word drops every later one (func_80058210:97-99).
         player.Invulnerability326 = short.MaxValue;
 
-        // The rendered camera output kicks while the charge decays and returns to the shake-free
-        // baseline once the charge is spent.
+        // Compare the actual frame to the same frame with only the drawn shake suppressed;
+        // this isolates translation from locomotion, camera easing, and simulation RNG.
         bool kicked = false;
         for (int i = 0; i < 400 && scene.ChaseCamera.Shake > 0; i++)
         {
             Frame();
-            if (!scene.LastView!.Value.W.SequenceEqual(BaselineRotation())) kicked = true;
+            scene.SuppressDrawnShakeForTests = false;
+            scene.Render(camera);
+            var shaken = scene.LastView!.Value;
+            scene.SuppressDrawnShakeForTests = true;
+            scene.Render(camera);
+            var unshaken = scene.LastView!.Value;
+            Assert.Equal(unshaken.W, shaken.W);
+            if ((shaken.Tx, shaken.Ty, shaken.Tz) != (unshaken.Tx, unshaken.Ty, unshaken.Tz)) kicked = true;
         }
-        Assert.True(kicked, "no rendered frame differed from the baseline while the shake decayed");
+        Assert.True(kicked, "no rendered frame differed from the unshaken control while the shake decayed");
         Assert.Equal(0, scene.ChaseCamera.Shake);
-        Assert.True(BaselineRotation().SequenceEqual(baselineRotation),
-            "the rendered camera did not return to the shake-free baseline after the decay");
+        // The last update can shake and then decay to zero; the following update clears the pair.
+        Frame();
+        scene.SuppressDrawnShakeForTests = false;
+        scene.Render(camera);
+        var final = scene.LastView!.Value;
+        scene.SuppressDrawnShakeForTests = true;
+        scene.Render(camera);
+        var control = scene.LastView!.Value;
+        Assert.Equal((control.Tx, control.Ty, control.Tz), (final.Tx, final.Ty, final.Tz));
+        Assert.Equal(baselineRotation, final.W);
     }
 
     [ConftFact]

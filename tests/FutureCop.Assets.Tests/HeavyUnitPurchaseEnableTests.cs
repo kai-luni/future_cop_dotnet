@@ -54,9 +54,12 @@ public sealed class HeavyUnitPurchaseEnableTests
         return MechInput.TranslatePadButtons(words[0], players: 1, words[1]);
     }
 
-    private static LevelScene StartScene(out PurchasePadSystem pads)
+    private static LevelScene StartScene(out PurchasePadSystem pads) =>
+        StartScene(LevelSceneRetirementTests.FindMission()!, out pads);
+
+    private static LevelScene StartScene(string mission, out PurchasePadSystem pads)
     {
-        var scene = new LevelScene(LevelSceneRetirementTests.FindMission()!) { EnableCsacSpawner = true };
+        var scene = new LevelScene(mission) { EnableCsacSpawner = true };
         scene.EnableObjectives();
         // Keep the solo Sky Captain AI from spending out of the shared bank mid-test
         // (PurchasePadInputEdgeTests does the same).
@@ -153,24 +156,31 @@ public sealed class HeavyUnitPurchaseEnableTests
         // units from pad 47, inside the same range.
         scene.AttachWalker(new MechBody { X = heavyTank.WorldX, Y = heavyTank.WorldY, Z = heavyTank.WorldZ, Form = 0 });
 
-        // Open both pads through the production enable path only: the Cfun timer fires on its own
-        // once the bank is above 49.
-        AdvancePinned(scene, 50, FramesToEvaluateOnce);
-        Assert.True(heavyTank.IsEnabled);
-        Assert.True(aircraft.IsEnabled);
-
+        // A whole period below threshold, then let T30 fire naturally at 50.
+        AdvancePinned(scene, 49, FramesToEvaluateOnce);
+        var t30 = pads.Timers[30];
+        Assert.Equal(1, t30.Count);
+        AdvancePinned(scene, 50, t30.Remaining / Dt);
+        Assert.Equal(1, t30.Count);
         uint l1 = TranslatedPadWord(PadButtons.L1);
         var walker = scene.Walker!;
-
-        // Heavy tank (pad 47): stand on the pad, one L1 press edge, one frame. Script 0x63F debits
-        // exactly 50 (op 52 on session word 25), latches ScriptVars[18] and queues a burst on
-        // Csac 7 with op 60 (func_8006158C).
         (walker.X, walker.Y, walker.Z) = (heavyTank.WorldX, heavyTank.WorldY, heavyTank.WorldZ);
         scene.Objectives!.Score.Score[0] = 50;
-        scene.AdvanceWalker(0, l1, AnalogPad.Digital);
-        int spawnedBefore = scene.CsacSpawner!.SpawnedUnits.Count;
+        // T: the player update decodes L1 after the pad scan; the timer then queues 0x7A.
+        scene.AdvanceSoloFrame(Dt, 0, l1, AnalogPad.Digital);
+        Assert.Equal(0, t30.Count);
+        Assert.False(heavyTank.IsEnabled);
+        Assert.False(aircraft.IsEnabled);
+        Assert.Null(heavyTank.LastFire);
+        Assert.Equal(50, scene.Objectives.Score.Score[0]);
+        Assert.DoesNotContain(scene.CsacSpawner!.SpawnedUnits, u => u.SourceSlot.Record.Id == 7);
+
+        // T+1: message 6 opens both pads before the scan sees that press edge.
+        int spawnedBefore = scene.CsacSpawner.SpawnedUnits.Count;
         scene.AdvanceSoloFrame(Dt, 0, 0, AnalogPad.Digital);
 
+        Assert.True(heavyTank.IsEnabled);
+        Assert.True(aircraft.IsEnabled);
         var tankFire = heavyTank.LastFire ?? throw new InvalidOperationException("pad 47 did not fire");
         Assert.True(tankFire.Triggered);
         Assert.True(tankFire.Accepted);
@@ -189,8 +199,10 @@ public sealed class HeavyUnitPurchaseEnableTests
         Assert.Equal(0, pads.VmState.ScriptVars[20]);
         (walker.X, walker.Y, walker.Z) = (aircraft.WorldX, aircraft.WorldY, aircraft.WorldZ);
         scene.Objectives.Score.Score[0] = 50;
-        scene.AdvanceWalker(0, 0, AnalogPad.Digital);            // release back to idle
-        scene.AdvanceWalker(0, l1, AnalogPad.Digital);           // fresh press edge
+        scene.AdvanceSoloFrame(Dt, 0, 0, AnalogPad.Digital); // release back to idle
+        scene.AdvanceSoloFrame(Dt, 0, l1, AnalogPad.Digital); // fresh press edge
+        Assert.Null(aircraft.LastFire);
+        Assert.Equal(50, scene.Objectives.Score.Score[0]);
         spawnedBefore = scene.CsacSpawner.SpawnedUnits.Count;
         scene.AdvanceSoloFrame(Dt, 0, 0, AnalogPad.Digital);
 
@@ -209,8 +221,8 @@ public sealed class HeavyUnitPurchaseEnableTests
         // Each unit was bought exactly once: a further press edge on the aircraft pad re-triggers it
         // (the input gate passes) but the one-shot script denies it with sfx 73 and spends nothing.
         scene.Objectives.Score.Score[0] = 50;
-        scene.AdvanceWalker(0, 0, AnalogPad.Digital);
-        scene.AdvanceWalker(0, l1, AnalogPad.Digital);
+        scene.AdvanceSoloFrame(Dt, 0, 0, AnalogPad.Digital);
+        scene.AdvanceSoloFrame(Dt, 0, l1, AnalogPad.Digital);
         scene.AdvanceSoloFrame(Dt, 0, 0, AnalogPad.Digital);
         Assert.True(aircraft.LastFire is { Triggered: true, Accepted: false });
         Assert.Equal(RpnsVmState.SfxPurchaseDenied, aircraft.LastFire!.Value.SfxId);
@@ -274,5 +286,148 @@ public sealed class HeavyUnitPurchaseEnableTests
         Assert.Equal(36, aircraftCue.ModelId);
         Assert.InRange(Math.Abs(aircraft.WorldX - aircraftCue.X), 0, aircraft.ExtentX);
         Assert.InRange(Math.Abs(aircraft.WorldZ - aircraftCue.Z), 0, aircraft.ExtentZ);
+    }
+
+    /// <summary>
+    /// The same production purchase path on the other solo missions. OVMP and HK carry the same pair of
+    /// type-14 pads (47 heavy tank, 51 aircraft) with their own slot-0 scripts, their own <c>Cfun</c>
+    /// offsets and their own <c>Csac</c> templates - Csac 7 model 36 and Csac 8 model 41 rather than
+    /// CONFT's 37/42 (<c>HeavyUnitRecordCensusTests</c> pins every shipped record). Nothing is forced:
+    /// the pads open from their own timer bytecode at score 50 and the buy is the translated L1 word.
+    /// </summary>
+    [ConftTheory]
+    [InlineData("OVMP.MIS", 47, 51, 7, 8, 36, 41)]
+    [InlineData("HK.MIS", 47, 51, 7, 8, 36, 41)]
+    public void HeavyTankAndAircraftAreBoughtThroughTheSoloFrameOnEachSoloMission(
+        string mission, int tankPad, int aircraftPad, int tankUnit, int aircraftUnit,
+        int tankModel, int aircraftModel)
+    {
+        var scene = StartScene(Path.Combine(LevelTerrainTests.FindDisc()!, "PA", mission), out var pads);
+        var tank = pads.FindPad(tankPad)!;
+        var aircraft = pads.FindPad(aircraftPad)!;
+        var walker = new MechBody { X = tank.WorldX, Y = tank.WorldY, Z = tank.WorldZ, Form = 0 };
+        scene.AttachWalker(walker);
+
+        // Below the score gate nothing is offered and nothing is bought.
+        AdvancePinned(scene, 49, FramesToEvaluateOnce);
+        Assert.False(tank.IsEnabled);
+        Assert.False(aircraft.IsEnabled);
+        Assert.DoesNotContain(scene.CsacSpawner!.SpawnedUnits, u => u.SourceSlot.Record.Id == tankUnit);
+
+        AdvancePinned(scene, 50, FramesToEvaluateOnce);
+        Assert.True(tank.IsEnabled);
+        Assert.True(aircraft.IsEnabled);
+
+        uint l1 = TranslatedPadWord(PadButtons.L1);
+        void Buy(PurchasePad pad, int unitId, int type, int model)
+        {
+            (walker.X, walker.Y, walker.Z) = (pad.WorldX, pad.WorldY, pad.WorldZ);
+            int before = scene.CsacSpawner.SpawnedUnits.Count;
+            scene.Objectives!.Score.Score[0] = 50;
+            scene.AdvanceSoloFrame(Dt, 0, 0, AnalogPad.Digital);  // release to idle
+            scene.Objectives!.Score.Score[0] = 50;
+            scene.AdvanceSoloFrame(Dt, 0, l1, AnalogPad.Digital); // fresh press edge
+            scene.Objectives!.Score.Score[0] = 50;
+            scene.AdvanceSoloFrame(Dt, 0, 0, AnalogPad.Digital);  // the frame the pad gate scans it
+
+            var fire = pad.LastFire ?? throw new InvalidOperationException($"pad {pad.RecordId} did not fire");
+            Assert.True(fire is { Triggered: true, Accepted: true }, $"{mission} pad {pad.RecordId} refused the buy");
+            Assert.Equal(RpnsVmState.SfxPurchaseAccepted, fire.SfxId);
+            Assert.Equal((50, 0), (fire.ScoreBefore, fire.ScoreAfter));
+            Assert.Equal(0, pads.VmState.GameSession[RpnsVmState.SessionScoreP1]);
+            Assert.Equal(0, scene.Objectives.Score.Score[0]); // SyncToMatchScore wrote the debit back
+            var unit = Assert.Single(scene.CsacSpawner.SpawnedUnits.Skip(before),
+                u => u.SourceSlot.Record.Id == unitId);
+            Assert.Equal(type, unit.EntityType);
+            Assert.Equal(model, unit.ModelId);
+        }
+
+        Buy(tank, tankUnit, 0x1C, tankModel);
+        Buy(aircraft, aircraftUnit, 0x09, aircraftModel);
+        // Each unit was launched once: the two buys are the map's only heavy units.
+        Assert.Single(scene.CsacSpawner.SpawnedUnits, u => u.SourceSlot.Record.Id == tankUnit);
+        Assert.Single(scene.CsacSpawner.SpawnedUnits, u => u.SourceSlot.Record.Id == aircraftUnit);
+    }
+
+    /// <summary>
+    /// SLIM and JOKE carry the heavy pair at different records - pads 8/10, units Csac 17 (type 0x1C,
+    /// model 36 on SLIM and 35 on JOKE) and Csac 24 (type 0x09, model 42 / 41) - and the split frame is
+    /// the shipped mode of both maps. P1 buys through the split frame exactly as on the solo maps,
+    /// while P2's bank stays at 0 so T31 never opens the other pair.
+    /// </summary>
+    [ConftTheory]
+    [InlineData("SLIM.MIS", 8, 10, 14, 17, 24, 36, 42)]
+    [InlineData("JOKE.MIS", 8, 10, 14, 17, 24, 35, 41)]
+    public void HeavyTankAndAircraftAreBoughtThroughTheSplitFrameOnEachSplitMission(
+        string mission, int tankPad, int aircraftPad, int otherTankPad, int tankUnit, int aircraftUnit,
+        int tankModel, int aircraftModel)
+    {
+        var scene = StartScene(Path.Combine(LevelTerrainTests.FindDisc()!, "PA", mission), out var pads);
+        var tank = pads.FindPad(tankPad)!;
+        var aircraft = pads.FindPad(aircraftPad)!;
+        // Keep P2's base in the active set by standing P2 on its own heavy pad; its bank stays at 0.
+        var otherTank = pads.FindPad(otherTankPad)!;
+        var walker = new MechBody { X = tank.WorldX, Y = tank.WorldY, Z = tank.WorldZ, Form = 0 };
+        scene.AttachWalker(walker);
+        scene.EnableSecondPlayer();
+        var second = scene.SecondPlayer!;
+        (second.X, second.Y, second.Z) = (otherTank.WorldX, otherTank.WorldY, otherTank.WorldZ);
+        var score = scene.Objectives!.Score.Score;
+
+        void Frame(uint flags)
+        {
+            scene.AdvanceSplitFrame(Dt, 0, flags, AnalogPad.Digital, 0, AnalogPad.Digital);
+        }
+
+        for (int i = 0; i < FramesToEvaluateOnce; i++)
+        {
+            score[0] = 49;
+            score[1] = 0;
+            Frame(0);
+        }
+        Assert.False(tank.IsEnabled);
+        Assert.False(aircraft.IsEnabled);
+        Assert.DoesNotContain(scene.CsacSpawner!.SpawnedUnits, u => u.SourceSlot.Record.Id == tankUnit);
+
+        for (int i = 0; i < FramesToEvaluateOnce; i++)
+        {
+            score[0] = 50;
+            score[1] = 0;
+            Frame(0);
+        }
+        Assert.True(tank.IsEnabled);
+        Assert.True(aircraft.IsEnabled);
+
+        uint l1 = TranslatedPadWord(PadButtons.L1);
+        void Buy(PurchasePad pad, int unitId, int type, int model)
+        {
+            (walker.X, walker.Y, walker.Z) = (pad.WorldX, pad.WorldY, pad.WorldZ);
+            int before = scene.CsacSpawner.SpawnedUnits.Count;
+            score[0] = 50;
+            score[1] = 0;
+            Frame(0);       // release to idle
+            score[0] = 50;
+            score[1] = 0;
+            Frame(l1);      // fresh press edge
+            score[0] = 50;
+            score[1] = 0;
+            Frame(0);       // the frame the pad gate scans it
+
+            var fire = pad.LastFire ?? throw new InvalidOperationException($"pad {pad.RecordId} did not fire");
+            Assert.True(fire is { Triggered: true, Accepted: true }, $"{mission} pad {pad.RecordId} refused the buy");
+            Assert.Equal(RpnsVmState.SfxPurchaseAccepted, fire.SfxId);
+            Assert.Equal((50, 0), (fire.ScoreBefore, fire.ScoreAfter));
+            Assert.Equal(0, pads.VmState.GameSession[RpnsVmState.SessionScoreP1]);
+            Assert.Equal(0, scene.Objectives.Score.Score[0]); // SyncToMatchScore wrote the debit back
+            var unit = Assert.Single(scene.CsacSpawner.SpawnedUnits.Skip(before),
+                u => u.SourceSlot.Record.Id == unitId);
+            Assert.Equal(type, unit.EntityType);
+            Assert.Equal(model, unit.ModelId);
+        }
+
+        Buy(tank, tankUnit, 0x1C, tankModel);
+        Buy(aircraft, aircraftUnit, 0x09, aircraftModel);
+        Assert.Single(scene.CsacSpawner.SpawnedUnits, u => u.SourceSlot.Record.Id == tankUnit);
+        Assert.Single(scene.CsacSpawner.SpawnedUnits, u => u.SourceSlot.Record.Id == aircraftUnit);
     }
 }

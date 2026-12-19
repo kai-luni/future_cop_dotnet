@@ -85,17 +85,21 @@ public sealed class LockedBeamBranchTests
         weapons.Random = () => 0x400;
         short health = captain.Health;
         int checkedBeams = 0;
-        for (int frame = 0; frame < 6; frame++)
+        Beam? previous = null;
+        // The 0x0B half reloads for 18 ticks after each shot (file word 1 of the 0x03 record, scaled by
+        // gScaleRegistryObjectFields.c:43-44), so the trigger fires on frames 0, 4 and 8.
+        for (int frame = 0; frame < 10; frame++)
         {
-            int before = weapons.Beams.Count;
             scene.HeldPadWord = WeaponInput.PrimaryMask;
             scene.AdvanceSoloFrame(RetailClock.TicksPerFrame, 1, 0, AnalogPad.Digital);
             var aim = weapons.LockedTarget!.Invoke()!.Value;
             // The Captain drifts a few hundred units per frame; only the beams born this frame are
-            // compared with the aim point read right after it.
-            for (int i = before; i < weapons.Beams.Count; i++)
+            // compared with the aim point read right after it. A beam lives one frame's worth of the
+            // segment tail, so the list does not grow: the newest entry is the new beam.
+            if (weapons.Beams.Count > 0 && !ReferenceEquals(weapons.Beams[^1], previous))
             {
-                var beam = weapons.Beams[i];
+                var beam = weapons.Beams[^1];
+                previous = beam;
                 Assert.Same(captain, beam.LockedTarget);
                 Assert.True(beam.LockScatter);
                 Assert.InRange(Math.Abs((long)beam.End.X - aim.X), 0, 0x400);

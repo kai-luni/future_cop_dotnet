@@ -50,6 +50,10 @@ public static class StrategicDroneInit
     {
         unchecked
         {
+            // :148 already ran gInitHoverEnemy, whose 80032180.c:232-233 stored
+            // +0x84 = +0xF4 >> 8. The difficulty block below (:167-176) rescales +0xF4 only, so
+            // +0x84 keeps the spawn word for the whole life of the drone.
+            o.F84 = o.F4 >> 8;
             // :169-176 +0xF4 scaled by difficulty.
             if (w < 3) o.F4 -= (3 - w) << 11;
             else o.F4 += (w - 3) * 1056;

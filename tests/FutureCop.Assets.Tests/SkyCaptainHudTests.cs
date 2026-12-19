@@ -159,6 +159,7 @@ public sealed class SkyCaptainHudTests
 
         public void Text(string text, int x, int y, int colour) => Texts.Add((text, x, y, colour));
 
-        public int TextWidth(string text) => text.Length * InGameHud.Advance * 2;
+        /// <summary>No bank is registered here, which is the retail state that measures zero.</summary>
+        public int TextWidth(string text) => InGameHud.MeasureTextWidth(null, text);
     }
 }

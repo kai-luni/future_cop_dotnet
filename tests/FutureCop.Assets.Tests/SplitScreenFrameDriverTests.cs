@@ -39,6 +39,11 @@ public sealed class SplitScreenFrameDriverTests
             enableLevelMovement: true);
         for (int i = 0; i < menuDowns; i++) flow.HandleKey(Down);
         flow.HandleKey(Enter);
+        if (flow.FrontEnd.Session.Players == 2)
+        {
+            Assert.Equal(MenuScreen.Setup, flow.Screen);
+            flow.HandleKey(Enter); flow.HandleKey(43); // both players ready
+        }
         for (int i = 0; i < menuDowns + 3 && flow.Screen != MenuScreen.Loadout; i++) flow.HandleKey(Enter);
         if (beforeStart is not null)
         {
@@ -46,6 +51,7 @@ public sealed class SplitScreenFrameDriverTests
             beforeStart(flow.FrontEnd);
         }
         flow.HandleKey(Enter);
+        if (flow.FrontEnd.Session.Players == 2) flow.HandleKey(43); // second player's Ready
         Assert.Equal(MenuScreen.Scene, flow.Screen);
         Assert.NotNull(flow.Level);
         return flow;

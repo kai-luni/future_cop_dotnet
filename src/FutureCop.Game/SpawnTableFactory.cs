@@ -16,7 +16,10 @@ public enum SpawnAtOwnerOutcome
     /// <summary>
     /// A deferred request of an owner with an id, instantiated by the same frame's
     /// gStreamDeferredSpawns pass because the owner lies within range (see remarks of
-    /// <see cref="SpawnTableFactory"/>).
+    /// <see cref="SpawnTableFactory"/>). This is the object, not the value the C's caller sees:
+    /// <c>gSpawnTypeAtOwner.c:84-91</c> returns 0 on the arm that parks the request, so a caller that
+    /// reads the result - <c>gWriteCellEventValue.c:58-60</c> is the only one - must treat this like
+    /// <see cref="Deferred"/>. Only <see cref="Created"/> is the returned object of :93-95.
     /// </summary>
     Streamed,
 }
@@ -26,7 +29,7 @@ public enum SpawnAtOwnerOutcome
 /// recursion depth (0 for the requested type, 1.. for the child chain).
 /// </summary>
 public readonly record struct SpawnedTableObject(byte Type, int Row, SpawnTableRecord Record, int Depth,
-    PeriodicParticleEmitter? PeriodicEmitter = null)
+    PeriodicParticleEmitter? PeriodicEmitter = null, short NodeWidth = 0)
 {
     /// <summary>The object's <c>soundId11</c>, the definition's <c>+0x16</c> byte (gInitSpawnMotionState.c:94).</summary>
     public byte SoundId => SpawnCreationSound.SoundIdOf(Record.Payload);
@@ -55,16 +58,16 @@ public readonly record struct SpawnedTableObject(byte Type, int Row, SpawnTableR
 /// </para>
 /// <para>
 /// A deferred cell with an owner whose id is set is parked by gQueueDeferredSpawnRequest
-/// (<c>gSpawnTypeAtOwner.c:88-90</c>). The fire paths that request it run in the entity message 6
-/// (<c>gRunSoloSessionFrame.c:180</c>), and the same frame's gRunEntityWorldTick (<c>:183</c>) runs
-/// gStreamDeferredSpawns (<c>func_8003FF7C</c>), which instantiates the request through
-/// gSpawnDeferredNode when the owner's <c>+0x50</c> position lies within gVectorLength3D 0x1FFFF
-/// of a view anchor (<c>gStreamDeferredSpawns.c:179-207</c>); gSpawnObjectFromTable then skips its
-/// own distance gate because the cell carries bit 2. The port runs that first stream pass at the
-/// request (<see cref="SpawnAtOwnerOutcome.Streamed"/>); the later despawn and respawn of a live
-/// node whose owner leaves and re-enters range are handled by the registry's
-/// <see cref="DeferredSpawnStreaming"/> pass rather than this sound-only table). Without an owner
-/// the request is dropped (<c>:85-87</c>).
+/// (<c>gSpawnTypeAtOwner.c:88-90</c>) and the call answers 0. The fire paths that request it run in
+/// the entity message 6 (<c>gRunSoloSessionFrame.c:180</c>), and the same frame's
+/// gRunEntityWorldTick (<c>:183</c>) runs gStreamDeferredSpawns (<c>func_8003FF7C</c>), which
+/// instantiates the request through gSpawnDeferredNode when the owner's <c>+0x50</c> position lies
+/// within gVectorLength3D 0x1FFFF of a view anchor (<c>gStreamDeferredSpawns.c:179-207</c>);
+/// gSpawnObjectFromTable then skips its own distance gate because the cell carries bit 2. The port
+/// runs that first stream pass at the request (<see cref="SpawnAtOwnerOutcome.Streamed"/>); the later
+/// despawn and respawn of a live node whose owner leaves and re-enters range are handled by the
+/// registry's <see cref="DeferredSpawnStreaming"/> pass rather than this sound-only table. Without an
+/// owner the request is dropped (<c>:85-87</c>).
 /// </para>
 /// </remarks>
 public sealed class SpawnTableFactory
@@ -183,28 +186,41 @@ public sealed class SpawnTableFactory
     /// instance of a muzzle spawn or the shot's flight basis. Recorded on the created
     /// <see cref="PeriodicParticleEmitter"/> so its point-tile draw can cull and rotate by it
     /// (<c>gDrawObjectPointTiles.c:57-106</c>).</param>
+    /// <param name="anchorScale">
+    /// The owner's <c>gCreateModelNode</c> scale halfword <c>p-&gt;unk3C</c> (<c>((s16 *)p)[0x1E]</c>,
+    /// <c>gCreateModelNode.c:228-236</c>): <c>*(s32 *)(owner + 0x28 + 0x40) &gt;&gt; 4</c>, i.e. the
+    /// owner's <c>ModelInstance.radius &gt;&gt; 4</c> (<c>FrameBounds[InstanceFrame][6]</c>) when
+    /// <paramref name="owner"/> carries a model instance, or <c>0x100</c> without an owner.
+    /// </param>
     public SpawnAtOwnerOutcome SpawnTypeAtOwner(byte column, int row, (int X, int Y, int Z) position,
         IReadOnlyList<(int X, int Z)> viewAnchors, List<SpawnedTableObject> created,
-        (int X, int Y, int Z)? owner = null, int[]? ownerBlock = null)
+        (int X, int Y, int Z)? owner = null, int[]? ownerBlock = null, short? anchorScale = null)
     {
         ArgumentNullException.ThrowIfNull(viewAnchors);
         ArgumentNullException.ThrowIfNull(created);
         if (Resolve(row, column) is null) return SpawnAtOwnerOutcome.NoRecord; // :81-83
+        short? effectiveScale = anchorScale ?? (owner is null ? (short)0x100 : null);
         if ((GetCellFlags(row, column) & 5) == 4)
         {
-            // :84-92: no owner returns 0; an owner with an id parks the request, which the frame's
-            // stream pass instantiates at the owner when it is in range (see remarks).
+            // :84-92: no owner returns 0 (:85-87); an owner with an id parks the request (:88-90) and
+            // the call returns 0 as well, so the result of this arm is null in the C. The frame's
+            // stream pass instantiates the parked request at the owner when it is in range (see
+            // remarks), which is what Streamed reports.
             if (owner is not { } at || !InRange(at, viewAnchors)) return SpawnAtOwnerOutcome.Deferred;
             return SpawnObjectFromTable(column, row, at, viewAnchors, null, 0, created, hasOwner: true,
-                    ownerBlock)
+                    ownerBlock, effectiveScale)
                 ? SpawnAtOwnerOutcome.Streamed : SpawnAtOwnerOutcome.Rejected;
         }
         return SpawnObjectFromTable(column, row, position, viewAnchors, null, 0, created,
-                hasOwner: owner is not null, ownerBlock)
+                hasOwner: owner is not null, ownerBlock, effectiveScale)
             ? SpawnAtOwnerOutcome.Created : SpawnAtOwnerOutcome.Rejected;
     }
 
-    /// <summary>True for <see cref="SpawnAtOwnerOutcome.Created"/> and <see cref="SpawnAtOwnerOutcome.Streamed"/>.</summary>
+    /// <summary>
+    /// True for <see cref="SpawnAtOwnerOutcome.Created"/> and <see cref="SpawnAtOwnerOutcome.Streamed"/>,
+    /// i.e. "an object of this request exists in the frame". A caller that consumes the value
+    /// gSpawnTypeAtOwner returns compares against <see cref="SpawnAtOwnerOutcome.Created"/> instead.
+    /// </summary>
     public static bool IsCreated(SpawnAtOwnerOutcome outcome) =>
         outcome is SpawnAtOwnerOutcome.Created or SpawnAtOwnerOutcome.Streamed;
 
@@ -260,21 +276,71 @@ public sealed class SpawnTableFactory
     private static bool InRange((int X, int Y, int Z) position, IReadOnlyList<(int X, int Z)> viewAnchors) =>
         IsInPlayerRange(position, viewAnchors);
 
+    /// <summary>
+    /// Raw halfword <c>*o16</c> selected by <c>gBuildNodePlacement.c:196-214</c> / <c>:232-250</c>
+    /// before the zero/negative scale replacement of <c>:254-262</c>.
+    /// </summary>
+    public static short RawNodeWidth(SpawnTableRecord source)
+    {
+        ArgumentNullException.ThrowIfNull(source);
+        return source.Kind switch
+        {
+            SpawnTableEntry.KindDomeMeshEffect => S16(source.Payload, 0x4C),       // :197-199, :233-235
+            0x5D => S16(source.Payload, 0x36),                                     // :200-202, :236-238
+            PeriodicParticleEmitter.KindByte => S16(source.Payload, 0x50),         // :203-205, :239-241
+            SpawnTableEntry.KindEmitter or 0x58 or 0x59 => S16(source.Payload, 0x34), // :206-210, :242-246
+            _ => 0,                                                                // :211-213, :247-249
+        };
+    }
+
+    /// <summary>
+    /// Port of <c>gBuildNodePlacement.c:254-262</c>: replaces a zero width with
+    /// <c>((s16 *)p)[0x1E]</c> (<paramref name="anchorScale"/>) and a negative width with
+    /// <c>(anchorScale * -rawWidth) &gt;&gt; 12</c> (or <c>0x100</c> when <paramref name="anchorScale"/>
+    /// is null, <c>:259-261</c>).
+    /// </summary>
+    public static short BuildNodeWidth(short rawWidth, short? anchorScale)
+    {
+        if (rawWidth == 0)
+            return anchorScale ?? 0;                                               // :254-255
+        if (rawWidth < 0)
+            return anchorScale is { } scale
+                ? unchecked((short)((scale * -rawWidth) >> 12))                    // :257-258
+                : (short)0x100;                                                    // :259-261
+        return rawWidth;
+    }
+
+    /// <summary>
+    /// Full <c>gBuildNodePlacement</c> width (<c>*o16</c> written to <c>object-&gt;unk12</c> at
+    /// <c>gSpawnObjectFromTable.c:380</c>), including template inheritance from <paramref name="linkWidth"/>
+    /// when <c>flags32 &amp; 8</c> is set (<c>gBuildNodePlacement.c:176-190</c>).
+    /// </summary>
+    public static short BuildNodeWidth(SpawnTableRecord source, short? anchorScale, short? linkWidth = null)
+    {
+        ArgumentNullException.ThrowIfNull(source);
+        if (linkWidth is { } width && (Flags32(source) & 8) != 0)
+            return width;                                                          // :176-191
+        return BuildNodeWidth(RawNodeWidth(source), anchorScale);
+    }
+
     private bool SpawnObjectFromTable(byte type, int row, (int X, int Y, int Z) position,
         IReadOnlyList<(int X, int Z)> viewAnchors, SpawnedTableObject? link, int depth,
-        List<SpawnedTableObject> created, bool hasOwner, int[]? ownerBlock = null)
+        List<SpawnedTableObject> created, bool hasOwner, int[]? ownerBlock = null,
+        short? anchorScale = null)
     {
         if (Resolve(row, type) is not { } source) return false; // :287-289
         if (!DistanceGatePasses(GetCellFlags(row, type), position, viewAnchors)) return false; // :299-313
         // :315-345: kinds 0x57..0x5A and 0x5C..0x5E have constructors; 0x5B and anything else fail.
         if (source.Kind is not (0x57 or 0x58 or 0x59 or 0x5A or 0x5C or 0x5D or 0x5E)) return false;
+        // :296 / :380: gBuildNodePlacement resolves work.half before construction and stores it in object->unk12.
+        short nodeWidth = BuildNodeWidth(source, anchorScale, link?.NodeWidth);
         PeriodicParticleEmitter? periodicEmitter = null;
         if (source.Kind == PeriodicParticleEmitter.KindByte)
         {
             periodicEmitter = SpawnPeriodicEmitter(type, row, source, position, hasOwner, ownerBlock);
             if (periodicEmitter is null) return false;
         }
-        var spawned = new SpawnedTableObject(type, row, source, depth, periodicEmitter);
+        var spawned = new SpawnedTableObject(type, row, source, depth, periodicEmitter, nodeWidth);
         // :411-417: the record's +0x2E is the strength of the radial contact blast the new object
         // runs at its own position and +0x30 its radius (gApplyRadialContactDamage, func_800410BC,
         // with D_8009F374 as the source record). A non-positive radius sends the object message 9
@@ -305,7 +371,7 @@ public sealed class SpawnTableFactory
         // the request keeps the same parent (<c>object->parent1C = parent</c>, :353-356), so the
         // child chain shares the owner block.
         SpawnObjectFromTable(child, row, position, viewAnchors, spawned, depth + 1, created, hasOwner,
-            ownerBlock);
+            ownerBlock, anchorScale);
         return true;
     }
 
@@ -359,6 +425,9 @@ public sealed class SpawnTableFactory
         }
         return emitter;
     }
+
+    private static short S16(byte[] payload, int offset) => payload.Length >= offset + 2
+        ? BinaryPrimitives.ReadInt16LittleEndian(payload.AsSpan(offset)) : (short)0;
 
     private static ushort Flags32(SpawnTableRecord record) => record.Payload.Length >= 0x34
         ? BinaryPrimitives.ReadUInt16LittleEndian(record.Payload.AsSpan(0x32)) : (ushort)0;

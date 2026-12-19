@@ -89,8 +89,11 @@ public sealed class TurretSkyCaptainDamageTests
     /// 750 -> 650). Todo 246 moved the Captain's patrol draws onto the level's one primary stream, so
     /// the drone moves differently between the pins and the turret fires earlier: on this trajectory
     /// the ported pair code (gTestEntityPairCollision.c:91-100) passes the coarse gate with mask 0 at
-    /// frames 74-76 and 98-99 and first accepts at 100. These two frames are port output of the
-    /// matched pair code; the QEMU case was not re-run on this trajectory.
+    /// frames 74-76 and 98-99 and first accepts at 100. Both frames were re-run in QEMU (todo 260,
+    /// <c>obj/todo260-qemu</c>, inputs regenerated from this test's loop, unchanged PS1 units at
+    /// 76bbd148, ALL_CASES_PASS): case F at frame 99 gives coarse=1 with partMask 0 and no message 11
+    /// (hp stays 750), and case U at the frame-100 sample gives bolt mask 0x80004000 with hp
+    /// 750 -> 650, so the original agrees with both pins.
     /// </summary>
     private const int CoarseOnlyFrame = 99, ContactFrame = 100;
 

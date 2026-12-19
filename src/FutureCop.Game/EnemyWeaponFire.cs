@@ -173,7 +173,7 @@ public static class EnemyWeaponFire
                     if (s1 is null)
                         throw new NotImplementedException(
                             "EnemyWeaponFire.cs: type 12 without a cached target (8005F6E8.c:328 computes &s1->unk5C) is not part of this headless port");
-                    if (env.TraceMapRay(actor, s1!) == 0)
+                    if (env.TraceMapRay(actor, s1!, (pos[0], pos[1], pos[2])) == 0)
                     {
                         // Retail keeps the traced impact corner in vec2 on a hit; only the miss
                         // branch (8005F6E8.c:328-336) fills it - with the target's position words
@@ -224,7 +224,9 @@ public static class EnemyWeaponFire
                     goto SoundTailOnly;
 
                 default: // 8005F6E8.c:396-417
-                    if (s1 is not null && env.TraceMapRay(actor, s1) != 0)
+                    // 8005F6E8.c:398 traces from the muzzle pos to the target's +0x5C; a hit vetoes
+                    // the shot, so a body-to-target ray would gate the wrong segment.
+                    if (s1 is not null && env.TraceMapRay(actor, s1, (pos[0], pos[1], pos[2])) != 0)
                         goto Fail;                               // 8005F6E8.c:397-401
                     if ((a3 & 0xFF) == 0) goto SoundTail;
                     if (type != 3 && type != 0x12 && type != 0x13 && type != 0x15)

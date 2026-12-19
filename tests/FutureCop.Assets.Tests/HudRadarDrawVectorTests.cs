@@ -72,6 +72,10 @@ public sealed class HudRadarDrawVectorTests
         public void Markers() { }
         public void Rect(uint colour, int x, int y, int w, int h, int blend) { }
         public void Text(string text, int x, int y, int colour) { }
-        public int TextWidth(string text) => text.Length * InGameHud.Advance * 2;
+        /// <summary>
+        /// This recorder keeps <see cref="Text"/> a no-op, so the label position is not part of what the
+        /// radar packets pin; without a bank the measurement is the retail zero.
+        /// </summary>
+        public int TextWidth(string text) => InGameHud.MeasureTextWidth(null, text);
     }
 }

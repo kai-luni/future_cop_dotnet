@@ -1,28 +1,91 @@
+## Status (2026-12-18)
+
+PARTIAL - re-verified at base `57aec567601781c6632155bc98def38c4e918e5c` (branch `task/1222-167v`,
+docs-only; filtered runs only, no full suite and no playtest). The delivered code and tests cited
+below exist at this base: `PortraitPlayback` (`src/FutureCop.View/PortraitPlayback.cs`: `FrameTicks
+= 30` at `:39`, `ServiceChunks` at `:177`, `PortraitStreamId` at `:87`), `CanmPortraitBank`
+(`src/FutureCop.Assets/CanmPortraitBank.cs:101`), `VramUploadRing.cs` and `HudLayoutMode.cs`
+(`src/FutureCop.View/`), the frame close and panel paint (`LevelScene.cs:1793,1818,1832,2993-3007`,
+`StreamPreemptFlag` at `:2928`), the `MenuFlow` painter calls
+(`tools/FcMainMenu/MenuFlow.cs:1494,1501`) and the stop latch
+(`src/FutureCop.Game/ScriptEventRing.cs:284-296`). All three named test classes live in
+`tests/FutureCop.Assets.Tests/` (`PortraitPlaybackTests.cs:17`, `PortraitPlaybackResidualTests.cs:8`,
+`PortraitStopLatchTests.cs:18`).
+
+Retail-required filtered runs at this base (test-project build exit 0, 27 warnings, 0 errors;
+`FC_REQUIRE_RETAIL=1`, `FC_RETAIL_DISC=$PWD/build/disc/files`,
+`FUTURECOP_SLUS=$PWD/build/disc/files/SLUS_007.39`; each run
+`dotnet test tests/FutureCop.Assets.Tests/FutureCop.Assets.Tests.csproj --no-build -m:1 --filter`;
+counts are Failed/Passed/Skipped):
+
+| `FullyQualifiedName~` filter | exit | F / P / S |
+| --- | --- | --- |
+| `PortraitPlaybackTests` | 0 | 0 / 8 / 0 |
+| `PortraitPlaybackResidualTests` | 0 | 0 / 1 / 0 |
+| `PortraitStopLatchTests` | 0 | 0 / 4 / 0 |
+
+Witness mutation, the split-drain arm this todo quotes: `LevelScene.cs:1821` (the `:313` arm)
+`if (_subScreenActive == 0) portrait.Submit(Vram);` changed to `== 2`. After a forced
+`dotnet build tests/FutureCop.Assets.Tests/FutureCop.Assets.Tests.csproj -m:1 --no-incremental`
+(exit 0), `FullyQualifiedName~PortraitPlaybackTests` went red: exit 1, 1 failed / 7 passed /
+0 skipped, the failing test `SplitScreenParityOne_DrainsAtSubScreenOneEndSoTheHalvesDiffer` - the
+same red count the package-1220 record below claims. The file was restored byte-identically
+(`git checkout --`); SHA-256 before and after are both
+`77d4e4dcbf9359d675cb56e167135ca29829083fbeef27294af618213197c1a6`. After `touch` and the same
+forced rebuild (exit 0) the filter returned exit 0, 0 failed / 8 passed / 0 skipped. `src/` and
+`tests/` are byte-identical to the base (`git status` clean at commit time).
+
+Stale citations re-pinned at this base: the package-1220 mutation record cites `LevelScene.cs`
+SHA-256 `948544df56f4b30fb0c1b20199a628db5053d76348744b7a4238acb51cce5799` before/after; at this
+base the file hashes `77d4e4dcbf9359d675cb56e167135ca29829083fbeef27294af618213197c1a6` (it changed
+since that record), but the mutated line is still `:1821` and the same mutation reproduces the same
+1 failed / 7 passed red, so only the hash pair was stale, not the claim. `ScriptEventRing.cs` now
+lives at `src/FutureCop.Game/ScriptEventRing.cs` (the Evidence section cites it without a project;
+the flag byte `:52-56,268-271` and the stop body `:284-296` are unchanged there), and
+`CanmPortraitBank.cs` is `src/FutureCop.Assets/CanmPortraitBank.cs`. The `LevelScene.cs:1793-1834`,
+`:2993-3007` and `MenuFlow.cs:1486-1502` citations still hold. The full-suite and older mutation
+counts below are historical, not re-measured at this base. Remaining open items are in `## Open`.
+
+## Status
+
+PARTIAL - re-verified at package head `c3a2d63b98be7ee4eeb3ccd6a13ad0f6f9066b5c`. The panel
+playback, requested-id `CANM` selection and split-frame parity/drains are delivered. Retail-required
+filtered runs passed: `PortraitPlaybackTests` 8/8, `PortraitPlaybackResidualTests` 1/1 and
+`PortraitStopLatchTests` 4/4 (each exit 0, 0 failed, 0 skipped). The named playback test injects a
+request into the ring; the residual test separately exercises a shipped zone's request producer.
+
+At this head, changing `FrameTicks` from 30 to 15 made `PortraitPlaybackTests` fail 1/pass 7
+(exit 1); removing the solo compositor call made it fail 3/pass 5 (exit 1). Each source file was
+restored byte-identically and forcibly rebuilt; the class passed 8/8 after each restore. These
+filtered runs do not establish a full-suite result at this head. Still open: VAGB/SPU completion
+accounting, VAGM audio (no SPU port), and Kai's Crime War playtest. Asynchronous retail block arrival
+frames and all shipped scripts' stream IDs are also not established; see "Assumptions and open items".
+
 ## Problem
 
-Crime War portrait panels never play in game. The decode, the VRAM upload and the panel compositor
-exist since todo 165 (`CanmPortraitBank`, `InGameHud.PaintPanelSprite`), but nothing queues the
-streamed `CANM` frames, advances them, or calls the compositor from the frame loop. The panel
-therefore stays off.
+Crime War portrait panels never played in game before the delivery. The decode, the VRAM upload and
+panel compositor existed since todo 165 (`CanmPortraitBank`, `InGameHud.PaintPanelSprite`), but
+nothing queued the streamed `CANM` frames, advanced them, or called the compositor from the frame
+loop. The panel therefore stayed off.
 
 ## Evidence
 
 - C producer chain:
   - `gParseStreamedModuleChunks.c:177-186` queues at most two `CANM` chunks per portrait into
     `D_800A0C30`, sums their frame counts and sets `gBitFieldState |= 2`.
-  - `gStepSynchronizedPortrait` (`func_80029748`) computes the index
+  - `gStepSynchronizedPortrait.c:59-84` (`func_80029748`) computes the index
     `(gFrameTime - gPortraitStartTick)/30 - 1`, resolves the chunk and stride, and calls
     `gQueueVramUpload(0, chunk + stride*index + 0x28, 0x3C0, 0x1CC, 0)` (`func_8001BBEC`, ring
     `D_800A0660`). It returns the frame switch, and it clears bit `0x20` when the bank runs out.
-  - `gSubmitRenderFrame` (`func_8001B4A8`) drains the ring into `func_800861E4`.
+  - `gSubmitRenderFrame.c:331-357` (`func_8001B4A8`) drains the ring into `func_800861E4`.
 - C callers of the compositor:
   - `gUpdateFrameCloseHud.c:47-50` (`func_800486FC`) sets `D_8009FAC8 = func_80029748(...)` and
     calls `gUpdateHudLayoutMode(0)`. It emits the solo panel only when `gHudMode2 == 2`.
-  - `gUpdateHudLayoutMode` (`func_800487CC`) forces mode 2 on the frame-switch rising edge.
+  - `gUpdateHudLayoutMode.c:34-62` (`func_800487CC`) forces mode 2 on the frame-switch rising edge.
   - The split-screen driver `gRunSessionFrame.c:274,307` calls `func_800485AC(0/1)` directly.
-- Port: `git grep -nE '80029748|8001BBEC|800487CC|8009FAB8' -- src tools` finds only comments.
-  `tools/FcMainMenu/MenuFlow.cs:734,748` paints the HUD without the panel. `ScriptEventRing` already
-  tracks the portrait audio bits `0x10/0x20` (`ScriptEventRing.cs:70`).
+- Port at `c3a2d63`: `LevelScene.cs:1793-1834` services the stream and steps the panel;
+  `LevelScene.cs:2993-3007` paints it and `tools/FcMainMenu/MenuFlow.cs:1486-1502` calls the painter.
+  `ScriptEventRing.cs:52-56,268-271` holds the shared flag byte and clears its `0x10` voice latch.
 - Retail data: `CANM` exists only in the nine Crime War missions (166 chunks); there are none in the
   Precinct Assault missions.
 
@@ -84,13 +147,14 @@ decode and the compositor of todo 165 are unchanged.
 - `LevelScene`: the frame close of `AdvanceFrame` (both frame paths) runs
   `gUpdateFrameCloseHud.c:47-51` - step, `func_800487CC(0)`, and the `mode == 2 && one player` gate.
   `PaintPortraitPanel(rgb, subScreen)` drains the ring (the sub-screen submission of `func_8001B4A8`)
-  and calls `InGameHud.PaintPanelSprite` with the live `FrameSwitch` (`D_8009FAC8`) and
-  `StreamPreemptFlag` (`D_8009F9B0`): one player goes through the `func_800486FC:49-51` gate, the split
-  frame emits per sub-screen like `gRunSessionFrame.c:274,307`. `MenuFlow.RenderScene` calls it.
-- `tests/../PortraitPlaybackTests.cs`: `CrimeWarPortrait_PlaysEveryThirtyTicks_FromTheRequestRingToThePanel`
+  and calls `InGameHud.PaintPanelSprite` with the previous close's retained `FrameSwitch` and solo gate,
+  its drained portrait texels, and the live `StreamPreemptFlag` (`D_8009F9B0`): one player goes through
+  the `func_800486FC:49-51` gate, the split frame emits per sub-screen like
+  `gRunSessionFrame.c:274,307`. `MenuFlow.RenderScene` calls it.
+- `tests/FutureCop.Assets.Tests/PortraitPlaybackTests.cs`: `CrimeWarPortrait_PlaysEveryThirtyTicks_FromTheRequestRingToThePanel`
   (M2C: request through the ring, index 0 at the start tick and still 0 at tick 30, 1 at 31, the second
   chunk at index 15, VRAM `(0x3C0,0x1CC)` equal to the decoded frame per texel, the painted panel per
-  pixel, and the panel gone in the frame the bank ends), `PortraitPanel_IsSuppressedWhileTheStreamIsPreempted`,
+  pixel, and the panel gone in the frame after the bank ends), `PortraitPanel_IsSuppressedWhileTheStreamIsPreempted`,
   `SplitScreenFrame_PaintsHalfThePortraitPerSubScreen` and, added by the PR 60 review,
   `TwoSuccessivePortraitsBothPlay` (two successive requests: the second start drops the first
   portrait's queue - chunk count 0, frame sum 0, `current` `0xFF` - then queues the next two chunks
@@ -101,33 +165,214 @@ decode and the compositor of todo 165 are unchanged.
 - Mutations of the PR 60 review, one at a time and restored byte-identically: the bank-end voice
   release removed -> `TwoSuccessivePortraitsBothPlay` red; the whole `StartStream` reset removed ->
   same test red; only the `FrameTotal` write removed -> same test red (that one survived before).
+- `task/1215-167`, commit `366441b`: the last open portrait-playback item of the delivery, the
+  preemption latch, is covered at both production stop sites instead of only the script-event one,
+  and the drain phase is settled in the remarks instead of left as a "one frame early" note. The
+  clear itself was already in place (`2c61b0f`): the stop runs `MarkPortraitVoiceStopped` between the
+  release hook and the flag read (`ScriptEventRing.cs:284-295`, the order of
+  `gStopPortraitStreamAndVoice.c:41-45` -> `gStopTrackedSoundVoice.c:68` ->
+  `gMarkPortraitVoiceStopped.c:35-37`), so a preempted portrait leaves `0x0E` and the `0x70` gate of
+  `gServiceStreamRequestQueue.c:81` reopens. New test
+  `PortraitStopLatchTests.EntityRequestPreemption_ClearsTheLatch_AndIsServed` drives
+  `gQueueEntityStreamRequest.c:74-79` on CW/M2C. Mutation of this branch, restored
+  byte-identically (`sha256sum` `0d0bd966ab578f2d18fdcf1a0aed8f74789b36ac
+  7d7c63217a1aa1d4bcce543c` before and after): `MarkPortraitVoiceStopped();` removed
+  from the stop body -> `PortraitStopLatchTests` `3 failed, 1 passed` (exit 1) on the rebuilt run,
+  full class `4/4` green after the restore. Full retail runs after the change: Assets
+  `4948 passed, 0 failed, 0 skipped` (exit 0), Gpu `144 passed, 0 failed, 0 skipped` (exit 0),
+  `dotnet build tools/FcMainMenu/FcMainMenu.csproj` exit 0.
+- `task/1218-167`: the out parameter of `func_80029748`. `gUpdateFrameCloseHud.c:6` declares
+  `D_8009F9B4` as the buffer the step writes its stream id into, and `:47` passes exactly that global
+  as the argument of `func_80029748`, so `*out = gOutStreamId` (`gStepSynchronizedPortrait.c:52`,
+  ahead of the `0x04`/`0x08` gates of `:53-54`) latches the id on every frame close - also on the
+  closes whose step returns early. The port had no counterpart for the word at all.
+  `PortraitPlayback.PortraitStreamId` now carries it; the frame close of `LevelScene.AdvanceFrame`
+  already calls the step (`LevelScene.cs:1818,1832`), so nothing else had to be wired, and the value is
+  observable to the future kind-`0x22` step, which compares it at `gStepPortraitScreen.c:43`. The word
+  is BSS and outside the reset list of `gInitModuleStream.c:135-147`, which is why the property starts
+  at 0 while `gOutStreamId` starts at `-1` (`:141`). New test
+  `PortraitPlaybackTests.PortraitStreamId_IsLatchedOnEveryFrameClose_BeforeTheStepGates` runs the real
+  CW/M2C frame path: the request frame with the `:53` gate closed, the animation frame, and the bank
+  end that leaves `0x08` set so `:54` returns. Mutations, one at a time and restored byte-identically
+  (`sha256sum` `269e5ee99f4730d5bc3c7433e8f205b217b6294f4f8c19960d8f1eec7f4028c3` before and after
+  both): the `:52` write removed -> the new test red (`1 failed, 6 passed`, exit 1); the write moved
+  behind both gates -> same test red; the class back to `7/7` green after the restore.
+
+### Package 1219 measurement (`task/1219-167`)
+
+- `PortraitPlaybackResidualTests.ShippedZoneRequest_PinsChunkSourceAndCompletionClose` starts a real
+  CW/M2C scene and places its real player in shipped map zone 377. The zone's RPNS bytes at `0x2CE`
+  are `A7 0C 00`; the box test executes the script (`gTestMapZoneTrigger.c:84-108`) and op 12 appends
+  the request (`gInterpretEntityScript.c:317-319`). No stream state or event is injected. After the
+  first 5-tick solo frame the port services id 39, flags are `0x40`, deadline 3005 and chunk count 0;
+  after the second 5-tick frame it queues offsets 2064420 and 2088960, clears the deadline, ends with
+  flags `0x36`, frame 0 and frame switch on. `LevelScene.cs:1793-1794,1832,1932-1945` explains this
+  ordering; the flag bits after stepping also reflect `gStepSynchronizedPortrait.c:52-62`. The voice
+  callback remains unbound and `AudioByteCount` remains 0 in this port path. These are measured port
+  values, not a claim of retail chunk attribution or matching upload latency.
+- Two targeted mutations of `PortraitPlayback.ServiceChunks`, each restored byte-identically (SHA-256
+  `269e5ee99f4730d5bc3c7433e8f205b217b6294f4f8c19960d8f1eec7f4028c3`): disabling delivery produced
+  `1 failed, 0 passed` (expected two chunks, got zero); disabling only completion produced
+  `1 failed, 0 passed` (expected deadline 0, got 3005). The rebuilt filtered test passed `1/1` after
+  each restore. No production change or SPU port was made.
+
+### Package 1220 measurement (`task/1220-167`)
+
+- **Chunk source from the requested stream id.** `CanmPortraitBank.ModuleStreamBase` reads the
+  mission header's `CTRL` value at file offset `+0x14` (the C `gParseStreamedModuleChunks.c:126-131`
+  arm writes `state->c = *(s32 *)(chunk + 0x14)` when the initial rate is `0xFFFF`,
+  `gInitModuleStream.c:172`); `FindStreamTable` locates the mission's `tTOS` record through the
+  `func_80019C38` tag/id contract (`p + 0xC` payload); `SelectStream` computes
+  `base + entry[id].unk04` (`gServiceStreamRequestQueue.c:125-130`) and walks 0x6000-byte blocks,
+  advancing by chunk size (`gParseStreamedModuleChunks.c:193`), stopping a block at `FILL`
+  (`:188-190`) and accepting at most two `CANM` chunks (`:177-186`). `PortraitPlayback.ServiceChunks`
+  now uses that selection instead of a file-order cursor, and still leaves a mission with no
+  selected `CANM` chunk on the deadline path (PA missions carry a `tTOS` table but no `CANM`).
+- **Retail attribution established from the source and disc:** On CW/M2C the `CTRL` header value is
+  `0x1E6000`; the single `tTOS` record has id 1, size `0x2BC` (57 entries), entry 39 is `0x15C000`
+  so the read starts at `0x342000`; the first two `CANM` chunks met from there are at `0x3C0024` and
+  `0x3C6000`. The shipped map-zone 377 script (`A7 0C 00`, push 39) therefore selects that pair in
+  the port instead of file-order chunks `2064420`/`2088960`. A census of the nine Crime War missions
+  found one id-1 `tTOS` record each (entries 37..134, sizes `0x1CC..0x658`) and all 166 `CANM`
+  chunks partition into the table's start offsets; the allocation is data-derived, not a runtime
+  trace. **Not established:** the real per-frame arrival order of the module blocks (the port still
+  loads the image whole and completes on the next close), VAGB/SPU timing, and which ids the
+  remaining shipped scripts emit beyond the tested zone/id pairs; no runtime trace on the retail
+  console or emulator was taken.
+- `PortraitPlaybackResidualTests.ShippedZoneRequest_PinsChunkSourceAndCompletionClose` (real map
+  zone 377) now expects offsets `3932196`/`3956736` (`0x3C0024`/`0x3C6000`), and
+  `PortraitPlaybackTests.TwoSuccessivePortraitsBothPlay` uses tTOS id 1 then id 4 (first pair then
+  second pair). `PortraitPlaybackTests` request constant is id 1 for the first pair.
+- **Split-screen drain asymmetry.** `LevelScene.AdvanceFrame` keeps the `gSubScreenActive` parity
+  (`gEndSubScreenFrame.c:47-53`): a solo frame toggles it once; a split frame mirrors
+  `gRunSessionFrame.c:274-275,307-313` - sub-screen 0's end runs before the `:308` close-step and
+  sub-screen 1's end after it. At each end, `func_8001B4A8(0)` drains the upload ring only when
+  `gSubScreenActive == 0` or `gPlayerCount == 1` (`gSubmitRenderFrame.c:331-357`), then toggles the
+  parity. The two sub-screens capture their VRAM snapshot after their own end's drain (the draw is
+  inside `func_8001B4A8` at `gSubmitRenderFrame.c:346-362`), so parity 0 drains both faces before the
+  step (same previous frame) and parity 1 leaves sub-screen 0 on the previous decoded frame while
+  sub-screen 1 drains the frame the same close step queued. `PaintPortraitPanel` no longer drains
+  at paint for split frames; solo keeps the documented frame-end paint drain.
+- New regression `PortraitPlaybackTests.SplitScreenParityOne_DrainsAtSubScreenOneEndSoTheHalvesDiffer`
+  enters a split frame with parity 1 (odd solo frame count before `EnableSecondPlayer`) and asserts
+  VRAM holds frame 1 while sub-screen 0 shows frame 0 and sub-screen 1 shows frame 1.
+- **Mutation proofs**, one at a time, files restored byte-identically by SHA-256 and rebuilt without
+  `--no-build`:
+  - `CanmPortraitBank.cs` `int start = ...` -> `int start = 0;` (before/after SHA
+    `50c0f8705a91659bfbbecfb26abe2d8ee9ee8165dccf86c87da24184aa590bea`): filtered
+    `PortraitPlaybackResidualTests|PortraitPlaybackTests` `2 failed, 7 passed, 0 skipped` (exit 1);
+    restored `0 failed, 9 passed, 0 skipped` (exit 0).
+  - `LevelScene.cs` second drain condition `== 0` -> `== 2` (before/after SHA
+    `948544df56f4b30fb0c1b20199a628db5053d76348744b7a4238acb51cce5799`): filtered
+    `PortraitPlaybackTests` `1 failed, 7 passed, 0 skipped` (exit 1); restored `0 failed, 8 passed,
+    0 skipped` (exit 0).
+  - Full retail suites on the final worktree: Assets `Passed: 5293, Failed: 0, Skipped: 0` (exit 0);
+    Gpu `Passed: 144, Failed: 0, Skipped: 0` (exit 0).
 
 ### Assumptions and open items
 
-- **Chunk source.** The port loads a mission image whole and has no module streamer, so the chunks of a
-  requested stream are the mission's next `CANM` chunks in file order, delivered at the frame close
-  after the request while the `0x40` load bit is set (`PortraitPlayback.ServiceChunks`). The retail
-  attribution of a chunk to one stream id is therefore not modelled, and the test's stream value only
-  reaches `gOutStreamId`.
-- **Audio.** No SPU upload exists, so the block completion of `gParseStreamedModuleChunks.c:164-169` is
-  applied with the chunk delivery instead of when `gUploadCvkSpuDataAndWait` returns; `StartVoice`
-  (`gAcquireTrackedSoundVoice`/`gStartTrackedSoundVoice`) and the VAGM stream stay unbound.
-- **Drain phase.** Retail drains the ring in the next frame's sub-screen submission; the port drains it
-  in `PaintPortraitPanel` of the same frame, so a frame is visible one frame earlier. The order inside
-  the frame (submission before the HUD) is retail's.
-- **`gStreamPreemptFlag` (`D_8009F9B0`) has no writer**: `func_80041DC4` needs a kind-`0x22` entity
-  handler and `func_8004228C` its message path, neither of which is ported. The paint honours the flag
-  and the test raises it directly.
-- The port draws P1's view only, so `MenuFlow` paints sub-screen 0; P2's half is reachable through
-  `PaintPortraitPanel(rgb, 1)` for the host that ever renders it.
+- **Chunk source (closed on `task/1220-167`).** The requested stream id now selects the read start
+  through the `CTRL` base and `tTOS` entry (`gServiceStreamRequestQueue.c:125-130`) and walks the
+  module blocks for the first two `CANM` chunks (`gParseStreamedModuleChunks.c:177-186,188-195`).
+  What is still not reproduced is the asynchronous block read itself: the port loads the mission
+  image whole, so block completion still happens on the next close (`gParseStreamedModuleChunks.c:163-173`
+  depends on the VAGB/SPU upload below). The disc/source derivation attributes the selected offsets
+  for the tested ids and the nine CW tables, but not the retail runtime arrival frames or every
+  script's emitted id.
+- **Audio and completion (open; no SPU port).** Only a successful upload permits retail's VAGB
+  accounting (`gParseStreamedModuleChunks.c:158-162`): index 1 resets the count and every successful
+  block adds `((size + 0x27) >> 6) << 6`. The final block then clears the deadline, changes flags and,
+  unless suspended, starts VAGM (`:163-173`). Upload itself requires an SPU base and a callback before
+  timeout (`gUploadCvkSpuDataAndWait.c:37-58`); a failed upload does not perform these writes. In the
+  port `ServiceChunks` instead completes immediately with the CANM pair on the next close, and the
+  production path has no writer to `AudioByteCount`; the test observes zero, not retail accounting.
+  `StartVoice` is unbound; the zero cannot be used as a fabricated VAGB count. Retail passes that count
+  to `gAcquireTrackedSoundVoice` (`gStepSynchronizedPortrait.c:55-58`), whose CVK-enabled handle and
+  allocation path also uses it as a divided delay (`gAcquireTrackedSoundVoice.c:61-80`); startup
+  validates the handle, allocates an SPU-backed channel and queues it (`gStartTrackedSoundVoice.c:52-75`).
+  Retail's VAGM ring, prime and initialization are in `gParseStreamedModuleChunks.c:134-155` and
+  `gInitializeVagmAudioStream.c:55-84`; restart is gated at `gUpdatePortraitStream.c:44-55` and
+  `gStartVagmAudioStream.c:56-69`. `SoundMixer.cs:4-10,99-114` models decoded sample voices
+  and sound-id handles, not this SPU-upload completion or
+  streamed buffer/handle path. Reproducing those semantics needs the missing producer and machinery,
+  not just a count formula; the port releases the `0x10` latch itself at bank end while the voice
+  callback is unbound (`PortraitPlayback.cs:240-250`).
+- **Drain phase (split half closed on `task/1220-167`).** Retail drains the ring at the end of the
+  session frame (`gRunSoloSessionFrame.c:206` `gEndSubScreenFrame` -> `func_8001B4A8(0)`, whose MDEC
+  arm is `gSubmitRenderFrame.c:331-357` and which the `gPlayerCount == 1` test of `:331` always lets
+  through) and reaches the frame-close hook that steps the portrait and emits the panel only
+  afterwards (`gRunGameFrameLoop.c:179` `func_80027D70` -> `gUpdateFrameCloseHud.c:47,50`, drawn by
+  the ordering-table submit of `gSubmitRenderFrame.c:362`). The port retains the previous close's
+  switch, solo layout gate and drained portrait texels together and paints that pair one frame later;
+  its solo upload-ring drain remains at frame-end paint, while the portrait step stays at frame
+  close. The split asymmetry is now ported exactly as recorded under "Package 1220 measurement":
+  the parity-driven drain at `gRunSessionFrame.c:275` or `:313` and per-sub-screen snapshots make
+  sub-screen 0 lag sub-screen 1 by one decoded frame when the parity entering a split frame is 1.
+  `PortraitPlaybackTests` use decoded per-pixel expectations for the start, frame, chunk, stop and
+  parity-1 split transitions.
+- **`gStreamPreemptFlag` (`D_8009F9B0`) stays without a writer on the production path - and the
+  shipped data cannot reach the C writer either.** Settled on `task/1218-167` from the C and from a
+  census of the disc:
+  - The only raise is `gSetType34StreamState` (`func_80041DC4`, `gSetType34StreamState.c:39-43`), and
+    it acts only when the passed object's kind (`obj + 0x16`, the record type) is `0x22`. Its only
+    caller is `gQueueEntityStreamRequest` (`gQueueEntityStreamRequest.c:71` and `:80`), whose only
+    caller is the RPNS interpreter's ops 14/15, which pass the script-owning entity `ent`
+    (`gInterpretEntityScript.c:308-313`).
+  - A kind-`0x22` object runs exactly two scripts in retail: the damage and retire scripts at
+    `obj + 0x94`/`+0x98` (`gApplyEntityBaseDamage.c:128-130`, `gRetireEntity.c:53-55`). Its type-34 handler
+    (`gHandlePortraitScreenMsg`, `func_80042330`) runs none, and the `+0x9C` script these records do
+    carry is executed only for trigger/attachment owners (`gProcessTriggerEntityCommands.c:70-72`,
+    kinds 14/38) and for the capture objective (`gTryCaptureObjective.c:238-239`, kind `0x24`).
+  - The disc carries fifteen type-`0x22` records - OV 3 and UN 4 (all Cact) plus M4A1 8 (seven Cact
+    and the Csac unit template id 443, header 0x1E7070); no other mission carries one, including every
+    Precinct Assault map. Every one of them has an empty `+0x94`/`+0x98` script (`00` at the RPNS
+    offsets the records name), so no kind-`0x22` owner ever queues a stream request: the flag is never
+    raised in the shipped data.
+  - The lower `gStepPortraitScreen` (`func_8004228C`, `gStepPortraitScreen.c:41-51`) runs from
+    message 6 only while `unkA0 & 1`, a bit only the raise sets, and it clears `0x02`/`0x01`, `flags`
+    bit 3 and the flag again once `gFrameSwitch` falls or `gPortraitStreamId` (the `D_8009F9B4` of
+    `PortraitPlayback.PortraitStreamId`) differs from the object's `+0xA4` (`:43-47`). With no raise,
+    `gInitModuleStream.c:139` is the only writer that ever runs, i.e. the flag stays 0.
+  - The port therefore matches retail for every mission: the paint gate of
+    `gEmitHudPanelSprite.c:69-74` (`InGameHud.PaintPanelSprite`) honours the flag, and the tests raise
+    `LevelScene.StreamPreemptFlag` directly. Closing this item needs the type-34 object itself
+    (`func_80042330`/`func_80041E0C`/`func_80042128`/`func_8004228C` and its spawn in the level walk,
+    which would also change the runtime-id order other todos pin) - an entity workstream, not a
+    portrait-stream change, and one that no shipped script would exercise.
+- The port's current `MenuFlow.PaintLevelHud` paints both sub-screens in split mode
+  (`MenuFlow.cs:1497-1502`); this replaces the earlier P1-only host limitation.
 - Two out-of-contract reads of `func_80029748` are guarded instead of reproduced: a negative index
   (frame clock reset during playback) and an index past a shorter first chunk of an unequal pair.
 - The playtest check ("the panel animates at the bottom right when a radio message plays") is not
   executed here.
-- A preemption *during* a portrait still cannot clear the `0x10` latch: the guarded stop
-  (`gStopPortraitStreamAndVoice.c:40-45`) rewrites only `0x20`/`0x08`, and the `0x10` clear lives in
-  the `ReleaseTrackedVoice` hook (`gStopPortraitStreamAndVoice.c:41` -> `func_80023E84` ->
-  `gMarkPortraitVoiceStopped`), which the port leaves unbound. The stop therefore leaves `0x1E`, and
-  the request queue is only reopened when the `0xBB8` deadline ends the stream. Not part of the
-  reported wedge (a portrait that ends normally now releases its own latch) and left open rather
-  than invented.
+- **Closed on `task/1215-167` - preemption latch.** The guarded stop does clear `0x10`:
+  `ScriptEventRing.StopPortraitStreamAndVoice` (`ScriptEventRing.cs:284-296`) runs
+  `MarkPortraitVoiceStopped` between the release hook and the flag read, which is the C order of
+  `gStopPortraitStreamAndVoice.c:41-45` (`func_80023E84` -> `gStopTrackedSoundVoice.c:68` ->
+  `gMarkPortraitVoiceStopped.c:35-37`), so the stop leaves `0x0E` on a playing portrait, never
+  `0x1E`. The latch of the delivery commit was `2c61b0f` (todo 205). Production-path coverage, both
+  stop sites: `PortraitStopLatchTests.InterruptedPortrait_ClearsTheLatch_AndTheQueuedMessageIsServed`
+  (`gQueueScriptEvent.c:66-69`, todo 205) and
+  `PortraitStopLatchTests.EntityRequestPreemption_ClearsTheLatch_AndIsServed`
+  (`gQueueEntityStreamRequest.c:74-79`, this branch). Removing the `MarkPortraitVoiceStopped` call
+  turns three of the four latch tests red (exit 1), so the clear is load-bearing.
+
+## Open
+
+- Kai's Crime War playtest (Acceptance: "the portrait panel animates at the bottom right when a
+  radio message plays") is not executed in this verification; no visual or audible claim is made.
+- VAGB/SPU completion accounting and VAGM audio remain unported (no SPU port): the production path
+  has no writer to `AudioByteCount`, `StartVoice` is unbound, and the port releases the `0x10`
+  latch itself at bank end. Retail upload timing and voice startup are unverified.
+- The asynchronous retail block arrival frames and every shipped script's emitted stream id are not
+  established; the port loads the mission image whole and completes on the next close. No runtime
+  trace on retail hardware or an emulator was taken (device-only check, not performed here).
+- `gStreamPreemptFlag` (`D_8009F9B0`) still has no production-path writer; settled from the C and a
+  disc census that no shipped script raises it. Closing the item needs the kind-`0x22` type-34
+  entity workstream, not a portrait-stream change.
+- Two out-of-contract reads of `func_80029748` are guarded instead of reproduced (a negative index
+  and an index past a shorter first chunk of an unequal pair) - labelled deviations from retail.
+- The full retail Assets suite was not run in this verification (filtered classes only, per
+  assignment); its green state at this base is unverified here. Earlier full-suite counts in this
+  file are historical.
+

@@ -117,22 +117,11 @@ public sealed record LinkedTurretPlacement(Model BaseModel, Gte.Mat BasePose, Gt
     /// </summary>
     public int TargetId => Slot.Target18Value;
     /// <summary>
-    /// obj +0x5C: world position of the turret model's frame vertex under the current pose,
-    /// recomputed at spawn and whenever an angle moved (gInitObjectFromDef.c:395-397,
-    /// gUpdatePropTick.c:283-285).
+    /// obj +0x5C: world position of the turret model's current frame vertex
+    /// (<c>frame[self-&gt;frame]</c>) under the current pose, recomputed at spawn and whenever an
+    /// angle moved (gInitObjectFromDef.c:395-397, gUpdatePropTick.c:283-288).
     /// </summary>
     public (int X, int Y, int Z) ReferenceVertex { get; private set; }
-
-    private readonly short _frameX, _frameY, _frameZ;
-
-    private LinkedTurretPlacement(Model baseModel, Gte.Mat basePose, Gte.Mat turretPose,
-        short frameX, short frameY, short frameZ)
-        : this(baseModel, basePose, turretPose)
-    {
-        _frameX = frameX;
-        _frameY = frameY;
-        _frameZ = frameZ;
-    }
 
     /// <summary>
     /// Spawn poses of the type-11 base a kinds 8/33/36 record spawns at obj +0x104
@@ -218,11 +207,14 @@ public sealed record LinkedTurretPlacement(Model BaseModel, Gte.Mat BasePose, Gt
         Func<int, int, int, int> querySurfaceHeight, AttackDefinitionTable? attackTable = null,
         Func<Vec3, GroundProbe>? probeGround = null)
     {
-        // gInitObjectFromDef also links other types. This covers the static type-8 defenders
-        // shipped in Precinct Assault, not animated bases. A slope-aligned base (tACT +0x44
-        // bit 0) needs the surface-normal probe; without one it cannot be placed faithfully.
-        // No shipped Csac record sets the bit (todo 231 census), so the probe-less rejection
-        // is latent; the Cact loader's scene path supplies the probe.
+        // gInitObjectFromDef also links other types. A slope-aligned base (tACT +0x44 bit 0)
+        // needs the surface-normal probe; without one it cannot be placed faithfully. No shipped
+        // Csac record sets the bit (todo 231 census), so the probe-less rejection is latent; the
+        // Cact loader's scene path supplies the probe. A base model with a clip table is accepted:
+        // gInitType11Entity.c:181-183 starts its track at spawn and message 6 advances it
+        // (8002DEA8.c:91-96), which CsacLinkedBaseEntity.StepAnimation now runs. No shipped base
+        // model carries one (todo 251 census of every Cact kind-8/33/36 record), so the path is
+        // latent in shipped data.
         if (record.Type != 8 || record.Source.Length < 0x48)
             return null;
         if ((record.U8(0x44) & 1) != 0 && probeGround is null)
@@ -230,7 +222,7 @@ public sealed record LinkedTurretPlacement(Model BaseModel, Gte.Mat BasePose, Gt
 
         int baseId = record.Model(1);
         if (baseId == 0 || resolveModel(baseId) is not { IsScripted: false } model
-            || model.AnimationClips.Count != 0 || model.Header.Length <= 9
+            || model.Header.Length <= 9
             || !model.Vertices.TryGetValue(1, out var vertices))
             return null;
 
@@ -283,7 +275,7 @@ public sealed record LinkedTurretPlacement(Model BaseModel, Gte.Mat BasePose, Gt
             frameZ = frame[2];
         }
 
-        var placement = new LinkedTurretPlacement(model, basePose, turretPose, frameX, frameY, frameZ)
+        var placement = new LinkedTurretPlacement(model, basePose, turretPose)
         {
             GunModel = gunModel,
             Heading = heading,
@@ -381,9 +373,9 @@ public sealed record LinkedTurretPlacement(Model BaseModel, Gte.Mat BasePose, Gt
     /// 0x04 at :173. Bit 0x04 does not end the tick: it is tested after the scheduler step at :172
     /// and jumps only past the spin and steering blocks to the animation step at :293-296.
     /// Still unported for this type-8 Csac twin: the 0x2E model swap (it needs unk16 == 0x1E, asm
-    /// 0x8002CBC4, which a type-8 gun never is, so the opcode is consumed without effect) and the
-    /// :293-296 animation step. The kind-6/Cact twin (<see cref="LinkedPropPlacement"/>) runs both
-    /// the dispatch and the animation step.
+    /// 0x8002CBC4, which a type-8 gun never is, so the opcode is consumed without effect). Todo 251
+    /// added the :293-296 animation step, which the kind-6/Cact twin
+    /// (<see cref="LinkedPropPlacement"/>) already ran; see <see cref="StepAnimation"/>.
     ///
     /// Shipped-data reachability for a type-8 gun: none. Two independent decodes of every RPNS
     /// pool and every Cfun tEXT blob of the 15 shipped MIS files agree; the DEM files carry no
@@ -412,27 +404,38 @@ public sealed record LinkedTurretPlacement(Model BaseModel, Gte.Mat BasePose, Gt
     /// mode runs its own gFindTargetEntity search every 1500 ticks (gUpdatePropTick.c:192-233) over
     /// the entity's block in the attack world (<paramref name="ctx"/>/>, the port's entry of the
     /// D_800A8F90 table) and the candidate table (<paramref name="world"/>). Without an attack
-    /// world the search finds nothing and the prop falls back to the heading. The port carries no
-    /// obj +0x68 radius, so the range test of :206 compares the plain vector length.
+    /// world the search finds nothing and the prop falls back to the heading. The range test of
+    /// :206 subtracts both obj +0x68 radii (<see cref="EnemyEntity.Radius68"/>) from the vector
+    /// length, exactly like the C.
     /// </summary>
-    internal void Tick(int dt, EnemyEntity? ctx, EnemyWorld? world)
+    internal void Tick(int dt, EnemyEntity? ctx, EnemyWorld? world, UnitAnimation? animation)
     {
         // :173 (asm 0x8002CC9C): flag 0x04 skips the spin and steering blocks; the caller
         // already ran the scheduler step (:172) and retail still runs the animation step.
-        if ((PropFlags & 4) != 0) return;
+        if ((PropFlags & 4) != 0)
+        {
+            StepAnimation(dt, animation);                                        // :173 goto done
+            return;
+        }
         if ((PropFlags & 2) != 0)                                               // :174
         {
             // :175-178: the flag-2 spin, the same block as the kind-6 Cact twin
             // (LinkedPropPlacement.Tick): yaw += dt * speed wrapped into 0..0xFFF, then
             // gBuildRotationMatrix(timer, 0, yaw) (func_800188D0) over the nine rotation words
-            // of TurretPose - the +0x50 attachment translation stands - and the frame vertex
-            // re-transformed into +0x5C. :179 goto done: the steering half never runs.
+            // of TurretPose - the +0x50 attachment translation stands - and the current frame
+            // vertex re-transformed into +0x5C. :179 goto done: the steering half never runs.
             Yaw = (Yaw + dt * Speed) & 0xFFF;
             MechWalker.RotationMatrix(Timer, 0, Yaw, TurretPose.W);
-            ReferenceVertex = Gte.TransformWorld(Gte.Load(TurretPose), _frameX, _frameY, _frameZ);
+            var (spinX, spinY, spinZ) = LinkedPropPlacement.FrameVertex(GunModel, animation?.Frame ?? 0);
+            ReferenceVertex = Gte.TransformWorld(Gte.Load(TurretPose), spinX, spinY, spinZ);
+            StepAnimation(dt, animation);                                        // :179 goto done
             return;
         }
-        if ((PropFlags & 1) == 0) return;                                        // idle prop (:193)
+        if ((PropFlags & 1) == 0)                                                // idle prop (:193)
+        {
+            StepAnimation(dt, animation);
+            return;
+        }
 
         int desiredYaw = Heading, desiredPitch = 0;                            // fallback (:232-233)
         EnemyEntity? target = Slot.Target18;
@@ -466,10 +469,12 @@ public sealed record LinkedTurretPlacement(Model BaseModel, Gte.Mat BasePose, Gt
             }
             // :200-208: a stale found pair (the object was recycled) or a target outside
             // range << 4 falls back to the heading. gVectorLength3D(delta) - (target->radius +
-            // self->radius) < range << 4: the port carries no obj +0x68 radius for either entity.
+            // self->radius) < range << 4: both radii are the candidates' and the turret's own
+            // obj +0x68 (see <see cref="EnemyEntity.Radius68"/>).
             if (Found is { } found && found.Id == FoundId
                 && unchecked(Mech.MechMath.VectorLength3D(found.Vec5CX - ReferenceVertex.X,
-                    found.Vec5CY - ReferenceVertex.Y, found.Vec5CZ - ReferenceVertex.Z)) < (Range << 4))
+                    found.Vec5CY - ReferenceVertex.Y, found.Vec5CZ - ReferenceVertex.Z)
+                    - (found.Radius68 + (ctx?.Radius68 ?? 0))) < (Range << 4))
                 aim = found;
         }
         if (aim is not null)
@@ -502,9 +507,30 @@ public sealed record LinkedTurretPlacement(Model BaseModel, Gte.Mat BasePose, Gt
             // first slot; the translation words (+0x50) keep the attachment, so only the nine
             // rotation words of TurretPose are rewritten.
             ScriptRender.Rotation(Yaw, Pitch, 0).W.CopyTo(TurretPose.W, 0);
-            // gGteTransformVerticesWide of the frame vertex into +0x5C (:283-285).
-            ReferenceVertex = Gte.TransformWorld(Gte.Load(TurretPose), _frameX, _frameY, _frameZ);
+            // gGteTransformVerticesWide of the current frame vertex into +0x5C (:283-288).
+            var (frameX, frameY, frameZ) = LinkedPropPlacement.FrameVertex(GunModel, animation?.Frame ?? 0);
+            ReferenceVertex = Gte.TransformWorld(Gte.Load(TurretPose), frameX, frameY, frameZ);
         }
+        StepAnimation(dt, animation);                                            // :293-296 done:
+    }
+
+    /// <summary>
+    /// gUpdatePropTick.c:293-296 (<c>done:</c>): when the model carries a clip table,
+    /// <c>gAdvanceAnimTrack(self, self-&gt;anim, dt, 0)</c> (func_80044B34) steps the track and
+    /// <c>gSetModelFrame(&amp;self-&gt;model, self-&gt;animFrame)</c> (func_800175F8) commits the frame to
+    /// obj +0x70, which the next tick's spin (:178) and steering (:288) transform. Every behaviour
+    /// branch reaches this label, flag 0x04 included (gUpdatePropTick.c:173).
+    ///
+    /// Latent in shipped data: the step only runs when the gun model carries clips
+    /// (<see cref="UnitAnimation.IsAnimated"/>), and every shipped PA type-8 record's gun (Cobj 20)
+    /// is static - the census of the CONFT defenders in <see cref="Create"/> is the same one the
+    /// todo-232 spin note records. The kind-6/Cact twin runs the identical step through
+    /// <see cref="LinkedPropPlacement.StepMessage6"/>.
+    /// </summary>
+    private static void StepAnimation(int dt, UnitAnimation? animation)
+    {
+        if (animation is { IsAnimated: true } anim)
+            anim.Advance(dt, 0);
     }
 
     /// <summary>
@@ -592,5 +618,174 @@ public sealed record LinkedTurretPlacement(Model BaseModel, Gte.Mat BasePose, Gt
         int magnitude = Math.Abs(diff);
         if (magnitude < step) step = magnitude;
         return diff < 0 ? -step : step;
+    }
+}
+
+/// <summary>
+/// The live type-11 base a type-8 <c>Csac</c> unit spawns at <c>obj +0x104</c>
+/// (<c>gInitObjectFromDef.c:280-301</c>): the Csac twin of the Cact path's
+/// <see cref="LinkedPropBaseEntity"/>. <c>gSpawnQueuedEntity</c> gives it its own runtime id and
+/// <c>D_8009FA40</c> membership, <c>gInitType11Entity</c> (<c>gInitType11Entity.c:119-189</c>) its
+/// own model instance - so its own <c>+0x68</c> radius and its own pair collisions, which is how a
+/// shot reaches the base of a standing turret - and <c>:298</c> the <c>+0xB4</c> back-link to the
+/// unit. Messages 11/14 forward to that unit's <c>gHandleLinkedPropEntity</c> (<c>8002DEA8.c:84-90</c>),
+/// message 9 is swallowed while the link is set (<c>:79-83</c>), message 10 answers the <c>:70-78</c>
+/// identity test and message 6 runs the animation step of <c>:91-96</c>.
+/// </summary>
+public sealed class CsacLinkedBaseEntity : LiveEntity, ICsacNodeId
+{
+    internal CsacLinkedBaseEntity(
+        EntityRecord record,
+        Model model,
+        Gte.Mat pose,
+        SpawnedCsacUnit? parent,
+        UnitAnimation? animation)
+    {
+        Record = record;
+        Model = model;
+        Basis = pose.W;
+        X = pose.Tx;
+        Y = pose.Ty;
+        Z = pose.Tz;
+        Team = record.Team;
+        Group = record.U8(0x1D);
+        Parent = parent;
+        Animation = animation;
+
+        // gInitEntityBase (8002A5F4.c:108-138) reads the type-11 spawn's source record - the same
+        // st block as the parent unit (gInitObjectFromDef.c:285 def.state = st), except that the
+        // parent's message-2 arm sets st+0x20 to 0 when tACT +0x40 bit 0x40 is set (:289-292) and
+        // clears st+0x21 (:294) around the spawn, so +0x20/+0x21 differ from the parent's. The
+        // base's def passes a zero offset word (:286 `def.zero = 0`, asm 0x8002C620
+        // `sw $zero, 0x1C($sp)`), so the `off == 0` arm zeroes the script slots +0x94..+0x9C
+        // (gInitEntityBase.c:108-114): the base runs no damage or retire script of its own.
+        Health = MaxHealth = unchecked((short)record.Health);
+        Word1A = unchecked((short)record.U16(0x1A));
+        Flags19 = (byte)Math.Max(15, record.U8(0x1F));
+        SlotIndex = (byte)((record.U8(0x40) & 0x40) != 0 ? 0 : record.U8(0x20));   // :289-292
+        Word21 = 0;                                                              // :294
+        Uv92 = (byte)record.U8(0x22);                                            // 8002A5F4.c:116-117
+        Uv93 = (byte)record.U8(0x23);
+        Flags = record.Flags & 0xFFBFFFFFu;                                       // 8002A5F4.c:133-135
+        if ((Flags & IgnoreHitsFlag) != 0) Flags |= RetiredFlag;
+        Flags = (Flags | 0x11) & 0xFFEFDEF7u;                                     // gInitType11Entity.c:141
+        Flags |= 0x200000u;                                                       // gInitObjectFromDef.c:299
+        Flags |= PairGateFlag;                                                    // gInitObjectFromDef.c:300 (:301 on the unit)
+
+        // gInitType11Entity.c:181-186: the clip table starts the base's own track, then frame
+        // unk70 (0 at spawn) of the base model is transformed into obj +0x5C.
+        Coord = CollisionCoord.FromModel(X, Y, Z, model, 0, pose.W);
+    }
+
+    /// <summary>Original <c>Csac</c> mission record (the unit's tACT block).</summary>
+    public EntityRecord Record { get; }
+
+    /// <summary>obj +0x28: the type-11 base model, <c>record.Model(1)</c>.</summary>
+    public Model Model { get; }
+
+    /// <summary>obj +0x2C matrix: the placement basis <c>gInitType11Entity</c> built.</summary>
+    public int[] Basis { get; }
+
+    /// <summary>World X (<c>obj +0x50</c>).</summary>
+    public int X { get; }
+
+    /// <summary>World Y (<c>obj +0x54</c>).</summary>
+    public int Y { get; }
+
+    /// <summary>World Z (<c>obj +0x58</c>).</summary>
+    public int Z { get; }
+
+    /// <summary>Team byte (<c>obj +0x18</c>, from <c>tACT +0x1C</c>).</summary>
+    public int Team { get; }
+
+    /// <summary>Group byte (<c>obj +0x17</c>, from <c>tACT +0x1D</c>).</summary>
+    public int Group { get; }
+
+    /// <summary>The type-8 unit this base belongs to (<c>obj +0xB4</c>, gInitObjectFromDef.c:298).</summary>
+    public SpawnedCsacUnit? Parent { get; }
+
+    /// <summary>
+    /// The base's animation track (<c>gInitType11Entity.c:181-183</c> <c>gSetAnimClipTable</c>,
+    /// stored at entity +0x120), or null when its model carries no clip table. No shipped Csac
+    /// type-8 record has one (todo 251 census), so the step stays latent in shipped data.
+    /// </summary>
+    public UnitAnimation? Animation { get; }
+
+    /// <summary>Number of message-6 ticks delivered to this entity.</summary>
+    public int Message6Count { get; private set; }
+
+    /// <inheritdoc/>
+    public override int RecordId => Record.Id;
+
+    /// <summary>Dispatch type 11 (the byte <c>gGetEntityHandlerForType.c:72-73</c> routes here).</summary>
+    public override int DispatchType => 11;
+
+    /// <inheritdoc/>
+    public override (int X, int Z) GroundPosition => (X, Z);
+
+    /// <inheritdoc/>
+    public override CollisionCoord? PairCoord => Coord;
+
+    int ICsacNodeId.RecordId => RecordId;
+    short ICsacNodeId.NodeId => unchecked((short)RecordId);
+    int ICsacNodeId.DispatchType => DispatchType;
+    int ICsacNodeId.X => X;
+    int ICsacNodeId.Y => Y;
+    int ICsacNodeId.Z => Z;
+    /// <summary>
+    /// obj +0x68: answered as 0 like the Cact twin (<see cref="LinkedPropBaseEntity"/>), whose
+    /// map-zone box test also reads 0; the frame radius stays in <see cref="Coord"/>.
+    /// </summary>
+    int ICsacNodeId.Radius => 0;
+    int ICsacNodeId.Field17 => Group;
+    int ICsacNodeId.Field18 => Team;
+
+    /// <inheritdoc/>
+    public override int HandleMessage(int message, EntityWorld world, object? data)
+    {
+        ArgumentNullException.ThrowIfNull(world);
+        switch (message)
+        {
+            case LiveObjectRegistry.MessageFrameTick:
+                // 8002DEA8.c:91-96: while model->unk10 (the clip table) is set, gAdvanceAnimTrack
+                // and gSetModelFrame run on the tick's delta. gInitType11Entity.c:181-183 gave the
+                // base its own track, so this is the base's animation, not the unit's.
+                Message6Count++;
+                StepAnimation(data is int dt ? dt : 0);
+                return 0;
+            case 10:
+                // 8002DEA8.c:70-78: child = obj +0xB4; the answer is child != data, cleared when
+                // the child's own +0x100 is the payload. A type-8 unit leaves +0x100 at 0
+                // (gInitObjectFromDef.c:337-339), so only the back-link can clear the answer.
+                return ReferenceEquals(Parent, data) ? 0 : 1;
+            case 9:
+                // 8002DEA8.c:79-83: a base with a parent swallows the countdown message.
+                if (Parent is not null) return 0;
+                return BaseHandler(message, this, world, data);
+            case 11:
+            case 14:
+                // 8002DEA8.c:84-90: the damage goes to the parent's gHandleLinkedPropEntity, which
+                // applies it to the unit and mirrors flag/health back onto this slot.
+                if (Parent is { } damageParent)
+                {
+                    _ = damageParent.HandleMessage(message, world, data);
+                    return 0;
+                }
+                return BaseHandler(message, this, world, data);
+            default:
+                return BaseHandler(message, this, world, data);
+        }
+    }
+
+    /// <summary>
+    /// 8002DEA8.c:91-96: <c>gAdvanceAnimTrack(self, self-&gt;unkA0, data, 0)</c> followed by
+    /// <c>gSetModelFrame(&amp;self-&gt;model, self-&gt;unkAC)</c> - the same step
+    /// <see cref="LinkedTurretPlacement.StepAnimation"/> runs for the type-8 gun. Latent in
+    /// shipped data: every shipped type-8 record's second Cobj is static.
+    /// </summary>
+    private void StepAnimation(int dt)
+    {
+        if (Animation is { IsAnimated: true } anim)
+            anim.Advance(dt, 0);
     }
 }

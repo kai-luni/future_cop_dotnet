@@ -1,0 +1,17 @@
+# Per-todo synthetic corpora for func_80069D68 (gInterpretEntityScript). run.sh replays this file
+# after the shared CONFT.MIS purchase corpus and after tests/golden/rpns-extra-281.vectors.
+# These rows are hand-written bytecode probes, not disc data: the constants below are synthetic and
+# no claim is made that they occur in CONFT.MIS or any other shipped script.
+#
+# Format (same stdin format as rpns-purchase.vectors):
+# name script_hex s25 s26 s27 s28 s29 s30 varIdx varVal s3 -> ret s25 s26 s27 s28 s29 s30 varVal sfx spwCnt spwId spwCmd spwArg2 evtId
+
+# Todo 282: op 42 is signed `b / a` and op 43 is signed `b % a`, with the divisor a popped first
+# (gInterpretEntityScript.c:184-189,355-360). `01 06` pushes ~0x06 (-7) and the 7-bit literal `0x83`
+# pushes 3; `87` pushes 7 and `01 02` pushes -3. Both operators truncate toward zero, so the quotient
+# rounds toward zero and the remainder keeps the dividend's sign. The divisor is nonzero throughout:
+# the zero-divisor guard and the signed overflow trap are out of scope.
+signed_div_282_neg7_by_3     0106832a00 0 0 0 0 0 0 0 0 0 -> -2 0 0 0 0 0 0 0 0 0 -1 -1 -1 -1
+signed_rem_282_neg7_mod_3    0106832b00 0 0 0 0 0 0 0 0 0 -> -1 0 0 0 0 0 0 0 0 0 -1 -1 -1 -1
+signed_div_282_7_by_neg3     8701022a00 0 0 0 0 0 0 0 0 0 -> -2 0 0 0 0 0 0 0 0 0 -1 -1 -1 -1
+signed_rem_282_7_mod_neg3    8701022b00 0 0 0 0 0 0 0 0 0 -> 1 0 0 0 0 0 0 0 0 0 -1 -1 -1 -1

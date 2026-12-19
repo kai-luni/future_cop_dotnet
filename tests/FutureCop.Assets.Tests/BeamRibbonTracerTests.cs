@@ -152,6 +152,58 @@ public sealed class BeamRibbonTracerTests
     }
 
     /// <summary>
+    /// gBeamPartUpdate.c:409-416: the 0x0C arm draws func_80019668 once for the flags word and calls
+    /// gSpawnTracerBeam once per gBeamPartUpdate call. gWeaponSlotUpdate.c:178 only reaches
+    /// gBeamPartUpdate while the +0x78 reload timer is not positive, so a live 0x0C slot is updated
+    /// once per firing cycle, not once per frame; gSpawnTracerBeam.c:46-51 hands the created node to
+    /// the effect pool D_800A3538 and the node lives in its own effect list. The shot therefore
+    /// spends exactly one random value and one tracer primitive, and every frame of the beam's life
+    /// re-emits that same primitive with no additional draw.
+    /// </summary>
+    [ConftFact]
+    public void A0x0CTracerDrawsItsFlagsOnceAtTheShotAndTheFramesAddNone()
+    {
+        var (scene, weapons, parts) = Level();
+        weapons.Equip(new byte[] { 0x01, 0x01, 0x01 });
+        var half = weapons.RecordOf(0)!.HalfA;
+        Assert.Equal(0x0C, half.Action);
+        weapons.Slots.Timers[0] = 0;
+
+        int draws = 0;
+        uint drawn = 0;
+        var primary = scene.PrimaryRandom;
+        weapons.Random = () =>
+        {
+            draws++;
+            drawn = unchecked((uint)primary.Next());
+            return drawn;
+        };
+
+        Assert.Equal(1, weapons.TryFireSlot(scene.Walker!, parts, 0));
+        var beam = Assert.Single(weapons.Beams);
+        // One func_80019668 draw in the shot's own gBeamPartUpdate call (gBeamPartUpdate.c:414).
+        Assert.Equal(1, draws);
+
+        // The stored tracer carries the flags of that one draw, and the later frames add neither
+        // a draw nor a new primitive: every frame re-emits the same single tracer.
+        int atShot = draws;
+        TracerBeam? expected = null;
+        for (int frame = 0; frame < Beam.LifeFrames; frame++)
+        {
+            weapons.AdvanceBeams();
+            Assert.Equal(atShot, draws);
+            var tracer = Assert.IsType<TracerBeam>(Assert.Single(weapons.BeamPrimitives));
+            Assert.Equal(0x200, tracer.Scale);
+            Assert.Equal(0x30000 + (int)(drawn & 0x1F000), tracer.FlagsWord);
+            Assert.Equal(BeamGeometry.TracerGreenCoreColourWord, tracer.CoreColourWord);
+            if (expected is null) expected = tracer;
+            else Assert.Equal(expected, tracer);
+        }
+        Assert.Empty(weapons.Beams);
+        Assert.Equal(1, draws);
+    }
+
+    /// <summary>
     /// gBeamPartUpdate.c:418-421 + gAttachNearPlayerEffect (func_8005BDE4): a 0x0E beam emits no
     /// geometry, clears id and fp (no muzzle/impact spawn), and spawns the source->unk0F
     /// (def + 0x1B = 0x28) column at the player's spawn row 1, attached to the arm instance, with
@@ -188,14 +240,15 @@ public sealed class BeamRibbonTracerTests
     /// half's <c>if (flag)</c>, and only when the map trace missed ((s5 &amp; 0xFF) ? 0 : c). Each arc
     /// is a ribbon with (s16)s1->unk36 &gt;&gt; 1 = 7 segments from the hit entity to an accepted
     /// candidate (at most two, per-axis delta &lt;= 0x7FFF, different kind, flag bit 0 clear, random
-    /// start index). A first-half 0x0B beam with the same hit emits the ribbon but no arcs.
+    /// start index). A first-half 0x0B beam with the same hit emits the ribbon but no arcs. The arcs
+    /// belong to the shot's own call - gWeaponSlotUpdate.c:178 reaches func_8006B23C once per firing
+    /// cycle - so the beam carries the same set for every frame of its life.
     /// </summary>
     [ConftFact]
     public void TheSecondHalf0x0BHitSpawnsChainArcsButTheFirstHalfDoesNot()
     {
-        string mis = FindMission();
-        var file = new MisFile(mis);
-        var weapons = new LevelWeapons(file) { SpawnFactory = SpawnTableFactory.FromMission(file.Bytes) };
+        var (scene, weapons, parts) = Level();
+        weapons.Equip(new byte[] { 0x03, 0x03, 0x03 });
         weapons.Random = () => 0u;
         var world = new EntityWorld();
         var hit = new BlastProbe(3, 0x100, 0, y: 0x100);
@@ -204,19 +257,32 @@ public sealed class BeamRibbonTracerTests
         world.Spawn(candidate);
         world.CullActive(0x800, 0);
         weapons.BeamHitWorld = world;
-
-        var record = weapons.Registry[0x03];
+        // The arc branch needs the clear trace of :346-350 ((s5 & 0xFF) ? 0 : c). With no height
+        // field the port's ClipToGround never fires, the state of a beam fired over open ground.
+        weapons.BeamGroundMap = null;
+        // The lock supplies c (func_8006B23C:236) and the +0x5C centre of the aim point: the arc
+        // source of :404 and the candidate's +0x7FFF per-axis limit both come from it.
         weapons.LockedEntity = () => hit;
-        // The lock supplies the arc source; the candidate is inside the 0x7FFF per-axis limit.
+        weapons.LockedTarget = () => hit.Coord;
+        var record = weapons.Registry[0x03];
+
         foreach (var (half, expectArcs) in new[] { (record.HalfB!, true), (record.HalfA, false) })
         {
+            Assert.Equal(0x0B, half.Action);
             weapons.Beams.Clear();
             weapons.BeamPrimitives.Clear();
             weapons.EffectSpawns.Clear();
-            weapons.Beams.Add(new Beam(half, 0, 0x100, 0, (0x100, 0x100, 0), 0, hit, scattered: true));
+            // A positive +0x8A reserve counter selects the second half (gWeaponSlotUpdate.c:157),
+            // the +0x84 shot budget the first one.
+            weapons.Slots.Reserve[0] = half.Half == 1 ? 7 : 0;
+            weapons.Slots.Ammo[0] = 3;
+            weapons.Slots.Timers[0] = 0;
+            Assert.Equal(1, weapons.TryFireSlot(scene.Walker!, parts, 0));
+
+            var beam = Assert.Single(weapons.Beams);
+            Assert.Equal(half.Half, beam.Definition.Half);
             weapons.AdvanceBeams();
 
-            var beam = weapons.Beams[0];
             Assert.True(beam.HitEntityThisFrame);
             Assert.Same(hit, beam.LastHitEntity);
             var ribbon = Assert.IsType<RibbonBeam>(weapons.BeamPrimitives[0]);
@@ -234,6 +300,127 @@ public sealed class BeamRibbonTracerTests
             Assert.Equal((0x100, 0x100, 0), arc.Start);
             Assert.Equal((0x100, 0x100, 0x2000), arc.End);
         }
+    }
+
+    /// <summary>
+    /// gSpawnChainBeamArcs.c:200-205: every accepted arc candidate takes message 0x0E in the same
+    /// gBeamPartUpdate call that created its arc - after that arc's gCreateRibbonBeam (:190-198) and
+    /// before the next candidate's - with <c>call.unk00 = ctx-&gt;unk14</c> (:201, the beam's source
+    /// word), <c>call.unk04 = *arg3</c> (:203, the u16 at s3 + 0x0C, the same damage word the direct
+    /// callback of :383-385 sends), <c>call.unk06 = 8</c> (:202) and the beam object in the attacker
+    /// slot (:204). The gate is the second half's <c>if (flag)</c> (:403), so a first-half beam sends
+    /// nothing, and the lock itself (the arc source <c>current</c>, skipped by :166-168) is not a
+    /// candidate.
+    /// </summary>
+    [ConftFact]
+    public void EveryArcCandidateTakesTheChainBeamHitMessageAtTheShot()
+    {
+        var (scene, weapons, parts) = Level();
+        weapons.Equip(new byte[] { 0x03, 0x03, 0x03 });
+        weapons.Random = () => 0u;
+        var world = new EntityWorld();
+        var hit = new BlastProbe(3, 0x100, 0, y: 0x100);
+        var candidate = new BlastProbe(4, 0x100, 0x2000, y: 0x100);
+        world.Spawn(hit);
+        world.Spawn(candidate);
+        world.CullActive(0x800, 0);
+        weapons.BeamHitWorld = world;
+        weapons.BeamGroundMap = null;
+        weapons.LockedEntity = () => hit;
+        weapons.LockedTarget = () => hit.Coord;
+        weapons.BeamSourceWord = 0x1234;
+        var record = weapons.Registry[0x03];
+
+        foreach (var half in new[] { record.HalfA, record.HalfB! })
+        {
+            Assert.Equal(0x0B, half.Action);
+            weapons.Beams.Clear();
+            weapons.BeamPrimitives.Clear();
+            hit.DirectHits.Clear();
+            candidate.DirectHits.Clear();
+            weapons.Slots.Reserve[0] = half.Half == 1 ? 7 : 0;
+            weapons.Slots.Ammo[0] = 3;
+            weapons.Slots.Timers[0] = 0;
+            Assert.Equal(1, weapons.TryFireSlot(scene.Walker!, parts, 0));
+
+            if (half.Half == 0)
+            {
+                Assert.Empty(candidate.DirectHits);
+                continue;
+            }
+
+            var direct = Assert.Single(candidate.DirectHits);
+            Assert.Equal(0x1234u, direct.SourceWord);
+            Assert.Equal(unchecked((short)half.ObjWord00), direct.Damage);
+            Assert.Equal(8, direct.Kind);
+            Assert.Same(weapons.BeamAttacker, direct.Attacker);
+            // The beam reaches the candidate at the shot that builds its arc, not on a later frame.
+            Assert.Single(Assert.IsAssignableFrom<IReadOnlyList<ChainArcBeam>>(
+                Assert.Single(weapons.Beams).ChainArcs));
+            Assert.Empty(hit.DirectHits);
+        }
+    }
+
+    /// <summary>
+    /// The shared stream of a locked second-half 0x0B beam is spent at the shot and never again:
+    /// gSpawnChainBeamArcs (func_8006A524) belongs to the shot's own gBeamPartUpdate call
+    /// (gBeamPartUpdate.c:403-404), which gWeaponSlotUpdate.c:178 reaches once per firing cycle, so
+    /// the index draw of func_8006A524:152 and the strip of each arc are part of that frame of the
+    /// level stream and the rest of the beam's life adds none. The port rebuilds the geometry every
+    /// frame (todo 84), so the per-frame draw count is the measure that catches an arc build left in
+    /// that rebuild: it must stay 0 while the same arcs keep being emitted.
+    /// </summary>
+    [ConftFact]
+    public void ALockedSecondHalf0x0BBeamDrawsTheArcsOnceAtTheShotAndNeverAgain()
+    {
+        var (scene, weapons, parts) = Level();
+        weapons.Equip(new byte[] { 0x03, 0x03, 0x03 });
+        var world = new EntityWorld();
+        var hit = new BlastProbe(3, 0x100, 0, y: 0x100);
+        var candidate = new BlastProbe(4, 0x100, 0x2000, y: 0x100);
+        world.Spawn(hit);
+        world.Spawn(candidate);
+        world.CullActive(0x800, 0);
+        weapons.BeamHitWorld = world;
+        // Clear trace of :346-350, the only path that reaches gSpawnChainBeamArcs (:404).
+        weapons.BeamGroundMap = null;
+        weapons.LockedEntity = () => hit;
+        weapons.LockedTarget = () => hit.Coord;
+
+        int draws = 0;
+        var primary = scene.PrimaryRandom;
+        weapons.Random = () => { draws++; return unchecked((uint)primary.Next()); };
+
+        weapons.Slots.Reserve[0] = 7;      // second half, gWeaponSlotUpdate.c:157
+        weapons.Slots.Ammo[0] = 3;
+        weapons.Slots.Timers[0] = 0;
+        Assert.Equal(1, weapons.TryFireSlot(scene.Walker!, parts, 0));
+        var beam = Assert.Single(weapons.Beams);
+        Assert.Equal(1, beam.Definition.Half);
+
+        // The shot spent the whole set: the two scatter angles of func_8006B23C:294-317, the
+        // 3 * (segments - 1) strip values of the ribbon (:389-402), then the arc index draw of
+        // func_8006A524 and the 3 * (7 - 1) values of its one arc.
+        var s1 = weapons.RibbonParameters(beam.Definition)!;
+        int stripDraws = 3 * (s1.Segments - 1);
+        int arcDraws = 3 * (s1.Segments / 2 - 1);
+        Assert.Equal(2 + stripDraws + 1 + arcDraws, draws);
+        var arcs = Assert.IsAssignableFrom<IReadOnlyList<ChainArcBeam>>(beam.ChainArcs);
+        var arc = Assert.Single(arcs);
+        Assert.Equal(0x100, arc.Start.X);
+
+        // No frame of the beam's life draws another shared value, and every frame still emits the
+        // arc set and the ring set the shot stored.
+        int atShot = draws;
+        for (int frame = 0; frame < Beam.LifeFrames; frame++)
+        {
+            weapons.AdvanceBeams();
+            Assert.Equal(atShot, draws);
+            Assert.False(beam.ClippedToGround);
+            Assert.Equal(arcs, weapons.BeamPrimitives.OfType<ChainArcBeam>().ToList());
+            Assert.Equal(beam.Rings, Assert.IsType<RibbonBeam>(weapons.BeamPrimitives[0]).Rings);
+        }
+        Assert.Empty(weapons.Beams);
     }
 
     /// <summary>
@@ -268,11 +455,54 @@ public sealed class BeamRibbonTracerTests
     }
 
     /// <summary>
-    /// gCreateRibbonBeam tessellates its strip from the global primary Prng (func_80019668), so two
-    /// shots of one definition never share a ring set. The scene injects its mission generator into
-    /// <see cref="LevelWeapons.Random"/>; the 0x0B beam's wobble seed and the strip built from it
-    /// both come from that stream, so the second shot differs from the first while the two node
-    /// positions (muzzle and far end) stay the same.
+    /// gBuildRibbonBeamStrip.c:354-356 draws three primary values per interior strip point inside the
+    /// shot's own gBeamPartUpdate call (gBeamPartUpdate.c:389-402), which gWeaponSlotUpdate.c:178 runs
+    /// once per firing cycle while the +0x78 reload timer is positive (gUpdatePlayerTargetLock.c:56-72
+    /// ticks it down). One fire therefore takes exactly 3 * (segments - 1) values of the level's one
+    /// stream and the later frames of the beam take none; with a private generator the fire count is
+    /// 0 (RED).
+    /// </summary>
+    [ConftFact]
+    public void FiringA0x0BBeamDrawsThreeStripValuesPerInteriorPointFromTheLevelStream()
+    {
+        // Two identical scenes reach the same stream position: the second one supplies the expected
+        // values of the cursor the first one fires at.
+        var (scene, weapons, parts) = Level();
+        var (twinScene, _, _) = Level();
+        weapons.Equip(new byte[] { 0x03, 0x03, 0x03 });
+        weapons.Slots.Ammo[0] = 3;
+        var body = scene.Walker!;
+        body.AxisX = 0;
+        body.AxisY = -0x10000;
+        body.AxisZ = 0;
+
+        int draws = 0;
+        var primary = scene.PrimaryRandom;
+        weapons.Random = () => { draws++; return unchecked((uint)primary.Next()); };
+
+        Assert.Equal(1, weapons.TryFireSlot(body, parts, 0));
+        var beam = Assert.Single(weapons.Beams);
+        var words = weapons.RibbonParameters(beam.Definition) ?? RibbonParams.Default;
+        Assert.Equal(0xF, words.Segments);
+        Assert.Equal(3 * (words.Segments - 1), draws);
+
+        // The rings are the ones the level's own func_80019668 cursor produced, not the ones of a
+        // generator seeded per beam; the strip is then kept for the beam's life.
+        var twinStream = twinScene.PrimaryRandom;
+        var expected = BeamGeometry.TessellateStrip(words.Segments, words.Arg9, words.Arg10,
+            (beam.X, beam.Y, beam.Z), beam.End, () => unchecked((uint)twinStream.Next()));
+        Assert.Equal(expected, beam.Rings);
+
+        weapons.AdvanceBeams();
+        var ribbon = Assert.IsType<RibbonBeam>(Assert.Single(weapons.BeamPrimitives));
+        Assert.Equal(3 * (words.Segments - 1), draws);
+        Assert.Equal(beam.Rings, ribbon.Rings);
+    }
+
+    /// <summary>
+    /// Two shots of one 0x0B definition never share a ring set: the strip of the second advance
+    /// starts where the first one stopped, while the two node positions (muzzle and far end) stay
+    /// the same.
     /// </summary>
     [ConftFact]
     public void TwoShotsOfTheSame0x0BDefinitionDrawDifferentRingSets()
@@ -286,19 +516,16 @@ public sealed class BeamRibbonTracerTests
         body.AxisZ = 0;
 
         var rings = new List<IReadOnlyList<(int X, int Y, int Z)>>();
-        var seeds = new List<int>();
         for (int shot = 0; shot < 2; shot++)
         {
             weapons.Slots.Timers[0] = 0;
             weapons.Beams.Clear();
             weapons.BeamPrimitives.Clear();
             Assert.Equal(1, weapons.TryFireSlot(body, parts, 0));
-            seeds.Add(Assert.Single(weapons.Beams).WobbleSeed);
             weapons.AdvanceBeams();
             rings.Add(Assert.IsType<RibbonBeam>(Assert.Single(weapons.BeamPrimitives)).Rings);
         }
 
-        Assert.NotEqual(seeds[0], seeds[1]);
         Assert.Equal(rings[0][0], rings[1][0]);
         Assert.Equal(rings[0][^1], rings[1][^1]);
         Assert.NotEqual(rings[0], rings[1]);
@@ -360,5 +587,69 @@ public sealed class BeamRibbonTracerTests
     {
         Assert.Equal(0xFF0808u, BeamGeometry.CoreRgb(BeamGeometry.TracerRedCoreColourWord));
         Assert.Equal(0x0CFF0Cu, BeamGeometry.CoreRgb(BeamGeometry.TracerGreenCoreColourWord));
+    }
+
+    /// <summary>
+    /// Census of the strip count of the shipped ribbon records. gCreateRibbonBeam.c:186-188 builds
+    /// one strip per entry of the node (<c>node-&gt;count</c>, the <c>params-&gt;unk38</c> word at
+    /// record +0x38) and gBuildRibbonBeamStrip runs once for each, while the port's
+    /// <see cref="BeamGeometry.Ribbon"/> and <see cref="BeamGeometry.Arcs"/> build exactly one strip
+    /// per beam/arc. The row-1 kind-0x58 bank holds more than one such record, so the census is
+    /// taken on the records a shipped weapon definition actually resolves: every 0x0B half whose
+    /// <c>def + 0x1B</c> names a column is looked up in the same row 1 the beam update reads
+    /// (gBeamPartUpdate.c:252-257), and each resolved record must ask for the single strip the port
+    /// builds. The unreachable records with a higher count are counted first so the negative of the
+    /// reachable set cannot pass vacuously.
+    /// </summary>
+    [RetailFact]
+    public void ShippedRibbonBeamsResolveToSingleStripRecords()
+    {
+        string disc = LevelTerrainTests.FindDisc()
+            ?? throw new InvalidOperationException("Retail disc tree is absent");
+        string[] files = Directory.EnumerateFiles(disc, "*", SearchOption.AllDirectories)
+            .Where(path => string.Equals(Path.GetExtension(path), ".MIS", StringComparison.OrdinalIgnoreCase))
+            .Select(path => Path.GetRelativePath(disc, path).Replace('\\', '/'))
+            .OrderBy(path => path, StringComparer.Ordinal).ToArray();
+        Assert.Equal(15, files.Length);
+
+        int row1Records = 0, ribbonRecords = 0, multiStripRecords = 0, reachable = 0;
+        var reachableMulti = new List<string>();
+        foreach (string path in files)
+        {
+            byte[] data = File.ReadAllBytes(Path.Combine(disc, path));
+            var row1 = new Dictionary<int, SpawnTableRecord>();
+            foreach (var record in EnemySpawnTable.ScanBankRecords(data, 1))
+            {
+                row1Records++;
+                row1.TryAdd(record.Column, record);
+                if (record.Kind != 0x58 || record.Payload.Length < 0x4C) continue;
+                ribbonRecords++;
+                if (BinaryPrimitives.ReadInt16LittleEndian(record.Payload.AsSpan(0x38)) > 1)
+                    multiStripRecords++;
+            }
+
+            var mis = new MisFile(Path.Combine(disc, path));
+            foreach (var definition in WeaponCatalog.LoadRegistry(mis).Values)
+            {
+                foreach (var half in new[] { definition.HalfA, definition.HalfB })
+                {
+                    if (half is null || half.Action != 0x0B || half.SecondaryColumn == 0) continue;
+                    if (!row1.TryGetValue(half.SecondaryColumn, out var s1)) continue;
+                    if (s1.Kind != 0x58 || s1.Payload.Length < 0x4C) continue;
+                    reachable++;
+                    if (BinaryPrimitives.ReadInt16LittleEndian(s1.Payload.AsSpan(0x38)) > 1)
+                        reachableMulti.Add($"{path} column 0x{half.SecondaryColumn:X2}");
+                }
+            }
+        }
+
+        // Measured at this head over the 15 CW/PA missions: 2329 row-1 records, 183 of them
+        // kind 0x58, and 152 of those ask for more than one strip - no shipped 0x0B half names one of
+        // them: the 28 halves that resolve a kind-0x58 record all resolve a single-strip record.
+        Assert.Equal(2329, row1Records);
+        Assert.Equal(183, ribbonRecords);
+        Assert.Equal(152, multiStripRecords);
+        Assert.Equal(28, reachable);
+        Assert.Empty(reachableMulti);
     }
 }

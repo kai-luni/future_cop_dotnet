@@ -103,10 +103,10 @@ public sealed class GrenadeSlot3Tests
         var half = record.HalfA;
         Assert.Equal(4, half.Action); // gWeaponFireDispatch.c:248-249: action 4 -> gSpawnLobShot
         Assert.True(half.DamageWord > 0); // def + 0x0E, the blast radius word << 4
-        // The file word is 4096; gRegistryLoad.c:85-86 -> gScaleDefinitionSubrecordFields.c:33
-        // leaves 4096 / 300 = 13 in the registry copy that gSpawnLobShot.c:113 reads (lh +0x06 << 4).
-        Assert.Equal(4096, half.SpeedWord);
-        Assert.Equal(13, half.RegistrySpeedWord);
+        // The file word is 4096; gRegistryLoad.c:85-86 -> gScaleDefinitionSubrecordFields.c:33 stores
+        // 4096 / 300 = 13 back into def + 0x12, the word gSpawnLobShot.c:113 reads (lh +0x06 << 4).
+        // WeaponRegistryScalingTests pins the file word of the same record next to this sum.
+        Assert.Equal(13, half.SpeedWord);
         Assert.Equal(0xC00, half.ArcWord); // def + 0x16 is not rescaled at load
 
         // gSpawnLobShot.c:110 lifts the launch by (*p)->unk34->unk14 << 4: the projectile model's
@@ -138,7 +138,7 @@ public sealed class GrenadeSlot3Tests
         var origin = new[] { shot.Muzzle.X, shot.Muzzle.Y, shot.Muzzle.Z };
         var aim = new[] { weapons.LastMuzzle.X + walker.AxisX, weapons.LastMuzzle.Y + walker.AxisY,
             weapons.LastMuzzle.Z + walker.AxisZ };
-        var velocity = LobMotion.Solve(half.RegistrySpeedWord << 4, origin, aim, half.ArcWord << 4);
+        var velocity = LobMotion.Solve(half.SpeedWord << 4, origin, aim, half.ArcWord << 4);
         var expected = velocity.ToArray();
         MechMath.Normalize(expected);
         Assert.Equal(expected, spawnDirection);

@@ -184,19 +184,17 @@ public static class BeamGeometry
 
     /// <summary>
     /// gBeamPartUpdate.c:389-402, the 0x0B branch: two position nodes (muzzle v58, far end v38)
-    /// and one ribbon with the s1 parameters, or the fixed default set without s1. The strip is
-    /// tessellated here (func_80070E48 → <see cref="TessellateStrip"/>) drawing from
-    /// <paramref name="random"/>, the caller's share of the Prng stream retail's builders all read
-    /// in sequence; the chain arcs of the same frame continue on it.
+    /// and one ribbon with the s1 parameters, or the fixed default set without s1. The strip of
+    /// <see cref="Beam.Rings"/> was tessellated (func_80070E48 → <see cref="TessellateStrip"/>) by the
+    /// shot's own gBeamPartUpdate call from the level's primary Prng; retail then draws that stored
+    /// strip every frame (<c>gDrawRibbonList</c>), so nothing here draws.
     /// </summary>
-    public static RibbonBeam Ribbon(Beam beam, RibbonParams? s1, RetailRandom random)
+    public static RibbonBeam Ribbon(Beam beam, RibbonParams? s1)
     {
         ArgumentNullException.ThrowIfNull(beam);
-        ArgumentNullException.ThrowIfNull(random);
         var p = s1 ?? RibbonParams.Default;
-        var start = (beam.X, beam.Y, beam.Z);
-        var end = (beam.End.X, beam.End.Y, beam.End.Z);
-        var rings = TessellateStrip(p.Segments, p.Arg9, p.Arg10, start, end, random);
+        var rings = beam.Rings
+            ?? throw new InvalidOperationException("a 0x0B beam carries the strip of its firing call");
         return new RibbonBeam(p, rings);
     }
 
@@ -213,9 +211,9 @@ public static class BeamGeometry
     /// uses it for the s16 side buffer (e-&gt;shorts), which the port does not draw, so it does not
     /// move the rings.</summary>
     public static (int X, int Y, int Z)[] TessellateStrip(int count, int width, short side,
-        (int X, int Y, int Z) start, (int X, int Y, int Z) end, RetailRandom random)
+        (int X, int Y, int Z) start, (int X, int Y, int Z) end, Func<uint> draw)
     {
-        ArgumentNullException.ThrowIfNull(random);
+        ArgumentNullException.ThrowIfNull(draw);
         if (count < 1) throw new ArgumentOutOfRangeException(nameof(count));
         var verts = new (int X, int Y, int Z)[count + 1];
         verts[0] = start;
@@ -273,9 +271,9 @@ public static class BeamGeometry
             {
                 // The pointer walk reads q[i0], w[i1] and arr[i2] (12-byte stride over the local
                 // frame v, arr[3], q[5], w[5]).
-                int i0 = (int)((uint)random.Next() % 5);
-                int i1 = (int)((uint)random.Next() % 5);
-                int i2 = (int)((uint)random.Next() % 3);
+                int i0 = (int)(draw() % 5);
+                int i1 = (int)(draw() % 5);
+                int i2 = (int)(draw() % 3);
                 acc1x += q[i0].X; acc1y += q[i0].Y; acc1z += q[i0].Z;
                 acc2x += w[i1].X; acc2y += w[i1].Y; acc2z += w[i1].Z;
                 int tx = (((acc1x + acc2x) >> 4) * rem) >> 8;
@@ -308,26 +306,282 @@ public static class BeamGeometry
     }
 
     /// <summary>
+    /// The ribbon of one dome lobe arc, gSpawnLobeArc.c:92:
+    /// <c>gCreateRibbonBeam(node, gAllocPositionNode(&amp;v, 0, 16, 0), 8, 1, 0x30, 0x30, 0x40, 0x200,
+    /// 0x3000, 0, 0, 0, 0, 1)</c> - eight segments, one strip, colour 0x30/0x30/0x40, gradient divisor
+    /// 0x200, strip width 0x3000, no s16 side buffer, no damage word and node flag bit 0. Both end
+    /// nodes carry 16 at +0x1C, the half width gDrawBeamNode interpolates per ring from
+    /// <c>a-&gt;f1C</c>/<c>b-&gt;f1C</c>, and the strip is tessellated once at creation from the same
+    /// primary stream (gCreateRibbonBeam.c:132-135 -> gBuildRibbonBeamStrip.c).
+    /// </summary>
+    public static RibbonBeam LobeArc((int X, int Y, int Z) start, (int X, int Y, int Z) end, Func<uint> draw)
+    {
+        ArgumentNullException.ThrowIfNull(draw);
+        var p = LobeArcParams;
+        return new RibbonBeam(p, TessellateStrip(p.Segments, p.Arg9, p.Arg10, start, end, draw));
+    }
+
+    /// <summary>The fixed parameter set of the lobe arc gCreateRibbonBeam call in gSpawnLobeArc.c:92.</summary>
+    public static RibbonParams LobeArcParams { get; } = new(
+        Segments: 8, Strips: 1, R: 0x30, G: 0x30, B: 0x40, Divisor: 0x200,
+        Arg9: 0x3000, Arg10: 0, Arg11: 0, StartWidth: 0x10, EndWidth: 0x10, EffectColumn: 0);
+
+    /// <summary>
+    /// The ribbon the armed-lobe sprite of gUpdateDomeFieldEffect.c:372-374 creates:
+    /// <c>gCreateRibbonBeam(gAllocPositionNode(delta, 0, 0x18, 0),
+    /// gAllocAttachedEffectNode(cand, 0, -1, 0, 0x18, 0), 0x20, 1, 0x7F, 0x7F, 0xFF, 0x2AA, 0x4000,
+    /// -0x3000, 0, 0, 0, 1)</c> - 0x20 segments, one strip, colour 0x7F/0x7F/0xFF, divisor 0x2AA,
+    /// strip width 0x4000 with the -0x3000 gradient step and node flag bit 0. Both ends carry 0x18 at
+    /// +0x1C: 0x18 is arg2 of gAllocPositionNode (the lobe point, its half width) and arg4 of
+    /// gAllocAttachedEffectNode (the candidate's +0x5C centre, kind 0xFF and range 0).
+    /// </summary>
+    public static RibbonBeam ArmedLobeBeam((int X, int Y, int Z) start, (int X, int Y, int Z) end,
+        Func<uint> draw)
+    {
+        ArgumentNullException.ThrowIfNull(draw);
+        var p = ArmedLobeParams;
+        return new RibbonBeam(p, TessellateStrip(p.Segments, p.Arg9, p.Arg10, start, end, draw));
+    }
+
+    /// <summary>The fixed parameter set of the armed-lobe gCreateRibbonBeam call (gUpdateDomeFieldEffect.c:372-374).</summary>
+    public static RibbonParams ArmedLobeParams { get; } = new(
+        Segments: 0x20, Strips: 1, R: 0x7F, G: 0x7F, B: 0xFF, Divisor: 0x2AA,
+        Arg9: 0x4000, Arg10: -0x3000, Arg11: 0, StartWidth: 0x18, EndWidth: 0x18, EffectColumn: 0);
+
+    /// <summary>
     /// gSpawnChainBeamArcs (func_8006A524) with params: one arc ribbon per candidate, from the hit
     /// object's position to the candidate's, with the segment count halved. Without params the
     /// fixed set is 6 segments, 1 strip, 0x7F/0x7F/0xFF, divisor 0x4B0, 0x7FFF, -0x1800 and both
-    /// widths 0x30.
+    /// widths 0x30. Called once by the shot's own gBeamPartUpdate call
+    /// (gBeamPartUpdate.c:403-404); the caller stores the result on <see cref="Beam.ChainArcs"/>.
     /// </summary>
+    /// <param name="arcCreated">Called with the index of each arc right after its ribbon is built,
+    /// which is where gSpawnChainBeamArcs.c:200-205 sends the candidate's message 0x0E - before the
+    /// next candidate's gCreateRibbonBeam, so a handler that draws or retires a candidate interleaves
+    /// with the remaining arcs exactly as in the original.</param>
     public static List<ChainArcBeam> Arcs(RibbonParams? s1, (int X, int Y, int Z) from,
-        IReadOnlyList<(int X, int Y, int Z)> targets, RetailRandom random)
+        IReadOnlyList<(int X, int Y, int Z)> targets, Func<uint> draw, Action<int>? arcCreated = null)
     {
         ArgumentNullException.ThrowIfNull(targets);
-        ArgumentNullException.ThrowIfNull(random);
+        ArgumentNullException.ThrowIfNull(draw);
         var p = s1 is null ? RibbonParams.DefaultArc : s1.ChainArc();
-        // The caller's stream, advanced per arc like the global primary Prng the retail builders
-        // draw from.
+        // The level's primary Prng, advanced per arc: gSpawnChainBeamArcs runs after the strip of
+        // the same gBeamPartUpdate call and each gCreateRibbonBeam it makes draws again.
         var arcs = new List<ChainArcBeam>(targets.Count);
         foreach (var t in targets)
         {
-            var rings = TessellateStrip(p.Segments, p.Arg9, p.Arg10, from, t, random);
+            var rings = TessellateStrip(p.Segments, p.Arg9, p.Arg10, from, t, draw);
             arcs.Add(new ChainArcBeam(p, rings));
+            arcCreated?.Invoke(arcs.Count - 1);
         }
         return arcs;
+    }
+}
+
+/// <summary>
+/// The twelve lobe emitters of one dome field block (block +0x58, stride 0x1C) and the step of
+/// gSpawnLobeArc (func_8005D060): the per-lobe schedule word of <c>D_8009FAA4</c>, the two wandering
+/// angles that rebuild the lobe direction and the ribbon between the old and the new tip.
+/// </summary>
+/// <remarks>
+/// <para>
+/// State, gAllocDomeEffectBlock.c:158-160 through gResetMotionState (func_8005CEA8):
+/// <c>state-&gt;x = state-&gt;y = 0</c>, <c>state-&gt;scale = 0x10000</c>, <c>angle = 0</c>,
+/// <c>velocity = 0</c>, <c>timer = 0</c>, <c>enabled = 1</c> and <c>state = 0</c>. The three words
+/// at +0x58 are gSpawnLobeArc's direction vector (<see cref="Lobe.DirX"/>..<see cref="Lobe.DirZ"/>
+/// holding that x, y and scale), +0x64/+0x68 the two angle pairs, +0x6C the next step time, +0x70
+/// the slot index and +0x71 the flags byte whose bit 0 is the armed bit of gTakeArmedLobePoint. The
+/// <c>enabled</c> byte at +0x18 lands on the index, so a fresh lobe starts at index 1 and its first
+/// step writes slot 1 from slot 0. The padding halves a[1] and b[1] (+0x66/+0x6A) stay
+/// uninitialised in retail; they are written before they are read, and the port keeps them at zero.
+/// </para>
+/// <para>
+/// The step is the original's order (gSpawnLobeArc.c:55-95): the schedule gate of :55, the interval
+/// <c>(rand &amp; 0x7F) + 0x3F</c> of :57-58, the current tip of :63-70, one primary draw per angle
+/// at :66-67, the two optional clamps of :68-81, the direction rebuilt from the third row of
+/// gBuildRotationMatrix(a, b, 0) at :82-83, the new tip of :84-91, the ribbon of :92, the slot swap
+/// of :93 and the 1-in-8 armed bit of :94. The arm draw is the last one, after the strip's own
+/// <c>3 * (segments - 1)</c> tessellation draws.
+/// </para>
+/// </remarks>
+internal sealed class DomeLobeField
+{
+    /// <summary>Number of lobes a block carries (gAllocDomeEffectBlock.c:158).</summary>
+    internal const int LobeCount = 12;
+
+    private readonly Lobe[] _lobes = new Lobe[LobeCount];
+    private readonly int[] _rotation = new int[9];
+
+    /// <summary>All twelve lobes at their gResetMotionState values.</summary>
+    internal DomeLobeField()
+    {
+        for (int i = 0; i < LobeCount; i++) _lobes[i] = new Lobe();
+    }
+
+    /// <summary>
+    /// One step of gSpawnLobeArc for every lobe of the block, in index order.
+    /// </summary>
+    /// <param name="frameTime">D_8009FAA4, the frame clock the schedule compares against (:55).</param>
+    /// <param name="radius">The field radius at block +0x48 (:63-65 read it as the object's scale, and
+    /// the copy of :202-206 has already advanced it).</param>
+    /// <param name="basis">The dome matrix at block +0x18 - the owner's 3x3 block at +0x2C, copied at
+    /// :209-237; its translation is not used (func_80010820 zeroes it).</param>
+    /// <param name="centreX">Block +0x3C, the centre of the copy.</param>
+    /// <param name="centreY">Block +0x40.</param>
+    /// <param name="centreZ">Block +0x44.</param>
+    /// <param name="meshFlags">The +0x18 byte of the block's dome mesh, read as
+    /// <c>obj-&gt;flags-&gt;flags</c> by :68 and :75.</param>
+    /// <param name="random">func_80019668, the level's primary generator.</param>
+    /// <param name="arcs">Receives one ribbon per lobe that was due this frame, in lobe order.</param>
+    internal void Step(int frameTime, int radius, int[] basis, int centreX, int centreY, int centreZ,
+        int meshFlags, Func<uint> random, List<RibbonBeam> arcs)
+    {
+        ArgumentNullException.ThrowIfNull(basis);
+        ArgumentNullException.ThrowIfNull(random);
+        ArgumentNullException.ThrowIfNull(arcs);
+        unchecked
+        {
+            foreach (var st in _lobes)
+            {
+                if (frameTime <= st.Time) continue;                        // :55
+                int other = st.Index ^ 1;                                  // :56
+                st.Time = frameTime + (int)(random() & 0x7F) + 0x3F;       // :57-58
+                var start = Tip(st.DirX, st.DirY, st.DirZ, radius, basis, centreX, centreY, centreZ);
+                // :66-67: one draw per angle, (s32) >> 22 added to the other slot and stored as s16.
+                st.A[st.Index] = (short)(st.A[other] + ((int)random() >> 22));
+                st.B[st.Index] = (short)(st.B[other] + ((int)random() >> 22));
+                if ((meshFlags & 4) != 0) st.A[st.Index] = WrapAngle(st.A[st.Index], 0x400);  // :68-74
+                if ((meshFlags & 1) != 0) st.B[st.Index] = WrapAngle(st.B[st.Index], 0x200);  // :75-81
+                // :82-83: gBuildRotationMatrix(a, b, 0) and the direction is its third row (m.t).
+                MechWalker.RotationMatrix(st.A[st.Index], st.B[st.Index], 0, _rotation);
+                st.DirX = _rotation[6];
+                st.DirY = _rotation[7];
+                st.DirZ = _rotation[8];
+                var end = Tip(st.DirX, st.DirY, st.DirZ, radius, basis, centreX, centreY, centreZ);
+                arcs.Add(BeamGeometry.LobeArc(start, end, random));        // :92
+                st.Index = (sbyte)other;                                   // :93
+                if ((random() & 7) == 7) st.Flags |= 1;                    // :94
+            }
+        }
+    }
+
+    /// <summary>
+    /// gTakeArmedLobePoint (func_8005CED4) for the check block of gUpdateDomeFieldEffect.c:370-376: the
+    /// first lobe whose +0x71 bit 0 is set gives the sprite's far-end point. Its stored direction is
+    /// scaled by the field radius and rotated by the dome matrix exactly like the arc tips (:58-62),
+    /// the facing test of :63-70 compares that offset with the candidate's instance origin
+    /// <c>+0x50/+0x54/+0x58</c> minus the block centre - and is skipped entirely while the dome mesh
+    /// keeps bit 2 of +0x18 - and the block centre is added at :71-73. The lobe's armed bit is cleared
+    /// at :74. Only the facing test reads the origin: the far end of the ribbon the caller draws is
+    /// the candidate's attached <c>+0x5C</c> centre (gAllocAttachedEffectNode, gUpdateDomeFieldEffect.c:373).
+    /// </summary>
+    /// <param name="radius">Block +0x48, the radius the spring left behind.</param>
+    /// <param name="basis">The dome matrix at block +0x18.</param>
+    /// <param name="centreX">Block +0x3C, the centre the offset is added to.</param>
+    /// <param name="centreY">Block +0x40.</param>
+    /// <param name="centreZ">Block +0x44.</param>
+    /// <param name="meshFlags">The dome mesh's +0x18 byte: bit 2 skips the facing test.</param>
+    /// <param name="originX">The candidate's instance position +0x50 (:64).</param>
+    /// <param name="originY">The candidate's +0x54 (:65).</param>
+    /// <param name="originZ">The candidate's +0x58 (:66).</param>
+    /// <param name="point">The world point the sprite starts from.</param>
+    /// <returns>True when a lobe was taken, false when none is armed or the facing test rejects it.</returns>
+    internal bool TakeArmedLobePoint(int radius, int[] basis, int centreX, int centreY, int centreZ,
+        int meshFlags, int originX, int originY, int originZ, out (int X, int Y, int Z) point)
+    {
+        ArgumentNullException.ThrowIfNull(basis);
+        unchecked
+        {
+            foreach (var st in _lobes)
+            {
+                if ((st.Flags & 1) == 0) continue;                          // :57
+                var offset = Tip(st.DirX, st.DirY, st.DirZ, radius, basis, 0, 0, 0);   // :58-62
+                if ((meshFlags & 4) == 0)                                   // :63
+                {
+                    // :64-69: gVectorDot(offset, candidate origin - centre) < 0 rejects the point.
+                    // The vector is the candidate's instance origin +0x50/+0x54/+0x58, not its
+                    // collision centre +0x5C/+0x60/+0x64 (the one the narrow phase of
+                    // gUpdateDomeFieldEffect.c:315-317 measures).
+                    if (MechMath.Dot(offset.X, offset.Y, offset.Z,
+                            unchecked(originX - centreX), unchecked(originY - centreY),
+                            unchecked(originZ - centreZ)) < 0)
+                    {
+                        point = default;
+                        return false;
+                    }
+                }
+                st.Flags &= 0xFE;                                           // :74
+                point = (unchecked(centreX + offset.X), unchecked(centreY + offset.Y),
+                    unchecked(centreZ + offset.Z));                          // :71-73
+                return true;
+            }
+        }
+        point = default;
+        return false;
+    }
+
+    /// <summary>
+    /// gUpdateDomeFieldEffect.c:379-384: when no candidate of the frame reached the check block, every
+    /// lobe's armed bit is cleared (<c>byte[0x71] &amp;= 0xFE</c> over the twelve records).
+    /// </summary>
+    internal void ClearArmedLobes()
+    {
+        foreach (var st in _lobes) st.Flags &= 0xFE;
+    }
+
+    /// <summary>
+    /// gSpawnLobeArc.c:63-70 and :84-91: the lobe tip in world units. The direction is scaled by the
+    /// field radius as <c>((dir &gt;&gt; 4) * scale) &gt;&gt; 8</c>, transformed by the dome matrix
+    /// (func_80010820 loads it with a zero translation, func_8001006C batch-transforms: VX0 keeps
+    /// bits 4..19 of the word, VY0/VZ0 are the words shifted right by four, the result is
+    /// <c>(IR1 &lt;&lt; 4, -IR2 &lt;&lt; 4, IR3 &lt;&lt; 4)</c>) and added to the centre.
+    /// </summary>
+    private static (int X, int Y, int Z) Tip(int dirX, int dirY, int dirZ, int radius, int[] basis,
+        int centreX, int centreY, int centreZ)
+    {
+        unchecked
+        {
+            int vx = (dirX >> 4) * radius >> 8;
+            int vy = (dirY >> 4) * radius >> 8;
+            int vz = (dirZ >> 4) * radius >> 8;
+            var rotation = Gte.Load(new Gte.Mat(basis, 0, 0, 0));
+            var (x, y, z, _) = Gte.Mvmva(rotation, (short)((vx >> 4) & 0xFFFF), (short)(vy >> 4),
+                (short)(vz >> 4));
+            return (centreX + (x << 4), centreY + (y << 4), centreZ + (z << 4));
+        }
+    }
+
+    /// <summary>
+    /// gSpawnLobeArc.c:68-81: the angle wrapped into <c>[-limit, limit)</c> by the original's two
+    /// branches (<c>t = limit - value; if (t &lt; 0) value = t + limit; else { t = value + limit;
+    /// if (t &lt; 0) value = -limit - t; }</c>) with its s16 stores.
+    /// </summary>
+    private static short WrapAngle(short value, short limit)
+    {
+        unchecked
+        {
+            short t = (short)(limit - value);
+            if (t < 0) return (short)(t + limit);
+            t = (short)(value + limit);
+            return t < 0 ? (short)(-limit - t) : value;
+        }
+    }
+
+    /// <summary>
+    /// One 0x1C-byte lobe of the block: the direction triple (+0x58..+0x60, gResetMotionState's
+    /// x/y/scale), the two angle pairs (+0x64 and +0x68), the next step time (+0x6C), the slot index
+    /// (+0x70) and the flags byte (+0x71, bit 0 armed).
+    /// </summary>
+    internal sealed class Lobe
+    {
+        internal int DirX;          // +0x58
+        internal int DirY;          // +0x5C
+        internal int DirZ = 0x10000; // +0x60, gResetMotionState's scale
+        internal readonly short[] A = new short[2];   // +0x64/+0x66
+        internal readonly short[] B = new short[2];   // +0x68/+0x6A
+        internal int Time;          // +0x6C
+        internal sbyte Index = 1;   // +0x70, gResetMotionState's enabled byte
+        internal byte Flags;        // +0x71
     }
 }
 
@@ -476,7 +730,10 @@ public sealed record DomePatchMesh(
     }
 }
 
-/// <summary>Live kind-0x5C state initialized by gSpawnDomeMeshEffect and stepped by gTickEffectNodes.</summary>
+/// <summary>
+/// Live kind-0x5C state initialized by gSpawnDomeMeshEffect and stepped by gTickEffectNodes
+/// (<c>func_8006D770</c>, the second list pass of gRunSceneListPasses over <c>D_800A1070[2]</c>).
+/// </summary>
 internal sealed class DomeMuzzleEffect
 {
     private readonly byte[] _colours;
@@ -485,11 +742,16 @@ internal sealed class DomeMuzzleEffect
     private short _growth, _damping, _yaw, _pitch;
     private readonly short _yawRate, _pitchRate;
     private int _animationFrame, _animationTimer = 20;
+    // +0x9A: the width the last func_8006D520 call saw (gDrawGroundMarker.c:137).
+    private short _previousWidth;
 
-    internal DomeMuzzleEffect(SpawnTableRecord record, DomePatchMesh? mesh, int x, int y, int z)
+    internal DomeMuzzleEffect(SpawnTableRecord record, DomePatchMesh? mesh, int x, int y, int z,
+        short? nodeWidth = null)
     {
         Mesh = mesh;
         (X, Y, Z) = (x, y, z);
+        Row = record.Row;
+        Column = record.Column;
         var p = record.Payload;
         short S16(int offset) => BinaryPrimitives.ReadInt16LittleEndian(p.AsSpan(offset));
         _growth = S16(0x34);
@@ -504,10 +766,16 @@ internal sealed class DomeMuzzleEffect
         // gInitDomeEffectFadeRate.c:55-74; +0x48 is not a countdown.
         _fade = rawFade < 0x10 ? (short)0 :
             (short)(((0x80000000u / (uint)(rawFade * 80 * 30) >> 4) * _colours.Max()) >> 4);
-        Size = S16(0x4C);
+        // gSpawnObjectFromTable.c:380 overwrites object->unk12 with gBuildNodePlacement's *o16
+        // before message 0 runs; direct unit/golden callers without a placement pass keep +0x4C.
+        Size = nodeWidth ?? S16(0x4C);
         _yawRate = S16(0x4E);
         _pitchRate = S16(0x50);
         Flags = (ushort)S16(0x52);
+        Strength = BinaryPrimitives.ReadUInt16LittleEndian(p.AsSpan(0x2E));
+        // gHandleDomeMeshEffect.c:73: the object's +0x9A copies the built width at initialization,
+        // so the terminal marker call of gTickEffectNodes.c:146 needs a width change first.
+        _previousWidth = Size;
     }
 
     internal int X { get; }
@@ -515,9 +783,32 @@ internal sealed class DomeMuzzleEffect
     internal int Z { get; }
     internal DomePatchMesh? Mesh { get; }
     internal int Flags { get; }
+
+    /// <summary>Spawn-table bank of the source record, the row the installed cell word is read from.</summary>
+    internal int Row { get; }
+
+    /// <summary>Spawn-table column of the source record.</summary>
+    internal byte Column { get; }
+
+    /// <summary>
+    /// The node's <c>+0x2E</c> strength word, i.e. <c>node-&gt;sub-&gt;field2e</c> of
+    /// gTickEffectNodes.c:116, :144 and :146. The spawn stores the source record at the node's
+    /// <c>+0x20</c> (gSpawnObjectFromTable.c:347, <c>object-&gt;source20 = source</c>), so the word is
+    /// the live installed record halfword that gWriteCellEventValue writes
+    /// (gWriteCellEventValue.c:58-60); the level refreshes it from the installed cell every frame.
+    /// </summary>
+    internal int Strength { get; set; }
     internal int Sectors { get; }
     internal short Thickness { get; }
     internal short Size { get; private set; }
+
+    /// <summary>
+    /// <c>+0x9A</c>: the width the last func_8006D520 call left, initialized to the width at the
+    /// handler's message 0 (gHandleDomeMeshEffect.c:73). gDrawGroundMarker reads it as the flat
+    /// branch's inner dead zone (<c>+0x9A &lt;&lt; 4</c>, gDrawGroundMarker.c:133) and
+    /// gTickEffectNodes.c:146 compares the live width against it.
+    /// </summary>
+    internal short PreviousWidth => _previousWidth;
     internal Gte.Mat? Rotation { get; private set; }
     internal int TextureU => _animationFrame * 0x20;
     internal uint InnerColour => (uint)(_colours[0] | (_colours[1] << 8) | (_colours[2] << 16));
@@ -525,17 +816,34 @@ internal sealed class DomeMuzzleEffect
 
     // gTickEffectNodes.c:106-148. Equality with the fade amount reaches zero without
     // setting the underflow mask; the next positive fade step sets the retirement bit.
-    internal bool Advance(int dt)
+    /// <summary>
+    /// One tick of gTickEffectNodes (<c>func_8006D770</c>, gTickEffectNodes.c:102-149).
+    /// </summary>
+    /// <param name="dt">Frame delta in 1/256 units.</param>
+    /// <param name="sceneFrameCounter"><c>D_8009FA50</c>, read by the fourth-frame arm of :144.</param>
+    /// <param name="drawGroundMarker">func_8006D520 (<c>gDrawGroundMarker.c:88-138</c>), called by
+    /// :116 while the colour drain retires the node, by :144 every fourth frame and by :146 once more
+    /// when the width reaches the record's limit. It applies the node's contact field, so it needs
+    /// the level's entity world.</param>
+    internal bool Advance(int dt, int sceneFrameCounter, Action<DomeMuzzleEffect> drawGroundMarker)
     {
-        bool fadedOut = false;
+        ArgumentNullException.ThrowIfNull(drawGroundMarker);
+        bool retired = false;
         if ((Flags & 1) == 0 && _fade != 0)
         {
             int amount = (_fade * dt) >> 8;
-            fadedOut = true;
+            bool drained = true;
             for (int i = 0; i < _colours.Length; i++)
             {
-                fadedOut &= _colours[i] < amount;
+                drained &= _colours[i] < amount;
                 _colours[i] = (byte)Math.Max(0, _colours[i] - amount);
+            }
+            if (drained)
+            {
+                // :115-118: the mask of all six colour bytes retires the node, and the sub-block's
+                // +0x2E gate decides whether the last field is applied first.
+                if (Strength != 0) ApplyGroundMarker(drawGroundMarker);
+                retired = true;
             }
         }
         _animationTimer = (short)(_animationTimer - dt);
@@ -561,7 +869,26 @@ internal sealed class DomeMuzzleEffect
                 _damping = 0;
             }
         }
-        return !fadedOut && Size < _limit;
+        // :144: the trail. gSceneFrameCounter is D_8009FA50, the round counter of
+        // gRunGameFrameLoop.c:51.
+        if (Strength != 0 && (sceneFrameCounter & 3) == 3) ApplyGroundMarker(drawGroundMarker);
+        // :145-148: the terminal marker, only when the width moved since the previous marker call.
+        if (Size >= _limit)
+        {
+            if (Strength != 0 && _previousWidth != Size) ApplyGroundMarker(drawGroundMarker);
+            retired = true;
+        }
+        return !retired;
+    }
+
+    /// <summary>
+    /// The <c>e-&gt;unk9A = e-&gt;unk12</c> store that closes func_8006D520
+    /// (<c>gDrawGroundMarker.c:137</c>): the width the terminal call of :146 compares against.
+    /// </summary>
+    private void ApplyGroundMarker(Action<DomeMuzzleEffect> drawGroundMarker)
+    {
+        drawGroundMarker(this);
+        _previousWidth = Size;
     }
 
     // D_8009B214: swap X/Z in bit 2; negate X/Z in bits 0/1.

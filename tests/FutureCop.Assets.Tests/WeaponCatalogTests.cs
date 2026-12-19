@@ -57,13 +57,16 @@ public class WeaponCatalogTests
         Assert.Equal(59, shot.ModelId);
         Assert.Equal(0x11, shot.ObjWord00);
         Assert.Equal(0x20, shot.DamageWord);
-        Assert.Equal(8192, shot.SpeedWord);
-        Assert.Equal(122, shot.AltSpeed);
+        // gRegistryLoad.c:85-86 runs gScaleDefinitionSubrecordFields (gScaleDefinitionSubrecordFields.c:33-36)
+        // on the copied half, so the cached words are 8192 / 300 = 27 and (122 << 8) / 300 = 104; the
+        // arc word is not rescaled at load.
+        Assert.Equal(27, shot.SpeedWord);
+        Assert.Equal(104, shot.AltSpeed);
         Assert.Equal(8192, shot.ArcWord);
         Assert.Equal(45, shot.SoundId);
         Assert.Equal(0x4E, shot.SecondaryColumn);
         Assert.Equal(8192 << 4, shot.Range);        // arc << 4, already a multiple of 256
-        Assert.Equal(8192 << 1, shot.StepWord);     // alternate selector
+        Assert.Equal(27 << 1, shot.StepWord);       // alternate selector, scaled def + 0x12
         Assert.Equal("Cobj", shot.Resources[0].Type);
         Assert.Equal(59, shot.Resources[0].Id);
     }
@@ -109,15 +112,18 @@ public class WeaponCatalogTests
         }
 
         // M1A1 ships definition 0x4D (model 59, speed 8192, both triggers) and 0x4F (model 60, 10240).
+        // The file speed words reach the port as the registry copy of func_8006A918, i.e. divided by
+        // 300 by gScaleDefinitionSubrecordFields (gScaleDefinitionSubrecordFields.c:33 via
+        // gRegistryLoad.c:85-86): 8192 / 300 = 27 and 10240 / 300 = 34.
         var first = shots.Single(s => s.SectionId == 0x4D && s.Half == 0);
         Assert.Equal(59, first.ModelId);
-        Assert.Equal(8192, first.SpeedWord);
+        Assert.Equal(27, first.SpeedWord);
         Assert.Equal(0x03, first.Action);
         var second = shots.Single(s => s.SectionId == 0x4D && s.Half == 1);
         Assert.Equal(0x12, second.Action);
         var fast = shots.Single(s => s.SectionId == 0x4F && s.Half == 0);
         Assert.Equal(60, fast.ModelId);
-        Assert.Equal(10240, fast.SpeedWord);
+        Assert.Equal(34, fast.SpeedWord);
         Assert.Equal(0x02, fast.Action);
     }
 }

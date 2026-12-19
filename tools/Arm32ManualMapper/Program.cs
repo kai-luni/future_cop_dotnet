@@ -1860,6 +1860,41 @@ namespace Arm32ManualMapper
             return 1;
         }
 
+        /// <summary>
+        /// Reads runtimeOptions.configProperties of the app's runtimeconfig.json next to the dll.
+        /// Booleans become "true"/"false" like dotnet's host passes them; a missing or unreadable
+        /// file yields no properties.
+        /// </summary>
+        internal static List<(string Name, string Value)> ReadRuntimeConfigProperties(string appDllPath)
+        {
+            var result = new List<(string, string)>();
+            string path = Path.ChangeExtension(appDllPath, ".runtimeconfig.json");
+            if (!File.Exists(path)) return result;
+            try
+            {
+                using var doc = System.Text.Json.JsonDocument.Parse(File.ReadAllText(path));
+                if (!doc.RootElement.TryGetProperty("runtimeOptions", out var options)
+                    || !options.TryGetProperty("configProperties", out var properties))
+                    return result;
+                foreach (var property in properties.EnumerateObject())
+                {
+                    string value = property.Value.ValueKind switch
+                    {
+                        System.Text.Json.JsonValueKind.True => "true",
+                        System.Text.Json.JsonValueKind.False => "false",
+                        System.Text.Json.JsonValueKind.String => property.Value.GetString() ?? "",
+                        _ => property.Value.GetRawText(),
+                    };
+                    result.Add((property.Name, value));
+                }
+            }
+            catch (Exception ex)
+            {
+                Console.Error.WriteLine($"[Loader] runtimeconfig ignored ({path}): {ex.Message}");
+            }
+            return result;
+        }
+
         private static void RunSystemNativePoC(Arm32ElfLoader loader, string dotnet8Dir)
         {
             string libPath = Path.Combine(dotnet8Dir, "libSystem.Native.so");
@@ -1990,18 +2025,30 @@ namespace Arm32ManualMapper
                 }
             }
 
-            string[] keys =
+            var keyList = new List<string>
             {
                 "TRUSTED_PLATFORM_ASSEMBLIES",
                 "APP_PATHS",
                 "NATIVE_DLL_SEARCH_DIRECTORIES"
             };
-            string[] values =
+            var valueList = new List<string>
             {
                 tpaBuilder.ToString(),
                 $"{appDir}:{dotnet8Dir}",
                 $"{dotnet8Dir}:{appDir}"
             };
+            // dotnet's own host turns runtimeconfig.json configProperties into runtime properties
+            // (for example System.Runtime.TieredCompilation); this host must do the same or the
+            // app's runtime settings are silently ignored.
+            foreach (var (name, value) in ReadRuntimeConfigProperties(appDllPath))
+            {
+                if (keyList.Contains(name)) continue;
+                keyList.Add(name);
+                valueList.Add(value);
+                Console.WriteLine($"[Loader] runtime property {name}={value}");
+            }
+            string[] keys = keyList.ToArray();
+            string[] values = valueList.ToArray();
 
             IntPtr* keyPtrs = stackalloc IntPtr[keys.Length];
             IntPtr* valPtrs = stackalloc IntPtr[values.Length];

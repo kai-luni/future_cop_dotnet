@@ -37,7 +37,7 @@ public class LeadDirectionSolverTests
         var world = new EnemyWorld(0, 10)
         {
             TransformPartVertex = (_, _) => (4000, -300, 21),
-            OnTraceMapRay = (_, _) => 0,
+            OnTraceMapRay = (_, _, _) => 0,
             OnSpawnDirectShot = _ => 1,
             OnPlaySound = (_, _, _, _) => { },
         };

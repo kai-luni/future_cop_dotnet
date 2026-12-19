@@ -194,9 +194,10 @@ public sealed class SkyCaptainSystem
     /// In the prologue (<c>main.s:92741</c>), <c>$s1</c> is loaded with the target entity pointer
     /// <c>a0-&gt;unk18</c> (a PS1 RAM address in <c>0x80000000..0x801FFFFF</c>, i.e. negative signed
     /// 32-bit, matching <c>func_800549F0</c>), so <c>callerS1 = unchecked((int)0x80000000)</c> is
-    /// passed. <see cref="EnemyWorld.OnTraceMapRay"/> receives <c>(actor, target)</c> rather than
-    /// the transformed muzzle <c>pos</c>, so <c>actor.Vec5C</c> is used as the ray origin until
-    /// muzzle transform (<c>func_80017668</c>) is wired.
+    /// passed. <see cref="EnemyWorld.OnTraceMapRay"/> receives <c>(actor, target, from)</c> where
+    /// <c>from</c> is the muzzle <c>pos</c> transformed by <c>func_80017668</c> at
+    /// <c>8005F6E8.c:191</c>, the point the C hands to both traces, so the ray starts at the
+    /// barrel end rather than at the actor's <c>Vec5C</c>.
     /// </item>
     /// </list>
     /// </remarks>
@@ -213,10 +214,10 @@ public sealed class SkyCaptainSystem
                 new Vec3(target.Vec5CX, target.Vec5CY, target.Vec5CZ),
                 floors: false,
                 callerS1: 0).Result == 0;
-        AttackEnv.OnTraceMapRay = (actor, target) =>
+        AttackEnv.OnTraceMapRay = (actor, target, from) =>
             MechCollision.Ray(
                 map,
-                new Vec3(actor.Vec5CX, actor.Vec5CY, actor.Vec5CZ),
+                new Vec3(from.X, from.Y, from.Z),
                 new Vec3(target.Vec5CX, target.Vec5CY, target.Vec5CZ),
                 floors: true,
                 callerS1: unchecked((int)0x80000000)).Result;
@@ -468,6 +469,20 @@ public sealed class SkyCaptainSystem
             uint hi = (uint)((o.F112 - o.F114) << 3), lo = (uint)((o.F114 - o.F110) << 3);
             o.F118 = hi == 0 ? 0 : (int)(0x80000000u / hi);
             o.F11C = lo == 0 ? 0 : (int)(0x80000000u / lo);
+
+            // gInitHoverEnemy.c:279-281: the +0x120 track is installed only when the model instance
+            // carries a clip table (obj->unk28->unk10 != 0). gSetAnimClipTable (func_80044988) stores
+            // clips at data+4, count at data[0], selects clip 0 forwards and clears elapsed/flags; it
+            // draws no func_80019668 value, so the four spawn draws keep their stream position.
+            // obj+0x12C is the track's own frame word (+0x120 + 0x0C), the argument the tick hands to
+            // gSetModelFrame (800324E0.c:162-165).
+            if (ModelSource?.Invoke(ModelId) is { } model && model.AnimationClips.Count > 0)
+            {
+                var animation = new UnitAnimation(model.AnimationClips, Random.Next);
+                o.Animation = animation;
+                o.F12C = animation.Frame;
+                o.AnimCounter = 1;                   // model +0x10 non-zero: the message-6 gate
+            }
 
             // func_800331CC (800331CC.c:134-237).
             int w = StrategicDroneInit.ClampDifficulty(Difficulty); // :134-139
@@ -1154,8 +1169,8 @@ public sealed class SkyCaptainTarget : LiveEntity
     /// frame centre <c>o-&gt;f70</c> of the model at +0x28, the store gUpdateHoverEnemy.c:381-384 runs
     /// at the tail of every tick. Every path of the drone update func_8003532C ends in that routine
     /// (gUpdateStrategicDrone.c:233), so the Captain takes the same writer as a CSAC flyer.
-    /// <see cref="LiveEntity.Coord"/> stays at obj+0x50 with the first-frame bounds; the pair test
-    /// and the banded radial walk both read the transformed centre.
+    /// <see cref="LiveEntity.Coord"/> stays at obj+0x50 with the bounds of the committed frame; the
+    /// pair test and the banded radial walk both read the transformed centre.
     /// </summary>
     public override CollisionCoord? PairCoord
     {
@@ -1180,8 +1195,18 @@ public sealed class SkyCaptainTarget : LiveEntity
         _system.Drone is { } d ? (d.Body.Pos[0], d.Body.Pos[2]) : (0, 0);
 
     /// <summary>
-    /// obj+0x28 coordinate: position +0x50 with the radius, height and width of the model's first
-    /// frame (func_80013AF0 reads them from the 3DBB record, see <see cref="CollisionCoord"/>).
+    /// The drone body behind this block, for a reader that needs its <c>+0x78</c>/<c>+0x84</c>
+    /// pair: the action-2 aim marches along the locked target's own direction and speed
+    /// (gWeaponFireDispatch.c:198-205), and for the Captain those are the hover body words
+    /// gUpdateHoverEnemy.c:346-356 advance and gInitHoverEnemy.c:233 stored.
+    /// </summary>
+    internal HoverEnemy? DroneBody => _system.Drone?.Body;
+
+    /// <summary>
+    /// obj+0x28 coordinate: position +0x50 with the radius, height and width of the instance's
+    /// committed 3DBB record. func_80013AF0 initialises them from frame 0 and gSetModelFrame.c:70-76
+    /// replaces all three on every frame change, which the flyer tick runs right after the track
+    /// advance (800324E0.c:162-165) - so the record is the one of obj+0x12C, not frame 0.
     /// </summary>
     internal void RefreshCoord()
     {
@@ -1189,8 +1214,9 @@ public sealed class SkyCaptainTarget : LiveEntity
         if (_system.Drone is not { Body.FA: not 5 } d) { Coord = null; return; }
         var bounds = _system.ModelSource?.Invoke(_system.ModelId)?.FrameBounds;
         var o = d.Body;
+        int record = (uint)o.F12C < (uint)(bounds?.Count ?? 0) ? o.F12C : 0;
         Coord = bounds is { Count: > 0 }
-            ? CollisionCoord.FromFrameBounds(o.Pos[0], o.Pos[1], o.Pos[2], bounds)
+            ? CollisionCoord.FromFrameBounds(o.Pos[0], o.Pos[1], o.Pos[2], bounds, record)
             : new CollisionCoord(o.Pos[0], o.Pos[1], o.Pos[2], 0, 0, 0);
     }
 

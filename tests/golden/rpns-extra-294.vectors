@@ -1,0 +1,14 @@
+# Per-todo synthetic corpora for func_80069D68 (gInterpretEntityScript). run.sh replays this file
+# after the shared CONFT.MIS purchase corpus and after the earlier tests/golden/rpns-extra-*.vectors.
+# These rows are hand-written bytecode probes, not disc data: the constants below are synthetic and
+# no claim is made that they occur in CONFT.MIS or any other shipped script.
+#
+# Format (same stdin format as rpns-purchase.vectors):
+# name script_hex s25 s26 s27 s28 s29 s30 varIdx varVal s3 -> ret s25 s26 s27 s28 s29 s30 varVal sfx spwCnt spwId spwCmd spwArg2 evtId
+
+# Todo 294: op 1 reads an unsigned byte and pushes its 32-bit bitwise complement (`01 80 00` -> ~128 = -129,
+# `01 ff 00` -> ~255 = -256) (gInterpretEntityScript.c:198-201). Sign-extending the byte before complementing
+# would yield 127 and 0 instead; neither row touches any variable, session slot, countdown, pointer bank or
+# engine callback.
+not_operator_294_op1_0x80    018000 0 0 0 0 0 0 0 0 0 -> -129 0 0 0 0 0 0 0 0 0 -1 -1 -1 -1
+not_operator_294_op1_0xff    01ff00 0 0 0 0 0 0 0 0 0 -> -256 0 0 0 0 0 0 0 0 0 -1 -1 -1 -1

@@ -7,44 +7,57 @@ every later consumer once a scenario reaches it.
 
 ## Evidence
 
-- Ribbon beams: `gBuildRibbonBeamStrip.c:354-356` draws three primary values per interior strip point.
-  The port draws one seed (`LevelWeapons.cs:1114`, `beam.WobbleSeed`) and replays the strip from a
-  private `RetailRandom` (`LevelWeapons.cs:1363`).
-- Scene nodes: `gSpawnSceneNode.c:301-323` draws for negative type-0x60 angles. The port does not model
-  that branch (`MapObjectRegistry.cs:641` remarks). HK reaches it with 44 of its 151 records.
+- Ribbon beams: `gBuildRibbonBeamStrip.c:354-356` draws three primary values per interior strip point,
+  inside the shot's own `gBeamPartUpdate` call (`gBeamPartUpdate.c:389-402`). That call runs once per
+  firing cycle, not per frame: `gWeaponSlotUpdate.c:178` returns while the `+0x78` reload timer is
+  positive, and `gUpdatePlayerTargetLock.c:56-72` is what ticks that timer down. The port drew one seed
+  per fired beam (`LevelWeapons.cs:1114`, `beam.WobbleSeed`, an invented draw for every action) and
+  replayed the strip on every frame of the beam from a private `RetailRandom` (`LevelWeapons.cs:1363`).
+- Scene nodes: `gSpawnSceneNode.c:301-323` draws for negative type-0x60 angles, once per spawned node, in
+  the order first angle (`+0x14`), third angle (`+0x18`), second angle (`+0x16`, skipped to 0 on the
+  positional-sound form). HK reaches it with 44 of its 151 records, all of them on `+0x14 < 0`
+  (`DeferredScenePropTests.HkHasFortyFourNegativeYawsAndFiftyNonUniformQ6ScaleRecords`). The port kept the
+  record value (`MapObjectRegistry.cs`, `SceneProp.Basis` remarks).
 - Storage split: `LevelScene.BroadcastMessage6` walks the `EntityWorld` half before the whole
   `LiveObjectRegistry`, not interleaved in `D_8009FA40` chain order (labelled deviation in the code). No
-  probed `EntityWorld` member draws during message 6.
+  probed `EntityWorld` member draws during message 6: `PlayerUnit.cs:264` returns 0 (the viewer ticks the
+  players), `Type35MarkerEntity.cs:191-200` only sets the target and steps commands, and
+  `CaptureObjective.cs:110` plus the base handler (`EntityLifecycle.cs:236`) return 0. The two message-6
+  consumers that do step state - the Csac wrapper (`CsacUnitSpawner.cs:421-431`) and the type-37 Sky
+  Captain - live in the registry half, whose order the split does not change.
 - Load placement: in JOKE and SLIM the type-10 lift 249 follows the selected Captain record in the
   archive, but `PlaceMissionObjects` registers it before the Captain's chain ordinal is taken, so it
-  ticks before the Captain. The lift draws nothing and reads no Captain state.
+  ticks before the Captain. The lift draws nothing (`Elevator.cs` has no `Random` call at all) and reads
+  no Captain state: message 6 is `TickCore(arg2, null, null, ReadRider)` (`Elevator.cs:181-183`), whose
+  only external binding is the player rider.
 - Seed: retail seeds from `gGlobalTick` (`gInitializeMissionModule.c:180,193`); the port keeps `0x457`.
 - Legacy drivers: `LevelScene.AdvanceWalker` + `AdvanceSkyCaptain` run the spawners before the map-zone
   and timer phases and step the player outside `:183`. 37 test files still call them; their draws are not
-  in retail order (the per-draw probe of todo 246 classifies them as legacy).
+  in retail order (the per-draw probe of todo 246 classifies them as legacy). No test value depends on
+  the strip or scene-node draws of that path: the suite is green with both moves in place.
 - Turret trajectory: `TurretSkyCaptainDamageTests` pins the coarse-gate-only frame 99 and the first
-  contact at 100 on the shared-stream trajectory. The todo-183 QEMU case covered the earlier
-  trajectory (175/176); the new frames come from the ported pair code and were not re-run in QEMU.
-- Split-frame player order: `LevelScene.StepSecondPlayer` (`LevelScene.cs:3007-3008`) runs P2's
-  locomotion (`MechPlayer.Update`, `LevelScene.cs:3169`) before P1's weapon input
-  (`_weapons?.Advance`, `LevelScene.cs:3089`) and P1's chase-camera update and shake draws
-  (`ChaseCamera.Step`, `LevelScene.cs:3109`; `ShakeJitter` draws two func_80019668 values,
-  `ChaseCameraState.cs:615-623`). P2's func_80044B34 animation draws take `MechWorld.Random`, which is
-  the level's primary stream (`LevelScene.cs:2516-2519`; `MechAnimation.cs:42,79,85`), and both chase
-  cameras draw from that stream too (`LevelScene.cs:3531-3532`). Retail runs P1's whole func_800588D4
-  before P2's update: the message-6 broadcast (`gRunSoloSessionFrame.c:180`, `gRunSessionFrame.c:228`)
-  walks the active entity table D_800A8F90 in order (`gBroadcastEntityMessage.c:47-53`), the player
-  handler dispatches message 6 to gUpdatePlayerEntity (`gHandlePlayerEntityMsg.c:94-95`), and
-  func_800588D4 runs gWeaponSlotInput (`gUpdatePlayerEntity.c:290`) and gUpdateChaseCamera (`:292`)
-  before the next entity starts.
-- Frame phase order: the port runs the player update at the `:183` equivalent — `RunEntityWorldTick`
-  called from `AdvanceFrame` (`LevelScene.cs:1474`, the shared path of `AdvanceSoloFrame` and
-  `AdvanceSplitFrame`) — after the map-zone triggers (`LevelScene.cs:1467`) and the deferred entity
-  updates (`LevelScene.cs:1471`); `BroadcastMessage6` (`LevelScene.cs:1465`, body `:1733-1743`) walks
-  only the EntityWorld and the registry, not the player. Retail runs the player inside the `:180`
-  message-6 broadcast, before both: `gRunSoloSessionFrame.c:180-183` and `gRunSessionFrame.c:228-231`
-  order broadcast, map-zone, deferred, world tick. The port's note (`LevelScene.cs:1455-1456`) records
-  `:183` after `:180`, so message 6's army handlers see the previous frame's player positions.
+  contact at 100 on the shared-stream trajectory. The todo-183 QEMU case covered the earlier trajectory
+  (175/176); the new frames came from the ported pair code and had not been re-run in QEMU when this
+  todo was written (re-run result in `## Implementation`).
+- Split-frame player order: `LevelScene.StepSecondPlayer` (`LevelScene.cs:3748`, called at `:3563`)
+  runs P2's locomotion (`MechPlayer.Update`, `:3770`) before P1's weapon input (`_weapons?.Advance`,
+  `:3654`) and P1's chase-camera update and shake draws (`ChaseCamera.Step`, `:3701`; `ShakeJitter`
+  draws two func_80019668 values, `ChaseCameraState.cs:682-690`, called at `:445`). Retail runs P1's
+  whole func_800588D4 before P2's update: the message-6 broadcast (`gRunSoloSessionFrame.c:180`,
+  `gRunSessionFrame.c:228`) walks the active entity table D_800A8F90 in order
+  (`gBroadcastEntityMessage.c:47-53`), the player handler dispatches message 6 to gUpdatePlayerEntity
+  (`gHandlePlayerEntityMsg.c:94-95`), and func_800588D4 runs gWeaponSlotInput
+  (`gUpdatePlayerEntity.c:290`) and gUpdateChaseCamera (`:292`) before the next entity starts. The
+  order only shifts the shared sequence when P2's locomotion draws, which needs a clip with the
+  0x40/0x20 flag bits (`MechAnimation.cs:79,85`).
+- Frame phase order: the port runs the player update at the `:183` equivalent - `RunEntityWorldTick`
+  called from `AdvanceFrame` (`LevelScene.cs:1717`, call at `:1774`) - after the message-6 broadcast
+  (`:1761`), the map-zone triggers (`:1763`) and the deferred entity updates (`:1771`);
+  `BroadcastMessage6` (body `:2079-2089`) walks only the EntityWorld and the registry, not the
+  player. Retail runs the player inside the `:180` message-6 broadcast, before both:
+  `gRunSoloSessionFrame.c:180-183` and `gRunSessionFrame.c:228-231` order broadcast, map-zone,
+  deferred, world tick. The port's note (`LevelScene.cs:1751-1752`) records `:183` after `:180`, so
+  message 6's army handlers see the previous frame's player positions.
 
 ## Task
 
@@ -66,14 +79,96 @@ when P2's locomotion actually draws.
 - Full retail suite green; every changed golden attributed with the per-draw probe and a separate-stream
   mutation, as in todo 246.
 
+## Status
+
+Settled at base `736bd3c1f3f0ac1b48f9fce0d3e62c9c0f9ef6dc` (`task/1220-260`), with the todo-279 tracer
+delivery, todo 96 and todos 275/276 already in the base. All four original acceptance bullets stay met
+from `task/1216-260`; this round settles the residual `## Open` bullets with evidence taken at this head
+and closes one of them with code: the chain-arc hit callback (`gSpawnChainBeamArcs.c:200-205`), which the
+port now sends at the shot, in C order, for every accepted arc candidate.
+
+Nothing in the todo is a stream-draw residual any more: the strip, the negative type-0x60 angles, the
+0x0C tracer flags word and the chain arcs all draw once per firing cycle from the level's primary
+stream. What stays open is the seed source (`gGlobalTick`, playtest-visible only), the legacy
+`AdvanceWalker`/`AdvanceSkyCaptain` driver pair (41 test files at this head), the per-frame geometry
+rebuild of the todo-84 model, and the two documented deviations with no shipped difference (lift-249
+order, message-6 storage split).
+
+## Implementation
+
+- This round, `src/FutureCop.View/LevelWeapons.cs` + `src/FutureCop.View/BeamGeometry.cs`: the arc hit
+  callback of `gSpawnChainBeamArcs.c:200-205`. `FindArcTargets` now returns the accepted candidates
+  themselves; `FireBeam` builds each arc's ribbon and then sends message 0x0E to that candidate, before
+  the next arc is built (`BeamGeometry.Arcs` gained the `arcCreated` index callback for exactly that
+  interleaving). `DeliverArcHit` mirrors the original's hit record: `call.unk00 = ctx->unk14` (:201,
+  `BeamSourceWord`), `call.unk04 = *arg3` (:203, the u16 at `s3 + 0x0C` = `def + 0x0C` = `ObjWord00`,
+  the same word the direct callback of :383-385 sends), `call.unk06 = 8` (:202) and `call.ctx = ctx`
+  (:204, the attacker slot). The receiver is the port's existing base handler
+  `EntityLifecycle.ApplyBaseDamage` (8002AA1C.c:91-134, message 14), reached through the same
+  `HandleMessage` the dome contact already uses (`UpdateDomeContact`, `DirectHit(..., 8, ...)`).
+  - Regression: `BeamRibbonTracerTests.EveryArcCandidateTakesTheChainBeamHitMessageAtTheShot` fires
+    shipped CONFT id 0x03 through `TryFireSlot` with the lock on one `BlastProbe` and one accepted
+    candidate inside the 0x7FFF window: the second half gives the candidate exactly one `DirectHit`
+    (`SourceWord` 0x1234, `Damage` = `def + 0x0C`, `Kind` 8, attacker = `BeamAttacker`) at the shot
+    that built its arc, the first half gives none, and the lock itself (`current`, skipped by
+    :166-168) never gets one.
+  - Mutation: the `arcCreated` argument replaced by `null` (delivery removed) reddens it with
+    `Assert.Single() Failure: The collection was empty`. Both files restored byte-identically
+    (`sha256sum`: `LevelWeapons.cs` `9b06b1b4bf80d50dc07889133820276bfb15ae102c7cf4ff7680348864079ada`,
+    `BeamGeometry.cs` `5579ef0fb01d5b573d4e1567012280cb98d8992d85b6627221bb9610a33b0835` before and
+    after), rebuilt without `--no-build`, `BeamRibbonTracerTests` 13/13 green.
+- Strips census (check test, no behaviour change):
+  `BeamRibbonTracerTests.ShippedRibbonBeamsResolveToSingleStripRecords` walks the 15 CW/PA missions,
+  scans row 1 with the same `EnemySpawnTable.ScanBankRecords` the weapons use and counts 2329 row-1
+  records, 183 of them kind 0x58, 152 of those with `+0x38 > 1`. None of them is reachable from a
+  shipped beam: the 28 `0x0B` halves whose `def + 0x1B` names a kind-0x58 row-1 record all resolve a
+  single-strip record, so `gCreateRibbonBeam.c:186-188`'s one-strip-per-entry loop and the port's one
+  strip per beam/arc cannot differ on shipped data. The raw count of 152 is asserted next to the empty
+  reachable set so the negative cannot pass vacuously.
+- Earlier rounds (unchanged): the ribbon strip at the shot (`FireBeam`, `gBuildRibbonBeamStrip.c:354-356`),
+  the chain-arc set at the shot (`Beam.ChainArcs`), the negative type-0x60 scene-node angles
+  (`MapObjectRegistry.Random`, `gSpawnSceneNode.c:301-323`), the changed CONFT/OVMP goldens with their
+  attribution and the separate-stream mutation, and the QEMU re-run of the todo-183 turret pair case
+  (`obj/todo260-qemu`, `NET_HIT_FRAME 100`, `PRE_HIT_FRAME 99`, `ALL_CASES_PASS`).
+
 ## Open
 
-- The `gGlobalTick` seed is a playtest-visible difference only; keep `0x457` for reproducible tests unless
-  a seed source is ported.
-- No probe yet shows whether a CONFT split scenario draws from the stream during P2's locomotion (the
-  func_80044B34 draws fire only on the clip's 0x40/0x20 flag bits, `MechAnimation.cs:79,85`), so the
-  split-frame order above is unprobed, not a demonstrated golden shift.
-- The frame phase-order residual above (player update at the `:183` equivalent instead of inside the
-  `:180` message-6 broadcast, before the map-zone and deferred phases) predates this package and is
-  unreached by the probed goldens as far as we know; it must be probed before any claim of a golden
-  shift or a fix.
+- Seed source: retail seeds the level PRNG from `gGlobalTick`
+  (`gInitializeMissionModule.c:180,193`); the port keeps `0x457` (`SecondaryPrng.DefaultSeed`,
+  `MechWorld.RetailRandom`'s default). `git grep -c gGlobalTick` at this head: 2 hits in
+  `src/FutureCop.View/LevelScene.cs` (`:465`, `:965`, both comments naming the unported seed) and the
+  4 mentions in this file. The difference is playtest-visible only and the seed stays `0x457` for
+  reproducible tests.
+- Legacy drivers: `LevelScene.AdvanceWalker` + `AdvanceSkyCaptain` still step the spawners before the
+  map-zone and timer phases and the player outside `:183`; `git grep -l "AdvanceWalker\|AdvanceSkyCaptain"
+  -- tests` returns **41** files at this head (37 when the todo was written) and
+  `git grep -c` finds **13** references in `src/FutureCop.View/LevelScene.cs`. Their draw order stays
+  legacy; no test value depends on the ribbon-strip, arc or scene-node draws of that path, so no test
+  was migrated. Retiring the pair is a follow-up of its own size.
+- Per-frame geometry rebuild (todo-84 model): the port still rebuilds a 0x0B beam's ribbon and arc
+  primitives every frame while retail transforms the strip and arc nodes it created at the shot. Only
+  the draws were re-attributed here; the 0x0C tracer no longer draws per frame either (todo 279:
+  `FireBeam` stores `BeamGeometry.Tracer(beam, Random())` and `UpdateBeamFrame` re-emits it -
+  `BeamRibbonTracerTests.A0x0CTracerDrawsItsFlagsOnceAtTheShotAndTheFramesAddNone` pins 1 draw and the
+  same tracer on all `Beam.LifeFrames` frames). The arcs of a locked beam also keep the shot's
+  geometry while retail attaches their nodes to the two objects, so a target that moves mid-beam moves
+  retail's arc and not the port's - a property of the same per-frame rebuild, not of the draws.
+- Lock-damage/arc ordering, re-checked at this head and deliberately not changed: in the C the locked
+  beam's radial contact damage (`gBeamPartUpdate.c:358`) and its direct callback (`:385`) run before
+  the strip (`:389-402`) and the arcs (`:403-405`) of the same call, while the port delivers the lock
+  damage on the next `AdvanceBeams` (`DeliverLockedBeamHit`) and the arc callbacks at the shot. What
+  could make the order observable is a handler that draws from the primary stream or retires a
+  candidate synchronously: the arc receiver `EntityLifecycle.ApplyBaseDamage` returns at :100 for a
+  non-positive amount and its script arm (`gInterpretEntityScript`, :129-131) is the only spawn path,
+  and the measured shot cost of the shipped CONFT id 0x03 (2 scatter angles + 42 strip + 1 arc index +
+  18 arc values = 63, `ALockedSecondHalf0x0BBeamDrawsTheArcsOnceAtTheShotAndNeverAgain`) is unchanged
+  with the arc delivery in place, so no draw happens on that path. Whether a *shipped* candidate dies
+  inside the call (health below the `def + 0x0C` word) cannot be established statically: the port has
+  no per-entity health table for the level's live entities at the shot, so the ordering stays as
+  documented and its observable case stays latent.
+- Frame phase order: the port runs the player update at the `:183` equivalent (`RunEntityWorldTick` from
+  `AdvanceFrame`, `LevelScene.cs:1774`), after the `:180` message-6 broadcast (`:1761`), the map-zone
+  triggers (`:1763`) and the deferred entity updates (`:1771`), while retail runs it inside the `:180`
+  broadcast before all three (`gRunSoloSessionFrame.c:180-183`, `gRunSessionFrame.c:228-231`).
+  Pre-existing and unreached by the probed goldens as far as is known; it must be probed before any
+  claim of a golden shift or a fix.

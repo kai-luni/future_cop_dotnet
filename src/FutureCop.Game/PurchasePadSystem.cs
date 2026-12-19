@@ -123,9 +123,9 @@ public sealed class PurchasePad
     public PurchaseResult? LastFire { get; set; }
 
     /// <summary>
-    /// Replaces the map-zone script and flags word: <c>node-&gt;script</c> (800319D4.c:137) and the
-    /// request's +0x24 word at <c>node-&gt;f18</c>. Type 95 only; the loader of 800319D4.c:137-149 does
-    /// not read them yet, so a scene supplies them from its own authoring.
+    /// Replaces the map-zone script slot <c>node-&gt;script</c> (<c>node-&gt;f18</c>, 800319D4.c:137,
+    /// <c>gLoadMapZone.c:115</c>). Type 95 only; the loader fills it from the record's Cact +0x24
+    /// word, a fixture overwrites it.
     /// </summary>
     public void SetMapZoneScript(int scriptOffset)
     {
@@ -575,6 +575,8 @@ public sealed class PurchasePadSystem
             vmState = new RpnsVmState();
             vmState.InitRetailRandomState(rng); // 80069B58.c:47-54
         }
+        // gInitializeMissionModule clears D_800A8540 even when the caller supplies VM state.
+        Array.Clear(vmState.MissionTable);
 
         // The node timers of 800319D4.c:142 draw from the loaders' shared generator, which is kept on
         // the constructed system so the scene uses the exact same RNG state without replaying draws.
@@ -734,6 +736,12 @@ public sealed class PurchasePadSystem
                 // an empty script that returns at once - the queued offset is rebased by the pool base
                 // before the tag switch (gLoadQueuedAssets.c:145), so node->script is never 0 and the
                 // non-zero test of gTestMapZoneTrigger.c:106 passes.
+                // Retail has no range test at all (gLoadMapZone.c:115 stores obj->f24 as it stands,
+                // gLoadActorChunk.c:145-165 spawns a type-0x0E definition as it stands), so this guard
+                // only covers a corrupt mission in which retail would keep a wild node->script pointer.
+                // The 15 shipped missions never exercise it (todo 158 census): all 836 type-95/14
+                // records have +0x24 inside the pool, and every Cact request carries exactly one tACT
+                // record, so break and continue install the same pads either way.
                 if ((uint)s0 >= (uint)pool.Length)
                     break;
 
@@ -1141,8 +1149,8 @@ public sealed class PurchasePadSystem
     /// Runs the script of a map zone whose box test fired (<c>func_80031C74</c>, 80031C74.c:106-108):
     /// <c>gInterpretEntityScript(node-&gt;script, 0, other-&gt;unk14 &amp; 0x7FFF, 0)</c>. The VM of the C
     /// node list is the same one the pads share, so a node the node list owned needs no separate VM.
-    /// The script slot is the record's Cact slot 0 (see <see cref="ResetMapZoneScript"/>); a slot the
-    /// port marks <see cref="NoScript"/> skips the call.
+    /// The script slot is the record's Cact slot 0, the request's +0x24 word (<c>gLoadMapZone.c:115</c>);
+    /// a slot the port marks <see cref="NoScript"/> skips the call.
     /// </summary>
     public PurchaseResult FireMapZone(PurchasePad pad, ICsacNodeId target)
     {
@@ -1204,18 +1212,6 @@ public sealed class PurchasePadSystem
             }
         }
         return target;
-    }
-
-    /// <summary>
-    /// Points a loaded map zone at another script and flags byte, as the Cact loader would have read
-    /// them (800319D4.c:137-139: <c>node-&gt;script</c> from the request's +0x24, <c>node-&gt;flags</c>
-    /// from tACT +0x1B).
-    /// </summary>
-    public void ResetMapZoneScript(int recordId, int scriptOffset)
-    {
-        var pad = FindPad(recordId) ?? throw new ArgumentException($"no pad {recordId}", nameof(recordId));
-        if (pad.Kind != PurchasePadKind.MapZone) throw new ArgumentException($"{recordId} is no map zone", nameof(recordId));
-        pad.SetMapZoneScript(scriptOffset);
     }
 
     /// <summary>

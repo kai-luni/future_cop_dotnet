@@ -169,9 +169,15 @@ public sealed class Kind15ProximityTests
         Assert.Equal(-555, contact[1].Y - contact[0].Y);      // the contact of :196-203, first frame
         Assert.Equal(61, contact.Count);
 
-        // 0x9C40 below: 1525, outside it - the shot keeps the probe flight.
+        // 0xE000 below: 3136, outside it - the shot keeps the probe flight. The fixture sits at
+        // 0xE000 rather than the 0x9C40 of the raw-word flight: the load-scaled lifetime of
+        // def + 0x18 (1503 ticks, gScaleDefinitionSubrecordFields.c:37) lets the lob fall 10635
+        // units before the ground takes it, and the count of :190-195 is d * d / 0x100000, so a
+        // 0x9C40 fixture (1525 at the launch point) drops under the 1024 threshold once the shot is
+        // 7915 units down. At 0xE000 the closest approach counts 2080 and the whole flight stays the
+        // probe flight.
         var outside = NewScene(out var outsideWeapons, out _);
-        var far = new ProximityTarget(9208, (spawn.X, spawn.Y - 0x9C40, spawn.Z));
+        var far = new ProximityTarget(9208, (spawn.X, spawn.Y - 0xE000, spawn.Z));
         outside.Entities!.Spawn(far);
         Assert.Equal(free, FireAndFly(outside, outsideWeapons, 0x22));
     }
@@ -191,9 +197,13 @@ public sealed class Kind15ProximityTests
 
         var flight = FireAndFly(scene, weapons, 0x24);
         Assert.True(flight.Count <= 400);
-        // Unlike the static lob it leaves the contact point on its first step.
+        // Unlike the static lob it leaves the contact point on its first step. gWeaponFireDispatch.c:242
+        // solves the launch with the registry copy of def + 0x12, 4096 / 300 = 13, so the mover steps
+        // 13 << 4 = 208 position units per tick - 1040 in five ticks along the solved vector, i.e. 768
+        // on the x and 678 on the y axis of this lane. The raw file word 4096 would step 0x10000.
         Assert.NotEqual(flight[0], flight[1]);
-        Assert.True(Math.Abs(flight[1].X - flight[0].X) > 0x10000, "the jitter lob did not move away");
+        Assert.Equal(768, flight[1].X - flight[0].X);
+        Assert.Equal(678, flight[1].Y - flight[0].Y);
         Assert.Empty(target.Hits);
     }
 
@@ -216,8 +226,9 @@ public sealed class Kind15ProximityTests
         AssertUntouched(new ProximityTarget(9204, candidate) { Flags = 1 }, free);
         // :187-189 - an axis delta beyond 0xFFFF.
         AssertUntouched(new ProximityTarget(9205, (spawn.X, spawn.Y - 0x10000, spawn.Z)), free);
-        // :190-195 - inside 0xFFFF but outside the combined radii (dy = 0x9C40 counts 1525).
-        AssertUntouched(new ProximityTarget(9206, (spawn.X, spawn.Y - 0x9C40, spawn.Z)), free);
+        // :190-195 - inside the 0xFFFF delta bound but outside the combined radii (dy = 0xE000
+        // counts 3136, see the boundary test for why the fixture is not the raw-word 0x9C40).
+        AssertUntouched(new ProximityTarget(9206, (spawn.X, spawn.Y - 0xE000, spawn.Z)), free);
 
         void AssertUntouched(ProximityTarget target, List<(int X, int Y, int Z)> expected)
         {

@@ -30,7 +30,11 @@ public readonly record struct CollisionCoord(int X, int Y, int Z, int Radius, in
             var center = model.FrameBounds[frame];
             (cx, cy, cz) = Gte.TransformWorld(Gte.Load(matrix), center[0], center[1], center[2]);
         }
-        return FromFrameBounds(cx, cy, cz, model.FrameBounds) with { PartPose = pose };
+        // The three bound words follow the instance's frame: gSetModelFrame.c:70-76 rewrites radius,
+        // unk44 and unk46 from frames[frame] on every frame change, so a frame past the table keeps
+        // the first record (retail would read outside it).
+        int record = (uint)frame < (uint)model.FrameBounds.Count ? frame : 0;
+        return FromFrameBounds(cx, cy, cz, model.FrameBounds, record) with { PartPose = pose };
     }
 
     /// <summary>
@@ -38,14 +42,18 @@ public readonly record struct CollisionCoord(int X, int Y, int Z, int Radius, in
     /// pointer at model + 0x34 and takes <c>lh +0x14</c> &lt;&lt; 4 as the radius, <c>lhu +0x10</c> as the
     /// height and <c>lhu +0x16</c> as the width (asm func_80013AF0 at 0x80013B08-0x80013B44).
     /// func_800518A8:100-101 reads frame records at that pointer + 8, so those three are the s16
-    /// words 4, 6 and 7 of the first 3DBB record (<c>Model.FrameBounds[0]</c>). A model without a
-    /// record binds with radius, height and width 0, like the null-model branch of func_80013AF0.
+    /// words 4, 6 and 7 of the 3DBB record (<c>Model.FrameBounds[record]</c>); the instance starts on
+    /// record 0 and gSetModelFrame.c:74-76 moves all three to the record of the committed frame. A
+    /// model without a record binds with radius, height and width 0, like the null-model branch of
+    /// func_80013AF0.
     /// </summary>
-    public static CollisionCoord FromFrameBounds(int x, int y, int z, IReadOnlyList<short[]> frameBounds)
+    public static CollisionCoord FromFrameBounds(int x, int y, int z, IReadOnlyList<short[]> frameBounds,
+        int record = 0)
     {
         ArgumentNullException.ThrowIfNull(frameBounds);
-        if (frameBounds.Count == 0 || frameBounds[0].Length < 8) return new CollisionCoord(x, y, z, 0, 0, 0);
-        var b = frameBounds[0];
+        if ((uint)record >= (uint)frameBounds.Count || frameBounds[record].Length < 8)
+            return new CollisionCoord(x, y, z, 0, 0, 0);
+        var b = frameBounds[record];
         return new CollisionCoord(x, y, z, b[6] << 4, (short)(ushort)b[4], (short)(ushort)b[7]);
     }
 }
@@ -635,6 +643,13 @@ public sealed class EntityWorld
     /// <summary>gRefreshEntitySlotSpawns(entity, (+0x19 &gt;&gt; 3) &amp; 0x1E) (func_8003BAE4, 8004CE04.c:61-63).</summary>
     public Action<LiveEntity, int>? OnRefreshSlotSpawns { get; set; }
 
+    /// <summary>
+    /// gSpawnEntitySlotTypes(entity-&gt;unk20, entity, 0, (+0x19 &gt;&gt; 3) &amp; 0x1E, 0) (func_8003B898, mode 0):
+    /// invoked by the class-5 message-4 activation arm (<c>gHandleType5Entity.c:240</c>,
+    /// <c>asm/us/main.s:47490</c>).
+    /// </summary>
+    public Action<LiveEntity, int>? OnActivateSlotTypes { get; set; }
+
     /// <summary>gRecordSpawnedUnitRetirement (func_80061020), run before message 5 for 0x10000000 entities (8004D598.c:51-53).</summary>
     public Action<LiveEntity>? OnSpawnedUnitRetired { get; set; }
 
@@ -681,12 +696,48 @@ public sealed class EntityWorld
         return objective;
     }
 
+    /// <summary>
+    /// Spawns a parent whose message-2 init spawns children, in the order gSpawnQueuedEntity uses
+    /// (<c>8004D444.c:54-60</c>): the parent takes its id first (<c>:57</c> <c>entity-&gt;id =
+    /// ++gEntityIdCounter</c>), <paramref name="spawnChildren"/> runs the handler(2) spawn case
+    /// (<c>:58</c>) so every child it creates takes the next id and is linked in by its own
+    /// gSpawnQueuedEntity, and the parent is appended last (<c>:59</c> gAppendEntityToList). The
+    /// list therefore holds the children before the parent while the ids run parent N, child N+1.
+    /// </summary>
+    public T SpawnBeforeAppend<T>(T entity, Action spawnChildren) where T : LiveEntity
+    {
+        ArgumentNullException.ThrowIfNull(entity);
+        ArgumentNullException.ThrowIfNull(spawnChildren);
+        entity.RuntimeId = ++IdCounter;
+        spawnChildren();
+        _units.Add(entity);
+        return entity;
+    }
+
     /// <summary>gFindUnitById (8004D664.c:36-46): the first entity whose runtime id is <paramref name="id"/>.</summary>
     public LiveEntity? FindUnitById(int id)
     {
         foreach (var entity in _units)
             if (entity.RuntimeId == id) return entity;
         return null;
+    }
+
+    /// <summary>
+    /// gSendMessageByTag (func_8004DE80, <c>gSendMessageByTag.c:40-49</c>): walks D_8009FA40 in list
+    /// order, sends message 12 (<c>entity-&gt;update(0xC, entity, arg, 0)</c>, the field query of
+    /// gEntityBaseHandler case 12) to the first entity whose +0x14 tag equals
+    /// <paramref name="tag"/> and returns its answer. The u16 tag matches only an argument in
+    /// 0..0xFFFF; a list without a match answers 0. Like the C the walk keeps an entry whose runtime
+    /// id is already 0 - only <see cref="SweepRetired"/> unlinks an entity.
+    /// </summary>
+    public int SendMessageByTag(int tag, int arg)
+    {
+        foreach (var entity in _units)
+        {
+            if ((entity.RecordId & 0xFFFF) != tag) continue;                      // :44
+            return entity.HandleMessage(12, this, arg);                           // :45
+        }
+        return 0;                                                                 // :48
     }
 
     /// <summary>

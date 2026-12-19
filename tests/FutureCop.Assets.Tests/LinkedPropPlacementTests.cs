@@ -782,10 +782,23 @@ public class LinkedPropPlacementTests
         Assert.True(expectedFaces > 0);
         Assert.Equal(withProp, scene.CactLinkedPropPrimitives);  // the measurement did not touch the last render
 
+        // gInitObjectFromDef.c:297 and 8004D444.c:59: the type-11 base is its own list member, so
+        // retiring the prop removes only the gun's faces and the base keeps drawing until its own
+        // message 4 (gHandleType11EntityMessages.c:97-98 -> gEntityBaseHandler case 4).
+        var baseEntity = Assert.IsType<LinkedPropBaseEntity>(entity.BaseEntity);
+        int baseFaces = scene.QueueModel(baseModel, baseFrame, 0,
+            scene.PlacedMatrix(basePose.Tx, basePose.Ty, basePose.Tz, view, basePose.W), 0xFF, ref order);
+        Assert.Equal(expectedFaces, baseFaces + scene.QueueModel(gun, gun.Vertices[1], 0,
+            scene.PlacedMatrix(prop.Pose.Tx, prop.Pose.Ty, prop.Pose.Tz, view, prop.Pose.W), 0xFF, ref order));
+
         LiveEntity.Retire(entity, scene.Entities);
         scene.Render(camera);
-        Assert.Equal(withProp - expectedFaces, scene.CactLinkedPropPrimitives);
+        Assert.Equal(withProp - expectedFaces + baseFaces, scene.CactLinkedPropPrimitives);
         Assert.Equal(spawnedUnitsWithProp, scene.SpawnedUnitPrimitives); // the Csac count is untouched
+
+        LiveEntity.Retire(baseEntity, scene.Entities);
+        scene.Render(camera);
+        Assert.Equal(withProp - expectedFaces, scene.CactLinkedPropPrimitives);
     }
 
     /// <summary>
@@ -1904,13 +1917,21 @@ public class LinkedPropPlacementTests
         Assert.Equal(withChild - expectedChildFaces, scene.CactLinkedPropPrimitives);
         Assert.Equal(spawnedWithChild, scene.SpawnedUnitPrimitives);
 
-        int expectedParentAndBaseFaces = scene.QueueModel(baseModel, baseModel.Vertices[1], 0,
-                scene.PlacedMatrix(basePose.Tx, basePose.Ty, basePose.Tz, view, basePose.W), 0xFF, ref order)
-            + scene.QueueModel(parent.Model!, parent.Model!.Vertices[1], 0,
-                scene.PlacedMatrix(parent.X, parent.Y, parent.Z, view, parent.Placement.Pose.W), 0xFF, ref order, parent.ModelUvOffset);
+        int baseFaces = scene.QueueModel(baseModel, baseModel.Vertices[1], 0,
+            scene.PlacedMatrix(basePose.Tx, basePose.Ty, basePose.Tz, view, basePose.W), 0xFF, ref order);
+        int parentFaces = scene.QueueModel(parent.Model!, parent.Model!.Vertices[1], 0,
+            scene.PlacedMatrix(parent.X, parent.Y, parent.Z, view, parent.Placement.Pose.W), 0xFF, ref order, parent.ModelUvOffset);
+        Assert.True(baseFaces > 0);
+        // gInitObjectFromDef.c:297 and 8004D444.c:59: the base is its own list member, so it
+        // survives the parent's retirement and leaves the pass on its own message 4.
+        var baseEntity = Assert.IsType<LinkedPropBaseEntity>(parent.BaseEntity);
         LiveEntity.Retire(parent, scene.Entities);
         scene.Render(camera);
-        Assert.Equal(withChild - expectedChildFaces - expectedParentAndBaseFaces, scene.CactLinkedPropPrimitives);
+        Assert.Equal(withChild - expectedChildFaces - parentFaces, scene.CactLinkedPropPrimitives);
+
+        LiveEntity.Retire(baseEntity, scene.Entities);
+        scene.Render(camera);
+        Assert.Equal(withChild - expectedChildFaces - parentFaces - baseFaces, scene.CactLinkedPropPrimitives);
     }
 
     /// <summary>

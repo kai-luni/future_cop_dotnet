@@ -74,6 +74,31 @@ public static class ScriptRender
     public static Gte.Mat Compose(Gte.Mat local, Gte.Mat parent)
     {
         Span<short> r = stackalloc short[9];
+        ParentRotation(parent, r);
+        int[] lw = local.W;
+        var outW = new int[9];
+        for (int i = 0; i < 3; i++)
+            (outW[i * 3], outW[i * 3 + 1], outW[i * 3 + 2]) = Mvmva(r, lw[i * 3], lw[i * 3 + 1], lw[i * 3 + 2]);
+        var (tx, ty, tz) = Mvmva(r, local.Tx, local.Ty, local.Tz);
+        return new Gte.Mat(outW, tx + parent.Tx, ty + parent.Ty, tz + parent.Tz);
+    }
+
+    /// <summary>
+    /// The translation <see cref="Compose"/> returns for a local translation (tx, ty, tz): it does not
+    /// depend on the local rotation, so a caller placing many points with one rotation composes the
+    /// rotation once and each translation with this - the same words as a full Compose.
+    /// </summary>
+    public static (int Tx, int Ty, int Tz) ComposeTranslation(int tx, int ty, int tz, Gte.Mat parent)
+    {
+        Span<short> r = stackalloc short[9];
+        ParentRotation(parent, r);
+        var (x, y, z) = Mvmva(r, tx, ty, tz);
+        return (x + parent.Tx, y + parent.Ty, z + parent.Tz);
+    }
+
+    // R = F*parent^T as Gte.Load builds it: row 1 negates before the shift, each entry wraps to s16.
+    private static void ParentRotation(Gte.Mat parent, Span<short> r)
+    {
         int[] pw = parent.W;
         for (int i = 0; i < 3; i++)
             for (int j = 0; j < 3; j++)
@@ -81,31 +106,16 @@ public static class ScriptRender
                 int w = pw[j * 3 + i];
                 r[i * 3 + j] = i == 1 ? (short)((-w) >> 4) : (short)(w >> 4);
             }
-        int[] lw = local.W;
-        Span<int> input = stackalloc int[12]
-        {
-            lw[0], lw[1], lw[2], lw[3], lw[4], lw[5], lw[6], lw[7], lw[8], local.Tx, local.Ty, local.Tz,
-        };
-        var outW = new int[9];
-        int tx = 0, ty = 0, tz = 0;
-        for (int i = 0; i < 4; i++)
-        {
-            short x = (short)(input[i * 3] >> 4), y = (short)(input[i * 3 + 1] >> 4), z = (short)(input[i * 3 + 2] >> 4);
-            int c0 = (int)Math.Clamp(((long)r[0] * x + (long)r[1] * y + (long)r[2] * z) >> 12, -32768, 32767) << 4;
-            int c1 = (-(int)Math.Clamp(((long)r[3] * x + (long)r[4] * y + (long)r[5] * z) >> 12, -32768, 32767)) << 4;
-            int c2 = (int)Math.Clamp(((long)r[6] * x + (long)r[7] * y + (long)r[8] * z) >> 12, -32768, 32767) << 4;
-            if (i < 3)
-            {
-                outW[i * 3] = c0;
-                outW[i * 3 + 1] = c1;
-                outW[i * 3 + 2] = c2;
-            }
-            else
-            {
-                tx = c0; ty = c1; tz = c2;
-            }
-        }
-        return new Gte.Mat(outW, tx + parent.Tx, ty + parent.Ty, tz + parent.Tz);
+    }
+
+    // One func_8001006C column: the input vector (>> 4, s16) through R, saturated and back << 4.
+    private static (int, int, int) Mvmva(ReadOnlySpan<short> r, int ix, int iy, int iz)
+    {
+        short x = (short)(ix >> 4), y = (short)(iy >> 4), z = (short)(iz >> 4);
+        int c0 = (int)Math.Clamp(((long)r[0] * x + (long)r[1] * y + (long)r[2] * z) >> 12, -32768, 32767) << 4;
+        int c1 = (-(int)Math.Clamp(((long)r[3] * x + (long)r[4] * y + (long)r[5] * z) >> 12, -32768, 32767)) << 4;
+        int c2 = (int)Math.Clamp(((long)r[6] * x + (long)r[7] * y + (long)r[8] * z) >> 12, -32768, 32767) << 4;
+        return (c0, c1, c2);
     }
 
     /// <summary>

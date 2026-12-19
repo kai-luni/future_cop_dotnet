@@ -302,6 +302,68 @@ public sealed class DeferredScenePropTests
     }
 
     /// <summary>
+    /// The negative-angle branch of <c>gSpawnSceneNode.c:301-323</c> draws from func_80019668: HK
+    /// carries 44 type-0x60 records with <c>+0x14 &lt; 0</c> and none with a negative <c>+0x16</c> or
+    /// <c>+0x18</c>, so one placement takes exactly 44 values in archive order and every one of them
+    /// becomes that node's yaw. With the record value kept instead the count is 0 (RED).
+    /// </summary>
+    [RetailFact]
+    public void HkNegativeYawNodesDrawTheirYawFromThePlacementStream()
+    {
+        var file = new MisFile(HkMission());
+        var records = MissionEntities.Load(file);
+        var stream = new RetailRandom();
+        var draws = new List<uint>();
+        var registry = new MapObjectRegistry
+        {
+            Random = () => { uint value = unchecked((uint)stream.Next()); draws.Add(value); return value; },
+        };
+        registry.InitMissionSpawnState();
+
+        Assert.Equal(151, registry.PlaceDeferredSceneAssets(records));
+        var drawn = registry.SceneProps
+            .Where(p => unchecked((short)p.Record.U16(0x14)) < 0).ToList();
+        Assert.Equal(44, drawn.Count);
+        Assert.Equal(44, draws.Count);
+        for (int i = 0; i < drawn.Count; i++)
+        {
+            Assert.Equal((int)(draws[i] & 0xFFF), drawn[i].Yaw);
+            Assert.NotEqual(unchecked((short)drawn[i].Record.U16(0x14)), drawn[i].Yaw);
+        }
+
+        // The rest of HK keeps its record angles: no other node consumes a draw of this branch.
+        Assert.All(registry.SceneProps, p =>
+        {
+            if (unchecked((short)p.Record.U16(0x14)) >= 0) Assert.Equal(unchecked((short)p.Record.U16(0x14)), p.Yaw);
+            Assert.Equal(unchecked((short)p.Record.U16(0x18)), p.Pitch);
+            Assert.Equal((p.Flags & 0x40) != 0 ? 0 : unchecked((short)p.Record.U16(0x16)), p.Roll);
+        });
+    }
+
+    /// <summary>
+    /// The level hands that branch its own generator (<see cref="MapObjectRegistry.Random"/> is bound
+    /// to the level stream at load): placing twice continues the sequence, so the second pass gets
+    /// other angles instead of the same record values again (which is what RED looks like).
+    /// </summary>
+    [RetailFact]
+    public void TheSceneNodeAngleBranchDrawsFromTheLevelPrimaryStream()
+    {
+        var scene = new LevelScene(HkMission());
+        scene.EnableObjectives();
+        static int[] Yaws(MapObjectRegistry registry) => registry.SceneProps
+            .Where(p => unchecked((short)p.Record.U16(0x14)) < 0).Select(p => p.Yaw).ToArray();
+
+        var first = Yaws(scene.ObjectRegistry);
+        Assert.Equal(44, first.Length);
+        Assert.All(first, yaw => Assert.InRange(yaw, 0, 0xFFF));
+
+        Assert.Equal(151, scene.ObjectRegistry.PlaceDeferredSceneAssets(
+            MissionEntities.Load(new MisFile(HkMission()))));
+        var second = Yaws(scene.ObjectRegistry);
+        Assert.NotEqual(first, second);
+    }
+
+    /// <summary>
     /// The viewer places the props through the scene pass: at pad 47 only the buckets inside the 5x5
     /// cell window are drawn, which is strictly fewer than all 89 nodes.
     /// </summary>
@@ -421,8 +483,10 @@ public sealed class DeferredScenePropTests
         scene.DrawMech = false;
         scene.Render(new LevelCamera(0.0, 0.0, 0));
         var view0 = scene.LastView!.Value;
+        scene.ChaseCamera.PlaceAtSpawn(p196.X, p196.Y, p196.Z, -1024);
         scene.Render(new LevelCamera(90.0, 0.0, 0));
         var view90 = scene.LastView!.Value;
+        scene.ChaseCamera.PlaceAtSpawn(p196.X, p196.Y, p196.Z, 0);
 
         // Cobj 62 corners: v[16] = (380, -642, 1046), v[19] = (-381, -393, 1300),
         // FrameBounds[0] max = (380, 205, 1300) — compared against the QEMU C oracle.
@@ -469,8 +533,11 @@ public sealed class DeferredScenePropTests
 
     /// <summary>
     /// Non-pad type-0x60 orientation regression: HK 131 (non-uniform Q6 scale 0x40/0x33/0x40, sound
-    /// form flags 0x42) and HK 163 (yaw -1, pitch 0x18, scale 0x17) match the QEMU C oracle
+    /// form flags 0x42) and HK 187 (record yaw 0x384, uniform scale) match the QEMU C oracle
     /// (<c>gSpawnSceneNode.c:301-357</c> + <c>func_800178DC</c>) through <see cref="LevelScene.Render"/>.
+    /// HK 163 carries record yaw -1, which retail replaces with <c>func_80019668() &amp; 0xFFF</c>
+    /// (<c>gSpawnSceneNode.c:301-307</c>), so only the derivation of its basis from the drawn angle
+    /// can be pinned, not one absolute matrix.
     /// </summary>
     [RetailFact]
     public void HkNonPadType96Nodes_MatchRetailBasisAndComposedCameraSpace()
@@ -480,6 +547,7 @@ public sealed class DeferredScenePropTests
         var props = scene.ObjectRegistry.SceneProps;
 
         var p131 = props.Single(p => p.Id == 131);
+        var p187 = props.Single(p => p.Id == 187);
         var p163 = props.Single(p => p.Id == 163);
         scene.AttachWalker(new MechBody { X = p131.X, Y = p131.Y, Z = p131.Z, Form = 0 });
         scene.DrawMech = false;
@@ -491,10 +559,26 @@ public sealed class DeferredScenePropTests
         Assert.Equal(new[] { 65536, 0, 0, 0, 52224, 0, 0, 0, 65536 }, b131);
         Assert.Equal((1600, 2560, 4800), ComposeCornerOffset(p131, view0, 100, 200, 300));
 
+        // HK 187 keeps its record angles (+0x14 = 0x384, +0x16 and +0x18 zero, uniform Q6 scales),
+        // so gSpawnSceneNode builds a pure yaw basis from data, not from a draw.
+        Assert.Equal(0x384, p187.Yaw);
+        Assert.Equal((0, 0), (p187.Pitch, p187.Roll));
+        var b187 = new int[9];
+        p187.Basis(b187);
+        Assert.Equal(new[] { 12390, 0, -64354, 0, 65536, 0, 64354, 0, 12390 }, b187);
+        Assert.Equal((5008, 3200, -672), ComposeCornerOffset(p187, view0, 100, 200, 300));
+
+        // HK 163: yaw -1 is drawn, pitch 0x18 is kept and the Q6 rows are 0x17 (0x17/0x40 = 0.359),
+        // applied to every row of the matrix gBuildRotationMatrix returned.
+        Assert.Equal(-1, unchecked((short)p163.Record.U16(0x14)));
+        Assert.InRange(p163.Yaw, 0, 0xFFF);
+        Assert.Equal((24, 0), (p163.Pitch, p163.Roll));
         var b163 = new int[9];
         p163.Basis(b163);
-        Assert.Equal(new[] { 23552, 0, 35, -2, 23536, 866, -36, -867, 23536 }, b163);
-        Assert.Equal((560, 1088, 1760), ComposeCornerOffset(p163, view0, 100, 200, 300));
+        var expected163 = new int[9];
+        MechWalker.RotationMatrix(p163.Yaw, p163.Pitch, 0, expected163);
+        for (int i = 0; i < 9; i++) expected163[i] = (expected163[i] * 0x17) >> 6;
+        Assert.Equal(expected163, b163);
     }
 
     /// <summary>
@@ -530,8 +614,10 @@ public sealed class DeferredScenePropTests
     /// </summary>
     private static int[] Type11YawBasis(int yaw) => yaw switch
     {
+        0x000 => new[] { 65536, 0, 0, 0, 65536, 0, 0, 0, 65536 },
         0x400 => new[] { 0, 0, -65536, 0, 65536, 0, 65536, 0, 0 },
         0x800 => new[] { -65536, 0, 0, 0, 65536, 0, 0, 0, -65536 },
+        0xC00 => new[] { 0, 0, 65536, 0, 65536, 0, -65536, 0, 0 },
         _ => throw new ArgumentOutOfRangeException(nameof(yaw), yaw, "no shipped type-11 sign carries this yaw"),
     };
 
@@ -547,49 +633,296 @@ public sealed class DeferredScenePropTests
     }
 
     /// <summary>
-    /// The purchase-pad signs of a captured base or outpost are Csac type-11 entities
+    /// The purchase-pad signs of a main base are Csac type-11 entities
     /// (<c>gHandleType11EntityMessages</c> -> <c>gInitType11Entity</c>, <c>8002DEA8.c:68-69</c> ->
-    /// <c>gInitType11Entity.c:119-189</c>), not type-0x60 scene nodes. CONFT's P1 base pair
-    /// <c>Csac 50</c>/<c>52</c> carries the authored yaws 0x800 and 0x400 at tACT +0x26, so the
-    /// spawn init's yaw matrix must reach the draw basis instead of the identity fallback.
+    /// <c>gInitType11Entity.c:119-189</c>), not type-0x60 scene nodes. They are spawned by the
+    /// one-shot <c>Cfun</c> timer action of the base pads, not by a capture: the T30 action at
+    /// tEXT 0x342 sends op 56 to tags 47/51 and then op 60 to spawners 50/52
+    /// (<c>gInterpretEntityScript.c:379-396</c> -> <c>gApplySpawnerCommandById</c>
+    /// <c>func_8006158C</c> -> <c>gApplyRegisteredSpawnerCommand.c:57-91</c>), and T31 at tEXT 0x358
+    /// does the same for 53/55 and 54/56. CONFT's P1 pair carries the authored yaws 0x800 and 0x400
+    /// at tACT +0x26, the P2 pair 0 and 0xC00, so the spawn init's yaw matrix
+    /// (<c>gInitType11Entity.c:171-180</c>) has to reach the draw basis instead of the identity
+    /// fallback.
+    /// <para>
+    /// Nothing here forces the gate: no <see cref="CsacUnitSpawner.GatePredicate"/> override, no
+    /// <see cref="CsacUnitSpawner.ApplyCommandById"/> call, no <c>Flags</c>/<c>Remaining</c> write -
+    /// the two arms are the score word pinned at 49 and at 50 while
+    /// <see cref="LevelScene.AdvanceSoloFrame"/> runs the real timer walk.
+    /// </para>
+    /// <para>
+    /// Orientation: the proof is the frame <see cref="LevelScene.Render"/> submits, not a matrix the
+    /// test rebuilds. <see cref="SubmittedSignGeometry"/> isolates each sign's triangles from the
+    /// renderer's own sink output and the four signs pin the pixels of their authored yaw.
+    /// </para>
+    /// <para>
+    /// RED arms: skipping the type-11 units before <c>UnitMatrix</c> in the Csac loop of
+    /// <see cref="LevelScene.Render"/> (<c>if (unit.EntityType == 11) continue;</c>) empties the
+    /// submitted geometry and turns the pixel pins red, as does deleting the <c>_type11Basis</c> arm
+    /// of <see cref="SpawnedCsacUnit.FillBasis"/>; deleting the op-60 arm of
+    /// <see cref="RpnsScriptVm"/> leaves the signs unspawned.
+    /// </para>
     /// </summary>
     [RetailFact]
-    public void ConftBaseSigns_KeepTheirAuthoredYawThroughTheSpawner()
+    public void ConftHomeBaseSigns_SpawnThroughTheCfunGateWithTheirAuthoredYaw()
     {
         var scene = new LevelScene(Mission()) { EnableCsacSpawner = true };
-        scene.EnableMechMovement();
         scene.EnableObjectives();
+        // Keep the Sky Captain from spending out of the shared bank mid-test.
+        scene.SkyCaptain!.Drone!.Ai.TickTimer = 600;
+        var pads = scene.PurchasePads!;
         var spawner = scene.CsacSpawner!;
-        // Keep the frame deterministic: only the two base signs may spawn.
-        spawner.GatePredicate = (slot, _) => slot.Record.Id is 50 or 52;
 
-        var sign0x800 = spawner.Slots.Single(s => s.Record.Id == 50);
-        var sign0x400 = spawner.Slots.Single(s => s.Record.Id == 52);
-        Assert.Equal((2048, 1024), (sign0x800.Record.U16(0x26), sign0x400.Record.U16(0x26)));
-        Assert.Equal(EntityHandlerKind.Type11, sign0x800.Handler);
-        Assert.True(spawner.ApplyCommandById(50, CsacUnitSpawner.CommandQueueBurst, 1));
-        Assert.True(spawner.ApplyCommandById(52, CsacUnitSpawner.CommandQueueBurst, 1));
-        scene.AdvanceSoloFrame(RetailClock.TicksPerFrame, 1, 0, AnalogPad.Digital);
+        // The records, straight from the shipped Csac templates: type 0x0B, the two sign models, the
+        // yaw branch of +0x25 and the authored yaw at +0x26.
+        var slots = spawner.Slots.Where(s => s.Record.Id is 50 or 52 or 54 or 56).ToDictionary(s => s.Record.Id);
+        Assert.Equal(new[] { 50, 52, 54, 56 }, slots.Keys.Order().ToArray());
+        Assert.All(slots.Values, s => Assert.Equal(0x0B, s.Record.Type));
+        Assert.All(slots.Values, s => Assert.Equal(EntityHandlerKind.Type11, s.Handler));
+        Assert.Equal(new[] { 35, 36, 35, 36 }, new[] { 50, 52, 54, 56 }.Select(id => slots[id].ModelId).ToArray());
+        Assert.Equal(new[] { 0x800, 0x400, 0x000, 0xC00 },
+            new[] { 50, 52, 54, 56 }.Select(id => (int)slots[id].Record.U16(0x26)).ToArray());
+        Assert.All(slots.Values, s =>
+        {
+            Assert.Equal(0, (int)(sbyte)s.Record.U8(0x24)); // terrain selector 0 -> rank -1
+            Assert.Equal(0, (int)s.Record.U8(0x25));         // flag & 1 clear: the explicit yaw matrix
+            Assert.Equal(0, (int)s.Record.U16(0x28));        // base lift
+        });
 
-        var unit0x800 = Assert.Single(spawner.SpawnedUnits.Where(u => u.RecordId == 50));
-        var unit0x400 = Assert.Single(spawner.SpawnedUnits.Where(u => u.RecordId == 52));
-        Assert.Equal(11, unit0x800.EntityType);
-        Assert.Equal(Type11YawBasis(0x800), LevelScene.UnitBasisOf(unit0x800));
-        Assert.Equal(Type11YawBasis(0x400), LevelScene.UnitBasisOf(unit0x400));
+        // The pads the signs stand on start closed and the two one-shots are unspent.
+        var heavyTank = pads.FindPad(47)!;
+        var aircraft = pads.FindPad(51)!;
+        var p2Tank = pads.FindPad(53)!;
+        var p2Aircraft = pads.FindPad(55)!;
+        Assert.All(new[] { heavyTank, aircraft, p2Tank, p2Aircraft }, pad => Assert.Equal(0x16, (int)pad.Flags));
+        Assert.Equal((0x33D, 0x342), (pads.Timers[30].TriggerOffset, pads.Timers[30].ActionOffset));
+        Assert.Equal((0x353, 0x358), (pads.Timers[31].TriggerOffset, pads.Timers[31].ActionOffset));
+        Assert.Equal((1, 1), (pads.Timers[30].Count, pads.Timers[31].Count));
+
+        // Stand on the P1 heavy pad: the pads only receive their commands inside the solo cull.
+        scene.AttachWalker(new MechBody { X = heavyTank.WorldX, Y = heavyTank.WorldY, Z = heavyTank.WorldZ, Form = 0 });
+
+        // op 60 traffic of the live frame (gApplySpawnerCommandById, func_8006158C).
+        var op60 = new List<(int Id, int Cmd, int Arg)>();
+        var inner = pads.VmState.OnSpawnerCommandById;
+        pads.VmState.OnSpawnerCommandById = (id, cmd, arg) =>
+        {
+            op60.Add((id, cmd, arg));
+            inner?.Invoke(id, cmd, arg);
+        };
+
+        // Arm 1: 49 credits. Both timer triggers hold (tEXT 0x33D/0x353: push the score word, load,
+        // push 49, op 35 = 49 < score), so no action runs past a whole period.
+        AdvancePinned(scene, 49, 49, TimerFrames);
+        Assert.Empty(spawner.SpawnedUnits.Where(u => u.RecordId is 50 or 52 or 54 or 56));
+        Assert.Empty(op60.Where(c => c.Id is 50 or 52 or 54 or 56));
+        Assert.False(heavyTank.IsEnabled);
+        Assert.False(aircraft.IsEnabled);
+        Assert.Equal((1, 1), (pads.Timers[30].Count, pads.Timers[31].Count));
+
+        // Arm 2: 50 credits for both players. The same bytecode now opens the four heavy pads and
+        // bursts the four signs.
+        AdvancePinned(scene, 50, 50, TimerFrames);
+        Assert.Equal((0, 0), (pads.Timers[30].Count, pads.Timers[31].Count));
+        Assert.True(heavyTank.IsEnabled);
+        Assert.True(aircraft.IsEnabled);
+        Assert.Equal(new[] { (50, 0x47, 0), (52, 0x47, 0), (54, 0x47, 0), (56, 0x47, 0) },
+            op60.Where(c => c.Id is 50 or 52 or 54 or 56).ToArray());
+
+        // Each sign spawned once, on its own pad, with the record position and the authored yaw in
+        // the basis the draw and the collision centre share.
+        var sign50 = Assert.Single(spawner.SpawnedUnits.Where(u => u.RecordId == 50));
+        var sign52 = Assert.Single(spawner.SpawnedUnits.Where(u => u.RecordId == 52));
+        var sign54 = Assert.Single(spawner.SpawnedUnits.Where(u => u.RecordId == 54));
+        var sign56 = Assert.Single(spawner.SpawnedUnits.Where(u => u.RecordId == 56));
+        Assert.All(new[] { sign50, sign52, sign54, sign56 }, u => Assert.Equal(11, u.EntityType));
+        Assert.Equal((slots[50].Record.X, slots[50].Record.Z), (sign50.X, sign50.Z));
+        Assert.Equal((slots[52].Record.X, slots[52].Record.Z), (sign52.X, sign52.Z));
+        Assert.Equal((slots[54].Record.X, slots[54].Record.Z), (sign54.X, sign54.Z));
+        Assert.Equal((slots[56].Record.X, slots[56].Record.Z), (sign56.X, sign56.Z));
+        // Each sign stands inside the pad box that spawned it, so that is the pad the player sees it on.
+        foreach (var (unit, pad) in new[] { (sign50, heavyTank), (sign52, aircraft), (sign54, p2Tank), (sign56, p2Aircraft) })
+        {
+            Assert.InRange(Math.Abs(unit.X - pad.WorldX), 0, pad.ExtentX);
+            Assert.InRange(Math.Abs(unit.Z - pad.WorldZ), 0, pad.ExtentZ);
+        }
+        Assert.Equal(Type11YawBasis(0x800), LevelScene.UnitBasisOf(sign50));
+        Assert.Equal(Type11YawBasis(0x400), LevelScene.UnitBasisOf(sign52));
+        Assert.Equal(Type11YawBasis(0x000), LevelScene.UnitBasisOf(sign54));
+        Assert.Equal(Type11YawBasis(0xC00), LevelScene.UnitBasisOf(sign56));
 
         // The middle row is the untouched up vector and the third row is the yaw direction
         // (sin, 0, cos) of the record, which is (1, 0, 0) at 0x400.
         var basis = new int[9];
-        unit0x400.FillBasis(basis);
-        Assert.Equal((0, 0x10000, 0), (basis[3], basis[4], basis[5]));
-        Assert.Equal((65536, 0), (basis[6], basis[8]));
+        sign52.FillBasis(basis);
+        Assert.Equal(Type11YawBasis(0x400), basis);
+
+        // The orientation proof is the frame LevelScene.Render actually submits. SubmittedSignGeometry
+        // draws the frame twice with the same camera - once with the sign inside the Csac unit loop
+        // (LevelScene.cs:4385-4406) and once with its runtime id cleared, which is the retirement
+        // state the loop skips (:4390) - and keeps the triangles only the first frame emitted, so the
+        // pins below are the renderer's own pixels rather than a matrix this test re-derives. The
+        // sets separate by yaw exactly as the C basis of gInitType11Entity.c:171-180 demands
+        // ([cos, 0, -sin; 0, 1, 0; sin, 0, cos] over tACT +0x26): the two signs sharing model 35
+        // submit 8 faces at 0x800 and 2 at 0x000, the two sharing model 36 9 faces at 0x400 and 9
+        // different ones at 0xC00.
+        scene.DrawMech = false;
+        var submitted50 = SubmittedSignGeometry(scene, sign50);
+        var submitted52 = SubmittedSignGeometry(scene, sign52);
+        var submitted54 = SubmittedSignGeometry(scene, sign54);
+        var submitted56 = SubmittedSignGeometry(scene, sign56);
+        Assert.Equal(HomeSignCorners(0x800), submitted50.Corners);
+        Assert.Equal(8, submitted50.Faces.Count);
+        Assert.Equal(HomeSignCorners(0x400), submitted52.Corners);
+        Assert.Equal(9, submitted52.Faces.Count);
+        Assert.Equal(HomeSignCorners(0x000), submitted54.Corners);
+        Assert.Equal(2, submitted54.Faces.Count);
+        Assert.Equal(HomeSignCorners(0xC00), submitted56.Corners);
+        Assert.Equal(9, submitted56.Faces.Count);
+
+        // The P2 pads are still closed here although their signs spawned: op 60 runs on every frame
+        // whatever the player position (gUpdateRegisteredSpawners.c:49-78), while the pads' own
+        // bit-0x10 clear runs in their message 6 (gDispatchTriggerAttachmentEntity.c:123-126 ->
+        // gProcessTriggerEntityCommands.c:65-78), which the solo frame only delivers inside the
+        // 0x38000 cull radius (gCullActiveEntitiesSolo.c:101, gRunSoloSessionFrame.c:228). Walk over
+        // to that base and the queued command lands.
+        Assert.False(p2Tank.IsEnabled);
+        Assert.False(p2Aircraft.IsEnabled);
+        var walker = scene.Walker!;
+        (walker.X, walker.Y, walker.Z) = (p2Tank.WorldX, p2Tank.WorldY, p2Tank.WorldZ);
+        AdvancePinned(scene, 50, 50, 5);
+        Assert.True(p2Tank.IsEnabled);
+        Assert.True(p2Aircraft.IsEnabled);
     }
+
+    /// <summary>
+    /// A <c>Cfun</c> timer period is at most 305*5 = 1525 ticks (<c>gLoadScriptTimers</c>); one
+    /// period plus slack guarantees at least one trigger evaluation whatever the loader's start
+    /// phase drew.
+    /// </summary>
+    private const int TimerFrames = 1525 / RetailClock.TicksPerFrame + 100;
+
+    /// <summary>Advances solo frames with both score words pinned, the way the session holds them.</summary>
+    private static void AdvancePinned(LevelScene scene, int scoreP1, int scoreP2, int frames)
+    {
+        for (int i = 0; i < frames; i++)
+        {
+            scene.Objectives!.Score.Score[0] = scoreP1;
+            scene.Objectives!.Score.Score[1] = scoreP2;
+            scene.AdvanceSoloFrame(RetailClock.TicksPerFrame, 0, 0, AnalogPad.Digital);
+        }
+    }
+
+    /// <summary>
+    /// What <see cref="LevelScene.Render"/> submitted for one spawned sign: the distinct screen
+    /// corners it emitted and the faces built from them, each face normalised to corner order.
+    /// </summary>
+    private sealed record SignGeometry(
+        List<(int X, int Y)> Corners,
+        List<(int X0, int Y0, int X1, int Y1, int X2, int Y2)> Faces);
+
+    /// <summary>
+    /// The screen geometry <see cref="LevelScene.Render"/> submits for one spawned Csac sign.
+    /// <para>
+    /// The frame is drawn twice under the same camera: once with the sign inside the unit loop of
+    /// <c>LevelScene.cs:4385-4406</c> (<see cref="SpawnedCsacUnit"/> -&gt; <c>UnitMatrix</c> -&gt;
+    /// <c>QueueModel</c> -&gt; draw queue), and once with its runtime id cleared, which is the state
+    /// retirement leaves (<c>8004D958.c:59</c>) and the loop skips (:4390). The multiset difference is
+    /// exactly what the renderer emitted for that unit, so nothing here rebuilds the draw matrix.
+    /// </para>
+    /// <para>
+    /// The walker stands 2500 units short of the sign's <c>-z</c> side, which puts the sign in front
+    /// of the chase camera (<see cref="LevelCamera"/> preset 20 degrees / 0x1200) instead of at the
+    /// eye, and the player mech is not part of the assertions.
+    /// </para>
+    /// </summary>
+    private static SignGeometry SubmittedSignGeometry(LevelScene scene, SpawnedCsacUnit sign)
+    {
+        var camera = new LevelCamera(0.0, 20.0, 0x1200);
+        scene.AttachWalker(new MechBody { X = sign.X, Y = sign.Y, Z = sign.Z - 2500, Form = 0 });
+        var previousSink = scene.Sink;
+        int runtimeId = sign.RuntimeId;
+        try
+        {
+            var drawn = new CapturedTriangles();
+            scene.Sink = drawn;
+            scene.Render(camera);
+            var frame = drawn.Triangles.ToList();
+
+            var skipped = new CapturedTriangles();
+            scene.Sink = skipped;
+            sign.RuntimeId = 0;
+            scene.Render(camera);
+            var others = skipped.Triangles.ToList();
+
+            var faces = new List<(int X0, int Y0, int X1, int Y1, int X2, int Y2)>();
+            foreach (var triangle in frame)
+            {
+                if (others.Remove(triangle)) continue;
+                var corners = new[] { triangle.A, triangle.B, triangle.C }
+                    .OrderBy(p => p.Y).ThenBy(p => p.X).ToArray();
+                faces.Add((corners[0].X, corners[0].Y, corners[1].X, corners[1].Y, corners[2].X, corners[2].Y));
+            }
+            var submitted = faces
+                .SelectMany(f => new[] { (f.X0, f.Y0), (f.X1, f.Y1), (f.X2, f.Y2) })
+                .Distinct()
+                .OrderBy(p => p.Item2).ThenBy(p => p.Item1)
+                .ToList();
+            faces.Sort();
+            return new SignGeometry(submitted, faces);
+        }
+        finally
+        {
+            sign.RuntimeId = runtimeId;
+            scene.Sink = previousSink;
+        }
+    }
+
+    /// <summary>
+    /// Screen corners <see cref="LevelScene.Render"/> submitted for one home-base sign, keyed by the
+    /// yaw the record carries at tACT +0x26. The pair that shares a model is the proof the authored
+    /// yaw reaches the draw: model 35 is submitted as 8 faces at 0x800 and as 2 at 0x000, model 36
+    /// as 9 faces at 0x400 and 9 others at 0xC00.
+    /// </summary>
+    private static (int X, int Y)[] HomeSignCorners(int yaw) => yaw switch
+    {
+        0x800 => new[]
+        {
+            (143, 90), (176, 90), (143, 119), (160, 119), (177, 119), (144, 135),
+            (143, 149), (160, 149), (177, 149),
+        },
+        0x400 => new[]
+        {
+            (143, 90), (142, 100), (168, 110), (168, 116), (169, 122), (179, 135),
+            (180, 141), (142, 148), (180, 148),
+        },
+        0x000 => new[] { (142, 100), (177, 100), (143, 148), (176, 148) },
+        0xC00 => new[]
+        {
+            (176, 90), (177, 100), (151, 110), (151, 116), (150, 122), (140, 135),
+            (139, 141), (139, 148), (177, 148),
+        },
+        _ => throw new ArgumentOutOfRangeException(nameof(yaw), yaw, "no home-base sign carries this yaw"),
+    };
+
+    /// <summary>
+    /// Screen corners <see cref="LevelScene.Render"/> submitted for either outpost sign: <c>Csac
+    /// 146</c> (Cobj 27) and <c>49</c> (Cobj 33) both carry the authored yaw 0x400, so the frame
+    /// places both on the same pixels, 12 faces each.
+    /// </summary>
+    private static readonly (int X, int Y)[] OutpostSignCorners =
+    {
+        (143, 90), (142, 100), (168, 110), (168, 113), (169, 119), (169, 122),
+        (179, 135), (179, 138), (180, 144), (142, 148), (180, 148),
+    };
 
     /// <summary>
     /// The outpost signs are spawned by the capture script of the outpost trigger, not by the
     /// spawner's interval timer: capturing CONFT's outpost trigger 152 runs its RPNS slot-0 script,
     /// which bursts <c>Csac 146</c> and <c>49</c> (command 0x47). Both carry yaw 0x400 at tACT +0x26
-    /// (Cobj 27 and 33) and must reach the draw basis with that yaw.
+    /// (Cobj 27 and 33) and must reach the drawn frame with that yaw:
+    /// <see cref="SubmittedSignGeometry"/> runs the production <see cref="LevelScene.Render"/> and
+    /// pins the pixels its Csac unit loop emitted for each of them.
     /// </summary>
     [RetailFact]
     public void ConftOutpostSigns_FaceTheirAuthoredYawOnceTheOutpostIsCaptured()
@@ -615,6 +948,18 @@ public sealed class DeferredScenePropTests
         Assert.Equal((27, 33), (sign27.ModelId, sign33.ModelId));
         Assert.Equal(new[] { 0, 0, -65536, 0, 65536, 0, 65536, 0, 0 }, LevelScene.UnitBasisOf(sign27));
         Assert.Equal(new[] { 0, 0, -65536, 0, 65536, 0, 65536, 0, 0 }, LevelScene.UnitBasisOf(sign33));
+
+        // Both signs have to reach the frame the same way the home-base pair does: through the Csac
+        // unit loop of LevelScene.Render (LevelScene.cs:4385-4406), which is what
+        // SubmittedSignGeometry observes. Same authored yaw, same submitted pixels.
+        scene.DrawMech = false;
+        var submitted27 = SubmittedSignGeometry(scene, sign27);
+        var submitted33 = SubmittedSignGeometry(scene, sign33);
+        Assert.Equal(OutpostSignCorners, submitted27.Corners);
+        Assert.Equal(12, submitted27.Faces.Count);
+        Assert.Equal(OutpostSignCorners, submitted33.Corners);
+        Assert.Equal(12, submitted33.Faces.Count);
+        Assert.Equal(submitted27.Faces, submitted33.Faces);
     }
 
     /// <summary>
@@ -643,5 +988,69 @@ public sealed class DeferredScenePropTests
         Assert.Equal(-8192, sign.Y);
         Assert.Equal(LevelGround.PlacementHeight(scene.Map, sign.X, sign.Z, -1), sign.Y);
         Assert.Equal(Type11YawBasis(0x800), LevelScene.UnitBasisOf(sign));
+    }
+
+    /// <summary>
+    /// The slope-aligned arm of the type-11 spawn init - <c>gInitType11Entity.c:163-169</c>, the
+    /// <c>flag &amp; 1</c> branch that re-derives <c>pos.y</c> with <c>gGetGroundHeight</c>
+    /// (<c>func_80066F78</c>, <c>gGetGroundHeight.c:105</c>) and builds the basis with
+    /// <c>gBuildBasisFromPair</c> (<c>func_800192AC</c>, <c>gBuildBasisFromPair.c:49-55</c>) instead of
+    /// the explicit yaw matrix of <c>:171-180</c> - is gated on the <c>flag</c> byte the default field
+    /// set reads at tACT <c>+0x25</c> (<c>gInitType11Entity.c:151</c>, gate at <c>:163</c>). This is the
+    /// reachability census behind leaving that arm out of <see cref="SpawnedCsacUnit"/>: every shipped
+    /// mission archive is walked through the production reader, and all 1170 type-11 records of the disc
+    /// (85 <c>Csac</c> templates, 1085 <c>Cact</c> actors) carry 0x00 at tACT +0x25, so every record that
+    /// reaches the type-11 spawn init takes the yaw branch the port implements.
+    /// <para>
+    /// Read as data coverage, not as executed behaviour: the assertion pins the shipped record bytes and
+    /// the archive counts. The alternate field set of <c>:139-145</c> takes its flag byte from
+    /// <c>+0x44</c> instead, and that slope bit does ship on the linked-base path
+    /// (<see cref="LinkedPropPlacementTests"/>, todo 231); this census covers the default set only.
+    /// </para>
+    /// </summary>
+    [RetailFact]
+    public void NoShippedType11RecordTakesTheSlopeAlignedBranch()
+    {
+        string disc = Path.GetDirectoryName(Path.GetDirectoryName(Mission())!)!;
+        var archives = Directory.GetFiles(disc, "*.MIS", SearchOption.AllDirectories).OrderBy(p => p).ToArray();
+        Assert.Equal(15, archives.Length);
+
+        int templates = 0, actors = 0;
+        var perMission = new Dictionary<string, int>();
+        foreach (string path in archives)
+        {
+            var records = MissionEntities.Load(new MisFile(path));
+            var type11 = records.Where(r => r.Type == 11).ToArray();
+
+            // tACT +0x25, the flag byte of the default field set (gInitType11Entity.c:151): bit 0 is the
+            // slope gate of :163. No shipped record of either container sets any bit of it.
+            Assert.All(type11, r => Assert.Equal(0, r.U8(0x25)));
+            Assert.All(type11, r => Assert.True(r.Source.Length >= 0x2C, "the +0x25 flag byte is inside the record"));
+
+            var csac = type11.Where(r => r.Container == EntityContainer.Csac).ToArray();
+            templates += csac.Length;
+            perMission[Path.GetFileName(path)] = csac.Length;
+            actors += type11.Count(r => r.Container == EntityContainer.Cact);
+
+            // In the five PA archives every template also sits on selector 0 with a zero lift - the field
+            // set the spawn arm reads (gInitType11Entity.c:146-161) and the one
+            // ConftHomeBaseSigns_SpawnThroughTheCfunGateWithTheirAuthoredYaw pins the yaw of. Some CW
+            // archives do carry a lift (s32 tACT +0x28, gInitType11Entity.c:52), which the spawn arm adds
+            // to the queried surface height at :162.
+            if (Path.GetFileName(Path.GetDirectoryName(path)) == "PA")
+            {
+                Assert.All(csac, r => Assert.Equal(0, (sbyte)r.U8(0x24)));
+                Assert.All(csac, r => Assert.Equal(0, r.U16(0x28)));
+            }
+        }
+
+        // The shipped census: the five PA missions carry twelve Csac type-11 templates each, the CW
+        // missions 25 more, and 1085 Cact type-11 actors ride along in both containers' archives.
+        Assert.Equal(85, templates);
+        Assert.Equal(1085, actors);
+        var paArchives = new[] { "CONFT.MIS", "HK.MIS", "JOKE.MIS", "OVMP.MIS", "SLIM.MIS" };
+        foreach (string pa in paArchives)
+            Assert.Equal(12, perMission[pa]);
+        Assert.Equal(25, perMission.Where(kv => !paArchives.Contains(kv.Key)).Sum(kv => kv.Value));
     }
 }

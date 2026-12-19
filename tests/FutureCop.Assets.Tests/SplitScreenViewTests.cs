@@ -35,6 +35,48 @@ public sealed class SplitScreenViewTests
     /// <summary>Value of a view matrix (Gte.Mat compares its rotation array by reference).</summary>
     private static string MatKey(Gte.Mat m) => $"{string.Join(",", m.W)};{m.Tx},{m.Ty},{m.Tz}";
 
+    // Recover A from the rendered right axis (cos A, 0, -sin A), not from the yaw helper.
+    private static int ViewYaw(Gte.Mat view) =>
+        (int)Math.Round(Math.Atan2(-view.W[6], view.W[0]) * 4096 / Math.Tau) & 0xFFF;
+
+    [ConftFact]
+    public void OrbitPresetSuppliesYawBeforeTheFirstCameraRecord()
+    {
+        var scene = new LevelScene(LevelSceneRetirementTests.FindMission()!);
+        var camera = new LevelCamera(Yaw: 45, PresetState: 2);
+        Assert.False(scene.ChaseCamera.HasCamera);
+        scene.Render(camera);
+        Assert.Equal(0x200, ViewYaw(scene.LastView!.Value)); // Turn(45 - 90)
+    }
+
+    [ConftFact]
+    public void SoloAndSplitDrawTheListenerYawOfEachLiveRecord()
+    {
+        var flow = SplitSession();
+        var level = flow.Level!;
+        var p2 = level.SecondPlayer!;
+        var first = flow.Camera with { Yaw = 17, PresetState = 2 };
+        var second = flow.SecondCamera with { Yaw = 133, PresetState = 3 };
+        int a = level.ChaseCamera.CameraYaw & 0xFFF;
+        int b = level.SecondChaseCamera.CameraYaw & 0xFFF;
+        Assert.NotEqual(a, b);
+        Assert.NotEqual(0, b & 0x7FF); // distinguishes A from -A
+        Assert.NotEqual(a, (int)Math.Round(-first.ResolvePreset().Yaw * 4096 / 360) & 0xFFF);
+        Assert.NotEqual(b, (int)Math.Round(-second.ResolvePreset().Yaw * 4096 / 360) & 0xFFF);
+
+        level.Render(first);
+        Assert.Equal(a, ViewYaw(level.LastView!.Value));
+        Assert.Equal(a, level.ActiveSoundListener.Angle);
+        level.RenderSplit(first, second);
+        Assert.Equal(a, ViewYaw(level.LastSplitPasses[0]!.View));
+        Assert.Equal(b, ViewYaw(level.LastSplitPasses[1]!.View));
+        Assert.Equal(a, level.ActiveSoundListener.Angle);
+        Assert.Equal(b, level.ActiveSecondSoundListener(p2).Angle);
+        var both = Snapshot(level.Rgb);
+        level.RenderSplit(first with { Yaw = 71 }, second with { Yaw = 51 });
+        Assert.Equal(both, level.Rgb);
+    }
+
     private static bool SameColumns(byte[] a, int ax, byte[] b, int bx, int width)
     {
         for (int y = 0; y < H; y++)
@@ -125,8 +167,8 @@ public sealed class SplitScreenViewTests
         var flow = SplitSession();
         var level = flow.Level!;
         var p2 = level.SecondPlayer!;
-        // The players stand apart and face differently; neither camera shakes, so a solo render
-        // of a camera yields exactly the view and eye offset its pass must use.
+        // The players stand apart and face differently; neither camera shakes, so replay each
+        // record's yaw through the old solo orbit path as an independent geometry reference.
         Assert.NotEqual((level.MechWorld.X, level.MechWorld.Z), (p2.X, p2.Z));
         Assert.NotEqual(level.Walker!.Angle, p2.Angle);
         Assert.Equal(0, level.ChaseCamera.Shake);
@@ -137,13 +179,17 @@ public sealed class SplitScreenViewTests
         var origins = new[] { level.MechWorld, (p2.X, p2.Y, p2.Z) };
         var views = new Gte.Mat[2];
         var eyeOffsets = new (int X, int Y, int Z)[2];
+        int[] yaws = { level.ChaseCamera.CameraYaw, level.SecondChaseCamera.CameraYaw };
+        level.UseOrbitYawForTests = true;
         for (int v = 0; v < 2; v++)
         {
-            level.Render(cameras[v]);
+            Assert.Equal(0, cameras[v].PresetState);
+            level.Render(cameras[v] with { Yaw = -yaws[v] * 360.0 / 4096 });
             views[v] = level.LastView!.Value;
             eyeOffsets[v] = (level.Eye.X - level.MechWorld.X, level.Eye.Y - level.MechWorld.Y, level.Eye.Z - level.MechWorld.Z);
         }
 
+        level.UseOrbitYawForTests = false;
         flow.RenderScene(new byte[W * H * 4], 1);
         var passes = level.LastSplitPasses;
         var geometries = new List<long>[2];
@@ -192,19 +238,24 @@ public sealed class SplitScreenViewTests
         var level = flow.Level!;
         var first = flow.Camera;
         var second = flow.SecondCamera;
-        var turned = (LevelCamera c) => c with { Yaw = (c.Yaw + 90.0) % 360.0 };
+        var p1 = level.Walker!;
+        var p2 = level.SecondPlayer!;
+        int yaw2 = level.SecondChaseCamera.CameraYaw;
 
         level.RenderSplit(first, second);
         var both = Snapshot(level.Rgb);
         Assert.True(NonBlankPixels(both, 0, Half) > 1000, "left sub-screen is empty");
         Assert.True(NonBlankPixels(both, Half, W) > 1000, "right sub-screen is empty");
 
-        level.RenderSplit(first, turned(second));
+        level.SecondChaseCamera.PlaceAtSpawn(p2.X, p2.Y, p2.Z, yaw2 + 0x400);
+        level.RenderSplit(first, second);
         var secondTurned = Snapshot(level.Rgb);
         Assert.True(SameColumns(both, 0, secondTurned, 0, Half), "player 2's pass changed the left sub-screen");
         Assert.False(SameColumns(both, Half, secondTurned, Half, Half), "player 2's camera does not reach the right sub-screen");
 
-        level.RenderSplit(turned(first), second);
+        level.SecondChaseCamera.PlaceAtSpawn(p2.X, p2.Y, p2.Z, yaw2);
+        level.ChaseCamera.PlaceAtSpawn(p1.X, p1.Y, p1.Z, level.ChaseCamera.CameraYaw + 0x400);
+        level.RenderSplit(first, second);
         var firstTurned = Snapshot(level.Rgb);
         Assert.True(SameColumns(both, Half, firstTurned, Half, Half), "player 1's pass changed the right sub-screen");
         Assert.False(SameColumns(both, 0, firstTurned, 0, Half), "player 1's camera does not reach the left sub-screen");
@@ -302,9 +353,15 @@ public sealed class SplitScreenViewTests
         scene.AttachWalker(new MechBody { X = 0x200000, Y = 0, Z = 0x200000, Form = 0 });
         scene.EnableSecondPlayer();
         scene.PurchasePads!.VmState.EventRing.Append(0x2A);
-        scene.AdvanceSoloFrame(1, 0, 0, AnalogPad.Digital);
-        scene.AdvanceSoloFrame(1, 0, 0, AnalogPad.Digital);
+        scene.AdvanceSplitFrame(1, 0, 0, AnalogPad.Digital, 0, AnalogPad.Digital);
+        scene.AdvanceSplitFrame(1, 0, 0, AnalogPad.Digital, 0, AnalogPad.Digital);
         Assert.True(scene.FrameSwitch);
+        var beforeDisplay = new byte[W * H * 3];
+        Array.Fill(beforeDisplay, Sentinel);
+        Assert.True(scene.PaintPortraitPanel(beforeDisplay, 0));
+        Assert.True(scene.PaintPortraitPanel(beforeDisplay, 1));
+        Assert.All(beforeDisplay, b => Assert.Equal(Sentinel, b));
+        scene.AdvanceSplitFrame(1, 0, 0, AnalogPad.Digital, 0, AnalogPad.Digital);
 
         var rgb = new byte[W * H * 3];
         Array.Fill(rgb, Sentinel);
@@ -329,11 +386,28 @@ public sealed class SplitScreenViewTests
     }
 
     /// <summary>
-    /// T5: the solo frame is unchanged. The digests were recorded on base 96656df (before todo 156)
+    /// T5: pin the solo frame with both live and legacy yaw. The digests were recorded on base 96656df (before todo 156)
     /// from the same menu session, frame and host call, and re-pinned for todo 246: the level now
     /// draws every func_80019668 value from one primary stream, so the Sky Captain's patrol draws
     /// follow the load and map-zone draws. A per-draw probe of these 30 frames puts every draw in its
     /// retail phase; one generator per consumer gives back A12B49C4.../06730FB5....
+    ///
+    /// Re-pinned for todo 245: the HUD text is now the mission's font bank (gDrawAlignedString
+    /// func_80049100 -> gEmitFontGlyphSprite func_80048F98) instead of the port's 3x5 table with its
+    /// 4-pixel advance, so the label and the score/counter rows change. The HUD's contribution is
+    /// confined to those bands: painting the same 3D frame with and without the bank differs in 342
+    /// pixels, all inside y 18..66 (score and counter rows), y 73..84 (objective label) and
+    /// y 0xD6..0xE2 (slot counts); the tile/face/cell counters and the 3D hashes of
+    /// LevelSceneRasterGoldenTests are unchanged.
+    /// Re-pinned for todo 96: spawn sets <c>+0xA4 = 0</c> and <c>+0xAE = 900</c>
+    /// (<c>gResetActorAndPlaceView.c:243,247</c>), which <c>gUpdateChaseCamera.c:339-351</c> counts
+    /// down each tick (at 30 frames / 0.99 s, <c>+0xAE = 603 &gt; 0</c>), so
+    /// <c>gDrawInGameHud.c:204-208</c> paints <c>"Standard Camera"</c> at <c>(12, 74)</c>. Comparing
+    /// this exact 30-frame CONFT render with the label gate on vs. forced off (<c>Cooldown = 0</c>)
+    /// differs in 161 pixels for both yaws, all inside <c>x 13..83, y 76..82</c> (inside the
+    /// <c>y 73..84</c> objective-label band, nowhere else); forcing the gate off restores all four
+    /// previous digests byte-for-byte, and <c>TilePackets</c>/<c>MechFaces</c>/<c>VisibleCells</c>
+    /// are unchanged.
     /// </summary>
     [ConftFact]
     public void SoloFrameIsByteIdenticalToTheRecordedBase()
@@ -343,9 +417,18 @@ public sealed class SplitScreenViewTests
         Assert.Null(flow.Level!.SecondPlayer);
         var bgrx = new byte[W * H * 4];
         flow.RenderScene(bgrx, 1);
-        Assert.Equal("C547679F5715B49FC47AA604BAE3985A123B29A34AC7C1924ECAFDFAA16A9994",
+        // 9be8b91 with the caller set to the settled record yaw (0), then the same frame
+        // with only the source restored to the old caller yaw (30 degrees).
+        Assert.Equal("A0DB0E949BAB2CE21F2D09ECF17F822A21A5E3F7C3B033858F18C3F8C344FB82",
             Convert.ToHexString(SHA256.HashData(flow.Level.Rgb)));
-        Assert.Equal("1BB6BE2053FFD7836F4CE2061C52830DAC6C19D8E5E378DA2B5989C708F11DB3",
+        Assert.Equal("511D01CDDB638244EEE681785DA3861706CBE162CEFACC33BD330351CFBD9BDE",
+            Convert.ToHexString(SHA256.HashData(bgrx)));
+        Assert.Equal((259, 187, 4), (flow.Level.TilePackets, flow.Level.MechFaces, flow.Level.VisibleCells));
+        flow.Level.UseOrbitYawForTests = true;
+        flow.RenderScene(bgrx, 1);
+        Assert.Equal("6FCD3D6D3EB451708C64CA20BDD7EF180CD7C9AC036D6CD7BB1B8EC3D25D49A2",
+            Convert.ToHexString(SHA256.HashData(flow.Level.Rgb)));
+        Assert.Equal("54A220EFCEDAEDAAAB9654D720FB53E50324600FF9B3FB07277F30B572D317D5",
             Convert.ToHexString(SHA256.HashData(bgrx)));
         Assert.Equal((265, 162, 4), (flow.Level.TilePackets, flow.Level.MechFaces, flow.Level.VisibleCells));
         Assert.All(flow.Level.LastSplitPasses, Assert.Null);
@@ -380,7 +463,7 @@ public sealed class SplitScreenViewTests
     /// <summary>
     /// T6b: the frame the host hands to the window is the split frame of gRunSessionFrame.c:236-313:
     /// each sub-screen is drawn from its own player's camera and carries its own slot's
-    /// gDrawInGameHud. Turning player 1's camera moves the left sub-screen only, turning player 2's
+    /// gDrawInGameHud. Tilting player 1's camera moves the left sub-screen only, tilting player 2's
     /// moves the right one only, so a solo frame or the same camera in both passes cannot pass; the
     /// armour gauge of each half reads that player's own entity +0x1C (80058210.c:101,
     /// gDrawInGameHud), so halving one player's health repaints only that player's half and slot 0's
@@ -400,7 +483,7 @@ public sealed class SplitScreenViewTests
 
         var first = flow.Camera;
         var second = flow.SecondCamera;
-        flow.Camera = first with { Yaw = (first.Yaw + 90.0) % 360.0 };
+        flow.Camera = first with { Elevation = first.Elevation + 15 };
         Draw();
         var firstTurned = Snapshot(level.Rgb);
         Assert.False(SameColumns(both, 0, firstTurned, 0, Half),
@@ -409,7 +492,7 @@ public sealed class SplitScreenViewTests
             "player 1's camera reached the right sub-screen");
         flow.Camera = first;
 
-        flow.SecondCamera = second with { Yaw = (second.Yaw + 90.0) % 360.0 };
+        flow.SecondCamera = second with { Elevation = second.Elevation + 15 };
         Draw();
         var secondTurned = Snapshot(level.Rgb);
         Assert.False(SameColumns(both, Half, secondTurned, Half, Half),
@@ -672,6 +755,8 @@ public sealed class SplitScreenViewTests
         scene.ScenePropsDisabled = true;
         scene.TerrainSignsDisabled = true;
         var sp2 = scene.SecondPlayer!;
+        // Both clip probes use the same +Z basis and eye offset, not P2's opposing spawn yaw.
+        scene.SecondChaseCamera.PlaceAtSpawn(sp2.X, sp2.Y, sp2.Z, 0);
         var cam = new LevelCamera(Yaw: 0.0, Elevation: 0.0, Distance: 0x200);
         scene.Render(cam);
         var eyeOffset = (X: scene.Eye.X - scene.MechWorld.X, Y: scene.Eye.Y - scene.MechWorld.Y, Z: scene.Eye.Z - scene.MechWorld.Z);
@@ -809,8 +894,7 @@ public sealed class SplitScreenViewTests
     /// session player 1 stands at cell (x 4, z 5) and player 2 at (x 10, z 7); their 5x5 windows start
     /// at (x 2, z 3) and (x 8, z 5). Node 350 (model 62) sits at cell (x 10, z 6), inside player 2's
     /// window and four cells past player 1's, so only pass 1 may consider and draw it. Player 2's
-    /// camera is turned to orbit yaw 180 (as T2a turns it) so the node lies in front of that view; the
-    /// turn changes neither cell window, which comes from the chase camera's ground anchor. Hiding it with
+    /// live chase camera looks almost along -Z, so the node lies in front of that view. Hiding it with
     /// the retail op 62 command (<c>0x1B</c>, index 0) through the production VM leaves exactly its
     /// pixels: they must all lie in player 2's sub-screen [0xA0, 0x140) and none in [0, 0xA0).
     /// Placing the node relative to player 1 (<see cref="LevelScene.MechWorld"/>) inside pass 1 moves
@@ -828,7 +912,7 @@ public sealed class SplitScreenViewTests
         Assert.Equal((10, 7), (p2.X >> 17, p2.Z >> 17));
         Assert.Equal((10, 6), (node.Row, node.Column));
 
-        var second = flow.SecondCamera with { Yaw = 180.0 };
+        var second = flow.SecondCamera;
         level.RenderSplit(flow.Camera, second);
         var passes = level.LastSplitPasses;
         var (firstZ, firstX) = passes[0]!.CellOrigin;

@@ -1,0 +1,14 @@
+# Per-todo synthetic corpus for func_80069D68 (gInterpretEntityScript). run.sh replays this file
+# after the shared CONFT.MIS purchase corpus and the earlier tests/golden/rpns-extra-*.vectors.
+# These rows are hand-written bytecode probes, not disc data; no claim is made that the constants
+# occur in CONFT.MIS or any other shipped script.
+#
+# Format (same stdin format as rpns-purchase.vectors):
+# name script_hex s25 s26 s27 s28 s29 s30 varIdx varVal s3 -> ret s25 s26 s27 s28 s29 s30 varVal sfx spwCnt spwId spwCmd spwArg2 evtId
+
+# Todo 295: op 33 and op 34 compare full s32 words (gInterpretEntityScript.c:184-189,328-333).
+# 65537 and 1 have equal low halfwords but differ as words; op 1 and op 4 both encode -1.
+word_equality_295_eq_different_words  0400010001812100   0 0 0 0 0 0 0 0 0 -> 0 0 0 0 0 0 0 0 0 0 -1 -1 -1 -1
+word_equality_295_ne_different_words  0400010001812200   0 0 0 0 0 0 0 0 0 -> 1 0 0 0 0 0 0 0 0 0 -1 -1 -1 -1
+word_equality_295_eq_negative_one     010004ffffffff2100 0 0 0 0 0 0 0 0 0 -> 1 0 0 0 0 0 0 0 0 0 -1 -1 -1 -1
+word_equality_295_ne_negative_one     010004ffffffff2200 0 0 0 0 0 0 0 0 0 -> 0 0 0 0 0 0 0 0 0 0 -1 -1 -1 -1

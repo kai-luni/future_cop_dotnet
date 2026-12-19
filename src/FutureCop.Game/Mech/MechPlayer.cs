@@ -132,9 +132,14 @@ public static class MechPlayer
             // :266-269 L2 + R2 together cancel both strafe bits.
             if ((flags & 0x300000) == 0x300000) flags &= 0xFFCFFFFF;
             // :271-275
-            return o.Form != 1
+            int damage = o.Form != 1
                 ? MechWalker.Tick(o, world, steps, flags)
                 : MechHover.Tick(o, world, ticks, steps, flags);
+            // func_800588D4:286 refreshes the player's coarse contact centre after the locomotion
+            // tick (gGteLoadMatrix(+0x2C) and a single-vertex transform into +0x5C), so the rival
+            // test of the next substep reads the centre of the frame that is now displayed.
+            MechContact.RefreshCentre(o);
+            return damage;
         }
     }
 
@@ -144,8 +149,8 @@ public static class MechPlayer
     /// frame (lines 100-128), their world transform into +0x10C (lines 129-130, the obj + 0x2C matrix
     /// whose translation is the position), and the two s16 of the state + 0x2DC record
     /// (lines 132-151; <see cref="MechWalker.SetBounds"/> at t = 0). The radius words (+0x29C,
-    /// +0x2A0, +0x2A2, record +0x0C/+0x0E) feed the actor contact tests of func_8005220C, which
-    /// do nothing with one player, and are not kept.
+    /// +0x2A0, +0x2A2, record +0x0C/+0x0E) feed the contact test of func_8005220C and are kept by
+    /// <see cref="SetContactBounds"/>; like retail, they are refreshed only while the form changes.
     /// </summary>
     public static void MorphBounds(MechBody o, int t)
     {
@@ -180,6 +185,29 @@ public static class MechPlayer
             int rad = (51 * (0x10000 - t)) >> 17;
             o.BoundsHigh = (short)(cenx + rad);
             o.BoundsLow = (short)(cenx - rad);
+            SetContactBounds(o, f06, p2, cenx);
+        }
+    }
+
+    /// <summary>
+    /// The three contact words of func_800518A8 (info + 0x29C, +0x2A0, +0x2A2): the radius of the
+    /// squared extents with the height centre, and the width of the two extent squares. The reset
+    /// func_80051AF8 calls the same unit at t = 0 (<see cref="MechSpawn.CreateWalker"/>), so a
+    /// spawn and a form change share the arithmetic.
+    /// </summary>
+    /// <param name="f06">Half extent of the frame record on the first axis, already scaled by t.</param>
+    /// <param name="p2">Half extent on the second axis, already scaled by t.</param>
+    /// <param name="cenx">Height centre (294 - 358t/131072).</param>
+    public static void SetContactBounds(MechBody o, int f06, int p2, int cenx)
+    {
+        unchecked
+        {
+            int height = cenx * cenx;
+            int a = f06 * f06;
+            int b = p2 * p2;
+            o.ContactHeight = (short)cenx;
+            o.ContactRadius = MechMath.Sqrt12((a + height + b) >> 8) << 2;
+            o.ContactWidth = (short)((MechMath.Sqrt12((a + b) >> 8) << 2) >> 4);
         }
     }
 }

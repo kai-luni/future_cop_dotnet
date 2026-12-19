@@ -225,6 +225,161 @@ public sealed class AnimatedType11ActorTests
         Assert.True(signPixels > 1000, $"Static sign 147 changed only {signPixels} pixels");
     }
 
+    /// <summary>
+    /// Todo 120: the type-11 emplacements of the four neutral corner compounds are drawn by the
+    /// animated actor pass, not dropped. <c>LevelSceneTerrainSigns</c> refuses every type-11 record
+    /// whose model carries an <c>AnmD</c> clip table, and retail has no separate static sign path:
+    /// <c>gLoadActorChunk.c:157,163</c> hands every <c>Cact</c> actor to
+    /// <c>gGetEntityHandlerForType</c> / <c>gSpawnQueuedEntityAndGetId</c>, message 6 advances the
+    /// clip only when <c>model-&gt;unk10 != 0</c> (<c>gHandleType11EntityMessages.c:91-96</c>,
+    /// <c>gInitType11Entity.c:182-184</c>), and message 3 draws that tracked frame through
+    /// <c>gSubmitModelWithUvOffset</c> (<c>gEntityBaseHandler.c:83-87</c>). So each corner record
+    /// must reach the production frame at its animated pose and must not be drawn a second time
+    /// through the sign pass.
+    /// </summary>
+    [ConftFact]
+    public void ConftCornerCompoundType11Emplacements_DrawThroughTheAnimatedActorPassOnly()
+    {
+        string mission = RetailMissions.Find(Conft)!;
+        var scene = new LevelScene(mission) { EnableCsacSpawner = true };
+        scene.EnableMechMovement();
+        scene.EnableFiring();
+
+        // The four neutral corner compounds, the cells of CornerTurretActivationTests.
+        (int X, int Z)[] cornerCells =
+            { (10, 16), (11, 16), (10, 9), (11, 9), (18, 9), (19, 9), (18, 16), (19, 16) };
+
+        var records = MissionEntities.Parse(File.ReadAllBytes(mission));
+        var corner = records
+            .Where(r => r.Container == EntityContainer.Cact && r.Type == 11
+                && cornerCells.Contains((r.X >> 16, r.Z >> 16)))
+            .OrderBy(r => r.Id)
+            .ToList();
+        Assert.Equal(new[] { 248, 250, 251, 253, 254, 256, 260, 261 }, corner.Select(r => r.Id).ToArray());
+
+        var model28 = scene.ModelById(28)!;
+        Assert.Single(model28.AnimationClips);
+        Assert.All(corner, r =>
+        {
+            Assert.Equal(28, r.Model());
+            // No shipped Cact type-11 record sets the slope bit, so the sign/actor split drops none.
+            Assert.Equal(0, r.U8(0x25) & 1);
+        });
+
+        var actors = scene.Entities!.Units.OfType<CactType11Entity>().ToList();
+        foreach (var r in corner)
+        {
+            var placed = actors.Single(a => a.RecordId == r.Id);
+            Assert.Same(model28, placed.Model);
+            Assert.True(placed.Animation.IsAnimated);
+        }
+
+        // The clip-less type-11 records keep the static sign pass and none of them is a corner one.
+        var staticSigns = records
+            .Where(r => r.Container == EntityContainer.Cact && r.Type == 11
+                && scene.ModelById(r.Model())!.AnimationClips.Count == 0)
+            .Select(r => r.Id).Order().ToArray();
+        Assert.Equal(new[] { 10, 11, 17, 32, 147, 168, 190, 212 }, staticSigns);
+        Assert.DoesNotContain(actors, a => staticSigns.Contains(a.RecordId));
+        Assert.DoesNotContain(corner, r => staticSigns.Contains(r.Id));
+
+        // Record 253 stands on compound cell (11,16) at the gInitType11Entity pose.
+        var emplacement = actors.Single(a => a.RecordId == 253);
+        Assert.Equal((11, 16), (emplacement.X >> 16, emplacement.Z >> 16));
+        var expectedPose = ExpectedType11Pose(scene, corner.Single(r => r.Id == 253));
+        Assert.Equal((expectedPose.X, expectedPose.Y, expectedPose.Z), (emplacement.X, emplacement.Y, emplacement.Z));
+        Assert.Equal(expectedPose.Basis, emplacement.Basis);
+
+        var walker = scene.Walker!;
+        (walker.X, walker.Y, walker.Z) = (emplacement.X + 0x2000, emplacement.Y, emplacement.Z);
+        scene.AttachWalker(walker);
+        var camera = new LevelCamera(0.0, 20.0, 0x1800);
+
+        // Pixels of the emplacement's projected footprint that differ between two renders. The static
+        // sign pass has no distance cull, so a distant sign changing pixels elsewhere in the frame is
+        // expected; record 253's own footprint is what settles whether it was drawn there.
+        int ChangedPixelsInside(byte[] before, byte[] after, (int MinX, int MinY, int MaxX, int MaxY) box)
+        {
+            int changed = 0;
+            for (int py = box.MinY; py <= box.MaxY; py++)
+            {
+                for (int px = box.MinX; px <= box.MaxX; px++)
+                {
+                    int o = (py * LevelScene.Width + px) * 3;
+                    if (before[o] == after[o] && before[o + 1] == after[o + 1] && before[o + 2] == after[o + 2])
+                        continue;
+                    changed++;
+                }
+            }
+            return changed;
+        }
+
+        scene.Render(camera);
+        Assert.Equal(0, emplacement.Animation.Frame);
+        int frame0Faces = scene.CactType11Primitives;
+        Assert.True(frame0Faces > 0, "CONFT record 253 emitted no faces");
+        byte[] frame0Rgb = (byte[])scene.Rgb.Clone();
+        var frame0View = scene.LastView!.Value;
+        var frame0Matrix = scene.PlacedMatrix(emplacement.X, emplacement.Y, emplacement.Z, frame0View, emplacement.Basis);
+        var frame0Bounds = ProjectedVertexBounds(emplacement.Model, 0, frame0Matrix);
+
+        // The sign pass contributes nothing at this compound: suppressing the static signs keeps the
+        // type-11 face count and leaves every pixel of record 253's footprint unchanged, so the
+        // emplacement is not drawn a second time through LevelSceneTerrainSigns.
+        scene.TerrainSignsDisabled = true;
+        scene.Render(camera);
+        scene.TerrainSignsDisabled = false;
+        Assert.Equal(frame0Faces, scene.CactType11Primitives);
+        Assert.Equal(0, ChangedPixelsInside(frame0Rgb, scene.Rgb, frame0Bounds));
+
+        // Nine production ticks of 5 pass the 20-tick clip and land on frame 2.
+        for (int i = 0; i < 9; i++)
+            scene.AdvanceSoloFrame(RetailClock.TicksPerFrame, 0, 0, AnalogPad.Digital);
+        Assert.Equal(2, emplacement.Animation.Frame);
+        scene.Render(camera);
+        int framedFaces = scene.CactType11Primitives;
+        byte[] framedRgb = (byte[])scene.Rgb.Clone();
+
+        // The drawn geometry is the tracked frame: QueueModel reproduces its face count and retiring
+        // record 253 removes exactly that count.
+        int frame = emplacement.Animation.Frame;
+        var view = scene.LastView!.Value;
+        var matrix = scene.PlacedMatrix(emplacement.X, emplacement.Y, emplacement.Z, view, emplacement.Basis);
+        int order = 0;
+        int expectedFaces = scene.QueueModel(emplacement.Model, emplacement.Model.Vertices[frame + 1],
+            frame, matrix, 0xFF, ref order);
+        Assert.True(expectedFaces > 0);
+        Assert.Equal(framedFaces, scene.CactType11Primitives); // QueueModel alone does not overwrite the stat
+
+        var (minX, minY, maxX, maxY) = ProjectedVertexBounds(emplacement.Model, frame, matrix);
+        LiveEntity.Retire(emplacement, scene.Entities!);
+        scene.Render(camera);
+        Assert.Equal(framedFaces - expectedFaces, scene.CactType11Primitives);
+
+        int changedPixels = 0;
+        for (int py = 0; py < LevelScene.Height; py++)
+        {
+            for (int px = 0; px < LevelScene.Width; px++)
+            {
+                int o = (py * LevelScene.Width + px) * 3;
+                if (framedRgb[o] == scene.Rgb[o] && framedRgb[o + 1] == scene.Rgb[o + 1]
+                    && framedRgb[o + 2] == scene.Rgb[o + 2]) continue;
+                Assert.True(px >= minX && px <= maxX && py >= minY && py <= maxY,
+                    $"Pixel ({px},{py}) changed outside record 253 bounds ({minX}..{maxX}, {minY}..{maxY})");
+                changedPixels++;
+            }
+        }
+        Assert.True(changedPixels > 100, $"Retiring CONFT record 253 changed only {changedPixels} pixels");
+
+        // With the actor retired the emplacement's pose is still empty when the sign pass is turned
+        // on again: the animated corner record never had a second, static draw to lose.
+        byte[] withoutActorRgb = (byte[])scene.Rgb.Clone();
+        scene.TerrainSignsDisabled = true;
+        scene.Render(camera);
+        scene.TerrainSignsDisabled = false;
+        Assert.Equal(0, ChangedPixelsInside(withoutActorRgb, scene.Rgb, (minX, minY, maxX, maxY)));
+    }
+
     [MissionFact(M3B)]
     public void M3BCsacType11Unit_Model85_AdvancesThroughProductionSpawnerPath()
     {

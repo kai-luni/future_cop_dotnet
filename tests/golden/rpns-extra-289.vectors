@@ -1,0 +1,14 @@
+# Per-todo synthetic corpora for func_80069D68 (gInterpretEntityScript). run.sh replays this file
+# after the shared CONFT.MIS purchase corpus and after the earlier tests/golden/rpns-extra-*.vectors.
+# These rows are hand-written bytecode probes, not disc data: the constants below are synthetic and
+# no claim is made that they occur in CONFT.MIS or any other shipped script.
+#
+# Format (same stdin format as rpns-purchase.vectors):
+# name script_hex s25 s26 s27 s28 s29 s30 varIdx varVal s3 -> ret s25 s26 s27 s28 s29 s30 varVal sfx spwCnt spwId spwCmd spwArg2 evtId
+
+# Todo 289: op 2 reads an unsigned byte and adds 0x80 (`02 ff 00` -> 255 + 128 = 383), and op 3
+# combines two unsigned bytes high first (`03 ff 80 00` -> (0xff << 8) | 0x80 = 65408)
+# (gInterpretEntityScript.c:202-209). Both remain positive; neither touches any variable, session
+# slot, countdown, pointer bank or engine callback.
+short_literal_289_op2_unsigned_byte    02ff00   0 0 0 0 0 0 0 0 0 -> 383   0 0 0 0 0 0 0 0 0 -1 -1 -1 -1
+short_literal_289_op3_unsigned_be16    03ff8000 0 0 0 0 0 0 0 0 0 -> 65408 0 0 0 0 0 0 0 0 0 -1 -1 -1 -1

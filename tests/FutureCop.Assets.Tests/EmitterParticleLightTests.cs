@@ -52,14 +52,19 @@ public sealed class EmitterParticleLightTests
         // While the anchor shot is live, the emitter stays active; on the exact frame the shot
         // expires, AdvanceRibbonEmitters sees ownerRetired = true with 0x4F's 0x4000 flag,
         // retires the emitter (gInitEmitterParticle.c:383-387), and releases all particle lights.
+        // The anchor shot is the 44a half of slot 1, whose load-scaled speed pair gives it a 332-tick
+        // flight (def + 0x12 = 27 and def + 0x14 = 104, gScaleDefinitionSubrecordFields.c:33-36;
+        // ShotFlightTests pins the same number), i.e. 67 frames of the retail clock. The budget keeps
+        // the loop bounded well above that and the count pins it.
         int frames = 1;
         while (weapons.Shots.Count > 0)
         {
             Assert.NotEmpty(weapons.ParticleLights);
             scene.AdvanceSoloFrame(5, 1, 0, AnalogPad.Digital);
             frames++;
-            Assert.True(frames < 60, "MG shot did not expire within 60 frames.");
+            Assert.True(frames < 120, "MG shot did not expire within 120 frames.");
         }
+        Assert.Equal(67, frames);
         Assert.Empty(weapons.ParticleLights);
         Assert.DoesNotContain(weapons.EffectSpawns, e => e.Column == 0x4F);
     }
@@ -105,7 +110,9 @@ public sealed class EmitterParticleLightTests
         scene.AdvanceSoloFrame(5, 1, 0x00400000, AnalogPad.Digital);
         Assert.Single(weapons.ParticleLights);
 
-        for (int frame = 0; frame < 60 && weapons.ParticleLights.Count > 0; frame++)
+        // The 44a anchor shot lives 67 frames now (see the test above), so the drain needs the
+        // longer window before both the shot and the emitter are gone.
+        for (int frame = 0; frame < 120 && weapons.ParticleLights.Count > 0; frame++)
             scene.AdvanceSoloFrame(5, 1, 0, AnalogPad.Digital);
 
         Assert.Empty(weapons.ParticleLights);

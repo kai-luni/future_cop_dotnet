@@ -27,6 +27,7 @@
   </ItemGroup>
   <ItemGroup>
     <ProjectReference Include="../AtspiNativeProbe/AtspiNativeProbe.csproj" />
+    <ProjectReference Include="../../tools/FcGpuProbe/FcGpuProbe.csproj" />
     <ProjectReference Include="../../src/FutureCop.Gpu/FutureCop.Gpu.csproj" />
     <ProjectReference Include="../../src/FutureCop.Gpu.SceneBridge/FutureCop.Gpu.SceneBridge.csproj" />
     <ProjectReference Include="../../src/FutureCop.Assets/FutureCop.Assets.csproj" />

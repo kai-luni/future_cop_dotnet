@@ -22,7 +22,32 @@ public static class TerrainRender
 
     /// <summary>Inputs of func_800648E8 that come from globals: D_800A8E80 (tpage/CLUT word per
     /// Cbmp slot), the D_800A2630 ramp built by func_800654F8 and gTileColourWord D_8009F83C.</summary>
-    public sealed record EmitContext(uint[] Texpages, byte[] Ramp, ushort ColourWord);
+    public sealed record EmitContext(uint[] Texpages, byte[] Ramp, ushort ColourWord)
+    {
+        /// <summary>Optional reusable packet storage; without it every packet is a new array.</summary>
+        public PacketPool? Pool { get; init; }
+    }
+
+    /// <summary>
+    /// Packet arrays reused from frame to frame. <see cref="Reset"/> hands the same arrays out again,
+    /// so a caller may reset only when no packet of the previous round is still referenced.
+    /// </summary>
+    public sealed class PacketPool
+    {
+        private readonly List<uint[]> _arrays = new();
+        private int _next;
+
+        public void Reset() => _next = 0;
+
+        /// <summary>A zeroed packet array, exactly like <c>new uint[PacketWords]</c>.</summary>
+        public uint[] Rent()
+        {
+            if (_next == _arrays.Count) _arrays.Add(new uint[PacketWords]);
+            var words = _arrays[_next++];
+            Array.Clear(words);
+            return words;
+        }
+    }
 
     /// <summary>D_800A8E80 as func_80063C5C fills it for Cbmp ids 1..10.</summary>
     public static uint[] DefaultTexpages() => TextureList.DefaultRemap();
@@ -210,7 +235,10 @@ public static class TerrainRender
             avg = (SlotZ(verts, o0) + SlotZ(verts, o1) + SlotZ(verts, o2) + SlotZ(verts, o3)) >> 2;
         }
 
-        Span<byte> o = stackalloc byte[PacketWords * 4];
+        // The packet is assembled straight in its word array: every target is little-endian, so the
+        // bytes written below are the words a separate little-endian read would produce.
+        var words = ctx.Pool?.Rent() ?? new uint[PacketWords];
+        Span<byte> o = System.Runtime.InteropServices.MemoryMarshal.AsBytes(words.AsSpan());
         static void W32(Span<byte> buf, int at, uint value) => BinaryPrimitives.WriteUInt32LittleEndian(buf.Slice(at), value);
         static void W16(Span<byte> buf, int at, ushort value) => BinaryPrimitives.WriteUInt16LittleEndian(buf.Slice(at), value);
         static void Grey(Span<byte> buf, int at, byte c) { buf[at] = c; buf[at + 1] = c; buf[at + 2] = c; }
@@ -340,8 +368,6 @@ public static class TerrainRender
                 break;
             }
         }
-        var words = new uint[PacketWords];
-        for (int i = 0; i < PacketWords; i++) words[i] = BinaryPrimitives.ReadUInt32LittleEndian(o.Slice(i * 4));
         packets.Add(words);
     }
 }

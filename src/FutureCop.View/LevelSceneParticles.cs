@@ -64,9 +64,14 @@ public sealed partial class LevelScene
         if (PeriodicParticlesDisabled) return;
         if (_spawnFactory is null && _periodicEmitters.Count == 0) return;
         var pool = SpawnFactory.ParticlePoolState;
-        pool.FrameCounter = unchecked(pool.FrameCounter + 1);
 
         _weapons?.SyncPeriodicEmitters(dt, advanceStandalone: false, Map);
+        // gTickEffectNodes walks one scene-wide node list per frame (gRunSceneListPasses.c:45 passes
+        // gListHeads[2]) and reads no owner, so the node a spawn created for either player's weapon
+        // block is stepped by the same pass (gTickEffectNodes.c:102-149). The second block's emitters
+        // sync in the same pass, after the first player's, the order the two blocks fire in this
+        // frame (LevelScene.AdvanceFrame runs P1's Advance before P2's).
+        _secondWeapons?.SyncPeriodicEmitters(dt, advanceStandalone: false, Map);
         if (_periodicEmitters.Count == 0) return;
 
         Func<int, int, int, int> groundHeight = (wx, wy, wz) => LevelGround.Height(Map, wx, wy, wz, out _);
@@ -78,6 +83,7 @@ public sealed partial class LevelScene
                 _periodicEmitters.RemoveAt(i);
         }
         _weapons?.SyncPeriodicEmitters(0, advanceStandalone: false, Map);
+        _secondWeapons?.SyncPeriodicEmitters(0, advanceStandalone: false, Map);
     }
 
     private void FlushPendingPeriodicEmitters()
@@ -211,9 +217,16 @@ public sealed partial class LevelScene
     /// unsigned key at <c>gDrawObjectPointTiles.c:228-230</c>).</item>
     /// </list>
     /// Not modelled: the C reads the owner block through live pointers (<c>gGetObjectTransform</c>);
-    /// the port keeps a copy on the emitter, refreshed by the spawning wiring. The block's own
-    /// composition of the two rotations in <c>func_8003D9F8</c> at spawn time is not modelled
-    /// either (that function is not decompiled in the reference; see todo 180).
+    /// the port keeps a copy on the emitter, refreshed by the spawning wiring. The spawn-time
+    /// resolution of the emitter's own block is not modelled either: <c>gSpawnEmitterParticles.c:130-131</c>
+    /// calls <c>func_8003D9F8</c> (<c>gResolveNodeTransform.c:51-101</c>) with <c>&amp;self-&gt;mat34</c>,
+    /// which with <c>flags1A &amp; 0x100</c> and a parent rewrites that block to the parent's rotation
+    /// and to <c>parentRot * mat34.translation + parent.translation</c> (<c>:57-78</c>); otherwise it
+    /// hands the block back unchanged (<c>:100</c>). The port composes the owner block here instead
+    /// and keeps the emitter block's words 9..11 at zero (<see cref="PeriodicParticleEmitter.Matrix"/>,
+    /// <c>PeriodicParticleEmitter.cs:508</c>), so the resolved translation term reduces to the owner
+    /// translation used below; a writer of the emitter block's words 9..11 would break that
+    /// equivalence, and none is modelled.
     /// </remarks>
     private int QueuePeriodicParticles(Gte.Mat view, ref int drawOrder)
     {
@@ -263,8 +276,7 @@ public sealed partial class LevelScene
                     int wy = unchecked(emitter.PosY + (node.Y6 << 4));
                     int wz = unchecked(emitter.PosZ + (node.Z8 << 4));
                     int lx = (wx - origin.X) >> 4, ly = (wy - origin.Y) >> 4, lz = (wz - origin.Z) >> 4;
-                    tile = ProjectPointTile(Gte.Load(ScriptRender.Compose(
-                        new Gte.Mat(IdentityRotation, lx << 4, ly << 4, lz << 4), view)),
+                    tile = ProjectPointTile(PlacedPointMatrix(lx << 4, ly << 4, lz << 4, view),
                         ofx: pass.Ofx, width: passWidth);
                 }
                 if (tile is not { } projected) continue;

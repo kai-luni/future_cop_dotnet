@@ -100,11 +100,15 @@ public sealed class CsacSpawnerSlot
 /// without the per-frame targeting, motion and terrain-dependent impact.
 /// </para>
 /// <para>
-/// Type 8: the linked type-11 base is visual only. It does not forward messages 11 and 14
-/// as the retail linked entity does (8002C584.c:280-301, 8002DEA8.c:84-90). Only direct hits reach the parent, so hit counts and damage-script
-/// runs can differ; 16 of 32 CONFT records have nonempty damage scripts. Direct damage and
-/// the parent's scoring retire script remain wired; child health/flag sync and deferred death
-/// (8002D664.c:150-177) are not ported.
+/// Type 8: the linked type-11 base is a live entity of its own (<see cref="CsacLinkedBaseEntity"/>,
+/// <see cref="LinkedBase"/>): it takes its own runtime id, is linked into D_8009FA40 before its
+/// unit (8004D4F8.c:54-59, gInitObjectFromDef.c:297), collides with projectiles as its own model
+/// instance and forwards messages 11 and 14 to this unit (8002DEA8.c:84-90). Messages 9/11/14
+/// mirror this unit's damage flag and health onto it and message 4 sets bit 8 on it
+/// (gHandleLinkedPropEntity.c:150-177); a base whose mirrored health went negative is retired by
+/// the frame sweep through its own message 4. Only the base of a linked turret exists: a
+/// <c>+0x100</c> second child is a kind-33 <c>Cact</c> path (gInitObjectFromDef.c:303-325), which
+/// no <c>Csac</c> record takes.
 /// </para>
 /// <para>
 /// Type 5: no rail-mover contact or animation-driven death sequence (800382B4.c:176-201,205-247).
@@ -126,12 +130,22 @@ public sealed class SpawnedCsacUnit : LiveEntity, IRegisteredMapObject, ICsacNod
     private readonly CsacHoverWorld? _hoverWorld;
     private readonly EnemyWorld? _attackWorld;
     private EnemyEntity? _attackOwner;
+    private byte _type26AttackState162;
 
     /// <summary>
     /// Dispatch type of <c>gHandleType11EntityMessages</c> (func_8002DEA8), the handler func_8002AE54
     /// installs for type 11 (8002AE54.c:53-105); its message-2 init is gInitType11Entity.
     /// </summary>
     public const int Type11EntityType = 11;
+
+    /// <summary>
+    /// Dispatch type 26 (<c>gActorHandlerForType26</c>, 8002AE54.c:53-105). Its message-2 arm is
+    /// <c>gSetupType26Entity</c>, which starts with <c>gHandleType5Entity</c>
+    /// (<c>gSetupType26Entity.c:68</c>) and therefore reaches the class-5 setup
+    /// <c>gInitRailMoverEntity</c> and its <c>flags &amp; 0x4000</c> ground registration
+    /// (<c>gInitRailMoverEntity.c:124-126</c>).
+    /// </summary>
+    public const int Type26EntityType = 26;
 
     public SpawnedCsacUnit(
         int id,
@@ -181,8 +195,10 @@ public sealed class SpawnedCsacUnit : LiveEntity, IRegisteredMapObject, ICsacNod
 
         // Per-type retail locomotion setup:
         // - Type 9 flyer: gHandleTumblingFlyer msg 2 -> gInitHoverEnemy (80032F3C.c:70-71 -> 80032180.c:195-278).
-        // - Type 5 / 28 rail mover: gHandleType5Entity msg 2 -> gInitRailMoverEntity -> gInitRailSegment
-        //   (800382B4.c:176-177 -> 800378BC.c:104 -> 80050E0C.c:198-328; type 28 delegates via 800397AC.c:53).
+        // - Type 5 / 20 / 26 / 28 rail mover: gHandleType5Entity msg 2 -> gInitRailMoverEntity ->
+        //   gInitRailSegment (800382B4.c:176-177 -> 800378BC.c:104 -> 80050E0C.c:198-328; type 28
+        //   delegates via 800397AC.c:53 and type 20 via gSetupMountedTurretCarrier.c:73, which
+        //   forwards message 2 to gHandleType5Entity).
         if (EntityType == BuildOrderSpawner.AircraftEntityType && nextRandom is not null)
         {
             Func<int[], int>? probe = groundSampler is not null
@@ -196,13 +212,25 @@ public sealed class SpawnedCsacUnit : LiveEntity, IRegisteredMapObject, ICsacNod
             };
             SyncFromHoverMover();
         }
-        else if ((EntityType == BuildOrderSpawner.TankEntityType || EntityType == BuildOrderSpawner.HeavyTankEntityType)
+        else if ((EntityType == BuildOrderSpawner.TankEntityType
+                  || EntityType == MountedTurretCarrier.EntityType
+                  || EntityType == Type26EntityType
+                  || EntityType == BuildOrderSpawner.HeavyTankEntityType)
                  && pathNetwork is not null && nextRandom is not null)
         {
             var rail = new RailPathMover();
             rail.Initialize(record, pathNetwork, nextRandom);
             if (rail.IsInitialized)
             {
+                if (EntityType == Type26EntityType && (record.U8(0x48) == 0 || record.U8(0x48) == 3))
+                {
+                    // gSetupType26Entity.c:90-103 via jtbl_80010FAC (asm/us/main.s:1227-1235): modes
+                    // 0 and 3 halve +0x10C twice (>> 2) if !(f4f & 1) and clamp +0x10E <= +0x10C.
+                    if ((record.U8(0x4F) & 1) == 0)
+                        rail.BaseSpeed = unchecked((short)(rail.BaseSpeed >> 2));
+                    if (rail.TargetSpeed > rail.BaseSpeed)
+                        rail.TargetSpeed = rail.BaseSpeed;
+                }
                 RailMover = rail;
                 SyncFromRailMover();
             }
@@ -341,11 +369,38 @@ public sealed class SpawnedCsacUnit : LiveEntity, IRegisteredMapObject, ICsacNod
     int ICsacNodeId.Field18 => Team;
 
     /// <inheritdoc/>
-    public override int HandleMessage(int message, EntityWorld world, object? data) =>
-        message == 4 && HoverMover is { } hover && _nextRandom is not null
-            && HoverEnemyTick.EnterDeathTumble(hover, _nextRandom)
-            ? 0                                   // gHandleTumblingFlyer.c:74-99
-            : BaseHandler(message, this, world, data);
+    public override int HandleMessage(int message, EntityWorld world, object? data)
+    {
+        if (message == 4 && HoverMover is { } hover && _nextRandom is not null
+            && HoverEnemyTick.EnterDeathTumble(hover, _nextRandom))
+            return 0;                             // gHandleTumblingFlyer.c:74-99
+        int result = BaseHandler(message, this, world, data);
+        SyncLinkedBase(message);
+        return result;
+    }
+
+    /// <summary>
+    /// The child-slot half of <c>gHandleLinkedPropEntity</c> for the <c>obj +0x104</c> slot:
+    /// messages 9/11/14 copy bit <see cref="DamagedFlag"/> 0x2000000 and <c>unk1C</c> (health) onto
+    /// the base (<c>gHandleLinkedPropEntity.c:150-169</c>), message 4 sets
+    /// <see cref="AlwaysActiveFlag"/> 8 on it (<c>:171-177</c>) so the frame sweep retires a base
+    /// whose mirrored health went negative. A type-8 unit has no <c>+0x100</c> slot to keep in step
+    /// (<c>gInitObjectFromDef.c:337-339</c> clears it), and every other message leaves the base
+    /// untouched.
+    /// </summary>
+    private void SyncLinkedBase(int message)
+    {
+        if (LinkedBase is not { } linkedBase) return;
+        if (message == 4)
+        {
+            linkedBase.Flags |= AlwaysActiveFlag;                             // :171-174
+            return;
+        }
+        if (message is not (9 or 11 or 14)) return;
+        if ((Flags & DamagedFlag) != 0) linkedBase.Flags |= DamagedFlag;      // :154-160
+        else linkedBase.Flags &= ~DamagedFlag;
+        linkedBase.Health = Health;
+    }
 
     public int Id { get; }
     public CsacSpawnerSlot SourceSlot { get; }
@@ -362,8 +417,20 @@ public sealed class SpawnedCsacUnit : LiveEntity, IRegisteredMapObject, ICsacNod
     public int X { get; set; }
     public int Y { get; set; }
     public int Z { get; set; }
-    /// <summary>Visual base and initial turret pose for a supported linked type-8 spawn.</summary>
+    /// <summary>
+    /// The gun pose of a supported linked type-8 spawn: the type-11 base's instance matrix
+    /// (<see cref="BaseModel"/>/<see cref="BasePose"/>, drawn through <see cref="LinkedBase"/>) and
+    /// the unit's own turret matrix.
+    /// </summary>
     public LinkedTurretPlacement? LinkedTurret { get; internal set; }
+    /// <summary>
+    /// The type-11 base at <c>obj +0x104</c> of a linked type-8 spawn as the live entity it is in
+    /// retail (<c>gInitObjectFromDef.c:280-301</c>, <see cref="CsacLinkedBaseEntity"/>), or null
+    /// when this unit is not a linked turret. It is a member of the world in its own right: it takes
+    /// the runtime id after the unit's and is linked into <c>D_8009FA40</c> before it
+    /// (<c>8004D444.c:57-59</c>).
+    /// </summary>
+    public CsacLinkedBaseEntity? LinkedBase { get; internal set; }
     /// <summary>
     /// The type-6 linked prop of a spawn whose record is dispatch type 6 (gHandleLinkedPropEntity
     /// for kind 6): its init is the message-2 branch of gInitObjectFromDef without a child and its
@@ -453,7 +520,9 @@ public sealed class SpawnedCsacUnit : LiveEntity, IRegisteredMapObject, ICsacNod
                 StepArmyAttack(dt);
                 // gUpdatePropTick.c:195: the prop's own search runs over the unit's entity block
                 // (its D_800A8F90 entry) and the candidate table; StepArmyAttack synced the block.
-                linked.Tick(dt, _attackOwner, _attackWorld);
+                // :293-296 (done:) still advances the gun's own track after the flag-0x04 exit and
+                // after the spin, so the track rides along with the tick that owns it.
+                linked.Tick(dt, _attackOwner, _attackWorld, Animation);
             }
             return;
         }
@@ -485,6 +554,11 @@ public sealed class SpawnedCsacUnit : LiveEntity, IRegisteredMapObject, ICsacNod
 
         if (RailMover is { IsInitialized: true } rail && _nextRandom is not null)
         {
+            if (EntityType == Type26EntityType)
+            {
+                StepType26RetailMover(dt, rail);
+                return;
+            }
             int offsetX = unchecked(X - rail.X);
             int offsetY = unchecked(Y - rail.Y);
             int offsetZ = unchecked(Z - rail.Z);
@@ -515,22 +589,99 @@ public sealed class SpawnedCsacUnit : LiveEntity, IRegisteredMapObject, ICsacNod
     }
 
     /// <summary>
+    /// Type-26 frame step (<c>gHandleType26Entity.c:127-129</c> -> <c>gUpdateType26Actor.c:124-165</c>):
+    /// drives the track and scheduler through the actor's <c>+0x162/+0x15F</c> gating instead of
+    /// the class-5 unconditional <c>fireFlag: 1</c> tail.
+    /// </summary>
+    private void StepType26RetailMover(int dt, RailPathMover rail)
+    {
+        var record = SourceSlot.Record;
+        byte mode15F = (byte)record.U8(0x48);
+        byte clip164 = (byte)record.U8(0x4A);
+        byte clip167 = (byte)record.U8(0x4E);
+        byte clip15E = (byte)(Animation?.Track.ClipIndex ?? 0);
+        if (_type26AttackState162 != 0 && clip15E != clip164 && clip15E != unchecked((byte)(clip164 + 1)))
+            _type26AttackState162 = 0;
+
+        int speed = clip15E == clip167
+            ? unchecked(dt * 21)
+            : (_type26AttackState162 != 0 || mode15F is 7 or 8)
+                ? dt
+                : unchecked(rail.CurrentSpeed * dt);
+
+        if (Animation is { IsAnimated: true } anim && anim.Track.Clips is { Count: > 0 } clips)
+        {
+            uint ev = anim.Advance(speed) >> 1;
+            while (ev != 0)
+            {
+                switch (ev)
+                {
+                    case 1:
+                        if (StepArmyAttack(dt, fireFlag: 0) != 0)
+                        {
+                            _type26AttackState162 = 2;
+                            int nextClip = clip164 + 1;
+                            if ((uint)nextClip < (uint)clips.Count)
+                                MechAnimation.Play(anim.Track, nextClip, 1, 1);
+                        }
+                        break;
+                    case 2:
+                        _type26AttackState162 = 1;
+                        if (ArmyHandler is { } handler && _attackOwner is not null && _attackWorld is not null)
+                        {
+                            SyncAttackOwner();
+                            EnemyWeaponFire.FireUnchecked(handler.Slot, _attackOwner, _attackOwner, 1, _attackWorld);
+                        }
+                        break;
+                    case 3:
+                        if (_world is not null) LiveEntity.RetireBase(this, _world, retire: true, footprint: true);
+                        return;
+                }
+                ev >>= 6;
+            }
+            rail.ModelFrame = anim.Frame;
+        }
+
+        if (_type26AttackState162 == 0 && mode15F is not (7 or 8))
+            StepArmyAttack(dt, fireFlag: 1);
+
+        if (mode15F == 7 || _nextRandom is null) return;
+
+        int offsetX = unchecked(X - rail.X);
+        int offsetY = unchecked(Y - rail.Y);
+        int offsetZ = unchecked(Z - rail.Z);
+        Func<int, int, int>? ground = _groundSampler is not null
+            ? (x, z) => _groundSampler(x, z) ?? Y
+            : null;
+        rail.Step(dt, _nextRandom, ground, _querySurfaceHeight);
+        X = unchecked(rail.X + offsetX);
+        Y = unchecked(rail.Y + offsetY);
+        Z = unchecked(rail.Z + offsetZ);
+        DirX = rail.Dir[0];
+        DirZ = rail.Dir[2];
+        if (rail.Retired && _world is not null)
+            LiveEntity.Retire(this, _world);
+    }
+
+    /// <summary>
     /// Runs the attack scheduler step for <paramref name="dt"/> when the unit owns an actor block
     /// and an attack world: the army handler's slot for the mobile types, or the linked turret's
     /// obj +0xA0 slot (asm 0x8002CC84-0x8002CC94); otherwise it is the retail <c>+0xA0 == 0</c>
     /// guard (800382B4.c:292, 800324E0.c:372).
     /// </summary>
-    private int StepArmyAttack(int dt)
+    private int StepArmyAttack(int dt) => StepArmyAttack(dt, fireFlag: 1);
+
+    private int StepArmyAttack(int dt, int fireFlag)
     {
         if (_attackOwner is null || _attackWorld is null)
             return 0;
         SyncAttackOwner();
         if (ArmyHandler is { } handler)
-            return handler.Step(dt, _attackOwner, _attackWorld);
+            return handler.Step(dt, _attackOwner, _attackWorld, fireFlag);
         if (LinkedTurret is { Slot.Definition: not null } linked)
-            return EnemyAttackScheduler.Step(linked.Slot, dt, _attackOwner, null, 1, _attackWorld);
+            return EnemyAttackScheduler.Step(linked.Slot, dt, _attackOwner, null, fireFlag, _attackWorld);
         if (LinkedProp is { Slot.Definition: not null } prop)
-            return EnemyAttackScheduler.Step(prop.Slot, dt, _attackOwner, null, 1, _attackWorld);
+            return EnemyAttackScheduler.Step(prop.Slot, dt, _attackOwner, null, fireFlag, _attackWorld);
         return 0;
     }
 
@@ -547,10 +698,20 @@ public sealed class SpawnedCsacUnit : LiveEntity, IRegisteredMapObject, ICsacNod
         SyncAttackOwner();
     }
 
-    /// <summary>Publishes the unit's live position, facing and team into its actor block.</summary>
+    /// <summary>
+    /// Publishes the unit's live position, facing and team into its actor block, and binds the
+    /// block's +0x0C view to the entity's own command slots.
+    /// </summary>
     private void SyncAttackOwner()
     {
         if (_attackOwner is null) return;
+        // func_80060238 (gStepAttackScheduler.c:162-167) applies the commands of its arg2, the
+        // entity block itself, whose +0x0C slots are gSendEntityCommand's store (8004DA84.c:57-63):
+        // the attack opcodes 0x1E..0x26 sent to this unit must reach func_8005FFB8 through THIS
+        // entity's queue. The turret, hover and rail paths all step through here
+        // (StepArmyAttack), exactly like the C, which passes the entity block on every caller.
+        if (CommandQueue is { } commands)
+            _attackOwner.BindCommandQueue(commands);
         if (LinkedProp is { } prop)
         {
             prop.SyncAttackOwner(_attackOwner, X, Y, Z, Team, Flags);
@@ -559,6 +720,10 @@ public sealed class SpawnedCsacUnit : LiveEntity, IRegisteredMapObject, ICsacNod
         _attackOwner.PositionX = X;
         _attackOwner.PositionY = Y;
         _attackOwner.PositionZ = Z;
+        // obj +0x68 of the same block: the model-instance radius gInitModelInstance
+        // (func_80013AF0) writes from frame 0 of the unit's own model, which the linked tick's
+        // target search subtracts as self->radius (gUpdatePropTick.c:206).
+        _attackOwner.Radius68 = CollisionCoordOf().Radius;
         if (LinkedTurret is { } linked)
         {
             // obj +0x5C of a linked prop is the transformed frame vertex the tick keeps current
@@ -939,6 +1104,7 @@ public sealed class CsacUnitSpawner
     private readonly CsacSpawnerSlot?[] _slots = new CsacSpawnerSlot?[Capacity];
     private readonly List<SpawnedCsacUnit> _spawnedUnits = new();
     private readonly Dictionary<int, PathNetwork> _pathNetworks = new();
+    private readonly List<PathNetwork> _pathNetworkSlots = new();
     private readonly MapObjectRegistry? _registry;
     private readonly EntityWorld? _world;
     private int _count;
@@ -1048,10 +1214,26 @@ public sealed class CsacUnitSpawner
     {
         if (querySurfaceHeight is not null)
             QuerySurfaceHeight = querySurfaceHeight;
-        var loaded = PathNetwork.LoadFromMission(missionBytes, querySurfaceHeight ?? QuerySurfaceHeight);
+        var loaded = PathNetwork.LoadFromMission(missionBytes, querySurfaceHeight ?? QuerySurfaceHeight,
+            _pathNetworks);
+        int fresh = 0;
         foreach (var (id, net) in loaded)
-            _pathNetworks[id] = net;
-        return loaded.Count;
+        {
+            if (_pathNetworks.ContainsKey(id)) continue;
+            _pathNetworks.Add(id, net);
+            _pathNetworkSlots.Add(net); // func_800511E4:97-99, in stream order
+            fresh++;
+        }
+        return fresh;
+    }
+
+    /// <summary>func_8004F0F0: select a loaded table by slot and change bit 1 for modes 0 or 1.</summary>
+    public void SetPathNodeBlocked(int slot, int mode, int entry)
+    {
+        if ((uint)slot >= (uint)_pathNetworkSlots.Count || (mode != 0 && mode != 1)) return;
+        // The original does not bounds-check the entry; managed indexing throws for invalid entries.
+        var node = _pathNetworkSlots[slot].Nodes[entry];
+        node.NodeFlags = mode == 1 ? (byte)(node.NodeFlags | 2) : (byte)(node.NodeFlags & ~2);
     }
 
     private int? SampleGround(int x, int z)
@@ -1319,6 +1501,18 @@ public sealed class CsacUnitSpawner
             unit.LinkedTurret = placement;
             var pose = placement.TurretPose;
             (unit.X, unit.Y, unit.Z) = (pose.Tx, pose.Ty, pose.Tz);
+            // gInitObjectFromDef.c:280-301: the type-11 base is a second entity at obj +0x104,
+            // spawned from the same st block as the unit, with its own model instance (so its own
+            // +0x68 radius and its own pair collisions) and the unit as its +0xB4 back-link (:298).
+            // gInitType11Entity.c:181-183 starts its track when the base model carries a clip table;
+            // no shipped Csac type-8 record has one (todo 251 census), so that path is latent.
+            unit.LinkedBase = new CsacLinkedBaseEntity(slot.Record, placement.BaseModel, placement.BasePose,
+                unit, AnimationClips?.Invoke(placement.BaseModel.Id) is { Count: > 0 } baseClips
+                    ? new UnitAnimation(baseClips, Random.Next)
+                    : null);
+            // :301: with a base spawned, the parent sets 0x800000 on its own flag word too, which
+            // is what makes the pair loop ask its message 10 (800623FC.c).
+            unit.Flags |= LiveEntity.PairGateFlag;
             // asm 0x8002CA44-0x8002CA4C armed the obj +0xA0 slot above; the entity block it searches
             // and fires from is the spawned unit's own entry in D_800A8F90 (8004D4F8.c:56-59).
             if (AttackWorld is { } attackWorld)
@@ -1348,11 +1542,15 @@ public sealed class CsacUnitSpawner
                 _registry?.RegisterGroundObject(GroundObjectEntry.ForEntity(unit, prop.Model,
                     0, unit.GroundObjectPose));
         }
-        // gInitRailMoverEntity.c:124-126: a type-5/28 mover whose entity flags carry 0x4000 registers
-        // itself as a ground object; the gate follows the rail-segment init, which is why it sits
-        // after the RailPathMover block. None of the 51 shipped type-5 records carries 0x4000.
-        if ((unit.EntityType == BuildOrderSpawner.TankEntityType || unit.EntityType == BuildOrderSpawner.HeavyTankEntityType)
-            && pathNetwork is not null && (unit.Flags & 0x4000) != 0)
+        // gInitRailMoverEntity.c:124-126 (asm/us/main.s:46711-46717): the class-5 message-2 setup ends
+        // with `if (self->flags & 0x4000) gRegisterGroundObject(self, 0)` on the +0x118 rail flag word
+        // (RailMover.Flags, written by gInitRailSegment.c:234 from tACT +0x34). The record flag word
+        // at obj +0x24 is not tested there.
+        if ((unit.EntityType == BuildOrderSpawner.TankEntityType
+                || unit.EntityType == MountedTurretCarrier.EntityType
+                || unit.EntityType == SpawnedCsacUnit.Type26EntityType
+                || unit.EntityType == BuildOrderSpawner.HeavyTankEntityType)
+            && ((unit.RailMover?.Flags ?? 0) & 0x4000) != 0)
             _registry?.RegisterGroundObject(GroundObjectEntry.ForEntity(unit, unit.Model,
                 0, unit.GroundObjectPose));
         unit.SlotIndex = (byte)slot.Record.U8(0x20); // 8002A5F4.c:127
@@ -1368,8 +1566,27 @@ public sealed class CsacUnitSpawner
         // Outposts already have a specialized entity that the scene spawns instead.
         if (unit.DispatchType != CaptureObjective.EntityType)
         {
-            _world?.Spawn(unit, targetable: true);
-            _registry?.QueueOrApplyEntityOccupancy(unit);
+            if (_world is { } world && unit.LinkedBase is { } linkedBase)
+            {
+                // gSpawnTargetableEntityId (8004D4F8.c:54-59): the unit takes its id first, its
+                // message-2 init runs gInitObjectFromDef (8002C584.c:279-301) - the map occupancy of
+                // gInitEntityBase (8002A5F4.c:167) and then the type-11 base spawn of :297, each in
+                // that order - and the unit is appended last. The base therefore takes the next
+                // runtime id while D_8009FA40 holds it before its unit. Unlike the unit it carries
+                // no spawned-unit flag: it is a gSpawnQueuedEntity member, not a targetable spawn.
+                world.SpawnBeforeAppend(unit, () =>
+                {
+                    _registry?.QueueOrApplyEntityOccupancy(unit);
+                    world.Spawn(linkedBase);
+                    _registry?.QueueOrApplyEntityOccupancy(linkedBase);   // gInitType11Entity.c:140
+                });
+                unit.Flags |= LiveEntity.SpawnedUnitFlag;                 // 8004D4F8.c:59
+            }
+            else
+            {
+                _world?.Spawn(unit, targetable: true);
+                _registry?.QueueOrApplyEntityOccupancy(unit);
+            }
         }
 
         OnPostSpawnScript?.Invoke(slot, unit);

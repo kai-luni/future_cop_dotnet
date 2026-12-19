@@ -215,6 +215,14 @@ public sealed class EnemyEntity
     public int Vec5CX { get; set; }               // +0x5C secondary/aim position (8005F6E8.c:231-233)
     public int Vec5CY { get; set; }
     public int Vec5CZ { get; set; }
+    /// <summary>
+    /// +0x68: the model-instance radius gInitModelInstance (func_80013AF0) writes from frame 0 of the
+    /// candidate's model (asm 0x80013B08-0x80013B44, <see cref="CollisionCoord.Radius"/>). The
+    /// linked-prop target search reads it as <c>target-&gt;radius</c> in the range limit of
+    /// <c>gUpdatePropTick.c:206</c>. This block is the entity block the search walks
+    /// (D_800A8F90), so every producer that publishes an entity into it fills the word.
+    /// </summary>
+    public int Radius68 { get; set; }
     public int HeadingX { get; set; }             // +0x78
     public int HeadingY { get; set; }             // +0x7C read by the lead solver (8005F6E8.c:255)
     public int HeadingZ { get; set; }             // +0x80
@@ -301,7 +309,12 @@ public sealed class EnemyWorld
     /// (+0x23) and the actor its model instance; the binding resolves both to a world position.
     /// </summary>
     public Func<AttackSlot, EnemyEntity, (int X, int Y, int Z)>? TransformPartVertex { get; set; }
-    public Func<EnemyEntity, EnemyEntity, int>? OnTraceMapRay { get; set; }
+    /// <summary>
+    /// func_800684AC gTraceMapRay as the weapon fire calls it: (actor, target, from). Both call
+    /// sites pass the transformed muzzle <c>pos</c> as <c>from</c> and the target's +0x5C word as
+    /// the far end (8005F6E8.c:328, 398), so the binding starts the ray at the barrel end.
+    /// </summary>
+    public Func<EnemyEntity, EnemyEntity, (int X, int Y, int Z), int>? OnTraceMapRay { get; set; }
     public List<(int Id, int X, int Z, int Arg)> SoundsPlayed { get; } = new();
     public Action<int, int, int, int>? OnPlaySound { get; set; }
     public List<DirectSpawnArgs> DirectShots { get; } = new();
@@ -345,8 +358,12 @@ public sealed class EnemyWorld
         ?? throw new NotImplementedException(
             "EnemyWeaponFire.cs: muzzle transform func_80017668 (8005F6E8.c:191) is not part of this headless port");
 
-    internal int TraceMapRay(EnemyEntity self, EnemyEntity target) =>
-        OnTraceMapRay?.Invoke(self, target)
+    /// <summary>
+    /// <c>gTraceMapRay(from, (u8 *)target + 0x5C, out, 0, 1)</c> of 8005F6E8.c:328 and :398:
+    /// <paramref name="from"/> is the muzzle the caller transformed at :191.
+    /// </summary>
+    internal int TraceMapRay(EnemyEntity self, EnemyEntity target, (int X, int Y, int Z) from) =>
+        OnTraceMapRay?.Invoke(self, target, from)
         ?? throw new NotImplementedException(
             "EnemyWeaponFire.cs: func_800684AC map ray (8005F6E8.c:328, 398) needs OnTraceMapRay; SkyCaptainSystem.BindMap supplies one in the scene");
 

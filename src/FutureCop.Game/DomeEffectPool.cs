@@ -30,6 +30,15 @@ public sealed class DomeEffectBlock
     /// <summary>Flags bit 0: the dome is on (gWeaponEffectUpdate.c:62-66, gUpdateDomeFieldEffect.c:270).</summary>
     public bool Active;
 
+    /// <summary>
+    /// Flags bit 2 (the word at +0x52): the armed state gWeaponEffectUpdate.c:82-88 mirrors from the
+    /// dome slot's <c>+0x8A</c> reserve word while the block is on - set while that word is positive,
+    /// cleared otherwise. It selects the lobe sprite and the fixed 1000 damage of
+    /// gUpdateDomeFieldEffect.c:350-376, the -0x50 radius kick of :341-346 and the cleared bit 2 of
+    /// the dome mesh's +0x18 byte, so it is the state of the *firing* second ammunition half.
+    /// </summary>
+    public bool Armed;
+
     /// <summary>Block +0x0C: gFrameTime + 60 of the last toggle press; a press inside the window does not toggle.</summary>
     public int ToggleDeadline;
 

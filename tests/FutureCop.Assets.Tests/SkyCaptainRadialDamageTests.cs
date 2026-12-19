@@ -38,7 +38,11 @@ public sealed class SkyCaptainRadialDamageTests
     private const byte GameplaySlotId = 0x22;
     private const int GameplayStrength = 1000; // def + 0x0C -> projectile +0x1A
     private const int GameplayRadius = 0x10000; // def + 0x0E << 4 -> blast radius
-    private const int FlightStep = 0x10000;   // StepWord: one retail tick covers the whole flight
+    // StepWord of the registry copy: def + 0x12 of 0x22 half b is 4096 in the file and 4096 / 300 = 13 in
+    // the copy (gScaleDefinitionSubrecordFields.c:33 via gRegistryLoad.c:85-86), and def + 0x14 is zero,
+    // so one retail tick of the mover is 13 << 4 = 208 units (func_80035B7C:441-450).
+    private const int FlightStep = 208;
+    private const int LeashRange = 0x10000;   // StepWord was also the leash before the load rule
 
     private static (LevelScene Scene, EntityWorld World, SkyCaptainTarget Captain, Func<int> Nines) LoadScene()
     {
@@ -76,8 +80,8 @@ public sealed class SkyCaptainRadialDamageTests
         var definition = scene.Weapons!.Registry[GameplaySlotId].HalfB!;
         Assert.Equal(GameplayRadius >> 4, definition.DamageWord); // def + 0x0E: (4096 << 4) >> 8 = 0x100
         Assert.Equal(GameplayStrength, definition.ObjWord00);     // def + 0x0C -> +0x1A
-        Assert.Equal(FlightStep, definition.Range);                // arc 4096 -> leash 0x10000
-        Assert.Equal(FlightStep, definition.StepWord);             // speed 4096, no alternate word
+        Assert.Equal(LeashRange, definition.Range);                // arc 4096 -> leash 0x10000
+        Assert.Equal(FlightStep, definition.StepWord);             // speed 4096 -> 13, no alternate word
         Assert.Equal(0, definition.AltSpeed);                     // constant speed: the tick lands exactly
         Assert.Equal(1, definition.Flags);                        // bit 0 of +0xE4 clear: no distance scaling
         var model = new MisFile(LevelSceneRetirementTests.FindMission()!).Models.First(m => m.Id == definition.ModelId);
@@ -108,7 +112,12 @@ public sealed class SkyCaptainRadialDamageTests
         // (800324E0 SteerTail), zero freezes the body so the impact geometry stays exact.
         scene.SkyCaptain!.Drone!.Body.F4 = 0;
 
-        var shot = new Shot(definition, model, impactX - direction[0], y, impactZ - direction[2], 1.0, 90.0,
+        // One frame advances five retail ticks (RetailClock.TicksPerFrame), each adding
+        // (direction * StepWord) >> 16, so the launch sits exactly five steps before the impact point
+        // and the shot lands on it on the frame the pair pass runs.
+        int stepX = (direction[0] * FlightStep) >> 16;
+        int stepZ = (direction[2] * FlightStep) >> 16;
+        var shot = new Shot(definition, model, impactX - 5 * stepX, y, impactZ - 5 * stepZ, 1.0, 90.0,
             direction: direction, positionDivisor: 1);
         scene.Weapons!.Shots.Add(shot);
 

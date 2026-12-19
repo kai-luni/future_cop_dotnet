@@ -14,6 +14,9 @@ public enum ArmyTypeHandlerKind
     /// <summary>Type 9 hover drone: func_80032F3C msg 2 -> gInitHoverEnemy (80032180.c:195-206).</summary>
     HoverDrone,
 
+    /// <summary>Type 26 actor: func_8002C3F0 msg 2 -> gSetupType26Entity (gSetupType26Entity.c:68 -> gInitRailMoverEntity.c:103).</summary>
+    Type26Actor,
+
     /// <summary>Type 28 multi-turret tank: func_800398EC msg 2 -> func_800397AC (800397AC.c:31-38).</summary>
     MultiTurretTank,
 }
@@ -24,12 +27,13 @@ public enum ArmyTypeHandlerKind
 /// </summary>
 /// <remarks>
 /// <para>
-/// All three mobile army types own the same 0x28-byte attack scheduler slot at entity + 0xA0:
-/// type 5 and type 28 initialize it from the record descriptor at source + 0x24 in
-/// gInitRailMoverEntity (800378BC.c:103), type 9 in gInitHoverEnemy (80032180.c:205). The slot is
-/// stepped once per frame by func_80060238 - type 5/28 from their message-9 arm
-/// (800382B4.c:292-293, type 28 delegates to the same class-5 tick at 800398EC.c) and type 9 from
-/// the end of func_800324E0 (800324E0.c:372-373) - with <c>fireFlag</c> 1.
+/// All mobile/armed army types own the same 0x28-byte attack scheduler slot at entity + 0xA0:
+/// type 5, type 26 and type 28 initialize it from the record descriptor at source + 0x24 in
+/// gInitRailMoverEntity (800378BC.c:103; gSetupType26Entity.c:68), type 9 in gInitHoverEnemy
+/// (80032180.c:205). The slot is stepped once per frame by func_80060238 - type 5/28 from their
+/// message-6/9/10 arm (800382B4.c:292-293, type 28 delegates to the same class-5 tick at
+/// 800398EC.c), type 26 from gUpdateType26Actor (gUpdateType26Actor.c:141,158) and type 9 from
+/// the end of func_800324E0 (800324E0.c:372-373).
 /// </para>
 /// </remarks>
 public sealed class ArmyTypeHandler
@@ -60,6 +64,7 @@ public sealed class ArmyTypeHandler
         {
             EntityHandlerKind.Type5Vehicle => ArmyTypeHandlerKind.RailVehicle,       // func_800382B4
             EntityHandlerKind.TumblingFlyer => ArmyTypeHandlerKind.HoverDrone,       // func_80032F3C
+            EntityHandlerKind.Type26 => ArmyTypeHandlerKind.Type26Actor,             // func_8002C3F0
             EntityHandlerKind.Type28MultiTurret => ArmyTypeHandlerKind.MultiTurretTank, // func_800398EC
             _ => ArmyTypeHandlerKind.None,
         };
@@ -88,10 +93,17 @@ public sealed class ArmyTypeHandler
     }
 
     /// <summary>
-    /// Message 6 half: func_80060238 (scheduler step), with the
+    /// Message 6/9 half: func_80060238 (scheduler step), with the
     /// fireFlag the army handlers pass (800382B4.c:292-293).
     /// </summary>
-    public int Step(int frameDelta, EnemyEntity owner, EnemyWorld env)
+    public int Step(int frameDelta, EnemyEntity owner, EnemyWorld env) =>
+        Step(frameDelta, owner, env, fireFlag: 1);
+
+    /// <summary>
+    /// Message 6/9 half: func_80060238 (scheduler step) with an explicit <paramref name="fireFlag"/>
+    /// (e.g. <c>gUpdateType26Actor.c:141</c> passes 0 on animation event 1, <c>:158</c> passes 1 when idle).
+    /// </summary>
+    public int Step(int frameDelta, EnemyEntity owner, EnemyWorld env, int fireFlag)
     {
         ArgumentNullException.ThrowIfNull(owner);
         ArgumentNullException.ThrowIfNull(env);
@@ -99,7 +111,7 @@ public sealed class ArmyTypeHandler
         // The scheduler owns acquisition. Calling it here would clear a cached target
         // without 0x4000 whenever the acquisition timer has not expired (800600E8:71-86).
         // The pending shot would then never reach the weapon's +0x22 clear (8005F6E8:426,457).
-        return EnemyAttackScheduler.Step(Slot, frameDelta, owner, null, 1, env);
+        return EnemyAttackScheduler.Step(Slot, frameDelta, owner, null, fireFlag, env);
     }
 
     /// <summary>

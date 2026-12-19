@@ -40,6 +40,21 @@ public sealed class SoundMixer
     /// <summary>Maximum simultaneously active tracked positional channels in
     /// gUpdateSoundVoiceAssignments (<c>active &lt; 8</c>, <c>gUpdateSoundVoiceAssignments.c:295</c>).</summary>
     public const int MaxActivePositionalChannels = 8;
+    /// <summary>Retail movie left SPU voice mask (<c>1 &lt;&lt; 22</c>, voice 22; <c>gPlayVideoFile.c:231</c>).</summary>
+    public const uint MovieLeftVoiceMask = 0x400000u;
+    /// <summary>Retail movie right SPU voice mask (<c>1 &lt;&lt; 23</c>, voice 23; <c>gPlayVideoFile.c:231</c>).</summary>
+    public const uint MovieRightVoiceMask = 0x800000u;
+    /// <summary>Retail mode-4 movie SPU pitch (<c>gMovieDestStrideB = 0x800</c> = 22050 Hz;
+    /// <c>gOpenVideoLayer.c:101</c>, <c>gPlayVideoFile.c:231</c>, <c>gMovieAudioSetVoiceAttrs.c:88</c>).</summary>
+    public const int MovieMode4Pitch = 0x800;
+    /// <summary>Retail per-channel movie ADPCM ring capacity (<c>0x3C00</c> bytes;
+    /// <c>gMovieAudioChunkPush.c:71,80</c>, <c>gMovieAudioChunkPushSplit.c:54,57</c>).</summary>
+    public const int MovieRingCapacityBytes = 0x3C00;
+    /// <summary>Retail SPU DMA transfer block size per movie channel (<c>0x300</c> bytes = 48 ADPCM frames = 1344 samples;
+    /// <c>gMovieAudioStart.c:58-72</c>, <c>gServiceMovieAudioIrq.c:81-97</c>, <c>gStepMovieAudioSecondChannelTransfer.c:43</c>).</summary>
+    public const int MovieTransferBlockBytes = 0x300;
+    /// <summary>Retail SPU common volume set by <c>gMovieAudioSetVoiceAttrs.c:81-82</c>.</summary>
+    public const int MovieSpuCommonVolume = 0x3FFF;
 
     /// <summary>Which public entry produced a <see cref="SoundPlay"/>.</summary>
     public enum SoundPlayKind
@@ -81,7 +96,20 @@ public sealed class SoundMixer
         if (_recentPlays.Count > RecentPlayCapacity) _recentPlays.RemoveAt(0);
     }
 
-    private sealed class Voice
+    /// <summary>
+    /// A voice handle a caller holds across frames: what gAllocVoiceForSoundId (func_80046A58) returns,
+    /// gPlaySoundIdOnVoice (func_80046E88) starts, gUpdateSoundVoiceMix (func_80047800) remixes and
+    /// gStopSoundVoiceHandle (func_80046A34) releases. Retail stores that handle in the s32 words the
+    /// callers own - the front-end music preview keeps it in D_8009F91C
+    /// (gHandleMusicPreviewMenu.c:118-158).
+    /// </summary>
+    public sealed class SoundVoiceHandle
+    {
+        internal readonly Voice Voice;
+        internal SoundVoiceHandle(Voice voice) => Voice = voice;
+    }
+
+    internal sealed class Voice
     {
         public DecodedSoundSample? Sample;
         /// <summary>Bank slot +0x00 of the voice; <see cref="AnyBankSlot"/> for a voice no bank
@@ -177,6 +205,54 @@ public sealed class SoundMixer
     public int NextVoiceGeneration { get; set; } = 1;
     private readonly Dictionary<byte, int> _bankCursors = new();
     private readonly PositionalChannelState[] _positionalChannels = CreatePositionalChannels();
+    private MovieStreamState? _movie;
+    private int _totalMovieChunksReceived;
+
+    /// <summary>Snapshot of the mixer's dedicated movie SPU voice pair (voices 22 and 23,
+    /// <c>0x400000</c> / <c>0x800000</c>, <c>gPlayVideoFile.c:231</c>, <c>gMovieAudioSetVoiceAttrs.c:80-98</c>).</summary>
+    public readonly record struct MovieVoiceStatus(
+        uint LeftVoiceMask,
+        uint RightVoiceMask,
+        int Pitch,
+        int AudioMode,
+        int ChannelVolume,
+        bool KeyedOn,
+        bool ClockEnabled,
+        int ChunksReceived,
+        int OrdinaryChunksReceived,
+        int SplitChunksReceived,
+        int RingBufferedBytes,
+        long MixedOutputFrames,
+        uint AudioClock);
+
+    private sealed class MovieStreamState
+    {
+        public uint LeftVoiceMask = MovieLeftVoiceMask;
+        public uint RightVoiceMask = MovieRightVoiceMask;
+        public int Pitch = MovieMode4Pitch;
+        public int AudioMode;
+        public int ChannelVolume;
+        public bool KeyedOn;
+        public bool ClockEnabled;
+        public bool Stopped;
+        public int ChunksReceived;
+        public int OrdinaryChunksReceived;
+        public int SplitChunksReceived;
+        public long MixedOutputFrames;
+        public double ConsumedSourceSamples;
+        public readonly byte[] LeftRing = new byte[MovieRingCapacityBytes];
+        public readonly byte[] RightRing = new byte[MovieRingCapacityBytes];
+        public readonly byte[] ScratchLeft = new byte[MovieTransferBlockBytes];
+        public readonly byte[] ScratchRight = new byte[MovieTransferBlockBytes];
+        public long RingWriteBytes;
+        public long RingReadBytes;
+        public PsAdpcmState LeftAdpcm = new();
+        public PsAdpcmState RightAdpcm = new();
+        public short[] DecodedLeft = Array.Empty<short>();
+        public short[] DecodedRight = Array.Empty<short>();
+        public double DecodedPosition;
+        public int DecodedLength;
+    }
 
     private static PositionalChannelState[] CreatePositionalChannels()
     {
@@ -266,6 +342,11 @@ public sealed class SoundMixer
         VolumeLevelsHead = -1;
         StreamAudioFlag = false;
         SoundProcessingEnabled = true;
+    }
+
+    public SoundMixer(int outputSampleRate = DefaultOutputSampleRate)
+        : this(SoundBank.FromMisBytes(Array.Empty<byte>()), outputSampleRate)
+    {
     }
 
     public SoundMixer(SoundBank bank, int outputSampleRate = DefaultOutputSampleRate)
@@ -369,6 +450,90 @@ public sealed class SoundMixer
         bool started = PlayOneShotEntry(entry, level, pan);
         RecordPlay(new SoundPlay(SoundPlayKind.High, highId, level, pan, 0, 0, started));
         return started;
+    }
+
+    /// <summary>
+    /// func_80046A58 gAllocVoiceForSoundId (gAllocVoiceForSoundId.c:36-47): resolves <paramref name="id"/>
+    /// through the id table (func_80045494 against D_800A1830 with limit 0x47, so ids &gt;= 0x46 come from
+    /// D_800A18D0) and allocates a voice for (volume, priorityShift, voiceClass) without starting a
+    /// sample. The caller starts the sample with <see cref="PlaySoundIdOnVoice"/> and owns the handle
+    /// until it calls <see cref="StopVoiceHandle"/>.
+    /// </summary>
+    /// <param name="volume">Initial volume forwarded to gAllocPrioritySoundVoice (voice +0x04 and the
+    /// priority base).</param>
+    /// <param name="priorityShift">arg1 of gAllocPrioritySoundVoice: the priority gains
+    /// <c>priorityShift &lt;&lt; 4</c>.</param>
+    /// <param name="voiceClass">arg2 of gAllocPrioritySoundVoice: 0 and 2 keep their own active list,
+    /// 1 uses the priority list (+0x64).</param>
+    /// <param name="id">Sound effect or track id, resolved like func_80045494.</param>
+    /// <returns>The handle, or null when the id does not resolve or the pool refuses the allocation.</returns>
+    public SoundVoiceHandle? AllocVoiceForSoundId(int volume, int priorityShift, int voiceClass, byte id)
+    {
+        var entry = _bank.LookupWeaponState(id);
+        if (entry == null || entry.Samples.Count == 0) return null;
+        lock (_gate)
+        {
+            var voice = AllocPriorityVoiceLocked(volume, priorityShift, entry.Flags5, (byte)voiceClass,
+                entry.BankIndex, ownerChannel: null);
+            return voice is null ? null : new SoundVoiceHandle(voice);
+        }
+    }
+
+    /// <summary>
+    /// func_80046E88 gPlaySoundIdOnVoice (gPlaySoundIdOnVoice.c:52-88) for a caller-held handle: starts
+    /// the bank sample of <paramref name="track"/> on the voice already allocated for it. The call site
+    /// passes the (0, 0) source, so the volume is the D_8009F330 word of func_800458E8 and the pan the
+    /// centre byte of func_800460D4.
+    /// </summary>
+    /// <param name="handle">Handle from <see cref="AllocVoiceForSoundId"/>.</param>
+    /// <param name="track">Track id whose bank sample is started.</param>
+    /// <returns>True when the sample started.</returns>
+    public bool PlaySoundIdOnVoice(SoundVoiceHandle handle, byte track)
+    {
+        ArgumentNullException.ThrowIfNull(handle);
+        var entry = _bank.LookupWeaponState(track);
+        if (entry == null || entry.Samples.Count == 0) return false;
+        lock (_gate)
+        {
+            var voice = handle.Voice;
+            if (!_voices.Contains(voice)) return false;
+            int level = MusicVolume;
+            var sample = SelectNextSampleLocked(entry);
+            voice.Sample = sample;
+            voice.Position = 0.0;
+            voice.Step = sample.SampleRateHz / OutputSampleRate;
+            (voice.LeftGain, voice.RightGain) = ComputeGains(level, 0x40, sample);
+            RecordPlay(new SoundPlay(SoundPlayKind.High, track, level, 0x40, 0, 0, true));
+            return true;
+        }
+    }
+
+    /// <summary>
+    /// func_80047800 gUpdateSoundVoiceMix (gUpdateSoundVoiceMix.c:38-42) through func_800477D8: rewrites
+    /// the volume of a live voice and recomputes its gains without reallocating it. The pan stays the
+    /// voice's own, because the C passes <c>voice-&gt;pan</c> back in; the priority word is untouched.
+    /// </summary>
+    /// <param name="handle">Handle whose voice is remixed.</param>
+    /// <param name="volume">New volume word.</param>
+    public void UpdateVoiceMix(SoundVoiceHandle handle, int volume)
+    {
+        ArgumentNullException.ThrowIfNull(handle);
+        lock (_gate)
+        {
+            var voice = handle.Voice;
+            if (!_voices.Contains(voice) || voice.Sample is null) return;
+            voice.Volume = volume;
+            (voice.LeftGain, voice.RightGain) = ComputeGains(volume, 0x40, voice.Sample);
+        }
+    }
+
+    /// <summary>func_80046A34 gStopSoundVoiceHandle: releases the voice of a handle through
+    /// gReleaseSoundVoice (gReleaseSoundVoice.c:72-124). A handle of a voice an allocator already stole
+    /// is a no-op.</summary>
+    public void StopVoiceHandle(SoundVoiceHandle handle)
+    {
+        ArgumentNullException.ThrowIfNull(handle);
+        lock (_gate) ReleaseVoiceLocked(handle.Voice);
     }
 
     /// <summary>
@@ -1108,7 +1273,290 @@ public sealed class SoundMixer
                 _positionalChannels[i].AttenuatedVolume = 0;
                 _positionalChannels[i].Voice = null;
             }
+            if (_movie != null)
+            {
+                _movie.KeyedOn = false;
+                _movie.ClockEnabled = false;
+                _movie.Stopped = true;
+                Monitor.PulseAll(_gate);
+            }
         }
+    }
+
+    // ------------------------------------------------ movie audio streaming (voices 22 & 23, gInitMovieAudio.c / gMovieAudioStart.c)
+
+    /// <summary>Current state of the mixer's movie voice pair.</summary>
+    public MovieVoiceStatus MovieStatus
+    {
+        get
+        {
+            lock (_gate)
+            {
+                if (_movie is not { } m)
+                    return new MovieVoiceStatus(MovieLeftVoiceMask, MovieRightVoiceMask, MovieMode4Pitch, 0,
+                        VoiceVolumeBase * 127, false, false, 0, 0, 0, 0, 0, 0);
+                return new MovieVoiceStatus(
+                    m.LeftVoiceMask,
+                    m.RightVoiceMask,
+                    m.Pitch,
+                    m.AudioMode,
+                    m.ChannelVolume,
+                    m.KeyedOn,
+                    m.ClockEnabled,
+                    m.ChunksReceived,
+                    m.OrdinaryChunksReceived,
+                    m.SplitChunksReceived,
+                    (int)(m.RingWriteBytes - m.RingReadBytes),
+                    m.MixedOutputFrames,
+                    ReadMovieAudioClockLocked(m));
+            }
+        }
+    }
+
+    /// <summary>Chunks received by the mixer across all movie sessions since construction.</summary>
+    public int TotalMovieChunksReceived
+    {
+        get { lock (_gate) return _totalMovieChunksReceived; }
+    }
+
+    /// <summary>
+    /// Retail gScaleMovieAudioClock (func_800867B0, gScaleMovieAudioClock.c:47-75): converts a
+    /// consumed ADPCM byte count into movie clock ticks for the configured audio mode and SPU pitch.
+    /// Mode 0 with pitch 0x800 uses <c>bytes * 0x14D0 / 0x1117</c> (5328 / 4375 = 59.94 * 256 / 12600).
+    /// </summary>
+    public static uint ScaleMovieAudioClock(ulong adpcmBytes, int audioMode, int pitch)
+    {
+        if (audioMode == 1)
+            return unchecked((uint)((adpcmBytes * 0x40UL) / 0x3FUL));
+        if (audioMode == 0)
+        {
+            if (pitch == MovieMode4Pitch)
+                return unchecked((uint)((adpcmBytes * 0x14D0UL) / 0x1117UL));
+            return unchecked((uint)((adpcmBytes * 0x6D440UL) / 0x82BA3UL));
+        }
+        return 0u;
+    }
+
+    /// <summary>
+    /// Retail gInitMovieAudio (func_80087824, gInitMovieAudio.c:62-95) + gMovieAudioSetVoiceAttrs
+    /// (func_80086C74, gMovieAudioSetVoiceAttrs.c:80-98) + gMovieSetAudioMode (func_80086F08,
+    /// gMovieSetAudioMode.c:30-33): zeroes the dual 0x3C00-byte rings, predictors and clock, and
+    /// configures the movie SPU voice pair (0x400000 / 0x800000, pitch 0x800, volume VoiceVolumeBase * 127).
+    /// </summary>
+    public void InitMovieAudio(uint leftVoiceMask = MovieLeftVoiceMask, uint rightVoiceMask = MovieRightVoiceMask,
+        int pitch = MovieMode4Pitch, int audioMode = 0)
+    {
+        if (pitch <= 0) throw new ArgumentOutOfRangeException(nameof(pitch));
+        lock (_gate)
+        {
+            _movie = CreateMovieStreamLocked(leftVoiceMask, rightVoiceMask, pitch, audioMode);
+            Monitor.PulseAll(_gate);
+        }
+    }
+
+    private MovieStreamState CreateMovieStreamLocked(uint leftVoiceMask, uint rightVoiceMask, int pitch, int audioMode) =>
+        new()
+        {
+            LeftVoiceMask = leftVoiceMask,
+            RightVoiceMask = rightVoiceMask,
+            Pitch = pitch,
+            AudioMode = audioMode,
+            ChannelVolume = VoiceVolumeBase * 127,
+        };
+
+    /// <summary>
+    /// Retail gMovieAudioChunkPush (func_80086FE4, gMovieAudioChunkPush.c:39-108): unpacks an
+    /// ordinary Ad10/Ad11/ad10/ad11/ad20/ad21 chunk and writes both channels into the bounded
+    /// 0x3C00-byte movie ring buffers, waiting for consumer space when full.
+    /// </summary>
+    public void PushMovieAudioChunk(ReadOnlySpan<byte> chunk, Action? onRingFull = null)
+    {
+        var channels = MovieAudioChunk.Unpack(chunk);
+        EnqueueMovieChannels(channels.Left, channels.Right, split: false, onRingFull);
+    }
+
+    /// <summary>
+    /// Retail gMovieAudioChunkPushSplit (func_80087430, gMovieAudioChunkPushSplit.c:35-69): unpacks
+    /// a split au00/au01 chunk (15-to-16 padded ADPCM per channel) and writes both channels into
+    /// the bounded 0x3C00-byte movie ring buffers, waiting for consumer space when full.
+    /// </summary>
+    public void PushMovieSplitAudioChunk(ReadOnlySpan<byte> chunk, Action? onRingFull = null)
+    {
+        var channels = MovieAudioChunk.Unpack(chunk);
+        EnqueueMovieChannels(channels.Left, channels.Right, split: true, onRingFull);
+    }
+
+    private void EnqueueMovieChannels(ReadOnlySpan<byte> left, ReadOnlySpan<byte> right, bool split, Action? onRingFull)
+    {
+        int length = Math.Min(left.Length, right.Length);
+        int offset = 0;
+        while (offset < length)
+        {
+            int segment = Math.Min(length - offset, MovieRingCapacityBytes);
+            while (true)
+            {
+                bool pumpOutsideLock = false;
+                lock (_gate)
+                {
+                    var m = _movie ??= CreateMovieStreamLocked(MovieLeftVoiceMask, MovieRightVoiceMask, MovieMode4Pitch, 0);
+                    if (m.Stopped) return;
+                    long free = MovieRingCapacityBytes - (m.RingWriteBytes - m.RingReadBytes);
+                    if (free >= segment)
+                    {
+                        WriteRingLocked(m.LeftRing, m.RingWriteBytes, left.Slice(offset, segment));
+                        WriteRingLocked(m.RightRing, m.RingWriteBytes, right.Slice(offset, segment));
+                        m.RingWriteBytes += segment;
+                        break;
+                    }
+                    if (onRingFull == null)
+                    {
+                        Monitor.Wait(_gate, 5);
+                        continue;
+                    }
+                    pumpOutsideLock = true;
+                }
+                if (pumpOutsideLock)
+                {
+                    long beforeRead;
+                    lock (_gate) beforeRead = _movie?.RingReadBytes ?? 0;
+                    onRingFull!();
+                    lock (_gate)
+                    {
+                        if (_movie == null || _movie.Stopped) return;
+                        if (_movie.RingReadBytes == beforeRead && !_movie.KeyedOn)
+                            throw new InvalidOperationException("Movie audio ring buffer filled before StartMovieAudio was called.");
+                    }
+                }
+            }
+            offset += segment;
+        }
+
+        lock (_gate)
+        {
+            var m = _movie ??= CreateMovieStreamLocked(MovieLeftVoiceMask, MovieRightVoiceMask, MovieMode4Pitch, 0);
+            m.ChunksReceived++;
+            if (split) m.SplitChunksReceived++;
+            else m.OrdinaryChunksReceived++;
+            _totalMovieChunksReceived++;
+        }
+    }
+
+    private static void WriteRingLocked(byte[] ring, long writePos, ReadOnlySpan<byte> source)
+    {
+        int dstOffset = (int)(writePos % MovieRingCapacityBytes);
+        int first = Math.Min(source.Length, MovieRingCapacityBytes - dstOffset);
+        source.Slice(0, first).CopyTo(ring.AsSpan(dstOffset, first));
+        if (first < source.Length)
+            source.Slice(first).CopyTo(ring.AsSpan(0, source.Length - first));
+    }
+
+    private static void ReadRingLocked(byte[] ring, long readPos, Span<byte> destination)
+    {
+        int srcOffset = (int)(readPos % MovieRingCapacityBytes);
+        int first = Math.Min(destination.Length, MovieRingCapacityBytes - srcOffset);
+        ring.AsSpan(srcOffset, first).CopyTo(destination.Slice(0, first));
+        if (first < destination.Length)
+            ring.AsSpan(0, destination.Length - first).CopyTo(destination.Slice(first));
+    }
+
+    /// <summary>Retail gMovieAudioStart (func_80086DB4, gMovieAudioStart.c:51-84): keys on the
+    /// configured movie voice pair (0x400000 | 0x800000).</summary>
+    public void StartMovieAudio()
+    {
+        lock (_gate)
+        {
+            var m = _movie ??= CreateMovieStreamLocked(MovieLeftVoiceMask, MovieRightVoiceMask, MovieMode4Pitch, 0);
+            m.Stopped = false;
+            m.KeyedOn = true;
+            Monitor.PulseAll(_gate);
+        }
+    }
+
+    /// <summary>Retail gMovieAudioClockEnable (func_80086F1C, gMovieAudioClockEnable.c:35-38).</summary>
+    public void EnableMovieAudioClock()
+    {
+        lock (_gate)
+        {
+            var m = _movie ??= CreateMovieStreamLocked(MovieLeftVoiceMask, MovieRightVoiceMask, MovieMode4Pitch, 0);
+            m.ClockEnabled = true;
+        }
+    }
+
+    /// <summary>Retail gMovieAudioClockDisable (func_80086F30, gMovieAudioClockEnable.c:42-45).</summary>
+    public void DisableMovieAudioClock()
+    {
+        lock (_gate)
+        {
+            if (_movie != null) _movie.ClockEnabled = false;
+        }
+    }
+
+    /// <summary>Retail gMovieAudioClockRead (func_80086F44, gMovieAudioClockRead.c:36-39): returns
+    /// the current audio-derived movie clock in ticks.</summary>
+    public uint ReadMovieAudioClock()
+    {
+        lock (_gate)
+            return _movie is { } m ? ReadMovieAudioClockLocked(m) : 0u;
+    }
+
+    /// <summary>Waits briefly for <see cref="MixAdditive"/> to advance the movie audio clock.</summary>
+    public void WaitForMovieAudioClock()
+    {
+        lock (_gate)
+        {
+            if (_movie == null || _movie.Stopped) return;
+            Monitor.Wait(_gate, 5);
+        }
+    }
+
+    /// <summary>Retail gShutdownMovieAudio / gHaltMovieAudioStream (func_80087750 / func_800876EC,
+    /// gHaltMovieAudioStream.c:38-44, gShutdownMovieAudio.c:57-78): keys off voices 22 and 23,
+    /// disables the movie clock, discards unread ring bytes and wakes any waiter.</summary>
+    public void StopMovieAudio()
+    {
+        lock (_gate)
+        {
+            if (_movie == null) return;
+            _movie.KeyedOn = false;
+            _movie.ClockEnabled = false;
+            _movie.Stopped = true;
+            _movie.RingReadBytes = _movie.RingWriteBytes;
+            _movie.DecodedLength = 0;
+            _movie.DecodedPosition = 0;
+            Monitor.PulseAll(_gate);
+        }
+    }
+
+    /// <summary>Creates the production <see cref="IMovieAudioClock"/> transport bound to this mixer.</summary>
+    public SoundMixerMovieClock CreateMovieAudioClock(int pitch = MovieMode4Pitch, int audioMode = 0, Action? onWait = null) =>
+        new(this, pitch, audioMode, onWait);
+
+    private static uint ReadMovieAudioClockLocked(MovieStreamState m)
+    {
+        ulong playedSamples = (ulong)Math.Max(0.0, m.ConsumedSourceSamples);
+        ulong playedAdpcmBytes = (playedSamples * 16UL) / 28UL;
+        return ScaleMovieAudioClock(playedAdpcmBytes, m.AudioMode, m.Pitch);
+    }
+
+    private bool HasActiveMovieStreamLocked() => _movie is { KeyedOn: true, Stopped: false };
+
+    private static void DecodeNextMovieBlockLocked(MovieStreamState m)
+    {
+        int available = (int)(m.RingWriteBytes - m.RingReadBytes);
+        int toRead = Math.Min(available, MovieTransferBlockBytes) & ~15;
+        if (toRead < 16)
+        {
+            m.DecodedLength = 0;
+            m.DecodedPosition = 0;
+            return;
+        }
+        ReadRingLocked(m.LeftRing, m.RingReadBytes, m.ScratchLeft.AsSpan(0, toRead));
+        ReadRingLocked(m.RightRing, m.RingReadBytes, m.ScratchRight.AsSpan(0, toRead));
+        m.RingReadBytes += toRead;
+        m.DecodedLeft = m.LeftAdpcm.Decode(m.ScratchLeft.AsSpan(0, toRead));
+        m.DecodedRight = m.RightAdpcm.Decode(m.ScratchRight.AsSpan(0, toRead));
+        m.DecodedPosition = m.DecodedLength > 0 ? Math.Max(0.0, m.DecodedPosition - m.DecodedLength) : 0.0;
+        m.DecodedLength = m.DecodedLeft.Length;
     }
 
     /// <summary>
@@ -1134,7 +1582,15 @@ public sealed class SoundMixer
 
         lock (_gate)
         {
-            if (_voices.Count == 0) return;
+            bool movieActive = HasActiveMovieStreamLocked();
+            if (_voices.Count == 0 && !movieActive) return;
+
+            MovieStreamState? movie = movieActive ? _movie : null;
+            double movieStep = movie != null
+                ? (movie.Pitch * SoundBank.SpuBaseSampleRate / SoundBank.SpuUnityPitch) / OutputSampleRate
+                : 0.0;
+            // gMovieAudioSetVoiceAttrs.c:80-87: common volume 0x3FFF, left/right channel volume VoiceVolumeBase * 127.
+            float movieGain = movie != null ? movie.ChannelVolume / (float)MovieSpuCommonVolume : 0f;
 
             for (int f = 0; f < frames; f++)
             {
@@ -1189,9 +1645,41 @@ public sealed class SoundMixer
                     }
                 }
 
+                if (movie != null)
+                {
+                    if (movie.DecodedPosition >= movie.DecodedLength)
+                        DecodeNextMovieBlockLocked(movie);
+
+                    if (movie.DecodedPosition < movie.DecodedLength)
+                    {
+                        int idx = (int)movie.DecodedPosition;
+                        if (movieStep == 1.0)
+                        {
+                            left += movie.DecodedLeft[idx] * movieGain;
+                            right += movie.DecodedRight[idx] * movieGain;
+                        }
+                        else
+                        {
+                            double frac = movie.DecodedPosition - idx;
+                            short l0 = movie.DecodedLeft[idx];
+                            short l1 = idx + 1 < movie.DecodedLength ? movie.DecodedLeft[idx + 1] : l0;
+                            short r0 = movie.DecodedRight[idx];
+                            short r1 = idx + 1 < movie.DecodedLength ? movie.DecodedRight[idx + 1] : r0;
+                            left += (float)(l0 + (l1 - l0) * frac) * movieGain;
+                            right += (float)(r0 + (r1 - r0) * frac) * movieGain;
+                        }
+                        movie.DecodedPosition += movieStep;
+                    }
+                    movie.ConsumedSourceSamples += movieStep;
+                    movie.MixedOutputFrames++;
+                }
+
                 stereoOutput[f * 2] = (short)Math.Clamp((int)MathF.Round(left), short.MinValue, short.MaxValue);
                 stereoOutput[f * 2 + 1] = (short)Math.Clamp((int)MathF.Round(right), short.MinValue, short.MaxValue);
             }
+
+            if (movie != null)
+                Monitor.PulseAll(_gate);
         }
     }
 
@@ -1213,5 +1701,49 @@ public sealed class SoundMixer
         int left = (level - (offset & (-offset >> 31))) * sample.LeftVolume >> 7;
         int right = (level + (offset & (product >> 31))) * sample.RightVolume >> 7;
         return (left / 127f * 0.7f, right / 127f * 0.7f);
+    }
+}
+
+/// <summary>
+/// Production <see cref="IMovieAudioClock"/> transport on the <see cref="WveMoviePlayer"/> seam:
+/// delivers movie audio chunks directly into <see cref="SoundMixer"/>'s bounded 0x3C00-byte SPU
+/// voice 22/23 stream and paces video deadlines off that mixer's audio clock instead of a host timer.
+/// </summary>
+public sealed class SoundMixerMovieClock : IMovieAudioClock
+{
+    private readonly Action? _onWait;
+
+    public SoundMixer Mixer { get; }
+    public int Pitch { get; }
+    public int AudioMode { get; }
+
+    public SoundMixerMovieClock(SoundMixer mixer, int pitch = SoundMixer.MovieMode4Pitch, int audioMode = 0, Action? onWait = null)
+    {
+        ArgumentNullException.ThrowIfNull(mixer);
+        if (pitch <= 0) throw new ArgumentOutOfRangeException(nameof(pitch));
+        Mixer = mixer;
+        Pitch = pitch;
+        AudioMode = audioMode;
+        _onWait = onWait;
+    }
+
+    public void Reset() => Mixer.InitMovieAudio(SoundMixer.MovieLeftVoiceMask, SoundMixer.MovieRightVoiceMask, Pitch, AudioMode);
+
+    public void PushAudio(ReadOnlyMemory<byte> chunk) => Mixer.PushMovieAudioChunk(chunk.Span, _onWait);
+
+    public void PushSplitAudio(ReadOnlyMemory<byte> chunk) => Mixer.PushMovieSplitAudioChunk(chunk.Span, _onWait);
+
+    public void StartAudio() => Mixer.StartMovieAudio();
+
+    public void EnableClock() => Mixer.EnableMovieAudioClock();
+
+    public void StopAudio() => Mixer.StopMovieAudio();
+
+    public uint Read() => Mixer.ReadMovieAudioClock();
+
+    public void Wait()
+    {
+        if (_onWait != null) _onWait();
+        else Mixer.WaitForMovieAudioClock();
     }
 }

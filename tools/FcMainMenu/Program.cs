@@ -12,13 +12,46 @@ var launch = MenuArchive.PrepareLaunch(args.FirstOrDefault(), Environment.GetEnv
 var labels = launch.Labels;
 var flow = launch.Flow;
 var menu = flow.Menu;
+// Retail main-menu backdrop: descriptor 1 of FE.MIS (gSetupFrontEndMenus.c:161, gComposeScreenSlices
+// func_800826AC blocks 3 and 4). Null keeps the flat-fill failure path in RenderMenuFrame.
+var backdrop = FrontEndBackdrop.TryLoad(labels.UnavailablePath == null ? labels.ArchivePath : null);
 using var window = MenuWindow.Open(width, height);
 if (window == null) { Console.Error.WriteLine("Cannot open X11 display."); return; }
+// gGameMain.c:237-240: after the profile transfer the boot shows the EA logo and then
+// Movies\Intro.wve (mode 4, y 0 and y 0x18) before the front-end loop starts (gGameMain.c:248).
+// The boot reads the same validated FE.MIS as the backdrop above; its disc root is one directory
+// above the archive's CW directory (BootMovieSequence.DiscFilesDirectory).
+string? discFiles = labels.UnavailablePath == null ? BootMovieSequence.DiscFilesDirectory(labels.ArchivePath) : null;
+if (discFiles != null && Directory.Exists(discFiles))
+{
+    Console.WriteLine("Boot movie: Escape, Enter, Space or X skips the running movie.");
+    // Stream movie audio through SoundMixer voices 22/23 (0x400000 / 0x800000, mode-4 pitch 0x800 = 22050 Hz)
+    // to pw-play and pace video frame deadlines off that audio clock instead of the host stopwatch.
+    using var bootAudio = BootMovieAudio.TryStart();
+    IMovieClock bootClock = (IMovieClock?)bootAudio?.Clock ?? new StopwatchMovieClock();
+    // A key press reports the watched Cross bit (gMovieStreamDemux.c:102-113), so the demux aborts
+    // the running movie the way retail does; the next movie of the sequence starts fresh.
+    BootMovieSequence.Run(discFiles, new WindowMovieSink(window), bootClock,
+        BootMovieSequence.SkipPadPoll(window.TakeSkipKeyPress));
+}
+// gUpdateAndDrawFrontEndMenu.c:376-382: the movie a deferred transition captured (cwrules.wve of
+// gSelectCrimeWar2P, brf*.wve of a Crime War row) is played by gPlayMovieClip (func_80082DDC) with
+// layout 1 before the transition switch. Same window sink as the boot sequence; the audio transport
+// above is disposed with its block, so the clock is the host stopwatch and the demux only counts the
+// audio chunks.
+flow.FrontEndMovies = discFiles != null && Directory.Exists(discFiles)
+    ? new FrontEndMoviePlayer(discFiles, new WindowMovieSink(window), new StopwatchMovieClock())
+    { PollPad = BootMovieSequence.SkipPadPoll(window.TakeSkipKeyPress) }
+    : null;
 MenuAudio? audio = launch.AudioArchivePath != null ? MenuAudio.TryStart(launch.AudioArchivePath) : null;
 SoundMixer? frontEndMixer = audio?.Mixer;
+// The one-player hub's options row drives the three volume words and the preview voice of this
+// mixer (gHandleMusicPreviewMenu.c:95-152); gExitOptionsRestoreSound stops the preview on the way out.
+flow.FrontEndMixer = frontEndMixer;
 LevelAudio? levelAudio = null;
 flow.SceneEntered += () => {
     audio?.Dispose(); audio = null;
+    flow.FrontEndMixer = null;
     levelAudio?.Dispose(); levelAudio = null;
     if (flow.Level != null)
     {
@@ -33,6 +66,7 @@ flow.SceneLeft += () => {
     levelAudio?.Dispose(); levelAudio = null;
     audio = launch.AudioArchivePath != null ? MenuAudio.TryStart(launch.AudioArchivePath) : null;
     frontEndMixer = audio?.Mixer ?? frontEndMixer;
+    flow.FrontEndMixer = frontEndMixer;
 };
 flow.MenuSoundTriggered += id => audio?.PlayMenuSound(id);
 // gRunInteractiveScreenLoop.c:57-59: every front-end frame runs func_800462D0 on the front-end
@@ -72,7 +106,7 @@ while (true) {
     var screen = flow.Screen;
     if (screen == MenuScreen.Quit) break;
     double drawMs = 0;
-    if (screen == MenuScreen.Main) window.Draw(menu, labels.UnavailablePath);
+    if (screen == MenuScreen.Main) window.Draw(menu, labels.UnavailablePath, backdrop);
     else if (screen == MenuScreen.Scene) {
         long drawStart = Stopwatch.GetTimestamp();
         window.DrawScene(flow);
@@ -92,6 +126,86 @@ while (true) {
 frameLog?.Flush();
 levelAudio?.Dispose();
 audio?.Dispose();
+
+sealed class BootMovieAudio : IDisposable
+{
+    private const int ChunkFrames = 441; // 20 ms at 22050 Hz (mode-4 pitch 0x800)
+    private readonly Process process;
+    private readonly SoundMixer mixer;
+    private readonly SoundMixerMovieClock clock;
+    private readonly CancellationTokenSource cts = new();
+    private readonly Task writer;
+
+    private BootMovieAudio(Process process, SoundMixer mixer)
+    {
+        this.process = process;
+        this.mixer = mixer;
+        this.clock = mixer.CreateMovieAudioClock();
+        this.writer = Task.Run(WriteLoop);
+    }
+
+    public IMovieAudioClock Clock => clock;
+
+    public static BootMovieAudio? TryStart()
+    {
+        try
+        {
+            var mixer = new SoundMixer(SoundMixer.DefaultOutputSampleRate);
+            var start = new ProcessStartInfo("pw-play") { RedirectStandardInput = true, UseShellExecute = false };
+            foreach (var arg in new[] { "--raw", "--rate", SoundMixer.DefaultOutputSampleRate.ToString(), "--channels", "2", "--format", "s16", "--latency", "40ms", "-" })
+                start.ArgumentList.Add(arg);
+            var proc = Process.Start(start) ?? throw new InvalidOperationException("Could not start pw-play.");
+            if (!LinuxAudioPipe.TryLimit(proc.StandardInput.BaseStream))
+                Console.Error.WriteLine("Audio pipe size could not be limited; boot movie audio may be delayed.");
+            return new BootMovieAudio(proc, mixer);
+        }
+        catch (Exception ex) when (ex is IOException || ex is System.ComponentModel.Win32Exception || ex is InvalidOperationException)
+        {
+            Console.Error.WriteLine($"Boot movie audio unavailable: {ex.Message}");
+            return null;
+        }
+    }
+
+    private void WriteLoop()
+    {
+        var pcm = new short[ChunkFrames * 2];
+        var bytes = new byte[pcm.Length * 2];
+        bool pipeAlive = true;
+        try
+        {
+            while (!cts.IsCancellationRequested)
+            {
+                mixer.MixInto(pcm);
+                if (pipeAlive && !process.HasExited)
+                {
+                    try
+                    {
+                        Buffer.BlockCopy(pcm, 0, bytes, 0, bytes.Length);
+                        process.StandardInput.BaseStream.Write(bytes);
+                        process.StandardInput.BaseStream.Flush();
+                        continue;
+                    }
+                    catch (IOException) { pipeAlive = false; }
+                    catch (ObjectDisposedException) { pipeAlive = false; }
+                    catch (InvalidOperationException) { pipeAlive = false; }
+                }
+                Thread.Sleep(20);
+            }
+        }
+        catch (ObjectDisposedException) { }
+    }
+
+    public void Dispose()
+    {
+        cts.Cancel();
+        mixer.StopMovieAudio();
+        mixer.StopAll();
+        try { if (!process.HasExited) process.Kill(); } catch (InvalidOperationException) { }
+        try { writer.Wait(TimeSpan.FromSeconds(2)); } catch (AggregateException) { }
+        process.Dispose();
+        cts.Dispose();
+    }
+}
 
 sealed class MenuAudio : IDisposable
 {
@@ -242,8 +356,6 @@ sealed class LevelAudio : IDisposable
 
     public void HandleWeaponSound(WeaponSoundEvent ev) => LevelScene.PlayWeaponSound(mixer, ev);
 
-    public void StepTicks(int ticks) => mixer.StepTicks(ticks);
-
     private void WriteLoop()
     {
         var pcm = new short[ChunkFrames * 2];
@@ -330,6 +442,55 @@ sealed class MenuWindow : IDisposable
     private int outWidth, outHeight;
     private bool _needsRedraw;
     private bool _sizeDirty = true;
+    private static readonly int KeyCodeOffset = IntPtr.Size == 8 ? 84 : 48;
+
+    /// <summary>
+    /// Drains the pending X events once during the blocking boot playback and reports whether a skip
+    /// key was pressed: Escape (9), Return (36), KpEnter (104), Space (65) or X (53, the port's Cross
+    /// key, MenuFlow.cs:1078). The menu loop (Pump) does not run until the movie ends, so these events
+    /// would otherwise stay queued; a resize or expose seen here is remembered for the first menu
+    /// frame.
+    /// </summary>
+    public bool TakeSkipKeyPress()
+    {
+        const uint KeyEscape = 9, KeyEnter = 36, KeyX = 53, KeySpace = 65, KeyKpEnter = 104;
+        bool skip = false;
+        while (XPending(display) > 0)
+        {
+            XNextEvent(display, ev);
+            switch (BitConverter.ToInt32(ev))
+            {
+                case 2:
+                    uint key = BitConverter.ToUInt32(ev, KeyCodeOffset);
+                    if (key is KeyEscape or KeyEnter or KeyKpEnter or KeySpace or KeyX) skip = true;
+                    break;
+                case 12: _needsRedraw = true; break;
+                case 22: _needsRedraw = true; _sizeDirty = true; break;
+            }
+        }
+        return skip;
+    }
+
+    /// <summary>
+    /// Drains the resize and expose events of the blocking boot playback, so the next presented movie
+    /// frame is composited at the window's current size (the menu loop's Pump has not run yet). Only
+    /// ConfigureNotify (22) and Expose (12) are consumed: any other event stays queued for
+    /// <see cref="TakeSkipKeyPress"/> and Pump, which keeps the skip-key path untouched.
+    /// </summary>
+    private void PumpResize()
+    {
+        while (XPending(display) > 0)
+        {
+            XPeekEvent(display, nextEvent);
+            switch (BitConverter.ToInt32(nextEvent))
+            {
+                case 12: _needsRedraw = true; break;
+                case 22: _needsRedraw = true; _sizeDirty = true; break;
+                default: return;
+            }
+            XNextEvent(display, nextEvent);
+        }
+    }
 
     /// <summary>
     /// True once after a resize or expose, so the caller knows it must repaint at the new size.
@@ -350,6 +511,29 @@ sealed class MenuWindow : IDisposable
     private byte[]? scenePixels;
     private GCHandle scenePin;
     private IntPtr sceneImage;
+    private byte[]? menuRgb;
+    private byte[]? menuPixels;
+    private GCHandle menuPin;
+    private IntPtr menuImage;
+    /// <summary>Renders the production main-menu frame raster and uploads it to the target.</summary>
+    private void DrawMenuBackground(FrontEndBackdrop? backdrop)
+    {
+        menuRgb ??= new byte[width * height * 3];
+        menuPixels ??= new byte[width * height * 4];
+        if (menuImage == IntPtr.Zero)
+        {
+            menuPin = GCHandle.Alloc(menuPixels, GCHandleType.Pinned);
+            menuImage = XCreateImage(display, XDefaultVisual(display, XDefaultScreen(display)), 24, 2, 0,
+                menuPin.AddrOfPinnedObject(), (uint)width, (uint)height, 32, 0);
+            if (menuImage == IntPtr.Zero) { menuPin.Free(); throw new InvalidOperationException("Could not create X11 image."); }
+        }
+        FrontEndBackdrop.RenderMenuFrame(menuRgb, backdrop);
+        FrameBlit.RgbToBgrx(menuRgb, width, height, menuPixels, 1);
+        XPutImage(display, Target, DrawGc, menuImage, 0, 0, 0, 0, (uint)width, (uint)height);
+    }
+    private byte[]? moviePixels;
+    private GCHandle moviePin;
+    private IntPtr movieImage;
     private MenuWindow(IntPtr d, IntPtr w, IntPtr g, IntPtr f, int width, int height, bool detectableRepeat) { display=d; window=w; gc=g; font=f; this.width=width; this.height=height; this.detectableRepeat=detectableRepeat; }
     public static MenuWindow? Open(int width, int height) {
         var d = XOpenDisplay(null); if (d == IntPtr.Zero) return null;
@@ -369,7 +553,7 @@ sealed class MenuWindow : IDisposable
         return window;
     }
     public bool Pump(MenuFlow flow) {
-        int keyOffset = IntPtr.Size == 8 ? 84 : 48;
+        int keyOffset = KeyCodeOffset;
         int timeOffset = IntPtr.Size == 8 ? 56 : 28;
         while (XPending(display) > 0) {
             XNextEvent(display, ev);
@@ -443,7 +627,7 @@ sealed class MenuWindow : IDisposable
             XFlush(display);
             return;
         }
-        if (_sizeDirty || outWidth <= 0 || outHeight <= 0)
+        if (FrameScale.NeedsRefresh(_sizeDirty, outWidth, outHeight))
         {
             if (XGetGeometry(display, window, out _, out _, out _, out uint w, out uint h, out _, out _) == 0)
             {
@@ -458,14 +642,11 @@ sealed class MenuWindow : IDisposable
             {
                 outWidth = targetW;
                 outHeight = targetH;
-                // XRender applies a picture transform to the *source* sampling coordinates, so the matrix
-                // on the pixmap picture maps destination pixels back to the 640x480 source: scale by
-                // source/target. 16.16 fixed point.
-                int sx = (int)(((long)width << 16) / targetW);
-                int sy = (int)(((long)height << 16) / targetH);
-                XRenderSetPictureTransform(display, pixmapPicture, new[] { sx, 0, 0, 0, sy, 0, 0, 0, 0x10000 });
-                XRenderSetPictureFilter(display, pixmapPicture,
-                    targetW == width && targetH == height ? "nearest" : "bilinear", IntPtr.Zero, 0);
+                // The transform maps destination pixels back to the 640x480 source (scale by
+                // source/target, 16.16 fixed point); the filter choice rides along with it.
+                FrameScale scale = FrameScale.Compute(width, height, targetW, targetH);
+                XRenderSetPictureTransform(display, pixmapPicture, scale.Transform);
+                XRenderSetPictureFilter(display, pixmapPicture, scale.Filter, IntPtr.Zero, 0);
             }
         }
         // Composite the whole window area; the source transform stretches the 640x480 frame over it.
@@ -503,8 +684,10 @@ sealed class MenuWindow : IDisposable
         }
     }
 
-    public void Draw(MainMenu menu, string? unavailableArchive) {
-        XSetForeground(display, DrawGc, 0x10182e); XFillRectangle(display, Target, DrawGc, 0, 0, (uint)width, (uint)height);
+    public void Draw(MainMenu menu, string? unavailableArchive, FrontEndBackdrop? backdrop = null) {
+        // Retail front-end picture (gComposeScreenSlices func_800826AC, backdrop descriptor 1);
+        // RenderMenuFrame keeps the flat-fill base for the no-archive case.
+        DrawMenuBackground(backdrop);
         Text("CRIME WAR", 56, 0x73c5ff); Text("PRECINCT ASSAULT", 108, 0x73c5ff); Text("MEMORY CARD", 160, 0x73c5ff);
         int[] pulse = { 0x14, 0x18, 0x1c, 0x1f, 0x1c, 0x18, 0x14, 0x10 };
         int v = pulse[(int)(clock.ElapsedMilliseconds / 64 % pulse.Length)];
@@ -543,14 +726,64 @@ sealed class MenuWindow : IDisposable
         Present();
         LastScenePresentMs = Stopwatch.GetElapsedTime(presentStart).TotalMilliseconds;
     }
+    /// <summary>
+    /// Presents one decoded movie frame (320x192) scaled 2x into the 640x480 window at the retail
+    /// draw coordinate (gGameMain.c:237 y 0 for the logo, :240 y 0x18 for Intro.wve), the rest black.
+    /// </summary>
+    public void DrawMovieFrame(MdecFrame frame, int x, int y) {
+        if (movieImage == IntPtr.Zero) {
+            moviePixels = new byte[width * height * 4];
+            moviePin = GCHandle.Alloc(moviePixels, GCHandleType.Pinned);
+            movieImage = XCreateImage(display, XDefaultVisual(display, XDefaultScreen(display)), 24, 2, 0,
+                moviePin.AddrOfPinnedObject(), (uint)width, (uint)height, 32, 0);
+            if (movieImage == IntPtr.Zero) { moviePin.Free(); throw new InvalidOperationException("Could not create X11 image."); }
+        }
+        Array.Clear(moviePixels!);
+        int dx0 = x * 2, dy0 = y * 2;
+        for (int sy = 0; sy < frame.Height; sy++) {
+            int py = dy0 + sy * 2;
+            if (py < 0 || py + 1 >= height) continue;
+            for (int sx = 0; sx < frame.Width; sx++) {
+                int px = dx0 + sx * 2;
+                if (px < 0 || px + 1 >= width) continue;
+                int argb = frame.Argb[sy * frame.Width + sx];
+                byte r = (byte)(argb >> 16), g = (byte)(argb >> 8), b = (byte)argb;
+                int d0 = (py * width + px) * 4, d1 = d0 + width * 4;
+                moviePixels![d0] = b; moviePixels[d0 + 1] = g; moviePixels[d0 + 2] = r;
+                moviePixels[d0 + 4] = b; moviePixels[d0 + 5] = g; moviePixels[d0 + 6] = r;
+                moviePixels[d1] = b; moviePixels[d1 + 1] = g; moviePixels[d1 + 2] = r;
+                moviePixels[d1 + 4] = b; moviePixels[d1 + 5] = g; moviePixels[d1 + 6] = r;
+            }
+        }
+        XPutImage(display, Target, DrawGc, movieImage, 0, 0, 0, 0, (uint)width, (uint)height);
+        // A resize seen during playback must reach this frame, not the first menu frame: the size
+        // refresh below recomposites at the current window size with the menu's XRender scale.
+        PumpResize();
+        Present();
+    }
     public void Dispose() {
+        if (movieImage != IntPtr.Zero) XFree(movieImage);
+        if (moviePin.IsAllocated) moviePin.Free();
         if (pixmapPicture != IntPtr.Zero) XRenderFreePicture(display, pixmapPicture);
         if (windowPicture != IntPtr.Zero) XRenderFreePicture(display, windowPicture);
         if (windowGc != IntPtr.Zero) XFreeGC(display, windowGc);
         if (pixmap != IntPtr.Zero) XFreePixmap(display, pixmap);
         if (sceneImage != IntPtr.Zero) XFree(sceneImage);
         if (scenePin.IsAllocated) scenePin.Free();
+        if (menuImage != IntPtr.Zero) XFree(menuImage);
+        if (menuPin.IsAllocated) menuPin.Free();
         if (font != IntPtr.Zero) XFreeFont(display, font);
         XDestroyWindow(display, window); XCloseDisplay(display);
     }
+}
+
+/// <summary>Routes the boot movie draws of <see cref="BootMovieSequence"/> into the X11 window.</summary>
+sealed class WindowMovieSink : IMovieFrameSink
+{
+    private readonly MenuWindow window;
+    private MovieDrawRequest current;
+    public WindowMovieSink(MenuWindow window) => this.window = window;
+    public void Begin(MovieDrawRequest draw) => current = draw;
+    public void Present(MdecFrame frame) => window.DrawMovieFrame(frame, current.X, current.Y);
+    public void End(MovieDrawRequest draw) { }
 }

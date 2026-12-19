@@ -21,9 +21,12 @@
 # output; without it the script compares this file against a fresh run of the retail routine).
 #
 # Three harness stubs stand in for details that are not in the C code:
-#   * func_80049340 is strlen * 4, doubled - the retail advances live in a VRAM glyph atlas that is not
-#     decoded. 4 is the port's value and the only number this file cannot prove; 8 is disproved
-#     because it puts "Close-Up Side Camera" at x -12.
+#   * func_80049340 sums the signed advance byte of every character of the loaded bank, skips bytes
+#     below 0x20 and returns twice the total - the C rule (80049340.c:38-55). The advances are the
+#     stated ones of the bank the in-game HUD draws with (the mission's Cfnt chunk, i.e. the level's
+#     first font registration), which hud_test.sh decodes out of PA/CONFT.MIS into font_advances.h.
+#     The two centred labels therefore sit where retail puts them: "Close-Up Camera" measures 148 px
+#     and starts at x 74, "Close-Up Side Camera" measures 188 px and starts at x 54.
 #   * func_8008CD30 is a printf clone (8008CD3C.c) with 32-bit arguments; the host libc reproduces it
 #     once the "l" length modifier is dropped, so "%03ld" prints -05 for -5 just like the PS1 would.
 #   * the label table has seven entries, exactly as the retail pointer table at 0x8009AC58 (reached
@@ -206,7 +209,7 @@ CASE J_label_2p_center screen=4 players=2 frame=16 health=70 maxhealth=100 w58=6
   BAR 15 206 0 82 98 44 0
   TARGETPASS
   MARKERS
-  TEXT "Close-Up Camera" 88 74 8
+  TEXT "Close-Up Camera" 74 74 8
 CASE K_2p_second_score_mode1 screen=4 players=2 frame=16 health=40 maxhealth=80 w58=65536 w5c=64 w64=2 c1=1 score0=500 score1=42 count1=2 count2=5 count3=7 count4=9 total1=1 total2=1 mode=1
   MARKER
   SLOTSBAR
@@ -308,7 +311,7 @@ CASE R_2p_flash_label screen=4 players=2 frame=144 health=100 maxhealth=100 w58=
   BAR 15 206 0 64 127 64 1
   TARGETPASS
   MARKERS
-  TEXT "Close-Up Side Camera" 68 74 8
+  TEXT "Close-Up Side Camera" 54 74 8
   RECT 0 0 4 x=3 y=20 w=22 h=10 blend=1
   TEXT "042" 6 20 9
   RECT 0 0 4 x=3 y=32 w=30 h=10 blend=1
