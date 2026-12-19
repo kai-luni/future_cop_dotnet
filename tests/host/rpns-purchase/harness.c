@@ -202,6 +202,26 @@ static void check_entry_order(void)
     put_str("rpns entry-order: latch 00 returns 1, latch store returns 0 with variable 3 unchanged, cleared store returns 1 with variable 3 = 7\n");
 }
 
+/* The same scripts and sources run in RpnsZeroSourceSeedTests.cs. Op 9 negates the top
+ * word; op 39 adds the literal 7 to it. Negative sources leave the initial fallback 1. */
+static void check_zero_source_seed(void)
+{
+    static u8 logical_not[] = { 0x09, 0x00 };
+    static u8 add_seven[] = { 0x87, 0x27, 0x00 };
+    s32 positive_source = 0x12345678;
+
+    gScriptVmDisabled = 0;
+    if (gInterpretEntityScript(logical_not, 0, 0, 0) != 1) sys_exit(50);
+    if (gInterpretEntityScript(logical_not, 0, -1, 0) != 0) sys_exit(51);
+    if (gInterpretEntityScript(logical_not, 0, -23, 0) != 0) sys_exit(52);
+    if (gInterpretEntityScript(logical_not, 0, positive_source, 0) != 0) sys_exit(53);
+    if (gInterpretEntityScript(add_seven, 0, 0, 0) != 7) sys_exit(54);
+    if (gInterpretEntityScript(add_seven, 0, -1, 0) != 8) sys_exit(55);
+    if (gInterpretEntityScript(add_seven, 0, -23, 0) != 8) sys_exit(56);
+    if (gInterpretEntityScript(add_seven, 0, positive_source, 0) != 0x1234567f) sys_exit(57);
+    put_str("rpns zero-source seed: 09 00 returns 1/0/0, 87 27 00 returns 7/8/source+7\n");
+}
+
 static s32 hex_val(char c)
 {
     if (c >= '0' && c <= '9') return c - '0';
@@ -232,6 +252,7 @@ void main(void)
     check_signed_table();
     check_pointer_arithmetic();
     check_entry_order();
+    check_zero_source_seed();
 
     while (n < (s32)sizeof(s_inbuf) - 1) {
         r = sys_read(0, s_inbuf + n, (s32)sizeof(s_inbuf) - 1 - n);
