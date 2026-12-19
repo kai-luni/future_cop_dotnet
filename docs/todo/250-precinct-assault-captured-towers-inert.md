@@ -12,10 +12,10 @@ turrets that could not be activated) and todo 36 (turrets not erected).
 - Playtest report above; map CONFT (Precinct Assault). Which object Kai captured (record id, type,
   cell) and what "looks wrong" means (model, texture, pose, missing parts) is not recorded yet.
 - Leads, none proven to be the cause:
-  - Type-0x24 outposts are capturable. `CaptureObjective.TryCapture` (CaptureObjective.cs:316-358)
+  - Type-0x24 outposts are capturable. `CaptureObjective.TryCapture` (CaptureObjective.cs:538-596)
     follows `8002D1A0.c:197-212`: it sets team, mode and the +0x92/+0x93 counters and mirrors them
     onto the child part (`ChildPart`, built through the gInitType11Entity mode-0x24 branch,
-    CaptureObjective.cs:250-255). PR #67 todo 230 now draws the +0x92/+0x93 UV offset, and todo
+    CaptureObjective.cs:328-333, 348-357). PR #67 todo 230 now draws the +0x92/+0x93 UV offset, and todo
     229 ported the entry-pass opcodes and the radar +0x23.
   - PR #67 todo 228 now loads, ticks and draws the animated type-11 actors that were skipped
     before. Todo 120 (Implementation) names 16 CONFT type-11 records (models 28/29) in the corner
@@ -88,10 +88,80 @@ them except the two angles, so one family and one symptom.
   target stays null and func_80060238 returns before func_8005F6E8. No fire in retail.
 - **Latent, not a shipped effect.** Message 6 (the `+0xC` command queue opcodes 0x29..0x2D and any
   later acquisition) is still not ported for type 0x24; no shipped script sends to these record ids.
-  The pair's height uses the port's capture-point ground query (`LevelGround.Height`, `LevelScene.cs:698`)
+  The pair's height uses the port's capture-point ground query (`LevelGround.Height`, `LevelScene.cs:791`,
+  with the Csac spawn callback at `LevelScene.cs:1113`)
   instead of `gQuerySurfaceHeight(-1) + lift`, a pre-existing offset that moves both halves alike.
 
 ## Status
+
+Re-verified at base `7bcba6b137c1bcf2be8a763082ce01bca64359d2` (branch `task/1219-250`; docs-only
+re-verification, no `src/` or `tests/` change).
+
+- **Delivery present and re-pinned at this head.** `CaptureObjective.SpawnPoses`
+  (`src/FutureCop.Game/CaptureObjective.cs:435-447`) and the two-pose outpost draw block
+  (`src/FutureCop.View/LevelScene.cs:4917-4943`) remain in the tree, and all seven test classes
+  named in the prior Status exist and pass under `tests/FutureCop.Assets.Tests/`.
+- **Port citations re-pinned against `7bcba6b`.** `CaptureObjective.ChildPart` construction:
+  `CaptureObjective.cs:328-333` (`:329`); `CaptureObjective.FromRecord` mode-0x24 branch:
+  `CaptureObjective.cs:348-357` (`:355-357`); `CaptureObjective.SpawnPoses`:
+  `CaptureObjective.cs:435-447`; `CaptureObjective.TryCapture`: `CaptureObjective.cs:538-596`
+  (`TryCapture(CaptureCandidate, out CaptureCandidate?)` at `:546-596`); `LevelScene` outpost draw
+  block: `LevelScene.cs:4917-4943`; `LevelGround.Height` in `EnableObjectives`:
+  `LevelScene.cs:791` (Csac spawner at `:1113`). The historical reference to the pre-250 draw
+  block at `LevelScene.cs:4324-4345` (`88d8dd8^`) remains historical.
+- **C citations spot-checked.** Checked read-only in `/home/kai-luni/git/future-cop-lapd-ps1`:
+  `gTryCaptureObjective.c:197-212`, `gInitObjectFromDef.c:364-369,385-386,393`,
+  `gInitType11Entity.c:139-148,170-180`, `gHandleLinkedPropEntity.c:139-140`,
+  `gUpdatePropTick.c:162-197`, `gStepAttackScheduler.c:169-176`, `gFindTargetEntity.c:130`.
+- **Code divergence since `b4207f1a` (message 6 and post-capture turning/firing superseded).** Commit
+  `bedadc2` landed the type-0x24 prop tick and attack filter update, so `## Implementation` above
+  no longer describes the live code on turning, firing, or message 6:
+  - `CaptureObjective.TryCapture` (`CaptureObjective.cs:573-578`) writes `Slot.TargetClass06 = 4`,
+    `Slot.Value08 = OpposingTeam`, `Mode = 4`, and `Kind = OpposingTeam` (matching
+    `gTryCaptureObjective.c:202-206`, which writes `self->unkA6 = 4`, `self->unkDE = 4`,
+    `self->unkA8 = self->unkF7 / self->unkF6`, and `self->unkDC = self->unkA8`). Thus only
+    neutral outposts (initial tACT class 4 / value 10) stay inert; captured outposts retarget
+    the opposing team.
+  - `CaptureObjective.HandleMessage` message 6 (`CaptureObjective.cs:671-674`) now runs
+    `StepPropTick` (`:682-708`), dispatching `DispatchModelVariantCommands` (opcodes
+    `0x29..0x2E`, `:775-799`), `EnemyAttackScheduler.Step` (`:694`), `StepSteering` (`:710-767`),
+    and `Animation.Advance` (`:706-707`), armed via `ArmAttack` (`:457-502`) from
+    `LevelSceneArmy.SyncArmyObjectives` (`src/FutureCop.View/LevelSceneArmy.cs:117-128`) and
+    resolved by `LevelSceneArmy.ArmySlotPartVertex` (`:165-174`).
+  - Verified by running `CaptureObjectiveTests` filtered (`exit 0`, Failed 0, Passed 46, Skipped 0),
+    including `ConftOutpost_FromRecord_InstallsSlotAndExecutesMessage6PropTick`
+    (`CaptureObjectiveTests.cs:561-629`) and `Message6DispatchesVariantCommandsBeforeNullModelGuard`
+    (`:543-559`).
+- **Witness mutation re-proven at `7bcba6b`.** Reverted the `LevelScene` outpost draw block
+  (`src/FutureCop.View/LevelScene.cs:4923-4943`) to the pre-250 unrotated ground-origin draw loop
+  and rebuilt `tests/FutureCop.Assets.Tests/FutureCop.Assets.Tests.csproj` with
+  `--no-incremental -m:1`:
+  - `OutpostPlacementTests`: exit `1`, Failed: `1`, Passed: `1`, Skipped: `0` —
+    `FutureCop.Assets.Tests.OutpostPlacementTests.ConftOutpost_DrawsThePlatformOnTheChildPartVertex_UnderTheAuthoredYaws`
+    failed at `OutpostPlacementTests.cs:170` (`Assert.Contains`).
+  - `EntityUvOffsetTests`: exit `1`, Failed: `1`, Passed: `10`, Skipped: `0` —
+    `FutureCop.Assets.Tests.EntityUvOffsetTests.ConftOutpostCapture_ThroughAdvanceSoloFrame_ShiftsOutpostAndChildTexturedUvs_AndSoftwareRaster`
+    failed at `EntityUvOffsetTests.cs:715` (`Assert.Contains`).
+  - Restored via `git checkout -- src/FutureCop.View/LevelScene.cs`; sha256 before mutation and after
+    restore match byte-identically:
+    `77d4e4dcbf9359d675cb56e167135ca29829083fbeef27294af618213197c1a6`. Rebuilt with
+    `--no-incremental -m:1` and re-ran both filters green (`OutpostPlacementTests` exit `0`, 0/2/0;
+    `EntityUvOffsetTests` exit `0`, 0/11/0).
+- **Filtered evidence re-measured at `7bcba6b`** (`FC_REQUIRE_RETAIL=1`,
+  `FC_RETAIL_DISC=<repo>/build/disc/files`, `FUTURECOP_SLUS=<repo>/build/disc/files/SLUS_007.39`,
+  built with `-m:1`, then `dotnet test --no-build -m:1 --filter "FullyQualifiedName~<class>"`):
+  - `Type11AttackKeyTests`: exit `0` — Failed: `0`, Passed: `2`, Skipped: `0`
+  - `TurretFireDeliveryTests`: exit `0` — Failed: `0`, Passed: `1`, Skipped: `0`
+  - `OutpostPlacementTests`: exit `0` — Failed: `0`, Passed: `2`, Skipped: `0`
+  - `LinkedTurretTrackingTests`: exit `0` — Failed: `0`, Passed: `14`, Skipped: `0`
+  - `EntityUvOffsetTests`: exit `0` — Failed: `0`, Passed: `11`, Skipped: `0`
+  - `LevelSceneRasterGoldenTests`: exit `0` — Failed: `0`, Passed: `39`, Skipped: `0`
+  - `PeriodicParticleEmitterTests`: exit `0` — Failed: `0`, Passed: `71`, Skipped: `0`
+- **Still open at this head.** Human playtest / in-game visual and audible verification of captured
+  outpost placement, turning, and firing; full retail Assets and Gpu suites (not run in this
+  filtered verification); and the `ObjectiveChildPart` message-6 animation step (`CaptureObjective.cs:104-105`).
+
+### Earlier status at b4207f1a (task/1218-250v)
 
 Re-verified at base `b4207f1a9496e15ad40f157aca92b670111e00ef` (branch `task/1218-250v`; docs-only
 re-verification, no src/ or tests/ change).
@@ -141,10 +211,16 @@ re-verification, no src/ or tests/ change).
 
 ## Open
 
-- Kai's playtest is still unrecorded at this base: no human has confirmed in-game at `b4207f1a` that
-  the platform now stands on top of the shaft instead of at ground level, or that a captured outpost
-  stays inert (no turning, no firing) like the original. The look fix is proven by the mutation
-  witness above; the inertness rests on the C evidence and the shipped-data census, not on an
-  observed playtest or screenshot.
-- Message 6 for type 0x24 (the `+0xC` command queue opcodes 0x29..0x2D and any later acquisition)
-  is still not ported; no shipped script sends to these record ids.
+- **Playtest and visual/audible checks.** No human has confirmed in-game at `7bcba6b` that a captured
+  CONFT outpost draws with its platform atop the shaft instead of at ground level, and now turns
+  and fires against the opposing team with audible shot cues after capture.
+- **Full retail suites.** Acceptance bullet 3 (full retail Assets and Gpu suites) was not run in
+  this filtered docs-only re-verification.
+- **Superseded claims from `b4207f1a`.** The prior Open claim that message 6 for type 0x24
+  (command queue opcodes `0x29..0x2D`, later acquisition) is unported and that captured outposts
+  are retail-inert is superseded by `CaptureObjective.cs:573-578,671-799` and
+  `LevelSceneArmy.cs:117-128,165-174` (covered by `CaptureObjectiveTests.cs:543-629`).
+- **Minor residuals.** `ObjectiveChildPart.HandleMessage` (`CaptureObjective.cs:104-105`) still
+  returns `0` on message 6 (`gHandleType11EntityMessages.c:91-96` child animation step not ported),
+  and the capture-point ground query uses `LevelGround.Height` (`LevelScene.cs:791`, `:1113`)
+  rather than `gQuerySurfaceHeight(-1) + lift`.
