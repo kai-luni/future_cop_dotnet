@@ -262,6 +262,44 @@ static void check_saved_argument_replay(void)
     put_str("rpns saved-argument replay: both caller bits land in variable 3 and the result, narrow check intact, adjacent slots untouched\n");
 }
 
+/* The same seeded table and scripts run in RpnsOpcodeTableWrapTests.cs. */
+static void check_opcode_table_wrap(void)
+{
+    static u8 index31[] = { 0x9f, 0x0b, 0x00 };
+    static u8 index32[] = { 0xa0, 0x0b, 0x00 };
+    static u8 index63[] = { 0xbf, 0x0b, 0x00 };
+    static u8 index64[] = { 0xc0, 0x0b, 0x00 };
+    static u8 negative[] = { 0x01, 0x04, 0x0b, 0x00 };
+    s32 i;
+    s32 old_optab[32];
+
+    gScriptVmDisabled = 0;
+    gOpcodeTable = s_optab;
+    for (i = 0; i < 32; i++) {
+        old_optab[i] = s_optab[i];
+        s_optab[i] = 100 + 7 * i;
+    }
+    s_random_calls = 0;
+    if (gInterpretEntityScript(index31, 0, -1, 0) != 317) sys_exit(71);
+    if (gInterpretEntityScript(index32, 0, -1, 0) != 100) sys_exit(72);
+    if (gInterpretEntityScript(index63, 0, -1, 0) != 317) sys_exit(73);
+    if (gInterpretEntityScript(index64, 0, -1, 0) != 100) sys_exit(74);
+    if (s_random_calls != 0) sys_exit(75);
+    for (i = 0; i < 32; i++) {
+        if (s_optab[i] != 100 + 7 * i) sys_exit(76);
+    }
+    /* Op 1 complements 4 to -5; op 11 calls the random stub and returns 0 % 5. */
+    if (gInterpretEntityScript(negative, 0, -1, 0) != 0) sys_exit(77);
+    if (s_random_calls != 1) sys_exit(78);
+    for (i = 0; i < 32; i++) {
+        if (s_optab[i] != 100 + 7 * i) sys_exit(79);
+    }
+    /* Keep the prior checks' table contents for the corpus reader. */
+    for (i = 0; i < 32; i++) s_optab[i] = old_optab[i];
+    s_random_calls = 0;
+    put_str("rpns opcode table wrap: indices 31/0/31/0 return the seeded values, zero random calls, table unchanged\n");
+}
+
 static s32 hex_val(char c)
 {
     if (c >= '0' && c <= '9') return c - '0';
@@ -294,6 +332,7 @@ void main(void)
     check_entry_order();
     check_zero_source_seed();
     check_saved_argument_replay();
+    check_opcode_table_wrap();
 
     while (n < (s32)sizeof(s_inbuf) - 1) {
         r = sys_read(0, s_inbuf + n, (s32)sizeof(s_inbuf) - 1 - n);
