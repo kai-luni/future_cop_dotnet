@@ -222,6 +222,46 @@ static void check_zero_source_seed(void)
     put_str("rpns zero-source seed: 09 00 returns 1/0/0, 87 27 00 returns 7/8/source+7\n");
 }
 
+/* Controlled saved-argument probe: unchanged func_80069D68 saves arg1 once (80069D68.c:160) and
+ * op 5 pushes that same word on every read (80069D68.c:216-218), so 05 83 20 05 00 stores the
+ * caller word at gScriptVmVars[3] (op 32, 80069D68.c:240-242) and returns it from the second
+ * read. gRetireEntity.c:54 passes a flag-derived bit; -65537 is a synthetic wide word that only
+ * detects narrowing, retirement never supplies it. The same script runs in
+ * tests/FutureCop.Assets.Tests/RpnsSavedArgumentReplayTests.cs. */
+static void check_saved_argument_replay(void)
+{
+    static u8 replay[] = { 0x05, 0x83, 0x20, 0x05, 0x00 };
+    s32 i;
+
+    gScriptVmDisabled = 0;
+    gScriptVmVars = s_vars;
+    for (i = 0; i < 64; i++) s_vars[i] = 0;
+    s_vars[2] = 111;
+    s_vars[3] = 222;
+    s_vars[4] = 333;
+
+    /* Retirement bit 0 (gRetireEntity.c:54 with the flag clear). */
+    if (gInterpretEntityScript(replay, 0, -1, 0) != 0) sys_exit(60);
+    if (s_vars[3] != 0) sys_exit(61);
+    /* Retirement bit 1 (flag set), same VM state. */
+    if (gInterpretEntityScript(replay, 1, -1, 0) != 1) sys_exit(62);
+    if (s_vars[3] != 1) sys_exit(63);
+    /* Synthetic wide word on the same state: detects narrowing of the saved argument. */
+    if (gInterpretEntityScript(replay, -65537, -1, 0) != -65537) sys_exit(64);
+    if (s_vars[3] != -65537) sys_exit(65);
+    /* Adjacent slots keep their distinct initial contents. */
+    if (s_vars[2] != 111) sys_exit(66);
+    if (s_vars[4] != 333) sys_exit(67);
+    /* Same VM state, different caller word: the second read tracks the new arg1. */
+    if (gInterpretEntityScript(replay, 7, -1, 0) != 7) sys_exit(68);
+    if (s_vars[3] != 7) sys_exit(69);
+    if (s_vars[2] != 111 || s_vars[4] != 333) sys_exit(70);
+
+    /* Restore probe state; the corpus reader also resets the banks per row. */
+    for (i = 0; i < 64; i++) s_vars[i] = 0;
+    put_str("rpns saved-argument replay: both caller bits land in variable 3 and the result, narrow check intact, adjacent slots untouched\n");
+}
+
 static s32 hex_val(char c)
 {
     if (c >= '0' && c <= '9') return c - '0';
@@ -253,6 +293,7 @@ void main(void)
     check_pointer_arithmetic();
     check_entry_order();
     check_zero_source_seed();
+    check_saved_argument_replay();
 
     while (n < (s32)sizeof(s_inbuf) - 1) {
         r = sys_read(0, s_inbuf + n, (s32)sizeof(s_inbuf) - 1 - n);
