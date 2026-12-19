@@ -73,6 +73,8 @@ static s32 s_spw_cmd;
 static s32 s_spw_arg2;
 static s32 s_evt_id;
 static s32 s_random_calls;
+static s32 s_group_count, s_group_id, s_group_kind, s_group_value;
+static s32 s_tag_count, s_team_count, s_spw_group_count;
 
 s32 func_80019668(void) { s_random_calls++; return 0; }
 s32 func_80029A60(s32 a, void *e, s32 m) { return 0; }
@@ -80,12 +82,12 @@ void func_800298EC(s32 a) { s_evt_id = a; }
 void func_80029974(s32 a) {}
 s32 func_8004DE80(s32 b, s32 a) { return 0; }
 void func_8004DA84(void *e, s32 b, s32 a, s32 m) {}
-void func_8004DC64(s32 c, s32 b, s32 a) {}
-void func_8004DD68(s32 c, s32 b, s32 a) {}
-void func_8004DDF4(s32 c, s32 b, s32 a) {}
+void func_8004DC64(s32 c, s32 b, s32 a) { s_tag_count++; }
+void func_8004DD68(s32 c, s32 b, s32 a) { s_group_count++; s_group_id = c; s_group_kind = b; s_group_value = a; }
+void func_8004DDF4(s32 c, s32 b, s32 a) { s_team_count++; }
 void func_8004F0F0(s32 c, s32 b, s32 a) {}
 void func_8006158C(s32 c, s32 b, s32 a) { s_spw_count++; s_spw_id = c; s_spw_cmd = b; s_spw_arg2 = a; }
-void func_80061600(s32 c, s32 b, s32 a) {}
+void func_80061600(s32 c, s32 b, s32 a) { s_spw_group_count++; }
 void func_800841C4(s32 c, s32 b, s32 a) {}
 
 static s32 s_session[0x50];
@@ -300,6 +302,28 @@ static void check_opcode_table_wrap(void)
     put_str("rpns opcode table wrap: indices 31/0/31/0 return the seeded values, zero random calls, table unchanged\n");
 }
 
+/* Op 57 consumes three signed words and leaves the prior stack word untouched. The same
+ * scripts and callback observations run in RpnsGroupCommandStackTests.cs. */
+static void check_group_command_stack(void)
+{
+    static u8 negative[] = { 0x97, 0xa0, 0xad, 0x01, 0x01, 0x39, 0x00 };
+    static u8 positive[] = { 0xc7, 0xa0, 0xad, 0x04, 0x00, 0x00, 0x01, 0x02, 0x39, 0x00 };
+
+    gScriptVmDisabled = 0;
+    s_group_count = s_tag_count = s_team_count = s_spw_count = s_spw_group_count = 0;
+    if (gInterpretEntityScript(negative, 0, -1, 0) != 23) sys_exit(80);
+    if (s_group_count != 1 || s_group_id != 32 || s_group_kind != 45 || s_group_value != -2) sys_exit(81);
+    if (s_tag_count || s_team_count || s_spw_count || s_spw_group_count) sys_exit(82);
+
+    s_group_count = s_tag_count = s_team_count = s_spw_count = s_spw_group_count = 0;
+    if (gInterpretEntityScript(positive, 0, -1, 0) != 71) sys_exit(83);
+    if (s_group_count != 1 || s_group_id != 32 || s_group_kind != 45 || s_group_value != 258) sys_exit(84);
+    if (s_tag_count || s_team_count || s_spw_count || s_spw_group_count) sys_exit(85);
+
+    s_group_count = s_tag_count = s_team_count = s_spw_count = s_spw_group_count = 0;
+    put_str("rpns group command stack: one callback tuple (32,45,-2) delivered and sentinel 23 returned, no extra stack word\n");
+}
+
 static s32 hex_val(char c)
 {
     if (c >= '0' && c <= '9') return c - '0';
@@ -333,6 +357,7 @@ void main(void)
     check_zero_source_seed();
     check_saved_argument_replay();
     check_opcode_table_wrap();
+    check_group_command_stack();
 
     while (n < (s32)sizeof(s_inbuf) - 1) {
         r = sys_read(0, s_inbuf + n, (s32)sizeof(s_inbuf) - 1 - n);
