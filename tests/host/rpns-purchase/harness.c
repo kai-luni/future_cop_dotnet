@@ -171,6 +171,37 @@ static void check_pointer_arithmetic(void)
             "op30 target 5, wrap 0x80000000/0x7fffffff\n");
 }
 
+/* Controlled entry-order probe: unchanged func_80069D68 returns 1 for a leading zero byte before
+ * it checks the gScriptVmDisabled latch (80069D68.c:163-168), and a set latch returns 0 before
+ * any dispatch, so the variable store at 80069D68.c:240-242 never runs while disabled. The same
+ * scripts run in tests/FutureCop.Assets.Tests/RpnsEntryOrderTests.cs. */
+static void check_entry_order(void)
+{
+    static u8 empty[] = { 0x00 };
+    static u8 store[] = { 0x87, 0x83, 0x20, 0x00 };
+    s32 i;
+
+    gScriptVmVars = s_vars;
+    for (i = 0; i < 64; i++) s_vars[i] = 0;
+    s_vars[3] = 42;
+
+    gScriptVmDisabled = 1;
+    if (gInterpretEntityScript(empty, 0, -1, 0) != 1) sys_exit(40);
+    if (gScriptVmDisabled != 1) sys_exit(41);
+    if (gInterpretEntityScript(store, 0, -1, 0) != 0) sys_exit(42);
+    if (s_vars[3] != 42) sys_exit(43);
+    if (gScriptVmDisabled != 1) sys_exit(44);
+
+    gScriptVmDisabled = 0;
+    if (gInterpretEntityScript(store, 0, -1, 0) != 1) sys_exit(45);
+    if (s_vars[3] != 7) sys_exit(46);
+
+    /* Restore probe state; the corpus reader also resets the latch and banks per row. */
+    gScriptVmDisabled = 0;
+    for (i = 0; i < 64; i++) s_vars[i] = 0;
+    put_str("rpns entry-order: latch 00 returns 1, latch store returns 0 with variable 3 unchanged, cleared store returns 1 with variable 3 = 7\n");
+}
+
 static s32 hex_val(char c)
 {
     if (c >= '0' && c <= '9') return c - '0';
@@ -200,6 +231,7 @@ void main(void)
 
     check_signed_table();
     check_pointer_arithmetic();
+    check_entry_order();
 
     while (n < (s32)sizeof(s_inbuf) - 1) {
         r = sys_read(0, s_inbuf + n, (s32)sizeof(s_inbuf) - 1 - n);
