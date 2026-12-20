@@ -383,12 +383,6 @@ made on that exact state):
 - **MG impact column `0x53` (kind `0x59`) is not spawned by the player projectile path:** the
   port's projectile path does not spawn impact effects yet, so column `0x53` is only exercised via
   direct `Kind59GlowActor` construction on the shipped record.
-- **`PeriodicParticleEmitterTests.cs` duplicate frame-120 digests (outside `task/1223-313c` allowed paths):**
-  `tests/FutureCop.Assets.Tests/PeriodicParticleEmitterTests.cs:741,802,1081,1087,1111,1114,1117`
-  duplicates 5 of the CONFT/OVMP frame-120 digests (`3E3D1D0F…`, `5CAD7146…`, `87EA2A26…`,
-  `6AA96169…`, `8056B359…`) that moved under kind-`0x5D` cross retirement; those pins must be
-  updated to the corresponding new digests (`9607AA6A…`, `6089F4B0…`, `31690486…`, `FD33AD08…`,
-  `D39F6EDC…`) during package integration before the full retail suite runs.
 - **`gDrawBeamQuad` unused branches:** flags-1-only (code `0x2E`) and untextured (code `0x3A`)
   branches of `func_80014C64` remain unported because no shipped descriptor uses them.
 - **No retail capture / unknown Kai loadout:** Kai's confirmed PA loadout is unknown (Cross column

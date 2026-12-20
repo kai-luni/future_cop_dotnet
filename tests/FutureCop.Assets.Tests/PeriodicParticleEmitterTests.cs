@@ -738,7 +738,7 @@ public sealed class PeriodicParticleEmitterTests
         level.PointTileRasterSuppressed = true;
         level.Render(flow.Camera);
         Assert.Equal(orbit ? PreTodo180ConftFrame120
-            : "87EA2A26A7F9F8B94DB27559CB9E9EC8F96BF006758B87106D7BCEB607B2CD03", Sha256Hex(level.Rgb));
+            : "316904867ACDD7D9C31E6A50823AC7DB29F80445BCCB90B23C3261B518DD9EE9", Sha256Hex(level.Rgb));
         var before = (byte[])level.Rgb.Clone();
 
         level.PointTileRasterSuppressed = false;
@@ -799,7 +799,7 @@ public sealed class PeriodicParticleEmitterTests
         Assert.Equal(orbit ? 52 : 54, changed);
         Assert.Equal(lastTile.Count, changed + covered + alreadyTileColour);
         Assert.Equal(orbit ? PostTodo180ConftFrame120
-            : "6AA96169B87FDD36A444D3B9EF2DFCDB1F5D90F9231E15376DDFC9496F6C80F1", Sha256Hex(after));
+            : "FD33AD08B42A8AF46379579529F54A771257989D8F3F0E519586A46A39DEEFB8", Sha256Hex(after));
     }
 
     /// <summary>
@@ -1078,13 +1078,13 @@ public sealed class PeriodicParticleEmitterTests
     // +0x24000 in X (468 units by frame 3); without that phantom push the walker stays on its spawn
     // point and the chase view moves with it. Zeroing only that history gives back every old digest.
     private const string PreTodo180ConftFrame120 =
-        "3E3D1D0F253CC43C37E8F58C307952E022BA0AAC37C76D9A7CC35911AF529050";
+        "9607AA6AEB2CD3241D81B9D50BB151E6265ABDD2E75B5AD802A9DF162B4F8721";
     // Re-pinned for todo 246 (one primary stream) and again for todo 260 (the invented per-beam
     // wobble-seed draw is gone): the particle draws follow the load, Sky Captain, map-zone and
     // Cfun-timer draws of the same stream; the tile-free digest above is unchanged, and restoring
     // the per-beam seed draw gives back the whole previous raster.
     private const string PostTodo180ConftFrame120 =
-        "5CAD71460AE50B2D4A3B8994E2F71D69AF83B0660F1A82EFE8E2196881EB3EA6";
+        "6089F4B0AFD8A75B99ECF5599F02DE3A8BE6FC5BF6908D384FCE17B01B29843A";
 
     private static List<SpawnTableRecord> SpawnRecords(string mission, int row)
     {
@@ -1108,16 +1108,16 @@ public sealed class PeriodicParticleEmitterTests
     [ConftTheory]
     [InlineData(true, 0, "CONFT.MIS",
         "F4739454351EBE74C559CECC88884C15B689243261B0D94A915BC4B0B8CCE44A",
-        "3E3D1D0F253CC43C37E8F58C307952E022BA0AAC37C76D9A7CC35911AF529050")]
+        "9607AA6AEB2CD3241D81B9D50BB151E6265ABDD2E75B5AD802A9DF162B4F8721")]
     [InlineData(false, 0, "CONFT.MIS",
         "DCA443D1795D3F2DE3DA2CE735BCB3B6390614BD4ACFDFE99B57D17AEB869254",
-        "87EA2A26A7F9F8B94DB27559CB9E9EC8F96BF006758B87106D7BCEB607B2CD03")]
+        "316904867ACDD7D9C31E6A50823AC7DB29F80445BCCB90B23C3261B518DD9EE9")]
     [InlineData(true, 3, "OVMP.MIS",
         "DE8B52036A532A0243514ACCD3768E681E0BFC88D3161AD0617C9B5D1189D329",
-        "8056B35931923B7AB631F1B11DE45367726D314EF74E3E860B1D986E71B1E19B")]
+        "D39F6EDC9385EAC0EE30E48BAD0CC9D0FC069BE07B55141F8D5D7AD3A0DAD352")]
     [InlineData(false, 3, "OVMP.MIS",
         "C17A83F992435C9CF0B1CE8A504B40448FFFD81586E7BD7BF245E3451CA61CB0",
-        "AAE2CE36BEEFE63A4047C2793F5C708198FE0E38A89B2A701D4C2C7D98973638")]
+        "406EA05F06086F8D74CB4A1831EEA386E764E85E57B08F77A878EFE96E60E31F")]
     public void WholeFeatureDisableReproducesThePreTodo180RasterDigests(bool orbit, int zone, string mission,
         string expectedFrame0Hash, string expectedFrameNHash)
     {
