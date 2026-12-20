@@ -1,3 +1,39 @@
+## Status (2026-12-20)
+
+Re-verified at base `87727b4efbb3f2eccd36a5d46d38321bb657c2e1` on branch `task/1220-275`.
+With `FC_REQUIRE_RETAIL=1`, `FC_RETAIL_DISC="$PWD/build/disc/files"` and
+`FUTURECOP_SLUS="$PWD/build/disc/files/SLUS_007.39"`, `dotnet build
+tests/FutureCop.Assets.Tests/FutureCop.Assets.Tests.csproj -m:1` exited 0 (27 warnings, 0 errors).
+The todo names one test class; the `FullyQualifiedName~FrontEndBackdropPictureTests` filter
+(`dotnet test ... --no-build -m:1`) exited 0 (Failed 0, Passed 13, Skipped 0). The launcher build
+(`dotnet build tools/FcMainMenu/FcMainMenu.csproj -m:1`) exited 0 (0 warnings, 0 errors,
+incremental); it was built only, not changed.
+
+The quoted two-pass mutation at `src/FutureCop.Assets/FrontEndBackdrop.cs:162`, changing
+`int passCount = twoPass ? 2 : 1;` to `int passCount = 1;`, was rebuilt with `--no-incremental`
+(exit 0, 27 warnings, 0 errors). The same retail-required filter exited 1 (Failed 9, Passed 4,
+Skipped 0): `PlanSlicesMatchesRetailPassOrderAndVramCoordinates`, the seven
+`TwoPassComposeAppliesBaseThenOverlayAndRequestedModulation` theory cases (descriptors 2, 3, 4,
+5, 7, 8, 9) and `RetailTwoPassDescriptorsComposeOverBaseBlocksFromFeMis` failed. Restored with
+`git checkout --`; the source SHA-256 before and after restoration was
+`4351c6096cbeb43a369728315a3aa9aa2928f1902906945a054d9c794b3b0a6e` in both cases (mutated state
+`5a87ffe7306f2e278c520b911ade98e2a332a37c8ce2cf0d101ba65fc60184c4`). After restoration, forced
+rebuild (exit 0, 27 warnings, 0 errors) and the same filter exited 0 (Failed 0, Passed 13,
+Skipped 0); git status was clean. The separate draw-suppression mutation was not re-run here.
+
+All citations were re-pinned against this head and none drifted: `git diff --stat` of the three
+port files between the previous base `57aec56` and this head is empty, and every cited line was
+re-read. Production symbols remain at `FrontEndBackdrop.cs:110,152,224,238,252,359,370` with the
+mutation statement at `:162`; launcher wiring at `tools/FcMainMenu/Program.cs:17,109,519-530,687-703`
+with the `DrawPanel` flat fill at `:702-703`; the test class and retail checks at
+`tests/FutureCop.Assets.Tests/FrontEndBackdropPictureTests.cs:16,51,338,347`. PS1 C citations
+spot-checked read-only in the reference repo all match: `gUpdateAndDrawFrontEndMenu.c:371`,
+`gSetupFrontEndMenus.c:156-159,173,220,227,233`, `gInitMenuDescriptor.c:62`,
+`gActivateMenuPanel.c:82-85`, `gComposeScreenSlices.c:66,71,105,112,118,120,157`,
+`gDecodeMdecFrameToVram.c:142-147`, `gMovieSetScaleMode.c:27-37` and `asm/us/main.s:122589,132425,
+162122-162140`. No visual or device playtest, full retail suite, or asset-free suite was run in
+this re-verification; the unfiltered full suite stays with the integration owner.
+
 ## Status (2026-12-18)
 
 Re-verified at base `57aec567601781c6632155bc98def38c4e918e5c`. With
