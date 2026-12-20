@@ -56,6 +56,20 @@ public class MovieAudioTests
     }
 
     [Fact]
+    public void BootSequenceRefusesAMissingClockInsteadOfSubstitutingAHostStopwatch()
+    {
+        // Task 286 (Kai decision 2026-12-20): when pw-play cannot start, the launcher reports the
+        // error on stderr and skips the boot movie, because without the audio clock there is no
+        // retail frame-pacing source. The sequence itself must never invent a pacing clock either:
+        // Run rejects a null clock up front, before any resource is resolved, so no host-stopwatch
+        // fallback can hide inside the boot path. (The launcher-side skip decision lives in
+        // tools/FcMainMenu/Program.cs top-level code, which this headless project does not compile.)
+        var ex = Assert.Throws<ArgumentNullException>(() => BootMovieSequence.Run(
+            Path.Combine(Path.GetTempPath(), "fc-286-no-such-disc"), new FrameSink(), null!));
+        Assert.Equal("clock", ex.ParamName);
+    }
+
+    [Fact]
     public void AudioOnlyMovieUsesTheOrdinaryDeliveryArm()
     {
         byte[] block = new byte[16];
