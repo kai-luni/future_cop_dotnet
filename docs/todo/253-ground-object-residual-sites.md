@@ -1,55 +1,40 @@
 ## Problem
 
-Todo 123 wired the four non-elevator ground-object registration sites and fixed the probe
-radius, box base index and cull coupling. Two parity gaps outside that acceptance are still
-open and would be lost by the deletion of 123. The first is **Latent** (no shipped record
-reaches it); the second is reachable.
-
-1. **Latent — the rail-mover registration site covers only Csac types 5/28.** Retail reaches
-   `gInitRailMoverEntity` from Cact rail movers and from types 20/26 as well; the port registers
-   only the Csac type-5/28 arm. No shipped record of types 5/20/26/28 carries the `0x4000`
-   entity flag, and Cact type-5/20/26/28 records have no loader, so nothing exercises the gap.
-2. **Type-12 placed-prop draw and damage.** The draw uses the scene-node window as a stand-in
-   (no retail per-view entity grid or message-3 pass), and the base damage arms of these props
-   are not ported. Reachable: 22 shipped CW type-12 records.
+Todo 123 left ground-object parity work tracked here. Subsequent deliveries implemented
+several paths; the remaining mounted-child, carrier, handler and damage deviations are listed in
+`## Open` below. The original latent-registration and scene-window premises were superseded:
+retail uses the rail flags at `+0x118`, and ten shipped descriptors carry `0x4000` there; the
+port now has class-5 loaders and a placed-prop per-view draw pass. Descriptor counts alone do not
+prove runtime delivery of a particular message or conditional arm.
 
 ## Evidence
 
-- **Rail mover (Latent).** C: `gInitRailMoverEntity.c:124-126` (`func_800378BC`) —
-  `if (self->flags & 0x4000) gRegisterGroundObject(self, 0)`, gated on the `+0x24` entity flag
-  word. Its caller `gHandleType5Entity` message 2 (`gHandleType5Entity.c:177`) is reached by
-  type 5 directly, type 28 (`gInitType28Entity.c:53`), type 20
-  (`gSetupMountedTurretCarrier.c:73`) and type 26 (`gSetupType26Entity.c:68`); a Cact type-5
-  record reaches it through `gLoadActorChunk`'s default spawn →
-  `gGetEntityHandlerForType(5)` (`gGetEntityHandlerForType.c:62-63`). Port:
-  `CsacUnitSpawner.cs:1349-1351` registers only `TankEntityType` (`0x05`) /
-  `HeavyTankEntityType` (`0x1C`) with `Flags & 0x4000`; `CactLinkedPropLoader.EntityTypes:208`
-  is `{6,8,30,33,36}` and no Cact loader handles types 5/20/26/28. Shipped census (123): no
-  type-5/20/26/28 record carries `0x4000` across every Cact and Csac record of every mission.
-- **Type-12 draw and damage.** C: `gHandlePlacedPropMsg.c` — message 2 registers the ground
-  object (`:86`, ported); the draw and the base damage arms are separate passes. Port: the
-  placed prop is drawn through the scene-node window stand-in (`MapObjectRegistry.cs:725`
-  builds the basis from `+0x24`/`+0x26`, `gHandlePlacedPropMsg.c:80`), with no retail per-view
-  entity grid or message-3 pass, and the base damage arms are not ported (123 `## Open`).
-  Reachable: 22 CW type-12 records (M2C 13, OV 3, M1A1 2, M3B 2, LAX1 1, M3A 1; PA 0). Todo 184
-  covers purchase-pad orientation, not this draw/damage gap.
+- **Rail mover.** `gInitRailMoverEntity.c:101-105,124-126` and
+  `asm/us/main.s:46711-46717` show that registration uses `+0x118 & 0x4000`.
+  `RailMoverGroundRegistrationTests.cs:326-375` checks zero `+0x24` flags and ten
+  `+0x118` flags: six UN Cact type 5, one OV Csac type 28 and three M1A1 Cact type 20.
+  The actual scan covers 10 CW and 5 PA missions, not the test's stale 14-mission comment.
+  `CactClassFiveEntity.cs:63,813-834` covers Cact types 5/26/28 and
+  `CsacUnitSpawner.cs:1549-1555` gates Csac types 5/20/26/28 on rail flags; the Cact
+  type-20 host remains open below.
+- **Type-12 draw and damage.** `PlacedPropEntityDrawTests.cs:127-160` checks 22 shipped CW
+  type-12 records, all with `0x80`. The port's per-view pass is in `LevelScene.cs:4746-4797`;
+  `PlacedProp.OnMessage` (`MapObjectRegistry.cs:877-889`) still does not implement base
+  damage. The census supports the shipped-record early return, not flag-clear parity.
 
 ## Task
 
-- Wire the rail-mover registration for the Cact path and types 20/26 behind the same
-  `flags & 0x4000` gate, mapping to `gInitRailMoverEntity.c:124-126`. Because no shipped record
-  reaches it, record the search and use a clearly identified synthetic case; do not invent a
-  shipped record. If Cact type-5/20/26/28 records need a loader first, scope that separately
-  and report the plan rather than a cross-cutting change.
-- Port the type-12 placed-prop draw against the retail per-view entity grid / message-3 pass
-  and the base damage arms, reading the actual C before asserting behaviour. A symptom retail
-  also shows is not a defect unless a distinct divergence is demonstrated.
+- Complete the remaining carrier, mounted-child, class-5 and type-26 arms described under
+  `## Open`, following retail producers, recipients and tick order rather than inferring runtime
+  delivery from descriptor counts.
+- Preserve the type-12 per-view draw and address flag-clear base damage without claiming that
+  an unshipped descriptor was observed in retail.
 
 ## Acceptance
 
 - The rail-mover change has a regression that fails when the registration call is removed,
   through the real loader/spawner; the synthetic case is identified and the negative shipped
-  census is recorded.
+  census is recorded. The negative census applies to `+0x24`, not the actual `+0x118` gate.
 - The type-12 draw/damage change has a production-path regression using shipped CW records,
   shown red without the fix and green after restore + rebuild; no existing assertion weakened.
 - `GroundObjectQueryTests`, `ElevatorTests` and the full retail Assets suite (and Gpu if
@@ -77,6 +62,35 @@ Earlier settlement notes, retained for context (base `1873c7a`):
   `gInitMoverObject`, `gInitRailMoverEntity`, `gInitElevator` and `gHandlePlacedPropMsg`;
   `gStepElevator.c:87` only declares the symbol. Indirect helper paths were not fully re-audited;
   this is direct-path inspection, not a fresh runtime test.
+
+## Status (2026-12-20, pkg/1222 partial audit)
+
+At base `4a190bb1b1a9cc3c43110d746c24c04f0d130178`, PS1 evidence at
+`76bbd148d7ffcbe195079bd9cd1d5aed738f094f`: a descriptor census and a partial C audit
+correct the `+0x102` premise below, but do **not** settle every requested runtime arm.
+No independent field/alias audit was performed; no absence or exclusivity verdict is confirmed.
+No production code changed.
+
+`ClassFiveRailGuardCensusTests` enumerates 682 Cact/Csac type-5/20/26/28 records in 10 CW
+and 5 PA `*.MIS` files. It tests descriptor `+0x34 & 0x2000` and signed `+0x38 > 0`,
+which are candidate initial rail fields when a path exists (`gInitRailMoverEntity.c:11-14,104`,
+`gInitRailSegment.c:215-217,234-235,303-305`). Positive candidates: CW Cact types 5/20/28
+= 6/5/1, CW Csac = 8/21/9; two further CW Csac type-5 descriptors have the flag with zero
+height. None of the 270 type-26 or any PA descriptors has the flag. This is **not** a census
+of valid path initialization, health, contacts or live message delivery. A positive offset can
+also change before a message: `gUpdateFallMotion.c:92-113` decrements the aliased halfword.
+
+Filtered project build exited 0 (27 warnings, 0 errors). At the base the named filters
+`CactClassFiveResidualTests`, `CactClassFiveCensusTests`, `GroundObjectRegistrationTests`
+passed 4, 1, 12 respectively (each exit 0, Failed 0, Skipped 0). The new census filter passed
+1 (exit 0, Failed 0, Skipped 0). Mutating one expected-set label from positive to negative,
+then building and running the same filter, gave exit 1, Failed 1, Passed 0, Skipped 0;
+a `--no-incremental` rebuild after restoration exited 0 and the test passed 1, Failed 0,
+Skipped 0. SHA-256 of `ClassFiveRailGuardCensusTests.cs`: original/restored
+`4c18f10f42a1919df9a02f3bf6829238b30b1a788958693d4ece36de25f2c890`, mutated
+`db9fd72f56207e3db571403fb3a01ff9225dabbe5e26bac1d0edc4c26dda4ad7`.
+This mutation tests the static census assertion, not a gameplay regression. Integrated-head
+full retail suites, asset-free CI and Kai/device playtest remain lead-owned and pending.
 
 ## Status (2026-12-20)
 
@@ -370,19 +384,37 @@ censuses and playtest they describe remain unproven):
   `RailPathMover`, `Coord`, or `IGroundSurface`, and moving Cact type-20 into `EntityWorld` would
   shift IDs ahead of subsequent `Cact` records in `CactArchiveOrderTests.AssertFamilyIds`. (Csac
   type-20 registration remains covered in `CsacUnitSpawner.cs:1549-1555`.)
-- **Deviations: remaining unported class-5 & type-26 handler sub-arms:** record census above identifies
-  candidates, but no shipped-record runtime/message census or production-path regression was
-  completed in `task/1220-253`. No arm is settled by this partial census.
-  - Class-5 `gResolveRailMoverContact` (`func_800379D4`) on message `11`
-    (`jtbl_800113DC[10] = 0x8003836C`, `gHandleType5Entity.c:189-193`), message `13`
-    `gUpdateChaseApproachSpeed` (`func_80037B28`, `jtbl_800113DC[12] = 0x80038498`, `:250-252`),
-    message-5 hit-point nibble decrement on `+0xDC`/`+0x120` (`:313-336`), `(+0xCC)->+0x01` /
-    `+0x84 * dt` animation speed scaling on message `6` (`:258-264`), and dormant
-    `gStepIdleActorTurn` (`func_800381D4`, `:196-202`, gated by `+0x102 > 0` written only by type-9
-    hover in `gInitHoverEnemy.c:151` / `gUpdateHoverEnemy.c:74`).
-  - Full type-26 AI state machine beyond `gUpdateType26Actor.c:124-165` (`gUpdateType26Actor.c:166-320`,
-    `gProcessType26StateCommands`, `gConsiderType26Target` on msgs `9/11/14`,
-    `gHandleType26Destruction` on msg `4`, `gHandleType26Contact` on msg `11`).
+- **Deviations: remaining class-5 & type-26 sub-arms — verdicts incomplete.** The following
+  are static producers or candidate records, not observed callbacks; a full writer/reader and
+  rebased-store audit and actual runtime witnesses remain required:
+  - **Class-5 message 11 contact:** `gTestEntityPairCollision.c:91-100` emits callbacks on a
+    real hit; `gHandleType5Entity.c:189-193` invokes `gResolveRailMoverContact`, whose partner,
+    flags and link guards are at `gResolveRailMoverContact.c:76-115`. Shipped contact and each
+    guarded branch remain unconfirmed.
+  - **Class-5 message 13 chase:** collision proximity can set `+0x88`
+    (`gTestEntityPairCollision.c:101-104`), and `gDispatchEntityMsg0D.c:47-53` dispatches to
+    marked entities. The search `HandleMessage\(13|HandleMessage\(0x0[Dd]` under port `src/`
+    returned zero literal matches; that search alone does not exclude aliases or other dispatch.
+    No shipped producer-to-consumer witness has been obtained.
+  - **Message 5 occupancy decrement:** `gHandleType5Entity.c:321-333` requires a live valid
+    path index and positive node nibble; retirement calls the handler, but record counts do not
+    establish that occupancy. **Message 6 animation speed:** `:254-264,282` chooses `dt` or
+    `speed * dt`; initial clips are candidates, not proof of the current track at tick time.
+  - **`gStepIdleActorTurn` guard:** `gHandleType5Entity.c:196-202` requires rail flag `0x2000`,
+    negative `+0x1C` and positive signed `+0x102`. The prior claim that only hover writes this
+    field was wrong. The exact `unk102|f102` search under PS1 `src/` finds the handler reader,
+    `gInitHoverEnemy.c:217`, `gUpdateHoverEnemy.c:168-170`, and
+    `gUpdateFallMotion.c:113`; additionally the rail subobject at `+0xDC` aliases its
+    `+0x26` to entity `+0x102` (`gInitRailMoverEntity.c:104`,
+    `gInitRailSegment.c:303-305`), with `gUpdatePathMoverMotion.c:53-59` another reader.
+    The 50 static descriptor candidates above disprove the claimed descriptor-level absence,
+    but do not establish simultaneous live guards. No negative/unreachable claim is warranted.
+  - **Type 26:** `gSetupType26Entity.c:72-79` copies initial state, but queued opcode `0x5A`
+    can write and dispatch later states (`gProcessType26StateCommands.c:51-60`), and
+    `gUpdateType26Actor.c:166-320` contains subsequent transitions. Initial-state counts do
+    not exclude states or sub-arms. Target, destruction and contact routes remain to be traced
+    through actual producers and recipient/tick state (`gHandleType26Entity.c:96-128`).
+    They have not been classified shipped-reachable or unreachable.
 - **Deviation: base damage for a type-12 record without `0x80` remains unported.** The passing
   census pins all 22 shipped type-12 records with the flag and none without; `PlacedProp.OnMessage`
   returns 0 for the damage messages (`MapObjectRegistry.cs:877-889`), and the prop is not an
