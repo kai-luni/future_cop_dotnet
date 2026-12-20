@@ -167,6 +167,24 @@ Playtest checklist:
 - Damage one player (walk into fire) and check that only that player's half shows the shorter armour gauge.
 - Leave the scene (Escape), enter 1 PLAYER (entry 3): the solo frame must be one full-width view with one HUD, unchanged.
 
+### Stale comment fixed (`80d9741`, 2026-12-20)
+
+The stale claim at `src/FutureCop.View/LevelScene.cs:1705-1706` ("the port draws P1's view only")
+is fixed by this base's delivery commit on branch `task/1221-156`: the comment now at
+`src/FutureCop.View/LevelScene.cs:1705-1710` states that `AdvanceSplitFrame` only simulates the
+frame and that drawing runs afterwards in `RenderSplit` (`LevelScene.cs:4421-4436`, both
+sub-screens from the same frame) through the host's `MenuFlow.RenderLevelViews`, with each
+sub-screen's own HUD painted by `MenuFlow.PaintLevelHud` (`MenuFlow.cs:1465-1472,1479-1501`).
+This supersedes the prior pass's note that the production comment was left unchanged. Gates at
+this base: `check_comment_only.py` (base `80d9741`, pathspec `src/`) printed
+`OK comment-only src/FutureCop.View/LevelScene.cs`, `files=1 code_changed=0`, exit 0;
+`verify_matching_subset.py` on the five retail units the edited block cites (`func_80027510`,
+`func_80028618`, `func_8004E248`, `func_800588D4`, `func_800576A8`) printed 5/5 PASS,
+`failures=0`, exit 0. Filtered re-run: `SplitScreenViewTests` 20 passed / 0 failed / 0 skipped,
+exit 0; test-project build 0 errors, 27 pre-existing warnings. No mutation witness was run: the
+change is comment-only (gate-proven) and the allowed paths forbid code edits. Open is unchanged
+(elevation/boom residual and Kai's playtest item untouched).
+
 ## Open
 
 - **Human window playtest has not been run (untested claim).** The visual/interactive acceptance criteria
