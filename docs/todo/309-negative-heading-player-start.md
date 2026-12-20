@@ -39,7 +39,8 @@ claim that the complete missions or a retail playthrough have been verified.
   `MenuFlow.cs:818-861` calls `EnableMechMovement` before
   `EnableSecondPlayer`, catches the error and remains in Loadout.
   `LevelScene.cs:447-456,3103-3144` calls `MechSpawn.CreateWalker` for each
-  player, and `MechSpawn.cs:13-16` rejects all negative headings.
+  player, and `MechSpawn.cs:13-16` rejected all negative headings (pre-fix
+  line numbers; commit `f572915` rewrote `CreateWalker`).
 - Retail `gLoadActorChunk.c:88-167` resolves actor data and dispatches creation;
   `gHandlePlayerEntityMsg.c:70-127` message 2 calls `gInitPlayerUnit`.
   `gInitPlayerUnit.c:148-251` registers the player, calls
@@ -77,33 +78,97 @@ this census does not prescribe an incomplete implementation.
 
 ## Status
 
-- **Producing symbols:**
+- **Producing symbols** (identity-basis fix, commit `f572915`, 2026-12-20):
   - `FutureCop.Game.Mech.MechSpawn.CreateWalker` and
     `FutureCop.Game.Mech.MechSpawn.ResetCompoundState`
-    (`src/FutureCop.Game/Mech/MechSpawn.cs`): accepts negative spawn
-    headings (`spawn.Heading < 0`), negates the stored 12-bit heading, sets
-    `Form = 1` (`+0xAD`), `Request = 1` (`+0x2FD`), `Progress = 0x10000`
+    (`src/FutureCop.Game/Mech/MechSpawn.cs:13-54,61-116`): accepts negative
+    spawn headings (`spawn.Heading < 0`), negates the stored 12-bit heading,
+    sets `Form = 1` (`+0xAD`), `Request = 1` (`+0x2FD`), `Progress = 0x10000`
     (`+0xBC`), `LiftHeight = 0x1000` (`+0xF2`), starts clip `0xD` on
-    `MechBody.Track` and clip `1` on `MechBody.CompanionTrack`, builds the
-    basis via `MechWalker.BuildBasis`, and computes footprint/bounds/contact
-    radius via `MechPlayer.MorphBounds(body, body.Progress)` while keeping
-    nonnegative headings in WALK (`Form = 0`, clip `0`, `Progress = 0`,
-    `LiftHeight = 0`).
-  - `FutureCop.View.LevelScene.ResetWalkerForRespawn`
-    (`src/FutureCop.View/LevelScene.cs`): delegates player 1 and player 2
-    respawn resets to `MechSpawn.ResetCompoundState` with the actor's
-    `Spawn.Heading` (matching `gRespawnPlayerEntity.c:146-176`).
+    `MechBody.Track` and clip `1` on `MechBody.CompanionTrack`, and computes
+    footprint/bounds/contact radius via `MechPlayer.MorphBounds(body,
+    body.Progress)` (`MechSpawn.cs:114`), keeping nonnegative headings in
+    WALK (`Form = 0`, clip `0`, `Progress = 0`, `LiftHeight = 0`). The reset
+    no longer builds the basis via `MechWalker.BuildBasis`: retail binds the
+    body instance with the identity matrix (`gInitPlayerUnit.c:172` ->
+    `gInitEntityBase.c:143` -> `gBindModelInstanceWithMatrix.c:55-64`,
+    `D_8009AA38` 0x10000 diagonal read from the disc) with the spawn position
+    as translation, and nothing rotates entity +0x2C before the reset
+    (`gInitPlayerUnit.c:192-250`), so `CreateWalker` sets an identity basis
+    before the reset (`MechSpawn.cs:47-48`) and the facing axis after it
+    (`MechSpawn.cs:50-52`). The reset transforms the four footprint corners
+    through that matrix and stores them at state +0x10C
+    (`gResetCompoundEntityAnimation.c:142` ->
+    `gUpdateMorphBounds.c:106,129-130`), which `gTestFootprintEdges.c:54,76`
+    reads back as the previous corners for the wall rays;
+    `ResetCompoundState` no longer calls `BuildBasis` or writes the facing
+    axis.
+  - `FutureCop.View.LevelScene.ResetWalkerForRespawn(walker, actor, unit)`
+    (`src/FutureCop.View/LevelScene.cs:3290-3296`): copies the unit's
+    checkpoint position into the walker before the reset, matching
+    `gRespawnPlayerEntity.c:138` before the reset of `:177`; both respawn
+    hooks pass the unit (`LevelScene.cs:3072-3078,3129`). A respawn now
+    keeps the facing axis from before death, as retail does (the first 309
+    implementation recomputed it from the heading).
   - `FutureCop.Assets.Tests.MenuFlowTests.CooperativeShippedMissionsWithSupportedSpawnsReachBothPlayers`
-    and `FutureCop.Assets.Tests.MenuFlowTests.NegativeHeadingShippedMissionsStartBothPlayersInRetailHoverState`
-    (`tests/FutureCop.Assets.Tests/MenuFlowTests.cs`): exercise `M2C`, `M3B`,
-    `UN`, `LAX1`, `M3A`, `OV`, `M1A1`, `M4A1` through 2P Crime War and `HK`
-    through 2P Precinct Assault, checking both player slots against disc
-    `MisFile` records, initial form/heading/clips/lift/bounds, one split
-    frame (`MenuFlow.Advance`), split rendering, and `PA/HK.MIS` respawn.
-- **Measured filtered checks:**
-  - `dotnet test tests/FutureCop.Assets.Tests/FutureCop.Assets.Tests.csproj --no-build -m:1 --filter "FullyQualifiedName~MenuFlowTests"` after `--no-incremental` build: `Failed: 0, Passed: 76, Skipped: 0, Total: 76` (`rc=0`).
-  - Mutation reverting `MechSpawn.CreateWalker` to reject `spawn.Heading < 0`: `Failed: 1, Passed: 75, Skipped: 0, Total: 76` (`rc=1`, `NegativeHeadingShippedMissionsStartBothPlayersInRetailHoverState` stayed in `Loadout`).
-  - `dotnet test tests/FutureCop.Assets.Tests/FutureCop.Assets.Tests.csproj --no-build -m:1 --filter "FullyQualifiedName~PlayerLifecycleDeathTests"`: `Failed: 0, Passed: 4, Skipped: 0, Total: 4` (`rc=0`).
+    (`tests/FutureCop.Assets.Tests/MenuFlowTests.cs:247`) and
+    `MenuFlowTests.NegativeHeadingShippedMissionsStartBothPlayersInRetailHoverState`
+    (`MenuFlowTests.cs:294`): exercise `M2C`, `M3B`, `UN`, `LAX1`, `M3A`,
+    `OV`, `M1A1`, `M4A1` through 2P Crime War and `HK` through 2P Precinct
+    Assault, checking both player slots against disc `MisFile` records,
+    initial form/heading/clips/lift/bounds, one split frame
+    (`MenuFlow.Advance`), split rendering, and `PA/HK.MIS` respawn. The fix
+    added an identity-basis check and a stored-corners check against an
+    independently computed unrotated transform (`IdentityWallTestCorners`)
+    for all nine missions of this todo (`MenuFlowTests.cs:426-447`), plus
+    the HK respawn checkpoint/corners check (`MenuFlowTests.cs:368-375`).
+- **Measured filtered checks** (retail environment, as recorded with fix
+  commit `f572915`; not re-run for this documentation update):
+  - Baseline at `8ea3208` (todo 309 implementation `0902711`): the five
+    affected classes `rc 1`, `Failed: 32, Passed: 182, Skipped: 0`.
+  - Final after `--no-incremental` build `rc 0`: the five classes together
+    `rc 0`, `Failed: 0, Passed: 214, Skipped: 0` (`SplitScreenViewTests`
+    0/20/0, `LevelSceneRasterGoldenTests` 0/39/0,
+    `PeriodicParticleEmitterTests` 0/71/0, `MuzzleEffectGeometryTests` 0/8/0,
+    `MenuFlowTests` 0/76/0); related classes 0/2517/0.
+  - **32 re-pinned CONFT expectations** (52 occurrences across
+    `LevelSceneRasterGoldenTests`, `PeriodicParticleEmitterTests` and
+    `SplitScreenViewTests`; frame-0 and all OVMP digests untouched). Cause,
+    C-justified: pre-309 `CreateWalker` left the stored corners at zero, so
+    the first wall test cast each corner ray from the world origin
+    (`gTestFootprintEdges.c:54,76`) and pushed the CONFT walker +0x24000 in
+    X (468 units by frame 3; P2 snapped from heading 0x800 to 0x808); the
+    recorded goldens contained that phantom push, and zeroing only that
+    history gives back every old value. Count changes: changed pixels in
+    the chase view 47 -> 49 (`LevelSceneRasterGoldenTests.cs:546-549`,
+    `PeriodicParticleEmitterTests.cs:796-797`); distinct point-tile keys
+    65 -> 60 with 5 tie groups (3,2,2,2,2)
+    (`PeriodicParticleEmitterTests.cs:1552-1557`); solo chase-view tile
+    packets (259,187,4) -> (262,187,4) (`SplitScreenViewTests.cs:439`);
+    `SplitScreenViewTests.SoloAndSplitDrawTheListenerYaw`
+    (`SplitScreenViewTests.cs:53-64`) now really spawns P2 at 0x800 and
+    turns it 3 frames with P2's Right key through `MenuFlow.Advance`;
+    `MuzzleEffectGeometryTests` starts the walker 0x1C00 beside the turret
+    (was 0x2000, `MuzzleEffectGeometryTests.cs:285`), landing on the same
+    ledge Y 12288 with the turret firing on tick 10 (offsets 0x1800-0x1C00
+    all pass).
+  - **Mutations** (each build `rc 0`, restored byte-identical, final
+    `--no-incremental` rebuild green): M1 drop heading negation ->
+    `MenuFlowTests` 1/75/0 `rc 1`
+    (`NegativeHeadingShippedMissionsStartBothPlayersInRetailHoverState`);
+    M2 `BuildBasis` instead of identity at spawn -> 2/74/0 `rc 1`; M3 drop
+    the respawn checkpoint copy -> 1/75/0 `rc 1`; M4 zero the stored corners
+    at spawn -> five classes 33/181/0 `rc 1`.
 - **Remaining open items / unverified scope:**
-  - Full unfiltered Retail test suite (left to the integration lead), asset-free CI run, and Kai's two-player live playtest of `M3A`, `OV`, `M1A1`, `M4A1` and `PA/HK.MIS`.
-  - `MisFile.ReadPlayerActors` does not read the preferred-slot byte (`tACT +0x27`), so `CW/M4A1.MIS` assigns player slots in archive order (`288`, `1`) rather than preferred slot (`1`, `0`), both carrying heading `-2048`.
+  - Kai's actual two-player live playtest of `M3A`, `OV`, `M1A1`, `M4A1`
+    and `PA/HK.MIS`; the full unfiltered Retail suite at the merged head
+    (left to the integration lead); asset-free CI run.
+  - `gRespawnPlayerEntity.c:140-144` (contact-centre and companion-part
+    transforms) is still not ported on respawn — outside this fix.
+  - No C harness compares the corner-history values directly; the identity
+    transform is derived from the GTE code plus the disc constant
+    `D_8009AA38`.
+  - `MisFile.ReadPlayerActors` does not read the preferred-slot byte
+    (`tACT +0x27`), so `CW/M4A1.MIS` assigns player slots in archive order
+    (`288`, `1`) rather than preferred slot (`1`, `0`), both carrying
+    heading `-2048`.
