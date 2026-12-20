@@ -3074,9 +3074,8 @@ public sealed partial class LevelScene
                 // gRespawnPlayerEntity:169-171 refills the three weapon slots before the animation reset.
                 if (_pickupField is not null && _fireEnabled)
                     for (int slot = 0; slot < 3; slot++) _pickupField.RefillAmmo(Weapons!.Slots, slot, -1);
-                // gRespawnPlayerEntity:176 gResetCompoundEntityAnimation: both tracks restart at
-                // clip 0 and the motion/state words go back to the spawn values.
-                ResetWalkerForRespawn(body);
+                // gRespawnPlayerEntity:176 gResetCompoundEntityAnimation: restore spawn form and reset tracks.
+                ResetWalkerForRespawn(body, Actor);
             },
             // func_80058378:99-109 mirrors the damage to the other D_8009FA58 entry while
             // gPlayerCount >= 2 and gGameSession->unk5C == 0; both words are the session's own.
@@ -3127,7 +3126,7 @@ public sealed partial class LevelScene
             // carrying P2's own entity as the effect owner.
             Sound = (unit, id) => { if (_csacSpawner is { SessionActive: 1 }) PlayPlayerOneShot(id, unit); },
             // gRespawnPlayerEntity:176 gResetCompoundEntityAnimation on P2's own body.
-            Respawned = _ => ResetWalkerForRespawn(body),
+            Respawned = _ => ResetWalkerForRespawn(body, actor),
             // func_80058378:99-109: the same D_8009FA58 slots and session words as P1's unit, so a
             // hit on P2 mirrors to P1 by the same index rule.
             PlayerEntities = _playerEntitySlots,
@@ -3280,44 +3279,13 @@ public sealed partial class LevelScene
         EnemySpawnTable.Resolve(_file.Bytes, row, (byte)column)?.Kind ?? 0;
 
     /// <summary>
-    /// The view half of gResetCompoundEntityAnimation (func_80051AF8, called from
-    /// gRespawnPlayerEntity.c:176): both walker tracks restart at clip 0 (the walker branch of
-    /// :137-141, state unkAD == 0) and the entity/state words go back to the zeroed spawn values of
-    /// gInitPlayerUnit - motion, impulses, pending shift, the filtered normal (0x10000 up), bits 0x01
-    /// and state 0. The footprint is rebuilt at t = 0 by func_800518A8 (:144).
+    /// The view half of gRespawnPlayerEntity + gResetCompoundEntityAnimation (func_80058714:146-176,
+    /// func_80051AF8): restores the spawn heading sign and form (+0xAD/+0x2FD), restarts both
+    /// tracks (clip 0/0 for walker, clip 0xD/1 with progress 0x10000 and lift 0x1000 for hover),
+    /// clears motion/state words, and rebuilds bounds at the initial progress through func_800518A8.
     /// </summary>
-    private void ResetWalkerForRespawn(MechBody walker)
-    {
-        MechAnimation.Play(walker.Track, 0, 1, 0);
-        MechAnimation.Play(walker.CompanionTrack, 0, 1, 0);
-        walker.InstanceFrame = walker.Track.Frame;
-        if (walker.FrameBounds is { } bounds && (uint)walker.InstanceFrame < (uint)bounds.Count)
-            MechPlayer.MorphBounds(walker, 0);
-        walker.Clip = 0;                                   // unkBA = 0
-        walker.Wall = 0;                                   // unkB8 = 0
-        walker.Bits = 1;                                   // unkB9 = 1
-        walker.State = 0;                                  // unkBB = 0
-        walker.Timer = 0;                                  // unkC2 = 0
-        walker.Idle = 0;                                   // unkC3 = 0
-        walker.Lift = 0;                                   // unkF0 = 0
-        walker.LiftHeight = 0;                             // unkF2 = 0
-        walker.VelocityX = walker.VelocityY = walker.VelocityZ = 0;
-        walker.Speed = 0;
-        walker.Platform = null;                            // unkC4 = 0
-        walker.Form = 0;                                   // unkAD = 0 (walker branch)
-        walker.Request = 0;                                // unk2FD = 0
-        walker.Lock = 0;                                   // unkC0 = 0
-        walker.Progress = 0;
-        walker.Bank = 0;                                   // unkC2 = 0
-        walker.Throttle = 0;                               // unkDC = 0
-        walker.ShiftX = walker.ShiftY = walker.ShiftZ = 0; // unkE0..E8 = 0
-        walker.Grab = 0;                                   // unkDE = 0
-        walker.Hazard = 0;                                 // unk146 = 0
-        walker.Slow = 0;                                   // unk147 = 0
-        walker.ImpulseX = walker.ImpulseY = walker.ImpulseZ = 0;  // unk150..158 = 0
-        walker.MotionX = walker.MotionY = walker.MotionZ = 0;     // unk15C..164 = 0
-        walker.NormalX = 0; walker.NormalY = 0x10000; walker.NormalZ = 0;  // unk168..170
-    }
+    private void ResetWalkerForRespawn(MechBody walker, PlayerActor actor) =>
+        MechSpawn.ResetCompoundState(walker, actor.Spawn?.Heading ?? 0);
 
     /// <summary>
     /// Retail chase-camera preset state (<c>info-&gt;state</c>, <c>src/game/800569EC.c:228-246</c>)
