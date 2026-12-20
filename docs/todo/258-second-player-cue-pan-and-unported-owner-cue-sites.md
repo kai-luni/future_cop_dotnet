@@ -5,7 +5,8 @@ into the form-change, weapon-fire and empty/low-ammo cues, so a split frame pans
 left (pan 0). The player-2 side of those cues (pan `0x7F`) was unreachable in the port, and several
 retail cue sites that pass a player entity to `gPlayNonpositionalSoundEffect` (func_80046C84) are still
 unported. This todo carries both gaps. The player-2 form-change cue `0x15` and the player-2 weapon
-cues are delivered below; only the unported cue sites of Task 2 stay open.
+cues are delivered below; the unported cue sites of Task 2 and the cross-kind ordering question
+recorded in Open stay open.
 
 ## Evidence
 
@@ -17,14 +18,15 @@ cues are delivered below; only the unported cue sites of Task 2 stay open.
   for every entry of `D_8009FA40`/`D_8009FA58` in list order and calls
   `gPlayNonpositionalSoundEffect(0x15, object)` with the transforming object, then
   `gWeaponSlotInput` (:288) and `gUpdateChaseCamera` (:292) for the same entity.
-- `LevelScene.FormChanged` is set only from player 1's `MechPlayer.Update` out word
-  (`src/FutureCop.View/LevelScene.cs:3143`). Player 2's update ran with the out word discarded
-  (`StepSecondPlayer`, previously `out _`); the new latch `LevelScene.SecondFormChanged`
-  (`LevelScene.cs:3496`, cleared at `:3175`, set at `:3348`) carries it.
-- `MenuFlow` emits the form-change cue `0x15` for player 1 at `tools/FcMainMenu/MenuFlow.cs:624-628`
-  (gUpdatePlayerEntity.c:264) and now for player 2 at `:629-633`.
+- `LevelScene.FormChanged` is set from player 1's `MechPlayer.Update` out word
+  (`src/FutureCop.View/LevelScene.cs:3526-3529`). Player 2's update previously discarded its out word;
+  the latch `SecondFormChanged` (`LevelScene.cs:3935`, cleared at `:3561`, set at `:3770-3772`)
+  carries it.
+- `MenuFlow` emits the form-change cue `0x15` for player 1 at `tools/FcMainMenu/MenuFlow.cs:1256-1260`
+  (gUpdatePlayerEntity.c:264) and player 2 at `:1261-1266`.
 - The `LevelWeapons` fire / empty / low-ammo events carry the owner through `OwnerOfBody` ->
-  `PlayerEntityOf` (`src/FutureCop.View/LevelWeapons.cs:395,402,424`). At the base `4e83650` the weapon
+  `PlayerEntityOf` (`src/FutureCop.View/LevelWeapons.cs:426,433,455`,
+  `src/FutureCop.View/LevelScene.cs:559-572,3386-3389`). At the base `4e83650` the weapon
   update path still stepped player 1 only (`_weapons?.Advance(_walker, _parts, padWord, frameDelta)`)
   and decoded only the special phase for player 2
   (`_secondPlayerWeaponInput.PollSpecial(SecondHeldPadWord)`), so no player-2 fire or ammo cue could be
@@ -42,16 +44,16 @@ cues are delivered below; only the unported cue sites of Task 2 stay open.
     sets spatial mode 1, so the owner does not change the pan there.
   - `gApplyAnimationSoundEvent` (func_80047088) `:73`,`:78` stream cues `track | 0x38` and
     `stream->track + 0x32`, `:90` `0x3D`, each with `object` as the owner.
-- The animation event path is raised but never bound: `MechWalker.cs:800` (`e & 0x3F` per animation
-  event of gTickOnFootPhysics.c:886-892) and `:810` (`0x27` of `:903`) invoke
-  `MechWorld.SoundEvent`, declared at `src/FutureCop.Game/Mech/MechWorld.cs:84-85` as "recorded, not
+- The animation event path is raised but never bound: `src/FutureCop.Game/Mech/MechWalker.cs:797` (`e & 0x3F` per animation
+  event of gTickOnFootPhysics.c:886-892) and `:804-808` (`0x27` of `:903`) invoke
+  `MechWorld.SoundEvent`, declared at `src/FutureCop.Game/Mech/MechWorld.cs:108-109` as "recorded, not
   executed"; no assignment to `SoundEvent` exists anywhere in `src/` or `tools/`, and its
   `Action<int>` shape has no slot for the entity retail passes as arg1.
 - Delivered player-1 side proven at base 56b6209: `WeaponOwnerCueSplitPanTests` (6 `[RetailFact]`)
-  passed 6 / failed 0 / skipped 0 in a filtered retail run. That class's doc comment still says player
-  2 has no ported form change; it was left byte-unchanged per this todo's delivery constraint (its
-  assertions never encoded the P2 gap, so nothing there is weakened by this change). The stale sentence
-  is corrected here, and by `SecondPlayerFormChangeCueTests`.
+  passed 6 / failed 0 / skipped 0 in a filtered retail run. Its current doc comment
+  (`tests/FutureCop.Assets.Tests/WeaponOwnerCueSplitPanTests.cs:24-26`) correctly says P2 form change
+  is ported but still incorrectly says P2 fire and aim are unported; `SecondPlayerWeaponTests`
+  covers those delivered paths. No test source was changed in this verification.
 
 ## Task
 
@@ -76,6 +78,55 @@ cues are delivered below; only the unported cue sites of Task 2 stay open.
   that records the owner-carrying play.
 
 ## Status
+
+Re-verified at base `87727b4efbb3f2eccd36a5d46d38321bb657c2e1`, branch `task/1220-258`.
+P2 form, gauge-edge, fire and ammo owner cues remain delivered; Task 2's screen and animation
+stream paths remain open. The P2 periodic emitter and port-only P1 recoil-observer residuals
+remain settled as described in Open; legacy `AdvanceWalker` conversion remains separate.
+
+- Build: `dotnet build tests/FutureCop.Assets.Tests/FutureCop.Assets.Tests.csproj -m:1` exit 0
+  (27 warnings, 0 errors). All runs exported `PATH=/home/kai-luni/.dotnet:$PATH`,
+  `FC_REQUIRE_RETAIL=1`, `FC_RETAIL_DISC="$PWD/build/disc/files"`, and
+  `FUTURECOP_SLUS="$PWD/build/disc/files/SLUS_007.39"`. Each class was run separately using
+  `dotnet test tests/FutureCop.Assets.Tests/FutureCop.Assets.Tests.csproj --no-build -m:1 --filter "FullyQualifiedName~<Class>"`:
+  | Class | Exit | Failed | Passed | Skipped |
+  | --- | ---: | ---: | ---: | ---: |
+  | `WeaponOwnerCueSplitPanTests` | 0 | 0 | 6 | 0 |
+  | `SecondPlayerFormChangeCueTests` | 0 | 0 | 4 | 0 |
+  | `LevelFormWiringTests` | 0 | 0 | 6 | 0 |
+  | `OwnerCueSplitPanTests` | 0 | 0 | 12 | 0 |
+  | `GaugeEdgeCueTests` | 0 | 0 | 5 | 0 |
+  | `SecondPlayerWeaponTests` | 0 | 0 | 7 | 0 |
+  | `WeaponPickupTests` | 0 | 0 | 30 | 0 |
+  | `DomeEffectLoadoutTests` | 0 | 0 | 10 | 0 |
+  | `PeriodicParticleEmitterTests` | 0 | 0 | 71 | 0 |
+  | `WeaponRecoilTests` | 0 | 0 | 3 | 0 |
+  | `EntityScriptScoringTests` | 0 | 0 | 1 | 0 |
+- Witness: Round 3 M1 at `src/FutureCop.View/LevelScene.cs:3684` replaced
+  `SecondWeapons?.Advance(secondBody, secondParts, SecondProcessedPadWord, frameDelta);` with
+  `if (secondBody.Frozen == 0) _secondPlayerWeaponInput.PollSpecial(SecondHeldPadWord);`.
+  The forced `dotnet build tests/FutureCop.Assets.Tests/FutureCop.Assets.Tests.csproj --no-incremental -m:1 -v:q`
+  succeeded (exit 0). The separately filtered `SecondPlayerWeaponTests` run exited 1: failed 5,
+  passed 2, skipped 0. Failures were `SecondPlayerFireCueCarriesItsOwnOwnerAndPansHardRight`,
+  `BothPlayersFireInOneSplitFrameAndEachCuePansByItsOwnOwner`,
+  `SecondPlayerEmptyAmmoCuePansHardRightOfTheSplitMix`,
+  `SecondPlayerLowAmmoCueAndFireCueBothCarryTheSecondPlayer`, and
+  `SecondPlayerShotReachesTheRegionPassContact` (missing P2 cue/shot). After `git checkout --`
+  the source SHA-256 before and after was
+  `77d4e4dcbf9359d675cb56e167135ca29829083fbeef27294af618213197c1a6`;
+  a forced rebuild exited 0 and the same filter exited 0: failed 0, passed 7, skipped 0.
+- Current port references: `LevelScene.cs:537-550,559-572,645-671,694-699,2277-2308`,
+  `:3356-3366,3374-3379,3386-3389,3432-3438,3449-3473,3526-3535,3561-3563,3666-3685,3748-3784,3935,4053-4068,4448-4472`;
+  `LevelWeapons.cs:23,136,287-293,303-336,421-434,454-455`;
+  `tools/FcMainMenu/MenuFlow.cs:1241-1255,1256-1266`; `MechWorld.cs:108-109`;
+  `MechWalker.cs:797,804-808`; `LevelSceneParticles.cs:62-87`.
+- Full retail Assets suite on the integrated delivery head is lead-owned and was not run here;
+  GPU/device rendering and the audible stereo playtest were not run. Earlier mutation proofs
+  other than M1 remain historical and were not re-exercised in this check. One cross-kind ordering
+  discrepancy remains open below: the host drains weapon cues before either form cue, unlike the
+  retail per-entity ordering, so delivered owner/pan does not establish the Task 1 ordering criterion.
+
+### Prior verification (base 57aec567)
 
 Re-verified at base `57aec567601781c6632155bc98def38c4e918e5c` (superseding the `736bd3c1f3f0ac1b48f9fce0d3e62c9c0f9ef6dc` check). Player-2 form-change (`0x15`), gauge-edge (`0x0E`), weapon-fire, and empty/low-ammo (`0x0D`/`0x0E`) owner cues remain delivered; Task 2 remains open because the options/map/session-pause screens and animation-stream execution (`MechWorld.SoundEvent`) are still unported. At `57aec567601781c6632155bc98def38c4e918e5c`, the P2 periodic-emitter residual remains settled by todo 277 and the port-only P2 `ArmRecoil` observer residual still has no consumer; legacy `AdvanceWalker` conversion remains a separate follow-up.
 
@@ -104,15 +155,15 @@ Re-verified at base `57aec567601781c6632155bc98def38c4e918e5c` (superseding the 
 
 ## Implementation
 
-- `src/FutureCop.View/LevelScene.cs` — `StepSecondPlayer` (`:3324`) keeps bit 0 of the out word of
+- `src/FutureCop.View/LevelScene.cs` — `StepSecondPlayer` (`:3748-3784`) keeps bit 0 of the out word of
   player 2's own `MechPlayer.Update` call (func_800588D4:259-265, the `gStepPlayerFormOnScratchpad` of
-  80055988.c:196-268, previously discarded with `out _`) in the new latch
-  `SecondFormChanged` (`:3496`). `AdvanceFrame` clears the latch on every frame that does not run
-  player 2's update (`:3175`: the solo frame and a dead P2), like the P1 `FormChanged` latch of
-  `:3143`/`:3148`.
-- `tools/FcMainMenu/MenuFlow.cs:629-633` — when `Level.SecondFormChanged` is set, the host emits
+  80055988.c:196-268, previously discarded with `out _`) in the latch
+  `SecondFormChanged` (`:3935`). The frame clears the latch on every frame that does not run
+  player 2's update (`:3561`: the solo frame and a dead P2), like the P1 `FormChanged` latch of
+  `:3526-3535`.
+- `tools/FcMainMenu/MenuFlow.cs:1261-1266` — when `Level.SecondFormChanged` is set, the host emits
   `TransformSoundId` with `Level.SecondPlayerUnit` as the owner, mirroring the player-1 emission of
-  `gPlayNonpositionalSoundEffect(0x15, object)` (gUpdatePlayerEntity.c:264) at `:624-628`. No other cue
+  `gPlayNonpositionalSoundEffect(0x15, object)` (gUpdatePlayerEntity.c:264) at `:1256-1260`. No other cue
   site changed; owner-0 sites keep `PlayEffect`.
 - Tests: new `tests/FutureCop.Assets.Tests/SecondPlayerFormChangeCueTests.cs`, 4 `[RetailFact]`, CONFT
   split session driven through the production host path (`MenuFlow` -> `AdvanceSplitFrame` ->
@@ -126,11 +177,11 @@ Re-verified at base `57aec567601781c6632155bc98def38c4e918e5c` (superseding the 
      pan 0; solo frame: latch clear, spatial mode 1.
   4. `OwnerlessSessionCueStaysCentredAfterTheSecondPlayerCue` — `PlaySessionSfx(63)` in the split frame
      after a P2 transform still records pan `0x40`.
-- Mutation proof, each site independently, filter
+- Historical mutation proof (current sites `MenuFlow.cs:1266` and `LevelScene.cs:3772`), each site independently, filter
   `FullyQualifiedName~SecondPlayerFormChangeCueTests|FullyQualifiedName~WeaponOwnerCueSplitPanTests|FullyQualifiedName~LevelFormWiringTests`:
-  - owner dropped (`Level.SecondPlayerUnit` -> `null` at `MenuFlow.cs:633`): tests 1 and 2 red
+  - owner dropped (`Level.SecondPlayerUnit` -> `null` at `MenuFlow.cs:1266`): tests 1 and 2 red
     (`Assert.Equal() Failure: Values differ` on the pan), 2 / 2 passed.
-  - out word not latched (`SecondFormChanged = formChanged` -> `= false` at `LevelScene.cs:3348`):
+  - out word not latched (`SecondFormChanged = formChanged` -> `= false` at `LevelScene.cs:3772`):
     tests 1 and 2 red (`Assert.Single() Failure: The collection did not contain any matching items`
     and the pan mismatch), 2 / 2 passed.
   - both restored byte-identically (`sha256sum`: `LevelScene.cs` `ab3f17e1…`, `MenuFlow.cs`
@@ -150,7 +201,7 @@ Re-verified at base `57aec567601781c6632155bc98def38c4e918e5c` (superseding the 
   first, P2 pan `0x7F` second (the entity order of `gRunEntityWorldTick:183`), both origin mix (0,0),
   full `D_8009F330` volume, owners `PlayerUnit` / `SecondPlayerUnit`. This is the reachable `0x0E`
   owner site; the weapon-slot `0x0E` stays with the P2 weapon path (below).
-- Mutation (drop the owner) at `LevelScene.OnPlayerGauge`, `LevelScene.cs:3253`:
+- Historical mutation (drop the owner) at `LevelScene.OnPlayerGauge`, current `LevelScene.cs:3432-3438`:
   `(sound, owner) => PlayPlayerOneShot(sound, owner)` -> `(sound, _) => PlayPlayerOneShot(sound)`,
   filter `FullyQualifiedName~OwnerCueSplitPanTests|FullyQualifiedName~GaugeEdgeCueTests`: RED exit 1,
   3 failed / 14 passed / 0 skipped — the new test (`Assert.Equal() Failure: Values differ,
@@ -164,10 +215,10 @@ Re-verified at base `57aec567601781c6632155bc98def38c4e918e5c` (superseding the 
   the weapon gap), and `OwnerCueSplitPanTests` lists the gauge edge cue as the third owner-carrying
   site. No assertion of either class changed.
 - The cue path needed no production change for a hypothetical second player: `OwnerOfBody`
-  (`LevelWeapons.cs:398,405,427`) resolves a body to `D_8009FA58[port]`
-  (`LevelScene.PlayerEntityOf(MechBody)`, `LevelScene.cs:3202-3206`) and `PlayWeaponSound`
-  (`LevelScene.cs:3172-3181`) already carries that entity into `PlayEffectForOwner`. The whole
-  remaining gap is the missing P2 weapon feature, not the cue plumbing.
+  (`LevelWeapons.cs:426,433,455`) resolves a body to `D_8009FA58[port]`
+  (`LevelScene.PlayerEntityOf(MechBody)`, `LevelScene.cs:3386-3389`) and `PlayWeaponSound`
+  (`LevelScene.cs:3356-3366`) already carries that entity into `PlayEffectForOwner`. At that round the
+  remaining gap was the missing P2 weapon feature, not the cue plumbing.
 
 ### Round 3 (base 4e83650): the second player's own weapon state block
 
@@ -175,21 +226,21 @@ Re-verified at base `57aec567601781c6632155bc98def38c4e918e5c` (superseding the 
   `object->+0xAC`; `gWeaponSlotUpdate.c:145` reads the `+0x78` reload timers, the `+0x84`/`+0x8A`
   counters, the `+0x90` ids, the `+0x93` cycles and the `+0xC1` port of that block; `:190-195` runs
   `gWeaponFireDispatch` / `gBeamPartUpdate` against the same owner). The port now has the same:
-  `LevelScene.SecondWeapons` (`src/FutureCop.View/LevelScene.cs:532`) is D_8009FA58[1]'s block, built by
-  `CreateWeapons` (`:554`) with that entity's own `PlayerAim` (`_secondPlayerAim`, `:1408`) and its own
+  `LevelScene.SecondWeapons` (`src/FutureCop.View/LevelScene.cs:537-550`) is D_8009FA58[1]'s block, built by
+  `CreateWeapons` (`:559-572`) and configured with that entity's own `PlayerAim` (`_secondPlayerAim`, `:1407`, `:694-699`) and its own
   `Slots`, `Shots`, `Beams`, `EffectSpawns`, `LastMuzzle` and `Recoil`.
 - The slot array is the entity's own: `LevelWeapons.Slots` is injectable
   (`src/FutureCop.View/LevelWeapons.cs:136`, `internal LevelWeapons(..., WeaponSlots? slots = null)` at
-  `:283`; the constructor no longer resets a block the caller handed in).
-  `AttachSecondPlayerResupply` (`:2248`) refills the block `SecondWeapons.Slots` fires from instead of a
+  `:303-336`; the constructor no longer resets a block the caller handed in).
+  `AttachSecondPlayerResupply` (`:2277-2308`) refills the block `SecondWeapons.Slots` fires from instead of a
   second copy of the same counters (gApplyPlayerResupply.c:188-199 writes that entity's own block), and
-  the HUD ammo line of `tools/FcMainMenu/MenuFlow.cs:1235` reads the same counters. A rebind still
+  the HUD ammo line of `tools/FcMainMenu/MenuFlow.cs:1359` reads the same counters. A rebind still
   builds the entity a fresh block and releases the old dome entries, as `DomeEffectLoadoutTests` pins.
-- `ConfigureWeapons` (`:634`, shared by both blocks) wires the lock cycle, the lock point, the lock
+- `ConfigureWeapons` (`:645-671`, shared by both blocks) wires the lock cycle, the lock point, the lock
   entity, the beam map/world/source word, the team byte and the Captain extra hit target.
-  `AttachSecondPlayerWeapons` (`:683`) runs from `EnableFiring` and `EnableSecondPlayer`, so the wiring
+  `AttachSecondPlayerWeapons` (`:694-699`) runs from `EnableFiring` and `EnableSecondPlayer`, so the wiring
   exists whichever order the host uses.
-- Frame tail (`:3592`): the second entity's func_800588D4 steps in retail order - the automatic lock
+- Frame tail (`:3666-3685`): the second entity's func_800588D4 steps in retail order - the automatic lock
   acquisition of :276-278, the identity check of gSlewEntityAim.c:120-126, the slew of :287 from P2's
   own anchor and lock point, the target-lock validation of :288, then `SecondWeapons.Advance` (:290)
   with the word P2's own func_80055988 masked this frame (`SecondProcessedPadWord`, func_800588D4:258).
@@ -199,10 +250,10 @@ Re-verified at base `57aec567601781c6632155bc98def38c4e918e5c` (superseding the 
   block per owner, gInitEffectPools.c:47), `AdvanceShots` / `AdvanceBeams`, `AdvanceRecoil`,
   `AdvanceRibbonEmitters`; the region pass walks both shot lists (P1 first, the node order of the one
   list D_800A8F90) and every view draws both blocks' shots, beam geometry and effect spawns.
-- `SecondPlayerParts` (`:4350`) assembles P2's five instances with P2's own aim (heading, pitch and yaw
+- `SecondPlayerParts` (`:4448-4472`) assembles P2's five instances with P2's own aim (heading, pitch and yaw
   offset of its gSlewEntityAim call) and its own arm recoil, and sets `WorldAlignedPose` so the muzzle
   transform does not compose the heading twice - the invariant `UpdateWalkerPose` keeps for player 1.
-- `tools/FcMainMenu/MenuFlow.cs:1117-1133` drains the second block after player 1's, so a split frame
+- `tools/FcMainMenu/MenuFlow.cs:1241-1255` drains the second block after player 1's, so a split frame
   reports its cues in D_8009FA58 list order.
 - New `tests/FutureCop.Assets.Tests/SecondPlayerWeaponTests.cs`, 4 `[RetailFact]` + 3 `[ConftFact]`, on a
   real 2 Player Competitive session (gSelectPrecinctAssault2P -> Loadout2P -> CONFT) through
@@ -249,7 +300,7 @@ Re-verified at base `57aec567601781c6632155bc98def38c4e918e5c` (superseding the 
 
 ## Open
 
-Re-verified at base `57aec567601781c6632155bc98def38c4e918e5c`; the following two residuals remain
+Re-verified at base `87727b4efbb3f2eccd36a5d46d38321bb657c2e1`; the following two residuals remain
 settled without a new implementation:
 
 - P2 periodic emitters: `src/FutureCop.View/LevelSceneParticles.cs:62-87` synchronizes both weapon
@@ -274,7 +325,15 @@ settled without a new implementation:
 
 Remaining open items:
 
-- Options sub-panel, map screen and session pause (Task 2): re-run individually at `57aec567`,
+- Task 1 cross-kind cue order: retail `src/game/gameplay-ai/gUpdatePlayerEntity.c:260-265,289-291`
+  emits each entity's form cue before its weapon input. The host drains P1 then P2 weapon cues at
+  `tools/FcMainMenu/MenuFlow.cs:1241-1255`, then emits P1 then P2 form cues at `:1256-1266`;
+  both desktop and Tizen subscribe to these events (`tools/FcMainMenu/Program.cs:76,357`,
+  `tools/FcMainMenu.Tizen/Program.cs:77`, `tools/FcMainMenu.Tizen/MenuAudio.cs:66`). Thus a frame
+  that produces both kinds has a different relative playback order; the current filtered runs do
+  not establish that such a combination is reachable. Verify the real input/frame reachability and
+  preserve retail order if reachable; no production fix is in scope for this docs-only check.
+- Options sub-panel, map screen and session pause (Task 2): re-run individually at `87727b4`,
   `git grep -n` for `gDrawOptionsSubPanel`, `func_800260B8`, `gUpdateMapScreenView`, `func_800267C8`,
   and `func_80027510` across `src tools` returned no hits (exit 1); `func_800271A4` returned only
   the XML comment at `src/FutureCop.Game/CameraGroundAnchor.cs:139` (exit 0).
@@ -304,6 +363,9 @@ Remaining open items:
   P1's weapon block; `:3666-3685` (re-pinned from `:3646-3664`) gates P2 weapon update on `secondFlags`.
   The retail split driver is `AdvanceSplitFrame`, not `AdvanceWalker`; converting the legacy driver
   or its test callers remains a separate follow-up.
-- Unverified at `57aec567601781c6632155bc98def38c4e918e5c`: full `FutureCop.Assets.Tests` suite run,
+- Unverified at `87727b4efbb3f2eccd36a5d46d38321bb657c2e1`: full `FutureCop.Assets.Tests` suite run,
   `FutureCop.Gpu.Tests` / device rendering checks, and Kai's audible stereo split-pan playtest
-  (not executed in this docs-only re-verification).
+  (not executed in this docs-only re-verification). The lead owns the full retail run at the integrated
+  head: with the retail exports above, `dotnet test tests/FutureCop.Assets.Tests/FutureCop.Assets.Tests.csproj -m:1`.
+  Future Task 2 sites still need owner-carrying tests and targeted owner-drop mutations; the older
+  per-owner mutations were not re-run here.
