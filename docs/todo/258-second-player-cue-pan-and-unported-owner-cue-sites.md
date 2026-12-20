@@ -5,8 +5,8 @@ into the form-change, weapon-fire and empty/low-ammo cues, so a split frame pans
 left (pan 0). The player-2 side of those cues (pan `0x7F`) was unreachable in the port, and several
 retail cue sites that pass a player entity to `gPlayNonpositionalSoundEffect` (func_80046C84) are still
 unported. This todo carries both gaps. The player-2 form-change cue `0x15` and the player-2 weapon
-cues are delivered below; the unported cue sites of Task 2 and the cross-kind ordering question
-recorded in Open stay open.
+cues are delivered below; the unported cue sites of Task 2 stay open. The cross-kind ordering
+question is settled in Round 4 of `## Status` (reachable, fixed in MenuFlow.cs).
 
 ## Evidence
 
@@ -79,6 +79,22 @@ recorded in Open stay open.
 
 ## Status
 
+Round 4 (base `4a190bb1b1a9cc3c43110d746c24c04f0d130178`, branch `task/1222-258`): the Task 1
+cross-kind cue-order divergence is settled as **reachable and fixed**. The form-transition mask of
+func_80055988 (`padWord &= 0x54C0000`, `src/FutureCop.Game/Mech/MechPlayer.cs`) keeps the Square
+(`0x04000000`), Cross (`0x00400000`) and Circle (`0x01000000`) fire bits while masking out only the
+L1/R1 chord itself, so one frame can carry both a form cue and a weapon cue for the same entity.
+`tools/FcMainMenu/MenuFlow.cs` now emits per entity in D_8009FA58 list order - P1 form cue, P1
+weapon cues, P2 form cue, P2 weapon cues - matching retail func_800588D4 (:264 form cue before :290
+gWeaponSlotInput, per entity). New `tests/FutureCop.Assets.Tests/FormWeaponCueOrderTests.cs` (3
+`[RetailFact]`) drives the production host path and asserts the interleaved order in both the event
+list and the mixer play log. Mutation proof (restore the old all-weapons-first order): red exit 1,
+failed 3 / passed 0 / skipped 0; restored byte-identically (sha256 `e4f497d0…` before and after),
+rebuilt, green exit 0, failed 0 / passed 3 / skipped 0. Filtered re-runs at the fixed head:
+`SecondPlayerFormChangeCueTests` 4/0/0, `OwnerCueSplitPanTests` 12/0/0,
+`WeaponOwnerCueSplitPanTests` 6/0/0, `FormWeaponCueOrderTests` 3/0/0, `SecondPlayerWeaponTests`
+7/0/0, `LevelFormWiringTests` 6/0/0, all exit 0.
+
 Re-verified at base `87727b4efbb3f2eccd36a5d46d38321bb657c2e1`, branch `task/1220-258`.
 P2 form, gauge-edge, fire and ammo owner cues remain delivered; Task 2's screen and animation
 stream paths remain open. The P2 periodic emitter and port-only P1 recoil-observer residuals
@@ -122,9 +138,8 @@ remain settled as described in Open; legacy `AdvanceWalker` conversion remains s
   `MechWalker.cs:797,804-808`; `LevelSceneParticles.cs:62-87`.
 - Full retail Assets suite on the integrated delivery head is lead-owned and was not run here;
   GPU/device rendering and the audible stereo playtest were not run. Earlier mutation proofs
-  other than M1 remain historical and were not re-exercised in this check. One cross-kind ordering
-  discrepancy remains open below: the host drains weapon cues before either form cue, unlike the
-  retail per-entity ordering, so delivered owner/pan does not establish the Task 1 ordering criterion.
+  other than M1 remain historical and were not re-exercised in this check. The cross-kind ordering
+  discrepancy noted here was settled in Round 4 above (reachable, fixed in MenuFlow.cs).
 
 ### Prior verification (base 57aec567)
 
@@ -325,14 +340,6 @@ settled without a new implementation:
 
 Remaining open items:
 
-- Task 1 cross-kind cue order: retail `src/game/gameplay-ai/gUpdatePlayerEntity.c:260-265,289-291`
-  emits each entity's form cue before its weapon input. The host drains P1 then P2 weapon cues at
-  `tools/FcMainMenu/MenuFlow.cs:1241-1255`, then emits P1 then P2 form cues at `:1256-1266`;
-  both desktop and Tizen subscribe to these events (`tools/FcMainMenu/Program.cs:76,357`,
-  `tools/FcMainMenu.Tizen/Program.cs:77`, `tools/FcMainMenu.Tizen/MenuAudio.cs:66`). Thus a frame
-  that produces both kinds has a different relative playback order; the current filtered runs do
-  not establish that such a combination is reachable. Verify the real input/frame reachability and
-  preserve retail order if reachable; no production fix is in scope for this docs-only check.
 - Options sub-panel, map screen and session pause (Task 2): re-run individually at `87727b4`,
   `git grep -n` for `gDrawOptionsSubPanel`, `func_800260B8`, `gUpdateMapScreenView`, `func_800267C8`,
   and `func_80027510` across `src tools` returned no hits (exit 1); `func_800271A4` returned only
