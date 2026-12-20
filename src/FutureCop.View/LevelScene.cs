@@ -1,3 +1,4 @@
+using System.Buffers.Binary;
 using FutureCop.Assets;
 using FutureCop.Game;
 using FutureCop.Game.Mech;
@@ -484,6 +485,8 @@ public sealed partial class LevelScene
     // gSelectPrecinctAssault2P.c:52), 0 in Crime War (gSelectCrimeWar2P.c:54). Defaults to 1 so
     // direct EnableObjectives() / EnableFiring() callers without a session keep the PA score block.
     private int _sessionMode = 1;
+    // gGameSession +0x08: the same option scales pickup ammo and gates Csac scripts.
+    private int _sessionDifficulty = WeaponSlots.DefaultDifficulty;
     private readonly Dictionary<WeaponPickup, LiveEntity> _pickupEntities = new();
     private bool _pickupsBoundToCsac;
 
@@ -585,6 +588,8 @@ public sealed partial class LevelScene
         {
             int difficulty = session?.PlayerOption ?? WeaponSlots.DefaultDifficulty;
             int secondaryDifficulty = session?.PlayerOption2 ?? WeaponSlots.DefaultDifficulty;
+            _sessionDifficulty = difficulty;
+            if (_purchasePads is { } existingPads) existingPads.VmState.GameSession[2] = difficulty;
             _pickupField = WeaponPickups.FromMission(_file.Bytes, weapons.Registry, Map,
                 difficulty, secondaryDifficulty);
             _pickupField.OnRetired = RetirePickupEntity;
@@ -901,15 +906,6 @@ public sealed partial class LevelScene
         // Place supported Cact mission actors: type-10 elevators (CONFT: 4 [15, 24, 37, 39],
         // JOKE: 2 [262, 249], SLIM: 2 [262, 249], HK: 0, OVMP: 0).
         //
-        // Type 32 (resupply pad, func_80030960 / func_800306A0) is modelled by
-        // ResupplyActorEntity and spawned by ResupplyActorLoader, but not wired into this walk: no
-        // Precinct Assault map carries one. All 128 type-32 records the
-        // 15 disc MIS files carry sit in the campaign maps (LAX1 11, LAX2 12, M1A1 11, M2C 15,
-        // M3A 16, M3B 16, M4A1 15, OV 16, UN 16), and only 119 of them are Cact records - the walk
-        // would spawn those 119 and never the nine Csac ones, which retail places through
-        // gSpawnTargetableEntityId (8004D4F8.c:59) instead. Spawning the 119 here would also insert
-        // their runtime ids into the archive-order sequences CactArchiveOrderTests pins for todo 244.
-        //
         // Type 20 is spawned by the archive-order class-5 loader below, not as a shell here.
         ObjectRegistry.PlaceMissionObjects(records.Where(r => r.Type != MountedTurretCarrier.EntityType).ToList());
         BindElevatorSounds();
@@ -958,6 +954,7 @@ public sealed partial class LevelScene
         // gInitializeMissionModule (func_80024A24, gInitializeMissionModule.c:192-193) calls
         // gInitReciprocalTable -> gSeedPrng(0x457) (then gSeedPrng(gGlobalTick) / demo seed, not modeled here).
         _secondaryPrng.Seed(SecondaryPrng.DefaultSeed);
+        vmState.GameSession[2] = _sessionDifficulty; // gGameMain.c:205 / the selected player option
         vmState.GameSession[RpnsVmState.SessionPlayerCount] = 1;
         // Script event ring gates (D_800A0BC0 producers, gAppendScriptEvent.c:52-53): the live
         // screen state word D_8009FA00 (5 while loading, 4 in the running loop) and the voice
@@ -1079,6 +1076,22 @@ public sealed partial class LevelScene
                 _entities?.SendMessageByTag(tag, arg) ?? 0;
         }
         _entities.OnSpawnedUnitRetired = _csacSpawner.RecordSpawnedUnitRetirement;
+        // Csac keeps the two inline scripts at header +0x38, split by the length at +0x30
+        // (gRegisterUnitSpawner.c:138-139); unlike Cact they run at spawn, not at load.
+        _csacSpawner.RunRegisteredScript = (slot, index) =>
+        {
+            int h = slot.Record.HeaderOffset;
+            int length = BinaryPrimitives.ReadInt32LittleEndian(_file.Bytes.AsSpan(h + 4));
+            int firstLength = BinaryPrimitives.ReadInt32LittleEndian(_file.Bytes.AsSpan(h + 0x30));
+            int start = h + 0x38 + (index == 0 ? 0 : firstLength);
+            int end = h + length;
+            if (start < h + 0x38 || start >= end || end > _file.Bytes.Length) return false;
+            return RpnsScriptVm.Execute(_file.Bytes.AsSpan(start, end - start), vmState) != 0;
+        };
+        _csacSpawner.SpawnResupply = slot => ResupplyActorLoader.SpawnRecord(
+            slot.Record, _entities, ModelById,
+            (x, z, rank) => LevelGround.PlacementHeight(Map, x, z, rank) ?? 0,
+            _csacSpawner.Random.Next, () => ResupplyWriter, ResupplyCellFor, targetable: true);
 
         // The scene already placed these outposts. Account for their first spawn (8006125C.c:48-49)
         // so the interval only starts ticking once a retail max-concurrent slot is free.
@@ -1125,7 +1138,13 @@ public sealed partial class LevelScene
         foreach (var record in records)
         {
             if (record.Container != EntityContainer.Cact) continue;
-            if (CactLinkedPropEntity.EntityTypes.Contains(record.Type))
+            if (record.Type == ResupplyActorEntity.EntityType)
+            {
+                if (passesLoadScript(record))
+                    ResupplyActorLoader.SpawnRecord(record, _entities, ModelById, placementHeight,
+                        _csacSpawner.Random.Next, () => ResupplyWriter, ResupplyCellFor);
+            }
+            else if (CactLinkedPropEntity.EntityTypes.Contains(record.Type))
             {
                 CactLinkedPropLoader.SpawnRecord(
                     record,
