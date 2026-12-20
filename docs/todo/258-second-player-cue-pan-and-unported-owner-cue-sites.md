@@ -19,14 +19,14 @@ question is settled in Round 4 of `## Status` (reachable, fixed in MenuFlow.cs).
   `gPlayNonpositionalSoundEffect(0x15, object)` with the transforming object, then
   `gWeaponSlotInput` (:288) and `gUpdateChaseCamera` (:292) for the same entity.
 - `LevelScene.FormChanged` is set from player 1's `MechPlayer.Update` out word
-  (`src/FutureCop.View/LevelScene.cs:3499-3502`). Player 2's update previously discarded its out word;
-  the latch `SecondFormChanged` (`LevelScene.cs:3908`, cleared at `:3534`, set at `:3743-3745`)
+  (`src/FutureCop.View/LevelScene.cs:3507-3510`). Player 2's update previously discarded its out word;
+  the latch `SecondFormChanged` (`LevelScene.cs:3916`, cleared at `:3542`, set at `:3751-3753`)
   carries it.
 - `MenuFlow` emits the form-change cue `0x15` for player 1 at `tools/FcMainMenu/MenuFlow.cs:1248-1252`
   (gUpdatePlayerEntity.c:264) and player 2 at `:1258-1263`.
 - The `LevelWeapons` fire / empty / low-ammo events carry the owner through `OwnerOfBody` ->
   `PlayerEntityOf` (`src/FutureCop.View/LevelWeapons.cs:426,433,455`,
-  `src/FutureCop.View/LevelScene.cs:559-572,3359-3362`). At the base `4e83650` the weapon
+  `src/FutureCop.View/LevelScene.cs:559-572,3367-3370`). At the base `4e83650` the weapon
   update path still stepped player 1 only (`_weapons?.Advance(_walker, _parts, padWord, frameDelta)`)
   and decoded only the special phase for player 2
   (`_secondPlayerWeaponInput.PollSpecial(SecondHeldPadWord)`), so no player-2 fire or ammo cue could be
@@ -326,12 +326,12 @@ settled without a new implementation:
   at `tests/FutureCop.Assets.Tests/PeriodicParticleEmitterTests.cs:1781` drives both blocks through
   split frames (todo 277; `PeriodicParticleEmitterTests` passed 71 / 0 / 0).
 - P2 arm-recoil observer: `git grep -n -E '\bArmRecoil\b' -- src tests tools` returned only the
-  property at `src/FutureCop.View/LevelScene.cs:4026` (re-pinned from `:4033`) and six reads in
+  property at `src/FutureCop.View/LevelScene.cs:4034` (re-pinned from `:4033`) and six reads in
   `tests/FutureCop.Assets.Tests/WeaponRecoilTests.cs:80,87,96,99,115,119` (`WeaponRecoilTests`
   passed 3 / 0 / 0); no production or P2 test consumes it. `git grep -n 'SecondPlayerParts(' -- src tests tools`
-  finds the definition at `LevelScene.cs:4421` (re-pinned from `:4427`) and production callers at
-  `:2348` (resupply companion), `:3641` (weapon aim/fire), and `:4819` (render; re-pinned from
-  `:2324`, `:3648`, `:4821`). P2's own `SecondWeapons.Recoil` is applied at `:4438-4443` (re-pinned
+  finds the definition at `LevelScene.cs:4429` (re-pinned from `:4427`) and production callers at
+  `:2348` (resupply companion), `:3649` (weapon aim/fire), and `:4827` (render; re-pinned from
+  `:2324`, `:3648`, `:4821`). P2's own `SecondWeapons.Recoil` is applied at `:4446-4451` (re-pinned
   from `:4438-4450`); its actual parts feed fire and rendering, independently of the P1-only
   diagnostic. Retail `src/game/gameplay-ai/gWeaponFireDispatch.c:121-138` selects the owner's state
   and arm and stamps the timer; `src/game/gameplay-ai/gSlewEntityAim.c:191-215` recomposes the rig
@@ -365,9 +365,9 @@ Remaining open items:
 - Legacy `AdvanceWalker`: `git grep -l 'AdvanceWalker' -- tests | wc -l` = **30** files;
   `git grep -l -E '\.AdvanceWalker[[:space:]]*\(' -- tests | wc -l` = **29** files;
   `git grep -n -E '\.AdvanceWalker[[:space:]]*\(' -- tests | wc -l` = **83** direct calls
-  (`EntityScriptScoringTests` passed 1 / 0 / 0). `LevelScene.cs:3422-3446` (re-pinned from
+  (`EntityScriptScoringTests` passed 1 / 0 / 0). `LevelScene.cs:3430-3454` (re-pinned from
   `:3424-3452`) uses `CullActiveSolo`, passes no P2 flags to `RunEntityWorldTick`, and advances only
-  P1's weapon block; `:3639-3658` (re-pinned from `:3646-3664`) gates P2 weapon update on `secondFlags`.
+  P1's weapon block; `:3647-3666` (re-pinned from `:3646-3664`) gates P2 weapon update on `secondFlags`.
   The retail split driver is `AdvanceSplitFrame`, not `AdvanceWalker`; converting the legacy driver
   or its test callers remains a separate follow-up.
 - Unverified at `87727b4efbb3f2eccd36a5d46d38321bb657c2e1`: full `FutureCop.Assets.Tests` suite run,
