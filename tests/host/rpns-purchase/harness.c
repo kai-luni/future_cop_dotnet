@@ -324,6 +324,39 @@ static void check_group_command_stack(void)
     put_str("rpns group command stack: one callback tuple (32,45,-2) delivered and sentinel 23 returned, no extra stack word\n");
 }
 
+/* Same stores and loads as RpnsScriptVariableCapacityTests.cs, using a dedicated 100-word
+ * bank bracketed by canaries, rather than the purchase corpus's 64-word bank. */
+static void check_script_variable_capacity(void)
+{
+    static struct { s32 before; s32 vars[100]; s32 after; } guarded;
+    static u8 store63[] = { 0x85, 0xbf, 0x20, 0xbf, 0x13, 0x00 };
+    static u8 store64[] = { 0x86, 0xc0, 0x20, 0xc0, 0x13, 0x00 };
+    static u8 store99[] = { 0x87, 0xe3, 0x20, 0xe3, 0x13, 0x00 };
+    static u8 load63[] = { 0xbf, 0x13, 0x00 };
+    static u8 load64[] = { 0xc0, 0x13, 0x00 };
+    static u8 load99[] = { 0xe3, 0x13, 0x00 };
+    s32 i, expected;
+
+    guarded.before = 0x13579bdf;
+    guarded.after = 0x2468ace0;
+    for (i = 0; i < 100; i++) guarded.vars[i] = 0;
+    gScriptVmVars = guarded.vars;
+    gScriptVmDisabled = 0;
+    if (gInterpretEntityScript(store63, 0, -1, 0) != 5) sys_exit(86);
+    if (gInterpretEntityScript(store64, 0, -1, 0) != 6) sys_exit(87);
+    if (gInterpretEntityScript(store99, 0, -1, 0) != 7) sys_exit(88);
+    if (gInterpretEntityScript(load63, 0, -1, 0) != 5) sys_exit(89);
+    if (gInterpretEntityScript(load64, 0, -1, 0) != 6) sys_exit(90);
+    if (gInterpretEntityScript(load99, 0, -1, 0) != 7) sys_exit(91);
+    for (i = 0; i < 100; i++) {
+        expected = i == 63 ? 5 : i == 64 ? 6 : i == 99 ? 7 : 0;
+        if (guarded.vars[i] != expected) sys_exit(92);
+    }
+    if (guarded.before != 0x13579bdf || guarded.after != 0x2468ace0) sys_exit(93);
+    gScriptVmVars = s_vars;
+    put_str("rpns script variable capacity: slots 63/64/99 return 5/6/7, other words and canaries intact\n");
+}
+
 static s32 hex_val(char c)
 {
     if (c >= '0' && c <= '9') return c - '0';
@@ -358,6 +391,7 @@ void main(void)
     check_saved_argument_replay();
     check_opcode_table_wrap();
     check_group_command_stack();
+    check_script_variable_capacity();
 
     while (n < (s32)sizeof(s_inbuf) - 1) {
         r = sys_read(0, s_inbuf + n, (s32)sizeof(s_inbuf) - 1 - n);

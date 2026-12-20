@@ -243,7 +243,7 @@ public sealed class RpnsVmState
     /// <summary>Invoked by op 30 (<c>80069D68.c:234-236</c>): (slot, value).</summary>
     public Action<int, int>? OnSessionPointerWrite { get; set; }
 
-    public RpnsVmState(int sessionSize = 64, int pointerBankSize = 16, int varsSize = 64, int countdownsSize = 32)
+    public RpnsVmState(int sessionSize = 64, int pointerBankSize = 16, int varsSize = 100, int countdownsSize = 32)
     {
         // The session window also has to hold the pointer bank's address words at +0x39 + slot.
         GameSession = new int[Math.Max(sessionSize, PointerBankBase + pointerBankSize)];
