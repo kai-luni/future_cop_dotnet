@@ -5,9 +5,9 @@ The VM ignores arithmetic on the address words behind the session pointer bank. 
 ## Evidence
 
 - PS1 `src/game/gameplay-ai/gInterpretEntityScript.c` (`func_80069D68`), 222-224,234-236 dereference the address for 17/30; 246-248,258-260,270-272,282-284 modify `gGameSession[a + 0x39]` itself. Lines 178-194 pop operands; 408-415 implement push and return.
-- `src/FutureCop.Game/RpnsScriptVm.cs:130-147,243-244,406-417` represents address words and dereferenced targets separately and signals writes on 30. The host harness sets up real pointer words at `tests/host/rpns-purchase/harness.c:401-405` and observes target 3 at line 429.
+- `src/FutureCop.Game/RpnsScriptVm.cs:130-147,243-244,406-417` represents address words and dereferenced targets separately and signals writes on 30. The host harness sets up real pointer words at `tests/host/rpns-purchase/harness.c:611-615` and observes target 3 at line 639.
 - Port `src/FutureCop.View/LevelScene.cs:1584-1597` runs entity scripts through `RpnsScriptVm.Execute`. Operands are popped before dispatch (`RpnsScriptVm.cs:329-344`); ops 22/26/49/53 update the address word and push the index (`RpnsScriptVm.cs:421-440`).
-- `tests/FutureCop.Assets.Tests/PurchasePathTests.cs:32,84` executes shared vectors. `git grep -niE '831600|831a00|82833100|82833500' -- tests/golden/rpns-purchase.vectors` returns no matches for these encodings. This does not exclude other bytecode. The C probe below uses `tests/host/rpns-purchase/harness.c:129-174` with the original interpreter under QEMU, not a standalone VM leaf.
+- `tests/FutureCop.Assets.Tests/PurchasePathTests.cs:32,84` executes shared vectors. `git grep -niE '831600|831a00|82833100|82833500' -- tests/golden/rpns-purchase.vectors` returns no matches for these encodings. This does not exclude other bytecode. The C probe below uses `tests/host/rpns-purchase/harness.c:158-203` with the original interpreter under QEMU, not a standalone VM leaf.
 
 ## Task
 
@@ -38,11 +38,12 @@ and the fall-through witness mutation reproduces red and restores green.
   - `src/FutureCop.View/LevelScene.cs:1584-1597` (`RunEntityScript` calling `RpnsScriptVm.Execute` at
     `:1592`) — re-pinned from `:1584-1593` to the function's closing brace; the file is unchanged
     since the previous base.
-  - `tests/host/rpns-purchase/harness.c`: `check_pointer_arithmetic` at `:129-174` (was `:127-172`),
-    real pointer word setup at `:401-405` (was `:243-247`), target 3 observation at `:429` (was
+  - `tests/host/rpns-purchase/harness.c`: `check_pointer_arithmetic` at `:158-203` (was `:127-172`),
+    real pointer word setup at `:611-615` (was `:243-247`), target 3 observation at `:639` (was
     `:271`) — re-pinned after package 1219 (todos 299-303) added five probes to the file; the probe
-    body is unchanged and also sets up its own pointer words at `:143-147` with target 3 checks at
-    `:152,158,164`.
+    body is unchanged and also sets up its own pointer words at `:172-176` with target 3 checks at
+    `:181,187,193`. All `harness.c` citations in this todo were re-pinned to the delivery head
+    `f847493b92306e6d30ab39c0ada399cde740430a` after todos 304-308 appended five probes to the file.
   - `tests/FutureCop.Assets.Tests/PurchasePathTests.cs:32,84` and
     `tests/FutureCop.Assets.Tests/RpnsSessionAddressWordTests.cs:6-132` — hold.
   - `git grep -niE '831600|831a00|82833100|82833500' -- tests/golden/rpns-purchase.vectors` still
@@ -52,8 +53,10 @@ and the fall-through witness mutation reproduces red and restores green.
   - `rpns opcode10: 0, -126, -119, opcode11 456, random calls 0, reset 0`
   - `rpns bp-arithmetic: index 3, deltas 1/-1/+2/-2, target intact, op30 target 5, wrap 0x80000000/0x7fffffff`
   - `rpns-purchase: shared vectors PASS (unchanged C, qemu-mipsel)`
-  (the run additionally prints the five newer probe lines from todos 299-303: entry-order,
-  zero-source seed, saved-argument replay, opcode table wrap, group command stack.)
+  (the run additionally prints the ten newer probe lines from todos 299-303 and 304-308: entry-order,
+  zero-source seed, saved-argument replay, opcode table wrap, group command stack, script variable
+  capacity, negative random draw, team command signed payload, event stack preservation, auxiliary
+  pointer isolation.)
 - **Filtered managed tests at `87727b4efbb3f2eccd36a5d46d38321bb657c2e1`** (with `FC_REQUIRE_RETAIL=1`,
   `FC_RETAIL_DISC="$PWD/build/disc/files"`, `FUTURECOP_SLUS="$PWD/build/disc/files/SLUS_007.39"`,
   `dotnet build tests/FutureCop.Assets.Tests/FutureCop.Assets.Tests.csproj -m:1` exited 0):
@@ -101,8 +104,8 @@ and the fall-through witness mutation reproduces red and restores green.
     `:439-440`).
   - `src/FutureCop.View/LevelScene.cs:1584-1597` (`RunEntityScript` calling `RpnsScriptVm.Execute` at
     `:1592`).
-  - `tests/host/rpns-purchase/harness.c`: `check_pointer_arithmetic` at `:129-174`, real pointer word
-    setup at `:401-405`, target 3 observation at `:429`.
+  - `tests/host/rpns-purchase/harness.c`: `check_pointer_arithmetic` at `:158-203`, real pointer word
+    setup at `:611-615`, target 3 observation at `:639`.
   - `tests/FutureCop.Assets.Tests/PurchasePathTests.cs:32,84` and
     `tests/FutureCop.Assets.Tests/RpnsSessionAddressWordTests.cs:6-132`.
   - `git grep -niE '831600|831a00|82833100|82833500' -- tests/golden/rpns-purchase.vectors` still
