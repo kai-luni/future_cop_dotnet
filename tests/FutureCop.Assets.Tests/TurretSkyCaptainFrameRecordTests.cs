@@ -7,7 +7,7 @@ using Xunit;
 namespace FutureCop.Assets.Tests;
 
 /// <summary>
-/// Todo 182: the pair coordinate (<c>obj + 0x5C</c> position with <c>+0x68/+0x6C/+0x6E</c> radius,
+/// The pair coordinate (<c>obj + 0x5C</c> position with <c>+0x68/+0x6C/+0x6E</c> radius,
 /// height and width) carries the model instance's <em>committed</em> 3DBB frame record. The three
 /// bound words start on record 0 (func_80013AF0, asm 0x80013B08-0x80013B44) and every frame commit
 /// replaces them from <c>frames[frame]</c> (gSetModelFrame.c:70-76), which the flyer tick

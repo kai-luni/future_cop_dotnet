@@ -275,7 +275,7 @@ uses and through a real `LevelScene`:
 2. Compare against the C chain above and fix the proven divergence on the production path. - no
    divergence; nothing to fix.
 3. Add a production-path regression that kills the drone through the real damage path and drives it
-   back to visible with the tick running; mutation-proof it. - already delivered by todo 160/182:
+   back to visible with the tick running; mutation-proof it. - already delivered:
    `SkyCaptainRearmSceneTests.LethalHit_RetailCountdown_RearmsAtHome_AndTheDroneFliesAgain` and
    `UnitHitAndDeathAnimationTests.APlayerBeamHitsTheSkyCaptainAndItsDeathScriptRuns` (beam kill ->
    impact -> countdown -> re-arm -> visible -> damaged again); the mutation proof above shows both
