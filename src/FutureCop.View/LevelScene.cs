@@ -3069,13 +3069,13 @@ public sealed partial class LevelScene
             // (D_8009FA94+0x5C, the Csac spawner's SessionActive in Precinct Assault) and passes the
             // retiring entity o as the effect's owner (func_80046C84).
             Sound = (unit, id) => { if (_csacSpawner is { SessionActive: 1 }) PlayPlayerOneShot(id, unit); },
-            Respawned = _ =>
+            Respawned = unit =>
             {
                 // gRespawnPlayerEntity:169-171 refills the three weapon slots before the animation reset.
                 if (_pickupField is not null && _fireEnabled)
                     for (int slot = 0; slot < 3; slot++) _pickupField.RefillAmmo(Weapons!.Slots, slot, -1);
                 // gRespawnPlayerEntity:176 gResetCompoundEntityAnimation: restore spawn form and reset tracks.
-                ResetWalkerForRespawn(body, Actor);
+                ResetWalkerForRespawn(body, Actor, unit);
             },
             // func_80058378:99-109 mirrors the damage to the other D_8009FA58 entry while
             // gPlayerCount >= 2 and gGameSession->unk5C == 0; both words are the session's own.
@@ -3126,7 +3126,7 @@ public sealed partial class LevelScene
             // carrying P2's own entity as the effect owner.
             Sound = (unit, id) => { if (_csacSpawner is { SessionActive: 1 }) PlayPlayerOneShot(id, unit); },
             // gRespawnPlayerEntity:176 gResetCompoundEntityAnimation on P2's own body.
-            Respawned = _ => ResetWalkerForRespawn(body, actor),
+            Respawned = unit => ResetWalkerForRespawn(body, actor, unit),
             // func_80058378:99-109: the same D_8009FA58 slots and session words as P1's unit, so a
             // hit on P2 mirrors to P1 by the same index rule.
             PlayerEntities = _playerEntitySlots,
@@ -3283,9 +3283,17 @@ public sealed partial class LevelScene
     /// func_80051AF8): restores the spawn heading sign and form (+0xAD/+0x2FD), restarts both
     /// tracks (clip 0/0 for walker, clip 0xD/1 with progress 0x10000 and lift 0x1000 for hover),
     /// clears motion/state words, and rebuilds bounds at the initial progress through func_800518A8.
+    /// gRespawnPlayerEntity.c:138 copies the checkpoint (state + 0xC4) into the matrix translation
+    /// (+0x50) before the reset of :177, so func_800518A8 stores the wall-test corners at the
+    /// checkpoint rather than at the death position.
     /// </summary>
-    private void ResetWalkerForRespawn(MechBody walker, PlayerActor actor) =>
+    private void ResetWalkerForRespawn(MechBody walker, PlayerActor actor, PlayerUnit unit)
+    {
+        walker.X = unit.WorldX;
+        walker.Y = unit.WorldY;
+        walker.Z = unit.WorldZ;
         MechSpawn.ResetCompoundState(walker, actor.Spawn?.Heading ?? 0);
+    }
 
     /// <summary>
     /// Retail chase-camera preset state (<c>info-&gt;state</c>, <c>src/game/800569EC.c:228-246</c>)

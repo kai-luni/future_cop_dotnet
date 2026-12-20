@@ -276,8 +276,13 @@ public sealed class MuzzleEffectGeometryTests
         // retail part test (gTestEntityPairCollision.c:91-95, gTestPartPairHit 80061CAC.c:126-162)
         // and the bolt model's box extends 4480 units (extent 280 << 4) behind its position along the
         // flight, so a walker on the turret's base takes the first bolt on its spawn frame and the
-        // flight these tests follow never exists. 0x2000 keeps the camera anchor on the turret.
-        scene.Walker!.X = unit.X - 0x2000;
+        // flight these tests follow never exists. 0x2000 kept the camera anchor on the turret only
+        // while the phantom spawn wall push (todo 309: zero func_800518A8 corner history) carried
+        // the walker about 0x600 back towards the turret onto the ledge beside it (X = unit - 0x1A07
+        // when the shot fires). At rest the walker dropped 0x2000 beside it falls about 10700 units
+        // to the ground and the ring leaves the anchored view, so it now stands 0x1C00 beside the
+        // turret, on that ledge (0x1800..0x1C00 all keep the ring in view; 0x2000 does not).
+        scene.Walker!.X = unit.X - 0x1C00;
         scene.Walker.Y = unit.Y;
         scene.Walker.Z = unit.Z;
         scene.AttachWalker(scene.Walker);
