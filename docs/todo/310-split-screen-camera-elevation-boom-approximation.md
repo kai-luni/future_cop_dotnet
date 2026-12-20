@@ -224,3 +224,68 @@ records, and the pre-record caller fallback.
 - The boom unit conversion (/16 world->model, truncating) and the Turn-parameterization anchoring
   at the mech pivot (rather than the record's eye) are port conventions without a C counterpart;
   the record's own `Eye` is still not what the drawn view is built from.
+
+## Status addendum (2026-12-20, head 7efdc58, task/1223-310b)
+
+Follow-up to d3ec154: the full retail Assets suite at 7efdc58 showed 9 further failures (plus the
+separately assigned `ResupplyShippedPlacementTests.Lax1CactPadsAreInitializedInArchiveIdOrder`,
+untouched) in four classes the filtered delivery run had missed. All 9 are the same cause:
+`AttachWalker` calls `ChaseCamera.PlaceAtSpawn` (`HasCamera = true`, spawn preset `D_8009AD08[0]`:
+yaw 0, pitch `0x14A` = 29.004 degrees, boom `ComputeBoomDistance(0x14A)/16` = `0xD80` model
+units), so after todo 310 each of these fixtures draws from the record camera instead of its
+explicit `LevelCamera` (elevation 20 / boom `0x1200`, or 70 / `0x6000`). No defect in the d3ec154
+camera change was found; `src/FutureCop.View/LevelScene.cs` is unchanged.
+
+Route per test: fixture pin, not re-record. None of the 9 pins the drawn camera itself - each
+pins a C-cited mechanism under an explicitly constructed controlled caller camera, and before
+todo 310 the caller elevation/boom was the only source, so the reliance was accidental. Each test
+now sets `LevelScene.UseOrbitElevationAndBoomForTests = true` (the attribution switch above, same
+route as `DeferredScenePropTests`/`CsacUnitHeadingTests`) with a Todo 310 comment; every old
+expectation is kept unchanged. Attribution proven per test: with the switch true the old
+expectation reproduces exactly (all four classes green), with it false (production default) the
+new value below appears; no assertion was camera-independent. Re-recording was rejected because
+the measured pins are facts about the fixture camera and the scenario does not survive under the
+spawn-record camera (re-recording would mean inventing a new scenario). Old -> new with the
+switch false, per test:
+
+- `SceneNodeBandTests.VisibleAndDrawnCountersAreSeparate`: `DrawnSceneProps` 16 -> 7
+  (`VisibleSceneProps` 17 unchanged) - the cell window is sampled from the eye back-computed from
+  the drawn view (`RenderPassBody`), so the record elevation/boom move band membership; the
+  single-band-miss structure (node 194) does not survive (10 props undrawn).
+- `SceneNodeBandTests.BandMissIsNotDrawnWhileItsNeighbourIs`: node 194 `CellMask` `0x0771` ->
+  `0x0330` (band `0x0800` still misses it; `gDrawCellWindowModels.c:141-153`).
+- `SceneNodeBandTests.HkBandMissIsNotDrawnEither`: node 126 leaves `SceneNodePasses` entirely
+  (`Single` throws) - the miss scenario is gone under the record camera.
+- `SceneNodeBandTests.OvBandWordsFollowTheModelExtents`: node 656 `CellMask` `0x1100` -> `0x1000`
+  (band words are camera-independent and unchanged; node 33's mask `0x001F` unchanged).
+- `PurchasePathTests.PadMarkersCullAtTheHorizontalDistanceLimit`: `PadMarkerLines` 6 -> 0 at the
+  `0x37FFF` inside-boundary offset - the `0x38000` box cull itself is walker-relative
+  (`Pass.Origin`) and camera-independent, but `ProjectWorld` returns null once the pad clips under
+  the record elevation/boom, so the boundary scenario is unreachable; the steep fixture elevation
+  (70 degrees) is load-bearing and kept.
+- `PurchasePathTests.RaisedPadMarkerDrawsAtThePlatformHeight`: yellow outline rows (124,178) ->
+  (113,213) (`PadMarkerLines` 6 unchanged) - raster evidence measured "with this camera" per the
+  test's own comment.
+- `PlacedPropEntityDrawTests.ShippedM2CPlacedProp_IsCulledWhenTheCoveredCellDoesNotCoverItsOwnSubcell`:
+  `CellMask` `0xF300` -> `0x7100` (`InWindow` unchanged; `gBuildSingleViewObjectGrid.c:128-190`).
+- `PlacedPropEntityDrawTests.ShippedM2CPlacedProp_DrawsOnlyWhenTheViewConeCoversItsOwnSubcell`:
+  `CellMask` `0xFFF1` -> `0xEF00`.
+- `CactClassFiveResidualTests.ShippedCactClassFiveActors_AreDrawnAndRespectTheMessageThreeGate`:
+  the test's own `QueueModel` replica sums to 0 ("no class-5 actor queued geometry") - the
+  projection culls every class-5 face under the record view, which would make the message-3 gate
+  comparison (`8002AD58.c:83-87`) vacuous.
+
+Counts (env `FC_REQUIRE_RETAIL=1 FC_RETAIL_DISC=$PWD/build/disc/files`
+`FUTURECOP_SLUS=$PWD/build/disc/files/SLUS_007.39`; build exit 0, 0 errors; each row
+`dotnet test ... --no-build -m:1 --filter FullyQualifiedName~<name>`, Failed/Passed/Skipped):
+SceneNodeBandTests 0/5/0, PurchasePathTests 0/44/0, PlacedPropEntityDrawTests 0/3/0,
+CactClassFiveResidualTests 0/4/0; neighbours unchanged and green: LevelSceneRasterGoldenTests
+0/49/0, PeriodicParticleEmitterTests 0/71/0, SplitScreenViewTests 0/20/0,
+RecordDrivenDrawnViewTests 0/3/0, DeferredScenePropTests 0/18/0, CsacUnitHeadingTests 0/4/0.
+
+Mutation witness (flip the switch in `VisibleAndDrawnCountersAreSeparate` to false): rebuilt,
+SceneNodeBandTests 1/4/0 - exactly that test red with the pre-fix failure (Expected 16, Actual 7),
+the other four green. Restored via `git checkout --` plus a saved copy (a bare checkout would have
+wiped the uncommitted fixture pins), sha256 before/after identical
+(`60b6f429a6786957efde3dc0526f7b8b325a39c81d89d212e07975014f8b107e`), rebuilt, all ten filters
+green again.
