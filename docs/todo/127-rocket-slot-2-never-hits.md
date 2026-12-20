@@ -59,6 +59,32 @@ weapon of the default loadout, not an exotic pick.
 
 ## Status
 
+Default-slot gap settled at base `80d974194737fe251f2778e1af804f1bf99079d3`, branch
+`task/1221-127`, 2026-12-20; this is filtered code evidence, not a playtest or a full-suite
+result. `RocketSlotHitTests.DefaultSlotRocketHitReducesSkyCaptainHealth` (ConftTheory, rows action
+`3` / `0x12`) fires the DEFAULT slot-2 id `0x10` — it asserts `Slots.SlotIds[1] == 0x10` and equips
+nothing — at a real lock on the Sky Captain (`ParkOnCaptainLane`, `Assert.Same(captain,
+LockedEntity)`), through the production path (`HeldPadWord` = `WeaponInput.SecondaryMask`,
+`AdvanceSoloFrame`), and asserts the Captain's health drops by exactly 25, the same def + 0x0C word
+(`ObjWord00`) the turret rows of the class lose per hit, plus the `Body.F1C` sync. Citations
+verified in the evidence checkout: `gWeaponFireDispatch.c:223` (`ap = def + 0x0C`) and `:230-232`
+(the `gSpawnDirectShot` call), `gSpawnDirectShot.c:101` (`args.unk1A = obj->unk00`),
+`gProjectileInit.c:209` (`self->unk1A = data->unk1A`), `gApplyEntityBaseDamage.c:87-88` (the 0x80
+guard), `:95` (`amount = hit->amount`, the +0x1A field of `struct Unk2AA1CHit`) and `:103`
+(`object->unk1C -= amount`). With retail required and the disc installed, the test-project build
+exited 0 (27 warnings, 0 errors). Filtered `dotnet test --no-build -m:1
+--filter "FullyQualifiedName~RocketSlotHitTests"`: 0 failed / 14 passed / 0 skipped, exit 0 (12
+passed before the two new rows). Witness mutation: gating the Captain add out of
+`weapons.ExtraHitTargets` (`LevelScene.cs:669`, `if (false && …)`) with a `--no-incremental` build
+produced 2 failed / 12 passed / 0 skipped, exit 1 — only the two new rows fail (action `3`:
+expected 725, actual 750, the health untouched because the shot can no longer reach the Captain).
+After `git checkout --` restore, the sha256 of `LevelScene.cs` is
+`77d4e4dcbf9359d675cb56e167135ca29829083fbeef27294af618213197c1a6` before and after (mutant:
+`ea29507bc55b4f173f633c5f14c6c30b5dc5ddeb8c5e6587285bd096b50aa18f`); forced rebuild and re-run
+green, 14/0/0, exit 0. The full retail suite was not run (filtered-only per package rules) and the
+`tools/FcMainMenu` playtest stays in Open. History — the re-verifications at `7bcba6b` and
+`b4207f1a` below are retained unchanged.
+
 Re-verified delivery at base `7bcba6b137c1bcf2be8a763082ce01bca64359d2`, branch
 `task/1219-127`; this is filtered code evidence, not a playtest or a full-suite result. The
 production path still has lock aim, action-2 lead, pursuit and the contact amount:
@@ -286,10 +312,12 @@ Captain by its later stored-`F84` paragraph and the C rescale cited above.
   and fire; fire at the Sky Captain. The acceptance requires visible hit reactions for all three.
   No playtest, visual reaction, or player-reached flying lock was observed in this re-verification.
 - Whether a player loadout actually reaches a locked hover unit in play is still Kai's question.
-  `LevelScene.cs:1431-1447` offers the Captain as a candidate, but the automated Captain test
-  deliberately equips id `0x13`, parks the walker and asserts a lock and action-2 launch direction;
-  it does not establish that a player acquires that lock or that a rocket hits in normal play.
-  Default slot id `0x10` has action `3`/`0x12`, not the action-2 test's id `0x13`.
+  `LevelScene.cs:1431-1447` offers the Captain as a candidate. The automated half of that gap is
+  settled at base `80d9741` (Status): `DefaultSlotRocketHitReducesSkyCaptainHealth` fires the
+  default slot-2 id `0x10` (actions `3`/`0x12`, nothing equipped) at a real lock on the Captain
+  through `AdvanceSoloFrame` and asserts the exact 25 health drop, so a default-loadout slot-2
+  rocket locked on the Captain provably delivers its damage in the port. What no automated test
+  establishes is that a player acquires that lock or sees a hit reaction in normal play.
 - Full retail suite green on the exact delivery head is still required. It was not run in this
   filtered-only re-verification; the historical suite counts in Implementation are not current
   evidence. The previous aim and damage-word mutations below are historical too; this round

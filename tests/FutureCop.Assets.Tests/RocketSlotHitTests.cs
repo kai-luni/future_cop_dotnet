@@ -374,6 +374,57 @@ public sealed class RocketSlotHitTests
     }
 
     /// <summary>
+    /// Todo 127 default-slot gap: the Captain row above equips id 0x13 and checks aim only; this
+    /// row fires the DEFAULT slot-2 id 0x10 (actions 3 / 0x12, nothing equipped) at a real lock on
+    /// the Captain through the production frame path and proves the hit lands. The contact amount
+    /// is the projectile's +0x1A word: gWeaponFireDispatch.c:223 passes obj = def + 0x0C to
+    /// gSpawnDirectShot (:230-232), which stores obj->unk00 at args + 0x1A (gSpawnDirectShot.c:101)
+    /// and gProjectileInit.c:209 copies it to self->unk1A; message 11 reads that word as
+    /// hit->amount (gApplyEntityBaseDamage.c:95, the +0x1A field of struct Unk2AA1CHit) and
+    /// subtracts it from the target's +0x1C (:103). Both halves of id 0x10 carry def + 0x0C = 25,
+    /// the same word the ground-unit rows of this class lose per hit, so the Captain must drop by
+    /// exactly 25 - no blast on top, because def + 0x0E = 0 fails the +0xD0 gate of
+    /// func_80036624:164-174.
+    /// </summary>
+    [ConftTheory]
+    [InlineData(0x03, false)]
+    [InlineData(0x12, true)]
+    public void DefaultSlotRocketHitReducesSkyCaptainHealth(int action, bool reserveHalf)
+    {
+        var scene = new LevelScene(LevelSceneRetirementTests.FindMission()!);
+        scene.EnableMechMovement();
+        scene.EnableFiring();
+        var weapons = scene.Weapons!;
+        // The default loadout, not an equipped record: slot 2 holds id 0x10.
+        Assert.Equal(0x10, weapons.Slots.SlotIds[1]);
+        var captain = Assert.IsType<SkyCaptainTarget>(scene.SkyCaptain!.Target);
+        ParkOnCaptainLane(scene, captain);
+        Assert.Same(captain, weapons.LockedEntity!.Invoke());
+        short health = captain.Health;
+        Assert.True(health > 0);
+
+        var shot = Fire(weapons, scene, reserveHalf);
+        Assert.Equal(action, shot.Definition.Action);
+        Assert.Equal(25, shot.Definition.ObjWord00);
+        Assert.Equal(0, shot.Definition.DamageWord);
+        // gWeaponFireDispatch.c:170-176: normalize(posB - posA) from the muzzle to the lock point.
+        var lockPoint = scene.HudLockedTarget!.Value;
+        var expected = new[] { lockPoint.X - shot.Muzzle.X, lockPoint.Y - shot.Muzzle.Y, lockPoint.Z - shot.Muzzle.Z };
+        MechMath.Normalize(expected);
+        Assert.Equal(expected, shot.Direction);
+        // gSpawnDirectShot.c:108-109 passes the lock for every action but 1: unkE0 = 1.
+        Assert.Equal(1, shot.PursuitState);
+
+        Fly(scene, weapons, shot);
+
+        // The same 25 the turret rows above lose: message 11 subtracts the projectile's +0x1A word
+        // (def + 0x0C) from the Captain's +0x1C, and the drone tick syncs the word back to the body.
+        Assert.Equal(health - 25, captain.Health);
+        Assert.Equal(captain.Health, scene.SkyCaptain!.Drone!.Body.F1C);
+        Assert.Empty(weapons.Shots);
+    }
+
+    /// <summary>
     /// Parks the walker on the Captain's lane, 0x6000 to -X of it and facing +X, inside the 0x18000
     /// lock box and the 0xF9EE acquire cone (gCheckTargetRangeAndCone, which measures the horizontal
     /// offset only), so the drone block is the lock.
