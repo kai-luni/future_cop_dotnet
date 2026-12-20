@@ -17,7 +17,7 @@ b16e270 and closed in package 1214. Its draw-path gaps:
   (`LevelSceneParticles.cs:231-307`); its unowned branch places each point with the pass view,
   while the flagged branch composes the owner block (`ScriptRender.Compose`, `ScriptRender.cs:74-84`).
   This corresponds to `func_80010820` + `func_8001006C` + `func_80010750` over the ported `gCamera`
-  record whose eye is `e = -A^T T/16` (`LevelScene.cs:4572-4588`). It is not a separate viewer
+  record whose eye is `e = -A^T T/16` (`LevelScene.cs:4576-4592`). It is not a separate viewer
   camera; no divergence was established.
 - No shipped weapon reaches a `flags1A & 0x100` record. The disc's only such record (M4A1, bank 1,
   column `0x61`) is named by no weapon half: the census of `## Implementation` item 3 covers all
@@ -65,14 +65,14 @@ cursor headroom, and no shipped effect load reaches the margin.
 - C camera two-step: `gDrawObjectPointTiles.c:108-121` (translation = position minus the `gCamera`
   eye at `+0x7C`/`+0x80`/`+0x84`), `:149-157` (`func_80010820(gCamera + 0x28)`,
   `func_8001006C(translation, 1)`, `func_80010750(matrix)`), `:210-215` (`rtps` per node).
-- Port: `LevelScene.Render` sorts the flat `_drawQueue` (`LevelScene.cs:5174`, `:5291-5313`, descending
+- Port: `LevelScene.Render` sorts the flat `_drawQueue` (`LevelScene.cs:5179`, `:5296-5315`, descending
   key, submission-order ties); `LevelSceneParticles.QueuePeriodicParticles` composes the owner block with
   the pass view (`LevelSceneParticles.cs:231-307`); `PeriodicParticleEmitter.OwnerBlock` / `UpdateOwnerBlock`
   keep the block current via `SpawnTableFactory.SpawnTypeAtOwner` and `LevelWeapons.SyncPeriodicEmitters`;
   `PointTileStyle` (`LevelSceneParticles.cs:121-127`) reproduces the `flags8D` choice;
   `DrawPointTile` (`LevelSceneParticles.cs:317-402`) applies an `0xE1` word before its tile and otherwise inherits
-  `_gpuAbr`, which only `Tri` (`LevelScene.cs:5376-5486`, a texture-page word) and that word write.
-  A flat face (`FlatFace`, `LevelScene.cs:6030-6074`) carries no texture-page word and leaves the
+  `_gpuAbr`, which only `Tri` (`LevelScene.cs:5381-5491`, a texture-page word) and that word write.
+  A flat face (`FlatFace`, `LevelScene.cs:6035-6079`) carries no texture-page word and leaves the
   mode alone, like retail's untextured `POLY_F3/F4` codes `0x20`/`0x28`
   (`gEmitFlatShadedPoly.c:38-45`), so the earlier reading that retail's flat packets "would set"
   the mode is wrong.
@@ -166,6 +166,39 @@ cursor headroom, and no shipped effect load reaches the margin.
   unchanged and green; a mutation reverting the accounting is red-proven and restored
   byte-identically.
 - Full retail Assets suite green on the delivery SHA (0 failed, 0 skipped); asset-free CI green.
+
+## Status (2026-12-20, package 1222 — owner-block producer/consumer verdict)
+
+Re-verified docs-only at base `4a190bb1b1a9cc3c43110d746c24c04f0d130178`, branch
+`task/1222-255` (package 1222). No `src/` or `tests/` change and no mutation was made, so no
+sha256 witness pair applies. With `FC_REQUIRE_RETAIL=1`, `FC_RETAIL_DISC=$PWD/build/disc/files`
+and `FUTURECOP_SLUS=$PWD/build/disc/files/SLUS_007.39`, the test-project build exited 0
+(27 warnings, 0 errors). Separate `--no-build -m:1 --filter FullyQualifiedName~<class>` runs:
+
+| Class | Exit | Failed | Passed | Skipped |
+| --- | ---: | ---: | ---: | ---: |
+| `PeriodicParticleEmitterTests` | 0 | 0 | 71 | 0 |
+| `EffectPoolGuardTests` | 0 | 0 | 37 | 0 |
+| `LevelSceneRasterGoldenTests` | 0 | 0 | 39 | 0 |
+
+The owner-block Open item is answered by the producer/consumer verdict in `## Implementation`
+(package 1222 paragraph): the `func_8003D9F8` call at `gSpawnEmitterParticles.c:130-131` is
+provably dead for spawn placement (asm-confirmed), so the port models no missing resolved
+transform; against the actual producer (`gBuildNodePlacement` → `self->mat34`) the port's
+representation matches the consumer structure with one named collapse (two retail position
+words into one synced value, identity-only basis) that no shipped emitter owner is proven to
+exercise. No divergence is proven, so no production change, no new test file and no new todo
+file were made; the narrowed residual stays in `## Open`. Citations re-pinned at this base:
+`SortDrawQueue` call `LevelScene.cs:5179`, method `:5296-5315` (was `:5174`, `:5291-5313`);
+`Tri` `:5381-5491` (was `:5376-5486`); `FlatFace` `:6035-6079` (was `:6030-6074`); camera eye
+`e = -A^T T/16` `:4576-4592` (was `:4572-4588`); emitter matrix init
+`PeriodicParticleEmitter.cs:505-509` within `InitSpawnMotionState` `:500-524`. Exact as cited:
+`ScriptRender.Compose` `src/FutureCop.Render/ScriptRender.cs:74-84`, `QueuePeriodicParticles`
+`LevelSceneParticles.cs:231-307` (flagged draw branch `:249-263`, unflagged placement
+`:275-277`), `DrawPointTile` `:317-402`, `PointTileStyle` `:121`, `UpdateOwnerPosition`
+`PeriodicParticleEmitter.cs:580-591`, spawn offsets `:890-900`, `LevelWeapons.cs:1964, 1978`,
+`GuardMargin` `:59`, free-slot words `:68`, `:71`, guard reads `:675`, `:677`. The full
+unfiltered suite was deliberately not run here; the lead owns it at the integrated head.
 
 ## Status (2026-12-20)
 
@@ -420,10 +453,77 @@ among them, 8 of them guard cases) and is restored to the same sha; a
 (`ConftReplayNeverWritesTheFramePoolFreeSlots`), and `LevelSceneParticles.cs` returns to
 `20aa73e…`.
 
+Package 1222 (base `4a190bb1`, branch `task/1222-255`) — owner-block producer/consumer
+verdict, docs-only. The Open question was whether the port's owner-block representation
+matches retail `func_8003D9F8` (`gResolveNodeTransform.c:51-101`) and the
+`gSpawnEmitterParticles.c:130-131` call. Both sides were read and the C side was confirmed
+against the disc asm (`build/us/main_extra.s` in the evidence repo).
+
+**Retail producer.** The block consumed at spawn is `self->mat34`, and its writer is not
+`func_8003D9F8`: `func_80044610` message 1 calls `gBuildNodePlacement(obj->unk20, 0,
+obj->parent, 0, &obj->unk34, &obj->unk12, &obj->unk0e)` (`gHandlePeriodicEffect.c:84`), and
+`&obj->unk34` is `obj+0x34` = `&self->mat34` in the `gSpawnEmitterParticles.c` Ent layout;
+`gBuildNodePlacement` writes the 12-word block there (nine-word basis `out[0..8]`, world
+position `out[9..11]` — its Environment path: position from the parent through `func_8003D0F0`
+plus an optional `func_800188D0` offset and the parent translation, basis from the parent
+rows, a built rotation, or `gIdentityMatrix`). Message 0 (`gHandlePeriodicEffect.c:72-79`)
+copies the parent node position into `obj->pos` (`+0x28..+0x30` = `self->unk28/2C/30`) and
+leaves `mat34` untouched; `gSetupParticleEmitter.c` writes no `+0x34` word (its only matrix
+use is a local for `unk76/78/7A`, `:185-188`).
+
+**Resolver.** `func_8003D9F8` only reads `arg5` (= `&self->mat34` at the
+`gSpawnEmitterParticles.c:130-131` call) and writes the shared scratch at `D_800A10B4`; it
+returns the scratch block only when `flags & 0x100` with a parent (`gResolveNodeTransform.c:58`,
+`:77` primary; `:79`, `:98` secondary) and returns `arg5` unchanged otherwise (`:100`). Asm
+(`func_8003D9F8`, `0x8003D9F8-0x8003DB68`): every store targets `D_800A10B4`; the flag-clear
+exit (`.L8003DB44`) and both no-parent exits load `v0 = s1` (`arg5`).
+
+**Consumer.** `gSpawnEmitterParticles.c:234-246` branches on the same `flags1A & 0x100` bit:
+the flagged branch (`:234-239`) rotates the node triples by `&self->mat34` and adds
+`self->mat34.x/y/z >> 4`; the unflagged branch (`:240-246`) rotates by `mat` and adds
+`(mat->x - self->unk28) >> 4` — and `mat == &self->mat34` in that branch, because the resolver
+diverges only under flag `0x100`. Asm (`func_80042AF4`, `0x80043088-0x80043170`): the flagged
+fall-through sets `s0 = s2 + 0x34` in the `beqz` delay slot (`0x80043098`) and reads the
+translation from `0x58/0x5C/0x60($s2)` (= `mat34.x/y/z`); the unflagged `.L80043104` passes
+`s5` — the resolver's return captured at `0x80042B70` — to `func_8001B148`. Verdict: the
+resolved node transform returned at `:130-131` is never applied to a spawned node in
+`func_80042AF4`; the call is dead for spawn placement and the effective spawn transform is
+always `self->mat34`. The resolver's scratch result matters only to its other callers (the
+scene-node walkers). The draw side re-reads the block every draw under `flags1A & 0x100`
+through `func_8003D9C4` (`gGetObjectTransform`): asm `func_80044260` calls it and reads
+`0x24/0x28/0x2C($s0)` for the `0x1FFFF` cull and the camera-relative translation;
+`gGetObjectTransform.c` returns the owner's block through the `+0x1C` chain when an owner
+exists, else the object's own `+0x34` block.
+
+**Port.** `Matrix` is initialized to identity with zero position
+(`PeriodicParticleEmitter.cs:505-509`, `InitSpawnMotionState` `:500-524`); the only writers of
+`Matrix[9..11]` are `SpawnTableFactory.cs:400-402` (the spawn position, the same value as
+`WorldPosition` at `:399`) and `UpdateOwnerPosition` `:585-587` (the owner position, the same
+value as `PosX/Y/Z` at `:582-584`); `Matrix[0..8]` has no writer after init. The invariant
+`Matrix[9..11] == (PosX, PosY, PosZ)` therefore holds on every production path, so the spawn
+consumer `RotateShortTriple(Matrix, n)` (`:890`) is an identity no-op and the translation term
+(`:898-900`) is identically zero; placement is deferred to the draw, which composes
+`OwnerBlock` under `Flags1A & 0x100` (`LevelSceneParticles.cs:249-263`) — structurally the
+retail draw consumer — and places unflagged nodes at `PosX/Y/Z + offset<<4` (`:275-277`).
+
+**Verdict.** Match in structure, one named collapse, no proven divergence. Against the actual
+producer (`gBuildNodePlacement` → `mat34`) the port keeps the consumer algebra (offsets
+expressed inside the block, draw composes the block) but collapses retail's two position words
+— `mat34.x/y/z` (message 1) and `unk28/2C/30` (message 0) — into one continuously synced
+value, and never models a non-identity `mat34` basis; the port comment at
+`PeriodicParticleEmitter.cs:892-897` already labels the `gBuildNodePlacement` placement offset
+as not modelled. No shipped emitter owner is proven to exercise a differing case: the only
+`flags1A & 0x100` record (M4A1 bank 1 column `0x61`) is named by no weapon half (item 3
+census), and the owned columns take the unflagged branch, where the retail term
+`(mat34.x - unk28) >> 4` cannot be evaluated without `func_8003D0F0`
+(`gResolveModelEffectPoint`), which is not decompiled in the reference (only attempt answers
+under `build/us/fcq`). So no `src/` change, no new test file, no new todo file; the residual
+stays open in narrowed form in `## Open`.
+
 ## Open
 
-Open items at base 87727b4efbb3f2eccd36a5d46d38321bb657c2e1 (see the top
-`## Status (2026-12-20)` block for the measured numbers):
+Open items at base 4a190bb1b1a9cc3c43110d746c24c04f0d130178 (see the top
+`## Status (2026-12-20, package 1222)` block for the measured numbers):
 
 - Labelled deviation: the ordering-table bucket grouping and the in-bucket reverse link order stay
   unported; modelling them needs the whole packet stream of a frame (both pools, all primitive
@@ -434,15 +534,22 @@ Open items at base 87727b4efbb3f2eccd36a5d46d38321bb657c2e1 (see the top
   Opacity and the tie measurement are pinned by
   `ConftFrame120PointTilesAreAllOpaqueSoTheRetailBucketOrderCannotChangeThem`; its name is not
   evidence for the full quantized ordering. The earlier broad invisibility claim is superseded.
-- The composed block that `func_8003D9F8` resolves at spawn time is not modelled: the function is
-  decompiled (`gResolveNodeTransform.c:51-101`) and `gSpawnEmitterParticles.c:130-131` calls it with
-  `&self->mat34`. The port initializes `Matrix[0..8]` to identity and words 9..11 to zero
-  (`PeriodicParticleEmitter.cs:500-524`), then `UpdateOwnerPosition` writes the owner's world position
-  to words 9..11 (`:580-591`, called at `LevelWeapons.cs:1964, 1978`); particle offsets subtract the
-  same position (`PeriodicParticleEmitter.cs:890-900`), and draw composes the owner block
-  (`LevelSceneParticles.cs:231-307`). The earlier claim that no writer sets those words is superseded.
-  Whether this representation matches the original spawn-time transform in all cases remains open;
-  compare a captured retail frame or demonstrate the relevant producer/consumer path before a change.
+- Owner-block residual, narrowed by the package-1222 producer/consumer verdict (see
+  `## Implementation`): the `func_8003D9F8` call at `gSpawnEmitterParticles.c:130-131` is
+  provably dead for spawn placement — the consumer at `:234-246` applies `self->mat34` in every
+  branch (flagged: `&self->mat34` explicitly; unflagged: `mat`, which the resolver returns
+  unchanged as `arg5` whenever flag `0x100` is clear, `gResolveNodeTransform.c:100`) — so there
+  is no consumed resolved node transform for the port to model. What remains unproven is the
+  equivalence of the port's collapse of retail's two position words — `mat34.x/y/z`, produced
+  by `gBuildNodePlacement` on message 1 (`gHandlePeriodicEffect.c:84`), and the object position
+  `+0x28..+0x30`, produced on message 0 (`:72-79`) — into the single synced value
+  `Matrix[9..11] == PosX/Y/Z` (`PeriodicParticleEmitter.cs:505-509`, `:580-591`;
+  `SpawnTableFactory.cs:399-402`), and of its identity-only `Matrix[0..8]` against retail's
+  resolved `mat34` basis. Closing it needs `func_8003D0F0` (`gResolveModelEffectPoint`, not
+  decompiled in the reference) or a captured retail frame; no shipped emitter owner is
+  currently proven affected (the only `flags1A & 0x100` record, M4A1 bank 1 column `0x61`, is
+  named by no weapon half). If a divergence is ever demonstrated it needs its own follow-up
+  todo for the lead to create.
 - The pool wrap is reachable only through tests, and in retail data it is unreachable too: the guard
   divides the frame-start window of the two pools (2199 prim / 1023 packet slots), so the wrap needs
   fewer than 50 free slots at an update-time guard call, i.e. 2150 prim / 974 packet live allocations
