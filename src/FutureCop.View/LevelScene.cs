@@ -487,6 +487,9 @@ public sealed partial class LevelScene
     private int _sessionMode = 1;
     // gGameSession +0x08: the same option scales pickup ammo and gates Csac scripts.
     private int _sessionDifficulty = WeaponSlots.DefaultDifficulty;
+    // gGameSession +0x4C (PrecinctAssaultSession.LevelRow): the round word the load walk's Captain
+    // ladder scripts test and gInitStrategicDrone reads. 0 after boot (gGameMain.c:207).
+    private int _sessionRound;
     private readonly Dictionary<WeaponPickup, LiveEntity> _pickupEntities = new();
     private bool _pickupsBoundToCsac;
 
@@ -590,6 +593,9 @@ public sealed partial class LevelScene
             int secondaryDifficulty = session?.PlayerOption2 ?? WeaponSlots.DefaultDifficulty;
             _sessionDifficulty = difficulty;
             if (_purchasePads is { } existingPads) existingPads.VmState.GameSession[2] = difficulty;
+            // gGameSession +0x4C: the Precinct Assault round word of the session block, which survives
+            // the module reload of the round loop (gGameMain.c:274-276 reads it after the module).
+            if (session is not null) _sessionRound = session.LevelRow;
             _pickupField = WeaponPickups.FromMission(_file.Bytes, weapons.Registry, Map,
                 difficulty, secondaryDifficulty);
             _pickupField.OnRetired = RetirePickupEntity;
@@ -763,10 +769,17 @@ public sealed partial class LevelScene
     /// primary-stream draws (<see cref="SkyCaptainSystem.CompleteSpawn"/>), its D_8009FA40 chain
     /// position (todo 256), then the radial-walk registration of its target block. Runs once.
     /// </summary>
-    private void CompleteSkyCaptainSpawn()
+    private void CompleteSkyCaptainSpawn(int[] session)
     {
         if (_skyCaptain is not { Record: not null, Drone: null } sky) return;
+        // gInitStrategicDrone.c:134-139 reads the live round word +0x4C (session word 19), clamps it
+        // to 0..9 and stores the clamp back; every later scaling of the spawn (:143-225) uses it.
+        sky.Difficulty = CaptainStrategyLevelOverride ?? session[RoundWord];
         sky.CompleteSpawn();
+        session[RoundWord] = sky.Difficulty;
+        // gInitStrategicDrone.c:243 publishes the spawned drone as gSinglePlayerEntity.
+        if (sky.Record is { } spawned) _objectives?.Score.PublishSinglePlayerEntity(sky.Team, spawned.Id);
+        if (_csacSpawner is not null) _csacSpawner.SinglePlayerTeam = sky.Team;
         // gAllocAndLinkEntity appends the drone to D_8009FA40 here: every registry entry placed before
         // this point precedes it in the message-6 walk, every unit spawned later follows it.
         _skyCaptainChainOrdinal = ObjectRegistry.LiveObjects.NextOrdinal;
@@ -956,6 +969,12 @@ public sealed partial class LevelScene
         _secondaryPrng.Seed(SecondaryPrng.DefaultSeed);
         vmState.GameSession[2] = _sessionDifficulty; // gGameMain.c:205 / the selected player option
         vmState.GameSession[RpnsVmState.SessionPlayerCount] = 1;
+        // +0x4C, the round word: the first inline load script of every Captain ladder record tests it
+        // (todo 274 census), so it must hold the session's round before the walk runs them.
+        vmState.GameSession[RoundWord] = _sessionRound;
+        var captainRequests = records
+            .Where(r => r.Type == SkyCaptainSystem.SkyCaptainType && r.Container == EntityContainer.Cact)
+            .ToDictionary(r => r.HeaderOffset);
         // Script event ring gates (D_800A0BC0 producers, gAppendScriptEvent.c:52-53): the live
         // screen state word D_8009FA00 (5 while loading, 4 in the running loop) and the voice
         // volume D_8009F338, which sound init sets to 0x40 (gInitSoundState.c:50) and only the
@@ -981,10 +1000,14 @@ public sealed partial class LevelScene
                 // gLoadActorChunk -> message 2 of func_800357C0 (gInitStrategicDrone, func_800331CC)
                 // for the Captain's own Cact request, after its inline load scripts passed
                 // (gCreateModuleAssetFromHeader.c:74-83): its spawn draws and its D_8009FA40 chain
-                // position (todos 246, 256). In 1P CONFT.MIS that is Cact 287 at 0x18AA98, after
-                // every pad, Cfun and Csac draw of the walk.
-                if (_skyCaptain.Record is { Container: EntityContainer.Cact } r && r.HeaderOffset == offset)
-                    CompleteSkyCaptainSpawn();
+                // position (todos 246, 256). The ladder record whose round band matches the live
+                // round word is the one that reaches this hook: in 1P CONFT.MIS round 0..2 that is
+                // Cact 287 at 0x18AA98, after every pad, Cfun and Csac draw of the walk.
+                if (captainRequests.TryGetValue(offset, out var built) && _skyCaptain.Drone is null)
+                {
+                    _skyCaptain.SelectWalkRecord(built);
+                    CompleteSkyCaptainSpawn(vmState.GameSession);
+                }
             });
         if (_purchasePads is null)
             _csacSpawner.RegisterFromRecords(records, r => MissionEntities.ReadSpawnerParameters(_file.Bytes, r));
@@ -992,13 +1015,15 @@ public sealed partial class LevelScene
         // did not reach - no RPNS pool, a Csac-only record or the debug fallback - still spawns, after
         // every load draw of the walk, and takes the chain place after every load-placed entry, still
         // before every unit spawned at run time.
-        CompleteSkyCaptainSpawn();
+        CompleteSkyCaptainSpawn(vmState.GameSession);
         // Todo 02: the army attack world the type 5/9/28 handlers fire into (see LevelSceneArmy.cs).
         EnableArmyAttackWorld();
         if (_purchasePads is not null)
         {
             if (_skyCaptain.Record is { Id: > 0 }) InitializeMatchResults(_purchasePads.VmState);
-            // D_8009FA94 is one block: the Sky Captain's +0x74/+0x78 counts are session words 29/30.
+            // D_8009FA94 is one block: the Sky Captain's +0x74/+0x78 counts are session words 29/30 and
+            // its strategy level +0x4C is the round word 19, which the bank already holds.
+            _skyCaptain.Economy.S4C = _purchasePads.VmState.GameSession[RoundWord];
             _skyCaptain.Economy.BindSessionBank(_purchasePads.VmState.GameSession);
             // Route RPNS op 56 (func_8004DC64) commands 0x52 (seek/snap) and 0x53 (freeze/unfreeze)
             // to placed type-10 elevators (80041728.c:88-136).

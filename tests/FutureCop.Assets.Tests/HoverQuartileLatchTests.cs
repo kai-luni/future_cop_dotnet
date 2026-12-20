@@ -246,7 +246,11 @@ public sealed class HoverQuartileLatchTests
         var captain = system.Target!;
         Assert.Empty(world.Units);
 
-        captain.HandleMessage(14, world, new DirectHit(0, 100, 2, null));
+        // A fresh system holds round word 0 (gGameMain.c:207): the 256 health word becomes
+        // 256 - 3 * 64 = 64 (gInitStrategicDrone.c:184-187), so 20 damage crosses the 48 quartile
+        // without killing (100 did at the former fixed strategy level 4's 192).
+        Assert.Equal(64, captain.Health);
+        captain.HandleMessage(14, world, new DirectHit(0, 20, 2, null));
 
         Assert.NotEqual(0u, captain.Flags & LiveEntity.QuartileFlag);
         Assert.Equal(0, fixture.RefreshCount);

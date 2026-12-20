@@ -11,7 +11,14 @@ public sealed class ScoreSessionTests
     [ConftFact]
     public void ScoreSessionRefreshesAllFourCounterSlotsWithoutClamping()
     {
-        var scene = new LevelScene(LevelSceneRetirementTests.FindMission()!) { EnableCsacSpawner = true };
+        // Round word 4 (the fifth round of the 1P loop, gGameMain.c:274-276 / gHandleProfileListItem.c:173-180):
+        // a fresh session's word 0 seeds no Captain stock (gInitStrategicDrone.c:228-233), so this
+        // test starts where gInitStrategicDrone.c:216-227 seeds it.
+        var scene = new LevelScene(LevelSceneRetirementTests.FindMission()!)
+        {
+            EnableCsacSpawner = true,
+            SessionRoundWord = 4,
+        };
         scene.EnableObjectives();
         var words = scene.PurchasePads!.VmState.GameSession;
 

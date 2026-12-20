@@ -38,37 +38,47 @@ public class SoloResultsRoundTests
     }
 
     [RetailFact]
-    public void LevelSceneVictorySeamFromSeed5PresentsRound6AndIsolatesStrategyWord() =>
+    public void LevelSceneVictorySeamFromSeed5PresentsRound6AndAdvancesTheSharedRoundWord() =>
         AssertLevelSceneSeamFromSeed5(MatchOutcome.Victory, expectedCounter: 6);
 
     [RetailFact]
-    public void LevelSceneDefeatSeamFromSeed5PresentsRound6AndIsolatesStrategyWord() =>
+    public void LevelSceneDefeatSeamFromSeed5PresentsRound6AndHoldsTheSharedRoundWord() =>
         AssertLevelSceneSeamFromSeed5(MatchOutcome.Defeat, expectedCounter: 5);
 
+    /// <summary>
+    /// The results latch on the production scene. Retail has one word for the round and the Captain's
+    /// strategy level: <c>gGameSession +0x4C</c> (session word 19), cleared at boot (gGameMain.c:207),
+    /// read by gInitStrategicDrone.c:134-139 and advanced by the first 1P results draw
+    /// (gDrawPlayerResultsScreen.c:111-117). A fresh scene therefore starts at word 0 with strategy
+    /// level 0, and the results increment is visible through the session bank, the scene's round word
+    /// and the Captain's level alike.
+    /// </summary>
     private static void AssertLevelSceneSeamFromSeed5(MatchOutcome outcome, int expectedCounter)
     {
         string disc = Assert.IsType<string>(LevelTerrainTests.FindDisc());
         var level = new LevelScene(Path.Combine(disc, "PA", "CONFT.MIS"));
         level.EnableObjectives();
-        Assert.Equal(0, level.SoloResultsRoundCounter);
-        Assert.Equal(4, level.SkyCaptain!.Difficulty);
-
         var vm = level.PurchasePads!.VmState;
+        Assert.Equal(0, level.SessionRoundWord);
+        Assert.Equal(0, vm.GameSession[19]);
+        Assert.Equal(0, level.SkyCaptain!.Difficulty);
+
         vm.SessionPointerBank[2] = 1;
         vm.GameSession[0x40 / 4] = outcome == MatchOutcome.Victory ? 0 : 1;
-        level.SoloResultsRoundCounter = 5;
+        // The harness seed (tests/host/leaf_entity_harness.c:796-799): round word 5.
+        level.SessionRoundWord = 5;
 
         level.AdvanceSoloFrame(1, 0, 0, AnalogPad.Digital);
 
         Assert.Equal(outcome, level.MatchResult);
         Assert.Equal(6, level.ResultRound);
-        Assert.Equal(expectedCounter, level.SoloResultsRoundCounter);
-        Assert.Equal(4, level.SkyCaptain.Difficulty);
-        Assert.Equal(4, vm.GameSession[19]);
+        Assert.Equal(expectedCounter, level.SessionRoundWord);
+        Assert.Equal(expectedCounter, vm.GameSession[19]);
+        Assert.Equal(expectedCounter, level.SkyCaptain.Difficulty);
 
         // Repeated frame advances after match end neither change the snapshot nor advance again.
         level.AdvanceSoloFrame(1, 0, 0, AnalogPad.Digital);
         Assert.Equal(6, level.ResultRound);
-        Assert.Equal(expectedCounter, level.SoloResultsRoundCounter);
+        Assert.Equal(expectedCounter, level.SessionRoundWord);
     }
 }

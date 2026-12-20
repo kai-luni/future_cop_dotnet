@@ -236,7 +236,12 @@ public sealed class MovingCollisionCenterTests
         // every lane of the outpost, so the stance is the same mid-air fire position the
         // delivered-hit row above uses; this control is the weapon/flight pair pass and not a
         // claim about ground-reachable stances.
-        var (scene, unit) = LoadSceneWithFlyer();
+        // Round word 4 (todo 312): the flyer's flight draws from the level's one primary stream behind
+        // the Captain's spawn draws, whose count follows the round word (gInitStrategicDrone.c:216-217
+        // draws only above 0). At a fresh session's word 0 the held trigger's single shot passes the
+        // coarse-only position at frame 36 and enters the model parts on the next frame, so this
+        // control keeps the trajectory of a round with that draw.
+        var (scene, unit) = LoadSceneWithFlyer(roundWord: 4);
         var coord = unit.PairCoord!.Value;
         var walker = scene.Walker!;
         walker.X = coord.X - 0x14000;
@@ -467,11 +472,12 @@ public sealed class MovingCollisionCenterTests
     /// A scene with the retail mission, the mech and the fire path enabled, and one spawned type-9
     /// flyer (Csac 6) after its spawn command ran through the spawner.
     /// </summary>
-    private static (LevelScene Scene, SpawnedCsacUnit Unit) LoadSceneWithFlyer()
+    private static (LevelScene Scene, SpawnedCsacUnit Unit) LoadSceneWithFlyer(int roundWord = 0)
     {
         var scene = new LevelScene(LevelSceneRetirementTests.FindMission()!)
         {
             EnableCsacSpawner = true,
+            SessionRoundWord = roundWord,
         };
         scene.EnableMechMovement();
         scene.EnableFiring();

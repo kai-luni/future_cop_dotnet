@@ -209,7 +209,10 @@ public class LevelSceneGapTests
     public void ScoreSessionCarriesTheUnitCountersOfTheSessionBank()
     {
         string path = LevelSceneRetirementTests.FindMission()!;
-        var scene = new LevelScene(path) { EnableCsacSpawner = true };
+        // Round word 4 (the fifth round of the 1P loop, gGameMain.c:274-276 / gHandleProfileListItem.c:173-180):
+        // a fresh session's word 0 seeds no Captain stock (gInitStrategicDrone.c:228-233), so this
+        // test starts where gInitStrategicDrone.c:216-227 seeds it.
+        var scene = new LevelScene(path) { EnableCsacSpawner = true, SessionRoundWord = 4 };
         scene.EnableObjectives();
         var pads = scene.PurchasePads!;
         var pad = pads.FindPad(106)!;

@@ -793,11 +793,13 @@ public sealed class PeriodicParticleEmitterTests
                     else covered++;
                 }
             }
-        // Chase projection: 49 since todo 309 (47 with the phantom spawn wall push).
-        Assert.Equal(orbit ? 45 : 49, changed);
+        // 52 orbit / 54 chase since todo 312: the fresh session's round word 0 skips the Captain's
+        // (rng & 3) spawn draw (gInitStrategicDrone.c:216-217), so the emitter particles draw one
+        // stream position earlier (45/49 at the former fixed strategy level 4; chase 47 before todo 309).
+        Assert.Equal(orbit ? 52 : 54, changed);
         Assert.Equal(lastTile.Count, changed + covered + alreadyTileColour);
         Assert.Equal(orbit ? PostTodo180ConftFrame120
-            : "FEDD4FFEE524B8FCCCBCE8F43DE527FDDD3A4611A299F50E1B358211C82EE5F1", Sha256Hex(after));
+            : "6AA96169B87FDD36A444D3B9EF2DFCDB1F5D90F9231E15376DDFC9496F6C80F1", Sha256Hex(after));
     }
 
     /// <summary>
@@ -1082,7 +1084,7 @@ public sealed class PeriodicParticleEmitterTests
     // Cfun-timer draws of the same stream; the tile-free digest above is unchanged, and restoring
     // the per-beam seed draw gives back the whole previous raster.
     private const string PostTodo180ConftFrame120 =
-        "ADA4CE1D8C144BB2EE08D8DE7F673E932D25696EEE55208B5873B2F05EB8740E";
+        "5CAD71460AE50B2D4A3B8994E2F71D69AF83B0660F1A82EFE8E2196881EB3EA6";
 
     private static List<SpawnTableRecord> SpawnRecords(string mission, int row)
     {
@@ -1529,9 +1531,9 @@ public sealed class PeriodicParticleEmitterTests
     /// submission-order ties, retail buckets the same 16-bit depth field
     /// (<c>0x03000000 | ((SZ3 - 0x100) &amp; 0xFFFF)</c>, <c>gDrawObjectPointTiles.c:228-232</c>) into
     /// <c>((depth - min) &gt;&gt; shift) + 1</c> and links each new packet in front of the bucket head,
-    /// so equal depths draw in reverse submission order. In this frame 60 of the 66 keys are distinct
-    /// (one equal-key triple and four equal-key pairs since todo 309); every tie group lies on
-    /// distinct 1x1 pixels, so neither tie-break moves a pixel.
+    /// so equal depths draw in reverse submission order. In this frame 65 of the 66 keys are distinct
+    /// (one equal-key pair since todo 312); the tie group lies on distinct 1x1 pixels, so neither
+    /// tie-break moves a pixel.
     /// </para>
     /// </summary>
     [ConftFact]
@@ -1549,12 +1551,14 @@ public sealed class PeriodicParticleEmitterTests
         Assert.All(tiles, t => Assert.Equal(LevelScene.PointTileOrderKey(t.Sz3), t.Key));
         Assert.All(tiles, t => Assert.Equal(1, t.Size));
 
-        // Todo 309 (walker no longer pushed off its spawn point): 60 distinct keys, one equal-key
-        // triple (0x16F3) and four equal-key pairs; every tie group still lies on distinct pixels.
-        Assert.Equal(60, tiles.Select(t => t.Key).Distinct().Count());
+        // Todo 312 (the fresh session's round word 0 skips the Captain's (rng & 3) spawn draw,
+        // gInitStrategicDrone.c:216-217, so every particle draws one stream position earlier): 65
+        // distinct keys and one equal-key pair (60 keys, a triple and four pairs at the former fixed
+        // strategy level 4 since todo 309); the tie group still lies on distinct pixels.
+        Assert.Equal(65, tiles.Select(t => t.Key).Distinct().Count());
         var ties = tiles.GroupBy(t => t.Key).Where(g => g.Count() > 1).ToList();
-        Assert.Equal(5, ties.Count);
-        Assert.Equal(new[] { 3, 2, 2, 2, 2 }, ties.OrderBy(g => g.Key).Select(g => g.Count()).ToArray());
+        Assert.Single(ties);
+        Assert.Equal(new[] { 2 }, ties.Select(g => g.Count()).ToArray());
         foreach (var tie in ties)
             Assert.Equal(tie.Count(), tie.Select(t => (t.X, t.Y)).Distinct().Count());
         _output.WriteLine($"CONFT frame 120 point tiles: {tiles.Count}, distinct keys " +
