@@ -5209,9 +5209,13 @@ public sealed partial class LevelScene
                     cactClassFive += QueueModel(model, verts, frame, PlacedMatrix(actor.X, actor.Y, actor.Z, view, actor.Basis),
                         0xFF, ref drawOrder, actor.ModelUvOffset);
             }
-            // gHandleMountedTurretCarrierMessages.c:66-73 draws the child from the parent pass.
-            if (actor.MountedChild is { RuntimeId: not 0 } child && child.Part.Model is { } childModel)
+            // gHandleMountedTurretCarrierMessages.c:66-73 (type 20) and gHandleType28Entity.c:63-75
+            // (type 28) draw every present child from the parent pass; the kind-0x15 child's own
+            // message-3 arm returns 0 without drawing (gHandleMountedPartMsg.c:71-73).
+            foreach (var childEntity in actor.Children)
             {
+                if (childEntity is not MountedCarrierChildEntity child || child.RuntimeId == 0 ||
+                    child.Part.Model is not { } childModel) continue;
                 var part = child.Part;
                 int partFrame = Math.Max(0, part.Frame);
                 if (childModel.Vertices.TryGetValue(childModel.IsScripted ? 1 : partFrame + 1, out var partVerts) && partVerts.Count > 0)

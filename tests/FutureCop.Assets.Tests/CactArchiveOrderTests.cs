@@ -114,18 +114,22 @@ public sealed class CactArchiveOrderTests
                 continue;
             }
             // Class-5 records take an ID in the archive walk; type 20 takes one more for its
-            // kind-0x15 child (gSetupMountedTurretCarrier.c:76, gSpawnQueuedEntity.c:57-59).
-            // A record its inline load script suppresses takes none.
+            // kind-0x15 child (gSetupMountedTurretCarrier.c:76) and type 28 one more per present
+            // LSRa slot in slot order (gInitType28Entity.c:60-75, entries 3..6). A record its
+            // inline load script suppresses takes none.
             if (CactClassFiveEntity.EntityTypes.Contains(record.Type))
             {
                 if (units.OfType<CactClassFiveEntity>().FirstOrDefault(e => e.RecordId == record.Id) is not { } classFive)
                     continue;
                 Assert.Equal(next++, classFive.RuntimeId);                     // :57
-                if (record.Type == MountedTurretCarrier.EntityType)
+                // Each child takes the next id in slot order and is linked in before the parent
+                // (gSpawnQueuedEntity.c:57-59), so the list holds the children directly ahead of it.
+                var mountedChildren = classFive.Children.OfType<MountedCarrierChildEntity>().ToList();
+                int carrierIndex = units.ToList().IndexOf(classFive);
+                for (int j = 0; j < mountedChildren.Count; j++)
                 {
-                    var mountedChild = Assert.IsType<MountedCarrierChildEntity>(classFive.Children[0]);
-                    Assert.Equal(next++, mountedChild.RuntimeId);              // gSetupMountedTurretCarrier.c:76
-                    Assert.Same(mountedChild, units[units.ToList().IndexOf(classFive) - 1]); // gSpawnQueuedEntity.c:59
+                    Assert.Equal(next++, mountedChildren[j].RuntimeId);
+                    Assert.Same(mountedChildren[j], units[carrierIndex - mountedChildren.Count + j]);
                 }
                 continue;
             }
@@ -180,8 +184,10 @@ public sealed class CactArchiveOrderTests
         // entities between them (todo 253).
         var actor = cact.OfType<CactType11Entity>().Single();
         Assert.Equal(115, actor.RecordId);
-        // The five preceding type-20 families add two ids each to the prior 26.
-        Assert.Equal(36, actor.RuntimeId);
+        // The five preceding type-20 families add two ids each to the prior 26, and the type-28
+        // record 27 (archive position 503, ahead of 115 at 535) spawns three kind-0x15 children
+        // (LSRa entries 3/4/5 = Cobj 32/33/34, entry 6 null), adding three more ids (todo 253).
+        Assert.Equal(39, actor.RuntimeId);
         Assert.Same(actor, cact[5]);
     }
 

@@ -154,9 +154,10 @@ public sealed class CactClassFiveResidualTests
 
     /// <summary>
     /// <c>gInitType28Entity.c:60-76</c>: the mounted-part loop walks four slots and leaves
-    /// <c>arg1[0x73] = i</c> behind. The children themselves (<c>gSpawnMountedPartChild</c>,
-    /// <c>80039418.c</c>) are not ported - <c>M2C</c> record 27 has three present slots, so the gap is
-    /// reachable and recorded, while the counter is what the handler's own setup writes.
+    /// <c>arg1[0x73] = i</c> behind. Each present slot (the resolved LSRa entry 3+i word nonzero)
+    /// spawns a kind-0x15 child (<c>gSpawnMountedPartChild</c>, <c>80039418.c</c>) that takes the
+    /// next runtime id in slot order; <c>M2C</c> record 27 has three present slots (Cobj 32/33/34,
+    /// entry 6 null), so its family consumes four ids.
     /// </summary>
     [RetailFact]
     public void ShippedCactType28Records_LeaveTheFourSlotCount()
@@ -176,8 +177,26 @@ public sealed class CactClassFiveResidualTests
             Assert.Equal(4, entity.ChildSlotCount);
             // The type-28 setup clears the +0xA0 slot of gInitRailMoverEntity.c:102 (:88).
             Assert.Null(entity.ArmyHandler);
-            // LSRa entries 3..6 are the per-slot presence words the unported child spawner reads (:61).
+            // LSRa entries 3..6 are the per-slot presence words the child spawner reads (:61).
             Assert.InRange(record.Resources.Count, 4, 7);
+            // The children the C spawns: one per present slot, ids parent+1.. in slot order, and
+            // the list holds them directly before the parent (gSpawnQueuedEntity.c:57-59).
+            int present = 0;
+            for (int slot = 0; slot < 4; slot++)
+            {
+                bool slotPresent = record.Resources.Count > 3 + slot && record.Resources[3 + slot].Type == "Cobj"
+                    && record.Resources[3 + slot].Id != 0 && scene.ModelById(record.Resources[3 + slot].Id) is not null;
+                var child = entity.Children[slot] as MountedCarrierChildEntity;
+                Assert.Equal(slotPresent, child is not null);
+                if (child is null) continue;
+                Assert.Equal(entity.RuntimeId + 1 + present, child.RuntimeId);
+                Assert.Equal(slot, child.Part.Part);
+                present++;
+            }
+            var units = scene.Entities.Units.ToList();
+            int parentIndex = units.IndexOf(entity);
+            for (int j = 0; j < present; j++)
+                Assert.Same(entity.Children.OfType<MountedCarrierChildEntity>().ElementAt(j), units[parentIndex - present + j]);
         }
 
         // Only the type-28 handler walks that loop; a type-5/26 entity keeps the word no writer sets.
@@ -204,7 +223,9 @@ public sealed class CactClassFiveResidualTests
         scene.Render(camera);
 
         var actors = scene.Entities!.Units.OfType<CactClassFiveEntity>().ToList();
-        Assert.Equal(27, actors.Count);
+        // M2C class-5 census: 20 type-5 + 6 type-20 + 6 type-26 + 1 type-28 = 33 records; the six
+        // type-20 carriers joined the class-5 loader in todo 253 attempt 1 (27 -> 33).
+        Assert.Equal(33, actors.Count);
         var view = scene.LastView!.Value;
         int order = 0;
         int expected = 0;
@@ -215,11 +236,24 @@ public sealed class CactClassFiveResidualTests
             Assert.NotNull(actor.Model);
             var model = actor.Model!;
             int frame = Math.Max(0, (int)(actor.Animation?.Frame ?? 0));
-            if (!model.Vertices.TryGetValue(model.IsScripted ? 1 : frame + 1, out var verts) || verts.Count == 0)
-                continue;
-            expected += scene.QueueModel(model, verts, frame,
-                scene.PlacedMatrix(actor.X, actor.Y, actor.Z, view, actor.Basis), 0xFF, ref order,
-                actor.ModelUvOffset);
+            if (model.Vertices.TryGetValue(model.IsScripted ? 1 : frame + 1, out var verts) && verts.Count > 0)
+                expected += scene.QueueModel(model, verts, frame,
+                    scene.PlacedMatrix(actor.X, actor.Y, actor.Z, view, actor.Basis), 0xFF, ref order,
+                    actor.ModelUvOffset);
+            // The carrier handlers draw every present kind-0x15 child from the parent pass
+            // (gHandleMountedTurretCarrierMessages.c:66-73, gHandleType28Entity.c:63-75); the
+            // child's own message-3 arm returns 0 without drawing.
+            foreach (var childEntity in actor.Children)
+            {
+                if (childEntity is not MountedCarrierChildEntity child || child.RuntimeId == 0 ||
+                    child.Part.Model is not { } childModel) continue;
+                var part = child.Part;
+                int partFrame = Math.Max(0, part.Frame);
+                if (childModel.Vertices.TryGetValue(childModel.IsScripted ? 1 : partFrame + 1, out var partVerts) && partVerts.Count > 0)
+                    expected += scene.QueueModel(childModel, partVerts, partFrame,
+                        scene.PlacedMatrix(part.Position.X, part.Position.Y, part.Position.Z, view, part.Basis),
+                        0xFF, ref order, (ushort)(child.Uv92 | (child.Uv93 << 8)));
+            }
         }
         Assert.True(expected > 0, "no class-5 actor queued geometry");
         Assert.Equal(expected, scene.CactClassFivePrimitives);
