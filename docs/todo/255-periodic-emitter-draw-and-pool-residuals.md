@@ -8,15 +8,16 @@ Todo 180 (kind-`0x5E` periodic particle emitter) was delivered by 49c01bd, 59c29
 b16e270 and closed in package 1214. Its draw-path gaps:
 
 - Ordering table bucket quantization and inherited blend mode: point-tile keys now match retail's
-  `(SZ3 - 0x100) & 0xFFFF` masking (`gDrawObjectPointTiles.c:226-232`), so tile-vs-tile order
-  matches inside `SZ3` `[0x41, 0xFF]`, but `LevelScene.Render` still sorts a flat list rather than
+  `(SZ3 - 0x100) & 0xFFFF` masking (`gDrawObjectPointTiles.c:226-232`), including the key wrap
+  inside `SZ3` `[0x41, 0xFF]`, but `LevelScene.Render` still sorts a flat list rather than
   quantizing into a retail ordering table (`gSubmitRenderFrame.c:181-196, 207-249, 362`). The
-  measured remaining difference is the bucket grouping plus the reverse link order inside one
-  bucket; see the `## Implementation` item 1 numbers.
+  remaining structural difference is bucket grouping plus the reverse link order inside one
+  bucket; see the sampled `## Implementation` item 1 measurements and limits.
 - Projection: the tile path composes the identity object rotation with the pass view
-  (`LevelSceneParticles.cs:262-268`), which is `func_80010820` + `func_8001006C(…, 1)` +
-  `func_80010750` (`ScriptRender.Compose`, `ScriptRender.cs:68-108`) over the ported `gCamera`
-  record whose eye is `e = -A^T T/16` (`LevelScene.cs:4044-4061`). It is not a separate viewer
+  (`LevelSceneParticles.cs:231-307`); its unowned branch places each point with the pass view,
+  while the flagged branch composes the owner block (`ScriptRender.Compose`, `ScriptRender.cs:74-84`).
+  This corresponds to `func_80010820` + `func_8001006C` + `func_80010750` over the ported `gCamera`
+  record whose eye is `e = -A^T T/16` (`LevelScene.cs:4572-4588`). It is not a separate viewer
   camera; no divergence was established.
 - No shipped weapon reaches a `flags1A & 0x100` record. The disc's only such record (M4A1, bank 1,
   column `0x61`) is named by no weapon half: the census of `## Implementation` item 3 covers all
@@ -64,14 +65,14 @@ cursor headroom, and no shipped effect load reaches the margin.
 - C camera two-step: `gDrawObjectPointTiles.c:108-121` (translation = position minus the `gCamera`
   eye at `+0x7C`/`+0x80`/`+0x84`), `:149-157` (`func_80010820(gCamera + 0x28)`,
   `func_8001006C(translation, 1)`, `func_80010750(matrix)`), `:210-215` (`rtps` per node).
-- Port: `LevelScene.Render` sorts the flat `_drawQueue` (`LevelScene.cs:4588-4592`, descending key,
-  submission-order ties); `LevelSceneParticles.QueuePeriodicParticles` composes the owner block with
-  the pass view (`:218-296`); `PeriodicParticleEmitter.OwnerBlock` / `UpdateOwnerBlock` keep the
-  block current via `SpawnTableFactory.SpawnTypeAtOwner` and `LevelWeapons.SyncPeriodicEmitters`;
-  `PointTileStyle` (`LevelSceneParticles.cs:118-126`) reproduces the `flags8D` choice;
-  `DrawPointTile` (`:305-320`) applies an `0xE1` word before its tile and otherwise inherits
-  `_gpuAbr`, which only `Tri` (`LevelScene.cs:4657-4662`, a texture-page word) and that word write.
-  A flat face (`FlatFace`, `LevelScene.cs:5250-5263`) carries no texture-page word and leaves the
+- Port: `LevelScene.Render` sorts the flat `_drawQueue` (`LevelScene.cs:5174`, `:5291-5313`, descending
+  key, submission-order ties); `LevelSceneParticles.QueuePeriodicParticles` composes the owner block with
+  the pass view (`LevelSceneParticles.cs:231-307`); `PeriodicParticleEmitter.OwnerBlock` / `UpdateOwnerBlock`
+  keep the block current via `SpawnTableFactory.SpawnTypeAtOwner` and `LevelWeapons.SyncPeriodicEmitters`;
+  `PointTileStyle` (`LevelSceneParticles.cs:121-127`) reproduces the `flags8D` choice;
+  `DrawPointTile` (`LevelSceneParticles.cs:317-402`) applies an `0xE1` word before its tile and otherwise inherits
+  `_gpuAbr`, which only `Tri` (`LevelScene.cs:5376-5486`, a texture-page word) and that word write.
+  A flat face (`FlatFace`, `LevelScene.cs:6030-6074`) carries no texture-page word and leaves the
   mode alone, like retail's untextured `POLY_F3/F4` codes `0x20`/`0x28`
   (`gEmitFlatShadedPoly.c:38-45`), so the earlier reading that retail's flat packets "would set"
   the mode is wrong.
@@ -166,6 +167,52 @@ cursor headroom, and no shipped effect load reaches the margin.
   byte-identically.
 - Full retail Assets suite green on the delivery SHA (0 failed, 0 skipped); asset-free CI green.
 
+## Status (2026-12-20)
+
+Re-verified docs-only at base `87727b4efbb3f2eccd36a5d46d38321bb657c2e1`, branch
+`task/1220-255` (package 1220). With `FC_REQUIRE_RETAIL=1`, `FC_RETAIL_DISC=$PWD/build/disc/files`
+and `FUTURECOP_SLUS=$PWD/build/disc/files/SLUS_007.39`, the test-project build exited 0
+(27 warnings, 0 errors). Separate `--no-build -m:1 --filter FullyQualifiedName~<class>` runs:
+
+| Class | Exit | Failed | Passed | Skipped |
+| --- | ---: | ---: | ---: | ---: |
+| `PeriodicParticleEmitterTests` | 0 | 0 | 71 | 0 |
+| `EffectPoolGuardTests` | 0 | 0 | 37 | 0 |
+| `LevelSceneRasterGoldenTests` | 0 | 0 | 39 | 0 |
+
+Witness: changed `GuardMargin` 50 to 51 (`PeriodicParticleEmitter.cs:59`) and rebuilt
+`--no-incremental -m:1` (exit 0). Separate filtered runs: `EffectPoolGuardTests` exit 1,
+12 failed / 25 passed / 0 skipped; `PeriodicParticleEmitterTests` exit 1, 1 failed / 70 passed /
+0 skipped. The guard failures were `OnMessageZeroBurstsOnlyWhenTheGuardAdmits`,
+`MessageZeroRefusesWhenEitherPoolLacksTheRequestedSlots`,
+`MessageZeroChecksThePrimitiveAndPacketPoolsIndependently`, `MessageZeroMirrorsUnk16IntoUnk0C`,
+`MessageZeroPinsTheUnsignedHeadroomBoundary`, `MessageZeroFillsTheDefinitionDerivedWordsAtTheGuardBoundary`
+and `GuardReservesFiftyFreeSlotsOfEachPool` (theories account for 12 cases). The periodic failure was
+`MissionFrameStartHeadroomIs2199PrimAnd1023PacketSlots`. Restored with `git checkout --`, sha256 before
+and after both `59f0be86e107200f968b32cf976051304edb941b4e774f707aa4cc5ddf09f427`, forced the same
+non-incremental rebuild (exit 0), then re-ran the two filters green: guard 0 / 37 / 0 and periodic
+0 / 71 / 0 (failed / passed / skipped), both exit 0.
+
+At the same base, detailed single-test filtered re-runs (each exit 0, 1 passed / 0 failed / 0 skipped)
+reported 431 records and 644 weapon halves, 182 seam halves, with only M4A1 bank 1 column `0x61`
+flagged; the 431-request guard census reported 90 doubled, maximum 620, zero refused and zero differing
+verdicts. CONFT frame 120 reported 28 emitters and both untouched free-slot words `1073741823`.
+These are observations of the named tests, not a full gameplay or packet-stream census.
+
+The older implementation narrative has three stale claims. A detailed re-run of
+`ConftFrame120PointTilesAreAllOpaqueSoTheRetailBucketOrderCannotChangeThem` exited 0 (1 passed,
+0 failed, 0 skipped) and printed 66 tiles, 65 distinct keys, one tie pair `0x17A1`; it supersedes
+the prior frame-120 count of three tie pairs. Frame counter advancement is now
+`LevelScene.cs:2045-2050`, called at `:1728` and `:3455`, not in
+`AdvancePeriodicEmitters` (`LevelSceneParticles.cs:62-87`). Also the emitter matrix translation is
+initialized to zero (`PeriodicParticleEmitter.cs:500-524`), but `UpdateOwnerPosition`
+(`:580-591`) writes it to the owner world position, called for live shot and near-player sync
+(`LevelWeapons.cs:1950-2005`); particle offsets subtract `PosX/Y/Z` (`PeriodicParticleEmitter.cs:890-900`).
+Thus the old claim that no writer sets those matrix words is superseded; the effect of the representation
+on spawn-time composition remains a residual, not a proven divergence. The filtered tests do not replace
+retail-frame capture, personal visual playtest, full Retail on the delivery SHA, or asset-free CI. The
+full unfiltered suite was deliberately not run here; the lead owns it at the integrated head.
+
 ## Status (2026-12-18)
 
 Re-verified at base 57aec567601781c6632155bc98def38c4e918e5c (branch `task/1222-255v`, package 1222),
@@ -227,36 +274,39 @@ measurement tests below were added to `tests/FutureCop.Assets.Tests/PeriodicPart
 **Item 1 — flat sort vs the retail ordering table: no demonstrated divergence, deviation labelled.**
 The retail depth field of a point tile is exactly the port's order key: `gDrawObjectPointTiles.c:226-232`
 rejects `SZ3 < 0x41` and writes `0x03000000 | ((SZ3 - 0x100) & 0xFFFF)`, and `gSubmitRenderFrame.c:151-153,
-169-171` read the depth as `word & 0xFFFFFF`, i.e. the same 16-bit key for a `TILE` packet. The port's
-order (`LevelScene.cs:4588-4592`: descending `Key`, submission-order ties) therefore reproduces the
-retail depth order; what is not ported is (a) the per-frame bucket quantization `((depth - min) >> shift) + 1`
+169-171` read the depth as `word & 0xFFFFFF`, i.e. the same 16-bit key for a `TILE` packet. The port
+sorts by descending key with submission-order ties (`LevelScene.cs:5291-5313`), but bucket quantization
+can group unequal keys and need not preserve that order. What is not ported is (a) the per-frame
+bucket quantization `((depth - min) >> shift) + 1`
 with `shift` from the frame-wide 24-bit span and `gNodeTableLength` buckets (`gSubmitRenderFrame.c:181-196`)
 and (b) the reverse link order inside one bucket (`:207-227`, `:229-249`: the new packet is drawn before
 the bucket head it was linked to, so equal depths draw in reverse submission order). Measured on the
 shipped CONFT frame 120 through the production replay (`Replay` + `LevelScene.Render`): 66 point tiles,
 all `flags8D` 0 — the opaque `0x60` packet of `:173-177` — none semi-transparent, all `Abr` 0, so no tile
-of the frame inherits a blend mode and no bucketing can change one; 63 of the 66 keys are distinct and
-the three equal-key pairs (`0x16E3`, `0x183D`, `0x1905`) land on distinct 1x1 pixels, so the tie-break
+of the frame inherits a blend mode; at base 87727b4 65 of the 66 keys
+are distinct and the single equal-key pair (`0x17A1`) lands on distinct 1x1 pixels, so its tie-break
 reversal moves no pixel either. Pinned by
 `ConftFrame120PointTilesAreAllOpaqueSoTheRetailBucketOrderCannotChangeThem`. The bare-`0x62` inheritance
 mechanism itself is already faithful and stays pinned by
 `BareFlags8D08TileBlendsWithTheModeOfThePrecedingPacket` through an installed `flags8D` 0x08/0x10
 alternation, because no shipped CONFT tile is a `0x62`. Flat faces need no texture-page word: retail's
-untextured codes carry none either (`gEmitFlatShadedPoly.c:38-45`, port `FlatFace`, `LevelScene.cs:5250-5263`),
+untextured codes carry none either (`gEmitFlatShadedPoly.c:38-45`, port `FlatFace`, `LevelScene.cs:6030-6074`),
 so leaving `_gpuAbr` alone is the faithful behaviour, not a gap. Labelled deviation: bucket grouping and
-in-bucket reversal are not ported; both are invisible in the shipped goldens and would need the full
-packet stream of a frame (both pools, every primitive kind) to be modelled.
+in-bucket reversal are not ported. The sample rules out inherited blend for these tiles and a pixel change
+from reversal of their equal-key pair, but it does not compare the full bucketed packet stream or rule out
+order changes among distinct keys or other primitives; modelling that needs both pools and every primitive
+kind of the frame.
 
 **Item 2 — projection: the port already is the retail two-step; no retail capture to differ against.**
 Retail translates the placement by the `gCamera` eye (`+0x7C`/`+0x80`/`+0x84`, `gDrawObjectPointTiles.c:108-121,
 :149-153`), loads the camera rotation `gCamera + 0x28` (`func_80010820`, `:150`), rotates the translation
 into view space (`func_8001006C(…, 1)`, `:155-156`), uploads rotation + translation (`func_80010750`, `:157-158`)
 and projects each node with `rtps` (`:210-215`). The port does the same with the identity object rotation:
-`ScriptRender.Compose(identity, view)` is `func_8001006C` (`ScriptRender.cs:68-108`), the composed matrix
-goes through `Gte.Rtps` (`LevelSceneParticles.cs:150-158`) with the pass `OFX`/`OFY` and the `sx < 0x140`,
+`ScriptRender.Compose(identity, view)` is `func_8001006C` (`ScriptRender.cs:74-84`), the composed matrix
+goes through `Gte.Rtps` (`LevelSceneParticles.cs:156-164`) with the pass `OFX`/`OFY` and the `sx < 0x140`,
 `sy < 0xF0`, `SZ3 >= 0x41` gate (`gDrawObjectPointTiles.c:216-227`), and the `view` matrix is the ported
-`gCamera` record — rotation from the chase camera's yaw/elevation (`LevelScene.cs:3815-3818`,
-`ViewTransform.cs:21-50`) with the eye `e = -A^T T/16` (`LevelScene.cs:4044-4061`), the
+`gCamera` record — rotation from the chase camera's yaw/elevation (`LevelScene.cs:4319-4337`,
+`ViewTransform.cs:21-50`) with the eye `e = -A^T T/16` (`LevelScene.cs:4572-4588`), the
 `gComputeCameraEye` relation. The premise "port viewer camera, not retail `gCamera`" is therefore stale.
 Unverified: a pixel comparison against a captured retail frame; this checkout has no emulator or capture
 harness, so item 2's "captured retail frame" check could not be run and no evidence contradicts the
@@ -268,26 +318,26 @@ exactly one with `flags32 & 0x100` — `M4A1.MIS` bank 1 column `0x61` (`flags32
 shipped weapon-half definitions (`WeaponCatalog.LoadRegistry` halves plus `WeaponCatalog.Load` shots) the
 columns that resolve to a kind-`0x5E` record of their own mission are `0x15, 0x1B, 0x20, 0x2D, 0x35, 0x8E,
 0x9E` (182 halves); `0x61` is named by no half's `def + 0x1B` (`SecondaryColumn`) and no half's
-`def + 0x1A` (`ObjWord0E`, the beam impact column of `gBeamPartUpdate.c:424-429`, `LevelWeapons.cs:1382-1387`).
+`def + 0x1A` (`ObjWord0E`, the beam impact column of `gBeamPartUpdate.c:424-429`, `LevelWeapons.cs:1687-1692`).
 So the shipped owner seam is real but never carries the `0x100` bit, and the owner-block branch stays
 pinned by the installed shape of `WeaponEffectSpawnCarriesTheShotBasisAndTheSyncFollowsTheLiveShot`.
 
 **Item 4 — review of the reserved wiring: no defect found.** `OnPeriodicEmitterSpawned` is
-`RegisterPeriodicEmitter` (`LevelScene.cs:192`, `LevelSceneParticles.cs:52-60`); an emitter registered while
+`RegisterPeriodicEmitter` (`LevelScene.cs:193`, `LevelSceneParticles.cs:54-60`); an emitter registered while
 `_inEntityWorldTick` is set is held in `_pendingPeriodicEmitters`, skipped by the step loop of the same tick
-and released by the `finally` of `RunEntityWorldTick` (`LevelScene.cs:3304-3305`), which matches
+and released by the `finally` of `RunEntityWorldTick` (`LevelScene.cs:3728-3733`), which matches
 `gRunEntityWorldTick.c:103-112` (step the active list, then admit the pending spawns).
-`AdvancePeriodicEmitters` (`LevelSceneParticles.cs:62-81`) bumps the shared `FrameCounter`, runs
+`AdvancePeriodicEmitters` (`LevelSceneParticles.cs:62-87`) runs
 `SyncPeriodicEmitters(dt, advanceStandalone: false, Map)` before the steps so the owner block is refreshed
 from the live shot, drops the emitters whose `AdvanceFrame` returns false, and re-synchronizes with step 0
-afterwards (idempotent: it re-reads the same shot state and cannot double-age an effect).
-`QueuePeriodicParticles` is draw-only and per-frame (`LastPointTiles.Clear()`, the `Flags0F & 8` skip, the
-`0x1FFFF` block cull, `PointTileStyle`, `PointTileOrderKey`). `SyncPeriodicEmitters`
-(`LevelWeapons.cs:1603-1666`) follows the anchored shot, retires it when the shot dies, follows the arm
-muzzle for the near-player attachments and drops retired/freed entries. Two observations, no change:
-`AdvancePeriodicEmitters` returns before bumping `FrameCounter` when there is no factory and no emitter
-(production always wires a factory, `LevelScene.cs:192`), and the pending set is only cleared wholesale,
-which is the intended whole-tick deferral. The visual playtest stays Kai's bullet.
+afterwards (idempotent: it re-reads the same shot state and cannot double-age an effect). The frame
+counter is advanced separately at frame start (`LevelScene.cs:1728, 2045-2050, 3455`), not in this method.
+`QueuePeriodicParticles` (`LevelSceneParticles.cs:231-307`) is draw-only and per-frame
+(`LastPointTiles.Clear()`, the `Flags0F & 8` skip, the `0x1FFFF` block cull, `PointTileStyle`,
+`PointTileOrderKey`). `SyncPeriodicEmitters` (`LevelWeapons.cs:1950-2005`) follows the anchored shot,
+retires it when the shot dies, follows the arm muzzle for the near-player attachments and drops
+retired/freed entries. The pending set is only cleared wholesale, which is the intended whole-tick
+deferral. The visual playtest stays Kai's bullet.
 
 **Item 5 — the retail free count is live cursor headroom, not an accounting word.** `func_80044610`
 guards every message first (`gHandlePeriodicEffect.c:64`). `gGuardEffectPoolMessage.c:43-45` divides the
@@ -311,13 +361,13 @@ PrimPoolFreeSlots/PacketPoolFreeSlots -- src` still finds only the declarations
 stays a test-only path and `EffectPoolGuardTests` is unchanged.
 
 Package 1219 (base `851de50`, branch `task/1219-255`). `src/` unchanged except the corrected
-`LevelSceneParticles.cs:213-221` comment; three measurement pins added to
+`LevelSceneParticles.cs:219-229` comment; three measurement pins added to
 `tests/FutureCop.Assets.Tests/PeriodicParticleEmitterTests.cs`.
 
 **Item 5 re-verified — the guard window is the frame-start pool, and shipped data cannot reach the
 margin.** The guard is the first statement of every `func_80044610` message
 (`gHandlePeriodicEffect.c:64`) and that handler is an update handler, run from the entity tick (port:
-`AdvancePeriodicEmitters` at `LevelScene.cs:3576`), not from a draw pass. Every writer of the two
+`AdvancePeriodicEmitters` call at `LevelScene.cs:3650`), not from a draw pass. Every writer of the two
 cursors is a draw-side command — `gPrimPoolNext`: `gEmitFlatQuad.c:49`, `gEmitFlatQuadRect.c:57`,
 `gEmitTexturedQuadPacket.c:62`, `gEmitShadedPart.c:71`, `gEmitCellPolygon.c:212`; `gPacketCursor`:
 `gEmitScreenFadeBar.c:53`, `gEmitFontGlyphSprite.c:91`, `gEmitSolidTileRect.c:45`,
@@ -372,21 +422,27 @@ among them, 8 of them guard cases) and is restored to the same sha; a
 
 ## Open
 
-Open items at base 57aec567601781c6632155bc98def38c4e918e5c (re-verified 2026-12-18, see the top
-`## Status (2026-12-18)` block for the measured numbers):
+Open items at base 87727b4efbb3f2eccd36a5d46d38321bb657c2e1 (see the top
+`## Status (2026-12-20)` block for the measured numbers):
 
 - Labelled deviation: the ordering-table bucket grouping and the in-bucket reverse link order stay
   unported; modelling them needs the whole packet stream of a frame (both pools, all primitive
-  kinds), which the port does not keep. Latent for the shipped goldens today: every shipped CONFT
-  frame-120 tile is opaque and outside the `[0x41, 0xFF]` inversion window, and the three equal-key
-  pairs sit on distinct pixels, so no current digest depends on the bucketing or the inherited blend
-  mode — re-pinned green at this base by
-  `ConftFrame120PointTilesAreAllOpaqueSoTheRetailBucketOrderCannotChangeThem`.
-- The composed block `func_8003D9F8` writes at spawn time is not modelled: the function is
+  kinds), which the port does not keep. Every tile in the sampled CONFT frame 120 is opaque and
+  outside the `[0x41, 0xFF]` inversion window, and the one equal-key
+  pair sits on distinct pixels, so its tie reversal moves no pixel; this does not rule out a change
+  from quantizing distinct keys into the same bucket or changing order relative to other primitives.
+  Opacity and the tie measurement are pinned by
+  `ConftFrame120PointTilesAreAllOpaqueSoTheRetailBucketOrderCannotChangeThem`; its name is not
+  evidence for the full quantized ordering. The earlier broad invisibility claim is superseded.
+- The composed block that `func_8003D9F8` resolves at spawn time is not modelled: the function is
   decompiled (`gResolveNodeTransform.c:51-101`) and `gSpawnEmitterParticles.c:130-131` calls it with
-  `&self->mat34`; the port keeps `Matrix[0..8]` identity, words 9..11 at zero and composes the owner
-  block in the draw, which is the same transform while no writer sets the emitter block's words
-  9..11. Revisit only if such a writer is found, or with a retail capture.
+  `&self->mat34`. The port initializes `Matrix[0..8]` to identity and words 9..11 to zero
+  (`PeriodicParticleEmitter.cs:500-524`), then `UpdateOwnerPosition` writes the owner's world position
+  to words 9..11 (`:580-591`, called at `LevelWeapons.cs:1964, 1978`); particle offsets subtract the
+  same position (`PeriodicParticleEmitter.cs:890-900`), and draw composes the owner block
+  (`LevelSceneParticles.cs:231-307`). The earlier claim that no writer sets those words is superseded.
+  Whether this representation matches the original spawn-time transform in all cases remains open;
+  compare a captured retail frame or demonstrate the relevant producer/consumer path before a change.
 - The pool wrap is reachable only through tests, and in retail data it is unreachable too: the guard
   divides the frame-start window of the two pools (2199 prim / 1023 packet slots), so the wrap needs
   fewer than 50 free slots at an update-time guard call, i.e. 2150 prim / 974 packet live allocations
@@ -400,7 +456,5 @@ Open items at base 57aec567601781c6632155bc98def38c4e918e5c (re-verified 2026-12
   harness in this checkout); no audible or visual claim was observed in this re-verification.
 - Kai's playtest of the emitter visuals in `tools/FcMainMenu` (map "Conft" — the muzzle and impact
   emitters must show as small square particles that fade out) remains his bullet; not run here.
-- Citation hygiene: the file:line numbers quoted in `## Evidence` and `## Implementation` drifted as
-  the sources grew; the re-pinned locations at this base are listed in the top
-  `## Status (2026-12-18)` block. The older case counts ("67", "106") are stale; the measured counts
-  at this base are 71 / 37 / 39 per class and 108 combined.
+- Full Retail Assets suite on the delivery SHA and asset-free CI remain pending; these filtered
+  runs are not a substitute. The lead runs the full suite at the integrated head.
