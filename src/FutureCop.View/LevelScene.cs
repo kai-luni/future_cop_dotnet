@@ -4360,6 +4360,13 @@ public sealed partial class LevelScene
     internal bool SuppressDrawnShakeForTests { get; set; }
 
     /// <summary>
+    /// Test-only attribution switch for todo 313: restores only the retired kind-0x5D
+    /// <see cref="DrawWeaponEffectMarkers"/> debug crosses so the re-pinned raster tests can
+    /// reproduce each pre-retirement frame-120 digest in the same replay. Production never sets it.
+    /// </summary>
+    internal bool KeepLightObjectMarkersForTests { get; set; }
+
+    /// <summary>
     /// gDrawViewLayers.c:63-69 loads the selected record's +0x28 matrix. gSetCameraRotation.c:49-53
     /// builds it from the yaw stored at +0x20 (gRunGameFrameLoop.c:156/162). The normal chase path
     /// already eases and rate-limits heading + preset yaw, with heading = -1024 for flags &amp; 2
@@ -5993,18 +6000,19 @@ public sealed partial class LevelScene
     }
 
     /// <summary>
-    /// Viewer markers for secondary effects whose retail renderer is not yet ported. A kind-0x5C
-    /// spawn is no longer one of them: it is the dome patch node of <see cref="AddCellEventNode"/>,
-    /// which the gDrawAttachedModelList pass of <see cref="QueueEnemyMuzzleEffects"/> draws.
-    /// Todo 313 DEVIATION: a kind-0x5D spawn now carries its ported light object (func_80040E60,
-    /// constructor and func_80040734 light request materialized as a D_8009F784 node in
-    /// <see cref="LevelWeapons.LightObjectNodes"/>), but the cross below is NOT yet retired for it.
-    /// Retail draws no sprite for the kind-0x5D object at all - its visual is the dynamic map
-    /// light of gSpawnLightForEffect (func_80040734), whose shading renderer the port does not
-    /// have - so the node is data coverage only. Retiring the cross moves the pinned
-    /// LevelSceneRasterGoldenTests frame-120 digests (the replay holds Square and the crosses are
-    /// in those frames); that re-pin is lead-owned and tracked in docs/todo/313, so the stand-in
-    /// cross stays until then.
+    /// Viewer markers for secondary effects whose retail renderer is not yet ported. Retail draws
+    /// no crosses at all; every spawn kind in gSpawnObjectFromTable.c:315-341 is routed to its
+    /// gListHeads[0..6] bucket (gPrependSpawnNodeByKind.c:41-49) and drawn by gRunViewScenePasses
+    /// (func_8003F6E4, gRunViewScenePasses.c:90-94):
+    /// - kind 0x57 (bucket 5, gDrawRibbonList): skipped when <see cref="WeaponEffectSpawn.RibbonEmitter"/> is built;
+    /// - kind 0x5E (bucket 3, gDrawPointTileList): skipped when <see cref="WeaponEffectSpawn.PeriodicEmitter"/> is built;
+    /// - kind 0x5C (bucket 2, gDrawAttachedModelList): skipped (drawn via <see cref="AddCellEventNode"/>);
+    /// - kind 0x5D (bucket 0, gCreateLightObject / func_80040E60): skipped when <see cref="WeaponEffectSpawn.LightObject"/>
+    ///   is built; gRunViewScenePasses never draws bucket 0 at all (retail's visual is the D_8009F784
+    ///   dynamic map light updated by gUpdateObjectLights, gRunSceneListPasses.c:47, whose map-light
+    ///   renderer is still unported so <see cref="LevelWeapons.LightObjectNodes"/> is data coverage);
+    /// - kind 0x59 (bucket 1, gDrawGlowNodeList / func_80070158), kind 0x5A (bucket 4, gDrawDebrisFragments),
+    ///   and untextured flag-4 kind-0x57 emitters keep their stand-in crosses until their draw paths are ported.
     /// </summary>
     private int DrawWeaponEffectMarkers(Gte.Mat view)
     {
@@ -6014,6 +6022,8 @@ public sealed partial class LevelScene
         {
             if (effect.RibbonEmitter is not null || effect.PeriodicEmitter is not null || effect.NearPlayer) continue;
             if (effect.Kind == SpawnTableEntry.KindDomeMeshEffect) continue;
+            if (effect.Kind == LightObjectEffect.SpawnKind && effect.LightObject is not null
+                && !KeepLightObjectMarkersForTests) continue;
             var centre = ProjectWorld(effect.X, effect.Y, effect.Z, view);
             if (centre is null) continue;
             int cx = centre.Value.X, cy = centre.Value.Y;

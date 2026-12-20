@@ -1845,7 +1845,7 @@ public sealed class LevelWeapons
         List<ParticleLight>? lightNodes = null;
         foreach (var created in _created)
         {
-            if (created.Record.Kind != 0x5D) continue;
+            if (created.Record.Kind != LightObjectEffect.SpawnKind) continue;
             var light = new LightObjectEffect(created.Record);
             var request = light.BuildLightRequest((x, y, z));
             var node = new ParticleLight

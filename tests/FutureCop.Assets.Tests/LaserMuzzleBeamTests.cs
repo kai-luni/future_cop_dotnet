@@ -27,11 +27,9 @@ public sealed class LaserMuzzleBeamTests
 
     /// <summary>
     /// The Square (slot 0) muzzle spawn resolves row-1 column 0x14 to a kind-0x5D light object
-    /// with the func_80040E60 constructor ported, and its func_80040734 request materializes as a
-    /// D_8009F784 light node. DEVIATION (docs/todo/313): the DrawWeaponEffectMarkers cross is not
-    /// retired for it yet - retiring it moves the pinned LevelSceneRasterGoldenTests frame-120
-    /// digests (the replay holds Square and the crosses are in those frames), and the map-light
-    /// renderer that would replace the cross is unported; the re-pin is lead-owned.
+    /// with the func_80040E60 constructor ported, materializes its func_80040734 request as a
+    /// D_8009F784 light node, and retires its stand-in DrawWeaponEffectMarkers debug cross
+    /// (gPrependSpawnNodeByKind.c:42 bucket 0 is never drawn by gRunViewScenePasses.c:90-94).
     /// </summary>
     [ConftFact]
     public void LaserMuzzleSpawnResolvesColumn14ToAPortedLightObject()
@@ -95,6 +93,92 @@ public sealed class LaserMuzzleBeamTests
             n.X == spawn.X && n.Y == spawn.Y && n.Z == spawn.Z
             && n.Red == 0x7F && n.Green == 0x20 && n.Blue == 0x20
             && n.Kind == 0x5A && n.Radius == 0x50 << 4 && n.Lifetime == -1);
+
+        // Production render retires the kind-0x5D debug cross (WeaponEffectLines == 0) while
+        // keeping the laser beam segment active on the firing frame. Control: restoring only the
+        // retired crosses via KeepLightObjectMarkersForTests proves the spawn projects on-screen
+        // and would otherwise draw visible cross pixels.
+        int bestLines = 0, bestControlLines = 0, bestSegments = 0, bestCrossDiff = 0;
+        for (int yaw = 0; yaw < 360; yaw += 30)
+        {
+            var cam = new LevelCamera(yaw, 20.0, 0x600);
+            scene.Render(cam);
+            bestLines = Math.Max(bestLines, scene.WeaponEffectLines);
+            bestSegments = Math.Max(bestSegments, scene.PlayerBeamSegmentQuads);
+            byte[] retiredRgb = (byte[])scene.Rgb.Clone();
+
+            scene.KeepLightObjectMarkersForTests = true;
+            scene.Render(cam);
+            bestControlLines = Math.Max(bestControlLines, scene.WeaponEffectLines);
+            bestCrossDiff = Math.Max(bestCrossDiff, ChangedPixels(retiredRgb, scene.Rgb));
+            scene.KeepLightObjectMarkersForTests = false;
+        }
+        Assert.Equal(0, bestLines);
+        Assert.Equal(1, bestSegments);
+        Assert.True(bestControlLines >= 3, "control cross never projected on-screen");
+        Assert.True(bestCrossDiff > 0, "control cross changed no rendered pixels");
+    }
+
+    /// <summary>
+    /// Unretired spawn kinds whose retail draw pass is still unported keep their stand-in
+    /// DrawWeaponEffectMarkers debug cross. CONFT weapon id 0x14 (slot 1 projectile, action 0x03)
+    /// spawns row-1 column 0x78 of kind 0x59 (gCreateKind59Actor, gPrependSpawnNodeByKind.c:43
+    /// bucket 1, drawn by gDrawGlowNodeList / func_80070158 in gRunViewScenePasses.c:93, which
+    /// is unported) with child column 0x79 of kind 0x5D: the child materializes its light node,
+    /// while the kind-0x59 root spawn keeps LightObject null and still renders its 3-line cross.
+    /// </summary>
+    [ConftFact]
+    public void UnretiredKind59SecondaryStillDrawsItsDebugCross()
+    {
+        var (scene, weapons) = FiringScene();
+        weapons.Equip(new byte[] { 0x00, 0x14, 0x20 });
+        var w14 = weapons.RecordOf(1)!;
+        Assert.Equal(0x14, w14.Id);
+        Assert.Equal(0x03, w14.HalfA.Action);
+        Assert.Equal(0x78, w14.HalfA.SecondaryColumn);
+
+        byte[] mission = File.ReadAllBytes(Mission());
+        var rootRec = EnemySpawnTable.ResolveRecord(mission, 1, 0x78)!;
+        Assert.Equal(0x59, rootRec.Kind);
+        Assert.Equal(0x79, rootRec.ChildColumn);
+        var childRec = EnemySpawnTable.ResolveRecord(mission, 1, 0x79)!;
+        Assert.Equal(LightObjectEffect.SpawnKind, childRec.Kind);
+
+        weapons.Slots.Timers[1] = 0;
+        scene.AdvanceSoloFrame(5, 1, 0x00400000, AnalogPad.Digital); // Cross fires slot 1
+        var spawn = Assert.Single(weapons.EffectSpawns, e => e.Column == 0x78);
+        Assert.Equal(0x59, spawn.Kind);
+        Assert.Null(spawn.LightObject);
+        Assert.Null(spawn.RibbonEmitter);
+        Assert.Null(spawn.PeriodicEmitter);
+        // Child column 0x79 (kind 0x5D) still materializes its light node without retiring the
+        // kind-0x59 root cross.
+        Assert.NotEmpty(weapons.LightObjectNodes);
+
+        int bestLines = 0, bestDiff = 0;
+        var savedSpawns = weapons.EffectSpawns.ToArray();
+        for (int yaw = 0; yaw < 360; yaw += 30)
+        {
+            var cam = new LevelCamera(yaw, 20.0, 0x600);
+            scene.Render(cam);
+            bestLines = Math.Max(bestLines, scene.WeaponEffectLines);
+            byte[] withCross = (byte[])scene.Rgb.Clone();
+
+            weapons.EffectSpawns.Clear();
+            scene.Render(cam);
+            bestDiff = Math.Max(bestDiff, ChangedPixels(withCross, scene.Rgb));
+            weapons.EffectSpawns.AddRange(savedSpawns);
+        }
+        Assert.Equal(3, bestLines);
+        Assert.True(bestDiff > 0, "unretired kind-0x59 cross changed no rendered pixels");
+    }
+
+    private static int ChangedPixels(byte[] a, byte[] b)
+    {
+        int count = 0;
+        for (int i = 0; i < a.Length; i += 3)
+            if (a[i] != b[i] || a[i + 1] != b[i + 1] || a[i + 2] != b[i + 2]) count++;
+        return count;
     }
 
     /// <summary>

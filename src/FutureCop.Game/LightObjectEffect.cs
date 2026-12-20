@@ -39,6 +39,9 @@ public readonly record struct LightRequest(int PoolId, int Width, int Depth, int
 /// </remarks>
 public sealed class LightObjectEffect
 {
+    /// <summary>gSpawnObjectFromTable.c:315-316: spawn kind byte 0x5D (gCreateLightObject, bucket 0).</summary>
+    public const byte SpawnKind = 0x5D;
+
     /// <summary>dest-&gt;unk64 = src-&gt;unk34: the light descriptor pool id.</summary>
     public int PoolId { get; }
     /// <summary>dest-&gt;unk12 = src-&gt;unk36: the size word the request's width test reads.</summary>
