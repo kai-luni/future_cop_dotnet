@@ -29,8 +29,8 @@ Render player 2's camera view and HUD alongside player 1's in the existing two-p
 PARTIAL. Re-verified on branch `task/1219-156` at base
 `7bcba6b137c1bcf2be8a763082ce01bca64359d2`; the filtered evidence below supports the
 production split path but does not replace Kai's window playtest, a retail split-frame oracle,
-or the remaining camera fidelity work in Open. The production and test files cited in the
-prior re-verification did not change between `b4207f1a` and this base; current citations are
+or the remaining camera fidelity work in Open (todo 310). The production and test files cited in
+the prior re-verification did not change between `b4207f1a` and this base; current citations are
 re-pinned below and in Evidence/Open. In particular, the old comment at
 `src/FutureCop.View/LevelScene.cs:1705-1706` says the port draws P1 only, but is stale:
 `RenderSplit` at `:4421-4436` and its host caller at `tools/FcMainMenu/MenuFlow.cs:1465-1471`
@@ -185,13 +185,24 @@ exit 0; test-project build 0 errors, 27 pre-existing warnings. No mutation witne
 change is comment-only (gate-proven) and the allowed paths forbid code edits. Open is unchanged
 (elevation/boom residual and Kai's playtest item untouched).
 
+### Docs-only carve (`4a190bb`, this pass)
+
+The split-camera elevation/boom residual (the caller's `LevelCamera` elevation/distance with static
+preset deltas instead of the record's eased pitch and `gComputeBoomDistance` boom) is carved out of
+Open into `docs/todo/310-split-screen-camera-elevation-boom-approximation.md`; Open now carries a
+one-line pointer, and the playtest item and the retail-parts lists are unchanged. No production or
+test file was edited. Filtered re-run at this base: `dotnet build
+tests/FutureCop.Assets.Tests/FutureCop.Assets.Tests.csproj -m:1` exit 0 (0 errors, 27 warnings);
+`dotnet test ... --no-build -m:1 --filter "FullyQualifiedName~SplitScreenViewTests"` exit 0,
+Failed 0 / Passed 20 / Skipped 0 (total 20). The unfiltered suite was not run.
+
 ## Open
 
 - **Human window playtest has not been run (untested claim).** The visual/interactive acceptance criteria
   (two visible sub-screens in the running desktop window, independent P1/P2 steering and HUD/damage updates,
   and returning to an unchanged 1-player view) have not been observed in a live window; only Kai's personal
   playtest can close this todo.
-- **What of the split camera is retail and what is still the port's approximation (rechecked at `7bcba6b`).**
+- **What of the split camera is retail (rechecked at `7bcba6b`).**
   Retail, per view: the pass's own record is selected (`gRunSessionFrame.c:244` for sub-screen 0, `:283` for
   sub-screen 1, player 1 re-selected afterwards at `:315`), the drawn matrix is that record's `+0x28`
   (`gDrawViewLayers.c:63-64`) built by `gSetCameraRotation.c:49-53` from its `+0x20` yaw, and the listener
@@ -204,13 +215,10 @@ change is comment-only (gate-proven) and the allowed paths forbid code edits. Op
   `LevelScene.CameraOverrideFocus` / `RenderPassBody` (`:4583-4587`) also models the `gFocusPositions[0]`
   (`D_8009F9A0`) eye X/Z override from `gRunGameFrameLoop.c:152-158`, though todo 239 established no shipped
   mission contains a type-80 `tACT` record that sets it.
-- **Still the port's approximation, in the same view:** the **elevation and distance** are still the caller's
-  `LevelCamera` values with the retail preset deltas applied (`src/FutureCop.View/LevelScene.cs:21-30`,
-  `LevelCamera.ResolvePreset`, clamp `5.0..85.0` at `:27`, tables `D_8009AEC4`/`D_8009AD08` via
-  `ChaseCameraState.GetPreset` at `:25`), not the record's own eased pitch (`gUpdateChaseCamera.c:444` eases
-  `gCamera+0x1C` toward `offset->pitch`) and its boom (`:491` `gComputeBoomDistance(pitch)`, `:513` the zoom
-  term along `axis70`). Retail parts of the same view: view selection, projection (OFX 0x50,
-  `gRunScreenModule.c:80`), draw offset and draw area (`gSubmitRenderFrame.c:251-289`), the hide flag
+- **Split camera elevation/boom: moved to
+  `docs/todo/310-split-screen-camera-elevation-boom-approximation.md`.** Retail parts of the same
+  view: view selection, projection (OFX 0x50, `gRunScreenModule.c:80`), draw offset and draw area
+  (`gSubmitRenderFrame.c:251-289`), the hide flag
   (`gRunSessionFrame.c:239-243,278-282`, `gEntityBaseHandler.c:83-87`), the per-half HUD
   (`gRunSessionFrame.c:251,289`, `gDrawInGameHud`), the portrait panel of each sub-screen
   (`:274`, `:307`, `gEmitHudPanelSprite`), and the once-per-frame frame-close hook
@@ -220,8 +228,8 @@ change is comment-only (gate-proven) and the allowed paths forbid code edits. Op
   via `_panelShown = _hudLayout.Mode == 2 && _secondPlayer is null` at `:1820`).
 - **No retail oracle for a split frame.** `tests/golden` holds no retail capture of a two-player frame;
   the solo RGB/BGRX pins in `SplitScreenViewTests.cs:413-432` are port regression digests, not a retail
-  screenshot. The elevation/boom camera gap above therefore cannot be closed by per-pixel attribution
-  from this worktree.
+  screenshot. The elevation/boom camera gap (todo 310) therefore cannot be closed by per-pixel
+  attribution from this worktree.
 
 ## Implementation
 
