@@ -1703,7 +1703,12 @@ public sealed partial class LevelScene
     /// <paramref name="secondPad"/> (port 1). <paramref name="secondFlags"/> is P2's translated word
     /// (<c>func_800576A8</c> of its own pad, <c>:184-187</c> decodes both), which P2's control
     /// block then reads for the pad gate. The per-player view steps of <c>:233-260</c> (view
-    /// anchors, region pass, HUD) are not part of this entry: the port draws P1's view only.
+    /// anchors, region pass, HUD) are not part of this entry: this method only simulates the
+    /// frame; drawing runs afterwards in <see cref="RenderSplit"/> (<c>LevelScene.cs:4421-4436</c>),
+    /// which renders both sub-screens from the same frame - player 1's view into the left half,
+    /// player 2's into the right - via the host's <c>MenuFlow.RenderLevelViews</c>, with each
+    /// sub-screen's own HUD painted by <c>MenuFlow.PaintLevelHud</c>
+    /// (<c>MenuFlow.cs:1465-1472,1479-1501</c>).
     /// </summary>
     public SoloFrameResult AdvanceSplitFrame(int dt, int steps, uint flags, AnalogPad pad,
         uint secondFlags, AnalogPad secondPad)
