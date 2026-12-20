@@ -32,10 +32,12 @@ the existing contact-damage path. If none exists, record the negative census wit
 Partial re-verification on branch `task/1220-278` at base
 `87727b4efbb3f2eccd36a5d46d38321bb657c2e1` (2026-12-20): the port still returns before cone
 contact damage at `src/FutureCop.View/LevelSceneEnemyVisuals.cs:257-275`, specifically `:269`;
-no production change is claimed. **The shipped-record census was not re-measured:** execution of
-its Python scan was blocked by the tool approval channel. The earlier numerical census and global
-unreachability conclusion below are historical, not verified at this head. No mutation was armed
-because no production code is claimed to change; red counts and restoration hashes do not apply.
+no production change is claimed. The shipped-record census was initially not re-measured
+(execution of its Python scan was blocked by the tool approval channel); it has since been
+re-measured at this head on 2026-12-20 — see the dated census paragraph below, which reproduces
+the earlier counts exactly. The global unreachability conclusion below remains historical and
+only partially re-verified at this head. No mutation was armed because no production code is
+claimed to change; red counts and restoration hashes do not apply.
 
 Reachability searches performed at this head (the C evidence checkout was clean at
 `76bbd148d7ffcbe195079bd9cd1d5aed738f094f`):
@@ -91,7 +93,25 @@ Build exit `0` (27 warnings, 0 errors). Results, exit / Failed / Passed / Skippe
 
 These filtered tests cover related paths, not a shipped cone producer; they do not replace the
 census, the missing data-driven reachability proof, the lead-owned unfiltered Retail suite, or
-asset-free CI. The census code and its prior output are retained below for the required rerun.
+asset-free CI. The census code and its prior output are retained below; the rerun at this head is
+recorded in the dated census paragraph that follows.
+
+### Census re-measurement (base `87727b4`, 2026-12-20 follow-up)
+
+The shipped-record census was re-run at this head on 2026-12-20 with terminal `python3` (a heredoc
+executing the exact scan script retained in the Census section below, run from the repository root
+over the retail disc fixture `build/disc/files`). Measured output, identical to the historical
+base-`57aec567` measurement:
+
+`590 28 6 [('CW/M1A1.MIS', 1, '0x6b'), ('CW/M3B.MIS', 1, '0x6b'), ('CW/M4A1.MIS', 1, '0x43'), ('CW/M4A1.MIS', 1, '0x6b'), ('CW/UN.MIS', 1, '0x43'), ('CW/UN.MIS', 1, '0x6b')]`
+
+A second scan at the same head re-confirmed the breakdown: 15 mission archives, 14 containing
+spawn records; 590 kind-0x5C records (row 0: 182, 0 flagged; row 1: 408, 28 flagged); installed
+flagged columns `0x6B` (`+0x2E = 50`, `+0x4C = 2048`, `+0x3A = 0`, `+0x52 = 0x0400`) and `0x43`
+(`+0x2E = 0`, `+0x4C = 1228`, `+0x3A = 0`, `+0x52 = 0x0400`); player weapon columns `0xAA` and
+`0xAF` both `+0x52 = 0x01C2`; `CW/M3A.MIS` row-1 `0x64` is kind `0x5B` with child `0x43`. The
+census counts are therefore verified at this head; the reachability verdicts built on them remain
+as stated in Open.
 
 ### Earlier Status (base `57aec567`, historical)
 
@@ -218,8 +238,8 @@ needed.
 
 ## Open
 
-- Re-run the shipped-record census above at base `87727b4` and record its actual output; the old
-  numbers are not a re-measurement at this head. Recheck the earlier row-1 producer value censuses.
+- Recheck the earlier row-1 producer value censuses. (The shipped-record census itself was re-run
+  at base `87727b4` on 2026-12-20 and reproduced the historical counts; see Status.)
 - Determine whether the player-owned `+0x0E` impact-column inputs reach flagged installed columns via
   `gSpawnBeamContactImpact.c:99-101` or `gSweepBeamSegments.c:323-325`. These sites were missing from
   the historical purported exhaustive list; no reachability verdict for them is asserted here.
