@@ -1,3 +1,38 @@
+## Status (2026-12-20, base `408f4a3`, task/1223-252)
+
+Docs-only premise correction. Open item 4's premise ("no shipped action-0x11 column installs the
+kind-0x57 emitter the sweep gate requires") is false and is corrected here; the follow-up is split
+to `docs/todo/315-action-11-beam-sweep-effect.md`, BLOCKED on
+`docs/todo/314-spawn-table-shoc-reassembly-and-row-restore.md` (parallel worker, this package).
+Measured at this base with a read-only Python re-implementation of
+`MapObjectRegistry.LoadFromMission`/`ParseCsfxChunks` semantics (SHOC/SDAT packet-payload
+reassembly plus the `D_8009F310` save/restore of `gParseCsfxChunks.c:44-117`) over the 15 shipped
+`.MIS` archives in `build/disc/files`: 14 armed missions (CW/FE.MIS has no weapon registry), 28
+action-0x11 halves (weapon id 0x12, halves 0/1 per armed mission); row-1 columns 0x64 (half 0) and
+0x69 (half 1) install **kind 0x57 in all 14 missions (28/28 halves)** once the streams are
+reassembled, where the raw scanner (`EnemySpawnTable.ScanBankRecords`,
+`src/FutureCop.Game/EnemySpawnTable.cs:72-93`, via `SpawnTableFactory.FromMission`,
+`src/FutureCop.Game/SpawnTableFactory.cs:134-140`) installs 0x59/0x5A (all five PA) or
+0x59/0x5B/0x57 (CW, per mission). Mechanism (PA/CONFT.MIS): the Csfx stream installs the kind-0x57
+records at row 1; the later Cact kind-0x59 (column 0x64) and kind-0x5A (column 0x69) records
+install at row 0 in retail (row restored after each Csfx walk) but the raw scanner attributes them
+to row 1, where they overwrite the 0x57 records; chunks split across the 0x1000-byte SHOC/SDAT
+packet boundaries are also read through the packet headers (CONFT column-0x6B chunk at file offset
+0x66fc8, split at 0x67000: raw +0x30 = 20291 / +0x52 = 0x400 vs reassembled +0x30 = 2048 /
++0x52 = 0x1C). Impact columns 0x66/0x6B (`def + 0x1A`) install kind 0x5C at row 1 in all 14
+missions (+0x52 = 0x0E / 0x1C, cone bit 0x400 clear). Tests encoding the wrong expectation:
+`NoShippedAttachmentColumnSpawnsTheEmitterKind`
+(`tests/FutureCop.Assets.Tests/CellEventConsumptionTests.cs:303-333`) and
+`ShippedPlayerBeamImpactCandidatesIncludeFlaggedConeColumns`
+(`tests/FutureCop.Assets.Tests/GroundMarkerConeCensusTests.cs:16-57`) — both read the raw scan and
+are for todo 314's change to re-pin. The action-0x0F columns 0xAA/0xAF agree between both parses
+(kind 0x5C, 28/28 lookups), so item 6's kind gate is not contradicted. Re-pinned citations: the
+retracted Evidence bullet's C lines were re-pinned by content (`gSweepBeamSegments.c:253/:268/:280`
+→ `gSpawnBeamContactImpact.c:80-128`, `D_8005CA04` at `gAttachPartEffect.c:244`); the drifted
+`LevelScene.cs:1728,:2045,:3455` `IncrementSceneFrameCounter` citations (moved to
+`:1733,:2050,:3436` by 1222 commit `f572915`) sit only in the historical base-named blocks below,
+which stay untouched. No src/tests/tools change; no test run (docs-only).
+
 ## Status
 
 Settled at base `80d974194737fe251f2778e1af804f1bf99079d3` (`80d9741`, branch `task/1221-252`,
@@ -196,8 +231,11 @@ condition that decides whether a record ever reaches them.
    `## Status`). The same
    flag also selects the fixed 1000 damage of `:353-354`,
    the `-0x50` radius kick of `:342-346` and the cleared bit 2 of the dome mesh.
-4. **Action-0x11 attach sweep family** — still latent: no shipped action-0x11 column installs the
-   kind-0x57 emitter the sweep gate requires.
+4. **Action-0x11 attach sweep family** — premise corrected at `408f4a3` (see `## Status`): the
+   shipped banks DO install the kind-0x57 emitter on the action-0x11 columns (row-1 columns
+   0x64/0x69, kind 0x57 in all 14 armed missions, 28/28 halves, measured), so the family is an
+   unported divergence, not a latent one; tracked in
+   `docs/todo/315-action-11-beam-sweep-effect.md`, blocked on todo 314.
 5. **Action-0x0F message-9 circuit** — not latent by data but dead by class: the spawned kind-0x5C
    handler swallows message 9 (`gHandleDomeMeshEffect.c:88-90`), so the `gHandleObjectEventMessages`
    message-9 arm is never reached from a map spawn.
@@ -295,21 +333,26 @@ condition that decides whether a record ever reaches them.
   `0x1000` once no entry reports activity (`gStepBeamNode.c:133-137`), and the following pass frees
   it - three draws. The entry timers the step drains (`+0x0C..+0x0F`) are never initialized by
   `gCreateRibbonBeam`, so the port keeps the minimum life and says so.
-- **Action-0x11 sweep (latent).** C: `gHandleBeamSweepEffect.c:99`/`:105` gate the whole body on
-  `obj->unk20->type == 0x57`; `:106-121` is the target-lifetime tick and `gSweepBeamSegments`
-  (`func_8005C344`); the contact spawn is `gSweepBeamSegments.c:167-168` →
-  `gSpawnBeamContactImpact.c:44-46`. The attach path reaches it through `gAttachPartEffect`
+- **Action-0x11 sweep (premise retracted at `408f4a3`; see `## Status` and todo 315).** C:
+  `gHandleBeamSweepEffect.c:99-101`/`:105` gate the whole body on `obj->unk20->type == 0x57`;
+  `:106-121` is the target-lifetime tick and the `gSweepBeamSegments` call (`func_8005C344`); the
+  contact spawn is `gSweepBeamSegments.c:253`/`:268`/`:280` → `gSpawnBeamContactImpact.c:80-128`
+  (spawn at :101). The attach path reaches it through `gAttachPartEffect`
   (`gWeaponFireDispatch.c:271-274`, action 0x11), whose column is `arg5->unk0F` = `def + 0x1B`
-  (`gAttachPartEffect.c:236-246` with `arg5 = def + 0x0C`). Shipped enumeration (measured on
-  `PA/CONFT.MIS`, id 0x12): half 0 spawns row-1 column 0x64 — the bank holds a raw kind-0x57 record
-  and a kind-0x59 record, and the `gInstallSpawnRecord` order leaves 0x59 installed; half 1 spawns
-  column 0x69 — raw 0x57 and 0x5A in the bank, 0x5A installed. Both installed records fail the
-  `0x57` gate, so `gHandleBeamSweepEffect` never runs for the shipped loadout.
-  `NoShippedAttachmentColumnSpawnsTheEmitterKind` (`CellEventConsumptionTests.cs:303`) pins the same
-  conclusion across the five PA missions. A future bank whose installed record for an action-0x11
-  column is the kind-0x57 emitter wakes the family and must port `gHandleBeamSweepEffect` (and
-  `gSweepBeamSegments`) first. `D_8005CA04` still has no caller in the decompiled corpus (only its
-  address is taken, `gAttachPartEffect.c:246`).
+  (`gAttachPartEffect.c:236-246` with `arg5 = def + 0x0C`; `node->callback = D_8005CA04` at :244).
+  Shipped enumeration RETRACTED: the old reading ("half 0 spawns row-1 column 0x64 ... 0x59
+  installed; half 1 spawns column 0x69 ... 0x5A installed. Both installed records fail the `0x57`
+  gate, so `gHandleBeamSweepEffect` never runs for the shipped loadout") came from the raw scanner
+  `EnemySpawnTable.ScanBankRecords` (`src/FutureCop.Game/EnemySpawnTable.cs:72-93`), which neither
+  reassembles the SHOC-streamed Csfx/Cact records nor restores `D_8009F310` after each Csfx walk;
+  with both fixed, row-1 columns 0x64/0x69 install kind 0x57 in all 14 armed missions (28/28
+  action-0x11 halves, measured at `408f4a3`), the gate passes on the shipped loadout, and the
+  family is an unported divergence tracked in
+  `docs/todo/315-action-11-beam-sweep-effect.md`, blocked on todo 314.
+  `NoShippedAttachmentColumnSpawnsTheEmitterKind`
+  (`tests/FutureCop.Assets.Tests/CellEventConsumptionTests.cs:303-333`) pinned the retracted
+  conclusion and is for todo 314's change to re-pin. `D_8005CA04` still has no caller in the
+  decompiled corpus (only its address is taken, `gAttachPartEffect.c:244`).
 - **Action-0x0F message 9 (dead by class, not by data).** C:
   `gSpawnObjectFromTable.c:412-417` sends the spawned object message 9 when its record's `+0x2E` is
   non-zero and `+0x30` is not positive — row-1 column 0xAA carries `+0x2E = 300`, `+0x30 = 0`
@@ -378,7 +421,9 @@ decrement alone:
   for the other actions.
 - For the latent families (0x11 sweep, 0x0F message-9 chain and ground-marker readers), record
   the shipped-data condition that keeps them inert and what future data would wake them; port
-  them only when a shipped or edited record actually reaches the consumer.
+  them only when a shipped or edited record actually reaches the consumer. (The 0x11 sweep's
+  "latent" classification is retracted at `408f4a3` — see `## Status`; a shipped record does reach
+  the consumer, and the port is tracked in `docs/todo/315-action-11-beam-sweep-effect.md`.)
 
 ## Acceptance
 
@@ -607,10 +652,17 @@ Branch `task/1220-252` (base `9e6e3fd`), closing item 6(b) (node width) and item
   `Slots.Reserve[0] = 9999` and is not a shipped-session proof.
 - **Action-0x0F ground-marker cone branch (item 6(a)).** Same scope as todo 278 — tracked there; no
   copy of the detail is kept in this file.
-- **Action-0x11 sweep (item 4) and action-0x0F message 9 (item 5).** Unported and recorded only;
-  port `gHandleBeamSweepEffect` / `gSweepBeamSegments` when a bank installs a kind-0x57 record for
-  an action-0x11 column, and the message-9 arm only if a spawn class that forwards message 9
-  (`gHandleDomeMeshEffect.c:88-90` swallows it for kind `0x5C`) appears.
+- **Action-0x11 sweep (item 4) — premise corrected at `408f4a3`, moved to todo 315.** The old
+  "port when a bank installs a kind-0x57 record for an action-0x11 column" condition is already met
+  by the shipped data: with the Csfx/Cact streams reassembled and the row restored after each Csfx
+  walk, row-1 columns 0x64/0x69 install kind 0x57 in all 14 armed missions (28/28 action-0x11
+  halves, measured; see `## Status`). The family is an unported divergence, tracked in
+  `docs/todo/315-action-11-beam-sweep-effect.md` and BLOCKED on todo 314
+  (`docs/todo/314-spawn-table-shoc-reassembly-and-row-restore.md`), whose scanner reassembly must
+  land first.
+- **Action-0x0F message 9 (item 5).** Unported and recorded only; port the message-9 arm only if a
+  spawn class that forwards message 9 (`gHandleDomeMeshEffect.c:88-90` swallows it for kind `0x5C`)
+  appears.
 - **Full-suite and GPU verification (untested at `7bcba6b`).** Only the five named filtered classes
   in `FutureCop.Assets.Tests` were run at this base. The orchestrator owns integrated-head full retail
   Assets verification; `FutureCop.Gpu.Tests` is also unverified here. Historical suite results are
