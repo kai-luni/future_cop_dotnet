@@ -94,6 +94,53 @@ them except the two angles, so one family and one symptom.
 
 ## Status
 
+### Settlement of the Minor residuals at 80d9741 (task/1221-250, 2026-12-20)
+
+Docs-only settlement of both Minor residuals at base `80d974194737fe251f2778e1af804f1bf99079d3`
+(branch `task/1221-250`): no `src/` or `tests/` change, so no mutation witness applies (there is
+no code delta to revert); the filtered classes were re-run green at this head (counts below).
+
+- **Item 1 — child message-6 animation step: unreachable with shipped data, code unchanged.**
+  Census over every shipped type-0x24 record on the disc (a python re-implementation of
+  `MissionEntities.Parse` and the `MisFile` chunk walk over `build/disc/files`, cross-checked by a
+  second probe through the production parsers `MissionEntities.Parse` + `MisFile.Models`; both
+  probes agree and stay in scratch, uncommitted): 164 records, all in `PA/` (CONFT 32, HK 35,
+  JOKE 29, OVMP 39, SLIM 29), with the aRSL Cobj pairs [31,32] x71, [32,33] x57, [32,21] x29,
+  [43,44] x7. None of the six models involved (21, 31, 32, 33, 43, 44) carries an AnmD animation
+  clip table (`AnimationClips.Count == 0` for every parent and every child model). Retail gates
+  the message-6 step on the model's clip-table pointer `model+0x10 != 0`
+  (`gHandleType11EntityMessages.c:91-96`); the same pointer is what starts the track at spawn
+  (`gInitType11Entity.c:182-184`) and arms the outpost's own track (`gInitObjectFromDef.c:394-396`).
+  With no shipped clip table the step can never run, so `ObjectiveChildPart.HandleMessage`
+  keeping `return 0` on message 6 (`src/FutureCop.Game/CaptureObjective.cs:113-114`) matches
+  retail for every shipped record.
+- **Item 2 — capture-point height source: no observed difference on any shipped record.**
+  All 164 records carry tACT `+0x34` = 0 (selector -1), `+0x3A` lift = 0 and the `+0x44` slope
+  flag clear, so the retail child anchor is exactly `gQuerySurfaceHeight(-1) + 0`
+  (`gInitType11Entity.c:153-162`; the `flag & 1` `gGetGroundHeight` branch at `:163-164` is never
+  taken). The outpost itself never ground-queries while a child part exists: its y is the child's
+  part-0 vertex (`gInitObjectFromDef.c:385-386`; the query at `:388-391` runs only childless).
+  Compared the port's `LevelGround.Height(map, x, 0x100000, z)` (`LevelScene.cs:791`, `:1113`)
+  against `LevelGround.PlacementHeight(map, x, z, -1) + 0` for all 164 records through the
+  production parsers: identical everywhere, 0 differences. Examples: CONFT id 113
+  (x 684032, z 1077766) 2560 = 2560; CONFT id 41 (697344, 733190) -11520 = -11520; HK id 113
+  (634880, 1428488) 7424 = 7424; OVMP id 41 (1034752, 1048590) -16384 = -16384; the values span
+  -19712..+16384 with 37 records at 0. Settled as no observed difference; the two queries can
+  still differ in principle (func_80066F78's quadrant filter and ceiling limit against
+  func_80067684's absolute highest surface), which is noted here and left unpatched per task.
+- **Citations verified** (read-only `/home/kai-luni/git/future-cop-lapd-ps1`):
+  `gHandleType11EntityMessages.c:91-96`, `gInitType11Entity.c:139-145,153-164,182-184`,
+  `gInitObjectFromDef.c:385-396`, `gQuerySurfaceHeight.c` (mode -1 returns the highest surface).
+  Port pins re-checked at this head: `src/FutureCop.Game/CaptureObjective.cs:113-114` (child
+  message 6), `LevelScene.cs:791,:1113` (capture-point `LevelGround.Height`).
+- **Filtered evidence re-measured at `80d9741`** (`FC_REQUIRE_RETAIL=1`,
+  `FC_RETAIL_DISC=<repo>/build/disc/files`, `FUTURECOP_SLUS=<repo>/build/disc/files/SLUS_007.39`,
+  built with `-m:1`, then `dotnet test --no-build -m:1 --filter "FullyQualifiedName~<class>"`),
+  every class exit 0: CaptureObjectiveTests 0 failed / 46 passed / 0 skipped; OutpostPlacementTests
+  0/2/0; Type11AttackKeyTests 0/2/0; EntityUvOffsetTests 0/11/0; TurretFireDeliveryTests 0/1/0;
+  LinkedTurretTrackingTests 0/14/0; LevelSceneRasterGoldenTests 0/39/0; PeriodicParticleEmitterTests
+  0/71/0.
+
 Re-verified at base `7bcba6b137c1bcf2be8a763082ce01bca64359d2` (branch `task/1219-250`; docs-only
 re-verification, no `src/` or `tests/` change).
 
@@ -220,7 +267,10 @@ re-verification, no src/ or tests/ change).
   (command queue opcodes `0x29..0x2D`, later acquisition) is unported and that captured outposts
   are retail-inert is superseded by `CaptureObjective.cs:573-578,671-799` and
   `LevelSceneArmy.cs:117-128,165-174` (covered by `CaptureObjectiveTests.cs:543-629`).
-- **Minor residuals.** `ObjectiveChildPart.HandleMessage` (`CaptureObjective.cs:104-105`) still
-  returns `0` on message 6 (`gHandleType11EntityMessages.c:91-96` child animation step not ported),
-  and the capture-point ground query uses `LevelGround.Height` (`LevelScene.cs:791`, `:1113`)
-  rather than `gQuerySurfaceHeight(-1) + lift`.
+- **Minor residuals — settled at `80d9741` (2026-12-20), see the Status block above.** The child
+  message-6 animation step (`ObjectiveChildPart.HandleMessage`,
+  `src/FutureCop.Game/CaptureObjective.cs:113-114`) is unreachable with shipped data: no shipped
+  outpost model carries an animation clip table, the retail gate of
+  `gHandleType11EntityMessages.c:91-96`. The capture-point ground query
+  (`LevelGround.Height`, `LevelScene.cs:791`, `:1113`) equals retail `gQuerySurfaceHeight(-1) +
+  lift` for all 164 shipped type-0x24 records (0 differences), so no observed difference remains.
