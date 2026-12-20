@@ -15,7 +15,7 @@ namespace FutureCop.Assets.Tests;
 /// (gHandleProfileListItem.c:150-180, clamped 0..9).</item>
 /// <item>The first inline load script of every type-0x25 ladder record tests it, so only the record of
 /// the current band reaches gLoadActorChunk (gCreateModuleAssetFromHeader.c:74-83; CONFT bands
-/// &lt; 3 / 3..5 / 6..8 / &gt; 8 -> Cact 287 / 295 / 296 / 297, todo 274 census).</item>
+/// &lt; 3 / 3..5 / 6..8 / &gt; 8 -> Cact 287 / 295 / 296 / 297, sky-captain census).</item>
 /// <item>gInitStrategicDrone.c:134-139 clamps it to 0..9 and stores it back; :171-174 scale +0xF4,
 /// :184-197 the health, :216-233 seed the Captain's production stock. (The angle-gate rewrites of
 /// :141-147 / :155-162 stay a recorded deviation, todo 312 Open.)</item>
@@ -112,7 +112,7 @@ public sealed class PrecinctAssaultRoundProgressionTests
         flow.HandleKeyRelease(Enter);
     }
 
-    /// <summary>The CONFT ladder record of a round word (todo 274 census).</summary>
+    /// <summary>The CONFT ladder record of a round word (sky-captain census).</summary>
     private static (int Id, int Header) ConftLadder(int w) => w switch
     {
         < 3 => (287, 0x18AA98),

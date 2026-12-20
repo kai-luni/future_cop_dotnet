@@ -55,7 +55,7 @@ public sealed class SplitScreenViewTests
         var flow = SplitSession();
         var level = flow.Level!;
         var p2 = level.SecondPlayer!;
-        // P2 spawns at heading 0x800, where A and -A coincide. Before todo 309 the phantom spawn wall
+        // P2 spawns at heading 0x800, where A and -A coincide. Before the negative-heading start the phantom spawn wall
         // push (zero func_800518A8 corner history) snapped P2 to 0x808; now P2 is turned through the
         // host's own port-1 pad (MenuFlow.Advance, P2 Right held) and both cameras then settle.
         Assert.Equal(0x800, p2.Angle);
@@ -193,7 +193,7 @@ public sealed class SplitScreenViewTests
         for (int v = 0; v < 2; v++)
         {
             Assert.Equal(0, cameras[v].PresetState);
-            // Todo 310: replay the pass's own record words through the orbit path - the caller yaw
+            // Record-driven camera: replay the pass's own record words through the orbit path - the caller yaw
             // plus the record's eased pitch and its gComputeBoomDistance boom with the zoom term
             // along axis70 - so the reference view is rebuilt from the record's public words, not
             // read back from the pass.
@@ -259,10 +259,10 @@ public sealed class SplitScreenViewTests
         var second = flow.SecondCamera;
         var p1 = level.Walker!;
         var p2 = level.SecondPlayer!;
-        // Todo 310: re-place both records at their spawn state first. PlaceAtSpawn is a pure
+        // Record-driven camera: re-place both records at their spawn state first. PlaceAtSpawn is a pure
         // function of the pose, so the turn/restore arms below restore the record exactly; the
         // settled record carries sight-line-probe state (slot, eased pitch) that a spawn placement
-        // cannot reproduce, and since todo 310 the drawn view reads the record's eased pitch and
+        // cannot reproduce, and since the record-driven camera the drawn view reads the record's eased pitch and
         // boom, so that state is visible in the frame.
         level.ChaseCamera.PlaceAtSpawn(p1.X, p1.Y, p1.Z, p1.Angle);
         level.SecondChaseCamera.PlaceAtSpawn(p2.X, p2.Y, p2.Z, p2.Angle);
@@ -430,7 +430,7 @@ public sealed class SplitScreenViewTests
     /// pixels, all inside y 18..66 (score and counter rows), y 73..84 (objective label) and
     /// y 0xD6..0xE2 (slot counts); the tile/face/cell counters and the 3D hashes of
     /// LevelSceneRasterGoldenTests are unchanged.
-    /// Re-pinned for todo 96: spawn sets <c>+0xA4 = 0</c> and <c>+0xAE = 900</c>
+    /// Re-pinned for the HUD partner line and objective label: spawn sets <c>+0xA4 = 0</c> and <c>+0xAE = 900</c>
     /// (<c>gResetActorAndPlaceView.c:243,247</c>), which <c>gUpdateChaseCamera.c:339-351</c> counts
     /// down each tick (at 30 frames / 0.99 s, <c>+0xAE = 603 &gt; 0</c>), so
     /// <c>gDrawInGameHud.c:204-208</c> paints <c>"Standard Camera"</c> at <c>(12, 74)</c>. Comparing
@@ -439,7 +439,7 @@ public sealed class SplitScreenViewTests
     /// <c>y 73..84</c> objective-label band, nowhere else); forcing the gate off restores all four
     /// previous digests byte-for-byte, and <c>TilePackets</c>/<c>MechFaces</c>/<c>VisibleCells</c>
     /// are unchanged.
-    /// Re-pinned for todo 309: the spawn reset stores the func_800518A8 wall-test corners
+    /// Re-pinned for the negative-heading start: the spawn reset stores the func_800518A8 wall-test corners
     /// (<c>gResetCompoundEntityAnimation.c:142</c>, <c>gUpdateMorphBounds.c:129-130</c>), so the first
     /// <c>gTestFootprintEdges</c> ray no longer starts at the world origin and the phantom +0x24000 X
     /// push of the walker is gone; the chase-yaw frame draws 262 instead of 259 tile packets. Zeroing
@@ -450,12 +450,12 @@ public sealed class SplitScreenViewTests
     /// (:228-233). Forcing level 4 through <c>LevelScene.CaptainStrategyLevelOverride</c> on the same
     /// menu session gives back all four previous digests (9CA4215F/E855DAA2/BC03252F/59FE3EA0); the
     /// tile/face/cell counts are unchanged.
-    /// Re-pinned for todo 310: the drawn view now takes the record's eased pitch and
+    /// Re-pinned for the record-driven camera: the drawn view now takes the record's eased pitch and
     /// gComputeBoomDistance boom with the zoom term along axis70 (gUpdateChaseCamera.c:440-458,491,
     /// 513) instead of the caller's elevation and distance, so the live frame moves to
     /// 4E073AFB/86CF60D0 with counts (153, 158, 5). The test keeps three arms: live, then
     /// <c>UseOrbitElevationAndBoomForTests</c> restoring only the caller elevation and boom (record
-    /// yaw kept) which reproduces the pre-310 digests 620B3788/29758818 with counts (262, 187, 4)
+    /// yaw kept) which reproduces the pre-record-driven digests 620B3788/29758818 with counts (262, 187, 4)
     /// byte for byte, then <c>UseOrbitYawForTests</c> as well, which reproduces the pre-239 digests
     /// 1D961187/4217B2C2 with counts (265, 162, 4).
     /// </summary>
@@ -467,15 +467,15 @@ public sealed class SplitScreenViewTests
         Assert.Null(flow.Level!.SecondPlayer);
         var bgrx = new byte[W * H * 4];
         flow.RenderScene(bgrx, 1);
-        // Todo 310, live record: the drawn view takes the record's eased pitch and boom
+        // Record-driven camera, live record: the drawn view takes the record's eased pitch and boom
         // (gUpdateChaseCamera.c:440-458,491,513) instead of the caller's elevation and distance.
         Assert.Equal("4E073AFB119E8C27B93EDB0700B2656A170FFFAB42CABF446BF79659064CF151",
             Convert.ToHexString(SHA256.HashData(flow.Level.Rgb)));
         Assert.Equal("86CF60D08AAF75E28838485F41019C64B88E48E71957FD230B719E6C6181AF72",
             Convert.ToHexString(SHA256.HashData(bgrx)));
         Assert.Equal((153, 158, 5), (flow.Level.TilePackets, flow.Level.MechFaces, flow.Level.VisibleCells));
-        // Todo 310 attribution: restoring only the caller's elevation and boom (record yaw kept)
-        // reproduces the pre-310 frame byte for byte in the same replay.
+        // Record-driven camera attribution: restoring only the caller's elevation and boom (record yaw kept)
+        // reproduces the pre-record-driven frame byte for byte in the same replay.
         flow.Level.UseOrbitElevationAndBoomForTests = true;
         flow.RenderScene(bgrx, 1);
         Assert.Equal("620B3788754F0EB0D8A0F9A8F413F316543142A50F4948DD72A41DC4FA140F02",
@@ -528,7 +528,7 @@ public sealed class SplitScreenViewTests
     /// player 2's moves the right one only, so a solo frame or the same camera in both passes
     /// cannot pass; the armour gauge of each half reads that player's own entity +0x1C
     /// (80058210.c:101, gDrawInGameHud), so halving one player's health repaints only that
-    /// player's half and slot 0's HUD in both halves cannot pass either. Todo 310: once a pass has
+    /// player's half and slot 0's HUD in both halves cannot pass either. Record-driven camera: once a pass has
     /// its camera record the caller's orbit elevation and distance no longer reach the drawn view
     /// (the record's eased pitch and boom do), so mutating the caller cameras leaves the frame
     /// byte-identical and only a record tilt moves a half.
@@ -540,7 +540,7 @@ public sealed class SplitScreenViewTests
         var level = flow.Level!;
         var bgrx = new byte[W * H * 4];
         void Draw() => flow.RenderScene(bgrx, 1);
-        // Todo 310: re-place both records at their spawn state first. PlaceAtSpawn is a pure
+        // Record-driven camera: re-place both records at their spawn state first. PlaceAtSpawn is a pure
         // function of the pose, so the tilt/restore arms below are exact; the settled record
         // carries sight-line-probe state (slot, eased pitch) that a spawn placement cannot
         // reproduce and that the record-driven drawn view now shows in the frame.
@@ -554,7 +554,7 @@ public sealed class SplitScreenViewTests
         var first = flow.Camera;
         var second = flow.SecondCamera;
         // The caller's orbit elevation and distance are inert once the pass has its record; a
-        // fallback to them (the pre-310 behaviour) fails this arm.
+        // fallback to them (the pre-record-driven behaviour) fails this arm.
         flow.Camera = first with { Elevation = first.Elevation + 15, Distance = first.Distance + 0x400 };
         flow.SecondCamera = second with { Elevation = second.Elevation + 15, Distance = second.Distance + 0x400 };
         Draw();
@@ -837,10 +837,10 @@ public sealed class SplitScreenViewTests
         // 3. Draw-area clip at 0xA0 and 0x140 + Flags1A & 0x100 pass-origin culling/placement.
         var clipFlow = SplitSession();
         var scene = clipFlow.Level!;
-        // Todo 310: this arm pins point-tile projection and clipping against a controlled caller
+        // Record-driven camera: this arm pins point-tile projection and clipping against a controlled caller
         // camera; once a record exists the drawn view takes elevation and boom from the record, so
         // the arm restores the caller elevation and boom through the attribution switch (the record
-        // yaw still drives, as before todo 310).
+        // yaw still drives, as before the record-driven camera).
         scene.UseOrbitElevationAndBoomForTests = true;
         scene.DrawMech = false;
         scene.ScenePropsDisabled = true;
@@ -911,7 +911,7 @@ public sealed class SplitScreenViewTests
     {
         var flow = SplitSession();
         var level = flow.Level!;
-        // Todo 310: the test pins point-tile queueing and clipping against the controlled caller
+        // Record-driven camera: the test pins point-tile queueing and clipping against the controlled caller
         // camera below; with a live record the drawn view takes elevation and boom from the record,
         // so the attribution switch restores the caller elevation and boom (record yaw kept).
         level.UseOrbitElevationAndBoomForTests = true;
@@ -1060,7 +1060,7 @@ public sealed class SplitScreenViewTests
     }
 
     /// <summary>
-    /// Todo 310: drives one chase record through the production camera update
+    /// Record-driven camera: drives one chase record through the production camera update
     /// (<see cref="ChaseCameraState.StepTransform"/>, gUpdateChaseCamera) until its eased pitch
     /// reaches <paramref name="targetPitch"/> at preset state <paramref name="state"/>, without
     /// stepping the world. The map is null so the sight-line probe arm of gUpdateChaseCamera is

@@ -78,6 +78,7 @@ question is settled in Round 4 of `## Status` (reachable, fixed in MenuFlow.cs).
   that records the owner-carrying play.
 
 ## Status
+Delivered in pkg 1223 (task/1223-258); the residual criteria in Open remain open.
 
 ### Status (2026-12-20, base 1c14c1a107cd637e7aaf60565e2a53066f7f2664, task/1223-258)
 

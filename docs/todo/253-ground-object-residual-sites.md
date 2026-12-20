@@ -78,6 +78,7 @@ Earlier settlement notes, retained for context (base `1873c7a`):
   this is direct-path inspection, not a fresh runtime test.
 
 ## Status (2026-12-20, base 19c8c04aa3690a1eff0e1d1e29880eeb36ab61e3, task/1223-253b)
+Delivered in pkg 1223 (task/1223-253b); the residual criteria in Open remain open.
 
 Attempt 2 finishes the mounted-carrier child bindings (Arm C remainder) and ports the type-28
 multi-child ordering (Arm B) on the Cact class-5 load path, and re-derives the two census pins

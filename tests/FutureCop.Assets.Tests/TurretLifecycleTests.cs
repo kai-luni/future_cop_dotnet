@@ -6,7 +6,7 @@ using Xunit;
 namespace FutureCop.Assets.Tests;
 
 /// <summary>
-/// Todo 36/68: the life cycle of a CONFT type-8 gun turret with its linked type-11 shell, from a
+/// Todo 68 and the not-erected turrets: the life cycle of a CONFT type-8 gun turret with its linked type-11 shell, from a
 /// fresh solo scene through the retail load actions, production player projectiles, retirement and
 /// the replacement of the registered spawner (func_800616A0 / 8006125C / 80061020).
 /// </summary>
@@ -93,7 +93,7 @@ public sealed class TurretLifecycleTests
     }
 
     /// <summary>
-    /// Todo 36: the record-85 enable arrives through the purchase input of the running frame, not
+    /// Not-erected turrets: the record-85 enable arrives through the purchase input of the running frame, not
     /// through a direct spawner call. CONFT sign 152 (a type-14 pad with selector 1 value 1 that
     /// starts enabled) carries the pool's 0x147 block: a contacting entity other than player 12 gets
     /// entity command 0x7A arg 1 to tag 149 (gInterpretEntityScript.c:379-384, gSendCommandByTag).

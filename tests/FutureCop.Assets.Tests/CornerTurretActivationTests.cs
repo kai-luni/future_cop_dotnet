@@ -7,7 +7,7 @@ using Xunit;
 namespace FutureCop.Assets.Tests;
 
 /// <summary>
-/// Todo 120: the "other gun positions" of Precinct Assault are the sixteen paused corner-turret
+/// Odd, inactive turrets: the "other gun positions" of Precinct Assault are the sixteen paused corner-turret
 /// slots of <c>CONFT.MIS</c>, and their inactivity is the original's paid, script-gated
 /// activation, not a missing port path.
 /// </summary>

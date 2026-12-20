@@ -54,7 +54,7 @@ walk, because every existing census of these columns rests on the buggy raw scan
   0x66 (half 0) and column 0x6B (half 1) install **kind 0x5C at row 1 in all 14 missions**;
   measured words — 0x66: +0x2E = 0, +0x30 = 0, +0x52 = 0x0E, +0x32 flags = 0x4000; 0x6B: +0x2E =
   50, +0x30 = 2048, +0x52 = 0x1C, +0x32 flags = 0x4. The `+0x52 & 0x400` cone select of
-  `gDrawGroundMarker` (todo 278) is clear in both, so these records take the flat branch.
+  `gDrawGroundMarker` (ground-marker cone branch) is clear in both, so these records take the flat branch.
 - Tests encoding the wrong expectation (both read the raw scan): `NoShippedAttachmentColumnSpawnsTheEmitterKind`
   (`tests/FutureCop.Assets.Tests/CellEventConsumptionTests.cs:303-333`) asserts that no shipped PA
   action-0x11 column is kind 0x57 and that CONFT row-1 column 0x64 installs `[0x57, 0x59]` with
@@ -65,7 +65,7 @@ walk, because every existing census of these columns rests on the buggy raw scan
   the raw and reassembled parses (kind 0x5C, 28/28 lookups), so
   `EveryShippedWeaponCellEventReachesTheGroundMarkerField`'s kind gate is not contradicted by this
   census.
-- Superseded claim: the old "latent/unreachable" premise — todo 252's Open item 4 and its Evidence
+- Superseded claim: the old "latent/unreachable" premise — the weapon-pass Open item 4 and its Evidence
   bullet ("no shipped action-0x11 column installs the kind-0x57 emitter the sweep gate requires",
   "`gHandleBeamSweepEffect` never runs for the shipped loadout") — is superseded by the census
   above: with the streams reassembled the gate passes on the shipped loadout, so the C arm is
@@ -89,8 +89,8 @@ existing `CreateFromTable`/`SpawnTypeAtOwner` transport and the `BeamGeometry` r
 - `gSpawnBeamContactImpact` (`gSpawnBeamContactImpact.c:80-128`): the +0x29 rate limit, the
   impact-column spawn at :101 and the kind 1/0x12 team-flag tagging (:102-125).
 
-Excludes: the scanner fix itself (todo 314), the `gDrawGroundMarker` cone branch (todo 278), the
-action-0x0F message-9 chain (todo 252 item 5).
+Excludes: the scanner fix itself (todo 314), the `gDrawGroundMarker` cone branch (settled unreachable), the
+action-0x0F message-9 chain (weapon-pass item 5).
 
 ## Acceptance
 
@@ -109,6 +109,6 @@ action-0x0F message-9 chain (todo 252 item 5).
   `gSweepBeamSegments` are not yet pinned in the port; pin them from `gSweepBeamSegments.c` during
   the port.
 - Whether the contact-impact spawn's kind-0x5C node (columns 0x66/0x6B, of which 0x6B carries
-  +0x2E = 50) then reaches the ground-marker readers of todo 252 item 6 in retail is recorded here
-  as measured data only; that runtime reachability is not established here and stays with todo 252
-  item 6 / todo 278.
+  +0x2E = 50) then reaches the ground-marker readers of weapon-pass item 6 in retail is recorded here
+  as measured data only; that runtime reachability is not established here and stays with the weapon pass
+  item 6 / the ground-marker cone branch.

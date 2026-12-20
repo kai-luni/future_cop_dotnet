@@ -78,7 +78,7 @@ public sealed class ResupplyShippedPlacementTests
         Assert.Equal(records.Select(r => r.Id), pads.Select(p => p.RecordId));
         // gSpawnQueuedEntity.c:57-59 spends one id at each pad's archive position; the archive
         // family test separately counts all earlier actor and child IDs. The +3 against the
-        // todo-259 pin is the Cact type-28 record 102, which precedes every pad in the archive
+        // resupply-binding pin is the Cact type-28 record 102, which precedes every pad in the archive
         // walk: e707a67 ports the gInitType28Entity.c:60-75 child spawn, and its three present
         // aRSL entries 3/4/5 (Cobj 21/22/23, entry 6 null) now spend three kind-0x15 child ids.
         // The two type-20 carriers ahead of the pads (301, 55) already spent their child id when

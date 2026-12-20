@@ -1,4 +1,5 @@
 ## Status (2026-12-20, base 408f4a3, task/1223-275)
+Delivered in pkg 1223 (task/1223-275); the residual criteria in Open remain open.
 
 Panel wiring delivered on `task/1223-275`: the launcher now draws the retail backdrops behind the other
 menu panels, not only the main menu. `MenuFlow.BackdropDescriptorFor`

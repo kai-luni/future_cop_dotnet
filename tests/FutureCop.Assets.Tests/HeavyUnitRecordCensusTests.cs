@@ -4,7 +4,7 @@ using Xunit;
 namespace FutureCop.Assets.Tests;
 
 /// <summary>
-/// Todo 157 census: the heavy tank and the large aircraft are bought at <c>Cact</c> type-14 trigger
+/// Heavy-unit purchase census: the heavy tank and the large aircraft are bought at <c>Cact</c> type-14 trigger
 /// attachments, not at the type-95 map zones of the small units. This pins the four heavy records of
 /// every shipped Precinct Assault mission - the pads the player stands on, the slot-0 purchase script
 /// each one runs, the <c>Csac</c> unit template that script spends credits on, and the one-shot

@@ -8,10 +8,10 @@ Captain strategy level at 4 (`LevelSceneSkyCaptain.cs:59`,
 (`LevelSceneSkyCaptain.cs:292-294`) instead of the record the load walk built
 for the current round. Retail 1P Precinct Assault advances the round word after
 every finished match and loads the next round, so the Captain ladder record and
-the round-dependent scaling follow the round word. Todo 274 settled at this
+the round-dependent scaling follow the round word. The sky-captain census settled at this
 base that retail round progression exists and is reachable in the shipped PA
 path (evidence below); this todo owns the port gap. The HK kill-and-rearm frame
-path stays with todos 274/309.
+path stays with the sky-captain census and the negative-heading start.
 
 ## Evidence
 
@@ -70,7 +70,7 @@ path stays with todos 274/309.
 - **Round-dependent Captain behavior (what the port misses).** The ladder bands on
   `GameSession[19]` (script-1 hex verified): CONFT/HK/OVMP/SLIM `< 3`, `3..5`,
   `6..8`, `> 8`; JOKE `< 9`, `== 9` - 18 records, exactly one per round 0..9 per
-  map (todo 274 census). `gInitStrategicDrone.c:134-139` clamps the word to 0..9;
+  map (sky-captain census). `gInitStrategicDrone.c:134-139` clamps the word to 0..9;
   `:143-148` and `:155-163` set record flags by round; `:166-172` scales `obj+0xF4`
   (`-= (3 - w) << 11` for w < 3, `+= (w - 3) * 1056` otherwise); `:175-181` reduces
   health for w < 6; `:183-189` raises it for w >= 8; `:216-225` seeds session target
@@ -89,7 +89,7 @@ path stays with todos 274/309.
   results screen and out through finish-module state 9 was not independently
   re-traced (no writer of screen state 9 was found in `main.s`; mission overlay
   code inside the .MIS files was not disassembled). This settlement rests on the C
-  lines and the disc gate-word evidence above; todo 274's round-2 record already
+  lines and the disc gate-word evidence above; the sky-captain census round-2 record already
   cites the same results-screen increment and round-10 exit as established C
   behavior. Filtered runs at this base: `SkyCaptainSpawnCensusTests` exit 0,
   0 failed / 3 passed / 0 skipped; `SkyCaptainRearmSceneTests` exit 0,
@@ -109,7 +109,7 @@ path stays with todos 274/309.
    and `gUpdateDroneStrategy.c`.
 3. Keep the C function boundaries, rounding, overflow behaviour and state order;
    reuse the existing load-script gate (`PurchasePadSystem.cs:621-631`) and the
-   census tests. Recheck HK when its spawn blocker (todo 309) is addressed.
+   census tests. Recheck HK when its spawn blocker (the negative-heading start) is addressed.
 
 ## Acceptance
 
@@ -123,6 +123,7 @@ path stays with todos 274/309.
   lead-owned checks.
 
 ## Status (2026-12-20, base 394f3ee, task/1223-312c)
+Delivered in pkg 1223 (task/1223-312c); the residual criteria in Open remain open.
 
 Implemented (author: Claude Opus expert, one commit on `task/1223-312c`):
 

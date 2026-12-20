@@ -6,7 +6,7 @@ Pressing the purchase button for a small aircraft in Precinct Assault produces n
 
 - Kai reported this while accepting the playtest of PR #52 (`ff3104f`). The map, faction, credits, and player mode at the failed purchase were not recorded. No root cause has been established.
 - On CONFT, `PurchasePathTests.ConftMis_LoadsPurchasePadsAndSpawnsHeliAndTankAndDreadnought` identifies the P1 base helipad as Cact 106 and verifies a one-credit purchase and Csac 34 spawn via `TryTriggerPad`. That test calls the pad directly; it does not show that the button reaches that pad in the window or that the aircraft is visible after launch.
-- Distinct from todo 157: here the reported purchase control is present, but pressing it has no effect.
+- Distinct from the heavy-unit purchase controls: here the reported purchase control is present, but pressing it has no effect.
 
 ## Task
 

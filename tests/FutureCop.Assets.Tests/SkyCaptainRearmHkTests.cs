@@ -7,9 +7,9 @@ using Xunit;
 namespace FutureCop.Assets.Tests;
 
 /// <summary>
-/// Todo 274, `## Open` "HK end-to-end": the earlier report could not measure HK at all because
+/// Sky-captain return report, Open item "HK end-to-end": the earlier report could not measure HK at all because
 /// <see cref="LevelScene.EnableMechMovement"/> threw `Actor 12 has no supported WALK spawn record` on
-/// PA/HK.MIS. The todo 309 negative-heading spawn port (package 1222) removed that blocker, so this
+/// PA/HK.MIS. The negative-heading start spawn port (package 1222) removed that blocker, so this
 /// regression runs the whole kill-and-rearm chain on the real HK session: the mission starts through
 /// the production menu as the 2P split session <see cref="MenuFlowTests"/> establishes, the frames are
 /// the production split frames (<see cref="LevelScene.AdvanceSplitFrame"/>, gRunSessionFrame.c:184-234),
@@ -58,7 +58,7 @@ public sealed class SkyCaptainRearmHkTests
 
     /// <summary>
     /// HK end-to-end: the 2P split session spawns the round-0 Captain record (id 64 at 0x1B39A8, the
-    /// HK ladder of the todo 274 census) during the load walk, a lethal message 14 through the scene's
+    /// HK ladder of the sky-captain census) during the load walk, a lethal message 14 through the scene's
     /// base handler kills it on the patrol, the death tumble and ground impact of gHandleTumblingFlyer
     /// (80032F3C.c:61-101) run, the +0x100 corpse countdown of gHandleStrategicDroneMessage.c:148-161
     /// expires on the split frames, and gRearmDroneWander returns the Captain with the retail words -
@@ -100,7 +100,7 @@ public sealed class SkyCaptainRearmHkTests
         var captain = Assert.IsType<SkyCaptainTarget>(sky.Target);
         var body = drone.Body;
 
-        // The record the load walk built is HK's round-0 ladder record (todo 274 census): health word
+        // The record the load walk built is HK's round-0 ladder record (sky-captain census): health word
         // 1000, spawn state word u38 = 1 (the +0xFA the re-arm restores).
         Assert.Equal(64, sky.Record!.Id);
         Assert.Equal(0x1B39A8, sky.Record!.HeaderOffset);

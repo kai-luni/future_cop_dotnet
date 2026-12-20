@@ -3,8 +3,8 @@
 The port's type-14 purchase-pad position gate is a per-axis box that is wider
 than the retail gate, so a walker can stand where the port fires a heavy-unit
 pad but retail's collision-grid pair sweep would never deliver the contact.
-Carved out of todo 157 at package base `4a190bb1b1a9cc3c43110d746c24c04f0d130178`
-(pkg 1222); 157 keeps the retail-playtest and P2-coverage items and points here
+Carved out of the heavy-unit purchase controls at package base `4a190bb1b1a9cc3c43110d746c24c04f0d130178`
+(pkg 1222); that work keeps the retail-playtest and P2-coverage items and points here
 for the boundary divergence. This is a load-time/shape divergence established
 from the C decomp and the disc records, not a claim that a retail device or
 captured frame was observed.
@@ -109,7 +109,7 @@ dispatch. Keep the C function boundaries, rounding and strictness.
   (approximate radial distance, `<< 4` width/height sums, strictness, message-11
   contact delivery), and the `+0x94` question is either resolved or recorded as
   unresolved with the reason.
-- The filtered classes named by todo 157 stay green at their current counts
+- The filtered classes named by the heavy-unit purchase work stay green at their current counts
   (`HeavyUnitPurchaseEnableTests` 0 / 9 / 0, `PurchasePathTests` 0 / 44 / 0 at
   base `4a190bb1`), and a targeted mutation of the new gate fails the new
   boundary test.
@@ -117,6 +117,7 @@ dispatch. Keep the C function boundaries, rounding and strictness.
   evidence; no such result is claimed here.
 
 ## Status (2026-12-20, base 1b4759b, task/1223-311)
+Delivered in pkg 1223 (task/1223-311); the residual criteria in Open remain open.
 
 Ported the retail pair-test gate into the production pad scan. The type-14 scan in
 `AdvancePurchasePads` now gates each pad/player pair with

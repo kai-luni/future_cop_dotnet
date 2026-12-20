@@ -64,7 +64,7 @@ namespace FutureCop.Assets.Tests;
 /// digest 7665BA1D... byte for byte, and splits the whole 5850-pixel delta onto the units; frame 0
 /// draws none of them, so its hash is untouched.
 ///
-/// The three OVMP orbit frame-0 hashes were re-pinned for todo 250: the type-0x24 outpost pair now
+/// The three OVMP orbit frame-0 hashes were re-pinned for the captured-tower symptom: the type-0x24 outpost pair now
 /// draws the platform on the child part's vertex 0 under the tACT +0x38 heading instead of both
 /// models unrotated at the record origin (<c>gInitObjectFromDef.c:364-369,385-386</c>). Frame 0 of
 /// this replay sees exactly one outpost - OVMP record 270 at the left edge, old platform footprint
@@ -96,12 +96,12 @@ namespace FutureCop.Assets.Tests;
 /// <c>LevelScene.KeepLightObjectMarkersForTests</c> reproduces every previous digest byte for byte
 /// (<see cref="RetiringKind5DLightObjectMarkersAloneMovesTheFrame120Digests"/>).
 ///
-/// Todo 310 re-pinned every chase (orbit=false) digest in this file - frame 0 and frame 120, CONFT
+/// The record-driven camera re-pinned every chase (orbit=false) digest in this file - frame 0 and frame 120, CONFT
 /// and OVMP, every configuration: the drawn view now takes the record's eased pitch and
 /// gComputeBoomDistance boom with the zoom term along axis70 (gUpdateChaseCamera.c:440-458,491,513)
 /// instead of the caller's elevation and distance. Every orbit=true digest is unchanged (the orbit
 /// control restores the caller yaw, elevation and boom - the pre-239 camera), and
-/// <see cref="LevelScene.UseOrbitElevationAndBoomForTests"/> reproduces each pre-310 chase digest
+/// <see cref="LevelScene.UseOrbitElevationAndBoomForTests"/> reproduces each pre-record-driven chase digest
 /// byte for byte in the same replay
 /// (<see cref="TheRecordDrivenPitchAndBoomAloneMoveTheChaseDigests"/>). Projection-dependent counts
 /// moved with the view: the CONFT frame-120 point tiles queue 65 instead of 66 (one tile now culls)
@@ -214,7 +214,7 @@ public class LevelSceneRasterGoldenTests
         }
     }
 
-    // The CONFT frame-120 digests of this file were re-pinned for todo 309: the spawn reset now
+    // The CONFT frame-120 digests of this file were re-pinned for the negative-heading start: the spawn reset now
     // stores the func_800518A8 wall-test corners (gUpdateMorphBounds.c:129-130), removing the
     // phantom origin-ray wall push of the walker; frame 0 and every OVMP digest are unchanged.
     [ConftTheory]
@@ -255,7 +255,7 @@ public class LevelSceneRasterGoldenTests
     /// ladder record (the walk runs its load scripts at round word 0 either way), so the strategy level
     /// read by gInitStrategicDrone.c:134-233 is the only difference: level 4 gives back the pre-312
     /// frame-120 digest byte for byte, the live word gives the re-pinned one, and frame 0 is identical.
-    /// The OVMP orbit frame never shows the difference and keeps one digest. Todo 310: the OVMP chase
+    /// The OVMP orbit frame never shows the difference and keeps one digest. Record-driven camera: the OVMP chase
     /// frame keeps one digest too - the record-driven view no longer shows the Captain-side units or
     /// the shifted emitter draws that carried the difference - while the CONFT chase frame still
     /// differs (2285929B vs 1E50EF31); both chase rows are re-pinned to the measured values.
@@ -300,10 +300,10 @@ public class LevelSceneRasterGoldenTests
     }
 
     /// <summary>
-    /// Todo 310 attribution: the same replay with the drawn view taking elevation and boom from the
+    /// Record-driven camera attribution: the same replay with the drawn view taking elevation and boom from the
     /// camera record (production) and with the caller's resolved elevation and boom restored through
-    /// <see cref="LevelScene.UseOrbitElevationAndBoomForTests"/> (the pre-310 drawn view, record yaw
-    /// kept). The switch reproduces every pre-310 chase digest byte for byte in the same replay;
+    /// <see cref="LevelScene.UseOrbitElevationAndBoomForTests"/> (the pre-record-driven drawn view, record yaw
+    /// kept). The switch reproduces every pre-record-driven chase digest byte for byte in the same replay;
     /// production gives the re-pinned one. Frame 0 moves too - the record exists from spawn. The
     /// orbit control (<see cref="LevelScene.UseOrbitYawForTests"/>) restores the caller yaw as well
     /// and keeps every pre-239 orbit digest in this file unchanged.
@@ -434,7 +434,7 @@ public class LevelSceneRasterGoldenTests
     /// <summary>
     /// With flipbooks held on their on-disc frame, disabling ABR blending reproduces the
     /// integration parent's blend-off hashes, including the pre-blend OVMP hashes of aa1d386.
-    /// Todo 310: the OVMP chase rows no longer change with the blend pass off (the record-driven
+    /// Record-driven camera: the OVMP chase rows no longer change with the blend pass off (the record-driven
     /// view shows no semi-transparent overlap in those frames), so both chase digests equal the
     /// default-view ones; the CONFT chase rows and every orbit row still differ.
     /// </summary>
@@ -478,7 +478,7 @@ public class LevelSceneRasterGoldenTests
     /// (<c>:285</c> <c>def.state = st</c>), so <c>:116-117</c> seeds it with its unit's 0x1800.
     /// Frame 0 draws none of them, so its digest is unchanged. Zeroing those 19 seeds reproduces
     /// the unseeded digest (pre-todo-241 for orbit). The entity deltas cover the whole delta
-    /// (5850 orbit, 1198 chase since todo 310 - the record-driven view sees fewer of the seeded
+    /// (5850 orbit, 1198 chase since the record-driven camera - the record-driven view sees fewer of the seeded
     /// texels) and only a base and its own unit share three pixels, so nothing else moved.
     /// </summary>
     [ConftTheory]
@@ -742,11 +742,11 @@ public class LevelSceneRasterGoldenTests
                 Assert.Equal(colour, (uint)((after[o] << 16) | (after[o + 1] << 8) | after[o + 2]));
                 changed++;
             }
-        // 66 queued tiles in the orbit control, 65 in the chase projection since todo 310 (one tile
+        // 66 queued tiles in the orbit control, 65 in the chase projection since the record-driven camera (one tile
         // now culls); 52 pixels change in the orbit control, 50 in the chase projection. Todo 312:
         // at the fresh session's round word 0 the Captain spawn skips the (rng & 3) draw of
         // gInitStrategicDrone.c:216-217, so the emitter particles take their primary-stream draws one
-        // position earlier (45/49 at the former fixed strategy level 4; 47 chase before todo 309).
+        // position earlier (45/49 at the former fixed strategy level 4; 47 chase before the negative-heading start).
         Assert.Equal(orbit ? 66 : 65, level.LastPointTiles.Count);
         Assert.Equal(orbit ? 52 : 50, changed);
         Assert.Equal(expectedHash, Sha256Hex(after));

@@ -6,7 +6,7 @@ using Xunit;
 namespace FutureCop.Assets.Tests;
 
 /// <summary>
-/// Todo 274, `## Open` item 2: the five Precinct Assault maps carry two to four type-0x25 (Sky Captain)
+/// Sky-captain return report, Open item 2: the five Precinct Assault maps carry two to four type-0x25 (Sky Captain)
 /// records each, and the brief that opened this item read that census as "retail builds several
 /// Captains at load". The C and the shipped load scripts say the opposite: the records are the round
 /// ladder of the same single Captain, and exactly one of them is ever built.

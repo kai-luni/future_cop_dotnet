@@ -96,7 +96,7 @@ public sealed class SceneNodeBandTests
     public void BandMissIsNotDrawnWhileItsNeighbourIs()
     {
         var scene = SceneAtPad(47);
-        // Todo 310: controlled caller camera for the measured cell masks; once the walker is
+        // Record-driven camera: controlled caller camera for the measured cell masks; once the walker is
         // attached the drawn view takes elevation and boom from the chase record, so the
         // attribution switch restores the caller elevation and boom (the record yaw still drives).
         scene.UseOrbitElevationAndBoomForTests = true;
@@ -126,7 +126,7 @@ public sealed class SceneNodeBandTests
     public void VisibleAndDrawnCountersAreSeparate()
     {
         var scene = SceneAtPad(47);
-        // Todo 310: controlled caller camera for the visible/drawn counter pins; once the walker
+        // Record-driven camera: controlled caller camera for the visible/drawn counter pins; once the walker
         // is attached the drawn view takes elevation and boom from the chase record, so the
         // attribution switch restores the caller elevation and boom (the record yaw still drives).
         scene.UseOrbitElevationAndBoomForTests = true;
@@ -149,7 +149,7 @@ public sealed class SceneNodeBandTests
     {
         var scene = new LevelScene(Pa("HK.MIS"));
         scene.EnableObjectives();
-        // Todo 310: controlled caller camera for the measured cell masks; once the walker is
+        // Record-driven camera: controlled caller camera for the measured cell masks; once the walker is
         // attached the drawn view takes elevation and boom from the chase record, so the
         // attribution switch restores the caller elevation and boom (the record yaw still drives).
         scene.UseOrbitElevationAndBoomForTests = true;
@@ -178,7 +178,7 @@ public sealed class SceneNodeBandTests
         string ov = Path.Combine(Path.GetDirectoryName(pa)!, "CW", "OV.MIS");
         var scene = new LevelScene(ov);
         scene.EnableObjectives();
-        // Todo 310: controlled caller camera for the measured cell masks and counters; once the
+        // Record-driven camera: controlled caller camera for the measured cell masks and counters; once the
         // walker is attached the drawn view takes elevation and boom from the chase record, so
         // the attribution switch restores the caller elevation and boom (the record yaw still drives).
         scene.UseOrbitElevationAndBoomForTests = true;

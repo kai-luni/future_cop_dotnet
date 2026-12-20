@@ -13,9 +13,9 @@ Two live loader-stream bugs corrupt the port's `D_800A7040` spawn-table bank and
    before checking `tag == fillTag`, rejecting 2 shipped `Cact` streams where `FILL` sits 4 or 8
    bytes before a `0x6000` read-block boundary.
 
-Split out from `docs/todo/278-ground-marker-cone-contact-damage-branch.md` (`e02c542`
+Split out from the ground-marker cone contact-damage branch (`e02c542`
 investigation, re-verified at base `408f4a3`). Fixing these bugs is a prerequisite for the
-action-`0x11` / kind-`0x57` beam-sweep follow-up (**todo 315**, owned by the 252 worker), which
+action-`0x11` / kind-`0x57` beam-sweep follow-up (**todo 315**, owned by the weapon-pass worker), which
 is blocked while leaked `Cact` records mask row-1 columns `0x64` and `0x69`.
 
 ## Evidence
@@ -141,9 +141,9 @@ streams).
    `EnemyBoltAndMuzzleTests.cs:185-199`) to assert retail reassembled behaviour, and keep the
    shared `MisFile.ReassembleStreamedPayload` / `EnemySpawnTable` path reusable for downstream
    consumers — specifically the action-`0x11` / kind-`0x57` beam-sweep follow-up (**todo 315**,
-   owned by the 252 worker).
+   owned by the weapon-pass worker).
 4. Out of scope here: porting `gHandleBeamSweepEffect` / `gSweepBeamSegments` (todo 315) and the
-   unreachable `0x400` ground-marker cone branch (todo 278).
+   unreachable `0x400` ground-marker cone branch.
 
 ## Acceptance
 

@@ -205,7 +205,7 @@ public sealed class MuzzleEffectGeometryTests
     }
 
     /// <summary>
-    /// Todo 252 item 6: the three func_8006D520 calls of gTickEffectNodes and their <c>+0x2E</c> gate,
+    /// Weapon-pass item 6: the three func_8006D520 calls of gTickEffectNodes and their <c>+0x2E</c> gate,
     /// pinned on the shipped row-1 cell-event record. :116 calls the marker on the tick the colour
     /// drain retires the node, :144 every fourth frame of D_8009FA50 and :146 once more when the
     /// width reaches the record's limit after moving (<c>+0x9A != +0x12</c>).
@@ -277,7 +277,7 @@ public sealed class MuzzleEffectGeometryTests
         // and the bolt model's box extends 4480 units (extent 280 << 4) behind its position along the
         // flight, so a walker on the turret's base takes the first bolt on its spawn frame and the
         // flight these tests follow never exists. 0x2000 kept the camera anchor on the turret only
-        // while the phantom spawn wall push (todo 309: zero func_800518A8 corner history) carried
+        // while the phantom spawn wall push (negative-heading start: zero func_800518A8 corner history) carried
         // the walker about 0x600 back towards the turret onto the ledge beside it (X = unit - 0x1A07
         // when the shot fires). At rest the walker dropped 0x2000 beside it falls about 10700 units
         // to the ground and the ring leaves the anchored view, so it now stands 0x1C00 beside the

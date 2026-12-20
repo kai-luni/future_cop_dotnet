@@ -121,7 +121,7 @@ public sealed class CellEventConsumptionTests
     }
 
     /// <summary>
-    /// Item 6(b) and (c) of todo 252 on the production frame: the kind-0x5C object a player's
+    /// Item 6(b) and (c) of the weapon visual/effect passes on the production frame: the kind-0x5C object a player's
     /// action-0x0F half spawns runs <c>gBuildNodePlacement.c:254-262</c> against the owner's model
     /// scale (<c>gCreateModelNode.c:235</c>: <c>FrameBounds[InstanceFrame][6]</c>), turning raw
     /// <c>+0x4C = -6554</c> into a positive width (<c>452</c> on CONFT), and <c>D_8009FA50</c>
@@ -333,7 +333,7 @@ public sealed class CellEventConsumptionTests
     }
 
     /// <summary>
-    /// Todo 97 / 252(b), family 0x0F, the ground-marker readers of the cell-event node:
+    /// Todo 97 / the weapon-pass (b), family 0x0F, the ground-marker readers of the cell-event node:
     /// <c>gBuildNodePlacement.c:196-198</c> reads raw <c>+0x4C</c> (<c>-6554</c> in every shipped
     /// action-0x0F record), and <c>:254-262</c> rescales a negative word by the anchor's scale
     /// (<c>gCreateModelNode.c:235</c>: the player's <c>ModelInstance.radius &gt;&gt; 4</c>,

@@ -970,7 +970,7 @@ public sealed partial class LevelScene
         vmState.GameSession[2] = _sessionDifficulty; // gGameMain.c:205 / the selected player option
         vmState.GameSession[RpnsVmState.SessionPlayerCount] = 1;
         // +0x4C, the round word: the first inline load script of every Captain ladder record tests it
-        // (todo 274 census), so it must hold the session's round before the walk runs them.
+        // (sky-captain census), so it must hold the session's round before the walk runs them.
         vmState.GameSession[RoundWord] = _sessionRound;
         var captainRequests = records
             .Where(r => r.Type == SkyCaptainSystem.SkyCaptainType && r.Container == EntityContainer.Cact)
@@ -1785,7 +1785,7 @@ public sealed partial class LevelScene
         else CullActiveSolo();
         // gRunGameFrameLoop.c:161-172 fills one D_800A1920 record per live player entity and
         // publishes the count with gSetSoundSpatialMode (:184). The port resolves its listeners at
-        // the play call instead (todo 85), so the count comes from the same live players here: two
+        // the play call instead (positional world sfx), so the count comes from the same live players here: two
         // for a split session, one otherwise. func_800458E8 only measures the second record in the
         // two-listener case.
         SfxMixer?.SetSoundSpatialMode(_secondPlayer is not null && (_walkerWorld?.Players ?? 1) >= 2 ? 2 : 1);
@@ -4352,7 +4352,7 @@ public sealed partial class LevelScene
     /// <summary>
     /// Test-only orbit control for the pre-239 digests and split geometry reference. Restores the
     /// caller's drawn-view sources - yaw, elevation and boom distance, the pre-239 orbit camera -
-    /// never the listener, chase state or RNG. Before todo 310 the elevation and distance were
+    /// never the listener, chase state or RNG. Before the record-driven camera the elevation and distance were
     /// always the caller's, so restoring the yaw alone reproduced those frames; it now restores
     /// all three (see <see cref="UseOrbitElevationAndBoomForTests"/>). There is no retail toggle;
     /// only FutureCop.Assets.Tests sets this internal property.
@@ -4360,8 +4360,8 @@ public sealed partial class LevelScene
     internal bool UseOrbitYawForTests { get; set; }
 
     /// <summary>
-    /// Test-only attribution switch for todo 310: restores only the caller's resolved elevation
-    /// and boom distance as the drawn-view source (the pre-310 drawn view, keeping the record
+    /// Test-only attribution switch for the record-driven camera: restores only the caller's resolved elevation
+    /// and boom distance as the drawn-view source (the pre-record-driven drawn view, keeping the record
     /// yaw) so the re-pinned raster and split tests can reproduce each previous digest in the
     /// same replay. Production never sets it.
     /// </summary>
@@ -4399,7 +4399,7 @@ public sealed partial class LevelScene
     /// cosP*cosA), the eye-to-pivot axis gComputeCameraEye.c:169-181 places the eye on, so the
     /// sign is the pitch word's own (positive pitch = camera above, like Turn's positive
     /// elevation). UseOrbitYawForTests and UseOrbitElevationAndBoomForTests restore the caller
-    /// source (the pre-239 / pre-310 drawn view).
+    /// source (the pre-239 / pre-record-driven drawn view).
     /// </summary>
     private double DrawnViewElevationDegrees(LevelCamera resolved, ChaseCameraState chase) =>
         chase.HasCamera && !UseOrbitYawForTests && !UseOrbitElevationAndBoomForTests
@@ -5284,7 +5284,7 @@ public sealed partial class LevelScene
         // both submissions draw part group 0 only. Bit 0x20 of obj+0x24 answers the message without
         // either submission (:89, 8002AD58.c:83-87). The flag word of :91-95 - bit 0x2000000, the
         // darkened part mode of gDrawModelInstanceParts.c:73-81 - has no input in the port's face
-        // walk (todo 259, Open).
+        // walk (resupply-binding residual).
         int resupplyPads = 0;
         _drawnResupplyModels.Clear();
         foreach (var entity in _entities?.Units ?? Enumerable.Empty<LiveEntity>())

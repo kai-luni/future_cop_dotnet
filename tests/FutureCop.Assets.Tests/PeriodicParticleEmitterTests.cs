@@ -793,10 +793,10 @@ public sealed class PeriodicParticleEmitterTests
                     else covered++;
                 }
             }
-        // 52 orbit / 50 chase since todo 312 and 310: the fresh session's round word 0 skips the
+        // 52 orbit / 50 chase since todo 312 and the record-driven camera: the fresh session's round word 0 skips the
         // Captain's (rng & 3) spawn draw (gInitStrategicDrone.c:216-217), so the emitter particles
         // draw one stream position earlier (45/49 at the former fixed strategy level 4; chase 47
-        // before todo 309), and the record-driven view of todo 310 queues 65 tiles instead of 66
+        // before the negative-heading start), and the record-driven camera queues 65 tiles instead of 66
         // (one culls) and changes 50 chase pixels instead of 54.
         Assert.Equal(orbit ? 52 : 50, changed);
         Assert.Equal(lastTile.Count, changed + covered + alreadyTileColour);
@@ -1073,7 +1073,7 @@ public sealed class PeriodicParticleEmitterTests
             byte red, byte green, byte blue, int abr) { }
     }
 
-    // Re-pinned for todo 309: the spawn reset now stores the func_800518A8 wall-test corners
+    // Re-pinned for the negative-heading start: the spawn reset now stores the func_800518A8 wall-test corners
     // (gResetCompoundEntityAnimation.c:142, gUpdateMorphBounds.c:129-130 into state + 0x10C) like
     // retail. The old zero history made the first gTestFootprintEdges call (gTestFootprintEdges.c:76)
     // trace each corner ray from the world origin, which hit a wall and pushed the CONFT walker
@@ -1100,11 +1100,11 @@ public sealed class PeriodicParticleEmitterTests
     /// exactly, for both frame 0 and frame 120. Whatever the default path changes in those frames
     /// is therefore the point-tile pass alone. The OVMP frame-120 digest was re-pinned for todo 241
     /// together with the rest of that file: it now includes the spawned Csac units' obj+0x92/+0x93
-    /// seed (<c>gInitEntityBase.c:116-117</c>), which no emitter switch touches. Todo 310: the
+    /// seed (<c>gInitEntityBase.c:116-117</c>), which no emitter switch touches. Record-driven camera: the
     /// chase projection no longer exposes any OVMP tile pixel (the record-driven view culls them
     /// all), so the OVMP chase tile-free hash now equals the live one; the CONFT chase frame still
     /// exposes 50 tile pixels.
-    /// The OVMP orbit frame-0 digest was re-pinned for todo 250 with that file too: the type-0x24
+    /// The OVMP orbit frame-0 digest was re-pinned for the captured-tower symptom with that file too: the type-0x24
     /// outpost pair now draws the platform on the child part's vertex 0 instead of both models
     /// unrotated at the record origin, and record 270 is the one outpost in that frame. No emitter
     /// switch touches it, so the control still isolates the point-tile pass.
@@ -1536,8 +1536,8 @@ public sealed class PeriodicParticleEmitterTests
     /// (<c>0x03000000 | ((SZ3 - 0x100) &amp; 0xFFFF)</c>, <c>gDrawObjectPointTiles.c:228-232</c>) into
     /// <c>((depth - min) &gt;&gt; shift) + 1</c> and links each new packet in front of the bucket head,
     /// so equal depths draw in reverse submission order. In this frame 62 of the 65 keys are distinct
-    /// (three equal-key pairs; one pair since todo 312, three since the record-driven view of todo
-    /// 310 culls one tile); every tie group lies on distinct 1x1 pixels, so neither tie-break moves
+    /// (three equal-key pairs; one pair since todo 312, three since the record-driven camera
+    /// culls one tile); every tie group lies on distinct 1x1 pixels, so neither tie-break moves
     /// a pixel.
     /// </para>
     /// </summary>
@@ -1558,9 +1558,9 @@ public sealed class PeriodicParticleEmitterTests
 
         // Todo 312 (the fresh session's round word 0 skips the Captain's (rng & 3) spawn draw,
         // gInitStrategicDrone.c:216-217, so every particle draws one stream position earlier) and
-        // todo 310 (the record-driven view culls one tile): 62 distinct keys and three equal-key
-        // pairs (65 distinct keys and one pair before todo 310; 60 keys, a triple and four pairs at
-        // the former fixed strategy level 4 since todo 309); every tie group still lies on distinct
+        // the record-driven camera (the view culls one tile): 62 distinct keys and three equal-key
+        // pairs (65 distinct keys and one pair before the record-driven camera; 60 keys, a triple and four pairs at
+        // the former fixed strategy level 4 since the negative-heading start); every tie group still lies on distinct
         // pixels.
         Assert.Equal(62, tiles.Select(t => t.Key).Distinct().Count());
         var ties = tiles.GroupBy(t => t.Key).Where(g => g.Count() > 1).ToList();

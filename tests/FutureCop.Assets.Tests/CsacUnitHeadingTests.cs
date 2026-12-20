@@ -82,9 +82,9 @@ public sealed class CsacUnitHeadingTests
     /// </summary>
     private static byte[] Render(LevelScene scene)
     {
-        // Todo 310: controlled caller camera for the orientation pins; with a live record the
+        // Record-driven camera: controlled caller camera for the orientation pins; with a live record the
         // drawn view takes elevation and boom from the record, so the attribution switch restores
-        // the caller elevation and boom (the record yaw still drives, as before todo 310).
+        // the caller elevation and boom (the record yaw still drives, as before the record-driven camera).
         scene.UseOrbitElevationAndBoomForTests = true;
         scene.Render(new LevelCamera(180.0, 20.0, 0x1200));
         return (byte[])scene.Rgb.Clone();

@@ -82,12 +82,12 @@ public sealed record ResupplyCell(
 /// obj+0xD4, at the spin matrix of :205 and the frame of :198 (see
 /// <see cref="DrawsSecondInstance"/>). The flag word of :91-95 - bit 0x2000000, the darkened part
 /// mode of gDrawModelInstanceParts.c:73-81 - is not carried by the port's face walk, which has no
-/// colour-mode input (todo 259, Open).
+/// colour-mode input (resupply-binding residual).
 /// </para>
 /// <para>
 /// <b>Not modelled.</b> The +0xA0 word of the owner's control block (:174, :187): written after a
 /// payout on a type-1 owner and never read anywhere in the decompilation, so the port does not
-/// write it (todo 259, Open).
+/// write it (resupply-binding residual).
 /// </para>
 /// </remarks>
 public sealed class ResupplyActorEntity : LiveEntity, ICsacNodeId
