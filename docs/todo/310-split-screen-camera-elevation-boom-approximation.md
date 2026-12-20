@@ -78,3 +78,149 @@ shake, hide-flag, HUD and draw-area behaviour that todo 156 documents as retail.
   proven red, and the solo frame regression pins are re-recorded honestly.
 - Kai's window playtest and a retail split-frame oracle remain separate evidence; no retail
   per-pixel attribution is claimed (`tests/golden` holds no retail two-player capture).
+
+## Status (2026-12-20, base be29658b79a5d89b89848e7e0257dc01fc1d5e00, task/1223-310)
+
+Implemented in `src/FutureCop.View/LevelScene.cs`: the shared `RenderPassBody`/`DrawnView` path now
+takes each pass's elevation and boom from that pass's own chase-camera record once it exists, for
+the solo pass and both split passes. `DrawnViewElevationDegrees` (:4404) is `CameraPitch * 360/4096`
+- the eased pitch word `gUpdateChaseCamera.c:440-458` stores through `gSetCameraRotation` (:512);
+`ViewTransform.Turn`'s rows match `gBuildRotationMatrix`'s rows at that elevation (row 2 is axis70,
+`(cosP*sinA, -sinP, cosP*cosA)`, the eye-to-pivot axis `gComputeCameraEye.c:169-181` places the eye
+on), so the sign is the pitch word's own. `DrawnViewBoomDistance` (:4421) is
+`(ComputeBoomDistance(CameraPitch) - (Zoom << 7)) / 16` model units: the :491 boom (world units)
+with the :513 zoom term along axis70 - axis70 is Turn's row 2, so the zoom shortens the drawn boom
+by `(zoom << 7) / 16` model units, the same negative shift `D_8009AEC4` carries as
+`DistanceOffsetModelUnits`; the /16 world-to-model conversion truncates (port convention, no C
+counterpart). The caller's resolved yaw/elevation/distance remain the pre-record fallback only;
+yaw, shake, hide-flag, HUD, draw-area and record-selection behaviour are unchanged. Citation
+re-pins after the edit: `LevelCamera` :16, `ResolvePreset` :22, `UseOrbitYawForTests` :4360,
+`UseOrbitElevationAndBoomForTests` :4368 (new), `DrawnViewYawDegrees` :4389, `DrawnView` :4437,
+`RenderPassBody` :4671 (the Evidence's :4286-4287/:4300-4318/:4534/:4542-4543 are stale).
+
+Attribution switch: `LevelScene.UseOrbitElevationAndBoomForTests` (:4368, internal, test-only)
+restores the caller's elevation and boom with the record yaw kept - the pre-310 drawn view - and
+reproduces every pre-310 digest byte for byte in the same replay (verified for every re-pinned
+configuration below). `UseOrbitYawForTests` now restores all three caller sources: before this todo
+elevation/distance were always the caller's, so restoring the yaw alone reproduced the pre-239
+frames; it still does (every orbit=true digest in `LevelSceneRasterGoldenTests` is unchanged).
+
+Mutation witness (force the orbit elevation/boom back): both helpers reduced to
+`=> resolved.Elevation;` / `=> resolved.Distance;`, mutant sha256
+`fe72f6cf821bd4ff207a141c3e7c520bd4ad78d20df9e008882cd9253c17b31a`, rebuilt with
+`dotnet build tests/FutureCop.Assets.Tests/FutureCop.Assets.Tests.csproj -m:1 --no-incremental`
+(exit 0): `RecordDrivenDrawnViewTests` Failed/Passed/Skipped 2/1/0
+(`SoloDrawnViewTakesEasedPitchAndBoomFromTheRecord`, `EachSplitPassDrawsItsOwnRecordPitchAndBoom`
+red; the pre-record fallback test stays green as it must), `SplitScreenViewTests` 3/17/0
+(`SoloFrameIsByteIdenticalToTheRecordedBase`, `HostFrameDrawsEachPlayersOwnViewAndHud`,
+`SplitPassesProjectEachPlayersOwnViewWithTheTwoPlayerGte` red), `LevelSceneRasterGoldenTests`
+22/27/0 (every chase row plus the attribution theory red). Restored from a saved copy (a
+`git checkout --` would restore HEAD and wipe the uncommitted feature); sha256 before/after
+identical: `847235b9a4e30563219afa3332e0ddc86df91b9cd788f90b21db3cd9efa76efe` /
+`847235b9a4e30563219afa3332e0ddc86df91b9cd788f90b21db3cd9efa76efe`; rebuilt (exit 0), all filters
+green again.
+
+Counts (env `FC_REQUIRE_RETAIL=1 FC_RETAIL_DISC=$PWD/build/disc/files
+FUTURECOP_SLUS=$PWD/build/disc/files/SLUS_007.39`; build exit 0, 0 errors, 26 warnings; each row
+`dotnet test ... --no-build -m:1 --filter FullyQualifiedName~<name>`, Failed/Passed/Skipped;
+baseline column measured at be29658 before the edit):
+
+| Filter | base | head |
+|---|---|---|
+| SplitScreenViewTests | 0/20/0 | 0/20/0 |
+| LevelSceneRasterGoldenTests | 0/47/0 | 0/49/0 (2 new attribution cases) |
+| PeriodicParticleEmitterTests | 0/71/0 | 0/71/0 |
+| MenuFlowTests | 0/76/0 | 0/76/0 |
+| SkyCaptainSpawnCensusTests | 0/3/0 | 0/3/0 |
+| MuzzleEffectGeometryTests | 0/8/0 | 0/8/0 |
+| HeavyUnitPurchaseP2Tests | 0/3/0 | 0/3/0 |
+| CactArchiveOrderTests | 0/6/0 | 0/6/0 |
+| ResupplyShippedPlacementTests | 1/2/0 | 1/2/0 (same pre-existing `Lax1CactPadsAreInitializedInArchiveIdOrder` failure, byte-identical message at both heads) |
+| RecordDrivenDrawnViewTests (new) | n/a | 0/3/0 |
+| CameraGroundAnchorTests | 0/31/0 | 0/31/0 |
+| ChaseCameraShakeStreamTests | 0/4/0 | 0/4/0 |
+| ChaseCameraShakeRoutingTests | 0/4/0 | 0/4/0 |
+| CameraOverrideFocusTests | 0/3/0 | 0/3/0 |
+| CameraOverrideRetailCensusTests | 0/2/0 | 0/2/0 |
+| MenuFlowCameraPresetTests | 0/5/0 | 0/5/0 |
+| DeferredScenePropTests | 0/18/0 | 0/18/0 |
+| CsacUnitHeadingTests | 0/4/0 | 0/4/0 |
+
+Changed digests (all re-pinned in `tests/FutureCop.Assets.Tests/LevelSceneRasterGoldenTests.cs`
+and `tests/FutureCop.Assets.Tests/PeriodicParticleEmitterTests.cs`; no `tests/golden/` file
+changed - the digests live as literals in those two files. Every old value below is reproduced
+byte-for-byte with `UseOrbitElevationAndBoomForTests = true` in the same replay - measured for
+every configuration - and the committed theory
+`TheRecordDrivenPitchAndBoomAloneMoveTheChaseDigests` pins the default-configuration pairs. Each
+change comes from the new record-driven pitch/boom: the frame is the same replay, menu session and
+feature masks, and only the drawn-view elevation/boom source differs):
+
+- CONFT chase frame 0 (default view): `DCA443D1…` -> `46B09705…` (baseline theory, no-animations
+  theory, PPE whole-feature-disable row).
+- CONFT chase frame 120 default: `FD33AD08…` -> `1E50EF31…` (baseline, round-word live row,
+  kind-5D retired row, pre-todo-180 default drawn row, PPE delta final literal).
+- OVMP chase frame 0: `C17A83F9…` -> `8A1DE518…` (baseline, no-animations, UV-seed in-test
+  literal, PPE whole-feature-disable row).
+- OVMP chase frame 120 default: `CFBC843B…` -> `D755431F…` (baseline, round-word live row,
+  kind-5D retired row, no-animations row, UV-seed in-test literal).
+- CONFT chase frame 120 no-animations: `BEFFD986…` -> `C66F55EF…` (two rows).
+- CONFT chase frame 120 no-semi-blend: `7CF3887F…` -> `5319EEA7…` (two rows).
+- CONFT chase frame 120 no-props animated, blend off/on: `C74958F2…`/`C767B34D…` ->
+  `E255054C…`/`621E0A89…` (theory rows and pre-todo-180 drawn rows).
+- CONFT chase frame 120 no-props frozen, blend off/on: `0CC9ED7F…`/`E7E0A219…` ->
+  `61E46CC2…`/`F9A2D941…` (theory rows and pre-todo-180 drawn rows).
+- CONFT chase frame 120 tile-suppressed, per configuration: default `31690486…`->`12F88FC0…`,
+  no-animations `63F7A057…`->`E131D951…`, no-semi-blend `98AE4EFA…`->`8E2F8BBD…`,
+  no-props-animated `6DCAB3BF…`->`7EC1BAAA…`, no-props-animated-blend-on `CDACD141…`->`5B256579…`,
+  no-props-frozen `247F5312…`->`48355164…`, no-props-frozen-blend-on `7166BBA6…`->`AAA506AB…`
+  (pre-todo-180 theory rows; `31690486…`->`12F88FC0…` also in the PPE whole-feature-disable CONFT
+  row and the PPE delta suppressed literal).
+- Round-word theory chase rows: CONFT level-4 `7655A6B8…`->`2285929B…`; OVMP level-4
+  `C56469DD…`->`D755431F…` (the OVMP chase frame no longer shows the strategy-level difference -
+  forced level 4 and the live round word now give one digest; the theory doc says so).
+- Kind-5D theory chase rows: CONFT with-crosses `6AA96169…`->`0C74B1CA…`, changed pixels 174->216;
+  OVMP with-crosses `AFCBA34D…`->`00B8F0B0…`, changed pixels 208->214.
+- Semi-blend theory chase frame 0: CONFT `B178063A…`->`2DF13FC9…`; OVMP `37802197…`->`8A1DE518…`
+  and frame 120 `61F20079…`->`D755431F…` (the OVMP chase frames no longer change with the blend
+  pass off - the theory doc says so).
+- No-props theory in-test chase frame-0 literal (2 occurrences): `4BFA3573…`->`20A2CE72…`.
+- UV-seed theory in-test chase literals: unseeded frame 120 `10BE3677…`->`A683D173…`, whole delta
+  2721->1198 pixels.
+- PPE whole-feature-disable OVMP chase frame 120: `406EA05F…`->`D755431F…` (the chase projection
+  no longer exposes any OVMP tile pixel - the doc says so).
+- PPE delta theory: suppressed `31690486…`->`12F88FC0…`, drawn `FD33AD08…`->`1E50EF31…`, tiles
+  66->65 chase (orbit still 66), changed 54->50 chase (orbit still 52).
+- PPE opaque-tile census (default chase view): tiles 66->65, distinct keys 65->62, tie groups one
+  pair -> three pairs of two; the per-tie distinct-pixel assertion still holds.
+- Pre-todo-180 theory trailing counts: tiles 66->65 chase (orbit-conditional `orbit ? 66 : 65`),
+  changed 54->50 chase (`orbit ? 52 : 50`).
+- `SplitScreenViewTests.SoloFrameIsByteIdenticalToTheRecordedBase`: live arm `620B3788…`/
+  `29758818…` counts (262,187,4) -> `4E073AFB…`/`86CF60D0…` counts (153,158,5); the old pins are
+  kept as the two attribution arms (elev/boom switch -> pre-310 frame; both switches -> pre-239
+  frame `1D961187…`/`4217B2C2…` counts (265,162,4)), each reproduced byte-for-byte.
+
+Test-file changes beyond digests: `SplitScreenViewTests` T1 replays each pass's own record words
+(yaw, eased pitch, boom) through the orbit path; T2a and T6b re-place both records at spawn state
+first (PlaceAtSpawn is a pure function of the pose, so turn/restore is exact - the settled record
+carries sight-line-probe state a spawn placement cannot reproduce, and the record-driven view now
+shows it); T6b's camera arms now assert caller-elevation/distance inertness once records exist and
+tilt each player's own record through `StepTransform` (map null, probe arm skipped) with
+byte-exact restore; T7b/T7c and the QEMU-oracle tests in `DeferredScenePropTests` and
+`CsacUnitHeadingTests` pin controlled-camera fixtures and restore the caller elevation/boom through
+the attribution switch (their oracle pins are unchanged). New file
+`tests/FutureCop.Assets.Tests/RecordDrivenDrawnViewTests.cs` reads the elevation back from the
+submitted rows (atan2) and the boom back from the submitted translation (exact integer readback
+against the recovered mech pivot) for the solo pass, both split passes with deliberately divergent
+records, and the pre-record caller fallback.
+
+## Open
+
+- Kai's window playtest is still separate evidence and has not been run; no visual claim is made
+  from the port-only digests.
+- A retail split-frame oracle remains absent (`tests/golden` holds no retail two-player capture);
+  no retail per-pixel attribution is claimed. The re-pinned digests are port regression pins, and
+  every old value is reproduced through the committed attribution switch, not through a retail
+  capture.
+- The boom unit conversion (/16 world->model, truncating) and the Turn-parameterization anchoring
+  at the mech pivot (rather than the record's eye) are port conventions without a C counterpart;
+  the record's own `Eye` is still not what the drawn view is built from.
