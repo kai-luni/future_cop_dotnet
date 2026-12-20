@@ -32,10 +32,10 @@ claim that the complete missions or a retail playthrough have been verified.
   | CW/M1A1.MIS | 1: 0x1c760c = -3072; 303: 0x1ca6fc = -3072 |
   | CW/UN.MIS | 2: 0x1bc248 = 1536; 53: 0x1bc308 = 1536 |
   | CW/LAX1.MIS | 28: 0x1c0d9c = 0; 154: 0x1c0f00 = 0 |
-  | CW/M4A1.MIS | 288: 0x1e4b04 = -2048; 1: 0x1e6aa8 = -2048 |
+  | CW/M4A1.MIS | 1: 0x1e6aa8 = -2048; 288: 0x1e4b04 = -2048 (preferred slots; archive order reversed) |
   | PA/HK.MIS | 12: 0x1ab360 = -3072; 16: 0x1ab448 = -1024 |
 
-- Port `MisFile.cs:43-77` reads the signed halfword at record +0x24;
+- Port `MisFile.cs:46-91` reads the signed halfword at record +0x24;
   `MenuFlow.cs:818-861` calls `EnableMechMovement` before
   `EnableSecondPlayer`, catches the error and remains in Loadout.
   `LevelScene.cs:447-456,3103-3144` calls `MechSpawn.CreateWalker` for each
@@ -104,10 +104,10 @@ this census does not prescribe an incomplete implementation.
     `ResetCompoundState` no longer calls `BuildBasis` or writes the facing
     axis.
   - `FutureCop.View.LevelScene.ResetWalkerForRespawn(walker, actor, unit)`
-    (`src/FutureCop.View/LevelScene.cs:3290-3296`): copies the unit's
+    (`src/FutureCop.View/LevelScene.cs:3297-3311`): copies the unit's
     checkpoint position into the walker before the reset, matching
     `gRespawnPlayerEntity.c:138` before the reset of `:177`; both respawn
-    hooks pass the unit (`LevelScene.cs:3072-3078,3129`). A respawn now
+    hooks pass the unit (`LevelScene.cs:3075-3081,3130-3132`). A respawn now
     keeps the facing axis from before death, as retail does (the first 309
     implementation recomputed it from the heading).
   - `FutureCop.Assets.Tests.MenuFlowTests.CooperativeShippedMissionsWithSupportedSpawnsReachBothPlayers`
@@ -120,8 +120,8 @@ this census does not prescribe an incomplete implementation.
     (`MenuFlow.Advance`), split rendering, and `PA/HK.MIS` respawn. The fix
     added an identity-basis check and a stored-corners check against an
     independently computed unrotated transform (`IdentityWallTestCorners`)
-    for all nine missions of this todo (`MenuFlowTests.cs:426-447`), plus
-    the HK respawn checkpoint/corners check (`MenuFlowTests.cs:368-375`).
+    for all nine missions of this todo (`MenuFlowTests.cs:430-450`), plus
+    the HK respawn checkpoint/corners check (`MenuFlowTests.cs:376-378`).
 - **Measured filtered checks** (retail environment, as recorded with fix
   commit `f572915`; not re-run for this documentation update):
   - Baseline at `8ea3208` (todo 309 implementation `0902711`): the five
@@ -163,12 +163,61 @@ this census does not prescribe an incomplete implementation.
   - Kai's actual two-player live playtest of `M3A`, `OV`, `M1A1`, `M4A1`
     and `PA/HK.MIS`; the full unfiltered Retail suite at the merged head
     (left to the integration lead); asset-free CI run.
-  - `gRespawnPlayerEntity.c:140-144` (contact-centre and companion-part
-    transforms) is still not ported on respawn — outside this fix.
+  - `gRespawnPlayerEntity.c:140-144` contact-centre and companion-part
+    transforms are now ported before the compound reset; see the 1223 status
+    below. Direct C harness vectors for this respawn path remain open.
   - No C harness compares the corner-history values directly; the identity
     transform is derived from the GTE code plus the disc constant
     `D_8009AA38`.
-  - `MisFile.ReadPlayerActors` does not read the preferred-slot byte
-    (`tACT +0x27`), so `CW/M4A1.MIS` assigns player slots in archive order
-    (`288`, `1`) rather than preferred slot (`1`, `0`), both carrying
-    heading `-2048`.
+  - `MisFile.ReadPlayerActors` now reads the signed preferred-slot byte;
+    `CW/M4A1.MIS` assigns actor 1 to player 1 and actor 288 to player 2. Sparse
+    or invalid preferred indices and occupied-preference fallback have no
+    shipped-mission regression in this delivery; see the 1223 status below.
+
+## Status (2026-12-20, base 408f4a3, task/1223-309)
+
+- `MisFile.ReadPlayerActors` (`MisFile.cs:46-91`) reads signed spawn +0x27
+  and applies the preferred vacant slot, falling back to the first free slot
+  (`gInitPlayerUnit.c:176-190`). The missing-byte fallback is a port guard, not
+  a documented retail case. Disc `CW/M4A1.MIS` has archive actors 288 and 1
+  requesting slots 1 and 0; `MenuFlowTests.cs:294-304` re-derives the expected
+  actor order, while `CooperativeShippedMissionsWithSupportedSpawnsReachBothPlayers`
+  at `:247-258` also exercises other missions with `-1` preferences. Among the
+  15 mission archives scanned, none exercised a sparse slot or an occupied
+  preference. `PlayerSlots` retains gaps for `LevelScene` slot lookup, but sparse
+  or occupied cases are not production-path tested. The port rejects values below
+  -1, whereas C indexes its table directly; parity for invalid records is not
+  claimed.
+- Both respawn callbacks (`LevelScene.cs:3075-3081,3130-3132`) call the shared
+  `ResetWalkerForRespawn` (`:3297-3311`): checkpoint translation, prior-frame
+  3DBB centre and part-0 transform precede animation reset. The per-player
+  companion pose is retained for the respawn tick's resupply and draw consumers
+  (`:2331-2365,3613-3621,4845-4847,4881-4883`). Retail
+  `gRespawnPlayerEntity.c:138-144,146-177` makes these writes in that order;
+  `gUpdatePlayerEntity.c:227-235` returns on the respawn tick and
+  `gSlewEntityAim.c:117-118,191-201` rewrites the companion on the next live
+  tick. `RespawnTransform309Tests.cs:10-88` drives actual CONFT 2P entities
+  through retirement/countdown and checks centre and companion consumer for
+  both players, plus P2's respawn-frame submitted orientation. Companion arm
+  and extra-part matrices on the respawn frame remain unverified against C.
+- Retail-required at this task working tree: affected `MenuFlowTests`,
+  `LevelSceneRasterGoldenTests`, `PeriodicParticleEmitterTests`,
+  `SplitScreenViewTests`, `RespawnTransform309Tests`,
+  `ResupplyPadInvulnerabilityTests`, and `PlayerLifecycleDeathTests`: exit 0,
+  failed/passed/skipped 0/223/0. Full Assets suite exit 0, 0/5474/0; GPU suite
+  exit 0, 0/179/0. Asset-free isolated copy: Assets exit 0, 0/2197/899; GPU
+  exit 0, 0/171/8. These are local precommit results, not merged-head or CI
+  results. No recorded raster golden changed or was re-pinned; the existing
+  golden replay does not cover every possible respawn frame.
+- Targeted mutations, each non-incrementally rebuilt (build exit 0), restored
+  with `git checkout --` from the staged source, then rebuilt and rerun:
+  preference forced to -1: exit 1, 1/0/0 on the negative-heading menu test;
+  restored exit 0, 0/1/0. Omitted centre refresh: exit 1, 2/3/0 on the five
+  respawn tests (both centre cases); restored exit 0, 0/5/0. Omitted companion
+  transform: exit 1, 2/3/0 (both companion cases); restored exit 0, 0/5/0.
+  Identity companion orientation: exit 1, 1/0/0 on the orientation test;
+  restored exit 0, 0/1/0. Restored SHA-256 before/after pairs:
+  `MisFile.cs` `38eb8d94f23e2789dfec7c4635e2b6f3b50dfb9f449d30fa79ebc17226603d40`
+  / `38eb8d94f23e2789dfec7c4635e2b6f3b50dfb9f449d30fa79ebc17226603d40`;
+  `LevelScene.cs` `d7e38919f3820804105b032861a707ab55900e9879fe77062e08bfce99343a06`
+  / `d7e38919f3820804105b032861a707ab55900e9879fe77062e08bfce99343a06`.
