@@ -214,6 +214,92 @@ public class MenuFlowTests
         Assert.Contains("cwrules.wve", output.ToString());
     }
 
+    // Shipped Crime War rows exercised through the real menu, with both players joining and ready.
+    // The negative-heading failures are tracked in todo 309, not asserted as desired behaviour here.
+    [RetailFact]
+    public void CooperativeShippedMissionsWithSupportedSpawnsReachBothPlayers()
+    {
+        string[] names = { "m2c", "m3a", "m3b", "ov", "m1a1", "un", "lax1", "m4a1" };
+        foreach (int row in new[] { 0, 2, 5, 6 })
+        {
+            using var err = new StringWriter();
+            var flow = new MenuFlow(FrontEndPath()!, SceneKind.Level, TextWriter.Null, err, enableLevelMovement: true);
+            flow.HandleKey(Down);
+            flow.FrontEnd.FrontEndListFlag = 1;
+            flow.HandleKey(Enter); flow.HandleKey(Enter); flow.HandleKey(43);
+            Assert.Equal(MenuScreen.Hub, flow.Screen);
+            flow.HandleKey(Enter);
+            for (int i = 0; i < row; i++) flow.HandleKey(Right);
+            Assert.Equal(row, flow.FrontEnd.SelectedMission);
+            flow.HandleKey(Enter);
+            Assert.Equal(names[row], flow.FrontEnd.ModuleName);
+            Assert.Equal(MenuScreen.Loadout, flow.Screen);
+            flow.HandleKey(Enter); flow.HandleKey(43);
+            Assert.Equal(MenuScreen.Scene, flow.Screen);
+            Assert.NotNull(flow.Level);
+            Assert.NotNull(flow.Level!.Walker);
+            Assert.NotNull(flow.Level.SecondPlayer);
+            Assert.Equal(names[row] + ".MIS", Path.GetFileName(flow.Level.MissionPath), ignoreCase: true);
+            Assert.Equal("CW", Path.GetFileName(Path.GetDirectoryName(flow.Level.MissionPath)));
+            Assert.Equal(2, flow.FrontEnd.Session.Players);
+            Assert.Equal(0, flow.FrontEnd.Session.Split);
+            Assert.Null(flow.LastLoadErrorPath);
+            Assert.Equal("", err.ToString());
+        }
+    }
+
+    // The normal movie-report write occurs after the selector and before the transition switch in
+    // MenuFlow.HandleKey. Observe the production handoff at that boundary, not after consumption.
+    private sealed class HandoffWriter : StringWriter
+    {
+        public Action? OnMovie;
+        public override void WriteLine(string? value)
+        {
+            if (value == "Movie not yet played: cwrules.wve") OnMovie?.Invoke();
+            base.WriteLine(value);
+        }
+    }
+
+    // gSelectCrimeWar2P.c:44-66 resets both descriptor bytes and progress before list setup;
+    // gSetupCrimeWarMissionList.c:39-53 overwrites both progress bytes if unlock-all is set.
+    // gUpdateAndDrawFrontEndMenu.c:374-383,401-404 plays the movie before dispatching transition 4.
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void CooperativeLiveHandoffObservesTransitionResetsAndListOrdering(bool unlockAll)
+    {
+        using var output = new HandoffWriter();
+        var flow = new MenuFlow("/nonexistent/CW/FE.MIS", SceneKind.Level, output, TextWriter.Null);
+        var fe = flow.FrontEnd;
+        flow.HandleKey(Down);
+        Assert.Equal(1, flow.Menu.SelectedIndex);
+        fe.SetMenuByte(0x800A377D, 7);
+        fe.SetMenuByte(0x800A386D, 6);
+        fe.CrimeWarProgress = 9;
+        fe.SavedCrimeWarProgress = 9;
+        fe.FrontEndListFlag = unlockAll ? (byte)1 : (byte)0;
+        int observations = 0;
+        output.OnMovie = () =>
+        {
+            observations++;
+            Assert.Equal(MenuScreen.Main, flow.Screen);
+            Assert.Equal(4, fe.DeferredTransition);
+            Assert.Equal(0, fe.GetMenuByte(0x800A377D));
+            Assert.Equal(0, fe.GetMenuByte(0x800A386D));
+            Assert.Equal(PrecinctAssaultData.CrimeWarMissionListAddress, fe.ListTable);
+            Assert.Equal(8, fe.ListCount);
+            // When enabled, list setup's 8 must survive the selector's earlier zero stores.
+            Assert.Equal(unlockAll ? 8 : 0, fe.CrimeWarProgress);
+            Assert.Equal(unlockAll ? 8 : 0, fe.SavedCrimeWarProgress);
+            Assert.Equal(unlockAll ? 7 : 0, fe.ListMax);
+        };
+        flow.HandleKey(Enter);
+        Assert.Equal(1, observations);
+        Assert.Equal(MenuScreen.Setup, flow.Screen);
+        Assert.Equal(PrecinctAssaultMenus.PlayerSetup2P, fe.ActiveMenu);
+        Assert.Equal(0, fe.DeferredTransition);
+    }
+
     [RetailFact]
     public void CooperativeReEntryDoesNotRequestTheRulesMovieAgain()
     {
