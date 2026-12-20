@@ -117,6 +117,62 @@ Port, `src/FutureCop.View/LevelScene.cs:227-234` - the two public listener overr
 ## Status
 
 PARTIAL (awaiting human playtest). Docs-only re-verification at base
+`4a190bb1b1a9cc3c43110d746c24c04f0d130178` on branch `task/1222-239`; the verification
+commit changes no src/, tests/ or tools/ file. The drawn yaw, shake and focus helper paths
+remain present; the focus tests still set focus directly, not through a shipped type-80
+producer. The Problem and Evidence excerpts above are historical, not current code. Current
+pins and the outstanding limits are in Open.
+
+Citation drift re-pinned at this base: `src/FutureCop.View/LevelScene.cs` gained 5 lines
+around `:1703` (SHA-256 `ea008e5c2017157a5e65b1ecc71744e929330402103de5c5cf4b8245b483b76b`),
+so pins at or below `:1703` are unchanged and pins after it moved +5 (re-pinned in Open).
+`ChaseCameraState.cs` and `MapObjectRegistry.cs` pins are unchanged, and no citation in this
+todo references the also-changed `tools/FcMainMenu/Program.cs`, `LevelWeapons.cs` or
+`LevelEnemyFire.cs`. The read-only PS1 evidence repo was re-spot-checked at `76bbd148`
+(its HEAD); `asm/us/main.s:49252` is confirmed as the obj+0xDC flag read.
+
+Retail-required (`FC_REQUIRE_RETAIL=1`, `FC_RETAIL_DISC=$PWD/build/disc/files`,
+`FUTURECOP_SLUS=$PWD/build/disc/files/SLUS_007.39`, SDK on PATH):
+`dotnet build tests/FutureCop.Assets.Tests/FutureCop.Assets.Tests.csproj -m:1` exited 0
+(0 errors). Each row below used `dotnet test tests/FutureCop.Assets.Tests/FutureCop.Assets.Tests.csproj
+--no-build -m:1 --filter FullyQualifiedName~<name>` with the exit code saved directly after the
+command; counts are Failed/Passed/Skipped.
+
+| Filter | Exit | F/P/S |
+|---|---:|---:|
+| PositionalWorldSoundTests | 0 | 0/16/0 |
+| SplitScreenViewTests | 0 | 0/20/0 |
+| CameraOverrideFocusTests | 0 | 0/3/0 |
+| EnvironmentVectorTests | 0 | 0/50/0 |
+| ChaseCameraShakeRoutingTests | 0 | 0/4/0 |
+| ChaseCameraShakeStreamTests | 0 | 0/4/0 |
+| CameraOverrideRetailCensusTests | 0 | 0/2/0 |
+| UseOrbitYawForTests | 0 | no tests matched |
+
+`UseOrbitYawForTests` is an internal control property, not a test class; its zero-match exit is
+not a pass. `SplitScreenViewTests` exercises it, including the production solo/split yaw test.
+These filtered runs do not replace full Assets/Gpu suites or a visual playtest.
+
+Witness M4 re-run at this base: removing only the message-2 `0x40` guard at
+`src/FutureCop.View/LevelScene.cs:273` (`if (!release) CameraOverrideFocus = self;` becomes
+`CameraOverrideFocus = self;`) produced mutant SHA-256
+`c2ba71baf57bb3aa77e1f2a5c96b45b053d7d7ef351e7e52d23eb5a5cd6121e9`. After
+`dotnet build tests/FutureCop.Assets.Tests/FutureCop.Assets.Tests.csproj --no-incremental -m:1`
+(exit 0) the `CameraOverrideFocusTests` filter exited 1, Failed/Passed/Skipped **1/2/0**, the
+failing test being `FocusTakesAndDropsFollowTheCameraOverrideMessages`. Restored with
+`git checkout -- src/FutureCop.View/LevelScene.cs`; SHA-256 before mutation and after restore
+are byte-identical: `ea008e5c2017157a5e65b1ecc71744e929330402103de5c5cf4b8245b483b76b` /
+`ea008e5c2017157a5e65b1ecc71744e929330402103de5c5cf4b8245b483b76b`. After the forced rebuild
+(exit 0) the same filter exited 0, **0/3/0**, with a clean `git status`.
+
+Still open: Kai's interactive window playtest, a retail shaken-view screen comparison, full
+Retail Assets and Gpu verification on the delivery SHA plus asset-free CI (lead-owned; the
+assignment prohibited the full suite here), and a production type-80 take/drop producer (the
+port has none, so the focus tests call the helper directly).
+
+### Earlier status (history)
+
+PARTIAL (awaiting human playtest). Docs-only re-verification at base
 `7bcba6b137c1bcf2be8a763082ce01bca64359d2` on branch `task/1219-239`; the verification
 commit changes no src/, tests/ or tools/ file. The drawn yaw, shake and focus helper paths
 remain present; the focus tests still set focus directly, not through a shipped type-80
@@ -161,8 +217,6 @@ Still open: Kai's interactive window playtest, a retail shaken-view screen compa
 Retail Assets and Gpu verification on the delivery SHA plus asset-free CI (lead-owned; the
 assignment prohibited the full suite here), and a production type-80 take/drop producer (the
 port has none, so the focus tests call the helper directly).
-
-### Earlier status (history)
 
 PARTIAL (awaiting human playtest). Re-verified production and filtered tests at base
 `b4207f1a9496e15ad40f157aca92b670111e00ef`. `dcb3729`, `661b58f`, `68a4869` and `9be8b91`
@@ -315,17 +369,26 @@ TRANSPOSE, MULMV, VIEW and XF1D4 rows are not in that .NET class. No hardware cl
 ## Open
 
 - **Delivery at this base.** Current port pins (old Problem/Evidence line numbers describe the
-  pre-change implementation): `src/FutureCop.View/LevelScene.cs:230,237` are the public listener
-  overrides; `:250-289` is the focus helper (property `:250`, `SetCameraOverrideFocus`
-  `:266-289`); `:297-329` resolve the two listeners;
-  `:4291,4305-4306,4319-4337` select drawn yaw and project both shake vectors;
-  `:4346-4350,4421,4553,4567-4569,4583-4587` are solo/split render, per-pass yaw and eye base.
+  pre-change implementation), re-pinned at `4a190bb1`: `src/FutureCop.View/LevelScene.cs:230,237`
+  are the public listener overrides; `:250-289` is the focus helper (property `:250`,
+  `SetCameraOverrideFocus` `:266-289`, message-2 `0x40` guard `:273`); `:297-329` resolve the
+  two listeners. The file gained 5 lines around `:1703` at this base, so the pins after that
+  point moved +5: drawn yaw is `UseOrbitYawForTests` `:4296` and `DrawnViewYawDegrees`
+  `:4310-4311`, the shake projection is `DrawnView` `:4324-4342` (axis pair `:4329-4330`,
+  Tx/Ty/Tz `:4338-4340`), solo render is `Render` `:4351-4355` (solo `RenderPass` call `:4354`),
+  `RenderSplit` `:4426` (pass calls `:4438,4440`), `RenderPassBody` `:4558`, per-pass yaw
+  `:4572-4574`, eye base `:4588-4592`, and `:3714,3724` forward `frameDelta` to each camera's
+  decay (previously `:3709,3719`); pins at or below `:1703` are unchanged.
   `src/FutureCop.Game/ChaseCameraState.cs:121,230-240,438-461,670-672` carries yaw,
-  shake displacement and decay; its yaw assignment is now `:461`, not the historical `:374`.
-  `LevelScene.cs:3709,3719` forwards `frameDelta` to each camera's decay.
-  `src/FutureCop.Game/MapObjectRegistry.cs:197-225` dispatches type 80. The old
+  shake displacement and decay; its yaw assignment is `:461`, not the historical `:374`
+  (SHA-256 `c106354bd3540dcb46158fd1dbc07aebc2cae8ee34b8db69efd8372c7c3f7835`).
+  `src/FutureCop.Game/MapObjectRegistry.cs:197-225` dispatches type 80 (`80 =>
+  EntityHandlerKind.CameraOverride` at `:224`; SHA-256
+  `488a4d9bcd9af2ab28133ba7b9abb237bc869ed7c8d685b8ae7c0eb7604a7bd6`, unchanged). The old
   `LevelScene.cs:3438,3452,3455,3556-3562,1554` citations no longer identify the described
-  pre-change code. `PositionalWorldSoundTests.cs:352` still sets the override.
+  pre-change code. `PositionalWorldSoundTests.cs:352` still sets the override. No citation in
+  this todo references the also-changed `tools/FcMainMenu/Program.cs`, `LevelWeapons.cs` or
+  `LevelEnemyFire.cs`.
 - **Tests and limits.** `tests/FutureCop.Assets.Tests/SplitScreenViewTests.cs:42-50,52-78` checks
   fallback and per-record solo/split yaw; `:183-192` uses the orbit control.
   `CameraOverrideFocusTests.cs:41-57,66-130,137-163,171-202` uses a real spawned unit but
@@ -334,43 +397,48 @@ TRANSPOSE, MULMV, VIEW and XF1D4 rows are not in that .NET class. No hardware cl
   checks irregular frame decay; routing and stream tests check drawn displacement. The census
   (`CameraOverrideRetailCensusTests.cs:14-31,33-97,99-118`) asserts 15 archives, 6,016 Cact,
   1,043 Csac, 10,977 aligned tACT chunks and no type 80, and checks 14 scenes at initial load.
-  The seven named classes exist and passed as re-measured in Status. `UseOrbitYawForTests` is a property, not
+  Every citation in this bullet was re-read at `4a190bb1` and is unchanged. The seven named
+  classes exist and passed as re-measured in Status. `UseOrbitYawForTests` is a property, not
   a class. The older multi-group, Assets and Gpu counts in Implementation are historical runs,
   not re-measurements at this base.
-- **Witness M4 (previous run at `b4207f1a`, history; re-run at this base, see Status).**
-  That run temporarily removed only the message-2 `0x40` guard at
+- **Witness M4 (re-run at `4a190bb1`, see Status; earlier runs are history).** This pass
+  temporarily removed only the message-2 `0x40` guard at
   `src/FutureCop.View/LevelScene.cs:273`, changing `if (!release) CameraOverrideFocus = self;`
   to `CameraOverrideFocus = self;`. After `dotnet build tests/FutureCop.Assets.Tests/FutureCop.Assets.Tests.csproj
-  --no-incremental -m:1 --verbosity quiet` (exit 0), the filtered command for
+  --no-incremental -m:1` (exit 0), the filtered command for
   `CameraOverrideFocusTests` exited 1, Failed/Passed/Skipped **1/2/0**: the expected
-  `FocusTakesAndDropsFollowTheCameraOverrideMessages` null assertion failed. This reproduces
-  Implementation's one-red M4, not the other mutation claims. After restore, `touch` and the
-  same forced build (exit 0), the same filter exited 0, **0/3/0**. `LevelScene.cs` SHA-256
-  before mutation and after restore, respectively:
-  `77d4e4dcbf9359d675cb56e167135ca29829083fbeef27294af618213197c1a6` /
-  `77d4e4dcbf9359d675cb56e167135ca29829083fbeef27294af618213197c1a6`.
-  The Implementation hashes `180f0852...` and `7a54d4c8...` were for earlier versions,
-  not this base; the former Open hash `6a4b78c1...` is likewise stale at this base.
-  `MapObjectRegistry.cs` now hashes
-  `488a4d9bcd9af2ab28133ba7b9abb237bc869ed7c8d685b8ae7c0eb7604a7bd6`, not the former
-  Open's historical `05037170...`. Those historical hashes are not restore evidence here.
+  `FocusTakesAndDropsFollowTheCameraOverrideMessages` assertion failed. This reproduces
+  Implementation's one-red M4, not the other mutation claims. After
+  `git checkout -- src/FutureCop.View/LevelScene.cs` and the same forced build (exit 0), the
+  same filter exited 0, **0/3/0**, with a clean `git status`. `LevelScene.cs` SHA-256 before
+  mutation and after restore, respectively:
+  `ea008e5c2017157a5e65b1ecc71744e929330402103de5c5cf4b8245b483b76b` /
+  `ea008e5c2017157a5e65b1ecc71744e929330402103de5c5cf4b8245b483b76b` (mutant:
+  `c2ba71baf57bb3aa77e1f2a5c96b45b053d7d7ef351e7e52d23eb5a5cd6121e9`).
+  The earlier pairs — `77d4e4dc...` (mutant `698d5c79...`) at the `7bcba6b1` pass, and the
+  Implementation hashes `180f0852...` / `7a54d4c8...` — are for earlier file versions, not this
+  base; the former Open hash `6a4b78c1...` is likewise stale at this base. Those historical
+  hashes are not restore evidence here. `MapObjectRegistry.cs` still hashes
+  `488a4d9bcd9af2ab28133ba7b9abb237bc869ed7c8d685b8ae7c0eb7604a7bd6`.
 - **Retail reachability evidence and caveat.** At PS1 source `76bbd148d7ffcbe195079bd9cd1d5aed738f094f`
-  (spot-checked read-only again at this pass; the reference worktree HEAD is that commit),
+  (re-spot-checked read-only at this pass; the reference worktree HEAD is that commit),
   `gRunGameFrameLoop.c:151-164` selects the focus/player position and per-view yaw;
   the player-arm call is at `:164`, not `:163`. `gHandleCameraOverrideMsg.c:104,122-130`
-  retains the take/drop branches; `asm/us/main.s:49252-49257,49302-49314` confirms their
-  flag check and stores. The flag is read from **obj+0xDC** in assembly (`:49252`), not
-  obj+0xE0 as the historical Implementation text says. Mission init clears the pointer
-  (`gInitializeMissionModule.c:140`, `asm/us/main.s:25067-25068`); the named assembly stores
-  and type-80 dispatch/call sites survive (`asm/us/main.s:32320-32322,72325,94509`,
-  `gGetEntityHandlerForType.c:54-55`). The filtered census above re-measures the shipped
-  data negative; the historical broader claim that every possible non-null pointer writer and
-  every reader arm is unreachable was not independently exhaustively re-proven in this pass.
-  `gPrepareAndSubmitFrame.c:161-162` is another focus reader not listed in the old Open.
-  The census checks initial scene loads, not all gameplay frames. The port has no type-80
-  message producer and other focus readers remain unwired (`LevelScene.cs:244-248,260-264`); custom
-  type-80 data is outside the shipped-retail scope. Do not infer full production-path coverage
-  from the direct-helper test or a visual result from the port-only digests.
+  retains the take/drop branches (`:104` take, `:126` release store, `:130` message-5 clear);
+  `asm/us/main.s:49252-49257,49302-49314` confirms their flag check and stores, and `:49252`
+  is specifically the `lw $v0, 0xDC($s0)` instruction. The flag is read from **obj+0xDC** in
+  assembly, not obj+0xE0 as the historical Implementation text says. Mission init clears the
+  pointer (`gInitializeMissionModule.c:140` `gFocusPositions = 0;`, `asm/us/main.s:25067-25068`);
+  the named assembly stores and type-80 dispatch/call sites survive (`asm/us/main.s:32320-32322,72325,94509`,
+  `gGetEntityHandlerForType.c:54-55`, `case 80` at `:54`). The filtered census above re-measures
+  the shipped data negative; the historical broader claim that every possible non-null pointer
+  writer and every reader arm is unreachable was not independently exhaustively re-proven in
+  this pass. `gPrepareAndSubmitFrame.c:161-162` and `gComputeCameraEye.c:120` are further focus
+  readers not listed in the old Open. The census checks initial scene loads, not all gameplay
+  frames. The port has no type-80 message producer and other focus readers remain unwired
+  (`LevelScene.cs:244-248,260-264`); custom type-80 data is outside the shipped-retail scope.
+  Do not infer full production-path coverage from the direct-helper test or a visual result
+  from the port-only digests.
 - **Still open:** Kai's interactive window playtest and a retail shaken-view screen comparison
   were not performed. Full Retail Assets and Gpu verification on the delivery SHA, plus asset-free
   CI, remain lead-owned; the assignment prohibited the full asset suite here. Other historical
