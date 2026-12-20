@@ -92,6 +92,89 @@ them except the two angles, so one family and one symptom.
   with the Csac spawn callback at `LevelScene.cs:1113`)
   instead of `gQuerySurfaceHeight(-1) + lift`, a pre-existing offset that moves both halves alike.
 
+## Status (2026-12-20, base `408f4a3`, task/1223-250)
+
+Docs-only re-verification at base `408f4a35b098e9dec046a80763ac8a29359723c0` (branch
+`task/1223-250`): no `src/` or `tests/` change at commit time; the only mutation was the witness
+below, restored byte-identically. With `FC_REQUIRE_RETAIL=1`,
+`FC_RETAIL_DISC=$PWD/build/disc/files` and `FUTURECOP_SLUS=$PWD/build/disc/files/SLUS_007.39`, the
+forced Assets project build (`dotnet build tests/FutureCop.Assets.Tests/FutureCop.Assets.Tests.csproj
+-m:1 --no-incremental -v q`) succeeded (exit 0, 26 warnings, 0 errors). Each class below was run
+separately with `dotnet test <proj> --no-build -m:1 --filter "FullyQualifiedName~<class>"`, the exit
+code captured immediately after the command:
+
+| Class | Exit | Failed | Passed | Skipped |
+| --- | ---: | ---: | ---: | ---: |
+| `CaptureObjectiveTests` | 0 | 0 | 46 | 0 |
+| `OutpostPlacementTests` | 0 | 0 | 2 | 0 |
+| `Type11AttackKeyTests` | 0 | 0 | 2 | 0 |
+| `EntityUvOffsetTests` | 0 | 0 | 11 | 0 |
+| `TurretFireDeliveryTests` | 0 | 0 | 1 | 0 |
+| `LinkedTurretTrackingTests` | 0 | 0 | 14 | 0 |
+| `LevelSceneRasterGoldenTests` | 0 | 0 | 39 | 0 |
+| `PeriodicParticleEmitterTests` | 0 | 0 | 71 | 0 |
+
+The totals reproduce the `80d9741`/`7bcba6b` records exactly.
+
+**Witness mutation re-proven at this base.** Reverted the `LevelScene` outpost draw block (now at
+`src/FutureCop.View/LevelScene.cs:4905-4924`, the `SpawnPoses` call at `:4913`) to the pre-250
+unrotated ground-origin draw loop (both halves at the record origin through
+`PlacedMatrix(objective.X, objective.Y, objective.Z, view)`) and rebuilt `--no-incremental -m:1`
+(exit 0, 0 errors):
+
+- `OutpostPlacementTests`: exit `1`, Failed `1`, Passed `1`, Skipped `0` —
+  `ConftOutpost_DrawsThePlatformOnTheChildPartVertex_UnderTheAuthoredYaws` red at
+  `OutpostPlacementTests.cs:170` (`Assert.Contains`).
+- `EntityUvOffsetTests`: exit `1`, Failed `1`, Passed `10`, Skipped `0` —
+  `ConftOutpostCapture_ThroughAdvanceSoloFrame_ShiftsOutpostAndChildTexturedUvs_AndSoftwareRaster`
+  red at `EntityUvOffsetTests.cs:715` (`Assert.Contains`).
+
+Restored via `git checkout -- src/FutureCop.View/LevelScene.cs`; the sha256 of
+`src/FutureCop.View/LevelScene.cs` before the mutation and after the restore are byte-identical:
+`98db76e458794cb5b14ad8a13c7b5b0b103a774eec69ba8e6bb372328f1a7392`. Rebuilt `--no-incremental -m:1`
+(exit 0, 0 errors) and re-ran both filters green (`OutpostPlacementTests` exit `0`, 0/2/0;
+`EntityUvOffsetTests` exit `0`, 0/11/0).
+
+**Citations re-checked at this base.** Survived unchanged (port): `CaptureObjective.cs:328-333`
+(`:329`, `ChildPart` construction), `:348-357` (`:355-357`, `FromRecord` mode-0x24 branch),
+`:435-447` (`SpawnPoses`), `:538-596` (`TryCapture`, the out-claimant overload at `:546-596`),
+`:671-674` (`HandleMessage` message 6), `:694` (`EnemyAttackScheduler.Step`), `:113-114`
+(`ObjectiveChildPart.HandleMessage` message-6 `return 0`); `LevelScene.cs:791` (`LevelGround.Height`
+in `EnableObjectives`) and `:1113` (Csac spawner); `OutpostPlacementTests.cs:170` and
+`EntityUvOffsetTests.cs:715` (the witness `Assert.Contains` lines). Survived unchanged (C evidence
+repo, read-only): `gInitObjectFromDef.c:357-363,364-369,385-386,388-391,393,394-396`,
+`gTryCaptureObjective.c:197-212` (`:202-206`),
+`gInitType11Entity.c:139-145,139-148,153-162,163-164,170-180,182-184`,
+`gHandleType11EntityMessages.c:60-100,91-96`, `gHandleLinkedPropEntity.c:139-140`,
+`gUpdatePropTick.c:162-197,183-186`, `gStepAttackScheduler.c:169-176`, `gQuerySurfaceHeight.c`
+(mode -1 returns the highest surface, `case -1` at `:225`), `gFindTargetEntity.c:130` (the case-4
+arm; the `+0x18` compare itself sits at `:131`).
+
+**Re-pinned at this base** (re-pinned by content grep, symbol named beside the new pin; the
+historical blocks below keep their own-base pins):
+
+| Citation as written in the older blocks | Now at `408f4a3` | Symbol |
+| --- | --- | --- |
+| `LevelScene.cs:4917-4943` outpost draw block | `LevelScene.cs:4905-4924` | two-pose outpost draw, `SpawnPoses` call at `:4913` |
+| `CaptureObjective.cs:573-578` | `:578-581` | `TryCapture` slot writes (`Slot.TargetClass06 = 4` .. `Kind = OpposingTeam`) |
+| `CaptureObjective.cs:682-708` | `:682-713` | `StepPropTick` |
+| `CaptureObjective.cs:775-799` | `:775-802` | `DispatchModelVariantCommands` |
+| `CaptureObjective.cs:710-767` | `:715-772` | `StepSteering` (call at `:708`) |
+| `CaptureObjective.cs:706-707` | `:711-712` | `Animation.Advance` (`anim.Advance(dt, 0)`) |
+| `CaptureObjective.cs:457-502` | `:457-482` | `ArmAttack` |
+| `LevelSceneArmy.cs:117-128` | `:115-128` | `SyncArmyObjectives` |
+| `LevelSceneArmy.cs:165-174` | `:140-181` | `ArmySlotPartVertex` |
+| `CaptureObjectiveTests.cs:543-559` | `:543-560` | `Message6DispatchesVariantCommandsBeforeNullModelGuard` |
+| `CaptureObjectiveTests.cs:561-629` | `:563-629` | `ConftOutpost_FromRecord_InstallsSlotAndExecutesMessage6PropTick` |
+| `CaptureObjective.cs:104-105` (7bcba6b block) | `:113-114` | `ObjectiveChildPart.HandleMessage` message-6 `return 0` |
+| `gUpdatePropTick.c:192` (1500-tick own search) | `:195-196` | `gFindTargetEntity` call at `:195`, `self->timer = 1500` at `:196` (`:192` is now the closing brace of the `!self->mode` arm) |
+
+**No contradiction found at this base.** Every cited symbol is present and every cited arm reads as
+the entry claims; the only C-side drift is the `gUpdatePropTick.c` line shift tabled above, which
+does not change the claimed behaviour (the fixed-target branch at `:182-186` still skips the own
+search). The `80d9741` shipped-record census (164 type-0x24 records, no AnmD clip tables, ground
+queries equal) was not re-run at this base; it stands as the prior base's evidence.
+
 ## Status
 
 ### Settlement of the Minor residuals at 80d9741 (task/1221-250, 2026-12-20)
@@ -258,19 +341,22 @@ re-verification, no src/ or tests/ change).
 
 ## Open
 
-- **Playtest and visual/audible checks.** No human has confirmed in-game at `7bcba6b` that a captured
-  CONFT outpost draws with its platform atop the shaft instead of at ground level, and now turns
-  and fires against the opposing team with audible shot cues after capture.
+- **Playtest and visual/audible checks (Kai) — the only remaining behavioural criterion.** No human
+  has confirmed in-game at `408f4a3` that a captured CONFT outpost draws with its platform atop the
+  shaft instead of at ground level, and turns and fires against the opposing team with audible shot
+  cues after capture.
 - **Full retail suites.** Acceptance bullet 3 (full retail Assets and Gpu suites) was not run in
-  this filtered docs-only re-verification.
+  this filtered docs-only re-verification; the filtered counts in the Status block above are the
+  evidence at this base.
 - **Superseded claims from `b4207f1a`.** The prior Open claim that message 6 for type 0x24
   (command queue opcodes `0x29..0x2D`, later acquisition) is unported and that captured outposts
-  are retail-inert is superseded by `CaptureObjective.cs:573-578,671-799` and
-  `LevelSceneArmy.cs:117-128,165-174` (covered by `CaptureObjectiveTests.cs:543-629`).
-- **Minor residuals — settled at `80d9741` (2026-12-20), see the Status block above.** The child
+  are retail-inert is superseded by `CaptureObjective.cs:578-581,671-713,775-802` and
+  `LevelSceneArmy.cs:115-128,140-181` (covered by `CaptureObjectiveTests.cs:543-629`).
+- **Minor residuals — settled at `80d9741` (2026-12-20), see the Status block below.** The child
   message-6 animation step (`ObjectiveChildPart.HandleMessage`,
   `src/FutureCop.Game/CaptureObjective.cs:113-114`) is unreachable with shipped data: no shipped
   outpost model carries an animation clip table, the retail gate of
-  `gHandleType11EntityMessages.c:91-96`. The capture-point ground query
-  (`LevelGround.Height`, `LevelScene.cs:791`, `:1113`) equals retail `gQuerySurfaceHeight(-1) +
-  lift` for all 164 shipped type-0x24 records (0 differences), so no observed difference remains.
+  `gHandleType11EntityMessages.c:91-96`. The capture-point ground query (`LevelGround.Height`,
+  `LevelScene.cs:791`, `:1113`) equalled retail `gQuerySurfaceHeight(-1) + lift` for all 164 shipped
+  type-0x24 records at `80d9741` (0 differences; the census was not re-run at `408f4a3`), so no
+  observed difference remains.
