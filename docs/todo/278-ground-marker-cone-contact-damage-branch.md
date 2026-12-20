@@ -29,6 +29,38 @@ the existing contact-damage path. If none exists, record the negative census wit
 
 ## Status
 
+### Investigation at base `e02c542` (package `pkg/1222`)
+
+**Settled (cone branch unreachable in shipped retail data; port remains intentionally omitted at `src/FutureCop.View/LevelSceneEnemyVisuals.cs:269`).** No production code changed; evidence checkout `future-cop-lapd-ps1` was inspected at `76bbd148d7ffcbe195079bd9cd1d5aed738f094f`.
+
+#### Loader-stream root cause (why earlier raw scans showed 28 `0x400` records)
+
+In all 15 shipped retail `.MIS` archives (`CW/*` and `PA/*`), `EnemySpawnTable.ScanBankRecords` (`src/FutureCop.Game/EnemySpawnTable.cs:72-93`) scans raw file bytes for `tACT` without reassembling `SHOC`/`SHDR`/`SDAT`/`FILL` streams and does not reset `activeRow` when `Csfx` ends. Retail loads `Csfx` (`gLoadCsfxResource`, `gParseCsfxChunks.c`) and `Cact` (`gLoadActorChunk`) via `SHOC` packet reassembly, and `gParseCsfxChunks.c:60,115` saves and restores `gSpawnTableRow` around each `Csfx` block, so standalone `Cact` `tACT` records install into row `0` rather than inheriting the last `0x56` row (`1`) from `Csfx #2`.
+
+Reassembling all `28` `Csfx` streams and `6,016` `Cact` streams across all 15 archives yields **604** kind-`0x5C` records (`283` row 0, `321` row 1) instead of `590`, and **0 of 604** (`0`) carry `+0x52 & 0x400`. The exact `+0x52` histogram is `0x004:70, 0x00C:131, 0x00E:14, 0x014:13, 0x01C:191, 0x02C:1, 0x04C:40, 0x04E:14, 0x1C2:29, 0x1CC:70, 0x20C:31`. Every one of the earlier 28 raw `0x400` hits (`0x66fc8..0x67024` col `0x6B` straddling `0x67000`, and `0x67fe4..0x68040` col `0x43` straddling `0x68000` in `Csfx #2` across 14 gameplay archives) crosses a 20-byte `SHOC`/`SDAT` packet boundary: in `0x66fc8`, `+0x52` reads reassembled `+0x3E` (`0x0400`) instead of real `+0x52 = 0x001C`; in `0x67fe4`, `+0x14` reads `'C'` (`0x43`) of little-endian `'SHOC'` at `0x68000` while the real reassembled record is col `0xA4`, `+0x52 = 0x01CC`. (Note also that `MisFile.ReassembleStreamedPayload` at `src/FutureCop.Assets/MisFile.cs:135` checks `length < 12` before checking `tag == fillTag`, rejecting 2 `Cact` streams in `CW/M2C.MIS@0x1d9fc0` and `CW/M3A.MIS@0x1affbc` where `FILL` sits 4/8 bytes before `0x6000` alignment; `GroundMarkerConeCensusTests.ReassembledRetailStreamsHaveZeroConeFlaggedRecordsAndExactCensusCounts` handles `FILL` first and asserts byte-equality with `MisFile.ReassembleStreamedPayload` on all `28` `Csfx` streams.)
+
+1. **Verdict — Beam gate reachability (`gAttachPartEffect` / `gSweepBeamSegments` / `gSpawnBeamContactImpact`): Unreachable in retail (`0 / 604` `0x5C` records carry `0x400`).**
+   Runtime C gates are all reachable up to the spawn table lookup (`gWeaponFireDispatch.c:153-156,271-274` -> `gAttachPartEffect.c:234-262` -> `gDispatchSpawnSlotTicks.c:47-54` -> `gHandleBeamSweepEffect.c:101-121` -> `gSweepBeamSegments.c:220-280,289-325` and `gSpawnBeamContactImpact.c:89-128` -> `gSpawnTypeAtOwner.c:80-94` -> `gSpawnObjectFromTable.c:297-380`, with weapon `0x12` reserve refilled via `type 32` pads `bits & 0x20` in `CW/M1A1.MIS` / `CW/M3B.MIS` / `CW/UN.MIS`). However, across all 15 reassembled archives, **all 14** gameplay missions install row-1 col `0x69` (`kind 0x57`) and row-1 col `0x6B` (`kind 0x5C`) with `+0x52 = 0x001C` (`0x400` clear). The previously reported `CW/M1A1.MIS`, `CW/M3B.MIS`, and `CW/UN.MIS` `0x6B` cone candidates were raw packet-header artifacts; neither player-beam path reaches `gDrawGroundMarker.c:95-107`.
+
+2. **Verdict — Debris owner column (`owner->unk64`) and bank (`(owner->unk10 >> 1) & 1`): Unreachable in retail (`28 / 28` row-1 `0x5A` have `+0x34 == 0, +0x35 == 0`, no dynamic bit-1 writer).**
+   - Creator & consumers: `gSpawnObjectFromTable.c:328-330` dispatches kind `0x5A` to `gCreateMeshFractureEntity.c:97-113`, which copies `dest->unk64 = src->unk34` and `dest->unk65 = src->unk35` (`:110-111`), while `gInitSpawnMotionState.c:117-119` sets `dest->unk10 = 0` and `gSpawnObjectFromTable.c:347-350` applies `gApplySpawnTypeFlags.c:38-43` (`D_800A6578`) and ORs bit 1 (`|= 2`) iff `arg4 == 1`. Consumers are `gRemoveExpiredDebrisNodes.c:110,119` (`owner->unk64`, bank `(owner->unk10 >> 1) & 1`), `gLaunchDebrisObject.c:228`, and `gSpawnDebrisExpiryEffect.c:83` (`+0x65` / `kind`, bank `(unk10 >> 1) & 1`).
+   - Exhaustive writer/alias audit (`future-cop-lapd-ps1` at `76bbd148`): `git grep -n -E 'D_800A6578|gSpawnTypeFlags' -- src` (`37` lines; `rg -c 'D_800A6578' asm/us/main.s` -> `8`), `git grep -n 'gOrGridCellFlags' -- src` (`6` lines; `rg -c 'jal\s+func_8003C4C4' asm/us/main.s` -> `2`), `git grep -n 'gGetSpawnTypeFlagPtr' -- src` (`14` lines; `rg -c 'jal\s+func_8003B3D8' asm/us/main.s` -> `6`), plus `git grep -n 'unk64' -- src/game/gameplay-ai/*Debris*.c src/game/gameplay-ai/*Fracture*.c` (`5` lines) and `git grep -n -E 'unk10|flags10' -- ...` (`12` lines across debris files) show no writer sets bit 1 (`0x02`) of `D_800A6578` (`gInstallSpawnRecord.c:57` writes `0`; `gOrGridCellFlags.c:35` writes `4`; `gAttachPartEffect.c` / `gAttachNearPlayerEffect.c` manipulate bits `0`/`2` only) and nothing else writes `owner->unk64` or `owner->unk10` bit 1 on `0x88`-byte debris owners.
+   - Reassembled retail census: `473` raw (`445` row 0, `28` row 1) / `449` installed (`421` row 0, `28` row 1) kind-`0x5A` records. **All 28 row-1 installed `0x5A` records have `+0x34 == 0` and `+0x35 == 0`**. Row-0 `0x5A` (`421` installed, bank bit `0`) has `+0x34` `{0x00:261, 0x04:29, 0x09:1, 0x11:14, 0x4E:14, 0x55:2, 0x5B:14, 0x8A:28, 0x8B:14, 0x9A:14, 0xB9:14, 0xBB:14, 0xE7:1, 0xE9:1}` (no `0x43`/`0x6B`), and `0 / 604` kind-`0x5C` records set `0x400`.
+
+3. **Verdict — Earlier row-1 producer censuses: Re-verified, exhaustively bounded, and corrected.**
+   - Call-site inventory (`src` text lines / `asm/us/main.s` `jal`/sym counts): `gSpawnTypeAtOwner` (`63` / `30` `jal func_800402DC`), `gSpawnObjectFromTable` (`19` / `7` `jal func_8003E984`), `gGetEntitySpawnBank` (`25` / `14` `jal func_8003BF50`), `D_800A0C70|gSlotSpawnDescs` (`58` / `23`), `gInitLinkedProjectile|func_80036940` (`10` / `1` `jal func_80036940`), `D_80036E6C|gKind7ProjectileHandler` (`12`).
+   - Weapon-half producer census (`ShippedWeaponHalvesMatchExhaustiveProducerColumns` across all 15 archives): action `0x0E` -> `(id 0x02, half 0: 0x28/0x2A x14, half 1: 0x2D/0x2F x14)`, action `0x11` -> `(id 0x12, half 0: 0x64/0x66 x14, half 1: 0x69/0x6B x14)`, action `0x14` -> `(id 0x20 half 1: 0x8C/0x8E x14, id 0x21 half 1: 0x9B/0x9E x14)`. Refutes the historical zero-`+0x0F` assertion: `gAttachPartEffect.c:246` receives `def+0x1B` in `{0x64, 0x69}` and `gAttachNearPlayerEffect.c:247` (`gBeamPartUpdate.c:419`) receives `{0x28, 0x2D}`.
+   - Projectile template corrections: `gInitLinkedProjectile.c:125-126` (`gStepBurstProjectileMotion.c:174`) receives `unk49`/`unk4A` from `gSpawnLobShot` via adjacent stack sub-struct (`action 0x14`: `0x63` `{0x8C, 0x9B}`, `0x62` `{0xDD, 0xE2}`), while `gGuidedProjectileUpdate.c:424` (`self->mi.unk4B` / `unk73`) is populated by `gProjectileInit.c:188` from `data->unk51` (not `gSpawnSceneNode.c:245`, which is a `Node3A10` initializer).
+   - Corrected row-1 kind-`0x58` and kind-`0x5B`: reassembled `Csfx #2` contains **168** (`12 * 14`) row-1 kind-`0x58` records (`(00,00):84, (05,00):14, (7B,00):14, (7D,00):14, (85,00):14, (87,00):14, (C9,00):14`; the earlier `175` count with `EC/FF` came from `Cact` row-1 bleed). All `0x5B` records reside in row `0` (`CW/LAX2`, `CW/M3A`, `PA/*`), not row `1`. Every shipped producer terminates in `0 / 604` cone-flagged `0x5C` records.
+
+Restored-file verification in `tests/FutureCop.Assets.Tests/GroundMarkerConeCensusTests.cs` (`SHA-256` original/restored `63010e6717181e049bc0e1bf711061178503c22321554e4a70badf1a430606d6`, mutant `(283, 321, 0)` -> `(283, 321, 1)` `0c5d2bcd5c33451e6403b6adcb6d75f7c0f58e8e946d1f2c0f17e077e9ec9e6e`):
+
+- `dotnet build tests/FutureCop.Assets.Tests/FutureCop.Assets.Tests.csproj -m:1 --no-restore --no-incremental` -> exit `0`
+- `dotnet test tests/FutureCop.Assets.Tests/FutureCop.Assets.Tests.csproj --no-build -m:1 --filter "FullyQualifiedName~GroundMarkerConeCensusTests"` -> exit `0` (`Failed: 0, Passed: 4, Skipped: 0, Total: 4`)
+- Mutant rebuild `--no-restore --no-incremental` -> exit `0`; filtered `GroundMarkerConeCensusTests` -> exit `1` (`Failed: 1, Passed: 3, Skipped: 0, Total: 4` on `ReassembledRetailStreamsHaveZeroConeFlaggedRecordsAndExactCensusCounts`)
+- Byte-identical restoration (`sha256` `63010e6717181e049bc0e1bf711061178503c22321554e4a70badf1a430606d6`) + rebuild `--no-restore --no-incremental` -> exit `0`; filtered `GroundMarkerConeCensusTests` -> exit `0` (`Failed: 0, Passed: 4, Skipped: 0, Total: 4`)
+- `RadialContactDamageTests` -> exit `0` (`Failed: 0, Passed: 11, Skipped: 0, Total: 11`); `RadialContactDamage` -> exit `0` (`Failed: 0, Passed: 69, Skipped: 0, Total: 69`); `CellEventConsumptionTests` -> exit `0` (`Failed: 0, Passed: 9, Skipped: 0, Total: 9`)
+
 ### Investigation at base `4a190bb1` (package `pkg/1222`)
 
 **Open; historical global dead-code and exclusivity conclusions are not established.** No
@@ -324,19 +356,6 @@ needed.
 
 ## Open
 
-- Prove or disprove the three candidate player-beam paths on retail's actual loader and runtime:
-  weapon id `0x12`, attachment success, row-1 kind `0x57` callback, raycast/collision,
-  spawn flag gate, flagged `0x6B` node, and actual cone contact. Audit the other descriptor
-  producers and runtime aliases rather than inferring global reachability from this data match.
-- Complete the debris owner `+0x64` and `+0x10` byte-range/alias/store audit, including cell-flag
-  writers and real spawned owners; obtain the authorized independent disproof required before
-  any negative or exclusive verdict. No port debris-field path exists.
-- Finish the row-1 producer recheck, including the projectile runtime-template writers and the
-  historical attachment-field and ownership claims. Verify loader stream boundaries, runtime
-  installations and re-pin any remaining drifted citations.
-- If a shipped producer reaches the branch, deliver placement axis and cone damage through the
-  production path with a non-vacuous original/port regression; this investigation changes no
-  production code. The port still omits the branch.
-- Run the lead-owned full Retail suite at the integrated delivery SHA and asset-free CI. Kai
-  playtest / audible-visual verification remains unperformed; determine applicability after
-  reachability is established. No visual or audible result is inferred from filtered tests.
+- Run the lead-owned full Retail suite at the integrated delivery SHA and asset-free CI.
+- Kai playtest / audible-visual verification remains unperformed; no visual or audible result is
+  inferred from filtered tests.
