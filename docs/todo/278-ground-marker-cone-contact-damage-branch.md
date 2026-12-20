@@ -29,6 +29,72 @@ the existing contact-damage path. If none exists, record the negative census wit
 
 ## Status
 
+Partial re-verification on branch `task/1220-278` at base
+`87727b4efbb3f2eccd36a5d46d38321bb657c2e1` (2026-12-20): the port still returns before cone
+contact damage at `src/FutureCop.View/LevelSceneEnemyVisuals.cs:257-275`, specifically `:269`;
+no production change is claimed. **The shipped-record census was not re-measured:** execution of
+its Python scan was blocked by the tool approval channel. The earlier numerical census and global
+unreachability conclusion below are historical, not verified at this head. No mutation was armed
+because no production code is claimed to change; red counts and restoration hashes do not apply.
+
+Reachability searches performed at this head (the C evidence checkout was clean at
+`76bbd148d7ffcbe195079bd9cd1d5aed738f094f`):
+
+```sh
+# In the port checkout:
+git grep -n 'ApplyConeContactDamage' -- src
+git grep -n -E 'DrawGroundMarker|AddCellEventNode|AdvanceEnemyMuzzleEffects|SpawnCellEvent|OnCellEventNode|ScanBankRecords' -- src/FutureCop.View/LevelSceneEnemyVisuals.cs src/FutureCop.View/LevelWeapons.cs src/FutureCop.View/LevelScene.cs src/FutureCop.Game/EnemySpawnTable.cs
+git grep -n '0x400' -- src/FutureCop.View/LevelSceneEnemyVisuals.cs
+# In the C evidence checkout:
+git grep -n 'gSpawnTypeAtOwner(' -- src/game
+git grep -n 'gGetEntitySpawnBank(' -- src/game
+git grep -n -E '(node|tgt)->unk1E' -- src/game
+```
+
+The first grep returned 5 textual lines in 2 port files: 2 declarations at
+`src/FutureCop.Game/RadialContactDamage.cs:212-220` and `:223-231`, 3 comments, and **0 call
+sites**. The marker `0x400` grep returned 3 lines: 2 comments and the early return. The C greps
+returned 58, 25, and 6 textual lines respectively, including declarations and comments. In particular,
+the old row-1 site list is not exhaustive: `gSpawnBeamContactImpact.c:99-101` and
+`gSweepBeamSegments.c:323-325` use `gGetEntitySpawnBank` and a data-driven `+0x1E` column;
+`gAttachPartEffect.c:252-256` and `gAttachNearPlayerEffect.c:254-256` initialize that column from
+effect `+0x0E`. The player-owned inputs and debris-owner lane need independent retail-data
+reachability verification before claiming that **every** shipped producer is excluded.
+
+The port path checked at this head is `src/FutureCop.View/LevelWeapons.cs:485-489`,
+`:863-899` -> `src/FutureCop.View/LevelScene.cs:568` ->
+`src/FutureCop.View/LevelSceneEnemyVisuals.cs:228-233`, `:183-217`, `:257-275`.
+The effect constructor reads flags at `src/FutureCop.View/BeamGeometry.cs:748-779`; the class
+ends at `:931` and does not retain the placement-basis row. The scan implementation is
+`src/FutureCop.Game/EnemySpawnTable.cs:72-93`.
+
+Build and filtered tests used the retail fixture with:
+
+```sh
+export PATH=/home/kai-luni/.dotnet:$PATH
+export FC_REQUIRE_RETAIL=1 FC_RETAIL_DISC="$PWD/build/disc/files" FUTURECOP_SLUS="$PWD/build/disc/files/SLUS_007.39"
+dotnet build tests/FutureCop.Assets.Tests/FutureCop.Assets.Tests.csproj -m:1
+for class in CellEventConsumptionTests RadialContactDamageTests RadialContactDamageGoldenTests MuzzleEffectGeometryTests DomePatchShadedDrawTests; do
+    dotnet test tests/FutureCop.Assets.Tests/FutureCop.Assets.Tests.csproj --no-build -m:1 --filter "FullyQualifiedName~$class"
+    rc=$?
+    printf '%s exit=%s\n' "$class" "$rc"
+done
+```
+
+Build exit `0` (27 warnings, 0 errors). Results, exit / Failed / Passed / Skipped:
+
+- `CellEventConsumptionTests`: `0 / 0 / 9 / 0`
+- `RadialContactDamageTests`: `0 / 0 / 11 / 0`
+- `RadialContactDamageGoldenTests`: `0 / 0 / 58 / 0`
+- `MuzzleEffectGeometryTests`: `0 / 0 / 8 / 0`
+- `DomePatchShadedDrawTests`: `0 / 0 / 1 / 0`
+
+These filtered tests cover related paths, not a shipped cone producer; they do not replace the
+census, the missing data-driven reachability proof, the lead-owned unfiltered Retail suite, or
+asset-free CI. The census code and its prior output are retained below for the required rerun.
+
+### Earlier Status (base `57aec567`, historical)
+
 Re-verified at base `57aec567601781c6632155bc98def38c4e918e5c` (2026-12-18): **settled — no shipped
 producer reaches a `0x400` node, and the cone branch stays unported (dead code). No code change
 made.**
@@ -96,7 +162,7 @@ row-1 `0x64` is kind `0x5B` with child `0x43`.
   `:223`) has 0 callers in `src/` (only test references in
   `tests/FutureCop.Assets.Tests/RadialContactDamageTests.cs:132`, `:390` and
   `tests/host/radial-blast/`).
-- `DomeMuzzleEffect` (`src/FutureCop.View/BeamGeometry.cs:737-815`, full class `:737-930`) and
+- `DomeMuzzleEffect` (`src/FutureCop.View/BeamGeometry.cs:748-779`, full class `:737-931`) and
   `LevelSceneEnemyVisuals.cs` (`AddCellEventNode` `:228-233`, `AdvanceEnemyMuzzleEffects` `:213-214`)
   do not keep placement row `base+0x18`. `OnCellEventNode`
   (`src/FutureCop.View/LevelWeapons.cs:894`) only receives player weapon `SpawnCellEvent` columns
@@ -152,14 +218,15 @@ needed.
 
 ## Open
 
-- At base `57aec567601781c6632155bc98def38c4e918e5c`, the cone branch (`gDrawGroundMarker.c:95-107`)
-  and the `gBuildNodePlacement.c:283-303` placement-row `base+0x18` stay unported: no shipped
-  producer reaches them, so a ported branch would be dead code with no production-path test. No code
-  change is made. If a later mode (e.g. a debug or in-game playtest shortcut that spawns column
-  `0x6B` of bank 1) is exposed, the branch and the axis row become testable.
-- Not pinned: `gRemoveExpiredDebrisNodes.c:119` spawns a row-1 node from `owner->unk64` (a generic
-  owner effect column) when `(owner->unk10 >> 1) & 1` is set. The port has no debris-field path, and
-  no shipped owner record exposes `0x6B`/`0x43` through that byte, but this lane is data-driven and
-  would need its own census if the debris path is ever ported.
-- Kai playtest / audible-visual verification: not applicable while settled as dead code (no shipped
-  trigger and no code change made).
+- Re-run the shipped-record census above at base `87727b4` and record its actual output; the old
+  numbers are not a re-measurement at this head. Recheck the earlier row-1 producer value censuses.
+- Determine whether the player-owned `+0x0E` impact-column inputs reach flagged installed columns via
+  `gSpawnBeamContactImpact.c:99-101` or `gSweepBeamSegments.c:323-325`. These sites were missing from
+  the historical purported exhaustive list; no reachability verdict for them is asserted here.
+- Independently census the data-driven `gRemoveExpiredDebrisNodes.c:119` owner column and bank bit.
+  The earlier claim about shipped values was not re-measured. The port has no debris-field path.
+- The cone branch and placement axis remain unported. If a shipped or later exposed producer reaches
+  bank 1 column `0x6B` or `0x43`, reassess the required production-path fix and test; the historical
+  dead-code conclusion does not establish that at this base.
+- Kai playtest / audible-visual verification remains unperformed; its applicability requires the
+  unresolved reachability verdict. No visual or audible result is inferred from filtered tests.
