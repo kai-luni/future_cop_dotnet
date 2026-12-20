@@ -46,6 +46,14 @@ mixer has no way to play a sound at a world position.
 
 ## Status
 
+Decision record at package base `80d974194737fe251f2778e1af804f1bf99079d3`, branch
+`task/1221-267` (pkg/1221, 2026-12-20); docs-only, no src/, tests/ or tools/ change. Kai's
+decision of 2026-12-20: the rumble/haptics port is out of scope (`MechWorld.Rumble` has no
+production binding). The retail actuator paths stay documented in Open as reference, not as an
+open port task, and the audible `tools/FcMainMenu` listening check (Kai's playtest criterion)
+remains open. No build, filtered test run or mutation witness was performed for this docs-only
+decision record; the test numbers in the blocks below are historical records at their own bases.
+
 Re-verified delivery at package base `7bcba6b137c1bcf2be8a763082ce01bca64359d2`, branch
 `task/1219-85` (pkg/1219, 2026-12-19); docs-only re-verification, no src/, tests/ or tools/
 change. Re-pinned port citations at this head: `SpatialSound`
@@ -214,8 +222,10 @@ needed strengthening.
   assert mixer state and started voices, not speaker output. Use the checklist above; do not infer
   audibility, panning or a successful personal playtest from those assertions. The full retail suite
   on the eventual delivery SHA is also pending; this re-verification ran only filtered classes.
-- Haptics are separate from this sound-path check: `MechWorld.Rumble` is unbound in production
-  (`MechWorld.cs:150`, `MechPlayer.cs:107,109`; only test assignment is
+- Haptics are out of scope by Kai's decision of 2026-12-20: the rumble/haptics port is skipped
+  (`MechWorld.Rumble` has no production binding), so this is a decision record, not an open port
+  task. The retail actuator paths stay documented here as reference: `MechWorld.Rumble` is unbound
+  in production (`MechWorld.cs:150`, `MechPlayer.cs:107,109`; only test assignment is
   `MechHoverFormPlatformTests.cs:315`). Retail's small-motor producer is
   `gUpdatePlayerFormAndMotion.c:242,244` -> `gSetEntitySmallRumble.c:47-50` ->
   `gSetSmallMotor.c`; the large-motor calls are `gUpdateChaseCamera.c:558,560` ->
