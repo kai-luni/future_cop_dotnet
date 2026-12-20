@@ -172,7 +172,7 @@ every residual `## Open` bullet below still stands.
   `75177f1a981f8df4d3eb220d1a93b061fc5d1cb05e7af44dd891390e742ec631`), rebuilt with
   `--no-incremental -m:1`, re-run green (13/13, exit `0`). The sha256 pair Implementation quotes
   (`9b06b1b4...`, `5579ef0f...`) is the pair at the delivery commit `d050bfd`; the package merge
-  `d0d2324` later brought the todo-252(b,c) node-width change (`93bbf7c`) into both files, which is
+  `d0d2324` later brought the weapon-pass (b,c) node-width change (`93bbf7c`) into both files, which is
   why this head hashes differently - the arc delivery itself is unchanged at this head.
 - **Citations re-pinned at this head.** Port citations verified in place: `LevelScene.cs:1717` (call
   `:1774`), `:1761`, `:1763`, `:1771`, the note `:1751-1752`, `BroadcastMessage6` body `:2079-2089`,
@@ -202,7 +202,7 @@ every residual `## Open` bullet below still stands.
 ### Earlier status (736bd3c)
 
 Settled at base `736bd3c1f3f0ac1b48f9fce0d3e62c9c0f9ef6dc` (`task/1220-260`), with the todo-279 tracer
-delivery, todo 96 and todos 275/276 already in the base. All four original acceptance bullets stay met
+delivery, the HUD partner line and objective label and todos 275/276 already in the base. All four original acceptance bullets stay met
 from `task/1216-260`; this round settles the residual `## Open` bullets with evidence taken at this head
 and closes one of them with code: the chain-arc hit callback (`gSpawnChainBeamArcs.c:200-205`), which the
 port now sends at the shot, in C order, for every accepted arc candidate.

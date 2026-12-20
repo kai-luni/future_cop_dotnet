@@ -124,7 +124,7 @@ internal sealed class MenuApp : NUIApplication
         StopAudio();
         if (flow.Level == null) return;
         audio = MenuAudio.TryCreate(flow.Level.MissionPath, false);
-        // Todo 85/86: the scene's world-sound producers (enemy fire, elevator end sounds), the pad
+        // Todo 86 and the positional world sfx: the scene's world-sound producers (enemy fire, elevator end sounds), the pad
         // cues and the per-frame func_800462D0 (UpdateSoundVoiceAssignments, gRunGameFrameLoop.c:172)
         // play through the level mixer, as the desktop host does (tools/FcMainMenu/Program.cs:28).
         flow.Level.SfxMixer = audio?.Mixer;

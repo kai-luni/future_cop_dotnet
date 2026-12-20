@@ -90,7 +90,7 @@ public sealed partial class LevelScene
                 callerS1: 0).Result == 0;
         // The port has no enemy projectile entity yet; LevelEnemyFire drains the shot requests
         // from ArmyShots into its own shots every frame, while the func_80047284 sound requests
-        // (8005F6E8.c:452) play positionally through the level mixer (todo 85). SoundsPlayed /
+        // (8005F6E8.c:452) play positionally through the level mixer (positional world sfx). SoundsPlayed /
         // ArmySounds stay observable for tests. The id is the definition's +0x1C word of the key the
         // unit record names at source +0x24 (ArmyTypeHandler.ReadDescriptor): in CONFT.MIS the type-5
         // tanks (key 1 / 6) and the type-9 flyers (key 1 / 6) play 0x4E, the type-28 heavy tanks (key 3)

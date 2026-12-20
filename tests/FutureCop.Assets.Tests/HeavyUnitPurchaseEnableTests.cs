@@ -6,7 +6,7 @@ using Xunit;
 namespace FutureCop.Assets.Tests;
 
 /// <summary>
-/// Todo 157: the heavy base units (heavy tank and large aircraft) are bought at two <c>Cact</c>
+/// Heavy-unit purchase controls: the heavy base units (heavy tank and large aircraft) are bought at two <c>Cact</c>
 /// type-14 trigger attachments of the CONFT main base, not at the type-95 map zones of the small
 /// units. The records are <c>47</c> (P1 heavy tank, script 0x63F) and <c>51</c> (P1 aircraft,
 /// script 0x65F); the P2 pair is <c>53</c>/<c>55</c> (0x67F/0x69F). Each pad starts disabled

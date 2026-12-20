@@ -426,7 +426,7 @@ public sealed class PurchasePathTests
     {
         var (scene, pad) = SceneWithOnlyThisPadMarked(152);
         scene.ShowPadMarkers = true;
-        // Todo 310: controlled caller camera for the cull-boundary pins; the steep fixture
+        // Record-driven camera: controlled caller camera for the cull-boundary pins; the steep fixture
         // elevation keeps the pad projecting inside the 0x38000 box so the boundary is reachable,
         // and once the walker is attached the drawn view would otherwise take elevation and boom
         // from the chase record - the attribution switch restores the caller elevation and boom
@@ -458,7 +458,7 @@ public sealed class PurchasePathTests
     {
         var (scene, _) = SceneWithOnlyThisPadMarked(152);
         scene.ShowPadMarkers = true;
-        // Todo 310: controlled caller camera for the projected marker rows ("with this camera"
+        // Record-driven camera: controlled caller camera for the projected marker rows ("with this camera"
         // below); once the walker is attached the drawn view takes elevation and boom from the
         // chase record, so the attribution switch restores the caller elevation and boom (the
         // record yaw still drives).

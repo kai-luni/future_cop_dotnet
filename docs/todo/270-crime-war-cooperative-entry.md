@@ -18,6 +18,7 @@ Port the guarded cooperative selector and consume its transition in MenuFlow. Re
 - The first request names `cwrules.wve` (retail executable string); re-entry clears the pending movie without requesting it again. A non-3 selector leaves state unchanged. Exercise the live menu and show the old index filter fails the test.
 
 ## Status
+Delivered in pkg 1223 (task/1223-270); the residual criteria in Open remain open.
 
 PARTIAL — 2026-12-20, base `d122c97`, branch `task/1223-270`: the gPlayMovieClip audio/timing
 guards and the front-end clip audio mixing are ported. `tools/FcMainMenu/MenuFlow.cs` carries the
@@ -162,7 +163,7 @@ Crime War rows and confirmed both players: M2C, M3B, UN and LAX1 entered
 Scene; M3A, OV, M1A1 and M4A1 remained in Loadout with `Actor <id> has no
 supported WALK spawn record`. HK, tested via the two-player Precinct Assault
 menu, failed likewise. The actual actor IDs, disc offsets, C spawn/form path,
-and a future regression requirement are in todo 309. No retail console run is
+and a future regression requirement are in the negative-heading start report. No retail console run is
 claimed. The four passing Crime War starts also have a persistent test checking
 both bodies; the failure census was diagnostic, not a green assertion that a
 throw is correct.
@@ -542,7 +543,7 @@ Assault split-screen tests (`SplitScreenViewTests`, `SplitScreenFrameDriverTests
   brings the 0x5226 marker with +0x5C alone and the level badge only when +0x0C is 1 as well
   (`gDrawProfileSlotList.c:157-166,169-181,190-215`). The positive marker/badge arms are reader
   probes: no retail path draws the Crime War table with +0x5C == 1. `MenuFlowTests.cs` was not
-  touched (todo 309 owns it) and no src/ file changed.
+  touched (the negative-heading start owns it) and no src/ file changed.
 
 ## Open
 
@@ -578,8 +579,8 @@ the approval channel), and the following items remain open:
   table with +0x5C == 1; in retail the marker and badge appear only under the Precinct Assault
   selectors, as `CrimeWarEntryTests.cs:143-183` checks — and the text-panel assertions are not a
   visual sprite-layout test.
-- Four Crime War missions and HK fail level start as recorded in todo 309;
-  that task tracks the shared negative-heading initialization divergence.
+- Four Crime War missions and HK fail level start as recorded in the negative-heading start report;
+  that work tracked the shared negative-heading initialization divergence.
   Objectives, full mission flow, `gPlayCrimeWarMissionMovies` and radar behavior
   beyond the filtered assertions are not claimed.
 - Kai's human playtest of 2 PLAYER COOPERATIVE remains unproven; no device, window or visual playtest

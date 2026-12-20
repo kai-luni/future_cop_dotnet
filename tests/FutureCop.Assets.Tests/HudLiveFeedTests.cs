@@ -250,7 +250,7 @@ public sealed class HudLiveFeedTests
     }
 
     /// <summary>
-    /// Todo 96 with both players attached by the production host: the 2 PLAYER COMPETITIVE entry
+    /// HUD partner line and objective label with both players attached by the production host: the 2 PLAYER COMPETITIVE entry
     /// attaches the second player (MenuFlow.StartScene -&gt; LevelScene.EnableSecondPlayer) and every
     /// MenuFlow.Advance runs the split frame. Each side's HUD block then carries the other player
     /// (D_8009FA58[1 - side], gDrawRadarMarkers.c:114-123) and draws the bearing line outside the

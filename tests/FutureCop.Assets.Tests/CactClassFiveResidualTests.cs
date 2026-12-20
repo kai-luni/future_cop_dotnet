@@ -217,7 +217,7 @@ public sealed class CactClassFiveResidualTests
     {
         var scene = new LevelScene(RetailMissions.Find(M2C)!);
         scene.EnableObjectives();
-        // Todo 310: controlled caller camera for the queued-geometry census; once the walker is
+        // Record-driven camera: controlled caller camera for the queued-geometry census; once the walker is
         // attached the drawn view takes elevation and boom from the chase record, so the
         // attribution switch restores the caller elevation and boom (the record yaw still drives).
         scene.UseOrbitElevationAndBoomForTests = true;

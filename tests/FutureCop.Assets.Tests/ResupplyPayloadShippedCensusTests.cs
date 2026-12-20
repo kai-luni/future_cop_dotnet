@@ -7,7 +7,7 @@ using Xunit.Abstractions;
 namespace FutureCop.Assets.Tests;
 
 /// <summary>
-/// Todo 259: permanent census of the shipped resupply payload words - both producers
+/// Resupply 0x80000 invulnerability binding: permanent census of the shipped resupply payload words - both producers
 /// gApplyPlayerResupply.c:64 names, the type-32 pad record and the type-0x10 pickup placement -
 /// pinned against the retail disc so the 0x80000 invulnerability bit (func_8002FC90:181-182,
 /// which writes 0x1770 into the supplied player's info +0x326) can never silently gain a
@@ -136,7 +136,7 @@ public sealed class ResupplyPayloadShippedCensusTests
         Assert.Equal(12, counts["PA OVMP pickups"]);
         Assert.Equal(9, counts["PA SLIM pickups"]);
         // The 0x40000 timer bit of todo 242 is shipped (10 records, all 0x03040000); the
-        // adjacent 0x80000 invulnerability bit of todo 259 is not.
+        // adjacent 0x80000 invulnerability bit of the resupply binding is not.
         Assert.Equal(10, counts["pickups with 0x40000"]);
         Assert.Equal(8, payloads.Count);
         Assert.Equal(5, payloads[0x03000001]);

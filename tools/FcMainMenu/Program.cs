@@ -84,7 +84,7 @@ flow.SceneEntered += () => {
     if (flow.Level != null)
     {
         levelAudio = LevelAudio.TryStart(flow.Level.MissionPath);
-        // Todo 85/86: the scene's world-sound producers (enemy fire, elevator end sounds) and the
+        // Todo 86 and the positional world sfx: the scene's world-sound producers (enemy fire, elevator end sounds) and the
         // pad accept/deny cue play through the level mixer.
         flow.Level.SfxMixer = levelAudio?.Mixer;
     }

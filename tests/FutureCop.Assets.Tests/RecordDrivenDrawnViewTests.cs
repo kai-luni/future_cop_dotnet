@@ -7,7 +7,7 @@ using Xunit;
 namespace FutureCop.Assets.Tests;
 
 /// <summary>
-/// Todo 310: the drawn view of a pass takes its elevation and boom distance from that pass's own
+/// Record-driven camera: the drawn view of a pass takes its elevation and boom distance from that pass's own
 /// chase-camera record - the eased <see cref="ChaseCameraState.CameraPitch"/> and the
 /// gComputeBoomDistance boom with the gUpdateChaseCamera.c:513 zoom term along axis70 - instead of
 /// the caller's <see cref="LevelCamera"/> elevation/distance, for the solo pass and both split

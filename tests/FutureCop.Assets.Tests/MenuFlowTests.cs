@@ -287,7 +287,7 @@ public class MenuFlowTests
         }
     }
 
-    // Todo 309: shipped Crime War negative-heading rows (M3A, OV, M1A1, M4A1) and Precinct Assault
+    // Negative-heading start: shipped Crime War negative-heading rows (M3A, OV, M1A1, M4A1) and Precinct Assault
     // 2P HK.MIS start both players through the production menu path with retail hover initialization
     // (gResetActorAndPlaceView.c:209-219, gResetCompoundEntityAnimation.c:127-142, gInitPlayerUnit.c).
     [RetailFact]

@@ -8,7 +8,7 @@ using Xunit;
 namespace FutureCop.Assets.Tests;
 
 /// <summary>
-/// Todo 259: message 3 of the type-32 resupply pad (<c>gHandleResupplyEntity.c:87-96</c>, func_80030960).
+/// Resupply 0x80000 invulnerability binding: message 3 of the type-32 resupply pad (<c>gHandleResupplyEntity.c:87-96</c>, func_80030960).
 /// The fallback of <c>:100</c> submits the pad's own <c>obj+0x28</c> model in every state through
 /// <c>gSubmitModelWithUvOffset(object, 1)</c> (<c>asm/us/main.s:32267-32272</c>); only states 2 and 5
 /// also submit the second instance at <c>obj+0xD4</c> (<c>:88</c>), with the spin matrix of

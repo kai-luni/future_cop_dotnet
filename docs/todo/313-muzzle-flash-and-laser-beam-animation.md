@@ -142,6 +142,7 @@ appearance not captured):
   suites and a device playtest remain lead-owned checks.
 
 ## Status (2026-12-20, base 5e9d302, task/1223-313c)
+Delivered in pkg 1223 (task/1223-313c); the residual criteria in Open remain open.
 
 Resolved on `task/1223-313c` on top of base `5e9d30297aad54517859ca210376a06ffaf8177e` (which
 already contains attempt 1 commit `4301c0c`):
@@ -334,7 +335,7 @@ made on that exact state):
   `gSpawnObjectFromTable`, decompiled at
   src/game/gameplay-ai/gSpawnObjectFromTable.c:269 (kind dispatch switch at :315-341, child
   recursion at :500) in the evidence repo.
-- **Citation re-pins** (todos 253/259/309/274 and this change moved lines; verified on the
+- **Citation re-pins** (todo 253, the resupply binding, the negative-heading start, the sky-captain census and this change moved lines; verified on the
   delivery state): DrawWeaponEffectMarkers LevelScene.cs:6009 (was :5857-5878 at 5171287),
   QueueWeaponRibbonEmitters LevelScene.cs:5909 (was :5864), UpdateBeamFrame
   LevelWeapons.cs:1718 (was :1650), SpawnEffect LevelWeapons.cs:1811 (was :1740),

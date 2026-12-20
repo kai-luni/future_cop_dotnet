@@ -5,7 +5,7 @@ using Xunit;
 namespace FutureCop.Assets.Tests;
 
 /// <summary>
-/// Todo 34: the white mark Kai read as a wrong radar arrow is the player's heading
+/// The white mark Kai read as a wrong radar arrow is the player's heading
 /// indicator - the grey <c>LINE_F2</c> (code <c>0x40808080</c>) that func_8005A740
 /// (<c>gEmitAngledLine</c>, gEmitAngledLine.c:41-58) emits from func_8005A9C4
 /// (<c>gDrawRadarMarkers</c>, gDrawRadarMarkers.c:109-112), reached through
@@ -17,7 +17,7 @@ namespace FutureCop.Assets.Tests;
 /// func_8005A740 hard-codes the grey (gDrawRadarMarkers.c:112, gEmitAngledLine.c:53).
 /// The CONFT spawn pose IS the reported frame 8386 (slot 0, heading 0, X/Z 581632 and
 /// 739062); the retail captures show the line at x=10..16, y=44 there and at y=46 for
-/// the heading-64 frame 8623 (todo 34, ## Open). This test pins both reported frames
+/// the heading-64 frame 8623 (the radar-arrow report). This test pins both reported frames
 /// plus a strongly non-cardinal heading through <see cref="MenuFlow.BuildHud"/> and the
 /// real <see cref="InGameHud"/> painter, checking the radar origin, the packet
 /// endpoints and the exact full-frame 0x808080 raster - in these solo frames the
@@ -56,7 +56,7 @@ public sealed class RadarHeadingIndicatorTests
         var flow = StartMission();
         var level = Assert.IsType<LevelScene>(flow.Level);
 
-        // The CONFT spawn pose is the reported frame 8386 (todo 34, ## Open).
+        // The CONFT spawn pose is the reported frame 8386 (the radar-arrow report).
         Assert.Equal((ushort)0, level.Walker!.Angle);
         Assert.Equal((sbyte)0, level.Walker.Port);
         Assert.Equal((581632, 739062), (level.MechWorld.X, level.MechWorld.Z));

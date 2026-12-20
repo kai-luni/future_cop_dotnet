@@ -7,7 +7,7 @@ using Xunit;
 namespace FutureCop.Assets.Tests;
 
 /// <summary>
-/// Todo 157: the P2 heavy pair on the missions the earlier rounds drove through solo frames only
+/// Heavy-unit purchase controls: the P2 heavy pair on the missions the earlier rounds drove through solo frames only
 /// (CONFT, OVMP, HK - pads 53/55, matched to player entity 16, opened by the T31 one-shot once P2's
 /// own score word 26 is above 49). The HK blocker of the previous round (the second WALK spawn
 /// <c>MechSpawn.CreateWalker</c> could not build) was fixed in package 1222 (commit f572915), so the

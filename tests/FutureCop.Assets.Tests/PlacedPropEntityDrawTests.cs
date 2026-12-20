@@ -71,7 +71,7 @@ public sealed class PlacedPropEntityDrawTests
         // M3B 2, LAX1 1, M3A 1), so this is live gameplay, not parity-only wiring.
         var scene = new LevelScene(RetailMissions.Find(M2C)!);
         scene.EnableObjectives();
-        // Todo 310: controlled caller camera for the admission-mask pins; once the walker is
+        // Record-driven camera: controlled caller camera for the admission-mask pins; once the walker is
         // attached the drawn view takes elevation and boom from the chase record, so the
         // attribution switch restores the caller elevation and boom (the record yaw still drives).
         scene.UseOrbitElevationAndBoomForTests = true;
@@ -173,7 +173,7 @@ public sealed class PlacedPropEntityDrawTests
         // scene-node admission, which only required a non-zero cell mask, drew it.
         var scene = new LevelScene(RetailMissions.Find(M2C)!);
         scene.EnableObjectives();
-        // Todo 310: controlled caller camera for the admission-mask pins; once the walker is
+        // Record-driven camera: controlled caller camera for the admission-mask pins; once the walker is
         // attached the drawn view takes elevation and boom from the chase record, so the
         // attribution switch restores the caller elevation and boom (the record yaw still drives).
         scene.UseOrbitElevationAndBoomForTests = true;
