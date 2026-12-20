@@ -376,6 +376,112 @@ public static class BeamGeometry
         }
         return arcs;
     }
+
+    /// <summary>
+    /// D_8009AF94 (SLUS_007.39 file offset 0x8B794): the three color words func_800596C4 picks
+    /// with <c>func_80019668() % 3</c> (gEmitObjectBeamSegment.c:86). The word is stored at
+    /// descriptor +0x10 (D_8009AF88) and gDrawBeamQuad reads those four bytes as the UV bytes
+    /// b10..b13 of the packet.
+    /// </summary>
+    public static readonly uint[] BeamSparkColorTable = { 0x34E316D7u, 0x34F016E5u, 0x34FE16F2u };
+
+    /// <summary>D_8009AF78 +0x00/+0x04 (file offset 0x8B778): the descriptor's two color words.</summary>
+    public const uint BeamDescriptorColor = 0x7F7F7F00u;
+    /// <summary>D_8009AF78 +0x08/+0x0C: the descriptor's width words a8/aC.</summary>
+    public const int BeamDescriptorWidth = 0x40;
+    /// <summary>D_8009AF78 +0x14: the descriptor's texture page byte (page 9).</summary>
+    public const int BeamDescriptorTex = 0x09;
+    /// <summary>D_8009AF78 +0x18: the descriptor's flags word (3: textured, gouraud, code 0x3E).</summary>
+    public const uint BeamDescriptorFlags = 3u;
+
+    /// <summary>
+    /// func_80014C64 gDrawBeamQuad with the D_8009AF78 descriptor (flags 3), the packet shape of
+    /// gDrawBeamQuad.c for <c>flags &amp; 1</c> and <c>flags &amp; 2</c> (texture code 0x3E, the
+    /// POLY_GT4): both points are already projected by the caller (the func_8001047C batch of
+    /// gDrawBeamQuad.c, whose clip bytes reject the call when bit 0 is set). The width math is
+    /// transcribed from gDrawBeamQuad.c:14-66 - half width <c>(width &lt;&lt; 9) / SZ3</c> per end,
+    /// the approximate segment length <c>a2 + (a0 &gt;&gt; 2) - (a0 &gt;&gt; 6)</c> with the
+    /// <c>74 * (a2 + a0) + a2 + 32 * a0</c> refinement, and the per-end perpendicular offsets
+    /// scaled by <c>&lt;&lt; 10 / length</c>. Returns null when the IN() test
+    /// (<c>(s16)x &lt; 0x140 &amp;&amp; (s16)y &lt; 0xF0</c>) rejects all four corners.
+    /// </summary>
+    /// <param name="from">The projected muzzle point (screen xy packed, SZ3 depth).</param>
+    /// <param name="to">The projected end point.</param>
+    /// <param name="colorWord">The D_8009AF94 word stored at descriptor +0x10; its four bytes are
+    /// the packet's UV bytes b10..b13.</param>
+    public static uint[]? BeamQuadPacket(ScreenVertex from, ScreenVertex to, uint colorWord)
+    {
+        unchecked
+        {
+            int ppx = (short)(from.Xy & 0xFFFF), ppy = (short)((uint)from.Xy >> 16);
+            int ppz = (short)from.Z;
+            int qqx = (short)(to.Xy & 0xFFFF), qqy = (short)((uint)to.Xy >> 16);
+            int qqz = (short)to.Z;
+
+            int fromWidth = (BeamDescriptorWidth << 9) / ppz;
+            int toWidth = (BeamDescriptorWidth << 9) / qqz;
+            int tag = ((ppz + qqz) >> 1) - 200;
+            int dy = qqy - ppy;
+            int dxn = ppx - qqx;
+            int t0 = dy, t1 = dxn, t3 = dy, t5 = dxn;
+            int a2 = dy < 0 ? -dy : dy;
+            int a0 = dxn < 0 ? -dxn : dxn;
+            if (a2 < a0) (a2, a0) = (a0, a2);
+            if ((a2 >> 1) < a0)
+            {
+                int a1 = a2 + a0;
+                a1 = (a1 << 6) + (a1 << 3) + (a1 << 1) + a2 + (a0 << 5);
+                a0 = a2 - a0;
+                a2 = a1 >> 7;
+            }
+            int length = a2 + (a0 >> 2) - (a0 >> 6);
+            if (length > 0)
+            {
+                int fromScale = (fromWidth << 10) / length;
+                int toScale = (toWidth << 10) / length;
+                t0 = (t0 * fromScale) >> 10;
+                t1 = (t1 * fromScale) >> 10;
+                t3 = (t3 * toScale) >> 10;
+                t5 = (t5 * toScale) >> 10;
+            }
+            else
+            {
+                t0 = t1 = t3 = t5 = 0;
+            }
+
+            // flags 3: flags & 1 and flags & 2 both set, so code = 0x3E and the color words keep
+            // their low 24 bits under the code byte (gDrawBeamQuad.c:67-73).
+            uint code = 0x3E000000u;
+            uint c0 = (BeamDescriptorColor >> 8) | code;
+            uint c4 = c0;
+            byte b10 = (byte)colorWord, b11 = (byte)(colorWord >> 8);
+            byte b12 = (byte)(colorWord >> 16), b13 = (byte)(colorWord >> 24);
+            int tex = BeamDescriptorTex;
+            int clut = ((((tex & 3) + ((tex << 5) | 0xFC)) << 6) | ((((tex << 6) & 0x100) + 0x180) >> 4)) << 16;
+            int tpage = ((((tex & 1) << 4) | (((((tex >> 1) << 7) + 0x180) & 0x3FF) >> 6) | 0xA0)) << 16;
+
+            // The four corners of the flags-3 branch (gDrawBeamQuad.c:104-125): the to end takes
+            // the from-end offsets at p+0x08 and the to-end offsets at p+0x20, exactly as written.
+            int x0 = qqx + t0, y0 = qqy + t1;
+            int x1 = ppx + t0, y1 = ppy + t1;
+            int x2 = qqx - t3, y2 = qqy - t5;
+            int x3 = ppx - t0, y3 = ppy - t1;
+            static bool In(int x, int y) => (short)x < 0x140 && (short)y < 0xF0;
+            if (!In(x0, y0) && !In(x1, y1) && !In(x2, y2) && !In(x3, y3))
+                return null;
+
+            static uint Xy(int x, int y) => (uint)((ushort)(short)y << 16 | (ushort)(short)x);
+            return new uint[]
+            {
+                // B3(p) = 0xC then FIN: (word & 0xFF000000) | ((s16)tag & 0xFFFFFF).
+                0x0C000000u | (uint)((short)tag & 0xFFFFFF),
+                c4, Xy(x0, y0), (uint)(b10 | (b11 << 8)) | (uint)clut,
+                c0, Xy(x1, y1), (uint)(b10 | (b13 << 8)) | (uint)tpage,
+                c4, Xy(x2, y2), (uint)(b12 | (b11 << 8)),
+                c0, Xy(x3, y3), (uint)(b12 | (b13 << 8)),
+            };
+        }
+    }
 }
 
 /// <summary>
@@ -1013,9 +1119,10 @@ public sealed class ParticleLight
     public int Radius { get; internal set; }
     /// <summary>Random 12-bit heading <c>func_80019668() &amp; 0xFFF</c> (gSpawnParticleLight.c:92).</summary>
     public int Angle { get; internal set; }
-    public byte Kind => BillboardKind;
+    /// <summary>request.kind: 0x16 for emitter particle lights, object-&gt;unk66 | 0x40 for kind-0x5D light objects.</summary>
+    public byte Kind { get; internal set; } = BillboardKind;
     /// <summary>Negative <c>node-&gt;unk04</c> from <c>scale = -1</c> (gSpawnParticleLight.c:95, gSpawnDynamicLightNode.c:151-154): bound to particle lifetime.</summary>
-    public int Lifetime => -1;
+    public int Lifetime { get; internal set; } = -1;
 }
 
 /// <summary>The gDrawRibbonList.c:319-347 texture handle packed for the port's VRAM sampler.</summary>
