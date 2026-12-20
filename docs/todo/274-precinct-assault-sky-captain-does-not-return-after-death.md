@@ -1,3 +1,37 @@
+## Status (2026-12-20, base `4a190bb1`, task/1222-274)
+
+Docs-only settlement of the round-progression and Captain-respawn verdicts at base
+`4a190bb1b1a9cc3c43110d746c24c04f0d130178` on `task/1222-274`; no source mutation, no new fix or
+playtest. All earlier sections remain historical.
+
+- With `FC_REQUIRE_RETAIL=1`, `FC_RETAIL_DISC=$PWD/build/disc/files` and
+  `FUTURECOP_SLUS=$PWD/build/disc/files/SLUS_007.39`, the Assets test project build exited 0
+  (27 warnings, 0 errors on the full build). Filtered runs, each
+  `dotnet test tests/FutureCop.Assets.Tests/FutureCop.Assets.Tests.csproj --no-build -m:1 --filter
+  "FullyQualifiedName~<class>"`: `SkyCaptainSpawnCensusTests` exit 0, 0 failed / 3 passed /
+  0 skipped; `SkyCaptainRearmSceneTests` exit 0, 0 failed / 2 passed / 0 skipped. No unfiltered
+  suite was run.
+- **Round-progression verdict: retail 1P PA round progression exists and is reachable in the
+  shipped path.** The results-screen increment gate is `+0x40 != +0x44`
+  (`gDrawPlayerResultsScreen.c:111-117`; same comparison in `gFinishScreenModule.c:116-120`;
+  round-10 exit `gGameMain.c:274-276`). Both words are zeroed at boot, and the second inline load
+  script of every Sky Captain ladder record sets them unequal at every 1P load - CONFT.MIS Cact 287
+  (header `0x18AA98`) script 2 stores `session[17] = 1` / `session[16] = 0` (bytes `81 91 1D 80 90 1D`
+  at script offsets `0x0C-0x11`); the same 55-byte script sits in all 18 ladder records across the
+  five maps. Nothing rewrites the words during a match: a full `asm/us/main.s` scan finds only the
+  two readers and the cheat handler `func_80060A0C` touching `+0x40` and no writer of `+0x44`, and
+  symbolic disassembly of the RPNS pools and inline load scripts of all five PA .MIS files shows no
+  other session-word-16/17 access. The port gap (no round loop, fixed strategy level 4,
+  first-record selection) is filed as new todo 312; `## Open` is narrowed to a pointer.
+- **Captain-respawn verdict: unchanged - no divergence.** The re-arm production path
+  (`LevelSceneSkyCaptain.cs:622-663,671-707,725-749`) and its regressions are green at this base
+  (`SkyCaptainRearmSceneTests` 2/2 above); Kai's report and playtest remain open.
+- Not independently re-verified here: the screen-state routing from match end into the results
+  screen and out through finish-module state 9 (no writer of screen state 9 found in `main.s`;
+  mission overlay code inside the .MIS files not disassembled), the `*PO.LSC` file content (not
+  decompressed; `*LD.LSC` identified as loading-screen assets via `func_80025370`/
+  `D_8009B42C`), and any device playtest.
+
 ## Status (2026-12-20)
 
 Docs-only re-verification at base `87727b4efbb3f2eccd36a5d46d38321bb657c2e1` on
@@ -305,15 +339,11 @@ uses and through a real `LevelScene`:
   symptom is resolved. If it recurs, record `+0xFA`, `+0x100`, `Target.Health` and `MatchResult`
   throughout the real run, including the wait and location. The earlier frame trace is historical,
   not a reproduction of Kai's particular run.
-- **Round progression and labelled deviations:** the earlier analysis reports no PA round
-  progression, a fixed Captain strategy level 4 instead of retail's round-dependent scaling, and
-  selection of the first type-0x25 Cact record rather than the walk-built record. The current
-  `PrepareFromRecords` selector is `LevelSceneSkyCaptain.cs:292-294`; the load hook and explicitly
-  labelled non-retail fallback are `LevelScene.cs:988-1004`. The filtered census proves the
-  round-0 scene selection and the load-script gate, not playable later rounds or scaling parity.
-  Route the selected record and settle the scaling and second-script round values when implementing
-  round progression; reachability and the earlier broader no-divergence claim were not independently
-  re-established here.
+- **Round progression and labelled deviations:** settled at base `4a190bb1` as reachable in retail
+  (the ladder records' second load scripts set the gate words `+0x44 = 1` / `+0x40 = 0` at every 1P
+  load and nothing rewrites them in-match) - the port gap is owned by todo 312
+  (`docs/todo/312-precinct-assault-round-progression.md`); the census here still proves only the
+  round-0 selection and the load-script gate, not playable later rounds.
 - **HK end-to-end:** the earlier report says `EnableMechMovement` throws `Actor 12 has no supported
   WALK spawn record` on HK. This was not re-tested here; the passing census covers its load-time
   selection, not a kill-and-rearm frame run. Recheck it when that spawn blocker is addressed.
