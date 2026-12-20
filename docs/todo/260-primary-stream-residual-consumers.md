@@ -51,12 +51,12 @@ every later consumer once a scenario reaches it.
   order only shifts the shared sequence when P2's locomotion draws, which needs a clip with the
   0x40/0x20 flag bits (`MechAnimation.cs:79,85`).
 - Frame phase order: the port runs the player update at the `:183` equivalent - `RunEntityWorldTick`
-  called from `AdvanceFrame` (`LevelScene.cs:1717`, call at `:1774`) - after the message-6 broadcast
-  (`:1761`), the map-zone triggers (`:1763`) and the deferred entity updates (`:1771`);
-  `BroadcastMessage6` (body `:2079-2089`) walks only the EntityWorld and the registry, not the
+  called from `AdvanceFrame` (`LevelScene.cs:1722`, call at `:1779`) - after the message-6 broadcast
+  (`:1766`), the map-zone triggers (`:1768`) and the deferred entity updates (`:1776`);
+  `BroadcastMessage6` (body `:2084-2094`) walks only the EntityWorld and the registry, not the
   player. Retail runs the player inside the `:180` message-6 broadcast, before both:
   `gRunSoloSessionFrame.c:180-183` and `gRunSessionFrame.c:228-231` order broadcast, map-zone,
-  deferred, world tick. The port's note (`LevelScene.cs:1751-1752`) records `:183` after `:180`, so
+  deferred, world tick. The port's note (`LevelScene.cs:1756-1757`) records `:183` after `:180`, so
   message 6's army handlers see the previous frame's player positions.
 
 ## Task
@@ -80,6 +80,73 @@ when P2's locomotion actually draws.
   mutation, as in todo 246.
 
 ## Status
+
+Probe round at base `4a190bb1b1a9cc3c43110d746c24c04f0d130178` (branch `task/1222-260`), docs-only:
+the frame-phase-order Open bullet was probed with a temporary production mutation that was restored
+byte-identically before this docs commit. Environment as in the entry below (`PATH` with
+`/home/kai-luni/.dotnet`, `FC_REQUIRE_RETAIL=1`, `FC_RETAIL_DISC="$PWD/build/disc/files"`,
+`FUTURECOP_SLUS="$PWD/build/disc/files/SLUS_007.39"`); `dotnet build -m:1` then
+`dotnet test --no-build -m:1 --filter "FullyQualifiedName~<Class>"` on
+`tests/FutureCop.Assets.Tests/FutureCop.Assets.Tests.csproj`; the unfiltered full suite was not run,
+the lead runs it at the integrated head.
+
+- **Baseline, unmutated** (build exit `0`, 0 errors, 27 warnings). Nine filtered classes: the two
+  this item names plus the classes that exercise the player tick against the `:180` broadcast, the
+  `:181` map-zone triggers and the `:182` deferred updates. `LevelSceneRasterGoldenTests` exit `0` -
+  Failed `0`, Passed `39`, Skipped `0`; `BeamRibbonTracerTests` exit `0` - `0`/`13`/`0`;
+  `PadMessage6ActiveSetTests` exit `0` - `0`/`3`/`0`; `PadEnableFrameDelayTests` exit `0` - `0`/`3`/`0`;
+  `HeavyUnitPurchaseEnableTests` exit `0` - `0`/`9`/`0`; `ConftPlayerCaptureTests` exit `0` -
+  `0`/`12`/`0`; `EnemyFireSceneTests` exit `0` - `0`/`4`/`0`; `DeferredScenePropTests` exit `0` -
+  `0`/`18`/`0`; `ChaseCameraShakeStreamTests` exit `0` - `0`/`4`/`0` (105 passed in total).
+- **Probe mutation (not kept).** In `AdvanceFrame` the `RunEntityWorldTick(steps, flags, pad,
+  soloFrameDelta: dt, secondFlags, secondPad)` call moved from its `:183` position (after
+  `RunDeferredUpdates()`, `LevelScene.cs:1779` at this base) to immediately before
+  `int message6 = BroadcastMessage6(dt);` (`:1766`) - the port equivalent of retail running
+  func_800588D4 inside the `:180` broadcast through the player entity's message-6 handler
+  (`gHandlePlayerEntityMsg.c:94-95` -> `gUpdatePlayerEntity.c:290,292`). The
+  `UpdatePlayerTargets()`/`_enemyFire?.Sync(...)` pre-publish block (`:1758-1764`) stayed in place,
+  so the only changed variable is the tick's phase position. Rebuilt with
+  `dotnet build --no-incremental -m:1` (exit `0`, 0 errors) and re-ran the same nine classes.
+- **Measured outcome: the order is observable, not latent - 33 of the 105 filtered outcomes shift.**
+  `LevelSceneRasterGoldenTests` exit `1` - Failed `24`, Passed `15`, Skipped `0` (all 24 failures are
+  CONFT frame-digest goldens: `ConftFrame120DigestsDifferFromThePreTodo180DigestsByThePointTilesAlone`
+  x14, `WithoutTheSemiBlendTheSameReplayReproducesThePreBlendDigests` x2,
+  `LevelSceneRgbMatchesBaselineSha256AcrossDeterministicPlay` x2,
+  `WithoutTextureAnimationsTheSameReplayReproducesTheIntegrationDigests` x2,
+  `WithoutTheScenePropsAndTerrainSignsTheConftFrameIsThePreTodo50Frame` x4);
+  `PadEnableFrameDelayTests` exit `1` - Failed `1`, Passed `2`, Skipped `0`
+  (`ConftFiringFrameRefusesTheL1PressAndOpensOnTheNextFrame`); `HeavyUnitPurchaseEnableTests`
+  exit `1` - Failed `7`, Passed `2`, Skipped `0` (all seven purchase-through-frame cases:
+  `HeavyTankAndAircraftAreBoughtThroughTheSplitFrameOnEachSplitMission` x2 on SLIM/JOKE,
+  `PlayerTwoHeavyTankAndAircraftAreDebitedOnceAndLaunchedThroughTheSplitFrame` x2 on JOKE/SLIM,
+  `HeavyTankAndAircraftAreBoughtThroughTheSoloFrameOnEachSoloMission` x2 on HK/OVMP,
+  `ConftHeavyTankAndAircraftAreDebitedOnceAndLaunchedThroughTheSoloFrame`); `ConftPlayerCaptureTests`
+  exit `1` - Failed `1`, Passed `11`, Skipped `0`
+  (`AiUnitStandingOnAnOutpostCapturesWithoutSpecialPress`). Unchanged, all exit `0`:
+  `BeamRibbonTracerTests` `0`/`13`/`0`, `PadMessage6ActiveSetTests` `0`/`3`/`0`,
+  `EnemyFireSceneTests` `0`/`4`/`0`, `DeferredScenePropTests` `0`/`18`/`0`,
+  `ChaseCameraShakeStreamTests` `0`/`4`/`0`. The per-assertion divergence inside the failing tests
+  was not attributed in this round.
+- **Restored byte-identically, post-restore green.** `git checkout -- src/FutureCop.View/LevelScene.cs`;
+  `sha256sum` before and after identical
+  (`ea008e5c2017157a5e65b1ecc71744e929330402103de5c5cf4b8245b483b76b`; the mutated file hashed
+  `1b675e6acfd663071ac81ad3e80649eb0957f7b4748c7fb8059d988328642155`), rebuilt with
+  `--no-incremental -m:1` (exit `0`, 0 errors) and re-ran the nine classes: all exit `0`,
+  105 passed, 0 failed - identical to the baseline. No src or tests change is committed; the
+  worktree was clean at commit time.
+- **Base counts re-measured at `4a190bb1`, unchanged.** `git grep -c gGlobalTick -- src`: 2 hits,
+  both in `src/FutureCop.View/LevelScene.cs` (`:465`, `:965`, the seed comments) - the seed item
+  stays a Kai decision and unchanged in Open. `git grep -l "AdvanceWalker\|AdvanceSkyCaptain" --
+  tests`: **41** files; `git grep -c` finds **13** references in `src/FutureCop.View/LevelScene.cs`.
+  114 test files call `AdvanceSoloFrame`/`AdvanceSplitFrame`; the nine classes above are the
+  frame-order sample actually run, not that full set.
+- **What the probe does not establish.** It moved the port's tick; it did not re-derive retail
+  goldens, so whether retail's inside-broadcast placement would produce different retail-side
+  digests is unanswered (no QEMU or device run in this round). What is now measured: the pinned port
+  goldens assume the current `:183` placement, and any move towards the retail phase must re-derive
+  them. The frame-phase citations in Evidence drifted at this base and are re-pinned there
+  (`AdvanceFrame` `:1722`, broadcast call `:1766`, map-zone `:1768`, deferred `:1776`, tick call
+  `:1779`, `BroadcastMessage6` body `:2084-2094`, the pre-publish note `:1756-1757`).
 
 Re-verified at base `87727b4efbb3f2eccd36a5d46d38321bb657c2e1` (branch `task/1220-260`): the delivery
 is intact and green, the quoted mutation witness reproduces red and restores byte-identically, and
@@ -219,9 +286,13 @@ order, message-6 storage split).
   inside the call (health below the `def + 0x0C` word) cannot be established statically: the port has
   no per-entity health table for the level's live entities at the shot, so the ordering stays as
   documented and its observable case stays latent.
-- Frame phase order: the port runs the player update at the `:183` equivalent (`RunEntityWorldTick` from
-  `AdvanceFrame`, `LevelScene.cs:1774`), after the `:180` message-6 broadcast (`:1761`), the map-zone
-  triggers (`:1763`) and the deferred entity updates (`:1771`), while retail runs it inside the `:180`
-  broadcast before all three (`gRunSoloSessionFrame.c:180-183`, `gRunSessionFrame.c:228-231`).
-  Pre-existing and unreached by the probed goldens as far as is known; it must be probed before any
-  claim of a golden shift or a fix.
+- Frame phase order, probed at `4a190bb1` (verdict and counts in Status): the order is observable,
+  not latent - moving the player tick from its `:183` position (`RunEntityWorldTick` from
+  `AdvanceFrame`, `LevelScene.cs:1779`) to immediately before the `:180` broadcast (`:1766`) shifts
+  33 of the 105 filtered outcomes (24 CONFT frame-digest goldens, 7 purchase-through-frame cases,
+  1 pad frame-delay case, 1 capture case), while retail runs the player inside the `:180` broadcast
+  before the map-zone triggers and the deferred updates (`gRunSoloSessionFrame.c:180-183`,
+  `gRunSessionFrame.c:228-231`). What stays open is the decision, not the fact: whether to move the
+  port towards the retail phase, which would re-derive the affected goldens and needs a retail-side
+  (QEMU/device) confirmation this probe did not perform; the pinned goldens assume the current
+  `:183` placement.
