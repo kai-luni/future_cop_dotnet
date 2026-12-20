@@ -72,6 +72,10 @@ static s32 s_spw_id;
 static s32 s_spw_cmd;
 static s32 s_spw_arg2;
 static s32 s_evt_id;
+static s32 s_evt_probe_armed;
+static s32 s_evt_trace_kind[8];
+static s32 s_evt_trace_arg[8];
+static s32 s_evt_trace_count;
 static s32 s_random_calls;
 static s32 s_random_draws[3];
 static s32 s_random_draw_count;
@@ -88,8 +92,23 @@ s32 func_80019668(void)
     return 0;
 }
 s32 func_80029A60(s32 a, void *e, s32 m) { return 0; }
-void func_800298EC(s32 a) { s_evt_id = a; }
-void func_80029974(s32 a) {}
+/* The event probes record both producer calls only while armed, so the corpus reader and the
+ * other checks see exactly the old stub behaviour (s_evt_id keeps the last append id). */
+void func_800298EC(s32 a) {
+    s_evt_id = a;
+    if (s_evt_probe_armed && s_evt_trace_count < 8) {
+        s_evt_trace_kind[s_evt_trace_count] = 12;
+        s_evt_trace_arg[s_evt_trace_count] = a;
+        s_evt_trace_count++;
+    }
+}
+void func_80029974(s32 a) {
+    if (s_evt_probe_armed && s_evt_trace_count < 8) {
+        s_evt_trace_kind[s_evt_trace_count] = 13;
+        s_evt_trace_arg[s_evt_trace_count] = a;
+        s_evt_trace_count++;
+    }
+}
 s32 func_8004DE80(s32 b, s32 a) { return 0; }
 void func_8004DA84(void *e, s32 b, s32 a, s32 m) {}
 void func_8004DC64(s32 c, s32 b, s32 a) { s_tag_count++; }
@@ -440,6 +459,41 @@ static void check_team_command_signed_payload(void)
     put_str("rpns team command signed payload: tuples (1,76,-2)/(1,76,258), sentinels 23/71, no group or tag callback\n");
 }
 
+/* Ops 12 (gAppendScriptEvent, func_800298EC) and 13 (gQueueScriptEvent, func_80029974) each
+ * consume one stack word and push neither result (80069D68.c:314-319), so the word below them
+ * survives to the return at 80069D68.c:414-415. The probe records both event calls at the
+ * producer boundaries (armed only while it runs) and compares the trace and the return, never
+ * stubbed ring internals. The same scripts run in
+ * tests/FutureCop.Assets.Tests/RpnsEventStackPreservationTests.cs. */
+static void check_event_stack_preservation(void)
+{
+    static u8 pair[] = { 0x97, 0x91, 0x0c, 0xa2, 0x0d, 0x00 };
+    static u8 append_alone[] = { 0xb1, 0x91, 0x0c, 0x00 };
+    static u8 queue_alone[] = { 0xb2, 0xa2, 0x0d, 0x00 };
+
+    gScriptVmDisabled = 0;
+    s_evt_trace_count = 0;
+    s_evt_probe_armed = 1;
+    /* Push 23, push 0x11, op 12, push 0x22, op 13: append 0x11 then queue 0x22, return 23. */
+    if (gInterpretEntityScript(pair, 0, -1, 0) != 23) sys_exit(109);
+    if (s_evt_trace_count != 2) sys_exit(110);
+    if (s_evt_trace_kind[0] != 12 || s_evt_trace_arg[0] != 0x11) sys_exit(111);
+    if (s_evt_trace_kind[1] != 13 || s_evt_trace_arg[1] != 0x22) sys_exit(112);
+
+    /* Each instruction alone above a distinct sentinel on a fresh stack. */
+    s_evt_trace_count = 0;
+    if (gInterpretEntityScript(append_alone, 0, -1, 0) != 0x31) sys_exit(113);
+    if (s_evt_trace_count != 1 || s_evt_trace_kind[0] != 12 || s_evt_trace_arg[0] != 0x11) sys_exit(114);
+
+    s_evt_trace_count = 0;
+    if (gInterpretEntityScript(queue_alone, 0, -1, 0) != 0x32) sys_exit(115);
+    if (s_evt_trace_count != 1 || s_evt_trace_kind[0] != 13 || s_evt_trace_arg[0] != 0x22) sys_exit(116);
+
+    s_evt_probe_armed = 0;
+    s_evt_trace_count = 0;
+    put_str("rpns event stack preservation: 97 91 0C A2 0D 00 appends 0x11 then queues 0x22 once each and returns 23, lone op 12/13 keep sentinels 0x31/0x32\n");
+}
+
 static s32 hex_val(char c)
 {
     if (c >= '0' && c <= '9') return c - '0';
@@ -477,6 +531,7 @@ void main(void)
     check_script_variable_capacity();
     check_negative_random_draw();
     check_team_command_signed_payload();
+    check_event_stack_preservation();
 
     while (n < (s32)sizeof(s_inbuf) - 1) {
         r = sys_read(0, s_inbuf + n, (s32)sizeof(s_inbuf) - 1 - n);
