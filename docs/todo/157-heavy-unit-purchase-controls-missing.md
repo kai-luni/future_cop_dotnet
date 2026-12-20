@@ -1,5 +1,55 @@
 ## Status
 
+### Status (2026-12-20, base `408f4a3`, task/1223-157)
+
+KEEP OPEN — this round closes the P2-pair gap the previous Open named: the CONFT/OVMP/HK P2
+pairs are now bought through a real two-player session, and the HK blocker (the second WALK
+spawn `MechSpawn.CreateWalker` could not build) is settled by package 1222's commit `f572915`.
+The retail-data playtest acceptance remains open (Kai).
+
+- **New regression**
+  `HeavyUnitPurchaseP2Tests.PlayerTwoHeavyTankAndAircraftAreDebitedOnceAndLaunchedThroughTheMenuSplitFrame`
+  (`tests/FutureCop.Assets.Tests/HeavyUnitPurchaseP2Tests.cs:103`, three cases: CONFT, OVMP, HK).
+  Each case starts the shipped two-player entry of the front end (main menu -> Precinct
+  Assault 2P -> both players ready -> split hub -> zone list row -> Loadout2P -> scene; the zone
+  list order is CONFT, SLIM, HK, OVMP, JOKE per `PrecinctAssaultData.PrecinctAssaultMissionList`
+  and the first four rows are selectable without the unlock-all flag, `ListMax = UnlockFlag + 3`),
+  then drives every frame through the production host path `MenuFlow.Advance`, which runs
+  `LevelScene.AdvanceSplitFrame` with both controller words (`tools/FcMainMenu/MenuFlow.cs:1230`,
+  `gRunSessionFrame.c:184-187`; the scene starts with `EnableSecondPlayer` at `MenuFlow.cs:833`).
+  P2 stands on its own pads 53/55 (matched entity 16) and buys with its own L1 (host key G) on
+  its own pad word; P1 never leaves its spawn and its bank stays pinned at 0, so T30 never opens
+  the P1 pair. Nothing is forced: no pad flag, timer field or VM word is written. Asserted per
+  case: below the gate (bank 49 across two full T31 periods) nothing opens and the one-shot is
+  unconsumed; at 50 the T31 action queues the `0x7A,1` pair on the timer frame T with the pads
+  still closed, and the next active message 6 clears bit 0x10 and consumes the pair (T+1); each
+  buy reports an accepted fire with sfx 63, the (50, 0) debit on word 26 written back to P2's
+  bank, and exactly one launched unit — Csac 57 (type 28) and Csac 6 (type 9) with the mission's
+  own models (37/42 CONFT, 36/41 OVMP and HK, asserted against the disc records) — plus P1's pads
+  never fired and P1's bank untouched. The 1P Sky Captain shares P2's bank word, so its re-think
+  timer is parked beyond the test's frames, the way `SplitScreenFrameDriverTests` parks it in the
+  same menu-driven session. JOKE's P2 pair is not re-covered here: the 2P zone list offers only
+  the first four rows without the unlock-all flag, and JOKE's pair remains covered by the
+  base-80d9741 direct split-frame test.
+- Required-retail, filtered tests after building the Assets test project (each exit 0;
+  failed / passed / skipped): `HeavyUnitPurchaseP2Tests` 0 / 3 / 0;
+  `HeavyUnitRecordCensusTests` 0 / 1 / 0; `HeavyUnitPurchaseEnableTests` 0 / 9 / 0;
+  `HeavyUnitOtherMapsTests` 0 / 5 / 0; `PurchasePathTests` 0 / 44 / 0. The unfiltered full suite
+  was not run here; the orchestrator runs it at the integrated head.
+- Witness: turned the `CommandQueueBurst` arm of `CsacUnitSpawner.ApplyCommand`
+  (`CsacUnitSpawner.cs:1387-1402`) into a bare `break` and rebuilt the test project with
+  `--no-incremental`. The `HeavyUnitPurchaseP2Tests` filter had 3 failed / 0 passed / 0 skipped,
+  exit 1 — all three cases, each failing at `HeavyUnitPurchaseP2Tests.cs:192` with
+  `Assert.Single()` on an empty collection (the missing launched unit). Restored with
+  `git checkout -- src/FutureCop.Game/CsacUnitSpawner.cs`; `CsacUnitSpawner.cs` SHA-256 before /
+  after: `e84662bd7263e7719ddd6cf26ebed614aef5616f8ffd1e2004ed03f14574da76` /
+  `e84662bd7263e7719ddd6cf26ebed614aef5616f8ffd1e2004ed03f14574da76` (byte-identical). After a
+  forced `--no-incremental` rebuild the same filter was 0 / 3 / 0, exit 0.
+- Citations pinned at this head: `MenuFlow.cs:1230` (split-frame dispatch), `MenuFlow.cs:833`
+  (`EnableSecondPlayer` on scene start), `HeavyUnitPurchaseP2Tests.cs:34,103,192` (new class,
+  test and witness failure line), `CsacUnitSpawner.cs:1387` (the `CommandQueueBurst` arm),
+  `PurchasePadSystem.cs:901` (`ApplyPadCommand7A`, unchanged from the previous pinning).
+
 KEEP OPEN — re-verification at base `7bcba6b137c1bcf2be8a763082ce01bca64359d2`
 (branch `task/1219-157`) re-confirms the delivered data and the exercised P1 purchase
 paths at this head, not a visual playtest or all possible behavior. The original
@@ -329,11 +379,13 @@ then restored byte-identically (`sha256sum` unchanged) and re-run green.
   player, whether the generators appeared, and whether a fresh L1 edge was used.
   Reaching 50 does not immediately open a pad: the Cfun timer must evaluate and the
   next active message 6 must apply its command.
-- P2's pair is now bought through a second-player input path on the split missions
-  (SLIM/JOKE, see the base 80d9741 Status block); the CONFT/OVMP/HK P2 pairs remain
-  unexercised — those missions are driven through solo frames in the tests and HK's
-  second WALK spawn is unsupported by `MechSpawn.CreateWalker`. P1 purchases in scene
-  tests do not establish what was visible or usable during the reported playtest.
+- P2's pair is now bought through a second-player input path on all five shipped missions:
+  SLIM/JOKE through the direct split frame (see the base 80d9741 Status block) and CONFT/OVMP/HK
+  through the menu-driven two-player session (see the base 408f4a3 Status block,
+  `HeavyUnitPurchaseP2Tests`); the HK second-WALK-spawn blocker was fixed in package 1222
+  (commit `f572915`). What remains is Kai's retail-data playtest — whether the purchase controls
+  are visible and usable in the running game, which no scene test establishes. P1 purchases in
+  scene tests do not establish what was visible or usable during the reported playtest.
   Do not invent a prompt.
 - The older extent description in Implementation conflates C fields with scaled
   world-space values; see the Status history correction (base b4207f1a). The pad
