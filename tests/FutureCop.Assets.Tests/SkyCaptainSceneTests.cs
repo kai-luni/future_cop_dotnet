@@ -68,10 +68,13 @@ public class SkyCaptainSceneTests
         Assert.Equal(2, d.Ai.Mode);                                   // 800331CC.c:201
         Assert.Equal(d.Ai.Pos, d.Body.DC);                            // 800330E8.c mode 2
         Assert.Same(d.Ai, d.Drone.Ai);
-        // Difficulty 4: +0xF4 += 1 * 1056 (800331CC.c:174), health -= 1 * (h >> 2) (:186).
-        Assert.Equal((4800 << 12) / 300 + 1056, d.Body.F4);
+        // A fresh system holds round word 0 (gGameMain.c:207), the strategy level gInitStrategicDrone
+        // reads: +0xF4 -= (3 - 0) << 11 (gInitStrategicDrone.c:171-172) and health
+        // -= ((7 - 0) >> 1) * (h >> 2) = 3 * 0x40 from the record's 0x100 (:184-187).
+        Assert.Equal(0, sys.Difficulty);
+        Assert.Equal((4800 << 12) / 300 - (3 << 11), d.Body.F4);
         Assert.Equal(sys.BaseF4, d.Body.F4);
-        Assert.Equal(0xC0, d.Body.F1E);
+        Assert.Equal(0x40, d.Body.F1E);
         Assert.Equal(0x3000, d.Ai.PromoteTo);
     }
 
@@ -243,10 +246,16 @@ public class SkyCaptainSceneTests
         if (path is null) Assert.NotEqual("1", Environment.GetEnvironmentVariable("FC_REQUIRE_RETAIL"));
         if (path is null) return;
 
-        var scene = new LevelScene(path);
+        // Round word 4 (the fifth round of the 1P loop): the level enters the mode-2 air batch through
+        // the distance bias s1 -= level << 16 and n -= (2 - (level >> 2)) * 2
+        // (gUpdateDroneStrategy.c:697-708), and at a fresh session's level 0 the same six credits buy
+        // no aircraft in this placement. The walk builds the round-4 ladder record 295 (band 3..5).
+        var scene = new LevelScene(path) { SessionRoundWord = 4 };
         scene.EnableMechMovement();
         scene.EnableFiring();
         var sky = Assert.IsType<SkyCaptainSystem>(scene.SkyCaptain);
+        Assert.Equal(4, sky.Difficulty);
+        Assert.Equal(295, sky.Record!.Id);
         Assert.False(sky.EnableBuildOrderSpawner);
         sky.EnableBuildOrderSpawner = true;
         var drone = Assert.IsType<StrategicDrone>(sky.Drone);
@@ -353,8 +362,9 @@ public class SkyCaptainSceneTests
         Assert.Equal(2, field.Score.Score[1]);
 
         // Now verify tank spawning from Mode-0 economy (FB0) with organic credits: run a fresh scene
-        // where 15 organic captures fund Mode-0 tank production (F74 < 2, S4C = 4 -> n >= 10).
-        var tankScene = new LevelScene(path);
+        // where 15 organic captures fund Mode-0 tank production (F74 < 2, S4C = 4 -> n >= 10), again at
+        // round word 4.
+        var tankScene = new LevelScene(path) { SessionRoundWord = 4 };
         tankScene.EnableMechMovement();
         tankScene.EnableFiring();
         var tankSky = Assert.IsType<SkyCaptainSystem>(tankScene.SkyCaptain);

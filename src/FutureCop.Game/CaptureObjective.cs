@@ -848,10 +848,21 @@ public sealed class MatchScore
     /// Assault match that entity is the strategic drone itself, set by func_800331CC:243 with the
     /// drone's team in obj+0x18 - not the human player of D_8009FA58[0].
     /// </summary>
-    public int SinglePlayerTeam { get; }
+    public int SinglePlayerTeam { get; private set; }
 
     /// <summary>gSinglePlayerEntity-&gt;unk14 (entity id), or -1 when unknown/inactive (8002D1A0.c:210).</summary>
-    public int SinglePlayerEntityId { get; }
+    public int SinglePlayerEntityId { get; private set; }
+
+    /// <summary>
+    /// gInitStrategicDrone.c:243 (<c>gSinglePlayerEntity = obj</c>): the drone the load walk actually
+    /// spawned publishes its team and id. The scene builds the score before the walk; the round word
+    /// decides which ladder record the walk builds, so the walk re-publishes the spawned record here.
+    /// </summary>
+    public void PublishSinglePlayerEntity(int team, int entityId)
+    {
+        SinglePlayerTeam = team;
+        SinglePlayerEntityId = entityId;
+    }
 
     /// <summary>func_8002D1A0:208, e-&gt;unk134-&gt;unk3A of the single-player branch: captures by it.</summary>
     public int SinglePlayerCaptures { get; private set; }

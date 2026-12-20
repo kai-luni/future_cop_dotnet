@@ -501,17 +501,19 @@ public class LevelSceneMapZoneTargetTests
         // Fixed vectors at seed 0x457 from the retail PRNG (80019668.c, 80019720.c).
         // VM draws first (80024A24.c:193–215), then CONFT's 57 positive Cfun periods,
         // 30 type-95 actors and 36 positive Csac delays in streamed order (80024EC8.c:108–202),
-        // then the Sky Captain's four spawn draws at its own Cact 287 request (0x18AA98,
-        // gInitHoverEnemy.c:263, gInitStrategicDrone.c:198,207,217) on the same primary stream
-        // (todo 246). The next draw is therefore #164 of the stream. The original gSeedPrng.c and
-        // gAdvancePrimaryPrng.c built on the host with seed 0x457 give #160 = 1897196941 (the value
-        // pinned here while the Captain drew from its own generator) and #164 = -100260823.
+        // then the Sky Captain's spawn draws at its own Cact 287 request (0x18AA98) on the same
+        // primary stream (todo 246): gInitHoverEnemy.c:263 and gInitStrategicDrone.c:198,207, while
+        // the (rng & 3) draw of :216-217 runs only for a round word above 0 - a fresh scene is at
+        // round word 0 (gGameMain.c:207, todo 312). The next draw is therefore #163 of the stream.
+        // The original gSeedPrng.c / gNextLcgRand.c / gAdvancePrimaryPrng.c arithmetic with seed
+        // 0x457 gives #160 = 1897196941 (pinned while the Captain drew from its own generator),
+        // #163 = 720049936 and #164 = -100260823 (pinned at the former fixed strategy level 4).
         Assert.Equal(new[] { 324, 442, 320, 606 }, pads.VmState.GameSession[6..10]);
         Assert.Equal(206, pads.FindPad(106)!.MapZoneTimer);
         Assert.Equal(228, pads.FindPad(58)!.MapZoneTimer);
         Assert.Equal(1461, Assert.Single(spawner.Slots, slot => slot.Record.Id == 33).Timer);
         Assert.Same(spawner.Random, scene.SkyCaptain!.Random);
-        Assert.Equal(-100260823, pads.Random.Next());
+        Assert.Equal(720049936, pads.Random.Next());
     }
 
     [ConftFact]

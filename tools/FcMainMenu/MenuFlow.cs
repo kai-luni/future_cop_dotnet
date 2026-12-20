@@ -280,6 +280,11 @@ public sealed class MenuFlow
     public event Action? MatchEnded;
     /// <summary>Raised after leaving the scene or results for loadout (music restarts).</summary>
     public event Action? SceneLeft;
+    /// <summary>
+    /// Raised with each new level scene right after it is constructed and before its mission state
+    /// loads (the round loop's reload included), so a caller can configure the scene first.
+    /// </summary>
+    public event Action<LevelScene>? LevelCreated;
     /// <summary>Raised when a front-end menu action triggers a retail SE id (0x46..0x49).</summary>
     public event Action<byte>? MenuSoundTriggered;
     /// <summary>Raised after loading, for the menu confirmation that started a scene.</summary>
@@ -538,7 +543,7 @@ public sealed class MenuFlow
             case MenuScreen.Results:
                 if (accept || back)
                 {
-                    LeaveScene();
+                    FinishResults(key);
                     _suppressedUntilRelease.Add(key);
                     MenuSoundTriggered?.Invoke(back ? MenuSoundBack : MenuSoundConfirm);
                 }
@@ -852,6 +857,41 @@ public sealed class MenuFlow
         _previewVoice = null;
     }
 
+    /// <summary>
+    /// Leaves the results panel the way the module ends: gFinishScreenModule state 9 maps the two result
+    /// words to the next screen state (gFinishScreenModule.c:115-121), the session block - and with it the
+    /// round word +0x4C the first results draw advanced (gDrawPlayerResultsScreen.c:111-117) - survives the
+    /// module, and gGameMain overrides the state to the front end once a 1P Precinct Assault run reached
+    /// round word 10 (gGameMain.c:274-276). State 1 runs the same mission module again
+    /// (gGameMain.c:280-298 -> :263), i.e. the next round loads with the advanced word; every other state
+    /// returns to the front end.
+    /// </summary>
+    private void FinishResults(uint key)
+    {
+        if (Screen != MenuScreen.Results || Level is not { } level)
+        {
+            LeaveScene();
+            return;
+        }
+        int next = level.FinishScreenNextState ?? PrecinctAssaultRoundLoop.FrontEnd;
+        FrontEnd.Session.LevelRow = level.SessionRoundWord;
+        next = PrecinctAssaultRoundLoop.ApplyRoundLimit(next, FrontEnd.Session);
+        if (next != PrecinctAssaultRoundLoop.ReloadMission)
+        {
+            LeaveScene();
+            return;
+        }
+        // The next round: the mission module runs again without the front end in between.
+        ClearHeldKeys();
+        _suppressedUntilRelease.Clear();
+        LastLoadErrorPath = null;
+        Preview = null;
+        Level = null;
+        Camera = Camera with { PresetState = 0 };
+        SecondCamera = SecondCamera with { PresetState = 0 };
+        StartScene(key);
+    }
+
     internal void LeaveScene()
     {
         if (Screen is not (MenuScreen.Scene or MenuScreen.Results)) return;
@@ -903,6 +943,7 @@ public sealed class MenuFlow
             else
             {
                 var level = new LevelScene(mission) { EnableCsacSpawner = _enableLevelMovement };
+                LevelCreated?.Invoke(level);
                 if (_enableLevelMovement) level.EnableMechMovement();
                 if (_enableLevelMovement) level.EnableFiring(FrontEnd.Session);
                 // gGameSession +0x0C == 2 (gSelectPrecinctAssault2P): the mission's second player

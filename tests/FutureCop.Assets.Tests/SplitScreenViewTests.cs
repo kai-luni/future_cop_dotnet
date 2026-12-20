@@ -421,6 +421,12 @@ public sealed class SplitScreenViewTests
     /// <c>gTestFootprintEdges</c> ray no longer starts at the world origin and the phantom +0x24000 X
     /// push of the walker is gone; the chase-yaw frame draws 262 instead of 259 tile packets. Zeroing
     /// only that history gives back all four previous digests and counts.
+    /// Re-pinned for todo 312: the Captain's strategy level is now the session round word, 0 on this
+    /// fresh 1P session (gGameMain.c:207, gInitStrategicDrone.c:134-139), instead of the former fixed
+    /// level 4; round 0 skips the (rng &amp; 3) spawn draw (:216-217) and seeds no Captain stock
+    /// (:228-233). Forcing level 4 through <c>LevelScene.CaptainStrategyLevelOverride</c> on the same
+    /// menu session gives back all four previous digests (9CA4215F/E855DAA2/BC03252F/59FE3EA0); the
+    /// tile/face/cell counts are unchanged.
     /// </summary>
     [ConftFact]
     public void SoloFrameIsByteIdenticalToTheRecordedBase()
@@ -432,16 +438,16 @@ public sealed class SplitScreenViewTests
         flow.RenderScene(bgrx, 1);
         // 9be8b91 with the caller set to the settled record yaw (0), then the same frame
         // with only the source restored to the old caller yaw (30 degrees).
-        Assert.Equal("9CA4215FA36BCAD0B8BEC9AC4B6FB203B758A39B2DC9B129867E538EB728355F",
+        Assert.Equal("620B3788754F0EB0D8A0F9A8F413F316543142A50F4948DD72A41DC4FA140F02",
             Convert.ToHexString(SHA256.HashData(flow.Level.Rgb)));
-        Assert.Equal("E855DAA2738F562E6A3C254A43E327CB43BF4377D36874B8786BDE05FA5AC2AF",
+        Assert.Equal("29758818FD6BABDEBF362E888DA7F2619B34E832D1A1231B2EBD60583AB762EC",
             Convert.ToHexString(SHA256.HashData(bgrx)));
         Assert.Equal((262, 187, 4), (flow.Level.TilePackets, flow.Level.MechFaces, flow.Level.VisibleCells));
         flow.Level.UseOrbitYawForTests = true;
         flow.RenderScene(bgrx, 1);
-        Assert.Equal("BC03252FB3BA233115144FB797C145A0F1797DE5DD11CF2990753DD85E976618",
+        Assert.Equal("1D9611875A945A9A26D357D12CEA27C66B7FC661363AAAEBAB786A247E0F4D35",
             Convert.ToHexString(SHA256.HashData(flow.Level.Rgb)));
-        Assert.Equal("59FE3EA036A91D02EB633F1CAF6B735CC9ED42EFECBCC010B4BF9B0DF5476CB2",
+        Assert.Equal("4217B2C22EF7E1C1DF02A444621024C56FB34A6FBAAFAC7B3DDCD984DBF37B91",
             Convert.ToHexString(SHA256.HashData(bgrx)));
         Assert.Equal((265, 162, 4), (flow.Level.TilePackets, flow.Level.MechFaces, flow.Level.VisibleCells));
         Assert.All(flow.Level.LastSplitPasses, Assert.Null);

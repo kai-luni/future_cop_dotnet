@@ -18,7 +18,10 @@ public sealed class SkyCaptainUnitCountTests
     private static LevelScene LoadConft()
     {
         string path = LevelSceneRetirementTests.FindMission()!;
-        var scene = new LevelScene(path) { EnableCsacSpawner = true };
+        // Round word 4 (the fifth round of the 1P loop): a fresh session's word 0 seeds no Captain
+        // stock (gInitStrategicDrone.c:228-233), so the stock these tests follow comes from a round
+        // where :216-227 seeds it (todo 312).
+        var scene = new LevelScene(path) { EnableCsacSpawner = true, SessionRoundWord = 4 };
         scene.EnableObjectives();
         var records = MissionEntities.Parse(File.ReadAllBytes(path));
         var start = records.First(r => r.Container == EntityContainer.Cact && r.Id == 109);
@@ -37,7 +40,7 @@ public sealed class SkyCaptainUnitCountTests
         var economy = scene.SkyCaptain!.Economy;
 
         Frame(scene);
-        // gInitStrategicDrone.c:216-227 with the default strategy level 4: f74 = min(10, 9 + rng - 4) > 0.
+        // gInitStrategicDrone.c:216-227 at round word 4: f74 = min(10, 9 + (rng & 3) - 4) > 0.
         Assert.True(economy.F74 > 0, $"init stock {economy.F74}");
         Assert.Equal(economy.F74, session[RpnsVmState.SessionTanksP2]);
         Assert.Equal(economy.F78, session[RpnsVmState.SessionHelisP2]);

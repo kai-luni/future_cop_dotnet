@@ -64,8 +64,11 @@ public sealed class SkyCaptainRearmHkTests
     /// expires on the split frames, and gRearmDroneWander returns the Captain with the retail words -
     /// health back to the spawn maximum, state back to the spawn's initial +0xFA, the home cell, the
     /// parked attack target, mode 0 with a fresh +0xDC and session word +0xE0 = 9 - after which the
-    /// drone flies off home again. Measured on this base: impact 45 frames after the hit, corpse timer
-    /// 1495 ticks (299 split frames), re-arm at health 750 / state 1 / home (978944, 28304, 1691136).
+    /// drone flies off home again. The session starts at round word 0 (gGameMain.c:207; the 2P level
+    /// select writes no row, gHandleProfileListItem.c:150-180), which is the strategy level both the
+    /// spawn (gInitStrategicDrone.c:134-197) and the impact countdown (gUpdateHoverEnemy.c:252-255) read:
+    /// corpse timer 2095 ticks (419 split frames), re-arm at health 250 / state 1 / home
+    /// (978944, 28304, 1691136).
     /// </summary>
     [RetailFact]
     public void HkSplitSession_LethalHit_RetailCountdown_RearmsTheCaptain()
@@ -116,22 +119,26 @@ public sealed class SkyCaptainRearmHkTests
         while (frames < 600 && body.FA != 5) { Frame(); frames++; }
         Assert.Equal(5, body.FA);
         int countdown = (short)body.F100;
-        // The impact frame sets +0x100 = (10 - k) * 150 + 600 = 1500 at the port's fixed strategy
-        // level k = 4 (gUpdateHoverEnemy.c:252-255) and that same frame's message 4 already subtracts
-        // one frame delta of 5 (gHandleStrategicDroneMessage.c:148-158).
-        Assert.Equal(1495, countdown);
+        // The impact frame sets +0x100 = (10 - k) * 150 + 600 with k = gGameSession[0x13], the live
+        // round word (gUpdateHoverEnemy.c:252-255): 2100 at round word 0 (1500 at the former fixed
+        // level 4), and that same frame's message 4 already subtracts one frame delta of 5
+        // (gHandleStrategicDroneMessage.c:148-158).
+        Assert.Equal(0, level.SessionRoundWord);
+        Assert.Equal(0, sky.Difficulty);
+        Assert.Equal(2095, countdown);
         int calls = sky.AttackTargetCalls;
 
         int dead = 0;
         while (dead < 2000 && body.FA == 5) { Frame(); dead++; }
         Assert.NotEqual(5, body.FA);
         // One frame delta of ticks per message 4 until the s16 timer is no longer positive:
-        // ceil(1495 / 5) = 299 split frames of corpse countdown.
+        // ceil(2095 / 5) = 419 split frames of corpse countdown.
         Assert.Equal((countdown + RetailClock.TicksPerFrame - 1) / RetailClock.TicksPerFrame, dead);
-        Assert.Equal(299, dead);
+        Assert.Equal(419, dead);
 
         // gRearmDroneWander (gRearmDroneWander.c:128-161) on the HK body.
-        Assert.Equal(750, captain.MaxHealth);   // record health 1000 at strategy level 4 (800331CC.c:184-190)
+        // Record health 1000 at round word 0: 1000 - ((7 - 0) >> 1) * (1000 >> 2) (gInitStrategicDrone.c:184-187).
+        Assert.Equal(250, captain.MaxHealth);
         Assert.Equal(captain.MaxHealth, captain.Health);                              // :128
         Assert.Equal(1, drone.Ai.InitialFA);    // the spawn state word u38 of record 64
         Assert.Equal(drone.Ai.InitialFA, body.FA);                                    // :156
