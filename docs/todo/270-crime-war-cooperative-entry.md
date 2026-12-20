@@ -43,11 +43,21 @@ throw is correct.
 Test-project build exited 0 (baseline had 27 warnings); Retail-required
 `FullyQualifiedName~MenuFlowTests` exited 0, 0 failed / 75 passed / 0 skipped;
 `FullyQualifiedName~CrimeWarEntryTests` exited 0, 0 / 6 / 0. Baseline combined
-filter was 0 / 78 / 0. A proposed forced-rebuild ordering mutation was **not
-run**: the command was blocked because this child has no approval channel; no
-mutation was applied, so its red/restore/green evidence remains pending. The
-source file's unmutated SHA-256 is
-`729c264c42912aa65399ea2597fb21c18057b4f886a3173fc942cdc0d7519b6f`.
+filter was 0 / 78 / 0. The ordering mutation witness was recorded by the lead
+after this worker's attempt was blocked (no approval channel): commenting out
+`SetMenuByte(0x800A377D, 0);   // gAudioOptionsMenuMode` at
+`src/FutureCop.Game/PrecinctAssaultFrontEnd.cs:229` (inside the transition-4
+branch that resets the mode bytes), forced
+`dotnet build tests/FutureCop.Assets.Tests/FutureCop.Assets.Tests.csproj -m:1
+--no-incremental` (exit 0), then `dotnet test` with `--no-build -m:1 --filter
+"FullyQualifiedName~MenuFlowTests"` went red, exit 1, 2 failed / 73 passed /
+0 skipped — both rows of
+`CooperativeLiveHandoffObservesTransitionResetsAndListOrdering` (unlockAll
+False and True). `git checkout -- src/FutureCop.Game/PrecinctAssaultFrontEnd.cs`
+restored the file byte-identically (SHA-256 before and after:
+`729c264c42912aa65399ea2597fb21c18057b4f886a3173fc942cdc0d7519b6f`), the
+non-incremental rebuild exited 0 and the rerun exited 0, 0 failed / 75 passed /
+0 skipped.
 No full suite, asset-free CI or playtest was run in this assignment.
 
 PARTIAL — re-verified at package base `7bcba6b137c1bcf2be8a763082ce01bca64359d2`, branch
@@ -383,11 +393,16 @@ Assault split-screen tests (`SplitScreenViewTests`, `SplitScreenFrameDriverTests
 
 At base `80d9741`, the start census and live transition/reset observations are
 settled as described in the latest Status. Independent mutation proof of the
-ordering witness remains pending, and the following items remain open:
+ordering witness is recorded in the latest Status (run and verified by the lead
+after the worker's attempt was blocked by the approval channel), and the
+following items remain open:
 
-- Re-run the live ordering test with the progress reset moved after list setup,
-  force-build, record the red count, restore byte-identically and re-run green;
-  the attempted witness was blocked by the child approval channel.
+- Ordering witness: no longer pending — recorded by the lead in the latest
+  Status block (mutation at `src/FutureCop.Game/PrecinctAssaultFrontEnd.cs:229`,
+  red exit 1 with 2 failed / 73 passed / 0 skipped on
+  `FullyQualifiedName~MenuFlowTests`, byte-identical restore, green rerun
+  exit 0 with 0 failed / 75 passed / 0 skipped); the worker's own attempt was
+  blocked by the child approval channel.
 - The C's layout evidence remains `gRunScreenModule.c:80` and `gRunGameFrameLoop.c:130-134`;
   `gRunSessionFrame.c:236-313` has player-pointer guards for the sub-screens, not unconditional region
   passes. Its `+0x5C` reads are not limited to the previously listed pause and sound gates: `:198`
