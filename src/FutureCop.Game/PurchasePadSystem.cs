@@ -52,6 +52,23 @@ public sealed class PurchasePad
     public int ExtentZ { get; }
 
     /// <summary>
+    /// The raw trigger word at tACT +0x24 (<c>def-&gt;unk24</c>, read before the radius shift):
+    /// the type-14 pad entity's obj+0x6C/+0x6E height/width words (<c>80030DE0.c:112</c>,
+    /// <c>unk6E = unk6C = def-&gt;unk24</c>), which the collision-grid pair test sums with the
+    /// contacting walker's frame-record words and scales by 16 (<c>800620D8.c:92-94</c>).
+    /// Type 14 only; a type-95 map zone is a node-list entry, not a grid entity.
+    /// </summary>
+    public int PairTestWord { get; }
+
+    /// <summary>
+    /// The pad entity's collision coordinate (obj+0x5C..+0x6E) for the collision-grid pair test
+    /// (<see cref="EntityPairCollision.ReachesPartTest"/>): the world position, the shifted radius
+    /// word at obj+0x68 (<see cref="ExtentX"/>) and the raw height/width words at
+    /// obj+0x6C/+0x6E (<c>80030DE0.c:111-112</c>). Type 14 only.
+    /// </summary>
+    public CollisionCoord PairCoord => new(WorldX, WorldY, WorldZ, ExtentX, PairTestWord, PairTestWord);
+
+    /// <summary>
     /// Raw trigger flags byte (type 95: <c>node-&gt;flags</c> at tACT +0x1B, <c>800319D4.c:138</c>;
     /// type 14: <c>self-&gt;unkA0</c> at tACT +0x28, <c>80030DE0.c:115</c>). Bit 0x04 gates on
     /// walker mode (<c>player-&gt;unkAC-&gt;unk40 == 0</c>); bit 0x10 disables type-14 pads.
@@ -208,7 +225,8 @@ public sealed class PurchasePad
         int script0Offset,
         int script2Offset,
         int retireScriptOffset = 0,
-        int? mapZoneCommandTag = null)
+        int? mapZoneCommandTag = null,
+        int pairTestWord = 0)
     {
         RecordId = recordId;
         MapZoneCommandTag = mapZoneCommandTag ?? recordId;
@@ -225,6 +243,7 @@ public sealed class PurchasePad
         Script0Offset = script0Offset;
         Script2Offset = script2Offset;
         _retireScriptOffset = retireScriptOffset;
+        PairTestWord = pairTestWord;
     }
 }
 
@@ -782,7 +801,7 @@ public sealed class PurchasePadSystem
                         wx, wy, wz,
                         radius, radius, radius,
                         flags, matchVal, selector,
-                        s0, s2, retireScriptOffset: s1));
+                        s0, s2, retireScriptOffset: s1, pairTestWord: rawRadius));
                 }
                 break;
             }
@@ -1400,8 +1419,11 @@ public sealed class PurchasePadSystem
 
     /// <summary>
     /// Tests whether a player at (<paramref name="worldX"/>, <paramref name="worldY"/>, <paramref name="worldZ"/>)
-    /// with <paramref name="radius"/> sits inside <paramref name="pad"/>'s retail trigger box
-    /// (<c>80031C74.c:84-100</c> for type 95; radial/box check for type 14).
+    /// with <paramref name="radius"/> sits inside <paramref name="pad"/>'s per-axis trigger box
+    /// (<c>80031C74.c:84-100</c>, the type-95 map-zone test). Type-14 pads no longer use this box in
+    /// production: their position gate is the collision-grid pair test (<see cref="PairCoord"/> with
+    /// <see cref="EntityPairCollision.ReachesPartTest"/>, todo 311). The helper stays for the
+    /// map-zone box and the older tests that call it directly.
     /// </summary>
     public static bool IsInsidePad(PurchasePad pad, int worldX, int worldY, int worldZ, int radius)
     {

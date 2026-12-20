@@ -2237,7 +2237,16 @@ public sealed partial class LevelScene
                 {
                     // The entity's own obj+0x50/54/58 and its model radius at +0x68 (80031C74.c:84-100)
                     // are the collision coordinate the entity carries; do not measure from the P1 body.
-                    if (!PurchasePadSystem.IsInsidePad(pad, player.X, player.Y, player.Z, player.Radius))
+                    // The operative type-14 position gate is the collision-grid pair sweep
+                    // (gProcessCellCollisionPairs.c:49-52 -> gTestEntityPairCollision.c:45-100), not a
+                    // per-axis box: the approximate radial horizontal distance against the <<4 width
+                    // sum and |dy| against the <<4 height sum of the raw pad word (obj+0x6C/+0x6E) and
+                    // the walker's frame-record words, behind the radius-sum broad phase, all strict
+                    // (800620D8.c:58-59,91-94). The contact the sweep delivers is message 11
+                    // (800620D8.c:98-100), which TryTriggerPad delivers below through the pad's
+                    // slot-0 script at obj+0x94 (todo 311).
+                    var playerCoord = CoordOf(_parts[0].Model.Id, player.X, player.Y, player.Z);
+                    if (!EntityPairCollision.ReachesPartTest(pad.PairCoord, playerCoord))
                         continue;
                     // The pad script's op-30 result (63 accept / 73 deny) plays once here, mirroring
                     // the frame-close consume of gUpdateFrameCloseHud.c:45 -> func_80049260.
@@ -5253,8 +5262,9 @@ public sealed partial class LevelScene
     /// <summary>
     /// Draws the player-usable purchase and outpost-claim pads as ground outlines on top of the frame
     /// and returns the number of lines drawn. Viewer presentation, not retail: a pad is an invisible
-    /// trigger box in the C (80031C74.c, 8002F8B8.c) and the visible pad is map geometry, so the
-    /// outline shows the x/z box the port tests (<see cref="PurchasePadSystem.IsInsidePad"/>).
+    /// trigger volume in the C (80031C74.c, 8002F8B8.c) and the visible pad is map geometry, so the
+    /// outline shows the pad's extent box; the type-14 trigger gate itself is the collision-grid
+    /// pair test (<see cref="EntityPairCollision.ReachesPartTest"/>, todo 311), not this box.
     /// Type-95 map zones are a green rectangle; type-14 attachment pads a yellow rectangle with both
     /// diagonals, grey while flag 0x10 disables them (8003151C.c:106). Retired attachments and
     /// one-shot map zones that were freed (80031DE8.c:176-184) are no longer drawn.
