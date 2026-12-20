@@ -19,6 +19,58 @@ Port the guarded cooperative selector and consume its transition in MenuFlow. Re
 
 ## Status
 
+PARTIAL — 2026-12-20, package base `4a190bb1b1a9cc3c43110d746c24c04f0d130178`, branch
+`task/1222-270`. New file `tests/FutureCop.Assets.Tests/CrimeWarCoopListMarkerTests.cs`
+(class `CrimeWarCoopListMarkerTests`, 3 `[Fact]`s) drives the Crime War 2 PLAYER COOPERATIVE
+state through the live menu (Down, Enter -> `gSelectCrimeWar2P`, P1 Enter + P2 H -> hub
+D_800A3868, Enter opens the list) and reads the list body back through the production
+`MenuFlow.Panel` -> `SlotListRow` path against the nonexistent archive path, so the label
+resolver falls back to the record names. Citation correction: the assignment named
+`src/FutureCop.Game/MenuFlow.cs` around :1025-1045; the port reader is
+`tools/FcMainMenu/MenuFlow.cs` `SlotListRow` :1015-1046 with the mode gates at :1025
+(`twoPlayerLayout = Session.Split == 1 && Session.Players == 1`), :1031 (0x5226 gate), :1033
+(state-0xA cleared arm) and :1037-1044 (badge and bar switch). C re-checked read-only:
+`gDrawProfileSlotList.c:157-160,161-166,169-181,190-194,196-213,215`. No divergence from the C
+was found on any probed arm, so no src/ change was made.
+
+- `CooperativeListBodyInModeZeroDrawsNameAndBarOnly`: with the words `gSelectCrimeWar2P` set
+  (+0x5C = 0, +0x0C = 2) and progress 0, the cursor row reads `> m2c bar 0x24` — no 0x5226
+  marker (:164-166 needs +0x5C == 1), no 0xC8A (row not below the counter, :157-160), no level
+  badge (:196-209 needs +0x5C == 1 and +0x0C == 1).
+- `CooperativeListMarkerAndBadgeReadTheSessionModeWords`: the same cooperative list state read
+  back after setting the session words the way the other selectors set them. +0x5C = 1 alone
+  (players still 2) gives `> m2c id 0x5226 bar 0x24` — the marker gate reads +0x5C only — while
+  the badge stays away; +0x0C = 1 as well gives `> m2c id 0x5226 level 1 bar 0x24`
+  (clamp(state + 1, 1, 0xA) = 1, bar keeps the +0x14 sprite). No retail path draws the Crime War
+  table with +0x5C == 1, so these positive arms are reader probes, not retail-reachable states.
+- `CooperativeListClearedMarkerBelowProgressIgnoresTheModeWord`: the unlock-all override
+  (D_8009F3C0 = 1 before the accept) leaves progress 8 over the eight-row window; the cleared
+  marker 0xC8A follows the cursor with the mode word still 0 (:157-160 precedes every mode gate),
+  no row draws a badge and every bar uses the +0x12 sprite.
+
+Filtered Retail-required results at this base (test-project build exit 0, 27 warnings; every
+filter ran with `FC_REQUIRE_RETAIL=1`, `FC_RETAIL_DISC=$PWD/build/disc/files`,
+`FUTURECOP_SLUS=$PWD/build/disc/files/SLUS_007.39` and `--no-build -m:1`):
+
+| `FullyQualifiedName~` filter | exit | F / P / S |
+| --- | --- | --- |
+| `CrimeWarCoopListMarkerTests` | 0 | 0 / 3 / 0 |
+| `CrimeWarEntryTests` | 0 | 0 / 6 / 0 |
+| `CrimeWarSplitFrameTests` | 0 | 0 / 2 / 0 |
+
+Mutation witness: dropping `pa.Session.Split == 1 &&` from the 0x5226 gate at
+`tools/FcMainMenu/MenuFlow.cs:1031`, forced
+`dotnet build tests/FutureCop.Assets.Tests/FutureCop.Assets.Tests.csproj -m:1 --no-incremental`
+(exit 0), then `FullyQualifiedName~CrimeWarCoopListMarkerTests` went red, exit 1, 2 failed /
+1 passed / 0 skipped — the two mode-0 assertions fail with `> m2c id 0x5226 bar 0x24` where
+`> m2c bar 0x24` was expected, while the below-progress test stays green because its cursor row
+takes the :157-160 arm. `git checkout -- tools/FcMainMenu/MenuFlow.cs` restored the file
+byte-identically (SHA-256 before and after:
+`6e5a87baf76d693aba36572ac30850d8badb0d7f3dffd51ed414144857b4a0eb`), the forced rebuild exited 0
+and the rerun exited 0, 0 failed / 3 passed / 0 skipped (`CrimeWarEntryTests` 0 / 6 / 0,
+`CrimeWarSplitFrameTests` 0 / 2 / 0). No full suite, asset-free CI or playtest was run in this
+assignment.
+
 PARTIAL — 2026-12-20, package base `80d974194737fe251f2778e1af804f1bf99079d3`.
 `MenuFlowTests.CooperativeLiveHandoffObservesTransitionResetsAndListOrdering`
 starts both descriptor bytes and both progress bytes nonzero, drives Down and
@@ -404,6 +456,19 @@ failed before, **2 failed / 0 passed** with the mutation (`Assert.NotNull() Fail
 Assault split-screen tests (`SplitScreenViewTests`, `SplitScreenFrameDriverTests`, `SplitSinkTests`,
 `HudLiveFeedTests`' two-player cases) stay green unchanged; no golden vector was re-pinned.
 
+### `task/1222-270`: the cooperative list marker/badge readers
+
+- `tests/FutureCop.Assets.Tests/CrimeWarCoopListMarkerTests.cs` (new, 3 `[Fact]`s): the
+  cooperative hub list body of func_8007B460 driven through the live menu and read back through
+  the production `SlotListRow` (`tools/FcMainMenu/MenuFlow.cs:1015-1046`). Mode word 0 draws the
+  cursor row as name and +0x14 bar only; the cleared marker 0xC8A follows the cursor below the
+  progress counter with the mode word still 0 (the unlock-all override leaves progress 8 over the
+  eight-row window); and setting the session words the way the Precinct Assault selectors set them
+  brings the 0x5226 marker with +0x5C alone and the level badge only when +0x0C is 1 as well
+  (`gDrawProfileSlotList.c:157-166,169-181,190-215`). The positive marker/badge arms are reader
+  probes: no retail path draws the Crime War table with +0x5C == 1. `MenuFlowTests.cs` was not
+  touched (todo 309 owns it) and no src/ file changed.
+
 ## Open
 
 At base `80d9741`, the start census and live transition/reset observations are
@@ -429,11 +494,15 @@ the approval channel), and the following items remain open:
   sound behaviors match on the live Crime War path is untested by the two split-frame tests; their
   render-pass result must not be generalized to every frame reader. The demo text banners are at
   `gRunSessionFrame.c:256-260,293-297` and are not part of the port's scene path.
-- The list-marker and badge checks use solo Precinct Assault, not the cooperative Crime War mode.
-  C `gDrawProfileSlotList.c:164-165,169-180,196-215` and `MenuFlow.cs:1025-1045` distinguish those
-  modes: a cleared marker can appear when the cursor is below progress, while the level badge is
-  gated to mode 1 / one player. The earlier broad claim that the Crime War hub draws all markers and
-  the badge is stale. The text-panel assertions are not a visual sprite-layout test.
+- The co-op list marker/badge readers are now covered on the production text-panel path by
+  `CrimeWarCoopListMarkerTests` (latest Status): mode word 0 draws name and bar only, the cleared
+  marker 0xC8A follows the cursor below progress with the mode word still 0, and the 0x5226 marker
+  and level badge respond to the session words +0x5C and +0x0C as C
+  `gDrawProfileSlotList.c:164-165,169-180,196-215` and `tools/FcMainMenu/MenuFlow.cs:1025-1045`
+  gate them. The positive marker/badge arms are reader probes — no retail path draws the Crime War
+  table with +0x5C == 1; in retail the marker and badge appear only under the Precinct Assault
+  selectors, as `CrimeWarEntryTests.cs:143-183` checks — and the text-panel assertions are not a
+  visual sprite-layout test.
 - Four Crime War missions and HK fail level start as recorded in todo 309;
   that task tracks the shared negative-heading initialization divergence.
   Objectives, full mission flow, `gPlayCrimeWarMissionMovies` and radar behavior
