@@ -494,6 +494,41 @@ static void check_event_stack_preservation(void)
     put_str("rpns event stack preservation: 97 91 0C A2 0D 00 appends 0x11 then queues 0x22 once each and returns 23, lone op 12/13 keep sentinels 0x31/0x32\n");
 }
 
+/* Separate aligned target words for the same interleaved op-30/op-17 scripts as
+ * RpnsAuxiliaryPointerIsolationTests. The address words are compared only to their own
+ * real host bindings, never to managed synthetic addresses. */
+static void check_auxiliary_pointer_isolation(void)
+{
+    static s32 auxiliary, effect;
+    static u8 store_aux[] = { 0x01, 0x01, 0x81, 0x1e, 0x81, 0x11, 0x00 };
+    static u8 store_effect[] = { 0x85, 0x83, 0x1e, 0x83, 0x11, 0x00 };
+    static u8 read_aux[] = { 0x81, 0x11, 0x00 };
+    static u8 read_effect[] = { 0x83, 0x11, 0x00 };
+    s32 order, step, is_effect, expected_aux, expected_effect;
+
+    gScriptVmDisabled = 0;
+    gGameSession = s_session;
+    for (order = 0; order < 2; order++) {
+        auxiliary = 111;
+        effect = 222;
+        s_session[0x3a] = (s32)&auxiliary;
+        s_session[0x3c] = (s32)&effect;
+        for (step = 0; step < 2; step++) {
+            is_effect = order == (step == 0);
+            if (gInterpretEntityScript(is_effect ? store_effect : store_aux, 0, -1, 0)
+                != (is_effect ? 5 : -2)) sys_exit(117);
+            expected_aux = !is_effect || step == 1 ? -2 : 111;
+            expected_effect = is_effect || step == 1 ? 5 : 222;
+            if (auxiliary != expected_aux || effect != expected_effect) sys_exit(118);
+            if (s_session[0x3a] != (s32)&auxiliary || s_session[0x3c] != (s32)&effect) sys_exit(119);
+            if (gInterpretEntityScript(read_aux, 0, -1, 0) != expected_aux) sys_exit(120);
+            if (gInterpretEntityScript(read_effect, 0, -1, 0) != expected_effect) sys_exit(121);
+            if (s_session[0x3a] != (s32)&auxiliary || s_session[0x3c] != (s32)&effect) sys_exit(122);
+        }
+    }
+    put_str("rpns auxiliary pointer isolation: both store orders return -2/5, targets and bindings independent\n");
+}
+
 static s32 hex_val(char c)
 {
     if (c >= '0' && c <= '9') return c - '0';
@@ -532,6 +567,7 @@ void main(void)
     check_negative_random_draw();
     check_team_command_signed_payload();
     check_event_stack_preservation();
+    check_auxiliary_pointer_isolation();
 
     while (n < (s32)sizeof(s_inbuf) - 1) {
         r = sys_read(0, s_inbuf + n, (s32)sizeof(s_inbuf) - 1 - n);
