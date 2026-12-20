@@ -19,6 +19,37 @@ Port the guarded cooperative selector and consume its transition in MenuFlow. Re
 
 ## Status
 
+PARTIAL — 2026-12-20, package base `80d974194737fe251f2778e1af804f1bf99079d3`.
+`MenuFlowTests.CooperativeLiveHandoffObservesTransitionResetsAndListOrdering`
+starts both descriptor bytes and both progress bytes nonzero, drives Down and
+Enter on `MenuFlow`, and observes the pending movie report before the live
+transition switch. It observes transition 4, both zero mode bytes and the bound
+list; both normal and unlock-all paths are checked. On unlock-all the list
+setup's progress values of 8 survive the selector's prior resets, an observable
+ordering witness (not a callback intercept). C `gSelectCrimeWar2P.c:44-66`,
+`gSetupCrimeWarMissionList.c:39-53` and
+`gUpdateAndDrawFrontEndMenu.c:374-383,401-404` establish the respective order.
+
+A Retail-required, real-menu level-start census selected all eight unlocked
+Crime War rows and confirmed both players: M2C, M3B, UN and LAX1 entered
+Scene; M3A, OV, M1A1 and M4A1 remained in Loadout with `Actor <id> has no
+supported WALK spawn record`. HK, tested via the two-player Precinct Assault
+menu, failed likewise. The actual actor IDs, disc offsets, C spawn/form path,
+and a future regression requirement are in todo 309. No retail console run is
+claimed. The four passing Crime War starts also have a persistent test checking
+both bodies; the failure census was diagnostic, not a green assertion that a
+throw is correct.
+
+Test-project build exited 0 (baseline had 27 warnings); Retail-required
+`FullyQualifiedName~MenuFlowTests` exited 0, 0 failed / 75 passed / 0 skipped;
+`FullyQualifiedName~CrimeWarEntryTests` exited 0, 0 / 6 / 0. Baseline combined
+filter was 0 / 78 / 0. A proposed forced-rebuild ordering mutation was **not
+run**: the command was blocked because this child has no approval channel; no
+mutation was applied, so its red/restore/green evidence remains pending. The
+source file's unmutated SHA-256 is
+`729c264c42912aa65399ea2597fb21c18057b4f886a3173fc942cdc0d7519b6f`.
+No full suite, asset-free CI or playtest was run in this assignment.
+
 PARTIAL — re-verified at package base `7bcba6b137c1bcf2be8a763082ce01bca64359d2`, branch
 `task/1219-270` (docs-only re-verification: filtered classes only, never the full suite; no
 playtest). No file this todo cites changed since the previous re-verification at `b4207f1a`:
@@ -350,13 +381,13 @@ Assault split-screen tests (`SplitScreenViewTests`, `SplitScreenFrameDriverTests
 
 ## Open
 
-All items below were re-checked at base `7bcba6b137c1bcf2be8a763082ce01bca64359d2` and remain
-open: no file this todo cites changed since `b4207f1a`, so no proof gap closed and no claim is
-superseded.
+At base `80d9741`, the start census and live transition/reset observations are
+settled as described in the latest Status. Independent mutation proof of the
+ordering witness remains pending, and the following items remain open:
 
-- Handoff proof remains incomplete: exercise transition 4 at live dispatch, the two mode-byte resets
-  from nonzero values, and reset-before-list ordering on the actual path. The existing direct and live
-  assertions described in `## Status` do not independently prove all of those observations.
+- Re-run the live ordering test with the progress reset moved after list setup,
+  force-build, record the red count, restore byte-identically and re-run green;
+  the attempted witness was blocked by the child approval channel.
 - The C's layout evidence remains `gRunScreenModule.c:80` and `gRunGameFrameLoop.c:130-134`;
   `gRunSessionFrame.c:236-313` has player-pointer guards for the sub-screens, not unconditional region
   passes. Its `+0x5C` reads are not limited to the previously listed pause and sound gates: `:198`
@@ -371,11 +402,10 @@ superseded.
   modes: a cleared marker can appear when the cursor is below progress, while the level badge is
   gated to mode 1 / one player. The earlier broad claim that the Crime War hub draws all markers and
   the badge is stale. The text-panel assertions are not a visual sprite-layout test.
-- The prior report says four of eight levels (`m3a`, `ov`, `m1a1`, `m4a1`) fail to start with an
-  unsupported WALK spawn record and `m2c`, `m3b`, `un`, `lax1` start. The `b4207f1a` and `7bcba6b`
-  re-verifications tested `m2c` and `m3b` only; the other six outcomes remain unverified at
-  `7bcba6b`. Objectives, full mission flow, `gPlayCrimeWarMissionMovies` and radar behavior beyond
-  the filtered assertions are not claimed.
+- Four Crime War missions and HK fail level start as recorded in todo 309;
+  that task tracks the shared negative-heading initialization divergence.
+  Objectives, full mission flow, `gPlayCrimeWarMissionMovies` and radar behavior
+  beyond the filtered assertions are not claimed.
 - Kai's human playtest of 2 PLAYER COOPERATIVE remains unproven; no device, window or visual playtest
   was performed here. No full Retail suite or asset-free CI was run under this filtered-only assignment.
 - Front-end movie playback is wired for the two pending-movie sites of
