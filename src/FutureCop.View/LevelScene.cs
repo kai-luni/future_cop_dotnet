@@ -2705,6 +2705,14 @@ public sealed partial class LevelScene
     public int BeamQuadPrimitives { get; private set; }
 
     /// <summary>
+    /// Todo 313: beam-segment quads the last <see cref="Render"/> queued for the player draw path's
+    /// gEmitObjectBeamSegment call (func_800596C4, reached from gDrawGlowDiscEffect.c:316) - the
+    /// gDrawBeamQuad segment of a type-0x0A shot, present only on frames whose own gBeamPartUpdate
+    /// call stored the firing side at the control +0x2FC word.
+    /// </summary>
+    public int PlayerBeamSegmentQuads { get; private set; }
+
+    /// <summary>
     /// Primitives the last <see cref="Render"/> drew for the live player secondary/muzzle/
     /// impact effect spawns (<see cref="LevelWeapons.EffectSpawns"/>, the gSpawnTypeAtOwner calls of
     /// gWeaponFireDispatch.c:287-297 and gBeamPartUpdate.c:424-437): emitter quads for kind-0x57
@@ -4884,8 +4892,8 @@ public sealed partial class LevelScene
         // retail submit pass: the body is not drawn while the player unit waits out its respawn
         // countdown, and comes back with the respawn. DrawMech stays the host's own visibility flag.
         int mechPartIndex = 0;
-        foreach (var part in DrawMech && _playerUnit is not { Dead: true } && !hidesFirst
-            ? _parts : Array.Empty<PlayerPart>())
+        bool drewFirst = DrawMech && _playerUnit is not { Dead: true } && !hidesFirst;
+        foreach (var part in drewFirst ? _parts : Array.Empty<PlayerPart>())
         {
             int partIndex = mechPartIndex++;
             // A model without the requested frame chunk is left out of the frame.
@@ -4896,6 +4904,12 @@ public sealed partial class LevelScene
             mechFaces += QueueModel(part.Model, partVerts, part.Frame, composed, part.Mask, ref drawOrder);
         }
         MechFaces = mechFaces;
+        // gDrawGlowDiscEffect.c:316: the player draw handler ends with gEmitObjectBeamSegment
+        // (func_800596C4), which reads the control +0x2FC word the type-0x0A branch of
+        // gBeamPartUpdate stored on the firing frame (gBeamPartUpdate.c:407-408) and emits the
+        // gDrawBeamQuad segment from the firing arm instance. A mech this pass does not draw gets
+        // no draw handler, so no segment either.
+        PlayerBeamSegmentQuads = drewFirst ? QueuePlayerBeamSegment(_weapons, view, ref drawOrder) : 0;
 
         // Player 2's mech: the other entity of the same region pass, drawn at its own world position
         // and heading. Zero offset and heading in its own pass, P2 - P1 and its own heading in player
@@ -4933,6 +4947,9 @@ public sealed partial class LevelScene
                 drawnSecond.Add(part with { Matrix = composed });
             }
             _passOtherMechParts = drawnSecond;
+            // The second player's own draw handler reaches gEmitObjectBeamSegment the same way
+            // (gDrawGlowDiscEffect.c:316) in every pass that draws its mech.
+            PlayerBeamSegmentQuads += QueuePlayerBeamSegment(_secondWeapons, view, ref drawOrder);
         }
         _passOtherMechFaces = otherMechFaces;
 
@@ -5775,6 +5792,34 @@ public sealed partial class LevelScene
     }
 
     /// <summary>
+    /// Todo 313: the player draw path's gEmitObjectBeamSegment call (func_800596C4, reached from
+    /// gDrawGlowDiscEffect.c:316 at the end of the player's draw handler). Reads the control +0x2FC
+    /// word, transforms vertex 0 of the firing arm instance, offsets the end by the instance's
+    /// +0x1C/+0x20/+0x24 words and queues the gDrawBeamQuad packet of the D_8009AF78 descriptor
+    /// (flags 3). Both points go through the same projection the other beam geometry uses; the
+    /// func_8001047C clip-byte rejection of gDrawBeamQuad.c maps to ProjectWorldVertex's null.
+    /// Returns the quads queued (0 or 1).
+    /// </summary>
+    private int QueuePlayerBeamSegment(LevelWeapons? weapons, Gte.Mat view, ref int drawOrder)
+    {
+        if (weapons is null) return 0;
+        var segment = weapons.EmitBeamSegment();
+        if (segment is not { } s) return 0;
+        var a = ProjectWorldVertex(s.From.X, s.From.Y, s.From.Z, view);
+        var b = ProjectWorldVertex(s.To.X, s.To.Y, s.To.Z, view);
+        if (a is null || b is null) return 0;
+        var packet = BeamGeometry.BeamQuadPacket(a.Value, b.Value, s.ColorWord);
+        if (packet is null) return 0;
+        _drawQueue.Add(new DrawItem
+        {
+            Key = (int)(packet[0] & 0xFFFFFF) << 8 >> 8,
+            Order = drawOrder++,
+            Packet = packet,
+        });
+        return 1;
+    }
+
+    /// <summary>
     /// One ribbon strip of gCreateRibbonBeam (func_8007377C) as <paramref name="rings"/>.Count - 1
     /// screen quads: the func_80070E48 ring positions (BeamGeometry.TessellateStrip) are each
     /// projected on their own, each widened perpendicular to its screen direction by
@@ -5951,6 +5996,15 @@ public sealed partial class LevelScene
     /// Viewer markers for secondary effects whose retail renderer is not yet ported. A kind-0x5C
     /// spawn is no longer one of them: it is the dome patch node of <see cref="AddCellEventNode"/>,
     /// which the gDrawAttachedModelList pass of <see cref="QueueEnemyMuzzleEffects"/> draws.
+    /// Todo 313 DEVIATION: a kind-0x5D spawn now carries its ported light object (func_80040E60,
+    /// constructor and func_80040734 light request materialized as a D_8009F784 node in
+    /// <see cref="LevelWeapons.LightObjectNodes"/>), but the cross below is NOT yet retired for it.
+    /// Retail draws no sprite for the kind-0x5D object at all - its visual is the dynamic map
+    /// light of gSpawnLightForEffect (func_80040734), whose shading renderer the port does not
+    /// have - so the node is data coverage only. Retiring the cross moves the pinned
+    /// LevelSceneRasterGoldenTests frame-120 digests (the replay holds Square and the crosses are
+    /// in those frames); that re-pin is lead-owned and tracked in docs/todo/313, so the stand-in
+    /// cross stays until then.
     /// </summary>
     private int DrawWeaponEffectMarkers(Gte.Mat view)
     {

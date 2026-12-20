@@ -141,8 +141,100 @@ appearance not captured):
 - Filtered Assets suites stay green on the delivery SHA; the full retail Assets/Gpu
   suites and a device playtest remain lead-owned checks.
 
+## Status (2026-12-20, base 2c40ae4ecad9616132513a4cc23c88462846f7cc, task/1223-313)
+
+Ported on task/1223-313 (delivery SHA is the commit of this branch; filtered runs below were
+made on that exact state):
+
+- **Kind-0x5D light object.** `LightObjectEffect` (src/FutureCop.Game/LightObjectEffect.cs)
+  ports the `func_80040E60` field copies (gCreateLightObject.c:49-77) and `BuildLightRequest`
+  ports `func_80040734` (gSpawnLightForEffect.c). `LevelWeapons.SpawnEffect`
+  (src/FutureCop.View/LevelWeapons.cs:1811) constructs it for every kind-0x5D record of the
+  requested column and its child chain (gSpawnObjectFromTable.c:500) and materializes each
+  request as a `ParticleLight` node in the new `LevelWeapons.LightObjectNodes`
+  (LevelWeapons.cs:220), released with the effect spawn (message 10 of
+  gHandleLightObjectMsg.c:77-83). The nodes are tracked separately from `ParticleLights`
+  because that list is the emitter-particle path pinned by EmitterParticleLightTests; retail
+  allocates both from the one D_8009F784 pool. Data coverage only: the port has no
+  map-lighting renderer, so no pixels come from the nodes.
+- **Laser beam segment.** `LevelWeapons.BeamControlPart` is the control +0x2FC word: set to the
+  firing side by the type-0x0A branch in `FireBeam` (gBeamPartUpdate.c:407-408), cleared to -1
+  at the top of `Advance` (gUpdatePlayerEntity.c:209). `EmitBeamSegment`
+  (LevelWeapons.cs:1634) ports `func_800596C4` (gEmitObjectBeamSegment.c:75-89): from = vertex 0
+  of the arm instance state+0x178+side*76, to = from + ((w << 4) >> 8) over the instance's
+  +0x1C/+0x20/+0x24 words — transcribed against the retail asm of func_800596C4 and
+  func_80010750 as the third column of the instance rotation matrix, i.e. `Gte.Mat.W[6..8]` —
+  color = D_8009AF94[func_80019668() % 3]. `BeamGeometry.BeamQuadPacket`
+  (src/FutureCop.View/BeamGeometry.cs) ports `func_80014C64` for the D_8009AF78 descriptor
+  (flags 3, code 0x3E): widths 0x40, tex 0x09 (CLUT 0x7F58, Tpage 0x00BE), the
+  gDrawBeamQuad.c:14-66 width math and the flags-3 packet shape, transcribed from
+  gDrawBeamQuad.c and cross-checked against the retail asm of func_80014C64. The descriptor
+  bytes and the color table {0x34E316D7, 0x34F016E5, 0x34FE16F2} were re-read from
+  SLUS_007.39 at file offsets 0x8B778/0x8B794 (the todo's Evidence values for table entries
+  2 and 3 were wrong; the disc values are authoritative). `LevelScene.QueuePlayerBeamSegment`
+  (LevelScene.cs:5803) consumes it from the player draw path like gDrawGlowDiscEffect.c:316,
+  after each mech's instance submits, and `PlayerBeamSegmentQuads` counts the quads.
+- **Kind-0x59 constructor.** `Kind59GlowActor` (LightObjectEffect.cs) ports the deterministic
+  field copies of `func_8007043C` (gCreateKind59Actor.c:146-205) on the shipped MG impact
+  record (row 1 column 0x53). Not ported: the three func_80019668 jitter draws and the
+  gBuildRotationMatrix velocity triple (for column 0x53 all jitter words are non-negative and
+  the rotation scale is 0, so they would draw nothing and produce a zero triple), and the
+  actor's draw handler (gHandleActor59Msg / func_8006F898) — no player fire path spawns
+  column 0x53 yet (the port's projectile path does not spawn impact effects).
+- **DEVIATION, not delivered:** retiring the `DrawWeaponEffectMarkers` cross for kind-0x5D
+  spawns. Implemented and tested, then reverted: it moves 36 of the 43 pinned
+  LevelSceneRasterGoldenTests frame-120 digests (the deterministic replay holds Square and
+  22 live column-0x14 crosses x 3 lines are pixel-visible in those frames — reproduced
+  exactly: with the crosses the frame-120 CONFT orbit=false render hashes to the pinned
+  6AA96169B87FDD36A444D3B9EF2DFCDB1F5D90F9231E15376DDFC9496F6C80F1, without them to
+  FD33AD08B42A8AF46379579529F54A771257989D8F3F0E519586A46A39DEEFB8). With the skip line
+  removed everything else is digest-neutral: 43/43 unchanged. The cross therefore stays as
+  the documented stand-in (comment at LevelScene.cs:6009) until a lead authorizes the re-pin;
+  the acceptance items "not a DrawWeaponEffectMarkers cross" and "no cross remains for
+  0x14/0x19" are blocked on that decision. The one-line change is
+  `if (effect.LightObject is not null) continue;` in DrawWeaponEffectMarkers.
+- **Correction to Open:** `func_8003E984` is not "not decompiled" — it is
+  `gSpawnObjectFromTable`, decompiled at
+  src/game/gameplay-ai/gSpawnObjectFromTable.c:269 (kind dispatch switch at :315-341, child
+  recursion at :500) in the evidence repo.
+- **Citation re-pins** (todos 253/259/309/274 and this change moved lines; verified on the
+  delivery state): DrawWeaponEffectMarkers LevelScene.cs:6009 (was :5857-5878 at 5171287),
+  QueueWeaponRibbonEmitters LevelScene.cs:5909 (was :5864), UpdateBeamFrame
+  LevelWeapons.cs:1718 (was :1650), SpawnEffect LevelWeapons.cs:1811 (was :1740),
+  EmitterEffectParams.FromRecord BeamGeometry.cs:1092 (was :986-988); MuzzleEffectColumn
+  BeamGeometry.cs:182 is unchanged.
+- **Counts** (env FC_REQUIRE_RETAIL=1, FC_RETAIL_DISC=build/disc/files,
+  FUTURECOP_SLUS=build/disc/files/SLUS_007.39; filtered runs, never the full suite):
+  LaserMuzzleBeamTests 3/3 (new), LevelSceneRasterGoldenTests 43/43 unchanged digests,
+  MuzzleEffectGeometryTests 8/8, EmitterParticleLightTests 5/5, MenuFlowTests 76/76,
+  HeavyUnitPurchaseP2Tests 3/3, CactArchiveOrderTests 6/6, ResupplyShippedPlacementTests 3/3;
+  combined filtered run 147/147. Mutation proof on LaserMuzzleBeamTests (rebuild
+  `dotnet build tests/FutureCop.Assets.Tests/FutureCop.Assets.Tests.csproj -m:1
+  --no-incremental -v q` per mutant, filter run with rc captured on the next line):
+  column mutant (MuzzleEffectColumn -> 0) Failed 1/Passed 2/Total 3 rc=1; kind-gate mutant
+  (SpawnEffect 0x5D -> 0x5E) Failed 2/Passed 1/Total 3 rc=1; draw mutant
+  (QueuePlayerBeamSegment early return) Failed 1/Passed 2/Total 3 rc=1. Restores confirmed by
+  sha256 pairs: BeamGeometry.cs a2021b8991dc5d14c9c9aacebf7dc8af5788cd2db85a24012a0c55e4cc915e24,
+  LevelWeapons.cs a770c4e4f1835b2569e81c458865711b7454005089208ce55427a79795db3828,
+  LevelScene.cs 9cf9e751fd71cfb03855ea401576924e807a2ddf81a7fbc01769ee459074581e (identical
+  before and after each mutant); final rebuilt filtered run 147/147 green.
+
 ## Open
 
+- **Cross retirement for kind-0x5D spawns (acceptance items "not a cross" / "no cross remains
+  for 0x14, 0x19") is blocked on a lead-owned re-pin** of the LevelSceneRasterGoldenTests
+  frame-120 digests — see the Status block for the exact evidence and the one-line change.
+- The kind-0x5D node is data coverage only: the retail visual is the dynamic map light of
+  gSpawnLightForEffect whose shading renderer (gUpdateDynamicLightNode's effect on terrain
+  lighting, gQuerySurfaceHeight snapping, the func_8005A654 descriptor-rate resolution) is not
+  ported, so no rendered pixel comes from it. The negative-angle func_80019668 draw of
+  gSpawnDynamicLightNode.c is deliberately not reproduced (it would shift the shared mission
+  Prng stream); the raw request word is kept on the node.
+- The kind-0x59 constructor is ported only as deterministic field copies (see Status); its
+  jitter draws, velocity triple and draw handler remain unported, and no player fire path
+  spawns the MG impact column 0x53 yet (the projectile path does not spawn impact effects).
+- The kind-0x5A (`func_8004C920`) constructor remains unported: no shipped CONFT row-1 record
+  reachable from the boot loadout's fire paths uses it.
 - Kai's confirmed PA loadout (cursor positions on the loadout screen) is unknown. The
   column typing pins the laser family to Square and the projectile family to Cross for any
   selection, but the exact ids — and therefore the exact spawn columns — may differ from
@@ -152,15 +244,18 @@ appearance not captured):
 - Whether the port's MG ribbon matches the retail flash *as perceived* is unverified: the
   golden vectors pin the packet stream, not the texture atlas entry
   (`D_8009B234[payload[0x41]]`) or VRAM content in a live frame. Needs a retail capture.
-- The kind-`0x59` (`func_8007043C`) and kind-`0x5A` (`func_8004C920`) constructors are
-  unported generally, not only for these weapons; the light object `func_80040E60` calls
-  `func_8003E984`, also not decompiled in the reference.
-- `gDrawBeamQuad`'s full packet shape for flags `3` (texture codes `0x2E`/`0x3A`/`0x3E`,
-  `gDrawBeamQuad.c`) and the player arm instances' `+0x1C/+0x20/+0x24` offset words are
-  not yet transcribed; both are needed to reproduce the laser segment exactly.
+- The kind-`0x5A` (`func_8004C920`) constructor is unported generally, not only for these
+  weapons; the light object `func_80040E60` is called by `func_8003E984`, which **is**
+  decompiled in the reference (gSpawnObjectFromTable,
+  src/game/gameplay-ai/gSpawnObjectFromTable.c:269) — the earlier claim here was wrong.
+- `gDrawBeamQuad`'s packet shape for flags `3` and the player arm instances'
+  `+0x1C/+0x20/+0x24` offset words are now transcribed (see Status); the flags-1-only
+  (code 0x2E) and untextured (code 0x3A) branches of func_80014C64 remain unported because
+  no shipped descriptor uses them.
 - The report's parenthetical (Square = MG, Cross = laser) contradicts the disc data; this
   todo uses the verified mapping and assumes Kai's "weapon slot 1" is 1-based. If Kai
   truly means 0-based slot 1 (Cross) as the laser, his session carried a beam id in
   column 1, which no shipped PA column list contains.
-- No build or test was run for this todo (docs-only brief); every port statement above is
-  source reading at `5171287`, every disc statement a byte read from the evidence repo.
+- No retail frame or emulator capture was available; every disc statement is a byte read
+  from the evidence repo and every port statement is verified by the filtered runs above.
+
