@@ -7,7 +7,7 @@ other gun positions on the map that render oddly and never become usable.
 Related but distinct: Todo 36 covers grey remains / not-yet-erected turret state and the rebuild
 timing; Todo 68 covers damage reaching a standing turret. Neither acceptance covers "renders oddly
 *and* cannot be activated", so this todo carries that report on its own.
-Todo 182 tracks whether shots from a firing turret damage Sky Captain, not whether the turret can be activated.
+Whether shots from a firing turret damage Sky Captain is settled by `TurretSkyCaptainDamageTests` (shots do damage); this todo tracks whether the turret can be activated, not that damage question.
 
 ## Evidence
 

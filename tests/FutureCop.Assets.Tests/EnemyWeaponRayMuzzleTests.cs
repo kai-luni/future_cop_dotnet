@@ -7,7 +7,7 @@ using Xunit;
 namespace FutureCop.Assets.Tests;
 
 /// <summary>
-/// The weapon-ray start point of func_8005F6E8 (todo 182 residual). Both gTraceMapRay sites of the
+/// The weapon-ray start point of func_8005F6E8 (Sky Captain damage residual). Both gTraceMapRay sites of the
 /// fire dispatcher - the type-12 tracer clip at <c>8005F6E8.c:328</c> and the clear-line-of-sight
 /// veto of the direct-shot branch at <c>:398</c> - are called as
 /// <c>gTraceMapRay(pos, (u8 *)s1 + 0x5C, ..., 1)</c>, where <c>pos</c> is the muzzle written by
@@ -63,7 +63,7 @@ public sealed class EnemyWeaponRayMuzzleTests
     private static int FiredCount(LinkedTurretPlacement linked) =>
         unchecked((short)linked.Slot.Definition!.W02) - linked.Slot.AmmoGate20;
 
-    /// <summary>Pins the drone body a fixed distance ahead of the turret's live muzzle (todo 182 arrangement).</summary>
+    /// <summary>Pins the drone body a fixed distance ahead of the turret's live muzzle (Sky Captain damage arrangement).</summary>
     private static void PinDroneAheadOfMuzzle(LevelScene scene, LinkedTurretPlacement linked, int distance)
     {
         var drone = scene.SkyCaptain!.Drone!;
@@ -75,7 +75,7 @@ public sealed class EnemyWeaponRayMuzzleTests
     }
 
     /// <summary>
-    /// The todo-182 scenario on retail PA/CONFT.MIS: CONFT type-8 record 26 (team 1, attack key 3,
+    /// The turret-versus-drone scenario on retail PA/CONFT.MIS: CONFT type-8 record 26 (team 1, attack key 3,
     /// type 2) acquires the Sky Captain drone (record 287) and fires through
     /// <see cref="LevelScene.AdvanceSoloFrame"/>. On the frame the shot is requested, the map ray of
     /// <see cref="LevelScene"/>'s army world starts at the same muzzle <c>pos</c> that the
