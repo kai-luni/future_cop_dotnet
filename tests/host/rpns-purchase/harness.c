@@ -73,10 +73,20 @@ static s32 s_spw_cmd;
 static s32 s_spw_arg2;
 static s32 s_evt_id;
 static s32 s_random_calls;
+static s32 s_random_draws[3];
+static s32 s_random_draw_count;
+static s32 s_random_draw_index;
 static s32 s_group_count, s_group_id, s_group_kind, s_group_value;
 static s32 s_tag_count, s_team_count, s_spw_group_count;
 
-s32 func_80019668(void) { s_random_calls++; return 0; }
+/* Returns the armed signed draws in order, then 0; existing probes arm nothing. */
+s32 func_80019668(void)
+{
+    s_random_calls++;
+    if (s_random_draw_index < s_random_draw_count)
+        return s_random_draws[s_random_draw_index++];
+    return 0;
+}
 s32 func_80029A60(s32 a, void *e, s32 m) { return 0; }
 void func_800298EC(s32 a) { s_evt_id = a; }
 void func_80029974(s32 a) {}
@@ -357,6 +367,57 @@ static void check_script_variable_capacity(void)
     put_str("rpns script variable capacity: slots 63/64/99 return 5/6/7, other words and canaries intact\n");
 }
 
+/* Negative op-11 bound: unchanged func_80069D68 takes one func_80019668 draw and folds its
+ * sign before the remainder (80069D68.c:302-307), so draws -27, 27 and -43 against the
+ * bound -10 return 7, 7 and 3. The same scripts and draws run in
+ * tests/FutureCop.Assets.Tests/RpnsNegativeRandomDrawTests.cs. Signed-minimum draws are
+ * excluded: the fold overflows there in both engines. */
+static void check_negative_random_draw(void)
+{
+    static u8 bound10[] = { 0x01, 0x09, 0x0B, 0x00 };
+    static u8 bound1[] = { 0x01, 0x00, 0x0B, 0x00 };
+    s32 i;
+    s32 old_optab[32];
+
+    gScriptVmDisabled = 0;
+    gOpcodeTable = s_optab;
+    for (i = 0; i < 32; i++) {
+        old_optab[i] = s_optab[i];
+        s_optab[i] = 100 + 7 * i;
+    }
+    s_random_calls = 0;
+    s_random_draws[0] = -27;
+    s_random_draws[1] = 27;
+    s_random_draws[2] = -43;
+    s_random_draw_count = 3;
+    s_random_draw_index = 0;
+
+    /* Op 1 complements 9 to -10; op 11 folds the draw sign before % 10. */
+    if (gInterpretEntityScript(bound10, 0, -1, 0) != 7) sys_exit(94);
+    if (s_random_calls != 1) sys_exit(95);
+    if (gInterpretEntityScript(bound10, 0, -1, 0) != 7) sys_exit(96);
+    if (s_random_calls != 2) sys_exit(97);
+    if (gInterpretEntityScript(bound10, 0, -1, 0) != 3) sys_exit(98);
+    if (s_random_calls != 3) sys_exit(99);
+    for (i = 0; i < 32; i++) {
+        if (s_optab[i] != 100 + 7 * i) sys_exit(100);
+    }
+
+    /* Bound -1 still consumes one draw and returns 0. */
+    s_random_draws[0] = -27;
+    s_random_draw_count = 1;
+    s_random_draw_index = 0;
+    if (gInterpretEntityScript(bound1, 0, -1, 0) != 0) sys_exit(101);
+    if (s_random_calls != 4) sys_exit(102);
+
+    /* Restore probe state; the corpus reader also resets the latch and banks per row. */
+    for (i = 0; i < 32; i++) s_optab[i] = old_optab[i];
+    s_random_draw_count = 0;
+    s_random_draw_index = 0;
+    s_random_calls = 0;
+    put_str("rpns negative random draw: bound -10 returns 7/7/3 for draws -27/27/-43, cumulative calls 1/2/3, bound -1 returns 0 after one draw, table unchanged\n");
+}
+
 static s32 hex_val(char c)
 {
     if (c >= '0' && c <= '9') return c - '0';
@@ -392,6 +453,7 @@ void main(void)
     check_opcode_table_wrap();
     check_group_command_stack();
     check_script_variable_capacity();
+    check_negative_random_draw();
 
     while (n < (s32)sizeof(s_inbuf) - 1) {
         r = sys_read(0, s_inbuf + n, (s32)sizeof(s_inbuf) - 1 - n);
