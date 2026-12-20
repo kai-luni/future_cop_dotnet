@@ -185,6 +185,7 @@ public sealed class SplitScreenViewTests
 
         var cameras = new[] { flow.Camera, flow.SecondCamera };
         var origins = new[] { level.MechWorld, (p2.X, p2.Y, p2.Z) };
+        var records = new[] { level.ChaseCamera, level.SecondChaseCamera };
         var views = new Gte.Mat[2];
         var eyeOffsets = new (int X, int Y, int Z)[2];
         int[] yaws = { level.ChaseCamera.CameraYaw, level.SecondChaseCamera.CameraYaw };
@@ -192,7 +193,17 @@ public sealed class SplitScreenViewTests
         for (int v = 0; v < 2; v++)
         {
             Assert.Equal(0, cameras[v].PresetState);
-            level.Render(cameras[v] with { Yaw = -yaws[v] * 360.0 / 4096 });
+            // Todo 310: replay the pass's own record words through the orbit path - the caller yaw
+            // plus the record's eased pitch and its gComputeBoomDistance boom with the zoom term
+            // along axis70 - so the reference view is rebuilt from the record's public words, not
+            // read back from the pass.
+            var record = records[v];
+            level.Render(cameras[v] with
+            {
+                Yaw = -yaws[v] * 360.0 / 4096,
+                Elevation = record.CameraPitch * 360.0 / 4096.0,
+                Distance = (ChaseCameraState.ComputeBoomDistance(record.CameraPitch) - unchecked(record.Zoom << 7)) / 16,
+            });
             views[v] = level.LastView!.Value;
             eyeOffsets[v] = (level.Eye.X - level.MechWorld.X, level.Eye.Y - level.MechWorld.Y, level.Eye.Z - level.MechWorld.Z);
         }
@@ -248,6 +259,14 @@ public sealed class SplitScreenViewTests
         var second = flow.SecondCamera;
         var p1 = level.Walker!;
         var p2 = level.SecondPlayer!;
+        // Todo 310: re-place both records at their spawn state first. PlaceAtSpawn is a pure
+        // function of the pose, so the turn/restore arms below restore the record exactly; the
+        // settled record carries sight-line-probe state (slot, eased pitch) that a spawn placement
+        // cannot reproduce, and since todo 310 the drawn view reads the record's eased pitch and
+        // boom, so that state is visible in the frame.
+        level.ChaseCamera.PlaceAtSpawn(p1.X, p1.Y, p1.Z, p1.Angle);
+        level.SecondChaseCamera.PlaceAtSpawn(p2.X, p2.Y, p2.Z, p2.Angle);
+        int yaw1 = level.ChaseCamera.CameraYaw;
         int yaw2 = level.SecondChaseCamera.CameraYaw;
 
         level.RenderSplit(first, second);
@@ -262,11 +281,15 @@ public sealed class SplitScreenViewTests
         Assert.False(SameColumns(both, Half, secondTurned, Half, Half), "player 2's camera does not reach the right sub-screen");
 
         level.SecondChaseCamera.PlaceAtSpawn(p2.X, p2.Y, p2.Z, yaw2);
-        level.ChaseCamera.PlaceAtSpawn(p1.X, p1.Y, p1.Z, level.ChaseCamera.CameraYaw + 0x400);
+        level.ChaseCamera.PlaceAtSpawn(p1.X, p1.Y, p1.Z, yaw1 + 0x400);
         level.RenderSplit(first, second);
         var firstTurned = Snapshot(level.Rgb);
         Assert.True(SameColumns(both, Half, firstTurned, Half, Half), "player 1's pass changed the right sub-screen");
         Assert.False(SameColumns(both, 0, firstTurned, 0, Half), "player 1's camera does not reach the left sub-screen");
+
+        level.ChaseCamera.PlaceAtSpawn(p1.X, p1.Y, p1.Z, yaw1);
+        level.RenderSplit(first, second);
+        Assert.True(both.AsSpan().SequenceEqual(level.Rgb), "the restored records did not restore the frame");
     }
 
     /// <summary>
@@ -427,6 +450,14 @@ public sealed class SplitScreenViewTests
     /// (:228-233). Forcing level 4 through <c>LevelScene.CaptainStrategyLevelOverride</c> on the same
     /// menu session gives back all four previous digests (9CA4215F/E855DAA2/BC03252F/59FE3EA0); the
     /// tile/face/cell counts are unchanged.
+    /// Re-pinned for todo 310: the drawn view now takes the record's eased pitch and
+    /// gComputeBoomDistance boom with the zoom term along axis70 (gUpdateChaseCamera.c:440-458,491,
+    /// 513) instead of the caller's elevation and distance, so the live frame moves to
+    /// 4E073AFB/86CF60D0 with counts (153, 158, 5). The test keeps three arms: live, then
+    /// <c>UseOrbitElevationAndBoomForTests</c> restoring only the caller elevation and boom (record
+    /// yaw kept) which reproduces the pre-310 digests 620B3788/29758818 with counts (262, 187, 4)
+    /// byte for byte, then <c>UseOrbitYawForTests</c> as well, which reproduces the pre-239 digests
+    /// 1D961187/4217B2C2 with counts (265, 162, 4).
     /// </summary>
     [ConftFact]
     public void SoloFrameIsByteIdenticalToTheRecordedBase()
@@ -436,13 +467,24 @@ public sealed class SplitScreenViewTests
         Assert.Null(flow.Level!.SecondPlayer);
         var bgrx = new byte[W * H * 4];
         flow.RenderScene(bgrx, 1);
-        // 9be8b91 with the caller set to the settled record yaw (0), then the same frame
-        // with only the source restored to the old caller yaw (30 degrees).
+        // Todo 310, live record: the drawn view takes the record's eased pitch and boom
+        // (gUpdateChaseCamera.c:440-458,491,513) instead of the caller's elevation and distance.
+        Assert.Equal("4E073AFB119E8C27B93EDB0700B2656A170FFFAB42CABF446BF79659064CF151",
+            Convert.ToHexString(SHA256.HashData(flow.Level.Rgb)));
+        Assert.Equal("86CF60D08AAF75E28838485F41019C64B88E48E71957FD230B719E6C6181AF72",
+            Convert.ToHexString(SHA256.HashData(bgrx)));
+        Assert.Equal((153, 158, 5), (flow.Level.TilePackets, flow.Level.MechFaces, flow.Level.VisibleCells));
+        // Todo 310 attribution: restoring only the caller's elevation and boom (record yaw kept)
+        // reproduces the pre-310 frame byte for byte in the same replay.
+        flow.Level.UseOrbitElevationAndBoomForTests = true;
+        flow.RenderScene(bgrx, 1);
         Assert.Equal("620B3788754F0EB0D8A0F9A8F413F316543142A50F4948DD72A41DC4FA140F02",
             Convert.ToHexString(SHA256.HashData(flow.Level.Rgb)));
         Assert.Equal("29758818FD6BABDEBF362E888DA7F2619B34E832D1A1231B2EBD60583AB762EC",
             Convert.ToHexString(SHA256.HashData(bgrx)));
         Assert.Equal((262, 187, 4), (flow.Level.TilePackets, flow.Level.MechFaces, flow.Level.VisibleCells));
+        // Todo 239 attribution: the orbit control restores the caller yaw as well (30 degrees),
+        // the pre-239 frame.
         flow.Level.UseOrbitYawForTests = true;
         flow.RenderScene(bgrx, 1);
         Assert.Equal("1D9611875A945A9A26D357D12CEA27C66B7FC661363AAAEBAB786A247E0F4D35",
@@ -482,11 +524,14 @@ public sealed class SplitScreenViewTests
     /// <summary>
     /// T6b: the frame the host hands to the window is the split frame of gRunSessionFrame.c:236-313:
     /// each sub-screen is drawn from its own player's camera and carries its own slot's
-    /// gDrawInGameHud. Tilting player 1's camera moves the left sub-screen only, tilting player 2's
-    /// moves the right one only, so a solo frame or the same camera in both passes cannot pass; the
-    /// armour gauge of each half reads that player's own entity +0x1C (80058210.c:101,
-    /// gDrawInGameHud), so halving one player's health repaints only that player's half and slot 0's
-    /// HUD in both halves cannot pass either.
+    /// gDrawInGameHud. Tilting player 1's camera record moves the left sub-screen only, tilting
+    /// player 2's moves the right one only, so a solo frame or the same camera in both passes
+    /// cannot pass; the armour gauge of each half reads that player's own entity +0x1C
+    /// (80058210.c:101, gDrawInGameHud), so halving one player's health repaints only that
+    /// player's half and slot 0's HUD in both halves cannot pass either. Todo 310: once a pass has
+    /// its camera record the caller's orbit elevation and distance no longer reach the drawn view
+    /// (the record's eased pitch and boom do), so mutating the caller cameras leaves the frame
+    /// byte-identical and only a record tilt moves a half.
     /// </summary>
     [ConftFact]
     public void HostFrameDrawsEachPlayersOwnViewAndHud()
@@ -495,6 +540,12 @@ public sealed class SplitScreenViewTests
         var level = flow.Level!;
         var bgrx = new byte[W * H * 4];
         void Draw() => flow.RenderScene(bgrx, 1);
+        // Todo 310: re-place both records at their spawn state first. PlaceAtSpawn is a pure
+        // function of the pose, so the tilt/restore arms below are exact; the settled record
+        // carries sight-line-probe state (slot, eased pitch) that a spawn placement cannot
+        // reproduce and that the record-driven drawn view now shows in the frame.
+        level.ChaseCamera.PlaceAtSpawn(level.Walker!.X, level.Walker.Y, level.Walker.Z, level.Walker.Angle);
+        level.SecondChaseCamera.PlaceAtSpawn(level.SecondPlayer!.X, level.SecondPlayer.Y, level.SecondPlayer.Z, level.SecondPlayer.Angle);
         Draw();
         var both = Snapshot(level.Rgb);
         Assert.True(NonBlankPixels(both, 0, Half) > 1000, "left sub-screen is empty");
@@ -502,23 +553,39 @@ public sealed class SplitScreenViewTests
 
         var first = flow.Camera;
         var second = flow.SecondCamera;
-        flow.Camera = first with { Elevation = first.Elevation + 15 };
+        // The caller's orbit elevation and distance are inert once the pass has its record; a
+        // fallback to them (the pre-310 behaviour) fails this arm.
+        flow.Camera = first with { Elevation = first.Elevation + 15, Distance = first.Distance + 0x400 };
+        flow.SecondCamera = second with { Elevation = second.Elevation + 15, Distance = second.Distance + 0x400 };
         Draw();
-        var firstTurned = Snapshot(level.Rgb);
-        Assert.False(SameColumns(both, 0, firstTurned, 0, Half),
-            "player 1's camera does not reach the left sub-screen");
-        Assert.True(SameColumns(both, Half, firstTurned, Half, Half),
-            "player 1's camera reached the right sub-screen");
+        Assert.True(both.AsSpan().SequenceEqual(level.Rgb),
+            "the caller's orbit elevation/distance reached a pass that has a camera record");
         flow.Camera = first;
-
-        flow.SecondCamera = second with { Elevation = second.Elevation + 15 };
-        Draw();
-        var secondTurned = Snapshot(level.Rgb);
-        Assert.False(SameColumns(both, Half, secondTurned, Half, Half),
-            "player 2's camera does not reach the right sub-screen");
-        Assert.True(SameColumns(both, 0, secondTurned, 0, Half),
-            "player 2's camera reached the left sub-screen");
         flow.SecondCamera = second;
+
+        // Tilting a player's own record through the production camera update moves only that
+        // player's sub-screen, and restoring the record restores the frame byte for byte.
+        TiltChaseRecord(level.ChaseCamera, level.Walker!, 4, 0x1AE);
+        Draw();
+        var firstTilted = Snapshot(level.Rgb);
+        Assert.False(SameColumns(both, 0, firstTilted, 0, Half),
+            "player 1's record pitch does not reach the left sub-screen");
+        Assert.True(SameColumns(both, Half, firstTilted, Half, Half),
+            "player 1's record pitch reached the right sub-screen");
+        TiltChaseRecord(level.ChaseCamera, level.Walker!, 0, 0x14A);
+        Draw();
+        Assert.True(both.AsSpan().SequenceEqual(level.Rgb), "restoring player 1's record did not restore the frame");
+
+        TiltChaseRecord(level.SecondChaseCamera, level.SecondPlayer!, 4, 0x1AE);
+        Draw();
+        var secondTilted = Snapshot(level.Rgb);
+        Assert.False(SameColumns(both, Half, secondTilted, Half, Half),
+            "player 2's record pitch does not reach the right sub-screen");
+        Assert.True(SameColumns(both, 0, secondTilted, 0, Half),
+            "player 2's record pitch reached the left sub-screen");
+        TiltChaseRecord(level.SecondChaseCamera, level.SecondPlayer!, 0, 0x14A);
+        Draw();
+        Assert.True(both.AsSpan().SequenceEqual(level.Rgb), "restoring player 2's record did not restore the frame");
 
         short secondHealth = level.SecondPlayerUnit!.Health;
         Assert.True(secondHealth > 2, "player 2 has no health word to halve");
@@ -770,6 +837,11 @@ public sealed class SplitScreenViewTests
         // 3. Draw-area clip at 0xA0 and 0x140 + Flags1A & 0x100 pass-origin culling/placement.
         var clipFlow = SplitSession();
         var scene = clipFlow.Level!;
+        // Todo 310: this arm pins point-tile projection and clipping against a controlled caller
+        // camera; once a record exists the drawn view takes elevation and boom from the record, so
+        // the arm restores the caller elevation and boom through the attribution switch (the record
+        // yaw still drives, as before todo 310).
+        scene.UseOrbitElevationAndBoomForTests = true;
         scene.DrawMech = false;
         scene.ScenePropsDisabled = true;
         scene.TerrainSignsDisabled = true;
@@ -839,6 +911,10 @@ public sealed class SplitScreenViewTests
     {
         var flow = SplitSession();
         var level = flow.Level!;
+        // Todo 310: the test pins point-tile queueing and clipping against the controlled caller
+        // camera below; with a live record the drawn view takes elevation and boom from the record,
+        // so the attribution switch restores the caller elevation and boom (record yaw kept).
+        level.UseOrbitElevationAndBoomForTests = true;
         var p1 = level.Walker!;
         var p2 = level.SecondPlayer!;
         (p2.X, p2.Y, p2.Z, p2.Angle) = (p1.X, p1.Y, p1.Z, p1.Angle);
@@ -981,6 +1057,21 @@ public sealed class SplitScreenViewTests
                 else right++;
             }
         return (left, right);
+    }
+
+    /// <summary>
+    /// Todo 310: drives one chase record through the production camera update
+    /// (<see cref="ChaseCameraState.StepTransform"/>, gUpdateChaseCamera) until its eased pitch
+    /// reaches <paramref name="targetPitch"/> at preset state <paramref name="state"/>, without
+    /// stepping the world. The map is null so the sight-line probe arm of gUpdateChaseCamera is
+    /// skipped and the arm isolates the pitch/boom source of the drawn view.
+    /// </summary>
+    private static void TiltChaseRecord(ChaseCameraState record, MechBody body, int state, int targetPitch)
+    {
+        record.State = state;
+        for (int i = 0; i < 256 && record.CameraPitch != targetPitch; i++)
+            record.StepTransform(body.X, body.Y, body.Z, (body.X, body.Y, body.Z), body.Angle, 4, null);
+        Assert.Equal(targetPitch, record.CameraPitch);
     }
 
     /// <summary>

@@ -10,8 +10,8 @@ namespace FutureCop.View;
 /// preset state (<c>D_8009AEC4[0..6]</c> / <c>D_8009AD08</c>, <c>src/game/800569EC.c:232-246,305-513</c>).
 /// </summary>
 /// <param name="Yaw">Orbit yaw in degrees, used only before this view has a chase record.</param>
-/// <param name="Elevation">Base elevation in degrees above the horizon.</param>
-/// <param name="Distance">Base eye distance from the pivot in model units (world units / 16).</param>
+/// <param name="Elevation">Base elevation in degrees above the horizon, used only before this view has a chase record.</param>
+/// <param name="Distance">Base eye distance from the pivot in model units (world units / 16), used only before this view has a chase record.</param>
 /// <param name="PresetState">Retail chase-camera preset state <c>0..6</c> (<c>info-&gt;state</c>).</param>
 public sealed record LevelCamera(double Yaw = 30.0, double Elevation = 35.0, int Distance = 0x1C00, int PresetState = 0)
 {
@@ -4350,11 +4350,22 @@ public sealed partial class LevelScene
         bool Second);
 
     /// <summary>
-    /// Test-only orbit-yaw control for the pre-239 digests and split geometry reference.
-    /// Restore only the drawn yaw source, never the listener, chase state or RNG. There is
-    /// no retail toggle; only FutureCop.Assets.Tests sets this internal property.
+    /// Test-only orbit control for the pre-239 digests and split geometry reference. Restores the
+    /// caller's drawn-view sources - yaw, elevation and boom distance, the pre-239 orbit camera -
+    /// never the listener, chase state or RNG. Before todo 310 the elevation and distance were
+    /// always the caller's, so restoring the yaw alone reproduced those frames; it now restores
+    /// all three (see <see cref="UseOrbitElevationAndBoomForTests"/>). There is no retail toggle;
+    /// only FutureCop.Assets.Tests sets this internal property.
     /// </summary>
     internal bool UseOrbitYawForTests { get; set; }
+
+    /// <summary>
+    /// Test-only attribution switch for todo 310: restores only the caller's resolved elevation
+    /// and boom distance as the drawn-view source (the pre-310 drawn view, keeping the record
+    /// yaw) so the re-pinned raster and split tests can reproduce each previous digest in the
+    /// same replay. Production never sets it.
+    /// </summary>
+    internal bool UseOrbitElevationAndBoomForTests { get; set; }
 
     /// <summary>Compare a drawn frame with its unshaken translation, without changing simulation or RNG.</summary>
     internal bool SuppressDrawnShakeForTests { get; set; }
@@ -4379,6 +4390,40 @@ public sealed partial class LevelScene
         chase.HasCamera && !UseOrbitYawForTests ? -(chase.CameraYaw & 0xFFF) * 360.0 / 4096.0 : resolved.Yaw;
 
     /// <summary>
+    /// The drawn elevation of the pass: the record's own eased pitch once the record exists,
+    /// the caller's resolved elevation only before it does. gUpdateChaseCamera.c:440-458 eases
+    /// camera->pitch toward the selected D_8009AD08 entry every frame and :512 stores it through
+    /// gSetCameraRotation (gSetCameraRotation.c:49-53), which builds the drawn rotation from
+    /// (yaw, pitch). Turn's rows match gBuildRotationMatrix's rows (gBuildRotationMatrix.c:72-77)
+    /// when the elevation is that pitch word in degrees: row 2 is axis70, (cosP*sinA, -sinP,
+    /// cosP*cosA), the eye-to-pivot axis gComputeCameraEye.c:169-181 places the eye on, so the
+    /// sign is the pitch word's own (positive pitch = camera above, like Turn's positive
+    /// elevation). UseOrbitYawForTests and UseOrbitElevationAndBoomForTests restore the caller
+    /// source (the pre-239 / pre-310 drawn view).
+    /// </summary>
+    private double DrawnViewElevationDegrees(LevelCamera resolved, ChaseCameraState chase) =>
+        chase.HasCamera && !UseOrbitYawForTests && !UseOrbitElevationAndBoomForTests
+            ? chase.CameraPitch * 360.0 / 4096.0
+            : resolved.Elevation;
+
+    /// <summary>
+    /// The drawn boom distance of the pass in model units: gUpdateChaseCamera.c:491 derives
+    /// distance = gComputeBoomDistance(pitch) from the eased pitch (gComputeBoomDistance.c:38-59,
+    /// world units - gComputeCameraEye.c:126-168 spends it as the eye height term), and :513
+    /// moves the eye along axis70 by zoom &lt;&lt; 7 (gVectorMulAdd.c:41-76). Axis70 is Turn's
+    /// row 2, the eye-to-pivot axis, so the zoom term shortens the drawn boom by
+    /// (zoom &lt;&lt; 7) / 16 model units (1 model unit = 16 world units; the same negative zoom
+    /// shift D_8009AEC4 carries as DistanceOffsetModelUnits). Turn's distance parameter is model
+    /// units, so the world-unit boom is divided by 16 with C# truncation - a port unit
+    /// conversion with no C counterpart. The caller's resolved distance is only the pre-record
+    /// fallback (and the orbit test switches' source).
+    /// </summary>
+    private int DrawnViewBoomDistance(LevelCamera resolved, ChaseCameraState chase) =>
+        chase.HasCamera && !UseOrbitYawForTests && !UseOrbitElevationAndBoomForTests
+            ? (ChaseCameraState.ComputeBoomDistance(chase.CameraPitch) - unchecked(chase.Zoom << 7)) / 16
+            : resolved.Distance;
+
+    /// <summary>
     /// gUpdateChaseCamera.c:512-533 moves the eye, not the orientation. Both shake terms are
     /// world-space vectors along the recorded camera axes: +0x64 along the pitched up axis
     /// (<c>_rotation[3..5]</c>) and +0x58 along the right axis (<c>_rotation[0..2]</c>), each
@@ -4391,8 +4436,8 @@ public sealed partial class LevelScene
     /// </summary>
     private Gte.Mat DrawnView(LevelCamera resolved, ChaseCameraState chase)
     {
-        var view = ViewTransform.Turn(DrawnViewYawDegrees(resolved, chase), resolved.Elevation,
-            _mechCx, _mechCy, _mechCz, resolved.Distance);
+        var view = ViewTransform.Turn(DrawnViewYawDegrees(resolved, chase), DrawnViewElevationDegrees(resolved, chase),
+            _mechCx, _mechCy, _mechCz, DrawnViewBoomDistance(resolved, chase));
         if (SuppressDrawnShakeForTests) return view;
         var axis64 = chase.ShakeAxis64Displacement;
         var axis58 = chase.ShakeAxis58Displacement;
@@ -4629,8 +4674,9 @@ public sealed partial class LevelScene
             ? null
             : new PickupItems(pickupField, new PlayerResupplyState(new WeaponSlots()));
         var origin = pass.Origin;
-        // The caller still supplies elevation and distance with their preset offsets. Its
-        // resolved orbit yaw is only a fallback until the pass has a camera record.
+        // The caller's resolved yaw, elevation and distance are only fallbacks until the pass has
+        // a camera record; once it exists the drawn view takes the yaw, the eased pitch and the
+        // boom from that record (DrawnViewYawDegrees/DrawnViewElevationDegrees/DrawnViewBoomDistance).
         var resolved = camera.ResolvePreset();
         var view = DrawnView(resolved, chase);
         LastView = view;

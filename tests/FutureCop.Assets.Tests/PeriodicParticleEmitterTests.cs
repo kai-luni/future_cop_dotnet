@@ -738,7 +738,7 @@ public sealed class PeriodicParticleEmitterTests
         level.PointTileRasterSuppressed = true;
         level.Render(flow.Camera);
         Assert.Equal(orbit ? PreTodo180ConftFrame120
-            : "316904867ACDD7D9C31E6A50823AC7DB29F80445BCCB90B23C3261B518DD9EE9", Sha256Hex(level.Rgb));
+            : "12F88FC002DFD1188E7EAE5D578D7D3285EA497BC7E76DEFCE6478738BED7585", Sha256Hex(level.Rgb));
         var before = (byte[])level.Rgb.Clone();
 
         level.PointTileRasterSuppressed = false;
@@ -750,7 +750,7 @@ public sealed class PeriodicParticleEmitterTests
             Assert.Single(SpawnRecords("CONFT.MIS", 1), r => r.Column == 0x15).Payload)!;
         Assert.Equal(0, shipped.Unk5B); // flags8D 0: an opaque 0x60 tile
         Assert.Equal(0, shipped.Flags32 & 0x100); // the emitter-position path of func_80044260
-        Assert.Equal(66, tiles.Count);
+        Assert.Equal(orbit ? 66 : 65, tiles.Count);
         Assert.Equal(tiles.Count, level.PeriodicParticleTiles);
         Assert.All(tiles, t =>
         {
@@ -793,13 +793,15 @@ public sealed class PeriodicParticleEmitterTests
                     else covered++;
                 }
             }
-        // 52 orbit / 54 chase since todo 312: the fresh session's round word 0 skips the Captain's
-        // (rng & 3) spawn draw (gInitStrategicDrone.c:216-217), so the emitter particles draw one
-        // stream position earlier (45/49 at the former fixed strategy level 4; chase 47 before todo 309).
-        Assert.Equal(orbit ? 52 : 54, changed);
+        // 52 orbit / 50 chase since todo 312 and 310: the fresh session's round word 0 skips the
+        // Captain's (rng & 3) spawn draw (gInitStrategicDrone.c:216-217), so the emitter particles
+        // draw one stream position earlier (45/49 at the former fixed strategy level 4; chase 47
+        // before todo 309), and the record-driven view of todo 310 queues 65 tiles instead of 66
+        // (one culls) and changes 50 chase pixels instead of 54.
+        Assert.Equal(orbit ? 52 : 50, changed);
         Assert.Equal(lastTile.Count, changed + covered + alreadyTileColour);
         Assert.Equal(orbit ? PostTodo180ConftFrame120
-            : "FD33AD08B42A8AF46379579529F54A771257989D8F3F0E519586A46A39DEEFB8", Sha256Hex(after));
+            : "1E50EF310C6DCF58983BBB341722274B3A6A837D145B5247C34E92277F00E560", Sha256Hex(after));
     }
 
     /// <summary>
@@ -1098,8 +1100,10 @@ public sealed class PeriodicParticleEmitterTests
     /// exactly, for both frame 0 and frame 120. Whatever the default path changes in those frames
     /// is therefore the point-tile pass alone. The OVMP frame-120 digest was re-pinned for todo 241
     /// together with the rest of that file: it now includes the spawned Csac units' obj+0x92/+0x93
-    /// seed (<c>gInitEntityBase.c:116-117</c>), which no emitter switch touches. The chase
-    /// projection exposes 11 OVMP tile pixels, so its tile-free hash differs from the live one.
+    /// seed (<c>gInitEntityBase.c:116-117</c>), which no emitter switch touches. Todo 310: the
+    /// chase projection no longer exposes any OVMP tile pixel (the record-driven view culls them
+    /// all), so the OVMP chase tile-free hash now equals the live one; the CONFT chase frame still
+    /// exposes 50 tile pixels.
     /// The OVMP orbit frame-0 digest was re-pinned for todo 250 with that file too: the type-0x24
     /// outpost pair now draws the platform on the child part's vertex 0 instead of both models
     /// unrotated at the record origin, and record 270 is the one outpost in that frame. No emitter
@@ -1110,14 +1114,14 @@ public sealed class PeriodicParticleEmitterTests
         "F4739454351EBE74C559CECC88884C15B689243261B0D94A915BC4B0B8CCE44A",
         "9607AA6AEB2CD3241D81B9D50BB151E6265ABDD2E75B5AD802A9DF162B4F8721")]
     [InlineData(false, 0, "CONFT.MIS",
-        "DCA443D1795D3F2DE3DA2CE735BCB3B6390614BD4ACFDFE99B57D17AEB869254",
-        "316904867ACDD7D9C31E6A50823AC7DB29F80445BCCB90B23C3261B518DD9EE9")]
+        "46B097056DEF1FA46CDA33D385FBFA68832D4527FA427922983C1947879189FB",
+        "12F88FC002DFD1188E7EAE5D578D7D3285EA497BC7E76DEFCE6478738BED7585")]
     [InlineData(true, 3, "OVMP.MIS",
         "DE8B52036A532A0243514ACCD3768E681E0BFC88D3161AD0617C9B5D1189D329",
         "D39F6EDC9385EAC0EE30E48BAD0CC9D0FC069BE07B55141F8D5D7AD3A0DAD352")]
     [InlineData(false, 3, "OVMP.MIS",
-        "C17A83F992435C9CF0B1CE8A504B40448FFFD81586E7BD7BF245E3451CA61CB0",
-        "406EA05F06086F8D74CB4A1831EEA386E764E85E57B08F77A878EFE96E60E31F")]
+        "8A1DE5185040675F83773D246312DA12BEDD65B6A228D015D5A3EF647CEC8D5E",
+        "D755431F3F76E6063436FBEB7AE8726AD3845CD90FCF39E89B371657EC0A66B2")]
     public void WholeFeatureDisableReproducesThePreTodo180RasterDigests(bool orbit, int zone, string mission,
         string expectedFrame0Hash, string expectedFrameNHash)
     {
@@ -1527,13 +1531,14 @@ public sealed class PeriodicParticleEmitterTests
     /// (<c>gSubmitRenderFrame.c:207-249</c>) cannot change one, whatever order it produces: the
     /// measured order deviation below is invisible in this frame.
     /// <para>
-    /// The order deviation itself: the port orders the 66 tiles by descending <c>Key</c> with
+    /// The order deviation itself: the port orders the 65 tiles by descending <c>Key</c> with
     /// submission-order ties, retail buckets the same 16-bit depth field
     /// (<c>0x03000000 | ((SZ3 - 0x100) &amp; 0xFFFF)</c>, <c>gDrawObjectPointTiles.c:228-232</c>) into
     /// <c>((depth - min) &gt;&gt; shift) + 1</c> and links each new packet in front of the bucket head,
-    /// so equal depths draw in reverse submission order. In this frame 65 of the 66 keys are distinct
-    /// (one equal-key pair since todo 312); the tie group lies on distinct 1x1 pixels, so neither
-    /// tie-break moves a pixel.
+    /// so equal depths draw in reverse submission order. In this frame 62 of the 65 keys are distinct
+    /// (three equal-key pairs; one pair since todo 312, three since the record-driven view of todo
+    /// 310 culls one tile); every tie group lies on distinct 1x1 pixels, so neither tie-break moves
+    /// a pixel.
     /// </para>
     /// </summary>
     [ConftFact]
@@ -1544,7 +1549,7 @@ public sealed class PeriodicParticleEmitterTests
         level.Render(flow.Camera);
         var tiles = level.LastPointTiles.ToList();
 
-        Assert.Equal(66, tiles.Count);
+        Assert.Equal(65, tiles.Count);
         Assert.All(tiles, t => Assert.Equal(0x00, t.Flags8D));
         Assert.All(tiles, t => Assert.False(t.Semi));
         Assert.All(tiles, t => Assert.Equal(0, t.Abr));
@@ -1552,13 +1557,15 @@ public sealed class PeriodicParticleEmitterTests
         Assert.All(tiles, t => Assert.Equal(1, t.Size));
 
         // Todo 312 (the fresh session's round word 0 skips the Captain's (rng & 3) spawn draw,
-        // gInitStrategicDrone.c:216-217, so every particle draws one stream position earlier): 65
-        // distinct keys and one equal-key pair (60 keys, a triple and four pairs at the former fixed
-        // strategy level 4 since todo 309); the tie group still lies on distinct pixels.
-        Assert.Equal(65, tiles.Select(t => t.Key).Distinct().Count());
+        // gInitStrategicDrone.c:216-217, so every particle draws one stream position earlier) and
+        // todo 310 (the record-driven view culls one tile): 62 distinct keys and three equal-key
+        // pairs (65 distinct keys and one pair before todo 310; 60 keys, a triple and four pairs at
+        // the former fixed strategy level 4 since todo 309); every tie group still lies on distinct
+        // pixels.
+        Assert.Equal(62, tiles.Select(t => t.Key).Distinct().Count());
         var ties = tiles.GroupBy(t => t.Key).Where(g => g.Count() > 1).ToList();
-        Assert.Single(ties);
-        Assert.Equal(new[] { 2 }, ties.Select(g => g.Count()).ToArray());
+        Assert.Equal(3, ties.Count);
+        Assert.Equal(new[] { 2, 2, 2 }, ties.Select(g => g.Count()).ToArray());
         foreach (var tie in ties)
             Assert.Equal(tie.Count(), tie.Select(t => (t.X, t.Y)).Distinct().Count());
         _output.WriteLine($"CONFT frame 120 point tiles: {tiles.Count}, distinct keys " +
