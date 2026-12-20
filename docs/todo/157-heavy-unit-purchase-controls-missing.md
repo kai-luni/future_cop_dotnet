@@ -266,7 +266,7 @@ launches.
    contains no timer command. A fresh edge decoded on T can buy on T+1;
    an edge already scanned on T cannot. Out of range, the command waits
    for active membership rather than unconditionally opening on T+1.
-3. **Port:** `LevelScene.cs:1763-1781,2133-2153,2187-2227` runs the pad-specific
+3. **Port:** `LevelScene.cs:1768-1786,2138-2158,2192-2232` runs the pad-specific
    message 6 after bank sync, before the attachment scan. Cfun runs after
    spawners. `PurchasePadSystem.OnCommandByTag` (VM callback) queues the
    command; `StepPadCommandSlots` → `ProcessPadCommands` → `ApplyPadCommand7A`
