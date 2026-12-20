@@ -74,3 +74,36 @@ this census does not prescribe an incomplete implementation.
   player state or accept a throw as a success.
 - Kai's actual two-player playtest, full Retail suite and asset-free CI remain
   separate evidence; no such results are claimed here.
+
+## Status
+
+- **Producing symbols:**
+  - `FutureCop.Game.Mech.MechSpawn.CreateWalker` and
+    `FutureCop.Game.Mech.MechSpawn.ResetCompoundState`
+    (`src/FutureCop.Game/Mech/MechSpawn.cs`): accepts negative spawn
+    headings (`spawn.Heading < 0`), negates the stored 12-bit heading, sets
+    `Form = 1` (`+0xAD`), `Request = 1` (`+0x2FD`), `Progress = 0x10000`
+    (`+0xBC`), `LiftHeight = 0x1000` (`+0xF2`), starts clip `0xD` on
+    `MechBody.Track` and clip `1` on `MechBody.CompanionTrack`, builds the
+    basis via `MechWalker.BuildBasis`, and computes footprint/bounds/contact
+    radius via `MechPlayer.MorphBounds(body, body.Progress)` while keeping
+    nonnegative headings in WALK (`Form = 0`, clip `0`, `Progress = 0`,
+    `LiftHeight = 0`).
+  - `FutureCop.View.LevelScene.ResetWalkerForRespawn`
+    (`src/FutureCop.View/LevelScene.cs`): delegates player 1 and player 2
+    respawn resets to `MechSpawn.ResetCompoundState` with the actor's
+    `Spawn.Heading` (matching `gRespawnPlayerEntity.c:146-176`).
+  - `FutureCop.Assets.Tests.MenuFlowTests.CooperativeShippedMissionsWithSupportedSpawnsReachBothPlayers`
+    and `FutureCop.Assets.Tests.MenuFlowTests.NegativeHeadingShippedMissionsStartBothPlayersInRetailHoverState`
+    (`tests/FutureCop.Assets.Tests/MenuFlowTests.cs`): exercise `M2C`, `M3B`,
+    `UN`, `LAX1`, `M3A`, `OV`, `M1A1`, `M4A1` through 2P Crime War and `HK`
+    through 2P Precinct Assault, checking both player slots against disc
+    `MisFile` records, initial form/heading/clips/lift/bounds, one split
+    frame (`MenuFlow.Advance`), split rendering, and `PA/HK.MIS` respawn.
+- **Measured filtered checks:**
+  - `dotnet test tests/FutureCop.Assets.Tests/FutureCop.Assets.Tests.csproj --no-build -m:1 --filter "FullyQualifiedName~MenuFlowTests"` after `--no-incremental` build: `Failed: 0, Passed: 76, Skipped: 0, Total: 76` (`rc=0`).
+  - Mutation reverting `MechSpawn.CreateWalker` to reject `spawn.Heading < 0`: `Failed: 1, Passed: 75, Skipped: 0, Total: 76` (`rc=1`, `NegativeHeadingShippedMissionsStartBothPlayersInRetailHoverState` stayed in `Loadout`).
+  - `dotnet test tests/FutureCop.Assets.Tests/FutureCop.Assets.Tests.csproj --no-build -m:1 --filter "FullyQualifiedName~PlayerLifecycleDeathTests"`: `Failed: 0, Passed: 4, Skipped: 0, Total: 4` (`rc=0`).
+- **Remaining open items / unverified scope:**
+  - Full unfiltered Retail test suite (left to the integration lead), asset-free CI run, and Kai's two-player live playtest of `M3A`, `OV`, `M1A1`, `M4A1` and `PA/HK.MIS`.
+  - `MisFile.ReadPlayerActors` does not read the preferred-slot byte (`tACT +0x27`), so `CW/M4A1.MIS` assigns player slots in archive order (`288`, `1`) rather than preferred slot (`1`, `0`), both carrying heading `-2048`.
