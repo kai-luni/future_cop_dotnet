@@ -77,7 +77,7 @@ static s32 s_random_draws[3];
 static s32 s_random_draw_count;
 static s32 s_random_draw_index;
 static s32 s_group_count, s_group_id, s_group_kind, s_group_value;
-static s32 s_tag_count, s_team_count, s_spw_group_count;
+static s32 s_tag_count, s_team_count, s_team_id, s_team_kind, s_team_value, s_spw_group_count;
 
 /* Returns the armed signed draws in order, then 0; existing probes arm nothing. */
 s32 func_80019668(void)
@@ -94,7 +94,7 @@ s32 func_8004DE80(s32 b, s32 a) { return 0; }
 void func_8004DA84(void *e, s32 b, s32 a, s32 m) {}
 void func_8004DC64(s32 c, s32 b, s32 a) { s_tag_count++; }
 void func_8004DD68(s32 c, s32 b, s32 a) { s_group_count++; s_group_id = c; s_group_kind = b; s_group_value = a; }
-void func_8004DDF4(s32 c, s32 b, s32 a) { s_team_count++; }
+void func_8004DDF4(s32 c, s32 b, s32 a) { s_team_count++; s_team_id = c; s_team_kind = b; s_team_value = a; }
 void func_8004F0F0(s32 c, s32 b, s32 a) {}
 void func_8006158C(s32 c, s32 b, s32 a) { s_spw_count++; s_spw_id = c; s_spw_cmd = b; s_spw_arg2 = a; }
 void func_80061600(s32 c, s32 b, s32 a) { s_spw_group_count++; }
@@ -418,6 +418,28 @@ static void check_negative_random_draw(void)
     put_str("rpns negative random draw: bound -10 returns 7/7/3 for draws -27/27/-43, cumulative calls 1/2/3, bound -1 returns 0 after one draw, table unchanged\n");
 }
 
+/* Op 58 consumes three signed words without pushing, before recipient filtering. The same
+ * scripts and observations run in RpnsTeamCommandSignedPayloadTests.cs. */
+static void check_team_command_signed_payload(void)
+{
+    static u8 negative[] = { 0x97, 0x81, 0xcc, 0x01, 0x01, 0x3a, 0x00 };
+    static u8 positive[] = { 0xc7, 0x81, 0xcc, 0x04, 0x00, 0x00, 0x01, 0x02, 0x3a, 0x00 };
+
+    gScriptVmDisabled = 0;
+    s_group_count = s_tag_count = s_team_count = s_spw_count = s_spw_group_count = 0;
+    if (gInterpretEntityScript(negative, 0, -1, 0) != 23) sys_exit(103);
+    if (s_team_count != 1 || s_team_id != 1 || s_team_kind != 0x4c || s_team_value != -2) sys_exit(104);
+    if (s_group_count || s_tag_count || s_spw_count || s_spw_group_count) sys_exit(105);
+
+    s_group_count = s_tag_count = s_team_count = s_spw_count = s_spw_group_count = 0;
+    if (gInterpretEntityScript(positive, 0, -1, 0) != 71) sys_exit(106);
+    if (s_team_count != 1 || s_team_id != 1 || s_team_kind != 0x4c || s_team_value != 258) sys_exit(107);
+    if (s_group_count || s_tag_count || s_spw_count || s_spw_group_count) sys_exit(108);
+
+    s_group_count = s_tag_count = s_team_count = s_spw_count = s_spw_group_count = 0;
+    put_str("rpns team command signed payload: tuples (1,76,-2)/(1,76,258), sentinels 23/71, no group or tag callback\n");
+}
+
 static s32 hex_val(char c)
 {
     if (c >= '0' && c <= '9') return c - '0';
@@ -454,6 +476,7 @@ void main(void)
     check_group_command_stack();
     check_script_variable_capacity();
     check_negative_random_draw();
+    check_team_command_signed_payload();
 
     while (n < (s32)sizeof(s_inbuf) - 1) {
         r = sys_read(0, s_inbuf + n, (s32)sizeof(s_inbuf) - 1 - n);
