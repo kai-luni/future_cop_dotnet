@@ -15,8 +15,8 @@ item 6 `## Open` (a); this entry takes that branch out of 252 so it can be deliv
   (record `+0x3C`/`+0x3E` from `rot_b` at `:90-123` rotated by the owner block); the port's node
   does not keep that row (todo 252 `## Open` (a)).
 - Port: `src/FutureCop.View/LevelSceneEnemyVisuals.cs:257-275` (`DrawGroundMarker`) is the flat
-  branch only; it returns early on `Flags & 0x400` at `:269` (`:95` of the C) because no shipped
-  node reaches it.
+  branch only; it returns early on `Flags & 0x400` at `:269` (`:95` of the C), based on the
+  historical unreachability assumption, which is not established by the evidence below.
 - Census (from 252, re-measured below): 28 of 590 shipped kind-0x5C records set `+0x52` bit `0x400`,
   e.g. row-1 `0x6B` (`+0x2E = 50`); 252 states no weapon-reachable column takes the branch.
   Reachability through non-weapon owners (enemy/scripted cell events) is the unpinned part.
@@ -28,6 +28,89 @@ placement row `base+0x18` on the node and port the cone branch with `gApplyConeC
 the existing contact-damage path. If none exists, record the negative census with its command and stop.
 
 ## Status
+
+### Investigation at base `4a190bb1` (package `pkg/1222`)
+
+**Open; historical global dead-code and exclusivity conclusions are not established.** No
+production change is claimed. The evidence checkout was clean at
+`76bbd148d7ffcbe195079bd9cd1d5aed738f094f`. The following are three separate verdicts, not a
+claim that a live cone hit was observed:
+
+1. **Player beam impact: positive shipped-data candidates, live reachability unproved.**
+   `gWeaponFireDispatch.c:271-274` passes `def+0x0C` to `gAttachPartEffect`;
+   `gAttachPartEffect.c:239-256` selects the bank, spawns descriptor `+0x0F` and stores `+0x0E`
+   in node `+0x1E`. `gGetEntitySpawnBank.c:42-51` selects row 1 for a player kind 1 or 0x12.
+   The 28 action-0x11 weapon halves in 14 archives split evenly between `(impact, attachment)`
+   `(0x66,0x64)` and `(0x6B,0x69)`. For weapon id `0x12`, `CW/M1A1.MIS`, `CW/M3B.MIS` and
+   `CW/UN.MIS` each have row-1 `0x69` installed as kind `0x57` and row-1 `0x6B` installed as a
+   flagged kind `0x5C`. `CW/M4A1.MIS` has flagged `0x6B`, but `0x69` is kind `0x59`, not `0x57`.
+   `gHandleBeamSweepEffect.c:97-121` invokes the sweep only for kind `0x57`;
+   `gSweepBeamSegments.c:220-280,289-325` requires segment/raycast or collision conditions, and
+   `gSpawnBeamContactImpact.c:89-101` also has a countdown. Both consumers pass `+0x1E` and the
+   selected row into `gSpawnTypeAtOwner`; `gSpawnTypeAtOwner.c:79-94` can reject/defer a spawn.
+   The scan does **not** establish weapon selection, successful attachment, a hit, successful
+   impact spawn, marker update or cone damage. `gFireEntityWeapon.c:346-358` and
+   `gAttachNearPlayerEffect.c:247-255` are another descriptor path, not evidence that all callers
+   are covered. Thus the old statement that weapon-reachable columns cannot select the cone must
+   not be used as a settled verdict.
+
+2. **Debris: record-field census measured; runtime bank and exclusion unconfirmed.**
+   `gSpawnObjectFromTable.c:328-330` dispatches kind `0x5A` to
+   `gCreateMeshFractureEntity.c:97-113`, which copies source byte `+0x34` to owner byte `+0x64`.
+   `gRemoveExpiredDebrisNodes.c:104-119` uses that column only after expiry, the live-node gate,
+   and nonzero `+0x64`; bank is `(owner+0x10 >> 1) & 1`. `gInitSpawnMotionState.c:117-119`
+   initializes `+0x10` to zero, while `gSpawnObjectFromTable.c:347-350` calls
+   `gApplySpawnTypeFlags.c:38-43` to OR runtime cell flags, then ORs bit 1 for row 1. The cell
+   flag is mutable (`gOrGridCellFlags.c:32-35`); source byte `+0x4A` instead initializes
+   `owner+0x7B`, not the bank. `gUpdateDebrisOwners.c:99-109` further gates the consumer on
+   owner flags. Across the 15 archives the scan measured 473 raw and 473 installed kind-0x5A
+   records. Source `+0x34` histogram (hex value: count): `00:301, 04:29, 09:1, 11:14, 4E:14,
+   55:14, 5B:14, 8A:28, 8B:14, 9A:14, B9:14, BB:14, E7:1, E9:1`; neither `43` nor `6B`
+   appears. This is a static source-byte observation, **not** an exhaustive runtime-writer or
+   dynamic-bank proof. The executable-byte alias/overlapping-store audit and an authorized
+   independent disproof remain outstanding; no global debris exclusion is asserted.
+
+3. **Earlier row-1 producer census: partially reproduced, not exhaustive.** The new census test
+   remeasures 590 kind-0x5C records, 28 flagged and 6 last-record-wins flagged slots, matching
+   the earlier result. It also measures 175 installed row-1 kind-0x58 records: their `(child,
+   +0x1A)` pairs are `(00,00):93, (05,00):14, (7B,00):14, (7D,00):14, (85,00):14,
+   (87,00):14, (C9,00):10, (EC,00):1, (FF,00):1`. For weapon halves, action `0x0F`
+   attachment columns `AA/AF` and action `0x11` attachment columns `64/69` were reproduced in
+   14 archives; the separate action `0x11` impact values above were missing from the historical
+   list. The earlier `gStepBurstProjectileMotion.c:173-174` claim is **not** re-confirmed:
+   `gInitLinkedProjectile.c:114-125` reads a runtime template byte, and the actual template
+   producers/aliases need audit. The zero-`+0x0F` attachment assertion and the old global
+   `gGetEntitySpawnBank` ownership/exclusivity assertions also remain unverified. The historical
+   table below is retained for provenance, not as a complete list.
+
+The new `GroundMarkerConeCensusTests` is a shipped-record/data cross-check using
+`EnemySpawnTable.ScanBankRecords` and `WeaponCatalog.BuildRegistry`, not a production-path hit
+fixture or independent verification of the retail loader. Both the C# scan and the separate
+Python scan below use aligned `TCAt` candidate scans and last-record-wins; the real loader's
+stream boundaries/runtime replacements remain to be verified. Test results on restored files:
+
+```sh
+export PATH=/home/kai-luni/.dotnet:$PATH
+export FC_REQUIRE_RETAIL=1 FC_RETAIL_DISC="$PWD/build/disc/files" FUTURECOP_SLUS="$PWD/build/disc/files/SLUS_007.39"
+dotnet build tests/FutureCop.Assets.Tests/FutureCop.Assets.Tests.csproj -m:1 --no-incremental
+# exit 0
+for class in GroundMarkerConeCensusTests RadialContactDamageTests CellEventConsumptionTests; do
+    dotnet test tests/FutureCop.Assets.Tests/FutureCop.Assets.Tests.csproj --no-build -m:1 --filter "FullyQualifiedName~$class"
+    rc=$?
+    printf '%s exit=%s\n' "$class" "$rc"
+done
+```
+
+Exit / Failed / Passed / Skipped: `GroundMarkerConeCensusTests` `0 / 0 / 2 / 0`;
+`RadialContactDamageTests` `0 / 0 / 11 / 0`; `CellEventConsumptionTests` `0 / 0 / 9 / 0`.
+Mutation: change only expected `CW/UN.MIS:12:6B` to `:6A`; rebuild `--no-incremental` exit 0,
+then the census filter exits 1 with Failed 1 / Passed 1 / Skipped 0 on the expected set.
+Test-file SHA-256 original/restored `591003559f9e8a39dc69d5c657761295242856a1433c6a17e94f87012f28ae40`,
+mutant `ff8a7b8b60890d4493615c80c86484a12eb9e2f30e19bb526cafe67567d916bd`.
+Restoration was followed by the `--no-incremental` build and passing tests above. This tests
+census sensitivity only, not a production cone fix. Full Retail and asset-free CI remain lead-owned.
+
+### Previous partial re-verification (base `87727b4`)
 
 Partial re-verification on branch `task/1220-278` at base
 `87727b4efbb3f2eccd36a5d46d38321bb657c2e1` (2026-12-20): the port still returns before cone
@@ -203,7 +286,10 @@ covering the ground-marker, cell-event, dome-muzzle, and radial-contact-damage p
 - `MuzzleEffectGeometryTests`: exit `0` — Failed `0`, Passed `8`, Skipped `0` (Total `8`)
 - `DomePatchShadedDrawTests`: exit `0` — Failed `0`, Passed `1`, Skipped `0` (Total `1`)
 
-### Reachability: negative, per row-1 spawn site (verified against evidence repo at `57aec567`)
+### Reachability: negative, per row-1 spawn site (historical base `57aec567`)
+
+**Historical claim only; the alleged exhaustive site list and the conclusions in this section are
+superseded by the `4a190bb1` investigation and Open above/below.**
 
 The flagged records live only in bank 1, so a producer must spawn **row 1** with column `0x6B` or
 `0x43`. Every `gSpawnTypeAtOwner` call site with a row-1 argument, and its measured column source:
@@ -238,15 +324,19 @@ needed.
 
 ## Open
 
-- Recheck the earlier row-1 producer value censuses. (The shipped-record census itself was re-run
-  at base `87727b4` on 2026-12-20 and reproduced the historical counts; see Status.)
-- Determine whether the player-owned `+0x0E` impact-column inputs reach flagged installed columns via
-  `gSpawnBeamContactImpact.c:99-101` or `gSweepBeamSegments.c:323-325`. These sites were missing from
-  the historical purported exhaustive list; no reachability verdict for them is asserted here.
-- Independently census the data-driven `gRemoveExpiredDebrisNodes.c:119` owner column and bank bit.
-  The earlier claim about shipped values was not re-measured. The port has no debris-field path.
-- The cone branch and placement axis remain unported. If a shipped or later exposed producer reaches
-  bank 1 column `0x6B` or `0x43`, reassess the required production-path fix and test; the historical
-  dead-code conclusion does not establish that at this base.
-- Kai playtest / audible-visual verification remains unperformed; its applicability requires the
-  unresolved reachability verdict. No visual or audible result is inferred from filtered tests.
+- Prove or disprove the three candidate player-beam paths on retail's actual loader and runtime:
+  weapon id `0x12`, attachment success, row-1 kind `0x57` callback, raycast/collision,
+  spawn flag gate, flagged `0x6B` node, and actual cone contact. Audit the other descriptor
+  producers and runtime aliases rather than inferring global reachability from this data match.
+- Complete the debris owner `+0x64` and `+0x10` byte-range/alias/store audit, including cell-flag
+  writers and real spawned owners; obtain the authorized independent disproof required before
+  any negative or exclusive verdict. No port debris-field path exists.
+- Finish the row-1 producer recheck, including the projectile runtime-template writers and the
+  historical attachment-field and ownership claims. Verify loader stream boundaries, runtime
+  installations and re-pin any remaining drifted citations.
+- If a shipped producer reaches the branch, deliver placement axis and cone damage through the
+  production path with a non-vacuous original/port regression; this investigation changes no
+  production code. The port still omits the branch.
+- Run the lead-owned full Retail suite at the integrated delivery SHA and asset-free CI. Kai
+  playtest / audible-visual verification remains unperformed; determine applicability after
+  reachability is established. No visual or audible result is inferred from filtered tests.
