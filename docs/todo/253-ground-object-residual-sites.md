@@ -42,6 +42,24 @@ prove runtime delivery of a particular message or conditional arm.
 
 ## Open
 
+- **Type-20 child production bindings:** `gInitActorFromSpawn.c:225-227` copies the
+  parent's attack slot before `gSetupMountedTurretCarrier.c:77` clears it; the current
+  Cact type-20 path has no `ArmyTypeHandler` for type 20 and the live child does not bind
+  `StepAttack` / `FireAttack`. Its model animation advance callback is also unbound, so
+  `gUpdateMountedTurret.c:336-364` is not fully reproduced. Target acquisition fields
+  for `gUpdateMountedTurret.c:192-240` are not bound either. This delivery does not
+  claim turret firing, aiming or animation parity. Verify and wire those paths against
+  the real scheduler and mission RNG; do not substitute a test-only callback.
+- **Type-20 child occupancy witness:** the three M1A1 children inherit descriptor byte
+  +0x4D = 0 (`gSpawnMountedPartChild.c:114`), so `gGetSpawnDescColumn.c:56-57` returns
+  zero and `gQueueOrApplyMapOccupancy.c:56-71` cannot produce a deferred entry for
+  these records. The production path performs the calls but the requested M1A1 child
+  entry cannot be asserted without inventing state. A diagnostic live-scene scan of all
+  64 Cact type-20 children in nine CW/PA missions found none with nonzero slot,
+  non-self-positioned flags and a nonzero installed `ColumnKind`. This scan used the
+  loaded port state, not a separate C execution; a mutation-backed occupancy witness
+  remains open.
+
 Earlier settlement notes, retained for context (base `1873c7a`):
 
 - **Csac linked-prop kinds 30/33/36:** the old claim that only kinds 6/8 have the gate is stale.
@@ -62,6 +80,42 @@ Earlier settlement notes, retained for context (base `1873c7a`):
   `gInitMoverObject`, `gInitRailMoverEntity`, `gInitElevator` and `gHandlePlacedPropMsg`;
   `gStepElevator.c:87` only declares the symbol. Indirect helper paths were not fully re-audited;
   this is direct-path inspection, not a fresh runtime test.
+
+## Status (2026-12-20, base d122c97, task/1223-253)
+
+- **Arm C — partial:** Cact type-20 carriers now enter the archive-order class-5
+  loader and rail setup. The ground registration gate reads the rail word `+0x118 &
+  0x4000`; setup spawns a kind-0x15 child before the parent is appended, clears the
+  parent attack slot, sets child flag 0x10 and calls occupancy. The live scene draws
+  and ticks the child with its parent. Real M1A1 records 144/145/147 register as
+  ground objects; an unflagged carrier does not. The live OV Csac 455 spawn also
+  registers. The child occupancy witness and full child attack/animation/target bindings
+  remain open above; this is not a claim of complete turret behavior.
+- **Arm A:** code path reachable; a shipped runtime hit witness remains undetermined,
+  and no message-9 producer was found. **Arm B:** type-28 multi-child ordering is
+  retail-reachable but remains unported. **Arm D:** destruction and message-6 routes
+  are code-path reachable; target/contact and opcode-0x5A delivery remain undetermined.
+  **Arm E:** message-11 contact and message-5 occupancy are code-path reachable;
+  message-13 chase delivery and message-6 animation scale remain runtime-dependent.
+  These prior verdicts are unchanged; see their detailed qualifications below.
+- **Archive order:** `gSpawnQueuedEntity.c:57-59` assigns the parent id before child
+  setup and appends it after the child; `gSetupMountedTurretCarrier.c:76` adds one child.
+  M2C actor 115 is 26→36 (five carrier/child families), M3B prop 27 is 110→132
+  (eleven), and OV actor 155 9→13 and prop 235 17→21 (two). M2C class-5 census
+  is 33 rather than 27 after including six type-20 records.
+- **Filtered checks**, retail environment, all exit 0, no failures/skips: guard census
+  1, rail guard census 1, archive order 6, menu flow 76, mounted carrier class-five 4,
+  rail ground registration 9, mounted turret carrier 7, class-five activation 2,
+  raster golden 39. Nonincremental test-project build exit 0 (26 warnings, 0 errors).
+  No raster golden was re-pinned. Full retail / asset-free CI / GPU suites are not run
+  by this filtered-only assignment and remain lead-owned.
+- **Mutation:** changed the new registration gate from `0x4000` to `0x8000`;
+  nonincremental rebuild exit 0; mounted-carrier filter exit 1, 1 failed / 3 passed /
+  0 skipped at M1A1 ground entry. Restored from the staged pre-mutation file with
+  `git checkout --`, rebuilt exit 0, and all 106 affected-filter tests passed (0 failed,
+  0 skipped). `CactClassFiveEntity.cs` pre/post SHA-256 is identical:
+  `efa9d9e7dfc2081a2bc7f3bae44ebdaf2c90b09a71fa79fd888b7a10338a6068` /
+  `efa9d9e7dfc2081a2bc7f3bae44ebdaf2c90b09a71fa79fd888b7a10338a6068`.
 
 ## Status (2026-12-20, pkg/1222 second attempt — per-arm reachability verdicts)
 
