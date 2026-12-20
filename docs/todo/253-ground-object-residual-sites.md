@@ -78,6 +78,57 @@ Earlier settlement notes, retained for context (base `1873c7a`):
   `gStepElevator.c:87` only declares the symbol. Indirect helper paths were not fully re-audited;
   this is direct-path inspection, not a fresh runtime test.
 
+## Status (2026-12-20)
+
+Re-verified at base `87727b4efbb3f2eccd36a5d46d38321bb657c2e1`, branch `task/1220-253`; this is
+docs-only, not a gameplay delivery. The Status blocks below describe their own bases and are
+kept as history. Every port file:line citation this pass relies on was re-pinned against this
+head; the only drift found was `EntityLifecycle.cs:838-855` -> `842-858` (`SweepRetired`),
+corrected in the Implementation trace notes below.
+
+- Retail-required Assets build (`dotnet build tests/FutureCop.Assets.Tests/FutureCop.Assets.Tests.csproj
+  -m:1` with `FC_REQUIRE_RETAIL=1`, disc tree `build/disc/files` and its `SLUS_007.39`) exited 0
+  (27 warnings, 0 errors). Each class named below was then run filtered and separately with
+  `dotnet test ... --no-build -m:1 --filter "FullyQualifiedName~<class>"` under the same env.
+  All exited 0, Failed 0, Skipped 0; Passed: `GroundObjectQueryTests` 8, `ElevatorTests` 14,
+  `PlacedPropEntityDrawTests` 3, `CactArchiveOrderTests` 6, `CactClassFiveResidualTests` 4,
+  `CactClassFiveMessageActivationTests` 2, `RailMoverGroundRegistrationTests` 9,
+  `GroundObjectRegistrationTests` 12 (the substring filter also matches the five
+  `ShippedGroundObjectRegistrationTests`), `CactClassFiveCensusTests` 1. Test-class
+  declarations re-pinned at this head, all unchanged: `GroundObjectQueryTests.cs:8`,
+  `ElevatorTests.cs:11`, `PlacedPropEntityDrawTests.cs:29`, `CactArchiveOrderTests.cs:21`,
+  `CactClassFiveResidualTests.cs:22`, `CactClassFiveMessageActivationTests.cs:19`,
+  `RailMoverGroundRegistrationTests.cs:21`, `GroundObjectRegistrationTests.cs:17`,
+  `CactClassFiveCensusTests.cs:8`.
+- Code re-pins re-checked at this head, all exact: `CactClassFiveEntity.cs:63,545,611,648,794,832`;
+  `CsacUnitSpawner.cs:215-234,1549-1555` (the `RailMover?.Flags & 0x4000` gate carries no
+  `unit.Flags` term); `ArmyTypeHandler.cs:63-69` with the type-26 mapping at `:67`;
+  `MapObjectRegistry.cs:788-841,884-889`; `LevelScene.cs:4746-4792` (plus `:920`, `:956`,
+  `:1006`, `:3868-3899`); `MountedTurretCarrier.cs:147,227`; `CactArchiveOrderTests.cs:111-117`;
+  `RailPathMover.cs:549-552`; `PlacedPropEntityDrawTests.cs:127-160`;
+  `RailMoverGroundRegistrationTests.cs:326-375`.
+- `CactClassFiveCensusTests` re-run with a detailed logger printed the same census as the
+  Implementation section: 10 CW and 5 PA mission files; CW Cact type 5/20/26/28 = 95/64/94/6,
+  CW Csac = 83/83/176/20, PA Cact type 5 = 1, PA Csac type 5/28 = 50/10; type-26 initial states
+  CW Cact 0=37, 1=57 and CW Csac 0=61, 1=99, 3=8, 4=4, 5=4. These are record counts, not
+  runtime callback counts.
+- Reproduced historical mutation A again at this head: deleted
+  `EntityHandlerKind.Type26 => ArmyTypeHandlerKind.Type26Actor` (`ArmyTypeHandler.cs:67`).
+  A forced `--no-incremental` build exited 0; `CactClassFiveResidualTests` went RED: exit 1,
+  Failed 2, Passed 2, Skipped 0, failing
+  `ShippedCactType26Records_CopyTheDescriptorBytesOfTheSetupTail` and
+  `ShippedType26Actors_UseType26MessageDispatchSchedulerAndCsacRailClamp`. Restored with
+  `git checkout --`; pre/post SHA-256 for that file both equal
+  `5ffc15699f7a638cc892379f8d8d55aacd5b04f21b31a6dcbb934b9643ef5640`; after a forced
+  `--no-incremental` rebuild (exit 0) the same filter was GREEN: exit 0, Failed 0, Passed 4,
+  Skipped 0. This proves only that arm's witness, not the other historical mutations B-G.
+- No full Assets or Gpu suite, asset-free CI, device test or personal playtest was run here;
+  previous full-suite results below are historical and are not verification of this base.
+  What stays open is unchanged from the Open section below: the type-28 mounted-part and Cact
+  type-20 carrier deviations, the unported class-5/type-26 handler sub-arms, base damage for a
+  type-12 record without `0x80`, the lead's full-suite runs on the integrated head, and Kai's
+  in-game playtest.
+
 ## Status (2026-12-18)
 
 Re-verified at base `57aec567601781c6632155bc98def38c4e918e5c`; this is docs-only,
@@ -249,7 +300,8 @@ Trace boundaries for the next round:
   (`gTestEntityPairCollision.c:101-104`); `gDispatchEntityMsg0D.c:47-53` later sends
   message 13 to marked active entities. No port production `HandleMessage(13,...)` call was
   found under `src`; model that producer and its state before testing the chase arm.
-- Message 5 is sent on retirement (`EntityLifecycle.cs:838-855`); the decrement itself reads
+- Message 5 is sent on retirement (`EntityLifecycle.cs:842-858`, the `HandleMessage(5, ...)` call
+  at `:851`); the decrement itself reads
   a live node index and occupancy (`gHandleType5Entity.c:321-333`), which static records do not
   establish. The modelled `PathNode.Occupancy` handoff is in `RailPathMover.cs:549-552`.
 - Retail broadcasts message 6 each active frame (`gRunSoloSessionFrame.c:178-180`), but each
@@ -290,8 +342,9 @@ Trace boundaries for the next round:
 
 ## Open
 
-Remaining at `57aec567601781c6632155bc98def38c4e918e5c` (historical assertions below have not
-all been independently re-proven in this docs-only pass):
+Remaining at `87727b4efbb3f2eccd36a5d46d38321bb657c2e1` (re-verified 2026-12-20; the port
+citations below were re-pinned at this head and are exact unless noted, but the runtime/message
+censuses and playtest they describe remain unproven):
 
 - **Deviation: type-28 mounted parts (`gInitType28Entity.c:60-75`, `gSpawnMountedPartChild.c:91-121`, `gHandleMountedPartMsg.c:66-139`, `gHandleType28Entity.c:60-144`, `gUpdateMountedTurret.c:174-366`) — blocked on archive-order IDs and multi-child class-5 host.**
   `gInitType28Entity` spawns up to four kind-`0x15` children via `gSpawnMountedPartChild` ->
