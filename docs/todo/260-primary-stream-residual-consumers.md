@@ -39,9 +39,9 @@ every later consumer once a scenario reaches it.
   contact at 100 on the shared-stream trajectory. The todo-183 QEMU case covered the earlier trajectory
   (175/176); the new frames came from the ported pair code and had not been re-run in QEMU when this
   todo was written (re-run result in `## Implementation`).
-- Split-frame player order: `LevelScene.StepSecondPlayer` (`LevelScene.cs:3748`, called at `:3563`)
-  runs P2's locomotion (`MechPlayer.Update`, `:3770`) before P1's weapon input (`_weapons?.Advance`,
-  `:3654`) and P1's chase-camera update and shake draws (`ChaseCamera.Step`, `:3701`; `ShakeJitter`
+- Split-frame player order: `LevelScene.StepSecondPlayer` (`LevelScene.cs:3721`, called at `:3536`)
+  runs P2's locomotion (`MechPlayer.Update`, `:3743`) before P1's weapon input (`_weapons?.Advance`,
+  `:3627`) and P1's chase-camera update and shake draws (`ChaseCamera.Step`, `:3674`; `ShakeJitter`
   draws two func_80019668 values, `ChaseCameraState.cs:682-690`, called at `:445`). Retail runs P1's
   whole func_800588D4 before P2's update: the message-6 broadcast (`gRunSoloSessionFrame.c:180`,
   `gRunSessionFrame.c:228`) walks the active entity table D_800A8F90 in order
