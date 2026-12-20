@@ -738,7 +738,7 @@ public sealed class PeriodicParticleEmitterTests
         level.PointTileRasterSuppressed = true;
         level.Render(flow.Camera);
         Assert.Equal(orbit ? PreTodo180ConftFrame120
-            : "8A03CBCC0B13AE6453CB3DE24085E04E5B2D00B93CE80384BDA30F531E5B09C8", Sha256Hex(level.Rgb));
+            : "87EA2A26A7F9F8B94DB27559CB9E9EC8F96BF006758B87106D7BCEB607B2CD03", Sha256Hex(level.Rgb));
         var before = (byte[])level.Rgb.Clone();
 
         level.PointTileRasterSuppressed = false;
@@ -793,10 +793,11 @@ public sealed class PeriodicParticleEmitterTests
                     else covered++;
                 }
             }
-        Assert.Equal(orbit ? 45 : 47, changed);
+        // Chase projection: 49 since todo 309 (47 with the phantom spawn wall push).
+        Assert.Equal(orbit ? 45 : 49, changed);
         Assert.Equal(lastTile.Count, changed + covered + alreadyTileColour);
         Assert.Equal(orbit ? PostTodo180ConftFrame120
-            : "B3DCD13DBEB3E099D97D9A129F7FFF3EDF1AC5F393F69A4D8061CF16CE1A0063", Sha256Hex(after));
+            : "FEDD4FFEE524B8FCCCBCE8F43DE527FDDD3A4611A299F50E1B358211C82EE5F1", Sha256Hex(after));
     }
 
     /// <summary>
@@ -1068,14 +1069,20 @@ public sealed class PeriodicParticleEmitterTests
             byte red, byte green, byte blue, int abr) { }
     }
 
+    // Re-pinned for todo 309: the spawn reset now stores the func_800518A8 wall-test corners
+    // (gResetCompoundEntityAnimation.c:142, gUpdateMorphBounds.c:129-130 into state + 0x10C) like
+    // retail. The old zero history made the first gTestFootprintEdges call (gTestFootprintEdges.c:76)
+    // trace each corner ray from the world origin, which hit a wall and pushed the CONFT walker
+    // +0x24000 in X (468 units by frame 3); without that phantom push the walker stays on its spawn
+    // point and the chase view moves with it. Zeroing only that history gives back every old digest.
     private const string PreTodo180ConftFrame120 =
-        "0BC2A5EA1767957DB7E4528ED23B4E3FEB645CF26F76A2F8BD53B56CA8820D18";
+        "3E3D1D0F253CC43C37E8F58C307952E022BA0AAC37C76D9A7CC35911AF529050";
     // Re-pinned for todo 246 (one primary stream) and again for todo 260 (the invented per-beam
     // wobble-seed draw is gone): the particle draws follow the load, Sky Captain, map-zone and
     // Cfun-timer draws of the same stream; the tile-free digest above is unchanged, and restoring
     // the per-beam seed draw gives back the whole previous raster.
     private const string PostTodo180ConftFrame120 =
-        "A88271B53FC794A91E35DC1E485B7C35758632C9B436A97E6D6187A4CA2602EB";
+        "ADA4CE1D8C144BB2EE08D8DE7F673E932D25696EEE55208B5873B2F05EB8740E";
 
     private static List<SpawnTableRecord> SpawnRecords(string mission, int row)
     {
@@ -1099,10 +1106,10 @@ public sealed class PeriodicParticleEmitterTests
     [ConftTheory]
     [InlineData(true, 0, "CONFT.MIS",
         "F4739454351EBE74C559CECC88884C15B689243261B0D94A915BC4B0B8CCE44A",
-        "0BC2A5EA1767957DB7E4528ED23B4E3FEB645CF26F76A2F8BD53B56CA8820D18")]
+        "3E3D1D0F253CC43C37E8F58C307952E022BA0AAC37C76D9A7CC35911AF529050")]
     [InlineData(false, 0, "CONFT.MIS",
         "DCA443D1795D3F2DE3DA2CE735BCB3B6390614BD4ACFDFE99B57D17AEB869254",
-        "8A03CBCC0B13AE6453CB3DE24085E04E5B2D00B93CE80384BDA30F531E5B09C8")]
+        "87EA2A26A7F9F8B94DB27559CB9E9EC8F96BF006758B87106D7BCEB607B2CD03")]
     [InlineData(true, 3, "OVMP.MIS",
         "DE8B52036A532A0243514ACCD3768E681E0BFC88D3161AD0617C9B5D1189D329",
         "8056B35931923B7AB631F1B11DE45367726D314EF74E3E860B1D986E71B1E19B")]
@@ -1522,8 +1529,9 @@ public sealed class PeriodicParticleEmitterTests
     /// submission-order ties, retail buckets the same 16-bit depth field
     /// (<c>0x03000000 | ((SZ3 - 0x100) &amp; 0xFFFF)</c>, <c>gDrawObjectPointTiles.c:228-232</c>) into
     /// <c>((depth - min) &gt;&gt; shift) + 1</c> and links each new packet in front of the bucket head,
-    /// so equal depths draw in reverse submission order. In this frame 65 of the 66 keys are distinct
-    /// and the one equal-key pair lies on distinct 1x1 pixels, so neither tie-break moves a pixel.
+    /// so equal depths draw in reverse submission order. In this frame 60 of the 66 keys are distinct
+    /// (one equal-key triple and four equal-key pairs since todo 309); every tie group lies on
+    /// distinct 1x1 pixels, so neither tie-break moves a pixel.
     /// </para>
     /// </summary>
     [ConftFact]
@@ -1541,14 +1549,14 @@ public sealed class PeriodicParticleEmitterTests
         Assert.All(tiles, t => Assert.Equal(LevelScene.PointTileOrderKey(t.Sz3), t.Key));
         Assert.All(tiles, t => Assert.Equal(1, t.Size));
 
-        Assert.Equal(65, tiles.Select(t => t.Key).Distinct().Count());
+        // Todo 309 (walker no longer pushed off its spawn point): 60 distinct keys, one equal-key
+        // triple (0x16F3) and four equal-key pairs; every tie group still lies on distinct pixels.
+        Assert.Equal(60, tiles.Select(t => t.Key).Distinct().Count());
         var ties = tiles.GroupBy(t => t.Key).Where(g => g.Count() > 1).ToList();
-        Assert.Equal(1, ties.Count);
+        Assert.Equal(5, ties.Count);
+        Assert.Equal(new[] { 3, 2, 2, 2, 2 }, ties.OrderBy(g => g.Key).Select(g => g.Count()).ToArray());
         foreach (var tie in ties)
-        {
-            Assert.Equal(2, tie.Count());
-            Assert.Equal(2, tie.Select(t => (t.X, t.Y)).Distinct().Count());
-        }
+            Assert.Equal(tie.Count(), tie.Select(t => (t.X, t.Y)).Distinct().Count());
         _output.WriteLine($"CONFT frame 120 point tiles: {tiles.Count}, distinct keys " +
             $"{tiles.Select(t => t.Key).Distinct().Count()}, tie pairs " +
             $"{string.Join(", ", ties.Select(g => $"0x{g.Key:X4}"))}");

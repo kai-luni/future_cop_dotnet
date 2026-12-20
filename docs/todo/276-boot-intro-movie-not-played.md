@@ -60,12 +60,13 @@ second decoder. Movie audio delivery is tracked separately in
   disc. Each draw is a full gDrawImageResource cycle (open layer for mode 4, play, close;
   gDrawImageResource.c:51-59). Both disc files are the same .WVE chunk container (EA_LOGO.FSV: 75
   MDEC frames 320x224, INTRO.WVE: 838 MDEC frames 320x192).
-- `tools/FcMainMenu/Program.cs:24-36,733-763,781-789` — the launcher runs
+- `tools/FcMainMenu/Program.cs:20-40,733-767,784-793` — the launcher runs
   `BootMovieSequence.Run` on the disc root derived
   from the validated FE.MIS (disc/CW/FE.MIS -> disc) before the menu loop and before menu audio
   starts; `MenuWindow.DrawMovieFrame` presents each 320-wide frame at 2x in the 640x480 window at the
-  retail y coordinate (0 / 0x18). The launcher uses the movie-audio clock when `BootMovieAudio`
-  starts and otherwise falls back to `StopwatchMovieClock` at 25600 ticks/s.
+  retail y coordinate (0 / 0x18). The launcher paces the boot movie off the `BootMovieAudio` clock;
+  when pw-play cannot start the boot movie is skipped (todo 286, Kai decision 2026-12-20,
+  `Program.cs:27-40`), and only the front-end clip keeps a `StopwatchMovieClock` (`Program.cs:47`).
 - `tests/FutureCop.Assets.Tests/BootIntroMovieTests.cs:45-55,58-78,81-147,167-187` — `[RetailFact]` drives the production
   `BootMovieSequence.Run` with the real disc files and a deterministic clock: asserts the two draw
   requests (order, mode 4, y 0 / 0x18, caller width/height args), 75 + 838 presented frames at
@@ -105,6 +106,64 @@ second decoder. Movie audio delivery is tracked separately in
   on convert-back -> 8 failed / 6 passed (14 tests each). Restored byte-identically (SHA256
   `fe25fa37e26cd78ed4dd133585f957699d017cf9e684d6cc3add2337737c5b63` before and after), rebuilt,
   14 passed / 0 failed / 0 skipped.
+
+## Status (2026-12-20, re-pin at base 4a190bb1)
+
+Docs-only re-verification at base `4a190bb1b1a9cc3c43110d746c24c04f0d130178`, branch `task/1222-276`
+(package 1221, including the todo 286 launcher change, landed since the previous re-verification).
+Two texts were stale at this base and are corrected in this delivery:
+
+- The Open section still described a `StopwatchMovieClock` fallback "at `Program.cs:30-31`". Todo 286
+  (commit `f9d2151`, Kai decision 2026-12-20) removed the boot-movie stopwatch fallback: when
+  `BootMovieAudio.TryStart` cannot start pw-play the launcher now skips the boot movie
+  (`tools/FcMainMenu/Program.cs:27-40`, the `BootMovieSequence.Run` call at :37-38). The only
+  remaining `StopwatchMovieClock` is at `Program.cs:47`, pacing the front-end clip
+  (`FrontEndMoviePlayer`).
+- The Implementation bullet's launcher citation `Program.cs:24-36,733-763,781-789` (exact at the
+  previous base `87727b4`) moved with the 286 edit; re-pinned to `Program.cs:20-40` (boot block:
+  disc root :24, audio start :31, run :37-38), `733-767` (`MenuWindow.DrawMovieFrame`, doc :733-736,
+  method :737-767) and `784-793` (`WindowMovieSink`).
+
+All other port citations were re-checked against this head and are exact: `WveMovieReader.cs:133-160`,
+`MdecFrameDecoder.cs:174-182,190-224`, `MdecFrameTests.cs:15,338-363,373-401`,
+`WveMoviePlayer.cs:95-99,114-118,131-162,172-178,232-252`, `WveDemux.cs:50-100`,
+`BootMovieSequence.cs:35-60,87-107,115-120,123-136` (the `player.Play` call at :101),
+`BootIntroMovieTests.cs:16,45-55,58-78,81-147,167-187`, `MovieVideoModes.cs:26-44,47-59`,
+`MovieVideoModeTests.cs:8` and `FrontEndMovie.cs:52-55,71-74` (the page-conversion bit is cleared at
+:72). C spot-checks against the read-only reference: boot draws at `gGameMain.c:237,239-240`,
+front-end module loop at :248.
+
+With `FC_REQUIRE_RETAIL=1`, `FC_RETAIL_DISC=$PWD/build/disc/files` and
+`FUTURECOP_SLUS=$PWD/build/disc/files/SLUS_007.39`, the Assets test-project build exited 0
+(incremental: 0 warnings, 0 errors; forced non-incremental rebuilds: 27 warnings, 0 errors). Each
+class named in this document was run filtered and separately
+(`dotnet test ... --no-build -m:1 --filter "FullyQualifiedName~<class>"`), none missing:
+`BootIntroMovieTests` exit 0, Failed 0 / Passed 5 / Skipped 0; `MdecFrameTests` exit 0,
+Failed 0 / Passed 10 / Skipped 0; `MovieVideoModeTests` exit 0, Failed 0 / Passed 14 / Skipped 0.
+These are filtered runs, not the unfiltered full suite, which the lead runs at the integrated head.
+The retail INTRO.WVE (11 954 388 bytes) was present, so the stored-hash comparison ran; the optional
+jpsxdec PNG reference directory was absent (`FUTURECOP_JPSXDEC_REF` unset, no
+`~/.hermes/cache/scratch/mdec-ref`), so `RetailIntroFramesMatchJpsxdecReferencePngs` returned without
+assertions despite the zero skipped count.
+
+Mutation witness (boot mode-4 movie entry): commenting out the `player.Play` call at
+`BootMovieSequence.cs:101`, then a forced non-incremental build (exit 0, 27 warnings, 0 errors), made
+the `BootIntroMovieTests` filter exit 1: Failed 2 / Passed 3 / Skipped 0.
+`BootPlaysEaLogoThenIntroWithRetailFramingAndDeadlines` and
+`SkipPressAbortsTheCurrentBootMovieAndLeavesTheNextOneIntact` failed, both expecting two playbacks
+(Expected: 2) and observing zero (Actual: 0). Restored with
+`git checkout -- src/FutureCop.Assets/BootMovieSequence.cs`; the SHA-256 before mutation and after
+restore was identical:
+`30317ee4c18d303272a2ccb635ca5af3bbb8aef96157c8cf106df7ffd8089fa7` /
+`30317ee4c18d303272a2ccb635ca5af3bbb8aef96157c8cf106df7ffd8089fa7`. A forced non-incremental rebuild
+exited 0 (27 warnings, 0 errors) and the same filter exited 0: Failed 0 / Passed 5 / Skipped 0. The
+worktree was clean apart from this document at commit time; src/ and tests/ are byte-identical to
+base.
+
+Still open (see Open, re-checked at this head and unchanged): Kai's visual check of the boot
+sequence against retail, the live movie-audio listening check (todo 286), host-device verification of
+the narrow movie page path, the independent jpsxdec PNG comparison, and the full retail suite at the
+delivery SHA.
 
 ## Status (2026-12-20)
 
@@ -212,8 +271,10 @@ retail suite or Kai's visual check.
 - Kai's visual comparison of EA logo, intro and subsequent menu against retail remains required;
   no live window or device playtest was performed in this re-verification.
 - Movie audio is tracked separately in `docs/todo/286-boot-movie-audio-not-wired.md`; Kai's live
-  listening check remains open. The launcher's `StopwatchMovieClock` fallback at `Program.cs:30-31`
-  is a host fallback when movie audio cannot start, not a verified retail audio-clock path.
+  listening check remains open. Todo 286 (2026-12-20) removed the boot-movie `StopwatchMovieClock`
+  fallback: when `BootMovieAudio.TryStart` cannot start pw-play the launcher skips the boot movie
+  (`Program.cs:27-40`). The remaining `StopwatchMovieClock` at `Program.cs:47` paces only the
+  front-end clip; it is a host fallback, not a verified retail audio-clock path.
 - Deviation outside the mode-4 boot path: `FrontEndMovie.cs:52-55,71-74` clears the page-conversion
   bit when no host `IMovieVideoSurface` is supplied. Only a test surface exists; the actual narrow
   movie page selection, duplication and on-screen presentation remain unverified on a host device.

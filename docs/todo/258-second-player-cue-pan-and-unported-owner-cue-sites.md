@@ -5,8 +5,8 @@ into the form-change, weapon-fire and empty/low-ammo cues, so a split frame pans
 left (pan 0). The player-2 side of those cues (pan `0x7F`) was unreachable in the port, and several
 retail cue sites that pass a player entity to `gPlayNonpositionalSoundEffect` (func_80046C84) are still
 unported. This todo carries both gaps. The player-2 form-change cue `0x15` and the player-2 weapon
-cues are delivered below; the unported cue sites of Task 2 and the cross-kind ordering question
-recorded in Open stay open.
+cues are delivered below; the unported cue sites of Task 2 stay open. The cross-kind ordering
+question is settled in Round 4 of `## Status` (reachable, fixed in MenuFlow.cs).
 
 ## Evidence
 
@@ -19,14 +19,14 @@ recorded in Open stay open.
   `gPlayNonpositionalSoundEffect(0x15, object)` with the transforming object, then
   `gWeaponSlotInput` (:288) and `gUpdateChaseCamera` (:292) for the same entity.
 - `LevelScene.FormChanged` is set from player 1's `MechPlayer.Update` out word
-  (`src/FutureCop.View/LevelScene.cs:3526-3529`). Player 2's update previously discarded its out word;
-  the latch `SecondFormChanged` (`LevelScene.cs:3935`, cleared at `:3561`, set at `:3770-3772`)
+  (`src/FutureCop.View/LevelScene.cs:3507-3510`). Player 2's update previously discarded its out word;
+  the latch `SecondFormChanged` (`LevelScene.cs:3916`, cleared at `:3542`, set at `:3751-3753`)
   carries it.
-- `MenuFlow` emits the form-change cue `0x15` for player 1 at `tools/FcMainMenu/MenuFlow.cs:1256-1260`
-  (gUpdatePlayerEntity.c:264) and player 2 at `:1261-1266`.
+- `MenuFlow` emits the form-change cue `0x15` for player 1 at `tools/FcMainMenu/MenuFlow.cs:1248-1252`
+  (gUpdatePlayerEntity.c:264) and player 2 at `:1258-1263`.
 - The `LevelWeapons` fire / empty / low-ammo events carry the owner through `OwnerOfBody` ->
   `PlayerEntityOf` (`src/FutureCop.View/LevelWeapons.cs:426,433,455`,
-  `src/FutureCop.View/LevelScene.cs:559-572,3386-3389`). At the base `4e83650` the weapon
+  `src/FutureCop.View/LevelScene.cs:559-572,3367-3370`). At the base `4e83650` the weapon
   update path still stepped player 1 only (`_weapons?.Advance(_walker, _parts, padWord, frameDelta)`)
   and decoded only the special phase for player 2
   (`_secondPlayerWeaponInput.PollSpecial(SecondHeldPadWord)`), so no player-2 fire or ammo cue could be
@@ -79,6 +79,22 @@ recorded in Open stay open.
 
 ## Status
 
+Round 4 (base `4a190bb1b1a9cc3c43110d746c24c04f0d130178`, branch `task/1222-258`): the Task 1
+cross-kind cue-order divergence is settled as **reachable and fixed**. The form-transition mask of
+func_80055988 (`padWord &= 0x54C0000`, `src/FutureCop.Game/Mech/MechPlayer.cs`) keeps the Square
+(`0x04000000`), Cross (`0x00400000`) and Circle (`0x01000000`) fire bits while masking out only the
+L1/R1 chord itself, so one frame can carry both a form cue and a weapon cue for the same entity.
+`tools/FcMainMenu/MenuFlow.cs` now emits per entity in D_8009FA58 list order - P1 form cue, P1
+weapon cues, P2 form cue, P2 weapon cues - matching retail func_800588D4 (:264 form cue before :290
+gWeaponSlotInput, per entity). New `tests/FutureCop.Assets.Tests/FormWeaponCueOrderTests.cs` (3
+`[RetailFact]`) drives the production host path and asserts the interleaved order in both the event
+list and the mixer play log. Mutation proof (restore the old all-weapons-first order): red exit 1,
+failed 3 / passed 0 / skipped 0; restored byte-identically (sha256 `e4f497d0…` before and after),
+rebuilt, green exit 0, failed 0 / passed 3 / skipped 0. Filtered re-runs at the fixed head:
+`SecondPlayerFormChangeCueTests` 4/0/0, `OwnerCueSplitPanTests` 12/0/0,
+`WeaponOwnerCueSplitPanTests` 6/0/0, `FormWeaponCueOrderTests` 3/0/0, `SecondPlayerWeaponTests`
+7/0/0, `LevelFormWiringTests` 6/0/0, all exit 0.
+
 Re-verified at base `87727b4efbb3f2eccd36a5d46d38321bb657c2e1`, branch `task/1220-258`.
 P2 form, gauge-edge, fire and ammo owner cues remain delivered; Task 2's screen and animation
 stream paths remain open. The P2 periodic emitter and port-only P1 recoil-observer residuals
@@ -122,9 +138,8 @@ remain settled as described in Open; legacy `AdvanceWalker` conversion remains s
   `MechWalker.cs:797,804-808`; `LevelSceneParticles.cs:62-87`.
 - Full retail Assets suite on the integrated delivery head is lead-owned and was not run here;
   GPU/device rendering and the audible stereo playtest were not run. Earlier mutation proofs
-  other than M1 remain historical and were not re-exercised in this check. One cross-kind ordering
-  discrepancy remains open below: the host drains weapon cues before either form cue, unlike the
-  retail per-entity ordering, so delivered owner/pan does not establish the Task 1 ordering criterion.
+  other than M1 remain historical and were not re-exercised in this check. The cross-kind ordering
+  discrepancy noted here was settled in Round 4 above (reachable, fixed in MenuFlow.cs).
 
 ### Prior verification (base 57aec567)
 
@@ -311,12 +326,12 @@ settled without a new implementation:
   at `tests/FutureCop.Assets.Tests/PeriodicParticleEmitterTests.cs:1781` drives both blocks through
   split frames (todo 277; `PeriodicParticleEmitterTests` passed 71 / 0 / 0).
 - P2 arm-recoil observer: `git grep -n -E '\bArmRecoil\b' -- src tests tools` returned only the
-  property at `src/FutureCop.View/LevelScene.cs:4053` (re-pinned from `:4033`) and six reads in
+  property at `src/FutureCop.View/LevelScene.cs:4034` (re-pinned from `:4033`) and six reads in
   `tests/FutureCop.Assets.Tests/WeaponRecoilTests.cs:80,87,96,99,115,119` (`WeaponRecoilTests`
   passed 3 / 0 / 0); no production or P2 test consumes it. `git grep -n 'SecondPlayerParts(' -- src tests tools`
-  finds the definition at `LevelScene.cs:4448` (re-pinned from `:4427`) and production callers at
-  `:2343` (resupply companion), `:3668` (weapon aim/fire), and `:4846` (render; re-pinned from
-  `:2324`, `:3648`, `:4821`). P2's own `SecondWeapons.Recoil` is applied at `:4465-4470` (re-pinned
+  finds the definition at `LevelScene.cs:4429` (re-pinned from `:4427`) and production callers at
+  `:2348` (resupply companion), `:3649` (weapon aim/fire), and `:4827` (render; re-pinned from
+  `:2324`, `:3648`, `:4821`). P2's own `SecondWeapons.Recoil` is applied at `:4446-4451` (re-pinned
   from `:4438-4450`); its actual parts feed fire and rendering, independently of the P1-only
   diagnostic. Retail `src/game/gameplay-ai/gWeaponFireDispatch.c:121-138` selects the owner's state
   and arm and stamps the timer; `src/game/gameplay-ai/gSlewEntityAim.c:191-215` recomposes the rig
@@ -325,14 +340,6 @@ settled without a new implementation:
 
 Remaining open items:
 
-- Task 1 cross-kind cue order: retail `src/game/gameplay-ai/gUpdatePlayerEntity.c:260-265,289-291`
-  emits each entity's form cue before its weapon input. The host drains P1 then P2 weapon cues at
-  `tools/FcMainMenu/MenuFlow.cs:1241-1255`, then emits P1 then P2 form cues at `:1256-1266`;
-  both desktop and Tizen subscribe to these events (`tools/FcMainMenu/Program.cs:76,357`,
-  `tools/FcMainMenu.Tizen/Program.cs:77`, `tools/FcMainMenu.Tizen/MenuAudio.cs:66`). Thus a frame
-  that produces both kinds has a different relative playback order; the current filtered runs do
-  not establish that such a combination is reachable. Verify the real input/frame reachability and
-  preserve retail order if reachable; no production fix is in scope for this docs-only check.
 - Options sub-panel, map screen and session pause (Task 2): re-run individually at `87727b4`,
   `git grep -n` for `gDrawOptionsSubPanel`, `func_800260B8`, `gUpdateMapScreenView`, `func_800267C8`,
   and `func_80027510` across `src tools` returned no hits (exit 1); `func_800271A4` returned only
@@ -358,9 +365,9 @@ Remaining open items:
 - Legacy `AdvanceWalker`: `git grep -l 'AdvanceWalker' -- tests | wc -l` = **30** files;
   `git grep -l -E '\.AdvanceWalker[[:space:]]*\(' -- tests | wc -l` = **29** files;
   `git grep -n -E '\.AdvanceWalker[[:space:]]*\(' -- tests | wc -l` = **83** direct calls
-  (`EntityScriptScoringTests` passed 1 / 0 / 0). `LevelScene.cs:3449-3473` (re-pinned from
+  (`EntityScriptScoringTests` passed 1 / 0 / 0). `LevelScene.cs:3430-3454` (re-pinned from
   `:3424-3452`) uses `CullActiveSolo`, passes no P2 flags to `RunEntityWorldTick`, and advances only
-  P1's weapon block; `:3666-3685` (re-pinned from `:3646-3664`) gates P2 weapon update on `secondFlags`.
+  P1's weapon block; `:3647-3666` (re-pinned from `:3646-3664`) gates P2 weapon update on `secondFlags`.
   The retail split driver is `AdvanceSplitFrame`, not `AdvanceWalker`; converting the legacy driver
   or its test callers remains a separate follow-up.
 - Unverified at `87727b4efbb3f2eccd36a5d46d38321bb657c2e1`: full `FutureCop.Assets.Tests` suite run,

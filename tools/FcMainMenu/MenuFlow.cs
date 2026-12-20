@@ -1238,32 +1238,37 @@ public sealed class MenuFlow
         }
         Camera = Camera with { PresetState = Level.ChaseCamera.State };
         SecondCamera = SecondCamera with { PresetState = Level.SecondChaseCamera.State };
-        if (Level.Weapons != null)
-        {
-            foreach (var ev in Level.Weapons.DrainSoundEvents())
-                WeaponSoundTriggered?.Invoke(ev);
-        }
-        // One weapon state block per player entity (gWeaponSlotInput.c:60-64,
-        // gWeaponSlotUpdate.c:145): gRunEntityWorldTick steps D_8009FA58 in list order and each
-        // entity's own gWeaponSlotInput plays its cues inside that step (gWeaponSlotUpdate.c:181/:186,
-        // gWeaponFireDispatch.c:163), so player 1's cues of the frame come first and player 2's
-        // second - each already carrying its firing entity as the owner.
-        if (Level.SecondWeapons != null)
-        {
-            foreach (var ev in Level.SecondWeapons.DrainSoundEvents())
-                WeaponSoundTriggered?.Invoke(ev);
-        }
+        // Retail emits each entity's cues inside its own func_800588D4 step, in D_8009FA58 list
+        // order: the form-change cue of gUpdatePlayerEntity.c:264 plays before that entity's
+        // gWeaponSlotInput (:290) drains its weapon cues (gWeaponSlotUpdate.c:181/:186,
+        // gWeaponFireDispatch.c:163). The form-transition mask of func_80055988 (padWord &= 0x54C0000)
+        // keeps the Square/Cross/Circle fire bits, so one frame can carry both kinds for the same
+        // entity; the host therefore reports P1's form cue, then P1's weapon cues, then P2's form
+        // cue, then P2's weapon cues.
         if (Level.FormChanged)
             // func_800588D4 (gUpdatePlayerEntity.c:264) plays 0x15 with the transforming player
             // object as the cue's owner; the split origin mix pans it by that entity's +0xC1 byte
             // (gComputeSpatialSoundAttenuation.c:69-87).
             WeaponSoundTriggered?.Invoke(new WeaponSoundEvent(WeaponSoundKind.OneShot, TransformSoundId, -1, Level.PlayerUnit));
+        if (Level.Weapons != null)
+        {
+            foreach (var ev in Level.Weapons.DrainSoundEvents())
+                WeaponSoundTriggered?.Invoke(ev);
+        }
         if (Level.SecondFormChanged)
             // The same cue for the second player entity: gRunEntityWorldTick steps every entry of
             // D_8009FA58 in list order, so its own func_800588D4 calls func_80046C84(0x15, object)
             // with P2's object (gUpdatePlayerEntity.c:264). P2's +0xC1 byte is 1, which pans the
             // split origin mix hard right (gComputeSpatialSoundAttenuation.c:69-87).
             WeaponSoundTriggered?.Invoke(new WeaponSoundEvent(WeaponSoundKind.OneShot, TransformSoundId, -1, Level.SecondPlayerUnit));
+        // One weapon state block per player entity (gWeaponSlotInput.c:60-64,
+        // gWeaponSlotUpdate.c:145): each entity's own gWeaponSlotInput plays its cues inside that
+        // entity's step, after its form cue and before the next entity's form cue.
+        if (Level.SecondWeapons != null)
+        {
+            foreach (var ev in Level.SecondWeapons.DrainSoundEvents())
+                WeaponSoundTriggered?.Invoke(ev);
+        }
         LevelTicksAdvanced?.Invoke(steps * RetailClock.LocomotionTicks);
         if (Level.MatchResult.HasValue)
         {

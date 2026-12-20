@@ -1,14 +1,16 @@
 ## Status (2026-12-20)
 
-PARTIAL - re-verified at base `87727b4efbb3f2eccd36a5d46d38321bb657c2e1` (branch `task/1220-167`,
-docs-only; filtered runs only, no full suite and no playtest). The delivered code and tests cited
-below exist at this base: `PortraitPlayback` (`src/FutureCop.View/PortraitPlayback.cs`: `FrameTicks
-= 30` at `:39`, `ServiceChunks` at `:177`, `PortraitStreamId` at `:87`), `CanmPortraitBank`
-(`src/FutureCop.Assets/CanmPortraitBank.cs:101`), `VramUploadRing.cs` and `HudLayoutMode.cs`
-(`src/FutureCop.View/`), the frame close and panel paint (`LevelScene.cs:1793,1818,1832`,
-`PaintPortraitPanel` at `:2993-3008`, `StreamPreemptFlag` at `:2928`), the `MenuFlow` painter calls
-(`tools/FcMainMenu/MenuFlow.cs:1494,1501`) and the stop latch
-(`src/FutureCop.Game/ScriptEventRing.cs:284-296`). All three named test classes live in
+PARTIAL - re-verified at base `4a190bb1b1a9cc3c43110d746c24c04f0d130178` (branch `task/1222-167`,
+docs-only; filtered runs only, no full suite and no playtest). This block replaces the earlier
+2026-12-20 record at base `87727b4`; that record's witness line (`LevelScene.cs:1821`) and SHA-256
+pair (`77d4e4dc...c1a6`, the same 1 failed / 7 passed red) stay historical - see the drift note
+below. The delivered code and tests cited below exist at this base: `PortraitPlayback`
+(`src/FutureCop.View/PortraitPlayback.cs`: `FrameTicks = 30` at `:39`, `ServiceChunks` at `:177`,
+`PortraitStreamId` at `:87`), `CanmPortraitBank` (`src/FutureCop.Assets/CanmPortraitBank.cs:101`),
+`VramUploadRing.cs` and `HudLayoutMode.cs` (`src/FutureCop.View/`), the frame close and panel paint
+(`LevelScene.cs:1798,1823,1837`, `PaintPortraitPanel` at `:2998-3013`, `StreamPreemptFlag` at
+`:2933`), the `MenuFlow` painter calls (`tools/FcMainMenu/MenuFlow.cs:1499,1506`) and the stop
+latch (`src/FutureCop.Game/ScriptEventRing.cs:284-296`). All three named test classes live in
 `tests/FutureCop.Assets.Tests/` (`PortraitPlaybackTests.cs:17`, `PortraitPlaybackResidualTests.cs:8`,
 `PortraitStopLatchTests.cs:18`).
 
@@ -24,28 +26,41 @@ counts are Failed/Passed/Skipped):
 | `PortraitPlaybackResidualTests` | 0 | 0 / 1 / 0 |
 | `PortraitStopLatchTests` | 0 | 0 / 4 / 0 |
 
-Witness mutation, the split-drain arm this todo quotes: `LevelScene.cs:1821` (the `:313` arm)
+Witness mutation, the split-drain arm this todo quotes: `LevelScene.cs:1826` (the `:313` arm)
 `if (_subScreenActive == 0) portrait.Submit(Vram);` changed to `== 2`. After a forced
 `dotnet build tests/FutureCop.Assets.Tests/FutureCop.Assets.Tests.csproj --no-incremental -m:1`
-(exit 0), `FullyQualifiedName~PortraitPlaybackTests` went red: exit 1, 1 failed / 7 passed /
-0 skipped, the failing test `SplitScreenParityOne_DrainsAtSubScreenOneEndSoTheHalvesDiffer` - the
-same red the package-1220 record below claims. The file was restored byte-identically
-(`git checkout --`); SHA-256 before and after are both
-`77d4e4dcbf9359d675cb56e167135ca29829083fbeef27294af618213197c1a6`. After the same forced
-rebuild (exit 0) the filter returned exit 0, 0 failed / 8 passed / 0 skipped. `src/` and `tests/`
-are byte-identical to the base (`git status` clean at commit time).
+(exit 0, 27 warnings, 0 errors), `FullyQualifiedName~PortraitPlaybackTests` went red: exit 1,
+1 failed / 7 passed / 0 skipped, the failing test
+`SplitScreenParityOne_DrainsAtSubScreenOneEndSoTheHalvesDiffer` - the same red the package-1220
+record below claims. The file was restored byte-identically (`git checkout --`); SHA-256 before
+and after are both `ea008e5c2017157a5e65b1ecc71744e929330402103de5c5cf4b8245b483b76b`. After the
+same forced rebuild (exit 0) all three filters were re-run green on the restored tree: exit 0,
+0 / 8 / 0, 0 / 1 / 0, 0 / 4 / 0. `src/` and `tests/` are byte-identical to the base (`git status`
+clean at commit time).
 
-Citations re-checked at this head: no port file:line citation drifted. None of the cited files
-changed since the 2026-12-18 base `57aec56` (an ancestor of this head; `git log 57aec56..HEAD` on
-the cited paths is empty), every cited line was re-read at this head, and `LevelScene.cs` still
-hashes `77d4e4dc...c1a6`, so the package-1220 record's older hash pair stays historical only. C
-citations spot-checked read-only in the PS1 reference and holding:
+Citation drift re-pinned at this base: the only change to any cited file since the previous base
+`87727b4` is commit `861a0e9` (todo 156), a doc-comment fix that replaced one line at
+`LevelScene.cs:1706` with six, so every `LevelScene.cs` citation from `:1706` on moves +5: the
+`ServiceChunks` call `:1793`->`:1798`, the split `:308` step `:1818`->`:1823`, the witness `:313`
+arm `:1821`->`:1826`, the solo step `:1832`->`:1837`, `StreamPreemptFlag` `:2928`->`:2933` and
+`PaintPortraitPanel` `:2993-3008`->`:2998-3013`; the file now hashes `ea008e5c...b76b` (was
+`77d4e4dc...c1a6`). `git log 87727b4..HEAD` on the cited paths shows only `861a0e9` (on
+`LevelScene.cs`), so the `PortraitPlayback.cs`, `CanmPortraitBank.cs`, `ScriptEventRing.cs`,
+`MenuFlow.cs`, `VramUploadRing.cs`, `HudLayoutMode.cs` and test-file citations hold as written.
+`tools/FcMainMenu/Program.cs`, `LevelWeapons.cs` and `LevelEnemyFire.cs` also changed since the
+older base but are not cited by this todo. The `LevelScene.cs` line citations in the older
+sections below (Evidence, Implementation, the package-1219/1220 measurements, the 2026-12-18
+Status) are historical to their own bases and drifted +5 with the same file. C citations
+spot-checked read-only in the PS1 reference and holding:
 `gStepSynchronizedPortrait.c:52,53-54,62,66-67,68-72,73-74,75-82,83-84`,
 `gSubmitRenderFrame.c:331,332-344,346-357,362`, `gRunSessionFrame.c:274-275,307-308,313`,
 `gEndSubScreenFrame.c:47-53`, `gParseStreamedModuleChunks.c:177-186,188-190,193`,
-`gUpdateFrameCloseHud.c:47-51`. Package 1219's five new RPNS test classes (299-303) touched no file
-this todo cites. The full-suite and older mutation counts below are historical, not re-measured at
-this base. Remaining open items are in `## Open`.
+`gUpdateFrameCloseHud.c:47-51`. Open-section claims re-checked at this base and holding: no
+production-path writer to `StreamPreemptFlag` (declaration `:2933` and the two paint reads
+`:3005,3011` only), `StartVoice` unbound and `AudioByteCount` without a production writer, the
+bank-end self-release at `PortraitPlayback.cs:240-250` and the two guarded out-of-contract reads
+(documented at `PortraitPlayback.cs:267-269`). The full-suite and older mutation counts below are
+historical, not re-measured at this base. Remaining open items are in `## Open`.
 
 ## Status (2026-12-18)
 
@@ -389,7 +404,7 @@ decode and the compositor of todo 165 are unchanged.
     which would also change the runtime-id order other todos pin) - an entity workstream, not a
     portrait-stream change, and one that no shipped script would exercise.
 - The port's current `MenuFlow.PaintLevelHud` paints both sub-screens in split mode
-  (`MenuFlow.cs:1497-1502`); this replaces the earlier P1-only host limitation.
+  (`MenuFlow.cs:1502-1507`); this replaces the earlier P1-only host limitation.
 - Two out-of-contract reads of `func_80029748` are guarded instead of reproduced: a negative index
   (frame clock reset during playback) and an index past a shorter first chunk of an unequal pair.
 - The playtest check ("the panel animates at the bottom right when a radio message plays") is not
@@ -422,6 +437,6 @@ decode and the compositor of todo 165 are unchanged.
 - Two out-of-contract reads of `func_80029748` are guarded instead of reproduced (a negative index
   and an index past a shorter first chunk of an unequal pair) - labelled deviations from retail.
 - The full retail Assets suite was not run in these re-verifications (filtered classes only, per
-  assignment); its green state at the re-verification bases (`57aec56`, `87727b4`) is unverified
-  here. Earlier full-suite counts in this file are historical.
+  assignment); its green state at the re-verification bases (`57aec56`, `87727b4`, `4a190bb`) is
+  unverified here. Earlier full-suite counts in this file are historical.
 

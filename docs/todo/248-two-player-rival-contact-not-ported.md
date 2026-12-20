@@ -108,6 +108,65 @@ solo path unchanged.
 
 ## Status
 
+Re-verified at base `4a190bb1b1a9cc3c43110d746c24c04f0d130178`, branch `task/1222-248`
+(2026-12-20). Documentation-only re-verification: the problem statement stays superseded by
+the zero-part-record finding in `## Resolution`, and src/ and tests/ are byte-identical to
+the base at commit time. All counts below were re-measured at this base with the retail disc
+(`FC_REQUIRE_RETAIL=1`, `FC_RETAIL_DISC="$PWD/build/disc/files"`,
+`FUTURECOP_SLUS="$PWD/build/disc/files/SLUS_007.39"`).
+
+- **Re-pinned citations.** Between `87727b4` and this base only
+  `src/FutureCop.View/LevelScene.cs` moved among the cited files: commit `861a0e9` rewrote a
+  comment at `:1703` (+5 lines), so every LevelScene citation after that line shifts +5.
+  Re-read at this base: gate `:596` and field `:482` unchanged; rival and damage hooks
+  `:3041-3044` -> `:3046-3049`; sharing hooks `:3078-3079,3128-3129` ->
+  `:3082-3083,3132-3133`; entity words `:3396-3399` -> `:3377-3380`; the `## Implementation`
+  citations `:3152-3156` -> `:3156-3160` (`ApplyPlayerShake`) and `:3043-3044` -> `:3048-3049`
+  (`PlayerHit`); `AttachWalker` `:3015` -> `:3020` and `EnableSecondPlayer` `:3103` -> `:3107`.
+  The task-286 boot-movie change (`tools/FcMainMenu/Program.cs`, `f9d2151`) and the
+  LevelWeapons.cs / LevelEnemyFire.cs changes touch no citation of this todo. Every other
+  citation was re-read at this base and holds unchanged: `MechContact.cs:38-49,56-84,94-116,180-186,193-203`,
+  `MechPlayer.cs:201-212`, `MechWalker.cs:752`, `MechHover.cs:252`, `MechBody.cs:57,191`,
+  `PlayerUnit.cs:187-206`, `PrecinctAssaultFrontEnd.cs:224-236`, `EntityLifecycle.cs:888-902`,
+  `MenuFlow.cs:318,830,833`, `docs/pa-playable-roadmap.md:601`,
+  `tests/host/mech/mech_test.sh:45,49`, `tests/host/mech/mech_harness.c:325-336`,
+  `tests/golden/mech-contact.vectors:48-56`,
+  `tests/FutureCop.Assets.Tests/MechContactTests.cs:166-184,216-226,232-245,297-330,365-391,399-425,470-510`
+  and `tests/FutureCop.Assets.Tests/RivalContactCrimeWarReachabilityTests.cs:48-65,75-123,132-158`.
+- **Filtered retail-required tests.** Build
+  `dotnet build tests/FutureCop.Assets.Tests/FutureCop.Assets.Tests.csproj --no-incremental -m:1`
+  exited 0 (27 warnings, 0 errors). Each class was run separately with
+  `dotnet test tests/FutureCop.Assets.Tests/FutureCop.Assets.Tests.csproj --no-build -m:1 --filter "FullyQualifiedName~ClassName"`:
+  - `MechContactTests`: exit 0, 0 failed / 70 passed / 0 skipped.
+  - `RivalContactCrimeWarReachabilityTests`: exit 0, 0 failed / 2 passed / 0 skipped.
+  - `CrimeWarEntryTests`: exit 0, 0 failed / 6 passed / 0 skipped.
+  - `GaugeEdgeCueTests`: exit 0, 0 failed / 5 passed / 0 skipped.
+
+  Combined filter
+  `FullyQualifiedName~MechContactTests|FullyQualifiedName~RivalContactCrimeWarReachabilityTests|FullyQualifiedName~CrimeWarEntryTests`
+  baseline: exit 0, 0 failed / 78 passed / 0 skipped.
+- **Witness:** changed only `src/FutureCop.View/LevelScene.cs:596` from
+  `_sharedResupplyGaugesBlocked = session.Split != 0;` to `= true;`, forced a
+  `dotnet build tests/FutureCop.Assets.Tests/FutureCop.Assets.Tests.csproj --no-incremental -m:1`
+  (exit 0, 27 warnings, 0 errors), then ran the combined 3-class filter above:
+  exit 1, 2 failed / 76 passed / 0 skipped. Failures were
+  `MechContactTests.CoOpSessionMirrorsTheDamageToThePartner` and
+  `RivalContactCrimeWarReachabilityTests.CrimeWarTwoPlayerLevelFromTheMenuOpensTheHitMirror`.
+  `git checkout -- src/FutureCop.View/LevelScene.cs` restored the file with identical
+  SHA-256 before and after:
+  `ea008e5c2017157a5e65b1ecc71744e929330402103de5c5cf4b8245b483b76b` /
+  `ea008e5c2017157a5e65b1ecc71744e929330402103de5c5cf4b8245b483b76b`.
+  After the forced rebuild (exit 0), the same filter returned exit 0, 0 failed / 78 passed /
+  0 skipped, and a `GaugeEdgeCueTests` re-run returned exit 0, 0 failed / 5 passed / 0 skipped.
+  This witness tests the mirror gate, not restoration of the rival-contact fallback; a
+  fallback mutation and unchanged solo replay were not re-run in this pass.
+- **Still open:** Kai's interactive co-operative startup/locomotion playtest of `CW/M2C.MIS`
+  and the full retail suite at the integrated delivery head. GPU suite, C harness, and
+  asset-free CI were not run in this pass; the historical counts elsewhere in this file are
+  not current-head evidence. Residual deviations remain documented under `## Open`.
+
+## Status
+
 Re-verified at base `87727b4efbb3f2eccd36a5d46d38321bb657c2e1`, branch `task/1220-248`
 (2026-12-20). This is a documentation-only re-verification: the original problem statement is
 superseded by the zero-part-record finding in `## Resolution`, not evidence of a retail difference.
@@ -312,10 +371,11 @@ Suites of this head (retail disc): Assets `5267 passed / 0 failed / 0 skipped`, 
   co-operative mirror gate, but no interactive/visual display playtest has been run. Because retail's
   rival contact resolves no part-pair overlap when `state + 0x2EC` is zero, overlapping mechs are
   not expected to deal rival contact damage or push; this check is for live startup and locomotion.
-- **Unverified at base `87727b4`:** full `FutureCop.Assets.Tests` suite (lead-owned integrated
+- **Unverified at base `4a190bb1`:** full `FutureCop.Assets.Tests` suite (lead-owned integrated
   head), `FutureCop.Gpu.Tests`, `tests/host/mech/mech_test.sh`, and asset-free CI were not run in
-  this pass. The prior `57aec567` scope note remains historical. The fallback-restored mutation and
-  unchanged solo replay in `## Acceptance` were not repeated in this pass.
+  this pass. The prior `87727b4` and `57aec567` scope notes remain historical. The
+  fallback-restored mutation and unchanged solo replay in `## Acceptance` were not repeated in
+  this pass.
 - **Documented deviations / out-of-scope items (settled in `## Resolution` / `## Implementation`):**
   - Actor collision candidate list `D_800A8DC0` has no port producer (`MechContact.CheckPlayerContactHits`
     sees an empty list, matching solo retail).

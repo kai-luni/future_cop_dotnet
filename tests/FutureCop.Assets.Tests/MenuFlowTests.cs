@@ -214,38 +214,237 @@ public class MenuFlowTests
         Assert.Contains("cwrules.wve", output.ToString());
     }
 
-    // Shipped Crime War rows exercised through the real menu, with both players joining and ready.
-    // The negative-heading failures are tracked in todo 309, not asserted as desired behaviour here.
+    private static MenuFlow StartTwoPlayerMission(bool crimeWar, int row, string expectedModule, StringWriter err)
+    {
+        var flow = new MenuFlow(FrontEndPath()!, SceneKind.Level, TextWriter.Null, err, enableLevelMovement: true);
+        if (crimeWar)
+        {
+            flow.HandleKey(Down);
+            flow.FrontEnd.FrontEndListFlag = 1;
+        }
+        else
+        {
+            flow.HandleKey(Down); flow.HandleKey(Down); flow.HandleKey(Down);
+        }
+        flow.HandleKey(Enter);
+        flow.HandleKey(Enter);
+        flow.HandleKey(43);
+        Assert.Equal(MenuScreen.Hub, flow.Screen);
+        flow.HandleKey(Enter);
+        for (int i = 0; i < row; i++) flow.HandleKey(Right);
+        Assert.Equal(row, flow.FrontEnd.SelectedMission);
+        flow.HandleKey(Enter);
+        Assert.Equal(expectedModule, flow.FrontEnd.ModuleName);
+        Assert.Equal(MenuScreen.Loadout, flow.Screen);
+        flow.HandleKey(Enter); flow.HandleKey(43);
+        Assert.Equal(MenuScreen.Scene, flow.Screen);
+        return flow;
+    }
+
+    // Shipped Crime War rows with nonnegative spawn headings exercised through the real menu,
+    // preserving WALK form (state +0xAD/+0x2FD = 0), clip 0, headings and one split frame.
     [RetailFact]
     public void CooperativeShippedMissionsWithSupportedSpawnsReachBothPlayers()
     {
-        string[] names = { "m2c", "m3a", "m3b", "ov", "m1a1", "un", "lax1", "m4a1" };
-        foreach (int row in new[] { 0, 2, 5, 6 })
+        (int Row, string Name, int P1Id, short P1Heading, int P2Id, short P2Heading)[] cases =
+        {
+            (0, "m2c", 11, 3072, 432, 3072),
+            (2, "m3b", 18, 2048, 211, 2048),
+            (5, "un", 2, 1536, 53, 1536),
+            (6, "lax1", 28, 0, 154, 0),
+        };
+        foreach (var (row, name, p1Id, p1Heading, p2Id, p2Heading) in cases)
         {
             using var err = new StringWriter();
-            var flow = new MenuFlow(FrontEndPath()!, SceneKind.Level, TextWriter.Null, err, enableLevelMovement: true);
-            flow.HandleKey(Down);
-            flow.FrontEnd.FrontEndListFlag = 1;
-            flow.HandleKey(Enter); flow.HandleKey(Enter); flow.HandleKey(43);
-            Assert.Equal(MenuScreen.Hub, flow.Screen);
-            flow.HandleKey(Enter);
-            for (int i = 0; i < row; i++) flow.HandleKey(Right);
-            Assert.Equal(row, flow.FrontEnd.SelectedMission);
-            flow.HandleKey(Enter);
-            Assert.Equal(names[row], flow.FrontEnd.ModuleName);
-            Assert.Equal(MenuScreen.Loadout, flow.Screen);
-            flow.HandleKey(Enter); flow.HandleKey(43);
-            Assert.Equal(MenuScreen.Scene, flow.Screen);
-            Assert.NotNull(flow.Level);
-            Assert.NotNull(flow.Level!.Walker);
-            Assert.NotNull(flow.Level.SecondPlayer);
-            Assert.Equal(names[row] + ".MIS", Path.GetFileName(flow.Level.MissionPath), ignoreCase: true);
-            Assert.Equal("CW", Path.GetFileName(Path.GetDirectoryName(flow.Level.MissionPath)));
+            var flow = StartTwoPlayerMission(crimeWar: true, row, name, err);
+            var level = flow.Level!;
+            Assert.NotNull(level.Walker);
+            Assert.NotNull(level.SecondPlayer);
+            Assert.Equal(name + ".MIS", Path.GetFileName(level.MissionPath), ignoreCase: true);
+            Assert.Equal("CW", Path.GetFileName(Path.GetDirectoryName(level.MissionPath)));
             Assert.Equal(2, flow.FrontEnd.Session.Players);
             Assert.Equal(0, flow.FrontEnd.Session.Split);
             Assert.Null(flow.LastLoadErrorPath);
             Assert.Equal("", err.ToString());
+
+            var mis = new MisFile(level.MissionPath);
+            AssertPlayerSlotInitialState(level, mis, 0, level.Actor, level.Walker!, p1Id, p1Heading, hover: false);
+            AssertPlayerSlotInitialState(level, mis, 1, level.SecondActor!, level.SecondPlayer!, p2Id, p2Heading, hover: false);
+            Assert.Equal(level.Walker!.Track.Frame, level.Parts[0].Frame);
+            Assert.Equal(0x03, level.Parts[0].Mask);
+            Assert.Equal(level.Walker.CompanionTrack.Frame, level.Parts[1].Frame);
+            Assert.Equal(0x05, level.Parts[1].Mask);
+
+            flow.Advance(0.033);
+            Assert.False(level.FormChanged);
+            Assert.False(level.SecondFormChanged);
+            Assert.Equal(0, level.Walker.Form);
+            Assert.Equal(0, level.Walker.Request);
+            Assert.Equal(0, level.Walker.Progress);
+            Assert.Equal(0, level.SecondPlayer.Form);
+            Assert.Equal(0, level.SecondPlayer.Request);
+            Assert.Equal(0, level.SecondPlayer.Progress);
         }
+    }
+
+    // Todo 309: shipped Crime War negative-heading rows (M3A, OV, M1A1, M4A1) and Precinct Assault
+    // 2P HK.MIS start both players through the production menu path with retail hover initialization
+    // (gResetActorAndPlaceView.c:209-219, gResetCompoundEntityAnimation.c:127-142, gInitPlayerUnit.c).
+    [RetailFact]
+    public void NegativeHeadingShippedMissionsStartBothPlayersInRetailHoverState()
+    {
+        (bool CrimeWar, int Row, string Name, int P1Id, short P1Heading, int P2Id, short P2Heading)[] cases =
+        {
+            (true, 1, "m3a", 18, -4096, 346, -4096),
+            (true, 3, "ov", 19, -1024, 52, -1024),
+            (true, 4, "m1a1", 1, -3072, 303, -3072),
+            (true, 7, "m4a1", 288, -2048, 1, -2048),
+            (false, 2, "hk", 12, -3072, 16, -1024),
+        };
+        var frame = new byte[640 * 480 * 4];
+        foreach (var (crimeWar, row, name, p1Id, p1Heading, p2Id, p2Heading) in cases)
+        {
+            using var err = new StringWriter();
+            var flow = StartTwoPlayerMission(crimeWar, row, name, err);
+            var level = flow.Level!;
+            Assert.NotNull(level.Walker);
+            Assert.NotNull(level.SecondPlayer);
+            Assert.NotNull(level.PlayerUnit);
+            Assert.NotNull(level.SecondPlayerUnit);
+            Assert.Equal(name + ".MIS", Path.GetFileName(level.MissionPath), ignoreCase: true);
+            Assert.Equal(crimeWar ? "CW" : "PA", Path.GetFileName(Path.GetDirectoryName(level.MissionPath)));
+            Assert.Equal(2, flow.FrontEnd.Session.Players);
+            Assert.Equal(crimeWar ? 0 : 1, flow.FrontEnd.Session.Split);
+            Assert.Null(flow.LastLoadErrorPath);
+            Assert.Equal("", err.ToString());
+
+            var mis = new MisFile(level.MissionPath);
+            var p1 = level.Walker!;
+            var p2 = level.SecondPlayer!;
+            AssertPlayerSlotInitialState(level, mis, 0, level.Actor, p1, p1Id, p1Heading, hover: true);
+            AssertPlayerSlotInitialState(level, mis, 1, level.SecondActor!, p2, p2Id, p2Heading, hover: true);
+            Assert.Equal(p1.Track.Frame, level.Parts[0].Frame);
+            Assert.Equal(0x05, level.Parts[0].Mask);
+            Assert.Equal(p1.CompanionTrack.Frame, level.Parts[1].Frame);
+            Assert.Equal(0x0B, level.Parts[1].Mask);
+
+            flow.Advance(0.033);
+            Assert.False(level.FormChanged);
+            Assert.False(level.SecondFormChanged);
+            foreach (var body in new[] { p1, p2 })
+            {
+                Assert.Equal(1, body.Form);
+                Assert.Equal(1, body.Request);
+                Assert.Equal(PlayerForm.FullProgress, body.Progress);
+                Assert.Equal(0x1000, body.LiftHeight);
+                Assert.Equal(0xD, body.Track.ClipIndex);
+                Assert.Equal(1, body.CompanionTrack.ClipIndex);
+                int ground = LevelGround.Height(level.Map, body.X, body.Y + 0xCCC, body.Z, out _);
+                Assert.Equal(ground + 0x1000, body.Y);
+            }
+            flow.RenderScene(frame, 2);
+            Assert.True(level.MechFaces > 0);
+        }
+
+        // gRespawnPlayerEntity.c:146-176 + gResetCompoundEntityAnimation.c:127-142: respawning a
+        // negative-heading slot restores hover form, negated heading, clips 0xD/1 and 0x10000.
+        using (var err = new StringWriter())
+        {
+            var flow = StartTwoPlayerMission(crimeWar: false, row: 2, expectedModule: "hk", err);
+            var level = flow.Level!;
+            foreach (var (body, unit, expectedAngle) in new[]
+            {
+                (level.Walker!, level.PlayerUnit!, (ushort)3072),
+                (level.SecondPlayer!, level.SecondPlayerUnit!, (ushort)1024),
+            })
+            {
+                body.Form = 0;
+                body.Request = 0;
+                body.Progress = 0;
+                body.LiftHeight = 0;
+                body.Angle = 123;
+                MechAnimation.Play(body.Track, 0, 1, 0);
+                MechAnimation.Play(body.CompanionTrack, 0, 1, 0);
+                // A death position away from the checkpoint: gRespawnPlayerEntity.c:138 copies the
+                // checkpoint into the matrix translation before the reset of :177.
+                var checkpoint = (unit.WorldX, unit.WorldY, unit.WorldZ);
+                body.X += 0x4000;
+                body.Z -= 0x4000;
+                unit.Respawn();
+                Assert.Equal(checkpoint, (body.X, body.Y, body.Z));
+                Assert.Equal(IdentityWallTestCorners(body, checkpoint.WorldX, checkpoint.WorldY, checkpoint.WorldZ),
+                    body.FootprintWorld);
+                Assert.Equal(expectedAngle, body.Angle);
+                Assert.Equal(1, body.Form);
+                Assert.Equal(1, body.Request);
+                Assert.Equal(PlayerForm.FullProgress, body.Progress);
+                Assert.Equal(0x1000, body.LiftHeight);
+                Assert.Equal(0xD, body.Track.ClipIndex);
+                Assert.Equal(1, body.CompanionTrack.ClipIndex);
+                Assert.Equal((short)20, body.Footprint[1]);
+            }
+        }
+    }
+
+    private static void AssertPlayerSlotInitialState(
+        LevelScene level, MisFile mis, int slotIndex, PlayerActor actor, MechBody body,
+        int expectedActorId, short expectedSignedHeading, bool hover)
+    {
+        var discActor = mis.PlayerActors[slotIndex];
+        Assert.Equal(expectedActorId, discActor.Id);
+        Assert.Equal(expectedActorId, actor.Id);
+        var spawn = discActor.Spawn!.Value;
+        Assert.Equal(expectedSignedHeading, spawn.Heading);
+
+        ushort expectedAngle = (ushort)((hover ? -expectedSignedHeading : expectedSignedHeading) & 0xFFF);
+        Assert.Equal(expectedAngle, body.Angle);
+        Assert.Equal(MechMath.SinCos(expectedAngle), (body.AxisX, body.AxisZ));
+        Assert.Equal((sbyte)(hover ? 1 : 0), body.Form);
+        Assert.Equal((byte)(hover ? 1 : 0), body.Request);
+        Assert.Equal(0, body.Lock);
+        Assert.Equal(hover ? PlayerForm.FullProgress : 0, body.Progress);
+        Assert.Equal((short)(hover ? 0x1000 : 0), body.LiftHeight);
+
+        int expectedMainClip = hover ? 0xD : 0;
+        int expectedCompClip = hover ? 1 : 0;
+        Assert.Equal(expectedMainClip, body.Track.ClipIndex);
+        Assert.Equal(expectedMainClip, body.Track.Index);
+        Assert.Equal(body.Track.Clips![expectedMainClip].Start, body.Track.Frame);
+        Assert.Equal(body.Track.Frame, body.InstanceFrame);
+        Assert.Equal(expectedCompClip, body.CompanionTrack.ClipIndex);
+        Assert.Equal(expectedCompClip, body.CompanionTrack.Index);
+        Assert.Equal(body.CompanionTrack.Clips![expectedCompClip].Start, body.CompanionTrack.Frame);
+
+        int rank = spawn.GroundSelector switch { 0 => -1, 1 => -2, _ => spawn.GroundSelector - 2 };
+        int placementGround = LevelGround.PlacementHeight(level.Map, spawn.X, spawn.Z, rank)!.Value;
+        Assert.Equal((spawn.X, placementGround + 0x200, spawn.Z), (body.X, body.Y, body.Z));
+        Assert.Equal((short)(hover ? 20 : 174), body.Footprint[1]);
+        Assert.Equal((short)(hover ? 115 : 319), body.BoundsHigh);
+        Assert.Equal((short)(hover ? 115 : 269), body.BoundsLow);
+        // gInitEntityBase.c:143 binds the instance with gIdentityMatrix (gBindModelInstanceWithMatrix.c
+        // :55-64) and nothing rotates entity + 0x2C before the reset (gInitPlayerUnit.c:172-250), so
+        // func_800518A8:129-130 stores the wall-test corners unrotated at the spawn position whatever
+        // the heading is.
+        Assert.Equal(new[] { 0x10000, 0, 0, 0, 0x10000, 0, 0, 0, 0x10000 }, body.Basis);
+        Assert.Equal(IdentityWallTestCorners(body, body.X, body.Y, body.Z), body.FootprintWorld);
+    }
+
+    /// <summary>
+    /// func_80010750 + func_80010234 for the identity rotation: the GTE rows are the 0x10000 diagonal
+    /// &gt;&gt; 4 with the y row negated, TR = position &gt;&gt; 4 with y negated, and each 32-bit result
+    /// is shifted left by 4 with y negated again (gGteLoadMatrix.c, gGteTransformVerticesWide.c).
+    /// </summary>
+    private static int[] IdentityWallTestCorners(MechBody body, int x, int y, int z)
+    {
+        var corners = new int[12];
+        for (int i = 0; i < 4; i++)
+        {
+            int vx = body.Footprint[i * 3], vy = body.Footprint[i * 3 + 1], vz = body.Footprint[i * 3 + 2];
+            corners[i * 3] = ((x >> 4) + vx) << 4;
+            corners[i * 3 + 1] = -((((-y) >> 4) - vy) << 4);
+            corners[i * 3 + 2] = ((z >> 4) + vz) << 4;
+        }
+        return corners;
     }
 
     // The normal movie-report write occurs after the selector and before the transition switch in
