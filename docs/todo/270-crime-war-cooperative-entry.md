@@ -43,21 +43,36 @@ throw is correct.
 Test-project build exited 0 (baseline had 27 warnings); Retail-required
 `FullyQualifiedName~MenuFlowTests` exited 0, 0 failed / 75 passed / 0 skipped;
 `FullyQualifiedName~CrimeWarEntryTests` exited 0, 0 / 6 / 0. Baseline combined
-filter was 0 / 78 / 0. The ordering mutation witness was recorded by the lead
-after this worker's attempt was blocked (no approval channel): commenting out
-`SetMenuByte(0x800A377D, 0);   // gAudioOptionsMenuMode` at
-`src/FutureCop.Game/PrecinctAssaultFrontEnd.cs:229` (inside the transition-4
-branch that resets the mode bytes), forced
+filter was 0 / 78 / 0. The mode-byte reset mutation witness was recorded by the
+lead after this worker's attempt was blocked (no approval channel): commenting
+out `SetMenuByte(0x800A377D, 0);   // gAudioOptionsMenuMode` at
+`src/FutureCop.Game/PrecinctAssaultFrontEnd.cs:229` (in `SelectCrimeWar2P`,
+before `DeferredTransition = 4` is set), forced
 `dotnet build tests/FutureCop.Assets.Tests/FutureCop.Assets.Tests.csproj -m:1
 --no-incremental` (exit 0), then `dotnet test` with `--no-build -m:1 --filter
 "FullyQualifiedName~MenuFlowTests"` went red, exit 1, 2 failed / 73 passed /
-0 skipped — both rows of
-`CooperativeLiveHandoffObservesTransitionResetsAndListOrdering` (unlockAll
-False and True). `git checkout -- src/FutureCop.Game/PrecinctAssaultFrontEnd.cs`
+0 skipped — the 'both mode bytes zero after transition 4' assertion fails in
+both rows of `CooperativeLiveHandoffObservesTransitionResetsAndListOrdering`
+(unlockAll False and True). `git checkout -- src/FutureCop.Game/PrecinctAssaultFrontEnd.cs`
 restored the file byte-identically (SHA-256 before and after:
 `729c264c42912aa65399ea2597fb21c18057b4f886a3173fc942cdc0d7519b6f`), the
 non-incremental rebuild exited 0 and the rerun exited 0, 0 failed / 75 passed /
 0 skipped.
+
+The ordering mutation witness was also measured by the lead: moving
+`CrimeWarProgress = 0;` to after `SetupCrimeWarMissionList();` in the same
+method (`src/FutureCop.Game/PrecinctAssaultFrontEnd.cs:231-232`), forced
+`dotnet build tests/FutureCop.Assets.Tests/FutureCop.Assets.Tests.csproj -m:1
+--no-incremental` (exit 0), then `dotnet test` with `--no-build -m:1 --filter
+"FullyQualifiedName~CooperativeLiveHandoff"` went red, exit 1, 1 failed /
+1 passed / 0 skipped — only the unlockAll=True row of
+`CooperativeLiveHandoffObservesTransitionResetsAndListOrdering` failed.
+`git checkout -- src/FutureCop.Game/PrecinctAssaultFrontEnd.cs` restored the
+file byte-identically (SHA-256 before and after:
+`729c264c42912aa65399ea2597fb21c18057b4f886a3173fc942cdc0d7519b6f`), the
+non-incremental rebuild exited 0 and the rerun exited 0, 0 failed / 2 passed /
+0 skipped. This settles the ordering item that Open previously listed as
+pending.
 No full suite, asset-free CI or playtest was run in this assignment.
 
 PARTIAL — re-verified at package base `7bcba6b137c1bcf2be8a763082ce01bca64359d2`, branch
@@ -392,17 +407,19 @@ Assault split-screen tests (`SplitScreenViewTests`, `SplitScreenFrameDriverTests
 ## Open
 
 At base `80d9741`, the start census and live transition/reset observations are
-settled as described in the latest Status. Independent mutation proof of the
-ordering witness is recorded in the latest Status (run and verified by the lead
-after the worker's attempt was blocked by the approval channel), and the
-following items remain open:
+settled as described in the latest Status. Independent mutation proof of both
+the mode-byte reset witness and the ordering witness is recorded in the latest
+Status (run and verified by the lead after the worker's attempt was blocked by
+the approval channel), and the following items remain open:
 
 - Ordering witness: no longer pending — recorded by the lead in the latest
-  Status block (mutation at `src/FutureCop.Game/PrecinctAssaultFrontEnd.cs:229`,
-  red exit 1 with 2 failed / 73 passed / 0 skipped on
-  `FullyQualifiedName~MenuFlowTests`, byte-identical restore, green rerun
-  exit 0 with 0 failed / 75 passed / 0 skipped); the worker's own attempt was
-  blocked by the child approval channel.
+  Status block (mutation moving `CrimeWarProgress = 0;` after
+  `SetupCrimeWarMissionList();` at
+  `src/FutureCop.Game/PrecinctAssaultFrontEnd.cs:231-232`, red exit 1 with
+  1 failed / 1 passed / 0 skipped on
+  `FullyQualifiedName~CooperativeLiveHandoff`, byte-identical restore, green
+  rerun exit 0 with 0 failed / 2 passed / 0 skipped); the mode-byte reset
+  witness is recorded there too.
 - The C's layout evidence remains `gRunScreenModule.c:80` and `gRunGameFrameLoop.c:130-134`;
   `gRunSessionFrame.c:236-313` has player-pointer guards for the sub-screens, not unconditional region
   passes. Its `+0x5C` reads are not limited to the previously listed pause and sound gates: `:198`
