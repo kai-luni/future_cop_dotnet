@@ -92,7 +92,7 @@ public sealed class TvMenuFocusTests
         device.Enqueue(EvdevCodes.EvSyn, EvdevCodes.SynReport, 0);
         now += 16;
         tv.Tick();
-        Assert.Equal(MenuScreen.Loadout, flow.Screen);
+        Assert.Equal(MenuScreen.Scene, flow.Screen);
     }
 
     [RetailGpuFact]
@@ -124,7 +124,7 @@ public sealed class TvMenuFocusTests
         Assert.Equal(MenuScreen.Results, game.Flow.Screen);
         game.Tick();
         game.SetCross(true);
-        Assert.Equal(MenuScreen.Loadout, game.Flow.Screen);
+        Assert.Equal(MenuScreen.Scene, game.Flow.Screen);
     }
 
     [RetailGpuFact]
@@ -182,7 +182,7 @@ public sealed class TvMenuFocusTests
         game.FocusChanged(true); // no tick between focus loss and regain
         Assert.DoesNotContain(confirm, suppressed); // release reached MenuFlow
         game.SetCross(true);
-        Assert.Equal(MenuScreen.Loadout, game.Flow.Screen);
+        Assert.Equal(MenuScreen.Scene, game.Flow.Screen);
     }
 
     private sealed class NativeGame : IDisposable
