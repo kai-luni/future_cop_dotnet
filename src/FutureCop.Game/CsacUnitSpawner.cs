@@ -1079,8 +1079,8 @@ public sealed class SpawnerUnitStats
 /// <see cref="GatePredicate"/> accepts unconditionally. The Precinct Assault unit purchase/price
 /// gate lives in the RPNS script pool instead (VM opcodes 25 and 52 decrementing
 /// <c>gGameSession[25/26]</c> from RPNS buy-zone scripts, as proven in
-/// <c>docs/precinct-assault-map-objects.md</c> in the C repository). Once the RPNS VM is ported,
-/// callers can plug a script-backed predicate into <see cref="GatePredicate"/>.
+/// <c>docs/precinct-assault-map-objects.md</c> in the C repository). The live mission binds
+/// <see cref="RunRegisteredScript"/> to execute the two inline scripts against its shared VM.
 /// </para>
 /// </remarks>
 public sealed class CsacUnitSpawner
@@ -1181,6 +1181,12 @@ public sealed class CsacUnitSpawner
     /// at 8006125C.c:76.
     /// </summary>
     public Action<CsacSpawnerSlot, SpawnedCsacUnit>? OnPostSpawnScript { get; set; }
+
+    /// <summary>Type-32 handler invoked at gSpawnTargetableEntityId, before the post-spawn step.</summary>
+    public Func<CsacSpawnerSlot, ResupplyActorEntity?>? SpawnResupply { get; set; }
+
+    /// <summary>Run the registered Csac bytecode gate and post-spawn script (gTrySpawnRegisteredUnit).</summary>
+    public Func<CsacSpawnerSlot, int, bool>? RunRegisteredScript { get; set; }
 
     /// <summary>
     /// Optional message handler factory attached to newly spawned <see cref="SpawnedCsacUnit"/>
@@ -1418,12 +1424,12 @@ public sealed class CsacUnitSpawner
             int burst1 = (slot.Flags >> 8) & 0xF;
             for (int i = 0; i < burst1; i++)
             {
-                if (TrySpawn(slot, spawnMode: 1) is not null) spawned++;
+                if (TrySpawnEntity(slot, spawnMode: 1) is not null) spawned++;
             }
             int burst0 = (slot.Flags >> 12) & 0xF;
             for (int i = 0; i < burst0; i++)
             {
-                if (TrySpawn(slot, spawnMode: 0) is not null) spawned++;
+                if (TrySpawnEntity(slot, spawnMode: 0) is not null) spawned++;
             }
 
             ushort flags = slot.Flags;
@@ -1435,7 +1441,7 @@ public sealed class CsacUnitSpawner
                 if (slot.Timer < 0)
                 {
                     slot.Timer = unchecked((short)(slot.Timer + slot.RespawnDelay));
-                    if (TrySpawn(slot, spawnMode: 1) is not null) spawned++;
+                    if (TrySpawnEntity(slot, spawnMode: 1) is not null) spawned++;
                 }
             }
         }
@@ -1448,10 +1454,15 @@ public sealed class CsacUnitSpawner
     /// <see cref="MapObjectRegistry"/> (when allocated) and <see cref="EntityWorld"/>, and invokes
     /// <see cref="OnPostSpawnScript"/>.
     /// </summary>
-    public SpawnedCsacUnit? TrySpawn(CsacSpawnerSlot slot, int spawnMode)
+    public SpawnedCsacUnit? TrySpawn(CsacSpawnerSlot slot, int spawnMode) =>
+        TrySpawnEntity(slot, spawnMode) as SpawnedCsacUnit;
+
+    /// <summary>Spawns the registered handler's entity, including type-32 resupply actors.</summary>
+    public LiveEntity? TrySpawnEntity(CsacSpawnerSlot slot, int spawnMode)
     {
         ArgumentNullException.ThrowIfNull(slot);
         if (!GatePredicate(slot, spawnMode)) return null;
+        if (RunRegisteredScript is { } runScript && !runScript(slot, 0)) return null;
 
         if (slot.RemainingCount > 0) slot.RemainingCount--;
         slot.TotalSpawned++;
@@ -1467,6 +1478,15 @@ public sealed class CsacUnitSpawner
                 Player0Stats.Increment(infoType);
             else if (Player1Team >= 0 && Player1Team == teamId)
                 Player1Stats.Increment(infoType);
+        }
+
+        if (slot.Record.Type == ResupplyActorEntity.EntityType)
+        {
+            // gTrySpawnRegisteredUnit.c:75 dispatches the registered handler directly. A pad is
+            // itself the targetable entity; creating a generic wrapper would spend a second id.
+            var pad = SpawnResupply?.Invoke(slot);
+            RunRegisteredScript?.Invoke(slot, 1);
+            return pad;
         }
 
         var pathNetwork = ResolvePathNetwork(slot.Record);
@@ -1589,6 +1609,7 @@ public sealed class CsacUnitSpawner
             }
         }
 
+        RunRegisteredScript?.Invoke(slot, 1);
         OnPostSpawnScript?.Invoke(slot, unit);
         return unit;
     }

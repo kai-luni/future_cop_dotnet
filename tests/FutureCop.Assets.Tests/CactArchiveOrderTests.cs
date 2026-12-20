@@ -104,6 +104,15 @@ public sealed class CactArchiveOrderTests
         foreach (var record in records)
         {
             if (record.Container != EntityContainer.Cact) continue;
+            // Type-32 takes one id at the same archive position (gLoadActorChunk.c:163,
+            // gSpawnQueuedEntity.c:57); account only for records the load script admitted.
+            if (record.Type == ResupplyActorEntity.EntityType)
+            {
+                var pad = units.OfType<ResupplyActorEntity>().SingleOrDefault(e =>
+                    e.Record.Container == EntityContainer.Cact && e.RecordId == record.Id);
+                if (pad is not null) Assert.Equal(next++, pad.RuntimeId);
+                continue;
+            }
             // Class-5 records take an ID in the archive walk; type 20 takes one more for its
             // kind-0x15 child (gSetupMountedTurretCarrier.c:76, gSpawnQueuedEntity.c:57-59).
             // A record its inline load script suppresses takes none.
@@ -185,8 +194,8 @@ public sealed class CactArchiveOrderTests
         // them with id 24; id 33 was the single-walk baseline and the 77 class-5 records (types
         // 5/26/28) the walk now spawns ahead of it take the ids between (todo 253).
         var prop = cact.OfType<CactLinkedPropEntity>().Single(e => e.RecordId == 27);
-        // Eleven preceding type-20 families add 22 to the prior 110.
-        Assert.Equal(132, prop.RuntimeId);
+        // Eleven preceding type-20 families add 22 to 110; eleven preceding pads add eleven more.
+        Assert.Equal(143, prop.RuntimeId);
         Assert.Same(prop, cact[31]);
     }
 
@@ -200,11 +209,11 @@ public sealed class CactArchiveOrderTests
         // the two-pass load gave it id 8. One class-5 record precedes both in the archive, so both
         // ids move by one (todo 253).
         var actor155 = cact.OfType<CactType11Entity>().Single(e => e.RecordId == 155);
-        // Two preceding type-20 families add four to the prior 9.
-        Assert.Equal(13, actor155.RuntimeId);
+        // Two preceding type-20 families add four to 9; one preceding pad adds one.
+        Assert.Equal(14, actor155.RuntimeId);
         Assert.Same(actor155, cact[6]);
         var prop235 = cact.OfType<CactLinkedPropEntity>().Single(e => e.RecordId == 235);
-        Assert.Equal(21, prop235.RuntimeId); // The same two carrier/child families add four.
+        Assert.Equal(22, prop235.RuntimeId); // The same two carrier families and preceding pad.
         Assert.Same(prop235, cact[14]);
     }
 
