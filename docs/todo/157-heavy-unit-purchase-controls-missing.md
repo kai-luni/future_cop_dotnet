@@ -336,12 +336,7 @@ then restored byte-identically (`sha256sum` unchanged) and re-run green.
   tests do not establish what was visible or usable during the reported playtest.
   Do not invent a prompt.
 - The older extent description in Implementation conflates C fields with scaled
-  world-space values; see the Status history correction (base b4207f1a). Overlap-boundary
-  parity was checked at base 80d9741 (Status block): the port's per-axis pad box
-  (bound 11072 per axis with the shipped CONFT pad 47 and player model 15) is wider
-  than the retail hit test's width/height sums (9920 horizontal / 9568 vertical, from
-  the raw 409 pad word plus the walker's width/height words scaled by 16), and
-  `gTestEntityOverlap` is not the operative test for type-14 pads at all — a
-  divergence exists. Its effect on the reported symptom is unestablishable without a
-  retail replay, and no fix was attempted; a fix would have to reproduce the retail
-  pair-test shape (`gTestEntityPairCollision.c:92-100`), not an invented box.
+  world-space values; see the Status history correction (base b4207f1a). The pad
+  overlap-boundary divergence (base 80d9741) now lives in todo 311
+  (`docs/todo/311-pad-pair-test-boundary-divergence.md`); its effect on the
+  reported symptom remains unestablishable without a retail replay.
