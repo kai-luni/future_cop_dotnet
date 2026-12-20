@@ -36,36 +36,46 @@ if (window == null) { Console.Error.WriteLine("Cannot open X11 display."); retur
 // The boot reads the same validated FE.MIS as the backdrop above; its disc root is one directory
 // above the archive's CW directory (BootMovieSequence.DiscFilesDirectory).
 string? discFiles = labels.UnavailablePath == null ? BootMovieSequence.DiscFilesDirectory(labels.ArchivePath) : null;
+// One movie audio transport for the whole session - the boot sequence and the front-end clips of
+// gUpdateAndDrawFrontEndMenu.c:376-382: SoundMixer voices 22/23 (0x400000 / 0x800000, mode-4 pitch
+// 0x800 = 22050 Hz) streamed to pw-play, pacing video frame deadlines off that audio clock. When
+// pw-play cannot start there is no retail pacing source: TryStart has already reported the error on
+// stderr, so the movies are skipped instead of being paced off the host stopwatch (todo 286, Kai
+// decision 2026-12-20).
+MovieAudio? movieAudio = null;
 if (discFiles != null && Directory.Exists(discFiles))
 {
-    // Stream movie audio through SoundMixer voices 22/23 (0x400000 / 0x800000, mode-4 pitch 0x800 = 22050 Hz)
-    // to pw-play and pace video frame deadlines off that audio clock. When pw-play cannot start there is
-    // no retail pacing source: TryStart has already reported the error on stderr, so the boot movie is
-    // skipped instead of being paced off the host stopwatch (todo 286, Kai decision 2026-12-20).
-    using var bootAudio = BootMovieAudio.TryStart();
-    if (bootAudio != null)
+    movieAudio = MovieAudio.TryStart();
+    if (movieAudio != null)
     {
+        // FrameTickMovieClock accounts each waited vblank in D_8009FA2C (gFrameCallback.c:60 adds 5
+        // per frame callback; the demux deadline spin of gMovieStreamDemux.c:185-187 waits one
+        // gVSyncWait(0) per pass), so gPlayMovieClip.c:59 corrects the idle deadline by the
+        // playback's elapsed frame ticks instead of a host stopwatch.
+        var movieClock = new FrameTickMovieClock(flow, movieAudio.Clock);
         Console.WriteLine("Boot movie: Escape, Enter, Space or X skips the running movie.");
         // A key press reports the watched Cross bit (gMovieStreamDemux.c:102-113), so the demux aborts
         // the running movie the way retail does; the next movie of the sequence starts fresh.
-        BootMovieSequence.Run(discFiles, new WindowMovieSink(window), bootAudio.Clock,
+        BootMovieSequence.Run(discFiles, new WindowMovieSink(window), movieClock,
             BootMovieSequence.SkipPadPoll(window.TakeSkipKeyPress));
+        // gUpdateAndDrawFrontEndMenu.c:376-382: the movie a deferred transition captured (cwrules.wve
+        // of gSelectCrimeWar2P, brf*.wve of a Crime War row) is played by gPlayMovieClip
+        // (func_80082DDC) with layout 1 before the transition switch, through the same transport, so
+        // the clip's audio chunks are mixed instead of only counted.
+        flow.FrontEndMovies = new FrontEndMoviePlayer(discFiles, new WindowMovieSink(window), movieClock)
+        { PollPad = BootMovieSequence.SkipPadPoll(window.TakeSkipKeyPress) };
     }
 }
-// gUpdateAndDrawFrontEndMenu.c:376-382: the movie a deferred transition captured (cwrules.wve of
-// gSelectCrimeWar2P, brf*.wve of a Crime War row) is played by gPlayMovieClip (func_80082DDC) with
-// layout 1 before the transition switch. Same window sink as the boot sequence; the audio transport
-// above is disposed with its block, so the clock is the host stopwatch and the demux only counts the
-// audio chunks.
-flow.FrontEndMovies = discFiles != null && Directory.Exists(discFiles)
-    ? new FrontEndMoviePlayer(discFiles, new WindowMovieSink(window), new StopwatchMovieClock())
-    { PollPad = BootMovieSequence.SkipPadPoll(window.TakeSkipKeyPress) }
-    : null;
 MenuAudio? audio = launch.AudioArchivePath != null ? MenuAudio.TryStart(launch.AudioArchivePath) : null;
 SoundMixer? frontEndMixer = audio?.Mixer;
 // The one-player hub's options row drives the three volume words and the preview voice of this
 // mixer (gHandleMusicPreviewMenu.c:95-152); gExitOptionsRestoreSound stops the preview on the way out.
 flow.FrontEndMixer = frontEndMixer;
+// gPlayMovieClip.c:45,57 brackets every front-end clip with func_80047690: the disable halts all
+// voices (gSoundHaltAllVoices(0)) - MenuFlow stops the front-end mixer itself - and this handler
+// stops the music stream; the enable restarts the stream (gStartVagmAudioStream(1)) without
+// reviving the halted effect voices.
+flow.AudioPlaybackEnabledChanged += enabled => audio?.SetPlaybackEnabled(enabled);
 LevelAudio? levelAudio = null;
 flow.SceneEntered += () => {
     audio?.Dispose(); audio = null;
@@ -148,9 +158,10 @@ while (true) {
 }
 frameLog?.Flush();
 levelAudio?.Dispose();
+movieAudio?.Dispose();
 audio?.Dispose();
 
-sealed class BootMovieAudio : IDisposable
+sealed class MovieAudio : IDisposable
 {
     private const int ChunkFrames = 441; // 20 ms at 22050 Hz (mode-4 pitch 0x800)
     private readonly Process process;
@@ -159,7 +170,7 @@ sealed class BootMovieAudio : IDisposable
     private readonly CancellationTokenSource cts = new();
     private readonly Task writer;
 
-    private BootMovieAudio(Process process, SoundMixer mixer)
+    private MovieAudio(Process process, SoundMixer mixer)
     {
         this.process = process;
         this.mixer = mixer;
@@ -169,7 +180,7 @@ sealed class BootMovieAudio : IDisposable
 
     public IMovieAudioClock Clock => clock;
 
-    public static BootMovieAudio? TryStart()
+    public static MovieAudio? TryStart()
     {
         try
         {
@@ -179,12 +190,12 @@ sealed class BootMovieAudio : IDisposable
                 start.ArgumentList.Add(arg);
             var proc = Process.Start(start) ?? throw new InvalidOperationException("Could not start pw-play.");
             if (!LinuxAudioPipe.TryLimit(proc.StandardInput.BaseStream))
-                Console.Error.WriteLine("Audio pipe size could not be limited; boot movie audio may be delayed.");
-            return new BootMovieAudio(proc, mixer);
+                Console.Error.WriteLine("Audio pipe size could not be limited; movie audio may be delayed.");
+            return new MovieAudio(proc, mixer);
         }
         catch (Exception ex) when (ex is IOException || ex is System.ComponentModel.Win32Exception || ex is InvalidOperationException)
         {
-            Console.Error.WriteLine($"Boot movie audio unavailable: {ex.Message}");
+            Console.Error.WriteLine($"Movie audio unavailable: {ex.Message}");
             return null;
         }
     }
@@ -238,6 +249,7 @@ sealed class MenuAudio : IDisposable
     private readonly SoundMixer? sfxMixer;
     private readonly CancellationTokenSource cts = new();
     private readonly Task writer;
+    private volatile bool _playbackEnabled = true;
 
     private MenuAudio(Process process, short[] musicSamples, SoundMixer? sfxMixer)
     {
@@ -287,6 +299,15 @@ sealed class MenuAudio : IDisposable
     /// <summary>One front-end frame's gUpdateSoundVoiceAssignments (func_800462D0) on the menu mixer.</summary>
     public void StepMenuVoices(int ticks) => sfxMixer?.StepTicks(ticks);
 
+    /// <summary>
+    /// gSetAudioPlaybackEnabled (func_80047690) around a front-end movie clip (gPlayMovieClip.c:45,57):
+    /// false halts the music stream with the voices (gSoundHaltAllVoices(0),
+    /// gSetAudioPlaybackEnabled.c:37), true restarts it (gStartVagmAudioStream(1), :35). The stream
+    /// resumes at its current position - the C evidence does not show a rewind - and the pipe keeps
+    /// receiving silence while halted, like the SPU outputs silence with its voices keyed off.
+    /// </summary>
+    public void SetPlaybackEnabled(bool enabled) => _playbackEnabled = enabled;
+
     private void WriteLoop()
     {
         var pcm = new short[ChunkFrames * 2];
@@ -296,7 +317,7 @@ sealed class MenuAudio : IDisposable
         {
             while (!cts.IsCancellationRequested && !process.HasExited)
             {
-                if (musicSamples.Length >= 2)
+                if (_playbackEnabled && musicSamples.Length >= 2)
                 {
                     int remaining = pcm.Length;
                     int dst = 0;
