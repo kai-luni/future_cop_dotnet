@@ -77,7 +77,7 @@ record.
   `LevelScene.SfxMixer` at `:220`; `UpdateSoundVoiceAssignments` at `:428-444` (null-mixer return
   `:430`), called once per frame at `:1845` (comment `:1844`; old `:1840` stale).
   `SoundMixer.StepTicks` at `src/FutureCop.Audio/SoundMixer.cs:1106` and `UpdateVoiceAssignments`
-  at `:1129` (unchanged). `tools/FcMainMenu/MenuFlow.cs` raises `LevelTicksAdvanced` at `:1267`
+  at `:1129` (unchanged). `tools/FcMainMenu/MenuFlow.cs` raises `LevelTicksAdvanced` at `:1272`
   with `steps * RetailClock.LocomotionTicks`; `AdvanceSplitFrame` / `AdvanceSoloFrame` at `:1230` /
   `:1237` (unchanged).
 - Tests, re-pinned in `tests/FutureCop.Assets.Tests/SoundVoicePoolTests.cs`:

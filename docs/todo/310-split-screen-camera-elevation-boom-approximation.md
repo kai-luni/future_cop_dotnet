@@ -28,13 +28,13 @@ shared `RenderPassBody`/`DrawnView` path, so solo passes draw from the same appr
   gComputeBoomDistance at `:513-519`), the eye `ComputeCameraEye(...)` at `:438-439`, the zoom
   along axis70 at `:441`, and stores `CameraPitch` at `:460` (`SetCameraRotation` `:455-462`) and
   `Eye` at `:451`.
-- What the port draws instead: `src/FutureCop.View/LevelScene.cs` `RenderPassBody` (`:4558`) calls
-  `camera.ResolvePreset()` at `:4566` and `DrawnView(resolved, chase)` at `:4567`. `DrawnView`
-  (`:4324-4342`) builds the view matrix with `ViewTransform.Turn(DrawnViewYawDegrees(resolved,
-  chase), resolved.Elevation, _mechCx, _mechCy, _mechCz, resolved.Distance)` at `:4326-4327` —
+- What the port draws instead: `src/FutureCop.View/LevelScene.cs` `RenderPassBody` (`:4526`) calls
+  `camera.ResolvePreset()` at `:4534` and `DrawnView(resolved, chase)` at `:4535`. `DrawnView`
+  (`:4292-4310`) builds the view matrix with `ViewTransform.Turn(DrawnViewYawDegrees(resolved,
+  chase), resolved.Elevation, _mechCx, _mechCy, _mechCz, resolved.Distance)` at `:4294-4295` —
   elevation and distance from the caller's camera, and `RenderPassBody` back-computes the eye from
-  that matrix at `:4576-4593`. Only the yaw comes from the record (`DrawnViewYawDegrees`
-  `:4310-4311`, `chase.CameraYaw`); `ChaseCameraState.CameraPitch` is read nowhere outside
+  that matrix at `:4544-4561`. Only the yaw comes from the record (`DrawnViewYawDegrees`
+  `:4278-4279`, `chase.CameraYaw`); `ChaseCameraState.CameraPitch` is read nowhere outside
   `ChaseCameraState.cs` and the record's `Eye` is not what the drawn view is built from.
 - `LevelCamera.ResolvePreset` (`src/FutureCop.View/LevelScene.cs:21-30`) applies static preset
   deltas on top of the orbit defaults (`LevelCamera` `:15`: Yaw 30.0, Elevation 35.0, Distance
