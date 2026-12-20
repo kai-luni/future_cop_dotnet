@@ -17,7 +17,7 @@ b16e270 and closed in package 1214. Its draw-path gaps:
   (`LevelSceneParticles.cs:231-307`); its unowned branch places each point with the pass view,
   while the flagged branch composes the owner block (`ScriptRender.Compose`, `ScriptRender.cs:74-84`).
   This corresponds to `func_80010820` + `func_8001006C` + `func_80010750` over the ported `gCamera`
-  record whose eye is `e = -A^T T/16` (`LevelScene.cs:4544-4560`). It is not a separate viewer
+  record whose eye is `e = -A^T T/16` (`LevelScene.cs:4552-4568`). It is not a separate viewer
   camera; no divergence was established.
 - No shipped weapon reaches a `flags1A & 0x100` record. The disc's only such record (M4A1, bank 1,
   column `0x61`) is named by no weapon half: the census of `## Implementation` item 3 covers all
@@ -65,14 +65,14 @@ cursor headroom, and no shipped effect load reaches the margin.
 - C camera two-step: `gDrawObjectPointTiles.c:108-121` (translation = position minus the `gCamera`
   eye at `+0x7C`/`+0x80`/`+0x84`), `:149-157` (`func_80010820(gCamera + 0x28)`,
   `func_8001006C(translation, 1)`, `func_80010750(matrix)`), `:210-215` (`rtps` per node).
-- Port: `LevelScene.Render` sorts the flat `_drawQueue` (`LevelScene.cs:5147`, `:5264-5283`, descending
+- Port: `LevelScene.Render` sorts the flat `_drawQueue` (`LevelScene.cs:5155`, `:5272-5291`, descending
   key, submission-order ties); `LevelSceneParticles.QueuePeriodicParticles` composes the owner block with
   the pass view (`LevelSceneParticles.cs:231-307`); `PeriodicParticleEmitter.OwnerBlock` / `UpdateOwnerBlock`
   keep the block current via `SpawnTableFactory.SpawnTypeAtOwner` and `LevelWeapons.SyncPeriodicEmitters`;
   `PointTileStyle` (`LevelSceneParticles.cs:121-127`) reproduces the `flags8D` choice;
   `DrawPointTile` (`LevelSceneParticles.cs:317-402`) applies an `0xE1` word before its tile and otherwise inherits
-  `_gpuAbr`, which only `Tri` (`LevelScene.cs:5349-5459`, a texture-page word) and that word write.
-  A flat face (`FlatFace`, `LevelScene.cs:6003-6047`) carries no texture-page word and leaves the
+  `_gpuAbr`, which only `Tri` (`LevelScene.cs:5357-5467`, a texture-page word) and that word write.
+  A flat face (`FlatFace`, `LevelScene.cs:6011-6055`) carries no texture-page word and leaves the
   mode alone, like retail's untextured `POLY_F3/F4` codes `0x20`/`0x28`
   (`gEmitFlatShadedPoly.c:38-45`), so the earlier reading that retail's flat packets "would set"
   the mode is wrong.
@@ -189,9 +189,9 @@ representation matches the consumer structure with one named collapse (two retai
 words into one synced value, identity-only basis) that no shipped emitter owner is proven to
 exercise. No divergence is proven, so no production change, no new test file and no new todo
 file were made; the narrowed residual stays in `## Open`. Citations re-pinned at this base:
-`SortDrawQueue` call `LevelScene.cs:5147`, method `:5264-5283` (was `:5174`, `:5291-5313`);
-`Tri` `:5349-5459` (was `:5376-5486`); `FlatFace` `:6003-6047` (was `:6030-6074`); camera eye
-`e = -A^T T/16` `:4544-4560` (was `:4572-4588`); emitter matrix init
+`SortDrawQueue` call `LevelScene.cs:5155`, method `:5272-5291` (was `:5174`, `:5291-5313`);
+`Tri` `:5357-5467` (was `:5376-5486`); `FlatFace` `:6011-6055` (was `:6030-6074`); camera eye
+`e = -A^T T/16` `:4552-4568` (was `:4572-4588`); emitter matrix init
 `PeriodicParticleEmitter.cs:505-509` within `InitSpawnMotionState` `:500-524`. Exact as cited:
 `ScriptRender.Compose` `src/FutureCop.Render/ScriptRender.cs:74-84`, `QueuePeriodicParticles`
 `LevelSceneParticles.cs:231-307` (flagged draw branch `:249-263`, unflagged placement
@@ -323,7 +323,7 @@ reversal moves no pixel either. Pinned by
 mechanism itself is already faithful and stays pinned by
 `BareFlags8D08TileBlendsWithTheModeOfThePrecedingPacket` through an installed `flags8D` 0x08/0x10
 alternation, because no shipped CONFT tile is a `0x62`. Flat faces need no texture-page word: retail's
-untextured codes carry none either (`gEmitFlatShadedPoly.c:38-45`, port `FlatFace`, `LevelScene.cs:6003-6047`),
+untextured codes carry none either (`gEmitFlatShadedPoly.c:38-45`, port `FlatFace`, `LevelScene.cs:6011-6055`),
 so leaving `_gpuAbr` alone is the faithful behaviour, not a gap. Labelled deviation: bucket grouping and
 in-bucket reversal are not ported. The sample rules out inherited blend for these tiles and a pixel change
 from reversal of their equal-key pair, but it does not compare the full bucketed packet stream or rule out

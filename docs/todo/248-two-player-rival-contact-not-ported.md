@@ -120,7 +120,7 @@ the base at commit time. All counts below were re-measured at this base with the
   comment at `:1703` (+5 lines), so every LevelScene citation after that line shifts +5.
   Re-read at this base: gate `:596` and field `:482` unchanged; rival and damage hooks
   `:3041-3044` -> `:3046-3049`; sharing hooks `:3078-3079,3128-3129` ->
-  `:3082-3083,3132-3133`; entity words `:3396-3399` -> `:3369-3372`; the `## Implementation`
+  `:3082-3083,3132-3133`; entity words `:3396-3399` -> `:3377-3380`; the `## Implementation`
   citations `:3152-3156` -> `:3156-3160` (`ApplyPlayerShake`) and `:3043-3044` -> `:3048-3049`
   (`PlayerHit`); `AttachWalker` `:3015` -> `:3020` and `EnableSecondPlayer` `:3103` -> `:3107`.
   The task-286 boot-movie change (`tools/FcMainMenu/Program.cs`, `f9d2151`) and the
