@@ -63,6 +63,168 @@ Earlier settlement notes, retained for context (base `1873c7a`):
   `gStepElevator.c:87` only declares the symbol. Indirect helper paths were not fully re-audited;
   this is direct-path inspection, not a fresh runtime test.
 
+## Status (2026-12-20, pkg/1222 second attempt — per-arm reachability verdicts)
+
+At base `e02c542e1e03df3beb3da61fcac4b8d6c6540c9f` (PS1 evidence
+`76bbd148d7ffcbe195079bd9cd1d5aed738f094f`): docs-only settlement of the arms the
+first attempt left open. No production code changed; no existing file edited; one new
+test file added (`tests/FutureCop.Assets.Tests/ClassFiveGuardFieldCensusTests.cs`).
+
+**Message numbering.** The decomp C doc comments in `gHandleType5Entity.c` and
+`gHandleType26Entity.c` number cases by label declaration order; dispatch actually goes
+through the asm jump tables (`jtbl_800113DC` `asm/us/main.s:1579-1596`, `jtbl_8001104C`
+`:1283-1299`). Every message id in this block uses the asm tables. Class-5 true map:
+1 size `0x15C`; 2 rail-mover init; 3 draw; 4 activation; 5 occupancy-nibble decrement +
+`gRemoveGroundKeyEntry`; 6 per-frame physics (anim advance, attack scheduler, fall
+motion); 7/8/10 base; 9 base countdown then the guard tail; 11 `gResolveRailMoverContact`
+then the guard tail; 12 `+0x11E` when arg2==6; 13 `gUpdateChaseApproachSpeed`; 14 base
+damage then the guard tail; 15 `+0x12A`; 16 `+0x159`/`1`. The `gStepIdleActorTurn` guard
+tail (`0x8003839C`) is reached only from msgs 9/11/14 (asm `0x80038364 j .L8003839C`;
+`0x80038394` jal then fallthrough); the C comment's "msg 6" is label-order numbering.
+
+**Arm A — guard-field aliases and stores (`gStepIdleActorTurn` guard).** Asm-verified
+alias map (source = tACT+8): `source+0x34` u16 → obj+0x118 low half and `source+0x46` u8
+→ obj+0x118 bits 24..31 (`gInitRailSegment` asm `0x80050EC0-0x80050EE0`, mover+0x3C with
+the mover block inline at obj+0xDC); `source+0x38` u16 → obj+0x102 (asm
+`0x800510D8`/`0x800510EC`, mover+0x26); `source+0x18` u16 → obj+0x1C initial
+(`gInitEntityBase.c:130`, the health word the guard reads signed); `source+0x04` →
+obj+0x16. Writers of obj+0x1C: spawn init; msg-4 activation (=1); msg-6 piece-end (=-1,
++0x15A=2, obj+0x118 untouched); `gUpdateFallMotion` landing (=-1 with
+obj+0x118|=0xC0000000 → idle state 3); `gResolveRailMoverContact` state-01 branch (same);
+`gStepIdleActorTurn` case 1 (=0); and `gApplyEntityBaseDamage` (health -= amount, reached
+through base handler cases 11/14, `gEntityBaseHandler.c:98-100`) — the class-5 msg-14 path
+calls the base handler and falls into the guard tail in the same dispatch. Writers of
+obj+0x102: rail init; `gUpdateFallMotion` decrement (falling state only); hover
+init/update (hover class only, `gInitHoverEnemy.c:217`, `gUpdateHoverEnemy.c:168-170`).
+Writers of obj+0x118: rail init (|= 0x40 when no next node); msg-4 (|= 0x40);
+`gStepIdleActorTurn` (|= 0x40000000, &= -6); fall motion and contact resolve
+(|= 0xC0000000). Senders: msg 6 broadcast every frame (asm `0x80027374`/`0x800277D4`
+`addiu $a0,$zero,6`; `gRunSoloSessionFrame.c:180`, `gRunSessionFrame.c:228`); msg 11 =
+real part-pair hit (`gTestEntityPairCollision.c:99-100`) and
+`gUpdateLinkedDamageSource.c:98`; msg 14 = `gDispatchQueuedEntityCommands.c:104`,
+`gApplySphereOverlapHit.c:87`, `gFireRayAttack.c:407`, `gHandleObjectEventMessages.c:111`;
+msg 9: greps `update(9,`, `update(0x9,`, `callback(9`, `callback(0x9` returned 0 hits — no
+producer found. Disc census (throwaway python3 replica of `MissionEntities.Parse`, run
+against `build/disc/files`, deleted before commit): 682 type-5/20/26/28 records; 52 carry
+`source+0x34 & 0x2000` (50 with signed `source+0x38 > 0`, 2 with zero); **0 of the 52
+start with negative obj+0x1C** (all positive); **0 start in a non-zero idle-turn state**
+(`source+0x46 >> 6 == 0` for all 52); **0 carry the obj+0x24 & 0x80 damage-immunity
+bit** (`gApplyEntityBaseDamage.c:87`). Verdict: **reachable as a code path** — a msg-14
+hit drives obj+0x1C negative through base damage and the same dispatch falls into the
+tail, where the guard passes for the 50 shipped candidates (flag + positive offset +
+damageable) and `gStepIdleActorTurn` acts in state 0 (12/16 random transition per call);
+alternative chain: msg-6 piece-end on activated type-5 entities (+0x1C=-1 without
+touching obj+0x118) followed by msg 11/14. **Not decidable from the C:** whether a
+shipped mission actually delivers such a hit (or the piece-end + msg-11/14 sequence) to a
+candidate entity — that needs a runtime witness. The msg-9 sub-arm has no found producer.
+
+**Arm B — type-28 mounted-child ordering.** Claim checked: retail spawns up to four
+kind-`0x15` children consuming sequential RuntimeIds while the port asserts one id per
+class-5 record. Evidence: `gInitType28Entity.c:60-77` runs a counted loop over slots
+0→3; the slot-i presence word is the aRSL pair (3+i) id word (aRSL chunk file offsets
++0x28/+0x30/+0x38/+0x40; `gLoadActorChunk.c:146-156` resolves each pair through
+`func_80019BF0` before spawn), and each present slot is a full `gSpawnQueuedEntity`
+(id = `++gEntityIdCounter` at `gSpawnQueuedEntity.c:57` before handler(2)); asm
+`main.s:48862-48912` confirms instruction-for-instruction. Result: parent id N, children
+N+1..N+k in slot order, active-list append order children-then-parent; 1+k RuntimeIds and
+k 0xF0 pool blocks per record. Child kind is fixed `0x15`
+(`gSpawnMountedPartChild.c:100`); per-slot source bytes: +0x48 s16 (speed seed), +0x4A s16
+(heading), +0x4C+i u8 (flag halfword; bit 0x4 gates the parent +0xA0 init and the
+child's AttackSlot copy), +0x50+i u8 (semantics unread in the audited C), attack config
+at +0x44+0x10i. Census: 36 type-28 records (6 Cact + 30 Csac) across 15 MIS files, all
+with ≥1 non-zero raw presence word (1-slot: 3, 2-slot: 4, 3-slot: 9, 4-slot: 20);
+`CW/LAX1.MIS` id 102 has 3 present slots (Cobj 21/22/23) → retail consumes 4 RuntimeIds
+vs the port's asserted 1 (`CactArchiveOrderTests.cs:111-117`). Verdict: **the retail
+multi-child order is decidable from the C (reachable)**, and the port's
+one-ID-per-record assumption is **contradicted** at C-semantics + raw-descriptor level.
+Remains: runtime resolution of each presence word (registry state at spawn time), Csac
+spawner fire counts/timing (`gUpdateRegisteredSpawners.c:49-78`), the `source+0x50+i`
+byte semantics, and the port-side loader/assertion revision — lead-owned.
+
+**Arm C — class-5 host / Cact type-20 carrier.** Claim checked: Cact type-20 ground
+registration blocked on carrier class-5 host/load order. Evidence: the retail chain is
+fully traced — type-20 handler `func_800395A8` case 2 → `gSetupMountedTurretCarrier`
+(`func_80039504`) → `gHandleType5Entity(2)` → `jtbl_800113DC[1]` →
+`gInitRailMoverEntity` → `gInitRailSegment` (mover init from the carrier's own
+source+0x34/+0x38) → tail `flags & 0x4000` → `gRegisterGroundObject`
+(`gInitRailMoverEntity.c:124-126`, asm `46711-46717`); the setup also spawns one
+kind-`0x15` child at +0x158, sets child+0x24 |= 0x10, registers it via
+`gQueueOrApplyMapOccupancy` and clears self+0xA0 (`gSetupMountedTurretCarrier.c:73-79`).
+Census: 10 records carry `source+0x34 & 0x4000` — 3 `CW/M1A1.MIS` Cact type-20 (ids 144,
+145, 147), 1 `CW/OV.MIS` Csac type-28 (455), 6 `CW/UN.MIS` Cact type-5 (200, 201, 203,
+204, 270, 271) — exactly the previously claimed set; 147 type-20 records exist in total
+(64 Cact + 83 Csac). Verdict: **reachable in retail; the shipped data decides it** (the
+three M1A1 carriers register as ground objects at spawn through the class-5 msg-2 path).
+The port deviation (`MountedTurretCarrier` placed via `PlaceMissionObjects` with no
+class-5 host) is real. Remains: port-side class-5 host for Cact type-20 plus the
+archive-order ID revision, and a runtime witness that M1A1 loads and registers —
+lead-owned.
+
+**Arm D — type-26 routes.** True message map from `jtbl_8001104C`: contact = msg 11,
+destruction = msg 4, per-frame update = msg 6, target-consider = msgs 9/14, chase = msg
+13. State fields init from source[0x48..0x4F] (`gSetupType26Entity.c:72-83`): +0x15F =
+source[0x48], +0x160 = source[0x4F], +0x163 = source[0x49]|1, +0x164..+0x167 =
+source[0x4A..0x4C,0x4E]. Census: 270 type-26 records, **all in CW** (94 Cact + 176 Csac;
+PA maps contain zero); initial modes {0:98, 1:156, 3:8, 4:4, 5:4} verified; +0x160 init
+{0:238, 1:16, 2:6, 3:10}; scheduler Key in 1..11 (all ≥ 0) and every record carries a
+Cnet resource; the destruction type nibble (obj+0x19 = max(source[0x1F],15) →
+`(15>>3)&0x1E`) is **0 for all 270**; 0/270 carry record flag 0x4000; health all
+positive. Verdicts: destruction route **reachable as a code path** (per-frame msg-4
+producer `gProcessDeferredEntityUpdates.c:54-60` on negative health; no shipped initial
+mode is 7) but its case-4/case-8 sub-arms are **unreachable from shipped data** (type
+nibble provably 0); target and contact routes **not decidable from the C** (producers
+exist — msg-11 pair hit, msg-14 senders — but collision-cell membership, partner guard
+values and the msg-14 candidate `*(data+0x08)` semantics are runtime; 0/270 carry the
+0x4000 grid-insert flag); the msg-6 later-state route (cmds 0/1/5/6 via
+`gDispatchType26Command`) is **reachable as a code path** (broadcast every frame); the
+queued opcode-0x5A route is **not decidable from the C** (no C literal enqueues 0x5A —
+the generic `gSendEntityCommand` is fed by script data, and 0x5A with arg=7 cannot
+produce the cmd-7 side effects because of the state gate
+`gDispatchType26Command.c:111`); the msg-9 sub-arm has no C producer.
+
+**Arm E — class-5 msg 11/13/5/6 sub-arms.** Msg 11 contact: producer
+`gTestEntityPairCollision.c:99-100` (real hit only; the pair loop needs combined
+obj+0x24 flags & 0x2200, the hit branch & 0x200, d<0 and `gTestPartPairHit`) plus
+`gUpdateLinkedDamageSource.c:98`; consumer msg 11 → activated-piece early guard →
+`gResolveRailMoverContact` (guards at `gResolveRailMoverContact.c:79-129`). Verdict:
+code path reachable; runtime co-occurrence not decidable. Msg 13 chase: obj+0x88
+(closest) is written on a nearby non-hit when the partner carries obj+0x24 & 0x2000
+(`gTestEntityPairCollision.c:103-104`); `gDispatchEntityMsg0D.c:47-53` dispatches msg 13
+to entities with id>0 && +0x88!=0, then clears +0x88 and sets +0x90=0x7F00; consumer
+`gUpdateChaseApproachSpeed` (`func_80037B28`) gates on +0x90≥0x4000, mover flags & 0x48,
+state>>30==1, a vertical band and heading dot products, and writes mover+0x32 speed with
+a +0x40=300 hold. Verdict: producer/consumer chain pinned in the C (this supersedes the
+port-side "zero literal matches" note); runtime delivery not decidable. Msg 5 occupancy:
+producer = retirement sweep `gSweepRetiredEntities.c:54`; consumer `0x80038650` reads
+index obj+0x120 (= mover+0x44, the next-node index initialized by `gInitRailSegment` via
+`gSelectNextPathNode` and updated by the mover integrator), bounds-checks it against the
+map count at `*(map+2)` with map = `*(obj+0xDC)`, decrements the low nibble of
+cell[index].unk08's low byte in the shared Cnet map data, then removes the ground key
+entry when obj+0x118 & 0x4000. Verdict: code path reachable; the nibble's positivity at
+retirement is runtime state in shared map data (the increment side was not fully audited
+— honest gap). Msg 6 animation speed: consumer `0x800384B0` uses scale = frame delta
+unless `(+0xCC)->+0x01 != 1`, in which case +0x84 * delta, then `gAdvanceAnimTrack`;
+piece-end when the halved result is 3 with +0x16==5 && +0x15A==1 (sets +0x1C=-1,
++0x15A=2). Verdict: the condition is pinned exactly; which scale applies is runtime
+state (+0xCC/+0x84) — not decidable from static records.
+
+**New census test and mutation witness.** `ClassFiveGuardFieldCensusTests.cs` (new file)
+asserts the Arm-A/C census numbers: 682 total records, 52 with `source+0x34 & 0x2000`,
+50 of those with signed `source+0x38 > 0`, 0 with negative initial obj+0x1C, 0 with
+non-zero idle-turn state, 0 damage-immune, and the exact 10-record `source+0x34 & 0x4000`
+ground set. Filtered runs only, retail env (`FC_REQUIRE_RETAIL=1`, disc
+`build/disc/files`, `SLUS_007.39`): project build exit 0 (27 warnings, 0 errors); filter
+`FullyQualifiedName~ClassFiveGuardFieldCensusTests` exit 0, Failed 0, Passed 1, Skipped 0;
+expected-set mutation (52→51) built exit 0, then the same filter exit 1, Failed 1,
+Passed 0, Skipped 0; restored byte-identically and rebuilt `--no-incremental` exit 0,
+filter green again exit 0, Passed 1, Failed 0, Skipped 0. SHA-256 of the test file:
+original/restored `fdc86c8c3dbc612c3ad09b1c5c5dfef3593e0f0bd31373ca4f628e080494f22e`,
+mutated `77559462beff3ba2f06ccb13a9706e238fd26872958149f34adf579b5d5c6059`.
+`ClassFiveRailGuardCensusTests` re-run filtered alongside: exit 0, Passed 1, Failed 0,
+Skipped 0. The mutation tests the static census assertion, not a gameplay regression.
+Full retail Assets/Gpu suites on the integrated head, asset-free CI and Kai/device
+playtest remain lead-owned and pending; historical mutations B–G were not rerun.
+
 ## Status (2026-12-20, pkg/1222 partial audit)
 
 At base `4a190bb1b1a9cc3c43110d746c24c04f0d130178`, PS1 evidence at
@@ -356,74 +518,49 @@ Trace boundaries for the next round:
 
 ## Open
 
-Remaining at `87727b4efbb3f2eccd36a5d46d38321bb657c2e1` (re-verified 2026-12-20; the port
-citations below were re-pinned at this head and are exact unless noted, but the runtime/message
-censuses and playtest they describe remain unproven):
+Remaining at `e02c542e1e03df3beb3da61fcac4b8d6c6540c9f` (second attempt, 2026-12-20; the
+per-arm claims, methods, evidence lines and verdicts are in the newest Status block above —
+this section now lists only what still remains):
 
-- **Deviation: type-28 mounted parts (`gInitType28Entity.c:60-75`, `gSpawnMountedPartChild.c:91-121`, `gHandleMountedPartMsg.c:66-139`, `gHandleType28Entity.c:60-144`, `gUpdateMountedTurret.c:174-366`) — blocked on archive-order IDs and multi-child class-5 host.**
-  `gInitType28Entity` spawns up to four kind-`0x15` children via `gSpawnMountedPartChild` ->
-  `gSpawnQueuedEntity` (`func_8004D444`), consuming sequential `RuntimeId` slots in `EntityWorld`.
-  Out-of-scope `tests/FutureCop.Assets.Tests/CactArchiveOrderTests.cs:111-117` asserts that every
-  `Cact` class-5 record consumes strictly one `RuntimeId` (`Assert.Equal(next++, classFive.RuntimeId)`),
-  including `LAX1.MIS` id `102` (pos `125`, type `28` with 3 present `aRSL` child `Cobj`s `21/22/23`).
-  `AssertFamilyIds` assumes one class-5 ID in this port; whether the correct retail child ordering
-  needs a revised assertion and broader host implementation remains unresolved. `MountedTurret`
-  (`src/FutureCop.Game/MountedTurretCarrier.cs:147`) is an
-  `IRegisteredMapObject` coupled strictly to `MountedTurretCarrier` (type `20`), not a `LiveEntity`
-  child, lacks type-28 handling (`MountedTurretCarrier.cs:227`), lacks `AttackSlot` cloning from
-  `gInitType28Entity.c:62-64` (`gInitActorFromSpawn.c:225-230`), `CactClassFiveEntity` lacks
-  `gTransformPartVertex` / `gFlagQuartileChange` / `+0x158..+0x164`, `LevelScene.Render` has no
-  kind-`0x15` child pass, and `SpawnedCsacUnit` (`CsacUnitSpawner.cs:119-122`) has no mounted
-  children for the 30 shipped Csac type-28 records.
-- **Deviation: Cact type-20 ground registration (`gHandleMountedTurretCarrierMessages.c:63-65` -> `gSetupMountedTurretCarrier.c:73` -> `gHandleType5Entity(2)` -> `gInitRailMoverEntity.c:124-126`) — blocked on carrier class-5 host/load order and archive-order IDs.**
-  3 shipped `CW/M1A1.MIS` Cact type-20 records (`144, 145, 147`, `Cobj 31`, `Cnet 10`) carry `0x4000`
-  at `tACT +0x34` (`+0x118`). At this base, `LevelScene.cs:920` places `MountedTurretCarrier` via
-  `ObjectRegistry.PlaceMissionObjects(records)` before `_csacSpawner.LoadPathNetworks` (`:956`) and
-  `EnableArmyAttackWorld` (`:1006`), without a source caller wiring `ConfigureCarrier` (`Class5Handler`,
-  `OnSpawnChild`, `RenderHandler` stay null); `MountedTurretCarrier` owns no `Model`,
-  `RailPathMover`, `Coord`, or `IGroundSurface`, and moving Cact type-20 into `EntityWorld` would
-  shift IDs ahead of subsequent `Cact` records in `CactArchiveOrderTests.AssertFamilyIds`. (Csac
-  type-20 registration remains covered in `CsacUnitSpawner.cs:1549-1555`.)
-- **Deviations: remaining class-5 & type-26 sub-arms — verdicts incomplete.** The following
-  are static producers or candidate records, not observed callbacks; a full writer/reader and
-  rebased-store audit and actual runtime witnesses remain required:
-  - **Class-5 message 11 contact:** `gTestEntityPairCollision.c:91-100` emits callbacks on a
-    real hit; `gHandleType5Entity.c:189-193` invokes `gResolveRailMoverContact`, whose partner,
-    flags and link guards are at `gResolveRailMoverContact.c:76-115`. Shipped contact and each
-    guarded branch remain unconfirmed.
-  - **Class-5 message 13 chase:** collision proximity can set `+0x88`
-    (`gTestEntityPairCollision.c:101-104`), and `gDispatchEntityMsg0D.c:47-53` dispatches to
-    marked entities. The search `HandleMessage\(13|HandleMessage\(0x0[Dd]` under port `src/`
-    returned zero literal matches; that search alone does not exclude aliases or other dispatch.
-    No shipped producer-to-consumer witness has been obtained.
-  - **Message 5 occupancy decrement:** `gHandleType5Entity.c:321-333` requires a live valid
-    path index and positive node nibble; retirement calls the handler, but record counts do not
-    establish that occupancy. **Message 6 animation speed:** `:254-264,282` chooses `dt` or
-    `speed * dt`; initial clips are candidates, not proof of the current track at tick time.
-  - **`gStepIdleActorTurn` guard:** `gHandleType5Entity.c:196-202` requires rail flag `0x2000`,
-    negative `+0x1C` and positive signed `+0x102`. The prior claim that only hover writes this
-    field was wrong. The exact `unk102|f102` search under PS1 `src/` finds the handler reader,
-    `gInitHoverEnemy.c:217`, `gUpdateHoverEnemy.c:168-170`, and
-    `gUpdateFallMotion.c:113`; additionally the rail subobject at `+0xDC` aliases its
-    `+0x26` to entity `+0x102` (`gInitRailMoverEntity.c:104`,
-    `gInitRailSegment.c:303-305`), with `gUpdatePathMoverMotion.c:53-59` another reader.
-    The 50 static descriptor candidates above disprove the claimed descriptor-level absence,
-    but do not establish simultaneous live guards. No negative/unreachable claim is warranted.
-  - **Type 26:** `gSetupType26Entity.c:72-79` copies initial state, but queued opcode `0x5A`
-    can write and dispatch later states (`gProcessType26StateCommands.c:51-60`), and
-    `gUpdateType26Actor.c:166-320` contains subsequent transitions. Initial-state counts do
-    not exclude states or sub-arms. Target, destruction and contact routes remain to be traced
-    through actual producers and recipient/tick state (`gHandleType26Entity.c:96-128`).
-    They have not been classified shipped-reachable or unreachable.
+- **Type-28 mounted parts — verdict settled, implementation remains.** The retail order is
+  decidable from the C: parent id N, kind-`0x15` children N+1..N+k in slot order 0→3 for
+  each present aRSL pair (3+i), active-list append children-then-parent; all 36 shipped
+  type-28 records have ≥1 present slot and `LAX1.MIS` id 102 takes 4 RuntimeIds, so the
+  port's one-ID assertion (`CactArchiveOrderTests.cs:111-117`) is contradicted at
+  C-semantics + raw-descriptor level. Still open: runtime resolution of each presence
+  word, Csac spawner fire counts/timing, the `source+0x50+i` byte semantics, and the
+  port-side loader/host/assertion revision (lead-owned). The port gaps listed in the
+  previous round (`MountedTurretCarrier.cs:147,227`, missing `AttackSlot` cloning,
+  `gTransformPartVertex`/`gFlagQuartileChange`, no kind-`0x15` child pass in
+  `LevelScene.Render`, no mounted children in `SpawnedCsacUnit`) are unchanged.
+- **Cact type-20 ground registration — verdict settled, implementation remains.** The
+  retail chain is fully traced (type-20 msg 2 → `gSetupMountedTurretCarrier` → class-5
+  msg 2 → rail init → `+0x118 & 0x4000` → `gRegisterGroundObject`) and the shipped data
+  decides it: the 3 `CW/M1A1.MIS` Cact type-20 records (144, 145, 147) register as ground
+  objects at spawn. Still open: the port-side class-5 host for Cact type-20 plus the
+  archive-order ID revision (lead-owned), and a runtime witness that M1A1 loads and
+  registers. The port placement facts (`LevelScene.cs:920,956,1006`, unwired
+  `ConfigureCarrier`) are unchanged.
+- **Class-5 & type-26 sub-arms — verdicts recorded in the Status block.** What remains is
+  runtime evidence, not static audit: a witness that a msg-14 hit (or the msg-6 piece-end
+  + msg-11/14 sequence) actually reaches a flag-`0x2000` candidate with positive `+0x102`;
+  msg-11 contact and msg-13 chase co-occurrence in shipped missions; the msg-5 occupancy
+  nibble state at retirement (its increment side was not fully audited); the msg-6 scale
+  state (`+0xCC`/`+0x84`); the type-26 target/contact routes and the opcode-`0x5A` queue
+  contents (script-data driven). Msg 9 has no found producer in either the class-5 or the
+  type-26 handler (grep hit count 0). The type-26 destruction case-4/case-8 sub-arms are
+  excluded by shipped data (type nibble 0 for all 270 records).
 - **Deviation: base damage for a type-12 record without `0x80` remains unported.** The passing
   census pins all 22 shipped type-12 records with the flag and none without; `PlacedProp.OnMessage`
   returns 0 for the damage messages (`MapObjectRegistry.cs:877-889`), and the prop is not an
   `EntityWorld` member. This supports the shipped-record early return, not parity for a flag-clear
   record or proof that a future source cannot produce one.
-- **Verification still open:** the lead owns the full retail Assets suite and, for the prior
-  rendering delivery, Gpu suite on the exact combined delivery SHA; asset-free CI is also pending.
-  Previously quoted mutations B–G, per-kind linked-prop mutations, full dispatch-chain settlements
-  for types 16/89/99, and a fresh draw-path mutation were not rerun here. Do not infer their current
-  result from mutation A. Test output is not an in-game visual observation.
+- **Verification still open:** this round ran filtered builds/tests only (exact commands,
+  exit codes and counts in the newest Status block); the lead owns the full retail Assets
+  suite and, for the prior rendering delivery, Gpu suite on the exact combined delivery
+  SHA; asset-free CI is also pending. Previously quoted mutations B–G, per-kind linked-prop
+  mutations, full dispatch-chain settlements for types 16/89/99, and a fresh draw-path
+  mutation were not rerun here. Do not infer their current result from this round's
+  census mutation. Test output is not an in-game visual observation.
 - **Kai's personal in-game playtest verification** remains open; no device/window playtest or
   device-only check was performed in this round.
