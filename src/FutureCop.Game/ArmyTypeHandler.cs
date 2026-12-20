@@ -19,6 +19,15 @@ public enum ArmyTypeHandlerKind
 
     /// <summary>Type 28 multi-turret tank: func_800398EC msg 2 -> func_800397AC (800397AC.c:31-38).</summary>
     MultiTurretTank,
+
+    /// <summary>
+    /// Kind-0x15 mounted-part child: func_80039298 msg 2 -> gInitActorFromSpawn (80038754.c),
+    /// whose +0xA0 slot is the copy of the carrier's slot gInitActorFromSpawn.c makes unless the
+    /// per-slot flag byte carries bit 0x4. The port initializes the same slot directly from the
+    /// descriptor the copy would carry (nothing writes the carrier's slot between its class-5 init
+    /// and the copy), so the child never shares the carrier's slot object.
+    /// </summary>
+    MountedPartChild,
 }
 
 /// <summary>
@@ -79,10 +88,10 @@ public sealed class ArmyTypeHandler
     /// Message 2 half: gInitAttackSchedulerSlot from the record's 16-byte descriptor
     /// (800378BC.c:103, 80032180.c:205, 80060668.c:77-107).
     /// </summary>
-    private void InitAttackSlot(EntityRecord record, AttackDefinitionTable? table)
+    private void InitAttackSlot(EntityRecord record, AttackDefinitionTable? table, int descriptorOffset = 0x24)
     {
         if (table is null) return;
-        AttackDescriptorConfig config = ReadDescriptor(record);
+        AttackDescriptorConfig config = ReadDescriptor(record, descriptorOffset);
         // The install always runs: func_80060668 clears the pointer only for a negative key
         // (asm 93829-93830) and otherwise looks the key up, so a key the mission never loaded
         // yields &D_800A2300[-1] - the zero-filled pre-table entry modelled as
@@ -115,13 +124,29 @@ public sealed class ArmyTypeHandler
     }
 
     /// <summary>
-    /// The 16-byte descriptor (struct Unk60668In, 80060668.c:15-25) at source + 0x24:
+    /// The kind-0x15 child's +0xA0 slot (gInitActorFromSpawn.c, the copy of the carrier's slot):
+    /// initialized directly from the 16-byte descriptor the copy would carry - the class-5
+    /// descriptor at tACT +0x24 for the type-20 child and the type-28 slot 0, or the per-slot
+    /// attack config at tACT +0x44+0x10i that gInitType28Entity re-installs into the carrier's
+    /// slot before spawning child i (800397AC.c:64-66). The caller applies the per-slot flag-byte
+    /// bit-0x4 gate (no copy, no slot) before calling this.
+    /// </summary>
+    internal static ArmyTypeHandler CreateMountedPartSlot(EntityRecord record, AttackDefinitionTable? table,
+        int descriptorOffset)
+    {
+        ArgumentNullException.ThrowIfNull(record);
+        var handler = new ArmyTypeHandler(ArmyTypeHandlerKind.MountedPartChild);
+        handler.InitAttackSlot(record, table, descriptorOffset);
+        return handler;
+    }
+
+    /// <summary>
+    /// The 16-byte descriptor (struct Unk60668In, 80060668.c:15-25) at source + <paramref name="o"/>:
     /// s16 key, u16 flags, u8 search, u8 class, u16 range, u16 angle, u16 angle, u16 field, s16 rate.
     /// </summary>
-    private static AttackDescriptorConfig ReadDescriptor(EntityRecord record)
+    private static AttackDescriptorConfig ReadDescriptor(EntityRecord record, int o = 0x24)
     {
         byte[] s = record.Source;
-        int o = 0x24;
         return new AttackDescriptorConfig
         {
             Key = o + 2 <= s.Length ? BinaryPrimitives.ReadInt16LittleEndian(s.AsSpan(o)) : unchecked((short)-1),
