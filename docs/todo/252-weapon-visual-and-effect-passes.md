@@ -1,5 +1,80 @@
 ## Status
 
+Settled at base `80d974194737fe251f2778e1af804f1bf99079d3` (`80d9741`, branch `task/1221-252`,
+2026-12-20): the armed-state reachability question (Open item 3) is answered, the stale
+`LevelWeapons.cs:652-654` comment is fixed comment-only (3 lines replaced by 3, no line shift), and
+Open item 6(a) is dropped as a duplicate of todo 278. Items 4-5, full-suite/GPU verification and
+Kai's in-game playtest remain open.
+
+**Armed-state reachability verdict (item 3) — settled: mode 3 is not reachable in a default shipped
+session; it is reachable only through the shipped cheat-password unlock, which the port does not
+model.** Every writer of the mode byte was grepped in the C and the port. C: the only interactive
+stepper is `gStepPlayersOptionPane` (func_8007A7A0, `gStepPlayersOptionPane.c:48-147`), which steps
+`D_8009F8F0[player]`; a down-step wraps to 3 only when `D_8009F3C1` is non-zero, else to 2
+(`:65-71`), and an up-step wraps to 0 at 4 (flag set) or at 3 (flag clear) (`:92-101`) — confirmed
+against the retail asm (`asm/us/main.s`, func_8007A7A0: `lbu $v0, 0x1AD($gp)` reads `D_8009F3C1`,
+wrap constants 3/2 and 4/3). `D_8009F3C1` ships 0: the initialized word at vaddr `8009F3C0` of
+`SLUS_007.39` (file offset `0x8FBC0`) is `0x00000000`, so the pane holds only 0-2 and mode 3 is
+unreachable through the default menu flow. The confirm callback `gHandlePlayerJoinSelection`
+(func_8007A5F0, `:71-73`, `:90`) copies `D_8009F8F0/F4` into session `+0x08/+0x98` and
+`gInitMissionSelectState` (func_8007B004, `:59`, `:70`) copies them back; the session block
+`D_8009FA94` and `D_8009F8F0` lie past the data-segment end `8009F800` (bss, boot 0). The only
+writers that can raise the mode to 3 are the shipped cheat-password path —
+`gApplyPasswordUnlocks` (func_8007EA78, `:231-233`) sets `D_8009F3C1 = f4` from a valid
+10-character password (confirmed caller func_8007F1F8, the password commit handler), re-opening the
+pane wrap to 3 — and a loaded profile record, whose saved `+0x08` byte func_80080984 writes back
+into the session (documented in `gHandleProfileSlotWidget.c`); such a record can only have been
+saved from a session already holding 3 (`gSaveSelectedProfileToCard` writes the live session `+0x08`
+into the record). Menu path once the password flag is set: main menu → password entry → valid code
+with flag f4 → player-setup option pane stepped to value 3 → confirm → any mission starts with
+session `+0x08 = 3`, and `gResetPlayerWeaponLoadout.c:96-98` then sets both ammunition halves to
+9999. Port: `PrecinctAssaultFrontEnd` has no option-pane stepper and no password decoder (grep:
+`PlayerSelection` is only copied from/to `Session.PlayerOption` at
+`PrecinctAssaultFrontEnd.cs:248,:269-270,:277`; tests inject it at
+`PrecinctAssaultParityTests.cs:182-183`), so no ported path produces mode 3 and no production-path
+test can be added until those front-end units are ported;
+`ArmedLobeSpriteDrawsFromTheFieldToTheContact` (`DomeFieldContactTests.cs:318`) keeps its injected
+`Reserve[0] = 9999` and is not a shipped-session proof.
+
+**Stale comment fixed (comment-only).** `src/FutureCop.View/LevelWeapons.cs:652-654` now states that
+the 1000-damage branch is gated on bit 2 (mask 0x4) of the block's flags word —
+`gWeaponEffectUpdate.c:82-88` (`e->flags |= 4` / `e->obj->flags &= ~4`), consumed at
+`gUpdateDomeFieldEffect.c:342,:353-354,:370` — and that the port models it as
+`DomeEffectBlock.Armed` (`DomeEffectPool.cs:40`), set at `LevelWeapons.cs:581` and read at
+`:741-766` and `:850`. The old text ("bit 4 ... which the port does not model") contradicted all of
+this; the mesh `+0x18` bit 2 / dot-test gate (`:327-331`) stays documented at `:563-566` and `:850`.
+
+**Comment-only gates** (run 2026-12-20, exact output):
+- `python3 ~/.hermes/skills/productivity/future-cop/scripts/check_comment_only.py /home/kai-luni/git/fc-1221-252 80d974194737fe251f2778e1af804f1bf99079d3 src/`
+  → `OK   comment-only  src/FutureCop.View/LevelWeapons.cs`, `files=1 code_changed=0`, exit 0.
+- `python3 ~/.hermes/skills/productivity/future-cop/scripts/verify_matching_subset.py /home/kai-luni/git/future-cop-lapd-ps1 /home/kai-luni/.hermes/cache/scratch/pkg1221/gates-252 func_8005D8F4 func_8005D690`
+  (the two C units the fixed comment cites) → `PASS func_8005D8F4: 1788 bytes, 4 bytes zero padding`,
+  `PASS func_8005D690: 612 bytes, 12 bytes zero padding`, `verified 2/2 units, failures=0`, exit 0.
+
+Retail required (`FC_REQUIRE_RETAIL=1`, `FC_RETAIL_DISC=$PWD/build/disc/files`,
+`FUTURECOP_SLUS=$PWD/build/disc/files/SLUS_007.39`): the Assets project build exited 0 (27 warnings,
+0 errors). Each class was run separately with
+`dotnet test tests/FutureCop.Assets.Tests/FutureCop.Assets.Tests.csproj --no-build -m:1 --filter "FullyQualifiedName~<Class>"`:
+- `Kind15ProximityTests`: exit 0, Failed 0, Passed 5, Skipped 0.
+- `Kind15SpinAndOccupancyTests`: exit 0, Failed 0, Passed 2, Skipped 0.
+- `CellEventConsumptionTests`: exit 0, Failed 0, Passed 9, Skipped 0.
+- `DomeFieldContactTests`: exit 0, Failed 0, Passed 10, Skipped 0.
+- `MuzzleEffectGeometryTests`: exit 0, Failed 0, Passed 8, Skipped 0.
+
+Witness mutation (the delivered diff is comment-only, proven by the gate above; the witness targets
+the armed-path gate this verdict concerns): `LevelWeapons.cs:581`
+`block.Armed = block.Slot < WeaponSlots.Count && Slots.Reserve[block.Slot] > 0` → `block.Armed = false;`,
+rebuilt with `dotnet build tests/FutureCop.Assets.Tests/FutureCop.Assets.Tests.csproj --no-incremental -m:1`
+(exit 0), and `DomeFieldContactTests` ran red: exit 1, Failed 3, Passed 7, Skipped 0
+(`ArmedLobeSpriteDrawsFromTheFieldToTheContact`, `ArmedLobeFacingTestMeasuresTheOriginNotTheCollisionCentre`,
+`ArmedLobeSpriteFiresForACandidateTheNarrowPhaseRejects`). Restored by reverse edit (not
+`git checkout`, which would have dropped the uncommitted comment fix); SHA-256 before/after both
+`14c313c18d9bac4ebeb9bd944512d4e1937e3810cb79bc32e91b6929a95973f6`; the `--no-incremental` rebuild
+exited 0 and all five filtered classes reran green with the counts above. The full Assets and GPU
+suites were not run at this base; the orchestrator owns integrated-head full-suite verification.
+
+### Previous status (historical, `7bcba6b`)
+
 Re-verified on branch `task/1219-252` at base `7bcba6b137c1bcf2be8a763082ce01bca64359d2`.
 This is a docs-only re-verification: items 4-5, item 6(a) (cone branch, todo 278), the
 shipped-data armed-dome reachability qualification below, full-suite/GPU verification and in-game
@@ -99,7 +174,7 @@ Todo 97 settled the dispatch, ammo and sound of all five shipped player weapons 
 kind-15 proximity, dome contact and cell-event store families. Several downstream passes were
 recorded as "not ported" and would be lost by the deletion of 97; they are carried here. Items 1-3
 are implemented (item 3 including the armed-lobe sprite and its block-flag model, with shipped-mode
-reachability still open; see `## Open`), and 4-6 are recorded with the C lines and the shipped-data
+reachability settled at `80d9741`; see `## Status`), and 4-6 are recorded with the C lines and the shipped-data
 condition that decides whether a record ever reaches them.
 
 1. **Kind-15 spin rotation matrix (visual)** — implemented: `gStepProjectileMotion.c:215-218` now
@@ -116,8 +191,9 @@ condition that decides whether a record ever reaches them.
    `BeamGeometry.ArmedLobeBeam`, gated on the block's armed flag that
    `gWeaponEffectUpdate.c:82-88` mirrors from the slot's `+0x8A` reserve word. That word is the
    record's second ammunition half and is zero in every kind-13 record in the five PA missions.
-   This leaves the sprite path dormant for the default difficulty, but mode 3 scales even a zero
-   reserve to 9999; shipped-session reachability at that mode remains open (see `## Open`). The same
+   This leaves the sprite path dormant for the default difficulty; mode 3 scales even a zero
+   reserve to 9999, and shipped-session reachability at that mode is settled at `80d9741` (see
+   `## Status`). The same
    flag also selects the fixed 1000 damage of `:353-354`,
    the `-0x50` radius kick of `:342-346` and the cleared bit 2 of the dome mesh.
 4. **Action-0x11 attach sweep family** — still latent: no shipped action-0x11 column installs the
@@ -517,34 +593,20 @@ Branch `task/1220-252` (base `9e6e3fd`), closing item 6(b) (node width) and item
 
 ## Open
 
-- **Armed-state reachability (item 3).** The sprite, 1000 damage word, `-0x50` kick and cleared mesh
-  bit are ported. The census `NoShippedKind13RecordOpensTheArmedLobeSpriteGate` at
-  `tests/FutureCop.Assets.Tests/DomeFieldContactTests.cs:508` checks `AmmoB == 0` across the five PA
-  missions, and the default-mode test at `:278` demonstrates the spent branch. This census does not
-  cover every mode or prove every shipped mission. `WeaponSlots.Reset` at
-  `src/FutureCop.Game/WeaponSlots.cs:84-107,:119-124` sets even zero reserve to 9999 in mode 3, as does
-  `gResetPlayerWeaponLoadout.c:85-101`; the mode 3 option flows through
-  `src/FutureCop.View/LevelScene.cs:578-594` to the reserve gate at
-  `src/FutureCop.View/LevelWeapons.cs:578-581`. Establish whether an actual shipped interactive session
-  can select this mode and reach the armed path. `ArmedLobeSpriteDrawsFromTheFieldToTheContact`
-  (`tests/FutureCop.Assets.Tests/DomeFieldContactTests.cs:318`) uses injected `Slots.Reserve[0] = 9999`;
-  it is not a shipped-session test. The earlier unconditional latent claim is superseded.
-- **Action-0x0F ground-marker cone branch (item 6(a), todo 278).** `DomeMuzzleEffect.Advance`
-  (`src/FutureCop.View/BeamGeometry.cs:828`) carries the sub-block gate `+0x2E` and all three
-  `func_8006D520` calls (`gTickEffectNodes.c:116`, `:144`, `:146`), `SpawnTableFactory.BuildNodeWidth`
-  ports `gBuildNodePlacement.c:254-262`, `D_8009FA50` (`PeriodicParticlePoolState.FrameCounter`,
-  `src/FutureCop.Game/PeriodicParticleEmitter.cs:65`) increments at round start
-  (`gRunGameFrameLoop.c:51, :128`), `DrawGroundMarker` (`src/FutureCop.View/LevelSceneEnemyVisuals.cs:257`)
-  ports the flat branch of `gDrawGroundMarker.c:108-137`, and the player's own kind-0x5C spawn enters
-  the same node list (`LevelWeapons.OnCellEventNode` -> `LevelSceneEnemyVisuals.AddCellEventNode` at
-  `src/FutureCop.View/LevelScene.cs:568` / `src/FutureCop.View/LevelSceneEnemyVisuals.cs:228`),
-  drawing the dome patch mesh of `gHandleDomeMeshEffect.c:74-80`. What stays open: (a) the **cone
-  branch** `gDrawGroundMarker.c:95-107` (tracked under todo 278) is unported — recorded in
-  `## Evidence` as 28 of 590 shipped kind-0x5C records setting `+0x52` bit `0x400`, e.g. row-1 `0x6B`
-  (`+0x2E = 50`), and the branch
-  needs the node's placement basis (the third row at `base+0x18`) built from `rot_b` of `+0x3C`/`+0x3E`
-  (`gBuildNodePlacement.c:283-302`), which the port's node does not keep. No shipped player-weapon
-  column reaches that branch. Items 6(b) (node width) and 6(c) (`D_8009FA50` phase) are closed.
+- **Armed-state reachability (item 3) — settled at `80d9741` (full grep record in `## Status`).**
+  Mode 3 is not reachable in a default shipped interactive session: the only interactive writer of
+  the mode byte, `gStepPlayersOptionPane` (func_8007A7A0), wraps at 2 because `D_8009F3C1` ships 0
+  (retail `SLUS_007.39` word at vaddr `8009F3C0` = `0x00000000`), so the option pane holds only 0-2.
+  Mode 3 is reachable only after the shipped cheat-password unlock sets `D_8009F3C1`
+  (`gApplyPasswordUnlocks`, func_8007EA78 `:231-233`) — menu path: password entry → valid code →
+  player-setup option pane to value 3 → confirm (`gHandlePlayerJoinSelection` `:71-73` copies it into
+  session `+0x08`) → any mission — or from a profile record saved out of such a session. The port
+  models neither the pane stepper nor the password decoder, so no production-path test can be added
+  until those front-end units are ported; `ArmedLobeSpriteDrawsFromTheFieldToTheContact`
+  (`tests/FutureCop.Assets.Tests/DomeFieldContactTests.cs:318`) keeps its injected
+  `Slots.Reserve[0] = 9999` and is not a shipped-session proof.
+- **Action-0x0F ground-marker cone branch (item 6(a)).** Same scope as todo 278 — tracked there; no
+  copy of the detail is kept in this file.
 - **Action-0x11 sweep (item 4) and action-0x0F message 9 (item 5).** Unported and recorded only;
   port `gHandleBeamSweepEffect` / `gSweepBeamSegments` when a bank installs a kind-0x57 record for
   an action-0x11 column, and the message-9 arm only if a spawn class that forwards message 9

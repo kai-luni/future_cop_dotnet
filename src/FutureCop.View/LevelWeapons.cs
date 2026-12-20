@@ -649,9 +649,9 @@ public sealed class LevelWeapons
     /// velocity to -0x10 (:345) and sends message 0xE - kind byte 8, the owner's +0x14 as source,
     /// the damage word as the payload - to the candidate (:350-368). The damage is the block's
     /// +0x50 base word for every kind but 2, 7 and 0xF, which take a 1-in-8 random 0x12C draw
-    /// instead (:352-365): the C's 1000-damage branch there is gated on bit 4 of the block's flags,
-    /// which the port does not model - and that same split is what leaves `+0x18` bit 4 of the mesh
-    /// set, the gate of the dot test (gWeaponEffectUpdate.c:82-88).
+    /// instead (:352-365): the C's 1000-damage branch there is gated on bit 2 (mask 0x4) of the block's
+    /// flags word, which gWeaponEffectUpdate.c:82-88 mirrors from the slot's +0x8A reserve word; the port
+    /// models it as `DomeEffectBlock.Armed` (DomeEffectPool.cs:40), set at :581, read at :741-766, :850.
     /// </para>
     /// <para>
     /// Matrix copy, :209-237: the owner's 3x4 block lands at <c>+0x18..+0x44</c> and its only
