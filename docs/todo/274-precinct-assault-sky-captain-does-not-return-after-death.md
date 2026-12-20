@@ -1,3 +1,41 @@
+## Status (2026-12-20)
+
+Docs-only re-verification at base `87727b4efbb3f2eccd36a5d46d38321bb657c2e1` on
+`task/1220-274`; no new fix or playtest. The earlier scratch trace and broad C comparison remain
+historical, not independently repeated here.
+
+- With `FC_REQUIRE_RETAIL=1`, `FC_RETAIL_DISC=$PWD/build/disc/files` and
+  `FUTURECOP_SLUS=$PWD/build/disc/files/SLUS_007.39`, the Assets test project build exited 0
+  (27 warnings, 0 errors). Each class was run separately using `dotnet test
+  tests/FutureCop.Assets.Tests/FutureCop.Assets.Tests.csproj --no-build -m:1 --filter
+  "FullyQualifiedName~<class>"`; counts are failed / passed / skipped:
+  `SkyCaptainRearmSceneTests` exit 0, 0 / 2 / 0; `UnitHitAndDeathAnimationTests` exit 0,
+  0 / 3 / 0; `SkyCaptainDroneTests` exit 0, 0 / 29 / 0; `SkyCaptainSpawnCensusTests` exit 0,
+  0 / 3 / 0. The census drives five archives over rounds 0..9 and the 2P load gate, not playable
+  round progression.
+- Witness: removed `RearmDrone()` from `LevelSceneSkyCaptain.cs:725-731`; a forced
+  `--no-incremental -m:1` build exited 0 and the `SkyCaptainRearmSceneTests` filter exited 1,
+  2 / 0 / 0. `LethalHit_RetailCountdown_RearmsAtHome_AndTheDroneFliesAgain` failed with the body
+  still in state 5; `CountdownRearm_ParksAttackTarget_AndRefreshesStrategicPosition` failed with
+  health -1 instead of 750. `git checkout --` restored the source; SHA-256 before and after:
+  `52ea6e762a6823731390a8a931d065a7edba4424aa0f7e613946e0ba1cc02d0c` /
+  `52ea6e762a6823731390a8a931d065a7edba4424aa0f7e613946e0ba1cc02d0c`.
+  A second forced build exited 0, and the same filter exited 0, 0 / 2 / 0.
+- Re-pinned production path: `LevelSceneSkyCaptain.cs:622-663` (health sync :627 and :634,
+  deferred delivery :640-644), dispatch :671-707 (dead case :680-683), countdown :725-731,
+  rearm bridge :740-749, `StrategicDrone.cs:185-210`, `HoverEnemyTick.cs:158-199`, and visibility
+  `LevelSceneSkyCaptain.cs:227`. Selection is `LevelSceneSkyCaptain.cs:279-308` (selector :292-294);
+  session setup `LevelScene.cs:960-967` (`RpnsScriptVm.cs:246-255` creates the zeroed session bank),
+  load hook `LevelScene.cs:988-997`, non-retail fallback :1000-1004,
+  and load-script gate `PurchasePadSystem.cs:621-631`. Test methods are
+  `SkyCaptainRearmSceneTests.cs:17-68,79-134`, `UnitHitAndDeathAnimationTests.cs:149-248`, and
+  `SkyCaptainSpawnCensusTests.cs:97-121,128-137,145-167`.
+  Spot checks: `gHandleStrategicDroneMessage.c:148-161`, `gRearmDroneWander.c:120-162`, and
+  `gCreateModuleAssetFromHeader.c:77-83` match the cited C arms.
+- Kai's specific report, actual playtest, later-round progression/scaling, the HK kill-and-rearm
+  path and the full retail and asset-free delivery gates remain open; see `## Open`. No unfiltered
+  suite was run in this re-verification.
+
 ## Status (2026-12-18)
 
 Re-verified at base `57aec567601781c6632155bc98def38c4e918e5c`; this is a docs-only
@@ -71,8 +109,8 @@ that path, so the report points at the delivery or the timer running dry.
 ## Evidence
 
 - Report above. Which weapon/model killed the drone, how long Kai waited for its return and where he
-  was standing are not recorded; the flight recorder below shows what the port does in every one of
-  those cases.
+  was standing are not recorded; the historical flight trace below does not reproduce those unknown
+  conditions and did not measure HK.
 - C chain: the drone body is a HoverEnemy of type 0x25 (`gInitStrategicDrone.c`); message 4 of a
   live body reaches `gHandleTumblingFlyer` (80032F3C.c:74-99), a dead body (`+0xFA == 5`) is counted
   by `func_800357C0` case 4 (`gHandleStrategicDroneMessage.c:148-161`): `+0x100 -= gFrameDelta`,
@@ -82,15 +120,15 @@ that path, so the report points at the delivery or the timer running dry.
   `D_8009FA94->unkE0 = 9`. The per-frame message 4 driver is `gProcessDeferredEntityUpdates`
   (`gProcessDeferredEntityUpdates.c:54-63`) for every active table entry with runtime id > 0 and
   health < 0.
-- Port: `SkyCaptainSystem.AdvanceCore` (`LevelSceneSkyCaptain.cs:608-632`) pulls `Target.Health`
+- Port: `SkyCaptainSystem.AdvanceCore` (`LevelSceneSkyCaptain.cs:622-663`) pulls `Target.Health`
   into the body, ticks the drone only while `FA != 5`, writes the tick result back to
-  `Target.Health` (`:620`) and then calls `world.ProcessDeferredUpdate(deferred)` (`:626-630`) -
+  `Target.Health` (`:634`) and then calls `world.ProcessDeferredUpdate(deferred)` (`:640-644`) -
   the dead body's message 4 only arrives through that deferred call because the drone is not in
   `EntityWorld.Units`. `HandleDroneMessage` case 4 when `body.FA == 5` calls
-  `StepDeadDrone(Drone!, _frameDelta)` (`:666-669`, `:711-718`), which subtracts `_frameDelta` from
-  `Body.F100` and calls `RearmDrone` (`:726-735`) -> `StrategicDroneHandler.RearmDroneWander`
-  (`StrategicDrone.cs:181-194`). `FA = 5` is set in `HoverEnemyTick.cs:184`; `Visible` is
-  `FA != 5` (`LevelSceneSkyCaptain.cs:227`).
+  `StepDeadDrone(Drone!, _frameDelta)` (`:680-683`), which subtracts `_frameDelta` from
+  `Body.F100` and calls `RearmDrone` (`:725-731`, bridge `:740-749`) ->
+  `StrategicDroneHandler.RearmDroneWander` (`StrategicDrone.cs:185-210`). `FA = 5` is set in
+  `HoverEnemyTick.cs:184`; `Visible` is `FA != 5` (`LevelSceneSkyCaptain.cs:227`).
 
 ## Implementation
 
@@ -202,10 +240,10 @@ exactly one of them ever becomes an entity. Nothing was changed in the port.
 - **2P builds none of them**: `GameSession[3] == 1` is the first term of all 18 scripts, so a 2P
   Precinct Assault match has no Sky Captain record at all.
 - **The port matches retail round 0.** LevelScene seeds `GameSession[3] = 1` and leaves `+0x4C` at 0
-  (LevelScene.cs:953), the production walk builds one record per map (287 / 64 / 164 / 98 / 164),
-  and `SkyCaptainSystem.PrepareFromRecords` (LevelSceneSkyCaptain.cs:279-294) picks the first
+  (LevelScene.cs:960-967), the production walk builds one record per map (287 / 64 / 164 / 98 / 164),
+  and `SkyCaptainSystem.PrepareFromRecords` (LevelSceneSkyCaptain.cs:279-308, selector :292-294) picks the first
   type-0x25 Cact record, which is that same round-0 record in all five archives; the scene's
-  `loadActor` hook (LevelScene.cs:974-984) completes the spawn at exactly that request's archive
+  `loadActor` hook (LevelScene.cs:988-997) completes the spawn at exactly that request's archive
   position, so the Captain is placed by the load walk and not by the fallback.
 
 Regressions: `tests/FutureCop.Assets.Tests/SkyCaptainSpawnCensusTests.cs`, three `[RetailFact]`s, all
@@ -238,7 +276,7 @@ uses and through a real `LevelScene`:
    divergence; nothing to fix.
 3. Add a production-path regression that kills the drone through the real damage path and drives it
    back to visible with the tick running; mutation-proof it. - already delivered by todo 160/182:
-   `SkyCaptainRearmSceneTests.LethalHit_RetailCountdown_RearmsAtHome_And_TheDroneFliesAgain` and
+   `SkyCaptainRearmSceneTests.LethalHit_RetailCountdown_RearmsAtHome_AndTheDroneFliesAgain` and
    `UnitHitAndDeathAnimationTests.APlayerBeamHitsTheSkyCaptainAndItsDeathScriptRuns` (beam kill ->
    impact -> countdown -> re-arm -> visible -> damaged again); the mutation proof above shows both
    are live on the re-arm words.
@@ -257,8 +295,8 @@ uses and through a real `LevelScene`:
   production-path regression plus a mutation proof hold it. - one body per map, the round ladder of
   that Captain; see the `## Implementation` subsection and `SkyCaptainSpawnCensusTests` (3 red under
   the two mutations, 3 green on the delivered tree).
-- The full retail Assets and Gpu suites pass. - measured on this delivery head: Assets 5268/0/0
-  (exit 0), Gpu 144/0/0 (exit 0).
+- The full retail Assets and Gpu suites pass. - historical delivery measurement only: Assets 5268/0/0
+  (exit 0), Gpu 144/0/0 (exit 0); not re-run at the current base or docs delivery.
 
 ## Open
 
