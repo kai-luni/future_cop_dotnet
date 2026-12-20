@@ -1,3 +1,54 @@
+## Status (2026-12-20, base `408f4a3`, task/1223-274)
+
+Adds the HK end-to-end kill-and-rearm regression (`tests/FutureCop.Assets.Tests/SkyCaptainRearmHkTests.cs`,
+new file; no `src/` change, no production bug found). All earlier sections remain historical.
+
+- With `FC_REQUIRE_RETAIL=1`, `FC_RETAIL_DISC=$PWD/build/disc/files` and
+  `FUTURECOP_SLUS=$PWD/build/disc/files/SLUS_007.39`, the Assets test project build exited 0
+  (26 warnings, 0 errors; `dotnet build tests/FutureCop.Assets.Tests/FutureCop.Assets.Tests.csproj
+  -m:1 --no-incremental -v q`). Filtered runs, each `dotnet test tests/FutureCop.Assets.Tests/FutureCop.Assets.Tests.csproj
+  --no-build -m:1 --filter "FullyQualifiedName~<class>"` with `rc=$?` captured immediately, never
+  piped: `SkyCaptainRearmHkTests` exit 0, 0 failed / 1 passed / 0 skipped; `SkyCaptainRearm` (both
+  rearm classes) exit 0, 0 / 3 / 0. No unfiltered suite was run.
+- **What HK now proves:** the todo 309 negative-heading spawn port (package 1222) removed the
+  `EnableMechMovement` blocker (`Actor 12 has no supported WALK spawn record`), so the real HK session
+  runs end to end. The mission starts through the production menu as the 2P split session
+  (`MenuFlowTests.NegativeHeadingShippedMissionsStartBothPlayersInRetailHoverState` setup, PA row 2
+  "hk"), the load walk spawns HK's round-0 Captain record (id 64 at `0x1B39A8`) during the mission
+  start with no frame needed, and `HkSplitSession_LethalHit_RetailCountdown_RearmsTheCaptain`
+  (`SkyCaptainRearmHkTests.cs:71`) kills it with a lethal message 14 through the scene's base handler
+  on the patrol and steps production split frames (`LevelScene.AdvanceSplitFrame`,
+  `gRunSessionFrame.c:184-234`, retail frame delta 5) through the death tumble, ground impact and
+  corpse countdown to the re-arm. Measured on this base and pinned in the test: impact 45 frames
+  after the hit; corpse timer 1495 ticks at `FA = 5` ((10 - 4) * 150 + 600 = 1500 at the port's fixed
+  strategy level 4, `gUpdateHoverEnemy.c:252-255`, minus the impact frame's own message-4 delta of 5,
+  `gHandleStrategicDroneMessage.c:148-158`); 299 split frames of countdown; re-arm at health 750
+  (record health 1000 at strategy level 4, `800331CC.c:184-190`), state back to the spawn word
+  `u38 = 1` (`gRearmDroneWander.c:156`), home cell (978944, 28304, 1691136) (`:154`), attack target
+  parked at mode 4 (`:139`), AI mode 0 with a fresh `+0xDC` (`:142-143`), session `+0xE0 = 9`
+  (`:157-160`), and the drone flies off home again. The chain matches the C
+  (`gHandleStrategicDroneMessage.c:148-161` -> `gRearmDroneWander.c:128-161`); no divergence, no
+  production change.
+- Witness (mutation proof): removed the `RearmDrone()` call of `StepDeadDrone`
+  (`LevelSceneSkyCaptain.cs:730`); the forced `--no-incremental -m:1` build exited 0 (26 warnings,
+  0 errors) and the `SkyCaptainRearmHkTests` filter exited 1, 1 failed / 0 passed / 0 skipped - the
+  body still in state 5 after 2000 frames (`Assert.NotEqual` expected not 5, actual 5), i.e. the
+  reported symptom. `git checkout --` restored the source; SHA-256 before and after:
+  `52ea6e762a6823731390a8a931d065a7edba4424aa0f7e613946e0ba1cc02d0c` /
+  `52ea6e762a6823731390a8a931d065a7edba4424aa0f7e613946e0ba1cc02d0c`. A second forced build exited 0
+  and the same filter exited 0, 0 / 1 / 0.
+- Citations re-pinned by content at this base; no drift found in the previously pinned arms:
+  `AdvanceCore` `LevelSceneSkyCaptain.cs:622-663` (health sync :627 and :634, deferred delivery
+  :640-644), dispatch :671-707 (dead case :680-683), `StepDeadDrone` :725-731 (re-arm call :730),
+  re-arm bridge :740-749, `StrategicDrone.cs:185-210` (`RearmDroneWander`), death state
+  `HoverEnemyTick.cs:184`, visibility `LevelSceneSkyCaptain.cs:227`, selection
+  `LevelSceneSkyCaptain.cs:279-308` (selector :292-294), session seed `LevelScene.cs:967`, load hook
+  `LevelScene.cs:988-997`. Test methods: `SkyCaptainRearmHkTests.cs:71`,
+  `SkyCaptainRearmSceneTests.cs:17,79`.
+- Not independently re-verified here: the C arms themselves (read-only evidence, unchanged since the
+  earlier rounds), any device/window playtest, and the full retail Assets and Gpu suites (lead-owned
+  delivery gates). Kai's playtest and todo 312 (round progression) remain open; see `## Open`.
+
 ## Status (2026-12-20, base `4a190bb1`, task/1222-274)
 
 Docs-only settlement of the round-progression and Captain-respawn verdicts at base
@@ -344,9 +395,11 @@ uses and through a real `LevelScene`:
   load and nothing rewrites them in-match) - the port gap is owned by todo 312
   (`docs/todo/312-precinct-assault-round-progression.md`); the census here still proves only the
   round-0 selection and the load-script gate, not playable later rounds.
-- **HK end-to-end:** the earlier report says `EnableMechMovement` throws `Actor 12 has no supported
-  WALK spawn record` on HK. This was not re-tested here; the passing census covers its load-time
-  selection, not a kill-and-rearm frame run. Recheck it when that spawn blocker is addressed.
+- **HK end-to-end:** settled at base `408f4a3` (task/1223-274) - the todo 309 negative-heading spawn
+  port (package 1222) removed the `EnableMechMovement` blocker, and `SkyCaptainRearmHkTests` now runs
+  the real HK 2P split session through kill, corpse countdown and re-arm with the retail words pinned
+  (newest `## Status` block). What remains is Kai's actual playtest of the HK session and todo 312
+  (round progression: the port still runs the fixed strategy level 4 and the round-0 record).
 - **Delivery gates:** the lead must run the full retail Assets and Gpu suites on the exact delivery
   SHA and asset-free CI separately. The historical Acceptance counts above are not results for this SHA.
   Applicable device-only checks and Kai's actual playtest remain unverified.
