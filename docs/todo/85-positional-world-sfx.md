@@ -46,6 +46,61 @@ mixer has no way to play a sound at a world position.
 
 ## Status
 
+Status (2026-12-20, base `408f4a3`, task/1223-85): re-verified delivery at package base
+`408f4a35b098e9dec046a80763ac8a29359723c0` (pkg/1223); docs-only re-verification, no src/, tests/
+or tools/ change. Re-pinned port citations at this head: `tools/FcMainMenu/Program.cs:65` assigns
+the level audio mixer (was :61); the two-listener `SoundMixer.PlayPositionalEffect` overload is
+`src/FutureCop.Audio/SoundMixer.cs:571-576` (was recorded :571-575; the single-listener overload
+:555-557 survives); `RetirementHorn` const at `LevelScene.cs:3176` (was :3172);
+`OnFirstTeamRetirement` at `LevelScene.cs:3262-3275` with the horn `PlayWorldSound` call at :3274
+(was :3258-3271 / :3270); `ApplyPlayerShake` at `LevelScene.cs:3156-3160`, halving at :3158 (was
+:3152-3156 / :3154), bound for P1 and P2 at :3065,3122 (was :3060,3118); the `EnemyEntities`
+`PlaySound` dispatch is `EnemyEntities.cs:378-385` with `SoundsPlayed.Add` at :383 (was :378-384;
+the `SoundsPlayed` property :318 survives); `ChaseCameraShakeRoutingTests.cs:100-135,138-169`
+cover the split half and P2 routing (was recorded :99-135,137-171). `PlaySpawnCreationSound`
+(`LevelScene.cs:364-370`) survives, its `SpawnCreationSound.Emit` call at :368-369. Surviving pins
+re-read at this head: `SpatialSound.cs:5-11`; `LevelScene.PlayWorldSound`
+(`LevelScene.cs:339-352`); hooks at `LevelScene.cs:166,167,565,830`, `LevelSceneArmy.cs:101`
+(`ArmySounds` :48-49) and `LevelEnemyFire.cs:184`; `SpawnCreationSound.cs:66`,
+`LevelWeapons.cs:1807`, `LevelSceneDeferredSpawns.cs:30-31`; `MoverObject.cs:394` bound by
+`LevelScene.BindMoverSounds` (`LevelScene.cs:380-396`); `Elevator.cs:286` bound by
+`LevelScene.BindElevatorSounds` (`LevelScene.cs:401-405`); `EnemyWeaponFire.cs:272,276`;
+`session.Split` at `LevelScene.cs:596`; `PlayerUnit.cs:221`; haptics residuals `MechWorld.cs:150`
+and `MechPlayer.cs:107,109` (both now under `src/FutureCop.Game/Mech/`),
+`MechHoverFormPlatformTests.cs:315`, `LinuxEvdevInterop.cs:102,222` (`tools/FcMainMenu.Tizen/`);
+`ChaseCameraShakeStreamTests.cs:28,88`. Retail C citations spot-checked read-only and unchanged:
+`gFireEntityWeapon.c:451-452` (call at :452), `gStepElevator.c:255`, `gStepMoverObject.c:222`,
+`gSignalFirstTeamRetirement.c:45`, `gSpawnObjectFromTable.c:451-475` (:451, :453, :468
+non-positional; :473, :475 positional), `gApplyPlayerHealthDamage.c:126-130`,
+`gApplyPlayerSurfaceEffect.c:178`, `gUpdatePlayerFormAndMotion.c:242,244`,
+`gSetEntitySmallRumble.c:47-50`, `gUpdateChaseCamera.c:558,560`, `gSetEntityLargeRumble.c:33-36`,
+`leaf_runtime_harness.c:1902`, `leaf_flow_harness.c:684`.
+
+With `FC_REQUIRE_RETAIL=1`, the retail disc and SLUS paths set, the test-project build
+(`dotnet build tests/FutureCop.Assets.Tests/FutureCop.Assets.Tests.csproj -m:1 --no-incremental -v q`)
+exited 0 (26 warnings, 0 errors). Individual `dotnet test` runs with `--no-build -m:1` and
+`FullyQualifiedName~<class>` filters all exited 0; failed / passed / skipped: `ElevatorTests`
+0 / 14 / 0; `PositionalWorldSoundTests` 0 / 16 / 0; `SpawnCreationSoundTests` 0 / 13 / 0;
+`PlayerFireCreationSoundTests` 0 / 3 / 0; `MoverEndSoundTests` 0 / 1 / 0; `RetirementHornTests`
+0 / 4 / 0; `ArmyFireSoundTests` 0 / 8 / 0; `ChaseCameraShakeUnitTests` 0 / 8 / 0;
+`ChaseCameraShakeRoutingTests` 0 / 4 / 0; `ChaseCameraShakeStreamTests` 0 / 4 / 0. No named class
+was missing. The unfiltered full suite was not run here (the orchestrator runs it at the
+integrated head); the full-suite numbers below are historical.
+
+Witness for the quoted mover mutation, reproduced at this head: at `MoverObject.cs:394`, gate the
+end-sound invoke off with `EndSound != 0 && EndSound == 0`. After a `--no-incremental` test-project
+rebuild (exit 0), `MoverEndSoundTests` returned 1 failed / 0 passed / 0 skipped, exit 1, failing
+`ScriptedMoverStartsItsLoopChannelAndPlaysTheEndSoundOnceWhenItStops`. Restored with
+`git checkout --`; SHA-256 before and after was
+`387aa9a38e23abb58bf51c52cdccd7c336ce49c56e2f32604082a124d66bc72b` in both cases, and the mutated
+SHA-256 was `7193a8e2531a69aef884333eef731bbc35fd5fe02a7507e57962be87d8cc5c3d` - both identical to
+the 7bcba6b record below. After the forced rebuild (exit 0) the filtered run returned 0 / 1 / 0,
+exit 0. The other historical mutation arms were not re-run here.
+
+Still open at this base: the audible `tools/FcMainMenu` playtest (checklist below) and the full
+retail suite at the integrated head. The `MechWorld.Rumble` production-binding residual is a
+decision record (Open), not an open port task.
+
 Decision record at package base `80d974194737fe251f2778e1af804f1bf99079d3`, branch
 `task/1221-267` (pkg/1221, 2026-12-20); docs-only, no src/, tests/ or tools/ change. Kai's
 decision of 2026-12-20: the rumble/haptics port is out of scope (`MechWorld.Rumble` has no
@@ -221,24 +276,26 @@ needed strengthening.
 - The audible check in `tools/FcMainMenu` (Acceptance 1) has not been performed: the scene tests
   assert mixer state and started voices, not speaker output. Use the checklist above; do not infer
   audibility, panning or a successful personal playtest from those assertions. The full retail suite
-  on the eventual delivery SHA is also pending; this re-verification ran only filtered classes.
+  on the eventual delivery SHA is also pending; the 408f4a3 re-verification ran only the filtered
+  classes named in Status (all green).
 - Haptics are out of scope by Kai's decision of 2026-12-20: the rumble/haptics port is skipped
   (`MechWorld.Rumble` has no production binding), so this is a decision record, not an open port
-  task. The retail actuator paths stay documented here as reference: `MechWorld.Rumble` is unbound
-  in production (`MechWorld.cs:150`, `MechPlayer.cs:107,109`; only test assignment is
-  `MechHoverFormPlatformTests.cs:315`). Retail's small-motor producer is
-  `gUpdatePlayerFormAndMotion.c:242,244` -> `gSetEntitySmallRumble.c:47-50` ->
-  `gSetSmallMotor.c`; the large-motor calls are `gUpdateChaseCamera.c:558,560` ->
-  `gSetEntityLargeRumble.c:33-36` -> `gSetLargeMotor.c`. These are actuator paths, not audio
-  producers. The Tizen evdev device is opened read-only (`LinuxEvdevInterop.cs:222`); it also has
-  `EVIOCGRAB` (`:102`), so the earlier claim that it declares only read requests is stale. No
-  force-feedback binding was verified here.
+  task. The retail actuator paths stay documented here as reference, re-checked read-only at
+  408f4a3: `MechWorld.Rumble` is unbound in production (`src/FutureCop.Game/Mech/MechWorld.cs:150`,
+  `MechPlayer.cs:107,109`; only test assignment is
+  `tests/FutureCop.Assets.Tests/MechHoverFormPlatformTests.cs:315`). Retail's small-motor producer
+  is `gUpdatePlayerFormAndMotion.c:242,244` -> `gSetEntitySmallRumble.c:47-50` -> `gSetSmallMotor.c`;
+  the large-motor calls are `gUpdateChaseCamera.c:558,560` -> `gSetEntityLargeRumble.c:33-36` ->
+  `gSetLargeMotor.c`. These are actuator paths, not audio producers. The Tizen evdev device is
+  opened read-only (`tools/FcMainMenu.Tizen/LinuxEvdevInterop.cs:222`); it also has `EVIOCGRAB`
+  (`:102`), so the earlier claim that it declares only read requests is stale. No force-feedback
+  binding was verified here.
 - The earlier claims that P2 has no `Shake` binding and that session-mode halving is unported are
-  stale at this base. P1 and P2 both bind `ApplyPlayerShake` (`LevelScene.cs:3060,3118`), which
+  stale at this base. P1 and P2 both bind `ApplyPlayerShake` (`LevelScene.cs:3065,3122`), which
   selects the damaged player's camera and halves when `_sharedResupplyGaugesBlocked` is set
-  (`LevelScene.cs:3152-3156`, halving at :3154; set from `session.Split` at :596). Retail's
+  (`LevelScene.cs:3156-3160`, halving at :3158; set from `session.Split` at :596). Retail's
   corresponding half and shake call remain at `gApplyPlayerHealthDamage.c:126-130`; `PlayerUnit.cs:221`
-  invokes the hook. `ChaseCameraShakeRoutingTests.cs:99-135,137-171` covers the split half and P2
-  routing in code and was run at 7bcba6b: 0 failed / 4 passed / 0 skipped, exit 0.
+  invokes the hook. `ChaseCameraShakeRoutingTests.cs:100-135,138-169` covers the split half and P2
+  routing in code and was run at 408f4a3: 0 failed / 4 passed / 0 skipped, exit 0.
   `ChaseCameraShakeStreamTests` still specifies an unhalved solo charge (`Charge = 0x40` at :28,
-  asserted at :88) and was run at 7bcba6b: 0 / 4 / 0, exit 0.
+  asserted at :88) and was run at 408f4a3: 0 / 4 / 0, exit 0.
