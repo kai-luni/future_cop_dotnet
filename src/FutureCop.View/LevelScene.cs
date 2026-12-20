@@ -2351,12 +2351,15 @@ public sealed partial class LevelScene
         if (body is null || parts.Count < 2) return null;
 
         var companion = parts[1];
-        var instance = companion.Matrix with
-        {
-            Tx = body.X + companion.Matrix.Tx,
-            Ty = body.Y + companion.Matrix.Ty,
-            Tz = body.Z + companion.Matrix.Tz,
-        };
+        int slot = ReferenceEquals(body, _walker) ? 0 : 1;
+        var instance = _respawnCompanion[slot] is { } pose
+            ? pose
+            : companion.Matrix with
+            {
+                Tx = body.X + companion.Matrix.Tx,
+                Ty = body.Y + companion.Matrix.Ty,
+                Tz = body.Z + companion.Matrix.Tz,
+            };
         var point = PlayerAssembly.Point(companion.Model, companion.Frame, 0, instance);
         return new ResupplyCell(new ResupplyCompanion(point, instance.W), table, ViewGroundAnchors());
     }
@@ -3096,9 +3099,9 @@ public sealed partial class LevelScene
 
     /// <summary>
     /// Spawns the second player of a two-player session (<c>D_8009FA0C == 2</c>, the frame
-    /// <see cref="AdvanceSplitFrame"/> drives): the mission's second type-1 record becomes the
-    /// player entity of <c>D_8009FA58[1]</c> the way gInitPlayerUnit (800579D4.c:176-191) fills the
-    /// first free slot, with its own body on port 1 (the info +0xC1 side, 800579D4.c:191) and its
+    /// <see cref="AdvanceSplitFrame"/> drives): the mission's actor assigned to retail slot 1 by
+    /// gInitPlayerUnit (800579D4.c:176-191) becomes <c>D_8009FA58[1]</c>, with its own body on
+    /// port 1 (the info +0xC1 side, 800579D4.c:191) and its
     /// own player unit. The world then counts two players. P2's loadout can receive pickups, but its
     /// weapon firing, chase camera and view are not ported. Rival-player contact is the ported
     /// <see cref="FutureCop.Game.Mech.MechContact"/>, which both integrators call at the
@@ -3287,11 +3290,25 @@ public sealed partial class LevelScene
     /// (+0x50) before the reset of :177, so func_800518A8 stores the wall-test corners at the
     /// checkpoint rather than at the death position.
     /// </summary>
+    // The companion's world translation at +0x50 is independent of the reset body pose until
+    // gSlewEntityAim runs on the next live player tick (gUpdatePlayerEntity.c:227-236 returns).
+    private readonly Gte.Mat?[] _respawnCompanion = new Gte.Mat?[2];
+
     private void ResetWalkerForRespawn(MechBody walker, PlayerActor actor, PlayerUnit unit)
     {
         walker.X = unit.WorldX;
         walker.Y = unit.WorldY;
         walker.Z = unit.WorldZ;
+        // gRespawnPlayerEntity.c:140-144 reads the displayed frame and last locomotion matrix
+        // before :177 resets either animation track.
+        MechContact.RefreshCentre(walker);
+        var matrix = new Gte.Mat(walker.Basis, walker.X, walker.Y, walker.Z);
+        int slot = ReferenceEquals(walker, _walker) ? 0 : 1;
+        var anchor = PlayerAssembly.Point(PlayerForm.ModelOf(actor, _file.Models, 0),
+            walker.InstanceFrame, 0, matrix);
+        var aim = slot == 0 ? _playerAim : _secondPlayerAim;
+        _respawnCompanion[slot] = ScriptRender.Rotation(walker.Angle + aim.YawOffset, aim.Pitch, walker.Lift)
+            with { Tx = anchor.X, Ty = anchor.Y, Tz = anchor.Z };
         MechSpawn.ResetCompoundState(walker, actor.Spawn?.Heading ?? 0);
     }
 
@@ -3540,6 +3557,7 @@ public sealed partial class LevelScene
         // Its out word is a per-frame latch like P1's: a frame that does not run the second
         // player's func_800588D4 (the solo frame, or a dead P2) reports no transform.
         SecondFormChanged = false;
+        bool secondWasDead = _secondPlayerUnit?.Dead == true;
         if (secondFlags is { } secondWord && _secondPlayer is { } second && _secondPlayerUnit is { } secondUnit)
             StepSecondPlayer(second, secondUnit, ticks, steps, secondWord, secondPad, frameDelta);
         bool canPollPlayer = !wasDead && playerUnit?.Dead != true;
@@ -3595,6 +3613,11 @@ public sealed partial class LevelScene
         }
         // The type-32 pads take their message 10 from the same place: the frame's pair sweep offers
         // every live pad each D_8009FA58 entry (gHandleResupplyEntity.c:80-86).
+        // The live entity update slews aim before the later contact pass. Drop the respawn-frame
+        // override before resupply consumes the next live frame's companion placement.
+        if (canPollPlayer) _respawnCompanion[0] = null;
+        if (secondFlags.HasValue && !secondWasDead && _secondPlayerUnit?.Dead != true)
+            _respawnCompanion[1] = null;
         OfferResupplyContacts();
         _weapons?.AdvanceRecoil(frameDelta);
         _secondWeapons?.AdvanceRecoil(frameDelta);
@@ -3644,7 +3667,7 @@ public sealed partial class LevelScene
         // func_80055988 masked this frame, so its slots fire from its own pad, not P1's. The next
         // frame's pad scan (800271A4.c:181) then reads P2's own edge from P2's target word
         // (80031C74.c:102, 8002F8B8.c:110-125).
-        if (secondFlags.HasValue && _secondPlayer is { } secondBody && _secondPlayerUnit?.Dead != true)
+        if (secondFlags.HasValue && !secondWasDead && _secondPlayer is { } secondBody && _secondPlayerUnit?.Dead != true)
         {
             var secondParts = SecondPlayerParts(secondBody);
             var secondAimPoint = (X: secondBody.X, Y: secondBody.Y, Z: secondBody.Z);
@@ -4003,6 +4026,12 @@ public sealed partial class LevelScene
     private int _poseProgress = -1;
     private int _poseCompanionFrame = int.MinValue;
 
+    private Gte.Mat RespawnCompanionView(Gte.Mat part, (int X, int Y, int Z) origin, Gte.Mat view)
+    {
+        var local = part with { Tx = part.Tx - origin.X, Ty = part.Ty - origin.Y, Tz = part.Tz - origin.Z };
+        return ScriptRender.Compose(local, view);
+    }
+
     /// <summary>The matrices <see cref="PlayerAssembly"/> composed, before any recoil of this frame.</summary>
     private Gte.Mat[] _poseMatrices = Array.Empty<Gte.Mat>();
 
@@ -4135,8 +4164,9 @@ public sealed partial class LevelScene
         var lockPage = _textures.Resources.FirstOrDefault(r => r.Id == HudTexpageResourceId - 1);
         _hudTargetLockTexpageWord = lockPage is null ? 0u : ((uint)lockPage.Clut << 16) | lockPage.Tpage;
         HudTexpageWord = hudPage is null ? 0u : ((uint)hudPage.Clut << 16) | hudPage.Tpage;
-        Actor = _file.PlayerActors.FirstOrDefault() ?? throw new InvalidDataException("mission has no player actor");
-        SecondActor = _file.PlayerActors.Count > 1 ? _file.PlayerActors[1] : null;
+        Actor = _file.PlayerSlots.TryGetValue(0, out var firstActor) ? firstActor
+            : throw new InvalidDataException("mission has no player actor in slot 0");
+        SecondActor = _file.PlayerSlots.GetValueOrDefault(1);
         _parts = PlayerForm.Build(Actor, _file.Models, 0);
         _poseMatrices = _parts.Select(p => p.Matrix).ToArray();
 
@@ -4806,12 +4836,16 @@ public sealed partial class LevelScene
         // gRetirePlayerUnit.c:110-111 sets 0x800000 on the dead player, which hides the corpse in the
         // retail submit pass: the body is not drawn while the player unit waits out its respawn
         // countdown, and comes back with the respawn. DrawMech stays the host's own visibility flag.
+        int mechPartIndex = 0;
         foreach (var part in DrawMech && _playerUnit is not { Dead: true } && !hidesFirst
             ? _parts : Array.Empty<PlayerPart>())
         {
+            int partIndex = mechPartIndex++;
             // A model without the requested frame chunk is left out of the frame.
             if (!part.Model.Vertices.TryGetValue(part.Model.IsScripted ? 1 : part.Frame + 1, out var partVerts)) continue;
-            var composed = ScriptRender.Compose(part.Matrix, bodyView);
+            var composed = partIndex == 1 && _respawnCompanion[0] is { } pose
+                ? RespawnCompanionView(pose, origin, view)
+                : ScriptRender.Compose(part.Matrix, bodyView);
             mechFaces += QueueModel(part.Model, partVerts, part.Frame, composed, part.Mask, ref drawOrder);
         }
         MechFaces = mechFaces;
@@ -4840,10 +4874,14 @@ public sealed partial class LevelScene
                 secondView = ScriptRender.Compose(new Gte.Mat(IdentityRotation, sx << 4, sy << 4, sz << 4), view);
             }
             var drawnSecond = new List<PlayerPart>();
+            int secondPartIndex = 0;
             foreach (var part in secondParts)
             {
+                int partIndex = secondPartIndex++;
                 if (!part.Model.Vertices.TryGetValue(part.Model.IsScripted ? 1 : part.Frame + 1, out var partVerts)) continue;
-                var composed = ScriptRender.Compose(part.Matrix, secondView);
+                var composed = partIndex == 1 && _respawnCompanion[1] is { } pose
+                    ? RespawnCompanionView(pose, origin, view)
+                    : ScriptRender.Compose(part.Matrix, secondView);
                 otherMechFaces += QueueModel(part.Model, partVerts, part.Frame, composed, part.Mask, ref drawOrder);
                 drawnSecond.Add(part with { Matrix = composed });
             }
