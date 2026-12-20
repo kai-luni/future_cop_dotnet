@@ -54,6 +54,69 @@ todo instead of changing art.
 
 Open (code acceptance met since `451f043`; Kai's personal playtest still unexecuted).
 
+**Status (2026-12-20, base `408f4a3`, task/1223-120).** Re-verified 2026-12-20 on base
+`408f4a35b098e9dec046a80763ac8a29359723c0` (`task/1223-120`) with `FC_REQUIRE_RETAIL=1`,
+`FC_RETAIL_DISC=$PWD/build/disc/files`, `FUTURECOP_SLUS=$PWD/build/disc/files/SLUS_007.39`. All six
+test classes named in this todo pass when run filtered and separately with `--no-build -m:1`:
+- `Type11AttackKeyTests`: Failed: 0, Passed: 2, Skipped: 0, Total: 2 (exit 0)
+- `TurretFireDeliveryTests`: Failed: 0, Passed: 1, Skipped: 0, Total: 1 (exit 0)
+- `CornerTurretActivationTests`: Failed: 0, Passed: 2, Skipped: 0, Total: 2 (exit 0)
+- `ConftPlayerCaptureTests`: Failed: 0, Passed: 12, Skipped: 0, Total: 12 (exit 0)
+- `EntityUvOffsetTests`: Failed: 0, Passed: 11, Skipped: 0, Total: 11 (exit 0)
+- `AnimatedType11ActorTests`: Failed: 0, Passed: 5, Skipped: 0, Total: 5 (exit 0)
+
+Total across the six named classes: 33 passed, 0 failed, 0 skipped. The full
+`FutureCop.Assets.Tests` and `FutureCop.Gpu.Tests` suites were **not** run at `408f4a3`.
+
+Mutation witness at `408f4a3`: a temporary no-op `return;` as the first statement of
+`PurchasePadSystem.ApplyPadCommand7A` (`src/FutureCop.Game/PurchasePadSystem.cs:901-918`), rebuilt
+with `--no-incremental -m:1`, turned `CornerTurretActivationTests` RED:
+`CornerGunIsBoughtAtTheCompoundPadAndThenStands` failed at
+`tests/FutureCop.Assets.Tests/CornerTurretActivationTests.cs:148` (`Failed: 1, Passed: 1,
+Skipped: 0, Total: 2`, exit 1). Restoring `src/FutureCop.Game/PurchasePadSystem.cs` via
+`git checkout --` (sha256 `1292e9d6b17e6c620a6518f54c10396a40712805162ea07b074b093c1a5df902`
+before mutation and `1292e9d6b17e6c620a6518f54c10396a40712805162ea07b074b093c1a5df902` after
+restore), rebuilding `--no-incremental -m:1`, and re-running `CornerTurretActivationTests`
+restored GREEN (`Failed: 0, Passed: 2, Skipped: 0, Total: 2`, exit 0). The earlier `4fd6bf67` /
+`a5971b4` mutations on `ModelRender.ApplyUvOffset`
+(`src/FutureCop.Render/ModelRender.cs:184-185`) and the inverted status clear in
+`CsacUnitSpawner.ApplyCommand` (`src/FutureCop.Game/CsacUnitSpawner.cs:1367-1385`) were not
+re-executed at `408f4a3`.
+
+Citations re-read by content at `408f4a3` (this worktree and the C evidence repo):
+- **Survived.** `PurchasePadSystem.cs:901-918`, `CornerTurretActivationTests.cs:148` (pad-enabled
+  assert; test method at `:122`), `ModelRender.cs:184-185`, `CsacUnitSpawner.cs:1367-1385`
+  (`ApplyCommand` signature through the `CommandSetEnabled` arm; method ends at `:1404`),
+  `LevelSceneTerrainSigns.cs:25`, `AnimatedType11ActorTests.cs:241`, `LevelScene.cs:777-792`
+  (type-0x24 outpost placement), `ConftPlayerCaptureTests.cs:12`, `EntityUvOffsetTests.cs:666`,
+  `Type11AttackKeyTests.cs:41-62` and `:65-103`; C side `gProcessTriggerEntityCommands.c:65-78`
+  (case 0x7A), `gUpdateRegisteredSpawners.c:68-73` (pause-bit gate at `:70`),
+  `gApplyRegisteredSpawnerCommand.c:47-56` (case 0x46), `gHandleType11EntityMessages.c:60-100`
+  and `:91-96` (case 6), `gUpdatePropTick.c:170-195`, `gTryCaptureObjective.c:137-152`
+  (`+0x40 == 0` at `:147`) and `:207`, `gLoadActorChunk.c:157,163`, `gInitType11Entity.c:182-184`,
+  `gEntityBaseHandler.c:83-87` (case 3), `gSubmitModelWithUvOffset.c:54-72`,
+  `gDispatchTriggerAttachmentEntity.c:104-110` (m10).
+- **Re-pinned** (both in `src/FutureCop.View/LevelScene.cs`, 19 lines higher than at `7bcba6b1`):
+  the `CactType11Entity` draw loop `LevelScene.cs:5093-5099` -> `LevelScene.cs:5074-5080`
+  (re-pinned in place in `## Implementation` below), and the outpost parent/child draw
+  `LevelScene.cs:4924-4943` -> `LevelScene.cs:4905-4924`. Contradiction recorded: the stale
+  `5093-5099` pin now lands on the separate `CactClassFiveEntity` class-5 Cact draw loop
+  (`LevelScene.cs:5092-5101`), a different loop than the citation names.
+- **Corrected sub-pin** (file byte-identical to `7bcba6b1`; pre-existing imprecision, not drift):
+  `LevelScenePlayerCapture.cs:21-41` still spans `AdvancePlayerCapture` (`:22-44`), but the
+  "special-phase gate and `objectives.Touch` at `:31-36`" sub-pin in the `7bcba6b1` block below is
+  wrong — the `IsSpecialActionBlocked` gate sits at `:33` and `objectives.Touch(player)` at `:38`.
+- **C file renames** (noted; historical pins not churned): `## Implementation` still cites
+  `80060E74.c:124-136`, `800616A0.c:62-73`, `800614BC.c:44-52`, `8006158C.c:41-52`,
+  `80069D68.c:394-396` and `8002D1A0.c`; those file names no longer exist in the evidence repo.
+  The content now lives in `gRegisterUnitSpawner.c` (tSAC read at `:124`),
+  `gUpdateRegisteredSpawners.c`, `gApplyRegisteredSpawnerCommand.c`,
+  `gApplySpawnerCommandById.c` (function now at `:50`), `gInterpretEntityScript.c` (VM `case 60:`
+  at `:395`) and `gTryCaptureObjective.c` with shifted lines; the current pins are the ones listed
+  above.
+
+Remaining Open criteria: only Kai's personal in-game playtest (checklist below); see `## Open`.
+
 Re-verified 2026-12-19 on base `7bcba6b137c1bcf2be8a763082ce01bca64359d2` (`task/1219-120`) with
 `FC_REQUIRE_RETAIL=1`, `FC_RETAIL_DISC=$PWD/build/disc/files`,
 `FUTURECOP_SLUS=$PWD/build/disc/files/SLUS_007.39`. All six test classes named in this todo pass
@@ -191,14 +254,15 @@ Re-pinned citations at `b4207f1a`:
 ## Open
 
 - **Kai's personal in-game playtest (checklist above) remains untested** — no interactive visual,
-  audible, or live controller playtest was run in this verification.
-- **Full-suite runs at `7bcba6b1`:** only the six named filtered test classes in
+  audible, or live controller playtest was run in this verification. This is the only remaining
+  acceptance criterion at `408f4a3`.
+- **Full-suite runs at `408f4a3`:** only the six named filtered test classes in
   `FutureCop.Assets.Tests` (33/33 passed) and one mutation witness (`PurchasePadSystem.ApplyPadCommand7A`,
-  1/2 failed red, 2/2 passed green after restore) were run on `7bcba6b1`. Full `FutureCop.Assets.Tests`,
+  1/2 failed red, 2/2 passed green after restore) were run on `408f4a3`. Full `FutureCop.Assets.Tests`,
   `FutureCop.Gpu.Tests`, and re-execution of the `CsacUnitSpawner.ApplyCommand` /
   `ModelRender.ApplyUvOffset` mutations were not run on this base.
 - The type-11 emplacement half is closed as retail-faithful (see `## Implementation` and
-  `AnimatedType11ActorTests` 5/5 at `7bcba6b1`); no shipped record falls out of the sign/actor split.
+  `AnimatedType11ActorTests` 5/5 at `408f4a3`); no shipped record falls out of the sign/actor split.
 - The captured-tower look and the inert captured tower of the 2026-12-13 playtest are tracked
   separately in Todo 250, not here.
 
@@ -253,7 +317,7 @@ already runs the whole chain end to end; the two tests of
   suppressing the static signs leaves that footprint untouched both with the actor alive and after
   its retirement — so the emplacement is drawn once, by the actor pass, and never statically. The
   test is RED under two scratch mutations: skipping the `CactType11Entity` draw loop
-  (`src/FutureCop.View/LevelScene.cs:5093-5099`) and admitting animated models into `LoadTerrainSigns`
+  (`src/FutureCop.View/LevelScene.cs:5074-5080`) and admitting animated models into `LoadTerrainSigns`
   (`src/FutureCop.View/LevelSceneTerrainSigns.cs:25`).
 - **Proof.** `CornerTurretActivationTests` (2 tests, both RED under a scratch mutation: a no-op
   `ApplyPadCommand7A` and an inverted status clear in `CsacUnitSpawner.ApplyCommand`).
