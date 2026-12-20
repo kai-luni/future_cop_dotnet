@@ -861,6 +861,28 @@ public sealed class MenuFlow
     }
 
     /// <summary>
+    /// Backdrop descriptor index (<c>D_8009B32C</c> entry) of a launcher screen, or null when retail
+    /// draws no front-end backdrop behind it and the panel keeps the flat fill. The index is the
+    /// retail menu descriptor's +3 (unk03) that <c>gActivateMenuPanel.c:82-85</c> copies into
+    /// D_8009F875; values from <c>gSetupFrontEndMenus.c</c>: main D_800A3808 unk03 = 1 (:159), 1P
+    /// player setup D_800A37A8 unk03 = 1 (:164) and 2P player setup D_800A37D8 unk03 = 3 (:173),
+    /// the hub descriptors D_800A3868/D_800A3898/D_800A38C8 unk03 = 1 (:182,190,197), audio options
+    /// D_800A3778 unk03 = 1 (:215), 1P loadout D_800A3628 unk03 = 2 (:220) and 2P loadout
+    /// D_800A3658 unk03 = 4 (:227). The results panel has no front-end descriptor (retail draws it
+    /// over the game frame, gDrawPlayerResultsScreen), so it stays flat. MenuScreen.Main is already
+    /// wired in the launcher and listed here for completeness.
+    /// </summary>
+    public static int? BackdropDescriptorFor(MenuScreen screen, int players) => screen switch
+    {
+        MenuScreen.Main => FrontEndBackdrop.MainMenuDescriptor,
+        MenuScreen.Setup => players == 2 ? 3 : FrontEndBackdrop.MainMenuDescriptor,
+        MenuScreen.Hub => FrontEndBackdrop.MainMenuDescriptor,
+        MenuScreen.Audio => FrontEndBackdrop.MainMenuDescriptor,
+        MenuScreen.Loadout => players == 2 ? 4 : 2,
+        _ => null,
+    };
+
+    /// <summary>
     /// Panel of the current submenu or match results; null on the main menu and in the scene.
     /// <paramref name="label"/> resolves a front-end text id (FE.MIS Ctrs) with a fallback string.
     /// </summary>
