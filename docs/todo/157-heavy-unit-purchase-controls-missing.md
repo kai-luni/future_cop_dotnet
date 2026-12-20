@@ -44,6 +44,93 @@ report's mission and bank remain unknown.
   `gTestEntityOverlap.c:104-128` (broad phase scales the summed half-extents by 16 at
   `:107,126`) all match the claims below.
 
+### Base `80d974194737fe251f2778e1af804f1bf99079d3` (2026-12-20, branch `task/1221-157`)
+
+KEEP OPEN — this round settles the P2 purchase path and checks the pad overlap
+boundary; the retail-data playtest and the boundary divergence below remain open.
+
+- **P2 purchase through its own input — settled for the split missions.** New test
+  `HeavyUnitPurchaseEnableTests.PlayerTwoHeavyTankAndAircraftAreDebitedOnceAndLaunchedThroughTheSplitFrame`
+  (`HeavyUnitPurchaseEnableTests.cs:452`, SLIM and JOKE cases): a two-player session
+  through the production split frame (`LevelScene.AdvanceSplitFrame`, firing armed the
+  way the production host arms it via `EnableFiring`), P1 parked on its own heavy pad
+  with its bank pinned at 0 so T30 never opens the P1 pair, P2 moved onto its own pads
+  14 (tank, script 0x649) and 6 (aircraft, script 0x675) and firing its own translated
+  L1 in the second pad word. T31 (tEXT 0x346 → 0x34B) opens the pair once P2's word 26
+  crosses 49; each buy asserts the same things the P1 path asserts: accepted fire with
+  sfx 63, debit (50, 0) on word 26 written back to P2's bank, exactly one launched unit
+  — Csac 23 (type 28) and Csac 5 (type 9) with the mission's own models (36/42 SLIM,
+  35/41 JOKE, read from the disc records) — plus P1's bank untouched and P1's pads
+  never fired. Nothing is forced: no pad flag, timer field or VM word is written.
+- Required-retail, filtered tests after building the Assets test project (each exit 0;
+  failed / passed / skipped): `HeavyUnitRecordCensusTests` 0 / 1 / 0;
+  `HeavyUnitPurchaseEnableTests` 0 / 9 / 0 (7 previous + the 2 new P2 cases);
+  `PurchasePathTests` 0 / 44 / 0; `HeavyUnitOtherMapsTests` 0 / 5 / 0. The unfiltered
+  full suite was not run here; the orchestrator runs it at the integrated head.
+- Witness mutation: `LevelScene.cs:3684` — the split frame's
+  `SecondWeapons?.Advance(secondBody, secondParts, SecondProcessedPadWord, frameDelta)`
+  changed to pass `0u`, so P2's own pad word is never polled into its control block.
+  Rebuilt with `--no-incremental`; the `HeavyUnitPurchaseEnableTests` filter had
+  2 failed / 7 passed / 0 skipped, exit 1 — exactly the two new P2 cases, each failing
+  with "SLIM.MIS P2 pad 14 did not fire" / "JOKE.MIS P2 pad 14 did not fire" (the pad
+  gate never sees P2's press edge). The seven P1 cases stayed green. Restored with
+  `git checkout -- src/FutureCop.View/LevelScene.cs`; `LevelScene.cs` SHA-256 before /
+  after: `77d4e4dcbf9359d675cb56e167135ca29829083fbeef27294af618213197c1a6` /
+  `77d4e4dcbf9359d675cb56e167135ca29829083fbeef27294af618213197c1a6` (byte-identical).
+  After a forced `--no-incremental` rebuild the same filter was 0 / 9 / 0, exit 0.
+- **Pad overlap-boundary parity — checked, divergence found (numbers below).** The
+  port's type-14 pad box is `PurchasePadSystem.IsInsidePad`
+  (`PurchasePadSystem.cs:1406-1414`, called from the pad scan at `LevelScene.cs:2222`):
+  per axis `|d| - player.Radius - pad.Extent < 0`, strict, with `Extent = 409 << 4 =
+  6544` on all three axes and `player.Radius` the walker's model radius word shifted
+  (`283 << 4 = 4528` for the shipped player model 15, frame 0) on all three axes —
+  bound 11072 per axis. Retail shifts only `unk68` at init
+  (`gInitTriggerAttachmentEntity.c:111-112`: `unk68 = def->unk24 << 4`, while `unk6C`
+  and `unk6E` keep the raw 409), and the scaled-sum overlap tests read those raw words:
+  `gTestEntityOverlap.c:107,126` computes `(unk46a + unk46b) * 16` for X/Z and
+  `(unk44a + unk44b) * 16` for Y, rejecting only when the sum is below `|d|` (equality
+  overlaps). But that function is reached from message 10 only for type 0x26
+  (`gDispatchTriggerAttachmentEntity.c:111-112`) — not for the type-14 heavy pads,
+  whose message 10 carries no position test at all. The operative type-14 position gate
+  is the collision-grid pair sweep: message-10 pair approval
+  (`gProcessCellCollisionPairs.c:55-56`) is only the field match plus the busy sweep,
+  and the sweep delivers the contact messages only on its hit test
+  (`gTestEntityPairCollision.c:92-100`) — horizontal approximate distance below
+  `((w_pad + w_walker) << 4)`, `|dy|` below `((h_pad + h_walker) << 4)`, then
+  `gTestPartPairHit` (all conditions must hold; the looser radius-sum gate at
+  `gTestEntityPairCollision.c:58-59` uses the shifted `+0x68` words). With the shipped
+  CONFT records (pad 47 at (593664, 0, 897286), tACT `+0x24 = 409`; walker model 15
+  frame 0 record words read by the port's `CollisionCoord.FromFrameBounds` as radius
+  `b[6] = 283`, height `b[4] = 189`, width `b[7] = 211` — the triple retail writes as
+  `+0x68 = radius << 4`, `+0x6C` and `+0x6E` raw per `gInitModelInstance.c:83-85` and
+  `gSetModelFrame.c:74-76`) the retail hit-test bounds are (409 + 211) × 16 = 9920
+  horizontal and (409 + 189) × 16 = 9568 vertical, against the port's 11072 on every
+  axis. Concrete example: a walker at (603664, 0, 897286) — 10000 units east of pad
+  47's centre — is inside the port's box (10000 < 11072, pad can fire) but fails the
+  retail hit test (10000 ≥ 9920 breaks the width-sum condition; a pure-Y offset of
+  10000 likewise breaks the 9568 height-sum condition), so no contact message reaches
+  the pad and no purchase occurs. The port's box is also per-axis where retail's horizontal test
+  is an approximate radial distance, and strict `<` where the overlap broad phase
+  accepts equality. Verdict: **divergence**; no `src/` change was made — a fix would
+  have to reproduce the retail pair-test shape, not an invented box — and the todo
+  stays open for it (see Open). Caveat on the call chain: which message actually runs
+  the pad's purchase script was not re-established this round — the decomp's struct
+  guesses for the `+0x94` word conflict (`gApplyTriggerAttachmentContact.c` reads it
+  as a script offset, `gInitEntityBase.c:108-113` writes the spawn offset triple
+  there) — so the verdict rests on the position gates, which are cross-validated
+  across files, not on the script-dispatch message.
+- C citations spot-checked read-only against the PS1 reference at this head:
+  `gInitTriggerAttachmentEntity.c:111-115`, `gTestEntityOverlap.c:107,110,119,126,128`,
+  `gDispatchTriggerAttachmentEntity.c:104-120` (message 10; the `unk16 == 0x26` overlap
+  call at `:111-112`), `gProcessCellCollisionPairs.c:50-56`,
+  `gTestEntityPairCollision.c:58-59,92-100`, `gSetModelFrame.c:74-76`,
+  `gInitModelInstance.c:83-85` and `gInitEntityBase.c:43-44,108-113` (the `+0x68` s32 /
+  `+0x6C`/`+0x6E` u16 layout and the conflicting `+0x94` guesses) all match the claims
+  above. Port citations re-pinned at
+  this head: `PurchasePadSystem.cs:1406-1414` (`IsInsidePad`),
+  `LevelScene.cs:2222` (pad scan call), `LevelScene.cs:3684` (P2 word poll),
+  `HeavyUnitPurchaseEnableTests.cs:452` (new P2 test).
+
 ## Status history
 
 ### Base `b4207f1a9496e15ad40f157aca92b670111e00ef`
@@ -242,13 +329,19 @@ then restored byte-identically (`sha256sum` unchanged) and re-run green.
   player, whether the generators appeared, and whether a fresh L1 edge was used.
   Reaching 50 does not immediately open a pad: the Cfun timer must evaluate and the
   next active message 6 must apply its command.
-- P2's pair is covered only through its closed state, enable gate and script offsets;
-  the tests do not buy the pair through a second-player input path. P1 purchases in
-  scene tests do not establish what was visible or usable during the reported playtest.
+- P2's pair is now bought through a second-player input path on the split missions
+  (SLIM/JOKE, see the base 80d9741 Status block); the CONFT/OVMP/HK P2 pairs remain
+  unexercised — those missions are driven through solo frames in the tests and HK's
+  second WALK spawn is unsupported by `MechSpawn.CreateWalker`. P1 purchases in scene
+  tests do not establish what was visible or usable during the reported playtest.
   Do not invent a prompt.
 - The older extent description in Implementation conflates C fields with scaled
-  world-space values; see the Status history correction (base b4207f1a). The C side was
-  re-spot-checked at this head (`gTestEntityOverlap.c:104-128` scales the summed
-  half-extents by 16 at `:107,126`; `gInitTriggerAttachmentEntity.c:111-115` shifts
-  only `unk68`). Exact overlap-boundary parity and any effect on the reported symptom
-  were not established in this docs-only round.
+  world-space values; see the Status history correction (base b4207f1a). Overlap-boundary
+  parity was checked at base 80d9741 (Status block): the port's per-axis pad box
+  (bound 11072 per axis with the shipped CONFT pad 47 and player model 15) is wider
+  than the retail hit test's width/height sums (9920 horizontal / 9568 vertical, from
+  the raw 409 pad word plus the walker's width/height words scaled by 16), and
+  `gTestEntityOverlap` is not the operative test for type-14 pads at all — a
+  divergence exists. Its effect on the reported symptom is unestablishable without a
+  retail replay, and no fix was attempted; a fix would have to reproduce the retail
+  pair-test shape (`gTestEntityPairCollision.c:92-100`), not an invented box.

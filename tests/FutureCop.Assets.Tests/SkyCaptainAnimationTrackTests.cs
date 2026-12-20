@@ -7,7 +7,7 @@ using Xunit;
 namespace FutureCop.Assets.Tests;
 
 /// <summary>
-/// Todo 182: the Sky Captain's <c>+0x120</c> animation track. gInitHoverEnemy installs it from the
+/// The Sky Captain's <c>+0x120</c> animation track. gInitHoverEnemy installs it from the
 /// model instance's clip table (<c>obj-&gt;unk28-&gt;unk10 != 0</c>, gInitHoverEnemy.c:279-281) with
 /// gSetAnimClipTable (func_80044988), and the flyer tick advances it with
 /// <c>gAdvanceAnimTrack(o, o + 0x120, dt, 0)</c> followed by <c>gSetModelFrame(o-&gt;unk28, o-&gt;unk12C)</c>

@@ -1,5 +1,47 @@
 ## Status
 
+Task 286 removal delivered 2026-12-20 in this commit on branch `task/1221-286` (base
+`80d974194737fe251f2778e1af804f1bf99079d3`; the older Status blocks below are kept unchanged as
+history). Kai decision 2026-12-20: the labelled deviation is removed — the boot movie no longer falls
+back to `StopwatchMovieClock` when `pw-play` cannot start. Chosen behaviour: `BootMovieAudio.TryStart()`
+already reports the error on stderr, and the launcher now skips the boot movie playback instead of pacing
+frames off the host stopwatch (`tools/FcMainMenu/Program.cs:27-39`). Reason: `WveMoviePlayer` paces every
+frame deadline off `IMovieClock.Read()` (`src/FutureCop.Assets/WveMoviePlayer.cs:11-21`), so without the
+audio clock there is no retail pacing source; substituting a host stopwatch would reintroduce exactly the
+deviation Kai removed, and no other mechanic is invented. The rest of the launcher keeps working,
+including `FrontEndMoviePlayer` with its own `StopwatchMovieClock`
+(`tools/FcMainMenu/Program.cs:47`) — that line is the separate front-end clip path (todo 270 item 3) and
+is untouched. The skip path (todo 288) is unchanged and still green (`BootIntroMovieTests`). The
+launcher-side skip decision lives in `Program.cs` top-level code, which the headless test project does
+not compile, so the focused test pins the sequence-side contract it relies on: `BootMovieSequence.Run`
+rejects a null clock before any resource is resolved, so no host-clock fallback can hide inside the boot
+path (`tests/FutureCop.Assets.Tests/MovieAudioTests.cs:58-71`,
+`BootSequenceRefusesAMissingClockInsteadOfSubstitutingAHostStopwatch`).
+
+Verification at this base: `dotnet build tools/FcMainMenu/FcMainMenu.csproj -m:1` exit 0 (0 errors) and
+`dotnet build tests/FutureCop.Assets.Tests/FutureCop.Assets.Tests.csproj -m:1` exit 0. Filtered runs with
+`FC_REQUIRE_RETAIL=1`, `FC_RETAIL_DISC=$PWD/build/disc/files`,
+`FUTURECOP_SLUS=$PWD/build/disc/files/SLUS_007.39` (`dotnet test
+tests/FutureCop.Assets.Tests/FutureCop.Assets.Tests.csproj --no-build -m:1 --filter
+"FullyQualifiedName~<Class>"`; counts are Failed / Passed / Skipped): `MovieAudioTests` exit 0 —
+0 / 10 / 0 (the 9 previous tests plus the new one), `BootIntroMovieTests` exit 0 — 0 / 5 / 0.
+
+Mutation witness: `src/FutureCop.Assets/BootMovieSequence.cs:90`
+(`ArgumentNullException.ThrowIfNull(clock);`) replaced with `clock ??= new StopwatchMovieClock();` — the
+removed fallback reintroduced inside the sequence. Forced `dotnet build
+tests/FutureCop.Assets.Tests/FutureCop.Assets.Tests.csproj -m:1 --no-incremental` exit 0, then
+`FullyQualifiedName~MovieAudioTests` exit 1 — Failed 1 / Passed 9 / Skipped 0 — with the new test RED
+("Assert.Throws() Failure: No exception was thrown"). Restored via `git checkout --`; SHA-256 before and
+after: `30317ee4c18d303272a2ccb635ca5af3bbb8aef96157c8cf106df7ffd8089fa7` /
+`30317ee4c18d303272a2ccb635ca5af3bbb8aef96157c8cf106df7ffd8089fa7` (equal; worktree clean at commit
+time). Forced `--no-incremental` rebuild exit 0 and green rerun: `MovieAudioTests` exit 0 — 0 / 10 / 0,
+`BootIntroMovieTests` exit 0 — 0 / 5 / 0, `FcMainMenu` build exit 0.
+
+Not run here: the full asset suite (orchestrator's job) and any live `pw-play` output device; Kai's
+listening check remains open (see `## Open`). No audible result is claimed.
+
+## Status
+
 Re-verified 2026-12-18 at base `57aec567601781c6632155bc98def38c4e918e5c` (branch `task/1222-286v`,
 docs-only; the older Status block below is kept unchanged as history). The delivery is present at
 this base and every cited port symbol exists at the cited line: `WveDemux.cs:86-87` (`sink.Audio` /
@@ -131,9 +173,10 @@ filter returned Failed 0 / Passed 9 / Skipped 0, exit 0.
   calls `IMovieAudioClock.StopAudio()` in `finally` on completion or skip abort.
 - `tools/FcMainMenu/Program.cs` replaces the boot `StopwatchMovieClock` with `BootMovieAudio` (using
   `SoundMixer(22050)` + `pw-play --raw --rate 22050 --channels 2 --format s16 --latency 40ms -` +
-  `LinuxAudioPipe.TryLimit`, the same output path as `MenuAudio` and `LevelAudio`, with
-  `StopwatchMovieClock` retained only as a fallback when `pw-play` cannot start) and passes
-  `bootAudio.Clock` to `BootMovieSequence.Run`.
+  `LinuxAudioPipe.TryLimit`, the same output path as `MenuAudio` and `LevelAudio`) and passes
+  `bootAudio.Clock` to `BootMovieSequence.Run`. Task 286 (Kai decision 2026-12-20, see the Status block
+  at the top) removed the `StopwatchMovieClock` fallback: when `pw-play` cannot start, the error is
+  reported on stderr and the boot movie playback is skipped.
 - Measured retail boot counts (`tests/FutureCop.Assets.Tests/MovieAudioTests.cs`,
   `BootProductionPathDeliversRetailChunksToSoundMixerAndPacesDeadlinesFromAudioClock`):
   - `EA_LOGO.FSV`: 19 chunks (18 `au00`, 1 `au01`, 63,072 ADPCM bytes/ch = 110,376 PCM samples/ch,
@@ -155,7 +198,8 @@ filter returned Failed 0 / Passed 9 / Skipped 0, exit 0.
 
 Deliver the movie audio stream for the boot path: decode the pushed chunks and play them through the
 existing SPU mixer (`src/FutureCop.Audio`), and pace the frames off that same audio clock instead of
-relying on the host `StopwatchMovieClock` (`tools/FcMainMenu/Program.cs:30-31`, retained as fallback).
+relying on the host `StopwatchMovieClock` (`tools/FcMainMenu/Program.cs:27-39`; the fallback was removed
+by task 286, see the Status block at the top).
 The transport must be the one `WveMoviePlayer` exposes so mission/attract `.wve` clips can reuse it
 without rework. Boot movie skipping (todo 288) and live rescaling (todo 287) are separate entries.
 
@@ -174,13 +218,10 @@ without rework. Boot movie skipping (todo 288) and live rescaling (todo 287) are
   is claimed. The filtered tests assert chunk delivery (19 / 210), nonzero stereo PCM and
   mixer-clock deadlines in-process; they do not exercise the live output device.
 - **Device-only checks (unverified).** The `pw-play` PipeWire output path
-  (`tools/FcMainMenu/Program.cs:30-31`) was not run at this base; actual sound on hardware, output
-  latency and the fallback behaviour are unobserved.
+  (`tools/FcMainMenu/Program.cs:31`) was not run at this base; actual sound on hardware and output
+  latency are unobserved.
 - **Full suite and `FcMainMenu` build (not run here).** Only the three named filtered classes were
   run at `57aec567`; the full `FutureCop.Assets.Tests` suite and the `FcMainMenu` project build were
   not executed in this re-verification, so their status at this base is unverified.
-- **Labelled deviation.** `StopwatchMovieClock` is retained as a fallback when `pw-play` cannot
-  start (`tools/FcMainMenu/Program.cs:31`); on that fallback path frames are paced off the host
-  stopwatch instead of the audio clock — a deliberate port deviation, not retail behaviour.
 - **Separate entries.** Boot movie skipping (todo 288) and live rescaling (todo 287) are separate
   todos and remain open here.

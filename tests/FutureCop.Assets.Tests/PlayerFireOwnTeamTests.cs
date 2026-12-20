@@ -6,7 +6,7 @@ using Xunit;
 namespace FutureCop.Assets.Tests;
 
 /// <summary>
-/// Todo 267, the own-fire question, pinned on the producing path. Retail has no rule that keeps the
+/// The own-fire question, pinned on the producing path. Retail has no rule that keeps the
 /// player's fire off the player's own units: the pair sweep hands message 11 to both sides
 /// unconditionally once the part test reports a hit (gTestEntityPairCollision.c:91-100), the object
 /// gate only asks the two objects' message 10 when their flag word carries 0x800000
@@ -70,7 +70,7 @@ public class PlayerFireOwnTeamTests
     }
 
     /// <summary>
-    /// Todo 267, gap 2: the player's own rocket blast. The direct-shot projectile runs
+    /// Gap 2 of the own-fire question: the player's own rocket blast. The direct-shot projectile runs
     /// gApplyRadialContactDamage when its own message 4 arrives
     /// (<c>gHandleDirectShotProjectile.c:163-174</c>: the amount is the projectile's <c>+0x1A</c>
     /// scaled by the distance from its spawn words, the radius is <c>+0xD0 &lt;&lt; 8</c>), and that

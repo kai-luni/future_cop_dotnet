@@ -24,15 +24,19 @@ if (window == null) { Console.Error.WriteLine("Cannot open X11 display."); retur
 string? discFiles = labels.UnavailablePath == null ? BootMovieSequence.DiscFilesDirectory(labels.ArchivePath) : null;
 if (discFiles != null && Directory.Exists(discFiles))
 {
-    Console.WriteLine("Boot movie: Escape, Enter, Space or X skips the running movie.");
     // Stream movie audio through SoundMixer voices 22/23 (0x400000 / 0x800000, mode-4 pitch 0x800 = 22050 Hz)
-    // to pw-play and pace video frame deadlines off that audio clock instead of the host stopwatch.
+    // to pw-play and pace video frame deadlines off that audio clock. When pw-play cannot start there is
+    // no retail pacing source: TryStart has already reported the error on stderr, so the boot movie is
+    // skipped instead of being paced off the host stopwatch (todo 286, Kai decision 2026-12-20).
     using var bootAudio = BootMovieAudio.TryStart();
-    IMovieClock bootClock = (IMovieClock?)bootAudio?.Clock ?? new StopwatchMovieClock();
-    // A key press reports the watched Cross bit (gMovieStreamDemux.c:102-113), so the demux aborts
-    // the running movie the way retail does; the next movie of the sequence starts fresh.
-    BootMovieSequence.Run(discFiles, new WindowMovieSink(window), bootClock,
-        BootMovieSequence.SkipPadPoll(window.TakeSkipKeyPress));
+    if (bootAudio != null)
+    {
+        Console.WriteLine("Boot movie: Escape, Enter, Space or X skips the running movie.");
+        // A key press reports the watched Cross bit (gMovieStreamDemux.c:102-113), so the demux aborts
+        // the running movie the way retail does; the next movie of the sequence starts fresh.
+        BootMovieSequence.Run(discFiles, new WindowMovieSink(window), bootAudio.Clock,
+            BootMovieSequence.SkipPadPoll(window.TakeSkipKeyPress));
+    }
 }
 // gUpdateAndDrawFrontEndMenu.c:376-382: the movie a deferred transition captured (cwrules.wve of
 // gSelectCrimeWar2P, brf*.wve of a Crime War row) is played by gPlayMovieClip (func_80082DDC) with

@@ -6,7 +6,7 @@ using Xunit;
 namespace FutureCop.Assets.Tests;
 
 /// <summary>
-/// Todo 267, the own-emplacement half of the own-fire question, pinned on the producing path.
+/// The own-emplacement half of the own-fire question, pinned on the producing path.
 /// The player's own <em>captured</em> outpost is damaged by the player's own fire exactly like the
 /// own Csac unit <see cref="PlayerFireOwnTeamTests"/> measures, because a type-0x24 outpost reaches
 /// the same damage routine through the same pair pass: the sweep sends message 11 to both sides once

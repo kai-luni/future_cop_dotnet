@@ -7,7 +7,7 @@ using Xunit;
 namespace FutureCop.Assets.Tests;
 
 /// <summary>
-/// Todo 182 regression: a linked type-8 gun turret's type-2 direct shot that reaches the Sky
+/// The Sky Captain damage regression: a linked type-8 gun turret's type-2 direct shot that reaches the Sky
 /// Captain drone damages it through the production frame. Retail's region pass offers every
 /// D_800A8F90 member to a projectile's pair (func_800623FC -> func_800620D8:99-100); the drone is
 /// a normal member of that table, so the contact reaches func_800357C0's message 11, falls to
@@ -83,7 +83,7 @@ public sealed class TurretSkyCaptainDamageTests
 
     /// <summary>
     /// The coarse-gate-only frame and the first contact frame of the direct-shot trajectory below.
-    /// The matched original run (QEMU, unchanged PS1 units at 76bbd148, obj/todo182-qemu/inputs
+    /// The matched original run (QEMU, unchanged PS1 units at 76bbd148, inputs
     /// regenerated from this test's loop; todo 183) covered the trajectory of the Captain's former own
     /// generator: coarse gate with mask 0 at frame 175, first contact at 176 (mask 0x80004000,
     /// 750 -> 650). Todo 246 moved the Captain's patrol draws onto the level's one primary stream, so
