@@ -12,9 +12,23 @@ var launch = MenuArchive.PrepareLaunch(args.FirstOrDefault(), Environment.GetEnv
 var labels = launch.Labels;
 var flow = launch.Flow;
 var menu = flow.Menu;
-// Retail main-menu backdrop: descriptor 1 of FE.MIS (gSetupFrontEndMenus.c:161, gComposeScreenSlices
+// Retail main-menu backdrop: descriptor 1 of FE.MIS (gSetupFrontEndMenus.c:159, gComposeScreenSlices
 // func_800826AC blocks 3 and 4). Null keeps the flat-fill failure path in RenderMenuFrame.
 var backdrop = FrontEndBackdrop.TryLoad(labels.UnavailablePath == null ? labels.ArchivePath : null);
+// Retail panel backdrops (todo 275): every other menu panel composes the descriptor its retail menu
+// descriptor carries at +3 (MenuFlow.BackdropDescriptorFor, gSetupFrontEndMenus.c unk03 values).
+// Loaded lazily and cached per descriptor because TryLoad re-reads and decodes the archive; null
+// keeps DrawPanel's flat fill (no archive, or a screen retail draws without a front-end backdrop).
+var panelBackdrops = new Dictionary<int, FrontEndBackdrop?>();
+FrontEndBackdrop? PanelBackdrop(int descriptor)
+{
+    if (!panelBackdrops.TryGetValue(descriptor, out var cached))
+    {
+        cached = FrontEndBackdrop.TryLoad(labels.UnavailablePath == null ? labels.ArchivePath : null, descriptor);
+        panelBackdrops[descriptor] = cached;
+    }
+    return cached;
+}
 using var window = MenuWindow.Open(width, height);
 if (window == null) { Console.Error.WriteLine("Cannot open X11 display."); return; }
 // gGameMain.c:237-240: after the profile transfer the boot shows the EA logo and then
@@ -116,7 +130,12 @@ while (true) {
         window.DrawScene(flow);
         drawMs = Stopwatch.GetElapsedTime(drawStart).TotalMilliseconds;
     }
-    else if (flow.Panel(labels.Lookup) is { } panel) window.DrawPanel(panel, labels.UnavailablePath, flow.LastLoadErrorPath);
+    else if (flow.Panel(labels.Lookup) is { } panel)
+    {
+        int? descriptor = MenuFlow.BackdropDescriptorFor(screen, flow.FrontEnd.Session.Players);
+        window.DrawPanel(panel, labels.UnavailablePath, flow.LastLoadErrorPath,
+            descriptor is int d ? PanelBackdrop(d) : null);
+    }
     if (frameLog != null) {
         frameLog.WriteLine($"{frameIndex},{periodMs:F2},{drawMs:F2},{MenuWindow.LastSceneRenderMs:F2},{MenuWindow.LastScenePresentMs:F2},{MenuFlow.MsLevel:F2},{MenuFlow.MsHud:F2},{MenuFlow.MsBlit:F2},{MenuFlow.BytesLevel / 1024.0:F1},{MenuFlow.BytesHud / 1024.0:F1},{MenuFlow.BytesBlit / 1024.0:F1},{MenuFlow.Packets},{MenuFlow.Cells},{GC.GetTotalAllocatedBytes(false) / 1048576.0:F3},{GC.CollectionCount(0)},{GC.CollectionCount(2)},{screen}");
         if ((++frameIndex % 60) == 0) frameLog.Flush();
@@ -519,7 +538,7 @@ sealed class MenuWindow : IDisposable
     private byte[]? menuPixels;
     private GCHandle menuPin;
     private IntPtr menuImage;
-    /// <summary>Renders the production main-menu frame raster and uploads it to the target.</summary>
+    /// <summary>Renders the production menu-frame raster (main menu and panels) and uploads it to the target.</summary>
     private void DrawMenuBackground(FrontEndBackdrop? backdrop)
     {
         menuRgb ??= new byte[width * height * 3];
@@ -703,8 +722,10 @@ sealed class MenuWindow : IDisposable
         DrawFileNotice(unavailableArchive, 4);
         Present();
     }
-    public void DrawPanel(MenuPanel panel, string? unavailableArchive, string? failedMission) {
-        XSetForeground(display, DrawGc, 0x10182e); XFillRectangle(display, Target, DrawGc, 0, 0, (uint)width, (uint)height);
+    public void DrawPanel(MenuPanel panel, string? unavailableArchive, string? failedMission, FrontEndBackdrop? backdrop = null) {
+        // Retail panel backdrop (todo 275): the composed descriptor picture over the flat fill;
+        // RenderMenuFrame keeps the 0x10182e flat fill when no backdrop is available.
+        DrawMenuBackground(backdrop);
         Text(panel.Heading, 50, 0x73c5ff);
         if (panel.Round is { } round) Text(round, 68, 0xffffff);
         foreach (var row in X11PanelLayout.Rows(panel.Entries, panel.Selected, width, MeasureText))
