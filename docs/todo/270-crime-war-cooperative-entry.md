@@ -19,6 +19,60 @@ Port the guarded cooperative selector and consume its transition in MenuFlow. Re
 
 ## Status
 
+PARTIAL — re-verified at package base `7bcba6b137c1bcf2be8a763082ce01bca64359d2`, branch
+`task/1219-270` (docs-only re-verification: filtered classes only, never the full suite; no
+playtest). No file this todo cites changed since the previous re-verification at `b4207f1a`:
+`git diff --name-only b4207f1a..HEAD` lists only the new RPNS test files
+(`tests/FutureCop.Assets.Tests/Rpns*Tests.cs`), `tests/golden/rpns-extra-294..298.vectors` and
+docs, and `tools/FcMainMenu/MenuFlow.cs` still hashes to the `6e5a87ba…a0eb` recorded below, so
+the proof gaps and open criteria are unchanged. Test-project build exit 0, 27 warnings; every
+filter below ran with `FC_REQUIRE_RETAIL=1`, `FC_RETAIL_DISC=$PWD/build/disc/files`,
+`FUTURECOP_SLUS=$PWD/build/disc/files/SLUS_007.39` and `--no-build -m:1`:
+
+| `FullyQualifiedName~` filter | exit | F / P / S |
+| --- | --- | --- |
+| `HudLiveFeedTests` | 0 | 0 / 11 / 0 |
+| `MenuFlowTests` | 0 | 0 / 72 / 0 |
+| `PortraitPlaybackTests` | 0 | 0 / 8 / 0 |
+| `FrontEndMovieTests` | 0 | 0 / 5 / 0 |
+| `CrimeWarEntryTests` | 0 | 0 / 6 / 0 |
+| `BootIntroMovieTests` | 0 | 0 / 5 / 0 |
+| `CrimeWarSplitFrameTests` | 0 | 0 / 2 / 0 |
+
+`FullyQualifiedName~CrimeWarSingleViewFrameTests` (the file name) still exits 0 with **no
+matching tests**; the class is `CrimeWarSplitFrameTests` at `CrimeWarSingleViewFrameTests.cs:18`.
+
+Witness re-reproduced: at `MenuFlow.cs:1459` the split gate `Level?.SecondPlayer is not null`
+gained `&& FrontEnd.Session.Split != 0`; after a forced
+`dotnet build tests/FutureCop.Assets.Tests/FutureCop.Assets.Tests.csproj --no-incremental -m:1`
+(exit 0), `FullyQualifiedName~CrimeWarSplitFrameTests` went red, exit 1, 2 failed / 0 passed /
+0 skipped — `StartedCooperativeMissionRendersBothSplitSubScreens` and
+`ModeWordDoesNotChangeTheSubScreenPasses`, both `Assert.NotNull() Failure: Value is null`.
+`git checkout --` restored the file byte-identically (SHA-256
+`6e5a87baf76d693aba36572ac30850d8badb0d7f3dffd51ed414144857b4a0eb` before and after), the forced
+rebuild exited 0 and the filter returned exit 0, 0 failed / 2 passed / 0 skipped.
+
+Citation re-pin at this head: five numbers in the history block below were off by one or covered
+too little and are corrected in place — `CrimeWarEntryTests.cs:192-212` → `:192-213`,
+`:138-182` → `:143-183`, `CrimeWarSingleViewFrameTests.cs:86-164` → `:86-165`,
+`MenuFlowTests.cs:95-190` → `:95-235`, `MenuFlow.cs:621-630` → `:621-633`. Every other port
+citation this verification relies on was re-checked against the files at this head and holds:
+`PrecinctAssaultFrontEnd.cs:224-235`, `MenuFlow.cs:312-332,323,416-424,423,811-833,1025-1045,1459`,
+`HudLiveFeedTests.cs:489-509`, `CrimeWarEntryTests.cs:63-136`,
+`CrimeWarSingleViewFrameTests.cs:18`. C spot-checks (read-only) also hold:
+`gSelectCrimeWar2P.c:44-65`, `gPlayMovieClip.c` (60 lines; `:45,47-50,51-55,57-59`),
+`gRunSessionFrame.c:198,207,211,247,256-260,286,293-297,327`, `gDrawInGameHud.c:210-211,213`,
+`gDrawProfileSlotList.c:164-165,169-180,196-215`, `gUpdateAndDrawFrontEndMenu.c:376-382,401-404`.
+
+What stays open: everything in `## Open` — the live-handoff proof gaps (transition 4 at live
+dispatch, the two mode-byte resets from nonzero values, reset-before-list ordering at the
+callback), the six unverified level outcomes, the unported `gPlayMovieClip` audio and timing
+guards, the solo-Precinct marker/badge coverage and Kai's playtest. No cited code changed at this
+base, so no gap closed.
+
+History — previous re-verification at base `b4207f1a9496e15ad40f157aca92b670111e00ef` (kept as
+record; its per-class counts and witness result were re-measured at `7bcba6b` and agree):
+
 PARTIAL — re-verified at package base `b4207f1a9496e15ad40f157aca92b670111e00ef` (not a full
 suite or playtest). `SelectCrimeWar2P` resets state and sets transition 4 and the one-shot movie
 (`src/FutureCop.Game/PrecinctAssaultFrontEnd.cs:224-235`; C `gSelectCrimeWar2P.c:44-65`); the live
@@ -29,13 +83,13 @@ without first making them nonzero. The order of reset before list setup is visib
 independently observed at the callback by these tests. See `## Open` for these proof gaps.
 
 The selected `m2c` and `m3b` mission paths and progress-window return are exercised through the
-menu (`CrimeWarEntryTests.cs:63-136,192-212`; `MenuFlow.cs:416-424,811-833`). The split-frame tests
+menu (`CrimeWarEntryTests.cs:63-136,192-213`; `MenuFlow.cs:416-424,811-833`). The split-frame tests
 start `m2c` and assert both rendered passes and the HUD score gate
-(`CrimeWarSingleViewFrameTests.cs:86-164`). The pending movie sites call the player before transition
-(`MenuFlow.cs:323,423,621-630`); `FrontEndMovieTests` covers both menu requests and separately decodes
+(`CrimeWarSingleViewFrameTests.cs:86-165`). The pending movie sites call the player before transition
+(`MenuFlow.cs:323,423,621-633`); `FrontEndMovieTests` covers both menu requests and separately decodes
 the shipped rules clip, not a visual playtest. The panel describes sprite IDs in text, not the retail
 sprite layout. In particular the state-marker and level-badge tests are *solo Precinct Assault*
-(`CrimeWarEntryTests.cs:138-182`), not a Crime War visual result.
+(`CrimeWarEntryTests.cs:143-183`), not a Crime War visual result.
 
 Filtered Retail-required results at this base (test-project build exit 0, 27 warnings; counts are
 Failed/Passed/Skipped; all test exits 0):
@@ -69,7 +123,7 @@ Other historical mutation and full-suite counts below were not re-run here.
 
 Citation corrections: the old Evidence is a baseline, not this head — `MenuFlow.cs:178-199` no
 longer describes the accept filter (now `:312-318`), `HudLiveFeedTests.cs:194` no longer cites the
-mode (see `:489-509`), and the old no-test-matches grep is stale (`MenuFlowTests.cs:95-190`). The
+mode (see `:489-509`), and the old no-test-matches grep is stale (`MenuFlowTests.cs:95-235`). The
 Implementation's early “no decoder ported” describes an earlier round; playback now exists. Current C
 `gPlayMovieClip.c` ends at line 60: small geometry is `:47-50`, wide geometry `:51-55`, audio enable
 and overlay/deadline are `:45,57-59`; the older `:52-55`, `:56-60` and `:58-60` citations are stale.
@@ -296,6 +350,10 @@ Assault split-screen tests (`SplitScreenViewTests`, `SplitScreenFrameDriverTests
 
 ## Open
 
+All items below were re-checked at base `7bcba6b137c1bcf2be8a763082ce01bca64359d2` and remain
+open: no file this todo cites changed since `b4207f1a`, so no proof gap closed and no claim is
+superseded.
+
 - Handoff proof remains incomplete: exercise transition 4 at live dispatch, the two mode-byte resets
   from nonzero values, and reset-before-list ordering on the actual path. The existing direct and live
   assertions described in `## Status` do not independently prove all of those observations.
@@ -314,9 +372,10 @@ Assault split-screen tests (`SplitScreenViewTests`, `SplitScreenFrameDriverTests
   gated to mode 1 / one player. The earlier broad claim that the Crime War hub draws all markers and
   the badge is stale. The text-panel assertions are not a visual sprite-layout test.
 - The prior report says four of eight levels (`m3a`, `ov`, `m1a1`, `m4a1`) fail to start with an
-  unsupported WALK spawn record and `m2c`, `m3b`, `un`, `lax1` start. This re-verification tested
-  `m2c` and `m3b` only; the other six outcomes remain unverified at this base. Objectives, full mission
-  flow, `gPlayCrimeWarMissionMovies` and radar behavior beyond the filtered assertions are not claimed.
+  unsupported WALK spawn record and `m2c`, `m3b`, `un`, `lax1` start. The `b4207f1a` and `7bcba6b`
+  re-verifications tested `m2c` and `m3b` only; the other six outcomes remain unverified at
+  `7bcba6b`. Objectives, full mission flow, `gPlayCrimeWarMissionMovies` and radar behavior beyond
+  the filtered assertions are not claimed.
 - Kai's human playtest of 2 PLAYER COOPERATIVE remains unproven; no device, window or visual playtest
   was performed here. No full Retail suite or asset-free CI was run under this filtered-only assignment.
 - Front-end movie playback is wired for the two pending-movie sites of

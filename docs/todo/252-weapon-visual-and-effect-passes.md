@@ -1,5 +1,56 @@
 ## Status
 
+Re-verified on branch `task/1219-252` at base `7bcba6b137c1bcf2be8a763082ce01bca64359d2`.
+This is a docs-only re-verification: items 4-5, item 6(a) (cone branch, todo 278), the
+shipped-data armed-dome reachability qualification below, full-suite/GPU verification and in-game
+playtest remain open. The prior shipped-data census alone does not prove the armed dome unreachable
+in all modes: `WeaponSlots.Reset` scales `AmmoB` at `src/FutureCop.Game/WeaponSlots.cs:84-107`,
+and mode 3 supplies `9999` even for zero at `:119-124`; `LevelScene.EnableFiring` passes the session
+option at `src/FutureCop.View/LevelScene.cs:578-594`, and `LevelWeapons` reads the reserve at
+`src/FutureCop.View/LevelWeapons.cs:578-581`. The original also sets both values to 9999 in mode 3
+(`gResetPlayerWeaponLoadout.c:85-101`). Whether that mode reaches the armed branch in a shipped
+interactive session is not established here. An armed-path test uses injected reserve under the
+default setup; it is not a shipped-session reachability proof.
+
+The production paths are present: kind-15 spin rebuild at `src/FutureCop.View/LevelWeapons.cs:1156`,
+shot draw at `src/FutureCop.View/LevelScene.cs:5502-5525`, occupancy guard at
+`src/FutureCop.Game/MapObjectRegistry.cs:2101-2107`; dome armed flag at
+`src/FutureCop.Game/DomeEffectPool.cs:40`, lobe/armed geometry at
+`src/FutureCop.View/BeamGeometry.cs:338-349,:407-465,:489-520` and contact path at
+`src/FutureCop.View/LevelWeapons.cs:688-773`; marker tick at
+`src/FutureCop.View/BeamGeometry.cs:828-880`, spawn and flat/cone gate at
+`src/FutureCop.View/LevelSceneEnemyVisuals.cs:228-232,:257-274`, node width at
+`src/FutureCop.Game/SpawnTableFactory.cs:302-324`, phase at
+`src/FutureCop.View/LevelScene.cs:1728,:2045,:3455`. The PA attachment census is at
+`tests/FutureCop.Assets.Tests/CellEventConsumptionTests.cs:303`; the PA/CW weapon cell census is at
+`:347` and the node-width witness at `:439`; the PA dome census and injected-armed test are at
+`tests/FutureCop.Assets.Tests/DomeFieldContactTests.cs:508,:318`. The named production and test files
+are unchanged from `b4207f1a`, but the stale evidence references below are corrected at this head.
+`LevelWeapons.cs:650-654` still says the armed flag is not modeled; its actual implementation at
+`:741-764` contradicts that old comment. No source was edited here.
+
+Retail required (`FC_REQUIRE_RETAIL=1`, `FC_RETAIL_DISC=$PWD/build/disc/files`,
+`FUTURECOP_SLUS=$PWD/build/disc/files/SLUS_007.39`): the Assets project build exited 0 (27 warnings,
+0 errors). Each class was run separately with `dotnet test tests/FutureCop.Assets.Tests/FutureCop.Assets.Tests.csproj --no-build -m:1 --filter "FullyQualifiedName~<Class>"`:
+- `Kind15ProximityTests`: exit 0, Failed 0, Passed 5, Skipped 0.
+- `Kind15SpinAndOccupancyTests`: exit 0, Failed 0, Passed 2, Skipped 0.
+- `CellEventConsumptionTests`: exit 0, Failed 0, Passed 9, Skipped 0.
+- `DomeFieldContactTests`: exit 0, Failed 0, Passed 10, Skipped 0.
+- `MuzzleEffectGeometryTests`: exit 0, Failed 0, Passed 8, Skipped 0.
+
+Witness: changed `SpawnTableFactory.BuildNodeWidth(short, short?)` to `return rawWidth;`, rebuilt
+with `dotnet build tests/FutureCop.Assets.Tests/FutureCop.Assets.Tests.csproj --no-incremental -m:1`
+(exit 0), and ran `CellEventConsumptionTests` filtered: exit 1, Failed 3, Passed 6, Skipped 0.
+Failures: `BuildNodeWidthMatchesGBuildNodePlacementArms`,
+`ThePlayerCellNodeFiresTheGroundMarkerEveryFourthFrame`, and
+`EveryShippedWeaponCellEventReachesTheGroundMarkerField`. Restored via `git checkout --`,
+SHA-256 before/after both `c612b84ecbdf83e0f60e8531ad2d6fd68802a7f12217fde745b1db091741e046`;
+the no-incremental rebuild exited 0 and the same filter exited 0, Failed 0, Passed 9, Skipped 0.
+The full Assets and GPU suites were not run at this base; the orchestrator owns integrated-head
+full-suite verification.
+
+### Previous status (historical, `b4207f1a`)
+
 Partly delivered, kept open for items 4-5, item 6(a) (cone branch, todo 278), the data-latent
 armed dome branch (item 3), full-suite / Gpu verification, and in-game playtest.
 Re-verified at base `b4207f1a9496e15ad40f157aca92b670111e00ef` (`b4207f1a`, branch `task/1218-252v`):
@@ -9,11 +60,12 @@ all production code and tests from rounds 1-6 are present (`Kind15Motion.SpinBas
 `AddCellEventNode` at `src/FutureCop.View/LevelSceneEnemyVisuals.cs:228-257`,
 `SpawnTableFactory.BuildNodeWidth` at `src/FutureCop.Game/SpawnTableFactory.cs:302-324`, and
 `IncrementSceneFrameCounter` at `src/FutureCop.View/LevelScene.cs:1728,:2045,:3455`). C citations
-in `## Evidence` and `## Open` still match `/home/kai-luni/git/future-cop-lapd-ps1`; two port
-line citations in untouched `## Evidence` are stale at `b4207f1a` and are re-pinned here:
-`ApplyPrimaryOccupancy` is at `src/FutureCop.Game/MapObjectRegistry.cs:2101` (cited as `:2011`),
-and `NoShippedAttachmentColumnSpawnsTheEmitterKind` is at
-`tests/FutureCop.Assets.Tests/CellEventConsumptionTests.cs:303` (cited as `:146`). Also pinned:
+in `## Evidence` and `## Open` were checked at `b4207f1a`; at that time two port citations in
+`## Evidence` had drifted: `ApplyPrimaryOccupancy` had moved from `MapObjectRegistry.cs:2011` to
+`src/FutureCop.Game/MapObjectRegistry.cs:2101`, and `NoShippedAttachmentColumnSpawnsTheEmitterKind`
+had moved from `CellEventConsumptionTests.cs:146` to
+`tests/FutureCop.Assets.Tests/CellEventConsumptionTests.cs:303`. They are corrected in the current
+Evidence section. Also pinned:
 `NoShippedKind13RecordOpensTheArmedLobeSpriteGate` at
 `tests/FutureCop.Assets.Tests/DomeFieldContactTests.cs:508`,
 `EveryShippedWeaponCellEventReachesTheGroundMarkerField` at
@@ -46,8 +98,8 @@ here).
 Todo 97 settled the dispatch, ammo and sound of all five shipped player weapons and ported the
 kind-15 proximity, dome contact and cell-event store families. Several downstream passes were
 recorded as "not ported" and would be lost by the deletion of 97; they are carried here. Items 1-3
-are closed (item 3 including the armed-lobe sprite and its block-flag model, which stays latent for
-every shipped record; see `## Open`), and 4-6 are recorded with the C lines and the shipped-data
+are implemented (item 3 including the armed-lobe sprite and its block-flag model, with shipped-mode
+reachability still open; see `## Open`), and 4-6 are recorded with the C lines and the shipped-data
 condition that decides whether a record ever reaches them.
 
 1. **Kind-15 spin rotation matrix (visual)** — implemented: `gStepProjectileMotion.c:215-218` now
@@ -63,8 +115,10 @@ condition that decides whether a record ever reaches them.
    `:370-376` runs from `DomeLobeField.TakeArmedLobePoint` through
    `BeamGeometry.ArmedLobeBeam`, gated on the block's armed flag that
    `gWeaponEffectUpdate.c:82-88` mirrors from the slot's `+0x8A` reserve word. That word is the
-   record's second ammunition half and is zero in every shipped kind-13 record, so the sprite path
-   is never taken by retail data; the same flag also selects the fixed 1000 damage of `:353-354`,
+   record's second ammunition half and is zero in every kind-13 record in the five PA missions.
+   This leaves the sprite path dormant for the default difficulty, but mode 3 scales even a zero
+   reserve to 9999; shipped-session reachability at that mode remains open (see `## Open`). The same
+   flag also selects the fixed 1000 damage of `:353-354`,
    the `-0x50` radius kick of `:342-346` and the cleared bit 2 of the dome mesh.
 4. **Action-0x11 attach sweep family** — still latent: no shipped action-0x11 column installs the
    kind-0x57 emitter the sweep gate requires.
@@ -109,7 +163,7 @@ condition that decides whether a record ever reaches them.
   `gGetSpawnDescColumn.c:59-61`: no column is answered, so `gSpawnEntityPrimaryType.c:57-58` never
   reaches `gSpawnTypeAtOwner`. The bit is written unconditionally for every kind-0xF projectile, so
   no shipped or edited weapon record can reach the spawn, and the port needs no occupancy node here.
-  `ApplyPrimaryOccupancy` (`MapObjectRegistry.cs:2011`) already ports `func_8003BC0C`; it stays
+  `ApplyPrimaryOccupancy` (`MapObjectRegistry.cs:2101`) already ports `func_8003BC0C`; it stays
   unwired on purpose.
 - **Dome visual.** C: `gUpdateDomeFieldEffect.c:209-237` copies the owner's 3x4 block into
   `self+0x18..+0x44` (the player-owner arm lifts the y translation by 0x1000 at :222), `:238-244`
@@ -175,7 +229,7 @@ condition that decides whether a record ever reaches them.
   and a kind-0x59 record, and the `gInstallSpawnRecord` order leaves 0x59 installed; half 1 spawns
   column 0x69 — raw 0x57 and 0x5A in the bank, 0x5A installed. Both installed records fail the
   `0x57` gate, so `gHandleBeamSweepEffect` never runs for the shipped loadout.
-  `NoShippedAttachmentColumnSpawnsTheEmitterKind` (`CellEventConsumptionTests.cs:146`) pins the same
+  `NoShippedAttachmentColumnSpawnsTheEmitterKind` (`CellEventConsumptionTests.cs:303`) pins the same
   conclusion across the five PA missions. A future bank whose installed record for an action-0x11
   column is the kind-0x57 emitter wakes the family and must port `gHandleBeamSweepEffect` (and
   `gSweepBeamSegments`) first. `D_8005CA04` still has no caller in the decompiled corpus (only its
@@ -463,16 +517,18 @@ Branch `task/1220-252` (base `9e6e3fd`), closing item 6(b) (node width) and item
 
 ## Open
 
-- **The armed state stays latent for shipped data (item 3).** The sprite, the 1000 damage word, the
-  `-0x50` kick and the cleared mesh bit are ported, but no shipped record reaches them:
-  `gWeaponEffectUpdate.c:78-88` reads the dome slot's `+0x8A` reserve word, which
-  `gResetPlayerWeaponLoadout` copies from the record's second ammunition half (`AmmoB`, the port's
-  `WeaponSlots.Reserve` at `src/FutureCop.Game/WeaponSlots.cs:45`), and every kind-13 record of
-  the five PA missions carries `AmmoB == 0` (`NoShippedKind13RecordOpensTheArmedLobeSpriteGate` at
-  `tests/FutureCop.Assets.Tests/DomeFieldContactTests.cs:508`), so the shipped dome always runs
-  the spent branch. `ArmedLobeSpriteDrawsFromTheFieldToTheContact`
-  (`tests/FutureCop.Assets.Tests/DomeFieldContactTests.cs:318`) exercises the armed branch only by
-  injecting `Slots.Reserve[0] = 9999` rather than from shipped mission data.
+- **Armed-state reachability (item 3).** The sprite, 1000 damage word, `-0x50` kick and cleared mesh
+  bit are ported. The census `NoShippedKind13RecordOpensTheArmedLobeSpriteGate` at
+  `tests/FutureCop.Assets.Tests/DomeFieldContactTests.cs:508` checks `AmmoB == 0` across the five PA
+  missions, and the default-mode test at `:278` demonstrates the spent branch. This census does not
+  cover every mode or prove every shipped mission. `WeaponSlots.Reset` at
+  `src/FutureCop.Game/WeaponSlots.cs:84-107,:119-124` sets even zero reserve to 9999 in mode 3, as does
+  `gResetPlayerWeaponLoadout.c:85-101`; the mode 3 option flows through
+  `src/FutureCop.View/LevelScene.cs:578-594` to the reserve gate at
+  `src/FutureCop.View/LevelWeapons.cs:578-581`. Establish whether an actual shipped interactive session
+  can select this mode and reach the armed path. `ArmedLobeSpriteDrawsFromTheFieldToTheContact`
+  (`tests/FutureCop.Assets.Tests/DomeFieldContactTests.cs:318`) uses injected `Slots.Reserve[0] = 9999`;
+  it is not a shipped-session test. The earlier unconditional latent claim is superseded.
 - **Action-0x0F ground-marker cone branch (item 6(a), todo 278).** `DomeMuzzleEffect.Advance`
   (`src/FutureCop.View/BeamGeometry.cs:828`) carries the sub-block gate `+0x2E` and all three
   `func_8006D520` calls (`gTickEffectNodes.c:116`, `:144`, `:146`), `SpawnTableFactory.BuildNodeWidth`
@@ -493,10 +549,10 @@ Branch `task/1220-252` (base `9e6e3fd`), closing item 6(b) (node width) and item
   port `gHandleBeamSweepEffect` / `gSweepBeamSegments` when a bank installs a kind-0x57 record for
   an action-0x11 column, and the message-9 arm only if a spawn class that forwards message 9
   (`gHandleDomeMeshEffect.c:88-90` swallows it for kind `0x5C`) appears.
-- **Full-suite and GPU verification (untested at `b4207f1a`).** Only the five named filtered classes
-  in `FutureCop.Assets.Tests` were run at `b4207f1a`; the full `FutureCop.Assets.Tests` suite and
-  `FutureCop.Gpu.Tests` were not executed here, so full-suite green status and GPU rendering remain
-  unverified at this base.
+- **Full-suite and GPU verification (untested at `7bcba6b`).** Only the five named filtered classes
+  in `FutureCop.Assets.Tests` were run at this base. The orchestrator owns integrated-head full retail
+  Assets verification; `FutureCop.Gpu.Tests` is also unverified here. Historical suite results are
+  not evidence for the integrated head.
 - **In-game playtest (Kai).** Live interactive playtest and visual inspection of the weapon visual,
   armed-lobe/arc rendering, and ground-marker passes were not performed and remain open until Kai's
   playtest.

@@ -29,9 +29,9 @@ HUD transformation up to the drawn arrow position and compare with retail.
 - **.NET vs PS1 — symptom reproduced and explained as retail behaviour.** The CONFT
   spawn pose is the reported frame 8386 (Open, `c5f4fd3`); the chain walk matches at
   every stage and the regression pins it (`090ec57`). The integration branch feeds
-  the heading and side through `MenuFlow.BuildHud` (`MenuFlow.cs:672-697`) into
-  `InGameHud.Markers` (`InGameHud.cs:283-297`); retail selects the radar origin and
-  emits the white heading line in `gDrawRadarMarkers.c:109-112`, reached via
+  the heading and side through `MenuFlow.BuildHud` (`tools/FcMainMenu/MenuFlow.cs:1326-1399`) into
+  `InGameHud.Markers` (`src/FutureCop.View/InGameHud.cs:319-339`); retail selects the radar origin and
+  emits the white heading line in `gDrawRadarMarkers.c:107-110` (earlier `8005A9C4.c:109-112`), reached via
   `gDrawInGameHud.c:202` and `gDrawTargetMarkers.c:60`. The background pass on the
   preceding line is separate. The line is a HUD-relative heading indicator, not a
   world-space marker expected to sit on the model.
@@ -54,6 +54,64 @@ HUD transformation up to the drawn arrow position and compare with retail.
 
 ## Status
 
+Code acceptance met and re-verified at base `7bcba6b137c1bcf2be8a763082ce01bca64359d2`
+(branch `task/1219-34`). The delivered tests
+`RadarHeadingIndicatorTests.ReportedFramesPinTheHeadingLineThroughMenuHudAndPainter` and
+`RadarHeadingIndicatorTests.SecondPlayersHeadingTickPaintsIntoTheRightSubScreenAtNonCardinalHeadings`
+exist at `tests/FutureCop.Assets.Tests/RadarHeadingIndicatorTests.cs:54,127` and pass at this
+head. Build and filtered runs re-measured at `7bcba6b137c1bcf2be8a763082ce01bca64359d2`
+(`dotnet build tests/FutureCop.Assets.Tests/FutureCop.Assets.Tests.csproj -m:1`, 0 errors, then
+`dotnet test tests/FutureCop.Assets.Tests/FutureCop.Assets.Tests.csproj --no-build -m:1 --filter "FullyQualifiedName~<ClassName>"`
+with `FC_REQUIRE_RETAIL=1`, `FC_RETAIL_DISC="$PWD/build/disc/files"`,
+`FUTURECOP_SLUS="$PWD/build/disc/files/SLUS_007.39"`):
+- `RadarHeadingIndicatorTests`: exit 0, Failed 0 / Passed 2 / Skipped 0 (Total 2)
+- `RadarMarkerTests`: exit 0, Failed 0 / Passed 27 / Skipped 0 (Total 27; includes
+  `RadarMarkerTests.DrawRadarMarkers_SelectsOriginHeadingAndTwoPlayerPartnerBearing` at
+  `tests/FutureCop.Assets.Tests/RadarMarkerTests.cs:283`)
+- `SplitScreenFrameDriverTests`: exit 0, Failed 0 / Passed 4 / Skipped 0 (Total 4; includes
+  `SplitScreenFrameDriverTests.StartConftLevel` at
+  `tests/FutureCop.Assets.Tests/SplitScreenFrameDriverTests.cs:36`)
+
+Unfiltered full-suite runs were NOT executed here (the orchestrator runs the full suite at the
+integrated head). Mutation witness reproduced at `7bcba6b137c1bcf2be8a763082ce01bca64359d2`:
+dropping the `-(int)heading` sign flip in `RadarMarkers.HeadingLineAngle`
+(`src/FutureCop.View/RadarMarkers.cs:550`, changing `-(int)heading` to `(int)heading`) and
+rebuilding with `dotnet build tests/FutureCop.Assets.Tests/FutureCop.Assets.Tests.csproj --no-incremental -m:1`
+(0 errors) turned `RadarHeadingIndicatorTests` RED with exit 1, Failed 2 / Passed 0 / Skipped 0
+(Total 2), failing both `FutureCop.Assets.Tests.RadarHeadingIndicatorTests.ReportedFramesPinTheHeadingLineThroughMenuHudAndPainter`
+and `FutureCop.Assets.Tests.RadarHeadingIndicatorTests.SecondPlayersHeadingTickPaintsIntoTheRightSubScreenAtNonCardinalHeadings`
+with `Expected: -2112, Actual: -1984` at heading 64. Restoring `src/FutureCop.View/RadarMarkers.cs`
+with `git checkout -- src/FutureCop.View/RadarMarkers.cs` gave byte-identical sha256
+`314bf46e4c88cf56f0d408cc62396dba07536724706768f337e011d8bd55e3e6` (before and after);
+rebuilding `--no-incremental` (0 errors) and re-running each filtered class returned GREEN:
+`RadarHeadingIndicatorTests` 0/2/0 (exit 0), `RadarMarkerTests` 0/27/0 (exit 0),
+`SplitScreenFrameDriverTests` 0/4/0 (exit 0).
+
+Port and decomp citations verified at `7bcba6b137c1bcf2be8a763082ce01bca64359d2`:
+- `tools/FcMainMenu/MenuFlow.cs:1326-1399` (`BuildHud`), `:1413` (`RenderScene`), `:1486-1503` (`PaintLevelHud`)
+- `src/FutureCop.View/InGameHud.cs:21-26` (`HudViewport.For`), `:144-164` (`Paint`),
+  `:319-339` (`Markers(HudGameBlock, HudSession, HudGlobals)`), `:583-603` (`Put`, offset at `:586`)
+- `src/FutureCop.View/RadarMarkers.cs:517` (`HeadingLineAngleOffset`), `:550` (`HeadingLineAngle`),
+  `:565` (`EmitAngledLine`), `:818-888` (`DrawRadarMarkers`)
+- `tools/FcMainMenu/Program.cs:101,112` (`flow.Advance`, `window.DrawScene(flow)`, calling `flow.RenderScene` at `:722`)
+- `tests/FutureCop.Assets.Tests/RadarHeadingIndicatorTests.cs:54,127`,
+  `tests/FutureCop.Assets.Tests/RadarMarkerTests.cs:283`,
+  `tests/FutureCop.Assets.Tests/SplitScreenFrameDriverTests.cs:36`
+- Decomp C files spot-checked read-only in `/home/kai-luni/git/future-cop-lapd-ps1`:
+  `src/game/gpu-2d-hud/gDrawRadarMarkers.c:23,107-110` (renamed from `8005A9C4.c`, 2 lines
+  earlier than the historical `:24,109-112` cites), `src/game/gpu-2d-hud/gEmitAngledLine.c:41-58`,
+  `src/game/gpu-2d-hud/gDrawInGameHud.c:201-202`, `src/game/renderer-scene/gDrawTargetMarkers.c:60`,
+  `src/game/gpu-2d-hud/gSubmitRenderFrame.c:251-289`, `src/game/gameplay-ai/gInitPlayerUnit.c:176-190`
+  (`func_800579D4`), `src/game/gameplay-ai/gRunSoloSessionFrame.c:183,198,206`,
+  `src/game/boot-frontend/gFrameCallback.c:61-68`.
+
+What stays open: Kai's personal live-window playtest (`tools/FcMainMenu`, retail disc, 1 PLAYER CONFT),
+identification of the reported white mark in the live picture, and the live PCSX-ReARMed retail capture
+of the same frame (the emulator run is not reproducible in this workspace; earlier captures are carried
+over in Open).
+
+Earlier status history (`b4207f1a9496e15ad40f157aca92b670111e00ef`, branch `task/1218-34v`; previous
+Status cited base `2274245`):
 Code acceptance met and re-proven at base `b4207f1a9496e15ad40f157aca92b670111e00ef`
 (branch `task/1218-34v`; the previous Status cited base `2274245`). The delivered tests
 `RadarHeadingIndicatorTests.ReportedFramesPinTheHeadingLineThroughMenuHudAndPainter` and
@@ -100,7 +158,7 @@ In-game checklist (`tools/FcMainMenu`, retail disc, 1 PLAYER CONFT):
 
 - **The white mark is the HUD-relative heading tick, not an arrow on the mech.** Retail
   `func_80047F30` (`gDrawInGameHud.c:201-202`) reaches `func_8004EDC8`
-  (`gDrawTargetMarkers.c:60`) and `func_8005A9C4` (`gDrawRadarMarkers.c:109-112`), which
+  (`gDrawTargetMarkers.c:60`) and `func_8005A9C4` (`gDrawRadarMarkers.c:107-110`), which
   emit a `LINE_F2` via `func_8005A740` (`gEmitAngledLine.c:41-58`): code `0x40808080`
   (opcode `0x40`, grey `0x808080`; the `0xF8F8F8`/`0xF800` call-site arguments are ignored),
   a 6 px segment at radius 24..30 px around the radar origin (`0x280000` = 40 px on side 0,
@@ -158,27 +216,29 @@ In-game checklist (`tools/FcMainMenu`, retail disc, 1 PLAYER CONFT):
   occupies `x=10..16, y=44`; the port's production radar drawer emits `(16,44) -> (10,44)` with
   those inputs. At frame 8623, heading 64 and X/Z `(586964, 793399)`, both move to `y=46`.
   These checks match the radar origin, distance from the centre, and rotation for both poses.
-  **Untested at this base:** these PCSX-ReARMed captures date from the earlier verification
-  (base `2274245`, via `c5f4fd3`); no emulator run was made in this re-verification session, so
-  they are carried over, not re-measured at `b4207f1a`.
+  **Carried over, not re-measured at `7bcba6b`:** these PCSX-ReARMed captures date from the
+  earlier verification (base `2274245`, via `c5f4fd3`); no emulator run was made in this
+  re-verification session, so they are carried over as-is, not re-measured at
+  `7bcba6b137c1bcf2be8a763082ce01bca64359d2`.
 - Original `gRunSoloSessionFrame.c:183,198,206` ticks the player before emitting the HUD and
   submitting the frame. The port also advances simulation before rendering
-  (`tools/FcMainMenu/Program.cs:101` `flow.Advance(...)` before `window.DrawScene(flow)` at :112;
-  the older cite `FcMainMenu/Program.cs:63,534` is stale at this base — those lines now hold
-  unrelated code). The original flips its display on VBlank after GPU completion
-  (`gFrameCallback.c:61-68`); this can pair a displayed earlier heading with newer RAM. Turn
-  samples match nearby headings, but do not pin the exact scanout frame. They do not establish a
-  rotation, distance, or update-order bug.
+  (`tools/FcMainMenu/Program.cs:101` `flow.Advance(...)` before `window.DrawScene(flow)` at :112,
+  which calls `flow.RenderScene` at :722). The original flips its display on VBlank after GPU
+  completion (`gFrameCallback.c:61-68`); this can pair a displayed earlier heading with newer RAM.
+  Turn samples match nearby headings, but do not pin the exact scanout frame. They do not establish
+  a rotation, distance, or update-order bug.
 - The separate red centre marker differs from the white/grey line. The original playtest did not
   specify a reproducible position or indicate which marker was mistaken for the white arrow.
-- **What this workspace can and cannot prove.** Satisfiable here, and re-proven at base
-  `b4207f1a9496e15ad40f157aca92b670111e00ef`: origin, endpoints, viewport offset and final pixels
+- **What this workspace can and cannot prove.** Satisfiable here, and re-verified at base
+  `7bcba6b137c1bcf2be8a763082ce01bca64359d2`: origin, endpoints, viewport offset and final pixels
   of the heading line for the reported poses (solo) and for the split-frame offset (side 1), plus
-  that the regressions catch a wrong rotation (mutation witness in Status: sign-flip drop RED 0/2
-  with `Expected: -2112, Actual: -1984`, restored byte-identically, sha256
+  that the regressions catch a wrong rotation (mutation witness in Status: sign-flip drop in
+  `src/FutureCop.View/RadarMarkers.cs:550` RED exit 1, 0/2 passed with
+  `Expected: -2112, Actual: -1984`, restored byte-identically with sha256
   `314bf46e4c88cf56f0d408cc62396dba07536724706768f337e011d8bd55e3e6` before/after, re-run green).
-  The wrong-offset and wrong-side mutation arms quoted in Implementation were proven at base
-  `2274245` and were NOT re-run at this base. Not satisfiable here: the live retail capture of
-  the same frame (emulator window, RAM read and screenshot pipeline), the identification of the
-  white mark in the live picture, and Kai's live-window confirmation. Those stay Kai's window
-  comparison, which is why this todo stays open.
+  The wrong-offset (`InGameHud.Put` at `src/FutureCop.View/InGameHud.cs:586`), wrong-side, and
+  wrong-origin mutation arms quoted in Implementation were proven at base `2274245` and were NOT
+  re-run at `7bcba6b`. Not satisfiable here: the live retail capture of the same frame (emulator
+  window, RAM read and screenshot pipeline), the identification of the white mark in the live
+  picture, and Kai's live-window confirmation (`tools/FcMainMenu`, retail disc, 1 PLAYER CONFT).
+  Those stay Kai's window comparison, which is why this todo stays open.

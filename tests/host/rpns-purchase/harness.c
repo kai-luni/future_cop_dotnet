@@ -73,6 +73,8 @@ static s32 s_spw_cmd;
 static s32 s_spw_arg2;
 static s32 s_evt_id;
 static s32 s_random_calls;
+static s32 s_group_count, s_group_id, s_group_kind, s_group_value;
+static s32 s_tag_count, s_team_count, s_spw_group_count;
 
 s32 func_80019668(void) { s_random_calls++; return 0; }
 s32 func_80029A60(s32 a, void *e, s32 m) { return 0; }
@@ -80,12 +82,12 @@ void func_800298EC(s32 a) { s_evt_id = a; }
 void func_80029974(s32 a) {}
 s32 func_8004DE80(s32 b, s32 a) { return 0; }
 void func_8004DA84(void *e, s32 b, s32 a, s32 m) {}
-void func_8004DC64(s32 c, s32 b, s32 a) {}
-void func_8004DD68(s32 c, s32 b, s32 a) {}
-void func_8004DDF4(s32 c, s32 b, s32 a) {}
+void func_8004DC64(s32 c, s32 b, s32 a) { s_tag_count++; }
+void func_8004DD68(s32 c, s32 b, s32 a) { s_group_count++; s_group_id = c; s_group_kind = b; s_group_value = a; }
+void func_8004DDF4(s32 c, s32 b, s32 a) { s_team_count++; }
 void func_8004F0F0(s32 c, s32 b, s32 a) {}
 void func_8006158C(s32 c, s32 b, s32 a) { s_spw_count++; s_spw_id = c; s_spw_cmd = b; s_spw_arg2 = a; }
-void func_80061600(s32 c, s32 b, s32 a) {}
+void func_80061600(s32 c, s32 b, s32 a) { s_spw_group_count++; }
 void func_800841C4(s32 c, s32 b, s32 a) {}
 
 static s32 s_session[0x50];
@@ -171,6 +173,157 @@ static void check_pointer_arithmetic(void)
             "op30 target 5, wrap 0x80000000/0x7fffffff\n");
 }
 
+/* Controlled entry-order probe: unchanged func_80069D68 returns 1 for a leading zero byte before
+ * it checks the gScriptVmDisabled latch (80069D68.c:163-168), and a set latch returns 0 before
+ * any dispatch, so the variable store at 80069D68.c:240-242 never runs while disabled. The same
+ * scripts run in tests/FutureCop.Assets.Tests/RpnsEntryOrderTests.cs. */
+static void check_entry_order(void)
+{
+    static u8 empty[] = { 0x00 };
+    static u8 store[] = { 0x87, 0x83, 0x20, 0x00 };
+    s32 i;
+
+    gScriptVmVars = s_vars;
+    for (i = 0; i < 64; i++) s_vars[i] = 0;
+    s_vars[3] = 42;
+
+    gScriptVmDisabled = 1;
+    if (gInterpretEntityScript(empty, 0, -1, 0) != 1) sys_exit(40);
+    if (gScriptVmDisabled != 1) sys_exit(41);
+    if (gInterpretEntityScript(store, 0, -1, 0) != 0) sys_exit(42);
+    if (s_vars[3] != 42) sys_exit(43);
+    if (gScriptVmDisabled != 1) sys_exit(44);
+
+    gScriptVmDisabled = 0;
+    if (gInterpretEntityScript(store, 0, -1, 0) != 1) sys_exit(45);
+    if (s_vars[3] != 7) sys_exit(46);
+
+    /* Restore probe state; the corpus reader also resets the latch and banks per row. */
+    gScriptVmDisabled = 0;
+    for (i = 0; i < 64; i++) s_vars[i] = 0;
+    put_str("rpns entry-order: latch 00 returns 1, latch store returns 0 with variable 3 unchanged, cleared store returns 1 with variable 3 = 7\n");
+}
+
+/* The same scripts and sources run in RpnsZeroSourceSeedTests.cs. Op 9 negates the top
+ * word; op 39 adds the literal 7 to it. Negative sources leave the initial fallback 1. */
+static void check_zero_source_seed(void)
+{
+    static u8 logical_not[] = { 0x09, 0x00 };
+    static u8 add_seven[] = { 0x87, 0x27, 0x00 };
+    s32 positive_source = 0x12345678;
+
+    gScriptVmDisabled = 0;
+    if (gInterpretEntityScript(logical_not, 0, 0, 0) != 1) sys_exit(50);
+    if (gInterpretEntityScript(logical_not, 0, -1, 0) != 0) sys_exit(51);
+    if (gInterpretEntityScript(logical_not, 0, -23, 0) != 0) sys_exit(52);
+    if (gInterpretEntityScript(logical_not, 0, positive_source, 0) != 0) sys_exit(53);
+    if (gInterpretEntityScript(add_seven, 0, 0, 0) != 7) sys_exit(54);
+    if (gInterpretEntityScript(add_seven, 0, -1, 0) != 8) sys_exit(55);
+    if (gInterpretEntityScript(add_seven, 0, -23, 0) != 8) sys_exit(56);
+    if (gInterpretEntityScript(add_seven, 0, positive_source, 0) != 0x1234567f) sys_exit(57);
+    put_str("rpns zero-source seed: 09 00 returns 1/0/0, 87 27 00 returns 7/8/source+7\n");
+}
+
+/* Controlled saved-argument probe: unchanged func_80069D68 saves arg1 once (80069D68.c:160) and
+ * op 5 pushes that same word on every read (80069D68.c:216-218), so 05 83 20 05 00 stores the
+ * caller word at gScriptVmVars[3] (op 32, 80069D68.c:240-242) and returns it from the second
+ * read. gRetireEntity.c:54 passes a flag-derived bit; -65537 is a synthetic wide word that only
+ * detects narrowing, retirement never supplies it. The same script runs in
+ * tests/FutureCop.Assets.Tests/RpnsSavedArgumentReplayTests.cs. */
+static void check_saved_argument_replay(void)
+{
+    static u8 replay[] = { 0x05, 0x83, 0x20, 0x05, 0x00 };
+    s32 i;
+
+    gScriptVmDisabled = 0;
+    gScriptVmVars = s_vars;
+    for (i = 0; i < 64; i++) s_vars[i] = 0;
+    s_vars[2] = 111;
+    s_vars[3] = 222;
+    s_vars[4] = 333;
+
+    /* Retirement bit 0 (gRetireEntity.c:54 with the flag clear). */
+    if (gInterpretEntityScript(replay, 0, -1, 0) != 0) sys_exit(60);
+    if (s_vars[3] != 0) sys_exit(61);
+    /* Retirement bit 1 (flag set), same VM state. */
+    if (gInterpretEntityScript(replay, 1, -1, 0) != 1) sys_exit(62);
+    if (s_vars[3] != 1) sys_exit(63);
+    /* Synthetic wide word on the same state: detects narrowing of the saved argument. */
+    if (gInterpretEntityScript(replay, -65537, -1, 0) != -65537) sys_exit(64);
+    if (s_vars[3] != -65537) sys_exit(65);
+    /* Adjacent slots keep their distinct initial contents. */
+    if (s_vars[2] != 111) sys_exit(66);
+    if (s_vars[4] != 333) sys_exit(67);
+    /* Same VM state, different caller word: the second read tracks the new arg1. */
+    if (gInterpretEntityScript(replay, 7, -1, 0) != 7) sys_exit(68);
+    if (s_vars[3] != 7) sys_exit(69);
+    if (s_vars[2] != 111 || s_vars[4] != 333) sys_exit(70);
+
+    /* Restore probe state; the corpus reader also resets the banks per row. */
+    for (i = 0; i < 64; i++) s_vars[i] = 0;
+    put_str("rpns saved-argument replay: both caller bits land in variable 3 and the result, narrow check intact, adjacent slots untouched\n");
+}
+
+/* The same seeded table and scripts run in RpnsOpcodeTableWrapTests.cs. */
+static void check_opcode_table_wrap(void)
+{
+    static u8 index31[] = { 0x9f, 0x0b, 0x00 };
+    static u8 index32[] = { 0xa0, 0x0b, 0x00 };
+    static u8 index63[] = { 0xbf, 0x0b, 0x00 };
+    static u8 index64[] = { 0xc0, 0x0b, 0x00 };
+    static u8 negative[] = { 0x01, 0x04, 0x0b, 0x00 };
+    s32 i;
+    s32 old_optab[32];
+
+    gScriptVmDisabled = 0;
+    gOpcodeTable = s_optab;
+    for (i = 0; i < 32; i++) {
+        old_optab[i] = s_optab[i];
+        s_optab[i] = 100 + 7 * i;
+    }
+    s_random_calls = 0;
+    if (gInterpretEntityScript(index31, 0, -1, 0) != 317) sys_exit(71);
+    if (gInterpretEntityScript(index32, 0, -1, 0) != 100) sys_exit(72);
+    if (gInterpretEntityScript(index63, 0, -1, 0) != 317) sys_exit(73);
+    if (gInterpretEntityScript(index64, 0, -1, 0) != 100) sys_exit(74);
+    if (s_random_calls != 0) sys_exit(75);
+    for (i = 0; i < 32; i++) {
+        if (s_optab[i] != 100 + 7 * i) sys_exit(76);
+    }
+    /* Op 1 complements 4 to -5; op 11 calls the random stub and returns 0 % 5. */
+    if (gInterpretEntityScript(negative, 0, -1, 0) != 0) sys_exit(77);
+    if (s_random_calls != 1) sys_exit(78);
+    for (i = 0; i < 32; i++) {
+        if (s_optab[i] != 100 + 7 * i) sys_exit(79);
+    }
+    /* Keep the prior checks' table contents for the corpus reader. */
+    for (i = 0; i < 32; i++) s_optab[i] = old_optab[i];
+    s_random_calls = 0;
+    put_str("rpns opcode table wrap: indices 31/0/31/0 return the seeded values, zero random calls, table unchanged\n");
+}
+
+/* Op 57 consumes three signed words and leaves the prior stack word untouched. The same
+ * scripts and callback observations run in RpnsGroupCommandStackTests.cs. */
+static void check_group_command_stack(void)
+{
+    static u8 negative[] = { 0x97, 0xa0, 0xad, 0x01, 0x01, 0x39, 0x00 };
+    static u8 positive[] = { 0xc7, 0xa0, 0xad, 0x04, 0x00, 0x00, 0x01, 0x02, 0x39, 0x00 };
+
+    gScriptVmDisabled = 0;
+    s_group_count = s_tag_count = s_team_count = s_spw_count = s_spw_group_count = 0;
+    if (gInterpretEntityScript(negative, 0, -1, 0) != 23) sys_exit(80);
+    if (s_group_count != 1 || s_group_id != 32 || s_group_kind != 45 || s_group_value != -2) sys_exit(81);
+    if (s_tag_count || s_team_count || s_spw_count || s_spw_group_count) sys_exit(82);
+
+    s_group_count = s_tag_count = s_team_count = s_spw_count = s_spw_group_count = 0;
+    if (gInterpretEntityScript(positive, 0, -1, 0) != 71) sys_exit(83);
+    if (s_group_count != 1 || s_group_id != 32 || s_group_kind != 45 || s_group_value != 258) sys_exit(84);
+    if (s_tag_count || s_team_count || s_spw_count || s_spw_group_count) sys_exit(85);
+
+    s_group_count = s_tag_count = s_team_count = s_spw_count = s_spw_group_count = 0;
+    put_str("rpns group command stack: one callback tuple (32,45,-2) delivered and sentinel 23 returned, no extra stack word\n");
+}
+
 static s32 hex_val(char c)
 {
     if (c >= '0' && c <= '9') return c - '0';
@@ -200,6 +353,11 @@ void main(void)
 
     check_signed_table();
     check_pointer_arithmetic();
+    check_entry_order();
+    check_zero_source_seed();
+    check_saved_argument_replay();
+    check_opcode_table_wrap();
+    check_group_command_stack();
 
     while (n < (s32)sizeof(s_inbuf) - 1) {
         r = sys_read(0, s_inbuf + n, (s32)sizeof(s_inbuf) - 1 - n);

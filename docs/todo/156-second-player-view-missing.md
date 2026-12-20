@@ -11,9 +11,9 @@ A two-player session updates both players but renders only player 1's view. Play
   `gRunGameFrameLoop.c:156-158`/`:160-163` hands the listener. Ported in todo 239 task 1
   (`LevelScene.DrawnViewYawDegrees`, theta = -A); the caller's orbit `LevelCamera` yaw is only the fallback
   before that pass has a record.
-- `src/FutureCop.View/LevelScene.cs:3811`, `RenderSplit`, runs both region passes with `gPlayerCount` 2, the OFX 0x50 projection, and sub-screen 1's draw offset +0xA0 into the draw area [0xA0, 0x140), from one simulation frame (`AdvanceSplitFrame` steps both players once).
-- `tools/FcMainMenu/MenuFlow.cs:803`, `RenderLevelViews`, renders both sub-screens when `SecondPlayer` is set; `MenuFlow.cs:814`, `PaintLevelHud`, paints slot 0 into the left and slot 1 into the right half (`HudViewport.For(side)`).
-- `tests/FutureCop.Assets.Tests/SplitScreenViewTests.cs` covers player 2's own view and HUD (`SplitPassesProjectEachPlayersOwnViewWithTheTwoPlayerGte` `:165`, `EachPassStaysInsideItsOwnSubScreen` `:235`, `RightSubScreenIsTheSecondPassShiftedByTheDrawOffset` `:271`, `SecondPlayersHudIsTranslatedIntoTheRightSubScreen` `:311`), the solo frame unchanged (`SoloFrameIsByteIdenticalToTheRecordedBase` `:390`), both mechs in both passes (`:971`, `:1023`), the other-player hide flag (`:1081`) and the sink path (`:1237`); `SplitSinkTests.cs` covers the GPU sink; `SplitScreenFrameDriverTests` drives the real menu session.
+- `src/FutureCop.View/LevelScene.cs:4421-4436`, `RenderSplit`, runs both region passes with `gPlayerCount` 2, the OFX 0x50 projection, and sub-screen 1's draw offset +0xA0 into the draw area [0xA0, 0x140), without advancing simulation; `AdvanceSplitFrame` / `AdvanceFrame` (`:1708-1717`, `:1772-1774`) run the shared frame's entity tick.
+- `tools/FcMainMenu/MenuFlow.cs:1459-1471`, `RenderLevelViews`, renders both sub-screens when `SecondPlayer` is set; `MenuFlow.cs:1486-1501`, `PaintLevelHud`, paints slot 0 into the left and slot 1 into the right half (`HudViewport.For(side)`).
+- `tests/FutureCop.Assets.Tests/SplitScreenViewTests.cs` covers player 2's own view and HUD (`SplitPassesProjectEachPlayersOwnViewWithTheTwoPlayerGte` `:165`, `EachPassStaysInsideItsOwnSubScreen` `:235`, `RightSubScreenIsTheSecondPassShiftedByTheDrawOffset` `:271`, `SecondPlayersHudIsTranslatedIntoTheRightSubScreen` `:311`), the solo frame unchanged (`SoloFrameIsByteIdenticalToTheRecordedBase` `:413`), both mechs in both passes (`:994`, `:1046`), the other-player hide flag (`:1104`) and the sink path (`:1260`); `SplitSinkTests.cs:80-103` covers a recording sink; `SplitScreenFrameDriverTests.cs:35-57,63-76` drives the real menu session.
 
 ## Task
 
@@ -25,6 +25,71 @@ Render player 2's camera view and HUD alongside player 1's in the existing two-p
 - A regression fails if the second view is absent or reuses player 1's camera or HUD, and a solo session still renders one unchanged view. Verify the split layout in the running window.
 
 ## Status
+
+PARTIAL. Re-verified on branch `task/1219-156` at base
+`7bcba6b137c1bcf2be8a763082ce01bca64359d2`; the filtered evidence below supports the
+production split path but does not replace Kai's window playtest, a retail split-frame oracle,
+or the remaining camera fidelity work in Open. The production and test files cited in the
+prior re-verification did not change between `b4207f1a` and this base; current citations are
+re-pinned below and in Evidence/Open. In particular, the old comment at
+`src/FutureCop.View/LevelScene.cs:1705-1706` says the port draws P1 only, but is stale:
+`RenderSplit` at `:4421-4436` and its host caller at `tools/FcMainMenu/MenuFlow.cs:1465-1471`
+render both views. This docs-only pass leaves that production comment unchanged.
+
+### Re-measured filtered test classes (`7bcba6b`)
+
+Build: `dotnet build tests/FutureCop.Assets.Tests/FutureCop.Assets.Tests.csproj -m:1`,
+exit 0 (27 warnings). Each class was run separately using `dotnet test` on that project with
+`--no-build -m:1 --filter "FullyQualifiedName~ClassName"` after exporting
+`PATH=/home/kai-luni/.dotnet:$PATH`, `FC_REQUIRE_RETAIL=1`,
+`FC_RETAIL_DISC=$PWD/build/disc/files` and `FUTURECOP_SLUS=$PWD/build/disc/files/SLUS_007.39`.
+All seven named classes were found:
+
+| Class | Exit | Failed | Passed | Skipped |
+|---|---:|---:|---:|---:|
+| `SplitScreenViewTests` | 0 | 0 | 20 | 0 |
+| `SplitSinkTests` | 0 | 0 | 3 | 0 |
+| `SplitScreenFrameDriverTests` | 0 | 0 | 4 | 0 |
+| `SplitWorldSoundTests` | 0 | 0 | 14 | 0 |
+| `OwnerCueSplitPanTests` | 0 | 0 | 12 | 0 |
+| `TrackedChannelSplitMixTests` | 0 | 0 | 3 | 0 |
+| `WeaponOwnerCueSplitPanTests` | 0 | 0 | 6 | 0 |
+
+Six split/HUD classes total 56 passed; all seven total 62 passed, 0 failed, 0 skipped.
+The weapon class concerns sound pan, not this delivery. The full Retail and asset-free CI
+suites were not run in this pass; the orchestrator owns integrated-head verification.
+
+### Mutation witness (`7bcba6b`)
+
+At `tools/FcMainMenu/MenuFlow.cs:1465`, replaced `SplitView ? SecondCamera : null` with
+`SplitView ? Camera : null`, sending P1's camera to both split passes. After a successful
+`--no-incremental -m:1` test-project rebuild, `SplitScreenViewTests` failed 1 / passed 19 /
+skipped 0, exit 1: `HostFrameDrawsEachPlayersOwnViewAndHud` at
+`tests/FutureCop.Assets.Tests/SplitScreenViewTests.cs:473-492` reported "player 1's camera
+reached the right sub-screen". `git checkout -- tools/FcMainMenu/MenuFlow.cs` restored it;
+the pre- and post-restore SHA-256 are both
+`6e5a87baf76d693aba36572ac30850d8badb0d7f3dffd51ed414144857b4a0eb` (mutant:
+`e4459dbc995c8134821c06391986affee16818923b15cb2b77e463eb2b714315`). A second
+`--no-incremental -m:1` rebuild succeeded and the same filter returned failed 0 / passed 20 /
+skipped 0, exit 0. The other historical HUD mutations were not repeated at this base.
+
+### Current port citation pins (`7bcba6b`)
+
+- `src/FutureCop.View/LevelScene.cs:21-30` preset resolution, `:1708-1717,1772-1774`
+  split-frame entry/tick, `:1795-1835` frame-close HUD, `:4305-4306` drawn yaw,
+  `:4319-4337` view/shake projection, `:4421-4436` split passes,
+  `:4524-4535` sink draw areas, `:4553-4569` camera and listener,
+  `:4583-4587` eye focus override. `src/FutureCop.Game/ChaseCameraState.cs:230-240`
+  exposes the two shake displacements.
+- `tools/FcMainMenu/MenuFlow.cs:1413-1422` host render, `:1459-1471` view dispatch,
+  `:1486-1501` per-player HUD. `tests/FutureCop.Assets.Tests/SplitScreenViewTests.cs:25-30`
+  starts the real CONFT menu session and settles it; `:43,53,165,235,271,311,413,473,689,904,994,1046,1104,1229,1260`
+  are the named test methods recorded in Evidence and the historical pin list.
+- `tests/FutureCop.Assets.Tests/SplitScreenFrameDriverTests.cs:35-57,63-76` proves the
+  two-player menu entry attaches P2; `SplitSinkTests.cs:80-103` checks a recording sink,
+  not an actual window/GPU playtest.
+
+### Previous status (`b4207f1a`, historical)
 
 PARTIAL (code acceptance met; Kai's personal window playtest remains open). Re-verified at base
 `b4207f1a9496e15ad40f157aca92b670111e00ef` (2026-12-18) with no production or test edits:
@@ -71,8 +136,8 @@ forcing `--no-incremental` rebuilds of `tests/FutureCop.Assets.Tests/FutureCop.A
 
 ### Surviving and re-pinned citations (`b4207f1a`)
 
-The `Evidence` and `Implementation` sections above retain earlier line numbers; at `b4207f1a` the symbols
-live at:
+The earlier Evidence line numbers cited by this historical block were superseded in the current Evidence
+section; at `b4207f1a` the symbols lived at:
 - `src/FutureCop.View/LevelScene.cs`: `LevelCamera.ResolvePreset` `:21` (clamp `:27`), `AdvanceFrame`
   `:1717` (frame-close portrait/HUD hook `:1795-1835`, earlier `:1571-1581`), `DrawnViewYawDegrees`
   `:4305` (earlier `:3707`), `DrawnView` `:4319-4337`, `RenderSplit` `:4421` (earlier `:3811`),
@@ -96,7 +161,7 @@ live at:
   `SplitRenderingNeedsTheSecondPlayerAndAcceptsASink` `:1260` (earlier `:1237`).
 
 Playtest checklist:
-- Start `tools/FcMainMenu` on the disc fixture, press Down three times and Enter (menu entry 4, 2 PLAYER COMPETITIVE), then Enter through the loadout screen.
+- Start `tools/FcMainMenu` on the disc fixture, press Down three times and Enter (menu entry 4, 2 PLAYER COMPETITIVE); ready both players with Enter and H at setup and loadout, advancing to the scene (`SplitScreenFrameDriverTests.cs:35-57`).
 - Must see two sub-screens: player 1's view in x 0..0xA0 and player 2's in x 0xA0..0x140, both drawn (no blank half), each with its own HUD block, radar and armour gauge, and the portrait halves forming one panel across x 0x80..0xBF.
 - Drive player 1 with the arrows: only the left half's view and HUD move. Drive player 2 with W/A/S/D (G = L1, G+H changes form): only the right half moves.
 - Damage one player (walk into fire) and check that only that player's half shows the shorter armour gauge.
@@ -108,7 +173,7 @@ Playtest checklist:
   (two visible sub-screens in the running desktop window, independent P1/P2 steering and HUD/damage updates,
   and returning to an unchanged 1-player view) have not been observed in a live window; only Kai's personal
   playtest can close this todo.
-- **What of the split camera is retail and what is still the port's approximation (`b4207f1a`).**
+- **What of the split camera is retail and what is still the port's approximation (rechecked at `7bcba6b`).**
   Retail, per view: the pass's own record is selected (`gRunSessionFrame.c:244` for sub-screen 0, `:283` for
   sub-screen 1, player 1 re-selected afterwards at `:315`), the drawn matrix is that record's `+0x28`
   (`gDrawViewLayers.c:63-64`) built by `gSetCameraRotation.c:49-53` from its `+0x20` yaw, and the listener
@@ -135,9 +200,10 @@ Playtest checklist:
   `gRunSessionFrame.c:308` for slot 1 of the split frame; the port runs it once per frame in
   `AdvanceFrame` at `src/FutureCop.View/LevelScene.cs:1795-1835`, suppressing the solo panel in split mode
   via `_panelShown = _hudLayout.Mode == 2 && _secondPlayer is null` at `:1820`).
-- **No retail oracle for a split frame.** `tests/golden` holds no retail capture of a two-player frame and
-  none of the pins of these classes is a retail screenshot; they are port RGB/BGRX regression digests. The
-  elevation/boom camera gap above therefore cannot be closed by per-pixel attribution from this worktree.
+- **No retail oracle for a split frame.** `tests/golden` holds no retail capture of a two-player frame;
+  the solo RGB/BGRX pins in `SplitScreenViewTests.cs:413-432` are port regression digests, not a retail
+  screenshot. The elevation/boom camera gap above therefore cannot be closed by per-pixel attribution
+  from this worktree.
 
 ## Implementation
 
