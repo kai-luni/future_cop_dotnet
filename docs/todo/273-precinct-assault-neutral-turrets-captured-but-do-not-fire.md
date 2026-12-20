@@ -17,17 +17,19 @@ may have missed the trigger, the target class or the family Kai captured.
 - Todo 250's firing conclusion: `obj+0xA0` is installed from tACT `+0x24` unconditionally
   (`8002C584.c:393`, func_80060668): key 3, flag word `0x0206`, search mode 3, target class 4,
   filter value 10, range word `0x1800`, cone words `0x1000`, retry rate `0x20`. Class 4 compares the
-  candidate team byte `+0x18` against the value (`gFindTargetEntity.c:130`: `if (o->unk18 != val)
-  continue`); capture writes team 1 or 2 (`gTryCaptureObjective.c:197-200`), so with value 10
+  candidate team byte `+0x18` against the value (`gFindTargetEntity.c:131`: `if (o->unk18 != val)
+  continue`, case label at `:130`); capture writes team 1 or 2 (`gTryCaptureObjective.c:197-200`),
+  so with value 10
   nothing matches. Todo 250 records that as no fire in retail, but only for the neutral spawn state
   and that filter value; the filter value, the slot fields and the search modes of a claimed tower
   were not re-checked after capture.
 - Capture path: only type 0x24 calls `gTryCaptureObjective` (message 10 of func_8002D664,
   `gTryCaptureObjective.c:112`); the type-8 Csac turrets and the other linked-prop types are not
   capturable in the C. Port entry points: `CaptureObjective.TryCapture`
-  (`CaptureObjective.cs:363-395`), `LevelScenePlayerCapture.AdvancePlayerCapture`
-  (`LevelScenePlayerCapture.cs:22-44`), the attack slot install in `EntityLifecycle` /
-  the prop tick (`gUpdatePropTick`), and the firing scheduler/fire path the type-0x24 tick feeds.
+  (`CaptureObjective.cs:546-596`, slot-filter writes `:578-579`),
+  `LevelScenePlayerCapture.AdvancePlayerCapture` (`LevelScenePlayerCapture.cs:22-44`), the attack
+  slot install in `EntityLifecycle` / the prop tick (`gUpdatePropTick`), and the firing
+  scheduler/fire path the type-0x24 tick feeds.
 - The capture is proximity-based (`gTryCaptureObjective.c:153-195`), so the tower claimed is the
   one the player's mech stood next to; the report does not say whether the player was team 1 or 2
   (claim mode 1 or 2) or where an enemy stood.
@@ -115,6 +117,60 @@ Ported the missing `gInitObjectFromDef` (`8002C584.c:357-405`), `gTryCaptureObje
     3. Restored `src/FutureCop.Game/CaptureObjective.cs` byte-identically (`sha256sum`
        `e85f856b54d2370a5e735c16aaf26675865456c936cc85d446055b0520b7cbf3`), rebuilt without
        `--no-build`: **0 failed / 58 passed / 0 skipped** (exit 0).
+
+## Status (2026-12-20)
+
+Docs-only re-verification at base `87727b4efbb3f2eccd36a5d46d38321bb657c2e1` (branch
+`task/1220-273`). Delivery confirmed at this base: every cited symbol exists and the per-class
+counts match the 2026-12-18 measurements exactly; no contradicting evidence.
+
+Measured filtered runs (retail env `FC_REQUIRE_RETAIL=1`, disc at `build/disc/files`,
+`FUTURECOP_SLUS=build/disc/files/SLUS_007.39`):
+
+- `dotnet build tests/FutureCop.Assets.Tests/FutureCop.Assets.Tests.csproj -m:1`: exit 0, 0 errors.
+- `--filter "FullyQualifiedName~ConftPlayerCaptureTests"`: exit 0, Failed 0 / Passed 12 / Skipped 0.
+- `--filter "FullyQualifiedName~CaptureObjectiveTests"`: exit 0, Failed 0 / Passed 46 / Skipped 0.
+
+Witness mutation (the one quoted in Implementation: disabling the `Slot.TargetClass06 = 4` /
+`Slot.Value08 = OpposingTeam` writes in `TryCapture`, `CaptureObjective.cs:578-579`):
+
+- Forced `dotnet build ... -m:1 --no-incremental`: exit 0, 0 errors; combined filter
+  `ConftPlayerCaptureTests|CaptureObjectiveTests`: **Failed 4 / Passed 54 / Skipped 0, exit 1** -
+  reproduces the claimed red count exactly. Failing tests:
+  `CaptureObjectiveTests.TryCaptureWritesAttackSlotFilterAtA6AndA8` (both `claimantTeam` cases),
+  `CaptureObjectiveTests.ConftOutpost_FromRecord_InstallsSlotAndExecutesMessage6PropTick`,
+  `ConftPlayerCaptureTests.CapturedOutpost_OverwritesSlotFilterToOpposingTeam_SteersAndFiresThroughMessage6`.
+- Restored via `git checkout --`; sha256 before/after both
+  `e85f856b54d2370a5e735c16aaf26675865456c936cc85d446055b0520b7cbf3` (equal); forced
+  `--no-incremental` rebuild exit 0; combined filtered rerun: **Failed 0 / Passed 58 / Skipped 0,
+  exit 0**. `src/` and `tests/` byte-identical to base at commit time.
+
+Re-pinned citations at this head (port files):
+
+- Confirmed unchanged: `CaptureObjective.TryCapture` `:538`/`:546-596` (writes `:578-579`),
+  `ArmAttack` `:457-482`, `HandleMessage` `:643` with the case-6 `StepPropTick` call `:673` and
+  `StepPropTick` `:682-713` (`src/FutureCop.Game/CaptureObjective.cs`);
+  `LevelScenePlayerCapture.AdvancePlayerCapture` `:22-44`
+  (`src/FutureCop.View/LevelScenePlayerCapture.cs`); `LevelSceneArmy.EnableArmyAttackWorld` `:55`,
+  `SyncArmyObjectives` `:115`, `ArmySlotPartVertex` `:140` (`src/FutureCop.View/LevelSceneArmy.cs`);
+  test classes `ConftPlayerCaptureTests` (`tests/FutureCop.Assets.Tests/ConftPlayerCaptureTests.cs:9`)
+  and `CaptureObjectiveTests` (`tests/FutureCop.Assets.Tests/CaptureObjectiveTests.cs:13`), all five
+  cited test methods present.
+- Corrected drift: Evidence cited `CaptureObjective.TryCapture` at `CaptureObjective.cs:363-395`;
+  re-pinned to `:546-596` (writes `:578-579`).
+
+C spot-check (read-only, `/home/kai-luni/git/future-cop-lapd-ps1` at `76bbd14`): the
+`gTryCaptureObjective.c` citations hold (`:112` message-10 caller, `:153-195` proximity, `:197-200`
+team/mode writes, `:202-206` slot writes, `:212` flag clear). Corrected drift: the class-4 compare
+statement `if (o->unk18 != val) continue` sits at `gFindTargetEntity.c:131` (case label at `:130`),
+not `:130` as Evidence cited. The address-named C files were since renamed in the PS1 repo
+(`8002C584.c` -> `src/game/boot-frontend/gInitObjectFromDef.c`, `8002D664.c` ->
+`src/game/gameplay-ai/gHandleLinkedPropEntity.c`) with content and cited statement lines unchanged
+(slot install still at `:393`; case 6 -> `gUpdatePropTick` still at `:139-140`); the address-based
+citation style is kept per repo convention.
+
+Stays open: Kai's in-game playtest; the full retail Assets and Gpu suites were not run in this
+pass (filtered classes only, per the orchestrator's split); no audible or visual in-game claim.
 
 ## Status (2026-12-18)
 

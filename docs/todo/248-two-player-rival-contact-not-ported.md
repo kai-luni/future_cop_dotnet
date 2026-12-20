@@ -12,8 +12,8 @@ player every frame and resolves a hit with damage and a collision push; the port
   (`func_80061CAC`, `:93`), `gApplyPlayerHitDamage` (`func_80058378`, `:98`) and
   `gApplyPlayerModelCollisionPush`.
 - Initial delivery gap: the earlier host harness stubbed `func_80052098` and the port skipped the rival
-  test. At base `cc9e925`, `tests/host/mech/mech_test.sh:45-49` links both `8005220C` and `80052098`;
-  `tests/host/mech/mech_harness.c:321-335` wraps the real part test and damage entry for contact vectors.
+  test. At base `87727b4`, `tests/host/mech/mech_test.sh:45,49` lists both `8005220C` and `80052098`;
+  `tests/host/mech/mech_harness.c:325-336` wraps the real part test and damage entry for contact vectors.
 - Current port: `src/FutureCop.Game/Mech/MechWalker.cs:752` and
   `src/FutureCop.Game/Mech/MechHover.cs:252` call `MechContact.CheckPlayerContactHits`; the contact and
   mirror vector replays and production-path regressions are in `tests/FutureCop.Assets.Tests/MechContactTests.cs`.
@@ -40,7 +40,7 @@ solo path unchanged.
 - **Ported.** `src/FutureCop.Game/Mech/MechContact.cs` ports func_8005220C (the rival branch, the
   15-word info-coord copy at info + 0x25C and the `flags & 4` skip), func_80052098 (the octagonal
   ground distance, the vertical slab, func_80061CAC through
-  `EntityPairCollision.PartHitMask`, func_80058378 through `MechWorld.PlayerHit` and func_80051EB8
+  `ModelPartCollision.HitMask`, func_80058378 through `MechWorld.PlayerHit` and func_80051EB8
   with func_80051CC4 as the part pusher into the pending impulse +0x150/+0x158). Both integrators
   call it from the func_80052708 site of every substep (`MechWalker.Tick`, `MechHover.Tick`), so
   the hit count again doubles the wall impulse; the pass-through fallback and its comments are
@@ -101,9 +101,60 @@ solo path unchanged.
   for `gPlayerCount >= 2 && gGameSession->unk5C == 0`; gSelectPrecinctAssault2P.c:51-52 stores
   players 2 / split 1, while gSelectCrimeWar2P.c:53-54 stores players 2 / split 0. Package 1218
   ported the co-operative selector and mirror, and package 1219 added the Crime War level start and
-  the menu-started reachability regression. At base `cc9e925`, `PrecinctAssaultFrontEnd.cs:29-30,224-228`,
-  `MenuFlow.cs:318,830-833`, and `LevelScene.cs:480-482,596` carry the open gate into the level;
+  the menu-started reachability regression. At base `87727b4`,
+  `src/FutureCop.Game/PrecinctAssaultFrontEnd.cs:224-236`, `tools/FcMainMenu/MenuFlow.cs:318,830,833`,
+  and `src/FutureCop.View/LevelScene.cs:596,3078-3079,3128-3129` carry the open gate into the level;
   see `## Implementation`.
+
+## Status
+
+Re-verified at base `87727b4efbb3f2eccd36a5d46d38321bb657c2e1`, branch `task/1220-248`
+(2026-12-20). This is a documentation-only re-verification: the original problem statement is
+superseded by the zero-part-record finding in `## Resolution`, not evidence of a retail difference.
+The port's source initializes that record to zero (`src/FutureCop.Game/Mech/MechBody.cs:191`);
+`src/FutureCop.Game/Mech/MechContact.cs:56-84` returns before damage/push if the part mask is zero.
+The menu-started mirror test calls the hit entry with an explicit nonzero amount; it does not show
+that a zero-record rival contact naturally delivers damage.
+
+- **Current citations:** contact branch `src/FutureCop.Game/Mech/MechContact.cs:38-49`, resolve
+  `:56-84`, bit-zero early-out `:94-116`, coord `:180-186` and centre refresh `:193-203`;
+  bounds `src/FutureCop.Game/Mech/MechPlayer.cs:201-212`; walk/hover callers
+  `src/FutureCop.Game/Mech/MechWalker.cs:752` and `src/FutureCop.Game/Mech/MechHover.cs:252`;
+  mirror `src/FutureCop.Game/PlayerUnit.cs:187-206`; menu selector
+  `src/FutureCop.Game/PrecinctAssaultFrontEnd.cs:224-236`, dispatch
+  `tools/FcMainMenu/MenuFlow.cs:318` and starts `:830,833`; gate
+  `src/FutureCop.View/LevelScene.cs:596`, rival and damage hooks `:3041-3044`,
+  sharing hooks `:3078-3079,3128-3129`, entity words `:3396-3399`.
+  Port tests: `tests/FutureCop.Assets.Tests/MechContactTests.cs:166-184,216-226,232-245,297-330,365-391,399-425,470-510`
+  and `tests/FutureCop.Assets.Tests/RivalContactCrimeWarReachabilityTests.cs:48-65,75-123,132-158`.
+  The damage hook is also exercised directly with amounts 5 and 7 in the menu-started test; the
+  no-pair test places the bodies together before advancing frames.
+- **Filtered retail-required tests:** build `dotnet build tests/FutureCop.Assets.Tests/FutureCop.Assets.Tests.csproj -m:1`
+  exited 0 (27 warnings, 0 errors). With `FC_REQUIRE_RETAIL=1`,
+  `FC_RETAIL_DISC="$PWD/build/disc/files"` and `FUTURECOP_SLUS="$PWD/build/disc/files/SLUS_007.39"`,
+  each class was run separately with `dotnet test tests/FutureCop.Assets.Tests/FutureCop.Assets.Tests.csproj --no-build -m:1 --filter "FullyQualifiedName~ClassName"`:
+  - `MechContactTests`: exit 0, 0 failed / 70 passed / 0 skipped.
+  - `RivalContactCrimeWarReachabilityTests`: exit 0, 0 failed / 2 passed / 0 skipped.
+  - `CrimeWarEntryTests`: exit 0, 0 failed / 6 passed / 0 skipped.
+  - `GaugeEdgeCueTests`: exit 0, 0 failed / 5 passed / 0 skipped.
+- **Witness:** changed only `src/FutureCop.View/LevelScene.cs:596` from
+  `_sharedResupplyGaugesBlocked = session.Split != 0;` to `= true;`, forced a
+  `dotnet build tests/FutureCop.Assets.Tests/FutureCop.Assets.Tests.csproj --no-incremental -m:1`
+  (exit 0), then ran the combined filter
+  `FullyQualifiedName~MechContactTests|FullyQualifiedName~RivalContactCrimeWarReachabilityTests|FullyQualifiedName~CrimeWarEntryTests`:
+  exit 1, 2 failed / 76 passed / 0 skipped. Failures were
+  `MechContactTests.CoOpSessionMirrorsTheDamageToThePartner` and
+  `RivalContactCrimeWarReachabilityTests.CrimeWarTwoPlayerLevelFromTheMenuOpensTheHitMirror`.
+  The checkout restore gave identical SHA-256 before and after:
+  `77d4e4dcbf9359d675cb56e167135ca29829083fbeef27294af618213197c1a6` /
+  `77d4e4dcbf9359d675cb56e167135ca29829083fbeef27294af618213197c1a6`.
+  After forced rebuild (exit 0), the same filter returned exit 0, 0 failed / 78 passed / 0 skipped.
+  This witness tests the mirror gate, not restoration of the rival-contact fallback; a fallback
+  mutation and unchanged solo replay were not re-run in this pass.
+- **Still open:** Kai's interactive co-operative startup/locomotion playtest and the full retail
+  suite at the integrated delivery head. GPU suite, C harness, and asset-free CI were not run in
+  this pass; historical counts below are not current-head evidence. Residual deviations remain
+  documented under `## Open`.
 
 ## Status
 
@@ -168,8 +219,9 @@ func_80058378 mirror, and menu-started co-operative gate are present in `src/`, 
   `PlayerUnitHooks.PlayerEntities` is D_8009FA58; a unit without either keeps the old behaviour.
 - Carrier and wiring: `LevelScene.AttachWalker` and `LevelScene.EnableSecondPlayer` hand both units
   `_playerEntitySlots` and `() => new CoOpSharing(_walkerWorld.Players, _sharedResupplyGaugesBlocked)`,
-  i.e. D_8009FA0C and the +0x5C word that already halves player-damage shake (LevelScene.cs:479-481,
-  :551). Both hooks resolve late, so P1's unit sees the second slot as soon as it exists.
+  i.e. D_8009FA0C and the +0x5C word that already halves player-damage shake
+  (`src/FutureCop.View/LevelScene.cs:482,596,3078-3079,3128-3129,3152-3156`). Both hooks resolve late,
+  so P1's unit sees the second slot as soon as it exists.
 - C vectors: `tests/host/mech/mech_harness.c` gains the `HITMIRROR` kind, which calls the unchanged
   func_80058378 once on player 0 of two func_800516A0/func_80013BD8 entities (health/max 100) with
   gPlayerCount, gGameSession->unk5C, gPlayerInvulnerable[1] and info +0x326 from the case.
@@ -217,21 +269,21 @@ written:
   selected Crime War row, the loadout D_800A3658 and `MenuScreen.Scene`. No scene is built by hand.
 - `MenuFlow.StartScene` then runs the C's own order on `CW/M2C.MIS` (func_800833A8,
   gResolveModulePrefix.c:49-63): `EnableFiring(FrontEnd.Session)` and `EnableSecondPlayer()`
-  (MenuFlow.cs:801-804). That is what carries `gGameSession->unk5C == 0` into the level
-  (`LevelScene.cs:588`); the test never writes the word.
+  (`tools/FcMainMenu/MenuFlow.cs:830,833`). That is what carries `gGameSession->unk5C == 0` into the level
+  (`src/FutureCop.View/LevelScene.cs:596`); the test never writes the word.
 - `CrimeWarTwoPlayerLevelFromTheMenuOpensTheHitMirror` drives 30 production frames
   (`MenuFlow.Advance`, the split frame of gRunSessionFrame.c:184-187) and measures on the started
   level: both bodies carry the func_8005220C info coord (gCheckPlayerContactHits.c:120-140),
   `MechWorld.Rival` binds each body to the other, neither obj + 0x24 has the :138 skip bit, and the
-  damage entry func_80052098:79 hands (`MechWorld.PlayerHit` -> `PlayerUnit.ApplyHit`,
-  LevelScene.cs:2971-2972) reaches the other D_8009FA58 slot in both directions - the index rule of
+  damage entry func_80052098:98 hands (`MechWorld.PlayerHit` -> `PlayerUnit.ApplyHit`,
+  `src/FutureCop.View/LevelScene.cs:3043-3044`) reaches the other D_8009FA58 slot in both directions - the index rule of
   gApplyPlayerHitDamage.c:103 skips the damaged slot.
 - `RivalContactOfTheMenuStartedLevelResolvesNoPair` drives the same level's player 1 into player 2:
   func_8005220C:135-140 and func_80052098 run on the real bodies and func_80061CAC keeps no pair (the
   zero part record of state + 0x2EC), so neither side takes damage or an impulse while both records
   keep tracking their bodies - the C's own outcome for the player pair.
 - Measured, not changed: the contact hands the rival's `obj + 0x1A` as the amount
-  (gCheckPlayerContactHits.c:96), and that word is 0 for the port's player entity (`PlayerUnit` never
+  (gResolvePlayerContactHit.c:98), and that word is 0 for the port's player entity (`PlayerUnit` never
   loads the record word). It is unobservable in a session because the pair resolves no part test, so
   the mirror fact hands the entry the amount 5 the package-1218 vectors measure with.
 - `LevelScene.EnableSecondPlayer`'s summary no longer calls the rival contact a "port-only fallback
@@ -260,8 +312,10 @@ Suites of this head (retail disc): Assets `5267 passed / 0 failed / 0 skipped`, 
   co-operative mirror gate, but no interactive/visual display playtest has been run. Because retail's
   rival contact resolves no part-pair overlap when `state + 0x2EC` is zero, overlapping mechs are
   not expected to deal rival contact damage or push; this check is for live startup and locomotion.
-- **Unverified at base `57aec567`:** full `FutureCop.Assets.Tests` suite, `FutureCop.Gpu.Tests`,
-  and `tests/host/mech/mech_test.sh` were not re-run in this pass (orchestrator / CI scope).
+- **Unverified at base `87727b4`:** full `FutureCop.Assets.Tests` suite (lead-owned integrated
+  head), `FutureCop.Gpu.Tests`, `tests/host/mech/mech_test.sh`, and asset-free CI were not run in
+  this pass. The prior `57aec567` scope note remains historical. The fallback-restored mutation and
+  unchanged solo replay in `## Acceptance` were not repeated in this pass.
 - **Documented deviations / out-of-scope items (settled in `## Resolution` / `## Implementation`):**
   - Actor collision candidate list `D_800A8DC0` has no port producer (`MechContact.CheckPlayerContactHits`
     sees an empty list, matching solo retail).
