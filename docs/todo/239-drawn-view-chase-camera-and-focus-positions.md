@@ -373,11 +373,11 @@ TRANSPOSE, MULMV, VIEW and XF1D4 rows are not in that .NET class. No hardware cl
   are the public listener overrides; `:250-289` is the focus helper (property `:250`,
   `SetCameraOverrideFocus` `:266-289`, message-2 `0x40` guard `:273`); `:297-329` resolve the
   two listeners. The file gained 5 lines around `:1703` at this base, so the pins after that
-  point moved +5: drawn yaw is `UseOrbitYawForTests` `:4296` and `DrawnViewYawDegrees`
-  `:4310-4311`, the shake projection is `DrawnView` `:4324-4342` (axis pair `:4329-4330`,
-  Tx/Ty/Tz `:4338-4340`), solo render is `Render` `:4351-4355` (solo `RenderPass` call `:4354`),
-  `RenderSplit` `:4426` (pass calls `:4438,4440`), `RenderPassBody` `:4558`, per-pass yaw
-  `:4572-4574`, eye base `:4588-4592`, and `:3714,3724` forward `frameDelta` to each camera's
+  point moved +5: drawn yaw is `UseOrbitYawForTests` `:4264` and `DrawnViewYawDegrees`
+  `:4278-4279`, the shake projection is `DrawnView` `:4292-4310` (axis pair `:4297-4298`,
+  Tx/Ty/Tz `:4306-4308`), solo render is `Render` `:4319-4323` (solo `RenderPass` call `:4322`),
+  `RenderSplit` `:4394` (pass calls `:4406,4408`), `RenderPassBody` `:4526`, per-pass yaw
+  `:4540-4542`, eye base `:4556-4560`, and `:3682,3692` forward `frameDelta` to each camera's
   decay (previously `:3709,3719`); pins at or below `:1703` are unchanged.
   `src/FutureCop.Game/ChaseCameraState.cs:121,230-240,438-461,670-672` carries yaw,
   shake displacement and decay; its yaw assignment is `:461`, not the historical `:374`

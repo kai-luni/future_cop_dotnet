@@ -18,7 +18,7 @@ prove runtime delivery of a particular message or conditional arm.
   `CsacUnitSpawner.cs:1549-1555` gates Csac types 5/20/26/28 on rail flags; the Cact
   type-20 host remains open below.
 - **Type-12 draw and damage.** `PlacedPropEntityDrawTests.cs:127-160` checks 22 shipped CW
-  type-12 records, all with `0x80`. The port's per-view pass is in `LevelScene.cs:4746-4797`;
+  type-12 records, all with `0x80`. The port's per-view pass is in `LevelScene.cs:4714-4765`;
   `PlacedProp.OnMessage` (`MapObjectRegistry.cs:877-889`) still does not implement base
   damage. The census supports the shipped-record early return, not flag-clear parity.
 

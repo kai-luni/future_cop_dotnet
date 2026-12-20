@@ -11,8 +11,8 @@ A two-player session updates both players but renders only player 1's view. Play
   `gRunGameFrameLoop.c:156-158`/`:160-163` hands the listener. Ported in todo 239 task 1
   (`LevelScene.DrawnViewYawDegrees`, theta = -A); the caller's orbit `LevelCamera` yaw is only the fallback
   before that pass has a record.
-- `src/FutureCop.View/LevelScene.cs:4421-4436`, `RenderSplit`, runs both region passes with `gPlayerCount` 2, the OFX 0x50 projection, and sub-screen 1's draw offset +0xA0 into the draw area [0xA0, 0x140), without advancing simulation; `AdvanceSplitFrame` / `AdvanceFrame` (`:1708-1717`, `:1772-1774`) run the shared frame's entity tick.
-- `tools/FcMainMenu/MenuFlow.cs:1459-1471`, `RenderLevelViews`, renders both sub-screens when `SecondPlayer` is set; `MenuFlow.cs:1486-1501`, `PaintLevelHud`, paints slot 0 into the left and slot 1 into the right half (`HudViewport.For(side)`).
+- `src/FutureCop.View/LevelScene.cs:4394-4409`, `RenderSplit`, runs both region passes with `gPlayerCount` 2, the OFX 0x50 projection, and sub-screen 1's draw offset +0xA0 into the draw area [0xA0, 0x140), without advancing simulation; `AdvanceSplitFrame` / `AdvanceFrame` (`:1713-1722`, `:1777-1779`) run the shared frame's entity tick.
+- `tools/FcMainMenu/MenuFlow.cs:1464-1476`, `RenderLevelViews`, renders both sub-screens when `SecondPlayer` is set; `MenuFlow.cs:1491-1506`, `PaintLevelHud`, paints slot 0 into the left and slot 1 into the right half (`HudViewport.For(side)`).
 - `tests/FutureCop.Assets.Tests/SplitScreenViewTests.cs` covers player 2's own view and HUD (`SplitPassesProjectEachPlayersOwnViewWithTheTwoPlayerGte` `:165`, `EachPassStaysInsideItsOwnSubScreen` `:235`, `RightSubScreenIsTheSecondPassShiftedByTheDrawOffset` `:271`, `SecondPlayersHudIsTranslatedIntoTheRightSubScreen` `:311`), the solo frame unchanged (`SoloFrameIsByteIdenticalToTheRecordedBase` `:413`), both mechs in both passes (`:994`, `:1046`), the other-player hide flag (`:1104`) and the sink path (`:1260`); `SplitSinkTests.cs:80-103` covers a recording sink; `SplitScreenFrameDriverTests.cs:35-57,63-76` drives the real menu session.
 
 ## Task
@@ -207,12 +207,12 @@ Failed 0 / Passed 20 / Skipped 0 (total 20). The unfiltered suite was not run.
   sub-screen 1, player 1 re-selected afterwards at `:315`), the drawn matrix is that record's `+0x28`
   (`gDrawViewLayers.c:63-64`) built by `gSetCameraRotation.c:49-53` from its `+0x20` yaw, and the listener
   of the same slot reads the same word (`gRunGameFrameLoop.c:156-158`/`:160-163`). The port takes the yaw of
-  each pass from that pass's own record (`src/FutureCop.View/LevelScene.cs:4305-4306`,
-  `DrawnViewYawDegrees`, theta = -A; todo 239 task 1), and `DrawnView` (`:4319-4337`) projects
+  each pass from that pass's own record (`src/FutureCop.View/LevelScene.cs:4278-4279`,
+  `DrawnViewYawDegrees`, theta = -A; todo 239 task 1), and `DrawnView` (`:4292-4310`) projects
   `ChaseCameraState.ShakeAxis64Displacement` and `ShakeAxis58Displacement` (`+0x64` / `+0x58` along
   `_rotation[3..5]` and `_rotation[0..2]`, `src/FutureCop.Game/ChaseCameraState.cs:230-240`) into `Tx`/`Ty`/`Tz`
   (superseding the earlier shake-elevation-clamp deviation cited at stale `:3716-3728`).
-  `LevelScene.CameraOverrideFocus` / `RenderPassBody` (`:4583-4587`) also models the `gFocusPositions[0]`
+  `LevelScene.CameraOverrideFocus` / `RenderPassBody` (`:4556-4560`) also models the `gFocusPositions[0]`
   (`D_8009F9A0`) eye X/Z override from `gRunGameFrameLoop.c:152-158`, though todo 239 established no shipped
   mission contains a type-80 `tACT` record that sets it.
 - **Split camera elevation/boom: moved to
@@ -224,8 +224,8 @@ Failed 0 / Passed 20 / Skipped 0 (total 20). The unfiltered suite was not run.
   (`:274`, `:307`, `gEmitHudPanelSprite`), and the once-per-frame frame-close hook
   (`gUpdateFrameCloseHud.c:42-51`, run by `gRefreshSoloFrameHud.c:33` for one player and
   `gRunSessionFrame.c:308` for slot 1 of the split frame; the port runs it once per frame in
-  `AdvanceFrame` at `src/FutureCop.View/LevelScene.cs:1795-1835`, suppressing the solo panel in split mode
-  via `_panelShown = _hudLayout.Mode == 2 && _secondPlayer is null` at `:1820`).
+  `AdvanceFrame` at `src/FutureCop.View/LevelScene.cs:1800-1840`, suppressing the solo panel in split mode
+  via `_panelShown = _hudLayout.Mode == 2 && _secondPlayer is null` at `:1825`).
 - **No retail oracle for a split frame.** `tests/golden` holds no retail capture of a two-player frame;
   the solo RGB/BGRX pins in `SplitScreenViewTests.cs:413-432` are port regression digests, not a retail
   screenshot. The elevation/boom camera gap (todo 310) therefore cannot be closed by per-pixel

@@ -9,7 +9,7 @@ below. The delivered code and tests cited below exist at this base: `PortraitPla
 `PortraitStreamId` at `:87`), `CanmPortraitBank` (`src/FutureCop.Assets/CanmPortraitBank.cs:101`),
 `VramUploadRing.cs` and `HudLayoutMode.cs` (`src/FutureCop.View/`), the frame close and panel paint
 (`LevelScene.cs:1798,1823,1837`, `PaintPortraitPanel` at `:2998-3013`, `StreamPreemptFlag` at
-`:2933`), the `MenuFlow` painter calls (`tools/FcMainMenu/MenuFlow.cs:1494,1501`) and the stop
+`:2933`), the `MenuFlow` painter calls (`tools/FcMainMenu/MenuFlow.cs:1499,1506`) and the stop
 latch (`src/FutureCop.Game/ScriptEventRing.cs:284-296`). All three named test classes live in
 `tests/FutureCop.Assets.Tests/` (`PortraitPlaybackTests.cs:17`, `PortraitPlaybackResidualTests.cs:8`,
 `PortraitStopLatchTests.cs:18`).
@@ -404,7 +404,7 @@ decode and the compositor of todo 165 are unchanged.
     which would also change the runtime-id order other todos pin) - an entity workstream, not a
     portrait-stream change, and one that no shipped script would exercise.
 - The port's current `MenuFlow.PaintLevelHud` paints both sub-screens in split mode
-  (`MenuFlow.cs:1497-1502`); this replaces the earlier P1-only host limitation.
+  (`MenuFlow.cs:1502-1507`); this replaces the earlier P1-only host limitation.
 - Two out-of-contract reads of `func_80029748` are guarded instead of reproduced: a negative index
   (frame clock reset during playback) and an index past a shorter first chunk of an unequal pair.
 - The playtest check ("the panel animates at the bottom right when a radio message plays") is not
