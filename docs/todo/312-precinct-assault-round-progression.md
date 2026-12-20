@@ -227,3 +227,21 @@ with the same filter.
 - Lead-owned: full retail Assets/Gpu suites and asset-free CI on the delivery SHA, and
   Kai's playtest (win a CONFT round, confirm the next round loads - its results read "Round 02" - with a
   stronger Captain; lose one and land in the front end).
+
+## Gpu pin re-derivation (2026-12-20, task/1223-gpu)
+
+`TvMenuFocusTests` (tests/FutureCop.Gpu.Tests) still asserted the pre-312 approximation
+(`MenuScreen.Loadout` after a results confirm) and failed 3/6 at 19c8c04. Re-derived
+from the C with the live session state captured at each confirm (all three tests:
+result words `+0x40 = 0` != `+0x44 = 1`, round word already incremented 0 -> 1,
+`Players = 1`, `Split = 1`, screen Results): a won 1P round increments the word
+(`gDrawPlayerResultsScreen.c:111-117`), finish state 9 maps the differing words to
+state 1 (`gFinishScreenModule.c:115-121`), the round-10 override does not apply at
+word 1 (`gGameMain.c:274-276`), and state 1 reruns the same mission
+(`gGameMain.c:280-298 -> :263`), so all three confirms reload into `MenuScreen.Scene`.
+None of the three is a lost round (red goal stores `+0x40 = 1`, words equal -> state 0
+-> front end/`Loadout`) or a round-word-10 exit; those stay pinned by
+`PrecinctAssaultRoundProgressionTests`/`SoloResultsRoundTests`. Lines 95/127/185
+`Loadout` -> `Scene`; every suppression/reconciliation assert unchanged. Filtered run
+0/6/0, full Gpu project 0/179/0; mutation (line 127 back to `Loadout`) went red
+1/5/0 and was restored via patch.
