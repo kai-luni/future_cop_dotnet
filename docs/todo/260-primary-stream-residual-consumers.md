@@ -9,7 +9,7 @@ every later consumer once a scenario reaches it.
 
 - Ribbon beams: `gBuildRibbonBeamStrip.c:354-356` draws three primary values per interior strip point,
   inside the shot's own `gBeamPartUpdate` call (`gBeamPartUpdate.c:389-402`). That call runs once per
-  firing cycle, not per frame: `gWeaponSlotUpdate.c:178` returns while the `+0x78` reload timer is
+  firing cycle, not per frame: `gWeaponSlotUpdate.c:173-175` returns while the `+0x78` reload timer is
   positive, and `gUpdatePlayerTargetLock.c:56-72` is what ticks that timer down. The port drew one seed
   per fired beam (`LevelWeapons.cs:1114`, `beam.WobbleSeed`, an invented draw for every action) and
   replayed the strip on every frame of the beam from a private `RetailRandom` (`LevelWeapons.cs:1363`).
@@ -20,10 +20,10 @@ every later consumer once a scenario reaches it.
   record value (`MapObjectRegistry.cs`, `SceneProp.Basis` remarks).
 - Storage split: `LevelScene.BroadcastMessage6` walks the `EntityWorld` half before the whole
   `LiveObjectRegistry`, not interleaved in `D_8009FA40` chain order (labelled deviation in the code). No
-  probed `EntityWorld` member draws during message 6: `PlayerUnit.cs:264` returns 0 (the viewer ticks the
-  players), `Type35MarkerEntity.cs:191-200` only sets the target and steps commands, and
-  `CaptureObjective.cs:110` plus the base handler (`EntityLifecycle.cs:236`) return 0. The two message-6
-  consumers that do step state - the Csac wrapper (`CsacUnitSpawner.cs:421-431`) and the type-37 Sky
+  probed `EntityWorld` member draws during message 6: `PlayerUnit.cs:286` returns 0 (the viewer ticks the
+  players), `Type35MarkerEntity.cs:191-199` only sets the target and steps commands, and
+  `CaptureObjective.cs:113-114` plus the base handler (`EntityLifecycle.cs:244`) return 0. The two message-6
+  consumers that do step state - the Csac wrapper (`CsacUnitSpawner.cs:490-496`) and the type-37 Sky
   Captain - live in the registry half, whose order the split does not change.
 - Load placement: in JOKE and SLIM the type-10 lift 249 follows the selected Captain record in the
   archive, but `PlaceMissionObjects` registers it before the Captain's chain ordinal is taken, so it
@@ -81,6 +81,59 @@ when P2's locomotion actually draws.
 
 ## Status
 
+Re-verified at base `87727b4efbb3f2eccd36a5d46d38321bb657c2e1` (branch `task/1220-260`): the delivery
+is intact and green, the quoted mutation witness reproduces red and restores byte-identically, and
+every residual `## Open` bullet below still stands.
+
+- **Filtered evidence re-measured at this head** (`PATH` with `/home/kai-luni/.dotnet`,
+  `FC_REQUIRE_RETAIL=1`, `FC_RETAIL_DISC="$PWD/build/disc/files"`,
+  `FUTURECOP_SLUS="$PWD/build/disc/files/SLUS_007.39"`; `dotnet build -m:1` then
+  `dotnet test --no-build -m:1 --filter "FullyQualifiedName~<Class>"` on
+  `tests/FutureCop.Assets.Tests/FutureCop.Assets.Tests.csproj`; the unfiltered full suite was not run,
+  the lead runs it at the integrated head):
+  - `BeamRibbonTracerTests`: exit `0` - Failed `0`, Passed `13`, Skipped `0`
+  - `DeferredScenePropTests`: exit `0` - Failed `0`, Passed `18`, Skipped `0`
+  - `TurretSkyCaptainDamageTests`: exit `0` - Failed `0`, Passed `4`, Skipped `0`
+- **Mutation witness reproduced.** The `arcCreated` argument of the `BeamGeometry.Arcs` call in
+  `FireBeam` (`LevelWeapons.cs:1379-1380`) replaced by `null`, rebuilt with
+  `dotnet build --no-incremental -m:1` and re-run filtered: `BeamRibbonTracerTests` exit `1` -
+  Failed `1`, Passed `12`, Skipped `0`, the one failure
+  `EveryArcCandidateTakesTheChainBeamHitMessageAtTheShot` with
+  `Assert.Single() Failure: The collection was empty`, exactly as Implementation quotes. Restored with
+  `git checkout --`; `sha256sum` before and after identical (`LevelWeapons.cs`
+  `d6e397ac821bff1a835ef11b2fd9b52d4af3f122d6bab26632bfd5eab3cf3780`, `BeamGeometry.cs`
+  `75177f1a981f8df4d3eb220d1a93b061fc5d1cb05e7af44dd891390e742ec631`), rebuilt with
+  `--no-incremental -m:1`, re-run green (13/13, exit `0`). The sha256 pair Implementation quotes
+  (`9b06b1b4...`, `5579ef0f...`) is the pair at the delivery commit `d050bfd`; the package merge
+  `d0d2324` later brought the todo-252(b,c) node-width change (`93bbf7c`) into both files, which is
+  why this head hashes differently - the arc delivery itself is unchanged at this head.
+- **Citations re-pinned at this head.** Port citations verified in place: `LevelScene.cs:1717` (call
+  `:1774`), `:1761`, `:1763`, `:1771`, the note `:1751-1752`, `BroadcastMessage6` body `:2079-2089`,
+  `StepSecondPlayer` `:3748` (call `:3563`), `MechPlayer.Update` `:3770`, `_weapons?.Advance` `:3654`,
+  `ChaseCamera.Step` `:3701`, `ChaseCameraState.cs:682-690` (call `:445`), `MechAnimation.cs:79,85`,
+  `Elevator.cs:181-183` (no `Random` call in the file), the seed comments at `LevelScene.cs:465` and
+  `:965`, `SecondaryPrng.DefaultSeed` = `0x457` and `MechWorld.RetailRandom`'s default; the Open grep
+  counts re-measured and unchanged (2 hits for the unported seed in `LevelScene.cs`, 41 test files
+  calling the legacy pair, 13 references in `LevelScene.cs`). Drifted numbers corrected in Evidence
+  and Implementation above: `PlayerUnit.cs:264` -> `:286`, `Type35MarkerEntity.cs:191-200` ->
+  `:191-199`, `CaptureObjective.cs:110` -> `:113-114`, `EntityLifecycle.cs:236` -> `:244`,
+  `CsacUnitSpawner.cs:421-431` -> `:490-496`, `gWeaponSlotUpdate.c:178` -> `:173-175`,
+  `gSpawnChainBeamArcs.c` lock skip `:166-168` -> `:158-160`, direct callback `:383-385` -> `:380-385`.
+  C references spot-checked read-only in `future-cop-lapd-ps1` and otherwise matching
+  (`gBuildRibbonBeamStrip.c:354-356`, `gBeamPartUpdate.c:358,385,389-402,403-405`,
+  `gSpawnChainBeamArcs.c:200-205` with `:201`-`:204`, `gSpawnSceneNode.c:301-323`,
+  `gInitializeMissionModule.c:180,193`, `gRunSoloSessionFrame.c:180-183`,
+  `gRunSessionFrame.c:228-231`, `gBroadcastEntityMessage.c:47-53`, `gHandlePlayerEntityMsg.c:94-95`,
+  `gUpdatePlayerEntity.c:290,292`, `gCreateRibbonBeam.c:186-188`, `gUpdatePlayerTargetLock.c:56-72`,
+  `8002AA1C.c:91-134` with `:100` and `:129`).
+- **What stays open** is unchanged: the seed source (playtest-visible only), the legacy
+  `AdvanceWalker`/`AdvanceSkyCaptain` driver pair (41 test files at this head), the per-frame geometry
+  rebuild of the todo-84 model, the lock-damage/arc ordering latent case, the frame phase order, and
+  the two documented deviations with no shipped difference (lift-249 order, message-6 storage split).
+  No running-window playtest and no audible or visual check was performed in this re-verification.
+
+### Earlier status (736bd3c)
+
 Settled at base `736bd3c1f3f0ac1b48f9fce0d3e62c9c0f9ef6dc` (`task/1220-260`), with the todo-279 tracer
 delivery, todo 96 and todos 275/276 already in the base. All four original acceptance bullets stay met
 from `task/1216-260`; this round settles the residual `## Open` bullets with evidence taken at this head
@@ -102,7 +155,7 @@ order, message-6 storage split).
   the next arc is built (`BeamGeometry.Arcs` gained the `arcCreated` index callback for exactly that
   interleaving). `DeliverArcHit` mirrors the original's hit record: `call.unk00 = ctx->unk14` (:201,
   `BeamSourceWord`), `call.unk04 = *arg3` (:203, the u16 at `s3 + 0x0C` = `def + 0x0C` = `ObjWord00`,
-  the same word the direct callback of :383-385 sends), `call.unk06 = 8` (:202) and `call.ctx = ctx`
+  the same word the direct callback of :380-385 sends), `call.unk06 = 8` (:202) and `call.ctx = ctx`
   (:204, the attacker slot). The receiver is the port's existing base handler
   `EntityLifecycle.ApplyBaseDamage` (8002AA1C.c:91-134, message 14), reached through the same
   `HandleMessage` the dome contact already uses (`UpdateDomeContact`, `DirectHit(..., 8, ...)`).
@@ -111,7 +164,7 @@ order, message-6 storage split).
     candidate inside the 0x7FFF window: the second half gives the candidate exactly one `DirectHit`
     (`SourceWord` 0x1234, `Damage` = `def + 0x0C`, `Kind` 8, attacker = `BeamAttacker`) at the shot
     that built its arc, the first half gives none, and the lock itself (`current`, skipped by
-    :166-168) never gets one.
+    :158-160) never gets one.
   - Mutation: the `arcCreated` argument replaced by `null` (delivery removed) reddens it with
     `Assert.Single() Failure: The collection was empty`. Both files restored byte-identically
     (`sha256sum`: `LevelWeapons.cs` `9b06b1b4bf80d50dc07889133820276bfb15ae102c7cf4ff7680348864079ada`,
