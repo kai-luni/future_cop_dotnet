@@ -105,7 +105,12 @@ public sealed class MechWorld
     /// sub-tile; any PS1 KSEG0 address is negative, which the default reproduces.
     /// </summary>
     public int EntityRegister { get; set; } = unchecked((int)0x800E0000);
-    /// <summary>func_80047088 (sound/stream events of the animation): recorded, not executed.</summary>
+    /// <summary>
+    /// The raw func_80047088 event record of the animation (gTickOnFootPhysics.c:886-892,901-903).
+    /// <see cref="ApplyAnimationSoundEvent"/> raises it for every event before executing the stream
+    /// request, so the C-harness parity record keeps its exact ids and order (mech_harness.c:302
+    /// records the event and discards the object).
+    /// </summary>
     public Action<int>? SoundEvent { get; set; }
     /// <summary>func_8005908C(0x0E, ...) from surface attributes: recorded, not executed.</summary>
     public Action<MechMessage>? ScriptMessage { get; set; }
@@ -125,25 +130,91 @@ public sealed class MechWorld
     /// emitting body is the effect's owner (gUpdatePlayerFormAndMotion.c:182 passes <c>obj</c>), and
     /// this world is shared by both players of a split session, so the hook carries it instead of
     /// letting the sink assume the first one; the owner's +0xC1 byte decides the origin pan
-    /// (func_800458E8, gComputeSpatialSoundAttenuation.c:69-87).
+    /// (func_800458E8, gComputeSpatialSoundAttenuation.c:69-87). The owner cues of func_80047088
+    /// (gApplyAnimationSoundEvent.c:73,78,90) raise it the same way, with the emitting body as owner.
     /// </summary>
     public Action<MechBody, int>? Sound { get; set; }
 
-    /// <summary>D_800A1810[stream].track, the looping sound bound to each stream (func_800471C4).</summary>
+    /// <summary>
+    /// D_800A1810[stream].track, the looping sound bound to each stream. Retail shares the table
+    /// between func_800471C4 (<see cref="SetLoopingSound"/>) and the animation request func_80047088
+    /// (<see cref="ApplyAnimationSoundEvent"/>), which write different track words into the same
+    /// slot; the port keeps that sharing.
+    /// </summary>
     public int[] LoopingTracks { get; } = new int[2];
+
+    /// <summary>
+    /// D_800A1810[stream].playing: set when a track starts (func_800471C4 and func_80047088 :88) and
+    /// cleared by a stop (the 0xFF of func_800471C4, func_80047088 :80).
+    /// </summary>
+    public bool[] StreamPlaying { get; } = new bool[2];
 
     /// <summary>func_80046E88 start (track) and func_800243F8 stop (0xFF) of a stream's looping sound.</summary>
     public Action<int, int>? LoopingSound { get; set; }
 
     /// <summary>
     /// func_800471C4 gSetEntityLoopingSound(track, unit): no-op for the current track, otherwise the
-    /// stream switches to <paramref name="track"/> (0xFF = stop only).
+    /// stream switches to <paramref name="track"/> (0xFF = stop only) and <see cref="StreamPlaying"/>
+    /// follows the C's playing word (set when a track starts, cleared by the 0xFF stop).
     /// </summary>
     public void SetLoopingSound(int stream, int track)
     {
         if (track == LoopingTracks[stream]) return;
         LoopingTracks[stream] = track;
         LoopingSound?.Invoke(stream, track);
+        StreamPlaying[stream] = track != 0xFF;
+    }
+
+    /// <summary>
+    /// func_80047088 gApplyAnimationSoundEvent(event, self) (gApplyAnimationSoundEvent.c:61-97), the
+    /// animation stream request gTickOnFootPhysics raises per 6-bit animation event
+    /// (gTickOnFootPhysics.c:886-892) and with 0x27 on the track-index-0 clip end (:901-903). Only
+    /// the request bit 0x20 is honoured (:67) and the low three bits are the requested track (:69);
+    /// the stream slot is the entity's own - object->info->stream (:68), the +0xC1 byte of its state
+    /// block, which is the body's <see cref="MechBody.Port"/> here, the same selector
+    /// <see cref="SetLoopingSound"/> uses. D_800A1810[stream] is modelled by
+    /// <see cref="LoopingTracks"/> (track) and <see cref="StreamPlaying"/> (playing); the handle word
+    /// is not modelled - the func_800243F8 release (:79) goes through the <see cref="LoopingSound"/>
+    /// boundary as a 0xFF stop, which releases the stream's voice. The one-shot cues are the
+    /// gPlayNonpositionalSoundEffect(id, object) calls of :73 (track | 0x38), :78 (stream->track +
+    /// 0x32) and :90 (0x3D); they raise <see cref="Sound"/> with the emitting body as the owner, so
+    /// the level's binding pans them by that player's +0xC1 byte in a split frame
+    /// (gComputeSpatialSoundAttenuation.c:69-87). The voice[2] -= 0x64 trim of :74-76 and :91-93 is
+    /// not modelled. The raw event record stays on <see cref="SoundEvent"/> for the C-harness parity
+    /// vectors.
+    /// </summary>
+    public void ApplyAnimationSoundEvent(MechBody self, int ev)
+    {
+        SoundEvent?.Invoke(ev);
+        if ((ev & 0x20) == 0) return;
+        int stream = self.Port;
+        int track = ev & 7;
+        if (StreamPlaying[stream])
+        {
+            if (track == LoopingTracks[stream])
+            {
+                Sound?.Invoke(self, track | 0x38);                     // :73
+            }
+            else
+            {
+                Sound?.Invoke(self, LoopingTracks[stream] + 0x32);     // :78
+                LoopingSound?.Invoke(stream, 0xFF);                    // :79 func_800243F8(handle)
+                StreamPlaying[stream] = false;                         // :80
+            }
+        }
+        if (track != 7 && !StreamPlaying[stream])                      // :84
+        {
+            LoopingTracks[stream] = track;                             // :85
+            if (track != 6)
+            {
+                LoopingSound?.Invoke(stream, track + 0x22);            // :87 gPlaySoundIdOnVoice
+                StreamPlaying[stream] = true;                          // :88
+            }
+            else
+            {
+                Sound?.Invoke(self, 0x3D);                             // :90
+            }
+        }
     }
 
     /// <summary>func_8001E930(unit, flag): small rumble on/off while the form change runs.</summary>

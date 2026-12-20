@@ -794,7 +794,7 @@ public static partial class MechWalker
                     uint events = MechAnimation.Advance(self, world, rate, action);
                     if ((events & 1) != 0) self.Bits &= 0xEF;
                     else if (action != 0) self.Bits |= (byte)(8 << action);
-                    for (int e = (int)(events >> 1); e != 0; e >>= 6) world.SoundEvent?.Invoke(e & 0x3F);
+                    for (int e = (int)(events >> 1); e != 0; e >>= 6) world.ApplyAnimationSoundEvent(self, e & 0x3F);
 
                     if ((self.Track.Clip.Flags & 4) != 0)
                     {
@@ -804,7 +804,7 @@ public static partial class MechWalker
                     if (self.Track.Index == 0 && (events & 1) != 0)
                     {
                         self.State = 0;
-                        world.SoundEvent?.Invoke(0x27);
+                        world.ApplyAnimationSoundEvent(self, 0x27);
                     }
                 } while (--remaining > 0);
             }
