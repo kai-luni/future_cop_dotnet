@@ -55,6 +55,14 @@ public sealed class SplitScreenViewTests
         var flow = SplitSession();
         var level = flow.Level!;
         var p2 = level.SecondPlayer!;
+        // P2 spawns at heading 0x800, where A and -A coincide. Before todo 309 the phantom spawn wall
+        // push (zero func_800518A8 corner history) snapped P2 to 0x808; now P2 is turned through the
+        // host's own port-1 pad (MenuFlow.Advance, P2 Right held) and both cameras then settle.
+        Assert.Equal(0x800, p2.Angle);
+        for (int i = 0; i < 3; i++)
+            flow.Advance(FrameSeconds, PadButtons.None, AnalogPad.Digital, PadButtons.Right);
+        for (int i = 0; i < 30; i++) flow.Advance(FrameSeconds);
+        Assert.NotEqual(0, p2.Angle & 0x7FF);
         var first = flow.Camera with { Yaw = 17, PresetState = 2 };
         var second = flow.SecondCamera with { Yaw = 133, PresetState = 3 };
         int a = level.ChaseCamera.CameraYaw & 0xFFF;
@@ -408,6 +416,11 @@ public sealed class SplitScreenViewTests
     /// <c>y 73..84</c> objective-label band, nowhere else); forcing the gate off restores all four
     /// previous digests byte-for-byte, and <c>TilePackets</c>/<c>MechFaces</c>/<c>VisibleCells</c>
     /// are unchanged.
+    /// Re-pinned for todo 309: the spawn reset stores the func_800518A8 wall-test corners
+    /// (<c>gResetCompoundEntityAnimation.c:142</c>, <c>gUpdateMorphBounds.c:129-130</c>), so the first
+    /// <c>gTestFootprintEdges</c> ray no longer starts at the world origin and the phantom +0x24000 X
+    /// push of the walker is gone; the chase-yaw frame draws 262 instead of 259 tile packets. Zeroing
+    /// only that history gives back all four previous digests and counts.
     /// </summary>
     [ConftFact]
     public void SoloFrameIsByteIdenticalToTheRecordedBase()
@@ -419,16 +432,16 @@ public sealed class SplitScreenViewTests
         flow.RenderScene(bgrx, 1);
         // 9be8b91 with the caller set to the settled record yaw (0), then the same frame
         // with only the source restored to the old caller yaw (30 degrees).
-        Assert.Equal("A0DB0E949BAB2CE21F2D09ECF17F822A21A5E3F7C3B033858F18C3F8C344FB82",
+        Assert.Equal("9CA4215FA36BCAD0B8BEC9AC4B6FB203B758A39B2DC9B129867E538EB728355F",
             Convert.ToHexString(SHA256.HashData(flow.Level.Rgb)));
-        Assert.Equal("511D01CDDB638244EEE681785DA3861706CBE162CEFACC33BD330351CFBD9BDE",
+        Assert.Equal("E855DAA2738F562E6A3C254A43E327CB43BF4377D36874B8786BDE05FA5AC2AF",
             Convert.ToHexString(SHA256.HashData(bgrx)));
-        Assert.Equal((259, 187, 4), (flow.Level.TilePackets, flow.Level.MechFaces, flow.Level.VisibleCells));
+        Assert.Equal((262, 187, 4), (flow.Level.TilePackets, flow.Level.MechFaces, flow.Level.VisibleCells));
         flow.Level.UseOrbitYawForTests = true;
         flow.RenderScene(bgrx, 1);
-        Assert.Equal("6FCD3D6D3EB451708C64CA20BDD7EF180CD7C9AC036D6CD7BB1B8EC3D25D49A2",
+        Assert.Equal("BC03252FB3BA233115144FB797C145A0F1797DE5DD11CF2990753DD85E976618",
             Convert.ToHexString(SHA256.HashData(flow.Level.Rgb)));
-        Assert.Equal("54A220EFCEDAEDAAAB9654D720FB53E50324600FF9B3FB07277F30B572D317D5",
+        Assert.Equal("59FE3EA036A91D02EB633F1CAF6B735CC9ED42EFECBCC010B4BF9B0DF5476CB2",
             Convert.ToHexString(SHA256.HashData(bgrx)));
         Assert.Equal((265, 162, 4), (flow.Level.TilePackets, flow.Level.MechFaces, flow.Level.VisibleCells));
         Assert.All(flow.Level.LastSplitPasses, Assert.Null);

@@ -38,7 +38,18 @@ public static class MechSpawn
         }
         // func_80055988 / func_800518A8 read the 3DBB record of the frame the body instance shows.
         body.FrameBounds = model.FrameBounds;
+        // gInitPlayerUnit.c:172 -> gInitEntityBase.c:143 binds the body instance with
+        // func_80013BD8, which copies gIdentityMatrix (D_8009AA38: 0x10000 diagonal) into the
+        // instance matrix at entity + 0x2C (gBindModelInstanceWithMatrix.c:55-64). Nothing rebuilds
+        // that rotation before gResetCompoundEntityAnimation (gInitPlayerUnit.c:250), so
+        // func_800518A8:129-130 transforms the spawn footprint through the identity rotation and the
+        // spawn position (+0x50, the matrix translation at +0x24) whatever the heading is.
+        Array.Clear(body.Basis);
+        body.Basis[0] = body.Basis[4] = body.Basis[8] = 0x10000;
         ResetCompoundState(body, spawn.Heading, model.Id);
+        // The facing axis follows the stored heading at spawn (pre-309 CreateWalker behaviour); the
+        // respawn reset (gRespawnPlayerEntity.c:146-157) writes only the heading.
+        (body.AxisX, body.AxisZ) = MechMath.SinCos(body.Angle);
         return body;
     }
 
@@ -54,7 +65,6 @@ public static class MechSpawn
         bool hover = signedHeading < 0;
         int rawHeading = hover ? -signedHeading : signedHeading;
         body.Angle = (ushort)(rawHeading & 0xFFF);
-        (body.AxisX, body.AxisZ) = MechMath.SinCos(body.Angle);
         body.Clip = 0;                                       // unkBA = 0
         body.Wall = 0;                                       // unkB8 = 0
         body.Bits = 1;                                       // unkB9 = 1
@@ -89,8 +99,11 @@ public static class MechSpawn
         body.InstanceFrame = body.Track.Frame;
 
         // func_80051AF8:142 runs func_800518A8 at state + 0xBC (0 for WALK, 0x10000 for hover),
-        // which writes the footprint, world corners, bounds and contact radius words.
-        MechWalker.BuildBasis(body);
+        // which writes the footprint, bounds and contact radius words and transforms the corners
+        // into the wall-test history at +0x10C (func_800518A8:129-130, read back as the previous
+        // corners by gTestFootprintEdges). The reset does not rebuild the rotation at entity + 0x2C
+        // (no func_80051C50 call): the transform uses the matrix already there - identity after the
+        // spawn bind, the last locomotion basis on a respawn - and the current position.
         if (body.FrameBounds is { } bounds)
         {
             if ((uint)body.InstanceFrame >= (uint)bounds.Count)

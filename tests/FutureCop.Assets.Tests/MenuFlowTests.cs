@@ -365,7 +365,15 @@ public class MenuFlowTests
                 body.Angle = 123;
                 MechAnimation.Play(body.Track, 0, 1, 0);
                 MechAnimation.Play(body.CompanionTrack, 0, 1, 0);
+                // A death position away from the checkpoint: gRespawnPlayerEntity.c:138 copies the
+                // checkpoint into the matrix translation before the reset of :177.
+                var checkpoint = (unit.WorldX, unit.WorldY, unit.WorldZ);
+                body.X += 0x4000;
+                body.Z -= 0x4000;
                 unit.Respawn();
+                Assert.Equal(checkpoint, (body.X, body.Y, body.Z));
+                Assert.Equal(IdentityWallTestCorners(body, checkpoint.WorldX, checkpoint.WorldY, checkpoint.WorldZ),
+                    body.FootprintWorld);
                 Assert.Equal(expectedAngle, body.Angle);
                 Assert.Equal(1, body.Form);
                 Assert.Equal(1, body.Request);
@@ -413,6 +421,30 @@ public class MenuFlowTests
         Assert.Equal((short)(hover ? 20 : 174), body.Footprint[1]);
         Assert.Equal((short)(hover ? 115 : 319), body.BoundsHigh);
         Assert.Equal((short)(hover ? 115 : 269), body.BoundsLow);
+        // gInitEntityBase.c:143 binds the instance with gIdentityMatrix (gBindModelInstanceWithMatrix.c
+        // :55-64) and nothing rotates entity + 0x2C before the reset (gInitPlayerUnit.c:172-250), so
+        // func_800518A8:129-130 stores the wall-test corners unrotated at the spawn position whatever
+        // the heading is.
+        Assert.Equal(new[] { 0x10000, 0, 0, 0, 0x10000, 0, 0, 0, 0x10000 }, body.Basis);
+        Assert.Equal(IdentityWallTestCorners(body, body.X, body.Y, body.Z), body.FootprintWorld);
+    }
+
+    /// <summary>
+    /// func_80010750 + func_80010234 for the identity rotation: the GTE rows are the 0x10000 diagonal
+    /// &gt;&gt; 4 with the y row negated, TR = position &gt;&gt; 4 with y negated, and each 32-bit result
+    /// is shifted left by 4 with y negated again (gGteLoadMatrix.c, gGteTransformVerticesWide.c).
+    /// </summary>
+    private static int[] IdentityWallTestCorners(MechBody body, int x, int y, int z)
+    {
+        var corners = new int[12];
+        for (int i = 0; i < 4; i++)
+        {
+            int vx = body.Footprint[i * 3], vy = body.Footprint[i * 3 + 1], vz = body.Footprint[i * 3 + 2];
+            corners[i * 3] = ((x >> 4) + vx) << 4;
+            corners[i * 3 + 1] = -((((-y) >> 4) - vy) << 4);
+            corners[i * 3 + 2] = ((z >> 4) + vz) << 4;
+        }
+        return corners;
     }
 
     // The normal movie-report write occurs after the selector and before the transition switch in
