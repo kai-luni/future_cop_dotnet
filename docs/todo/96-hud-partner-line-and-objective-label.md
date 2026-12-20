@@ -13,16 +13,16 @@ happened for 900 frames.
   command `0x61` with `unkAE = 900` (`gDispatchQueuedPlayerCommands.c:89-95`).
 - Port (delivered, 812a204 + 6040d5a): the partner feed is `LevelScene.HudPartner(side)`
   (`LevelScene.cs:1389-1393`, `D_8009FA58[1 - side]`) stored by `MenuFlow.BuildHud(side)`
-  (`MenuFlow.cs:1389-1395`) and handed to `RadarMarkers.DrawRadarMarkers` by `InGameHud.Markers`
+  (`MenuFlow.cs:1399`) and handed to `RadarMarkers.DrawRadarMarkers` by `InGameHud.Markers`
   (`InGameHud.cs:319-330`), gated by `playerCount >= 2 && sessionMode == 0`
   (`RadarMarkers.cs:842-850`, `gDrawRadarMarkers.c:114`).
 - Port (delivered, 812a204 + 6040d5a): RPNS op 56 routes command `0x61` to the player unit
   carrying the addressed record id (`RpnsScriptVm.cs:464-468`, `LevelScene.cs:1044-1048`,
   `gSendCommandByTag.c:46-62`, 8004DC64); `LevelScene.UpdateHudLabel`
-  (`LevelScene.cs:1333-1377`) writes the addressed player's camera state and cooldown, and
+  (`LevelScene.cs:1333-1387`) writes the addressed player's camera state and cooldown, and
   `ChaseCameraState.StepTransform` subtracts elapsed retail ticks (`ChaseCameraState.cs:330-332`).
   `HudLabel(side)` reads that pair (`LevelScene.cs:1300-1308`), `BuildHud(side)` writes
-  `ValueA4`/`ValueAe` (`MenuFlow.cs:1374-1377`), and `HudDraw.Draw` paints the label while
+  `ValueA4`/`ValueAe` (`MenuFlow.cs:1381-1382`), and `HudDraw.Draw` paints the label while
   `ValueAe > 0` (`HudDraw.cs:242,274-279`), before the session-mode gate like
   `gDrawInGameHud.c:203-213`.
 
@@ -57,7 +57,67 @@ happened for 900 frames.
   dead zone; the objective label renders for 900 frames after the command.
 - Regression test fails when either feed is removed; full retail suite green.
 
-## Status
+## Status (2026-12-20, base `408f4a3`, task/1223-96)
+
+PARTIAL — delivered code re-verified at base `408f4a35b098e9dec046a80763ac8a29359723c0`
+(2026-12-20), branch `task/1223-96`; deliveries `812a204`, `6040d5a`, `db4f2b1` and `1873c7a`
+are ancestors (`git merge-base --is-ancestor`, exit 0 each). Docs-only re-verification: no
+`src/`/`tests/`/`tools/` change. The test project build with `-m:1 --no-incremental` succeeded
+(exit 0, 26 warnings, 0 errors). With `FC_REQUIRE_RETAIL=1`,
+`FC_RETAIL_DISC="$PWD/build/disc/files"` and `FUTURECOP_SLUS="$PWD/build/disc/files/SLUS_007.39"`
+against `tests/FutureCop.Assets.Tests/FutureCop.Assets.Tests.csproj` (counts are Failed /
+Passed / Skipped; each exit code captured on the line after the command):
+
+- `FullyQualifiedName~HudLiveFeedTests`: exit 0 — 0 / 11 / 0 (both before mutation and after
+  byte-identical restoration and forced `--no-incremental` rebuild).
+- `FullyQualifiedName~SplitScreenViewTests`: exit 0 — 0 / 20 / 0.
+- `FullyQualifiedName~SplitScreenViewTests.SoloFrameIsByteIdenticalToTheRecordedBase`: exit 0 —
+  0 / 1 / 0.
+- Mutation witness: omit `camera.Cooldown = 900;` at `src/FutureCop.View/LevelScene.cs:1376` in
+  command `0x61`, force `dotnet build ... -m:1 --no-incremental` (exit 0), and rerun
+  `FullyQualifiedName~HudLiveFeedTests`: exit 1 — 4 / 7 / 0
+  (`SpawnSelectAndCommandDriveTheSharedHudLabelTimerWord` expected 890 actual 0;
+  `TwoPlayerEntryArmsAndExpiresTheObjectiveLabelOfBothPlayers` expected 890 actual 841;
+  `Command061UpdatesTheAddressedPlayersChaseCameraPresetAndZoneFallback` expected 890 actual 831;
+  `CameraWordsOfCommand061RestartTheAddressedPlayersBlockedViewCount` expected 890 actual 841).
+  Restored `src/FutureCop.View/LevelScene.cs` with `git checkout --` and reran after a forced
+  `--no-incremental` rebuild (exit 0): exit 0 — 0 / 11 / 0.
+  `src/FutureCop.View/LevelScene.cs` SHA-256 pre-mutation -> mutant -> post-restoration:
+  `98db76e458794cb5b14ad8a13c7b5b0b103a774eec69ba8e6bb372328f1a7392` ->
+  `7f95eccac5baff23b82431b0a525b99dc739a187eb1bef36d7f514074271764a` ->
+  `98db76e458794cb5b14ad8a13c7b5b0b103a774eec69ba8e6bb372328f1a7392` (equal).
+
+Citations at this base. Survived unchanged (re-read by content): `LevelScene.HudPartner`
+`:1389-1393`, `LevelScene.HudLabel` `:1300-1308`, `LevelScene.HudCameraWords` `:1319-1328`, the
+op-`0x61` routing `LevelScene.cs:1044-1048`, `InGameHud.Markers` `:319-330` (partner handed over
+at `:330`), `RadarMarkers.DrawRadarMarkers` gate `:845` (comment `:842`, overload `:818`),
+`HudDraw.Draw`/`DrawLabel` `:242,274-280`, `ChaseCameraState.ArmCommandWords` `:177` and
+`StepTransform` `:301` with the `+0xAE` decrement `:330-332`, `RpnsScriptVm` op 56 `:464-469`
+(file now at `src/FutureCop.Game/RpnsScriptVm.cs`, `OnCommandByTag` invoke `:468`),
+`LevelScene._sessionMode` `:486,599,2848`, `LevelScene.PlayerGaugeState`/
+`SecondPlayerGaugeState` `:3399,3402`, both named test classes
+(`tests/FutureCop.Assets.Tests/HudLiveFeedTests.cs:9` and
+`tests/FutureCop.Assets.Tests/SplitScreenViewTests.cs:18`), and all five retail C citations
+(`gDrawRadarMarkers.c:114-123`, `gCheckRadarTargetBearing.c:41-59`, `gDrawInGameHud.c:204-208`
+with the mode gate `:213`, `gDispatchQueuedPlayerCommands.c:89-95`, `gSendCommandByTag.c:46-62`).
+Re-pinned by content (symbol named beside the new number): `MenuFlow.BuildHud` moved
+`:1326-1398` -> `:1331-1403`, so the Evidence partner store `:1389-1395` -> `:1399`
+(`Partner = Level?.HudPartner(side)`) and the `ValueA4`/`ValueAe` write `:1374-1377` ->
+`:1381-1382`; `MenuFlow.RenderScene` `:1413` -> `:1418`; `LevelScene.UpdateHudLabel`
+`:1333-1377` -> `:1333-1387` (instance `:1333-1340`, static `:1342-1387`, case `0x61`
+`:1366-1378` with `camera.Cooldown = 900;` at `:1376`);
+`SplitScreenViewTests.SoloFrameIsByteIdenticalToTheRecordedBase` `:413` -> `:426` (re-pinned by
+`f572915` in pkg 1222). No cited symbol is gone and no citation names a different function.
+
+Scope note: only these filtered classes in `FutureCop.Assets.Tests` were run at `408f4a3`; full
+`FutureCop.Assets.Tests`, `FutureCop.Gpu.Tests`, and asset-free CI suites were not run here, so
+full-suite numbers in `## Implementation` below are historical. The witness tested the `0x61`
+cooldown reset (`camera.Cooldown = 900;`) only; earlier partner-feed, preset, and camera-word
+mutations in `## Implementation` were not repeated at this base. No `tools/FcMainMenu` window
+playtest or visual/audible inspection was performed here; Kai's in-game checklist is retained in
+the prior status section below.
+
+### Prior status at 57aec567
 
 PARTIAL — delivered code re-verified at base `57aec567601781c6632155bc98def38c4e918e5c` (2026-12-18).
 At this base, the cited production symbols (`LevelScene.HudPartner` at `:1389-1393`,
@@ -120,12 +180,15 @@ In-game playtest checklist for Kai (`tools/FcMainMenu`, unverified on live windo
 
 ## Open
 
-- Kai's personal two-player window playtest of the in-game checklist above (`tools/FcMainMenu`);
-  not run in this re-verification.
-- Full-suite delivery gates at the final SHA: full retail `FutureCop.Assets.Tests`,
-  `FutureCop.Gpu.Tests`, and asset-free CI suites were not run in this filtered re-verification.
+- Kai's personal two-player window playtest of the in-game checklist retained in the prior
+  status section above (`tools/FcMainMenu`); not run in this re-verification at `408f4a3`.
+- Full-suite delivery gates at the integrated head: full retail `FutureCop.Assets.Tests`,
+  `FutureCop.Gpu.Tests`, and asset-free CI suites were not run in this filtered re-verification
+  at `408f4a3`; they remain lead-owned at the integrated delivery head, and the earlier
+  full-suite counts in `## Implementation` are history.
 - Earlier partner-feed, `+0xA4` preset, and camera-word mutation witnesses listed in
-  `## Implementation` remain historical (not re-run at `57aec567601781c6632155bc98def38c4e918e5c`).
+  `## Implementation` remain historical (not re-run at `408f4a3`); the witness re-run at this
+  base covered the `0x61` cooldown reset (`camera.Cooldown = 900;`) only.
 
 Previously closed / verified items retained in Implementation below: live Crime War 2P session
 and `+0xA4` preset alias (`task/1219-96`), `+0xAE` cooldown alias (`task/1220-96`), viewport
