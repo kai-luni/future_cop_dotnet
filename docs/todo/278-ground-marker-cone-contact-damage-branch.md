@@ -1,3 +1,62 @@
+## Status (2026-12-20, base `408f4a3`, task/1223-278)
+
+Docs-only re-verification at base `408f4a35b098e9dec046a80763ac8a29359723c0` (`408f4a3`) on
+`task/1223-278`; `src/`, `tests/`, and `tools/` are unchanged from base. Evidence checkout
+`future-cop-lapd-ps1` was inspected at `76bbd148d7ffcbe195079bd9cd1d5aed738f094f`.
+
+- **Verdict unchanged (settled — cone branch unreachable in shipped retail data; port stays
+  intentionally omitted at `src/FutureCop.View/LevelSceneEnemyVisuals.cs:269`).** Across all 15
+  shipped `.MIS` archives (`28` `Csfx` and `6,016` `Cact` streams), `0 / 604` reassembled
+  kind-`0x5C` records carry `+0x52 & 0x400`. The loader-stream bugs exposed by the `e02c542`
+  investigation are split out into
+  `docs/todo/314-spawn-table-shoc-reassembly-and-row-restore.md`.
+- **Port citations re-read at `408f4a3` (`f572915` only added lines at `LevelScene.cs:3286-3296`,
+  below `:568`; live `## Evidence` pins unchanged, 1 historical `MisFile.cs` pin corrected):**
+  - `src/FutureCop.View/LevelSceneEnemyVisuals.cs:257-275` (`DrawGroundMarker`), `:269`
+    (`if ((effect.Flags & 0x400) != 0) return;`), `:272-274` (`ApplyBandedRadialDamage`),
+    `:228-233` (`AddCellEventNode`), `:183-217` (`AdvanceEnemyMuzzleEffects`) — hold.
+  - `src/FutureCop.View/LevelScene.cs:568` (`OnCellEventNode = AddCellEventNode`) — holds.
+  - `src/FutureCop.View/LevelWeapons.cs:485-489` (`case 0x0F:` -> `SpawnCellEvent`), `:863-899`
+    (`SpawnCellEvent`), `:894` (`OnCellEventNode?.Invoke`) — hold.
+  - `src/FutureCop.View/BeamGeometry.cs:737-931` (`DomeMuzzleEffect`), `:748-779` (ctor) — hold.
+  - `src/FutureCop.Game/EnemySpawnTable.cs:72-93` (`ScanBankRecords`) — holds.
+  - `src/FutureCop.Game/RadialContactDamage.cs:212-220`, `:223-231` (`ApplyConeContactDamage`, 0
+    callers in `src/`) — hold.
+  - `src/FutureCop.Assets/MisFile.cs:112-144` (`ReassembleStreamedPayload`): the
+    `if (length < 12 || length > data.Length - packet) return null;` gate sits at `:128` before
+    `if (tag == fillTag)` at `:129` (historical `e02c542` block cited `:135`, which is
+    `uint subtype` at `408f4a3`).
+  - `tests/FutureCop.Assets.Tests/RadialContactDamageTests.cs:132`, `:390` — hold.
+- **Retail-required build and filtered tests (`FC_REQUIRE_RETAIL=1`,
+  `FC_RETAIL_DISC=$PWD/build/disc/files`, `FUTURECOP_SLUS=$PWD/build/disc/files/SLUS_007.39`):**
+  `dotnet build tests/FutureCop.Assets.Tests/FutureCop.Assets.Tests.csproj -m:1 --no-restore
+  --no-incremental` exited `0` (26 warnings, 0 errors). Each class was run separately with
+  `dotnet test tests/FutureCop.Assets.Tests/FutureCop.Assets.Tests.csproj --no-build -m:1 --filter
+  "FullyQualifiedName~<Class>"` (green baseline and post-restore):
+  - `GroundMarkerConeCensusTests`: exit `0` — Failed `0`, Passed `4`, Skipped `0`, Total `4`
+  - `CellEventConsumptionTests`: exit `0` — Failed `0`, Passed `9`, Skipped `0`, Total `9`
+  - `RadialContactDamageTests`: exit `0` — Failed `0`, Passed `11`, Skipped `0`, Total `11`
+  - `RadialContactDamageGoldenTests`: exit `0` — Failed `0`, Passed `58`, Skipped `0`, Total `58`
+  - `MuzzleEffectGeometryTests`: exit `0` — Failed `0`, Passed `8`, Skipped `0`, Total `8`
+  - `DomePatchShadedDrawTests`: exit `0` — Failed `0`, Passed `1`, Skipped `0`, Total `1`
+- **Restored-file witness (`src/FutureCop.View/LevelSceneEnemyVisuals.cs` draw-suppression
+  mutation):** flipped `:269` (`DrawGroundMarker`) from
+  `if ((effect.Flags & 0x400) != 0) return;` to `if ((effect.Flags & 0x400) == 0) return;` to
+  suppress the flat ground-marker contact-damage branch.
+  - Original / restored SHA-256:
+    `e7480dfed91f5c1d908245f2a6359504cc06bdb29d1411415f3caea7936f8ad7`
+  - Mutant SHA-256:
+    `742d94bad96240e0cec0b7c62ae88f409313170a80f7855aae6149488ce17dfd`
+  - Mutant `--no-restore --no-incremental` build: exit `0` (26 warnings, 0 errors); mutant
+    `CellEventConsumptionTests`: exit `1` — Failed `1`, Passed `8`, Skipped `0`, Total `9`
+    (`ThePlayerCellNodeFiresTheGroundMarkerEveryFourthFrame` failed at
+    `CellEventConsumptionTests.cs:201` with `Assert.Single(insideBand.AreaHits)` empty).
+  - Restored byte-identically via `git checkout -- src/FutureCop.View/LevelSceneEnemyVisuals.cs`,
+    verified SHA-256 `e7480dfed91f5c1d908245f2a6359504cc06bdb29d1411415f3caea7936f8ad7`, rebuilt
+    `--no-restore --no-incremental` (exit `0`, 26 warnings, 0 errors), and reran all six filtered
+    classes green with the counts above. The unfiltered Retail suite and asset-free CI remain
+    lead-owned.
+
 ## Problem
 
 The `+0x98 & 0x400` (cone) branch of `gDrawGroundMarker` is not ported: retail applies cone contact
@@ -356,6 +415,8 @@ needed.
 
 ## Open
 
+- Loader-stream root cause (SHOC reassembly, Csfx row restore, MisFile FILL gate): tracked in
+  `docs/todo/314-spawn-table-shoc-reassembly-and-row-restore.md`.
 - Run the lead-owned full Retail suite at the integrated delivery SHA and asset-free CI.
 - Kai playtest / audible-visual verification remains unperformed; no visual or audible result is
   inferred from filtered tests.
