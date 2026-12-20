@@ -903,21 +903,15 @@ public sealed partial class LevelScene
         //
         // Type 32 (resupply pad, func_80030960 / func_800306A0) is modelled by
         // ResupplyActorEntity and spawned by ResupplyActorLoader, but not wired into this walk: no
-        // Precinct Assault map carries one, exactly like type 20 below. All 128 type-32 records the
+        // Precinct Assault map carries one. All 128 type-32 records the
         // 15 disc MIS files carry sit in the campaign maps (LAX1 11, LAX2 12, M1A1 11, M2C 15,
         // M3A 16, M3B 16, M4A1 15, OV 16, UN 16), and only 119 of them are Cact records - the walk
         // would spawn those 119 and never the nine Csac ones, which retail places through
         // gSpawnTargetableEntityId (8004D4F8.c:59) instead. Spawning the 119 here would also insert
         // their runtime ids into the archive-order sequences CactArchiveOrderTests pins for todo 244.
         //
-        // Type 20 (mounted turret carrier, func_80039504 / func_800395A8 with child 0x15
-        // func_80039298): deliberately NOT wired into LevelScene. Census of all five shipped
-        // Precinct Assault maps (CONFT, HK, JOKE, OVMP, SLIM) shows 0 instances of type 20 in
-        // every map. Wiring it into the scene would require host bindings that no PA map exercises:
-        // a class-5 rail-mover host (func_800382B4), part-vertex attachment transform
-        // (func_80017668), animation/attack-scheduler callbacks (func_80044B34 / func_80060238 /
-        // func_8005F6E8), and a dedicated carrier+child render pass.
-        ObjectRegistry.PlaceMissionObjects(records);
+        // Type 20 is spawned by the archive-order class-5 loader below, not as a shell here.
+        ObjectRegistry.PlaceMissionObjects(records.Where(r => r.Type != MountedTurretCarrier.EntityType).ToList());
         BindElevatorSounds();
 
         // Type-35 radar marker entities (Cact records; every PA map carries exactly one). Retail
@@ -1163,7 +1157,7 @@ public sealed partial class LevelScene
             }
             else if (CactClassFiveEntity.EntityTypes.Contains(record.Type))
             {
-                // Class-5 actors (types 5, 26, 28): the same default spawn of gLoadActorChunk
+                // Class-5 actors (types 5, 20, 26, 28): the same default spawn of gLoadActorChunk
                 // (8004D6D4.c:163) reaches the message-2 arm of gHandleType5Entity (800382B4.c
                 // L80038318) -> gInitRailMoverEntity (800378BC), which types 26 (gSetupType26Entity.c:68)
                 // and 28 (gInitType28Entity.c:53) share. The rail segment needs the Cnet table the
@@ -2606,7 +2600,7 @@ public sealed partial class LevelScene
 
     /// <summary>
     /// Faces the last <see cref="Render"/> drew for the class-5 Cact actors in
-    /// <see cref="Entities"/> (types 5/26/28, <see cref="CactClassFiveLoader"/>): the obj+0x28 model at
+    /// <see cref="Entities"/> (types 5/20/26/28, <see cref="CactClassFiveLoader"/>): the obj+0x28 model at
     /// the obj+0x2C basis with the frame of the tracked track, submitted by message 3
     /// (<c>gEntityBaseHandler.c:83-87</c>) unless obj+0x24 carries <c>0x20</c>.
     /// </summary>
@@ -5118,7 +5112,7 @@ public sealed partial class LevelScene
         }
         CactType11Primitives = cactType11;
 
-        // Class-5 Cact actors (types 5/26/28, CactClassFiveLoader) are entities of D_800A8F90 like the
+        // Class-5 Cact actors (types 5/20/26/28, CactClassFiveLoader) are entities of D_800A8F90 like the
         // arms above: the region pass sends message 3 (80062EB8.c:66-74), gEntityBaseHandler answers it
         // with gSubmitModelWithUvOffset(object, 1) unless obj+0x24 carries 0x20 (8002AD58.c:83-87,
         // gSubmitModelWithUvOffset.c:58-69: the instance at obj+0x28, the +0x92/+0x93 range bytes and
@@ -5131,11 +5125,23 @@ public sealed partial class LevelScene
         {
             if (entity is not CactClassFiveEntity actor || actor.RuntimeId == 0 || (actor.Flags & 0x20) != 0)
                 continue;
-            if (actor.Model is not { } model) continue;
-            int frame = Math.Max(0, (int)(actor.Animation?.Frame ?? 0));
-            if (model.Vertices.TryGetValue(model.IsScripted ? 1 : frame + 1, out var verts) && verts.Count > 0)
-                cactClassFive += QueueModel(model, verts, frame, PlacedMatrix(actor.X, actor.Y, actor.Z, view, actor.Basis),
-                    0xFF, ref drawOrder, actor.ModelUvOffset);
+            if (actor.Model is { } model)
+            {
+                int frame = Math.Max(0, (int)(actor.Animation?.Frame ?? 0));
+                if (model.Vertices.TryGetValue(model.IsScripted ? 1 : frame + 1, out var verts) && verts.Count > 0)
+                    cactClassFive += QueueModel(model, verts, frame, PlacedMatrix(actor.X, actor.Y, actor.Z, view, actor.Basis),
+                        0xFF, ref drawOrder, actor.ModelUvOffset);
+            }
+            // gHandleMountedTurretCarrierMessages.c:66-73 draws the child from the parent pass.
+            if (actor.MountedChild is { RuntimeId: not 0 } child && child.Part.Model is { } childModel)
+            {
+                var part = child.Part;
+                int partFrame = Math.Max(0, part.Frame);
+                if (childModel.Vertices.TryGetValue(childModel.IsScripted ? 1 : partFrame + 1, out var partVerts) && partVerts.Count > 0)
+                    cactClassFive += QueueModel(childModel, partVerts, partFrame,
+                        PlacedMatrix(part.Position.X, part.Position.Y, part.Position.Z, view, part.Basis),
+                        0xFF, ref drawOrder, (ushort)(child.Uv92 | (child.Uv93 << 8)));
+            }
         }
         CactClassFivePrimitives = cactClassFive;
 
