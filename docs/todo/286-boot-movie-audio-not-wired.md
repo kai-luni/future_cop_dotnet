@@ -1,5 +1,50 @@
 ## Status
 
+Re-verified 2026-12-20 at base `4a190bb1b1a9cc3c43110d746c24c04f0d130178` (branch `task/1222-286`,
+docs-only; the Status blocks below are kept unchanged as history). The delivery is present at this
+base and every citation relied on here was re-pinned against the working tree:
+`tools/FcMainMenu/Program.cs:24-40` (boot block: `BootMovieAudio.TryStart()` at `:31`, the skip
+`if (bootAudio != null)` at `:32`, `BootMovieSequence.Run(..., bootAudio.Clock, ...)` at `:37-38`),
+`:47` (`FrontEndMoviePlayer` with its own `StopwatchMovieClock`), `:153-161` (`BootMovieAudio.TryStart`,
+the `pw-play` `ProcessStartInfo` at `:158`), `src/FutureCop.Assets/BootMovieSequence.cs:87-90` (`Run`
+signature, `ArgumentNullException.ThrowIfNull(clock);` at `:90`), `src/FutureCop.Assets/WveMoviePlayer.cs:11-21`
+(`IMovieClock.Read()`), `:214-224` (`PlaybackSink.Audio` / `SplitAudio` forwarding to `IMovieAudioClock`),
+`:226` / `:228` (`AudioStart` / `ClockEnable`), `src/FutureCop.Assets/WveDemux.cs:86-87` (`sink.Audio` /
+`sink.SplitAudio` routing), `src/FutureCop.Audio/SoundMixer.cs:44-52` (voice masks `0x400000` / `0x800000`,
+mode-4 pitch `0x800`, `0x3C00` ring), `:1327` (`ScaleMovieAudioClock`), `:1383`
+(`PushMovieSplitAudioChunk`), `:1531` (`CreateMovieAudioClock`), `src/FutureCop.Audio/MovieAudioChunk.cs:20`
+(`ReadOnlySpan<byte>` unpack overload), `tests/FutureCop.Assets.Tests/MovieAudioTests.cs:58-70`
+(`BootSequenceRefusesAMissingClockInsteadOfSubstitutingAHostStopwatch`), `:207`, `:268`, `:293` (the
+three named regressions), and `tests/FutureCop.Assets.Tests/BootIntroMovieTests.cs:104-105` (19 / 210
+chunk asserts). The retail C citations were spot-checked against the evidence repo and match
+(`gMovieStreamDemux.c:164,169,179,185-187`).
+
+Builds at this base: `dotnet build tests/FutureCop.Assets.Tests/FutureCop.Assets.Tests.csproj -m:1`
+exit 0 (27 warnings, 0 errors) and `dotnet build tools/FcMainMenu/FcMainMenu.csproj -m:1` exit 0
+(0 warnings, 0 errors). Filtered runs with `FC_REQUIRE_RETAIL=1`,
+`FC_RETAIL_DISC=$PWD/build/disc/files`, `FUTURECOP_SLUS=$PWD/build/disc/files/SLUS_007.39`
+(`dotnet test tests/FutureCop.Assets.Tests/FutureCop.Assets.Tests.csproj --no-build -m:1 --filter
+"FullyQualifiedName~<Class>"`; counts are Failed / Passed / Skipped): `MovieAudioTests` exit 0 —
+0 / 10 / 0, `BootIntroMovieTests` exit 0 — 0 / 5 / 0.
+
+Mutation witness re-armed at this base: `src/FutureCop.Assets/BootMovieSequence.cs:90`
+(`ArgumentNullException.ThrowIfNull(clock);`) replaced with `clock ??= new StopwatchMovieClock();` —
+the removed fallback reintroduced inside the sequence. Forced `dotnet build
+tests/FutureCop.Assets.Tests/FutureCop.Assets.Tests.csproj -m:1 --no-incremental` exit 0, then
+`FullyQualifiedName~MovieAudioTests` exit 1 — Failed 1 / Passed 9 / Skipped 0 — with
+`BootSequenceRefusesAMissingClockInsteadOfSubstitutingAHostStopwatch` RED
+("Assert.Throws() Failure: No exception was thrown", `MovieAudioTests.cs:67`). Restored via
+`git checkout --`; SHA-256 before and after:
+`30317ee4c18d303272a2ccb635ca5af3bbb8aef96157c8cf106df7ffd8089fa7` /
+`30317ee4c18d303272a2ccb635ca5af3bbb8aef96157c8cf106df7ffd8089fa7` (equal; worktree clean at commit
+time). Forced `--no-incremental` rebuild exit 0 and green rerun: `MovieAudioTests` exit 0 — 0 / 10 / 0,
+`BootIntroMovieTests` exit 0 — 0 / 5 / 0, `FcMainMenu` build exit 0.
+
+Not run here: the full asset suite (orchestrator's job) and any live `pw-play` output device; Kai's
+listening check remains open (see `## Open`). No audible result is claimed.
+
+## Status
+
 Task 286 removal delivered 2026-12-20 in this commit on branch `task/1221-286` (base
 `80d974194737fe251f2778e1af804f1bf99079d3`; the older Status blocks below are kept unchanged as
 history). Kai decision 2026-12-20: the labelled deviation is removed — the boot movie no longer falls
@@ -218,10 +263,13 @@ without rework. Boot movie skipping (todo 288) and live rescaling (todo 287) are
   is claimed. The filtered tests assert chunk delivery (19 / 210), nonzero stereo PCM and
   mixer-clock deadlines in-process; they do not exercise the live output device.
 - **Device-only checks (unverified).** The `pw-play` PipeWire output path
-  (`tools/FcMainMenu/Program.cs:31`) was not run at this base; actual sound on hardware and output
-  latency are unobserved.
-- **Full suite and `FcMainMenu` build (not run here).** Only the three named filtered classes were
-  run at `57aec567`; the full `FutureCop.Assets.Tests` suite and the `FcMainMenu` project build were
-  not executed in this re-verification, so their status at this base is unverified.
-- **Separate entries.** Boot movie skipping (todo 288) and live rescaling (todo 287) are separate
-  todos and remain open here.
+  (`tools/FcMainMenu/Program.cs:31` call, the `pw-play` start at `:158` inside `BootMovieAudio.TryStart`,
+  `:153`) was not run at this base; actual sound on hardware and output latency are unobserved.
+- **Full suite (not run here).** The two named filtered classes were re-run green at this base
+  `4a190bb1` (`MovieAudioTests` 0 / 10 / 0, `BootIntroMovieTests` 0 / 5 / 0) and the `FcMainMenu`
+  project build exited 0 (0 warnings, 0 errors); the full `FutureCop.Assets.Tests` suite remains the
+  orchestrator's job and was not executed in this re-verification, so its status at this base is
+  unverified here.
+- **Separate entries.** Boot movie skipping (todo 288) was delivered and its todo file deleted in
+  `2fc7d41` (2026-12-16); live rescaling (todo 287) remains a separate open entry
+  (`docs/todo/287-boot-movie-live-rescale-missing.md`).
