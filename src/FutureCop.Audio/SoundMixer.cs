@@ -337,15 +337,34 @@ public sealed class SoundMixer
     /// so it sits on the class-2 list D_8009F754 only - neither the priority-list nor the bank-head
     /// steal path of gAllocPrioritySoundVoice.c:70-86 can take it, and gSoundHaltAllVoices walks only
     /// D_8009F744/D_8009F74C - leaving 22 of the 24 voices for every other request. The bank sample
-    /// cursors live in the loaded bank records and are not touched.</summary>
+    /// cursors live in the loaded bank records and are not touched. Unlike gSoundHaltAllVoices
+    /// (gSoundHaltAllVoices.c:68-70) the init calls no tracked stop - func_80023E84 appears only
+    /// there - so a re-init never raises <see cref="TrackedVoiceStopped"/> and leaves the tracked
+    /// handle untouched, and it clears gVolumeLimitSelector unconditionally (gInitSoundPools.c:103)
+    /// rather than under the flag18 condition of gStopTrackedSoundVoice.c:62-64.</summary>
     private void InitSoundPools()
     {
         lock (_gate)
         {
-            StopAll();
-            // gInitSoundPools re-links the whole pool, so the handle pair StopAll retained is dropped
-            // and re-reserved here; each re-init consumes two generation words like the retail boot.
+            // gInitSoundPools.c:72-104: the re-link drops every active voice and clears the list
+            // heads (:74-87); the channel-list reset (gInitSoundChannelList, :89) returns the
+            // positional channels to their boot state. No StopAll delegation: that is
+            // gSoundHaltAllVoices, whose func_80023E84 call (gSoundHaltAllVoices.c:70) would stop
+            // the tracked voice and raise TrackedVoiceStopped.
             _voices.Clear();
+            _priorityList.Clear();
+            _bankLists.Clear();
+            _channelQueue.Clear();
+            for (int i = 0; i < _positionalChannels.Length; i++)
+            {
+                _positionalChannels[i].OwnerKey = -1;
+                _positionalChannels[i].Priority = 0;
+                _positionalChannels[i].AttenuatedVolume = 0;
+                _positionalChannels[i].Voice = null;
+            }
+            HalfVolumeLimit = false;                     // :103 gVolumeLimitSelector = 0
+            // The re-linked pool drops the previous handle pair, re-reserved here; each re-init
+            // consumes two generation words like the retail boot (gInitSoundPools.c:97-101).
             for (int stream = 0; stream < 2; stream++)
             {
                 var voice = AllocPriorityVoiceLocked(0x7F, 0xA, 0, 2, AnyBankSlot, ownerChannel: null)!;
@@ -1651,7 +1670,9 @@ public sealed class SoundMixer
     /// stops the voice when the SPU base is absent, validates the handle, picks the mix - the
     /// flag18 arm needs the tracked-source slot table of <c>func_80045164</c>, which the port does not
     /// have and which <see cref="IsTrackedSoundId"/> makes unreachable, so that arm fail-stops - else
-    /// the scaled voice volume with pan <c>0x40</c> - then starts the channel voice at pitch
+    /// the scaled voice volume with pan <c>0x40</c> (<c>:61-62</c>, forwarded to
+    /// <c>params.volume</c>/<c>params.pan</c> at <c>:66-67</c>, which the port does not model) -
+    /// then starts the channel voice at pitch
     /// <c>0x400</c> (the channel allocation is modeled as succeeding while the SPU base is present),
     /// sets state 1 and the deadline <c>frameTick + delay</c>.
     /// </summary>
@@ -1666,7 +1687,6 @@ public sealed class SoundMixer
             {
                 Voice? resource = _trackedVoice;
                 int mixVolume;
-                int mixPan;
                 if (_trackedFlag18)
                 {
                     // :55-59 func_800450A4 needs the func_80045164 slot table (not ported); flag18 is
@@ -1675,12 +1695,14 @@ public sealed class SoundMixer
                     resource = null;
                     StopTrackedSoundVoiceLocked(mark: true);
                     mixVolume = 0;
-                    mixPan = 0x40;
                 }
                 else
                 {
-                    mixVolume = ComputeTrackedVoiceVolume();               // :61-62 func_80045050
-                    mixPan = 0x40;
+                    // :61-62 mix[0] = gComputeTrackedVoiceVolume(), mix[1] = 0x40; the C forwards
+                    // both to params.volume/params.pan (:66-67) for gAllocateSoundChannelVoice
+                    // (:68), which the port does not model - only the volume call's D_8009F738
+                    // side effect (func_800452D4) is kept, so the pan local is dropped.
+                    mixVolume = ComputeTrackedVoiceVolume();               // :61 func_80045050
                 }
                 if (resource is not null)
                 {
