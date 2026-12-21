@@ -7,7 +7,9 @@ namespace FutureCop.Assets;
 /// and the 30-tick voice refresh timeout with 1-tick grace in func_800462D0 (800462D0.c:180-211).
 /// Voices come from the 24-voice pool of gAllocPrioritySoundVoice (func_80046B04): a request takes
 /// a free voice while its bank is below the bank record's cap and otherwise steals the weakest
-/// voice, which is the global priority list head (slot 0xFF) or the bank head.
+/// voice, which is the global priority list head (slot 0xFF) or the bank head. gInitSoundPools
+/// reserves two of the 24 at init as the D_800A1810 stream handles (class 2, bank 0xFF, priority
+/// 0x11F), which no steal path and no halt can take, so 22 voices serve every other request.
 /// The mixer starts in the retail sound state of gInitSoundState (80044F8C.c): the three volume
 /// words at 0x40, so every voice is bounded by the D_8009F330 word rather than the 0x7F maximum.
 /// </summary>
@@ -135,6 +137,12 @@ public sealed class SoundMixer
         public bool IsPlayerWeaponLoop;
         public int? EntityLoopStream;
         public byte EntityLoopTrack;
+        /// <summary>Whether the retained D_800A1810 handle is keyed on. A start re-submits the bank
+        /// sample on the handle (gPlayNextBankSample.c:57-68) and sets this; a 0xFF stop queues the
+        /// channel key-off through func_800243F8 (gQueueVoiceChannelRelease.c:29-30) and clears it,
+        /// retaining the handle voice exactly like the C (gApplyAnimationSoundEvent.c:79,
+        /// gSetEntityLoopingSound.c:52-56).</summary>
+        public bool EntityLoopPlaying;
         /// <summary>The owner channel word +0x18 that gReleaseSoundVoice clears
         /// (gReleaseSoundVoice.c:121-122): non-null marks a voice of a tracked channel, which is the
         /// one state that makes a class-0 bank head stealable (gAllocPrioritySoundVoice.c:81).</summary>
@@ -321,9 +329,30 @@ public sealed class SoundMixer
             StopAll();
     }
 
-    /// <summary>func_800453B8 gInitSoundPools: empties the voice pool and the positional channel
-    /// list. The bank sample cursors live in the loaded bank records and are not touched.</summary>
-    private void InitSoundPools() => StopAll();
+    /// <summary>func_800453B8 gInitSoundPools: re-links all 24 pool voices into the free list and
+    /// clears every active list head (gInitSoundPools.c:74-95, asm 800453DC-80045454), then reserves
+    /// the two D_800A1810 stream handles with gAllocReservedStreamVoice (gInitSoundPools.c:97-101,
+    /// asm 8004545C-80045474; gAllocReservedStreamVoice.c:25-27, asm 80046AE0-80046AF0 =
+    /// gAllocPrioritySoundVoice(0x7F, 0xA, 2, 0xFF)). Each reserved voice keeps bank 0xFF and class 2,
+    /// so it sits on the class-2 list D_8009F754 only - neither the priority-list nor the bank-head
+    /// steal path of gAllocPrioritySoundVoice.c:70-86 can take it, and gSoundHaltAllVoices walks only
+    /// D_8009F744/D_8009F74C - leaving 22 of the 24 voices for every other request. The bank sample
+    /// cursors live in the loaded bank records and are not touched.</summary>
+    private void InitSoundPools()
+    {
+        lock (_gate)
+        {
+            StopAll();
+            // gInitSoundPools re-links the whole pool, so the handle pair StopAll retained is dropped
+            // and re-reserved here; each re-init consumes two generation words like the retail boot.
+            _voices.Clear();
+            for (int stream = 0; stream < 2; stream++)
+            {
+                var voice = AllocPriorityVoiceLocked(0x7F, 0xA, 0, 2, AnyBankSlot, ownerChannel: null)!;
+                voice.EntityLoopStream = stream;
+            }
+        }
+    }
 
     /// <summary>
     /// gInitSoundState (func_80044F8C): stereo mode on, spatial mode 0, the three volume words at
@@ -436,6 +465,35 @@ public sealed class SoundMixer
         bool started = PlayOneShotEntry(entry, mix.Volume, mix.Pan);
         RecordPlay(new SoundPlay(SoundPlayKind.Effect, effectId, mix.Volume, mix.Pan, 0, 0, started));
         return started;
+    }
+
+    /// <summary>
+    /// The one-shot cues of func_80047088 (:73 track | 0x38, :78 stream->track + 0x32, :90 0x3D) played
+    /// through gPlayNonpositionalSoundEffect(id, object) with the emitting entity as owner, including the
+    /// caller-side trim that :74-76 and :91-93 apply to the returned voice (asm 80047104-80047114,
+    /// 80047198-800471A4): voice[2] -= 0x64 lowers the voice's +0x08 priority word in place, without
+    /// relinking its lists, exactly like the C. :78 passes no trim.
+    /// </summary>
+    /// <param name="effectId">Sound effect id, resolved against the SE table D_800A1880 with
+    /// limit 0x45 (ids &gt;= 0x46 route to D_800A18D0).</param>
+    /// <param name="ownerMode">The owner entity's signed data +0xC1 byte
+    /// (<c>PlayerUnit.SlotC1</c> of the emitting player).</param>
+    /// <param name="trim">True for the :73/:90 cues whose returned voice takes the 0x64 priority trim.</param>
+    public bool PlayAnimationEffectForOwner(byte effectId, sbyte? ownerMode, bool trim)
+    {
+        var mix = SpatialSound.ComputeOrigin(MusicVolume, ownerMode, SoundSpatialMode, StereoSoundMode);
+        var entry = _bank.LookupEffect(effectId);
+        Voice? voice;
+        lock (_gate)
+        {
+            voice = null;
+            if (entry is not null && entry.Samples.Count != 0)
+                voice = PlayOneShotEntryLocked(entry, mix.Volume, mix.Pan, positionalChannelIndex: null);
+            if (voice is not null && trim)
+                voice.Priority = unchecked(voice.Priority - 0x64);
+        }
+        RecordPlay(new SoundPlay(SoundPlayKind.Effect, effectId, mix.Volume, mix.Pan, 0, 0, voice is not null));
+        return voice is not null;
     }
 
     /// <summary>
@@ -1050,50 +1108,52 @@ public sealed class SoundMixer
     }
 
     /// <summary>
-    /// Switches the untimed voice of an entity stream (func_800471C4). The same track can update
-    /// its gain without restarting; 0xFF stops only this stream. func_80046E88 takes the (0, 0)
-    /// mix, so the voice volume is the D_8009F330 word.
+    /// Keys a sample on or off the retained D_800A1810[stream] handle. Both retail loop starters -
+    /// func_800471C4 gSetEntityLoopingSound and the func_80047088 :87 start - reach func_80046E88 with
+    /// the stream's own handle, so no voice is allocated or released here (gPlaySoundIdOnVoice.c:66-73
+    /// takes the handle != 0 path; asm 80047160-8004716C, 8004724C-80047258). 0xFF queues the channel
+    /// key-off through func_800243F8 (gQueueVoiceChannelRelease.c:29-30) and retains the handle voice;
+    /// a start re-submits the bank sample on it (gPlayNextBankSample.c:57-68).
     /// </summary>
     /// <param name="volume">Voice volume; null reads <see cref="MusicVolume"/> (D_8009F330).</param>
-    public void SetEntityLoop(int stream, byte track, int? volume = null, int pan = 0x40)
+    /// <param name="ownerMode">The owning entity's signed data +0xC1 byte, which func_80046E88 forwards
+    /// as the object argument: the (0, 0) origin mix of gComputeSpatialSoundAttenuation.c:69-87 pans the
+    /// loop by that byte in a stereo two-listener frame. Null keeps the explicit <paramref name="pan"/>.</param>
+    public void SetEntityLoop(int stream, byte track, int? volume = null, int pan = 0x40, sbyte? ownerMode = null)
     {
         int level = volume ?? MusicVolume;
+        if (ownerMode is not null)
+            pan = SpatialSound.ComputeOrigin(level, ownerMode, SoundSpatialMode, StereoSoundMode).Pan;
         lock (_gate)
         {
-            int index = _voices.FindIndex(v => v.EntityLoopStream == stream);
-            if (index >= 0)
+            // D_800A1810 holds exactly the two handles gInitSoundPools reserves (gInitSoundPools.c:97-101).
+            var voice = _voices.Find(v => v.EntityLoopStream == stream);
+            if (voice is null) return;
+            if (track == 0xFF)
             {
-                var current = _voices[index];
-                if (current.EntityLoopTrack == track)
-                {
-                    (current.LeftGain, current.RightGain) = ComputeGains(level, pan, current.Sample!);
-                    return;
-                }
-                ReleaseVoiceLocked(current);
+                voice.EntityLoopPlaying = false;
+                voice.EntityLoopTrack = 0xFF;
+                return;
             }
-            if (track == 0xFF) return;
 
             // func_80046E88 resolves entity tracks in D_800A1830, not the effects table.
             var entry = _bank.LookupWeaponState(track);
             if (entry is null || entry.Samples.Count == 0) return;
-            // gPlaySoundIdOnVoice hands gAllocPrioritySoundVoice a $16 result of 0
-            // (gPlaySoundIdOnVoice.c:71), so an entity loop is class 0 with no owner channel.
-            var voice = AllocPriorityVoiceLocked(level, entry.Flags4, entry.Flags5, LoopVoiceClass,
-                entry.BankIndex, ownerChannel: null);
-            if (voice is null) return;
             var sample = SelectNextSampleLocked(entry);
             if (!sample.Loops)
             {
-                // The starter rejects the record and the caller frees the handle again
-                // (gPlaySoundIdOnVoice.c:75-82).
-                ReleaseVoiceLocked(voice);
+                // The starter rejects the record (func_80024358 reads the sample's flag byte); with a
+                // supplied handle gPlaySoundIdOnVoice releases nothing - its release is guarded on its
+                // own $16 result, which stays 0 on the handle path (gPlaySoundIdOnVoice.c:75-82) - so
+                // the retained handle simply keys nothing.
                 return;
             }
             voice.Sample = sample;
+            voice.Position = 0.0;
             voice.Step = sample.SampleRateHz / OutputSampleRate;
             (voice.LeftGain, voice.RightGain) = ComputeGains(level, pan, sample);
-            voice.EntityLoopStream = stream;
             voice.EntityLoopTrack = track;
+            voice.EntityLoopPlaying = true;
         }
     }
 
@@ -1256,13 +1316,29 @@ public sealed class SoundMixer
     }
 
     /// <summary>gSoundHaltAllVoices (func_80047554, gSoundHaltAllVoices.c:62-105): clears
-    /// <see cref="StreamAudioFlag"/>, releases all active voices and clears positional channels.</summary>
+    /// <see cref="StreamAudioFlag"/>, releases the priority-list (D_8009F744) and class-0 (D_8009F74C)
+    /// voices and clears positional channels. The class-2 list D_8009F754 is never walked
+    /// (gSoundHaltAllVoices.c:89-99), so the reserved D_800A1810 handles survive the halt - keyed off,
+    /// because the halt's 0x27 request to each player entity (gSoundHaltAllVoices.c:76-83) reaches
+    /// func_80047088 :79 and queues their channel key-off through func_800243F8.</summary>
     public void StopAll()
     {
         lock (_gate)
         {
             StreamAudioFlag = false;
-            _voices.Clear();
+            for (int i = _voices.Count - 1; i >= 0; i--)
+            {
+                var voice = _voices[i];
+                if (voice.VoiceClass == 2)
+                {
+                    voice.EntityLoopPlaying = false;
+                    voice.EntityLoopTrack = 0xFF;
+                }
+                else
+                {
+                    ReleaseVoiceLocked(voice);
+                }
+            }
             _priorityList.Clear();
             _bankLists.Clear();
             _channelQueue.Clear();
@@ -1280,7 +1356,426 @@ public sealed class SoundMixer
                 _movie.Stopped = true;
                 Monitor.PulseAll(_gate);
             }
+            // gSoundHaltAllVoices calls func_80023E84 (gStopTrackedSoundVoice.c callers), whose tail
+            // marks the portrait voice stopped through TrackedVoiceStopped.
+            StopTrackedSoundVoiceLocked(mark: true);
         }
+    }
+
+    // ------------------------------------------------ module-stream SPU upload (func_80023CA4) and the VAGM stream (func_8002A16C / func_800244A4)
+
+    /// <summary>
+    /// <c>gSpuBufferPtr</c> (<c>D_8009F278</c>) as a boolean. The mixer models the booted retail sound
+    /// system, so the base is present unless a host clears it;
+    /// <c>gUploadCvkSpuDataAndWait.c:42</c> and <c>gStartTrackedSoundVoice.c:52</c> both require it.
+    /// </summary>
+    public bool SpuBasePresent { get; set; } = true;
+
+    /// <summary>
+    /// <c>gCvkSystemActive</c> (<c>D_8009F26C</c>): the CVK driver enable that
+    /// <c>gAcquireTrackedSoundVoice.c:61</c> and <c>gInitializeVagmAudioStream.c:56</c> check. Present
+    /// while the mixer models the booted sound system.
+    /// </summary>
+    public bool CvkSystemActive { get; set; } = true;
+
+    /// <summary>
+    /// <c>gCvkSpuUploadCursor</c> (<c>D_8009F9BC</c>) as a byte count. The absolute SPU address is not
+    /// modeled - only the mode-1 reset and the per-upload advance of
+    /// <c>gUploadCvkSpuDataAndWait.c:43,54</c> are.
+    /// </summary>
+    public long SpuUploadCursor { get; private set; }
+
+    /// <summary>
+    /// <c>func_80023CA4</c> <c>gUploadCvkSpuDataAndWait</c> (<c>gUploadCvkSpuDataAndWait.c:37-59</c>):
+    /// requires the SPU base, resets the upload cursor for mode 1, rounds the payload up to 64 bytes
+    /// (<c>:44</c>) and advances the cursor by the rounded count on success (<c>:54</c>).
+    /// </summary>
+    /// <param name="payloadSize">The upload byte count (the <c>VAGB</c> arm passes <c>size - 0x18</c>).</param>
+    /// <param name="mode">The chunk index; 1 resets the cursor to the SPU base.</param>
+    /// <returns>The rounded byte count uploaded, or 0 when the SPU base is absent.</returns>
+    public int UploadCvkSpuData(int payloadSize, int mode)
+    {
+        lock (_gate)
+        {
+            if (!SpuBasePresent) return 0;
+            if (mode == 1) SpuUploadCursor = 0;                 // cursor = gSpuBufferPtr (address not modeled)
+            int rounded = (payloadSize + 63) >> 6 << 6;         // :44 size = (size + 63) >> 6 << 6
+            SpuUploadCursor += rounded;                         // :54 gCvkSpuUploadCursor += size
+            return rounded;
+        }
+    }
+
+    /// <summary><c>D_8009F6DC</c> <c>gCallGateFlag</c>, the VAGM stream state word.</summary>
+    public int VagmCallGate { get; private set; }
+
+    /// <summary><c>D_8009F6E0</c> <c>gVagmPrimeBlockCount</c>.</summary>
+    public int VagmPrimeBlockCount { get; private set; }
+
+    /// <summary><c>D_8009F6E4</c> <c>gVagmNextChunkIndex</c>, the reposition block index.</summary>
+    public int VagmNextChunkIndex { get; private set; }
+
+    /// <summary><c>D_8009F648</c> <c>gStreamCommandState</c>, written by the VAGM initialize.</summary>
+    public int VagmCommandState { get; private set; }
+
+    /// <summary><c>D_8009F64C</c> <c>gStreamBlockDeficitScale</c> (<c>0x1C2</c> from the initialize).</summary>
+    public int VagmDeficitScale { get; private set; }
+
+    /// <summary>Whether <c>gConfigureAudioStreaming</c> accepted the VAGM stream configuration.</summary>
+    public bool VagmStreamConfigured { get; private set; }
+
+    /// <summary>Whether the VAGM channel pair was started (<c>gStartAudioStreamChannels</c>).</summary>
+    public bool VagmStreamStarted { get; private set; }
+
+    /// <summary>The configured VAGM stream rate (<c>0x37B4</c>, <c>gInitializeVagmAudioStream.c:67</c>).</summary>
+    public int VagmStreamRate { get; private set; }
+
+    /// <summary>The configured VAGM block size (<c>0x2FC0</c>, <c>gInitializeVagmAudioStream.c:67</c>).</summary>
+    public int VagmStreamBlockBytes { get; private set; }
+
+    /// <summary>The per-channel mix <c>gStoreStreamChannelMix</c> latched: volume and pan.</summary>
+    public (int Volume, int Pan) VagmChannelMix0 { get; private set; }
+
+    /// <summary>The second channel's mix (<c>gInitializeVagmAudioStream.c:77-82</c>).</summary>
+    public (int Volume, int Pan) VagmChannelMix1 { get; private set; }
+
+    private readonly bool[] _vagmRing = new bool[4];   // D_800A0C50 gVagmRing, occupancy only
+    private int _vagmWriteIndex;                        // D_8009F6D4 gVagmWriteIndex
+
+    /// <summary>
+    /// <c>func_8002A16C</c> <c>gStartVagmAudioStream</c> (<c>gStartVagmAudioStream.c:46-71</c>): with a
+    /// non-zero low byte of <paramref name="arg0"/> the volume is <c>gGetVagmVolumeSetting</c>
+    /// (<c>D_8009F334</c>, <see cref="VagmVolumeSetting"/>), otherwise 1 (:50-54). The start arms only while the
+    /// stream state is armed, the volume is positive, the module read has stopped and the load bit is
+    /// clear (:58-59); it then moves the call gate to 3 (from 0, resetting the prime count, :60-62) or 4 (:64).
+    /// </summary>
+    /// <param name="arg0">The start argument (the <c>VAGB</c> completion passes 1).</param>
+    /// <param name="streamArmed"><c>state-&gt;unk44</c> of <c>D_800A0B70</c>: the mission <c>CTRL</c>
+    /// chunk's <c>+0x0C</c> word, nonzero when the module stream is armed.</param>
+    /// <param name="readStopped"><c>state-&gt;unk20</c>: the module read's stop byte.</param>
+    /// <param name="loadBitSet"><c>gBitFieldState &amp; 0x40</c>, the load bit of the request.</param>
+    /// <returns>True when the start armed; the caller then updates the reader words
+    /// (<c>unk0C = -1</c>, <c>unk20 = 0</c>, <c>unk08 = unk4C + unk48 + gVagmNextChunkIndex * 0x6000</c>),
+    /// which live with the module reader, not the mixer.</returns>
+    public bool StartVagmAudioStream(int arg0, bool streamArmed, bool readStopped, bool loadBitSet)
+    {
+        lock (_gate)
+        {
+            int value = (arg0 & 0xFF) != 0 ? VagmVolumeSetting : 1;   // :50-54 func_80045288
+            if (!streamArmed || value <= 0 || !readStopped || loadBitSet) return false; // :58-59
+            if (VagmCallGate == 0)                                    // :60-62
+            {
+                VagmCallGate = 3;
+                VagmPrimeBlockCount = 0;
+            }
+            else
+            {
+                VagmCallGate = 4;                                     // :64
+            }
+            return true;
+        }
+    }
+
+    /// <summary>
+    /// <c>func_800244A4</c> <c>gInitializeVagmAudioStream</c> (<c>gInitializeVagmAudioStream.c:51-89</c>):
+    /// requires the CVK enable, stops a configured stream, sets the command state and the deficit
+    /// scale, configures the two-channel stream (rate <c>0x37B4</c>, block <c>0x2FC0</c>, 3 blocks),
+    /// primes it and starts the channels with the volume-setting mix - pans 0 and <c>0x7F</c> in stereo
+    /// mode (:77-79), <c>0x40</c> and <c>0x40</c> otherwise (:81-82). The port has no streaming hardware, so the
+    /// configure/replace/prime chain cannot fail here; the failure arms of the C
+    /// (<c>gShutdownVagmAudioStream</c>) are not modeled.
+    /// </summary>
+    public int InitializeVagmAudioStream()
+    {
+        lock (_gate)
+        {
+            if (!CvkSystemActive) return 0;                           // :56
+            if (VagmStreamConfigured)                                 // :57-63 stop + release
+            {
+                VagmStreamConfigured = false;
+                VagmStreamStarted = false;
+            }
+            VagmCommandState = 1;                                     // :64
+            VagmDeficitScale = 0x1C2;                                 // :65
+            VagmStreamRate = 0x37B4;                                  // :67 gConfigureAudioStreaming(1, 0x37B4, 2, 0x2FC0, 3, ...)
+            VagmStreamBlockBytes = 0x2FC0;
+            VagmStreamConfigured = true;
+            int volume = VagmVolumeSetting;                           // func_80045288
+            if (StereoSoundMode)                                      // :77-79 func_800451E0 != 0
+            {
+                VagmChannelMix0 = (volume, 0);
+                VagmChannelMix1 = (volume, 0x7F);
+            }
+            else                                                      // :81-82
+            {
+                VagmChannelMix0 = (volume, 0x40);
+                VagmChannelMix1 = (volume, 0x40);
+            }
+            VagmStreamStarted = true;                                 // :84 gStartAudioStreamChannels
+            return 1;                                                 // gReplaceVagmAudioStreamBuffer(4) result
+        }
+    }
+
+    /// <summary>
+    /// The sound side of the parser's <c>VAGM</c> arm (<c>gParseStreamedModuleChunks.c:134-157</c>):
+    /// queues a block into the four-slot ring <c>D_800A0C50</c> while the call gate is neither 0 nor
+    /// 2 and the write slot is free, wraps the write index at four, counts prime blocks while the gate
+    /// is 3 and initializes the stream at two primes (gate back to 1 on success); any other gate value
+    /// becomes 1. The block's own index/total words drive the parser side's last-block reposition
+    /// (PortraitPlayback.VagmArm), not this queue.
+    /// </summary>
+    /// <returns>True when the block was queued.</returns>
+    public bool QueueVagmBlock()
+    {
+        lock (_gate)
+        {
+            if (VagmCallGate == 0 || VagmCallGate == 2 || _vagmRing[_vagmWriteIndex]) return false;
+            _vagmRing[_vagmWriteIndex] = true;
+            _vagmWriteIndex = (_vagmWriteIndex + 1) & 3;
+            if (VagmCallGate == 3)
+            {
+                VagmPrimeBlockCount++;
+                if (VagmPrimeBlockCount >= 2)
+                {
+                    // The C runs gResetVagmStreamState when the initialize fails; the ported
+                    // initialize cannot fail (no streaming hardware), so that arm is unreachable.
+                    VagmCallGate = InitializeVagmAudioStream() != 0 ? 1 : 0;
+                }
+            }
+            else
+            {
+                VagmCallGate = 1;
+            }
+            return true;
+        }
+    }
+
+    // ------------------------------------------------ tracked portrait voice (D_800A0A80 gAssetHandle, func_80024064 / func_80023F08 / func_80023D78 / func_80023E84)
+
+    private Voice? _trackedVoice;
+    private int _trackedSerial;
+    private int _trackedState;
+    private int _trackedId = -1;
+    private int _trackedDeadline;
+    private int _trackedDelay;
+    private bool _trackedFlag18;
+
+    /// <summary>
+    /// The <c>gMarkPortraitVoiceStopped</c> tail of <c>gStopTrackedSoundVoice</c>
+    /// (<c>gStopTrackedSoundVoice.c:68</c>, <c>func_80029720</c>), invoked on every stop this mixer
+    /// runs itself. The host binds it to the owner of the shared flag byte <c>D_8009F6B8</c>; stops
+    /// driven through the request ring's ReleaseTrackedVoice hook use
+    /// <see cref="ReleaseTrackedVoiceHandle"/> instead, because that ring stop performs the mark itself.
+    /// </summary>
+    public Action? TrackedVoiceStopped { get; set; }
+
+    /// <summary><c>gIsTrackedSoundPlaying</c> (<c>func_80024170</c>): the handle state word is 1.</summary>
+    public bool TrackedVoicePlaying => _trackedState == 1;
+
+    /// <summary>The handle's id word <c>+0x0C</c> (the stream id, or -1).</summary>
+    public int TrackedVoiceId => _trackedId;
+
+    /// <summary>The handle's delay word <c>+0x14</c> (<c>gAcquireTrackedSoundVoice.c:78-80</c>).</summary>
+    public int TrackedVoiceDelay => _trackedDelay;
+
+    /// <summary>The handle's deadline word <c>+0x10</c> (<c>gStartTrackedSoundVoice.c:75</c>).</summary>
+    public int TrackedVoiceDeadline => _trackedDeadline;
+
+    /// <summary>The handle's mix-selector byte <c>+0x18</c> (<c>gAcquireTrackedSoundVoice.c:69-75</c>).</summary>
+    public bool TrackedVoiceFlag18 => _trackedFlag18;
+
+    /// <summary><c>D_8009F738</c> <c>gVolumeLimitSelector</c>, set by <c>gComputeTrackedVoiceVolume</c>
+    /// and cleared by <c>gClearVolumeLimitAndRefreshVoices</c>.</summary>
+    public bool HalfVolumeLimit { get; private set; }
+
+    /// <summary>
+    /// <c>func_80045028</c> <c>gIsTrackedSoundId</c>: the id matches <c>D_800A1800</c>
+    /// (<see cref="VolumeLevelsHead"/>) and that word is not -1. No port writer ever sets
+    /// <see cref="VolumeLevelsHead"/> (it stays -1 from <see cref="InitSoundState"/>), so this never
+    /// matches and the handle's flag18 mix arm is unreachable - recorded in todo 167.
+    /// </summary>
+    private bool IsTrackedSoundId(int mode) => VolumeLevelsHead != -1 && mode == VolumeLevelsHead;
+
+    /// <summary>
+    /// <c>func_80024064</c> <c>gAcquireTrackedSoundVoice</c> (<c>gAcquireTrackedSoundVoice.c:56-85</c>):
+    /// requires the CVK enable, stops a playing tracked voice, clears the deadline, allocates a voice
+    /// with <c>gAllocPrioritySoundVoice(0x7F, 0xA, 0, 0xFF)</c> (volume <c>0x7F</c>, priority shift
+    /// <c>0xA</c>, class 0, any bank), binds the handle to it (serial = the voice's generation word)
+    /// and stores the delay <c>arg1 / 21</c>, capped to <c>0x834</c> from <c>0xBB9</c>.
+    /// </summary>
+    /// <param name="streamId">arg0: the stream id, validated through <see cref="IsTrackedSoundId"/>.</param>
+    /// <param name="audioByteCount">arg1: the <c>VAGB</c> byte count the delay derives from.</param>
+    /// <returns>1 when a voice was acquired, 0 otherwise.</returns>
+    public int AcquireTrackedSoundVoice(int streamId, int audioByteCount)
+    {
+        lock (_gate)
+        {
+            if (!CvkSystemActive) return 0;                           // :61
+            if (_trackedState == 1) StopTrackedSoundVoiceLocked(mark: true); // :62-63 func_80024170
+            _trackedDeadline = 0;                                     // :65 unk10 = 0
+            var voice = AllocPriorityVoiceLocked(0x7F, 0xA, 0, LoopVoiceClass, AnyBankSlot,
+                ownerChannel: null);                                  // :66 func_80046B04(0x7F, 0xA, 0, 0xFF)
+            if (voice is not null)
+            {
+                _trackedVoice = voice;                                // :68 gBindSoundVoiceHandle
+                _trackedSerial = voice.Generation;
+                _trackedFlag18 = IsTrackedSoundId(streamId);          // :69-75 func_80045028
+                _trackedId = _trackedFlag18 ? streamId : -1;
+                _trackedDelay = audioByteCount / 21;                  // :78 unk14 = arg1 / 21
+                if (_trackedDelay >= 0xBB9) _trackedDelay = 0x834;    // :79-80
+            }
+            return voice is not null ? 1 : 0;
+        }
+    }
+
+    /// <summary><c>func_800474C4</c> <c>gValidateSoundVoiceHandle</c>: the resource is live and its
+    /// serial (generation) still matches the handle's.</summary>
+    private bool ValidateTrackedHandleLocked() =>
+        _trackedVoice is not null && _voices.Contains(_trackedVoice) && _trackedVoice.Generation == _trackedSerial;
+
+    /// <summary><c>func_80045050</c> <c>gComputeTrackedVoiceVolume</c>: the voice volume word scaled by
+    /// 1.5 and clamped to <c>0x7F</c>, setting the half-volume limit <c>D_8009F738</c> when non-zero.</summary>
+    private int ComputeTrackedVoiceVolume()
+    {
+        int volume = VoiceVolumeBase;                                 // func_800452C8 reads D_8009F338
+        if (volume != 0)
+        {
+            volume += volume >> 1;
+            if (volume >= 0x80) volume = 0x7F;
+            HalfVolumeLimit = true;                                   // func_800452D4 sets D_8009F738 = 1
+        }
+        return volume;
+    }
+
+    /// <summary>
+    /// <c>func_80023F08</c> <c>gStartTrackedSoundVoice</c> (<c>gStartTrackedSoundVoice.c:45-80</c>):
+    /// stops the voice when the SPU base is absent, validates the handle, picks the mix - the
+    /// flag18 arm needs the tracked-source slot table of <c>func_80045164</c>, which the port does not
+    /// have and which <see cref="IsTrackedSoundId"/> makes unreachable, so that arm fail-stops - else
+    /// the scaled voice volume with pan <c>0x40</c> - then starts the channel voice at pitch
+    /// <c>0x400</c> (the channel allocation is modeled as succeeding while the SPU base is present),
+    /// sets state 1 and the deadline <c>frameTick + delay</c>.
+    /// </summary>
+    /// <param name="frameTick">The caller's <c>gFrameTickCounter</c> (<c>D_8009FA2C</c>).</param>
+    /// <returns>True when the handle state is 1 after the call.</returns>
+    public bool StartTrackedSoundVoice(int frameTick)
+    {
+        lock (_gate)
+        {
+            if (!SpuBasePresent) StopTrackedSoundVoiceLocked(mark: true); // :52
+            if (ValidateTrackedHandleLocked())                             // :53 func_800474C4 == 1
+            {
+                Voice? resource = _trackedVoice;
+                int mixVolume;
+                int mixPan;
+                if (_trackedFlag18)
+                {
+                    // :55-59 func_800450A4 needs the func_80045164 slot table (not ported); flag18 is
+                    // unreachable because D_800A1800 never leaves -1, so the arm fail-stops as the C
+                    // does when the mix lookup finds no slot.
+                    resource = null;
+                    StopTrackedSoundVoiceLocked(mark: true);
+                    mixVolume = 0;
+                    mixPan = 0x40;
+                }
+                else
+                {
+                    mixVolume = ComputeTrackedVoiceVolume();               // :61-62 func_80045050
+                    mixPan = 0x40;
+                }
+                if (resource is not null)
+                {
+                    // :65-68 params.pitch = 0x400; gAllocateSoundChannelVoice(100, owner, params, spu)
+                    // is modeled as succeeding while the SPU base is present (no channel hardware).
+                    if (!SpuBasePresent)
+                    {
+                        ReleaseTrackedHandleLocked();                      // :68-69 func_800474F0
+                    }
+                    else
+                    {
+                        _trackedState = 1;                                 // :74
+                        _trackedDeadline = frameTick + _trackedDelay;       // :75 time = tick + delay
+                    }
+                }
+            }
+            return _trackedState == 1;
+        }
+    }
+
+    /// <summary>
+    /// <c>func_80023D78</c> <c>gUpdateTrackedSoundVoice</c> (<c>gUpdateTrackedSoundVoice.c:65-91</c>),
+    /// called from the sound update <c>func_800462D0</c>: a deadline outside
+    /// <c>tick .. tick + 0xBB8</c> - which is how a started voice ends, once the tick passes
+    /// <c>start + delay</c> - or an active state with no deadline stops the voice through
+    /// <c>gStopTrackedSoundVoice</c>, whose tail marks the portrait voice stopped. The flag18 mix
+    /// refresh of <c>:80-90</c> is unreachable in the port (see <see cref="StartTrackedSoundVoice"/>).
+    /// </summary>
+    /// <param name="frameTick">The caller's <c>gFrameTickCounter</c>.</param>
+    public void UpdateTrackedSoundVoice(int frameTick)
+    {
+        lock (_gate)
+        {
+            if (_trackedDeadline != 0)
+            {
+                if (_trackedDeadline > frameTick + 0xBB8 || _trackedDeadline < frameTick) // :70-71
+                {
+                    _trackedDeadline = 0;
+                    StopTrackedSoundVoiceLocked(mark: true);               // :73 func_80023E84
+                }
+            }
+            else if (_trackedState != 0)                                   // :75-78
+            {
+                _trackedDeadline = 0;
+                StopTrackedSoundVoiceLocked(mark: true);
+            }
+        }
+    }
+
+    /// <summary><c>func_800474F0</c> <c>gReleaseValidatedSoundVoiceHandle</c>: releases the handle's
+    /// voice when it is still live and its serial matches, and clears the handle.</summary>
+    private void ReleaseTrackedHandleLocked()
+    {
+        if (ValidateTrackedHandleLocked()) ReleaseVoiceLocked(_trackedVoice!);
+        _trackedVoice = null;
+    }
+
+    /// <summary>
+    /// The body of <c>func_80023E84</c> <c>gStopTrackedSoundVoice</c>
+    /// (<c>gStopTrackedSoundVoice.c:55-69</c>): for state 1 releases the owner's voices (modeled as the
+    /// tracked voice itself - the port does not model the owner byte <c>+0x0D</c> or
+    /// <c>func_80022240</c>'s owner walk), clears the state and, with flag18 clear, runs
+    /// <c>gClearVolumeLimitAndRefreshVoices</c> (modeled as clearing <see cref="HalfVolumeLimit"/>);
+    /// then releases the validated handle, clears the deadline and - unless the caller performs the
+    /// mark itself - invokes <see cref="TrackedVoiceStopped"/> for the <c>gMarkPortraitVoiceStopped</c>
+    /// tail of <c>:68</c>.
+    /// </summary>
+    private void StopTrackedSoundVoiceLocked(bool mark)
+    {
+        if (_trackedState == 1)
+        {
+            if (_trackedVoice is not null) ReleaseVoiceLocked(_trackedVoice); // :58-59 func_80022240(owner)
+            _trackedState = 0;                                                 // :61
+            if (!_trackedFlag18) HalfVolumeLimit = false;                     // :62-63 func_80045370
+        }
+        ReleaseTrackedHandleLocked();                                          // :66 func_800474F0
+        _trackedDeadline = 0;                                                  // :67 unk10 = 0
+        if (mark) TrackedVoiceStopped?.Invoke();                               // :68 func_80029720
+    }
+
+    /// <summary><c>func_80023E84</c> <c>gStopTrackedSoundVoice</c> in full, mark tail included.</summary>
+    public void StopTrackedSoundVoice()
+    {
+        lock (_gate) StopTrackedSoundVoiceLocked(mark: true);
+    }
+
+    /// <summary>
+    /// <c>func_80023E84</c> without the <c>gMarkPortraitVoiceStopped</c> tail: the release
+    /// the request ring's ReleaseTrackedVoice hook expects, because the ring's
+    /// StopPortraitStreamAndVoice performs the mark itself
+    /// (<c>gStopPortraitStreamAndVoice.c:41-45</c> reads the flags after the release).
+    /// </summary>
+    public void ReleaseTrackedVoiceHandle()
+    {
+        lock (_gate) StopTrackedSoundVoiceLocked(mark: false);
     }
 
     // ------------------------------------------------ movie audio streaming (voices 22 & 23, gInitMovieAudio.c / gMovieAudioStart.c)
@@ -1599,6 +2094,9 @@ public sealed class SoundMixer
                 for (int vi = _voices.Count - 1; vi >= 0; vi--)
                 {
                     var v = _voices[vi];
+                    // A retained D_800A1810 handle whose channel is keyed off is silent: func_800243F8
+                    // queued the key-off, but the handle voice itself stays allocated.
+                    if (v.EntityLoopStream is not null && !v.EntityLoopPlaying) continue;
                     // A voice allocated without a bank sample never keyed on in retail
                     // (func_8004772C starts the sample after the allocation), so it is silent.
                     if (v.Sample is not { } sample) continue;
@@ -1669,9 +2167,17 @@ public sealed class SoundMixer
                             right += (float)(r0 + (r1 - r0) * frac) * movieGain;
                         }
                         movie.DecodedPosition += movieStep;
+                        // gServiceMovieAudioIrq.c:102-106: retail writes the movie clock word
+                        // (gMovieAudioState+0x7B24) only from the SPU IRQ service, and only when the
+                        // consumed-bytes table entry is nonzero; on an underrun the service uploads
+                        // the embedded fallback silence buffer (:91-97) with no clock entry, so the
+                        // clock holds. The consumed count therefore advances only for output frames
+                        // that actually mixed decoded samples - advancing it per mixed frame on an
+                        // empty ring free-ran the clock ahead of the demux's frame deadlines
+                        // (gMovieStreamDemux.c:185-187).
+                        movie.ConsumedSourceSamples += movieStep;
+                        movie.MixedOutputFrames++;
                     }
-                    movie.ConsumedSourceSamples += movieStep;
-                    movie.MixedOutputFrames++;
                 }
 
                 stereoOutput[f * 2] = (short)Math.Clamp((int)MathF.Round(left), short.MinValue, short.MaxValue);

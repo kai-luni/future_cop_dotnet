@@ -106,6 +106,8 @@ public class FrontEndMovieGuardTests
             }
         };
         flow.OverlayDelay = 7;
+        // A sentinel the gUpdateAndDrawFrontEndMenu.c:166 button-change reset must overwrite:
+        // both driving keys reset D_8009F870 to the frame counter + 9000 before the clip runs.
         flow.IdleDeadline = 4242;
 
         flow.HandleKey(Down);
@@ -115,12 +117,16 @@ public class FrontEndMovieGuardTests
         Assert.Equal(new[] { "audio:False", "begin", "end", "audio:True" }, log);
         // At the :57 re-enable the :58/:59 writes have not run yet.
         Assert.Equal(7, overlayAtEnable);
-        Assert.Equal(4242, deadlineAtEnable);
+        // The button changes that drove the menu took the gUpdateAndDrawFrontEndMenu.c:166 reset
+        // first (counter 0 + 9000), so the 4242 sentinel was already overwritten at the re-enable;
+        // :59 still pending there is proven by the shipped-clip test below, where the playback
+        // actually waited through vblanks.
+        Assert.Equal(9000, deadlineAtEnable);
         Assert.Equal(0, counterAtEnable);
         // :58 drops the composed-slice cache; :59 adds the elapsed frame ticks (none: a missing
         // resource decodes nothing, so no vblank was waited through).
         Assert.Equal(-1, flow.OverlayDelay);
-        Assert.Equal(4242, flow.IdleDeadline);
+        Assert.Equal(9000, flow.IdleDeadline);
         Assert.True(flow.AudioPlaybackEnabled);
         Assert.Equal(0, flow.FrameTickCounter);
         Assert.Equal(0, clock.Waits);
@@ -216,6 +222,8 @@ public class FrontEndMovieGuardTests
             if (enabled) { overlayAtEnable = flow.OverlayDelay; deadlineAtEnable = flow.IdleDeadline; }
         };
         flow.OverlayDelay = 7;
+        // A sentinel the gUpdateAndDrawFrontEndMenu.c:166 button-change reset must overwrite:
+        // the driving keys reset D_8009F870 to the frame counter + 9000 before the clip runs.
         flow.IdleDeadline = 100000;
 
         flow.HandleKey(Down);
@@ -245,27 +253,32 @@ public class FrontEndMovieGuardTests
             $"start ordering wrong: firstPresent={firstPresent} start={start} secondPresent={secondPresent}");
 
         // The guards bracket the real frames: disabled before the first present, re-enabled after
-        // the last, with the :58/:59 writes still pending at the re-enable.
+        // the last, with the :58/:59 writes still pending at the re-enable. The deadline at the
+        // re-enable is the :166 reset value (counter + 9000), not the 100000 sentinel.
         Assert.Equal("audio:False", log[0]);
         Assert.Equal("audio:True", log[^1]);
         Assert.Equal(7, overlayAtEnable);
-        Assert.Equal(100000, deadlineAtEnable);
+        Assert.Equal(counterBefore + 9000, deadlineAtEnable);
         Assert.Equal(-1, flow.OverlayDelay);
         Assert.True(flow.AudioPlaybackEnabled);
 
-        // :59 extends the idle deadline by the elapsed frame ticks. Frame 0's deadline is 0, so it
-        // presents without a wait; each of the 1302 later frames waits exactly once (the virtual
-        // clock advances one 1024-tick deadline interval per wait).
+        // :59 extends the idle deadline by the elapsed frame ticks, on top of the :166 reset the
+        // Enter press took. Frame 0's deadline is 0, so it presents without a wait; each of the
+        // 1302 later frames waits exactly once (the virtual clock advances one 1024-tick deadline
+        // interval per wait).
         Assert.Equal(1302, clock.Waits);
         Assert.Equal(counterBefore + 5 * clock.Waits, flow.FrameTickCounter);
-        Assert.Equal(100000 + 5 * clock.Waits, flow.IdleDeadline);
+        Assert.Equal(counterBefore + 9000 + 5 * clock.Waits, flow.IdleDeadline);
     }
 
     // The same clip through the real mixer transport (SoundMixerMovieClock) with a hot mixing
     // consumer, like the launcher's pw-play writer: every split-format au00/au01 chunk reaches the
-    // real movie voices. The hot consumer free-runs the mixer clock ahead of the demux (the mixer
-    // advances its consumed-sample count per mixed frame), so no vblank is waited here - the
-    // wait-tick budget is proven deterministically by ShippedClipRunsTheGuardsOnTheWaitedFrameTicks.
+    // real movie voices. The mixer clock now advances only for frames that actually mixed decoded
+    // samples (gServiceMovieAudioIrq.c:102-106), so the hot consumer can no longer free-run it ahead
+    // of the demux: the demux paces off really mixed audio and waits whenever the consumer has
+    // drained the ring. The file's audio leads its video at every frame, so the clock always
+    // reaches each deadline and the playback completes; the exact wait-tick budget is proven
+    // deterministically by ShippedClipRunsTheGuardsOnTheWaitedFrameTicks.
     [RetailFact]
     public void ShippedClipFeedsEveryAudioChunkToTheRealMixer()
     {
@@ -308,5 +321,292 @@ public class FrontEndMovieGuardTests
         for (int i = 0; i < audioChunks.Length; i++)
             Assert.Equal(file.AsSpan(audioChunks[i].Offset, audioChunks[i].Size).ToArray(), recording.Pushed[i]);
         Assert.Equal(1, recording.Starts);
+    }
+
+    // Production binding without an explicit VideoSurface: FrontEndMoviePlayer creates a real host
+    // MovieVideoPageSurface and FrontEndMovie.Play keeps mode 0x26's PageConversionBit (0x04)
+    // instead of clearing it (gPlayVideoFile.c:156-227,245-309). Clearing PageConversionBit fails
+    // every conversion, prepared-mask, and restore assertion below.
+    [Fact]
+    public void DefaultFrontEndMoviePlayerKeepsConversionBitAndRoundTripsNarrowClip()
+    {
+        string[] lines = File.ReadAllLines(Path.Combine(AppContext.BaseDirectory, "golden", "wve-block.vectors"));
+        byte[] symbols = Convert.FromHexString(lines.Single(s => s.StartsWith("SYMBOLS ")).Split(' ')[1]);
+        byte[] block = Convert.FromHexString(lines.Single(s => s.StartsWith("CASE frame1 ")).Split(' ')[2]);
+        byte[] video = new byte[8 + block.Length];
+        BinaryPrimitives.WriteUInt16BigEndian(video.AsSpan(0, 2), 320);
+        BinaryPrimitives.WriteUInt16BigEndian(video.AsSpan(2, 2), 192);
+        block.CopyTo(video, 8);
+        byte[] movie = Chunk("VLC0", 8, symbols).Concat(Chunk("MDEC", 8, video)).ToArray();
+
+        string dir = Path.Combine(Path.GetTempPath(), "fc-276-default-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(Path.Combine(dir, "Movies"));
+        File.WriteAllBytes(Path.Combine(dir, "Movies", "cwrules.wve"), movie);
+        try
+        {
+            using var output = new StringWriter();
+            var flow = NewFlow(output);
+            var frames = new List<MdecFrame>();
+            var sink = new FrameCaptureSink(frames);
+            var clock = new VirtualAudioClock();
+            var player = new FrontEndMoviePlayer(dir, sink, new FrameTickMovieClock(flow, clock));
+            var surface = Assert.IsType<MovieVideoPageSurface>(player.VideoSurface);
+
+            // Feed the launcher's no-backdrop flat fill (0x10182e) via MenuWindow's exact path.
+            var menuRgb = new byte[FrontEndBackdrop.DisplayWidth * FrontEndBackdrop.DisplayHeight * 3];
+            FrontEndBackdrop.RenderMenuFrame(menuRgb, null);
+            surface.CaptureFromRgb24(menuRgb, FrontEndBackdrop.DisplayWidth, FrontEndBackdrop.DisplayHeight, 2);
+            ushort flatRgb555 = (ushort)((0x10 >> 3) | ((0x18 >> 3) << 5) | ((0x2e >> 3) << 10));
+            Assert.Equal(flatRgb555, surface.DisplayedRgb555Page[10 * MovieVideoModes.Width + 10]);
+
+            flow.FrontEndMovies = player;
+            flow.HandleKey(Down);
+            flow.HandleKey(Enter);
+
+            FrontEndMoviePlay play = Assert.Single(player.Plays);
+            Assert.Equal(FrontEndMovie.SmallLayoutMode, play.Draw.Mode);
+            Assert.Equal(1, play.Result!.FramesPresented);
+            MdecFrame decoded = Assert.Single(frames);
+
+            // Retail 0x24 conversion bridge ran: capture -> prepare -> frame composite -> capture active -> restore.
+            Assert.Equal((1, 1, 1, 1, 1),
+                (surface.SelectedCaptures, surface.PreparedPresents, surface.MovieFramePresents,
+                    surface.ActiveCaptures, surface.Restores));
+            Assert.False(surface.IsConversionActive);
+
+            // Both restored 320x256 RGB555 pages are identical (gPlayVideoFile.c:292-304 gMoveImage)
+            // and keep the flat-fill border outside the frame plus the decoded pixel at (0x20, 0x31).
+            ushort[] page0 = surface.Rgb555Page(0).ToArray();
+            ushort[] page1 = surface.Rgb555Page(1).ToArray();
+            Assert.Equal(page0, page1);
+            Assert.Equal(flatRgb555, page0[10 * MovieVideoModes.Width + 10]);
+            int argb0 = decoded.Argb[0];
+            ushort expectedMoviePixel = (ushort)(((argb0 >> 19) & 0x1F) | (((argb0 >> 11) & 0x1F) << 5) | (((argb0 >> 3) & 0x1F) << 10));
+            Assert.Equal(expectedMoviePixel, page0[0x31 * MovieVideoModes.Width + 0x20]);
+            Assert.Equal(1 - surface.ActiveMoviePage, surface.SelectedLayer);
+        }
+        finally
+        {
+            Directory.Delete(dir, true);
+        }
+    }
+
+    // Production-path retail round-trip: real CW/FE.MIS main-menu backdrop -> RenderMenuFrame ->
+    // MovieVideoPageSurface.CaptureFromRgb24 -> MenuFlow deferred transition -> FrontEndMovie.Play
+    // (mode 0x26) on shipped MOVIES/CWRULES.WVE (256x144) -> prepared RGB888 surround with cleared
+    // cutout -> composited RGB888 movie pages + 640x480 BGRX host blit -> duplicated RGB555 restore.
+    [RetailFact]
+    public void ShippedNarrowClipRoundTripsRetailBackdropThroughHostPageSurface()
+    {
+        string? disc = LevelTerrainTests.FindDisc();
+        if (disc == null || !Directory.Exists(disc)) return;
+        string archive = Path.Combine(disc, "CW", "FE.MIS");
+        FrontEndBackdrop? backdrop = FrontEndBackdrop.TryLoad(archive, FrontEndBackdrop.MainMenuDescriptor);
+        Assert.NotNull(backdrop);
+
+        var menuRgb = new byte[FrontEndBackdrop.DisplayWidth * FrontEndBackdrop.DisplayHeight * 3];
+        FrontEndBackdrop.RenderMenuFrame(menuRgb, backdrop);
+
+        var presentedRgb888 = new List<byte[]>();
+        ushort[]? restoredFromCallback = null;
+        var hostBgrx = new byte[FrontEndBackdrop.DisplayWidth * FrontEndBackdrop.DisplayHeight * 4];
+        byte[]? lastMovieBgrx = null;
+        var surface = new MovieVideoPageSurface(
+            onPresentRgb888: page =>
+            {
+                presentedRgb888.Add((byte[])page.Clone());
+                FrameBlit.RgbToBgrx(page, MovieVideoModes.Width, FrontEndBackdrop.Height, hostBgrx, 2);
+                lastMovieBgrx = (byte[])hostBgrx.Clone();
+            },
+            onRestoreRgb555: page =>
+            {
+                restoredFromCallback = (ushort[])page.Clone();
+                FrameBlit.RgbToBgrx(MovieVideoModes.Prepare(page, 0), MovieVideoModes.Width, FrontEndBackdrop.Height, hostBgrx, 2);
+            });
+        surface.CaptureFromRgb24(menuRgb, FrontEndBackdrop.DisplayWidth, FrontEndBackdrop.DisplayHeight, 2);
+        ushort[] beforeRgb555 = surface.DisplayedRgb555Page.ToArray();
+
+        using var output = new StringWriter();
+        var flow = NewFlow(output);
+        var frames = new List<MdecFrame>();
+        var sink = new FrameCaptureSink(frames);
+        var clock = new VirtualAudioClock();
+        // Abort after 5 frames so both double-buffer pages (0, 1, 0, 1, 0) are exercised quickly.
+        flow.FrontEndMovies = new FrontEndMoviePlayer(disc, sink, new FrameTickMovieClock(flow, clock))
+        {
+            VideoSurface = surface,
+            PollPad = port => port == 0 && frames.Count >= 5 ? BootMovieSequence.SkipPadWord : 0u,
+        };
+
+        flow.HandleKey(Down);
+        flow.HandleKey(Enter);
+
+        FrontEndMoviePlay play = Assert.Single(flow.FrontEndMovies.Plays);
+        Assert.NotNull(play.Path);
+        Assert.Equal(FrontEndMovie.SmallLayoutMode, play.Draw.Mode);
+        Assert.Equal(5, play.Result!.FramesPresented);
+        Assert.Equal(5, frames.Count);
+        Assert.All(frames, f => Assert.Equal((256, 144), (f.Width, f.Height)));
+
+        // Every stage of gPlayVideoFile.c:156-227,245-309 ran on the host surface.
+        Assert.Equal((1, 1, 5, 1, 1),
+            (surface.SelectedCaptures, surface.PreparedPresents, surface.MovieFramePresents,
+                surface.ActiveCaptures, surface.Restores));
+        Assert.False(surface.IsConversionActive);
+        // 1 prepared surround presentation + 5 decoded narrow frames.
+        Assert.Equal(6, presentedRgb888.Count);
+
+        // 1. Prepared page: menu surround expanded verbatim, central 256x144 cutout cleared to black.
+        byte[] prepared = presentedRgb888[0];
+        int nonBlackBorderPixels = 0;
+        for (int y = 0; y < MovieVideoModes.Height; y++)
+        for (int x = 0; x < MovieVideoModes.Width; x++)
+        {
+            int idx = y * MovieVideoModes.Width + x;
+            int p = idx * 3;
+            bool inCutout = (uint)(x - 0x20) < 0x100 && y >= 0x31 && y < 0xC1;
+            if (inCutout)
+            {
+                Assert.Equal(0, prepared[p]);
+                Assert.Equal(0, prepared[p + 1]);
+                Assert.Equal(0, prepared[p + 2]);
+            }
+            else
+            {
+                int c = beforeRgb555[idx];
+                int r5 = c & 31, g5 = (c >> 5) & 31, b5 = (c >> 10) & 31;
+                Assert.Equal((byte)((r5 << 3) | (r5 >> 2)), prepared[p]);
+                Assert.Equal((byte)((g5 << 3) | (g5 >> 2)), prepared[p + 1]);
+                Assert.Equal((byte)((b5 << 3) | (b5 >> 2)), prepared[p + 2]);
+                if (c != 0) nonBlackBorderPixels++;
+            }
+        }
+        Assert.True(nonBlackBorderPixels > 10000, "retail main-menu backdrop border should be non-black");
+
+        // 2. Last presented movie page: border keeps the prepared retail backdrop; cutout carries the
+        // decoded 256x144 MDEC frame; the host 640x480 BGRX blit matches both regions at 2x.
+        byte[] lastPresented = presentedRgb888[^1];
+        MdecFrame lastFrame = frames[^1];
+        int sampleBorderX = -1, sampleBorderY = -1;
+        for (int y = 0; y < MovieVideoModes.Height; y++)
+        for (int x = 0; x < MovieVideoModes.Width; x++)
+        {
+            int idx = y * MovieVideoModes.Width + x;
+            int p = idx * 3;
+            bool inCutout = (uint)(x - 0x20) < 0x100 && y >= 0x31 && y < 0xC1;
+            if (inCutout)
+            {
+                int argb = lastFrame.Argb[(y - 0x31) * lastFrame.Width + (x - 0x20)];
+                Assert.Equal((byte)(argb >> 16), lastPresented[p]);
+                Assert.Equal((byte)(argb >> 8), lastPresented[p + 1]);
+                Assert.Equal((byte)argb, lastPresented[p + 2]);
+            }
+            else
+            {
+                Assert.Equal(prepared[p], lastPresented[p]);
+                Assert.Equal(prepared[p + 1], lastPresented[p + 1]);
+                Assert.Equal(prepared[p + 2], lastPresented[p + 2]);
+                if (sampleBorderX < 0 && y < FrontEndBackdrop.Height && beforeRgb555[idx] != 0)
+                {
+                    sampleBorderX = x;
+                    sampleBorderY = y;
+                }
+            }
+        }
+        Assert.True(sampleBorderX >= 0);
+        int bgrxBorder = ((sampleBorderY * 2) * FrontEndBackdrop.DisplayWidth + sampleBorderX * 2) * 4;
+        int rgbBorder = (sampleBorderY * MovieVideoModes.Width + sampleBorderX) * 3;
+        Assert.Equal(lastPresented[rgbBorder + 2], lastMovieBgrx![bgrxBorder]);
+        Assert.Equal(lastPresented[rgbBorder + 1], lastMovieBgrx[bgrxBorder + 1]);
+        Assert.Equal(lastPresented[rgbBorder], lastMovieBgrx[bgrxBorder + 2]);
+
+        // 3. Restored RGB555 pages: duplicated to both pages, bit 15 clear, border matches original
+        // retail menu backdrop, cutout matches RGB555-truncated last decoded movie frame.
+        Assert.NotNull(restoredFromCallback);
+        ushort[] page0 = surface.Rgb555Page(0).ToArray();
+        ushort[] page1 = surface.Rgb555Page(1).ToArray();
+        Assert.Equal(restoredFromCallback, page0);
+        Assert.Equal(page0, page1);
+        for (int y = 0; y < MovieVideoModes.Height; y++)
+        for (int x = 0; x < MovieVideoModes.Width; x++)
+        {
+            int idx = y * MovieVideoModes.Width + x;
+            ushort restored = page0[idx];
+            Assert.Equal(0, restored & 0x8000);
+            bool inCutout = (uint)(x - 0x20) < 0x100 && y >= 0x31 && y < 0xC1;
+            if (inCutout)
+            {
+                int argb = lastFrame.Argb[(y - 0x31) * lastFrame.Width + (x - 0x20)];
+                ushort expected = (ushort)(((argb >> 19) & 0x1F) | (((argb >> 11) & 0x1F) << 5) | (((argb >> 3) & 0x1F) << 10));
+                Assert.Equal(expected, restored);
+            }
+            else
+            {
+                Assert.Equal((ushort)(beforeRgb555[idx] & 0x7FFF), restored);
+            }
+        }
+        // After 5 frames: unk114 flipped 0->1->0->1->0->1 (ActiveMoviePage == 1), so gPlayVideoFile.c:306
+        // selects fade layer 1 - 1 = 0.
+        Assert.Equal(1, surface.ActiveMoviePage);
+        Assert.Equal(0, surface.SelectedLayer);
+    }
+
+    // Wide layout clips (layouts 0 and 2, mode 4) must leave the page-conversion bridge untouched
+    // (gPlayVideoFile.c:156 checks (mode & 0x24) == 0x24), and SelectedLayer == 1 must read page 0
+    // (gPlayVideoFile.c:167-170).
+    [Fact]
+    public void WideLayoutLeavesPageBridgeUntouchedAndSelectedLayerOneReadsPageZero()
+    {
+        byte[] emptyClip = Array.Empty<byte>();
+        string dir = Path.Combine(Path.GetTempPath(), "fc-276-modes-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(Path.Combine(dir, "Movies"));
+        File.WriteAllBytes(Path.Combine(dir, "Movies", "wide.wve"), emptyClip);
+        File.WriteAllBytes(Path.Combine(dir, "Movies", "narrow.wve"), emptyClip);
+        try
+        {
+            var surface = new MovieVideoPageSurface();
+            var sink = new LogSink(new List<string>());
+            var clock = new VirtualAudioClock();
+            var player = new FrontEndMoviePlayer(dir, sink, clock) { VideoSurface = surface };
+
+            // Layouts 0 and 2 use wide mode 4: page-conversion bridge stays completely idle.
+            player.Play("wide.wve", 0);
+            player.Play("wide.wve", 2);
+            Assert.Equal((0, 0, 0, 0),
+                (surface.SelectedCaptures, surface.PreparedPresents, surface.ActiveCaptures, surface.Restores));
+            Assert.False(surface.IsConversionActive);
+
+            // SelectedLayer == 1 reads RGB555 page 0 (gPlayVideoFile.c:167-170: page != 0 -> rectA.y = 0).
+            surface.SetSelectedLayer(1);
+            ushort[] pattern = Enumerable.Repeat((ushort)0x3DEF, MovieVideoModes.Width * MovieVideoModes.Height).ToArray();
+            surface.WriteDisplayedRgb555(pattern);
+            Assert.Equal((ushort)0x3DEF, surface.Rgb555Page(0)[0]);
+            Assert.Equal((ushort)0, surface.Rgb555Page(1)[0]);
+
+            player.Play("narrow.wve", FrontEndMovie.SmallLayout);
+
+            Assert.Equal((1, 1, 1, 1),
+                (surface.SelectedCaptures, surface.PreparedPresents, surface.ActiveCaptures, surface.Restores));
+            Assert.Equal((ushort)0x3DEF, surface.Rgb555Page(0)[0]);
+            Assert.Equal((ushort)0x3DEF, surface.Rgb555Page(1)[0]);
+            Assert.Equal((ushort)0, surface.Rgb555Page(0)[0x31 * MovieVideoModes.Width + 0x20]);
+            Assert.Equal((ushort)0, surface.Rgb555Page(1)[0x31 * MovieVideoModes.Width + 0x20]);
+            // 0 frames presented -> ActiveMoviePage == 0 -> SelectedLayer = 1 - 0 = 1.
+            Assert.Equal(0, surface.ActiveMoviePage);
+            Assert.Equal(1, surface.SelectedLayer);
+        }
+        finally
+        {
+            Directory.Delete(dir, true);
+        }
+    }
+
+    private sealed class FrameCaptureSink : IMovieFrameSink
+    {
+        private readonly List<MdecFrame> _frames;
+        public FrameCaptureSink(List<MdecFrame> frames) => _frames = frames;
+        public void Begin(MovieDrawRequest draw) { }
+        public void Present(MdecFrame frame) => _frames.Add(frame);
+        public void End(MovieDrawRequest draw) { }
     }
 }

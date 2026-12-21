@@ -279,12 +279,57 @@ public sealed class SecondPlayerWeaponTests
     /// The aim of a shot follows the firing entity's own control block. gUpdatePlayerEntity.c:276-278
     /// runs gAcquirePlayerLockOnTarget for every entry of D_8009FA58 while its <c>+0x6C</c> is clear,
     /// and gWeaponFireDispatch.c:143-151 reads that entity's target as posB - so a lock player 1 does
-    /// not have is still player 2's aim. P2 is parked on the Captain's lane facing it while player 1
-    /// stands at its spawn, out of the lock cone: P2's block resolves the aim point and player 1's
-    /// block stays empty.
+    /// not have is still player 2's aim. P2 stands 0x8000 behind player 1 and faces it, while player 1
+    /// faces away, out of its own acquire cone: P2's block locks the opposing player-1 entity
+    /// (gFindNearestOpposingEntity.c:65-90 walks D_800A8F90 with no type filter; P1 is team 1, P2 team
+    /// 2) and resolves P1's +0x5C centre, and player 1's block stays empty.
     /// </summary>
+    /// <remarks>
+    /// Reconciled for todo 127: this row used to park P2 on the Sky Captain's lane. The Captain's
+    /// record is team 2 like P2's (CONFT type-0x25 records 287/295-297 and actor 16 all carry team 2),
+    /// and gAcquirePlayerLockOnTarget.c:60 searches with the acting entity as source, whose own +0x18
+    /// gFindNearestOpposingEntity.c:67-69 compares - so P2 never locks the Captain
+    /// (<see cref="SecondPlayerDoesNotLockItsOwnTeamsSkyCaptain"/>). The old pass came from the
+    /// search using player 1's team for P2.
+    /// </remarks>
     [ConftFact]
     public void SecondPlayerAimsThroughItsOwnLockBlock()
+    {
+        var scene = new LevelScene(LevelSceneRetirementTests.FindMission()!);
+        scene.EnableMechMovement();
+        scene.EnableFiring();
+        scene.EnableSecondPlayer();
+        var p1 = scene.Walker!;
+        var p2 = scene.SecondPlayer!;
+        int x = p1.X - (int)(((long)p1.AxisX * 0x8000) >> 16);
+        int z = p1.Z - (int)(((long)p1.AxisZ * 0x8000) >> 16);
+        p2.X = x;
+        p2.Y = MechGround.Probe(scene.Map, new Vec3(x, p1.Y, z)).Height;
+        p2.Z = z;
+        (p2.Angle, p2.AxisX, p2.AxisY, p2.AxisZ) = (p1.Angle, p1.AxisX, p1.AxisY, p1.AxisZ);
+
+        scene.AdvanceSplitFrame(RetailClock.TicksPerFrame, 1, 0, AnalogPad.Digital, 0, AnalogPad.Digital);
+
+        Assert.Null(scene.Weapons!.LockedTarget!.Invoke());          // player 1 faces away from P2
+        Assert.Same(scene.PlayerUnit, scene.SecondWeapons!.LockedEntity!.Invoke());
+        var aim = Assert.NotNull(scene.SecondWeapons.LockedTarget!.Invoke());
+        // Player 1's own +0x5C centre, the instance coordinate of its body (EntityAimPoint).
+        Assert.InRange(Math.Abs(aim.X - p1.X), 0, 0x2000);
+        Assert.InRange(Math.Abs(aim.Z - p1.Z), 0, 0x2000);
+        Assert.NotEqual(0, aim.Radius);
+    }
+
+    /// <summary>
+    /// gAcquirePlayerLockOnTarget.c:60 hands the acting player entity to gFindNearestOpposingEntity as
+    /// the source, and :67-69 skips every candidate whose +0x18 equals the source's. P2's record
+    /// (CONFT actor 16) is team 2 like the Sky Captain's, so P2 parked on the Captain's lane, inside
+    /// the 0x18000 box and the 0xF9EE cone, takes no lock; player 1 (team 1) parked on the same spot
+    /// takes the Captain. The port brings the Captain in through the solo request walk, so the scene
+    /// warms it up in solo frames before P2 is attached; the team test of the search is what this row
+    /// pins, not a claim that a shipped 2P session spawns the Captain.
+    /// </summary>
+    [ConftFact]
+    public void SecondPlayerDoesNotLockItsOwnTeamsSkyCaptain()
     {
         var scene = new LevelScene(LevelSceneRetirementTests.FindMission()!);
         scene.EnableMechMovement();
@@ -294,24 +339,36 @@ public sealed class SecondPlayerWeaponTests
         for (int frame = 0; frame < 166; frame++)
             scene.AdvanceSoloFrame(RetailClock.TicksPerFrame, 1, 0, AnalogPad.Digital);
         scene.EnableSecondPlayer();
+        var records = MissionEntities.Load(new MisFile(scene.MissionPath));
+        Assert.Equal(1, records.Single(r => r.Type == 1 && r.Id == scene.Actor.Id).Team);
+        Assert.Equal(2, records.Single(r => r.Type == 1 && r.Id == scene.SecondActor!.Id).Team);
+        Assert.Equal(2, scene.SkyCaptain.Team);
+        Assert.Equal(1, scene.PlayerUnit!.Team);
+        Assert.Equal(2, scene.SecondPlayerUnit!.Team);
         var (gx, gz) = captain.GroundPosition;
-        var p2 = scene.SecondPlayer!;
         int x = gx - 0x6000;
-        p2.X = x;
-        p2.Y = MechGround.Probe(scene.Map, new Vec3(x, captain.PairCoord!.Value.Y, gz)).Height;
-        p2.Z = gz;
-        p2.Angle = 0x400;
-        p2.AxisX = 0x10000;
-        p2.AxisY = p2.AxisZ = 0;
+        int y = MechGround.Probe(scene.Map, new Vec3(x, captain.PairCoord!.Value.Y, gz)).Height;
+        void Park(MechBody body)
+        {
+            (body.X, body.Y, body.Z) = (x, y, gz);
+            body.Angle = 0x400;
+            body.AxisX = 0x10000;
+            body.AxisY = body.AxisZ = 0;
+        }
 
+        var p2 = scene.SecondPlayer!;
+        Park(p2);
         scene.AdvanceSplitFrame(RetailClock.TicksPerFrame, 1, 0, AnalogPad.Digital, 0, AnalogPad.Digital);
+        Assert.Null(scene.SecondWeapons!.LockedEntity!.Invoke());
+        Assert.Null(scene.SecondWeapons.LockedTarget!.Invoke());
 
-        Assert.Null(scene.Weapons!.LockedTarget());          // player 1 never saw the Captain
-        var aim = Assert.NotNull(scene.SecondWeapons!.LockedTarget());
-        // The Captain's own +0x5C centre, with its model-box pose (EntityAimPoint).
-        Assert.InRange(Math.Abs(aim.X - gx), 0, 0x2000);
-        Assert.InRange(Math.Abs(aim.Z - gz), 0, 0x2000);
-        Assert.NotEqual(0, aim.Radius);
+        // Player 1 on the same spot (P2 moved out of its way and range) locks the Captain: the
+        // range and cone admit it, only the team byte kept P2 off.
+        (p2.X, p2.Z) = (x - 0x30000, gz - 0x30000);
+        Park(scene.Walker!);
+        scene.AdvanceSplitFrame(RetailClock.TicksPerFrame, 1, 0, AnalogPad.Digital, 0, AnalogPad.Digital);
+        Assert.Same(captain, scene.Weapons!.LockedEntity!.Invoke());
+        Assert.Null(scene.SecondWeapons.LockedEntity!.Invoke());
     }
 
     /// <summary>

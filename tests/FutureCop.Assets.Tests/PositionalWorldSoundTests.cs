@@ -42,7 +42,9 @@ public sealed class PositionalWorldSoundTests
         Assert.Null(ConftBank().LookupEffect(0x45)); // the resolver's 0xFF case (id 0x45 >= limit)
         bool started = mixer.PlayPositionalEffect(0x45, 0x111, 0x222, 0, 0, 0);
         Assert.False(started);
-        Assert.Equal(0, mixer.ActiveVoiceCount);
+        // Only the two reserved D_800A1810 handles are active (gInitSoundPools.c:97-101); the
+        // unresolvable id started no voice of its own.
+        Assert.Equal(2, mixer.ActiveVoiceCount);
         var play = Assert.Single(mixer.RecentPlays);
         Assert.Equal(SoundMixer.SoundPlayKind.Positional, play.Kind);
         Assert.Equal(0x45, play.Id);
@@ -57,7 +59,7 @@ public sealed class PositionalWorldSoundTests
         Assert.NotNull(ConftBank().LookupEffect(0x2F));
         bool started = mixer.PlayPositionalEffect(0x2F, 0x111, 0x222, 0, 0, 0);
         Assert.True(started);
-        Assert.Equal(1, mixer.ActiveVoiceCount);
+        Assert.Equal(3, mixer.ActiveVoiceCount); // the one-shot + the 2 reserved handles (gInitSoundPools.c:97-101)
         Assert.Equal(0, mixer.ActiveWeaponLoopCount); // trailing class word 1 = one-shot, not a loop
         var play = Assert.Single(mixer.RecentPlays);
         Assert.Equal(SoundMixer.SoundPlayKind.Positional, play.Kind);
@@ -80,7 +82,7 @@ public sealed class PositionalWorldSoundTests
         var play = Assert.Single(mixer.RecentPlays);
         Assert.Equal(0x40, play.Volume);
         Assert.Equal(0x40, play.Pan);
-        Assert.Equal(1, mixer.ActiveVoiceCount);
+        Assert.Equal(3, mixer.ActiveVoiceCount); // the one-shot + the 2 reserved handles
     }
 
     [ConftFact]
@@ -88,7 +90,8 @@ public sealed class PositionalWorldSoundTests
     {
         var mixer = ConftMixer();
         Assert.False(mixer.PlayPositionalEffect(0x2F, 0x20000, 0, 0, 0, 0));
-        Assert.Equal(0, mixer.ActiveVoiceCount);
+        // Only the two reserved D_800A1810 handles are active (gInitSoundPools.c:97-101).
+        Assert.Equal(2, mixer.ActiveVoiceCount);
         Assert.False(Assert.Single(mixer.RecentPlays).Started);
     }
 

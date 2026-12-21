@@ -163,6 +163,16 @@ public sealed class ChaseCameraState
     public int BlockedTimer => _blockedTimer;
 
     /// <summary>
+    /// Active preset-placement slot <c>info-&gt;selected</c> at <c>+0x311</c> (<c>s8</c>):
+    /// <c>17</c> while <c>info-&gt;lock</c> (<c>+0xA0</c>, set by <c>gUpdateResupplyEntity.c:175,187</c>)
+    /// is non-zero, a clear random preset <c>9..16</c> (or <c>-1</c> if all eight are blocked) from
+    /// <c>gFindClearCameraPreset</c> while <c>info-&gt;mode</c> (<c>+0xC0</c>, <see cref="MechBody.Lock"/>)
+    /// is non-zero outside Precinct Assault (<c>gGameSession-&gt;mode != 1</c>), and <c>0</c> otherwise
+    /// (<c>gUpdateChaseCamera.c:263-271,296-299</c>).
+    /// </summary>
+    public int SelectedPreset => _selectedPreset;
+
+    /// <summary>
     /// The <c>+0xAE</c> s16 word of the player's <c>+0xAC</c> control block: the HUD objective-label
     /// timer <c>gDrawInGameHud</c> gates on (<c>gDrawInGameHud.c:204-208</c>) and the same word
     /// <c>gUpdateChaseCamera</c> counts down (<c>gUpdateChaseCamera.c:339-351</c>). Spawn stores
@@ -198,6 +208,7 @@ public sealed class ChaseCameraState
     private int _currentSlot = 1;
     private int _nextSlot = 1;
     private int _blockedTimer;
+    private sbyte _selectedPreset;
     private int _cooldown = 900;
     private int _halfTickAccum;
     // gCamera->rotation (+0x58..+0x78): three row-major 16.16 axes built by gBuildRotationMatrix.
@@ -280,6 +291,7 @@ public sealed class ChaseCameraState
         _currentSlot = 1;
         _nextSlot = 1;
         _blockedTimer = 0;
+        _selectedPreset = 0;
         _cooldown = 900;
         _halfTickAccum = 0;
         Array.Clear(_rotation);
@@ -314,12 +326,19 @@ public sealed class ChaseCameraState
 
     /// <summary>
     /// Updates the camera transform for one frame (<c>gUpdateChaseCamera</c>,
-    /// <c>src/game/gpu-2d-hud/gUpdateChaseCamera.c:249-564</c>): spring follow height, sight-line
-    /// fallback, yaw/pitch smoothing, offset lerp, <c>gComputeCameraEye</c> with
+    /// <c>src/game/gpu-2d-hud/gUpdateChaseCamera.c:249-564</c>): spring follow height, the
+    /// <c>selected &gt; 0</c> preset-placement branch (<c>gUpdateChaseCamera.c:263-299</c>:
+    /// preset <c>17</c> when <paramref name="presetLock"/> / <c>info-&gt;lock</c> at <c>+0xA0</c> is
+    /// non-zero, or a clear random preset <c>9..16</c> from <c>gFindClearCameraPreset</c>
+    /// (<c>gFindClearCameraPreset.c:54-79</c>) while <paramref name="formLock"/> / <c>info-&gt;mode</c>
+    /// at <c>+0xC0</c> is non-zero with <paramref name="gameMode"/> (<c>gGameSession-&gt;mode</c>)
+    /// <c>!= 1</c>, committed directly through <c>gPlaceCameraFromPreset</c>
+    /// (<c>gPlaceCameraFromPreset.c:72-86</c>) with <c>Zoom</c> (<c>+0xA8</c>) and
+    /// <paramref name="heightBias"/> (<c>+0xBC</c>)), and otherwise the normal chase-camera pass:
+    /// sight-line fallback, yaw/pitch smoothing, offset lerp, <c>gComputeCameraEye</c> with
     /// <paramref name="heightBias"/> (<c>info-&gt;distance</c> / <c>state+0xBC</c> /
-    /// <c>MechBody.Progress</c>, <c>gUpdateChaseCamera.c:371,399,418,511</c>,
-    /// <c>gPlaceCameraFromPreset.c:79-81</c>), <c>gSetCameraRotation</c>, zoom shift, shake jitter,
-    /// and <c>gSetCameraPosition</c>.
+    /// <c>MechBody.Progress</c>, <c>gUpdateChaseCamera.c:371,399,418,511</c>),
+    /// <c>gSetCameraRotation</c>, zoom shift, shake jitter, and <c>gSetCameraPosition</c>.
     /// </summary>
     public void StepTransform(
         int posX,
@@ -329,12 +348,39 @@ public sealed class ChaseCameraState
         int heading,
         int elapsed,
         LevelMap? map = null,
-        int heightBias = 0)
+        int heightBias = 0,
+        int formLock = 0,
+        int gameMode = 1,
+        ushort presetLock = 0)
     {
         int speed = unchecked(elapsed + _halfTickAccum) >> 1;
         _halfTickAccum = unchecked(elapsed + _halfTickAccum) & 1;
 
         int followY = SpringFollowHeight(posY, elapsed, speed);
+
+        // gUpdateChaseCamera.c:263-271, 296-299: preset-placement cut while resupply-locked
+        // (info->lock +0xA0 != 0 -> preset 17) or form-changing outside Precinct Assault
+        // (info->mode +0xC0 != 0 && gGameSession->mode != 1 -> gFindClearCameraPreset 9..16).
+        if (presetLock != 0)
+        {
+            _selectedPreset = 17;
+        }
+        else if (formLock != 0 && gameMode != 1)
+        {
+            if (_selectedPreset == 0)
+                _selectedPreset = (sbyte)FindClearCameraPreset(aimPoint, heading, map, heightBias);
+        }
+        else if (_selectedPreset != 0)
+        {
+            _selectedPreset = 0;
+        }
+
+        if (_selectedPreset > 0)
+        {
+            PlaceCameraFromPreset(aimPoint, heading, _selectedPreset, heightBias);
+            return;
+        }
+
         int state = ((State % PresetCount) + PresetCount) % PresetCount;
         var indices = PresetIndices[state];
         uint flags = Presets[state].Flags;
@@ -477,6 +523,70 @@ public sealed class ChaseCameraState
             eye = VectorMulAdd(eye, _rotation[3], _rotation[4], _rotation[5], unchecked(ShakeOffsets.Axis64 << 3));
             eye = VectorMulAdd(eye, _rotation[0], _rotation[1], _rotation[2], unchecked(ShakeOffsets.Axis58 << 3));
         }
+        Eye = eye;
+        HasCamera = true;
+    }
+
+    /// <summary>
+    /// <c>gFindClearCameraPreset</c> (<c>func_80056870</c>,
+    /// <c>src/game/gpu-2d-hud/gFindClearCameraPreset.c:54-79</c>): picks a starting slot
+    /// <c>(func_80019668() &amp; 7) + 9</c>, tests up to 8 presets <c>9..16</c> (wrapping
+    /// <c>16 -&gt; 9</c>) via <c>gPlaceCameraFromPreset(..., apply: 0)</c> and
+    /// <c>gTestCameraSightLine</c> from <paramref name="aimPoint"/> (<c>object +0x5C</c>), and
+    /// returns the first unblocked slot or <c>-1</c>.
+    /// </summary>
+    private int FindClearCameraPreset(
+        (int X, int Y, int Z) aimPoint, int heading, LevelMap? map, int heightBias)
+    {
+        int slot = (Random.Next() & 7) + 9;
+        int blocked = 0;
+        for (int tries = 8; tries > 0; tries--)
+        {
+            var outEye = ComputePresetEye(aimPoint, heading, slot, heightBias);
+            blocked = map is not null ? TestCameraSightLine(map, aimPoint, outEye) : 0;
+            if (blocked == 0)
+                break;
+            slot++;
+            if (slot >= 17)
+                slot = 9;
+        }
+        return blocked != 0 ? -1 : slot;
+    }
+
+    /// <summary>
+    /// <c>gPlaceCameraFromPreset</c> (<c>func_8005678C</c>,
+    /// <c>src/game/gpu-2d-hud/gPlaceCameraFromPreset.c:72-86</c>) with <c>apply = 0</c>: computes
+    /// the camera eye from <paramref name="aimPoint"/> (<c>object +0x5C</c>),
+    /// <paramref name="heading"/> (<c>object +0xB0</c>), <c>D_8009AD08[index]</c>,
+    /// <see cref="Zoom"/> (<c>info +0xA8</c>), and <paramref name="heightBias"/> (<c>info +0xBC</c>).
+    /// </summary>
+    private (int X, int Y, int Z) ComputePresetEye(
+        (int X, int Y, int Z) aimPoint, int heading, int index, int heightBias)
+    {
+        var entry = ViewPresetTable[index];
+        int signedHeading = unchecked((short)heading);
+        return ComputeCameraEye(
+            aimPoint.X, aimPoint.Y, aimPoint.Z,
+            signedHeading, unchecked(signedHeading + entry.Yaw), entry.Pitch, entry.Distance,
+            entry.OffsetX, entry.OffsetY, entry.OffsetZ,
+            Zoom, heightBias);
+    }
+
+    /// <summary>
+    /// <c>gPlaceCameraFromPreset</c> (<c>func_8005678C</c>,
+    /// <c>src/game/gpu-2d-hud/gPlaceCameraFromPreset.c:72-86</c>) with <c>apply = 1</c>: places the
+    /// active camera rotation and eye directly and skips zoom shift and shake jitter/decay
+    /// (<c>gUpdateChaseCamera.c:296-299</c> <c>goto done</c>).
+    /// </summary>
+    private void PlaceCameraFromPreset(
+        (int X, int Y, int Z) aimPoint, int heading, int index, int heightBias)
+    {
+        var entry = ViewPresetTable[index];
+        int signedHeading = unchecked((short)heading);
+        var eye = ComputePresetEye(aimPoint, signedHeading, index, heightBias);
+        SetCameraRotation(unchecked(signedHeading + entry.Yaw), entry.Pitch);
+        UnshakenEye = eye;
+        ShakeOffsets = default;
         Eye = eye;
         HasCamera = true;
     }

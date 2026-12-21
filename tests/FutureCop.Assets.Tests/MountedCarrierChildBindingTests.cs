@@ -16,12 +16,126 @@ namespace FutureCop.Assets.Tests;
 /// </summary>
 public sealed class MountedCarrierChildBindingTests
 {
+    [RetailFact]
+    public void M2C_Flag8FireUsesCarrierModelForMuzzle()
+    {
+        var (scene, _, parent, child) = LoadType20Child(M2C, 87);
+        Assert.Equal(0x0A, child.Part.TurretFlags);
+        var slot = Assert.IsType<ArmyTypeHandler>(child.Attack).Slot;
+        var world = Assert.IsType<EnemyWorld>(scene.ArmyAttackWorld);
+        var original = world.TransformPartVertex!;
+        var observations = new List<(int Id, ushort Tag, byte Team, byte Part, (int X, int Y, int Z) Muzzle)>();
+        world.TransformPartVertex = (s, actor) =>
+        {
+            var point = original(s, actor);
+            if (ReferenceEquals(s, slot)) observations.Add((actor.Id, actor.Team14, actor.Type18, s.Part23, point));
+            return point;
+        };
+        scene.EnableMechMovement();
+        var walker = new FutureCop.Game.Mech.MechBody { X = parent.X, Y = parent.Y, Z = parent.Z, Form = 0 };
+        scene.AttachWalker(walker);
+        for (int i = 0; i < 300 && observations.Count == 0; i++)
+            scene.AdvanceSoloFrame(RetailClock.LocomotionTicks, 0, 0, FutureCop.Game.Mech.AnalogPad.Digital);
+        var observation = Assert.Single(observations);
+        Assert.Equal(parent.RuntimeId, observation.Id);
+        Assert.Equal((ushort)parent.RecordId, observation.Tag); // gInitEntityBase.c:118-119: tag +0x14
+        Assert.Equal((byte)parent.Team, observation.Team);    // team is byte +0x18, not tag +0x14
+        var expected = PlayerAssembly.Point(parent.Model!,
+            Math.Max(0, (int)(parent.Animation?.Frame ?? 0)), observation.Part,
+            new Gte.Mat(parent.Basis, parent.X, parent.Y, parent.Z));
+        Assert.Equal(expected, observation.Muzzle);
+    }
+
+    [RetailFact]
+    public void M2C_Flag8FireUsesCarrierTeamAfterEntityCommand()
+    {
+        var (scene, _, parent, child) = LoadType20Child(M2C, 87);
+        Assert.Equal(0x0A, child.Part.TurretFlags);
+        var slot = Assert.IsType<ArmyTypeHandler>(child.Attack).Slot;
+        var world = Assert.IsType<EnemyWorld>(scene.ArmyAttackWorld);
+        var original = world.TransformPartVertex!;
+        var observedTeams = new List<byte>();
+        world.TransformPartVertex = (s, actor) =>
+        {
+            if (ReferenceEquals(s, slot)) observedTeams.Add(actor.Type18);
+            return original(s, actor);
+        };
+        scene.EnableMechMovement();
+        scene.AttachWalker(new FutureCop.Game.Mech.MechBody
+            { X = parent.X, Y = parent.Y, Z = parent.Z, Form = 0 });
+        Assert.True(scene.PurchasePads!.SendEntityCommand(parent, 0x43, 0x5A));
+        for (int i = 0; i < 300 && observedTeams.Count == 0; i++)
+            scene.AdvanceSoloFrame(RetailClock.LocomotionTicks, 0, 0, FutureCop.Game.Mech.AnalogPad.Digital);
+        Assert.Equal(0x5A, parent.Team18); // gRunEntityCommands: +0x18, before message 6
+        Assert.Equal(0x5A, Assert.Single(observedTeams));
+    }
+
+    [RetailFact]
+    public void M2C_Flag8ChildConsumesCarrierAttackCommand()
+    {
+        var (scene, record, parent, child) = LoadType20Child(M2C, 87);
+        Assert.Equal(0x0A, record.U8(0x4C));
+        var attack = Assert.IsType<ArmyTypeHandler>(child.Attack);
+        Assert.NotNull(attack.Slot.Definition);
+        scene.EnableMechMovement();
+        var walker = new FutureCop.Game.Mech.MechBody { X = parent.X, Y = parent.Y, Z = parent.Z, Form = 0 };
+        scene.AttachWalker(walker);
+        var pads = scene.PurchasePads!;
+        Assert.True(pads.SendEntityCommand(parent, 0x1E, 0));
+        Assert.Equal(1, pads.QueuedCommandCount(parent));
+        int beforeTick = parent.Message6Count;
+        scene.AdvanceSoloFrame(RetailClock.LocomotionTicks, 0, 0, FutureCop.Game.Mech.AnalogPad.Digital);
+        Assert.Equal(beforeTick + 1, parent.Message6Count);
+        Assert.Contains(parent, scene.Entities!.Active);
+        Assert.Equal(0, pads.QueuedCommandCount(parent));
+        Assert.Equal(0x100, attack.Slot.Flags & 0x100);
+    }
+
+    [RetailFact]
+    public void M1A1_OrdinaryChildConsumesCarrierAttackCommand()
+    {
+        var (scene, _, parent, child) = LoadType20Child(M1A1, 144);
+        Assert.Equal(0, child.Part.TurretFlags & 0x0C);
+        var attack = Assert.IsType<ArmyTypeHandler>(child.Attack);
+        Assert.NotNull(attack.Slot.Definition);
+        scene.EnableMechMovement();
+        var walker = new FutureCop.Game.Mech.MechBody { X = parent.X, Y = parent.Y, Z = parent.Z, Form = 0 };
+        scene.AttachWalker(walker);
+        var pads = scene.PurchasePads!;
+        Assert.True(pads.SendEntityCommand(parent, 0x1E, 0));
+        Assert.Equal(1, pads.QueuedCommandCount(parent));
+        int beforeTick = parent.Message6Count;
+        scene.AdvanceSoloFrame(RetailClock.LocomotionTicks, 0, 0, FutureCop.Game.Mech.AnalogPad.Digital);
+        Assert.Equal(beforeTick + 1, parent.Message6Count);
+        Assert.Contains(parent, scene.Entities!.Active);
+        Assert.Equal(0, pads.QueuedCommandCount(parent));
+        Assert.Equal(0x100, attack.Slot.Flags & 0x100);
+    }
+
     private const string M1A1 = "CW/M1A1.MIS";
     private const string M2C = "CW/M2C.MIS";
     private const string LAX1 = "CW/LAX1.MIS";
     private const string LAX2 = "CW/LAX2.MIS";
     private const string M3B = "CW/M3B.MIS";
     private const string M4A1 = "CW/M4A1.MIS";
+    private const string UN = "CW/UN.MIS";
+
+    /// <summary>Spawns one Csac record through the production <see cref="LevelScene"/> spawner
+    /// (burst command 0x47 + one solo frame), the path gTrySpawnRegisteredUnit takes in retail.</summary>
+    private static (LevelScene Scene, SpawnedCsacUnit Unit) SpawnCsacUnit(string mission, int recordId)
+    {
+        string path = mission == "PA/CONFT.MIS"
+            ? LevelSceneRetirementTests.FindMission()!
+            : RetailMissions.Find(mission)!;
+        var scene = new LevelScene(path) { EnableCsacSpawner = true };
+        scene.EnableMechMovement();
+        scene.EnableObjectives();
+        var spawner = scene.CsacSpawner!;
+        Assert.True(spawner.ApplyCommandById(recordId, CsacUnitSpawner.CommandQueueBurst, 1));
+        scene.AdvanceSoloFrame(RetailClock.LocomotionTicks, 1, 0, FutureCop.Game.Mech.AnalogPad.Digital);
+        var unit = Assert.Single(spawner.SpawnedUnits.Where(u => u.RecordId == recordId));
+        return (scene, unit);
+    }
 
     private static (LevelScene Scene, EntityRecord Record, CactClassFiveEntity Parent, MountedCarrierChildEntity Child)
         LoadType20Child(string mission, int recordId)
@@ -277,6 +391,178 @@ public sealed class MountedCarrierChildBindingTests
             .Where(c => c.SlotIndex != 0).ToList();
         Assert.NotEmpty(lax2Children);                                 // 134/82/255 carry 0x32/0x65
         Assert.DoesNotContain(lax2.ObjectRegistry.DeferredSpawnRequests,
+            r => r.Owner?.LiveEntity is MountedCarrierChildEntity);
+    }
+
+    /// <summary>
+    /// gInitType28Entity.c:60-75 on the shipped PA/CONFT record 7 through the production Csac
+    /// spawner: four present aRSL slots (entries 3..6 = Cobj 38/38/39/39) spawn four kind-0x15
+    /// children in slot order, taking runtime ids parent+1..+4 while D_8009FA40 holds them directly
+    /// before the parent (gSpawnQueuedEntity.c:57-59). Slot 0 inherits the class-5 descriptor at
+    /// tACT +0x24 (key 3); slots 1..3 inherit the per-slot configs at +0x44+0x10i that :62-64
+    /// re-install into the carrier's slot first (key 3, flags 0x0206) - every flag byte +0x4C+i is
+    /// 0x00, so the bit-0x4 gate never closes on this record. The carrier's own +0xA0 word is
+    /// cleared at :76-77, so its scheduler never steps while the children's slots advance.
+    /// </summary>
+    [RetailFact]
+    public void ConftType28Record7SpawnsFourChildrenThroughTheProductionCsacSpawner()
+    {
+        var (scene, unit) = SpawnCsacUnit("PA/CONFT.MIS", 7);
+        var record = unit.SourceSlot.Record;
+        Assert.Equal(BuildOrderSpawner.HeavyTankEntityType, unit.EntityType);
+        var units = scene.Entities!.Units.ToList();
+        int parentIndex = units.IndexOf(unit);
+        var children = unit.Children.OfType<MountedCarrierChildEntity>().ToList();
+        Assert.Equal(4, children.Count);
+
+        for (int slot = 0; slot < 4; slot++)
+        {
+            var child = Assert.IsType<MountedCarrierChildEntity>(unit.Children[slot]);
+            Assert.Equal(0x15, child.DispatchType);
+            Assert.Equal(unit.RuntimeId + 1 + slot, child.RuntimeId); // slot order ids
+            Assert.Same(child, units[parentIndex - 4 + slot]);         // children before parent
+            Assert.Equal(0x10u, child.Flags & 0x10u);                  // gInitType28Entity.c:69
+            Assert.Equal(slot, child.Part.Part);                       // part index = slot i
+            Assert.Equal(record.U8(0x4C + slot), child.Part.TurretFlags);
+            Assert.Equal(record.U8(0x50 + slot), child.SlotIndex);     // +0x20 column byte
+            Assert.Equal(0x65, child.SlotIndex);
+            Assert.Same(scene.ModelById(record.Resources[3 + slot].Id), child.Part.Model);
+            Assert.Same(unit, child.CsacParent);
+            Assert.Null(child.CactParent);
+
+            // The slot source: +0x24 for slot 0, the per-slot config at +0x44+0x10i for i>0.
+            int descriptor = slot == 0 ? 0x24 : 0x44 + 0x10 * slot;
+            var attack = Assert.IsType<ArmyTypeHandler>(child.Attack);
+            Assert.Equal(ArmyTypeHandlerKind.MountedPartChild, attack.Kind);
+            Assert.True(attack.HasAttack);
+            Assert.Equal(record.U16(descriptor + 2), attack.Slot.Flags);
+            Assert.Equal(record.U8(descriptor + 5), attack.Slot.TargetClass06);
+            Assert.Equal(unchecked((short)record.U16(descriptor + 0xC)), attack.Slot.Range0A);
+            Assert.Equal(0x50, attack.Slot.Definition!.W1C);           // key 3 -> sound 0x50
+        }
+        // Concrete pins: all four descriptors on this record are identical (key 3, flags 0x0206),
+        // so the per-slot re-arm cannot be told apart here - the differential witness for the
+        // +0x44+0x10i re-arm on the Csac path is CW/M1A1 record 53 in the presence-gate test below.
+        Assert.Equal(0x0206, children[0].Attack!.Slot.Flags);
+        Assert.Equal(0x0206, children[1].Attack!.Slot.Flags);
+
+        // The carrier's +0xA0 word is cleared (gInitType28Entity.c:76-77): over 30 production
+        // frames its slot runtime words stay frozen while the unit ticks and the children's
+        // slots advance (they step every frame through gUpdateMountedTurret).
+        var carrierSlot = unit.ArmyHandler!.Slot;
+        ushort carrierAcc = carrierSlot.FrameAcc24;
+        byte carrierPlaying = carrierSlot.Playing22;
+        ushort carrierBurst = carrierSlot.Burst26;
+        var childAcc = children.Select(c => c.Attack!.Slot.FrameAcc24).ToList();
+        int ticksBefore = unit.Message6Count;
+        for (int i = 0; i < 30; i++)
+            scene.AdvanceSoloFrame(RetailClock.LocomotionTicks, 1, 0, FutureCop.Game.Mech.AnalogPad.Digital);
+        Assert.Equal(ticksBefore + 30, unit.Message6Count);
+        Assert.Equal(carrierAcc, carrierSlot.FrameAcc24);
+        Assert.Equal(carrierPlaying, carrierSlot.Playing22);
+        Assert.Equal(carrierBurst, carrierSlot.Burst26);
+        Assert.Contains(children, c => c.Attack!.Slot.FrameAcc24 != childAcc[children.IndexOf(c)]);
+    }
+
+    /// <summary>
+    /// The presence gate of gInitType28Entity.c:61 on shipped data with absent slots: CW/UN.MIS
+    /// record 450 carries aRSL entries 3/4 (Cobj 66/67) and NULL entries 5/6, so exactly two
+    /// children spawn and slots 2/3 stay null (:71 writes 0 for absent slots) - the gate is not
+    /// vacuous. CW/M2C.MIS record 175 carries three present entries and spawns three children.
+    /// </summary>
+    [RetailFact]
+    public void CsacType28PresenceGateSpawnsOnlyThePresentShippedSlots()
+    {
+        var (unScene, unUnit) = SpawnCsacUnit(UN, 450);
+        var unChildren = unUnit.Children.OfType<MountedCarrierChildEntity>().ToList();
+        Assert.Equal(2, unChildren.Count);
+        Assert.Null(unUnit.Children[2]);
+        Assert.Null(unUnit.Children[3]);
+        Assert.Equal(unUnit.RuntimeId + 1, unChildren[0].RuntimeId);
+        Assert.Equal(unUnit.RuntimeId + 2, unChildren[1].RuntimeId);
+        Assert.Equal(2, unScene.Entities!.Units.Count(e => e is MountedCarrierChildEntity
+            && e.RecordId == unUnit.RecordId));
+
+        var (m2cScene, m2cUnit) = SpawnCsacUnit(M2C, 175);
+        Assert.Equal(3, m2cUnit.Children.OfType<MountedCarrierChildEntity>().Count());
+        Assert.Null(m2cUnit.Children[3]);
+        Assert.Equal(3, m2cScene.Entities!.Units.Count(e => e is MountedCarrierChildEntity
+            && e.RecordId == m2cUnit.RecordId));
+
+        // The per-slot re-arm differential on the Csac path: CW/M1A1 record 53 carries four
+        // present slots and DISTINCT descriptors - +0x24 (key 95, flags 0x0000) for slot 0 and
+        // +0x54/+0x64/+0x74 (keys 8/16/16, flags 0x0526/0x0006/0x0006) for slots 1..3, with every
+        // flag byte +0x4C+i bit-0x4 clear (01/20/01/01) - so child 0 must hold the +0x24 slot and
+        // children 1..3 the per-slot configs gInitType28Entity.c:62-64 re-installs first.
+        var (m1a1Scene, m1a1Unit) = SpawnCsacUnit(M1A1, 53);
+        var m1a1Children = m1a1Unit.Children.OfType<MountedCarrierChildEntity>().ToList();
+        Assert.Equal(4, m1a1Children.Count);
+        var m1a1Record = m1a1Unit.SourceSlot.Record;
+        for (int slot = 0; slot < 4; slot++)
+        {
+            int descriptor = slot == 0 ? 0x24 : 0x44 + 0x10 * slot;
+            Assert.Equal(m1a1Record.U16(descriptor + 2), m1a1Children[slot].Attack!.Slot.Flags);
+        }
+        Assert.Equal(0x0000, m1a1Children[0].Attack!.Slot.Flags);   // +0x26
+        Assert.Equal(0x0526, m1a1Children[1].Attack!.Slot.Flags);   // +0x56
+        Assert.Equal(0x0006, m1a1Children[2].Attack!.Slot.Flags);   // +0x66
+        Assert.Equal(0x0006, m1a1Children[3].Attack!.Slot.Flags);   // +0x76
+        Assert.NotEqual(m1a1Children[0].Attack!.Slot.Flags, m1a1Children[1].Attack!.Slot.Flags);
+    }
+
+    /// <summary>
+    /// The type-28 parent-side arms of gHandleType28Entity.c on the shipped PA/CONFT record 7:
+    /// msgs 9/11/14 run the class-5 arm and then sync every present child's flag bit 0x02000000
+    /// and health word (:114-141; every flag byte is 0x00, so the bit-0x1 skip never fires);
+    /// a hit on a child forwards to the carrier (gHandleMountedPartMsg.c:11/14 arms); msg 5
+    /// retires every present child with a nonzero id and clears its +0x158 slot (:100-112).
+    /// </summary>
+    [RetailFact]
+    public void ConftType28ChildrenSyncDamageForwardHitsAndRetireWithTheCarrier()
+    {
+        var (scene, unit) = SpawnCsacUnit("PA/CONFT.MIS", 7);
+        var children = unit.Children.OfType<MountedCarrierChildEntity>().ToList();
+        Assert.Equal(4, children.Count);
+        Assert.All(children, c => Assert.Equal(0, c.Part.TurretFlags & 0x01)); // bit-0x1 gate open
+
+        short initial = unit.Health;
+        Assert.Equal(0u, unit.Flags & LiveEntity.IgnoreHitsFlag);
+        unit.HandleMessage(14, scene.Entities!, new DirectHit(0, 1, 0, null));
+        Assert.Equal(initial - 1, unit.Health);
+        Assert.All(children, c => Assert.Equal(unit.Health, c.Health));   // the sync reached them
+
+        // A hit on a child forwards to the carrier (gHandleMountedPartMsg.c:88-107).
+        short beforeForward = unit.Health;
+        children[0].HandleMessage(14, scene.Entities!, new DirectHit(0, 1, 0, null));
+        Assert.Equal(beforeForward - 1, unit.Health);
+        Assert.All(children, c => Assert.Equal(unit.Health, c.Health));
+
+        // gHandleType28Entity.c:100-112: msg 5 retires the children and clears the slots.
+        unit.HandleMessage(5, scene.Entities!, null);
+        Assert.All(children, c => Assert.Equal(0, c.RuntimeId));
+        Assert.All(unit.Children, c => Assert.Null(c));
+        Assert.NotEqual(0, unit.RuntimeId);                               // the carrier itself lives
+    }
+
+    /// <summary>
+    /// The occupancy verdict for the Csac type-28 children on shipped data
+    /// (gQueueOrApplyMapOccupancy.c:56-71 -> gGetSpawnDescColumn.c:56-57): the PA children carry
+    /// column byte 0x65 and are not self-positioned, so the first two guards pass; the third
+    /// guard decides - CONFT's installed D_800A0C70[0x65] descriptor carries ColumnKind 0, so no
+    /// deferred entry can reference a child. The production spawn performs the occupancy queue
+    /// once per child (the child's own gInitEntityBase.c:167 tail; the type-28 loop has no second
+    /// queue, unlike gSetupMountedTurretCarrier.c:79 for type 20).
+    /// </summary>
+    [RetailFact]
+    public void ConftType28ChildrenProduceNoDeferredOccupancyEntry()
+    {
+        var (scene, unit) = SpawnCsacUnit("PA/CONFT.MIS", 7);
+        var children = unit.Children.OfType<MountedCarrierChildEntity>().ToList();
+        Assert.Equal(4, children.Count);
+        Assert.All(children, c => Assert.Equal(0x65, c.SlotIndex));       // first guard passes
+        Assert.All(children, c => Assert.Equal(0u, c.Flags & LiveEntity.SelfPositionedFlag)); // second passes
+        Assert.Equal(0, scene.ObjectRegistry.GetSlotDescriptor(0x65)!.Value.ColumnKind);     // third decides
+        Assert.DoesNotContain(scene.ObjectRegistry.DeferredSpawnRequests,
             r => r.Owner?.LiveEntity is MountedCarrierChildEntity);
     }
 }

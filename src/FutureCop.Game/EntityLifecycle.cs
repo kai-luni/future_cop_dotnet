@@ -678,6 +678,19 @@ public sealed class EntityWorld
     }
 
     /// <summary>
+    /// The id half of gSpawnQueuedEntity (<c>gSpawnQueuedEntity.c:57</c>, <c>entity-&gt;id =
+    /// ++gEntityIdCounter</c>) for an entity the port keeps outside <see cref="Units"/>: the player
+    /// units of D_8009FA58, whose list walks (cull, sweep, radial pass) the viewer runs itself. The
+    /// id comes from the same counter as every listed entity, so it is positive, unique and newer
+    /// than every entity spawned before it.
+    /// </summary>
+    public void AssignRuntimeId(LiveEntity entity)
+    {
+        ArgumentNullException.ThrowIfNull(entity);
+        entity.RuntimeId = ++IdCounter;
+    }
+
+    /// <summary>
     /// Spawns an outpost and its child part in retail order: the outpost takes its id first, its
     /// message 2 spawns the child (8002C584.c:297), which therefore takes the next id and is linked
     /// in before the outpost itself (8004D444.c: id, message 2, then append).

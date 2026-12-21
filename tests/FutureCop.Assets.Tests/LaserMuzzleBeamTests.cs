@@ -120,15 +120,16 @@ public sealed class LaserMuzzleBeamTests
     }
 
     /// <summary>
-    /// Unretired spawn kinds whose retail draw pass is still unported keep their stand-in
-    /// DrawWeaponEffectMarkers debug cross. CONFT weapon id 0x14 (slot 1 projectile, action 0x03)
-    /// spawns row-1 column 0x78 of kind 0x59 (gCreateKind59Actor, gPrependSpawnNodeByKind.c:43
-    /// bucket 1, drawn by gDrawGlowNodeList / func_80070158 in gRunViewScenePasses.c:93, which
-    /// is unported) with child column 0x79 of kind 0x5D: the child materializes its light node,
-    /// while the kind-0x59 root spawn keeps LightObject null and still renders its 3-line cross.
+    /// Kind-0x59 spawns now draw their real Gouraud disc / ray burst through <c>gDrawGlowNodeList</c>
+    /// (<c>func_80070158</c>, <c>gRunViewScenePasses.c:93</c>) and retire their stand-in
+    /// <c>DrawWeaponEffectMarkers</c> debug cross. CONFT weapon id 0x14 (slot 1 projectile, action
+    /// 0x03) spawns row-1 column 0x78 of kind 0x59 with child column 0x79 of kind 0x5D: the child
+    /// materializes its light node, while the kind-0x59 root builds <see cref="Kind59GlowActor"/>,
+    /// draws zero debug cross lines, and emits real semi-transparent <c>POLY_G3</c> triangles that
+    /// change rendered pixels.
     /// </summary>
     [ConftFact]
-    public void UnretiredKind59SecondaryStillDrawsItsDebugCross()
+    public void Kind59SecondaryDrawsGlowDiscAndRetiresItsDebugCross()
     {
         var (scene, weapons) = FiringScene();
         weapons.Equip(new byte[] { 0x00, 0x14, 0x20 });
@@ -139,7 +140,7 @@ public sealed class LaserMuzzleBeamTests
 
         byte[] mission = File.ReadAllBytes(Mission());
         var rootRec = EnemySpawnTable.ResolveRecord(mission, 1, 0x78)!;
-        Assert.Equal(0x59, rootRec.Kind);
+        Assert.Equal(Kind59GlowActor.SpawnKind, rootRec.Kind);
         Assert.Equal(0x79, rootRec.ChildColumn);
         var childRec = EnemySpawnTable.ResolveRecord(mission, 1, 0x79)!;
         Assert.Equal(LightObjectEffect.SpawnKind, childRec.Kind);
@@ -147,13 +148,62 @@ public sealed class LaserMuzzleBeamTests
         weapons.Slots.Timers[1] = 0;
         scene.AdvanceSoloFrame(5, 1, 0x00400000, AnalogPad.Digital); // Cross fires slot 1
         var spawn = Assert.Single(weapons.EffectSpawns, e => e.Column == 0x78);
-        Assert.Equal(0x59, spawn.Kind);
+        Assert.Equal(Kind59GlowActor.SpawnKind, spawn.Kind);
         Assert.Null(spawn.LightObject);
         Assert.Null(spawn.RibbonEmitter);
         Assert.Null(spawn.PeriodicEmitter);
-        // Child column 0x79 (kind 0x5D) still materializes its light node without retiring the
-        // kind-0x59 root cross.
+        Assert.NotNull(spawn.GlowActor);
+        Assert.Contains(spawn.GlowActor!, scene.GlowActors);
+        // Child column 0x79 (kind 0x5D) still materializes its light node.
         Assert.NotEmpty(weapons.LightObjectNodes);
+
+        int bestLines = 0, bestGlowTris = 0, bestDiff = 0;
+        for (int yaw = 0; yaw < 360; yaw += 30)
+        {
+            var cam = new LevelCamera(yaw, 20.0, 0x600);
+            scene.Render(cam);
+            bestLines = Math.Max(bestLines, scene.WeaponEffectLines);
+            bestGlowTris = Math.Max(bestGlowTris, scene.GlowNodeTriangles);
+            byte[] withGlow = (byte[])scene.Rgb.Clone();
+
+            // Temporarily suspend the glow node (Flags0F bit 3, gDrawGlowNodeList.c:105) to
+            // prove the real Gouraud disc draw alone changes rendered pixels.
+            spawn.GlowActor!.Flags0F |= 8;
+            scene.Render(cam);
+            bestDiff = Math.Max(bestDiff, ChangedPixels(withGlow, scene.Rgb));
+            spawn.GlowActor!.Flags0F &= unchecked((byte)~8);
+        }
+        Assert.Equal(0, bestLines);
+        Assert.True(bestGlowTris >= 4, $"expected Gouraud disc triangles, got {bestGlowTris}");
+        Assert.True(bestDiff > 0, "kind-0x59 Gouraud disc changed no rendered pixels");
+    }
+
+    /// <summary>
+    /// Unretired spawn kinds whose retail draw path is still unported keep their stand-in
+    /// <c>DrawWeaponEffectMarkers</c> debug cross: CONFT weapon id 0x13 fires row-1 column 0x6E,
+    /// an untextured flag-4 kind-0x57 emitter whose <c>WeaponRibbonEmitter</c> is intentionally
+    /// skipped (<c>LevelWeapons.cs</c>), so its 3-line debug cross stays visible.
+    /// </summary>
+    [ConftFact]
+    public void UnretiredFlag4Kind57SecondaryStillDrawsItsDebugCross()
+    {
+        var (scene, weapons) = FiringScene();
+        weapons.Equip(new byte[] { 0x00, 0x13, 0x20 });
+        var w13 = weapons.RecordOf(1)!;
+        Assert.Equal(0x13, w13.Id);
+        Assert.Equal(0x6E, w13.HalfA.SecondaryColumn);
+
+        byte[] mission = File.ReadAllBytes(Mission());
+        var rec = EnemySpawnTable.ResolveRecord(mission, 1, 0x6E)!;
+        Assert.Equal(SpawnTableEntry.KindEmitter, rec.Kind);
+        Assert.NotEqual(0, EmitterEffectParams.FromRecord(rec)!.Flags & 4);
+
+        weapons.Slots.Timers[1] = 0;
+        scene.AdvanceSoloFrame(5, 1, 0x00400000, AnalogPad.Digital);
+        var spawn = Assert.Single(weapons.EffectSpawns, e => e.Column == 0x6E);
+        Assert.Equal(SpawnTableEntry.KindEmitter, spawn.Kind);
+        Assert.Null(spawn.RibbonEmitter);
+        Assert.Null(spawn.GlowActor);
 
         int bestLines = 0, bestDiff = 0;
         var savedSpawns = weapons.EffectSpawns.ToArray();
@@ -170,7 +220,34 @@ public sealed class LaserMuzzleBeamTests
             weapons.EffectSpawns.AddRange(savedSpawns);
         }
         Assert.Equal(3, bestLines);
-        Assert.True(bestDiff > 0, "unretired kind-0x59 cross changed no rendered pixels");
+        Assert.True(bestDiff > 0, "unretired flag-4 kind-0x57 cross changed no rendered pixels");
+    }
+
+    /// <summary>
+    /// CONFT weapons 0x14 and 0x24 produce kind-0x59 columns 0x78 and 0xB4 through the player
+    /// fire tail. Message-0 colour state follows gInitGlowColorChannelSlopes.c:28-48: 0x78's
+    /// duration is below 16, while 0xB4's 614 yields -740 and -1701 with signed division.
+    /// </summary>
+    [ConftTheory]
+    [InlineData(0x14, 0x78, 255, 111, 0, 0, 0, 0)]
+    [InlineData(0x24, 0xB4, 111, 255, 0, -740, -1701, 0)]
+    public void Kind59SecondaryInitializesGlowChannels(byte weapon, byte column,
+        byte red, byte green, byte blue, short redSlope, short greenSlope, short blueSlope)
+    {
+        var (scene, weapons) = FiringScene();
+        weapons.Equip(new byte[] { 0x00, weapon, 0x20 });
+        weapons.Slots.Timers[1] = 0;
+        scene.AdvanceSoloFrame(5, 1, 0x00400000, AnalogPad.Digital);
+        var spawn = Assert.Single(weapons.EffectSpawns, e => e.Column == column);
+        var record = EnemySpawnTable.ResolveRecord(File.ReadAllBytes(Mission()), 1, column)!;
+        Assert.Equal(0x59, record.Kind);
+        var property = typeof(WeaponEffectSpawn).GetProperty("GlowActor", BindingFlags.NonPublic | BindingFlags.Instance);
+        var actor = Assert.IsType<Kind59GlowActor>(property?.GetValue(spawn));
+        Assert.Equal(new[] { red, green, blue, (byte)0, (byte)0, (byte)0 }, actor.ColourValues);
+        Assert.Equal(new[] { redSlope, greenSlope, blueSlope, (short)0, (short)0, (short)0 }, actor.ColourSlopes);
+        Assert.Equal(weapon == 0x14
+            ? new byte[] { red, green, blue, 0, 0, 0, 0, 0, 0, 0, 0, 0 }
+            : new byte[] { 0, 0, 0, red, green, blue, 0, 0, 0, 0, 0, 0 }, actor.ColourRanges);
     }
 
     private static int ChangedPixels(byte[] a, byte[] b)

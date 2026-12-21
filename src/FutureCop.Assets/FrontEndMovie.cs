@@ -50,9 +50,10 @@ public static class FrontEndMovie
     /// gDrawImageResource -> gPlayVideoFile does for the boot sequence.
     /// </summary>
     /// <param name="videoSurface">
-    /// Host framebuffer pages for the 0x24 conversion path. Without them the port presents every decoded
-    /// frame through <paramref name="sink"/> at the layout origin, which covers the same rectangle the
-    /// conversion masks out (mode 0x26: x 0x20..0x120, y 0x31..0xC1), so only the page bit is dropped.
+    /// Host framebuffer pages for the 0x24 conversion path (gPlayVideoFile.c:156-227,245-309). When
+    /// omitted for a conversion mode such as layout 1 (mode 0x26), the port uses <paramref name="sink"/>
+    /// if it implements <see cref="IMovieVideoSurface"/> or a <see cref="MovieVideoPageSurface"/> so
+    /// the retail page-conversion bit (0x04) is kept instead of cleared.
     /// </param>
     public static FrontEndMoviePlay Play(string filesDirectory, string name, int layout, IMovieFrameSink sink,
         IMovieClock clock, Func<int, uint>? pollPad = null, IMovieVideoSurface? videoSurface = null)
@@ -69,9 +70,30 @@ public static class FrontEndMovie
         if (path != null)
         {
             WveMoviePlayer player = WveMoviePlayer.Open(path);
-            int displayMode = videoSurface != null ? draw.Mode : draw.Mode & ~PageConversionBit;
-            result = player.Play(clock, sink.Present, WveMoviePlayer.WideLayerStrideWord, pollPad, displayMode,
-                videoSurface);
+            // gPlayMovieClip.c:52-60 -> gOpenVideoLayer.c:126-134: keep the retail display mode
+            // verbatim (mode 0x26 keeps PageConversionBit so gPlayVideoFile.c:156-227,245-309 runs
+            // the host page-conversion path; wide mode 4 leaves the surface untouched).
+            int displayMode = draw.Mode;
+            bool convert = (displayMode & (0x20 | PageConversionBit)) == (0x20 | PageConversionBit);
+            IMovieVideoSurface? surface = videoSurface ?? sink as IMovieVideoSurface
+                ?? (convert ? new MovieVideoPageSurface() : null);
+            MovieVideoPageSurface? pageSurface = convert ? surface as MovieVideoPageSurface : null;
+            Action<MdecFrame> present = pageSurface != null
+                ? frame =>
+                {
+                    pageSurface.PresentMovieFrame(frame, draw.X, draw.Y);
+                    sink.Present(frame);
+                }
+                : sink.Present;
+            try
+            {
+                result = player.Play(clock, present, WveMoviePlayer.WideLayerStrideWord, pollPad, displayMode,
+                    surface);
+            }
+            finally
+            {
+                pageSurface?.EndConversion();
+            }
         }
 
         sink.End(draw);
@@ -88,6 +110,7 @@ public static class FrontEndMovie
 public sealed class FrontEndMoviePlayer
 {
     private readonly List<FrontEndMoviePlay> _plays = new();
+    private IMovieVideoSurface? _videoSurface;
 
     /// <param name="filesDirectory">Extracted disc root (BootMovieSequence.DiscFilesDirectory).</param>
     /// <param name="sink">Frame receiver, usually the host window.</param>
@@ -104,8 +127,17 @@ public sealed class FrontEndMoviePlayer
     public IMovieFrameSink Sink { get; }
     public IMovieClock Clock { get; }
 
-    /// <summary>Optional host framebuffer pages for the 0x24 conversion path of gPlayVideoFile.</summary>
-    public IMovieVideoSurface? VideoSurface { get; init; }
+    /// <summary>
+    /// Host framebuffer pages for the 0x24 conversion path of gPlayVideoFile. Defaults to
+    /// <see cref="Sink"/> when it implements <see cref="IMovieVideoSurface"/> or a real
+    /// <see cref="MovieVideoPageSurface"/> so narrow mode-0x26 clips always keep the retail
+    /// page-conversion bit.
+    /// </summary>
+    public IMovieVideoSurface VideoSurface
+    {
+        get => _videoSurface ??= Sink as IMovieVideoSurface ?? new MovieVideoPageSurface();
+        init => _videoSurface = value;
+    }
 
     /// <summary>Pad poll of the demux (gMovieStreamDemux.c:102-113); null means no pad is pressed.</summary>
     public Func<int, uint>? PollPad { get; init; }

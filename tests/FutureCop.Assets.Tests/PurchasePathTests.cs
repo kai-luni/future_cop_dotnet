@@ -490,8 +490,31 @@ public sealed class PurchasePathTests
         var (scene, pad) = SceneWithOnlyThisPadMarked(152);
         int ground = LevelGround.Height(scene.Map, pad.WorldX, 0x100000, pad.WorldZ, out _);
         Assert.True(ground > 0);
-        Assert.True(PurchasePadSystem.IsInsidePad(pad, pad.WorldX, ground + pad.ExtentY - 1, pad.WorldZ, 0));
-        Assert.False(PurchasePadSystem.IsInsidePad(pad, pad.WorldX, ground + pad.ExtentY, pad.WorldZ, 0));
+        Assert.Equal(ground, pad.WorldY); // the load snapped the trigger to the platform surface
+        // The retail bind state for the pair test: gInitEntityBase.c:143 -> func_80013BD8 copies
+        // gIdentityMatrix into obj+0x2C (gBindModelInstanceWithMatrix.c:55-64; MechSpawn.cs:47-48),
+        // so the walker's obj+0x5C is the basis transform of its frame record
+        // (gUpdatePlayerEntity.c:281-286) and the narrow phase sees a real basis.
+        var walker = scene.Walker!;
+        walker.Basis[0] = walker.Basis[4] = walker.Basis[8] = 0x10000;
+        scene.AdvanceSoloFrame(RetailClock.TicksPerFrame, 0, 0, AnalogPad.Digital); // publish D_8009FA58
+        var player = Assert.Single(scene.PlayerTargets);
+
+        // The production type-14 gate (LevelScene.Type14PadPairGate, the predicate
+        // AdvancePurchasePads runs) measures the walker's obj+0x5C against the pad's platform-height
+        // coord. On the platform it accepts; one GTE word (16 units) below the top it still accepts;
+        // from ground + ExtentY - 15 up it rejects. The height sum (614 + 189) << 4 = 12848 is
+        // strict (800620D8.c:94) and obj+0x5C quantizes to 16-unit words through the GTE transform
+        // (func_80010750/func_80010234), so the body-term top lands between ground + ExtentY - 16
+        // and ground + ExtentY rather than at the old per-axis box's exact ground + ExtentY - 1.
+        (walker.X, walker.Y, walker.Z) = (pad.WorldX, ground, pad.WorldZ);
+        Assert.True(scene.Type14PadPairGate(pad, player));
+        (walker.X, walker.Y, walker.Z) = (pad.WorldX, ground + pad.ExtentY - 16, pad.WorldZ);
+        Assert.True(scene.Type14PadPairGate(pad, player));
+        (walker.X, walker.Y, walker.Z) = (pad.WorldX, ground + pad.ExtentY - 15, pad.WorldZ);
+        Assert.False(scene.Type14PadPairGate(pad, player));
+        (walker.X, walker.Y, walker.Z) = (pad.WorldX, ground + pad.ExtentY, pad.WorldZ);
+        Assert.False(scene.Type14PadPairGate(pad, player));
     }
 
     [ConftFact]

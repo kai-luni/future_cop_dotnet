@@ -277,10 +277,30 @@ public class MovieAudioTests
         Thread.Sleep(30);
         Assert.Equal(0u, clock.Read());
 
-        // 1472 stereo frames at 22050 Hz = 841 ADPCM bytes -> ScaleMovieAudioClock(841, 0, 0x800) = 1024 = FrameDeadline(1, 0x800).
+        // gServiceMovieAudioIrq.c:102-106: retail writes the clock word only from the SPU IRQ
+        // service on a nonzero consumed-bytes entry; an underrun uploads the fallback silence
+        // buffer (:91-97) with no clock entry, so mixing an empty ring must not advance the clock.
+        // (The old per-frame advance on an empty ring free-ran the clock ahead of the demux's
+        // frame deadlines; that pin - 1472 empty frames reading 1024 - moved to 0 with the fix.)
         mixer.MixInto(new short[1472 * 2]);
-        Assert.Equal(1024u, clock.Read());
-        Assert.Equal(WveMoviePlayer.FrameDeadline(1, WveMoviePlayer.WideLayerStrideWord), clock.Read());
+        Assert.Equal(0u, clock.Read());
+        Assert.Equal(0L, mixer.MovieStatus.MixedOutputFrames);
+
+        // With real audio pushed, the clock tracks exactly the samples actually mixed: 53 ADPCM
+        // blocks = 848 bytes = 1484 samples at one source sample per output frame (pitch 0x800 at
+        // 22050 Hz), so a 1484-frame mix consumes all of them and nothing more.
+        byte[] payload = new byte[53 * 16];
+        for (int p = 0; p < payload.Length; p += 16) { payload[p] = 0x14; payload[p + 2] = 0x71; }
+        clock.PushAudio(Chunk("Ad10", 12, payload));
+        mixer.MixInto(new short[1484 * 2]);
+        uint expected = SoundMixer.ScaleMovieAudioClock(848, 0, SoundMixer.MovieMode4Pitch);
+        Assert.Equal(expected, clock.Read());
+        Assert.Equal(1484L, mixer.MovieStatus.MixedOutputFrames);
+
+        // Mixing past the end of the pushed audio (empty ring again) advances nothing further.
+        mixer.MixInto(new short[1484 * 2]);
+        Assert.Equal(expected, clock.Read());
+        Assert.Equal(1484L, mixer.MovieStatus.MixedOutputFrames);
 
         // Retail gScaleMovieAudioClock (func_800867B0, gScaleMovieAudioClock.c:47-75) branches.
         Assert.Equal((uint)((0x300UL * 0x14D0UL) / 0x1117UL), SoundMixer.ScaleMovieAudioClock(0x300, 0, 0x800));

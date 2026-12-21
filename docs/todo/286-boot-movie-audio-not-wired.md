@@ -55,7 +55,7 @@ frame deadline off `IMovieClock.Read()` (`src/FutureCop.Assets/WveMoviePlayer.cs
 audio clock there is no retail pacing source; substituting a host stopwatch would reintroduce exactly the
 deviation Kai removed, and no other mechanic is invented. The rest of the launcher keeps working,
 including `FrontEndMoviePlayer` with its own `StopwatchMovieClock`
-(`tools/FcMainMenu/Program.cs:47`) — that line is the separate front-end clip path (todo 270 item 3) and
+(`tools/FcMainMenu/Program.cs:47`) — that line is the separate front-end clip path (item 3 of the Crime War cooperative entry) and
 is untouched. The skip path (todo 288) is unchanged and still green (`BootIntroMovieTests`). The
 launcher-side skip decision lives in `Program.cs` top-level code, which the headless test project does
 not compile, so the focused test pins the sequence-side contract it relies on: `BootMovieSequence.Run`

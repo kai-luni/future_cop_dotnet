@@ -1,3 +1,5 @@
+Status: OPEN — delivered in package 1224 (pkg/1224; task/1224-127b); the Open items below stay open.
+
 ## Problem
 
 Weapon slot 2 (registry id `0x10`) fires and draws a projectile, but never lands a
@@ -325,12 +327,27 @@ Captain by its later stored-`F84` paragraph and the C rescale cited above.
   `dotnet test tests/FutureCop.Assets.Tests/FutureCop.Assets.Tests.csproj -m:1` and
   `dotnet test tests/FutureCop.Gpu.Tests/FutureCop.Gpu.Tests.csproj -m:1` with retail required
   on its exact combined head; the visible result belongs to Kai's playtest.
+- Residuals found while porting the 2P lock (base `194dfe7`, see the last Status), not part of
+  this todo's three residuals and not changed:
+  - `LevelScene.ConfigureWeapons` still sets `weapons.OwnerTeam = _playerTeam` for P2's block too;
+    the kind-15 proximity test it feeds (`gStepProjectileMotion.c:170-176,182`) reads the owner's
+    own +0x18, so P2's kind-15 shots carry player 1's team. Same pattern as the lock-team fix.
+  - Not verified whether a player projectile contact reaches the other `PlayerUnit`: the contact
+    pass offers `world.Active` (runtime id > 0) plus `ExtraHitTargets`, and the player units are
+    in neither list. The new drop-arm row asserts the pursuit state and heading only.
+  - `LevelWeapons.TargetMotion` answers zeros for a `PlayerUnit` lock, so an action-2 shot locked on
+    the other player aims down the plain lock line; the player's `+0x78`/`+0x84` words are not
+    modelled for that read.
+  - The player's runtime id comes from the shared counter (`gSpawnQueuedEntity.c:57`) but is taken
+    after the port's load-time spawns, whose order already differs from the retail archive walk,
+    so its absolute value is not the retail one (only positivity, uniqueness and "older than any
+    frame spawn" are).
 - Historical investigation below is retained; old file lines and hashes refer to their stated
-  bases unless re-pinned in Status. In particular, the second omitted pursuit arm is unreachable
-  for the port's offered locks, not a blanket claim that a retail 2P opposing-player lock cannot
-  reach it.
-- The two unported pursuit arms of `gGuidedProjectileUpdate.c` are unreachable for the shipped
-  direct-shot family, so they stay unported (negative verdict; no production-path test can reach them):
+  bases unless re-pinned in Status.
+- Pursuit arms of `gGuidedProjectileUpdate.c`. The "target complete" drop (`:482-486`) is now
+  ported for type-1 targets (last Status); its type-`0x12` half stays without a port block (negative
+  verdict below). The target-velocity lead stays unported (negative verdict; no production-path test
+  can reach it):
   - Target-velocity lead (`:474-475`, `if (p1->unk08 > self->unk08) gVectorAddScaled(...)`): the
     extrapolation fires only when the bound lock's serial is NEWER than the shot's. Actions
     `2/3/0x12/0x13/0x15` all route through `gSpawnDirectShot` (`gWeaponFireDispatch.c:183-232`), which
@@ -341,13 +358,16 @@ Captain by its later stored-`F84` paragraph and the C rescale cited above.
     The lock is acquired before firing, so its serial (`++gEntityIdCounter`) is older than the shot's,
     and the serial-match guard `:471` drops `p1` to `0` on a freed/respawned lock rather than re-binding
     a newer one. Hence `p1->unk08 > self->unk08` is always false for shipped data.
-  - "Target complete" drop (`:482-486`, `+0x324` halfword of a type `1` / `0x12` target): the type guard
-    needs a player (`unk16 == 1`) or walker-proxy (`0x12`) lock. The port's production lock
-    (`LevelScene.LockCandidates`) offers only `SpawnedCsacUnit`, `CaptureObjective`, `ObjectiveChildPart`
-    and the Sky Captain target — never a player — so the guard is never satisfied. Retail's
-    `gFindNearestOpposingEntity.c:65-90` has no type filter, so a 2P opposing-player lock could reach it
-    in retail; the solo port does not model that lock. `Shot.Tick` (`src/FutureCop.View/Shot.cs:149-187`)
-    ports `:470-513` minus these two arms.
+  - "Target complete" drop, type-`0x12` half (`:484-485`, the `+0x324` word one indirection deeper
+    through the target's `+0xB4` owner): the `0x12` entity is the player's companion
+    (`gSpawnCompanionEntity.c:97-98` copies the player's team and flags, `gInitCompanionEntity.c:99`
+    then ORs `0xA20210`, which carries `0x20000`), and `gFindNearestOpposingEntity.c:79` rejects
+    every candidate with `unk24 & 0x20005`, so a player lock (`gAcquirePlayerLockOnTarget.c:60`) never
+    binds a companion and no player direct shot carries one as `unkC4`. The port has no companion
+    entity, and `Shot.TargetComplete` reads only the type-1 arm. Enemy-fire pursuit paths that might
+    bind a companion through other target searches were not examined here. (History: before base
+    `194dfe7` the port offered no player lock at all, so the type-1 half was unreachable too; that is
+    superseded by the last Status.)
 - The lock is proven non-null in the menu level by `LockedRocketHitReducesTurretHealth`
   (`LockedEntity` is the spawned turret of record 21). `CycleTarget` is now covered through the
   production input path: `RocketSlotHitTests.FireButtonCycleMovesTheLockAndTheShotFollows` drives the
@@ -394,3 +414,85 @@ Captain by its later stored-`F84` paragraph and the C rescale cited above.
   base/restored `c18dbe6a7f080b4e2cc7fe4856fd7b8cf686633e14ff5952bccbd72a28f540dd`, mutated
   `47642b2d6e1d09827906cbf121a9341c8004ce9447c6c00efa3e9849ce80d2f9`, restored == base. GREEN after
   restore: `RocketSlotHitTests` 10/0/0 and full Assets 4948/0/0, exit 0.
+
+## Status (2026-12-21, base 194dfe7, task/1224-127b)
+
+The three residuals of the previous rounds landed in one commit on `task/1224-127b` (base
+`194dfe7`). This is filtered code evidence, not a playtest and not a full-suite result.
+
+- P2 lock team (residual 1). `gAcquirePlayerLockOnTarget.c:60` calls
+  `gFindNearestOpposingEntity(object, ...)` with the acting player as source and `:67-69` skips a
+  candidate whose `+0x18` equals the source's. `LevelScene.AcquireLock` (`LevelScene.cs:1539`) now
+  takes the acting player's own unit and team (`:1523` P1, `:1529` P2) instead of `_playerTeam` for
+  both, and skips the source entity (`:76-78`).
+- Opposing player as lock candidate (residual 2). `gFindNearestOpposingEntity.c:65-90` has no type
+  filter and the player entities are members of `D_800A8F90` (flag 8, `gInitPlayerUnit.c:207`).
+  `PlayerUnit.Team` (`PlayerUnit.cs:119`) is the `+0x18` byte `gInitEntityBase.c:118` copies from the
+  record, and the unit's `+0x08` now comes from the shared counter (`gSpawnQueuedEntity.c:57`) through
+  the new `EntityWorld.AssignRuntimeId` (`EntityLifecycle.cs:687`). `LevelScene.RegisterPlayerEntity`
+  (`LevelScene.cs:1296`) sets both once the entity world exists: at unit creation (`:3290`, `:3342`)
+  and at the end of `EnableObjectives` (`:1283-1284`), because `_playerTeam` and `_entities` are only
+  built there and `EnableMechMovement` runs first on the menu path. A first draft that read
+  `_playerTeam` at unit creation captured team 0 and moved 42 raster digests (frame 120 only); that
+  draft was discarded and with the registration helper no digest moves. `LockCandidates` yields
+  the other `D_8009FA58` entry (`LevelScene.cs:1562`). `EntityAimPoint` answers a player lock with the
+  player's `+0x5C` instance centre (`PlayerPairCoord`, `gUpdatePlayerEntity.c:281-286`; `:1583`). The
+  type-`0x12` companion never qualifies: `gInitCompanionEntity.c:99` ORs `0xA20210` (bit `0x20000`),
+  which `gFindNearestOpposingEntity.c:79` rejects.
+- "Target complete" drop (residual 3). `Shot.Tick` now runs `gGuidedProjectileUpdate.c:481-487`: within
+  `s4 <= 0x7FFF` (measured before the state-3 lift) of a type-1 spawn target whose `+0x324` is positive
+  the state drops to 0 (`Shot.cs:180`). The rest of that tick still steers with the new state, as the C
+  does. The target block is carried through `LevelWeapons` as `Shot.PursuitEntity`
+  (`LevelWeapons.cs:599`, `gProjectileInit.c:212`). `Shot.TargetComplete` (`Shot.cs:119`) reads
+  `PlayerUnit.DamageTimer324`, the word `gApplyPlayerResupply.c:179` sets to `0x34BC` and
+  `gUpdatePlayerEntity.c:294-296` counts down. The `0x12` half has no port block (Open).
+- Stale expectation reconciled from the C. `SecondPlayerWeaponTests.SecondPlayerAimsThroughItsOwnLockBlock`
+  had P2 lock the Sky Captain. CONFT type-`0x25` records 287/295/296/297 and actor 16 (P2) all carry
+  team 2 (actor 12, P1, team 1; read from the disc), so `gFindNearestOpposingEntity.c:67-69` rejects
+  that lock. The old pass came from the search using P1's team for P2. The row now has P2 lock the
+  opposing P1 entity (same claim: P2 aims through its own block and P1's block stays empty). The
+  moved expectation is pinned by the new `SecondPlayerDoesNotLockItsOwnTeamsSkyCaptain`: P2 parked on
+  the Captain's lane gets no lock, and P1 parked on the same spot locks the Captain. No assertion was
+  weakened.
+- New production-path rows, all through `LevelScene.AdvanceSplitFrame`:
+  `RocketSlotHitTests.OpposingPlayersAcquireEachOtherThroughSplitFrame` checks counter ids, teams 1/2,
+  the mutual automatic locks and the `+0x5C` aim points. `RocketSlotHitTests.CloakedOpposingPlayerDropsTheRocketPursuit`
+  has 4 rows: action `3`/`0x12` (default slot-2 id `0x10`) × cloaked/uncloaked. In the cloaked rows P2
+  walks onto the shipped CONFT `0x03040000` pickup, which pays `+0x324 = 0x34BC` through the frame's
+  pickup scan. P1 auto-locks P2 at `0x14000` and fires. On the frame after the shot first ends within
+  `0x7FFF`, the cloaked shot is in state 0 and flies straight past a `0x2000` sidestep, while the
+  uncloaked shot stays in state 1 and turns.
+- Digests: no digest moved (`LevelSceneRasterGoldenTests` 49/0/0 inside the filter below).
+- Build: `dotnet build tests/FutureCop.Assets.Tests/FutureCop.Assets.Tests.csproj -m:1 --no-incremental`
+  exit 0, 0 errors, 26 warnings (base build 28; the reworked `SecondPlayerWeaponTests` row no longer
+  dereferences the nullable `LockedTarget` hook without `!`). Filtered retail run (`RocketSlotHitTests`,
+  `SecondPlayerWeaponTests`, `PlayerLockOnLeafVectorTests`, `PlayerLockAndWeaponActionTests`,
+  `LevelSceneRasterGoldenTests`, `SplitScreenViewTests`, `HeavyUnitPurchaseP2Tests`, `MenuFlowTests`,
+  `BeamSweepEffectTests`): 0 failed / 201 passed / 0 skipped, exit 0 (base `194dfe7`: 0/195/0; +6 new
+  rows). A wider filtered sweep (Lock/Turret/Captain/Resupply/Purchase/Rival/Hud/Radar/Pickup/Shot/
+  Projectile/Enemy/Csac/LinkedProp/ClassFive/Respawn/Split) gave 2 failed / 1167 passed / 0 skipped.
+  Both failures, `EnemyWeaponRayMuzzleTests.CaptainType12_UsesMuzzleVerdictForTargetMessage` and
+  `HudLiveFeedTests.CameraWordsOfCommand061RestartTheAddressedPlayersBlockedViewCount`, fail the same
+  way on the unchanged base `194dfe7` (same messages), so they were already failing there.
+- Mutation witnesses (filter `RocketSlotHitTests|SecondPlayerWeaponTests`, 27 rows; each mutant built
+  `--no-incremental`, restored byte-identically, rebuilt and re-run 0/27/0 exit 0):
+  - M1, P2 search team reverted to `_playerTeam` (`LevelScene.cs:1529`): 3 failed / 24 passed /
+    0 skipped, exit 1 (`SecondPlayerDoesNotLockItsOwnTeamsSkyCaptain`, `SecondPlayerAimsThroughItsOwnLockBlock`,
+    `OpposingPlayersAcquireEachOtherThroughSplitFrame`). `LevelScene.cs` sha256 before = after
+    `97e55148803bf1d794730064d912a9bc698cd245d758f9456d7b2c6bbe9efab2`, mutant
+    `1fb8e5a5ad09feef1de23a11b545ac59fd7d9df35db33be360cd7f719a53db1e`.
+  - M2, no player candidates (`:1562` iterates an empty array): 6 failed / 21 passed / 0 skipped,
+    exit 1 (the 4 drop rows, `SecondPlayerAimsThroughItsOwnLockBlock`, `OpposingPlayers...`). sha256
+    before = after `97e55148…efab2`, mutant `95d3cec3f721db8b34d09aac9712d5a41386bc788cdc04669cbe3c51f15609ff`.
+  - M3, drop arm removed (`Shot.cs:180`): 2 failed / 25 passed / 0 skipped, exit 1 (the two cloaked
+    rows: expected state 0, actual 1). `Shot.cs` sha256 before = after
+    `f744ce5f942ca85897e881d818dd138ec64d697865d2eac4ed46bdc9a2e901fd`, mutant
+    `9c5fc7de3b1e3ef82e635192ed53af0b8c38161d6f048d6560839230ff2255d7`.
+  - M4, no counter id for the player (`RegisterPlayerEntity`, `LevelScene.cs:1300`): 6 failed /
+    21 passed / 0 skipped, exit 1 (same rows as M2). sha256 before = after `97e55148…efab2`, mutant
+    `b4e5a6229bc21919024bfdf28ce7e9220ed50e173ac8de89f764f235a2844808`.
+- Scope note: `src/FutureCop.Game/EntityLifecycle.cs` is outside the brief's file list. It got the
+  13-line `AssignRuntimeId` method because `EntityWorld.IdCounter` has a private setter and residual 2
+  asks for the counter id. No other file outside the list was touched; no other test file's pins moved.
+- Still open: Kai's `tools/FcMainMenu` playtest, the full retail suite on the exact delivery head,
+  and the residuals listed in Open.

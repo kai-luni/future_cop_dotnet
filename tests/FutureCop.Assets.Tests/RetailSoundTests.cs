@@ -86,4 +86,153 @@ public class RetailSoundTests
         Assert.Equal(1, sample.GroupId);
         Assert.Equal(0, sample.SampleIndex);
     }
+
+    [Fact]
+    public void UploadCvkSpuDataRoundsTo64BytesAndResetsTheCursorOnModeOne()
+    {
+        // gUploadCvkSpuDataAndWait (func_80023CA4, gUploadCvkSpuDataAndWait.c:37-59): the SPU base is
+        // required (:42), mode 1 resets the cursor (:43), the payload rounds up to 64 bytes (:44) and the
+        // cursor advances by the rounded count on success (:54).
+        var mixer = new SoundMixer();
+        const int chunkSize = 0x4618; // CW/M2C.MIS stream 39's single VAGB block at 0x342024
+        // The VAGB arm's accounting formula ((size + 0x27) >> 6) << 6 on the full chunk size
+        // (gParseStreamedModuleChunks.c:161) is the same number the upload returns for size - 0x18.
+        Assert.Equal(((chunkSize + 0x27) >> 6) << 6, mixer.UploadCvkSpuData(chunkSize - 0x18, 1));
+        Assert.Equal(0x4600, mixer.SpuUploadCursor);
+        Assert.Equal(0x40, mixer.UploadCvkSpuData(1, 2)); // one byte rounds up to 64
+        Assert.Equal(0x4640, mixer.SpuUploadCursor);
+        Assert.Equal(0x1240, mixer.UploadCvkSpuData(0x1234, 1)); // mode 1 resets the cursor first
+        Assert.Equal(0x1240, mixer.SpuUploadCursor);
+        mixer.SpuBasePresent = false;
+        Assert.Equal(0, mixer.UploadCvkSpuData(0x1000, 1)); // :42 requires gSpuBufferPtr
+        Assert.Equal(0x1240, mixer.SpuUploadCursor);        // a failed upload advances nothing
+    }
+
+    [Fact]
+    public void TrackedVoiceStartsOnAcquireAndEndsOnItsOwnDeadline()
+    {
+        var mixer = new SoundMixer();
+        int marks = 0;
+        mixer.TrackedVoiceStopped = () => marks++; // the gMarkPortraitVoiceStopped tail, :68
+        // gAcquireTrackedSoundVoice (func_80024064): gAllocPrioritySoundVoice(0x7F, 0xA, 0, 0xFF).
+        Assert.Equal(1, mixer.AcquireTrackedSoundVoice(39, 0x4600));
+        Assert.Equal(0x4600 / 21, mixer.TrackedVoiceDelay); // 853, gAcquireTrackedSoundVoice.c:78
+        Assert.False(mixer.TrackedVoicePlaying);
+        Assert.True(mixer.StartTrackedSoundVoice(100));     // func_80023F08
+        Assert.True(mixer.TrackedVoicePlaying);
+        Assert.Equal(100 + 853, mixer.TrackedVoiceDeadline); // :75 time = gFrameTickCounter + delay
+        Assert.True(mixer.HalfVolumeLimit);                   // func_80045050 set D_8009F738
+        Assert.Equal(0, marks);
+        mixer.UpdateTrackedSoundVoice(100 + 853); // deadline == tick is not yet past (:34 strict <)
+        Assert.True(mixer.TrackedVoicePlaying);
+        Assert.Equal(0, marks);
+        mixer.UpdateTrackedSoundVoice(100 + 854); // deadline < tick: the voice ends on its own
+        Assert.False(mixer.TrackedVoicePlaying);
+        Assert.Equal(1, marks);
+        Assert.False(mixer.HalfVolumeLimit); // func_80045370 cleared D_8009F738 (flag18 clear)
+        Assert.Equal(0, mixer.TrackedVoiceDeadline);
+        mixer.UpdateTrackedSoundVoice(100 + 900); // no deadline and no state: no-op
+        Assert.Equal(1, marks);
+    }
+
+    [Fact]
+    public void TrackedVoiceGuardsMatchTheOriginal()
+    {
+        var mixer = new SoundMixer();
+        int marks = 0;
+        mixer.TrackedVoiceStopped = () => marks++;
+
+        // No CVK enable: the acquire does nothing (gAcquireTrackedSoundVoice.c:61).
+        mixer.CvkSystemActive = false;
+        Assert.Equal(0, mixer.AcquireTrackedSoundVoice(39, 0x4600));
+        Assert.False(mixer.TrackedVoicePlaying);
+        mixer.CvkSystemActive = true;
+
+        // The delay cap: a quotient of 0xBB9 or more becomes 0x834 (gAcquireTrackedSoundVoice.c:79-80).
+        Assert.Equal(1, mixer.AcquireTrackedSoundVoice(39, 0xBB9 * 21));
+        Assert.Equal(0x834, mixer.TrackedVoiceDelay);
+
+        // No SPU base: the start stops and marks (gStartTrackedSoundVoice.c:52 -> func_80023E84).
+        mixer.SpuBasePresent = false;
+        Assert.False(mixer.StartTrackedSoundVoice(50));
+        Assert.False(mixer.TrackedVoicePlaying);
+        Assert.Equal(1, marks);
+        mixer.SpuBasePresent = true;
+
+        // Re-acquiring while playing stops the old voice first (:62-63) and marks it.
+        Assert.Equal(1, mixer.AcquireTrackedSoundVoice(39, 0x4600));
+        Assert.True(mixer.StartTrackedSoundVoice(100));
+        Assert.Equal(1, marks);
+        Assert.Equal(1, mixer.AcquireTrackedSoundVoice(39, 0x4600));
+        Assert.Equal(2, marks);
+        Assert.False(mixer.TrackedVoicePlaying);
+
+        // ReleaseTrackedVoiceHandle is the same stop without the mark tail: the request ring's
+        // guarded stop performs gMarkPortraitVoiceStopped itself (gStopPortraitStreamAndVoice.c:41-45).
+        Assert.True(mixer.StartTrackedSoundVoice(200));
+        mixer.ReleaseTrackedVoiceHandle();
+        Assert.Equal(2, marks);
+        Assert.False(mixer.TrackedVoicePlaying);
+
+        // gSoundHaltAllVoices calls func_80023E84 too (gStopTrackedSoundVoice.c callers).
+        Assert.Equal(1, mixer.AcquireTrackedSoundVoice(39, 0x4600));
+        Assert.True(mixer.StartTrackedSoundVoice(300));
+        mixer.StopAll();
+        Assert.Equal(3, marks);
+        Assert.False(mixer.TrackedVoicePlaying);
+    }
+
+    [Fact]
+    public void VagmStartGuardsPrimeAndInitializeMatchTheOriginal()
+    {
+        var mixer = new SoundMixer();
+        // gStartVagmAudioStream.c:58-59: every guard must pass for the start to arm.
+        Assert.False(mixer.StartVagmAudioStream(1, streamArmed: false, readStopped: true, loadBitSet: false));
+        Assert.False(mixer.StartVagmAudioStream(1, streamArmed: true, readStopped: false, loadBitSet: false));
+        Assert.False(mixer.StartVagmAudioStream(1, streamArmed: true, readStopped: true, loadBitSet: true));
+        Assert.Equal(0, mixer.VagmCallGate);
+        Assert.True(mixer.StartVagmAudioStream(1, streamArmed: true, readStopped: true, loadBitSet: false));
+        Assert.Equal(3, mixer.VagmCallGate); // from 0, with the prime count reset (:60-62)
+        Assert.Equal(0, mixer.VagmPrimeBlockCount);
+        Assert.True(mixer.StartVagmAudioStream(1, true, true, false));
+        Assert.Equal(4, mixer.VagmCallGate); // a set gate moves to 4 (:64)
+        mixer.SetVagmVolumeSetting(0);
+        Assert.False(mixer.StartVagmAudioStream(1, true, true, false)); // the volume guard (:50-59)
+        mixer.SetVagmVolumeSetting(0x40);
+
+        // The parser VAGM arm's sound side (gParseStreamedModuleChunks.c:134-157): with the gate at 4
+        // a queued block moves it to 1; priming needs the gate at 3 and two blocks before the
+        // initialize (func_800244A4) runs and returns the gate to 1.
+        var priming = new SoundMixer();
+        Assert.True(priming.StartVagmAudioStream(1, true, true, false));
+        Assert.Equal(3, priming.VagmCallGate);
+        Assert.True(priming.QueueVagmBlock());
+        Assert.Equal(1, priming.VagmPrimeBlockCount);
+        Assert.Equal(3, priming.VagmCallGate);
+        Assert.False(priming.VagmStreamStarted);
+        Assert.True(priming.QueueVagmBlock());
+        Assert.Equal(2, priming.VagmPrimeBlockCount);
+        Assert.Equal(1, priming.VagmCallGate);
+        Assert.True(priming.VagmStreamConfigured);
+        Assert.True(priming.VagmStreamStarted);
+        Assert.Equal(0x37B4, priming.VagmStreamRate);     // gInitializeVagmAudioStream.c:67
+        Assert.Equal(0x2FC0, priming.VagmStreamBlockBytes);
+        Assert.Equal(1, priming.VagmCommandState);        // :64
+        Assert.Equal(0x1C2, priming.VagmDeficitScale);     // :65
+        Assert.Equal((0x40, 0), priming.VagmChannelMix0);   // stereo mode on from gInitSoundState (:77-79)
+        Assert.Equal((0x40, 0x7F), priming.VagmChannelMix1);
+        // The four-slot ring refuses a block whose write slot is still occupied.
+        Assert.True(priming.QueueVagmBlock());
+        Assert.True(priming.QueueVagmBlock());
+        Assert.False(priming.QueueVagmBlock());
+        // Mono mode centers both channel pans (:81-82).
+        var mono = new SoundMixer();
+        mono.SetStereoSoundMode(0);
+        Assert.True(mono.InitializeVagmAudioStream() != 0);
+        Assert.Equal((0x40, 0x40), mono.VagmChannelMix0);
+        Assert.Equal((0x40, 0x40), mono.VagmChannelMix1);
+        // No CVK enable: the initialize returns 0 (gInitializeVagmAudioStream.c:56).
+        mono.CvkSystemActive = false;
+        Assert.Equal(0, mono.InitializeVagmAudioStream());
+    }
 }

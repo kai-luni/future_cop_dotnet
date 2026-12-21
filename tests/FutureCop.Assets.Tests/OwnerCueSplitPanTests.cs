@@ -121,11 +121,14 @@ public sealed class OwnerCueSplitPanTests
     // ------------------------------------------------ gSpawnObjectFromTable.c:449-471
 
     /// <summary>
-    /// Player 1 fires weapon 0x12, whose gAttachPartEffect action spawns bank-1 column 0x64 with
-    /// soundId11 0x10 (<c>gWeaponFireDispatch.c:271-274</c>). 0x64 and its child 0x68 are
-    /// player-relative types, so retail reaches gPlayNonpositionalSoundEffect with the nearer player
-    /// entity as the owner (<c>gSpawnObjectFromTable.c:451</c>) and the split mix pans both cues by
-    /// that entity's +0xC1 byte 0.
+    /// Player 1 fires weapon 0x12, whose gAttachPartEffect action spawns bank-1 column 0x64
+    /// (<c>gWeaponFireDispatch.c:271-274</c>). Under retail loading that cell is the kind-0x57 record
+    /// with soundId11 0 whose child 0x65 (kind 0x5C) carries soundId11 0x19 (the reassembly: the raw scan had
+    /// bled the standalone-Cact kind-0x59 chain into row 1; <c>gParseCsfxChunks.c:60-62,115</c> scopes
+    /// the Csfx row and standalone Cact installs at row 0, <c>gLoadActorChunk.c:121-144</c>). 0x65 is a
+    /// player-relative type, so retail reaches gPlayNonpositionalSoundEffect with the nearer player
+    /// entity as the owner (<c>gSpawnObjectFromTable.c:451</c>) and the split mix pans the cue by that
+    /// entity's +0xC1 byte 0.
     /// </summary>
     [ConftFact]
     public void PlayerOneSpawnCreationCuePansHardLeftOfTheSplitMix()
@@ -134,10 +137,10 @@ public sealed class OwnerCueSplitPanTests
         var weapons = Assert.IsType<LevelWeapons>(scene.Weapons);
         var factory = Assert.IsType<SpawnTableFactory>(weapons.SpawnFactory);
         var head = Assert.IsType<SpawnTableRecord>(factory.Resolve(1, 0x64));
-        Assert.Equal((0x59, 0x68, 0x10), (head.Kind, head.ChildColumn, SpawnCreationSound.SoundIdOf(head.Payload)));
-        Assert.Equal(0x10, SpawnCreationSound.SoundIdOf(factory.Resolve(1, 0x68)!.Payload));
+        Assert.Equal((0x57, 0x65, 0), (head.Kind, head.ChildColumn, SpawnCreationSound.SoundIdOf(head.Payload)));
+        Assert.Equal(0x19, SpawnCreationSound.SoundIdOf(factory.Resolve(1, 0x65)!.Payload));
         Assert.True(SpawnCreationSound.IsPlayerRelativeType(0x64)
-            && SpawnCreationSound.IsPlayerRelativeType(0x68));
+            && SpawnCreationSound.IsPlayerRelativeType(0x65));
         weapons.Equip(new byte[] { 0x12, 1, 0 });
         int before = mixer.RecentPlays.Count;
 
@@ -146,10 +149,10 @@ public sealed class OwnerCueSplitPanTests
 
         Assert.Equal(0x64, Assert.Single(weapons.EffectSpawns).Column);
         var chain = mixer.RecentPlays.Skip(before).Where(p =>
-            p.Kind == SoundMixer.SoundPlayKind.Effect && p.Id == 0x10).ToArray();
-        Assert.Equal(2, chain.Length);                // column 0x64 and its child 0x68
+            p.Kind == SoundMixer.SoundPlayKind.Effect && p.Id == 0x19).ToArray();
+        Assert.Equal(1, chain.Length);                // the child 0x65; the head's soundId11 is 0
         Assert.All(chain, play => Assert.True(play.Started, "the creation sound did not reach a mixer voice"));
-        // Both carry gPlayerEntities (D_8009FA58[0], +0xC1 == 0): hard left of the split mix.
+        // It carries gPlayerEntities (D_8009FA58[0], +0xC1 == 0): hard left of the split mix.
         Assert.All(chain, play => Assert.Equal(0, play.Pan));
         Assert.All(chain, play => Assert.Equal((0, 0), (play.SourceX, play.SourceZ)));
     }
@@ -203,9 +206,9 @@ public sealed class OwnerCueSplitPanTests
         Assert.True(dist2 <= SpawnCreationSound.PlayerRange, $"player 2 is out of range: dist2={dist2:X}");
 
         // :449-455: dist < dist2 fails, so neither player is asked - no cue for column 0x64 or its
-        // child 0x68 (a nearest-player reading would play 0x10 panned hard right here).
+        // child 0x65 (a nearest-player reading would play 0x19 panned hard right here).
         Assert.DoesNotContain(mixer.RecentPlays.Skip(before), p =>
-            p.Kind == SoundMixer.SoundPlayKind.Effect && p.Id == 0x10);
+            p.Kind == SoundMixer.SoundPlayKind.Effect && p.Id == 0x19);
     }
 
     // ------------------------------------------------ gPlayGaugeEdgeSound.c:46 (0x0E of a damage edge)
@@ -303,5 +306,46 @@ public sealed class OwnerCueSplitPanTests
         var mix = SpatialSound.ComputeAttenuation(walker.X, walker.Z, walker.X + 0x800, walker.Z,
             second.X, second.Z, mixer.MusicVolume);
         Assert.Equal(SpatialSound.ComputePan(mix, 0, 0, 2).Pan, positional.Pan);
+    }
+
+    // ------------------------------------------------ func_800471C4 loop starts (todo 258b)
+
+    /// <summary>
+    /// The shared hover-loop part of todo 258b: gTickHoverPhysics.c:234 starts the drive loop through
+    /// gSetEntityLoopingSound(anim, o), which passes the emitting entity to func_80046E88 (asm
+    /// 8004724C-80047258) - the same object argument the func_80047088 :87 start passes - so the
+    /// (0, 0) origin mix pans the loop by the owner's +0xC1 byte
+    /// (gComputeSpatialSoundAttenuation.c:69-87). Player 2 morphs to the hover form in a split frame
+    /// while player 1 stays a silent walker; P2's drive loop keys on the retained D_800A1810[1]
+    /// handle and mixes hard right (right-channel energy, exactly zero left).
+    /// </summary>
+    [ConftFact]
+    public void SecondPlayerHoverLoopPansHardRightOfTheSplitMix()
+    {
+        var scene = StartSplitScene(out var mixer);
+        var second = Assert.IsType<MechBody>(scene.SecondPlayer);
+        // P2's own form chord (func_800588D4 runs per entity); P1 keeps a clean pad.
+        StepSplit(scene, flags: 0, secondFlags: MechPlayer.FormChord);
+        for (int i = 0; i < 60 && second.Lock != 0; i++)
+            StepSplit(scene, flags: 0, secondFlags: 0);
+        Assert.Equal(0, second.Lock);
+        Assert.Equal(1, second.Form);
+        // The hover tick selects the idle drive track and starts it on P2's own stream slot.
+        var world = scene.WalkerWorld!;
+        for (int i = 0; i < 10 && !world.StreamPlaying[1]; i++)
+            StepSplit(scene, flags: 0, secondFlags: 0);
+        Assert.True(world.StreamPlaying[1]);
+        Assert.Equal(0x28, world.LoopingTracks[1]); // the idle drive track of gTickHoverPhysics
+
+        var pcm = new short[8192];
+        mixer.MixInto(pcm);
+        long left = 0, right = 0;
+        for (int i = 0; i < pcm.Length; i += 2)
+        {
+            left += Math.Abs((int)pcm[i]);
+            right += Math.Abs((int)pcm[i + 1]);
+        }
+        Assert.True(right > 0, "no audible right channel from P2's hover loop");
+        Assert.Equal(0, left); // hard-right pan: the left gain is exactly zero
     }
 }

@@ -1,3 +1,5 @@
+Status: OPEN — delivered in package 1224 (pkg/1224; task/1224-260b); the Open items below stay open.
+
 ## Problem
 
 Todo 246 put every modelled `func_80019668` consumer of a level on one primary stream, in retail frame
@@ -265,14 +267,23 @@ order, message-6 storage split).
   `git grep -c` finds **13** references in `src/FutureCop.View/LevelScene.cs`. Their draw order stays
   legacy; no test value depends on the ribbon-strip, arc or scene-node draws of that path, so no test
   was migrated. Retiring the pair is a follow-up of its own size.
-- Per-frame geometry rebuild (todo-84 model): the port still rebuilds a 0x0B beam's ribbon and arc
-  primitives every frame while retail transforms the strip and arc nodes it created at the shot. Only
-  the draws were re-attributed here; the 0x0C tracer no longer draws per frame either (todo 279:
-  `FireBeam` stores `BeamGeometry.Tracer(beam, Random())` and `UpdateBeamFrame` re-emits it -
-  `BeamRibbonTracerTests.A0x0CTracerDrawsItsFlagsOnceAtTheShotAndTheFramesAddNone` pins 1 draw and the
-  same tracer on all `Beam.LifeFrames` frames). The arcs of a locked beam also keep the shot's
-  geometry while retail attaches their nodes to the two objects, so a target that moves mid-beam moves
-  retail's arc and not the port's - a property of the same per-frame rebuild, not of the draws.
+- Per-frame geometry rebuild (todo-84 model), settled for 0x0B node order/persistence/endpoints at
+  `293bd3d` (`task/1224-260b`): `FireBeam` now stores each 0x0B beam's created `RibbonBeam` and
+  `ChainArcBeam` nodes once in `_beamRibbonNodes` in retail `D_8009F38C` head-first order
+  (`gCreateRibbonBeam.c:190-191`, `gSpawnChainBeamArcs.c:187-212`) and `UpdateBeamFrame` re-emits
+  those stored nodes unchanged via `BeamPrimitives.InsertRange(0, nodes)` (`gDrawBeamNodeList.c:47-57`,
+  `gRunViewScenePasses.c:86-87`), matching the 0x0C tracer model (`_beamTracers`). The earlier claim
+  that retail moves a chain arc's endpoints when a locked target moves mid-beam was refuted from the C:
+  both the main ribbon (`gBeamPartUpdate.c:394-401`) and chain arcs (`gSpawnChainBeamArcs.c:192-194,211-212`)
+  pass `flagsArg = 1` (`flags = 0x2001`, bits `0x02` and `0x08` clear, `gCreateRibbonBeam.c:125-133`),
+  so `gStepBeamNode.c:84-115` only checks `obj->id->id != obj->saved` on owner death without writing
+  `part->pos`, `:120-126` never sets `0x8000` (`gStepBeamEntryTimers.c:118` never re-calls
+  `gBuildRibbonBeamStrip`), `:129-136` steps only interior vertices `j = 1..count-1`, and
+  `gDrawBeamNode.c:158-231` projects the creation-time world vertices directly (reading `node->a`/
+  `node->b` only for half-width `+0x1C`). What remains of the todo-84 beam visual model is temporal
+  RGB fade/auto-retire lifetime (`gStepBeamNode.c:117-119,139-142`, `gStepBeamEntryTimers.c:69-115` vs
+  fixed `Beam.LifeFrames = 4`) and interior-vertex velocity drift (`gBuildRibbonBeamStrip.c:377-384`,
+  `gStepBeamNode.c:129-136` for `arg10 != 0`).
 - Lock-damage/arc ordering, re-checked at this head and deliberately not changed: in the C the locked
   beam's radial contact damage (`gBeamPartUpdate.c:358`) and its direct callback (`:385`) run before
   the strip (`:389-402`) and the arcs (`:403-405`) of the same call, while the port delivers the lock
@@ -296,3 +307,67 @@ order, message-6 storage split).
   port towards the retail phase, which would re-derive the affected goldens and needs a retail-side
   (QEMU/device) confirmation this probe did not perform; the pinned goldens assume the current
   `:183` placement.
+
+## Status (2026-12-21, base 293bd3d, task/1224-260b)
+
+Settled both 0x0B ribbon/chain-arc questions directly from the C at base `293bd3d`
+(`293bd3d7ca56272c4812a9edfa879c733a499c76`, branch `task/1224-260b`):
+
+- **C verdict (a) — arc node list position and draw order (verified divergence, fixed):**
+  `gBeamPartUpdate.c:389-405` creates the main 0x0B ribbon first (`:394-401`) and then calls
+  `gSpawnChainBeamArcs` (`:403-405`), which creates up to two arcs in candidate-walk order
+  (`gSpawnChainBeamArcs.c:151,181-194,209-213`). Every `gCreateRibbonBeam` prepends its node to the
+  HEAD of `gBeamNodeList` (`D_8009F38C`, `gCreateRibbonBeam.c:190-191`), `gDrawBeamNodeList.c:47-57`
+  walks head-to-tail first in `gRunViewScenePasses.c:86` (ahead of `gDrawTracerList` at `:87`), and
+  `gSubmitRenderFrame.c:236-253` walks the packet pool backwards while prepending into each OT bucket,
+  preserving head-first draw order within equal-depth buckets (matching `LevelScene.SortDrawQueue`).
+  Retail therefore draws a second-half 0x0B shot in LIFO head-first order (`[arc1, arc0, mainRibbon]`,
+  with newer concurrent shots ahead of older ones), whereas the port previously appended
+  `[mainRibbon, arc0, arc1]`.
+- **C verdict (b) — stored strip endpoints on ordinary target motion (already faithful, Open corrected):**
+  Both `gBeamPartUpdate.c:394-401` and `gSpawnChainBeamArcs.c:192-194,211-212` pass `flagsArg = 1`,
+  setting `node->flags = 0x2001` (`gCreateRibbonBeam.c:125-133`, bits `0x02` and `0x08` clear).
+  `gBuildRibbonBeamStrip` runs once at creation (`gCreateRibbonBeam.c:186-188`), baking world endpoints
+  via `gComputeEffectEndPoint` (`gBuildRibbonBeamStrip.c:200,214`). On subsequent frames
+  (`gRunSceneListPasses.c:43` -> `gTickBeamNodeList.c:47-74` -> `gStepBeamNode.c:71-145`):
+  `gStepBeamNode.c:84-115` guards on `obj->id->id != obj->saved` (owner death/ID change only, never
+  ordinary motion, and never writes `part->pos`); `:120-126` never sets `0x8000` (`flags & 2 == 0`), so
+  `gStepBeamEntryTimers.c:118` never re-calls `gBuildRibbonBeamStrip`; `:129-136` steps strictly interior
+  vertices `j = 1..part->count-1`; and `gDrawBeamNode.c:158-231` projects stored world vertices directly
+  (`flags & 8 == 0`), reading `node->a`/`node->b` only for constant half-width `+0x1C` (`:230-231`).
+  Target motion mid-beam does not move stored 0x0B ribbon or arc endpoints in retail.
+- **Changes landed:**
+  - `src/FutureCop.View/LevelWeapons.cs`: added `_beamRibbonNodes` (`Dictionary<Beam, List<BeamPrimitive>>`)
+    populated once in `FireBeam` with the main `RibbonBeam` and each created `ChainArcBeam` prepended
+    at index `0` (`gCreateRibbonBeam.c:190-191`, `gSpawnChainBeamArcs.c:187-212`), re-emitted unchanged
+    by `UpdateBeamFrame` via `BeamPrimitives.InsertRange(0, nodes)` (preserving head-first order within
+    a shot, across concurrent live 0x0B shots, and ahead of 0x0C tracers), and cleaned up on expiry.
+  - `tests/FutureCop.Assets.Tests/BeamRibbonTracerTests.cs`: re-pinned the two order assertions moved by
+    this verified fix (`TheSecondHalf0x0BHitSpawnsChainArcsButTheFirstHalfDoesNot` old `BeamPrimitives[0]=RibbonBeam`
+    -> new second-half `BeamPrimitives[0]=ChainArcBeam, BeamPrimitives[1]=RibbonBeam`;
+    `ALockedSecondHalf0x0BBeamDrawsTheArcsOnceAtTheShotAndNeverAgain` old `BeamPrimitives[0]=RibbonBeam`
+    -> new `BeamPrimitives[0]=ChainArcBeam, BeamPrimitives[1]=RibbonBeam`), and added
+    `ChainArcsPrependHeadFirstAheadOfRibbonAndKeepCreationEndpointsOnTargetMotion` covering two-arc
+    `[arc1, arc0, mainRibbon]` order, stored-instance persistence, creation-endpoint immutability on
+    mid-beam target/candidate motion, and newer-shot head prepend. No raster or split-screen golden
+    digest moved.
+- **Filtered test runs** (retail env `FC_REQUIRE_RETAIL=1`, `dotnet build -m:1 --no-incremental -v q`
+  exit `0` with 0 errors, unpiped `dotnet test --no-build -m:1`):
+  - `BeamRibbonTracerTests`: Failed `0`, Passed `14`, Skipped `0` (`rc=0`)
+  - `BeamSweepEffectTests`: Failed `0`, Passed `6`, Skipped `0` (`rc=0`)
+  - `LaserMuzzleBeamTests`: Failed `0`, Passed `8`, Skipped `0` (`rc=0`)
+  - `EnemyBoltAndMuzzleTests`: Failed `0`, Passed `8`, Skipped `0` (`rc=0`)
+  - `LevelSceneRasterGoldenTests`: Failed `0`, Passed `49`, Skipped `0` (`rc=0`)
+  - `SplitScreenViewTests`: Failed `0`, Passed `20`, Skipped `0` (`rc=0`)
+  - `PeriodicParticleEmitterTests`: Failed `0`, Passed `71`, Skipped `0` (`rc=0`)
+  - `RocketSlotHitTests`: Failed `0`, Passed `19`, Skipped `0` (`rc=0`)
+  - `SecondPlayerWeaponTests`: Failed `0`, Passed `8`, Skipped `0` (`rc=0`)
+- **Mutation proof:** mutated `nodes.Insert(0, arcs[i]);` to `nodes.Add(arcs[i]);` in
+  `src/FutureCop.View/LevelWeapons.cs` (sha256 `40b3e46407374e55d9f221c1fcc6d9ff7cccdd46a7c928c836a15c03a4c95892`),
+  rebuilt `--no-incremental -m:1` (exit `0`), ran `BeamRibbonTracerTests` -> Failed `3`, Passed `11`,
+  Skipped `0` (`rc=1`; failing `TheSecondHalf0x0BHitSpawnsChainArcsButTheFirstHalfDoesNot`,
+  `ALockedSecondHalf0x0BBeamDrawsTheArcsOnceAtTheShotAndNeverAgain`, and
+  `ChainArcsPrependHeadFirstAheadOfRibbonAndKeepCreationEndpointsOnTargetMotion`). Restored
+  byte-identically (`sha256sum` `src/FutureCop.View/LevelWeapons.cs` before == after
+  `6331f2e27cfe3508ef725c3a1dbadab3d4a1328ac1d0476114db0814edcefc81`), rebuilt `--no-incremental -m:1`
+  (exit `0`), and re-ran all nine filtered classes green (`rc=0`).

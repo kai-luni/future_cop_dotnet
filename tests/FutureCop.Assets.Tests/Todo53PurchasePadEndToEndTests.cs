@@ -65,11 +65,20 @@ public sealed class Todo53PurchasePadEndToEndTests
 
         // Player target at the 14/47 record position, walker form (busy == false).
         scene.Objectives!.Score.Score[0] = 50;
-        scene.AttachWalker(new MechBody { X = rec47.X, Y = rec47.Y, Z = rec47.Z, Form = 0 });
+        var body = new MechBody { X = rec47.X, Y = rec47.Y, Z = rec47.Z, Form = 0 };
+        // The retail bind state: gInitEntityBase.c:143 binds the body instance through func_80013BD8,
+        // which copies gIdentityMatrix (0x10000 diagonal) into obj+0x2C
+        // (gBindModelInstanceWithMatrix.c:55-64; MechSpawn.cs:47-48 does the same), so the pair
+        // scan's obj+0x5C coord and its gTestPartPairHit narrow phase see a real basis.
+        body.Basis[0] = body.Basis[4] = body.Basis[8] = 0x10000;
+        scene.AttachWalker(body);
         var player = Assert.Single(scene.PlayerTargets);
         Assert.Equal(scene.Actor.Id, player.RecordId);
         Assert.Equal((rec47.X, rec47.Y, rec47.Z), (player.X, player.Y, player.Z));
-        Assert.True(PurchasePadSystem.IsInsidePad(pad47, player.X, player.Y, player.Z, player.Radius));
+        // The production type-14 gate itself (LevelScene.Type14PadPairGate, the predicate
+        // AdvancePurchasePads runs): the collision-grid pair test with its gTestPartPairHit narrow
+        // phase accepts the walker standing on the pad (800620D8.c:45-95).
+        Assert.True(scene.Type14PadPairGate(pad47, player));
 
         // T30's action runs in the frame that fires it and only stores cmd 0x7A in the pads' +0x0C
         // slots (8004DA84.c:57-63); the pads open on the next frame's message 6

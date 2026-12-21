@@ -1,3 +1,74 @@
+Status: OPEN — delivered in package 1224 (pkg/1224; task/1224-167b); the Open items below stay open.
+
+## Status (2026-12-21, base 7cb60d6, task/1224-167b)
+
+LANDED (second worker attempt; the first attempt left the worktree mid-mutation-proof with its
+witness mutation still in `SoundMixer.UpdateTrackedSoundVoice` - reverted here before delivery).
+One commit on `task/1224-167b` built on base `7cb60d6`; filtered runs only, retail env as below.
+
+- VAGB SPU accounting and upload ported: `SoundMixer.UploadCvkSpuData` (`gUploadCvkSpuDataAndWait`,
+  `func_80023CA4`, `gUploadCvkSpuDataAndWait.c:37-59`: SPU base required `:42`, mode-1 cursor reset
+  `:43`, 64-byte rounding `:44`, cursor advance `:54`) and `PortraitPlayback.VagbArm` (parser VAGB arm
+  `gParseStreamedModuleChunks.c:158-176`: flag `0x01` `:159`, upload `:160`, index-1 reset `:161`,
+  `((size + 0x27) >> 6) << 6` `:162`, last-block completion `:163-173`). `AudioByteCount` now has a
+  production writer.
+- VAGM sound side ported: `SoundMixer.StartVagmAudioStream` (`gStartVagmAudioStream.c:46-71`),
+  `InitializeVagmAudioStream` (`gInitializeVagmAudioStream.c:51-89`), `QueueVagmBlock` (parser VAGM
+  arm `gParseStreamedModuleChunks.c:134-157`); the reader words (`unk0C`/`unk20`/`unk08`) live in
+  `PortraitPlayback.StartVagmAudioStream` / `VagmArm`.
+- Tracked portrait voice ported: `SoundMixer.AcquireTrackedSoundVoice`
+  (`gAcquireTrackedSoundVoice.c:56-85`), `StartTrackedSoundVoice` (`gStartTrackedSoundVoice.c:45-80`),
+  `UpdateTrackedSoundVoice` (`gUpdateTrackedSoundVoice.c:65-91`), `StopTrackedSoundVoiceLocked`
+  (`gStopTrackedSoundVoice.c:55-69`); `LevelScene.WirePortraitAudio` binds `PortraitPlayback.StartVoice`
+  to the mixer and the mixer's `TrackedVoiceStopped` to `ScriptEventRing.MarkPortraitVoiceStopped`.
+  The `0x10` latch now clears on real voice completion (deadline expiry `gUpdateTrackedSoundVoice.c:69-74`
+  -> `gStopTrackedSoundVoice` tail -> `gMarkPortraitVoiceStopped.c:35-37`); the port no longer releases
+  the latch itself at bank end.
+- Stream-39 attribution resolved from the original read callback (`gCompleteModuleBufferRead`,
+  `func_80028918`, `gCompleteModuleBufferRead.c:94-104`: the first `RVWS`-headed buffer is parsed, the
+  second is recycled unparsed and stops the read) and the shipped disc: on CW/M2C.MIS the id-39 read
+  delivers only `[0x342000, 0x348000)` - one VAGB block at `0x342024` (size `0x4618`, index 1 of 1),
+  no CANM. The CANM pair at `0x3C0024`/`0x3C6000` belongs to the id-55 read `[0x3C0000, 0x3D2000)`.
+  Attribution old -> new: stream 39 -> stream 55. The same correction moved the test stream ids:
+  first CANM pair `0x01` -> `0x03` (read `[0x1F8000, 0x20A000)`), second pair `0x04` -> `0x0B`
+  (`[0x23A000, 0x24C000)`), latch-test id `0x2A` -> `0x03`.
+- Numeric pins moved (all caused by the VAGB arm setting flag bit `0x01` before the upload check,
+  `gParseStreamedModuleChunks.c:159`): ring flags `0x36` -> `0x37` (PortraitStopLatchTests x2,
+  RepeatedPortraitRequestTests x2), `0x0E` -> `0x0F` (PortraitStopLatchTests x2,
+  RepeatedPortraitRequestTests x1), `0x40` -> `0x41` (ScriptEventRingTests x3), release-state string
+  `"1:40:0:0"` -> `"1:41:0:0"`; PortraitPlaybackResidualTests: `ChunkCount` 2 -> 0, `AudioByteCount`
+  0 -> `0x4600`, flags `0x36` -> `0x15`, `FrameSwitch` true -> false (the id-39 message is audio-only
+  in retail). No golden or split digest moved: `LevelSceneRasterGoldenTests` 49/49 green, frame-0
+  digests unmoved.
+- Negative verdicts with disc evidence (census of the nine Crime War missions, 582 tTOS stream reads):
+  no read range contains a VAGM block, so `VagmArm` is unreachable from shipped data; every shipped
+  read stops at an `RVWS` boundary, so the read callback's terminal-position stop
+  (`gCompleteModuleBufferRead.c:82-92`) is unreachable from shipped data; `D_800A1800` never leaves -1
+  in the port, so the flag18 mix arm (`func_800450A4`) stays unreachable; `gGameSuspended` has no port
+  writer.
+- Filtered runs at this base (test-project build exit 0, 27 warnings, 0 errors; `FC_REQUIRE_RETAIL=1`,
+  `FC_RETAIL_DISC=$PWD/build/disc/files`, `FUTURECOP_SLUS=$PWD/build/disc/files/SLUS_007.39`; each
+  `dotnet test tests/FutureCop.Assets.Tests/FutureCop.Assets.Tests.csproj --no-build -m:1 --filter`,
+  unpiped; Failed/Passed/Skipped, rc 0 everywhere): PortraitPlayback 0/10/0, PortraitStopLatchTests
+  0/4/0, RepeatedPortraitRequestTests 0/3/0, RetailSound 0/10/0, ScriptEventRingTests 0/18/0,
+  SplitScreenViewTests 0/20/0, CrimeWar 0/24/0, SoundBankRoutingTests 0/2/0, MovieAudioTests 0/10/0,
+  FrontEndMissionMovieTests 0/4/0, MenuFlowTests 0/76/0, LevelSceneRasterGoldenTests 0/49/0,
+  PortraitPanel 0/5/0 (235 passed total).
+- Mutation witness (the latch clear on voice completion): `SoundMixer.UpdateTrackedSoundVoice`
+  deadline arm `StopTrackedSoundVoiceLocked(mark: true)` -> `mark: false`. After a forced
+  `dotnet build tests/FutureCop.Assets.Tests/FutureCop.Assets.Tests.csproj -m:1 --no-incremental`
+  (exit 0): RetailSound rc 1, 1 failed / 9 passed / 0 skipped
+  (`TrackedVoiceStartsOnAcquireAndEndsOnItsOwnDeadline`); PortraitPlayback rc 1, 3 failed / 7 passed
+  (`ShippedZoneRequest_PinsChunkSourceAndCompletionClose`,
+  `PortraitStreamId_IsLatchedOnEveryFrameClose_BeforeTheStepGates`, `TwoSuccessivePortraitsBothPlay`);
+  RepeatedPortraitRequestTests rc 1, 2 failed / 1 passed. Restored byte-identically: SHA-256 before
+  and after both `e63ab9a92a27204eeea58d5b56e37543b3d3fa038f5d2b0f91c9f089ea93cbd3`; after the same
+  forced rebuild all filters re-run green (rc 0).
+- Citation pass: every `file:line` citation the change adds was re-checked against the C at
+  `/home/kai-luni/git/future-cop-lapd-ps1` and corrected where the first attempt had drifted (e.g.
+  the VAGB arm is `gParseStreamedModuleChunks.c:158-176`, the upload rounding
+  `gUploadCvkSpuDataAndWait.c:44`, the VAGM start guards `gStartVagmAudioStream.c:58-59`).
+
 ## Status (2026-12-20)
 
 PARTIAL - re-verified at base `4a190bb1b1a9cc3c43110d746c24c04f0d130178` (branch `task/1222-167`,
@@ -425,18 +496,37 @@ decode and the compositor of todo 165 are unchanged.
 
 - Kai's Crime War playtest (Acceptance: "the portrait panel animates at the bottom right when a
   radio message plays") is not executed in this verification; no visual or audible claim is made.
-- VAGB/SPU completion accounting and VAGM audio remain unported (no SPU port): the production path
-  has no writer to `AudioByteCount`, `StartVoice` is unbound, and the port releases the `0x10`
-  latch itself at bank end. Retail upload timing and voice startup are unverified.
-- The asynchronous retail block arrival frames and every shipped script's emitted stream id are not
-  established; the port loads the mission image whole and completes on the next close. No runtime
-  trace on retail hardware or an emulator was taken (device-only check, not performed here).
+- The asynchronous retail block arrival frames are not ported: the port delivers a stream's whole
+  read range at the frame close after the request and sets `ReadStopped` from the walk before the
+  parser arms run, so the VAGM start at VAGB completion (`gParseStreamedModuleChunks.c:170-172`)
+  arms whenever the walk stopped at an `RVWS` boundary. In retail the parser runs on buffers as they
+  land and the start arms only when the read has already stopped (`gStartVagmAudioStream.c:58-59`
+  requires `unk20 != 0`); that ordering is unverified. No runtime trace on retail hardware or an
+  emulator was taken (device-only check, not performed here).
+- The post-completion repositioned read (`gStartVagmAudioStream.c:67-69`: `unk0C = -1`, which
+  disables the read callback's `RVWS` stop, and `unk08 = unk4C + unk48 + gVagmNextChunkIndex * 0x6000`)
+  is not ported; the VAGM blocks live only in that region, so the parser's VAGM arm stays unreachable
+  from shipped data (census in the Status block above).
+- The flag18 mix arm of `gStartTrackedSoundVoice` / `gUpdateTrackedSoundVoice` (`func_800450A4` and
+  the `func_80045164` slot table) is not ported; it is unreachable while `D_800A1800` never leaves -1.
+- Retail SPU upload timing and voice startup are unverified (no SPU port): the upload is modeled as
+  succeeding while `gSpuBufferPtr` is present and the channel allocation as succeeding while the SPU
+  base is present.
 - `gStreamPreemptFlag` (`D_8009F9B0`) still has no production-path writer; settled from the C and a
   disc census that no shipped script raises it. Closing the item needs the kind-`0x22` type-34
   entity workstream, not a portrait-stream change.
 - Two out-of-contract reads of `func_80029748` are guarded instead of reproduced (a negative index
   and an index past a shorter first chunk of an unequal pair) - labelled deviations from retail.
-- The full retail Assets suite was not run in these re-verifications (filtered classes only, per
-  assignment); its green state at the re-verification bases (`57aec56`, `87727b4`, `4a190bb`) is
-  unverified here. Earlier full-suite counts in this file are historical.
-
+- The full retail Assets suite was not run in this verification (filtered classes only, per
+  assignment); its green state at this base is unverified here. Earlier full-suite counts in this
+  file are historical.
+- **Non-blocking review notes (whole-delivery review, 2026-12-21):**
+  - `SoundMixer.InitSoundPools` delegates to `StopAll()` (`src/FutureCop.Audio/SoundMixer.cs:345`),
+    which now ends with this item's `StopTrackedSoundVoiceLocked(mark: true)` (`:1361`), so a
+    re-init invokes `TrackedVoiceStopped` and clears `HalfVolumeLimit` only under
+    `_trackedState == 1 && !_trackedFlag18`. Retail `gInitSoundPools.c:72-104` calls no tracked stop
+    (`func_80023E84`) and sets `gVolumeLimitSelector = 0` unconditionally (`:103`), unlike
+    `gSoundHaltAllVoices.c:68-70`.
+  - The local `mixPan` in `src/FutureCop.Audio/SoundMixer.cs:1668-1684` (assigned `0x40`, never read)
+    raises a new CS0219 warning; `gStartTrackedSoundVoice.c:65-67` forwards `mix[0]`/`mix[1]` to
+    `gAllocateSoundChannelVoice`, which the port does not model.

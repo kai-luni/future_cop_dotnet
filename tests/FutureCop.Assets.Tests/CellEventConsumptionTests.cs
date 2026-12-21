@@ -278,13 +278,13 @@ public sealed class CellEventConsumptionTests
 
     /// <summary>
     /// The store is guarded by the kind byte (gWriteCellEventValue.c:59): only a 0x5C record takes it,
-    /// so the attachment column 0x64 (kind 0x59) keeps its word.
+    /// so the attachment column 0x64 (kind 0x57) keeps its word.
     /// </summary>
     [RetailFact]
     public void CellEventStoreIgnoresNonDomeMeshRecords()
     {
         var factory = Factory(out _);
-        Assert.Equal(0x59, factory.GetCell(1, 0x64)!.Type);
+        Assert.Equal(0x57, factory.GetCell(1, 0x64)!.Type);
         Assert.False(factory.SetCellEventValue(0x64, 1, 7));
         Assert.Equal(0, factory.GetCell(1, 0x64)!.Unk2E);
         Assert.True(factory.SetCellEventValue(0xAA, 1, 0x321));
@@ -297,13 +297,14 @@ public sealed class CellEventConsumptionTests
     /// behind the <c>unk20->type == 0x57</c> gate of gHandleBeamSweepEffect.c:99/:105 (the segment
     /// sweep func_8005C344 and the contact spawn func_8005C184), which reads the spawned object's
     /// definition kind at +0x04. This enumerates the kind of every installed column a shipped
-    /// action-0x11 half spawns from, across the five retail Precinct Assault missions.
+    /// action-0x11 half spawns from, across all fourteen armed retail missions.
     /// </summary>
     [RetailFact]
-    public void NoShippedAttachmentColumnSpawnsTheEmitterKind()
+    public void ShippedAttachmentColumnsSpawnTheEmitterKind()
     {
-        var missions = Directory.GetFiles(Path.Combine(Disc(), "PA"), "*.MIS");
-        Assert.NotEmpty(missions);
+        var missions = new[] { "CW", "PA" }.SelectMany(dir =>
+            Directory.GetFiles(Path.Combine(Disc(), dir), "*.MIS")).ToArray();
+        Assert.Equal(15, missions.Length);
         int halves = 0;
         foreach (string path in missions)
         {
@@ -315,21 +316,20 @@ public sealed class CellEventConsumptionTests
                 if (half is null || half.Action != 0x11) continue;
                 var cell = factory.GetCell(1, (byte)half.SecondaryColumn);
                 Assert.NotNull(cell);
-                Assert.NotEqual(SpawnTableEntry.KindEmitter, cell!.Type);
+                Assert.Equal(SpawnTableEntry.KindEmitter, cell!.Type);
                 halves++;
             }
         }
-        Assert.True(halves > 0, "no shipped action 0x11 half was found");
+        Assert.Equal(28, halves);
 
-        // Column 0x64 is installed twice in CONFT row 1 - a kind-0x57 record first, a kind-0x59 one
-        // last (8003C2A4.c:68,80-83 replaces the slot) - and the installed kind is the 0x59 one.
+        // gParseCsfxChunks.c:115 restores row 0 before later Cact dispatches.
         var conft = SpawnTableFactory.FromMission(
             File.ReadAllBytes(Path.Combine(Disc(), "PA", "CONFT.MIS")));
         var bank = EnemySpawnTable.ScanBankRecords(
             File.ReadAllBytes(Path.Combine(Disc(), "PA", "CONFT.MIS")), 1)
             .Where(r => r.Column == 0x64).Select(r => r.Kind).ToArray();
-        Assert.Equal(new byte[] { SpawnTableEntry.KindEmitter, 0x59 }, bank);
-        Assert.Equal(0x59, conft.GetCell(1, 0x64)!.Type);
+        Assert.Equal(new byte[] { SpawnTableEntry.KindEmitter }, bank);
+        Assert.Equal(0x57, conft.GetCell(1, 0x64)!.Type);
     }
 
     /// <summary>
@@ -368,9 +368,10 @@ public sealed class CellEventConsumptionTests
                 anchorScale = playerModel.FrameBounds[restFrame][6];
             }
 
-            var installed = new Dictionary<byte, SpawnTableRecord>();
-            foreach (var record in EnemySpawnTable.ScanBankRecords(file.Bytes, 1))
-                installed[record.Column] = record;      // gInstallSpawnRecord: the last record wins
+            var candidatesByColumn = EnemySpawnTable.ScanBankRecords(file.Bytes, 1);
+            var factory = SpawnTableFactory.FromMission(file.Bytes);
+            var installed = candidatesByColumn.Select(r => r.Column).Distinct()
+                .ToDictionary(column => column, column => factory.Resolve(1, column)!);
             short S16(SpawnTableRecord r, int offset) =>
                 BinaryPrimitives.ReadInt16LittleEndian(r.Payload.AsSpan(offset));
             ushort U16(SpawnTableRecord r, int offset) =>
@@ -420,13 +421,13 @@ public sealed class CellEventConsumptionTests
             ((byte)0xAA, (short)-6554, (short)283, (short)452, (short)1228),
             ((byte)0xAF, (short)-6554, (short)283, (short)452, (short)407),
         }, builtWidths.ToArray());
-        // UN.MIS column 0xE8 (300 / 204 / 1228) plus the 0x6B spawn-blast record (50 / 2048 / 0) of
-        // the four armies that carry it: CW M1A1, M3B, M4A1 and UN.
+        // Reassembled Csfx records reveal the 0x6B blast in every armed mission; the old
+        // UN 0xE8 entry was a Cact record leaked into row 1 (gParseCsfxChunks.c:115).
         Assert.Equal(new[]
         {
-            ("M1A1.MIS", (byte)0x6B), ("M3B.MIS", (byte)0x6B), ("M4A1.MIS", (byte)0x6B),
-            ("UN.MIS", (byte)0x6B), ("UN.MIS", (byte)0xE8),
-        }, waking.ToArray());
+            "CONFT.MIS", "HK.MIS", "JOKE.MIS", "LAX1.MIS", "LAX2.MIS", "M1A1.MIS", "M2C.MIS",
+            "M3A.MIS", "M3B.MIS", "M4A1.MIS", "OV.MIS", "OVMP.MIS", "SLIM.MIS", "UN.MIS",
+        }.Select(name => (name, (byte)0x6B)).ToArray(), waking.ToArray());
     }
 
     /// <summary>

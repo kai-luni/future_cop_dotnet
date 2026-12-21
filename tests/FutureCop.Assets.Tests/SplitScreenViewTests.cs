@@ -370,9 +370,12 @@ public sealed class SplitScreenViewTests
     {
         var scene = new LevelScene(RetailMissions.Find("CW/M2C.MIS")!);
         scene.EnableObjectives();
+        scene.SfxMixer = new SoundMixer(); // the host's mixer: the VAGB upload completes the load
         scene.AttachWalker(new MechBody { X = 0x200000, Y = 0, Z = 0x200000, Form = 0 });
         scene.EnableSecondPlayer();
-        scene.PurchasePads!.VmState.EventRing.Append(0x2A);
+        // tTOS entry 3 owns the mission's first CANM pair under the read callback's RVWS stop
+        // (gCompleteModuleBufferRead, func_80028918); the earlier 0x2A attribution crossed streams.
+        scene.PurchasePads!.VmState.EventRing.Append(0x03);
         scene.AdvanceSplitFrame(1, 0, 0, AnalogPad.Digital, 0, AnalogPad.Digital);
         scene.AdvanceSplitFrame(1, 0, 0, AnalogPad.Digital, 0, AnalogPad.Digital);
         Assert.True(scene.FrameSwitch);
@@ -449,6 +452,14 @@ public sealed class SplitScreenViewTests
     /// restoring the pre-310 caller elevation/boom with record yaw (620B3788/29758818, counts
     /// (262, 187, 4)), then <c>UseOrbitYawForTests</c> restoring the pre-239 orbit view
     /// (1D961187/4217B2C2, counts (265, 162, 4)).
+    /// Re-pinned for todo 316 (N2): <c>LevelScene.EnableMechMovement</c> now places the spawn eye
+    /// and seeds <c>FollowHeight</c> (+0xD4) at the pre-lift <c>gGetGroundHeight</c> height
+    /// (<c>gResetActorAndPlaceView.c:250,287</c>, 7424 on CONFT) instead of the post-<c>+0x200</c>
+    /// <c>body.Y</c> (7936), and <c>gSpringFollowHeight</c>'s deadzone holds <c>FollowHeight</c> at
+    /// 7424 across 30 idle frames so the live eye shifts to (581632, 59008, 675571) and the live
+    /// frame moves to 571236C3/C336A3CC with counts (292, 171, 7). Setting
+    /// <c>UseLiftedSpawnEyeForTests</c> reproduces the pre-316 frame (FE268D25/1D65B9A6, counts
+    /// (307, 172, 7)) byte for byte in the same replay.
     /// </summary>
     [ConftFact]
     public void SoloFrameIsByteIdenticalToTheRecordedBase()
@@ -458,13 +469,28 @@ public sealed class SplitScreenViewTests
         Assert.Null(flow.Level!.SecondPlayer);
         var bgrx = new byte[W * H * 4];
         flow.RenderScene(bgrx, 1);
-        // PR #90 r1 Finding 1, live retail C eye: ChaseCameraState.Eye + gBuildViewMatrix / gSetCameraPosition.
+        // Todo 316 N2, live retail C eye with pre-lift gGetGroundHeight spawn height (7424):
         Assert.Equal(flow.Level.ChaseCamera.Eye, flow.Level.Eye);
-        Assert.Equal("FE268D252AD5CFFF99B509DE1F954E3799FD8658FA8D0AA9ACC9C8638E012799",
+        Assert.Equal("571236C3A000F490A3A104C23C7E1B200DF8F79F43AB3469802226E3AA9A7A1D",
             Convert.ToHexString(SHA256.HashData(flow.Level.Rgb)));
+        Assert.Equal("C336A3CC05AD93DE6C85841459E1E267D85E3D2A210C17DDA5381BB137AB59CD",
+            Convert.ToHexString(SHA256.HashData(bgrx)));
+        Assert.Equal((292, 171, 7), (flow.Level.TilePackets, flow.Level.MechFaces, flow.Level.VisibleCells));
+        // Todo 316 N2 attribution: restoring the post-lift spawn eye (body.Y = 7936) reproduces
+        // the pre-316 live retail C eye frame byte for byte in the same replay.
+        var liftedFlow = new MenuFlow(Path.Combine(LevelTerrainTests.FindDisc()!, "CW", "FE.MIS"),
+            SceneKind.Level, TextWriter.Null, TextWriter.Null, enableLevelMovement: true);
+        liftedFlow.LevelCreated += s => s.UseLiftedSpawnEyeForTests = true;
+        liftedFlow.HandleKey(116); liftedFlow.HandleKey(116);
+        for (int k = 0; k < 5; k++) liftedFlow.HandleKey(36);
+        for (int i = 0; i < 30; i++) liftedFlow.Advance(FrameSeconds);
+        liftedFlow.RenderScene(bgrx, 1);
+        Assert.Equal(liftedFlow.Level!.ChaseCamera.Eye, liftedFlow.Level.Eye);
+        Assert.Equal("FE268D252AD5CFFF99B509DE1F954E3799FD8658FA8D0AA9ACC9C8638E012799",
+            Convert.ToHexString(SHA256.HashData(liftedFlow.Level.Rgb)));
         Assert.Equal("1D65B9A681BCC21EC4F90AA1D54CAB019ADCA5EFB96E3BFC9FC6782D012218B4",
             Convert.ToHexString(SHA256.HashData(bgrx)));
-        Assert.Equal((307, 172, 7), (flow.Level.TilePackets, flow.Level.MechFaces, flow.Level.VisibleCells));
+        Assert.Equal((307, 172, 7), (liftedFlow.Level.TilePackets, liftedFlow.Level.MechFaces, liftedFlow.Level.VisibleCells));
         // PR #90 r1 Finding 1 attribution: restoring the intermediate 310 radial-boom approximation
         // reproduces the pre-r1 frame byte for byte in the same replay.
         flow.Level.UseBoomApproximationForTests = true;

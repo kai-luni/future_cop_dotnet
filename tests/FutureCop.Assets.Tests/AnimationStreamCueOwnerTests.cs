@@ -368,4 +368,143 @@ public sealed class AnimationStreamCueOwnerTests
         Assert.True(session.Started, "the session cue did not reach a mixer voice");
         Assert.Equal(SpatialSound.CenterPan, session.Pan);
     }
+
+    // ------------------------------------------------ todo 258b arms
+
+    /// <summary>
+    /// The priority-trim arm of gApplyAnimationSoundEvent.c:74-76: a same-track request while the
+    /// stream plays re-triggers with the cue track | 0x38 (:73) and the caller subtracts 0x64 from
+    /// the returned voice's +0x08 priority word (asm 80047104-80047114). The cue voice is class 1,
+    /// so its allocation stored volume + (unk13 &lt;&lt; 4) + 0x64; after the trim and one frame of
+    /// func_800462D0 decay the word reads MusicVolume + (unk13 &lt;&lt; 4) - frameTicks - without the
+    /// trim it would still carry the +0x64 class bonus.
+    /// </summary>
+    [RetailFact]
+    public void WalkRetriggerTrimsTheReturnedVoicePriority()
+    {
+        var flow = StartSplitConftLevel(out var mixer, new List<WeaponSoundEvent>());
+        var world = flow.Level!.WalkerWorld!;
+        var bank = SoundBank.FromMisFile(flow.Level.MissionPath);
+        var entry = Assert.IsType<SoundBankEntry>(bank.LookupEffect(FootstepCue));
+        var stick = new AnalogPad(7, 0x80, 0xFF);
+        int lastFrameTime = flow.Globals.FrameTime;
+        for (int i = 0; i < 120; i++)
+        {
+            int generation = mixer.NextVoiceGeneration;
+            int before = mixer.RecentPlays.Count;
+            flow.Advance(0.033, PadButtons.None, stick, PadButtons.None, AnalogPad.Digital);
+            int delta = flow.Globals.FrameTime - lastFrameTime;
+            lastFrameTime = flow.Globals.FrameTime;
+            if (!mixer.RecentPlays.Skip(before).Any(p =>
+                p.Kind == SoundMixer.SoundPlayKind.Effect && p.Id == FootstepCue && p.Started)) continue;
+            Assert.Equal(2, world.LoopingTracks[0]);
+            Assert.True(world.StreamPlaying[0]);
+            var voice = Assert.Single(mixer.ActiveVoices, v =>
+                v.Generation >= generation && v.BankIndex == entry.BankIndex);
+            Assert.Equal(mixer.MusicVolume + (entry.Flags4 << 4) - delta, voice.Priority);
+            return;
+        }
+        Assert.Fail("no started walk retrigger cue");
+    }
+
+    /// <summary>
+    /// The priority-trim arm of gApplyAnimationSoundEvent.c:91-93: the track-6 request answers with
+    /// the one-shot cue 0x3D (:90) and trims the returned voice's priority word by 0x64
+    /// (asm 80047198-800471A4), the same caller-side trim as the :73 retrigger.
+    /// </summary>
+    [RetailFact]
+    public void TrackSixTrimsTheReturnedVoicePriority()
+    {
+        var flow = StartSplitConftLevel(out var mixer, new List<WeaponSoundEvent>());
+        var world = flow.Level!.WalkerWorld!;
+        var entry = Assert.IsType<SoundBankEntry>(SoundBank.FromMisFile(flow.Level.MissionPath).LookupEffect(0x3D));
+        var stick = new AnalogPad(7, 0x80, 0xFF);
+        int lastFrameTime = flow.Globals.FrameTime;
+        for (int i = 0; i < 120; i++)
+        {
+            int generation = mixer.NextVoiceGeneration;
+            int before = mixer.RecentPlays.Count;
+            flow.Advance(0.033, PadButtons.Triangle, stick, PadButtons.None, AnalogPad.Digital);
+            int delta = flow.Globals.FrameTime - lastFrameTime;
+            lastFrameTime = flow.Globals.FrameTime;
+            if (!mixer.RecentPlays.Skip(before).Any(p =>
+                p.Kind == SoundMixer.SoundPlayKind.Effect && p.Id == 0x3D && p.Started)) continue;
+            Assert.Equal(6, world.LoopingTracks[0]);
+            Assert.False(world.StreamPlaying[0]);
+            var voice = Assert.Single(mixer.ActiveVoices, v =>
+                v.Generation >= generation && v.BankIndex == entry.BankIndex);
+            Assert.Equal(mixer.MusicVolume + (entry.Flags4 << 4) - delta, voice.Priority);
+            return;
+        }
+        Assert.Fail("no started track-six cue");
+    }
+
+    /// <summary>
+    /// The D_800A1810 handle-release arm: the :79 stop reaches func_800243F8, which only queues the
+    /// channel key-off (gQueueVoiceChannelRelease.c:29-30) - the reserved class-2 handle voice
+    /// gInitSoundPools parked at init (gInitSoundPools.c:97-101) stays allocated across the stop and
+    /// the next walk start re-keys the same handle, while the keyed-off handle mixes silence.
+    /// </summary>
+    [RetailFact]
+    public void WalkStopRetainsReservedStreamVoiceForTheNextWalk()
+    {
+        var flow = StartSplitConftLevel(out var mixer, new List<WeaponSoundEvent>());
+        var world = flow.Level!.WalkerWorld!;
+        var reserved = mixer.ActiveVoices.Where(v => v.Class == 2 && v.BankIndex == 0xFF).ToArray();
+        Assert.Equal(2, reserved.Length); // gInitSoundPools.c:97-101
+        var stick = new AnalogPad(7, 0x80, 0xFF);
+        for (int i = 0; i < 60 && !world.StreamPlaying[0]; i++)
+            flow.Advance(0.033, PadButtons.None, stick);
+        Assert.True(world.StreamPlaying[0]);
+        short[] pcm = new short[8192];
+        mixer.MixInto(pcm);
+        Assert.Contains(pcm, sample => sample != 0);
+        for (int i = 0; i < 60 && world.StreamPlaying[0]; i++)
+            flow.Advance(0.033, PadButtons.None, AnalogPad.Digital);
+        Assert.False(world.StreamPlaying[0]);
+        // The stop kept both reserved handles allocated with their original generation words.
+        Assert.Equal(reserved.Select(v => v.Generation), mixer.ActiveVoices
+            .Where(v => v.Class == 2 && v.BankIndex == 0xFF).Select(v => v.Generation));
+        // Drain the stop cue; the keyed-off handle must leave the looping sample silent.
+        mixer.MixInto(new short[262144]);
+        mixer.MixInto(pcm);
+        Assert.All(pcm, sample => Assert.Equal(0, sample));
+        for (int i = 0; i < 60 && !world.StreamPlaying[0]; i++)
+            flow.Advance(0.033, PadButtons.None, stick);
+        Assert.True(world.StreamPlaying[0]);
+        // The next start re-keys the same retained handles, not fresh voices.
+        Assert.Equal(reserved.Select(v => v.Generation), mixer.ActiveVoices
+            .Where(v => v.Class == 2 && v.BankIndex == 0xFF).Select(v => v.Generation));
+        mixer.MixInto(pcm);
+        Assert.Contains(pcm, sample => sample != 0);
+    }
+
+    /// <summary>
+    /// The owner-pan arm on the func_80047088 :87 loop start: the start passes the emitting entity to
+    /// func_80046E88 (asm 80047160-8004716C), whose (0, 0) origin mix pans the loop by the owner's
+    /// +0xC1 byte (gComputeSpatialSoundAttenuation.c:69-87). Player 2 walks alone in the split
+    /// session, so its stream-1 loop keys on the retained handle with the hard-right pan: the mix
+    /// carries right-channel energy and exactly zero left.
+    /// </summary>
+    [RetailFact]
+    public void SecondPlayerWalkLoopUsesHardRightOriginMix()
+    {
+        var flow = StartSplitConftLevel(out var mixer, new List<WeaponSoundEvent>());
+        var world = flow.Level!.WalkerWorld!;
+        var stick = new AnalogPad(7, 0x80, 0xFF);
+        for (int i = 0; i < 60 && !world.StreamPlaying[1]; i++)
+            flow.Advance(0.033, PadButtons.None, AnalogPad.Digital, PadButtons.None, stick);
+        Assert.True(world.StreamPlaying[1]);
+        Assert.Equal(2, world.LoopingTracks[1]);
+        short[] samples = new short[8192];
+        mixer.MixInto(samples);
+        long left = 0, right = 0;
+        for (int i = 0; i < samples.Length; i += 2)
+        {
+            left += Math.Abs((int)samples[i]);
+            right += Math.Abs((int)samples[i + 1]);
+        }
+        Assert.True(right > 0, "no audible right channel from the stream start");
+        Assert.Equal(0, left);
+    }
 }

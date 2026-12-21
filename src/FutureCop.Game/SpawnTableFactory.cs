@@ -29,7 +29,7 @@ public enum SpawnAtOwnerOutcome
 /// recursion depth (0 for the requested type, 1.. for the child chain).
 /// </summary>
 public readonly record struct SpawnedTableObject(byte Type, int Row, SpawnTableRecord Record, int Depth,
-    PeriodicParticleEmitter? PeriodicEmitter = null, short NodeWidth = 0)
+    PeriodicParticleEmitter? PeriodicEmitter = null, short NodeWidth = 0, Kind59GlowActor? GlowActor = null)
 {
     /// <summary>The object's <c>soundId11</c>, the definition's <c>+0x16</c> byte (gInitSpawnMotionState.c:94).</summary>
     public byte SoundId => SpawnCreationSound.SoundIdOf(Record.Payload);
@@ -80,6 +80,7 @@ public sealed class SpawnTableFactory
     // (func_8003C404) and gMarkSpawnRecordChains (func_8003C590) of the registry.
     private readonly MapObjectRegistry _table = new();
     private readonly List<PeriodicParticleEmitter> _pendingPeriodicEmitters = new();
+    private readonly List<Kind59GlowActor> _pendingGlowActors = new();
 
     /// <summary>Shared global particle counter, frame counter, and packet-pool guard state.</summary>
     public PeriodicParticlePoolState ParticlePoolState { get; } = new();
@@ -93,8 +94,14 @@ public sealed class SpawnTableFactory
     /// <summary>Optional listener notified whenever a kind-<c>0x5E</c> emitter is created and initialized.</summary>
     public Action<PeriodicParticleEmitter>? OnPeriodicEmitterSpawned { get; set; }
 
+    /// <summary>Optional listener notified whenever a kind-<c>0x59</c> glow actor is created and initialized.</summary>
+    public Action<Kind59GlowActor>? OnGlowActorSpawned { get; set; }
+
     /// <summary>Emitters created by <see cref="SpawnTypeAtOwner"/> since the last <see cref="DrainPendingPeriodicEmitters"/> call.</summary>
     public IReadOnlyList<PeriodicParticleEmitter> PendingPeriodicEmitters => _pendingPeriodicEmitters;
+
+    /// <summary>Kind-<c>0x59</c> glow actors created by <see cref="SpawnTypeAtOwner"/> since the last <see cref="DrainPendingGlowActors"/> call.</summary>
+    public IReadOnlyList<Kind59GlowActor> PendingGlowActors => _pendingGlowActors;
 
     /// <summary>Drains all pending kind-<c>0x5E</c> emitters queued by <see cref="SpawnTypeAtOwner"/>.</summary>
     public PeriodicParticleEmitter[] DrainPendingPeriodicEmitters()
@@ -102,6 +109,15 @@ public sealed class SpawnTableFactory
         if (_pendingPeriodicEmitters.Count == 0) return Array.Empty<PeriodicParticleEmitter>();
         var result = _pendingPeriodicEmitters.ToArray();
         _pendingPeriodicEmitters.Clear();
+        return result;
+    }
+
+    /// <summary>Drains all pending kind-<c>0x59</c> glow actors queued by <see cref="SpawnTypeAtOwner"/>.</summary>
+    public Kind59GlowActor[] DrainPendingGlowActors()
+    {
+        if (_pendingGlowActors.Count == 0) return Array.Empty<Kind59GlowActor>();
+        var result = _pendingGlowActors.ToArray();
+        _pendingGlowActors.Clear();
         return result;
     }
 
@@ -340,7 +356,16 @@ public sealed class SpawnTableFactory
             periodicEmitter = SpawnPeriodicEmitter(type, row, source, position, hasOwner, ownerBlock);
             if (periodicEmitter is null) return false;
         }
-        var spawned = new SpawnedTableObject(type, row, source, depth, periodicEmitter, nodeWidth);
+        // gSpawnObjectFromTable.c:319-320,347-386: construct the kind-0x59 glow actor (including its
+        // func_80019668 jitter draws at gCreateKind59Actor.c:173-183,193-197) and run message 0
+        // BEFORE radial contacts (:411-413) and recursive child constructors (:500).
+        Kind59GlowActor? glowActor = null;
+        if (source.Kind == Kind59GlowActor.SpawnKind)
+        {
+            glowActor = SpawnKind59Actor(type, row, source, position, nodeWidth, hasOwner, ownerBlock);
+            if (glowActor is null) return false;
+        }
+        var spawned = new SpawnedTableObject(type, row, source, depth, periodicEmitter, nodeWidth, glowActor);
         // :411-417: the record's +0x2E is the strength of the radial contact blast the new object
         // runs at its own position and +0x30 its radius (gApplyRadialContactDamage, func_800410BC,
         // with D_8009F374 as the source record). A non-positive radius sends the object message 9
@@ -355,6 +380,11 @@ public sealed class SpawnTableFactory
         {
             _pendingPeriodicEmitters.Add(periodicEmitter);
             OnPeriodicEmitterSpawned?.Invoke(periodicEmitter);
+        }
+        if (glowActor is not null)
+        {
+            _pendingGlowActors.Add(glowActor);
+            OnGlowActorSpawned?.Invoke(glowActor);
         }
 
         // :486-499. The link test compares the link's own type and its unk06, which
@@ -424,6 +454,57 @@ public sealed class SpawnTableFactory
             return null;
         }
         return emitter;
+    }
+
+    private Kind59GlowActor? SpawnKind59Actor(byte type, int row, SpawnTableRecord source,
+        (int X, int Y, int Z) position, short nodeWidth, bool hasOwner, int[]? ownerBlock)
+    {
+        var actor = new Kind59GlowActor(source, Random);
+        actor.Row = row;
+        actor.Column = type;
+        // gSpawnObjectFromTable.c:348-350: merge cell flags + row-1 bit before message 0.
+        actor.Flags10 = ApplySpawnTypeFlags(actor.Flags10, GetCellFlags(row, type),
+            Resolve(row, type) is not null);
+        if (row == 1) actor.Flags10 |= 2;
+        // gSpawnObjectFromTable.c:380: object->unk12 = work.half (gBuildNodePlacement).
+        actor.Unk12 = nodeWidth;
+        actor.HasOwner = hasOwner;
+        if (hasOwner && ownerBlock is { Length: >= 9 } basis)
+        {
+            actor.UpdateOwnerBlock(basis, position.X, position.Y, position.Z);
+            // gBuildNodePlacement.c:285-298,326-341: when parent-relative bit 0x100 is clear and
+            // rotate-by-parent bit 4 is set, the placement basis copies the owner's 3x3 basis.
+            if ((actor.Flags1A & 0x100) == 0 && (actor.Flags1A & 4) != 0)
+                Array.Copy(basis, actor.Matrix, 9);
+        }
+        else if (hasOwner)
+        {
+            actor.UpdateOwnerPosition(position.X, position.Y, position.Z);
+        }
+
+        // gBuildNodePlacement.c:295-325 / gResolveNodeTransform.c:57-71: parent-relative nodes
+        // keep local offset in Matrix[9..11] (added to OwnerBlock[9..11] at draw time); world-space
+        // nodes store their spawn position in Matrix[9..11].
+        if (hasOwner && (actor.Flags1A & 0x100) != 0)
+        {
+            actor.Matrix[9] = 0;
+            actor.Matrix[10] = 0;
+            actor.Matrix[11] = 0;
+        }
+        else
+        {
+            actor.Matrix[9] = position.X;
+            actor.Matrix[10] = position.Y;
+            actor.Matrix[11] = position.Z;
+        }
+
+        // gSpawnObjectFromTable.c:383-386: message 0 (gHandleActor59Msg); teardown on failure.
+        if (actor.OnMessage(0, ParticlePoolState) == 0)
+        {
+            actor.OnMessage(10, ParticlePoolState);
+            return null;
+        }
+        return actor;
     }
 
     private static short S16(byte[] payload, int offset) => payload.Length >= offset + 2

@@ -378,6 +378,26 @@ public static class BeamGeometry
     }
 
     /// <summary>
+    /// func_800193F8 gBuildBasisFromAxis (gBuildBasisFromAxis.c:53-59): orthonormal 3x3 basis whose
+    /// third row is <paramref name="axis"/>, first row is <c>normalize(axis.z, 0, -axis.x)</c>, and
+    /// second row is <c>gGteCrossProduct(axis, row0)</c>. Used by gAttachPartEffect.c:221 for the
+    /// locked-target orientation of an action-0x11 attachment.
+    /// </summary>
+    internal static int[] BuildBasisFromAxis(int[] axis)
+    {
+        var row0 = new[] { axis[2], 0, unchecked(-axis[0]) };
+        MechMath.Normalize(row0);
+        var row1 = new int[3];
+        MechMath.GteCross(axis, row0, row1);
+        return new[]
+        {
+            row0[0], row0[1], row0[2],
+            row1[0], row1[1], row1[2],
+            axis[0], axis[1], axis[2],
+        };
+    }
+
+    /// <summary>
     /// D_8009AF94 (SLUS_007.39 file offset 0x8B794): the three color words func_800596C4 picks
     /// with <c>func_80019668() % 3</c> (gEmitObjectBeamSegment.c:86). The word is stored at
     /// descriptor +0x10 (D_8009AF88) and gDrawBeamQuad reads those four bytes as the UV bytes
@@ -1148,6 +1168,76 @@ internal readonly record struct EmitterRibbonTexture(int Page, int U, int V, int
 }
 
 /// <summary>
+/// One 0x60-byte sprite/beam-sweep driver node of <c>D_800A22B0</c> (<c>gOwnerNodeListB</c>,
+/// <c>gInitEffectPools.c:45</c>, capacity 0xA), allocated by <c>gAttachPartEffect</c>
+/// (<c>gAttachPartEffect.c:199</c>), swept by <c>gSweepSpritePool</c> (<c>gSweepSpritePool.c:51-72</c>)
+/// and driven by <c>gHandleBeamSweepEffect</c> (<c>D_8005CA04</c>, <c>gHandleBeamSweepEffect.c:92-129</c>).
+/// </summary>
+internal sealed class BeamSweepNode
+{
+    /// <summary>gInitEffectPools.c:45: gInitIntrusiveNodePool(&amp;gOwnerNodeListB, 0x60, 0xA).</summary>
+    internal const int PoolCapacity = 0x0A;
+    /// <summary>gAttachPartEffect.c:265: node-&gt;unk18 = 0x96 (150 retail ticks).</summary>
+    internal const int InitialLifetime = 0x96;
+    /// <summary>gInsertSweepHitTarget.c:38: 10-entry deduplicating hit set.</summary>
+    internal const int MaxHitTargets = 0x0A;
+    /// <summary>gSpawnBeamContactImpact.c:127: node-&gt;unk29 = 5 (one spawn per 6 calls).</summary>
+    internal const byte ImpactCooldownReload = 5;
+    /// <summary>node-&gt;flags bit 0: release in gSweepSpritePool (gHandleBeamSweepEffect.c:125, gSweepSpritePool.c:60).</summary>
+    internal const byte FlagRelease = 0x01;
+    /// <summary>node-&gt;flags bit 1: retiring / excluded from gFindActivePartEffectByOwner (gHandleBeamSweepEffect.c:111,:118, gFindActivePartEffectByOwner.c:46).</summary>
+    internal const byte FlagRetiring = 0x02;
+    /// <summary>node-&gt;flags bit 3: skip candidate scan (gSweepBeamSegments.c:284).</summary>
+    internal const byte FlagSkipCandidates = 0x08;
+
+    private readonly List<LiveEntity> _hitTargets = new(MaxHitTargets);
+
+    /// <summary>node +0x04 (<c>first</c>): locked target at attach/refresh time (gAttachPartEffect.c:266).</summary>
+    internal LiveEntity? Target { get; set; }
+    /// <summary>node +0x10 (<c>unk10</c>): cached <c>Target.RuntimeId</c> (gAttachPartEffect.c:268, gSweepSpritePool.c:64).</summary>
+    internal int TargetRuntimeId { get; set; }
+    /// <summary>node +0x08 (<c>second</c> / <c>unk08</c>): owner entity (gAttachPartEffect.c:255).</summary>
+    internal LiveEntity? Owner { get; set; }
+    /// <summary>node +0x14 (<c>unk14</c>): cached <c>Owner.RuntimeId</c> (gAttachPartEffect.c:260, gSweepSpritePool.c:68).</summary>
+    internal int OwnerRuntimeId { get; set; }
+    /// <summary>node +0x18 (<c>unk18</c>): target lifetime countdown (gAttachPartEffect.c:265, gHandleBeamSweepEffect.c:107-115).</summary>
+    internal int Lifetime { get; set; }
+    /// <summary>node +0x1C (<c>unk1C</c>): damage word <c>arg5-&gt;unk00</c> = <c>def + 0x0C</c> (gAttachPartEffect.c:254).</summary>
+    internal ushort Damage { get; set; }
+    /// <summary>node +0x1E (<c>unk1E</c>): impact column <c>arg5-&gt;unk0E</c> = <c>def + 0x1A</c> (gAttachPartEffect.c:256).</summary>
+    internal byte ImpactColumn { get; set; }
+    /// <summary>node +0x24 (<c>callback</c>): true when <c>D_8005CA04</c> is installed (gAttachPartEffect.c:244).</summary>
+    internal bool CallbackInstalled { get; set; }
+    /// <summary>node +0x28 (<c>flags</c>): bit 0 release, bit 1 retiring, bit 3 skip candidates.</summary>
+    internal byte Flags { get; set; }
+    /// <summary>node +0x29 (<c>unk29</c>): rate-limit counter for gSpawnBeamContactImpact (gAttachPartEffect.c:262, gSpawnBeamContactImpact.c:89-93,:127).</summary>
+    internal byte ImpactCooldown { get; set; }
+    /// <summary>node +0x2B (<c>unk2B</c>): hit kind byte <c>arg5-&gt;unk13</c> = <c>def + 0x1F</c> (gAttachPartEffect.c:253).</summary>
+    internal byte HitKind { get; set; }
+    /// <summary>node +0x2C..+0x34 (<c>vec</c>): part vertex captured at attach time (gAttachPartEffect.c:205-206).</summary>
+    internal (int X, int Y, int Z) Pos { get; set; }
+    /// <summary>node +0x2A/<c>+0x38</c>: deduplicated hit targets (up to 10, gInsertSweepHitTarget.c:34-49).</summary>
+    internal IReadOnlyList<LiveEntity> HitTargets => _hitTargets;
+
+    /// <summary>
+    /// Port of gInsertSweepHitTarget (<c>func_8005C2C8</c>, <c>gInsertSweepHitTarget.c:34-49</c>):
+    /// returns 0 if <paramref name="candidate"/> was newly inserted, or 1 if the 10-entry set is
+    /// full or already contains <paramref name="candidate"/>.
+    /// </summary>
+    internal byte InsertSweepHitTarget(LiveEntity candidate)
+    {
+        if (_hitTargets.Count >= MaxHitTargets) return 1;
+        for (int i = 0; i < _hitTargets.Count; i++)
+            if (ReferenceEquals(_hitTargets[i], candidate))
+                return 1;
+        _hitTargets.Add(candidate);
+        return 0;
+    }
+
+    internal void ClearHitTargets() => _hitTargets.Clear();
+}
+
+/// <summary>
 /// The 40-node pool of gCreateEmitterObject.c:132-140. Message 0 seeds the first node;
 /// gRunPolygonPass.c:198-305 emits at the anchor, then advances the newest-first chain.
 /// </summary>
@@ -1161,11 +1251,16 @@ internal sealed class WeaponRibbonEmitter
     private int _flags;
     internal EmitterEffectParams Parameters { get; }
     internal int Flags => _flags;
+    /// <summary>obj +0x10 (<c>unk10</c>): bit 0 set by gHandleBeamSweepEffect msg 3 (gHandleBeamSweepEffect.c:102).</summary>
+    internal byte RuntimeFlags10 { get; private set; }
+    /// <summary>obj +0x0F bit 0 (<c>unkF &amp; 1</c>): retirement requested for next gUpdateSpawnNodeLifecycle pass (gRunPolygonPass.c:182,:291, gHandleBeamSweepEffect.c:119).</summary>
+    internal bool RetireRequested { get; set; }
     internal (int X, int Y, int Z) Anchor { get; private set; }
     internal IReadOnlyList<Particle> Particles => _active;
 
     internal WeaponRibbonEmitter(EmitterEffectParams parameters, (int X, int Y, int Z) anchor,
-        Gte.Mat basis, Func<uint> random, IList<ParticleLight>? lights = null)
+        Gte.Mat basis, Func<uint> random, IList<ParticleLight>? lights = null,
+        Action<WeaponRibbonEmitter>? onBeforeSeed = null)
     {
         Parameters = parameters;
         Anchor = anchor;
@@ -1179,7 +1274,36 @@ internal sealed class WeaponRibbonEmitter
         int[] row = ScriptRender.Rotation(yaw, -pitch, 0).W;
         int Offset(int index) => ((row[index] >> 4) * parameters.Radius) >> 12;
         _offset = (Offset(6), Offset(7), Offset(8));
+        // gInitEmitterParticle.c:344-346 invokes sub->callback(3, object, 0, 0) before seeding.
+        onBeforeSeed?.Invoke(this);
         Spawn();
+    }
+
+    // gHandleBeamSweepEffect.c:99-101: msg 3 clears bit 3 (ground clip) and sets bit 0 (retire when empty).
+    internal void ApplyBeamSweepInitFlags() => _flags = (_flags & ~8) | 1;
+
+    // gHandleBeamSweepEffect.c:102: msg 3 sets obj->unk10 |= 1.
+    internal void SetRuntimeFlag10(byte mask) => RuntimeFlags10 |= mask;
+
+    // gInitEmitterParticle.c:391-393: msg 8 stops emission without message 7's immediate 0x4000 teardown.
+    internal void StopEmission() => _flags |= 0x2001;
+
+    // gSweepBeamSegments.c:250,:270,:278: moves segment node position to the map raycast contact point.
+    internal void SetParticlePosition(int index, int x, int y, int z)
+    {
+        var p = _active[index];
+        p.X = x;
+        p.Y = y;
+        p.Z = z;
+        _active[index] = p;
+    }
+
+    // gSweepBeamSegments.c:247,:251,:267,:276: sets node->flags |= 1 (p->flags bit 0, HitGround).
+    internal void MarkParticleClipped(int index)
+    {
+        var p = _active[index];
+        p.HitGround = true;
+        _active[index] = p;
     }
 
     internal bool Advance(int step, (int X, int Y, int Z) ownerPosition, bool ownerRetired,
@@ -1304,7 +1428,7 @@ internal sealed class WeaponRibbonEmitter
     }
 
     // gInitEmitterParticle.c:372-377 (case 10 teardown).
-    private void ReleaseAllLights()
+    internal void ReleaseAllLights()
     {
         if ((_flags & 2) == 0 || _lights is null) return;
         for (int i = 0; i < _active.Count; i++)
@@ -1364,4 +1488,235 @@ internal sealed class WeaponRibbonEmitter
             return moving;
         }
     }
+}
+
+/// <summary>
+/// Port of the kind-<c>0x59</c> glow draw primitives:
+/// <list type="bullet">
+/// <item><c>gTestFrustumFixedNear</c> (<c>func_80019D90</c>, <c>gTestFrustumFixedNear.c:45-72</c>)</item>
+/// <item><c>gEmitGouraudDisc</c> (<c>func_8001484C</c>, <c>gEmitGouraudDisc.c:75-207</c>)</item>
+/// <item><c>gEmitRayBurst</c> (<c>func_80014490</c>, <c>gEmitRayBurst.c:146-299</c>)</item>
+/// <item><c>gDrawGlowNodeList</c> dispatch (<c>func_80070158</c>, <c>gDrawGlowNodeList.c:134-142</c>)</item>
+/// </list>
+/// </summary>
+internal static class GlowNodeGeometry
+{
+    /// <summary>GP0 draw-mode word emitted before every Gouraud disc / ray burst (ABR 1 additive, <c>gEmitGouraudDisc.c:120</c>, <c>gEmitRayBurst.c:206</c>).</summary>
+    public const uint AdditiveDrawModeWord = 0xE10006A0u;
+
+    /// <summary>Near-depth offset passed by <c>gDrawGlowNodeList.c:134,137,140</c>.</summary>
+    public const int DepthOffset = 0x200;
+
+    /// <summary>
+    /// Port of <c>gTestFrustumFixedNear</c> (<c>func_80019D90</c>, <c>gTestFrustumFixedNear.c:45-72</c>):
+    /// returns 1 when <c>(pz &lt;&lt; 4) &lt;= 0x1000</c>, 0 when outside horizontal/vertical bounds,
+    /// and 2 when inside the view frustum.
+    /// </summary>
+    public static int TestFrustumFixedNear(short px, short py, short pz, int margin, int playerCount)
+    {
+        int depth = pz << 4;
+        if (depth <= 0x1000)
+            return 1;
+        int limit, extentX;
+        if (playerCount == 1)
+        {
+            limit = depth + ((pz << 6) + (margin << 4) + ((margin + margin * 2) >> 2));
+            extentX = px << 8;
+        }
+        else
+        {
+            limit = depth + ((pz << 6) + (margin << 5) + ((margin + margin * 2) >> 3));
+            extentX = px << 9;
+        }
+        if (extentX < 0)
+            extentX = -extentX;
+        if (limit < extentX)
+            return 0;
+        int extentY = py << 10;
+        if (extentY < 0)
+            extentY = -extentY;
+        depth = (depth << 4) - depth + (margin << 6)
+            + (((margin * 8 - margin) * 16 - margin) >> 6);
+        return (depth >= extentY ? 1 : 0) << 1;
+    }
+
+    /// <summary>
+    /// Selects <see cref="EmitGouraudDisc"/> or <see cref="EmitRayBurst"/> for <paramref name="actor"/>
+    /// per <c>gDrawGlowNodeList.c:134-142</c>: <c>unk8C &amp; 2</c> -&gt; Gouraud disc with packed
+    /// angle, <c>unk8C &amp; 4</c> -&gt; ray burst with packed angle/shift, else Gouraud disc with angle 0.
+    /// </summary>
+    public static IReadOnlyList<uint[]> EmitForNode(Kind59GlowActor actor, short sx, short sy, short depth)
+    {
+        short size = unchecked((short)actor.Unk12);
+        int packedAngle = (unchecked((short)actor.Unk90) << 8) | (actor.Unk8F & 0xFF);
+        if ((actor.Unk8C & 2) != 0)
+            return EmitGouraudDisc(sx, sy, depth, actor.Color0Word, actor.Color1Word,
+                actor.Unk8E, size, DepthOffset, packedAngle);
+        if ((actor.Unk8C & 4) != 0)
+            return EmitRayBurst(sx, sy, depth, actor.Color0Word, actor.Color1Word,
+                actor.Unk8E, size, DepthOffset, packedAngle);
+        return EmitGouraudDisc(sx, sy, depth, actor.Color0Word, actor.Color1Word,
+            actor.Unk8E, size, DepthOffset, 0);
+    }
+
+    /// <summary>
+    /// Port of <c>gEmitGouraudDisc</c> (<c>func_8001484C</c>, <c>gEmitGouraudDisc.c:75-207</c>):
+    /// emits one <c>0xE10006A0</c> draw-mode packet followed by <c>fp</c> semi-transparent
+    /// <c>POLY_G3</c> (<c>0x32</c>) triangles fanning around <c>(vx, vy)</c>.
+    /// </summary>
+    public static IReadOnlyList<uint[]> EmitGouraudDisc(short vx, short vy, short depth,
+        uint color0, uint color1, int count, int scale, int offsetZ, int angle)
+    {
+        int key = depth - offsetZ;
+        if (key <= 0)
+            return Array.Empty<uint[]>();
+
+        int scaled = (scale << 9) / depth;                                 // :107-109
+        int i = (scaled / 4) * 4;                                          // :125
+        if (i < 4) i = 4;                                                  // :126-128
+        int diff = i - count;
+        int fp = count + ((diff >> 31) & diff);                            // :129-130 min(count, i)
+        if (fp < 4)
+            return Array.Empty<uint[]>();
+
+        uint col0 = (color0 >> 8) | 0x32000000u;                           // :133-134
+        uint col1 = color1 >> 8;                                           // :135
+        uint tag = (uint)(key & 0xFFFFFF) | 0x06000000u;                   // :136
+        uint xy0 = PackXy(vx, vy);
+
+        var packets = new List<uint[]>(fp + 1);
+        packets.Add(new uint[] { 0x01000000u | (uint)(key & 0xFFFFFF), AdditiveDrawModeWord }); // :120-123
+
+        var tris = new uint[fp][];
+        for (int t = 0; t < fp; t++)
+        {
+            tris[t] = new uint[] { tag, col0, xy0, col1, 0u, col1, 0u };
+            packets.Add(tris[t]);
+        }
+
+        int q0 = 0;
+        int q1 = fp / 4;
+        int q2 = fp / 2;
+        int q3 = (fp * 3) / 4;
+
+        int angleHi = angle >> 8;                                          // :160
+        int angleLo = angle & 0xFF;                                        // :161
+        var (sin0, cos0) = RetailAngles.SinCos(angleHi);                   // :162
+        cos0 = unchecked(cos0 * scaled) >> 16;                             // :164
+        sin0 = unchecked(sin0 * scaled) >> 16;                             // :165
+        int step = 0x20000 / fp;                                           // :166
+
+        for (int k = 1; k <= fp / 4; k++)
+        {
+            var (sin1, cos1) = RetailAngles.SinCos(angleHi + (((k + angleLo) * step) / 32)); // :171
+
+            short c0s = unchecked((short)cos0);
+            short s0s = unchecked((short)sin0);
+            tris[q0][4] = PackXy(unchecked((short)(c0s + vx)), unchecked((short)(s0s + vy)));
+            tris[q1][4] = PackXy(unchecked((short)(vx - s0s)), unchecked((short)(c0s + vy)));
+            tris[q2][4] = PackXy(unchecked((short)(vx - c0s)), unchecked((short)(vy - s0s)));
+            tris[q3][4] = PackXy(unchecked((short)(s0s + vx)), unchecked((short)(vy - c0s)));
+
+            cos1 = unchecked(cos1 * scaled) >> 16;                         // :182
+            sin1 = unchecked(sin1 * scaled) >> 16;                         // :183
+            cos0 = cos1;
+            sin0 = sin1;
+
+            short c1s = unchecked((short)cos1);
+            short s1s = unchecked((short)sin1);
+            tris[q0++][6] = PackXy(unchecked((short)(c1s + vx)), unchecked((short)(s1s + vy)));
+            tris[q1++][6] = PackXy(unchecked((short)(vx - s1s)), unchecked((short)(c1s + vy)));
+            tris[q2++][6] = PackXy(unchecked((short)(vx - c1s)), unchecked((short)(vy - s1s)));
+            tris[q3++][6] = PackXy(unchecked((short)(s1s + vx)), unchecked((short)(vy - c1s)));
+        }
+
+        return packets;
+    }
+
+    /// <summary>
+    /// Port of <c>gEmitRayBurst</c> (<c>func_80014490</c>, <c>gEmitRayBurst.c:146-299</c>):
+    /// emits one <c>0xE10006A0</c> draw-mode packet followed by <c>fp</c> semi-transparent
+    /// <c>POLY_G3</c> (<c>0x32</c>) spike triangles swept in four mirrored quadrants around
+    /// <c>(sx, sy)</c>.
+    /// </summary>
+    public static IReadOnlyList<uint[]> EmitRayBurst(short sx, short sy, short len,
+        uint p1, uint p2, int p3, int p4, int p5, int p6)
+    {
+        int key = len - p5;
+        if (key <= 0)
+            return Array.Empty<uint[]>();
+
+        int quot = (p4 << 9) / len;                                        // :197-198
+        int i = quot << 2;                                                 // :211
+        if (i < 4) i = 4;                                                  // :212-214
+        int delta = i - p3;
+        int fp = p3 + ((delta >> 31) & delta);                             // :215-218
+        if (fp < 4)
+            return Array.Empty<uint[]>();
+
+        uint c2 = (p2 >> 8) | 0x32000000u;                                 // :220-222 tip colour
+        uint c1 = p1 >> 8;                                                 // :223 base colour
+        uint c0 = (uint)(key & 0xFFFFFF) | 0x06000000u;                    // :224
+
+        var packets = new List<uint[]>(fp + 1);
+        packets.Add(new uint[] { 0x01000000u | (uint)(key & 0xFFFFFF), AdditiveDrawModeWord }); // :206-209
+
+        var tris = new uint[fp][];
+        for (int t = 0; t < fp; t++)
+        {
+            tris[t] = new uint[] { c0, c2, 0u, c1, 0u, c1, 0u };
+            packets.Add(tris[t]);
+        }
+
+        int q0 = 0;
+        int q1 = fp / 4;
+        int q2 = fp / 2;
+        int q3 = (fp * 3) / 4;
+
+        int step = 0x20000 / fp;                                           // :247
+        int accu = step;                                                   // :248
+        int angle = p6 >> 8;                                               // :251
+        int shift = p6 & 0xFF;                                             // :252
+
+        for (int k = 1; k <= fp / 4; k++)
+        {
+            var (sine, cosine) = RetailAngles.SinCos(angle + accu / 32);   // :254
+            int va = unchecked(cosine * quot) >> 16;                       // :255-257
+            cosine = va;
+            va >>= shift;                                                  // :259
+            int vb = unchecked(sine * quot) >> 16;                         // :260-261
+            sine = vb;
+            vb >>= shift;                                                  // :263
+            accu += step;                                                  // :265
+
+            SetRayTri(tris[q0++],
+                unchecked((short)(cosine + sx)), unchecked((short)(sine + sy)),
+                unchecked((short)(sx - vb)), unchecked((short)(sy + va)),
+                unchecked((short)(sx + vb)), unchecked((short)(sy - va)));
+            SetRayTri(tris[q1++],
+                unchecked((short)(sx - sine)), unchecked((short)(cosine + sy)),
+                unchecked((short)(sx + va)), unchecked((short)(sy + vb)),
+                unchecked((short)(sx - va)), unchecked((short)(sy - vb)));
+            SetRayTri(tris[q2++],
+                unchecked((short)(sx - cosine)), unchecked((short)(sy - sine)),
+                unchecked((short)(sx + vb)), unchecked((short)(sy - va)),
+                unchecked((short)(sx - vb)), unchecked((short)(sy + va)));
+            SetRayTri(tris[q3++],
+                unchecked((short)(sine + sx)), unchecked((short)(sy - cosine)),
+                unchecked((short)(sx - va)), unchecked((short)(sy - vb)),
+                unchecked((short)(sx + va)), unchecked((short)(sy + vb)));
+        }
+
+        return packets;
+    }
+
+    private static void SetRayTri(uint[] tri, short x0, short y0, short x1, short y1, short x2, short y2)
+    {
+        tri[2] = PackXy(x0, y0);
+        tri[4] = PackXy(x1, y1);
+        tri[6] = PackXy(x2, y2);
+    }
+
+    private static uint PackXy(short x, short y) =>
+        (uint)(((y & 0xFFFF) << 16) | (x & 0xFFFF));
 }

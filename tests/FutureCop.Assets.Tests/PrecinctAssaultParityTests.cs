@@ -71,7 +71,7 @@ public class PrecinctAssaultParityTests
     /// func_8007D408 clamps both players on entry (gInitSelectionIndices.c:72-91), and func_8007E1A4
     /// steps +-1 inside [min, count-1] (gStepOptionsSetting.c:92-105) where count-1 is 4/3/3 = max
     /// (gInitSelectionIndices.c:54-62). The seed below therefore writes the index bytes directly -
-    /// the shape only a Crime War record (count 5 against max below 4, todo 270) can reach. The
+    /// the shape only a Crime War record (count 5 against max below 4) can reach. The
     /// shared vector grammar sets its inputs before its ops, so a loadoutInit op would clamp that
     /// seed back to max; the case is expressed here instead.
     /// The two caller differences are inert for the same reason: retail also clamps in mode 0 on

@@ -124,11 +124,16 @@ public sealed class MisFile
     /// Reassembles a streamed SHOC/SDAT payload (with FILL read-block skips) starting at
     /// <paramref name="headerStart"/> (24 bytes before the Cobj/Cbmp record tag).
     /// </summary>
-    public static byte[]? ReassembleStreamedPayload(byte[] data, int headerStart, int payloadSize)
+    public static byte[]? ReassembleStreamedPayload(ReadOnlySpan<byte> data, int headerStart, int payloadSize) =>
+        ReassembleStreamedPayload(data, headerStart, payloadSize, 60, false);
+
+    /// <summary>Reassembles a stream with the caller's header and packet-padding rules.</summary>
+    public static byte[]? ReassembleStreamedPayload(ReadOnlySpan<byte> data, int headerStart, int payloadSize,
+        int minimumHeaderLength, bool trimFinalPacket)
     {
-        if (headerStart < 0 || headerStart + 8 > data.Length) return null;
-        int headerLength = BinaryPrimitives.ReadInt32LittleEndian(data.AsSpan(headerStart + 4));
-        if (headerLength < 60 || headerLength > data.Length - headerStart) return null;
+        if (headerStart < 0 || headerStart > data.Length - 8) return null;
+        int headerLength = BinaryPrimitives.ReadInt32LittleEndian(data[(headerStart + 4)..]);
+        if (headerLength < minimumHeaderLength || headerLength > data.Length - headerStart) return null;
         int packet = headerStart + headerLength;
         if (payloadSize < 0 || payloadSize > data.Length) return null;
         var payload = new byte[payloadSize];
@@ -136,23 +141,25 @@ public sealed class MisFile
         uint fillTag = ChunkReader.TagValue("FILL");
         uint shocTag = ChunkReader.TagValue("SHOC");
         uint sdatTag = ChunkReader.TagValue("SDAT");
-        while (copied < payload.Length && packet + 20 <= data.Length)
+        while (copied < payload.Length && packet <= data.Length - 4)
         {
-            uint tag = BinaryPrimitives.ReadUInt32LittleEndian(data.AsSpan(packet));
-            int length = (int)BinaryPrimitives.ReadUInt32LittleEndian(data.AsSpan(packet + 4));
-            if (length < 12 || length > data.Length - packet) return null;
+            uint tag = BinaryPrimitives.ReadUInt32LittleEndian(data[packet..]);
             if (tag == fillTag)
             {
-                // func_8002902C skips the remainder of the read block.
+                // gParseStreamedModuleChunks.c:94-104,188-190: FILL skips the read block.
                 packet = (int)(((long)packet / 0x6000 + 1) * 0x6000);
                 continue;
             }
-            uint subtype = BinaryPrimitives.ReadUInt32LittleEndian(data.AsSpan(packet + 16));
-            if (tag != shocTag || subtype != sdatTag ||
-                length < 20 || length - 20 > payload.Length - copied)
+            if (packet > data.Length - 20) return null;
+            int length = (int)BinaryPrimitives.ReadUInt32LittleEndian(data[(packet + 4)..]);
+            if (length < 12 || length > data.Length - packet) return null;
+            uint subtype = BinaryPrimitives.ReadUInt32LittleEndian(data[(packet + 16)..]);
+            if (tag != shocTag || subtype != sdatTag || length < 20 ||
+                (!trimFinalPacket && length - 20 > payload.Length - copied))
                 return null;
-            Buffer.BlockCopy(data, packet + 20, payload, copied, length - 20);
-            copied += length - 20;
+            int toCopy = Math.Min(length - 20, payload.Length - copied);
+            data.Slice(packet + 20, toCopy).CopyTo(payload.AsSpan(copied));
+            copied += toCopy;
             packet += length;
         }
         return copied == payload.Length ? payload : null;

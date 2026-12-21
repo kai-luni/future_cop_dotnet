@@ -26,6 +26,13 @@ namespace FutureCop.Assets.Tests;
 /// 0x00 and therefore starts no voice in retail either (func_80047284 resolves id 0 to the 0xFF
 /// slot and skips the play).
 /// </para>
+/// <para>
+/// Type-28 carriers are the exception to "the unit plays its own fire sound": gInitType28Entity.c:76-77
+/// clears the carrier's +0xA0 word after spawning the mounted children, so the carrier never steps
+/// its own scheduler (gHandleType5Entity.c:292-294) and the children play the sound from their part
+/// positions instead (gUpdateMountedTurret.c:354-364, gFireEntityWeapon.c:451-453). The type-28 pin
+/// lives in <see cref="Type28CarrierIsSilentAndItsMountedChildrenPlayTheFireSoundAtTheirPartPositions"/>.
+/// </para>
 /// </remarks>
 public sealed class ArmyFireSoundTests
 {
@@ -69,7 +76,6 @@ public sealed class ArmyFireSoundTests
 
     [ConftTheory]
     [InlineData(77)] // type-5 tank, team 2, key 6 -> 0x4E
-    [InlineData(7)]  // type-28 heavy tank, team 1, key 3 -> 0x50
     public void FreeStandingUnitFirePlaysTheFireSoundPositionallyAtTheShooter(int recordId)
     {
         var scene = SpawnUnitScene(recordId, out var unit);
@@ -88,6 +94,113 @@ public sealed class ArmyFireSoundTests
         Assert.True(mixer.ActiveVoiceCount > 0, "the fire sound is not audible");
         Assert.True(play.Volume < 0x7F, $"volume {play.Volume} should be attenuated");
         Assert.Equal(SpatialSound.ComputePan(-0x800, 0, 0), play.Pan);
+    }
+
+    /// <summary>
+    /// Todo 253b re-pin of the type-28 case (old pin: record 7 in
+    /// <see cref="FreeStandingUnitFirePlaysTheFireSoundPositionallyAtTheShooter"/> asserted the
+    /// CARRIER played 0x50 at its own +0x50/+0x58; cause: the port now spawns the mounted children
+    /// and clears the carrier's +0xA0 word like retail). C: gInitType28Entity.c:60-75 spawns one
+    /// kind-0x15 child per present aRSL entry 3+slot and :76-77 clears the carrier's +0xA0 word, so
+    /// the class-5 tail never steps the carrier's own scheduler (gHandleType5Entity.c:292-294 gates
+    /// on +0xA0 != 0) - the carrier is silent in retail once the children hold the slots. Each
+    /// child copied the slot at spawn (gInitActorFromSpawn.c, unless the per-slot flag byte carries
+    /// bit 0x4) and fires from its own part position (gUpdateMountedTurret.c:354-364 ->
+    /// gFireEntityWeapon.c:451-453 plays the definition's +0x1C sound at the firing actor's
+    /// +0x50/+0x58). CONFT record 7 carries four present slots (aRSL 3..6 = Cobj 38/38/39/39), flag
+    /// bytes 0x00 (bit 0x4 clear on every slot) and key-3 descriptors at +0x24 and +0x54/+0x64/+0x74,
+    /// so all four children hold a 0x50 slot and the carrier holds none.
+    /// </summary>
+    [ConftFact]
+    public void Type28CarrierIsSilentAndItsMountedChildrenPlayTheFireSoundAtTheirPartPositions()
+    {
+        var scene = SpawnUnitScene(7, out var unit);
+        var children = unit.Children.OfType<MountedCarrierChildEntity>().ToList();
+        Assert.Equal(4, children.Count);
+        for (int slot = 0; slot < 4; slot++)
+        {
+            var child = children[slot];
+            Assert.Same(child, unit.Children[slot]);
+            Assert.Equal(unit.RuntimeId + 1 + slot, child.RuntimeId); // gSpawnQueuedEntity.c:57-59
+            Assert.Equal(0x15, child.DispatchType);
+            Assert.Equal(0x10u, child.Flags & 0x10u);                 // gInitType28Entity.c:69
+            Assert.Equal(slot, child.Part.Part);                      // part index = slot i
+            Assert.Equal(0x00, child.Part.TurretFlags);               // tACT +0x4C+i, bit 0x4 clear
+            Assert.Equal(0x65, child.SlotIndex);                      // tACT +0x50+i column byte
+            var attack = Assert.IsType<ArmyTypeHandler>(child.Attack);
+            Assert.Equal(ArmyTypeHandlerKind.MountedPartChild, attack.Kind);
+            Assert.True(attack.HasAttack);
+            Assert.Equal(0x50, attack.Slot.Definition!.W1C);          // key 3 -> sound 0x50
+        }
+        Assert.Same(scene.ModelById(38), children[0].Part.Model);     // aRSL entries 3..6
+        Assert.Same(scene.ModelById(38), children[1].Part.Model);
+        Assert.Same(scene.ModelById(39), children[2].Part.Model);
+        Assert.Same(scene.ModelById(39), children[3].Part.Model);
+
+        var mixer = new SoundMixer(SoundBank.FromMisFile(Conft));
+        scene.SfxMixer = mixer;
+        // Listener 0x800 east of the carrier: the pan must reflect the firing child's position.
+        scene.SoundListener = () => (unit.X + 0x800, unit.Z, 0);
+        int soundId = children[0].Attack!.Slot.Definition!.W1C;
+        // The carrier's own slot runtime words: untouched while its +0xA0 word is cleared.
+        var carrierSlot = unit.ArmyHandler!.Slot;
+        ushort carrierFrameAcc = carrierSlot.FrameAcc24;
+        byte carrierPlaying = carrierSlot.Playing22;
+        ushort carrierBurst = carrierSlot.Burst26;
+
+        var play = RunUntilChildFireSound(scene, unit, children, soundId, mixer);
+        Assert.Equal(SoundMixer.SoundPlayKind.Positional, play.Kind);
+        Assert.Equal(soundId, play.Id);                               // attack def +0x1C (8005F6E8.c:452)
+        Assert.True(play.Started, "the child fire sound started no voice");
+        Assert.True(mixer.ActiveVoiceCount > 0, "the child fire sound is not audible");
+        Assert.True(play.Volume < 0x7F, $"volume {play.Volume} should be attenuated");
+        // The play sits at a mounted child's part position, not at the carrier's +0x50/+0x58.
+        Assert.Contains(children, c => c.Part.Position.X == play.SourceX && c.Part.Position.Z == play.SourceZ);
+        Assert.NotEqual((unit.X, unit.Z), (play.SourceX, play.SourceZ));
+        Assert.Equal(SpatialSound.ComputePan(play.SourceX - (unit.X + 0x800), play.SourceZ - unit.Z, 0), play.Pan);
+        // Carrier silence: its own scheduler never stepped during the whole run.
+        Assert.Equal(carrierFrameAcc, carrierSlot.FrameAcc24);
+        Assert.Equal(carrierPlaying, carrierSlot.Playing22);
+        Assert.Equal(carrierBurst, carrierSlot.Burst26);
+    }
+
+    /// <summary>
+    /// Pins the Sky Captain drone in the carrier's engagement box (the <see cref="RunUntilOwnFireSound"/>
+    /// pattern) and returns the first fire-sound play that sits at one of the mounted children's part
+    /// positions, asserting every frame that no fire sound comes from the carrier's own position.
+    /// The frame's sounds are isolated through the army world's unbounded SoundsPlayed list; the
+    /// mixer outcome is read back from the rolling RecentPlays window.
+    /// </summary>
+    private static SoundMixer.SoundPlay RunUntilChildFireSound(LevelScene scene, SpawnedCsacUnit unit,
+        List<MountedCarrierChildEntity> children, int soundId, SoundMixer mixer)
+    {
+        var drone = scene.SkyCaptain!.Drone!;
+        var basis = new int[9];
+        int seen = scene.ArmySounds.Count;
+        for (int tick = 0; tick < 900; tick++)
+        {
+            unit.FillBasis(basis);
+            drone.Body.Pos[0] = drone.Body.DC[0] = drone.Drone.Pos[0] = unit.X + (basis[6] * DroneReach >> 16);
+            drone.Body.Pos[1] = drone.Body.DC[1] = drone.Drone.Pos[1] = unit.Y + 3000;
+            drone.Body.Pos[2] = drone.Body.DC[2] = drone.Drone.Pos[2] = unit.Z + (basis[8] * DroneReach >> 16);
+            scene.AdvanceSoloFrame(RetailClock.LocomotionTicks, 1, 0, AnalogPad.Digital);
+            var fresh = scene.ArmySounds.Skip(seen).ToList();
+            seen = scene.ArmySounds.Count;
+            foreach (var sound in fresh)
+            {
+                if (sound.Id != soundId) continue;
+                // gInitType28Entity.c:76-77: the carrier itself never plays its fire sound. The
+                // post-frame positions are the fire-time ones (the rail step and the child ticks
+                // both run inside this frame's message-6 walk).
+                Assert.NotEqual((unit.X, unit.Z), (sound.X, sound.Z));
+                if (!children.Any(c => c.Part.Position.X == sound.X && c.Part.Position.Z == sound.Z))
+                    continue;
+                return mixer.RecentPlays.Last(p => p.Kind == SoundMixer.SoundPlayKind.Positional
+                    && p.Id == soundId && p.SourceX == sound.X && p.SourceZ == sound.Z);
+            }
+        }
+        Assert.Fail($"the mounted children of unit {unit.RecordId} never played their fire sound 0x{soundId:X2}");
+        return default!;
     }
 
     [ConftTheory]
@@ -154,7 +267,9 @@ public sealed class ArmyFireSoundTests
         var play = RunUntilOwnFireSound(scene, unit, soundId, mixer);
         Assert.False(play.Started);
         Assert.Equal(0, play.Volume);
-        Assert.Equal(0, mixer.ActiveVoiceCount);
+        // Only the two reserved D_800A1810 handles are active (gInitSoundPools.c:97-101); the
+        // out-of-range fire started no voice of its own.
+        Assert.Equal(2, mixer.ActiveVoiceCount);
     }
 
     [ConftFact]
