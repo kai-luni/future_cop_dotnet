@@ -228,6 +228,13 @@ public sealed class LevelWeapons
     internal int BeamControlPart { get; private set; } = -1;
 
     /// <summary>
+    /// Clears the control <c>+0x2FC</c> word to <c>-1</c> (<c>gUpdatePlayerEntity.c:209</c>).
+    /// Called every frame for each player entity independent of the dead/respawn poll gate so a
+    /// laser fired on the death frame cannot leave a stale segment for the respawn frame.
+    /// </summary>
+    internal void ResetBeamControlPart() => BeamControlPart = -1;
+
+    /// <summary>
     /// The beam geometry of the live beams, rebuilt by every <see cref="AdvanceBeams"/> call from
     /// the per-type dispatch of gBeamPartUpdate.c:389-422: ribbons (0x0B, with chain arcs), tracers
     /// (0x0C). Types 0x0A and 0x0E emit no beam geometry in retail and none here. The live dome lobe
@@ -409,8 +416,9 @@ public sealed class LevelWeapons
         _lastParts = parts;
         // gUpdatePlayerEntity.c:209: the control +0x2FC word is reset to -1 at the top of the
         // player update, before any slot is read, so the beam segment of gDrawGlowDiscEffect.c:316
-        // exists only on frames whose own gBeamPartUpdate call stored a side.
-        BeamControlPart = -1;
+        // exists only on frames whose own gBeamPartUpdate call stored a side. LevelScene also calls
+        // ResetBeamControlPart every frame independent of the dead/respawn poll gate.
+        ResetBeamControlPart();
         Slots.AdvanceTimers(delta);
 
         // func_80055E10:61: a locked control block returns before any slot is read, so a paused or
@@ -1641,6 +1649,8 @@ public sealed class LevelWeapons
         var to = (unchecked(from.X + ((arm.W[6] << 4) >> 8)),
             unchecked(from.Y + ((arm.W[7] << 4) >> 8)),
             unchecked(from.Z + ((arm.W[8] << 4) >> 8)));
+        // gEmitObjectBeamSegment.c:86 draws from func_80019668 (the shared primary stream) during
+        // rendering; like retail, this assumes a 1:1 render-to-simulation frame cadence.
         uint color = BeamGeometry.BeamSparkColorTable[(int)(Random() % 3u)];
         return new BeamSegment(side, from, to, color);
     }

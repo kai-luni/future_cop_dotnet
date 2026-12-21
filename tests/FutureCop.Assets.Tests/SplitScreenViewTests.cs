@@ -187,28 +187,17 @@ public sealed class SplitScreenViewTests
         var origins = new[] { level.MechWorld, (p2.X, p2.Y, p2.Z) };
         var records = new[] { level.ChaseCamera, level.SecondChaseCamera };
         var views = new Gte.Mat[2];
-        var eyeOffsets = new (int X, int Y, int Z)[2];
-        int[] yaws = { level.ChaseCamera.CameraYaw, level.SecondChaseCamera.CameraYaw };
-        level.UseOrbitYawForTests = true;
         for (int v = 0; v < 2; v++)
         {
             Assert.Equal(0, cameras[v].PresetState);
-            // Record-driven camera: replay the pass's own record words through the orbit path - the caller yaw
-            // plus the record's eased pitch and its gComputeBoomDistance boom with the zoom term
-            // along axis70 - so the reference view is rebuilt from the record's public words, not
-            // read back from the pass.
+            // PR #90 r1 Finding 1: rebuild the retail view independently from the pass's own
+            // record words (gSetCameraRotation.c:49-53 -> gBuildRotationMatrix + gBuildViewMatrix,
+            // gSetCameraPosition.c:54-59 -> -gMulMatrixVector(matrix, eye - origin)).
             var record = records[v];
-            level.Render(cameras[v] with
-            {
-                Yaw = -yaws[v] * 360.0 / 4096,
-                Elevation = record.CameraPitch * 360.0 / 4096.0,
-                Distance = (ChaseCameraState.ComputeBoomDistance(record.CameraPitch) - unchecked(record.Zoom << 7)) / 16,
-            });
-            views[v] = level.LastView!.Value;
-            eyeOffsets[v] = (level.Eye.X - level.MechWorld.X, level.Eye.Y - level.MechWorld.Y, level.Eye.Z - level.MechWorld.Z);
+            views[v] = RecordDrivenDrawnViewTests.RetailViewMatrix(
+                record.CameraYaw, record.CameraPitch, record.Eye, origins[v]);
         }
 
-        level.UseOrbitYawForTests = false;
         flow.RenderScene(new byte[W * H * 4], 1);
         var passes = level.LastSplitPasses;
         var geometries = new List<long>[2];
@@ -220,7 +209,7 @@ public sealed class SplitScreenViewTests
             Assert.Equal((2, LevelScene.SplitOfx), (pass.Pass.PlayerCount, pass.Pass.Ofx));
             Assert.Equal(origins[v], pass.Pass.Origin);
             Assert.Equal(MatKey(views[v]), MatKey(pass.View));
-            var eye = (origins[v].X + eyeOffsets[v].X, origins[v].Y + eyeOffsets[v].Y, origins[v].Z + eyeOffsets[v].Z);
+            var eye = records[v].Eye;
             Assert.Equal(eye, pass.Eye);
             var anchor = level.ViewGroundAnchorTable[v];
             Assert.Equal((anchor.CellZ, anchor.CellX), pass.CellOrigin);
@@ -450,14 +439,16 @@ public sealed class SplitScreenViewTests
     /// (:228-233). Forcing level 4 through <c>LevelScene.CaptainStrategyLevelOverride</c> on the same
     /// menu session gives back all four previous digests (9CA4215F/E855DAA2/BC03252F/59FE3EA0); the
     /// tile/face/cell counts are unchanged.
-    /// Re-pinned for the record-driven camera: the drawn view now takes the record's eased pitch and
-    /// gComputeBoomDistance boom with the zoom term along axis70 (gUpdateChaseCamera.c:440-458,491,
-    /// 513) instead of the caller's elevation and distance, so the live frame moves to
-    /// 4E073AFB/86CF60D0 with counts (153, 158, 5). The test keeps three arms: live, then
-    /// <c>UseOrbitElevationAndBoomForTests</c> restoring only the caller elevation and boom (record
-    /// yaw kept) which reproduces the pre-record-driven digests 620B3788/29758818 with counts (262, 187, 4)
-    /// byte for byte, then <c>UseOrbitYawForTests</c> as well, which reproduces the pre-239 digests
-    /// 1D961187/4217B2C2 with counts (265, 162, 4).
+    /// Re-pinned for PR #90 r1 Finding 1: the drawn view is now built directly from the record's
+    /// retail rotation (<c>gBuildRotationMatrix</c> / <c>gBuildViewMatrix</c>) and retail eye
+    /// (<see cref="ChaseCameraState.Eye"/>, <c>gComputeCameraEye.c</c> + <c>gSetCameraPosition.c</c>),
+    /// so the live frame moves to FE268D25/1D65B9A6 with counts (307, 172, 7) and eye
+    /// (581632, 59264, 676033). The test keeps four arms: live retail C eye, then
+    /// <c>UseBoomApproximationForTests</c> restoring the intermediate 310 radial-boom approximation
+    /// (4E073AFB/86CF60D0, counts (153, 158, 5)), then <c>UseOrbitElevationAndBoomForTests</c>
+    /// restoring the pre-310 caller elevation/boom with record yaw (620B3788/29758818, counts
+    /// (262, 187, 4)), then <c>UseOrbitYawForTests</c> restoring the pre-239 orbit view
+    /// (1D961187/4217B2C2, counts (265, 162, 4)).
     /// </summary>
     [ConftFact]
     public void SoloFrameIsByteIdenticalToTheRecordedBase()
@@ -467,13 +458,23 @@ public sealed class SplitScreenViewTests
         Assert.Null(flow.Level!.SecondPlayer);
         var bgrx = new byte[W * H * 4];
         flow.RenderScene(bgrx, 1);
-        // Record-driven camera, live record: the drawn view takes the record's eased pitch and boom
-        // (gUpdateChaseCamera.c:440-458,491,513) instead of the caller's elevation and distance.
+        // PR #90 r1 Finding 1, live retail C eye: ChaseCameraState.Eye + gBuildViewMatrix / gSetCameraPosition.
+        Assert.Equal(flow.Level.ChaseCamera.Eye, flow.Level.Eye);
+        Assert.Equal("FE268D252AD5CFFF99B509DE1F954E3799FD8658FA8D0AA9ACC9C8638E012799",
+            Convert.ToHexString(SHA256.HashData(flow.Level.Rgb)));
+        Assert.Equal("1D65B9A681BCC21EC4F90AA1D54CAB019ADCA5EFB96E3BFC9FC6782D012218B4",
+            Convert.ToHexString(SHA256.HashData(bgrx)));
+        Assert.Equal((307, 172, 7), (flow.Level.TilePackets, flow.Level.MechFaces, flow.Level.VisibleCells));
+        // PR #90 r1 Finding 1 attribution: restoring the intermediate 310 radial-boom approximation
+        // reproduces the pre-r1 frame byte for byte in the same replay.
+        flow.Level.UseBoomApproximationForTests = true;
+        flow.RenderScene(bgrx, 1);
         Assert.Equal("4E073AFB119E8C27B93EDB0700B2656A170FFFAB42CABF446BF79659064CF151",
             Convert.ToHexString(SHA256.HashData(flow.Level.Rgb)));
         Assert.Equal("86CF60D08AAF75E28838485F41019C64B88E48E71957FD230B719E6C6181AF72",
             Convert.ToHexString(SHA256.HashData(bgrx)));
         Assert.Equal((153, 158, 5), (flow.Level.TilePackets, flow.Level.MechFaces, flow.Level.VisibleCells));
+        flow.Level.UseBoomApproximationForTests = false;
         // Record-driven camera attribution: restoring only the caller's elevation and boom (record yaw kept)
         // reproduces the pre-record-driven frame byte for byte in the same replay.
         flow.Level.UseOrbitElevationAndBoomForTests = true;
@@ -643,7 +644,7 @@ public sealed class SplitScreenViewTests
         // Place player 2 at a distinct ground position near player 1's emitters so both split
         // passes see the live kind-0x5E emitters from different pass origins.
         p2.X = p1.X + 0x2000;
-        p2.Z = p1.Z + 0x2000;
+        p2.Z = p1.Z - 0x2000;
         p2.Y = LevelGround.Height(level.Map, p2.X, 0x100000, p2.Z, out _);
         p2.Angle = p1.Angle;
         level.SecondChaseCamera.PlaceAtSpawn(p2.X, p2.Y, p2.Z, p2.Angle);
@@ -793,6 +794,10 @@ public sealed class SplitScreenViewTests
         level.SecondChaseCamera.PlaceAtSpawn(p1.X, p1.Y, p1.Z, p1.Angle);
         flow.Advance(FrameSeconds);
         (p2.X, p2.Y, p2.Z, p2.Angle) = (p1.X, p1.Y, p1.Z, p1.Angle);
+        // Re-place both camera records at the coincident pose after Advance (rival push during the
+        // frame nudges their eyes slightly apart, which the retail C-eye drawn view now honours).
+        level.ChaseCamera.PlaceAtSpawn(p1.X, p1.Y, p1.Z, p1.Angle);
+        level.SecondChaseCamera.PlaceAtSpawn(p2.X, p2.Y, p2.Z, p2.Angle);
 
         level.PointTileRasterSuppressed = true;
         level.RenderSplit(flow.Camera, flow.Camera);
@@ -1082,11 +1087,16 @@ public sealed class SplitScreenViewTests
     private static (LevelCamera First, LevelCamera Second) StandPlayersInSight(LevelScene level)
     {
         var p1 = level.Walker!;
+        var p1Pos = level.MechWorld;
         var p2 = level.SecondPlayer!;
-        p2.X = p1.X;
-        p2.Z = p1.Z + 0x8000;
+        p2.X = p1Pos.X;
+        p2.Z = p1Pos.Z + 0x8000;
         p2.Y = LevelGround.Height(level.Map, p2.X, 0x100000, p2.Z, out _);
         p2.Angle = 0x800;
+        // Re-place both chase camera records at the pass origins so the retail C-eye view
+        // follows each player instead of staying at its pre-teleport spawn coordinates.
+        level.ChaseCamera.PlaceAtSpawn(p1Pos.X, p1Pos.Y, p1Pos.Z, p1.Angle);
+        level.SecondChaseCamera.PlaceAtSpawn(p2.X, p2.Y, p2.Z, p2.Angle);
         return (new LevelCamera(Yaw: 0.0, Elevation: 35.0, Distance: 0x1C00),
             new LevelCamera(Yaw: 180.0, Elevation: 35.0, Distance: 0x1C00));
     }

@@ -126,6 +126,18 @@ public sealed class ChaseCameraState
     /// <summary>Active camera eye (<c>gCamera-&gt;eye</c> at <c>+0x7C/+0x80/+0x84</c>, <c>gSetCameraPosition.c:54</c>).</summary>
     public (int X, int Y, int Z) Eye { get; private set; }
 
+    /// <summary>
+    /// Active camera eye before the two shake <c>gVectorMulAdd</c> displacements
+    /// (<c>gUpdateChaseCamera.c:513-533</c>); equals <see cref="Eye"/> when no shake ran.
+    /// </summary>
+    public (int X, int Y, int Z) UnshakenEye { get; private set; }
+
+    /// <summary>
+    /// Row-major 16.16 camera rotation <c>gCamera-&gt;rotation</c> (<c>+0x58..+0x78</c>, built by
+    /// <c>gBuildRotationMatrix(CameraYaw, CameraPitch, 0)</c> inside <c>gSetCameraRotation</c>).
+    /// </summary>
+    public ReadOnlySpan<int> Rotation => _rotation;
+
     /// <summary>Spring-eased follow height (<c>info+0xD4</c>, <c>gSpringFollowHeight.c:44-89</c>).</summary>
     public int FollowHeight { get; private set; }
 
@@ -260,6 +272,7 @@ public sealed class ChaseCameraState
         CameraYaw = 0;
         CameraPitch = 0;
         Eye = default;
+        UnshakenEye = default;
         FollowHeight = 0;
         Zoom = 0;
         _followAccum = 0;
@@ -283,6 +296,7 @@ public sealed class ChaseCameraState
         int yaw = unchecked(heading + entry.Yaw);
         Eye = ComputeCameraEye(posX, posY, posZ, heading, yaw, entry.Pitch, entry.Distance,
             entry.OffsetX, entry.OffsetY, entry.OffsetZ, zoom: 0, heightBias: 0);
+        UnshakenEye = Eye;
         SetCameraRotation(yaw, entry.Pitch);
         _offsetX = entry.OffsetX;
         _offsetY = entry.OffsetY;
@@ -439,6 +453,7 @@ public sealed class ChaseCameraState
             _offsetX, _offsetY, _offsetZ, Zoom, heightBias: 0);
         SetCameraRotation(yaw, pitch);
         eye = VectorMulAdd(eye, _rotation[6], _rotation[7], _rotation[8], unchecked(Zoom << 7));
+        UnshakenEye = eye;
         // The shake draws both func_80019668 values right here, inside the camera update
         // (gUpdateChaseCamera.c:516-533, called from gUpdatePlayerEntity.c:292), so they take their
         // place in the primary stream in frame order. The renderer reuses the stored pair.

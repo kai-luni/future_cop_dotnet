@@ -845,6 +845,9 @@ public class LinkedPropPlacementTests
         Assert.Equal(Ps1.Rotation(0xC04, 0, 0), prop.Pose.W);
         Assert.Null(prop.Target);
 
+        // Pin the controlled caller camera: the walker is teleported beside record 97 on M3B
+        // to inspect its drawn faces, not chase-camera follow-height settling.
+        scene.UseOrbitElevationAndBoomForTests = true;
         var camera = new LevelCamera(0.0, 20.0, 0x1200);
         scene.Render(camera);
         int withProp = scene.CactLinkedPropPrimitives;

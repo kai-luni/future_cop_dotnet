@@ -3538,6 +3538,10 @@ public sealed partial class LevelScene
         try
         {
         _walkerWorld.Pads[0] = pad;
+        // gUpdatePlayerEntity.c:209: clear control +0x2FC at the top of every player update,
+        // before the death/respawn early return (:228-237), so a laser fired on the death frame
+        // cannot emit a stale segment (or draw from func_80019668) on the respawn frame.
+        _weapons?.ResetBeamControlPart();
         UpdateHudLabel();
         // func_800588D4:259 runs the player unit update, not the bare walker: func_80055988 applies the
         // position shift, the L1+R1 form change, the control masks, and then dispatches to the walker
@@ -3808,6 +3812,9 @@ public sealed partial class LevelScene
         AnalogPad pad, int frameDelta)
     {
         _walkerWorld!.Pads[1] = pad;
+        // gUpdatePlayerEntity.c:209: clear P2's control +0x2FC every frame, independent of the
+        // dead/respawn poll gate.
+        _secondWeapons?.ResetBeamControlPart();
         bool wasDead = unit.Dead;
         if (!wasDead)
         {
@@ -4367,6 +4374,15 @@ public sealed partial class LevelScene
     /// </summary>
     internal bool UseOrbitElevationAndBoomForTests { get; set; }
 
+    /// <summary>
+    /// Test-only attribution switch for PR #90 round 1 Finding 1: restores the intermediate 310
+    /// boom approximation (<see cref="ViewTransform.Turn"/> with the record pitch and radial boom
+    /// <c>(gComputeBoomDistance(pitch) - (zoom &lt;&lt; 7)) / 16</c> around the mech centre) instead
+    /// of the retail <c>gComputeCameraEye</c> eye (<see cref="ChaseCameraState.Eye"/>). Production
+    /// never sets it.
+    /// </summary>
+    internal bool UseBoomApproximationForTests { get; set; }
+
     /// <summary>Compare a drawn frame with its unshaken translation, without changing simulation or RNG.</summary>
     internal bool SuppressDrawnShakeForTests { get; set; }
 
@@ -4424,18 +4440,43 @@ public sealed partial class LevelScene
             : resolved.Distance;
 
     /// <summary>
-    /// gUpdateChaseCamera.c:512-533 moves the eye, not the orientation. Both shake terms are
-    /// world-space vectors along the recorded camera axes: +0x64 along the pitched up axis
-    /// (<c>_rotation[3..5]</c>) and +0x58 along the right axis (<c>_rotation[0..2]</c>), each
-    /// applied with the signed middle-product rounding of gVectorMulAdd (gUpdateChaseCamera.c:525-533).
-    /// Project the summed displacement into the viewer matrix instead of subtracting a raw
-    /// <c>&lt;&lt; 3</c> word from Tx: the two fixed-point products quantize per component, so the
-    /// shortcut differs once the world vector is rotated into the view (a lateral random of 1 at
-    /// yaw 0x200 gives retail (5,0,-6), which projects to 7, while the shortcut uses 8).
-    /// Reuse the pair from the update even if its charge decayed to zero afterwards.
+    /// Builds the drawn view matrix for one render pass.
+    /// Once the pass has a chase-camera record (and no test attribution switch forces an older
+    /// path), the view is built directly from that record's retail rotation
+    /// (<c>gSetCameraRotation.c:49-53</c> -> <c>gBuildRotationMatrix</c> / <c>gBuildViewMatrix.c:56</c>)
+    /// and retail eye (<see cref="ChaseCameraState.Eye"/>, computed by <c>gComputeCameraEye.c</c>
+    /// plus zoom and both shake <c>gVectorMulAdd</c> displacements in <c>gUpdateChaseCamera.c:511-533</c>),
+    /// translated into pass-origin-relative world units via <c>gSetCameraPosition.c:54-59</c>
+    /// (<c>inverse = -matrix * (eye - origin)</c>, <c>gMulMatrixVector.c:45-68</c>).
+    /// Before a record exists, or under the test-only attribution switches
+    /// (<see cref="UseOrbitYawForTests"/>, <see cref="UseOrbitElevationAndBoomForTests"/>,
+    /// <see cref="UseBoomApproximationForTests"/>), falls back to <see cref="ViewTransform.Turn"/>
+    /// plus the projected shake displacement.
     /// </summary>
-    private Gte.Mat DrawnView(LevelCamera resolved, ChaseCameraState chase)
+    private Gte.Mat DrawnView(LevelCamera resolved, ChaseCameraState chase, (int X, int Y, int Z) origin)
     {
+        if (chase.HasCamera && !UseOrbitYawForTests
+            && !UseOrbitElevationAndBoomForTests && !UseBoomApproximationForTests)
+        {
+            var rot = chase.Rotation;
+            // gBuildViewMatrix.c:56 (gTransposeMatrix3x3): Gte.Mat.W is column-major, so W[i + 3*j] = rot[3*i + j].
+            var w = new[]
+            {
+                rot[0], rot[3], rot[6],
+                rot[1], rot[4], rot[7],
+                rot[2], rot[5], rot[8],
+            };
+            var eye = SuppressDrawnShakeForTests ? chase.UnshakenEye : chase.Eye;
+            int rx = unchecked(eye.X - origin.X);
+            int ry = unchecked(eye.Y - origin.Y);
+            int rz = unchecked(eye.Z - origin.Z);
+            // gSetCameraPosition.c:54-59 + gMulMatrixVector.c:45-68 in pass-origin-relative world units.
+            int tx = unchecked(-(MechMath.Fmul(w[0], rx) + MechMath.Fmul(w[3], ry) + MechMath.Fmul(w[6], rz)));
+            int ty = unchecked(-(MechMath.Fmul(w[1], rx) + MechMath.Fmul(w[4], ry) + MechMath.Fmul(w[7], rz)));
+            int tz = unchecked(-(MechMath.Fmul(w[2], rx) + MechMath.Fmul(w[5], ry) + MechMath.Fmul(w[8], rz)));
+            return new Gte.Mat(w, tx, ty, tz);
+        }
+
         var view = ViewTransform.Turn(DrawnViewYawDegrees(resolved, chase), DrawnViewElevationDegrees(resolved, chase),
             _mechCx, _mechCy, _mechCz, DrawnViewBoomDistance(resolved, chase));
         if (SuppressDrawnShakeForTests) return view;
@@ -4675,10 +4716,12 @@ public sealed partial class LevelScene
             : new PickupItems(pickupField, new PlayerResupplyState(new WeaponSlots()));
         var origin = pass.Origin;
         // The caller's resolved yaw, elevation and distance are only fallbacks until the pass has
-        // a camera record; once it exists the drawn view takes the yaw, the eased pitch and the
-        // boom from that record (DrawnViewYawDegrees/DrawnViewElevationDegrees/DrawnViewBoomDistance).
+        // a camera record; once it exists the drawn view is built from the record's rotation and
+        // retail eye (ChaseCameraState.Eye, gComputeCameraEye.c + gUpdateChaseCamera.c:511-533).
         var resolved = camera.ResolvePreset();
-        var view = DrawnView(resolved, chase);
+        bool useRecordEye = chase.HasCamera && !UseOrbitYawForTests
+            && !UseOrbitElevationAndBoomForTests && !UseBoomApproximationForTests;
+        var view = DrawnView(resolved, chase, origin);
         LastView = view;
         // The listener yaw of this view in 4096-step units (gSetPositionAngleEntry.c:39 stores
         // (angle + 0x1000) % 0x1000): the view record's own yaw (gRunGameFrameLoop.c:160-163), the
@@ -4687,23 +4730,36 @@ public sealed partial class LevelScene
             ? NormalizeListenerAngle(chase.CameraYaw)
             : unchecked((int)Math.Round(resolved.Yaw * 4096.0 / 360.0)) & 0xFFF;
 
-        // Eye in mech-local model units: camera = A p + T/16 vanishes at the eye -> e = -A^T T / 16.
-        double[] t = { view.Tx / 16.0, view.Ty / 16.0, view.Tz / 16.0 };
-        double A(int i, int j) => view.W[i + 3 * j] / 65536.0;
-        double ex = 0, ey = 0, ez = 0;
-        for (int i = 0; i < 3; i++) { ex -= A(i, 0) * t[i]; ey -= A(i, 1) * t[i]; ez -= A(i, 2) * t[i]; }
-        // Mech-local model units -> world units (x16); the viewing player stands at the pass origin
-        // with its local origin on the ground (world y up). The local frame is not rotated against
-        // the world. While the focus entity is set the base of that sum is the entity's +0x50/+0x58
-        // instead of the pass origin: gUpdateChaseCamera.c:275-281 takes the position of the focus
-        // object and gComputeCameraEye.c:117-124 drops its offset vector while the boom (the local
-        // sum here) stays, so the eye follows the entity the listener record names. The port's entity
-        // surface publishes the +0x50/+0x58 pair only, so the base keeps the pass's y (+0x54).
-        var eyeBase = CameraOverrideFocus is { } focus
-            ? (X: focus.GroundPosition.X, Z: focus.GroundPosition.Z)
-            : (X: origin.X, Z: origin.Z);
-        var eye = (eyeBase.X + (int)Math.Round(ex * 16), origin.Y + (int)Math.Round(ey * 16),
-            eyeBase.Z + (int)Math.Round(ez * 16));
+        (int X, int Y, int Z) eye;
+        if (useRecordEye)
+        {
+            var recordEye = SuppressDrawnShakeForTests ? chase.UnshakenEye : chase.Eye;
+            eye = CameraOverrideFocus is { } focus
+                ? (unchecked(recordEye.X + focus.GroundPosition.X - origin.X),
+                   recordEye.Y,
+                   unchecked(recordEye.Z + focus.GroundPosition.Z - origin.Z))
+                : recordEye;
+        }
+        else
+        {
+            // Eye in mech-local model units: camera = A p + T/16 vanishes at the eye -> e = -A^T T / 16.
+            double[] t = { view.Tx / 16.0, view.Ty / 16.0, view.Tz / 16.0 };
+            double A(int i, int j) => view.W[i + 3 * j] / 65536.0;
+            double ex = 0, ey = 0, ez = 0;
+            for (int i = 0; i < 3; i++) { ex -= A(i, 0) * t[i]; ey -= A(i, 1) * t[i]; ez -= A(i, 2) * t[i]; }
+            // Mech-local model units -> world units (x16); the viewing player stands at the pass origin
+            // with its local origin on the ground (world y up). The local frame is not rotated against
+            // the world. While the focus entity is set the base of that sum is the entity's +0x50/+0x58
+            // instead of the pass origin: gUpdateChaseCamera.c:275-281 takes the position of the focus
+            // object and gComputeCameraEye.c:117-124 drops its offset vector while the boom (the local
+            // sum here) stays, so the eye follows the entity the listener record names. The port's entity
+            // surface publishes the +0x50/+0x58 pair only, so the base keeps the pass's y (+0x54).
+            var eyeBase = CameraOverrideFocus is { } focus
+                ? (X: focus.GroundPosition.X, Z: focus.GroundPosition.Z)
+                : (X: origin.X, Z: origin.Z);
+            eye = (eyeBase.X + (int)Math.Round(ex * 16), origin.Y + (int)Math.Round(ey * 16),
+                eyeBase.Z + (int)Math.Round(ez * 16));
+        }
         Eye = eye;
         var pivotWorld = (X: origin.X + _mechCx * 16, Z: origin.Z + _mechCz * 16);
 

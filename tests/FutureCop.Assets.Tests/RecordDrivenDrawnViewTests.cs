@@ -7,14 +7,15 @@ using Xunit;
 namespace FutureCop.Assets.Tests;
 
 /// <summary>
-/// Record-driven camera: the drawn view of a pass takes its elevation and boom distance from that pass's own
-/// chase-camera record - the eased <see cref="ChaseCameraState.CameraPitch"/> and the
-/// gComputeBoomDistance boom with the gUpdateChaseCamera.c:513 zoom term along axis70 - instead of
-/// the caller's <see cref="LevelCamera"/> elevation/distance, for the solo pass and both split
-/// passes through the shared RenderPassBody/DrawnView path. The elevation is read back from the
-/// submitted view rows (atan2 of the pitched rows, the way SplitScreenViewTests.ViewYaw reads the
-/// yaw) and the boom from the submitted translation, not rebuilt through the port's own helper, so
-/// a pass that falls back to the caller's orbit elevation/distance once its record exists fails.
+/// Record-driven retail camera (PR #90 r1 Finding 1): the drawn view of a pass is built directly
+/// from that pass's chase-camera record - the retail rotation
+/// (<c>gSetCameraRotation.c:49-53</c> -> <c>gBuildRotationMatrix</c> / <c>gBuildViewMatrix.c:56</c>)
+/// and retail eye (<see cref="ChaseCameraState.Eye"/>, computed by <c>gComputeCameraEye.c</c> plus
+/// zoom and shake in <c>gUpdateChaseCamera.c:511-533</c>, translated via
+/// <c>gSetCameraPosition.c:54-59</c> <c>gMulMatrixVector</c>) - instead of the caller's
+/// <see cref="LevelCamera"/> or the former radial-boom approximation, for the solo pass and both
+/// split passes through the shared <c>AdvanceSoloFrame</c>/<c>Render</c> and <c>RenderSplit</c>
+/// paths.
 /// </summary>
 public sealed class RecordDrivenDrawnViewTests
 {
@@ -40,26 +41,47 @@ public sealed class RecordDrivenDrawnViewTests
     private static string MatKey(Gte.Mat m) => $"{string.Join(",", m.W)};{m.Tx},{m.Ty},{m.Tz}";
 
     /// <summary>
-    /// The drawn elevation in 4096-step units, read back from the submitted rows: ViewTransform.Turn
-    /// carries cos E at r11 (W[4]) and -sin E at r21 (W[5]) for the drawn elevation E, and camera
-    /// row i component j is W[i + 3j].
+    /// Independent retail view-matrix derivation from <c>gSetCameraRotation.c:49-53</c>
+    /// (<c>gBuildRotationMatrix</c> + <c>gBuildViewMatrix</c> transpose) and
+    /// <c>gSetCameraPosition.c:54-59</c> (<c>-gMulMatrixVector(matrix, eye - origin)</c>).
+    /// </summary>
+    internal static Gte.Mat RetailViewMatrix(int yaw, int pitch, (int X, int Y, int Z) eye,
+        (int X, int Y, int Z) origin)
+    {
+        var rot = new int[9];
+        MechWalker.RotationMatrix(yaw, pitch, 0, rot);
+        var w = new[]
+        {
+            rot[0], rot[3], rot[6],
+            rot[1], rot[4], rot[7],
+            rot[2], rot[5], rot[8],
+        };
+        int rx = unchecked(eye.X - origin.X);
+        int ry = unchecked(eye.Y - origin.Y);
+        int rz = unchecked(eye.Z - origin.Z);
+        int tx = unchecked(-(MechMath.Fmul(w[0], rx) + MechMath.Fmul(w[3], ry) + MechMath.Fmul(w[6], rz)));
+        int ty = unchecked(-(MechMath.Fmul(w[1], rx) + MechMath.Fmul(w[4], ry) + MechMath.Fmul(w[7], rz)));
+        int tz = unchecked(-(MechMath.Fmul(w[2], rx) + MechMath.Fmul(w[5], ry) + MechMath.Fmul(w[8], rz)));
+        return new Gte.Mat(w, tx, ty, tz);
+    }
+
+    /// <summary>
+    /// The drawn elevation in 4096-step units, read back from the submitted rows: camera row i
+    /// component j is W[i + 3j], carrying cos P at W[4] and -sin P at W[5].
     /// </summary>
     private static int ViewPitchSteps(Gte.Mat view) =>
         (int)Math.Round(Math.Atan2(-view.W[5], view.W[4]) * 4096.0 / (2.0 * Math.PI)) & 0xFFF;
 
     /// <summary>
-    /// The drawn boom distance in model units, read back exactly from the submitted translation:
-    /// ViewTransform.Turn puts the pivot on the optical axis at the distance, so
-    /// tz = -((row2 . pivot) &gt;&gt; 16) + distance with Tz = tz &lt;&lt; 4 and row 2 = (W[2], W[5], W[8]).
-    /// Shake-free frames only (the shake projection would also move Tz).
+    /// The drawn boom distance in model units for the pre-record <see cref="ViewTransform.Turn"/>
+    /// fallback, read back from the submitted translation.
     /// </summary>
     private static int DrawnBoomDistance(Gte.Mat view, (int X, int Y, int Z) pivot) =>
         (view.Tz >> 4) + (int)(((long)view.W[2] * pivot.X + (long)view.W[5] * pivot.Y + (long)view.W[8] * pivot.Z) >> 16);
 
     /// <summary>
-    /// The mech pivot in model units, recovered exactly through the production path: with the orbit
-    /// control on and a zero caller camera the view is the identity rotation at distance 0, so the
-    /// published eye is the pass origin plus 16x the pivot.
+    /// The mech pivot in model units, recovered through the orbit path: with the orbit control on
+    /// and a zero caller camera the view is the identity rotation at distance 0.
     /// </summary>
     private static (int X, int Y, int Z) RecoverPivot(LevelScene level)
     {
@@ -73,8 +95,7 @@ public sealed class RecordDrivenDrawnViewTests
     /// Drives one chase record through the production camera update
     /// (<see cref="ChaseCameraState.StepTransform"/>, gUpdateChaseCamera) until its eased pitch
     /// reaches <paramref name="targetPitch"/> at preset state <paramref name="state"/>, without
-    /// stepping the world. The map is null so the sight-line probe arm is skipped and the tilt
-    /// isolates the pitch/boom source.
+    /// stepping the world.
     /// </summary>
     private static void TiltRecord(ChaseCameraState record, MechBody body, int state, int targetPitch)
     {
@@ -85,49 +106,74 @@ public sealed class RecordDrivenDrawnViewTests
     }
 
     [ConftFact]
-    public void SoloDrawnViewTakesEasedPitchAndBoomFromTheRecord()
+    public void SoloDrawnViewTakesRetailEyeAndRotationFromTheRecord()
     {
+        // Production path through AdvanceSoloFrame + Render on CONFT solo.
+        var scene = new LevelScene(LevelSceneRetirementTests.FindMission()!);
+        scene.EnableMechMovement();
+        for (int frame = 0; frame < 30; frame++)
+            scene.AdvanceSoloFrame(RetailClock.TicksPerFrame, 1, 0, AnalogPad.Digital);
+
+        var record = scene.ChaseCamera;
+        Assert.True(record.HasCamera);
+        Assert.Equal(0x14A, record.CameraPitch);
+        Assert.Equal((0, 0), record.ShakeOffsets);
+
+        var camera = new LevelCamera();
+        scene.Render(camera);
+        var view = scene.LastView!.Value;
+        Assert.Equal(record.Eye, scene.Eye);
+        Assert.Equal(record.CameraPitch & 0xFFF, ViewPitchSteps(view));
+        Assert.Equal(
+            MatKey(RetailViewMatrix(record.CameraYaw, record.CameraPitch, record.Eye, scene.MechWorld)),
+            MatKey(view));
+
+        // Non-vacuity control: the retired 310 boom approximation diverges from the retail eye by
+        // ~26,172 world units on this exact frame (581632, 38242, 691623 vs 581632, 59264, 676033).
+        scene.UseBoomApproximationForTests = true;
+        scene.Render(camera);
+        var approxEye = scene.Eye;
+        scene.UseBoomApproximationForTests = false;
+        double gap = Math.Sqrt(
+            Math.Pow(approxEye.X - record.Eye.X, 2) +
+            Math.Pow(approxEye.Y - record.Eye.Y, 2) +
+            Math.Pow(approxEye.Z - record.Eye.Z, 2));
+        Assert.True(gap > 20_000, $"expected retired boom approximation to diverge by >20000 units, got {gap:F1}");
+
+        // The caller's orbit yaw, elevation and distance are inert once the record exists.
         var flow = SoloSession();
         var level = flow.Level!;
-        var record = level.ChaseCamera;
-        Assert.True(record.HasCamera);
-        Assert.Equal((0, 0), record.ShakeOffsets);
-        var pivot = RecoverPivot(level);
-
         level.Render(flow.Camera);
-        var view = level.LastView!.Value;
-        Assert.Equal(record.CameraPitch & 0xFFF, ViewPitchSteps(view));
-        int recordBoom = (ChaseCameraState.ComputeBoomDistance(record.CameraPitch) - unchecked(record.Zoom << 7)) / 16;
-        Assert.Equal(recordBoom, DrawnBoomDistance(view, pivot));
+        var soloView = level.LastView!.Value;
+        Assert.Equal(level.ChaseCamera.Eye, level.Eye);
+        Assert.Equal(
+            MatKey(RetailViewMatrix(level.ChaseCamera.CameraYaw, level.ChaseCamera.CameraPitch,
+                level.ChaseCamera.Eye, level.MechWorld)),
+            MatKey(soloView));
 
-        // The caller's orbit yaw, elevation and distance are inert once the record exists; a pass
-        // that falls back to them fails this arm.
         level.Render(flow.Camera with
         {
             Yaw = flow.Camera.Yaw + 33,
             Elevation = flow.Camera.Elevation + 15,
             Distance = flow.Camera.Distance + 0x400,
         });
-        Assert.Equal(MatKey(view), MatKey(level.LastView!.Value));
+        Assert.Equal(MatKey(soloView), MatKey(level.LastView!.Value));
+        Assert.Equal(level.ChaseCamera.Eye, level.Eye);
     }
 
     [ConftFact]
-    public void EachSplitPassDrawsItsOwnRecordPitchAndBoom()
+    public void EachSplitPassDrawsItsOwnRecordEyeAndRotation()
     {
         var flow = SplitSession();
         var level = flow.Level!;
         var p1 = level.Walker!;
         var p2 = level.SecondPlayer!;
-        // Re-place both records at their spawn state, then tilt player 2's record to preset state 4
-        // (D_8009AD08 entry 5, pitch 0x1AE) through the production camera update, so the two passes
-        // carry deliberately different eased pitches and booms at different positions and headings.
         level.ChaseCamera.PlaceAtSpawn(p1.X, p1.Y, p1.Z, p1.Angle);
         level.SecondChaseCamera.PlaceAtSpawn(p2.X, p2.Y, p2.Z, p2.Angle);
         TiltRecord(level.SecondChaseCamera, p2, 4, 0x1AE);
         Assert.NotEqual(level.ChaseCamera.CameraPitch, level.SecondChaseCamera.CameraPitch);
         Assert.NotEqual((p1.X, p1.Z), (p2.X, p2.Z));
         Assert.NotEqual(p1.Angle, p2.Angle);
-        var pivot = RecoverPivot(level);
 
         level.RenderSplit(flow.Camera, flow.SecondCamera);
         var passes = level.LastSplitPasses;
@@ -137,9 +183,11 @@ public sealed class RecordDrivenDrawnViewTests
             var record = v == 0 ? level.ChaseCamera : level.SecondChaseCamera;
             var pass = passes[v]!;
             Assert.Equal((0, 0), record.ShakeOffsets);
+            Assert.Equal(record.Eye, pass.Eye);
             Assert.Equal(record.CameraPitch & 0xFFF, ViewPitchSteps(pass.View));
-            int recordBoom = (ChaseCameraState.ComputeBoomDistance(record.CameraPitch) - unchecked(record.Zoom << 7)) / 16;
-            Assert.Equal(recordBoom, DrawnBoomDistance(pass.View, pivot));
+            Assert.Equal(
+                MatKey(RetailViewMatrix(record.CameraYaw, record.CameraPitch, record.Eye, pass.Pass.Origin)),
+                MatKey(pass.View));
             views[v] = MatKey(pass.View);
         }
         Assert.NotEqual(views[0], views[1]);

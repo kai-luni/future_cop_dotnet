@@ -305,6 +305,112 @@ public sealed class LaserMuzzleBeamTests
         Assert.Equal(0, actor.Unk9A);                                     // src +0x50
     }
 
+    /// <summary>
+    /// PR #90 round 1 Finding 2: retail clears <c>+0x2FC</c> at the top of every
+    /// <c>gUpdatePlayerEntity</c> (<c>gUpdatePlayerEntity.c:209</c>), before the death/respawn
+    /// early return (<c>:228-237</c>). Firing the laser on the death frame must not leave a stale
+    /// side set when the player respawns: on the respawn frame (where <c>LevelWeapons.Advance</c>
+    /// is still skipped by the poll gate), <see cref="LevelWeapons.BeamControlPart"/> is <c>-1</c>,
+    /// <see cref="LevelScene.Render"/> queues 0 beam segment quads, and the shared primary random
+    /// stream (<c>func_80019668</c>) takes 0 extra draws.
+    /// </summary>
+    [ConftFact]
+    public void LaserFiredOnDeathFrameDoesNotEmitSegmentOrDrawRandomOnSoloRespawn()
+    {
+        static (LevelScene Scene, LevelWeapons Weapons) RunToRespawnFrame()
+        {
+            var (scene, weapons) = FiringScene();
+            var player = scene.PlayerUnit!;
+            weapons.Slots.Timers[0] = 0;
+
+            // Fire the laser on the death frame, latching BeamControlPart (+0x2FC) to the arm side,
+            // then retire the player unit on that same frame (gApplyPlayerHitDamage + message 4
+            // gRetirePlayerUnit).
+            scene.AdvanceSoloFrame(RetailClock.TicksPerFrame, 1, 0x04000000, AnalogPad.Digital);
+            Assert.True(weapons.BeamControlPart >= 0, "laser did not latch BeamControlPart on the death frame");
+            player.ApplyHit(player.Health + 1, 0x8001);
+            player.Retire();
+            Assert.True(player.Dead, "player did not enter the dead state");
+
+            // Step through the dead countdown until the exact respawn frame (wasDead && !Dead),
+            // where the poll gate still skips LevelWeapons.Advance.
+            int guard = 0;
+            while (player.Dead && guard++ < 400)
+                scene.AdvanceSoloFrame(RetailClock.TicksPerFrame, 1, 0, AnalogPad.Digital);
+            Assert.False(player.Dead, "player did not respawn within 400 frames");
+            return (scene, weapons);
+        }
+
+        var (rendered, weapons) = RunToRespawnFrame();
+        var (unrendered, _) = RunToRespawnFrame();
+
+        Assert.Equal(-1, weapons.BeamControlPart);
+        Assert.Null(weapons.EmitBeamSegment());
+
+        // Count draws taken from weapons.Random while still forwarding to the real primary stream.
+        var realRandom = weapons.Random;
+        int randomDrawsDuringRender = 0;
+        weapons.Random = () => { randomDrawsDuringRender++; return realRandom(); };
+
+        rendered.Render(new LevelCamera());
+        Assert.Equal(0, rendered.PlayerBeamSegmentQuads);
+        Assert.Equal(0, randomDrawsDuringRender);
+
+        // Shared primary random generator did not advance during the respawn-frame render.
+        Assert.Equal(unrendered.PrimaryRandom.Next(), rendered.PrimaryRandom.Next());
+    }
+
+    /// <summary>
+    /// PR #90 round 1 Finding 2 (player 2 in split play): clearing <c>+0x2FC</c> at the top of
+    /// player 2's <c>gUpdatePlayerEntity</c> (<c>LevelScene.StepSecondPlayer</c>) likewise prevents
+    /// a laser fired on P2's death frame from emitting a stale segment or drawing from the shared
+    /// primary random stream when P2 respawns.
+    /// </summary>
+    [ConftFact]
+    public void LaserFiredOnDeathFrameDoesNotEmitSegmentOrDrawRandomOnSplitPlayer2Respawn()
+    {
+        static (LevelScene Scene, LevelWeapons P2Weapons) RunP2ToRespawnFrame()
+        {
+            var scene = new LevelScene(Mission());
+            scene.EnableMechMovement();
+            scene.EnableFiring(new PrecinctAssaultSession { Split = 1 });
+            scene.EnableSecondPlayer();
+            var p2 = scene.SecondPlayerUnit!;
+            var p2Weapons = scene.SecondWeapons!;
+            p2Weapons.Slots.Timers[0] = 0;
+
+            // P2 fires its laser on the death frame, latching BeamControlPart (+0x2FC), then
+            // retires on that same frame (gApplyPlayerHitDamage + message 4 gRetirePlayerUnit).
+            scene.AdvanceSplitFrame(RetailClock.TicksPerFrame, 1, 0, AnalogPad.Digital, 0x04000000, AnalogPad.Digital);
+            Assert.True(p2Weapons.BeamControlPart >= 0, "P2 laser did not latch BeamControlPart on the death frame");
+            p2.ApplyHit(p2.Health + 1, 0x8001);
+            p2.Retire();
+            Assert.True(p2.Dead, "P2 did not enter the dead state");
+
+            int guard = 0;
+            while (p2.Dead && guard++ < 400)
+                scene.AdvanceSplitFrame(RetailClock.TicksPerFrame, 1, 0, AnalogPad.Digital, 0, AnalogPad.Digital);
+            Assert.False(p2.Dead, "P2 did not respawn within 400 frames");
+            return (scene, p2Weapons);
+        }
+
+        var (rendered, p2Weapons) = RunP2ToRespawnFrame();
+        var (unrendered, _) = RunP2ToRespawnFrame();
+
+        Assert.Equal(-1, p2Weapons.BeamControlPart);
+        Assert.Null(p2Weapons.EmitBeamSegment());
+
+        var realRandom = p2Weapons.Random;
+        int randomDrawsDuringRender = 0;
+        p2Weapons.Random = () => { randomDrawsDuringRender++; return realRandom(); };
+
+        var cam = new LevelCamera();
+        rendered.RenderSplit(cam, cam);
+        Assert.Equal(0, rendered.PlayerBeamSegmentQuads);
+        Assert.Equal(0, randomDrawsDuringRender);
+        Assert.Equal(unrendered.PrimaryRandom.Next(), rendered.PrimaryRandom.Next());
+    }
+
     private const BindingFlags SceneMembers = BindingFlags.Instance | BindingFlags.NonPublic;
 
     private static IList DrawQueue(LevelScene scene) =>
