@@ -458,7 +458,10 @@ public sealed class Kind59GlowActorTests
                     curMinGlow = Math.Min(curMinGlow, order);
                     curMaxGlow = Math.Max(curMaxGlow, order);
                 }
-                else if (packet is { Length: 13 } && (packet[1] >> 24) == 0x3Eu && packet[1] != 0x3E7F7F7Fu)
+                // The map-cell layer's POLY_GT4 light packets (todo 323, gDrawMapCellNode) share the
+                // 0x3E code but belong to the environment pass, not to gDrawRibbonList.
+                else if (packet is { Length: 13 } && (packet[1] >> 24) == 0x3Eu && packet[1] != 0x3E7F7F7Fu
+                         && !scene.MapCellNodePackets.Contains(packet))
                 {
                     curMinRibbon = Math.Min(curMinRibbon, order);
                 }

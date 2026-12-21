@@ -87,8 +87,9 @@ public sealed class LaserMuzzleBeamTests
         Assert.Equal(-1, request.Scale);
         Assert.Equal((spawn.X, spawn.Y, spawn.Z), request.Position);
 
-        // The request materializes as a D_8009F784 node (data coverage: the port has no
-        // map-lighting renderer, so no pixels come from it).
+        // The request materializes as a D_8009F784 node (its map-light draw through
+        // gDrawCellWindowObjects/gDrawMapCellNode is pinned by MapLightGridTests and
+        // MapCellNodeDrawTests).
         Assert.Contains(weapons.LightObjectNodes, n =>
             n.X == spawn.X && n.Y == spawn.Y && n.Z == spawn.Z
             && n.Red == 0x7F && n.Green == 0x20 && n.Blue == 0x20

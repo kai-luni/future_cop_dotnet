@@ -741,7 +741,7 @@ public sealed class PeriodicParticleEmitterTests
         level.PointTileRasterSuppressed = true;
         level.Render(flow.Camera);
         Assert.Equal(orbit ? PreTodo180ConftFrame120
-            : "A81B74AAB6188F19523BFA9822A59E630EF7D818DCBD56EB857B0BAF2BA520C0", Sha256Hex(level.Rgb));
+            : "3DD82C463E4032024EAC52CB38243CA21C9BCA85D360A5767B6C667C45305658", Sha256Hex(level.Rgb));
         var before = (byte[])level.Rgb.Clone();
 
         level.PointTileRasterSuppressed = false;
@@ -801,7 +801,7 @@ public sealed class PeriodicParticleEmitterTests
         Assert.Equal(orbit ? 52 : 54, changed);
         Assert.Equal(lastTile.Count, changed + covered + alreadyTileColour);
         Assert.Equal(orbit ? PostTodo180ConftFrame120
-            : "389407E7EA6400D2767177D509F9F92410C36E23089710889567C88EB4AC42FC", Sha256Hex(after));
+            : "7105B3554AD9923663AFAEF8DCF0FCB33D00D5557B2E42105043D67D4DF26358", Sha256Hex(after));
     }
 
     /// <summary>
@@ -1108,6 +1108,8 @@ public sealed class PeriodicParticleEmitterTests
     /// outpost pair now draws the platform on the child part's vertex 0 instead of both models
     /// unrotated at the record origin, and record 270 is the one outpost in that frame. No emitter
     /// switch touches it, so the control still isolates the point-tile pass.
+    /// Todo 323 re-pinned the frame-120 digests with that file as well: the replay's Square muzzle
+    /// lights now draw through the map-cell layer (gDrawMapCellNode), which no emitter switch touches.
     /// </summary>
     [ConftTheory]
     [InlineData(true, 0, "CONFT.MIS",
@@ -1115,13 +1117,13 @@ public sealed class PeriodicParticleEmitterTests
         "9607AA6AEB2CD3241D81B9D50BB151E6265ABDD2E75B5AD802A9DF162B4F8721")]
     [InlineData(false, 0, "CONFT.MIS",
         "70826077B1D0AE4C540E505E70C2A4049545A38FCD0248FC53B926CAEB73515F",
-        "A81B74AAB6188F19523BFA9822A59E630EF7D818DCBD56EB857B0BAF2BA520C0")]
+        "3DD82C463E4032024EAC52CB38243CA21C9BCA85D360A5767B6C667C45305658")]
     [InlineData(true, 3, "OVMP.MIS",
         "DE8B52036A532A0243514ACCD3768E681E0BFC88D3161AD0617C9B5D1189D329",
-        "D39F6EDC9385EAC0EE30E48BAD0CC9D0FC069BE07B55141F8D5D7AD3A0DAD352")]
+        "51C9203AF2096B63403B0F28020DCD56C47615E6F21822A46CD4591DC14FF8DC")]
     [InlineData(false, 3, "OVMP.MIS",
         "82DE32DF66A0B04EF9EA89FF2D2749656074FE0E83D3C35BEEE3A294E3E3CB08",
-        "CEBD7E119BC3941851F69AF24D49880A67CB41736934D9BFA57BBDA140A52DF8")]
+        "A23DD41424466290787BFA11FB31ED4E1D70F9D343FDADBD195618C455746DE2")]
     public void WholeFeatureDisableReproducesThePreTodo180RasterDigests(bool orbit, int zone, string mission,
         string expectedFrame0Hash, string expectedFrameNHash)
     {
