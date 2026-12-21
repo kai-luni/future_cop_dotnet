@@ -105,10 +105,72 @@ action-0x0F message-9 chain (weapon-pass item 5).
 
 ## Open
 
-- The exact segment-chain node layout, the candidate scan and the message-0x0E block of
-  `gSweepBeamSegments` are not yet pinned in the port; pin them from `gSweepBeamSegments.c` during
-  the port.
 - Whether the contact-impact spawn's kind-0x5C node (columns 0x66/0x6B, of which 0x6B carries
-  +0x2E = 50) then reaches the ground-marker readers of weapon-pass item 6 in retail is recorded here
-  as measured data only; that runtime reachability is not established here and stays with the weapon pass
-  item 6 / the ground-marker cone branch.
+  +0x2E = 50 and +0x30 = 2048) propagates its tagged `res->flags` team bit (`0x08`/`0x10`) all
+  the way through `gDrawGroundMarker` (`LevelSceneEnemyVisuals.DrawGroundMarker` currently passes
+  source `0`/`null`) stays with the weapon-pass item 6 / ground-marker follow-up.
+- Pre-existing stale kind pins in `tests/FutureCop.Assets.Tests/PlayerLockAndWeaponActionTests.cs`
+  lines 84 and 248 still assert the pre-todo-314 raw-scan kind `0x59` instead of reassembled `0x57`
+  for action-0x11 column `0x64` (out of `task/1224-315b` allowed paths; left untouched here).
+- Kai's visual/gameplay check of the rendered flag-4 untextured `POLY_G4` beam-sweep ribbon on
+  screen remains before board closure.
+
+## Status (2026-12-21, base c8a623123969c0ef4bdc5c998f1b01417a31929c, task/1224-315b)
+
+Ported the kind-0x57 action-0x11 beam-sweep effect end-to-end on the production fire/attach/tick
+and draw path:
+
+- **`src/FutureCop.View/BeamGeometry.cs`**:
+  - `BeamGeometry.BuildBasisFromAxis` (`:386-399`, `gBuildBasisFromAxis.c:53-59` / `func_800193F8`);
+  - `BeamSweepNode` (`:1176-1244`, 10-node `D_800A22B0` pool layout per `gInitEffectPools.c:45`,
+    `gAttachPartEffect.c:30-47`, `gHandleBeamSweepEffect.c:30-43`, `gSweepBeamSegments.c:83-96`,
+    and `InsertSweepHitTarget` per `gInsertSweepHitTarget.c:34-49` / `func_8005C2C8`);
+  - `WeaponRibbonEmitter` (`:1246-1315`): `onBeforeSeed` callback (`gInitEmitterParticle.c:344-346`),
+    `ApplyBeamSweepInitFlags` / `SetRuntimeFlag10` (`gHandleBeamSweepEffect.c:99-102`),
+    `StopEmission` (`gInitEmitterParticle.c:391-393` msg 8), `RetireRequested`,
+    `SetParticlePosition` / `MarkParticleClipped`, and `ReleaseAllLights`.
+- **`src/FutureCop.View/LevelWeapons.cs`**:
+  - `AttachPartEffect` (`:976-1087`, `gAttachPartEffect.c:175-270` / `func_8005CBCC`,
+    `asm/us/main.s:89718-89911`): `FindActivePartEffectByOwner` (`:1094-1103`,
+    `gFindActivePartEffectByOwner.c:41-50` / `func_8005CB80`, matching `!(flags & 2)`), locked lead
+    basis (`half.SpeedWord << 4`, `half.ArcWord << 4`) vs arm basis, cell-flag writes
+    (`&= 0xFB`, `|= 1`), callback `D_8005CA04` install, `gSpawnTypeAtOwner`, msg 3 before first
+    particle seed, and node payload population (`unk2B/unk1C/second/unk1E/flags/unk2A/unk14/unk29/unk18/first/unk10`);
+  - `SweepSpritePool` (`:1110-1126`, `gSweepSpritePool.c:51-72` / `func_8005C0C0`);
+  - `HandleBeamSweepEffect` (`:1137-1173`, `gHandleBeamSweepEffect.c:92-129` / `D_8005CA04`,
+    `asm/us/main.s:89582-89687`): msg-3 `type == 0x57` flag arm, msg-1 `unk18` countdown + msg-8
+    emission stop + missing-owner `unk0F |= 1` + `SweepBeamSegments`, msg-2 `flags |= 1`;
+  - `SweepBeamSegments` (`:1183-1337`, `gSweepBeamSegments.c:190-390` / `func_8005C344`,
+    `asm/us/main.s:89125-89579`): multi- and single-segment `gTraceMapRay` clipping (`s1` slack
+    walk by `owner->step` = `Parameters.Limit`, `gSpawnBeamContactImpact` at :253/:268/:280) and
+    `D_800A8F90` candidate scan (`0x14000` delta guard, `gNormalizeVector`/`gVectorDot` projection,
+    `gSquaredLength3Q16 < ((cand+0x6E + tail+0x10)^2 >> 8)`, `gInsertSweepHitTarget`, msg-0x0E
+    delivery, and un-throttled impact spawn with `D_8009F374` and team tagging);
+  - `SpawnBeamContactImpact` / `SpawnBeamImpactAtPoint` / `GetEntitySpawnBank` /
+    `ComputeImpactTeamFlag` (`:1345-1425`, `gSpawnBeamContactImpact.c:80-128` / `func_8005C184`,
+    `gGetEntitySpawnBank.c:41-69` / `func_8003BF50`): `+0x29` 1-in-6 rate limit (reloading `5`),
+    `D_8009F374` bind/clear, `gSpawnTypeAtOwner(0, node->unk1E, ...)`, and kind 1 / 0x12 team-flag
+    tagging (`0x08` P1 / `0x10` P2);
+  - `AdvanceRibbonEmitters` (`:2530-2600`) ordered per `gRunEntityWorldTick.c:78-105`:
+    `SweepSpritePool` -> lifecycle msg-10/msg-2 teardown -> `gRunPolygonPass` ->
+    `gDispatchSpawnSlotTicks` msg 1.
+- **`src/FutureCop.View/LevelScene.cs`**:
+  - Wired `_spawnMotionContext` (`D_8009F374`) into `SpawnFactory.OnRadialContact` (`:180,:197-205`)
+    and `CreateWeapons` (`:580`);
+  - Added untextured flag-4 `DR_TPAGE` (`0xE10006A0`) + paired `POLY_G4` (`0x3A`) ribbon emission
+    in `QueueWeaponRibbonEmitters` (`:6139-6176`, `gDrawRibbonList.c:395-471`) and `DrawPacket`
+    `0xE1`/`0x38` + `GouraudTri` rasterization (`:5587-5609,:6393-6449`).
+- **Verification (retail env, `FC_REQUIRE_RETAIL=1`, no digest moved)**:
+  - `BeamSweepEffectTests` (production `PA/CONFT.MIS` `AdvanceSoloFrame` path): 6 passed, 0 failed, 0 skipped, rc=0;
+  - `LevelWeapon*`: 0 matched, rc=0 (plus `SecondPlayerWeaponTests`/`LobAndBeamTests`/`BeamRadialSpreadTests`/`BeamGroundClipSpreadTests`/`BeamProductPathTests`/`BeamRibbonTessellationTests`/`LockedBeamBranchTests`: 39 passed, 0 failed, 0 skipped, rc=0; `WeaponSoundTests`/`WeaponSlotTimerTests`/`WeaponRecoilTests`/`WeaponInputTests`: 22 passed, 0 failed, 0 skipped, rc=0);
+  - `BeamRibbonTracerTests`: 13 passed, 0 failed, 0 skipped, rc=0;
+  - `EnemyBoltAndMuzzleTests`: 8 passed, 0 failed, 0 skipped, rc=0;
+  - `CellEventConsumptionTests`: 9 passed, 0 failed, 0 skipped, rc=0;
+  - `GroundMarkerConeCensusTests`: 10 passed, 0 failed, 0 skipped, rc=0;
+  - `LevelSceneRasterGoldenTests`: 49 passed, 0 failed, 0 skipped, rc=0 (0 digests moved);
+  - `SplitScreenViewTests`: 20 passed, 0 failed, 0 skipped, rc=0 (0 digests moved);
+  - `FutureCop.Gpu` build: 0 errors, 0 warnings.
+- **Mutation proof**:
+  - Pre-mutation `src/FutureCop.View/LevelWeapons.cs` sha256: `c217ae488e856dd5981615bd9fa910646362a16ff5e12656b1dfd18d5831c7e8`;
+  - Mutated (`return 0;` at top of `HandleBeamSweepEffect`, sha256 `b43765da920a87d20924a4441847417e5aa1e2a88183b93429033b85661a2418`), rebuilt `--no-incremental`: `BeamSweepEffectTests` turned RED (`Failed: 6, Passed: 0, Skipped: 0, rc=1`);
+  - Restored byte-identically (sha256 `c217ae488e856dd5981615bd9fa910646362a16ff5e12656b1dfd18d5831c7e8`), rebuilt `--no-incremental`: `BeamSweepEffectTests` GREEN (`Failed: 0, Passed: 6, Skipped: 0, rc=0`).
