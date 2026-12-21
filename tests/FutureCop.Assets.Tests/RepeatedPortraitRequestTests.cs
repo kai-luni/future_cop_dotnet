@@ -16,11 +16,16 @@ namespace FutureCop.Assets.Tests;
 /// </summary>
 public sealed class RepeatedPortraitRequestTests
 {
-    /// <summary>The radio message id the board entry measures (tTOS entry 1 -> the first CANM pair).</summary>
-    private const short Message = 0x01;
+    /// <summary>
+    /// The radio message id the board entry measures. Under the read callback's <c>RVWS</c> stop
+    /// (<c>gCompleteModuleBufferRead</c>, <c>func_80028918</c>) tTOS entry 3 owns the first CANM pair
+    /// (read <c>[0x1F8000, 0x20A000)</c>); the earlier entry-1 attribution crossed stream boundaries.
+    /// </summary>
+    private const short Message = 0x03;
 
-    /// <summary>A second id (tTOS entry 4 -> the second CANM pair), so a request that is not the current stream still starts its own.</summary>
-    private const short OtherMessage = 0x04;
+    /// <summary>A second id (tTOS entry 11 -> the second CANM pair, read <c>[0x23A000, 0x24C000)</c>),
+    /// so a request that is not the current stream still starts its own.</summary>
+    private const short OtherMessage = 0x0B;
 
     /// <summary>First <c>CANM</c> chunk of CW/M2C.MIS, the portrait of the first message.</summary>
     private const int FirstChunk = 2064420;
@@ -100,6 +105,7 @@ public sealed class RepeatedPortraitRequestTests
         string mission = FindMission()!;
         var scene = new LevelScene(mission);
         scene.EnableObjectives();
+        scene.SfxMixer = new SoundMixer(); // the host's mixer: the VAGB upload completes the load
         var pads = Assert.IsType<PurchasePadSystem>(scene.PurchasePads);
         var ring = pads.VmState.EventRing;
         var portrait = Assert.IsType<PortraitPlayback>(scene.Portrait);
@@ -116,7 +122,7 @@ public sealed class RepeatedPortraitRequestTests
         Assert.Equal(1, ring.Count);
         int frames = PlayOut(scene, ring);
         Assert.True(frames < PlayOutCap, $"the loaded portrait did not play out in {frames} frames");
-        Assert.Equal(0x0E, ring.Flags); // 0x04 + 0x02 plus the 0x08 end bit of gStepSynchronizedPortrait.c:70
+        Assert.Equal(0x0F, ring.Flags); // 0x01 (VAGB arm :158) + 0x04 + 0x02 plus the 0x08 end bit
 
         // The frame close that follows takes the entry.
         Frame(scene);
@@ -127,7 +133,7 @@ public sealed class RepeatedPortraitRequestTests
         Assert.Equal(0, ring.StreamDeadline);           // no new 0xBB8 deadline
         Assert.Equal(0, ring.Flags & 0x40);             // no load bit: nothing is requested again
         Assert.Equal(0, ring.Flags & 0x08);             // the shortcut's gBitFieldState &= 0xF7
-        Assert.Equal(0x36, ring.Flags);                 // and gStepSynchronizedPortrait.c:55-61 re-armed 0x30
+        Assert.Equal(0x37, ring.Flags);                 // 0x01 VAGB bit :159, and :55-61 re-armed 0x30
         Assert.Equal(FirstChunk, portrait.QueuedChunk(0)!.Offset); // the same already-loaded chunk
         Assert.Equal(frameTotal, portrait.FrameTotal);
         // The replay itself: the loaded bank plays from its first frame again. It is only reachable
@@ -148,6 +154,7 @@ public sealed class RepeatedPortraitRequestTests
         string mission = FindMission()!;
         var scene = new LevelScene(mission);
         scene.EnableObjectives();
+        scene.SfxMixer = new SoundMixer(); // the host's mixer: the VAGB upload completes the load
         var pads = Assert.IsType<PurchasePadSystem>(scene.PurchasePads);
         var ring = pads.VmState.EventRing;
         var portrait = Assert.IsType<PortraitPlayback>(scene.Portrait);
@@ -240,7 +247,9 @@ public sealed class RepeatedPortraitRequestTests
         }
         Assert.Equal(0xBB8 / dt + 1, frames); // the chunkless hold: 0xBB8 ticks plus the strict compare
         Assert.Equal(1, releases);            // :46 ran the guarded stop once
-        Assert.Equal("1:40:0:0", releaseState);
+        // The load set the VAGB arm's bit 0x01 (gParseStreamedModuleChunks.c:159 sets it before the
+        // upload check; without a mixer the upload itself fails and nothing else is written).
+        Assert.Equal("1:41:0:0", releaseState);
         Assert.Equal(new short[] { Message, Message }, starts); // :114-118, not the :94-97 shortcut
         Assert.Equal((head + 1) & 7, ring.Head);               // the duplicate was serviced
         Assert.Equal(Message, portrait.OutStreamId);            // the restarted stream latched its id

@@ -1,3 +1,4 @@
+using System.Buffers.Binary;
 using FutureCop.Assets;
 using FutureCop.Game;
 
@@ -24,13 +25,14 @@ namespace FutureCop.View;
 /// and <c>0x40</c>.
 /// </para>
 /// <para>
-/// Not ported: the companion voice. Retail starts it with gAcquireTrackedSoundVoice /
-/// gStartTrackedSoundVoice (<c>:57-58</c>) and the port has no tracked voice table, so the flag latch
-/// runs and <see cref="StartVoice"/> carries the call for a host that ever gets one. The release side
-/// matters even without a voice: only gMarkPortraitVoiceStopped
-/// (<c>gMarkPortraitVoiceStopped.c:35-37</c>) clears the <c>0x10</c> latch, and <c>0x70</c> of that
-/// byte is what closes the request queue of gServiceStreamRequestQueue.c:81, so <see cref="Step"/>
-/// performs the release itself while <see cref="StartVoice"/> is unbound.
+/// The companion voice is ported: the level scene binds <see cref="StartVoice"/> to the mixer's
+/// gAcquireTrackedSoundVoice / gStartTrackedSoundVoice (<c>:57-58</c>, sound side in SoundMixer), and
+/// the <c>0x10</c> latch clears when that voice really ends - gUpdateTrackedSoundVoice
+/// (<c>func_80023D78</c>) stops it once the tick passes <c>start + delay</c> and
+/// gStopTrackedSoundVoice's tail runs gMarkPortraitVoiceStopped
+/// (<c>gMarkPortraitVoiceStopped.c:35-37</c>). With no mixer bound the start itself takes the retail
+/// no-SPU path (<c>gStartTrackedSoundVoice.c:52</c> stops and marks), so the latch never wedges the
+/// request queue of gServiceStreamRequestQueue.c:81.
 /// </para>
 /// </remarks>
 public sealed class PortraitPlayback
@@ -49,6 +51,9 @@ public sealed class PortraitPlayback
     private int? _streamTable;
     private readonly CanmPortraitBank?[] _frames = new CanmPortraitBank?[ChunkSlots];
     private WveVlcTable? _table;
+    private CanmPortraitBank.ModuleStreamChunks _walk = CanmPortraitBank.ModuleStreamChunks.Empty;
+    private int _walkId = int.MinValue;
+    private bool _chunksServed;
 
     /// <param name="ring">
     /// The request ring whose <see cref="ScriptEventRing.Flags"/> is <c>D_8009F6B8</c> and whose
@@ -97,16 +102,85 @@ public sealed class PortraitPlayback
 
     /// <summary>
     /// Voice byte count handed to gAcquireTrackedSoundVoice, <c>D_800A0C44</c>
-    /// (<c>gPortraitAudioByteCount[0]</c>): the parser's VAGB byte sum at <c>D_800A0C30 + 0x14</c>.
+    /// (<c>gPortraitAudioByteCount[0]</c>): the parser's VAGB byte sum at <c>D_800A0C30 + 0x14</c>,
+    /// accumulated by the <c>VAGB</c> arm of <see cref="ServiceChunks"/> on each successful SPU upload
+    /// (<c>gParseStreamedModuleChunks.c:161-162</c>: index 1 resets it, every block adds
+    /// <c>((size + 0x27) &gt;&gt; 6) &lt;&lt; 6</c>).
     /// </summary>
     public int AudioByteCount { get; set; }
+
+    /// <summary>
+    /// The sound mixer the <c>VAGB</c> upload, the <c>VAGM</c> start and the tracked voice run
+    /// through; bound by the level scene to its <c>SfxMixer</c>. Null models a scene without a sound
+    /// system, which retail expresses as <c>gSpuBufferPtr == 0</c> / <c>gCvkSystemActive == 0</c>: the
+    /// upload fails and the voice start takes its no-SPU stop.
+    /// </summary>
+    public SoundMixer? Mixer { get; set; }
+
+    /// <summary>
+    /// <c>gGameSuspended</c> (<c>D_8009FA24</c>): while set, the <c>VAGB</c> completion skips the
+    /// <c>gStartVagmAudioStream(1)</c> of <c>gParseStreamedModuleChunks.c:170-172</c>. No port writer
+    /// sets it (default false, the running-game value); recorded in todo 167.
+    /// </summary>
+    public bool GameSuspended { get; set; }
+
+    /// <summary>
+    /// The module read position <c>state-&gt;unk08</c> of <c>D_800A0B70</c>: the request tail of
+    /// <c>gServiceStreamRequestQueue.c:125-130</c> sets it to the stream's read start,
+    /// <see cref="ServiceChunks"/> advances it over the delivered buffers and the VAGM start
+    /// repositions it (<c>gStartVagmAudioStream.c:69</c>).
+    /// </summary>
+    public int ReadPosition { get; private set; }
+
+    /// <summary>
+    /// The module read's stop byte <c>state-&gt;unk20</c>: clear while a read runs, set when the read
+    /// callback stops it (<c>gCompleteModuleBufferRead.c</c> - terminal position or the second
+    /// <c>RVWS</c>-headed buffer). Cleared again by the request tail and by the VAGM start.
+    /// </summary>
+    public bool ReadStopped { get; private set; }
+
+    /// <summary>
+    /// The active stream word <c>state-&gt;unk0C</c> of <c>D_800A0B70</c>: -2 from
+    /// <c>gInitModuleStream.c</c>, the requested id from the request tail, -1 from the VAGM start
+    /// (<c>gStartVagmAudioStream.c:67</c>), which is what disables the read callback's
+    /// <c>RVWS</c> stop check.
+    /// </summary>
+    public int ActiveStreamId { get; private set; } = -2;
+
+    /// <summary>
+    /// <c>state-&gt;playing</c> of the parser state: set by the <c>VAGB</c> completion
+    /// (<c>gParseStreamedModuleChunks.c:171</c>) and cleared when the last <c>VAGM</c> block queues
+    /// (<c>:154-155</c>).
+    /// </summary>
+    public bool Playing { get; private set; }
+
+    /// <summary>
+    /// The stream-armed word <c>state-&gt;unk44</c>: the mission <c>CTRL</c> chunk's <c>+0x0C</c>
+    /// word, which the parser's <c>CTRL</c> arm stores (<c>gParseStreamedModuleChunks.c:126-131</c>)
+    /// and <c>gStartVagmAudioStream.c:58</c> requires nonzero.
+    /// </summary>
+    private bool StreamArmed => ReadCtrlWord(0x0C) != 0;
+
+    /// <summary>
+    /// The VAGM base word <c>state-&gt;unk48</c>: the mission <c>CTRL</c> chunk's <c>+0x10</c> word
+    /// (<c>gParseStreamedModuleChunks.c:130</c>), added to the module base in the VAGM reposition.
+    /// </summary>
+    private int VagmBaseOffset => ReadCtrlWord(0x10);
+
+    /// <summary>The mission <c>CTRL</c> header word at <paramref name="offset"/> (chunk at file 0).</summary>
+    private int ReadCtrlWord(int offset) =>
+        _mission.Length >= offset + 4 && BinaryPrimitives.ReadUInt32LittleEndian(_mission.AsSpan(0)) == CanmPortraitBank.CtrlTag
+            ? BinaryPrimitives.ReadInt32LittleEndian(_mission.AsSpan(offset))
+            : 0;
 
     /// <summary>The upload ring <c>D_800A0660</c> the step queues into.</summary>
     public VramUploadRing Uploads { get; } = new();
 
     /// <summary>
     /// gAcquireTrackedSoundVoice + gStartTrackedSoundVoice of <c>:57-58</c>, called with the stream id
-    /// and <see cref="AudioByteCount"/> once per portrait. Unbound: the port has no tracked voices.
+    /// and <see cref="AudioByteCount"/> once per portrait. The level scene binds it to the mixer's
+    /// tracked voice (with the scene's frame tick for the start deadline); with no mixer it performs
+    /// the retail no-SPU stop, whose tail is gMarkPortraitVoiceStopped.
     /// </summary>
     public Action<int, int>? StartVoice { get; set; }
 
@@ -154,50 +228,150 @@ public sealed class PortraitPlayback
         ChunkCount = 0;
         FrameTotal = 0;
         Current = NoFrame;
+        // gServiceStreamRequestQueue.c tail (:125-130): the request re-arms the module read at the
+        // stream's tTOS offset with the stop byte and the RVWS-seen byte clear and unk0C = the id.
+        ActiveStreamId = streamId;
+        ReadStopped = false;
+        ReadPosition = CanmPortraitBank.StreamReadStart(_mission, streamId);
+        _chunksServed = false;
     }
 
     /// <summary>
-    /// The requested module's chunks: the <c>CANM</c> arm of gParseStreamedModuleChunks
-    /// (<c>:177-186</c>) and, with the last block, the completion of <c>:163-166</c>.
+    /// The requested module's chunks: the parser arms of gParseStreamedModuleChunks over the read
+    /// range the original read callback delivers - the <c>CANM</c> arm (<c>:177-186</c>), the
+    /// <c>VAGB</c> arm with its SPU byte-count accounting and load completion (<c>:158-176</c>) and
+    /// the <c>VAGM</c> arm (<c>:134-157</c>).
     /// </summary>
     /// <remarks>
     /// Retail reads the module over the frames that follow the request and parses each of its chunks as
-    /// it lands, so the port delivers them at the frame close after the request, while the <c>0x40</c>
-    /// load bit of gServiceStreamRequestQueue.c:115 is still set. The read start is the request's
-    /// stream id through the mission's <c>tTOS</c> table (<c>gServiceStreamRequestQueue.c:125-130</c>:
-    /// <c>state-&gt;unk4C + table[value].unk04</c>, where <c>unk4C</c> is the mission header's <c>CTRL</c>
-    /// base, <c>gParseStreamedModuleChunks.c:126-131</c>, rate 0xFFFF from <c>gInitModuleStream.c:172</c>): <see cref="CanmPortraitBank.SelectStream"/>
-    /// walks the 0x6000-byte blocks from that offset and keeps at most the two <c>CANM</c> chunks the
-    /// <c>:177-186</c> arm accepts, stopping a block at <c>FILL</c> (<c>:188-195</c>). It has neither a
-    /// module streamer nor an SPU upload, so the block completion of <c>:163-173</c> follows the
-    /// delivery instead of the return of gUploadCvkSpuDataAndWait. A mission with no stream table (every
-    /// Precinct Assault mission) delivers nothing and leaves the ring state as it is.
+    /// it lands, so the port delivers the whole read range at the frame close after the request, while
+    /// the <c>0x40</c> load bit of gServiceStreamRequestQueue.c:115 is still set (the async arrival
+    /// frames remain unported, todo 167). The read start is the request's stream id through the
+    /// mission's <c>tTOS</c> table (<c>gServiceStreamRequestQueue.c:125-130</c>: <c>state-&gt;unk4C +
+    /// table[value].unk04</c>, where <c>unk4C</c> is the mission header's <c>CTRL</c> base,
+    /// <c>gParseStreamedModuleChunks.c:126-131</c>, rate 0xFFFF from <c>gInitModuleStream.c:172</c>),
+    /// and the range ends where the read callback (<c>gCompleteModuleBufferRead</c>,
+    /// <c>func_80028918</c>) stops it: at the second 0x6000-byte buffer whose first word is the
+    /// <c>RVWS</c> stream header - the first is the stream's own header and is parsed, the second
+    /// belongs to the next stream and is recycled unparsed. That stop is what attributes each chunk to
+    /// its own stream id: on CW/M2C.MIS the request id 39 reads only <c>[0x342000, 0x348000)</c> (one
+    /// <c>VAGB</c> block, no <c>CANM</c>), while the <c>CANM</c> pair at <c>0x3C0024</c>/<c>0x3C6000</c>
+    /// belongs to the id 55 read (<c>[0x3C0000, 0x3D2000)</c>). Each buffer is parsed once
+    /// (<c>gRetireParsedModuleBuffer.c</c> retires it), so the port serves the range once per request
+    /// start. The <c>VAGB</c> upload runs through <see cref="Mixer"/> (<c>gUploadCvkSpuDataAndWait</c>,
+    /// <c>func_80023CA4</c>): with no mixer the upload fails and the arm performs none of its writes,
+    /// exactly like retail without an SPU base. A mission with no stream table delivers nothing and
+    /// leaves the ring state as it is.
     /// </remarks>
     /// <returns>True when a portrait chunk was queued.</returns>
     public bool ServiceChunks()
     {
         if ((_ring.Flags & 0x40) == 0) return false;
+        if (_chunksServed) return false;
         // The mission bytes never change, so the table search (a scan of the whole mission when it
-        // has no table, as in every Precinct Assault mission) runs once.
+        // has no table, as in every Precinct Assault mission) and the walk run once per stream id.
         _streamTable ??= CanmPortraitBank.FindStreamTable(_mission);
         if (_streamTable < 0) return false;
-        var chunks = CanmPortraitBank.SelectStream(_mission, OutStreamId);
-        if (chunks.Count == 0) return false;
-        foreach (var chunk in chunks)
+        if (_walkId != OutStreamId)
         {
-            if (ChunkCount >= ChunkSlots) break;
-            EnqueueChunk(chunk);                                     // :177
+            _walk = CanmPortraitBank.SelectStream(_mission, OutStreamId);
+            _walkId = OutStreamId;
         }
-        // gParseStreamedModuleChunks.c:164-169: the last block clears the load deadline, sets bit
-        // 0x04, and turns a latched preemption into bit 0x08.
-        _ring.StreamDeadline = 0;
-        _ring.Flags = (byte)((_ring.Flags | 4) & 0xBF);
-        if (_ring.Latch != 0)
+        if (_walk.ReadStart < 0) return false;
+        _chunksServed = true;
+        // The whole range lands on this close; the read has run to its end or its stop boundary.
+        ReadPosition = _walk.ReadEnd;
+        ReadStopped = _walk.StoppedAtBoundary;
+        bool queued = false;
+        foreach (var chunk in _walk.Chunks)
+        {
+            switch (chunk.Kind)
+            {
+                case CanmPortraitBank.ModuleStreamChunkKind.Canm:
+                    if (ChunkCount < ChunkSlots)
+                    {
+                        EnqueueChunk(chunk.Portrait!);               // :177-186
+                        queued = true;
+                    }
+                    break;
+                case CanmPortraitBank.ModuleStreamChunkKind.Vagb:
+                    VagbArm(chunk);
+                    break;
+                case CanmPortraitBank.ModuleStreamChunkKind.Vagm:
+                    VagmArm(chunk);
+                    break;
+            }
+        }
+        return queued;
+    }
+
+    /// <summary>
+    /// The <c>VAGB</c> arm of gParseStreamedModuleChunks (<c>:158-176</c>): sets flag bit
+    /// <c>0x01</c>, uploads the block's payload through <see cref="Mixer"/>
+    /// (<c>gUploadCvkSpuDataAndWait</c>, <c>func_80023CA4</c>, payload <c>size - 0x18</c>, mode = the
+    /// block index) and, only on a successful upload, resets <see cref="AudioByteCount"/> for index 1,
+    /// adds the rounded upload count - <c>((size + 0x27) &gt;&gt; 6) &lt;&lt; 6</c> of <c>:162</c>,
+    /// the same rounding <c>gUploadCvkSpuDataAndWait.c:44</c> applies to <c>size - 0x18</c> - and, on
+    /// the last block (index == total), completes the load: the deadline clears, flag <c>0x04</c> sets
+    /// and <c>0x40</c> clears, a latched preemption becomes flag <c>0x08</c>, and unless the game is
+    /// suspended the VAGM stream starts.
+    /// </summary>
+    private void VagbArm(CanmPortraitBank.ModuleStreamChunk chunk)
+    {
+        _ring.Flags |= 1;                                            // :159
+        int uploaded = Mixer?.UploadCvkSpuData(chunk.Size - 0x18, chunk.Index) ?? 0;
+        if (uploaded == 0) return;                                   // :160 failed upload: no writes
+        if (chunk.Index == 1) AudioByteCount = 0;                    // :161
+        AudioByteCount += uploaded;                                  // :162 ((size + 0x27) >> 6) << 6
+        if (chunk.Index != chunk.Total) return;                      // :163
+        _ring.StreamDeadline = 0;                                    // :164
+        _ring.Flags = (byte)((_ring.Flags | 4) & 0xBF);              // :165
+        if (_ring.Latch != 0)                                        // :166-169
         {
             _ring.Flags |= 8;
             _ring.Latch = 0;
         }
-        return chunks.Count > 0;
+        if (!GameSuspended)                                          // :170
+        {
+            Playing = true;                                          // :171 state->playing = 1
+            StartVagmAudioStream(1);                                 // :172 func_8002A16C
+        }
+    }
+
+    /// <summary>
+    /// The <c>VAGM</c> arm of gParseStreamedModuleChunks (<c>:134-157</c>): queues the block into the
+    /// mixer's <c>gVagmRing</c> (prime counting and the initialize trigger live there) and, when the
+    /// queued block is the last of its set while a playback runs, clears <see cref="Playing"/> and
+    /// repositions the read to <c>state-&gt;c + state-&gt;b</c> (<c>:152-155</c>). No shipped stream
+    /// read range contains a <c>VAGM</c> block (census of the nine Crime War missions, todo 167) - the
+    /// <c>VAGM</c> blocks live in the region only the post-completion repositioned read reaches, which
+    /// is not ported - so this arm is unreachable from shipped data for now.
+    /// </summary>
+    private void VagmArm(CanmPortraitBank.ModuleStreamChunk chunk)
+    {
+        bool queued = Mixer?.QueueVagmBlock() ?? false;
+        if (queued && Mixer!.VagmCallGate != 0 && chunk.Index + 1 == chunk.Total && Playing)
+        {
+            Playing = false;                                         // :153
+            ReadPosition = CanmPortraitBank.ModuleStreamBase(_mission) + VagmBaseOffset; // :154
+        }
+    }
+
+    /// <summary>
+    /// <c>func_8002A16C</c> <c>gStartVagmAudioStream</c> (<c>gStartVagmAudioStream.c:46-71</c>): the
+    /// sound-side state (call gate, prime count, volume guard) lives in <see cref="Mixer"/>; the reader
+    /// words of <c>D_800A0B70</c> live here and are updated when the start arms - <c>unk0C = -1</c>
+    /// (:67), which disables the read callback's <c>RVWS</c> stop, <c>unk20 = 0</c> (:68) and
+    /// <c>unk08 = unk4C + unk48 + gVagmNextChunkIndex * 0x6000</c> (:69).
+    /// </summary>
+    private void StartVagmAudioStream(int arg0)
+    {
+        if (Mixer?.StartVagmAudioStream(arg0, StreamArmed, ReadStopped, (_ring.Flags & 0x40) != 0) != true)
+            return;
+        ActiveStreamId = -1;                                         // :67
+        ReadStopped = false;                                         // :68
+        ReadPosition = CanmPortraitBank.ModuleStreamBase(_mission) + VagmBaseOffset
+            + Mixer.VagmNextChunkIndex * CanmPortraitBank.ModuleBlockSize; // :69
     }
 
     /// <summary>
@@ -241,13 +415,12 @@ public sealed class PortraitPlayback
         {
             _ring.Flags &= 0xDF;                                     // :69
             if ((_ring.Flags & 0x10) == 0) _ring.Flags |= 8;          // :70
-            // The voice of :57-58 ends here in the port: nothing else clears the 0x10 latch of :56,
-            // and while it stays set the queue service of gServiceStreamRequestQueue.c:81
-            // (Flags & 0x70) refuses every later request - the second portrait of a mission would
-            // never play. Retail clears it from gMarkPortraitVoiceStopped (func_80029720,
-            // ScriptEventRing.MarkPortraitVoiceStopped) when the tracked voice ends; a host that
-            // binds StartVoice owns that call itself.
-            if (StartVoice is null) _ring.MarkPortraitVoiceStopped();
+            // The 0x10 latch of :56 is cleared by the tracked voice itself, not here: retail ends the
+            // voice in gUpdateTrackedSoundVoice (func_80023D78) once the tick passes start + delay,
+            // and gStopTrackedSoundVoice's tail runs gMarkPortraitVoiceStopped (func_80029720,
+            // ScriptEventRing.MarkPortraitVoiceStopped) - wired through StartVoice and the scene's
+            // sound update. While it stays set the queue service of gServiceStreamRequestQueue.c:81
+            // (Flags & 0x70) refuses every later request.
             return 0;
         }
         if (index == Current) return 1;                              // :73

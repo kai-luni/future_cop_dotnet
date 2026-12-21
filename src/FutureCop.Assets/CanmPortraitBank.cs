@@ -55,6 +55,20 @@ public sealed class CanmPortraitBank
     /// <summary><c>tTOS</c> stream-offset table record (0x74544F53).</summary>
     public static readonly uint StreamTableTag = ChunkReader.TagValue("tTOS");
 
+    /// <summary><c>VAGB</c> SPU-upload chunk tag as stored (ASCII reversed on disc).</summary>
+    public static readonly uint VagbTag = ChunkReader.TagValue("VAGB");
+
+    /// <summary><c>VAGM</c> streamed-audio chunk tag as stored (ASCII reversed on disc).</summary>
+    public static readonly uint VagmTag = ChunkReader.TagValue("VAGM");
+
+    /// <summary>
+    /// The <c>RVWS</c> stream-header word as the read callback compares it
+    /// (<c>gCompleteModuleBufferRead.c</c>, <c>func_80028918</c>: <c>0x53575652</c>). Unlike the chunk
+    /// tags the header stores its ASCII unreversed, so this is the little-endian word of the literal
+    /// bytes <c>RVWS</c>, not <see cref="ChunkReader.TagValue"/> of the name.
+    /// </summary>
+    public const uint RvwsHeaderTag = 0x53575652;
+
     /// <summary>
     /// Base offset of the mission's module stream, <c>gParseStreamedModuleChunks</c> state byte
     /// <c>+0x4C</c> (<c>:126-131</c>): the <c>CTRL</c> chunk at file offset 0 writes
@@ -86,43 +100,141 @@ public sealed class CanmPortraitBank
     }
 
     /// <summary>
-    /// Selects the <c>CANM</c> chunks of the requested module stream id: the read start of
-    /// <c>gServiceStreamRequestQueue.c:125-130</c> (<c>state-&gt;unk4C + table[id].unk04</c>) followed by
-    /// the block/chunk walk of <c>gParseStreamedModuleChunks.c</c> that queues at most two <c>CANM</c>
-    /// chunks (<c>:177-186</c>) and stops a block at <c>FILL</c> (<c>:188-190</c>).
+    /// One chunk the module parser meets in a requested stream's read range, in file order.
     /// </summary>
-    public static IReadOnlyList<CanmPortraitBank> SelectStream(byte[] mission, int streamId)
+    /// <param name="Kind">The parser arm the chunk takes (<c>gParseStreamedModuleChunks.c</c>).</param>
+    /// <param name="Offset">File offset of the chunk tag.</param>
+    /// <param name="Size">The chunk's size word (<c>+0x04</c>).</param>
+    /// <param name="Index">The block index word (<c>+0x16</c>) of a <c>VAGB</c>/<c>VAGM</c> chunk.</param>
+    /// <param name="Total">The block total word (<c>+0x14</c>) of a <c>VAGB</c>/<c>VAGM</c> chunk.</param>
+    /// <param name="Portrait">The decoded bank for a <c>CANM</c> chunk, null otherwise.</param>
+    public readonly record struct ModuleStreamChunk(
+        ModuleStreamChunkKind Kind, int Offset, int Size, int Index, int Total, CanmPortraitBank? Portrait);
+
+    /// <summary>The parser arms of <c>gParseStreamedModuleChunks.c</c> the walk can meet.</summary>
+    public enum ModuleStreamChunkKind
+    {
+        /// <summary><c>CANM</c> portrait animation chunk (<c>:177-186</c>).</summary>
+        Canm,
+        /// <summary><c>VAGB</c> SPU-upload audio chunk (<c>:158-173</c>).</summary>
+        Vagb,
+        /// <summary><c>VAGM</c> streamed-audio chunk (<c>:134-155</c>).</summary>
+        Vagm,
+    }
+
+    /// <summary>
+    /// The chunks of one requested module stream: the read range the original read callback delivers
+    /// (<c>gCompleteModuleBufferRead</c>, <c>func_80028918</c>) and the chunks the parser meets in it,
+    /// in file order.
+    /// </summary>
+    public sealed class ModuleStreamChunks
+    {
+        internal ModuleStreamChunks(int readStart, int readEnd, bool stoppedAtBoundary,
+            IReadOnlyList<ModuleStreamChunk> chunks)
+        {
+            ReadStart = readStart;
+            ReadEnd = readEnd;
+            StoppedAtBoundary = stoppedAtBoundary;
+            Chunks = chunks;
+        }
+
+        /// <summary>No stream table or no such entry: <see cref="ReadStart"/> is -1.</summary>
+        public static readonly ModuleStreamChunks Empty = new(-1, -1, false, Array.Empty<ModuleStreamChunk>());
+
+        /// <summary>File offset the request's read starts at, or -1 when the stream does not resolve.</summary>
+        public int ReadStart { get; }
+
+        /// <summary>First file offset after the last delivered 0x6000-byte buffer.</summary>
+        public int ReadEnd { get; }
+
+        /// <summary>
+        /// True when the read callback's <c>RVWS</c> stop ended the read at a stream boundary: the
+        /// first buffer whose first word is the <c>RVWS</c> header is the stream's own and is parsed,
+        /// the next one stops the read and is recycled unparsed (<c>gCompleteModuleBufferRead.c</c>;
+        /// the request tail of <c>gServiceStreamRequestQueue.c</c> clears the seen byte
+        /// <c>state-&gt;unk3C</c> and sets <c>state-&gt;unk0C</c> to the id, so the stop check runs).
+        /// </summary>
+        public bool StoppedAtBoundary { get; }
+
+        /// <summary>The chunks the parser meets in the delivered buffers, in file order.</summary>
+        public IReadOnlyList<ModuleStreamChunk> Chunks { get; }
+    }
+
+    /// <summary>
+    /// The read start of a requested stream id: <c>state-&gt;unk4C + table[id].unk04</c>
+    /// (<c>gServiceStreamRequestQueue.c:125-130</c>), or -1 when the mission has no stream table or
+    /// the id does not resolve.
+    /// </summary>
+    public static int StreamReadStart(byte[] mission, int streamId)
     {
         ArgumentNullException.ThrowIfNull(mission);
         int table = FindStreamTable(mission);
-        if (table < 0 || streamId < 0) return Array.Empty<CanmPortraitBank>();
+        if (table < 0 || streamId < 0) return -1;
         int entry = table + streamId * 12;
-        if (entry + 12 > mission.Length) return Array.Empty<CanmPortraitBank>();
+        if (entry + 12 > mission.Length) return -1;
         int start = ModuleStreamBase(mission) + BinaryPrimitives.ReadInt32LittleEndian(mission.AsSpan(entry + 4));
-        if (start < 0 || start >= mission.Length) return Array.Empty<CanmPortraitBank>();
-        var banks = new List<CanmPortraitBank>(2);
-        for (int block = start; block < mission.Length && banks.Count < 2; block += ModuleBlockSize)
+        return start < 0 || start >= mission.Length ? -1 : start;
+    }
+
+    /// <summary>
+    /// The requested module stream's read range and chunks. The read starts at
+    /// <see cref="StreamReadStart"/> and advances one <see cref="ModuleBlockSize"/> buffer at a time
+    /// (<c>gInitModuleStream.c</c>: <c>state-&gt;unk1C = 0x6000</c>); the read callback
+    /// (<c>gCompleteModuleBufferRead</c>, <c>func_80028918</c>) stops it at the second buffer whose
+    /// first word is the <c>RVWS</c> header - the first is the stream's own header and is parsed, the
+    /// second belongs to the next stream and is recycled unparsed. Each delivered buffer is parsed
+    /// from offset 0 (<c>gRetireParsedModuleBuffer.c</c> clears the node's parse position): chunks
+    /// advance by their size word (<c>gParseStreamedModuleChunks.c:193</c>), a <c>FILL</c> chunk ends
+    /// the buffer (<c>:188-190</c>, <c>file-&gt;pos = state-&gt;limit</c>) and unrecognized tags -
+    /// including the <c>RVWS</c> header itself - are skipped by their size.
+    /// </summary>
+    public static ModuleStreamChunks SelectStream(byte[] mission, int streamId)
+    {
+        ArgumentNullException.ThrowIfNull(mission);
+        int start = StreamReadStart(mission, streamId);
+        if (start < 0) return ModuleStreamChunks.Empty;
+        var chunks = new List<ModuleStreamChunk>();
+        int block = start;
+        int end = start;
+        bool seenHeader = false;
+        bool stopped = false;
+        while (block + 4 <= mission.Length)
         {
-            int blockEnd = Math.Min(block + ModuleBlockSize, mission.Length);
-            for (int pos = 0; block + pos + 0x14 <= blockEnd && banks.Count < 2;)
+            if (BinaryPrimitives.ReadUInt32LittleEndian(mission.AsSpan(block)) == RvwsHeaderTag)
             {
-                int p = block + pos;
-                uint tag = BinaryPrimitives.ReadUInt32LittleEndian(mission.AsSpan(p));
-                int size = BinaryPrimitives.ReadInt32LittleEndian(mission.AsSpan(p + 4));
-                if (size < 0x14 || p + size > blockEnd) break;
+                if (seenHeader) { stopped = true; break; }
+                seenHeader = true;
+            }
+            end = Math.Min(block + ModuleBlockSize, mission.Length);
+            for (int pos = block; pos + 0x14 <= end;)
+            {
+                uint tag = BinaryPrimitives.ReadUInt32LittleEndian(mission.AsSpan(pos));
+                int size = BinaryPrimitives.ReadInt32LittleEndian(mission.AsSpan(pos + 4));
+                if (size < 0x14 || pos + size > end) break;
                 if (tag == FillTag) break;                          // :188-190 state->limit
                 if (tag == Tag)
                 {
-                    int count = mission[p + 0x16];
-                    int stride = BinaryPrimitives.ReadUInt16LittleEndian(mission.AsSpan(p + 0x1A));
+                    int count = mission[pos + 0x16];
+                    int stride = BinaryPrimitives.ReadUInt16LittleEndian(mission.AsSpan(pos + 0x1A));
                     if (count != 0 && stride >= 4 && size == FrameDataOffset + count * stride
-                        && size <= mission.Length - p)
-                        banks.Add(new CanmPortraitBank(mission, p, count, stride));
+                        && size <= mission.Length - pos)
+                        chunks.Add(new ModuleStreamChunk(ModuleStreamChunkKind.Canm, pos, size, 0, 0,
+                            new CanmPortraitBank(mission, pos, count, stride)));
+                }
+                else if (tag == VagbTag || tag == VagmTag)
+                {
+                    chunks.Add(new ModuleStreamChunk(
+                        tag == VagbTag ? ModuleStreamChunkKind.Vagb : ModuleStreamChunkKind.Vagm,
+                        pos, size,
+                        BinaryPrimitives.ReadUInt16LittleEndian(mission.AsSpan(pos + 0x16)),
+                        BinaryPrimitives.ReadUInt16LittleEndian(mission.AsSpan(pos + 0x14)),
+                        null));
                 }
                 pos += size;                                        // :193 file->pos += size
             }
+            block += ModuleBlockSize;
         }
-        return banks;
+        return new ModuleStreamChunks(start, end, stopped, chunks);
     }
 
     /// <summary>Finds every CANM chunk of a mission image, in file order.</summary>

@@ -318,7 +318,10 @@ public sealed class ScriptEventRingTests
         Assert.Equal(new short[] { 0x11 }, seen);
         Assert.Equal(1, ring.Count);
         Assert.Equal(0, ring.Head);
-        Assert.Equal((byte)0x40, ring.Flags);
+        // The delivery ran on the second of these closes: the VAGB arm of
+        // gParseStreamedModuleChunks.c:159 sets flag bit 0x01 before the upload check, and without a
+        // mixer the upload itself fails, so the load holds at 0x41 instead of 0x40.
+        Assert.Equal((byte)0x41, ring.Flags);
         ring.Flags = 0x10;
         scene.AdvanceSoloFrame(1, 0, 0, default);
         Assert.Equal(1, ring.Count);
@@ -333,6 +336,8 @@ public sealed class ScriptEventRingTests
         // (gUpdatePortraitStream.c:44), so the hold runs through tick 3001 and ends on tick 3002.
         int ticksDone = 4;
         Assert.Equal(1 + 0xBB8, ring.StreamDeadline);
+        // The gate-bit experiment above rewrote Flags by hand (0x10, then back to 0x40), which wiped
+        // the VAGB arm's 0x01 bit the delivery set; the once-per-start delivery guard keeps it cleared.
         for (; ticksDone < 0xBB8 + 1; ticksDone++)
         {
             scene.AdvanceSoloFrame(1, 0, 0, default);
@@ -397,7 +402,7 @@ public sealed class ScriptEventRingTests
                 scene.AdvanceSoloFrame(dt, 0, 0, default);
                 if (seen.Count == 2)
                     break;
-                Assert.Equal((byte)0x40, ring.Flags); // gated while the stream runs
+                Assert.Equal((byte)0x41, ring.Flags); // gated: 0x40 load bit + VAGB arm 0x01 (:159)
                 Assert.Equal((short)0x22, ring.GetValue(ring.Head)); // the queued entry stays at the head
             }
             return frames;
@@ -457,7 +462,7 @@ public sealed class ScriptEventRingTests
             ticks += dt;
             if (seen.Count == 2)
                 break;
-            Assert.Equal((byte)0x40, ring.Flags); // still gated
+            Assert.Equal((byte)0x41, ring.Flags); // still gated: 0x40 load bit + VAGB arm 0x01 (:159)
             Assert.Equal((short)0x22, ring.GetValue(ring.Head));
         }
 

@@ -20,8 +20,13 @@ public class PortraitStopLatchTests
     private const string M2C = "CW/M2C.MIS";
     private const byte Sentinel = 0x5A;
 
-    /// <summary>The stream id the script pushes into the request ring (see <see cref="PortraitPlayback"/>)</summary>
-    private const short PortraitStreamId = 0x2A;
+    /// <summary>
+    /// The stream id the script pushes into the request ring (see <see cref="PortraitPlayback"/>).
+    /// Under the read callback's <c>RVWS</c> stop (<c>gCompleteModuleBufferRead</c>,
+    /// <c>func_80028918</c>) tTOS entry 3 is the mission's first <c>CANM</c>-carrying stream
+    /// (<c>[0x1F8000, 0x20A000)</c>); the earlier 0x2A attribution crossed stream boundaries.
+    /// </summary>
+    private const short PortraitStreamId = 0x03;
 
     /// <summary>The radio message requested while <see cref="PortraitStreamId"/> still plays.</summary>
     private const short RadioMessage = 0x2B;
@@ -50,15 +55,16 @@ public class PortraitStopLatchTests
     /// <summary>
     /// The divergence: a radio message requested during a portrait reaches the guarded stop of
     /// <c>gQueueScriptEvent.c:69</c> with the voice latch <c>0x10</c> of the playing portrait
-    /// (<c>gStepSynchronizedPortrait.c:56</c>). Retail's stop clears it, so the flags end at <c>0x0E</c>
+    /// (<c>gStepSynchronizedPortrait.c:56</c>). Retail's stop clears it, so the flags end at <c>0x0F</c>
     /// and the consumer's <c>0x70</c> gate reopens on the next frame; without the clear they end at
-    /// <c>0x1E</c>, the gate stays shut and the message plays never.
+    /// <c>0x1F</c>, the gate stays shut and the message plays never.
     /// </summary>
     [MissionFact(M2C)]
     public void InterruptedPortrait_ClearsTheLatch_AndTheQueuedMessageIsServed()
     {
         var scene = new LevelScene(RetailMissions.Find(M2C)!);
         scene.EnableObjectives();
+        scene.SfxMixer = new SoundMixer(); // the host's mixer: the VAGB upload completes the load
         var portrait = scene.Portrait!;
         var pads = scene.PurchasePads!;
         var ring = pads.VmState.EventRing;
@@ -72,7 +78,7 @@ public class PortraitStopLatchTests
         Assert.Equal(PortraitStreamId, portrait.OutStreamId);
         AdvanceFrame(scene);
         Assert.True(scene.FrameSwitch);
-        Assert.Equal(0x36, ring.Flags); // 0x04 (stream), 0x02 (animation), 0x30 (voice latch)
+        Assert.Equal(0x37, ring.Flags); // 0x01 (VAGB arm :159), 0x04 (stream), 0x02 (animation), 0x30 (voice latch)
         var firstClose = SentinelFrame();
         Assert.False(scene.PaintPortraitPanel(firstClose, 0));
         Assert.All(firstClose, b => Assert.Equal(Sentinel, b));
@@ -88,8 +94,8 @@ public class PortraitStopLatchTests
 
         // gStopPortraitStreamAndVoice.c:41-45 in the order of the C: the guard latches, the voice
         // release of func_80023E84 ends in gMarkPortraitVoiceStopped (bit 0x10 clears), then the
-        // deadline and the latch clear and the flags are rewritten as (0x26 & 0xDF) | 0x08.
-        Assert.Equal((byte)0x0E, ring.Flags);
+        // deadline and the latch clear and the flags are rewritten as (0x27 & 0xDF) | 0x08.
+        Assert.Equal((byte)0x0F, ring.Flags);
         Assert.Equal((byte)0, ring.Latch);
         Assert.Equal(0, ring.StreamDeadline);
         Assert.Equal((byte)1, ring.RegisterGuard);
@@ -116,7 +122,7 @@ public class PortraitStopLatchTests
     /// (<c>gQueueEntityStreamRequest.c:74-79</c>, <c>func_80029A60</c>), so the voice latch
     /// <c>0x10</c> of the playing portrait has to clear there too and the next frame close serves the
     /// request instead of meeting a shut <c>0x70</c> gate (<c>gServiceStreamRequestQueue.c:81</c>).
-    /// The stop leaves <c>0x0E</c> - never the <c>0x1E</c> of a stop that only rewrites
+    /// The stop leaves <c>0x0F</c> - never the <c>0x1F</c> of a stop that only rewrites
     /// <c>0x20</c>/<c>0x08</c> (<c>gStopPortraitStreamAndVoice.c:45</c>) - and it is the
     /// <c>gMarkPortraitVoiceStopped</c> tail of the release (<c>gStopTrackedSoundVoice.c:68</c>,
     /// <c>gMarkPortraitVoiceStopped.c:35-37</c>) that clears it.
@@ -126,6 +132,7 @@ public class PortraitStopLatchTests
     {
         var scene = new LevelScene(RetailMissions.Find(M2C)!);
         scene.EnableObjectives();
+        scene.SfxMixer = new SoundMixer(); // the host's mixer: the VAGB upload completes the load
         var portrait = scene.Portrait!;
         var ring = scene.PurchasePads!.VmState.EventRing;
         var served = new List<short>();
@@ -135,18 +142,18 @@ public class PortraitStopLatchTests
         AdvanceFrame(scene);
         AdvanceFrame(scene);
         Assert.True(scene.FrameSwitch);
-        Assert.Equal((byte)0x36, ring.Flags); // 0x30 voice latch, 0x04 stream, 0x02 animation
+        Assert.Equal((byte)0x37, ring.Flags); // 0x01 VAGB arm :159, 0x30 voice latch, 0x04 stream, 0x02 animation
 
         // A plain append has no flag gate (gAppendScriptEvent.c:50), so it only makes the ring
         // non-empty: that is what the priority request of :74 needs to reach the stop.
         ring.Append(RadioMessage);
-        Assert.Equal((byte)0x36, ring.Flags);
+        Assert.Equal((byte)0x37, ring.Flags);
 
         Assert.Equal(1, ring.QueueEntityStreamRequest(PriorityMessage, entity: null, priority: true));
 
         // gStopPortraitStreamAndVoice.c:41-45 again: the release ends with the 0x10 clear, then the
-        // deadline and the latch clear and the rewrite (0x26 & 0xDF) | 0x08 runs.
-        Assert.Equal((byte)0x0E, ring.Flags);
+        // deadline and the latch clear and the rewrite (0x27 & 0xDF) | 0x08 runs.
+        Assert.Equal((byte)0x0F, ring.Flags);
         Assert.Equal((byte)0, ring.Latch);
         Assert.Equal(0, ring.StreamDeadline);
         Assert.Equal((byte)1, ring.RegisterGuard);

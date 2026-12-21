@@ -370,9 +370,12 @@ public sealed class SplitScreenViewTests
     {
         var scene = new LevelScene(RetailMissions.Find("CW/M2C.MIS")!);
         scene.EnableObjectives();
+        scene.SfxMixer = new SoundMixer(); // the host's mixer: the VAGB upload completes the load
         scene.AttachWalker(new MechBody { X = 0x200000, Y = 0, Z = 0x200000, Form = 0 });
         scene.EnableSecondPlayer();
-        scene.PurchasePads!.VmState.EventRing.Append(0x2A);
+        // tTOS entry 3 owns the mission's first CANM pair under the read callback's RVWS stop
+        // (gCompleteModuleBufferRead, func_80028918); the earlier 0x2A attribution crossed streams.
+        scene.PurchasePads!.VmState.EventRing.Append(0x03);
         scene.AdvanceSplitFrame(1, 0, 0, AnalogPad.Digital, 0, AnalogPad.Digital);
         scene.AdvanceSplitFrame(1, 0, 0, AnalogPad.Digital, 0, AnalogPad.Digital);
         Assert.True(scene.FrameSwitch);
