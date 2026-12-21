@@ -591,8 +591,13 @@ public sealed class LevelWeapons
                     // the stored serial matches (func_80035B7C:471-473), whichever entity the
                     // player control's +0x6C handle points at later.
                     if (locked && LockedEntity?.Invoke() is { } pursuitEntity && EntityAimPoint is { } aimPoint)
+                    {
                         shot.PursuitTarget = () => aimPoint(pursuitEntity) is { } point
                             ? (point.X, point.Y, point.Z) : null;
+                        // gSpawnDirectShot hands the block itself to unkC4 (gProjectileInit.c:212), so
+                        // the mover also reads its type byte and +0x324 word (func_80035B7C:482-486).
+                        shot.PursuitEntity = pursuitEntity;
+                    }
                     Shots.Add(shot);
                 }
                 break;

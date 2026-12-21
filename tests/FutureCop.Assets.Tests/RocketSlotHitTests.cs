@@ -562,6 +562,148 @@ public sealed class RocketSlotHitTests
         return (flyer, hover);
     }
 
+    /// <summary>
+    /// gFindNearestOpposingEntity.c:65-90 walks D_800A8F90 with no type filter, and the two player
+    /// entities of a split session are members of it with their record teams (gInitEntityBase.c:118:
+    /// CONFT actor 12 team 1, actor 16 team 2) and counter ids (gSpawnQueuedEntity.c:57), so players
+    /// facing each other inside the 0x18000 box and the 0xF9EE cone lock each other through the
+    /// automatic acquisition of gUpdatePlayerEntity.c:276-278.
+    /// </summary>
+    [ConftFact]
+    public void OpposingPlayersAcquireEachOtherThroughSplitFrame()
+    {
+        var scene = SplitScene();
+        var p1 = scene.Walker!;
+        var p2 = scene.SecondPlayer!;
+        Assert.InRange(scene.PlayerUnit!.RuntimeId, 1, scene.Entities!.IdCounter);
+        Assert.InRange(scene.SecondPlayerUnit!.RuntimeId, 1, scene.Entities.IdCounter);
+        Assert.NotEqual(scene.PlayerUnit.RuntimeId, scene.SecondPlayerUnit.RuntimeId);
+        Assert.Equal(1, scene.PlayerUnit.Team);
+        Assert.Equal(2, scene.SecondPlayerUnit.Team);
+        FacePlayers(scene, 0x10000);
+        Assert.Null(scene.Weapons!.LockedEntity!.Invoke());
+        Assert.Null(scene.SecondWeapons!.LockedEntity!.Invoke());
+
+        SplitFrame(scene, 0);
+
+        Assert.Same(scene.SecondPlayerUnit, scene.Weapons.LockedEntity.Invoke());
+        Assert.Same(scene.PlayerUnit, scene.SecondWeapons.LockedEntity.Invoke());
+        // The lock point is the other player's +0x5C centre, refreshed from its instance.
+        var p1Aim = scene.Weapons.LockedTarget!.Invoke()!.Value;
+        var p2Aim = scene.SecondWeapons.LockedTarget!.Invoke()!.Value;
+        Assert.InRange(Math.Abs(p1Aim.X - p2.X) + Math.Abs(p1Aim.Z - p2.Z), 0, 0x2000);
+        Assert.InRange(Math.Abs(p2Aim.X - p1.X) + Math.Abs(p2Aim.Z - p1.Z), 0, 0x2000);
+    }
+
+    /// <summary>
+    /// The "target complete" arm of the pursuit (gGuidedProjectileUpdate.c:482-486): a direct shot in
+    /// state 1 whose spawn target is a type-1 entity drops to state 0 once it is within 0x7FFF of the
+    /// target while the target's info word +0x324 is positive. Player 1 locks player 2 and fires the
+    /// default slot-2 rocket (id 0x10, action 3 / 0x12, gSpawnDirectShot.c:107-108 -> unkE0 = 1). In the
+    /// cloaked rows P2 first walks onto a shipped 0x03040000 pickup of CONFT, whose payload bit 0x40000
+    /// writes 0x34BC into its +0x324 (gApplyPlayerResupply.c:179). On the frame after the shot first
+    /// ends a frame within 0x7FFF, the cloaked shot is in state 0 and then flies straight past a
+    /// sidestep of P2, while the uncloaked shot keeps state 1 and turns after it.
+    /// </summary>
+    [ConftTheory]
+    [InlineData(0x03, false, true)]
+    [InlineData(0x12, true, true)]
+    [InlineData(0x03, false, false)]
+    [InlineData(0x12, true, false)]
+    public void CloakedOpposingPlayerDropsTheRocketPursuit(int action, bool reserveHalf, bool cloaked)
+    {
+        var scene = SplitScene();
+        var p2Unit = scene.SecondPlayerUnit!;
+        if (cloaked)
+        {
+            var pickups = scene.Pickups!;
+            var pickup = pickups.Items.First(p => (p.Payload & WeaponPickups.TimerA) != 0);
+            Assert.Equal(0x03040000u, pickup.Payload);
+            var p2Body = scene.SecondPlayer!;
+            (p2Body.X, p2Body.Y, p2Body.Z) = (pickup.X, pickup.Y, pickup.Z);
+            Assert.Equal(0, p2Unit.DamageTimer324);
+            SplitFrame(scene, 0);
+            Assert.True(pickup.Collected);
+            Assert.Equal(WeaponPickups.TimerAValue, p2Unit.DamageTimer324);
+        }
+        FacePlayers(scene, 0x14000);
+        SplitFrame(scene, 0);
+        var weapons = scene.Weapons!;
+        Assert.Same(p2Unit, weapons.LockedEntity!.Invoke());
+        Assert.Equal(0x10, weapons.Slots.SlotIds[1]);
+
+        if (reserveHalf) weapons.Slots.Reserve[1] = 7;
+        SplitFrame(scene, FirePad);
+        var shot = Assert.Single(weapons.Shots);
+        Assert.Equal(action, shot.Definition.Action);
+        Assert.Equal(1, shot.PursuitState);
+        Assert.Same(p2Unit, shot.PursuitEntity);
+
+        int Remaining()
+        {
+            var aim = weapons.LockedTarget!.Invoke()!.Value;
+            return MechMath.NormalizeGetLength(new[] { aim.X - shot.X, aim.Y - shot.Y, aim.Z - shot.Z });
+        }
+        Assert.True(Remaining() > 0x7FFF);
+        int frames = 0;
+        while (Remaining() > 0x7FFF && frames++ < 60)
+        {
+            SplitFrame(scene, 0);
+            Assert.Contains(shot, weapons.Shots);
+            // A frame that still ends beyond 0x7FFF started every one of its ticks beyond it, and
+            // the arm needs s4 <= 0x7FFF (:481), so the state holds for both rows.
+            if (Remaining() > 0x7FFF) Assert.Equal(1, shot.PursuitState);
+        }
+        Assert.InRange(Remaining(), 0x0800, 0x7FFF);
+        Assert.Equal(cloaked, p2Unit.DamageTimer324 > 0);
+
+        // The ticks of the next frame all start within 0x7FFF: the cloaked target drops the state
+        // (:486); the uncloaked one keeps pursuing (the shot is still far beyond the 8 of :495).
+        SplitFrame(scene, 0);
+        Assert.Contains(shot, weapons.Shots);
+        Assert.InRange(Remaining(), 0x0400, 0x7FFF);
+        Assert.Equal(cloaked ? 0 : 1, shot.PursuitState);
+
+        // P2 sidesteps 0x2000 across the line of flight: state 0 flies straight on (:482-486 left
+        // the pursuit), state 1 turns toward the moved +0x5C (:501-509).
+        var before = (int[])shot.Direction.Clone();
+        var p2 = scene.SecondPlayer!;
+        p2.X += (int)(((long)p2.AxisZ * 0x2000) >> 16);
+        p2.Z -= (int)(((long)p2.AxisX * 0x2000) >> 16);
+        SplitFrame(scene, 0);
+        if (cloaked) Assert.Equal(before, shot.Direction);
+        else Assert.NotEqual(before, shot.Direction);
+    }
+
+    private static LevelScene SplitScene()
+    {
+        var scene = new LevelScene(LevelSceneRetirementTests.FindMission()!);
+        scene.EnableMechMovement();
+        scene.EnableFiring();
+        scene.EnableSecondPlayer();
+        return scene;
+    }
+
+    /// <summary>
+    /// Puts player 2 <paramref name="distance"/> in front of player 1 along P1's facing axis, at the
+    /// ground height there, and turns it to face player 1.
+    /// </summary>
+    private static void FacePlayers(LevelScene scene, int distance)
+    {
+        var p1 = scene.Walker!;
+        var p2 = scene.SecondPlayer!;
+        int x = p1.X + (int)(((long)p1.AxisX * distance) >> 16);
+        int z = p1.Z + (int)(((long)p1.AxisZ * distance) >> 16);
+        p2.X = x;
+        p2.Y = MechGround.Probe(scene.Map, new Vec3(x, p1.Y, z)).Height;
+        p2.Z = z;
+        p2.Angle = (ushort)((p1.Angle + 0x800) & 0xFFF);
+        (p2.AxisX, p2.AxisY, p2.AxisZ) = (-p1.AxisX, p1.AxisY, -p1.AxisZ);
+    }
+
+    private static void SplitFrame(LevelScene scene, uint p1Pad) =>
+        scene.AdvanceSplitFrame(RetailClock.TicksPerFrame, 1, p1Pad, AnalogPad.Digital, 0, AnalogPad.Digital);
+
     private static Shot Fire(LevelWeapons weapons, LevelScene scene, bool reserveHalf)
     {
         if (reserveHalf) weapons.Slots.Reserve[1] = 7;
