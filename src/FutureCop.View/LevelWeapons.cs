@@ -243,9 +243,21 @@ public sealed class LevelWeapons
     /// (gSpawnLightForEffect). Tracked separately from <see cref="ParticleLights"/> because that
     /// list is the emitter-particle path (gSpawnParticleLight) pinned by its own tests; retail
     /// allocates both from the one D_8009F784 pool (gSpawnDynamicLightNode.c, func_80049C38).
-    /// Data coverage only: the port has no map-lighting renderer, so no pixels come from these.
+    /// Todo 323: each node also materializes as a D_8009F780 grid node in <see cref="MapLightGrid"/>
+    /// (grid + update ported; the gDrawCellWindowObjects/gDrawMapCellNode draw is still unported,
+    /// so no pixels come from these yet).
     /// </summary>
     public List<ParticleLight> LightObjectNodes { get; } = new();
+
+    /// <summary>
+    /// Todo 323: the D_8009F780 map-light grid (<see cref="MapLightGrid"/>) this block's kind-0x5D
+    /// light objects link into through gSpawnDynamicLightEffect / gSpawnDynamicLightNode, fed by
+    /// their retained <see cref="LightRequest"/>. The scene allocates it from the GRDB map header
+    /// (func_80063DC8 passes the header words +0x04/+0x08 each minus one to gAllocLightGrid,
+    /// asm/us/main.s 0x80063FB8-0x80063FC8) and shares one grid between both players' blocks,
+    /// like retail's single global D_8009F780. Null until the scene wires it.
+    /// </summary>
+    public MapLightGrid? MapLightGrid { get; set; }
 
     /// <summary>
     /// Todo 313: the control +0x2FC word (state-&gt;part of func_800596C4). The type-0x0A branch of
@@ -2212,6 +2224,7 @@ public sealed class LevelWeapons
         foreach (var beam in Beams) UpdateBeamFrame(beam);
         foreach (var beam in Beams) beam.Advance();
         AgeEffectSpawns();
+        UpdateMapLights();
         if (stepEmitters)
         {
             AdvanceRibbonEmitters(RetailClock.TicksPerFrame, BeamGroundMap);
@@ -2375,10 +2388,11 @@ public sealed class LevelWeapons
         Kind59GlowActor? glowActor = _created.Count > 0 ? _created[0].GlowActor : null;
         // Todo 313: kind-0x5D light objects (func_80040E60) of the requested record and its child
         // chain (gSpawnObjectFromTable.c:500) get their constructor and their func_80040734 light
-        // request; each request materializes as a D_8009F784 node in <see cref="LightObjectNodes"/>.
-        // The negative-angle randomization draw of gSpawnDynamicLightNode.c is not reproduced (the
-        // node's angle is data only - the port has no map-lighting renderer - and the draw would
-        // shift the shared mission Prng stream); the raw request word is kept instead.
+        // request; each request materializes as a D_8009F784 node in <see cref="LightObjectNodes"/>
+        // and, todo 323, as a D_8009F780 grid node in <see cref="MapLightGrid"/>.
+        // The negative-angle randomization draw of gSpawnDynamicLightNode.c:170-181 is not
+        // reproduced (it would shift the shared mission Prng stream); the raw request word is
+        // kept instead, per todo 323.
         LightObjectEffect? lightObject = null;
         List<ParticleLight>? lightNodes = null;
         foreach (var created in _created)
@@ -2397,6 +2411,10 @@ public sealed class LevelWeapons
                 Lifetime = -1,
             };
             LightObjectNodes.Add(node);
+            // Todo 323: the same request materializes as a D_8009F780 grid node through
+            // gSpawnDynamicLightEffect -> gSpawnDynamicLightNode (MapLightGrid.SpawnFromRequest),
+            // placed by gUpdateDynamicLightNode at the spawn position.
+            node.MapLightNode = MapLightGrid?.SpawnFromRequest(request, (x, y, z));
             (lightNodes ??= new List<ParticleLight>()).Add(node);
             if (created.Depth == 0) lightObject = light;
         }
@@ -2442,6 +2460,9 @@ public sealed class LevelWeapons
                 Lifetime = -1,
             };
             LightObjectNodes.Add(node);
+            // Todo 323: the impact request materializes as a D_8009F780 grid node like the
+            // muzzle path above (MapLightGrid.SpawnFromRequest at the impact position).
+            node.MapLightNode = MapLightGrid?.SpawnFromRequest(request, position);
             (lightNodes ??= new List<ParticleLight>()).Add(node);
             if (created.Depth == 0) lightObject = light;
         }
@@ -2595,7 +2616,13 @@ public sealed class LevelWeapons
     {
         if (EffectSpawns[i].LightNodes is { } nodes)
             foreach (var node in nodes)
+            {
+                // gHandleLightObjectMsg.c:77-83 message 10: gFreeLightGridNode unlinks the light
+                // from its map cell and returns it to the D_8009F784 pool.
+                if (node.MapLightNode is { } light)
+                    MapLightGrid?.FreeNode(light);
                 LightObjectNodes.Remove(node);
+            }
         EffectSpawns.RemoveAt(i);
     }
 
@@ -2626,6 +2653,40 @@ public sealed class LevelWeapons
             }
             else
                 EffectSpawns[i] = aged;
+        }
+    }
+
+    /// <summary>
+    /// Todo 323: the per-frame map-light placement of gRunSceneListPasses.c:47 ->
+    /// gUpdateObjectLights (func_80040A00) over the kind-0x5D bucket gListHeads[0], calling
+    /// gUpdateDynamicLightNode (func_80049980) for every live light node
+    /// (gUpdateObjectLights.c:57-119). The port runs the direct-path call
+    /// (gUpdateObjectLights.c:116-117) with the retained request words:
+    /// x/z/y = the node position (the object's +0x58 pos, static here), width = depth = the
+    /// scale word (0x500, or size &lt;&lt; 5 when size &gt;= 40 — identical to request extent &lt;&lt; 4
+    /// for every shipped record, since extent = 0x50 below size 0x28 and size &lt;&lt; 1 above it),
+    /// angle/arg7 = the raw request angle words and arg8 = 0.
+    /// </summary>
+    /// <remarks>
+    /// Not ported (todo 323 ## Open): the motion integration of gUpdateObjectLights.c:64-119
+    /// (velocity, size and angle rates, the flags0f bit-3 skip gate, the colour drain/step and
+    /// the flags1a &amp; 0x100 parent-transform path), so the position and angle words stay at
+    /// their spawn values and every frame re-places the node with identical arguments. The frame
+    /// stamp advances by the retail tick delta like gStepGameplayFrameTime steps D_8009FAA4
+    /// (gStepGameplayFrameTime.c:59-110); the exact game-clock smoothing is unported.
+    /// </remarks>
+    internal void UpdateMapLights()
+    {
+        if (MapLightGrid is not { } grid)
+            return;
+        grid.FrameTime = unchecked(grid.FrameTime + RetailClock.TicksPerFrame);
+        foreach (var node in LightObjectNodes)
+        {
+            if (node.MapLightNode is not { } light || node.ObjectLightRequest is not { } request)
+                continue;
+            int scale = unchecked((short)request.Width) << 4;
+            grid.UpdateNode(light, node.X, node.Z, node.Y, scale, scale,
+                unchecked((short)request.Angle), unchecked((short)request.Unk1E), 0);
         }
     }
 

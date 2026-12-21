@@ -729,6 +729,20 @@ public sealed partial class LevelScene
     /// <param name="cycleTarget">The lock cycle of a fire press edge (gWeaponSlotInput.c:68-70).</param>
     /// <param name="actorId">The firing player's own actor record id (obj+0x14).</param>
     /// <param name="team">The firing player's own team byte (obj+0x18).</param>
+    private MapLightGrid? _mapLightGrid;
+
+    /// <summary>
+    /// Todo 323: the scene's D_8009F780 grid, sized from the GRDB map header like func_80063DC8's
+    /// gAllocLightGrid call (header word +0x04 - 1 columns, word +0x08 - 1 rows,
+    /// asm/us/main.s 0x80063FB8-0x80063FC8; CONFT: 13 x 15).
+    /// </summary>
+    private MapLightGrid CreateMapLightGrid()
+    {
+        var grid = new MapLightGrid();
+        grid.Allocate(Map.Header.Width - 1, Map.Header.Height - 1);
+        return grid;
+    }
+
     private void ConfigureWeapons(LevelWeapons weapons, PlayerAim aim, Action cycleTarget,
         int actorId, int team)
     {
@@ -746,6 +760,11 @@ public sealed partial class LevelScene
         weapons.LockedPartVertex = LockedPartVertexOf;
         weapons.BeamGroundMap = Map;
         weapons.BeamHitWorld = _entities;
+        // Todo 323: one D_8009F780 map-light grid per level, allocated from the GRDB header the
+        // way func_80063DC8 calls gAllocLightGrid (the header words +0x04/+0x08 each minus one,
+        // asm/us/main.s 0x80063FB8-0x80063FC8) and shared by both players' weapon blocks, like
+        // retail's single global grid.
+        weapons.MapLightGrid = _mapLightGrid ??= CreateMapLightGrid();
         // cb.unk00 = self->unk14: the scene passes the firing player's own actor id ORed with
         // 0x8000 - both spawners write args.flags = ent->unk14 | 0x8000 with ent the firing
         // entity (gSpawnDirectShot.c:73, gSpawnStaticProjectile.c:114) - the same source word the
@@ -6581,8 +6600,10 @@ public sealed partial class LevelScene
     /// - kind 0x5C (bucket 2, gDrawAttachedModelList): skipped (drawn via <see cref="AddCellEventNode"/>);
     /// - kind 0x5D (bucket 0, gCreateLightObject / func_80040E60): skipped when <see cref="WeaponEffectSpawn.LightObject"/>
     ///   is built; gRunViewScenePasses never draws bucket 0 at all (retail's visual is the D_8009F784
-    ///   dynamic map light updated by gUpdateObjectLights, gRunSceneListPasses.c:47, whose map-light
-    ///   renderer is still unported so <see cref="LevelWeapons.LightObjectNodes"/> is data coverage);
+    ///   dynamic map light updated by gUpdateObjectLights, gRunSceneListPasses.c:47; todo 323 ports
+    ///   the grid and update into <see cref="LevelWeapons.MapLightGrid"/> but the
+    ///   gDrawCellWindowObjects/gDrawMapCellNode draw is still unported, so no pixels come from
+    ///   <see cref="LevelWeapons.LightObjectNodes"/> yet);
     /// - kind 0x59 (bucket 1, gDrawGlowNodeList / func_80070158): skipped when <see cref="WeaponEffectSpawn.GlowActor"/>
     ///   is built (drawn by <see cref="QueueGlowNodes"/> in <c>gRunViewScenePasses.c:93</c> order);
     /// - kind 0x5A (bucket 4, gDrawDebrisFragments) keeps its stand-in cross until its draw path is

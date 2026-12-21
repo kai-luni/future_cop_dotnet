@@ -1135,6 +1135,14 @@ public sealed class ParticleLight
     /// Particle-emitter lights do not use this request.
     /// </summary>
     public LightRequest? ObjectLightRequest { get; internal set; }
+    /// <summary>
+    /// Todo 323: the D_8009F780 grid node this kind-0x5D light materialized through
+    /// gSpawnDynamicLightEffect/gSpawnDynamicLightNode (MapLightGrid.SpawnFromRequest), linked
+    /// into the map cell grid by gUpdateDynamicLightNode and released by gFreeLightGridNode when
+    /// the owning effect retires (gHandleLightObjectMsg.c:77-83). Null for emitter particle
+    /// lights and until the grid exists.
+    /// </summary>
+    internal MapLightNode? MapLightNode { get; set; }
     public int X { get; internal set; }
     public int Y { get; internal set; }
     public int Z { get; internal set; }
