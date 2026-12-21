@@ -16,9 +16,11 @@ namespace FutureCop.Assets.Tests;
 /// <item>The first inline load script of every type-0x25 ladder record tests it, so only the record of
 /// the current band reaches gLoadActorChunk (gCreateModuleAssetFromHeader.c:74-83; CONFT bands
 /// &lt; 3 / 3..5 / 6..8 / &gt; 8 -> Cact 287 / 295 / 296 / 297, sky-captain census).</item>
-/// <item>gInitStrategicDrone.c:134-139 clamps it to 0..9 and stores it back; :171-174 scale +0xF4,
-/// :184-197 the health, :216-233 seed the Captain's production stock. (The angle-gate rewrites of
-/// :141-147 / :155-162 stay a recorded deviation, todo 312 Open.)</item>
+/// <item>gInitStrategicDrone.c:134-139 clamps it to 0..9 and stores it back; :141-147 and :155-162
+/// rewrite the angle-gate bits of the body (+0x26) and slot-0 (+0x5A) descriptors from the clamped
+/// word; :171-174 scale +0xF4, :184-197 the health, :216-233 seed the Captain's production stock.
+/// The fire owner carries the facing word +0x44 (the body basis row, 800324E0.c:17/:382) that the
+/// gate of 8005F6E8.c:302-320 dots against the aim vector.</item>
 /// <item>The first 1P results draw formats word + 1 and increments it when the result words +0x40 and
 /// +0x44 differ (gDrawPlayerResultsScreen.c:111-117); gFinishScreenModule state 9 maps the same
 /// comparison to unk10 = 1, which runs the mission module again (gFinishScreenModule.c:115-121,
@@ -288,5 +290,124 @@ public sealed class PrecinctAssaultRoundProgressionTests
             // gInitStrategicDrone.c:243: the spawned record is gSinglePlayerEntity for the score.
             Assert.Equal(sky.Record.Id, scene.Objectives!.Score.SinglePlayerEntityId);
         }
+    }
+
+    /// <summary>
+    /// gInitStrategicDrone.c:141-147 and :155-162 rewrite the angle-gate bits of the body descriptor's
+    /// +0x26 and slot 0's +0x5A from the clamped round word before the slot inits read them; slot 1's
+    /// +0x6A keeps the record's own flags. Every round word 0..9 spawns through the production load
+    /// walk and the installed slot flags match the C formulas derived from the record bytes alone.
+    /// </summary>
+    [RetailFact]
+    public void EveryRoundWordRewritesTheAngleGateDescriptorFlags()
+    {
+        string path = Path.Combine(Disc(), "PA", "CONFT.MIS");
+        for (int w = 0; w <= 9; w++)
+        {
+            var scene = new LevelScene(path) { SessionRoundWord = w };
+            scene.EnableObjectives();
+            var sky = Assert.IsType<SkyCaptainSystem>(scene.SkyCaptain);
+            var drone = Assert.IsType<StrategicDrone>(sky.Drone);
+            var r = sky.Record!;
+            // gInitStrategicDrone.c:141-147: f = (src->unk26 | 0x20) & 0xFFF8, then |2 above round 0, |6 at 0.
+            int f = (r.U16(0x26) | 0x20) & 0xFFF8;
+            Assert.Equal((ushort)(w > 0 ? f | 2 : f | 6), drone.BodySlot.Flags);
+            // :155-162: g = (src->unk5A | 0x20) & 0xFFF8, then |6 below 3, |2 below 7, else g alone.
+            int g = (r.U16(0x5A) | 0x20) & 0xFFF8;
+            Assert.Equal((ushort)(w < 3 ? g | 6 : w < 7 ? g | 2 : g), drone.Slot0.Flags);
+            // Slot 1's descriptor is not rewritten by func_800331CC.
+            Assert.Equal((ushort)r.U16(0x6A), drone.Slot1.Flags);
+        }
+    }
+
+    /// <summary>
+    /// The fire owner's facing word +0x44 - the body basis row (800324E0.c:17, written by
+    /// func_80019310 at :382 and by the spawn basis func_800193F8) that TickWorld.StepSlot hands to
+    /// the scheduler - drives the angle gate of 8005F6E8.c:302-320 through the production step:
+    /// at round word 0 the rewritten body bits (gInitStrategicDrone.c:141-147, |6) refuse side and
+    /// back targets and allow the front cone; at round word 5 (|2) a side target fires while the
+    /// back stays refused. The verdicts below step the body slot through TickWorld with the target
+    /// placed along/+X, behind/-X and beside/+Z of a +X facing built by the production basis builder.
+    /// </summary>
+    [RetailFact]
+    public void TheFireOwnerFacingDrivesTheAngleGateAtRoundZeroAndRoundFive()
+    {
+        string path = Path.Combine(Disc(), "PA", "CONFT.MIS");
+        const int D = 0x10000;               // inside the slot range box (record +0x30 -> 0x1800 << 4)
+
+        bool Fires(int w, int dx, int dz)
+        {
+            var scene = new LevelScene(path) { SessionRoundWord = w };
+            scene.EnableObjectives();
+            var sky = Assert.IsType<SkyCaptainSystem>(scene.SkyCaptain);
+            var drone = Assert.IsType<StrategicDrone>(sky.Drone);
+            // Face +X through the production spawn basis builder (func_800193F8, 800193F8.c:52-60):
+            // row 2 (+0x44) takes the axis, so the gate dots (0x10000, 0, 0) against the aim vector.
+            drone.Body.Dir[0] = 0x10000; drone.Body.Dir[1] = 0; drone.Body.Dir[2] = 0;
+            HoverEnemyInit.BuildBasisFromAxis(drone.Body.Dir, drone.Body.BasisRows);
+            var slot = drone.BodySlot;
+            var target = new EnemyEntity { Id = 777 };
+            target.PositionX = target.Vec5CX = drone.Body.Pos[0] + dx;
+            target.PositionY = target.Vec5CY = drone.Body.Pos[1];
+            target.PositionZ = target.Vec5CZ = drone.Body.Pos[2] + dz;
+            slot.Playing22 = 1;               // timeline armed (80060238.c:196)
+            slot.Target18 = target;           // cached target, validated at 80060238.c:229-243
+            slot.Target18Value = target.Id;
+            var world = new SkyCaptainSystem.TickWorld(sky, drone, _ => 0);
+            int soundsBefore = sky.AttackEnv.SoundsPlayed.Count;
+            int spawnsBefore = sky.AttackEnv.TypeAtOwnerSpawns.Count;
+            ushort burstBefore = slot.Burst26;
+            world.StepAttackScheduler(drone.Body, 1);   // 800324E0.c:371-373 -> func_80060238
+            bool fired = sky.AttackEnv.SoundsPlayed.Count > soundsBefore;
+            if (fired)
+            {
+                // Fire tail (8005F6E8.c:420-449): sound played, +0x1A column effect queued, burst word kept.
+                Assert.Equal(burstBefore, slot.Burst26);
+                Assert.True(sky.AttackEnv.TypeAtOwnerSpawns.Count > spawnsBefore);
+            }
+            else
+            {
+                // Fail tail (:455-462): no sound, burst counter bumped, cooldown jittered.
+                Assert.Equal((ushort)(burstBefore + 1), slot.Burst26);
+                Assert.Equal(spawnsBefore, sky.AttackEnv.TypeAtOwnerSpawns.Count);
+            }
+            return fired;
+        }
+
+        Assert.True(Fires(0, D, 0), "round 0 must fire at a target in the front cone");
+        Assert.False(Fires(0, -D, 0), "round 0 must refuse a target behind the facing");
+        Assert.False(Fires(0, 0, D), "round 0 must refuse a target beside the facing");
+        Assert.True(Fires(5, D, 0), "round 5 must fire at a target in the front cone");
+        Assert.False(Fires(5, -D, 0), "round 5 must refuse a target behind the facing");
+        Assert.True(Fires(5, 0, D), "round 5 (|2) must allow a target beside the facing");
+    }
+
+    /// <summary>
+    /// gInitStrategicDrone.c:134-139 clamps the round word to 0..9 and stores the clamp back before
+    /// the spawn reads it. The shipped 1P path never presents an out-of-range word (the level select
+    /// clamps the row to 0..9 and gGameMain.c:274-276 exits the loop at 10), so the write-back is
+    /// pinned through the production spawn with the session word as the input: word 10 makes the walk
+    /// load the &gt;8 band's record (Cact 297) and the spawn clamps the bank word to 9, scaling the
+    /// Captain at 9; word -1 loads the &lt;3 band's record (Cact 287) and clamps to 0.
+    /// </summary>
+    [RetailFact]
+    public void TheSpawnClampsAnOutOfRangeRoundWordAndWritesItBack()
+    {
+        string path = Path.Combine(Disc(), "PA", "CONFT.MIS");
+        var high = new LevelScene(path) { SessionRoundWord = 10 };
+        high.EnableObjectives();
+        Assert.Equal(9, high.SessionRoundWord);       // the bank word carries the clamped value
+        var sky = Assert.IsType<SkyCaptainSystem>(high.SkyCaptain);
+        Assert.Equal(9, sky.Difficulty);
+        Assert.Equal(ConftLadder(10), (sky.Record!.Id, sky.Record.HeaderOffset));
+        AssertRoundScaledCaptain(sky, 9);              // scaled at the clamped word, not at 10
+
+        var low = new LevelScene(path) { SessionRoundWord = -1 };
+        low.EnableObjectives();
+        Assert.Equal(0, low.SessionRoundWord);
+        sky = Assert.IsType<SkyCaptainSystem>(low.SkyCaptain);
+        Assert.Equal(0, sky.Difficulty);
+        Assert.Equal(ConftLadder(-1), (sky.Record!.Id, sky.Record.HeaderOffset));
+        AssertRoundScaledCaptain(sky, 0);
     }
 }

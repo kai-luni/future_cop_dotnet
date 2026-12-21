@@ -213,18 +213,10 @@ with the same filter.
 
 ## Open
 
-- Deviation: the round-dependent angle-gate rewrites of the body (`+0x26`,
-  `gInitStrategicDrone.c:141-147`) and slot-0 (`+0x5A`, `:155-162`) descriptors are not
-  applied (`LevelSceneSkyCaptain.cs:445`): the Captain's fire owner has no facing word
-  (`+0x44` zero in `TickWorld.StepSlot`), so `8005F6E8.c:302-320` would read every
-  target as "side" and the round-0 bits would refuse all of them. Port the owner facing
-  first, then the bits.
-- The clamp write-back of `gInitStrategicDrone.c:136-139` is ported but unobservable on
-  the shipped path (the level select clamps the row to 0..9 and the loop exits at 10);
-  no test pins it.
 - Screen-state routing (Verification limits above): the port leaves the results panel
   on the confirm/back key and treats that as finish state 9; the exact retail writer of
-  screen state 9 is still not traced.
+  screen state 9 is still not traced. (Unchanged by task/1224-312; the confirm path
+  stays as ported.)
 - Lead-owned: full retail Assets/Gpu suites and asset-free CI on the delivery SHA, and
   Kai's playtest (win a CONFT round, confirm the next round loads - its results read "Round 02" - with a
   stronger Captain; lose one and land in the front end).
@@ -246,3 +238,79 @@ None of the three is a lost round (red goal stores `+0x40 = 1`, words equal -> s
 `Loadout` -> `Scene`; every suppression/reconciliation assert unchanged. Filtered run
 0/6/0, full Gpu project 0/179/0; mutation (line 127 back to `Loadout`) went red
 1/5/0 and was restored via patch.
+
+## Status (2026-12-21, base 5a52da98e78fc92090cdc7c3f4b5944b9a6e1821, task/1224-312)
+
+Closed the three open residuals of this todo (one commit on `task/1224-312`; the
+screen-state routing is untouched, the results-panel confirm path stays as ported):
+
+- **Fire-owner facing `+0x44`.** `TickWorld.StepSlot` now builds the owner with
+  `FacingX/Y/Z = o.BasisRows[2][...]` (`LevelSceneSkyCaptain.cs:1106`): entity `+0x44`
+  is the third body-basis row (rows at `+0x2C/+0x38/+0x44`, `gInitHoverEnemy.c:267`
+  `gBuildBasisFromAxis(&obj->unk78, obj->unk2C)`), the word `func_8005F6E8` reads at
+  `gFireEntityWeapon.c:238` (actor vector) and dots at `:303` in the angle gate
+  (`:302-320`). It was zero before, so every target classified as "side".
+- **Round-dependent angle-gate descriptor rewrites enabled.**
+  `RewriteBodyGateFlags` (`LevelSceneSkyCaptain.cs:552`, `gInitStrategicDrone.c:141-147`:
+  `(src->unk26 | 0x20) & 0xFFF8`, then `|2` above round 0, `|6` at round 0) and
+  `RewriteSlot0GateFlags` (`:560`, `:155-162`: `(src->unk5A | 0x20) & 0xFFF8`, `|6`
+  below round 3, `|2` below round 7, masked word alone from round 7) are applied in
+  `Create` before each slot init reads its descriptor (`:452` body `+0x26` before the
+  body-slot init, `:455` slot-0 `+0x5A`); slot 1's `+0x6A` keeps the record's own flags
+  (`:164-165` inits from `src+0x68`). The C mutates the record in place; the port
+  rewrites the descriptor copy - idempotent, since `(x|0x20)&0xFFF8` clears bits 0-2
+  before the round bits are OR-ed back.
+- **Clamp write-back pinned.** `TheSpawnClampsAnOutOfRangeRoundWordAndWritesItBack`
+  drives the production load walk with session word 10 (loads the >8 band's Cact 297,
+  spawn clamps the bank word to 9 and scales at 9) and -1 (Cact 287, clamps to 0),
+  asserting the write-back through `LevelScene.SessionRoundWord`
+  (`gInitStrategicDrone.c:134-139`; write-back at `LevelScene.cs:776`).
+
+New tests in `PrecinctAssaultRoundProgressionTests` (class now 8):
+`EveryRoundWordRewritesTheAngleGateDescriptorFlags` (:302, every round word 0..9 through
+the production walk, flags derived from the record bytes and the C formulas alone),
+`TheFireOwnerFacingDrivesTheAngleGateAtRoundZeroAndRoundFive` (:333, production
+`TickWorld.StepSlot` -> scheduler -> `func_8005F6E8` gate with the target placed
+front/behind/beside a +X facing built by the production basis builder; round 0 `|6`
+refuses back and side, round 5 `|2` refuses back only) and
+`TheSpawnClampsAnOutOfRangeRoundWordAndWritesItBack` (:394).
+
+`SkyCaptainProjectileTests` re-parked its walker: fixed `+X` parking -> the live front
+cone of the basis row `+0x44`, re-parking every frame (`ParkInFrontCone`, :73), and the
+shot assert became `aimDot > 0` (shot flies at the parked player) instead of `DirX > 0`.
+Load-bearing: with the facing live, a fixed world-direction parking can fall outside
+the front cone and the round-0 `|6` bits refuse it (mutation M1 below turns this test
+red). No digest moved: `LevelSceneRasterGoldenTests` and `SplitScreenViewTests` pass
+unmodified, no screen pin moved (`MenuFlowTests` green), so the `TvMenuFocusTests`
+(Gpu) condition did not trigger. A scratch probe file from the working session
+(`TempProbe312Tests.cs`) was deleted uncommitted.
+
+Mutations (each `dotnet build --no-incremental`, filtered run unpiped, restore
+byte-identical, rebuild green; sha256 before == after for every mutant):
+(a) owner facing zeroed (`LevelSceneSkyCaptain.cs:1106`) -> 2 F / 10 P / 0 S, rc 1
+(`TheFireOwnerFacingDrivesTheAngleGateAtRoundZeroAndRoundFive`,
+`SkyCaptainProjectileTests.ProductionPath_CaptainAcquiresPlayerAndFiresWithinBoundedFrames`);
+(b) both gate rewrites skipped (`:452/:455`) -> 2 F / 10 P / 0 S, rc 1
+(`EveryRoundWordRewritesTheAngleGateDescriptorFlags`,
+`TheFireOwnerFacingDrivesTheAngleGateAtRoundZeroAndRoundFive`);
+(c) clamp skipped (`:441`) -> 1 F / 7 P / 0 S, rc 1
+(`TheSpawnClampsAnOutOfRangeRoundWordAndWritesItBack`).
+sha256 pair `LevelSceneSkyCaptain.cs`
+`e642448d215faebc8e3f3fbdf22785430ce5385c2244fedb248214c2e8a8c127` (before = after for
+every mutant; test files `PrecinctAssaultRoundProgressionTests.cs`
+`d6dfb3271854691cd854ad6320219bf2c95b229d32cca5188654fbffa06b1cfb`,
+`SkyCaptainProjectileTests.cs`
+`e468f865f69c5806a1fa7402dbfec818f17c2db4c2e83ba46cef2cfc099ca78b` unchanged throughout).
+
+Filtered runs on the delivery code (exit 0, Failed/Passed/Skipped):
+PrecinctAssaultRoundProgressionTests 0/8/0, SkyCaptainProjectileTests 0/4/0,
+SkyCaptainSceneTests 0/18/0, SkyCaptainSpawnCensusTests 0/3/0,
+SkyCaptainRearmSceneTests 0/2/0, SkyCaptainRearmHkTests 0/1/0,
+SkyCaptainUnitCountTests 0/1/0, SkyCaptainBodySlotParkingTests 0/4/0,
+SkyCaptainAircraftMovementTests 0/5/0, SkyCaptainHudTests 0/2/0,
+TurretSkyCaptainDamageTests 0/4/0, HoverQuartileLatchTests 0/16/0,
+ConftPlayerCaptureTests 0/12/0, PrecinctAssaultParityTests 0/3/0,
+LevelSceneRasterGoldenTests 0/49/0, SplitScreenViewTests 0/20/0,
+PrecinctAssaultMatchEndTests 0/2/0, SoloResultsRoundTests 0/4/0, MenuFlowTests 0/76/0;
+combined re-run after the mutation restores: 0/190/0. All `SkyCaptain*` classes
+together: 0/110/0.
