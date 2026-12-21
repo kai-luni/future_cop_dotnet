@@ -122,3 +122,40 @@ Landed N1 and N2 on the production `ChaseCameraState`/`LevelScene` path:
 
 - `src/FutureCop.Game/ResupplyActorEntity.cs:89-91,452-455` still carries an outdated doc comment stating the `+0xA0` control word is never read in the decompilation (outside todo 316's allowed paths; `LevelScene.ResupplyPresetLock` derives the exact `+0xA0` state from the live pad's state/countdown/target).
 - Scripted `gFocusPositions` (`D_8009F9A0`) suppression of `info->selected` (`gUpdateChaseCamera.c:272-286`) is not wired into `ChaseCameraState.StepTransform` because no type-80 handler sets `CameraOverrideFocus` on shipped missions yet.
+- The exact CONFT spawn and driven sight-line results have not been replayed through the original
+  `gTestCameraSightLine` with retail map-ray data; the available C sight-line harness uses recorded
+  raycast stand-ins. The live .NET assertions exercise the shipped map but are not a retail replay.
+
+## Status (2026-12-21, base 293bd3d, task/1224-pins3)
+
+- The post-316 test assumption that P2's initial CONFT sight line is blocked no longer holds in the
+  port: after five live frames both camera word triples are `(1,1,0)` and P2's selected preset is
+  zero. Temporarily restoring the pre-316 P2 body-position argument in `LevelScene` made the same
+  P2 spawn timer 49, confirming that the changed `+0x5C` input, not the selected-preset branch,
+  accounts for this fixture change. The C transforms the player's vertex into `+0x5C` before the
+  camera call (`gUpdatePlayerEntity.c:281-292`) and uses that vector in the sight-line test
+  (`gUpdateChaseCamera.c:251-252,365-374,426-428`). This establishes the changed data path, not
+  an independent retail execution of this particular map ray.
+- Re-derived `HudLiveFeedTests.CameraWordsOfCommand061RestartTheAddressedPlayersBlockedViewCount`:
+  it first asserts the clear spawn words, then drives P2 using the normal live split input until the
+  production map probe accumulates a nonzero timer with current/next 1/1. Opcode 0x61 is delivered
+  through the live queue and must leave timer equal to that frame's ticks, while P1 remains clear
+  (`gDispatchQueuedPlayerCommands.c:89-95`, `gUpdatePlayerEntity.c:212-213,281-292`,
+  `gUpdateChaseCamera.c:365-383`). Its longer drive means P1's `+0xAE` has already expired; the
+  test asserts its unchanged expired value as governed by `gUpdateChaseCamera.c:339-351`.
+  No production behavior changed and no digest moved.
+- Retail filtered tests (Failed/Passed/Skipped, rc): `HudLiveFeedTests` 0/11/0, 0;
+  `RecordDrivenDrawnViewTests` 0/8/0, 0; `LevelSceneRasterGoldenTests` 0/49/0, 0;
+  `SplitScreenViewTests` 0/20/0, 0; `PeriodicParticleEmitterTests` 0/71/0, 0;
+  `RocketSlotHitTests` 0/19/0, 0; `SecondPlayerWeaponTests` 0/8/0, 0.
+- Mutation witness: remove only the `ArmCommandWords` blocked-timer reset and rebuild
+  `--no-incremental`: the repaired test fails 1/0/0, rc 1 (expected timer 9, actual 19). Restore
+  `ChaseCameraState.cs` byte-for-byte (SHA-256 before and after:
+  `5baa478e514d7a3f1f9fd9ff8b85fc81c8ef73fb91f6841b413b66a91086abba` ==
+  `5baa478e514d7a3f1f9fd9ff8b85fc81c8ef73fb91f6841b413b66a91086abba`), rebuild
+  `--no-incremental`, and the test passes 0/1/0, rc 0.
+- C/QEMU source harnesses, C-only cases: `leaf_fewmore_b` 218 checks rc 0 (including 16 for
+  `gDispatchQueuedPlayerCommands`), `leaf_hw_free_a` 374 checks rc 0 (including 25 for
+  `gTestCameraSightLine`, with mocked map-ray results), and `leaf_hud_r4` 1662 checks rc 0
+  (including 59 for `gPlaceCameraFromPreset` and 427 for `gFindClearCameraPreset`). These do not
+  transfer the live CONFT geometry scenario to the original.
