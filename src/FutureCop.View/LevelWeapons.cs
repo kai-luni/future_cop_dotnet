@@ -1902,7 +1902,8 @@ public sealed class LevelWeapons
             var s1 = RibbonParameters(half);
             var ribbon = s1 ?? RibbonParams.Default;
             beam.Rings = BeamGeometry.TessellateStrip(ribbon.Segments, ribbon.Arg9, ribbon.Arg10,
-                (beam.X, beam.Y, beam.Z), beam.End, Random);
+                (beam.X, beam.Y, beam.Z), beam.End, Random, out var velocities);
+            beam.RingVelocities = velocities;
             // gCreateRibbonBeam.c:190-191 pushes each node onto the HEAD of gBeamNodeList
             // (D_8009F38C) and gDrawBeamNodeList.c:47-57 walks head-to-tail. The main ribbon
             // (gBeamPartUpdate.c:394-401) is pushed first, then gSpawnChainBeamArcs.c:187-212
@@ -1917,7 +1918,8 @@ public sealed class LevelWeapons
             // func_8006A524 returns before its index draw. Its index draw and the strip
             // tessellation of every arc are part of this frame of the shared stream, and each arc is
             // a pair of nodes of the firing cycle: the port stores the created nodes once at the shot
-            // and re-emits them unchanged for the rest of the beam's life.
+            // and re-emits them for the rest of the beam's life, stepping them on the list pass
+            // (<see cref="AdvanceBeams(bool)"/>) exactly as gTickBeamNodeList steps D_8009F38C.
             if (half.Half == 1 && !beam.ClippedToGround && beam.LockedTarget is { Coord: { } from })
             {
                 var candidates = FindArcTargets(beam, beam.LockedTarget, from);
@@ -1934,6 +1936,10 @@ public sealed class LevelWeapons
                     nodes.Insert(0, arcs[i]);
             }
             _beamRibbonNodes[beam] = nodes;
+            // The beam now lives until its stored nodes drain and retire on the list pass
+            // (gStepBeamNode.c:139-142, gTickBeamNodeList.c:58-63), not for the fixed
+            // Beam.LifeFrames tail.
+            beam.NodeListLifetime = true;
         }
         else if (half.Action == 0x0C)
         {
@@ -2195,10 +2201,11 @@ public sealed class LevelWeapons
 
     /// <summary>
     /// One frame of the beam path (gBeamPartUpdate, func_8006B23C): re-traces the segment against the
-    /// level floor, delivers the direct hits of this frame and ages the beams by one frame. Beams run
-    /// on the 60 Hz frame, not on the 5-tick retail clock, so four frames is a visible flash. The
-    /// scene owns both wirings - the map through <see cref="BeamGroundMap"/>, the entity world
-    /// through <see cref="BeamHitWorld"/>.
+    /// level floor, delivers the direct hits of this frame, runs the gTickBeamNodeList pass over the
+    /// stored 0x0B shot nodes (fade, interior drift, auto-retire) and ages the beams by one frame.
+    /// The actions without beam-list nodes keep the fixed <see cref="Beam.LifeFrames"/> tail; a 0x0B
+    /// beam lives until its nodes drain and retire. The scene owns both wirings - the map through
+    /// <see cref="BeamGroundMap"/>, the entity world through <see cref="BeamHitWorld"/>.
     /// </summary>
     public void AdvanceBeams() => AdvanceBeams(stepEmitters: true);
 
@@ -2221,7 +2228,33 @@ public sealed class LevelWeapons
             foreach (var beam in Beams)
                 beam.ClipToGround(map);
         if (BeamHitWorld is { } world) DeliverBeamHits(world);
-        foreach (var beam in Beams) UpdateBeamFrame(beam);
+        foreach (var beam in Beams)
+        {
+            if (beam.NodeListLifetime && _beamRibbonNodes.TryGetValue(beam, out var nodes))
+            {
+                // One gTickBeamNodeList pass (func_8007364C) over the shot's nodes of D_8009F38C
+                // with the frame delta as its argument. A node created since the last pass only
+                // takes the 0x800 "active" bit (:66-73) and is not stepped yet, which is the
+                // beam.Age == 0 pass here; every later pass steps the node.
+                if (beam.Age > 0)
+                {
+                    // :58-63 unlinks a node whose flags carry 0x1000 before anything else, so a
+                    // node retired on the previous pass is neither stepped nor drawn again.
+                    nodes.RemoveAll(node => node is RibbonBeam r ? r.Retiring :
+                        node is ChainArcBeam a && a.Retiring);
+                    foreach (var node in nodes)
+                        StepBeamListNode(node, RetailClock.TicksPerFrame);
+                }
+                if (nodes.Count == 0)
+                {
+                    // The last node of the shot was unlinked this pass: the beam's visual life is
+                    // over (gTickBeamNodeList.c:58-63 freed it before the draw of this frame).
+                    beam.Retire();
+                    continue;
+                }
+            }
+            UpdateBeamFrame(beam);
+        }
         foreach (var beam in Beams) beam.Advance();
         AgeEffectSpawns();
         UpdateMapLights();
@@ -2237,6 +2270,81 @@ public sealed class LevelWeapons
             _beamTracers.Remove(expired);
         }
         Beams.RemoveAll(b => b.Expired);
+    }
+
+    /// <summary>
+    /// One gStepBeamNode step (func_80071B40, gStepBeamNode.c:117-145) of a stored 0x0B shot node
+    /// with the frame delta as <c>dt</c>: the per-channel drain deltas of :118-120, the entry timer
+    /// drain of gStepBeamEntryTimers.c:69-117, the interior-vertex integration of :130-136 and the
+    /// 0x1000 retire raise of :139-142. The node's flags are 0x2001 (flagsArg = 1,
+    /// gCreateRibbonBeam.c:125-133), so the 0x4000 skip, the repeat timer (:121-127) and the blink
+    /// gate never run and flags bit 0 always enables the retire raise.
+    /// </summary>
+    private static void StepBeamListNode(BeamPrimitive node, int step)
+    {
+        RibbonParams p;
+        IReadOnlyList<(int X, int Y, int Z)> rings;
+        (short X, short Y, short Z)[]? velocities;
+        (byte R, byte G, byte B) colour;
+        switch (node)
+        {
+            case RibbonBeam ribbon:
+                p = ribbon.Params; rings = ribbon.Rings; velocities = ribbon.Velocities;
+                colour = ribbon.EntryColour;
+                break;
+            case ChainArcBeam arc:
+                p = arc.Params; rings = arc.Rings; velocities = arc.Velocities;
+                colour = arc.EntryColour;
+                break;
+            default:
+                throw new InvalidOperationException("unexpected beam list node");
+        }
+        // gStepBeamNode.c:118-120: x/y/z are the node's gradient steps (+0x1E/+0x20/+0x22, stored
+        // s16 by gCreateRibbonBeam.c:142-152 and read back as u16 here) times the frame delta,
+        // shifted down by 8.
+        int dr = ((p.GradientStep(p.R) & 0xFFFF) * step) >> 8;
+        int dg = ((p.GradientStep(p.G) & 0xFFFF) * step) >> 8;
+        int db = ((p.GradientStep(p.B) & 0xFFFF) * step) >> 8;
+        // gStepBeamEntryTimers.c:69-92: each entry colour byte drains by its own channel's delta,
+        // clamped at 0 (a byte below its delta reads 0 instead of wrapping).
+        int r = colour.R, g = colour.G, b = colour.B;
+        if (r != 0) r = r < dr ? 0 : r - dr;
+        if (g != 0) g = g < dg ? 0 : g - dg;
+        if (b != 0) b = b < db ? 0 : b - db;
+        colour = ((byte)r, (byte)g, (byte)b);
+        // gStepBeamEntryTimers.c:100-117: a channel still reports activity only while its delta is
+        // non-zero and its drained byte is non-zero.
+        bool running = (dr != 0 && r != 0) || (dg != 0 && g != 0) || (db != 0 && b != 0);
+        // gStepBeamNode.c:130-136: while the node is active (field14 = arg10 non-zero, which is
+        // exactly when the s16 side buffer exists) the interior vertices j = 1..count-1 integrate
+        // their velocities by (vel * dt) >> 3; the two end vertices never move.
+        if (velocities is not null && rings is (int X, int Y, int Z)[] points)
+        {
+            unchecked
+            {
+                for (int j = 1; j < points.Length - 1; j++)
+                {
+                    points[j] = (points[j].X + ((velocities[j].X * step) >> 3),
+                        points[j].Y + ((velocities[j].Y * step) >> 3),
+                        points[j].Z + ((velocities[j].Z * step) >> 3));
+                }
+            }
+        }
+        // gStepBeamNode.c:139-142: with no entry still reporting activity and flags bit 0 set, the
+        // node raises 0x1000; gTickBeamNodeList.c:58-63 unlinks it on the next pass. The node is
+        // still drawn on this pass, with the colour the drain left.
+        bool retiring = !running;
+        switch (node)
+        {
+            case RibbonBeam ribbon:
+                ribbon.EntryColour = colour;
+                ribbon.Retiring = retiring;
+                break;
+            case ChainArcBeam arc:
+                arc.EntryColour = colour;
+                arc.Retiring = retiring;
+                break;
+        }
     }
 
     /// <summary>

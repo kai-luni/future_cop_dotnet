@@ -6289,10 +6289,13 @@ public sealed partial class LevelScene
             switch (prim)
             {
                 case RibbonBeam ribbon:
-                    quads += QueueRibbon(ribbon.Params, ribbon.Rings, view, ref drawOrder);
+                    // DrawParams carries the drained entry colour of the node
+                    // (gStepBeamEntryTimers.c:69-92) as the base the gradient is computed from;
+                    // at creation it equals the node colour, so the first frame is unchanged.
+                    quads += QueueRibbon(ribbon.DrawParams, ribbon.Rings, view, ref drawOrder);
                     break;
                 case ChainArcBeam arc:
-                    quads += QueueRibbon(arc.Params, arc.Rings, view, ref drawOrder);
+                    quads += QueueRibbon(arc.DrawParams, arc.Rings, view, ref drawOrder);
                     break;
                 case TracerBeam tracer:
                     quads += QueueTracer(tracer, view, ref drawOrder);
