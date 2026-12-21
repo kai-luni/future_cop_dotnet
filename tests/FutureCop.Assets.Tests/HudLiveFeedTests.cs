@@ -396,8 +396,9 @@ public sealed class HudLiveFeedTests
     /// (gDispatchQueuedPlayerCommands.c:91-93). gUpdateChaseCamera reads and writes them
     /// (gUpdateChaseCamera.c:365-433) and runs after the command pass of the same frame
     /// (gUpdatePlayerEntity.c:213 before :292), so the addressed player's camera restarts its
-    /// blocked-view count from the command's zero. Player 2's chase camera sits in that branch in the
-    /// live CONFT session while player 1's sight line stays clear, which separates the two slots.
+    /// blocked-view count from the command's zero. Drive player 2 into CONFT's map geometry via the
+    /// live split input until its normal chase sight-line probe accumulates a non-zero timer; player
+    /// 1 remains at spawn. This preserves a non-vacuous command reset and separates the slots.
     /// </summary>
     [ConftFact]
     public void CameraWordsOfCommand061RestartTheAddressedPlayersBlockedViewCount()
@@ -408,9 +409,25 @@ public sealed class HudLiveFeedTests
         var pads = level.PurchasePads!;
         int spawnTime = flow.Globals.FrameTime;
         for (int i = 0; i < 5; i++) flow.Advance(FrameSeconds);
-        int spawnElapsed = flow.Globals.FrameTime - spawnTime;
 
-        // The spawn pattern of gResetActorAndPlaceView.c:272-274: current 1, next 1, timer 0.
+        // Both spawn sight lines are clear after the pre-lift eye and transformed +0x5C are used
+        // (gResetActorAndPlaceView.c:249-250; gUpdatePlayerEntity.c:281-292;
+        // gUpdateChaseCamera.c:251-261,365-373,426-428). Do not manufacture a blocked timer:
+        // drive P2 forward with its host input until the production map probe finds an obstruction.
+        Assert.Equal((1, 1, 0), level.HudCameraWords(0));
+        Assert.Equal((1, 1, 0), level.HudCameraWords(1));
+        Assert.Equal(0, level.SecondChaseCamera.SelectedPreset);
+        flow.HandleKey(25); // P2 D-pad Up
+        int frames = 0;
+        while (frames < 200 && level.HudCameraWords(1).Timer == 0)
+        {
+            flow.Advance(FrameSeconds);
+            frames++;
+        }
+        flow.HandleKeyRelease(25);
+        Assert.True(frames < 200, "player 2 did not reach a blocked camera sight line");
+
+        // The other player stayed at current 1, next 1, timer 0 (gUpdateChaseCamera.c:426-428).
         Assert.Equal((1, 1, 0), level.HudCameraWords(0));
         var before = level.HudCameraWords(1);
         Assert.Equal((1, 1), (before.Current, before.Next));
@@ -419,6 +436,7 @@ public sealed class HudLiveFeedTests
         Assert.Equal((level.SecondChaseCamera.CurrentSlot, level.SecondChaseCamera.NextSlot,
             level.SecondChaseCamera.BlockedTimer), before);
 
+        var p1CooldownBefore = flow.BuildHud(0).Player.ValueAe;
         int frameTime = flow.Globals.FrameTime;
         pads.VmState.OnCommandByTag!(p2.RecordId, 0x61, 3);
         flow.Advance(FrameSeconds);
@@ -429,12 +447,14 @@ public sealed class HudLiveFeedTests
         // ticks; without the write the count would carry the previous frames plus elapsed.
         Assert.True(before.Timer + elapsed > elapsed);
         Assert.Equal((1, 1, elapsed), level.HudCameraWords(1));
-        // Only the addressed player's block is written: player 1's camera words stay clear and its
-        // own +0xAE only carries the spawn timer (gResetActorAndPlaceView.c:247) minus the frames
-        // the camera step counted down (gUpdateChaseCamera.c:339-351).
+        // Only the addressed player's block is written. The other cooldown changes only if it was
+        // positive at the start of this frame (gUpdateChaseCamera.c:339-351); after the drive it has
+        // expired, rather than continuing to decrease for the entire elapsed time.
         Assert.Equal((1, 1, 0), level.HudCameraWords(0));
         Assert.Equal(0, flow.BuildHud(0).Player.ValueA4);
-        Assert.Equal(900 - (flow.Globals.FrameTime - spawnTime), flow.BuildHud(0).Player.ValueAe);
+        Assert.True(flow.Globals.FrameTime - spawnTime > 900);
+        Assert.Equal(0, p1CooldownBefore);
+        Assert.Equal(p1CooldownBefore, flow.BuildHud(0).Player.ValueAe);
         Assert.Equal(3, flow.BuildHud(1).Player.ValueA4);
         Assert.Equal(900 - elapsed, flow.BuildHud(1).Player.ValueAe);
     }
