@@ -2267,11 +2267,11 @@ public sealed partial class LevelScene
                     // per-axis box: the approximate radial horizontal distance against the <<4 width
                     // sum and |dy| against the <<4 height sum of the raw pad word (obj+0x6C/+0x6E) and
                     // the walker's frame-record words, behind the radius-sum broad phase, all strict
-                    // (800620D8.c:58-59,91-94). The contact the sweep delivers is message 11
-                    // (800620D8.c:98-100), which TryTriggerPad delivers below through the pad's
-                    // slot-0 script at obj+0x94 (todo 311).
-                    var playerCoord = CoordOf(_parts[0].Model.Id, player.X, player.Y, player.Z);
-                    if (!EntityPairCollision.ReachesPartTest(pad.PairCoord, playerCoord))
+                    // (800620D8.c:58-59,91-94), and then the narrow phase gTestPartPairHit must also
+                    // return non-zero (800620D8.c:95) before the sweep delivers message 11 (:98-100),
+                    // which TryTriggerPad delivers below through the pad's slot-0 script at obj+0x94
+                    // (todo 311).
+                    if (!Type14PadPairGate(pad, player))
                         continue;
                     // The pad script's op-30 result (63 accept / 73 deny) plays once here, mirroring
                     // the frame-close consume of gUpdateFrameCloseHud.c:45 -> func_80049260.
@@ -2289,6 +2289,49 @@ public sealed partial class LevelScene
         if (dispatchCommands) DispatchQueuedCommands(dt);
         pads.SyncToMatchScore(objectives.Score);
         if (_skyCaptain is { } skyAfter) pads.SyncToEconomy(skyAfter.Economy);
+    }
+
+    /// <summary>
+    /// The type-14 position gate of the pad scan (<see cref="AdvancePurchasePads"/>), exposed for
+    /// tests so a boundary assertion reads the same predicate the frame runs; it evaluates the
+    /// body's current position, so a test moves the walker and calls it directly. The pair test of
+    /// gTestEntityPairCollision (800620D8.c:45-95): the broad phase up to the width/height sums
+    /// (<see cref="EntityPairCollision.ReachesPartTest"/>, :45-94) and, when it reaches :95, the
+    /// narrow phase gTestPartPairHit (func_80061CAC) non-zero. The pad carries no Cobj model, so
+    /// the mode word is the walker's model+0xC bit 27 alone (asm func_80061CAC at 0x80061CE0-0x80061D28):
+    /// case 1/2 transforms the pad centre (coord+0x34, obj+0x5C) through the walker's inverse view
+    /// matrix (gBuildViewMatrix of coord+0x04, func_8001A970) and tests the walker's 3DBB part boxes
+    /// (shape at model+0x34, record of the coord+0x48 frame, obj+0x70) against it with the pad's
+    /// coord+0x40 radius (obj+0x68) through func_800618CC — per axis
+    /// |v - (centre &lt;&lt; 4)| &lt; (extent &lt;&lt; 4) + radius, strict, element 0 skipped when the
+    /// count is 2 or more (asm func_800618CC at 0x800618D4-0x800618E4). Which of case 1/2 the retail
+    /// cell order picks does not change the verdict: the pad contributes no parts either way.
+    /// </summary>
+    internal bool Type14PadPairGate(PurchasePad pad, PlayerTarget player)
+    {
+        var playerCoord = PlayerPairCoord(player);
+        return EntityPairCollision.ReachesPartTest(pad.PairCoord, playerCoord)
+            && EntityPairCollision.PartHitMask(pad.PairCoord, playerCoord) != 0;
+    }
+
+    /// <summary>
+    /// The player entity's collision-grid pair coordinate: its obj+0x28 model instance, not the body
+    /// origin. Retail refreshes obj+0x5C every frame as the obj+0x2C basis transform of the frame
+    /// record of obj+0x70 (gUpdatePlayerEntity.c:281-286, func_800588D4 at 0x80058B7C), gSetModelFrame
+    /// rewrites obj+0x68/+0x6C/+0x6E from the same record on every frame change (gSetModelFrame.c:74-76),
+    /// and gTestPartPairHit reads the record through the same basis for the part test — the same
+    /// instance coord the enemy-fire path binds (<see cref="CollisionCoord.FromModel"/>). A target
+    /// without a live body keeps the published frame-0 words; with no part pose on either side the
+    /// narrow phase is mode 0, which returns 0x10001 without testing (func_80061CAC case 0).
+    /// </summary>
+    private CollisionCoord PlayerPairCoord(PlayerTarget player)
+    {
+        MechBody? body = player.RecordId == Actor.Id ? _walker
+            : player.RecordId == _secondPlayerId ? _secondPlayer : null;
+        if (body is null)
+            return CoordOf(_parts[0].Model.Id, player.X, player.Y, player.Z);
+        return CollisionCoord.FromModel(body.X, body.Y, body.Z, _parts[0].Model,
+            body.InstanceFrame, body.Basis);
     }
 
     /// <summary>
@@ -5431,7 +5474,8 @@ public sealed partial class LevelScene
     /// and returns the number of lines drawn. Viewer presentation, not retail: a pad is an invisible
     /// trigger volume in the C (80031C74.c, 8002F8B8.c) and the visible pad is map geometry, so the
     /// outline shows the pad's extent box; the type-14 trigger gate itself is the collision-grid
-    /// pair test (<see cref="EntityPairCollision.ReachesPartTest"/>, todo 311), not this box.
+    /// pair test with its gTestPartPairHit narrow phase (<see cref="EntityPairCollision.ReachesPartTest"/>
+    /// and <see cref="EntityPairCollision.PartHitMask"/>, todo 311), not this box.
     /// Type-95 map zones are a green rectangle; type-14 attachment pads a yellow rectangle with both
     /// diagonals, grey while flag 0x10 disables them (8003151C.c:106). Retired attachments and
     /// one-shot map zones that were freed (80031DE8.c:176-184) are no longer drawn.

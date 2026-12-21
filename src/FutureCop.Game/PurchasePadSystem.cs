@@ -1418,25 +1418,6 @@ public sealed class PurchasePadSystem
     }
 
     /// <summary>
-    /// Tests whether a player at (<paramref name="worldX"/>, <paramref name="worldY"/>, <paramref name="worldZ"/>)
-    /// with <paramref name="radius"/> sits inside <paramref name="pad"/>'s per-axis trigger box
-    /// (<c>80031C74.c:84-100</c>, the type-95 map-zone test). Type-14 pads no longer use this box in
-    /// production: their position gate is the collision-grid pair test (<see cref="PairCoord"/> with
-    /// <see cref="EntityPairCollision.ReachesPartTest"/>, todo 311). The helper stays for the
-    /// map-zone box and the older tests that call it directly.
-    /// </summary>
-    public static bool IsInsidePad(PurchasePad pad, int worldX, int worldY, int worldZ, int radius)
-    {
-        ArgumentNullException.ThrowIfNull(pad);
-        int dx = Math.Abs(pad.WorldX - worldX);
-        int dz = Math.Abs(pad.WorldZ - worldZ);
-        int dy = Math.Abs(pad.WorldY - worldY);
-        return dx - radius - pad.ExtentX < 0
-            && dz - radius - pad.ExtentZ < 0
-            && dy - radius - pad.ExtentY < 0;
-    }
-
-    /// <summary>
     /// gSendEntityCommand (func_8004DA84, <c>8004DA84.c:21-69</c>) for one entity: the dispatch-type
     /// filter, the four kind/value entry slots at obj+0x0C, and the pending-message fallback of
     /// gEnqueuePendingMessage (func_8004D9EC, <c>8004D9EC.c:47-68</c>) when all four are occupied.
