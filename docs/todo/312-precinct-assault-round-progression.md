@@ -314,3 +314,50 @@ LevelSceneRasterGoldenTests 0/49/0, SplitScreenViewTests 0/20/0,
 PrecinctAssaultMatchEndTests 0/2/0, SoloResultsRoundTests 0/4/0, MenuFlowTests 0/76/0;
 combined re-run after the mutation restores: 0/190/0. All `SkyCaptain*` classes
 together: 0/110/0.
+
+## Status (2026-12-21, base 470ad4388dfb1b0bcfe145d874d9809ee21c8a4f, task/1224-pins2b)
+
+Case (a): stale fixture, not a production defect. `EnemyWeaponRayMuzzleTests.CaptainType12_UsesMuzzleVerdictForTargetMessage`
+failed at `EnemyWeaponRayMuzzleTests.cs:232` (`Assert.Single(samples)` empty) because the fixture
+predates the live fire-owner facing: todo 312 made entity +0x44 the third body-basis row
+(`LevelSceneSkyCaptain.cs:1106`, gInitHoverEnemy.c:267 `gBuildBasisFromAxis`, rebuilt each tick at
+800324E0.c:382) and the round-0 descriptor rewrite (`RewriteBodyGateFlags`, gInitStrategicDrone.c:141-147,
+`|6`) arms the angle gate of func_8005F6E8 (8005F6E8.c:302-320, dot at :303). Probing the old
+arrangement showed the slot acquiring the player and calling func_8005F6E8 7-15 times per 100 frames,
+but every fire refused at the gate: the old park (walker due +Z at body.Z+0x2000) sat outside the live
+front cone - the spawn heading on this seed is -X/+Z (gInitHoverEnemy.c:262-267) and, inside the
+8192-unit turn-away radius (800324E0.c:325-329, F10A=512), the steering spine (800324E0.c:300-356)
+even converged pointing away - so the aim classified side/back and flags `|6` refused it. 312/315/316
+match the C; nothing in the production path was wrong.
+
+Fix (test-only, `tests/FutureCop.Assets.Tests/EnemyWeaponRayMuzzleTests.cs`,
+`CaptainType12_UsesMuzzleVerdictForTargetMessage`): re-derived placement found by searching the real
+retail map/setup - walker parked along the spawn heading at (526336, 14500, 538720), beyond the CONFT
+plateau cliff whose +Z face sits at z=532480 (face spans y 5024..~13400, plateau top 13056), body
+pinned at (538624, 12000, 529504) 2976 units in front of that face, walker held at its park point on
+every frame (unheld it falls to the plateau top and leaves the cone). The live basis row points down
+the front cone at the walker from the first frame; the model-vertex muzzle (func_80017668) swings with
+the live basis and the model animation, so the first fire's muzzle ray clears the face to the target's
++0x5C (Result 0) while the body-start ray is blocked by the face, and the second fire's muzzle ray is
+blocked with no extra TargetMessage. Every assertion is unchanged (no weakening, no deleted
+`Assert.Single`); the other two tests of the class are untouched.
+
+No digest moved: the change is test-fixture-only, no production file touched;
+`LevelSceneRasterGoldenTests` and `SplitScreenViewTests` pass unmodified.
+
+Filtered runs on the delivery code (exit 0, Failed/Passed/Skipped): EnemyWeaponRayMuzzleTests 0/3/0
+(four consecutive runs, deterministic); PrecinctAssaultRoundProgressionTests +
+SkyCaptainProjectileTests + BeamSweepEffectTests + LevelSceneRasterGoldenTests + SplitScreenViewTests
+combined 0/87/0.
+
+Mutation witness (rebuild `--no-incremental`, unpiped filter run): walkerX 526336 -> 558944 (park
+moved out of the live front cone) turns the class red - Failed 1 / Passed 2 / Skipped 0, rc 1,
+`Assert.Single() Failure: The collection was empty` at EnemyWeaponRayMuzzleTests.cs:244 (the angle
+gate refuses the out-of-cone walker, no muzzle ray observed). Restored byte-identically, sha256
+`bbffb9817b7777988f3e12d416881a704fa1d8d3a98cd9bcf7f4afdbf3bbbca2` before == after, rebuilt green
+0/3/0 rc 0.
+
+## Open (unchanged by task/1224-pins2b)
+
+The `## Open` items above (screen-state routing; lead-owned full retail Assets/Gpu suites and Kai's
+playtest) still remain; this task touched no production code and closed no board item.
