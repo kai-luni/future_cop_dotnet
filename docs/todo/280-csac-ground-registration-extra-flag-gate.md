@@ -159,14 +159,85 @@ Unverified at `57aec567601781c6632155bc98def38c4e918e5c`: the full `FutureCop.As
 (previously `0/5400/0` at `74b83c25489dd894cfe812e7fabea21aa140a147`) and `FutureCop.Gpu.Tests`
 (previously `0/144/0` in the `0619b557` run) were not re-run here.
 
+## Status (2026-12-21, base 45ac0ed63287a8c0e3ac549b999469b4c07c3a1c, task/1225-280)
+
+Docs-only re-verification at the pkg 1225 head; no source, test, or tool file was modified
+(`git diff --name-only 45ac0ed63287a8c0e3ac549b999469b4c07c3a1c..HEAD` lists only this todo file).
+Environment for every command: `PATH=/home/kai-luni/.dotnet:$PATH`, `FC_REQUIRE_RETAIL=1`,
+`FC_RETAIL_DISC="$PWD/build/disc/files"`, `FUTURECOP_SLUS="$PWD/build/disc/files/SLUS_007.39"`.
+`dotnet build tests/FutureCop.Assets.Tests/FutureCop.Assets.Tests.csproj -m:1 --no-incremental -v q`
+exited 0 (26 warnings, 0 errors). Each filter below was run unpiped as
+`dotnet test tests/FutureCop.Assets.Tests/FutureCop.Assets.Tests.csproj --no-build -m:1 --filter "..."`;
+exit code and Failed/Passed/Skipped:
+
+- `FullyQualifiedName~FutureCop.Assets.Tests.GroundObjectRegistrationTests` (precise, named class
+  only): `0, 0/7/0` (Total 7).
+- `FullyQualifiedName~RailMoverGroundRegistrationTests`: `0, 0/9/0` (Total 9).
+- `FullyQualifiedName~ShippedGroundObjectRegistrationTests`: `0, 0/5/0` (Total 5).
+- `FullyQualifiedName~GroundObjectRegistrationTests` (substring filter; selects the 7 named-class
+  cases plus the 5 `ShippedGroundObjectRegistrationTests` cases): `0, 0/12/0` (Total 12).
+- `FullyQualifiedName~GroundObjectRegistrationTests.RailMoverRecordFlag4000WithoutRailFlag_DoesNotRegister`:
+  `0, 0/1/0` — the regression test still exists (`GroundObjectRegistrationTests.cs:180-191`) and passes.
+- `FullyQualifiedName~RailMoverGroundRegistrationTests.NoShippedClassFiveRecordCarriesFlag4000`:
+  `0, 0/1/0` (census, below).
+
+Census re-verified through the production loader (`MissionEntities.Load` over the CW/PA `.MIS`
+files) by the census test above: zero class-5 records (types 5/20/26/28, Cact and Csac containers)
+carry `0x4000` at the record flag word (obj `+0x24` / tACT `+0x14`); exactly one Csac record carries
+it at tACT `+0x34` (the `+0x118` rail flag source): `OV.MIS` Csac type 28 id 455; ten records in
+total carry it at `+0x34` (6 `UN.MIS` Cact type 5, 3 `M1A1.MIS` Cact type 20, 1 `OV.MIS` Csac type 28
+id 455); at least 14 CW/PA missions read (the test's `missions >= 14` assert passed). The historical
+per-file Csac count table in Evidence is not re-asserted by the test (same caveat as the previous
+verification).
+
+Mutation witness (record-flag arm restored at the gate, `CsacUnitSpawner.cs:1642`): the line was
+changed from `&& ((unit.RailMover?.Flags ?? 0) & 0x4000) != 0)` to
+`&& ((unit.Flags & 0x4000u) != 0 || ((unit.RailMover?.Flags ?? 0) & 0x4000) != 0))`;
+`dotnet build ... -m:1 --no-incremental -v q` exited 0 (0 errors). The substring filter
+`FullyQualifiedName~GroundObjectRegistrationTests` exited 1 with Failed/Passed/Skipped `1/11/0`
+(Total 12) — the todo's recorded expectation — and the precise named-class filter exited 1 with
+`1/6/0` (Total 7). The failure was `RailMoverRecordFlag4000WithoutRailFlag_DoesNotRegister` at
+`GroundObjectRegistrationTests.cs:190` (`Assert.Null`: a ground hit was returned). Restored with
+`git checkout -- src/FutureCop.Game/CsacUnitSpawner.cs`; SHA-256 before / after:
+`78042af7a1c3add8a4ac0d50bedd7b92d22213d3c0359a678ee6f2be79e524c3` /
+`78042af7a1c3add8a4ac0d50bedd7b92d22213d3c0359a678ee6f2be79e524c3`. (This pair differs from the
+`e84662bd...` pair recorded in Acceptance because the file changed between bases; the before/after
+pair measured at this base is identical.) After a forced `--no-incremental -m:1` rebuild (exit 0,
+0 errors), the substring filter exited 0 with `0/12/0` and the precise filter with `0/7/0`.
+
+Re-pin table at this base (old pin -> pin at `45ac0ed`; "unchanged" means re-verified in place):
+
+| Citation | Old pin | Pin at `45ac0ed` |
+| --- | --- | --- |
+| `CsacUnitSpawner.cs` record flag copy (`Flags = record.Flags & 0xFFBFFFFFu;`) | `:189` | `:205` |
+| `CsacUnitSpawner.cs` rail mover init incl. type 20 | `:215-237` | `:231-253` (condition `:231-235`) |
+| `CsacUnitSpawner.cs` rail-only `0x4000` gate | `:1549-1555` (test `:1553`) | `:1634-1644` (comment `:1634-1637`, condition `:1638-1642`, test `:1642`) |
+| `RailPathMover.cs` tACT `+0x34` read / rail flag assign | `:168` / `:189` | unchanged |
+| `GroundObjectRegistrationTests.cs` `SpawnRail` | `:93-106` | unchanged |
+| `GroundObjectRegistrationTests.cs` `RailMoverRecordFlag4000WithoutRailFlag_DoesNotRegister` | `:180-191` | unchanged (`Assert.Null` at `:190`) |
+| `RailMoverGroundRegistrationTests.cs` class / synthetic four-type case / census test | `:21` / `:120-135` / `:333-383` | unchanged |
+| `GroundObjectQueryTests.cs` class | `:8` | unchanged |
+| `SplitScreenViewTests.cs` `SoloFrameIsByteIdenticalToTheRecordedBase` | `:413-435` | `:465-523` (`[ConftFact]` at `:464`) |
+| C `gInitRailMoverEntity.c` `0x4000` gate / `gInitRailSegment` call | `:124-126` / `:104` | unchanged |
+| `asm/us/main.s` `+0x118` load / `andi 0x4000` / `jal func_8006314C` | `:46711-46717` | unchanged |
+| C `gSetupMountedTurretCarrier.c` message-2 forward | `:68-73` | unchanged (forward at `:73`) |
+| C type-5 dispatch to `gInitRailMoverEntity` | `800382B4.c:176-177` | `gHandleType5Entity.c:176-177` (file renamed; label `:176`, call `:177`) |
+| C rail flag word write from tACT `+0x34` | `80050E0C.c:234` | `gInitRailSegment.c:234-235` (file renamed; word assembled over both lines) |
+
+The old bare filenames `800382B4.c`, `800378BC.c`, and `80050E0C.c` no longer exist under
+`/home/kai-luni/git/future-cop-lapd-ps1/src/game/gameplay-ai/`; the named files in the table do.
+
+No full suite was run here (filtered runs only, per package rules); the full retail Assets/Gpu
+suites and asset-free CI remain lead-owned. This todo is not marked done; board closure is
+lead-owned.
+
 ## Open
 
 - Kai's personal playtest remains outstanding; no playtest, audible, or visual verdict is claimed.
-- Full `FutureCop.Assets.Tests` retail suite at the integrated head and asset-free CI remain for the
-  orchestrator; the GPU suite has not been re-run for this verification either. The older
-  `57aec567601781c6632155bc98def38c4e918e5c` suite requirement is superseded by the integrated-head
-  requirement, not satisfied by the filtered runs.
-- Synthetic coverage note: on shipped retail data only `CW/OV.MIS` Csac type 28 id 455 carries
-  `0x4000` at `+0x34` (zero Csac records carry `0x4000` at `+0x14`), so type 5/20/26 Csac `+0x34`
-  ground registration is verified only against synthetic records in `GroundObjectRegistrationTests`
-  and `RailMoverGroundRegistrationTests`.
+- The full `FutureCop.Assets.Tests` and `FutureCop.Gpu.Tests` retail suites at the integrated head
+  and asset-free CI remain for the lead/orchestrator; only the filtered classes listed above were
+  re-run at this base.
+- Synthetic coverage note (reconfirmed by the census at this base): on shipped retail data only
+  `CW/OV.MIS` Csac type 28 id 455 carries `0x4000` at `+0x34` (zero Csac records carry `0x4000` at
+  `+0x14`), so type 5/20/26 Csac `+0x34` ground registration is verified only against synthetic
+  records in `GroundObjectRegistrationTests` and `RailMoverGroundRegistrationTests`.
