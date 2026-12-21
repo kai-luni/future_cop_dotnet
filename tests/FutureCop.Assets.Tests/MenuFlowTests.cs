@@ -1408,9 +1408,12 @@ public class MenuFlowTests
         var flow = new MenuFlow("/nonexistent/CW/FE.MIS", SceneKind.Level, TextWriter.Null, TextWriter.Null);
         flow.HandleKey(Down); flow.HandleKey(Down); flow.HandleKey(Enter);
         flow.HandleKey(Down);                                  // name row
-        flow.HandleKey(Q);
+        flow.HandleKey(Enter);                                 // open the retail edit session
+        flow.HandleKey(Q);                                     // types into the session, not quit
         Assert.Equal(MenuScreen.Setup, flow.Screen);
-        Assert.Equal("PLAYERQ", flow.PlayerName);
+        Assert.Equal(1, flow.FrontEnd.MenuDepth[0]);
+        flow.HandleKey(Enter);                                 // commit the session
+        Assert.Equal("Play 1Q", flow.PlayerName);
     }
 
     // gHandleNameEntryGrid.c:94-105 (8007ABBC) encodes into and decodes from eight glyph cells
@@ -1423,19 +1426,24 @@ public class MenuFlowTests
         flow.HandleKey(Down); flow.HandleKey(Down); flow.HandleKey(Enter);
         Assert.Equal(MenuScreen.Setup, flow.Screen);
         flow.HandleKey(Down);                                  // name row
-        for (int i = 0; i < "PLAYER".Length; i++) flow.HandleKey(Backspace);
+        flow.HandleKey(Enter);                                 // open the edit session
+        for (int i = 0; i < NameEntryGlyphs.CellCount; i++) flow.HandleKey(Backspace);
+        flow.HandleKey(Enter);                                 // commit the cleared cells
         Assert.Equal(" ", flow.PlayerName);   // gDecodeGlyphsToName.c:43-45: a blank name is one space
 
+        flow.HandleKey(Enter);                                 // reopen: encodes the blank name
         foreach (uint key in new[] { Q, W, E, R, T, Y, U, I, O }) flow.HandleKey(key);
+        flow.HandleKey(Enter);                                 // commit
         Assert.Equal("QWERTYUI", flow.PlayerName);
         Assert.Contains("Name: QWERTYUI", flow.Panel((_, fallback) => fallback)!.Entries);
 
+        flow.HandleKey(Enter);                                 // reopen
         flow.HandleKey(Backspace);
-        Assert.Equal("QWERTYU", flow.PlayerName);
         flow.HandleKey(O);
+        flow.HandleKey(Enter);                                 // commit
         Assert.Equal("QWERTYUO", flow.PlayerName);
 
-        flow.HandleKey(Up);                                    // Ready row, then reopen the name row
+        flow.HandleKey(Up);                                    // Ready row, then the name row again
         flow.HandleKey(Down);
         Assert.Equal("QWERTYUO", flow.PlayerName);
         Assert.Contains("Name: QWERTYUO", flow.Panel((_, fallback) => fallback)!.Entries);
@@ -1521,7 +1529,9 @@ public class MenuFlowTests
         flow.HandleKey(Down); flow.HandleKey(Down); flow.HandleKey(Enter);
         var setup = flow.Panel(Fallback)!;
         Assert.Equal("Precinct Assault", setup.Heading);
-        Assert.Equal(new[] { "Ready", "Name: PLAYER", "Skill: Normal" }, setup.Entries);
+        // No archive at this path, so boot kept the executable default D_8009F474 "Play 1"
+        // (gSetupTitleScreenPlayerNames.c:57; asm/us/main.s:167457-167465).
+        Assert.Equal(new[] { "Ready", "Name: Play 1", "Skill: Normal" }, setup.Entries);
         Assert.Equal(0, setup.Selected);
         flow.HandleKey(Enter);
         var hub = flow.Panel(Fallback)!;
@@ -1540,9 +1550,10 @@ public class MenuFlowTests
         flow.HandleKey(Enter);
         var loadout = flow.Panel(Fallback)!;
         Assert.Equal("Weapons", loadout.Heading);
-        Assert.Equal(4, loadout.Entries.Count);
-        Assert.Equal("Ready", loadout.Entries[0]);
-        Assert.All(loadout.Entries.Skip(1), e => Assert.StartsWith("Weapon: ", e));
+        Assert.Equal(5, loadout.Entries.Count);
+        Assert.Equal("Play 1", loadout.Entries[0]);   // gDrawLoadoutScreen.c:108 draws the name table
+        Assert.Equal("Ready", loadout.Entries[1]);
+        Assert.All(loadout.Entries.Skip(2), e => Assert.StartsWith("Weapon: ", e));
         Assert.Equal("ARROWS: SELECT / CHANGE   ENTER: START   ESC: BACK", loadout.Hint);
     }
 
@@ -1555,7 +1566,9 @@ public class MenuFlowTests
         var flow = NewFlow(fe);
         ToLoadout(flow);
         var loadout = flow.Panel((id, fb) => (text.Lookup(id) ?? fb).Replace('\n', ' '))!;
-        Assert.Equal(new[] { "Ready", "Gun: Powered Mini-Gun", "Heavy: Hellfire2000 Missile", "Special: Mortar Launcher" }, loadout.Entries);
+        // Boot resolved text id 0xC8 to "Player 1" (gSetupTitleScreenPlayerNames.c:53-55), which
+        // gDrawLoadoutScreen.c:108 draws above the rows.
+        Assert.Equal(new[] { "Player 1", "Ready", "Gun: Powered Mini-Gun", "Heavy: Hellfire2000 Missile", "Special: Mortar Launcher" }, loadout.Entries);
     }
 
     /// <summary>

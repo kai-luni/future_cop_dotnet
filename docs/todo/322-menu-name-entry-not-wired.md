@@ -94,3 +94,68 @@ Port (read at `33dd6fd`):
   against the retail session, not deleted.
 - Filtered runs stay green: `MenuFlowTests` and `FrontEndTextTests`
   (FutureCop.Assets.Tests) and `TvMenuFocusTests` (FutureCop.Gpu.Tests).
+
+## Status (2026-12-21, base 08901699d26d921e6b7a754535eb52aca56e602c, task/1224-322b)
+
+Landed on `task/1224-322b` (one commit, not pushed):
+
+- Retail modal name-entry session wired on the player-setup screen for both players.
+  `PrecinctAssaultFrontEnd.HandleNameEntryGrid` ports func_8007ABBC's state actions
+  (`gHandleNameEntryGrid.c:94-151`): action 3 toggles the per-player edit flag
+  `MenuDepth[player]` (D_8009F8C0, `:95-100`), entering zeroes the cursor D_8009F8F8
+  (`:101`) and encodes the D_800A6FE0 slot into the eight D_800A3928 cells (`:102`),
+  leaving decodes them back (`:97-98`); actions 4/5 step the glyph with wraparound over
+  the 64-entry alphabet (`:106-131`), actions 1/2 move the cursor over the eight cells
+  (`:133-151`), all gated on the flag. `MenuFlow.HandleKey` dispatches accept to action 3
+  (`gUpdateAndDrawFrontEndMenu.c:241`), gates the row move on the flag while still
+  dispatching 4/5 (`:279-296`) and 2/1 (`:300-304`), and back decrements the flag without
+  the decode, i.e. cancels (`:258-266`). The Setup panel renders the open grid with the
+  cursor cell bracket-framed (text form of the gouraud box, `:153-206`) for P1 and P2;
+  P2's own name item (asm/us/main.s:162786) now opens P2's session in 2P.
+- Per-player name table `PlayerNameTable` (D_800A6FE0, 9 bytes/player) in
+  `PrecinctAssaultFrontEnd`; boot fills it from text ids 0xC8/0xD2 with the executable
+  defaults "Play 1"/"Play 2" as fallback (`gSetupTitleScreenPlayerNames.c:53-64`;
+  asm/us/main.s:167457-167465 — the disc resolves them to "Player 1"/"Player 2"). The
+  Loadout panel reads the table (`gDrawLoadoutScreen.c:79-81,108`), listing the committed
+  name first in each player's block. Direct keyboard typing survives only as a host
+  convenience inside the open session and never writes the table directly.
+- Tests re-derived against the retail session, not deleted:
+  `QTypesIntoTheNameInsteadOfQuitting` and `SetupNameRowHoldsEightRetailGlyphs`
+  (MenuFlowTests.cs) now open/commit the session with Enter; the panel pins in
+  `PanelsDescribeSetupZoneListAndLoadout` and `LoadoutPanelUsesTheRetailWeaponNames`
+  moved to the retail boot names and the new loadout name row. New production-path file
+  `tests/FutureCop.Assets.Tests/NameEntrySessionTests.cs` drives HandleKey from the main
+  menu into Setup, opens the session, steps glyphs and cursor (wraparound both ways),
+  commits, and asserts the Setup and Loadout panels show the new name — 1P and, through
+  P2's own row and pad keys, 2P (including back-cancels-without-commit).
+- Filtered runs (retail env, unpiped, rc on the next line):
+  `MenuFlowTests|FrontEndTextTests|NameEntrySessionTests` — Failed 0, Passed 85,
+  Skipped 0, rc 0; `TvMenuFocusTests` (Gpu) — Failed 0, Passed 6, Skipped 0, rc 0.
+  Extra regression filters `TvLevelControlTests|CrimeWarEntryTests|CrimeWarCoopListMarkerTests|PrecinctAssaultParityTests|BitmapPanelTests`
+  — Failed 0, Passed 30, Skipped 0, rc 0.
+- Mutation proof (final bytes): mutated the action-5 glyph wrap in
+  `HandleNameEntryGrid` (`up = 0` → `up = 1`), rebuilt `--no-incremental`;
+  `NameEntrySessionTests` turned red — Failed 2, Passed 0, Skipped 0, rc 1
+  ("Name: [B]" instead of "[A]"; P2 glyph walk off by one). Restored byte-identically,
+  sha256 before == after:
+  `03050d0e8ebe938d521e49788f1a2b189eb519307fde4bf331c1f8cbc4a9c4d0`
+  (src/FutureCop.Game/PrecinctAssaultFrontEnd.cs), rebuilt, green again (85 / 6, rc 0).
+- Digests: none moved. No golden/split vector or frame digest covers this path; the
+  shared `precinct-assault.vectors`/`menu-navigation.vectors` ops are unchanged and
+  `PrecinctAssaultParityTests`/`MenuNavigationTests` stay green. Frame-0 digests
+  untouched (no rendering code changed).
+
+## Open
+
+- No ported consumer beyond the loadout panel yet: the profile slot widget name reader
+  (`gHandleProfileSlotWidget.c:271`), the vehicle schematic header
+  (`gDrawVehicleSchematic.c:119`), HUD/results and the save-to-card copy
+  (`gSaveSelectedProfileToCard.c:116-117`) are not ported. When any of them lands it
+  must read/copy both `PlayerNameTable` slots (9 bytes per player).
+- The grid draw is text-panel only (bracket-framed cursor cell); the retail gouraud box
+  and colour-8 cursor glyph (`gHandleNameEntryGrid.c:175-196`) have no GPU rendering in
+  this host.
+- Host conventions kept, not retail: P1 may type/backspace inside the open session (P2
+  has no letter keys on the shared keyboard and edits by glyph stepping, as retail);
+  Escape cancels player 0's session before player 1's (one key for both pads' back);
+  Q quits unless P1's name session is open.
