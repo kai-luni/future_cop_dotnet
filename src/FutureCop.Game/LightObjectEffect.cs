@@ -115,15 +115,13 @@ public sealed class LightObjectEffect
 
 /// <summary>
 /// Port of gCreateKind59Actor (func_8007043C), the constructor of spawn kind 0x59
-/// (gSpawnObjectFromTable.c:317-318): the 0x9C-byte glow actor with the gHandleActor59Msg
-/// handler (D_8006FF44) at +0x24. Ported as far as the shipped data uses it: the deterministic
-/// field copies. Not ported, with the C lines: the three func_80019668 jitter draws for negative
-/// src +0x4A/+0x4C/+0x54 (gCreateKind59Actor.c:163-179, :192-197) and the gBuildRotationMatrix
-/// velocity triple dest-&gt;unk94/96/98 (gCreateKind59Actor.c:181-186) - for the only shipped
-/// fire-path record (CONFT row 1 column 0x53, the MG impact column) all three jitter words are
-/// non-negative and the rotation scale src +0x4E is 0, so the skipped logic would draw nothing
-/// and produce a zero triple; no ported consumer reads the actor yet (its handler
-/// gHandleActor59Msg / func_8006F898 glow slopes are not ported).
+/// (gSpawnObjectFromTable.c:319-320): the 0x9C-byte glow actor with the gHandleActor59Msg
+/// handler (D_8006FF44) at +0x24. The deterministic constructor fields and message-0 colour
+/// slopes are ported. Still missing: the three func_80019668 jitter draws for negative
+/// src +0x4A/+0x4C/+0x54 (gCreateKind59Actor.c:173-180,193-197), the gBuildRotationMatrix
+/// velocity triple (:185-189), optional message-0 velocity transformation
+/// (gHandleActor59Msg.c:65-69), the integrator and the draw pass. Root player weapon spawns
+/// initialize their colour state; child and non-weapon kind-0x59 spawns are not yet wired.
 /// </summary>
 public sealed class Kind59GlowActor
 {
@@ -143,6 +141,32 @@ public sealed class Kind59GlowActor
     public int Unk90 { get; }
     /// <summary>dest-&gt;unk9A = src-&gt;unk50.</summary>
     public int Unk9A { get; }
+
+    /// <summary>Six live channel bytes at +0x79..0x7B and +0x7D..0x7F.</summary>
+    public byte[] ColourValues { get; } = new byte[6];
+    /// <summary>Six signed channel slopes at +0x80..0x8B.</summary>
+    public short[] ColourSlopes { get; } = new short[6];
+
+    /// <summary>
+    /// Message 0's colour initialization (gHandleActor59Msg.c:70-72 and
+    /// gInitGlowColorChannelSlopes.c:28-48). The durations are signed halfwords; save the
+    /// starts before swapping the bounds of a negative slope.
+    /// </summary>
+    public void InitializeColourChannels()
+    {
+        for (int i = 0; i < 6; i++)
+        {
+            int start = i < 3 ? i : i + 3;
+            int end = start + 3;
+            int duration = unchecked((short)(i < 3 ? Durations.Unk68 : Durations.Unk6A));
+            short slope = duration < 16 ? (short)0
+                : unchecked((short)(((ColourRanges[end] - ColourRanges[start]) << 12) / duration));
+            ColourSlopes[i] = slope;
+            ColourValues[i] = ColourRanges[start];
+            if (slope < 0)
+                (ColourRanges[start], ColourRanges[end]) = (ColourRanges[end], ColourRanges[start]);
+        }
+    }
 
     /// <summary>gCreateKind59Actor.c:146-205: the deterministic field copies.</summary>
     public Kind59GlowActor(SpawnTableRecord source)

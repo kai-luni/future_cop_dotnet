@@ -173,6 +173,33 @@ public sealed class LaserMuzzleBeamTests
         Assert.True(bestDiff > 0, "unretired kind-0x59 cross changed no rendered pixels");
     }
 
+    /// <summary>
+    /// CONFT weapons 0x14 and 0x24 produce kind-0x59 columns 0x78 and 0xB4 through the player
+    /// fire tail. Message-0 colour state follows gInitGlowColorChannelSlopes.c:28-48: 0x78's
+    /// duration is below 16, while 0xB4's 614 yields -740 and -1701 with signed division.
+    /// </summary>
+    [ConftTheory]
+    [InlineData(0x14, 0x78, 255, 111, 0, 0, 0, 0)]
+    [InlineData(0x24, 0xB4, 111, 255, 0, -740, -1701, 0)]
+    public void Kind59SecondaryInitializesGlowChannels(byte weapon, byte column,
+        byte red, byte green, byte blue, short redSlope, short greenSlope, short blueSlope)
+    {
+        var (scene, weapons) = FiringScene();
+        weapons.Equip(new byte[] { 0x00, weapon, 0x20 });
+        weapons.Slots.Timers[1] = 0;
+        scene.AdvanceSoloFrame(5, 1, 0x00400000, AnalogPad.Digital);
+        var spawn = Assert.Single(weapons.EffectSpawns, e => e.Column == column);
+        var record = EnemySpawnTable.ResolveRecord(File.ReadAllBytes(Mission()), 1, column)!;
+        Assert.Equal(0x59, record.Kind);
+        var property = typeof(WeaponEffectSpawn).GetProperty("GlowActor", BindingFlags.NonPublic | BindingFlags.Instance);
+        var actor = Assert.IsType<Kind59GlowActor>(property?.GetValue(spawn));
+        Assert.Equal(new[] { red, green, blue, (byte)0, (byte)0, (byte)0 }, actor.ColourValues);
+        Assert.Equal(new[] { redSlope, greenSlope, blueSlope, (short)0, (short)0, (short)0 }, actor.ColourSlopes);
+        Assert.Equal(weapon == 0x14
+            ? new byte[] { red, green, blue, 0, 0, 0, 0, 0, 0, 0, 0, 0 }
+            : new byte[] { 0, 0, 0, red, green, blue, 0, 0, 0, 0, 0, 0 }, actor.ColourRanges);
+    }
+
     private static int ChangedPixels(byte[] a, byte[] b)
     {
         int count = 0;

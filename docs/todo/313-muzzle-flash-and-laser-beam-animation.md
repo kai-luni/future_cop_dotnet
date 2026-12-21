@@ -371,16 +371,22 @@ made on that exact state):
   `func_8005A654` descriptor-rate resolution are not ported, so no rendered pixels come from the
   nodes. The negative-angle `func_80019668` draw of `gSpawnDynamicLightNode.c` is deliberately not
   reproduced (it would shift the shared mission PRNG stream); the raw request word is kept on the node.
-- **Kind-0x59 and kind-0x5A remain unported:** `Kind59GlowActor` covers only the deterministic
-  field copies of `gCreateKind59Actor` (`func_8007043C`); its three `func_80019668` jitter draws
-  (`gCreateKind59Actor.c:163-179,192-197`), `gBuildRotationMatrix` velocity triple (`:181-186`),
-  message/slope handler (`gHandleActor59Msg` / `func_8006FF44`, `gInitGlowColorChannelSlopes` /
-  `func_8006F898`), integrator (`gIntegrateActor59List` / `func_80070048`), and draw pass
-  (`gDrawGlowNodeList` / `func_80070158` -> `gEmitGouraudDisc` / `func_8001484C` and `gEmitRayBurst`
-  / `func_80014490`, `gRunViewScenePasses.c:93`) remain unported. Kind `0x5A`
-  (`gCreateMeshFractureEntity` / `func_8004C920`, `gDrawDebrisFragments` / `func_8004C5C8`,
-  `gRunViewScenePasses.c:90`) and untextured flag-4 kind-`0x57` emitters also remain unported; all
-  three keep their `DrawWeaponEffectMarkers` debug crosses until ported.
+- **Kind-0x59 and kind-0x5A remain incomplete:** `Kind59GlowActor` now initializes the six
+  message-0 colour slopes, bounds and starting values for root player weapon spawns only
+  (`gHandleActor59Msg.c:71`, `gInitGlowColorChannelSlopes.c:28-48`); this is latent data with no
+  visible change. Child and non-weapon kind-0x59 spawns are not wired. The constructor's three
+  `func_80019668` jitter draws (`gCreateKind59Actor.c:173-180,193-197`) must run at the actual
+  factory constructor position, before radial contacts and child constructors
+  (`gSpawnObjectFromTable.c:319-320,383-386,411-420,486-500`); the factory currently constructs
+  children before `LevelWeapons` sees the created list. The factory is outside this assignment's
+  allowed production paths. Also open: `gBuildRotationMatrix` velocity triple (:185-189),
+  message-0 parent transform (`gHandleActor59Msg.c:65-69`), full message handling, integrator
+  (`gIntegrateActor59List` / `func_80070048`), and draw pass (`gDrawGlowNodeList` /
+  `func_80070158` -> `gEmitGouraudDisc` / `func_8001484C` and `gEmitRayBurst` / `func_80014490`,
+  `gRunViewScenePasses.c:93`). Kind `0x5A` (`gCreateMeshFractureEntity` / `func_8004C920`,
+  `gDrawDebrisFragments` / `func_8004C5C8`, `gRunViewScenePasses.c:90`) and untextured flag-4
+  kind-`0x57` emitters also remain unported; all three keep their `DrawWeaponEffectMarkers` debug
+  crosses until the corresponding draw is ported.
 - **MG impact column `0x53` (kind `0x59`) is not spawned by the player projectile path:** the
   port's projectile path does not spawn impact effects yet, so column `0x53` is only exercised via
   direct `Kind59GlowActor` construction on the shipped record.
@@ -390,4 +396,29 @@ made on that exact state):
   ids `0x15`/`0x13`/`0x14` carry muzzle columns `0xBE`/`0x6E`/`0x78`, kinds `0x5D`/`0x57`/`0x59` in
   bank 1), and perceived MG ribbon appearance is unverified without a retail/emulator capture.
 - **Lead-owned gates:** full retail suite, asset-free CI, and Kai's playtest remain open.
+
+## Status (2026-12-21, base 7cf3db680dadc1648d21dc8eba185796f517f6c4, task/1224-313)
+
+- Partial, latent change: root player weapon kind-`0x59` effects now retain the copied actor's
+  message-0 colour values, six signed Q12 slopes, and endpoint ordering. This ports
+  `gInitGlowColorChannelSlopes.c:28-48`, invoked from `gHandleActor59Msg.c:71` after creation
+  (`gSpawnObjectFromTable.c:319-320,383-386`). No rendered behavior, PRNG or cross retirement
+  changed. Constructor jitter, transform, integration, drawing, factory-wide coverage and MG
+  impact remain open above; this is not the full goal.
+- The two production-fire CONFT regressions reach weapon `0x14` column `0x78` (duration below 16,
+  zero slopes) and weapon `0x24` column `0xB4` (duration 614, slopes -740/-1701, endpoint swap).
+  The same two inputs were transferred to a scratch native harness linked against the original C:
+  2/2 passed, rc 0. Original leaf_extra harness also passed 511 checks (60 functions, rc 0), but
+  those wider cases were C-only, not transferred to the port.
+- Retail nonincremental test-project build: 28 warnings, 0 errors, rc 0. Filtered test counts
+  (failed/passed/skipped, all rc 0): LaserMuzzleBeam 0/8/0; BeamSweep 0/6/0; BeamRibbon 0/13/0;
+  EnemyBoltAndMuzzle 0/8/0; raster golden 0/49/0; split view 0/20/0; periodic emitter 0/71/0;
+  second player weapon 0/7/0; rocket slot 0/14/0. No digest moved and no pins were rewritten.
+- Mutation: forcing nonzero slopes to zero, rebuilt `--no-incremental`, produced 1 failed,
+  1 passed, 0 skipped, rc 1; byte-identical restoration and rebuild gave 0/2/0, rc 0.
+  `LightObjectEffect.cs` SHA-256 before and after:
+  `bc4b6535e075082815f5ec184ead075f77a20a5b0d0283286cbaa3281198f798` /
+  `bc4b6535e075082815f5ec184ead075f77a20a5b0d0283286cbaa3281198f798`.
+- Brief's copied rule line names task/1224-312 and base 5a52da98; its task-313 header and the
+  actual authorized checkout name task/1224-313 and base 7cf3db6, which this work used.
 

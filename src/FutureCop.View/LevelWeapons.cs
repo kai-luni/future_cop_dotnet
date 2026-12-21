@@ -42,6 +42,8 @@ public sealed record WeaponEffectSpawn(
 {
     internal WeaponRibbonEmitter? RibbonEmitter { get; init; }
     internal PeriodicParticleEmitter? PeriodicEmitter { get; init; }
+    /// <summary>Message-0 colour state for the root kind-0x59 actor.</summary>
+    internal Kind59GlowActor? GlowActor { get; init; }
     /// <summary>Todo 313: the ported kind-0x5D light object (func_80040E60) of the requested record.</summary>
     internal LightObjectEffect? LightObject { get; init; }
     /// <summary>Todo 313: the D_8009F784 light nodes this spawn's func_80040734 requests materialized.</summary>
@@ -2316,6 +2318,14 @@ public sealed class LevelWeapons
         // gSpawnObjectFromTable.c:347-351 / gApplySpawnTypeFlags.c:38-44: periodic emitters are
         // constructed solely through SpawnFactory so cell flags and row-1 bits apply in retail order.
         PeriodicParticleEmitter? periodicEmitter = _created.Count > 0 ? _created[0].PeriodicEmitter : null;
+        // gSpawnObjectFromTable.c:319-320,383-386 invokes the root's message 0 after creation;
+        // only its colour fields are modeled here, leaving jitter, movement and drawing open.
+        Kind59GlowActor? glowActor = null;
+        if (record.Kind == 0x59)
+        {
+            glowActor = new Kind59GlowActor(record);
+            glowActor.InitializeColourChannels(); // gHandleActor59Msg.c:71
+        }
         // Todo 313: kind-0x5D light objects (func_80040E60) of the requested record and its child
         // chain (gSpawnObjectFromTable.c:500) get their constructor and their func_80040734 light
         // request; each request materializes as a D_8009F784 node in <see cref="LightObjectNodes"/>.
@@ -2345,7 +2355,7 @@ public sealed class LevelWeapons
         EffectSpawns.Add(new WeaponEffectSpawn(column, record.Kind, 1, paramWord, lifetimeTicks,
             x, y, z, anchorShot, armSide, nearPlayer)
         {
-            RibbonEmitter = emitter, PeriodicEmitter = periodicEmitter,
+            RibbonEmitter = emitter, PeriodicEmitter = periodicEmitter, GlowActor = glowActor,
             LightObject = lightObject, LightNodes = lightNodes,
         });
     }
