@@ -738,7 +738,7 @@ public sealed class PeriodicParticleEmitterTests
         level.PointTileRasterSuppressed = true;
         level.Render(flow.Camera);
         Assert.Equal(orbit ? PreTodo180ConftFrame120
-            : "234ABC24A4B47D08292D4CDFA410B2E3D6C730DAB3E3831BF4F8EEF841C3EA75", Sha256Hex(level.Rgb));
+            : "A81B74AAB6188F19523BFA9822A59E630EF7D818DCBD56EB857B0BAF2BA520C0", Sha256Hex(level.Rgb));
         var before = (byte[])level.Rgb.Clone();
 
         level.PointTileRasterSuppressed = false;
@@ -750,7 +750,7 @@ public sealed class PeriodicParticleEmitterTests
             Assert.Single(SpawnRecords("CONFT.MIS", 1), r => r.Column == 0x15).Payload)!;
         Assert.Equal(0, shipped.Unk5B); // flags8D 0: an opaque 0x60 tile
         Assert.Equal(0, shipped.Flags32 & 0x100); // the emitter-position path of func_80044260
-        Assert.Equal(orbit ? 66 : 65, tiles.Count);
+        Assert.Equal(orbit ? 66 : 64, tiles.Count);
         Assert.Equal(tiles.Count, level.PeriodicParticleTiles);
         Assert.All(tiles, t =>
         {
@@ -793,13 +793,12 @@ public sealed class PeriodicParticleEmitterTests
                     else covered++;
                 }
             }
-        // 52 orbit / 53 chase under the retail C eye (50 under the 310 boom approximation):
-        // the fresh session's round word 0 skips the Captain's (rng & 3) spawn draw
-        // (gInitStrategicDrone.c:216-217), and the chase view queues 65 tiles instead of 66.
-        Assert.Equal(orbit ? 52 : 53, changed);
+        // 52 orbit / 54 chase under the retail C eye with todo-316 N2 pre-lift spawn height
+        // (53 pre-316, 50 under the 310 boom approximation): chase view queues 64 tiles instead of 66.
+        Assert.Equal(orbit ? 52 : 54, changed);
         Assert.Equal(lastTile.Count, changed + covered + alreadyTileColour);
         Assert.Equal(orbit ? PostTodo180ConftFrame120
-            : "6A0C0FA04CA2CB5E67A6AD21240EB5CDE36BE6949DBBECA59F98E19C7FF841E1", Sha256Hex(after));
+            : "389407E7EA6400D2767177D509F9F92410C36E23089710889567C88EB4AC42FC", Sha256Hex(after));
     }
 
     /// <summary>
@@ -1112,14 +1111,14 @@ public sealed class PeriodicParticleEmitterTests
         "F4739454351EBE74C559CECC88884C15B689243261B0D94A915BC4B0B8CCE44A",
         "9607AA6AEB2CD3241D81B9D50BB151E6265ABDD2E75B5AD802A9DF162B4F8721")]
     [InlineData(false, 0, "CONFT.MIS",
-        "34E5092DC91D9115B49ECD4345AD95615173448DB539915BCA06318A1010DE52",
-        "234ABC24A4B47D08292D4CDFA410B2E3D6C730DAB3E3831BF4F8EEF841C3EA75")]
+        "70826077B1D0AE4C540E505E70C2A4049545A38FCD0248FC53B926CAEB73515F",
+        "A81B74AAB6188F19523BFA9822A59E630EF7D818DCBD56EB857B0BAF2BA520C0")]
     [InlineData(true, 3, "OVMP.MIS",
         "DE8B52036A532A0243514ACCD3768E681E0BFC88D3161AD0617C9B5D1189D329",
         "D39F6EDC9385EAC0EE30E48BAD0CC9D0FC069BE07B55141F8D5D7AD3A0DAD352")]
     [InlineData(false, 3, "OVMP.MIS",
-        "335506CA6F9371B7FF75C90CB4A0D161682309169397DB74069053D05364E25A",
-        "42FF5C2B9D67B279102722F95029675DE3122890DC0FF1705F6F311A632AE651")]
+        "82DE32DF66A0B04EF9EA89FF2D2749656074FE0E83D3C35BEEE3A294E3E3CB08",
+        "CEBD7E119BC3941851F69AF24D49880A67CB41736934D9BFA57BBDA140A52DF8")]
     public void WholeFeatureDisableReproducesThePreTodo180RasterDigests(bool orbit, int zone, string mission,
         string expectedFrame0Hash, string expectedFrameNHash)
     {
@@ -1547,20 +1546,16 @@ public sealed class PeriodicParticleEmitterTests
         level.Render(flow.Camera);
         var tiles = level.LastPointTiles.ToList();
 
-        Assert.Equal(65, tiles.Count);
+        Assert.Equal(64, tiles.Count);
         Assert.All(tiles, t => Assert.Equal(0x00, t.Flags8D));
         Assert.All(tiles, t => Assert.False(t.Semi));
         Assert.All(tiles, t => Assert.Equal(0, t.Abr));
         Assert.All(tiles, t => Assert.Equal(LevelScene.PointTileOrderKey(t.Sz3), t.Key));
         Assert.All(tiles, t => Assert.Equal(1, t.Size));
 
-        // Todo 312 (the fresh session's round word 0 skips the Captain's (rng & 3) spawn draw,
-        // gInitStrategicDrone.c:216-217, so every particle draws one stream position earlier) and
-        // the record-driven camera (the view culls one tile): 62 distinct keys and three equal-key
-        // pairs (65 distinct keys and one pair before the record-driven camera; 60 keys, a triple and four pairs at
-        // the former fixed strategy level 4 since the negative-heading start); every tie group still lies on distinct
-        // pixels.
-        Assert.Equal(62, tiles.Select(t => t.Key).Distinct().Count());
+        // Todo 312 + record-driven camera + todo-316 N2 pre-lift spawn height: 64 queued tiles,
+        // 61 distinct keys and three equal-key pairs; every tie group still lies on distinct pixels.
+        Assert.Equal(61, tiles.Select(t => t.Key).Distinct().Count());
         var ties = tiles.GroupBy(t => t.Key).Where(g => g.Count() > 1).ToList();
         Assert.Equal(3, ties.Count);
         Assert.Equal(new[] { 2, 2, 2 }, ties.Select(g => g.Count()).ToArray());

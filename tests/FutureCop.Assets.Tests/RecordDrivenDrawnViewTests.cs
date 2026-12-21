@@ -1,4 +1,5 @@
 using FcMainMenu;
+using FutureCop.Assets;
 using FutureCop.Game;
 using FutureCop.Game.Mech;
 using FutureCop.View;
@@ -438,17 +439,298 @@ public sealed class RecordDrivenDrawnViewTests
         {
             Assert.Equal(1, body.Form);
             Assert.Equal(PlayerForm.FullProgress, body.Progress);
-            var expectedSpawnEye = IndependentComputeCameraEye(body.X, body.Y, body.Z,
+            // Todo 316 N2: gResetActorAndPlaceView.c:250 places the spawn eye and seeds FollowHeight
+            // (+0xD4) at gGetGroundHeight(&arg1->position, 0, 0, 0) before gInitPlayerUnit.c:216 adds +0x200.
+            int spawnGroundY = LevelGround.Height(hk.Map, body.X, 0, body.Z, out _);
+            Assert.Equal(spawnGroundY + 0x200, body.Y);
+            Assert.Equal(spawnGroundY, cam.FollowHeight);
+            var expectedSpawnEye = IndependentComputeCameraEye(body.X, spawnGroundY, body.Z,
                 body.Angle, cam.CameraYaw, cam.CameraPitch,
                 ChaseCameraState.ComputeBoomDistance(cam.CameraPitch),
                 0, 0x4000, 0, zoom: 0, arg8: 0);
-            var progressBiasSpawnEye = IndependentComputeCameraEye(body.X, body.Y, body.Z,
+            var progressBiasSpawnEye = IndependentComputeCameraEye(body.X, spawnGroundY, body.Z,
                 body.Angle, cam.CameraYaw, cam.CameraPitch,
                 ChaseCameraState.ComputeBoomDistance(cam.CameraPitch),
                 0, 0x4000, 0, zoom: 0, arg8: body.Progress);
             Assert.Equal(expectedSpawnEye, cam.Eye);
             Assert.True(EyeDistance(expectedSpawnEye, progressBiasSpawnEye) > 9_000,
                 "expected hover-spawn arg8:0 eye to differ from the arg8:0x10000 eye by >9000 units");
+        }
+    }
+
+    // Retail D_8009AD08[9..17] (asm/us/main.s:161709-161753) for independent verification of
+    // gPlaceCameraFromPreset (func_8005678C) and gFindClearCameraPreset (func_80056870).
+    private static readonly (short Yaw, short Pitch, int Distance)[] RetailPresetEntries9To17 =
+    {
+        (0x0600, 0x0200, 0xB000),               // 9
+        (0x0A00, 0x0200, 0xB000),               // 10
+        (0x0E00, 0x0200, 0xB000),               // 11
+        (0x0200, 0x0200, 0xB000),               // 12
+        (0x0200, 0x0300, 0x9000),               // 13
+        (0x0600, 0x0300, 0x9000),               // 14
+        (0x0A00, 0x0300, 0x9000),               // 15
+        (unchecked((short)0xFE00), 0x0300, 0x9000), // 16
+        (0x0000, 0x0200, 0xB000),               // 17
+    };
+
+    private static (int X, int Y, int Z) IndependentPresetEye(
+        (int X, int Y, int Z) aimPoint, int heading, int presetSlot, int zoom, int heightBias)
+    {
+        var (yawOffset, pitch, distance) = RetailPresetEntries9To17[presetSlot - 9];
+        int signedHeading = unchecked((short)heading);
+        return IndependentComputeCameraEye(
+            aimPoint.X, aimPoint.Y, aimPoint.Z,
+            signedHeading, unchecked(signedHeading + yawOffset), pitch, distance,
+            0, 0, 0, zoom, heightBias);
+    }
+
+    private static (int X, int Y, int Z) PlayerAimPointOf(LevelScene scene, MechBody body)
+    {
+        var main = scene.Parts[0];
+        var basis = ScriptRender.Rotation(body.Angle, 0, body.Lift);
+        var anchor = PlayerAssembly.Point(main.Model, body.Track.Frame, 0, basis);
+        return (body.X + anchor.X, body.Y + anchor.Y, body.Z + anchor.Z);
+    }
+
+    /// <summary>
+    /// Todo 316 N1 (Crime War form-change preset cut): in Crime War (<c>gGameSession-&gt;mode != 1</c>,
+    /// <c>PrecinctAssaultSession.Split == 0</c>), while a form change runs (<c>info-&gt;mode</c> /
+    /// <see cref="MechBody.Lock"/> <c>!= 0</c>), <c>gUpdateChaseCamera</c> (<c>gUpdateChaseCamera.c:265-271,296-299</c>)
+    /// picks a clear random preset <c>9..16</c> once via <c>gFindClearCameraPreset</c>
+    /// (<c>gFindClearCameraPreset.c:54-79</c>), commits it via <c>gPlaceCameraFromPreset</c>
+    /// (<c>gPlaceCameraFromPreset.c:72-86</c>), skips shake jitter/decay (<c>goto done</c>), and
+    /// clears <c>info-&gt;selected</c> back to <c>0</c> when the form change ends. Precinct Assault
+    /// (<c>Split == 1</c>) must stay on the normal chase camera throughout the morph.
+    /// </summary>
+    [RetailFact]
+    public void CrimeWarFormChangeCutsToClearPreset9To16AndSkipsShakeDecay()
+    {
+        string lax1Path = RetailMissions.Find("CW/LAX1.MIS")!;
+
+        var cw = new LevelScene(lax1Path);
+        cw.EnableMechMovement();
+        cw.EnableFiring(new PrecinctAssaultSession { Split = 0 });
+        var walker = cw.Walker!;
+        var cam = cw.ChaseCamera;
+
+        // Trigger the L1+R1 form chord through the production solo frame path on CW/LAX1.MIS.
+        cw.HeldPadWord = MechPlayer.FormChord;
+        cw.AdvanceSoloFrame(RetailClock.TicksPerFrame, 1, MechPlayer.FormChord, AnalogPad.Digital);
+        cw.HeldPadWord = 0;
+
+        Assert.NotEqual(0, walker.Lock);
+        Assert.InRange(cam.SelectedPreset, 9, 16);
+        int chosenSlot = cam.SelectedPreset;
+        var (yawOffset, expectedPitch, _) = RetailPresetEntries9To17[chosenSlot - 9];
+        var aim0 = PlayerAimPointOf(cw, walker);
+        var expectedEye0 = IndependentPresetEye(aim0, walker.Angle, chosenSlot, cam.Zoom, walker.Progress);
+        Assert.Equal(unchecked((short)walker.Angle + yawOffset), cam.CameraYaw);
+        Assert.Equal(expectedPitch, cam.CameraPitch);
+        Assert.Equal(expectedEye0, cam.Eye);
+
+        // Drawn view on this preset-cut frame uses the exact preset-placed eye and rotation.
+        cw.Render(new LevelCamera());
+        Assert.Equal(expectedEye0, cw.Eye);
+        Assert.Equal(
+            MatKey(RetailViewMatrix(cam.CameraYaw, cam.CameraPitch, expectedEye0, cw.MechWorld)),
+            MatKey(cw.LastView!.Value));
+
+        // Add camera shake while the preset cut is active: gUpdateChaseCamera.c:297-299 jumps to
+        // done, skipping both shake jitter and shake decay, and SelectedPreset stays latched on
+        // chosenSlot without re-rolling.
+        cam.AddShake(0x80);
+        int shakeBefore = cam.Shake;
+        Assert.True(shakeBefore > 0);
+        int heldFrames = 0;
+        for (int step = 0; step < 400 && walker.Lock != 0; step++)
+        {
+            cw.AdvanceSoloFrame(RetailClock.TicksPerFrame, 1, 0, AnalogPad.Digital);
+            if (walker.Lock != 0)
+            {
+                Assert.Equal(chosenSlot, cam.SelectedPreset);
+                Assert.Equal(shakeBefore, cam.Shake);
+                Assert.Equal((0, 0), cam.ShakeOffsets);
+                var aim = PlayerAimPointOf(cw, walker);
+                Assert.Equal(IndependentPresetEye(aim, walker.Angle, chosenSlot, cam.Zoom, walker.Progress), cam.Eye);
+                heldFrames++;
+            }
+        }
+        Assert.True(heldFrames > 10, $"expected preset {chosenSlot} to stay latched across morph frames, got {heldFrames}");
+        Assert.Equal(0, walker.Lock);
+        Assert.Equal(0, cam.SelectedPreset);
+
+        // Once the morph ends, normal chase-camera update runs and decays shake.
+        int shakeAfterMorphEnd = cam.Shake;
+        cw.AdvanceSoloFrame(RetailClock.TicksPerFrame, 1, 0, AnalogPad.Digital);
+        Assert.Equal(0, cam.SelectedPreset);
+        Assert.Equal(shakeAfterMorphEnd - RetailClock.TicksPerFrame, cam.Shake);
+
+        // Control: the same mission/morph under Precinct Assault (gGameSession->mode == 1) must
+        // NOT enter the preset-placement branch.
+        var pa = new LevelScene(lax1Path);
+        pa.EnableMechMovement();
+        pa.EnableFiring(new PrecinctAssaultSession { Split = 1 });
+        pa.HeldPadWord = MechPlayer.FormChord;
+        pa.AdvanceSoloFrame(RetailClock.TicksPerFrame, 1, MechPlayer.FormChord, AnalogPad.Digital);
+        pa.HeldPadWord = 0;
+        Assert.NotEqual(0, pa.Walker!.Lock);
+        Assert.Equal(0, pa.ChaseCamera.SelectedPreset);
+        Assert.Equal(0x14A, pa.ChaseCamera.CameraPitch);
+    }
+
+    /// <summary>
+    /// Todo 316 N1 (resupply-pad <c>+0xA0</c> lock word -&gt; preset 17): tracing <c>asm/us/main.s</c>
+    /// proves the sole non-zero writer of <c>info-&gt;lock</c> (<c>obj-&gt;unkAC + 0xA0</c>) is
+    /// <c>gUpdateResupplyEntity</c> (<c>gUpdateResupplyEntity.c:175,187</c>, <c>asm/us/main.s:38685,38721</c>):
+    /// a type-32 resupply pad writes <c>1</c> on the first tick of state 5 (<c>unkCC == 0x190</c>)
+    /// for a class-1 player owner and clears it to <c>0</c> when <c>unkCC &lt;= 0</c>. Driving a real
+    /// shipped <c>CW/LAX1.MIS</c> type-32 pad through proximity states 0 -&gt; 1 -&gt; 2 -&gt; 5 -&gt; 3 on
+    /// the production <see cref="LevelScene.AdvanceSoloFrame"/> path must cut <see cref="LevelScene.ChaseCamera"/>
+    /// to preset 17 while the countdown drains and clear back to 0 when state 3 begins.
+    /// </summary>
+    [RetailFact]
+    public void ShippedResupplyPadPayoutLocksChaseCameraToPreset17UntilCountdownExpires()
+    {
+        static void StepWithButtons(LevelScene level, PadButtons buttons)
+        {
+            var words = new uint[2];
+            MechInput.RefreshPadWords(words, buttons, PadMapping.Default);
+            uint translated = MechInput.TranslatePadButtons(words[0], players: 1, words[1]);
+            level.HeldButtons = buttons;
+            level.HeldPadWord = translated;
+            level.AdvanceSoloFrame(RetailClock.TicksPerFrame, 0, translated, AnalogPad.Digital);
+        }
+
+        string lax1Path = RetailMissions.Find("CW/LAX1.MIS")!;
+        var scene = new LevelScene(lax1Path);
+        scene.EnableMechMovement();
+        scene.EnableFiring(new PrecinctAssaultSession { Split = 0 });
+
+        var walker = scene.Walker!;
+        var cam = scene.ChaseCamera;
+        var pad = scene.Entities!.Units.OfType<ResupplyActorEntity>().First();
+
+        // Stand the player on the first shipped CW/LAX1.MIS type-32 pad and alternate L1 presses
+        // (gTestEntityFieldMatch state-2 requires the L1 press edge, 8002F8B8.c:110-126) so
+        // OfferResupplyContacts drives states 0 -> 1 -> 2 -> 5.
+        walker.X = pad.X;
+        walker.Y = pad.Y;
+        walker.Z = pad.Z;
+
+        StepWithButtons(scene, PadButtons.L1);
+        Assert.Equal(1, pad.State);
+        for (int i = 0; i < 260 && pad.State != 5; i++)
+            StepWithButtons(scene, i % 2 == 0 ? PadButtons.None : PadButtons.L1);
+
+        Assert.Equal(5, pad.State);
+        // On the exact frame OfferResupplyContacts latches state 5, BroadcastMessage6 has not yet
+        // run gUpdateResupplyEntity's payout tick, so Countdown == 0x190 and +0xA0 is still 0.
+        Assert.Equal(ResupplyActorEntity.LatchedCountdown, pad.Countdown);
+        Assert.Equal(0, cam.SelectedPreset);
+
+        // Next frame: BroadcastMessage6 runs gUpdateResupplyEntity (sets +0xA0 = 1, drains Countdown
+        // from 0x190 to 0x18C), then gUpdateChaseCamera selects preset 17.
+        StepWithButtons(scene, PadButtons.None);
+        Assert.Equal(1, pad.Payouts);
+        Assert.Equal(5, pad.State);
+        Assert.Equal(ResupplyActorEntity.LatchedCountdown - RetailClock.TicksPerFrame, pad.Countdown);
+        Assert.Equal(17, cam.SelectedPreset);
+
+        var (yaw17, pitch17, _) = RetailPresetEntries9To17[17 - 9];
+        var aim = PlayerAimPointOf(scene, walker);
+        var expectedEye17 = IndependentPresetEye(aim, walker.Angle, 17, cam.Zoom, walker.Progress);
+        Assert.Equal(unchecked((short)walker.Angle + yaw17), cam.CameraYaw);
+        Assert.Equal(pitch17, cam.CameraPitch);
+        Assert.Equal(expectedEye17, cam.Eye);
+
+        scene.Render(new LevelCamera());
+        Assert.Equal(expectedEye17, scene.Eye);
+        Assert.Equal(
+            MatKey(RetailViewMatrix(cam.CameraYaw, cam.CameraPitch, expectedEye17, scene.MechWorld)),
+            MatKey(scene.LastView!.Value));
+
+        // Drain the rest of the 0x190 countdown: preset 17 holds throughout state 5 and clears the
+        // exact frame BroadcastMessage6 drains Countdown <= 0 (gUpdateResupplyEntity.c:187 -> state 3).
+        int lockedFrames = 1;
+        for (int i = 0; i < 200 && pad.State == 5; i++)
+        {
+            StepWithButtons(scene, PadButtons.None);
+            if (pad.State == 5)
+            {
+                Assert.Equal(17, cam.SelectedPreset);
+                lockedFrames++;
+            }
+        }
+        Assert.Equal(ResupplyActorEntity.LatchedCountdown / RetailClock.TicksPerFrame - 1, lockedFrames);
+        Assert.Equal(3, pad.State);
+        Assert.Equal(0, cam.SelectedPreset);
+    }
+
+    /// <summary>
+    /// Todo 316 N2 (spawn eye y and FollowHeight at pre-lift <c>gGetGroundHeight</c>): retail calls
+    /// <c>gResetActorAndPlaceView</c> (<c>gResetActorAndPlaceView.c:249-250,278,287</c>) at
+    /// <c>gInitPlayerUnit.c:192</c>, placing the spawn eye and seeding <c>FollowHeight</c> (+0xD4)
+    /// from <c>gGetGroundHeight(&amp;arg1-&gt;position, 0, 0, 0)</c> (spawn record y = 0) before
+    /// <c>gInitPlayerUnit.c:216</c> sets <c>obj-&gt;pos.y = gQuerySurfaceHeight + 0x200</c>.
+    /// On single-surface spawns like <c>PA/CONFT.MIS</c> this is a -0x200 y shift (528.2 world units
+    /// on the eye); on multi-surface bridge spawns like <c>CW/M3A.MIS</c>, <c>gGetGroundHeight(y=0)</c>
+    /// lands on the lower ground (-21483 / -21218) instead of the upper bridge (5632 + 0x200), a ~28.5k
+    /// world-unit spawn-eye difference. The first <see cref="ChaseCameraState.StepTransform"/> still
+    /// overwrites the eye.
+    /// </summary>
+    [RetailFact]
+    public void SpawnEyeAndFollowHeightUsePreLiftGroundHeightBeforeFirstStep()
+    {
+        foreach (string mission in new[] { "PA/CONFT.MIS", "CW/M3A.MIS" })
+        {
+            var scene = new LevelScene(RetailMissions.Find(mission)!);
+            scene.EnableMechMovement();
+            scene.EnableSecondPlayer();
+
+            foreach (var (body, cam) in new[] { (scene.Walker!, scene.ChaseCamera), (scene.SecondPlayer!, scene.SecondChaseCamera) })
+            {
+                int preLiftY = LevelGround.Height(scene.Map, body.X, 0, body.Z, out _);
+                Assert.NotEqual(body.Y, preLiftY);
+                Assert.Equal(preLiftY, cam.FollowHeight);
+
+                var expectedPreLiftEye = IndependentComputeCameraEye(body.X, preLiftY, body.Z,
+                    body.Angle, cam.CameraYaw, cam.CameraPitch,
+                    ChaseCameraState.ComputeBoomDistance(cam.CameraPitch),
+                    0, 0x4000, 0, zoom: 0, arg8: 0);
+                var liftedEye = IndependentComputeCameraEye(body.X, body.Y, body.Z,
+                    body.Angle, cam.CameraYaw, cam.CameraPitch,
+                    ChaseCameraState.ComputeBoomDistance(cam.CameraPitch),
+                    0, 0x4000, 0, zoom: 0, arg8: 0);
+
+                Assert.Equal(expectedPreLiftEye, cam.Eye);
+                Assert.NotEqual(liftedEye, cam.Eye);
+
+                if (mission == "CW/M3A.MIS")
+                {
+                    Assert.Equal(5632 + 0x200, body.Y);
+                    Assert.True(preLiftY < -20_000, $"expected CW/M3A.MIS lower-surface gGetGroundHeight, got {preLiftY}");
+                    Assert.True(EyeDistance(expectedPreLiftEye, liftedEye) > 28_000);
+                }
+                else
+                {
+                    Assert.Equal(body.Y - 0x200, preLiftY);
+                    Assert.True(EyeDistance(expectedPreLiftEye, liftedEye) > 520);
+                }
+            }
+
+            // First StepTransform still overwrites the eye from the live frame state (on CW/M3A.MIS,
+            // both the spring step toward body.Y and hover progress arg8 = 0x10000 move the eye).
+            var p1Before = scene.ChaseCamera.Eye;
+            scene.AdvanceSoloFrame(RetailClock.TicksPerFrame, 1, 0, AnalogPad.Digital);
+            if (mission == "CW/M3A.MIS")
+                Assert.NotEqual(p1Before, scene.ChaseCamera.Eye);
+            else
+                Assert.Equal(
+                    IndependentComputeCameraEye(scene.Walker!.X, scene.ChaseCamera.FollowHeight, scene.Walker.Z,
+                        scene.Walker.Angle, scene.ChaseCamera.CameraYaw, scene.ChaseCamera.CameraPitch,
+                        ChaseCameraState.ComputeBoomDistance(scene.ChaseCamera.CameraPitch),
+                        0, 0x4000, 0, scene.ChaseCamera.Zoom, arg8: scene.Walker.Progress),
+                    scene.ChaseCamera.Eye);
         }
     }
 }
