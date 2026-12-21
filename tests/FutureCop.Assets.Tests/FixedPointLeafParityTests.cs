@@ -129,4 +129,18 @@ public class FixedPointLeafParityTests
         Assert.Same(vRef, v);
         Assert.Equal(new[] { 1213317129, -1213317130, 0x1234 }, v);
     }
+
+    // func_80019FCC / func_8001A030: src/game/utilities/gSquaredLength3Q16.c:31-56 and
+    // src/game/utilities/gSquaredLength2Q16.c:29-46 extract bits 16..47 before signed ADD. The
+    // vector was run against both leaf_more objects under QEMU (SLUS_007.39 offsets 0xA7CC,
+    // 0xA830); the sums fit signed ADD even though the first square exceeds the window.
+    [Theory]
+    [InlineData(false, 513)]
+    [InlineData(true, 516)]
+    public void SquaredLengthsExtractMiddleWordOfLargeSquare(bool threeDimensions, int expected)
+    {
+        const int x = 16777217, y = -257, z = 511;
+        int actual = threeDimensions ? MechMath.SumSquares3(x, y, z) : MechMath.SumSquares2(x, y);
+        Assert.Equal(expected, actual);
+    }
 }
