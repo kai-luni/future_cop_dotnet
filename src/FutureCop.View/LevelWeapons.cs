@@ -1076,8 +1076,12 @@ public sealed class LevelWeapons
 
         // gAttachPartEffect.c:246-249: gSpawnTypeAtOwner(0, arg5->unk0F, &local, row, &node->self).
         // Cell bit 2 was just cleared and bit 0 set, so deferral cannot hit; non-Created fails.
+        // local.flag = 0xC (gAttachPartEffect.c:186): unk49 bits 0x08|0x04 give the anchor the arm/lead
+        // basis at local+0x1C and the muzzle at local+0x10, and no 0x40 holder bit - the no-holder arm
+        // of gBuildNodePlacement composes the record rotation with that basis (gCreateModelNode.c:185-211).
         var outcome = CreateFromTable(column, muzzle, muzzle, owner: null, ownerBlock: null,
-            anchorScale: null, row: row);
+            anchorScale: null, row: row,
+            placementAnchor: new PeriodicPlacementAnchor(basis.W, muzzle.X, muzzle.Y, muzzle.Z));
         var record = SpawnFactory?.Resolve(row, column)
             ?? (row == PlayerSpawnBank && _weaponActionRow1.TryGetValue(column, out var r) ? r : null);
         if (outcome != SpawnAtOwnerOutcome.Created || record is null)
@@ -1409,8 +1413,13 @@ public sealed class LevelWeapons
         SetSpawnMotionContext?.Invoke(sourceWord, owner);             // D_8009F374 = node->unk08
         try
         {
+            // The message block carries unk49 = 5 (gSpawnBeamContactImpact.c:95-126): no basis flag
+            // and no 0x40 holder bit, so gCreateModelNode builds a source-less anchor with the
+            // identity basis D_8009AA38, the impact point as its position and no holder
+            // (gCreateModelNode.c:185-236) - the no-holder arm of gBuildNodePlacement applies.
             var outcome = CreateFromTable(node.ImpactColumn, pos, pos, owner: null, ownerBlock: null,
-                anchorScale: anchorScale, row: row);
+                anchorScale: anchorScale, row: row,
+                placementAnchor: new PeriodicPlacementAnchor(Gte.Mat.Identity(0, 0, 0).W, pos.X, pos.Y, pos.Z));
             if (outcome != SpawnAtOwnerOutcome.Created || _created.Count == 0) return false;
             byte teamFlag = ComputeImpactTeamFlag(owner, linkedPlayer);
             var primary = _created[0];
@@ -2405,13 +2414,17 @@ public sealed class LevelWeapons
 
         bool fp = beam.ClippedToGround || beam.HitEntityThisFrame;
         // Impact effect, gBeamPartUpdate.c:424-429: column s3->unk1A (def + 0x1A) at the far end
-        // v38, with local.unk49 = 5 and local.unk00 = 0x800.
+        // v38, with local.unk49 = 5 and local.unk00 = 0x800. unk49 = 5 carries no basis flag and no
+        // 0x40 holder bit, so gCreateModelNode builds a source-less anchor with the identity basis
+        // and the far end as its position (gCreateModelNode.c:185-236) - the no-holder arm of
+        // gBuildNodePlacement applies to the created emitter.
         if (fp && def.ObjWord0E != 0)
             SpawnEffect((byte)def.ObjWord0E, beam.End.X, beam.End.Y, beam.End.Z,
                 BeamGeometry.ImpactEffectFlag, BeamGeometry.ImpactEffectParam, null, beam.ArmSide, false,
                 // unk49 = 5 has no 0x40 instance bit and no owner: the sound uses the object's own
                 // translation, the far end v38 the block positions it at.
-                (beam.End.X, beam.End.Y, beam.End.Z));
+                (beam.End.X, beam.End.Y, beam.End.Z),
+                new PeriodicPlacementAnchor(Gte.Mat.Identity(0, 0, 0).W, beam.End.X, beam.End.Y, beam.End.Z));
         // Muzzle effect, gBeamPartUpdate.c:431-437: id = s1->unk15 or s3->unk1B (:266-268), with
         // local.unk49 = 0x60 and local.unk44 = the firing arm instance. The 0x0E branch clears id
         // and fp (:420-421), so it spawns neither.
@@ -2460,7 +2473,8 @@ public sealed class LevelWeapons
     /// and spawns nothing here.
     /// </summary>
     private void SpawnEffect(byte column, int x, int y, int z, int paramWord, int lifetimeTicks,
-        Shot? anchorShot, int armSide, bool nearPlayer, (int X, int Y, int Z) soundAnchor)
+        Shot? anchorShot, int armSide, bool nearPlayer, (int X, int Y, int Z) soundAnchor,
+        PeriodicPlacementAnchor? placementAnchor = null)
     {
         if (column == 0) return;
         if (!_spawnRow1.TryGetValue(column, out var record)) return;
@@ -2484,7 +2498,7 @@ public sealed class LevelWeapons
             : null;
         if (!SpawnTableFactory.IsCreated(CreateFromTable(column, (x, y, z), soundAnchor,
                 anchorShot is not null ? (anchorShot.X, anchorShot.Y, anchorShot.Z) : null, basis.W,
-                anchorScale))) return;
+                anchorScale, placementAnchor: placementAnchor))) return;
         WeaponRibbonEmitter? emitter = null;
         // gSpawnObjectFromTable.c:331 dispatches kind 0x57 to gCreateEmitterObject (func_800762B0)
         // with no flag gate; the record's +0x56 flags word copied to object +0x8E
@@ -2618,14 +2632,14 @@ public sealed class LevelWeapons
 
     private SpawnAtOwnerOutcome CreateFromTable(byte column, (int X, int Y, int Z) position,
         (int X, int Y, int Z) soundAnchor, (int X, int Y, int Z)? owner = null, int[]? ownerBlock = null,
-        short? anchorScale = null, int row = PlayerSpawnBank)
+        short? anchorScale = null, int row = PlayerSpawnBank, PeriodicPlacementAnchor? placementAnchor = null)
     {
         if (SpawnFactory is not { } factory) return SpawnAtOwnerOutcome.Rejected;
         _created.Clear();
         var anchors = ViewGroundAnchors?.Invoke()
             ?? (_lastBody is { } body ? new[] { (body.X, body.Z) } : Array.Empty<(int X, int Z)>());
         var outcome = factory.SpawnTypeAtOwner(column, row, position, anchors, _created,
-            owner, ownerBlock, anchorScale);
+            owner, ownerBlock, anchorScale, placementAnchor);
         if (!SpawnTableFactory.IsCreated(outcome)) return outcome;
         foreach (var created in _created)
             OnSpawnCreated?.Invoke(created.Type, created.SoundId, soundAnchor.X, soundAnchor.Y, soundAnchor.Z);

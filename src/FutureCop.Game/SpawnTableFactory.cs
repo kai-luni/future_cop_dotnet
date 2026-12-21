@@ -1,4 +1,5 @@
 using System.Buffers.Binary;
+using FutureCop.Assets;
 
 namespace FutureCop.Game;
 
@@ -208,9 +209,18 @@ public sealed class SpawnTableFactory
     /// owner's <c>ModelInstance.radius &gt;&gt; 4</c> (<c>FrameBounds[InstanceFrame][6]</c>) when
     /// <paramref name="owner"/> carries a model instance, or <c>0x100</c> without an owner.
     /// </param>
+    /// <param name="placementAnchor">
+    /// The anchor node <c>gCreateModelNode</c> built for the call, when it carries no holder at
+    /// <c>+0x34</c>: its basis and position (<see cref="PeriodicPlacementAnchor"/>). Set, the created
+    /// kind-<c>0x5E</c> emitter resolves its <c>+0x34</c> matrix through the no-holder path of
+    /// <see cref="BuildNodePlacementBlock"/> (<c>gBuildNodePlacement.c:300-353</c>) instead of keeping
+    /// the port's owner-synced approximation; null keeps the holder-path behavior, whose position
+    /// resolves through <c>gResolveModelEffectPoint</c> and is not ported.
+    /// </param>
     public SpawnAtOwnerOutcome SpawnTypeAtOwner(byte column, int row, (int X, int Y, int Z) position,
         IReadOnlyList<(int X, int Z)> viewAnchors, List<SpawnedTableObject> created,
-        (int X, int Y, int Z)? owner = null, int[]? ownerBlock = null, short? anchorScale = null)
+        (int X, int Y, int Z)? owner = null, int[]? ownerBlock = null, short? anchorScale = null,
+        PeriodicPlacementAnchor? placementAnchor = null)
     {
         ArgumentNullException.ThrowIfNull(viewAnchors);
         ArgumentNullException.ThrowIfNull(created);
@@ -224,11 +234,11 @@ public sealed class SpawnTableFactory
             // remarks), which is what Streamed reports.
             if (owner is not { } at || !InRange(at, viewAnchors)) return SpawnAtOwnerOutcome.Deferred;
             return SpawnObjectFromTable(column, row, at, viewAnchors, null, 0, created, hasOwner: true,
-                    ownerBlock, effectiveScale)
+                    ownerBlock, effectiveScale, placementAnchor)
                 ? SpawnAtOwnerOutcome.Streamed : SpawnAtOwnerOutcome.Rejected;
         }
         return SpawnObjectFromTable(column, row, position, viewAnchors, null, 0, created,
-                hasOwner: owner is not null, ownerBlock, effectiveScale)
+                hasOwner: owner is not null, ownerBlock, effectiveScale, placementAnchor)
             ? SpawnAtOwnerOutcome.Created : SpawnAtOwnerOutcome.Rejected;
     }
 
@@ -339,10 +349,170 @@ public sealed class SpawnTableFactory
         return BuildNodeWidth(RawNodeWidth(source), anchorScale);
     }
 
+    /// <summary>
+    /// The identity basis <c>D_8009AA38</c> (<c>gIdentityMatrix</c>) the source-less anchor carries
+    /// when its message block sets no basis flag (<c>gCreateModelNode.c:185-211</c>).
+    /// </summary>
+    private static readonly int[] IdentityBasis = { 0x10000, 0, 0, 0, 0x10000, 0, 0, 0, 0x10000 };
+
+    /// <summary>
+    /// Port of the no-holder path of <c>gBuildNodePlacement</c> (<c>func_8003DB70</c>): resolves the
+    /// twelve-word placement block - the nine-word basis in <c>out[0..8]</c> and the position in
+    /// <c>out[9..11]</c> - that the spawn copies over the object's <c>+0x34</c> matrix
+    /// (<c>gSpawnObjectFromTable.c:296,:368-381</c>) and that message 1 rewrites before the periodic
+    /// burst (<c>gHandlePeriodicEffect.c:84</c>). Applies when the anchor node carries no holder at
+    /// <c>+0x34</c> (the <c>s1 == 0</c> arm of <c>gBuildNodePlacement.c:300-341</c> plus the
+    /// <c>LDefault</c> basis arm at <c>:343-353</c>); the holder path resolves the position through
+    /// <c>gResolveModelEffectPoint</c> (<c>gBuildNodePlacement.c:263-298</c>,
+    /// <c>gResolveModelEffectPoint.c:65-95</c>) and is not ported.
+    /// </summary>
+    /// <param name="def">The spawn record (<c>o</c>).</param>
+    /// <param name="anchorBasis">The anchor's nine-word 16.16 basis <c>p-&gt;w[1..9]</c> at
+    /// <c>+0x04</c> (<see cref="IdentityBasis"/> when the message block sets no basis flag).</param>
+    /// <param name="anchorPosition">The anchor's position <c>p-&gt;w[10..12]</c> at <c>+0x28..+0x30</c>.</param>
+    /// <param name="random">The PRNG behind the negative-angle draws (<c>func_80019668</c>).</param>
+    /// <param name="linkMatrix">The link object's twelve-word <c>+0x34</c> block (<c>x[13..24]</c>) for
+    /// the <c>flags &amp; 8</c> template copy at <c>gBuildNodePlacement.c:176-191</c>; null on the
+    /// message-1 call, which passes <c>x = 0</c>.</param>
+    public static int[] BuildNodePlacementBlock(PeriodicEmitterDefinition def, int[] anchorBasis,
+        (int X, int Y, int Z) anchorPosition, Func<uint> random, int[]? linkMatrix = null)
+    {
+        ArgumentNullException.ThrowIfNull(def);
+        ArgumentNullException.ThrowIfNull(anchorBasis);
+        ArgumentNullException.ThrowIfNull(random);
+        if (anchorBasis.Length < 9) throw new ArgumentException("An anchor basis has nine words.", nameof(anchorBasis));
+
+        // gBuildNodePlacement.c:176-191: with a link and flags & 8 the whole block comes from the link.
+        if (linkMatrix is { Length: >= 12 } link && (def.Flags32 & 8) != 0)
+        {
+            var copied = new int[12];
+            Array.Copy(link, copied, 12);
+            return copied;
+        }
+
+        var block = new int[12];
+        ushort flags = def.Flags32;
+
+        // Position, the s1 == 0 arm (gBuildNodePlacement.c:300-325). flags & 1 jumps to L4D8 ahead of
+        // the 0x100 arm (:301-302); parent-relative records keep the rot_a offset alone (:306-309).
+        if ((flags & 1) != 0)
+        {
+            block[9] = anchorPosition.X;
+            block[10] = anchorPosition.Y;
+            block[11] = anchorPosition.Z;
+        }
+        else if ((flags & 0x100) != 0)
+        {
+            if (!BuildPlacementOffset(def, random, block, 9))
+            {
+                block[9] = 0;
+                block[10] = 0;
+                block[11] = 0;
+            }
+        }
+        else if (BuildPlacementOffset(def, random, block, 9))
+        {
+            block[9] = unchecked(block[9] + anchorPosition.X);
+            block[10] = unchecked(block[10] + anchorPosition.Y);
+            block[11] = unchecked(block[11] + anchorPosition.Z);
+        }
+        else
+        {
+            block[9] = anchorPosition.X;
+            block[10] = anchorPosition.Y;
+            block[11] = anchorPosition.Z;
+        }
+
+        // Basis (:326-341 under flags & 0x104, else the LDefault arm :343-353).
+        var rotation = new int[9];
+        if ((flags & 0x104) != 0)
+        {
+            if (BuildPlacementRotation(def, random, rotation))
+            {
+                // :332-334: gGteLoadRotation(p->w + 1); gGteTransformWords(&m2, out, 3) - the record
+                // rotation transformed by the anchor basis (func_80010820 + func_8001006C, ported as
+                // ScriptRender.Compose; the translation words stay zero here).
+                var composed = ScriptRender.Compose(new Gte.Mat(rotation, 0, 0, 0),
+                    new Gte.Mat(anchorBasis, 0, 0, 0));
+                Array.Copy(composed.W, block, 9);
+            }
+            else
+            {
+                // :335-340: rot_b answered 0, so the anchor basis is copied verbatim.
+                Array.Copy(anchorBasis, block, 9);
+            }
+            return block;
+        }
+        if (BuildPlacementRotation(def, random, rotation))
+        {
+            Array.Copy(rotation, block, 9);
+        }
+        else
+        {
+            Array.Copy(IdentityBasis, block, 9);                                  // :345-353 D_8009AA38
+        }
+        return block;
+    }
+
+    /// <summary>
+    /// Port of <c>rot_a</c> (<c>gBuildNodePlacement.c:90-122</c>, asm <c>8003DE70-8003DF54</c>): when
+    /// the record's scale halfword at <c>+0x1C</c> is non-zero, builds
+    /// <c>gBuildRotationMatrix(a, -b, 0)</c> from the angle halfwords at <c>+0x18</c>/<c>+0x1A</c> -
+    /// a negative angle draws <c>func_80019668() % -angle</c> - and writes the scaled third row
+    /// <c>((m[6..8] &gt;&gt; 4) * scale) &gt;&gt; 8</c> at <paramref name="offset"/> of
+    /// <paramref name="destination"/>. Returns false when the scale is zero (no draw is made).
+    /// </summary>
+    private static bool BuildPlacementOffset(PeriodicEmitterDefinition def, Func<uint> random,
+        int[] destination, int offset)
+    {
+        int scale = def.Unk1C;
+        if (scale == 0) return false;
+        int a = def.Unk18;
+        int b = def.Unk1A;
+        if (a < 0) a = (int)(random() % (uint)(-a));
+        if (b < 0) b = (int)(random() % (uint)(-b));
+        var m = new int[9];
+        Mech.MechWalker.RotationMatrix(a, -b, 0, m);
+        destination[offset] = unchecked(((m[6] >> 4) * scale) >> 8);
+        destination[offset + 1] = unchecked(((m[7] >> 4) * scale) >> 8);
+        destination[offset + 2] = unchecked(((m[8] >> 4) * scale) >> 8);
+        return true;
+    }
+
+    /// <summary>
+    /// Port of <c>rot_b</c> (<c>gBuildNodePlacement.c:124-153</c>, asm <c>8003E050-8003E064</c>): kind
+    /// <c>0x5C</c> reads the angle halfwords at <c>+0x3C</c>/<c>+0x3E</c>, kind <c>0x5E</c> those at
+    /// <c>+0x48</c>/<c>+0x4A</c>, any other kind returns false. A negative angle draws
+    /// <c>func_80019668() % -angle</c>; <c>a == 0</c> with <c>b == 0x400</c> returns false; otherwise
+    /// builds <c>gBuildRotationMatrix(a, 0x400 - b, 0)</c>.
+    /// </summary>
+    private static bool BuildPlacementRotation(PeriodicEmitterDefinition def, Func<uint> random, int[] matrix)
+    {
+        short a, b;
+        switch (def.Kind)
+        {
+            case 0x5C:
+                a = def.Unk3C;
+                b = def.Unk3E;
+                break;
+            case PeriodicParticleEmitter.KindByte:
+                a = unchecked((short)def.Unk48);
+                b = unchecked((short)def.Unk4A);
+                break;
+            default:
+                return false;
+        }
+        if (a < 0) a = (short)(random() % (uint)(-a));
+        if (b < 0) b = (short)(random() % (uint)(-b));
+        if (a == 0 && b == 0x400) return false;
+        Mech.MechWalker.RotationMatrix(a, 0x400 - b, 0, matrix);
+        return true;
+    }
+
     private bool SpawnObjectFromTable(byte type, int row, (int X, int Y, int Z) position,
         IReadOnlyList<(int X, int Z)> viewAnchors, SpawnedTableObject? link, int depth,
         List<SpawnedTableObject> created, bool hasOwner, int[]? ownerBlock = null,
-        short? anchorScale = null)
+        short? anchorScale = null, PeriodicPlacementAnchor? placementAnchor = null)
     {
         if (Resolve(row, type) is not { } source) return false; // :287-289
         if (!DistanceGatePasses(GetCellFlags(row, type), position, viewAnchors)) return false; // :299-313
@@ -353,7 +523,8 @@ public sealed class SpawnTableFactory
         PeriodicParticleEmitter? periodicEmitter = null;
         if (source.Kind == PeriodicParticleEmitter.KindByte)
         {
-            periodicEmitter = SpawnPeriodicEmitter(type, row, source, position, hasOwner, ownerBlock);
+            periodicEmitter = SpawnPeriodicEmitter(type, row, source, position, hasOwner, ownerBlock,
+                placementAnchor, link?.PeriodicEmitter?.Matrix ?? link?.GlowActor?.Matrix);
             if (periodicEmitter is null) return false;
         }
         // gSpawnObjectFromTable.c:319-320,347-386: construct the kind-0x59 glow actor (including its
@@ -399,14 +570,15 @@ public sealed class SpawnTableFactory
         if (depth >= MapObjectRegistry.SlotTableSize) return true;
         // :500: gSpawnObjectFromTable(parent, object, childType, 0, arg4). Every created object of
         // the request keeps the same parent (<c>object->parent1C = parent</c>, :353-356), so the
-        // child chain shares the owner block.
+        // child chain shares the owner block and the anchor.
         SpawnObjectFromTable(child, row, position, viewAnchors, spawned, depth + 1, created, hasOwner,
-            ownerBlock, anchorScale);
+            ownerBlock, anchorScale, placementAnchor);
         return true;
     }
 
     private PeriodicParticleEmitter? SpawnPeriodicEmitter(byte type, int row, SpawnTableRecord source,
-        (int X, int Y, int Z) position, bool hasOwner, int[]? ownerBlock)
+        (int X, int Y, int Z) position, bool hasOwner, int[]? ownerBlock,
+        PeriodicPlacementAnchor? placementAnchor, int[]? linkMatrix)
     {
         var def = PeriodicEmitterDefinition.FromPayload(source.Payload);
         if (def is null) return null;
@@ -427,9 +599,22 @@ public sealed class SpawnTableFactory
             Resolve(row, type) is not null);
         if (row == 1) emitter.Flags10 |= 2;
         emitter.WorldPosition = position;
-        emitter.Matrix[9] = position.X;
-        emitter.Matrix[10] = position.Y;
-        emitter.Matrix[11] = position.Z;
+        if (placementAnchor is { } anchor)
+        {
+            // gSpawnObjectFromTable.c:368-381: the twelve-word block gBuildNodePlacement resolved into
+            // work.matrix is copied over the object's +0x34 matrix before message 0 runs; message 0
+            // then writes the object position +0x28..+0x30 from the anchor (gHandlePeriodicEffect.c:72-79).
+            emitter.PlacementAnchor = anchor;
+            int[] block = BuildNodePlacementBlock(def, anchor.Basis, (anchor.X, anchor.Y, anchor.Z),
+                Random, linkMatrix);
+            Array.Copy(block, emitter.Matrix, 12);
+        }
+        else
+        {
+            emitter.Matrix[9] = position.X;
+            emitter.Matrix[10] = position.Y;
+            emitter.Matrix[11] = position.Z;
+        }
         emitter.Random = Random;
         emitter.HasOwner = hasOwner;
         if (hasOwner && ownerBlock is { Length: >= 9 } basis)

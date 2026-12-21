@@ -522,34 +522,35 @@ stays open in narrowed form in `## Open`.
 
 ## Open
 
-Open items at base 4a190bb1b1a9cc3c43110d746c24c04f0d130178 (see the top
-`## Status (2026-12-20, package 1222)` block for the measured numbers):
+Open items at base 5cc369d (see `## Status (2026-12-21, base 5cc369d, task/1225-255b)` below for
+what attempt 2 landed and the measured numbers):
 
 - Labelled deviation: the ordering-table bucket grouping and the in-bucket reverse link order stay
   unported; modelling them needs the whole packet stream of a frame (both pools, all primitive
   kinds), which the port does not keep. Every tile in the sampled CONFT frame 120 is opaque and
-  outside the `[0x41, 0xFF]` inversion window, and the one equal-key
-  pair sits on distinct pixels, so its tie reversal moves no pixel; this does not rule out a change
-  from quantizing distinct keys into the same bucket or changing order relative to other primitives.
-  Opacity and the tie measurement are pinned by
+  outside the `[0x41, 0xFF]` inversion window, and the one equal-key pair (key `0x10E2` since
+  todo 255b) sits on distinct pixels, so its tie reversal moves no pixel; this does not rule out a
+  change from quantizing distinct keys into the same bucket or changing order relative to other
+  primitives. Opacity and the tie measurement are pinned by
   `ConftFrame120PointTilesAreAllOpaqueSoTheRetailBucketOrderCannotChangeThem`; its name is not
   evidence for the full quantized ordering. The earlier broad invisibility claim is superseded.
-- Owner-block residual, narrowed by the package-1222 producer/consumer verdict (see
-  `## Implementation`): the `func_8003D9F8` call at `gSpawnEmitterParticles.c:130-131` is
-  provably dead for spawn placement — the consumer at `:234-246` applies `self->mat34` in every
-  branch (flagged: `&self->mat34` explicitly; unflagged: `mat`, which the resolver returns
-  unchanged as `arg5` whenever flag `0x100` is clear, `gResolveNodeTransform.c:100`) — so there
-  is no consumed resolved node transform for the port to model. What remains unproven is the
-  equivalence of the port's collapse of retail's two position words — `mat34.x/y/z`, produced
-  by `gBuildNodePlacement` on message 1 (`gHandlePeriodicEffect.c:84`), and the object position
-  `+0x28..+0x30`, produced on message 0 (`:72-79`) — into the single synced value
-  `Matrix[9..11] == PosX/Y/Z` (`PeriodicParticleEmitter.cs:505-509`, `:580-591`;
-  `SpawnTableFactory.cs:399-402`), and of its identity-only `Matrix[0..8]` against retail's
-  resolved `mat34` basis. Closing it needs `func_8003D0F0` (`gResolveModelEffectPoint`, not
-  decompiled in the reference) or a captured retail frame; no shipped emitter owner is
-  currently proven affected (the only `flags1A & 0x100` record, M4A1 bank 1 column `0x61`, is
-  named by no weapon half). If a divergence is ever demonstrated it needs its own follow-up
-  todo for the lead to create.
+- Owner-block residual, narrowed by todo 255b attempt 2 (the no-holder placement basis is now
+  ported; see the status block below). What remains unported or unproven:
+  - The holder path of `gBuildNodePlacement` (`gBuildNodePlacement.c:263-298`) and
+    `gResolveModelEffectPoint` (func_8003D0F0, `gResolveModelEffectPoint.c:65-95`, not decompiled
+    in the reference). No ported call site takes it: the opted-in `LevelWeapons` paths are the
+    no-holder ones, and `AttachPartEffect` passes an arm basis with `local.flag = 0xC`.
+  - The periodic emitter's own `Unk0E` (+0x0E) and `Unk12` (+0x12) words are parsed but have no
+    readers anywhere in `src/` (grep-verified; the `.Unk12` hits in `LevelScene.cs:6511` and
+    `BeamGeometry.cs:1648` are `Kind59GlowActor` glow nodes, a different object).
+  - The flagged-no-holder draw still uses `Matrix` instead of the anchor `+0x04` block; unreachable
+    in shipped data (the only `flags1A & 0x100` record, M4A1 bank 0 column `0x61`, is named by no
+    weapon half).
+  - RNG-stream caveat: the two negative-angle records (LAX2 bank 0 column `0xF1`, M2C bank 0 column
+    `0xFF`) take the `BuildPlacementOffset` negative arm, whose retail draw order against the
+    primary stream is not pinned by a shipped replay.
+  - Pre-existing, noted not fixed: `SpawnTableFactory.RawNodeWidth` reads `S16` at payload `+0x50`
+    for kind `0x5E` where the reference asm shows `lbu 0x50` (unsigned byte).
 - The pool wrap is reachable only through tests, and in retail data it is unreachable too: the guard
   divides the frame-start window of the two pools (2199 prim / 1023 packet slots), so the wrap needs
   fewer than 50 free slots at an update-time guard call, i.e. 2150 prim / 974 packet live allocations
@@ -565,3 +566,91 @@ Open items at base 4a190bb1b1a9cc3c43110d746c24c04f0d130178 (see the top
   emitters must show as small square particles that fade out) remains his bullet; not run here.
 - Full Retail Assets suite on the delivery SHA and asset-free CI remain pending; these filtered
   runs are not a substitute. The lead runs the full suite at the integrated head.
+
+## Status (2026-12-21, base 5cc369d, task/1225-255b)
+
+Attempt 2 of the owner-block placement basis port (attempt 1 evidence, read-only:
+`/home/kai-luni/.hermes/cache/scratch/pkg1225/census255/`). Root cause: the port kept
+`Matrix[0..8]` identity forever and collapsed retail's two position words — `mat34.x/y/z` from
+`gBuildNodePlacement` on message 1 vs `obj->pos +0x28..+0x30` from message 0 — into one synced
+value. Retail `gBuildNodePlacement` (func_8003DB70) writes a non-identity basis for the CONFT
+laser impact record (bank 1 column `0x15`: flags32 `0x0406`, v48 `0x800` @ +0x48, v4A `0` @ +0x4A,
+rot_a scale `0` @ +0x1C, id `0xFF` @ +0x1E), namely
+`[-65536,0,0, 0,0,-65536, 0,-65536,0]` = `gBuildRotationMatrix(0x800, 0x400, 0)`
+(`MechWalker.RotationMatrix` = func_800188D0, verified against the same triple).
+
+What landed:
+
+- `src/FutureCop.Game/PeriodicParticleEmitter.cs`: `Kind` (payload +0x04) and the rot_a words
+  `Unk18/Unk1A/Unk1C` parsed into `PeriodicEmitterDefinition`; new
+  `PeriodicPlacementAnchor(int[] Basis, int X, int Y, int Z)` record and `PlacementAnchor`
+  property; `OnMessage(0)` writes `PosX/Y/Z` from the anchor (`gHandlePeriodicEffect.c:72-79`);
+  `OnMessage(1)` resolves the node placement (`:84`); the `SpawnParticles` consumer branches:
+  flagged + anchor → `n.X4 += Matrix[9] >> 4` (`gSpawnEmitterParticles.c:234-239`), else
+  `(Matrix[9] - PosX) >> 4` (`:240-246`).
+- `src/FutureCop.Game/SpawnTableFactory.cs`: `BuildNodePlacementBlock` (no-holder path of
+  `gBuildNodePlacement.c:176-191` template copy, `:300-325` position arms incl. flags&1 /
+  flags&0x100 / rot_a, `:326-341` flags&0x104 basis compose via `ScriptRender.Compose` or
+  anchor-basis copy, `:343-353` rot_b / identity), `BuildPlacementOffset` (rot_a `:90-122`),
+  `BuildPlacementRotation` (rot_b `:124-153`); `placementAnchor` threaded
+  `SpawnTypeAtOwner` → `SpawnObjectFromTable` → `SpawnPeriodicEmitter` (child recursion carries
+  `link?.PeriodicEmitter?.Matrix ?? link?.GlowActor?.Matrix`); `SpawnPeriodicEmitter` copies the
+  twelve-word block over `emitter.Matrix` when an anchor is set (`gSpawnObjectFromTable.c:368-381`),
+  else keeps the previous identity-plus-position behaviour.
+- `src/FutureCop.View/LevelWeapons.cs`: `CreateFromTable` / `SpawnEffect` gained a
+  `placementAnchor` parameter; opted in exactly the no-holder retail paths —
+  `SpawnBeamImpactAtPoint` (`gSpawnBeamContactImpact` / `gSweepBeamSegments`), the `SpawnEffect`
+  call at the beam far-end impact (`gBeamPartUpdate.c:424-429`, the path the CONFT laser test
+  hits), and `AttachPartEffect` (arm basis, `local.flag = 0xC`). Holder paths (fire tail, beam
+  muzzle unk49=0x60, near-player, cell events, projectile impacts, enemy fire) deliberately not
+  opted in.
+- `tests/FutureCop.Assets.Tests/PeriodicParticleEmitterTests.cs`: new theory
+  `ShippedLaserImpactUsesItsRetailPlacementBasisForTheInitialBurst` (2 rows: the shipped laser
+  record asserts flags32 `0x0406`, a non-null anchor, the retail basis in `Matrix[0..8]` and both
+  position words at the impact point; an installed unrotated record asserts the identity basis).
+
+Census of the shipped spawn banks (attempt-1 evidence): 431 records; flags&8: 0, flags&1: 0,
+flags&0x100: 1 (M4A1 bank 0 column `0x61`), rot_a active: 106, negative angles: 2 (LAX2 bank 0
+column `0xF1`, M2C bank 0 column `0xFF`), rot_b→0: 218, rot_b non-identity: 142.
+
+Re-pins (every moved pin attributed to the emitter relocation; frame-0 digests, tile-suppressed
+/pre-todo-180 digests and the unseeded orbit control are byte-unchanged; OVMP orbit digests do not
+move — that view never sees the relocated bursts):
+
+| pin | old | new |
+| --- | --- | --- |
+| CONFT orbit live FN | `6089F4B0…29843A` | `9F66E937…E4679BD8` |
+| CONFT chase live FN | `7105B355…F26358` | `F26D46A9…7383801` |
+| OVMP chase live FN | `36B7EE85…74B13D` | `AFE04D85…F441E70` |
+| csac chase zeroedFN | `471253E9…AEE73` | `0E6F1647…052575` |
+| mapcell without-layer CONFT/OVMP chase | `389407E7…` / `B279330E…` | `D35FD90A…` / `0EB17CCA…` |
+| roundword level-four CONFT orbit/chase, OVMP chase | `6CABF004…` / `7876213B…` / `CE0BFA79…` | `6F75F797…` / `5F2D26E2…` / `11AEA8DC…` |
+| pitchboom FN CONFT pre/boom/lifted, OVMP pre/lifted | `C66A48C5…` / `8AB0A8FF…` / `276B12D5…` / `2194FCA2…` / `3834D526…` | `F7483EED…` / `9727DC78…` / `288623AF…` / `4DE8A201…` / `BB54AF9A…` |
+| retire5D withCrosses CONFT orbit/chase, OVMP chase | `5CAD7146…` / `933A16A0…` / `DE9BBC82…` | `5C4BE2E4…` / `D8F1276E…` / `15C66413…` |
+| notexanim FN CONFT orbit/chase, OVMP chase | `4279E9A1…` / `17D3896A…` / `DA1DDF0A…` | `04293A15…` / `4F614682…` / `05D138DB…` |
+| nosemiblend FN CONFT orbit/chase, OVMP chase | `40A82252…` / `A95B7326…` / `6617E2FB…` | `5B802922…` / `818D8192…` / `9D33E40C…` |
+| noprops + pre180 prop configs (8 digests) | `F5531AD4…` `74DAC3AD…` `A8F9A302…` `E627A926…` `52B286F7…` `11A4D3A3…` `9C04A317…` `9739D903…` | `B94FC0A7…` `89CE2365…` `5D897047…` `6BF81DA3…` `76663DC7…` `0913131C…` `331C7156…` `0012D1CD…` |
+
+Unchanged controls: OVMP orbit live FN `51C9203A…`, OVMP boom-approx FN `CD1F457E…`, all
+frame-0 digests, all suppressed digests, retire5D diff counts 190/23/216/196, csac whole counts
+5850/2153, per-pixel cross colour `(0xFF, 0xD0, 0x50)`.
+
+Count pins: pre180 tiles `66:64` → `66:65`, changed `52:54` → `54:57` (all seven configurations;
+minSz3 5838 orbit / 4148 chase, both ≥ 0x100); delta covered 12 orbit / 8 chase, already 0,
+lastTileCount 66/65; opaque tiles 64 → 65, distinct keys 61 → 64, tie groups three pairs → one
+pair at key `0x10E2`.
+
+Verification (retail env, `-m:1`, unpiped, `rc` captured): build
+`dotnet build tests/FutureCop.Assets.Tests/FutureCop.Assets.Tests.csproj -m:1 --no-incremental -v q`
+0 errors; `PeriodicParticleEmitterTests` 73 passed / 0 failed rc=0; `EffectPoolGuardTests` 37/0
+rc=0; `LevelSceneRasterGoldenTests` 53/0 rc=0; `LaserMuzzleBeamTests` 9/0 rc=0;
+`MapLightGridTests` 6/0 rc=0.
+
+Mutation proof: with `SpawnPeriodicEmitter`'s anchor write disabled
+(`if (false && placementAnchor is { } anchor)`), the regression theory fails 2/2 (rc=1) and
+`LevelSceneRasterGoldenTests` fails 39 with every actual digest equal to the pre-255b pin —
+dropping the basis write reproduces the previous raster byte for byte. Restored byte-identically;
+sha256 before == after: `PeriodicParticleEmitter.cs`
+`179d761d573cc0c49cfd291d7fb531b30bb63c6edbbb0544c6ff99b310d1e509`, `SpawnTableFactory.cs`
+`e8baf233d94e3d7a6f34c7e39d9a8dd91e0ff475f91b7daf12547471f1383358`, `LevelWeapons.cs`
+`88b93ffb87265e856ebadc6f8ff1a8196e17bc5253d1821eeaf161113e3460f0`.
