@@ -285,15 +285,23 @@ public sealed class BeamRibbonTracerTests
 
             Assert.True(beam.HitEntityThisFrame);
             Assert.Same(hit, beam.LastHitEntity);
-            var ribbon = Assert.IsType<RibbonBeam>(weapons.BeamPrimitives[0]);
-            Assert.Equal(0xF, ribbon.Params.Segments);
+            // gCreateRibbonBeam.c:190-191 prepends each node to D_8009F38C head and
+            // gDrawBeamNodeList.c:47-57 draws head-first: the main ribbon is pushed first
+            // (gBeamPartUpdate.c:394-401) and each chain arc after it (gSpawnChainBeamArcs.c:187-212),
+            // so with one arc the draw order is [ChainArcBeam, RibbonBeam].
             var arcs = weapons.BeamPrimitives.OfType<ChainArcBeam>().ToList();
             if (!expectArcs)
             {
+                var firstHalfRibbon = Assert.IsType<RibbonBeam>(Assert.Single(weapons.BeamPrimitives));
+                Assert.Equal(0xF, firstHalfRibbon.Params.Segments);
                 Assert.Empty(arcs);
                 continue;
             }
-            var arc = Assert.Single(arcs);
+            Assert.Equal(2, weapons.BeamPrimitives.Count);
+            var arc = Assert.IsType<ChainArcBeam>(weapons.BeamPrimitives[0]);
+            var ribbon = Assert.IsType<RibbonBeam>(weapons.BeamPrimitives[1]);
+            Assert.Equal(0xF, ribbon.Params.Segments);
+            Assert.Same(arc, Assert.Single(arcs));
             Assert.Equal(0xF >> 1, arc.Params.Segments);       // (s16)params->unk36 >> 1
             Assert.Equal(0x60, arc.Params.R);
             Assert.Equal(0x198, arc.Params.Divisor);
@@ -410,17 +418,105 @@ public sealed class BeamRibbonTracerTests
         Assert.Equal(0x100, arc.Start.X);
 
         // No frame of the beam's life draws another shared value, and every frame still emits the
-        // arc set and the ring set the shot stored.
+        // stored arc ahead of the stored ribbon (gCreateRibbonBeam.c:190-191,
+        // gDrawBeamNodeList.c:47-57).
         int atShot = draws;
         for (int frame = 0; frame < Beam.LifeFrames; frame++)
         {
             weapons.AdvanceBeams();
             Assert.Equal(atShot, draws);
             Assert.False(beam.ClippedToGround);
-            Assert.Equal(arcs, weapons.BeamPrimitives.OfType<ChainArcBeam>().ToList());
-            Assert.Equal(beam.Rings, Assert.IsType<RibbonBeam>(weapons.BeamPrimitives[0]).Rings);
+            Assert.Equal(2, weapons.BeamPrimitives.Count);
+            Assert.Same(arc, Assert.IsType<ChainArcBeam>(weapons.BeamPrimitives[0]));
+            Assert.Equal(beam.Rings, Assert.IsType<RibbonBeam>(weapons.BeamPrimitives[1]).Rings);
         }
         Assert.Empty(weapons.Beams);
+    }
+
+    /// <summary>
+    /// Retail 0x0B beam-list order, stored-node persistence, and endpoint immutability on target
+    /// motion:
+    /// <list type="bullet">
+    /// <item>gBeamPartUpdate.c:394-404 creates the main ribbon first and then gSpawnChainBeamArcs
+    /// (gSpawnChainBeamArcs.c:187-212) creates up to two arcs in candidate-walk order; each
+    /// gCreateRibbonBeam.c:190-191 prepends to D_8009F38C head and gDrawBeamNodeList.c:47-57 walks
+    /// head-to-tail, so a two-arc shot draws [arc1, arc0, mainRibbon] and a newer concurrent shot
+    /// prepends ahead of an older live shot.</item>
+    /// <item>Both the main ribbon and every chain arc pass flagsArg = 1 (flags = 0x2001: bits 0x02
+    /// and 0x08 clear, gCreateRibbonBeam.c:125-133), so gStepBeamNode.c:84-115,120-136 never
+    /// refreshes stored strip endpoints on ordinary target motion and gDrawBeamNode.c:158-231
+    /// projects the creation-time world vertices directly.</item>
+    /// </list>
+    /// </summary>
+    [ConftFact]
+    public void ChainArcsPrependHeadFirstAheadOfRibbonAndKeepCreationEndpointsOnTargetMotion()
+    {
+        var (scene, weapons, parts) = Level();
+        weapons.Equip(new byte[] { 0x03, 0x03, 0x03 });
+        weapons.Random = () => 0u;
+        var world = new EntityWorld();
+        var hit = new BlastProbe(3, 0x100, 0, y: 0x100);
+        var candA = new BlastProbe(4, 0x100, 0x1000, y: 0x100);
+        var candB = new BlastProbe(5, 0x100, 0x2000, y: 0x100);
+        var candC = new BlastProbe(6, 0x100, 0x3000, y: 0x100);
+        world.Spawn(hit);
+        world.Spawn(candA);
+        world.Spawn(candB);
+        world.Spawn(candC);
+        world.CullActive(0x800, 0);
+        weapons.BeamHitWorld = world;
+        weapons.BeamGroundMap = null;
+        weapons.LockedEntity = () => hit;
+        weapons.LockedTarget = () => hit.Coord;
+
+        weapons.Slots.Reserve[0] = 7;
+        weapons.Slots.Ammo[0] = 3;
+        weapons.Slots.Timers[0] = 0;
+        Assert.Equal(1, weapons.TryFireSlot(scene.Walker!, parts, 0));
+        var beam0 = Assert.Single(weapons.Beams);
+        var createdArcs = Assert.IsAssignableFrom<IReadOnlyList<ChainArcBeam>>(beam0.ChainArcs);
+        Assert.Equal(2, createdArcs.Count);
+        Assert.Equal((0x100, 0x100, 0x1000), createdArcs[0].End);
+        Assert.Equal((0x100, 0x100, 0x2000), createdArcs[1].End);
+
+        // Frame 0: head-first D_8009F38C draw order is [arc1, arc0, mainRibbon].
+        weapons.AdvanceBeams();
+        Assert.Equal(3, weapons.BeamPrimitives.Count);
+        Assert.Same(createdArcs[1], weapons.BeamPrimitives[0]);
+        Assert.Same(createdArcs[0], weapons.BeamPrimitives[1]);
+        var ribbon0 = Assert.IsType<RibbonBeam>(weapons.BeamPrimitives[2]);
+        Assert.Equal(beam0.Rings, ribbon0.Rings);
+
+        // Move the locked target and both arc candidates mid-beam (same RuntimeId -> ordinary
+        // motion, gStepBeamNode.c:84-115 untouched): the stored nodes persist unchanged with their
+        // creation-time endpoints.
+        hit.Coord = new CollisionCoord(0x1500, 0x200, 0x500, 0x800, 0x200, 0x200);
+        candA.Coord = new CollisionCoord(0x1500, 0x200, 0x2500, 0x800, 0x200, 0x200);
+        candB.Coord = new CollisionCoord(0x1500, 0x200, 0x3500, 0x800, 0x200, 0x200);
+        weapons.AdvanceBeams();
+        Assert.Equal(3, weapons.BeamPrimitives.Count);
+        Assert.Same(createdArcs[1], weapons.BeamPrimitives[0]);
+        Assert.Same(createdArcs[0], weapons.BeamPrimitives[1]);
+        Assert.Same(ribbon0, weapons.BeamPrimitives[2]);
+        Assert.Equal((0x100, 0x100, 0), createdArcs[0].Start);
+        Assert.Equal((0x100, 0x100, 0x1000), createdArcs[0].End);
+        Assert.Equal((0x100, 0x100, 0), createdArcs[1].Start);
+        Assert.Equal((0x100, 0x100, 0x2000), createdArcs[1].End);
+
+        // Firing a second 0x0B shot while beam0 is still alive prepends the newer shot's nodes
+        // ahead of beam0's nodes on D_8009F38C (gCreateRibbonBeam.c:190-191).
+        weapons.Slots.Reserve[0] = 0;       // first half: main ribbon only, no arcs
+        weapons.Slots.Timers[0] = 0;
+        Assert.Equal(1, weapons.TryFireSlot(scene.Walker!, parts, 0));
+        Assert.Equal(2, weapons.Beams.Count);
+        var beam1 = weapons.Beams[1];
+        weapons.AdvanceBeams();
+        Assert.Equal(4, weapons.BeamPrimitives.Count);
+        var ribbon1 = Assert.IsType<RibbonBeam>(weapons.BeamPrimitives[0]);
+        Assert.Equal(beam1.Rings, ribbon1.Rings);
+        Assert.Same(createdArcs[1], weapons.BeamPrimitives[1]);
+        Assert.Same(createdArcs[0], weapons.BeamPrimitives[2]);
+        Assert.Same(ribbon0, weapons.BeamPrimitives[3]);
     }
 
     /// <summary>

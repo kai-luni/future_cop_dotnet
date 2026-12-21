@@ -272,6 +272,18 @@ public sealed class LevelWeapons
     public List<BeamPrimitive> BeamPrimitives { get; } = new();
 
     /// <summary>
+    /// The gCreateRibbonBeam nodes (func_8007377C) each 0x0B beam's own gBeamPartUpdate call pushed
+    /// onto gBeamNodeList (D_8009F38C, gCreateRibbonBeam.c:190-191): the main ribbon
+    /// (gBeamPartUpdate.c:394-401) is created first and each accepted chain arc
+    /// (gSpawnChainBeamArcs.c:187-212) is prepended ahead of it in creation order, so the stored
+    /// list is in head-first gDrawBeamNodeList.c:47-57 draw order ([arc_{n-1}, ..., arc_0, ribbon]).
+    /// Both ribbons and arcs pass flagsArg = 1 (flags = 0x2001: bits 0x02 and 0x08 clear), so
+    /// gStepBeamNode.c:84-115,120-136 never refreshes endpoints on ordinary target motion and
+    /// gDrawBeamNode.c:158-231 projects the stored world vertices directly.
+    /// </summary>
+    private readonly Dictionary<Beam, List<BeamPrimitive>> _beamRibbonNodes = new();
+
+    /// <summary>
     /// The gSpawnTracerBeam node (func_8006F0E8) each 0x0C beam's own gBeamPartUpdate call created
     /// (gBeamPartUpdate.c:409-416). The node goes to the tracer pool D_800A3538 and lives in its own
     /// effect list, so it is created once at the shot with one func_80019668 flags draw and later
@@ -1878,13 +1890,21 @@ public sealed class LevelWeapons
             var ribbon = s1 ?? RibbonParams.Default;
             beam.Rings = BeamGeometry.TessellateStrip(ribbon.Segments, ribbon.Arg9, ribbon.Arg10,
                 (beam.X, beam.Y, beam.Z), beam.End, Random);
+            // gCreateRibbonBeam.c:190-191 pushes each node onto the HEAD of gBeamNodeList
+            // (D_8009F38C) and gDrawBeamNodeList.c:47-57 walks head-to-tail. The main ribbon
+            // (gBeamPartUpdate.c:394-401) is pushed first, then gSpawnChainBeamArcs.c:187-212
+            // pushes each accepted arc ahead of it in walk order, giving [arc_{n-1}, ..., arc_0,
+            // mainRibbon]. Because flagsArg = 1 sets flags = 0x2001 (bits 0x02 and 0x08 clear,
+            // gCreateRibbonBeam.c:125-133), gStepBeamNode.c:84-115,120-136 never refreshes stored
+            // endpoints on ordinary target motion and gDrawBeamNode.c:158-231 draws them in place.
+            var nodes = new List<BeamPrimitive> { BeamGeometry.Ribbon(beam, s1) };
             // gBeamPartUpdate.c:403-404: gSpawnChainBeamArcs (func_8006A524) runs in the same call
             // that just built the strip, for the second half only, and with 0 as its source when the
             // trace of :346-350 hit the map - a map hit or no lock therefore draws nothing, since
             // func_8006A524 returns before its index draw. Its index draw and the strip
             // tessellation of every arc are part of this frame of the shared stream, and each arc is
-            // a pair of nodes of the firing cycle: the port stores the set the way it stores the
-            // rings and re-emits it for the rest of the beam's life.
+            // a pair of nodes of the firing cycle: the port stores the created nodes once at the shot
+            // and re-emits them unchanged for the rest of the beam's life.
             if (half.Half == 1 && !beam.ClippedToGround && beam.LockedTarget is { Coord: { } from })
             {
                 var candidates = FindArcTargets(beam, beam.LockedTarget, from);
@@ -1894,9 +1914,13 @@ public sealed class LevelWeapons
                     var c = candidate.Coord!.Value;
                     points.Add((c.X, c.Y, c.Z));
                 }
-                beam.ChainArcs = BeamGeometry.Arcs(s1, (from.X, from.Y, from.Z), points, Random,
+                var arcs = BeamGeometry.Arcs(s1, (from.X, from.Y, from.Z), points, Random,
                     index => DeliverArcHit(candidates[index], half));
+                beam.ChainArcs = arcs;
+                for (int i = 0; i < arcs.Count; i++)
+                    nodes.Insert(0, arcs[i]);
             }
+            _beamRibbonNodes[beam] = nodes;
         }
         else if (half.Action == 0x0C)
         {
@@ -2192,7 +2216,11 @@ public sealed class LevelWeapons
             AdvanceRibbonEmitters(RetailClock.TicksPerFrame, BeamGroundMap);
             SyncPeriodicEmitters(RetailClock.TicksPerFrame, advanceStandalone: true, BeamGroundMap);
         }
-        foreach (var expired in Beams.Where(b => b.Expired)) _beamTracers.Remove(expired);
+        foreach (var expired in Beams.Where(b => b.Expired))
+        {
+            _beamRibbonNodes.Remove(expired);
+            _beamTracers.Remove(expired);
+        }
         Beams.RemoveAll(b => b.Expired);
     }
 
@@ -2213,17 +2241,23 @@ public sealed class LevelWeapons
 
         if (action == 0x0B)
         {
-            // The rings are the ones the shot's own gBeamPartUpdate call tessellated from the shared
-            // stream (gBuildRibbonBeamStrip.c:354-356, three values per interior point); retail draws
-            // the stored strip per frame through gDrawRibbonList, so this rebuild adds no draw.
-            BeamPrimitives.Add(BeamGeometry.Ribbon(beam, s1));
-            // gSpawnChainBeamArcs at :404, only inside the second half's `if (flag)` (:403): arcs
-            // from the hit entity (c) to nearby others, but only when the swept test missed the
-            // map - (s5 & 0xFF) ? 0 : c. The `flag` gate and the source c are those of the shot's
-            // own gBeamPartUpdate call, so the set is the one the fire stored (Beam.ChainArcs) and
-            // func_8006A524's draws are never repeated here.
-            if (beam.ChainArcs is { Count: > 0 } arcs)
-                BeamPrimitives.AddRange(arcs);
+            // The nodes were created once by the shot's gBeamPartUpdate call and pushed onto
+            // gBeamNodeList (D_8009F38C) head-first (gCreateRibbonBeam.c:190-191,
+            // gSpawnChainBeamArcs.c:187-212), then walked head-to-tail by gDrawBeamNodeList.c:47-57
+            // ahead of gDrawTracerList (gRunViewScenePasses.c:86-87). InsertRange(0, ...) preserves
+            // head-first LIFO order both within one shot ([arc_{n-1}, ..., arc_0, mainRibbon]) and
+            // across concurrent live 0x0B shots, re-emitting the stored nodes unchanged.
+            if (_beamRibbonNodes.TryGetValue(beam, out var nodes))
+            {
+                BeamPrimitives.InsertRange(0, nodes);
+            }
+            else
+            {
+                BeamPrimitives.Insert(0, BeamGeometry.Ribbon(beam, s1));
+                if (beam.ChainArcs is { Count: > 0 } arcs)
+                    for (int i = 0; i < arcs.Count; i++)
+                        BeamPrimitives.Insert(0, arcs[i]);
+            }
         }
         else if (action == 0x0C)
         {
