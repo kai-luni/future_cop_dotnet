@@ -49,26 +49,28 @@ public sealed class PositionalChannelTableTests
         Assert.True(mixer.IsPositionalChannelActive(0, 0, 0, 0));
         Assert.Equal((0x40000002, (byte)0x28), mixer.PositionalChannel(1));
         Assert.False(mixer.IsPositionalChannelActive(1, 0, 0, 0));
-        Assert.Equal(1, mixer.ActiveVoiceCount);
+        // The audible channel's voice plus the two reserved D_800A1810 handles
+        // (gInitSoundPools.c:97-101).
+        Assert.Equal(3, mixer.ActiveVoiceCount);
 
         // gStopSoundChannelByIndex (func_800457B8) aborts on a negative index before
         // touching the table (gStopSoundChannelByIndex.c:52-54); no channel or voice moves.
         mixer.StopPositionalChannel(-1);
         Assert.Equal((0x40000001, (byte)0x28), mixer.PositionalChannel(0));
         Assert.Equal((0x40000002, (byte)0x28), mixer.PositionalChannel(1));
-        Assert.Equal(1, mixer.ActiveVoiceCount);
+        Assert.Equal(3, mixer.ActiveVoiceCount);
 
         // An index at the 0x1E table size selects no channel either.
         mixer.StopPositionalChannel(SoundMixer.MaxPositionalChannels);
         Assert.Equal((0x40000001, (byte)0x28), mixer.PositionalChannel(0));
         Assert.Equal((0x40000002, (byte)0x28), mixer.PositionalChannel(1));
-        Assert.Equal(1, mixer.ActiveVoiceCount);
+        Assert.Equal(3, mixer.ActiveVoiceCount);
 
         // Stopping the audible channel clears its id, releases its voice and unlinks only
         // its own slot (gStopSoundChannelByIndex.c:56-62).
         mixer.StopPositionalChannel(0);
         Assert.Null(mixer.PositionalChannel(0));
-        Assert.Equal(0, mixer.ActiveVoiceCount);
+        Assert.Equal(2, mixer.ActiveVoiceCount);
         // The second owner's allocation is untouched by the stop.
         Assert.Equal((0x40000002, (byte)0x28), mixer.PositionalChannel(1));
         Assert.False(mixer.IsPositionalChannelActive(1, 0, 0, 0));
@@ -79,7 +81,7 @@ public sealed class PositionalChannelTableTests
         mixer.StopPositionalChannel(-1);
         Assert.Null(mixer.PositionalChannel(0));
         Assert.Equal((0x40000002, (byte)0x28), mixer.PositionalChannel(1));
-        Assert.Equal(0, mixer.ActiveVoiceCount);
+        Assert.Equal(2, mixer.ActiveVoiceCount);
     }
 
     [ConftFact]
@@ -98,7 +100,7 @@ public sealed class PositionalChannelTableTests
         Assert.True(mixer.IsPositionalChannelActive(0, 0, 0, 0));
         Assert.False(mixer.IsPositionalChannelActive(1, 0, 0, 0));
         int voices = mixer.ActiveVoiceCount;
-        Assert.Equal(1, voices);
+        Assert.Equal(3, voices); // the audible channel's voice + the 2 reserved handles (gInitSoundPools.c:97-101)
 
         // Stopping the silent channel frees it through the unk28 == 0 path: no voice is
         // released, but the slot is cleared and unlinked (gStopSoundChannelByIndex.c:59-61).

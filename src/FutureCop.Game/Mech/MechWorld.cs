@@ -131,9 +131,25 @@ public sealed class MechWorld
     /// this world is shared by both players of a split session, so the hook carries it instead of
     /// letting the sink assume the first one; the owner's +0xC1 byte decides the origin pan
     /// (func_800458E8, gComputeSpatialSoundAttenuation.c:69-87). The owner cues of func_80047088
-    /// (gApplyAnimationSoundEvent.c:73,78,90) raise it the same way, with the emitting body as owner.
+    /// (gApplyAnimationSoundEvent.c:73,78,90) raise <see cref="AnimationSound"/> with the same owner,
+    /// falling back to this hook when no trim-carrying binding exists.
     /// </summary>
     public Action<MechBody, int>? Sound { get; set; }
+
+    /// <summary>
+    /// The one-shot cues of func_80047088 with the caller-side priority trim of
+    /// gApplyAnimationSoundEvent.c:74-76 and :91-93: the hook carries the emitting body as owner and
+    /// whether the returned voice's +0x08 word takes the voice[2] -= 0x64 trim (:73 and :90 trim;
+    /// :78 does not). Unbound, the cues fall back to <see cref="Sound"/> without the trim (the
+    /// standalone harness record).
+    /// </summary>
+    public Action<MechBody, int, bool>? AnimationSound { get; set; }
+
+    private void PlayAnimationSound(MechBody owner, int id, bool trim)
+    {
+        if (AnimationSound is { } play) play(owner, id, trim);
+        else Sound?.Invoke(owner, id);
+    }
 
     /// <summary>
     /// D_800A1810[stream].track, the looping sound bound to each stream. Retail shares the table
@@ -149,7 +165,10 @@ public sealed class MechWorld
     /// </summary>
     public bool[] StreamPlaying { get; } = new bool[2];
 
-    /// <summary>func_80046E88 start (track) and func_800243F8 stop (0xFF) of a stream's looping sound.</summary>
+    /// <summary>func_80046E88 start (track) and func_800243F8 stop (0xFF) of a stream's looping sound.
+    /// Both retail starters pass the emitting entity to func_80046E88, whose (0, 0) origin mix pans the
+    /// loop by the owner's +0xC1 byte (gComputeSpatialSoundAttenuation.c:69-87); the stream slot is the
+    /// entity's own port, so the level's binding resolves the owner from the slot.</summary>
     public Action<int, int>? LoopingSound { get; set; }
 
     /// <summary>
@@ -174,14 +193,17 @@ public sealed class MechWorld
     /// block, which is the body's <see cref="MechBody.Port"/> here, the same selector
     /// <see cref="SetLoopingSound"/> uses. D_800A1810[stream] is modelled by
     /// <see cref="LoopingTracks"/> (track) and <see cref="StreamPlaying"/> (playing); the handle word
-    /// is not modelled - the func_800243F8 release (:79) goes through the <see cref="LoopingSound"/>
-    /// boundary as a 0xFF stop, which releases the stream's voice. The one-shot cues are the
+    /// is the mixer's retained class-2 voice that gInitSoundPools reserves per stream
+    /// (gInitSoundPools.c:97-101) - the func_800243F8 release (:79) goes through the
+    /// <see cref="LoopingSound"/> boundary as a 0xFF notification, which keys the handle's channel off
+    /// without freeing the voice (gQueueVoiceChannelRelease.c:29-30). The one-shot cues are the
     /// gPlayNonpositionalSoundEffect(id, object) calls of :73 (track | 0x38), :78 (stream->track +
-    /// 0x32) and :90 (0x3D); they raise <see cref="Sound"/> with the emitting body as the owner, so
-    /// the level's binding pans them by that player's +0xC1 byte in a split frame
-    /// (gComputeSpatialSoundAttenuation.c:69-87). The voice[2] -= 0x64 trim of :74-76 and :91-93 is
-    /// not modelled. The raw event record stays on <see cref="SoundEvent"/> for the C-harness parity
-    /// vectors.
+    /// 0x32) and :90 (0x3D); they raise <see cref="AnimationSound"/> with the emitting body as owner
+    /// and the voice[2] -= 0x64 priority trim of :74-76 and :91-93 requested on :73 and :90, so the
+    /// level's binding pans them by that player's +0xC1 byte in a split frame
+    /// (gComputeSpatialSoundAttenuation.c:69-87). The :87 loop start reaches the same boundary and
+    /// pans by the owner the same way (func_80046E88 receives the object). The raw event record stays
+    /// on <see cref="SoundEvent"/> for the C-harness parity vectors.
     /// </summary>
     public void ApplyAnimationSoundEvent(MechBody self, int ev)
     {
@@ -193,11 +215,11 @@ public sealed class MechWorld
         {
             if (track == LoopingTracks[stream])
             {
-                Sound?.Invoke(self, track | 0x38);                     // :73
+                PlayAnimationSound(self, track | 0x38, trim: true);               // :73-76
             }
             else
             {
-                Sound?.Invoke(self, LoopingTracks[stream] + 0x32);     // :78
+                PlayAnimationSound(self, LoopingTracks[stream] + 0x32, trim: false); // :78
                 LoopingSound?.Invoke(stream, 0xFF);                    // :79 func_800243F8(handle)
                 StreamPlaying[stream] = false;                         // :80
             }
@@ -212,7 +234,7 @@ public sealed class MechWorld
             }
             else
             {
-                Sound?.Invoke(self, 0x3D);                             // :90
+                PlayAnimationSound(self, 0x3D, trim: true);             // :90-93
             }
         }
     }

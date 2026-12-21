@@ -122,7 +122,8 @@ public sealed class OriginPanTests
         // unk14 = 2 voices, both at 0x40 + (7 << 4) + 0x64 = 276; a third request in the same frame
         // (priority 176) does not outrank the bank head, so retail starts no voice for it.
         Assert.False(mixer.PlayEffectForOwner(PlayerUnit.DeathSound, (sbyte)2));
-        Assert.Equal(2, mixer.ActiveVoiceCount);
+        // The two held one-shots plus the two reserved D_800A1810 handles (gInitSoundPools.c:97-101).
+        Assert.Equal(4, mixer.ActiveVoiceCount);
         // Each later cue plays on a later frame: one func_800462D0 update (clamped to 0x12C ticks,
         // gUpdateSoundVoiceAssignments.c:153-173, :216-225) decays the held voices below the request.
         void NextFrame() => mixer.StepTicks(SoundMixer.MaxVoiceUpdateDeltaTicks);

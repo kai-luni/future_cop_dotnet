@@ -3251,8 +3251,26 @@ public sealed partial class LevelScene
             // (gUpdatePlayerFormAndMotion.c:182), so the split mix pans it by that player's +0xC1
             // byte (gComputeSpatialSoundAttenuation.c:69-87).
             Sound = (emitter, id) => PlayPlayerOneShot(id, PlayerEntityOf(emitter)),
-            // func_80046E88 is called at (0, 0): the solo player uses full SE volume, centered.
-            LoopingSound = (stream, track) => SfxMixer?.SetEntityLoop(stream, (byte)track),
+            // func_80047088's one-shot cues (:73, :78, :90) with the caller-side voice[2] -= 0x64
+            // priority trim of gApplyAnimationSoundEvent.c:74-76 and :91-93 on the returned voice.
+            AnimationSound = (emitter, id, trim) =>
+            {
+                var owner = PlayerEntityOf(emitter);
+                byte effectId = unchecked((byte)id);
+                OnPlayerOneShot?.Invoke(effectId, owner);
+                SfxMixer?.PlayAnimationEffectForOwner(effectId,
+                    owner is null ? null : unchecked((sbyte)owner.SlotC1), trim);
+            },
+            // func_800471C4 and the func_80047088 :87 start both pass the emitting entity to
+            // func_80046E88, whose (0, 0) origin mix pans the loop by the owner's +0xC1 byte
+            // (gComputeSpatialSoundAttenuation.c:69-87). The stream slot is the entity's own
+            // object->info->stream byte, i.e. its D_8009FA58 port, so the slot resolves the owner.
+            LoopingSound = (stream, track) =>
+            {
+                var owner = PlayerEntityOf(stream);
+                SfxMixer?.SetEntityLoop(stream, (byte)track,
+                    ownerMode: owner is null ? null : unchecked((sbyte)owner.SlotC1));
+            },
             // func_8005220C: the rival branch of a two-player session (D_8009FA58[1 - slot], both
             // entities at their own coord record) and the damage word entry gApplyPlayerHitDamage.
             // The bodies and units exist only after EnableSecondPlayer, so the hooks resolve late.

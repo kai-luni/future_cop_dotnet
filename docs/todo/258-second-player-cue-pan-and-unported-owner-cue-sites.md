@@ -398,81 +398,167 @@ Re-verified at base `57aec567601781c6632155bc98def38c4e918e5c` (superseding the 
 - Suites with the retail exports and `-m:1`: Assets `Failed: 0, Passed: 5251, Skipped: 0`, exit 0
   (baseline 5244 + these 7); Gpu `Failed: 0, Passed: 144, Skipped: 0`, exit 0.
 
+### Status (2026-12-21, base 10b0fef, task/1224-258b)
+
+Todo 258b (second worker attempt): the retail voice-pool reservation rule resolved from the C, the
+owner-pan, priority-trim and D_800A1810 handle-release arms of func_80047088 landed, the shared
+hover-loop part closed, and the affected fixtures reconciled to the verified rule.
+
+Re-verified end to end on this tree by the delivering worker (2026-12-21): every C citation above
+re-read at /home/kai-luni/git/future-cop-lapd-ps1 (gInitSoundPools.c:72-102, gAllocReservedStreamVoice.c:25-27,
+gAllocPrioritySoundVoice.c:59-107, gLinkActiveSoundVoice.c:51-90, gSoundHaltAllVoices.c:62-105,
+gAcquireTrackedSoundVoice.c:56-84, gApplyAnimationSoundEvent.c:61-97, gQueueVoiceChannelRelease.c:29-30,
+gSetEntityLoopingSound.c:48-66, gPlaySoundIdOnVoice.c:52-88, gComputeSpatialSoundAttenuation.c:58-95,
+gTickHoverPhysics.c:234, gUpdatePlayerFormAndMotion.c:219), the forced build exit 0, all filtered
+counts below re-run green, and all five mutation witnesses (M0, M1, M2, M3, M3b) re-executed with the
+same Failed/Passed/Skipped and rc and byte-identical sha256 restores (SoundMixer.cs df1c9cb5…,
+MechWorld.cs dddf94e0…, LevelScene.cs 20288e94… before == after each).
+
+- **Reservation rule verified against the C and asm/us/main.s.** gInitSoundPools links 24 voices
+  (0x18) into the free list (gInitSoundPools.c:74-95, asm 800453DC-80045454) and then reserves two of
+  them as the D_800A1810[0..1] handles through gAllocReservedStreamVoice =
+  gAllocPrioritySoundVoice(0x7F, 0xA, 2, 0xFF) (gInitSoundPools.c:97-101, asm 8004545C-80045474;
+  gAllocReservedStreamVoice.c:25-27, asm 80046AE0-80046AF0) - attempt 1's citation was correct. Each
+  reserved voice keeps bank 0xFF and class 2, so gLinkActiveSoundVoice puts it on the class-2 list
+  D_8009F754 only (gLinkActiveSoundVoice.c:68-75): the any-bank steal path reads only D_8009F744
+  (func_80046B04 asm 80046B84-80046B9C), the bank-head path only bank lists the handle never joins,
+  and gSoundHaltAllVoices walks only D_8009F744/D_8009F74C (gSoundHaltAllVoices.c:89-99). The handles
+  are therefore permanent: 22 of the 24 voices serve every other request. When a tracked voice is
+  needed, gAcquireTrackedSoundVoice (func_80024064, asm 80024088-800240D0) makes a class-0 any-bank
+  request at priority 0x7F + (0xA << 4) = 0x11F; with the free list empty the allocator steals only
+  the D_8009F744 head when strictly lower, the reserved pair is never a candidate, and the request
+  fails (returns 0) when nothing is stealable. Loop starts never allocate at all: func_800471C4 and
+  the func_80047088 :87 start both reach func_80046E88 with the stream's own handle
+  (gPlaySoundIdOnVoice.c:66-73 handle path; asm 80047160-8004716C, 8004724C-80047258), and the
+  starter never rewrites the voice's bank word or relinks it into the sample's bank list
+  (func_8004772C/func_80024358 asm), so a playing entity loop keeps bank 0xFF and sits outside every
+  bank cap.
+- **Arms landed.** (1) Owner pan: `SoundMixer.SetEntityLoop` (src/FutureCop.Audio/SoundMixer.cs:1122)
+  takes the owner's +0xC1 mode byte and pans the loop start through the (0, 0) origin mix
+  (gComputeSpatialSoundAttenuation.c:69-87); the LevelScene `LoopingSound` binding
+  (src/FutureCop.View/LevelScene.cs:3268) resolves the owner from the stream slot (the entity's own
+  object->info->stream port), which covers both the func_80047088 :87 start and the func_800471C4
+  starts - the shared hover-loop part (gTickHoverPhysics.c:234) and the form-motion stop
+  (gUpdatePlayerFormAndMotion.c:219). (2) Priority trim: `MechWorld.AnimationSound`
+  (src/FutureCop.Game/Mech/MechWorld.cs:146) carries the trim request of :73/:90 (not :78) through
+  `PlayAnimationSound` (:148) to `SoundMixer.PlayAnimationEffectForOwner` (SoundMixer.cs:482), which
+  subtracts 0x64 from the returned voice's +0x08 priority word in place, without relinking
+  (gApplyAnimationSoundEvent.c:74-76, :91-93; asm 80047104-80047114, 80047198-800471A4 - voice[2] is
+  the +0x08 priority word, not the volume). (3) Handle release: `InitSoundPools`
+  (SoundMixer.cs:341) reserves the two class-2 handles; `SetEntityLoop` keys samples on/off the
+  retained handle (0xFF queues the key-off, func_800243F8 = gQueueVoiceChannelRelease.c:29-30) and
+  never allocates or releases; `StopAll` (SoundMixer.cs:1324) keeps the class-2 pair keyed-off
+  (gSoundHaltAllVoices.c:89-99 walks only D_8009F744/D_8009F74C); `MixAdditive` skips keyed-off
+  handles (SoundMixer.cs:1680).
+- **Fixtures reconciled to the verified rule (old -> new, all with citations in the test sources).**
+  `SoundVoicePoolTests` 23 pins and `PositionalWorldSoundTests` 4 pins moved by the +2 reserved
+  shift (fresh mixer: 2 active class-2 handles, generation words 1-2 consumed, 22 allocatable;
+  entity loops no longer create class-0 bank voices, so the two class-0 bank-head vectors now
+  allocate through `AllocPriorityVoice` directly). Eight further files moved legitimately and were
+  re-pinned with attribution: `HoverEngineAudioTests` (loop counts 1->2, 0->2: the loop keys on a
+  retained handle), `ArmyFireSoundTests` (0->2), `HubAudioOptionRowsTests` (1->3, 0->2, preview voice
+  index [0]->[^1], pool fill 24->22), `OriginPanTests` (2->4), `PositionalChannelTableTests`
+  (1->3, 0->2), `SoundBankSampleOrderTests` (0->2), `SoundInitStateTests` (0->2 plus a
+  generation-based gone-check), `WeaponSoundTests` (1->3, 0->2). No assertion was weakened: every
+  field/priority/generation assertion kept its meaning, and the pool-capacity tests still pin
+  MaxVoices = 0x18 (22 requested + 2 reserved). **No golden or split digest moved**:
+  `LevelSceneRasterGoldenTests` 49/0/0 and `SplitScreenViewTests` 20/0/0 green, `tests/golden`
+  untouched, frame-0 digests unmoved.
+- **New arm tests** (all through the production host path): `AnimationStreamCueOwnerTests`
+  `WalkRetriggerTrimsTheReturnedVoicePriority`, `TrackSixTrimsTheReturnedVoicePriority`,
+  `WalkStopRetainsReservedStreamVoiceForTheNextWalk`, `SecondPlayerWalkLoopUsesHardRightOriginMix`;
+  `OwnerCueSplitPanTests` `SecondPlayerHoverLoopPansHardRightOfTheSplitMix`.
+- **Mutation proofs** (each: forced `dotnet build ... -m:1 --no-incremental -v q` exit 0, filter run
+  unpiped with rc captured, restore byte-identical, sha256 before == after, forced rebuild, green):
+  - M0 reservation dropped (InitSoundPools loop bound 2->0), filter
+    `SoundVoicePoolTests|AnimationStreamCueOwnerTests`: rc 1, **Failed 14 / Passed 23 / Skipped 0** -
+    the reconciled fixtures genuinely pin the rule. sha256 `SoundMixer.cs`
+    `df1c9cb5becc65064fd87ec5ff453dc9025bc682676bdb82c435581d59774562` before and after; green 37/0/0
+    rc 0.
+  - M1 owner dropped at the `LoopingSound` binding (LevelScene.cs:3268), filter
+    `AnimationStreamCueOwnerTests|OwnerCueSplitPanTests`: rc 1, **Failed 2 / Passed 20 / Skipped 0**
+    (`SecondPlayerWalkLoopUsesHardRightOriginMix`, `SecondPlayerHoverLoopPansHardRightOfTheSplitMix`
+    - the owner-pan arm and the shared hover part share this binding). sha256 `LevelScene.cs`
+    `20288e94cdae314f6e2aad84c9457476784f354728a3e29f7b897b0639ecd238` before and after; green 22/0/0
+    rc 0.
+  - M2 trim dropped (:73/:90 pass trim: false, MechWorld.cs), filter `AnimationStreamCueOwnerTests`:
+    rc 1, **Failed 2 / Passed 7 / Skipped 0** (`WalkRetriggerTrimsTheReturnedVoicePriority`,
+    `TrackSixTrimsTheReturnedVoicePriority`). sha256 `MechWorld.cs`
+    `dddf94e0807705f9a8c7e8ae5538a9d771662a4470e701b8848d554a62d6e05e` before and after; green 9/0/0
+    rc 0.
+  - M3 stop releases the handle (SetEntityLoop 0xFF -> ReleaseVoiceLocked, SoundMixer.cs), filter
+    `AnimationStreamCueOwnerTests|HoverEngineAudioTests`: rc 1, **Failed 2 / Passed 8 / Skipped 0**
+    (`WalkStopRetainsReservedStreamVoiceForTheNextWalk`,
+    `SceneMixesIdleDriveAndLiftUntilTheWalkerMorphFinishes`). sha256 `SoundMixer.cs` `df1c9cb5…`
+    before and after; green 10/0/0 rc 0.
+  - M3b halt releases the class-2 pair (StopAll keep-branch disabled), filter `SoundVoicePoolTests`:
+    rc 1, **Failed 1 / Passed 27 / Skipped 0**
+    (`UpdateVoiceAssignmentsCapsTrackedPositionalChannelsAtEightAndReleasesOutOfRange`). sha256
+    `SoundMixer.cs` `df1c9cb5…` before and after; green 28/0/0 rc 0.
+- **Filtered runs at the delivery tree** (retail exports, `--no-build -m:1`, each rc 0,
+  Failed/Passed/Skipped): `AnimationStreamCueOwnerTests` 0/9/0, `SoundVoicePoolTests` 0/28/0,
+  `PositionalWorldSoundTests` 0/16/0, `OwnerCueSplitPanTests` 0/13/0, `PlayerFireCreationSoundTests`
+  0/3/0, `PeriodicParticleEmitterTests` 0/71/0, `SoundBankRoutingTests` 0/2/0,
+  `LevelSceneRasterGoldenTests` 0/49/0, `SplitScreenViewTests` 0/20/0, `SecondPlayerWeaponTests`
+  0/8/0; plus the re-pinned files `HoverEngineAudioTests` 0/1/0, `ArmyFireSoundTests` 0/8/0,
+  `HubAudioOptionRowsTests` 0/5/0, `OriginPanTests` 0/7/0, `PositionalChannelTableTests` 0/3/0,
+  `SoundBankSampleOrderTests` 0/3/0, `SoundInitStateTests` 0/11/0, `WeaponSoundTests` 0/8/0, and the
+  neighbour classes `MechLoopingSoundParityTests` 0/5/0, `MechHoverFormPlatformTests` 0/17/0,
+  `MechWalkVectorTests` 0/2332/0, `MenuFlowTests` 0/76/0, `SecondPlayerFormChangeCueTests` 0/4/0,
+  `WeaponOwnerCueSplitPanTests` 0/6/0, `GaugeEdgeCueTests` 0/5/0, `LevelFormWiringTests` 0/6/0,
+  `FormWeaponCueOrderTests` 0/3/0, `TrackedChannelSplitMixTests` 0/3/0, `SceneSoundVoiceTests` 0/8/0,
+  `SplitWorldSoundTests` 0/14/0, `RetailSoundTests` 0/5/0, `MovieAudioTests` 0/10/0,
+  `WeaponPickupTests` 0/30/0, `DomeEffectLoadoutTests` 0/10/0, `WeaponRecoilTests` 0/3/0,
+  `RetirementHornTests` 0/4/0, `SpawnCreationSoundTests` 0/13/0, `EnemyFireSceneTests` 0/4/0,
+  `PlayerFormTests` 0/5/0, `WeaponAnimTests` 0/12/0, `MechInputVectorTests` 0/38/0,
+  `ClampToWorldBoundsParityTests` 0/3/0, `EntityScriptScoringTests` 0/1/0, `SkyCaptainRearmHkTests`
+  0/1/0.
+- **Not run here**: the full `FutureCop.Assets.Tests` suite, `FutureCop.Gpu.Tests`, device
+  rendering, and Kai's audible stereo playtest.
+
 ## Open
 
-Re-verified at base `87727b4efbb3f2eccd36a5d46d38321bb657c2e1`; the following two residuals remain
-settled without a new implementation:
+Re-written at the 2026-12-21 delivery (base `10b0fef`, task/1224-258b); line citations re-verified
+against this tree. The func_80047088 arms that were open after the 2026-12-20 binding (the
+`D_800A1810` handle word, the `voice[2] -= 0x64` trim, the owner pan of the :87 loop start) are
+**landed** - see the Status block above; the raw `SoundEvent` record keeps its `Action<int>` shape
+for the C-harness parity vectors (mech_harness.c:302 discards the object; `MechWalkVectorTests`
+0/2332/0 green at this tree).
 
-- P2 periodic emitters: `src/FutureCop.View/LevelSceneParticles.cs:62-87` synchronizes both weapon
-  blocks (`_weapons` at `:68,:85`, `_secondWeapons` at `:74,:86`) before and after advancing the
-  scene's live emitter list. Retail `src/game/renderer-scene/gRunSceneListPasses.c:45` calls the
-  owner-agnostic `gTickEffectNodes` once for the scene list; `gTickEffectNodes.c:102-149` walks
-  the nodes. `PeriodicParticleEmitterTests.SecondPlayerShotAnchoredEmitterFollowsItsShotAndRetiresLikeTheFirstPlayers`
-  at `tests/FutureCop.Assets.Tests/PeriodicParticleEmitterTests.cs:1781` drives both blocks through
-  split frames (todo 277; `PeriodicParticleEmitterTests` passed 71 / 0 / 0).
-- P2 arm-recoil observer: `git grep -n -E '\bArmRecoil\b' -- src tests tools` returned only the
-  property at `src/FutureCop.View/LevelScene.cs:4034` (re-pinned from `:4033`) and six reads in
-  `tests/FutureCop.Assets.Tests/WeaponRecoilTests.cs:80,87,96,99,115,119` (`WeaponRecoilTests`
-  passed 3 / 0 / 0); no production or P2 test consumes it. `git grep -n 'SecondPlayerParts(' -- src tests tools`
-  finds the definition at `LevelScene.cs:4429` (re-pinned from `:4427`) and production callers at
-  `:2348` (resupply companion), `:3649` (weapon aim/fire), and `:4827` (render; re-pinned from
-  `:2324`, `:3648`, `:4821`). P2's own `SecondWeapons.Recoil` is applied at `:4446-4451` (re-pinned
-  from `:4438-4450`); its actual parts feed fire and rendering, independently of the P1-only
-  diagnostic. Retail `src/game/gameplay-ai/gWeaponFireDispatch.c:121-138` selects the owner's state
-  and arm and stamps the timer; `src/game/gameplay-ai/gSlewEntityAim.c:191-215` recomposes the rig
-  and displaces each owner's arm from its own timer. The observer is port-only, not retail behavior;
-  no current consumer or harness requires a P2 version.
+Settled residuals (re-verified at this tree, no new implementation):
+
+- P2 periodic emitters: `src/FutureCop.View/LevelSceneParticles.cs` synchronizes both weapon blocks
+  (`_weapons` at `:68,:85`, `_secondWeapons` at `:74,:86`) around the scene's live emitter list.
+  Retail `src/game/renderer-scene/gRunSceneListPasses.c:45` calls the owner-agnostic
+  `gTickEffectNodes` once for the scene list. `PeriodicParticleEmitterTests` 0/71/0 at this tree
+  (todo 277).
+- P2 arm-recoil observer: `git grep -n -E '\bArmRecoil\b' -- src tests tools` returns the property
+  at `src/FutureCop.View/LevelScene.cs:4342` and six reads in
+  `tests/FutureCop.Assets.Tests/WeaponRecoilTests.cs:80,87,96,99,115,119`
+  (`WeaponRecoilTests` 0/3/0); no production or P2 test consumes it. `SecondPlayerParts` is defined
+  at `LevelScene.cs:4826` with production callers at `:2543`, `:3912` and `:5250`; P2's own recoil is
+  advanced at `:3862` (`_secondWeapons?.AdvanceRecoil(frameDelta)`) and applied to P2's parts inside
+  `SecondPlayerParts` (`:4843-4847`), independently of the P1-only diagnostic. Retail
+  `src/game/gameplay-ai/gWeaponFireDispatch.c:121-138` selects the owner's state and arm and stamps
+  the timer; `src/game/gameplay-ai/gSlewEntityAim.c:191-215` recomposes the rig and displaces each
+  owner's arm from its own timer. The observer is port-only, not retail behavior; no current consumer
+  or harness requires a P2 version.
 
 Remaining open items:
 
-- Options sub-panel, map screen and session pause (Task 2): re-checked at `1c14c1a` (2026-12-20),
+- Options sub-panel, map screen and session pause (Task 2): re-checked at this tree,
   `git grep -n -E 'gDrawOptionsSubPanel|func_800260B8|gUpdateMapScreenView|func_800267C8|func_80027510|func_800271A4' -- src tools`
   still returns only the XML comment at `src/FutureCop.Game/CameraGroundAnchor.cs:139`; the screens
-  remain unported, so there is no site to carry an owner yet. Earlier re-run at `87727b4`:
-  `git grep -n` for `gDrawOptionsSubPanel`, `func_800260B8`, `gUpdateMapScreenView`, `func_800267C8`,
-  and `func_80027510` across `src tools` returned no hits (exit 1); `func_800271A4` returned only
-  the XML comment at `src/FutureCop.Game/CameraGroundAnchor.cs:139` (exit 0).
-  `git grep -n -P '(?:gDrawOptionsSubPanel|func_800260B8|gUpdateMapScreenView|func_800267C8|func_80027510|func_800271A4)\s*\(' -- src tools`
-  returned no hits (exit 1). `git grep -n -P '\bFrozen\s*(?:=(?!=)|[+*/%\-]=|\+\+|--)' -- src tools`
-  returned no hits (exit 1); `git grep -n -E '\bFrozen\b' -- src tools` found only the property
-  declaration (`MechBody.cs:147`) and reads, not a production assignment. When the screens are
-  implemented, preserve the retail owner: `src/game/boot-frontend/gDrawOptionsSubPanel.c:201-296`
-  and `gUpdateMapScreenView.c:224` use the relevant player entity; `gRunSessionFrame.c:197,199,334`
-  uses the toggled `struct Game *` (`game` / `endbase[index]`); and
+  remain unported, so there is no site to carry an owner yet. When the screens are implemented,
+  preserve the retail owner: `src/game/boot-frontend/gDrawOptionsSubPanel.c:201-296` and
+  `gUpdateMapScreenView.c:224` use the relevant player entity; `gRunSessionFrame.c:197,199,334` uses
+  the toggled `struct Game *` (`game` / `endbase[index]`); and
   `src/game/gameplay-ai/gRunSoloSessionFrame.c:140,219` uses `gPlayerEntities`.
-- `MechWorld.SoundEvent` / func_80047088 (Task 2): **bound 2026-12-20 at base `1c14c1a`** — see the
-  Status block above; the bullet below is the historical pre-binding state, kept untouched.
-  Historical record: `git grep -n -E '\bSoundEvent\b' -- src tools` returned only
-  `src/FutureCop.Game/Mech/MechWorld.cs:109` (`Action<int>?`, documented as recorded, not executed)
-  and the two invokes in `src/FutureCop.Game/Mech/MechWalker.cs:797,807`.
-  `git grep -n -P '\bSoundEvent\s*(?:=(?!=)|\+=|-=)' -- src tools` returned no hits (exit 1), so there
-  was no production binding. Retail `src/game/gameplay-ai/gTickOnFootPhysics.c:886-892,901-903`
-  passes `self` with the event; `src/game/platform/gApplyAnimationSoundEvent.c:14-25,61-95` uses that
-  object's stream selector, the `D_800A1810` playing/track/handle table, `func_80046E88`,
-  owner-carrying cues and the `voice[2] -= 0x64` trim.
-  **Still open after the binding** (C lines): the `D_800A1810` handle word
-  (gApplyAnimationSoundEvent.c:14-25) is not modelled — the func_800243F8 release of :79 goes
-  through the `LoopingSound` boundary as a 0xFF stop instead; the `voice[2] -= 0x64` trim of :74-76
-  and :91-93 is not modelled; and the func_80046E88 loop start of :87 keeps the port's centred
-  `SetEntityLoop` mix although retail passes `object`, which reaches func_800458E8 as `extra`
-  (gPlaySoundIdOnVoice.c) and would pan by the owner's +0xC1 in a split frame. The raw `SoundEvent`
-  record keeps its `Action<int>` shape for the C-harness parity vectors (mech_harness.c:302
-  discards the object; `MechWalkVectorTests.cs:327` and `tests/golden/mech-walk.vectors` pin the
-  raw ids).
-- Legacy `AdvanceWalker`: `git grep -l 'AdvanceWalker' -- tests | wc -l` = **30** files;
-  `git grep -l -E '\.AdvanceWalker[[:space:]]*\(' -- tests | wc -l` = **29** files;
-  `git grep -n -E '\.AdvanceWalker[[:space:]]*\(' -- tests | wc -l` = **83** direct calls
-  (`EntityScriptScoringTests` passed 1 / 0 / 0). `LevelScene.cs:3430-3454` (re-pinned from
-  `:3424-3452`) uses `CullActiveSolo`, passes no P2 flags to `RunEntityWorldTick`, and advances only
-  P1's weapon block; `:3647-3666` (re-pinned from `:3646-3664`) gates P2 weapon update on `secondFlags`.
-  The retail split driver is `AdvanceSplitFrame`, not `AdvanceWalker`; converting the legacy driver
-  or its test callers remains a separate follow-up.
-- Unverified at `87727b4efbb3f2eccd36a5d46d38321bb657c2e1`: full `FutureCop.Assets.Tests` suite run,
-  `FutureCop.Gpu.Tests` / device rendering checks, and Kai's audible stereo split-pan playtest
-  (not executed in this docs-only re-verification). The lead owns the full retail run at the integrated
-  head: with the retail exports above, `dotnet test tests/FutureCop.Assets.Tests/FutureCop.Assets.Tests.csproj -m:1`.
-  Still unverified at the 2026-12-20 delivery head `a58c6ba` (base `1c14c1a`): the full
-  `FutureCop.Assets.Tests` suite, `FutureCop.Gpu.Tests`, device rendering, and Kai's audible stereo
-  playtest — only the filtered classes listed in the Status block were run (all exit 0, counts
-  there). The animation-stream owner-drop mutations of 2026-12-20 were run and restored; the older
-  per-owner mutations were not re-run.
+- Legacy `AdvanceWalker`: `git grep -l 'AdvanceWalker' -- tests | wc -l` = **31** files and
+  `git grep -n -E '\.AdvanceWalker[[:space:]]*\(' -- tests | wc -l` = **84** direct calls at this
+  tree (`EntityScriptScoringTests` 0/1/0). The retail split driver is `AdvanceSplitFrame`, not
+  `AdvanceWalker`; converting the legacy driver or its test callers remains a separate follow-up.
+- Unverified at this delivery tree: the full `FutureCop.Assets.Tests` suite run (filtered classes
+  only, counts in the Status block), `FutureCop.Gpu.Tests`, device rendering, and Kai's audible
+  stereo split-pan playtest. The lead owns the full retail run at the integrated head: with the
+  retail exports, `dotnet test tests/FutureCop.Assets.Tests/FutureCop.Assets.Tests.csproj -m:1`.

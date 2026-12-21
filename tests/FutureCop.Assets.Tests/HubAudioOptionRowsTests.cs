@@ -94,12 +94,13 @@ public class HubAudioOptionRowsTests
         Assert.Equal("3: 64/127", flow.Panel(Fallback)!.Entries[2]);
 
         // Leaving stops the preview voice and keeps the words (gExitOptionsRestoreSound.c:53-56).
+        // The active set also carries the two reserved D_800A1810 handles (gInitSoundPools.c:97-101).
         flow.HandleKey(Right);
-        Assert.Equal(1, mixer.ActiveVoiceCount);
+        Assert.Equal(3, mixer.ActiveVoiceCount);
         flow.HandleKey(Escape);
         Assert.Equal(MenuScreen.Hub, flow.Screen);
         Assert.Equal(1, flow.HubRow);
-        Assert.Equal(0, mixer.ActiveVoiceCount);
+        Assert.Equal(2, mixer.ActiveVoiceCount);
         Assert.Equal(0x32, mixer.MusicVolume);
     }
 
@@ -188,22 +189,24 @@ public class HubAudioOptionRowsTests
         flow.HandleKey(Right);
         Assert.Equal(0x4A, flow.PreviewTrack);
         Assert.Equal(0x4A, mixer.LastPlay!.Value.Id);
-        Assert.Equal(1, mixer.ActiveVoiceCount);
-        int generation = mixer.ActiveVoices[0].Generation;
+        // The active set also carries the two reserved D_800A1810 handles (gInitSoundPools.c:97-101);
+        // the preview voice is the newest allocation.
+        Assert.Equal(3, mixer.ActiveVoiceCount);
+        int generation = mixer.ActiveVoices[^1].Generation;
 
         // The same row remixes the live voice instead of allocating a second one.
         flow.HandleKey(Right);
         Assert.Equal(0x4A, flow.PreviewTrack);
-        Assert.Equal(1, mixer.ActiveVoiceCount);
-        Assert.Equal(generation, mixer.ActiveVoices[0].Generation);
-        Assert.Equal(mixer.MusicVolume, mixer.ActiveVoices[0].Volume);
+        Assert.Equal(3, mixer.ActiveVoiceCount);
+        Assert.Equal(generation, mixer.ActiveVoices[^1].Generation);
+        Assert.Equal(mixer.MusicVolume, mixer.ActiveVoices[^1].Volume);
 
         // Row 2 stops the preview on the next front-end frame and leaves the track word alone.
         flow.HandleKey(Down);
-        Assert.Equal(1, mixer.ActiveVoiceCount);
+        Assert.Equal(3, mixer.ActiveVoiceCount);
         flow.AdvanceFrontEnd(1.0 / 60);
         Assert.Equal(2, flow.AudioRow);
-        Assert.Equal(0, mixer.ActiveVoiceCount);
+        Assert.Equal(2, mixer.ActiveVoiceCount);
         Assert.Equal(0x4A, flow.PreviewTrack);
 
         // Row 3 previews track 0x4B.
@@ -212,8 +215,8 @@ public class HubAudioOptionRowsTests
         Assert.Equal(3, flow.AudioRow);
         Assert.Equal(0x4B, flow.PreviewTrack);
         Assert.Equal(0x4B, mixer.LastPlay!.Value.Id);
-        Assert.Equal(1, mixer.ActiveVoiceCount);
-        int secondGeneration = mixer.ActiveVoices[0].Generation;
+        Assert.Equal(3, mixer.ActiveVoiceCount);
+        int secondGeneration = mixer.ActiveVoices[^1].Generation;
         Assert.NotEqual(generation, secondGeneration);
 
         // Switching back stops the 0x4B voice before the 0x4A voice is allocated.
@@ -221,8 +224,8 @@ public class HubAudioOptionRowsTests
         Assert.Equal(1, flow.AudioRow);
         flow.HandleKey(Right);
         Assert.Equal(0x4A, flow.PreviewTrack);
-        Assert.Equal(1, mixer.ActiveVoiceCount);
-        Assert.NotEqual(secondGeneration, mixer.ActiveVoices[0].Generation);
+        Assert.Equal(3, mixer.ActiveVoiceCount);
+        Assert.NotEqual(secondGeneration, mixer.ActiveVoices[^1].Generation);
     }
 
     // gHandleMusicPreviewMenu.c:124-132: a refused gAllocVoiceForSoundId returns before the track word
@@ -234,9 +237,11 @@ public class HubAudioOptionRowsTests
         ToHub(flow);
         OpenOptions(flow);
 
-        // Fill the 24-voice pool with class-1 voices of priority 0x7F + (15 << 4); the preview request
-        // (volume + 10 << 4) cannot steal them (gAllocPrioritySoundVoice.c:70-78).
-        for (int i = 0; i < SoundMixer.MaxVoices; i++)
+        // Fill the pool with class-1 voices of priority 0x7F + (15 << 4); the preview request
+        // (volume + 10 << 4) cannot steal them (gAllocPrioritySoundVoice.c:70-78). Two of the 24
+        // voices are the reserved D_800A1810 handles (gInitSoundPools.c:97-101), so 22 fills complete
+        // the pool.
+        for (int i = 0; i < SoundMixer.MaxVoices - 2; i++)
             Assert.True(mixer.AllocPriorityVoice(0x7F, 15, 4, 1, SoundMixer.AnyBankSlot));
         Assert.Equal(SoundMixer.MaxVoices, mixer.ActiveVoiceCount);
 

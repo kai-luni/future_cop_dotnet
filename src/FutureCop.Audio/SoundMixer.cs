@@ -7,7 +7,9 @@ namespace FutureCop.Assets;
 /// and the 30-tick voice refresh timeout with 1-tick grace in func_800462D0 (800462D0.c:180-211).
 /// Voices come from the 24-voice pool of gAllocPrioritySoundVoice (func_80046B04): a request takes
 /// a free voice while its bank is below the bank record's cap and otherwise steals the weakest
-/// voice, which is the global priority list head (slot 0xFF) or the bank head.
+/// voice, which is the global priority list head (slot 0xFF) or the bank head. gInitSoundPools
+/// reserves two of the 24 at init as the D_800A1810 stream handles (class 2, bank 0xFF, priority
+/// 0x11F), which no steal path and no halt can take, so 22 voices serve every other request.
 /// The mixer starts in the retail sound state of gInitSoundState (80044F8C.c): the three volume
 /// words at 0x40, so every voice is bounded by the D_8009F330 word rather than the 0x7F maximum.
 /// </summary>
@@ -135,6 +137,12 @@ public sealed class SoundMixer
         public bool IsPlayerWeaponLoop;
         public int? EntityLoopStream;
         public byte EntityLoopTrack;
+        /// <summary>Whether the retained D_800A1810 handle is keyed on. A start re-submits the bank
+        /// sample on the handle (gPlayNextBankSample.c:57-68) and sets this; a 0xFF stop queues the
+        /// channel key-off through func_800243F8 (gQueueVoiceChannelRelease.c:29-30) and clears it,
+        /// retaining the handle voice exactly like the C (gApplyAnimationSoundEvent.c:79,
+        /// gSetEntityLoopingSound.c:52-56).</summary>
+        public bool EntityLoopPlaying;
         /// <summary>The owner channel word +0x18 that gReleaseSoundVoice clears
         /// (gReleaseSoundVoice.c:121-122): non-null marks a voice of a tracked channel, which is the
         /// one state that makes a class-0 bank head stealable (gAllocPrioritySoundVoice.c:81).</summary>
@@ -321,9 +329,30 @@ public sealed class SoundMixer
             StopAll();
     }
 
-    /// <summary>func_800453B8 gInitSoundPools: empties the voice pool and the positional channel
-    /// list. The bank sample cursors live in the loaded bank records and are not touched.</summary>
-    private void InitSoundPools() => StopAll();
+    /// <summary>func_800453B8 gInitSoundPools: re-links all 24 pool voices into the free list and
+    /// clears every active list head (gInitSoundPools.c:74-95, asm 800453DC-80045454), then reserves
+    /// the two D_800A1810 stream handles with gAllocReservedStreamVoice (gInitSoundPools.c:97-101,
+    /// asm 8004545C-80045474; gAllocReservedStreamVoice.c:25-27, asm 80046AE0-80046AF0 =
+    /// gAllocPrioritySoundVoice(0x7F, 0xA, 2, 0xFF)). Each reserved voice keeps bank 0xFF and class 2,
+    /// so it sits on the class-2 list D_8009F754 only - neither the priority-list nor the bank-head
+    /// steal path of gAllocPrioritySoundVoice.c:70-86 can take it, and gSoundHaltAllVoices walks only
+    /// D_8009F744/D_8009F74C - leaving 22 of the 24 voices for every other request. The bank sample
+    /// cursors live in the loaded bank records and are not touched.</summary>
+    private void InitSoundPools()
+    {
+        lock (_gate)
+        {
+            StopAll();
+            // gInitSoundPools re-links the whole pool, so the handle pair StopAll retained is dropped
+            // and re-reserved here; each re-init consumes two generation words like the retail boot.
+            _voices.Clear();
+            for (int stream = 0; stream < 2; stream++)
+            {
+                var voice = AllocPriorityVoiceLocked(0x7F, 0xA, 0, 2, AnyBankSlot, ownerChannel: null)!;
+                voice.EntityLoopStream = stream;
+            }
+        }
+    }
 
     /// <summary>
     /// gInitSoundState (func_80044F8C): stereo mode on, spatial mode 0, the three volume words at
@@ -436,6 +465,35 @@ public sealed class SoundMixer
         bool started = PlayOneShotEntry(entry, mix.Volume, mix.Pan);
         RecordPlay(new SoundPlay(SoundPlayKind.Effect, effectId, mix.Volume, mix.Pan, 0, 0, started));
         return started;
+    }
+
+    /// <summary>
+    /// The one-shot cues of func_80047088 (:73 track | 0x38, :78 stream->track + 0x32, :90 0x3D) played
+    /// through gPlayNonpositionalSoundEffect(id, object) with the emitting entity as owner, including the
+    /// caller-side trim that :74-76 and :91-93 apply to the returned voice (asm 80047104-80047114,
+    /// 80047198-800471A4): voice[2] -= 0x64 lowers the voice's +0x08 priority word in place, without
+    /// relinking its lists, exactly like the C. :78 passes no trim.
+    /// </summary>
+    /// <param name="effectId">Sound effect id, resolved against the SE table D_800A1880 with
+    /// limit 0x45 (ids &gt;= 0x46 route to D_800A18D0).</param>
+    /// <param name="ownerMode">The owner entity's signed data +0xC1 byte
+    /// (<c>PlayerUnit.SlotC1</c> of the emitting player).</param>
+    /// <param name="trim">True for the :73/:90 cues whose returned voice takes the 0x64 priority trim.</param>
+    public bool PlayAnimationEffectForOwner(byte effectId, sbyte? ownerMode, bool trim)
+    {
+        var mix = SpatialSound.ComputeOrigin(MusicVolume, ownerMode, SoundSpatialMode, StereoSoundMode);
+        var entry = _bank.LookupEffect(effectId);
+        Voice? voice;
+        lock (_gate)
+        {
+            voice = null;
+            if (entry is not null && entry.Samples.Count != 0)
+                voice = PlayOneShotEntryLocked(entry, mix.Volume, mix.Pan, positionalChannelIndex: null);
+            if (voice is not null && trim)
+                voice.Priority = unchecked(voice.Priority - 0x64);
+        }
+        RecordPlay(new SoundPlay(SoundPlayKind.Effect, effectId, mix.Volume, mix.Pan, 0, 0, voice is not null));
+        return voice is not null;
     }
 
     /// <summary>
@@ -1050,50 +1108,52 @@ public sealed class SoundMixer
     }
 
     /// <summary>
-    /// Switches the untimed voice of an entity stream (func_800471C4). The same track can update
-    /// its gain without restarting; 0xFF stops only this stream. func_80046E88 takes the (0, 0)
-    /// mix, so the voice volume is the D_8009F330 word.
+    /// Keys a sample on or off the retained D_800A1810[stream] handle. Both retail loop starters -
+    /// func_800471C4 gSetEntityLoopingSound and the func_80047088 :87 start - reach func_80046E88 with
+    /// the stream's own handle, so no voice is allocated or released here (gPlaySoundIdOnVoice.c:66-73
+    /// takes the handle != 0 path; asm 80047160-8004716C, 8004724C-80047258). 0xFF queues the channel
+    /// key-off through func_800243F8 (gQueueVoiceChannelRelease.c:29-30) and retains the handle voice;
+    /// a start re-submits the bank sample on it (gPlayNextBankSample.c:57-68).
     /// </summary>
     /// <param name="volume">Voice volume; null reads <see cref="MusicVolume"/> (D_8009F330).</param>
-    public void SetEntityLoop(int stream, byte track, int? volume = null, int pan = 0x40)
+    /// <param name="ownerMode">The owning entity's signed data +0xC1 byte, which func_80046E88 forwards
+    /// as the object argument: the (0, 0) origin mix of gComputeSpatialSoundAttenuation.c:69-87 pans the
+    /// loop by that byte in a stereo two-listener frame. Null keeps the explicit <paramref name="pan"/>.</param>
+    public void SetEntityLoop(int stream, byte track, int? volume = null, int pan = 0x40, sbyte? ownerMode = null)
     {
         int level = volume ?? MusicVolume;
+        if (ownerMode is not null)
+            pan = SpatialSound.ComputeOrigin(level, ownerMode, SoundSpatialMode, StereoSoundMode).Pan;
         lock (_gate)
         {
-            int index = _voices.FindIndex(v => v.EntityLoopStream == stream);
-            if (index >= 0)
+            // D_800A1810 holds exactly the two handles gInitSoundPools reserves (gInitSoundPools.c:97-101).
+            var voice = _voices.Find(v => v.EntityLoopStream == stream);
+            if (voice is null) return;
+            if (track == 0xFF)
             {
-                var current = _voices[index];
-                if (current.EntityLoopTrack == track)
-                {
-                    (current.LeftGain, current.RightGain) = ComputeGains(level, pan, current.Sample!);
-                    return;
-                }
-                ReleaseVoiceLocked(current);
+                voice.EntityLoopPlaying = false;
+                voice.EntityLoopTrack = 0xFF;
+                return;
             }
-            if (track == 0xFF) return;
 
             // func_80046E88 resolves entity tracks in D_800A1830, not the effects table.
             var entry = _bank.LookupWeaponState(track);
             if (entry is null || entry.Samples.Count == 0) return;
-            // gPlaySoundIdOnVoice hands gAllocPrioritySoundVoice a $16 result of 0
-            // (gPlaySoundIdOnVoice.c:71), so an entity loop is class 0 with no owner channel.
-            var voice = AllocPriorityVoiceLocked(level, entry.Flags4, entry.Flags5, LoopVoiceClass,
-                entry.BankIndex, ownerChannel: null);
-            if (voice is null) return;
             var sample = SelectNextSampleLocked(entry);
             if (!sample.Loops)
             {
-                // The starter rejects the record and the caller frees the handle again
-                // (gPlaySoundIdOnVoice.c:75-82).
-                ReleaseVoiceLocked(voice);
+                // The starter rejects the record (func_80024358 reads the sample's flag byte); with a
+                // supplied handle gPlaySoundIdOnVoice releases nothing - its release is guarded on its
+                // own $16 result, which stays 0 on the handle path (gPlaySoundIdOnVoice.c:75-82) - so
+                // the retained handle simply keys nothing.
                 return;
             }
             voice.Sample = sample;
+            voice.Position = 0.0;
             voice.Step = sample.SampleRateHz / OutputSampleRate;
             (voice.LeftGain, voice.RightGain) = ComputeGains(level, pan, sample);
-            voice.EntityLoopStream = stream;
             voice.EntityLoopTrack = track;
+            voice.EntityLoopPlaying = true;
         }
     }
 
@@ -1256,13 +1316,29 @@ public sealed class SoundMixer
     }
 
     /// <summary>gSoundHaltAllVoices (func_80047554, gSoundHaltAllVoices.c:62-105): clears
-    /// <see cref="StreamAudioFlag"/>, releases all active voices and clears positional channels.</summary>
+    /// <see cref="StreamAudioFlag"/>, releases the priority-list (D_8009F744) and class-0 (D_8009F74C)
+    /// voices and clears positional channels. The class-2 list D_8009F754 is never walked
+    /// (gSoundHaltAllVoices.c:89-99), so the reserved D_800A1810 handles survive the halt - keyed off,
+    /// because the halt's 0x27 request to each player entity (gSoundHaltAllVoices.c:76-83) reaches
+    /// func_80047088 :79 and queues their channel key-off through func_800243F8.</summary>
     public void StopAll()
     {
         lock (_gate)
         {
             StreamAudioFlag = false;
-            _voices.Clear();
+            for (int i = _voices.Count - 1; i >= 0; i--)
+            {
+                var voice = _voices[i];
+                if (voice.VoiceClass == 2)
+                {
+                    voice.EntityLoopPlaying = false;
+                    voice.EntityLoopTrack = 0xFF;
+                }
+                else
+                {
+                    ReleaseVoiceLocked(voice);
+                }
+            }
             _priorityList.Clear();
             _bankLists.Clear();
             _channelQueue.Clear();
@@ -1599,6 +1675,9 @@ public sealed class SoundMixer
                 for (int vi = _voices.Count - 1; vi >= 0; vi--)
                 {
                     var v = _voices[vi];
+                    // A retained D_800A1810 handle whose channel is keyed off is silent: func_800243F8
+                    // queued the key-off, but the handle voice itself stays allocated.
+                    if (v.EntityLoopStream is not null && !v.EntityLoopPlaying) continue;
                     // A voice allocated without a bank sample never keyed on in retail
                     // (func_8004772C starts the sample after the allocation), so it is silent.
                     if (v.Sample is not { } sample) continue;

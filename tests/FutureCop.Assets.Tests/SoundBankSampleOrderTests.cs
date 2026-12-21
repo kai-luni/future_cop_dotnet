@@ -76,7 +76,8 @@ public class SoundBankSampleOrderTests
         // Id 0 resolves to no bank at all; the play is rejected before a voice is created.
         Assert.Null(bank.LookupEffect(0));
         Assert.False(mixer.PlayEffect(0));
-        Assert.Equal(0, mixer.ActiveVoiceCount);
+        // Only the two reserved D_800A1810 handles are active (gInitSoundPools.c:97-101).
+        Assert.Equal(2, mixer.ActiveVoiceCount);
 
         // The rejected call consumed no rotation step: the same bank continues at index 3, not 0.
         Assert.Equal(3, PlayAndObserve(mixer, entry, RotatingEffectId));

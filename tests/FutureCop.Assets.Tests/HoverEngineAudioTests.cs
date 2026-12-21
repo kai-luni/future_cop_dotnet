@@ -31,10 +31,14 @@ public sealed class HoverEngineAudioTests
         // gUpdatePlayerFormAndMotion sends 0xFF when the reverse morph finishes, not when it starts.
         Step(MechPlayer.FormChord);
         Assert.Equal(1, scene.Walker.Form);
-        Assert.Equal(1, mixer.ActiveVoiceCount);
+        // The loop keys on the retained D_800A1810 handle, so the active set is the reserved pair
+        // (gInitSoundPools.c:97-101), not a freshly allocated loop voice.
+        Assert.Equal(2, mixer.ActiveVoiceCount);
         FinishMorph();
         Assert.Equal(0, scene.Walker.Form);
-        Assert.Equal(0, mixer.ActiveVoiceCount);
+        // The 0xFF stop keys the handle off but retains it (func_800243F8 queues the key-off,
+        // gQueueVoiceChannelRelease.c:29-30), so the pair stays active and silent.
+        Assert.Equal(2, mixer.ActiveVoiceCount);
         var silence = new short[1024];
         mixer.MixInto(silence);
         Assert.DoesNotContain(silence, static sample => sample != 0);
@@ -59,7 +63,7 @@ public sealed class HoverEngineAudioTests
             Assert.True(reference.RefreshWeaponLoop(track));
 
             Step(flags);
-            Assert.Equal(1, mixer.ActiveVoiceCount);
+            Assert.Equal(2, mixer.ActiveVoiceCount); // the reserved pair; the loop keys on stream 0's handle
             Assert.Equal(0, mixer.ActiveWeaponLoopCount);
             AssertPcm(1024);
             mixer.StepTicks(1);
