@@ -174,11 +174,19 @@ public sealed class EnemyWeaponRayMuzzleTests
 
     /// <summary>
     /// Retail CONFT drone 287's initialized body slot (key 7, type 12) acquires the real player
-    /// and fires through the solo-frame scheduler. The walker is parked beyond a retail wall;
-    /// the drone's position and flight state are pinned just before it on each frame. The model's
-    /// muzzle clears the face on the first fire; a body-start ray is blocked. The next fire is a
-    /// blocked-ray control. TargetMessage is recorded by EnemyWorld, but the scene's current
-    /// target-message callback is a no-op, so this does not claim player damage.
+    /// and fires through the solo-frame scheduler. The fire-owner facing (+0x44) is the live third
+    /// body-basis row (gInitHoverEnemy.c:267, read at 8005F6E8.c:238 and dotted at :303), so the
+    /// walker is parked along the Captain's spawn heading (gInitHoverEnemy.c:262-267, -X/+Z on this
+    /// seed) beyond the retail plateau cliff whose +Z face sits at z=532480 on CONFT.MIS, so the
+    /// live basis row already points down the fire cone at it on the first frame and the production
+    /// hover tick (800324E0.c:300-356) keeps it there, holding the aim inside the round-0 front cone (gInitStrategicDrone.c:141-147,
+    /// 8005F6E8.c:309-319). The drone body is pinned in front of that face on each frame and the
+    /// walker is held at its park point (it would otherwise fall to the plateau top, 13056, and
+    /// leave the cone); the model-vertex muzzle (func_80017668) swings with the live basis and the
+    /// model animation, so the first fire's muzzle ray clears the face to the target's +0x5C while
+    /// the body-start ray is blocked by the face, and the next fire's muzzle ray is blocked.
+    /// TargetMessage is recorded by EnemyWorld, but the scene's current target-message callback is
+    /// a no-op, so this does not claim player damage.
     /// </summary>
     [ConftFact]
     public void CaptainType12_UsesMuzzleVerdictForTargetMessage()
@@ -194,10 +202,12 @@ public sealed class EnemyWeaponRayMuzzleTests
         Assert.Equal(7, slot.Definition!.Key);
         Assert.Equal(12, slot.Definition.Type);
 
-        var (origin, face) = FindZWall(scene.Map);
-        var body = new Vec3(origin.X, origin.Y, face.Z - 0x800);
+        // Body pinned 2976 units in front of the plateau cliff face (z=532480) over the low plain;
+        // walker held along the spawn heading, beyond the face and above the plateau top (13056).
+        const int bodyX = 538624, bodyY = 12000, bodyZ = 529504;
+        const int walkerX = 526336, walkerY = 14500, walkerZ = 538720;
         var walker = scene.Walker!;
-        walker.X = body.X; walker.Y = body.Y; walker.Z = body.Z + 0x2000;
+        walker.X = walkerX; walker.Y = walkerY; walker.Z = walkerZ;
         walker.AxisX = walker.AxisY = walker.AxisZ = walker.VelocityY = 0;
         scene.AttachWalker(walker);
 
@@ -222,10 +232,12 @@ public sealed class EnemyWeaponRayMuzzleTests
 
         for (int frame = 0; frame < 100 && samples.Count == 0; frame++)
         {
-            drone.Body.Pos[0] = drone.Body.DC[0] = drone.Drone.Pos[0] = body.X;
-            drone.Body.Pos[1] = drone.Body.DC[1] = drone.Drone.Pos[1] = body.Y;
-            drone.Body.Pos[2] = drone.Body.DC[2] = drone.Drone.Pos[2] = body.Z;
+            drone.Body.Pos[0] = drone.Body.DC[0] = drone.Drone.Pos[0] = bodyX;
+            drone.Body.Pos[1] = drone.Body.DC[1] = drone.Drone.Pos[1] = bodyY;
+            drone.Body.Pos[2] = drone.Body.DC[2] = drone.Drone.Pos[2] = bodyZ;
             drone.Body.FA = 0;
+            walker.X = walkerX; walker.Y = walkerY; walker.Z = walkerZ;
+            walker.AxisX = walker.AxisY = walker.AxisZ = walker.VelocityY = 0;
             Frame(scene);
         }
 
@@ -244,10 +256,12 @@ public sealed class EnemyWeaponRayMuzzleTests
         // blocked, it must not deliver another message to the player.
         for (int frame = 0; frame < 100 && samples.Count < 2; frame++)
         {
-            drone.Body.Pos[0] = drone.Body.DC[0] = drone.Drone.Pos[0] = body.X;
-            drone.Body.Pos[1] = drone.Body.DC[1] = drone.Drone.Pos[1] = body.Y;
-            drone.Body.Pos[2] = drone.Body.DC[2] = drone.Drone.Pos[2] = body.Z;
+            drone.Body.Pos[0] = drone.Body.DC[0] = drone.Drone.Pos[0] = bodyX;
+            drone.Body.Pos[1] = drone.Body.DC[1] = drone.Drone.Pos[1] = bodyY;
+            drone.Body.Pos[2] = drone.Body.DC[2] = drone.Drone.Pos[2] = bodyZ;
             drone.Body.FA = 0;
+            walker.X = walkerX; walker.Y = walkerY; walker.Z = walkerZ;
+            walker.AxisX = walker.AxisY = walker.AxisZ = walker.VelocityY = 0;
             Frame(scene);
         }
         Assert.Equal(2, samples.Count);
