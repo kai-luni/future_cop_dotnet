@@ -1402,6 +1402,7 @@ public sealed class LevelWeapons
             EffectSpawns.Add(new WeaponEffectSpawn(node.ImpactColumn, primary.Record.Kind, row,
                 arg1, BeamGeometry.ImpactEffectParam, pos.X, pos.Y, pos.Z, null, 0, false)
             {
+                GlowActor = primary.GlowActor,
                 TeamFlags = teamFlag,
             });
             return true;
@@ -2215,6 +2216,7 @@ public sealed class LevelWeapons
         {
             AdvanceRibbonEmitters(RetailClock.TicksPerFrame, BeamGroundMap);
             SyncPeriodicEmitters(RetailClock.TicksPerFrame, advanceStandalone: true, BeamGroundMap);
+            SyncGlowActors(RetailClock.TicksPerFrame, advanceStandalone: true);
         }
         foreach (var expired in Beams.Where(b => b.Expired))
         {
@@ -2349,22 +2351,22 @@ public sealed class LevelWeapons
         }
         // An owner spawn (gWeaponFireDispatch.c:289) hands the shot entity - id from
         // gSpawnQueuedEntity - to gSpawnTypeAtOwner; every other player spawn passes owner 0.
+        short? anchorScale = anchorShot?.Model is { FrameBounds.Count: > 0 } shotModel
+            && shotModel.FrameBounds[0].Length >= 7
+            ? shotModel.FrameBounds[0][6]
+            : null;
         if (!SpawnTableFactory.IsCreated(CreateFromTable(column, (x, y, z), soundAnchor,
-                anchorShot is not null ? (anchorShot.X, anchorShot.Y, anchorShot.Z) : null, basis.W))) return;
+                anchorShot is not null ? (anchorShot.X, anchorShot.Y, anchorShot.Z) : null, basis.W,
+                anchorScale))) return;
         WeaponRibbonEmitter? emitter = null;
         if (EmitterEffectParams.FromRecord(record) is { } parameters && (parameters.Flags & 4) == 0)
             emitter = new WeaponRibbonEmitter(parameters, (x, y, z), basis, Random, ParticleLights);
-        // gSpawnObjectFromTable.c:347-351 / gApplySpawnTypeFlags.c:38-44: periodic emitters are
-        // constructed solely through SpawnFactory so cell flags and row-1 bits apply in retail order.
+        // gSpawnObjectFromTable.c:347-351 / gApplySpawnTypeFlags.c:38-44: periodic emitters and
+        // kind-0x59 glow actors are constructed solely through SpawnFactory so jitter PRNG draws,
+        // cell flags, node widths, and message 0 run in retail order before radial contacts and
+        // recursive child constructors.
         PeriodicParticleEmitter? periodicEmitter = _created.Count > 0 ? _created[0].PeriodicEmitter : null;
-        // gSpawnObjectFromTable.c:319-320,383-386 invokes the root's message 0 after creation;
-        // only its colour fields are modeled here, leaving jitter, movement and drawing open.
-        Kind59GlowActor? glowActor = null;
-        if (record.Kind == 0x59)
-        {
-            glowActor = new Kind59GlowActor(record);
-            glowActor.InitializeColourChannels(); // gHandleActor59Msg.c:71
-        }
+        Kind59GlowActor? glowActor = _created.Count > 0 ? _created[0].GlowActor : null;
         // Todo 313: kind-0x5D light objects (func_80040E60) of the requested record and its child
         // chain (gSpawnObjectFromTable.c:500) get their constructor and their func_80040734 light
         // request; each request materializes as a D_8009F784 node in <see cref="LightObjectNodes"/>.
@@ -2397,6 +2399,54 @@ public sealed class LevelWeapons
             RibbonEmitter = emitter, PeriodicEmitter = periodicEmitter, GlowActor = glowActor,
             LightObject = lightObject, LightNodes = lightNodes,
         });
+    }
+
+    /// <summary>
+    /// Port of a player projectile's message-4 impact spawn (<c>gRetireEntityBase.c:112-132</c> -&gt;
+    /// <c>gSpawnEntitySlotTypes.c:75-76</c> with <c>entity-&gt;flags &amp; 0x40000</c> and
+    /// <c>gGetEntitySpawnBank</c> = 1): spawns <paramref name="column"/> (e.g. MG col <c>0x53</c>,
+    /// kind <c>0x59</c> + child <c>0x54</c> kind <c>0x5D</c>) at the projectile impact position.
+    /// </summary>
+    internal bool SpawnProjectileImpact(byte column, (int X, int Y, int Z) position,
+        int[] flightBasis, short anchorScale)
+    {
+        if (column == 0) return false;
+        if (!_spawnRow1.TryGetValue(column, out var record)) return false;
+        var outcome = CreateFromTable(column, position, position, owner: position,
+            ownerBlock: flightBasis, anchorScale: anchorScale, row: PlayerSpawnBank);
+        if (!SpawnTableFactory.IsCreated(outcome) || _created.Count == 0) return false;
+
+        var primary = _created[0];
+        LightObjectEffect? lightObject = null;
+        List<ParticleLight>? lightNodes = null;
+        foreach (var created in _created)
+        {
+            if (created.Record.Kind != LightObjectEffect.SpawnKind) continue;
+            var light = new LightObjectEffect(created.Record);
+            var request = light.BuildLightRequest(position);
+            var node = new ParticleLight
+            {
+                X = position.X, Y = position.Y, Z = position.Z,
+                Red = request.Red, Green = request.Green, Blue = request.Blue,
+                Radius = request.Width << 4,
+                Angle = request.Angle,
+                Kind = (byte)request.Kind,
+                Lifetime = -1,
+            };
+            LightObjectNodes.Add(node);
+            (lightNodes ??= new List<ParticleLight>()).Add(node);
+            if (created.Depth == 0) lightObject = light;
+        }
+        EffectSpawns.Add(new WeaponEffectSpawn(column, record.Kind, PlayerSpawnBank,
+            BeamGeometry.ImpactEffectFlag, BeamGeometry.ImpactEffectParam,
+            position.X, position.Y, position.Z, null, 0, false)
+        {
+            PeriodicEmitter = primary.PeriodicEmitter,
+            GlowActor = primary.GlowActor,
+            LightObject = lightObject,
+            LightNodes = lightNodes,
+        });
+        return true;
     }
 
     /// <summary>
@@ -2550,7 +2600,7 @@ public sealed class LevelWeapons
         for (int i = EffectSpawns.Count - 1; i >= 0; i--)
         {
             var e = EffectSpawns[i];
-            if (e.RibbonEmitter is not null || e.PeriodicEmitter is not null) continue;
+            if (e.RibbonEmitter is not null || e.PeriodicEmitter is not null || e.GlowActor is not null) continue;
             if (e.AnchorShot is { } shot)
             {
                 if (!Shots.Contains(shot))
@@ -2700,6 +2750,55 @@ public sealed class LevelWeapons
             }
 
             if (emitter.IsRetired || emitter.IsFreed)
+                RemoveEffectSpawnAt(i);
+        }
+    }
+
+    internal void SyncGlowActors(int step, bool advanceStandalone)
+    {
+        var pool = SpawnFactory?.ParticlePoolState;
+        for (int i = EffectSpawns.Count - 1; i >= 0; i--)
+        {
+            var effect = EffectSpawns[i];
+            if (effect.GlowActor is not { } actor) continue;
+
+            if (effect.AnchorShot is { } shot)
+            {
+                if (Shots.Contains(shot))
+                {
+                    actor.UpdateOwnerBlock(ShotMotion.FlightBasis(shot.Direction), shot.X, shot.Y, shot.Z);
+                    EffectSpawns[i] = effect with { X = shot.X, Y = shot.Y, Z = shot.Z };
+                }
+                else if (!actor.OwnerRetired)
+                {
+                    actor.RetireOwner(pool);
+                }
+            }
+            else if (effect.NearPlayer)
+            {
+                if (_lastBody is not null && _lastParts is not null)
+                {
+                    var pos = Muzzle(_lastBody, _lastParts, effect.ArmSide);
+                    actor.UpdateOwnerBlock(ArmMatrix(_lastBody, _lastParts, effect.ArmSide).W,
+                        pos.X, pos.Y, pos.Z);
+                    effect = effect with { X = pos.X, Y = pos.Y, Z = pos.Z };
+                }
+                int nextAge = effect.Age + step;
+                EffectSpawns[i] = effect with { Age = nextAge };
+                if (nextAge > effect.LifetimeTicks && !actor.OwnerRetired)
+                    actor.RetireOwner(pool);
+            }
+
+            if (advanceStandalone)
+            {
+                if (!actor.AdvanceFrame(step, pool))
+                {
+                    RemoveEffectSpawnAt(i);
+                    continue;
+                }
+            }
+
+            if (actor.IsRetired || actor.IsFreed)
                 RemoveEffectSpawnAt(i);
         }
     }

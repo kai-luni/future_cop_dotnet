@@ -1489,3 +1489,234 @@ internal sealed class WeaponRibbonEmitter
         }
     }
 }
+
+/// <summary>
+/// Port of the kind-<c>0x59</c> glow draw primitives:
+/// <list type="bullet">
+/// <item><c>gTestFrustumFixedNear</c> (<c>func_80019D90</c>, <c>gTestFrustumFixedNear.c:45-72</c>)</item>
+/// <item><c>gEmitGouraudDisc</c> (<c>func_8001484C</c>, <c>gEmitGouraudDisc.c:75-207</c>)</item>
+/// <item><c>gEmitRayBurst</c> (<c>func_80014490</c>, <c>gEmitRayBurst.c:146-299</c>)</item>
+/// <item><c>gDrawGlowNodeList</c> dispatch (<c>func_80070158</c>, <c>gDrawGlowNodeList.c:134-142</c>)</item>
+/// </list>
+/// </summary>
+internal static class GlowNodeGeometry
+{
+    /// <summary>GP0 draw-mode word emitted before every Gouraud disc / ray burst (ABR 1 additive, <c>gEmitGouraudDisc.c:120</c>, <c>gEmitRayBurst.c:206</c>).</summary>
+    public const uint AdditiveDrawModeWord = 0xE10006A0u;
+
+    /// <summary>Near-depth offset passed by <c>gDrawGlowNodeList.c:134,137,140</c>.</summary>
+    public const int DepthOffset = 0x200;
+
+    /// <summary>
+    /// Port of <c>gTestFrustumFixedNear</c> (<c>func_80019D90</c>, <c>gTestFrustumFixedNear.c:45-72</c>):
+    /// returns 1 when <c>(pz &lt;&lt; 4) &lt;= 0x1000</c>, 0 when outside horizontal/vertical bounds,
+    /// and 2 when inside the view frustum.
+    /// </summary>
+    public static int TestFrustumFixedNear(short px, short py, short pz, int margin, int playerCount)
+    {
+        int depth = pz << 4;
+        if (depth <= 0x1000)
+            return 1;
+        int limit, extentX;
+        if (playerCount == 1)
+        {
+            limit = depth + ((pz << 6) + (margin << 4) + ((margin + margin * 2) >> 2));
+            extentX = px << 8;
+        }
+        else
+        {
+            limit = depth + ((pz << 6) + (margin << 5) + ((margin + margin * 2) >> 3));
+            extentX = px << 9;
+        }
+        if (extentX < 0)
+            extentX = -extentX;
+        if (limit < extentX)
+            return 0;
+        int extentY = py << 10;
+        if (extentY < 0)
+            extentY = -extentY;
+        depth = (depth << 4) - depth + (margin << 6)
+            + (((margin * 8 - margin) * 16 - margin) >> 6);
+        return (depth >= extentY ? 1 : 0) << 1;
+    }
+
+    /// <summary>
+    /// Selects <see cref="EmitGouraudDisc"/> or <see cref="EmitRayBurst"/> for <paramref name="actor"/>
+    /// per <c>gDrawGlowNodeList.c:134-142</c>: <c>unk8C &amp; 2</c> -&gt; Gouraud disc with packed
+    /// angle, <c>unk8C &amp; 4</c> -&gt; ray burst with packed angle/shift, else Gouraud disc with angle 0.
+    /// </summary>
+    public static IReadOnlyList<uint[]> EmitForNode(Kind59GlowActor actor, short sx, short sy, short depth)
+    {
+        short size = unchecked((short)actor.Unk12);
+        int packedAngle = (unchecked((short)actor.Unk90) << 8) | (actor.Unk8F & 0xFF);
+        if ((actor.Unk8C & 2) != 0)
+            return EmitGouraudDisc(sx, sy, depth, actor.Color0Word, actor.Color1Word,
+                actor.Unk8E, size, DepthOffset, packedAngle);
+        if ((actor.Unk8C & 4) != 0)
+            return EmitRayBurst(sx, sy, depth, actor.Color0Word, actor.Color1Word,
+                actor.Unk8E, size, DepthOffset, packedAngle);
+        return EmitGouraudDisc(sx, sy, depth, actor.Color0Word, actor.Color1Word,
+            actor.Unk8E, size, DepthOffset, 0);
+    }
+
+    /// <summary>
+    /// Port of <c>gEmitGouraudDisc</c> (<c>func_8001484C</c>, <c>gEmitGouraudDisc.c:75-207</c>):
+    /// emits one <c>0xE10006A0</c> draw-mode packet followed by <c>fp</c> semi-transparent
+    /// <c>POLY_G3</c> (<c>0x32</c>) triangles fanning around <c>(vx, vy)</c>.
+    /// </summary>
+    public static IReadOnlyList<uint[]> EmitGouraudDisc(short vx, short vy, short depth,
+        uint color0, uint color1, int count, int scale, int offsetZ, int angle)
+    {
+        int key = depth - offsetZ;
+        if (key <= 0)
+            return Array.Empty<uint[]>();
+
+        int scaled = (scale << 9) / depth;                                 // :107-109
+        int i = (scaled / 4) * 4;                                          // :125
+        if (i < 4) i = 4;                                                  // :126-128
+        int diff = i - count;
+        int fp = count + ((diff >> 31) & diff);                            // :129-130 min(count, i)
+        if (fp < 4)
+            return Array.Empty<uint[]>();
+
+        uint col0 = (color0 >> 8) | 0x32000000u;                           // :133-134
+        uint col1 = color1 >> 8;                                           // :135
+        uint tag = (uint)(key & 0xFFFFFF) | 0x06000000u;                   // :136
+        uint xy0 = PackXy(vx, vy);
+
+        var packets = new List<uint[]>(fp + 1);
+        packets.Add(new uint[] { 0x01000000u | (uint)(key & 0xFFFFFF), AdditiveDrawModeWord }); // :120-123
+
+        var tris = new uint[fp][];
+        for (int t = 0; t < fp; t++)
+        {
+            tris[t] = new uint[] { tag, col0, xy0, col1, 0u, col1, 0u };
+            packets.Add(tris[t]);
+        }
+
+        int q0 = 0;
+        int q1 = fp / 4;
+        int q2 = fp / 2;
+        int q3 = (fp * 3) / 4;
+
+        int angleHi = angle >> 8;                                          // :160
+        int angleLo = angle & 0xFF;                                        // :161
+        var (sin0, cos0) = RetailAngles.SinCos(angleHi);                   // :162
+        cos0 = unchecked(cos0 * scaled) >> 16;                             // :164
+        sin0 = unchecked(sin0 * scaled) >> 16;                             // :165
+        int step = 0x20000 / fp;                                           // :166
+
+        for (int k = 1; k <= fp / 4; k++)
+        {
+            var (sin1, cos1) = RetailAngles.SinCos(angleHi + (((k + angleLo) * step) / 32)); // :171
+
+            short c0s = unchecked((short)cos0);
+            short s0s = unchecked((short)sin0);
+            tris[q0][4] = PackXy(unchecked((short)(c0s + vx)), unchecked((short)(s0s + vy)));
+            tris[q1][4] = PackXy(unchecked((short)(vx - s0s)), unchecked((short)(c0s + vy)));
+            tris[q2][4] = PackXy(unchecked((short)(vx - c0s)), unchecked((short)(vy - s0s)));
+            tris[q3][4] = PackXy(unchecked((short)(s0s + vx)), unchecked((short)(vy - c0s)));
+
+            cos1 = unchecked(cos1 * scaled) >> 16;                         // :182
+            sin1 = unchecked(sin1 * scaled) >> 16;                         // :183
+            cos0 = cos1;
+            sin0 = sin1;
+
+            short c1s = unchecked((short)cos1);
+            short s1s = unchecked((short)sin1);
+            tris[q0++][6] = PackXy(unchecked((short)(c1s + vx)), unchecked((short)(s1s + vy)));
+            tris[q1++][6] = PackXy(unchecked((short)(vx - s1s)), unchecked((short)(c1s + vy)));
+            tris[q2++][6] = PackXy(unchecked((short)(vx - c1s)), unchecked((short)(vy - s1s)));
+            tris[q3++][6] = PackXy(unchecked((short)(s1s + vx)), unchecked((short)(vy - c1s)));
+        }
+
+        return packets;
+    }
+
+    /// <summary>
+    /// Port of <c>gEmitRayBurst</c> (<c>func_80014490</c>, <c>gEmitRayBurst.c:146-299</c>):
+    /// emits one <c>0xE10006A0</c> draw-mode packet followed by <c>fp</c> semi-transparent
+    /// <c>POLY_G3</c> (<c>0x32</c>) spike triangles swept in four mirrored quadrants around
+    /// <c>(sx, sy)</c>.
+    /// </summary>
+    public static IReadOnlyList<uint[]> EmitRayBurst(short sx, short sy, short len,
+        uint p1, uint p2, int p3, int p4, int p5, int p6)
+    {
+        int key = len - p5;
+        if (key <= 0)
+            return Array.Empty<uint[]>();
+
+        int quot = (p4 << 9) / len;                                        // :197-198
+        int i = quot << 2;                                                 // :211
+        if (i < 4) i = 4;                                                  // :212-214
+        int delta = i - p3;
+        int fp = p3 + ((delta >> 31) & delta);                             // :215-218
+        if (fp < 4)
+            return Array.Empty<uint[]>();
+
+        uint c2 = (p2 >> 8) | 0x32000000u;                                 // :220-222 tip colour
+        uint c1 = p1 >> 8;                                                 // :223 base colour
+        uint c0 = (uint)(key & 0xFFFFFF) | 0x06000000u;                    // :224
+
+        var packets = new List<uint[]>(fp + 1);
+        packets.Add(new uint[] { 0x01000000u | (uint)(key & 0xFFFFFF), AdditiveDrawModeWord }); // :206-209
+
+        var tris = new uint[fp][];
+        for (int t = 0; t < fp; t++)
+        {
+            tris[t] = new uint[] { c0, c2, 0u, c1, 0u, c1, 0u };
+            packets.Add(tris[t]);
+        }
+
+        int q0 = 0;
+        int q1 = fp / 4;
+        int q2 = fp / 2;
+        int q3 = (fp * 3) / 4;
+
+        int step = 0x20000 / fp;                                           // :247
+        int accu = step;                                                   // :248
+        int angle = p6 >> 8;                                               // :251
+        int shift = p6 & 0xFF;                                             // :252
+
+        for (int k = 1; k <= fp / 4; k++)
+        {
+            var (sine, cosine) = RetailAngles.SinCos(angle + accu / 32);   // :254
+            int va = unchecked(cosine * quot) >> 16;                       // :255-257
+            cosine = va;
+            va >>= shift;                                                  // :259
+            int vb = unchecked(sine * quot) >> 16;                         // :260-261
+            sine = vb;
+            vb >>= shift;                                                  // :263
+            accu += step;                                                  // :265
+
+            SetRayTri(tris[q0++],
+                unchecked((short)(cosine + sx)), unchecked((short)(sine + sy)),
+                unchecked((short)(sx - vb)), unchecked((short)(sy + va)),
+                unchecked((short)(sx + vb)), unchecked((short)(sy - va)));
+            SetRayTri(tris[q1++],
+                unchecked((short)(sx - sine)), unchecked((short)(cosine + sy)),
+                unchecked((short)(sx + va)), unchecked((short)(sy + vb)),
+                unchecked((short)(sx - va)), unchecked((short)(sy - vb)));
+            SetRayTri(tris[q2++],
+                unchecked((short)(sx - cosine)), unchecked((short)(sy - sine)),
+                unchecked((short)(sx + vb)), unchecked((short)(sy - va)),
+                unchecked((short)(sx - vb)), unchecked((short)(sy + va)));
+            SetRayTri(tris[q3++],
+                unchecked((short)(sine + sx)), unchecked((short)(sy - cosine)),
+                unchecked((short)(sx - va)), unchecked((short)(sy - vb)),
+                unchecked((short)(sx + va)), unchecked((short)(sy + vb)));
+        }
+
+        return packets;
+    }
+
+    private static void SetRayTri(uint[] tri, short x0, short y0, short x1, short y1, short x2, short y2)
+    {
+        tri[2] = PackXy(x0, y0);
+        tri[4] = PackXy(x1, y1);
+        tri[6] = PackXy(x2, y2);
+    }
+
+    private static uint PackXy(short x, short y) =>
+        (uint)(((y & 0xFFFF) << 16) | (x & 0xFFFF));
+}
