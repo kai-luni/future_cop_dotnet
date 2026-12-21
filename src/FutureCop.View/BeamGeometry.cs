@@ -1129,6 +1129,12 @@ public sealed class ParticleLight
     /// <summary>gUpdateParticleLight.c:78: world-extent threshold (size &lt;&lt; 5 &gt; 0x500) to spawn lazily.</summary>
     internal const int UpdateSpawnThreshold = 0x500;
 
+    /// <summary>
+    /// The original kind-0x5D request, including the descriptor, extent, surface and both angle
+    /// words consumed by gSpawnDynamicLightEffect.c:54-60 and gSpawnDynamicLightNode.c:142-185.
+    /// Particle-emitter lights do not use this request.
+    /// </summary>
+    public LightRequest? ObjectLightRequest { get; internal set; }
     public int X { get; internal set; }
     public int Y { get; internal set; }
     public int Z { get; internal set; }
