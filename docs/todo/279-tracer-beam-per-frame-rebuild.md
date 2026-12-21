@@ -32,11 +32,12 @@ re-emit it, so the per-frame path consumes no extra RNG draws and no extra geome
   in its own effect list.
 - Port: `src/FutureCop.View/LevelWeapons.cs` stores the `TracerBeam` the shot's `gBeamPartUpdate`
   call creates (`_beamTracers[beam] = BeamGeometry.Tracer(beam, Random());` in `FireBeam` at
-  `:1390`, using the already-clipped far end of the shot's trace as in `gBeamPartUpdate.c:346-350`
-  before `:411`) and `UpdateBeamFrame` (`:1678-1679`) re-emits it without calling `Random()`.
-  Entry is removed when the beam expires (`:1639`).
+  `:1957` (method at `:1877`), using the already-clipped far end of the shot's trace as in
+  `gBeamPartUpdate.c:346-350` before `:411`) and `UpdateBeamFrame` (`:2363`, 0x0C arm
+  `:2391-2399`, re-emission at `:2397-2398`) re-emits it without calling `Random()`.
+  Entry is removed when the beam expires (`:2276`).
 - Regression: `BeamRibbonTracerTests.A0x0CTracerDrawsItsFlagsOnceAtTheShotAndTheFramesAddNone`
-  (`tests/FutureCop.Assets.Tests/BeamRibbonTracerTests.cs:164`) fires shipped CONFT weapon id
+  (`tests/FutureCop.Assets.Tests/BeamRibbonTracerTests.cs:268`) fires shipped CONFT weapon id
   `0x01` (type `0x0C`) via `LevelWeapons.TryFireSlot` on the scene's primary stream, asserts 1 draw
   at the shot and 0 draws on each of the 4 frames, and the same single tracer primitive every
   frame.
@@ -60,6 +61,74 @@ re-emit it, so the per-frame path consumes no extra RNG draws and no extra geome
   the number of RNG draws / tracer primitives across frames matches the C call count; red under the
   current per-frame rebuild (or a mutation restoring it), green after restore and rebuild.
 - `BeamRibbonTracerTests` and the full retail Assets and Gpu suites green, no skips.
+
+## Status (2026-12-21, base 5cc369d (pkg 1225 head), task/1225-279)
+
+Docs-only re-verification at base `5cc369d0c09610d37fbb9833f9e9ea7bb5515e9f` (pkg 1225 head,
+after 260b's beam fade/auto-retire and 323c's map-light draw), with the retail environment
+specified in Implementation. No production, test or tool change: `src/`, `tests/` and `tools/`
+are byte-identical to the base.
+
+Todo-260 lifetime check: 260b (merge `f94a23e`) moved the 0x0B beam lifetime to node-list
+drain/auto-retire (`Beam.NodeListLifetime` `src/FutureCop.View/Beam.cs:181`, `Beam.Expired`
+`:189`, set only in the 0x0B arm of `FireBeam` at `src/FutureCop.View/LevelWeapons.cs:1948`).
+No 0x0C assertion of `BeamRibbonTracerTests` depends on it: the todo-279 regression
+(`BeamRibbonTracerTests.cs:268`) loops `frame < Beam.LifeFrames` (`:295`) and asserts
+`Assert.Empty(weapons.Beams)` (`:306`), which holds because a 0x0C beam never sets
+`NodeListLifetime` and keeps the fixed `LifeFrames` tail (`Beam.cs:32`). The class's 0x0B tests
+(`:114` fade/auto-retire, `:164` interior drift, `:486` arcs-once) do depend on the new
+node-list lifetime; 260b added them and they are green here.
+
+Re-pin table at this base (old pin -> new pin; symbol given where the line pin is fragile):
+
+| Citation | Old pin | New pin at 5cc369d |
+| --- | --- | --- |
+| stored tracer in `FireBeam` (`_beamTracers[beam] = BeamGeometry.Tracer(beam, Random());`) | `LevelWeapons.cs:1390` | `:1957` (`FireBeam` at `:1877`) |
+| per-frame call `UpdateBeamFrame(beam)` | `:1631` | `:2262` (in `AdvanceBeams(bool)` at `:2218`) |
+| entry removal `_beamTracers.Remove(expired)` | `:1639` | `:2276` (expired loop at `:2273`) |
+| `UpdateBeamFrame` definition | `:1650` | `:2363` |
+| 0x0B arm of `UpdateBeamFrame` | `:1658-1671` | `:2371-2390` |
+| 0x0C arm / stored-tracer re-emission | `:1672-1680` (re-emission `:1678-1679`) | `:2391-2399` (re-emission `:2397-2398`) |
+| `gWeaponSlotUpdate` dispatch note | `:1319-1322` | `:538-540` (`TryFireSlot` routing comment) and `BeamType` at `:1868-1871` |
+| four frames `Beam.LifeFrames` | `Beam.cs:28` | `Beam.cs:32` |
+| `BeamGeometry.Tracer(beam, random)` | cited by symbol only | `BeamGeometry.cs:369` (`TracerBeam` record at `:149`) |
+| regression `A0x0CTracerDrawsItsFlagsOnceAtTheShotAndTheFramesAddNone` | `BeamRibbonTracerTests.cs:164` (`:164-204`, witness assert `:194`) | `:268` (`:268-308`, shot-draw assert `:289`, per-frame no-draw assert `:298`) |
+| `SplitScreenViewTests.SoloFrameIsByteIdenticalToTheRecordedBase` | `SplitScreenViewTests.cs:413` | `:465` (not re-run this round; see below) |
+
+The `Problem`/`Evidence` pins and the `Re-verified at 74b83c2` bullet describe the pre-fix state
+and that past head respectively and are left as historical record; the delivered-code pins in
+`## Implementation` are re-pinned in place per the table. The pre-fix per-frame
+`BeamGeometry.Tracer(beam, Random())` add no longer exists in the delivered code; the witness
+mutation below restored it temporarily at `:2397-2398`. The C citations are unchanged in the
+evidence repository: `src/game/renderer-scene/gBeamPartUpdate.c:346-350,409-416` (0x0C arm
+`:409`, `gSpawnTracerBeam` calls `:411`/`:414`), `src/game/gameplay-ai/gWeaponSlotUpdate.c:173-175,191-192`,
+`src/game/renderer-scene/gSpawnTracerBeam.c:46-51`, and
+`src/game/gameplay-ai/gInitFlightSegmentNode.c:59-90`.
+
+The Assets test project build exited `0` (26 warnings, 0 errors). With `--no-build -m:1` and a
+`FullyQualifiedName~` filter in that project, unpiped:
+
+- `BeamRibbonTracerTests`: exit `0`, Failed `0`, Passed `16`, Skipped `0` (the class grew from
+  13 to 16 tests since the 2026-12-20 re-verification; the todo-260/260b commits added them —
+  323c did not touch this class).
+
+Witness mutation: replaced the `UpdateBeamFrame` 0x0C stored-tracer lookup at `:2397-2398` with
+`BeamPrimitives.Add(BeamGeometry.Tracer(beam, Random()));` (the per-frame rebuild this todo
+removed) and rebuilt with `--no-incremental` (exit `0`). `BeamRibbonTracerTests` then exited `1`,
+Failed `1`, Passed `15`, Skipped `0`; the cited regression separately exited `1`, Failed `1`,
+Passed `0`, Skipped `0`, at `BeamRibbonTracerTests.cs:298` (expected `1`, actual `2` draws).
+After restoring the source with `git checkout --`, the SHA-256 pair was equal: before
+`061e6d3620f396ffcb89885cb4f8457518bd8ff9eef032c6768c02309b1acc56`, after
+`061e6d3620f396ffcb89885cb4f8457518bd8ff9eef032c6768c02309b1acc56` (the digest differs from the
+`d6e397ac…` recorded at `74b83c2` because 260b/323c changed the file; the pair equality is the
+witness). After a `--no-incremental` rebuild (exit `0`), the class exited `0`, Failed `0`,
+Passed `16`, Skipped `0`; the single regression exited `0`, Failed `0`, Passed `1`, Skipped `0`.
+
+Per package instructions only the filtered `BeamRibbonTracerTests` class was run at this base;
+`SplitScreenViewTests` (citation re-pinned to `SplitScreenViewTests.cs:465` by reading, not
+re-run) and the unfiltered full retail Assets and Gpu suites were not run, so their green/
+no-skips result is not established here. No in-game, visual, audible, or device behavior was
+observed in this re-verification.
 
 ## Status (2026-12-20)
 
@@ -136,9 +205,12 @@ in-game, visual, audible, or device behavior was observed in this re-verificatio
 
 ## Open
 
-- Run the full retail Assets and Gpu suites on the exact delivery head and verify green with no
-  skips. Not run in the 2026-12-20 re-verification at `87727b4` (package instructions reserve the
-  unfiltered suite for the lead at the integrated head); only the named classes above were run,
-  filtered and green.
-- Kai's personal playtest of 0x0C tracer beams in-game remains open. Device behavior was not checked;
-  any required device-only checks remain unverified.
+- Kai's personal playtest of 0x0C tracer beams in-game remains open. Device behavior was not
+  checked; any required device-only checks remain unverified.
+- The lead-owned full retail Assets and Gpu suites on the exact delivery head, green with no
+  skips, remain open. Not run in the 2026-12-21 re-verification at `5cc369d` (package
+  instructions reserve the unfiltered suite for the lead at the integrated head); only the
+  filtered `BeamRibbonTracerTests` class was run there, green.
+- Asset-free CI remains lead-owned: the disc-backed tests of this area carry
+  `[ConftFact]`/`[RetailFact]` so asset-free CI skips them properly; that gating was not
+  exercised in this re-verification.
