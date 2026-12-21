@@ -46,6 +46,10 @@ public sealed record WeaponEffectSpawn(
     internal LightObjectEffect? LightObject { get; init; }
     /// <summary>Todo 313: the D_8009F784 light nodes this spawn's func_80040734 requests materialized.</summary>
     internal List<ParticleLight>? LightNodes { get; init; }
+    /// <summary>Todo 315: the D_800A22B0 node installed by gAttachPartEffect (gAttachPartEffect.c:199-269).</summary>
+    internal BeamSweepNode? SweepNode { get; init; }
+    /// <summary>Todo 315: res-&gt;flags (+0x10) team bits (0x08 P1 / 0x10 P2) written by gSpawnBeamContactImpact.c:102-125 and gSweepBeamSegments.c:327-354.</summary>
+    internal byte TeamFlags { get; init; }
 }
 
 /// <summary>
@@ -108,7 +112,29 @@ public sealed class LevelWeapons
     /// </summary>
     public DomeEffectPool DomePool => Slots.DomePool;
 
-    private WeaponEffectSpawn? _attachedEffect;
+    /// <summary>
+    /// D_800A22B0 (<c>gOwnerNodeListB</c>, capacity 0xA, <c>gInitEffectPools.c:45</c>): active
+    /// action-0x11 part-effect driver nodes allocated by <c>gAttachPartEffect</c>, looked up by
+    /// <c>gFindActivePartEffectByOwner</c> and swept by <c>gSweepSpritePool</c>.
+    /// </summary>
+    private readonly List<BeamSweepNode> _beamSweepPool = new(BeamSweepNode.PoolCapacity);
+
+    internal IReadOnlyList<BeamSweepNode> BeamSweepNodes => _beamSweepPool;
+
+    /// <summary>
+    /// Binds/clears <c>D_8009F374</c> (<c>gSpawnMotionContext</c>) across the impact
+    /// <c>gSpawnTypeAtOwner</c> calls of <c>gSpawnBeamContactImpact.c:99,:126</c> and
+    /// <c>gSweepBeamSegments.c:323,:356</c>, so <c>gSpawnObjectFromTable.c:411-413</c>'s radial
+    /// contact blast carries the firing owner as its source record.
+    /// </summary>
+    internal Action<uint, LiveEntity?>? SetSpawnMotionContext { get; set; }
+
+    /// <summary>
+    /// Optional resolver for <c>kind == 0x12</c>'s <c>+0xB4</c> linked player entity (and kinds
+    /// 2/7/0x0F's <c>+0xC0/+0xC8</c> owner link in <c>gGetEntitySpawnBank.c:47-57</c>), used by
+    /// <c>gSpawnBeamContactImpact.c:114-125</c> and <c>gSweepBeamSegments.c:340-352</c>.
+    /// </summary>
+    internal Func<LiveEntity, PlayerUnit?>? ResolveLinkedPlayer { get; set; }
 
     internal Action? CycleTarget { get; set; }
     internal Func<CollisionCoord?>? LockedTarget { get; set; }
@@ -938,37 +964,482 @@ public sealed class LevelWeapons
             body.X, body.Y, body.Z, null, MuzzleSide, false));
     }
 
+    /// <summary>
+    /// Port of gAttachPartEffect (<c>func_8005CBCC</c>, <c>gAttachPartEffect.c:175-270</c>,
+    /// <c>asm/us/main.s:89718-89911</c>): refreshes an existing active <c>D_800A22B0</c> node for
+    /// this owner (while <c>!(node-&gt;flags &amp; 2)</c>, <c>gFindActivePartEffectByOwner.c:45-48</c>),
+    /// or allocates a new node, computes the arm/lead basis (:207-231), updates the cell flags
+    /// (<c>&amp;= 0xFB</c>, <c>|= 1</c>, :233-241), installs callback <c>D_8005CA04</c> (:243-244),
+    /// calls <c>gSpawnTypeAtOwner(0, arg5-&gt;unk0F, &amp;local, row, &amp;node-&gt;self)</c> (:246-249),
+    /// and initializes <c>unk2B/unk1C/second/unk1E/flags/unk2A/unk14/unk29/unk18/first/unk10</c>.
+    /// </summary>
     private void AttachPartEffect(ShotDefinition half, (int X, int Y, int Z) muzzle)
     {
-        if (_attachedEffect is { } attached)
+        LiveEntity? owner = _lastBody is { } lastBody ? OwnerOfBody?.Invoke(lastBody) : null;
+        LiveEntity? lockedEntity = LockedEntity?.Invoke();
+
+        // gAttachPartEffect.c:188-189, gFindActivePartEffectByOwner.c:45-48:
+        // match active node with node->second == arg0 && !(node->flags & 2).
+        var existing = FindActivePartEffectByOwner(owner);
+        if (existing is not null)
         {
-            int index = EffectSpawns.IndexOf(attached);
-            if (index >= 0)
+            existing.Lifetime = BeamSweepNode.InitialLifetime;     // :265 node->unk18 = 0x96
+            existing.Target = lockedEntity;                        // :266 node->first = arg2
+            if (lockedEntity is not null)
+                existing.TargetRuntimeId = lockedEntity.RuntimeId; // :267-269 node->unk10 = arg2->unk08
+            return;
+        }
+
+        if (_lastBody is not { } body || _lastParts is not { } parts) return; // :191 arg3 == 0
+        if (_beamSweepPool.Count >= BeamSweepNode.PoolCapacity) return;       // :199 gTakePoolNode == 0
+
+        var node = new BeamSweepNode { Pos = muzzle };                        // :205-206 node->vec = local.vec
+        _beamSweepPool.Insert(0, node);
+
+        // gAttachPartEffect.c:207-231: locked target solves lead direction (speed << 4, arc << 4)
+        // or normalizes (target - muzzle), then gBuildBasisFromAxis; unlocked copies arm coord.
+        Gte.Mat basis;
+        if (LockedTarget?.Invoke() is { } target)
+        {
+            var direction = new int[3];
+            if (half.SpeedWord > 0)
             {
-                _attachedEffect = attached with { Age = 0 };
-                EffectSpawns[index] = _attachedEffect;
-                return;
+                var (dx, dy, dz, scale) = TargetMotion(lockedEntity);
+                LeadDirectionSolver.Solve(
+                    target: new[] { muzzle.X, muzzle.Y, muzzle.Z },
+                    output: direction,
+                    step: half.SpeedWord << 4,                        // :209 arg5->unk06 << 4
+                    maxDistance: half.ArcWord << 4,                   // :210 arg5->unk0A << 4
+                    start: new[] { target.X, target.Y, target.Z },
+                    direction: new[] { dx, dy, dz },
+                    scale: scale);
+            }
+            else
+            {
+                direction[0] = unchecked(target.X - muzzle.X);
+                direction[1] = unchecked(target.Y - muzzle.Y);
+                direction[2] = unchecked(target.Z - muzzle.Z);
+                MechMath.Normalize(direction);                        // :219 func_8001A180
+            }
+            basis = new Gte.Mat(BeamGeometry.BuildBasisFromAxis(direction), 0, 0, 0); // :221 func_800193F8
+        }
+        else
+        {
+            basis = ArmMatrix(body, parts, MuzzleSide);               // :222-231 copy arg3->coord
+        }
+
+        byte column = (byte)half.SecondaryColumn;                     // arg5->unk0F = def + 0x1B
+        PlayerUnit? linkedPlayer = owner is not null ? ResolveLinkedPlayer?.Invoke(owner) : null;
+        int row = owner is not null ? GetEntitySpawnBank(owner, linkedPlayer) : PlayerSpawnBank;
+
+        // gAttachPartEffect.c:233-241: clear bit 2 (&= 0xFB), then set bit 0 (|= 1) in D_800A6578.
+        ClearCellFlags(column, 0x04, 0x01, row);
+
+        // gAttachPartEffect.c:243-244: node->self = node; node->callback = D_8005CA04.
+        node.CallbackInstalled = true;
+
+        // gAttachPartEffect.c:246-249: gSpawnTypeAtOwner(0, arg5->unk0F, &local, row, &node->self).
+        // Cell bit 2 was just cleared and bit 0 set, so deferral cannot hit; non-Created fails.
+        var outcome = CreateFromTable(column, muzzle, muzzle, owner: null, ownerBlock: null,
+            anchorScale: null, row: row);
+        var record = SpawnFactory?.Resolve(row, column)
+            ?? (row == PlayerSpawnBank && _weaponActionRow1.TryGetValue(column, out var r) ? r : null);
+        if (outcome != SpawnAtOwnerOutcome.Created || record is null)
+        {
+            node.Flags = BeamSweepNode.FlagRelease;                   // :248 node->flags = 1
+            return;
+        }
+
+        WeaponRibbonEmitter? emitter = null;
+        if (EmitterEffectParams.FromRecord(record) is { } parameters)
+        {
+            // gSpawnObjectFromTable.c:383 -> gAttachMessageName(0, ...) -> gInitEmitterParticle.c:344-346:
+            // invokes D_8005CA04(3, object, 0, 0) BEFORE seeding the first particle node.
+            emitter = new WeaponRibbonEmitter(parameters, muzzle, basis, Random, ParticleLights,
+                onBeforeSeed: e => HandleBeamSweepEffect(3, record.Kind, e, node, 0));
+        }
+        else
+        {
+            HandleBeamSweepEffect(3, record.Kind, null, node, 0);
+        }
+
+        // gAttachPartEffect.c:252-269: populate node fields after successful spawn.
+        node.HitKind = KindOf(half);                                  // :253 node->unk2B = arg5->unk13
+        node.Damage = unchecked((ushort)half.ObjWord00);              // :254 node->unk1C = arg5->unk00
+        node.Owner = owner;                                           // :255 node->second = arg0
+        node.ImpactColumn = (byte)half.ObjWord0E;                     // :256 node->unk1E = arg5->unk0E
+        node.Flags = 0;                                               // :257 node->flags = 0
+        node.ClearHitTargets();                                       // :258 node->unk2A = 0
+        if (owner is not null)
+            node.OwnerRuntimeId = owner.RuntimeId;                    // :259-261 node->unk14 = owner->unk08
+        node.ImpactCooldown = 0;                                      // :262 node->unk29 = 0
+        node.Lifetime = BeamSweepNode.InitialLifetime;                // :265 node->unk18 = 0x96
+        node.Target = lockedEntity;                                   // :266 node->first = arg2
+        if (lockedEntity is not null)
+            node.TargetRuntimeId = lockedEntity.RuntimeId;            // :267-269 node->unk10 = arg2->unk08
+
+        EffectSpawns.Add(new WeaponEffectSpawn(column, record.Kind, row, half.ObjWord00,
+            BeamSweepNode.InitialLifetime, muzzle.X, muzzle.Y, muzzle.Z, null, MuzzleSide, false)
+        {
+            RibbonEmitter = emitter,
+            SweepNode = node,
+        });
+    }
+
+    /// <summary>
+    /// Port of gFindActivePartEffectByOwner (<c>func_8005CB80</c>,
+    /// <c>gFindActivePartEffectByOwner.c:41-50</c>, <c>asm/us/main.s:89689-89714</c>): first active
+    /// node in <c>D_800A22B0</c> whose <c>second == target</c> and <c>!(flags &amp; 2)</c>.
+    /// </summary>
+    private BeamSweepNode? FindActivePartEffectByOwner(LiveEntity? owner)
+    {
+        for (int i = 0; i < _beamSweepPool.Count; i++)
+        {
+            var node = _beamSweepPool[i];
+            if (ReferenceEquals(node.Owner, owner) && (node.Flags & BeamSweepNode.FlagRetiring) == 0)
+                return node;
+        }
+        return null;
+    }
+
+    /// <summary>
+    /// Port of gSweepSpritePool (<c>func_8005C0C0</c>, <c>gSweepSpritePool.c:51-72</c>):
+    /// releases flag-bit-0 nodes from <c>D_800A22B0</c> and nulls stale <c>first</c>/<c>second</c>
+    /// entity references whose runtime id changed (or whose player entity retired).
+    /// </summary>
+    private void SweepSpritePool()
+    {
+        for (int i = _beamSweepPool.Count - 1; i >= 0; i--)
+        {
+            var node = _beamSweepPool[i];
+            if ((node.Flags & BeamSweepNode.FlagRelease) != 0)        // :60-62
+            {
+                _beamSweepPool.RemoveAt(i);
+                continue;
+            }
+            if (node.Target is not null && node.Target.RuntimeId != node.TargetRuntimeId) // :64-66
+                node.Target = null;
+            if (node.Owner is not null && (node.Owner.RuntimeId != node.OwnerRuntimeId
+                || (node.Owner is PlayerUnit player && player.Dead))) // :68-70
+                node.Owner = null;
+        }
+    }
+
+    /// <summary>
+    /// Port of gHandleBeamSweepEffect (<c>func_8005CA04</c> / <c>D_8005CA04</c>,
+    /// <c>gHandleBeamSweepEffect.c:92-129</c>, <c>asm/us/main.s:89582-89687</c>):
+    /// msg 3 updates emitter flags <c>(&amp; ~8) | 1</c> behind <c>obj-&gt;unk20-&gt;type == 0x57</c>
+    /// and sets <c>obj-&gt;unk10 |= 1</c>; msg 1 ticks <c>t-&gt;unk18</c> (sending msg 8 on
+    /// underflow), checks missing <c>t-&gt;unk08</c> (setting <c>t-&gt;flags |= 2</c> and
+    /// <c>obj-&gt;unkF |= 1</c>), and calls <c>gSweepBeamSegments</c>; msg 2 sets
+    /// <c>t-&gt;flags |= 1</c>.
+    /// </summary>
+    internal int HandleBeamSweepEffect(uint msg, byte objType, WeaponRibbonEmitter? emitter,
+        BeamSweepNode node, int arg2)
+    {
+        switch (msg)
+        {
+            case 3: // gHandleBeamSweepEffect.c:98-103
+                if (objType == SpawnTableEntry.KindEmitter && emitter is not null)
+                    emitter.ApplyBeamSweepInitFlags();                // :100 obj->unk8E = (obj->unk8E & 0xFFF7) | 1
+                emitter?.SetRuntimeFlag10(1);                         // :102 obj->unk10 |= 1
+                break;
+            case 1: // gHandleBeamSweepEffect.c:104-123
+                if (objType == SpawnTableEntry.KindEmitter && emitter is not null)
+                {
+                    if (node.Lifetime >= 0)                           // :107
+                    {
+                        int v = unchecked(node.Lifetime - arg2);      // :108
+                        node.Lifetime = v;                            // :109
+                        if (v < 0)                                    // :110
+                        {
+                            node.Flags |= BeamSweepNode.FlagRetiring; // :111 t->flags |= 2
+                            emitter.StopEmission();                   // :112-114 obj->handler(8, obj, 0, 0)
+                        }
+                    }
+                    if (node.Owner is null)                           // :116-120
+                    {
+                        node.Flags |= BeamSweepNode.FlagRetiring;     // :118 t->flags |= 2
+                        emitter.RetireRequested = true;               // :119 obj->unkF |= 1
+                    }
+                    SweepBeamSegments(objType, emitter, node);        // :121 func_8005C344
+                }
+                return 0;
+            case 2: // gHandleBeamSweepEffect.c:124-126
+                node.Flags |= BeamSweepNode.FlagRelease;              // :125 (*obj->unk1C->unk48)->flags |= 1
+                break;
+        }
+        return 0;
+    }
+
+    /// <summary>
+    /// Port of gSweepBeamSegments (<c>func_8005C344</c>, <c>gSweepBeamSegments.c:190-390</c>,
+    /// <c>asm/us/main.s:89125-89579</c>): raycasts the emitter's segment chain against the map
+    /// (calling <see cref="SpawnBeamContactImpact"/> at :253/:268/:280), then scans active entities
+    /// in <c>D_800A8F90</c> against the <c>[head, tail]</c> segment, deduplicating via
+    /// <c>gInsertSweepHitTarget</c>, delivering message <c>0x0E</c>, and spawning the impact column
+    /// with kind 1 / 0x12 team-flag tagging.
+    /// </summary>
+    internal void SweepBeamSegments(byte objType, WeaponRibbonEmitter emitter, BeamSweepNode tgt)
+    {
+        if (objType != SpawnTableEntry.KindEmitter) return;           // :220-222
+        var particles = emitter.Particles;
+        if (particles.Count == 0) return;                             // :224-227
+
+        const int headIdx = 0;
+        int tailIdx = particles.Count - 1;                            // :228-230
+
+        // gSweepBeamSegments.c:231-283: map raycast (gTraceMapRay(&tgt->pos, &end->pos, &hit, 0, 1)).
+        if (BeamGroundMap is { } map)
+        {
+            if (particles.Count > 1)                                  // :231 head->next != 0
+            {
+                var tailP = particles[tailIdx];
+                var ray = MechCollision.Ray(map,
+                    new Vec3(tgt.Pos.X, tgt.Pos.Y, tgt.Pos.Z),
+                    new Vec3(tailP.X, tailP.Y, tailP.Z),
+                    floors: true, callerS1: unchecked((int)0x80000000));
+                if (ray.Result != 0 && ray.Hit is { } hit)
+                {
+                    int dHit = MechMath.Sqrt12(MechMath.SumSquares3(
+                        unchecked(hit.X - tgt.Pos.X),
+                        unchecked(hit.Y - tgt.Pos.Y),
+                        unchecked(hit.Z - tgt.Pos.Z)));
+                    int s1 = unchecked(dHit << 2) >> 4;               // :239
+                    var headP = particles[headIdx];
+                    int dHead = MechMath.Sqrt12(MechMath.SumSquares3(
+                        unchecked(headP.X - tgt.Pos.X),
+                        unchecked(headP.Y - tgt.Pos.Y),
+                        unchecked(headP.Z - tgt.Pos.Z)));
+                    s1 = unchecked(s1 - (unchecked(dHead << 2) >> 4)); // :244
+                    if (s1 < 0)                                       // :245-255
+                    {
+                        if ((tgt.Flags & BeamSweepNode.FlagRetiring) != 0)
+                        {
+                            emitter.MarkParticleClipped(headIdx);     // :247 head->flags |= 1
+                            return;
+                        }
+                        emitter.SetParticlePosition(headIdx, hit.X, hit.Y, hit.Z); // :250 head->pos = t.v
+                        emitter.MarkParticleClipped(headIdx + 1);     // :251 head->next->flags |= 1
+                        SpawnBeamContactImpact((hit.X, hit.Y, hit.Z),
+                            unchecked((short)headP.Size) << 4, tgt);  // :253 func_8005C184
+                        return;
+                    }
+                    int pIdx = 0;
+                    short step = emitter.Parameters.Limit;            // owner->step (+0x90)
+                    while (pIdx < particles.Count)                    // :257-263
+                    {
+                        if (s1 < 0) break;
+                        s1 = unchecked(s1 - step);
+                        pIdx++;
+                    }
+                    if (pIdx < particles.Count)                       // :264-271
+                    {
+                        tailIdx = pIdx;
+                        if (tailIdx + 1 < particles.Count)            // :266 tail->next != 0
+                        {
+                            emitter.MarkParticleClipped(tailIdx + 1); // :267 tail->next->flags |= 1
+                            SpawnBeamContactImpact((hit.X, hit.Y, hit.Z),
+                                unchecked((short)headP.Size) << 4, tgt); // :268 head->radius << 4
+                        }
+                        emitter.SetParticlePosition(tailIdx, hit.X, hit.Y, hit.Z); // :270 tail->pos = t.v
+                    }
+                }
+            }
+            else                                                      // :272-283 single segment
+            {
+                var headP = particles[headIdx];
+                var ray = MechCollision.Ray(map,
+                    new Vec3(tgt.Pos.X, tgt.Pos.Y, tgt.Pos.Z),
+                    new Vec3(headP.X, headP.Y, headP.Z),
+                    floors: true, callerS1: unchecked((int)0x80000000));
+                if (ray.Result != 0 && ray.Hit is { } hit)
+                {
+                    if ((tgt.Flags & BeamSweepNode.FlagRetiring) != 0)
+                        emitter.MarkParticleClipped(headIdx);         // :276 head->flags |= 1
+                    else
+                        emitter.SetParticlePosition(headIdx, hit.X, hit.Y, hit.Z); // :278 head->pos = t.v
+                    SpawnBeamContactImpact((hit.X, hit.Y, hit.Z),
+                        unchecked((short)headP.Size) << 4, tgt);      // :280 func_8005C184
+                }
             }
         }
 
-        byte column = (byte)half.SecondaryColumn;
-        if (!_weaponActionRow1.TryGetValue(column, out var record)) return;
-        // gAttachPartEffect.c:233-241: the new-node path clears bit 2 and sets bit 0 of the column's
-        // cell flags, so neither the deferral nor the distance gate applies; the 0xC block has no
-        // 0x40 bit and no owner, so the object (and its sound) sits at the part vertex (:205-206).
-        ClearCellFlags(column, 0x04, 0x01);
-        if (!SpawnTableFactory.IsCreated(CreateFromTable(column, muzzle, muzzle))) return;
-        _attachedEffect = new WeaponEffectSpawn(column, record.Kind, 1, half.ObjWord00, 0x96,
-            muzzle.X, muzzle.Y, muzzle.Z, null, MuzzleSide, false);
-        EffectSpawns.Add(_attachedEffect);
+        if ((tgt.Flags & BeamSweepNode.FlagSkipCandidates) != 0) return; // :284-286
+        if (headIdx == tailIdx) return;                               // :287-289
+        if (BeamHitWorld is not { } world) return;
+
+        var head = particles[headIdx];
+        var tail = particles[tailIdx];
+        uint ownerSourceWord = OwnerSourceWord(tgt.Owner);
+        ushort ownerUnk14 = unchecked((ushort)ownerSourceWord);
+
+        var candidates = new List<LiveEntity>(world.Active.Count + ExtraHitTargets.Count);
+        candidates.AddRange(world.Active);
+        candidates.AddRange(ExtraHitTargets);
+        const int lim = 0x14000;                                      // :304
+        foreach (var cand in candidates)
+        {
+            if (tgt.Owner is not null && ownerUnk14 == CandidateUnk14(cand)) continue; // :293
+            if (cand.RuntimeId <= 0 && !ExtraHitTargets.Contains(cand)) continue;      // :296
+            if (cand.PairCoord is not { } candCoord) continue;
+
+            // :299-303: lh 0x6E($s0) + lh 0x10($s2), squared >> 8.
+            int s4 = unchecked((short)candCoord.Width + (short)tail.Size);
+            int dirX = unchecked(tail.X - head.X);
+            int dirY = unchecked(tail.Y - head.Y);
+            int dirZ = unchecked(tail.Z - head.Z);
+            s4 = unchecked((s4 * s4) >> 8);
+            if (RetailAbs(dirX) >= lim || RetailAbs(dirY) >= lim || RetailAbs(dirZ) >= lim)
+                continue;                                             // :305
+
+            var dir = new[] { dirX, dirY, dirZ };
+            MechMath.Normalize(dir);                                  // :306 func_8001A180
+            int diffX = unchecked(candCoord.X - tail.X);
+            int diffY = unchecked(candCoord.Y - tail.Y);
+            int diffZ = unchecked(candCoord.Z - tail.Z);
+            int dotTail = MechMath.Dot(diffX, diffY, diffZ, dir[0], dir[1], dir[2]); // :310
+            (int X, int Y, int Z) impactPos;
+            if (dotTail < 0)                                          // :311-312, neg: :360-388
+            {
+                int toHeadX = unchecked(candCoord.X - head.X);
+                int toHeadY = unchecked(candCoord.Y - head.Y);
+                int toHeadZ = unchecked(candCoord.Z - head.Z);
+                if (MechMath.Dot(toHeadX, toHeadY, toHeadZ, dir[0], dir[1], dir[2]) <= 0)
+                    continue;                                         // :364
+                int px = unchecked(tail.X + MechMath.Fmul(dir[0], dotTail));
+                int py = unchecked(tail.Y + MechMath.Fmul(dir[1], dotTail));
+                int pz = unchecked(tail.Z + MechMath.Fmul(dir[2], dotTail));
+                impactPos = (px, py, pz);
+                diffX = unchecked(candCoord.X - px);
+                diffY = unchecked(candCoord.Y - py);
+                diffZ = unchecked(candCoord.Z - pz);
+            }
+            else
+            {
+                impactPos = (tail.X, tail.Y, tail.Z);                 // :313
+            }
+
+            if (MechMath.SumSquares3(diffX, diffY, diffZ) < s4)       // :314 func_80019FCC < s4
+            {
+                if (tgt.InsertSweepHitTarget(cand) == 0)              // :315 func_8005C2C8
+                {
+                    // :316-320: message 0x0E { tgt->unk08->unk14, tgt->unk1C, tgt->unk2B, tgt->unk08 }.
+                    cand.HandleMessage(14, world, new DirectHit(
+                        ownerSourceWord, unchecked((short)tgt.Damage), tgt.HitKind,
+                        tgt.Owner ?? BeamAttacker));
+                    // :321-356: spawn impact column unk1E with msg.unk49 = 5, msg.unk00 = tail->radius << 4.
+                    SpawnBeamImpactAtPoint(impactPos, unchecked((short)tail.Size) << 4, tgt);
+                }
+            }
+        }
     }
 
+    /// <summary>
+    /// Port of gSpawnBeamContactImpact (<c>func_8005C184</c>, <c>gSpawnBeamContactImpact.c:80-128</c>,
+    /// <c>asm/us/main.s:88992-89080</c>): decrements <c>node-&gt;unk29</c>, returns early when
+    /// <c>(s8)count &gt;= 0</c>, else spawns <c>node-&gt;unk1E</c> through <c>gSpawnTypeAtOwner</c>
+    /// with <c>D_8009F374 = node-&gt;unk08</c> and kind 1 / 0x12 team-flag tagging, clears
+    /// <c>D_8009F374</c>, and reloads <c>node-&gt;unk29 = 5</c>.
+    /// </summary>
+    internal bool SpawnBeamContactImpact((int X, int Y, int Z) pos, int arg1, BeamSweepNode node)
+    {
+        byte count = unchecked((byte)(node.ImpactCooldown - 1));
+        node.ImpactCooldown = count;
+        if (unchecked((sbyte)count) >= 0) return false;               // :89-93
+
+        bool spawned = SpawnBeamImpactAtPoint(pos, arg1, node);
+        node.ImpactCooldown = BeamSweepNode.ImpactCooldownReload;     // :127 always reloads 5
+        return spawned;
+    }
+
+    /// <summary>
+    /// Shared impact-spawn body of <c>gSpawnBeamContactImpact.c:95-126</c> and
+    /// <c>gSweepBeamSegments.c:321-356</c>: prepares <c>msg.unk49 = 5</c>, <c>msg.unk00 = arg1</c>,
+    /// <c>msg.vec = pos</c>, binds <c>D_8009F374</c>, calls
+    /// <c>gSpawnTypeAtOwner(0, node-&gt;unk1E, &amp;msg, gGetEntitySpawnBank(node-&gt;unk08), 0)</c>,
+    /// tags <c>res-&gt;flags</c> with <c>0x08</c>/<c>0x10</c> for kind 1 or 0x12, and clears
+    /// <c>D_8009F374</c>.
+    /// </summary>
+    private bool SpawnBeamImpactAtPoint((int X, int Y, int Z) pos, int arg1, BeamSweepNode node)
+    {
+        LiveEntity? owner = node.Owner;
+        PlayerUnit? linkedPlayer = owner is not null ? ResolveLinkedPlayer?.Invoke(owner) : null;
+        int row = GetEntitySpawnBank(owner, linkedPlayer);
+        // gCreateModelNode.c:230-233: msg.unk49 = 5 (bits 0 and 2) sets anchor scale = unk00 >> 4
+        // when unk00 > 0, else 0x100.
+        short anchorScale = arg1 > 0 ? unchecked((short)(arg1 >> 4)) : (short)0x100;
+        uint sourceWord = owner is not null ? OwnerSourceWord(owner) : 0u;
+        SetSpawnMotionContext?.Invoke(sourceWord, owner);             // D_8009F374 = node->unk08
+        try
+        {
+            var outcome = CreateFromTable(node.ImpactColumn, pos, pos, owner: null, ownerBlock: null,
+                anchorScale: anchorScale, row: row);
+            if (outcome != SpawnAtOwnerOutcome.Created || _created.Count == 0) return false;
+            byte teamFlag = ComputeImpactTeamFlag(owner, linkedPlayer);
+            var primary = _created[0];
+            if (primary.Record.Kind == SpawnTableEntry.KindDomeMeshEffect)
+                OnCellEventNode?.Invoke(node.ImpactColumn, pos.X, pos.Y, pos.Z, primary.NodeWidth);
+            EffectSpawns.Add(new WeaponEffectSpawn(node.ImpactColumn, primary.Record.Kind, row,
+                arg1, BeamGeometry.ImpactEffectParam, pos.X, pos.Y, pos.Z, null, 0, false)
+            {
+                TeamFlags = teamFlag,
+            });
+            return true;
+        }
+        finally
+        {
+            SetSpawnMotionContext?.Invoke(0, null);                   // D_8009F374 = 0
+        }
+    }
+
+    /// <summary>
+    /// Port of gGetEntitySpawnBank (<c>func_8003BF50</c>, <c>gGetEntitySpawnBank.c:41-69</c>):
+    /// returns 1 for kind 1 or 0x12 directly, or when kinds 2/7/0x0F link to a kind-0x12 owner;
+    /// 0 otherwise (including null).
+    /// </summary>
+    internal static int GetEntitySpawnBank(LiveEntity? entity, LiveEntity? linkedOwner = null)
+    {
+        if (entity is null) return 0;
+        return entity.DispatchType switch
+        {
+            1 or 0x12 => 1,
+            7 or 2 or 0x0F => linkedOwner is { DispatchType: 0x12 } ? 1 : 0,
+            _ => 0,
+        };
+    }
+
+    /// <summary>
+    /// Port of the kind 1 / 0x12 team-flag tagging in <c>gSpawnBeamContactImpact.c:104-125</c> and
+    /// <c>gSweepBeamSegments.c:329-354</c>: <c>unkC1 == 0</c> selects bit <c>0x08</c> (Player 1),
+    /// non-zero selects bit <c>0x10</c> (Player 2).
+    /// </summary>
+    internal static byte ComputeImpactTeamFlag(LiveEntity? owner, PlayerUnit? linkedPlayer = null)
+    {
+        if (owner is null) return 0;
+        if (owner.DispatchType == 1 && owner is PlayerUnit player)
+            return player.SlotC1 == 0 ? (byte)0x08 : (byte)0x10;
+        if (owner.DispatchType == 0x12 && linkedPlayer is not null)
+            return linkedPlayer.SlotC1 == 0 ? (byte)0x08 : (byte)0x10;
+        return 0;
+    }
+
+    private uint OwnerSourceWord(LiveEntity? owner) =>
+        owner is PlayerUnit player ? unchecked((uint)player.RecordId) | 0x8000u : BeamSourceWord;
+
+    private static ushort CandidateUnk14(LiveEntity candidate) =>
+        candidate is PlayerUnit player
+            ? unchecked((ushort)(player.RecordId | 0x8000))
+            : unchecked((ushort)candidate.RecordId);
+
+    private static int RetailAbs(int x) => unchecked(((x >> 31) + x) ^ (x >> 31));
+
     /// <summary>The runtime cell-flag writes of the attach paths: clear <paramref name="clear"/>, set <paramref name="set"/>.</summary>
-    private void ClearCellFlags(byte column, ushort clear, ushort set)
+    private void ClearCellFlags(byte column, ushort clear, ushort set, int row = PlayerSpawnBank)
     {
         if (SpawnFactory is not { } factory) return;
-        factory.SetCellFlags(PlayerSpawnBank, column,
-            (ushort)((factory.GetCellFlags(PlayerSpawnBank, column) & ~clear) | set));
+        factory.SetCellFlags(row, column,
+            (ushort)((factory.GetCellFlags(row, column) & ~clear) | set));
     }
 
     private Shot SpawnKind15(MechBody body, ShotDefinition half, Model model,
@@ -1905,13 +2376,13 @@ public sealed class LevelWeapons
 
     private SpawnAtOwnerOutcome CreateFromTable(byte column, (int X, int Y, int Z) position,
         (int X, int Y, int Z) soundAnchor, (int X, int Y, int Z)? owner = null, int[]? ownerBlock = null,
-        short? anchorScale = null)
+        short? anchorScale = null, int row = PlayerSpawnBank)
     {
         if (SpawnFactory is not { } factory) return SpawnAtOwnerOutcome.Rejected;
         _created.Clear();
         var anchors = ViewGroundAnchors?.Invoke()
             ?? (_lastBody is { } body ? new[] { (body.X, body.Z) } : Array.Empty<(int X, int Z)>());
-        var outcome = factory.SpawnTypeAtOwner(column, PlayerSpawnBank, position, anchors, _created,
+        var outcome = factory.SpawnTypeAtOwner(column, row, position, anchors, _created,
             owner, ownerBlock, anchorScale);
         if (!SpawnTableFactory.IsCreated(outcome)) return outcome;
         foreach (var created in _created)
@@ -2040,19 +2511,43 @@ public sealed class LevelWeapons
                 continue;
             }
             var aged = e with { Age = e.Age + RetailClock.TicksPerFrame };
-            if (ReferenceEquals(e, _attachedEffect)) _attachedEffect = aged;
             if (aged.Age > aged.LifetimeTicks)
+            {
+                if (e.SweepNode is { } sweepNode)
+                    HandleBeamSweepEffect(2, e.Kind, null, sweepNode, 0);
                 RemoveEffectSpawnAt(i);
+            }
             else
                 EffectSpawns[i] = aged;
         }
     }
 
-    // gRunEntityWorldTick.c:103 calls the particle pass once with gFrameDelta, independently
-    // of locomotion substeps and of the viewer's projectile slow-motion clock.
+    // gRunEntityWorldTick.c:78-105 order:
+    // 1. gUpdateWorldEffects -> gSweepSpritePool (D_800A22B0);
+    // 2. gUpdateSpawnNodeLifecycle -> message 10 teardown (calling D_8005CA04 msg 2);
+    // 3. gRunSceneListPasses -> gRunPolygonPass (bucket 5 emitters);
+    // 4. gDispatchSpawnSlotTicks -> D_8005CA04 msg 1 (target-lifetime tick + gSweepBeamSegments).
     internal void AdvanceRibbonEmitters(int step, LevelMap? ground)
     {
         if (step <= 0) return;
+
+        // 1. gSweepSpritePool (gRunEntityWorldTick.c:78 -> gUpdateWorldEffects.c:50 -> gSweepSpritePool.c:51-72).
+        SweepSpritePool();
+
+        // 2. gUpdateSpawnNodeLifecycle teardown for attached emitters whose unk0F bit 0 was set
+        //    on a prior frame (gRunEntityWorldTick.c:83-94 -> gInitEmitterParticle.c:366-379).
+        for (int i = EffectSpawns.Count - 1; i >= 0; i--)
+        {
+            var effect = EffectSpawns[i];
+            if (effect.RibbonEmitter is not { RetireRequested: true } emitter) continue;
+            if (effect.SweepNode is { CallbackInstalled: true } node)
+                HandleBeamSweepEffect(2, effect.Kind, emitter, node, 0);
+            emitter.ReleaseAllLights();
+            RemoveEffectSpawnAt(i);
+        }
+
+        // 3. gRunPolygonPass (gRunEntityWorldTick.c:103 -> gRunSceneListPasses.c:50 -> gRunPolygonPass.c:167-310).
+        List<(byte Kind, WeaponRibbonEmitter Emitter, BeamSweepNode Node)>? sweepTicks = null;
         for (int i = EffectSpawns.Count - 1; i >= 0; i--)
         {
             var effect = EffectSpawns[i];
@@ -2062,12 +2557,44 @@ public sealed class LevelWeapons
                 : effect.NearPlayer && _lastBody is not null && _lastParts is not null
                     ? Muzzle(_lastBody, _lastParts, effect.ArmSide)
                     : (effect.X, effect.Y, effect.Z);
-            bool retired = shot is null ? effect.Age + step > effect.LifetimeTicks : !Shots.Contains(shot);
+            bool attached = effect.SweepNode is { CallbackInstalled: true };
+            bool retired = shot is null ? !attached && effect.Age + step > effect.LifetimeTicks : !Shots.Contains(shot);
             if (!emitter.Advance(step, position, retired, ground))
-                RemoveEffectSpawnAt(i);
+            {
+                if (attached)
+                {
+                    // gRunPolygonPass.c:182,:291 sets self->flagsF |= 1; teardown (msg 10 -> msg 2)
+                    // runs on the next gUpdateSpawnNodeLifecycle pass, after this frame's msg 1.
+                    emitter.RetireRequested = true;
+                    (sweepTicks ??= new()).Add((effect.Kind, emitter, effect.SweepNode!));
+                }
+                else
+                {
+                    RemoveEffectSpawnAt(i);
+                }
+            }
             else
-                EffectSpawns[i] = effect with { Age = effect.Age + step, X = position.Item1,
-                    Y = position.Item2, Z = position.Item3 };
+            {
+                EffectSpawns[i] = effect with
+                {
+                    Age = effect.Age + step,
+                    X = position.Item1,
+                    Y = position.Item2,
+                    Z = position.Item3,
+                };
+                if (attached)
+                    (sweepTicks ??= new()).Add((effect.Kind, emitter, effect.SweepNode!));
+            }
+        }
+
+        // 4. gDispatchSpawnSlotTicks (gRunEntityWorldTick.c:105 -> gDispatchSpawnSlotTicks.c:47-54 -> D_8005CA04 msg 1).
+        if (sweepTicks is not null)
+        {
+            for (int i = 0; i < sweepTicks.Count; i++)
+            {
+                var (kind, emitter, node) = sweepTicks[i];
+                HandleBeamSweepEffect(1, kind, emitter, node, step);
+            }
         }
     }
 

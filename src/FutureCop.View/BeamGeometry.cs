@@ -378,6 +378,26 @@ public static class BeamGeometry
     }
 
     /// <summary>
+    /// func_800193F8 gBuildBasisFromAxis (gBuildBasisFromAxis.c:53-59): orthonormal 3x3 basis whose
+    /// third row is <paramref name="axis"/>, first row is <c>normalize(axis.z, 0, -axis.x)</c>, and
+    /// second row is <c>gGteCrossProduct(axis, row0)</c>. Used by gAttachPartEffect.c:221 for the
+    /// locked-target orientation of an action-0x11 attachment.
+    /// </summary>
+    internal static int[] BuildBasisFromAxis(int[] axis)
+    {
+        var row0 = new[] { axis[2], 0, unchecked(-axis[0]) };
+        MechMath.Normalize(row0);
+        var row1 = new int[3];
+        MechMath.GteCross(axis, row0, row1);
+        return new[]
+        {
+            row0[0], row0[1], row0[2],
+            row1[0], row1[1], row1[2],
+            axis[0], axis[1], axis[2],
+        };
+    }
+
+    /// <summary>
     /// D_8009AF94 (SLUS_007.39 file offset 0x8B794): the three color words func_800596C4 picks
     /// with <c>func_80019668() % 3</c> (gEmitObjectBeamSegment.c:86). The word is stored at
     /// descriptor +0x10 (D_8009AF88) and gDrawBeamQuad reads those four bytes as the UV bytes
@@ -1148,6 +1168,76 @@ internal readonly record struct EmitterRibbonTexture(int Page, int U, int V, int
 }
 
 /// <summary>
+/// One 0x60-byte sprite/beam-sweep driver node of <c>D_800A22B0</c> (<c>gOwnerNodeListB</c>,
+/// <c>gInitEffectPools.c:45</c>, capacity 0xA), allocated by <c>gAttachPartEffect</c>
+/// (<c>gAttachPartEffect.c:199</c>), swept by <c>gSweepSpritePool</c> (<c>gSweepSpritePool.c:51-72</c>)
+/// and driven by <c>gHandleBeamSweepEffect</c> (<c>D_8005CA04</c>, <c>gHandleBeamSweepEffect.c:92-129</c>).
+/// </summary>
+internal sealed class BeamSweepNode
+{
+    /// <summary>gInitEffectPools.c:45: gInitIntrusiveNodePool(&amp;gOwnerNodeListB, 0x60, 0xA).</summary>
+    internal const int PoolCapacity = 0x0A;
+    /// <summary>gAttachPartEffect.c:265: node-&gt;unk18 = 0x96 (150 retail ticks).</summary>
+    internal const int InitialLifetime = 0x96;
+    /// <summary>gInsertSweepHitTarget.c:38: 10-entry deduplicating hit set.</summary>
+    internal const int MaxHitTargets = 0x0A;
+    /// <summary>gSpawnBeamContactImpact.c:127: node-&gt;unk29 = 5 (one spawn per 6 calls).</summary>
+    internal const byte ImpactCooldownReload = 5;
+    /// <summary>node-&gt;flags bit 0: release in gSweepSpritePool (gHandleBeamSweepEffect.c:125, gSweepSpritePool.c:60).</summary>
+    internal const byte FlagRelease = 0x01;
+    /// <summary>node-&gt;flags bit 1: retiring / excluded from gFindActivePartEffectByOwner (gHandleBeamSweepEffect.c:111,:118, gFindActivePartEffectByOwner.c:46).</summary>
+    internal const byte FlagRetiring = 0x02;
+    /// <summary>node-&gt;flags bit 3: skip candidate scan (gSweepBeamSegments.c:284).</summary>
+    internal const byte FlagSkipCandidates = 0x08;
+
+    private readonly List<LiveEntity> _hitTargets = new(MaxHitTargets);
+
+    /// <summary>node +0x04 (<c>first</c>): locked target at attach/refresh time (gAttachPartEffect.c:266).</summary>
+    internal LiveEntity? Target { get; set; }
+    /// <summary>node +0x10 (<c>unk10</c>): cached <c>Target.RuntimeId</c> (gAttachPartEffect.c:268, gSweepSpritePool.c:64).</summary>
+    internal int TargetRuntimeId { get; set; }
+    /// <summary>node +0x08 (<c>second</c> / <c>unk08</c>): owner entity (gAttachPartEffect.c:255).</summary>
+    internal LiveEntity? Owner { get; set; }
+    /// <summary>node +0x14 (<c>unk14</c>): cached <c>Owner.RuntimeId</c> (gAttachPartEffect.c:260, gSweepSpritePool.c:68).</summary>
+    internal int OwnerRuntimeId { get; set; }
+    /// <summary>node +0x18 (<c>unk18</c>): target lifetime countdown (gAttachPartEffect.c:265, gHandleBeamSweepEffect.c:107-115).</summary>
+    internal int Lifetime { get; set; }
+    /// <summary>node +0x1C (<c>unk1C</c>): damage word <c>arg5-&gt;unk00</c> = <c>def + 0x0C</c> (gAttachPartEffect.c:254).</summary>
+    internal ushort Damage { get; set; }
+    /// <summary>node +0x1E (<c>unk1E</c>): impact column <c>arg5-&gt;unk0E</c> = <c>def + 0x1A</c> (gAttachPartEffect.c:256).</summary>
+    internal byte ImpactColumn { get; set; }
+    /// <summary>node +0x24 (<c>callback</c>): true when <c>D_8005CA04</c> is installed (gAttachPartEffect.c:244).</summary>
+    internal bool CallbackInstalled { get; set; }
+    /// <summary>node +0x28 (<c>flags</c>): bit 0 release, bit 1 retiring, bit 3 skip candidates.</summary>
+    internal byte Flags { get; set; }
+    /// <summary>node +0x29 (<c>unk29</c>): rate-limit counter for gSpawnBeamContactImpact (gAttachPartEffect.c:262, gSpawnBeamContactImpact.c:89-93,:127).</summary>
+    internal byte ImpactCooldown { get; set; }
+    /// <summary>node +0x2B (<c>unk2B</c>): hit kind byte <c>arg5-&gt;unk13</c> = <c>def + 0x1F</c> (gAttachPartEffect.c:253).</summary>
+    internal byte HitKind { get; set; }
+    /// <summary>node +0x2C..+0x34 (<c>vec</c>): part vertex captured at attach time (gAttachPartEffect.c:205-206).</summary>
+    internal (int X, int Y, int Z) Pos { get; set; }
+    /// <summary>node +0x2A/<c>+0x38</c>: deduplicated hit targets (up to 10, gInsertSweepHitTarget.c:34-49).</summary>
+    internal IReadOnlyList<LiveEntity> HitTargets => _hitTargets;
+
+    /// <summary>
+    /// Port of gInsertSweepHitTarget (<c>func_8005C2C8</c>, <c>gInsertSweepHitTarget.c:34-49</c>):
+    /// returns 0 if <paramref name="candidate"/> was newly inserted, or 1 if the 10-entry set is
+    /// full or already contains <paramref name="candidate"/>.
+    /// </summary>
+    internal byte InsertSweepHitTarget(LiveEntity candidate)
+    {
+        if (_hitTargets.Count >= MaxHitTargets) return 1;
+        for (int i = 0; i < _hitTargets.Count; i++)
+            if (ReferenceEquals(_hitTargets[i], candidate))
+                return 1;
+        _hitTargets.Add(candidate);
+        return 0;
+    }
+
+    internal void ClearHitTargets() => _hitTargets.Clear();
+}
+
+/// <summary>
 /// The 40-node pool of gCreateEmitterObject.c:132-140. Message 0 seeds the first node;
 /// gRunPolygonPass.c:198-305 emits at the anchor, then advances the newest-first chain.
 /// </summary>
@@ -1161,11 +1251,16 @@ internal sealed class WeaponRibbonEmitter
     private int _flags;
     internal EmitterEffectParams Parameters { get; }
     internal int Flags => _flags;
+    /// <summary>obj +0x10 (<c>unk10</c>): bit 0 set by gHandleBeamSweepEffect msg 3 (gHandleBeamSweepEffect.c:102).</summary>
+    internal byte RuntimeFlags10 { get; private set; }
+    /// <summary>obj +0x0F bit 0 (<c>unkF &amp; 1</c>): retirement requested for next gUpdateSpawnNodeLifecycle pass (gRunPolygonPass.c:182,:291, gHandleBeamSweepEffect.c:119).</summary>
+    internal bool RetireRequested { get; set; }
     internal (int X, int Y, int Z) Anchor { get; private set; }
     internal IReadOnlyList<Particle> Particles => _active;
 
     internal WeaponRibbonEmitter(EmitterEffectParams parameters, (int X, int Y, int Z) anchor,
-        Gte.Mat basis, Func<uint> random, IList<ParticleLight>? lights = null)
+        Gte.Mat basis, Func<uint> random, IList<ParticleLight>? lights = null,
+        Action<WeaponRibbonEmitter>? onBeforeSeed = null)
     {
         Parameters = parameters;
         Anchor = anchor;
@@ -1179,7 +1274,36 @@ internal sealed class WeaponRibbonEmitter
         int[] row = ScriptRender.Rotation(yaw, -pitch, 0).W;
         int Offset(int index) => ((row[index] >> 4) * parameters.Radius) >> 12;
         _offset = (Offset(6), Offset(7), Offset(8));
+        // gInitEmitterParticle.c:344-346 invokes sub->callback(3, object, 0, 0) before seeding.
+        onBeforeSeed?.Invoke(this);
         Spawn();
+    }
+
+    // gHandleBeamSweepEffect.c:99-101: msg 3 clears bit 3 (ground clip) and sets bit 0 (retire when empty).
+    internal void ApplyBeamSweepInitFlags() => _flags = (_flags & ~8) | 1;
+
+    // gHandleBeamSweepEffect.c:102: msg 3 sets obj->unk10 |= 1.
+    internal void SetRuntimeFlag10(byte mask) => RuntimeFlags10 |= mask;
+
+    // gInitEmitterParticle.c:391-393: msg 8 stops emission without message 7's immediate 0x4000 teardown.
+    internal void StopEmission() => _flags |= 0x2001;
+
+    // gSweepBeamSegments.c:250,:270,:278: moves segment node position to the map raycast contact point.
+    internal void SetParticlePosition(int index, int x, int y, int z)
+    {
+        var p = _active[index];
+        p.X = x;
+        p.Y = y;
+        p.Z = z;
+        _active[index] = p;
+    }
+
+    // gSweepBeamSegments.c:247,:251,:267,:276: sets node->flags |= 1 (p->flags bit 0, HitGround).
+    internal void MarkParticleClipped(int index)
+    {
+        var p = _active[index];
+        p.HitGround = true;
+        _active[index] = p;
     }
 
     internal bool Advance(int step, (int X, int Y, int Z) ownerPosition, bool ownerRetired,
@@ -1304,7 +1428,7 @@ internal sealed class WeaponRibbonEmitter
     }
 
     // gInitEmitterParticle.c:372-377 (case 10 teardown).
-    private void ReleaseAllLights()
+    internal void ReleaseAllLights()
     {
         if ((_flags & 2) == 0 || _lights is null) return;
         for (int i = 0; i < _active.Count; i++)

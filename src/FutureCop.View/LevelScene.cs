@@ -177,6 +177,7 @@ public sealed partial class LevelScene
     private bool _enemyFireEnabled;
 
     private SpawnTableFactory? _spawnFactory;
+    private (uint SourceWord, LiveEntity? Owner) _spawnMotionContext;
 
     /// <summary>
     /// The mission's one D_800A7040 table with its D_800A6578 flag grid, shared by the enemy fire
@@ -193,13 +194,13 @@ public sealed partial class LevelScene
                 _spawnFactory.Random = () => unchecked((uint)_primaryRandom.Next());
                 _spawnFactory.OnPeriodicEmitterSpawned = RegisterPeriodicEmitter;
                 // gSpawnObjectFromTable.c:411-413: the record's +0x2E strength and +0x30 radius start
-                // a func_800410BC blast at the spawn point. The walker is the level's active list
-                // (D_800A8F98) and the call carries no source record (D_8009F374 is 0 here).
+                // a func_800410BC blast at the spawn point with D_8009F374 (_spawnMotionContext) as the
+                // source record (0/null outside gSpawnBeamContactImpact / gSweepBeamSegments).
                 _spawnFactory.OnRadialContact = (position, strength, radius) =>
                 {
                     if (Entities is { } world)
                         RadialContactDamage.Apply(world, new[] { position.X, position.Y, position.Z },
-                            strength, radius, 0, null);
+                            strength, radius, _spawnMotionContext.SourceWord, _spawnMotionContext.Owner);
                 };
             }
             return _spawnFactory;
@@ -575,6 +576,8 @@ public sealed partial class LevelScene
             // gWeaponSlotUpdate.c:181/:186 and gWeaponFireDispatch.c:163 forward the firing
             // player entity as the cue's owner; the body resolves to D_8009FA58[slot].
             OwnerOfBody = PlayerEntityOf,
+            // gSpawnBeamContactImpact.c:99,:126 and gSweepBeamSegments.c:323,:356 bind D_8009F374.
+            SetSpawnMotionContext = (sourceWord, owner) => _spawnMotionContext = (sourceWord, owner),
         };
 
     private bool _fireEnabled;
@@ -5584,12 +5587,25 @@ public sealed partial class LevelScene
     private void DrawPacket(uint[] p)
     {
         byte code = (byte)(p[1] >> 24);
+        if (code == 0xE1)
+        {
+            _gpuAbr = (int)((p[1] >> 5) & 3);
+            return;
+        }
         bool semi = (code & 2) != 0;
         ushort clut = (ushort)(p[3] >> 16);
         // Packed 0xRRGGBB from a packet colour word (low byte = red, as the GPU reads it).
         static uint Rgb3(uint w) => (w & 0xFF) << 16 | (w & 0xFF00) | (w >> 16) & 0xFF;
         switch (code & ~2)
         {
+            case 0x38:
+            {
+                // POLY_G4 (0x38 opaque / 0x3A semi-transparent, gDrawRibbonList.c:414-471).
+                uint c0 = Rgb3(p[1]), c1 = Rgb3(p[3]), c2 = Rgb3(p[5]), c3 = Rgb3(p[7]);
+                GouraudTri(p[2], c0, p[4], c1, p[6], c2, semi);
+                GouraudTri(p[4], c1, p[8], c3, p[6], c2, semi);
+                break;
+            }
             case 0x24:
             {
                 ushort tpage = (ushort)(p[5] >> 16);
@@ -6119,11 +6135,52 @@ public sealed partial class LevelScene
                 var (dx1, dy1) = normals[i + 1];
                 uint xy0 = (uint)PackXy(ax + dx0, ay + dy0), xy1 = (uint)PackXy(ax - dx0, ay - dy0);
                 uint xy2 = (uint)PackXy(bx + dx1, by + dy1), xy3 = (uint)PackXy(bx - dx1, by - dy1);
+                int depth = (a.Screen.Z + b.Screen.Z) >> 1;
+                if ((emitter.Flags & 4) != 0)
+                {
+                    // gDrawRibbonList.c:395-471: untextured flag-4 emitters emit DR_TPAGE 0xE10006A0
+                    // (ABR 1 additive) followed by two semi-transparent POLY_G4 (0x3A) half-ribbons
+                    // fading from centreline colour to black outer edges.
+                    uint midA = (uint)PackXy(ax, ay), midB = (uint)PackXy(bx, by);
+                    _drawQueue.Add(new DrawItem
+                    {
+                        Key = depth - 0x100,
+                        Order = drawOrder++,
+                        Packet = new uint[] { 0x01000000u | (ushort)(depth - 0x100), 0xE10006A0u },
+                    });
+                    _drawQueue.Add(new DrawItem
+                    {
+                        Key = depth - 0x100,
+                        Order = drawOrder++,
+                        Packet = new uint[]
+                        {
+                            0x08000000u | (ushort)(depth - 0x100),
+                            0x3A000000u, xy0,
+                            0x3A000000u | a.Colour, midA,
+                            0u, xy2,
+                            b.Colour, midB,
+                        },
+                    });
+                    _drawQueue.Add(new DrawItem
+                    {
+                        Key = depth - 0x100,
+                        Order = drawOrder++,
+                        Packet = new uint[]
+                        {
+                            0x08000000u | (ushort)(depth - 0x100),
+                            0x3A000000u | a.Colour, midA,
+                            0u, xy1,
+                            b.Colour, midB,
+                            0u, xy3,
+                        },
+                    });
+                    quads += 2;
+                    continue;
+                }
                 var tex = EmitterRibbonTexture.Resolve(p.TextureMode, b.TextureFrame);
                 uint uv0 = (uint)(tex.U | (tex.V << 8));
                 uint uv1 = uv0 + (uint)(tex.Width - 1);
                 uint dv = (uint)((tex.Height - 1) << 8);
-                int depth = (a.Screen.Z + b.Screen.Z) >> 1;
                 _drawQueue.Add(new DrawItem
                 {
                     Key = depth - 0x100,
@@ -6329,6 +6386,68 @@ public sealed partial class LevelScene
         {
             Tri(a, UV(0), w, b, UV(1), w, c2, UV(2), w, rec.Tpage, rec.Clut, face.Semi);
             Tri(b, UV(1), w, d, UV(3), w, c2, UV(2), w, rec.Tpage, rec.Clut, face.Semi);
+        }
+    }
+
+    /// <summary>Untextured Gouraud triangle for POLY_G4 (0x38/0x3A, gDrawRibbonList.c:395-471).</summary>
+    private void GouraudTri(uint p0, uint c0, uint p1, uint c1, uint p2, uint c2, bool semi)
+    {
+        var pass = Pass;
+        int x0 = Sx(p0) + pass.OffsetX, y0 = Sy(p0);
+        int x1 = Sx(p1) + pass.OffsetX, y1 = Sy(p1);
+        int x2 = Sx(p2) + pass.OffsetX, y2 = Sy(p2);
+        int area = (x1 - x0) * (y2 - y0) - (y1 - y0) * (x2 - x0);
+        if (area == 0) return;
+        int r0 = (int)(c0 >> 16) & 0xFF, g0 = (int)(c0 >> 8) & 0xFF, b0c = (int)c0 & 0xFF;
+        int r1 = (int)(c1 >> 16) & 0xFF, g1 = (int)(c1 >> 8) & 0xFF, b1c = (int)c1 & 0xFF;
+        int r2 = (int)(c2 >> 16) & 0xFF, g2 = (int)(c2 >> 8) & 0xFF, b2c = (int)c2 & 0xFF;
+        if (Sink is not null)
+        {
+            Sink.FlatTriangle(x0, y0, x1, y1, x2, y2,
+                (byte)((r0 + r1 + r2) / 3), (byte)((g0 + g1 + g2) / 3), (byte)((b0c + b1c + b2c) / 3));
+            return;
+        }
+        int minX = Math.Max(pass.ClipX0, Math.Min(x0, Math.Min(x1, x2))), maxX = Math.Min(pass.ClipX1 - 1, Math.Max(x0, Math.Max(x1, x2)));
+        int minY = Math.Max(0, Math.Min(y0, Math.Min(y1, y2))), maxY = Math.Min(Height - 1, Math.Max(y0, Math.Max(y1, y2)));
+        if (minX > maxX || minY > maxY) return;
+        double inv = 1.0 / area;
+        int abr = _gpuAbr;
+        bool blend = semi && !SemiBlendDisabled;
+        byte[] rgbBuf = Rgb;
+        int dw0x = y1 - y2, dw0y = x2 - x1;
+        int dw1x = y2 - y0, dw1y = x0 - x2;
+        int dw2x = y0 - y1, dw2y = x1 - x0;
+        int rowW0 = (x1 - minX) * (y2 - minY) - (y1 - minY) * (x2 - minX);
+        int rowW1 = (x2 - minX) * (y0 - minY) - (y2 - minY) * (x0 - minX);
+        int rowW2 = (x0 - minX) * (y1 - minY) - (y0 - minY) * (x1 - minX);
+        bool positiveArea = area > 0;
+        for (int y = minY; y <= maxY; y++)
+        {
+            int w0 = rowW0, w1 = rowW1, w2 = rowW2;
+            int rowBase = (y * Width + minX) * 3;
+            for (int x = minX; x <= maxX; x++, w0 += dw0x, w1 += dw1x, w2 += dw2x, rowBase += 3)
+            {
+                if (positiveArea ? ((w0 | w1 | w2) < 0) : (w0 > 0 || w1 > 0 || w2 > 0)) continue;
+                double bw0 = w0 * inv, bw1 = w1 * inv, bw2 = w2 * inv;
+                int cr = Math.Clamp((int)Math.Round(bw0 * r0 + bw1 * r1 + bw2 * r2), 0, 255);
+                int cg = Math.Clamp((int)Math.Round(bw0 * g0 + bw1 * g1 + bw2 * g2), 0, 255);
+                int cb = Math.Clamp((int)Math.Round(bw0 * b0c + bw1 * b1c + bw2 * b2c), 0, 255);
+                if (blend)
+                {
+                    int br = rgbBuf[rowBase], bg = rgbBuf[rowBase + 1], bb = rgbBuf[rowBase + 2];
+                    (cr, cg, cb) = abr switch
+                    {
+                        0 => ((br + cr) >> 1, (bg + cg) >> 1, (bb + cb) >> 1),
+                        1 => (Math.Min(255, br + cr), Math.Min(255, bg + cg), Math.Min(255, bb + cb)),
+                        2 => (Math.Max(0, br - cr), Math.Max(0, bg - cg), Math.Max(0, bb - cb)),
+                        _ => (Math.Min(255, br + (cr >> 2)), Math.Min(255, bg + (cg >> 2)), Math.Min(255, bb + (cb >> 2))),
+                    };
+                }
+                rgbBuf[rowBase] = (byte)cr; rgbBuf[rowBase + 1] = (byte)cg; rgbBuf[rowBase + 2] = (byte)cb;
+            }
+            rowW0 += dw0y;
+            rowW1 += dw1y;
+            rowW2 += dw2y;
         }
     }
 
