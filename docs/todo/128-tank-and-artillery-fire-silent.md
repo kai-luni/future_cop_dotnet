@@ -7,17 +7,17 @@ audible in the same level, so the positional sound path itself works.
 ## Evidence
 
 - The producers are wired: `src/FutureCop.View/LevelSceneArmy.cs:101` assigns
-  `world.OnPlaySound = PlayWorldSound`, and `src/FutureCop.View/LevelScene.cs:339-352`
+  `world.OnPlaySound = PlayWorldSound`, and `src/FutureCop.View/LevelScene.cs:354-367`
   plays the request through `SfxMixer` on the active listener record. That record is the
   focus or player entity's own position and view yaw
-  (`src/FutureCop.View/LevelScene.cs:297-314`, `:320-321`;
+  (`src/FutureCop.View/LevelScene.cs:312-329`, `:335-336`;
   `gRunGameFrameLoop.c:152-165`), not the camera eye. The menu host assigns the mixer on
-  scene entry (`tools/FcMainMenu/Program.cs:61`) and never overrides the listener.
+  scene entry (`tools/FcMainMenu/Program.cs:93`) and never overrides the listener.
 - The gate is unconditional in the port: `src/FutureCop.Game/EnemyWeaponFire.cs:272`
   and `:276` play `s2.W1C` at `actor.PositionX/PositionZ` on both the `SoundTail` and
   `SoundTailOnly` paths, so a firing unit always emits one request.
 - The one test that covers audibility drives a **linked turret**, not a free-standing
-  Csac unit: `tests/FutureCop.Assets.Tests/PositionalWorldSoundTests.cs:346-376`
+  Csac unit: `tests/FutureCop.Assets.Tests/PositionalWorldSoundTests.cs:349-379`
   (`TurretFirePlaysTheFireSoundPositionallyAtTheShooter`) belongs to the
   `SpawnTurretScene` fixture and asserts one `Positional` play. No test drives a
   type-5 tank or an artillery unit through `ArmySounds` and asserts a started voice.
@@ -33,9 +33,9 @@ audible in the same level, so the positional sound path itself works.
   player weapon loop is active. (Stale text fixed: when this todo was opened the port
   capped the pool at 16 voices and evicted only `IsOneShot` voices; todo 234, commits
   `c69d211`/`d701346`, since ported the retail 24-voice allocator of func_80046B04
-  with the per-bank cap and priority steal — `src/FutureCop.Audio/SoundMixer.cs:21`
-  `MaxVoices = 0x18`, `AllocPriorityVoice` `:841-842` / `AllocPriorityVoiceLocked`
-  `:852-903`.)
+  with the per-bank cap and priority steal — `src/FutureCop.Audio/SoundMixer.cs:23`
+  `MaxVoices = 0x18`, `AllocPriorityVoice` `:917-927` / `AllocPriorityVoiceLocked`
+  `:929-978`.)
 
 ## Task
 
@@ -137,9 +137,89 @@ Citations re-pinned at `7bcba6b137c1bcf2be8a763082ce01bca64359d2`:
 Retail silence for the `0x00` ids is verified from the C, no playtest needed:
 `gResolveSoundRecordIndex.c:55,67` returns `0xFF` for id 0 (`if (id > 0)` gate, spot-checked)
 and `gPlayPositionalSoundEffect.c:35-36` skips the play on slot `0xFF` (spot-checked); the
-port matches (`src/FutureCop.Audio/SoundBank.cs:105`, `src/FutureCop.Audio/SoundMixer.cs:710-722`).
+port matches (`src/FutureCop.Audio/SoundBank.cs:103`, `src/FutureCop.Audio/SoundMixer.cs:783-799`).
 No mobile CONFT record uses key 2, the only definition carrying `0x00` (verified by
 `ArmyFireSoundTests.ConftMobileUnitRecordsResolveAFireSoundIdThatStartsAVoice`).
+
+## Status (2026-12-21, base 45ac0ed63287a8c0e3ac549b999469b4c07c3a1c, task/1225-128)
+
+Docs-only re-verification at pkg 1225 head. No production code changed; `src/`, `tests/`,
+`tools/` are byte-identical to base. All five ancestor commits (`e11f8d4`, `9ce9a9f`,
+`e2eb855`, `c69d211`, `d701346`) confirmed via `git merge-base --is-ancestor`.
+
+Filtered runs at this head (`FC_REQUIRE_RETAIL=1`, `FC_RETAIL_DISC=$PWD/build/disc/files`,
+`FUTURECOP_SLUS=$PWD/build/disc/files/SLUS_007.39`; `dotnet build
+tests/FutureCop.Assets.Tests/FutureCop.Assets.Tests.csproj -m:1 --no-incremental` -> 0 errors,
+then `dotnet test ... --no-build -m:1 --filter "FullyQualifiedName~<class>"` unpiped):
+
+| class | exit | failed | passed | skipped |
+| --- | --- | --- | --- | --- |
+| `PositionalWorldSoundTests` | 0 | 0 | 16 | 0 |
+| `ArmyFireSoundTests` | 0 | 0 | 8 | 0 |
+| `SplitWorldSoundTests` | 0 | 0 | 14 | 0 |
+| `CameraOverrideFocusTests` | 0 | 0 | 3 | 0 |
+
+Mutation arm (b) — play id `0` instead of `s2.W1C` in `src/FutureCop.Game/EnemyWeaponFire.cs:272,276`:
+sha256 `1044764ea078e76c185a4d1934ce93f57e60995c871689c656c7536519043eaf` (normal) ->
+`ee60cef20524c51a8710ffe4b7bd0c93dc3c0645327679940c5c56852b36811b` (mutant). After
+`dotnet build ... --no-incremental -m:1` (0 errors), `ArmyFireSoundTests` returned exit 1
+with 6 failed / 2 passed / 0 skipped (Total 8). Failing tests:
+
+- `FutureCop.Assets.Tests.ArmyFireSoundTests.Type28CarrierIsSilentAndItsMountedChildrenPlayTheFireSoundAtTheirPartPositions`
+- `FutureCop.Assets.Tests.ArmyFireSoundTests.FreeStandingType9LobUnitFirePlaysSound0x51PositionallyAtTheShooter(recordId: 8)`
+- `FutureCop.Assets.Tests.ArmyFireSoundTests.FreeStandingType9LobUnitFirePlaysSound0x51PositionallyAtTheShooter(recordId: 6)`
+- `FutureCop.Assets.Tests.ArmyFireSoundTests.FreeStandingUnitFireStillStartsAVoiceWithThePlayerWeaponLoopsActive`
+- `FutureCop.Assets.Tests.ArmyFireSoundTests.FreeStandingUnitFireReachesTheMixerButIsGatedBeyondTheAudibleDistance`
+- `FutureCop.Assets.Tests.ArmyFireSoundTests.FreeStandingUnitFirePlaysTheFireSoundPositionallyAtTheShooter(recordId: 77)`
+
+Restored with `git checkout -- src/FutureCop.Game/EnemyWeaponFire.cs`; sha256 after restore
+`1044764ea078e76c185a4d1934ce93f57e60995c871689c656c7536519043eaf` (identical to pre-mutation).
+Rebuilt `--no-incremental -m:1` (0 errors) and re-ran `ArmyFireSoundTests` green: exit 0,
+0 failed / 8 passed / 0 skipped. The arm is **not inert**: the covering tests constrain the
+sound id — reverting `s2.W1C` to `0` turns 6 of 8 tests red.
+
+Mutation arm (c) — stub `CsacHoverWorld.FindTargetEntity` to `null` in
+`src/FutureCop.Game/CsacUnitSpawner.cs:884`: sha256
+`78042af7a1c3add8a4ac0d50bedd7b92d22213d3c0359a678ee6f2be79e524c3` (normal) ->
+`9403cc1501e07628ea02d13930cf7168e2fcb91c8ca081936cbb878076f49863` (mutant). After
+`dotnet build ... --no-incremental -m:1` (0 errors), `ArmyFireSoundTests` returned exit 1
+with 2 failed / 6 passed / 0 skipped (Total 8). Failing tests:
+
+- `FutureCop.Assets.Tests.ArmyFireSoundTests.FreeStandingType9LobUnitFirePlaysSound0x51PositionallyAtTheShooter(recordId: 8)`
+- `FutureCop.Assets.Tests.ArmyFireSoundTests.FreeStandingType9LobUnitFirePlaysSound0x51PositionallyAtTheShooter(recordId: 6)`
+
+Restored with `git checkout -- src/FutureCop.Game/CsacUnitSpawner.cs`; sha256 after restore
+`78042af7a1c3add8a4ac0d50bedd7b92d22213d3c0359a678ee6f2be79e524c3` (identical to pre-mutation).
+Rebuilt `--no-incremental -m:1` (0 errors) and re-ran `ArmyFireSoundTests` green: exit 0,
+0 failed / 8 passed / 0 skipped. The arm is **not inert**: the two type-9 lob tests constrain
+`FindTargetEntity` — stubbing it to `null` turns exactly those two red, matching the
+historical counts from bases `2274245`/`9508d38`.
+
+Citations re-pinned at `45ac0ed63287a8c0e3ac549b999469b4c07c3a1c` (old pin at base
+`7bcba6b` -> new pin; unchanged pins omitted):
+
+| symbol | old pin | new pin |
+| --- | --- | --- |
+| `LevelScene.cs` `SetCameraOverrideFocus` | `:266` | `:281` |
+| `LevelScene.cs` `DefaultSoundListener` | `:297-300` | `:312-316` |
+| `LevelScene.cs` `DefaultSecondSoundListener` | `:302-306` | `:318-322` |
+| `LevelScene.cs` `FocusOrPlayerPosition` | `:311-314` | `:326-329` |
+| `LevelScene.cs` `ActiveSoundListener` | `:320-321` | `:335-336` |
+| `LevelScene.cs` `PlayWorldSound` | `:339-352` | `:354-367` |
+| `CsacUnitSpawner.cs` `FindTargetEntity` | `:815` | `:884` |
+| `SoundBank.cs` `LookupEffect` `effectId > 0` gate | `:105` | `:103` |
+| `SoundMixer.cs` `MaxPlayerWeaponSlots = 3` | `:18` | `:20` |
+| `SoundMixer.cs` `MaxVoices = 0x18` | `:21` | `:23` |
+| `SoundMixer.cs` `PlayPositionalCore` 0xFF-slot skip | `:710-722` | `:783-799` |
+| `SoundMixer.cs` `AllocPriorityVoice` | `:841-842` | `:917-927` |
+| `SoundMixer.cs` `AllocPriorityVoiceLocked` | `:852-903` | `:929-978` |
+| `SoundMixer.cs` `PlayOneShotEntry` / `PlayOneShotEntryLocked` | `:967-974` | `:1044-1067` |
+| `tools/FcMainMenu/Program.cs` `SfxMixer` assignment | `:61` | `:93` |
+| `PositionalWorldSoundTests.cs` `TurretFirePlaysTheFireSoundPositionallyAtTheShooter` | `:346-376` | `:349-379` |
+
+Unchanged pins (verified at this base): `LevelSceneArmy.cs:101`, `EnemyWeaponFire.cs:272,276`,
+`EnemyEntities.cs:378-385` (throw at `:381`), `HoverEnemyTick.cs:98`,
+`AttackDefinitionLoader.cs:78`, `SpatialSound.cs:14,88,133`.
 
 ### Earlier status
 
@@ -193,8 +273,8 @@ In-game checklist (Kai, `tools/FcMainMenu`):
   `gSetPositionAngleEntry` (`gSetPositionAngleEntry.c:36-40`) ignores its second argument,
   and the asm agrees: `0x80045884-0x80045898` zeroes `$a1`, and the copy loop reads only
   `$a0`'s three words. So `func_800458E8` measures against `D_800A1920[slot].position`, the
-  player/focus ground position. The port already matches (`src/FutureCop.View/LevelScene.cs:297-314`
-  `DefaultSoundListener` -> `FocusOrPlayerPosition`, `:320-321` `ActiveSoundListener`; the host
+  player/focus ground position. The port already matches (`src/FutureCop.View/LevelScene.cs:312-329`
+  `DefaultSoundListener` -> `FocusOrPlayerPosition`, `:335-336` `ActiveSoundListener`; the host
   never overrides it), and the suite pins it: `SplitWorldSoundTests`
   `RenderedSplitFrameTakesPlayerOnesListenerPositionFromThePlayerEntity` contrasts the
   player-entity leg with the drawn eye's, `CameraOverrideFocusTests`
@@ -215,16 +295,16 @@ In-game checklist (Kai, `tools/FcMainMenu`):
 - The only retail listener that is not the player is the type-80 camera-override focus
   (`gRunGameFrameLoop.c:152`), which moves the focus entity itself rather than a distant eye;
   no shipped record drives it (`LevelScene.SetCameraOverrideFocus` remarks,
-  `src/FutureCop.View/LevelScene.cs:266`), so it cannot silence a tank or lob shot today.
+  `src/FutureCop.View/LevelScene.cs:281`), so it cannot silence a tank or lob shot today.
 - Voice-pool starvation refuted for the production host: the mixer holds at most
   `MaxPlayerWeaponSlots` (3) weapon loops plus the single walker entity loop; the other voices
   are one-shots the pool evicts (`SoundMixer.PlayOneShotEntry`,
-  `src/FutureCop.Audio/SoundMixer.cs:967`). Retail likewise steals only the
+  `src/FutureCop.Audio/SoundMixer.cs:1044`). Retail likewise steals only the
   head of the D_8009F744 priority list, i.e. a one-shot, when the free list is empty
   (gAllocPrioritySoundVoice.c func_80046B04). Since delivered by todo 234 (commits
   `c69d211`/`d701346`): the port now has the retail 24-voice pool (gInitSoundPools.c:74)
-  with the per-bank cap and the priority-comparing steal (`SoundMixer.MaxVoices = 0x18` `:21`,
-  `AllocPriorityVoice` `:841-842`); the earlier 16-voice/first-one-shot eviction is gone.
+  with the per-bank cap and the priority-comparing steal (`SoundMixer.MaxVoices = 0x18` `:23`,
+  `AllocPriorityVoice` `:917-927`); the earlier 16-voice/first-one-shot eviction is gone.
 - Type-9 hover fire gate restored (`task/1209-128`): `gGetEntityHandlerForType.c:56-57`
   routes type 9 to `gHandleTumblingFlyer` (`gHandleTumblingFlyer.c:70-73` ->
   `gInitHoverEnemy` / `gUpdateHoverEnemy`). In `gUpdateHoverEnemy.c:182-196`, `f100`
@@ -234,7 +314,7 @@ In-game checklist (Kai, `tools/FcMainMenu`):
   `if (o->type == 0x25 || o->fFA == 0) gStepAttackScheduler(...)`) when `o->fC8 != 0`
   (`gUpdateHoverEnemy.c:228-237`); when `o->fC8 == 0`, `case 0` immediately resets
   `fFA = 1` and `f100 = max(0x4B0, (s16)fFE)`. `CsacHoverWorld.FindTargetEntity` in
-  `src/FutureCop.Game/CsacUnitSpawner.cs:815` previously returned `null`, keeping `o.C8` null
+  `src/FutureCop.Game/CsacUnitSpawner.cs:884` previously returned `null`, keeping `o.C8` null
   and bouncing `o.FA` back to `1` on the same tick `F100` expired. Restored
   `CsacHoverWorld.FindTargetEntity` (`gUpdateHoverEnemy.c:171-175` -> `gFindTargetEntity` via
   `EnemyAttackScheduler.FindTargetEntity` with live tracked-target refresh, `_attackOwner.Id`
@@ -265,10 +345,11 @@ In-game checklist (Kai, `tools/FcMainMenu`):
   `SfxMixer`); the remaining unverified acceptance criterion is real host audio output in
   `tools/FcMainMenu` - confirming that tank and lob artillery fire within engagement range is
   actually heard and panned while player weapon loops are active.
-- Full retail suite (`FutureCop.Assets.Tests` unfiltered) was not run at base
-  `7bcba6b137c1bcf2be8a763082ce01bca64359d2` (the four named classes passed filtered; the
-  orchestrator runs the unfiltered suite at the integrated head). Mutation arms (b) and (c) were
-  not re-run at this base.
+- Full retail suite (`FutureCop.Assets.Tests` unfiltered) and asset-free CI are lead-owned;
+  they were not run at base `45ac0ed63287a8c0e3ac549b999469b4c07c3a1c` (the four named
+  classes passed filtered; the orchestrator runs the unfiltered suite at the integrated head).
 - Settled static evidence (no longer open): fire sound ids (`0x4E`, `0x50`, `0x51`), listener
   record (`D_800A1920`), `0x1FFFF` distance gate, retail 24-voice pool (`c69d211`/`d701346`),
-  and witness arm (a) (`OnPlaySound` binding).
+  and all three mutation witness arms (a) `OnPlaySound` binding, (b) sound id `s2.W1C`,
+  (c) `CsacHoverWorld.FindTargetEntity` — all re-run at this base with byte-identical
+  restores.
