@@ -85,9 +85,11 @@ public sealed record ResupplyCell(
 /// colour-mode input (resupply-binding residual).
 /// </para>
 /// <para>
-/// <b>Not modelled.</b> The +0xA0 word of the owner's control block (:174, :187): written after a
-/// payout on a type-1 owner and never read anywhere in the decompilation, so the port does not
-/// write it (resupply-binding residual).
+/// <b>Not stored by the pad.</b> The +0xA0 word of the owner's control block (:174, :187) is
+/// read by gUpdateChaseCamera.c:263-264 (<c>info-&gt;lock != 0</c> selects preset 17); the port
+/// models that read through <c>LevelScene.ResupplyPresetLock</c>
+/// (src/FutureCop.View/LevelScene.cs:4078), which derives the word from the live pad state, so
+/// the pad itself never writes it.
 /// </para>
 /// </remarks>
 public sealed class ResupplyActorEntity : LiveEntity, ICsacNodeId
@@ -515,12 +517,14 @@ public sealed class ResupplyActorEntity : LiveEntity, ICsacNodeId
             if (Countdown == LatchedCountdown)
             {
                 ApplyPayload();                                              // :167-169
-                // :173-180: a type-1 owner takes the +0xA0 word of its control block, which no reader
-                // of the decompilation touches (Open), and then, when its +0xDC companion block is
-                // non-zero, requests cell 0xC8 of bank 1 with a parent block that holds byte 0x40 at
-                // +0x49 and the companion instance +0x28 at +0x44. gCreateModelNode.c:215-217 makes
-                // that instance the new object's transform block, so gBuildNodePlacement.c:253-290
-                // resolves the placement from it.
+                // :173-180: a type-1 owner takes the +0xA0 word of its control block, which
+                // gUpdateChaseCamera.c:263-264 reads as info->lock (non-zero selects preset 17);
+                // the port derives that read in LevelScene.ResupplyPresetLock
+                // (src/FutureCop.View/LevelScene.cs:4078) instead of storing the word, and then,
+                // when its +0xDC companion block is non-zero, requests cell 0xC8 of bank 1 with a
+                // parent block that holds byte 0x40 at +0x49 and the companion instance +0x28 at
+                // +0x44. gCreateModelNode.c:215-217 makes that instance the new object's transform
+                // block, so gBuildNodePlacement.c:253-290 resolves the placement from it.
                 if (Target is { EntityType: 1 } paid && CellSink?.Invoke(paid) is { } cell)   // :173-180
                 {
                     _cellObjects.Clear();
