@@ -204,6 +204,10 @@ public sealed class SkyCaptainAircraftMovementTests
         scene.Walker.Y = heli.Y;
         scene.Walker.Z = heli.Z;
         scene.AttachWalker(scene.Walker);
+        // PR #90 review round 1: pin the controlled caller camera (UseOrbitElevationAndBoomForTests) -
+        // this render inspects the moved aircraft's drawn faces through the explicit fixture
+        // LevelCamera, not the production chase eye (same pin as PurchasePathTests).
+        scene.UseOrbitElevationAndBoomForTests = true;
         scene.Render(new LevelCamera(0.0, 20.0, 0x1200));
         Assert.True(scene.SpawnedCsacUnitPrimitives > 0, "moved CSAC aircraft produced no rendered faces");
     }

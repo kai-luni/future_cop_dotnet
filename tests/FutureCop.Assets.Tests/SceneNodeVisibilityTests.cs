@@ -46,6 +46,9 @@ public sealed class SceneNodeVisibilityTests
         Assert.All(Hidden, id =>
             Assert.NotEqual(0, scene.ObjectRegistry.SceneProps.Single(p => p.Id == id).Flags & 0x10));
 
+        // PR #90 review round 1: pin the controlled caller camera (UseOrbitElevationAndBoomForTests) -
+        // the explicit LevelCamera defines the inspected cell window, not the production chase eye.
+        scene.UseOrbitElevationAndBoomForTests = true;
         scene.Render(new LevelCamera(0.0, 20.0, 0x1200));
 
         Assert.DoesNotContain(scene.SceneNodePasses, p => Hidden.Contains(p.Id));

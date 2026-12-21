@@ -257,6 +257,11 @@ public class MechLightAnimationTests
         var sink = new RecordingSink();
         level.Sink = sink;
 
+        // PR #90 review round 1: pin the controlled caller camera (UseOrbitElevationAndBoomForTests) -
+        // the default LevelCamera is the fixture view for sampling the flipbook UVs, not the
+        // production chase eye.
+        level.UseOrbitElevationAndBoomForTests = true;
+
         // Frame 0 of both flipbooks is what the on-disc 3DTL carries. The page is shared with the
         // map, so the checks below compare the sets between two frames instead of expecting only
         // the light texels on the page.

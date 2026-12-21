@@ -296,6 +296,10 @@ public class SkyCaptainSceneTests
         // Place the camera anchor at the spawned unit and verify the scene renders real model faces.
         scene.Walker!.X = unit.X; scene.Walker.Y = unit.Y; scene.Walker.Z = unit.Z;
         scene.AttachWalker(scene.Walker);
+        // PR #90 review round 1: pin the controlled caller camera (UseOrbitElevationAndBoomForTests) -
+        // this render inspects the spawned unit's drawn faces through the explicit fixture
+        // LevelCamera, not the production chase eye (same pin as PurchasePathTests).
+        scene.UseOrbitElevationAndBoomForTests = true;
         scene.Render(new LevelCamera(0.0, 20.0, 0x1200));
         Assert.True(scene.BuiltUnitPrimitives > 0, "spawned unit produced no rendered faces");
     }
