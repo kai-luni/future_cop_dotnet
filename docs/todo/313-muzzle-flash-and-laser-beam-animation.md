@@ -376,16 +376,43 @@ made on that exact state):
   (`gCreateMeshFractureEntity` / `func_8004C920`, bucket 4, `gDrawDebrisFragments` /
   `func_8004C5C8`, `gRunViewScenePasses.c:90`) and untextured flag-4 kind-`0x57` emitters (e.g.
   weapon `0x13` column `0x6E`) remain unported and keep their `DrawWeaponEffectMarkers` debug
-  crosses until their draw paths are ported.
-- **Delayed/periodic kind-0x59 child re-spawns:** `Kind59GlowActor.UpdateLifecycle` tracks
-  `gStepSpawnNodeTimers` timers (`unk04`, `unk07`, `unk14`, `unk0C`) and suspends/retires nodes per
-  `gUpdateSpawnNodeLifecycle.c:55-91`, but does not yet re-enter `gSpawnObjectFromTable` for
-  deferred `unk04` child spawns or periodic `message 1 != 1` self-clones (`gUpdateSpawnNodeLifecycle.c:62-75`).
-- **Projectile impact spawn for non-contact (terrain/leash) retirements:** `LevelScene.DeliverShotContacts`
-  + `OnRetireFootprint` now spawn player projectile impacts (including MG column `0x53` kind `0x59`
-  and its child `0x54` kind `0x5D`) on entity contact through the production path. Projectiles that
-  expire on terrain clip or leash without touching an entity still leave `LevelWeapons.Shots` directly
-  without routing through `EntityWorld` message 4.
+  crosses until their draw paths are ported. The C explicitly takes the untextured path:
+  `gDrawRibbonList.c:318-334,396-472` emits a draw-mode word and up to two clipped Gouraud
+  quads, so this is not a negative settlement. The creation skip is
+  `src/FutureCop.View/LevelWeapons.cs:2361-2363`; a production-fire render regression and the
+  untextured packet/raster path still need to be implemented.
+- **Delayed/periodic kind-0x59 child re-spawns:** `Kind59GlowActor.UpdateLifecycle`
+  (`src/FutureCop.Game/LightObjectEffect.cs:480-556`) tracks the timers but discards the spawn
+  flag instead of re-entering `gSpawnObjectFromTable` (`gUpdateSpawnNodeLifecycle.c:63-75`).
+  A retail installed-cell census found candidates, so this is not a negative settlement:
+  CONFT bank 0 column `0x3D` has child `0x3E`, delay 300, interval 29, repeat 20; CONFT bank 1
+  column `0x9E` has child `0x9F`, delay 89, interval 44, repeat 2. A temporary diagnostic scanned
+  each `*.MIS` under the disc tree, both banks and columns `0..255` with
+  `SpawnTableFactory.FromMission(...).Resolve`, constructed each resolved kind-`0x59` actor and
+  ran message 0; it counted 954 resolved cells, of which 668 had `Unk06 != 0` or a positive
+  interval with `Unk07 != -1`. This is a broad candidate count, not a count of proven runtime
+  re-spawns: immediate child chains, timer gates and repeated installed tables are included.
+  The census alone does not establish an actual producer, owner, or complete production-frame
+  path for these cells. Port the timer callback, child/clone setup and ordering only with such a
+  regression. The temporary diagnostic was removed; no regression or mutation witness landed.
+- **Projectile impact spawn for non-contact retirements:** `LevelScene.DeliverShotContacts`
+  and `OnRetireFootprint` cover entity contact, but `LevelWeapons.AdvanceKind15` and
+  `AdvanceShots` (`src/FutureCop.View/LevelWeapons.cs:1642-1769,2167-2174`) remove shots without
+  routing the equivalent message-4 spawn. This is not a negative settlement: guided leash and
+  terrain clipping set `unk1C = -1` (`gGuidedProjectileUpdate.c:434,536-543`), and deferred
+  updates send message 4 (`gProcessDeferredEntityUpdates.c:54-60`) through
+  `gHandleDirectShotProjectile.c:163-179`, `gEntityBaseHandler.c:88-89`, and the base retirement
+  spawn (`gRetireEntityBase.c:112-132`, `gSpawnEntitySlotTypes.c:77-80`). Kind-0xF's landing,
+  terrain and lifetime also set `unk1C = -1` (`gStepProjectileMotion.c:219-233,257-268`), with
+  message 4 reaching base retirement through `gHandleProjectileMessage.c:89-93`. The lob kind-7
+  leash is different: `gHandleProjectileMsg.c:158-160` calls `gRetireEntity` directly
+  (`gRetireEntity.c:48-59`). The kind-7 terrain ray sets `unk1C = -1`
+  (`gStepBurstProjectileMotion.c:143-146`); retail's jump table routes message 4 to its
+  message-6 handler (asm `0x8001138C -> 0x80036FCC`, calling `gUpdateLinkedDamageSource` and
+  then base handler at `0x80036FD0..0x80036FDC`). For player lob shots `gSpawnLobShot.c:107`
+  initializes the slot index to zero, copied by `gInitLinkedProjectile.c:121`; base retirement
+  thus does not spawn a slot effect (`gRetireEntityBase.c:112`). Preserve these distinctions
+  and deferred ordering when implementing and testing.
 - **`gDrawBeamQuad` unused branches:** flags-1-only (code `0x2E`) and untextured (code `0x3A`)
   branches of `func_80014C64` remain unported because no shipped descriptor uses them.
 - **No retail capture / unknown Kai loadout:** Kai's confirmed PA loadout is unknown (Cross column
@@ -396,7 +423,13 @@ made on that exact state):
   `src/FutureCop.Game/LightObjectEffect.cs:462-473` calls `OnMessage(7, ...)` and clears the timers
   unconditionally; `gStepSpawnNodeTimers.c:131-141` runs `gRetireSpawnSlot`
   (`gRetireSpawnSlot.c:41-52`) only when `(Flags1A & 0x1000)` or `(Flags10 & 4)` is set, while the
-  direct owner-teardown callers `func_8003B6A4`/`func_8003FB90` invoke it directly.
+  direct owner-teardown callers `func_8003B6A4`/`func_8003FB90` invoke it directly. An attempted
+  production-fire test using CONFT weapon `0x24` / column `0xB4` did not establish this gate:
+  under 5-tick scene frames the actor was already freed before the projectile left the shot list.
+  The large-step probe did not establish that the actor was live when inspected, so its red/green
+  result cannot witness the bug. Find a shipped path with a live node when its real owner retires,
+  and distinguish timer-driven owner invalidation from explicit teardown in
+  `src/FutureCop.View/LevelWeapons.cs:2757-2789`.
 
 ## Status (2026-12-21, base 7cf3db680dadc1648d21dc8eba185796f517f6c4, task/1224-313)
 
@@ -498,4 +531,21 @@ Delivered on `task/1224-313b` on top of base `c8ce2a8a181df3078de558ff0635630b4a
   before `ed4b7f1ebdc0555b01037c849755a03ad5bd5cb6a32ee2f196bc4e4df32b460e`,
   after `ed4b7f1ebdc0555b01037c849755a03ad5bd5cb6a32ee2f196bc4e4df32b460e`; rebuilt `--no-incremental`
   and re-verified 0 failed / 14 passed / 0 skipped (`rc=0`).
+
+## Status (2026-12-21, base 66313b18f12501835207e6d3e6cbfebdc4ce93ff, task/1225-313)
+
+- Partial evidence only; no runtime change and none of the four assigned residuals is complete.
+  The owner gate has a source discrepancy, but the attempted production regression failed its
+  live-node precondition; the unproven guard and test were removed. The installed-cell census
+  found re-spawn candidates but did not trace their actual producers. The flag-4 C path is real,
+  and the projectile trace identifies both message-4 retirement and the different kind-7 leash;
+  the exact C references and remaining paths are in `## Open` above.
+- Retail Assets test project nonincremental build: 27 warnings, 0 errors, rc 0. Combined filtered
+  `EnemyBoltAndMuzzleTests|LaserMuzzleBeamTests|BeamSweepEffectTests|MuzzleEffectGeometryTests|
+  TurretMuzzlePartTests`: failed 0, passed 32, skipped 0, rc 0, after removing the temporary
+  probes and guard. No digest moved; no pinned digest was changed. Raster golden class was not
+  run because there was no runtime or pin change. Full retail and asset-free CI are lead-owned.
+- No regression landed and no mutation witness or restoration SHA-256 pair is claimed. The
+  temporary census test intentionally failed to print its diagnostic, and the removed large-step
+  probe had an unproven liveness precondition; neither is acceptance evidence.
 
