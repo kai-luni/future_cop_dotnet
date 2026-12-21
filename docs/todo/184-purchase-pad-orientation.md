@@ -13,7 +13,7 @@ orientation the original gives them.
   scene nodes: `gLoadActorChunk.c:109-110` (`case 0x60: gLoadDeferredSceneAsset`) →
   `gSpawnSceneNode` (`func_80083A10`). The port reaches them through
   `MapObjectRegistry.PlaceDeferredSceneAssets` and draws them in the `SceneProps` pass of
-  `LevelScene.Render` (`src/FutureCop.View/LevelScene.cs:4648-4695`).
+  `LevelScene.Render` (`src/FutureCop.View/LevelScene.cs:5177-5248`).
 - Census over the five shipped Precinct Assault missions (fresh probe, `PA/*.MIS`, `FC_RETAIL_DISC`):
   model 62 is the pad tile. Type-0x60 node counts and the model-62 tiles per map, with their authored
   yaws: CONFT 89 nodes / 47 tiles (yaw 0×8, 0x400×14, 0x600×3, 0x800×8, 0xC00×11, 0xE00×3), HK 151 /
@@ -43,7 +43,7 @@ orientation the original gives them.
   (`src/FutureCop.Render/ScriptRender.cs:74-99`). `MechWalker.RotationMatrix` fills a row-major 3×3;
   whether that array is the layout `Gte.Load` expects for a *local* matrix is not asserted anywhere
   by a pad-specific test — only indirectly through other model draws.
-- `ShowPadMarkers`/`PadMarkers` (`LevelScene.cs:5186,5211-5237`) are viewer-only wireframe outlines, not
+- `ShowPadMarkers`/`PadMarkers` (`LevelScene.cs:2946,5759,5786-5813`) are viewer-only wireframe outlines, not
   the pad graphics, and are off in normal play. They cannot be used as evidence either way.
 - A type-12 `PlacedProp` builds its basis from `+0x24`/`+0x26` (`gHandlePlacedPropMsg.c:80`) and a
   type-0x60 `SceneProp` from `+0x14`/`+0x18` (`gSpawnSceneNode.c:326`); pad tiles are the latter, so
@@ -78,6 +78,109 @@ orientation the original gives them.
 - Full `FutureCop.Assets.Tests` with `FC_REQUIRE_RETAIL=1` reports zero failures and zero skips; no
   assertion weakened, no golden re-pinned without per-pixel attribution, no skip added.
 - No unrelated scene prop changes orientation: the non-pad node regression stays green.
+
+## Status (2026-12-21, base 66313b18f12501835207e6d3e6cbfebdc4ce93ff, task/1225-184)
+
+Still open. Re-verification base: `66313b18f12501835207e6d3e6cbfebdc4ce93ff` (pkg 1225 head); this
+round changed no production or test file (the only mutation was the witness below, restored
+byte-identically; `src/`, `tests/`, `tools/` are byte-identical to the base). The dated Status and
+Findings blocks below carry pins that were current at their own bases; where they drifted, this
+block's re-pin table supersedes them. With `FC_REQUIRE_RETAIL=1`,
+`FC_RETAIL_DISC=$PWD/build/disc/files` and `FUTURECOP_SLUS=$PWD/build/disc/files/SLUS_007.39`, the
+forced Assets project build
+(`dotnet build tests/FutureCop.Assets.Tests/FutureCop.Assets.Tests.csproj -m:1 --no-incremental -v q`)
+succeeded (exit 0, 27 warnings, 0 errors). Each class below was run separately, unpiped, using
+`dotnet test tests/FutureCop.Assets.Tests/FutureCop.Assets.Tests.csproj --no-build -m:1 --filter "FullyQualifiedName~<class>"`:
+
+| Class | Exit | Failed | Passed | Skipped |
+| --- | ---: | ---: | ---: | ---: |
+| `PurchasePadSignFacingTests` | 0 | 0 | 2 | 0 |
+| `DeferredScenePropTests` | 0 | 0 | 18 | 0 |
+| `LinkedPropPlacementTests` | 0 | 0 | 22 | 0 |
+
+These are the exact classes the 2026-12-20 Status names, and the totals reproduce that round
+exactly. The census test `NoShippedType11RecordTakesTheSlopeAlignedBranch` also passed standalone
+(exit 0, failed 0, passed 1, skipped 0); it asserts 15 archives, 85 Csac templates and 1085 Cact
+actors with `+0x25 == 0` (`tests/FutureCop.Assets.Tests/DeferredScenePropTests.cs:1028-1071`). This
+is shipped **data** coverage, not execution of the omitted slope arm: the default-set slope-aligned
+branch (`gInitType11Entity.c:163-169`) is settled unreachable on the disc, no witness mutation
+exists for it and none was invented this round — the passing census is the evidence for that arm.
+
+Witness: replace the `_type11Basis` copy in `FillBasis` with `ModelPartPose.Identity`
+(`src/FutureCop.Game/CsacUnitSpawner.cs:1029-1036`, the copy at `:1034`) — the same arm the
+2026-12-20 round used at its then-current `:965`. The forced non-incremental build succeeded
+(exit 0, 27 warnings, 0 errors). The `PurchasePadSignFacingTests` filter then gave exit 1, failed 2,
+passed 0, skipped 0, both tests failing at `Assert.Contains` ("Item not found in collection") on the
+submitted-face projection assertions; the `DeferredScenePropTests` filter gave exit 1, failed 3,
+passed 15, skipped 0 — the three type-11 sign tests
+(`ConftHomeBaseSigns_SpawnThroughTheCfunGateWithTheirAuthoredYaw`,
+`ConftOutpostSigns_FaceTheirAuthoredYawOnceTheOutpostIsCaptured`,
+`OvmpType11Sign_SnapsToTheQueriedSurfaceHeightInsteadOfTheRecordY`) red, while the census and the
+non-pad/model-62 regressions stayed green. The SHA-256 of `CsacUnitSpawner.cs` before mutation and
+after restore was, respectively,
+`78042af7a1c3add8a4ac0d50bedd7b92d22213d3c0359a678ee6f2be79e524c3` and
+`78042af7a1c3add8a4ac0d50bedd7b92d22213d3c0359a678ee6f2be79e524c3`; the mutant was
+`d2788542e51fb3079b62587f0c0f4c75e1fc8cab764c509b349c1138027d1197`, and
+`git show HEAD:src/FutureCop.Game/CsacUnitSpawner.cs | cmp -` confirmed the restore byte-identical.
+After restoration and another forced non-incremental build (exit 0, 27 warnings, 0 errors) all three
+class filters gave exit 0 again (failed/passed/skipped 0/2/0, 0/18/0, 0/22/0). This proves this one
+witness, not every historical mutation.
+
+Citation re-pin at this base (`4a190bb1` -> `66313b1`): six cited files changed —
+`src/FutureCop.View/LevelScene.cs` (+932/-170 lines), `src/FutureCop.Game/CsacUnitSpawner.cs`
+(+164/-9), `src/FutureCop.Game/PurchasePadSystem.cs` (+21/-18), `src/FutureCop.View/LevelWeapons.cs`,
+`tests/FutureCop.Assets.Tests/DeferredScenePropTests.cs` (+16 lines: the record-driven-camera
+attribution switch added in three tests and the `SubmittedSignGeometry` helper) and
+`tools/FcMainMenu/Program.cs` (the todo cites no line numbers in the last two). `## Evidence` is
+re-pinned in place. Current pins, old -> new, with the symbol quoted so the next drift is findable
+without the line number:
+
+| Symbol | `4a190bb1` pin | `66313b1` pin |
+| --- | --- | --- |
+| `LevelScene` SceneProps pass | `LevelScene.cs:4648-4695` (approximate; pass comment actually `:4662`) | `:5177-5248` (comment `:5177-5182`, draw loop `:5187-5245`, counters `:5246-5248`) |
+| prop draw composition `new Gte.Mat(propBasis, …)` -> `ScriptRender.Compose` | claimed `:4690-4694`; actual `:4714-4718` | `:5229-5233` (`Compose` call `:5233`) |
+| Csac unit draw loop | `:4989-5030` | `:5545-5588` (`SpawnedUnitPrimitives = spawnedUnits` `:5588`) |
+| `ShowPadMarkers` / `PadMarkers` | `:5186` / `:5211-5237` | property `:2946`, call site `:5759`, method `:5786-5813` |
+| `CsacUnitSpawner` type-11 ctor init | `:238-266` | `:254-282` (`else if (EntityType == Type11EntityType)` `:254`) |
+| `CsacUnitSpawner.FillBasis` | `:933-968` | `:1002-1038` |
+| witness arm (`_type11Basis` copy in `FillBasis`) | `:960-966` (copy `:965`) | `:1029-1036` (copy `:1034`) |
+| `PurchasePadSystem._timerBytecode` | `:369,407` | `:388,426` |
+| tEXT sub-chunk slice (`missionBytes[text + 12 .. text + tsize]`) | `:666` | `:685-687` |
+| timer entries (`tFUN + 12 + i*20`) | `:667-700` | `:688-722` |
+| `DeferredScenePropTests` census test | `:1012-1054` | `:1028-1071` |
+| `ConftModel62Nodes_MatchRetailComposedCameraSpaceAndProjectedRender` | `:453` | `:453` (holds) |
+| `HkNonPadType96Nodes_MatchRetailBasisAndComposedCameraSpace` | `:543` | `:547` |
+| `M2cType12PlacedProp_MatchesRetailComposedCameraSpaceAndRender` | `:590` | `:599` |
+| `ConftHomeBaseSigns_SpawnThroughTheCfunGateWithTheirAuthoredYaw` | `:667` | `:679` |
+| `ConftOutpostSigns_FaceTheirAuthoredYawOnceTheOutpostIsCaptured` | `:928` | `:944` |
+| `OvmpType11Sign_SnapsToTheQueriedSurfaceHeightInsteadOfTheRecordY` | `:973` | `:989` |
+
+Holds at this base (files byte-identical to `4a190bb1`, re-read line by line):
+`MapObjectRegistry.cs:500-510` (negative-angle draw with the `0x40` sound gate) and `:665-684`
+(`SceneProp.Basis`); `ScriptRender.cs:74-99` (`Compose` `:74-84`); `RpnsScriptVm.cs` immediate push
+`:325`, operand pop order `:329-338`, op 16 `GameSession` load `:407`, op 35 compare `:448`, op 56
+`gSendCommandByTag` `:464-468`, op 60 `gApplySpawnerCommandById` `:473`;
+`LinkedTurretPlacement.cs:143-158` (`LinkedBasePoses`); `LevelSceneTerrainSigns.cs:19-34`;
+`Mech/MechWalker.cs:368-448` (`RotationMatrix`); `PurchasePadSignFacingTests.cs:35,60,105`.
+Evidence repo (read-only, HEAD `76bbd14`): `gInitType11Entity.c:146-152,153-161,162,163-169,171-180`,
+`gLoadActorChunk.c:109-110`, `gSpawnSceneNode.c:301-326` and `gHandlePlacedPropMsg.c:80-82` all hold.
+
+Dated blocks keep their own historical pins, stale where the table above moves them: the 2026-12-09
+Findings `MapObjectRegistry.cs:599-619` (`SceneProp.Basis`, now `:665-684`), `:484,491,497,505,515`,
+`:602,603-609,610-618`; the 2026-12-14 Findings `RpnsScriptVm.cs:286-289,292-308,416,424` (current
+`:325,329-338,407,448,464-468,473`), `PurchasePadSystem.cs:369,407,666,667-700` and
+`LevelScene.cs:4385-4406` (Csac unit draw loop, now `:5545-5588`); the 2026-12-09 Implementation
+`CsacUnitSpawner.cs:206-235,705-712,678-714,183-195,195-204,1211-1245`; and the 2026-12-15/17/18/20
+Status pins superseded by the table.
+
+The earlier Findings claim that negative-angle randomisation is absent remains stale: at this base
+the port draws negative yaw, pitch and roll in `MapObjectRegistry.cs:500-510`, with the sound gate.
+The initial Evidence identification of model 62 as the purchase tile remains superseded by the
+historical spotlight finding below, which was not independently re-measured here; the delivered fix
+concerns type-11 signs. Historical full-suite, QEMU and other mutation results below were not re-run
+here. The filtered projection tests share renderer composition and do not substitute for an original
+retail frame or Kai's playtest. The full retail and asset-free suites remain lead-owned checks on
+the delivery SHA.
 
 ## Status (2026-12-20)
 
@@ -624,7 +727,7 @@ were re-run green at this base before anything was touched.
 
 - **Visual acceptance:** Kai's `tools/FcMainMenu` playtest of the CONFT main-base signs
   `50`/`52`/`54`/`56` and captured-outpost signs `146`/`49` remains open. No playtest or visual
-  verdict was observed in this re-verification (base `4a190bb1`).
+  verdict was observed in this re-verification (base `66313b1`).
 - **Original comparison:** obtain a captured retail frame of the signs and compare the actual pad
   graphics, including facing, against the port. The projected submitted faces are not a retail
   screenshot; the sign projection and renderer share matrix composition. Historical QEMU evidence
@@ -632,18 +735,21 @@ were re-run green at this base before anything was touched.
   unverified.
 - **Labelled deviation:** the default-set slope-aligned type-11 branch in
   `gInitType11Entity.c:163-169` is not implemented on the `SpawnedCsacUnit` path. The shipped-record
-  census (`DeferredScenePropTests.NoShippedType11RecordTakesTheSlopeAlignedBranch`, re-run green at
-  `4a190bb1`) constrains its reachability on this disc, not behavior on other records; no witness
-  mutation exists for this arm and none was invented. The unported normal-dependent branch and any
-  non-shipped inputs remain unverified.
-- **Delivery checks:** the full `FutureCop.Assets.Tests` retail suite, asset-free CI, and other
-  historical mutation proofs were not re-run at this base (`4a190bb1`). The lead must run the full
-  retail suite on the exact delivery SHA:
+  census (`DeferredScenePropTests.NoShippedType11RecordTakesTheSlopeAlignedBranch`,
+  `DeferredScenePropTests.cs:1028-1071`, re-run green at `66313b1`: 15 archives, 85 Csac templates,
+  1085 Cact actors, `+0x25 == 0` on every record) constrains its reachability on this disc, not
+  behavior on other records; no witness mutation exists for this arm and none was invented. The
+  unported normal-dependent branch and any non-shipped inputs remain unverified.
+- **Delivery checks (lead-owned):** the full `FutureCop.Assets.Tests` retail suite, asset-free CI,
+  and the other historical mutation proofs were not re-run at this base (`66313b1`); only the
+  filtered classes in the 2026-12-21 Status were re-measured. The lead runs the full retail suite on
+  the exact delivery SHA:
 
   ```sh
   export PATH="$HOME/.dotnet:$PATH"
   FC_REQUIRE_RETAIL=1 FC_RETAIL_DISC="$PWD/build/disc/files" FUTURECOP_SLUS="$PWD/build/disc/files/SLUS_007.39" dotnet test tests/FutureCop.Assets.Tests/FutureCop.Assets.Tests.csproj -m:1
   ```
 
-  Verify asset-free CI separately using `.github/workflows/dotnet-ci.yml`. The witness above is not
-  proof that every individual new assertion has been independently mutation-tested on this base.
+  Verify asset-free CI separately using `.github/workflows/dotnet-ci.yml`. The witness in the
+  2026-12-21 Status is not proof that every individual new assertion has been independently
+  mutation-tested on this base.
