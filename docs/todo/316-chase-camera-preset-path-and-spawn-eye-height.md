@@ -122,11 +122,12 @@ Landed N1 and N2 on the production `ChaseCameraState`/`LevelScene` path:
 
 ## Open
 
-- `src/FutureCop.Game/ResupplyActorEntity.cs:89-91,452-455` still carries an outdated doc comment stating the `+0xA0` control word is never read in the decompilation (outside todo 316's allowed paths; `LevelScene.ResupplyPresetLock` derives the exact `+0xA0` state from the live pad's state/countdown/target).
 - Scripted `gFocusPositions` (`D_8009F9A0`) suppression of `info->selected` (`gUpdateChaseCamera.c:272-286`) is not wired into `ChaseCameraState.StepTransform` because no type-80 handler sets `CameraOverrideFocus` on shipped missions yet.
 - The exact CONFT spawn and driven sight-line results have not been replayed through the original
   `gTestCameraSightLine` with retail map-ray data; the available C sight-line harness uses recorded
   raycast stand-ins. The live .NET assertions exercise the shipped map but are not a retail replay.
+  Kai's visual/device checks on hardware remain open, as do the full retail Assets and Gpu suites,
+  which are lead-owned at the integrated head.
 
 ## Status (2026-12-21, base 293bd3d, task/1224-pins3)
 
@@ -161,3 +162,38 @@ Landed N1 and N2 on the production `ChaseCameraState`/`LevelScene` path:
   `gTestCameraSightLine`, with mocked map-ray results), and `leaf_hud_r4` 1662 checks rc 0
   (including 59 for `gPlaceCameraFromPreset` and 427 for `gFindClearCameraPreset`). These do not
   transfer the live CONFT geometry scenario to the original.
+
+## Status (2026-12-21, base 45ac0ed63287a8c0e3ac549b999469b4c07c3a1c, task/1225-316)
+
+Comment-only fix of the two stale `+0xA0` doc comments in
+`src/FutureCop.Game/ResupplyActorEntity.cs` (class `<remarks>` para, now :88-92; `Tick` payout
+comment, now :520-527). Reader chain verified at this base:
+
+- Writers (C): `gUpdateResupplyEntity.c:174` (`*(u16 *)(obj->unkAC + 0xA0) = 1` on the first
+  state-5 payout tick for a class-1 owner) and `:187` (cleared to `0` when the countdown reaches
+  `<= 0`); spawn clear at `gResetActorAndPlaceView.c:239` (`entity->fieldA0 = 0`).
+- Reader (C): `gUpdateChaseCamera.c:263-264` — `if (info->lock != 0) { info->selected = 17; }`,
+  where `info->lock` is the u16 at `+0xA0` of the control block (`struct Info569EC`).
+- Reader (port): `LevelScene.ResupplyPresetLock` (`src/FutureCop.View/LevelScene.cs:4078`),
+  passed at `:4030`/`:4048` into `ChaseCameraState.StepTransform`
+  (`src/FutureCop.Game/ChaseCameraState.cs:354,364`), which derives the word from the live pad
+  state instead of storing it.
+
+Corrected comment text cites `gUpdateChaseCamera.c:263-264` and
+`LevelScene.ResupplyPresetLock` (`src/FutureCop.View/LevelScene.cs:4078`) in both places; the
+"never read anywhere in the decompilation" / "no reader of the decompilation touches" claims are
+removed. No code, behaviour, or digest change; no mutation proof applicable (comment-only).
+
+Gates and checks:
+
+- `python3 scripts/check_comment_only.py /home/kai-luni/git/fc-1225-316 45ac0ed63287a8c0e3ac549b999469b4c07c3a1c`
+  run from `/home/kai-luni/git/future-cop-lapd-ps1`: **unavailable**, rc 2 —
+  `can't open file '/home/kai-luni/git/future-cop-lapd-ps1/scripts/check_comment_only.py'`
+  (no `scripts/` directory there; no copy anywhere under `/home/kai-luni/git`).
+- `python3 scripts/verify_matching_subset.py` from the same repo: **unavailable**, rc 2, same
+  missing path.
+- Manual comment-only check (every changed `git diff` line begins with `//`): pass, rc 0.
+- `dotnet build tests/FutureCop.Assets.Tests/FutureCop.Assets.Tests.csproj -m:1 --no-incremental -v q`
+  (retail env): 0 errors, rc 0.
+- Filtered `dotnet test --no-build -m:1 --filter "FullyQualifiedName~CsacUnitSpawnerTests"`:
+  Failed 0, Passed 18, Skipped 0, rc 0.
