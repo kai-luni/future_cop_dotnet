@@ -53,6 +53,101 @@ delete the dead API (`LevelAudio.StepTicks`, and the Tizen step if unused).
   assertion is weakened.
 - Full retail suite green on the delivery SHA.
 
+## Status (2026-12-21, base cd239d69c22711c6c4d7119d9b3da73d3b042e10, task/1225-261)
+
+Docs-only re-verification at base `cd239d69c22711c6c4d7119d9b3da73d3b042e10` (pkg 1225 head,
+branch `task/1225-261`). No production or test file was changed; the delivery below is confirmed
+present at this base. This block supersedes the line pins of the 2026-12-20 block where they
+moved (re-pin table below); every number quoted here was measured at this base.
+
+- Tizen buildability, measured here (the 2026-12-20 round had not re-checked it). Command (the
+  repo's documented Tizen build, `docs/level2-slim-fix.md`, plus `-m:1`, unpiped, retail env
+  exported): `dotnet build tools/FcMainMenu.Tizen/FcMainMenu.Tizen.csproj -c Release -m:1` ->
+  exit 1, build summary `18 Error(s)`, all CS0246 (unique error set: `Program.cs` 10,
+  `FpsHud.cs` 5, `GpuLevelView.cs` 3; by missing type name: `Tizen` 8, `Window` 5, `View` 2,
+  `NUIApplication` 1, `ImageView` 1, `GLView` 1), plus 9 warnings of which 5 are MSB3245
+  "Could not resolve this reference" for `Tizen.NUI`, `Tizen.Applications.Common`, `Tizen`,
+  `Tizen.Tracer`, `Tizen.System`. Root cause: the csproj's default `$(TizenFrameworkDir)` is
+  `<repo>/tizen/framework`, and `tizen/framework/*.dll` is not present in this worktree, so a
+  clean Tizen build is not reproducible here. Delta vs the delivering round's recorded 18
+  CS0246 (identical before and after its change): zero - same count, same code, same
+  missing-fixture cause. The todo's Status names no `FcLevelGl.Tizen`, so only
+  `FcMainMenu.Tizen` was built.
+- Filtered classes re-measured with the retail env (`FC_REQUIRE_RETAIL=1`,
+  `FC_RETAIL_DISC=$PWD/build/disc/files`, `FUTURECOP_SLUS=$PWD/build/disc/files/SLUS_007.39`).
+  Class list compiled from the newest Status: all three named tests
+  (`EveryHostRunsTheLevelVoiceUpdateExactlyOncePerFrame`,
+  `DesktopHostLevelFrameDecaysAOneShotByTheFrameTicksOnce`,
+  `TizenHostLevelFrameDecaysAOneShotByTheFrameTicksOnce`) live in the one class
+  `SoundVoicePoolTests` (`tests/FutureCop.Assets.Tests/SoundVoicePoolTests.cs`), so the filter
+  is `FullyQualifiedName~SoundVoicePoolTests`. `dotnet build
+  tests/FutureCop.Assets.Tests/FutureCop.Assets.Tests.csproj -m:1 --no-incremental -v q` exit 0,
+  0 errors; then `dotnet test ... --no-build -m:1 --filter
+  "FullyQualifiedName~SoundVoicePoolTests"` unpiped: exit 0, Failed 0 / Passed 28 / Skipped 0 /
+  Total 28 (class `SoundVoicePoolTests`: rc 0, Failed 0 / Passed 28 / Skipped 0).
+- Re-pin table at this base (2026-12-20 pin -> current line; unchanged pins marked):
+
+  | Citation | 2026-12-20 pin | This base (cd239d6) |
+  |---|---|---|
+  | Tizen `flow.Level.SfxMixer = audio?.Mixer;` | `tools/FcMainMenu.Tizen/Program.cs:130` | `:130` (unchanged) |
+  | Tizen `StartLevelAudio` | `:122-132` | `:122-132` (unchanged) |
+  | Tizen no-`LevelTicksAdvanced`-step comment | `:78-80` | `:78-80` (unchanged) |
+  | Desktop `flow.Level.SfxMixer = levelAudio?.Mixer;` | `tools/FcMainMenu/Program.cs:65` | `:93` |
+  | Desktop no-step comment | `:81-82` | `:109-110` |
+  | Desktop `flow.Advance` / `AdvanceFrontEnd` calls | `:105` / `:109` | `:133` / `:137` |
+  | Desktop boot-movie block | `:20-48` | `:34-60` |
+  | Desktop `StepMenuVoices` | `:269` | `:302` |
+  | Desktop `LevelAudio` class | `:320` | `:362` |
+  | `LevelScene.SfxMixer` property | `src/FutureCop.View/LevelScene.cs:220` | `:225` |
+  | `LevelScene.UpdateSoundVoiceAssignments` (null-mixer return) | `:428-444` (`:430`) | `:479-498` (`:481`) |
+  | per-frame call (comment above it) | `:1845` (`:1844`) | `:2060` (`:2059`) |
+  | `SoundMixer.StepTicks` | `src/FutureCop.Audio/SoundMixer.cs:1106` | `:1166` |
+  | `SoundMixer.UpdateVoiceAssignments` | `:1129` | `:1189` |
+  | `MenuFlow` raises `LevelTicksAdvanced` | `tools/FcMainMenu/MenuFlow.cs:1272` | `:1643` (event declared `:311`) |
+  | `AdvanceSplitFrame` / `AdvanceSoloFrame` call sites | `:1230` / `:1237` | `:1601` / `:1608` |
+  | `EveryHostRunsTheLevelVoiceUpdateExactlyOncePerFrame` (assert message) | `tests/FutureCop.Assets.Tests/SoundVoicePoolTests.cs:625` (`:635`) | `:662` (`:672`) |
+  | `DesktopHostLevelFrameDecaysAOneShotByTheFrameTicksOnce` | `:640` | `:677` |
+  | `TizenHostLevelFrameDecaysAOneShotByTheFrameTicksOnce` (failure message) | `:690` (`:700`) | `:727` (`:737`) |
+
+- SHA-256 at this base: `tools/FcMainMenu.Tizen/Program.cs`
+  `08b74f298a283efd3cb87d0ae6e780e8a2a43daba71c1318a657a5c5ca5cb409` ->
+  `002ac7bc04455c49197d68d907deddfb3f74f66ccca2327e0ec7267a02141cc9` (the only change since the
+  pkg 1222 base is one comment line, "Todo 85/86" -> "Todo 86 and the positional world sfx";
+  the wiring line itself is still at `:130`); `src/FutureCop.View/LevelScene.cs`
+  `ea008e5c2017157a5e65b1ecc71744e929330402103de5c5cf4b8245b483b76b` ->
+  `5eaf0fa0cf49bea18dbc26952652cff120fca22e2e38aa77a2c12033f01359c1`;
+  `tools/FcMainMenu/Program.cs` `082e081583569985ff56a57e589f4a597dac86fb2dd418df7d18ed67016864fa`;
+  `src/FutureCop.Audio/SoundMixer.cs`
+  `e63ab9a92a27204eeea58d5b56e37543b3d3fa038f5d2b0f91c9f089ea93cbd3`;
+  `tools/FcMainMenu/MenuFlow.cs`
+  `26a7ebed4ef1082777612689fb3545df428a8feaf3a295a5b6be4008e2136ed2`;
+  `tests/FutureCop.Assets.Tests/SoundVoicePoolTests.cs`
+  `60b075b90b742370252fc02ae702d068bdfbe4cb34fd0b3f38db053e4de484fe`.
+- C citations re-checked in the read-only evidence repo, unchanged at their recorded lines:
+  `gRunGameFrameLoop.c:126` `frame:`, `:140` `gUpdateSoundSlotTimers`, `:170`
+  `gSetSoundSpatialMode`, `:172` `gUpdateSoundVoiceAssignments()`;
+  `gUpdateSoundVoiceAssignments.c:130` entry, `:150-153` tick delta, `:216-225` priority decay.
+- Witness mutation (Mutation A exactly as the 2026-12-20 round ran it): deleted
+  `flow.Level.SfxMixer = audio?.Mixer;` (line 130) from `tools/FcMainMenu.Tizen/Program.cs`,
+  forced `dotnet build tests/FutureCop.Assets.Tests/FutureCop.Assets.Tests.csproj -m:1
+  --no-incremental -v q` (exit 0, 0 errors), reran the same filter unpiped: exit 1, Failed 2 /
+  Passed 26 / Skipped 0 / Total 28 - `TizenHostLevelFrameDecaysAOneShotByTheFrameTicksOnce`
+  ("the Tizen host no longer hands LevelScene its mixer", now at `SoundVoicePoolTests.cs:737`)
+  and `EveryHostRunsTheLevelVoiceUpdateExactlyOncePerFrame`
+  ("tools/FcMainMenu.Tizen/Program.cs: scene update False, host StepTicks False", `:672`).
+  Restored with `git checkout --`; SHA-256
+  `002ac7bc04455c49197d68d907deddfb3f74f66ccca2327e0ec7267a02141cc9` before and after (equal),
+  forced the same `--no-incremental` rebuild (exit 0), rerun exit 0, Failed 0 / Passed 28 /
+  Skipped 0. Mutation B (re-adding the `LevelTicksAdvanced -> StepTicks` subscription) was not
+  re-run here; its quoted red count is from the delivering round. The full retail suite was not
+  run by this worker (filtered runs only; the lead runs the full retail Assets and Gpu suites at
+  the integrated head).
+- Contradicting evidence: none. The delivery is intact at this base; only line pointers moved
+  (re-pinned above), and the Tizen project still does not build on this Linux machine for the
+  same missing-fixture reason the delivering round recorded. No audible or visual claim is made
+  here: the host tests are source-wiring plus frame-path replays, not device execution, and
+  Kai's TV playtest below remains unrun.
+
 ## Status (2026-12-20)
 
 Re-verified at base `4a190bb1b1a9cc3c43110d746c24c04f0d130178` (branch `task/1222-261`, package
@@ -141,14 +236,20 @@ timing must not lag the frame clock the way locomotion-clocked decay did.
 
 ## Open
 
-- Device playtest needed (still open at `4a190bb1`): Tizen level audio (world SFX panning, voice
+- Device playtest needed (still open at `cd239d6`): Tizen level audio (world SFX panning, voice
   decay and steal timing) is audible only on the TV device; no host test stands in for it. The
-  in-game checklist in `## Status` is Kai's to run; nothing in this re-verification observes audio
-  output.
+  in-game checklist in `## Status` is Kai's to run; nothing in this re-verification observes
+  audio output.
 - Full retail suite green at this exact base was not re-run by this worker (filtered runs only);
-  the full-suite counts quoted in `## Status` are from base `736bd3c`.
-- The Tizen project's buildability on this Linux machine was not re-checked at this base (the
-  delivering round recorded 18 CS0246 errors, identical before and after its change).
+  the full-suite counts quoted in `## Status` are from base `736bd3c`. The lead runs the full
+  retail Assets and Gpu suites at the integrated head.
+- Tizen project buildability, now measured at this base (was "not re-checked" in the previous
+  round): `dotnet build tools/FcMainMenu.Tizen/FcMainMenu.Tizen.csproj -c Release -m:1` exits 1
+  with 18 CS0246 errors - identical count to the delivering round, delta zero - because
+  `tizen/framework/*.dll` (Tizen.NUI, Tizen.Applications.Common, Tizen, Tizen.Tracer,
+  Tizen.System) is not present in this worktree (5 MSB3245 unresolved-reference warnings). A
+  clean Tizen build is not reproducible on this Linux machine here; the changed wiring is
+  covered by the source-structure plus host-path tests instead.
 
 ## Implementation
 
