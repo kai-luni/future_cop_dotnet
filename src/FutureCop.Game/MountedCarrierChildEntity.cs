@@ -13,12 +13,17 @@ public sealed class MountedCarrierChildEntity : LiveEntity
     private readonly byte[] _animCommands = new byte[8];
     private EnemyWorld? _attackWorld;
     private EnemyEntity? _attackOwner;
+    private EnemyEntity? _carrierOwner;
     private Func<int>? _nextRandom;
 
     internal MountedCarrierChildEntity(CactClassFiveEntity parent, Func<int, Model?> resolveModel,
         int slot = 0, ArmyTypeHandler? attack = null)
     {
         _parent = parent;
+        // CactClassFiveEntity stores the spawn team/group separately; seed the mutable entity-byte
+        // views before any child snapshots them (gInitEntityBase.c:118-120, gSpawnMountedPartChild.c:103-105).
+        parent.Team18 = (byte)parent.Team;
+        parent.Group17 = (byte)parent.Group;
         _carrier = new MountedTurretCarrier(parent.Record, parent.RuntimeId);
         SyncCarrier();
         _part = _carrier.AttachChild(slot);
@@ -93,13 +98,9 @@ public sealed class MountedCarrierChildEntity : LiveEntity
     }
 
     /// <summary>
-    /// Binds the child's attack world so the frame tick can step the inherited +0xA0 slot through
-    /// the mounted part's func_80060238 / func_8005F6E8 / func_80044B34 seams (gUpdateMountedTurret.c
-    /// :336-364). The child's own entity block joins the attack candidate table like every spawned
-    /// entity (8004D4F8.c:56-59). Deviation: retail's flag-0x8 scheduler path and its fire call pass
-    /// the carrier block (info) as the actor/context; the port's single-owner ArmyTypeHandler seam
-    /// steps with the child's own block, because the type-20/28 carrier keeps no attack owner (its
-    /// +0xA0 is cleared after the child copies it).
+    /// Binds the child's attack world for gUpdateMountedTurret.c:348-364. Bit 8 selects the
+    /// carrier actor and no secondary actor; otherwise the child is primary and carrier secondary.
+    /// gStepAttackScheduler.c:162-167 consumes the secondary queue first and the primary queue last.
     /// </summary>
     internal void ArmChildAttack(EnemyWorld? attackWorld, Func<int>? nextRandom)
     {
@@ -112,19 +113,25 @@ public sealed class MountedCarrierChildEntity : LiveEntity
         _attackOwner.Type18 = (byte)Team18;
         _attackOwner.Word14 = (ushort)RecordId;
         _attackOwner.LineOfSightProbe = attackWorld.DefaultLineOfSightProbe;
+        // This is a view of the existing carrier, not an extra target-table entity.
+        _carrierOwner = new EnemyEntity { LineOfSightProbe = attackWorld.DefaultLineOfSightProbe };
         _part.StepAttack = (part, dt, parentOnly, fireFlag) =>
         {
-            if (_attackOwner is null || _attackWorld is null) return 0;
+            if (_attackOwner is null || _carrierOwner is null || _attackWorld is null) return 0;
             SyncAttackOwner();
-            int result = handler.Step(dt, _attackOwner, _attackWorld, fireFlag);
+            SyncCarrierOwner();
+            int result = EnemyAttackScheduler.Step(handler.Slot, dt,
+                parentOnly ? _carrierOwner : _attackOwner, parentOnly ? null : _carrierOwner,
+                fireFlag, _attackWorld);
             SyncTargeting();
             return result;
         };
         _part.FireAttack = part =>
         {
-            if (_attackOwner is null || _attackWorld is null) return;
+            if (_attackOwner is null || _carrierOwner is null || _attackWorld is null) return;
             SyncAttackOwner();
-            EnemyWeaponFire.FireUnchecked(handler.Slot, _attackOwner, _attackOwner, 1, _attackWorld);
+            SyncCarrierOwner();
+            EnemyWeaponFire.FireUnchecked(handler.Slot, _attackOwner, _carrierOwner, 1, _attackWorld);
         };
         if (nextRandom is not null)
             _part.AdvanceAnimation = (part, dt) =>
@@ -148,6 +155,40 @@ public sealed class MountedCarrierChildEntity : LiveEntity
         _part.Target = slot.Target18 is { } target
             ? (target.Id, new Vec3(target.Vec5CX, target.Vec5CY, target.Vec5CZ))
             : null;
+    }
+
+    // Actor view of the carrier passed as info by gUpdateMountedTurret.c:350-364. The command
+    // queue aliases the carrier's obj+0x0C slots, and its pose comes from the live carrier.
+    private void SyncCarrierOwner()
+    {
+        if (_carrierOwner is null) return;
+        int x = _parent.X, y = _parent.Y, z = _parent.Z;
+        int team = _parent.Team18; // gDispatchQueuedEntityCommands.c:148-150 can change +0x18 after spawn
+        EntityCommandQueue? commands = _parent.CommandQueue;
+        var basis = _parent.Basis;
+        _carrierOwner.Id = _parent.RuntimeId;
+        _carrierOwner.Mode16 = (byte)_parent.DispatchType;
+        _carrierOwner.Type17 = _parent.Group17;
+        _carrierOwner.Type18 = (byte)team;
+        _carrierOwner.Prio19 = _parent.Flags19;
+        _carrierOwner.Word14 = _carrierOwner.Team14 = (ushort)_parent.RecordId; // gInitEntityBase.c:118-119, +0x14 tag
+        if (commands is not null) _carrierOwner.BindCommandQueue(commands);
+        _carrierOwner.PositionX = x;
+        _carrierOwner.PositionY = y;
+        _carrierOwner.PositionZ = z;
+        _carrierOwner.Vec5CX = _parent.Coord?.X ?? x;
+        _carrierOwner.Vec5CY = _parent.Coord?.Y ?? y;
+        _carrierOwner.Vec5CZ = _parent.Coord?.Z ?? z;
+        _carrierOwner.FacingX = basis[6];
+        _carrierOwner.FacingY = basis[7];
+        _carrierOwner.FacingZ = basis[8];
+        _carrierOwner.HeadingX = _parent.DirX;
+        _carrierOwner.HeadingY = 0;
+        _carrierOwner.HeadingZ = _parent.DirZ;
+        _carrierOwner.Radius68 = _parent.Coord?.Radius ?? 0;
+        _carrierOwner.State84 = _parent.RailMover?.CurrentSpeed ?? 0;
+        _carrierOwner.FlagWord24 = _parent.Flags;
+        _carrierOwner.State1C = _parent.Health;
     }
 
     private void SyncAttackOwner()

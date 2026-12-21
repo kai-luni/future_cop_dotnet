@@ -1037,6 +1037,34 @@ public sealed partial class LevelScene
         CompleteSkyCaptainSpawn(vmState.GameSession);
         // Todo 02: the army attack world the type 5/9/28 handlers fire into (see LevelSceneArmy.cs).
         EnableArmyAttackWorld();
+        // gUpdateMountedTurret.c:348-364 passes either the carrier or the child as the firing
+        // actor. gFireEntityWeapon.c:191 resolves the muzzle on that actor, not the slot owner.
+        if (_armyWorld is { TransformPartVertex: { } priorTransform } armyWorld)
+        {
+            armyWorld.TransformPartVertex = (slot, actor) =>
+            {
+                foreach (var entity in _entities?.Units ?? Enumerable.Empty<LiveEntity>())
+                {
+                    if (entity is not MountedCarrierChildEntity child || child.RuntimeId == 0 ||
+                        !ReferenceEquals(child.Attack?.Slot, slot)) continue;
+                    if (actor.Id == child.RuntimeId && child.Part.Model is { } childModel)
+                    {
+                        var part = child.Part;
+                        return PointVertex(childModel, Math.Max(0, part.Frame), slot.Part23,
+                            new Gte.Mat(part.Basis, part.Position.X, part.Position.Y, part.Position.Z),
+                            (part.Position.X, part.Position.Y, part.Position.Z));
+                    }
+                    if (actor.Id == child.Parent.RuntimeId && child.Parent.Model is { } model)
+                    {
+                        var parent = child.Parent;
+                        return PointVertex(model, Math.Max(0, (int)(parent.Animation?.Frame ?? 0)), slot.Part23,
+                            new Gte.Mat(parent.Basis, parent.X, parent.Y, parent.Z), (parent.X, parent.Y, parent.Z));
+                    }
+                    break;
+                }
+                return priorTransform(slot, actor);
+            };
+        }
         if (_purchasePads is not null)
         {
             if (_skyCaptain.Record is { Id: > 0 }) InitializeMatchResults(_purchasePads.VmState);

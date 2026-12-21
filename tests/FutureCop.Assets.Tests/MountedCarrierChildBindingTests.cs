@@ -16,6 +16,102 @@ namespace FutureCop.Assets.Tests;
 /// </summary>
 public sealed class MountedCarrierChildBindingTests
 {
+    [RetailFact]
+    public void M2C_Flag8FireUsesCarrierModelForMuzzle()
+    {
+        var (scene, _, parent, child) = LoadType20Child(M2C, 87);
+        Assert.Equal(0x0A, child.Part.TurretFlags);
+        var slot = Assert.IsType<ArmyTypeHandler>(child.Attack).Slot;
+        var world = Assert.IsType<EnemyWorld>(scene.ArmyAttackWorld);
+        var original = world.TransformPartVertex!;
+        var observations = new List<(int Id, ushort Tag, byte Team, byte Part, (int X, int Y, int Z) Muzzle)>();
+        world.TransformPartVertex = (s, actor) =>
+        {
+            var point = original(s, actor);
+            if (ReferenceEquals(s, slot)) observations.Add((actor.Id, actor.Team14, actor.Type18, s.Part23, point));
+            return point;
+        };
+        scene.EnableMechMovement();
+        var walker = new FutureCop.Game.Mech.MechBody { X = parent.X, Y = parent.Y, Z = parent.Z, Form = 0 };
+        scene.AttachWalker(walker);
+        for (int i = 0; i < 300 && observations.Count == 0; i++)
+            scene.AdvanceSoloFrame(RetailClock.LocomotionTicks, 0, 0, FutureCop.Game.Mech.AnalogPad.Digital);
+        var observation = Assert.Single(observations);
+        Assert.Equal(parent.RuntimeId, observation.Id);
+        Assert.Equal((ushort)parent.RecordId, observation.Tag); // gInitEntityBase.c:118-119: tag +0x14
+        Assert.Equal((byte)parent.Team, observation.Team);    // team is byte +0x18, not tag +0x14
+        var expected = PlayerAssembly.Point(parent.Model!,
+            Math.Max(0, (int)(parent.Animation?.Frame ?? 0)), observation.Part,
+            new Gte.Mat(parent.Basis, parent.X, parent.Y, parent.Z));
+        Assert.Equal(expected, observation.Muzzle);
+    }
+
+    [RetailFact]
+    public void M2C_Flag8FireUsesCarrierTeamAfterEntityCommand()
+    {
+        var (scene, _, parent, child) = LoadType20Child(M2C, 87);
+        Assert.Equal(0x0A, child.Part.TurretFlags);
+        var slot = Assert.IsType<ArmyTypeHandler>(child.Attack).Slot;
+        var world = Assert.IsType<EnemyWorld>(scene.ArmyAttackWorld);
+        var original = world.TransformPartVertex!;
+        var observedTeams = new List<byte>();
+        world.TransformPartVertex = (s, actor) =>
+        {
+            if (ReferenceEquals(s, slot)) observedTeams.Add(actor.Type18);
+            return original(s, actor);
+        };
+        scene.EnableMechMovement();
+        scene.AttachWalker(new FutureCop.Game.Mech.MechBody
+            { X = parent.X, Y = parent.Y, Z = parent.Z, Form = 0 });
+        Assert.True(scene.PurchasePads!.SendEntityCommand(parent, 0x43, 0x5A));
+        for (int i = 0; i < 300 && observedTeams.Count == 0; i++)
+            scene.AdvanceSoloFrame(RetailClock.LocomotionTicks, 0, 0, FutureCop.Game.Mech.AnalogPad.Digital);
+        Assert.Equal(0x5A, parent.Team18); // gRunEntityCommands: +0x18, before message 6
+        Assert.Equal(0x5A, Assert.Single(observedTeams));
+    }
+
+    [RetailFact]
+    public void M2C_Flag8ChildConsumesCarrierAttackCommand()
+    {
+        var (scene, record, parent, child) = LoadType20Child(M2C, 87);
+        Assert.Equal(0x0A, record.U8(0x4C));
+        var attack = Assert.IsType<ArmyTypeHandler>(child.Attack);
+        Assert.NotNull(attack.Slot.Definition);
+        scene.EnableMechMovement();
+        var walker = new FutureCop.Game.Mech.MechBody { X = parent.X, Y = parent.Y, Z = parent.Z, Form = 0 };
+        scene.AttachWalker(walker);
+        var pads = scene.PurchasePads!;
+        Assert.True(pads.SendEntityCommand(parent, 0x1E, 0));
+        Assert.Equal(1, pads.QueuedCommandCount(parent));
+        int beforeTick = parent.Message6Count;
+        scene.AdvanceSoloFrame(RetailClock.LocomotionTicks, 0, 0, FutureCop.Game.Mech.AnalogPad.Digital);
+        Assert.Equal(beforeTick + 1, parent.Message6Count);
+        Assert.Contains(parent, scene.Entities!.Active);
+        Assert.Equal(0, pads.QueuedCommandCount(parent));
+        Assert.Equal(0x100, attack.Slot.Flags & 0x100);
+    }
+
+    [RetailFact]
+    public void M1A1_OrdinaryChildConsumesCarrierAttackCommand()
+    {
+        var (scene, _, parent, child) = LoadType20Child(M1A1, 144);
+        Assert.Equal(0, child.Part.TurretFlags & 0x0C);
+        var attack = Assert.IsType<ArmyTypeHandler>(child.Attack);
+        Assert.NotNull(attack.Slot.Definition);
+        scene.EnableMechMovement();
+        var walker = new FutureCop.Game.Mech.MechBody { X = parent.X, Y = parent.Y, Z = parent.Z, Form = 0 };
+        scene.AttachWalker(walker);
+        var pads = scene.PurchasePads!;
+        Assert.True(pads.SendEntityCommand(parent, 0x1E, 0));
+        Assert.Equal(1, pads.QueuedCommandCount(parent));
+        int beforeTick = parent.Message6Count;
+        scene.AdvanceSoloFrame(RetailClock.LocomotionTicks, 0, 0, FutureCop.Game.Mech.AnalogPad.Digital);
+        Assert.Equal(beforeTick + 1, parent.Message6Count);
+        Assert.Contains(parent, scene.Entities!.Active);
+        Assert.Equal(0, pads.QueuedCommandCount(parent));
+        Assert.Equal(0x100, attack.Slot.Flags & 0x100);
+    }
+
     private const string M1A1 = "CW/M1A1.MIS";
     private const string M2C = "CW/M2C.MIS";
     private const string LAX1 = "CW/LAX1.MIS";
