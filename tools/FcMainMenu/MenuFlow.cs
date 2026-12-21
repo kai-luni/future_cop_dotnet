@@ -23,6 +23,21 @@ public sealed record MenuPanel(string Heading, IReadOnlyList<string> Entries, in
     public string? Round { get; init; }
 }
 
+/// <summary>Supplies the live panel and its retail backdrop to the launcher draw call.</summary>
+public static class PanelBackdropPresentation
+{
+    public static void Draw(MenuFlow flow, MenuPanel panel, string? unavailableArchive,
+        Func<int, FrontEndBackdrop?> resolveBackdrop,
+        Action<MenuPanel, string?, string?, FrontEndBackdrop?> drawPanel)
+    {
+        // gActivateMenuPanel.c:82-85 selects the backdrop in gSetupFrontEndMenus.c:159-227;
+        // gUpdateAndDrawFrontEndMenu.c:371 calls gComposeScreenSlices.c:120-157 each frame.
+        int? descriptor = MenuFlow.BackdropDescriptorFor(flow.Screen, flow.FrontEnd.Session.Players);
+        drawPanel(panel, unavailableArchive, flow.LastLoadErrorPath,
+            descriptor is int d ? resolveBackdrop(d) : null);
+    }
+}
+
 /// <summary>What accepting the loadout opens.</summary>
 public enum SceneKind
 {

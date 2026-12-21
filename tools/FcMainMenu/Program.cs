@@ -142,9 +142,7 @@ while (true) {
     }
     else if (flow.Panel(labels.Lookup) is { } panel)
     {
-        int? descriptor = MenuFlow.BackdropDescriptorFor(screen, flow.FrontEnd.Session.Players);
-        window.DrawPanel(panel, labels.UnavailablePath, flow.LastLoadErrorPath,
-            descriptor is int d ? PanelBackdrop(d) : null);
+        PanelBackdropPresentation.Draw(flow, panel, labels.UnavailablePath, PanelBackdrop, window.DrawPanel);
     }
     if (frameLog != null) {
         frameLog.WriteLine($"{frameIndex},{periodMs:F2},{drawMs:F2},{MenuWindow.LastSceneRenderMs:F2},{MenuWindow.LastScenePresentMs:F2},{MenuFlow.MsLevel:F2},{MenuFlow.MsHud:F2},{MenuFlow.MsBlit:F2},{MenuFlow.BytesLevel / 1024.0:F1},{MenuFlow.BytesHud / 1024.0:F1},{MenuFlow.BytesBlit / 1024.0:F1},{MenuFlow.Packets},{MenuFlow.Cells},{GC.GetTotalAllocatedBytes(false) / 1048576.0:F3},{GC.CollectionCount(0)},{GC.CollectionCount(2)},{screen}");

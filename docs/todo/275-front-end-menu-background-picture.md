@@ -1,3 +1,29 @@
+## Status (2026-12-21, base ea8b6e612349538e25fc07ac40f86ccb820bb0e8, task/1224-275)
+
+Extracted the panel presentation and the actual backdrop-bearing draw invocation from the launcher
+into `PanelBackdropPresentation.Draw` in `tools/FcMainMenu/MenuFlow.cs`; the launcher supplies its
+cached archive resolver and `window.DrawPanel` (`tools/FcMainMenu/Program.cs`). Main-menu rendering,
+cache behavior and the no-archive flat fill remain unchanged. Retail evidence: menu activation copies
+`unk03` to the backdrop index (`gActivateMenuPanel.c:82-85`), setup descriptors are configured in
+`gSetupFrontEndMenus.c:159-227`, and the front-end loop calls the compositor
+(`gUpdateAndDrawFrontEndMenu.c:371`, `gComposeScreenSlices.c:71-76,120-157`).
+
+`PanelBackdropPresentationTests` drives actual one- and two-player setup through menu keys, supplies
+retail `CW/FE.MIS` to the production presentation, and renders the backdrop received by the draw
+callback; it also checks the missing-archive flat fallback. The callback is an X11-free observation
+of the same draw invocation; it does not exercise X11 or the short Program.cs bridge itself. Tests
+compile the existing linked `MenuFlow.cs`; no test-project link change was needed. No digest moved.
+
+At the base, the five requested retail-required filters together passed 161/161 (Failed 0, Skipped 0,
+rc 0). After restoration, the forced test-project build exited 0, and separate retail-required filters
+were Failed/Passed/Skipped: picture 0/13/0, panel mapping 0/18/0, movie guard 0/5/0, menu flow
+0/76/0, raster golden 0/49/0, presentation 0/2/0 (all rc 0). The non-incremental launcher build
+exited 0 (3 warnings, 0 errors). With the presentation's draw argument mutated to `null`, the test
+project rebuilt `--no-incremental` (rc 0) and the presentation filter returned Failed 1, Passed 1,
+Skipped 0, rc 1. The restored `MenuFlow.cs` SHA-256 before and after was
+`26a7ebed4ef1082777612689fb3545df428a8feaf3a295a5b6be4008e2136ed2`; the rebuilt presentation
+filter then returned Failed 0, Passed 2, Skipped 0, rc 0.
+
 ## Status (2026-12-20, base 408f4a3, task/1223-275)
 Delivered in pkg 1223 (task/1223-275); the residual criteria in Open remain open.
 
@@ -241,9 +267,8 @@ picture behind the menus. Reported by Kai, 2026-12-15: "background picture in th
   `MenuFlow.BackdropDescriptorFor` returns null for it (the launcher also does not draw the frozen
   scene behind it, pre-existing). The retail transition descriptor (D_800A3688, unk03 = 5,
   `gSetupFrontEndMenus.c:233`) has no launcher screen; the launcher plays the captured movies instead.
-- Coverage gap: the `DrawPanel` call site (`tools/FcMainMenu/Program.cs:133-138`) is not compiled into
-  `FutureCop.Assets.Tests`; the mapping and composition are mutation-proven (see the 2026-12-20 status
-  above), but a forced-flat mutant at the call site left the filtered tests green, so that one link is
-  covered only by the launcher build and Kai's visual check.
+- The extracted backdrop-bearing draw invocation is mutation-tested; the X11 `DrawPanel` body and
+  the launcher's short bridge to `PanelBackdropPresentation.Draw` are not run by these headless tests.
+  Kai's visual check remains necessary.
 - The integration owner must verify the full retail and asset-free suites on the delivery head;
   filtered tests do not establish either full-suite result.
