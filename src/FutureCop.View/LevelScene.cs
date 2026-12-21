@@ -5611,10 +5611,32 @@ public sealed partial class LevelScene
                 // gSetModelFrame(instance, o->unk12C) picks the tracked frame (800382B4.c:282-283);
                 // frame n is vertex mega-block n + 1 of the 3DBB record.
                 int frame = Math.Max(0, (int)(unit.Animation?.Frame ?? 0));
-                if (!_modelsById.TryGetValue(unit.ModelId, out var model)
-                    || !model.Vertices.TryGetValue(model.IsScripted ? 1 : frame + 1, out var verts) || verts.Count == 0) continue;
-                var matrix = UnitMatrix(unit, view);
-                spawnedUnits += QueueModel(model, verts, frame, matrix, 0xFF, ref drawOrder, unit.ModelUvOffset);
+                if (_modelsById.TryGetValue(unit.ModelId, out var model)
+                    && model.Vertices.TryGetValue(model.IsScripted ? 1 : frame + 1, out var verts) && verts.Count > 0)
+                {
+                    var matrix = UnitMatrix(unit, view);
+                    spawnedUnits += QueueModel(model, verts, frame, matrix, 0xFF, ref drawOrder, unit.ModelUvOffset);
+                }
+                // The type-28 parent pass of gHandleType28Entity.c:76-88 (message 3): after the
+                // parent, every present child is drawn in slot order through gEntityBaseHandler at
+                // its own part transform - the kind-0x15 child's own message-3 arm returns 0
+                // without drawing (gHandleMountedPartMsg.c:76-78). The parent's flags & 0x20 gate
+                // (:77) skips the children with the parent, and gEntityBaseHandler.c:83-87 gates
+                // each child's submission on the child's own flags & 0x20.
+                if (unit.EntityType == BuildOrderSpawner.HeavyTankEntityType && (unit.Flags & 0x20) == 0)
+                {
+                    foreach (var childEntity in unit.Children)
+                    {
+                        if (childEntity is not MountedCarrierChildEntity child || child.RuntimeId == 0 ||
+                            (child.Flags & 0x20) != 0 || child.Part.Model is not { } childModel) continue;
+                        var part = child.Part;
+                        int partFrame = Math.Max(0, part.Frame);
+                        if (childModel.Vertices.TryGetValue(childModel.IsScripted ? 1 : partFrame + 1, out var partVerts) && partVerts.Count > 0)
+                            spawnedUnits += QueueModel(childModel, partVerts, partFrame,
+                                PlacedMatrix(part.Position.X, part.Position.Y, part.Position.Z, view, part.Basis),
+                                0xFF, ref drawOrder, (ushort)(child.Uv92 | (child.Uv93 << 8)));
+                    }
+                }
             }
         }
         SpawnedUnitPrimitives = spawnedUnits;

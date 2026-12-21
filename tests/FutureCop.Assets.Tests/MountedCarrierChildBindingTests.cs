@@ -565,4 +565,77 @@ public sealed class MountedCarrierChildBindingTests
         Assert.DoesNotContain(scene.ObjectRegistry.DeferredSpawnRequests,
             r => r.Owner?.LiveEntity is MountedCarrierChildEntity);
     }
+
+    /// <summary>
+    /// The type-28 parent-pass child draw of gHandleType28Entity.c:76-88 (message 3) on the
+    /// shipped PA/CONFT record 7 through the production Csac spawner and
+    /// <see cref="LevelScene.Render"/>: the parent pass submits the carrier and then every present
+    /// child in slot order, each through gEntityBaseHandler at its own part transform
+    /// (gEntityBaseHandler.c:83-87 -> gSubmitModelWithUvOffset); the kind-0x15 child's own
+    /// message-3 arm returns 0 without drawing (gHandleMountedPartMsg.c:76-78), so the children
+    /// are drawn only from this pass. The expected face count is measured with the pass's own
+    /// <see cref="LevelScene.QueueModel"/> at the rendered view, so the assertion is the pass's
+    /// arithmetic, not a golden. The gates are witnessed both ways: the child's own flags &amp;
+    /// 0x20 (gEntityBaseHandler.c:83-87) and the parent's flags &amp; 0x20
+    /// (gHandleType28Entity.c:77) each remove exactly the children's submitted faces, and the
+    /// hidden children change pixels of the rendered frame (they are on screen).
+    /// </summary>
+    [RetailFact]
+    public void ConftType28ChildrenAreDrawnFromTheParentPassThroughLevelSceneRender()
+    {
+        var (scene, unit) = SpawnCsacUnit("PA/CONFT.MIS", 7);
+        var children = unit.Children.OfType<MountedCarrierChildEntity>().ToList();
+        Assert.Equal(4, children.Count);
+        Assert.All(children, c => Assert.NotNull(c.Part.Model));
+
+        // Caller-controlled orbit camera over the carrier (both orbit switches restore the
+        // caller's yaw, elevation and boom, the pre-record-driven drawn view), close enough that
+        // the family fills the frame; the walker stands at the carrier so the orbit centres on it.
+        scene.UseOrbitYawForTests = true;
+        scene.UseOrbitElevationAndBoomForTests = true;
+        scene.DrawMech = false;
+        scene.AttachWalker(new FutureCop.Game.Mech.MechBody { X = unit.X, Y = unit.Y, Z = unit.Z, Form = 0 });
+        var camera = new LevelCamera(180.0, 20.0, 0x400);
+
+        scene.Render(camera);
+        int drawn = scene.SpawnedUnitPrimitives;
+        byte[] withChildren = (byte[])scene.Rgb.Clone();
+        var view = scene.LastView!.Value;
+
+        // The pass's own arithmetic for the four children at this view, in slot order.
+        int order = 0;
+        int expectedChildren = 0;
+        foreach (var child in children)
+        {
+            var part = child.Part;
+            int partFrame = Math.Max(0, part.Frame);
+            var childModel = part.Model!;
+            if (childModel.Vertices.TryGetValue(childModel.IsScripted ? 1 : partFrame + 1, out var partVerts)
+                && partVerts.Count > 0)
+                expectedChildren += scene.QueueModel(childModel, partVerts, partFrame,
+                    scene.PlacedMatrix(part.Position.X, part.Position.Y, part.Position.Z, view, part.Basis),
+                    0xFF, ref order, (ushort)(child.Uv92 | (child.Uv93 << 8)));
+        }
+        Assert.True(expectedChildren > 0, "no child geometry queued at the rendered view");
+
+        // gEntityBaseHandler.c:83-87: each child's own flags & 0x20 answers message 3 without
+        // submitting. Hiding the four children removes exactly their faces and changes pixels.
+        foreach (var child in children) child.Flags |= 0x20u;
+        scene.Render(camera);
+        Assert.Equal(drawn - expectedChildren, scene.SpawnedUnitPrimitives);
+        Assert.False(withChildren.AsSpan().SequenceEqual(scene.Rgb),
+            "the mounted children changed no pixels of the frame they were hidden in");
+
+        // gHandleType28Entity.c:77: the parent's flags & 0x20 gate skips the children with the
+        // parent (the carrier's own submission is the pre-existing pass behavior, not this arm).
+        foreach (var child in children) child.Flags &= ~0x20u;
+        unit.Flags |= 0x20u;
+        scene.Render(camera);
+        Assert.Equal(drawn - expectedChildren, scene.SpawnedUnitPrimitives);
+        unit.Flags &= ~0x20u;
+
+        scene.Render(camera);
+        Assert.Equal(drawn, scene.SpawnedUnitPrimitives);
+        Assert.True(withChildren.AsSpan().SequenceEqual(scene.Rgb));
+    }
 }
