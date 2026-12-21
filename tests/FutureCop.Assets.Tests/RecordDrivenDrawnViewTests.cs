@@ -92,6 +92,56 @@ public sealed class RecordDrivenDrawnViewTests
     }
 
     /// <summary>
+    /// Independent C computation of <c>gComputeCameraEye</c> (<c>func_8005612C</c>,
+    /// <c>src/game/gpu-2d-hud/gComputeCameraEye.c:103-182</c>) using explicit <paramref name="arg8"/>
+    /// (<c>state+0xBC</c> / <c>MechBody.Progress</c>) without calling <see cref="ChaseCameraState"/>.
+    /// </summary>
+    private static (int X, int Y, int Z) IndependentComputeCameraEye(
+        int posX, int posY, int posZ,
+        int heading, int angle, int pitch, int distance,
+        int offsetX, int offsetY, int offsetZ,
+        int zoom, int arg8)
+    {
+        static int Fmul(int a, int b) => unchecked((int)(((long)a * b) >> 16));
+        static int Ufmul(uint a, uint b) => unchecked((int)(((ulong)a * b) >> 16));
+
+        var (sinH, cosH) = MechMath.SinCos(heading);
+        int f = 0x100 - (zoom / 2);
+        int vx = (offsetX * f) / 256;
+        int vy = (offsetY * f) / 256 - ((arg8 * 21 * 256) >> 16);
+        int vz = (offsetZ * f) / 256;
+        vy = unchecked(vy + posY);
+        distance = unchecked(distance + posY / 2);
+
+        var (sinP, cosP) = MechMath.SinCos(pitch);
+        int scale;
+        if (cosP > 0)
+        {
+            scale = sinP > 0
+                ? Ufmul((uint)cosP, 0x80000000u / (uint)(sinP >> 1))
+                : -Ufmul((uint)cosP, 0x80000000u / (uint)((-sinP) >> 1));
+        }
+        else
+        {
+            scale = sinP <= 0
+                ? Ufmul((uint)(-cosP), 0x80000000u / (uint)((-sinP) >> 1))
+                : -Ufmul((uint)(-cosP), 0x80000000u / (uint)(sinP >> 1));
+        }
+        scale = Fmul(unchecked(distance - vy), scale);
+        if (scale < 0) scale = unchecked(-scale);
+
+        int rx = unchecked(Fmul(cosH, vz) - Fmul(sinH, vx));
+        int rz = unchecked(Fmul(sinH, vz) + Fmul(cosH, vx));
+        var (sinA, cosA) = MechMath.SinCos(angle);
+        int outX = unchecked(rz + posX - Fmul(scale, sinA));
+        int outZ = unchecked((rx + posZ) - Fmul(scale, cosA));
+        return (outX, distance, outZ);
+    }
+
+    private static double EyeDistance((int X, int Y, int Z) a, (int X, int Y, int Z) b) =>
+        Math.Sqrt(Math.Pow(a.X - b.X, 2) + Math.Pow(a.Y - b.Y, 2) + Math.Pow(a.Z - b.Z, 2));
+
+    /// <summary>
     /// Drives one chase record through the production camera update
     /// (<see cref="ChaseCameraState.StepTransform"/>, gUpdateChaseCamera) until its eased pitch
     /// reaches <paramref name="targetPitch"/> at preset state <paramref name="state"/>, without
@@ -101,7 +151,7 @@ public sealed class RecordDrivenDrawnViewTests
     {
         record.State = state;
         for (int i = 0; i < 256 && record.CameraPitch != targetPitch; i++)
-            record.StepTransform(body.X, body.Y, body.Z, (body.X, body.Y, body.Z), body.Angle, 4, null);
+            record.StepTransform(body.X, body.Y, body.Z, (body.X, body.Y, body.Z), body.Angle, 4, null, body.Progress);
         Assert.Equal(targetPitch, record.CameraPitch);
     }
 
@@ -168,8 +218,8 @@ public sealed class RecordDrivenDrawnViewTests
         var level = flow.Level!;
         var p1 = level.Walker!;
         var p2 = level.SecondPlayer!;
-        level.ChaseCamera.PlaceAtSpawn(p1.X, p1.Y, p1.Z, p1.Angle);
-        level.SecondChaseCamera.PlaceAtSpawn(p2.X, p2.Y, p2.Z, p2.Angle);
+        level.ChaseCamera.PlaceAtSpawn(p1.X, p1.Y, p1.Z, p1.Angle, p1.Progress);
+        level.SecondChaseCamera.PlaceAtSpawn(p2.X, p2.Y, p2.Z, p2.Angle, p2.Progress);
         TiltRecord(level.SecondChaseCamera, p2, 4, 0x1AE);
         Assert.NotEqual(level.ChaseCamera.CameraPitch, level.SecondChaseCamera.CameraPitch);
         Assert.NotEqual((p1.X, p1.Z), (p2.X, p2.Z));
@@ -206,5 +256,194 @@ public sealed class RecordDrivenDrawnViewTests
         double elevationDegrees = Math.Atan2(-view.W[5], view.W[4]) * 360.0 / (2.0 * Math.PI);
         Assert.Equal(41.0, elevationDegrees, 2);
         Assert.Equal(0x1000, DrawnBoomDistance(view, pivot));
+    }
+
+    /// <summary>
+    /// PR #90 round 2 Finding 1: <c>gUpdateChaseCamera</c> (<c>gUpdateChaseCamera.c:371,399,418,511</c>)
+    /// passes the player's form-change progress (<c>state+0xBC</c> / <see cref="MechBody.Progress"/>)
+    /// as <c>gComputeCameraEye</c>'s <c>arg8</c> height bias. Driving the L1+R1 morph through the
+    /// production <see cref="LevelScene.AdvanceSoloFrame"/> path must match an independent C
+    /// computation with <c>arg8 = walker.Progress</c> on every intermediate morph frame and at full
+    /// hover (<c>0x10000</c>), shifting the eye ~9.7k world units farther back at CONFT pitch
+    /// <c>0x14A</c> compared to <c>arg8 = 0</c>.
+    /// </summary>
+    [ConftFact]
+    public void SoloHoverMorphPassesProgressHeightBiasIntoChaseCameraEye()
+    {
+        var scene = new LevelScene(LevelSceneRetirementTests.FindMission()!);
+        scene.EnableMechMovement();
+        var walker = scene.Walker!;
+        var record = scene.ChaseCamera;
+
+        Assert.Equal(0, walker.Form);
+        Assert.Equal(0, walker.Progress);
+        Assert.Equal(0x14A, record.CameraPitch);
+        Assert.Equal(
+            IndependentComputeCameraEye(walker.X, record.FollowHeight, walker.Z,
+                walker.Angle, record.CameraYaw, record.CameraPitch,
+                ChaseCameraState.ComputeBoomDistance(record.CameraPitch),
+                0, 0x4000, 0, record.Zoom, arg8: 0),
+            record.Eye);
+
+        // Trigger the L1+R1 form chord through the production solo frame path (gUpdatePlayerFormAndMotion.c:177-237).
+        scene.HeldPadWord = MechPlayer.FormChord;
+        scene.AdvanceSoloFrame(RetailClock.TicksPerFrame, 1, MechPlayer.FormChord, AnalogPad.Digital);
+        scene.HeldPadWord = 0;
+
+        int midMorphChecks = 0;
+        for (int step = 0; step < 400 && (walker.Lock != 0 || walker.Progress < PlayerForm.FullProgress); step++)
+        {
+            scene.AdvanceSoloFrame(RetailClock.TicksPerFrame, 1, 0, AnalogPad.Digital);
+            Assert.Equal((0, 0), record.ShakeOffsets);
+            Assert.Equal(0, record.Zoom);
+            Assert.Equal(1, record.CurrentSlot);
+
+            if (walker.Progress > 0 && walker.Progress < PlayerForm.FullProgress)
+            {
+                var expected = IndependentComputeCameraEye(walker.X, record.FollowHeight, walker.Z,
+                    walker.Angle, record.CameraYaw, record.CameraPitch,
+                    ChaseCameraState.ComputeBoomDistance(record.CameraPitch),
+                    0, 0x4000, 0, record.Zoom, arg8: walker.Progress);
+                var biasZero = IndependentComputeCameraEye(walker.X, record.FollowHeight, walker.Z,
+                    walker.Angle, record.CameraYaw, record.CameraPitch,
+                    ChaseCameraState.ComputeBoomDistance(record.CameraPitch),
+                    0, 0x4000, 0, record.Zoom, arg8: 0);
+                Assert.Equal(expected, record.Eye);
+                Assert.NotEqual(biasZero, record.Eye);
+                midMorphChecks++;
+            }
+        }
+
+        Assert.True(midMorphChecks > 0, "expected intermediate morph frames with 0 < Progress < 0x10000");
+        Assert.Equal(1, walker.Form);
+        Assert.Equal(0, walker.Lock);
+        Assert.Equal(PlayerForm.FullProgress, walker.Progress);
+
+        // One more settled hover frame on the production path, then render and verify Eye + view matrix.
+        scene.AdvanceSoloFrame(RetailClock.TicksPerFrame, 1, 0, AnalogPad.Digital);
+        Assert.Equal((0, 0), record.ShakeOffsets);
+        Assert.Equal(0, record.Zoom);
+        Assert.Equal(1, record.CurrentSlot);
+        Assert.Equal(0x14A, record.CameraPitch);
+
+        var expectedHoverEye = IndependentComputeCameraEye(walker.X, record.FollowHeight, walker.Z,
+            walker.Angle, record.CameraYaw, record.CameraPitch,
+            ChaseCameraState.ComputeBoomDistance(record.CameraPitch),
+            0, 0x4000, 0, record.Zoom, arg8: walker.Progress);
+        var biasZeroHoverEye = IndependentComputeCameraEye(walker.X, record.FollowHeight, walker.Z,
+            walker.Angle, record.CameraYaw, record.CameraPitch,
+            ChaseCameraState.ComputeBoomDistance(record.CameraPitch),
+            0, 0x4000, 0, record.Zoom, arg8: 0);
+
+        Assert.Equal(expectedHoverEye, record.Eye);
+        double shift = EyeDistance(expectedHoverEye, biasZeroHoverEye);
+        Assert.True(shift > 9_000, $"expected full-hover heightBias shift >9000 units at pitch 0x14A, got {shift:F1}");
+
+        scene.Render(new LevelCamera());
+        Assert.Equal(record.Eye, scene.Eye);
+        Assert.Equal(
+            MatKey(RetailViewMatrix(record.CameraYaw, record.CameraPitch, record.Eye, scene.MechWorld)),
+            MatKey(scene.LastView!.Value));
+    }
+
+    /// <summary>
+    /// PR #90 round 2 Finding 1 for both players and hover spawns:
+    /// 1) Morphing P2 to hover on CONFT 2P through <see cref="LevelScene.AdvanceSplitFrame"/> feeds
+    /// <c>p2.Progress</c> into <see cref="LevelScene.SecondChaseCamera"/> while P1 stays at bias 0,
+    /// and <see cref="LevelScene.RenderSplit"/> draws each pass from its own retail eye.
+    /// 2) Spawning both players in a shipped negative-heading hover mission (<c>PA/HK.MIS</c>) feeds
+    /// <c>Progress = 0x10000</c> into <see cref="ChaseCameraState.PlaceAtSpawn"/> for both players
+    /// (<c>gResetActorAndPlaceView.c:278-281</c>, <c>gPlaceCameraFromPreset.c:79-81</c>).
+    /// </summary>
+    [ConftFact]
+    public void SplitHoverMorphAndHoverSpawnPassProgressHeightBiasForBothPlayers()
+    {
+        // Part A: CONFT 2P split session — morph P2 to hover while P1 remains in walker form.
+        var flow = SplitSession();
+        var level = flow.Level!;
+        var p1 = level.Walker!;
+        var p2 = level.SecondPlayer!;
+
+        level.SecondHeldPadWord = MechPlayer.FormChord;
+        level.AdvanceSplitFrame(RetailClock.TicksPerFrame, 1, 0, AnalogPad.Digital, MechPlayer.FormChord, AnalogPad.Digital);
+        level.SecondHeldPadWord = 0;
+
+        for (int step = 0; step < 400 && (p2.Lock != 0 || p2.Progress < PlayerForm.FullProgress); step++)
+            level.AdvanceSplitFrame(RetailClock.TicksPerFrame, 1, 0, AnalogPad.Digital, 0, AnalogPad.Digital);
+
+        Assert.Equal(0, p1.Progress);
+        Assert.Equal(1, p2.Form);
+        Assert.Equal(0, p2.Lock);
+        Assert.Equal(PlayerForm.FullProgress, p2.Progress);
+
+        // Let P2's sight-line fallback settle back to the primary preset (pitch 0x14A and offset lerp
+        // from (0, 0, 0x2000) to (0, 0x4000, 0) at 5*elapsed<<4 = 320/frame, ~58 frames) so the
+        // independent C computation uses the settled preset offset verbatim.
+        for (int step = 0; step < 200 && level.SecondChaseCamera.CameraPitch != 0x14A; step++)
+            level.AdvanceSplitFrame(RetailClock.TicksPerFrame, 1, 0, AnalogPad.Digital, 0, AnalogPad.Digital);
+        for (int step = 0; step < 60; step++)
+            level.AdvanceSplitFrame(RetailClock.TicksPerFrame, 1, 0, AnalogPad.Digital, 0, AnalogPad.Digital);
+        Assert.Equal((0, 0), level.ChaseCamera.ShakeOffsets);
+        Assert.Equal((0, 0), level.SecondChaseCamera.ShakeOffsets);
+        Assert.Equal(1, level.ChaseCamera.CurrentSlot);
+        Assert.Equal(1, level.SecondChaseCamera.CurrentSlot);
+        Assert.Equal(0x14A, level.ChaseCamera.CameraPitch);
+        Assert.Equal(0x14A, level.SecondChaseCamera.CameraPitch);
+
+        var expectedP1Eye = IndependentComputeCameraEye(p1.X, level.ChaseCamera.FollowHeight, p1.Z,
+            p1.Angle, level.ChaseCamera.CameraYaw, level.ChaseCamera.CameraPitch,
+            ChaseCameraState.ComputeBoomDistance(level.ChaseCamera.CameraPitch),
+            0, 0x4000, 0, level.ChaseCamera.Zoom, arg8: p1.Progress);
+        var expectedP2Eye = IndependentComputeCameraEye(p2.X, level.SecondChaseCamera.FollowHeight, p2.Z,
+            p2.Angle, level.SecondChaseCamera.CameraYaw, level.SecondChaseCamera.CameraPitch,
+            ChaseCameraState.ComputeBoomDistance(level.SecondChaseCamera.CameraPitch),
+            0, 0x4000, 0, level.SecondChaseCamera.Zoom, arg8: p2.Progress);
+        var biasZeroP2Eye = IndependentComputeCameraEye(p2.X, level.SecondChaseCamera.FollowHeight, p2.Z,
+            p2.Angle, level.SecondChaseCamera.CameraYaw, level.SecondChaseCamera.CameraPitch,
+            ChaseCameraState.ComputeBoomDistance(level.SecondChaseCamera.CameraPitch),
+            0, 0x4000, 0, level.SecondChaseCamera.Zoom, arg8: 0);
+
+        Assert.Equal(expectedP1Eye, level.ChaseCamera.Eye);
+        Assert.Equal(expectedP2Eye, level.SecondChaseCamera.Eye);
+        Assert.True(EyeDistance(expectedP2Eye, biasZeroP2Eye) > 9_000,
+            "expected P2 full-hover heightBias shift >9000 units");
+
+        level.RenderSplit(flow.Camera, flow.SecondCamera);
+        var passes = level.LastSplitPasses;
+        Assert.Equal(expectedP1Eye, passes[0]!.Eye);
+        Assert.Equal(expectedP2Eye, passes[1]!.Eye);
+        Assert.Equal(
+            MatKey(RetailViewMatrix(level.ChaseCamera.CameraYaw, level.ChaseCamera.CameraPitch,
+                expectedP1Eye, passes[0]!.Pass.Origin)),
+            MatKey(passes[0]!.View));
+        Assert.Equal(
+            MatKey(RetailViewMatrix(level.SecondChaseCamera.CameraYaw, level.SecondChaseCamera.CameraPitch,
+                expectedP2Eye, passes[1]!.Pass.Origin)),
+            MatKey(passes[1]!.View));
+
+        // Part B: PA/HK.MIS negative-heading hover spawn — both players' PlaceAtSpawn eyes use Progress = 0x10000.
+        string disc = LevelTerrainTests.FindDisc()!;
+        string hkPath = Path.Combine(disc, "PA", "HK.MIS");
+        Assert.True(File.Exists(hkPath), $"expected shipped PA/HK.MIS at {hkPath}");
+        var hk = new LevelScene(hkPath);
+        hk.EnableMechMovement();
+        hk.EnableSecondPlayer();
+
+        foreach (var (body, cam) in new[] { (hk.Walker!, hk.ChaseCamera), (hk.SecondPlayer!, hk.SecondChaseCamera) })
+        {
+            Assert.Equal(1, body.Form);
+            Assert.Equal(PlayerForm.FullProgress, body.Progress);
+            var expectedSpawnEye = IndependentComputeCameraEye(body.X, body.Y, body.Z,
+                body.Angle, cam.CameraYaw, cam.CameraPitch,
+                ChaseCameraState.ComputeBoomDistance(cam.CameraPitch),
+                0, 0x4000, 0, zoom: 0, arg8: body.Progress);
+            var biasZeroSpawnEye = IndependentComputeCameraEye(body.X, body.Y, body.Z,
+                body.Angle, cam.CameraYaw, cam.CameraPitch,
+                ChaseCameraState.ComputeBoomDistance(cam.CameraPitch),
+                0, 0x4000, 0, zoom: 0, arg8: 0);
+            Assert.Equal(expectedSpawnEye, cam.Eye);
+            Assert.True(EyeDistance(expectedSpawnEye, biasZeroSpawnEye) > 9_000,
+                "expected hover-spawn PlaceAtSpawn heightBias shift >9000 units");
+        }
     }
 }

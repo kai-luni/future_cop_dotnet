@@ -2319,7 +2319,7 @@ public sealed partial class LevelScene
         // A fresh entity starts with a clear target pointer and the zeroed slew words of its own
         // control block (gInitPlayerUnit), so its aim state starts over with the body.
         _secondPlayerAim = new PlayerAim();
-        SecondChaseCamera.PlaceAtSpawn(body.X, body.Y, body.Z, body.Angle);
+        SecondChaseCamera.PlaceAtSpawn(body.X, body.Y, body.Z, body.Angle, body.Progress);
         AttachSecondPlayerResupply();
         UpdatePlayerTarget(actorId, body, _secondPlayerWeaponInput);
         if (_walkerWorld?.Players >= 2) UpdateCameraGroundAnchors();
@@ -3083,7 +3083,7 @@ public sealed partial class LevelScene
         if (_walkerWorld is not null) SfxMixer?.SetEntityLoop(body.Port, 0xFF);
         _walker = body;
         _playerAim = new PlayerAim();
-        ChaseCamera.PlaceAtSpawn(body.X, body.Y, body.Z, body.Angle);
+        ChaseCamera.PlaceAtSpawn(body.X, body.Y, body.Z, body.Angle, body.Progress);
         _walkerWorld = new FutureCop.Game.Mech.MechWorld(Map)
         {
             // func_80044B34's animation draws (MechAnimation) take the level's primary stream.
@@ -3763,7 +3763,8 @@ public sealed partial class LevelScene
         {
             ChaseCamera.Step(padWord, ActiveMapZones, _walker.X, _walker.Z, PlayerCollisionRadius,
                 frozen: _walker.Frozen != 0);
-            ChaseCamera.StepTransform(_walker.X, _walker.Y, _walker.Z, p1AimPoint, _walker.Angle, frameDelta, Map);
+            ChaseCamera.StepTransform(_walker.X, _walker.Y, _walker.Z, p1AimPoint, _walker.Angle,
+                frameDelta, Map, _walker.Progress);
             // gUpdateChaseCamera decays the shake charge by the same elapsed the player update got
             // (800569EC.c:535-540); gApplyPlayerHealthDamage raised it earlier in this frame (:130).
             // That elapsed is the frame delta (gRunSoloSessionFrame.c:180/gRunSessionFrame.c:228
@@ -3778,7 +3779,8 @@ public sealed partial class LevelScene
             SecondChaseCamera.Step(p2Pad, ActiveMapZones, secondPlayer.X, secondPlayer.Z, PlayerCollisionRadius,
                 frozen: secondPlayer.Frozen != 0);
             SecondChaseCamera.StepTransform(secondPlayer.X, secondPlayer.Y, secondPlayer.Z,
-                (secondPlayer.X, secondPlayer.Y, secondPlayer.Z), secondPlayer.Angle, frameDelta, Map);
+                (secondPlayer.X, secondPlayer.Y, secondPlayer.Z), secondPlayer.Angle, frameDelta, Map,
+                secondPlayer.Progress);
             SecondChaseCamera.DecayShake(frameDelta);
         }
         // gUpdateViewAnchorsOnScratchpad (func_80026E5C -> func_80066C9C): update per-view ground
@@ -4471,6 +4473,8 @@ public sealed partial class LevelScene
             int ry = unchecked(eye.Y - origin.Y);
             int rz = unchecked(eye.Z - origin.Z);
             // gSetCameraPosition.c:54-59 + gMulMatrixVector.c:45-68 in pass-origin-relative world units.
+            // Architecture choice: the port computes translation from (eye - origin) rather than retail's
+            // absolute eye (which can differ by ±1 unit per component from fixed-point Fmul truncation).
             int tx = unchecked(-(MechMath.Fmul(w[0], rx) + MechMath.Fmul(w[3], ry) + MechMath.Fmul(w[6], rz)));
             int ty = unchecked(-(MechMath.Fmul(w[1], rx) + MechMath.Fmul(w[4], ry) + MechMath.Fmul(w[7], rz)));
             int tz = unchecked(-(MechMath.Fmul(w[2], rx) + MechMath.Fmul(w[5], ry) + MechMath.Fmul(w[8], rz)));
