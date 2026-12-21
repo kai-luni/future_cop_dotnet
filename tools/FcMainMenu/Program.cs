@@ -60,10 +60,14 @@ if (discFiles != null && Directory.Exists(discFiles))
             BootMovieSequence.SkipPadPoll(window.TakeSkipKeyPress));
         // gUpdateAndDrawFrontEndMenu.c:376-382: the movie a deferred transition captured (cwrules.wve
         // of gSelectCrimeWar2P, brf*.wve of a Crime War row) is played by gPlayMovieClip
-        // (func_80082DDC) with layout 1 before the transition switch, through the same transport, so
-        // the clip's audio chunks are mixed instead of only counted.
+        // (func_80082DDC) with layout 1 before the transition switch, through the same transport and
+        // the window's host IMovieVideoSurface page-conversion bridge (gPlayVideoFile.c:156-227,245-309),
+        // so mode-0x26 narrow clips keep the retail page-conversion bit and menu surround.
         flow.FrontEndMovies = new FrontEndMoviePlayer(discFiles, new WindowMovieSink(window), movieClock)
-        { PollPad = BootMovieSequence.SkipPadPoll(window.TakeSkipKeyPress) };
+        {
+            PollPad = BootMovieSequence.SkipPadPoll(window.TakeSkipKeyPress),
+            VideoSurface = window.MovieSurface,
+        };
     }
 }
 MenuAudio? audio = launch.AudioArchivePath != null ? MenuAudio.TryStart(launch.AudioArchivePath) : null;
@@ -572,13 +576,25 @@ sealed class MenuWindow : IDisposable
             if (menuImage == IntPtr.Zero) { menuPin.Free(); throw new InvalidOperationException("Could not create X11 image."); }
         }
         FrontEndBackdrop.RenderMenuFrame(menuRgb, backdrop);
+        // Feed the host page-conversion surface's displayed 320x256 RGB555 page from the rendered
+        // menu raster so gPlayVideoFile.c:156-227 captures the live menu surround for mode-0x26 clips.
+        movieSurface.CaptureFromRgb24(menuRgb, width, height, 2);
         FrameBlit.RgbToBgrx(menuRgb, width, height, menuPixels, 1);
         XPutImage(display, Target, DrawGc, menuImage, 0, 0, 0, 0, (uint)width, (uint)height);
     }
+    private readonly MovieVideoPageSurface movieSurface;
     private byte[]? moviePixels;
     private GCHandle moviePin;
     private IntPtr movieImage;
-    private MenuWindow(IntPtr d, IntPtr w, IntPtr g, IntPtr f, int width, int height, bool detectableRepeat) { display=d; window=w; gc=g; font=f; this.width=width; this.height=height; this.detectableRepeat=detectableRepeat; }
+    /// <summary>Host framebuffer bridge for gPlayVideoFile's 0x24 page-conversion path.</summary>
+    public IMovieVideoSurface MovieSurface => movieSurface;
+    /// <summary>True while a mode-0x26 clip is presenting through <see cref="MovieSurface"/>.</summary>
+    public bool IsMoviePageConversionActive => movieSurface.IsConversionActive;
+    private MenuWindow(IntPtr d, IntPtr w, IntPtr g, IntPtr f, int width, int height, bool detectableRepeat)
+    {
+        display = d; window = w; gc = g; font = f; this.width = width; this.height = height; this.detectableRepeat = detectableRepeat;
+        movieSurface = new MovieVideoPageSurface(DrawMoviePageRgb888, DrawMoviePageRgb555);
+    }
     public static MenuWindow? Open(int width, int height) {
         var d = XOpenDisplay(null); if (d == IntPtr.Zero) return null;
         int screen = XDefaultScreen(d);
@@ -772,18 +788,44 @@ sealed class MenuWindow : IDisposable
         Present();
         LastScenePresentMs = Stopwatch.GetElapsedTime(presentStart).TotalMilliseconds;
     }
+    private void EnsureMovieImage() {
+        if (movieImage != IntPtr.Zero) return;
+        moviePixels = new byte[width * height * 4];
+        moviePin = GCHandle.Alloc(moviePixels, GCHandleType.Pinned);
+        movieImage = XCreateImage(display, XDefaultVisual(display, XDefaultScreen(display)), 24, 2, 0,
+            moviePin.AddrOfPinnedObject(), (uint)width, (uint)height, 32, 0);
+        if (movieImage == IntPtr.Zero) { moviePin.Free(); throw new InvalidOperationException("Could not create X11 image."); }
+    }
+    private void PresentMoviePixels() {
+        XPutImage(display, Target, DrawGc, movieImage, 0, 0, 0, 0, (uint)width, (uint)height);
+        // A resize seen during playback must reach this frame, not the first menu frame: the size
+        // refresh below recomposites at the current window size with the menu's XRender scale.
+        PumpResize();
+        Present();
+    }
+    /// <summary>
+    /// Presents the visible 320x240 slice of a 320x256 RGB888 movie page (gPlayVideoFile.c:203-226
+    /// prepared surround or composited narrow clip frame) scaled 2x into the 640x480 window.
+    /// </summary>
+    private void DrawMoviePageRgb888(byte[] rgb888) {
+        EnsureMovieImage();
+        FrameBlit.RgbToBgrx(rgb888, MovieVideoModes.Width, FrontEndBackdrop.Height, moviePixels!, 2);
+        PresentMoviePixels();
+    }
+    /// <summary>
+    /// Presents the visible 320x240 slice of the restored 320x256 RGB555 display page
+    /// (gPlayVideoFile.c:282-308) scaled 2x into the 640x480 window.
+    /// </summary>
+    private void DrawMoviePageRgb555(ushort[] rgb555) {
+        // Expand RGB555 without clearing the cutout (displayMode 0) so the restored page displays verbatim.
+        DrawMoviePageRgb888(MovieVideoModes.Prepare(rgb555, 0));
+    }
     /// <summary>
     /// Presents one decoded movie frame (320x192) scaled 2x into the 640x480 window at the retail
     /// draw coordinate (gGameMain.c:237 y 0 for the logo, :240 y 0x18 for Intro.wve), the rest black.
     /// </summary>
     public void DrawMovieFrame(MdecFrame frame, int x, int y) {
-        if (movieImage == IntPtr.Zero) {
-            moviePixels = new byte[width * height * 4];
-            moviePin = GCHandle.Alloc(moviePixels, GCHandleType.Pinned);
-            movieImage = XCreateImage(display, XDefaultVisual(display, XDefaultScreen(display)), 24, 2, 0,
-                moviePin.AddrOfPinnedObject(), (uint)width, (uint)height, 32, 0);
-            if (movieImage == IntPtr.Zero) { moviePin.Free(); throw new InvalidOperationException("Could not create X11 image."); }
-        }
+        EnsureMovieImage();
         Array.Clear(moviePixels!);
         int dx0 = x * 2, dy0 = y * 2;
         for (int sy = 0; sy < frame.Height; sy++) {
@@ -801,11 +843,7 @@ sealed class MenuWindow : IDisposable
                 moviePixels[d1 + 4] = b; moviePixels[d1 + 5] = g; moviePixels[d1 + 6] = r;
             }
         }
-        XPutImage(display, Target, DrawGc, movieImage, 0, 0, 0, 0, (uint)width, (uint)height);
-        // A resize seen during playback must reach this frame, not the first menu frame: the size
-        // refresh below recomposites at the current window size with the menu's XRender scale.
-        PumpResize();
-        Present();
+        PresentMoviePixels();
     }
     public void Dispose() {
         if (movieImage != IntPtr.Zero) XFree(movieImage);
@@ -823,13 +861,20 @@ sealed class MenuWindow : IDisposable
     }
 }
 
-/// <summary>Routes the boot movie draws of <see cref="BootMovieSequence"/> into the X11 window.</summary>
+/// <summary>Routes movie draws of <see cref="BootMovieSequence"/> and <see cref="FrontEndMoviePlayer"/> into the X11 window.</summary>
 sealed class WindowMovieSink : IMovieFrameSink
 {
     private readonly MenuWindow window;
     private MovieDrawRequest current;
     public WindowMovieSink(MenuWindow window) => this.window = window;
     public void Begin(MovieDrawRequest draw) => current = draw;
-    public void Present(MdecFrame frame) => window.DrawMovieFrame(frame, current.X, current.Y);
+    public void Present(MdecFrame frame)
+    {
+        // When gPlayVideoFile's 0x24 page-conversion path is active (mode 0x26 narrow clips),
+        // MenuWindow.MovieSurface already composited the frame onto the RGB888 page with the
+        // converted menu surround and presented it. Wide mode-4 draws keep DrawMovieFrame verbatim.
+        if (!window.IsMoviePageConversionActive)
+            window.DrawMovieFrame(frame, current.X, current.Y);
+    }
     public void End(MovieDrawRequest draw) { }
 }
