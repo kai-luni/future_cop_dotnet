@@ -38,31 +38,35 @@ public sealed class PlayerFireCreationSoundTests
     public void AttachedPartEffectPlaysItsChainNonPositionallyForTheNearPlayer()
     {
         // Weapon 0x12 fires action 0x11, gAttachPartEffect (gWeaponFireDispatch.c:271-274), which
-        // spawns def + 0x1B = column 0x64 at bank 1. CONFT's column 0x64 (kind 0x59) carries
-        // soundId11 0x10, its child 0x68 (+0x15) 0x10 again and the grandchild 0x69 nothing. 0x64 and
-        // 0x68 are player-relative types (0x64..0x76, gSpawnObjectFromTable.c:430), so both play
-        // non-positionally (gPlayNonpositionalSoundEffect) for the player within 0x1FFFF.
+        // spawns def + 0x1B = column 0x64 at bank 1 (gAttachPartEffect.c:246-249 takes the row from
+        // gGetEntitySpawnBank of the player owner, 1 for kind 0x12). Under retail loading CONFT's
+        // bank-1 column 0x64 is the kind-0x57 emitter record with soundId11 0 - the raw scan had
+        // bled the standalone-Cact kind-0x59 record into row 1, while gParseCsfxChunks.c:60-62,115
+        // scopes the Csfx row and gLoadActorChunk.c:121-144 installs standalone Cact at row 0. Its
+        // child 0x65 (+0x15, kind 0x5C) carries soundId11 0x19 and is a player-relative type
+        // (0x64..0x76, gSpawnObjectFromTable.c:430), so the child plays non-positionally
+        // (gPlayNonpositionalSoundEffect) for the player within 0x1FFFF; the head's zero soundId11
+        // plays nothing (:424).
         var scene = StartMission(out var mixer);
         var weapons = scene.Weapons!;
         var factory = Assert.IsType<SpawnTableFactory>(weapons.SpawnFactory);
         var head = Assert.IsType<SpawnTableRecord>(factory.Resolve(1, 0x64));
-        Assert.Equal((0x59, 0x68, 0x10), (head.Kind, head.ChildColumn, SpawnCreationSound.SoundIdOf(head.Payload)));
-        var child = Assert.IsType<SpawnTableRecord>(factory.Resolve(1, 0x68));
-        Assert.Equal((0x69, 0x10), (child.ChildColumn, SpawnCreationSound.SoundIdOf(child.Payload)));
-        Assert.Equal(0, SpawnCreationSound.SoundIdOf(factory.Resolve(1, 0x69)!.Payload));
-        Assert.True(SpawnCreationSound.IsPlayerRelativeType(0x64) && SpawnCreationSound.IsPlayerRelativeType(0x68));
+        Assert.Equal((0x57, 0x65, 0), (head.Kind, head.ChildColumn, SpawnCreationSound.SoundIdOf(head.Payload)));
+        var child = Assert.IsType<SpawnTableRecord>(factory.Resolve(1, 0x65));
+        Assert.Equal((0, 0x19), (child.ChildColumn, SpawnCreationSound.SoundIdOf(child.Payload)));
+        Assert.True(SpawnCreationSound.IsPlayerRelativeType(0x64) && SpawnCreationSound.IsPlayerRelativeType(0x65));
 
         weapons.Equip(new byte[] { 0x12, 1, 0 });
         Assert.Equal(0x11, weapons.RecordOf(0)!.HalfA.Action);
-        Assert.NotEqual(0x10, weapons.RecordOf(0)!.HalfA.SoundId);
+        Assert.NotEqual(0x19, weapons.RecordOf(0)!.HalfA.SoundId);
         int before = mixer.RecentPlays.Count;
         Fire(scene);
 
         Assert.Equal(0x64, Assert.Single(weapons.EffectSpawns).Column);
         // gAttachPartEffect.c:233-241 set bit 0 (and cleared bit 2) of the column's cell flags.
         Assert.Equal(1, factory.GetCellFlags(1, 0x64) & 5);
-        var chain = mixer.RecentPlays.Skip(before).Where(p => p.Id == 0x10).ToArray();
-        Assert.Equal(2, chain.Length);
+        var chain = mixer.RecentPlays.Skip(before).Where(p => p.Id == 0x19).ToArray();
+        Assert.Equal(1, chain.Length);                // the child 0x65; the head's soundId11 is 0
         Assert.All(chain, play =>
         {
             Assert.Equal(SoundMixer.SoundPlayKind.Effect, play.Kind);
@@ -71,7 +75,7 @@ public sealed class PlayerFireCreationSoundTests
 
         // The attached node is refreshed, not spawned again (gAttachPartEffect.c:188-189, :265-269).
         for (int i = 0; i < 4; i++) Fire(scene);
-        Assert.Equal(2, mixer.RecentPlays.Skip(before).Count(p => p.Id == 0x10));
+        Assert.Equal(1, mixer.RecentPlays.Skip(before).Count(p => p.Id == 0x19));
     }
 
     [ConftFact]
@@ -100,22 +104,26 @@ public sealed class PlayerFireCreationSoundTests
     }
 
     [ConftFact]
-    public void DeferredShotSecondaryIsStreamedAtTheShotAndPlaysItsChildSound()
+    public void DeferredShotSecondaryIsStreamedAtTheShotOverASilentChildChain()
     {
         // Weapon 0x13's first half fires a direct shot (action 2 -> 1 without a lock) whose secondary
-        // def + 0x1B = column 0x6E is spawned with the shot as owner (gWeaponFireDispatch.c:288-289).
-        // gMarkSpawnRecordChains marks 0x6E (kind 0x57 with +0x20 == 0), so gSpawnTypeAtOwner parks
-        // it (gSpawnTypeAtOwner.c:84-90) and the frame's gStreamDeferredSpawns instantiates it at the
-        // shot; its own sound is 0, its child 0x6F carries 0x26. 0x6F is a player-relative type, so
-        // the child plays non-positionally for the player, measured from the shot's +0x50 (the
-        // parent's holder target), which lies at the muzzle beside the player.
+        // def + 0x1B = column 0x6E is spawned with the shot as owner at bank 1 (gWeaponFireDispatch.c:288-289
+        // passes row 1). gMarkSpawnRecordChains marks 0x6E (kind 0x57 with +0x20 == 0), so
+        // gSpawnTypeAtOwner parks it (gSpawnTypeAtOwner.c:84-90) and the frame's gStreamDeferredSpawns
+        // instantiates it at the shot. Under retail loading the whole chain is silent: 0x6E carries
+        // soundId11 0, its child 0x6F (kind 0x5D) 0 and the grandchild 0x70 (kind 0x5C) 0. The
+        // kind-0x59 record with soundId11 0x26 that the raw scan had bled into row 1 installs at
+        // row 0 instead (standalone Cact, gLoadActorChunk.c:121-144 while gSpawnTableRow == 0 after
+        // gParseCsfxChunks.c:60-62,115), so gSpawnObjectFromTable.c:424 plays no creation cue.
         var scene = StartMission(out var mixer);
         var weapons = scene.Weapons!;
         var factory = weapons.SpawnFactory!;
         Assert.Equal(4, factory.GetCellFlags(1, 0x6E) & 5);
         var head = Assert.IsType<SpawnTableRecord>(factory.Resolve(1, 0x6E));
         Assert.Equal((0x57, 0x6F, 0), (head.Kind, head.ChildColumn, SpawnCreationSound.SoundIdOf(head.Payload)));
-        Assert.Equal(0x26, SpawnCreationSound.SoundIdOf(factory.Resolve(1, 0x6F)!.Payload));
+        var child = Assert.IsType<SpawnTableRecord>(factory.Resolve(1, 0x6F));
+        Assert.Equal((0x5D, 0x70, 0), (child.Kind, child.ChildColumn, SpawnCreationSound.SoundIdOf(child.Payload)));
+        Assert.Equal(0, SpawnCreationSound.SoundIdOf(factory.Resolve(1, 0x70)!.Payload));
         weapons.Equip(new byte[] { 0x13, 1, 0 });
         Assert.Equal(2, weapons.RecordOf(0)!.HalfA.Action);
         Assert.Equal(0x6E, weapons.RecordOf(0)!.HalfA.SecondaryColumn);
@@ -127,8 +135,7 @@ public sealed class PlayerFireCreationSoundTests
         var shot = Assert.Single(weapons.Shots);
         var effect = Assert.Single(weapons.EffectSpawns);
         Assert.Equal((0x6E, shot), (effect.Column, effect.AnchorShot));
-        var play = Assert.Single(mixer.RecentPlays.Skip(before), p => p.Id == 0x26);
-        Assert.Equal(SoundMixer.SoundPlayKind.Effect, play.Kind);
-        Assert.True(play.Started, "the creation sound did not reach a mixer voice");
+        // Every soundId11 of the streamed chain is 0, so no creation cue reaches the mixer.
+        Assert.Empty(mixer.RecentPlays.Skip(before));
     }
 }

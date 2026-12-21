@@ -167,7 +167,7 @@ streams).
 
 - Lead/package integration must run the full Retail suite on the exact combined delivery SHA and
   verify asset-free CI; this worker was explicitly restricted to filtered runs. Board closure and
-  independent review remain separate. Todo 315 is not implemented here.
+  independent review remain separate. Todo 315 has since landed separately (merge `3dad756`).
 - The 507 retail audio headers scanned contain no `FILL` within eight bytes of a read-block boundary;
   shared-helper boundary regressions prove the common gate, but no direct `SoundBank` boundary case
   can be witnessed from these retail sound streams without manufacturing input state.
@@ -203,3 +203,59 @@ streams).
   SHA-256 before/after: `MisFile.cs` both
   `dc0db93d4f82128bce1defb99935e8eb3aa11f78f94fde5e5a51ab945c43c9cf`;
   `EnemySpawnTable.cs` both `d88b654597b873e950636080f79ff4cd82adaafcd49e8c4ca3f97a11bb9dd7fe`.
+
+## Status (2026-12-21, base 7224576e72c1a23dc2bf7b701ab895cf41695333, task/1224-pins1)
+
+- Re-derived the 11 stale pins this reassembly moved (10 listed by the package plus
+  `OwnerCueSplitPanTests.PlayerOneSpawnCreationCuePansHardLeftOfTheSplitMix`). Every old pin described
+  raw-scan artefacts: records the raw byte scan had bled from standalone `Cact` streams into row 1.
+  Under retail loading those records install at row 0 (`gLoadActorChunk.c:121-144` dispatches
+  standalone `Cact` while `gSpawnTableRow == 0`, after `gParseCsfxChunks.c:60-62,115` save/reset/
+  restore), and kind-`0x5B` slot descriptors route to the slot table (`gParseCsfxChunks.c:93-95`).
+  No production defect was found; no production file changed. Old -> new pins:
+  - `PlayerFireCreationSoundTests.AttachedPartEffectPlaysItsChainNonPositionallyForTheNearPlayer`:
+    CONFT bank-1 `0x64` head `(0x59, 0x68, 0x10)` -> `(0x57, 0x65, 0)`; child `0x68` sound `0x10` ->
+    child `0x65` (kind `0x5C`) sound `0x19`; chain plays 2x `0x10` -> 1x `0x19` (the head's soundId11
+    is 0, `gSpawnObjectFromTable.c:424`). Weapon `0x12` action `0x11` still spawns column `0x64` at
+    bank 1 (`gAttachPartEffect.c:246-249`, row from `gGetEntitySpawnBank` = 1 for kind `0x12`).
+  - `PlayerFireCreationSoundTests.DeferredShotSecondaryIsStreamedAtTheShotAndPlaysItsChildSound`
+    (renamed `...OverASilentChildChain`): child `0x6F` sound `0x26` -> `0` (kind `0x5D`, child `0x70`
+    sound `0`); the `0x26` record is the row-0 standalone-`Cact` one. The deferral gate
+    (cell flags & 5 == 4) and the stream-at-the-shot spawn are unchanged; no creation cue plays.
+  - `OwnerCueSplitPanTests.PlayerOneSpawnCreationCuePansHardLeftOfTheSplitMix`: same `0x64` chain
+    re-derivation; 2 cues `0x10` -> 1 cue `0x19`, still panned hard left (owner `D_8009FA58[0]`,
+    +0xC1 == 0). The neighbouring second-player-nearer test now checks `0x19` (was vacuously `0x10`).
+  - `PlayerLockAndWeaponActionTests` (both action-`0x11` theories): attachment kind `0x59` -> `0x57`
+    at column `0x64`, lifetime `0x96` unchanged.
+  - `ResupplyPadInvulnerabilityTests.PayoutRequestsThePlayerBankCellAtTheCompanionsInstance`: cell
+    chain 2 objects -> 3 (`0xC8` kind `0x58` -> `0xC9` kind `0x5C` -> `0xCA` kind `0x5C`); row-1 `0xC8`
+    is kind `0x58` in all 14 gameplay missions (the old comment's kind-`0x5B` missions were raw-scan
+    slot descriptors).
+  - `PeriodicParticleEmitterTests.ShippedFlags1A0x100EmitterRecordIsTheM4A1Column61AndNoWeaponHalfNamesIt`:
+    flagged record `M4A1.MIS bank 1 column 0x61` -> `bank 0 column 0x61`.
+  - `PeriodicParticleEmitterTests.ShippedM4A1Column61RecordDrawsItsNodesAtTheOwnerBlockThroughTheFramePath`
+    and `OwnedSpawnWithoutAnOwnerBlockCullsOnTheOwnerPosition`: record scan and spawn moved bank 1 ->
+    bank 0 (bank 0 holds a second column-`0x61` record, so the scan selects the flags1A-`0x100` one);
+    all numeric pins unchanged (80 nodes, tiles `(171, 134, 0x1C92)`, far cull empty).
+  - `PeriodicParticleEmitterTests.ShippedCwPaWeaponHalvesNameTheKind5EColumnsOfTheirOwnMission`:
+    row-1 kind-`0x5E` columns 95 -> 84 (6 per gameplay mission x 14; the standalone-`Cact` `0x5E`
+    records moved to row 0). All other census pins unchanged (420 halves, 28 action-`0x0E`,
+    0 secondary seams, 84 impact seams, 224 fired-shot halves, 0 fired seams).
+  - `PeriodicParticleEmitterTests.EveryShippedKind5ERecordSpawnsStepsAndRetiresThroughTheFactory`:
+    `(cells, shadowed)` `(430, 1)` -> `(417, 14)` (bank-0 column `0x41` in twelve missions plus M4A1
+    bank-0 `0x45`/`0x61`, later install wins per `gInstallSpawnRecord.c:55-69` behind the
+    `gQueueDeferredGroundSpawn.c:80-83` occupancy gate); doubled-period cells 90 -> 89;
+    records 431 and missions 14 unchanged.
+- Filtered Retail runs (`FC_REQUIRE_RETAIL=1`), Failed/Passed/Skipped, rc 0: the five repaired classes
+  0/108/0 (PlayerFireCreationSound 3, PeriodicParticleEmitter 71, ResupplyPadInvulnerability 8,
+  PlayerLockAndWeaponAction 14, OwnerCueSplitPan 6 + WeaponOwnerCueSplitPan 6); collateral classes
+  0/62/0 (CellEventConsumption 9, GroundMarkerConeCensus 10, EnemyBoltAndMuzzle 8, BeamRibbonTracer 13,
+  DeferredSpawnStreaming 8, RetailSound 5+1, SoundBankRouting 2, BeamSweepEffect 6). Combined filter
+  0/170/0, rc 0. Forced non-incremental build rc 0 (0 errors).
+- Mutation witness: reverted the re-pinned `M4A1.MIS bank 0 column 0x61` expectation to the old
+  bank-1 string; `ShippedFlags1A0x100EmitterRecordIsTheM4A1Column61AndNoWeaponHalfNamesIt` went red
+  (Failed 1 / Passed 0 / Skipped 0, rc 1, expected `bank 1` vs actual `bank 0`); restored
+  byte-identically and the five-class filter returned 0/108/0, rc 0. SHA-256 of
+  `PeriodicParticleEmitterTests.cs` before/after:
+  `853e20a216520e52bce750616b5a818080b5eadcfaab74ee4bc71b58667b13ee` (identical).
+- No raster or frame digest moved; no golden was re-recorded.

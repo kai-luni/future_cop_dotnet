@@ -121,11 +121,14 @@ public sealed class OwnerCueSplitPanTests
     // ------------------------------------------------ gSpawnObjectFromTable.c:449-471
 
     /// <summary>
-    /// Player 1 fires weapon 0x12, whose gAttachPartEffect action spawns bank-1 column 0x64 with
-    /// soundId11 0x10 (<c>gWeaponFireDispatch.c:271-274</c>). 0x64 and its child 0x68 are
-    /// player-relative types, so retail reaches gPlayNonpositionalSoundEffect with the nearer player
-    /// entity as the owner (<c>gSpawnObjectFromTable.c:451</c>) and the split mix pans both cues by
-    /// that entity's +0xC1 byte 0.
+    /// Player 1 fires weapon 0x12, whose gAttachPartEffect action spawns bank-1 column 0x64
+    /// (<c>gWeaponFireDispatch.c:271-274</c>). Under retail loading that cell is the kind-0x57 record
+    /// with soundId11 0 whose child 0x65 (kind 0x5C) carries soundId11 0x19 (todo 314: the raw scan had
+    /// bled the standalone-Cact kind-0x59 chain into row 1; <c>gParseCsfxChunks.c:60-62,115</c> scopes
+    /// the Csfx row and standalone Cact installs at row 0, <c>gLoadActorChunk.c:121-144</c>). 0x65 is a
+    /// player-relative type, so retail reaches gPlayNonpositionalSoundEffect with the nearer player
+    /// entity as the owner (<c>gSpawnObjectFromTable.c:451</c>) and the split mix pans the cue by that
+    /// entity's +0xC1 byte 0.
     /// </summary>
     [ConftFact]
     public void PlayerOneSpawnCreationCuePansHardLeftOfTheSplitMix()
@@ -134,10 +137,10 @@ public sealed class OwnerCueSplitPanTests
         var weapons = Assert.IsType<LevelWeapons>(scene.Weapons);
         var factory = Assert.IsType<SpawnTableFactory>(weapons.SpawnFactory);
         var head = Assert.IsType<SpawnTableRecord>(factory.Resolve(1, 0x64));
-        Assert.Equal((0x59, 0x68, 0x10), (head.Kind, head.ChildColumn, SpawnCreationSound.SoundIdOf(head.Payload)));
-        Assert.Equal(0x10, SpawnCreationSound.SoundIdOf(factory.Resolve(1, 0x68)!.Payload));
+        Assert.Equal((0x57, 0x65, 0), (head.Kind, head.ChildColumn, SpawnCreationSound.SoundIdOf(head.Payload)));
+        Assert.Equal(0x19, SpawnCreationSound.SoundIdOf(factory.Resolve(1, 0x65)!.Payload));
         Assert.True(SpawnCreationSound.IsPlayerRelativeType(0x64)
-            && SpawnCreationSound.IsPlayerRelativeType(0x68));
+            && SpawnCreationSound.IsPlayerRelativeType(0x65));
         weapons.Equip(new byte[] { 0x12, 1, 0 });
         int before = mixer.RecentPlays.Count;
 
@@ -146,10 +149,10 @@ public sealed class OwnerCueSplitPanTests
 
         Assert.Equal(0x64, Assert.Single(weapons.EffectSpawns).Column);
         var chain = mixer.RecentPlays.Skip(before).Where(p =>
-            p.Kind == SoundMixer.SoundPlayKind.Effect && p.Id == 0x10).ToArray();
-        Assert.Equal(2, chain.Length);                // column 0x64 and its child 0x68
+            p.Kind == SoundMixer.SoundPlayKind.Effect && p.Id == 0x19).ToArray();
+        Assert.Equal(1, chain.Length);                // the child 0x65; the head's soundId11 is 0
         Assert.All(chain, play => Assert.True(play.Started, "the creation sound did not reach a mixer voice"));
-        // Both carry gPlayerEntities (D_8009FA58[0], +0xC1 == 0): hard left of the split mix.
+        // It carries gPlayerEntities (D_8009FA58[0], +0xC1 == 0): hard left of the split mix.
         Assert.All(chain, play => Assert.Equal(0, play.Pan));
         Assert.All(chain, play => Assert.Equal((0, 0), (play.SourceX, play.SourceZ)));
     }
@@ -203,9 +206,9 @@ public sealed class OwnerCueSplitPanTests
         Assert.True(dist2 <= SpawnCreationSound.PlayerRange, $"player 2 is out of range: dist2={dist2:X}");
 
         // :449-455: dist < dist2 fails, so neither player is asked - no cue for column 0x64 or its
-        // child 0x68 (a nearest-player reading would play 0x10 panned hard right here).
+        // child 0x65 (a nearest-player reading would play 0x19 panned hard right here).
         Assert.DoesNotContain(mixer.RecentPlays.Skip(before), p =>
-            p.Kind == SoundMixer.SoundPlayKind.Effect && p.Id == 0x10);
+            p.Kind == SoundMixer.SoundPlayKind.Effect && p.Id == 0x19);
     }
 
     // ------------------------------------------------ gPlayGaugeEdgeSound.c:46 (0x0E of a damage edge)
