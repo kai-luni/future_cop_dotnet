@@ -111,4 +111,22 @@ public class FixedPointLeafParityTests
         MechMath.Scale2(0, v);
         Assert.Equal(new[] { 0, 0, 0x1234 }, v);
     }
+
+    // func_8001ABE0 gScaleVector2Q16 (src/game/utilities/gScaleVector2Q16.c:34-53;
+    // tests/host/leaf_more_harness.c:58-64; caller gTickHoverPhysics.c:414 ->
+    // MechHover.cs:13,175-177 -> MechMath.cs:36,48-52):
+    // Signed mult extracts product bits 16..47 via (hi << 16) | (lo >> 16) without saturation,
+    // verified against leaf_more 8001ABE0.o under QEMU (SLUS_007.39 offset 0xB3E0).
+    // Saturating the shifted product to Int32 bounds changes both scaled words.
+    [Fact]
+    public void ScaleTwoWordsExtractsBits16To47WithoutSaturation()
+    {
+        int[] v = { 0x40000001, -0x40000001, 0x1234 };
+        int[] vRef = v;
+
+        MechMath.Scale2(MechHover.SpeedLimit, v);
+
+        Assert.Same(vRef, v);
+        Assert.Equal(new[] { 1213317129, -1213317130, 0x1234 }, v);
+    }
 }
