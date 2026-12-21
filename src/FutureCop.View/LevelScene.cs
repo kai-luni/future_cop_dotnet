@@ -708,7 +708,8 @@ public sealed partial class LevelScene
             AttachSecondPlayerResupply();
         }
         EnableObjectives();
-        ConfigureWeapons(weapons, _playerAim, () => AcquirePlayerLock(automatic: false));
+        ConfigureWeapons(weapons, _playerAim, () => AcquirePlayerLock(automatic: false),
+            Actor.Id, _playerTeam);
         AttachSecondPlayerWeapons();
         BindInitialPickupsToCsacSpawner();
     }
@@ -719,12 +720,17 @@ public sealed partial class LevelScene
     /// <c>control + 0x6C</c> (gAcquirePlayerLockOnTarget.c:62), which gWeaponFireDispatch reads as the
     /// aim point of the shot (gWeaponFireDispatch.c:143-151) and gWeaponSlotUpdate tests for the
     /// lead solution (gWeaponSlotUpdate.c:197-202) - so the aim of a shot follows the firing player's
-    /// own block, never the other player's.
+    /// own block, never the other player's. The same holds for the source word and the cached owner
+    /// team byte below: both spawners take them from the firing entity itself
+    /// (gSpawnDirectShot.c:73,76, gSpawnStaticProjectile.c:114,119).
     /// </summary>
     /// <param name="weapons">The block to wire.</param>
     /// <param name="aim">That player's lock/aim state (<see cref="PlayerAim"/>).</param>
     /// <param name="cycleTarget">The lock cycle of a fire press edge (gWeaponSlotInput.c:68-70).</param>
-    private void ConfigureWeapons(LevelWeapons weapons, PlayerAim aim, Action cycleTarget)
+    /// <param name="actorId">The firing player's own actor record id (obj+0x14).</param>
+    /// <param name="team">The firing player's own team byte (obj+0x18).</param>
+    private void ConfigureWeapons(LevelWeapons weapons, PlayerAim aim, Action cycleTarget,
+        int actorId, int team)
     {
         // gBeamPartUpdate (func_8006B23C) traces the segment against the level map every frame
         // (:346) and delivers its callback into the entity table (:196-201). Both wirings are the
@@ -740,12 +746,18 @@ public sealed partial class LevelScene
         weapons.LockedPartVertex = LockedPartVertexOf;
         weapons.BeamGroundMap = Map;
         weapons.BeamHitWorld = _entities;
-        // cb.unk00 = self->unk14: the scene passes the player actor id ORed with 0x8000, the same
-        // source word the projectile contacts carry (ApplyBaseDamage strips it with 0x7FFF).
-        weapons.BeamSourceWord = unchecked((uint)Actor.Id) | 0x8000;
+        // cb.unk00 = self->unk14: the scene passes the firing player's own actor id ORed with
+        // 0x8000 - both spawners write args.flags = ent->unk14 | 0x8000 with ent the firing
+        // entity (gSpawnDirectShot.c:73, gSpawnStaticProjectile.c:114) - the same source word the
+        // projectile contacts carry (ApplyBaseDamage strips it with 0x7FFF).
+        weapons.BeamSourceWord = unchecked((uint)actorId) | 0x8000;
         // The cached owner's team byte the kind-15 proximity test skips
-        // (gStepProjectileMotion.c:170-176,182). The player's own record carries it (obj+0x18).
-        weapons.OwnerTeam = _playerTeam;
+        // (gStepProjectileMotion.c:170-176,182): the firing entity's own +0x18, which both
+        // spawners copy into the shot (gSpawnDirectShot.c:76, gSpawnStaticProjectile.c:119,
+        // args.unk1C = ent->unk18) and the projectile keeps as its owner
+        // (gSpawnStaticProjectile.c:137 -> gInitKind15Projectile.c:131, dest->unkC8 = p->unk44).
+        // Each player's block therefore carries that player's own team, not player 1's.
+        weapons.OwnerTeam = team;
         // The Captain lives outside the port's entity list, but retail finds it in the collision grid
         // and delivers projectile pairs through message 11 (gTestEntityPairCollision.c:96-99).
         if (_skyCaptain?.Target is { } captain && !weapons.ExtraHitTargets.Contains(captain))
@@ -777,7 +789,8 @@ public sealed partial class LevelScene
     {
         if (!_fireEnabled || _secondPlayer is null) return;
         if (SecondWeapons is not { } second) return;
-        ConfigureWeapons(second, _secondPlayerAim, () => AcquireSecondPlayerLock(automatic: false));
+        ConfigureWeapons(second, _secondPlayerAim, () => AcquireSecondPlayerLock(automatic: false),
+            _secondPlayerId, _secondPlayerUnit?.Team ?? ResolvePlayerTeam(_secondPlayerId));
     }
 
     private ObjectiveField? _objectives;
