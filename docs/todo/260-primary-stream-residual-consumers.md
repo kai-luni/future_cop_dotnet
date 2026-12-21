@@ -271,7 +271,7 @@ order, message-6 storage split).
   `293bd3d` (`task/1224-260b`): `FireBeam` now stores each 0x0B beam's created `RibbonBeam` and
   `ChainArcBeam` nodes once in `_beamRibbonNodes` in retail `D_8009F38C` head-first order
   (`gCreateRibbonBeam.c:190-191`, `gSpawnChainBeamArcs.c:187-212`) and `UpdateBeamFrame` re-emits
-  those stored nodes unchanged via `BeamPrimitives.InsertRange(0, nodes)` (`gDrawBeamNodeList.c:47-57`,
+  those stored nodes via `BeamPrimitives.InsertRange(0, nodes)` (`gDrawBeamNodeList.c:47-57`,
   `gRunViewScenePasses.c:86-87`), matching the 0x0C tracer model (`_beamTracers`). The earlier claim
   that retail moves a chain arc's endpoints when a locked target moves mid-beam was refuted from the C:
   both the main ribbon (`gBeamPartUpdate.c:394-401`) and chain arcs (`gSpawnChainBeamArcs.c:192-194,211-212`)
@@ -280,10 +280,32 @@ order, message-6 storage split).
   `part->pos`, `:120-126` never sets `0x8000` (`gStepBeamEntryTimers.c:118` never re-calls
   `gBuildRibbonBeamStrip`), `:129-136` steps only interior vertices `j = 1..count-1`, and
   `gDrawBeamNode.c:158-231` projects the creation-time world vertices directly (reading `node->a`/
-  `node->b` only for half-width `+0x1C`). What remains of the todo-84 beam visual model is temporal
-  RGB fade/auto-retire lifetime (`gStepBeamNode.c:117-119,139-142`, `gStepBeamEntryTimers.c:69-115` vs
-  fixed `Beam.LifeFrames = 4`) and interior-vertex velocity drift (`gBuildRibbonBeamStrip.c:377-384`,
-  `gStepBeamNode.c:129-136` for `arg10 != 0`).
+  `node->b` only for half-width `+0x1C`). The temporal RGB fade/auto-retire lifetime
+  (`gStepBeamNode.c:117-119,139-142`, `gStepBeamEntryTimers.c:69-115` vs fixed `Beam.LifeFrames = 4`)
+  and the interior-vertex velocity drift (`gBuildRibbonBeamStrip.c:377-384`, `gStepBeamNode.c:129-136`
+  for `arg10 != 0`) **landed at `task/1225-260b`** (base `bed40557de5e5f8b40eb3b9725e6be2fe75d8a26`,
+  counts and mutation witnesses in the Status block below): `AdvanceBeams` runs one
+  `gTickBeamNodeList` pass per call over the stored 0x0B shot nodes - activation pass without a step
+  (`gTickBeamNodeList.c:66-73`), entry-colour drain by the node's gradient steps, interior-vertex
+  integration from the s16 side buffer, the 0x1000 retire raise and the unlink on the next pass
+  (`:58-63`) - and a 0x0B beam lives until its last node is unlinked. What stays open inside this
+  bullet:
+  - Dome lobe arcs (`AppendDomeArcs`, fixed `DomeArcFrames = 3`): the comment there claims the entry
+    timers "+0x0C..+0x0F are never initialised by gCreateRibbonBeam", but `gBuildRibbonBeamStrip.c:184-186`
+    copies the node colour into the entry bytes on every build (creation included) at this base, so
+    dome nodes likely drain and retire by colour exactly like the 0x0B shot nodes now do. Left
+    untouched: outside this task's paths, and dome arcs appear in goldens, so the change needs its
+    own attribution round.
+  - The 0x0C tracer pool lifetime (`gTickTracerPool`) is still modelled by the fixed
+    `Beam.LifeFrames = 4` segment tail; the tracer list pass was not in this task's citations.
+  - The list-pass step uses `RetailClock.TicksPerFrame` (5) per `AdvanceBeams` call as dt; the exact
+    `gFrameDelta` smoothing of `gStepGameplayFrameTime.c:59-110` is unported (same note as
+    `UpdateMapLights`).
+  - The port's along-strip gradient (`RibbonParams.ChannelAt`) has no counterpart in
+    `gDrawBeamNode.c:300-360`, which draws the flat entry colour; the fade drains the base the
+    gradient is computed from (at entry colour 0 the drawn colour is exactly 0, matching the flat-0
+    retire frame). The residual gradient shape is the pre-existing pinned deviation, not introduced
+    by the fade.
 - Lock-damage/arc ordering, re-checked at this head and deliberately not changed: in the C the locked
   beam's radial contact damage (`gBeamPartUpdate.c:358`) and its direct callback (`:385`) run before
   the strip (`:389-402`) and the arcs (`:403-405`) of the same call, while the port delivers the lock
@@ -371,3 +393,95 @@ Settled both 0x0B ribbon/chain-arc questions directly from the C at base `293bd3
   byte-identically (`sha256sum` `src/FutureCop.View/LevelWeapons.cs` before == after
   `6331f2e27cfe3508ef725c3a1dbadab3d4a1328ac1d0476114db0814edcefc81`), rebuilt `--no-incremental -m:1`
   (exit `0`), and re-ran all nine filtered classes green (`rc=0`).
+
+## Status (2026-12-21, base bed40557de5e5f8b40eb3b9725e6be2fe75d8a26, task/1225-260b)
+
+Attempt 2 of todo 260b landed the temporal RGB fade/auto-retire lifetime and the interior-vertex
+drift of the stored 0x0B shot nodes on the production advance path. Environment as in the earlier
+entries (`PATH` with `/home/kai-luni/.dotnet`, `FC_REQUIRE_RETAIL=1`,
+`FC_RETAIL_DISC="$PWD/build/disc/files"`, `FUTURECOP_SLUS="$PWD/build/disc/files/SLUS_007.39"`);
+`dotnet build -m:1 --no-incremental -v q` (exit 0, 0 errors) then unpiped
+`dotnet test --no-build -m:1 --filter "FullyQualifiedName~<Class>"` on
+`tests/FutureCop.Assets.Tests`; the unfiltered full suite was not run, the lead runs it at the
+integrated head.
+
+- **What landed** (all inside the task's allowed paths; no additional seams):
+  - `src/FutureCop.View/BeamGeometry.cs`: `TessellateStrip` gained the out-parameter overload that
+    also returns the s16 side buffer of `gBuildRibbonBeamStrip.c:377-384`
+    (`shorts[i] = ((wobble >> 4) * arg10) >> 12`, interior vertices only, allocated only when
+    arg10 != 0 per `gCreateRibbonBeam.c:158-163`); `RibbonBeam`/`ChainArcBeam` carry the mutable
+    node state - `EntryColour` (the entry bytes +0x0C/+0x0D/+0x0E initialised from the node colour
+    by `gBuildRibbonBeamStrip.c:184-186`), `Velocities`, `Retiring` (flags 0x1000) - and
+    `DrawParams`, the creation record with the drained entry colour as its base.
+  - `src/FutureCop.View/LevelWeapons.cs`: `FireBeam` stores the side buffer on the beam
+    (`Beam.RingVelocities`) and marks the beam `NodeListLifetime`; `AdvanceBeams` runs one
+    `gTickBeamNodeList` pass per call over the stored nodes - the `beam.Age == 0` call is the
+    activation pass (`gTickBeamNodeList.c:66-73`, no step), later calls unlink nodes whose 0x1000
+    was raised on the previous pass (`:58-63`) and step the rest via the new `StepBeamListNode`
+    (`gStepBeamNode.c:117-145` with dt = `RetailClock.TicksPerFrame`): drain deltas `:118-120`
+    (gradient steps stored s16 by `gCreateRibbonBeam.c:142-152`, read back as u16, times dt,
+    >> 8), entry drain `gStepBeamEntryTimers.c:69-92` clamped at 0, activity `:100-117` (a channel
+    counts only while its delta and its drained byte are non-zero), interior drift `:130-136`
+    (`pos[j] += (vel[j] * dt) >> 3`, j = 1..count-1, ends never move), retire raise `:139-142`
+    (flags 0x2001 bit 0 always set). A beam whose last node is unlinked takes the latched
+    `Beam.Retire()`.
+  - `src/FutureCop.View/Beam.cs`: `Expired` is now the fixed `LifeFrames` tail for the actions
+    without beam-list nodes (0x0A/0x0C/0x0E) or the latched retire for a 0x0B shot.
+  - `src/FutureCop.View/LevelScene.cs` (`QueueBeamGeometry`): ribbons and arcs are coloured from
+    `DrawParams`, so the drained entry colour is what rasters; at creation it equals the node
+    colour, so the first frame of a beam is byte-identical to before.
+- **Stale pin updated (cause: the fixed tail this task replaces)**:
+  `BeamRibbonTracerTests.ALockedSecondHalf0x0BBeamDrawsTheArcsOnceAtTheShotAndNeverAgain` looped
+  `Beam.LifeFrames` (4) passes and then asserted `Assert.Empty(weapons.Beams)`. The drain life of
+  the shipped column 0x32 record (colour 0x60, divisor 0x198 -> step 963 -> 18 per pass at dt 5) is
+  the activation pass plus six steps (96, 78, 60, 42, 24, 6, 0) plus the unlink pass, so the loop
+  now runs 7 emit passes and one final pass asserting empty primitives and empty beams. No
+  assertion was weakened; the per-pass invariants (no new PRNG draws, stored arc ahead of stored
+  ribbon) are unchanged.
+- **LockedBeamBranch**: no test fails at this base with this implementation (5/5, rc 0). Attempt
+  1's single failure came from its own `LevelScene` plumbing (it skipped the per-frame
+  `AdvanceBeams` loop on solo frames and added one later call with the frame delta), which changed
+  how often beams age per rendered frame; attempt 2 deliberately did not reproduce that plumbing,
+  so there was no failing LockedBeamBranch pin to fix.
+- **New production-path regressions** (`BeamRibbonTracerTests`, driving `TryFireSlot` +
+  `AdvanceBeams`, the production firing/advance entries):
+  - `ShippedRibbonFadesByTheGradientStepEachListPassAndRetiresWhenDrained`: the drawn base colour
+    of the stored ribbon runs 96, 78, 60, 42, 24, 6, 0 over seven passes (18 per pass), the same
+    node instance throughout, `beam.Age > Beam.LifeFrames` while alive, then empty primitives and
+    empty beams on the unlink pass.
+  - `ShippedRibbonInteriorVerticesDriftByTheirSideBufferWhileTheEndsStayPut`: after the activation
+    pass the creation strip is unchanged; the first step moves every interior vertex by exactly
+    `(vel * 5) >> 3` per component from the node's side buffer while both end vertices stay put.
+- **Filtered counts** (Failed/Passed/Skipped, rc): `BeamRibbonTracerTests` 0/16/0 rc 0;
+  `LockedBeamBranchTests` 0/5/0 rc 0; `BeamProductPathTests` 0/3/0 rc 0;
+  `BeamRibbonTessellationTests` 0/5/0 rc 0; `LaserMuzzleBeamTests` 0/9/0 rc 0;
+  `LevelSceneRasterGoldenTests` 0/49/0 rc 0. Safety net beyond the brief's list (still
+  class-filtered, unpiped, all rc 0): `EnemyWeaponFireTests` 0/25/0, `PlayerSecondaryEffectTests`
+  0/10/0, `SecondPlayerWeaponTests` 0/9/0, `SkyCaptainProjectileTests` 0/4/0,
+  `LevelSceneRetirementTests` 0/5/0, `BeamGroundClipSpreadTests` 0/2/0, `BeamRadialSpreadTests`
+  0/1/0, `RetirementChainHookTests` 0/13/0, `LobAndBeamTests` 0/16/0,
+  `UnitHitAndDeathAnimationTests` 0/3/0, `BeamSweepEffectTests` 0/6/0, `EnemyBoltAndMuzzleTests`
+  0/8/0. `tests/FutureCop.Gpu.Tests` builds clean (0 errors) as the change reaches the render path.
+- **Digest attribution: no digest moved.** All 49 `LevelSceneRasterGoldenTests` outcomes are
+  byte-identical to the base pins (frame-0 and frame-120 digests, orbit and chase variants, the
+  point-tile diff counts). Cause: the fade/drift/retire touch only the stored 0x0B shot nodes
+  (`_beamRibbonNodes`); the golden replays fire the boot primary (id 0x00, action 0x0A, which
+  carries no beam-list nodes) and no 0x0B shot node is rendered on any pinned frame - any live 0x0B
+  node on a pinned frame would have moved its digest (drained colour, drifted interior, longer
+  life), and none did. Frame-0 digests contain no beams at all. Nothing was re-recorded.
+- **Mutation witnesses** (both in `StepBeamListNode`, `src/FutureCop.View/LevelWeapons.cs`;
+  sha256 of the file before each mutation and after the byte-identical restore:
+  `2d7482fd97819ccb2ab866960d5884f88eedf8efe1f755726336edfea507d455` both times):
+  - Fade: the R-channel drain shift `>> 8` -> `>> 7`; rebuild `--no-incremental` (0 errors),
+    `BeamRibbonTracerTests` Failed 1, Passed 15, Skipped 0, rc 1
+    (`ShippedRibbonFadesByTheGradientStepEachListPassAndRetiresWhenDrained`); restored
+    byte-identically, rebuilt, 16/16 rc 0.
+  - Drift: the X-component integration shift `>> 3` -> `>> 2`; rebuild (0 errors),
+    `BeamRibbonTracerTests` Failed 1, Passed 15, Skipped 0, rc 1
+    (`ShippedRibbonInteriorVerticesDriftByTheirSideBufferWhileTheEndsStayPut`); restored
+    byte-identically (same sha256), rebuilt, 16/16 rc 0.
+- **Findings recorded in `## Open`**: the dome-arc comment's "entry timers never initialised"
+  claim is contradicted by `gBuildRibbonBeamStrip.c:184-186` at this base (dome arcs likely
+  drain/retire by colour too - follow-up outside this task's paths); the 0x0C tracer pool lifetime
+  and the exact `gFrameDelta` smoothing stay unported; the port's along-strip gradient has no
+  counterpart in `gDrawBeamNode.c` (pre-existing pinned deviation; the fade drains its base).

@@ -106,7 +106,36 @@ public abstract record BeamPrimitive((int X, int Y, int Z) Start, (int X, int Y,
 /// the muzzle node (Start) to the far node (End); the draw queue builds one quad per ring pair.
 /// </summary>
 public sealed record RibbonBeam(RibbonParams Params, IReadOnlyList<(int X, int Y, int Z)> Rings)
-    : BeamPrimitive(Rings[0], Rings[Rings.Count - 1]);
+    : BeamPrimitive(Rings[0], Rings[Rings.Count - 1])
+{
+    /// <summary>
+    /// The entry colour bytes (+0x0C/+0x0D/+0x0E) of the node's strip. gBuildRibbonBeamStrip.c:184-186
+    /// copies the node colour into them at build time, gStepBeamEntryTimers.c:69-92 drains them by the
+    /// node's gradient steps on every list pass, and gDrawBeamNode.c:300-360 draws them - so the fade
+    /// lives here while <see cref="Params"/> keeps the creation-time node colour.
+    /// </summary>
+    internal (byte R, byte G, byte B) EntryColour { get; set; } = (Params.R, Params.G, Params.B);
+
+    /// <summary>
+    /// The s16 side buffer of the strip (entry +0x04, gBuildRibbonBeamStrip.c:377-384), present only
+    /// when node +0x14 (arg10) is non-zero; gStepBeamNode.c:132-136 integrates the interior vertices
+    /// from it each list pass.
+    /// </summary>
+    internal (short X, short Y, short Z)[]? Velocities { get; set; }
+
+    /// <summary>
+    /// The 0x1000 retire flag gStepBeamNode.c:139-142 raises once no entry timer still runs;
+    /// gTickBeamNodeList.c:58-63 unlinks the node on the next pass.
+    /// </summary>
+    internal bool Retiring { get; set; }
+
+    /// <summary>
+    /// The params the draw queue colours from: the creation record with the drained entry colour as
+    /// its base. At creation the entry colour equals the node colour, so this is <see cref="Params"/>
+    /// itself until the first list pass drains it.
+    /// </summary>
+    internal RibbonParams DrawParams => Params with { R = EntryColour.R, G = EntryColour.G, B = EntryColour.B };
+}
 
 /// <summary>
 /// A gSpawnTracerBeam band (func_8006F0E8 → func_8006EEF8): one camera-facing band from Start to
@@ -130,7 +159,33 @@ public sealed record TracerBeam(int Scale, short Width, int FlagsWord, uint Core
 /// position (Start) to a candidate's (End).
 /// </summary>
 public sealed record ChainArcBeam(RibbonParams Params, IReadOnlyList<(int X, int Y, int Z)> Rings)
-    : BeamPrimitive(Rings[0], Rings[Rings.Count - 1]);
+    : BeamPrimitive(Rings[0], Rings[Rings.Count - 1])
+{
+    /// <summary>
+    /// The entry colour bytes (+0x0C/+0x0D/+0x0E) of the arc's strip, initialised from the node
+    /// colour by gBuildRibbonBeamStrip.c:184-186 and drained per list pass by
+    /// gStepBeamEntryTimers.c:69-92; gDrawBeamNode.c:300-360 draws them.
+    /// </summary>
+    internal (byte R, byte G, byte B) EntryColour { get; set; } = (Params.R, Params.G, Params.B);
+
+    /// <summary>
+    /// The s16 side buffer of the arc's strip (gBuildRibbonBeamStrip.c:377-384), present only when
+    /// node +0x14 (arg10) is non-zero; gStepBeamNode.c:132-136 integrates the interior vertices.
+    /// </summary>
+    internal (short X, short Y, short Z)[]? Velocities { get; set; }
+
+    /// <summary>
+    /// The 0x1000 retire flag gStepBeamNode.c:139-142 raises once no entry timer still runs;
+    /// gTickBeamNodeList.c:58-63 unlinks the node on the next pass.
+    /// </summary>
+    internal bool Retiring { get; set; }
+
+    /// <summary>
+    /// The params the draw queue colours from: the creation record with the drained entry colour as
+    /// its base (equal to <see cref="Params"/> until the first list pass drains it).
+    /// </summary>
+    internal RibbonParams DrawParams => Params with { R = EntryColour.R, G = EntryColour.G, B = EntryColour.B };
+}
 
 /// <summary>
 /// The per-type beam geometry of gBeamPartUpdate's dispatch (func_8006B23C, gBeamPartUpdate.c:389-422)
@@ -195,7 +250,7 @@ public static class BeamGeometry
         var p = s1 ?? RibbonParams.Default;
         var rings = beam.Rings
             ?? throw new InvalidOperationException("a 0x0B beam carries the strip of its firing call");
-        return new RibbonBeam(p, rings);
+        return new RibbonBeam(p, rings) { Velocities = beam.RingVelocities };
     }
 
     /// <summary>
@@ -207,15 +262,30 @@ public static class BeamGeometry
     /// cross-section offset from q, one from w and an arr row; the never-reset accumulators acc1
     /// and acc2 apply the rem-tapered wobble <c>(((acc1 + acc2) &gt;&gt; 4) * rem) &gt;&gt; 8</c>.
     /// <paramref name="width"/> is node +0x16 (s1-&gt;unk40): s0 = (width &lt;&lt; 16) &gt;&gt; 23 scales
-    /// the cross-section frame. <paramref name="side"/> is node +0x14 (s1-&gt;unk42); the C unit only
-    /// uses it for the s16 side buffer (e-&gt;shorts), which the port does not draw, so it does not
-    /// move the rings.</summary>
+    /// the cross-section frame. <paramref name="side"/> is node +0x14 (s1-&gt;unk42): when it is
+    /// non-zero the C unit also fills the entry's s16 side buffer
+    /// (<c>shorts[i] = ((wobble &gt;&gt; 4) * side) &gt;&gt; 12</c>, gBuildRibbonBeamStrip.c:377-384), which
+    /// gStepBeamNode.c:132-136 integrates into the interior vertices on every later list pass; the
+    /// overload with the <c>out</c> parameter returns that buffer.</summary>
     public static (int X, int Y, int Z)[] TessellateStrip(int count, int width, short side,
         (int X, int Y, int Z) start, (int X, int Y, int Z) end, Func<uint> draw)
+        => TessellateStrip(count, width, side, start, end, draw, out _);
+
+    /// <summary>
+    /// <see cref="TessellateStrip(int,int,short,(int X, int Y, int Z),(int X, int Y, int Z),Func{uint})"/>
+    /// plus the s16 side buffer of gBuildRibbonBeamStrip.c:377-384 in <paramref name="velocities"/>:
+    /// <c>null</c> when <paramref name="side"/> is zero (the C unit allocates the buffer only then,
+    /// gCreateRibbonBeam.c:158-163), otherwise one s16 triple per vertex with the interior entries
+    /// filled from the same wobble the vertex took (the end entries are never written or read).
+    /// </summary>
+    internal static (int X, int Y, int Z)[] TessellateStrip(int count, int width, short side,
+        (int X, int Y, int Z) start, (int X, int Y, int Z) end, Func<uint> draw,
+        out (short X, short Y, short Z)[]? velocities)
     {
         ArgumentNullException.ThrowIfNull(draw);
         if (count < 1) throw new ArgumentOutOfRangeException(nameof(count));
         var verts = new (int X, int Y, int Z)[count + 1];
+        velocities = side != 0 ? new (short X, short Y, short Z)[count + 1] : null;
         verts[0] = start;
         verts[count] = end;
         unchecked
@@ -280,6 +350,11 @@ public static class BeamGeometry
                 int ty = (((acc1y + acc2y) >> 4) * rem) >> 8;
                 int tz = (((acc1z + acc2z) >> 4) * rem) >> 8;
                 verts[i] = (pos.X + arr[i2].X + tx, pos.Y + arr[i2].Y + ty, pos.Z + arr[i2].Z + tz);
+                // gBuildRibbonBeamStrip.c:377-384: the s16 side buffer takes the same wobble,
+                // scaled by node +0x14 and shifted down by 12, stored as s16.
+                if (velocities is not null)
+                    velocities[i] = ((short)(((tx >> 4) * side) >> 12),
+                        (short)(((ty >> 4) * side) >> 12), (short)(((tz >> 4) * side) >> 12));
                 pos = (pos.X + arr[1].X, pos.Y + arr[1].Y, pos.Z + arr[1].Z);
                 rem -= step;
             }
@@ -370,8 +445,8 @@ public static class BeamGeometry
         var arcs = new List<ChainArcBeam>(targets.Count);
         foreach (var t in targets)
         {
-            var rings = TessellateStrip(p.Segments, p.Arg9, p.Arg10, from, t, draw);
-            arcs.Add(new ChainArcBeam(p, rings));
+            var rings = TessellateStrip(p.Segments, p.Arg9, p.Arg10, from, t, draw, out var velocities);
+            arcs.Add(new ChainArcBeam(p, rings) { Velocities = velocities });
             arcCreated?.Invoke(arcs.Count - 1);
         }
         return arcs;
