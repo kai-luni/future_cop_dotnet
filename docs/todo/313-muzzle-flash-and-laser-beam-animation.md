@@ -359,11 +359,10 @@ made on that exact state):
 
 ## Open
 
-- **Cross retirement for kind-0x5D spawns is closed** (delivered on `task/1223-313c`: columns
-  `0x14`/`0x19` and every other kind-`0x5D` light object no longer draw `DrawWeaponEffectMarkers`
-  crosses; all 38 moved frame-120 pins in `LevelSceneRasterGoldenTests` are re-recorded with
-  attribution; `PlayerSecondaryEffectTests.TheSceneDrawsWeaponEffectMarkersButNoBeamQuadsForType0x0A`
-  is re-derived from the C).
+- **Cross retirement for kind-0x5D and kind-0x59 spawns is closed** (kind-0x5D delivered on
+  `task/1223-313c`; kind-0x59 real draw pass and cross retirement delivered on `task/1224-313b`:
+  columns `0x14`/`0x19`/`0x4F`/`0x4E`/`0x53`/`0x78` no longer draw `DrawWeaponEffectMarkers`
+  crosses).
 - **No map-lighting renderer:** `LevelWeapons.LightObjectNodes` are data coverage only. Retail's
   kind-`0x5D` visual is the dynamic map light of `gSpawnLightForEffect` (`func_80040734`) updated
   by `gUpdateObjectLights` (`func_80040A00`, `gRunSceneListPasses.c:47`) -> `gUpdateDynamicLightNode`
@@ -371,25 +370,20 @@ made on that exact state):
   `func_8005A654` descriptor-rate resolution are not ported, so no rendered pixels come from the
   nodes. The negative-angle `func_80019668` draw of `gSpawnDynamicLightNode.c` is deliberately not
   reproduced (it would shift the shared mission PRNG stream); the raw request word is kept on the node.
-- **Kind-0x59 and kind-0x5A remain incomplete:** `Kind59GlowActor` now initializes the six
-  message-0 colour slopes, bounds and starting values for root player weapon spawns only
-  (`gHandleActor59Msg.c:71`, `gInitGlowColorChannelSlopes.c:28-48`); this is latent data with no
-  visible change. Child and non-weapon kind-0x59 spawns are not wired. The constructor's three
-  `func_80019668` jitter draws (`gCreateKind59Actor.c:173-180,193-197`) must run at the actual
-  factory constructor position, before radial contacts and child constructors
-  (`gSpawnObjectFromTable.c:319-320,383-386,411-420,486-500`); the factory currently constructs
-  children before `LevelWeapons` sees the created list. The factory is outside this assignment's
-  allowed production paths. Also open: `gBuildRotationMatrix` velocity triple (:185-189),
-  message-0 parent transform (`gHandleActor59Msg.c:65-69`), full message handling, integrator
-  (`gIntegrateActor59List` / `func_80070048`), and draw pass (`gDrawGlowNodeList` /
-  `func_80070158` -> `gEmitGouraudDisc` / `func_8001484C` and `gEmitRayBurst` / `func_80014490`,
-  `gRunViewScenePasses.c:93`). Kind `0x5A` (`gCreateMeshFractureEntity` / `func_8004C920`,
-  `gDrawDebrisFragments` / `func_8004C5C8`, `gRunViewScenePasses.c:90`) and untextured flag-4
-  kind-`0x57` emitters also remain unported; all three keep their `DrawWeaponEffectMarkers` debug
-  crosses until the corresponding draw is ported.
-- **MG impact column `0x53` (kind `0x59`) is not spawned by the player projectile path:** the
-  port's projectile path does not spawn impact effects yet, so column `0x53` is only exercised via
-  direct `Kind59GlowActor` construction on the shipped record.
+- **Kind-0x5A and untextured flag-4 kind-0x57 remain unported:** Kind `0x5A`
+  (`gCreateMeshFractureEntity` / `func_8004C920`, bucket 4, `gDrawDebrisFragments` /
+  `func_8004C5C8`, `gRunViewScenePasses.c:90`) and untextured flag-4 kind-`0x57` emitters (e.g.
+  weapon `0x13` column `0x6E`) remain unported and keep their `DrawWeaponEffectMarkers` debug
+  crosses until their draw paths are ported.
+- **Delayed/periodic kind-0x59 child re-spawns:** `Kind59GlowActor.UpdateLifecycle` tracks
+  `gStepSpawnNodeTimers` timers (`unk04`, `unk07`, `unk14`, `unk0C`) and suspends/retires nodes per
+  `gUpdateSpawnNodeLifecycle.c:55-91`, but does not yet re-enter `gSpawnObjectFromTable` for
+  deferred `unk04` child spawns or periodic `message 1 != 1` self-clones (`gUpdateSpawnNodeLifecycle.c:62-75`).
+- **Projectile impact spawn for non-contact (terrain/leash) retirements:** `LevelScene.DeliverShotContacts`
+  + `OnRetireFootprint` now spawn player projectile impacts (including MG column `0x53` kind `0x59`
+  and its child `0x54` kind `0x5D`) on entity contact through the production path. Projectiles that
+  expire on terrain clip or leash without touching an entity still leave `LevelWeapons.Shots` directly
+  without routing through `EntityWorld` message 4.
 - **`gDrawBeamQuad` unused branches:** flags-1-only (code `0x2E`) and untextured (code `0x3A`)
   branches of `func_80014C64` remain unported because no shipped descriptor uses them.
 - **No retail capture / unknown Kai loadout:** Kai's confirmed PA loadout is unknown (Cross column
@@ -421,4 +415,80 @@ made on that exact state):
   `bc4b6535e075082815f5ec184ead075f77a20a5b0d0283286cbaa3281198f798`.
 - Brief's copied rule line names task/1224-312 and base 5a52da98; its task-313 header and the
   actual authorized checkout name task/1224-313 and base 7cf3db6, which this work used.
+
+## Status (2026-12-21, base c8ce2a8a181df3078de558ff0635630b4abdc55b, task/1224-313b)
+
+Delivered on `task/1224-313b` on top of base `c8ce2a8a181df3078de558ff0635630b4abdc55b`:
+
+- **Kind-0x59 glow actor lifecycle (`src/FutureCop.Game/LightObjectEffect.cs:136-640`):**
+  - `gCreateKind59Actor` (`func_8007043C`, `gCreateKind59Actor.c:141-207`) + `gInitSpawnMotionState`
+    (`func_8003C14C`, `gInitSpawnMotionState.c:91-130`): full field init, three negative-range
+    `func_80019668` jitter draws (`:173-183,193-197`), `gBuildRotationMatrix` (`func_800188D0`)
+    velocity triple `Vx/Vy/Vz` (`:185-189`), and packet-pool reservation (`Unk08 = Unk8E + 1`,
+    `Unk0A = 0`).
+  - `gHandleActor59Msg` (`func_8006FF44`, `gHandleActor59Msg.c:55-81`): `gGuardEffectPoolMessage`
+    (`func_8003C7B8`, `gGuardEffectPoolMessage.c:36-64`), message-0 velocity rotation via
+    `gResolveNodeTransform` (`func_8003D9F8`, `gResolveNodeTransform.c:51-101`, retail asm
+    `0x8003DA58..0x8003DA84`) + `gRotateS16PointArray` (`func_8001B148`, `gRotateS16PointArray.c:59-91`)
+    when `Flags1A & 4`, `gInitGlowColorChannelSlopes` (`func_8006F898`, `gInitGlowColorChannelSlopes.c:28-48`),
+    messages 1/6/10, and `gHandleObjectEventMessages` (`func_8003C980`, `gHandleObjectEventMessages.c:69-117`).
+  - `gUpdateSpawnNodeLifecycle` (`func_8003F2AC`, `gUpdateSpawnNodeLifecycle.c:55-91`) /
+    `gStepSpawnNodeTimers` (`func_8003CAE4`, `gStepSpawnNodeTimers.c:60-144`), and
+    `gIntegrateActor59List` (`func_80070048`, `gIntegrateActor59List.c:55-73`) /
+    `gStepBoundedByteChannels` (`func_8006FB7C`, `gStepBoundedByteChannels.c:16-28,49-61`).
+- **SpawnTableFactory PRNG seam (`src/FutureCop.Game/SpawnTableFactory.cs:29,98-123,360-390,459-504`):**
+  Note: the factory file lives at `src/FutureCop.Game/SpawnTableFactory.cs` (rather than
+  `src/FutureCop.Assets/SpawnTableFactory.cs`). `SpawnObjectFromTable` now constructs kind-`0x59`
+  actors (running their jitter PRNG draws), copies `nodeWidth` (`gSpawnObjectFromTable.c:380`),
+  applies `gApplySpawnTypeFlags` + row-1 bit (`:348-350`), runs message 0 (`:383-386`), and queues
+  `OnGlowActorSpawned` in exact retail order BEFORE `OnRadialContact` (`:411-413`) and recursive
+  child constructors (`:500`), covering root, child, weapon, impact, and enemy producers uniformly.
+- **Draw pass & retail pass order (`src/FutureCop.View/BeamGeometry.cs:1502-1713`, `src/FutureCop.View/LevelScene.cs:5651-5656,5814-5820,6320-6355`):**
+  - `GlowNodeGeometry` ports `gTestFrustumFixedNear` (`func_80019D90`, `gTestFrustumFixedNear.c:45-72`),
+    `gEmitGouraudDisc` (`func_8001484C`, `gEmitGouraudDisc.c:75-207`), `gEmitRayBurst`
+    (`func_80014490`, `gEmitRayBurst.c:146-299`), and the `gDrawGlowNodeList` (`func_80070158`,
+    `gDrawGlowNodeList.c:134-142`) flag dispatch.
+  - `LevelScene.DrawPacket` decodes GP0 `POLY_G3` (`0x30`/`0x32`) via `GouraudTri`, preceded by
+    `0xE10006A0` (ABR 1 additive). `LevelScene.RenderPass` runs the four effect buckets in exact
+    `gRunViewScenePasses.c:91-94` order: `QueueEnemyMuzzleEffects` (bucket 2), `QueuePeriodicParticles`
+    (bucket 3), `QueueGlowNodes` (bucket 1), `QueueWeaponRibbonEmitters` (bucket 5).
+- **MG col-`0x53` production contact impact (`src/FutureCop.View/LevelScene.cs:919-930,4188-4209`, `src/FutureCop.View/LevelWeapons.cs:2410-2454`):**
+  Player projectile contacts recorded in `DeliverShotContacts` now route through `OnRetireFootprint`
+  (`gRetireEntityBase.c:112-132` -> `gSpawnEntitySlotTypes.c:75-76` with projectile `0x40000` flag
+  from `gProjectileInit.c:181` / `gInitKind15Projectile.c:142` and bank 1 from `gGetEntitySpawnBank.c:55-58`)
+  into `LevelWeapons.SpawnProjectileImpact`, spawning MG column `0x53` (kind `0x59` glow actor with
+  Cobj-44 radius 94) and child column `0x54` (kind `0x5D` light object).
+- **Kind-0x59 cross retirement (`src/FutureCop.View/LevelScene.cs:6515`, `tests/FutureCop.Assets.Tests/LaserMuzzleBeamTests.cs:132-222`):**
+  `DrawWeaponEffectMarkers` now skips kind-`0x59` spawns when `effect.GlowActor` is present.
+  `LaserMuzzleBeamTests.Kind59SecondaryDrawsGlowDiscAndRetiresItsDebugCross` verifies col `0x78`
+  draws real `POLY_G3` triangles with `WeaponEffectLines == 0`, while
+  `UnretiredFlag4Kind57SecondaryStillDrawsItsDebugCross` confirms weapon `0x13` col `0x6E` (untextured
+  flag-4 kind `0x57`) keeps its debug cross.
+- **No golden digests moved:** 0 pins rewritten in `LevelSceneRasterGoldenTests` (49/49) and
+  `SplitScreenViewTests` (20/20).
+- **Builds & filtered test counts** (`FC_REQUIRE_RETAIL=1`, `FC_RETAIL_DISC="$PWD/build/disc/files"`,
+  `FUTURECOP_SLUS="$PWD/build/disc/files/SLUS_007.39"`; `--no-incremental` builds:
+  `FutureCop.Gpu.SceneBridge` 0 errors rc 0, `FutureCop.Assets.Tests` 26 warnings, 0 errors rc 0):
+  - `LaserMuzzleBeamTests`: 0 failed / 9 passed / 0 skipped (rc 0)
+  - `Kind59GlowActorTests`: 0 failed / 5 passed / 0 skipped (rc 0)
+  - `BeamSweepEffectTests`: 0 failed / 6 passed / 0 skipped (rc 0)
+  - `BeamRibbonTracerTests`: 0 failed / 14 passed / 0 skipped (rc 0)
+  - `EnemyBoltAndMuzzleTests`: 0 failed / 8 passed / 0 skipped (rc 0)
+  - `LevelSceneRasterGoldenTests`: 0 failed / 49 passed / 0 skipped (rc 0)
+  - `SplitScreenViewTests`: 0 failed / 20 passed / 0 skipped (rc 0)
+  - `PeriodicParticleEmitterTests`: 0 failed / 71 passed / 0 skipped (rc 0)
+  - `SecondPlayerWeaponTests`: 0 failed / 8 passed / 0 skipped (rc 0)
+  - `RocketSlotHitTests`: 0 failed / 19 passed / 0 skipped (rc 0)
+  - Adjacent verification: `PlayerSecondaryEffectTests` 0/10/0 (rc 0), `MuzzleEffectGeometryTests`
+    0/8/0 (rc 0), `SpawnTableFactoryTests` 0/5/0 (rc 0).
+- **Mutation proof:** inserting `return 0;` at the top of `LevelScene.QueueGlowNodes`
+  (`src/FutureCop.View/LevelScene.cs:6322`), rebuilt `--no-incremental`, failed 3 / passed 11 /
+  skipped 0 (`rc=1`) across `Kind59GlowActorTests|LaserMuzzleBeamTests`
+  (`MachineGunProjectileContactSpawnsIntegratesDrawsAndRetiresColumn53GlowActor`,
+  `RenderPassSubmitsGlowNodesAfterPointTilesAndBeforeWeaponRibbons`,
+  `Kind59SecondaryDrawsGlowDiscAndRetiresItsDebugCross`). Byte-identical restoration verified via
+  SHA-256 pair on `src/FutureCop.View/LevelScene.cs`:
+  before `ed4b7f1ebdc0555b01037c849755a03ad5bd5cb6a32ee2f196bc4e4df32b460e`,
+  after `ed4b7f1ebdc0555b01037c849755a03ad5bd5cb6a32ee2f196bc4e4df32b460e`; rebuilt `--no-incremental`
+  and re-verified 0 failed / 14 passed / 0 skipped (`rc=0`).
 

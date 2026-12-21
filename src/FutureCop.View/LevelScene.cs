@@ -193,6 +193,7 @@ public sealed partial class LevelScene
                 _spawnFactory.ParticlePoolState.FrameCounter = _sceneFrameCounter;
                 _spawnFactory.Random = () => unchecked((uint)_primaryRandom.Next());
                 _spawnFactory.OnPeriodicEmitterSpawned = RegisterPeriodicEmitter;
+                _spawnFactory.OnGlowActorSpawned = RegisterGlowActor;
                 // gSpawnObjectFromTable.c:411-413: the record's +0x2E strength and +0x30 radius start
                 // a func_800410BC blast at the spawn point with D_8009F374 (_spawnMotionContext) as the
                 // source record (0/null outside gSpawnBeamContactImpact / gSweepBeamSegments).
@@ -915,7 +916,20 @@ public sealed partial class LevelScene
             // 8002AA1C.c:128-130 and 8004D958.c:53-55 run the entity's damage and retire scripts.
             OnScript = (entity, script, arg1, arg2) => RunEntityScript(script, arg1, arg2, entity),
             HasSlotDescriptor = slot => ObjectRegistry.GetSlotDescriptor(slot) is not null,
-            OnRetireFootprint = (entity, record, mask) => ObjectRegistry.SpawnEntitySlotTypes(entity, record, mask, mode: 2),
+            OnRetireFootprint = (entity, record, mask) =>
+            {
+                if (entity is ProjectileContact contact && _projectileImpactMeta.Remove(contact, out var meta))
+                {
+                    // gProjectileInit.c:181 / gInitKind15Projectile.c:142 set 0x40000 on every projectile,
+                    // so gSpawnEntitySlotTypes.c:75-76 spawns contact.SlotIndex directly in bank 1
+                    // (gGetEntitySpawnBank.c:55-58) instead of indexing D_800A0C70.
+                    if (contact.SlotIndex != 0)
+                        meta.Weapons.SpawnProjectileImpact(contact.SlotIndex, contact.Position,
+                            meta.Basis, meta.AnchorScale);
+                    return;
+                }
+                ObjectRegistry.SpawnEntitySlotTypes(entity, record, mask, mode: 2);
+            },
             OnRefreshSlotSpawns = (entity, mask) => ObjectRegistry.RefreshEntitySlotSpawns(entity, mask),
             OnActivateSlotTypes = (entity, mask) => ObjectRegistry.SpawnEntitySlotTypes(entity, record: null, mask, mode: 0),
         };
@@ -3873,6 +3887,7 @@ public sealed partial class LevelScene
         _weapons?.AdvanceRibbonEmitters(frameDelta, Map);
         _secondWeapons?.AdvanceRibbonEmitters(frameDelta, Map);
         AdvancePeriodicEmitters(frameDelta);
+        AdvanceGlowActors(frameDelta);
         if (canPollPlayer)
         {
             _playerAim.Validate(_walker);
@@ -3959,6 +3974,7 @@ public sealed partial class LevelScene
         finally
         {
             FlushPendingPeriodicEmitters();
+            FlushPendingGlowActors();
             _inEntityWorldTick = false;
         }
     }
@@ -4118,12 +4134,64 @@ public sealed partial class LevelScene
         DeliverShotContacts(world, _secondWeapons);
     }
 
+    private readonly List<Kind59GlowActor> _glowActors = new();
+    private readonly List<Kind59GlowActor> _pendingGlowActors = new();
+    private readonly Dictionary<ProjectileContact, (LevelWeapons Weapons, int[] Basis, short AnchorScale)> _projectileImpactMeta = new();
+
+    /// <summary>Live kind-<c>0x59</c> glow actors registered in bucket 1 (<c>D_800A1070[1]</c>, <c>gPrependSpawnNodeByKind.c:43</c>).</summary>
+    public IReadOnlyList<Kind59GlowActor> GlowActors => _glowActors;
+
+    /// <summary>Semi-transparent Gouraud disc / ray-burst triangles queued by <c>gDrawGlowNodeList</c> during the last <see cref="Render"/>.</summary>
+    public int GlowNodeTriangles { get; private set; }
+
+    private void RegisterGlowActor(Kind59GlowActor actor)
+    {
+        if (_pendingGlowActors.Contains(actor) || _glowActors.Contains(actor)) return;
+        _pendingGlowActors.Add(actor);
+    }
+
+    private void FlushPendingGlowActors()
+    {
+        if (_pendingGlowActors.Count == 0) return;
+        // gSpawnObjectFromTable.c:419-421 prepends to gPendingSpawnList, then gRunEntityWorldTick.c:109-112
+        // drains it via gPrependSpawnNodeByKind into gListHeads[1]; double-LIFO is a head-first batch prepend.
+        _glowActors.InsertRange(0, _pendingGlowActors);
+        _pendingGlowActors.Clear();
+    }
+
+    private void AdvanceGlowActors(int dt)
+    {
+        if (_spawnFactory is null && _glowActors.Count == 0) return;
+        var pool = SpawnFactory.ParticlePoolState;
+        _weapons?.SyncGlowActors(dt, advanceStandalone: false);
+        _secondWeapons?.SyncGlowActors(dt, advanceStandalone: false);
+        if (_glowActors.Count == 0) return;
+
+        // 1. gRunEntityWorldTick.c:80-99: gUpdateSpawnNodeLifecycle -> unlink + message 10 teardown.
+        for (int i = _glowActors.Count - 1; i >= 0; i--)
+        {
+            var actor = _glowActors[i];
+            if (actor.UpdateLifecycle(dt, pool))
+            {
+                actor.OnMessage(10, pool);
+                _glowActors.RemoveAt(i);
+            }
+        }
+        // 2. gRunSceneListPasses.c:48: gIntegrateActor59List (func_80070048) on surviving bucket-1 nodes.
+        for (int i = 0; i < _glowActors.Count; i++)
+            _glowActors[i].Integrate(dt);
+
+        _weapons?.SyncGlowActors(0, advanceStandalone: false);
+        _secondWeapons?.SyncGlowActors(0, advanceStandalone: false);
+    }
+
     private void DeliverShotContacts(EntityWorld world, LevelWeapons? weapons)
     {
         if (weapons is not { Shots.Count: > 0 }) return;
         foreach (var shot in weapons.Shots.ToArray())
         {
-            var shotCoord = CollisionCoord.FromModel(shot.X, shot.Y, shot.Z, shot.Model, basis: ShotMotion.FlightBasis(shot.Direction));
+            var basis = ShotMotion.FlightBasis(shot.Direction);
+            var shotCoord = CollisionCoord.FromModel(shot.X, shot.Y, shot.Z, shot.Model, basis: basis);
             var projectile = new ProjectileContact(Actor.Id, unchecked((short)shot.Definition.ObjWord00),
                 (byte)shot.Definition.ObjWord0E, shot.X, shot.Z, shot.Y,
                 weapons.IsKind15(shot) ? ProjectileBlast.None
@@ -4132,6 +4200,10 @@ public sealed partial class LevelScene
             DeliverShotContact(world, projectile, shotCoord, weapons.ExtraHitTargets, BindShotTargetPose);
             // A contact that was spawned into the list touched an entity: the shot left the weapon.
             if (projectile.RuntimeId == 0) continue;
+            short anchorScale = shot.Model is { FrameBounds.Count: > 0 } model && model.FrameBounds[0].Length >= 7
+                ? model.FrameBounds[0][6]
+                : (short)0x100;
+            _projectileImpactMeta[projectile] = (weapons, basis, anchorScale);
             if (weapons.IsKind15(shot)) weapons.RetireKind15(shot);
             else weapons.Shots.Remove(shot);
         }
@@ -5574,12 +5646,13 @@ public sealed partial class LevelScene
         }
         ResupplyPadPrimitives = resupplyPads;
 
-        // Painter's order, far first, stable for equal keys (submission order). Viewer convention:
-        // retail sorts into an ordering table whose bucket mapping is not ported; both keys are SZ3
-        // averages. An unstable sort reorders coplanar terrain packets whenever the mech is added.
-        int emitterQuads = QueueWeaponRibbonEmitters(view, ref drawOrder);
-        PeriodicParticleTiles = QueuePeriodicParticles(view, ref drawOrder);
+        // Painter's order, far first, stable for equal keys (submission order). Passes run in the
+        // exact retail gRunViewScenePasses.c:91-94 order: bucket 2 (attached models/domes), bucket 3
+        // (point tiles), bucket 1 (kind-0x59 glow discs/ray bursts), bucket 5 (ribbons).
         int enemyMuzzlePrimitives = QueueEnemyMuzzleEffects(view, ref drawOrder);
+        PeriodicParticleTiles = QueuePeriodicParticles(view, ref drawOrder);
+        GlowNodeTriangles = QueueGlowNodes(view, ref drawOrder);
+        int emitterQuads = QueueWeaponRibbonEmitters(view, ref drawOrder);
         SortDrawQueue();
         foreach (var item in _drawQueue)
         {
@@ -5741,6 +5814,12 @@ public sealed partial class LevelScene
         static uint Rgb3(uint w) => (w & 0xFF) << 16 | (w & 0xFF00) | (w >> 16) & 0xFF;
         switch (code & ~2)
         {
+            case 0x30:
+            {
+                // POLY_G3 (0x30 opaque / 0x32 semi-transparent, gEmitGouraudDisc.c / gEmitRayBurst.c).
+                GouraudTri(p[2], Rgb3(p[1]), p[4], Rgb3(p[3]), p[6], Rgb3(p[5]), semi);
+                break;
+            }
             case 0x38:
             {
                 // POLY_G4 (0x38 opaque / 0x3A semi-transparent, gDrawRibbonList.c:414-471).
@@ -6232,6 +6311,52 @@ public sealed partial class LevelScene
 
     private static int PackXy(int x, int y) => ((y & 0xFFFF) << 16) | (x & 0xFFFF);
 
+    /// <summary>
+    /// Port of <c>gDrawGlowNodeList</c> (<c>func_80070158</c>, <c>gDrawGlowNodeList.c:92-145</c>):
+    /// walks bucket 1 (<see cref="_glowActors"/>), culls by distance and <c>gTestFrustumFixedNear</c>,
+    /// projects with RTPS, and queues <c>gEmitGouraudDisc</c> (<c>func_8001484C</c>) or
+    /// <c>gEmitRayBurst</c> (<c>func_80014490</c>) packets into <see cref="_drawQueue"/>.
+    /// </summary>
+    private int QueueGlowNodes(Gte.Mat view, ref int drawOrder)
+    {
+        if (_glowActors.Count == 0) return 0;
+        var pass = Pass;
+        var origin = pass.Origin;
+        int triangles = 0;
+        for (int i = 0; i < _glowActors.Count; i++)
+        {
+            var node = _glowActors[i];
+            if ((node.Flags0F & 8) != 0) continue; // gDrawGlowNodeList.c:105-107
+            var (tx, ty, tz) = node.ResolveWorldPosition(); // :109-113
+            short size = unchecked((short)node.Unk12);
+            if (MechMath.VectorLength3D(unchecked(tx - origin.X), unchecked(ty - origin.Y),
+                    unchecked(tz - origin.Z)) - (size << 4) > SpawnTableFactory.PlayerRange)
+                continue; // :115-120
+
+            int lx = (tx - origin.X) >> 4;
+            int ly = (ty - origin.Y) >> 4;
+            int lz = (tz - origin.Z) >> 4;
+            var loaded = PlacedPointMatrix(lx << 4, ly << 4, lz << 4, view);
+            short cx = (short)Math.Clamp(loaded.Trx, -0x8000, 0x7FFF);
+            short cy = (short)(-Math.Clamp(loaded.Try, -0x8000, 0x7FFF));
+            short cz = (short)Math.Clamp(loaded.Trz, -0x8000, 0x7FFF);
+            if ((GlowNodeGeometry.TestFrustumFixedNear(cx, cy, cz, size << 4, pass.PlayerCount) & 0xFF) != 2)
+                continue; // :129-131
+
+            var (sxy, sz3, _, _, _) = Gte.Rtps(loaded, 0, 0, 0, Focal, pass.Ofx, Ofy, pass.PlayerCount); // :132
+            short sx = unchecked((short)(sxy & 0xFFFF));
+            short sy = unchecked((short)((uint)sxy >> 16));
+            short depth = unchecked((short)sz3);
+            var packets = GlowNodeGeometry.EmitForNode(node, sx, sy, depth); // :134-142
+            if (packets.Count == 0) continue;
+            int key = depth - GlowNodeGeometry.DepthOffset;
+            for (int p = 0; p < packets.Count; p++)
+                _drawQueue.Add(new DrawItem { Key = key, Order = drawOrder++, Packet = packets[p] });
+            triangles += packets.Count - 1;
+        }
+        return triangles;
+    }
+
     // gDrawRibbonList.c:213-258, 287-395: an optional header followed by the active
     // particle chain, with a projected normal per point and one POLY_GT4 per segment.
     private int QueueWeaponRibbonEmitters(Gte.Mat view, ref int drawOrder)
@@ -6373,8 +6498,10 @@ public sealed partial class LevelScene
     ///   is built; gRunViewScenePasses never draws bucket 0 at all (retail's visual is the D_8009F784
     ///   dynamic map light updated by gUpdateObjectLights, gRunSceneListPasses.c:47, whose map-light
     ///   renderer is still unported so <see cref="LevelWeapons.LightObjectNodes"/> is data coverage);
-    /// - kind 0x59 (bucket 1, gDrawGlowNodeList / func_80070158), kind 0x5A (bucket 4, gDrawDebrisFragments),
-    ///   and untextured flag-4 kind-0x57 emitters keep their stand-in crosses until their draw paths are ported.
+    /// - kind 0x59 (bucket 1, gDrawGlowNodeList / func_80070158): skipped when <see cref="WeaponEffectSpawn.GlowActor"/>
+    ///   is built (drawn by <see cref="QueueGlowNodes"/> in <c>gRunViewScenePasses.c:93</c> order);
+    /// - kind 0x5A (bucket 4, gDrawDebrisFragments) and untextured flag-4 kind-0x57 emitters keep
+    ///   their stand-in crosses until their draw paths are ported.
     /// </summary>
     private int DrawWeaponEffectMarkers(Gte.Mat view)
     {
@@ -6386,6 +6513,7 @@ public sealed partial class LevelScene
             if (effect.Kind == SpawnTableEntry.KindDomeMeshEffect) continue;
             if (effect.Kind == LightObjectEffect.SpawnKind && effect.LightObject is not null
                 && !KeepLightObjectMarkersForTests) continue;
+            if (effect.Kind == Kind59GlowActor.SpawnKind && effect.GlowActor is not null) continue;
             var centre = ProjectWorld(effect.X, effect.Y, effect.Z, view);
             if (centre is null) continue;
             int cx = centre.Value.X, cy = centre.Value.Y;
