@@ -1,4 +1,5 @@
 using FutureCop.Game;
+using FutureCop.Assets;
 using FutureCop.Game.Mech;
 using Xunit;
 
@@ -63,6 +64,25 @@ public class FixedPointLeafParityTests
     [InlineData(1000, 1000, 1414)]
     public void ApproximateLengthMatchesRetail(int x, int y, int expected) =>
         Assert.Equal(expected, MechMath.ApproxLength2(x, y));
+
+    // func_8001A074 gApproximateLength2 (src/game/utilities/gApproximateLength2.c:33-59;
+    // tests/host/leaf_extra_harness.c:171-180; callers RadarMarkers.cs:288 ->
+    // MechMath.cs:68-84 and gComputeSpatialSoundAttenuation.c:101 -> SpatialSound.cs:27-43,87):
+    // Both production copies are checked independently against the same QEMU func_8001A074 outputs
+    // (leaf_extra 8001A074.o and SLUS_007.39 offset 0xA874, 140 bytes). At (100, 50) both
+    // branches yield 112, whereas at odd major axis (101, 50) and (-50, 101) the strict
+    // (a >> 1) < b branch stays on the first piece and returns 113 (<= drops to 112).
+    [Theory]
+    [InlineData(100, 50, 112)]
+    [InlineData(100, 51, 112)]
+    [InlineData(101, 50, 113)]
+    [InlineData(-50, 101, 113)]
+    [InlineData(-51, 101, 113)]
+    public void ApproximateLengthHalfThresholdMatchesRetailInBothCopies(int x, int y, int expected)
+    {
+        Assert.Equal(expected, MechMath.ApproxLength2(x, y));
+        Assert.Equal(expected, SpatialSound.ApproxLength2(x, y));
+    }
 
     // func_8001A100: axis cases from leaf_century_d_harness.c.
     [Theory]
