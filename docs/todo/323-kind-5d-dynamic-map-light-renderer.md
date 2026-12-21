@@ -10,11 +10,11 @@ but never draws it, so the laser muzzle still looks dark. Kai asked after the pk
 
 - Port: `LevelWeapons.LightObjectNodes` (`src/FutureCop.View/LevelWeapons.cs:241-248`) holds the
   `D_8009F784` nodes of the kind-`0x5D` objects `func_80040E60` creates (`:2370-2392`, `:2436`,
-  retired `:2590`). `git grep -n 'LightObjectNodes' src/FutureCop.View -- '*.cs'` returns only
+  retired `:2590`). `git grep -n 'LightObjectNodes' -- 'src/FutureCop.View/*.cs'` returns only
   `LevelWeapons.cs` plus the comment at `LevelScene.cs:6572` ("renderer is still unported so
   LightObjectNodes is data coverage"): no draw, no update, no grid.
-- Port constructor: `src/FutureCop.Game/LightObjectEffect.cs:9-31` (`gCreateLightObject`,
-  `func_80040E60`).
+- Port constructor: `src/FutureCop.Game/LightObjectEffect.cs:77-96` (`gCreateLightObject`,
+  `func_80040E60`; class `:42-116`, `BuildLightRequest` `:104-109`).
 - Retail chain: `gRunSceneListPasses.c:47` calls `gUpdateObjectLights(gListHeads[0], arg)`
   (`gameplay-ai/gUpdateObjectLights.c:57`, `func_80040A00`), which puts the node into the map cell
   grid through `gUpdateDynamicLightNode` (`renderer-scene/gUpdateDynamicLightNode.c:35`,
@@ -23,30 +23,32 @@ but never draws it, so the laser muzzle still looks dark. Kai asked after the pk
   (`gLightGrid`, `D_8009F780`) is allocated by `gAllocLightGrid` (`gAllocLightGrid.c:46`), expired
   nodes are reaped by `gReapExpiredLightNodes` (`func_800497A8`, called from
   `gDrawCellWindowObjects.c:71-74`), and each 5x5 cell window draws its matching nodes through
-  `gDrawCellWindowObjects.c:84` -> `gDrawMapCellNode` (`gDrawMapCellNode.c:41`, `func_8004A048`).
+  `gDrawCellWindowObjects.c:84-91` -> `gDrawMapCellNode` (`gDrawMapCellNode.c:41`, `func_8004A048`).
 - Unported siblings of the same path: `gSpawnLightForEffect` (`gSpawnLightForEffect.c:104`,
   `func_80040734`), `gSpawnDynamicLightEffect` (`gSpawnDynamicLightEffect.c:20`, `func_8005A6A4`,
   descriptor rate `gFindTexDescriptorIndex`, `func_8005A654`), `gSpawnDynamicLightNode`
   (`gSpawnDynamicLightNode.c:61`, `func_80049C38`, snapping `gQuerySurfaceHeight`, `func_80067684`),
-  `gTrySpawnDynamicLight` (`func_80049E88`), `gUpdateLightDirection`
-  (`gUpdateLightDirection.c:6`, `func_80013C80`), `gFreeLightGridNode` (`func_800498F0`), pool init
+  `gTrySpawnDynamicLight` (`func_80049E88`), `gFreeLightGridNode` (`func_800498F0`), pool init
   `gInitMapLighting.c:44`.
 - Columns that spawn kind `0x5D` (todo 313 Evidence): `0x14` @ `0x66424` (laser muzzle, no child),
   `0x19` @ `0x664EC`, MG child `0x4E`, MG impact child `0x54`, weapon `0x14` child `0x79`, weapon
   `0x15` column `0xBE`.
-- Deliberately out: the negative-angle `func_80019668` draw of `gSpawnDynamicLightNode.c:151-154`
-  (it shifts the shared mission PRNG stream; the raw request word is kept on the port node).
+- Deliberately out: the negative-angle `func_80019668` draws of `gSpawnDynamicLightNode.c:170-181`
+  (they shift the shared mission PRNG stream; the raw request word is kept on the port node).
 
 ## Task
 
 Port the kind-`0x5D` light node as a real map-lighting renderer: the grid (`gAllocLightGrid`), the
 lifecycle (`gSpawnLightForEffect` / `gSpawnDynamicLightEffect` / `gSpawnDynamicLightNode`,
 `gTrySpawnDynamicLight`, `gFreeLightGridNode`, `gReapExpiredLightNodes`), the update
-(`gUpdateObjectLights` -> `gUpdateDynamicLightNode`, including `gUpdateLightDirection`) and the draw
+(`gUpdateObjectLights` -> `gUpdateDynamicLightNode`) and the draw
 (`gDrawCellWindowObjects` -> `gDrawMapCellNode`), fed by the node the port already builds. Where the
 existing `LightObjectNodes` bookkeeping keeps a word the renderer needs, it must survive; the PRNG
-stream must stay as the C draws it. Shared grid/update/draw helpers are to be reusable by the
-kind-`0x5A` debris and kind-`0x57` flag-4 emitters, which stay in their own entries.
+stream must stay unchanged (the negative-angle `func_80019668` draws of
+`gSpawnDynamicLightNode.c:170-181` stay excluded). Shared grid/update/draw helpers are to be
+reusable by emitter particle lights (`gSpawnParticleLight` / `gUpdateParticleLight`,
+`LevelWeapons.ParticleLights`) and static/actor map lights (`gTrySpawnDynamicLight`), which stay
+outside this entry's scope.
 
 ## Acceptance
 
