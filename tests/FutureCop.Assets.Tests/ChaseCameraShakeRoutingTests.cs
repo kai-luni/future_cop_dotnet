@@ -53,21 +53,29 @@ public sealed class ChaseCameraShakeRoutingTests
         scene.AdvanceSplitFrame(RetailClock.TicksPerFrame, 1, 0, AnalogPad.Digital, 0, AnalogPad.Digital);
 
     /// <summary>
-    /// The translation shift the drawn view gets from the two recorded shake axes, the way
-    /// <c>DrawnView</c> derives it: each axis is scaled with the signed middle-product rounding of
-    /// <c>gVectorMulAdd</c> (<c>gUpdateChaseCamera.c:525-533</c>), summed, and projected into the
-    /// viewer rows (the renderer subtracts this from Tx/Ty/Tz).
+    /// The expected shaken view translation from <c>gSetCameraPosition.c:54-59</c>
+    /// (<c>inverse = -gMulMatrixVector(matrix, eye - origin)</c>), where the shaken eye carries
+    /// both <c>gVectorMulAdd</c> shake displacements (<c>gUpdateChaseCamera.c:525-533</c>).
     /// </summary>
-    private static (int Tx, int Ty, int Tz) DrawnShakeShift(ChaseCameraState chase, Gte.Mat view)
+    private static (int Tx, int Ty, int Tz) RetailTranslation(Gte.Mat view, (int X, int Y, int Z) eye,
+        (int X, int Y, int Z) origin)
     {
-        var a64 = chase.ShakeAxis64Displacement;
-        var a58 = chase.ShakeAxis58Displacement;
-        int dx = unchecked(a64.X + a58.X);
-        int dy = unchecked(a64.Y + a58.Y);
-        int dz = unchecked(a64.Z + a58.Z);
-        int Row(int r) => unchecked((int)(((long)view.W[r] * dx + (long)view.W[r + 3] * dy
-            + (long)view.W[r + 6] * dz) >> 16));
-        return (Row(0), Row(1), Row(2));
+        int rx = unchecked(eye.X - origin.X);
+        int ry = unchecked(eye.Y - origin.Y);
+        int rz = unchecked(eye.Z - origin.Z);
+        int tx = unchecked(-(MechMath.Fmul(view.W[0], rx) + MechMath.Fmul(view.W[3], ry) + MechMath.Fmul(view.W[6], rz)));
+        int ty = unchecked(-(MechMath.Fmul(view.W[1], rx) + MechMath.Fmul(view.W[4], ry) + MechMath.Fmul(view.W[7], rz)));
+        int tz = unchecked(-(MechMath.Fmul(view.W[2], rx) + MechMath.Fmul(view.W[5], ry) + MechMath.Fmul(view.W[8], rz)));
+        return (tx, ty, tz);
+    }
+
+    private static (int X, int Y, int Z) ExpectedShakenEye(ChaseCameraState damaged, ChaseCameraState reference)
+    {
+        var a64 = damaged.ShakeAxis64Displacement;
+        var a58 = damaged.ShakeAxis58Displacement;
+        return (unchecked(reference.Eye.X + a64.X + a58.X),
+            unchecked(reference.Eye.Y + a64.Y + a58.Y),
+            unchecked(reference.Eye.Z + a64.Z + a58.Z));
     }
 
     [ConftFact]
@@ -90,10 +98,13 @@ public sealed class ChaseCameraShakeRoutingTests
         var camera = new LevelCamera(30.0, 35.0, 0x1C00);
         damaged.Render(camera);
         reference.Render(camera);
-        var shift = DrawnShakeShift(damaged.ChaseCamera, reference.LastView!.Value);
-        Assert.Equal(reference.LastView!.Value.Tx - shift.Tx, damaged.LastView!.Value.Tx);
-        Assert.Equal(reference.LastView!.Value.Ty - shift.Ty, damaged.LastView!.Value.Ty);
-        Assert.Equal(reference.LastView!.Value.Tz - shift.Tz, damaged.LastView!.Value.Tz);
+        var expectedEye = ExpectedShakenEye(damaged.ChaseCamera, reference.ChaseCamera);
+        Assert.Equal(expectedEye, damaged.ChaseCamera.Eye);
+        Assert.Equal(expectedEye, damaged.Eye);
+        var expectedT = RetailTranslation(reference.LastView!.Value, expectedEye, damaged.MechWorld);
+        Assert.Equal(expectedT, (damaged.LastView!.Value.Tx, damaged.LastView!.Value.Ty, damaged.LastView!.Value.Tz));
+        Assert.NotEqual((reference.LastView!.Value.Tx, reference.LastView!.Value.Ty, reference.LastView!.Value.Tz),
+            (damaged.LastView!.Value.Tx, damaged.LastView!.Value.Ty, damaged.LastView!.Value.Tz));
     }
 
     [ConftFact]
@@ -123,8 +134,10 @@ public sealed class ChaseCameraShakeRoutingTests
         reference.RenderSplit(cam1, cam2);
         var p1Damaged = damaged.LastSplitPasses[0]!.View;
         var p1Reference = reference.LastSplitPasses[0]!.View;
-        var p1Shift = DrawnShakeShift(damaged.ChaseCamera, p1Reference);
-        Assert.Equal(p1Reference.Tx - p1Shift.Tx, p1Damaged.Tx);
+        var p1ExpectedEye = ExpectedShakenEye(damaged.ChaseCamera, reference.ChaseCamera);
+        Assert.Equal(p1ExpectedEye, damaged.LastSplitPasses[0]!.Eye);
+        Assert.Equal(RetailTranslation(p1Reference, p1ExpectedEye, damaged.MechWorld),
+            (p1Damaged.Tx, p1Damaged.Ty, p1Damaged.Tz));
         Assert.Equal(reference.LastSplitPasses[1]!.View.Tx, damaged.LastSplitPasses[1]!.View.Tx);
 
         // Post-clamp ordering: damage above the 0x200 clamp (Hit=200 -> value=0x400 -> clamped to
@@ -166,8 +179,10 @@ public sealed class ChaseCameraShakeRoutingTests
 
         var p2Damaged = damaged.LastSplitPasses[1]!.View;
         var p2Reference = reference.LastSplitPasses[1]!.View;
-        var p2Shift = DrawnShakeShift(damaged.SecondChaseCamera, p2Reference);
-        Assert.Equal(p2Reference.Tx - p2Shift.Tx, p2Damaged.Tx);
+        var p2ExpectedEye = ExpectedShakenEye(damaged.SecondChaseCamera, reference.SecondChaseCamera);
+        Assert.Equal(p2ExpectedEye, damaged.LastSplitPasses[1]!.Eye);
+        Assert.Equal(RetailTranslation(p2Reference, p2ExpectedEye, damaged.LastSplitPasses[1]!.Pass.Origin),
+            (p2Damaged.Tx, p2Damaged.Ty, p2Damaged.Tz));
     }
 
     /// <summary>

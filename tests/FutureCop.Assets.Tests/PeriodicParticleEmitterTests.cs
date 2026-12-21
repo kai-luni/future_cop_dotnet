@@ -738,7 +738,7 @@ public sealed class PeriodicParticleEmitterTests
         level.PointTileRasterSuppressed = true;
         level.Render(flow.Camera);
         Assert.Equal(orbit ? PreTodo180ConftFrame120
-            : "12F88FC002DFD1188E7EAE5D578D7D3285EA497BC7E76DEFCE6478738BED7585", Sha256Hex(level.Rgb));
+            : "234ABC24A4B47D08292D4CDFA410B2E3D6C730DAB3E3831BF4F8EEF841C3EA75", Sha256Hex(level.Rgb));
         var before = (byte[])level.Rgb.Clone();
 
         level.PointTileRasterSuppressed = false;
@@ -793,15 +793,13 @@ public sealed class PeriodicParticleEmitterTests
                     else covered++;
                 }
             }
-        // 52 orbit / 50 chase since todo 312 and the record-driven camera: the fresh session's round word 0 skips the
-        // Captain's (rng & 3) spawn draw (gInitStrategicDrone.c:216-217), so the emitter particles
-        // draw one stream position earlier (45/49 at the former fixed strategy level 4; chase 47
-        // before the negative-heading start), and the record-driven camera queues 65 tiles instead of 66
-        // (one culls) and changes 50 chase pixels instead of 54.
-        Assert.Equal(orbit ? 52 : 50, changed);
+        // 52 orbit / 53 chase under the retail C eye (50 under the 310 boom approximation):
+        // the fresh session's round word 0 skips the Captain's (rng & 3) spawn draw
+        // (gInitStrategicDrone.c:216-217), and the chase view queues 65 tiles instead of 66.
+        Assert.Equal(orbit ? 52 : 53, changed);
         Assert.Equal(lastTile.Count, changed + covered + alreadyTileColour);
         Assert.Equal(orbit ? PostTodo180ConftFrame120
-            : "1E50EF310C6DCF58983BBB341722274B3A6A837D145B5247C34E92277F00E560", Sha256Hex(after));
+            : "6A0C0FA04CA2CB5E67A6AD21240EB5CDE36BE6949DBBECA59F98E19C7FF841E1", Sha256Hex(after));
     }
 
     /// <summary>
@@ -1114,14 +1112,14 @@ public sealed class PeriodicParticleEmitterTests
         "F4739454351EBE74C559CECC88884C15B689243261B0D94A915BC4B0B8CCE44A",
         "9607AA6AEB2CD3241D81B9D50BB151E6265ABDD2E75B5AD802A9DF162B4F8721")]
     [InlineData(false, 0, "CONFT.MIS",
-        "46B097056DEF1FA46CDA33D385FBFA68832D4527FA427922983C1947879189FB",
-        "12F88FC002DFD1188E7EAE5D578D7D3285EA497BC7E76DEFCE6478738BED7585")]
+        "34E5092DC91D9115B49ECD4345AD95615173448DB539915BCA06318A1010DE52",
+        "234ABC24A4B47D08292D4CDFA410B2E3D6C730DAB3E3831BF4F8EEF841C3EA75")]
     [InlineData(true, 3, "OVMP.MIS",
         "DE8B52036A532A0243514ACCD3768E681E0BFC88D3161AD0617C9B5D1189D329",
         "D39F6EDC9385EAC0EE30E48BAD0CC9D0FC069BE07B55141F8D5D7AD3A0DAD352")]
     [InlineData(false, 3, "OVMP.MIS",
-        "8A1DE5185040675F83773D246312DA12BEDD65B6A228D015D5A3EF647CEC8D5E",
-        "D755431F3F76E6063436FBEB7AE8726AD3845CD90FCF39E89B371657EC0A66B2")]
+        "335506CA6F9371B7FF75C90CB4A0D161682309169397DB74069053D05364E25A",
+        "42FF5C2B9D67B279102722F95029675DE3122890DC0FF1705F6F311A632AE651")]
     public void WholeFeatureDisableReproducesThePreTodo180RasterDigests(bool orbit, int zone, string mission,
         string expectedFrame0Hash, string expectedFrameNHash)
     {

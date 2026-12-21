@@ -148,6 +148,8 @@ public sealed class OutpostPlacementTests
         Assert.Equal(platformBasis, parentPose.W);
 
         // Hold the walker next to the outpost so the pair is in view, and freeze texture flipbooks.
+        // Pin the controlled caller camera (fixture inspection of outpost placement, not chase-spring settling).
+        scene.UseOrbitElevationAndBoomForTests = true;
         scene.TextureAnimationsDisabled = true;
         var walker = scene.Walker!;
         (walker.X, walker.Y, walker.Z) = (outpost.X + 0x2000, outpost.Y, outpost.Z);

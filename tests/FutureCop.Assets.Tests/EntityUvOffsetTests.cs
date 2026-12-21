@@ -627,6 +627,9 @@ public sealed class EntityUvOffsetTests
             Assert.NotEqual(0, unit.RuntimeId);
             frame = Math.Max(0, (int)(unit.Animation?.Frame ?? 0));
 
+            // Pin the controlled caller camera: this test teleports the walker beside each unit
+            // to inspect its drawn UV-shifted triangles, not to test chase-camera spring settling.
+            scene.UseOrbitElevationAndBoomForTests = true;
             var sink = new RecordingSink();
             scene.Sink = sink;
             scene.Render(camera);
@@ -785,6 +788,9 @@ public sealed class EntityUvOffsetTests
         var walker = scene.Walker!;
         (walker.X, walker.Y, walker.Z) = (actor245.X + 0x2000, actor245.Y, actor245.Z);
         var camera = new LevelCamera(0.0, 20.0, 0x1800);
+        // Pin the controlled caller camera so beforeSink and afterSink share one view across the
+        // teleport + single AdvanceSoloFrame step (inspecting UV shift isolation, not chase eye).
+        scene.UseOrbitElevationAndBoomForTests = true;
         scene.TextureAnimationsDisabled = true;
 
         var beforeSink = new RecordingSink();
@@ -881,6 +887,9 @@ public sealed class EntityUvOffsetTests
         var walker = scene.Walker!;
         (walker.X, walker.Y, walker.Z) = (unit.X + 0x2000, unit.Y, unit.Z);
         var camera = new LevelCamera(0.0, 20.0, 0x1800);
+        // Pin the controlled caller camera: the walker is teleported beside airborne Csac unit 33
+        // to inspect its drawn UV-shifted triangles.
+        scene.UseOrbitElevationAndBoomForTests = true;
         scene.TextureAnimationsDisabled = true;
 
         // Send 0x44 (arg=40 -> Uv92=0, Uv93=40) via PurchasePadSystem and step AdvanceSoloFrame.
