@@ -1,4 +1,5 @@
 Status: OPEN — delivered in package 1224 (pkg/1224; task/1224-260b); the Open items below stay open.
+Status: OPEN — pkg 1225 delivered (pkg/1225; task/1225-260b); the Open items below stay open.
 
 ## Problem
 
@@ -203,7 +204,7 @@ every residual `## Open` bullet below still stands.
 
 ### Earlier status (736bd3c)
 
-Settled at base `736bd3c1f3f0ac1b48f9fce0d3e62c9c0f9ef6dc` (`task/1220-260`), with the todo-279 tracer
+Settled at base `736bd3c1f3f0ac1b48f9fce0d3e62c9c0f9ef6dc` (`task/1220-260`), with the tracer-beam
 delivery, the HUD partner line and objective label and todos 275/276 already in the base. All four original acceptance bullets stay met
 from `task/1216-260`; this round settles the residual `## Open` bullets with evidence taken at this head
 and closes one of them with code: the chain-arc hit callback (`gSpawnChainBeamArcs.c:200-205`), which the

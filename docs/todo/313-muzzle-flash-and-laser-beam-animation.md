@@ -1,4 +1,5 @@
 Status: OPEN — delivered in package 1224 (pkg/1224; task/1224-313, task/1224-313b); the Open items below stay open.
+Status: OPEN — pkg 1225 delivered (pkg/1225; task/1225-313b); the Open items below stay open.
 
 ## Problem
 
@@ -365,13 +366,15 @@ made on that exact state):
   `task/1223-313c`; kind-0x59 real draw pass and cross retirement delivered on `task/1224-313b`:
   columns `0x14`/`0x19`/`0x4F`/`0x4E`/`0x53`/`0x78` no longer draw `DrawWeaponEffectMarkers`
   crosses).
-- **No map-lighting renderer:** `LevelWeapons.LightObjectNodes` are data coverage only. Retail's
-  kind-`0x5D` visual is the dynamic map light of `gSpawnLightForEffect` (`func_80040734`) updated
-  by `gUpdateObjectLights` (`func_80040A00`, `gRunSceneListPasses.c:47`) -> `gUpdateDynamicLightNode`
-  (`func_80049980`), whose terrain lighting renderer, `gQuerySurfaceHeight` snapping, and
-  `func_8005A654` descriptor-rate resolution are not ported, so no rendered pixels come from the
-  nodes. The negative-angle `func_80019668` draw of `gSpawnDynamicLightNode.c` is deliberately not
-  reproduced (it would shift the shared mission PRNG stream); the raw request word is kept on the node.
+- **Map-lighting renderer delivered in pkg 1225 by todo 323** (`task/1225-323b`,
+  `task/1225-323c`): the kind-`0x5D` visual of `gSpawnLightForEffect` (`func_80040734`) is
+  updated by `gUpdateObjectLights` (`func_80040A00`, `gRunSceneListPasses.c:47`) ->
+  `gUpdateDynamicLightNode` (`func_80049980`) and drawn through the cell-window layer
+  (`gDrawCellWindowObjects` -> `gDrawMapCellNode`); the negative-angle `func_80019668` draw of
+  `gSpawnDynamicLightNode.c` is deliberately not reproduced (it would shift the shared mission
+  PRNG stream). Remaining in that area, recorded in
+  `docs/todo/323-kind-5d-dynamic-map-light-renderer.md`: the moving-owner motion integration of
+  `gUpdateObjectLights.c:64-119`.
 - **Kind-0x5A remains unported:** Kind `0x5A`
   (`gCreateMeshFractureEntity` / `func_8004C920`, bucket 4, `gDrawDebrisFragments` /
   `func_8004C5C8`, `gRunViewScenePasses.c:90`) keeps its `DrawWeaponEffectMarkers` debug

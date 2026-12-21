@@ -1,3 +1,5 @@
+Status: OPEN — pkg 1225 delivered (pkg/1225; task/1225-239); the Open items below stay open.
+
 ## Problem
 
 Todo 227 (retired in `0b2cd05`) split the listener pair of a rendered split frame onto each view's own

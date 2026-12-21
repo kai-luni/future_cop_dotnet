@@ -1,3 +1,5 @@
+Status: OPEN — pkg 1225 delivered (pkg/1225; task/1225-91); the Open items below stay open.
+
 ## Problem
 
 Flying the mech in hover form is silent. Retail loops an engine sound that changes with

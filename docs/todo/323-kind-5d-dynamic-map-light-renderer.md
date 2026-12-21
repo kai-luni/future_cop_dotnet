@@ -1,3 +1,5 @@
+Status: OPEN — pkg 1225 delivered (pkg/1225; task/1225-323b, task/1225-323c); the Open items below stay open.
+
 ## Problem
 
 The laser muzzle (Precinct Assault Square, slot 0, weapon id `0x00`, spawn column `0x14`) spawns a

@@ -173,8 +173,8 @@ public sealed class GroundObjectRegistrationTests
     /// The gate reads only the +0x118 rail flag word (gInitRailMoverEntity.c:124-126,
     /// asm/us/main.s:46711-46717: <c>lw 0x118($s1)</c>, <c>andi 0x4000</c>). A type-5 record whose
     /// record flag word (tACT +0x14, obj +0x24) carries 0x4000 while tACT +0x34 does not spawns but
-    /// does not register. No shipped Csac record of types 5/20/26/28 sets 0x4000 at +0x14 (todo 280
-    /// census over CW/PA .MIS).
+    /// does not register. No shipped Csac record of types 5/20/26/28 sets 0x4000 at +0x14 (census over
+    /// CW/PA .MIS, package 1225).
     /// </summary>
     [Fact]
     public void RailMoverRecordFlag4000WithoutRailFlag_DoesNotRegister()

@@ -1,4 +1,5 @@
 Status: OPEN — delivered in package 1224 (pkg/1224; task/1224-167b); the Open items below stay open.
+Status: OPEN — pkg 1225 delivered (pkg/1225; task/1225-167); the Open items below stay open.
 
 ## Status (2026-12-21, base cd239d69c22711c6c4d7119d9b3da73d3b042e10, task/1225-167)
 
@@ -167,7 +168,7 @@ same forced rebuild (exit 0) all three filters were re-run green on the restored
 clean at commit time).
 
 Citation drift re-pinned at this base: the only change to any cited file since the previous base
-`87727b4` is commit `861a0e9` (todo 156), a doc-comment fix that replaced one line at
+`87727b4` is commit `861a0e9`, a doc-comment fix that replaced one line at
 `LevelScene.cs:1706` with six, so every `LevelScene.cs` citation from `:1706` on moves +5: the
 `ServiceChunks` call `:1793`->`:1798`, the split `:308` step `:1818`->`:1823`, the witness `:313`
 arm `:1821`->`:1826`, the solo step `:1832`->`:1837`, `StreamPreemptFlag` `:2928`->`:2933` and

@@ -1,3 +1,5 @@
+Status: OPEN — pkg 1225 delivered (pkg/1225; task/1225-255b); the Open items below stay open.
+
 ## Problem
 
 Residuals of delivered todos that were outside their acceptance. They stay open here.

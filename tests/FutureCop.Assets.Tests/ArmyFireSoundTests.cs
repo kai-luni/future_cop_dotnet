@@ -7,7 +7,7 @@ using Xunit;
 namespace FutureCop.Assets.Tests;
 
 /// <summary>
-/// Todo 128: the fire sound of a free-standing Csac unit (not the linked-turret fixture).
+/// The fire sound of a free-standing Csac unit (not the linked-turret fixture).
 /// </summary>
 /// <remarks>
 /// <para>

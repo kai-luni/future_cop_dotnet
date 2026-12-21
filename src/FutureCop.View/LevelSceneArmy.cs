@@ -96,7 +96,7 @@ public sealed partial class LevelScene
         // tanks (key 1 / 6) and the type-9 flyers (key 1 / 6) play 0x4E, the type-28 heavy tanks (key 3)
         // 0x50 and the type-9 lob units (records 6 / 8, key 4) 0x51 - every one resolves in the mission
         // bank. Only key 2 carries 0x00; no mobile record uses it, and retail stays silent for it too
-        // (func_80047284 skips the 0xFF slot). Todo 128 tests: ArmyFireSoundTests.
+        // (func_80047284 skips the 0xFF slot). ArmyFireSoundTests pins these.
         world.OnSpawnDirectShot = _ => 0;
         world.OnPlaySound = PlayWorldSound;
         _armyWorld = world;

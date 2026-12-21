@@ -1,3 +1,5 @@
+Status: OPEN — pkg 1225 delivered (pkg/1225; task/1225-248); the Open items below stay open.
+
 ## Problem
 
 In a two-player session the two mechs pass through each other. Retail tests each player against the rival

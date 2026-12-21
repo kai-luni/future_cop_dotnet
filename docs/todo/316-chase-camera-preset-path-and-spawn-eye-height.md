@@ -1,4 +1,5 @@
 Status: OPEN — delivered in package 1224 (pkg/1224; task/1224-316, task/1224-pins3); the Open items below stay open.
+Status: OPEN — pkg 1225 delivered (pkg/1225; task/1225-316); the Open items below stay open.
 
 ## Problem
 

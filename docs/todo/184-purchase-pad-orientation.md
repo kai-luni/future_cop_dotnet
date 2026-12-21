@@ -1,3 +1,5 @@
+Status: OPEN — pkg 1225 delivered (pkg/1225; task/1225-184); the Open items below stay open.
+
 ## Problem
 
 In Precinct Assault, the purchase pads at a captured base — the tiles you stand on to buy tanks
