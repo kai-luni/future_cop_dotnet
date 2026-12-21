@@ -1,3 +1,4 @@
+using FutureCop.Game;
 using FutureCop.Game.Mech;
 using Xunit;
 
@@ -70,6 +71,25 @@ public class FixedPointLeafParityTests
     [InlineData(0, 47, 0, 47)]
     public void VectorLengthPreservesSingleAxis(int x, int y, int z, int expected) =>
         Assert.Equal(expected, MechMath.VectorLength3D(x, y, z));
+
+    // func_8001A100 + real func_8001A074 objects under QEMU: gVectorLength3D.c:38-45
+    // folds X/Y first; gSpawnObjectFromTable.c:299-308 checks <= 0x1FFFF when flags & 5 == 0.
+    [Theory]
+    [InlineData(55200, 73600, 92000, 131037)]
+    [InlineData(73600, 55200, 92000, 131037)]
+    [InlineData(92000, 73600, 55200, 132107)]
+    public void VectorLengthPreservesThreeAxisFoldOrder(int x, int y, int z, int expectedLength) =>
+        Assert.Equal(expectedLength, MechMath.VectorLength3D(x, y, z));
+
+    [Theory]
+    [InlineData(55200, 73600, 92000, true)]
+    [InlineData(73600, 55200, 92000, true)]
+    [InlineData(92000, 73600, 55200, false)]
+    public void SpawnGatePreservesThreeAxisFoldOrder(int x, int y, int z, bool expectedPass)
+    {
+        var anchors = new[] { (0, 0) };
+        Assert.Equal(expectedPass, SpawnTableFactory.DistanceGatePasses(0, (x, y, z), anchors));
+    }
 
     // func_8001A6F8: both ease-vector steps from tests/portable/a1-a2.v1.json.
     [Theory]
