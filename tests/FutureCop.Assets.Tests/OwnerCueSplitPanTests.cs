@@ -307,4 +307,45 @@ public sealed class OwnerCueSplitPanTests
             second.X, second.Z, mixer.MusicVolume);
         Assert.Equal(SpatialSound.ComputePan(mix, 0, 0, 2).Pan, positional.Pan);
     }
+
+    // ------------------------------------------------ func_800471C4 loop starts (todo 258b)
+
+    /// <summary>
+    /// The shared hover-loop part of todo 258b: gTickHoverPhysics.c:234 starts the drive loop through
+    /// gSetEntityLoopingSound(anim, o), which passes the emitting entity to func_80046E88 (asm
+    /// 8004724C-80047258) - the same object argument the func_80047088 :87 start passes - so the
+    /// (0, 0) origin mix pans the loop by the owner's +0xC1 byte
+    /// (gComputeSpatialSoundAttenuation.c:69-87). Player 2 morphs to the hover form in a split frame
+    /// while player 1 stays a silent walker; P2's drive loop keys on the retained D_800A1810[1]
+    /// handle and mixes hard right (right-channel energy, exactly zero left).
+    /// </summary>
+    [ConftFact]
+    public void SecondPlayerHoverLoopPansHardRightOfTheSplitMix()
+    {
+        var scene = StartSplitScene(out var mixer);
+        var second = Assert.IsType<MechBody>(scene.SecondPlayer);
+        // P2's own form chord (func_800588D4 runs per entity); P1 keeps a clean pad.
+        StepSplit(scene, flags: 0, secondFlags: MechPlayer.FormChord);
+        for (int i = 0; i < 60 && second.Lock != 0; i++)
+            StepSplit(scene, flags: 0, secondFlags: 0);
+        Assert.Equal(0, second.Lock);
+        Assert.Equal(1, second.Form);
+        // The hover tick selects the idle drive track and starts it on P2's own stream slot.
+        var world = scene.WalkerWorld!;
+        for (int i = 0; i < 10 && !world.StreamPlaying[1]; i++)
+            StepSplit(scene, flags: 0, secondFlags: 0);
+        Assert.True(world.StreamPlaying[1]);
+        Assert.Equal(0x28, world.LoopingTracks[1]); // the idle drive track of gTickHoverPhysics
+
+        var pcm = new short[8192];
+        mixer.MixInto(pcm);
+        long left = 0, right = 0;
+        for (int i = 0; i < pcm.Length; i += 2)
+        {
+            left += Math.Abs((int)pcm[i]);
+            right += Math.Abs((int)pcm[i + 1]);
+        }
+        Assert.True(right > 0, "no audible right channel from P2's hover loop");
+        Assert.Equal(0, left); // hard-right pan: the left gain is exactly zero
+    }
 }

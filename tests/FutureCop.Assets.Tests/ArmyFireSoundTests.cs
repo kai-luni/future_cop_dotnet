@@ -267,7 +267,9 @@ public sealed class ArmyFireSoundTests
         var play = RunUntilOwnFireSound(scene, unit, soundId, mixer);
         Assert.False(play.Started);
         Assert.Equal(0, play.Volume);
-        Assert.Equal(0, mixer.ActiveVoiceCount);
+        // Only the two reserved D_800A1810 handles are active (gInitSoundPools.c:97-101); the
+        // out-of-range fire started no voice of its own.
+        Assert.Equal(2, mixer.ActiveVoiceCount);
     }
 
     [ConftFact]

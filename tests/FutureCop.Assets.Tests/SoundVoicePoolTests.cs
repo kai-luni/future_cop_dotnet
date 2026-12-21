@@ -31,9 +31,29 @@ namespace FutureCop.Assets.Tests;
 /// channel there, while the global list next pointer is +0x1C. The port therefore models +0x18 as
 /// <see cref="SoundMixer.ActiveVoice.OwnerChannel"/> and transfers that vector accordingly.
 /// </para>
+/// <para>
+/// Reservation rule (todo 258b, verified against asm/us/main.s): gInitSoundPools links 24 voices
+/// into the free list and then reserves two of them as the D_800A1810 stream handles through
+/// gAllocReservedStreamVoice = gAllocPrioritySoundVoice(0x7F, 0xA, 2, 0xFF)
+/// (gInitSoundPools.c:97-101, asm 8004545C-80045474; gAllocReservedStreamVoice.c:25-27, asm
+/// 80046AE0-80046AF0). The reserved class-2 voices keep bank 0xFF, so they sit on the class-2 list
+/// D_8009F754 only: no steal path of gAllocPrioritySoundVoice.c:70-86 can take them and
+/// gSoundHaltAllVoices walks only D_8009F744/D_8009F74C (gSoundHaltAllVoices.c:89-99). Every mixer
+/// therefore starts with those two handles active (generation words 1 and 2 consumed, 22 voices
+/// left for requests), and the fixtures below observe the requested voices through
+/// <see cref="GeneralVoices"/> while <see cref="ReservedStreamHandles"/> pins the pair itself.
+/// </para>
 /// </remarks>
 public sealed class SoundVoicePoolTests
 {
+    /// <summary>The voices a request can take: every active voice except the two reserved D_800A1810
+    /// class-2 handles gInitSoundPools parks at init (gInitSoundPools.c:97-101).</summary>
+    private static List<SoundMixer.ActiveVoice> GeneralVoices(SoundMixer mixer) =>
+        mixer.ActiveVoices.Where(v => v.Class != 2 || v.BankIndex != SoundMixer.AnyBankSlot).ToList();
+
+    /// <summary>The two reserved D_800A1810 stream handles (class 2, bank 0xFF, priority 0x11F).</summary>
+    private static List<SoundMixer.ActiveVoice> ReservedStreamHandles(SoundMixer mixer) =>
+        mixer.ActiveVoices.Where(v => v.Class == 2 && v.BankIndex == SoundMixer.AnyBankSlot).ToList();
     // The synthetic bank table: two one-shot banks with room, a bank with cap 0, a wide-cap bank
     // and a looping bank (f7 = 1 registers its id in D_800A1830, so it reaches the loop entries).
     private const byte RoomBank = 0x30;       // unk13 = 1, unk14 = 2
@@ -125,16 +145,19 @@ public sealed class SoundVoicePoolTests
         // Harness: "0xFF with a free voice: bank fields are not consulted" - cap 0 would reject the
         // same request on any real bank (ZeroCapBankRequestNeverTakesAFreeVoice below).
         var mixer = NewMixer();
+        // The two reserved D_800A1810 handles (gInitSoundPools.c:97-101) already hold generation
+        // words 1 and 2, so this request takes the third voice of the pool.
+        Assert.Equal(2, ReservedStreamHandles(mixer).Count);
         Assert.True(mixer.AllocPriorityVoice(0x40, 3, bankCapacity: 0, voiceClass: 0, slot: SoundMixer.AnyBankSlot));
 
-        var voice = Assert.Single(mixer.ActiveVoices);
+        var voice = Assert.Single(GeneralVoices(mixer));
         Assert.Equal(SoundMixer.AnyBankSlot, voice.BankIndex); // v.slot = 0xFF
         Assert.Equal(0x40, voice.Volume);                      // v.volume = arg0
         Assert.Equal(0, voice.Class);                          // v.pan = arg2
         Assert.Equal(0x40 + 0x30, voice.Priority);             // v.time = arg0 + (arg1 << 4)
-        Assert.Equal(1, voice.Generation);                     // v.seq = the generation word
+        Assert.Equal(3, voice.Generation);                     // v.seq = the generation word
         Assert.Null(voice.OwnerChannel);                       // v.next (= owner word) cleared
-        Assert.Equal(2, mixer.NextVoiceGeneration);            // "generation advances"
+        Assert.Equal(4, mixer.NextVoiceGeneration);            // "generation advances"
     }
 
     [Fact]
@@ -143,7 +166,7 @@ public sealed class SoundVoicePoolTests
         var mixer = NewMixer();
         Assert.True(mixer.AllocPriorityVoice(0x10, 1, bankCapacity: 0, voiceClass: 1, slot: SoundMixer.AnyBankSlot));
 
-        var voice = Assert.Single(mixer.ActiveVoices);
+        var voice = Assert.Single(GeneralVoices(mixer));
         Assert.Equal(0x10 + 0x10 + 0x64, voice.Priority); // "class 1 priority gets the 0x64 bonus"
         Assert.Equal(1, voice.Class);                     // "class 1 stored in pan"
     }
@@ -157,13 +180,13 @@ public sealed class SoundVoicePoolTests
         var mixer = NewMixer();
         mixer.NextVoiceGeneration = -1;
         Assert.True(mixer.AllocPriorityVoice(0, 0, bankCapacity: 0, voiceClass: 0, slot: SoundMixer.AnyBankSlot));
-        Assert.Equal(-1, mixer.ActiveVoices[0].Generation); // "the current generation is stored as-is"
+        Assert.Equal(-1, GeneralVoices(mixer)[0].Generation); // "the current generation is stored as-is"
         Assert.Equal(1, mixer.NextVoiceGeneration);         // "generation 0 wraps to 1"
 
         // 0x7FFFFFFF + 1 does not wrap: only the 0xFFFFFFFF step does.
         mixer.NextVoiceGeneration = 0x7FFFFFFF;
         Assert.True(mixer.AllocPriorityVoice(0, 0, bankCapacity: 1, voiceClass: 0, slot: WideBank));
-        Assert.Equal(0x7FFFFFFF, mixer.ActiveVoices[1].Generation);
+        Assert.Equal(0x7FFFFFFF, GeneralVoices(mixer)[1].Generation);
         Assert.Equal(unchecked((int)0x80000000), mixer.NextVoiceGeneration);
     }
 
@@ -175,7 +198,7 @@ public sealed class SoundVoicePoolTests
         Assert.True(mixer.PlayEffect(RoomBank, 0x20));
         Assert.True(mixer.PlayEffect(RoomBank, 0x20));
 
-        var voices = mixer.ActiveVoices;
+        var voices = GeneralVoices(mixer);
         Assert.Equal(2, voices.Count);
         Assert.All(voices, v =>
         {
@@ -184,7 +207,7 @@ public sealed class SoundVoicePoolTests
             Assert.Equal(0x20, v.Volume);
             Assert.Equal(0x20 + 0x10 + 0x64, v.Priority);   // unk13 = 1 -> +0x10, class 1 -> +0x64
         });
-        Assert.Equal(new[] { 1, 2 }, voices.Select(v => v.Generation));
+        Assert.Equal(new[] { 3, 4 }, voices.Select(v => v.Generation)); // reserved pair took 1 and 2
     }
 
     [Fact]
@@ -194,8 +217,8 @@ public sealed class SoundVoicePoolTests
         // port cannot empty a full bank, so cap 0 exercises the same reject branch.
         var mixer = NewMixer();
         Assert.False(mixer.PlayEffect(ZeroCapBank, 0x7F));
-        Assert.Empty(mixer.ActiveVoices);
-        Assert.Equal(1, mixer.NextVoiceGeneration); // a rejected request stores no generation
+        Assert.Empty(GeneralVoices(mixer)); // only the two reserved handles remain active
+        Assert.Equal(3, mixer.NextVoiceGeneration); // a rejected request stores no generation (1 + 2 reserved)
     }
 
     [Fact]
@@ -208,15 +231,15 @@ public sealed class SoundVoicePoolTests
         var mixer = NewMixer();
         Assert.True(mixer.PlayEffect(RoomBank, 0x00)); // head: 0x00 + 0x10 + 0x64
         Assert.True(mixer.PlayEffect(RoomBank, 0x40));
-        Assert.Equal(new[] { 0x74, 0xB4 }, mixer.ActiveVoices.Select(v => v.Priority));
+        Assert.Equal(new[] { 0x74, 0xB4 }, GeneralVoices(mixer).Select(v => v.Priority));
 
         Assert.False(mixer.PlayEffect(RoomBank, 0x40)); // 0x50 is not above the head's 0x74
-        Assert.Equal(new[] { 1, 2 }, mixer.ActiveVoices.Select(v => v.Generation));
+        Assert.Equal(new[] { 3, 4 }, GeneralVoices(mixer).Select(v => v.Generation));
 
         Assert.True(mixer.PlayEffect(RoomBank, 0x7F)); // 0x8F beats the head: release, pop, link
-        var voices = mixer.ActiveVoices;
+        var voices = GeneralVoices(mixer);
         Assert.Equal(2, voices.Count);
-        Assert.Equal(new[] { 2, 3 }, voices.Select(v => v.Generation)); // generation 1 was the head
+        Assert.Equal(new[] { 4, 5 }, voices.Select(v => v.Generation)); // generation 3 was the head
         Assert.Equal(0x7F + 0x10 + 0x64, voices[1].Priority);           // the steal takes the new priority
     }
 
@@ -224,12 +247,16 @@ public sealed class SoundVoicePoolTests
     public void ClassZeroBankHeadWithoutAnOwnerChannelIsNotStolen()
     {
         // Harness: "a centre-panned head without successor is not stolen". The +0x18 word the
-        // assembly tests is the owner channel (see the class remarks): the three class-0 entity
-        // loops of LoopBank have none, so a higher-priority request still finds no voice.
+        // assembly tests is the owner channel (see the class remarks). Entity loops no longer
+        // produce these heads: func_800471C4 and the func_80047088 :87 start key the retained
+        // D_800A1810 handle, which keeps bank 0xFF because gPlaySoundIdOnVoice.c:66-73 takes the
+        // handle path and the starter never rewrites the voice's bank word. The unowned class-0
+        // bank heads of this vector therefore come from the allocator directly, the same shape
+        // gRefreshPlayerWeaponSound produces (80046CF0.c:110).
         var mixer = NewMixer();
-        for (int stream = 0; stream < 3; stream++)
-            mixer.SetEntityLoop(stream, LoopBank, 0x40);
-        var loops = mixer.ActiveVoices;
+        for (int i = 0; i < 3; i++)
+            Assert.True(mixer.AllocPriorityVoice(0x40, 1, 3, voiceClass: 0, slot: LoopBank));
+        var loops = GeneralVoices(mixer);
         Assert.Equal(3, loops.Count); // bank unk14 = 3
         Assert.All(loops, v =>
         {
@@ -239,7 +266,7 @@ public sealed class SoundVoicePoolTests
         });
 
         Assert.False(mixer.AllocPriorityVoice(0x7F, 1, 3, voiceClass: 1, LoopBank));
-        Assert.Equal(3, mixer.ActiveVoiceCount); // nothing was released
+        Assert.Equal(3, GeneralVoices(mixer).Count); // nothing was released
     }
 
     [Fact]
@@ -250,10 +277,12 @@ public sealed class SoundVoicePoolTests
         // (800465D4), which is what makes such a head stealable (:81).
         var mixer = NewMixer();
         Assert.Equal(0, mixer.AllocPositionalChannel(LoopBank, 0x40000001, 0x1F000, 0, 0, 0, 0));
-        mixer.SetEntityLoop(0, LoopBank, 0x40);
-        mixer.SetEntityLoop(1, LoopBank, 0x40);
+        // Unowned class-0 bank voices come from the allocator directly now: entity loops key the
+        // retained D_800A1810 handles and never enter a bank list (gPlaySoundIdOnVoice.c:66-73).
+        Assert.True(mixer.AllocPriorityVoice(0x40, 1, 3, voiceClass: 0, slot: LoopBank));
+        Assert.True(mixer.AllocPriorityVoice(0x40, 1, 3, voiceClass: 0, slot: LoopBank));
 
-        var voices = mixer.ActiveVoices;
+        var voices = GeneralVoices(mixer);
         Assert.Equal(3, voices.Count);
         var head = voices.OrderBy(v => v.Priority).First();
         Assert.Equal(0, head.OwnerChannel);              // the tracked channel voice is the head
@@ -261,10 +290,10 @@ public sealed class SoundVoicePoolTests
         Assert.All(voices.Where(v => v.OwnerChannel is null), v => Assert.Equal(0x50, v.Priority));
 
         Assert.True(mixer.AllocPriorityVoice(0x60, 1, 3, voiceClass: 1, LoopBank));
-        var after = mixer.ActiveVoices;
+        var after = GeneralVoices(mixer);
         Assert.Equal(3, after.Count);
         Assert.DoesNotContain(after, v => v.OwnerChannel is not null); // the owned head was released
-        Assert.Equal(2, after.Count(v => v.Class == 0 && v.OwnerChannel is null)); // loops survive
+        Assert.Equal(2, after.Count(v => v.Class == 0 && v.OwnerChannel is null)); // unowned heads survive
     }
 
     [Fact]
@@ -273,15 +302,18 @@ public sealed class SoundVoicePoolTests
         // gInitSoundPools.c:74, :81: gFreeSoundVoiceCount = 0x18.
         Assert.Equal(0x18, SoundMixer.MaxVoices);
         var mixer = NewMixer();
-        for (int slot = 0; slot < SoundMixer.MaxVoices; slot++)
+        // gInitSoundPools reserves two of the 24 voices as the D_800A1810 stream handles
+        // (gInitSoundPools.c:97-101), so 22 requests fit before the free list runs dry.
+        Assert.Equal(2, ReservedStreamHandles(mixer).Count);
+        for (int slot = 0; slot < SoundMixer.MaxVoices - 2; slot++)
             Assert.True(mixer.AllocPriorityVoice(0x10, 1, 1, voiceClass: 1, slot));
-        Assert.Equal(SoundMixer.MaxVoices, mixer.ActiveVoiceCount);
+        Assert.Equal(SoundMixer.MaxVoices, mixer.ActiveVoiceCount); // 22 requested + 2 reserved
 
         // Harness: "Null global list: failure with no link" - the free list is empty and a request
         // below every priority steals nothing.
         Assert.False(mixer.AllocPriorityVoice(0x00, 0, 5, voiceClass: 1, WideBank));
         Assert.Equal(SoundMixer.MaxVoices, mixer.ActiveVoiceCount);
-        Assert.Equal(0x19, mixer.NextVoiceGeneration); // 24 allocations, no failure consumed a word
+        Assert.Equal(0x19, mixer.NextVoiceGeneration); // 24 allocations in total, no failure consumed a word
     }
 
     [Fact]
@@ -290,9 +322,9 @@ public sealed class SoundVoicePoolTests
         // Harness: "0xFF with an empty free list falls back to the global priority list"
         // (:72-78): pop, release, pop, link.
         var mixer = NewMixer();
-        for (int slot = 0; slot < SoundMixer.MaxVoices; slot++)
+        for (int slot = 0; slot < SoundMixer.MaxVoices - 2; slot++) // 2 voices are the reserved handles
             Assert.True(mixer.AllocPriorityVoice(0x10, 1, 1, voiceClass: 1, slot));
-        Assert.All(mixer.ActiveVoices, v => Assert.Equal(0x10 + 0x10 + 0x64, v.Priority));
+        Assert.All(GeneralVoices(mixer), v => Assert.Equal(0x10 + 0x10 + 0x64, v.Priority));
 
         // "equal global priority is not stolen": the head carries 0x84, the raw request is 0x84.
         Assert.False(mixer.AllocPriorityVoice(0x74, 1, 0, voiceClass: 1, SoundMixer.AnyBankSlot));
@@ -301,7 +333,7 @@ public sealed class SoundVoicePoolTests
         Assert.True(mixer.AllocPriorityVoice(0x7F, 1, 0, voiceClass: 1, SoundMixer.AnyBankSlot));
         var voices = mixer.ActiveVoices;
         Assert.Equal(SoundMixer.MaxVoices, voices.Count);
-        Assert.DoesNotContain(voices, v => v.Generation == 1); // the list head was released
+        Assert.DoesNotContain(voices, v => v.Generation == 3); // the list head was released
         Assert.Equal(0x7F + 0x10 + 0x64, voices[^1].Priority);
         Assert.Equal(SoundMixer.AnyBankSlot, voices[^1].BankIndex);
         Assert.Equal(SoundMixer.MaxVoices + 1, voices[^1].Generation);
@@ -311,9 +343,10 @@ public sealed class SoundVoicePoolTests
     public void AnyBankRequestWithNoPriorityVoiceFails()
     {
         // Harness: "the global list only holds class 0/2 voices" - D_8009F744 stays empty, so the
-        // 0xFF request finds no head even though the pool is full.
+        // 0xFF request finds no head even though the pool is full. The reserved pair is class 2 and
+        // the fills are class 0, so neither list the steal path reads holds a candidate.
         var mixer = NewMixer();
-        for (int slot = 0; slot < SoundMixer.MaxVoices; slot++)
+        for (int slot = 0; slot < SoundMixer.MaxVoices - 2; slot++) // 2 voices are the reserved handles
             Assert.True(mixer.AllocPriorityVoice(0x10, 1, 1, voiceClass: 0, slot));
         Assert.False(mixer.AllocPriorityVoice(0x7F, 1, 0, voiceClass: 1, SoundMixer.AnyBankSlot));
         Assert.Equal(SoundMixer.MaxVoices, mixer.ActiveVoiceCount);
@@ -336,7 +369,7 @@ public sealed class SoundVoicePoolTests
 
         var mixer = new SoundMixer(bank);
         for (int i = 0; i < entry.Flags5; i++) Assert.True(mixer.PlayEffect(0x2F));
-        Assert.All(mixer.ActiveVoices, v =>
+        Assert.All(GeneralVoices(mixer), v =>
         {
             Assert.Equal(0x4B, v.BankIndex);
             Assert.Equal(1, v.Class);                             // gPlayNonpositionalSoundEffect:46
@@ -345,7 +378,7 @@ public sealed class SoundVoicePoolTests
 
         // The bank is at unk14: retail starts no fifth voice of the same priority.
         Assert.False(mixer.PlayEffect(0x2F));
-        Assert.Equal(entry.Flags5, mixer.ActiveVoiceCount);
+        Assert.Equal(entry.Flags5, GeneralVoices(mixer).Count);
     }
 
     [ConftFact]
@@ -356,7 +389,7 @@ public sealed class SoundVoicePoolTests
         var mixer = new SoundMixer(bank);
         Assert.True(mixer.RefreshWeaponLoop(0x1A));
         // gRefreshPlayerWeaponSound:110 -> gPlaySpatialSoundBankSlot(..., 0): class 0, no bonus.
-        var voice = Assert.Single(mixer.ActiveVoices);
+        var voice = Assert.Single(GeneralVoices(mixer));
         Assert.Equal(entry.BankIndex, voice.BankIndex);
         Assert.Equal(0, voice.Class);
         Assert.Equal(0x40 + (7 << 4), voice.Priority);
@@ -364,7 +397,7 @@ public sealed class SoundVoicePoolTests
         // The handle identity check keeps the same voice instead of allocating a second one
         // (gRefreshPlayerWeaponSound.c:87-95).
         Assert.True(mixer.RefreshWeaponLoop(0x1A));
-        Assert.Single(mixer.ActiveVoices);
+        Assert.Single(GeneralVoices(mixer));
     }
 
     [ConftFact]
@@ -377,7 +410,7 @@ public sealed class SoundVoicePoolTests
 
         // gUpdateSoundVoiceAssignments allocates class 0 (800465C4) and keeps the channel at
         // voice +0x18 (800465D4), clear of the class-1 priority list.
-        var voice = Assert.Single(mixer.ActiveVoices);
+        var voice = Assert.Single(GeneralVoices(mixer));
         Assert.Equal(entry.BankIndex, voice.BankIndex);
         Assert.Equal(0, voice.Class);
         Assert.Equal(0, voice.OwnerChannel);
@@ -409,6 +442,7 @@ public sealed class SoundVoicePoolTests
         var bank = SoundBank.FromMisFile(Conft);
         var expected = new List<int>();
         int generation = 0;
+        int baseGeneration = mixer.NextVoiceGeneration; // the reserved pair already consumed 1 and 2
         foreach (var (id, capacity) in banks)
         {
             var entry = bank.LookupEffect((byte)id)!;
@@ -418,14 +452,14 @@ public sealed class SoundVoicePoolTests
                 play!(id, 0, 0, -1);
                 expected.Add(entry.BankIndex);
                 generation++;
-                Assert.Equal(generation, mixer.NextVoiceGeneration - 1);
+                Assert.Equal(baseGeneration + generation - 1, mixer.NextVoiceGeneration - 1);
             }
         }
 
         Assert.True(mixer.ActiveVoiceCount > 16, $"only {mixer.ActiveVoiceCount} overlapping voices");
-        Assert.Equal(20, mixer.ActiveVoiceCount);
-        Assert.Equal(expected, mixer.ActiveVoices.Select(v => (int)v.BankIndex));
-        Assert.All(mixer.ActiveVoices, v =>
+        Assert.Equal(20, GeneralVoices(mixer).Count);
+        Assert.Equal(expected, GeneralVoices(mixer).Select(v => (int)v.BankIndex));
+        Assert.All(GeneralVoices(mixer), v =>
         {
             Assert.Equal(1, v.Class);   // func_80047284 -> gPlaySpatialSoundBankSlot(..., 1)
             Assert.Equal(0x40, v.Volume);
@@ -435,8 +469,8 @@ public sealed class SoundVoicePoolTests
         // Every bank is at its cap and every one-shot priority is equal, so a further request of
         // the same class starts nothing instead of evicting a voice.
         play!(0x01, 0, 0, -1);
-        Assert.Equal(20, mixer.ActiveVoiceCount);
-        Assert.Equal(expected, mixer.ActiveVoices.Select(v => (int)v.BankIndex));
+        Assert.Equal(20, GeneralVoices(mixer).Count);
+        Assert.Equal(expected, GeneralVoices(mixer).Select(v => (int)v.BankIndex));
     }
 
     // ------------------------------------------------ per-frame release & decay (func_800462D0)
@@ -453,21 +487,21 @@ public sealed class SoundVoicePoolTests
         Assert.Equal(0, mixer.AllocPositionalChannel(LoopBank, 0x40000001, 0, 0, 0, 0, 0));
 
         // Initial priorities: class-1 0x69 (105) & 0xA4 (164); class-0 tracked channel 0x40 + 0x10 = 0x50 (80).
-        Assert.Equal(new[] { 105, 164, 80 }, mixer.ActiveVoices.Select(v => v.Priority));
+        Assert.Equal(new[] { 105, 164, 80 }, GeneralVoices(mixer).Select(v => v.Priority));
 
         // Delta clamp 0x12C (300): passing 500 only subtracts 300 from positive D_8009F744 priorities.
         // 105 - 300 = -195; 164 - 300 = -136; class-0 stays 80.
         mixer.StepTicks(500);
-        Assert.Equal(new[] { -195, -136, 80 }, mixer.ActiveVoices.Select(v => v.Priority));
+        Assert.Equal(new[] { -195, -136, 80 }, GeneralVoices(mixer).Select(v => v.Priority));
 
         // Once <= 0, further StepTicks calls do not decrement D_8009F744 priorities again.
         mixer.StepTicks(10);
-        Assert.Equal(new[] { -195, -136, 80 }, mixer.ActiveVoices.Select(v => v.Priority));
+        Assert.Equal(new[] { -195, -136, 80 }, GeneralVoices(mixer).Select(v => v.Priority));
 
         // Now RoomBank's head (-195) is strictly below a fresh 0x01 request (0x01 + 0x10 = 17), so it steals.
         Assert.True(mixer.PlayEffect(RoomBank, 0x01));
-        Assert.Equal(3, mixer.ActiveVoiceCount);
-        Assert.DoesNotContain(mixer.ActiveVoices, v => v.Generation == 1);
+        Assert.Equal(3, GeneralVoices(mixer).Count);
+        Assert.DoesNotContain(mixer.ActiveVoices, v => v.Generation == 3);
     }
 
     [ConftFact]
@@ -484,23 +518,23 @@ public sealed class SoundVoicePoolTests
         var play = scene.EnemyFire!.OnPlaySound!;
 
         for (int i = 0; i < 3; i++) play(0x2F, 0, 0, -1);
-        Assert.Equal(3, mixer.ActiveVoiceCount);
-        Assert.Equal(4, mixer.NextVoiceGeneration);
+        Assert.Equal(3, GeneralVoices(mixer).Count);
+        Assert.Equal(6, mixer.NextVoiceGeneration); // 2 reserved + 3 plays + 1
 
         // Same frame: bank 0x4B is full and 276 < 176 is false -> 4th play is dropped.
         play(0x2F, 0, 0, -1);
-        Assert.Equal(4, mixer.NextVoiceGeneration);
+        Assert.Equal(6, mixer.NextVoiceGeneration);
 
         // Advance 21 solo frames at 5 ticks/frame (105 ticks): 276 -> 171 < 176.
         for (int frame = 0; frame < 21; frame++)
             scene.AdvanceSoloFrame(RetailClock.TicksPerFrame, 0, 0, AnalogPad.Digital);
-        Assert.All(mixer.ActiveVoices, v => Assert.Equal(276 - 105, v.Priority));
+        Assert.All(GeneralVoices(mixer), v => Assert.Equal(276 - 105, v.Priority));
 
         // Now a 4th play of 0x2F (raw value 176) steals the decayed head.
         play(0x2F, 0, 0, -1);
-        Assert.Equal(3, mixer.ActiveVoiceCount);
-        Assert.Equal(5, mixer.NextVoiceGeneration);
-        Assert.DoesNotContain(mixer.ActiveVoices, v => v.Generation == 1);
+        Assert.Equal(3, GeneralVoices(mixer).Count);
+        Assert.Equal(7, mixer.NextVoiceGeneration);
+        Assert.DoesNotContain(mixer.ActiveVoices, v => v.Generation == 3);
     }
 
     [ConftFact]
@@ -532,7 +566,8 @@ public sealed class SoundVoicePoolTests
         // Frame 7 (5 - 5 <= 0): released from both weapon slots and bank list.
         scene.AdvanceSoloFrame(RetailClock.TicksPerFrame, 0, 0, AnalogPad.Digital);
         Assert.Equal(0, mixer.ActiveWeaponLoopCount);
-        Assert.Equal(0, mixer.ActiveVoiceCount);
+        // Only the two reserved D_800A1810 handles remain active (gInitSoundPools.c:97-101).
+        Assert.Equal(2, mixer.ActiveVoiceCount);
     }
 
     [ConftFact]
@@ -549,26 +584,28 @@ public sealed class SoundVoicePoolTests
             int dist = (i + 1) * 0x1000;
             Assert.Equal(i, mixer.AllocPositionalChannel(channelIds[i], 0x40000000 | (i + 1), dist, 0, 0, 0, 0));
         }
-        Assert.Equal(10, mixer.ActiveVoiceCount);
+        Assert.Equal(12, mixer.ActiveVoiceCount); // 10 channel voices + the 2 reserved handles
 
         // First per-frame assignment keeps only the 8 closest (highest-priority) channels 0..7.
         mixer.UpdateVoiceAssignments(RetailClock.TicksPerFrame, 0, 0, 0);
-        Assert.Equal(SoundMixer.MaxActivePositionalChannels, mixer.ActiveVoiceCount);
+        Assert.Equal(SoundMixer.MaxActivePositionalChannels + 2, mixer.ActiveVoiceCount);
         Assert.Equal(new[] { 0, 1, 2, 3, 4, 5, 6, 7 },
-            mixer.ActiveVoices.Select(v => v.OwnerChannel!.Value).OrderBy(c => c));
+            mixer.ActiveVoices.Where(v => v.OwnerChannel is not null).Select(v => v.OwnerChannel!.Value).OrderBy(c => c));
 
         // Move channel 0 beyond MaxAudibleDistance (0x1FFFF): UpdateVoiceAssignments sees priority 0,
         // releases channel 0's voice and allocates a voice for channel 8.
         mixer.SetPositionalChannelPosition(0, 0x30000, 0, 0, 0, 0);
         mixer.UpdateVoiceAssignments(RetailClock.TicksPerFrame, 0, 0, 0);
-        Assert.Equal(SoundMixer.MaxActivePositionalChannels, mixer.ActiveVoiceCount);
+        Assert.Equal(SoundMixer.MaxActivePositionalChannels + 2, mixer.ActiveVoiceCount);
         Assert.Equal(new[] { 1, 2, 3, 4, 5, 6, 7, 8 },
-            mixer.ActiveVoices.Select(v => v.OwnerChannel!.Value).OrderBy(c => c));
+            mixer.ActiveVoices.Where(v => v.OwnerChannel is not null).Select(v => v.OwnerChannel!.Value).OrderBy(c => c));
 
-        // gSetAudioPlaybackEnabled(0) -> gSoundHaltAllVoices(0): clears StreamAudioFlag and all voices.
+        // gSetAudioPlaybackEnabled(0) -> gSoundHaltAllVoices(0): clears StreamAudioFlag and the
+        // priority/class-0 voices; the class-2 list D_8009F754 is never walked
+        // (gSoundHaltAllVoices.c:89-99), so the two reserved handles survive the halt.
         mixer.SetAudioPlaybackEnabled(false);
         Assert.False(mixer.StreamAudioFlag);
-        Assert.Equal(0, mixer.ActiveVoiceCount);
+        Assert.Equal(2, mixer.ActiveVoiceCount);
     }
 
     [ConftFact]
@@ -589,12 +626,12 @@ public sealed class SoundVoicePoolTests
             int ch = scene.ObjectRegistry.AllocPositionalSoundChannel!(channelIds[i], 0x40000000 | (i + 1), (i + 1) * 0x1000, 0);
             Assert.Equal(i, ch);
         }
-        Assert.Equal(10, mixer.ActiveVoiceCount);
+        Assert.Equal(12, mixer.ActiveVoiceCount); // 10 channel voices + the 2 reserved handles
 
         scene.AdvanceSoloFrame(RetailClock.TicksPerFrame, 0, 0, AnalogPad.Digital);
-        Assert.Equal(SoundMixer.MaxActivePositionalChannels, mixer.ActiveVoiceCount);
+        Assert.Equal(SoundMixer.MaxActivePositionalChannels + 2, mixer.ActiveVoiceCount);
         Assert.Equal(new[] { 0, 1, 2, 3, 4, 5, 6, 7 },
-            mixer.ActiveVoices.Select(v => v.OwnerChannel!.Value).OrderBy(c => c));
+            mixer.ActiveVoices.Where(v => v.OwnerChannel is not null).Select(v => v.OwnerChannel!.Value).OrderBy(c => c));
     }
 
     // ------------------------------------------------ host wiring: one func_800462D0 per level frame
@@ -778,7 +815,7 @@ public sealed class SoundVoicePoolTests
         flow.MenuSoundTriggered += id => menu.PlayEffect(id);
 
         flow.HandleKey(116); // Down: the main menu's SINGLE PLAYER move (MenuFlow.MenuSoundMove 0x46)
-        var played = Assert.Single(menu.ActiveVoices);
+        var played = Assert.Single(GeneralVoices(menu));
         var entry = SoundBank.FromMisFile(fe).LookupHigh(FcMainMenu.MenuFlow.MenuSoundMove)!;
         Assert.Equal(0x40 + (entry.Flags4 << 4) + SoundMixer.ClassOnePriorityBonus, played.Priority);
 
@@ -823,7 +860,7 @@ public sealed class SoundVoicePoolTests
         flow.MenuSoundTriggered += id => starts.Add(menu.PlayEffect(id));
 
         flow.HandleKey(116); // Down: menu move 0x46, 3976 PCM frames at 22050 Hz
-        var first = Assert.Single(menu.ActiveVoices);
+        var first = Assert.Single(GeneralVoices(menu));
         Assert.True(starts[^1]);
 
         // Mix past the sample end at the menu mixer's 14260 Hz: 3976 frames of PCM last 2572 frames.
@@ -835,25 +872,25 @@ public sealed class SoundVoicePoolTests
             if (chunk >= 12) Assert.True(Rms(pcm) == 0.0, $"chunk {chunk} still carries audio");
         }
 
-        var held = Assert.Single(menu.ActiveVoices);
+        var held = Assert.Single(GeneralVoices(menu));
         Assert.Equal(first.Generation, held.Generation); // nothing released the finished voice
         Assert.Equal(first.Priority, held.Priority);
 
         // Fill the 0x46 bank to its unk14 cap of four without any decay: the finished voice keeps its
         // slot, so the fourth request still fits and the fifth is dropped at the cap.
         for (int i = 0; i < 3; i++) flow.HandleKey(116);
-        Assert.Equal(4, menu.ActiveVoices.Count);
+        Assert.Equal(4, GeneralVoices(menu).Count);
         Assert.Contains(menu.ActiveVoices, v => v.Generation == first.Generation);
         flow.HandleKey(116);
         Assert.False(starts[^1]);
-        Assert.Equal(4, menu.ActiveVoices.Count);
+        Assert.Equal(4, GeneralVoices(menu).Count);
 
         // func_800462D0 decay (one clamped 0x12C update) makes the held voices stealable; the voice
         // whose sample ended is the oldest, so the steal takes it.
         flow.AdvanceFrontEnd(1.0);
         flow.HandleKey(116);
         Assert.True(starts[^1]);
-        Assert.Equal(4, menu.ActiveVoices.Count);
+        Assert.Equal(4, GeneralVoices(menu).Count);
         Assert.DoesNotContain(menu.ActiveVoices, v => v.Generation == first.Generation);
     }
 
@@ -879,18 +916,18 @@ public sealed class SoundVoicePoolTests
         // Four moves, one 60 Hz frame (5 ticks) apart: 20 ticks of decay, far inside 100 ticks.
         for (int i = 0; i < 4; i++) { flow.HandleKey(116); flow.AdvanceFrontEnd(1.0 / 60); }
         Assert.Equal(new[] { true, true, true, true }, starts);
-        Assert.Equal(4, menu.ActiveVoiceCount);
+        Assert.Equal(4, GeneralVoices(menu).Count);
         Assert.Equal(new[] { 276 - 20, 276 - 15, 276 - 10, 276 - 5 },
-            menu.ActiveVoices.Select(v => v.Priority).OrderBy(p => p));
+            GeneralVoices(menu).Select(v => v.Priority).OrderBy(p => p));
 
         flow.HandleKey(116); // fifth request at priority 176, below the bank head
         Assert.False(starts[^1]);
-        Assert.Equal(4, menu.ActiveVoiceCount);
+        Assert.Equal(4, GeneralVoices(menu).Count);
 
         flow.AdvanceFrontEnd(1.0); // 300 ticks, clamped to 0x12C by func_800462D0
         flow.HandleKey(116);
         Assert.True(starts[^1]);
-        Assert.Equal(4, menu.ActiveVoiceCount);
+        Assert.Equal(4, GeneralVoices(menu).Count);
     }
 
     private static double Rms(ReadOnlySpan<short> pcm)

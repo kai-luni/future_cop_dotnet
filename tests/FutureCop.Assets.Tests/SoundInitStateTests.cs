@@ -48,6 +48,7 @@ public sealed class SoundInitStateTests
         mixer.SetSoundSpatialMode(2);
         Assert.NotEqual(0x40, mixer.MusicVolume);
         Assert.True(mixer.PlayEffect(63));
+        int playedGeneration = mixer.ActiveVoices[^1].Generation;
 
         mixer.InitSoundState();
 
@@ -59,8 +60,12 @@ public sealed class SoundInitStateTests
         Assert.Equal(-1, mixer.VolumeLevelsHead);
         Assert.False(mixer.StreamAudioFlag);
         Assert.True(mixer.SoundProcessingEnabled);
-        // gInitSoundPools emptied the voice pool: a voice started before the re-init is gone.
-        Assert.Equal(0, mixer.ActiveVoiceCount);
+        // gInitSoundPools re-links the whole pool and re-reserves the two D_800A1810 handles
+        // (gInitSoundPools.c:97-101): the voice started before the re-init is gone and only the
+        // freshly reserved pair remains active.
+        Assert.Equal(2, mixer.ActiveVoiceCount);
+        Assert.DoesNotContain(mixer.ActiveVoices, v => v.Generation == playedGeneration);
+        Assert.All(mixer.ActiveVoices, v => Assert.Equal(2, v.Class));
     }
 
     // ------------------------------------------------ the three clamps
