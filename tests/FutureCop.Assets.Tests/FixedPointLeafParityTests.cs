@@ -83,6 +83,25 @@ public class FixedPointLeafParityTests
         Assert.Equal(new[] { sx, sy, sz }, src);
     }
 
+    // func_8001A6F8 gEaseVectorQuarter (src/game/utilities/gEaseVectorQuarter.c:37-42;
+    // tests/host/leaf_a1_harness.c:175; caller gUpdateHoverEnemy.c:344 -> HoverEnemyTick.cs:290,352-353):
+    // 32-bit wrapping (dst * 3 + src) >> 2 verified against the leaf_a1 8001A6F8.o object under
+    // QEMU (SLUS_007.39 offset 0xAEF8). Widening the weighted sum to 64 bits changes the sign of
+    // the wrapped components instead of wrapping before the arithmetic shift.
+    [Fact]
+    public void EaseWrapsSigned32BitWeightedSumBeforeArithmeticShift()
+    {
+        int[] src = { 1, -1, 0 };
+        int[] dst = { 1073741824, -1073741824, -1 };
+        int[] dstRef = dst;
+
+        MechMath.EaseVectorQuarter(src, dst);
+
+        Assert.Same(dstRef, dst);
+        Assert.Equal(new[] { -268435456, 268435455, -1 }, dst);
+        Assert.Equal(new[] { 1, -1, 0 }, src);
+    }
+
     [Fact]
     public void ScaleTwoWordsInPlace()
     {
