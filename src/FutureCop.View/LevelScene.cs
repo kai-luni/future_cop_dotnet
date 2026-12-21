@@ -1278,6 +1278,26 @@ public sealed partial class LevelScene
         // EnableFiring, which calls this method) must not need an explicit EnableEnemyFire, and
         // RunEntityWorldTick gates the tick on the field being non-null.
         _ = EnemyFire;
+        // The player entities spawn with the level (gInitPlayerUnit is the type-1 message 2), so a
+        // unit attached before the entity world existed takes its team and id now.
+        RegisterPlayerEntity(_playerUnit, Actor.Id);
+        RegisterPlayerEntity(_secondPlayerUnit, _secondPlayerId);
+    }
+
+    /// <summary>
+    /// The entity header words a player entity carries for the lock search: obj+0x18, the record
+    /// team gInitEntityBase copies (<c>gInitEntityBase.c:118</c>), and obj+0x08 from the shared
+    /// counter (<c>gSpawnQueuedEntity.c:57</c>), which gFindNearestOpposingEntity tests
+    /// (<c>gFindNearestOpposingEntity.c:67-72</c>). Both exist only once <see cref="EnableObjectives"/>
+    /// built the entity world (the player's record team is read there), so the call waits for it.
+    /// The port keeps the player out of <see cref="EntityWorld.Units"/>; the id is the counter's next
+    /// value at registration, after the level's load-time spawns and before any frame spawn.
+    /// </summary>
+    private void RegisterPlayerEntity(PlayerUnit? unit, int actorId)
+    {
+        if (unit is null || _entities is not { } world || actorId == 0) return;
+        unit.Team = ResolvePlayerTeam(actorId);
+        if (unit.RuntimeId == 0) world.AssignRuntimeId(unit);
     }
 
     private void BindInitialPickupsToCsacSpawner()
@@ -1500,20 +1520,26 @@ public sealed partial class LevelScene
     private void AcquirePlayerLock(bool automatic)
     {
         if (_walker is not { } body) return;
-        AcquireLock(body, _playerAim, automatic);
+        AcquireLock(body, _playerUnit, _playerUnit?.Team ?? _playerTeam, _playerAim, automatic);
     }
 
     private void AcquireSecondPlayerLock(bool automatic)
     {
         if (_secondPlayer is not { } body) return;
-        AcquireLock(body, _secondPlayerAim, automatic);
+        AcquireLock(body, _secondPlayerUnit, _secondPlayerUnit?.Team ?? ResolvePlayerTeam(_secondPlayerId),
+            _secondPlayerAim, automatic);
     }
 
-    /// <summary>gAcquirePlayerLockOnTarget (func_8006C34C) for one player entity and its control block.</summary>
-    private void AcquireLock(MechBody body, PlayerAim aim, bool automatic)
+    /// <summary>
+    /// gAcquirePlayerLockOnTarget (func_8006C34C) for one player entity and its control block. The
+    /// search is gFindNearestOpposingEntity(object, ...) (<c>gAcquirePlayerLockOnTarget.c:60</c>), so
+    /// the seeker is the acting player: its own +0x18 team is the one each candidate is compared
+    /// with (<c>gFindNearestOpposingEntity.c:67-69</c>) and its own entity is skipped (<c>:76-78</c>).
+    /// </summary>
+    private void AcquireLock(MechBody body, PlayerUnit? source, int team, PlayerAim aim, bool automatic)
     {
         if (_entities is not { } world) return;
-        aim.Acquire(body, _playerTeam, LockCandidates(), automatic);
+        aim.Acquire(body, team, LockCandidates(), automatic);
 
         IEnumerable<(LiveEntity Entity, int Team, int Id)> LockCandidates()
         {
@@ -1528,6 +1554,14 @@ public sealed partial class LevelScene
                 };
                 if (team.HasValue) yield return (entity, team.Value, entity.RuntimeId);
             }
+            // gFindNearestOpposingEntity.c:65-90 walks D_800A8F90 with no type filter, and the
+            // player entities of D_8009FA58 are members of it (flag 8, gInitPlayerUnit.c:207), so
+            // the other player is a candidate like any opposing entity; the team, id, exclusion,
+            // self and 0x20005 tests decide (:67-81). Its type-0x12 companion never qualifies: its
+            // +0x24 carries 0x20000 (gInitCompanionEntity.c:99), which :79 rejects.
+            foreach (var player in _playerEntitySlots)
+                if (player is not null && !ReferenceEquals(player, source))
+                    yield return (player, player.Team, player.RuntimeId);
             if (_skyCaptain?.Target is { } captain)
                 yield return (captain, _skyCaptain.Team, LockIdentity(captain));
         }
@@ -1544,6 +1578,11 @@ public sealed partial class LevelScene
     private CollisionCoord? EntityAimPoint(LiveEntity target)
     {
         if (LockIdentity(target) <= 0) return null;
+        // A player entity's +0x5C is refreshed every frame from its own instance
+        // (gUpdatePlayerEntity.c:281-286), the coordinate the pair pass binds for it.
+        if (target is PlayerUnit player)
+            return _playerTargets.TryGetValue(player.RecordId, out var playerTarget)
+                ? PlayerPairCoord(playerTarget) : null;
         var (x, z) = target.GroundPosition;
         int y = target switch
         {
@@ -3248,6 +3287,7 @@ public sealed partial class LevelScene
         {
             Checkpoint = (body.X, body.Y, body.Z),
         };
+        RegisterPlayerEntity(_playerUnit, Actor.Id);
         _playerEntitySlots[0] = _playerUnit;
         _playerGauges[0].CopyFrom(GaugeEdgeState.DefaultTemplateBytes);
         _playerGauges[0].InitHudGauge(_playerUnit.Health, _playerUnit.MaxHealth);
@@ -3299,6 +3339,7 @@ public sealed partial class LevelScene
             SlotC1 = 1,
             Checkpoint = (body.X, body.Y, body.Z),
         };
+        RegisterPlayerEntity(_secondPlayerUnit, actor.Id);
         _playerEntitySlots[1] = _secondPlayerUnit;
         _playerGauges[1].CopyFrom(GaugeEdgeState.DefaultTemplateBytes);
         _playerGauges[1].InitHudGauge(_secondPlayerUnit.Health, _secondPlayerUnit.MaxHealth);

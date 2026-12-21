@@ -108,6 +108,16 @@ public sealed class PlayerUnit : LiveEntity
     /// <summary>Entity type 1: the player unit of 80059ABC.c.</summary>
     public override int DispatchType => 1;
 
+    /// <summary>
+    /// obj+0x18: the team byte gInitEntityBase copies from the actor record's +0x1C
+    /// (<c>gInitEntityBase.c:118</c>, run by gInitPlayerUnit's base-handler call,
+    /// <c>gInitPlayerUnit.c:172</c>). gFindNearestOpposingEntity compares it with the seeker's own
+    /// byte (<c>gFindNearestOpposingEntity.c:67-69</c>), for a player seeker as for a candidate.
+    /// The runtime id at obj+0x08 is the shared counter's (<see cref="EntityWorld.AssignRuntimeId"/>,
+    /// <c>gSpawnQueuedEntity.c:57</c>).
+    /// </summary>
+    public int Team { get; set; }
+
     /// <inheritdoc/>
     public override (int X, int Z) GroundPosition => (WorldX, WorldZ);
 

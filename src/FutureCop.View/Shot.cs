@@ -102,6 +102,23 @@ public sealed class Shot
     /// </summary>
     public Func<(int X, int Y, int Z)?>? PursuitTarget { get; set; }
 
+    /// <summary>
+    /// The spawn target block unkC4 itself (gProjectileInit.c:212), whose type byte +0x16 and
+    /// info word +0x324 the pursuit's "target complete" test reads (func_80035B7C:482-486).
+    /// </summary>
+    public FutureCop.Game.LiveEntity? PursuitEntity { get; set; }
+
+    /// <summary>
+    /// The guard of gGuidedProjectileUpdate.c:482-485: a type-1 target whose info block (+0xAC)
+    /// holds a positive +0x324 word, or a type-0x12 target whose owner (+0xB4) does. The +0x324
+    /// word is the 0x34BC countdown gApplyPlayerResupply.c:179 writes and gUpdatePlayerEntity.c:294-296
+    /// steps (<see cref="FutureCop.Game.PlayerUnit.DamageTimer324"/>). The type-0x12 companion is not
+    /// a port entity and is never a player lock (its +0x24 carries 0x20000, gInitCompanionEntity.c:99,
+    /// which gFindNearestOpposingEntity.c:79 rejects), so only the type-1 arm has a block to read.
+    /// </summary>
+    private static bool TargetComplete(FutureCop.Game.LiveEntity? target) =>
+        target is FutureCop.Game.PlayerUnit { DispatchType: 1 } player && player.DamageTimer324 > 0;
+
     /// <summary>True once the mover set unk1C = -1 (leash, speed brake).</summary>
     public bool Stopped => _stopped;
 
@@ -156,6 +173,11 @@ public sealed class Shot
             {
                 var toAim = new[] { aim.X - Position[0], aim.Y - Position[1], aim.Z - Position[2] };
                 int remaining = MechMath.NormalizeGetLength(toAim);
+                // :481-487: within 0x7FFF of a "complete" target (the test reads the distance before
+                // the state-3 lift) the state drops to 0. The rest of this tick's block still runs
+                // with the new state, so the lift below is skipped and the step still steers; the
+                // shot flies straight from the next tick on.
+                if (remaining <= 0x7FFF && TargetComplete(PursuitEntity)) PursuitState = 0;
                 if (PursuitState == 3)
                 {
                     toAim[1] += 0xA000;
