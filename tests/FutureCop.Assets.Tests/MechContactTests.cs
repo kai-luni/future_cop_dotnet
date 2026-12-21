@@ -431,7 +431,7 @@ public class MechContactTests
     /// (gSelectPrecinctAssault2P.c:51-52), which is the session word
     /// <c>LevelScene.EnableFiring</c> reads (LevelScene.cs:551), so the gate stays closed and a hit
     /// on player 1 leaves player 2 whole - as retail resolves it in that mode. The co-operative
-    /// selector that stores split 0 (gSelectCrimeWar2P.c:50-51) is ported by todo 270 and pinned by
+    /// selector that stores split 0 (gSelectCrimeWar2P.c:50-51) is ported and pinned by
     /// <see cref="CoOpSessionMirrorsTheDamageToThePartner"/>.
     /// </summary>
     [MechContactRetail]
@@ -463,8 +463,8 @@ public class MechContactTests
     /// <c>gGameSession-&gt;unk5C == 0</c>: a hit on player 1 also runs func_80058210 on player 2,
     /// and a hit on player 2 on player 1 (the index rule skips the damaged slot), while the partner
     /// gains neither the damaged bit nor the source word. The scene is started in the MenuFlow order
-    /// (EnableFiring(session), then EnableSecondPlayer); MenuFlow has no Crime War level start yet
-    /// (docs/todo/270), so the package's two-player level is the host of that session.
+    /// (EnableFiring(session), then EnableSecondPlayer); MenuFlow has no Crime War level start yet,
+    /// so the package's two-player level is the host of that session.
     /// </summary>
     [MechContactRetail]
     public void CoOpSessionMirrorsTheDamageToThePartner()

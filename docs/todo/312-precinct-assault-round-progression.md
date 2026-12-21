@@ -1,3 +1,5 @@
+Status: OPEN — delivered in package 1224 (pkg/1224; task/1224-312, task/1224-pins2b); the Open items below stay open.
+
 ## Problem
 
 The port has no Precinct Assault round progression. At base `4a190bb1` it seeds

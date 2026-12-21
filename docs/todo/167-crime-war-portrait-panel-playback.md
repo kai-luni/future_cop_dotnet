@@ -1,3 +1,5 @@
+Status: OPEN — delivered in package 1224 (pkg/1224; task/1224-167b); the Open items below stay open.
+
 ## Status (2026-12-21, base 7cb60d6, task/1224-167b)
 
 LANDED (second worker attempt; the first attempt left the worktree mid-mutation-proof with its

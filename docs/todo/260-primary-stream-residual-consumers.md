@@ -1,3 +1,5 @@
+Status: OPEN — delivered in package 1224 (pkg/1224; task/1224-260b); the Open items below stay open.
+
 ## Problem
 
 Todo 246 put every modelled `func_80019668` consumer of a level on one primary stream, in retail frame

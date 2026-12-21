@@ -2435,7 +2435,7 @@ public sealed partial class LevelScene
                     // (800620D8.c:58-59,91-94), and then the narrow phase gTestPartPairHit must also
                     // return non-zero (800620D8.c:95) before the sweep delivers message 11 (:98-100),
                     // which TryTriggerPad delivers below through the pad's slot-0 script at obj+0x94
-                    // (todo 311).
+                    // (pad-pair boundary work).
                     if (!Type14PadPairGate(pad, player))
                         continue;
                     // The pad script's op-30 result (63 accept / 73 deny) plays once here, mirroring
@@ -5766,7 +5766,7 @@ public sealed partial class LevelScene
     /// trigger volume in the C (80031C74.c, 8002F8B8.c) and the visible pad is map geometry, so the
     /// outline shows the pad's extent box; the type-14 trigger gate itself is the collision-grid
     /// pair test with its gTestPartPairHit narrow phase (<see cref="EntityPairCollision.ReachesPartTest"/>
-    /// and <see cref="EntityPairCollision.PartHitMask"/>, todo 311), not this box.
+    /// and <see cref="EntityPairCollision.PartHitMask"/>, the pad-pair boundary check), not this box.
     /// Type-95 map zones are a green rectangle; type-14 attachment pads a yellow rectangle with both
     /// diagonals, grey while flag 0x10 disables them (8003151C.c:106). Retired attachments and
     /// one-shot map zones that were freed (80031DE8.c:176-184) are no longer drawn.

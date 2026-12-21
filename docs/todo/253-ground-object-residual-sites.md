@@ -1,3 +1,5 @@
+Status: OPEN — delivered in package 1224 (pkg/1224; task/1224-253, task/1224-253b); the Open items below stay open.
+
 ## Problem
 
 Todo 123 left ground-object parity work tracked here. Subsequent deliveries implemented

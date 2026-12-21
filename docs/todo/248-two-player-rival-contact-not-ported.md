@@ -319,7 +319,7 @@ Suites at this head (retail disc): Assets `5235 passed / 0 failed / 0 skipped`, 
 `144 / 0 / 0`, exit 0.
 
 Package 1219, reachability (the item `## Open` used to carry). The co-operative Crime War level start
-of docs/todo/270 is in this base (`4d92dcf`), so the production regression that was missing could be
+of the Crime War cooperative entry is in this base (`4d92dcf`), so the production regression that was missing could be
 written:
 
 - `tests/FutureCop.Assets.Tests/RivalContactCrimeWarReachabilityTests.cs` plays the front end through

@@ -5,7 +5,7 @@ using Xunit;
 namespace FutureCop.Assets.Tests;
 
 /// <summary>
-/// The todo-270 clock residuals on the production menu driver: scene frames advance D_8009FA2C
+/// The Crime War cooperative entry's clock residuals on the production menu driver: scene frames advance D_8009FA2C
 /// (gFrameCallback.c:60 adds 5 per vblank whatever the screen state), a front-end button change
 /// resets D_8009F870 to the counter + 9000 (gUpdateAndDrawFrontEndMenu.c:163-166), and the
 /// D_8009F874 slice cache reads back in the compositor's cache check (gComposeScreenSlices.c:64)

@@ -1,3 +1,5 @@
+Status: OPEN — delivered in package 1224 (pkg/1224; task/1224-127b); the Open items below stay open.
+
 ## Problem
 
 Weapon slot 2 (registry id `0x10`) fires and draws a projectile, but never lands a

@@ -1,3 +1,5 @@
+Status: OPEN — delivered in package 1224 (pkg/1224; task/1224-258b); the Open items below stay open.
+
 ## Problem
 
 Todo 237 (delivered by edde8e5 / e60f184, closed with this residual moved here) wired the player owner

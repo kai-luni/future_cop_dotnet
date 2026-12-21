@@ -1,3 +1,5 @@
+Status: OPEN — delivered in package 1224 (pkg/1224; task/1224-275); the Open items below stay open.
+
 ## Status (2026-12-21, base ea8b6e612349538e25fc07ac40f86ccb820bb0e8, task/1224-275)
 
 Extracted the panel presentation and the actual backdrop-bearing draw invocation from the launcher

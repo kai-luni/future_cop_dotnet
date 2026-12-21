@@ -1,3 +1,5 @@
+Status: OPEN — delivered in package 1224 (pkg/1224; task/1224-322); the Open items below stay open.
+
 ## Problem
 
 Kai, 2026-12-21: "name changing in the menu does not work yet, i thinks its in the precinct assault menu"

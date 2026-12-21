@@ -123,7 +123,7 @@ public sealed class OwnerCueSplitPanTests
     /// <summary>
     /// Player 1 fires weapon 0x12, whose gAttachPartEffect action spawns bank-1 column 0x64
     /// (<c>gWeaponFireDispatch.c:271-274</c>). Under retail loading that cell is the kind-0x57 record
-    /// with soundId11 0 whose child 0x65 (kind 0x5C) carries soundId11 0x19 (todo 314: the raw scan had
+    /// with soundId11 0 whose child 0x65 (kind 0x5C) carries soundId11 0x19 (the reassembly: the raw scan had
     /// bled the standalone-Cact kind-0x59 chain into row 1; <c>gParseCsfxChunks.c:60-62,115</c> scopes
     /// the Csfx row and standalone Cact installs at row 0, <c>gLoadActorChunk.c:121-144</c>). 0x65 is a
     /// player-relative type, so retail reaches gPlayNonpositionalSoundEffect with the nearer player

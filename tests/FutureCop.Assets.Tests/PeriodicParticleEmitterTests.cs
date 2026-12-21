@@ -681,7 +681,7 @@ public sealed class PeriodicParticleEmitterTests
         }
         Assert.Equal(431, records);
         Assert.Equal(14, missions);
-        // 14 records are shadowed by a later record of the same cell under the todo-314 reassembly:
+        // 14 records are shadowed by a later record of the same cell under the reassembly:
         // bank-0 column 0x41 in twelve missions plus M4A1 bank-0 columns 0x45 and 0x61 (the raw scan
         // had spliced these pairs apart; gInstallSpawnRecord.c:55-69 installs behind the
         // gQueueDeferredGroundSpawn.c:80-83 occupancy gate).
@@ -1469,7 +1469,7 @@ public sealed class PeriodicParticleEmitterTests
     /// <summary>
     /// Census of the shipped weapon seam for the <c>flags1A &amp; 0x100</c> owner-block path (todo 255
     /// item 3). Exactly one shipped kind-<c>0x5E</c> record carries the bit - M4A1 bank 0 column
-    /// <c>0x61</c> (<c>flags32 = 0x0100</c>; todo 314: the standalone-Cact definition installs at
+    /// <c>0x61</c> (<c>flags32 = 0x0100</c>; the reassembly: the standalone-Cact definition installs at
     /// row 0, <c>gLoadActorChunk.c:121-144</c>, where the raw scan had bled it into bank 1) - and no
     /// shipped weapon half names that column, so the
     /// branch stays covered by the installed shape of
@@ -1712,7 +1712,7 @@ public sealed class PeriodicParticleEmitterTests
     /// <para>
     /// Measured: 15 missions (<c>files/CW/*.MIS</c> and <c>files/PA/*.MIS</c>), 420 registry halves
     /// (28 with action <c>0x0E</c>), 84 row-1 kind-<c>0x5E</c> columns (6 per gameplay mission -
-    /// todo 314: the standalone-Cact kind-<c>0x5E</c> records install at row 0 under retail loading,
+    /// the reassembly: the standalone-Cact kind-<c>0x5E</c> records install at row 0 under retail loading,
     /// <c>gLoadActorChunk.c:121-144</c>, where the raw scan had bled them into row 1), <b>no</b> half
     /// whose <c>SecondaryColumn</c> is one of them, and <b>84</b> halves whose <c>ObjWord0E</c> is one -
     /// the beam impact column that <c>gBeamPartUpdate.c:424-429</c> spawns at the far end. The fired

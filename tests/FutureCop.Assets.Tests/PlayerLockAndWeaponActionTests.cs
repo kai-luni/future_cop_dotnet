@@ -81,7 +81,7 @@ public sealed class PlayerLockAndWeaponActionTests
             else if (action == 0x11)
             {
                 var attachment = Assert.Single(weapons.EffectSpawns);
-                // Bank-1 column 0x64 installs as kind 0x57 under retail loading (todo 314: the
+                // Bank-1 column 0x64 installs as kind 0x57 under retail loading (the reassembly: the
                 // standalone-Cact kind-0x59 record routes to row 0, gLoadActorChunk.c:121-144).
                 Assert.Equal((0x64, 0x57, 0x96), (attachment.Column, attachment.Kind, attachment.LifetimeTicks));
             }
@@ -248,7 +248,7 @@ public sealed class PlayerLockAndWeaponActionTests
                 break;
             default:
                 // Action 0x11: bank-1 column 0x64 is the kind-0x57 record under retail loading
-                // (todo 314 reassembly; the raw scan had bled a kind-0x59 record into the cell).
+                // (the reassembly; the raw scan had bled a kind-0x59 record into the cell).
                 Assert.Equal((0x64, 0x57, 0x96),
                     (Assert.Single(weapons.EffectSpawns).Column, weapons.EffectSpawns[0].Kind,
                         weapons.EffectSpawns[0].LifetimeTicks));

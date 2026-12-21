@@ -1,3 +1,5 @@
+Status: OPEN — delivered in package 1224 (pkg/1224; task/1224-315b); the Open items below stay open.
+
 ## Problem
 
 The kind-0x57 action-0x11 beam-sweep effect — the `gHandleBeamSweepEffect` handler (installed as
@@ -5,8 +7,7 @@ The kind-0x57 action-0x11 beam-sweep effect — the `gHandleBeamSweepEffect` han
 contact-impact arm it spawns — is unported in the .NET port, and the shipped disc data reaches it:
 once the mission spawn streams are correctly reassembled, every armed mission installs the
 kind-0x57 emitter on the action-0x11 attachment columns, so the C gate
-`obj->unk20->type == 0x57` passes on the shipped loadout. **BLOCKED on todo 314**
-(`docs/todo/314-spawn-table-shoc-reassembly-and-row-restore.md`): the port's spawn-table scanner
+`obj->unk20->type == 0x57` passes on the shipped loadout. **BLOCKED on the spawn-table SHOC reassembly**: the port's spawn-table scanner
 must first reassemble the SHOC-streamed Csfx/Cact records and restore `D_8009F310` after each Csfx
 walk, because every existing census of these columns rests on the buggy raw scan.
 
@@ -19,7 +20,7 @@ walk, because every existing census of these columns rests on the buggy raw scan
   `CreateFromTable` and records a `WeaponEffectSpawn`; its row-1 table `_weaponActionRow1` is
   filled from the raw scan `EnemySpawnTable.ScanBankRecords(file.Bytes, 1)`
   (`src/FutureCop.View/LevelWeapons.cs:313-321`), so it currently holds the wrong kinds at the
-  action-0x11 columns (todo 314's fix).
+  action-0x11 columns (that reassembly's fix).
 - Retail C: `gWeaponFireDispatch.c:271-274` (case 0x11 → `gAttachPartEffect(..., def + 0x0C)`);
   `gAttachPartEffect.c:234-247` (column `arg5->unk0F` = `def + 0x1B`, cell-flag writes :236-241,
   `node->callback = D_8005CA04` at :244, `gSpawnTypeAtOwner` at :246-247; `node->unk1E =
@@ -74,7 +75,7 @@ walk, because every existing census of these columns rests on the buggy raw scan
 
 ## Task
 
-BLOCKED on todo 314 (`docs/todo/314-spawn-table-shoc-reassembly-and-row-restore.md`): its
+BLOCKED on the spawn-table SHOC reassembly: its
 reassembly and row-restore must land first, and the two census tests named in Evidence must be
 re-pinned to the reassembled table in that change or a following one. Then port, driven from the
 shipped action-0x11 weapon (id 0x12) through the production attach path
@@ -89,7 +90,7 @@ existing `CreateFromTable`/`SpawnTypeAtOwner` transport and the `BeamGeometry` r
 - `gSpawnBeamContactImpact` (`gSpawnBeamContactImpact.c:80-128`): the +0x29 rate limit, the
   impact-column spawn at :101 and the kind 1/0x12 team-flag tagging (:102-125).
 
-Excludes: the scanner fix itself (todo 314), the `gDrawGroundMarker` cone branch (settled unreachable), the
+Excludes: the scanner fix itself (the reassembly), the `gDrawGroundMarker` cone branch (settled unreachable), the
 action-0x0F message-9 chain (weapon-pass item 5).
 
 ## Acceptance
@@ -110,7 +111,7 @@ action-0x0F message-9 chain (weapon-pass item 5).
   the way through `gDrawGroundMarker` (`LevelSceneEnemyVisuals.DrawGroundMarker` currently passes
   source `0`/`null`) stays with the weapon-pass item 6 / ground-marker follow-up.
 - Pre-existing stale kind pins in `tests/FutureCop.Assets.Tests/PlayerLockAndWeaponActionTests.cs`
-  lines 84 and 248 still assert the pre-todo-314 raw-scan kind `0x59` instead of reassembled `0x57`
+  lines 84 and 248 still assert the pre-reassembly raw-scan kind `0x59` instead of reassembled `0x57`
   for action-0x11 column `0x64` (out of `task/1224-315b` allowed paths; left untouched here).
 - Kai's visual/gameplay check of the rendered flag-4 untextured `POLY_G4` beam-sweep ribbon on
   screen remains before board closure.

@@ -6,7 +6,7 @@ using Xunit;
 namespace FutureCop.Assets.Tests;
 
 /// <summary>
-/// Todo 311: the type-14 purchase-pad position gate is the collision-grid pair test
+/// The type-14 purchase-pad position gate is the collision-grid pair test
 /// (<c>gProcessCellCollisionPairs.c:49-52</c> -> <c>gTestEntityPairCollision.c:45-100</c>), not the
 /// per-axis radius + extent box the port used before. The pair test takes the approximate radial
 /// horizontal distance (<c>800620D8.c:45-57</c>) against <c>((w_pad + w_walker) &lt;&lt; 4)</c>

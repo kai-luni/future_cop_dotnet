@@ -1,3 +1,5 @@
+Status: OPEN — delivered in package 1224 (pkg/1224; task/1224-313, task/1224-313b); the Open items below stay open.
+
 ## Problem
 
 Kai's CONFT playtest of PR #89 (Precinct Assault 1P, 2026-12-20): "The muzzle fire of
