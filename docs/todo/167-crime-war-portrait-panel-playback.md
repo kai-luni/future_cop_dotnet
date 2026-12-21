@@ -1,4 +1,3 @@
-Status: OPEN — delivered in package 1224 (pkg/1224; task/1224-167b); the Open items below stay open.
 Status: OPEN — pkg 1225 delivered (pkg/1225; task/1225-167); the Open items below stay open.
 
 ## Status (2026-12-21, base cd239d69c22711c6c4d7119d9b3da73d3b042e10, task/1225-167)
