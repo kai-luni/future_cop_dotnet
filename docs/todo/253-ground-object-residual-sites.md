@@ -42,13 +42,16 @@ prove runtime delivery of a particular message or conditional arm.
 
 ## Open
 
-- **Type-20 child production bindings — landed (attempt 2, base 19c8c04).** The child inherits the
-  carrier's +0xA0 slot unless the per-slot flag byte carries bit 0x4 (initialized directly from the
-  descriptor the copy would carry), binds StepAttack / FireAttack / the animation advance through
-  the mounted part's seams, and mirrors the targeting fields from the slot. Remaining are
-  runtime-only questions (whether shipped missions exercise child firing; the flag-0x8 actor
-  deviation; the animation advance is wired but no shipped child model carries a clip table) — see
-  the newest Status block.
+- **Csac type-28 mounted children — unported.** Implement spawn, slot inheritance, draw, tick,
+  damage and retirement through the production spawner (`gInitType28Entity.c:60-75`,
+  `gHandleType28Entity.c:76-141`); preserve the existing sound assertion's meaning by verifying
+  the actual child sound path. Lead-owned spawner fire counts/timing remain separate.
+- **Type-20 child production bindings — partial.** The child inherits the carrier's +0xA0 slot
+  unless flag 0x4 is set. The flag-0x8 scheduler and muzzle actor selection now have shipped Cact
+  witnesses (newest Status); these do not prove all actor-dependent paths. In particular the
+  scheduler's target-loss/acquisition script block and VM callback have not been wired or tested
+  for these owners, and ordinary-path secondary-before-primary command order lacks a live witness.
+  Animation advance is wired but no shipped child model carries a clip table.
 - **Type-20 child occupancy witness — settled negatively on shipped data (attempt 2).** No shipped
   Cact carrier child can produce a deferred entry: 60 of 64 type-20 records have column byte 0,
   the four with 0x65 fail the self-positioned or ColumnKind-0 guards, and the type-28 children with
@@ -76,6 +79,49 @@ Earlier settlement notes, retained for context (base `1873c7a`):
   `gInitMoverObject`, `gInitRailMoverEntity`, `gInitElevator` and `gHandlePlacedPropMsg`;
   `gStepElevator.c:87` only declares the symbol. Indirect helper paths were not fully re-audited;
   this is direct-path inspection, not a fresh runtime test.
+
+## Status (2026-12-21, base c47b2c0d7c28f67d7c89409ce5ba98bb33a9c988, task/1224-253)
+
+Partial delivery: Cact mounted-child scheduler actor selection and muzzle binding only. No Csac
+children are delivered and scheduler script callbacks remain open; this does not claim full parity.
+`gUpdateMountedTurret.c:348-364` selects carrier primary/no secondary for flag 8 and child primary /
+carrier secondary otherwise; `gStepAttackScheduler.c:162-167` applies the secondary queue first.
+`MountedCarrierChildEntity` binds the live parent queue and actor data, and `LevelScene` resolves
+muzzle geometry from the actual firing actor (`gFireEntityWeapon.c:191`). Carrier tag/team follow
+`gInitEntityBase.c:118-119`; queued opcode 0x43 updates team at
+`gDispatchQueuedEntityCommands.c:148-150`. Shipped `CW/M2C.MIS` Cact 87 reaches flag 0x8, consumes
+the carrier queue and fires from the carrier model, including after a team command; `CW/M1A1.MIS`
+Cact 144 witnesses the ordinary branch consuming its carrier queue. These are not witnesses for
+script callbacks or the competing-command ordering case. No golden/split digest moved.
+
+With `FC_REQUIRE_RETAIL=1`, `FC_RETAIL_DISC=$PWD/build/disc/files`,
+`FUTURECOP_SLUS=$PWD/build/disc/files/SLUS_007.39` and .NET at `/home/kai-luni/.dotnet`,
+`dotnet build tests/FutureCop.Assets.Tests/FutureCop.Assets.Tests.csproj -m:1 --no-incremental -v q`
+exited 0 (28 warnings, 0 errors); `dotnet build src/FutureCop.Gpu/FutureCop.Gpu.csproj -m:1
+--no-incremental -v q` exited 0 (0 warnings/errors). Individual Assets `dotnet test ... --no-build
+-m:1 --filter FullyQualifiedName~<filter> -v q` filters all exited 0 with Failed 0, Skipped 0:
+MountedCarrierChildBindingTests 8, MountedTurret 7, Csac 62, GroundObject 30,
+LevelSceneRasterGoldenTests 49, SplitScreenViewTests 20, PeriodicParticleEmitterTests 71 and
+ArmyFireSoundTests 8 passed. Filters can overlap and are not a full-suite result.
+
+Targeted mutations, each forced `--no-incremental` rebuild and byte-identical restoration:
+- Selecting child instead of carrier for flag 8: M2C queue witness red Failed 1/Passed 0/Skipped 0,
+  rc 1; restored green Failed 0/Passed 1/Skipped 0, rc 0. Before/after SHA-256 of
+  `MountedCarrierChildEntity.cs`: `124eabd4707f7323afdbd61d8b413b789bfcd3be294e0c4c3bbd44786f2b2299`
+  / same (the subsequent team fix changed the final file).
+- Disabling carrier-model muzzle resolution: M2C muzzle witness red 1/0/0 rc 1; restored green
+  0/1/0 rc 0. Before/after `LevelScene.cs` SHA-256:
+  `865b546fcdfb5af7ff74ed249d7d45e3576b8ac27fe335e05205ef28cc409fb3` / same.
+- Replacing live team with spawn team: M2C team-command witness red 1/0/0 rc 1; restored green
+  0/1/0 rc 0. Before/after `MountedCarrierChildEntity.cs` SHA-256:
+  `1b6a10af9c87fe9ce9f58739ad74ef093e540b6c9553ef3cc752087580e59c0c` / same.
+
+Csac type-28 is not ported: an experimental spawn of PA/CONFT record 7 produced four children,
+then the existing ArmyFireSoundTests asserted the now-cleared carrier attack slot. The child's
+actual sound/lifecycle path and an appropriate non-weakened test update were not verified, so the
+experiment was set aside. Full retail Assets/Gpu, asset-free CI and playtest remain lead-owned.
+The brief's rule line names a different branch/base; the explicit task and brief header specify
+`task/1224-253` / `c47b2c0` and are the branch/base used here.
 
 ## Status (2026-12-20, base 19c8c04aa3690a1eff0e1d1e29880eeb36ab61e3, task/1223-253b)
 Delivered in pkg 1223 (task/1223-253b); the residual criteria in Open remain open.
@@ -684,11 +730,10 @@ Trace boundaries for the next round:
   `PlacedPropEntityDrawTests.cs`, `RailMoverGroundRegistrationTests.cs`, and
   `CactClassFiveMessageActivationTests.cs` (new: msg 4 vs 7 activation and query arms).
 
-## Open
+## Open (continued)
 
-Remaining at `e02c542e1e03df3beb3da61fcac4b8d6c6540c9f` (second attempt, 2026-12-20; the
-per-arm claims, methods, evidence lines and verdicts are in the newest Status block above —
-this section now lists only what still remains):
+Remaining after task/1224-253 (2026-12-21; prior per-arm claims and evidence remain in the Status
+blocks above):
 
 - **Type-28 mounted parts — ported on the Cact class-5 load path (attempt 2, base 19c8c04).**
   Parent id N, kind-`0x15` children N+1..N+k in slot order for each present LSRa entry 3+i,
@@ -722,11 +767,9 @@ this section now lists only what still remains):
   `EntityWorld` member. This supports the shipped-record early return, not parity for a flag-clear
   record or proof that a future source cannot produce one.
 - **Verification still open:** this round ran filtered builds/tests only (exact commands,
-  exit codes and counts in the newest Status block); the lead owns the full retail Assets
-  suite and, for the prior rendering delivery, Gpu suite on the exact combined delivery
-  SHA; asset-free CI is also pending. Previously quoted mutations B–G, per-kind linked-prop
-  mutations, full dispatch-chain settlements for types 16/89/99, and a fresh draw-path
-  mutation were not rerun here. Do not infer their current result from this round's
-  census mutation. Test output is not an in-game visual observation.
+  exit codes and counts in the newest Status block); the lead owns full retail Assets and Gpu
+  suites on the exact combined delivery SHA and asset-free CI. Previously quoted mutations B–G,
+  per-kind linked-prop mutations, full dispatch-chain settlements for types 16/89/99, and a fresh
+  draw-path mutation were not rerun here. Test output is not an in-game visual observation.
 - **Kai's personal in-game playtest verification** remains open; no device/window playtest or
   device-only check was performed in this round.
