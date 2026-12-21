@@ -107,6 +107,66 @@ second decoder. Movie audio delivery is tracked separately in
   `fe25fa37e26cd78ed4dd133585f957699d017cf9e684d6cc3add2337737c5b63` before and after), rebuilt,
   14 passed / 0 failed / 0 skipped.
 
+## Status (2026-12-21, base d9afba99, task/1224-276)
+
+Closed the mode-`0x26` page-conversion residual on base `d9afba99bfa3ca368201d86f6b3ecd6b37fb3992`
+(branch `task/1224-276`):
+
+- `src/FutureCop.Assets/MovieVideoModes.cs:62-259` — added host framebuffer bridge
+  `MovieVideoPageSurface : IMovieVideoSurface` owning the two 320x256 RGB555 display pages
+  (`gGetSelectedLayer.c:25`, `gSelectFadeLayer.c:50-63`) and two 320x256 RGB888 movie pages
+  (`gMovieSliceContext->unk114`, `gResetMovieFrameBuffers.c:57`, `gMovieSliceFeedRows.c:138`,
+  `gMoviePresentFrame.c:45-48`). `CaptureSelectedRgb555` reads page `1 - SelectedLayer`
+  (`gPlayVideoFile.c:163-171`); `PresentPreparedRgb888` loads and duplicates the prepared RGB888
+  page across both movie pages (`gPlayVideoFile.c:203-226`) and resets `ActiveMoviePage = 0`
+  (`gPlayVideoFile.c:229`); `PresentMovieFrame` composites each decoded MDEC frame onto
+  `ActiveMoviePage` at `(x, y)` while keeping the converted menu surround intact and flips
+  `ActiveMoviePage = 1 - ActiveMoviePage` (`gMoviePresentFrame.c:45-48`); `CaptureActiveRgb888`
+  reads page `1 - ActiveMoviePage` (`gPlayVideoFile.c:252-259`); `RestoreRgb555` writes and
+  duplicates the restored RGB555 page to both display pages and sets `SelectedLayer = 1 - mode`
+  (`gPlayVideoFile.c:282-308`).
+- `src/FutureCop.Assets/FrontEndMovie.cs:52-101,110-143` — `FrontEndMovie.Play` no longer clears
+  `PageConversionBit` (`0x04`): it passes `draw.Mode` verbatim (`0x26` for `SmallLayout`, `4` for
+  wide layouts 0/2 per `gPlayMovieClip.c:52-60` and `gOpenVideoLayer.c:126-134`), resolves a real
+  `MovieVideoPageSurface` (or `sink as IMovieVideoSurface` / explicit `videoSurface`) whenever
+  `(displayMode & 0x24) == 0x24`, composites each decoded frame onto the page surface before
+  forwarding to `sink.Present`, and leaves wide mode-4 playback untouched. `FrontEndMoviePlayer.VideoSurface`
+  defaults lazily to `Sink as IMovieVideoSurface ?? new MovieVideoPageSurface()`.
+- `tools/FcMainMenu/Program.cs:61-70,578-597,791-847,864-880` — `MenuWindow` owns a
+  `MovieVideoPageSurface` fed from `FrontEndBackdrop.RenderMenuFrame` in `DrawMenuBackground`
+  (`CaptureFromRgb24(menuRgb, width, height, 2)`), presents prepared/composited RGB888 pages and
+  restored RGB555 pages at 2x via `FrameBlit.RgbToBgrx` (`DrawMoviePageRgb888` / `DrawMoviePageRgb555`),
+  and passes `VideoSurface = window.MovieSurface` into `FrontEndMoviePlayer`. `WindowMovieSink.Present`
+  defers to `window.MovieSurface` while `IsMoviePageConversionActive` is true and keeps
+  `window.DrawMovieFrame` verbatim for mode-4 boot and wide clips.
+- `tests/FutureCop.Assets.Tests/FrontEndMovieGuardTests.cs:325-611` — added three production-path
+  tests: `DefaultFrontEndMoviePlayerKeepsConversionBitAndRoundTripsNarrowClip` (asset-free default
+  binding), `ShippedNarrowClipRoundTripsRetailBackdropThroughHostPageSurface` (`[RetailFact]`
+  driving retail `CW/FE.MIS` main-menu backdrop -> `RenderMenuFrame` -> `MovieVideoPageSurface` ->
+  `MenuFlow` -> `FrontEndMovie.Play` on shipped 256x144 `MOVIES/CWRULES.WVE` -> `FrameBlit.RgbToBgrx`
+  -> duplicated RGB555 restore), and `WideLayoutLeavesPageBridgeUntouchedAndSelectedLayerOneReadsPageZero`
+  (mode-4 isolation + `SelectedLayer == 1` page-0 polarity).
+
+Verification with `FC_REQUIRE_RETAIL=1`, `FC_RETAIL_DISC=$PWD/build/disc/files`,
+`FUTURECOP_SLUS=$PWD/build/disc/files/SLUS_007.39`:
+- Non-incremental builds: `FutureCop.Assets.Tests.csproj` rc 0 (28 warnings, 0 errors);
+  `tools/FcMainMenu/FcMainMenu.csproj` rc 0 (3 warnings, 0 errors). No digest moved.
+- Filtered classes (unpiped, `--no-build -m:1`): `BootIntroMovieTests` Failed 0 / Passed 5 / Skipped 0 (rc 0);
+  `BootMovieRescaleTests` 0 / 5 / 0 (rc 0); `FrontEndMovieTests` 0 / 5 / 0 (rc 0);
+  `FrontEndMovieGuardTests` 0 / 8 / 0 (rc 0); `MovieVideoModeTests` 0 / 14 / 0 (rc 0);
+  `MovieAudioTests` 0 / 10 / 0 (rc 0); `FrontEndMissionMovieTests` 0 / 4 / 0 (rc 0);
+  `FrontEndClockResidualTests` 0 / 4 / 0 (rc 0); `MenuFlowTests` 0 / 76 / 0 (rc 0);
+  `MdecFrameTests` 0 / 10 / 0 (rc 0).
+- Mutation proof: clearing `PageConversionBit` at `src/FutureCop.Assets/FrontEndMovie.cs:76`
+  (`int displayMode = draw.Mode & ~PageConversionBit;`, sha256
+  `3b22d3e97ce7b7054fadd2802d81f2de64306e46a6d3605cdd5e619cebe5c071`), non-incremental rebuild rc 0,
+  `FrontEndMovieGuardTests` Failed 3 / Passed 5 / Skipped 0 (rc 1 — all three new conversion-bridge
+  tests failed observing `(0, 0, 0, 0, 0)` / `(0, 0, 0, 0)`). Restored byte-identically
+  (sha256 before == after:
+  `81effd3d7762db68c89d3361e2828001735ca8c24cc9d229e873784f639ebd55` /
+  `81effd3d7762db68c89d3361e2828001735ca8c24cc9d229e873784f639ebd55`), non-incremental rebuilds rc 0,
+  `FrontEndMovieGuardTests` Failed 0 / Passed 8 / Skipped 0 (rc 0).
+
 ## Status (2026-12-20, re-pin at base 4a190bb1)
 
 Docs-only re-verification at base `4a190bb1b1a9cc3c43110d746c24c04f0d130178`, branch `task/1222-276`
@@ -268,16 +328,13 @@ retail suite or Kai's visual check.
 
 ## Open
 
-- Kai's visual comparison of EA logo, intro and subsequent menu against retail remains required;
-  no live window or device playtest was performed in this re-verification.
+- Kai's visual comparison on a live host X11 window against retail remains required (EA logo, intro,
+  subsequent menu, and narrow mode-`0x26` front-end clips over the converted menu surround); no live
+  X11 device playtest was performed in this headless run.
 - Movie audio is tracked separately in `docs/todo/286-boot-movie-audio-not-wired.md`; Kai's live
-  listening check remains open. Todo 286 (2026-12-20) removed the boot-movie `StopwatchMovieClock`
-  fallback: when `BootMovieAudio.TryStart` cannot start pw-play the launcher skips the boot movie
-  (`Program.cs:27-40`). The remaining `StopwatchMovieClock` at `Program.cs:47` paces only the
-  front-end clip; it is a host fallback, not a verified retail audio-clock path.
-- Deviation outside the mode-4 boot path: `FrontEndMovie.cs:52-55,71-74` clears the page-conversion
-  bit when no host `IMovieVideoSurface` is supplied. Only a test surface exists; the actual narrow
-  movie page selection, duplication and on-screen presentation remain unverified on a host device.
+  listening check remains open. Both boot movies and front-end clips now share `FrameTickMovieClock`
+  over `MovieAudio.Clock` (`Program.cs:54-71`), and when `MovieAudio.TryStart` cannot start pw-play
+  the launcher skips movie playback rather than falling back to a stopwatch.
 - Independent jpsxdec PNG comparisons were not exercised here because the reference directory was
   absent. Stored hash pins were exercised; they do not establish a live visual match.
 - Full retail suite at the eventual delivery SHA and asset-free CI were not run in this filtered-only
