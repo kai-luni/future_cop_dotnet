@@ -11,23 +11,40 @@ namespace FutureCop.Assets.Tests;
 /// per-axis radius + extent box the port used before. The pair test takes the approximate radial
 /// horizontal distance (<c>800620D8.c:45-57</c>) against <c>((w_pad + w_walker) &lt;&lt; 4)</c>
 /// (<c>:92</c>) and <c>|dy|</c> against <c>((h_pad + h_walker) &lt;&lt; 4)</c> (<c>:94</c>), behind the
-/// radius-sum broad phase (<c>:58-59</c>, the shifted obj+0x68 words), all strict; the contact it
-/// delivers is message 11 (<c>:98-100</c>), which runs the pad's slot-0 script at obj+0x94.
+/// radius-sum broad phase (<c>:58-59</c>, the shifted obj+0x68 words), all strict, and then requires
+/// the narrow phase <c>gTestPartPairHit</c> to return non-zero (<c>:95</c>) before the sweep delivers
+/// message 11 (<c>:98-100</c>), which runs the pad's slot-0 script at obj+0x94.
 ///
-/// The bounds come from the shipped CONFT records read off the disc, not from literals: pad 47's
-/// raw trigger word (tACT +0x24, the obj+0x6C/+0x6E words of <c>80030DE0.c:112</c>) and the live
-/// walker model's frame-0 record words (radius <c>b[6] &lt;&lt; 4</c>, height <c>b[4]</c>, width
-/// <c>b[7]</c>, <c>EntityLifecycle.cs</c> <c>FromFrameBounds</c>). For the shipped records that is
+/// The walker side of the pair is its obj+0x28 model instance, not the body origin: retail refreshes
+/// obj+0x5C every frame as the obj+0x2C basis transform of the frame record of obj+0x70
+/// (<c>gUpdatePlayerEntity.c:281-286</c>), and <c>gTestPartPairHit</c> (func_80061CAC) transforms the
+/// pad centre through the walker's inverse view matrix and tests the walker's 3DBB part boxes against
+/// it with the pad's obj+0x68 radius (func_800618CC: per axis
+/// <c>|v - (centre &lt;&lt; 4)| &lt; (extent &lt;&lt; 4) + radius</c>, strict, element 0 skipped when
+/// the count is 2 or more). The pad carries no Cobj model, so the mode word is the walker's
+/// model+0xC bit 27 alone and the case-1/2 verdict is the same whichever side the cell order puts
+/// first.
+///
+/// The bounds come from the shipped CONFT records read off the disc, not from literals: pad 47's raw
+/// trigger word (tACT +0x24, the obj+0x6C/+0x6E words of <c>80030DE0.c:112</c>) and the live walker
+/// model's frame-0 3DBB record — centre words 0-2, box extent words 3-5, radius word 6 &lt;&lt; 4,
+/// height word 4, width word 7. For the shipped records the broad sums are
 /// <c>(409 + 211) &lt;&lt; 4 = 9920</c> horizontal, <c>(409 + 189) &lt;&lt; 4 = 9568</c> vertical and
-/// <c>6544 + 4528 = 11072</c> for the radius sum, against the old box's 11072 on every axis.
+/// <c>6544 + 4528 = 11072</c> radius, and the narrow phase binds first due east: the walker model
+/// carries exactly one part (3DBB count 1, so func_800618CC tests element 0), whose frame-0 box
+/// extent x word 132 gives <c>|dx| &lt; (132 &lt;&lt; 4) + 6544 = 8656</c>.
 ///
-/// Every arm drives the production frame (<see cref="LevelScene.AdvanceSoloFrame"/>) with the pad
-/// opened by the retail <c>Cfun</c> timer T30 action (tEXT 0x342, op 56 cmd 0x7A on tags 47/51) and
-/// the buy gated on the decoded L1 press edge, the way
-/// <see cref="Todo53PurchasePadEndToEndTests"/> drives it; no pad flag, gate or timer field is
-/// written to force a fire. RED arm: restoring the old per-axis box at the scan
-/// (<c>PurchasePadSystem.IsInsidePad</c>) turns the 10000-east and 10000-up reject arms red, because
-/// the old box accepts both (10000 &lt; 11072 on every axis).
+/// The walker fixture binds the retail identity basis (<c>gInitEntityBase.c:143</c> -> func_80013BD8
+/// copies gIdentityMatrix into obj+0x2C, <c>gBindModelInstanceWithMatrix.c:55-64</c>;
+/// <see cref="MechSpawn.CreateWalker"/> does the same): a zero basis is no retail state and would
+/// degenerate both the obj+0x5C transform and the part test. Every arm drives the production frame
+/// (<see cref="LevelScene.AdvanceSoloFrame"/>) with the pad opened by the retail <c>Cfun</c> timer T30
+/// action (tEXT 0x342, op 56 cmd 0x7A on tags 47/51) and the buy gated on the decoded L1 press edge,
+/// the way <see cref="Todo53PurchasePadEndToEndTests"/> drives it; no pad flag, gate or timer field is
+/// written to force a fire. RED arm: dropping the narrow phase from the production gate
+/// (<see cref="LevelScene.Type14PadPairGate"/> without the <c>PartHitMask</c> term) turns the
+/// exactly-8656-east reject arm red, because the broad phase alone accepts 8656 east (octagonal
+/// distance 8715 &lt; 9920).
 /// </summary>
 public sealed class PadPairTestBoundaryTests
 {
@@ -43,7 +60,7 @@ public sealed class PadPairTestBoundaryTests
     }
 
     [RetailFact]
-    public void ConftPad47PairTestBoundaryRejectsOutsideTheRetailSumsAndFiresInside()
+    public void ConftPad47PairTestBoundaryRejectsOutsideTheRetailGateAndFiresInside()
     {
         string path = LevelSceneRetirementTests.FindMission()!;
         byte[] bytes = File.ReadAllBytes(path);
@@ -61,19 +78,37 @@ public sealed class PadPairTestBoundaryTests
 
         // The retail sums from the shipped words: the pad's raw tACT +0x24 word (obj+0x6C/+0x6E,
         // 80030DE0.c:112) and the live walker model's frame-0 record (obj+0x68/+0x6C/+0x6E words).
-        scene.AttachWalker(new MechBody { X = pad47.WorldX, Y = pad47.WorldY, Z = pad47.WorldZ, Form = 0 });
+        var body = new MechBody { X = pad47.WorldX, Y = pad47.WorldY, Z = pad47.WorldZ, Form = 0 };
+        // The retail bind state: gInitEntityBase.c:143 binds the body instance through func_80013BD8,
+        // which copies gIdentityMatrix (0x10000 diagonal) into obj+0x2C
+        // (gBindModelInstanceWithMatrix.c:55-64; MechSpawn.cs:47-48 does the same). AttachWalker takes
+        // caller-supplied verified initialization, and a zero basis is no retail state — it would
+        // degenerate the obj+0x5C transform (gUpdatePlayerEntity.c:281-286) and the part test.
+        body.Basis[0] = body.Basis[4] = body.Basis[8] = 0x10000;
+        scene.AttachWalker(body);
         var player = Assert.Single(scene.PlayerTargets);
         int rawPadWord = rec47.U16(0x24);
         Assert.Equal(rawPadWord, rec51.U16(0x24));
         Assert.Equal(pad47.ExtentX, rawPadWord << 4); // obj+0x68 = def->unk24 << 4 (80030DE0.c:111)
         Assert.Equal(pad47.PairTestWord, rawPadWord);
-        var frame0 = scene.Parts[0].Model!.FrameBounds[0];
+        var model = scene.Parts[0].Model!;
+        var frame0 = model.FrameBounds[0];
         int walkerRadius = frame0[6] << 4, walkerHeight = frame0[4], walkerWidth = frame0[7];
         Assert.Equal(walkerRadius, player.Radius); // the +0x68 word UpdatePlayerTarget publishes
         int widthSum = (rawPadWord + walkerWidth) << 4;   // 800620D8.c:92
         int heightSum = (rawPadWord + walkerHeight) << 4; // 800620D8.c:94
         int radiusSum = pad47.ExtentX + walkerRadius;      // 800620D8.c:58, the shifted +0x68 words
         Assert.Equal((9920, 9568, 11072), (widthSum, heightSum, radiusSum));
+        // The narrow phase (800620D8.c:95 -> func_80061CAC case 1/2 -> func_800618CC): the walker
+        // model carries one collision part (3DBB count 1, so element 0 is tested), and its frame-0
+        // box — centre words 0-2, extent words 3-5 — is tested against the pad centre with the pad's
+        // +0x68 radius. Due east the binding bound is the box x test: |dx| < (extentX << 4) + radius.
+        Assert.Equal(1, model.CollisionPartCount);
+        Assert.True(model.UsesCollisionParts); // model+0xC bit 27 (flags 0x8A010173)
+        int narrowEastBound = (frame0[3] << 4) + pad47.ExtentX; // (132 << 4) + 6544
+        Assert.Equal(8656, narrowEastBound);
+        Assert.Equal((0, 189, 16), (frame0[0], frame0[1], frame0[2])); // box centre words
+        Assert.Equal((132, 189, 164), (frame0[3], frame0[4], frame0[5])); // box extent words
 
         // Open both pads through the retail timer: T30's action (tEXT 0x342) sends op 56 cmd 0x7A
         // arg 1 to tags 47/51 once the score word is above 49; the command opens the pads on the
@@ -84,9 +119,9 @@ public sealed class PadPairTestBoundaryTests
         t30.Remaining = 0;
         var walker = scene.Walker!;
 
-        // Arm A (the entry's worked example): 10000 units east of pad 47's centre. Inside the old
-        // per-axis box (10000 < 11072 on every axis) but outside the retail width sum, so the pair
-        // test rejects the pair and the pad must not fire. This frame also opens the pads.
+        // Arm A (the entry's worked example): 10000 units east of pad 47's centre. Outside the broad
+        // width sum (octagonal distance 10059 >= 9920) and outside the narrow bound, so the pair test
+        // rejects the pair and the pad must not fire. This frame also opens the pads.
         Assert.True(10000 >= widthSum && 10000 < radiusSum);
         (walker.X, walker.Y, walker.Z) = (pad47.WorldX + 10000, pad47.WorldY, pad47.WorldZ);
         AdvanceEdgeFrame(scene); // frame 1: T30 queues cmd 0x7A; the pads stay closed
@@ -98,26 +133,30 @@ public sealed class PadPairTestBoundaryTests
         Assert.Equal(50, scene.Objectives.Score.Score[0]);
         Assert.DoesNotContain(scene.CsacSpawner!.SpawnedUnits, u => u.SourceSlot.Record.Id == 7);
 
-        // Arm B: a pure-Y offset of 10000 likewise breaks the height sum (10000 >= 9568) while the
-        // old box accepted it (10000 - 4528 - 6544 < 0).
-        Assert.True(10000 >= heightSum && 10000 - walkerRadius - pad47.ExtentY < 0);
+        // Arm B: a pure-Y offset of 10000 likewise breaks the height sum (obj+0x5C sits 3024 above
+        // the body origin at the identity basis, so the coord dy is 13024 >= 9568).
+        Assert.True(10000 >= heightSum);
         (walker.X, walker.Y, walker.Z) = (pad47.WorldX, pad47.WorldY + 10000, pad47.WorldZ);
         AdvanceEdgeFrame(scene);
         Assert.Null(pad47.LastFire);
         Assert.Equal(50, scene.Objectives.Score.Score[0]);
 
-        // Arm C: exactly on the width sum. The comparison is strict (800620D8.c:92, test < 0), so
-        // equality rejects; a <= reading would fire here.
-        (walker.X, walker.Y, walker.Z) = (pad47.WorldX + widthSum, pad47.WorldY, pad47.WorldZ);
+        // Arm C: exactly on the narrow-phase east bound. The broad phase alone accepts 8656 east
+        // (octagonal distance 8715 < 9920, 3D distance 9424 < 11072, |dy| 3024 < 9568); only the
+        // func_800618CC box test rejects, and its comparison is strict (|v - centre<<4| <
+        // (extent<<4) + radius), so equality rejects. This is the arm the narrow phase owns; the
+        // narrow bound binds first due east.
+        Assert.True(narrowEastBound < widthSum);
+        (walker.X, walker.Y, walker.Z) = (pad47.WorldX + narrowEastBound, pad47.WorldY, pad47.WorldZ);
         AdvanceEdgeFrame(scene);
         Assert.Null(pad47.LastFire);
         Assert.Equal(50, scene.Objectives.Score.Score[0]);
 
-        // Arm D: one unit inside the width sum still fires through the production scan: the slot-0
-        // script (obj+0x94, header +0x24 = 0x63F) runs, debits the player 50 and queues Csac 7.
-        (walker.X, walker.Y, walker.Z) = (pad47.WorldX + widthSum - 1, pad47.WorldY, pad47.WorldZ);
+        // Arm D: one unit inside the narrow east bound still fires through the production scan: the
+        // slot-0 script (obj+0x94, header +0x24 = 0x63F) runs, debits the player 50 and queues Csac 7.
+        (walker.X, walker.Y, walker.Z) = (pad47.WorldX + narrowEastBound - 1, pad47.WorldY, pad47.WorldZ);
         AdvanceEdgeFrame(scene);
-        var fire47 = pad47.LastFire ?? throw new InvalidOperationException("pad 47 did not fire inside the width sum");
+        var fire47 = pad47.LastFire ?? throw new InvalidOperationException("pad 47 did not fire inside the narrow bound");
         Assert.True(fire47.Triggered);
         Assert.True(fire47.Accepted);
         Assert.Equal(RpnsVmState.SfxPurchaseAccepted, fire47.SfxId);
@@ -128,10 +167,17 @@ public sealed class PadPairTestBoundaryTests
         var unit7 = Assert.Single(scene.CsacSpawner.SpawnedUnits, u => u.SourceSlot.Record.Id == 7);
         Assert.Equal(0x1C, unit7.EntityType);
 
-        // Arm E: one unit inside the height sum fires too, on pad 51 (same raw word, own latch word
-        // 20 and own spawner Csac 8), with the score re-pinned the way the running session holds it.
+        // Arm E: the vertical bound on pad 51 (same raw word, own latch word 20 and own spawner
+        // Csac 8). obj+0x5C quantizes to 16-unit words through the GTE transform
+        // (func_80010750/func_80010234), so the body-term top of the height sum lands on a word
+        // boundary: the coord dy is 9552 (one word inside 9568) at body +6528 and exactly 9568 at
+        // body +6529, where the strict height sum (800620D8.c:94) rejects.
         scene.Objectives.Score.Score[0] = 50;
-        (walker.X, walker.Y, walker.Z) = (pad51.WorldX, pad51.WorldY + heightSum - 1, pad51.WorldZ);
+        (walker.X, walker.Y, walker.Z) = (pad51.WorldX, pad51.WorldY + 6529, pad51.WorldZ);
+        AdvanceEdgeFrame(scene);
+        Assert.Null(pad51.LastFire);
+        Assert.Equal(50, scene.Objectives.Score.Score[0]);
+        (walker.X, walker.Y, walker.Z) = (pad51.WorldX, pad51.WorldY + 6528, pad51.WorldZ);
         AdvanceEdgeFrame(scene);
         var fire51 = pad51.LastFire ?? throw new InvalidOperationException("pad 51 did not fire inside the height sum");
         Assert.True(fire51.Triggered);

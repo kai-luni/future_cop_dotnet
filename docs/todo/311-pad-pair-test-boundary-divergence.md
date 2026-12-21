@@ -191,23 +191,93 @@ type-14 loader at :770-786 were still accurate. Delivered head: gate at LevelSce
 `PairTestWord`/`PairCoord` at PurchasePadSystem.cs:61/:69, loader :789-804, `IsInsidePad` :1428,
 `ReachesPartTest` at EntityLifecycle.cs:888.
 
+## Status (2026-12-21, base 08901699d26d921e6b7a754535eb52aca56e602c, task/1224-311)
+Closed the three residuals left open by the pkg-1223 Status.
+
+**Narrow phase modeled.** The type-14 scan gate is now `LevelScene.Type14PadPairGate`
+(`src/FutureCop.View/LevelScene.cs:2310`, called at :2274): `ReachesPartTest` (the broad phase,
+800620D8.c:45-94) AND `PartHitMask != 0` — the `gTestPartPairHit` narrow phase of 800620D8.c:95.
+Pinned from the disassembly (asm/us/main.s, func_80061CAC at 0x80061CAC): the coord fields are mat
++0x04 (obj+0x2C), pos +0x34 (obj+0x5C), radius +0x40 (obj+0x68) and frame s16 +0x48 (obj+0x70) — the
+decomp's gTestPartPairHit.c Coord comment (+0x28/+0x34/+0x3C) is wrong — and the shape pointer is at
+model+0x34 (asm `lw $s6, 0x34($v1)`), the same word gUpdatePlayerEntity.c:285 reads as the frame
+table: one 3DBB table serves both. Case 1/2 transforms the pad centre through the walker's inverse
+view matrix (gBuildViewMatrix func_80018860 + func_8001A970, per-product middle-32-bit truncation
+then the translation add) and tests the walker's 3DBB part boxes (record of the coord+0x48 frame)
+against it with the pad's +0x68 radius through func_800618CC (0x800618CC): per axis
+`|v - (centre<<4)| < (extent<<4) + radius`, strict, element 0 skipped when the count is 2 or more
+(0x800618D4-0x800618E4). The pad carries no Cobj model, so the mode word is the walker's model+0xC
+bit 27 alone; case 1 vs case 2 (cell order) does not change the verdict. The port's existing
+`ModelPartCollision.HitMask` already modeled this; the scan now consumes it.
+
+**obj+0x5C settled.** Retail's two consumers read different words: the map-zone/message-10 box
+(func_80031C74, gTestMapZoneTrigger.c `struct Entity`: posX/Y/Z at +0x50/+0x54/+0x58, radius +0x68)
+measures from the instance origin, while the pair test (800620D8.c:4) reads obj+0x5C/+0x60/+0x64,
+which func_800588D4 refreshes every frame as the obj+0x2C basis transform of the frame record of
+obj+0x70 (gUpdatePlayerEntity.c:281-286). The port now models both: the published D_8009FA58 target
+keeps the origin words (unchanged, correct for the box consumers) and the pad scan builds the
+instance coord through `CollisionCoord.FromModel` (`LevelScene.PlayerPairCoord`, :2327) — position
+obj+0x5C, the +0x68/+0x6C/+0x6E words of the current frame record (gSetModelFrame.c:74-76), plus the
+part pose. For the shipped walker frame-0 record [0,189,16,132,189,164,283,211] at the identity
+basis the centre offset is (0, 3024, 256) world units, so the effective boundary in body-position
+terms moves with it: due east the narrow phase binds first at |dx| < (132<<4) + 6544 = 8656 (inside
+the broad 9920), and the vertical top quantizes to the GTE's 16-unit words.
+
+**Legacy tests migrated; IsInsidePad removed.** `Todo53PurchasePadEndToEndTests` (:72) and
+`PurchasePathTests.RaisedPadTriggerUsesThePlatformHeight` now assert through
+`LevelScene.Type14PadPairGate` — the same predicate `AdvancePurchasePads` runs — with the walker
+fixture binding the retail identity basis (gInitEntityBase.c:143 -> func_80013BD8 copies
+gIdentityMatrix into obj+0x2C, gBindModelInstanceWithMatrix.c:55-64; MechSpawn.cs:47-48 does the
+same), which AttachWalker's caller-supplied-initialization contract requires and a zero basis never
+is. `PurchasePadSystem.IsInsidePad` (was :1428) had no remaining caller (the map-zone box is
+`LevelScene.MapZoneBoxAccepts`) and is deleted. `RaisedPadTriggerUsesThePlatformHeight` re-derived:
+the gate accepts on the platform and one GTE word below the top, and rejects from
+ground + ExtentY - 15 up (the strict (614+189)<<4 = 12848 height sum against the 16-unit-quantized
+obj+0x5C), where the old box asserted inside at ground + ExtentY - 1.
+
+**Boundary test re-derived** (`PadPairTestBoundaryTests`): reject arms at 10000 east, 10000 up, and
+exactly on the narrow east bound 8656 (the broad phase alone accepts it: octagonal 8715 < 9920,
+3D 9424 < 11072, |dy| 3024 < 9568); fire arms one unit inside (8655 east on pad 47) and vertically
+on pad 51 (body +6528 -> coord dy 9552 fires; body +6529 -> coord dy 9568, exactly on the strict
+height sum, rejects). Record pins from the disc: walker model 15 flags 0x8A010173 (bit 27 set),
+3DBB count 1 (element 0 tested), frame-0 record [0,189,16,132,189,164,283,211] -> narrow east bound
+(132<<4) + 6544 = 8656; broad sums 9920 / 9568 / 11072 unchanged.
+
+**Mutation proof** (each state rebuilt with `dotnet build
+tests/FutureCop.Assets.Tests/FutureCop.Assets.Tests.csproj -m:1 --no-incremental -v q`, filter
+`FullyQualifiedName~PadPairTestBoundaryTests`, rc captured unpiped on the next line): dropping the
+`PartHitMask` term from `Type14PadPairGate` -> Failed 1 / Passed 0 / Skipped 0, rc 1, failing on
+`Assert.Null(pad47.LastFire)` — the pad fires at exactly 8656 east under the broad phase alone.
+Restored byte-identically, sha256 before == after:
+7a62d79d74b6385483f600525732ffeb8aefa6cfe6d54653ca46005dab8af06b (LevelScene.cs); rebuilt and green
+(0/1/0, rc 0).
+
+**Filtered counts at this head** (Failed/Passed/Skipped, each rc 0): `PadPairTestBoundaryTests`
+0/1/0, `PurchasePathTests` 0/44/0, `Todo53PurchasePadEndToEndTests` 0/1/0,
+`HeavyUnitPurchaseEnableTests` 0/9/0, `HeavyUnitPurchaseP2Tests` 0/3/0, `MenuFlowTests` 0/76/0,
+`LevelSceneRasterGoldenTests` 0/49/0 (digests unchanged; no pin moved). Broad pad sweep (filter
+`Pad|Purchase|HeavyUnit|Todo53|MenuFlow|LevelSceneRasterGolden|CornerTurret|SkyCaptain|CsacUnitSpawner`):
+461 passed / 0 failed / 0 skipped. `HeavyUnitPurchaseEnableTests` needed no re-derivation.
+
+Pre-commit re-verification (run again before the task/1224-311 commit): build 0 errors; every
+filtered count above reproduced exactly, each rc 0; the mutation re-run (the `PartHitMask` term
+dropped from `Type14PadPairGate`, rebuilt `--no-incremental`) -> Failed 1 / Passed 0 / Skipped 0,
+rc 1, `Assert.Null` failure with the pad firing at 8656 east (Triggered, Accepted, 50->0); restored
+byte-identically, sha256 before == after:
+7a62d79d74b6385483f600525732ffeb8aefa6cfe6d54653ca46005dab8af06b (LevelScene.cs); rebuilt and green
+(46/46 across `PadPairTestBoundaryTests`+`PurchasePathTests`+`Todo53PurchasePadEndToEndTests`, rc 0).
+
 ## Open
 
 - Retail-device or captured-frame confirmation of the boundary remains separate evidence; no such
   result is claimed here.
-- The narrow phase is not modeled in the pad scan: retail delivers message 11 only when
-  `gTestPartPairHit` also returns non-zero (gTestEntityPairCollision.c:95). For the shipped records
-  the pad record carries no Cobj model (f contribution 0) while walker model 15 has model-flags
-  bit 27 set (flags 0x8A010173), so retail tests the walker's collision parts against the pad
-  centre with the pad's +0x68 radius (gTestPartPairHit.c case 1/2); the port's `PurchasePad`
-  carries no model/part pose, so the port can fire where that narrow phase would reject. Not
-  settled here.
-- The walker coord position model is pre-existing and unchanged: retail's player tick rewrites
-  obj+0x5C every frame as the basis-transformed frame-record point (gUpdatePlayerEntity.c:281-286,
-  func_800588D4), while the port's player coord stays at the body origin (LevelScene `CoordOf` ->
-  `FromFrameBounds`). Whether that centre offset shifts the effective boundary in body-position
-  terms is not settled here; the worked example is phrased in the port's coord model.
-- `PurchasePathTests.RaisedPadTriggerUsesThePlatformHeight` (pad 152, type 14) and
-  `Todo53PurchasePadEndToEndTests` still call `IsInsidePad` directly and encode the old per-axis
-  box; re-deriving them is outside this task's allowed paths. They stay green because the helper
-  is unchanged, but they no longer exercise the production type-14 gate.
+- The narrow phase runs through the port's pre-existing `ModelPartCollision`; its box test was
+  verified against the func_800618CC asm this round, and its GTE transform rounding follows the
+  port's established per-product middle-32-bit truncation pattern (checked pattern-wise against
+  func_8001A970 / func_80018860), but no captured-hardware vector exists for the pad pair itself.
+- Test fixtures that attach a raw `MechBody` without binding the obj+0x2C basis (most pad test
+  classes, outside this task's allowed paths) carry a zero basis, which no retail state has: for
+  them the obj+0x5C transform degenerates to the 16-unit-truncated body origin and the narrow phase
+  maps every pad centre to local (0,0,0), which the shipped frame-0 part box contains, so their
+  gate reduces to the broad phase. Those classes stay green (461/461 sweep) but do not exercise the
+  narrow phase; the classes touched here bind the retail identity basis.
