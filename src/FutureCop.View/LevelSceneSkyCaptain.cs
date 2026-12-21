@@ -441,17 +441,19 @@ public sealed class SkyCaptainSystem
             int w = StrategicDroneInit.ClampDifficulty(Difficulty);
             Difficulty = w;
 
-            // gInitHoverEnemy.c:205 and gInitStrategicDrone.c:164-165.
-            // Deviation (todo 312, Open): retail first rewrites the angle-gate bits of the body
-            // descriptor's +0x26 (gInitStrategicDrone.c:141-147: |0x20, &0xFFF8, then |2 for a round
-            // word above 0, |6 at round 0) and of slot 0's +0x5A (:155-162: |6 below round 3, |2 below
-            // round 7). The port keeps the record's own flags because the Captain's fire owner carries
-            // no facing word (+0x44 is zero in TickWorld.StepSlot), so the gate of 8005F6E8.c:302-320
-            // would classify every target as "side" and the round-0 bits would refuse all of them.
+            // gInitHoverEnemy.c:205 and gInitStrategicDrone.c:164-165, with the round-dependent
+            // angle-gate rewrites of gInitStrategicDrone.c applied to the descriptor flags before
+            // each slot init reads them: the body descriptor's +0x26 (:141-147, before gInitHoverEnemy
+            // inits the body slot from src+0x24) and slot 0's +0x5A (:155-162, after gInitHoverEnemy,
+            // before :164 inits the slot from src+0x58). Slot 1's +0x6A keeps the record's own flags.
             if (AttackEnv.Table.Entries.Length != 0)
             {
-                EnemyAttackScheduler.InitSlot(d.BodySlot, ReadAttackDescriptor(r, 0x24), AttackEnv.Table);
-                EnemyAttackScheduler.InitSlot(d.Slot0, ReadAttackDescriptor(r, 0x58), AttackEnv.Table);
+                var body = ReadAttackDescriptor(r, 0x24);
+                body.FlagsF02 = RewriteBodyGateFlags(body.FlagsF02, w);    // gInitStrategicDrone.c:141-147
+                EnemyAttackScheduler.InitSlot(d.BodySlot, body, AttackEnv.Table);
+                var slot0 = ReadAttackDescriptor(r, 0x58);
+                slot0.FlagsF02 = RewriteSlot0GateFlags(slot0.FlagsF02, w); // gInitStrategicDrone.c:155-162
+                EnemyAttackScheduler.InitSlot(d.Slot0, slot0, AttackEnv.Table);
                 EnemyAttackScheduler.InitSlot(d.Slot1, ReadAttackDescriptor(r, 0x68), AttackEnv.Table);
                 o.FA0 = d.BodySlot.Definition is null ? 0u : 1u;
             }
@@ -543,6 +545,25 @@ public sealed class SkyCaptainSystem
         AngleF0A = (ushort)r.U16(offset + 10), Field0C = (ushort)r.U16(offset + 12),
         RateF0E = (short)r.U16(offset + 14),
     };
+
+    // gInitStrategicDrone.c:141-147: f = (src->unk26 | 0x20) & 0xFFF8, then |2 for a round word
+    // above 0, |6 at round 0. Bit 0x20 arms the scheduler's burst toggle (80060238.c:187-189);
+    // bits 0/1/2 are the angle-gate refusals for front/back/side targets (8005F6E8.c:309-319).
+    private static ushort RewriteBodyGateFlags(ushort flags, int w)
+    {
+        int f = (flags | 0x20) & 0xFFF8;
+        return (ushort)(w > 0 ? f | 2 : f | 6);
+    }
+
+    // gInitStrategicDrone.c:155-162: g = (src->unk5A | 0x20) & 0xFFF8, then |6 below round 3,
+    // |2 below round 7, and the masked word alone from round 7 on.
+    private static ushort RewriteSlot0GateFlags(ushort flags, int w)
+    {
+        int g = (flags | 0x20) & 0xFFF8;
+        if (w < 3) return (ushort)(g | 6);
+        if (w < 7) return (ushort)(g | 2);
+        return (ushort)g;
+    }
 
     private void InitStrategy(EntityRecord r, StrategicDrone d)
     {
@@ -1074,6 +1095,15 @@ public sealed class SkyCaptainSystem
                 Team14 = (ushort)_sys.Team,
                 Type18 = (byte)_sys.Team,
                 PositionX = o.Pos[0], PositionY = o.Pos[1], PositionZ = o.Pos[2],
+                // Entity +0x44 is the third row of the body basis (800324E0.c:17: the rows sit at
+                // +0x2C/+0x38/+0x44). func_80019310 gBuildBasisZFromPair writes rows[2] = the +0x78
+                // direction (80019310.c:46-49) at the hover tail (800324E0.c:382), and the spawn
+                // basis func_800193F8 stores the same row (800193F8.c:52-60). The angle gate of
+                // func_8005F6E8 dots this word against the aim vector (8005F6E8.c:302-320, dot at
+                // :303), so the owner carries the live row. The hover tick steps the slots before
+                // its tail rebuilds the basis (800324E0.c:373 before :382), so the row read here is
+                // the previous frame's - exactly the word retail reads at +0x44.
+                FacingX = o.BasisRows[2][0], FacingY = o.BasisRows[2][1], FacingZ = o.BasisRows[2][2],
                 // Retail updates entity +0x5C via gGteTransformVerticesWide (800324E0.c:384) from
                 // the model vertex table; HoverEnemy has no model transform yet, so +0x50 is used
                 // as the world-space aim/visibility anchor.
