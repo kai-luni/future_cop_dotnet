@@ -2359,7 +2359,13 @@ public sealed class LevelWeapons
                 anchorShot is not null ? (anchorShot.X, anchorShot.Y, anchorShot.Z) : null, basis.W,
                 anchorScale))) return;
         WeaponRibbonEmitter? emitter = null;
-        if (EmitterEffectParams.FromRecord(record) is { } parameters && (parameters.Flags & 4) == 0)
+        // gSpawnObjectFromTable.c:331 dispatches kind 0x57 to gCreateEmitterObject (func_800762B0)
+        // with no flag gate; the record's +0x56 flags word copied to object +0x8E
+        // (gCreateEmitterObject.c:190-207) only selects, through its bit 2 (flag 4), the untextured
+        // draw of gDrawRibbonList.c:318-334, 396-472 (DR_TPAGE 0xE10006A0 then two POLY_G4 0x3A
+        // half-ribbons per segment), which LevelScene.QueueWeaponRibbonEmitters already emits, so
+        // flag-4 records build the emitter too.
+        if (EmitterEffectParams.FromRecord(record) is { } parameters)
             emitter = new WeaponRibbonEmitter(parameters, (x, y, z), basis, Random, ParticleLights);
         // gSpawnObjectFromTable.c:347-351 / gApplySpawnTypeFlags.c:38-44: periodic emitters and
         // kind-0x59 glow actors are constructed solely through SpawnFactory so jitter PRNG draws,

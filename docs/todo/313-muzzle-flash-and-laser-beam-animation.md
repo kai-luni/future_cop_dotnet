@@ -372,15 +372,13 @@ made on that exact state):
   `func_8005A654` descriptor-rate resolution are not ported, so no rendered pixels come from the
   nodes. The negative-angle `func_80019668` draw of `gSpawnDynamicLightNode.c` is deliberately not
   reproduced (it would shift the shared mission PRNG stream); the raw request word is kept on the node.
-- **Kind-0x5A and untextured flag-4 kind-0x57 remain unported:** Kind `0x5A`
+- **Kind-0x5A remains unported:** Kind `0x5A`
   (`gCreateMeshFractureEntity` / `func_8004C920`, bucket 4, `gDrawDebrisFragments` /
-  `func_8004C5C8`, `gRunViewScenePasses.c:90`) and untextured flag-4 kind-`0x57` emitters (e.g.
-  weapon `0x13` column `0x6E`) remain unported and keep their `DrawWeaponEffectMarkers` debug
-  crosses until their draw paths are ported. The C explicitly takes the untextured path:
-  `gDrawRibbonList.c:318-334,396-472` emits a draw-mode word and up to two clipped Gouraud
-  quads, so this is not a negative settlement. The creation skip is
-  `src/FutureCop.View/LevelWeapons.cs:2361-2363`; a production-fire render regression and the
-  untextured packet/raster path still need to be implemented.
+  `func_8004C5C8`, `gRunViewScenePasses.c:90`) keeps its `DrawWeaponEffectMarkers` debug
+  cross until its draw path is ported. The untextured flag-4 kind-`0x57` emitters that shared
+  this bullet are delivered on `task/1225-313b` (see the newest Status block): weapon `0x13`
+  columns `0x6E`/`0x73` now build their `WeaponRibbonEmitter` on the production spawn path and
+  draw the retail untextured POLY_G4 ribbon of `gDrawRibbonList.c:318-334,396-472`.
 - **Delayed/periodic kind-0x59 child re-spawns:** `Kind59GlowActor.UpdateLifecycle`
   (`src/FutureCop.Game/LightObjectEffect.cs:480-556`) tracks the timers but discards the spawn
   flag instead of re-entering `gSpawnObjectFromTable` (`gUpdateSpawnNodeLifecycle.c:63-75`).
@@ -549,3 +547,67 @@ Delivered on `task/1224-313b` on top of base `c8ce2a8a181df3078de558ff0635630b4a
   temporary census test intentionally failed to print its diagnostic, and the removed large-step
   probe had an unproven liveness precondition; neither is acceptance evidence.
 
+## Status (2026-12-21, base cd239d69c22711c6c4d7119d9b3da73d3b042e10, task/1225-313b)
+
+Attempt 2 delivers the primary target: the flag-4 untextured kind-0x57 emitter draw on the
+production spawn path. The draw side already existed (`LevelScene.QueueWeaponRibbonEmitters`,
+`src/FutureCop.View/LevelScene.cs:6492-6532`, porting `gDrawRibbonList.c:318-334,396-472`: per
+segment one DR_TPAGE `0xE10006A0` word then two semi-transparent POLY_G4 `0x3A` half-ribbons,
+pinned by `BeamSweepEffectTests` for record `0x64`); the blocker was the spawn gate
+`(parameters.Flags & 4) == 0` in `LevelWeapons.SpawnEffect`, which skipped the
+`WeaponRibbonEmitter` construction so flag-4 records fell through to the
+`DrawWeaponEffectMarkers` debug cross.
+
+- **Fix** (`src/FutureCop.View/LevelWeapons.cs:2361-2368`): the gate is removed. Retail creates
+  the emitter with no flag gate (`gSpawnObjectFromTable.c:331` dispatches kind `0x57` to
+  `gCreateEmitterObject` / `func_800762B0`); the record's `+0x56` flags word copied to object
+  `+0x8E` (`gCreateEmitterObject.c:190-207`) only selects, through bit 2 (flag 4), the untextured
+  draw of `gDrawRibbonList.c:318-334` (`else tex = 0` at `:334`) and `:396-472`. The stale
+  `DrawWeaponEffectMarkers` doc bullet was updated (`src/FutureCop.View/LevelScene.cs:6588-6591`);
+  the cross skip itself (`effect.RibbonEmitter is not null`, `:6599`) is unchanged.
+- **Shipped-row census** (temporary diagnostic, since removed; CONFT.MIS, all banks): flag-4
+  kind-`0x57` records exist at row 0 columns `0x1F,0x34,0x47,0x66,0x75` and row 1 columns
+  `0x06,0x64,0x69,0x6E,0x73,0xA6,0xBF,0xC0,0xC4`. Cross-referenced against every shipped weapon
+  half (`WeaponCatalog.LoadRegistry`): only id `0x12` (action `0x11`, columns `0x64`/`0x69`,
+  already drawn through the ungated `AttachPartEffect` path, `LevelWeapons.cs:1073`) and id
+  `0x13` (action `0x02`, half A column `0x6E`, half B column `0x73`) reference flag-4 columns, so
+  the gate removal changes exactly the weapon-`0x13` secondaries on the player path. Columns
+  `0x6E`/`0x73` carry yaw 0 / pitch 0 / jitter 0, so the constructor and `Spawn()` make **no**
+  `func_80019668` draws and the shared mission PRNG stream is untouched. A first-wins scan
+  (`_spawnRow1`) vs factory-installed `Resolve` comparison over all row-1 columns found 0
+  differences, so the param source is unambiguous on shipped data.
+- **Regression** (`tests/FutureCop.Assets.Tests/LaserMuzzleBeamTests.cs:181-241`, replaces
+  `UnretiredFlag4Kind57SecondaryStillDrawsItsDebugCross`): `Flag4Kind57SecondaryDrawsUntexturedRibbonAndRetiresItsDebugCross`
+  fires shipped weapon `0x13` through `AdvanceSoloFrame` pad input (Cross, slot 1), asserts the
+  `0x6E` spawn builds a `WeaponRibbonEmitter` with `Flags & 4 != 0` anchored to the shot
+  (`gWeaponFireDispatch.c:287-297`), that the chain grows past the seeded node (limit word 39),
+  and over a 12-yaw render sweep that `WeaponEffectLines` is positive and even (exactly two
+  POLY_G4 quads per drawn segment; a surviving 3-line cross would make it odd) with a positive
+  pixel delta against an `EffectSpawns`-cleared control render.
+- **Digest table: no digest moved.** `LevelSceneRasterGoldenTests` 49/49 unchanged (the
+  deterministic replay holds Square/slot 0, never fires weapon `0x13`, and the `0x6E`/`0x73`
+  constructors draw no PRNG values); 0 pins rewritten.
+- **Counts** (env `FC_REQUIRE_RETAIL=1`, `FC_RETAIL_DISC="$PWD/build/disc/files"`,
+  `FUTURECOP_SLUS="$PWD/build/disc/files/SLUS_007.39"`; `--no-incremental` builds: Assets.Tests
+  0 errors rc 0, Gpu.Tests 0 errors rc 0; filtered runs, never the full suite):
+  assigned filter `EnemyBoltAndMuzzleTests|LaserMuzzleBeamTests|MuzzleEffectGeometryTests|
+  TurretMuzzlePartTests`: failed 0 / passed 26 / skipped 0, rc 0 (LaserMuzzleBeamTests alone
+  9/9 including the new regression; LevelSceneRasterGoldenTests alone 49/49, rc 0). Combined
+  blast-radius run adding `LevelSceneRasterGoldenTests|BeamSweepEffectTests|
+  PeriodicParticleEmitterTests|PlayerFireCreationSoundTests|WeaponReserveRecordSwapTests|
+  PlayerSecondaryEffectTests|Kind59GlowActorTests|EmitterParticleLightTests|
+  SecondPlayerWeaponTests|RocketSlotHitTests|SplitScreenViewTests`: failed 0 / passed 227 /
+  skipped 0, rc 0. The three `PeriodicParticleEmitterTests` that substitute a synthetic
+  kind-`0x5E` factory record at column `0x6E` stay green (they never render and their direct
+  `LevelWeapons` calls do not step the ribbon emitter).
+- **Mutation proof**: restoring the gate (`&& (parameters.Flags & 4) == 0` at
+  `LevelWeapons.cs:2368`), rebuilt `--no-incremental`, run `LaserMuzzleBeamTests`: failed 1 /
+  passed 8 / skipped 0, rc 1 (`Flag4Kind57SecondaryDrawsUntexturedRibbonAndRetiresItsDebugCross`
+  red). Byte-identical restore verified by SHA-256 pair on `src/FutureCop.View/LevelWeapons.cs`:
+  `4c5abd762338a8806723b87517ff6f9d442c4e725601c02385ffa1378e1c4800` before and after; rebuilt
+  `--no-incremental` and re-verified green (26/26 assigned, 227/227 combined).
+- **Not attempted**: the secondary goal (routing guided projectile terrain/leash retirement
+  through the deferred message-4 path) — the primary landed clean but the secondary is a
+  separate retirement-order port and was left for a dedicated attempt; its C trace stays in
+  `## Open`. The owner-gate and kind-`0x59` re-spawn items were not reopened (no
+  production-path witness), per the brief.

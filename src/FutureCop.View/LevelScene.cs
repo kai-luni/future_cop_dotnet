@@ -6585,8 +6585,10 @@ public sealed partial class LevelScene
     ///   renderer is still unported so <see cref="LevelWeapons.LightObjectNodes"/> is data coverage);
     /// - kind 0x59 (bucket 1, gDrawGlowNodeList / func_80070158): skipped when <see cref="WeaponEffectSpawn.GlowActor"/>
     ///   is built (drawn by <see cref="QueueGlowNodes"/> in <c>gRunViewScenePasses.c:93</c> order);
-    /// - kind 0x5A (bucket 4, gDrawDebrisFragments) and untextured flag-4 kind-0x57 emitters keep
-    ///   their stand-in crosses until their draw paths are ported.
+    /// - kind 0x5A (bucket 4, gDrawDebrisFragments) keeps its stand-in cross until its draw path is
+    ///   ported; untextured flag-4 kind-0x57 emitters draw their retail POLY_G4 ribbon through
+    ///   <see cref="QueueWeaponRibbonEmitters"/> (gDrawRibbonList.c:318-334, 396-472) and are skipped
+    ///   here like every emitter with a built <see cref="WeaponEffectSpawn.RibbonEmitter"/>.
     /// </summary>
     private int DrawWeaponEffectMarkers(Gte.Mat view)
     {
