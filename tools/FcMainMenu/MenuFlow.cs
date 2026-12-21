@@ -175,11 +175,11 @@ public sealed class MenuFlow
 
     /// <summary>
     /// D_8009FA2C: retail's frame tick counter. The per-vblank frame callback adds 5 to it on every
-    /// frame (gFrameCallback.c:60), including the vblanks a blocking movie playback waits through -
-    /// the demux deadline spin of gMovieStreamDemux.c:185-187 calls gVSyncWait(0) once per pass. This
-    /// port advances it by <see cref="FrameTickStep"/> per front-end frame (<see cref="AdvanceFrontEnd"/>)
-    /// and per waited movie vblank (<see cref="AdvanceMovieWaitFrame"/>); scene frames do not advance
-    /// it yet.
+    /// frame (gFrameCallback.c:60), whatever the screen state, including the vblanks a blocking movie
+    /// playback waits through - the demux deadline spin of gMovieStreamDemux.c:185-187 calls
+    /// gVSyncWait(0) once per pass. This port advances it by <see cref="FrameTickStep"/> per front-end
+    /// frame (<see cref="AdvanceFrontEnd"/>), per scene frame (<see cref="Advance"/>) and per waited
+    /// movie vblank (<see cref="AdvanceMovieWaitFrame"/>).
     /// </summary>
     public int FrameTickCounter { get; private set; }
 
@@ -193,16 +193,19 @@ public sealed class MenuFlow
 
     /// <summary>
     /// D_8009F870: the front-end idle deadline. Retail resets it to the frame counter + 9000 on a
-    /// button change (gUpdateAndDrawFrontEndMenu.c:166) and starts the attract loop once the counter
-    /// passes it (:168-177, not ported); gPlayMovieClip.c:59 extends it by the playback's elapsed
-    /// frame ticks so a watched clip does not count against the idle timeout.
+    /// button change of the front-end menu loop (gUpdateAndDrawFrontEndMenu.c:163-166, wired in
+    /// <see cref="HandleKey"/>/<see cref="HandleKeyRelease"/>) and starts the attract loop once the
+    /// counter passes it (:168-177, not ported); gPlayMovieClip.c:59 extends it by the playback's
+    /// elapsed frame ticks so a watched clip does not count against the idle timeout.
     /// </summary>
     public int IdleDeadline { get; set; }
 
     /// <summary>
-    /// D_8009F874: the composed-slice cache index of gComposeScreenSlices (gComposeScreenSlices.c:26
+    /// D_8009F874: the composed-slice cache index of gComposeScreenSlices (gComposeScreenSlices.c:66
     /// caches the descriptor index there); -1 means no slice is cached. gSetupFrontEndMenus.c:153
-    /// initializes it to -1 and gPlayMovieClip.c:58 resets it to -1 after every clip.
+    /// initializes it to -1 and gPlayMovieClip.c:58 resets it to -1 after every clip. Its reader is
+    /// the compositor's cache check (gComposeScreenSlices.c:63-64, cur == idx skips the slice
+    /// uploads), wired in <see cref="ComposeMenuBackdrop"/>.
     /// </summary>
     public sbyte OverlayDelay { get; set; } = -1;
 
@@ -365,6 +368,10 @@ public sealed class MenuFlow
     public void HandleKey(uint key)
     {
         if (_suppressedUntilRelease.Contains(key)) return;
+        // gUpdateAndDrawFrontEndMenu.c:163-166: on the front-end menu loop a button change resets
+        // D_8009F870 to the frame counter + 9000 (the menu-descriptor font-bank arm; the port draws
+        // no other bank). The scene loop (gRunSessionFrame) does not run this menu update.
+        if (Screen != MenuScreen.Scene) IdleDeadline = FrameTickCounter + 9000;
         var pa = FrontEnd;
         if (key == KeyQ && !(Screen == MenuScreen.Setup && FrontEnd.MenuDepth[0] != 0)) { ClearHeldKeys(); _suppressedUntilRelease.Clear(); Screen = MenuScreen.Quit; return; }
         bool accept = key == KeyEnter || key == KeyKpEnter || key == KeySpace, back = key == KeyEscape;
@@ -769,31 +776,99 @@ public sealed class MenuFlow
     /// is played through gPlayMovieClip(gPendingRowCapture, 1) before the transition switch. The capture
     /// itself is only ever set once per latch (gSelectCrimeWar2P.c:61-65, gHandleProfileListItem.c:189-194),
     /// so re-entry into the same screen plays nothing. A name the disc does not carry is skipped the way
-    /// gPlayVideoFile.c:149-153 returns 0 for it. The call carries the gPlayMovieClip guards of
-    /// gPlayMovieClip.c:44-59: the frame counter is saved and audio playback disabled before the draw
-    /// (:44-45), then re-enabled (:57), the composed-slice cache dropped (:58) and the idle deadline
-    /// extended by the ticks the playback waited through (:59).
+    /// gPlayVideoFile.c:149-153 returns 0 for it.
     /// </summary>
     private void PlayPendingMovie(PrecinctAssaultFrontEnd pa)
     {
         if (pa.PendingMovie is not { } name) return;
+        FrontEndMoviePlay? play = PlayMovieClip(name, FrontEndMovie.SmallLayout);
+        if (play == null) return; // no movie player: the helper already reported the request
+        if (play.Path == null) _out.WriteLine($"Movie missing from the disc: {name}");
+        else _out.WriteLine($"Movie {name}: {play.Result!.FramesPresented} frames");
+    }
+
+    /// <summary>
+    /// One gPlayMovieClip call (func_80082DDC) with the guards of gPlayMovieClip.c:44-59: the frame
+    /// counter is saved and audio playback disabled before the draw (:44-45), then re-enabled (:57),
+    /// the composed-slice cache dropped (:58) and the idle deadline extended by the ticks the
+    /// playback waited through (:59), in that order. A host without a movie player only reports the
+    /// request and runs no guards. The draw's layer open clears D_8009F4E0 (gOpenVideoLayer.c:100)
+    /// and the demux sets it again when the watched Cross bit is newly pressed at video chunk 4 or
+    /// later (gMovieStreamDemux.c:107-110), which is what <see cref="MovieAbortFlag"/> models.
+    /// </summary>
+    private FrontEndMoviePlay? PlayMovieClip(string name, int layout)
+    {
         if (FrontEndMovies == null)
         {
             _out.WriteLine($"Movie not yet played: {name}");
-            return;
+            return null;
         }
 
         // gPlayMovieClip.c:44-45: save D_8009FA2C and disable audio playback before the draw.
         int start = FrameTickCounter;
         SetAudioPlaybackEnabled(false);
-        FrontEndMoviePlay play = FrontEndMovies.Play(name, FrontEndMovie.SmallLayout);
+        MovieAbortFlag = false; // gOpenVideoLayer.c:100 clears D_8009F4E0 at the draw's layer open
+        FrontEndMoviePlay play = FrontEndMovies.Play(name, layout);
+        // gMovieStreamDemux.c:107-110: the demux sets the flag on the aborting Cross press. The
+        // port's demux result covers both watched bits (Cross | Start), but the host's skip poll
+        // only ever reports the Cross word (BootMovieSequence.SkipPadWord), so the result matches
+        // the retail flag on the production path.
+        if (play.Result?.Result == WveDemuxResult.Aborted) MovieAbortFlag = true;
         // gPlayMovieClip.c:57-59: re-enable audio playback, drop the composed-slice cache and extend
         // the idle deadline by the elapsed frame ticks, in that order.
         SetAudioPlaybackEnabled(true);
         OverlayDelay = -1;
         IdleDeadline += FrameTickCounter - start;
-        if (play.Path == null) _out.WriteLine($"Movie missing from the disc: {name}");
-        else _out.WriteLine($"Movie {name}: {play.Result!.FramesPresented} frames");
+        return play;
+    }
+
+    /// <summary>D_80011E60: the credits movie both mission-movie loops play after their list when
+    /// nothing aborted (gPlayCrimeWarMissionMovies.c:54-55, gPlayPrecinctMissionMovies.c:51-52).</summary>
+    public const string CreditsMovieName = "credits.wve";
+
+    /// <summary>
+    /// D_8009F4E0 (gMovieAbortFlag): cleared at each clip's layer open (gOpenVideoLayer.c:100) and
+    /// set by the demux on the aborting Cross press (gMovieStreamDemux.c:107-110). The mission-movie
+    /// loops read it after every clip (gPlayCrimeWarMissionMovies.c:48,
+    /// gPlayPrecinctMissionMovies.c:45) and before the credits movie (:54, :51).
+    /// </summary>
+    public bool MovieAbortFlag { get; private set; }
+
+    /// <summary>
+    /// func_80079FE0 (gPlayCrimeWarMissionMovies.c:37-58), the retail main-menu item table's entry 2
+    /// handler (D_8009BBF8, "CASE REVIEWS"): action 3 walks the eight entries of D_8009B724, plays
+    /// each record's nonzero +0x08 reel movie through gPlayMovieClip with layout 2 (:45-47), returns
+    /// early when D_8009F4E0 is set (:48-50) and plays the D_80011E60 credits movie with layout 0
+    /// when nothing aborted (:54-55).
+    /// </summary>
+    public void PlayCrimeWarMissionMovies(int action)
+    {
+        if (action != 3) return;
+        PlayMissionMovieList(PrecinctAssaultData.CrimeWarMissionList);
+    }
+
+    /// <summary>
+    /// func_8007A0A4 (gPlayPrecinctMissionMovies.c:34-55), the main-menu item table's entry 5 handler
+    /// (D_8009BBF8, "VICTORY PARADES"): the same loop over the five entries of D_8009B72C.
+    /// </summary>
+    public void PlayPrecinctMissionMovies(int action)
+    {
+        if (action != 3) return;
+        PlayMissionMovieList(PrecinctAssaultData.PrecinctAssaultMissionList);
+    }
+
+    /// <summary>The shared loop of func_80079FE0/func_8007A0A4 over one fixed mission-list table.</summary>
+    private void PlayMissionMovieList(sbyte[] list)
+    {
+        foreach (sbyte record in list)
+        {
+            // gWideTextTable[table[i]].unk08: the record's +0x08 reel-movie pointer; 0 means no clip.
+            string? movie = PrecinctAssaultData.MissionRecords[record].ReelMovie;
+            if (movie == null) continue;
+            PlayMovieClip(movie, 2);
+            if (MovieAbortFlag) return;
+        }
+        if (!MovieAbortFlag) PlayMovieClip(CreditsMovieName, 0);
     }
 
     /// <summary>
@@ -1096,6 +1171,32 @@ public sealed class MenuFlow
         _ => null,
     };
 
+    /// <summary>The VRAM pages the last successful slice compose left, keyed by <see cref="OverlayDelay"/>.</summary>
+    private FrontEndBackdrop? _composedSlices;
+
+    /// <summary>
+    /// func_800826A0's per-frame fragment into gComposeScreenSlices (asm/us/main.s:122589,
+    /// 132416-132425) with the D_8009F874 slice cache: the frame loads <see cref="OverlayDelay"/>
+    /// and the requested descriptor, and the compositor reads the cache first - a hit
+    /// (gComposeScreenSlices.c:64, cur == idx) skips the slice uploads and re-emits the tail sprites
+    /// from the pages the previous compose left, a miss uploads the slices and caches the index
+    /// (:66). gPlayMovieClip.c:58 resets the word to -1 after every clip, which is what forces the
+    /// re-compose on the next frame. Returns the composed picture, or null when the archive cannot
+    /// compose it (the caller keeps its flat fill); a failed compose leaves the cache untouched.
+    /// </summary>
+    public FrontEndBackdrop? ComposeMenuBackdrop(string? misPath, int descriptorIndex)
+    {
+        if (OverlayDelay == (sbyte)descriptorIndex && _composedSlices != null)
+            return _composedSlices; // cache hit: the slices are still in VRAM, no re-upload (:64)
+        FrontEndBackdrop? composed = FrontEndBackdrop.TryLoad(misPath, descriptorIndex);
+        if (composed != null)
+        {
+            _composedSlices = composed;
+            OverlayDelay = (sbyte)descriptorIndex; // gComposeScreenSlices.c:66 caches the index
+        }
+        return composed;
+    }
+
     /// <summary>
     /// Panel of the current submenu or match results; null on the main menu and in the scene.
     /// <paramref name="label"/> resolves a front-end text id (FE.MIS Ctrs) with a fallback string.
@@ -1299,6 +1400,9 @@ public sealed class MenuFlow
 
     public void HandleKeyRelease(uint key)
     {
+        // A release changes the polled pad word too, so it takes the same
+        // gUpdateAndDrawFrontEndMenu.c:166 reset as a press.
+        if (Screen != MenuScreen.Scene) IdleDeadline = FrameTickCounter + 9000;
         _heldKeys.Remove(key);
         _suppressedUntilRelease.Remove(key);
     }
@@ -1416,6 +1520,9 @@ public sealed class MenuFlow
         PadButtons externalButtons2 = PadButtons.None, AnalogPad? externalPad2 = null)
     {
         if (Screen != MenuScreen.Scene || !double.IsFinite(seconds) || seconds <= 0) return;
+        // gFrameCallback.c:60: the per-vblank callback adds 5 to D_8009FA2C on every frame whatever
+        // the screen state, so a scene frame advances the counter like a front-end frame does.
+        FrameTickCounter += FrameTickStep;
         Preview?.Advance(seconds);
         if (Level == null || !_enableLevelMovement) return;
 

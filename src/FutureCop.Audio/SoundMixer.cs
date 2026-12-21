@@ -1669,9 +1669,17 @@ public sealed class SoundMixer
                             right += (float)(r0 + (r1 - r0) * frac) * movieGain;
                         }
                         movie.DecodedPosition += movieStep;
+                        // gServiceMovieAudioIrq.c:102-106: retail writes the movie clock word
+                        // (gMovieAudioState+0x7B24) only from the SPU IRQ service, and only when the
+                        // consumed-bytes table entry is nonzero; on an underrun the service uploads
+                        // the embedded fallback silence buffer (:91-97) with no clock entry, so the
+                        // clock holds. The consumed count therefore advances only for output frames
+                        // that actually mixed decoded samples - advancing it per mixed frame on an
+                        // empty ring free-ran the clock ahead of the demux's frame deadlines
+                        // (gMovieStreamDemux.c:185-187).
+                        movie.ConsumedSourceSamples += movieStep;
+                        movie.MixedOutputFrames++;
                     }
-                    movie.ConsumedSourceSamples += movieStep;
-                    movie.MixedOutputFrames++;
                 }
 
                 stereoOutput[f * 2] = (short)Math.Clamp((int)MathF.Round(left), short.MinValue, short.MaxValue);
