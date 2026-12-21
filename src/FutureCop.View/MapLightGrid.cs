@@ -430,7 +430,7 @@ public sealed class MapLightGrid
     /// clear, unlinks every node whose key is at or below the frame stamp and returns it to the
     /// pool. Retail calls it from the gSpawnDynamicLightNode pool retry
     /// (gSpawnDynamicLightNode.c:136), from gDrawCellWindowObjects (gDrawCellWindowObjects.c:71-74,
-    /// draw unported) and from a periodic sweep.
+    /// <see cref="MapCellNodeDraw.DrawCellWindowObjects"/>) and from a periodic sweep.
     /// </summary>
     public void ReapExpired()
     {

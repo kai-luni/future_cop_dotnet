@@ -244,8 +244,8 @@ public sealed class LevelWeapons
     /// list is the emitter-particle path (gSpawnParticleLight) pinned by its own tests; retail
     /// allocates both from the one D_8009F784 pool (gSpawnDynamicLightNode.c, func_80049C38).
     /// Todo 323: each node also materializes as a D_8009F780 grid node in <see cref="MapLightGrid"/>
-    /// (grid + update ported; the gDrawCellWindowObjects/gDrawMapCellNode draw is still unported,
-    /// so no pixels come from these yet).
+    /// (grid + update ported; the scene draws the grid through gDrawCellWindowObjects /
+    /// gDrawMapCellNode, <see cref="MapCellNodeDraw"/>).
     /// </summary>
     public List<ParticleLight> LightObjectNodes { get; } = new();
 

@@ -316,4 +316,99 @@ public sealed class MapLightGridTests
         Assert.DoesNotContain(node, weapons.LightObjectNodes);
         Assert.DoesNotContain(light, Chain(grid, cell));
     }
+
+    /// <summary>
+    /// Production path of the draw: the CONFT Square muzzle light, placed in the D_8009F780 grid by the
+    /// spawn chain, is drawn by the environment pass through gDrawCellWindowObjects -&gt; gDrawMapCellNode
+    /// (gDrawViewLayers.c:69-70) on every rendered frame while the effect lives, and draws nothing once
+    /// the effect retired. The first rendered frame's eye, rotation, cell and clock are exactly the
+    /// square-draw scenario of tests/golden/map-cell-node.vectors, so the emitted packet must equal the
+    /// packet the original gDrawMapCellNode.c emits for that state (one POLY_GT4, code 0x3E, the light
+    /// colour 127/32/32, ABR 1, the Cpyr record 5 texture words). A control render without the map-cell
+    /// layer shows that the packet reaches the rasterizer and changes only pixels inside its quad.
+    /// </summary>
+    [ConftFact]
+    public void SquareMuzzleLightDrawsThroughTheCellWindowWhileAliveAndNotAfterExpiry()
+    {
+        string mission = LevelSceneRetirementTests.FindMission()
+            ?? throw new InvalidOperationException("Retail disc not found.");
+        var scene = new LevelScene(mission);
+        scene.EnableMechMovement();
+        scene.EnableFiring();
+        var weapons = scene.Weapons!;
+        var grid = weapons.MapLightGrid!;
+        weapons.Slots.Timers[0] = 0;
+        WeaponEffectSpawn? spawn = null;
+        for (int frame = 0; frame < 9 && spawn is null; frame++)
+        {
+            scene.AdvanceSoloFrame(5, 1, 0x04000000, AnalogPad.Digital);
+            spawn = weapons.EffectSpawns.FirstOrDefault(e => e.Column == 0x14);
+        }
+        Assert.NotNull(spawn);
+        Assert.Equal(LightObjectEffect.SpawnKind, spawn!.Kind);
+        var light = Assert.Single(spawn.LightNodes!).MapLightNode;
+        Assert.NotNull(light);
+        int cell = light!.Cell;
+        Assert.Contains(light, Chain(grid, cell));
+
+        scene.Render(new LevelCamera());
+        string[] golden = MapCellNodeDrawTests.Vectors().Single(t => t[0] == "square-draw");
+        var rotation = Gte.Load(scene.LastView!.Value with { Tx = 0, Ty = 0, Tz = 0 });
+        int at = Array.IndexOf(golden, "cam");
+        Assert.Equal((Int(golden[at + 1]), Int(golden[at + 2]), Int(golden[at + 3])), scene.Eye);
+        at = Array.IndexOf(golden, "rot");
+        Assert.Equal(golden.Skip(at + 1).Take(9).Select(Int).ToArray(), rotation.R.Select(r => (int)r).ToArray());
+        at = Array.IndexOf(golden, "ft");
+        Assert.Equal(Int(golden[at + 1]), grid.FrameTime);
+        at = Array.IndexOf(golden, "cell");
+        Assert.Equal(cell, Int(golden[at + 1]) + grid.Width * Int(golden[at + 2]));
+        uint[] expected = golden.Skip(Array.IndexOf(golden, "out") + 1).Select(w => Convert.ToUInt32(w, 16)).ToArray();
+        var packet = Assert.Single(scene.MapCellNodePackets);
+        Assert.Equal(expected, packet);
+        Assert.Equal(0x3E20207Fu, packet[1]);              // code 0x3E + b/g/r of the node (+0x09..+0x0B)
+
+        // Control: the same frame without the map-cell layer differs only inside the quad.
+        byte[] lit = (byte[])scene.Rgb.Clone();
+        scene.MapCellNodesDisabledForTests = true;
+        scene.Render(new LevelCamera());
+        scene.MapCellNodesDisabledForTests = false;
+        Assert.Empty(scene.MapCellNodePackets);
+        int minX = Math.Min(Math.Min(X(packet[2]), X(packet[5])), Math.Min(X(packet[8]), X(packet[11])));
+        int maxX = Math.Max(Math.Max(X(packet[2]), X(packet[5])), Math.Max(X(packet[8]), X(packet[11])));
+        int minY = Math.Min(Math.Min(Y(packet[2]), Y(packet[5])), Math.Min(Y(packet[8]), Y(packet[11])));
+        int maxY = Math.Max(Math.Max(Y(packet[2]), Y(packet[5])), Math.Max(Y(packet[8]), Y(packet[11])));
+        int changed = 0;
+        for (int p = 0; p < lit.Length / 3; p++)
+        {
+            if (lit[p * 3] == scene.Rgb[p * 3] && lit[p * 3 + 1] == scene.Rgb[p * 3 + 1] && lit[p * 3 + 2] == scene.Rgb[p * 3 + 2])
+                continue;
+            changed++;
+            int px = p % LevelScene.Width, py = p / LevelScene.Width;
+            Assert.InRange(px, minX, maxX);
+            Assert.InRange(py, minY, maxY);
+        }
+        Assert.True(changed > 0, "the map-cell packet changed no rendered pixels");
+
+        // Every rendered frame while the first light lives draws it (its packet stays in the pass).
+        int aliveFrames = 0;
+        for (int frame = 0; frame < 60 && weapons.LightObjectNodes.Contains(spawn.LightNodes![0]); frame++)
+        {
+            scene.Render(new LevelCamera());
+            Assert.Contains(scene.MapCellNodePackets, p => p.SequenceEqual(expected));
+            aliveFrames++;
+            scene.AdvanceSoloFrame(5, 1, 0, AnalogPad.Digital);
+        }
+        Assert.True(aliveFrames > 1);
+
+        // After every column-0x14 light retired the cell window draws nothing.
+        for (int frame = 0; frame < 120 && weapons.EffectSpawns.Any(e => e.Column == 0x14); frame++)
+            scene.AdvanceSoloFrame(5, 1, 0, AnalogPad.Digital);
+        Assert.DoesNotContain(weapons.EffectSpawns, e => e.Column == 0x14);
+        Assert.DoesNotContain(light, Chain(grid, cell));
+        scene.Render(new LevelCamera());
+        Assert.Empty(scene.MapCellNodePackets);
+    }
+
+    private static int X(uint xy) => (short)(xy & 0xFFFF);
+    private static int Y(uint xy) => (short)(xy >> 16);
 }
