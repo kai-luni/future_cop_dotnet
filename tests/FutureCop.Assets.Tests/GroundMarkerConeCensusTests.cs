@@ -13,6 +13,69 @@ namespace FutureCop.Assets.Tests;
 public sealed class GroundMarkerConeCensusTests
 {
     [RetailFact]
+    public void StreamedCactFillFourBytesBeforeBlockBoundaryIsReassembled()
+    {
+        byte[] bytes = File.ReadAllBytes(Path.Combine(LevelTerrainTests.FindDisc()!, "CW", "M2C.MIS"));
+        var payload = MisFile.ReassembleStreamedPayload(bytes, 0x1d9fc0, 120);
+        Assert.NotNull(payload);
+        Assert.Equal(ChunkReader.TagValue("tACT"), BinaryPrimitives.ReadUInt32LittleEndian(payload));
+        Assert.Equal(0x181, BinaryPrimitives.ReadInt32LittleEndian(payload.AsSpan(8)));
+        Assert.Equal(ChunkReader.TagValue("aRSL"), BinaryPrimitives.ReadUInt32LittleEndian(payload.AsSpan(84)));
+    }
+
+    [RetailFact]
+    public void StreamedCactFillEightBytesBeforeBlockBoundaryIsReassembled()
+    {
+        byte[] bytes = File.ReadAllBytes(Path.Combine(LevelTerrainTests.FindDisc()!, "CW", "M3A.MIS"));
+        var payload = MisFile.ReassembleStreamedPayload(bytes, 0x1affbc, 80);
+        Assert.NotNull(payload);
+        Assert.Equal(ChunkReader.TagValue("tACT"), BinaryPrimitives.ReadUInt32LittleEndian(payload));
+        Assert.Equal(0x71, BinaryPrimitives.ReadInt32LittleEndian(payload.AsSpan(8)));
+        Assert.Equal(ChunkReader.TagValue("aRSL"), BinaryPrimitives.ReadUInt32LittleEndian(payload.AsSpan(52)));
+    }
+
+    [RetailFact]
+    public void RetailSpawnBankRestoresRowAfterCsfx()
+    {
+        byte[] bytes = File.ReadAllBytes(Path.Combine(LevelTerrainTests.FindDisc()!, "PA", "CONFT.MIS"));
+        var factory = SpawnTableFactory.FromMission(bytes);
+        Assert.Equal(0x57, factory.GetCell(1, 0x64)!.Type);
+        Assert.Equal(0x57, factory.GetCell(1, 0x69)!.Type);
+    }
+
+    [RetailFact]
+    public void RetailSpawnBankReassemblesSplitCsfxRecords()
+    {
+        byte[] bytes = File.ReadAllBytes(Path.Combine(LevelTerrainTests.FindDisc()!, "PA", "CONFT.MIS"));
+        var row1 = EnemySpawnTable.ScanBankRecords(bytes, 1);
+        var split = row1.Single(r => r.Column == 0x6B && r.Kind == 0x5C);
+        Assert.Equal(0x1C, BinaryPrimitives.ReadUInt16LittleEndian(split.Payload.AsSpan(0x52)));
+    }
+
+    [RetailFact]
+    public void RetailSlotDescriptorsDoNotOverwriteSpawnBank()
+    {
+        byte[] bytes = File.ReadAllBytes(Path.Combine(LevelTerrainTests.FindDisc()!, "PA", "CONFT.MIS"));
+        var row0 = EnemySpawnTable.ScanBankRecords(bytes, 0);
+        Assert.DoesNotContain(row0, r => r.Kind == 0x5B);
+        var factory = SpawnTableFactory.FromMission(bytes);
+        Assert.Equal(0x5C, factory.GetCell(0, 0xDC)!.Type);
+        Assert.Null(factory.GetCell(1, 0xDC));
+    }
+
+    [RetailFact]
+    public void RetailResolveReturnsInstalledRecordAfterOccupancyGate()
+    {
+        byte[] bytes = File.ReadAllBytes(Path.Combine(LevelTerrainTests.FindDisc()!, "CW", "LAX1.MIS"));
+        var factory = SpawnTableFactory.FromMission(bytes);
+        var resolved = EnemySpawnTable.ResolveRecord(bytes, 0, 0x3D);
+        Assert.NotNull(resolved);
+        Assert.Equal(0x59, resolved!.Kind);
+        Assert.Equal(0x105, BinaryPrimitives.ReadInt32LittleEndian(resolved.Payload));
+        Assert.Equal(factory.Resolve(0, 0x3D)!.Payload, resolved.Payload);
+    }
+
+    [RetailFact]
     public void ShippedPlayerBeamImpactCandidatesIncludeFlaggedConeColumns()
     {
         string disc = LevelTerrainTests.FindDisc()!;
@@ -26,11 +89,12 @@ public sealed class GroundMarkerConeCensusTests
         foreach (string path in paths)
         {
             byte[] bytes = File.ReadAllBytes(path);
+            var factory = SpawnTableFactory.FromMission(bytes);
             var installed = new Dictionary<(int Row, byte Column), SpawnTableRecord>();
             foreach (int row in new[] { 0, 1 })
             foreach (var r in EnemySpawnTable.ScanBankRecords(bytes, row))
             {
-                installed[(row, r.Column)] = r;
+                installed[(row, r.Column)] = factory.Resolve(row, r.Column)!;
                 if (r.Kind != 0x5C) continue;
                 raw++;
                 if ((BinaryPrimitives.ReadUInt16LittleEndian(r.Payload.AsSpan(0x52)) & 0x400) != 0)
@@ -52,8 +116,8 @@ public sealed class GroundMarkerConeCensusTests
                 candidates.Add($"{Path.GetFileName(Path.GetDirectoryName(path))}/{Path.GetFileName(path)}:{record.Id:X2}:{half.ObjWord0E:X2}");
             }
         }
-        Assert.Equal((590, 28, 6, 28), (raw, flaggedRaw, flaggedInstalled, action11));
-        Assert.Equal(new[] { "CW/M1A1.MIS:12:6B", "CW/M3B.MIS:12:6B", "CW/UN.MIS:12:6B" }, candidates.OrderBy(x => x).ToArray());
+        Assert.Equal((604, 0, 0, 28), (raw, flaggedRaw, flaggedInstalled, action11));
+        Assert.Empty(candidates);
     }
 
     [RetailFact]
@@ -67,11 +131,12 @@ public sealed class GroundMarkerConeCensusTests
         foreach (string path in Directory.GetFiles(Path.Combine(disc, dir), "*.MIS"))
         {
             byte[] bytes = File.ReadAllBytes(path);
+            var factory = SpawnTableFactory.FromMission(bytes);
             var installed = new Dictionary<(int Row, byte Column), SpawnTableRecord>();
             foreach (int row in new[] { 0, 1 })
             foreach (var r in EnemySpawnTable.ScanBankRecords(bytes, row))
             {
-                installed[(row, r.Column)] = r;
+                installed[(row, r.Column)] = factory.Resolve(row, r.Column)!;
                 if (r.Kind == 0x5A)
                     fractureColumns[r.Payload[0x34]] = fractureColumns.GetValueOrDefault(r.Payload[0x34]) + 1;
             }
@@ -85,12 +150,12 @@ public sealed class GroundMarkerConeCensusTests
                 }
             }
         }
-        Assert.Equal(473, installedFractures);
+        Assert.Equal(449, installedFractures);
         Assert.Equal(new[] { (0,301), (4,29), (9,1), (17,14), (78,14), (85,14), (91,14),
             (138,28), (139,14), (154,14), (185,14), (187,14), (231,1), (233,1) },
             fractureColumns.Select(kv => (kv.Key, kv.Value)).ToArray());
-        Assert.Equal(new[] { (0,0,93), (5,0,14), (123,0,14), (125,0,14), (133,0,14),
-            (135,0,14), (201,0,10), (236,0,1), (255,0,1) },
+        Assert.Equal(new[] { (0,0,84), (5,0,14), (123,0,14), (125,0,14), (133,0,14),
+            (135,0,14), (201,0,14) },
             ribbonFields.Select(kv => (kv.Key.Child, kv.Key.Field1A, kv.Value)).ToArray());
     }
 
@@ -164,9 +229,9 @@ public sealed class GroundMarkerConeCensusTests
                 int payloadSize = BinaryPrimitives.ReadInt32LittleEndian(bytes.AsSpan(p + 32));
                 byte[]? buf = ReassembleShocPayload(bytes, p, payloadSize);
                 Assert.NotNull(buf);
+                Assert.Equal(buf, MisFile.ReassembleStreamedPayload(bytes, p, payloadSize));
                 if (resTag == csfxTag)
                 {
-                    Assert.Equal(buf, MisFile.ReassembleStreamedPayload(bytes, p, payloadSize));
                     csfxCount++;
                     csfxStreams.Add(buf!);
                 }

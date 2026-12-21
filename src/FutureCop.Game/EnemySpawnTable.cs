@@ -1,15 +1,13 @@
 using System.Buffers.Binary;
+using FutureCop.Assets;
 
 namespace FutureCop.Game;
 
 /// <summary>
-/// One D_800A7040 (gSpawnRecordMap) spawn record as the standalone <c>tACT</c> chunk stream of a
-/// mission archive installs it: kind at payload +0x04 (the gSpawnObjectFromTable dispatch byte,
-/// gSpawnObjectFromTable.c:315-341), column id at +0x14 and the child column at +0x15
-/// (gInstallSpawnRecord, 8003C404.c:57-69). The port's <see cref="MapObjectRegistry"/> loads the
-/// Csfx/Cact-embedded descriptors; this scan walks the standalone chunk stream that carries the
-/// runtime spawn table (e.g. CONFT.MIS 0x61968.. row-0 bank), including the 0x56 chunks that
-/// switch D_8009F310 (gSpawnTableRow).
+/// One D_800A7040 (gSpawnRecordMap) spawn record from a reassembled Csfx or Cact resource:
+/// kind at payload +0x04 (gSpawnObjectFromTable.c:315-341), column at +0x14 and child at +0x15
+/// (gInstallSpawnRecord.c:55-69). Csfx row switches are local to each resource
+/// (gParseCsfxChunks.c:60-62,79,115).
 /// </summary>
 public sealed record SpawnTableEntry(byte Kind, byte Column, byte ChildColumn, int Row)
 {
@@ -28,9 +26,8 @@ public sealed record SpawnTableEntry(byte Kind, byte Column, byte ChildColumn, i
 public sealed record SpawnTableRecord(byte Kind, byte Column, byte ChildColumn, int Row, byte[] Payload);
 
 /// <summary>
-/// Read-only lookup over a mission archive's D_800A7040 spawn table: the standalone <c>tACT</c>
-/// chunk stream scanned in file order, with 0x56 chunks switching the active row exactly like
-/// func_8003C404 installs them (8003C404.c:55-69, 8003BFD0.c:79).
+/// Read-only lookup over a mission archive's D_800A7040 spawn table. Reassembles Csfx and Cact
+/// resources in archive order; Csfx row switches are scoped to each resource.
 /// </summary>
 public static class EnemySpawnTable
 {
@@ -54,12 +51,18 @@ public static class EnemySpawnTable
     /// </summary>
     public static SpawnTableRecord? ResolveRecord(ReadOnlySpan<byte> mission, int row, byte column)
     {
+        SpawnTableRecord? installed = null;
         foreach (var record in ScanBankRecords(mission, row))
-            if (record.Column == column) return record;
-        return null;
+        {
+            if (record.Column != column) continue;
+            // gQueueDeferredGroundSpawn.c:68,80-83 retains an occupied flagged slot.
+            if (installed is not null && (Flags(installed) & Flags(record) & 1) != 0) continue;
+            installed = record;
+        }
+        return installed;
     }
 
-    /// <summary>Every spawn record installed into bank <paramref name="row"/>, in file order.</summary>
+    /// <summary>Every spawn-record candidate for bank <paramref name="row"/>, in file order.</summary>
     public static List<SpawnTableEntry> ScanBank(ReadOnlySpan<byte> mission, int row)
     {
         var entries = new List<SpawnTableEntry>();
@@ -73,24 +76,50 @@ public static class EnemySpawnTable
     {
         var entries = new List<SpawnTableRecord>();
         int activeRow = 0;
-        for (int p = 0; p + 12 <= mission.Length; p += 4)
+        uint shoc = ChunkReader.TagValue("SHOC"), shdr = ChunkReader.TagValue("SHDR");
+        uint csfx = ChunkReader.TagValue("Csfx"), cact = ChunkReader.TagValue("Cact");
+        for (int p = 0; p <= mission.Length - 0x3C; p += 4)
         {
-            if (Word(mission, p) != Tact) continue;
-            int length = (int)Word(mission, p + 4);
-            if (length < 0x18 || p + length > mission.Length) continue;
-            ReadOnlySpan<byte> data = mission.Slice(p + 8, length - 8);
-            byte type = data[4];
-            if (type == 0x56)
+            if (Word(mission, p) != shoc || Word(mission, p + 16) != shdr) continue;
+            uint resource = Word(mission, p + 24);
+            if (resource != csfx && resource != cact) continue;
+            uint requestId = Word(mission, p + 28);
+            var payload = MisFile.ReassembleStreamedPayload(mission, p, (int)Word(mission, p + 32));
+            if (payload is null) continue;
+            int savedRow = activeRow;
+            // gParseCsfxChunks.c:60-62,79,115 resets and restores the row.
+            if (resource == csfx) activeRow = 0;
+            for (int q = 0; q <= payload.Length - 8;)
             {
-                activeRow = (int)Word(data, 0x14);
-                continue;
+                int length = (int)Word(payload, q + 4);
+                if (length < 8 || length > payload.Length - q) break;
+                ReadOnlySpan<byte> data = payload.AsSpan(q + 8, length - 8);
+                if (data.Length < 0x18) { q += length; continue; }
+                if (resource == cact &&
+                    (requestId == 0 || Word(payload, q) != Tact || Word(data, 0) != requestId))
+                {
+                    q += length;
+                    continue;
+                }
+                // gLoadActorChunk.c:102-105 and gFindSectionPayload.c:46-60 select one matching tACT.
+                byte type = data[4];
+                if (resource == csfx && type == 0x56)
+                    activeRow = (int)Word(data, 0x14);
+                else if (type is >= 0x57 and <= 0x5E && type != 0x5B && activeRow == row)
+                {
+                    // gParseCsfxChunks.c:93-95 and gLoadActorDef5B.c:39-44 use the slot table.
+                    entries.Add(new SpawnTableRecord(type, data[0x14], data[0x15], activeRow, data.ToArray()));
+                }
+                if (resource == cact) break;
+                q += length;
             }
-            if (type is < 0x57 or > 0x5E) continue;
-            if (activeRow == row)
-                entries.Add(new SpawnTableRecord(type, data[0x14], data[0x15], activeRow, data.ToArray()));
+            if (resource == csfx) activeRow = savedRow;
         }
         return entries;
     }
+
+    private static ushort Flags(SpawnTableRecord record) => record.Payload.Length < 0x34 ? (ushort)0 :
+        BinaryPrimitives.ReadUInt16LittleEndian(record.Payload.AsSpan(0x32));
 
     private static uint Word(ReadOnlySpan<byte> data, int offset) =>
         BinaryPrimitives.ReadUInt32LittleEndian(data.Slice(offset, 4));

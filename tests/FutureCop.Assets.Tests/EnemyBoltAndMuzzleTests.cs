@@ -173,8 +173,8 @@ public class EnemyBoltAndMuzzleTests
     /// <summary>
     /// What CONFT column 0xDC row 0 is: the standalone tACT stream installs a kind-0x5C record
     /// (gSpawnDomeMeshEffect, gSpawnObjectFromTable.c:321-323) with child column 0xDD (kind 0x57
-    /// emitter). Row 1 holds a kind-0x5B record there, which the spawn switch maps to no object
-    /// (gSpawnObjectFromTable.c:339-341). Same stream in all five shipped PA missions.
+    /// emitter). Row 1 has no 0xDC record: gLoadActorDef5B.c:39-44 writes the slot table, not
+    /// D_800A7040. Same stream in all five shipped PA missions.
     /// </summary>
     [ConftTheory]
     [InlineData("CONFT.MIS")]
@@ -195,7 +195,7 @@ public class EnemyBoltAndMuzzleTests
         Assert.Equal(0xDD, entry.ChildColumn);
         // The fire tail always passes row 0 (8005F6E8.c:432-441), so the bank-1 record is not it.
         var row1 = EnemySpawnTable.Resolve(bytes, 1, 0xDC);
-        Assert.Equal(0x5B, row1!.Kind);
+        Assert.Null(row1);
     }
 
     /// <summary>

@@ -617,11 +617,10 @@ public sealed class BeamRibbonTracerTests
         foreach (string path in files)
         {
             byte[] data = File.ReadAllBytes(Path.Combine(disc, path));
-            var row1 = new Dictionary<int, SpawnTableRecord>();
+            var factory = SpawnTableFactory.FromMission(data);
             foreach (var record in EnemySpawnTable.ScanBankRecords(data, 1))
             {
                 row1Records++;
-                row1.TryAdd(record.Column, record);
                 if (record.Kind != 0x58 || record.Payload.Length < 0x4C) continue;
                 ribbonRecords++;
                 if (BinaryPrimitives.ReadInt16LittleEndian(record.Payload.AsSpan(0x38)) > 1)
@@ -634,8 +633,8 @@ public sealed class BeamRibbonTracerTests
                 foreach (var half in new[] { definition.HalfA, definition.HalfB })
                 {
                     if (half is null || half.Action != 0x0B || half.SecondaryColumn == 0) continue;
-                    if (!row1.TryGetValue(half.SecondaryColumn, out var s1)) continue;
-                    if (s1.Kind != 0x58 || s1.Payload.Length < 0x4C) continue;
+                    var s1 = factory.Resolve(1, (byte)half.SecondaryColumn);
+                    if (s1 is null || s1.Kind != 0x58 || s1.Payload.Length < 0x4C) continue;
                     reachable++;
                     if (BinaryPrimitives.ReadInt16LittleEndian(s1.Payload.AsSpan(0x38)) > 1)
                         reachableMulti.Add($"{path} column 0x{half.SecondaryColumn:X2}");
@@ -643,12 +642,11 @@ public sealed class BeamRibbonTracerTests
             }
         }
 
-        // Measured at this head over the 15 CW/PA missions: 2329 row-1 records, 183 of them
-        // kind 0x58, and 152 of those ask for more than one strip - no shipped 0x0B half names one of
-        // them: the 28 halves that resolve a kind-0x58 record all resolve a single-strip record.
-        Assert.Equal(2329, row1Records);
-        Assert.Equal(183, ribbonRecords);
-        Assert.Equal(152, multiStripRecords);
+        // Reassembled retail records (gParseStreamedModuleChunks.c:106-124) over all 15 missions:
+        // 1566 row-1 records, 168 ribbons, 140 multi-strip, 28 reachable single-strip halves.
+        Assert.Equal(1566, row1Records);
+        Assert.Equal(168, ribbonRecords);
+        Assert.Equal(140, multiStripRecords);
         Assert.Equal(28, reachable);
         Assert.Empty(reachableMulti);
     }

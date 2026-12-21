@@ -162,3 +162,44 @@ streams).
   byte-identically and rebuilt `--no-incremental` green).
 - Full Retail `FutureCop.Assets.Tests` suite (`FC_REQUIRE_RETAIL=1`) and asset-free CI both pass
   with 0 failures.
+
+## Open
+
+- Lead/package integration must run the full Retail suite on the exact combined delivery SHA and
+  verify asset-free CI; this worker was explicitly restricted to filtered runs. Board closure and
+  independent review remain separate. Todo 315 is not implemented here.
+- The 507 retail audio headers scanned contain no `FILL` within eight bytes of a read-block boundary;
+  shared-helper boundary regressions prove the common gate, but no direct `SoundBank` boundary case
+  can be witnessed from these retail sound streams without manufacturing input state.
+
+## Status (2026-12-21, base 08901699d26d921e6b7a754535eb52aca56e602c, task/1224-314)
+
+- The mission and audio loaders now share the `FILL`-first reassembler, retaining the audio loader's
+  28-byte header and final-packet padding rules (`gParseStreamedModuleChunks.c:94-124,188-190`).
+  The bank scan consumes reassembled streams in archive order, selects Cact by section ID and tag
+  (`gLoadActorChunk.c:102-105`, `gFindSectionPayload.c:46-60`), scopes the Csfx row
+  (`gParseCsfxChunks.c:60-62,79,115`), excludes slot descriptors (`gParseCsfxChunks.c:93-95`,
+  `gLoadActorDef5B.c:39-44`), and resolves with the occupancy gate
+  (`gQueueDeferredGroundSpawn.c:68,80-83`).
+- Across 15 archives the independent stream comparison verifies all 28 Csfx and 6,016 Cact streams;
+  the production scan gives 604 raw kind-0x5C records and zero `+0x52 & 0x400` hits. The flag and
+  candidate negatives formerly attributed to raw packet headers are therefore settled for the shipped
+  census. Row-1 0x64 and 0x69 are kind 0x57 in all 14 armed missions, and 168 installed row-1
+  0x58 records remain. Census assertions now use installed factory records where appropriate.
+- Numeric census pins changed: `(590,28,6,28)` -> `(604,0,0,28)`; installed fractures 473 -> 449;
+  ribbon row-1/raw/multi 2329/183/152 -> 1566/168/140; installed ribbon histogram
+  `(0,0,93),(5,0,14),(123,0,14),(125,0,14),(133,0,14),(135,0,14),(201,0,10),(236,0,1),(255,0,1)`
+  -> `(0,0,84),(5,0,14),(123,0,14),(125,0,14),(133,0,14),(135,0,14),(201,0,14)`;
+  old waking entries M1A1/M3B/M4A1/UN:6B plus UN:E8 -> 6B in all 14 armed missions. These changes
+  reflect reassembled packets, restored rows, slot routing and the actual occupancy gate, not new
+  fixture goldens. No raster digest moved: all 49 `LevelSceneRasterGoldenTests` passed unchanged.
+- Retail filters, `Failed/Passed/Skipped`, rc: CellEvent 0/9/0, GroundMarker 0/10/0,
+  EnemyBoltAndMuzzle 0/8/0, BeamRibbonTracer 0/13/0, LevelSceneRasterGolden 0/49/0,
+  DeferredSpawnStreaming 0/8/0, RetailSound 0/5/0, SoundBankRouting 0/2/0 (each rc 0).
+  Forced non-incremental build rc 0 (26 warnings, 0 errors); baseline six-class filter was
+  0/91/0, rc 0.
+- Forced-build mutations: old FILL gate 2/0/0, raw packet slicing 1/0/0, row leak 1/0/0,
+  and inclusion of kind 0x5B 1/0/0 (each rc 1); restored regression filter 0/6/0, rc 0.
+  SHA-256 before/after: `MisFile.cs` both
+  `dc0db93d4f82128bce1defb99935e8eb3aa11f78f94fde5e5a51ab945c43c9cf`;
+  `EnemySpawnTable.cs` both `d88b654597b873e950636080f79ff4cd82adaafcd49e8c4ca3f97a11bb9dd7fe`.
