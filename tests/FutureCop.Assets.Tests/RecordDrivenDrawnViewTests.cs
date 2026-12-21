@@ -351,9 +351,11 @@ public sealed class RecordDrivenDrawnViewTests
     /// 1) Morphing P2 to hover on CONFT 2P through <see cref="LevelScene.AdvanceSplitFrame"/> feeds
     /// <c>p2.Progress</c> into <see cref="LevelScene.SecondChaseCamera"/> while P1 stays at bias 0,
     /// and <see cref="LevelScene.RenderSplit"/> draws each pass from its own retail eye.
-    /// 2) Spawning both players in a shipped negative-heading hover mission (<c>PA/HK.MIS</c>) feeds
-    /// <c>Progress = 0x10000</c> into <see cref="ChaseCameraState.PlaceAtSpawn"/> for both players
-    /// (<c>gResetActorAndPlaceView.c:278-281</c>, <c>gPlaceCameraFromPreset.c:79-81</c>).
+    /// 2) Spawning both players in a shipped negative-heading hover mission (<c>PA/HK.MIS</c>)
+    /// leaves <c>Progress = 0x10000</c> on the bodies but places both spawn eyes with height
+    /// bias 0, because retail clears <c>state+0xBC</c> before the spawn eye call
+    /// (<c>gResetActorAndPlaceView.c:241,278-281</c>; the hover value is written only later by
+    /// <c>gResetCompoundEntityAnimation.c:127-129</c>).
     /// </summary>
     [ConftFact]
     public void SplitHoverMorphAndHoverSpawnPassProgressHeightBiasForBothPlayers()
@@ -421,7 +423,10 @@ public sealed class RecordDrivenDrawnViewTests
                 expectedP2Eye, passes[1]!.Pass.Origin)),
             MatKey(passes[1]!.View));
 
-        // Part B: PA/HK.MIS negative-heading hover spawn — both players' PlaceAtSpawn eyes use Progress = 0x10000.
+        // Part B: PA/HK.MIS negative-heading hover spawn — both players carry Progress = 0x10000,
+        // but retail clears +0xBC before the spawn eye call (gResetActorAndPlaceView.c:241,278-281),
+        // so each PlaceAtSpawn eye equals the independent computation with arg8: 0 and differs from
+        // the arg8: 0x10000 version by more than 9,000 units.
         string disc = LevelTerrainTests.FindDisc()!;
         string hkPath = Path.Combine(disc, "PA", "HK.MIS");
         Assert.True(File.Exists(hkPath), $"expected shipped PA/HK.MIS at {hkPath}");
@@ -436,14 +441,14 @@ public sealed class RecordDrivenDrawnViewTests
             var expectedSpawnEye = IndependentComputeCameraEye(body.X, body.Y, body.Z,
                 body.Angle, cam.CameraYaw, cam.CameraPitch,
                 ChaseCameraState.ComputeBoomDistance(cam.CameraPitch),
-                0, 0x4000, 0, zoom: 0, arg8: body.Progress);
-            var biasZeroSpawnEye = IndependentComputeCameraEye(body.X, body.Y, body.Z,
+                0, 0x4000, 0, zoom: 0, arg8: 0);
+            var progressBiasSpawnEye = IndependentComputeCameraEye(body.X, body.Y, body.Z,
                 body.Angle, cam.CameraYaw, cam.CameraPitch,
                 ChaseCameraState.ComputeBoomDistance(cam.CameraPitch),
-                0, 0x4000, 0, zoom: 0, arg8: 0);
+                0, 0x4000, 0, zoom: 0, arg8: body.Progress);
             Assert.Equal(expectedSpawnEye, cam.Eye);
-            Assert.True(EyeDistance(expectedSpawnEye, biasZeroSpawnEye) > 9_000,
-                "expected hover-spawn PlaceAtSpawn heightBias shift >9000 units");
+            Assert.True(EyeDistance(expectedSpawnEye, progressBiasSpawnEye) > 9_000,
+                "expected hover-spawn arg8:0 eye to differ from the arg8:0x10000 eye by >9000 units");
         }
     }
 }

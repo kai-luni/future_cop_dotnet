@@ -287,10 +287,13 @@ public sealed class ChaseCameraState
 
     /// <summary>
     /// Initializes the chase camera at player spawn (<c>gResetActorAndPlaceView</c>,
-    /// <c>src/game/gameplay-ai/gResetActorAndPlaceView.c:237-289</c>), passing the player's
-    /// form-change progress word (<c>state+0xBC</c> / <c>MechBody.Progress</c>) as
-    /// <c>gComputeCameraEye</c>'s <c>arg8</c> height bias (<c>gResetActorAndPlaceView.c:278-281</c>,
-    /// <c>gPlaceCameraFromPreset.c:79-81</c>).
+    /// <c>src/game/gameplay-ai/gResetActorAndPlaceView.c:237-289</c>). Retail clears the
+    /// form-change progress word (<c>state+0xBC</c>) to 0 before the spawn eye call
+    /// (<c>gResetActorAndPlaceView.c:241,278-281</c>), so the spawn eye always passes
+    /// <c>gComputeCameraEye</c>'s <c>arg8</c> height bias 0; the hover value 0x10000 is written
+    /// only afterwards by <c>gResetCompoundEntityAnimation.c:127-129</c>, called at the end of
+    /// <c>gInitPlayerUnit</c>. <paramref name="heightBias"/> remains for callers that place a
+    /// camera outside the retail spawn path.
     /// </summary>
     public void PlaceAtSpawn(int posX, int posY, int posZ, int heading, int heightBias = 0)
     {
