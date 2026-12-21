@@ -106,12 +106,23 @@ action-0x0F message-9 chain (weapon-pass item 5).
 
 ## Open
 
-- Whether the contact-impact spawn's kind-0x5C node (columns 0x66/0x6B, of which 0x6B carries
-  +0x2E = 50 and +0x30 = 2048) propagates its tagged `res->flags` team bit (`0x08`/`0x10`) all
-  the way through `gDrawGroundMarker` (`LevelSceneEnemyVisuals.DrawGroundMarker` currently passes
-  source `0`/`null`) stays with the weapon-pass item 6 / ground-marker follow-up.
 - Kai's visual/gameplay check of the rendered flag-4 untextured `POLY_G4` beam-sweep ribbon on
   screen remains before board closure.
+- `gDrawGroundMarker`'s tilted cone branch (:95-107) stays unported (it needs the node basis the
+  port does not keep); it selects no team source, so no team-bit work remains there. The flat
+  branch's link-colour fallback (`e->unk1C->unk04` when the link exists and its +0x38 is 0,
+  :121-127) is likewise unported because the port's node keeps no link; every shipped
+  weapon-spawned marker node is now either team-tagged (carried) or takes the 0 source.
+- Fidelity question for the lead (deliberately not changed here): the disc's player spawn record
+  (tACT+8) carries +0x00 = the plain actor id (12/16 in PA/CONFT.MIS, verified in the disc bytes)
+  and `gInitEntityBase.c:119` copies it to the entity's +0x14, while the spawners OR 0x8000
+  themselves (`gSpawnDirectShot.c:73`, `gSpawnStaticProjectile.c:114`). The port's standing
+  convention (`LevelWeapons.OwnerSourceWord`, pinned by the message-0x0E and D_8009F374 rows of
+  `BeamSweepEffectTests`) models a player's +0x14 word as `RecordId | 0x8000` at raw-read sites;
+  the new marker path follows that convention to stay consistent with the sibling D_8009F374
+  blast in the same function. Whether raw +0x14 reads should deliver the plain id instead is
+  lead-owned.
+- The full retail Assets/Gpu suites stay lead-owned; this task ran filtered classes only.
 
 ## Status (2026-12-21, base c8a623123969c0ef4bdc5c998f1b01417a31929c, task/1224-315b)
 
@@ -172,3 +183,48 @@ and draw path:
   - Pre-mutation `src/FutureCop.View/LevelWeapons.cs` sha256: `c217ae488e856dd5981615bd9fa910646362a16ff5e12656b1dfd18d5831c7e8`;
   - Mutated (`return 0;` at top of `HandleBeamSweepEffect`, sha256 `b43765da920a87d20924a4441847417e5aa1e2a88183b93429033b85661a2418`), rebuilt `--no-incremental`: `BeamSweepEffectTests` turned RED (`Failed: 6, Passed: 0, Skipped: 0, rc=1`);
   - Restored byte-identically (sha256 `c217ae488e856dd5981615bd9fa910646362a16ff5e12656b1dfd18d5831c7e8`), rebuilt `--no-incremental`: `BeamSweepEffectTests` GREEN (`Failed: 0, Passed: 6, Skipped: 0, rc=0`).
+
+## Status (2026-12-21, base bed40557de5e5f8b40eb3b9725e6be2fe75d8a26, task/1225-315)
+
+Landed the beam-sweep impact marker's team-bit colour source (the first `## Open` item of the
+1224-315b block): the kind-0x5C impact node's tagged `res->flags` team bit now reaches
+`DrawGroundMarker`, which selects the blast's source record as `gDrawGroundMarker.c:115-129` does.
+
+- **C evidence verified**: `gSpawnBeamContactImpact.c:44-47` places `res->flags` at node +0x10,
+  the byte `gDrawGroundMarker` reads as `e->unk10`; :102-125 (and `gSweepBeamSegments.c:327-354`)
+  write 0x08/0x10 by owner kind 1/0x12 and the target's +0xC1. The flat branch (:108-129) selects
+  D_8009FA58[0] (bit 0x08) / D_8009FA58[1] = D_8009FA5C (bit 0x10) / the link's +0x04 / 0 and
+  passes the record as func_800410BC's arg3, which reads its +0x14 as the message word and passes
+  the record itself as the message source (`gApplyRadialContactDamage.c:177-183`). The cone branch
+  (:95-107) selects no team source. `gAttachPartEffect.c` writes no `res->flags`, so the
+  attach-path muzzle spawn keeps source 0.
+- **`src/FutureCop.View/LevelWeapons.cs`**: `OnCellEventNode` (:216) now carries the node's +0x10
+  team byte; the impact spawn passes `ComputeImpactTeamFlag`'s result (:1418,
+  `gSpawnBeamContactImpact.c:102-125`), the attach-path muzzle spawn passes 0 (:996).
+- **`src/FutureCop.View/LevelSceneEnemyVisuals.cs`**: `AddCellEventNode` (:231) forwards the team
+  byte into `DomeMuzzleEffect`; `GroundMarkerCall` (:156) records the selected source word;
+  `DrawGroundMarker` (:268, selection :276-287) picks P1 (`_playerUnit`) / P2 (`_secondPlayerUnit`)
+  / 0-null by the team bits, flat branch only, and passes the pair to `ApplyBandedRadialDamage`
+  (:297-299). The source word follows the port's player +0x14 convention (`RecordId | 0x8000`,
+  `LevelWeapons.OwnerSourceWord`) - see the `## Open` fidelity question.
+- **`src/FutureCop.View/BeamGeometry.cs`**: `DomeMuzzleEffect.TeamFlags` (:920, ctor :875) is the
+  node's +0x10 team byte, 0 for every non-impact spawn.
+- **Regression test**: `BeamSweepEffectTests.BeamImpactMarkerColourSourceFollowsTheTaggedTeamBit`
+  (:417) fires the shipped id-0x12 half 1 (emitter 0x69, impact 0x6B with +0x2E = 50) through
+  `AdvanceSoloFrame` as P1 and through `AdvanceSplitFrame` with P2's own pad word as P2 in a
+  competitive CONFT session, asserting the 0x08/0x10 impact tags, the marker calls' source words
+  (P1 0x800C vs P2 0x8010) and that every message-9 hit a probe 8000 units off the impact point
+  (outside the 2048 spawn-blast radius of record +0x30) carries the respective player's word and
+  entity.
+- **Filtered counts (retail env, unpiped, rc on the next line)**: `BeamSweepEffectTests` 7 passed /
+  0 failed / 0 skipped, rc=0; `EnemyBoltAndMuzzleTests` 8/0/0, rc=0; `GroundMarkerConeCensusTests`
+  10/0/0, rc=0; `CellEventConsumptionTests` 9/0/0, rc=0; `LevelSceneRasterGoldenTests` 49/0/0,
+  rc=0. `FutureCop.Gpu.Tests` build: 0 errors.
+- **Digests**: no raster golden digest moved (49/49 green); no pin re-recorded.
+- **Mutation proof** (`src/FutureCop.View/LevelSceneEnemyVisuals.cs`): pre-mutation sha256
+  `136ceed0e72bccaac9b8891b0e2fe21ae8c7394445f556347b4abd999a12d698`; mutated (team-bit selection
+  replaced by `PlayerUnit? unit = null;`, i.e. the source back to 0/null) sha256
+  `ea18dee09e21c345f310aceda0d07bdf24752173af6d35adff223813744d124d`, rebuilt `--no-incremental`:
+  `BeamSweepEffectTests` RED (Failed: 1, Passed: 6, Skipped: 0, rc=1; the failure shows
+  `SourceWord = 0`); restored byte-identically (sha256 `136ceed0e72bccaac9b8891b0e2fe21ae8c7394445f556347b4abd999a12d698`
+  unchanged), rebuilt `--no-incremental`: GREEN (7/0/0, rc=0).

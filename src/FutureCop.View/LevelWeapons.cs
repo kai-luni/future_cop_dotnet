@@ -207,10 +207,13 @@ public sealed class LevelWeapons
     /// handler builds the node from the installed record.
     /// </summary>
     /// <summary>
-    /// Kind-<c>0x5C</c> effect node spawned by <c>gWriteCellEventValue</c>: column, spawn position and
-    /// the <c>gBuildNodePlacement</c> width (<c>object-&gt;unk12</c>, <c>gSpawnObjectFromTable.c:380</c>).
+    /// Kind-<c>0x5C</c> effect node spawned by <c>gWriteCellEventValue</c>: column, spawn position,
+    /// the <c>gBuildNodePlacement</c> width (<c>object-&gt;unk12</c>, <c>gSpawnObjectFromTable.c:380</c>)
+    /// and the node's <c>+0x10</c> team bits (<c>res-&gt;flags</c>). Only the beam-impact spawns tag
+    /// them (<c>gSpawnBeamContactImpact.c:102-125</c>, <c>gSweepBeamSegments.c:327-354</c>); every
+    /// other spawn passes 0.
     /// </summary>
-    public Action<byte, int, int, int, short>? OnCellEventNode { get; set; }
+    public Action<byte, int, int, int, short, byte>? OnCellEventNode { get; set; }
 
     /// <summary>
     /// The creation-sound tail of gSpawnObjectFromTable (<c>:424-478</c>) for every object a player
@@ -988,7 +991,9 @@ public sealed class LevelWeapons
         // by the same frame's stream pass - so the node is announced whichever one created it, with
         // the object->unk12 width resolved by gBuildNodePlacement.c:254-262 (:380).
         if (record.Kind == SpawnTableEntry.KindDomeMeshEffect)
-            OnCellEventNode?.Invoke(column, body.X, body.Y, body.Z, _created[0].NodeWidth);
+            // gAttachPartEffect tags no res->flags team bits; only the impact spawns do
+            // (gSpawnBeamContactImpact.c:102-125, gSweepBeamSegments.c:327-354).
+            OnCellEventNode?.Invoke(column, body.X, body.Y, body.Z, _created[0].NodeWidth, 0);
         // The fire path's own record of the spawn: its lifetime and param word. A kind-0x5C entry is
         // no longer drawn from here - the scene's node list draws it (LevelSceneEnemyVisuals).
         EffectSpawns.Add(new WeaponEffectSpawn(column, record.Kind, 1, value, ArmSecondaryLifetime,
@@ -1410,7 +1415,8 @@ public sealed class LevelWeapons
             byte teamFlag = ComputeImpactTeamFlag(owner, linkedPlayer);
             var primary = _created[0];
             if (primary.Record.Kind == SpawnTableEntry.KindDomeMeshEffect)
-                OnCellEventNode?.Invoke(node.ImpactColumn, pos.X, pos.Y, pos.Z, primary.NodeWidth);
+                OnCellEventNode?.Invoke(node.ImpactColumn, pos.X, pos.Y, pos.Z, primary.NodeWidth,
+                    teamFlag);
             EffectSpawns.Add(new WeaponEffectSpawn(node.ImpactColumn, primary.Record.Kind, row,
                 arg1, BeamGeometry.ImpactEffectParam, pos.X, pos.Y, pos.Z, null, 0, false)
             {

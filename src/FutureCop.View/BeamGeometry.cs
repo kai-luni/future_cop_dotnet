@@ -947,12 +947,13 @@ internal sealed class DomeMuzzleEffect
     private short _previousWidth;
 
     internal DomeMuzzleEffect(SpawnTableRecord record, DomePatchMesh? mesh, int x, int y, int z,
-        short? nodeWidth = null)
+        short? nodeWidth = null, byte teamFlags = 0)
     {
         Mesh = mesh;
         (X, Y, Z) = (x, y, z);
         Row = record.Row;
         Column = record.Column;
+        TeamFlags = teamFlags;
         var p = record.Payload;
         short S16(int offset) => BinaryPrimitives.ReadInt16LittleEndian(p.AsSpan(offset));
         _growth = S16(0x34);
@@ -984,6 +985,14 @@ internal sealed class DomeMuzzleEffect
     internal int Z { get; }
     internal DomePatchMesh? Mesh { get; }
     internal int Flags { get; }
+
+    /// <summary>
+    /// The node's <c>+0x10</c> flags byte team bits (<c>0x08</c> P1 / <c>0x10</c> P2) that
+    /// <c>gSpawnBeamContactImpact.c:102-125</c> and <c>gSweepBeamSegments.c:327-354</c> write into
+    /// <c>res-&gt;flags</c> after the impact spawn, and that <c>gDrawGroundMarker.c:115-129</c>
+    /// reads to select the flat branch's source record. Zero for every other kind-0x5C node.
+    /// </summary>
+    internal byte TeamFlags { get; }
 
     /// <summary>Spawn-table bank of the source record, the row the installed cell word is read from.</summary>
     internal int Row { get; }

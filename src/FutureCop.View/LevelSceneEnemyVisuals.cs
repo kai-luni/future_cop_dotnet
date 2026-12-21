@@ -150,10 +150,11 @@ public sealed partial class LevelScene
 
     /// <summary>
     /// One func_8006D520 call of the last tick: the node and the words of the flat branch it asked
-    /// for (gDrawGroundMarker.c:131-134).
+    /// for (gDrawGroundMarker.c:131-134), plus the source word the branch selected for the blast
+    /// (:115-129) - the tagged player's +0x14 word, or 0 when no team bit is set.
     /// </summary>
     internal readonly record struct GroundMarkerCall(int Row, byte Column, int Strength, int Radius,
-        int DeadZone);
+        int DeadZone, uint SourceWord);
 
     /// <summary>
     /// The func_8006D520 calls of the last <see cref="AdvanceEnemyMuzzleEffects"/>, in tick order
@@ -223,13 +224,16 @@ public sealed partial class LevelScene
     /// gTickEffectNodes, and nothing in retail keeps it out of that tick because a player fired it.
     /// The node's position is the spawn position, the words 9..11 of the placement
     /// gSpawnObjectFromTable.c:386-388 copies into the object. The tick of the frame runs before the
-    /// fire, so the node is first stepped in the next frame.
+    /// fire, so the node is first stepped in the next frame. <paramref name="teamFlags"/> is the
+    /// node's +0x10 team byte: the impact spawns carry the bits gSpawnBeamContactImpact.c:102-125
+    /// tagged, every other spawn passes 0.
     /// </summary>
-    private void AddCellEventNode(byte column, int x, int y, int z, short nodeWidth)
+    private void AddCellEventNode(byte column, int x, int y, int z, short nodeWidth, byte teamFlags)
     {
         var record = ResolveEffectRecord(1, column);
         if (record is not { Kind: SpawnTableEntry.KindDomeMeshEffect, Payload.Length: >= 0x54 }) return;
-        _domeMuzzleEffects.Add(new DomeMuzzleEffect(record, DomeMeshOf(record), x, y, z, nodeWidth));
+        _domeMuzzleEffects.Add(new DomeMuzzleEffect(record, DomeMeshOf(record), x, y, z, nodeWidth,
+            teamFlags));
     }
 
     private DomePatchMesh? DomeMeshOf(SpawnTableRecord record)
@@ -248,11 +252,18 @@ public sealed partial class LevelScene
     /// writes that block's words 9..11 from the placement), the strength is <c>+0x2E</c> (:103,
     /// :131), the radius <c>(+0x12 + +0x70) &lt;&lt; 4</c> - doubled under flags bit 0x10 - and the
     /// flat branch's inner dead zone <c>+0x9A &lt;&lt; 4</c> (:131-134), banded mode 2 under bit 0x40.
-    /// Colour: the object's +0x10 flags byte selects D_8009FA58 / D_8009FA5C for bits 8 / 0x10 and
-    /// the link's +0x04 otherwise (:115-129). An installed row-1 cell never carries those bits
-    /// (gInstallSpawnRecord clears the cell's low byte, 8003C404.c:57, and row 1 only adds bit 1),
-    /// and the port's node keeps no link, so the source word both branches publish is 0.
-    /// The tilted cone branch (:95-107) is not ported; see the todo's <c>## Open</c>.
+    /// Colour: the flat branch (:108-129) passes the blast's source record selected by the node's
+    /// +0x10 flags byte - bit 0x08 answers D_8009FA58[0] (player 1), bit 0x10 D_8009FA58[1]
+    /// (player 2, the D_8009FA5C slot), else the link's +0x04 when the link exists and its +0x38
+    /// is 0, else 0 (:115-129). func_800410BC then reads the record's +0x14 as the message word and
+    /// passes the record itself as the message source (gApplyRadialContactDamage.c:177-183). The
+    /// beam-impact spawns carry the team bits gSpawnBeamContactImpact.c:102-125 tagged after the
+    /// spawn, so an installed row-1 cell scan alone never shows them; the port's node keeps no
+    /// link (e->unk1C), so an untagged node - and a tag whose player slot is empty, where retail's
+    /// global reads null - stays 0/null. The word follows the port's player +0x14 convention
+    /// (LevelWeapons.OwnerSourceWord, pinned by the message-0x0E and D_8009F374 rows of
+    /// BeamSweepEffectTests). The tilted cone branch (:95-107) selects no team source and is not
+    /// ported; see the todo's <c>## Open</c>.
     /// </summary>
     private void DrawGroundMarker(DomeMuzzleEffect effect)
     {
@@ -261,8 +272,22 @@ public sealed partial class LevelScene
             : effect.Size + effect.Thickness) << 4;
         // :133: the dead zone is +0x9A, the width the previous marker call left, not the live one.
         int deadZone = effect.PreviousWidth << 4;
+        // :115-129, flat branch only: the +0x10 team bits select the source record.
+        uint sourceWord = 0;
+        LiveEntity? source = null;
+        if ((effect.Flags & 0x400) == 0)
+        {
+            PlayerUnit? unit = (effect.TeamFlags & 0x08) != 0 ? _playerUnit
+                : (effect.TeamFlags & 0x10) != 0 ? _secondPlayerUnit
+                : null;
+            if (unit is not null)
+            {
+                source = unit;
+                sourceWord = unchecked((uint)unit.RecordId) | 0x8000u;
+            }
+        }
         LastGroundMarkerCalls.Add(new GroundMarkerCall(effect.Row, effect.Column, effect.Strength,
-            radius, deadZone));
+            radius, deadZone, sourceWord));
         // :95: bit 0x400 selects the tilted gApplyConeContactDamage branch, which needs the node
         // basis the port does not keep; gDrawGroundMarker.c:108-135 is the branch of every
         // weapon-spawned cell (their +0x52 bit 0x400 is clear).
@@ -270,8 +295,8 @@ public sealed partial class LevelScene
         if (Entities is not { } world) return;
         int mode = (effect.Flags & 0x40) != 0 ? 2 : 0;
         RadialContactDamage.ApplyBandedRadialDamage(world,
-            new[] { effect.X, effect.Y, effect.Z }, effect.Strength, radius, 0, null, deadZone,
-            (byte)mode);
+            new[] { effect.X, effect.Y, effect.Z }, effect.Strength, radius, sourceWord, source,
+            deadZone, (byte)mode);
     }
 
     private int DrawEnemyMuzzleMarkers(Gte.Mat view)
