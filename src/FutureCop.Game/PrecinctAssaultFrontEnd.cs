@@ -72,10 +72,24 @@ public sealed class PrecinctAssaultFrontEnd
     public int PlayerSelection2;         // D_8009F8F4
     public int[] Ready = new int[2];     // D_8009F8E0 / D_8009F8E4
     public int ActivePlayer;             // D_8009F8B8
-    public sbyte[] MenuDepth = new sbyte[2]; // D_8009F8C0 / D_8009F8C1
+    public sbyte[] MenuDepth = new sbyte[2]; // D_8009F8C0 / D_8009F8C1 (also the per-player name-edit flag, gHandleNameEntryGrid.c:95-100)
     public sbyte SelectedRow;            // D_8009F87E
     public sbyte LineCount;              // D_8009F87F
     public byte UiHold;                  // D_8009F8BD
+    /// <summary>
+    /// D_800A6FE0: the front-end name table, nine bytes per player (eight characters plus the NUL
+    /// gDecodeGlyphsToName writes at dst[len]). The field starts on the executable defaults
+    /// D_8009F474/D_8009F47C (asm/us/main.s:167457-167465 holds "Play 1"/"Play 2"); boot replaces
+    /// them with the text ids 0xC8/0xD2 when those resolve (gSetupTitleScreenPlayerNames.c:53-64).
+    /// The loadout screen draws the slots (gDrawLoadoutScreen.c:79-81,108).
+    /// </summary>
+    public byte[] PlayerNameTable { get; } = BootNameTable();
+    /// <summary>D_800A3928: the eight glyph cells per player the name edit session encodes into and
+    /// decodes from (gHandleNameEntryGrid.c:97,102).</summary>
+    public byte[] NameEntryCells { get; } = new byte[2 * NameEntryGlyphs.CellCount];
+    /// <summary>D_8009F8F8: the glyph cursor word per player, zeroed when a session opens
+    /// (gHandleNameEntryGrid.c:101).</summary>
+    public int[] NameEntryCursor { get; } = new int[2];
     public string ModuleName = PrecinctAssaultData.InitialModuleName; // D_8009B300
     public string? PendingModule;        // D_8009F3EC
     public byte LoadScreen = PrecinctAssaultData.InitialLoadScreen;  // D_8009F3F0
@@ -291,6 +305,122 @@ public sealed class PrecinctAssaultFrontEnd
         if (Ready[player] != 0)
         {
             if (player == 1) p2 = 110; else p1 = 110;
+        }
+    }
+
+    /// <summary>D_8009F474/D_8009F47C: the executable default player names copied when the text
+    /// ids 0xC8/0xD2 do not resolve (asm/us/main.s:167457-167465 holds "Play 1"/"Play 2").</summary>
+    public const string DefaultPlayer1Name = "Play 1";
+    public const string DefaultPlayer2Name = "Play 2";
+
+    private static byte[] BootNameTable()
+    {
+        var table = new byte[18];
+        CopyName(table, 0, DefaultPlayer1Name);
+        CopyName(table, 1, DefaultPlayer2Name);
+        return table;
+    }
+
+    /// <summary>gBiosStrcpy into one nine-byte slot: the bytes plus the NUL; the rest of the slot
+    /// keeps its previous content (zero in the boot image).</summary>
+    private static void CopyName(byte[] table, int player, string name)
+    {
+        int slot = player * 9;
+        for (int i = 0; i < name.Length; i++) table[slot + i] = (byte)name[i];
+        table[slot + name.Length] = 0;
+    }
+
+    /// <summary>func_8007799C gSetupTitleScreenPlayerNames (gSetupTitleScreenPlayerNames.c:53-64):
+    /// resolves the text ids 0xC8/0xD2 into the two name-table slots when the string exists and
+    /// is shorter than nine bytes, otherwise copies the executable defaults. <paramref name="lookup"/>
+    /// is gLookupTextString (func_80089914); null means it returned 0, so both names take the
+    /// defaults (:57,:64).</summary>
+    public void SetupTitleScreenPlayerNames(Func<ushort, string?>? lookup)
+    {
+        for (int player = 0; player < 2; player++)
+        {
+            string? text = lookup?.Invoke((ushort)(player == 0 ? 0xC8 : 0xD2));
+            CopyName(PlayerNameTable, player,
+                text is { Length: < 9 } ? text : player == 0 ? DefaultPlayer1Name : DefaultPlayer2Name);
+        }
+    }
+
+    /// <summary>The committed name of one player: the C string in its nine-byte D_800A6FE0 slot
+    /// (gDecodeGlyphsToName writes the characters and the NUL at dst[len], gDecodeGlyphsToName.c:34-46;
+    /// boot strcpy writes its own NUL). This is the string gDrawLoadoutScreen.c:79-81,108 draws.</summary>
+    public string PlayerName(int player)
+    {
+        var slot = PlayerNameTable.AsSpan(player * 9, 9);
+        int len = slot.IndexOf((byte)0);
+        if (len < 0) len = slot.Length;
+        Span<char> chars = stackalloc char[len];
+        for (int i = 0; i < len; i++) chars[i] = (char)slot[i];
+        return new string(chars);
+    }
+
+    /// <summary>func_8007ABBC gHandleNameEntryGrid, state actions (gHandleNameEntryGrid.c:94-151);
+    /// the draw (action 0, :153-206) reads NameEntryCells/NameEntryCursor/MenuDepth. The player
+    /// index is D_8009F8B8 and every field is per player: the edit flag is MenuDepth[player]
+    /// (D_8009F8C0), the cursor NameEntryCursor[player] (D_8009F8F8), the cells NameEntryCells
+    /// (D_800A3928 + player * 8) and the name PlayerNameTable (D_800A6FE0 + player * 9). Actions:
+    /// 3 toggles the edit session, 4/5 step the glyph under the cursor, 1/2 move the cursor;
+    /// 4/5/1/2 are gated on the edit flag being set.</summary>
+    public void HandleNameEntryGrid(int action, int player)
+    {
+        switch (action)
+        {
+            case 3: // accept: toggle the edit session (:94-103)
+                if (MenuDepth[player] != 0)
+                {
+                    // Leaving decodes the cells back into the name table and clears the flag (:97-98).
+                    NameEntryGlyphs.Decode(PlayerNameTable.AsSpan(player * 9, 9),
+                        NameEntryCells.AsSpan(player * NameEntryGlyphs.CellCount, NameEntryGlyphs.CellCount),
+                        NameEntryGlyphs.CellCount, NameEntryGlyphs.Alphabet);
+                    MenuDepth[player] = 0;
+                }
+                else
+                {
+                    MenuDepth[player] = 1;                 // :100
+                    NameEntryCursor[player] = 0;           // :101
+                    NameEntryGlyphs.Encode(PlayerNameTable.AsSpan(player * 9, 9),
+                        NameEntryCells.AsSpan(player * NameEntryGlyphs.CellCount, NameEntryGlyphs.CellCount),
+                        NameEntryGlyphs.Alphabet);         // :102
+                }
+                break;
+            case 4: // up: step the glyph down, wrapping 0 to D_8009F87C - 1 (:106-118)
+                if (MenuDepth[player] != 0)
+                {
+                    Sounds.Add(0x46);                      // :109
+                    ref byte down = ref NameEntryCells[player * NameEntryGlyphs.CellCount + NameEntryCursor[player]];
+                    if (down != 0) down--;
+                    else down = (byte)(NameEntryGlyphs.Alphabet.Length - 1);
+                }
+                break;
+            case 5: // down: step the glyph up, wrapping D_8009F87C to 0 (:120-131)
+                if (MenuDepth[player] != 0)
+                {
+                    Sounds.Add(0x46);                      // :123
+                    ref byte up = ref NameEntryCells[player * NameEntryGlyphs.CellCount + NameEntryCursor[player]];
+                    up++;
+                    if (up >= NameEntryGlyphs.Alphabet.Length) up = 0;
+                }
+                break;
+            case 1: // right: move the cursor right, wrapping 8 to 0 (:133-141)
+                if (MenuDepth[player] != 0)
+                {
+                    NameEntryCursor[player]++;
+                    if (NameEntryCursor[player] >= NameEntryGlyphs.CellCount) NameEntryCursor[player] = 0;
+                    Sounds.Add(0x47);                      // :140
+                }
+                break;
+            case 2: // left: move the cursor left, wrapping below 0 to 7 (:143-151)
+                if (MenuDepth[player] != 0)
+                {
+                    NameEntryCursor[player]--;
+                    if (NameEntryCursor[player] < 0) NameEntryCursor[player] = NameEntryGlyphs.CellCount - 1;
+                    Sounds.Add(0x47);                      // :150
+                }
+                break;
         }
     }
 

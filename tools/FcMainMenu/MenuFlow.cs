@@ -82,11 +82,9 @@ public sealed class MenuFlow
     /// <summary>Highlighted row of the setup and loadout panels.</summary>
     public int Selected { get; private set; }
     private int _secondSelected;
-    public string PlayerName { get; private set; } = "PLAYER";
-    /// <summary>Retail name cells (D_800A3928 + player * 8): eight glyph indices into
-    /// <see cref="NameEntryGlyphs.Alphabet"/>, padded with the space glyph
-    /// (gHandleNameEntryGrid.c:94-105, gEncodeNameToGlyphs.c:34-52).</summary>
-    private readonly byte[] _nameCells = new byte[NameEntryGlyphs.CellCount];
+    /// <summary>The committed name of player 0: the C string in its D_800A6FE0 slot of the
+    /// front-end name table (gDecodeGlyphsToName.c:34-46, gDrawLoadoutScreen.c:108).</summary>
+    public string PlayerName => FrontEnd.PlayerName(0);
     /// <summary>The running mech preview when <see cref="SceneKind.Wireframe"/> was chosen.</summary>
     public WireframeScene? Preview { get; private set; }
     /// <summary>The running level when <see cref="SceneKind.Level"/> was chosen.</summary>
@@ -316,13 +314,28 @@ public sealed class MenuFlow
         // every module name outside D_8009C1CC (gResolveModulePrefix.c:49-63).
         _crimeWarDir = Path.GetDirectoryName(Path.GetFullPath(frontEndPath)) ?? Directory.GetCurrentDirectory();
         FrontEnd.Session.PlayerOption = FrontEnd.Session.PlayerOption2 = 1;
-        BeginNameEdit();
+        SetupPlayerNames();
         for (int p = 0; p < 2; p++)
         {
             FrontEnd.Session.Loadout[p * 3] = 0;
             FrontEnd.Session.Loadout[p * 3 + 1] = 0x10;
             FrontEnd.Session.Loadout[p * 3 + 2] = 0x20;
         }
+    }
+
+    /// <summary>
+    /// gSetupTitleScreenPlayerNames (func_8007799C) as the front end boots it
+    /// (gSetupTitleScreenPlayerNames.c:53-64): the text ids 0xC8/0xD2 from the front-end archive
+    /// when it reads and holds a string shorter than nine bytes, otherwise the executable defaults
+    /// D_8009F474/D_8009F47C. An unreadable archive is gLookupTextString returning 0, so both
+    /// names keep the defaults.
+    /// </summary>
+    private void SetupPlayerNames()
+    {
+        FrontEndText? text = null;
+        try { text = FrontEndText.FromMisFile(_frontEndPath); }
+        catch (Exception ex) when (ex is IOException or InvalidDataException or UnauthorizedAccessException) { }
+        FrontEnd.SetupTitleScreenPlayerNames(text is null ? null : id => text.Lookup(id));
     }
 
     /// <summary>FC_MENU_SCENE value: "wireframe" (any case) keeps the old preview, anything else is the level.</summary>
@@ -353,7 +366,7 @@ public sealed class MenuFlow
     {
         if (_suppressedUntilRelease.Contains(key)) return;
         var pa = FrontEnd;
-        if (key == KeyQ && !(Screen == MenuScreen.Setup && Selected == 1)) { ClearHeldKeys(); _suppressedUntilRelease.Clear(); Screen = MenuScreen.Quit; return; }
+        if (key == KeyQ && !(Screen == MenuScreen.Setup && FrontEnd.MenuDepth[0] != 0)) { ClearHeldKeys(); _suppressedUntilRelease.Clear(); Screen = MenuScreen.Quit; return; }
         bool accept = key == KeyEnter || key == KeyKpEnter || key == KeySpace, back = key == KeyEscape;
         int vertical = key == KeyUp ? -1 : key == KeyDown ? 1 : 0;
         int horizontal = key == KeyLeft ? -1 : key == KeyRight ? 1 : 0;
@@ -395,25 +408,64 @@ public sealed class MenuFlow
                 break;
             case MenuScreen.Setup:
                 if (pa.Session.Players == 2 && HandleCompetitiveSetupKey(key)) break;
-                if (back) { MenuSoundTriggered?.Invoke(MenuSoundBack); Screen = MenuScreen.Main; Selected = 0; }
+                if (accept)
+                {
+                    // gUpdateAndDrawFrontEndMenu.c:241 dispatches action 3 to the selected item's
+                    // handler; the confirm sound (:238) precedes it.
+                    if (Selected == 0)
+                    {
+                        MenuSoundTriggered?.Invoke(MenuSoundConfirm);
+                        pa.HandlePlayerJoinSelection(3, 0); pa.ActiveMenu = PrecinctAssaultMenus.Hub1P;
+                        pa.MenuDepth[0] = 0; Screen = MenuScreen.Hub; Selected = 0; HubRow = 0;
+                    }
+                    else if (Selected == 1)
+                    {
+                        MenuSoundTriggered?.Invoke(MenuSoundConfirm);
+                        HandleNameEntryAction(3, 0);
+                    }
+                }
+                else if (back)
+                {
+                    // gUpdateAndDrawFrontEndMenu.c:258-266: back decrements the per-player depth
+                    // byte first, so it cancels an open name edit session without the decode
+                    // (the decode runs only on accept, gHandleNameEntryGrid.c:97) before any
+                    // screen change. Escape is both players' back key on this host; the retail
+                    // loop takes player 0 first (:234).
+                    int editing = pa.MenuDepth[0] != 0 ? 0 : pa.MenuDepth[1] != 0 ? 1 : -1;
+                    if (editing >= 0)
+                    {
+                        pa.MenuDepth[editing]--;
+                        if (pa.MenuDepth[editing] < 0) pa.MenuDepth[editing] = 0;
+                        MenuSoundTriggered?.Invoke(MenuSoundBack);
+                    }
+                    else
+                    {
+                        MenuSoundTriggered?.Invoke(MenuSoundBack);
+                        Screen = MenuScreen.Main; Selected = 0;
+                    }
+                }
                 else if (vertical != 0)
                 {
-                    Selected = (Selected + vertical + 3) % 3;
-                    if (Selected == 1) BeginNameEdit();
-                    MenuSoundTriggered?.Invoke(MenuSoundMove);
+                    // :279/:290 gate the selection move on the edit flag; :285/:296 still dispatch
+                    // actions 4/5 to the selected item's handler, which gates itself.
+                    if (pa.MenuDepth[0] == 0)
+                    {
+                        Selected = (Selected + vertical + 3) % 3;
+                        MenuSoundTriggered?.Invoke(MenuSoundMove);
+                    }
+                    if (Selected == 1) HandleNameEntryAction(vertical < 0 ? 4 : 5, 0);
                 }
-                else if (Selected == 2 && horizontal != 0) { pa.PlayerSelection = (pa.PlayerSelection + (horizontal > 0 ? -1 : 1) + 3) % 3; MenuSoundTriggered?.Invoke(MenuSoundChange); }
-                else if (Selected == 1 && key == KeyBackspace) DeleteNameCharacter();
-                else if (accept && Selected == 0)
+                else if (horizontal != 0)
                 {
-                    MenuSoundTriggered?.Invoke(MenuSoundConfirm);
-                    pa.HandlePlayerJoinSelection(3, 0); pa.ActiveMenu = PrecinctAssaultMenus.Hub1P;
-                    pa.MenuDepth[0] = 0; Screen = MenuScreen.Hub; Selected = 0; HubRow = 0;
+                    // :300/:304 dispatch actions 2/1 to the selected item's handler.
+                    if (Selected == 1) HandleNameEntryAction(horizontal < 0 ? 2 : 1, 0);
+                    else if (Selected == 2) { pa.PlayerSelection = (pa.PlayerSelection + (horizontal > 0 ? -1 : 1) + 3) % 3; MenuSoundTriggered?.Invoke(MenuSoundChange); }
                 }
-                else if (Selected == 1 && key is >= 10 and <= 61)
+                else if (Selected == 1 && pa.MenuDepth[0] != 0 && key == KeyBackspace) DeleteNameCharacter(0);
+                else if (Selected == 1 && pa.MenuDepth[0] != 0 && key is >= 10 and <= 61)
                 {
                     char ch = KeyName(key);
-                    if (ch != '\0') TypeNameCharacter(ch);
+                    if (ch != '\0') TypeNameCharacter(0, ch);
                 }
                 break;
             case MenuScreen.Hub:
@@ -572,78 +624,122 @@ public sealed class MenuFlow
         int row = player == 0 ? Selected : _secondSelected;
         pa.ActivePlayer = player;
         int readyItem = player == 0 ? 1 : 4;
-        if (vertical != 0)
+        if (accept)
         {
-            row = (row + vertical + 3) % 3;
-            if (player == 0) Selected = row; else _secondSelected = row;
-            if (player == 0 && row == 1) BeginNameEdit();
-            pa.SetMenuByte(pa.ActiveMenu + (uint)player, (byte)(readyItem + row));
-            // gUpdateAndDrawFrontEndMenu.c:308-365 invokes the Ready item's draw callback.
-            pa.HandlePlayerJoinSelection(0, readyItem);
-            MenuSoundTriggered?.Invoke(MenuSoundMove);
-        }
-        else if (horizontal != 0 && row == 2)
-        {
-            if (player == 0) pa.PlayerSelection = (pa.PlayerSelection + (horizontal > 0 ? -1 : 1) + 3) % 3;
-            else pa.PlayerSelection2 = (pa.PlayerSelection2 + (horizontal > 0 ? -1 : 1) + 3) % 3;
-            MenuSoundTriggered?.Invoke(MenuSoundChange);
-        }
-        else if (accept && row == 0)
-        {
-            MenuSoundTriggered?.Invoke(MenuSoundConfirm);
-            int before = pa.PushedMenus.Count;
-            pa.HandlePlayerJoinSelection(3, readyItem);
-            if (pa.PushedMenus.Count > before)
+            // gUpdateAndDrawFrontEndMenu.c:241 dispatches action 3 to the selected item's handler.
+            if (row == 0)
             {
-                pa.ActiveMenu = pa.PushedMenus[^1];
-                pa.MenuDepth[0] = 0; pa.ActivePlayer = 0; Screen = MenuScreen.Hub; Selected = 0; HubRow = 0;
+                MenuSoundTriggered?.Invoke(MenuSoundConfirm);
+                int before = pa.PushedMenus.Count;
+                pa.HandlePlayerJoinSelection(3, readyItem);
+                if (pa.PushedMenus.Count > before)
+                {
+                    pa.ActiveMenu = pa.PushedMenus[^1];
+                    pa.MenuDepth[0] = 0; pa.ActivePlayer = 0; Screen = MenuScreen.Hub; Selected = 0; HubRow = 0;
+                }
+                else pa.HandlePlayerJoinSelection(0, readyItem);
             }
-            else pa.HandlePlayerJoinSelection(0, readyItem);
+            else if (row == 1)
+            {
+                MenuSoundTriggered?.Invoke(MenuSoundConfirm);
+                HandleNameEntryAction(3, player);
+            }
         }
-        else if (player == 0 && row == 1 && key == KeyBackspace) DeleteNameCharacter();
-        else if (player == 0 && row == 1 && key is >= 10 and <= 61)
+        else if (vertical != 0)
+        {
+            // :279/:290 gate the selection move on the player's own edit flag; :285/:296 still
+            // dispatch actions 4/5 to the selected item's handler, which gates itself.
+            if (pa.MenuDepth[player] == 0)
+            {
+                row = (row + vertical + 3) % 3;
+                if (player == 0) Selected = row; else _secondSelected = row;
+                pa.SetMenuByte(pa.ActiveMenu + (uint)player, (byte)(readyItem + row));
+                // gUpdateAndDrawFrontEndMenu.c:308-365 invokes the Ready item's draw callback.
+                pa.HandlePlayerJoinSelection(0, readyItem);
+                MenuSoundTriggered?.Invoke(MenuSoundMove);
+            }
+            if (row == 1) HandleNameEntryAction(vertical < 0 ? 4 : 5, player);
+        }
+        else if (horizontal != 0)
+        {
+            // :300/:304 dispatch actions 2/1 to the selected item's handler.
+            if (row == 1) HandleNameEntryAction(horizontal < 0 ? 2 : 1, player);
+            else if (row == 2)
+            {
+                if (player == 0) pa.PlayerSelection = (pa.PlayerSelection + (horizontal > 0 ? -1 : 1) + 3) % 3;
+                else pa.PlayerSelection2 = (pa.PlayerSelection2 + (horizontal > 0 ? -1 : 1) + 3) % 3;
+                MenuSoundTriggered?.Invoke(MenuSoundChange);
+            }
+        }
+        else if (player == 0 && row == 1 && pa.MenuDepth[0] != 0 && key == KeyBackspace) DeleteNameCharacter(0);
+        else if (player == 0 && row == 1 && pa.MenuDepth[0] != 0 && key is >= 10 and <= 61)
         {
             char ch = KeyName(key);
-            if (ch != '\0') TypeNameCharacter(ch);
+            if (ch != '\0') TypeNameCharacter(0, ch);
         }
         return true;
     }
 
     /// <summary>
-    /// gHandleNameEntryGrid.c:99-105: entering the name edit session encodes the stored name into
-    /// the eight cells (gEncodeNameToGlyphs, 8007A9D0), padding with the space glyph.
+    /// Dispatches one action to the name-entry widget (func_8007ABBC gHandleNameEntryGrid, ported
+    /// as PrecinctAssaultFrontEnd.HandleNameEntryGrid) and raises the menu sounds it played
+    /// (func_80046C84 ids 0x46/0x47, recorded in FrontEnd.Sounds at gHandleNameEntryGrid.c:109,
+    /// :123, :140, :150) for the host.
     /// </summary>
-    private void BeginNameEdit() => NameEntryGlyphs.Encode(PlayerName, _nameCells, NameEntryGlyphs.Alphabet);
-
-    /// <summary>
-    /// The stored name is the decode of the cells (gDecodeGlyphsToName, 8007AA9C): trailing space
-    /// glyphs drop out and an all-blank name becomes one space (gDecodeGlyphsToName.c:34-46).
-    /// The prototype has no glyph cursor, so every edit re-derives the name retail decodes when the
-    /// edit session closes.
-    /// </summary>
-    private void CommitNameEdit() => PlayerName = NameEntryGlyphs.Decode(_nameCells, NameEntryGlyphs.Alphabet);
-
-    /// <summary>
-    /// Keyboard entry of the name row: retail edits eight glyph cells
-    /// (gHandleNameEntryGrid.c:97,104), so a ninth character has no cell and characters outside the
-    /// 64-entry table (gInitNameEntryAlphabet.c:34-35) are not stored.
-    /// </summary>
-    private void TypeNameCharacter(char ch)
+    private void HandleNameEntryAction(int action, int player)
     {
-        int cell = NameEntryGlyphs.UsedCells(_nameCells, NameEntryGlyphs.Alphabet);
-        int glyph = NameEntryGlyphs.IndexOfGlyph((byte)ch, NameEntryGlyphs.Alphabet);
-        if (cell >= _nameCells.Length || glyph < 0) return;
-        _nameCells[cell] = (byte)glyph;
-        CommitNameEdit();
+        var pa = FrontEnd;
+        int before = pa.Sounds.Count;
+        pa.HandleNameEntryGrid(action, player);
+        for (int i = before; i < pa.Sounds.Count; i++) MenuSoundTriggered?.Invoke((byte)pa.Sounds[i]);
     }
 
-    /// <summary>Backspace clears the last written cell; the decode then drops its padding.</summary>
-    private void DeleteNameCharacter()
+    /// <summary>
+    /// Host keyboard entry inside the retail edit session (retail has no keyboard): retail edits
+    /// the eight glyph cells of D_800A3928 + player * 8 (gHandleNameEntryGrid.c:97,102), so a ninth
+    /// character has no cell and characters outside the 64-entry table (gInitNameEntryAlphabet.c:34-35)
+    /// are not stored. The cells reach the name table only when the session commits (action 3,
+    /// gHandleNameEntryGrid.c:97), so typing here never writes D_800A6FE0 directly.
+    /// </summary>
+    private void TypeNameCharacter(int player, char ch)
     {
-        int cell = NameEntryGlyphs.UsedCells(_nameCells, NameEntryGlyphs.Alphabet);
+        var cells = FrontEnd.NameEntryCells.AsSpan(player * NameEntryGlyphs.CellCount, NameEntryGlyphs.CellCount);
+        int cell = NameEntryGlyphs.UsedCells(cells, NameEntryGlyphs.Alphabet);
+        int glyph = NameEntryGlyphs.IndexOfGlyph((byte)ch, NameEntryGlyphs.Alphabet);
+        if (cell >= cells.Length || glyph < 0) return;
+        cells[cell] = (byte)glyph;
+    }
+
+    /// <summary>Backspace clears the last written cell; the commit decode then drops its padding
+    /// (gDecodeGlyphsToName.c:34-46).</summary>
+    private void DeleteNameCharacter(int player)
+    {
+        var cells = FrontEnd.NameEntryCells.AsSpan(player * NameEntryGlyphs.CellCount, NameEntryGlyphs.CellCount);
+        int cell = NameEntryGlyphs.UsedCells(cells, NameEntryGlyphs.Alphabet);
         if (cell == 0) return;
-        _nameCells[cell - 1] = (byte)NameEntryGlyphs.IndexOfGlyph(0x20, NameEntryGlyphs.Alphabet);
-        CommitNameEdit();
+        cells[cell - 1] = (byte)NameEntryGlyphs.IndexOfGlyph(0x20, NameEntryGlyphs.Alphabet);
+    }
+
+    /// <summary>
+    /// The open name grid of gHandleNameEntryGrid.c:153-206 as the text panel prints it: the eight
+    /// glyph cells of D_800A3928 + player * 8 with the cursor cell (D_8009F8F8 + player) framed in
+    /// brackets - retail draws that cell as a gouraud box with its glyph in colour 8 and the other
+    /// cells in colour 15 (:175-196).
+    /// </summary>
+    private string NameGridText(int player)
+    {
+        var pa = FrontEnd;
+        var cells = pa.NameEntryCells.AsSpan(player * NameEntryGlyphs.CellCount, NameEntryGlyphs.CellCount);
+        var alphabet = NameEntryGlyphs.Alphabet;
+        Span<char> chars = stackalloc char[cells.Length * 3];
+        int n = 0;
+        for (int i = 0; i < cells.Length; i++)
+        {
+            if (i == pa.NameEntryCursor[player]) chars[n++] = '[';
+            chars[n++] = (char)alphabet[cells[i]];
+            if (i == pa.NameEntryCursor[player]) chars[n++] = ']';
+        }
+        return new string(chars[..n]);
     }
 
     private void ResetLoadoutFocus()
@@ -1022,8 +1118,11 @@ public sealed class MenuFlow
                         ushort skillId = skillValue == 2 ? (ushort)0x640 : skillValue == 1 ? (ushort)0x64a : (ushort)0x654;
                         for (int i = 0; i < rows.Length; i++)
                         {
+                            // gHandleNameEntryGrid.c:153-206: while that player's edit session is
+                            // open the widget draws the glyph grid with the framed cursor cell.
                             string value = i == 0 ? (pa.Ready[p] != 0 ? " *" : "")
-                                : i == 1 ? (p == 0 ? $": {PlayerName}" : "") : $": {label(skillId, "Normal")}";
+                                : i == 1 ? $": {(pa.MenuDepth[p] != 0 ? NameGridText(p) : pa.PlayerName(p))}"
+                                : $": {label(skillId, "Normal")}";
                             entries.Add($"P{p + 1} {(selected == i ? "> " : "")}{rows[i]}{value}");
                         }
                     }
@@ -1031,8 +1130,13 @@ public sealed class MenuFlow
                         "P1: ARROWS/ENTER   P2: WASD/H   ESC: BACK");
                 }
                 ushort skill = pa.PlayerSelection == 2 ? (ushort)0x640 : pa.PlayerSelection == 1 ? (ushort)0x64a : (ushort)0x654;
+                // gHandleNameEntryGrid.c:153-206: while the edit session is open the widget draws
+                // the glyph grid with the framed cursor cell instead of the plain name.
+                string name = pa.MenuDepth[0] != 0
+                    ? $"{label(0x5dc, "Name")}: {NameGridText(0)}"
+                    : $"{label(0x5dc, "Name")}: {pa.PlayerName(0)}";
                 return new MenuPanel(label(0x438, "Precinct Assault"),
-                    new[] { label(0x10c, "Ready"), $"{label(0x5dc, "Name")}: {PlayerName}", $"{label(0x5e6, "Skill")}: {label(skill, "Normal")}" },
+                    new[] { label(0x10c, "Ready"), name, $"{label(0x5e6, "Skill")}: {label(skill, "Normal")}" },
                     Selected, "ARROWS: SELECT / CHANGE   ENTER: ACCEPT   ESC: BACK");
             }
             case MenuScreen.Hub:
@@ -1088,6 +1192,11 @@ public sealed class MenuFlow
                 {
                     int selected = player == 0 ? Selected : _secondSelected;
                     string prefix = players == 2 ? $"P{player + 1} " : "";
+                    // gDrawLoadoutScreen.c:79-81 (2P) and :108 (1P) draw the committed name table
+                    // D_800A6FE0 with the rows; the panel lists the name first in each player's
+                    // block (retail 1P draws it at y 0x3C between the Ready row and the weapons,
+                    // :108-113).
+                    entries.Add($"{prefix}{pa.PlayerName(player)}");
                     string marker = players == 2 && selected == 0 ? "> " : "";
                     entries.Add($"{prefix}{marker}{label(0x64, "Ready")}{(players == 2 && pa.Ready[player] != 0 ? " *" : "")}");
                     for (int col = 0; col < 3; col++)
@@ -1115,7 +1224,7 @@ public sealed class MenuFlow
                         entries.Add($"{prefix}{marker}{label(captions[col], "Weapon")}: {name}");
                     }
                 }
-                return new MenuPanel(label(0x2710, "Weapons"), entries, players == 2 ? -1 : Selected,
+                return new MenuPanel(label(0x2710, "Weapons"), entries, players == 2 ? -1 : Selected + 1,
                     players == 2 ? "P1: ARROWS/ENTER   P2: WASD/H   ESC: BACK" : "ARROWS: SELECT / CHANGE   ENTER: START   ESC: BACK");
             }
             case MenuScreen.Results when Level?.MatchResult is MatchOutcome outcome:
