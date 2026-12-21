@@ -2319,7 +2319,11 @@ public sealed partial class LevelScene
         // A fresh entity starts with a clear target pointer and the zeroed slew words of its own
         // control block (gInitPlayerUnit), so its aim state starts over with the body.
         _secondPlayerAim = new PlayerAim();
-        SecondChaseCamera.PlaceAtSpawn(body.X, body.Y, body.Z, body.Angle, body.Progress);
+        // Retail clears the form-progress word (+0xBC) before the spawn eye call
+        // (gResetActorAndPlaceView.c:241,278-281), so the spawn eye always uses height bias 0;
+        // the hover value 0x10000 is written only later by gResetCompoundEntityAnimation.c:127-129
+        // at the end of gInitPlayerUnit.
+        SecondChaseCamera.PlaceAtSpawn(body.X, body.Y, body.Z, body.Angle, 0);
         AttachSecondPlayerResupply();
         UpdatePlayerTarget(actorId, body, _secondPlayerWeaponInput);
         if (_walkerWorld?.Players >= 2) UpdateCameraGroundAnchors();
@@ -3083,7 +3087,11 @@ public sealed partial class LevelScene
         if (_walkerWorld is not null) SfxMixer?.SetEntityLoop(body.Port, 0xFF);
         _walker = body;
         _playerAim = new PlayerAim();
-        ChaseCamera.PlaceAtSpawn(body.X, body.Y, body.Z, body.Angle, body.Progress);
+        // Retail clears the form-progress word (+0xBC) before the spawn eye call
+        // (gResetActorAndPlaceView.c:241,278-281), so the spawn eye always uses height bias 0;
+        // the hover value 0x10000 is written only later by gResetCompoundEntityAnimation.c:127-129
+        // at the end of gInitPlayerUnit.
+        ChaseCamera.PlaceAtSpawn(body.X, body.Y, body.Z, body.Angle, 0);
         _walkerWorld = new FutureCop.Game.Mech.MechWorld(Map)
         {
             // func_80044B34's animation draws (MechAnimation) take the level's primary stream.
