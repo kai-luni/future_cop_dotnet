@@ -445,11 +445,27 @@ public sealed partial class LevelScene
         }
     }
 
+    /// <summary>
+    /// Test-only switch for todo-316 digest attribution: when true, <see cref="EnableMechMovement"/>
+    /// and <see cref="EnableSecondPlayer"/> pass the post-lift <c>body.Y</c> (<c>gInitPlayerUnit.c:216</c>)
+    /// to <see cref="ChaseCameraState.PlaceAtSpawn"/> instead of the retail pre-lift ground height
+    /// (<c>gResetActorAndPlaceView.c:250</c>).
+    /// </summary>
+    internal bool UseLiftedSpawnEyeForTests { get; set; }
+
     /// <summary>Use the mission's player record and body model for the interactive WALK viewer.</summary>
     public void EnableMechMovement()
     {
         // _parts[1] is the companion instance (LSRa slot 2) whose track func_80051AF8:138 starts.
-        AttachWalker(MechSpawn.CreateWalker(Actor, _parts[0].Model, Map, _parts[1].Model));
+        var body = MechSpawn.CreateWalker(Actor, _parts[0].Model, Map, _parts[1].Model);
+        // gResetActorAndPlaceView.c:249-250 runs gGetGroundHeight(&arg1->position, 0, 0, 0) on the
+        // spawn record's pre-lift position (all shipped player spawn records carry y = 0) and places
+        // the spawn eye + FollowHeight (+0xD4) there before gInitPlayerUnit.c:216 applies
+        // gQuerySurfaceHeight + 0x200 to obj->pos.y.
+        int spawnEyeY = UseLiftedSpawnEyeForTests
+            ? body.Y
+            : LevelGround.Height(Map, body.X, 0, body.Z, out _);
+        AttachWalker(body, spawnEyeY);
         _animateWalker = true;
         UpdateWalkerPose();
         var (x, y, z) = MechWorld;
@@ -2351,7 +2367,10 @@ public sealed partial class LevelScene
     /// </summary>
     /// <param name="body">The second player's body; only slot 1 accepts it.</param>
     /// <param name="actorId">Its actor record id (obj+0x14): 16 in CONFT.MIS.</param>
-    public void AttachSecondPlayer(MechBody body, int actorId)
+    public void AttachSecondPlayer(MechBody body, int actorId) =>
+        AttachSecondPlayer(body, actorId, body.Y);
+
+    private void AttachSecondPlayer(MechBody body, int actorId, int spawnEyeY)
     {
         ArgumentNullException.ThrowIfNull(body);
         ArgumentOutOfRangeException.ThrowIfZero(actorId);
@@ -2368,8 +2387,9 @@ public sealed partial class LevelScene
         // Retail clears the form-progress word (+0xBC) before the spawn eye call
         // (gResetActorAndPlaceView.c:241,278-281), so the spawn eye always uses height bias 0;
         // the hover value 0x10000 is written only later by gResetCompoundEntityAnimation.c:127-129
-        // at the end of gInitPlayerUnit.
-        SecondChaseCamera.PlaceAtSpawn(body.X, body.Y, body.Z, body.Angle, 0);
+        // at the end of gInitPlayerUnit. spawnEyeY is the pre-lift gGetGroundHeight value of
+        // gResetActorAndPlaceView.c:250 on the production spawn path.
+        SecondChaseCamera.PlaceAtSpawn(body.X, spawnEyeY, body.Z, body.Angle, 0);
         AttachSecondPlayerResupply();
         UpdatePlayerTarget(actorId, body, _secondPlayerWeaponInput);
         if (_walkerWorld?.Players >= 2) UpdateCameraGroundAnchors();
@@ -3125,7 +3145,9 @@ public sealed partial class LevelScene
     /// supplied from a verified game state; this viewer does not invent a retail spawn state.
     /// Platforms, dynamic objects, 2P, script/sound side effects and rendered pose are not integrated.
     /// </summary>
-    public void AttachWalker(MechBody body)
+    public void AttachWalker(MechBody body) => AttachWalker(body, body.Y);
+
+    private void AttachWalker(MechBody body, int spawnEyeY)
     {
         ArgumentNullException.ThrowIfNull(body);
         if (body.Port != 0) throw new NotSupportedException("Only player port 0 is integrated");
@@ -3136,8 +3158,9 @@ public sealed partial class LevelScene
         // Retail clears the form-progress word (+0xBC) before the spawn eye call
         // (gResetActorAndPlaceView.c:241,278-281), so the spawn eye always uses height bias 0;
         // the hover value 0x10000 is written only later by gResetCompoundEntityAnimation.c:127-129
-        // at the end of gInitPlayerUnit.
-        ChaseCamera.PlaceAtSpawn(body.X, body.Y, body.Z, body.Angle, 0);
+        // at the end of gInitPlayerUnit. spawnEyeY is the pre-lift gGetGroundHeight value of
+        // gResetActorAndPlaceView.c:250 on the production spawn path.
+        ChaseCamera.PlaceAtSpawn(body.X, spawnEyeY, body.Z, body.Angle, 0);
         _walkerWorld = new FutureCop.Game.Mech.MechWorld(Map)
         {
             // func_80044B34's animation draws (MechAnimation) take the level's primary stream.
@@ -3251,7 +3274,12 @@ public sealed partial class LevelScene
         _playerEntitySlots[1] = _secondPlayerUnit;
         _playerGauges[1].CopyFrom(GaugeEdgeState.DefaultTemplateBytes);
         _playerGauges[1].InitHudGauge(_secondPlayerUnit.Health, _secondPlayerUnit.MaxHealth);
-        AttachSecondPlayer(body, actor.Id);
+        // gResetActorAndPlaceView.c:249-250 runs gGetGroundHeight(&arg1->position, 0, 0, 0) on the
+        // spawn record's pre-lift position (y = 0) before gInitPlayerUnit.c:216 adds +0x200.
+        int spawnEyeY = UseLiftedSpawnEyeForTests
+            ? body.Y
+            : LevelGround.Height(Map, body.X, 0, body.Z, out _);
+        AttachSecondPlayer(body, actor.Id, spawnEyeY);
         _walkerWorld.Players = 2;
         UpdateCameraGroundAnchors();
         // func_800588D4 runs gWeaponSlotInput for every entity of D_8009FA58, so the second player
@@ -3780,10 +3808,11 @@ public sealed partial class LevelScene
         // func_80055988 masked this frame, so its slots fire from its own pad, not P1's. The next
         // frame's pad scan (800271A4.c:181) then reads P2's own edge from P2's target word
         // (80031C74.c:102, 8002F8B8.c:110-125).
+        var secondAimPoint = _secondPlayer is { } sp ? (X: sp.X, Y: sp.Y, Z: sp.Z) : default;
         if (secondFlags.HasValue && !secondWasDead && _secondPlayer is { } secondBody && _secondPlayerUnit?.Dead != true)
         {
             var secondParts = SecondPlayerParts(secondBody);
-            var secondAimPoint = (X: secondBody.X, Y: secondBody.Y, Z: secondBody.Z);
+            secondAimPoint = (X: secondBody.X, Y: secondBody.Y, Z: secondBody.Z);
             if (secondParts.Count > 0)
             {
                 var main = secondParts[0];
@@ -3818,13 +3847,15 @@ public sealed partial class LevelScene
             ChaseCamera.Step(padWord, ActiveMapZones, _walker.X, _walker.Z, PlayerCollisionRadius,
                 frozen: _walker.Frozen != 0);
             ChaseCamera.StepTransform(_walker.X, _walker.Y, _walker.Z, p1AimPoint, _walker.Angle,
-                frameDelta, Map, _walker.Progress);
+                frameDelta, Map, _walker.Progress, _walker.Lock, _sessionMode, ResupplyPresetLock(0));
             // gUpdateChaseCamera decays the shake charge by the same elapsed the player update got
             // (800569EC.c:535-540); gApplyPlayerHealthDamage raised it earlier in this frame (:130).
             // That elapsed is the frame delta (gRunSoloSessionFrame.c:180/gRunSessionFrame.c:228
             // broadcast it, gHandlePlayerEntityMsg.c:94-95 hands it on, gUpdatePlayerEntity.c:292
-            // forwards it), not the locomotion substeps the walker counts.
-            ChaseCamera.DecayShake(frameDelta);
+            // forwards it), not the locomotion substeps the walker counts. When selected > 0
+            // (gUpdateChaseCamera.c:296-299), goto done skips both jitter and decay.
+            if (ChaseCamera.SelectedPreset <= 0)
+                ChaseCamera.DecayShake(frameDelta);
         }
         if (secondFlags is { } secondPadWord && _secondPlayer is { } secondPlayer && (_walkerWorld?.Players ?? 1) >= 2
             && _secondPlayerUnit?.Dead != true)
@@ -3833,9 +3864,10 @@ public sealed partial class LevelScene
             SecondChaseCamera.Step(p2Pad, ActiveMapZones, secondPlayer.X, secondPlayer.Z, PlayerCollisionRadius,
                 frozen: secondPlayer.Frozen != 0);
             SecondChaseCamera.StepTransform(secondPlayer.X, secondPlayer.Y, secondPlayer.Z,
-                (secondPlayer.X, secondPlayer.Y, secondPlayer.Z), secondPlayer.Angle, frameDelta, Map,
-                secondPlayer.Progress);
-            SecondChaseCamera.DecayShake(frameDelta);
+                secondAimPoint, secondPlayer.Angle, frameDelta, Map,
+                secondPlayer.Progress, secondPlayer.Lock, _sessionMode, ResupplyPresetLock(1));
+            if (SecondChaseCamera.SelectedPreset <= 0)
+                SecondChaseCamera.DecayShake(frameDelta);
         }
         // gUpdateViewAnchorsOnScratchpad (func_80026E5C -> func_80066C9C): update per-view ground
         // anchors after each view's camera transform is final and before deferred spawns read them.
@@ -3849,6 +3881,37 @@ public sealed partial class LevelScene
             FlushPendingPeriodicEmitters();
             _inEntityWorldTick = false;
         }
+    }
+
+    /// <summary>
+    /// Retail <c>info-&gt;lock</c> (<c>u16</c> at <c>obj-&gt;unkAC + 0xA0</c>, cleared in
+    /// <c>gResetActorAndPlaceView.c:239</c>, raised to <c>1</c> in <c>gUpdateResupplyEntity.c:175</c>
+    /// on the first state-5 tick of a type-32 resupply pad for a class-1 owner and cleared back to
+    /// <c>0</c> in <c>:187</c> when the countdown reaches <c>&lt;= 0</c>). Because message 6
+    /// (<see cref="BroadcastMessage6"/>) runs before <see cref="RunEntityWorldTick"/> and message 10
+    /// (<see cref="OfferResupplyContacts"/>) latches <c>State = 5</c> with
+    /// <c>Countdown = LatchedCountdown</c> (<c>0x190</c>), a pad holds <c>+0xA0 == 1</c> for player
+    /// <paramref name="playerSlot"/> exactly while <c>State == 5</c> and
+    /// <c>0 &lt; Countdown &lt; LatchedCountdown</c> for that player's <see cref="PlayerResupplyState"/>.
+    /// </summary>
+    private ushort ResupplyPresetLock(int playerSlot)
+    {
+        if (_entities is not { } world || _pickups is not { } pickups || (uint)playerSlot >= (uint)pickups.Players.Count)
+            return 0;
+        var player = pickups.Players[playerSlot];
+        if (player is null) return 0;
+        foreach (var entity in world.Units)
+        {
+            if (entity is ResupplyActorEntity pad && pad.RuntimeId != 0
+                && pad.State == 5
+                && pad.Countdown > 0 && pad.Countdown < ResupplyActorEntity.LatchedCountdown
+                && pad.Target is { EntityType: 1 } target
+                && ReferenceEquals(target, player))
+            {
+                return 1;
+            }
+        }
+        return 0;
     }
 
     /// <summary>

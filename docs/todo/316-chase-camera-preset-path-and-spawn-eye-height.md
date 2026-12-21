@@ -56,9 +56,69 @@ comment still carries it (`src/FutureCop.Game/ChaseCameraState.cs:321`).
   the seeded `FollowHeight` match retail's first frame. Pin with a regression test and mutation
   proof.
 
+## Status (2026-12-21, base 3dad75647daeb849e383539e0fefc3ee8c6e67f4, task/1224-316)
+
+Landed N1 and N2 on the production `ChaseCameraState`/`LevelScene` path:
+
+- **`+0xA0` lock word trace (`asm/us/main.s`):** Exhaustive audit of every store to `0x9E..0xA1`
+  in `SLUS_007.39` (`asm/us/main.s`) proves there are only two writers to the player control block's
+  `+0xA0` (`info->lock`, `u16`):
+  - `gResetActorAndPlaceView` (`gResetActorAndPlaceView.c:239`, `asm/us/main.s:83465`, `sh $zero, 0xA0($s2)`): clears `info->lock = 0` at spawn.
+  - `gUpdateResupplyEntity` (`gUpdateResupplyEntity.c:175,187`, `asm/us/main.s:38685,38721`, `sh $v1, 0xA0($v0)` / `sh $zero, 0xA0($v0)`): sets `*(u16 *)(obj->unkAC + 0xA0) = 1` on the first state-5 payout tick (`unkCC == 0x190`) of a type-32 resupply pad for a class-1 player (`obj->unk16 == 1`), and clears it back to `0` when `(s16)unkCC <= 0` (`stateBD = 3`).
+- **N1 (`ChaseCameraState.cs`, `LevelScene.cs`):**
+  - Ported `gUpdateChaseCamera.c:263-271,296-299`, `gFindClearCameraPreset.c:54-79` (`func_80056870`),
+    and `gPlaceCameraFromPreset.c:72-86` (`func_8005678C`) into `ChaseCameraState.StepTransform`:
+    `info->lock != 0` selects preset `17`; otherwise `info->mode != 0 && gGameSession->mode != 1`
+    selects a clear random preset `9..16` (or `-1` if all 8 tries are blocked) once per morph via
+    the level's primary PRNG stream (`func_80019668`), testing sight lines from `aimPoint`
+    (`object +0x5C`); otherwise clears `SelectedPreset` (`+0x311`) to `0`. When `SelectedPreset > 0`,
+    `PlaceCameraFromPreset` computes the eye from `aimPoint`, `heading`, `D_8009AD08[selected]`,
+    `Zoom` (`+0xA8`), and `heightBias` (`+0xBC`), applies rotation + position, and returns early
+    (`goto done`, skipping zoom shift, shake jitter, and shake decay).
+  - Wired `LevelScene.RunEntityWorldTick` for both P1 and P2: passes `body.Lock`, `_sessionMode`
+    (`gGameSession->mode`), and `ResupplyPresetLock(slot)` (true while any live `ResupplyActorEntity`
+    has `State == 5`, `0 < Countdown < LatchedCountdown`, and `Target` matching that class-1 player),
+    hoists `secondAimPoint` to match `gUpdatePlayerEntity.c:286`, and guards `DecayShake` on
+    `SelectedPreset <= 0`.
+  - Reworded the `StepTransform` XML doc comment (`ChaseCameraState.cs`) so the
+    `gPlaceCameraFromPreset.c:72-86` citation accurately reflects the ported path.
+- **N2 (`LevelScene.cs`):**
+  - `EnableMechMovement` and `EnableSecondPlayer` now pass the pre-lift ground height
+    `LevelGround.Height(Map, body.X, 0, body.Z, out _)` (`gResetActorAndPlaceView.c:249-250`,
+    all 28 shipped player spawn records carry `arg0->position.y == 0`) to `PlaceAtSpawn` instead of
+    the post-`+0x200` `body.Y` (`gInitPlayerUnit.c:216`).
+  - Shipped spawn census (all 14 CW+PA missions, 28 player spawns): 26 of 28 spawns shift by `-0x200`
+    (`|dEye| = 527.3..528.2`); `CW/M3A.MIS` slots 0/1 spawn on an elevated bridge (`qh = 5632`,
+    `body.Y = 6144`) above lower ground (`gh0 = -21483` / `-21218`), shifting the spawn eye by
+    `28489.6` / `28215.7` world units and seeding `FollowHeight` (`+0xD4`) at `-21483` / `-21218`.
+  - Because `gSpringFollowHeight`'s cubic deadzone (`|step| < 256`) holds `FollowHeight` at the
+    pre-lift seed across flat-ground frames (and alters the ramp spring trajectory on frame 120),
+    N2 moved the chase (`orbit=false`) digests in `LevelSceneRasterGoldenTests`,
+    `SplitScreenViewTests.SoloFrameIsByteIdenticalToTheRecordedBase`, and 3 chase methods of
+    `PeriodicParticleEmitterTests`. Every `orbit=true`, pre-310, and intermediate-310 boom digest
+    is unchanged, and setting test-only `LevelScene.UseLiftedSpawnEyeForTests = true` reproduces
+    every pre-316 digest byte-for-byte.
+- **Moved chase digests (all attributed via `UseLiftedSpawnEyeForTests`):**
+  - `CONFT` frame 0 default / noTex: `34E5092D...` -> `70826077B1D0AE4C540E505E70C2A4049545A38FCD0248FC53B926CAEB73515F`
+  - `CONFT` frame 0 noBlend: `829E16E3...` -> `56A4180AE4627CBD2657EE2A7F91B803E19A081CC49B388234E7573DC359DBFE`
+  - `CONFT` frame 0 noProps blendOn / blendOff: `9E960483...` -> `1BCE82FB4455824A53A64165267D66A79324351AE79574AE509FB27E3C0A0831`; `D5000898...` -> `98B9AD3514C30F1501C5C37E68FC9771B02BD917966023C34E38F5B5047B2D08`
+  - `CONFT` frame 30 solo (`SplitScreenViewTests`): RGB `FE268D25...` -> `571236C3A000F490A3A104C23C7E1B200DF8F79F43AB3469802226E3AA9A7A1D`, BGRX `1D65B9A6...` -> `C336A3CC05AD93DE6C85841459E1E267D85E3D2A210C17DDA5381BB137AB59CD`, counts `(307,172,7)` -> `(292,171,7)`
+  - `CONFT` frame 120 default: `6A0C0FA0...` -> `389407E7EA6400D2767177D509F9F92410C36E23089710889567C88EB4AC42FC` (level 4: `0C670876...` -> `BBFC5F9577F5857C91B9DCC29382B952C92BD011F85AB0025B44E571F8A7D7A4`; with crosses: `1D01376D...` -> `045ADCE43415D1DC0DAB16CFC5E624067DB5B9E5B217A4854E804DC3E2E15F41`, 101 -> 23 px)
+  - `CONFT` frame 120 noTex / noBlend / noProps / pre-180 point tiles: `77AF9BA1...` -> `9F4FE9CEA42BA7862E585EDDD54D94FCE8FF1B8A49806BD01B50FECE812F45B0`; `0C0CDEE6...` -> `024D0B8DD6BC857CF779EF3DD96DED28AC214B2BBB64C10CABEDD802F75662DE`; `D3B7E93A...` -> `784116A76DE05856F286ADBA9EC32970EEA15B8DDC77F27137E29F6967E2CDEC`; `86B29361...` -> `8688506E4428AEB9BEAA573743337383D3ABE99128BA5EF4A8F5F07073A710DF`; `200B2A3D...` -> `56135B39AE97F1D007EA7F17B430D804A28FA93F1E28D0D7EDD13A62FB047C45`; `BF806735...` -> `9E8A0CBBAD29D15C503489A992F0DC86C5C3AB33E5B5A12C802FEEE272E2A741`; pre-180 tiles: `234ABC24...` -> `A81B74AAB6188F19523BFA9822A59E630EF7D818DCBD56EB857B0BAF2BA520C0`, `CD8D5AB2...` -> `708E777CDDD43C8062E18650BAFAA074AC7D780FD93E324912B43C18B79076A6`, `A55DEC08...` -> `75E133A296F507963DBB92B074957F22819B45AFB0BA94204374D34345F46429`, `A3573727...` -> `0F2596E4F3F0441C557190FCB5983E53D77FEB2DFC7D5B8199AEDBD44EA809BB`, `0D82F1CC...` -> `DD95ECF11D3604D4ED2869C8CABAA8B1FF94DFFBD725345FB66697508A5E2EB2`, `2EBEACDD...` -> `929E249736CACF449D366B2F3BA6B4489F3E8FEF098522D30C21536D102906D0`, `A0358DF6...` -> `FACBC6FFB570A8F5FA32852519824C26905646048503980AFA768D7D1CDBF511` (65 -> 64 tiles, 62 -> 61 distinct keys, 53 -> 54 px)
+  - `OVMP` frame 0 default / noTex / noBlend: `335506CA...` -> `82DE32DF66A0B04EF9EA89FF2D2749656074FE0E83D3C35BEEE3A294E3E3CB08`; `F7F06CA2...` -> `6E8A1A819E363D7A4FD41FDDE080D01B1B075D51F2D844FDCD69D2D219686BA6`
+  - `OVMP` frame 120 default / level 4 / with crosses / noTex / noBlend / unseeded / PeriodicParticlesDisabled: `4BF5A3EB...` -> `B279330ED80B394C6D8177978B15D577D89B3E1B47755087F855B9EB30AAC6BD`; `325135A8...` -> `1C286E09D258704D656B30ACA64BDFEF1A7DF193926DA6A50A263DD3578B395F`; `0CB5289B...` -> `BC598F02E4057BC23725C77B2E11DFD105CCD83CC22B01A20C6C00EA2B52A0F9` (196 px unchanged); `1C9A9E3F...` -> `DB5F05FB0F8357624119183E276340A4617506686F50312B55D5DB6487D2E837`; `1DFB9D81...` -> `3C3A4D6B1D9CAFD9C501DA1E79E6DD9C7E007CDCFE9E1123DFE6E36784F926F3`; `8C409620...` -> `829490BD7CACD691F256154F52EF32DDF50C70205811CE0EDB3B8B24DA6BDF17` (2121 -> 2153 px); `42FF5C2B...` -> `CEBD7E119BC3941851F69AF24D49880A67CB41736934D9BFA57BBDA140A52DF8`
+- **Tests (filtered, retail env):**
+  - `RecordDrivenDrawnViewTests`: Failed 0, Passed 8, Skipped 0, rc 0
+  - `ChaseCamera*`: Failed 0, Passed 25, Skipped 0, rc 0
+  - `LevelSceneRasterGoldenTests`: Failed 0, Passed 49, Skipped 0, rc 0
+  - `SplitScreenViewTests`: Failed 0, Passed 20, Skipped 0, rc 0
+  - `SecondPlayerWeaponTests`: Failed 0, Passed 7, Skipped 0, rc 0
+  - `PeriodicParticleEmitterTests` (re-pinned chase methods): Failed 0, Passed 5, Skipped 0, rc 0
+- **Mutation proofs (`--no-incremental`):**
+  - N1 (`ChaseCameraState.cs`, disabling `if (_selectedPreset > 0)`): `RecordDrivenDrawnViewTests` Failed 2, Passed 6, Skipped 0, rc 1; restored byte-identically (`sha256`: `5baa478e514d7a3f1f9fd9ff8b85fc81c8ef73fb91f6841b413b66a91086abba` == `5baa478e514d7a3f1f9fd9ff8b85fc81c8ef73fb91f6841b413b66a91086abba`).
+  - N2 (`LevelScene.cs`, passing `body.Y` instead of `LevelGround.Height(Map, body.X, 0, body.Z, out _)`): `RecordDrivenDrawnViewTests` Failed 2, Passed 6, Skipped 0, rc 1; restored byte-identically (`sha256`: `37ddb97f143c18c8b72b0e47394dc19ce4eeee2ad6c8081fb18f4f6dc225eb4f` == `37ddb97f143c18c8b72b0e47394dc19ce4eeee2ad6c8081fb18f4f6dc225eb4f`).
+
 ## Open
 
-- What writes the `+0xA0` lock word that selects preset 17 is not traced.
-- Whether the Crime War form-change cut (preset 9..16) actually fires on shipped missions is not
-  measured; no disc-side census exists for it.
-- The exact first-frame y delta of N2 on shipped spawn points is unmeasured.
+- `src/FutureCop.Game/ResupplyActorEntity.cs:89-91,452-455` still carries an outdated doc comment stating the `+0xA0` control word is never read in the decompilation (outside todo 316's allowed paths; `LevelScene.ResupplyPresetLock` derives the exact `+0xA0` state from the live pad's state/countdown/target).
+- Scripted `gFocusPositions` (`D_8009F9A0`) suppression of `info->selected` (`gUpdateChaseCamera.c:272-286`) is not wired into `ChaseCameraState.StepTransform` because no type-80 handler sets `CameraOverrideFocus` on shipped missions yet.
